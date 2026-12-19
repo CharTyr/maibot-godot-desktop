@@ -44,6 +44,7 @@ var quality_mode: String = "quality"
 var _selected_resident_idx: int = 0
 var _feedback_text: String = ""
 var _is_compact: bool = false
+var _tier: int = M.TIER_DESKTOP
 var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _panel_rect: Rect2 = Rect2()
@@ -64,6 +65,13 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_load_saved_settings(false)
+	resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func setup(p_gateway: Variant = null, p_villagers: Variant = null, p_db: Variant = null, p_onboarding: Variant = null) -> void:
@@ -84,6 +92,7 @@ func open_modal() -> void:
 	visible = true
 	_kstate.reset(self)
 	_compute_layout()
+	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
@@ -93,6 +102,7 @@ func close_modal() -> void:
 		return
 	is_open = false
 	_kstate.reset(self)
+	ValleyPocketUiTheme.play_sfx("close", self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
 	)
@@ -351,36 +361,38 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := minf(vs.x - 16.0, 504.0 if _is_compact else 620.0)
-	var ph := minf(vs.y - 16.0, 336.0 if _is_compact else 444.0)
+	_tier = M.ui_tier(vs)
+	_is_compact = (_tier != M.TIER_DESKTOP)
+	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 760.0 and vs.y >= 480.0)
+	var pw: float = minf(vs.x - 16.0, 504.0 if _tier == M.TIER_TINY else (548.0 if not is_large else 620.0))
+	var ph: float = minf(vs.y - 16.0, 336.0 if _tier != M.TIER_DESKTOP else (444.0 if is_large else 376.0))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var pad := 10.0 if _is_compact else 16.0
+	var pad := 10.0 if not is_large else 16.0
 	var hdr_y := py + pad
-	var hdr_h := 24.0 if _is_compact else 30.0
-	var close_w := 26.0 if _is_compact else 32.0
+	var hdr_h := 24.0 if not is_large else 30.0
+	var close_w := 26.0 if _tier == M.TIER_TINY else (32.0 if is_large else 28.0)
 	_close_rect = Rect2(px + pw - pad - close_w, hdr_y, close_w, hdr_h)
 
-	var body_y := hdr_y + hdr_h + (8.0 if _is_compact else 10.0)
+	var body_y := hdr_y + hdr_h + (8.0 if not is_large else 10.0)
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, py + ph - pad - body_y)
 
-	var lpad := 10.0 if _is_compact else 16.0
+	var lpad := 10.0 if not is_large else 16.0
 	var ix := _body_rect.position.x + lpad
 	var iw := _body_rect.size.x - lpad * 2.0
-	var lbl_w := 48.0 if _is_compact else 58.0
+	var lbl_w := 48.0 if not is_large else 58.0
 	var pill_x0 := ix + lbl_w
 	var pill_area_w := iw - lbl_w
 
 	# Section 1: Audio (Ambience & SFX 4-tier pills) with balanced top/bottom margin
-	var y_cur := _body_rect.position.y + (14.0 if _is_compact else 20.0)
-	y_cur += 22.0 if _is_compact else 30.0
-	var tier_h := 26.0 if _is_compact else 32.0
-	var row_gap := 10.0 if _is_compact else 14.0
-	var sec_gap := 26.0 if _is_compact else 38.0
-	var t_gap := 5.0 if _is_compact else 8.0
+	var y_cur := _body_rect.position.y + (12.0 if _tier != M.TIER_DESKTOP else (20.0 if is_large else 16.0))
+	y_cur += 20.0 if _tier != M.TIER_DESKTOP else (30.0 if is_large else 24.0)
+	var tier_h := 26.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0)
+	var row_gap := 8.0 if _tier != M.TIER_DESKTOP else (14.0 if is_large else 10.0)
+	var sec_gap := 24.0 if _tier != M.TIER_DESKTOP else (38.0 if is_large else 28.0)
+	var t_gap := 5.0 if not is_large else 8.0
 	var tw := floorf((pill_area_w - t_gap * 3.0) / 4.0)
 
 	_amb_rects.clear()
@@ -402,7 +414,7 @@ func _compute_layout() -> void:
 	y_cur += tier_h + sec_gap
 
 	# Section 2: Visual quality mode (2 pills)
-	var qh := 26.0 if _is_compact else 32.0
+	var qh := tier_h
 	var qw := floorf((pill_area_w - t_gap) * 0.5)
 	_qual_rects.clear()
 	for i in range(QUALITY_MODES.size()):
@@ -414,23 +426,26 @@ func _compute_layout() -> void:
 	y_cur += qh + sec_gap
 
 	# Section 3: AI Resident Gateway (header + resident selector + token controls)
-	y_cur += 28.0 if _is_compact else 38.0
-	var sel_h := 26.0 if _is_compact else 32.0
-	var arr_w := 26.0 if _is_compact else 30.0
+	y_cur += 26.0 if _tier != M.TIER_DESKTOP else (38.0 if is_large else 30.0)
+	var sel_h := tier_h
+	var arr_w := 26.0 if not is_large else 30.0
 	_res_prev_rect = Rect2(ix, y_cur, arr_w, sel_h)
 	_res_next_rect = Rect2(ix + iw - arr_w, y_cur, arr_w, sel_h)
 	y_cur += sel_h + row_gap
 
-	var act_h := 28.0 if _is_compact else 32.0
-	var rev_w := 66.0 if _is_compact else 74.0
-	var iss_w := 94.0 if _is_compact else 104.0
+	var act_h := 26.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0)
+	var rev_w := 66.0 if not is_large else 74.0
+	var iss_w := 94.0 if not is_large else 104.0
 	_revoke_rect = Rect2(ix + iw - rev_w, y_cur, rev_w, act_h)
-	_issue_rect = Rect2(_revoke_rect.position.x - iss_w - (6.0 if _is_compact else 8.0), y_cur, iss_w, act_h)
+	_issue_rect = Rect2(_revoke_rect.position.x - iss_w - (6.0 if not is_large else 8.0), y_cur, iss_w, act_h)
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			close_modal(); accept_event(); return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -495,28 +510,28 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
-	var pad := 10.0 if _is_compact else 16.0
+	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 760.0 and size.y >= 480.0)
+	var pad := 10.0 if not is_large else 16.0
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 
 	# Clean Header: Rainbow emblem + 10px gap + title + close button on ONE centerline
 	var hdr_y := py + pad
-	var hdr_h := 24.0 if _is_compact else 30.0
-	var emb_h := 10.0 if _is_compact else 14.0
+	var hdr_h := 24.0 if not is_large else 30.0
+	var emb_h := 10.0 if not is_large else 14.0
 	var ew := M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(hdr_y + (hdr_h - (emb_h + 4.0)) * 0.5)), emb_h)
-	var title_fsz := 12 if _is_compact else 16
-	M.draw_text(self, f, Vector2(px + pad + ew + (8.0 if _is_compact else 10.0), M.text_baseline_y(hdr_y, hdr_h, title_fsz)), "系统设置", HORIZONTAL_ALIGNMENT_LEFT, -1, title_fsz, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(px + pad + ew + 8.0, M.text_baseline_y(hdr_y, hdr_h, 12)), "系统设置", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	M.draw_lcd_screen(self, _body_rect, false, true)
-	var lpad := 10.0 if _is_compact else 16.0
+	var lpad := 10.0 if not is_large else 16.0
 	var ix := _body_rect.position.x + lpad
 	var iw := _body_rect.size.x - lpad * 2.0
-	var sec_gap := 26.0 if _is_compact else 38.0
+	var sec_gap := 24.0 if _tier != M.TIER_DESKTOP else (38.0 if is_large else 28.0)
 
 	# === Section 1: Audio ===
-	var sec1_y := _body_rect.position.y + (14.0 if _is_compact else 20.0)
-	var sec1_h := 14.0 if _is_compact else 18.0
+	var sec1_y := _body_rect.position.y + (12.0 if _tier != M.TIER_DESKTOP else (20.0 if is_large else 16.0))
+	var sec1_h := 14.0 if not is_large else 18.0
 	M.draw_icon(self, Vector2(ix, roundf(sec1_y + (sec1_h - 12.0) * 0.5)), "music", 12)
 	M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(sec1_y, sec1_h, 12)), "声音", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
@@ -555,23 +570,23 @@ func _draw() -> void:
 		M.draw_hairline(self, ix, hl2_y, iw)
 
 	# === Section 3: AI Resident Gateway ===
-	var sec3_y := _res_prev_rect.position.y - (28.0 if _is_compact else 38.0)
-	var sec3_h := 20.0 if _is_compact else 24.0
+	var sec3_y := _res_prev_rect.position.y - (26.0 if _tier != M.TIER_DESKTOP else (38.0 if is_large else 30.0))
+	var sec3_h := 20.0 if not is_large else 24.0
 	M.draw_icon(self, Vector2(ix, roundf(sec3_y + (sec3_h - 12.0) * 0.5)), "key_token", 12)
 	M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(sec3_y, sec3_h, 12)), "伙伴接入", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	var gw_on := _gateway_listening()
 	var gw_port := _gateway_port()
 	var gw_lbl := ("端口 %d · 在线" % gw_port) if (gw_on and gw_port > 0) else (("端口 %d · 待机" % gw_port) if gw_port > 0 else "待机")
-	var gw_min_w := 120.0 if _is_compact else 136.0
-	var gw_w := clampf(maxf(gw_min_w, M.measure_text_px(gw_lbl, 12) + 8.0 + 6.0 + 22.0), gw_min_w, iw * 0.62)
+	var gw_min_w := 120.0 if not is_large else 136.0
+	var gw_w := clampf(maxf(gw_min_w, M.measure_text_px(gw_lbl, 12) + 6.0 + 6.0 + 22.0), gw_min_w, iw * 0.62)
 	var gw_r := Rect2(ix + iw - gw_w, sec3_y, gw_w, sec3_h)
 	M._draw_round_box(self, gw_r, Color("#EDF6EE") if gw_on else Color("#F2EDE0"), Color("#A9D2B2") if gw_on else M.COL_RULE, 1, int(roundf(sec3_h * 0.48)))
 	var gw_txt := M.fit_text_px(gw_lbl, gw_r.size.x - 28.0, 12)
-	var gw_unit_w := 8.0 + 6.0 + M.measure_text_px(gw_txt, 12)
+	var gw_unit_w := 6.0 + 6.0 + M.measure_text_px(gw_txt, 12)
 	var gw_ux := roundf(gw_r.position.x + maxf(8.0, (gw_r.size.x - gw_unit_w) * 0.5))
-	M.draw_led(self, Vector2(gw_ux, roundf(gw_r.position.y + (gw_r.size.y - 8.0) * 0.5)), gw_on)
-	M.draw_text(self, f, Vector2(gw_ux + 14.0, M.text_baseline_y(gw_r.position.y, gw_r.size.y, 12)), gw_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if gw_on else M.COL_SCREEN_DIM)
+	M.draw_led(self, Vector2(gw_ux, roundf(gw_r.position.y + (gw_r.size.y - 6.0) * 0.5)), gw_on)
+	M.draw_text(self, f, Vector2(gw_ux + 12.0, M.text_baseline_y(gw_r.position.y, gw_r.size.y, 12)), gw_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if gw_on else M.COL_SCREEN_DIM)
 
 	# Resident Selector Row
 	var sel_rid := _selected_resident_id()
@@ -584,8 +599,9 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _res_next_rect, "chevron_right", "", "normal", _kstate.is_pressed("res_next"), _kstate.is_hovered("res_next"))
 	var mid_r := Rect2(_res_prev_rect.end.x + 6.0, _res_prev_rect.position.y, _res_next_rect.position.x - _res_prev_rect.end.x - 12.0, sel_face_h)
 	M.draw_cozy_card(self, mid_r, Color("#FAF6EA"), M.COL_RULE, Color(0, 0, 0, 0), 2.5)
-	M.draw_led(self, Vector2(mid_r.position.x + 12.0, roundf(mid_r.position.y + (mid_r.size.y - 8.0) * 0.5)), is_online)
-	M.draw_text(self, f, Vector2(mid_r.position.x + 26.0, M.text_baseline_y(mid_r.position.y, mid_r.size.y, 12)), M.fit_text_px("%s · %s" % [sel_nm, st_zh], mid_r.size.x - 36.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_icon(self, Vector2(mid_r.position.x + 10.0, roundf(mid_r.position.y + (mid_r.size.y - 12.0) * 0.5)), "users", 12)
+	M.draw_led(self, Vector2(mid_r.position.x + 26.0, roundf(mid_r.position.y + (mid_r.size.y - 6.0) * 0.5)), is_online)
+	M.draw_text(self, f, Vector2(mid_r.position.x + 38.0, M.text_baseline_y(mid_r.position.y, mid_r.size.y, 12)), M.fit_text_px("%s · %s" % [sel_nm, st_zh], mid_r.size.x - 46.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	# Token Status (STRICTLY masked — never reveals raw token plaintext on screen!) + Issue / Revoke Keycaps
 	var mask_w := _issue_rect.position.x - ix - 8.0

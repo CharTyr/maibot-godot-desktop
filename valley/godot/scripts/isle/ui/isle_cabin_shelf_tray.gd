@@ -71,14 +71,17 @@ func get_panel_rect() -> Rect2:
 func open_tray(
 	p_title: String,
 	p_department: String,
-	p_entries: Array[Dictionary],
+	p_entries: Array,
 	p_anchor_ui: Vector2,
 	p_wallet_total: int,
 	p_on_buy: Callable = Callable()
 ) -> void:
 	title = p_title
 	department = p_department
-	entries = p_entries
+	entries.clear()
+	for raw_e in p_entries:
+		if raw_e is Dictionary:
+			entries.append(raw_e as Dictionary)
 	wallet_total = p_wallet_total
 	_on_buy_cb = p_on_buy
 	_page = 0

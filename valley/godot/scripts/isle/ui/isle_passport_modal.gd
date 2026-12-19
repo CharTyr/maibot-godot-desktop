@@ -8,6 +8,7 @@ class_name IslePassportModal
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
@@ -25,6 +26,7 @@ var live_portrait_tex: Texture2D = null
 var is_open: bool = false
 var _panel_rect: Rect2 = Rect2()
 var _is_compact: bool = false
+var _tier: int = M.TIER_DESKTOP
 var _close_btn: MBtn
 var _pref_btn: MBtn
 var _suff_btn: MBtn
@@ -54,6 +56,13 @@ func _ready() -> void:
 	_suff_btn = MBtn.new("sparkle", "换后缀", "normal", Vector2(104, 32), false, "换后缀")
 	_suff_btn.pressed.connect(_cycle_suffix)
 	add_child(_suff_btn)
+	resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func setup(p_db: IsleContentDBScript, p_onb: IsleOnboardingScript, p_miles: IsleNookMilesScript, p_wallet: IsleWalletScript) -> void:
@@ -73,6 +82,8 @@ func open_modal() -> void:
 	is_open = true
 	visible = true
 	_compute_layout()
+	IsleMotionScript.animate_modal_open(self)
+	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
 
@@ -80,8 +91,9 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
-	visible = false
-	closed.emit()
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		closed.emit()
+	)
 
 
 func get_panel_rect() -> Rect2:
@@ -138,6 +150,7 @@ func _cycle_prefix() -> void:
 		return
 	var idx := nook_miles.unlocked_prefixes.find(nook_miles.equipped_prefix)
 	var nxt := nook_miles.unlocked_prefixes[(idx + 1) % nook_miles.unlocked_prefixes.size()]
+	ValleyPocketUiTheme.play_sfx("tab", self)
 	title_changed.emit(nxt, nook_miles.equipped_suffix)
 	queue_redraw()
 
@@ -147,6 +160,7 @@ func _cycle_suffix() -> void:
 		return
 	var idx := nook_miles.unlocked_suffixes.find(nook_miles.equipped_suffix)
 	var nxt := nook_miles.unlocked_suffixes[(idx + 1) % nook_miles.unlocked_suffixes.size()]
+	ValleyPocketUiTheme.play_sfx("tab", self)
 	title_changed.emit(nook_miles.equipped_prefix, nxt)
 	queue_redraw()
 
@@ -155,57 +169,54 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := minf(508.0 if _is_compact else 660.0, vs.x - 16.0)
-	var ph := minf(324.0 if _is_compact else 412.0, vs.y - 16.0)
+	_tier = M.ui_tier(vs)
+	_is_compact = (_tier == M.TIER_TINY)
+	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 760.0 and vs.y >= 460.0)
+	var pw: float = minf(vs.x - 16.0, 512.0 if _is_compact else (588.0 if _tier == M.TIER_WIDE_SHORT else (660.0 if is_large else 606.0)))
+	var ph: float = minf(vs.y - 16.0, 326.0 if _is_compact else (332.0 if _tier == M.TIER_WIDE_SHORT else (412.0 if is_large else 366.0)))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var pad := 12.0 if _is_compact else 20.0
-	var header_h := 36.0 if _is_compact else 50.0
+	var pad := 12.0 if not is_large else 20.0
+	var header_h := 36.0 if not is_large else 50.0
 	var body_y := roundf(py + header_h + 10.0)
 
-	if _is_compact:
-		_close_btn.icon_only = true
-		_close_btn.set_key_size(Vector2(28.0, 26.0))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 28.0), roundf(py + 5.0))
-		_pref_btn.display_label = "换前缀"
-		_suff_btn.display_label = "换后缀"
-		_pref_btn.set_key_size(Vector2(96.0, 28.0))
-		_suff_btn.set_key_size(Vector2(96.0, 28.0))
-		_pref_btn.position = Vector2(roundf(px + 146.0), roundf(py + ph - pad - 28.0))
-		_suff_btn.position = Vector2(roundf(px + 250.0), roundf(py + ph - pad - 28.0))
-	else:
-		_close_btn.icon_only = true
-		_close_btn.set_key_size(Vector2(32.0, 30.0))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 32.0), roundf(py + 10.0))
-		_pref_btn.display_label = "换前缀"
-		_suff_btn.display_label = "换后缀"
-		_pref_btn.set_key_size(Vector2(116.0, 34.0))
-		_suff_btn.set_key_size(Vector2(116.0, 34.0))
-		_pref_btn.position = Vector2(roundf(px + 208.0), roundf(py + ph - pad - 34.0))
-		_suff_btn.position = Vector2(roundf(px + 334.0), roundf(py + ph - pad - 34.0))
+	var close_w := 28.0 if not is_large else 32.0
+	var close_h := 24.0 if not is_large else 30.0
+	_close_btn.icon_only = true
+	_close_btn.set_key_size(Vector2(close_w, close_h))
+	_close_btn.position = Vector2(roundf(px + pw - pad - close_w), roundf(py + (header_h - close_h) * 0.5))
 
-	# Left Portrait Column
-	var port_sz := 120.0 if _is_compact else 168.0
-	var left_gap := 6.0 if _is_compact else 8.0
+	# Left Portrait Column (aligned cleanly to bottom margin!)
+	var port_sz := 124.0 if _is_compact else (132.0 if _tier == M.TIER_WIDE_SHORT else (168.0 if is_large else 148.0))
+	var left_gap := 6.0 if not is_large else 8.0
 	_portrait_rect = Rect2(roundf(px + pad), body_y, port_sz, port_sz)
-	var tag_h := 22.0 if _is_compact else 26.0
+	var tag_h := 22.0 if not is_large else 26.0
 	_island_tag_rect = Rect2(_portrait_rect.position.x, _portrait_rect.end.y + left_gap, port_sz, tag_h)
-	var arr_h := 22.0 if _is_compact else 26.0
-	_arrival_pill_rect = Rect2(_portrait_rect.position.x, _island_tag_rect.end.y + left_gap, port_sz, arr_h)
+	var arr_h := 22.0 if not is_large else 26.0
+	_arrival_pill_rect = Rect2(_portrait_rect.position.x, roundf(py + ph - pad - arr_h), port_sz, arr_h)
 
-	# Right Column: Hero Identity Card + 2x2 Rounded Info Cards
-	var ix := roundf(_portrait_rect.end.x + (14.0 if _is_compact else 20.0))
+	# Right Column: Hero Identity Card + 2x2 Rounded Info Cards + Aligned Prefix/Suffix Keycaps
+	var ix := roundf(_portrait_rect.end.x + (12.0 if not is_large else 20.0))
 	var iw := roundf(px + pw - pad - ix)
-	var right_bottom := _pref_btn.position.y - (8.0 if _is_compact else 12.0)
-	var hero_h := 58.0 if _is_compact else 76.0
+	var btn_h := 26.0 if not is_large else 32.0
+	var btn_gap := 8.0 if not is_large else 10.0
+	var btn_w := floorf((iw - btn_gap) * 0.5)
+	_pref_btn.display_label = "换前缀"
+	_suff_btn.display_label = "换后缀"
+	_pref_btn.set_key_size(Vector2(btn_w, btn_h))
+	_suff_btn.set_key_size(Vector2(iw - btn_w - btn_gap, btn_h))
+	_pref_btn.position = Vector2(ix, roundf(py + ph - pad - btn_h))
+	_suff_btn.position = Vector2(ix + btn_w + btn_gap, roundf(py + ph - pad - btn_h))
+
+	var right_bottom := _pref_btn.position.y - (8.0 if not is_large else 12.0)
+	var hero_h := 56.0 if _is_compact else (62.0 if not is_large else 74.0)
 	_hero_card_rect = Rect2(ix, body_y, iw, hero_h)
 
-	var grid_y := _hero_card_rect.end.y + (8.0 if _is_compact else 10.0)
+	var grid_y := _hero_card_rect.end.y + (8.0 if not is_large else 10.0)
 	var grid_h := maxf(80.0, right_bottom - grid_y)
-	var gap := 8.0 if _is_compact else 10.0
+	var gap := 8.0 if not is_large else 10.0
 	var cw := floorf((iw - gap) * 0.5)
 	var ch := floorf((grid_h - gap) * 0.5)
 	_info_card_rects.clear()
@@ -218,6 +229,9 @@ func _compute_layout() -> void:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			close_modal(); accept_event(); return
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT or (mb.button_index == MOUSE_BUTTON_LEFT and not _panel_rect.has_point(mb.position)):
@@ -229,42 +243,32 @@ func _draw() -> void:
 	if not is_open:
 		return
 	_compute_layout()
-	var f := ValleyPocketUiTheme.get_pixel_font()
+	var f := M.get_body_font()
 	if f == null:
 		return
+	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 760.0 and size.y >= 460.0)
 
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
-	M.draw_module_header(self, _panel_rect, "岛民护照", f, _is_compact, _close_btn.position.x, true, true)
+	M.draw_module_header(self, _panel_rect, "住民护照", f, not is_large, _close_btn.position.x, true, is_large)
 
-	# 1. Left Portrait LCD Bay (prefers live clothed player sprite, falls back to preset face!)
+	# 1. Left Portrait LCD Bay (exact integer pixel scale via M.draw_pixel_thumb!)
 	M.draw_lcd_screen(self, _portrait_rect, false, true)
 	var preset := onboarding.player_preset if onboarding != null else "clover"
 	var port_tex: Texture2D = live_portrait_tex
 	if port_tex == null:
 		port_tex = ValleyPocketUiTheme.get_character_face_icon(ValleyCharacterRegistry.get_shared(null), preset)
 	if port_tex != null:
-		var tw := float(maxi(1, port_tex.get_width()))
-		var th := float(maxi(1, port_tex.get_height()))
-		var max_box := _portrait_rect.size.x - (14.0 if _is_compact else 20.0)
-		var sc := floorf(minf(max_box / tw, max_box / th))
-		if sc < 1.0:
-			sc = minf(max_box / tw, max_box / th)
-		var dw := roundf(tw * sc)
-		var dh := roundf(th * sc)
-		draw_texture_rect(
-			port_tex,
-			Rect2(roundf(_portrait_rect.position.x + (_portrait_rect.size.x - dw) * 0.5), roundf(_portrait_rect.position.y + (_portrait_rect.size.y - dh) * 0.5), dw, dh),
-			false
-		)
+		var pad_p := 6.0 if not is_large else 10.0
+		M.draw_pixel_thumb(self, port_tex, _portrait_rect.grow(-pad_p))
 
-	# Dark Oscilloscope Island Badge: optically center [8x8 LED + 7px gap + island_name] as one unit
+	# Dark Oscilloscope Home Badge: optically center [6x6 LED + 6px gap + home_name] as one unit
 	var i_name := onboarding.island_name if onboarding != null else "MaiValley"
 	M.draw_lcd_screen(self, _island_tag_rect, true, false)
-	var led_sz := 8.0
-	var led_gap := 7.0
-	var tag_side_pad := 8.0 if _is_compact else 10.0
+	var led_sz := 6.0
+	var led_gap := 6.0
+	var tag_side_pad := 8.0
 	var max_tag_w := maxf(16.0, _island_tag_rect.size.x - tag_side_pad * 2.0 - led_sz - led_gap)
 	var disp_in := M.fit_text_px(i_name, max_tag_w, 12)
 	var itw := M.measure_text_px(disp_in, 12)
@@ -288,7 +292,7 @@ func _draw() -> void:
 
 	# 2. Right Hero Identity Card (Name + Golden Title Pill Badge, zero colons!)
 	var p_name := onboarding.player_name if onboarding != null else "麦麦"
-	var title_s := nook_miles.get_full_title() if nook_miles != null else "初来乍到的岛民"
+	var title_s := nook_miles.get_full_title() if nook_miles != null else "初来乍到的住民"
 	var fruit_s := db.get_item_name(onboarding.native_fruit) if (db != null and onboarding != null) else "苹果"
 	var hemi_s := "南半球" if (onboarding != null and onboarding.hemisphere == "south") else "北半球"
 	var b_m := onboarding.birth_month if onboarding != null else 5
@@ -298,31 +302,30 @@ func _draw() -> void:
 	var miles_s := IsleWalletScript.format_number(wallet.miles) if wallet != null else "0"
 
 	M.draw_cozy_card(self, _hero_card_rect, Color("#FAF6EA"), Color("#D2C7B0"), Color("#DBD2BE"), 4.0)
-	var h_pad := 10.0 if _is_compact else 14.0
-	var pill_h := 22.0 if _is_compact else 26.0
-	var pill_bot := 8.0 if _is_compact else 10.0
+	var h_pad := 10.0 if not is_large else 14.0
+	var pill_h := 22.0 if not is_large else 26.0
+	var pill_bot := 7.0 if not is_large else 10.0
 	var pill_r := Rect2(
 		_hero_card_rect.position.x + h_pad,
 		_hero_card_rect.end.y - pill_h - pill_bot,
 		_hero_card_rect.size.x - h_pad * 2.0,
 		pill_h
 	)
-	var upper_y := _hero_card_rect.position.y + (4.0 if _is_compact else 6.0)
-	var upper_h := maxf(18.0, pill_r.position.y - upper_y - (2.0 if _is_compact else 4.0))
+	var upper_y := _hero_card_rect.position.y + (5.0 if not is_large else 7.0)
+	var upper_h := maxf(16.0, pill_r.position.y - upper_y - (4.0 if not is_large else 6.0))
 	var p_ic := M.get_duotone_icon("passport", 12, false)
 	if p_ic != null:
 		draw_texture(p_ic, Vector2(_hero_card_rect.position.x + h_pad, roundf(upper_y + (upper_h - 12.0) * 0.5)))
-	var name_fsz := 12 if _is_compact else 16
 	M.draw_text(
 		self,
 		f,
-		Vector2(_hero_card_rect.position.x + h_pad + 18.0, M.text_baseline_y(upper_y, upper_h, name_fsz)),
-		M.fit_text_px(p_name, _hero_card_rect.size.x - h_pad * 2.0 - 18.0, name_fsz),
+		Vector2(_hero_card_rect.position.x + h_pad + 18.0, M.text_baseline_y(upper_y, upper_h, 12)),
+		M.fit_text_px(p_name, _hero_card_rect.size.x - h_pad * 2.0 - 18.0, 12),
 		HORIZONTAL_ALIGNMENT_LEFT,
 		-1,
-		name_fsz,
+		12,
 		M.COL_INK_DEEP,
-		not _is_compact
+		true
 	)
 	M.draw_badge_pill(self, pill_r, "sparkle", title_s, Color("#FBF1CF"), Color("#D6B668"), M.COL_INK_DEEP, false)
 

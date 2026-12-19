@@ -1,10 +1,12 @@
 extends Control
 class_name IsleToolRingUi
-## Cozy Rounded MaiBot Millennium 8-slot Radial Tool Ring UI.
-## Displays real 3D baked tool thumbnails arranged around a central dot-matrix LCD preview disc,
-## with color-coded durability meters and Mint highlight on the currently equipped tool.
+## Cozy Rounded MaiBot Millennium 8-slot Radial Tool Ring UI:
+## - True 3-tier pixel viewport scaling (`M.ui_tier`), crisp integer durability meter per slot
+## - Unoccluded Coral directional pointer between hub & hovered/equipped slot
+## - Full `M.KeycapState` hover/press feedback + 1..8 / Arrow / Enter / Esc keyboard navigation.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleToolRingScript = preload("res://scripts/isle/player/isle_tool_ring.gd")
@@ -20,17 +22,24 @@ var thumb_baker: Variant = null
 
 var is_open: bool = false
 var _hover_idx: int = -1
+var _focus_idx: int = -1
+var _ui_tier: int = M.TIER_DESKTOP
 var _center_pos: Vector2 = Vector2.ZERO
-var _ring_radius: float = 112.0
+var _ring_radius: float = 104.0
 var _slot_radius: float = 28.0
-var _center_radius: float = 52.0
+var _center_radius: float = 48.0
 var _slot_centers: Array[Vector2] = []
+var _slot_rects: Array[Rect2] = []
+var _hub_rect: Rect2 = Rect2()
+var _kstate: M.KeycapState = M.KeycapState.new()
 
 
 func _ready() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	resized.connect(_compute_layout)
 
 
 func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_ring: IsleToolRingScript, p_baker: Variant = null) -> void:
@@ -46,7 +55,16 @@ func open_ring() -> void:
 	is_open = true
 	visible = true
 	_hover_idx = -1
+	_focus_idx = -1
+	if tool_ring != null and pockets != null:
+		for i in range(IsleToolRingScript.RING_SIZE):
+			var ps0 := tool_ring.resolve_pocket_slot_for_ring(i, pockets)
+			if ps0 >= 0 and ps0 == pockets.equipped_slot:
+				_focus_idx = i
+				break
+	_kstate.reset(self)
 	_compute_layout()
+	IsleMotionScript.animate_modal_open(self, 0.145)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
@@ -55,8 +73,10 @@ func close_ring() -> void:
 	if not is_open:
 		return
 	is_open = false
-	visible = false
-	closed.emit()
+	_kstate.reset(self)
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		closed.emit()
+	)
 
 
 func get_panel_rect() -> Rect2:
@@ -69,140 +89,229 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	var compact := (vs.x <= 760.0 or vs.y <= 480.0)
-	_ring_radius = 84.0 if compact else 126.0
-	_slot_radius = 28.0 if compact else 36.0
-	_center_radius = 44.0 if compact else 60.0
+	_ui_tier = M.ui_tier(vs)
+	var is_hi_raw := (vs.x >= 960.0 and vs.y >= 600.0)
+	if is_hi_raw:
+		_ring_radius = 128.0
+		_slot_radius = 34.0
+		_center_radius = 58.0
+	elif _ui_tier == M.TIER_DESKTOP:
+		_ring_radius = 106.0
+		_slot_radius = 28.0
+		_center_radius = 50.0
+	else:
+		_ring_radius = 94.0
+		_slot_radius = 25.0
+		_center_radius = 44.0
 	_center_pos = Vector2(roundf(vs.x * 0.5), roundf(vs.y * 0.5))
 	_slot_centers.clear()
+	_slot_rects.clear()
 	for i in range(IsleToolRingScript.RING_SIZE):
 		var ang := -PI * 0.5 + float(i) * TAU / float(IsleToolRingScript.RING_SIZE)
-		_slot_centers.append(Vector2(
+		var sc := Vector2(
 			roundf(_center_pos.x + cos(ang) * _ring_radius),
 			roundf(_center_pos.y + sin(ang) * _ring_radius)
-		))
+		)
+		_slot_centers.append(sc)
+		_slot_rects.append(Rect2(roundf(sc.x - _slot_radius), roundf(sc.y - _slot_radius), roundf(_slot_radius * 2.0), roundf(_slot_radius * 2.0)))
+	_hub_rect = Rect2(
+		roundf(_center_pos.x - _center_radius),
+		roundf(_center_pos.y - _center_radius * 0.68),
+		roundf(_center_radius * 2.0),
+		roundf(_center_radius * 1.36)
+	)
+
+
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {"hub": _hub_rect}
+	for i in range(_slot_rects.size()):
+		hits["slot_%d" % i] = _slot_rects[i]
+	return hits
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseMotion:
 		var mp := (event as InputEventMouseMotion).position
 		var hi := -1
-		for i in range(_slot_centers.size()):
-			if mp.distance_to(_slot_centers[i]) <= _slot_radius + 4.0:
+		for i in range(_slot_rects.size()):
+			if _slot_rects[i].has_point(mp):
 				hi = i
 				break
 		if hi != _hover_idx:
 			_hover_idx = hi
+			if hi >= 0:
+				_focus_idx = hi
+				ValleyPocketUiTheme.play_sfx("select", self)
 			queue_redraw()
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			ValleyPocketUiTheme.play_sfx("close", self)
 			close_ring()
 			accept_event()
 			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
 		var mp := mb.position
-		for i in range(_slot_centers.size()):
-			if mp.distance_to(_slot_centers[i]) <= _slot_radius + 4.0:
+		for i in range(_slot_rects.size()):
+			if _slot_rects[i].has_point(mp):
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 				ring_slot_chosen.emit(i)
 				close_ring()
 				accept_event()
 				return
-		if mp.distance_to(_center_pos) <= _center_radius:
+		if _hub_rect.has_point(mp):
+			ValleyPocketUiTheme.play_sfx("tab", self)
 			unequip_requested.emit()
 			close_ring()
 			accept_event()
 			return
+		ValleyPocketUiTheme.play_sfx("close", self)
 		close_ring()
 		accept_event()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_open:
+		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		var kc := (event as InputEventKey).keycode
+		if kc >= KEY_1 and kc <= KEY_8:
+			var idx := kc - KEY_1
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			ring_slot_chosen.emit(idx)
+			close_ring()
+			get_viewport().set_input_as_handled()
+			return
+		if kc == KEY_RIGHT or kc == KEY_D or kc == KEY_DOWN or kc == KEY_S:
+			_focus_idx = posmod(_focus_idx + 1, IsleToolRingScript.RING_SIZE)
+			_hover_idx = _focus_idx
+			ValleyPocketUiTheme.play_sfx("select", self)
+			queue_redraw()
+			get_viewport().set_input_as_handled()
+			return
+		if kc == KEY_LEFT or kc == KEY_A or kc == KEY_UP or kc == KEY_W:
+			_focus_idx = posmod(_focus_idx - 1, IsleToolRingScript.RING_SIZE)
+			_hover_idx = _focus_idx
+			ValleyPocketUiTheme.play_sfx("select", self)
+			queue_redraw()
+			get_viewport().set_input_as_handled()
+			return
+		if kc == KEY_ENTER or kc == KEY_KP_ENTER or kc == KEY_SPACE:
+			if _focus_idx >= 0 and _focus_idx < IsleToolRingScript.RING_SIZE:
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				ring_slot_chosen.emit(_focus_idx)
+			else:
+				unequip_requested.emit()
+			close_ring()
+			get_viewport().set_input_as_handled()
+			return
 
 
 func _draw() -> void:
 	if not is_open or tool_ring == null or pockets == null or db == null:
 		return
 	_compute_layout()
-	var f := ValleyPocketUiTheme.get_pixel_font()
+	var f := M.get_body_font()
 	if f == null:
 		return
 
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.18, 0.16, 0.14, 0.34), true)
 
-	# Pixel-stepped Molded Beige Ring Cartridge Track (zero smooth vector arcs!)
-	var track_w := 16.0 if size.x <= 760.0 else 22.0
-	M.draw_pixel_ring(self, _center_pos, _ring_radius, track_w, Color(0.92, 0.89, 0.82, 0.84), Color(0.35, 0.33, 0.29, 0.72))
+	# Pixel-stepped Molded Beige Ring Cartridge Track
+	var track_w := 16.0 if _ui_tier != M.TIER_DESKTOP else 18.0
+	M.draw_pixel_ring(self, _center_pos, _ring_radius, track_w, Color(0.92, 0.89, 0.82, 0.86), Color(0.35, 0.33, 0.29, 0.72))
 
-	# Coral pixel directional indicator pointing from hub toward hovered/equipped slot
-	var ptr_idx := _hover_idx
-	if ptr_idx < 0:
-		for i in range(IsleToolRingScript.RING_SIZE):
-			var ps0 := tool_ring.resolve_pocket_slot_for_ring(i, pockets)
-			if ps0 >= 0 and ps0 == pockets.equipped_slot:
-				ptr_idx = i
-				break
-	if ptr_idx >= 0 and ptr_idx < _slot_centers.size():
-		var dir_p := (_slot_centers[ptr_idx] - _center_pos).normalized()
-		M.draw_pixel_pointer(self, _center_pos, dir_p, _center_radius + 7.0, M.COL_HOT, M.COL_LINE)
-
-	# Central Millennium recessed LCD hub
-	var hub_r := Rect2(
-		roundf(_center_pos.x - _center_radius),
-		roundf(_center_pos.y - _center_radius * 0.72),
-		roundf(_center_radius * 2.0),
-		roundf(_center_radius * 1.44)
-	)
-	M.draw_chassis(self, hub_r, true, M.COL_SHELL)
-	var lcd_r := Rect2(hub_r.position + Vector2(6.0, 6.0), hub_r.size - Vector2(12.0, 12.0))
+	# Central Millennium recessed LCD hub (drawn BEFORE pointer so pointer is NEVER occluded!)
+	var hub_hov := _kstate.is_hovered("hub")
+	var hub_prs := _kstate.is_pressed("hub")
+	M.draw_chassis(self, _hub_rect, true, Color("#EFE8D6") if hub_hov else M.COL_SHELL)
+	var lcd_r := Rect2(_hub_rect.position + Vector2(5.0, 5.0 + (1.0 if hub_prs else 0.0)), _hub_rect.size - Vector2(10.0, 10.0))
 	M.draw_lcd_screen(self, lcd_r, false, true)
 
 	var eq := pockets.get_equipped_item()
 	var eq_id := String(eq.get("id", ""))
+	var active_idx := _hover_idx if _hover_idx >= 0 else _focus_idx
 	var preview_id := eq_id
 	var preview_slot := pockets.equipped_slot
-	if _hover_idx >= 0 and _hover_idx < IsleToolRingScript.RING_SIZE:
-		var ps := tool_ring.resolve_pocket_slot_for_ring(_hover_idx, pockets)
+	if active_idx >= 0 and active_idx < IsleToolRingScript.RING_SIZE:
+		var ps := tool_ring.resolve_pocket_slot_for_ring(active_idx, pockets)
 		if ps >= 0:
 			preview_slot = ps
-			preview_id = tool_ring.ring_slots[_hover_idx]
+			preview_id = tool_ring.ring_slots[active_idx]
 		else:
 			preview_slot = -1
 			preview_id = ""
 
 	if not preview_id.is_empty():
-		var nm := db.get_item_name(preview_id)
-		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, roundf(lcd_r.position.y + lcd_r.size.y * 0.48)), nm, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_SCREEN_INK)
+		var nm := M.fit_text_px(db.get_item_name(preview_id), lcd_r.size.x - 8.0, 12)
+		var r1_h := floorf(lcd_r.size.y * 0.52)
+		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y + 2.0, r1_h, 12)), nm, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_SCREEN_INK)
 		var tier_s := String(db.get_item(preview_id).get("tier", "standard"))
 		var sub := "当前手持" if (preview_slot == pockets.equipped_slot) else ("金色工坊" if tier_s == "golden" else ("轻巧工具" if tier_s == "flimsy" else "常用工具"))
-		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, roundf(lcd_r.position.y + lcd_r.size.y * 0.80)), sub, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_ACCENT_TEXT if preview_slot == pockets.equipped_slot else M.COL_SCREEN_DIM)
+		var sdata := pockets.get_slot(preview_slot) if preview_slot >= 0 else {}
+		var dur_i := int(sdata.get("durability", -1))
+		var max_d := int(db.get_item(preview_id).get("durability", 0))
+		if dur_i >= 0 and max_d > 0:
+			sub = "耐久 %d/%d" % [dur_i, max_d]
+		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y + r1_h, lcd_r.size.y - r1_h - 2.0, 12)), M.fit_text_px(sub, lcd_r.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_ACCENT_TEXT if preview_slot == pockets.equipped_slot else M.COL_SCREEN_DIM)
 	else:
-		var lbl := "收起工具" if not eq_id.is_empty() else "工具轮盘"
-		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, roundf(lcd_r.position.y + lcd_r.size.y * 0.58)), lbl, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_SCREEN_DIM)
+		var lbl := "点此收起" if not eq_id.is_empty() else "工具轮盘"
+		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y, lcd_r.size.y, 12)), M.fit_text_px(lbl, lcd_r.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_INK_DEEP if hub_hov else M.COL_SCREEN_DIM)
 
-	# 8 radial tool keycaps
+	# 8 radial tool keycaps with durability bars & KeycapState feedback
 	for i in range(IsleToolRingScript.RING_SIZE):
-		var sc := _slot_centers[i]
-		var sr := Rect2(roundf(sc.x - _slot_radius), roundf(sc.y - _slot_radius), roundf(_slot_radius * 2.0), roundf(_slot_radius * 2.0))
+		var sr := _slot_rects[i]
 		var pslot := tool_ring.resolve_pocket_slot_for_ring(i, pockets)
 		var iid := tool_ring.ring_slots[i] if pslot >= 0 else ""
 		var is_eq := (pslot >= 0 and pslot == pockets.equipped_slot)
-		var is_hov := (i == _hover_idx)
-
+		var sk := "slot_%d" % i
+		var is_hov := (i == _hover_idx) or _kstate.is_hovered(sk)
+		var is_prs := _kstate.is_pressed(sk)
 		var is_occ := not iid.is_empty()
-		var face: Rect2
+
 		if is_occ:
 			var tone := "mint" if (is_eq or is_hov) else "normal"
-			face = M.draw_keycap(self, sr, tone, false, is_hov)
+			var face := M.draw_keycap(self, sr, tone, is_prs, is_hov)
 			if is_hov or is_eq:
 				M.draw_focus_brackets(self, sr, 0.0, M.COL_HOT)
-			var slot_var := String(pockets.get_slot(pslot).get("variant", ""))
+			if is_eq:
+				M.draw_led(self, Vector2(face.end.x - 8.0, face.position.y + 2.0), true)
+
+			var sdict := pockets.get_slot(pslot)
+			var dur := int(sdict.get("durability", -1))
+			var max_dur := int(db.get_item(iid).get("durability", 0))
+			var has_dur := (dur >= 0 and max_dur > 0)
+			var thumb_box := Rect2(face.position.x + 2.0, face.position.y + 1.0, face.size.x - 4.0, face.size.y - (8.0 if has_dur else 2.0))
+			var slot_var := String(sdict.get("variant", ""))
 			var thumb: Texture2D = thumb_baker.get_thumb(iid, slot_var) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if thumb != null:
-				M.draw_pixel_thumb(self, thumb, face.grow(-2.0))
+				M.draw_pixel_thumb(self, thumb, thumb_box)
 			else:
 				var icon_n := String(db.get_item(iid).get("icon", "tool_ring"))
 				var tex := M.get_duotone_icon(icon_n, 24)
-				draw_texture_rect(tex, Rect2(roundf(face.position.x + (face.size.x - 24.0) * 0.5), roundf(face.position.y + (face.size.y - 24.0) * 0.5), 24.0, 24.0), false)
+				if tex != null:
+					draw_texture(tex, Vector2(roundf(thumb_box.position.x + (thumb_box.size.x - 24.0) * 0.5), roundf(thumb_box.position.y + (thumb_box.size.y - 24.0) * 0.5)))
+
+			# Crisp pixel durability bar along bottom rim of tool keycap
+			if has_dur:
+				var frac := clampf(float(dur) / float(max_dur), 0.0, 1.0)
+				var bar_w := face.size.x - 10.0
+				var bar_r := Rect2(roundf(face.position.x + 5.0), roundf(face.end.y - 6.0), bar_w, 4.0)
+				draw_rect(bar_r, Color("#686054"), true)
+				draw_rect(bar_r.grow(-1.0), M.COL_METER_TRACK, true)
+				var fill_w := maxf(1.0, roundf((bar_w - 2.0) * frac)) if dur > 0 else 0.0
+				if fill_w > 0.0:
+					var d_col := M.COL_METER if frac > 0.45 else (M.COL_GOLD if frac > 0.2 else M.COL_DANGER)
+					draw_rect(Rect2(bar_r.position.x + 1.0, bar_r.position.y + 1.0, fill_w, 2.0), d_col, true)
 		else:
-			face = M.draw_slot_keytile(self, sr, false, false, is_hov, false)
+			M.draw_slot_keytile(self, sr, false, false, is_hov, false)
+
+	# Unoccluded Coral pixel diamond pointer placed cleanly in the radial channel between hub & active slot!
+	if active_idx >= 0 and active_idx < _slot_centers.size():
+		var dir_p := (_slot_centers[active_idx] - _center_pos).normalized()
+		var ptr_dist := _ring_radius - _slot_radius - 6.0
+		M.draw_pixel_pointer(self, _center_pos, dir_p, ptr_dist, M.COL_HOT, M.COL_LINE)

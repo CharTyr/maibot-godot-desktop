@@ -43,6 +43,9 @@ var _bells_bar_rect: Rect2 = Rect2()
 var _sort_btn: MBtn
 var _close_btn: MBtn
 var _is_compact: bool = false
+var _tier: int = M.TIER_DESKTOP
+var _pad: float = 12.0
+var _top_h: float = 40.0
 var _kstate: M.KeycapState = M.KeycapState.new()
 var _pop_elapsed: float = 1.0
 var _pop_animating: bool = false
@@ -67,6 +70,13 @@ func _ready() -> void:
 	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(32, 30), true, "")
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
+	resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_wallet: IsleWalletScript, p_onb: IsleOnboardingScript, p_baker: Variant = null) -> void:
@@ -84,6 +94,8 @@ func open_modal() -> void:
 	_kstate.reset(self)
 	_close_popovers()
 	_compute_layout()
+	IsleMotionScript.animate_modal_open(self)
+	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
 
@@ -164,34 +176,33 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
+	_tier = M.ui_tier(vs)
+	_is_compact = (_tier == M.TIER_TINY)
+	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 840.0 and vs.y >= 500.0)
 	var rows := maxi(2, (pockets.capacity if pockets != null else 20) / 10)
-	var cell := 44.0 if _is_compact else 56.0
-	var gap := 4.0 if _is_compact else 6.0
-	var top_h := 38.0 if _is_compact else 56.0
-	var bot_h := 34.0 if _is_compact else 44.0
-	var pad := 10.0 if _is_compact else 18.0
-	var grid_w := 10.0 * cell + 9.0 * gap
-	var grid_h := float(rows) * cell + float(rows - 1) * gap
-	var pw := minf(vs.x - 16.0, grid_w + pad * 2.0 + 20.0)
-	var ph := minf(vs.y - 12.0, top_h + bot_h + grid_h + pad * 2.0 + 18.0)
-	# Tight fit at 540x360 when 40 slots are unlocked!
-	if _is_compact and rows >= 4:
-		cell = 42.0
-		gap = 3.0
+	var cell := 44.0 if _is_compact else (46.0 if _tier == M.TIER_WIDE_SHORT else (56.0 if is_large else 50.0))
+	var gap := 4.0 if _tier != M.TIER_DESKTOP else (6.0 if is_large else 5.0)
+	var top_h := 36.0 if not is_large else 54.0
+	var bot_h := 32.0 if not is_large else 42.0
+	var pad := 10.0 if not is_large else 18.0
+	if rows >= 4 and not is_large:
+		cell = 42.0 if _is_compact else (44.0 if _tier == M.TIER_WIDE_SHORT else 48.0)
+		gap = 3.0 if _tier != M.TIER_DESKTOP else 4.0
 		top_h = 34.0
 		bot_h = 30.0
-		pad = 8.0
-		grid_w = 10.0 * cell + 9.0 * gap
-		grid_h = float(rows) * cell + float(rows - 1) * gap
-		pw = minf(vs.x - 12.0, grid_w + pad * 2.0 + 16.0)
-		ph = minf(vs.y - 10.0, top_h + bot_h + grid_h + pad * 2.0 + 14.0)
+		pad = 8.0 if _is_compact else 10.0
+	_pad = pad
+	_top_h = top_h
+	var grid_w := 10.0 * cell + 9.0 * gap
+	var grid_h := float(rows) * cell + float(rows - 1) * gap
+	var pw := minf(vs.x - 12.0, grid_w + pad * 2.0 + (16.0 if _is_compact else 20.0))
+	var ph := minf(vs.y - 10.0, top_h + bot_h + grid_h + pad * 2.0 + (14.0 if rows >= 4 and _is_compact else 18.0))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var btn_h := 24.0 if _is_compact else 30.0
-	var btn_y := roundf(py + (7.0 if _is_compact else 12.0))
+	var btn_h := 24.0 if not is_large else 30.0
+	var btn_y := roundf(py + (top_h - btn_h) * 0.5 + 1.0)
 	if _is_compact:
 		_close_btn.icon_only = true
 		_sort_btn.icon_only = true
@@ -202,21 +213,23 @@ func _compute_layout() -> void:
 	else:
 		_close_btn.icon_only = true
 		_sort_btn.icon_only = false
-		_close_btn.set_key_size(Vector2(32.0, btn_h))
-		_sort_btn.set_key_size(Vector2(64.0, btn_h))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 32.0), btn_y)
-		_sort_btn.position = Vector2(roundf(_close_btn.position.x - 72.0), btn_y)
+		var cw_b := 32.0 if is_large else 28.0
+		var sw_b := 64.0 if is_large else 58.0
+		_close_btn.set_key_size(Vector2(cw_b, btn_h))
+		_sort_btn.set_key_size(Vector2(sw_b, btn_h))
+		_close_btn.position = Vector2(roundf(px + pw - pad - cw_b), btn_y)
+		_sort_btn.position = Vector2(roundf(_close_btn.position.x - sw_b - 6.0), btn_y)
 
 	_slot_rects.clear()
 	var gx0 := roundf(px + (pw - grid_w) * 0.5)
-	var gy0 := roundf(py + top_h + (10.0 if _is_compact else 14.0))
+	var gy0 := roundf(py + top_h + (10.0 if not is_large else 14.0))
 	var cap := pockets.capacity if pockets != null else 20
 	for i in range(cap):
 		var col_i := i % 10
 		var row_i := i / 10
 		_slot_rects.append(Rect2(gx0 + float(col_i) * (cell + gap), gy0 + float(row_i) * (cell + gap), cell, cell))
 
-	_bells_bar_rect = Rect2(roundf(px + pad), roundf(py + ph - bot_h - (4.0 if _is_compact else 8.0)), 176.0 if _is_compact else 234.0, bot_h - 4.0)
+	_bells_bar_rect = Rect2(roundf(px + pad), roundf(py + ph - bot_h - (4.0 if not is_large else 8.0)), 170.0 if _is_compact else (204.0 if not is_large else 234.0), bot_h - 4.0)
 
 
 func _open_slot_popover(slot_idx: int) -> void:
@@ -355,6 +368,13 @@ func _collect_hit_rects() -> Dictionary:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			if _popover_open or _bells_pop_open:
+				_close_popovers(); queue_redraw()
+			else:
+				close_modal()
+			accept_event(); return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseMotion:
 		var mp: Vector2 = (event as InputEventMouseMotion).position
@@ -447,13 +467,14 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
-	var pad := 10.0 if _is_compact else 18.0
+	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 840.0 and size.y >= 500.0)
+	var pad := _pad
 	var hx := roundf(_panel_rect.position.x + pad)
-	var hy := roundf(_panel_rect.position.y + (6.0 if _is_compact else 11.0))
+	var hy := roundf(_panel_rect.position.y + ((_top_h - 24.0) * 0.5 if not is_large else 11.0))
 
 	# 4-stripe Millennium retro emblem on top-left
-	var ew: float = M.draw_rainbow_emblem(self, Vector2(hx, hy + (6.0 if _is_compact else 8.0)), 10.0 if _is_compact else 14.0)
-	hx += ew + (6.0 if _is_compact else 10.0)
+	var ew: float = M.draw_rainbow_emblem(self, Vector2(hx, hy + (5.0 if not is_large else 8.0)), 10.0 if not is_large else 14.0)
+	hx += ew + (6.0 if not is_large else 10.0)
 
 	# Clean Millennium Header Title + Conditional Compact Item Inspector Pill (NO fake empty search-box!)
 	var focus_idx := _selected_slot if (_popover_open and _selected_slot >= 0) else (_hover_slot if _hover_slot >= 0 else _selected_slot)
@@ -481,31 +502,31 @@ func _draw() -> void:
 				var price_s := (" · %s G" % IsleWalletScript.format_number(sp)) if sp > 0 else ""
 				item_banner = ("%s ×%d%s%s" % [nm, q, fresh_s, price_s]) if q > 1 else ("%s%s%s" % [nm, fresh_s, price_s])
 
-	var bub_h := 26.0 if _is_compact else 34.0
-	var right_lim := _sort_btn.position.x - (8.0 if _is_compact else 46.0)
+	var bub_h := 24.0 if not is_large else 34.0
+	var right_lim := _sort_btn.position.x - (8.0 if not is_large else 46.0)
 	if focus_iid.is_empty():
-		var fsz := 12 if _is_compact else 16
+		var fsz := 12
 		var ty_h := M.text_baseline_y(hy, bub_h, fsz)
 		M.draw_text(self, f, Vector2(hx, ty_h), "随身口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, M.COL_INK_DEEP, true)
 		if not _is_compact and _sort_btn.position.x - (hx + 110.0) >= 34.0:
-			M.draw_vent_louvers(self, _sort_btn.position.x - 8.0, roundf(hy + 11.0), 6, 12.0)
+			M.draw_vent_louvers(self, _sort_btn.position.x - 8.0, roundf(hy + (bub_h - 12.0) * 0.5), 6, 12.0)
 	else:
-		var bub_w := minf(maxf(132.0, right_lim - hx), 340.0 if not _is_compact else (right_lim - hx))
+		var bub_w := minf(maxf(132.0, right_lim - hx), 340.0 if is_large else (right_lim - hx))
 		var bub_r := Rect2(hx, hy, bub_w, bub_h)
 		M.draw_lcd_screen(self, bub_r, false, false)
 		var tx_start := bub_r.position.x + 8.0
 		var ft := _get_item_thumb(focus_iid, focus_var)
 		if ft != null:
-			var tsz := 24.0 if _is_compact else 32.0
+			var tsz := 32.0 if bub_h >= 34.0 else 16.0
 			M.draw_pixel_thumb(self, ft, Rect2(roundf(bub_r.position.x + 4.0), roundf(bub_r.position.y + (bub_h - tsz) * 0.5), tsz, tsz))
 			tx_start = bub_r.position.x + tsz + 8.0
 		var by_t := M.text_baseline_y(bub_r.position.y, bub_h, 12)
 		M.draw_text(self, f, Vector2(roundf(tx_start), by_t), M.fit_text_px(item_banner, bub_r.end.x - tx_start - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-		if not _is_compact and _sort_btn.position.x - bub_r.end.x >= 34.0:
+		if is_large and _sort_btn.position.x - bub_r.end.x >= 34.0:
 			M.draw_vent_louvers(self, _sort_btn.position.x - 8.0, roundf(hy + 11.0), 6, 12.0)
 
 	# Engraved horizontal chassis groove under header
-	var groove_y := roundf(_panel_rect.position.y + (36.0 if _is_compact else 52.0))
+	var groove_y := roundf(_panel_rect.position.y + _top_h)
 	M.draw_engraved_groove(self, _panel_rect.position.x + 10.0, groove_y, _panel_rect.size.x - 20.0)
 
 	# Deeply Recessed Dot-Matrix LCD Bay holding the 10-column Pocket Matrix
@@ -561,9 +582,9 @@ func _draw() -> void:
 					var show_dot := (st_s != "fresh") or (sd.get("meta", {}) is Dictionary and (sd.get("meta", {}) as Dictionary).has("fresh_u")) or String(fi_s.get("tier", "")) == "raw"
 					if show_dot:
 						var dot_c := Color("#58A452") if st_s == "fresh" else (Color("#E0A43E") if st_s == "aging" else Color("#D95C50"))
-						var dr := Rect2(roundf(face.end.x - 8.0), roundf(face.position.y + 3.0), 5.0, 5.0)
-						draw_rect(Rect2(dr.position.x - 1.0, dr.position.y - 1.0, dr.size.x + 2.0, dr.size.y + 2.0), M.COL_LINE, true)
-						draw_rect(dr, dot_c, true)
+						var dr := Rect2(roundf(face.end.x - 9.0), roundf(face.position.y + 2.0), 7.0, 7.0)
+						M._draw_round_box(self, dr, dot_c, M.COL_LINE, 1, 2)
+						draw_rect(Rect2(dr.position.x + 2.0, dr.position.y + 1.0, 1.0, 1.0), Color("#FFFBF0", 0.85), true)
 
 	# Bottom-Left Warm Recessed Bells Purse Module (balanced visual weight w/ right meter!)
 	M.draw_lcd_screen(self, _bells_bar_rect, false, false)

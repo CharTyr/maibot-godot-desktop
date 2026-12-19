@@ -644,18 +644,19 @@ func _draw() -> void:
 		var rx := _name_edit.position.x
 		M.draw_text(self, f, Vector2(rx, roundf(_name_edit.position.y - 7.0)), "旅客称呼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
-		var m_min: Rect2 = _bday_rects["m_minus"] as Rect2
-		var m_pls: Rect2 = _bday_rects["m_plus"] as Rect2
-		var d_min: Rect2 = _bday_rects["d_minus"] as Rect2
-		var d_pls: Rect2 = _bday_rects["d_plus"] as Rect2
-		M.draw_text(self, f, Vector2(rx, roundf(m_min.position.y - 7.0)), "出生日期", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		var bday_base_y := M.text_baseline_y(m_min.position.y, m_min.size.y, 12)
-		_draw_stepper_key(f, m_min, "-", "bday_m_minus")
-		M.draw_text(self, f, Vector2(m_min.end.x, bday_base_y), "%d月" % chosen_birth_month, HORIZONTAL_ALIGNMENT_CENTER, m_pls.position.x - m_min.end.x, 12, M.COL_INK_DEEP)
-		_draw_stepper_key(f, m_pls, "+", "bday_m_plus")
-		_draw_stepper_key(f, d_min, "-", "bday_d_minus")
-		M.draw_text(self, f, Vector2(d_min.end.x, bday_base_y), "%d日" % chosen_birth_day, HORIZONTAL_ALIGNMENT_CENTER, d_pls.position.x - d_min.end.x, 12, M.COL_INK_DEEP)
-		_draw_stepper_key(f, d_pls, "+", "bday_d_plus")
+		if _bday_rects.has("m_minus"):
+			var m_min: Rect2 = _bday_rects["m_minus"] as Rect2
+			var m_pls: Rect2 = _bday_rects["m_plus"] as Rect2
+			var d_min: Rect2 = _bday_rects["d_minus"] as Rect2
+			var d_pls: Rect2 = _bday_rects["d_plus"] as Rect2
+			M.draw_text(self, f, Vector2(rx, roundf(m_min.position.y - 7.0)), "出生日期", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			var bday_base_y := M.text_baseline_y(m_min.position.y, m_min.size.y, 12)
+			_draw_stepper_key(f, m_min, "-", "bday_m_minus")
+			M.draw_text(self, f, Vector2(m_min.end.x, bday_base_y), "%d月" % chosen_birth_month, HORIZONTAL_ALIGNMENT_CENTER, m_pls.position.x - m_min.end.x, 12, M.COL_INK_DEEP)
+			_draw_stepper_key(f, m_pls, "+", "bday_m_plus")
+			_draw_stepper_key(f, d_min, "-", "bday_d_minus")
+			M.draw_text(self, f, Vector2(d_min.end.x, bday_base_y), "%d日" % chosen_birth_day, HORIZONTAL_ALIGNMENT_CENTER, d_pls.position.x - d_min.end.x, 12, M.COL_INK_DEEP)
+			_draw_stepper_key(f, d_pls, "+", "bday_d_plus")
 
 		if _reset_avatar_rect.size.x > 0.0:
 			M.draw_icon_keycap(self, _reset_avatar_rect, "undo", "恢复默认", "normal", _kstate.is_pressed("reset_avatar"), _kstate.is_hovered("reset_avatar"))

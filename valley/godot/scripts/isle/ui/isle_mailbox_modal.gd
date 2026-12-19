@@ -48,6 +48,7 @@ var _page: int = 0
 var _body_scroll_line: int = 0
 var _body_max_scroll: int = 0
 var _is_compact: bool = false
+var _tier: int = M.TIER_DESKTOP
 var _tab_anim_elapsed: float = 1.0
 var _kstate: M.KeycapState = M.KeycapState.new()
 
@@ -71,6 +72,13 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	set_process(false)
+	resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func setup(p_db: IsleContentDBScript, p_mailbox: IsleMailboxScript, p_baker: Variant = null) -> void:
@@ -118,6 +126,7 @@ func open_modal(initial_tab: int = 0) -> void:
 		_selected_id = ""
 	_compute_layout()
 	set_process(DisplayServer.get_name() != "headless")
+	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
@@ -195,54 +204,56 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := minf(vs.x - 16.0, 516.0 if _is_compact else 772.0)
-	var ph := minf(vs.y - 16.0, 340.0 if _is_compact else 476.0)
+	_tier = M.ui_tier(vs)
+	_is_compact = (_tier != M.TIER_DESKTOP)
+	var is_tiny := (_tier == M.TIER_TINY)
+	var pw: float = minf(vs.x - 16.0, 520.0 if is_tiny else (616.0 if _tier == M.TIER_WIDE_SHORT else (636.0 if vs.x < 820.0 else 772.0)))
+	var ph: float = minf(vs.y - 16.0, 344.0 if is_tiny else (344.0 if _tier == M.TIER_WIDE_SHORT else (396.0 if vs.y < 500.0 else 476.0)))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var pad := 10.0 if _is_compact else 16.0
+	var pad := 10.0 if _tier != M.TIER_DESKTOP else (12.0 if vs.x < 820.0 else 16.0)
 	var hdr_y := py + pad
-	var hdr_h := 24.0 if _is_compact else 30.0
-	var close_w := 26.0 if _is_compact else 32.0
+	var hdr_h := 24.0 if _tier != M.TIER_DESKTOP else 26.0
+	var close_w := 26.0 if is_tiny else 28.0
 	_close_rect = Rect2(px + pw - pad - close_w, hdr_y, close_w, hdr_h)
 
 	# 2-Tab Header aligned on one exact centerline with rainbow emblem, status pills & close keycap
 	_tab_rects.clear()
-	var tx := px + pad + (26.0 if _is_compact else 28.0)
-	var tab_ws := [82.0, 96.0] if _is_compact else [88.0, 104.0]
+	var tx := px + pad + 28.0
+	var tab_ws := [82.0, 96.0] if is_tiny else [86.0, 102.0]
 	for ti in range(TABS.size()):
 		var tw: float = float(tab_ws[ti])
 		_tab_rects.append(Rect2(tx, hdr_y, tw, hdr_h))
-		tx += tw + (6.0 if _is_compact else 8.0)
+		tx += tw + 6.0
 
-	var body_y := hdr_y + hdr_h + (8.0 if _is_compact else 10.0)
+	var body_y := hdr_y + hdr_h + 8.0
 	var body_h := py + ph - pad - body_y
-	var left_w := 200.0 if _is_compact else 296.0
-	var split_gap := 10.0 if _is_compact else 14.0
+	var left_w := 188.0 if is_tiny else (224.0 if _tier == M.TIER_WIDE_SHORT else (234.0 if vs.x < 820.0 else 296.0))
+	var split_gap := 8.0 if is_tiny else 10.0
 	_left_rect = Rect2(px + pad, body_y, left_w, body_h)
 	var right_x := px + pad + left_w + split_gap
 	var right_w := px + pw - pad - right_x
 	_right_rect = Rect2(right_x, body_y, right_w, body_h)
 
-	var sheet_pad := 6.0 if _is_compact else 10.0
-	var rpad := 12.0 if _is_compact else 16.0
-	var footer_h := 42.0 if _is_compact else 50.0
-	var cl_w := 80.0 if _is_compact else 112.0
-	var cl_h := 26.0 if _is_compact else 30.0
+	var sheet_pad := 6.0 if _tier != M.TIER_DESKTOP else 8.0
+	var rpad := 10.0 if is_tiny else 12.0
+	var footer_h := 40.0 if _tier != M.TIER_DESKTOP else 44.0
+	var cl_w := 68.0 if _tier != M.TIER_DESKTOP else 78.0
+	var cl_h := 24.0 if _tier != M.TIER_DESKTOP else 26.0
 	var sheet_end_x := right_x + right_w - sheet_pad
 	var sheet_end_y := body_y + body_h - sheet_pad
 	var btn_y := roundf(sheet_end_y - footer_h + (footer_h - cl_h) * 0.5)
 	_claim_rect = Rect2(sheet_end_x - rpad - cl_w, btn_y, cl_w, cl_h)
-	var all_w := 70.0 if _is_compact else 96.0
-	_claim_all_rect = Rect2(_claim_rect.position.x - all_w - 6.0, btn_y, all_w, cl_h)
+	var all_w := 66.0 if _tier != M.TIER_DESKTOP else 76.0
+	_claim_all_rect = Rect2(_claim_rect.position.x - all_w - 5.0, btn_y, all_w, cl_h)
 	_goto_inbox_rect = Rect2()
 
 	_row_rects.clear()
 	if mailbox != null:
-		var rh := 42.0 if _is_compact else 48.0
-		var pag_reserve := 26.0 if _is_compact else 30.0
+		var rh := 40.0 if _tier != M.TIER_DESKTOP else 44.0
+		var pag_reserve := 26.0
 		var max_r := maxi(1, int(floor((body_h - 14.0 - pag_reserve) / (rh + 4.0))))
 		var total_p := maxi(1, int(ceil(float(mailbox.letters.size()) / float(max_r))))
 		_page = clampi(_page, 0, total_p - 1)
@@ -285,6 +296,9 @@ func _trigger_claim_all() -> void:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			close_modal(); accept_event(); return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -381,16 +395,16 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
-	var pad := 10.0 if _is_compact else 16.0
+	var is_tiny := (_tier == M.TIER_TINY)
+	var pad := 10.0 if _tier != M.TIER_DESKTOP else (12.0 if size.x < 820.0 else 16.0)
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 	var pw := _panel_rect.size.x
 
 	# 2-Tab Header: Rainbow mark + [收件箱] / [每日晨报] + status badges + pure [close] icon on ONE centerline
 	var hdr_y := py + pad
-	var hdr_h := 24.0 if _is_compact else 30.0
-	var emb_h := 10.0 if _is_compact else 14.0
-	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(hdr_y + (hdr_h - (emb_h + 4.0)) * 0.5)), emb_h)
+	var hdr_h := 24.0 if _tier != M.TIER_DESKTOP else 26.0
+	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(hdr_y + (hdr_h - 14.0) * 0.5)), 10.0)
 	for ti in range(TABS.size()):
 		var active := (ti == _active_tab)
 		var tk := "tab_%d" % ti
@@ -405,20 +419,20 @@ func _draw() -> void:
 		)
 
 	var rx_hdr := _close_rect.position.x - 8.0
-	var pill_h := hdr_h - 4.0
+	var pill_h := hdr_h - 2.0
 	var pill_y := roundf(hdr_y + (hdr_h - pill_h) * 0.5)
 	var uncl := mailbox.unclaimed_count() if mailbox != null else 0
 	if uncl > 0:
-		var u_lbl := "%d" % uncl if _is_compact else "%d 待领" % uncl
-		var uw := maxf(46.0 if _is_compact else 82.0, M.measure_text_px(u_lbl, 12) + 40.0)
+		var u_lbl := "%d" % uncl if is_tiny else "%d 待领" % uncl
+		var uw := maxf(48.0 if is_tiny else 86.0, M.measure_text_px(u_lbl, 12) + 46.0)
 		if rx_hdr - uw > _tab_rects[1].end.x + 6.0:
 			rx_hdr -= uw
 			M.draw_badge_pill(self, Rect2(rx_hdr, pill_y, uw, pill_h), "gift", u_lbl, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
 			rx_hdr -= 6.0
 	var unrd := mailbox.unread_count() if mailbox != null else 0
 	if unrd > 0:
-		var r_lbl := "%d" % unrd if _is_compact else "%d 未读" % unrd
-		var rw_u := maxf(46.0 if _is_compact else 82.0, M.measure_text_px(r_lbl, 12) + 40.0)
+		var r_lbl := "%d" % unrd if is_tiny else "%d 未读" % unrd
+		var rw_u := maxf(48.0 if is_tiny else 86.0, M.measure_text_px(r_lbl, 12) + 46.0)
 		if rx_hdr - rw_u > _tab_rects[1].end.x + 6.0:
 			rx_hdr -= rw_u
 			M.draw_badge_pill(self, Rect2(rx_hdr, pill_y, rw_u, pill_h), "mail", r_lbl)
@@ -428,7 +442,7 @@ func _draw() -> void:
 	if _active_tab == 1:
 		_can_click_claim = false
 		_can_click_claim_all = false
-		var body_y := hdr_y + hdr_h + (8.0 if _is_compact else 10.0)
+		var body_y := hdr_y + hdr_h + 8.0
 		var body_h := _panel_rect.end.y - pad - body_y
 		_draw_almanac_tab(f, Rect2(px + pad, body_y + tab_dy, pw - pad * 2.0, body_h))
 	else:
@@ -474,47 +488,46 @@ func _draw_inbox_tab(f: Font, tab_dy: float) -> void:
 		M.draw_text(self, f, Vector2(tx_l, M.text_baseline_y(cf.position.y + 1.0, half_h, 12)), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 		M.draw_text(self, f, Vector2(tx_l, M.text_baseline_y(cf.position.y + half_h - 1.0, half_h, 12)), snd_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_SCREEN_DIM)
 
-	var rh := 42.0 if _is_compact else 48.0
-	var pag_h := 20.0 if _is_compact else 24.0
+	var rh := 40.0 if _tier != M.TIER_DESKTOP else 44.0
+	var pag_h := 20.0 if _tier != M.TIER_DESKTOP else 22.0
 	var max_r := maxi(1, int(floor((_left_rect.size.y - 14.0 - (pag_h + 6.0)) / (rh + 4.0))))
 	_pag_rects = M.draw_pagination_bar(
 		self,
 		Rect2(lr.position.x + 6.0, lr.end.y - pag_h - 4.0, lr.size.x - 12.0, pag_h),
 		_page,
 		maxi(1, int(ceil(float(mailbox.letters.size()) / float(max_r)))),
-		_is_compact,
+		_tier == M.TIER_TINY,
 		_kstate
 	)
 
 	var uncl_total := mailbox.unclaimed_count()
 	if sel_letter.is_empty():
 		M.draw_empty_state(self, lr, "envelope_open", "暂无来信")
-		M.draw_empty_state(self, rr, "mail", "信箱空空的", "岛上寄来的信件与包裹会出现在这里")
+		M.draw_empty_state(self, rr, "mail", "信箱空空的", "家园寄来的信件与包裹会出现在这里")
 		return
 
 	# Right Warm Parchment Stationery Sheet w/ Coral Wax Seal Emblem!
-	var sheet_pad := 6.0 if _is_compact else 10.0
+	var sheet_pad := 6.0 if _tier != M.TIER_DESKTOP else 8.0
 	var sheet_r := Rect2(rr.position.x + sheet_pad, rr.position.y + sheet_pad, rr.size.x - sheet_pad * 2.0, rr.size.y - sheet_pad * 2.0)
 	M.draw_cozy_card(self, sheet_r, Color("#FCF6E6"), Color("#DDD0B4"), Color("#E6DCC6"), 3.5)
 
-	var rpad := 12.0 if _is_compact else 16.0
+	var rpad := 10.0 if _tier == M.TIER_TINY else 12.0
 	var rx := sheet_r.position.x + rpad
-	var title_band_y := sheet_r.position.y + (10.0 if _is_compact else 14.0)
-	var title_band_h := 16.0 if _is_compact else 22.0
-	var snd_band_y := title_band_y + title_band_h + (2.0 if _is_compact else 4.0)
-	var snd_band_h := 16.0 if _is_compact else 18.0
-	var seal_sz := 20.0 if _is_compact else 28.0
+	var title_band_y := sheet_r.position.y + 10.0
+	var title_band_h := 16.0
+	var snd_band_y := title_band_y + title_band_h + 2.0
+	var snd_band_h := 16.0
+	var seal_sz := 20.0 if _tier == M.TIER_TINY else 26.0
 	var seal_r := Rect2(sheet_r.end.x - rpad - seal_sz, roundf(title_band_y + ((snd_band_y + snd_band_h) - title_band_y - seal_sz) * 0.5), seal_sz, seal_sz)
 	M._draw_round_box(self, seal_r, Color("#F8DFD6"), Color("#D97A66"), 1, int(seal_sz * 0.5))
-	var seal_ic_px := 12 if _is_compact else 24
+	var seal_ic_px := 12 if seal_sz < 26.0 else 24
 	M.draw_icon(self, Vector2(seal_r.position.x + (seal_sz - float(seal_ic_px)) * 0.5, seal_r.position.y + (seal_sz - float(seal_ic_px)) * 0.5), "wax_seal", seal_ic_px)
 
 	var head_w := seal_r.position.x - rx - 8.0
 	var text_w := sheet_r.size.x - rpad * 2.0
-	var title_sz := 12 if _is_compact else 16
-	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(title_band_y, title_band_h, title_sz)), M.fit_text_px(String(sel_letter.get("title", "")), head_w, title_sz), HORIZONTAL_ALIGNMENT_LEFT, -1, title_sz, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(title_band_y, title_band_h, 12)), M.fit_text_px(String(sel_letter.get("title", "")), head_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(snd_band_y, snd_band_h, 12)), M.fit_text_px("来自  %s" % String(sel_letter.get("sender", "")), head_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-	var hl_top := snd_band_y + snd_band_h + (8.0 if _is_compact else 10.0)
+	var hl_top := snd_band_y + snd_band_h + 7.0
 	M.draw_dashed_rule(self, rx, hl_top, text_w, Color("#D2C4A8"), Color("#FFFDF6"))
 
 	var att := sel_letter.get("attachment", {}) as Dictionary
@@ -525,13 +538,13 @@ func _draw_inbox_tab(f: Font, tab_dy: float) -> void:
 	_can_click_claim = can_claim
 	_can_click_claim_all = show_claim_all
 
-	var footer_h := (42.0 if _is_compact else 50.0) if show_footer else 0.0
+	var footer_h := (40.0 if _tier != M.TIER_DESKTOP else 44.0) if show_footer else 0.0
 	var footer_top := sheet_r.end.y - footer_h if show_footer else (sheet_r.end.y - rpad)
 
 	# Scrollable Stationery Body with warm horizontal paper rules!
-	var body_top_y := hl_top + 3.0 + (9.0 if _is_compact else 12.0)
-	var line_h := 18.0 if _is_compact else 22.0
-	var avail_h := maxf(line_h, footer_top - body_top_y - (4.0 if _is_compact else 6.0))
+	var body_top_y := hl_top + 10.0
+	var line_h := 18.0 if _tier != M.TIER_DESKTOP else 20.0
+	var avail_h := maxf(line_h, footer_top - body_top_y - 4.0)
 	var vis_lines := maxi(1, int(floor(avail_h / line_h)))
 	var wrapped := M.wrap_text_px(String(sel_letter.get("body", "")), text_w - 10.0, 12)
 	_body_max_scroll = maxi(0, wrapped.size() - vis_lines)
@@ -562,13 +575,13 @@ func _draw_inbox_tab(f: Font, tab_dy: float) -> void:
 	if show_footer:
 		M.draw_hairline(self, rx, footer_top, text_w)
 		var foot_band_h := sheet_r.end.y - footer_top
-		var btn_h := 26.0 if _is_compact else 30.0
+		var btn_h := 24.0 if _tier != M.TIER_DESKTOP else 26.0
 		var btn_y := roundf(footer_top + (foot_band_h - btn_h) * 0.5)
-		var cl_w := 80.0 if _is_compact else 112.0
-		var all_w := 70.0 if _is_compact else 96.0
+		var cl_w := 68.0 if _tier != M.TIER_DESKTOP else 78.0
+		var all_w := 66.0 if _tier != M.TIER_DESKTOP else 76.0
 		_claim_rect = Rect2(sheet_r.end.x - rpad - cl_w, btn_y, cl_w, btn_h)
 		if can_claim:
-			_claim_all_rect = Rect2(_claim_rect.position.x - all_w - 6.0, btn_y, all_w, btn_h)
+			_claim_all_rect = Rect2(_claim_rect.position.x - all_w - 5.0, btn_y, all_w, btn_h)
 		else:
 			_claim_all_rect = Rect2(sheet_r.end.x - rpad - all_w, btn_y, all_w, btn_h)
 
@@ -674,20 +687,19 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	var date_s := "%d月%d日 · 周%s · %s" % [int(dt.get("month", 6)), int(dt.get("day", 15)), wd_s, String(sea_meta["label"])]
 
 	# 1. Newspaper Masthead (leaf icon, title, date string & weather pill on one shared vertical centerline)
-	var mast_h := 24.0 if _is_compact else 30.0
-	var sea_ic_px := 12 if _is_compact else 24
+	var mast_h := 24.0 if _tier != M.TIER_DESKTOP else 26.0
+	var sea_ic_px := 12 if _tier == M.TIER_TINY else 24
 	M.draw_icon(self, Vector2(ix, roundf(iy + (mast_h - float(sea_ic_px)) * 0.5)), String(sea_meta["icon"]), sea_ic_px)
-	var tx_m := ix + float(sea_ic_px) + (6.0 if _is_compact else 8.0)
+	var tx_m := ix + float(sea_ic_px) + 8.0
 	var wt_lbl := String(wt_meta["label"])
-	var wp_w := maxf(68.0 if _is_compact else 78.0, M.measure_text_px(wt_lbl, 12) + 40.0)
-	var wp_h := 20.0 if _is_compact else 26.0
+	var wp_w := maxf(76.0, M.measure_text_px(wt_lbl, 12) + 46.0)
+	var wp_h := 20.0 if _tier != M.TIER_DESKTOP else 22.0
 	var wp_r := Rect2(ix + iw - wp_w, roundf(iy + (mast_h - wp_h) * 0.5), wp_w, wp_h)
 	M.draw_badge_pill(self, wp_r, String(wt_meta["icon"]), wt_lbl, Color("#F4EFE0"), Color("#D6CBB4"), M.COL_INK_DEEP)
 
-	var title_sz := 12 if _is_compact else 16
-	var head_title := "%s晨报" % (iname.substr(0, 4) if iname.length() > 4 else iname)
-	var title_w := M.measure_text_px(head_title, title_sz)
-	M.draw_text(self, f, Vector2(tx_m, M.text_baseline_y(iy, mast_h, title_sz)), head_title, HORIZONTAL_ALIGNMENT_LEFT, -1, title_sz, M.COL_INK_DEEP, true)
+	var head_title := M.fit_text_px("%s · 晨报" % iname, maxf(96.0, (wp_r.position.x - tx_m) * 0.52), 12)
+	var title_w := M.measure_text_px(head_title, 12)
+	M.draw_text(self, f, Vector2(tx_m, M.text_baseline_y(iy, mast_h, 12)), head_title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	var date_x := tx_m + title_w + 10.0
 	var date_max_w := wp_r.position.x - date_x - 8.0
 	if date_max_w >= 44.0:
@@ -730,8 +742,8 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	var r1_max_w := c1_r.size.x - cp * 2.0 - 18.0
 	if meteor_tier > 0:
 		var m_lbl := "流星雨"
-		var m_pw := maxf(76.0, M.measure_text_px(m_lbl, 12) + 40.0)
-		var m_ph := 18.0 if _is_compact else 20.0
+		var m_pw := maxf(82.0, M.measure_text_px(m_lbl, 12) + 46.0)
+		var m_ph := 18.0 if _tier != M.TIER_DESKTOP else 20.0
 		M.draw_badge_pill(self, Rect2(c1_r.end.x - cp - m_pw, roundf(r1_top + (row_h - m_ph) * 0.5), m_pw, m_ph), "meteor", m_lbl, Color("#ECE7F7"), Color("#B6A9DA"), Color("#46396E"))
 		r1_max_w = maxf(40.0, r1_max_w - m_pw - 6.0)
 	M.draw_text(self, f, Vector2(c1_r.position.x + cp + 18.0, M.text_baseline_y(r1_top, row_h, 12)), M.fit_text_px(today_txt, r1_max_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
@@ -748,7 +760,7 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	M.draw_cozy_card(self, c2_r, Color("#F6EFE0"), Color("#DFD4BC"), Color(0, 0, 0, 0), 3.0)
 	var c2_hdr_y := c2_r.position.y + cp
 	M.draw_icon(self, Vector2(c2_r.position.x + cp, roundf(c2_hdr_y + (chdr_h - 12.0) * 0.5)), "flag", 12)
-	M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(c2_hdr_y, chdr_h, 12)), "访客", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(c2_hdr_y, chdr_h, 12)), "家园动态", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var c2_div_y := c2_hdr_y + chdr_h + div_above
 	M.draw_hairline(self, c2_r.position.x + cp, c2_div_y, c2_r.size.x - cp * 2.0)
 
@@ -758,35 +770,22 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 		if bool(ev_obs.get("active", false)):
 			ev_name = String(ev_obs.get("name", ""))
 
-	var vis_names: Array[String] = []
-	if visitors != null and visitors.has_method("get_visitors_today"):
-		var vids: Array = visitors.call("get_visitors_today", cur_dk, hw_dk, hour) as Array
-		for v_id in vids:
-			var vs_id := String(v_id)
-			if not vs_id.is_empty():
-				vis_names.append(db.get_npc_name(vs_id) if db != null else vs_id)
-
 	var v_row_top := c2_div_y + 1.0 + div_below
 	if not ev_name.is_empty():
-		var ev_h := 20.0 if _is_compact else 24.0
+		var ev_h := 20.0 if _tier != M.TIER_DESKTOP else 22.0
 		M.draw_badge_pill(self, Rect2(c2_r.position.x + cp, v_row_top, c2_r.size.x - cp * 2.0, ev_h), "sparkle", "节庆 · %s" % ev_name, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE, false)
-		v_row_top += ev_h + (6.0 if _is_compact else 8.0)
-	if not vis_names.is_empty():
-		var v_txt := "来访 · %s" % "、".join(vis_names)
-		M.draw_icon(self, Vector2(c2_r.position.x + cp, roundf(v_row_top + (row_h - 12.0) * 0.5)), "users", 12)
-		M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(v_row_top, row_h, 12)), M.fit_text_px(v_txt, c2_r.size.x - cp * 2.0 - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
-	elif ev_name.is_empty():
-		M.draw_icon(self, Vector2(c2_r.position.x + cp, roundf(v_row_top + (row_h - 12.0) * 0.5)), "users", 12)
-		M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(v_row_top, row_h, 12)), "无访客", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	else:
+		M.draw_icon(self, Vector2(c2_r.position.x + cp, roundf(v_row_top + (row_h - 12.0) * 0.5)), "sparkle", 12)
+		M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(v_row_top, row_h, 12)), M.fit_text_px("今日微风和煦，适合打理家园", c2_r.size.x - cp * 2.0 - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
-	# Right Card C: Today's Featured Shop Item w/ Real Thumbnail
-	var foot_strip_h := 36.0 if _is_compact else 46.0
+	# Right Card C: Today's Featured Cabin Item w/ Real Thumbnail
+	var foot_strip_h := 36.0 if _tier != M.TIER_DESKTOP else 40.0
 	var c3_h := col_h - foot_strip_h - card_gap
 	var c3_r := Rect2(right_x, col_y, right_w, c3_h)
 	M.draw_cozy_card(self, c3_r, Color("#F6EFE0"), Color("#DFD4BC"), Color(0, 0, 0, 0), 3.0)
 	var c3_hdr_y := c3_r.position.y + cp
 	M.draw_icon(self, Vector2(c3_r.position.x + cp, roundf(c3_hdr_y + (chdr_h - 12.0) * 0.5)), "shop", 12)
-	M.draw_text(self, f, Vector2(c3_r.position.x + cp + 18.0, M.text_baseline_y(c3_hdr_y, chdr_h, 12)), "今日小铺", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(c3_r.position.x + cp + 18.0, M.text_baseline_y(c3_hdr_y, chdr_h, 12)), "管理小屋精选", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var c3_div_y := c3_hdr_y + chdr_h + div_above
 	M.draw_hairline(self, c3_r.position.x + cp, c3_div_y, c3_r.size.x - cp * 2.0)
 
@@ -817,7 +816,7 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 
 	var fx := tbox.end.x + (10.0 if _is_compact else 12.0)
 	var fw := c3_r.end.x - cp - fx
-	var feat_nm := db.get_item_name(feat_id) if db != null else "海岛小物"
+	var feat_nm := db.get_item_name(feat_id) if db != null else "家园小物"
 	var price_txt := "%s G" % IsleWalletScript.format_number(feat_price) if feat_price > 0 else ""
 	var f_line_sp := 18.0 if _is_compact else 20.0
 	if price_txt.is_empty():

@@ -30,12 +30,18 @@ signal claim_golden_can_requested()
 signal closed()
 
 const TABS := [
-	{"id": "tune", "label": "岛歌", "short": "岛歌", "icon": "music"},
-	{"id": "flag", "label": "岛旗", "short": "岛旗", "icon": "flag"},
+	{"id": "tune", "label": "旋律", "short": "旋律", "icon": "music"},
+	{"id": "flag", "label": "旗帜", "short": "旗帜", "icon": "flag"},
 	{"id": "ordinance", "label": "条例", "short": "条例", "icon": "star"},
 	{"id": "infra", "label": "基建", "short": "基建", "icon": "bridge"},
 	{"id": "rating", "label": "星级", "short": "星级", "icon": "star_rating"},
 ]
+const ORDINANCE_EFFECT_ZH: Dictionary = {
+	"beautiful": "花木繁茂 · 减少杂草与垃圾",
+	"early_bird": "晨间更早活跃 · 居民早起",
+	"night_owl": "夜间延长活动 · 居民晚睡",
+	"bell_boom": "买卖与收购价格提升 20%",
+}
 
 const STAR_STAMP_DUR_S: float = 0.180
 const STAR_STAMP_STAGGER_S: float = 0.045
@@ -56,6 +62,7 @@ var _star_anim_t: float = 1.0
 var is_open: bool = false
 var active_tab: String = "tune"
 var _is_compact: bool = false
+var _tier: int = M.TIER_DESKTOP
 
 # Editable working buffers
 var _edit_tune: Array[int] = []
@@ -63,6 +70,9 @@ var _edit_flag: PackedInt32Array = PackedInt32Array()
 var _flag_undo: Array[PackedInt32Array] = []
 var _flag_color_idx: int = 2
 var _flag_tool: String = "pen" # "pen" | "fill"
+var _flag_mirror_x: bool = false
+var _flag_tex_dirty: bool = true
+var _flag_tex: ImageTexture = null
 var _flag_preset_cursor: int = 0
 var _flag_dragging: bool = false
 var _tune_dragging: bool = false
@@ -93,6 +103,13 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func setup(p_db: IsleContentDBScript, p_th: IsleTownHallScript, p_con: IsleConstructionScript, p_wallet: IsleWalletScript, p_vil: IsleVillagersScript, p_baker: Variant = null) -> void:
@@ -123,7 +140,10 @@ func open_modal(initial_tab: String = "tune") -> void:
 	_tune_playing = false
 	_tune_play_step = -1
 	_flag_undo.clear()
+	_flag_tex_dirty = true
 	_kstate.reset(self)
+	if villagers != null and villagers.manager_only and _infra_sub == "plot":
+		_infra_sub = "bridge"
 	if active_tab == "rating":
 		trigger_star_stamp_anim()
 	if town_hall != null:
@@ -135,6 +155,7 @@ func open_modal(initial_tab: String = "tune") -> void:
 		_edit_tune = IsleTownHallScript.DEFAULT_TUNE.duplicate()
 		_edit_flag = IsleTownHallScript.build_preset_flag(0)
 	_compute_layout()
+	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
@@ -143,10 +164,23 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
-	visible = false
 	_tune_playing = false
 	_kstate.reset(self)
-	closed.emit()
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		closed.emit()
+	)
+
+
+func _rebuild_flag_tex_if_needed() -> void:
+	if not _flag_tex_dirty and _flag_tex != null:
+		return
+	_flag_tex_dirty = false
+	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	for y in range(16):
+		for x in range(16):
+			var cidx := clampi(_edit_flag[y * 16 + x] if y * 16 + x < _edit_flag.size() else 0, 0, 15)
+			img.set_pixel(x, y, Color.html(IsleTownHallScript.FLAG_PALETTE_HEX[cidx]))
+	_flag_tex = ImageTexture.create_from_image(img)
 
 
 func set_status(msg: String) -> void:
@@ -190,35 +224,37 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := minf(vs.x - 16.0, 516.0 if _is_compact else 840.0)
-	var ph := minf(vs.y - 16.0, 346.0 if _is_compact else 524.0)
+	_tier = M.ui_tier(vs)
+	_is_compact = (_tier != M.TIER_DESKTOP)
+	var is_tiny := (_tier == M.TIER_TINY)
+	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 860.0 and vs.y >= 540.0)
+	var pw: float = minf(vs.x - 16.0, 520.0 if is_tiny else (616.0 if _tier == M.TIER_WIDE_SHORT else (840.0 if is_large else 636.0)))
+	var ph: float = minf(vs.y - 16.0, 346.0 if is_tiny else (346.0 if _tier == M.TIER_WIDE_SHORT else (524.0 if is_large else 398.0)))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
-	var pad := 10.0 if _is_compact else 16.0
-	var cw := 26.0 if _is_compact else 32.0
-	var ch := 24.0 if _is_compact else 30.0
-	_close_rect = Rect2(px + pw - pad - cw, py + (6.0 if _is_compact else 10.0), cw, ch)
+	var pad := 10.0 if not is_large else 16.0
+	var cw := 26.0 if is_tiny else (32.0 if is_large else 28.0)
+	var ch := 24.0 if not is_large else 30.0
+	_close_rect = Rect2(px + pw - pad - cw, py + (8.0 if not is_large else 10.0), cw, ch)
 
 	_tab_rects.clear()
-	var tab_y := py + (45.0 if _is_compact else 62.0)
-	var tab_h := 22.0 if _is_compact else 28.0
-	var tab_w := 82.0 if _is_compact else 104.0
-	var tab_gap := 6.0 if _is_compact else 8.0
+	var tab_y := py + (42.0 if not is_large else 58.0)
+	var tab_h := 22.0 if _tier != M.TIER_DESKTOP else (28.0 if is_large else 24.0)
+	var tab_gap := 5.0 if is_tiny else (8.0 if is_large else 6.0)
+	var inner_w := pw - pad * 2.0
+	var tab_w := floorf((inner_w - tab_gap * float(TABS.size() - 1)) / float(TABS.size()))
 	for i in range(TABS.size()):
-		_tab_rects.append(Rect2(px + pad + float(i) * (tab_w + tab_gap), tab_y, tab_w, tab_h))
+		var tx := px + pad + float(i) * (tab_w + tab_gap)
+		var cur_tw := tab_w if i < TABS.size() - 1 else (px + pw - pad - tx)
+		_tab_rects.append(Rect2(tx, tab_y, cur_tw, tab_h))
 
-	if _is_compact:
-		var cta_y := py + ph - 38.0
-		var body_y := py + 73.0
-		_body_rect = Rect2(px + 10.0, body_y, pw - 20.0, cta_y - body_y - 7.0)
-		_cta_rect = Rect2(px + pw - 10.0 - 118.0, cta_y, 118.0, 28.0)
-	else:
-		var cta_y := py + ph - 50.0
-		var body_y := py + 98.0
-		_body_rect = Rect2(px + 16.0, body_y, pw - 32.0, cta_y - body_y - 10.0)
-		_cta_rect = Rect2(px + pw - 16.0 - 156.0, cta_y, 156.0, 36.0)
+	var cta_h := 26.0 if _tier != M.TIER_DESKTOP else (34.0 if is_large else 28.0)
+	var cta_w := 116.0 if is_tiny else (156.0 if is_large else 132.0)
+	var cta_y := py + ph - pad - cta_h
+	var body_y := tab_y + tab_h + (6.0 if not is_large else 10.0)
+	_body_rect = Rect2(px + pad, body_y, inner_w, cta_y - body_y - (6.0 if not is_large else 10.0))
+	_cta_rect = Rect2(px + pw - pad - cta_w, cta_y, cta_w, cta_h)
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -236,6 +272,10 @@ func _collect_hit_rects() -> Dictionary:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			ValleyPocketUiTheme.play_sfx("close", self)
+			close_modal(); accept_event(); return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -244,6 +284,10 @@ func _gui_input(event: InputEvent) -> void:
 			_tune_dragging = false
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if active_tab == "flag" and _flag_canvas_rect.has_point(mb.position):
+				_eyedrop_flag_at(mb.position)
+				accept_event(); return
+			ValleyPocketUiTheme.play_sfx("close", self)
 			close_modal()
 			accept_event()
 			return
@@ -357,12 +401,16 @@ func _handle_hit(kind: String, val: Variant) -> void:
 			var t := String(val)
 			if t == "pen" or t == "fill":
 				_flag_tool = t
+			elif t == "mirror":
+				_flag_mirror_x = not _flag_mirror_x
 			elif t == "undo" and not _flag_undo.is_empty():
 				_edit_flag = _flag_undo.pop_back() as PackedInt32Array
+				_flag_tex_dirty = true
 			elif t == "preset":
 				_flag_push_undo()
 				_flag_preset_cursor = (_flag_preset_cursor + 1) % 4
 				_edit_flag = IsleTownHallScript.build_preset_flag(_flag_preset_cursor)
+				_flag_tex_dirty = true
 			queue_redraw()
 		"ord_pick":
 			_sel_ordinance = String(val)
@@ -387,6 +435,16 @@ func _flag_push_undo() -> void:
 		_flag_undo.remove_at(0)
 
 
+func _eyedrop_flag_at(mp: Vector2) -> void:
+	var fx := clampi(int(floor((mp.x - _flag_canvas_rect.position.x) / _flag_cell_px)), 0, 15)
+	var fy := clampi(int(floor((mp.y - _flag_canvas_rect.position.y) / _flag_cell_px)), 0, 15)
+	var idx := fy * 16 + fx
+	if idx >= 0 and idx < _edit_flag.size():
+		_flag_color_idx = clampi(int(_edit_flag[idx]), 0, 15)
+		ValleyPocketUiTheme.play_sfx("press", self)
+		queue_redraw()
+
+
 func _apply_flag_at(mp: Vector2) -> void:
 	var fx := clampi(int(floor((mp.x - _flag_canvas_rect.position.x) / _flag_cell_px)), 0, 15)
 	var fy := clampi(int(floor((mp.y - _flag_canvas_rect.position.y) / _flag_cell_px)), 0, 15)
@@ -394,8 +452,17 @@ func _apply_flag_at(mp: Vector2) -> void:
 	if idx < 0 or idx >= _edit_flag.size():
 		return
 	if _flag_tool == "pen":
+		var changed := false
 		if _edit_flag[idx] != _flag_color_idx:
 			_edit_flag[idx] = _flag_color_idx
+			changed = true
+		if _flag_mirror_x:
+			var midx := fy * 16 + (15 - fx)
+			if _edit_flag[midx] != _flag_color_idx:
+				_edit_flag[midx] = _flag_color_idx
+				changed = true
+		if changed:
+			_flag_tex_dirty = true
 			queue_redraw()
 	else:
 		var old_c := _edit_flag[idx]
@@ -412,6 +479,7 @@ func _apply_flag_at(mp: Vector2) -> void:
 				var nx := c.x + d4.x; var ny := c.y + d4.y
 				if nx >= 0 and nx < 16 and ny >= 0 and ny < 16 and _edit_flag[ny * 16 + nx] == old_c:
 					q.append(Vector2i(nx, ny))
+		_flag_tex_dirty = true
 		queue_redraw()
 
 
@@ -426,7 +494,10 @@ func _set_tune_at(col: int, my: float) -> void:
 		_edit_tune = IsleTownHallScript.DEFAULT_TUNE.duplicate()
 	if _edit_tune[col] != nv:
 		_edit_tune[col] = nv
-		ValleyPocketUiTheme.play_sfx("press", self)
+		if nv != 13 and nv != 14:
+			IsleTownHallScript.play_pitched_note(self, nv, 0.16)
+		else:
+			ValleyPocketUiTheme.play_sfx("press", self)
 		queue_redraw()
 
 
@@ -443,20 +514,21 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
-	var title_s := "服务处"
-	var bal_w := 104.0 if _is_compact else 138.0
-	var bal_r := Rect2(_close_rect.position.x - bal_w - 8.0, _close_rect.position.y + 1.0, bal_w, _close_rect.size.y - 2.0)
-	M.draw_module_header(self, _panel_rect, title_s, f, _is_compact, bal_r.position.x - 8.0, true, not _is_compact)
-
+	var title_s := "居民服务处"
 	var total_b := (wallet.pocket_bells + wallet.abd_bells) if wallet != null else 0
-	M.draw_badge_pill(self, bal_r, "bell_bag", "%s G" % IsleWalletScript.format_number(total_b), Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
+	var bal_txt := "%s G" % IsleWalletScript.format_number(total_b)
+	var bal_w := maxf(104.0, M.measure_text_px(bal_txt, 12) + 46.0)
+	var bal_r := Rect2(_close_rect.position.x - bal_w - 8.0, _close_rect.position.y + 1.0, bal_w, _close_rect.size.y - 2.0)
+	M.draw_module_header(self, _panel_rect, title_s, f, size.x < 860.0, bal_r.position.x - 8.0, true, false)
+
+	M.draw_badge_pill(self, bal_r, "bell_bag", bal_txt, Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	# 5 Tabs (pressed ONLY on live mouse-down!)
 	for i in range(TABS.size()):
 		var td := TABS[i] as Dictionary
 		var is_act := (String(td["id"]) == active_tab)
-		var lbl := String(td["short"] if _is_compact else td["label"])
+		var lbl := String(td["label"])
 		var tk := "tab_%d" % i
 		M.draw_icon_keycap(self, _tab_rects[i], String(td["icon"]), lbl, "mint" if is_act else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
@@ -480,13 +552,13 @@ func _draw() -> void:
 	var foot_icon := "music"
 	var foot_txt := _status_msg
 	var cta_icon := "check"
-	var cta_lbl := "保存岛歌"
+	var cta_lbl := "保存旋律"
 	match active_tab:
 		"tune":
-			cta_lbl = "保存岛歌"
+			cta_lbl = "保存旋律"
 		"flag":
 			foot_icon = "flag"
-			cta_lbl = "升起岛旗"
+			cta_lbl = "升起旗帜"
 		"ordinance":
 			foot_icon = "coin"
 			cta_lbl = "颁布条例"
@@ -514,20 +586,21 @@ func _draw() -> void:
 
 func _draw_tune_tab(f: Font) -> void:
 	M.draw_lcd_screen(self, _body_rect, true, true)
-	var pad := 8.0 if _is_compact else 14.0
-	var top_h := 24.0 if _is_compact else 30.0
+	var is_tiny := (_tier == M.TIER_TINY)
+	var pad := 8.0 if _tier != M.TIER_DESKTOP else 12.0
+	var top_h := 24.0 if _tier != M.TIER_DESKTOP else 26.0
 	var y0 := _body_rect.position.y + 6.0
-	var play_r := Rect2(_body_rect.position.x + pad, y0, 62.0 if _is_compact else 78.0, top_h)
+	var play_r := Rect2(_body_rect.position.x + pad, y0, 62.0 if is_tiny else 72.0, top_h)
 	M.draw_icon_keycap(self, play_r, "music", "停止" if _tune_playing else "试听", "mint" if _tune_playing else "normal", _kstate.is_pressed("tune_play"), _kstate.is_hovered("tune_play"))
 	_hit_boxes.append({"rect": play_r, "kind": "tune_play", "val": true, "hit_key": "tune_play"})
 
 	var presets := db.town_hall_data.get("tune_presets", []) as Array if db != null else []
 	var px_p := play_r.end.x + 8.0
-	var max_p_end := _body_rect.end.x - pad - 80.0
+	var max_p_end := _body_rect.end.x - pad - 82.0
 	for pi in range(mini(3, presets.size())):
 		var pd := presets[pi] as Dictionary
 		var p_nm := String(pd.get("name", "预设"))
-		var pw := roundf(maxf(72.0 if _is_compact else 88.0, M.measure_text_px(p_nm, 12) + 22.0))
+		var pw := roundf(maxf(68.0 if is_tiny else 82.0, M.measure_text_px(p_nm, 12) + 20.0))
 		if px_p + pw > max_p_end:
 			pw = maxf(54.0, max_p_end - px_p)
 		var pr := Rect2(px_p, y0, pw, top_h)
@@ -539,15 +612,15 @@ func _draw_tune_tab(f: Font) -> void:
 	var nv_cur := _edit_tune[_sel_tune_col] if _sel_tune_col < _edit_tune.size() else 7
 	var note_lbl := IsleTownHallScript.NOTE_LABELS[clampi(nv_cur, 0, 15)]
 	var read_s := "%02d · %s" % [_sel_tune_col + 1, note_lbl]
-	M.draw_text(self, f, Vector2(_body_rect.end.x - pad - 104.0, y0 + (17.0 if _is_compact else 20.0)), read_s, HORIZONTAL_ALIGNMENT_RIGHT, 104.0, 12, M.COL_SCOPE_INK)
+	M.draw_text(self, f, Vector2(_body_rect.end.x - pad - 104.0, M.text_baseline_y(y0, top_h, 12)), read_s, HORIZONTAL_ALIGNMENT_RIGHT, 104.0, 12, M.COL_SCOPE_INK)
 
-	# 16 vertical columns (16*45 + 15*4 = 780 desktop; 16*27 + 15*2 = 462 compact!)
-	var col_w := 27.0 if _is_compact else 45.0
-	var col_gap := 2.0 if _is_compact else 4.0
+	# 16 dynamic integer columns sized from _body_rect width
+	var col_gap := 2.0 if is_tiny else 3.0
+	var col_w := floorf((_body_rect.size.x - pad * 2.0 - 15.0 * col_gap) / 16.0)
 	var total_w := 16.0 * col_w + 15.0 * col_gap
 	var gx0 := roundf(_body_rect.position.x + (_body_rect.size.x - total_w) * 0.5)
-	var gy0 := y0 + top_h + (8.0 if _is_compact else 12.0)
-	var col_h := _body_rect.end.y - gy0 - (18.0 if _is_compact else 24.0)
+	var gy0 := y0 + top_h + 8.0
+	var col_h := _body_rect.end.y - gy0 - 18.0
 
 	for ci in range(16):
 		var cx := gx0 + float(ci) * (col_w + col_gap)
@@ -558,7 +631,7 @@ func _draw_tune_tab(f: Font) -> void:
 		draw_rect(cr, Color("#35322E") if ci % 2 == 0 else Color("#3A3732"), true)
 		var nv := _edit_tune[ci] if ci < _edit_tune.size() else 7
 		var frac := float(nv) / 15.0
-		var knob_h := 16.0 if _is_compact else 22.0
+		var knob_h := 16.0 if _tier != M.TIER_DESKTOP else 18.0
 		var ky := roundf(cr.end.y - knob_h - frac * (col_h - knob_h))
 		var kcol := Color("#F08A5D") if nv <= 4 else (Color("#E6B84C") if nv <= 9 else (Color("#8FD6A0") if nv <= 12 else Color("#78C4E4")))
 		var kr := Rect2(cx + 2.0, ky, col_w - 4.0, knob_h)
@@ -573,85 +646,91 @@ func _draw_tune_tab(f: Font) -> void:
 
 func _draw_flag_tab(f: Font) -> void:
 	M.draw_lcd_screen(self, _body_rect, false, true)
-	_flag_cell_px = 11.0 if _is_compact else 18.0
+	_rebuild_flag_tex_if_needed()
+	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 540.0)
+	_flag_cell_px = 18.0 if is_large else (13.0 if _tier == M.TIER_DESKTOP else 11.0)
 	var canvas_sz := _flag_cell_px * 16.0
-	var left_w := 214.0 if _is_compact else 356.0
+	var left_w := canvas_sz + (36.0 if is_large else 28.0)
 	var cx0 := roundf(_body_rect.position.x + (left_w - canvas_sz) * 0.5)
 	var cy0 := roundf(_body_rect.position.y + (_body_rect.size.y - canvas_sz) * 0.5)
 	_flag_canvas_rect = Rect2(cx0, cy0, canvas_sz, canvas_sz)
 	draw_rect(_flag_canvas_rect.grow(2.0), M.COL_LINE, true)
-	for y in range(16):
-		for x in range(16):
-			var cidx := clampi(_edit_flag[y * 16 + x] if y * 16 + x < _edit_flag.size() else 0, 0, 15)
-			var col := Color.html(IsleTownHallScript.FLAG_PALETTE_HEX[cidx])
-			draw_rect(Rect2(cx0 + float(x) * _flag_cell_px, cy0 + float(y) * _flag_cell_px, _flag_cell_px, _flag_cell_px), col, true)
-	# Subtle 1px grid lines
+	if _flag_tex != null:
+		draw_texture_rect(_flag_tex, _flag_canvas_rect, false)
+	# Subtle 1px grid lines (center symmetry axis slightly stronger)
 	for g in range(1, 16):
-		draw_rect(Rect2(cx0 + float(g) * _flag_cell_px, cy0, 1.0, canvas_sz), Color(0.35, 0.33, 0.29, 0.16), true)
-		draw_rect(Rect2(cx0, cy0 + float(g) * _flag_cell_px, canvas_sz, 1.0), Color(0.35, 0.33, 0.29, 0.16), true)
+		var gc := Color(0.35, 0.33, 0.29, 0.28 if g == 8 else 0.14)
+		draw_rect(Rect2(cx0 + float(g) * _flag_cell_px, cy0, 1.0, canvas_sz), gc, true)
+		draw_rect(Rect2(cx0, cy0 + float(g) * _flag_cell_px, canvas_sz, 1.0), gc, true)
 
 	var div_x := _body_rect.position.x + left_w
 	M.draw_hairline(self, div_x, _body_rect.position.y + 10.0, _body_rect.size.y - 20.0, true)
 
-	# Right panel: 8x2 Warm Palette + 4 Tool Keycaps + Live Mini Flagpole Preview (vertically centered!)
-	var rx := div_x + (12.0 if _is_compact else 24.0)
-	var sw := 22.0 if _is_compact else 34.0
-	var sh := 20.0 if _is_compact else 30.0
-	var sg := 4.0 if _is_compact else 6.0
+	# Right panel: 8x2 Warm Palette + 5 Tool Keycaps + Live Mini Flagpole Preview
+	var rx := div_x + (10.0 if not is_large else 20.0)
+	var rw := _body_rect.end.x - rx - (10.0 if not is_large else 20.0)
+	var sg := 4.0 if not is_large else 6.0
+	var sw := floorf((rw - 7.0 * sg) / 8.0)
+	var sh := 20.0 if _tier != M.TIER_DESKTOP else (28.0 if is_large else 24.0)
 	var pal_h := 2.0 * sh + sg
-	var g1 := 12.0 if _is_compact else 18.0
-	var th := 24.0 if _is_compact else 30.0
-	var g2 := 14.0 if _is_compact else 22.0
-	var prev_w := 88.0 if _is_compact else 136.0
-	var prev_h := 56.0 if _is_compact else 88.0
-	var prev_box_h := prev_h + 14.0
+	var g1 := 10.0 if not is_large else 16.0
+	var th := 22.0 if _tier != M.TIER_DESKTOP else (28.0 if is_large else 24.0)
+	var g2 := 10.0 if not is_large else 18.0
+	var prev_h := clampf(_body_rect.size.y - pal_h - g1 - th - g2 - 24.0, 52.0, 88.0)
+	var prev_w := roundf(prev_h * 1.45)
+	var prev_box_h := prev_h + 12.0
 	var total_rh := pal_h + g1 + th + g2 + prev_box_h
 	var ry := roundf(_body_rect.position.y + (_body_rect.size.y - total_rh) * 0.5)
 	for ci in range(16):
 		var sc := ci % 8
 		var sr := ci / 8
 		var r := Rect2(rx + float(sc) * (sw + sg), ry + float(sr) * (sh + sg), sw, sh)
-		draw_rect(r, M.COL_HOT if ci == _flag_color_idx else M.COL_LINE, true)
-		draw_rect(r.grow(-2.0), Color.html(IsleTownHallScript.FLAG_PALETTE_HEX[ci]), true)
-		_hit_boxes.append({"rect": r, "kind": "flag_color", "val": ci})
+		var fk_c := "flag_col_%d" % ci
+		var is_sel_c := (ci == _flag_color_idx)
+		draw_rect(r, M.COL_HOT if is_sel_c else (M.COL_INK if _kstate.is_hovered(fk_c) else M.COL_LINE), true)
+		draw_rect(r.grow(-2.0 if is_sel_c else -1.0), Color.html(IsleTownHallScript.FLAG_PALETTE_HEX[ci]), true)
+		_hit_boxes.append({"rect": r, "kind": "flag_color", "val": ci, "hit_key": fk_c})
 
 	var ty := ry + pal_h + g1
 	var tools := [
 		["pen", "palette", "画笔"],
 		["fill", "roller", "填充"],
+		["mirror", "sliders", "对称"],
 		["undo", "undo", "撤销"],
 		["preset", "stamp", "徽章"],
 	]
-	var tw := 58.0 if _is_compact else 82.0
+	var tg := 4.0 if not is_large else 6.0
+	var tw := floorf((rw - float(tools.size() - 1) * tg) / float(tools.size()))
+	var short_t := (tw < 54.0)
 	for ti in range(tools.size()):
 		var td: Array = tools[ti] as Array
-		var tr := Rect2(rx + float(ti) * (tw + 6.0), ty, tw, th)
-		var is_t := (String(td[0]) == _flag_tool)
+		var tr := Rect2(rx + float(ti) * (tw + tg), ty, tw, th)
+		var tid := String(td[0])
+		var is_t := (tid == _flag_tool) or (tid == "mirror" and _flag_mirror_x)
 		var fk := "flag_tool_%d" % ti
-		M.draw_icon_keycap(self, tr, String(td[1]), String(td[2]), "mint" if is_t else "normal", _kstate.is_pressed(fk), _kstate.is_hovered(fk))
-		_hit_boxes.append({"rect": tr, "kind": "flag_tool", "val": String(td[0]), "hit_key": fk})
+		var tlbl := String(td[2]).left(1) if short_t else String(td[2])
+		M.draw_icon_keycap(self, tr, String(td[1]), tlbl, "mint" if is_t else "normal", _kstate.is_pressed(fk), _kstate.is_hovered(fk))
+		_hit_boxes.append({"rect": tr, "kind": "flag_tool", "val": tid, "hit_key": fk})
 
-	# Mini Flagpole Live Preview
-	var prev_box_w := prev_w + 20.0
+	# Mini Flagpole Live Preview (uses cached _flag_tex!)
+	var prev_box_w := minf(rw, prev_w + 22.0)
 	var prev_r := Rect2(rx, ty + th + g2, prev_box_w, prev_box_h)
-	draw_rect(prev_r, M.COL_RULE, true)
-	draw_rect(prev_r.grow(-1.0), Color("#E3F0F4"), true)
+	M.draw_cozy_card(self, prev_r, Color("#E3F0F4"), M.COL_RULE, Color(0, 0, 0, 0), 2.5)
 	draw_rect(Rect2(prev_r.position.x + 8.0, prev_r.position.y + 6.0, 4.0, prev_r.size.y - 10.0), Color("#876652"), true)
-	var fx0 := prev_r.position.x + 13.0
-	var fy0 := prev_r.position.y + 8.0
-	var p_step_x := (prev_w - 4.0) / 16.0
-	var p_step_y := (prev_h - 4.0) / 16.0
-	for py_i in range(16):
-		for px_i in range(16):
-			var c_i := clampi(_edit_flag[py_i * 16 + px_i], 0, 15)
-			draw_rect(Rect2(fx0 + float(px_i) * p_step_x, fy0 + float(py_i) * p_step_y, ceilf(p_step_x), ceilf(p_step_y)), Color.html(IsleTownHallScript.FLAG_PALETTE_HEX[c_i]), true)
+	if _flag_tex != null:
+		var flag_d_sz := floorf(minf(prev_r.size.x - 20.0, prev_r.size.y - 12.0))
+		draw_texture_rect(_flag_tex, Rect2(prev_r.position.x + 13.0, prev_r.position.y + 6.0, flag_d_sz, flag_d_sz), false)
+	var hint_x := prev_r.end.x + 8.0
+	if _body_rect.end.x - hint_x >= 72.0:
+		M.draw_text(self, f, Vector2(hint_x, M.text_baseline_y(prev_r.position.y, prev_r.size.y, 12)), "右键吸色", HORIZONTAL_ALIGNMENT_LEFT, _body_rect.end.x - hint_x - 8.0, 12, M.COL_SCREEN_DIM)
 
 
 func _draw_ordinance_tab(f: Font) -> void:
 	M.draw_lcd_screen(self, _body_rect, false, true)
+	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 540.0)
 	var ords := db.town_hall_data.get("ordinances", []) as Array if db != null else []
-	var gap := 8.0 if _is_compact else 14.0
-	var pad := 10.0 if _is_compact else 18.0
+	var gap := 8.0 if not is_large else 14.0
+	var pad := 10.0 if not is_large else 18.0
 	var cw := floorf((_body_rect.size.x - pad * 2.0 - gap) * 0.5)
 	var ch := floorf((_body_rect.size.y - pad * 2.0 - gap) * 0.5)
 	var act_o := town_hall.active_ordinance if town_hall != null else ""
@@ -666,34 +745,41 @@ func _draw_ordinance_tab(f: Font) -> void:
 		var is_sel := (oid == _sel_ordinance)
 		var is_act := (oid == act_o)
 		var is_pend := (oid == pend_o)
-		var bg := Color("#E8F6EB") if is_act else (Color("#FFF7E4") if is_sel else Color("#F3EFE2"))
-		var bd := M.COL_HOT if is_sel else (M.COL_METER if is_act else M.COL_RULE)
-		draw_rect(r, bd, true)
-		draw_rect(r.grow(-2.0 if is_sel else -1.0), bg, true)
-		M.draw_led(self, Vector2(r.end.x - 16.0, r.position.y + 10.0), is_act)
+		var ok_key := "ord_%d" % i
+		var is_hov := _kstate.is_hovered(ok_key)
+		var bg := Color("#E8F6EB") if is_act else (Color("#FFF7E4") if is_sel else (Color("#FAF6EB") if is_hov else Color("#F3EFE2")))
+		var bd := M.COL_HOT if is_sel else (M.COL_METER if is_act else (M.COL_LINE if is_hov else M.COL_RULE))
+		M.draw_cozy_card(self, r, bg, bd, Color("#E4DDD0"), 3.0)
+		if is_sel:
+			M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
+		M.draw_led(self, Vector2(r.end.x - 14.0, r.position.y + 9.0), is_act)
 
-		var ic_sz := 12 if _is_compact else 24
+		var ic_sz := 24 if ch >= 110.0 else 12
 		var ic := M.get_duotone_icon(String(od.get("icon", "star")), ic_sz)
-		var name_h := 20.0 if _is_compact else 28.0
-		var pill_h := 22.0 if _is_compact else 26.0
-		var gap_v := 10.0 if _is_compact else 16.0
-		var stack_h := name_h + gap_v + pill_h
-		var sy0 := roundf(r.position.y + (r.size.y - stack_h) * 0.5)
-		var ix := r.position.x + (12.0 if _is_compact else 18.0)
+		var ix := r.position.x + 12.0
+		var name_y := r.position.y + 10.0
+		var name_h := float(maxi(18, ic_sz))
 		if ic != null:
-			draw_texture(ic, Vector2(ix, roundf(sy0 + (name_h - float(ic_sz)) * 0.5)))
-		var tx := ix + (18.0 if _is_compact else 34.0)
-		var nm_fsz := 12 if _is_compact else 15
-		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0, name_h, nm_fsz)), String(od.get("name", "")), HORIZONTAL_ALIGNMENT_LEFT, r.end.x - tx - 24.0, nm_fsz, M.COL_INK_DEEP)
+			draw_texture(ic, Vector2(ix, roundf(name_y + (name_h - float(ic_sz)) * 0.5)))
+		var tx := ix + float(ic_sz) + 8.0
+		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(name_y, name_h, 12)), M.fit_text_px(String(od.get("name", "")), r.end.x - tx - 22.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 
-		var pill_r := Rect2(ix, sy0 + name_h + gap_v, r.size.x - (24.0 if _is_compact else 36.0), pill_h)
+		var desc_s: String = String(ORDINANCE_EFFECT_ZH.get(oid, String(od.get("short", od.get("desc", "")))))
+		var pill_h := 20.0 if not is_large else 24.0
+		var pill_r := Rect2(ix, r.end.y - pill_h - 10.0, r.size.x - 24.0, pill_h)
+		if not desc_s.is_empty():
+			var desc_y := name_y + name_h + 2.0
+			var desc_avail := pill_r.position.y - desc_y - 2.0
+			if desc_avail >= 14.0:
+				M.draw_text(self, f, Vector2(ix, M.text_baseline_y(desc_y, desc_avail, 12)), M.fit_text_px(desc_s, r.size.x - 24.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+
 		if is_act:
 			M.draw_badge_pill(self, pill_r, "check", "生效中", Color("#EDF6EE"), M.COL_METER, M.COL_ACCENT_TEXT)
 		elif is_pend:
 			M.draw_badge_pill(self, pill_r, "sparkle", "次日生效", Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
 		else:
 			M.draw_badge_pill(self, pill_r, "coin", "20,000 G", Color("#FAF5E8"), M.COL_RULE, M.COL_SCREEN_INK)
-		_hit_boxes.append({"rect": r, "kind": "ord_pick", "val": oid})
+		_hit_boxes.append({"rect": r, "kind": "ord_pick", "val": oid, "hit_key": ok_key})
 
 
 func _draw_infra_tab(f: Font) -> void:
@@ -760,22 +846,25 @@ func _draw_infra_tab(f: Font) -> void:
 		var row := i / 3
 		var r := Rect2(_body_rect.position.x + pad + float(col) * (cw + gap), gy0 + float(row) * (ch + gap), cw, ch)
 		var is_sel := (iid == _sel_infra_id)
-		M._draw_round_box(self, r, Color("#FFF7E4") if is_sel else Color("#FAF5E8"), M.COL_HOT if is_sel else M.COL_RULE, 2 if is_sel else 1, 10)
-		var ic_sz := 12 if _is_compact else 24
-		var g_in := 8.0 if _is_compact else 12.0
-		var g_pr := 4.0 if _is_compact else 8.0
-		var stack_h := float(ic_sz) + g_in + 16.0 + g_pr + 16.0
-		var sy0 := roundf(r.position.y + (ch - stack_h) * 0.5)
+		var ipk := "infra_pick_%d" % i
+		var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", _kstate.is_pressed(ipk), _kstate.is_hovered(ipk))
+		if is_sel:
+			M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
+		var ic_sz := 24 if cf.size.y >= 72.0 else 12
+		var g_in := 6.0 if cf.size.y >= 72.0 else 4.0
+		var g_pr := 3.0 if cf.size.y >= 72.0 else 2.0
+		var stack_h := float(ic_sz) + g_in + 15.0 + g_pr + 15.0
+		var sy0 := roundf(cf.position.y + (cf.size.y - stack_h) * 0.5)
 		var ic := M.get_duotone_icon("bridge" if _infra_sub == "bridge" else "hardhat", ic_sz)
 		if ic != null:
-			draw_texture(ic, Vector2(roundf(r.position.x + (cw - float(ic_sz)) * 0.5), sy0))
+			draw_texture(ic, Vector2(roundf(cf.position.x + (cf.size.x - float(ic_sz)) * 0.5), sy0))
 		var nm := String(item.get("name", iid))
 		var nm_y := sy0 + float(ic_sz) + g_in
-		M.draw_text(self, f, Vector2(r.position.x + 4.0, M.text_baseline_y(nm_y, 16.0, 12)), M.fit_text_px(nm, cw - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cw - 8.0, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(cf.position.x + 4.0, M.text_baseline_y(nm_y, 15.0, 12)), M.fit_text_px(nm, cf.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 		var cost_s := "%s G" % IsleWalletScript.format_number(int(item.get("cost", 98000)))
-		var pr_y := nm_y + 16.0 + g_pr
-		M.draw_text(self, f, Vector2(r.position.x + 4.0, M.text_baseline_y(pr_y, 16.0, 12)), cost_s, HORIZONTAL_ALIGNMENT_CENTER, cw - 8.0, 12, M.COL_ACCENT_TEXT)
-		_hit_boxes.append({"rect": r, "kind": "infra_pick", "val": iid})
+		var pr_y := nm_y + 15.0 + g_pr
+		M.draw_text(self, f, Vector2(cf.position.x + 4.0, M.text_baseline_y(pr_y, 15.0, 12)), cost_s, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ON_INK if is_sel else M.COL_ACCENT_TEXT)
+		_hit_boxes.append({"rect": r, "kind": "infra_pick", "val": iid, "hit_key": ipk})
 
 
 func _draw_rating_tab(f: Font) -> void:
@@ -797,15 +886,17 @@ func _draw_rating_tab(f: Font) -> void:
 	var bx := _body_rect.position.x
 	var by := _body_rect.position.y
 	var bw := _body_rect.size.x
-	var pad := 12.0 if _is_compact else 20.0
+	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 540.0)
+	var pad := 12.0 if not is_large else 20.0
 
-	# Region A: Centered 5-Star Stamp Display ($animate STAR_STAMP)
-	var slot_sz := 38.0 if _is_compact else 60.0
-	var slot_gap := 10.0 if _is_compact else 14.0
+	# Region A: Centered 5-Star Stamp Display ($animate STAR_STAMP) with exact 24px integer icons
+	var slot_sz := 38.0 if _tier != M.TIER_DESKTOP else (58.0 if is_large else 44.0)
+	var slot_gap := 10.0 if not is_large else 14.0
 	var total_sw := 5.0 * slot_sz + 4.0 * slot_gap
 	var sx0 := roundf(bx + (bw - total_sw) * 0.5)
-	var sy0 := by + (14.0 if _is_compact else 24.0)
+	var sy0 := by + (10.0 if _tier != M.TIER_DESKTOP else (22.0 if is_large else 14.0))
 	var anim_sec := _star_anim_t * 0.42
+	var star_px := 24
 	for si in range(5):
 		var lit := (si < stars)
 		var sr := Rect2(sx0 + float(si) * (slot_sz + slot_gap), sy0, slot_sz, slot_sz)
@@ -821,10 +912,9 @@ func _draw_rating_tab(f: Font) -> void:
 			M._draw_chamfer_rect(self, ar.position.x, ar.position.y, ar.size.x, ar.size.y, 2.0, Color(0.875, 0.710, 0.325, al))
 			draw_rect(ar.grow(-2.0), Color(1.0, 0.957, 0.808, al), true)
 			draw_rect(Rect2(ar.position.x + 2.0, ar.position.y + 2.0, ar.size.x - 4.0, 2.0), Color(1.0, 0.992, 0.957, al), true)
-			var ic_s := M.get_duotone_icon("star_rating", 12 if _is_compact else 24)
+			var ic_s := M.get_duotone_icon("star_rating", star_px)
 			if ic_s != null:
-				var isz := 18.0 if _is_compact else 28.0
-				draw_texture_rect(ic_s, Rect2(roundf(ar.position.x + (ar.size.x - isz) * 0.5), roundf(ar.position.y + (ar.size.y - isz) * 0.5), isz, isz), false, Color(1.0, 1.0, 1.0, al))
+				draw_texture_rect(ic_s, Rect2(roundf(ar.position.x + (ar.size.x - float(star_px)) * 0.5), roundf(ar.position.y + (ar.size.y - float(star_px)) * 0.5), float(star_px), float(star_px)), false, Color(1.0, 1.0, 1.0, al))
 			if stars >= 5 and si == 4:
 				var fb := M.get_duotone_icon("flower_bell", 12)
 				if fb != null:
@@ -832,39 +922,39 @@ func _draw_rating_tab(f: Font) -> void:
 		else:
 			M._draw_chamfer_rect(self, sr.position.x, sr.position.y, sr.size.x, sr.size.y, 2.0, Color("#C8C0AE"))
 			draw_rect(sr.grow(-1.0), Color("#EAE4D3"), true)
-			var ic_dim := M.get_duotone_icon("star", 12 if _is_compact else 24, false)
+			var ic_dim := M.get_duotone_icon("star", star_px, false)
 			if ic_dim != null:
-				var isz2 := 16.0 if _is_compact else 24.0
-				draw_texture_rect(ic_dim, Rect2(roundf(sr.position.x + (sr.size.x - isz2) * 0.5), roundf(sr.position.y + (sr.size.y - isz2) * 0.5), isz2, isz2), false, Color("#ACA598"))
+				draw_texture_rect(ic_dim, Rect2(roundf(sr.position.x + (sr.size.x - float(star_px)) * 0.5), roundf(sr.position.y + (sr.size.y - float(star_px)) * 0.5), float(star_px), float(star_px)), false, Color("#ACA598"))
 
-	var hl1_y := sy0 + slot_sz + (12.0 if _is_compact else 20.0)
+	var hl1_y := sy0 + slot_sz + (10.0 if not is_large else 18.0)
 	M.draw_hairline(self, bx + pad, hl1_y, bw - pad * 2.0)
 
 	# Region B: Dual-Axis Development (Left) & Scenery (Right) Metrics
 	var mid_x := roundf(bx + bw * 0.5)
 	M.draw_hairline(self, mid_x, hl1_y + 10.0, _body_rect.end.y - hl1_y - 20.0, true)
 
-	var col_pad := 10.0 if _is_compact else 20.0
+	var col_pad := 10.0 if not is_large else 20.0
 	var lx := bx + pad
 	var lw := mid_x - lx - col_pad
 	var rx := mid_x + col_pad
 	var rw := bx + bw - pad - rx
-	var by_m := hl1_y + (12.0 if _is_compact else 20.0)
+	var by_m := hl1_y + (10.0 if not is_large else 18.0)
 
 	# Left: Development
 	var ic_dev := M.get_duotone_icon("hardhat", 12)
 	if ic_dev != null: draw_texture(ic_dev, Vector2(lx, by_m))
 	M.draw_text(self, f, Vector2(lx + 16.0, by_m + 10.0), "建设", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_text(self, f, Vector2(lx + lw - 100.0, by_m + 10.0), "%d / 665" % dev_pts, HORIZONTAL_ALIGNMENT_RIGHT, 100.0, 12, M.COL_ACCENT_TEXT)
-	M.draw_segmented_meter(self, Rect2(lx, by_m + (16.0 if _is_compact else 22.0), lw, 10.0 if _is_compact else 14.0), clampf(float(dev_pts) / 665.0, 0.0, 1.0), 12, Color("#3FAE72"))
+	M.draw_segmented_meter(self, Rect2(lx, by_m + 16.0, lw, 10.0 if not is_large else 14.0), clampf(float(dev_pts) / 665.0, 0.0, 1.0), 12, Color("#3FAE72"))
 
-	var p_h := 26.0 if _is_compact else 36.0
-	var p_gap := 8.0 if _is_compact else 14.0
-	var p1_y := by_m + (36.0 if _is_compact else 54.0)
+	var p1_y := by_m + (34.0 if not is_large else 46.0)
+	var p_avail := _body_rect.end.y - 10.0 - p1_y
+	var p_gap := 6.0 if not is_large else 12.0
+	var p_h := clampf(floorf((p_avail - p_gap * 2.0) / 3.0), 22.0, 34.0)
 	var p2_y := p1_y + p_h + p_gap
 	var p3_y := p2_y + p_h + p_gap
 	var vil_ok := vil_cnt >= 8
-	M.draw_badge_pill(self, Rect2(lx, p1_y, lw, p_h), "users", "岛民 %d/10" % vil_cnt, Color("#EDF6EE") if vil_ok else Color("#F3EFE2"), M.COL_METER if vil_ok else M.COL_RULE, M.COL_ACCENT_TEXT if vil_ok else M.COL_SCREEN_INK)
+	M.draw_badge_pill(self, Rect2(lx, p1_y, lw, p_h), "users", "居民 %d/10" % vil_cnt, Color("#EDF6EE") if vil_ok else Color("#F3EFE2"), M.COL_METER if vil_ok else M.COL_RULE, M.COL_ACCENT_TEXT if vil_ok else M.COL_SCREEN_INK)
 	M.draw_badge_pill(self, Rect2(lx, p2_y, lw, p_h), "bridge", "桥坡 %d" % infra_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 	M.draw_badge_pill(self, Rect2(lx, p3_y, lw, p_h), "sofa", "家具 %d" % furn_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 
@@ -873,7 +963,7 @@ func _draw_rating_tab(f: Font) -> void:
 	if ic_scn != null: draw_texture(ic_scn, Vector2(rx, by_m))
 	M.draw_text(self, f, Vector2(rx + 16.0, by_m + 10.0), "自然", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_text(self, f, Vector2(rx + rw - 100.0, by_m + 10.0), "%d / 450" % scn_pts, HORIZONTAL_ALIGNMENT_RIGHT, 100.0, 12, M.COL_ACCENT_TEXT)
-	M.draw_segmented_meter(self, Rect2(rx, by_m + (16.0 if _is_compact else 22.0), rw, 10.0 if _is_compact else 14.0), clampf(float(scn_pts) / 450.0, 0.0, 1.0), 12, Color("#6BC484"))
+	M.draw_segmented_meter(self, Rect2(rx, by_m + 16.0, rw, 10.0 if not is_large else 14.0), clampf(float(scn_pts) / 450.0, 0.0, 1.0), 12, Color("#6BC484"))
 
 	M.draw_badge_pill(self, Rect2(rx, p1_y, rw, p_h), "leaf", "花木 %d" % flora_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 	M.draw_badge_pill(self, Rect2(rx, p2_y, rw, p_h), "hammer", "手作 %d" % diy_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)

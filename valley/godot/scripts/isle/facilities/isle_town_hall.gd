@@ -23,7 +23,7 @@ const FLAG_PALETTE_HEX: PackedStringArray = [
 # 0..12 = Low G..High E scale; 13 = sustain "—"; 14 = rest "·"; 15 = random playful "?"
 const DEFAULT_TUNE: Array[int] = [3, 5, 7, 13, 10, 8, 7, 13, 5, 7, 8, 10, 7, 13, 14, 14]
 const NOTE_LABELS: PackedStringArray = [
-	"5̣", "6̣", "7̣", "1", "2", "3", "4", "5", "6", "7", "1̇", "2̇", "3̇", "—", "·", "?",
+	"低5", "低6", "低7", "1", "2", "3", "4", "5", "6", "7", "高1", "高2", "高3", "-", "·", "?",
 ]
 const NOTE_SEMITONES: Array[int] = [
 	-5, -3, -1, 0, 2, 4, 5, 7, 9, 11, 12, 14, 16, -99, -99, 7,

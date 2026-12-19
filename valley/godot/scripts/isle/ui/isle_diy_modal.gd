@@ -61,6 +61,7 @@ var _swatch_rects: Array[Dictionary] = []
 var _craft_btn_rect: Rect2 = Rect2()
 var _pag_rects: Dictionary = {}
 var _is_compact: bool = false
+var _tier: int = M.TIER_DESKTOP
 var _kstate: M.KeycapState = M.KeycapState.new()
 
 
@@ -68,6 +69,14 @@ func _ready() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_diy: IsleDiyScript, p_baker: Variant = null, p_catalog: ValleyCatalog = null) -> void:
@@ -98,6 +107,7 @@ func open_modal(p_at_workbench: bool = true, initial_tab: String = "", p_station
 	_kstate.reset(self)
 	_ensure_valid_selection()
 	_compute_layout()
+	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
@@ -211,50 +221,54 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := minf(vs.x - 16.0, 516.0 if _is_compact else 832.0)
-	var ph := minf(vs.y - 16.0, 340.0 if _is_compact else 522.0)
+	_tier = M.ui_tier(vs)
+	_is_compact = (_tier != M.TIER_DESKTOP)
+	var is_tiny := (_tier == M.TIER_TINY)
+	var pw: float = minf(vs.x - 16.0, 520.0 if is_tiny else (616.0 if _tier == M.TIER_WIDE_SHORT else (636.0 if vs.x < 850.0 else 832.0)))
+	var ph: float = minf(vs.y - 16.0, 344.0 if is_tiny else (344.0 if _tier == M.TIER_WIDE_SHORT else (396.0 if vs.y < 520.0 else 522.0)))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var pad := 10.0 if _is_compact else 16.0
-	var hdr_h := 26.0 if _is_compact else 30.0
-	var close_w := 26.0 if _is_compact else 32.0
-	_close_rect = Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h - 2.0 if _is_compact else hdr_h)
-	var filt_w := 28.0 if _is_compact else 68.0
-	_filter_rect = Rect2(_close_rect.position.x - filt_w - 6.0, py + pad, filt_w, _close_rect.size.y)
+	var pad := 10.0 if _tier != M.TIER_DESKTOP else (12.0 if vs.x < 850.0 else 16.0)
+	var hdr_h := 24.0 if _tier != M.TIER_DESKTOP else 26.0
+	var close_w := 26.0 if is_tiny else 28.0
+	_close_rect = Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h)
+	var filt_w := 28.0 if is_tiny else 60.0
+	_filter_rect = Rect2(_close_rect.position.x - filt_w - 6.0, py + pad, filt_w, hdr_h)
 
 	_tab_rects.clear()
 	var ty := py + pad + hdr_h + 6.0
+	var th := 22.0 if _tier != M.TIER_DESKTOP else 24.0
+	var tab_gap := 4.0 if is_tiny else 5.0
+	var inner_w := pw - pad * 2.0
+	var n_tabs := CAT_TABS.size()
+	var tw := floorf((inner_w - tab_gap * float(n_tabs - 1)) / float(n_tabs))
 	var tx := px + pad
-	var th := 22.0 if _is_compact else 26.0
-	for ti in range(CAT_TABS.size()):
-		var tid_l := String(CAT_TABS[ti]["id"])
-		var is_feat := (tid_l == "customize" or tid_l == "cooking")
-		var tw := (58.0 if is_feat else 32.0) if _is_compact else 72.0
-		_tab_rects.append(Rect2(tx, ty, tw, th))
-		tx += tw + (4.0 if _is_compact else 6.0)
+	for ti in range(n_tabs):
+		var cur_tw := tw if ti < n_tabs - 1 else (px + pw - pad - tx)
+		_tab_rects.append(Rect2(tx, ty, cur_tw, th))
+		tx += cur_tw + tab_gap
 
 	var body_y := ty + th + 6.0
 	var body_h := py + ph - pad - body_y
-	var split_gap := 8.0 if _is_compact else 14.0
-	var left_w := 266.0 if _is_compact else minf(454.0, floorf((pw - pad * 2.0 - split_gap) * 0.57))
+	var split_gap := 8.0 if is_tiny else 10.0
+	var left_w := 264.0 if is_tiny else (326.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.54))
 	var right_x := px + pad + left_w + split_gap
 	var right_w := px + pw - pad - right_x
 
-	# Left paginated grid (no cramped 16px scrollbar!)
+	# Left paginated grid (zero cramped scrollbar!)
 	_card_rects.clear()
-	var cols := 3 if _is_compact else 4
-	var rows_vis := 3 if _is_compact else 3
+	var cols := 3 if is_tiny else 4
+	var rows_vis := 3
 	var per_page := cols * rows_vis
-	var gap := 5.0 if _is_compact else 8.0
-	var pag_h := 22.0 if _is_compact else 26.0
-	var inner_x := px + pad + 8.0
-	var inner_y := body_y + 8.0
-	var grid_w := left_w - 16.0
+	var gap := 5.0 if _tier != M.TIER_DESKTOP else 6.0
+	var pag_h := 22.0 if _tier != M.TIER_DESKTOP else 24.0
+	var inner_x := px + pad + 7.0
+	var inner_y := body_y + 7.0
+	var grid_w := left_w - 14.0
 	var cw := floorf((grid_w - gap * float(cols - 1)) / float(cols))
-	var ch := floorf((body_h - 16.0 - pag_h - 6.0 - gap * float(rows_vis - 1)) / float(rows_vis))
+	var ch := floorf((body_h - 14.0 - pag_h - 6.0 - gap * float(rows_vis - 1)) / float(rows_vis))
 
 	if _cat_filter == "customize":
 		var clist := _customizable_pocket_slots()
@@ -276,8 +290,8 @@ func _compute_layout() -> void:
 			var rec := list[s0 + k]
 			_card_rects.append({"rect": Rect2(inner_x + float(c_i) * (cw + gap), inner_y + float(r_i) * (ch + gap), cw, ch), "recipe_id": String(rec["id"])})
 
-	var cta_h := 28.0 if _is_compact else 34.0
-	_craft_btn_rect = Rect2(right_x + 10.0, body_y + body_h - cta_h - 10.0, right_w - 20.0, cta_h)
+	var cta_h := 26.0 if _tier != M.TIER_DESKTOP else 30.0
+	_craft_btn_rect = Rect2(right_x + 10.0, body_y + body_h - cta_h - 8.0, right_w - 20.0, cta_h)
 
 	_batch_rects.clear()
 	_swatch_rects.clear()
@@ -285,9 +299,10 @@ func _compute_layout() -> void:
 		if _selected_cust_slot >= 0 and pockets != null and not pockets.get_slot(_selected_cust_slot).is_empty():
 			var sd := pockets.get_slot(_selected_cust_slot)
 			var vars := IsleCustomizationScript.get_variants_for_item(String(sd.get("id", "")), db, catalog)
-			var sw_sz := 26.0 if _is_compact else 34.0
-			var sw_gap := 6.0 if _is_compact else 8.0
-			var sw_y := body_y + (94.0 if _is_compact else 156.0)
+			var sw_sz := 26.0 if _tier != M.TIER_DESKTOP else 30.0
+			var sw_gap := 6.0
+			var pbox_h := 48.0 if _tier != M.TIER_DESKTOP else 56.0
+			var sw_y := body_y + 10.0 + pbox_h + 30.0
 			var max_cols := maxi(1, int(floor((right_w - 20.0 + sw_gap) / (sw_sz + sw_gap))))
 			for vi in range(vars.size()):
 				var vr := vi / max_cols; var vc := vi % max_cols
@@ -297,9 +312,10 @@ func _compute_layout() -> void:
 				})
 	else:
 		var bw := floorf((right_w - 20.0 - 16.0) / 5.0)
-		var by := _craft_btn_rect.position.y - (24.0 if _is_compact else 28.0) - 6.0
+		var bh := 22.0 if _tier != M.TIER_DESKTOP else 24.0
+		var by := _craft_btn_rect.position.y - bh - 5.0
 		for bi in range(5):
-			_batch_rects.append(Rect2(right_x + 10.0 + float(bi) * (bw + 4.0), by, bw, 22.0 if _is_compact else 26.0))
+			_batch_rects.append(Rect2(right_x + 10.0 + float(bi) * (bw + 4.0), by, bw, bh))
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -326,6 +342,9 @@ func _collect_hit_rects() -> Dictionary:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			close_modal(); accept_event(); return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -427,47 +446,48 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
-	var pad := 10.0 if _is_compact else 16.0
+	var is_tiny := (_tier == M.TIER_TINY)
+	var pad := 10.0 if _tier != M.TIER_DESKTOP else (12.0 if size.x < 850.0 else 16.0)
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 	var pw := _panel_rect.size.x
 	var ph := _panel_rect.size.y
 
-	var hdr_fsz := 12 if _is_compact else 16
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
-	var title := "料理" if station_mode == "stove" else ("手作工坊" if at_workbench else "配方")
-	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, _close_rect.size.y, hdr_fsz)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)
+	var title: String = "料理灶台" if station_mode == "stove" else ("手作工坊" if at_workbench else "配方手帐")
+	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, _close_rect.size.y, 12)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	var cnt_s := "%d/%d" % [diy.learned_recipes.size(), db.recipes.size()]
-	var cnt_w := clampf(M.measure_text_px(cnt_s, 12) + 40.0, 66.0, 108.0)
-	var cnt_right := (_filter_rect.position.x if _cat_filter != "customize" else _close_rect.position.x) - 8.0
+	var cnt_w := clampf(M.measure_text_px(cnt_s, 12) + 46.0, 74.0, 118.0)
+	var cnt_right := (_filter_rect.position.x if _cat_filter != "customize" else _close_rect.position.x) - 6.0
 	M.draw_badge_pill(self, Rect2(cnt_right - cnt_w, py + pad + 1.0, cnt_w, _close_rect.size.y - 2.0), "diy_card", cnt_s)
 
 	if _cat_filter != "customize":
-		M.draw_icon_keycap(self, _filter_rect, "check", "" if _is_compact else "可制", "mint" if _only_craftable else "normal", _kstate.is_pressed("filter"), _kstate.is_hovered("filter"))
+		M.draw_icon_keycap(self, _filter_rect, "check", "" if is_tiny else "可制", "mint" if _only_craftable else "normal", _kstate.is_pressed("filter"), _kstate.is_hovered("filter"))
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	for ti in range(CAT_TABS.size()):
 		var tid := String(CAT_TABS[ti]["id"])
 		var active := (tid == _cat_filter)
 		var tone := "mint" if active else ("gold" if (tid == "customize" and at_workbench) or (tid == "cooking" and station_mode == "stove") else "normal")
-		var tlbl := String(CAT_TABS[ti]["label"]) if (not _is_compact or tid == "customize" or tid == "cooking") else ""
+		var tlbl := String(CAT_TABS[ti]["label"])
 		var tk := "tab_%d" % ti
 		M.draw_icon_keycap(self, _tab_rects[ti], String(CAT_TABS[ti]["icon"]), tlbl, tone, _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
 	var body_y := _tab_rects[0].end.y + 6.0
 	var body_h := py + ph - pad - body_y
-	var split_gap := 8.0 if _is_compact else 14.0
-	var left_w := 266.0 if _is_compact else minf(454.0, floorf((pw - pad * 2.0 - split_gap) * 0.57))
+	var split_gap := 8.0 if is_tiny else 10.0
+	var inner_w := pw - pad * 2.0
+	var left_w := 264.0 if is_tiny else (326.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.54))
 	var left_r := Rect2(px + pad, body_y, left_w, body_h)
 	M.draw_lcd_screen(self, left_r, false, true)
 	var right_x := left_r.end.x + split_gap
 	var right_r := Rect2(right_x, body_y, px + pw - pad - right_x, body_h)
 	M.draw_lcd_screen(self, right_r, false, true)
 
-	var cols := 3 if _is_compact else 4
+	var cols := 3 if is_tiny else 4
 	var per_page := cols * 3
-	var pag_h := 20.0 if _is_compact else 24.0
-	var pag_r := Rect2(left_r.position.x + 8.0, left_r.end.y - pag_h - 5.0, left_r.size.x - 16.0, pag_h)
+	var pag_h := 20.0 if _tier != M.TIER_DESKTOP else 22.0
+	var pag_r := Rect2(left_r.position.x + 7.0, left_r.end.y - pag_h - 5.0, left_r.size.x - 14.0, pag_h)
 
 	if _cat_filter == "customize":
 		_draw_customize_mode(f, left_r, right_r, pag_r, per_page)
@@ -497,63 +517,104 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else (M.COL_INK_DEEP if can_mk else M.COL_SCREEN_DIM))
 
 	var total_p := maxi(1, int(ceil(float(_filtered_recipes().size()) / float(per_page))))
-	_pag_rects = M.draw_pagination_bar(self, pag_r, _page, total_p, _is_compact, _kstate)
+	_pag_rects = M.draw_pagination_bar(self, pag_r, _page, total_p, is_tiny, _kstate)
 
 	if _selected_recipe_id.is_empty():
-		M.draw_empty_state(self, right_r, "diy_card", "暂无配方", "拾取漂流瓶或探索岛屿可学会新配方")
+		M.draw_empty_state(self, right_r, "diy_card", "暂无配方", "拾取漂流瓶或探索家园可学会新配方")
 		return
 
 	var srec := db.get_recipe(_selected_recipe_id)
 	var sout := String(srec.get("output", ""))
 	var out_qty := maxi(1, int(srec.get("qty", 1)))
-	var lpad := 10.0 if _is_compact else 14.0
+	var lpad := 10.0
 	var rx := right_r.position.x + lpad
 	var ry := right_r.position.y + lpad
 	var rw := right_r.size.x - lpad * 2.0
-	var pbox := 48.0 if _is_compact else 76.0
-	# Flat 1px pedestal (ZERO 3rd-layer nested chassis!)
+	var pbox := 48.0 if _tier != M.TIER_DESKTOP else 56.0
 	M._draw_chamfer_rect(self, rx, ry, pbox, pbox, 2.0, M.COL_RULE)
 	draw_rect(Rect2(rx + 1.0, ry + 1.0, pbox - 2.0, pbox - 2.0), Color("#F3EFE2"), true)
 	var thumb_big: Texture2D = thumb_baker.get_thumb(sout) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 	if thumb_big != null:
 		M.draw_pixel_thumb(self, thumb_big, Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
-	var ix0 := rx + pbox + 12.0
+	var ix0 := rx + pbox + 10.0
 	var tw_info := rx + rw - ix0
-	M.draw_text(self, f, Vector2(ix0, ry + (15.0 if _is_compact else 20.0)), M.fit_text_px(db.get_item_name(sout), tw_info, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
-	M.draw_badge_pill(self, Rect2(ix0, ry + (22.0 if _is_compact else 30.0), minf(tw_info, 92.0), 20.0), "cube_plus", "×%d" % (out_qty * _batch_qty), Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+	M.draw_text(self, f, Vector2(ix0, ry + 14.0), M.fit_text_px(db.get_item_name(sout), tw_info, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	var qty_s := "×%d" % (out_qty * _batch_qty)
+	var qty_w := minf(tw_info, maxf(62.0, M.measure_text_px(qty_s, 12) + 42.0))
+	M.draw_badge_pill(self, Rect2(ix0, ry + 21.0, qty_w, 19.0), "cube_plus", qty_s, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 	var ed_pts := db.get_edible_stamina(sout)
 	if ed_pts > 0 and String(srec.get("workbench_kind", "craft")) == "cooking":
-		if _is_compact:
-			if ix0 + 96.0 + 70.0 <= rx + rw + 2.0:
-				M.draw_badge_pill(self, Rect2(ix0 + 96.0, ry + 22.0, 70.0, 20.0), "apple", "体力 +%d" % ed_pts, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
-		else:
-			M.draw_badge_pill(self, Rect2(ix0, ry + 54.0, minf(tw_info, 96.0), 20.0), "apple", "体力 +%d" % ed_pts, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
+		var ed_s := "体力+%d" % ed_pts
+		var ed_w := maxf(76.0, M.measure_text_px(ed_s, 12) + 42.0)
+		if ix0 + qty_w + 5.0 + ed_w <= rx + rw + 2.0:
+			M.draw_badge_pill(self, Rect2(ix0 + qty_w + 5.0, ry + 21.0, ed_w, 19.0), "apple", ed_s, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
+		elif pbox >= 54.0:
+			M.draw_badge_pill(self, Rect2(ix0, ry + 42.0, minf(tw_info, ed_w), 19.0), "apple", ed_s, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
 	else:
 		var sp_v := db.get_sell_price(sout)
-		if sp_v > 0 and not _is_compact:
-			M.draw_badge_pill(self, Rect2(ix0, ry + 54.0, minf(tw_info, 112.0), 20.0), "coin", "%d G" % sp_v)
+		if sp_v > 0:
+			var sp_s := "%d G" % sp_v
+			var sp_w := maxf(70.0, M.measure_text_px(sp_s, 12) + 42.0)
+			if ix0 + qty_w + 5.0 + sp_w <= rx + rw + 2.0:
+				M.draw_badge_pill(self, Rect2(ix0 + qty_w + 5.0, ry + 21.0, sp_w, 19.0), "coin", sp_s)
+			elif pbox >= 54.0:
+				M.draw_badge_pill(self, Rect2(ix0, ry + 42.0, minf(tw_info, sp_w), 19.0), "coin", sp_s)
 
-	var hl_y := ry + pbox + (10.0 if _is_compact else 14.0)
+	var hl_y := ry + pbox + 8.0
 	M.draw_hairline(self, rx, hl_y, rw)
-	var iy := hl_y + (18.0 if _is_compact else 22.0)
-	M.draw_text(self, f, Vector2(rx, iy), "材料", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-	iy += 10.0
+	var ing_lbl_y := hl_y + 15.0
+	M.draw_text(self, f, Vector2(rx, ing_lbl_y), "所需材料", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	var ing_top := ing_lbl_y + 5.0
+	var ing_bottom := (_batch_rects[0].position.y - 5.0) if not _batch_rects.is_empty() else (_craft_btn_rect.position.y - 6.0)
+	var avail_ing_h := maxf(20.0, ing_bottom - ing_top)
 	var ingr := srec.get("ingredients", {}) as Dictionary
-	var row_h := 24.0 if _is_compact else 34.0
-	var ic_sz := 18.0 if _is_compact else 24.0
-	for ik in ingr.keys():
-		var iid := String(ik)
-		var need := int(ingr[ik]) * _batch_qty
-		var have := pockets.count_item(iid)
-		var ok_i := have >= need
-		var ith: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
-		if ith != null:
-			M.draw_pixel_thumb(self, ith, Rect2(rx, iy + roundf((row_h - ic_sz) * 0.5), ic_sz, ic_sz))
-		var ty_r := iy + roundf(row_h * 0.5 + 4.0)
-		M.draw_text(self, f, Vector2(rx + ic_sz + 8.0, ty_r), M.fit_text_px(db.get_item_name(iid), rw - ic_sz - 74.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-		M.draw_text(self, f, Vector2(rx + rw - 64.0, ty_r), "%d / %d" % [have, need], HORIZONTAL_ALIGNMENT_RIGHT, 64.0, 12, M.COL_ACCENT_TEXT if ok_i else M.COL_DANGER)
-		M.draw_hairline(self, rx, iy + row_h, rw)
-		iy += row_h + 2.0
+	var ing_keys := ingr.keys()
+	var n_ing := ing_keys.size()
+	if n_ing > 0:
+		var use_two_col := (n_ing >= 4 and avail_ing_h < float(n_ing) * 21.0)
+		if use_two_col:
+			var n_rows := int(ceil(float(n_ing) * 0.5))
+			var rh2 := clampf(floorf((avail_ing_h - float(n_rows - 1) * 3.0) / float(maxi(1, n_rows))), 18.0, 26.0)
+			var cw2 := floorf((rw - 6.0) * 0.5)
+			for idx_i in range(n_ing):
+				var iid := String(ing_keys[idx_i])
+				var need := int(ingr[iid]) * _batch_qty
+				var have := pockets.count_item(iid)
+				var ok_i := have >= need
+				var col_i := idx_i % 2
+				var row_i := idx_i / 2
+				var cx_i := rx + float(col_i) * (cw2 + 6.0)
+				var cy_i := ing_top + float(row_i) * (rh2 + 3.0)
+				if cy_i + rh2 > ing_bottom + 1.0:
+					break
+				var ith: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+				var ic_s2 := 16.0
+				if ith != null:
+					M.draw_pixel_thumb(self, ith, Rect2(cx_i, roundf(cy_i + (rh2 - ic_s2) * 0.5), ic_s2, ic_s2))
+				var ty_r2 := M.text_baseline_y(cy_i, rh2, 12)
+				var cnt_t := "%d/%d" % [have, need]
+				var cnt_tw := M.measure_text_px(cnt_t, 12) + 4.0
+				var nm_w2 := maxf(24.0, cw2 - ic_s2 - cnt_tw - 6.0)
+				M.draw_text(self, f, Vector2(cx_i + ic_s2 + 4.0, ty_r2), M.fit_text_px(db.get_item_name(iid), nm_w2, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+				M.draw_text(self, f, Vector2(cx_i + cw2 - cnt_tw, ty_r2), cnt_t, HORIZONTAL_ALIGNMENT_RIGHT, cnt_tw, 12, M.COL_ACCENT_TEXT if ok_i else M.COL_DANGER)
+				M.draw_hairline(self, cx_i, cy_i + rh2, cw2)
+		else:
+			var row_h := clampf(floorf((avail_ing_h - float(n_ing - 1) * 2.0) / float(n_ing)), 18.0, 28.0)
+			var ic_sz := 16.0 if row_h < 25.0 else 20.0
+			var iy := ing_top
+			for idx_i in range(n_ing):
+				var iid := String(ing_keys[idx_i])
+				var need := int(ingr[iid]) * _batch_qty
+				var have := pockets.count_item(iid)
+				var ok_i := have >= need
+				var ith: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+				if ith != null:
+					M.draw_pixel_thumb(self, ith, Rect2(rx, roundf(iy + (row_h - ic_sz) * 0.5), ic_sz, ic_sz))
+				var ty_r := M.text_baseline_y(iy, row_h, 12)
+				M.draw_text(self, f, Vector2(rx + ic_sz + 8.0, ty_r), M.fit_text_px(db.get_item_name(iid), rw - ic_sz - 70.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+				M.draw_text(self, f, Vector2(rx + rw - 60.0, ty_r), "%d / %d" % [have, need], HORIZONTAL_ALIGNMENT_RIGHT, 60.0, 12, M.COL_ACCENT_TEXT if ok_i else M.COL_DANGER)
+				M.draw_hairline(self, rx, iy + row_h, rw)
+				iy += row_h + 2.0
 
 	for bi in range(_batch_rects.size()):
 		var active := (_batch_qty == bi + 1)
@@ -613,26 +674,26 @@ func _draw_customize_mode(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, 
 
 	var sd := pockets.get_slot(_selected_cust_slot)
 	var iid := String(sd.get("id", ""))
-	var lpad := 10.0 if _is_compact else 14.0
+	var lpad := 10.0
 	var rx := right_r.position.x + lpad
 	var ry := right_r.position.y + lpad
 	var rw := right_r.size.x - lpad * 2.0
-	var pbox := 48.0 if _is_compact else 76.0
+	var pbox := 48.0 if _tier != M.TIER_DESKTOP else 56.0
 	M._draw_chamfer_rect(self, rx, ry, pbox, pbox, 2.0, M.COL_RULE)
 	draw_rect(Rect2(rx + 1.0, ry + 1.0, pbox - 2.0, pbox - 2.0), Color("#F3EFE2"), true)
 	var prev_th: Texture2D = thumb_baker.get_thumb(iid, _selected_variant_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 	if prev_th != null:
 		M.draw_pixel_thumb(self, prev_th, Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
-	var ix0 := rx + pbox + 12.0
+	var ix0 := rx + pbox + 10.0
 	var tw_info := rx + rw - ix0
-	M.draw_text(self, f, Vector2(ix0, ry + (15.0 if _is_compact else 20.0)), M.fit_text_px(db.get_item_name(iid), tw_info, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(ix0, ry + 14.0), M.fit_text_px(db.get_item_name(iid), tw_info, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	# Guaranteed 100% Chinese variant name (ZERO English snake_case IDs!)
 	var sel_var_lbl := IsleCustomizationScript.get_variant_label_zh(_selected_variant_id)
-	M.draw_badge_pill(self, Rect2(ix0, ry + (22.0 if _is_compact else 30.0), minf(tw_info, 118.0), 20.0), "palette", sel_var_lbl, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+	M.draw_badge_pill(self, Rect2(ix0, ry + 21.0, minf(tw_info, maxf(84.0, M.measure_text_px(sel_var_lbl, 12) + 42.0)), 20.0), "palette", sel_var_lbl, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 
-	var hl_y := ry + pbox + (10.0 if _is_compact else 14.0)
+	var hl_y := ry + pbox + 8.0
 	M.draw_hairline(self, rx, hl_y, rw)
-	M.draw_text(self, f, Vector2(rx, hl_y + (18.0 if _is_compact else 22.0)), "配色", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(rx, hl_y + 15.0), "选择配色", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	for swi in range(_swatch_rects.size()):
 		var sw := _swatch_rects[swi]
 		var r := sw["rect"] as Rect2

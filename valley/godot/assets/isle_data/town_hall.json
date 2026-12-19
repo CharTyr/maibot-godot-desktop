@@ -10,21 +10,21 @@
   "ordinances": [
     {
       "id": "beautiful",
-      "name": "美丽海岛条例",
+      "name": "美丽家园条例",
       "icon": "sakura",
       "desc": "花草自动滋润易杂交 · 杂草减半 · 垂钓零垃圾",
       "short": "花草繁茂 · 垂钓零垃圾"
     },
     {
       "id": "early_bird",
-      "name": "早起海岛条例",
+      "name": "早起晨光条例",
       "icon": "dawn",
-      "desc": "商铺提前至 07:00 营业 · 岛民晨间活力漫步",
+      "desc": "商铺提前至 07:00 营业 · 住民晨间活力漫步",
       "short": "商铺 07:00 提早开门"
     },
     {
       "id": "night_owl",
-      "name": "夜猫子海岛条例",
+      "name": "夜猫灯火条例",
       "icon": "moon",
       "desc": "商铺延长至 23:00 打烊 · 夜晚灯火热闹漫步",
       "short": "商铺 23:00 延迟打烊"
@@ -52,7 +52,7 @@
     {"id": "shy", "name": "脸红害羞", "icon": "sakura", "bubble": "heart", "starter": true},
     {"id": "sleepy", "name": "困倦哈欠", "icon": "sleep", "bubble": "sleep", "starter": true},
     {"id": "cheer", "name": "欢呼喝彩", "icon": "star", "bubble": "sparkle", "starter": false},
-    {"id": "sing", "name": "哼唱岛歌", "icon": "music", "bubble": "music", "starter": false},
+    {"id": "sing", "name": "哼唱小调", "icon": "music", "bubble": "music", "starter": false},
     {"id": "sweat", "name": "擦擦冷汗", "icon": "water", "bubble": "sweat", "starter": false},
     {"id": "idea", "name": "叮咚灵感", "icon": "lamp", "bubble": "idea", "starter": false},
     {"id": "tea", "name": "惬意品茶", "icon": "tea", "bubble": "tea", "starter": false},

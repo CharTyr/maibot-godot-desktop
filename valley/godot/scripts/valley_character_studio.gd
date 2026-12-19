@@ -168,9 +168,153 @@ var _btn_random: MBtn = null
 var _btn_more: MBtn = null
 var _btn_close: MBtn = null
 
-var _selector: PopupMenu = PopupMenu.new()
+var _selector: _MillenniumPopupMenu = null
 var _file_dlg: FileDialog = FileDialog.new()
 var _menu_cb: Callable = Callable()
+
+
+# =============================================================================
+# Bespoke Rounded Millennium Floating Menu (replaces native Godot PopupMenu!)
+# =============================================================================
+class _MillenniumPopupMenu extends Control:
+	signal item_selected(idx: int)
+
+	var _items: Array = []
+	var _cur_idx: int = -1
+	var _menu_rect: Rect2 = Rect2()
+	var _item_rects: Array[Dictionary] = [] # [{idx, rect, label, is_cur}]
+	var _sep_ys: Array[float] = []
+	var _kstate: M.KeycapState = M.KeycapState.new()
+
+	func _init() -> void:
+		visible = false
+		top_level = true
+		z_index = 180
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+
+	func open_at(gpos: Vector2, items: Array, cur_idx: int) -> void:
+		_items = items.duplicate()
+		_cur_idx = cur_idx
+		_kstate.reset(self)
+		var vp_sz := get_viewport_rect().size
+		if vp_sz.x < 10.0 or vp_sz.y < 10.0:
+			vp_sz = Vector2(660.0, 414.0)
+		position = Vector2.ZERO
+		size = vp_sz
+
+		var max_tw := 88.0
+		for raw_it in _items:
+			var s := String(raw_it)
+			if s != "---":
+				max_tw = maxf(max_tw, M.measure_text_px(s, 12))
+		var pad := 6.0
+		var row_h := 24.0
+		var row_gap := 3.0
+		var sep_h := 7.0
+		var has_check := (_cur_idx >= 0)
+		var mw := clampf(roundf(max_tw + pad * 2.0 + (34.0 if has_check else 22.0)), 112.0, minf(220.0, vp_sz.x - 16.0))
+		var total_h := pad * 2.0
+		for i in range(_items.size()):
+			var s := String(_items[i])
+			if s == "---":
+				total_h += sep_h
+			else:
+				total_h += row_h
+				if i + 1 < _items.size() and String(_items[i + 1]) != "---":
+					total_h += row_gap
+		var mh := minf(total_h, vp_sz.y - 16.0)
+		var mx := clampf(roundf(gpos.x), 8.0, maxf(8.0, vp_sz.x - mw - 8.0))
+		var my := clampf(roundf(gpos.y), 8.0, maxf(8.0, vp_sz.y - mh - 8.0))
+		_menu_rect = Rect2(mx, my, mw, mh)
+
+		_item_rects.clear()
+		_sep_ys.clear()
+		var y_cur := my + pad
+		for i in range(_items.size()):
+			var s := String(_items[i])
+			if s == "---":
+				_sep_ys.append(roundf(y_cur + sep_h * 0.5))
+				y_cur += sep_h
+			else:
+				_item_rects.append({
+					"idx": i,
+					"label": s,
+					"is_cur": (i == _cur_idx),
+					"rect": Rect2(mx + pad, y_cur, mw - pad * 2.0, row_h),
+				})
+				y_cur += row_h
+				if i + 1 < _items.size() and String(_items[i + 1]) != "---":
+					y_cur += row_gap
+
+		visible = true
+		UI.play_sfx("tab", self)
+		queue_redraw()
+
+	func _collect_hits() -> Dictionary:
+		var hits: Dictionary = {}
+		for it in _item_rects:
+			hits["it_%d" % int(it["idx"])] = it["rect"] as Rect2
+		return hits
+
+	func _gui_input(event: InputEvent) -> void:
+		if not visible:
+			return
+		if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+			if (event as InputEventKey).keycode == KEY_ESCAPE:
+				hide()
+				UI.play_sfx("close", self)
+				accept_event()
+				return
+		_kstate.update(self, event, _collect_hits())
+		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_RIGHT:
+				hide()
+				UI.play_sfx("close", self)
+				accept_event()
+				return
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				var mp := mb.position
+				for it in _item_rects:
+					if (it["rect"] as Rect2).has_point(mp):
+						var picked := int(it["idx"])
+						hide()
+						UI.play_sfx("press", self)
+						item_selected.emit(picked)
+						accept_event()
+						return
+				hide()
+				accept_event()
+
+	func _draw() -> void:
+		if not visible:
+			return
+		var f := M.get_body_font()
+		if f == null:
+			return
+		# Subtle drop shadow + molded Millennium chassis
+		M._draw_round_box(self, Rect2(_menu_rect.position + Vector2(2.0, 4.0), _menu_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
+		M.draw_chassis(self, _menu_rect, true, M.COL_PANEL)
+		for sy in _sep_ys:
+			M.draw_hairline(self, _menu_rect.position.x + 8.0, sy, _menu_rect.size.x - 16.0)
+		for it in _item_rects:
+			var r: Rect2 = it["rect"] as Rect2
+			var idx := int(it["idx"])
+			var is_cur := bool(it["is_cur"])
+			var key := "it_%d" % idx
+			var hov := _kstate.is_hovered(key)
+			var prs := _kstate.is_pressed(key)
+			var tone := "mint" if is_cur else ("mint" if hov else "normal")
+			var cf := M.draw_keycap(self, r, tone, prs, hov)
+			var tx := cf.position.x + 8.0
+			if _cur_idx >= 0:
+				if is_cur:
+					M.draw_icon(self, Vector2(cf.position.x + 5.0, roundf(cf.position.y + (cf.size.y - 12.0) * 0.5)), "check", 12)
+				tx = cf.position.x + 20.0
+			var ink := M.COL_ON_INK if (is_cur or hov) else M.COL_INK_DEEP
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(cf.position.y, cf.size.y, 12)), M.fit_text_px(String(it["label"]), cf.end.x - tx - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
 
 
 # =============================================================================
@@ -1390,9 +1534,10 @@ func _build_ui() -> void:
 	confirm.pressed.connect(_on_apply.bind(false))
 	_foot_row.add_child(confirm)
 
-	# Popups
+	# Popups (Bespoke Rounded Millennium Floating Menu — zero native Godot PopupMenu!)
+	_selector = _MillenniumPopupMenu.new()
 	add_child(_selector)
-	_selector.id_pressed.connect(func(idx: int) -> void:
+	_selector.item_selected.connect(func(idx: int) -> void:
 		if _menu_cb.is_valid():
 			_menu_cb.call(idx)
 	)
@@ -2311,18 +2456,9 @@ func _select_layer(k: String) -> void:
 
 func _open_popup_menu_at(gpos: Vector2, items: Array, cur_idx: int, cb: Callable) -> void:
 	_end_input()
-	_selector.clear()
 	_menu_cb = cb
-	for i in range(items.size()):
-		var txt := String(items[i])
-		if txt == "---":
-			_selector.add_separator()
-		else:
-			var prefix := "✓ " if i == cur_idx else "   "
-			_selector.add_item(prefix + txt, i)
-	_selector.reset_size()
-	_selector.position = Vector2i(gpos)
-	_selector.popup()
+	if _selector != null:
+		_selector.open_at(gpos, items, cur_idx)
 
 
 func _open_part_menu_at(gpos: Vector2) -> void:

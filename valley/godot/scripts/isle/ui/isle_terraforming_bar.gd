@@ -1,14 +1,18 @@
 extends Control
 class_name IsleTerraformingBar
-## Cozy Rounded MaiBot Millennium Island Designer Floating Toolbar (M7).
-## Exact Carbon §1.3A dual-resolution geometry avoiding IsleHud clock & pocket keycaps:
-##   - 1320x828: centered bottom bar + 9-path swatch popover (incl. CUSTOM design tile slot picker!)
-##   -  540x360: compact icon bar + 9-path compact popover
-## Max 2 layers, single Coral CTA, pure [close] icon keycap, zero pure black.
+## Cozy Rounded MaiBot Millennium Terrain Designer Floating Toolbar (Biome-Neutral):
+## - True 3-tier pixel viewport sizing (`M.ui_tier`):
+##     * TIER_DESKTOP (660x414+) & TIER_WIDE_SHORT (640x360): full labeled keycaps (`道路/材质/水域/悬崖/圆角/动工`)
+##       positioned cleanly between bottom-left clock & bottom-right pockets (ZERO HUD overlap!)
+##     * TIER_TINY (540x360): compact icon bar centered cleanly in the open gap between clock & pockets
+## - Strict integer 30px swatch stride (zero 29.5 half-pixel), live hover tooltip capsule, real pixel
+##   miniatures for custom ground designs, pixel chevron pagination, and full `M.KeycapState` hover/press!
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleDesignsScript = preload("res://scripts/isle/activities/isle_designs.gd")
+const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 
 signal mode_selected(mode_id: String)
 signal path_kind_selected(path_kind: int, design_slot: int)
@@ -19,7 +23,7 @@ const PATH_SWATCHES: Array[Dictionary] = [
 	{"kind": 0, "short": "草地", "name": "草地复原", "c1": "#6F9C4C", "c2": "#90B858", "permit": ""},
 	{"kind": 1, "short": "土路", "name": "暖黄泥土路", "c1": "#B29B79", "c2": "#C8B08A", "permit": "permit_path_dirt"},
 	{"kind": 2, "short": "深土", "name": "深褐耕土路", "c1": "#74543E", "c2": "#8C684E", "permit": "permit_path_dark_dirt"},
-	{"kind": 3, "short": "沙路", "name": "细白海沙路", "c1": "#EAD8AE", "c2": "#F6E8C8", "permit": "permit_path_sand"},
+	{"kind": 3, "short": "沙路", "name": "细白细沙路", "c1": "#EAD8AE", "c2": "#F6E8C8", "permit": "permit_path_sand"},
 	{"kind": 4, "short": "石板", "name": "青灰石板路", "c1": "#9E9A90", "c2": "#B8B4AA", "permit": "permit_path_arched_tile"},
 	{"kind": 5, "short": "窑砖", "name": "暖红窑砖路", "c1": "#C17E64", "c2": "#D68C72", "permit": "permit_path_brick"},
 	{"kind": 6, "short": "木板", "name": "雪松木栈道", "c1": "#BC8654", "c2": "#D4A06E", "permit": "permit_path_wood"},
@@ -33,7 +37,9 @@ var target_valid: bool = true
 var is_active: bool = false
 
 var _swatch_open: bool = false
+var _ui_tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
+var _show_labels: bool = true
 var _bar_rect: Rect2 = Rect2()
 var _btn_road: Rect2 = Rect2()
 var _btn_mat: Rect2 = Rect2()
@@ -50,12 +56,16 @@ var _design_total_pages: int = 1
 var _btn_design_prev: Rect2 = Rect2()
 var _btn_design_next: Rect2 = Rect2()
 var _hover_swatch_name: String = ""
+var _kstate: M.KeycapState = M.KeycapState.new()
+var _design_thumb_cache: Dictionary = {} # hex_key -> ImageTexture
 
 
 func _ready() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	resized.connect(_compute_layout)
 
 
 func setup(p_terraforming: Variant, p_designs: Variant = null) -> void:
@@ -92,19 +102,68 @@ func _normalize_point(pt: Vector2) -> Vector2:
 	return pt
 
 
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {
+		"road": _btn_road,
+		"mat": _btn_mat,
+		"water": _btn_water,
+		"cliff": _btn_cliff,
+		"chamfer": _btn_chamfer,
+		"apply": _btn_apply,
+		"exit": _btn_exit,
+	}
+	if _swatch_open:
+		if _btn_design_prev.has_area():
+			hits["d_prev"] = _btn_design_prev
+		if _btn_design_next.has_area():
+			hits["d_next"] = _btn_design_next
+		for i in range(_swatch_rects.size()):
+			hits["sw_%d" % i] = _swatch_rects[i]["rect"] as Rect2
+		for i in range(_custom_slot_rects.size()):
+			hits["ds_%d" % i] = _custom_slot_rects[i]["rect"] as Rect2
+	return hits
+
+
 func _input(event: InputEvent) -> void:
 	if not is_active or not visible or _is_blocked_by_modal():
 		return
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		var mp := _normalize_point(mm.position)
+		var norm_ev := mm.duplicate() as InputEventMouseMotion
+		norm_ev.position = mp
+		_kstate.update(self, norm_ev, _collect_hit_rects())
+		var next_tip := ""
+		if _swatch_open:
+			for sw in _swatch_rects:
+				if (sw["rect"] as Rect2).has_point(mp):
+					var perm := String(sw["permit"])
+					next_tip = String(sw["name"]) if (perm.is_empty() or _has_permit(perm)) else ("%s（需许可）" % String(sw["name"]))
+					break
+			if next_tip.is_empty():
+				for ds in _custom_slot_rects:
+					if (ds["rect"] as Rect2).has_point(mp):
+						next_tip = String((ds["slot"] as Dictionary).get("name", "自制图案"))
+						break
+		if next_tip != _hover_swatch_name:
+			_hover_swatch_name = next_tip
+			queue_redraw()
+		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
+		var mp := _normalize_point(mb.position)
+		var norm_mb := mb.duplicate() as InputEventMouseButton
+		norm_mb.position = mp
+		_kstate.update(self, norm_mb, _collect_hit_rects())
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
-			if hit_test_point(mb.position):
-				if handle_click(mb.position):
+			if hit_test_point(mp):
+				if handle_click(mp):
 					var vp := get_viewport()
 					if vp != null:
 						vp.set_input_as_handled()
 			elif _swatch_open:
 				_swatch_open = false
+				_hover_swatch_name = ""
 				queue_redraw()
 
 
@@ -115,6 +174,7 @@ func set_bar_active(active: bool) -> void:
 	is_active = active
 	_swatch_open = false
 	_hover_swatch_name = ""
+	_kstate.reset(self)
 	if active:
 		visible = true
 		_compute_layout()
@@ -218,6 +278,7 @@ func handle_click(mp: Vector2) -> bool:
 					var slot_i := int(ds["slot_idx"])
 					path_kind_selected.emit(IsleTileMapScript.PathKind.CUSTOM, slot_i)
 					_swatch_open = false
+					_hover_swatch_name = ""
 					ValleyPocketUiTheme.play_sfx("confirm", self)
 					queue_redraw()
 				else:
@@ -230,9 +291,9 @@ func handle_click(mp: Vector2) -> bool:
 				if perm.is_empty() or _has_permit(perm):
 					var cur_slot := _selected_design_slot()
 					path_kind_selected.emit(pk, cur_slot)
-					# Keep popover open when switching to CUSTOM so player can pick design slot, otherwise close cleanly!
 					if pk != IsleTileMapScript.PathKind.CUSTOM or _get_design_slots().size() <= 1:
 						_swatch_open = false
+						_hover_swatch_name = ""
 					ValleyPocketUiTheme.play_sfx("confirm", self)
 					queue_redraw()
 				else:
@@ -240,12 +301,14 @@ func handle_click(mp: Vector2) -> bool:
 				return true
 		if not _bar_rect.has_point(mp):
 			_swatch_open = false
+			_hover_swatch_name = ""
 			queue_redraw()
 			return false
 
 	if not _bar_rect.has_point(mp):
 		return false
 	if _btn_exit.has_point(mp):
+		ValleyPocketUiTheme.play_sfx("close", self)
 		exit_requested.emit()
 		return true
 	if _btn_road.has_point(mp):
@@ -256,6 +319,7 @@ func handle_click(mp: Vector2) -> bool:
 	if _btn_mat.has_point(mp):
 		if _active_mode() == "path":
 			_swatch_open = not _swatch_open
+			_hover_swatch_name = ""
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
 		return true
@@ -287,7 +351,11 @@ func handle_click(mp: Vector2) -> bool:
 			ValleyPocketUiTheme.play_sfx("cancel", self)
 		return true
 	if _btn_apply.has_point(mp):
-		apply_requested.emit()
+		if target_valid:
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			apply_requested.emit()
+		else:
+			ValleyPocketUiTheme.play_sfx("cancel", self)
 		return true
 	return true
 
@@ -326,11 +394,36 @@ func _swatch_for_kind(pk: int) -> Dictionary:
 	return PATH_SWATCHES[0]
 
 
+func _get_design_thumb(sd: Dictionary) -> ImageTexture:
+	var kind_s := String(sd.get("kind", "s16"))
+	var px_hex := String(sd.get("px", ""))
+	var ck := "%s|%s" % [kind_s, px_hex.substr(0, 48)]
+	if _design_thumb_cache.has(ck):
+		return _design_thumb_cache[ck] as ImageTexture
+	var dim := 32 if kind_s == "p32" else 16
+	var px_arr := IsleDesignsScript.hex_to_px_arr(px_hex, dim)
+	var pal := IsleTownHallScript.FLAG_PALETTE_HEX
+	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	var ds := dim / 16
+	for y in range(16):
+		for x in range(16):
+			var ci := clampi(int(px_arr[(y * ds) * dim + (x * ds)]) if ((y * ds) * dim + (x * ds)) < px_arr.size() else 0, 0, 15)
+			img.set_pixel(x, y, Color(pal[ci]))
+	var tex := ImageTexture.create_from_image(img)
+	_design_thumb_cache[ck] = tex
+	return tex
+
+
 func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
+	_ui_tier = M.ui_tier(vs)
+	var is_hi_raw := (vs.x >= 960.0 and vs.y >= 600.0)
+	var is_tiny := (_ui_tier == M.TIER_TINY)
+	_is_compact = is_tiny
+	_show_labels = not is_tiny
+
 	var slots_arr := _get_design_slots()
 	var show_custom_row := _has_permit("permit_path_custom") and (_selected_path_kind() == IsleTileMapScript.PathKind.CUSTOM) and not slots_arr.is_empty()
 	_custom_slot_rects.clear()
@@ -338,10 +431,13 @@ func _compute_layout() -> void:
 	_btn_design_next = Rect2()
 	_design_total_pages = 1
 
-	if _is_compact:
-		var bx := clampf(roundf((vs.x - 236.0) * 0.5), 162.0, maxf(162.0, vs.x - 244.0))
-		var by := vs.y - 40.0
-		_bar_rect = Rect2(bx, by, 236.0, 32.0)
+	if is_tiny:
+		# Centered cleanly inside the open gap between 540x360 clock (ends ~158) and pockets (starts ~466)!
+		var bw := 236.0
+		var bx := roundf(158.0 + ((vs.x - 74.0) - 158.0 - bw) * 0.5)
+		bx = clampf(bx, 160.0, maxf(160.0, vs.x - bw - 8.0))
+		var by := roundf(vs.y - 40.0)
+		_bar_rect = Rect2(bx, by, bw, 32.0)
 		_btn_road = Rect2(bx + 5.0, by + 3.0, 28.0, 26.0)
 		_btn_mat = Rect2(bx + 36.0, by + 3.0, 28.0, 26.0)
 		_btn_water = Rect2(bx + 67.0, by + 3.0, 28.0, 26.0)
@@ -350,42 +446,58 @@ func _compute_layout() -> void:
 		_btn_apply = Rect2(bx + 164.0, by + 3.0, 36.0, 26.0)
 		_btn_exit = Rect2(bx + 203.0, by + 3.0, 28.0, 26.0)
 
-		var pop_w := 274.0
+		var pop_w := 280.0
 		var row_h := 28.0 if show_custom_row else 0.0
-		var pop_h := 32.0 + row_h
+		var pop_h := 34.0 + row_h
 		var px := clampf(roundf(bx + (_bar_rect.size.x - pop_w) * 0.5), 8.0, vs.x - pop_w - 8.0)
 		var py := by - pop_h - 6.0
 		_swatch_pop_rect = Rect2(px, py, pop_w, pop_h)
 		_swatch_rects.clear()
-		var sw_y := py + pop_h - 28.0
+		var sw_y := py + pop_h - 29.0
 		for i in range(PATH_SWATCHES.size()):
 			var swd := PATH_SWATCHES[i].duplicate()
-			swd["rect"] = Rect2(px + 6.0 + float(i) * 29.5, sw_y, 26.0, 24.0)
+			swd["rect"] = Rect2(px + 6.0 + float(i) * 30.0, sw_y, 26.0, 24.0)
 			_swatch_rects.append(swd)
 		if show_custom_row:
-			var need_paging := slots_arr.size() > 5
-			var per_page := 4 if need_paging else 5
-			_design_total_pages = maxi(1, int(ceil(float(slots_arr.size()) / float(per_page))))
-			_design_page = clampi(_design_page, 0, _design_total_pages - 1)
-			var start_i := _design_page * per_page
-			var end_i := mini(slots_arr.size(), start_i + per_page)
-			if need_paging:
-				_btn_design_prev = Rect2(px + 6.0, py + 4.0, 22.0, 22.0)
-				_btn_design_next = Rect2(px + pop_w - 28.0, py + 4.0, 22.0, 22.0)
-				for di in range(start_i, end_i):
-					var local_i := di - start_i
-					_custom_slot_rects.append({
-						"slot_idx": di,
-						"slot": slots_arr[di],
-						"rect": Rect2(px + 32.0 + float(local_i) * 53.0, py + 4.0, 50.0, 22.0),
-					})
-			else:
-				for di in range(start_i, end_i):
-					_custom_slot_rects.append({
-						"slot_idx": di,
-						"slot": slots_arr[di],
-						"rect": Rect2(px + 6.0 + float(di) * 53.0, py + 4.0, 50.0, 22.0),
-					})
+			_layout_custom_design_row(slots_arr, px, py + 4.0, pop_w, 22.0, 5)
+	elif not is_hi_raw:
+		# TIER_DESKTOP (660x414) & TIER_WIDE_SHORT (640x360): full labeled keycaps strictly between clock (x<=138) & pockets (x>=vs.x-124)!
+		var w_btn := 48.0
+		var w_mat := 54.0
+		var w_app := 50.0
+		var w_ex := 26.0
+		var g := 3.0
+		var bw := 6.0 * 2.0 + w_btn * 4.0 + w_mat + w_app + w_ex + g * 5.0 + 9.0
+		var safe_l := 140.0
+		var safe_r := vs.x - 126.0
+		var bx := roundf(safe_l + maxf(0.0, (safe_r - safe_l - bw) * 0.5))
+		bx = clampf(bx, 8.0, vs.x - bw - 8.0)
+		var by := roundf(vs.y - 42.0)
+		_bar_rect = Rect2(bx, by, bw, 34.0)
+		var x := bx + 6.0
+		var ky := by + 4.0
+		_btn_road = Rect2(x, ky, w_btn, 26.0); x += w_btn + g
+		_btn_mat = Rect2(x, ky, w_mat, 26.0); x += w_mat + g
+		_btn_water = Rect2(x, ky, w_btn, 26.0); x += w_btn + g
+		_btn_cliff = Rect2(x, ky, w_btn, 26.0); x += w_btn + g
+		_btn_chamfer = Rect2(x, ky, w_btn, 26.0); x += w_btn + 9.0
+		_btn_apply = Rect2(x, ky, w_app, 26.0); x += w_app + g
+		_btn_exit = Rect2(x, ky, w_ex, 26.0)
+
+		var pop_w := 316.0
+		var row_h := 32.0 if show_custom_row else 0.0
+		var pop_h := 38.0 + row_h
+		var px := clampf(roundf(bx + (bw - pop_w) * 0.5), 10.0, vs.x - pop_w - 10.0)
+		var py := by - pop_h - 6.0
+		_swatch_pop_rect = Rect2(px, py, pop_w, pop_h)
+		_swatch_rects.clear()
+		var sw_y := py + pop_h - 32.0
+		for i in range(PATH_SWATCHES.size()):
+			var swd := PATH_SWATCHES[i].duplicate()
+			swd["rect"] = Rect2(px + 6.0 + float(i) * 34.0, sw_y, 30.0, 26.0)
+			_swatch_rects.append(swd)
+		if show_custom_row:
+			_layout_custom_design_row(slots_arr, px, py + 5.0, pop_w, 26.0, 5)
 	else:
 		var bx := roundf((vs.x - 552.0) * 0.5)
 		var by := vs.y - 62.0
@@ -411,29 +523,34 @@ func _compute_layout() -> void:
 			swd["rect"] = Rect2(px + 8.0 + float(i) * 42.0, sw_y, 36.0, 30.0)
 			_swatch_rects.append(swd)
 		if show_custom_row:
-			var need_paging := slots_arr.size() > 6
-			var per_page := 5 if need_paging else 6
-			_design_total_pages = maxi(1, int(ceil(float(slots_arr.size()) / float(per_page))))
-			_design_page = clampi(_design_page, 0, _design_total_pages - 1)
-			var start_i := _design_page * per_page
-			var end_i := mini(slots_arr.size(), start_i + per_page)
-			if need_paging:
-				_btn_design_prev = Rect2(px + 8.0, py + 6.0, 26.0, 28.0)
-				_btn_design_next = Rect2(px + pop_w - 34.0, py + 6.0, 26.0, 28.0)
-				for di in range(start_i, end_i):
-					var local_i := di - start_i
-					_custom_slot_rects.append({
-						"slot_idx": di,
-						"slot": slots_arr[di],
-						"rect": Rect2(px + 38.0 + float(local_i) * 63.0, py + 6.0, 60.0, 28.0),
-					})
-			else:
-				for di in range(start_i, end_i):
-					_custom_slot_rects.append({
-						"slot_idx": di,
-						"slot": slots_arr[di],
-						"rect": Rect2(px + 8.0 + float(di) * 62.0, py + 6.0, 56.0, 28.0),
-					})
+			_layout_custom_design_row(slots_arr, px, py + 6.0, pop_w, 28.0, 5)
+
+
+func _layout_custom_design_row(slots_arr: Array, px: float, py: float, pop_w: float, row_h: float, max_per: int) -> void:
+	var need_paging := slots_arr.size() > max_per
+	var per_page := max_per - 1 if need_paging else max_per
+	_design_total_pages = maxi(1, int(ceil(float(slots_arr.size()) / float(per_page))))
+	_design_page = clampi(_design_page, 0, _design_total_pages - 1)
+	var start_i := _design_page * per_page
+	var end_i := mini(slots_arr.size(), start_i + per_page)
+	var x0 := px + 6.0
+	var avail_w := pop_w - 12.0
+	if need_paging:
+		var nav_w := 24.0
+		_btn_design_prev = Rect2(px + 6.0, py, nav_w, row_h)
+		_btn_design_next = Rect2(px + pop_w - 6.0 - nav_w, py, nav_w, row_h)
+		x0 = _btn_design_prev.end.x + 4.0
+		avail_w = _btn_design_next.position.x - 4.0 - x0
+	var gap := 3.0 if _ui_tier != M.TIER_DESKTOP else 4.0
+	var cnt := maxi(1, per_page)
+	var item_w := floorf((avail_w - gap * float(cnt - 1)) / float(cnt))
+	for di in range(start_i, end_i):
+		var local_i := di - start_i
+		_custom_slot_rects.append({
+			"slot_idx": di,
+			"slot": slots_arr[di],
+			"rect": Rect2(roundf(x0 + float(local_i) * (item_w + gap)), py, item_w, row_h),
+		})
 
 
 func _draw() -> void:
@@ -452,63 +569,84 @@ func _draw() -> void:
 	M.draw_chassis(self, _bar_rect, true, M.COL_PANEL)
 
 	# Layer 2: Tool mode keycaps + single Coral Apply CTA + pure [close] icon keycap
-	M.draw_icon_keycap(self, _btn_road, "shovel_build", "" if _is_compact else "道路", "mint" if mode == "path" else "normal", mode == "path")
+	M.draw_icon_keycap(self, _btn_road, "shovel_build", "道路" if _show_labels else "", "mint" if mode == "path" else "normal", mode == "path" or _kstate.is_pressed("road"), _kstate.is_hovered("road"))
 
 	var mat_tone := "normal" if mode == "path" else "locked"
-	var mf := M.draw_keycap(self, _btn_mat, mat_tone, _swatch_open, false)
-	var sw_sz := 14.0 if not _is_compact else 12.0
-	var sw_x := roundf(mf.position.x + ((mf.size.x - sw_sz) * 0.5 if _is_compact else 8.0))
+	var mf := M.draw_keycap(self, _btn_mat, mat_tone, _swatch_open or _kstate.is_pressed("mat"), mode == "path" and _kstate.is_hovered("mat"))
+	var sw_sz := 12.0
+	var sw_x := roundf(mf.position.x + (5.0 if _show_labels else (mf.size.x - sw_sz) * 0.5))
 	var sw_y := roundf(mf.position.y + (mf.size.y - sw_sz) * 0.5)
 	draw_rect(Rect2(sw_x, sw_y, sw_sz, sw_sz), Color(String(cur_sw["c1"])), true)
 	draw_rect(Rect2(sw_x, sw_y, sw_sz * 0.5, sw_sz * 0.5), Color(String(cur_sw["c2"])), true)
 	draw_rect(Rect2(sw_x, sw_y, sw_sz, sw_sz), M.COL_LINE, false, 1.0)
-	if not _is_compact:
-		M.draw_text(self, f, Vector2(sw_x + sw_sz + 7.0, mf.position.y + mf.size.y * 0.5 + 5.0), String(cur_sw["short"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if mode == "path" else M.COL_SCREEN_DIM)
+	if _show_labels:
+		M.draw_text(self, f, Vector2(sw_x + sw_sz + 5.0, M.text_baseline_y(mf.position.y, mf.size.y, 12)), M.fit_text_px(String(cur_sw["short"]), mf.end.x - (sw_x + sw_sz + 7.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if mode == "path" else M.COL_SCREEN_DIM)
 
 	var has_w := _has_permit("permit_waterscaping")
 	var has_c := _has_permit("permit_cliff")
-	M.draw_icon_keycap(self, _btn_water, "waterfall", "" if _is_compact else "水域", "mint" if mode == "water" else ("normal" if has_w else "locked"), mode == "water")
-	M.draw_icon_keycap(self, _btn_cliff, "hardhat", "" if _is_compact else "悬崖", "mint" if mode == "cliff" else ("normal" if has_c else "locked"), mode == "cliff")
-	M.draw_icon_keycap(self, _btn_chamfer, "chamfer_corner", "" if _is_compact else "圆角", "mint" if mode == "chamfer" else ("normal" if (has_w or has_c) else "locked"), mode == "chamfer")
+	M.draw_icon_keycap(self, _btn_water, "waterfall", "水域" if _show_labels else "", "mint" if mode == "water" else ("normal" if has_w else "locked"), mode == "water" or (has_w and _kstate.is_pressed("water")), has_w and _kstate.is_hovered("water"))
+	M.draw_icon_keycap(self, _btn_cliff, "hardhat", "悬崖" if _show_labels else "", "mint" if mode == "cliff" else ("normal" if has_c else "locked"), mode == "cliff" or (has_c and _kstate.is_pressed("cliff")), has_c and _kstate.is_hovered("cliff"))
+	M.draw_icon_keycap(self, _btn_chamfer, "chamfer_corner", "圆角" if _show_labels else "", "mint" if mode == "chamfer" else ("normal" if (has_w or has_c) else "locked"), mode == "chamfer" or ((has_w or has_c) and _kstate.is_pressed("chamfer")), (has_w or has_c) and _kstate.is_hovered("chamfer"))
 
 	var hl_x := roundf((_btn_chamfer.end.x + _btn_apply.position.x) * 0.5)
-	M.draw_hairline(self, hl_x, _bar_rect.position.y + (5.0 if _is_compact else 9.0), _bar_rect.size.y - (10.0 if _is_compact else 18.0), true)
+	M.draw_hairline(self, hl_x, _bar_rect.position.y + 6.0, _bar_rect.size.y - 12.0, true)
 
-	M.draw_icon_keycap(self, _btn_apply, "hammer", "" if _is_compact else "动工", "coral" if target_valid else "locked")
-	M.draw_icon_keycap(self, _btn_exit, "close", "", "normal")
+	M.draw_icon_keycap(self, _btn_apply, "hammer", "动工" if _show_labels else "", "coral" if target_valid else "locked", target_valid and _kstate.is_pressed("apply"), target_valid and _kstate.is_hovered("apply"))
+	M.draw_icon_keycap(self, _btn_exit, "close", "", "normal", _kstate.is_pressed("exit"), _kstate.is_hovered("exit"))
 
-	# Conditional 9-path (Grass Eraser + 7 Standard + CUSTOM Design) swatch popover anchored cleanly above!
+	# Conditional 9-path swatch popover anchored cleanly above!
 	if _swatch_open:
 		M.draw_chassis(self, _swatch_pop_rect, true, M.COL_PANEL)
 		var sel_ds := _selected_design_slot()
-		if _btn_design_prev.size.x > 0.0:
-			var pf := M.draw_keycap(self, _btn_design_prev, "normal" if _design_page > 0 else "locked", false, false)
-			M.draw_text(self, f, Vector2(pf.position.x, pf.position.y + pf.size.y * 0.5 + 4.5), "‹", HORIZONTAL_ALIGNMENT_CENTER, pf.size.x, 12, M.COL_INK_DEEP if _design_page > 0 else M.COL_SCREEN_DIM)
-		if _btn_design_next.size.x > 0.0:
-			var nf := M.draw_keycap(self, _btn_design_next, "normal" if (_design_page + 1 < _design_total_pages) else "locked", false, false)
-			M.draw_text(self, f, Vector2(nf.position.x, nf.position.y + nf.size.y * 0.5 + 4.5), "›", HORIZONTAL_ALIGNMENT_CENTER, nf.size.x, 12, M.COL_INK_DEEP if (_design_page + 1 < _design_total_pages) else M.COL_SCREEN_DIM)
-		for ds in _custom_slot_rects:
+		if _btn_design_prev.has_area():
+			var can_p := _design_page > 0
+			M.draw_icon_keycap(self, _btn_design_prev, "chevron_left", "", "normal" if can_p else "locked", can_p and _kstate.is_pressed("d_prev"), can_p and _kstate.is_hovered("d_prev"))
+		if _btn_design_next.has_area():
+			var can_n := (_design_page + 1 < _design_total_pages)
+			M.draw_icon_keycap(self, _btn_design_next, "chevron_right", "", "normal" if can_n else "locked", can_n and _kstate.is_pressed("d_next"), can_n and _kstate.is_hovered("d_next"))
+		for di in range(_custom_slot_rects.size()):
+			var ds := _custom_slot_rects[di]
 			var dr := ds["rect"] as Rect2
 			var si := int(ds["slot_idx"])
 			var is_ds_sel := (si == sel_ds)
-			var df := M.draw_keycap(self, dr, "mint" if is_ds_sel else "normal", is_ds_sel, false)
+			var dk := "ds_%d" % di
+			var df := M.draw_keycap(self, dr, "mint" if is_ds_sel else "normal", is_ds_sel or _kstate.is_pressed(dk), _kstate.is_hovered(dk))
 			var sd := ds["slot"] as Dictionary
-			var lbl := M.fit_text_px(String(sd.get("name", "图案%d" % (si + 1))), df.size.x - 4.0, 12)
-			M.draw_text(self, f, Vector2(df.position.x + 2.0, df.position.y + df.size.y * 0.5 + 4.5), lbl, HORIZONTAL_ALIGNMENT_CENTER, df.size.x - 4.0, 12, M.COL_INK_DEEP)
-		for sw in _swatch_rects:
+			var d_tex := _get_design_thumb(sd)
+			var tx_d := df.position.x + 3.0
+			if d_tex != null and df.size.y >= 18.0:
+				var th_sz := 16.0
+				var tr_d := Rect2(roundf(df.position.x + 3.0), roundf(df.position.y + (df.size.y - th_sz) * 0.5), th_sz, th_sz)
+				draw_texture_rect(d_tex, tr_d, false)
+				draw_rect(tr_d, M.COL_LINE, false, 1.0)
+				tx_d = tr_d.end.x + 4.0
+			var lbl := M.fit_text_px(String(sd.get("name", "图案%d" % (si + 1))), maxf(12.0, df.end.x - tx_d - 2.0), 12)
+			M.draw_text(self, f, Vector2(tx_d, M.text_baseline_y(df.position.y, df.size.y, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_ds_sel else M.COL_INK_DEEP)
+		for swi in range(_swatch_rects.size()):
+			var sw := _swatch_rects[swi]
 			var r := sw["rect"] as Rect2
 			var pk := int(sw["kind"])
 			var ok_p := _has_permit(String(sw["permit"]))
 			var is_sel := (pk == sel_pk)
-			var sf := M.draw_keycap(self, r, "mint" if is_sel else ("normal" if ok_p else "locked"), is_sel, false)
+			var sk := "sw_%d" % swi
+			var sf := M.draw_keycap(self, r, "mint" if is_sel else ("normal" if ok_p else "locked"), is_sel or (ok_p and _kstate.is_pressed(sk)), ok_p and _kstate.is_hovered(sk))
+			if is_sel:
+				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 			var c1 := Color(String(sw["c1"]))
 			var c2 := Color(String(sw["c2"]))
 			if not ok_p:
 				c1 = c1.lerp(M.COL_PANEL, 0.55)
 				c2 = c2.lerp(M.COL_PANEL, 0.55)
-			var sw_in := 4.0
+			var sw_in := 3.0
 			var sw_r := Rect2(sf.position.x + sw_in, sf.position.y + sw_in, maxf(8.0, sf.size.x - sw_in * 2.0), maxf(8.0, sf.size.y - sw_in * 2.0))
 			var half_w := floorf(sw_r.size.x * 0.5)
 			draw_rect(Rect2(sw_r.position.x, sw_r.position.y, half_w, sw_r.size.y), c1, true)
 			draw_rect(Rect2(sw_r.position.x + half_w, sw_r.position.y, sw_r.size.x - half_w, sw_r.size.y), c2, true)
 			M._draw_round_box(self, sw_r, Color(0, 0, 0, 0), M.COL_LINE, 1, 4)
+
+		# Live hover swatch tooltip capsule centered cleanly above swatch popover
+		if not _hover_swatch_name.is_empty():
+			var tw_t := roundf(M.measure_text_px(_hover_swatch_name, 12) + 22.0)
+			var tip_r := Rect2(roundf(_swatch_pop_rect.position.x + (_swatch_pop_rect.size.x - tw_t) * 0.5), _swatch_pop_rect.position.y - 24.0, tw_t, 20.0)
+			M.draw_lcd_screen(self, tip_r, true, false)
+			M.draw_text(self, f, Vector2(tip_r.position.x, M.text_baseline_y(tip_r.position.y, tip_r.size.y, 12)), _hover_swatch_name, HORIZONTAL_ALIGNMENT_CENTER, tip_r.size.x, 12, M.COL_SCOPE_INK)

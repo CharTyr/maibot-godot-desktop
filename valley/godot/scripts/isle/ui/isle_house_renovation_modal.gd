@@ -1771,10 +1771,10 @@ func _draw() -> void:
 	for b in _buttons:
 		_draw_button_item(f, b)
 
-	# Transient feedback toast pill (bottom-center of modal, fades out cleanly)
+	# Transient feedback toast pill (top-center of modal, never covers bottom CTAs)
 	if not _status_banner.is_empty():
-		var sw := clampf(M.measure_text_px(_status_banner, 12) + 34.0, 108.0, _panel_rect.size.x - 40.0)
-		var sr := Rect2(roundf(_panel_rect.position.x + (_panel_rect.size.x - sw) * 0.5), _panel_rect.end.y - 24.0, sw, 20.0)
+		var sw := clampf(M.measure_text_px(_status_banner, 12) + 46.0, 118.0, _panel_rect.size.x - 160.0)
+		var sr := Rect2(roundf(_panel_rect.position.x + (_panel_rect.size.x - sw) * 0.5), _panel_rect.position.y + 8.0, sw, 20.0)
 		M.draw_badge_pill(self, sr, "sparkle", _status_banner, Color("#FFF7E4"), M.COL_GOLD, M.COL_INK_DEEP)
 
 
@@ -1806,14 +1806,19 @@ func _draw_button_item(f: Font, b: Dictionary) -> void:
 				var glbl := String(ROOM_SHORT_ZH.get(rid, rid)).left(2)
 				M.draw_text(self, f, Vector2(r.position.x, M.text_baseline_y(r.position.y, r.size.y, 12)), glbl, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 12, M.COL_INK if hov else Color("#958D7E"))
 		"fp_card":
-			# Visual grid-silhouette footprint card!
+			# Visual grid-silhouette footprint card (clamped strictly above bottom 14px label band!)
 			var rf := M.draw_keycap(self, r, sty, prs, hov)
 			var fw := int(b.get("fw", 3)); var fh := int(b.get("fh", 3))
-			var cell_s := 3.0 if _is_compact else 4.0
+			var label_band := 14.0
+			var grid_avail_h := maxf(8.0, rf.size.y - label_band - 3.0)
+			var grid_avail_w := maxf(8.0, rf.size.x - 6.0)
+			var cell_s := 4.0 if not _is_compact else 3.0
+			while cell_s > 2.0 and (float(fh) * (cell_s + 1.0) - 1.0 > grid_avail_h or float(fw) * (cell_s + 1.0) - 1.0 > grid_avail_w):
+				cell_s -= 1.0
 			var gw := float(fw) * (cell_s + 1.0) - 1.0
 			var gh := float(fh) * (cell_s + 1.0) - 1.0
 			var gx0 := roundf(rf.position.x + (rf.size.x - gw) * 0.5)
-			var gy0 := roundf(rf.position.y + 3.0)
+			var gy0 := roundf(rf.position.y + 2.0 + maxf(0.0, (grid_avail_h - gh) * 0.5))
 			var cell_col := Color("#2B5C3F") if act_b else Color("#8C8270")
 			for dz in range(fh):
 				for dx in range(fw):
@@ -2167,10 +2172,10 @@ func _draw_project_info(f: Font, br: Rect2) -> void:
 				var pend_q := int(ren.call("get_pending_procurement_qty", mid))
 				var done_m := (have_q >= req_q)
 				var th := _get_item_thumb(mid)
-				var tsz := 18.0 if _is_compact else 20.0
+				var tsz := 16.0 if _is_compact else 20.0
 				var lx := ix
 				if th != null:
-					draw_texture_rect(th, Rect2(lx, roundf(my + (row_h - tsz) * 0.5), tsz, tsz), false)
+					M.draw_pixel_thumb(self, th, Rect2(lx, roundf(my + (row_h - tsz) * 0.5), tsz, tsz))
 					lx += tsz + 5.0
 				M.draw_led(self, Vector2(lx, roundf(my + (row_h - 6.0) * 0.5)), done_m)
 				lx += 10.0
@@ -2194,7 +2199,7 @@ func _draw_project_info(f: Font, br: Rect2) -> void:
 		var s_line := ""
 		var s_col := M.COL_INK_DEEP
 		if use_l:
-			s_line = "另付 %sG · 无息借 %sG (首付≥%sG)" % [IsleWalletScript.format_number(pay_n), IsleWalletScript.format_number(bor_n), IsleWalletScript.format_number(min_d)]
+			s_line = "另付 %sG · 无息借 %sG (首付不少于%sG)" % [IsleWalletScript.format_number(pay_n), IsleWalletScript.format_number(bor_n), IsleWalletScript.format_number(min_d)]
 			s_col = Color("#8C5D24") if bor_n > 0 else M.COL_ACCENT_TEXT
 		else:
 			s_line = "另付 %sG · 借款 0G" % IsleWalletScript.format_number(pay_n)

@@ -34,7 +34,9 @@ var _tex_cache: Dictionary = {} # path -> ImageTexture
 var _page: int = 0
 var _total_pages: int = 1
 var _selected_idx: int = -1 # -1 = corkboard grid, >= 0 = full-frame lightbox viewer
+var _confirm_delete: bool = false
 var _tier: String = "desktop" # "desktop" | "mid" | "compact"
+var _ui_tier: int = M.TIER_DESKTOP
 var _hover_tag: String = ""
 var _pressed_tag: String = ""
 
@@ -60,6 +62,13 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func _resolve_photos_dir() -> String:
@@ -70,6 +79,7 @@ func _resolve_photos_dir() -> String:
 
 func open_modal() -> void:
 	_selected_idx = -1
+	_confirm_delete = false
 	_page = 0
 	_hover_tag = ""
 	_pressed_tag = ""
@@ -87,6 +97,7 @@ func close_modal() -> void:
 		return
 	is_open = false
 	_selected_idx = -1
+	_confirm_delete = false
 	_hover_tag = ""
 	_pressed_tag = ""
 	IsleMotionScript.animate_modal_close(self, func() -> void:
@@ -221,6 +232,7 @@ func _delete_selected_photo() -> void:
 			DirAccess.remove_absolute(sidecar_p)
 	_tex_cache.erase(p)
 	_photos.remove_at(_selected_idx)
+	_confirm_delete = false
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	photo_deleted.emit(p)
 	if _photos.is_empty():
@@ -286,22 +298,30 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
+	_ui_tier = M.ui_tier(vs)
+	var is_large := (_ui_tier == M.TIER_DESKTOP and vs.x >= 960.0 and vs.y >= 620.0)
 	var cols := 3
 	var rows := 2
 	var pw := 832.0
 	var ph := 536.0
-	if vs.x <= 760.0 or vs.y <= 480.0:
+	if _ui_tier == M.TIER_TINY:
 		_tier = "compact"
 		cols = 2
 		rows = 1
-		pw = 508.0
-		ph = 334.0
-	elif vs.x < 960.0 or vs.y < 620.0:
+		pw = 516.0
+		ph = 342.0
+	elif _ui_tier == M.TIER_WIDE_SHORT:
 		_tier = "mid"
-		cols = 2
+		cols = 3
 		rows = 2
-		pw = 736.0
-		ph = 456.0
+		pw = 616.0
+		ph = 344.0
+	elif not is_large:
+		_tier = "mid"
+		cols = 3
+		rows = 2
+		pw = 636.0
+		ph = 396.0
 	else:
 		_tier = "desktop"
 		cols = 3
@@ -314,19 +334,20 @@ func _compute_layout() -> void:
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var is_c := (_tier == "compact")
-	var pad := 10.0 if is_c else (14.0 if _tier == "mid" else 18.0)
-	var hdr_h := 36.0 if is_c else 50.0
+	var is_c := (_ui_tier == M.TIER_TINY)
+	var pad := 10.0 if not is_large else 18.0
+	var hdr_h := 36.0 if not is_large else 50.0
 	var hdr_mid_y := roundf(py + hdr_h * 0.5)
-	var close_w := 28.0 if is_c else 32.0
-	var close_h := 26.0 if is_c else 30.0
+	var close_w := 28.0 if not is_large else 32.0
+	var close_h := 24.0 if not is_large else 30.0
 	_close_rect = Rect2(roundf(px + pw - pad - close_w), roundf(hdr_mid_y - close_h * 0.5), close_w, close_h)
 
-	var cnt_w := 68.0 if is_c else 76.0
-	var cnt_h := 22.0 if is_c else 26.0
+	var cnt_txt := "%d 张" % _photos.size()
+	var cnt_w := maxf(80.0, M.measure_text_px(cnt_txt, 12) + 46.0)
+	var cnt_h := 22.0 if not is_large else 26.0
 	_count_pill_rect = Rect2(roundf(_close_rect.position.x - cnt_w - 8.0), roundf(hdr_mid_y - cnt_h * 0.5), cnt_w, cnt_h)
 
-	var cork_y := roundf(py + hdr_h + (8.0 if is_c else 10.0))
+	var cork_y := roundf(py + hdr_h + (6.0 if not is_large else 10.0))
 	var cork_h := roundf(py + ph - pad - cork_y)
 	_cork_rect = Rect2(roundf(px + pad), cork_y, roundf(pw - pad * 2.0), cork_h)
 
@@ -334,20 +355,20 @@ func _compute_layout() -> void:
 	_total_pages = maxi(1, int(ceil(float(_photos.size()) / float(per_page))))
 	_page = clampi(_page, 0, _total_pages - 1)
 
-	# Paginated Polaroid card grid inside the corkboard (8-10px vertical breathing around pagination bar)
-	var pg_h := 24.0 if is_c else 26.0
-	var pg_bot_margin := 8.0 if is_c else 10.0
-	var pg_top_gap := 8.0 if is_c else 10.0
-	var inner_pad := 10.0 if is_c else (14.0 if _tier == "mid" else 16.0)
+	# Paginated Polaroid card grid inside the corkboard
+	var pg_h := 22.0 if not is_large else 26.0
+	var pg_bot_margin := 6.0 if not is_large else 10.0
+	var pg_top_gap := 6.0 if not is_large else 10.0
+	var inner_pad := 10.0 if not is_large else 16.0
 	_pag_bar_rect = Rect2(_cork_rect.position.x + inner_pad, roundf(_cork_rect.end.y - pg_bot_margin - pg_h), _cork_rect.size.x - inner_pad * 2.0, pg_h)
 	var grid_w := _cork_rect.size.x - inner_pad * 2.0
 	var grid_h := (_pag_bar_rect.position.y - pg_top_gap - (_cork_rect.position.y + inner_pad)) if _total_pages > 1 else (_cork_rect.size.y - inner_pad * 2.0)
-	var gap_x := 12.0 if is_c else 18.0
-	var gap_y := 10.0 if is_c else (14.0 if _tier == "mid" else 16.0)
+	var gap_x := 10.0 if not is_large else 18.0
+	var gap_y := 8.0 if not is_large else 16.0
 	var cw := floorf((grid_w - gap_x * float(cols - 1)) / float(cols))
 	var ch := floorf((grid_h - gap_y * float(rows - 1)) / float(rows))
-	var card_w := minf(cw, floorf(ch * 1.32))
-	var card_h := minf(ch, floorf(card_w / 1.18))
+	var card_w := minf(cw, floorf(ch * 1.38))
+	var card_h := minf(ch, floorf(card_w / 1.12))
 	var tot_gw := card_w * float(cols) + gap_x * float(cols - 1)
 	var tot_gh := card_h * float(rows) + gap_y * float(rows - 1)
 	var gx0 := roundf(_cork_rect.position.x + (_cork_rect.size.x - tot_gw) * 0.5)
@@ -363,13 +384,13 @@ func _compute_layout() -> void:
 		_card_entries.append({
 			"rect": Rect2(roundf(gx0 + float(c_i) * (card_w + gap_x)), roundf(gy0 + float(r_i) * (card_h + gap_y)), roundf(card_w), roundf(card_h)),
 			"idx": idx,
-			"tilt_deg": CARD_TILTS_DEG[i % CARD_TILTS_DEG.size()],
+			"tilt_deg": 0.0,
 			"pin_col": PIN_COLORS[idx % PIN_COLORS.size()],
 		})
 
 	if _total_pages > 1:
-		var p_btn_w := 22.0 if is_c else 28.0
-		var p_mid_w := 48.0 if is_c else 58.0
+		var p_btn_w := 24.0 if not is_large else 28.0
+		var p_mid_w := 48.0 if not is_large else 58.0
 		var p_tot := p_btn_w * 2.0 + p_mid_w + 8.0
 		var p_x0 := roundf(_pag_bar_rect.position.x + (_pag_bar_rect.size.x - p_tot) * 0.5)
 		_page_prev_rect = Rect2(p_x0, roundf(_pag_bar_rect.position.y), p_btn_w, roundf(pg_h))
@@ -379,12 +400,12 @@ func _compute_layout() -> void:
 		_page_next_rect = Rect2()
 
 	# Full-Frame Lightbox Layout
-	var lb_btn_h := 28.0 if is_c else 34.0
-	var lb_btn_y := roundf(_cork_rect.end.y - lb_btn_h - (8.0 if is_c else 12.0))
-	var lb_gap := 8.0 if is_c else 10.0
-	var w_nav := 34.0 if is_c else 42.0
-	var w_del := 76.0 if is_c else 88.0
-	var w_back := 76.0 if is_c else 88.0
+	var lb_btn_h := 26.0 if not is_large else 34.0
+	var lb_btn_y := roundf(_cork_rect.end.y - lb_btn_h - (8.0 if not is_large else 12.0))
+	var lb_gap := 8.0 if not is_large else 10.0
+	var w_nav := 34.0 if not is_large else 42.0
+	var w_del := (96.0 if _confirm_delete else 78.0) if not is_large else (112.0 if _confirm_delete else 88.0)
+	var w_back := 76.0 if not is_large else 88.0
 	var tot_lb_w := w_nav * 2.0 + w_del + w_back + lb_gap * 3.0
 	var lx := roundf(_cork_rect.position.x + (_cork_rect.size.x - tot_lb_w) * 0.5)
 	_lb_prev_rect = Rect2(lx, lb_btn_y, w_nav, lb_btn_h); lx += w_nav + lb_gap
@@ -392,11 +413,11 @@ func _compute_layout() -> void:
 	_lb_back_rect = Rect2(lx, lb_btn_y, w_back, lb_btn_h); lx += w_back + lb_gap
 	_lb_next_rect = Rect2(lx, lb_btn_y, w_nav, lb_btn_h)
 
-	var lb_pad := 10.0 if is_c else 16.0
+	var lb_pad := 10.0 if not is_large else 16.0
 	var lb_avail_h := maxf(80.0, lb_btn_y - _cork_rect.position.y - lb_pad * 2.0)
 	var lb_avail_w := _cork_rect.size.x - lb_pad * 2.0
 	var lb_h := lb_avail_h
-	var lb_w := minf(lb_avail_w, roundf(lb_h * 1.42))
+	var lb_w := minf(lb_avail_w, roundf(lb_h * 1.48))
 	lb_h = minf(lb_avail_h, roundf(lb_w / 1.32))
 	_lb_frame_rect = Rect2(
 		roundf(_cork_rect.position.x + (_cork_rect.size.x - lb_w) * 0.5),
@@ -468,23 +489,34 @@ func _gui_input(event: InputEvent) -> void:
 			if _lb_prev_rect.has_point(mp):
 				if _selected_idx > 0:
 					_selected_idx -= 1
+					_confirm_delete = false
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw()
 				accept_event(); return
 			if _lb_next_rect.has_point(mp):
 				if _selected_idx + 1 < _photos.size():
 					_selected_idx += 1
+					_confirm_delete = false
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw()
 				accept_event(); return
 			if _lb_del_rect.has_point(mp):
-				_delete_selected_photo()
+				if _confirm_delete:
+					_delete_selected_photo()
+				else:
+					_confirm_delete = true
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					queue_redraw()
 				accept_event(); return
 			if _lb_back_rect.has_point(mp):
 				_selected_idx = -1
+				_confirm_delete = false
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 				accept_event(); return
+			if _confirm_delete:
+				_confirm_delete = false
+				queue_redraw()
 			accept_event(); return
 
 		if _total_pages > 1 and _page_prev_rect.has_point(mp):
@@ -534,20 +566,38 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 
 
+func _draw_photo_aspect_fit(tex: Texture2D, box: Rect2) -> void:
+	if tex == null or box.size.x <= 2.0 or box.size.y <= 2.0:
+		return
+	var tw := float(maxi(1, tex.get_width()))
+	var th := float(maxi(1, tex.get_height()))
+	var src_aspect := tw / th
+	var dst_aspect := box.size.x / box.size.y
+	var src_r := Rect2(0.0, 0.0, tw, th)
+	if src_aspect > dst_aspect:
+		var crop_w := th * dst_aspect
+		src_r = Rect2((tw - crop_w) * 0.5, 0.0, crop_w, th)
+	else:
+		var crop_h := tw / dst_aspect
+		src_r = Rect2(0.0, (th - crop_h) * 0.5, tw, crop_h)
+	draw_texture_rect_region(tex, box, src_r)
+
+
 func _draw_postal_date_stamp(photo_r: Rect2, stamp_code: String, f: Font) -> void:
-	## Stage 8 circular postal date stamp in upper-right corner of full-frame Polaroid!
-	var r_outer := 16.0 if _tier == "compact" else 22.0
-	var r_inner := 11.5 if _tier == "compact" else 16.0
-	var center := Vector2(photo_r.end.x - r_outer - 10.0, photo_r.position.y + r_outer + 8.0)
-	var stamp_c := Color(0.98, 0.95, 0.88, 0.78)
+	## Crisp pixel-stepped circular postal date stamp in upper-right corner of full-frame Polaroid!
+	var r_outer := 16.0 if _ui_tier != M.TIER_DESKTOP else 20.0
+	var r_inner := 12.0 if _ui_tier != M.TIER_DESKTOP else 15.0
+	var center := Vector2(roundf(photo_r.end.x - r_outer - 10.0), roundf(photo_r.position.y + r_outer + 8.0))
+	var stamp_c := Color(0.98, 0.95, 0.88, 0.82)
 	var shadow_c := Color(0.28, 0.19, 0.18, 0.45)
-	draw_arc(center + Vector2(1.0, 1.0), r_outer, 0.0, TAU, 24, shadow_c, 1.6)
-	draw_arc(center, r_outer, 0.0, TAU, 24, stamp_c, 1.6)
-	draw_arc(center, r_inner, 0.0, TAU, 20, stamp_c, 1.0)
+	M.draw_pixel_ring(self, center + Vector2(1.0, 1.0), r_outer, 2.0, shadow_c, Color(0, 0, 0, 0))
+	M.draw_pixel_ring(self, center, r_outer, 2.0, stamp_c, Color(0, 0, 0, 0))
+	M.draw_pixel_ring(self, center, r_inner, 2.0, Color(stamp_c.r, stamp_c.g, stamp_c.b, 0.52), Color(0, 0, 0, 0))
 	for wi in range(3):
-		var wy := center.y - 5.0 + float(wi) * 5.0
-		draw_line(Vector2(center.x - r_outer - 18.0, wy + 1.0), Vector2(center.x - r_outer - 3.0, wy + 1.0), shadow_c, 1.2)
-		draw_line(Vector2(center.x - r_outer - 18.0, wy), Vector2(center.x - r_outer - 3.0, wy), stamp_c, 1.2)
+		var wy := roundf(center.y - 5.0 + float(wi) * 5.0)
+		var wx0 := roundf(center.x - r_outer - 18.0)
+		draw_rect(Rect2(wx0 + 1.0, wy + 1.0, 15.0, 1.0), shadow_c, true)
+		draw_rect(Rect2(wx0, wy, 15.0, 1.0), stamp_c, true)
 	if f != null:
 		var tw := M.measure_text_px(stamp_code, 12)
 		var ty := roundf(center.y + (f.get_ascent(12) - f.get_descent(12)) * 0.5)
@@ -559,14 +609,15 @@ func _draw() -> void:
 	if not is_open:
 		return
 	_compute_layout()
-	var f := ValleyPocketUiTheme.get_pixel_font()
+	var f := M.get_body_font()
 	if f == null:
 		return
-	var is_c := (_tier == "compact")
+	var is_c := (_ui_tier == M.TIER_TINY)
+	var is_large := (_ui_tier == M.TIER_DESKTOP and size.x >= 960.0 and size.y >= 620.0)
 
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
-	M.draw_module_header(self, _panel_rect, "海岛相册", f, is_c, _count_pill_rect.position.x, true, not is_c)
+	M.draw_module_header(self, _panel_rect, "家园相册", f, not is_large, _count_pill_rect.position.x, true, is_large)
 	M.draw_badge_pill(self, _count_pill_rect, "camera", "%d 张" % _photos.size(), Color("#F6F1E4"), Color("#CFC5B0"), M.COL_INK_DEEP, true)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _pressed_tag == "close", _hover_tag == "close")
 
@@ -607,12 +658,12 @@ func _draw() -> void:
 		var p_tex := _get_photo_texture(String(p_meta["path"]))
 		M._draw_round_box(self, Rect2(_lb_frame_rect.position + Vector2(0.0, 4.0), _lb_frame_rect.size), Color(0.24, 0.18, 0.14, 0.28), Color(0.2, 0.2, 0.2, 0.0), 0, 10)
 		M._draw_round_box(self, _lb_frame_rect, Color("#FAF7EE"), Color("#6E6050"), 2, 10)
-		var border_p := 8.0 if is_c else 12.0
-		var cap_h := 24.0 if is_c else 30.0
+		var border_p := 8.0 if not is_large else 12.0
+		var cap_h := 22.0 if not is_large else 30.0
 		var photo_r := Rect2(_lb_frame_rect.position.x + border_p, _lb_frame_rect.position.y + border_p, _lb_frame_rect.size.x - border_p * 2.0, _lb_frame_rect.size.y - border_p - cap_h)
 		M._draw_round_box(self, photo_r, Color("#E5DDD0"), Color("#C4B9A5"), 1, 4)
 		if p_tex != null:
-			draw_texture_rect(p_tex, photo_r, false)
+			_draw_photo_aspect_fit(p_tex, photo_r)
 		draw_rect(photo_r, M.COL_LINE, false, 1.0)
 		_draw_postal_date_stamp(photo_r, String(p_meta["stamp_code"]), f)
 
@@ -621,12 +672,12 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(_lb_frame_rect.position.x + 10.0, lb_chin_y), M.fit_text_px(cap_txt, _lb_frame_rect.size.x - 20.0, 12), HORIZONTAL_ALIGNMENT_CENTER, _lb_frame_rect.size.x - 20.0, 12, M.COL_INK_DEEP)
 
 		M.draw_icon_keycap(self, _lb_prev_rect, "chevron_left", "", "normal" if _selected_idx > 0 else "locked", _pressed_tag == "lb_prev", _hover_tag == "lb_prev")
-		M.draw_icon_keycap(self, _lb_del_rect, "trash", "删除", "danger", _pressed_tag == "lb_del", _hover_tag == "lb_del")
+		M.draw_icon_keycap(self, _lb_del_rect, "trash", "确认删除" if _confirm_delete else "删除", "coral" if _confirm_delete else "danger", _pressed_tag == "lb_del", _hover_tag == "lb_del")
 		M.draw_icon_keycap(self, _lb_back_rect, "undo", "返回", "normal", _pressed_tag == "lb_back", _hover_tag == "lb_back")
 		M.draw_icon_keycap(self, _lb_next_rect, "chevron_right", "", "normal" if _selected_idx + 1 < _photos.size() else "locked", _pressed_tag == "lb_next", _hover_tag == "lb_next")
 		return
 
-	# Paginated Tilted/Pinned Polaroid Cards Grid
+	# Paginated Crisp Horizontal Pinned Polaroid Cards Grid (razor-sharp pixel typography!)
 	for ci in range(_card_entries.size()):
 		var ce := _card_entries[ci]
 		var cr := ce["rect"] as Rect2
@@ -636,32 +687,28 @@ func _draw() -> void:
 		var tag_c := "card_%d" % ci
 		var is_hov := (_hover_tag == tag_c)
 		var is_prs := (_pressed_tag == tag_c)
-		var tilt_deg := 0.0 if is_hov else float(ce["tilt_deg"])
-		var lift_y := 1.0 if is_prs else (-3.0 if is_hov else 0.0)
+		var lift_y := 1.0 if is_prs else (-2.0 if is_hov else 0.0)
+		var dr := Rect2(cr.position.x, roundf(cr.position.y + lift_y), cr.size.x, cr.size.y)
+		M._draw_round_box(self, Rect2(dr.position + Vector2(1.0, 3.0), dr.size), Color(0.24, 0.17, 0.13, 0.30 if is_hov else 0.22), Color(0.2, 0.2, 0.2, 0.0), 0, 8)
+		M._draw_round_box(self, dr, Color("#FFFDF6") if is_hov else Color("#FAF7EE"), M.COL_HOT if is_hov else Color("#7A6C5B"), 2, 8)
 
-		draw_set_transform(cr.get_center() + Vector2(0.0, lift_y), deg_to_rad(tilt_deg), Vector2.ONE)
-		var lr := Rect2(-cr.size * 0.5, cr.size)
-		M._draw_round_box(self, Rect2(lr.position + Vector2(1.0, 4.0), lr.size), Color(0.24, 0.17, 0.13, 0.30 if is_hov else 0.22), Color(0.2, 0.2, 0.2, 0.0), 0, 8)
-		M._draw_round_box(self, lr, Color("#FFFDF6") if is_hov else Color("#FAF7EE"), M.COL_HOT if is_hov else Color("#7A6C5B"), 2, 8)
-
-		var img_pad := 6.0 if is_c else 8.0
-		var cap_h := 22.0 if is_c else 26.0
-		var photo_r := Rect2(lr.position.x + img_pad, lr.position.y + img_pad, lr.size.x - img_pad * 2.0, lr.size.y - img_pad - cap_h)
+		var img_pad := 5.0 if not is_large else 8.0
+		var cap_h := 20.0 if not is_large else 26.0
+		var photo_r := Rect2(dr.position.x + img_pad, dr.position.y + img_pad, dr.size.x - img_pad * 2.0, dr.size.y - img_pad - cap_h)
 		M._draw_round_box(self, photo_r, Color("#E8E0D2"), Color("#CFC5B0"), 1, 3)
 		if p_tex != null:
-			draw_texture_rect(p_tex, photo_r, false)
+			_draw_photo_aspect_fit(p_tex, photo_r)
 		draw_rect(photo_r, M.COL_LINE, false, 1.0)
 
-		var card_chin_y := M.text_baseline_y(photo_r.end.y, lr.end.y - photo_r.end.y, 12)
-		M.draw_text(self, f, Vector2(lr.position.x + 6.0, card_chin_y), M.fit_text_px(String(p_meta["date_short"]), lr.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_CENTER, lr.size.x - 12.0, 12, M.COL_INK_DEEP)
+		var card_chin_y := M.text_baseline_y(photo_r.end.y, dr.end.y - photo_r.end.y, 12)
+		M.draw_text(self, f, Vector2(dr.position.x + 5.0, card_chin_y), M.fit_text_px(String(p_meta["date_short"]), dr.size.x - 10.0, 12), HORIZONTAL_ALIGNMENT_CENTER, dr.size.x - 10.0, 12, M.COL_INK_DEEP)
 
 		# Cute pixel-stepped colored thumbtack pin at top center
 		var pin_col: Color = ce["pin_col"] as Color
-		var pin_c := Vector2(0.0, roundf(lr.position.y + 2.0))
+		var pin_c := Vector2(roundf(dr.position.x + dr.size.x * 0.5), roundf(dr.position.y + 2.0))
 		M._draw_round_box(self, Rect2(pin_c.x - 3.0, pin_c.y - 2.0, 7.0, 7.0), Color(0.24, 0.18, 0.14, 0.32), Color(0, 0, 0, 0), 0, 3)
 		M._draw_round_box(self, Rect2(pin_c.x - 3.0, pin_c.y - 3.0, 7.0, 7.0), pin_col, Color("#4A3E36"), 1, 3)
 		draw_rect(Rect2(pin_c.x - 1.0, pin_c.y - 1.0, 1.0, 1.0), Color("#FFFBF0", 0.90), true)
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	# Unified Millennium Pagination Bar
 	var pg_res := M.draw_pagination_bar(self, _pag_bar_rect, _page, _total_pages, is_c)

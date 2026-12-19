@@ -59,15 +59,20 @@ var is_open: bool = false
 var _tab_id: String = "fish"
 var _selected_id: String = ""
 var _page: int = 0
+var _only_now: bool = false
+var _preview_morph_idx: int = 0
 var _is_compact: bool = false
+var _tier: int = M.TIER_DESKTOP
 var _anim_t: float = 0.0
 var _tab_anim_elapsed: float = 1.0
 var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
+var _now_btn_rect: Rect2 = Rect2()
 var _tab_rects: Array[Rect2] = []
 var _cell_rects: Array[Dictionary] = []
+var _morph_rects: Array[Dictionary] = []
 var _pag_rects: Dictionary = {}
 
 
@@ -77,6 +82,13 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	set_process(false)
+	resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func setup(p_db: IsleContentDBScript, p_critterpedia: IsleCritterpediaScript, p_clock: IsleClockScript, p_baker: Variant = null) -> void:
@@ -91,12 +103,15 @@ func open_modal(initial_tab: String = "fish") -> void:
 	is_open = true
 	visible = true
 	_page = 0
+	_only_now = false
+	_preview_morph_idx = 0
 	_anim_t = 0.0
 	_tab_anim_elapsed = 0.0
 	_kstate.reset(self)
 	_ensure_selection()
 	_compute_layout()
 	set_process(DisplayServer.get_name() != "headless")
+	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
@@ -130,11 +145,21 @@ func _process(delta: float) -> void:
 func _current_list() -> Array:
 	if db == null:
 		return []
-	if _tab_id == "fish":
-		return db.fish
-	if _tab_id == "bug":
-		return db.bugs
-	return db.sea_creatures
+	var base: Array = db.fish if _tab_id == "fish" else (db.bugs if _tab_id == "bug" else db.sea_creatures)
+	if not _only_now or clock == null:
+		return base
+	var dt := clock.get_datetime()
+	var cur_month := int(dt.get("month", 6))
+	var cur_hour := int(dt.get("hour", 10))
+	var hemi := clock.hemisphere
+	var filtered: Array = []
+	for item in base:
+		var d := item as Dictionary
+		var active_ms := IsleContentDBScript.effective_months(d, hemi)
+		var hrs := d.get("hours", [0, 24]) as Array
+		if active_ms.has(cur_month) and IsleContentDBScript.is_hour_in_window(cur_hour, hrs):
+			filtered.append(d)
+	return filtered
 
 
 func _ensure_selection() -> void:
@@ -143,14 +168,19 @@ func _ensure_selection() -> void:
 		if String((x as Dictionary).get("id", "")) == _selected_id:
 			return
 	_selected_id = String((arr[0] as Dictionary).get("id", "")) if not arr.is_empty() else ""
+	_preview_morph_idx = 0
 
 
 func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {"close": _close_rect}
+	if _now_btn_rect.has_area():
+		hits["now_filter"] = _now_btn_rect
 	for ti in range(_tab_rects.size()):
 		hits["tab_%d" % ti] = _tab_rects[ti]
 	for ci in range(_cell_rects.size()):
 		hits["cell_%d" % ci] = _cell_rects[ci]["rect"] as Rect2
+	for mi in range(_morph_rects.size()):
+		hits["morph_%d" % mi] = _morph_rects[mi]["rect"] as Rect2
 	var pr: Rect2 = _pag_rects.get("prev_rect", Rect2()) as Rect2
 	var nr: Rect2 = _pag_rects.get("next_rect", Rect2()) as Rect2
 	if pr.has_area():
@@ -164,44 +194,48 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := minf(vs.x - 16.0, 512.0 if _is_compact else 846.0)
-	var ph := minf(vs.y - 16.0, 336.0 if _is_compact else 524.0)
+	_tier = M.ui_tier(vs)
+	_is_compact = (_tier == M.TIER_TINY)
+	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 860.0 and vs.y >= 530.0)
+	var pw: float = minf(vs.x - 16.0, 520.0 if _is_compact else (616.0 if _tier == M.TIER_WIDE_SHORT else (846.0 if is_large else 636.0)))
+	var ph: float = minf(vs.y - 16.0, 344.0 if _is_compact else (344.0 if _tier == M.TIER_WIDE_SHORT else (524.0 if is_large else 396.0)))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var pad := 10.0 if _is_compact else 16.0
+	var pad := 10.0 if not is_large else 16.0
 	var hdr_y := py + pad
-	var hdr_h := 24.0 if _is_compact else 30.0
-	var close_w := 26.0 if _is_compact else 32.0
+	var hdr_h := 24.0 if not is_large else 30.0
+	var close_w := 26.0 if _is_compact else (32.0 if is_large else 28.0)
 	_close_rect = Rect2(px + pw - pad - close_w, hdr_y, close_w, hdr_h)
+	var now_w := 98.0 if not is_large else 108.0
+	_now_btn_rect = Rect2(_close_rect.position.x - now_w - 6.0, hdr_y, now_w, hdr_h)
 
-	var tab_gap_y := 7.0 if _is_compact else 10.0
+	var tab_gap_y := 6.0 if not is_large else 10.0
 	_tab_rects.clear()
 	var tx := px + pad
 	var ty := hdr_y + hdr_h + tab_gap_y
-	var tw := 108.0 if _is_compact else 112.0
-	var th := 24.0 if _is_compact else 28.0
+	var tw := 106.0 if _is_compact else 112.0
+	var th := 22.0 if not is_large else 28.0
 	for _i in range(TABS.size()):
 		_tab_rects.append(Rect2(tx, ty, tw, th))
-		tx += tw + 8.0
+		tx += tw + 6.0
 
 	var body_y := ty + th + tab_gap_y
 	var body_h := py + ph - pad - body_y
-	var split_gap := 8.0 if _is_compact else 14.0
-	var left_w := 248.0 if _is_compact else roundf((pw - pad * 2.0 - split_gap) * 0.57)
+	var split_gap := 8.0 if not is_large else 14.0
+	var left_w := 240.0 if _is_compact else (298.0 if _tier == M.TIER_WIDE_SHORT else (roundf((pw - pad * 2.0 - split_gap) * 0.57) if is_large else 312.0))
 
 	_cell_rects.clear()
 	var list := _current_list()
-	var cols := 4 if _is_compact else 6
-	var rows_vis := 4 if _is_compact else 5
+	var cols := 4 if _is_compact else (6 if is_large else 5)
+	var rows_vis := 5 if is_large else 4
 	var per_page := cols * rows_vis
 	var total_pages := maxi(1, int(ceil(float(list.size()) / float(per_page))))
 	_page = clampi(_page, 0, total_pages - 1)
-	var pag_reserve := (24.0 if _is_compact else 28.0) if total_pages > 1 else 0.0
-	var gap := 4.0 if _is_compact else 6.0
-	var lpad := 6.0 if _is_compact else 8.0
+	var pag_reserve := (24.0 if not is_large else 28.0) if total_pages > 1 else 0.0
+	var gap := 4.0 if not is_large else 6.0
+	var lpad := 6.0 if not is_large else 8.0
 	var grid_w := left_w - lpad * 2.0
 	var cw := floorf((grid_w - gap * float(cols - 1)) / float(cols))
 	var ch := floorf((body_h - lpad * 2.0 - pag_reserve - gap * float(rows_vis - 1)) / float(rows_vis))
@@ -219,6 +253,9 @@ func _compute_layout() -> void:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			close_modal(); accept_event(); return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -246,12 +283,21 @@ func _gui_input(event: InputEvent) -> void:
 			close_modal()
 			accept_event()
 			return
+		if _now_btn_rect.has_point(mp):
+			_only_now = not _only_now
+			_page = 0
+			_ensure_selection()
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw()
+			accept_event()
+			return
 		for ti in range(_tab_rects.size()):
 			if _tab_rects[ti].has_point(mp):
 				var next_id := String(TABS[ti]["id"])
 				if next_id != _tab_id:
 					_tab_id = next_id
 					_page = 0
+					_preview_morph_idx = 0
 					_tab_anim_elapsed = 0.0
 					_ensure_selection()
 					ValleyPocketUiTheme.play_sfx("tab", self)
@@ -273,9 +319,19 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 			accept_event()
 			return
+		for md in _morph_rects:
+			if (md["rect"] as Rect2).has_point(mp) and bool(md.get("owned", false)):
+				_preview_morph_idx = int(md["idx"])
+				ValleyPocketUiTheme.play_sfx("press", self)
+				queue_redraw()
+				accept_event()
+				return
 		for c in _cell_rects:
 			if (c["rect"] as Rect2).has_point(mp):
-				_selected_id = String(c["id"])
+				var nid := String(c["id"])
+				if nid != _selected_id:
+					_selected_id = nid
+					_preview_morph_idx = 0
 				ValleyPocketUiTheme.play_sfx("press", self)
 				queue_redraw()
 				accept_event()
@@ -300,18 +356,20 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
-	var pad := 10.0 if _is_compact else 16.0
+	_morph_rects.clear()
+	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 530.0)
+	var pad := 10.0 if not is_large else 16.0
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 	var pw := _panel_rect.size.x
 	var ph := _panel_rect.size.y
 
 	var hdr_y := py + pad
-	var hdr_h := 24.0 if _is_compact else 30.0
-	var emb_h := 10.0 if _is_compact else 14.0
+	var hdr_h := 24.0 if not is_large else 30.0
+	var emb_h := 10.0 if not is_large else 14.0
 	var ew := M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(hdr_y + (hdr_h - (emb_h + 4.0)) * 0.5)), emb_h)
-	var title_fsz := 12 if _is_compact else 16
-	M.draw_text(self, f, Vector2(px + pad + ew + (8.0 if _is_compact else 10.0), M.text_baseline_y(hdr_y, hdr_h, title_fsz)), "生物图鉴", HORIZONTAL_ALIGNMENT_LEFT, -1, title_fsz, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(px + pad + ew + 8.0, M.text_baseline_y(hdr_y, hdr_h, 12)), "生物图鉴", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_icon_keycap(self, _now_btn_rect, "clock", "此刻可捕", "mint" if _only_now else "normal", _kstate.is_pressed("now_filter"), _kstate.is_hovered("now_filter"))
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	# 3 Category Tabs with caught counters & level keycap feedback (never sunken for active)
@@ -333,17 +391,20 @@ func _draw() -> void:
 		)
 
 	var tab_dy := IsleMotionScript.calc_tab_switch_offset_y(_tab_anim_elapsed)
-	var tab_gap_y := 7.0 if _is_compact else 10.0
+	var tab_gap_y := 6.0 if not is_large else 10.0
 	var body_y := _tab_rects[0].end.y + tab_gap_y + tab_dy
 	var body_h := py + ph - pad - (_tab_rects[0].end.y + tab_gap_y)
-	var split_gap := 8.0 if _is_compact else 14.0
-	var left_w := 248.0 if _is_compact else roundf((pw - pad * 2.0 - split_gap) * 0.57)
+	var split_gap := 8.0 if not is_large else 14.0
+	var left_w := 240.0 if _is_compact else (298.0 if _tier == M.TIER_WIDE_SHORT else (roundf((pw - pad * 2.0 - split_gap) * 0.57) if is_large else 312.0))
 	var left_r := Rect2(px + pad, body_y, left_w, body_h)
 	M.draw_lcd_screen(self, left_r, false, true)
 
 	var right_x := left_r.end.x + split_gap
 	var right_r := Rect2(right_x, body_y, px + pw - pad - right_x, body_h)
 	M.draw_lcd_screen(self, right_r, false, true)
+
+	if _cell_rects.is_empty():
+		M.draw_empty_state(self, left_r, "clock", "此刻暂无出没", "切换时段或关闭「此刻可捕」查看全部")
 
 	# Specimen Grid: Real 32x32 Pixel Sprites (caught) & Authentic Warm Silhouettes (uncaught)!
 	for ci in range(_cell_rects.size()):
@@ -373,10 +434,10 @@ func _draw() -> void:
 				M.draw_pixel_thumb(self, sil_tex, trect, SILHOUETTE_MODULATE)
 
 	# Unified Millennium Hardware Pagination Bar
-	var cols := 4 if _is_compact else 6
-	var rows_vis := 4 if _is_compact else 5
+	var cols := 4 if _is_compact else (6 if is_large else 5)
+	var rows_vis := 5 if is_large else 4
 	var total_pages := maxi(1, int(ceil(float(_current_list().size()) / float(cols * rows_vis))))
-	var pag_h := 20.0 if _is_compact else 24.0
+	var pag_h := 20.0 if not is_large else 24.0
 	_pag_rects = M.draw_pagination_bar(
 		self,
 		Rect2(left_r.position.x + 6.0, left_r.end.y - pag_h - 4.0, left_r.size.x - 12.0, pag_h),
@@ -388,85 +449,89 @@ func _draw() -> void:
 
 	# Right Living Specimen Showcase & Telemetry Pane
 	if _selected_id.is_empty():
+		M.draw_empty_state(self, right_r, "fish", "选择物种查看详情")
 		return
 	var def := db.get_fish(_selected_id) if _tab_id == "fish" else (db.get_bug(_selected_id) if _tab_id == "bug" else db.get_sea_creature(_selected_id))
 	var caught_sel := critterpedia.has_caught(_selected_id)
 	var entry := critterpedia.get_entry(_selected_id)
-	var rpad := 10.0 if _is_compact else 16.0
-	var sec_gap := 12.0 if _is_compact else 20.0
-	var lbl_gap := 6.0 if _is_compact else 8.0
-	var lbl_h := 12.0 if _is_compact else 14.0
+	var rpad := 10.0 if not is_large else 16.0
+	var sec_gap := 10.0 if _tier != M.TIER_DESKTOP else (20.0 if is_large else 12.0)
+	var lbl_gap := 5.0 if not is_large else 8.0
+	var lbl_h := 13.0
 	var rx := right_r.position.x + rpad
 	var ry := right_r.position.y + rpad
 	var rw := right_r.size.x - rpad * 2.0
 
-	var pbox := 52.0 if _is_compact else 80.0
+	var pbox := 56.0 if _tier != M.TIER_DESKTOP else (80.0 if is_large else 62.0)
 	var win_r := Rect2(rx, ry, pbox, pbox)
-	_draw_living_specimen_window(win_r, _selected_id, caught_sel)
+	var active_morph_key := ""
+	if caught_sel and _tab_id == "fish" and _preview_morph_idx > 0 and _preview_morph_idx < FISH_MORPH_PILLS.size():
+		var mkeys: Array = FISH_MORPH_PILLS[_preview_morph_idx]["keys"] as Array
+		if not mkeys.is_empty():
+			active_morph_key = String(mkeys[mkeys.size() - 1])
+	_draw_living_specimen_window(win_r, _selected_id, caught_sel, active_morph_key)
 
-	var info_x := rx + pbox + (10.0 if _is_compact else 12.0)
-	var info_w := rw - pbox - (10.0 if _is_compact else 12.0)
+	var info_x := rx + pbox + 10.0
+	var info_w := rw - pbox - 10.0
 	var disp_nm := String(def.get("name", _selected_id)) if caught_sel else "未遇见"
-	var name_sz := 12 if _is_compact else 16
-	var nm_h := 16.0 if _is_compact else 24.0
-	var sub_h := 16.0 if _is_compact else 20.0
+	var nm_h := 17.0
+	var sub_h := 16.0
 	var raw_hab := String(def.get("habitat", "deep_sea" if _tab_id == "sea" else ""))
-	var hab_s := String(HABITAT_ZH.get(raw_hab, "外海" if _tab_id == "sea" else "海岛"))
+	var hab_s := String(HABITAT_ZH.get(raw_hab, "外海" if _tab_id == "sea" else "家园"))
 	if bool(def.get("lake_deep", false)):
 		hab_s = "深湖 · 湖区"
 	else:
 		var b_pref := String(def.get("biome", ""))
 		if b_pref == "lake":
-			hab_s = "%s · 湖区" % hab_s if _is_compact else "%s · 湖区偏爱" % hab_s
+			hab_s = "%s · 湖区" % hab_s
 		elif b_pref == "island":
-			hab_s = "%s · 海岛" % hab_s if _is_compact else "%s · 海岛偏爱" % hab_s
+			hab_s = "%s · 海岛" % hab_s
 		elif b_pref == "island_only" or _tab_id == "sea":
 			hab_s = "%s · 海域" % hab_s
 	if caught_sel:
-		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(ry + (1.0 if _is_compact else 2.0), nm_h, name_sz)), M.fit_text_px(disp_nm, info_w, name_sz), HORIZONTAL_ALIGNMENT_LEFT, -1, name_sz, M.COL_INK_DEEP)
+		var stack_top := roundf(ry + maxf(0.0, (pbox - (nm_h + sub_h * 2.0 + 4.0)) * 0.5))
+		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(stack_top, nm_h, 12)), M.fit_text_px(disp_nm, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 		var price_s := "%d G" % int(def.get("price", 0))
-		var l2_y := ry + (18.0 if _is_compact else 30.0)
-		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(l2_y, sub_h, 12)), M.fit_text_px(price_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(stack_top + nm_h + 2.0, sub_h, 12)), M.fit_text_px(price_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 		var max_cm := float(entry.get("max_cm", 0.0))
 		var meta_s := ("%.1f cm · %s" % [max_cm, hab_s]) if max_cm > 0.0 else hab_s
-		var l3_y := ry + (35.0 if _is_compact else 54.0)
-		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(l3_y, sub_h, 12)), M.fit_text_px(meta_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(stack_top + nm_h + sub_h + 4.0, sub_h, 12)), M.fit_text_px(meta_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	else:
 		var u_blk := nm_h + 4.0 + sub_h
 		var u_y0 := roundf(ry + (pbox - u_blk) * 0.5)
-		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(u_y0, nm_h, name_sz)), M.fit_text_px(disp_nm, info_w, name_sz), HORIZONTAL_ALIGNMENT_LEFT, -1, name_sz, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(u_y0, nm_h, 12)), M.fit_text_px(disp_nm, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(u_y0 + nm_h + 4.0, sub_h, 12)), M.fit_text_px(hab_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
-	# 12-Month Seasonal Matrix (6x2)
+	# 12-Month Seasonal Matrix (6x2 stepped rounded chips!)
 	var m_lbl_y := ry + pbox + sec_gap
-	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(m_lbl_y, lbl_h, 12)), "月份", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(m_lbl_y, lbl_h, 12)), "活跃月份", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	var my := m_lbl_y + lbl_h + lbl_gap
 	var hemi := clock.hemisphere if clock != null else "north"
 	var cur_month := int(clock.get_datetime().get("month", 6)) if clock != null else 6
 	var cur_hour := int(clock.get_datetime().get("hour", 10)) if clock != null else 10
 	var active_ms := IsleContentDBScript.effective_months(def, hemi)
-	var m_gap := 3.0 if _is_compact else 4.0
+	var m_gap := 3.0 if not is_large else 4.0
 	var mcw := floorf((rw - m_gap * 5.0) / 6.0)
-	var mch := 18.0 if _is_compact else 26.0
+	var mch := 18.0 if _tier != M.TIER_DESKTOP else (24.0 if is_large else 20.0)
 	for mi in range(12):
 		var m_num := mi + 1
 		var col_i := mi % 6
 		var row_i := mi / 6
 		var mr := Rect2(rx + float(col_i) * (mcw + m_gap), my + float(row_i) * (mch + m_gap), mcw, mch)
 		var is_act := active_ms.has(m_num)
-		draw_rect(mr, M.COL_ON if is_act else M.COL_SHELL, true)
-		draw_rect(mr, M.COL_HOT if m_num == cur_month else M.COL_RULE, false, 2.0 if m_num == cur_month else 1.0)
+		var is_cur_m := (m_num == cur_month)
+		M._draw_round_box(self, mr, M.COL_ON if is_act else M.COL_SHELL, M.COL_HOT if is_cur_m else M.COL_RULE, 2 if is_cur_m else 1, 3)
 		M.draw_text(self, f, Vector2(mr.position.x, M.text_baseline_y(mr.position.y, mr.size.y, 12)), "%d" % m_num, HORIZONTAL_ALIGNMENT_CENTER, mr.size.x, 12, M.COL_ON_INK if is_act else M.COL_SCREEN_DIM)
 
 	# 24-Hour Active Band + Live Coral Hour Needle
 	var h_lbl_y := my + mch * 2.0 + m_gap + sec_gap
 	var hrs := def.get("hours", [0, 24]) as Array
-	var hr_val := "全天" if (hrs.size() >= 2 and int(hrs[0]) == 0 and int(hrs[1]) >= 24) else ("%02d:00–%02d:00" % [int(hrs[0]), int(hrs[1])])
+	var hr_val := "全天" if (hrs.size() >= 2 and int(hrs[0]) == 0 and int(hrs[1]) >= 24) else ("%02d:00-%02d:00" % [int(hrs[0]), int(hrs[1])])
 	var h_base := M.text_baseline_y(h_lbl_y, lbl_h, 12)
-	M.draw_text(self, f, Vector2(rx, h_base), "时段", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-	M.draw_text(self, f, Vector2(rx, h_base), M.fit_text_px(hr_val, rw - 36.0, 12), HORIZONTAL_ALIGNMENT_RIGHT, rw, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(rx, h_base), "出没时段", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(rx, h_base), M.fit_text_px(hr_val, rw - 54.0, 12), HORIZONTAL_ALIGNMENT_RIGHT, rw, 12, M.COL_INK_DEEP)
 	var hy := h_lbl_y + lbl_h + lbl_gap
-	var band_h := 14.0 if _is_compact else 20.0
+	var band_h := 13.0 if _tier != M.TIER_DESKTOP else (18.0 if is_large else 15.0)
 	var seg_w := rw / 24.0
 	for h in range(24):
 		var on_h := IsleContentDBScript.is_hour_in_window(h, hrs)
@@ -474,24 +539,28 @@ func _draw() -> void:
 	var needle_x := roundf(rx + (float(cur_hour) + 0.5) * seg_w)
 	draw_rect(Rect2(needle_x - 1.0, hy - 2.0, 2.0, band_h + 4.0), M.COL_HOT, true)
 
-	# Labeled Fish Morph Pills (`常规 / 月白 / 墨影 / 流金`)
+	# Interactive Clickable Fish Morph Pills (`常规 / 月白 / 墨影 / 流金`)
 	var next_y := hy + band_h + sec_gap
 	if caught_sel and _tab_id == "fish":
-		var pill_h := 20.0 if _is_compact else 26.0
+		var pill_h := 20.0 if not is_large else 24.0
 		if next_y + pill_h <= right_r.end.y - rpad + 2.0:
 			var vars: Array = entry.get("variants", []) as Array
-			var pgap := 4.0 if _is_compact else 6.0
+			var pgap := 4.0 if not is_large else 6.0
 			var pw_m := floorf((rw - pgap * 3.0) / 4.0)
 			for vi in range(FISH_MORPH_PILLS.size()):
 				var mp_d := FISH_MORPH_PILLS[vi]
-				var has_v := _has_morph(vars, mp_d["keys"] as Array)
+				var has_v := (vi == 0) or _has_morph(vars, mp_d["keys"] as Array)
+				var is_prev := (vi == _preview_morph_idx)
 				var pr_m := Rect2(rx + float(vi) * (pw_m + pgap), next_y, pw_m, pill_h)
-				var bg_c := Color("#FAF6EA") if has_v else Color("#ECE6D8")
-				var bd_c := Color("#8AB896") if has_v else M.COL_RULE
-				M._draw_round_box(self, pr_m, bg_c, bd_c, 1, int(pill_h * 0.45))
+				var mk := "morph_%d" % vi
+				_morph_rects.append({"rect": pr_m, "idx": vi, "owned": has_v})
+				var is_hov := has_v and _kstate.is_hovered(mk)
+				var bg_c := Color("#EBF6EC") if is_prev else (Color("#FFFDF6") if is_hov else (Color("#FAF6EA") if has_v else Color("#ECE6D8")))
+				var bd_c := M.COL_HOT if is_prev else (M.COL_LINE if is_hov else (Color("#8AB896") if has_v else M.COL_RULE))
+				M._draw_round_box(self, pr_m, bg_c, bd_c, 2 if is_prev else 1, int(pill_h * 0.45))
 				var dot_c: Color = (mp_d["dot"] as Color) if has_v else Color("#C8C0AE")
-				var dot_sz := 8.0
-				var dot_gap := 6.0
+				var dot_sz := 7.0
+				var dot_gap := 4.0
 				var lbl_m := M.fit_text_px(String(mp_d["label"]), maxf(12.0, pr_m.size.x - dot_sz - dot_gap - 6.0), 12)
 				var unit_w := dot_sz + dot_gap + M.measure_text_px(lbl_m, 12)
 				var dot_x := roundf(pr_m.position.x + maxf(3.0, (pr_m.size.x - unit_w) * 0.5))
@@ -510,7 +579,7 @@ func _draw() -> void:
 				)
 
 
-func _draw_living_specimen_window(win_r: Rect2, cid: String, caught_sel: bool) -> void:
+func _draw_living_specimen_window(win_r: Rect2, cid: String, caught_sel: bool, morph_override: String = "") -> void:
 	var is_aqua := (_tab_id == "fish" or _tab_id == "sea")
 	var bg_col := Color("#ECE5D4")
 	var bd_col := M.COL_RULE
@@ -522,11 +591,11 @@ func _draw_living_specimen_window(win_r: Rect2, cid: String, caught_sel: bool) -
 	if not caught_sel:
 		var sil_t := IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
 		if sil_t != null:
-			var pad_s := 5.0 if _is_compact else 8.0
+			var pad_s := 5.0 if _tier != M.TIER_DESKTOP else 8.0
 			M.draw_pixel_thumb(self, sil_t, Rect2(win_r.position + Vector2(pad_s, pad_s), win_r.size - Vector2(pad_s * 2.0, pad_s * 2.0)), SILHOUETTE_MODULATE)
 		return
 
-	var pad_i := 5.0 if _is_compact else 8.0
+	var pad_i := 5.0 if _tier != M.TIER_DESKTOP else 8.0
 	var inner_win := Rect2(win_r.position + Vector2(pad_i, pad_i), win_r.size - Vector2(pad_i * 2.0, pad_i * 2.0))
 	if is_aqua:
 		# Subtle aqua water bands + 3 slow rising translucent pixel bubbles!
@@ -547,7 +616,7 @@ func _draw_living_specimen_window(win_r: Rect2, cid: String, caught_sel: bool) -
 		if _tab_id == "sea" and thumb_baker != null and thumb_baker.has_method("get_thumb"):
 			spr = thumb_baker.get_thumb(cid)
 		if spr == null:
-			spr = IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
+			spr = IsleCritterSpriteForgeScript.build_critter_texture(cid, db, morph_override)
 		if spr != null:
 			M.draw_pixel_thumb(self, spr, Rect2(inner_win.position + Vector2(roundf(swim_x), roundf(swim_y)), inner_win.size))
 	else:

@@ -5,6 +5,7 @@ class_name IsleGiftPickerModal
 ## on wrapped items, one-click auto-wrap toggle if wrapping_paper is in pockets, single Coral CTA!
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 
@@ -19,8 +20,10 @@ var is_open: bool = false
 var target_vid: String = ""
 var target_name: String = ""
 var _is_compact: bool = false
+var _tier: int = M.TIER_DESKTOP
 var _selected_slot: int = -1
 var _auto_wrap: bool = false
+var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
@@ -35,6 +38,13 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_baker: Variant = null) -> void:
@@ -50,12 +60,14 @@ func open_for_villager(vid: String, disp_name: String) -> void:
 	visible = true
 	_selected_slot = -1
 	_auto_wrap = false
+	_kstate.reset(self)
 	if pockets != null:
 		for i in range(pockets.capacity):
 			if _is_slot_giftable(i):
 				_selected_slot = i
 				break
 	_compute_layout()
+	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
@@ -64,8 +76,10 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
-	visible = false
-	closed.emit()
+	_kstate.reset(self)
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		closed.emit()
+	)
 
 
 func get_panel_rect() -> Rect2:
@@ -89,45 +103,67 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := 496.0 if _is_compact else 612.0
-	var ph := 328.0 if _is_compact else 398.0
+	_tier = M.ui_tier(vs)
+	_is_compact = (_tier == M.TIER_TINY)
+	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 760.0 and vs.y >= 460.0)
+	var cap := pockets.capacity if pockets != null else 20
+	var rows := clampi(int(ceil(float(cap) / 10.0)), 2, 4)
+	var pw: float = minf(vs.x - 16.0, 504.0 if _is_compact else (556.0 if not is_large else 612.0))
+	var pad := 10.0 if not is_large else 16.0
+	var top_h := 42.0 if not is_large else 58.0
+	var foot_h := 26.0 if not is_large else 34.0
+	var sw := 42.0 if _is_compact else (46.0 if not is_large else 48.0)
+	var sh := 39.0 if _is_compact else (44.0 if not is_large else 48.0)
+	var gap := 3.0 if _is_compact else (4.0 if not is_large else 5.0)
+	var gh := float(rows) * sh + float(rows - 1) * gap
+	var ph: float = minf(vs.y - 16.0, top_h + foot_h + gh + pad * 2.0 + 28.0)
 	var px := roundf((vs.x - pw) * 0.5)
-	var py := roundf((vs.y - ph) * 0.5) if _is_compact else roundf(vs.y * 0.5 - ph * 0.5 + 20.0)
+	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
-	var pad := 10.0 if _is_compact else 16.0
-	var cw := 26.0 if _is_compact else 32.0
-	var ch := 24.0 if _is_compact else 30.0
-	_close_rect = Rect2(px + pw - pad - cw, py + (6.0 if _is_compact else 10.0), cw, ch)
+	var cw := 26.0 if _is_compact else (28.0 if not is_large else 32.0)
+	var ch := 24.0 if not is_large else 30.0
+	_close_rect = Rect2(px + pw - pad - cw, py + (8.0 if not is_large else 10.0), cw, ch)
 
-	var top_y := py + (45.0 if _is_compact else 62.0)
-	var foot_h := 28.0 if _is_compact else 36.0
+	var top_y := py + top_h
 	var foot_y := py + ph - pad - foot_h
-	_lcd_rect = Rect2(px + pad, top_y, pw - pad * 2.0, foot_y - top_y - (8.0 if _is_compact else 12.0))
+	_lcd_rect = Rect2(px + pad, top_y, pw - pad * 2.0, foot_y - top_y - (8.0 if not is_large else 12.0))
 
-	var cta_w := 90.0 if _is_compact else 112.0
+	var cta_w := 88.0 if _is_compact else (96.0 if not is_large else 112.0)
 	_cta_rect = Rect2(px + pw - pad - cta_w, foot_y, cta_w, foot_h)
-	var wrap_w := 88.0 if _is_compact else 108.0
-	_wrap_rect = Rect2(_cta_rect.position.x - wrap_w - 8.0, foot_y, wrap_w, foot_h)
+	var wrap_w := 88.0 if _is_compact else (96.0 if not is_large else 108.0)
+	_wrap_rect = Rect2(_cta_rect.position.x - wrap_w - 6.0, foot_y, wrap_w, foot_h)
 
-	# 10x4 pocket grid cleanly centered inside _lcd_rect
+	# Show unlocked pocket rows cleanly centered inside _lcd_rect
 	_slot_rects.clear()
-	var sw := 42.0 if _is_compact else 48.0
-	var sh := 39.0 if _is_compact else 48.0
-	var gap := 3.0 if _is_compact else 5.0
 	var gw := 10.0 * sw + 9.0 * gap
-	var gh := 4.0 * sh + 3.0 * gap
 	var gx0 := roundf(_lcd_rect.position.x + (_lcd_rect.size.x - gw) * 0.5)
 	var gy0 := roundf(_lcd_rect.position.y + (_lcd_rect.size.y - gh) * 0.5)
-	for i in range(40):
+	for i in range(rows * 10):
 		var c := i % 10
 		var r := i / 10
 		_slot_rects.append(Rect2(gx0 + float(c) * (sw + gap), gy0 + float(r) * (sh + gap), sw, sh))
 
 
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {"close": _close_rect}
+	if _can_auto_wrap_selected():
+		hits["wrap"] = _wrap_rect
+	if _is_slot_giftable(_selected_slot):
+		hits["cta"] = _cta_rect
+	for i in range(_slot_rects.size()):
+		if _is_slot_giftable(i):
+			hits["slot_%d" % i] = _slot_rects[i]
+	return hits
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			ValleyPocketUiTheme.play_sfx("close", self)
+			close_modal(); accept_event(); return
+	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
@@ -177,11 +213,10 @@ func _can_auto_wrap_selected() -> bool:
 
 
 func _draw_ribbon_badge(top_right: Vector2) -> void:
-	## Carbon's crisp 14x14 pixel Coral-Gold ribbon bow badge (#E45B49 + #F4C458 + #5A544A outline)
+	## Crisp stepped rounded 14x14 pixel Coral-Gold ribbon bow badge
 	var x := roundf(top_right.x - 15.0)
 	var y := roundf(top_right.y + 1.0)
-	draw_rect(Rect2(x, y, 14.0, 14.0), M.COL_LINE, true)
-	draw_rect(Rect2(x + 1.0, y + 1.0, 12.0, 12.0), Color("#E45B49"), true)
+	M._draw_round_box(self, Rect2(x, y, 14.0, 14.0), Color("#E45B49"), M.COL_LINE, 1, 3)
 	draw_rect(Rect2(x + 5.0, y + 1.0, 4.0, 12.0), Color("#F4C458"), true)
 	draw_rect(Rect2(x + 1.0, y + 5.0, 12.0, 4.0), Color("#F4C458"), true)
 
@@ -193,58 +228,76 @@ func _draw() -> void:
 	var f := M.get_body_font()
 	if f == null:
 		return
+	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 760.0 and size.y >= 460.0)
 
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 	var title_s := "赠礼 · %s" % target_name
-	M.draw_module_header(self, _panel_rect, title_s, f, _is_compact, _close_rect.position.x - 10.0, true, not _is_compact)
-	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
+	M.draw_module_header(self, _panel_rect, title_s, f, not is_large, _close_rect.position.x - 10.0, true, is_large)
+	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	M.draw_lcd_screen(self, _lcd_rect, false, true)
 	var cap := pockets.capacity if pockets != null else 20
-	for i in range(40):
-		var sr := _slot_rects[i]
-		var locked := (i >= cap)
-		var st := pockets.get_slot(i) if (pockets != null and not locked) else {}
-		var occ := not st.is_empty()
-		var giftable := _is_slot_giftable(i)
-		var is_sel := (i == _selected_slot)
-		var wrapped := occ and bool((st.get("meta", {}) as Dictionary).get("wrapped", false))
+	var any_giftable := false
+	for ci in range(cap):
+		if _is_slot_giftable(ci):
+			any_giftable = true
+			break
+	if not any_giftable:
+		M.draw_empty_state(self, _lcd_rect, "gift", "暂无可赠送的物品", "口袋里放入小物、水果或服饰即可赠礼")
+	else:
+		for i in range(_slot_rects.size()):
+			var sr := _slot_rects[i]
+			var locked := (i >= cap)
+			if locked:
+				M._draw_round_box(self, sr, Color("#DDD6C4"), Color("#C4BCA8"), 1, 5)
+				continue
+			var st := pockets.get_slot(i) if pockets != null else {}
+			var occ := not st.is_empty()
+			var giftable := _is_slot_giftable(i)
+			var is_sel := (i == _selected_slot)
+			var wrapped := occ and bool((st.get("meta", {}) as Dictionary).get("wrapped", false))
+			var sk := "slot_%d" % i
+			var is_hov := giftable and _kstate.is_hovered(sk)
+			var is_prs := giftable and _kstate.is_pressed(sk)
 
-		var face: Rect2
-		if wrapped and not is_sel:
-			face = M.draw_tinted_keycap(self, sr, Color("#FFF6DF"), false, false)
-		else:
-			face = M.draw_slot_keytile(self, sr, is_sel, false, false, occ and giftable)
-		if occ:
-			var iid := String(st.get("id", ""))
-			var var_s := String(st.get("variant", ""))
-			var tex: Texture2D = thumb_baker.call("get_thumb", iid, var_s) as Texture2D if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
-			if tex != null:
-				M.draw_pixel_thumb(self, tex, face.grow(-1.0), Color(1, 1, 1, 1.0 if giftable else 0.40))
+			var face: Rect2
+			if wrapped and not is_sel:
+				face = M.draw_tinted_keycap(self, sr, Color("#FFF6DF"), is_prs, is_hov)
 			else:
-				var ic := M.get_duotone_icon(String(db.get_item(iid).get("icon", "leaf_item")) if db != null else "leaf_item", 12, not giftable)
-				if ic != null:
-					draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - 12.0) * 0.5), roundf(face.position.y + (face.size.y - 12.0) * 0.5)))
-			var qty := int(st.get("qty", 1))
-			if qty > 1:
-				M.draw_text(self, f, Vector2(face.end.x - 20.0, face.end.y - 2.0), str(qty), HORIZONTAL_ALIGNMENT_RIGHT, 18.0, 12, M.COL_INK_DEEP)
-			if wrapped or (is_sel and _auto_wrap):
-				_draw_ribbon_badge(Vector2(sr.end.x, sr.position.y))
+				face = M.draw_slot_keytile(self, sr, is_sel, false, is_hov, occ and giftable)
+			if is_sel:
+				M.draw_focus_brackets(self, sr, 0.0, M.COL_HOT)
+			if occ:
+				var iid := String(st.get("id", ""))
+				var var_s := String(st.get("variant", ""))
+				var tex: Texture2D = thumb_baker.call("get_thumb", iid, var_s) as Texture2D if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+				if tex != null:
+					M.draw_pixel_thumb(self, tex, face.grow(-1.0), Color(1, 1, 1, 1.0 if giftable else 0.40))
+				else:
+					var ic := M.get_duotone_icon(String(db.get_item(iid).get("icon", "leaf_item")) if db != null else "leaf_item", 12, not giftable)
+					if ic != null:
+						draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - 12.0) * 0.5), roundf(face.position.y + (face.size.y - 12.0) * 0.5)))
+				var qty := int(st.get("qty", 1))
+				if qty > 1:
+					M.draw_text(self, f, Vector2(face.end.x - 20.0, face.end.y - 2.0), str(qty), HORIZONTAL_ALIGNMENT_RIGHT, 18.0, 12, M.COL_INK_DEEP)
+				if wrapped or (is_sel and _auto_wrap):
+					_draw_ribbon_badge(Vector2(sr.end.x, sr.position.y))
 
 	# Footer: Selected item label + Auto-wrap toggle + Single Coral CTA
 	var sel_st := pockets.get_slot(_selected_slot) if (pockets != null and _selected_slot >= 0) else {}
 	var sel_name := db.get_item_name(String(sel_st.get("id", ""))) if (not sel_st.is_empty() and db != null) else ""
 	var already_wrapped := not sel_st.is_empty() and bool((sel_st.get("meta", {}) as Dictionary).get("wrapped", false))
 	var info_w := _wrap_rect.position.x - _lcd_rect.position.x - 8.0
-	if not sel_name.is_empty():
+	if not sel_name.is_empty() and info_w >= 64.0:
 		M.draw_badge_pill(self, Rect2(_lcd_rect.position.x, _cta_rect.position.y, info_w, _cta_rect.size.y), "gift", sel_name, Color("#F3EFE2"), M.COL_RULE, M.COL_INK_DEEP)
 
 	if already_wrapped:
 		M.draw_badge_pill(self, _wrap_rect, "sparkle", "已包装", Color("#FFF6DF"), M.COL_GOLD, Color("#5F4820"))
 	elif _can_auto_wrap_selected():
-		M.draw_icon_keycap(self, _wrap_rect, "gift", "包装纸", "mint" if _auto_wrap else "normal", _auto_wrap)
+		M.draw_icon_keycap(self, _wrap_rect, "gift", "包装纸", "mint" if _auto_wrap else "normal", _kstate.is_pressed("wrap"), _kstate.is_hovered("wrap"))
 	else:
 		M.draw_badge_pill(self, _wrap_rect, "gift", "无包装", Color("#F0ECE0"), M.COL_RULE, M.COL_SCREEN_DIM)
 
-	M.draw_icon_keycap(self, _cta_rect, "heart", "赠送", "coral" if _is_slot_giftable(_selected_slot) else "locked")
+	var can_give := _is_slot_giftable(_selected_slot)
+	M.draw_icon_keycap(self, _cta_rect, "heart", "赠送", "coral" if can_give else "locked", can_give and _kstate.is_pressed("cta"), can_give and _kstate.is_hovered("cta"))

@@ -48,6 +48,7 @@ var force_fail_for_test: bool = false
 
 var is_open: bool = false
 var _is_compact: bool = false
+var _tier: int = M.TIER_DESKTOP
 var _is_capturing: bool = false
 var _zoom_idx: int = 0
 var _light_slot: int = 0
@@ -97,6 +98,13 @@ func _ready() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_PASS
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func setup(p_cam_rig: Variant, p_onboarding: Variant, p_clock: Variant, p_hud: Control) -> void:
@@ -475,24 +483,26 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pad := 6.0 if _is_compact else 8.0
-	var gap := 6.0
-	var kh := 30.0 if _is_compact else 36.0
+	_tier = M.ui_tier(vs)
+	_is_compact = (_tier == M.TIER_TINY)
+	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 860.0)
+	var pad := 6.0 if not is_large else 8.0
+	var gap := 4.0 if not is_large else 6.0
+	var kh := 28.0 if not is_large else 34.0
 	var bh := kh + pad * 2.0
 
-	var w_ang := 28.0 if _is_compact else 34.0
-	var w_zm := 54.0 if _is_compact else 64.0
-	var w_lt := 60.0 if _is_compact else 70.0
-	var w_fl := 32.0 if _is_compact else 70.0
-	var w_pose := 32.0 if _is_compact else 84.0
-	var w_sh := 64.0 if _is_compact else 94.0
-	var w_alb := 32.0 if _is_compact else 70.0
-	var w_cl := 28.0 if _is_compact else 34.0
+	var w_ang := 26.0 if not is_large else 34.0
+	var w_zm := 42.0 if _is_compact else (50.0 if not is_large else 64.0)
+	var w_lt := 58.0 if _is_compact else (62.0 if not is_large else 72.0)
+	var w_fl := 58.0 if _is_compact else (62.0 if not is_large else 72.0)
+	var w_pose := 60.0 if _is_compact else (80.0 if not is_large else 88.0)
+	var w_sh := 62.0 if _is_compact else (66.0 if not is_large else 92.0)
+	var w_alb := 58.0 if _is_compact else (62.0 if not is_large else 72.0)
+	var w_cl := 26.0 if not is_large else 34.0
 
 	var bw := pad * 2.0 + w_ang * 2.0 + w_zm + w_lt + w_fl + w_pose + w_sh + w_alb + w_cl + gap * 8.0
 	var bx := roundf((vs.x - bw) * 0.5)
-	var by := roundf(vs.y - bh - (10.0 if _is_compact else 16.0))
+	var by := roundf(vs.y - bh - (10.0 if not is_large else 16.0))
 	_bar_rect = Rect2(bx, by, bw, bh)
 
 	var ky := by + pad
@@ -644,17 +654,17 @@ func _draw() -> void:
 	if f_tint.a > 0.005:
 		draw_rect(Rect2(Vector2.ZERO, size), f_tint, true)
 
-	# 2. Rule-of-Thirds Viewfinder Grid, Center Focus Crosshair & Crisp Corner Brackets
-	var m := 18.0 if _is_compact else 34.0
-	var vf := Rect2(Vector2(m, m), size - Vector2(m * 2.0, m * 2.0 + (_bar_rect.size.y + 18.0)))
+	# 2. Rule-of-Thirds Pixel Viewfinder Grid, Center Crosshair & Crisp Corner Brackets
+	var m := 16.0 if _tier != M.TIER_DESKTOP else 24.0
+	var vf := Rect2(Vector2(m, m), size - Vector2(m * 2.0, m * 2.0 + (_bar_rect.size.y + 16.0)))
 	if vf.size.x >= 80.0 and vf.size.y >= 80.0:
 		var grid_c := Color(0.98, 0.96, 0.90, 0.20)
-		draw_line(Vector2(roundf(vf.position.x + vf.size.x / 3.0), vf.position.y), Vector2(roundf(vf.position.x + vf.size.x / 3.0), vf.end.y), grid_c, 1.0)
-		draw_line(Vector2(roundf(vf.position.x + vf.size.x * 2.0 / 3.0), vf.position.y), Vector2(roundf(vf.position.x + vf.size.x * 2.0 / 3.0), vf.end.y), grid_c, 1.0)
-		draw_line(Vector2(vf.position.x, roundf(vf.position.y + vf.size.y / 3.0)), Vector2(vf.end.x, roundf(vf.position.y + vf.size.y / 3.0)), grid_c, 1.0)
-		draw_line(Vector2(vf.position.x, roundf(vf.position.y + vf.size.y * 2.0 / 3.0)), Vector2(vf.end.x, roundf(vf.position.y + vf.size.y * 2.0 / 3.0)), grid_c, 1.0)
+		draw_rect(Rect2(roundf(vf.position.x + vf.size.x / 3.0), vf.position.y, 1.0, vf.size.y), grid_c, true)
+		draw_rect(Rect2(roundf(vf.position.x + vf.size.x * 2.0 / 3.0), vf.position.y, 1.0, vf.size.y), grid_c, true)
+		draw_rect(Rect2(vf.position.x, roundf(vf.position.y + vf.size.y / 3.0), vf.size.x, 1.0), grid_c, true)
+		draw_rect(Rect2(vf.position.x, roundf(vf.position.y + vf.size.y * 2.0 / 3.0), vf.size.x, 1.0), grid_c, true)
 
-		# Subtle center viewfinder focus crosshair (ported from Stage 8 CameraViewfinderOverlay!)
+		# Subtle center viewfinder focus crosshair
 		var cc := vf.get_center().round()
 		var cross_c := Color(0.98, 0.96, 0.90, 0.36)
 		draw_rect(Rect2(cc - Vector2(6.0, 0.0), Vector2(13.0, 1.0)), cross_c, true)
@@ -662,23 +672,29 @@ func _draw() -> void:
 
 		var br_c := Color("#FAF5E8")
 		var sh_c := Color(0.26, 0.19, 0.18, 0.55)
-		var arm := 14.0 if _is_compact else 20.0
-		var corners := [
-			[vf.position, Vector2(1, 0), Vector2(0, 1), false],
-			[Vector2(vf.end.x, vf.position.y), Vector2(-1, 0), Vector2(0, 1), false],
-			[Vector2(vf.position.x, vf.end.y), Vector2(1, 0), Vector2(0, -1), _polaroid_visible],
-			[vf.end, Vector2(-1, 0), Vector2(0, -1), false],
-		]
-		for cd in corners:
-			if bool(cd[3]):
-				continue
-			var cp: Vector2 = cd[0] as Vector2
-			var dx: Vector2 = cd[1] as Vector2
-			var dy: Vector2 = cd[2] as Vector2
-			draw_line(cp + Vector2(1, 1), cp + dx * arm + Vector2(1, 1), sh_c, 2.0)
-			draw_line(cp + Vector2(1, 1), cp + dy * arm + Vector2(1, 1), sh_c, 2.0)
-			draw_line(cp, cp + dx * arm, br_c, 2.0)
-			draw_line(cp, cp + dy * arm, br_c, 2.0)
+		var arm := 14.0 if _tier != M.TIER_DESKTOP else 18.0
+		var t_br := 2.0
+		# Top-left
+		draw_rect(Rect2(vf.position.x + 1.0, vf.position.y + 1.0, arm, t_br), sh_c, true)
+		draw_rect(Rect2(vf.position.x + 1.0, vf.position.y + 1.0, t_br, arm), sh_c, true)
+		draw_rect(Rect2(vf.position.x, vf.position.y, arm, t_br), br_c, true)
+		draw_rect(Rect2(vf.position.x, vf.position.y, t_br, arm), br_c, true)
+		# Top-right
+		draw_rect(Rect2(vf.end.x - arm + 1.0, vf.position.y + 1.0, arm, t_br), sh_c, true)
+		draw_rect(Rect2(vf.end.x - t_br + 1.0, vf.position.y + 1.0, t_br, arm), sh_c, true)
+		draw_rect(Rect2(vf.end.x - arm, vf.position.y, arm, t_br), br_c, true)
+		draw_rect(Rect2(vf.end.x - t_br, vf.position.y, t_br, arm), br_c, true)
+		# Bottom-left (hidden while developing polaroid overlaps it)
+		if not _polaroid_visible:
+			draw_rect(Rect2(vf.position.x + 1.0, vf.end.y - t_br + 1.0, arm, t_br), sh_c, true)
+			draw_rect(Rect2(vf.position.x + 1.0, vf.end.y - arm + 1.0, t_br, arm), sh_c, true)
+			draw_rect(Rect2(vf.position.x, vf.end.y - t_br, arm, t_br), br_c, true)
+			draw_rect(Rect2(vf.position.x, vf.end.y - arm, t_br, arm), br_c, true)
+		# Bottom-right
+		draw_rect(Rect2(vf.end.x - arm + 1.0, vf.end.y - t_br + 1.0, arm, t_br), sh_c, true)
+		draw_rect(Rect2(vf.end.x - t_br + 1.0, vf.end.y - arm + 1.0, t_br, arm), sh_c, true)
+		draw_rect(Rect2(vf.end.x - arm, vf.end.y - t_br, arm, t_br), br_c, true)
+		draw_rect(Rect2(vf.end.x - t_br, vf.end.y - arm, t_br, arm), br_c, true)
 
 		# Live top-left camera telemetry scope pill
 		var yaw_deg := float(camera_rig.call("get_current_yaw_deg")) if (camera_rig != null and camera_rig.has_method("get_current_yaw_deg")) else 0.0
@@ -688,25 +704,25 @@ func _draw() -> void:
 		var tel := "%s · %s · %s · %s" % [ZOOM_LABELS[_zoom_idx], yaw_s, lt_lbl, fl_lbl]
 		if _pose_flash_t > 0.01:
 			tel = "看镜头！"
-		var pill_h := 26.0
+		var pill_h := 24.0
 		var pill_w := clampf(roundf(M.measure_text_px(tel, 12) + 38.0), 120.0, maxf(140.0, vf.size.x - 36.0))
-		var pill_r := Rect2(roundf(vf.position.x + (14.0 if _is_compact else 18.0)), roundf(vf.position.y + (12.0 if _is_compact else 14.0)), pill_w, pill_h)
-		M._draw_round_box(self, pill_r, M.COL_SCOPE, Color("#5D574F"), 2, 13)
-		M.draw_led(self, Vector2(roundf(pill_r.position.x + 12.0), roundf(pill_r.position.y + (pill_h - 8.0) * 0.5)), true)
-		var tel_fit := M.fit_text_px(tel, pill_w - 38.0, 12)
-		M.draw_text(self, f, Vector2(roundf(pill_r.position.x + 26.0), M.text_baseline_y(pill_r.position.y, pill_h, 12)), tel_fit, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ON if _pose_flash_t > 0.01 else M.COL_SCOPE_INK)
+		var pill_r := Rect2(roundf(vf.position.x + 14.0), roundf(vf.position.y + 12.0), pill_w, pill_h)
+		M._draw_round_box(self, pill_r, M.COL_SCOPE, Color("#5D574F"), 2, 12)
+		M.draw_led(self, Vector2(roundf(pill_r.position.x + 11.0), roundf(pill_r.position.y + (pill_h - 6.0) * 0.5)), true)
+		var tel_fit := M.fit_text_px(tel, pill_w - 34.0, 12)
+		M.draw_text(self, f, Vector2(roundf(pill_r.position.x + 24.0), M.text_baseline_y(pill_r.position.y, pill_h, 12)), tel_fit, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ON if _pose_flash_t > 0.01 else M.COL_SCOPE_INK)
 
-	# 3. Compact Icon-First Millennium Camera Control Deck (Single Coral Shutter CTA!)
+	# 3. Labeled Millennium Camera Control Deck (Single Coral Shutter CTA + Symmetric Angle Chevrons!)
 	M.draw_chassis(self, _bar_rect, true, M.COL_PANEL)
 	var lt_def := LIGHT_PRESETS[_light_slot]
-	M.draw_icon_keycap(self, _btn_left_rect, "rotate_45", "", "normal", _pressed_tag == "left", _hover_tag == "left")
-	M.draw_icon_keycap(self, _btn_right_rect, "redo", "", "normal", _pressed_tag == "right", _hover_tag == "right")
+	M.draw_icon_keycap(self, _btn_left_rect, "chevron_left", "", "normal", _pressed_tag == "left", _hover_tag == "left")
+	M.draw_icon_keycap(self, _btn_right_rect, "chevron_right", "", "normal", _pressed_tag == "right", _hover_tag == "right")
 	M.draw_icon_keycap(self, _btn_zoom_rect, "zoom_in", ZOOM_LABELS[_zoom_idx], "mint" if _zoom_idx > 0 else "normal", _pressed_tag == "zoom", _hover_tag == "zoom")
 	M.draw_icon_keycap(self, _btn_light_rect, String(lt_def["icon"]), String(lt_def["label"]), "mint" if _light_slot > 0 else "normal", _pressed_tag == "light", _hover_tag == "light")
-	M.draw_icon_keycap(self, _btn_filter_rect, "palette", "" if _is_compact else String(FILTER_PRESETS[_filter_idx]["label"]), "mint" if _filter_idx > 0 else "normal", _pressed_tag == "filter", _hover_tag == "filter")
-	M.draw_icon_keycap(self, _btn_pose_rect, "heart", "" if _is_compact else "看镜头", "mint" if _pose_flash_t > 0.01 else "normal", _pressed_tag == "pose", _hover_tag == "pose")
-	M.draw_icon_keycap(self, _btn_shutter_rect, "camera", "拍" if _is_compact else "快门", "coral", _pressed_tag == "shutter", _hover_tag == "shutter")
-	M.draw_icon_keycap(self, _btn_album_rect, "book", "" if _is_compact else "相册", "normal", _pressed_tag == "album", _hover_tag == "album")
+	M.draw_icon_keycap(self, _btn_filter_rect, "palette", String(FILTER_PRESETS[_filter_idx]["label"]), "mint" if _filter_idx > 0 else "normal", _pressed_tag == "filter", _hover_tag == "filter")
+	M.draw_icon_keycap(self, _btn_pose_rect, "heart", "镜头" if _is_compact else "看镜头", "mint" if _pose_flash_t > 0.01 else "normal", _pressed_tag == "pose", _hover_tag == "pose")
+	M.draw_icon_keycap(self, _btn_shutter_rect, "camera", "快门", "coral", _pressed_tag == "shutter", _hover_tag == "shutter")
+	M.draw_icon_keycap(self, _btn_album_rect, "book", "相册", "normal", _pressed_tag == "album", _hover_tag == "album")
 	M.draw_icon_keycap(self, _btn_close_rect, "close", "", "normal", _pressed_tag == "close", _hover_tag == "close")
 
 	# 4. Stage 8 Authentic 2-Stage Developing Polaroid Print Card (-5.0° -> -2.4° & #4B3B32 -> #D8C5AA -> 0!)

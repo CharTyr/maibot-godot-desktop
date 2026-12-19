@@ -1,10 +1,12 @@
 extends Control
 class_name IsleHomeModal
-## MaiValley Rounded Millennium × Design-Taste-Frontend Player Home Hub (我的家).
-## - Tab 1: 居家仓库 (Icon-led 5 category filters, clean dual-column storage/pocket grids, [sofa 3D 布置])
-## - Tab 2: 扩建与房贷 (Editorial 2-column architectural split: Left current home + 2 flat stat tiles,
-##          vertical hairline, Right flat blueprint card w/ visual `→` diffs + zero 3rd-layer chassis,
-##          horizontal hairline w/ 28px breathing gap above [roof] 屋顶瓦色 warm swatches!)
+## MaiValley Rounded Millennium × Nintendo Player Home Hub (我的家).
+## 3-Tier responsive (Desktop 660x414+, Wide-Short 640x360, Compact 540x360),
+## tactile M.KeycapState, crisp integer 12px/24px pixel typography, zero tofu glyphs.
+## - Tab 1: 居家仓库 (5 labeled category filters on desktop/wide, dual storage/pocket grids, [sofa 3D 布置])
+## - Tab 2: 冰箱 (perishable freshness jewel indicators, quick deposit/withdraw)
+## - Tab 3: 改建 (mini pixel room blueprint, renovation studio CTA, independent storage expansion)
+## - Tab 4: 评鉴 (HHA rank badge, 3-wall feng shui compass, 6-room score cards, 7-trophy ladder)
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
@@ -80,7 +82,9 @@ var _storage_page: int = 0
 var _pocket_page: int = 0
 var _selected_storage_idx: int = -1
 var _selected_pocket_idx: int = -1
+var _tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
+var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
@@ -100,6 +104,15 @@ func _ready() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	if not resized.is_connected(_on_resized):
+		resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_wallet: IsleWalletScript, p_home: IsleHomeScript, p_onb: IsleOnboardingScript, p_baker: Variant = null) -> void:
@@ -130,6 +143,7 @@ func open_modal(initial_tab: String = "storage") -> void:
 	_tab = initial_tab if initial_tab in ["storage", "fridge", "upgrade", "hha"] else "storage"
 	is_open = true
 	visible = true
+	_kstate.reset(self)
 	_selected_storage_idx = -1
 	_selected_pocket_idx = -1
 	_storage_page = 0
@@ -138,6 +152,7 @@ func open_modal(initial_tab: String = "storage") -> void:
 		trigger_feng_shui_ignite()
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
+	IsleMotionScript.animate_modal_open(self)
 	queue_redraw()
 
 
@@ -146,6 +161,7 @@ func close_modal() -> void:
 		return
 	is_open = false
 	visible = false
+	_kstate.reset(self)
 	closed.emit()
 
 
@@ -165,59 +181,97 @@ func _item_matches_filter(iid: String) -> bool:
 	return cat == _storage_filter
 
 
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {
+		"close": _close_rect,
+		"enter_3d": _enter_3d_rect,
+		"cta": _cta_rect,
+	}
+	if _tab == "upgrade" and _storage_upg_rect.has_area():
+		hits["storage_upg"] = _storage_upg_rect
+	for ti in range(_tab_rects.size()):
+		hits["tab_%d" % ti] = _tab_rects[ti]
+	if _tab == "storage":
+		for fi in range(_filter_rects.size()):
+			hits["filt_%d" % fi] = _filter_rects[fi]
+	if _tab == "storage" or _tab == "fridge":
+		for si in range(_storage_cards.size()):
+			hits["sc_%d" % si] = _storage_cards[si]["rect"] as Rect2
+		for pi in range(_pocket_cards.size()):
+			hits["pc_%d" % pi] = _pocket_cards[pi]["rect"] as Rect2
+		var spr: Rect2 = _storage_pag.get("prev_rect", Rect2()) as Rect2
+		var snr: Rect2 = _storage_pag.get("next_rect", Rect2()) as Rect2
+		var ppr: Rect2 = _pocket_pag.get("prev_rect", Rect2()) as Rect2
+		var pnr: Rect2 = _pocket_pag.get("next_rect", Rect2()) as Rect2
+		if spr.has_area(): hits["sp_prev"] = spr
+		if snr.has_area(): hits["sp_next"] = snr
+		if ppr.has_area(): hits["pp_prev"] = ppr
+		if pnr.has_area(): hits["pp_next"] = pnr
+	return hits
+
+
 func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := 516.0 if _is_compact else 828.0
-	var ph := 340.0 if _is_compact else 520.0
+	_tier = M.ui_tier(vs)
+	_is_compact = (_tier == M.TIER_TINY)
+	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 860.0 and vs.y >= 530.0)
+	var pw := minf(vs.x - 16.0, 516.0 if _is_compact else (616.0 if _tier == M.TIER_WIDE_SHORT else (828.0 if is_large else 636.0)))
+	var ph := minf(vs.y - 16.0, 340.0 if _is_compact else (344.0 if _tier == M.TIER_WIDE_SHORT else (520.0 if is_large else 396.0)))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var pad := 10.0 if _is_compact else 16.0
-	var hdr_h := 26.0 if _is_compact else 30.0
-	var close_w := 26.0 if _is_compact else 32.0
-	_close_rect = Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h - 2.0 if _is_compact else hdr_h)
+	var pad := 10.0 if not is_large else 16.0
+	var hdr_h := 24.0 if not is_large else 30.0
+	var close_w := 26.0 if _is_compact else (32.0 if is_large else 28.0)
+	_close_rect = Rect2(px + pw - pad - close_w, py + (7.0 if not is_large else 10.0), close_w, hdr_h)
 
 	_tab_rects.clear()
 	var tx := px + pad
-	var ty := py + pad + hdr_h + 6.0
-	var tw := 58.0 if _is_compact else 74.0
-	var th := 22.0 if _is_compact else 26.0
+	var ty := py + pad + hdr_h + (5.0 if not is_large else 8.0)
+	var tw := 58.0 if _is_compact else (62.0 if not is_large else 74.0)
+	var th := 22.0 if not is_large else 26.0
+	var t_gap := 4.0 if not is_large else 6.0
 	for _i in range(TABS.size()):
 		_tab_rects.append(Rect2(tx, ty, tw, th))
-		tx += tw + (4.0 if _is_compact else 6.0)
+		tx += tw + t_gap
 
 	_filter_rects.clear()
 	if _tab == "storage" and not _tab_rects.is_empty():
-		var fx := _tab_rects[_tab_rects.size() - 1].end.x + (8.0 if _is_compact else 12.0)
-		var fw := 26.0 if _is_compact else 58.0
+		var f_gap := 3.0 if _is_compact else (4.0 if not is_large else 5.0)
+		var avail_fx := _tab_rects[_tab_rects.size() - 1].end.x + (8.0 if not is_large else 12.0)
+		var avail_fw := (px + pw - pad) - avail_fx
+		var fw := 26.0 if _is_compact else minf(58.0, floorf((avail_fw - f_gap * float(STORAGE_FILTERS.size() - 1)) / float(STORAGE_FILTERS.size())))
+		var tot_fw := fw * float(STORAGE_FILTERS.size()) + f_gap * float(STORAGE_FILTERS.size() - 1)
+		var fx := roundf((px + pw - pad) - tot_fw)
 		for _fi in range(STORAGE_FILTERS.size()):
-			_filter_rects.append(Rect2(fx, ty + 1.0, fw, th - 2.0))
-			fx += fw + (3.0 if _is_compact else 5.0)
+			_filter_rects.append(Rect2(fx, ty, fw, th))
+			fx += fw + f_gap
 
-	var foot_h := 30.0 if _is_compact else 36.0
+	var foot_h := 28.0 if not is_large else 36.0
 	var foot_y := py + ph - pad - foot_h
-	_enter_3d_rect = Rect2(px + pad, foot_y, 82.0 if _is_compact else 132.0, foot_h)
-	_cta_rect = Rect2(px + pw - pad - (156.0 if _is_compact else 212.0), foot_y, 156.0 if _is_compact else 212.0, foot_h)
+	_enter_3d_rect = Rect2(px + pad, foot_y, 82.0 if _is_compact else (106.0 if not is_large else 132.0), foot_h)
+	var cta_w := 148.0 if _is_compact else (164.0 if not is_large else 212.0)
+	_cta_rect = Rect2(px + pw - pad - cta_w, foot_y, cta_w, foot_h)
 
-	var body_y := ty + th + 8.0
-	var body_h := foot_y - body_y - 8.0
+	var body_y := ty + th + (6.0 if not is_large else 8.0)
+	var body_h := foot_y - body_y - (6.0 if not is_large else 8.0)
 	_storage_cards.clear()
 	_pocket_cards.clear()
 	_roof_rects.clear()
 
 	if (_tab == "storage" or _tab == "fridge") and home != null and pockets != null:
 		var is_fridge_tab := (_tab == "fridge")
-		var half_w := floorf((pw - pad * 2.0 - (10.0 if _is_compact else 14.0)) * 0.5)
+		var split_gap := 8.0 if not is_large else 14.0
+		var half_w := floorf((pw - pad * 2.0 - split_gap) * 0.5)
 		var cols := 4 if _is_compact else 5
-		var gap := 4.0 if _is_compact else 6.0
+		var gap := 4.0 if not is_large else 6.0
 		var cw := floorf((half_w - 16.0 - gap * float(cols - 1)) / float(cols))
-		var ch := 44.0 if _is_compact else 54.0
-		var pag_reserve := 26.0 if _is_compact else 32.0
-		var max_r := maxi(1, int(floor((body_h - 26.0 - pag_reserve) / (ch + gap))))
+		var ch := 44.0 if not is_large else 54.0
+		var pag_reserve := 26.0 if not is_large else 32.0
+		var max_r := maxi(1, int(floor((body_h - 24.0 - pag_reserve) / (ch + gap))))
 		var per_page := cols * max_r
 
 		var s_list: Array[Dictionary] = []
@@ -230,13 +284,16 @@ func _compute_layout() -> void:
 		var s_pages := maxi(1, int(ceil(float(s_list.size()) / float(per_page))))
 		_storage_page = clampi(_storage_page, 0, s_pages - 1)
 		var s0 := _storage_page * per_page
+		var grid_w := float(cols) * cw + float(cols - 1) * gap
+		var sx0 := roundf(px + pad + (half_w - grid_w) * 0.5)
 		for k in range(mini(per_page, s_list.size() - s0)):
 			var r_i := k / cols; var c_i := k % cols
 			var item := s_list[s0 + k]
-			item["rect"] = Rect2(px + pad + 8.0 + float(c_i) * (cw + gap), body_y + 24.0 + float(r_i) * (ch + gap), cw, ch)
+			item["rect"] = Rect2(sx0 + float(c_i) * (cw + gap), body_y + 22.0 + float(r_i) * (ch + gap), cw, ch)
 			_storage_cards.append(item)
 
-		var rx0 := px + pad + half_w + (10.0 if _is_compact else 14.0)
+		var right_w := pw - pad * 2.0 - half_w - split_gap
+		var rx0 := roundf(px + pad + half_w + split_gap + (right_w - grid_w) * 0.5)
 		var p_list: Array[Dictionary] = []
 		for si in range(pockets.slots.size()):
 			var sd := pockets.get_slot(si)
@@ -254,22 +311,30 @@ func _compute_layout() -> void:
 		for k in range(mini(per_page, p_list.size() - p0)):
 			var r_i := k / cols; var c_i := k % cols
 			var item := p_list[p0 + k]
-			item["rect"] = Rect2(rx0 + 8.0 + float(c_i) * (cw + gap), body_y + 24.0 + float(r_i) * (ch + gap), cw, ch)
+			item["rect"] = Rect2(rx0 + float(c_i) * (cw + gap), body_y + 22.0 + float(r_i) * (ch + gap), cw, ch)
 			_pocket_cards.append(item)
 	elif _tab == "upgrade":
-		var lpad := 12.0 if _is_compact else 18.0
+		var lpad := 10.0 if not is_large else 18.0
 		var rx := px + pad + lpad
-		var btn_h := 26.0 if _is_compact else 32.0
-		var btn_y := body_y + body_h - btn_h - (8.0 if _is_compact else 12.0)
+		var btn_h := 26.0 if not is_large else 32.0
+		var btn_y := body_y + body_h - btn_h - (8.0 if not is_large else 12.0)
 		_storage_upg_rect = Rect2(rx, btn_y, pw - pad * 2.0 - lpad * 2.0, btn_h)
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			ValleyPocketUiTheme.play_sfx("close", self)
+			close_modal()
+			accept_event()
+			return
+	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			ValleyPocketUiTheme.play_sfx("close", self)
 			close_modal(); accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and (_tab == "storage" or _tab == "fridge"):
 			if mb.position.x < _panel_rect.position.x + _panel_rect.size.x * 0.5:
@@ -287,6 +352,7 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		var mp := mb.position
 		if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
+			ValleyPocketUiTheme.play_sfx("close", self)
 			close_modal(); accept_event(); return
 		for ti in range(_tab_rects.size()):
 			if _tab_rects[ti].has_point(mp):
@@ -300,6 +366,7 @@ func _gui_input(event: InputEvent) -> void:
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw(); accept_event(); return
 		if _enter_3d_rect.has_point(mp):
+			ValleyPocketUiTheme.play_sfx("confirm", self)
 			close_modal()
 			enter_interior_decor_requested.emit()
 			accept_event(); return
@@ -311,15 +378,16 @@ func _gui_input(event: InputEvent) -> void:
 						_storage_filter = String(STORAGE_FILTERS[fi]["id"])
 						_storage_page = 0; _pocket_page = 0
 						_selected_storage_idx = -1; _selected_pocket_idx = -1
+						ValleyPocketUiTheme.play_sfx("tab", self)
 						queue_redraw(); accept_event(); return
 			var spr: Rect2 = _storage_pag.get("prev_rect", Rect2()) as Rect2
 			var snr: Rect2 = _storage_pag.get("next_rect", Rect2()) as Rect2
-			if spr.has_area() and spr.has_point(mp): _storage_page = maxi(0, _storage_page - 1); queue_redraw(); accept_event(); return
-			if snr.has_area() and snr.has_point(mp): _storage_page += 1; queue_redraw(); accept_event(); return
+			if spr.has_area() and spr.has_point(mp): _storage_page = maxi(0, _storage_page - 1); ValleyPocketUiTheme.play_sfx("tab", self); queue_redraw(); accept_event(); return
+			if snr.has_area() and snr.has_point(mp): _storage_page += 1; ValleyPocketUiTheme.play_sfx("tab", self); queue_redraw(); accept_event(); return
 			var ppr: Rect2 = _pocket_pag.get("prev_rect", Rect2()) as Rect2
 			var pnr: Rect2 = _pocket_pag.get("next_rect", Rect2()) as Rect2
-			if ppr.has_area() and ppr.has_point(mp): _pocket_page = maxi(0, _pocket_page - 1); queue_redraw(); accept_event(); return
-			if pnr.has_area() and pnr.has_point(mp): _pocket_page += 1; queue_redraw(); accept_event(); return
+			if ppr.has_area() and ppr.has_point(mp): _pocket_page = maxi(0, _pocket_page - 1); ValleyPocketUiTheme.play_sfx("tab", self); queue_redraw(); accept_event(); return
+			if pnr.has_area() and pnr.has_point(mp): _pocket_page += 1; ValleyPocketUiTheme.play_sfx("tab", self); queue_redraw(); accept_event(); return
 			for sc in _storage_cards:
 				if (sc["rect"] as Rect2).has_point(mp):
 					var idx := int(sc["idx"])
@@ -332,6 +400,7 @@ func _gui_input(event: InputEvent) -> void:
 					else:
 						_selected_storage_idx = idx
 						_selected_pocket_idx = -1
+					ValleyPocketUiTheme.play_sfx("press", self)
 					queue_redraw(); accept_event(); return
 			for pc in _pocket_cards:
 				if (pc["rect"] as Rect2).has_point(mp):
@@ -345,6 +414,7 @@ func _gui_input(event: InputEvent) -> void:
 					else:
 						_selected_pocket_idx = sidx
 						_selected_storage_idx = -1
+					ValleyPocketUiTheme.play_sfx("press", self)
 					queue_redraw(); accept_event(); return
 			if _cta_rect.has_point(mp):
 				if _selected_storage_idx >= 0:
@@ -353,18 +423,22 @@ func _gui_input(event: InputEvent) -> void:
 					else:
 						withdraw_storage_requested.emit(_selected_storage_idx)
 					_selected_storage_idx = -1
+					ValleyPocketUiTheme.play_sfx("confirm", self)
 				elif _selected_pocket_idx >= 0:
 					if is_fr:
 						deposit_fridge_requested.emit(_selected_pocket_idx)
 					else:
 						deposit_slot_requested.emit(_selected_pocket_idx)
 					_selected_pocket_idx = -1
+					ValleyPocketUiTheme.play_sfx("confirm", self)
 				accept_event(); return
 		elif _tab == "upgrade":
 			if _storage_upg_rect.has_area() and _storage_upg_rect.has_point(mp) and home != null and home.stage >= 1:
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 				upgrade_storage_requested.emit()
 				queue_redraw(); accept_event(); return
 			if _cta_rect.has_point(mp):
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 				open_renovation_requested.emit("structure")
 				accept_event(); return
 		elif _tab == "hha":
@@ -382,46 +456,54 @@ func _draw() -> void:
 	var f := M.get_body_font()
 	if f == null:
 		return
+	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 530.0)
+	var pr := _panel_rect
+	var close_r := _close_rect
+	var enter_3d_r := _enter_3d_rect
+	var cta_r := _cta_rect
 
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
-	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
+	M.draw_chassis(self, pr, true, M.COL_PANEL)
 
-	var pad := 10.0 if _is_compact else 16.0
-	var px := _panel_rect.position.x
-	var py := _panel_rect.position.y
-	var pw := _panel_rect.size.x
+	var pad := 10.0 if not is_large else 16.0
+	var px := pr.position.x
+	var py := pr.position.y
+	var pw := pr.size.x
 
 	# Clean Header: Rainbow emblem + dynamic blueprint title + storage capacity pill + pure [close] icon!
 	var cur_bp := home.get_effective_blueprint()
 	var st_name := "露营帐篷" if bool(cur_bp.get("is_tent", home.stage <= 0)) else ("%d×%d · %d层住宅" % [int(cur_bp.get("footprint_w", 3)), int(cur_bp.get("footprint_h", 3)), int(cur_bp.get("floors", 1))])
-	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 4.0), 10.0)
-	M.draw_text(self, f, Vector2(px + pad + 30.0, py + pad + (16.0 if _is_compact else 19.0)), "我的家 · %s" % st_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
 	var cap_s := ("%d/%d" % [home.get_fridge_used_count(), IsleHomeScript.FRIDGE_CAPACITY]) if _tab == "fridge" else ("%d/%d" % [home.get_storage_used_count(), home.get_storage_capacity()])
-	var cap_w := clampf(M.measure_text_px(cap_s, 12) + 40.0, 76.0, 124.0)
-	M.draw_badge_pill(self, Rect2(_close_rect.position.x - cap_w - 8.0, py + pad + 1.0, cap_w, _close_rect.size.y - 2.0), "cooking_pot" if _tab == "fridge" else "package", cap_s)
-	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
+	var cap_w := clampf(M.measure_text_px(cap_s, 12) + 46.0, 82.0, 132.0)
+	var cap_r := Rect2(close_r.position.x - cap_w - 8.0, close_r.position.y + 1.0, cap_w, close_r.size.y - 2.0)
+	M.draw_module_header(self, pr, "我的家 · %s" % st_name, f, not is_large, cap_r.position.x - 8.0, true, is_large)
+	M.draw_badge_pill(self, cap_r, "cooking_pot" if _tab == "fridge" else "package", cap_s, Color("#F6F1E2"), M.COL_RULE, M.COL_INK_DEEP)
+	M.draw_icon_keycap(self, close_r, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	for ti in range(TABS.size()):
 		var act := (String(TABS[ti]["id"]) == _tab)
+		var tk := "tab_%d" % ti
 		var tlbl := String(TABS[ti]["short"]) if _is_compact else String(TABS[ti]["label"])
-		M.draw_icon_keycap(self, _tab_rects[ti], String(TABS[ti]["icon"]), tlbl, "mint" if act else "normal", act)
+		M.draw_icon_keycap(self, _tab_rects[ti], String(TABS[ti]["icon"]), tlbl, "mint" if act else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
 	if _tab == "storage":
 		for fi in range(_filter_rects.size()):
 			var fact := (String(STORAGE_FILTERS[fi]["id"]) == _storage_filter)
-			M.draw_icon_keycap(self, _filter_rects[fi], String(STORAGE_FILTERS[fi]["icon"]), "" if _is_compact else String(STORAGE_FILTERS[fi]["label"]), "mint" if fact else "normal", fact)
+			var fk := "filt_%d" % fi
+			var flbl := "" if _is_compact else String(STORAGE_FILTERS[fi]["label"])
+			M.draw_icon_keycap(self, _filter_rects[fi], String(STORAGE_FILTERS[fi]["icon"]), flbl, "mint" if fact else "normal", _kstate.is_pressed(fk), _kstate.is_hovered(fk))
 
-	# Bottom-Left Direct 3D Decorate Mode Entry (Icon-First!)
-	M.draw_icon_keycap(self, _enter_3d_rect, "sofa", "布置" if _is_compact else "3D 布置", "mint")
+	# Bottom-Left Direct 3D Decorate Mode Entry
+	M.draw_icon_keycap(self, enter_3d_r, "sofa", "布置" if _is_compact else "3D 布置", "mint", _kstate.is_pressed("enter_3d"), _kstate.is_hovered("enter_3d"))
 
-	var body_y := _tab_rects[0].end.y + 8.0
-	var body_h := _cta_rect.position.y - body_y - 8.0
+	var body_y := _tab_rects[0].end.y + (6.0 if not is_large else 8.0)
+	var body_h := cta_r.position.y - body_y - (6.0 if not is_large else 8.0)
 	_storage_pag = {}
 	_pocket_pag = {}
 
 	if _tab == "storage" or _tab == "fridge":
 		var is_fr_draw := (_tab == "fridge")
-		var split_gap := 10.0 if _is_compact else 14.0
+		var split_gap := 8.0 if not is_large else 14.0
 		var half_w := floorf((pw - pad * 2.0 - split_gap) * 0.5)
 		var lr := Rect2(px + pad, body_y, half_w, body_h)
 		var rr := Rect2(px + pad + half_w + split_gap, body_y, pw - pad * 2.0 - half_w - split_gap, body_h)
@@ -429,15 +511,17 @@ func _draw() -> void:
 		M.draw_lcd_screen(self, rr, false, true)
 		var fridge_on := is_fr_draw and home.has_placed_fridge(db)
 		var left_hdr := ("冰箱 · 保鲜中" if fridge_on else "冰箱 · 常温(摆冰箱保鲜)") if is_fr_draw else "仓库"
-		M.draw_text(self, f, Vector2(lr.position.x + 10.0, lr.position.y + 17.0), M.fit_text_px(left_hdr, lr.size.x - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if fridge_on else M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 17.0), "口袋食材" if is_fr_draw else "口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(lr.position.x + 10.0, lr.position.y + 16.0), M.fit_text_px(left_hdr, lr.size.x - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if fridge_on else M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 16.0), "口袋食材" if is_fr_draw else "口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 		if _storage_cards.is_empty():
-			M.draw_empty_state(self, Rect2(lr.position.x, lr.position.y + 22.0, lr.size.x, lr.size.y - 26.0), "cooking_pot" if is_fr_draw else "package", "冰箱空空的" if is_fr_draw else "仓库空空的", "点击右侧口袋物品即可收纳")
-		for sc in _storage_cards:
+			M.draw_empty_state(self, Rect2(lr.position.x, lr.position.y + 20.0, lr.size.x, lr.size.y - 24.0), "cooking_pot" if is_fr_draw else "package", "冰箱空空的" if is_fr_draw else "仓库空空的", "点击右侧口袋物品即可收纳")
+		for si in range(_storage_cards.size()):
+			var sc := _storage_cards[si]
 			var r := sc["rect"] as Rect2
 			var is_sel := (_selected_storage_idx == int(sc["idx"]))
-			var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", false, false)
+			var sk := "sc_%d" % si
+			var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", _kstate.is_pressed(sk), _kstate.is_hovered(sk))
 			if is_sel:
 				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 			var th: Texture2D = thumb_baker.get_thumb(String(sc["id"]), String(sc.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
@@ -447,11 +531,13 @@ func _draw() -> void:
 			if int(sc["qty"]) > 1:
 				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(sc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 		if _pocket_cards.is_empty():
-			M.draw_empty_state(self, Rect2(rr.position.x, rr.position.y + 22.0, rr.size.x, rr.size.y - 26.0), "bag", "口袋空空的")
-		for pc in _pocket_cards:
+			M.draw_empty_state(self, Rect2(rr.position.x, rr.position.y + 20.0, rr.size.x, rr.size.y - 24.0), "bag", "口袋空空的")
+		for pi in range(_pocket_cards.size()):
+			var pc := _pocket_cards[pi]
 			var r := pc["rect"] as Rect2
 			var is_sel := (_selected_pocket_idx == int(pc["slot_idx"]))
-			var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", false, false)
+			var pk := "pc_%d" % pi
+			var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", _kstate.is_pressed(pk), _kstate.is_hovered(pk))
 			if is_sel:
 				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 			var th: Texture2D = thumb_baker.get_thumb(String(pc["id"]), String(pc.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
@@ -462,10 +548,10 @@ func _draw() -> void:
 				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(pc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 
 		var cols := 4 if _is_compact else 5
-		var ch := 44.0 if _is_compact else 54.0
-		var gap := 4.0 if _is_compact else 6.0
-		var pag_h := 20.0 if _is_compact else 24.0
-		var max_r := maxi(1, int(floor((body_h - 26.0 - (pag_h + 6.0)) / (ch + gap))))
+		var ch := 44.0 if not is_large else 54.0
+		var gap := 4.0 if not is_large else 6.0
+		var pag_h := 20.0 if not is_large else 24.0
+		var max_r := maxi(1, int(floor((body_h - 24.0 - (pag_h + 6.0)) / (ch + gap))))
 		var per_page := cols * max_r
 		var s_total := 0
 		var src_cnt_arr: Array[Dictionary] = home.fridge_items if is_fr_draw else home.storage_items
@@ -494,31 +580,32 @@ func _draw() -> void:
 			if bool(fi.get("perishable", false)):
 				sel_desc += " · %s %d%%" % [String(fi.get("state_zh", "新鲜")), int(fi.get("min_pct", 100))]
 		if not sel_desc.is_empty():
-			var mid_w := _cta_rect.position.x - _enter_3d_rect.end.x - 12.0
+			var mid_w := cta_r.position.x - enter_3d_r.end.x - 12.0
 			if mid_w >= 68.0:
-				M.draw_text(self, f, Vector2(_enter_3d_rect.end.x + 6.0, M.text_baseline_y(_cta_rect.position.y, _cta_rect.size.y, 12)), M.fit_text_px(sel_desc, mid_w, 12), HORIZONTAL_ALIGNMENT_CENTER, mid_w, 12, M.COL_INK_DEEP)
+				M.draw_text(self, f, Vector2(enter_3d_r.end.x + 6.0, M.text_baseline_y(cta_r.position.y, cta_r.size.y, 12)), M.fit_text_px(sel_desc, mid_w, 12), HORIZONTAL_ALIGNMENT_CENTER, mid_w, 12, M.COL_INK_DEEP)
 
 		var can_act := _selected_storage_idx >= 0 or (_selected_pocket_idx >= 0 and (is_fr_draw or home.stage > 0))
 		var b_ic := "withdraw" if _selected_storage_idx >= 0 else ("deposit" if _selected_pocket_idx >= 0 else "package")
 		var blbl := ("取出" if _selected_storage_idx >= 0 else ("冷藏" if is_fr_draw else "存入")) if can_act else "存取"
-		M.draw_icon_keycap(self, _cta_rect, b_ic, blbl, "coral" if can_act else "locked")
+		M.draw_icon_keycap(self, cta_r, b_ic, blbl, "coral" if can_act else "locked", can_act and _kstate.is_pressed("cta"), can_act and _kstate.is_hovered("cta"))
 
 	elif _tab == "upgrade":
 		var br := Rect2(px + pad, body_y, pw - pad * 2.0, body_h)
+		var st_upg_r := _storage_upg_rect
 		M.draw_lcd_screen(self, br, false, true)
-		var lpad := 10.0 if _is_compact else 16.0
+		var lpad := 10.0 if not is_large else 16.0
 		var ix := br.position.x + lpad
 		var iw := br.size.x - lpad * 2.0
-		var top_y := br.position.y + (10.0 if _is_compact else 14.0)
+		var top_y := br.position.y + (10.0 if not is_large else 14.0)
 
-		var hl_y := _storage_upg_rect.position.y - (8.0 if _is_compact else 12.0)
-		var split_h := maxf(80.0, hl_y - top_y - (8.0 if _is_compact else 10.0))
+		var hl_y := st_upg_r.position.y - (8.0 if not is_large else 12.0)
+		var split_h := maxf(80.0, hl_y - top_y - (8.0 if not is_large else 10.0))
 		var left_w := floorf(iw * 0.48)
-		var mid_x := ix + left_w + (8.0 if _is_compact else 12.0)
-		var right_x := mid_x + (8.0 if _is_compact else 12.0)
+		var mid_x := ix + left_w + (8.0 if not is_large else 12.0)
+		var right_x := mid_x + (8.0 if not is_large else 12.0)
 		var right_w := ix + iw - right_x
 
-		# LEFT COLUMN: Miniature Visual Blueprint + Roof Swatch + Loan Pill
+		# LEFT COLUMN: Miniature Pixel Architectural Map + Roof Swatch + Loan Pill
 		var bp_now := home.get_effective_blueprint()
 		var is_t_now := bool(bp_now.get("is_tent", home.stage <= 0))
 		var ext_now: Dictionary = bp_now.get("exterior", {}) as Dictionary if bp_now.get("exterior") is Dictionary else {}
@@ -531,27 +618,30 @@ func _draw() -> void:
 		var fp_tag := "露营帐篷" if is_t_now else ("%d×%d · %d层 · %d室" % [int(bp_now.get("footprint_w", 3)), int(bp_now.get("footprint_h", 3)), int(bp_now.get("floors", 1)), home.get_unlocked_rooms().size()])
 		M.draw_text(self, f, Vector2(ix + 17.0, top_y + 12.0), M.fit_text_px(fp_tag, left_w - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, left_w - 18.0, 12, M.COL_INK_DEEP, true)
 
-		# Miniature Architectural Room Map Card (fills visual space purposefully!)
-		var debt_h := 22.0 if _is_compact else 26.0
+		var debt_h := 22.0 if not is_large else 26.0
 		var debt_y := top_y + split_h - debt_h
 		var map_y := top_y + 20.0
 		var map_h := maxf(44.0, debt_y - map_y - 8.0)
 		var map_r := Rect2(ix, map_y, left_w, map_h)
 		M.draw_cozy_card(self, map_r, Color("#F6F1E4"), Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
 		var unl := home.get_unlocked_rooms()
-		var mcx := map_r.position.x + map_r.size.x * 0.45
-		var mcy := map_r.position.y + map_r.size.y * 0.52
+		var mcx := roundf(map_r.position.x + map_r.size.x * 0.5)
+		var mcy := roundf(map_r.position.y + map_r.size.y * 0.54)
 		var m_rects := {
 			"main": Rect2(mcx - 18.0, mcy - 9.0, 36.0, 20.0),
 			"back": Rect2(mcx - 15.0, mcy - 28.0, 30.0, 16.0),
-			"left": Rect2(mcx - 48.0, mcy - 8.0, 27.0, 18.0),
-			"right": Rect2(mcx + 21.0, mcy - 8.0, 27.0, 18.0),
-			"upstairs": Rect2(map_r.end.x - 36.0, map_r.position.y + 8.0, 28.0, 16.0),
-			"basement": Rect2(map_r.position.x + 8.0, map_r.position.y + 8.0, 28.0, 16.0),
+			"left": Rect2(mcx - 50.0, mcy - 8.0, 28.0, 18.0),
+			"right": Rect2(mcx + 22.0, mcy - 8.0, 28.0, 18.0),
+			"upstairs": Rect2(map_r.end.x - 36.0, map_r.position.y + 7.0, 28.0, 16.0),
+			"basement": Rect2(map_r.position.x + 8.0, map_r.position.y + 7.0, 28.0, 16.0),
 		}
+		# Orthogonal crisp pixel corridors (zero slanted smooth lines!)
+		var main_c := (m_rects["main"] as Rect2).get_center().round()
 		for rk in ["back", "left", "right", "upstairs", "basement"]:
 			if unl.has(rk):
-				draw_line((m_rects["main"] as Rect2).get_center(), (m_rects[rk] as Rect2).get_center(), Color("#7AA884"), 2.0)
+				var rc := (m_rects[rk] as Rect2).get_center().round()
+				draw_rect(Rect2(minf(main_c.x, rc.x), main_c.y - 1.0, absf(rc.x - main_c.x) + 2.0, 2.0), Color("#7AA884"), true)
+				draw_rect(Rect2(rc.x - 1.0, minf(main_c.y, rc.y), 2.0, absf(rc.y - main_c.y) + 2.0), Color("#7AA884"), true)
 		for rk in ["main", "back", "left", "right", "upstairs", "basement"]:
 			var rr_m: Rect2 = m_rects[rk] as Rect2
 			var is_on := unl.has(rk)
@@ -567,12 +657,12 @@ func _draw() -> void:
 		# CENTER VERTICAL HAIRLINE
 		M.draw_hairline(self, mid_x, top_y, split_h, true)
 
-		# RIGHT COLUMN: Visual Project Progress / Draft & Escrow KPI Tiles (zero prose!)
+		# RIGHT COLUMN: Project Progress + Draft & Escrow KPI Tiles
 		var bp_r := Rect2(right_x, top_y, right_w, split_h)
 		M.draw_cozy_card(self, bp_r, Color("#F6F1E4"), Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
-		var bx := bp_r.position.x + (10.0 if _is_compact else 14.0)
-		var bw := bp_r.size.x - (20.0 if _is_compact else 28.0)
-		var by0 := bp_r.position.y + (10.0 if _is_compact else 14.0)
+		var bx := bp_r.position.x + (10.0 if not is_large else 14.0)
+		var bw := bp_r.size.x - (20.0 if not is_large else 28.0)
+		var by0 := bp_r.position.y + (10.0 if not is_large else 14.0)
 		var ren := home.renovation
 		var d_cnt := ren.drafts.size() if ren != null else 0
 		var esc_cnt := ren.temp_escrow_items.size() if ren != null else 0
@@ -598,12 +688,11 @@ func _draw() -> void:
 			if ic_i != null:
 				draw_texture(ic_i, Vector2(bx, by0))
 			M.draw_text(self, f, Vector2(bx + 16.0, by0 + 10.0), "改建工坊", HORIZONTAL_ALIGNMENT_LEFT, bw - 16.0, 12, M.COL_ACCENT_TEXT, true)
-			M.draw_text(self, f, Vector2(bx, by0 + 30.0), "仓储 %d / %d格" % [home.get_storage_used_count(), home.get_storage_capacity()], HORIZONTAL_ALIGNMENT_LEFT, bw, 12, M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(bx, by0 + 28.0), "仓储 %d / %d格" % [home.get_storage_used_count(), home.get_storage_capacity()], HORIZONTAL_ALIGNMENT_LEFT, bw, 12, M.COL_INK_DEEP)
 			M.draw_segmented_meter(self, Rect2(bx, by0 + 38.0, bw, 10.0), clampf(float(home.get_storage_used_count()) / float(maxi(1, home.get_storage_capacity())), 0.0, 1.0), 10, M.COL_METER)
 
-		# Bottom 2 clean KPI tiles inside Right Column (Drafts & Temp Escrow!)
-		var tile_h := 38.0 if _is_compact else 48.0
-		var tile_y := bp_r.end.y - tile_h - (8.0 if _is_compact else 12.0)
+		var tile_h := 38.0 if not is_large else 48.0
+		var tile_y := bp_r.end.y - tile_h - (8.0 if not is_large else 12.0)
 		var tw_r := floorf((bw - 8.0) * 0.5)
 		M.draw_stat_tile(self, Rect2(bx, tile_y, tw_r, tile_h), "newspaper", "草案", "%d 份" % d_cnt, M.COL_INK_DEEP, true)
 		M.draw_stat_tile(self, Rect2(bx + tw_r + 8.0, tile_y, bw - tw_r - 8.0, tile_h), "package", "暂存", "%d 件" % esc_cnt, Color("#946834") if esc_cnt > 0 else M.COL_SCREEN_DIM, true)
@@ -621,16 +710,16 @@ func _draw() -> void:
 				var can_buy_st := wallet != null and (wallet.pocket_bells + wallet.abd_bells >= st_cost)
 				st_btn_lbl = "独立扩仓 %d→%d格 · %sG" % [home.get_storage_capacity(), int(next_st["capacity"]), IsleWalletScript.format_number(st_cost)]
 				st_btn_sty = "mint" if can_buy_st else "normal"
-		M.draw_icon_keycap(self, _storage_upg_rect, "package", st_btn_lbl, st_btn_sty)
-
-		M.draw_icon_keycap(self, _cta_rect, "house_edit", "打开改建工坊", "coral")
+		var can_upg_st := home.stage >= 1 and not next_st.is_empty()
+		M.draw_icon_keycap(self, st_upg_r, "package", st_btn_lbl, st_btn_sty, can_upg_st and _kstate.is_pressed("storage_upg"), can_upg_st and _kstate.is_hovered("storage_upg"))
+		M.draw_icon_keycap(self, cta_r, "house_edit", "打开改建工坊", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 
 	elif _tab == "hha":
 		var br_h := Rect2(px + pad, body_y, pw - pad * 2.0, body_h)
-		_draw_hha_tab(f, br_h)
+		_draw_hha_tab(f, br_h, cta_r, is_large)
 
 
-func _draw_hha_tab(f: Font, br: Rect2) -> void:
+func _draw_hha_tab(f: Font, br: Rect2, cta_r: Rect2, is_large: bool) -> void:
 	M.draw_lcd_screen(self, br, false, true)
 	var rep: Dictionary = {}
 	if home_eval != null:
@@ -647,34 +736,35 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 	var rooms_map: Dictionary = rep.get("rooms", {}) as Dictionary
 	var unlocked_rooms: Array = rep.get("unlocked_rooms", []) as Array
 
-	var lpad := 10.0 if _is_compact else 16.0
+	var lpad := 10.0 if not is_large else 16.0
 	var ix := br.position.x + lpad
 	var iw := br.size.x - lpad * 2.0
-	var top_y := br.position.y + (8.0 if _is_compact else 14.0)
-	var upper_h := 142.0 if _is_compact else 256.0
+	var top_y := br.position.y + (8.0 if not is_large else 14.0)
+	var trophy_h := 48.0 if _is_compact else (54.0 if not is_large else 72.0)
+	var hl_y := br.end.y - trophy_h - (16.0 if not is_large else 24.0)
+	var upper_h := hl_y - top_y
 	var left_w := floorf(iw * 0.44)
-	var mid_x := ix + left_w + (8.0 if _is_compact else 12.0)
-	var right_x := mid_x + (8.0 if _is_compact else 12.0)
+	var mid_x := ix + left_w + (8.0 if not is_large else 12.0)
+	var right_x := mid_x + (8.0 if not is_large else 12.0)
 	var right_w := ix + iw - right_x
 
-	# Upper Left: Rank Badge + Total Score + 3-Wall Feng Shui Compass
-	var rk_sz := 36.0 if _is_compact else 54.0
+	# Upper Left: Rank Badge (strict 24px 2x integer pixel font!) + Score + 3-Wall Feng Shui
+	var rk_sz := 38.0 if not is_large else 52.0
 	var rk_r := Rect2(ix, top_y, rk_sz, rk_sz)
 	var rk_bg := Color("#FFF3CC") if rank == "S" else (Color("#E8F6EB") if rank == "A" else Color("#F3EFE2"))
 	var rk_bd := M.COL_GOLD if rank == "S" else (M.COL_METER if rank == "A" else Color("#78A8C8"))
 	var rk_ink := Color("#946834") if rank == "S" else (M.COL_ACCENT_TEXT if rank == "A" else M.COL_INK_DEEP)
-	M._draw_chamfer_rect(self, rk_r.position.x, rk_r.position.y, rk_r.size.x, rk_r.size.y, 2.0, rk_bd)
-	draw_rect(rk_r.grow(-2.0), rk_bg, true)
-	M.draw_text(self, f, Vector2(rk_r.position.x, rk_r.position.y + (26.0 if _is_compact else 37.0)), rank, HORIZONTAL_ALIGNMENT_CENTER, rk_sz, 18 if _is_compact else 26, rk_ink, true)
+	M.draw_cozy_card(self, rk_r, rk_bg, rk_bd, Color("#E4DDD0"), 4.0)
+	M.draw_text(self, f, Vector2(rk_r.position.x, M.text_baseline_y(rk_r.position.y, rk_r.size.y, 24)), rank, HORIZONTAL_ALIGNMENT_CENTER, rk_sz, 24, rk_ink, true)
 
-	var sc_x := rk_r.end.x + (8.0 if _is_compact else 12.0)
-	var sc_w := left_w - rk_sz - (8.0 if _is_compact else 12.0)
-	M.draw_text(self, f, Vector2(sc_x, top_y + (12.0 if _is_compact else 18.0)), "美家评鉴", HORIZONTAL_ALIGNMENT_LEFT, sc_w, 12, M.COL_SCREEN_DIM)
+	var sc_x := rk_r.end.x + (8.0 if not is_large else 12.0)
+	var sc_w := left_w - rk_sz - (8.0 if not is_large else 12.0)
+	M.draw_text(self, f, Vector2(sc_x, M.text_baseline_y(top_y, rk_sz * 0.45, 12)), "美家评鉴", HORIZONTAL_ALIGNMENT_LEFT, sc_w, 12, M.COL_SCREEN_DIM)
 	var sc_str := "%s 分" % IsleWalletScript.format_number(score) if eligible else "待建小屋"
-	M.draw_text(self, f, Vector2(sc_x, top_y + (30.0 if _is_compact else 44.0)), M.fit_text_px(sc_str, sc_w, 16 if _is_compact else 20), HORIZONTAL_ALIGNMENT_LEFT, sc_w, 16 if _is_compact else 20, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(sc_x, M.text_baseline_y(top_y + rk_sz * 0.45, rk_sz * 0.55, 12)), M.fit_text_px(sc_str, sc_w, 12), HORIZONTAL_ALIGNMENT_LEFT, sc_w, 12, M.COL_INK_DEEP, true)
 
-	# 3-Wall Feng Shui Indicator (West-Yellow, East-Red, South-Green) w/ $animate FENG_SHUI_IGNITE
-	var fs_y := top_y + (48.0 if _is_compact else 74.0)
+	# 3-Wall Feng Shui Indicator (West-Yellow, East-Red, South-Green)
+	var fs_y := top_y + rk_sz + (8.0 if not is_large else 14.0)
 	var anim_s := _fs_anim_t * 0.34
 	var u_east := 1.0 if DisplayServer.get_name() == "headless" else IsleMotionScript.ease_out_ui((anim_s - 0.0) / LED_IGNITE_DUR_S)
 	var u_west := 1.0 if DisplayServer.get_name() == "headless" else IsleMotionScript.ease_out_ui((anim_s - LED_IGNITE_STAGGER_S) / LED_IGNITE_DUR_S)
@@ -684,8 +774,11 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 	var col_west := off_c.lerp(Color("#F2C44E"), u_west) if west_on else off_c
 	var col_south := off_c.lerp(Color("#4FD07A"), u_south) if south_on else off_c
 
-	if _is_compact:
-		var cw_f := floorf((left_w - 12.0) / 3.0)
+	var fs_pill_h := 22.0 if not is_large else 26.0
+	var fs_pill_y := hl_y - fs_pill_h - 6.0
+	if not is_large:
+		var cw_f := floorf((left_w - 10.0) / 3.0)
+		var fcard_h := clampf(fs_pill_y - fs_y - 6.0, 44.0, 62.0)
 		var fcards := [
 			["西·黄", west_on, col_west, Color("#FFF8D8")],
 			["东·红", east_on, col_east, Color("#FFDAD4")],
@@ -693,27 +786,22 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 		]
 		for fi in range(3):
 			var fd: Array = fcards[fi] as Array
-			var fr := Rect2(ix + float(fi) * (cw_f + 6.0), fs_y, cw_f, 48.0)
+			var fr := Rect2(ix + float(fi) * (cw_f + 5.0), fs_y, cw_f, fcard_h)
 			var is_lit := bool(fd[1])
-			draw_rect(fr, M.COL_METER if is_lit else M.COL_RULE, true)
-			draw_rect(fr.grow(-1.0), Color("#EDF6EE") if is_lit else Color("#F3EFE2"), true)
+			M.draw_cozy_card(self, fr, Color("#EDF6EE") if is_lit else Color("#F3EFE2"), M.COL_METER if is_lit else M.COL_RULE, Color("#E4DDD0"), 3.0)
 			M.draw_colored_led(self, Vector2(roundf(fr.position.x + (cw_f - 8.0) * 0.5), fr.position.y + 6.0), is_lit, fd[2] as Color, fd[3] as Color)
-			M.draw_text(self, f, Vector2(fr.position.x, fr.position.y + 28.0), String(fd[0]), HORIZONTAL_ALIGNMENT_CENTER, cw_f, 12, M.COL_INK_DEEP)
-			M.draw_text(self, f, Vector2(fr.position.x, fr.position.y + 43.0), "+500" if is_lit else "—", HORIZONTAL_ALIGNMENT_CENTER, cw_f, 12, M.COL_ACCENT_TEXT if is_lit else M.COL_SCREEN_DIM)
-		M.draw_badge_pill(self, Rect2(ix, fs_y + 56.0, left_w, 22.0), "sparkle", "风水 +%d" % fs_tot, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+			M.draw_text(self, f, Vector2(fr.position.x, M.text_baseline_y(fr.position.y + 15.0, 14.0, 12)), String(fd[0]), HORIZONTAL_ALIGNMENT_CENTER, cw_f, 12, M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(fr.position.x, M.text_baseline_y(fr.end.y - 16.0, 14.0, 12)), "+500" if is_lit else "-", HORIZONTAL_ALIGNMENT_CENTER, cw_f, 12, M.COL_ACCENT_TEXT if is_lit else M.COL_SCREEN_DIM)
+		M.draw_badge_pill(self, Rect2(ix, fs_pill_y, left_w, fs_pill_h), "sparkle", "风水 +%d" % fs_tot, Color("#EDF6EE") if fs_tot > 0 else Color("#F3EFE2"), M.COL_METER if fs_tot > 0 else M.COL_RULE, M.COL_ACCENT_TEXT if fs_tot > 0 else M.COL_SCREEN_INK)
 	else:
-		# Desktop miniature room compass diagram (88x68px) + 3 colored LED rows
-		M.draw_text(self, f, Vector2(ix, fs_y + 10.0), "风水", HORIZONTAL_ALIGNMENT_LEFT, left_w, 12, M.COL_INK_DEEP, true)
-		var comp_r := Rect2(ix, fs_y + 22.0, 88.0, 68.0)
-		draw_rect(comp_r, M.COL_LINE, true)
-		draw_rect(comp_r.grow(-1.0), Color("#F4EFE0"), true)
-		# North window mark
-		draw_rect(Rect2(comp_r.position.x + 28.0, comp_r.position.y + 1.0, 32.0, 4.0), Color("#8AB8D0"), true)
-		# West-Yellow (-X), East-Red (+X), South-Green (+Z) bands
+		M.draw_text(self, f, Vector2(ix, fs_y + 10.0), "风水方位", HORIZONTAL_ALIGNMENT_LEFT, left_w, 12, M.COL_INK_DEEP, true)
+		var comp_r := Rect2(ix, fs_y + 20.0, 88.0, 68.0)
+		M.draw_cozy_card(self, comp_r, Color("#F4EFE0"), M.COL_LINE, Color("#E4DDD0"), 3.0)
+		draw_rect(Rect2(comp_r.position.x + 28.0, comp_r.position.y + 2.0, 32.0, 4.0), Color("#8AB8D0"), true)
 		draw_rect(Rect2(comp_r.position.x + 2.0, comp_r.position.y + 8.0, 6.0, comp_r.size.y - 16.0), col_west if west_on else Color("#D8D0BE"), true)
 		draw_rect(Rect2(comp_r.end.x - 8.0, comp_r.position.y + 8.0, 6.0, comp_r.size.y - 16.0), col_east if east_on else Color("#D8D0BE"), true)
 		draw_rect(Rect2(comp_r.position.x + 10.0, comp_r.end.y - 8.0, comp_r.size.x - 20.0, 6.0), col_south if south_on else Color("#D8D0BE"), true)
-		M.draw_text(self, f, Vector2(comp_r.position.x, comp_r.position.y + 38.0), "北窗", HORIZONTAL_ALIGNMENT_CENTER, comp_r.size.x, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(comp_r.position.x, M.text_baseline_y(comp_r.position.y, comp_r.size.y, 12)), "北窗", HORIZONTAL_ALIGNMENT_CENTER, comp_r.size.x, 12, M.COL_SCREEN_DIM)
 
 		var row_x := comp_r.end.x + 12.0
 		var row_w := ix + left_w - row_x
@@ -724,20 +812,21 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 		]
 		for ri in range(3):
 			var rd_f: Array = frows[ri] as Array
-			var ry_f := fs_y + 22.0 + float(ri) * 24.0
+			var ry_f := fs_y + 20.0 + float(ri) * 24.0
 			var is_lit2 := bool(rd_f[1])
 			M.draw_colored_led(self, Vector2(row_x, ry_f + 4.0), is_lit2, rd_f[2] as Color, rd_f[3] as Color)
 			M.draw_text(self, f, Vector2(row_x + 14.0, ry_f + 13.0), String(rd_f[0]), HORIZONTAL_ALIGNMENT_LEFT, 86.0, 12, M.COL_INK_DEEP)
-			M.draw_text(self, f, Vector2(row_x + row_w - 64.0, ry_f + 13.0), "+500" if is_lit2 else "—", HORIZONTAL_ALIGNMENT_RIGHT, 64.0, 12, M.COL_ACCENT_TEXT if is_lit2 else M.COL_SCREEN_DIM)
-		M.draw_badge_pill(self, Rect2(ix, fs_y + 104.0, left_w, 26.0), "sparkle", "风水 +%d" % fs_tot, Color("#EDF6EE") if fs_tot > 0 else Color("#F3EFE2"), M.COL_METER if fs_tot > 0 else M.COL_RULE, M.COL_ACCENT_TEXT if fs_tot > 0 else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(row_x + row_w - 64.0, ry_f + 13.0), "+500" if is_lit2 else "-", HORIZONTAL_ALIGNMENT_RIGHT, 64.0, 12, M.COL_ACCENT_TEXT if is_lit2 else M.COL_SCREEN_DIM)
+		M.draw_badge_pill(self, Rect2(ix, fs_pill_y, left_w, fs_pill_h), "sparkle", "风水 +%d" % fs_tot, Color("#EDF6EE") if fs_tot > 0 else Color("#F3EFE2"), M.COL_METER if fs_tot > 0 else M.COL_RULE, M.COL_ACCENT_TEXT if fs_tot > 0 else M.COL_SCREEN_DIM)
 
 	# Vertical Hairline
-	M.draw_hairline(self, mid_x, top_y, upper_h - (8.0 if _is_compact else 12.0), true)
+	M.draw_hairline(self, mid_x, top_y, upper_h - 6.0, true)
 
 	# Upper Right: 2x3 6-Room Score Cards + Bottom Harmony Bar
-	var rgap := 6.0 if _is_compact else 10.0
+	var rgap := 5.0 if not is_large else 10.0
 	var rcw := floorf((right_w - rgap) * 0.5)
-	var rch := 32.0 if _is_compact else 54.0
+	var avail_rh := (fs_pill_y - 6.0) - top_y
+	var rch := clampf(floorf((avail_rh - rgap * 2.0) / 3.0), 28.0, 54.0)
 	for ri in range(ROOM_ORDER.size()):
 		var rm := ROOM_ORDER[ri] as Dictionary
 		var rid := String(rm["id"])
@@ -747,37 +836,34 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 		var rr := Rect2(right_x + float(col) * (rcw + rgap), top_y + float(row) * (rch + rgap), rcw, rch)
 		var is_unl := unlocked_rooms.has(rid)
 		var rdat: Dictionary = rooms_map.get(rid, {}) as Dictionary
-		draw_rect(rr, M.COL_RULE, true)
-		draw_rect(rr.grow(-1.0), Color("#F3EFE2") if is_unl else Color("#EAE4D3"), true)
-		if _is_compact:
-			M.draw_text(self, f, Vector2(rr.position.x + 8.0, rr.position.y + 21.0), rlbl, HORIZONTAL_ALIGNMENT_LEFT, 48.0, 12, M.COL_INK_DEEP if is_unl else M.COL_SCREEN_DIM)
+		M.draw_cozy_card(self, rr, Color("#F3EFE2") if is_unl else Color("#EAE4D3"), M.COL_METER if is_unl else M.COL_RULE, Color("#E4DDD0"), 3.0)
+		if rch < 46.0:
+			var cy_r := M.text_baseline_y(rr.position.y, rr.size.y, 12)
+			M.draw_text(self, f, Vector2(rr.position.x + 8.0, cy_r), rlbl, HORIZONTAL_ALIGNMENT_LEFT, 48.0, 12, M.COL_INK_DEEP if is_unl else M.COL_SCREEN_DIM, is_unl)
 			var val_s := ("%s" % IsleWalletScript.format_number(int(rdat.get("score", 0)))) if is_unl else "未扩建"
-			M.draw_text(self, f, Vector2(rr.end.x - 66.0, rr.position.y + 21.0), val_s, HORIZONTAL_ALIGNMENT_RIGHT, 58.0, 12, M.COL_ACCENT_TEXT if is_unl else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(rr.end.x - 68.0, cy_r), val_s, HORIZONTAL_ALIGNMENT_RIGHT, 60.0, 12, M.COL_ACCENT_TEXT if is_unl else M.COL_SCREEN_DIM)
 		else:
 			if is_unl:
-				M.draw_text(self, f, Vector2(rr.position.x + 12.0, rr.position.y + 22.0), rlbl, HORIZONTAL_ALIGNMENT_LEFT, 72.0, 12, M.COL_INK_DEEP, true)
+				M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 20.0), rlbl, HORIZONTAL_ALIGNMENT_LEFT, 72.0, 12, M.COL_INK_DEEP, true)
 				var val_s2 := "%s 分" % IsleWalletScript.format_number(int(rdat.get("score", 0)))
-				M.draw_text(self, f, Vector2(rr.end.x - 94.0, rr.position.y + 22.0), val_s2, HORIZONTAL_ALIGNMENT_RIGHT, 82.0, 12, M.COL_ACCENT_TEXT)
+				M.draw_text(self, f, Vector2(rr.end.x - 90.0, rr.position.y + 20.0), val_s2, HORIZONTAL_ALIGNMENT_RIGHT, 80.0, 12, M.COL_ACCENT_TEXT)
 				var sub_r := "摆设 %d · 风水 +%d" % [int(rdat.get("n_floor", 0)) + int(rdat.get("n_wall", 0)), int(rdat.get("feng_shui_pts", 0))]
-				M.draw_text(self, f, Vector2(rr.position.x + 12.0, rr.position.y + 42.0), sub_r, HORIZONTAL_ALIGNMENT_LEFT, rcw - 24.0, 12, M.COL_SCREEN_DIM)
+				M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 39.0), M.fit_text_px(sub_r, rcw - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, rcw - 20.0, 12, M.COL_SCREEN_DIM)
 			else:
-				var cy_r := M.text_baseline_y(rr.position.y, rr.size.y, 12)
-				M.draw_text(self, f, Vector2(rr.position.x + 12.0, cy_r), rlbl, HORIZONTAL_ALIGNMENT_LEFT, 72.0, 12, M.COL_SCREEN_DIM, false)
-				M.draw_text(self, f, Vector2(rr.end.x - 94.0, cy_r), "未扩建", HORIZONTAL_ALIGNMENT_RIGHT, 82.0, 12, M.COL_SCREEN_DIM)
+				var cy_r2 := M.text_baseline_y(rr.position.y, rr.size.y, 12)
+				M.draw_text(self, f, Vector2(rr.position.x + 10.0, cy_r2), rlbl, HORIZONTAL_ALIGNMENT_LEFT, 72.0, 12, M.COL_SCREEN_DIM, false)
+				M.draw_text(self, f, Vector2(rr.end.x - 90.0, cy_r2), "未扩建", HORIZONTAL_ALIGNMENT_RIGHT, 80.0, 12, M.COL_SCREEN_DIM)
 
-	var hbar_y := top_y + 3.0 * rch + 2.0 * rgap + (8.0 if _is_compact else 14.0)
 	var hbar_txt := ("四件套 +%d · 协调 +%d" % [dn_pts, harm_pts]) if _is_compact else ("四件套 +%d · 协调 +%d · 幸运 +%d" % [dn_pts, harm_pts, int(rep.get("lucky_pts", 0))])
-	M.draw_badge_pill(self, Rect2(right_x, hbar_y, right_w, 22.0 if _is_compact else 28.0), "sparkle", hbar_txt, Color("#EDF6EE") if dn_pts > 0 else Color("#F3EFE2"), M.COL_METER if dn_pts > 0 else M.COL_RULE, M.COL_ACCENT_TEXT if dn_pts > 0 else M.COL_SCREEN_INK)
+	M.draw_badge_pill(self, Rect2(right_x, fs_pill_y, right_w, fs_pill_h), "sparkle", hbar_txt, Color("#EDF6EE") if dn_pts > 0 else Color("#F3EFE2"), M.COL_METER if dn_pts > 0 else M.COL_RULE, M.COL_ACCENT_TEXT if dn_pts > 0 else M.COL_SCREEN_INK)
 
 	# Horizontal Hairline separating Upper Breakdown & 7-Trophy Milestone Ladder
-	var hl_y := top_y + upper_h
 	M.draw_hairline(self, ix, hl_y, iw)
 
-	# Lower Half: 7-Trophy Milestone Ladder (10k..150k with real 3D thumbnails!)
-	var t_y := hl_y + (8.0 if _is_compact else 12.0)
-	var t_gap := 4.0 if _is_compact else 8.0
+	# Lower Half: 7-Trophy Milestone Ladder (zero tofu checkmarks — real pixel 'check' icon!)
+	var t_y := hl_y + (8.0 if not is_large else 12.0)
+	var t_gap := 4.0 if not is_large else 8.0
 	var t_w := floorf((iw - 6.0 * t_gap) / 7.0)
-	var t_h := 48.0 if _is_compact else 72.0
 	var awarded: Array = home_eval.awarded_tiers if home_eval != null else []
 	var found_next := false
 	for ti in range(IsleHomeEvalScript.TROPHY_TIERS.size()):
@@ -788,34 +874,32 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 		var is_next := (not is_earned) and (not found_next)
 		if is_next:
 			found_next = true
-		var tr := Rect2(ix + float(ti) * (t_w + t_gap), t_y, t_w, t_h)
+		var tr := Rect2(ix + float(ti) * (t_w + t_gap), t_y, t_w, trophy_h)
 		var tbg := Color("#E8F6EB") if is_earned else (Color("#FFF7E4") if is_next else Color("#F3EFE2"))
 		var tbd := M.COL_METER if is_earned else (M.COL_GOLD if is_next else M.COL_RULE)
-		draw_rect(tr, tbd, true)
-		draw_rect(tr.grow(-1.0), tbg, true)
+		M.draw_cozy_card(self, tr, tbg, tbd, Color("#E4DDD0"), 3.0)
 		var th_tex: Texture2D = thumb_baker.get_thumb(item_id, "") if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
-		var isz := 24.0 if _is_compact else 36.0
-		var ix_t := roundf(tr.position.x + (t_w - isz) * 0.5)
-		var iy_t := tr.position.y + (3.0 if _is_compact else 6.0)
+		var isz := 24.0 if not is_large else 34.0
+		var iy_t := tr.position.y + (4.0 if not is_large else 6.0)
 		if th_tex != null:
 			M.draw_pixel_thumb(self, th_tex, Rect2(tr.position.x + 2.0, iy_t, t_w - 4.0, isz), Color.WHITE if is_earned else Color(0.85, 0.82, 0.76, 0.72))
 		else:
 			var tic := M.get_duotone_icon("trophy", 12 if _is_compact else 24)
 			if tic != null:
-				draw_texture_rect(tic, Rect2(ix_t, iy_t, isz, isz), false, Color.WHITE if is_earned else Color("#A59E90"))
-		if is_earned and not _is_compact:
+				var ix_t := roundf(tr.position.x + (t_w - float(tic.get_width())) * 0.5)
+				draw_texture(tic, Vector2(ix_t, roundf(iy_t + (isz - float(tic.get_height())) * 0.5)), Color.WHITE if is_earned else Color("#A59E90"))
+		if is_earned:
 			var ck := M.get_duotone_icon("check", 12)
 			if ck != null:
-				draw_texture(ck, Vector2(tr.end.x - 14.0, tr.position.y + 3.0))
-		if _is_compact:
-			var sh_s := "%s%s" % [String(td["short"]), "✓" if is_earned else ""]
-			M.draw_text(self, f, Vector2(tr.position.x, tr.end.y - 4.0), sh_s, HORIZONTAL_ALIGNMENT_CENTER, t_w, 12, M.COL_ACCENT_TEXT if is_earned else M.COL_SCREEN_DIM)
+				draw_texture(ck, Vector2(tr.end.x - 13.0, tr.position.y + 2.0))
+		if not is_large:
+			M.draw_text(self, f, Vector2(tr.position.x + 2.0, tr.end.y - 5.0), M.fit_text_px(String(td["short"]), t_w - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, t_w - 4.0, 12, M.COL_ACCENT_TEXT if is_earned else M.COL_SCREEN_DIM)
 		else:
-			M.draw_text(self, f, Vector2(tr.position.x + 2.0, tr.end.y - 18.0), String(td["label"]), HORIZONTAL_ALIGNMENT_CENTER, t_w - 4.0, 12, M.COL_INK_DEEP if is_earned else M.COL_SCREEN_DIM)
-			M.draw_text(self, f, Vector2(tr.position.x + 2.0, tr.end.y - 4.0), String(td["short"]), HORIZONTAL_ALIGNMENT_CENTER, t_w - 4.0, 12, M.COL_ACCENT_TEXT if is_earned else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(tr.position.x + 2.0, tr.end.y - 18.0), M.fit_text_px(String(td["label"]), t_w - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, t_w - 4.0, 12, M.COL_INK_DEEP if is_earned else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(tr.position.x + 2.0, tr.end.y - 4.0), M.fit_text_px(String(td["short"]), t_w - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, t_w - 4.0, 12, M.COL_ACCENT_TEXT if is_earned else M.COL_SCREEN_DIM)
 
 	# Footer Single Coral CTA
-	M.draw_icon_keycap(self, _cta_rect, "trophy", "模拟评鉴", "coral" if eligible else "locked")
+	M.draw_icon_keycap(self, cta_r, "trophy", "模拟评鉴", "coral" if eligible else "locked", eligible and _kstate.is_pressed("cta"), eligible and _kstate.is_hovered("cta"))
 
 
 func _draw_freshness_dot(cf: Rect2, slot_d: Dictionary) -> void:
@@ -826,6 +910,5 @@ func _draw_freshness_dot(cf: Rect2, slot_d: Dictionary) -> void:
 		return
 	var st_s := String(fi.get("state", "fresh"))
 	var dot_c := Color("#58A452") if st_s == "fresh" else (Color("#E0A43E") if st_s == "aging" else Color("#D95C50"))
-	var dr := Rect2(roundf(cf.end.x - 8.0), roundf(cf.position.y + 3.0), 5.0, 5.0)
-	draw_rect(Rect2(dr.position.x - 1.0, dr.position.y - 1.0, dr.size.x + 2.0, dr.size.y + 2.0), M.COL_LINE, true)
-	draw_rect(dr, dot_c, true)
+	var dr := Rect2(roundf(cf.end.x - 9.0), roundf(cf.position.y + 2.0), 7.0, 7.0)
+	M._draw_round_box(self, dr, dot_c, M.COL_LINE, 1, 2)

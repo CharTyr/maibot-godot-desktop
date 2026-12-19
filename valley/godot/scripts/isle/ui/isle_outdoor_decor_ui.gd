@@ -50,6 +50,7 @@ var thumb_baker: Variant = null
 var world_props: Variant = null
 
 var is_open: bool = false
+var _tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
 var _mode: String = "none" # "none" | "place" | "edit"
 var _slot_idx: int = -1
@@ -120,6 +121,14 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_PASS
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	if not resized.is_connected(_on_resized):
+		resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func setup(
@@ -560,14 +569,14 @@ func _validate_cell(cell: Vector2i, rot_deg: int) -> Dictionary:
 			if fp_rect.has_point(nc):
 				return {"ok": false, "reason": "overlaps_npc", "label": "不能压在居民位置"}
 	if not tile_map.in_bounds(cell.x, cell.y):
-		return {"ok": false, "reason": "out_of_bounds", "label": "超出岛屿范围"}
+		return {"ok": false, "reason": "out_of_bounds", "label": "超出家园范围"}
 	var base_lv := tile_map.get_height(cell.x, cell.y)
 	for dz in range(fp.y):
 		for dx in range(fp.x):
 			var tx := cell.x + dx
 			var tz := cell.y + dz
 			if not tile_map.in_bounds(tx, tz):
-				return {"ok": false, "reason": "out_of_bounds", "label": "超出岛屿范围"}
+				return {"ok": false, "reason": "out_of_bounds", "label": "超出家园范围"}
 			if tile_map.is_boundary_ridge(tx, tz) or tile_map.is_gatehouse_cell(tx, tz) or tile_map.is_plaza_landmark_cell(tx, tz):
 				return {"ok": false, "reason": "boundary", "label": "此处不可摆放"}
 			if tile_map.is_plaza_curb_clearance_cell(tx, tz):
@@ -869,16 +878,18 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var m := 8.0 if _is_compact else 16.0
+	_tier = M.ui_tier(vs)
+	_is_compact = (_tier == M.TIER_TINY)
+	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 860.0 and vs.y >= 520.0)
+	var m := 8.0 if not is_large else 16.0
 
 	# 1. Top-Right All-Icon Lighting Strip [dawn][sun][dusk][moon] | [undo] [check 完成]
-	var k_h := 22.0 if _is_compact else 28.0
-	var top_h := k_h + (8.0 if _is_compact else 12.0)
-	var ky := m + (4.0 if _is_compact else 6.0)
-	var l_sz := 22.0 if _is_compact else 28.0
-	var undo_w := 24.0 if _is_compact else 32.0
-	var done_w := 62.0 if _is_compact else 68.0
+	var k_h := 22.0 if not is_large else 28.0
+	var top_h := k_h + (8.0 if not is_large else 12.0)
+	var ky := m + (4.0 if not is_large else 6.0)
+	var l_sz := 22.0 if not is_large else 28.0
+	var undo_w := 24.0 if not is_large else 32.0
+	var done_w := 62.0 if not is_large else 68.0
 	var tr_w := 12.0 + l_sz * 4.0 + 3.0 * 3.0 + 11.0 + undo_w + 6.0 + done_w
 	_tr_rect = Rect2(roundf(vs.x - m - tr_w), roundf(m), tr_w, top_h)
 	_light_rects.clear()
@@ -890,20 +901,20 @@ func _compute_layout() -> void:
 	_undo_btn_r = Rect2(lx, ky, undo_w, k_h)
 	_top_close_r = Rect2(_undo_btn_r.end.x + 6.0, ky, done_w, k_h)
 
-	# 2. Bottom Centered Owned Pocket Furniture Shelf
-	var cell_sz := 42.0 if _is_compact else 56.0
-	var gap := 5.0 if _is_compact else 8.0
+	# 2. Bottom Centered Owned Pocket Furniture Shelf (labeled tabs unlocked on 640 & 660!)
+	var cell_sz := 42.0 if _is_compact else (46.0 if not is_large else 56.0)
+	var gap := 5.0 if not is_large else 8.0
 	var per_page := 8 if _is_compact else 10
-	var shelf_h := 84.0 if _is_compact else 112.0
+	var shelf_h := 84.0 if _is_compact else (90.0 if not is_large else 112.0)
 	var max_sw := vs.x - m * 2.0
-	var shelf_w := minf(max_sw, maxf(308.0 if _is_compact else 460.0, float(per_page) * cell_sz + float(per_page - 1) * gap + 28.0))
+	var shelf_w := minf(max_sw, maxf(308.0 if _is_compact else (520.0 if not is_large else 460.0), float(per_page) * cell_sz + float(per_page - 1) * gap + 28.0))
 	_shelf_rect = Rect2(roundf((vs.x - shelf_w) * 0.5), roundf(vs.y - shelf_h - m), shelf_w, shelf_h)
 
 	_shelf_tab_rects.clear()
 	var stx := _shelf_rect.position.x + 8.0
 	var sty := _shelf_rect.position.y + 6.0
-	var stw := 30.0 if _is_compact else 70.0
-	var sth := 20.0 if _is_compact else 24.0
+	var stw := 30.0 if _is_compact else (62.0 if not is_large else 70.0)
+	var sth := 20.0 if not is_large else 24.0
 	for _ti in range(SHELF_TABS.size()):
 		_shelf_tab_rects.append(Rect2(stx, sty, stw, sth))
 		stx += stw + 4.0
@@ -980,6 +991,8 @@ func _collect_hit_rects() -> Dictionary:
 		hits["light_%d" % li] = _light_rects[li]
 	for ti in range(_shelf_tab_rects.size()):
 		hits["stab_%d" % ti] = _shelf_tab_rects[ti]
+	for ci in range(_shelf_card_rects.size()):
+		hits["scard_%d" % ci] = _shelf_card_rects[ci]["rect"] as Rect2
 	var pr: Rect2 = _shelf_pag_rects.get("prev_rect", Rect2()) as Rect2
 	var nr: Rect2 = _shelf_pag_rects.get("next_rect", Rect2()) as Rect2
 	if pr.has_area():
@@ -1367,19 +1380,22 @@ func _draw() -> void:
 		M.draw_icon_keycap(self, _shelf_tab_rects[ti], String(SHELF_TABS[ti]["icon"]), "" if _is_compact else String(SHELF_TABS[ti]["label"]), "mint" if act else "normal", _kstate.is_pressed(stk), _kstate.is_hovered(stk))
 	var per_page := 8 if _is_compact else 10
 	var total_pages := maxi(1, int(ceil(float(_shelf_entries.size()) / float(per_page))))
-	var pag_r := Rect2(_shelf_rect.end.x - (104.0 if _is_compact else 128.0), _shelf_rect.position.y + 6.0, 96.0 if _is_compact else 120.0, 20.0 if _is_compact else 24.0)
-	_shelf_pag_rects = M.draw_pagination_bar(self, pag_r, _shelf_page, total_pages, _is_compact, _kstate)
+	var is_large_p := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 520.0)
+	var pag_r := Rect2(_shelf_rect.end.x - (104.0 if not is_large_p else 128.0), _shelf_rect.position.y + 6.0, 96.0 if not is_large_p else 120.0, 20.0 if not is_large_p else 24.0)
+	_shelf_pag_rects = M.draw_pagination_bar(self, pag_r, _shelf_page, total_pages, not is_large_p, _kstate)
 
 	if _shelf_card_rects.is_empty():
 		M.draw_text(self, f, Vector2(_shelf_rect.position.x + 12.0, _shelf_rect.position.y + _shelf_rect.size.y * 0.68), "口袋暂无家具", HORIZONTAL_ALIGNMENT_CENTER, _shelf_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 	else:
-		for cd in _shelf_card_rects:
+		for ci in range(_shelf_card_rects.size()):
+			var cd := _shelf_card_rects[ci]
 			var r := cd["rect"] as Rect2
 			var e := cd["entry"] as Dictionary
 			var iid := String(e["id"])
 			var var_s := String(e.get("variant", ""))
 			var is_sel := (_mode == "place" and _item_id == iid and _variant == var_s)
-			var cf := M.draw_slot_keytile(self, r, is_sel, false, false, true)
+			var sck := "scard_%d" % ci
+			var cf := M.draw_slot_keytile(self, r, is_sel, _kstate.is_pressed(sck), _kstate.is_hovered(sck), true)
 			var th: Texture2D = thumb_baker.get_thumb(iid, var_s) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th != null:
 				M.draw_pixel_thumb(self, th, cf.grow(-2.0))

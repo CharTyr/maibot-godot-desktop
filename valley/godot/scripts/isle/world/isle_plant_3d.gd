@@ -1346,15 +1346,38 @@ static func build_botanical_furniture(root: Node3D, item_id: String, catalog: Va
 
 		"furn_harvest_wheat_decor":
 			var mi := _get_or_build("furn_harvest_wheat_decor", catalog, func(sctx: Sculpt.SculptCtx) -> void:
-				add_lathe(sctx, Vector3.ZERO, [
-					Vector2(0.002, 0.0), Vector2(0.23, 0.02), Vector2(0.11, 0.28), Vector2(0.27, 0.58), Vector2(0.20, 0.68), Vector2(0.002, 0.72)
-				], "fabric_ochre", 14, Vector3.ZERO, 9, 0.09, "palette", true, true, "brass_gold", 3)
-				add_lathe(sctx, Vector3(0.0, 0.25, 0.0), [
-					Vector2(0.122, 0.0), Vector2(0.134, 0.035), Vector2(0.122, 0.07)
-				], "roof_berry_red", 12)
-				Sculpt.add_ellipsoid(sctx, Vector3(-0.06, 0.285, 0.13), Vector3(0.068, 0.048, 0.035), "fabric_coral", Vector3(0.0, 0.0, 18.0), 4, 8, 1.0, "palette")
-				Sculpt.add_ellipsoid(sctx, Vector3( 0.06, 0.285, 0.13), Vector3(0.068, 0.048, 0.035), "fabric_coral", Vector3(0.0, 0.0, -18.0), 4, 8, 1.0, "palette")
-			, "WheatSheafMesh", "warm", true)
+				# Lush circular Golden Autumn Wheat Wreath ("金秋麦穗花环") mounted upright on a compact cedar floor stand!
+				# Compact dark-cedar display easel touching y=0
+				Sculpt.add_tube_path(sctx, [Vector3(-0.16, 0.0, 0.03), Vector3(0.0, 0.46, -0.05)], [0.028, 0.024], "wood_cedar", 6, 2, true, true)
+				Sculpt.add_tube_path(sctx, [Vector3( 0.16, 0.0, 0.03), Vector3(0.0, 0.46, -0.05)], [0.028, 0.024], "wood_cedar", 6, 2, true, true)
+				Sculpt.add_tube_path(sctx, [Vector3(0.0, 0.0, -0.22), Vector3(0.0, 0.46, -0.05)], [0.026, 0.022], "wood_dark", 6, 2, true, true)
+				# Circular open-center braided golden wheat ring (16 overlapping golden wheat heads around a crisp hole!)
+				var cy := 0.46
+				var ring_r := 0.255
+				for wi in range(16):
+					var a := float(wi) * TAU / 16.0
+					var px := cos(a) * ring_r
+					var py := cy + sin(a) * ring_r
+					var tang_deg := rad_to_deg(a)
+					var w_ramp := "brass_gold" if (wi % 2 == 0) else "fabric_ochre"
+					Sculpt.add_ellipsoid(sctx, Vector3(px, py, 0.02), Vector3(0.088, 0.115, 0.072), w_ramp, Vector3(0.0, 0.0, tang_deg + 14.0), 5, 8, 1.0, "palette")
+					# Protruding outer golden wheat spike radiating gently along the wreath
+					var spx := cos(a + 0.18) * (ring_r + 0.085)
+					var spy := cy + sin(a + 0.18) * (ring_r + 0.085)
+					Sculpt.add_ellipsoid(sctx, Vector3(spx, spy, 0.03), Vector3(0.036, 0.085, 0.032), "roof_honey_thatch", Vector3(0.0, 0.0, tang_deg + 32.0), 4, 7, 1.0, "palette")
+				# Autumn crimson berries & russet leaf accents dotted around the wreath
+				for bi in range(6):
+					var ba := float(bi) * TAU / 6.0 + 0.35
+					var bpx := cos(ba) * (ring_r + 0.01)
+					var bpy := cy + sin(ba) * (ring_r + 0.01)
+					Sculpt.add_ellipsoid(sctx, Vector3(bpx, bpy, 0.095), Vector3(0.038, 0.038, 0.038), "roof_berry_red", Vector3.ZERO, 4, 7, 1.0, "palette")
+				# Vivid crimson autumn ribbon bow & fluttering tails at the bottom of the wreath
+				Sculpt.add_ellipsoid(sctx, Vector3(-0.075, cy - ring_r + 0.01, 0.095), Vector3(0.085, 0.056, 0.042), "roof_berry_red", Vector3(0.0, 0.0, 20.0), 5, 8, 1.0, "palette")
+				Sculpt.add_ellipsoid(sctx, Vector3( 0.075, cy - ring_r + 0.01, 0.095), Vector3(0.085, 0.056, 0.042), "roof_berry_red", Vector3(0.0, 0.0, -20.0), 5, 8, 1.0, "palette")
+				Sculpt.add_ellipsoid(sctx, Vector3(0.0, cy - ring_r + 0.01, 0.11), Vector3(0.045, 0.045, 0.042), "fabric_coral", Vector3.ZERO, 4, 7, 1.0, "palette")
+				Sculpt.add_ellipsoid(sctx, Vector3(-0.055, cy - ring_r - 0.10, 0.09), Vector3(0.038, 0.092, 0.025), "roof_berry_red", Vector3(0.0, 0.0, -16.0), 4, 7, 1.0, "palette")
+				Sculpt.add_ellipsoid(sctx, Vector3( 0.055, cy - ring_r - 0.10, 0.09), Vector3(0.038, 0.092, 0.025), "roof_berry_red", Vector3(0.0, 0.0, 16.0), 4, 7, 1.0, "palette")
+			, "WheatWreathMesh", "warm", true)
 			root.add_child(mi)
 			return true
 

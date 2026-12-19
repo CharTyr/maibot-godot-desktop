@@ -99,8 +99,6 @@ const CURATED_CATALOG_UPGRADES := {
 	"rug_harbor_mosaic": {"bid": "in_rug_parlor_large", "var": "ocean_navy"},
 	"rug_welcome_stripe": {"bid": "in_doormat_woven", "var": "teal_stripe"},
 	"rug_woven_kilim": {"bid": "in_rug_oatmeal_bed", "var": "terracotta_trim"},
-	"rug_fish_medallion": {"bid": "in_rug_parlor_large", "var": "ocean_navy", "remap": {"fabric_ochre": "fabric_teal"}},
-	"rug_harvest_hearth": {"bid": "in_rug_sage_large", "var": "coral_warm", "remap": {"fabric_sage": "fabric_ochre"}},
 	"rug_ladybug_meadow": {"bid": "in_rug_oatmeal_bed", "var": "sage_trim", "remap": {"fabric_teal": "fabric_coral"}},
 	"furn_sakura_petal_pile": {"bid": "in_rug_sage_large", "var": "lavender", "remap": {"fabric_sage": "fabric_coral"}},
 
@@ -129,10 +127,6 @@ const CURATED_CATALOG_UPGRADES := {
 	# Crafted furniture upgrades (GLB + 31 builtin_ugc_blueprints!)
 	"furn_harvest_feast_table": {"bid": "ugc_long_feast_table", "var": "default"},
 	"furn_harvest_chair": {"bid": "in_chair_wood", "var": "walnut"},
-	"furn_harvest_hearth": {"bid": "in_hearth_grand", "var": "default"},
-	"furn_harvest_casserole": {"bid": "prop_dish_harvest_stew", "var": "default", "steam_y": 0.36},
-	"furn_harvest_table_setting": {"bid": "prop_serving_tray", "var": "default"},
-	"furn_harvest_platter": {"bid": "prop_bread_basket", "var": "default"},
 	"furn_spring_couplet_screen": {"bid": "in_folding_screen_3panel", "var": "coral_blossom"},
 	"furn_spring_dumpling_platter": {"bid": "prop_serving_tray", "var": "default", "steam_y": 0.30},
 	"furn_spring_rice_cake_box": {"bid": "prop_espresso_cake_stand", "var": "matcha_tea"},
@@ -142,9 +136,6 @@ const CURATED_CATALOG_UPGRADES := {
 	"furn_mermaid_vanity": {"bid": "in_vanity_mirror_desk", "var": "lavender_blush"},
 	"furn_mermaid_shelf": {"bid": "ugc_arched_curio_alcove", "var": "default", "remap": {"wood_oak": "wall_cream", "fabric_ochre": "fabric_teal"}},
 	"furn_mermaid_lamp": {"bid": "prop_table_lamp", "var": "coral_lamp", "remap": {"fabric_ochre": "fabric_teal"}},
-	"furn_fish_cooler": {"bid": "in_wooden_trunk", "var": "teal_trunk"},
-	"furn_marine_pop_lamp": {"bid": "prop_table_lamp", "var": "coral_lamp"},
-	"furn_fish_print": {"bid": "wall_painting_landscape", "var": "default", "remap": {"wall_sage": "fabric_navy"}},
 	"furn_butterfly_wall_art": {"bid": "wall_painting_landscape", "var": "lavender_hills"},
 	"furn_spooky_table": {"bid": "in_dining_table_round", "var": "walnut_coral"},
 	"furn_pumpkin_throne": {"bid": "in_armchair_coral", "var": "ochre", "remap": {"wood_oak": "wood_dark"}},
@@ -152,7 +143,6 @@ const CURATED_CATALOG_UPGRADES := {
 	"furn_spooky_tower": {"bid": "lantern_pole_wood", "var": "default", "remap": {"wood_oak": "wood_dark", "fabric_cream": "fabric_coral"}},
 	"furn_spooky_candy_set": {"bid": "prop_espresso_cake_stand", "var": "navy_gold"},
 	"furn_spooky_scarecrow": {"bid": "ugc_clock_kiosk_pillar", "var": "default", "remap": {"fabric_teal": "fabric_ochre", "stone_warm": "wood_dark"}},
-	"furn_fish_doorplate": {"bid": "wall_shop_signboard", "var": "default", "remap": {"fabric_coral": "fabric_teal"}},
 	"furn_spider_doorplate": {"bid": "wall_shop_signboard", "var": "default", "remap": {"wood_oak": "wood_dark"}},
 	"furn_artisanal_bug_cage": {"bid": "prop_fish_creel", "var": "default"},
 	"furn_ladybug_umbrella_stand": {"bid": "in_planter_tall", "var": "cream_pot", "remap": {"fabric_teal": "fabric_coral"}},
@@ -296,23 +286,39 @@ static func _try_build_curated_catalog_upgrade(
 	if catalog == null:
 		return false
 	# Special handcrafted catalog composites!
-	if item_id == "furn_fishing_rod_stand" and catalog.has_block("prop_fishing_rod"):
-		# Timber standing rod rack + two real prop_fishing_rod .glbs & wicker fish creel!
-		_add_m7_petal_box(root, Vector3(0.0, 0.05, 0.0), Vector3(0.76, 0.10, 0.36), Color("#8B5E3C"))
-		_add_m7_petal_box(root, Vector3(-0.32, 0.44, -0.10), Vector3(0.11, 0.78, 0.11), Color("#6E462B"))
-		_add_m7_petal_box(root, Vector3(0.32, 0.44, -0.10), Vector3(0.11, 0.78, 0.11), Color("#6E462B"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.76, -0.10), Vector3(0.72, 0.09, 0.12), Color("#A6754B"))
-		for rx in [-0.16, 0.16]:
-			var rod := instantiate_catalog_block(catalog, "prop_fishing_rod", variant_override)
-			if rod != null:
-				rod.position = Vector3(rx, 0.12, 0.02)
-				rod.rotation_degrees = Vector3(8.0, 90.0 if rx < 0.0 else -90.0, -78.0 if rx < 0.0 else 78.0)
-				root.add_child(rod)
+	if item_id == "furn_fishing_rod_stand":
+		# Handcrafted cedar fishing rod rack holding 3 upright rods with reels & red-white bobbers + wicker creel!
+		_add_m7_petal_box(root, Vector3(0.0, 0.045, 0.0), Vector3(0.84, 0.09, 0.36), Color("#8B5E3C"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.095, 0.04), Vector3(0.72, 0.03, 0.22), Color("#A6754B"))
+		for sx in [-0.36, 0.36]:
+			_add_m7_petal_box(root, Vector3(sx, 0.42, -0.08), Vector3(0.08, 0.72, 0.09), Color("#6E462B"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.72, -0.06), Vector3(0.80, 0.08, 0.12), Color("#A6754B"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.36, -0.09), Vector3(0.70, 0.05, 0.05), Color("#7A4E30"))
+		var rod_specs: Array = [
+			[-0.22, Color("#4E8CB8"), Color("#E86050")],
+			[0.0, Color("#C69454"), Color("#F2C44E")],
+			[0.22, Color("#4FA69A"), Color("#E86050")],
+		]
+		for rs in rod_specs:
+			var rx := float(rs[0])
+			var shaft_c := rs[1] as Color
+			var bob_c := rs[2] as Color
+			# Cork handle at base
+			_add_m7_cyl(root, Vector3(rx, 0.21, 0.03), 0.028, 0.030, 0.24, Color("#D8B482"), Vector3(-6.0, 0.0, 0.0), 8)
+			# Spinning reel
+			_add_m7_cyl(root, Vector3(rx, 0.31, 0.08), 0.046, 0.046, 0.042, Color("#DCE2EC"), Vector3(0.0, 0.0, 90.0), 10, 0.48)
+			# Tapered upright fishing rod shaft
+			_add_m7_cyl(root, Vector3(rx, 0.68, -0.01), 0.011, 0.022, 0.80, shaft_c, Vector3(-6.0, 0.0, 0.0), 8)
+			# Subtle curved rod tip + hanging fishing line & red/white bobber
+			_add_m7_cyl(root, Vector3(rx, 1.07, 0.01), 0.008, 0.011, 0.14, Color("#E4D8C4"), Vector3(26.0, 0.0, 0.0), 6)
+			_add_m7_cyl(root, Vector3(rx, 0.94, 0.07), 0.005, 0.005, 0.22, Color("#E6EEF2"), Vector3.ZERO, 6)
+			_add_m7_sphere_scaled(root, Vector3(rx, 0.82, 0.07), 0.038, Vector3(1.0, 1.05, 1.0), bob_c)
+			_add_m7_sphere_scaled(root, Vector3(rx, 0.80, 0.07), 0.032, Vector3(1.02, 0.55, 1.02), Color("#FAF6EC"))
 		if catalog.has_block("prop_fish_creel"):
 			var creel := instantiate_catalog_block(catalog, "prop_fish_creel", "default")
 			if creel != null:
-				creel.position = Vector3(0.34, 0.0, 0.18)
-				creel.scale = Vector3.ONE * 0.65
+				creel.position = Vector3(0.42, 0.0, 0.14)
+				creel.scale = Vector3.ONE * 0.52
 				root.add_child(creel)
 		return true
 
@@ -678,10 +684,10 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	if item_id.begins_with("food_"):
 		_build_food_prep_bag(root, item_id)
 		return root
+	if _try_build_m8_seasonal_item(root, item_id, idef, catalog):
+		return root
 	if item_id.begins_with("rug_"):
 		_build_rug(root)
-		return root
-	if _try_build_m8_seasonal_item(root, item_id, idef, catalog):
 		return root
 	if item_id.begins_with("dish_"):
 		_build_cooked_dish(root, item_id)
@@ -1162,9 +1168,24 @@ static func _build_bookshelf(root: Node3D) -> void:
 
 
 static func _build_manila_clam(root: Node3D) -> void:
-	_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(0.56, 0.24, 0.44), Color("#B4A492"))
-	_add_box(root, Vector3(0.0, 0.30, 0.0), Vector3(0.46, 0.08, 0.36), Color("#8E7E6C"))
-	_add_box(root, Vector3(0.0, 0.20, 0.22), Vector3(0.40, 0.06, 0.05), Color("#E6DCC8"))
+	# Sculpted ribbed bivalve Manila clam shell (asari) with bold coastal taupe/umber fan stripes & ivory lip!
+	# Dark-umber hinged umbo beak at rear (-Z)
+	_add_m7_sphere_scaled(root, Vector3(0.0, 0.14, -0.19), 0.125, Vector3(1.15, 0.85, 0.88), Color("#786552"))
+	# Upper & lower domed fan valves
+	_add_m7_sphere_scaled(root, Vector3(0.0, 0.175, 0.02), 0.245, Vector3(1.24, 0.42, 0.96), Color("#D2BE9E"), Vector3(-6.0, 0.0, 0.0))
+	_add_m7_sphere_scaled(root, Vector3(0.0, 0.095, 0.02), 0.235, Vector3(1.20, 0.34, 0.94), Color("#8C7862"), Vector3(6.0, 0.0, 0.0))
+	# Prominent dark-umber & sand-cream concentric growth bands sitting proud on upper shell
+	_add_m7_sphere_scaled(root, Vector3(0.0, 0.252, -0.04), 0.19, Vector3(1.14, 0.18, 0.66), Color("#7E6B58"), Vector3(-6.0, 0.0, 0.0))
+	_add_m7_sphere_scaled(root, Vector3(0.0, 0.270, -0.09), 0.135, Vector3(1.06, 0.16, 0.50), Color("#E8DBC2"), Vector3(-6.0, 0.0, 0.0))
+	# Crisp proud radiating clam ribs fanning from umbo hinge toward curved front edge
+	for ri in range(-2, 3):
+		var ang := float(ri) * 21.0
+		var rx := sin(deg_to_rad(ang)) * 0.165
+		var rz := cos(deg_to_rad(ang)) * 0.065
+		var rib_c := Color("#665544") if (absi(ri) % 2 == 0) else Color("#EFE4CE")
+		_add_m7_sphere_scaled(root, Vector3(rx, 0.248, 0.05 + rz), 0.052, Vector3(0.66, 0.48, 3.05), rib_c, Vector3(-11.0, ang, 0.0))
+	# Crisp pearlescent cream front lip seam between upper and lower valves
+	_add_m7_sphere_scaled(root, Vector3(0.0, 0.135, 0.22), 0.092, Vector3(2.50, 0.34, 0.52), Color("#FAF4E6"))
 
 
 static func _build_fish_bait(root: Node3D) -> void:
@@ -2507,11 +2528,36 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 		_add_m7_cyl(root, Vector3(0.0, 0.30, 0.0), 0.11, 0.08, 0.22, Color("#F8D466"))
 		return true
 	if item_id.begins_with("trophy_fish_") or item_id.begins_with("trophy_bug_"):
-		var metal_c := Color("#F2C44E") if item_id.ends_with("_gold") else (Color("#D4D8DF") if item_id.ends_with("_silver") else Color("#B87A4E"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.08, 0.0), Vector3(0.32, 0.16, 0.32), Color("#5E4438"))
-		_add_m7_cyl(root, Vector3(0.0, 0.24, 0.0), 0.06, 0.08, 0.16, metal_c)
-		_add_m7_cyl(root, Vector3(0.0, 0.42, 0.0), 0.16, 0.10, 0.22, metal_c)
-		_add_m7_petal_box(root, Vector3(0.0, 0.56, 0.0), Vector3(0.24, 0.14, 0.08), Color("#FAF4E6"))
+		var is_gold := item_id.ends_with("_gold")
+		var is_silver := item_id.ends_with("_silver")
+		var metal_c := Color("#F4C448") if is_gold else (Color("#DCE2EC") if is_silver else Color("#C87E4A"))
+		var metal_hi := Color("#FFE082") if is_gold else (Color("#F2F6FA") if is_silver else Color("#E29D66"))
+		var metal_sh := Color("#BE8B28") if is_gold else (Color("#9AA4B4") if is_silver else Color("#8E542E"))
+		# Two-tier dark walnut wood plinth + engraved metallic front plaque
+		_add_m7_petal_box(root, Vector3(0.0, 0.055, 0.0), Vector3(0.38, 0.11, 0.34), Color("#583C2E"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.135, 0.0), Vector3(0.30, 0.06, 0.26), Color("#724E3A"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.065, 0.175), Vector3(0.20, 0.055, 0.02), metal_hi, Vector3.ZERO, Color(0, 0, 0, 0), 0.0, 0.55)
+		# Flared trophy stem & collar
+		_add_m7_cyl(root, Vector3(0.0, 0.19, 0.0), 0.055, 0.105, 0.06, metal_sh, Vector3.ZERO, 12, 0.55)
+		_add_m7_cyl(root, Vector3(0.0, 0.27, 0.0), 0.048, 0.052, 0.12, metal_c, Vector3.ZERO, 12, 0.55)
+		# Classic metallic trophy goblet bowl + hollow dark rim interior
+		_add_m7_cyl(root, Vector3(0.0, 0.43, 0.0), 0.175, 0.095, 0.24, metal_c, Vector3.ZERO, 14, 0.58)
+		_add_m7_cyl(root, Vector3(0.0, 0.55, 0.0), 0.188, 0.182, 0.032, metal_hi, Vector3.ZERO, 14, 0.62)
+		_add_m7_cyl(root, Vector3(0.0, 0.555, 0.0), 0.135, 0.135, 0.026, metal_sh, Vector3.ZERO, 12, 0.40)
+		# Twin classic curved trophy handles on -X and +X
+		for hs in [-1.0, 1.0]:
+			_add_m7_petal_box(root, Vector3(hs * 0.21, 0.49, 0.0), Vector3(0.09, 0.035, 0.035), metal_hi, Vector3.ZERO, Color(0, 0, 0, 0), 0.0, 0.58)
+			_add_m7_petal_box(root, Vector3(hs * 0.245, 0.42, 0.0), Vector3(0.035, 0.15, 0.035), metal_c, Vector3.ZERO, Color(0, 0, 0, 0), 0.0, 0.58)
+			_add_m7_petal_box(root, Vector3(hs * 0.19, 0.35, 0.0), Vector3(0.10, 0.035, 0.035), metal_sh, Vector3.ZERO, Color(0, 0, 0, 0), 0.0, 0.55)
+		# Crowning metallic emblem: leaping fish crest for Fishing Tourney, winged crest for Bug-Off
+		if item_id.begins_with("trophy_fish_"):
+			_add_m7_sphere_scaled(root, Vector3(0.02, 0.65, 0.0), 0.085, Vector3(1.55, 0.72, 0.45), metal_hi, Vector3(0.0, 0.0, 18.0), Color(0, 0, 0, 0), 0.0, 0.62)
+			_add_m7_petal_box(root, Vector3(-0.12, 0.61, 0.0), Vector3(0.09, 0.12, 0.035), metal_c, Vector3(0.0, 0.0, -20.0), Color(0, 0, 0, 0), 0.0, 0.58)
+			_add_m7_petal_box(root, Vector3(0.02, 0.71, 0.0), Vector3(0.08, 0.045, 0.03), metal_c, Vector3(0.0, 0.0, 14.0), Color(0, 0, 0, 0), 0.0, 0.58)
+		else:
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.64, 0.0), 0.065, Vector3(0.70, 1.25, 0.60), metal_c, Vector3.ZERO, Color(0, 0, 0, 0), 0.0, 0.60)
+			for ws in [-1.0, 1.0]:
+				_add_m7_sphere_scaled(root, Vector3(ws * 0.095, 0.67, 0.0), 0.068, Vector3(1.25, 0.85, 0.35), metal_hi, Vector3(0.0, 0.0, ws * 22.0), Color(0, 0, 0, 0), 0.0, 0.62)
 		return true
 	if item_id == "item_red_envelope":
 		# Sculpted crimson silk Spring Festival red packet w/ embossed gold medallion & triangular gold flap!
@@ -2596,7 +2642,41 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 		_add_m7_petal_box(root, Vector3(0.0, 1.48, 0.0), Vector3(1.94, 0.30, 0.32), pillar_c)
 		_add_m7_petal_box(root, Vector3(0.0, 1.68, 0.0), Vector3(0.56, 0.22, 0.36), trim_c)
 		return true
-	if item_id in ["furn_outdoor_picnic_set", "furn_sakura_petal_pile", "rug_fish_medallion", "rug_ladybug_meadow", "rug_harvest_hearth"]:
+	if item_id == "rug_fish_medallion":
+		# Genuine CIRCULAR braided ocean-tide medallion rug with raised cream-gold swimming fish emblem!
+		_add_m7_cyl(root, Vector3(0.0, 0.018, 0.0), 1.04, 1.06, 0.036, Color("#2E5C8A"), Vector3.ZERO, 20)
+		_add_m7_cyl(root, Vector3(0.0, 0.025, 0.0), 0.88, 0.88, 0.038, Color("#F6EFE0"), Vector3.ZERO, 20)
+		_add_m7_cyl(root, Vector3(0.0, 0.031, 0.0), 0.74, 0.74, 0.038, Color("#56A6C8"), Vector3.ZERO, 20)
+		# Crisp sculpted swimming fish motif across the round medallion center
+		_add_m7_sphere_scaled(root, Vector3(0.08, 0.056, 0.0), 0.28, Vector3(1.55, 0.12, 0.86), Color("#FAF2DC"))
+		_add_m7_petal_box(root, Vector3(-0.36, 0.056, -0.10), Vector3(0.28, 0.032, 0.13), Color("#F0B850"), Vector3(0.0, 28.0, 0.0))
+		_add_m7_petal_box(root, Vector3(-0.36, 0.056, 0.10), Vector3(0.28, 0.032, 0.13), Color("#F0B850"), Vector3(0.0, -28.0, 0.0))
+		_add_m7_petal_box(root, Vector3(0.04, 0.056, -0.26), Vector3(0.30, 0.028, 0.10), Color("#F0B850"), Vector3(0.0, -10.0, 0.0))
+		_add_m7_petal_box(root, Vector3(0.06, 0.056, 0.24), Vector3(0.22, 0.028, 0.09), Color("#F0B850"), Vector3(0.0, 12.0, 0.0))
+		# Dark navy eye dot + gentle wave accent bars
+		_add_m7_cyl(root, Vector3(0.28, 0.064, -0.05), 0.055, 0.055, 0.028, Color("#2A425E"), Vector3.ZERO, 10)
+		_add_m7_petal_box(root, Vector3(0.0, 0.053, 0.48), Vector3(0.56, 0.022, 0.065), Color("#B8E4F0"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.053, -0.48), Vector3(0.56, 0.022, 0.065), Color("#B8E4F0"))
+		return true
+	if item_id == "rug_harvest_hearth":
+		# Warm autumn woven plaid hearth rug (terracotta, harvest ochre & cream tartan + cream fringes!)
+		_add_m7_petal_box(root, Vector3(0.0, 0.020, 0.0), Vector3(1.96, 0.040, 1.44), Color("#B65238"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.026, 0.0), Vector3(1.74, 0.038, 1.24), Color("#CC6642"))
+		# Woven plaid grid bands (explicit "织格" tartan weave readable at 32x32!)
+		for pz in [-0.36, 0.0, 0.36]:
+			_add_m7_petal_box(root, Vector3(0.0, 0.042, pz), Vector3(1.76, 0.020, 0.13), Color("#EAB64E"))
+		for px in [-0.52, 0.0, 0.52]:
+			_add_m7_petal_box(root, Vector3(px, 0.046, 0.0), Vector3(0.14, 0.020, 1.26), Color("#F6EAD2"))
+		# Dark cinnamon intersection weave accents
+		for px in [-0.52, 0.0, 0.52]:
+			for pz in [-0.36, 0.0, 0.36]:
+				_add_m7_petal_box(root, Vector3(px, 0.052, pz), Vector3(0.14, 0.016, 0.13), Color("#863E2A"))
+		# Cream woven end-fringe tassels along left (-X) and right (+X) edges
+		for side_x in [-1.03, 1.03]:
+			for fi in range(-4, 5):
+				_add_m7_petal_box(root, Vector3(side_x, 0.016, float(fi) * 0.155), Vector3(0.16, 0.020, 0.065), Color("#F2E4C8"))
+		return true
+	if item_id in ["furn_outdoor_picnic_set", "furn_sakura_petal_pile", "rug_ladybug_meadow"]:
 		_add_m7_petal_box(root, Vector3(0.0, 0.025, 0.0), Vector3(1.36, 0.05, 1.36), main_c)
 		_add_m7_petal_box(root, Vector3(0.0, 0.045, 0.0), Vector3(1.06, 0.03, 1.06), Color("#FAF4E6"))
 		if item_id == "furn_outdoor_picnic_set":
@@ -2643,24 +2723,55 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 				_add_m7_petal_box(root, Vector3(sx, 0.43, 0.0), Vector3(0.07, 0.07, 0.05), bob_c, Vector3(0.0, 0.0, 45.0))
 		return true
 	if item_id == "furn_harvest_casserole":
-		# Copper round Dutch oven cauldron + domed lid + brass handles + golden knob!
-		_add_m7_cyl(root, Vector3(0.0, 0.16, 0.0), 0.26, 0.22, 0.28, Color("#C96F44"))
-		_add_m7_cyl(root, Vector3(0.0, 0.32, 0.0), 0.27, 0.27, 0.06, Color("#E89B62"))
-		_add_m7_cyl(root, Vector3(0.0, 0.38, 0.0), 0.16, 0.24, 0.08, Color("#D87F4E"))
-		_add_m7_cyl(root, Vector3(0.0, 0.44, 0.0), 0.05, 0.05, 0.06, Color("#F8D466"))
-		_add_m7_petal_box(root, Vector3(-0.30, 0.24, 0.0), Vector3(0.09, 0.05, 0.09), Color("#DFB553"))
-		_add_m7_petal_box(root, Vector3(0.30, 0.24, 0.0), Vector3(0.09, 0.05, 0.09), Color("#DFB553"))
+		# Gleaming hammered copper cauldron brimming with creamy golden autumn soup, brass handles & propped copper lid!
+		# Base & plump copper pot body
+		_add_m7_cyl(root, Vector3(0.0, 0.04, 0.0), 0.23, 0.20, 0.08, Color("#A4542E"), Vector3.ZERO, 14, 0.42)
+		_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.29, 0.24, 0.24, Color("#D67A44"), Vector3.ZERO, 16, 0.44)
+		_add_m7_cyl(root, Vector3(0.0, 0.30, 0.0), 0.31, 0.30, 0.045, Color("#EE9E64"), Vector3.ZERO, 16, 0.48)
+		# Rich creamy golden-pumpkin warm soup surface + carrot/herb garnishes
+		_add_m7_cyl(root, Vector3(0.0, 0.305, 0.0), 0.26, 0.26, 0.035, Color("#F4B84A"), Vector3.ZERO, 14)
+		_add_m7_cyl(root, Vector3(0.0, 0.324, 0.02), 0.13, 0.13, 0.018, Color("#FAF0D2"), Vector3.ZERO, 10)
+		_add_m7_sphere_scaled(root, Vector3(-0.09, 0.33, 0.07), 0.048, Vector3(1.0, 0.55, 1.0), Color("#E66E36"))
+		_add_m7_sphere_scaled(root, Vector3(0.10, 0.33, -0.05), 0.045, Vector3(1.0, 0.55, 1.0), Color("#E66E36"))
+		_add_m7_petal_box(root, Vector3(0.04, 0.335, 0.08), Vector3(0.09, 0.022, 0.05), Color("#5DA654"), Vector3(0.0, 24.0, 0.0))
+		_add_m7_petal_box(root, Vector3(-0.06, 0.335, -0.08), Vector3(0.08, 0.022, 0.045), Color("#6EB862"), Vector3(0.0, -32.0, 0.0))
+		# Twin arched golden brass handles on -X and +X
+		for hs in [-1.0, 1.0]:
+			_add_m7_petal_box(root, Vector3(hs * 0.34, 0.25, 0.0), Vector3(0.09, 0.04, 0.13), Color("#F0C454"), Vector3.ZERO, Color(0, 0, 0, 0), 0.0, 0.55)
+		# Slightly propped domed copper lid resting at rear edge so BOTH copper lid & warm soup shine!
+		_add_m7_cyl(root, Vector3(0.0, 0.39, -0.18), 0.24, 0.28, 0.055, Color("#DC844C"), Vector3(38.0, 0.0, 0.0), 14, 0.48)
+		_add_m7_cyl(root, Vector3(0.0, 0.44, -0.21), 0.06, 0.06, 0.065, Color("#F6CC58"), Vector3(38.0, 0.0, 0.0), 10, 0.58)
+		_attach_coffee_steam_quads(root, Vector3(0.0, 0.46, 0.04), 0.85)
 		return true
 	if item_id == "furn_harvest_wheat_decor":
 		if IslePlant3DScript.build_botanical_furniture(root, item_id, catalog):
 			return true
 	if item_id == "furn_harvest_cornucopia":
-		# Curved woven horn basket overflowing with colorful pumpkin, apple & squash!
-		_add_m7_cyl(root, Vector3(-0.14, 0.22, 0.0), 0.22, 0.06, 0.50, Color("#B8824A"), Vector3(0.0, 0.0, 62.0))
-		_add_m7_cyl(root, Vector3(-0.36, 0.34, 0.0), 0.07, 0.03, 0.20, Color("#9B6B3B"), Vector3(0.0, 0.0, 110.0))
-		_add_m7_cyl(root, Vector3(0.14, 0.16, 0.04), 0.13, 0.13, 0.14, Color("#E88A3E"))
-		_add_m7_cyl(root, Vector3(0.24, 0.12, -0.08), 0.09, 0.09, 0.10, Color("#8FD6A0"))
-		_add_m7_cyl(root, Vector3(0.18, 0.26, -0.02), 0.08, 0.08, 0.09, Color("#E25A4E"))
+		# Sculpted curved woven wicker Horn-of-Plenty overflowing with colorful pumpkin, apples, grapes & wheat!
+		# Stepped curved woven horn body (widest at +X mouth, spiraling up & back toward -X tip)
+		_add_m7_cyl(root, Vector3(0.02, 0.22, 0.0), 0.24, 0.20, 0.14, Color("#C99252"), Vector3(0.0, 0.0, -78.0), 14)
+		_add_m7_cyl(root, Vector3(0.09, 0.22, 0.0), 0.265, 0.255, 0.06, Color("#DFAA66"), Vector3(0.0, 0.0, -82.0), 14)
+		_add_m7_cyl(root, Vector3(-0.10, 0.24, -0.01), 0.20, 0.15, 0.16, Color("#AC773E"), Vector3(0.0, 0.0, -64.0), 12)
+		_add_m7_cyl(root, Vector3(-0.22, 0.29, -0.02), 0.15, 0.10, 0.16, Color("#C48D4E"), Vector3(0.0, 0.0, -44.0), 12)
+		_add_m7_cyl(root, Vector3(-0.31, 0.37, -0.03), 0.10, 0.06, 0.15, Color("#9E6B36"), Vector3(0.0, 0.0, -16.0), 10)
+		_add_m7_cyl(root, Vector3(-0.33, 0.47, -0.03), 0.06, 0.022, 0.12, Color("#BC864A"), Vector3(0.0, 0.0, 22.0), 10)
+		# Dark shaded interior mouth cavity
+		_add_m7_cyl(root, Vector3(0.08, 0.22, 0.0), 0.20, 0.20, 0.04, Color("#5E3E28"), Vector3(0.0, 0.0, -82.0), 12)
+		# Overflowing harvest bounty spilling out of the wide mouth (+X/+Z):
+		# 1) Plump ribbed orange pumpkin with green stem
+		_add_m7_sphere_scaled(root, Vector3(0.20, 0.15, 0.08), 0.135, Vector3(1.06, 0.84, 1.06), Color("#EC8234"))
+		_add_m7_cyl(root, Vector3(0.20, 0.27, 0.08), 0.022, 0.030, 0.07, Color("#568E48"))
+		# 2) Glossy crimson autumn apples
+		_add_m7_sphere_scaled(root, Vector3(0.18, 0.29, -0.04), 0.082, Vector3(1.0, 0.94, 1.0), Color("#DC4A42"))
+		_add_m7_sphere_scaled(root, Vector3(0.32, 0.11, -0.04), 0.078, Vector3(1.0, 0.94, 1.0), Color("#E2564A"))
+		# 3) Golden pear / squash
+		_add_m7_sphere_scaled(root, Vector3(0.26, 0.20, -0.11), 0.082, Vector3(0.88, 1.15, 0.88), Color("#F2C84E"), Vector3(0.0, 0.0, -24.0))
+		# 4) Deep purple autumn grape cluster tumbling forward
+		for gp in [Vector3(0.31, 0.15, 0.15), Vector3(0.36, 0.10, 0.12), Vector3(0.34, 0.11, 0.19), Vector3(0.39, 0.08, 0.16)]:
+			_add_m7_sphere_scaled(root, gp, 0.045, Vector3.ONE, Color("#7E5098"))
+		# 5) Crisp emerald harvest leaves & golden wheat sprig
+		_add_m7_petal_box(root, Vector3(0.14, 0.34, 0.09), Vector3(0.14, 0.025, 0.08), Color("#62A854"), Vector3(18.0, 24.0, -18.0))
+		_add_m7_petal_box(root, Vector3(0.22, 0.34, -0.10), Vector3(0.16, 0.03, 0.06), Color("#F4CC58"), Vector3(-12.0, -18.0, 28.0))
 		return true
 	if item_id == "furn_harvest_feast_table":
 		# Long oak autumn feast banquet table with cream runner & golden centerpiece roast!
@@ -2686,29 +2797,77 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 		_add_m7_petal_box(root, Vector3(0.0, 0.42, -0.13), Vector3(0.28, 0.06, 0.04), Color("#C28754"))
 		return true
 	if item_id == "furn_harvest_table_setting":
-		# Autumn ceramic dinner plate + folded coral napkin + tall golden goblet!
-		_add_m7_petal_box(root, Vector3(0.0, 0.02, 0.0), Vector3(0.46, 0.025, 0.34), Color("#D48A4C"))
-		_add_m7_cyl(root, Vector3(-0.04, 0.05, 0.0), 0.14, 0.11, 0.04, Color("#FAF4E6"))
-		_add_m7_cyl(root, Vector3(-0.04, 0.065, 0.0), 0.09, 0.09, 0.025, Color("#E6B856"))
-		_add_m7_petal_box(root, Vector3(-0.19, 0.05, 0.02), Vector3(0.06, 0.03, 0.18), Color("#D85858"))
-		_add_m7_cyl(root, Vector3(0.15, 0.12, -0.04), 0.05, 0.035, 0.16, Color("#F2C44E"), Vector3.ZERO, 10, 0.5)
+		# Autumn fine-dining table place setting: woven placemat, layered porcelain plates, folded crimson napkin, silver cutlery, gold goblet & mini gourd!
+		_add_m7_petal_box(root, Vector3(0.0, 0.018, 0.0), Vector3(0.64, 0.028, 0.44), Color("#C98648"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.026, 0.0), Vector3(0.56, 0.022, 0.36), Color("#E6B872"))
+		# Layered porcelain dinner plate + golden autumn soup bowl
+		_add_m7_cyl(root, Vector3(-0.04, 0.055, 0.02), 0.175, 0.135, 0.042, Color("#FAF6EC"), Vector3.ZERO, 16)
+		_add_m7_cyl(root, Vector3(-0.04, 0.078, 0.02), 0.125, 0.095, 0.042, Color("#E8B44C"), Vector3.ZERO, 14)
+		_add_m7_cyl(root, Vector3(-0.04, 0.096, 0.02), 0.105, 0.105, 0.020, Color("#FAF4E4"), Vector3.ZERO, 14)
+		# Folded crimson-berry napkin on left + silver fork & knife
+		_add_m7_petal_box(root, Vector3(-0.24, 0.052, 0.03), Vector3(0.10, 0.036, 0.24), Color("#D44E46"))
+		_add_m7_petal_box(root, Vector3(-0.24, 0.072, 0.03), Vector3(0.105, 0.016, 0.04), Color("#F2C44E"))
+		_add_m7_petal_box(root, Vector3(0.16, 0.046, 0.05), Vector3(0.026, 0.018, 0.22), Color("#DCE4EE"), Vector3.ZERO, Color(0, 0, 0, 0), 0.0, 0.55)
+		# Tall gleaming golden goblet + cute mini autumn pumpkin accent
+		_add_m7_cyl(root, Vector3(0.22, 0.05, -0.09), 0.052, 0.058, 0.025, Color("#DFB042"), Vector3.ZERO, 12, 0.52)
+		_add_m7_cyl(root, Vector3(0.22, 0.12, -0.09), 0.020, 0.022, 0.12, Color("#DFB042"), Vector3.ZERO, 10, 0.52)
+		_add_m7_cyl(root, Vector3(0.22, 0.22, -0.09), 0.072, 0.046, 0.11, Color("#F6CC58"), Vector3.ZERO, 12, 0.56)
+		_add_m7_sphere_scaled(root, Vector3(-0.18, 0.082, -0.12), 0.062, Vector3(1.12, 0.85, 1.12), Color("#EC8234"))
+		_add_m7_cyl(root, Vector3(-0.18, 0.14, -0.12), 0.014, 0.018, 0.04, Color("#5A9248"))
 		return true
 	if item_id == "furn_harvest_hearth":
-		# Brick autumn hearth fireplace w/ oak mantel & warm emissive glowing fire!
-		_add_m7_petal_box(root, Vector3(0.0, 0.28, 0.0), Vector3(0.60, 0.52, 0.34), Color("#B45E46"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.56, 0.02), Vector3(0.68, 0.08, 0.40), Color("#7D4E2E"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.18, 0.12), Vector3(0.32, 0.28, 0.14), Color("#3D2A24"))
-		_add_m7_cyl(root, Vector3(0.0, 0.15, 0.15), 0.09, 0.11, 0.16, Color("#FF9442"), Vector3.ZERO, 8, 0.0, Color("#FF7A28"), 0.90)
-		_add_m7_cyl(root, Vector3(0.0, 0.68, -0.02), 0.14, 0.16, 0.20, Color("#A45440"))
+		# Cozy cottage autumn red-brick hearth fireplace (world scale ~2.4m wide x 1.95m tall for fp [6,3])
+		# with distinct brick masonry, oak mantel, mini pumpkins, brass candle & toggleable HearthFlame!
+		# Stone hearth base plinth
+		_add_m7_petal_box(root, Vector3(0.0, 0.09, 0.08), Vector3(2.44, 0.18, 1.16), Color("#B8AA96"))
+		# Main warm red-brick masonry body
+		_add_m7_petal_box(root, Vector3(0.0, 0.68, 0.0), Vector3(2.24, 1.06, 0.92), Color("#B65842"))
+		# Alternating raised brick corner quoins & masonry accents so brick texture pops at 32x32!
+		for by_i in range(4):
+			var by := 0.28 + float(by_i) * 0.24
+			var bcol := Color("#C96A4E") if (by_i % 2 == 0) else Color("#9C4836")
+			_add_m7_petal_box(root, Vector3(-0.92, by, 0.45), Vector3(0.42, 0.16, 0.08), bcol)
+			_add_m7_petal_box(root, Vector3(0.92, by, 0.45), Vector3(0.42, 0.16, 0.08), bcol)
+		# Dark shaded firebox alcove + split oak firewood logs
+		_add_m7_petal_box(root, Vector3(0.0, 0.55, 0.14), Vector3(1.26, 0.78, 0.68), Color("#3E2C28"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.94, 0.45), Vector3(1.38, 0.14, 0.10), Color("#D2C4AE"))
+		_add_m7_cyl(root, Vector3(-0.14, 0.25, 0.30), 0.085, 0.085, 0.64, Color("#7A4D30"), Vector3(0.0, 18.0, 90.0))
+		_add_m7_cyl(root, Vector3(0.14, 0.25, 0.32), 0.085, 0.085, 0.62, Color("#684028"), Vector3(0.0, -22.0, 90.0))
+		# Named HearthFlame node so indoor interact can cleanly extinguish / relight the fire!
+		var flame_node := Node3D.new()
+		flame_node.name = "HearthFlame"
+		flame_node.position = Vector3(0.0, 0.32, 0.40)
+		_add_m7_sphere_scaled(flame_node, Vector3(0.0, 0.22, 0.0), 0.30, Vector3(1.20, 1.38, 0.82), Color("#F47428"), Vector3.ZERO, Color("#FF7C2C"), 1.05)
+		_add_m7_sphere_scaled(flame_node, Vector3(-0.18, 0.15, 0.04), 0.18, Vector3(0.95, 1.28, 0.80), Color("#FA9A38"), Vector3.ZERO, Color("#FFA43E"), 0.95)
+		_add_m7_sphere_scaled(flame_node, Vector3(0.06, 0.19, 0.08), 0.20, Vector3(0.98, 1.24, 0.75), Color("#FFE26A"), Vector3.ZERO, Color("#FFDC5E"), 1.15)
+		root.add_child(flame_node)
+		# Heavy warm oak mantel shelf + autumn mantel decor (mini pumpkins, greenery & brass candle)
+		_add_m7_petal_box(root, Vector3(0.0, 1.26, 0.06), Vector3(2.48, 0.16, 1.08), Color("#7C4E30"))
+		_add_m7_sphere_scaled(root, Vector3(-0.78, 1.44, 0.22), 0.14, Vector3(1.15, 0.82, 1.15), Color("#EC8234"))
+		_add_m7_sphere_scaled(root, Vector3(-0.56, 1.41, 0.28), 0.10, Vector3(1.10, 0.82, 1.10), Color("#F2D27A"))
+		_add_m7_cyl(root, Vector3(0.76, 1.44, 0.22), 0.055, 0.075, 0.20, Color("#F2C44E"), Vector3.ZERO, 10, 0.55)
+		_add_m7_cyl(root, Vector3(0.76, 1.60, 0.22), 0.042, 0.042, 0.14, Color("#FAF4E2"))
+		_add_m7_sphere_scaled(root, Vector3(0.76, 1.70, 0.22), 0.038, Vector3(0.85, 1.35, 0.85), Color("#FFD864"), Vector3.ZERO, Color("#FFC84C"), 0.90)
+		# Tapered red-brick upper chimney hood + warm stone cap
+		_add_m7_petal_box(root, Vector3(0.0, 1.62, -0.08), Vector3(1.36, 0.58, 0.68), Color("#AA523E"))
+		_add_m7_petal_box(root, Vector3(0.0, 1.94, -0.08), Vector3(1.50, 0.10, 0.78), Color("#C2B49E"))
 		return true
 	if item_id == "furn_harvest_platter":
-		# Carved wooden harvest fruit & veggie platter piled with pumpkin, tomato & wheat!
-		_add_m7_cyl(root, Vector3(0.0, 0.04, 0.0), 0.28, 0.22, 0.06, Color("#9B643A"))
-		_add_m7_cyl(root, Vector3(0.0, 0.06, 0.0), 0.23, 0.23, 0.03, Color("#C88E56"))
-		_add_m7_cyl(root, Vector3(-0.08, 0.14, 0.02), 0.10, 0.10, 0.11, Color("#E88A3E"))
-		_add_m7_cyl(root, Vector3(0.09, 0.13, 0.06), 0.07, 0.07, 0.08, Color("#D8524A"))
-		_add_m7_cyl(root, Vector3(0.06, 0.13, -0.08), 0.065, 0.065, 0.09, Color("#74B264"))
-		_add_m7_petal_box(root, Vector3(-0.02, 0.17, -0.09), Vector3(0.18, 0.06, 0.06), Color("#F2C44E"), Vector3(0.0, 18.0, 0.0))
+		# Carved round footed warm-oak fruit platter piled high with vivid autumn fruits!
+		_add_m7_cyl(root, Vector3(0.0, 0.035, 0.0), 0.20, 0.24, 0.06, Color("#7A4C2C"), Vector3.ZERO, 14)
+		_add_m7_cyl(root, Vector3(0.0, 0.085, 0.0), 0.36, 0.26, 0.07, Color("#9E643A"), Vector3.ZERO, 16)
+		_add_m7_cyl(root, Vector3(0.0, 0.115, 0.0), 0.31, 0.31, 0.03, Color("#CA9056"), Vector3.ZERO, 16)
+		# Generous colorful autumn fruit pile:
+		# Orange mini pumpkin, crimson apples, golden pear, purple grapes, green pear & fresh leaves
+		_add_m7_sphere_scaled(root, Vector3(-0.10, 0.20, -0.04), 0.125, Vector3(1.10, 0.86, 1.10), Color("#EC8234"))
+		_add_m7_cyl(root, Vector3(-0.10, 0.31, -0.04), 0.018, 0.024, 0.06, Color("#568E48"))
+		_add_m7_sphere_scaled(root, Vector3(0.11, 0.20, 0.06), 0.095, Vector3(1.0, 0.95, 1.0), Color("#DC4640"))
+		_add_m7_sphere_scaled(root, Vector3(-0.04, 0.19, 0.15), 0.082, Vector3(1.0, 0.95, 1.0), Color("#E65C4E"))
+		_add_m7_sphere_scaled(root, Vector3(0.08, 0.22, -0.12), 0.092, Vector3(0.88, 1.18, 0.88), Color("#F2C84E"), Vector3(0.0, 0.0, -18.0))
+		_add_m7_sphere_scaled(root, Vector3(-0.19, 0.18, 0.09), 0.075, Vector3(0.95, 1.08, 0.95), Color("#70B458"))
+		for gp in [Vector3(0.18, 0.17, -0.02), Vector3(0.22, 0.15, 0.04), Vector3(0.20, 0.21, 0.02), Vector3(0.14, 0.16, 0.14)]:
+			_add_m7_sphere_scaled(root, gp, 0.046, Vector3.ONE, Color("#80509C"))
+		_add_m7_petal_box(root, Vector3(0.01, 0.29, 0.04), Vector3(0.13, 0.025, 0.07), Color("#5DA650"), Vector3(12.0, 26.0, -14.0))
 		return true
 	if item_id == "furn_anchor_statue":
 		# Sculpted cast-iron harbor anchor on stone quay pedestal
@@ -2721,10 +2880,91 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 		_add_m7_cyl(root, Vector3(0.0, 1.00, 0.0), 0.08, 0.08, 0.05, Color("#D8B058"), Vector3(90.0, 0.0, 0.0))
 		return true
 	if item_id == "furn_fish_cooler":
-		# Coastal blue-and-ivory insulated angler cooler with top lid latch & side grips
-		_add_m7_petal_box(root, Vector3(0.0, 0.20, 0.0), Vector3(0.68, 0.36, 0.44), Color("#4A8BB8"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.40, 0.0), Vector3(0.72, 0.08, 0.48), Color("#FAF4E6"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.23), Vector3(0.14, 0.07, 0.04), Color("#EAC465"))
+		# Sky-blue & crisp cream-white coastal insulated angler cooler with hinged lid, side handles, gold latches & fish badge!
+		# Sturdy navy base rim & corner feet
+		_add_m7_petal_box(root, Vector3(0.0, 0.045, 0.0), Vector3(0.76, 0.07, 0.48), Color("#2E5A82"))
+		# Sky-blue insulated main body + lighter upper band
+		_add_m7_petal_box(root, Vector3(0.0, 0.24, 0.0), Vector3(0.74, 0.34, 0.46), Color("#4498CE"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.37, 0.0), Vector3(0.76, 0.07, 0.48), Color("#62B4E4"))
+		# Thick crisp ivory-white hinged insulated lid with molded top bevel
+		_add_m7_petal_box(root, Vector3(0.0, 0.455, 0.0), Vector3(0.80, 0.105, 0.52), Color("#FAF7EE"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.515, 0.0), Vector3(0.66, 0.025, 0.38), Color("#EAE4D4"))
+		# Molded white side carry handles on -X and +X
+		for hs in [-1.0, 1.0]:
+			_add_m7_petal_box(root, Vector3(hs * 0.40, 0.31, 0.0), Vector3(0.06, 0.055, 0.22), Color("#EEF2F5"))
+			_add_m7_petal_box(root, Vector3(hs * 0.38, 0.35, 0.0), Vector3(0.04, 0.04, 0.16), Color("#C6D4E0"))
+		# Front (+Z) dual golden snap latches + cute white/navy fish emblem decal!
+		for lx in [-0.20, 0.20]:
+			_add_m7_petal_box(root, Vector3(lx, 0.39, 0.255), Vector3(0.08, 0.09, 0.035), Color("#F2C858"))
+		_add_m7_sphere_scaled(root, Vector3(0.03, 0.22, 0.24), 0.075, Vector3(1.55, 0.85, 0.28), Color("#FAF7EE"))
+		_add_m7_petal_box(root, Vector3(-0.11, 0.22, 0.24), Vector3(0.08, 0.10, 0.025), Color("#FAF7EE"), Vector3(0.0, 0.0, 45.0))
+		_add_m7_cyl(root, Vector3(0.08, 0.23, 0.255), 0.022, 0.022, 0.02, Color("#2A4868"), Vector3(90.0, 0.0, 0.0))
+		return true
+	if item_id == "furn_marine_pop_lamp":
+		# Vibrant Coral-Pop nautical table lamp: sea-teal ceramic globe base + coral sprig + scalloped coral-pink pop shade!
+		_add_m7_cyl(root, Vector3(0.0, 0.04, 0.0), 0.18, 0.21, 0.07, Color("#357D8C"), Vector3.ZERO, 14)
+		_add_m7_sphere_scaled(root, Vector3(0.0, 0.18, 0.0), 0.16, Vector3(1.05, 0.88, 1.05), Color("#4FAEB8"))
+		_add_m7_cyl(root, Vector3(0.0, 0.29, 0.0), 0.10, 0.12, 0.04, Color("#FAF4E6"), Vector3.ZERO, 12)
+		# Cute coral-branch ornament rising beside the sea-teal ceramic base
+		_add_m7_cyl(root, Vector3(0.14, 0.16, 0.10), 0.028, 0.038, 0.16, Color("#F0746A"), Vector3(12.0, 0.0, -24.0), 8)
+		_add_m7_cyl(root, Vector3(0.19, 0.22, 0.12), 0.022, 0.028, 0.10, Color("#F48A7E"), Vector3(8.0, 0.0, -48.0), 8)
+		# Warm brass neck stem
+		_add_m7_cyl(root, Vector3(0.0, 0.38, 0.0), 0.042, 0.048, 0.18, Color("#EAC056"), Vector3.ZERO, 10, 0.52)
+		# Coral-pink flared marine pop lampshade + aqua trim rings + ivory pop dots + warm glowing inner diffuser!
+		_add_m7_cyl(root, Vector3(0.0, 0.58, 0.0), 0.18, 0.29, 0.28, Color("#EE6A64"), Vector3.ZERO, 14, 0.0, Color("#FF9480"), 0.34)
+		_add_m7_cyl(root, Vector3(0.0, 0.45, 0.0), 0.298, 0.302, 0.036, Color("#4AC2C6"), Vector3.ZERO, 14)
+		_add_m7_cyl(root, Vector3(0.0, 0.72, 0.0), 0.188, 0.192, 0.030, Color("#FAF4E6"), Vector3.ZERO, 14)
+		for di in range(6):
+			var da := float(di) * TAU / 6.0
+			_add_m7_sphere_scaled(root, Vector3(cos(da) * 0.235, 0.58, sin(da) * 0.235), 0.044, Vector3.ONE, Color("#FAF4E6"))
+		# Warm glowing inner bulb diffuser & pearl finial on top
+		_add_m7_cyl(root, Vector3(0.0, 0.44, 0.0), 0.23, 0.23, 0.03, Color("#FFE088"), Vector3.ZERO, 12, 0.0, Color("#FFD26E"), 0.85)
+		_add_m7_sphere_scaled(root, Vector3(0.0, 0.77, 0.0), 0.045, Vector3.ONE, Color("#F6CC58"), Vector3.ZERO, Color(0, 0, 0, 0), 0.0, 0.52)
+		root.set_meta("emissive_glow", true)
+		return true
+	if item_id == "furn_fish_print":
+		# Framed Japanese gyotaku (鱼拓) ink fish print on cream washi paper with vermilion hanko seal!
+		# Natural cedar outer wood frame
+		_add_m7_petal_box(root, Vector3(0.0, 0.38, 0.0), Vector3(0.84, 0.60, 0.055), Color("#7C5032"))
+		# Warm ivory-cream washi paper canvas
+		_add_m7_petal_box(root, Vector3(0.0, 0.38, 0.025), Vector3(0.72, 0.48, 0.028), Color("#F6EFE0"))
+		# Subtle darker washi border mat line
+		_add_m7_petal_box(root, Vector3(0.0, 0.38, 0.036), Vector3(0.66, 0.42, 0.012), Color("#EFE5CE"))
+		# Bold deep sumi-indigo fish rubbing silhouette (+Z front face)
+		var ink_c := Color("#2A3D56")
+		var ink_hi := Color("#3D5574")
+		_add_m7_sphere_scaled(root, Vector3(0.04, 0.39, 0.052), 0.145, Vector3(1.52, 0.72, 0.18), ink_c, Vector3(0.0, 0.0, 8.0))
+		_add_m7_petal_box(root, Vector3(-0.21, 0.36, 0.052), Vector3(0.14, 0.075, 0.024), ink_c, Vector3(0.0, 0.0, 34.0))
+		_add_m7_petal_box(root, Vector3(-0.21, 0.41, 0.052), Vector3(0.14, 0.075, 0.024), ink_c, Vector3(0.0, 0.0, -24.0))
+		# Dorsal, pectoral & ventral fins
+		_add_m7_petal_box(root, Vector3(0.02, 0.495, 0.052), Vector3(0.19, 0.065, 0.020), ink_hi, Vector3(0.0, 0.0, 12.0))
+		_add_m7_petal_box(root, Vector3(0.01, 0.285, 0.052), Vector3(0.14, 0.055, 0.020), ink_hi, Vector3(0.0, 0.0, -8.0))
+		# Washi pale eye ring + sumi pupil
+		_add_m7_cyl(root, Vector3(0.18, 0.415, 0.062), 0.034, 0.034, 0.018, Color("#F6EFE0"), Vector3(90.0, 0.0, 0.0), 10)
+		_add_m7_cyl(root, Vector3(0.185, 0.415, 0.068), 0.017, 0.017, 0.018, ink_c, Vector3(90.0, 0.0, 0.0), 8)
+		# Crisp vermilion-red square hanko seal stamp in lower-right corner
+		_add_m7_petal_box(root, Vector3(0.25, 0.24, 0.052), Vector3(0.075, 0.075, 0.020), Color("#D8463E"))
+		return true
+	if item_id == "furn_fish_doorplate":
+		# Hand-carved wooden little-fish-shaped doorplate suspended from a hemp hanging cord!
+		# Hanging brass peg & inverted-V natural hemp cord
+		_add_m7_cyl(root, Vector3(0.0, 0.66, 0.02), 0.038, 0.038, 0.05, Color("#EAC465"), Vector3(90.0, 0.0, 0.0), 10, 0.52)
+		_add_m7_cyl(root, Vector3(-0.11, 0.54, 0.02), 0.016, 0.016, 0.28, Color("#DFC492"), Vector3(0.0, 0.0, -34.0), 8)
+		_add_m7_cyl(root, Vector3(0.11, 0.54, 0.02), 0.016, 0.016, 0.28, Color("#DFC492"), Vector3(0.0, 0.0, 34.0), 8)
+		# Carved warm honey-oak fish silhouette plaque
+		_add_m7_sphere_scaled(root, Vector3(0.05, 0.30, 0.02), 0.21, Vector3(1.42, 0.88, 0.24), Color("#C48448"))
+		_add_m7_sphere_scaled(root, Vector3(0.05, 0.30, 0.052), 0.165, Vector3(1.36, 0.80, 0.14), Color("#DDA264"))
+		# Carved flared wooden tail fin & dorsal/belly fins
+		_add_m7_petal_box(root, Vector3(-0.27, 0.36, 0.02), Vector3(0.19, 0.10, 0.055), Color("#B4723A"), Vector3(0.0, 0.0, -28.0))
+		_add_m7_petal_box(root, Vector3(-0.27, 0.24, 0.02), Vector3(0.19, 0.10, 0.055), Color("#B4723A"), Vector3(0.0, 0.0, 28.0))
+		_add_m7_petal_box(root, Vector3(0.03, 0.47, 0.02), Vector3(0.22, 0.08, 0.048), Color("#B4723A"), Vector3(0.0, 0.0, -6.0))
+		_add_m7_petal_box(root, Vector3(0.04, 0.13, 0.02), Vector3(0.16, 0.07, 0.048), Color("#B4723A"), Vector3(0.0, 0.0, 8.0))
+		# Painted coastal sea-teal wave band & ivory nameplate bar across wooden fish body
+		_add_m7_petal_box(root, Vector3(-0.02, 0.30, 0.072), Vector3(0.26, 0.11, 0.022), Color("#4E9EC0"))
+		_add_m7_petal_box(root, Vector3(-0.02, 0.30, 0.084), Vector3(0.20, 0.045, 0.016), Color("#FAF4E6"))
+		# Cute cream + dark-navy carved eye near head
+		_add_m7_cyl(root, Vector3(0.21, 0.34, 0.072), 0.044, 0.044, 0.024, Color("#FAF4E6"), Vector3(90.0, 0.0, 0.0), 10)
+		_add_m7_cyl(root, Vector3(0.22, 0.34, 0.082), 0.024, 0.024, 0.024, Color("#2A3B4E"), Vector3(90.0, 0.0, 0.0), 8)
 		return true
 	if item_id == "furn_fishing_rod_stand" or item_id == "furn_fish_drying_rack":
 		_add_m7_petal_box(root, Vector3(0.0, 0.05, 0.0), Vector3(0.72, 0.10, 0.34), Color("#8B5E3C"))
@@ -2734,12 +2974,12 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 		for rx in [-0.14, 0.14]:
 			_add_m7_cyl(root, Vector3(rx, 0.56, 0.04), 0.02, 0.025, 0.96, Color("#C69B66"), Vector3(6.0, 0.0, 0.0))
 		return true
-	if item_id in ["furn_marine_pop_lamp", "furn_spooky_lantern_set", "furn_spooky_tower"]:
+	if item_id in ["furn_spooky_lantern_set", "furn_spooky_tower"]:
 		_add_m7_cyl(root, Vector3(0.0, 0.10, 0.0), 0.16, 0.20, 0.18, Color("#5E4438"))
 		_add_m7_cyl(root, Vector3(0.0, 0.32, 0.0), 0.05, 0.06, 0.28, Color("#D8B058"))
 		_add_m7_cyl(root, Vector3(0.0, 0.52, 0.0), 0.14, 0.24, 0.22, main_c, Vector3.ZERO, 12, 0.0, Color("#FFBF74"), 0.55)
 		return true
-	if item_id in ["furn_fish_print", "furn_butterfly_wall_art", "furn_fish_doorplate", "furn_spider_doorplate", "furn_festive_stocking", "furn_festive_wreath", "photo_xueling"]:
+	if item_id in ["furn_butterfly_wall_art", "furn_spider_doorplate", "furn_festive_stocking", "furn_festive_wreath", "photo_xueling"]:
 		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.62, 0.46, 0.06), Color("#6E462B"))
 		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.035), Vector3(0.50, 0.34, 0.03), Color("#FAF4E6"))
 		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.055), Vector3(0.28, 0.16, 0.02), main_c)

@@ -342,8 +342,18 @@ static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
 			model.rotation_degrees = Vector3(14.0, 14.0, 0.0)
 		else:
 			model.rotation_degrees = Vector3(4.0, 12.0, 0.0)
-	elif item_id in ["sea_starfish", "sea_sand_dollar_live", "sea_abalone", "sea_scallop", "sea_venus_clam", "sea_horseshoe_crab", "zodiac_star_fragment"]:
+	elif item_id in ["sea_starfish", "sea_sand_dollar_live", "sea_abalone", "sea_scallop", "sea_venus_clam", "sea_horseshoe_crab", "zodiac_star_fragment", "manila_clam"]:
 		model.rotation_degrees = Vector3(24.0, -14.0, 0.0)
+	elif item_id in ["furn_fish_print", "furn_fish_doorplate", "furn_harvest_wheat_decor"]:
+		model.rotation_degrees = Vector3(0.0, 20.0, 0.0)
+	elif item_id in ["rug_fish_medallion", "rug_harvest_hearth"]:
+		model.rotation_degrees = Vector3(26.0, -12.0, 0.0)
+	elif item_id == "furn_harvest_cornucopia":
+		model.rotation_degrees = Vector3(6.0, -16.0, 0.0)
+	elif item_id.begins_with("trophy_fish_") or item_id.begins_with("trophy_bug_"):
+		model.rotation_degrees = Vector3(0.0, 14.0, 0.0)
+	elif item_id == "furn_harvest_hearth":
+		model.rotation_degrees = Vector3(0.0, 12.0, 0.0)
 	elif item_id.begins_with("sea_"):
 		model.rotation_degrees = Vector3(6.0, 10.0, 0.0)
 	elif item_id.begins_with("music_song_"):

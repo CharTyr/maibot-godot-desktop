@@ -83,9 +83,10 @@ static func draw_derby_view(host: Control, f: Font, is_fish: bool, compact: bool
 		var g_top := box_card.position.y + (24.0 if not short_b else 21.0)
 		var foot_h := 6.0
 		var grid_h := box_card.end.y - foot_h - g_top
-		var g_x := 8.0 if not compact else 5.0
+		var g_x := 2.0 if not compact else 2.0
 		var g_y := 6.0 if not compact else 4.0
-		var cell_w := floorf((box_card.size.x - 20.0 - g_x * float(cols_d - 1)) / float(cols_d))
+		var pad_x := 4.0 if not compact else 4.0
+		var cell_w := floorf((box_card.size.x - pad_x * 2.0 - g_x * float(cols_d - 1)) / float(cols_d))
 		var cell_h := floorf((grid_h - g_y * float(maxi(0, rows_d - 1))) / float(rows_d))
 		var show_lbl := (not compact and cell_h >= 66.0)
 		var th_max_h := cell_h - (18.0 if show_lbl else 4.0)
@@ -376,13 +377,13 @@ static func draw_harvest_view(host: Control, f: Font, compact: bool) -> void:
 
 		var rew_id := String(cd.get("reward_item", ""))
 		var rew_nm := String(db.call("get_item_name", rew_id)) if (db != null and not rew_id.is_empty()) else ""
-		var t_pad := 8.0 if not short_b else 5.0
-		var tsz := clampf(draw_r.size.y - t_pad * 2.0, 34.0, 64.0 if tier == 2 else (54.0 if not short_b else 46.0))
+		var t_pad := 6.0 if not short_b else 5.0
+		var tsz := clampf(draw_r.size.y - t_pad * 2.0, 34.0, 56.0 if tier == 2 else (46.0 if not short_b else 42.0))
 		var tr_c := Rect2(draw_r.position.x + t_pad, roundf(draw_r.position.y + (draw_r.size.y - tsz) * 0.5), tsz, tsz)
 		if not rew_id.is_empty():
 			host.call("_draw_thumb_box", tr_c, rew_id, Color("#FAF6EB"))
-		var tx_c := tr_c.end.x + (8.0 if not compact else 5.0)
-		var tw_c := draw_r.end.x - tx_c - 6.0
+		var tx_c := tr_c.end.x + (5.0 if not compact else 4.0)
+		var tw_c := draw_r.end.x - tx_c - 4.0
 		M.draw_text(host, f, Vector2(tx_c, draw_r.position.y + (20.0 if not short_b else 16.0)), M.fit_text_px(String(cd.get("name", cid)), tw_c, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, sel)
 		if not short_b and not rew_nm.is_empty():
 			M.draw_text(host, f, Vector2(tx_c, draw_r.position.y + 39.0), M.fit_text_px(rew_nm, tw_c, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#8A5A28"))

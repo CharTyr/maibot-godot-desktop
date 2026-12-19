@@ -759,12 +759,15 @@ class MaiValleyResidentClient:
         )
 
     def tend(
-        self, pid: str, *, request_id: str,
+        self, pid: str, *, request_id: str, task: Optional[str] = None,
         epoch: Optional[int] = None, lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Harvest a nearby tree or crop, water a crop, or collect a branch or shell."""
+        """Tend a nearby target. Pass its task for chop_tree or hit_rock (one strike)."""
+        args = {"pid": pid}
+        if task is not None:
+            args["task"] = task
         return self.action_submit(
-            "tend", {"pid": pid},
+            "tend", args,
             request_id=request_id, epoch=epoch, lease_id=lease_id,
         )
 

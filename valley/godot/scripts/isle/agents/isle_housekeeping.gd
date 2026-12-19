@@ -51,10 +51,10 @@ static func sorting_plan(k: Node) -> Dictionary:
 	var fish := {}
 	for item in k.home.storage_items:
 		if k.db.get_item_category(item.id) == "fish":
-			fish[item.id] = true
+			fish[item.id] = -1
 	var sell := []
 	var store := []
-	var common := []
+	var prices := {}
 	var materials := []
 	for i in k.pockets.capacity:
 		var item: Dictionary = k.pockets.slots[i]
@@ -62,18 +62,27 @@ static func sorting_plan(k: Node) -> Dictionary:
 			continue
 		var category: String = k.db.get_item_category(item.id)
 		if category == "fish":
-			if fish.has(item.id):
-				sell.append(i)
+			# Keep the best specimen of each species, independent of pocket order.
+			prices[i] = Cabin.Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
+			if not fish.has(item.id):
+				fish[item.id] = i
 			else:
-				common.append(i)
-			fish[item.id] = true
+				var kept: int = fish[item.id]
+				if kept >= 0 and prices[i] > prices[kept]:
+					sell.append(kept)
+					fish[item.id] = i
+				else:
+					sell.append(i)
 		elif (category == "material" or category == "shell") and item.get("meta", {}).is_empty() and not k.db.item_has_tag(item.id, "unsellable"):
 			materials.append(i)
 	if space > 3 and funds(k) >= CASH_BUFFER and sell.size() < 3:
 		return {}
+	# When space is tight in a tent, let the lowest-value single catches go first.
+	var common := fish.values().filter(func(slot): return slot >= 0)
+	common.sort_custom(func(a, b): return prices[a] < prices[b])
 	if space > 3:
 		if sell.is_empty() and funds(k) < 400 and common.size() >= 2:
-			sell.append(common.back())
+			sell.append(common.front())
 		return {"sell": sell, "store": []} if not sell.is_empty() else {}
 	for i in common + materials:
 		if space + sell.size() + store.size() >= FREE_SLOTS:
@@ -96,6 +105,7 @@ static func tidy(k: Node) -> Dictionary:
 	var earned := 0
 	var stored := 0
 	var contents := []
+	var catches := []
 	if not plan.store.is_empty() and (not k.interior_stage.is_active or k.interior_stage.site_id != "home:player"):
 		return {"ok": false, "reason": "not_home"}
 	for i in plan.store:
@@ -107,12 +117,14 @@ static func tidy(k: Node) -> Dictionary:
 	if stored > 0:
 		k.villagers.life.record(k, "store", "收进家里 ×%d" % stored, {"items": contents, "qty": stored})
 	for i in plan.sell:
-		var sold := Cabin.sell(k, i, k.pockets.get_slot(i), true, true)
+		var item: Dictionary = k.pockets.get_slot(i)
+		var sold := Cabin.sell(k, i, item, true, true)
 		if not sold.ok:
 			return sold
 		earned += int(sold.price)
+		catches.append({"item_id": item.id, "price": sold.price})
 	if earned > 0:
-		k.villagers.life.record(k, "sell", "卖出渔获 ×%d  +%d G" % [plan.sell.size(), earned], {"earned": earned, "qty": plan.sell.size()})
+		k.villagers.life.record(k, "sell", "卖出渔获 ×%d  +%d G" % [plan.sell.size(), earned], {"earned": earned, "qty": plan.sell.size(), "items": catches})
 	return {"ok": true, "earned": earned, "stored": stored}
 
 

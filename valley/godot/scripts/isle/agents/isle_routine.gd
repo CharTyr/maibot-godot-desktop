@@ -1,8 +1,10 @@
 extends RefCounted
 ## Scores feasible activities. The journal and profile are inputs, never inferred traits.
+const Gathering = preload("res://scripts/isle/agents/isle_resource_gathering.gd")
 const House = preload("res://scripts/isle/agents/isle_housekeeping.gd")
 const Rng = preload("res://scripts/isle/core/isle_rng.gd")
 const WORDS := {
+	"chop_tree": ["取木", "伐木"], "hit_rock": ["采矿", "敲矿"],
 	"fish": ["钓鱼", "垂钓"], "read": ["读书", "阅读", "看书"], "sit": ["安静", "宅家"],
 	"shop": ["逛店", "逛街", "购物"], "cook": ["做饭", "烹饪", "料理"],
 	"plant": ["种菜", "园艺", "种植"], "harvest": ["果树", "摘果"],
@@ -59,10 +61,16 @@ func options(k: Node, targets: Array) -> Array:
 	var by_task := {}
 	for target in targets:
 		var kind: String = target.task
+		if kind == "hit_rock" and target.remaining < 8:
+			continue
 		if not by_task.has(kind):
 			by_task[kind] = []
 		by_task[kind].append(target)
 	for kind in by_task:
+		if kind in Gathering.TASKS:
+			if food > 0 and life.energy >= 45 and Gathering.local_need(k, kind):
+				choices.append({"kind": kind, "value": 66 if k.home.renovation.is_preparing() else 51, "targets": by_task[kind]})
+			continue
 		var base: float = {"water": 80, "harvest_crop": 100, "harvest": 24, "gather": 18}[kind]
 		if kind in ["harvest", "harvest_crop"]:
 			base += work + (55 if food == 0 else 0)
@@ -106,7 +114,7 @@ func options(k: Node, targets: Array) -> Array:
 		var kind: String = option.kind
 		if kind == "shop" and last.has(kind) and now - last[kind] < 86400:
 			continue
-		if kind == "plant" and last.has(kind) and now - last[kind] < 86400:
+		if (kind == "plant" or kind in Gathering.TASKS) and last.has(kind) and now - last[kind] < 86400:
 			continue
 		if kind in ["fish", "gather"] and last.has(kind) and now - last[kind] < (14400 if pressure == 0.0 else 7200):
 			continue

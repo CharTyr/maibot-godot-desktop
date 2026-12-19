@@ -110,8 +110,47 @@ func _run() -> void:
 	await _check_housekeeping()
 	k.queue_free()
 	await process_frame
+	path += "_idle"
+	_open()
+	_check_idle_tent()
+	k.queue_free()
+	await process_frame
 	print("[SUMMARY] daily life passed=%d failed=%d" % [passed, failed])
 	quit(0 if failed == 0 else 1)
+
+
+func _check_idle_tent() -> void:
+	k._on_checkin_completed("小满", "clover", "north", 1)
+	k.ui_root.dialogue.close_dialogue()
+	_pitch_near_spawn()
+	k.pockets.add_item("fish_crucian_carp", 1, -1, "normal", {"length_mm": 162})
+	k.pockets.add_item("fish_dorado", 1, -1, "normal", {"length_mm": 906})
+	var plan := House.sorting_plan(k)
+	check(plan.sell.size() == 1 and k.pockets.get_slot(plan.sell[0]).id == "fish_crucian_carp", "keep valuable first catch when short of cash")
+	k.pockets.add_item("fish_crucian_carp", 1, -1, "normal", {"length_mm": 250})
+	var sold := k.session.commit_op("clover", "tidy", func(): return House.tidy(k))
+	var sale: Dictionary = k.villagers.life.entries.back().details
+	check(sold.ok and sale.get("items") == [{"item_id": "fish_crucian_carp", "price": House.funds(k)}], "sale details match wallet")
+	check(k.pockets.slots.any(func(item): return item.get("meta", {}).get("length_mm") == 250) and k.pockets.count_item("fish_crucian_carp") == 1, "keep higher quoted duplicate")
+	for id in ["fish_black_bass", "fish_sea_bass"]:
+		k.pockets.add_item(id, 1)
+	while k.pockets.count_free_slots() > 3:
+		if not k.pockets.add_item("furn_wooden_chair", 1).ok:
+			break
+	plan = House.sorting_plan(k)
+	check(plan.sell.size() == 2 and plan.sell.all(func(i): return k.pockets.get_slot(i).id != "fish_dorado"), "tent sells cheaper singles when space is tight")
+	k.pockets.add_item("fruit_apple", 1)
+	check(k.enter_player_home().ok, "idle at home")
+	k.villagers.life.fullness = 20
+	k.ui_root.hud.book_btn.pressed.emit()
+	k.hero_life.tick(k, 46)
+	check(k.pockets.count_item("fruit_apple") == 1, "player menu takes priority")
+	k.ui_root.daily_book.hide()
+	k.hero_life.tick(k, 46)
+	check(k.pockets.count_item("fruit_apple") == 0 and k.villagers.life.fullness > Life.HUNGRY and k.interior_stage.is_active, "eat at home without going outside")
+	k.villagers.life.energy = 10
+	k.hero_life.tick(k, 46)
+	check(k.villagers.life.mode == "rest" and k.villagers.life.home_rest, "rest in an idle tent without a placed bed")
 
 
 func _check_fishing() -> void:

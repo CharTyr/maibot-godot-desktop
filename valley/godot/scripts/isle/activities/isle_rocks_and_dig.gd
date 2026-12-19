@@ -130,6 +130,20 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int)
 	return summary
 
 
+# Read-only, shared by observation and the actual strike. A reload keeps the original window.
+func remaining_rock_hits(pid: String, now_ms := -1, now_unix_sec := -1) -> int:
+	var hits := int(rock_hits_today.get(pid, 0))
+	if hits == 0:
+		return 8
+	var elapsed_ms := -1
+	if rock_combo_start_ms.has(pid):
+		elapsed_ms = (Time.get_ticks_msec() if now_ms < 0 else now_ms) - int(rock_combo_start_ms[pid])
+	elif rock_combo_start_unix.has(pid):
+		var now := int(Time.get_unix_time_from_system()) if now_unix_sec < 0 else now_unix_sec
+		elapsed_ms = (now - int(rock_combo_start_unix[pid])) * 1000
+	return 8 - hits if elapsed_ms >= 0 and elapsed_ms <= ROCK_COMBO_WINDOW_MS else 0
+
+
 func hit_rock(
 	rock_pid: String,
 	tile_map: IsleTileMapScript,
@@ -178,26 +192,14 @@ func hit_rock(
 		rock_combo_start_ms[rock_pid] = now_ms
 		rock_combo_start_unix[rock_pid] = eff_unix
 	else:
-		var expired := false
-		if rock_combo_start_ms.has(rock_pid):
-			var t0 := int(rock_combo_start_ms[rock_pid])
-			if now_ms - t0 > ROCK_COMBO_WINDOW_MS or now_ms < t0:
-				expired = true
-		elif rock_combo_start_unix.has(rock_pid):
-			var u0 := int(rock_combo_start_unix[rock_pid])
-			if eff_unix - u0 > int(ROCK_COMBO_WINDOW_MS / 1000) or eff_unix < u0:
-				expired = true
-			else:
-				rock_combo_start_ms[rock_pid] = now_ms - maxi(0, (eff_unix - u0) * 1000)
-		else:
-			# Reloaded mid-combo rock without valid start timestamp -> treat 10s window as expired!
-			expired = true
-		if expired:
+		if remaining_rock_hits(rock_pid, now_ms, eff_unix) == 0:
 			rock_hits_today[rock_pid] = 8
 			rock_combo_start_ms.erase(rock_pid)
 			rock_combo_start_unix.erase(rock_pid)
 			# Return ok=true + expired=true so transactional commit_op persists exhaustion instead of rolling it back!
 			return {"ok": true, "expired": true, "reason": "combo_window_expired"}
+		if not rock_combo_start_ms.has(rock_pid):
+			rock_combo_start_ms[rock_pid] = now_ms - (eff_unix - int(rock_combo_start_unix[rock_pid])) * 1000
 
 	# Ensure at least one free surrounding cell for drop (or wallet/ABD capacity for money rock BEFORE consuming hit!)
 	var is_money := (rock_pid == money_rock_id) or bool(rp.get("money_rock", false))

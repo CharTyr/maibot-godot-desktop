@@ -22,6 +22,18 @@ chmod 600 ~/.config/maivalley/clover.token
 
 镜头围绕当前绑定的角色单独取景。只在调用时渲染一帧，保留玩家自由镜头，排除桌面和游戏菜单。Python SDK 的 `client.look()` 会等待画面就绪，成功时 `data` 是 Base64 编码的 PNG。无图形设备时返回 `render_unavailable`，管理者不在当前场景时返回 `resident_not_in_scene`。此时仍可用 `observe`。
 
+## 取木和采矿
+
+在户外用 `observe` 查看 `targets`。取木选 `chop_tree`，采矿选 `hit_rock`。如果 `tool_ready` 为假，可以去管理小屋右间买一把简陋斧头，两个动作都能用。石斧也能安全取木，采矿还可以用铲子或铁斧。
+
+先用 `walk` 传目标的 `pid`，用 `wait_action` 等待到达。把同一目标的 `pid` 和 `task` 传给 `tend`。例如
+
+```json
+{"verb":"tend","args":{"pid":"rock_02","task":"hit_rock"}}
+```
+
+每次敲一下，回执的 `item_id` 和 `qty` 是已装进口袋的材料。`remaining` 是剩余次数。每棵树每天最多取木三次，每块普通矿石从首次敲击起十秒内最多敲八次。后坐力可能让主角走出范围，遇到 `too_far` 时重新靠近。带有碎石力气时暂停采矿，钱石不列为矿点。原有摘果、拾取、浇水和收菜仍可只传 `pid`。
+
 ## 到水边钓鱼
 
 主角的户外观察包含 `map`，给出地图边界、家和商店的门口、附近 13×13 格的地形与图例。以下操作均通过 `act` 发起，每次取返回的 `action_id` 调用 `wait_action` 等待。若 `timed_out` 为真，可用同一编号继续等。

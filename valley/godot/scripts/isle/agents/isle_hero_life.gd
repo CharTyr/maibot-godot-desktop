@@ -6,6 +6,7 @@ const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const Life = preload("res://scripts/isle/social/isle_daily_life.gd")
 const TileMapData = preload("res://scripts/isle/world/isle_tile_map.gd")
 const House = preload("res://scripts/isle/agents/isle_housekeeping.gd")
+const Gathering = preload("res://scripts/isle/agents/isle_resource_gathering.gd")
 const Routine = preload("res://scripts/isle/agents/isle_routine.gd")
 const CabinUi = preload("res://scripts/isle/ui/isle_cabin_ui.gd")
 const IDLE_SECONDS := 45.0
@@ -153,8 +154,8 @@ func blocked(k: Node, waking := false) -> bool:
 		or (not waking and k.player_actor.is_seated_or_seating() and activity not in ["read", "sit"]) or player_hold > 0.0
 
 
-func busy(k: Node) -> bool:
-	return blocked(k) or k.interior_stage.is_active or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
+func busy(k: Node, allow_indoor_needs := false) -> bool:
+	return blocked(k) or (k.interior_stage.is_active and not allow_indoor_needs) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
 
 
 func resume(k: Node) -> void:
@@ -277,7 +278,9 @@ func tick(k: Node, delta: float) -> void:
 		if blocked(k) or not _continuing(k) or not k.interior_stage.is_active or not k.player_controller.is_moving():
 			interrupt(k)
 		return
-	if busy(k):
+	# An idle resident left at home or in the shop can still eat and rest.
+	var inside: bool = k.interior_stage.is_active and k.interior_stage.site_id in ["home:player", Cabin.SITE]
+	if busy(k, inside):
 		if walking:
 			interrupt(k)
 		idle = 0.0
@@ -301,7 +304,14 @@ func tick(k: Node, delta: float) -> void:
 		return
 	var hour: int = k.clock.get_datetime().hour
 	var night := hour >= 22 or hour < 6
-	if wake_grace <= 0 and (life.energy <= Life.TIRED or (night and life.energy < 80 and not _slept_tonight(k))):
+	var tired: bool = wake_grace <= 0 and (life.energy <= Life.TIRED or (night and life.energy < 80 and not _slept_tonight(k)))
+	if inside:
+		if tired and k.interior_stage.site_id == "home:player":
+			_find_bed(k, "sleep" if night else "rest")
+		elif tired or life.fullness <= Life.HUNGRY:
+			k.exit_interior()
+		return
+	if tired:
 		_go_home(k, "sleep" if night else "rest")
 		return
 	# Needs can interrupt quiet time. Optional work and leisure wait their turn.
@@ -439,7 +449,7 @@ func _launch(k: Node, option: Dictionary) -> bool:
 	for target in option.targets:
 		var wp: Vector3 = k.tile_map.cell_center_world(target.x, target.z)
 		var stand: Vector3 = k.tile_map.cell_center_world(target.stand_x, target.stand_z)
-		if _walk(k, stand, wp, {"pid": target.pid}):
+		if _walk(k, stand, wp, {"pid": target.pid, "task": target.task}):
 			return true
 	return false
 
@@ -799,6 +809,8 @@ func _collectible(p: Dictionary) -> bool:
 func targets(k: Node, limit := 10) -> Array:
 	var here: Vector2i = k.get_player_cell()
 	var candidates := []
+	var resources := {"chop_tree": [], "hit_rock": []}
+	var free: int = k.pockets.count_free_slots()
 	for p in k.tile_map.placements.values():
 		var task := ""
 		var priority := 0
@@ -816,8 +828,10 @@ func targets(k: Node, limit := 10) -> Array:
 			task = "gather"
 			priority = 2
 		else:
-			continue
-		if task != "water" and k.pockets.count_free_slots() == 0:
+			task = Gathering.task_for(k, p)
+			if task.is_empty() or (task == "hit_rock" and k.stamina.current > 0):
+				continue
+		if task != "water" and free == 0:
 			continue
 		var cell := Vector2i(int(p.cx), int(p.cz))
 		var distance := here.distance_squared_to(cell)
@@ -835,10 +849,26 @@ func targets(k: Node, limit := 10) -> Array:
 				adj = candidate
 		if adj.x < 0:
 			continue
-		candidates.append({"pid": p.id, "x": cell.x, "z": cell.y, "stand_x": adj.x, "stand_z": adj.y,
-			"task": task, "rank": distance + priority * 1025})
+		var target := {"pid": p.id, "x": cell.x, "z": cell.y, "stand_x": adj.x, "stand_z": adj.y,
+			"task": task, "rank": distance + priority * 1025}
+		if resources.has(task):
+			target.remaining = Gathering.remaining(k, p.id, task)
+			if target.remaining > 0 and not k.trees.find_free_drop_cells(cell.x, cell.y, 1).is_empty():
+				resources[task].append(target)
+		else:
+			candidates.append(target)
+	# Reserve space for both materials even in dense forests and gardens.
+	var nearby := []
+	for task in Gathering.TASKS:
+		var group: Array = resources[task]
+		group.sort_custom(func(a, b): return a.rank < b.rank)
+		var ready := Gathering.tool_slot(k, task) >= 0
+		for target in group.slice(0, 2):
+			target.tool_ready = ready
+			target.requires = "shovel_or_axe" if task == "hit_rock" else "non_felling_axe"
+			nearby.append(target)
 	candidates.sort_custom(func(a, b): return a.rank < b.rank)
-	return candidates.slice(0, limit)
+	return (candidates.slice(0, maxi(1, limit - nearby.size())) + nearby).slice(0, limit)
 
 
 func arrive(k: Node, action: Dictionary) -> void:
@@ -927,7 +957,7 @@ func arrive(k: Node, action: Dictionary) -> void:
 		start_cast(k, action.water, true)
 		return
 	var result: Dictionary = k.session.commit_op("clover", "local_work", func() -> Dictionary:
-		return work(k, action.pid, true)
+		return work(k, action.pid, true, action.get("task", ""))
 	)
 	if result.ok:
 		feedback(k, action.pid, result)
@@ -938,7 +968,7 @@ func record_harvest(k: Node, id: String, qty: int, verb := "采收") -> void:
 	k.villagers.life.effort(3)
 
 
-func work(k: Node, pid: String, automatic: bool) -> Dictionary:
+func work(k: Node, pid: String, automatic: bool, task := "") -> Dictionary:
 	var p: Dictionary = k.tile_map.placements.get(pid, {})
 	var here: Vector2i = k.get_player_cell()
 	if p.is_empty():
@@ -946,6 +976,14 @@ func work(k: Node, pid: String, automatic: bool) -> Dictionary:
 	var cell := Vector2i(int(p.cx), int(p.cz))
 	if here.distance_squared_to(cell) > 2 or k.tile_map.get_height(here.x, here.y) != k.tile_map.get_height(cell.x, cell.y):
 		return {"ok": false, "reason": "too_far"}
+	if task in Gathering.TASKS:
+		return Gathering.strike(k, p, task, automatic)
+	if not task.is_empty():
+		var current := "gather" if _collectible(p) else "harvest"
+		if p.kind == "crop":
+			current = "harvest_crop" if int(p.meta.get("stage", 0)) >= 3 else "water"
+		if task != current:
+			return {"ok": false, "reason": "target_changed"}
 	var id := ""
 	var qty := 0
 	var verb := "采收"
@@ -1025,7 +1063,23 @@ func work(k: Node, pid: String, automatic: bool) -> Dictionary:
 func feedback(k: Node, pid: String, result: Dictionary) -> void:
 	var cell: Vector2i = k.get_player_cell()
 	k.world_props.sync_active_props(TileMapData.cell_to_acre(cell.x, cell.y), 1, true)
-	if result.get("watered", false):
+	if result.get("task") in Gathering.TASKS:
+		var source: Dictionary = k.tile_map.placements[pid]
+		var center := Vector2i(source.cx, source.cz)
+		var pos: Vector3 = k.tile_map.cell_center_world(center.x, center.y)
+		var wood: bool = result.task == "chop_tree"
+		k._play_world_foley("wood_tap")
+		if wood:
+			k.world_props.play_tree_shake(pid)
+		else:
+			k._apply_rock_knockback(center)
+		k.world_props.spawn_action_puff(pos + Vector3.UP * 0.6, "wood" if wood else "spark")
+		k.world_props.spawn_drop_arc(pos + Vector3.UP, k.player_actor.current_anchor_pos + Vector3.UP * 0.4, result.item_id)
+		var label: String = k.db.get_item_name(result.item_id) + " ×1"
+		if result.spent > 0:
+			label += "  −%d G" % result.spent
+		k.ui_root.show_toast(label)
+	elif result.get("watered", false):
 		k.player_actor.show_pixel_bubble("flower", "", 2.0)
 		if result.spent > 0:
 			k.ui_root.show_toast("添置浇水壶 −%d G" % result.spent)

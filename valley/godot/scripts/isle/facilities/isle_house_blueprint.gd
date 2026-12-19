@@ -1346,17 +1346,24 @@ static func check_outdoor_footprint_site(
 				else:
 					conflicts.append({"kind": "obstacle", "cell": [tx, tz], "item_kind": ek, "label": "新占地有受保护物件/植物"})
 
-	# Verify at least 1 walkable south front door cell on row (origin_cz + tgt_h)
+	# Only the foundation needs level grass. Navigation allows a tier-one doorstep onto sand.
 	var mid_x := origin_cx + int(tgt_w / 2)
 	var door_ok := false
 	for dx_d in range(tgt_w):
 		var dtx := origin_cx + dx_d
 		var dtz := origin_cz + tgt_h
-		if tile_map.get_ground(dtx, dtz) == IsleTileMapScript.Ground.GRASS and tile_map.get_height(dtx, dtz) == base_el and not tile_map.is_bridge_cell(dtx, dtz):
-			var dex := tile_map.get_any_placement_at(dtx, dtz)
-			if dex.is_empty() or (allow_clear_wild and IsleBuildingSitesScript.is_clearable_wild(dex)) or String(dex.get("kind", "")) in ["player_tent", "player_house"]:
-				if dtx == mid_x or not door_ok:
-					door_ok = true
+		if tile_map.is_bridge_cell(dtx, dtz) or not tile_map.get_ramp_at(dtx, dtz).is_empty():
+			continue
+		var ground := tile_map.get_ground(dtx, dtz)
+		var height := tile_map.get_height(dtx, dtz)
+		var level_grass := ground == IsleTileMapScript.Ground.GRASS and height == base_el
+		var beach := ground == IsleTileMapScript.Ground.BEACH and base_el == 1 and height == 0
+		if not level_grass and not beach:
+			continue
+		var dex := tile_map.get_any_placement_at(dtx, dtz)
+		if tile_map.get_walkable_land(dtx, dtz) or String(dex.get("kind", "")) in ["player_tent", "player_house"]:
+			door_ok = true
+			break
 	if not door_ok:
 		conflicts.append({"kind": "doorway_blocked", "cell": [mid_x, origin_cz + tgt_h], "label": "正门出口无法通行"})
 

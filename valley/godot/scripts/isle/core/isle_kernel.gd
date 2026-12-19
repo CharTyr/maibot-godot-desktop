@@ -394,11 +394,10 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 				IsleDayRolloverScript.apply_rollover_days(clock, tile_map, trees, nook_miles, db, session.world_seed, ev_init, rocks_dig, sky_gifts, diy, _m3_bundle())
 				onboarding.complete_checkin("麦麦", "clover", hemi, layout_idx, clock.get_date_key_string(), nat_fruit)
 				onboarding.finish_plaza_briefing(pockets, tile_map)
-				var po := tile_map.get_plaza_origin()
-				for off in [Vector2i(-5, 4), Vector2i(8, 4), Vector2i(-5, -3), Vector2i(8, -3)]:
-					if IsleOnboardingScript.can_pitch_tent_at(tile_map, po.x + off.x, po.y + off.y):
-						onboarding.pitch_player_tent(tile_map, pockets, nook_miles, po.x + off.x, po.y + off.y)
-						break
+				var site := IsleOnboardingScript.find_starter_site(tile_map)
+				var pitch := onboarding.pitch_player_tent(tile_map, pockets, nook_miles, site.x, site.y)
+				if not pitch.ok:
+					return pitch
 				onboarding.phase = IsleOnboardingScript.PHASE_NAMING_CEREMONY
 				onboarding.complete_naming_ceremony("晴风岛", nook_miles)
 				onboarding.wake_up_day2(wallet)

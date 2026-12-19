@@ -3,6 +3,7 @@ class_name IsleOnboarding
 ## New arrivals can explore as soon as the manager hands over supplies.
 ## Existing camping saves keep their original ceremony and day-two sequence.
 
+const HouseBlueprint = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
@@ -150,7 +151,7 @@ func _place_starter_villager_tents(tile_map: IsleTileMapScript) -> void:
 	for c in candidates:
 		if placed >= starters.size():
 			break
-		if can_pitch_tent_at(tile_map, c.x, c.y):
+		if _tent_fits(tile_map, c.x, c.y):
 			var nid: String = starters[placed]
 			tile_map.add_placement({
 				"id": "tent_%s" % nid,
@@ -166,7 +167,28 @@ func _place_starter_villager_tents(tile_map: IsleTileMapScript) -> void:
 			placed += 1
 
 
+static func find_starter_site(tile_map: IsleTileMapScript) -> Vector2i:
+	# Legacy quick starts prefer the original four sites, then look beyond neighbouring tents.
+	var po := tile_map.get_plaza_origin()
+	for off in [Vector2i(-5, 4), Vector2i(8, 4), Vector2i(-5, -3), Vector2i(8, -3)]:
+		if can_pitch_tent_at(tile_map, po.x + off.x, po.y + off.y):
+			return po + off
+	for r in range(1, maxi(IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)):
+		for i in range(-r, r):
+			for off in [Vector2i(i, -r), Vector2i(r, i), Vector2i(-i, r), Vector2i(-r, -i)]:
+				if can_pitch_tent_at(tile_map, po.x + off.x, po.y + off.y):
+					return po + off
+	return Vector2i(-1, -1)
+
+
 static func can_pitch_tent_at(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+	if not _tent_fits(tile_map, cx, cz):
+		return false
+	# The player must be able to build the first house in place without clearing a neighbour.
+	return HouseBlueprint.check_outdoor_footprint_site(tile_map, cx, cz, cx, cz, 3, 3, 3, 3, false).ok
+
+
+static func _tent_fits(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
 	if tile_map == null:
 		return false
 	# 3x3 clear tier-1 grass footprint + 1 clear front row for the tent entrance

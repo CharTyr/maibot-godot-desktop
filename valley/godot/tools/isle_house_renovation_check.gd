@@ -52,6 +52,7 @@ func _run() -> void:
 	DirAccess.make_dir_recursive_absolute(_tmp_root)
 	print("=== MaiValley House Renovation Regression Check (isolated: %s) ===" % _tmp_root)
 
+	_test_starter_site()
 	_test_legacy_save_migration()
 	_test_procedural_exterior_and_locks()
 	_test_end_to_end_renovation_lifecycle()
@@ -59,6 +60,26 @@ func _run() -> void:
 	_remove_dir_recursive(_tmp_root)
 	print("=== House Renovation Check Done: passed=%d failed=%d ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
+
+
+func _test_starter_site() -> void:
+	const Arrival = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+	var tm := IsleTileMapScript.new()
+	# Reproduce the southern beach at the original island tent (45, 77).
+	for x in range(45, 48):
+		for z in range(77, 80):
+			tm.set_ground(x, z, IsleTileMapScript.Ground.GRASS)
+			tm.set_height(x, z, 1)
+		tm.set_ground(x, 80, IsleTileMapScript.Ground.BEACH)
+	_assert(Arrival.can_pitch_tent_at(tm, 45, 77), "walkable sand in front of a grass foundation")
+	_assert(BlueprintScript.check_outdoor_footprint_site(tm, 45, 77, 45, 77, 3, 3, 3, 3).ok, "coastal tent upgrades in place")
+	_assert(not BlueprintScript.check_outdoor_footprint_site(tm, 45, 78, 45, 77, 3, 3, 3, 3).ok, "no building on sand")
+	tm.add_placement({"id":"nearby", "kind":"villager_house", "cx":48, "cz":77, "w":3, "h":3, "blocking":true})
+	_assert(not Arrival.can_pitch_tent_at(tm, 45, 77), "reserve the first house clearance when pitching")
+	tm.remove_placement("nearby")
+	for x in range(45, 48):
+		tm.set_ground(x, 80, IsleTileMapScript.Ground.SEA)
+	_assert(not Arrival.can_pitch_tent_at(tm, 45, 77) and not BlueprintScript.check_outdoor_footprint_site(tm, 45, 77, 45, 77, 3, 3, 3, 3).ok, "neither entrance opens onto water")
 
 
 func _test_legacy_save_migration() -> void:

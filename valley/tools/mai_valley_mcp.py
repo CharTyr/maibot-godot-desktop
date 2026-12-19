@@ -31,7 +31,7 @@ def tools_for(cid):
     description = ("start_activity {kind: read/sit/rest/sleep/view/stroll/shop/decorate, uid?: 家具编号, room?: main家具厅/left服装间/right工具种子间, action_id?: 替换活动或换房时传当前编号}。买完直接传当前 action_id 和 kind:decorate，角色会自己出店回家。"
                    "finish_activity 自然收尾，cancel_activity 立即停止，均需 {action_id}。"
                    "walk 用 {destination: shore/fishing_spot/manager/home/shop/plaza/dock}、{pid} 或 {cx,cz}。"
-                   "找不到鱼影时先到岸边。步行和 cast_line {cx,cz} 返回 action_id，用 wait_action 等结果。tend {pid}，eat_meal / sell_pocket {slot,item} 传观察原值，"
+                   "找不到鱼影时先到岸边。步行和 cast_line {cx,cz} 返回 action_id，用 wait_action 等结果。摘果、农务、拾取用 tend {pid}。取木和采矿先 walk {pid}，到达后 tend {pid,task}，task 取 targets 的 chop_tree 或 hit_rock。每次敲一下，产物自动入包，tool_ready 为假时先去右间买简陋斧头。eat_meal / sell_pocket {slot,item} 传观察原值，"
                    "指定床用 start_activity {kind:rest/sleep,room,uid}，到床后路线完成，set_rest {mode:awake} 起身。原地 set_rest {mode:sleep/rest/awake}，家中开关灯 set_light {room,uid,on:布尔值}，在对应房间 buy_display {item_id,stock_id}，出售在家具厅。"
                    "wear {slot,item} 穿上背包衣物，或 {part,garment_id,dye} 换上 wardrobe 中的衣物，空编号脱下。"
                    "start_activity {kind:decorate,room} 回家，等到 decorate 后按 layout 布置。decorate {room,kind:place,source:pocket/storage,slot,item,x2,z2,rot}，"

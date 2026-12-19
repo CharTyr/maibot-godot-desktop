@@ -529,8 +529,8 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 				if water.ok and water.get("mode") == "explicit":
 					return k.hero_life.cast(k, Vector2i(water.cx, water.cz), false)
 			"tend":
-				if args.get("pid") is String:
-					return k.hero_life.work(k, args.pid, false)
+				if args.get("pid") is String and args.get("task", "") is String:
+					return k.hero_life.work(k, args.pid, false, args.get("task", ""))
 		return {"ok": false, "reason": "invalid_params"}
 	, _commit_req_id_for(cid, ctx), payload)
 	if verb == "cast_line" and not result.get("replayed", false):

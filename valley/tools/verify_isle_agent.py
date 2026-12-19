@@ -174,6 +174,8 @@ def exercise(root, fixture, rendered, captures):
         assert hero("act", **purchase, request_id="rod-once")["ok"]
         assert hero("act", **purchase, request_id="rod-once")["replayed"]
         assert "tool_flimsy_rod" not in hero("shop")["displays"]
+        axe = {"item_id": "tool_flimsy_axe", "stock_id": stock["tool_flimsy_axe"]}
+        assert hero("act", verb="buy_display", args=axe)["ok"]
         visit = hero("act", verb="start_activity", args={"kind": "shop", "room": "left", "action_id": visit["action_id"]})
         wait(hero, visit, "shop")
         assert hero("observe")["room"] == "left"
@@ -207,6 +209,16 @@ def exercise(root, fixture, rendered, captures):
         wait(hero, hero("act", verb="finish_activity", args={"action_id": direct["action_id"]}))
         print("PASS clothing room to home without manual exit", flush=True)
         print("PASS real doors, correct department and single purchase", flush=True)
+        for task in ("chop_tree", "hit_rock"):
+            target = next(t for t in hero("observe")["targets"] if t["task"] == task)
+            assert target["tool_ready"] and target["remaining"] > 0
+            wait(hero, hero("act", verb="walk", args={"pid": target["pid"]}))
+            strike = dict(verb="tend", args={"pid": target["pid"], "task": task}, request_id=task)
+            result = hero("act", **strike)
+            assert result["ok"] and result["remaining"] == target["remaining"] - 1, result
+            assert hero("act", **strike)["replayed"]
+            assert any(i["item"]["id"] == result["item_id"] for i in hero("observe")["inventory"])
+            print("PASS", task, result["item_id"], flush=True)
         walk = hero("act", verb="walk", args={"destination": "shore"})
         arrived = wait(hero, walk)
         assert arrived["cell"] == walk["destination_cell"]

@@ -1714,6 +1714,36 @@ static func _emit_single_leaf_primitive(
 			_record_hollow_box_colliders_and_planes(state, raw_hsz, world_pos, world_rot_deg, world_basis, wt_h, ft_h, open_f_s)
 		state["emitted"] = int(state["emitted"]) + 1
 
+	elif kind == "prism_xy":
+		var pts_raw: Variant = pd.get("pts", [])
+		if pts_raw is Array and (pts_raw as Array).size() >= 3:
+			var zb_v: float = eval_num(pd.get("z0", -0.5), -0.5, scope, sub_rng, -20.0, 20.0)
+			var zf_v: float = eval_num(pd.get("z1", 0.5), 0.5, scope, sub_rng, -20.0, 20.0)
+			var pts_eval: Array = []
+			var min_x := 999.0
+			var max_x := -999.0
+			var min_y := 999.0
+			var max_y := -999.0
+			for pv in (pts_raw as Array):
+				if pv is Array and (pv as Array).size() >= 2:
+					var pa := pv as Array
+					var px := eval_num(pa[0], 0.0, scope, sub_rng, -20.0, 20.0)
+					var py := eval_num(pa[1], 0.0, scope, sub_rng, -20.0, 20.0)
+					pts_eval.append(Vector2(px, py))
+					min_x = minf(min_x, px)
+					max_x = maxf(max_x, px)
+					min_y = minf(min_y, py)
+					max_y = maxf(max_y, py)
+			if pts_eval.size() >= 3:
+				var span_z := absf(zf_v - zb_v)
+				rec_list.append({"kind": "prism_xy", "min_dim": minf(max_x - min_x, minf(max_y - min_y, span_z)), "ramp": rmp})
+				ctx.add_prism_xy(pts_eval, zb_v, zf_v, rmp, slot_k, step_c)
+				if not bool(pd.get("no_collider", false)):
+					var c_sz := Vector3(maxf(max_x - min_x, 0.08), maxf(max_y - min_y, 0.08), maxf(span_z, 0.08))
+					var c_ctr := Vector3((min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (zb_v + zf_v) * 0.5)
+					(state["auto_colliders"] as Array).append({"size": c_sz, "center": c_ctr, "rot_deg": Vector3.ZERO, "layers": 1, "priority": 2})
+				state["emitted"] = int(state["emitted"]) + 1
+
 
 static func _expand_sockets(raw_sockets: Array, scope: Dictionary, ugc_seed: int) -> Array:
 	var out: Array = []

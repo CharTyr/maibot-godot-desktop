@@ -1088,6 +1088,11 @@ static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatal
 	if catalog == null:
 		return root
 	if bool(plan.get("is_tent", false)):
+		var tent_inst := _instantiate_preview_piece(catalog, "prop_camp_tent", "default")
+		if tent_inst != null:
+			tent_inst.scale = Vector3.ONE * 1.24
+			root.add_child(tent_inst)
+			return root
 		var ctx_t := UgcProceduralAssetBuilder.BuildCtx.new(catalog)
 		ctx_t.add_box(Vector3(3.4, 0.16, 3.0), Vector3(0.0, 0.08, 0.0), "wood_oak")
 		ctx_t.add_box(Vector3(3.1, 1.05, 2.7), Vector3(0.0, 0.68, 0.0), "wall_cream")

@@ -137,6 +137,9 @@ class BuildCtx extends RefCounted:
 	func add_cloud(rad: Vector3, ctr: Vector3, rmp: String, slot_k: String = "palette", step_c: int = 1, ph: float = 0.0) -> void:
 		UgcProceduralAssetBuilder.add_soft_cloud_puff(self, rad, ctr, rmp, slot_k, step_c, ph)
 
+	func add_prism_xy(pts_2d: Array, z_back: float, z_front: float, rmp: String, slot_k: String = "palette", step_c: int = 2) -> void:
+		UgcProceduralAssetBuilder.add_prism_xy(self, pts_2d, z_back, z_front, rmp, slot_k, step_c)
+
 
 static func create_build_ctx(catalog: ValleyCatalog) -> BuildCtx:
 	return BuildCtx.new(catalog)
@@ -241,6 +244,67 @@ static func _add_plain_box_xf(ctx: BuildCtx, hx: float, hy: float, hz: float, c:
 	ctx.emit_quad(slot_k, p000, p010, p011, p001, (b_rot * Vector3(-1, 0, 0)).normalized(), uv)
 	ctx.emit_quad(slot_k, p010, p110, p111, p011, (b_rot * Vector3(0, 1, 0)).normalized(), uv)
 	ctx.emit_quad(slot_k, p000, p001, p101, p100, (b_rot * Vector3(0, -1, 0)).normalized(), uv)
+
+
+static func add_prism_xy(
+	ctx: BuildCtx,
+	pts_raw: Array,
+	z_back: float,
+	z_front: float,
+	ramp_name: String,
+	slot_k: String = "palette",
+	step_col: int = 2
+) -> void:
+	## Extrudes a convex 2D XY polygon cleanly along Z from z_back to z_front with exact outward normals.
+	var pts: Array[Vector2] = []
+	for pv in pts_raw:
+		if pv is Vector2:
+			pts.append(pv as Vector2)
+		elif pv is Array and (pv as Array).size() >= 2:
+			var pa := pv as Array
+			pts.append(Vector2(clampf(float(pa[0]), -20.0, 20.0), clampf(float(pa[1]), -20.0, 20.0)))
+	var n_pts: int = pts.size()
+	if n_pts < 3:
+		return
+	var z0: float = minf(z_back, z_front)
+	var z1: float = maxf(z_back, z_front)
+	if z1 - z0 < 0.005:
+		return
+	# Normalize to strictly CCW in XY so front (+Z), back (-Z) & side normals always face outward
+	var area2: float = 0.0
+	for i in range(n_pts):
+		var a := pts[i]
+		var b := pts[(i + 1) % n_pts]
+		area2 += a.x * b.y - b.x * a.y
+	if absf(area2) < 0.0001:
+		return
+	if area2 < 0.0:
+		pts.reverse()
+
+	var uv: Vector2 = ctx.uv_for(ramp_name, step_col)
+	var nf := Vector3(0.0, 0.0, 1.0)
+	var nb := Vector3(0.0, 0.0, -1.0)
+	var f0 := Vector3(pts[0].x, pts[0].y, z1)
+	var b0 := Vector3(pts[0].x, pts[0].y, z0)
+	for i in range(1, n_pts - 1):
+		var fi := Vector3(pts[i].x, pts[i].y, z1)
+		var fj := Vector3(pts[i + 1].x, pts[i + 1].y, z1)
+		var bi := Vector3(pts[i].x, pts[i].y, z0)
+		var bj := Vector3(pts[i + 1].x, pts[i + 1].y, z0)
+		ctx.emit_tri(slot_k, f0, fj, fi, nf, uv)
+		ctx.emit_tri(slot_k, b0, bi, bj, nb, uv)
+	for i in range(n_pts):
+		var a := pts[i]
+		var b := pts[(i + 1) % n_pts]
+		var edge := b - a
+		if edge.length_squared() < 1e-8:
+			continue
+		var n_side := Vector3(edge.y, -edge.x, 0.0).normalized()
+		var p0 := Vector3(a.x, a.y, z0)
+		var p1 := Vector3(a.x, a.y, z1)
+		var p2 := Vector3(b.x, b.y, z1)
+		var p3 := Vector3(b.x, b.y, z0)
+		ctx.emit_quad(slot_k, p0, p1, p2, p3, n_side, uv)
 
 
 static func add_tapered_limb(
@@ -1141,6 +1205,13 @@ static func _gen_primitive_assembly(ctx: BuildCtx, prims: Array) -> void:
 			var c_c: Vector3 = _safe_vec3(pd.get("pos", [0.0, 0.5, 0.0]), Vector3(0.0, 0.5, 0.0), -20.0, 20.0)
 			add_soft_cloud_puff(ctx, rad_c, c_c, rmp, slot_k, step_c, _safe_float(pd.get("phase", c_c.x * 2.1), 0.0, -100.0, 100.0))
 			count_emitted += 1
+		elif kind == "prism_xy":
+			var pts_v: Variant = pd.get("pts", [])
+			if pts_v is Array and (pts_v as Array).size() >= 3:
+				var zb_v: float = _safe_float(pd.get("z0", -0.5), -0.5, -20.0, 20.0)
+				var zf_v: float = _safe_float(pd.get("z1", 0.5), 0.5, -20.0, 20.0)
+				add_prism_xy(ctx, pts_v as Array, zb_v, zf_v, rmp, slot_k, step_c)
+				count_emitted += 1
 
 
 # 10. 砂岩拱门与微开双扇厚木门 (真复合碰撞盒: 左右石柱+斜向半开门扇均属 Layer 1 实体阻挡，正中留出真实物理门缝供角色穿行与狙击 LOS 视线穿过!)

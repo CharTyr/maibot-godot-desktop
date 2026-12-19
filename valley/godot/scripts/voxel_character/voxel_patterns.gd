@@ -91,42 +91,42 @@ const RATIOS := [1.00, 1.05, 1.10, 1.15, 1.20, 1.25]
 const OPTIONS := {
 	"bangs": [
 		"麦麦前发","公主切","羽毛碎发","空气刘海","斜分刘海","中分八字","桃心刘海",
-		"包脸齐刘海","星月碎盖","修脸长中分","绒羽盖颊","单边遮眼","双侧龙须","潮鲸柔卷发","无前发"
+		"包脸齐刘海","星月碎盖","修脸长中分","绒羽盖颊","单边遮眼","双侧龙须","潮鲸柔卷发","银羽尖刘海","无前发"
 	],
 	"sides": [
 		"麦麦侧发","长卷侧发","水母侧发","狼尾侧发","利落侧发",
-		"贴颊内扣","双缕长鬓","蓬松大卷","垂肩长直","编发绕耳","潮鲸浪卷侧","无侧发"
+		"贴颊内扣","双缕长鬓","蓬松大卷","垂肩长直","编发绕耳","潮鲸浪卷侧","银羽锁骨侧","无侧发"
 	],
 	"rear": [
 		"麦麦短发","柔波大长卷","水母头","层次狼尾","利落短发",
-		"齐肩波波","顺滑及腰直","星海大波浪","银瀑层次卷","幽兰披肩卷","飘逸超长直","潮鲸海浪卷","无后发"
+		"齐肩波波","顺滑及腰直","星海大波浪","银瀑层次卷","幽兰披肩卷","飘逸超长直","潮鲸海浪卷","银羽齐肩卷","无后发"
 	],
 	"locks": [
 		"无发束","活力双马尾","圆润双丸子","垂肩单麻花","后脑高马尾","螺旋钻头卷","灵动弯呆毛",
-		"小花苞呆毛","低垂双马尾","后脑蝴蝶结","半扎公主结","双肩长麻花","潮鲸大呆毛"
+		"小花苞呆毛","低垂双马尾","后脑蝴蝶结","半扎公主结","双肩长麻花","潮鲸大呆毛","呆毛短双尾"
 	],
 	"hat": [
 		"无头饰","贝雷帽","鸭舌帽","草帽","基础猫耳",
 		"蝴蝶结发箍","针织毛线帽","巫师尖顶帽",
 		"星夜猫耳","太阳花发结","圣白龙角","古典发冠","狼耳眼罩",
-		"星芒发光箍","暖心发光箍","跨年丝绸帽","祥瑞醒狮帽","蓝鲸蕾丝箍"
+		"星芒发光箍","暖心发光箍","跨年丝绸帽","祥瑞醒狮帽","蓝鲸蕾丝箍","霜蔷发花"
 	],
 	"pin": ["无配饰","四叶草","圆框眼镜","花夹与眼镜"],
 	"top": [
 		"卡其开衫","条纹短衫","连帽卫衣","翻领外套","甜心连衣裙",
 		"无袖背心","长袖圆领衫","水手学院衫","泡泡袖衬衫","宽松风衣","挂脖露肩衫",
 		"星夜广袖衫","古典披肩衫","仙女垂袖裙","国风广袖袍","哥特灯笼衫",
-		"条纹潜水服","树叶潜水服","蓝鲸女仆衫","日常打底","格纹大衣","无上装"
+		"条纹潜水服","树叶潜水服","蓝鲸女仆衫","日常打底","格纹大衣","霜蔷旗袍衫","无上装"
 	],
 	"bottom": [
 		"百褶短裙","基础短裤","基础长裤",
 		"A字及膝裙","蓬蓬蛋糕裙","宽松阔腿裤","素雅曳地裙",
-		"星夜飘带裙","宫廷多层裙","高开叉长裙","国风百褶裙","双层燕尾裙","蓝鲸围裙裙","无下装"
+		"星夜飘带裙","宫廷多层裙","高开叉长裙","国风百褶裙","双层燕尾裙","蓝鲸围裙裙","霜蔷开衩裙","无下装"
 	],
 	"shoes": [
 		"麦麦短靴","帆布运动鞋","凉鞋",
 		"玛丽珍单鞋","中筒骑士靴","长袜小皮鞋",
-		"泡泡袜厚底","系带马丁靴","踝带细跟鞋","荷叶袜玛丽珍","雨靴","赤脚"
+		"泡泡袜厚底","系带马丁靴","踝带细跟鞋","荷叶袜玛丽珍","雨靴","条纹袜白短靴","赤脚"
 	],
 	"back": [
 		"无背饰","蓬松猫尾","圣白龙翼","龙翼与龙尾","大毛绒狼尾",
@@ -147,7 +147,8 @@ const PRESETS := [
 	{"name": "白龙圣女", "settings": {"bangs": 10, "sides": 7, "rear": 8, "locks": 0, "hat": 10, "pin": 0, "top": 13, "bottom": 9, "shoes": 8, "back": 3, "ratio": 5}, "dye": "eceff8"},
 	{"name": "星兰广袖", "settings": {"bangs": 7, "sides": 9, "rear": 9, "locks": 3, "hat": 11, "pin": 0, "top": 14, "bottom": 10, "shoes": 3, "back": 5, "ratio": 4}, "dye": "8492e8"},
 	{"name": "夜狼学徒", "settings": {"bangs": 7, "sides": 8, "rear": 10, "locks": 0, "hat": 12, "pin": 0, "top": 15, "bottom": 11, "shoes": 7, "back": 4, "ratio": 3}, "dye": "33364a"},
-	{"name": "蓝鲸女仆", "settings": {"bangs": 13, "sides": 10, "rear": 11, "locks": 12, "hat": 17, "pin": 0, "top": 18, "bottom": 12, "shoes": 9, "back": 8, "ratio": 3}, "dye": "4a76c6"}
+	{"name": "蓝鲸女仆", "settings": {"bangs": 13, "sides": 10, "rear": 11, "locks": 12, "hat": 17, "pin": 0, "top": 18, "bottom": 12, "shoes": 9, "back": 8, "ratio": 3}, "dye": "4a76c6"},
+	{"name": "银蔷少女", "settings": {"bangs": 14, "sides": 11, "rear": 12, "locks": 13, "hat": 18, "pin": 0, "top": 21, "bottom": 13, "shoes": 11, "back": 0, "ratio": 4}, "dye": "edf0f8"}
 ]
 
 const TONES := ["ffdbc0","fff0e3","f4be95","dc9569","b97552","854e3d","573531"]
@@ -162,8 +163,8 @@ const FULL_DRESS_TOPS := [4, 16, 17]
 const HATS := [
 	{},
 	{"帽身": "6E4234", "帽檐": "543026", "帽顶": "835241", "帽钮": "47281F", "叶饰": "67D442"},
-	{"帽身": "416958", "帽檐": "416958"},
-	{"帽身": "F3D69B", "帽檐": "D9AF72", "帽带": "416958"},
+	{"帽身": "416958", "帽檐": "416958", "帽顶": "46715F"},
+	{"帽身": "F3D69B", "帽檐": "D9AF72", "帽带": "416958", "饰件": "36594A"},
 	{"猫耳": "F29F67", "内耳": "FAD2CA"},
 	{"角饰": "4D3A46", "眼罩": "D85E73", "饰件": "F8D88C"},
 	{"帽身": "C75B58", "帽檐": "EDE3D4", "帽钮": "F7F2E8"},
@@ -177,7 +178,8 @@ const HATS := [
 	{"角饰": "4C4766", "饰件": "E86A88", "眼罩": "FFB5C8"},
 	{"帽身": "2D3154", "帽檐": "252845", "帽带": "E5C168", "饰件": "F8EA9C"},
 	{"帽身": "C83A3E", "帽檐": "F2CF78", "饰件": "F5EFE2", "眼罩": "3B2A2E", "帽钮": "E8A94A"},
-	{"帽带": "F6F8FD", "角饰": "F9FBFF", "猫耳": "2F4474", "内耳": "DCE8F8", "饰件": "6CC0F2", "叶饰": "3D8ED0"}
+	{"帽带": "F6F8FD", "角饰": "F9FBFF", "猫耳": "2F4474", "内耳": "DCE8F8", "饰件": "6CC0F2", "叶饰": "3D8ED0"},
+	{"饰件": "7B94D8", "眼罩": "F3BED0", "角饰": "2C3044", "帽带": "EDF1FA", "叶饰": "6076B4"}
 ]
 
 
@@ -336,12 +338,12 @@ static func _paint_strand_detail(img: Image, r: Rect2i, mid: Color, tip: Color, 
 
 
 static func hair_rows_rear(style: int) -> int:
-	var table: Array[int] = [16, 24, 24, 20, 16, 18, 24, 24, 24, 24, 24, 24]
+	var table: Array[int] = [16, 24, 24, 20, 16, 18, 24, 24, 24, 24, 24, 24, 19]
 	return table[clampi(style, 0, table.size() - 1)]
 
 
 static func hair_rows_side(style: int) -> int:
-	var table: Array[int] = [16, 18, 16, 16, 16, 16, 22, 22, 22, 20, 24]
+	var table: Array[int] = [16, 18, 16, 16, 16, 16, 22, 22, 22, 20, 24, 20]
 	return table[clampi(style, 0, table.size() - 1)]
 
 
@@ -349,6 +351,12 @@ static func _whale_ombre_tip(mid: Color) -> Color:
 	if mid.b > mid.r + 0.12:
 		return Atlas.sanitize_non_black(mid.lerp(Color("84d0f6"), 0.72))
 	return Atlas.sanitize_non_black(mid.lightened(0.28))
+
+
+static func _silver_cool_shade(mid: Color, fallback: Color) -> Color:
+	if mid.r > 0.84 and mid.g > 0.84 and mid.b > 0.88:
+		return Atlas.sanitize_non_black(mid.lerp(Color("a4b0cf"), 0.68))
+	return fallback
 
 
 static func hair_area(img: Image, part: String, style: int, tint: Color, legacy: bool = false) -> void:
@@ -558,6 +566,33 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 				for hx2 in [5, 6, 9, 10]:
 					img.set_pixel(hx2, 3, hi)
 				return
+			14:
+				# 银羽尖刘海：细腻羽毛碎刘海收束为眉间尖V发尖 + 贴颊修长包脸弧发（双眼完全通透清晰）
+				var cool_tip := _silver_cool_shade(mid, tip)
+				var cool_g := Atlas.sanitize_non_black(mid.lerp(cool_tip, 0.54))
+				img.fill_rect(Rect2i(0, 0, 16, 5), mid)
+				for x in [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15]:
+					img.set_pixel(x, 5, mid)
+				for x in [0, 1, 2, 6, 7, 8, 9, 13, 14, 15]:
+					img.set_pixel(x, 6, mid)
+				for x in [0, 1, 7, 8, 14, 15]:
+					img.set_pixel(x, 7, cool_tip if x in [7, 8] else mid)
+				img.set_pixel(7, 8, cool_tip)
+				img.set_pixel(8, 8, cool_tip)
+				# Long slender cheek-hugging framing strands tapering inward below chin
+				img.fill_rect(Rect2i(0, 7, 2, 9), mid)
+				img.fill_rect(Rect2i(14, 7, 2, 9), mid)
+				img.fill_rect(Rect2i(0, 13, 2, 3), cool_tip)
+				img.fill_rect(Rect2i(14, 13, 2, 3), cool_tip)
+				for gx in [3, 6, 9, 12]:
+					for gy in range(2, 6):
+						if img.get_pixel(gx, gy).a >= 0.5:
+							img.set_pixel(gx, gy, cool_g)
+				for hx in [2, 3, 4, 5, 7, 8, 10, 11, 12, 13]:
+					img.set_pixel(hx, 2, hi)
+				for hx2 in [4, 5, 10, 11]:
+					img.set_pixel(hx2, 3, hi)
+				return
 		_paint_strand_detail(img, Rect2i(0, 0, 16, 16), mid, tip, hi, [3, 7, 12], 2, 1)
 		return
 	if part == "侧发":
@@ -576,6 +611,18 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 					if gx < 14 or gy < 16:
 						if gy % 2 == 0 or gy >= rows - 7:
 							img.set_pixel(16 + gx, gy, deep_s if gy < 13 else mid)
+			return
+		if style == 11:
+			# 银羽锁骨侧：修长层次锁骨侧发 + 顺滑冷银蓝阴影渐变（补全前16列防止3/4视角太阳穴透肤）
+			var cool_s := _silver_cool_shade(mid, tip)
+			var soft_s := Atlas.sanitize_non_black(mid.lerp(cool_s, 0.38))
+			img.fill_rect(Rect2i(16, 0, 16, 13), mid)
+			img.fill_rect(Rect2i(16, 13, 16, 3), soft_s)
+			img.fill_rect(Rect2i(16, 16, 14, rows - 16), cool_s)
+			img.fill_rect(Rect2i(17, 2, 13, 2), hi)
+			for gx in [4, 9]:
+				for gy in range(4, rows - 2):
+					img.set_pixel(16 + gx, gy, soft_s if gy < 15 else cool_s)
 			return
 		img.fill_rect(Rect2i(16, 0, 16, 6), mid)
 		img.fill_rect(Rect2i(16, 6, 10, 10), tip)
@@ -601,6 +648,18 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 				for gy in range(3, rows - 1):
 					if gy % 2 == 0 or gy >= rows - 6:
 						img.set_pixel(32 + gx, gy, deep_r if gy < 12 else mid)
+			return
+		if style == 12:
+			# 银羽齐肩卷：丝滑齐肩羽毛层次后发 + 柔冷银紫底尾渐变，露出高立领旗袍背影与双马尾发花
+			var cool_r := _silver_cool_shade(mid, tip)
+			var soft_r := Atlas.sanitize_non_black(mid.lerp(cool_r, 0.36))
+			img.fill_rect(Rect2i(32, 0, 16, 13), mid)
+			img.fill_rect(Rect2i(32, 13, 16, 2), soft_r)
+			img.fill_rect(Rect2i(32, 15, 16, rows - 15), cool_r)
+			img.fill_rect(Rect2i(33, 2, 14, 2), hi)
+			for gx in [4, 8, 12]:
+				for gy in range(5, rows - 2):
+					img.set_pixel(32 + gx, gy, soft_r if gy < 14 else cool_r)
 			return
 		img.fill_rect(Rect2i(32, 0, 16, rows), tip)
 		img.fill_rect(Rect2i(32, 0, 16, mini(12 if style == 0 else 13, rows)), mid)
@@ -707,80 +766,481 @@ static func _paint_top_style(img: Image, style: int, regions: Dictionary) -> voi
 							img.set_pixel(sr_c.position.x + rx, sr_c.end.y - 1, cocoa_dk)
 					img.fill_rect(rect("top", p, 5), cocoa_dk)
 		1:
-			# 条纹短衫 (tee_stripe): crisp horizontal cream-and-teal nautical stripes + ribbed collar
-			_fill_part(img, "top", "衣身", "457f75")
-			var st_cream := Color("f7f3ea")
-			var st_rib := Color("33635b")
+			# 条纹短衫 (tee_stripe): French Riviera breton nautical tee with boatneck collar, chest emblem & banded sleeves
+			var st_teal := Color("2e6a6e")
+			var st_teal_dk := Color("204d52")
+			var st_cream := Color("f6f0e2")
+			var st_cream_sh := Color("dfd5c2")
+			var st_coral := Color("cc4d48")
+			_fill_part(img, "top", "衣身", "f6f0e2")
+			if regions.has("领饰"):
+				_fill_part(img, "top", "领饰", "2e6a6e")
+				for s in 4:
+					var cr1 := rect("top", "领饰", s)
+					img.fill_rect(Rect2i(cr1.position.x, cr1.position.y, cr1.size.x, 1), st_cream)
 			for s in 4:
 				var tr1 := rect("top", "衣身", s)
-				img.fill_rect(Rect2i(tr1.position.x, tr1.position.y, tr1.size.x, 1), st_rib)
-				for sy in [2, 5, 8]:
+				img.fill_rect(tr1, st_cream if s == 0 else st_cream_sh)
+				img.fill_rect(Rect2i(tr1.position.x, tr1.position.y, tr1.size.x, 1), st_teal_dk)
+				for sy in [2, 4, 6, 8]:
 					if sy < tr1.size.y:
-						img.fill_rect(Rect2i(tr1.position.x, tr1.position.y + sy, tr1.size.x, 1), st_cream)
+						img.fill_rect(Rect2i(tr1.position.x, tr1.position.y + sy, tr1.size.x, 1), st_teal if s == 0 else st_teal_dk)
+				img.fill_rect(Rect2i(tr1.position.x, tr1.end.y - 1, tr1.size.x, 1), st_teal_dk)
+			# Subtle boatneck cream collar border + crimson nautical anchor/heart micro-stitch on left chest
+			var tf1 := rect("top", "衣身", 0)
+			img.fill_rect(Rect2i(tf1.position.x + 3, tf1.position.y, 6, 1), st_teal)
+			img.set_pixel(tf1.position.x + 8, tf1.position.y + 3, st_coral)
+			img.set_pixel(tf1.position.x + 9, tf1.position.y + 3, st_coral)
 			for p: String in ["右袖", "左袖"]:
-				_fill_part(img, "top", p, "faf8f4")
-				for s in 4:
-					var srs := rect("top", p, s)
-					img.fill_rect(Rect2i(srs.position.x, srs.end.y - 1, srs.size.x, 1), Color("457f75"))
+				if regions.has(p):
+					_fill_part(img, "top", p, "f6f0e2")
+					for s in 4:
+						var srs := rect("top", p, s)
+						img.fill_rect(Rect2i(srs.position.x, srs.end.y - 1, srs.size.x, 1), st_teal)
 		2:
+			# 连帽卫衣 (hoodie_casual): plush slate-indigo pullover hoodie with cream drawstrings, kangaroo pocket & striped ribbed trim
+			var hd_mid := Color("496696")
+			var hd_hi := Color("6280b2")
+			var hd_dk := Color("334a73")
+			var hd_rib := Color("27395c")
+			var hd_cord := Color("f5efe2")
+			var hd_tip := Color("e2bc6d")
 			for p: String in regions:
-				_fill_part(img, "top", p, "426296")
+				_fill_part(img, "top", p, "496696")
 			if regions.has("领饰"):
-				_fill_part(img, "top", "领饰", "375382")
+				_fill_part(img, "top", "领饰", "3b5480")
+				for s in 4:
+					var hcr := rect("top", "领饰", s)
+					img.fill_rect(Rect2i(hcr.position.x, hcr.position.y, hcr.size.x, 1), hd_hi)
+					img.fill_rect(Rect2i(hcr.position.x, hcr.end.y - 1, hcr.size.x, 1), hd_dk)
+				var hcf := rect("top", "领饰", 0)
+				img.fill_rect(Rect2i(hcf.position.x + 1, hcf.position.y + 1, hcf.size.x - 2, hcf.size.y - 2), hd_cord)
+			for s in 4:
+				var tr2 := rect("top", "衣身", s)
+				img.fill_rect(tr2, hd_mid if s <= 1 else hd_dk)
+				img.fill_rect(Rect2i(tr2.position.x, tr2.position.y, tr2.size.x, 2), hd_hi if s <= 1 else hd_mid)
+				# Ribbed hem band with subtle cream varsity line
+				img.fill_rect(Rect2i(tr2.position.x, tr2.end.y - 2, tr2.size.x, 2), hd_rib)
+				for rx in range(0, tr2.size.x, 2):
+					img.set_pixel(tr2.position.x + rx, tr2.end.y - 1, hd_dk)
+				img.fill_rect(Rect2i(tr2.position.x, tr2.end.y - 2, tr2.size.x, 1), hd_cord)
+			var tf2h := rect("top", "衣身", 0)
+			# Neck shadow + twin cream hood drawstrings with warm brass aglets!
+			img.fill_rect(Rect2i(tf2h.position.x + 3, tf2h.position.y, 6, 1), hd_rib)
+			img.fill_rect(Rect2i(tf2h.position.x + 4, tf2h.position.y + 1, 1, 3), hd_cord)
+			img.fill_rect(Rect2i(tf2h.position.x + 7, tf2h.position.y + 1, 1, 3), hd_cord)
+			img.set_pixel(tf2h.position.x + 4, tf2h.position.y + 4, hd_tip)
+			img.set_pixel(tf2h.position.x + 7, tf2h.position.y + 4, hd_tip)
+			# Soft fleece chest fold shadow
+			img.fill_rect(Rect2i(tf2h.position.x, tf2h.position.y + 1, 1, 7), hd_dk)
+			img.fill_rect(Rect2i(tf2h.end.x - 1, tf2h.position.y + 1, 1, 7), hd_dk)
+			if regions.has("衣摆"):
+				_fill_part(img, "top", "衣摆", "3f5a87")
+				var pkf := rect("top", "衣摆", 0)
+				img.fill_rect(Rect2i(pkf.position.x, pkf.position.y, pkf.size.x, 1), hd_hi)
+				img.fill_rect(Rect2i(pkf.position.x, pkf.position.y, 1, pkf.size.y), hd_rib)
+				img.fill_rect(Rect2i(pkf.end.x - 1, pkf.position.y, 1, pkf.size.y), hd_rib)
+				img.fill_rect(Rect2i(pkf.position.x, pkf.end.y - 1, pkf.size.x, 1), hd_dk)
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "3b5480")
+					for s in 4:
+						var scr := rect("top", p, s)
+						img.fill_rect(Rect2i(scr.position.x, scr.end.y - 1, scr.size.x, 1), hd_rib)
+						img.fill_rect(Rect2i(scr.position.x, scr.position.y, scr.size.x, 1), hd_cord)
 		3:
-			# 翻领外套 (coat_post): tailored postal jacket with cream pointed collar, center placket & brass buttons
+			# 翻领外套 (coat_post): warm terracotta field/postal jacket with corduroy collar, cream inner tee, brass buttons & twin flap pockets
+			var cp_mid := Color("ad4e3a")
+			var cp_hi := Color("c86750")
+			var cp_dk := Color("803627")
+			var cp_cream := Color("f5efe3")
+			var cp_cord := Color("e6d7be")
+			var cp_brass := Color("f0cb72")
+			var cp_tie := Color("49322c")
 			for p: String in regions:
-				_fill_part(img, "top", p, "aa543c")
+				_fill_part(img, "top", p, "ad4e3a")
 			if regions.has("领饰"):
-				_fill_part(img, "top", "领饰", "f4eee4")
+				_fill_part(img, "top", "领饰", "e6d7be")
+				for s in 4:
+					var clp := rect("top", "领饰", s)
+					img.fill_rect(Rect2i(clp.position.x, clp.end.y - 1, clp.size.x, 1), cp_dk)
+			if regions.has("衣摆"):
+				_fill_part(img, "top", "衣摆", "96402e")
+				for s in 4:
+					var hlp := rect("top", "衣摆", s)
+					img.fill_rect(Rect2i(hlp.position.x, hlp.end.y - 1, hlp.size.x, 1), cp_dk)
+			for s in [1, 2, 3]:
+				var trp := rect("top", "衣身", s)
+				img.fill_rect(trp, cp_mid if s == 1 else cp_dk)
+				img.fill_rect(Rect2i(trp.position.x, trp.position.y + 2, trp.size.x, 1), cp_dk)
+				img.fill_rect(Rect2i(trp.position.x, trp.position.y, trp.size.x, 2), cp_hi if s == 1 else cp_mid)
+				if s == 1:
+					img.fill_rect(Rect2i(trp.position.x + 3, trp.end.y - 3, 6, 1), cp_cord)
 			var tf_p := rect("top", "衣身", 0)
-			img.fill_rect(Rect2i(tf_p.position.x + 5, tf_p.position.y, 2, tf_p.size.y), Color("883f2c"))
-			img.set_pixel(tf_p.position.x + 5, tf_p.position.y + 2, Color("f0cb72"))
-			img.set_pixel(tf_p.position.x + 5, tf_p.position.y + 5, Color("f0cb72"))
-			img.set_pixel(tf_p.position.x + 8, tf_p.position.y + 2, Color("f0cb72"))
+			var px0 := tf_p.position.x
+			var py0 := tf_p.position.y
+			img.fill_rect(tf_p, cp_mid)
+			# Crisp cream V-neck inner shirt + dark neckerchief knot
+			img.fill_rect(Rect2i(px0 + 4, py0, 4, 2), cp_cream)
+			img.set_pixel(px0 + 5, py0 + 1, cp_tie)
+			img.set_pixel(px0 + 6, py0 + 1, cp_tie)
+			# Center button placket + 3 brass buttons
+			img.fill_rect(Rect2i(px0 + 5, py0 + 2, 2, 8), cp_dk)
+			for by in [3, 5, 7]:
+				img.set_pixel(px0 + 5, py0 + by, cp_brass)
+			# Twin front flap pockets with brass snaps
+			for fx_p in [1, 8]:
+				img.fill_rect(Rect2i(px0 + fx_p, py0 + 5, 3, 3), cp_dk)
+				img.fill_rect(Rect2i(px0 + fx_p, py0 + 5, 3, 1), cp_hi)
+				img.set_pixel(px0 + fx_p + 1, py0 + 6, cp_brass)
+			# Chest emblem pin on upper right
+			img.set_pixel(px0 + 9, py0 + 2, cp_brass)
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "e6d7be")
+					for s in 4:
+						var srp := rect("top", p, s)
+						img.fill_rect(Rect2i(srp.position.x, srp.end.y - 1, srp.size.x, 1), cp_dk)
 		4:
+			# 甜心连衣裙 (dress_sundress): cottagecore berry-rose linen pinafore jumper over cream puff-sleeve blouse with wooden buttons & lace hem
+			var sd_rose := Color("bd4a5e")
+			var sd_hi := Color("d6697c")
+			var sd_dk := Color("8a2f41")
+			var sd_cream := Color("f8f1e4")
+			var sd_cream_sh := Color("e2d5c1")
+			var sd_wood := Color("6e422d")
+			var sd_sash := Color("f5e9d6")
 			for p: String in regions:
-				_fill_part(img, "top", p, "af4556")
+				_fill_part(img, "top", p, "bd4a5e")
 			if regions.has("领饰"):
-				_fill_part(img, "top", "领饰", "f9f3ea")
+				_fill_part(img, "top", "领饰", "f8f1e4")
+				for s in 4:
+					var sdc := rect("top", "领饰", s)
+					for lx in range(0, sdc.size.x, 2):
+						img.set_pixel(sdc.position.x + lx, sdc.end.y - 1, sd_cream_sh)
+			# Cream puffed short blouse sleeves with berry-rose elastic cuff trim
+			for p: String in ["右袖", "左袖"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "f8f1e4")
+					for s in 4:
+						var srs := rect("top", p, s)
+						img.fill_rect(Rect2i(srs.position.x, srs.end.y - 1, srs.size.x, 1), sd_rose)
+			# Back & sides: cream blouse upper + rose pinafore straps + cream waist tie bow
+			for s in [1, 2, 3]:
+				var tr4 := rect("top", "衣身", s)
+				img.fill_rect(tr4, sd_rose if s == 1 else sd_dk)
+				img.fill_rect(Rect2i(tr4.position.x, tr4.position.y, tr4.size.x, 3), sd_cream if s == 1 else sd_cream_sh)
+				if s == 1:
+					img.fill_rect(Rect2i(tr4.position.x + 2, tr4.position.y, 2, 3), sd_rose)
+					img.fill_rect(Rect2i(tr4.position.x + 8, tr4.position.y, 2, 3), sd_rose)
+					img.fill_rect(Rect2i(tr4.position.x + 4, tr4.end.y - 2, 4, 2), sd_sash)
+				img.fill_rect(Rect2i(tr4.position.x, tr4.end.y - 2, tr4.size.x, 1), sd_sash)
+			# Front (12x10): cream inner blouse + twin berry pinafore straps + wooden buttons + pleated pinafore bib & cinched waist sash
+			var tf4d := rect("top", "衣身", 0)
+			var dx0 := tf4d.position.x
+			var dy0 := tf4d.position.y
+			img.fill_rect(tf4d, sd_rose)
+			img.fill_rect(Rect2i(dx0, dy0, 12, 3), sd_cream)
+			img.fill_rect(Rect2i(dx0 + 2, dy0, 2, 3), sd_rose)
+			img.fill_rect(Rect2i(dx0 + 8, dy0, 2, 3), sd_rose)
+			img.fill_rect(Rect2i(dx0 + 1, dy0 + 3, 10, 1), sd_hi)
+			img.set_pixel(dx0 + 3, dy0 + 3, sd_wood)
+			img.set_pixel(dx0 + 8, dy0 + 3, sd_wood)
+			# Subtle linen pinafore pocket & cream waist ribbon
+			img.fill_rect(Rect2i(dx0 + 4, dy0 + 5, 4, 2), sd_dk)
+			img.fill_rect(Rect2i(dx0 + 4, dy0 + 5, 4, 1), sd_hi)
+			img.fill_rect(Rect2i(dx0, dy0 + 8, 12, 1), sd_sash)
+			img.fill_rect(Rect2i(dx0, dy0 + 9, 12, 1), sd_dk)
+			# Flared pleated pinafore skirt with delicate berry pleat shading & fine scalloped lace dot trim
 			if regions.has("衣摆"):
-				_fill_part(img, "top", "衣摆", "993949")
+				_fill_part(img, "top", "衣摆", "b8455a")
+				for s in 4:
+					var h4 := rect("top", "衣摆", s)
+					img.fill_rect(h4, sd_rose if s <= 1 else sd_dk)
+					for px in range(0, h4.size.x, 2):
+						img.set_pixel(h4.position.x + px, h4.position.y, sd_dk)
+						img.set_pixel(h4.position.x + px, h4.end.y - 1, sd_dk)
+					for px2 in range(1, h4.size.x, 4):
+						img.set_pixel(h4.position.x + px2, h4.end.y - 1, sd_cream)
 		5:
-			_fill_part(img, "top", "衣身", "f4f1ea")
-		6:
+			# 无袖背心 (vest_shirt): preppy academy sage-olive cable-knit vest with cream-and-wine cricket V-neck stripes & crisp white shirt collar
+			var vs_mid := Color("698566")
+			var vs_hi := Color("82a07e")
+			var vs_dk := Color("4c654a")
+			var vs_cream := Color("f8f3e8")
+			var vs_wine := Color("9c3c4a")
 			for p: String in regions:
-				_fill_part(img, "top", p, "d8c8b6")
-			for p: String in ["右袖口", "左袖口"]:
-				if regions.has(p):
-					_fill_part(img, "top", p, "c2ae98")
-		7:
-			for p: String in regions:
-				_fill_part(img, "top", p, "f8f7f3")
+				_fill_part(img, "top", p, "698566")
 			if regions.has("领饰"):
-				_fill_part(img, "top", "领饰", "344a75")
-			for p: String in ["右袖口", "左袖口"]:
-				if regions.has(p):
-					_fill_part(img, "top", p, "344a75")
-			var tf := rect("top", "衣身", 0)
-			img.fill_rect(Rect2i(tf.position.x + 5, tf.position.y + 1, 2, 3), Color("c44756"))
-		8:
-			for p: String in regions:
-				_fill_part(img, "top", p, "fbf8f2")
-			if regions.has("领饰"):
-				_fill_part(img, "top", "领饰", "cf7987")
-		9:
-			for p: String in regions:
-				_fill_part(img, "top", p, "c5a57f")
-			if regions.has("领饰"):
-				_fill_part(img, "top", "领饰", "ab8963")
+				_fill_part(img, "top", "领饰", "f8f3e8")
+				var vcf := rect("top", "领饰", 0)
+				img.fill_rect(Rect2i(vcf.position.x + 2, vcf.end.y - 2, 2, 2), vs_wine)
 			if regions.has("衣摆"):
-				_fill_part(img, "top", "衣摆", "b99872")
-			var tf2 := rect("top", "衣身", 0)
-			img.fill_rect(Rect2i(tf2.position.x + 4, tf2.position.y, 4, 10), Color("f4f1eb"))
-		10:
-			_fill_part(img, "top", "衣身", "7ca0c9")
+				_fill_part(img, "top", "衣摆", "4c654a")
+				for s in 4:
+					var vhr := rect("top", "衣摆", s)
+					img.fill_rect(Rect2i(vhr.position.x, vhr.position.y, vhr.size.x, 1), vs_cream)
+					for rx in range(0, vhr.size.x, 2):
+						img.set_pixel(vhr.position.x + rx, vhr.end.y - 1, vs_wine)
+			for s in 4:
+				var tr5 := rect("top", "衣身", s)
+				img.fill_rect(tr5, vs_mid if s <= 1 else vs_dk)
+				# Vertical knit ribbing + subtle diamond cable accents
+				for kx in range(1, tr5.size.x, 3):
+					img.fill_rect(Rect2i(tr5.position.x + kx, tr5.position.y + 1, 1, tr5.size.y - 2), vs_hi if s <= 1 else vs_mid)
+				img.fill_rect(Rect2i(tr5.position.x, tr5.end.y - 2, tr5.size.x, 1), vs_cream)
+				img.fill_rect(Rect2i(tr5.position.x, tr5.end.y - 1, tr5.size.x, 1), vs_wine)
+			# Crisp V-neck white shirt + wine tie + cream cricket V-border on front!
+			var tf5v := rect("top", "衣身", 0)
+			var vx0 := tf5v.position.x
+			var vy0 := tf5v.position.y
+			img.fill_rect(Rect2i(vx0 + 3, vy0, 6, 2), vs_cream)
+			img.fill_rect(Rect2i(vx0 + 4, vy0 + 2, 4, 1), vs_cream)
+			img.fill_rect(Rect2i(vx0 + 5, vy0 + 1, 2, 2), vs_wine)
+			# Crisp V-trim outline flanking the white shirt triangle
+			img.set_pixel(vx0 + 2, vy0, vs_cream); img.set_pixel(vx0 + 9, vy0, vs_cream)
+			img.set_pixel(vx0 + 2, vy0 + 1, vs_wine); img.set_pixel(vx0 + 9, vy0 + 1, vs_wine)
+			img.set_pixel(vx0 + 3, vy0 + 2, vs_cream); img.set_pixel(vx0 + 8, vy0 + 2, vs_cream)
+			img.set_pixel(vx0 + 4, vy0 + 3, vs_wine); img.set_pixel(vx0 + 7, vy0 + 3, vs_wine)
+			img.set_pixel(vx0 + 5, vy0 + 4, vs_cream); img.set_pixel(vx0 + 6, vy0 + 4, vs_cream)
+		6:
+			# 长袖圆领衫 (top_long_tee): cozy toasted-oatmeal waffle-knit long-sleeve pullover with layered white undershirt hem & chest sprout badge
+			var lt_mid := Color("c9b092")
+			var lt_hi := Color("dec7aa")
+			var lt_dk := Color("9f8568")
+			var lt_rib := Color("826a51")
+			var lt_white := Color("faf6ee")
+			var lt_badge := Color("63a358")
+			for p: String in regions:
+				_fill_part(img, "top", p, "c9b092")
 			if regions.has("领饰"):
-				_fill_part(img, "top", "领饰", "5d82ae")
+				_fill_part(img, "top", "领饰", "9f8568")
+				for s in 4:
+					var lcr := rect("top", "领饰", s)
+					img.fill_rect(Rect2i(lcr.position.x, lcr.position.y, lcr.size.x, 1), lt_white)
+			if regions.has("衣摆"):
+				_fill_part(img, "top", "衣摆", "faf6ee")
+				for s in 4:
+					var lhr := rect("top", "衣摆", s)
+					img.fill_rect(Rect2i(lhr.position.x, lhr.end.y - 1, lhr.size.x, 1), Color("dfd7c8"))
+			for s in 4:
+				var tr6 := rect("top", "衣身", s)
+				img.fill_rect(tr6, lt_mid if s <= 1 else lt_dk)
+				# Soft subtle knitted vertical ribs (tactile oatmeal sweater, not harsh polka dots!)
+				var knit_hi := Color("d5bfa3") if s <= 1 else lt_mid
+				var knit_lo := Color("bc9f80") if s <= 1 else lt_rib
+				for wx in range(1, tr6.size.x - 1, 3):
+					img.fill_rect(Rect2i(tr6.position.x + wx, tr6.position.y + 1, 1, tr6.size.y - 2), knit_hi)
+					if wx + 1 < tr6.size.x - 1:
+						img.fill_rect(Rect2i(tr6.position.x + wx + 1, tr6.position.y + 2, 1, tr6.size.y - 3), knit_lo)
+				img.fill_rect(Rect2i(tr6.position.x, tr6.position.y, tr6.size.x, 1), lt_rib)
+				img.fill_rect(Rect2i(tr6.position.x, tr6.end.y - 1, tr6.size.x, 1), lt_rib)
+			var tf6l := rect("top", "衣身", 0)
+			img.fill_rect(Rect2i(tf6l.position.x + 3, tf6l.position.y, 6, 1), lt_white)
+			# Mini embroidered leaf badge on left chest
+			img.set_pixel(tf6l.position.x + 8, tf6l.position.y + 3, lt_badge)
+			img.set_pixel(tf6l.position.x + 9, tf6l.position.y + 2, lt_badge)
+			img.set_pixel(tf6l.position.x + 9, tf6l.position.y + 3, Color("487d41"))
+			for p: String in ["右袖", "左袖"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "cfb799")
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "9f8568")
+					for s in 4:
+						var scr6 := rect("top", p, s)
+						img.fill_rect(Rect2i(scr6.position.x, scr6.end.y - 1, scr6.size.x, 1), lt_rib)
+						for rx in range(0, scr6.size.x, 2):
+							img.set_pixel(scr6.position.x + rx, scr6.end.y - 1, lt_hi)
+		7:
+			# 水手学院衫 (top_sailor): crisp ivory sailor blouse with marine-navy double-striped collar/cuffs & crimson knotted sailor bow scarf
+			var sl_ivory := Color("f4efe4")
+			var sl_sh := Color("d9deeb")
+			var sl_navy := Color("2b406e")
+			var sl_navy_dk := Color("1f2e52")
+			var sl_red := Color("cc3e4f")
+			var sl_red_dk := Color("992938")
+			for p: String in regions:
+				_fill_part(img, "top", p, "f4efe4")
+			if regions.has("领饰"):
+				_fill_part(img, "top", "领饰", "2b406e")
+				for s in 4:
+					var scr7 := rect("top", "领饰", s)
+					img.fill_rect(scr7, sl_navy if s <= 1 else sl_navy_dk)
+					# Iconic twin crisp white sailor collar stripes!
+					if scr7.size.y >= 3:
+						img.fill_rect(Rect2i(scr7.position.x, scr7.end.y - 2, scr7.size.x, 1), sl_ivory)
+						img.fill_rect(Rect2i(scr7.position.x, scr7.position.y + 1, scr7.size.x, 1), sl_ivory)
+			if regions.has("衣摆"):
+				# 3D sculpted crimson knotted sailor ribbon bow
+				_fill_part(img, "top", "衣摆", "cc3e4f")
+				var bf7 := rect("top", "衣摆", 0)
+				img.fill_rect(Rect2i(bf7.position.x + 2, bf7.position.y, 4, 1), sl_red_dk)
+				img.fill_rect(Rect2i(bf7.position.x + 3, bf7.position.y, 2, 2), Color("e65a6a"))
+			for s in 4:
+				var tr7 := rect("top", "衣身", s)
+				img.fill_rect(tr7, sl_ivory if s == 0 else sl_sh)
+				img.fill_rect(Rect2i(tr7.position.x, tr7.end.y - 1, tr7.size.x, 1), sl_navy)
+				if s == 0:
+					# Sailor V-collar lapels + hanging twin crimson ribbon tails + vertical pleat shading
+					img.fill_rect(Rect2i(tr7.position.x + 2, tr7.position.y, 2, 3), sl_navy)
+					img.fill_rect(Rect2i(tr7.position.x + 8, tr7.position.y, 2, 3), sl_navy)
+					img.set_pixel(tr7.position.x + 3, tr7.position.y + 3, sl_navy)
+					img.set_pixel(tr7.position.x + 8, tr7.position.y + 3, sl_navy)
+					img.set_pixel(tr7.position.x + 2, tr7.position.y + 1, sl_ivory)
+					img.set_pixel(tr7.position.x + 9, tr7.position.y + 1, sl_ivory)
+					img.fill_rect(Rect2i(tr7.position.x + 4, tr7.position.y + 3, 2, 4), sl_red)
+					img.fill_rect(Rect2i(tr7.position.x + 6, tr7.position.y + 3, 2, 4), sl_red_dk)
+					img.set_pixel(tr7.position.x + 5, tr7.position.y + 6, sl_ivory)
+					img.fill_rect(Rect2i(tr7.position.x + 1, tr7.position.y + 4, 1, 5), sl_sh)
+					img.fill_rect(Rect2i(tr7.position.x + 10, tr7.position.y + 4, 1, 5), sl_sh)
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "2b406e")
+					for s in 4:
+						var s7 := rect("top", p, s)
+						img.fill_rect(Rect2i(s7.position.x, s7.position.y, s7.size.x, 1), sl_ivory)
+						img.fill_rect(Rect2i(s7.position.x, s7.end.y - 1, s7.size.x, 1), sl_navy_dk)
+		8:
+			# 泡泡袖衬衫 (top_puff_blouse): vintage warm vanilla-cream lace blouse with dusty-rose bow, pearl buttons & pintuck pleats
+			var pb_cr := Color("f3e8d5")
+			var pb_sh := Color("d9c8ae")
+			var pb_lace := Color("fcf8f0")
+			var pb_rose := Color("c96274")
+			var pb_rose_dk := Color("9a4153")
+			var pb_pearl := Color("fffdf8")
+			for p: String in regions:
+				_fill_part(img, "top", p, "f3e8d5")
+			if regions.has("领饰"):
+				_fill_part(img, "top", "领饰", "fcf8f0")
+				for s in 4:
+					var lcr8 := rect("top", "领饰", s)
+					for lx in range(0, lcr8.size.x, 2):
+						img.set_pixel(lcr8.position.x + lx, lcr8.end.y - 1, pb_sh)
+					img.fill_rect(Rect2i(lcr8.position.x, lcr8.position.y, lcr8.size.x, 1), pb_rose)
+			if regions.has("衣摆"):
+				_fill_part(img, "top", "衣摆", "c96274")
+				var b8 := rect("top", "衣摆", 0)
+				img.fill_rect(Rect2i(b8.position.x + 3, b8.position.y, 2, b8.size.y), pb_rose_dk)
+				img.set_pixel(b8.position.x + 3, b8.position.y, pb_pearl)
+			for s in 4:
+				var tr8 := rect("top", "衣身", s)
+				img.fill_rect(tr8, pb_cr if s == 0 else pb_sh)
+				# Delicate vertical pintuck pleat lines & warm hem shadow
+				for px in [2, 9]:
+					if px < tr8.size.x:
+						img.fill_rect(Rect2i(tr8.position.x + px, tr8.position.y + 1, 1, tr8.size.y - 2), pb_sh if s == 0 else Color("c7b396"))
+				img.fill_rect(Rect2i(tr8.position.x, tr8.end.y - 1, tr8.size.x, 1), pb_sh)
+			var tf8p := rect("top", "衣身", 0)
+			# Center button placket + pearl buttons + trailing rose bow ribbons
+			img.fill_rect(Rect2i(tf8p.position.x + 5, tf8p.position.y, 2, 10), pb_lace)
+			img.set_pixel(tf8p.position.x + 4, tf8p.position.y + 2, pb_rose)
+			img.set_pixel(tf8p.position.x + 7, tf8p.position.y + 2, pb_rose)
+			for by in [4, 6, 8]:
+				img.set_pixel(tf8p.position.x + 5, tf8p.position.y + by, pb_pearl)
+				img.set_pixel(tf8p.position.x + 6, tf8p.position.y + by, pb_sh)
+			for p: String in ["右袖", "左袖"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "f7efe0")
+					for s in 4:
+						var sru8 := rect("top", p, s)
+						img.fill_rect(Rect2i(sru8.position.x, sru8.end.y - 1, sru8.size.x, 1), pb_sh)
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "ebdcb9")
+					for s in 4:
+						var src8 := rect("top", p, s)
+						img.fill_rect(Rect2i(src8.position.x, src8.position.y, src8.size.x, 1), pb_rose)
+						img.fill_rect(Rect2i(src8.position.x, src8.end.y - 1, src8.size.x, 1), pb_lace)
+		9:
+			# 宽松风衣 (top_trench): classic belted double-breasted khaki trench coat with broad lapel, inner striped knit, horn buttons & brass buckle belt
+			var tc_mid := Color("c29c70")
+			var tc_hi := Color("d8b68c")
+			var tc_dk := Color("96724c")
+			var tc_belt := Color("5e3e2c")
+			var tc_brass := Color("f0cb72")
+			var tc_knit := Color("f5efe3")
+			var tc_stripe := Color("6e5548")
+			for p: String in regions:
+				_fill_part(img, "top", p, "c29c70")
+			if regions.has("领饰"):
+				_fill_part(img, "top", "领饰", "a8835b")
+				for s in 4:
+					var tlc := rect("top", "领饰", s)
+					img.fill_rect(Rect2i(tlc.position.x, tlc.position.y, tlc.size.x, 1), tc_hi)
+					img.fill_rect(Rect2i(tlc.position.x, tlc.end.y - 1, tlc.size.x, 1), tc_belt)
+			for s in [1, 2, 3]:
+				var tr9 := rect("top", "衣身", s)
+				img.fill_rect(tr9, tc_mid if s == 1 else tc_dk)
+				# Storm yoke flap & continuous belted waist around back & sides
+				img.fill_rect(Rect2i(tr9.position.x, tr9.position.y, tr9.size.x, 3), tc_hi if s == 1 else tc_mid)
+				img.fill_rect(Rect2i(tr9.position.x, tr9.position.y + 3, tr9.size.x, 1), tc_dk)
+				img.fill_rect(Rect2i(tr9.position.x, tr9.end.y - 3, tr9.size.x, 2), tc_belt)
+			var tf9 := rect("top", "衣身", 0)
+			var tx0 := tf9.position.x
+			var ty0 := tf9.position.y
+			img.fill_rect(tf9, tc_mid)
+			# Open V-front showing cozy striped cream knit turtleneck inside
+			img.fill_rect(Rect2i(tx0 + 4, ty0, 4, 6), tc_knit)
+			img.fill_rect(Rect2i(tx0 + 4, ty0 + 1, 4, 1), tc_stripe)
+			img.fill_rect(Rect2i(tx0 + 4, ty0 + 3, 4, 1), tc_stripe)
+			# Broad trench lapels + double-breasted horn buttons
+			img.fill_rect(Rect2i(tx0 + 2, ty0, 2, 7), tc_hi)
+			img.fill_rect(Rect2i(tx0 + 8, ty0, 2, 7), tc_hi)
+			img.set_pixel(tx0 + 3, ty0 + 3, tc_belt); img.set_pixel(tx0 + 8, ty0 + 3, tc_belt)
+			img.set_pixel(tx0 + 3, ty0 + 5, tc_belt); img.set_pixel(tx0 + 8, ty0 + 5, tc_belt)
+			# Cinched leather waist belt + shining brass buckle!
+			img.fill_rect(Rect2i(tx0, ty0 + 7, 12, 2), tc_belt)
+			img.fill_rect(Rect2i(tx0 + 5, ty0 + 7, 2, 2), tc_brass)
+			img.fill_rect(Rect2i(tx0 + 4, ty0 + 9, 4, 1), tc_knit)
+			if regions.has("衣摆"):
+				_fill_part(img, "top", "衣摆", "b59066")
+				for s in 4:
+					var h9 := rect("top", "衣摆", s)
+					img.fill_rect(h9, tc_mid if s <= 1 else tc_dk)
+					if s == 0:
+						img.fill_rect(Rect2i(h9.position.x + 3, h9.position.y, 2, h9.size.y), tc_knit)
+					img.fill_rect(Rect2i(h9.position.x, h9.end.y - 1, h9.size.x, 1), tc_dk)
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "b59066")
+					for s in 4:
+						var sc9 := rect("top", p, s)
+						img.fill_rect(Rect2i(sc9.position.x, sc9.position.y, sc9.size.x, 1), tc_belt)
+						img.set_pixel(sc9.position.x + 1, sc9.position.y, tc_brass)
+		10:
+			# 挂脖露肩衫 (top_halter): coastal sky-blue smocked summer halter top with white scalloped lace trim & ruffled peplum
+			var ht_mid := Color("6592c9")
+			var ht_hi := Color("88b3e6")
+			var ht_dk := Color("4770a6")
+			var ht_lace := Color("f8f6f0")
+			var ht_gold := Color("f2cf78")
+			for p: String in regions:
+				_fill_part(img, "top", p, "6592c9")
+			if regions.has("领饰"):
+				_fill_part(img, "top", "领饰", "4770a6")
+				for s in 4:
+					var hcr10 := rect("top", "领饰", s)
+					img.fill_rect(Rect2i(hcr10.position.x, hcr10.position.y, hcr10.size.x, 1), ht_lace)
+				var hcf10 := rect("top", "领饰", 0)
+				img.set_pixel(hcf10.position.x + 2, hcf10.position.y + 1, ht_gold)
+				img.set_pixel(hcf10.position.x + 3, hcf10.position.y + 1, ht_gold)
+			for s in 4:
+				var tr10 := rect("top", "衣身", s)
+				img.fill_rect(tr10, ht_mid if s <= 1 else ht_dk)
+				# White scalloped eyelet neckline + smocked vertical summer gathers + waist band
+				for gx in range(tr10.size.x):
+					img.set_pixel(tr10.position.x + gx, tr10.position.y, ht_lace if (gx % 2 == 0) else ht_hi)
+				for gx2 in range(1, tr10.size.x, 2):
+					img.fill_rect(Rect2i(tr10.position.x + gx2, tr10.position.y + 2, 1, tr10.size.y - 4), ht_hi if s == 0 else ht_mid)
+				img.fill_rect(Rect2i(tr10.position.x, tr10.end.y - 2, tr10.size.x, 1), ht_lace)
+				img.fill_rect(Rect2i(tr10.position.x, tr10.end.y - 1, tr10.size.x, 1), ht_dk)
+			if regions.has("衣摆"):
+				_fill_part(img, "top", "衣摆", "709cd1")
+				for s in 4:
+					var h10 := rect("top", "衣摆", s)
+					for lx in range(h10.size.x):
+						img.set_pixel(h10.position.x + lx, h10.end.y - 1, ht_lace if (lx % 2 == 0) else ht_hi)
 		11:
 			_fill_part(img, "top", "衣身", "2d315c")
 			if regions.has("领饰"):
@@ -959,14 +1419,36 @@ static func _paint_top_style(img: Image, style: int, regions: Dictionary) -> voi
 						for rx2 in range(0, sr_c.size.x, 2):
 							img.set_pixel(sr_c.position.x + rx2, sr_c.end.y - 1, white_sh)
 					img.fill_rect(rect("top", p, 5), white_sh)
-		19: # 日常打底 (base_daily / canvas_tee): clean solid plain crewneck short-sleeve tee (no stripes!)
-			_fill_part(img, "top", "衣身", "f2ece0")
+		19: # 日常打底 (base_daily / canvas_tee): tailored oatmeal-linen crewneck short-sleeve tee with ribbed trim, chest pocket & micro-button
+			var bd_mid := Color("e6d9c5")
+			var bd_hi := Color("f3ead9")
+			var bd_sh := Color("c8b89f")
+			var bd_rib := Color("ab987d")
+			var bd_btn := Color("76a868")
+			_fill_part(img, "top", "衣身", "e6d9c5")
+			if regions.has("领饰"):
+				_fill_part(img, "top", "领饰", "c8b89f")
+			for s in 4:
+				var trd := rect("top", "衣身", s)
+				img.fill_rect(trd, bd_mid if s <= 1 else bd_sh)
+				img.fill_rect(Rect2i(trd.position.x, trd.position.y, trd.size.x, 1), bd_rib)
+				img.fill_rect(Rect2i(trd.position.x, trd.position.y + 1, trd.size.x, 1), bd_hi if s <= 1 else bd_mid)
+				# Subtle side seam & double-stitched bottom hem
+				img.fill_rect(Rect2i(trd.position.x, trd.position.y + 2, 1, trd.size.y - 3), bd_sh)
+				img.fill_rect(Rect2i(trd.end.x - 1, trd.position.y + 2, 1, trd.size.y - 3), bd_sh)
+				img.fill_rect(Rect2i(trd.position.x, trd.end.y - 1, trd.size.x, 1), bd_rib)
+			var tfd := rect("top", "衣身", 0)
+			# Crisp ribbed crewneck + tailored left-chest linen pocket with miniature sprout button
+			img.fill_rect(Rect2i(tfd.position.x + 3, tfd.position.y, 6, 1), Color("f7f2e8"))
+			img.fill_rect(Rect2i(tfd.position.x + 7, tfd.position.y + 3, 3, 3), bd_sh)
+			img.fill_rect(Rect2i(tfd.position.x + 7, tfd.position.y + 3, 3, 1), bd_rib)
+			img.set_pixel(tfd.position.x + 8, tfd.position.y + 4, bd_btn)
 			for p: String in ["右袖", "左袖"]:
 				if regions.has(p):
-					_fill_part(img, "top", p, "ece5d7")
-			var tfd := rect("top", "衣身", 0)
-			img.fill_rect(Rect2i(tfd.position.x + 3, tfd.position.y, 6, 1), Color("ddd3c2"))
-			img.fill_rect(Rect2i(tfd.position.x, tfd.end.y - 1, tfd.size.x, 1), Color("dfd6c6"))
+					_fill_part(img, "top", p, "e3d5bf")
+					for s in 4:
+						var srb := rect("top", p, s)
+						img.fill_rect(Rect2i(srb.position.x, srb.end.y - 1, srb.size.x, 1), bd_rib)
 		20: # 格纹大衣 (coat_check): classic double-breasted tartan plaid mid-coat with dark lapel & flared coat hem
 			for p: String in regions:
 				_fill_part(img, "top", p, "b6784e")
@@ -999,6 +1481,96 @@ static func _paint_top_style(img: Image, style: int, regions: Dictionary) -> voi
 			for p: String in ["右袖口", "左袖口"]:
 				if regions.has(p):
 					_fill_part(img, "top", p, "5e3a2d")
+		21: # 霜蔷旗袍衫（雪白立领新中式上装 + 雾蓝中式立领盘扣 + 雾蓝短盖肩袖 + 胸前深灰银珠蝴蝶结飘带 + 露上臂竖条纹长袖套）
+			var white := Color("f7f9fd")
+			var white_sh := Color("d2d8ea")
+			var peri := Color("8c9ece")
+			var peri_dk := Color("6376ae")
+			var charc := Color("2b2f42")
+			var charc_dk := Color("202436")
+			var stripe := Color("8d97b6")
+			var pearl := Color("eef2fb")
+			for p: String in regions:
+				_fill_part(img, "top", p, "f7f9fd")
+			# Periwinkle-blue Mandarin high collar with dark Chinese frog clasp at front center
+			if regions.has("领饰"):
+				_fill_part(img, "top", "领饰", "8c9ece")
+				for s in 4:
+					var lr := rect("top", "领饰", s)
+					img.fill_rect(Rect2i(lr.position.x, lr.position.y, lr.size.x, 1), peri_dk)
+					img.fill_rect(Rect2i(lr.position.x, lr.end.y - 1, lr.size.x, 1), charc)
+				var lf := rect("top", "领饰", 0)
+				if lf.size.x >= 6 and lf.size.y >= 4:
+					img.fill_rect(Rect2i(lf.position.x + 2, lf.position.y + 1, 2, 2), charc)
+					img.set_pixel(lf.position.x + 1, lf.position.y + 2, charc_dk)
+					img.set_pixel(lf.position.x + 4, lf.position.y + 2, charc_dk)
+			# Back & sides: tailored snow-white Qipao bodice + periwinkle shoulder yoke + dark piping
+			for s in [1, 2, 3]:
+				var trs := rect("top", "衣身", s)
+				img.fill_rect(trs, white if s == 1 else white_sh)
+				img.fill_rect(Rect2i(trs.position.x, trs.position.y, trs.size.x, 2), peri)
+				img.fill_rect(Rect2i(trs.position.x, trs.position.y + 2, trs.size.x, 1), charc)
+				if s == 1 and trs.size.x >= 12:
+					img.fill_rect(Rect2i(trs.position.x + 5, trs.position.y + 3, 2, trs.size.y - 4), white_sh)
+				img.fill_rect(Rect2i(trs.position.x, trs.end.y - 1, trs.size.x, 1), white_sh)
+			# Front bodice (12x10): periwinkle shoulder edges + crisp white V-lapel + dark charcoal chest bow with silver pearl & hanging tails
+			var tfs := rect("top", "衣身", 0)
+			var sx0 := tfs.position.x
+			var sy0 := tfs.position.y
+			img.fill_rect(tfs, white)
+			img.fill_rect(Rect2i(sx0, sy0, 1, 10), white_sh)
+			img.fill_rect(Rect2i(sx0 + 11, sy0, 1, 10), white_sh)
+			# Periwinkle shoulders (x=0..2, 9..11) + white sailor V-lapel framing collar
+			img.fill_rect(Rect2i(sx0, sy0, 3, 2), peri)
+			img.fill_rect(Rect2i(sx0 + 9, sy0, 3, 2), peri)
+			img.set_pixel(sx0, sy0 + 2, charc)
+			img.set_pixel(sx0 + 1, sy0 + 2, charc)
+			img.set_pixel(sx0 + 10, sy0 + 2, charc)
+			img.set_pixel(sx0 + 11, sy0 + 2, charc)
+			img.fill_rect(Rect2i(sx0 + 3, sy0, 6, 1), peri)
+			img.set_pixel(sx0 + 5, sy0, charc)
+			img.set_pixel(sx0 + 6, sy0, charc)
+			img.set_pixel(sx0 + 3, sy0 + 1, charc)
+			img.set_pixel(sx0 + 8, sy0 + 1, charc)
+			# Dark charcoal chest ribbon bow (y=2..3) + luminous silver-pearl center + twin vertical ribbon tails (y=4..6)
+			img.fill_rect(Rect2i(sx0 + 3, sy0 + 2, 6, 1), charc)
+			img.set_pixel(sx0 + 5, sy0 + 2, pearl)
+			img.set_pixel(sx0 + 6, sy0 + 2, pearl)
+			img.set_pixel(sx0 + 3, sy0 + 3, charc_dk)
+			img.set_pixel(sx0 + 4, sy0 + 3, charc)
+			img.set_pixel(sx0 + 5, sy0 + 3, charc_dk)
+			img.set_pixel(sx0 + 6, sy0 + 3, charc_dk)
+			img.set_pixel(sx0 + 7, sy0 + 3, charc)
+			img.set_pixel(sx0 + 8, sy0 + 3, charc_dk)
+			for ty in range(4, 7):
+				var tail_c := charc if (ty < 6) else charc_dk
+				img.set_pixel(sx0 + 4, sy0 + ty, tail_c)
+				img.set_pixel(sx0 + 7, sy0 + ty, tail_c)
+			# Subtle tailored bust shading & twin waist-knot anchor dots
+			img.fill_rect(Rect2i(sx0 + 1, sy0 + 8, 10, 1), white_sh)
+			img.set_pixel(sx0 + 2, sy0 + 9, charc)
+			img.set_pixel(sx0 + 9, sy0 + 9, charc)
+			# Short periwinkle cap shoulder sleeves with crisp dark charcoal hem trim
+			for p: String in ["右袖", "左袖"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "8c9ece")
+					for s in 4:
+						var sru := rect("top", p, s)
+						img.fill_rect(Rect2i(sru.position.x, sru.end.y - 1, sru.size.x, 1), charc)
+			# Detached dark charcoal vertically-pinstriped forearm warmers (with subtle silver chain dot on character's left arm!)
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "2b2f42")
+					for s in 4:
+						var src := rect("top", p, s)
+						img.fill_rect(src, charc)
+						for rx in range(src.size.x):
+							if rx % 2 == 1:
+								img.fill_rect(Rect2i(src.position.x + rx, src.position.y, 1, src.size.y), stripe)
+						if p == "左袖口" and s in [0, 2] and src.size.x >= 3:
+							img.set_pixel(src.position.x + 2, src.position.y, pearl)
+					img.fill_rect(rect("top", p, 4), charc_dk)
+					img.fill_rect(rect("top", p, 5), charc_dk)
 
 
 static func _paint_bottom_style(img: Image, style: int, regions: Dictionary) -> void:
@@ -1027,28 +1599,179 @@ static func _paint_bottom_style(img: Image, style: int, regions: Dictionary) -> 
 				# Clean dark wine pleated hem shadow
 				img.fill_rect(Rect2i(br.position.x, br.end.y - 1, br.size.x, 1), wine_dk)
 		1:
+			# 休闲短裤 (pants_short): washed slate-denim/linen shorts with cognac leather belt, brass buckle, pockets & rolled turn-up cuffs
+			var ps_mid := Color("556d8c")
+			var ps_hi := Color("718bad")
+			var ps_dk := Color("3b4f6b")
+			var ps_cuff := Color("8ca3bf")
+			var ps_belt := Color("7c4c30")
+			var ps_brass := Color("f0cb72")
 			for p: String in regions:
-				_fill_part(img, "bottom", p, "5c6c86")
+				_fill_part(img, "bottom", p, "556d8c")
+			if regions.has("腰饰"):
+				_fill_part(img, "bottom", "腰饰", "7c4c30")
+				var b1f := rect("bottom", "腰饰", 0)
+				img.fill_rect(Rect2i(b1f.position.x + 2, b1f.position.y + 1, 2, 2), ps_brass)
+			for s in 4:
+				var br1 := rect("bottom", "下摆", s)
+				img.fill_rect(br1, ps_mid if s <= 1 else ps_dk)
+				img.fill_rect(Rect2i(br1.position.x, br1.position.y, br1.size.x, 1), ps_belt)
+				if s == 0:
+					img.fill_rect(Rect2i(br1.position.x + 5, br1.position.y + 1, 2, br1.size.y - 2), ps_dk)
+					img.set_pixel(br1.position.x + 5, br1.position.y + 1, ps_brass)
+					img.fill_rect(Rect2i(br1.position.x + 1, br1.position.y + 2, 2, 2), ps_hi)
+					img.fill_rect(Rect2i(br1.end.x - 3, br1.position.y + 2, 2, 2), ps_hi)
+				elif s == 1:
+					img.fill_rect(Rect2i(br1.position.x + 2, br1.position.y + 2, 3, 2), ps_dk)
+					img.fill_rect(Rect2i(br1.end.x - 5, br1.position.y + 2, 3, 2), ps_dk)
+			for p: String in ["右裤脚", "左裤脚"]:
+				if regions.has(p):
+					for s in 4:
+						var pr1 := rect("bottom", p, s)
+						img.fill_rect(pr1, ps_mid if s <= 1 else ps_dk)
+						img.fill_rect(Rect2i(pr1.position.x, pr1.end.y - 1, pr1.size.x, 1), ps_cuff)
 		2:
+			# 直筒长裤 (pants_long): indigo-charcoal canvas trousers with leather belt, seam highlights & rolled cream-lined ankle cuffs
+			var pl_mid := Color("474861")
+			var pl_hi := Color("5f6180")
+			var pl_dk := Color("313245")
+			var pl_belt := Color("78492e")
+			var pl_brass := Color("edd080")
+			var pl_cuff := Color("c9c2b8")
 			for p: String in regions:
-				_fill_part(img, "bottom", p, "4c4759")
+				_fill_part(img, "bottom", p, "474861")
+			if regions.has("腰饰"):
+				_fill_part(img, "bottom", "腰饰", "78492e")
+				var b2f := rect("bottom", "腰饰", 0)
+				img.fill_rect(Rect2i(b2f.position.x + 2, b2f.position.y + 1, 2, 2), pl_brass)
+			for s in 4:
+				var br2 := rect("bottom", "下摆", s)
+				img.fill_rect(br2, pl_mid if s <= 1 else pl_dk)
+				img.fill_rect(Rect2i(br2.position.x, br2.position.y, br2.size.x, 1), pl_belt)
+				if s == 0:
+					img.fill_rect(Rect2i(br2.position.x + 5, br2.position.y + 1, 2, br2.size.y - 1), pl_dk)
+					img.set_pixel(br2.position.x + 5, br2.position.y + 1, pl_brass)
+			for p: String in ["右裤脚", "左裤脚"]:
+				if regions.has(p):
+					for s in 4:
+						var pr2 := rect("bottom", p, s)
+						img.fill_rect(pr2, pl_mid if s <= 1 else pl_dk)
+						if s == 0:
+							img.fill_rect(Rect2i(pr2.position.x + 1, pr2.position.y, 2, pr2.size.y - 1), pl_hi)
+						img.fill_rect(Rect2i(pr2.position.x, pr2.end.y - 1, pr2.size.x, 1), pl_cuff)
 		3:
-			_fill_part(img, "bottom", "下摆", "6c7a89")
+			# 及膝A字裙 (skirt_midi): dusty-slate wool A-line midi skirt with belted brass-buckle waist, front tortoise button placket & stitched cream border
+			var sm_mid := Color("5d7388")
+			var sm_hi := Color("778fa6")
+			var sm_dk := Color("435568")
+			var sm_belt := Color("3b4959")
+			var sm_btn := Color("57382c")
+			var sm_trim := Color("eae3d5")
+			var sm_brass := Color("f0cb72")
+			_fill_part(img, "bottom", "下摆", "5d7388")
 			if regions.has("腰饰"):
-				_fill_part(img, "bottom", "腰饰", "525e6b")
+				_fill_part(img, "bottom", "腰饰", "3b4959")
+				var b3f := rect("bottom", "腰饰", 0)
+				img.fill_rect(Rect2i(b3f.position.x + 2, b3f.position.y + 1, 2, 2), sm_brass)
+			for s in 4:
+				var br3 := rect("bottom", "下摆", s)
+				img.fill_rect(br3, sm_mid if s <= 1 else sm_dk)
+				img.fill_rect(Rect2i(br3.position.x, br3.position.y, br3.size.x, 1), sm_belt)
+				for px in range(0, br3.size.x, 3):
+					img.fill_rect(Rect2i(br3.position.x + px, br3.position.y + 1, 1, br3.size.y - 2), sm_dk if s <= 1 else sm_belt)
+				if s == 0 and br3.size.x >= 10:
+					img.fill_rect(Rect2i(br3.position.x + 5, br3.position.y + 1, 2, br3.size.y - 2), sm_hi)
+					for by in range(1, br3.size.y - 1, 2):
+						img.set_pixel(br3.position.x + 5, br3.position.y + by, sm_btn)
+				# Stitched cream embroidered border above hem
+				img.fill_rect(Rect2i(br3.position.x, br3.end.y - 2, br3.size.x, 1), sm_trim)
+				img.fill_rect(Rect2i(br3.position.x, br3.end.y - 1, br3.size.x, 1), sm_dk)
 		4:
-			_fill_part(img, "bottom", "下摆", "e9c7cf")
+			# 蓬蓬蛋糕裙 (skirt_cake): 2-tier strawberry-blush scalloped lace cake skirt with deeper rose satin ribbon waistband & bow
+			var ck_rose := Color("e3a4b5")
+			var ck_rose_sh := Color("cf879c")
+			var ck_cream := Color("f8edf1")
+			var ck_cream_sh := Color("ebd4dc")
+			var ck_lace := Color("fffaf7")
+			var ck_ribbon := Color("c45f7a")
+			var ck_ribbon_dk := Color("944158")
+			_fill_part(img, "bottom", "下摆", "e3a4b5")
+			for s in 4:
+				var br4 := rect("bottom", "下摆", s)
+				img.fill_rect(br4, ck_rose if s <= 1 else ck_rose_sh)
+				for px in range(0, br4.size.x, 3):
+					img.fill_rect(Rect2i(br4.position.x + px, br4.position.y, 1, br4.size.y - 1), ck_rose_sh)
+				for hx in range(br4.size.x):
+					img.set_pixel(br4.position.x + hx, br4.end.y - 1, ck_lace if (hx % 2 == 0) else ck_cream)
 			if regions.has("外裙"):
-				_fill_part(img, "bottom", "外裙", "f8f2f4")
+				_fill_part(img, "bottom", "外裙", "f8edf1")
+				for s in 4:
+					var or4 := rect("bottom", "外裙", s)
+					img.fill_rect(or4, ck_cream if s <= 1 else ck_cream_sh)
+					for px in range(0, or4.size.x, 3):
+						img.fill_rect(Rect2i(or4.position.x + px, or4.position.y, 1, or4.size.y - 2), ck_cream_sh)
+					img.fill_rect(Rect2i(or4.position.x, or4.end.y - 2, or4.size.x, 1), ck_ribbon)
+					for hx in range(or4.size.x):
+						img.set_pixel(or4.position.x + hx, or4.end.y - 1, ck_lace if (hx % 2 == 0) else ck_cream_sh)
 			if regions.has("腰饰"):
-				_fill_part(img, "bottom", "腰饰", "d69fad")
+				_fill_part(img, "bottom", "腰饰", "c45f7a")
+				var wr4 := rect("bottom", "腰饰", 0)
+				img.fill_rect(Rect2i(wr4.position.x, wr4.end.y - 1, wr4.size.x, 1), ck_ribbon_dk)
+				img.set_pixel(wr4.position.x + 2, wr4.position.y + 1, ck_lace)
+				img.set_pixel(wr4.position.x + 3, wr4.position.y + 1, ck_lace)
 		5:
+			# 宽松阔腿裤 (pants_wide): cafe-au-lait high-waist tailored pleated wide-leg linen trousers with espresso belt & brass buckle
+			var pw_mid := Color("b49a7d")
+			var pw_hi := Color("ccb59a")
+			var pw_dk := Color("8c7359")
+			var pw_belt := Color("593b2c")
+			var pw_brass := Color("f0cb72")
 			for p: String in regions:
-				_fill_part(img, "bottom", p, "b8a68e")
-		6:
-			_fill_part(img, "bottom", "下摆", "dce0e8")
+				_fill_part(img, "bottom", p, "b49a7d")
 			if regions.has("腰饰"):
-				_fill_part(img, "bottom", "腰饰", "9fa8ba")
+				_fill_part(img, "bottom", "腰饰", "593b2c")
+				var b5f := rect("bottom", "腰饰", 0)
+				img.fill_rect(Rect2i(b5f.position.x + 2, b5f.position.y + 1, 2, 2), pw_brass)
+			for s in 4:
+				var br5 := rect("bottom", "下摆", s)
+				img.fill_rect(br5, pw_mid if s <= 1 else pw_dk)
+				img.fill_rect(Rect2i(br5.position.x, br5.position.y, br5.size.x, 1), pw_belt)
+				if s == 0:
+					img.fill_rect(Rect2i(br5.position.x + 3, br5.position.y + 1, 1, br5.size.y - 1), pw_dk)
+					img.fill_rect(Rect2i(br5.end.x - 4, br5.position.y + 1, 1, br5.size.y - 1), pw_dk)
+			for p: String in ["右裤脚", "左裤脚"]:
+				if regions.has(p):
+					for s in 4:
+						var pr5 := rect("bottom", p, s)
+						img.fill_rect(pr5, pw_mid if s <= 1 else pw_dk)
+						if s == 0:
+							img.fill_rect(Rect2i(pr5.position.x + 1, pr5.position.y, 1, pr5.size.y - 1), pw_hi)
+							img.fill_rect(Rect2i(pr5.position.x + 2, pr5.position.y, 1, pr5.size.y - 1), pw_dk)
+						img.fill_rect(Rect2i(pr5.position.x, pr5.end.y - 1, pr5.size.x, 1), pw_dk)
+		6:
+			# 曳地长裙 (skirt_floor): dreamy misty-wisteria dove-blue flowing maxi skirt with indigo sash & woven ivory floral border
+			var sf_mid := Color("8d9fb8")
+			var sf_hi := Color("a2b3cc")
+			var sf_dk := Color("7688a3")
+			var sf_sash := Color("4b5c7d")
+			var sf_lace := Color("f6f3ec")
+			var sf_gold := Color("dec385")
+			_fill_part(img, "bottom", "下摆", "8d9fb8")
+			if regions.has("腰饰"):
+				_fill_part(img, "bottom", "腰饰", "4b5c7d")
+				var wr6 := rect("bottom", "腰饰", 0)
+				img.fill_rect(Rect2i(wr6.position.x + 2, wr6.position.y + 1, 2, 2), sf_lace)
+			for s in 4:
+				var br6 := rect("bottom", "下摆", s)
+				img.fill_rect(br6, sf_mid if s <= 1 else sf_dk)
+				for px in range(0, br6.size.x, 4):
+					img.fill_rect(Rect2i(br6.position.x + px, br6.position.y, 1, br6.size.y - 2), sf_dk)
+				for px2 in range(2, br6.size.x, 4):
+					img.fill_rect(Rect2i(br6.position.x + px2, br6.position.y + 1, 1, br6.size.y - 3), sf_hi if s <= 1 else sf_mid)
+				# Woven ivory-and-gold botanical border band along the flowing hem
+				for gx in range(br6.size.x):
+					img.set_pixel(br6.position.x + gx, br6.end.y - 2, sf_gold if (gx % 2 == 0) else sf_sash)
+					img.set_pixel(br6.position.x + gx, br6.end.y - 1, sf_lace if (gx % 2 == 1) else sf_hi)
 		7:
 			_fill_part(img, "bottom", "下摆", "f4f3fa")
 			if regions.has("外裙"):
@@ -1155,6 +1878,73 @@ static func _paint_bottom_style(img: Image, style: int, regions: Dictionary) -> 
 					img.set_pixel(ax + 5, ay + 4, whale_c)
 					img.set_pixel(ax + 6, ay + 4, whale_hi)
 					img.set_pixel(ax + 5, ay + 2, spout_c)
+		13: # 霜蔷开衩裙（深灰百褶短裙 + 雾蓝波浪裙边 + 纯白黑边梯形前摆 + 双珍珠流苏结与右下蓝蔷薇刺绣）
+			var charc := Color("292d3e")
+			var charc_dk := Color("1f2334")
+			var charc_hi := Color("3b4058")
+			var peri := Color("96a8dc")
+			var peri_hi := Color("c2d0fa")
+			var rose_dk := Color("566cb6")
+			var rose_mid := Color("7c92d6")
+			var rose_lt := Color("bcc8ee")
+			var white := Color("f7f9fd")
+			var white_sh := Color("d4dae9")
+			var pearl := Color("eef2fb")
+			_fill_part(img, "bottom", "下摆", "292d3e")
+			for s in 4:
+				var br := rect("bottom", "下摆", s)
+				img.fill_rect(br, charc)
+				for px in range(0, br.size.x, 2):
+					img.fill_rect(Rect2i(br.position.x + px, br.position.y, 1, br.size.y - 1), charc_dk if (px % 4 == 0) else charc_hi)
+				# Periwinkle-blue scalloped lower border trim along the pleated skirt hem
+				if br.size.y >= 2:
+					for hx in range(br.size.x):
+						img.set_pixel(br.position.x + hx, br.end.y - 1, peri if (hx % 2 == 0) else peri_hi)
+						if br.size.y >= 3 and hx % 2 == 1:
+							img.set_pixel(br.position.x + hx, br.end.y - 2, charc_dk)
+			if regions.has("腰饰"):
+				_fill_part(img, "bottom", "腰饰", "f7f9fd")
+				for s in 4:
+					var wr := rect("bottom", "腰饰", s)
+					img.fill_rect(Rect2i(wr.position.x, wr.end.y - 1, wr.size.x, 1), white_sh)
+					if s in [0, 1] and wr.size.x >= 6:
+						img.fill_rect(Rect2i(wr.position.x, wr.position.y, 1, wr.size.y), charc)
+						img.fill_rect(Rect2i(wr.end.x - 1, wr.position.y, 1, wr.size.y), charc)
+			if regions.has("外裙"):
+				_fill_part(img, "bottom", "外裙", "f7f9fd")
+				# Front Qipao apron panel (8x6): dark vertical slit borders + twin waist pearl tassels + lower-right blue rose print!
+				var af := rect("bottom", "外裙", 0)
+				var ax := af.position.x
+				var ay := af.position.y
+				img.fill_rect(af, white)
+				img.fill_rect(Rect2i(ax, ay, 1, af.size.y), charc)
+				img.fill_rect(Rect2i(ax + af.size.x - 1, ay, 1, af.size.y), charc)
+				img.fill_rect(Rect2i(ax + 1, ay + af.size.y - 1, af.size.x - 2, 1), white_sh)
+				if af.size.x >= 8 and af.size.y >= 6:
+					# Twin waist butterfly knots + silver pearl + dark hanging tassels
+					img.set_pixel(ax + 1, ay, charc_dk)
+					img.set_pixel(ax + 6, ay, charc_dk)
+					img.set_pixel(ax + 1, ay + 1, pearl)
+					img.set_pixel(ax + 6, ay + 1, pearl)
+					img.set_pixel(ax + 1, ay + 2, charc)
+					img.set_pixel(ax + 6, ay + 2, charc)
+					# Delicate periwinkle-blue rose & stem embroidery on lower-right (viewer's right)
+					img.set_pixel(ax + 5, ay + 2, rose_lt)
+					img.set_pixel(ax + 4, ay + 3, rose_lt)
+					img.set_pixel(ax + 5, ay + 3, rose_mid)
+					img.set_pixel(ax + 4, ay + 4, rose_mid)
+					img.set_pixel(ax + 5, ay + 4, rose_dk)
+					img.set_pixel(ax + 6, ay + 4, rose_mid)
+					img.set_pixel(ax + 4, ay + 5, rose_lt)
+					img.set_pixel(ax + 5, ay + 5, peri)
+				# Back Qipao split panel (8x6): clean snow-white with dark slit edges & soft periwinkle bottom trim
+				var ab := rect("bottom", "外裙", 1)
+				img.fill_rect(ab, white)
+				img.fill_rect(Rect2i(ab.position.x, ab.position.y, 1, ab.size.y), charc)
+				img.fill_rect(Rect2i(ab.end.x - 1, ab.position.y, 1, ab.size.y), charc)
+				img.fill_rect(Rect2i(ab.position.x + 1, ab.end.y - 1, ab.size.x - 2, 1), peri)
+				for s_side in [2, 3]:
+					img.fill_rect(rect("bottom", "外裙", s_side), charc)
 
 
 static func _paint_shoes_style(img: Image, style: int, regions: Dictionary) -> void:
@@ -1187,11 +1977,60 @@ static func _paint_shoes_style(img: Image, style: int, regions: Dictionary) -> v
 						for ky in range(0, kr.size.y, 2):
 							img.fill_rect(Rect2i(kr.position.x, kr.position.y + ky, kr.size.x, 1), sock_rib if ky > 0 else sock_c)
 		1:
+			# 帆布鞋 (shoes_canvas): sea-breeze teal-navy canvas sneakers with white laces, cream rubber toe-cap, dark foxing sole & striped ankle socks
+			var cv_upper := Color("3b687d")
+			var cv_hi := Color("55869c")
+			var cv_sole := Color("f7f3ea")
+			var cv_fox := Color("354352")
+			var cv_sock := Color("f5efe4")
 			for p: String in ["右鞋", "左鞋"]:
-				_fill_part(img, "shoes", p, "f8f6f0")
+				if regions.has(p):
+					_fill_part(img, "shoes", p, "3b687d")
+					for s in 4:
+						var sr1 := rect("shoes", p, s)
+						img.fill_rect(Rect2i(sr1.position.x, sr1.end.y - 1, sr1.size.x, 1), cv_sole)
+						if sr1.size.y >= 2:
+							img.fill_rect(Rect2i(sr1.position.x, sr1.end.y - 2, sr1.size.x, 1), cv_fox)
+						if s == 0 and sr1.size.x >= 3 and sr1.size.y >= 3:
+							img.set_pixel(sr1.position.x + 1, sr1.position.y, cv_sole)
+							img.set_pixel(sr1.position.x + 1, sr1.position.y + 1, cv_hi)
+							img.fill_rect(Rect2i(sr1.position.x, sr1.end.y - 2, sr1.size.x, 2), cv_sole)
+							img.set_pixel(sr1.position.x + 1, sr1.end.y - 2, cv_fox)
+					var top1 := rect("shoes", p, 4)
+					if top1.size.x >= 3 and top1.size.y >= 3:
+						img.set_pixel(top1.position.x + 1, top1.position.y + 1, cv_sole)
+						img.fill_rect(Rect2i(top1.position.x, top1.end.y - 1, top1.size.x, 1), cv_sole)
+					img.fill_rect(rect("shoes", p, 5), cv_fox)
+			for p: String in ["右袜", "左袜"]:
+				if regions.has(p):
+					_fill_part(img, "shoes", p, "f5efe4")
+					for s in 4:
+						var kr1 := rect("shoes", p, s)
+						img.fill_rect(Rect2i(kr1.position.x, kr1.position.y, kr1.size.x, 1), cv_upper)
+						if kr1.size.y >= 2:
+							img.fill_rect(Rect2i(kr1.position.x, kr1.position.y + 1, kr1.size.x, 1), cv_sock)
 		2:
+			# 凉鞋 (shoes_sandals): coastal braided leather sandals with cork footbed, tan straps & brass ankle buckle (real skin shows between straps!)
+			var sd_strap := Color("a66039")
+			var sd_hi := Color("c78055")
+			var sd_cork := Color("593a2b")
+			var sd_buckle := Color("f0cb72")
 			for p: String in ["右鞋", "左鞋"]:
-				_fill_part(img, "shoes", p, "9b603d")
+				if regions.has(p):
+					_fill_part(img, "shoes", p, "a66039")
+					for s in 4:
+						var sr2 := rect("shoes", p, s)
+						img.fill_rect(Rect2i(sr2.position.x, sr2.end.y - 1, sr2.size.x, 1), sd_cork)
+						if s == 0 and sr2.size.x >= 3:
+							img.set_pixel(sr2.position.x + 1, sr2.position.y + 1, sd_hi)
+					img.fill_rect(rect("shoes", p, 5), sd_cork)
+			for p: String in ["右袜", "左袜"]:
+				if regions.has(p):
+					_fill_part(img, "shoes", p, "8f4f2d")
+					for s in [2, 3]:
+						var kr2 := rect("shoes", p, s)
+						if kr2.size.x >= 2 and kr2.size.y >= 2:
+							img.set_pixel(kr2.position.x + 1, kr2.position.y + 1, sd_buckle)
 		3:
 			for p: String in ["右鞋", "左鞋"]:
 				_fill_part(img, "shoes", p, "3b3c66")
@@ -1199,17 +2038,57 @@ static func _paint_shoes_style(img: Image, style: int, regions: Dictionary) -> v
 				if regions.has(p):
 					_fill_part(img, "shoes", p, "f4f3f8")
 		4:
+			# 中筒靴 (shoes_mid_boots): rich chestnut leather mid-calf riding boots with dark lugged sole, ankle strap & brass buckle
+			var mb_hi := Color("8c5944")
+			var mb_sole := Color("36221e")
+			var mb_strap := Color("452b24")
+			var mb_brass := Color("f0cb72")
 			for p: String in ["右鞋", "左鞋"]:
-				_fill_part(img, "shoes", p, "593a32")
+				if regions.has(p):
+					_fill_part(img, "shoes", p, "684132")
+					for s in 4:
+						var sr4 := rect("shoes", p, s)
+						img.fill_rect(Rect2i(sr4.position.x, sr4.end.y - 1, sr4.size.x, 1), mb_sole)
+						img.fill_rect(Rect2i(sr4.position.x, sr4.position.y, sr4.size.x, 1), mb_strap)
+						if s == 0 and sr4.size.x >= 3:
+							img.set_pixel(sr4.position.x + 1, sr4.position.y + 1, mb_hi)
+							img.set_pixel(sr4.position.x + 2, sr4.position.y, mb_brass)
+					img.fill_rect(rect("shoes", p, 5), mb_sole)
 			for p: String in ["右袜", "左袜"]:
 				if regions.has(p):
-					_fill_part(img, "shoes", p, "6e493e")
+					_fill_part(img, "shoes", p, "744a3a")
+					for s in 4:
+						var kr4 := rect("shoes", p, s)
+						img.fill_rect(Rect2i(kr4.position.x, kr4.position.y, kr4.size.x, 1), mb_strap)
+						if s == 0 and kr4.size.x >= 3 and kr4.size.y >= 3:
+							img.set_pixel(kr4.position.x + 1, kr4.position.y + 1, mb_hi)
+							img.set_pixel(kr4.position.x + 1, kr4.position.y + 2, mb_hi)
 		5:
+			# 过膝长袜 (shoes_knee_socks): glossy mahogany academy penny loafers + navy-charcoal ribbed knee-high socks with twin cream stripes
+			var ks_hi := Color("7d4b42")
+			var ks_sole := Color("332120")
+			var ks_penny := Color("e5d5be")
+			var ks_stripe := Color("f5efe3")
+			var ks_rib := Color("282d40")
 			for p: String in ["右鞋", "左鞋"]:
-				_fill_part(img, "shoes", p, "4e3430")
+				if regions.has(p):
+					_fill_part(img, "shoes", p, "5a3530")
+					for s in 4:
+						var sr5 := rect("shoes", p, s)
+						img.fill_rect(Rect2i(sr5.position.x, sr5.end.y - 1, sr5.size.x, 1), ks_sole)
+						if s == 0 and sr5.size.x >= 3:
+							img.set_pixel(sr5.position.x + 1, sr5.position.y, ks_penny)
+							img.set_pixel(sr5.position.x + 1, sr5.position.y + 1, ks_hi)
+					img.fill_rect(rect("shoes", p, 5), ks_sole)
 			for p: String in ["右袜", "左袜"]:
 				if regions.has(p):
-					_fill_part(img, "shoes", p, "353746")
+					_fill_part(img, "shoes", p, "33394f")
+					for s in 4:
+						var kr5 := rect("shoes", p, s)
+						if kr5.size.y >= 3:
+							img.fill_rect(Rect2i(kr5.position.x, kr5.position.y, kr5.size.x, 1), ks_stripe)
+							img.fill_rect(Rect2i(kr5.position.x, kr5.position.y + 1, kr5.size.x, 1), ks_rib)
+							img.fill_rect(Rect2i(kr5.position.x, kr5.position.y + 2, kr5.size.x, 1), ks_stripe)
 		6:
 			for p: String in ["右鞋", "左鞋"]:
 				_fill_part(img, "shoes", p, "34366b")
@@ -1282,6 +2161,47 @@ static func _paint_shoes_style(img: Image, style: int, regions: Dictionary) -> v
 					for s in 4:
 						var kr := rect("shoes", p, s)
 						img.fill_rect(Rect2i(kr.position.x, kr.position.y, kr.size.x, 1), r_cuff)
+		11: # 条纹袜白短靴（纯白黑系带蝴蝶结马丁短靴 + 深灰银竖条纹过膝袜与外侧黑结珍珠流苏）
+			var boot_w := Color("f6f8fd")
+			var boot_sh := Color("d6dceb")
+			var sole_lav := Color("919ab8")
+			var sole_dk := Color("6e7694")
+			var lace_dk := Color("282c3e")
+			var lace_mid := Color("3e445c")
+			var sock_dk := Color("2c3042")
+			var sock_top := Color("202436")
+			var stripe_s := Color("8d97b6")
+			var pearl_s := Color("eef2fb")
+			for p: String in ["右鞋", "左鞋"]:
+				if regions.has(p):
+					_fill_part(img, "shoes", p, "f6f8fd")
+					for s in 4:
+						var sr := rect("shoes", p, s)
+						img.fill_rect(sr, boot_w if s == 0 else boot_sh)
+						img.fill_rect(Rect2i(sr.position.x, sr.end.y - 1, sr.size.x, 1), sole_lav)
+						if s == 0 and sr.size.x >= 3 and sr.size.y >= 4:
+							# Dark charcoal bow across boot top tongue + crisp vertical dark shoelaces
+							img.set_pixel(sr.position.x, sr.position.y, lace_mid)
+							img.set_pixel(sr.position.x + 1, sr.position.y, lace_dk)
+							img.set_pixel(sr.position.x + 2, sr.position.y, lace_mid)
+							img.set_pixel(sr.position.x + 1, sr.position.y + 1, lace_dk)
+							img.set_pixel(sr.position.x + 1, sr.position.y + 2, lace_mid)
+						else:
+							img.fill_rect(Rect2i(sr.position.x, sr.position.y, sr.size.x, 1), sole_lav)
+					img.fill_rect(rect("shoes", p, 4), sole_lav)
+					img.fill_rect(rect("shoes", p, 5), sole_dk)
+			for p: String in ["右袜", "左袜"]:
+				if regions.has(p):
+					_fill_part(img, "shoes", p, "2c3042")
+					for s in 4:
+						var kr := rect("shoes", p, s)
+						img.fill_rect(kr, sock_dk)
+						if kr.size.x >= 3:
+							img.fill_rect(Rect2i(kr.position.x + 1, kr.position.y, 1, kr.size.y), stripe_s)
+						img.fill_rect(Rect2i(kr.position.x, kr.position.y, kr.size.x, 1), sock_top)
+						if s == 0 and kr.size.y >= 3:
+							var outer_x := kr.position.x if p == "右袜" else (kr.end.x - 1)
+							img.set_pixel(outer_x, kr.position.y + 1, pearl_s)
 
 
 static func _paint_back_style(img: Image, style: int, regions: Dictionary) -> void:
@@ -1310,25 +2230,61 @@ static func _paint_back_style(img: Image, style: int, regions: Dictionary) -> vo
 				_fill_part(img, "back", "尾身", "2b2f3f")
 			if regions.has("尾尖"):
 				_fill_part(img, "back", "尾尖", "f5f6fa")
-		5:
+		5: # 后腰蝴蝶结 (back_bow): pleated lavender-cream satin wings, indigo-piped tails & golden knot
 			if regions.has("主体"):
-				_fill_part(img, "back", "主体", "f0eef8")
+				_fill_part(img, "back", "主体", "ede9f8")
+				for s in 4:
+					var bw := rect("back", "主体", s)
+					img.fill_rect(Rect2i(bw.position.x, bw.position.y, bw.size.x, 1), Color("fbfaff"))
+					img.fill_rect(Rect2i(bw.position.x, bw.end.y - 1, bw.size.x, 1), Color("8890cc"))
 			if regions.has("副翼"):
 				_fill_part(img, "back", "副翼", "6b74b8")
+				for s in 4:
+					var bt := rect("back", "副翼", s)
+					img.fill_rect(Rect2i(bt.position.x, bt.end.y - 1, bt.size.x, 1), Color("e5cf8e"))
 			if regions.has("饰结"):
-				_fill_part(img, "back", "饰结", "d8c084")
-		6:
+				_fill_part(img, "back", "饰结", "dec27c")
+		6: # 轻盈短披风 (back_cape): deep berry-crimson traveller cape with vertical drape folds, gold clasp & woven gold hem border
 			if regions.has("主体"):
-				_fill_part(img, "back", "主体", "a44954")
+				_fill_part(img, "back", "主体", "9e404e")
+				for s in 4:
+					var cp := rect("back", "主体", s)
+					for px in range(0, cp.size.x, 3):
+						img.fill_rect(Rect2i(cp.position.x + px, cp.position.y, 1, cp.size.y - 2), Color("752b37"))
+					img.fill_rect(Rect2i(cp.position.x, cp.end.y - 2, cp.size.x, 1), Color("e3c57b"))
+					img.fill_rect(Rect2i(cp.position.x, cp.end.y - 1, cp.size.x, 1), Color("692631"))
 			if regions.has("饰结"):
 				_fill_part(img, "back", "饰结", "d8ba78")
-		7:
+				var cl6 := rect("back", "饰结", 0)
+				img.fill_rect(Rect2i(cl6.position.x, cl6.end.y - 1, cl6.size.x, 1), Color("8a3442"))
+		7: # 双肩小书包 (back_backpack): saddle-leather satchel backpack with twin dark straps, brass buckles & stitched pocket
+			var bp_dk := Color("693f28")
+			var bp_hi := Color("c99268")
+			var bp_brass := Color("f0cb72")
+			var bp_stitch := Color("e8d2b0")
 			if regions.has("主体"):
-				_fill_part(img, "back", "主体", "9d6846")
+				_fill_part(img, "back", "主体", "9d6542")
+				for s in 4:
+					var bpr := rect("back", "主体", s)
+					img.fill_rect(Rect2i(bpr.position.x, bpr.end.y - 1, bpr.size.x, 1), bp_dk)
+					if s == 1 and bpr.size.x >= 10:
+						# Twin vertical leather straps with brass buckles on backpack face!
+						img.fill_rect(Rect2i(bpr.position.x + 2, bpr.position.y, 2, bpr.size.y), bp_dk)
+						img.fill_rect(Rect2i(bpr.end.x - 4, bpr.position.y, 2, bpr.size.y), bp_dk)
+						img.set_pixel(bpr.position.x + 2, bpr.position.y + 4, bp_brass)
+						img.set_pixel(bpr.end.x - 4, bpr.position.y + 4, bp_brass)
 			if regions.has("副翼"):
-				_fill_part(img, "back", "副翼", "b9835c")
+				_fill_part(img, "back", "副翼", "b67c54")
+				for s in 4:
+					var bfp := rect("back", "副翼", s)
+					img.fill_rect(Rect2i(bfp.position.x, bfp.position.y, bfp.size.x, 1), bp_hi)
+					img.fill_rect(Rect2i(bfp.position.x, bfp.end.y - 1, bfp.size.x, 1), bp_dk)
+					for sx in range(1, bfp.size.x - 1, 2):
+						img.set_pixel(bfp.position.x + sx, bfp.end.y - 2, bp_stitch)
 			if regions.has("饰结"):
-				_fill_part(img, "back", "饰结", "e2c57e")
+				_fill_part(img, "back", "饰结", "70442c")
+				var bks := rect("back", "饰结", 1)
+				img.fill_rect(Rect2i(bks.position.x + 1, bks.position.y + 1, maxi(1, bks.size.x - 2), maxi(1, bks.size.y - 2)), bp_brass)
 		8: # 蓝鲸摆尾（深海蓝背脊 + 浅雾冰蓝腹面 + 经典双叶分叉鲸鱼尾鳍）
 			var belly := Color("8caad8")
 			var belly_hi := Color("b0c8ee")
@@ -1356,30 +2312,139 @@ static func _paint_back_style(img: Image, style: int, regions: Dictionary) -> vo
 
 
 static func _paint_hat_style(img: Image, style: int, regions: Dictionary) -> void:
-	if style == 17:
-		# Scalloped lace ruffles on headband & crown puffs + subtle whale-fin ventral grooves + sky-blue bow highlight
-		var lace_sh := Color("ccd7ec")
-		var fin_hi := Color("4966a6")
-		var fin_rib := Color("b0c4e2")
-		var bow_hi := Color("9ae0ff")
-		for part_n: String in ["帽带", "角饰"]:
-			if regions.has(part_n):
+	match style:
+		2: # 鸭舌帽 (cap_casual): front embroidered cream patch, panel seams & cream visor piping
+			if regions.has("帽身"):
+				var cf := rect("hat", "帽身", 0)
+				var base_c := img.get_pixelv(cf.position)
+				var seam_c := Atlas.sanitize_non_black(base_c.darkened(0.22))
+				var patch_c := Color("f6efe0")
+				var leaf_c := Color("76b865")
 				for s in 4:
-					var hr := rect("hat", part_n, s)
+					var cr := rect("hat", "帽身", s)
+					img.fill_rect(Rect2i(cr.position.x + cr.size.x / 2, cr.position.y, 1, cr.size.y), seam_c)
+					img.fill_rect(Rect2i(cr.position.x, cr.end.y - 1, cr.size.x, 1), seam_c)
+				img.fill_rect(Rect2i(cf.position.x + 6, cf.position.y + 1, 4, 2), patch_c)
+				img.set_pixel(cf.position.x + 7, cf.position.y + 1, leaf_c)
+				img.set_pixel(cf.position.x + 8, cf.position.y + 2, leaf_c)
+			if regions.has("帽檐"):
+				var bf := rect("hat", "帽檐", 0)
+				var base_b := img.get_pixelv(bf.position)
+				img.fill_rect(Rect2i(bf.position.x, bf.end.y - 1, bf.size.x, 1), Color("efe5d1"))
+				var bt := rect("hat", "帽檐", 4)
+				img.fill_rect(Rect2i(bt.position.x, bt.end.y - 2, bt.size.x, 1), Atlas.sanitize_non_black(base_b.darkened(0.18)))
+		3: # 草帽 (hat_straw): golden woven crosshatch straw texture & shaded ribbon bow band
+			var st_hi := Color("fae4b0")
+			var st_dk := Color("c29356")
+			for part_n: String in ["帽身", "帽檐"]:
+				if not regions.has(part_n):
+					continue
+				for s in 5:
+					var sr := rect("hat", part_n, s)
+					for y in range(sr.size.y):
+						for x in range(sr.size.x):
+							if (x + y) % 3 == 0:
+								img.set_pixel(sr.position.x + x, sr.position.y + y, st_dk)
+							elif (x + y) % 3 == 1 and s == 4:
+								img.set_pixel(sr.position.x + x, sr.position.y + y, st_hi)
+			if regions.has("帽带"):
+				for s in 4:
+					var br := rect("hat", "帽带", s)
+					img.fill_rect(Rect2i(br.position.x, br.end.y - 1, br.size.x, 1), Color("f5ead6"))
+			if regions.has("饰件"):
+				var bow_r := rect("hat", "饰件", 2)
+				img.fill_rect(Rect2i(bow_r.position.x, bow_r.position.y + 1, bow_r.size.x, 1), Color("f5ead6"))
+		5: # 蝴蝶结发箍 (band_lace): velvet band with ivory lace scallop dots & shaded satin rose bow + pearl knot
+			if regions.has("角饰"):
+				for s in 4:
+					var hr := rect("hat", "角饰", s)
 					for hx in range(0, hr.size.x, 2):
-						img.set_pixel(hr.position.x + hx, hr.end.y - 1, lace_sh)
-		if regions.has("猫耳"):
-			for s in [0, 1, 4]:
-				var mr := rect("hat", "猫耳", s)
-				img.fill_rect(Rect2i(mr.position.x, mr.position.y, mr.size.x, 1), fin_hi)
-		if regions.has("内耳"):
-			for s in [0, 1, 5]:
-				var ir := rect("hat", "内耳", s)
-				for ix in range(0, ir.size.x, 2):
-					img.set_pixel(ir.position.x + ix, ir.end.y - 1, fin_rib)
-		if regions.has("饰件"):
-			var br := rect("hat", "饰件", 0)
-			img.fill_rect(Rect2i(br.position.x, br.position.y, br.size.x, 1), bow_hi)
+						img.set_pixel(hr.position.x + hx, hr.position.y, Color("f8f2e8"))
+			if regions.has("眼罩"):
+				var bf5 := rect("hat", "眼罩", 0)
+				var bc5 := img.get_pixelv(bf5.position)
+				img.fill_rect(Rect2i(bf5.position.x, bf5.position.y, bf5.size.x, 1), Atlas.sanitize_non_black(bc5.lightened(0.18)))
+				img.fill_rect(Rect2i(bf5.position.x, bf5.end.y - 1, bf5.size.x, 1), Atlas.sanitize_non_black(bc5.darkened(0.22)))
+			if regions.has("饰件"):
+				var kf5 := rect("hat", "饰件", 0)
+				img.fill_rect(Rect2i(kf5.position.x + 1, kf5.position.y + 1, 2, 2), Color("fffaf0"))
+		6: # 针织毛线帽 (hat_beanie): cozy vertical cable-knit ribs, folded striped cuff & fluffy cream pom-pom
+			if regions.has("帽身"):
+				var cf6 := rect("hat", "帽身", 0)
+				var c6 := img.get_pixelv(cf6.position)
+				var c6_hi := Atlas.sanitize_non_black(c6.lightened(0.16))
+				var c6_dk := Atlas.sanitize_non_black(c6.darkened(0.20))
+				for s in 4:
+					var cr6 := rect("hat", "帽身", s)
+					for kx in range(0, cr6.size.x, 2):
+						img.fill_rect(Rect2i(cr6.position.x + kx, cr6.position.y, 1, cr6.size.y), c6_dk)
+					for kx2 in range(1, cr6.size.x, 4):
+						img.fill_rect(Rect2i(cr6.position.x + kx2, cr6.position.y, 1, cr6.size.y), c6_hi)
+			if regions.has("帽檐"):
+				for s in 4:
+					var br6 := rect("hat", "帽檐", s)
+					img.fill_rect(br6, Color("f0e5d3"))
+					for kx in range(0, br6.size.x, 2):
+						img.set_pixel(br6.position.x + kx, br6.position.y, Color("c75b58"))
+						img.set_pixel(br6.position.x + kx, br6.end.y - 1, Color("d4c4ac"))
+		17:
+			# Scalloped lace ruffles on headband & crown puffs + subtle whale-fin ventral grooves + sky-blue bow highlight
+			var lace_sh := Color("ccd7ec")
+			var fin_hi := Color("4966a6")
+			var fin_rib := Color("b0c4e2")
+			var bow_hi := Color("9ae0ff")
+			for part_n: String in ["帽带", "角饰"]:
+				if regions.has(part_n):
+					for s in 4:
+						var hr := rect("hat", part_n, s)
+						for hx in range(0, hr.size.x, 2):
+							img.set_pixel(hr.position.x + hx, hr.end.y - 1, lace_sh)
+			if regions.has("猫耳"):
+				for s in [0, 1, 4]:
+					var mr := rect("hat", "猫耳", s)
+					img.fill_rect(Rect2i(mr.position.x, mr.position.y, mr.size.x, 1), fin_hi)
+			if regions.has("内耳"):
+				for s in [0, 1, 5]:
+					var ir := rect("hat", "内耳", s)
+					for ix in range(0, ir.size.x, 2):
+						img.set_pixel(ir.position.x + ix, ir.end.y - 1, fin_rib)
+			if regions.has("饰件"):
+				var br := rect("hat", "饰件", 0)
+				img.fill_rect(Rect2i(br.position.x, br.position.y, br.size.x, 1), bow_hi)
+		18:
+			# Layered periwinkle-blue rose petals, soft pink blossom core, charcoal ribbon sheen, and alternating pearl beads!
+			var rose_dk := Color("5369b0")
+			var rose_hi := Color("c6d4fa")
+			var pink_dk := Color("d47f9e")
+			var pink_hi := Color("fde6f0")
+			var rib_hi := Color("4b526e")
+			var pearl_sh := Color("9aa6c8")
+			if regions.has("饰件"):
+				for s in [0, 1, 4]:
+					var rr := rect("hat", "饰件", s)
+					img.fill_rect(Rect2i(rr.position.x, rr.position.y, rr.size.x, 1), rose_hi)
+					img.fill_rect(Rect2i(rr.position.x, rr.end.y - 1, rr.size.x, 1), rose_dk)
+					if rr.size.x >= 4 and rr.size.y >= 4:
+						img.set_pixel(rr.position.x + 1, rr.position.y + 1, rose_dk)
+						img.set_pixel(rr.position.x + 2, rr.position.y + 1, rose_hi)
+						img.set_pixel(rr.position.x + 1, rr.position.y + 2, rose_hi)
+						img.set_pixel(rr.position.x + 2, rr.position.y + 2, rose_dk)
+			if regions.has("眼罩"):
+				for s in [0, 1, 4]:
+					var pr := rect("hat", "眼罩", s)
+					img.fill_rect(Rect2i(pr.position.x, pr.position.y, pr.size.x, 1), pink_hi)
+					if pr.size.x >= 4 and pr.size.y >= 3:
+						img.fill_rect(Rect2i(pr.position.x + 2, pr.position.y + 1, 2, 2), pink_dk)
+			if regions.has("角饰"):
+				for s in [0, 1]:
+					var tr := rect("hat", "角饰", s)
+					img.fill_rect(Rect2i(tr.position.x + 1, tr.position.y, 1, tr.size.y), rib_hi)
+			if regions.has("帽带"):
+				for s in 4:
+					var dr := rect("hat", "帽带", s)
+					for py in range(dr.size.y):
+						if py % 2 == 1:
+							img.fill_rect(Rect2i(dr.position.x, dr.position.y + py, dr.size.x, 1), pearl_sh)
 
 
 static func garment(layer: String, style: int, dye_hex: String = "") -> Image:
@@ -1394,20 +2459,20 @@ static func garment(layer: String, style: int, dye_hex: String = "") -> Image:
 			if style < HATS.size():
 				for part: String in regions:
 					if HATS[style].has(part):
-						var use_hex: String = dye_hex if (not dye_hex.is_empty() and part in ["帽身", "帽檐", "猫耳", "眼罩"]) else String(HATS[style][part])
+						var use_hex: String = dye_hex if (not dye_hex.is_empty() and part in ["帽身", "帽檐", "帽顶", "猫耳", "眼罩"]) else String(HATS[style][part])
 						_fill_part(img, "hat", part, use_hex, true)
 				_paint_hat_style(img, style, regions)
 		"top":
 			_paint_top_style(img, style, regions)
-			if not dye_hex.is_empty() and style not in [0, 11, 12, 13, 14, 15, 18]:
+			if not dye_hex.is_empty() and style not in [0, 11, 12, 13, 14, 15, 18, 21]:
 				_tint_garment(img, dye_hex)
 		"bottom":
 			_paint_bottom_style(img, style, regions)
-			if not dye_hex.is_empty() and style not in [0, 7, 8, 9, 10, 11, 12]:
+			if not dye_hex.is_empty() and style not in [0, 7, 8, 9, 10, 11, 12, 13]:
 				_tint_garment(img, dye_hex)
 		"shoes":
 			_paint_shoes_style(img, style, regions)
-			if not dye_hex.is_empty() and style not in [0, 6, 9]:
+			if not dye_hex.is_empty() and style not in [0, 6, 9, 11]:
 				_tint_garment(img, dye_hex)
 		"back":
 			_paint_back_style(img, style, regions)

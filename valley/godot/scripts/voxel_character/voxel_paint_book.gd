@@ -7,12 +7,13 @@ const MAX_HISTORY := 90
 const LAYERS := ["face", "skin", "hair", "top", "bottom", "shoes", "hat", "back"]
 const V2_LAYERS := ["face", "skin", "hair", "top", "bottom", "shoes", "hat"]
 const OLD_LAYERS := ["skin", "hair", "top", "bottom", "shoes"]
-const VERSION := 5
+const VERSION := 6
 const MARK := "4d5633"
 const CACHED := ["bangs", "sides", "rear", "locks", "top", "bottom", "shoes", "hat", "back"]
 const V2_EMPTY := {"bangs": 7, "sides": 5, "rear": 5, "top": 5, "bottom": 3, "shoes": 3}
 const V3_EMPTY := {"bangs": 13, "sides": 10, "rear": 11, "top": 18, "bottom": 12, "shoes": 9}
-const V4_EMPTY := {"top": 19, "shoes": 10}
+const V4_EMPTY := {"bangs": 14, "sides": 11, "rear": 12, "top": 19, "bottom": 13, "shoes": 10}
+const V5_EMPTY := {"bangs": 14, "sides": 11, "rear": 12, "top": 21, "bottom": 13, "shoes": 11}
 
 var images: Dictionary = {}
 var bases: Dictionary = {}
@@ -421,6 +422,8 @@ static func _map_legacy_slot(slot: String, idx: int, ver: int) -> int:
 		return (P.OPTIONS[slot] as Array).size() - 1
 	if ver == 4 and V4_EMPTY.has(slot) and idx == int(V4_EMPTY[slot]):
 		return (P.OPTIONS[slot] as Array).size() - 1
+	if ver == 5 and V5_EMPTY.has(slot) and idx == int(V5_EMPTY[slot]):
+		return (P.OPTIONS[slot] as Array).size() - 1
 	return idx
 
 
@@ -477,7 +480,7 @@ func load_layer(raw: Image, record := true) -> String:
 	var ver: int = tag.r8
 	var old := ver == 1
 	var strokes := tag.b8 == 128
-	if ver not in [1, 2, 3, 4, VERSION]:
+	if ver not in [1, 2, 3, 4, 5, VERSION]:
 		return ""
 	var expected_layers: Array = OLD_LAYERS if ver == 1 else (V2_LAYERS if ver == 2 else LAYERS)
 	if tag.g8 != expected_layers.find(layer):

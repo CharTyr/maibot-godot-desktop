@@ -6,8 +6,8 @@ extends RefCounted
 const Ink = preload("res://scripts/valley_character_ink.gd")
 const NBGarments = preload("res://scripts/valley_character_nb_garments.gd")
 
-const SHOES_NAMES := ["经典短靴", "帆布球鞋", "学院搭扣", "晴雨胶靴", "海风凉鞋", "轻盈赤足", "中筒骑士靴", "长袜小皮鞋", "泡泡袜厚底", "系带马丁靴", "踝带细跟鞋", "荷叶袜玛丽珍"]
-const SHOES_SLOTS := ["", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals", "shoes_barefoot", "shoes_mid_boots", "shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels", "shoes_whale_maid"]
+const SHOES_NAMES := ["经典短靴", "帆布球鞋", "学院搭扣", "晴雨胶靴", "海风凉鞋", "轻盈赤足", "中筒骑士靴", "长袜小皮鞋", "泡泡袜厚底", "系带马丁靴", "踝带细跟鞋", "荷叶袜玛丽珍", "条纹袜白短靴"]
+const SHOES_SLOTS := ["", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals", "shoes_barefoot", "shoes_mid_boots", "shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels", "shoes_whale_maid", "shoes_silver_rose"]
 const BASE_SHOES_ID := "shoes_boots"
 
 enum ArmMode {

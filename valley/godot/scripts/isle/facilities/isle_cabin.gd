@@ -41,7 +41,7 @@ const FURNITURE_GROUPS := [
 ]
 # Themed outfits use the same seven mannequins and delivery queue.
 const EXTRA_CLOTHES := ["wetsuit_stripe", "dress_starcat", "dress_scholar", "dress_dragon",
-	"dress_lady", "dress_maid", "dress_whale_maid"]
+	"dress_lady", "dress_maid", "dress_whale_maid", "dress_silver_rose"]
 const EXTRA_ACCESSORIES := ["canvas_cap", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals"]
 const FRUITS := ["fruit_apple", "fruit_pear", "fruit_peach", "fruit_cherry", "fruit_orange"]
 const ROTATE := {"furniture": 3, "clothes": 1, "accessories": 2, "crops": 1}

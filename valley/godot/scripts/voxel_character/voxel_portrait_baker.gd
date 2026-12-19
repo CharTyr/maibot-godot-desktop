@@ -436,15 +436,15 @@ static func _raster_hair(
 		rf.size.y = 16
 		_raster_quad(img, zbuf, sheets["hair"], head_xf, Vector3(0.0, 4.0, 4.08), Vector3.RIGHT * 8.0, Vector3.DOWN * 8.0, Vector3.BACK, rf, model_rot, cam_rot, scale_px, origin_x, origin_y)
 		_raster_box(img, zbuf, sheets, "hair", "前发", head_xf, Vector3(0.0, 6.18, 4.24), Vector3(7.5, 3.55, 0.95), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(0, 0, 16, 8))
-		if bangs_s in [0, 1, 4, 5, 7, 8, 9, 10, 11, 12, 13]:
+		if bangs_s in [0, 1, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14]:
 			for sx: float in [-1.0, 1.0]:
-				var ch_h := 5.2 if bangs_s in [0, 1, 8, 9, 12, 13] else 4.2
+				var ch_h := 5.2 if bangs_s in [0, 1, 8, 9, 12, 13, 14] else 4.2
 				_raster_box(img, zbuf, sheets, "hair", "前发", head_xf, Vector3(sx * 3.72, 3.45, 4.14), Vector3(1.35, ch_h, 0.98), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(0 if sx < 0.0 else 13, 6, 3, 10))
 	if P.enabled("侧发", sides_s):
 		var rs := P.rect("hair", "侧发")
 		rs.size.y = 16
-		var side_h := 9.2 if sides_s in [6, 7, 8, 9, 10] else (7.6 if sides_s in [1, 3] else 6.4)
-		var side_clip := Rect2i(20, 0, 8, 24) if sides_s == 10 else Rect2i(20, 0, 8, 16)
+		var side_h := 9.2 if sides_s in [6, 7, 8, 9, 10] else (7.4 if sides_s == 11 else (7.6 if sides_s in [1, 3] else 6.4))
+		var side_clip := Rect2i(20, 0, 8, 24) if sides_s == 10 else (Rect2i(20, 0, 8, 20) if sides_s == 11 else Rect2i(20, 0, 8, 16))
 		for sx: float in [-1.0, 1.0]:
 			_raster_quad(img, zbuf, sheets["hair"], head_xf, Vector3(sx * 4.08, 4.0, 0.0), Vector3.BACK * 8.0, Vector3.DOWN * 8.0, Vector3.RIGHT * sx, rs, model_rot, cam_rot, scale_px, origin_x, origin_y)
 			_raster_box(img, zbuf, sheets, "hair", "侧发", head_xf, Vector3(sx * 4.45, 7.6 - side_h * 0.5, 0.65), Vector3(1.55, side_h, 2.85), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, side_clip)
@@ -456,9 +456,9 @@ static func _raster_hair(
 		var rr := P.rect("hair", "后发")
 		rr.size.y = 16
 		_raster_quad(img, zbuf, sheets["hair"], head_xf, Vector3(0.0, 4.0, -4.08), Vector3.LEFT * 8.0, Vector3.DOWN * 8.0, Vector3.FORWARD, rr, model_rot, cam_rot, scale_px, origin_x, origin_y)
-		var rear_h := 9.8 if rear_s == 11 else (11.4 if rear_s in [1, 6, 7, 8, 9, 10] else (9.0 if rear_s in [2, 3] else 7.4))
-		var rear_w := 10.6 if rear_s in [7, 8, 9, 11] else (9.6 if rear_s == 0 else 8.8)
-		var rear_clip := Rect2i(32, 0, 16, 24) if rear_s == 11 else Rect2i(32, 0, 16, 16)
+		var rear_h := 9.8 if rear_s == 11 else (8.4 if rear_s == 12 else (11.4 if rear_s in [1, 6, 7, 8, 9, 10] else (9.0 if rear_s in [2, 3] else 7.4)))
+		var rear_w := 10.6 if rear_s in [7, 8, 9, 11] else (9.4 if rear_s == 12 else (9.6 if rear_s == 0 else 8.8))
+		var rear_clip := Rect2i(32, 0, 16, 24) if rear_s == 11 else (Rect2i(32, 0, 16, 19) if rear_s == 12 else Rect2i(32, 0, 16, 16))
 		_raster_box(img, zbuf, sheets, "hair", "后发", head_xf, Vector3(0.0, 7.9 - rear_h * 0.5, -4.85), Vector3(rear_w, rear_h, 2.05), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, rear_clip)
 		if rear_s == 11:
 			for sx: float in [-1.0, 1.0]:
@@ -503,6 +503,15 @@ static func _raster_hair(
 				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(-0.35, 9.85, 0.32), Vector3(1.18, 2.45, 1.12), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
 				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(-1.55, 11.35, 0.40), Vector3(2.05, 1.25, 1.08), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
 				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(-2.85, 10.75, 0.45), Vector3(1.22, 1.75, 1.04), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
+		13:
+			if not hide_crown:
+				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(-0.08, 9.15, 0.25), Vector3(0.86, 1.95, 0.86), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
+				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(0.76, 10.22, 0.28), Vector3(1.42, 0.88, 0.84), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
+				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(1.58, 9.95, 0.30), Vector3(0.88, 1.05, 0.82), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
+			for sx: float in [-1.0, 1.0]:
+				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(sx * 5.26, 4.92, -0.18), Vector3(1.68, 2.85, 1.65), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
+				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(sx * 5.90, 2.58, -0.32), Vector3(1.36, 2.72, 1.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
+				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(sx * 6.20, 1.05, -0.40), Vector3(1.04, 1.58, 1.04), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
 
 
 static func _raster_box(

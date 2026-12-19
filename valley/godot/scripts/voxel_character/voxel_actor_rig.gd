@@ -430,7 +430,7 @@ func get_head_top_m() -> float:
 			top_vox += 4.2
 		elif hat_id > 0:
 			top_vox += 2.6
-		elif int(book.settings.get("locks", 0)) in [2, 6, 7, 12]:
+		elif int(book.settings.get("locks", 0)) in [2, 6, 7, 12, 13]:
 			top_vox += 2.2
 	return top_vox * U * scale.y
 
@@ -660,6 +660,14 @@ func _build_bangs(parent: Node3D, style: int) -> void:
 				var t: String = "R" if sx < 0.0 else "L"
 				hair_box(parent, "WhaleCheekUp_%s" % t, Vector3(1.32, 4.25, 1.00), Rect2i(0 if sx < 0.0 else 14, 7, 2, 7), Vector3(sx * 3.74, 3.85, 4.08), Vector3(2.0, sx * 14.0, sx * 4.5), "front_side")
 				hair_box(parent, "WhaleCheekTip_%s" % t, Vector3(1.24, 2.55, 0.96), Rect2i(0 if sx < 0.0 else 14, 12, 2, 4), Vector3(sx * 3.52, 1.25, 4.06), Vector3(4.0, sx * 16.0, sx * 12.0), "front_side")
+		14: # 银羽尖刘海（轻盈羽毛碎刘海 + 眉间尖V发尖 + 修长贴颊包脸弧发，完美露出双瞳与白立领）
+			hair_box(parent, "SilverBangL", Vector3(2.5, 4.0, 0.96), Rect2i(0, 0, 5, 8), Vector3(-2.75, 6.00, 4.18), Vector3(-2.0, -7.0, 0.0))
+			hair_box(parent, "SilverBangMid", Vector3(3.0, 4.5, 1.02), Rect2i(5, 0, 6, 9), Vector3(0.0, 5.75, 4.26), Vector3(-3.0, 0.0, 0.0))
+			hair_box(parent, "SilverBangR", Vector3(2.5, 4.0, 0.96), Rect2i(11, 0, 5, 8), Vector3(2.75, 6.00, 4.18), Vector3(-2.0, 7.0, 0.0))
+			for sx: float in [-1.0, 1.0]:
+				var t: String = "R" if sx < 0.0 else "L"
+				hair_box(parent, "SilverCheekUp_%s" % t, Vector3(1.26, 4.35, 0.98), Rect2i(0 if sx < 0.0 else 14, 7, 2, 7), Vector3(sx * 3.72, 3.82, 4.08), Vector3(2.0, sx * 14.0, sx * 5.0), "front_side")
+				hair_box(parent, "SilverCheekTip_%s" % t, Vector3(1.16, 2.85, 0.94), Rect2i(0 if sx < 0.0 else 14, 12, 2, 4), Vector3(sx * 3.38, 0.95, 4.04), Vector3(5.0, sx * 18.0, sx * 15.0), "front_side")
 
 
 func _build_sides(parent: Node3D, style: int) -> void:
@@ -698,6 +706,9 @@ func _build_sides(parent: Node3D, style: int) -> void:
 				_lock(parent, "WhaleSideA_%s" % t, Vector3(1.55, 4.35, 3.85), Vector3(sx * 0.16, -2.12, -0.45), Vector3(2.0, 0.0, sx * -6.0))
 				_lock(parent, "WhaleSideB_%s" % t, Vector3(1.68, 3.85, 3.35), Vector3(sx * 0.65, -5.25, -0.78), Vector3(5.0, 0.0, sx * -15.0))
 				_lock(parent, "WhaleSideC_%s" % t, Vector3(1.55, 2.75, 2.75), Vector3(sx * 1.18, -7.45, -0.95), Vector3(7.0, 0.0, sx * -24.0))
+			11: # 银羽锁骨侧（修长轻盈齐锁骨内扣侧发，干净利落露出雾蓝短盖肩袖与露臂袖套）
+				_lock(parent, "SilverSideA_%s" % t, Vector3(1.38, 4.35, 3.65), Vector3(sx * 0.06, -2.10, -0.35), Vector3(1.0, 0.0, sx * -3.0))
+				_lock(parent, "SilverSideB_%s" % t, Vector3(1.22, 3.35, 2.55), Vector3(sx * -0.22, -5.25, 0.28), Vector3(3.0, 0.0, sx * 12.0))
 
 
 func _build_rear(parent: Node3D, style: int) -> void:
@@ -803,6 +814,14 @@ func _build_rear(parent: Node3D, style: int) -> void:
 				var t: String = "R" if sx < 0.0 else "L"
 				_lock(parent, "WhaleBillow_%s" % t, Vector3(1.95, 4.15, 1.95), Vector3(sx * 4.48, 0.35, -3.65), Vector3(7.0, sx * -18.0, sx * -20.0))
 				_lock(parent, "WhaleBillowTip_%s" % t, Vector3(1.75, 2.45, 1.72), Vector3(sx * 5.05, -1.65, -3.75), Vector3(4.5, sx * -20.0, sx * -26.0))
+		12: # 银羽齐肩卷（清透层次感齐肩银发，干净收于肩背处完整露出新中式旗袍与裙摆）
+			var xs12: Array[float] = [-2.95, -1.48, 0.0, 1.48, 2.95]
+			var zs12: Array[float] = [-4.15, -4.50, -4.64, -4.50, -4.15]
+			var rzs12: Array[float] = [8.0, 4.0, 0.0, -4.0, -8.0]
+			for i in 5:
+				var mid_ext := 0.55 if i == 2 else (0.25 if i in [1, 3] else 0.0)
+				_lock(parent, "SilverRearA_%d" % i, Vector3(2.02, 4.65, 2.08), Vector3(xs12[i], 3.55, zs12[i]), Vector3(3.5, 0.0, rzs12[i]))
+				_lock(parent, "SilverRearB_%d" % i, Vector3(1.88, 3.45 + mid_ext, 1.90), Vector3(xs12[i] * 1.08, -0.15 - mid_ext * 0.35, zs12[i] - 0.18), Vector3(7.0, 0.0, rzs12[i] * 1.25))
 
 
 func build_hair(part: String) -> void:
@@ -1255,6 +1274,15 @@ func locks(id: int) -> void:
 			lock_block("Ahoge", Vector3(1.18, 2.45, 1.12), Vector3(-0.35, 9.85, 0.32), Vector3(-8.0, 0.0, 22.0))
 			lock_block("AhogeArc", Vector3(2.05, 1.25, 1.08), Vector3(-1.55, 11.35, 0.40), Vector3(-8.0, 0.0, 14.0))
 			lock_block("AhogeTip", Vector3(1.22, 1.75, 1.04), Vector3(-2.85, 10.75, 0.45), Vector3(-6.0, 0.0, -34.0))
+		13: # 呆毛短双尾（发顶优雅向右弯弧细呆毛 + 两侧轻盈外扬高位短双马尾）
+			lock_block("Ahoge", Vector3(0.86, 1.95, 0.86), Vector3(-0.08, 9.15, 0.25), Vector3(-6.0, 0.0, -16.0))
+			lock_block("AhogeArc", Vector3(1.42, 0.88, 0.84), Vector3(0.76, 10.22, 0.28), Vector3(-6.0, 0.0, -24.0))
+			lock_block("AhogeTip", Vector3(0.88, 1.05, 0.82), Vector3(1.58, 9.95, 0.30), Vector3(-4.0, 0.0, 38.0))
+			for sxt: float in [-1.0, 1.0]:
+				var stt: String = "R" if sxt < 0.0 else "L"
+				lock_block("ShortTwinA_%s" % stt, Vector3(1.68, 2.85, 1.65), Vector3(sxt * 5.26, 4.92, -0.18), Vector3(4.0, 0.0, sxt * -26.0))
+				lock_block("ShortTwinB_%s" % stt, Vector3(1.36, 2.72, 1.34), Vector3(sxt * 5.90, 2.58, -0.32), Vector3(5.0, 0.0, sxt * -14.0))
+				lock_block("ShortTwinTip_%s" % stt, Vector3(1.04, 1.58, 1.04), Vector3(sxt * 6.20, 1.05, -0.40), Vector3(4.0, 0.0, sxt * -24.0))
 
 
 func _rebuild_accessory_slots(glasses_id: String, clip_id: String, clip_dye: String = "") -> void:

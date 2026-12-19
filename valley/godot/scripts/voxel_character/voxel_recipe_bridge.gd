@@ -46,6 +46,7 @@ const OUTFIT_ID_TO_TOP: Dictionary = {
 	"dress_maid": 15,
 	"wetsuit_stripe": 16,
 	"wetsuit_leaf": 17,
+	"dress_silver_rose": 21,
 }
 
 # Full-set outfits that imply a signature skirt/bottom & shoes when unset (never overrides explicit empty back/bottom unequip!)
@@ -59,13 +60,14 @@ const OUTFIT_SIGNATURE_EXTRAS: Dictionary = {
 	"dress_maid": {"bottom": 11, "back": 4, "shoes": 7},
 	"dress_whale": {"bottom": 12, "shoes": 9},
 	"dress_whale_maid": {"bottom": 12, "back": 8, "shoes": 9},
-	"wetsuit_stripe": {"bottom": 13},
-	"wetsuit_leaf": {"bottom": 13},
+	"dress_silver_rose": {"bottom": 13, "shoes": 11},
+	"wetsuit_stripe": {"bottom": 14},
+	"wetsuit_leaf": {"bottom": 14},
 }
 
-# Bottom ID -> VoxelPatterns bottom index (0..13)
+# Bottom ID -> VoxelPatterns bottom index (0..14)
 const BOTTOM_ID_TO_VOXEL: Dictionary = {
-	"": 13,
+	"": 14,
 	"skirt_pleated": 0,
 	"pants_short": 1,
 	"pants_long": 2,
@@ -79,9 +81,10 @@ const BOTTOM_ID_TO_VOXEL: Dictionary = {
 	"skirt_lady": 10,
 	"skirt_maid": 11,
 	"skirt_whale_maid": 12,
+	"skirt_silver_rose": 13,
 }
 
-# Shoes ID -> VoxelPatterns shoes index (0..11)
+# Shoes ID -> VoxelPatterns shoes index (0..12)
 const SHOES_ID_TO_VOXEL: Dictionary = {
 	"": 0,
 	"shoes_boots": 0,
@@ -95,10 +98,11 @@ const SHOES_ID_TO_VOXEL: Dictionary = {
 	"shoes_lace_boots": 7,
 	"shoes_heels": 8,
 	"shoes_whale_maid": 9,
-	"shoes_barefoot": 11,
+	"shoes_silver_rose": 11,
+	"shoes_barefoot": 12,
 }
 
-# Hat ID -> VoxelPatterns hat index (0..17)
+# Hat ID -> VoxelPatterns hat index (0..18)
 const HAT_ID_TO_VOXEL: Dictionary = {
 	"": 0,
 	"beret_clover": 1,
@@ -123,6 +127,7 @@ const HAT_ID_TO_VOXEL: Dictionary = {
 	"lion_dance_hood": 16,
 	"hat_lion_dance_hood": 16,
 	"hat_whale_maid": 17,
+	"hat_silver_rose": 18,
 }
 
 # Back ID -> VoxelPatterns back index (0..7)
@@ -143,21 +148,21 @@ const TOP_TO_OUTFIT_ID: Array[String] = [
 	"coat_school", "tee_stripe", "hoodie_casual", "coat_post", "dress_sundress",
 	"vest_shirt", "top_long_tee", "top_sailor", "top_puff_blouse", "top_trench", "top_halter",
 	"dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid",
-	"wetsuit_stripe", "wetsuit_leaf", "dress_whale_maid", "", "coat_check", "",
+	"wetsuit_stripe", "wetsuit_leaf", "dress_whale_maid", "", "coat_check", "dress_silver_rose", "",
 ]
 const BOTTOM_TO_ID: Array[String] = [
 	"skirt_pleated", "pants_short", "pants_long", "skirt_midi", "skirt_cake", "pants_wide", "skirt_floor",
-	"skirt_starcat", "skirt_scholar", "skirt_dragon", "skirt_lady", "skirt_maid", "skirt_whale_maid", "",
+	"skirt_starcat", "skirt_scholar", "skirt_dragon", "skirt_lady", "skirt_maid", "skirt_whale_maid", "skirt_silver_rose", "",
 ]
 const SHOES_TO_ID: Array[String] = [
 	"shoes_boots", "shoes_canvas", "shoes_sandals", "shoes_maryjane", "shoes_mid_boots",
-	"shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels", "shoes_whale_maid", "shoes_rain", "shoes_barefoot",
+	"shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels", "shoes_whale_maid", "shoes_rain", "shoes_silver_rose", "shoes_barefoot",
 ]
 const HAT_TO_ID: Array[String] = [
 	"", "beret_clover", "cap_casual", "hat_straw", "hat_cat_basic",
 	"band_lace", "hat_beanie", "hat_wizard",
 	"hat_starcat", "hat_sunflower_bow", "hat_dragon_horns", "hat_lady_bonnet", "hat_maid_mask",
-	"bopper_star", "bopper_heart", "nye_silk_top", "lion_dance_hood", "hat_whale_maid",
+	"bopper_star", "bopper_heart", "nye_silk_top", "lion_dance_hood", "hat_whale_maid", "hat_silver_rose",
 ]
 const BACK_TO_ID: Array[String] = [
 	"", "back_cat_tail", "back_dragon_wings", "back_dragon_set",
@@ -468,6 +473,20 @@ static func book_for_builtin(char_id: String) -> PaintBook:
 			book.settings["back"] = 8
 			book.settings["pin"] = 0
 			book.settings["ratio"] = 3
+			book.rebuild()
+		"silver_rose":
+			book.dye = Color("edf0f8")
+			book.settings["bangs"] = 14
+			book.settings["sides"] = 11
+			book.settings["rear"] = 12
+			book.settings["locks"] = 13
+			book.settings["top"] = 21
+			book.settings["bottom"] = 13
+			book.settings["shoes"] = 11
+			book.settings["hat"] = 18
+			book.settings["back"] = 0
+			book.settings["pin"] = 0
+			book.settings["ratio"] = 4
 			book.rebuild()
 		"asya":
 			book.dye = Color("8c4e36")

@@ -293,7 +293,7 @@ func equip_garment(slot: String, garment_id: String, dye_idx: int = 0) -> Dictio
 		return {"ok": false, "reason": "not_owned"}
 	equipped[slot] = garment_id
 	equipped_variant[slot] = dv
-	if garment_id in ["canvas_dress", "dress_sundress", "dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid", "coat_clover", "dress_whale_maid"]:
+	if garment_id in ["canvas_dress", "dress_sundress", "dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid", "coat_clover", "dress_whale_maid", "dress_silver_rose"]:
 		equipped["bottom"] = ""
 		equipped_variant["bottom"] = 0
 	if garment_id not in ["canvas_tee", "canvas_dress", "canvas_coat", "canvas_cap", "beret_clover"]:

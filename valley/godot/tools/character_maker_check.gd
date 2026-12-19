@@ -72,13 +72,15 @@ func _check_voxel_core(reg: ValleyCharacterRegistry) -> void:
 				has_green_clover = true
 	check(not has_green_clover, "no green clover baked on default face")
 	check(P.RATIOS.size() == 6 and is_equal_approx(P.RATIOS[0], 1.0) and is_equal_approx(P.RATIOS[5], 1.25), "ratio range 1:1.00..1:1.25 (6 steps)")
-	check(P.PRESETS.size() == 7, "7 character presets (Maimai + 6 reference characters incl. Whale Maid)")
-	check(P.OPTIONS["bangs"].size() >= 15 and P.OPTIONS["sides"].size() >= 12 and P.OPTIONS["rear"].size() >= 13 and P.OPTIONS["locks"].size() >= 13, "expanded modular hair options incl. Whale Wave")
-	check(P.OPTIONS["top"].size() >= 20 and P.OPTIONS["bottom"].size() >= 14 and P.OPTIONS["shoes"].size() >= 11 and P.OPTIONS["hat"].size() >= 18 and P.OPTIONS["back"].size() >= 9, "expanded wardrobe + back layer counts incl. Whale Maid")
+	check(P.PRESETS.size() == 8, "8 character presets (Maimai + 7 reference characters incl. Whale Maid & Silver Rose)")
+	check(P.OPTIONS["bangs"].size() >= 16 and P.OPTIONS["sides"].size() >= 13 and P.OPTIONS["rear"].size() >= 14 and P.OPTIONS["locks"].size() >= 14, "expanded modular hair options incl. Whale Wave & Silver Rose")
+	check(P.OPTIONS["top"].size() >= 23 and P.OPTIONS["bottom"].size() >= 15 and P.OPTIONS["shoes"].size() >= 13 and P.OPTIONS["hat"].size() >= 19 and P.OPTIONS["back"].size() >= 9, "expanded wardrobe + back layer counts incl. Whale Maid & Silver Rose")
 
-	# 1b. Builtin whale + v3->v4 legacy empty-slot migration
+	# 1b. Builtin whale / silver_rose + v3/v5->v6 legacy empty-slot migration
 	var whale_book := Bridge.book_for_builtin("whale")
 	check(int(whale_book.settings["top"]) == 18 and int(whale_book.settings["bottom"]) == 12 and int(whale_book.settings["hat"]) == 17 and int(whale_book.settings["back"]) == 8 and int(whale_book.settings["shoes"]) == 9 and int(whale_book.settings["locks"]) == 12, "builtin whale uses full Whale Maid voxel set")
+	var rose_book := Bridge.book_for_builtin("silver_rose")
+	check(int(rose_book.settings["bangs"]) == 14 and int(rose_book.settings["sides"]) == 11 and int(rose_book.settings["rear"]) == 12 and int(rose_book.settings["locks"]) == 13 and int(rose_book.settings["top"]) == 21 and int(rose_book.settings["bottom"]) == 13 and int(rose_book.settings["hat"]) == 18 and int(rose_book.settings["shoes"]) == 11 and int(rose_book.settings["back"]) == 0, "builtin silver_rose uses full Silver Rose Qipao voxel set")
 	var v3_legacy := Book.new()
 	check(v3_legacy.from_voxel_dict({"v": 3, "settings": {"bangs": 13, "sides": 10, "rear": 11, "top": 18, "bottom": 12, "shoes": 9}}), "v3 legacy empty-slot voxel dict parses cleanly")
 	check(
@@ -89,6 +91,17 @@ func _check_voxel_core(reg: ValleyCharacterRegistry) -> void:
 		and int(v3_legacy.settings["bottom"]) == int(P.Wardrobe.EMPTY["bottom"])
 		and int(v3_legacy.settings["shoes"]) == int(P.Wardrobe.EMPTY["shoes"]),
 		"v3 legacy empty indices migrate losslessly to current empty indices"
+	)
+	var v5_legacy := Book.new()
+	check(v5_legacy.from_voxel_dict({"v": 5, "settings": {"bangs": 14, "sides": 11, "rear": 12, "top": 21, "bottom": 13, "shoes": 11}}), "v5 legacy empty-slot voxel dict parses cleanly")
+	check(
+		int(v5_legacy.settings["bangs"]) == (P.OPTIONS["bangs"] as Array).size() - 1
+		and int(v5_legacy.settings["sides"]) == (P.OPTIONS["sides"] as Array).size() - 1
+		and int(v5_legacy.settings["rear"]) == (P.OPTIONS["rear"] as Array).size() - 1
+		and int(v5_legacy.settings["top"]) == int(P.Wardrobe.EMPTY["top"])
+		and int(v5_legacy.settings["bottom"]) == int(P.Wardrobe.EMPTY["bottom"])
+		and int(v5_legacy.settings["shoes"]) == int(P.Wardrobe.EMPTY["shoes"]),
+		"v5 legacy empty indices migrate losslessly to current empty indices"
 	)
 
 	# 2. Preset switching preserves custom face & skin

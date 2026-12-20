@@ -4399,9 +4399,9 @@ func _build_articulated_fish_shadow(sh_sz: int) -> Node3D:
 	## graceful swept pectoral fins (sizes 4..7), articulated crescent caudal tail on TailPivot (-Z),
 	## and curved protruding dorsal fin breaking the water surface for Shadow Size 7 (Sharks)!
 	var fn := Node3D.new()
-	var sc := 1.24 + float(sh_sz - 1) * 0.27
-	var col_sh := Color(0.04, 0.09, 0.17, 0.96)
-	var col_fin := Color(0.07, 0.14, 0.24, 0.90)
+	var sc := 0.88 + float(sh_sz - 1) * 0.18
+	var col_sh := Color(0.04, 0.11, 0.17, 0.38)
+	var col_fin := Color(0.06, 0.14, 0.21, 0.26)
 
 	# Smooth organic tapered teardrop fish body (+Z = rounded snout, -Z = narrow tail stalk)
 	var body_pts := [

@@ -18,8 +18,13 @@ const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd"
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const ValleyFishGenScript = preload("res://scripts/valley_fish_generator.gd")
 
-const MAX_ACTIVE_SHADOWS: int = 8
-const MIN_SHADOW_SPACING_CELLS: float = 2.8
+const MAX_ACTIVE_SHADOWS: int = 4
+const MIN_SHADOW_SPACING_CELLS: float = 6.5
+const MAX_LOCAL_SHADOWS_PER_VIEW: int = 2
+const DAILY_SPAWN_CAP: int = 20
+const TOUR_SPAWN_CAP: int = 10
+const CATCH_SPOT_COOLDOWN_S: float = 28.0
+const CATCH_SPOT_COOLDOWN_RADIUS_M: float = 8.0
 const VISION_RADIUS_M: float = 7.6
 const VISION_COS_MIN: float = -0.18 # Generous front/side awareness (~100 deg half-cone)
 const SPLASH_NOTICE_RADIUS_M: float = 4.20 # Bobber splash near a fish quickly gets attention
@@ -89,6 +94,10 @@ var cast_streak: int = 0
 var best_cast_streak: int = 0
 var _spawn_seq: int = 0
 var _tick_seq: int = 0
+var daily_spawn_day_key: int = -1
+var daily_spawn_count: int = 0 # Persisted count of natural home-island fish consumed (caught/escaped/scared) today
+var tour_spawn_count: int = 0 # Count of natural Mystery Tour fish consumed on current tour
+var _active_on_tour: bool = false
 var _fish_gen: ValleyFishGenScript = null
 
 
@@ -125,12 +134,58 @@ func reset_runtime() -> void:
 	fleeing_shadows.clear()
 	_last_catch_pos = Vector3.INF
 	_last_catch_cooldown = 0.0
+	daily_spawn_day_key = -1
+	daily_spawn_count = 0
+	tour_spawn_count = 0
+	_active_on_tour = false
 	cancel_cast()
+
+
+func active_natural_shadow_count() -> int:
+	var cnt := 0
+	for sv in active_shadows.values():
+		if not bool((sv as Dictionary).get("from_bait", false)):
+			cnt += 1
+	return cnt
+
+
+func _record_shadow_consumed(sh: Dictionary) -> void:
+	if sh.is_empty() or bool(sh.get("from_bait", false)):
+		return
+	if _active_on_tour:
+		tour_spawn_count += 1
+	else:
+		daily_spawn_count += 1
+
+
+func sync_daily_quota(day_key: int, persisted_day_key: int = -1, persisted_count: int = 0) -> void:
+	if day_key < 0:
+		return
+	if persisted_day_key == day_key:
+		if daily_spawn_day_key != day_key:
+			daily_spawn_day_key = day_key
+			daily_spawn_count = maxi(0, persisted_count)
+		else:
+			daily_spawn_count = maxi(daily_spawn_count, maxi(0, persisted_count))
+	elif daily_spawn_day_key != day_key:
+		daily_spawn_day_key = day_key
+		daily_spawn_count = 0
+
+
+func remaining_daily_spawns(day_key: int, on_tour: bool = false) -> int:
+	var live_nat := active_natural_shadow_count()
+	if on_tour:
+		return maxi(0, TOUR_SPAWN_CAP - (tour_spawn_count + live_nat))
+	if day_key < 0:
+		return maxi(0, DAILY_SPAWN_CAP - live_nat)
+	if daily_spawn_day_key != day_key:
+		return maxi(0, DAILY_SPAWN_CAP - live_nat)
+	return maxi(0, DAILY_SPAWN_CAP - (daily_spawn_count + live_nat))
 
 
 static func shadow_snout_length_m(sh_sz: int) -> float:
 	## Exact world-space nose tip offset (+Z) of _build_articulated_fish_shadow(sh_sz).
-	var sc := 1.24 + float(clampi(sh_sz, 1, 7) - 1) * 0.27
+	var sc := 0.88 + float(clampi(sh_sz, 1, 7) - 1) * 0.18
 	return 0.56 * sc
 
 
@@ -260,10 +315,16 @@ func refresh_nearby_shadows(
 	hour: int,
 	is_raining: bool,
 	world_seed: int,
-	keep_cell: Vector2i = Vector2i(-1, -1)
+	keep_cell: Vector2i = Vector2i(-1, -1),
+	day_key: int = -1,
+	on_tour: bool = false
 ) -> void:
 	if tile_map == null or db == null:
 		return
+	_active_on_tour = on_tour
+	if day_key >= 0 and not on_tour and daily_spawn_day_key != day_key:
+		daily_spawn_day_key = day_key
+		daily_spawn_count = 0
 	var has_cam := (keep_cell.x >= 0)
 	var drop_uids: Array[String] = []
 	var near_player_cnt := 0
@@ -277,20 +338,20 @@ func refresh_nearby_shadows(
 		var sc: Vector2i = sd["cell"] as Vector2i
 		var d_player := Vector2(float(sc.x - player_cell.x), float(sc.y - player_cell.y)).length()
 		var d_cam := Vector2(float(sc.x - keep_cell.x), float(sc.y - keep_cell.y)).length() if has_cam else 999.0
-		if d_player > 19.0 and ((not has_cam) or d_cam > 19.0):
+		if d_player > 22.0 and ((not has_cam) or d_cam > 22.0):
 			drop_uids.append(String(uid))
 		else:
-			if d_player <= 10.5:
+			if d_player <= 12.0:
 				near_player_cnt += 1
-			if has_cam and d_cam <= 10.5:
+			if has_cam and d_cam <= 12.0:
 				near_cam_cnt += 1
 	for d in drop_uids:
 		active_shadows.erase(d)
 
-	# Recycle faraway shadows (>13 tiles from BOTH player and camera) whenever local water has <3 visible shadows,
-	# even before reaching MAX_ACTIVE_SHADOWS — prevents walking along a shoreline and leaving all fish 30-140m behind!
-	var need_local_recycle := (near_player_cnt < 3) or (has_cam and near_cam_cnt < 3)
-	if need_local_recycle and active_shadows.size() >= 4:
+	# Gently relocate at most 1 faraway uncaught shadow (>18 tiles from BOTH player & camera) when arriving at dry water;
+	# erasing an uncaught shadow frees a live slot without incrementing daily_spawn_count!
+	var need_local_relocate := (near_player_cnt == 0) or (has_cam and near_cam_cnt == 0)
+	if need_local_relocate and active_shadows.size() >= 2:
 		var far_cands: Array[Dictionary] = []
 		for uid in active_shadows.keys():
 			if uid == hooked_shadow_uid:
@@ -300,19 +361,23 @@ func refresh_nearby_shadows(
 			var d_p := Vector2(float(sc.x - player_cell.x), float(sc.y - player_cell.y)).length()
 			var d_c := Vector2(float(sc.x - keep_cell.x), float(sc.y - keep_cell.y)).length() if has_cam else d_p
 			var d_min := minf(d_p, d_c)
-			if d_min > 13.0:
+			if d_min > 18.0:
 				far_cands.append({"uid": String(uid), "d": d_min})
 		far_cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["d"]) > float(b["d"]))
-		var max_rec := mini(3, far_cands.size())
-		for ri in range(max_rec):
-			active_shadows.erase(String(far_cands[ri]["uid"]))
+		if not far_cands.is_empty():
+			active_shadows.erase(String(far_cands[0]["uid"]))
 
 	if active_shadows.size() >= MAX_ACTIVE_SHADOWS:
 		return
 
+	var fresh_quota := remaining_daily_spawns(day_key, on_tour)
+	var allowed_total := mini(MAX_ACTIVE_SHADOWS - active_shadows.size(), fresh_quota)
+	if allowed_total <= 0:
+		return
+
 	var rng := IsleRngScript.for_stream(world_seed, "fish_spawn", _spawn_seq + month * 100 + hour + player_cell.x * 13 + player_cell.y * 7)
 	var origins: Array[Vector2i] = []
-	var cam_far := has_cam and Vector2(float(keep_cell.x - player_cell.x), float(keep_cell.y - player_cell.y)).length() > 10.0
+	var cam_far := has_cam and Vector2(float(keep_cell.x - player_cell.x), float(keep_cell.y - player_cell.y)).length() > 12.0
 	if cam_far:
 		if near_cam_cnt < near_player_cnt:
 			origins = [keep_cell, player_cell]
@@ -322,20 +387,22 @@ func refresh_nearby_shadows(
 		origins = [player_cell]
 
 	var added := 0
-	var max_add := 5 if (near_player_cnt == 0 or (has_cam and near_cam_cnt == 0)) else (4 if active_shadows.size() < 5 else 2)
+	var max_add := mini(allowed_total, 1)
 
 	for origin in origins:
 		if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= max_add:
 			break
-		# Pass 1: tight visible shoreline ring (±9 tiles = ±18m) so castable fish appear immediately on screen!
-		for _attempt in range(64):
-			if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= max_add:
+		if count_shadows_near(origin, 12.0) >= MAX_LOCAL_SHADOWS_PER_VIEW:
+			continue
+		# Pass 1: shoreline-accessible water within visible reach (±10 tiles), keeping wide spacing (>=6.5 tiles)
+		for _attempt in range(56):
+			if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= max_add or count_shadows_near(origin, 12.0) >= MAX_LOCAL_SHADOWS_PER_VIEW:
 				break
-			var cx := origin.x + rng.randi_range(-9, 9)
-			var cz := origin.y + rng.randi_range(-9, 9)
+			var cx := origin.x + rng.randi_range(-10, 10)
+			var cz := origin.y + rng.randi_range(-10, 10)
 			if cx < 2 or cx > IsleTileMapScript.WIDTH - 3 or cz < 2 or cz > IsleTileMapScript.HEIGHT - 3:
 				continue
-			if Vector2(float(cx - origin.x), float(cz - origin.y)).length() < 1.6:
+			if Vector2(float(cx - origin.x), float(cz - origin.y)).length() < 2.6:
 				continue
 			var c := Vector2i(cx, cz)
 			if detect_water_habitat(tile_map, c).is_empty():
@@ -344,23 +411,23 @@ func refresh_nearby_shadows(
 				continue
 			if _last_catch_cooldown > 0.0 and _last_catch_pos.is_finite():
 				var cw := tile_map.cell_center_world(cx, cz)
-				if Vector2(cw.x - _last_catch_pos.x, cw.z - _last_catch_pos.z).length() < 3.6:
+				if Vector2(cw.x - _last_catch_pos.x, cw.z - _last_catch_pos.z).length() < CATCH_SPOT_COOLDOWN_RADIUS_M:
 					continue
 			if _has_shadow_near(c, MIN_SHADOW_SPACING_CELLS):
 				continue
 			if not spawn_shadow_at(c, tile_map, db, hemisphere, month, hour, is_raining, world_seed).is_empty():
 				added += 1
 
-		# Pass 2: medium shoreline ring (±13 tiles) if tight ring had sparse nearby water
-		if added < 3 and active_shadows.size() < MAX_ACTIVE_SHADOWS:
-			for _attempt_m in range(48):
-				if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= max_add:
+		# Pass 2: wider shoreline ring (±14 tiles) if immediate shore had no room
+		if added < max_add and count_shadows_near(origin, 12.0) < MAX_LOCAL_SHADOWS_PER_VIEW and active_shadows.size() < MAX_ACTIVE_SHADOWS:
+			for _attempt_m in range(40):
+				if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= max_add or count_shadows_near(origin, 12.0) >= MAX_LOCAL_SHADOWS_PER_VIEW:
 					break
-				var cxm := origin.x + rng.randi_range(-13, 13)
-				var czm := origin.y + rng.randi_range(-13, 13)
+				var cxm := origin.x + rng.randi_range(-14, 14)
+				var czm := origin.y + rng.randi_range(-14, 14)
 				if cxm < 2 or cxm > IsleTileMapScript.WIDTH - 3 or czm < 2 or czm > IsleTileMapScript.HEIGHT - 3:
 					continue
-				if Vector2(float(cxm - origin.x), float(czm - origin.y)).length() < 1.8:
+				if Vector2(float(cxm - origin.x), float(czm - origin.y)).length() < 2.6:
 					continue
 				var cm := Vector2i(cxm, czm)
 				if detect_water_habitat(tile_map, cm).is_empty():
@@ -369,27 +436,31 @@ func refresh_nearby_shadows(
 					continue
 				if _last_catch_cooldown > 0.0 and _last_catch_pos.is_finite():
 					var cwm := tile_map.cell_center_world(cxm, czm)
-					if Vector2(cwm.x - _last_catch_pos.x, cwm.z - _last_catch_pos.z).length() < 3.6:
+					if Vector2(cwm.x - _last_catch_pos.x, cwm.z - _last_catch_pos.z).length() < CATCH_SPOT_COOLDOWN_RADIUS_M:
 						continue
 				if _has_shadow_near(cm, MIN_SHADOW_SPACING_CELLS):
 					continue
 				if not spawn_shadow_at(cm, tile_map, db, hemisphere, month, hour, is_raining, world_seed).is_empty():
 					added += 1
 
-		# Pass 3: open-water fallback if viewing deep lake / ocean without shore cells in range
-		if added < 2 and active_shadows.size() < 5:
-			for _attempt2 in range(36):
-				if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= 3:
+		# Pass 3: open-water fallback when viewing deep lake / sea with zero nearby shadows
+		if added == 0 and count_shadows_near(origin, 12.0) == 0 and active_shadows.size() < MAX_ACTIVE_SHADOWS:
+			for _attempt2 in range(30):
+				if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= 1:
 					break
 				var cx2 := origin.x + rng.randi_range(-12, 12)
 				var cz2 := origin.y + rng.randi_range(-12, 12)
 				if cx2 < 2 or cx2 > IsleTileMapScript.WIDTH - 3 or cz2 < 2 or cz2 > IsleTileMapScript.HEIGHT - 3:
 					continue
-				if Vector2(float(cx2 - origin.x), float(cz2 - origin.y)).length() < 1.8:
+				if Vector2(float(cx2 - origin.x), float(cz2 - origin.y)).length() < 2.6:
 					continue
 				var c2 := Vector2i(cx2, cz2)
 				if detect_water_habitat(tile_map, c2).is_empty():
 					continue
+				if _last_catch_cooldown > 0.0 and _last_catch_pos.is_finite():
+					var cw2 := tile_map.cell_center_world(cx2, cz2)
+					if Vector2(cw2.x - _last_catch_pos.x, cw2.z - _last_catch_pos.z).length() < CATCH_SPOT_COOLDOWN_RADIUS_M:
+						continue
 				if _has_shadow_near(c2, MIN_SHADOW_SPACING_CELLS):
 					continue
 				if not spawn_shadow_at(c2, tile_map, db, hemisphere, month, hour, is_raining, world_seed).is_empty():
@@ -514,6 +585,8 @@ func scatter_bait(
 		active_shadows.erase(cid)
 	var p_world := tile_map.cell_center_world(player_cell.x, player_cell.y)
 	var sh := spawn_shadow_at(target_water, tile_map, db, hemisphere, month, hour, is_raining, world_seed, p_world)
+	if not sh.is_empty():
+		sh["from_bait"] = true
 	return {"ok": not sh.is_empty(), "shadow": sh, "cell": target_water}
 
 
@@ -531,7 +604,11 @@ func scare_fish_near(world_pos: Vector3, is_running: bool) -> int:
 			scared.append(String(uid))
 	for uid in scared:
 		if active_shadows.has(uid):
-			_push_fleeing_shadow(active_shadows[uid] as Dictionary, world_pos)
+			var sh_sc := active_shadows[uid] as Dictionary
+			_record_shadow_consumed(sh_sc)
+			_last_catch_pos = sh_sc.get("world_pos", world_pos) as Vector3
+			_last_catch_cooldown = CATCH_SPOT_COOLDOWN_S
+			_push_fleeing_shadow(sh_sc, world_pos)
 		if uid == hooked_shadow_uid:
 			cancel_cast()
 		active_shadows.erase(uid)
@@ -1097,8 +1174,12 @@ func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int
 	if cast_state == "biting":
 		var escaped_uid := hooked_shadow_uid
 		if active_shadows.has(escaped_uid):
-			_push_fleeing_shadow(active_shadows[escaped_uid] as Dictionary, cast_bobber_pos)
+			var sh_esc := active_shadows[escaped_uid] as Dictionary
+			_record_shadow_consumed(sh_esc)
+			_push_fleeing_shadow(sh_esc, cast_bobber_pos)
 		active_shadows.erase(escaped_uid)
+		_last_catch_pos = cast_bobber_pos
+		_last_catch_cooldown = CATCH_SPOT_COOLDOWN_S
 		cast_streak = 0
 		cancel_cast()
 		return {"event": "escaped"}
@@ -1124,8 +1205,15 @@ func reel_in(
 	if cast_state != "biting":
 		# Early pull startles the interested fish & resets Cast Master streak!
 		if active_shadows.has(hooked_shadow_uid):
-			_push_fleeing_shadow(active_shadows[hooked_shadow_uid] as Dictionary, cast_bobber_pos)
+			var sh_early := active_shadows[hooked_shadow_uid] as Dictionary
+			_record_shadow_consumed(sh_early)
+			_push_fleeing_shadow(sh_early, cast_bobber_pos)
+			if critterpedia != null and not _active_on_tour and daily_spawn_day_key >= 0:
+				critterpedia.daily_fish_spawn_day_key = daily_spawn_day_key
+				critterpedia.daily_fish_spawn_count = daily_spawn_count
 		active_shadows.erase(hooked_shadow_uid)
+		_last_catch_pos = cast_bobber_pos
+		_last_catch_cooldown = CATCH_SPOT_COOLDOWN_S
 		cast_streak = 0
 		cancel_cast()
 		return {"ok": false, "reason": "pulled_too_early", "escaped": true}
@@ -1133,6 +1221,10 @@ func reel_in(
 	var caught_uid := hooked_shadow_uid
 	var sh: Dictionary = active_shadows.get(caught_uid, {}) as Dictionary
 	var catch_pos := cast_bobber_pos
+	_record_shadow_consumed(sh)
+	if critterpedia != null and not _active_on_tour and daily_spawn_day_key >= 0:
+		critterpedia.daily_fish_spawn_day_key = daily_spawn_day_key
+		critterpedia.daily_fish_spawn_count = daily_spawn_count
 	active_shadows.erase(caught_uid)
 	if not fleeing_shadows.is_empty():
 		var cleaned_flee: Array[Dictionary] = []
@@ -1141,7 +1233,7 @@ func reel_in(
 				cleaned_flee.append(fs)
 		fleeing_shadows = cleaned_flee
 	_last_catch_pos = catch_pos
-	_last_catch_cooldown = 4.0
+	_last_catch_cooldown = CATCH_SPOT_COOLDOWN_S
 	cancel_cast()
 	if sh.is_empty():
 		return {"ok": false, "reason": "no_fish"}

@@ -8,10 +8,14 @@ const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd"
 const VARIANT_IDS: Array[String] = ["classic", "amber_sheen", "sakura_tint", "midnight_gleam"]
 
 var entries: Dictionary = {} # critter_id -> {category, count, first_date, max_cm, donated, variants: Array[String]}
+var daily_fish_spawn_day_key: int = -1
+var daily_fish_spawn_count: int = 0
 
 
 func reset_fresh(_seed: int = 0) -> void:
 	entries.clear()
+	daily_fish_spawn_day_key = -1
+	daily_fish_spawn_count = 0
 
 
 func has_caught(critter_id: String) -> bool:
@@ -113,11 +117,18 @@ func mark_donated(critter_id: String, category: String = "") -> void:
 
 
 func to_dict() -> Dictionary:
-	return {"_v": 1, "entries": entries.duplicate(true)}
+	return {
+		"_v": 1,
+		"entries": entries.duplicate(true),
+		"daily_fish_spawn_day_key": daily_fish_spawn_day_key,
+		"daily_fish_spawn_count": daily_fish_spawn_count,
+	}
 
 
 func from_dict(d: Dictionary) -> void:
 	entries.clear()
+	daily_fish_spawn_day_key = int(d.get("daily_fish_spawn_day_key", -1))
+	daily_fish_spawn_count = maxi(0, int(d.get("daily_fish_spawn_count", 0)))
 	var raw := d.get("entries", {}) as Dictionary
 	for k in raw.keys():
 		if raw[k] is Dictionary:

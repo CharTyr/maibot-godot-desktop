@@ -432,6 +432,9 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	var open_res := session.open_or_create(slot, seed_v)
 	if not bool(open_res.get("ok", false)):
 		return open_res
+	_fishing_quota_world_id = session.world_id
+	if fishing != null and clock != null and critterpedia != null:
+		fishing.sync_daily_quota(clock.get_current_day_key(), critterpedia.daily_fish_spawn_day_key, critterpedia.daily_fish_spawn_count)
 
 	var is_new := bool(open_res.get("is_new", false))
 	if sim_utc_arg > 0:
@@ -749,7 +752,16 @@ func _validate_cross_module_consistency() -> String:
 	return ""
 
 
+var _fishing_quota_world_id: String = ""
+
+
 func _on_session_world_imported() -> void:
+	if fishing != null and session != null:
+		if _fishing_quota_world_id != session.world_id:
+			_fishing_quota_world_id = session.world_id
+			fishing.reset_runtime()
+			if clock != null and critterpedia != null:
+				fishing.sync_daily_quota(clock.get_current_day_key(), critterpedia.daily_fish_spawn_day_key, critterpedia.daily_fish_spawn_count)
 	if diving != null and clock != null and sea_field != null:
 		var anchor := player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO
 		diving.restore_otter_if_pending(clock.get_current_day_key(), clock.high_water_day_key, sea_field, anchor)
@@ -1520,22 +1532,28 @@ func _trigger_critter_refresh(force: bool = false) -> void:
 		return
 	var pc := get_player_cell()
 	var cam_c_live := _get_visual_view_cell(pc)
-	var fish_starved := fishing != null and fishing.count_shadows_near(pc, 10.5) == 0 and fishing.count_shadows_near(cam_c_live, 10.5) == 0
-	var min_interval := 0.35 if fish_starved else 1.8
+	var fish_empty := fishing != null and fishing.count_shadows_near(pc, 12.0) == 0 and fishing.count_shadows_near(cam_c_live, 12.0) == 0
+	var min_interval := 2.5 if fish_empty else 6.0
 	if not force and (_live_time_s - _last_acre_critter_refresh_s) < min_interval:
 		return
 	_last_acre_critter_refresh_s = _live_time_s
 	var dt_live := clock.get_datetime()
 	var m_now := int(dt_live.get("month", 6))
 	var h_now := int(dt_live.get("hour", 10))
+	var dk_now := clock.get_current_day_key()
 	var raining_now := is_currently_raining()
 	var amap_live := _active_outdoor_map()
+	var on_tour_r := (mystery_tour != null and mystery_tour.is_active)
 	if fishing != null:
-		fishing.refresh_nearby_shadows(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live)
+		if not on_tour_r and critterpedia != null:
+			fishing.sync_daily_quota(dk_now, critterpedia.daily_fish_spawn_day_key, critterpedia.daily_fish_spawn_count)
+		fishing.refresh_nearby_shadows(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live, dk_now, on_tour_r)
+		if not on_tour_r and critterpedia != null:
+			critterpedia.daily_fish_spawn_day_key = fishing.daily_spawn_day_key
+			critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 	if bugs != null:
 		bugs.refresh_nearby_bugs(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live)
 	if world_props != null:
-		var on_tour_r := (mystery_tour != null and mystery_tour.is_active)
 		world_props.sync_living_critters_and_sky(fishing, bugs, null if on_tour_r else sky_gifts, player_actor)
 
 
@@ -3524,9 +3542,13 @@ func _process(delta: float) -> void:
 				player_controller.rod_hold_enabled = _can_hold_charge_fishing_rod()
 			# Authentic ACNH fishing: running right by water startles shadows; tick shadows & bobber every frame!
 			if fishing != null:
+				var on_tour_f := (mystery_tour != null and mystery_tour.is_active)
 				if player_controller != null and player_controller.is_running():
 					var sc_cnt := fishing.scare_fish_near(player_actor.current_anchor_pos, true)
 					if sc_cnt > 0:
+						if not on_tour_f and critterpedia != null and fishing.daily_spawn_day_key >= 0:
+							critterpedia.daily_fish_spawn_day_key = fishing.daily_spawn_day_key
+							critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 						_play_world_foley("water_plop")
 				var fev := fishing.tick_cast(delta, amap_tick, session.world_seed)
 				var evk := String(fev.get("event", "none"))
@@ -3550,6 +3572,9 @@ func _process(delta: float) -> void:
 						terrain_chunks.push_water_ripple(Vector2(fishing.cast_bobber_pos.x, fishing.cast_bobber_pos.z), 1.55)
 					player_actor.show_pixel_bubble("alert", "", 1.2)
 				elif evk == "escaped":
+					if not on_tour_f and critterpedia != null and fishing.daily_spawn_day_key >= 0:
+						critterpedia.daily_fish_spawn_day_key = fishing.daily_spawn_day_key
+						critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 					player_actor.set_fishing_motion_phase("escaped", fishing.cast_bobber_pos)
 					_play_world_foley("water_plop")
 			if bugs != null:
@@ -3592,9 +3617,8 @@ func _process(delta: float) -> void:
 						_balloon_whoosh_cd = 4.2
 						_play_world_foley("tree_rustle")
 			_critter_refresh_acc += delta
-			# Responsive critter replenishment (faster 2.5s trickle when local water has <2 shadows, 5s steady cadence otherwise)
-			var refresh_interval := 2.5 if (fishing != null and fishing.count_shadows_near(pc, 10.5) < 2) else 5.0
-			if _critter_refresh_acc >= refresh_interval:
+			# Calm, unhurried critter replenishment cadence (18s steady trickle; acre transitions handle gentle relocation)
+			if _critter_refresh_acc >= 18.0:
 				_critter_refresh_acc = 0.0
 				_trigger_critter_refresh(true)
 			if world_props != null:
@@ -4291,6 +4315,9 @@ func _on_world_interact() -> void:
 			)
 			ui_root.refresh_all_views()
 		else:
+			if bool(r_res.get("escaped", false)) and not (mystery_tour != null and mystery_tour.is_active) and critterpedia != null and fishing.daily_spawn_day_key >= 0:
+				critterpedia.daily_fish_spawn_day_key = fishing.daily_spawn_day_key
+				critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 			_play_world_foley("water_plop")
 			player_actor.set_fishing_motion_phase("escaped" if r_res.get("escaped", false) else "ended")
 		if world_props != null:

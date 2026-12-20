@@ -996,6 +996,8 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	var swim_active := bool(p.get("swim_active", false))
 	var blinking := bool(p.get("blinking", false))
 	var arm_hold := int(p.get("arm_hold_mode", 0))
+	var holding_umbrella := bool(p.get("holding_umbrella", false))
+	var umbrella_side_open := clampf(float(p.get("umbrella_side_open", 0.0)), 0.0, 1.0)
 	var hand_side := int(p.get("hand_side", 1))
 	var fishing_phase := String(p.get("fishing_phase", ""))
 	var fishing_phase_t := float(p.get("fishing_phase_t", 0.0))
@@ -1154,7 +1156,19 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 			arm_z = oa.z
 			elbow_x = oe.x
 			elbow_z = oe.z
-		elif greet_w > 0.02 and k == hold_k:
+		elif holding_umbrella and k == hold_k:
+			# Cozy raised bent-elbow umbrella carry (works standing, walking, AND seated on benches).
+			# When turning diagonally such that the holding hand would cross in front of the face
+			# (umbrella_side_open > 0), smoothly open the arm outward to the side so the shaft & J-handle
+			# frame the cheek cleanly and NEVER bisect the 8x8 pixel eyes/mouth!
+			var umb_bob := sin(stride_phase) * 2.2 * _game_walk_blend
+			f_lift = 0.64 + 0.14 * greet_w
+			arm_x = lerpf(-54.0, -24.0, umbrella_side_open) + umb_bob - 5.0 * greet_w
+			arm_y = sign_x * lerpf(-14.0, 22.0, umbrella_side_open)
+			arm_z = sign_x * lerpf(38.0, 56.0, umbrella_side_open)
+			elbow_x = lerpf(-32.0, -38.0, umbrella_side_open) - 4.0 * greet_w
+			elbow_z = -sign_x * lerpf(8.0, 14.0, umbrella_side_open)
+		elif greet_w > 0.02 and k == ((1 - hold_k) if holding_umbrella else hold_k):
 			f_lift = greet_w
 			arm_x = 0.0
 			arm_y = -sign_x * 32.0 * f_lift
@@ -1200,8 +1214,8 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 					_:
 						arm_x = -38.0
 						elbow_x = -16.0
-			elif arm_hold == 2:
-				# HOLD_HIGH (umbrella / lantern / wand / bug net)
+			elif arm_hold in [2, 4]:
+				# HOLD_HIGH (lantern / wand / bug net; Limbs.ArmMode.HOLD_HIGH == 4)
 				f_lift = 0.42
 				arm_x = -56.0
 				arm_y = -sign_x * 12.0

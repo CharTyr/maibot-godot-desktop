@@ -379,9 +379,9 @@ class WorldBubbleOverlayControl extends Control:
 			})
 			if act.equipped_prop_id in ["umbrella", "rain_umbrella"]:
 				var umb_y_off := -0.45 if act.is_seated_or_seating() else 0.0
-				var umb_top := _world_to_hud(cam, act.global_position + Vector3(0.0, 4.48 + umb_y_off, 0.0), win_sz)
-				var umb_rim := _world_to_hud(cam, act.global_position + Vector3(0.0, 3.10 + umb_y_off, 0.0), win_sz)
-				var umb_half_w := 72.0 * zoom_scale
+				var umb_top := _world_to_hud(cam, act.global_position + Vector3(0.0, 3.82 + umb_y_off, 0.0), win_sz)
+				var umb_rim := _world_to_hud(cam, act.global_position + Vector3(0.0, 2.82 + umb_y_off, 0.0), win_sz)
+				var umb_half_w := 56.0 * zoom_scale
 				var umb_top_pad := 4.0 * zoom_scale
 				var umb_h := clampf(absf(umb_rim.y - umb_top.y) + 12.0 * zoom_scale, 34.0 * zoom_scale, 84.0 * zoom_scale)
 				face_guards.append({

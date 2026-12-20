@@ -485,7 +485,7 @@ static func bake_live_player_record(
 					"rig": rig,
 					"hasTail": int(clean.get("outfit", 4)) == 3,
 					"hand_side": 1,
-					"umbrella_ramp": "fabric_teal",
+					"umbrella_ramp": Maker.umbrella_ramp_for_dye(int(clean.get("fabric", 0))),
 					"anchors": {
 						"hand_front_m": [0.52, 0.78, 0.28],
 						"hand_side_m": [0.34, 0.78, 0.22],

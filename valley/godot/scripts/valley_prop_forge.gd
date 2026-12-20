@@ -634,9 +634,12 @@ static func build_handheld_prop_node(
 	var clean_id: String = prop_id.strip_edges().to_lower()
 	if clean_id.is_empty() or clean_id == "none":
 		return null
-	# All 21 tools & 5 festival handhelds render as true 3D voxel models matching VoxelActorRig!
+	# All 21 tools, 5 festival handhelds & rain umbrellas render as true 3D voxel models matching VoxelActorRig!
 	if IsleVoxelToolForgeScript.has_voxel_tool(clean_id):
-		return IsleVoxelToolForgeScript.build_voxel_tool(clean_id, paint_ramp)
+		var eff_voxel_ramp: String = paint_ramp.strip_edges()
+		if (clean_id in ["umbrella", "rain_umbrella"]) and eff_voxel_ramp.is_empty():
+			eff_voxel_ramp = umbrella_fabric
+		return IsleVoxelToolForgeScript.build_voxel_tool(clean_id, eff_voxel_ramp, hand_side)
 	# Caught fish trophies remain crisp always-2D always-camera-facing pixel sprites!
 	if IsleCritterSpriteForgeScript.is_2d_handheld_prop(clean_id):
 		return IsleCritterSpriteForgeScript.build_2d_handheld_node(clean_id, paint_ramp, hand_side)

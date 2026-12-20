@@ -1309,10 +1309,11 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 		else:
 			_bubble_base_y = snappedf(2.3125 + sit_ahoge_lift, 0.0625) if state == State.SITTING else snappedf(stand_top_y, 0.0625)
 		if equipped_prop_id in ["umbrella", "rain_umbrella"]:
-			# Project the finial plus a two-pixel gap into the bubble's world-up frame.
-			var pitch := deg_to_rad(cam_pitch_deg)
-			var clearance := 4.54 + 0.125 - (0.45 if state == State.SITTING else 0.0)
-			_bubble_base_y = (clearance + absf(sin(pitch)) * 0.25) / maxf(0.5, cos(pitch))
+			# Project the 3D voxel umbrella's brass finial (~4.02m standing / ~3.68m sitting) cleanly into bubble world-up frame.
+			var umb_finial_y := 3.74 - (0.32 if state == State.SITTING else 0.0)
+			if voxel_rig != null and voxel_rig.book != null:
+				umb_finial_y = maxf(umb_finial_y, voxel_rig.get_head_top_m() + 0.98 - (0.32 if state == State.SITTING else 0.0))
+			_bubble_base_y = snappedf(umb_finial_y + 0.125, 0.0625)
 		elif equipped_prop_id.begins_with("fishing_rod") or equipped_prop_id in ["broom", "lantern", "hand_lantern"] and state != State.SITTING:
 			_bubble_base_y += 0.3125
 		bubble_mi.position = Vector3(sprite_mi.position.x, _bubble_base_y, sprite_mi.position.z + 0.08)
@@ -1338,7 +1339,9 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 	if prop_socket != null and equipped_prop_node != null:
 		var side_f: float = float(prop_hand_side)
 		var is_dir_prop: bool = equipped_prop_id in DIRECTIONAL_PROPS
-		if equipped_prop_id in ["umbrella", "rain_umbrella"]:
+		if equipped_prop_node.has_meta("voxel_tool_3d") and voxel_rig != null:
+			_sync_voxel_tool_attachment(stride_bob)
+		elif equipped_prop_id in ["umbrella", "rain_umbrella"]:
 			var roll := sprite_mi.rotation.z * 0.45
 			var umbrella_basis := Basis.from_euler(Vector3(deg_to_rad(cam_pitch_deg), yaw_rad, roll))
 			var offset := Vector3.ZERO
@@ -2558,6 +2561,11 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 		"swim_active": in_water,
 		"blinking": blink_now,
 		"arm_hold_mode": hold_m,
+		"holding_umbrella": equipped_prop_id in ["umbrella", "rain_umbrella"],
+		"umbrella_side_open": (
+			sin(clampf((rel_yaw_deg * float(prop_hand_side) - 8.0) / 72.0, 0.0, 1.0) * PI)
+			if (equipped_prop_id in ["umbrella", "rain_umbrella"]) else 0.0
+		),
 		"hand_side": prop_hand_side,
 		"fishing_phase": _fishing_phase,
 		"fishing_phase_t": _fishing_phase_t,
@@ -2711,6 +2719,25 @@ func _sync_voxel_tool_attachment(stride_bob: float = 0.0) -> void:
 			if show_idle_lure:
 				# Keep dangling line & bobber hanging straight vertically under gravity!
 				idle_lure_n.basis = rod_basis.inverse() * Basis(Vector3.UP, yaw_rad)
+	elif mode_s == "umbrella":
+		# True 3D over-the-shoulder / crown-sheltering voxel umbrella poise:
+		# - Grip locked 100% inside VoxelActorRig's animated 3D fist across all 360 deg facings, walk cycles & seats
+		# - Gentle backward tilt + inward crown centering keeps the plump dome centered over head/beret/ahoge,
+		#   with diagonal face-corridor opening & seated headroom compensation so the face is NEVER obstructed!
+		var rel_deg_u: float = rad_to_deg(rel_cam_yaw)
+		var cross_u: float = sin(clampf((rel_deg_u * float(prop_hand_side) - 8.0) / 72.0, 0.0, 1.0) * PI)
+		var sit_lift_u: Vector3 = Vector3(0.0, 0.14 * _voxel_seat_weight, 0.0)
+		var umb_walk_pitch: float = sin(_voxel_stride_phase * 2.0) * (0.024 if _voxel_moving_now else 0.0)
+		var umb_walk_roll: float = sin(_voxel_stride_phase) * (0.022 if _voxel_moving_now else 0.0)
+		var umb_breath: float = sin(_anim_time * 1.8 + blink_offset) * 0.012
+		var eff_roll_deg: float = lerpf(rot_d.z, -9.2, cross_u)
+		var eff_pitch_deg: float = lerpf(rot_d.x, rot_d.x - 3.0, cross_u)
+		var umb_basis: Basis = (
+			Basis(Vector3.UP, eff_char_yaw)
+			* Basis(Vector3.BACK, -deg_to_rad(eff_roll_deg) * arm_x_sign + umb_walk_roll)
+			* Basis(Vector3.RIGHT, deg_to_rad(eff_pitch_deg) + umb_walk_pitch + umb_breath)
+		).orthonormalized()
+		prop_socket.transform = Transform3D(umb_basis, grip_pos + sit_lift_u)
 	elif mode_s == "hang":
 		var walk_sway: float = sin(_voxel_stride_phase) * (0.09 if _voxel_moving_now else 0.0)
 		var hang_basis: Basis = (

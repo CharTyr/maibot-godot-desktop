@@ -68,6 +68,15 @@ const OPTIONS := {
 	"clip": CLIPS, "clip_color": DYES,
 	"back": ["无", "蓬松猫尾", "圣白龙翼", "龙翼与龙尾", "大毛绒狼尾", "后腰蝴蝶结", "轻盈短披风", "双肩小书包", "蓝鲸摆尾"],
 }
+const UMBRELLA_RAMPS_BY_DYE := [
+	"fabric_teal", "roof_slate_blue", "wood_cedar", "fabric_ochre", "fabric_coral",
+	"roof_lavender", "fabric_navy", "fabric_teal", "wall_sage",
+]
+
+
+static func umbrella_ramp_for_dye(dye_idx: int) -> String:
+	return UMBRELLA_RAMPS_BY_DYE[clampi(dye_idx, 0, UMBRELLA_RAMPS_BY_DYE.size() - 1)]
+
 const COLOR_FIELDS := ["hair_color", "eyes", "right_eye", "left_eye", "tips", "skin", "fabric", "trim", "boots", "clip_color", "ear_color", "bottom_color", "hat_color"]
 
 
@@ -631,8 +640,9 @@ func generate(recipe: Dictionary, char_id: String, display_name: String) -> Dict
 			rig[slot] = [feet.x, feet.y, feet.z]
 	var spec := Wardrobe.split(clean)
 	var has_tail_v: bool = (int(voxel_book.settings.get("back", 0)) in [1, 3, 4]) if use_voxel else (clean.outfit in [3, 10, 12, 14, 20])
+	var umb_ramp_gen: String = umbrella_ramp_for_dye(int(clean.get("fabric", 0)))
 	spec.merge({"id": char_id, "name": display_name, "shortLabel": display_name.left(6),
-		"rig": rig, "hasTail": has_tail_v, "hand_side": 1, "umbrella_ramp": "fabric_teal",
+		"rig": rig, "hasTail": has_tail_v, "hand_side": 1, "umbrella_ramp": umb_ramp_gen,
 		"anchors": {"hand_front_m": [0.52, 0.78, 0.28], "hand_side_m": [0.46, 0.78, 0.22],
 			"hand_sit_m": [0.48, 0.24, 0.56], "head_top_row": 0, "sit_hip_from_bottom_px": 7.0}})
 	return {"spec": spec, "images": images, "part_recipe": clean}

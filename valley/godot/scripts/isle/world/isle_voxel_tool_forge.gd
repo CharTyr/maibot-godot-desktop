@@ -28,7 +28,10 @@ const VOXEL_TOOL_IDS: PackedStringArray = [
 	"slingshot", "slingshot_golden",
 	"vault_pole", "ladder", "star_wand",
 	"spring_lantern_hand", "glow_lightstick", "pinwheel", "uchiwa_fan", "gift_sack",
+	"umbrella", "rain_umbrella",
 ]
+
+static var _palette_ramps_cache: Dictionary = {}
 
 
 class VoxelMeshBuilder extends RefCounted:
@@ -40,6 +43,32 @@ class VoxelMeshBuilder extends RefCounted:
 
 	static func _safe(c: Color) -> Color:
 		return Color(maxf(c.r, 0.14), maxf(c.g, 0.10), maxf(c.b, 0.11), 1.0)
+
+	func emit_tri(v0: Vector3, v1: Vector3, v2: Vector3, outward_hint: Vector3, col: Color, uv: Vector2 = Vector2.ZERO) -> void:
+		var fn := (v2 - v0).cross(v1 - v0)
+		var len_fn := fn.length()
+		if len_fn <= 1e-6:
+			return
+		fn /= len_fn
+		has_verts = true
+		var sc := _safe(col)
+		if fn.dot(outward_hint) >= 0.0:
+			for v in [v0, v1, v2]:
+				st.set_normal(fn)
+				st.set_color(sc)
+				st.set_uv(uv)
+				st.add_vertex(v)
+		else:
+			var fn_flip := -fn
+			for v in [v0, v2, v1]:
+				st.set_normal(fn_flip)
+				st.set_color(sc)
+				st.set_uv(uv)
+				st.add_vertex(v)
+
+	func emit_faceted_quad(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, outward_hint: Vector3, col: Color, uv: Vector2 = Vector2.ZERO) -> void:
+		emit_tri(p0, p1, p2, outward_hint, col, uv)
+		emit_tri(p0, p2, p3, outward_hint, col, uv)
 
 	func _emit_quad(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, n: Vector3, col: Color) -> void:
 		has_verts = true
@@ -211,12 +240,52 @@ static func get_hand_pose_spec(prop_id: String) -> Dictionary:
 		return {"mode": "carry", "rot_deg": Vector3(12.0, 18.0, 20.0), "grip_nudge_v": Vector3(0.3, 0.0, 0.2)}
 	if pid == "ladder":
 		return {"mode": "carry", "rot_deg": Vector3(8.0, 22.0, 14.0), "grip_nudge_v": Vector3(1.0, 0.0, 0.2)}
+	if pid in ["umbrella", "rain_umbrella"]:
+		# Dedicated 3D umbrella shelter posture:
+		# - Origin locked inside the raised 3D voxel fist with curved walnut J-hook hanging below the palm
+		# - Tilts backward (-13.5 deg) over the crown & slightly inward (-2.8 deg) so the plump 8-rib dome
+		#   frames the face, beret & tall ahoge with generous headroom across all 360 deg facings!
+		return {"mode": "umbrella", "rot_deg": Vector3(-13.5, 0.0, -4.4), "grip_nudge_v": Vector3(0.30, 0.20, 0.35)}
 	if pid in ["star_wand", "glow_lightstick", "pinwheel", "uchiwa_fan"]:
 		return {"mode": "carry", "rot_deg": Vector3(12.0, 12.0, 24.0), "grip_nudge_v": Vector3(0.2, 0.0, 0.2)}
 	return {"mode": "carry", "rot_deg": Vector3(14.0, 24.0, 22.0), "grip_nudge_v": Vector3.ZERO}
 
 
-static func build_voxel_tool(prop_id: String, paint_ramp: String = "") -> Node3D:
+static func _ensure_palette_ramps() -> void:
+	if not _palette_ramps_cache.is_empty():
+		return
+	var path := "res://assets/palette/palette_lookup.json"
+	if FileAccess.file_exists(path):
+		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+		if parsed is Dictionary:
+			var ramps_d: Dictionary = (parsed as Dictionary).get("ramps", {}) as Dictionary
+			for r_name in ramps_d.keys():
+				var entry: Dictionary = ramps_d[r_name] as Dictionary
+				var cols_raw: Array = entry.get("colors", []) as Array
+				if cols_raw.size() >= 5:
+					var arr_c: Array[Color] = []
+					for ci in range(5):
+						arr_c.append(Color(String(cols_raw[ci])))
+					_palette_ramps_cache[String(r_name)] = {
+						"row": int(entry.get("row", 0)),
+						"colors": arr_c,
+					}
+	if not _palette_ramps_cache.has("fabric_coral"):
+		_palette_ramps_cache["fabric_coral"] = {
+			"row": 22,
+			"colors": [Color("#F9B7A2"), Color("#E5816E"), Color("#C45C54"), Color("#943F44"), Color("#692C36")],
+		}
+
+
+static func _get_palette_ramp_5(ramp_name: String) -> Dictionary:
+	_ensure_palette_ramps()
+	var key := ramp_name.strip_edges().to_lower()
+	if _palette_ramps_cache.has(key):
+		return _palette_ramps_cache[key] as Dictionary
+	return _palette_ramps_cache["fabric_coral"] as Dictionary
+
+
+static func build_voxel_tool(prop_id: String, paint_ramp: String = "", hand_side: int = 1) -> Node3D:
 	var pid := prop_id.strip_edges().to_lower()
 	if not has_voxel_tool(pid):
 		return null
@@ -255,6 +324,8 @@ static func build_voxel_tool(prop_id: String, paint_ramp: String = "") -> Node3D
 			_build_uchiwa_fan(b)
 		"gift_sack":
 			_build_gift_sack(b)
+		"umbrella", "rain_umbrella":
+			_build_umbrella(b, paint_ramp, hand_side)
 
 	b.commit_to(root, mat, "ToolVoxelMesh")
 	root.set_meta("prop_id", pid)
@@ -852,3 +923,179 @@ static func _build_gift_sack(b: VoxelMeshBuilder) -> void:
 	b.voxel_oct_cyl(Vector3(0.0, -4.5, 0.0), 3.7, 6.4, red_mid)
 	b.box(Vector3(0.0, -4.7, 0.0), Vector3(7.8, 4.3, 4.5), red_hi)
 	b.box(Vector3(0.0, -7.4, 0.0), Vector3(5.8, 1.7, 5.6), red_dk)
+
+
+# ==============================================================================
+# 15. RAIN UMBRELLA / PARASOL (True 3D Voxel 8-Rib Plump Bell Dome + Open Walnut J-Handle)
+#     Origin (0, 0, 0) = exact palm grip inside VoxelActorRig's 3D fist!
+#     - Below palm: bold open-loop walnut J-hook handle + brass ferrule & tip cap
+#     - Center axis: straight two-tone hardwood shaft + sliding brass runner + 8 radial stretchers
+#     - Canopy: 16-facet (8-gore x 2 sub-facets) 5-ring plump bell dome with saturated 2-tone
+#       palette gores, outer seam rib ridges, delicate scalloped cream piping border, watertight
+#       3D rim lip, dark under-canopy lining, 8 under-ribs + walnut beads, and turned brass finial!
+# ==============================================================================
+static func _build_umbrella(b: VoxelMeshBuilder, cloth_ramp: String, hand_side: int = 1) -> void:
+	var ramp_info := _get_palette_ramp_5(cloth_ramp if not cloth_ramp.strip_edges().is_empty() else "fabric_coral")
+	var r_cols: Array = ramp_info["colors"] as Array
+	var row_uv := Vector2(float(int(ramp_info.get("row", 22))) / 64.0, 0.5)
+	var c0: Color = r_cols[0] as Color
+	var c1: Color = r_cols[1] as Color
+	var c2: Color = r_cols[2] as Color
+	var c3: Color = r_cols[3] as Color
+	var c4: Color = r_cols[4] as Color
+
+	var handle_hi := Color("#C48A5C")
+	var handle_mid := Color("#8E583A")
+	var handle_dk := Color("#5E3828")
+	var shaft_hi := Color("#A47252")
+	var shaft_mid := Color("#744C38")
+	var shaft_dk := Color("#4E332B")
+	var brass_hi := Color("#FCE68E")
+	var brass_mid := Color("#E2AE3A")
+	var brass_dk := Color("#AE7C26")
+	var strut_c := Color("#DEC290")
+
+	var is_light_cream_ramp := cloth_ramp.strip_edges().to_lower() in ["fabric_cream", "wall_cream", "wall_butter"]
+	var trim_hi := Color("#E4BC72") if is_light_cream_ramp else Color("#FAF3E4")
+	var trim_mid := Color("#C99852") if is_light_cream_ramp else Color("#E8DEC8")
+	var trim_lip := Color("#A87A42") if is_light_cream_ramp else Color("#CFC0AA")
+	var trim_in := Color("#7E5836") if is_light_cream_ramp else Color("#94887C")
+
+	# 1. Palm Grip + Brass Collar + Open-Loop Curved Walnut J-Hook Handle below fist (0, 0, 0)
+	var hook_sx: float = -1.0 if hand_side >= 0 else 1.0
+	var j_dir := Vector3(0.55 * hook_sx, 0.0, 0.835).normalized()
+
+	b.box(Vector3(0.0, 0.45, 0.0), Vector3(1.92, 3.40, 1.92), handle_mid)
+	b.box(Vector3(0.0, 0.45, 0.46), Vector3(1.15, 3.20, 1.08), handle_hi)
+	b.box(Vector3(0.0, 2.45, 0.0), Vector3(2.36, 0.95, 2.36), brass_mid)
+
+	var j0 := Vector3(0.0, -1.05, 0.0)
+	var j1 := j_dir * 0.75 + Vector3(0.0, -3.45, 0.0)
+	var j2 := j_dir * 2.55 + Vector3(0.0, -4.35, 0.0)
+	var j3 := j_dir * 4.15 + Vector3(0.0, -2.75, 0.0)
+	var j4 := j_dir * 4.30 + Vector3(0.0, -1.65, 0.0)
+	b.beam(j0, j1, Vector2(1.88, 1.88), handle_mid)
+	b.beam(j1, j2, Vector2(1.84, 1.84), handle_dk)
+	b.beam(j2, j3, Vector2(1.78, 1.78), handle_hi)
+	b.beam(j3, j4, Vector2(1.88, 1.88), brass_hi)
+
+	# 2. Straight Solid Hardwood Shaft + Sliding Brass Runner
+	var hub_y := 44.5
+	b.box(Vector3(0.0, 23.6, 0.0), Vector3(1.52, 41.4, 1.52), shaft_mid)
+	b.box(Vector3(0.0, 23.6, 0.35), Vector3(0.92, 41.0, 0.92), shaft_hi)
+	b.box(Vector3(0.0, 34.0, 0.0), Vector3(2.30, 1.70, 2.30), brass_mid)
+	b.box(Vector3(0.0, 33.0, 0.0), Vector3(1.90, 0.65, 1.90), shaft_dk)
+	b.box(Vector3(0.0, hub_y - 1.4, 0.0), Vector3(2.42, 1.40, 2.42), shaft_dk)
+
+	# 3. 16-Segment (8-Gore x 2 Sub-Facets) 5-Band Plump Bell Canopy Dome
+	var hub_v := Vector3(0.0, hub_y, 0.0)
+	var n_seg := 16
+	var ang_off := PI / 8.0
+	var base_r: Array[float] = [1.50, 6.85, 12.45, 17.25, 20.15, 21.55]
+	var base_dy: Array[float] = [0.30, -0.65, -2.45, -5.15, -8.10, -10.15]
+
+	var outer_grid: Array = []
+	var inner_grid: Array = []
+	for r_idx in range(6):
+		var row_out: Array[Vector3] = []
+		var row_in: Array[Vector3] = []
+		for s in range(n_seg):
+			var is_rib := (s % 2 == 0)
+			var ang := ang_off + float(s) * TAU / float(n_seg)
+			var dir_xz := Vector3(cos(ang), 0.0, sin(ang))
+			var rr := base_r[r_idx]
+			var yy := base_dy[r_idx]
+			if r_idx in [2, 3, 4]:
+				yy += 0.20 if is_rib else -0.12
+			elif r_idx == 5:
+				# Scalloped valence border: dips at the 8 rib tips, arches +1.35V up at gore centers!
+				rr = 21.75 if is_rib else 20.85
+				yy = -10.45 if is_rib else -9.10
+			var p_out := (hub_v + dir_xz * rr + Vector3(0.0, yy, 0.0)) * V
+			var r_in := maxf(1.20, rr - 0.62)
+			var y_in := yy - 0.74
+			var p_in := (hub_v + dir_xz * r_in + Vector3(0.0, y_in, 0.0)) * V
+			row_out.append(p_out)
+			row_in.append(p_in)
+		outer_grid.append(row_out)
+		inner_grid.append(row_in)
+
+	for s in range(n_seg):
+		var s_next := (s + 1) % n_seg
+		var gore_idx := (s / 2) % 8
+		var even_gore := (gore_idx % 2 == 0)
+		var ang_mid := ang_off + (float(s) + 0.5) * TAU / float(n_seg)
+		var out_hint_base := Vector3(cos(ang_mid) * 0.42, 1.0, sin(ang_mid) * 0.42).normalized()
+		var in_hint_base := -out_hint_base
+
+		for j in range(5):
+			var u0: Vector3 = (outer_grid[j] as Array[Vector3])[s]
+			var u1: Vector3 = (outer_grid[j] as Array[Vector3])[s_next]
+			var w1: Vector3 = (outer_grid[j + 1] as Array[Vector3])[s_next]
+			var w0: Vector3 = (outer_grid[j + 1] as Array[Vector3])[s]
+
+			var col_out: Color
+			if j == 4:
+				col_out = trim_mid if even_gore else trim_hi
+			elif j == 0:
+				col_out = c2 if even_gore else c0.darkened(0.04)
+			elif j == 1:
+				col_out = c2.darkened(0.06) if even_gore else c1
+			elif j == 2:
+				col_out = c3.lightened(0.08) if even_gore else c1.darkened(0.04)
+			else:
+				col_out = c3 if even_gore else c2
+
+			b.emit_faceted_quad(u0, w0, w1, u1, out_hint_base, col_out, row_uv)
+
+			var iu0: Vector3 = (inner_grid[j] as Array[Vector3])[s]
+			var iu1: Vector3 = (inner_grid[j] as Array[Vector3])[s_next]
+			var iw1: Vector3 = (inner_grid[j + 1] as Array[Vector3])[s_next]
+			var iw0: Vector3 = (inner_grid[j + 1] as Array[Vector3])[s]
+			var col_in: Color = trim_in if j == 4 else (c4 if even_gore else c3)
+			b.emit_faceted_quad(iu0, iu1, iw1, iw0, in_hint_base, col_in, row_uv)
+
+		var rim_o0: Vector3 = (outer_grid[5] as Array[Vector3])[s]
+		var rim_o1: Vector3 = (outer_grid[5] as Array[Vector3])[s_next]
+		var rim_i1: Vector3 = (inner_grid[5] as Array[Vector3])[s_next]
+		var rim_i0: Vector3 = (inner_grid[5] as Array[Vector3])[s]
+		var rim_hint := Vector3(cos(ang_mid) * 0.75, -0.65, sin(ang_mid) * 0.75).normalized()
+		b.emit_faceted_quad(rim_o0, rim_i0, rim_i1, rim_o1, rim_hint, trim_lip, row_uv)
+
+	# 4. 8 Radial Stretcher Struts + Inner/Outer Rib Spines + 8 Turned Walnut & Brass Rib-Tip Beads
+	var seam_ridge_c := c3.darkened(0.08)
+	for g in range(8):
+		var rib_s := g * 2
+		var rib_ang := ang_off + float(rib_s) * TAU / float(n_seg)
+		var dir_r := Vector3(cos(rib_ang), 0.0, sin(rib_ang))
+
+		# Diagonal stretcher strut from sliding brass runner out to mid-dome hinge
+		var st_p0 := dir_r * 0.95 + Vector3(0.0, 34.2, 0.0)
+		var st_p1 := dir_r * 13.0 + Vector3(0.0, hub_y - 4.85, 0.0)
+		b.beam(st_p0, st_p1, Vector2(0.78, 0.78), strut_c)
+		b.box(st_p1, Vector3(1.12, 1.05, 1.12), brass_dk)
+
+		# Under-canopy wooden rib spine
+		var rb_mid := dir_r * 13.0 + Vector3(0.0, hub_y - 4.55, 0.0)
+		var rb_tip := dir_r * 21.65 + Vector3(0.0, hub_y - 10.75, 0.0)
+		b.beam(dir_r * 1.85 + Vector3(0.0, hub_y - 1.25, 0.0), rb_mid, Vector2(0.78, 0.78), shaft_mid)
+		b.beam(rb_mid, rb_tip, Vector2(0.74, 0.74), shaft_mid)
+
+		# Crisp outer rib seam spine along the dome curve so all 8 gores read sharply at 16px/m!
+		var or1 := dir_r * 6.85 + Vector3(0.0, hub_y - 0.35, 0.0)
+		var or2 := dir_r * 12.45 + Vector3(0.0, hub_y - 2.05, 0.0)
+		var or3 := dir_r * 17.25 + Vector3(0.0, hub_y - 4.75, 0.0)
+		var or4 := dir_r * 21.75 + Vector3(0.0, hub_y - 10.25, 0.0)
+		b.beam(or1, or2, Vector2(0.58, 0.58), seam_ridge_c)
+		b.beam(or2, or3, Vector2(0.58, 0.58), seam_ridge_c)
+		b.beam(or3, or4, Vector2(0.56, 0.56), seam_ridge_c)
+
+		# Turned walnut & brass ferrule bead at each of the 8 rib tips!
+		b.box(dir_r * 22.05 + Vector3(0.0, hub_y - 10.60, 0.0), Vector3(1.34, 1.34, 1.34), handle_dk)
+		b.box(dir_r * 22.58 + Vector3(0.0, hub_y - 10.82, 0.0), Vector3(0.90, 0.90, 0.90), brass_mid)
+
+	# 5. Top Leather/Walnut Rosette Cap & Turned Brass Spire Finial
+	b.voxel_oct_cyl(Vector3(0.0, hub_y + 0.45, 0.0), 2.45, 0.85, handle_dk)
+	b.voxel_oct_cyl(Vector3(0.0, hub_y + 1.15, 0.0), 1.60, 0.85, brass_mid)
+	b.box(Vector3(0.0, hub_y + 2.25, 0.0), Vector3(1.22, 1.65, 1.22), brass_hi)
+	b.box(Vector3(0.0, hub_y + 3.35, 0.0), Vector3(1.55, 1.15, 1.55), brass_hi)

@@ -283,7 +283,7 @@ func _draw() -> void:
 		{"c": Color("#C9A688") if is_lk else Color("#D8A886"), "t": "家园广场"},
 		{"c": Color("#9E7B56") if is_lk else Color("#B89268"), "t": "湖畔渡口" if is_lk else "海湾码头"},
 		{"c": Color("#F08A5D"), "t": "我的住所"},
-		{"c": Color("#5F8EA8") if (has_cabin or is_lk) else Color("#E4A876"), "t": "管理小屋" if (has_cabin or is_lk) else "伙伴住所"},
+		{"c": Color("#5F8EA8") if (has_cabin or is_lk) else Color("#E4A876"), "t": "搭档小屋" if (has_cabin or is_lk) else "伙伴住所"},
 		{"c": Color("#567465") if is_lk else Color("#72A860"), "t": "林地山脊" if is_lk else "台地高崖"},
 	]
 	var lx := _legend_rect.position.x

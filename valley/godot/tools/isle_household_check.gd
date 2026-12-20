@@ -161,6 +161,7 @@ func _run() -> void:
 	var ui := k.ui_root.onboarding_ui
 	ui._on_next()
 	ui._on_next()
+	ui._on_next()
 	var previous_ground := k.terrain_chunks.get_child(0)
 	ui._region_btn.pressed.emit()
 	check(k.tile_map.is_lake() and previous_ground.is_queued_for_deletion() and k.terrain_chunks.get_active_acre_count() > 0, "lake preview replaces visible terrain before check-in")
@@ -254,7 +255,8 @@ func _run() -> void:
 	if not k.interior_stage.is_active:
 		CabinUi.enter(k)
 	check_cabin_floor()
-	check_displays(20)
+	var stage := k.interior_stage
+	check(stage.current_spec.room_doors.size() == 3 and stage.current_mask_info.links.size() == 4 and not stage.current_spec.editable, "front lobby with three side passages and upstairs stairs")
 	check(submit(manager, "arrange_display", swap, "occupied").get("reason") == "shop_occupied", "no moving displays under visitor")
 	k._on_pending_action_arrived({"kind": "cabin_ledger"})
 	var ledger := k.ui_root.cabin_ledger_modal
@@ -268,6 +270,8 @@ func _run() -> void:
 		ledger._gui_input(click_ro)
 	check(k.wallet.pocket_bells == 20200 and k.villagers.cabin.warehouse.size() == 9, "ledger is read only")
 	ledger.close_modal()
+	through("left")
+	check_displays(20)
 	var entry := k.interior_stage.get_furniture_entry(uid)
 	var acts := k.resolve_world_actions({"ok": true, "indoor": true, "pos": entry.world_pos})
 	check(acts.size() == 1 and acts[0].kind == "cabin_buy" and acts[0].uid == uid, "click real display")
@@ -305,9 +309,8 @@ func _run() -> void:
 	check(k.player_actor.current_anchor_pos == origin and not k.player_controller.is_moving(), "buy from entrance")
 	check(k.interior_stage.get_furniture_node(uid) == null and not k.villagers.cabin.stock.has(chair) and k.pockets.count_item(chair) == 1, "sale clears display")
 	check(not k.villagers.cabin.buy(k, chair, uid).ok and k.wallet.pocket_bells == balance - 1440, "no double sale")
-	var stage := k.interior_stage
-	check(stage.current_spec.room_doors.size() == 2 and not stage.current_spec.editable, "public showroom with two passages")
-	through("left")
+	through("main")
+	through("clothes")
 	check_displays(7)
 	check(not k.switch_interior_room("right").ok, "no shortcut through wall")
 	var dress: String = k.villagers.cabin.stock.dress_whale
@@ -373,7 +376,7 @@ func _run() -> void:
 	through("main")
 	through("right")
 	check_displays(0)
-	check(stage.get_room_items().size() == 6 and stage.get_furniture_node(k.villagers.cabin.stock.seed_rose_red) == null, "no loose accessories")
+	check(stage.get_room_items().filter(func(it): return not bool(it.get("decor", false))).size() == 6 and stage.get_furniture_node(k.villagers.cabin.stock.seed_rose_red) == null, "no loose accessories")
 	for department in ["tools", "crops"]:
 		interact_at(stage.get_furniture_entry(department).world_pos)
 		check(tray.is_open and tray.department == department and tray.entries.size() == 8 and tray.entries[0].id == k.villagers.cabin.rooms[department][0], "separate cabinet " + department)
@@ -390,6 +393,10 @@ func _run() -> void:
 	tray._trigger_buy_selected()
 	check(k.pockets.count_item("seed_rose_red") == 1 and not k.villagers.cabin.stock.has("seed_rose_red") and tray.entries[rose_idx].sold, "seed purchased from cabinet")
 	tray.close_tray()
+	through("main")
+	through("upstairs")
+	check_displays(0)
+	check(stage.get_room_items().size() >= 7, "partner upstairs living quarters furnished")
 	through("main")
 	var exit_pos: Vector2 = stage.current_mask_info.exit_rect.get_center()
 	interact_at(Vector3(exit_pos.x, 0, exit_pos.y))
@@ -434,8 +441,8 @@ func _run() -> void:
 	check(not submit(manager, "buy_display", tee, "wrong").ok, "manager cannot spend hero funds")
 	check(submit(hero, "buy_display", tee, "remote").get("reason") == "wrong_shop_room", "cannot shop from outside")
 	CabinUi.enter(k)
-	check(submit(hero, "buy_display", tee, "wrong_room").get("required_room") == "left", "clothes belong in the fitting room")
-	check(k.switch_interior_room("left").ok, "enter clothing room")
+	check(submit(hero, "buy_display", tee, "wrong_room").get("required_room") == "clothes", "clothes belong in the fitting room")
+	check(k.switch_interior_room("clothes").ok, "enter clothing room")
 	var bought := submit(hero, "buy_display", tee, "shirt")
 	check(bought.ok and submit(hero, "buy_display", tee, "shirt").get("replayed", false) and k.pockets.count_item("canvas_tee") == 1, "agent can buy clothing once", bought)
 	check(k.switch_interior_room("main").ok, "return to counter")

@@ -1183,10 +1183,10 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 		_assert(int(ha_in.get("overflows", -1)) == 0 and int(ha_in.get("overlaps", -1)) == 0, "6.15 HUD indoor top-left audit clean at %s (%s)" % [rtag, str(ha_in)])
 		hud.in_interior = false
 
-		# 2. IsleOnboardingUi (all 4 checkin steps + naming mode)
+		# 2. IsleOnboardingUi (all 5 checkin steps incl. partner presets + naming mode)
 		_set_ctrl_res(ob_ui, res)
 		ob_ui.open_checkin()
-		for st in range(4):
+		for st in range(IsleOnboardingUiScript.CHECKIN_STEP_COUNT):
 			ob_ui.step = st
 			var oa: Dictionary = ob_ui.get_layout_audit()
 			_assert(int(oa.get("overflow", -1)) == 0 and int(oa.get("internal_overlaps", -1)) == 0, "6.16 Onboarding step %d audit clean at %s (%s)" % [st, rtag, str(oa)])

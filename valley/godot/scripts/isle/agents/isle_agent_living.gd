@@ -9,10 +9,16 @@ const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const TALK_DISTANCE := 2.5 * Map.TILE_SIZE_M
 
 
+static func _manager_actor(k: Node) -> Variant:
+	if k.interior_stage != null and k.interior_stage.is_active:
+		return k.interior_stage._indoor_npc_actors.get(MANAGER, null)
+	return k.world_props.get_npc_actor(MANAGER) if k.world_props != null else null
+
+
 static func can_talk(k: Node) -> bool:
-	if k.interior_stage.is_active or k.mystery_tour.is_active or k.world_props == null:
+	if k.mystery_tour.is_active:
 		return false
-	var actor = k.world_props.get_npc_actor(MANAGER)
+	var actor = _manager_actor(k)
 	return is_instance_valid(actor) and actor.is_visible_in_tree() and k.player_actor.is_visible_in_tree() \
 		and actor.global_position.distance_to(k.player_actor.global_position) <= TALK_DISTANCE
 
@@ -109,13 +115,17 @@ static func talk(k: Node, cid: String, args: Dictionary) -> Dictionary:
 
 
 static func show_turn(k: Node, result: Dictionary) -> void:
-	var manager = k.world_props.get_npc_actor(MANAGER)
+	var manager = _manager_actor(k)
 	var speaker = k.player_actor if result.speaker == HERO else manager
+	if not is_instance_valid(speaker):
+		return
 	speaker.show_dialogue_bubble(result.text, 5.5)
 	if result.listener_online:
 		return
 	var listener = manager if result.listener == MANAGER else k.player_actor
-	if result.listener == MANAGER:
+	if not is_instance_valid(listener):
+		return
+	if result.listener == MANAGER and not k.interior_stage.is_active:
 		k.autonomy.pause_for_conversation(MANAGER, manager, k.player_actor)
 	var generation: int = k.autonomy.control.get(result.listener, {}).get("gen", -1)
 	k.get_tree().create_timer(1.5).timeout.connect(func():
@@ -136,8 +146,8 @@ static func show_turn(k: Node, result: Dictionary) -> void:
 
 static func preview(k: Node, args: Dictionary) -> Dictionary:
 	var stage = k.interior_stage
-	if not stage.is_active or stage.site_id != k.Cabin.SITE or stage.room_id != "left":
-		return {"ok": false, "reason": "wrong_shop_room", "required_room": "left"}
+	if not stage.is_active or stage.site_id != k.Cabin.SITE or stage.room_id != "clothes":
+		return {"ok": false, "reason": "wrong_shop_room", "required_room": "clothes"}
 	if not args.get("item_id") is String or not args.get("stock_id") is String:
 		return {"ok": false, "reason": "invalid_params"}
 	var id: String = args.item_id
@@ -145,7 +155,7 @@ static func preview(k: Node, args: Dictionary) -> Dictionary:
 	if cabin.stock.get(id) != args.stock_id:
 		return {"ok": false, "reason": "sold"}
 	var slot := Closet.slot_for_garment(id)
-	if slot.is_empty() or cabin.sales_room(id) != "left":
+	if slot.is_empty() or cabin.sales_room(id) != "clothes":
 		return {"ok": false, "reason": "not_wearable"}
 	var recipe: Dictionary = k.CabinUi._try_on(k, id)
 	var maker := Closet.Maker.new()

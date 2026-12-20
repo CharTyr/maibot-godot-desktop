@@ -248,11 +248,15 @@ func switch_isle_slot(slot_id: String, extra_args: PackedStringArray = PackedStr
 	return boot_isle_kernel(args, p_custom_save_root if not p_custom_save_root.is_empty() else _isle_custom_save_root)
 
 
-func create_and_boot_new_isle_slot(p_custom_save_root: String = "") -> Dictionary:
+func create_and_boot_new_isle_slot(p_custom_save_root: String = "", requested_slot: String = "") -> Dictionary:
 	var eff_root := p_custom_save_root if not p_custom_save_root.is_empty() else _isle_custom_save_root
 	var save_sc := load("res://scripts/isle/core/isle_save.gd")
 	var store = save_sc.new(eff_root) if not eff_root.is_empty() else save_sc.new()
-	var new_slot: String = String(store.call("alloc_new_slot_id", "homestead"))
+	var new_slot: String = requested_slot.strip_edges().to_lower()
+	if new_slot not in ["slot_1", "slot_2", "slot_3"] or bool(store.call("slot_exists", new_slot)):
+		new_slot = String(store.call("alloc_new_slot_id", "homestead"))
+	if new_slot.is_empty():
+		return {"ok": false, "reason": "all_save_slots_full"}
 	var fresh_seed := maxi(100000, (int(Time.get_unix_time_from_system()) % 2000000000) + int(Time.get_ticks_usec() % 9973))
 	var extra := PackedStringArray(["--isle-from-save-select", "--isle-seed=%d" % fresh_seed])
 	return switch_isle_slot(new_slot, extra, eff_root)

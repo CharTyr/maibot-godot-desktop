@@ -785,7 +785,7 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	M.draw_cozy_card(self, c3_r, Color("#F6EFE0"), Color("#DFD4BC"), Color(0, 0, 0, 0), 3.0)
 	var c3_hdr_y := c3_r.position.y + cp
 	M.draw_icon(self, Vector2(c3_r.position.x + cp, roundf(c3_hdr_y + (chdr_h - 12.0) * 0.5)), "shop", 12)
-	M.draw_text(self, f, Vector2(c3_r.position.x + cp + 18.0, M.text_baseline_y(c3_hdr_y, chdr_h, 12)), "管理小屋精选", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(c3_r.position.x + cp + 18.0, M.text_baseline_y(c3_hdr_y, chdr_h, 12)), "搭档小屋精选", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var c3_div_y := c3_hdr_y + chdr_h + div_above
 	M.draw_hairline(self, c3_r.position.x + cp, c3_div_y, c3_r.size.x - cp * 2.0)
 

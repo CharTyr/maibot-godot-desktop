@@ -408,7 +408,7 @@ func _draw() -> void:
 
 	# Header
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + 5.0)), 10.0)
-	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, 24.0, 12)), "管理小屋 · 收银台", HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, 24.0, 12)), "搭档小屋 · 收银台", HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP, true)
 	var w_str := "%s G" % IsleWalletScript.format_number(wallet_total)
 	var wp_w := clampf(M.measure_text_px(w_str, 12) + 34.0, 82.0, 140.0)
 	M.draw_price_tag(self, Rect2(_close_rect.position.x - wp_w - 8.0, py + pad + 1.0, wp_w, 22.0), w_str, true, true, true)

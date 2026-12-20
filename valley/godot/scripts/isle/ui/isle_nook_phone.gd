@@ -34,7 +34,7 @@ const APPS := [
 	{"id": "camera", "short": "拍照", "title": "拍立得相机", "desc": "定格家园的此刻风景与光影", "icon": "camera", "bg": "#E1F0F8"},
 	{"id": "nook_miles", "short": "里程", "title": "里程+", "desc": "每日目标与集章奖励", "icon": "nook_stamp", "bg": "#DEF2E4"},
 	{"id": "critterpedia", "short": "图鉴", "title": "生物图鉴", "desc": "记录身边的鱼类、昆虫与水产", "icon": "butterfly", "bg": "#FAF0D0"},
-	{"id": "diy", "short": "配方", "title": "手作配方", "desc": "浏览已学会的家具与料理配方", "icon": "diy_card", "bg": "#F8E5D4"},
+	{"id": "diy", "short": "配方", "title": "工作台配方", "desc": "浏览已学会的家具与料理配方", "icon": "diy_card", "bg": "#F8E5D4"},
 	{"id": "map", "short": "地图", "title": "家园地图", "desc": "随时查看全区地形与当前位置", "icon": "map", "bg": "#E6F3D8"},
 	{"id": "passport", "short": "护照", "title": "住民护照", "desc": "查看住民称号、特产与档案", "icon": "passport", "bg": "#E8EED8"},
 	{"id": "neighbors", "short": "伙伴", "title": "家园伙伴", "desc": "查看伙伴的状态与日常动态", "icon": "users", "bg": "#EFE8F6"},

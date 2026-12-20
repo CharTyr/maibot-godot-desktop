@@ -106,7 +106,7 @@ func _handoff() -> void:
 	check(bought, "buy a real display while browsing")
 	var rod := {"item_id": "tool_flimsy_rod", "stock_id": k.villagers.cabin.stock.tool_flimsy_rod}
 	check(submit(hero, "buy_display", rod, "wrong_room").get("required_room") == "right", "no cross-room buying")
-	for room in ["right", "left", "main"]:
+	for room in ["right", "clothes", "left", "upstairs", "main"]:
 		trip = submit(hero, "start_activity", {"kind": "shop", "room": room, "action_id": trip.get("action_id", "")}, "browse_" + room)
 		_frames(900, "shop")
 		check(trip.ok and life.activity == "shop" and k.interior_stage.room_id == room, "browse " + room, [trip, life.status()])
@@ -136,9 +136,9 @@ func _handoff() -> void:
 	var awake := submit(hero, "set_rest", {"mode":"awake"}, "wake")
 	_frames(30)
 	check(awake.ok and k.villagers.life.mode == "awake" and not k._indoor_seated, "get up from bed", awake)
-	var shopping := submit(hero, "start_activity", {"kind":"shop","room":"left"}, "to_clothes")
+	var shopping := submit(hero, "start_activity", {"kind":"shop","room":"clothes"}, "to_clothes")
 	_frames(1800, "shop")
-	check(shopping.ok and life.activity == "shop" and k.interior_stage.room_id == "left", "bedroom to clothing room", life.status())
+	check(shopping.ok and life.activity == "shop" and k.interior_stage.room_id == "clothes", "bedroom to clothing room", life.status())
 	check(submit(hero, "cancel_activity", {"action_id": shopping.get("action_id", "")}, "cancel").ok and life.plan.is_empty(), "cancel current outing")
 	_frames(30)
 	var home: Array = gw._handle_observe("clover").isle.scene.get("home", [])

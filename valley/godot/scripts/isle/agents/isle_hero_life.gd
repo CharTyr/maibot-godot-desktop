@@ -92,7 +92,7 @@ func direct(k: Node, verb: String, args: Dictionary) -> Dictionary:
 	if stage.is_active and stage.site_id not in [Cabin.SITE, "home:player"]:
 		return {"ok": false, "reason": "wrong_location"}
 	if kind == "shop":
-		option.room = args.get("room", "main")
+		option.room = args.get("room", "left")
 		if not option.room is String or not Cabin.TITLES.has(option.room):
 			return {"ok": false, "reason": "wrong_location"}
 	elif kind in AT_HOME:
@@ -551,7 +551,9 @@ func _browse(k: Node, option: Dictionary) -> void:
 			return
 		_end_plan("failed", "unreachable_furniture")
 	else:
-		var displays: Array = stage.get_room_items().filter(func(item): return item.uid != "counter")
+		var displays: Array = stage.get_room_items().filter(func(item): return item.uid != "counter" and not bool(item.get("decor", false)))
+		if displays.is_empty():
+			displays = stage.get_room_items()
 		if not displays.is_empty():
 			var first := routine.rng.randi_range(0, displays.size() - 1)
 			for offset in displays.size():

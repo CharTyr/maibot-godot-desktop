@@ -4,7 +4,7 @@ class_name IsleSaveManagerModal
 ## - Supports BOTH `"startup"` mode (Startup Save Selection over live 3D HD-2D Harbor/Lake Vista)
 ##   and `"ingame"` mode (Live Save Manager: manual save, hot slot switch, backup recovery, export/import).
 ## - Renders clothed 3D voxel character portraits directly from each slot's `player_recipe + closet + designs`,
-##   alongside biome (`海岛` / `湖区`), season, home stage, days lived, total bells, UGC count & timestamp.
+##   alongside biome (`海岛` / `湖区`), season, days lived, total bells, UGC count & timestamp.
 ## - Enforces two-step inline delete confirmation, zero-overwrite backup recovery promotion (`一键恢复存档`),
 ##   and portable `.mvsave.json` bundle export/import (including all referenced `ugc/*.json` blueprints).
 ## - Strictly `<= 2` container layers (`Chassis -> Recessed LCD`), zero pure-black pixels, zero keycap shortcut clutter,
@@ -29,7 +29,7 @@ signal slot_deleted(slot_id: String)
 signal preview_biome_changed(is_lake: bool, hemisphere: String)
 signal closed()
 
-const CARDS_PER_PAGE: int = 2
+const CARDS_PER_PAGE: int = 3
 const BUNDLES_PER_PAGE: int = 3
 
 const SEASON_META: Dictionary = {
@@ -191,7 +191,7 @@ func refresh_slots(prefer_slot_id: String = "") -> void:
 	var prev_id := prefer_slot_id
 	if prev_id.is_empty() and selected_index >= 0 and selected_index < slots.size():
 		prev_id = String(slots[selected_index].get("slot_id", ""))
-	slots = save_store.list_slots()
+	slots = save_store.list_fixed_slots()
 
 	# Overlay live in-memory session state onto active_slot_id card if currently playing it
 	if mode == "ingame" and not active_slot_id.is_empty() and not active_volatile and _live_world_getter.is_valid():
@@ -368,18 +368,6 @@ static func _format_saved_time(unix_sec: int) -> String:
 	]
 
 
-static func _home_stage_label(stage: int, phase: String) -> String:
-	if phase == "checkin":
-		return "待登记船票"
-	if stage <= 0:
-		return "露营帐篷"
-	if stage == 1:
-		return "家园小屋"
-	if stage == 2:
-		return "宽敞住宅"
-	return "多室宅邸"
-
-
 func get_panel_rect() -> Rect2:
 	_compute_layout()
 	return _panel_rect
@@ -454,7 +442,7 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 	var avail_h := _lcd_rect.size.y - inner_pad * 2.0 - (pag_h + 4.0 if pag_h > 0.0 else 0.0)
 	var gap_y := 6.0 if _is_compact else 8.0
 	var card_h := floorf((avail_h - gap_y * float(CARDS_PER_PAGE - 1)) / float(CARDS_PER_PAGE))
-	card_h = clampf(card_h, 66.0, 108.0)
+	card_h = clampf(card_h, 48.0, 108.0)
 	var start_idx := page * CARDS_PER_PAGE
 	var end_idx := mini(slots.size(), start_idx + CARDS_PER_PAGE)
 	var cx := roundf(_lcd_rect.position.x + inner_pad)
@@ -586,6 +574,8 @@ func get_layout_audit() -> Dictionary:
 func _primary_cta_spec(sel: Dictionary) -> Dictionary:
 	if sel.is_empty():
 		return {"label": "进入家园", "icon": "check", "tone": "locked", "enabled": false, "action": "none"}
+	if not bool(sel.get("exists", false)):
+		return {"label": "新建家园", "icon": "plus", "tone": "coral", "enabled": mode == "startup", "action": "create_slot"}
 	var st := String(sel.get("status", "ok"))
 	var sid := String(sel.get("slot_id", ""))
 	if st == "backup_recoverable":
@@ -935,6 +925,9 @@ func _activate_hit(hit_id: String) -> void:
 				if not sid.is_empty():
 					ValleyPocketUiTheme.play_sfx("confirm", self)
 					enter_slot_requested.emit(sid)
+			elif act == "create_slot":
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				create_new_slot_requested.emit()
 		"imp_back":
 			_sub_mode = "slots"
 			_tab_anim_s = 0.0
@@ -1135,7 +1128,10 @@ func _draw() -> void:
 
 	# Top-right controls / startup counter pill
 	if mode == "startup":
-		var cnt_txt := "暂无存档" if slots.is_empty() else ("共 %d 个家园" % slots.size())
+		var saved_count := 0
+		for slot_info in slots:
+			saved_count += 1 if bool(slot_info.get("exists", false)) else 0
+		var cnt_txt := "暂无存档" if saved_count == 0 else ("已保存 %d / 3" % saved_count)
 		var pw_c := roundf(M.measure_text_px(cnt_txt, 12) + 42.0)
 		var header_h := 38.0 if _is_compact else 46.0
 		var pill_r := Rect2(roundf(_panel_rect.end.x - 14.0 - pw_c), roundf(_panel_rect.position.y + (header_h - 22.0) * 0.5), pw_c, 22.0)
@@ -1223,6 +1219,16 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 		var sid := String(s.get("slot_id", ""))
 		var st := String(s.get("status", "ok"))
 		var is_active_live := (mode == "ingame" and sid == active_slot_id)
+		if not bool(s.get("exists", false)):
+			var empty_fill := Color("#F7F2E8") if not is_sel else Color("#FFFDF7")
+			var empty_bd := M.COL_HOT if is_sel else Color("#D6CCB8")
+			M._draw_round_box(self, r, empty_fill, empty_bd, 1, 9)
+			if is_sel:
+				M.draw_focus_brackets(self, r, _cursor_phase_s, M.COL_HOT)
+			var empty_title := "存档 %d · 空槽" % (idx + 1)
+			M.draw_text(self, f, Vector2(r.position.x + 16.0, M.text_baseline_y(r.position.y + 16.0, 22.0, 14)), empty_title, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, M.COL_INK_DEEP, true)
+			M.draw_text(self, f, Vector2(r.position.x + 16.0, M.text_baseline_y(r.position.y + 42.0, 18.0, 12)), "选择后创建一座全新的家园", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+			continue
 
 		var fill_c := Color("#FFFDF7") if is_sel else (Color("#FBF7EC") if is_hov else Color("#F5EFE1"))
 		var bd_c := M.COL_HOT if is_sel else (Color("#69B983") if is_active_live else Color("#D6CCB8"))
@@ -1344,9 +1350,8 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 
 			var days_n := int(s.get("days_played", 0))
 			var day_str := "启程前" if days_n <= 0 else ("第 %d 天" % days_n)
-			var stage_str := _home_stage_label(int(s.get("home_stage", 0)), String(s.get("phase", "")))
 			var ugc_n := int(s.get("ugc_count", 0))
-			var meta_line := "%s · %s" % [day_str, stage_str]
+			var meta_line := day_str
 			if ugc_n > 0:
 				meta_line += " · 自制 %d" % ugc_n
 			var mx := tx0 + bw_p + 5.0 + sw_p + 8.0

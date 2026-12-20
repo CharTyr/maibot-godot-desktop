@@ -393,7 +393,7 @@ static func build_kui_evaluation_report(ev: Dictionary) -> String:
 		return "在户外不同区块多摆放种类丰富的家具，目前迈向 %d 星发展度还差 %d 分！" % [next_s, need_dev]
 	if tree_n < 120:
 		return "多栽种些果树与针阔叶树增添绿意，目前迈向 %d 星自然景致还差 %d 分！" % [next_s, need_scn]
-	return "多培育盛开的花朵或摆放手作 DIY 装饰，目前迈向 %d 星自然景致还差 %d 分！" % [next_s, need_scn]
+	return "多培育盛开的花朵或摆放工作台 DIY 装饰，目前迈向 %d 星自然景致还差 %d 分！" % [next_s, need_scn]
 
 
 func grant_five_star_golden_can_if_eligible(diy: Variant, nook_miles: Variant = null) -> Dictionary:

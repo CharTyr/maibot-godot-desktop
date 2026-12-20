@@ -2511,6 +2511,9 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 		var prof_w := 1.0 - clampf(absf(a - 90.0) / 36.0, 0.0, 1.0)
 		if prof_w > 0.0 and not _walk_facing_back:
 			profile_head_yaw = -sgn * 14.0 * prof_w
+		elif a < 28.0:
+			var front_w := 1.0 - clampf(a / 28.0, 0.0, 1.0)
+			profile_head_yaw = VoxelRigScript.FRONT_HEAD_YAW_DEG * front_w
 	else:
 		rel_yaw_deg = wrapf(roundf(rel_yaw_raw / 45.0) * 45.0, -180.0, 180.0)
 		if absf(rel_yaw_deg) > 78.0 and absf(rel_yaw_deg) < 102.0 and not _walk_facing_back:
@@ -2519,6 +2522,8 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 			profile_head_yaw = -sgn_side * 14.0
 		elif absf(rel_yaw_deg) > 35.0 and absf(rel_yaw_deg) < 55.0:
 			rel_yaw_deg = signf(rel_yaw_deg) * 36.0
+		elif absf(rel_yaw_deg) < 10.0:
+			profile_head_yaw = VoxelRigScript.FRONT_HEAD_YAW_DEG
 	yaw_rad = deg_to_rad(cam_yaw_deg + rel_yaw_deg)
 
 	voxel_rig.set_pixel_perfect_mode(true, cam_pitch_deg)

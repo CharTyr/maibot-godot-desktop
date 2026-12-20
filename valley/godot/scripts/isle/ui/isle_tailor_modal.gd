@@ -630,7 +630,7 @@ func _draw() -> void:
 	# Right Column: Owned Garment Cards
 	var card_pad_x := 6.0
 	if _card_rects.is_empty():
-		M.draw_empty_state(self, Rect2(div_x + 4.0, _body_rect.position.y + 4.0, _body_rect.end.x - div_x - 8.0, _body_rect.size.y - 8.0), "shirt", "暂无此分类服饰", "可前往管理小屋服装间选购")
+		M.draw_empty_state(self, Rect2(div_x + 4.0, _body_rect.position.y + 4.0, _body_rect.end.x - div_x - 8.0, _body_rect.size.y - 8.0), "shirt", "暂无此分类服饰", "可前往搭档小屋服装间选购")
 	for ci in range(_card_rects.size()):
 		var c := _card_rects[ci]
 		var cr := c["rect"] as Rect2

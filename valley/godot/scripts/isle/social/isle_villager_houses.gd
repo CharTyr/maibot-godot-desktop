@@ -22,7 +22,7 @@ const HOUSE_EXTERIOR_MATRIX: Array[Dictionary] = [
 	{"theme": "red_brick_guild", "roof_type": "mansard", "roof_ramp": "roof_slate_blue", "door": "door_double_glass_french", "door_var": "navy_guild", "awning": "awning_striped_cafe_3m", "awning_var": "navy_stripe", "window": "window_round_rose", "window_var": "terracotta_ring", "crown": "roof_weathervane_spire", "crown_var": "verdigris_teal", "yard_prop": "lantern_pole_wood"},
 	# 09 白桦 (普通 · 园艺)
 	{"theme": "slate_wing", "roof_type": "gambrel", "roof_ramp": "roof_moss_green", "door": "door_double_glass_french", "door_var": "sage_conservatory", "awning": "porch_awning_2m", "awning_var": "slate_blue", "window": "window_bay_oriel", "window_var": "moss_roof", "crown": "roof_dormer_gable", "crown_var": "slate_blue", "yard_prop": "prop_garden_bed"},
-	# 10 砂羽 (大姐姐 · 远行手作)
+	# 10 砂羽 (大姐姐 · 远行工作台)
 	{"theme": "sandstone_kasbah", "roof_type": "flat_parapet", "roof_ramp": "stone_warm", "door": "door_oak_entry", "door_var": "berry_door", "awning": "awning_striped_cafe_3m", "awning_var": "ochre_stripe", "window": "window_arched_2f", "window_var": "oak_light", "crown": "roof_weathervane_spire", "crown_var": "terracotta_cupola", "yard_prop": "prop_flowerpots"},
 ]
 

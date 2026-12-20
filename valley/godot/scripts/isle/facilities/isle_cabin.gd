@@ -3,24 +3,35 @@ extends RefCounted
 const Rng = preload("res://scripts/isle/core/isle_rng.gd")
 const Shop = preload("res://scripts/isle/facilities/isle_shop.gd")
 const SITE := "manager_cabin"
-const TITLES := {"main": "家具厅", "left": "服装间", "right": "工具与种子"}
-const CABINETS := {"clothes": "服装柜台", "accessories": "帽子与配饰", "garden": "花种柜", "tools": "工具柜", "crops": "果蔬种苗"}
-# Back row, centre islands and the front row. Each entry is the upper-left half-metre cell.
-const SHOWROOM := {
-	"furn_wardrobe": Vector2i(-24, -19), "furn_bed_wide": Vector2i(-19, -20),
-	"furn_nightstand_wood": Vector2i(-10, -18), "furn_bookshelf": Vector2i(-5, -19),
-	"furn_writing_desk": Vector2i(2, -19), "furn_kitchen_stove": Vector2i(10, -19),
-	"furn_hutch_china_cabinet": Vector2i(17, -19),
-	"furn_piano_upright": Vector2i(-24, -6), "furn_armchair_coral": Vector2i(-17, -6),
-	"furn_record_player": Vector2i(-10, -6), "furn_plush_sofa": Vector2i(-6, -6),
-	"furn_floor_lamp": Vector2i(2, -6), "furn_potted_plant": Vector2i(6, -6),
-	"furn_dining_table": Vector2i(10, -6), "furn_kitchen_counter": Vector2i(16, -6),
-	"furn_window_daybed_bench": Vector2i(-24, 10), "furn_wooden_trunk": Vector2i(-15, 10),
-	"furn_artist_easel_canvas": Vector2i(-8, 10), "furn_wooden_table": Vector2i(4, 10),
-	"furn_wooden_chair": Vector2i(10, 10),
+const TITLES := {
+	"main": "前厅柜台",
+	"left": "家具出售区",
+	"clothes": "服装出售区",
+	"right": "工具与杂货出售区",
+	"upstairs": "搭档生活区",
 }
-const MANNEQUINS := [Vector2i(-15, -5), Vector2i(-8, -5), Vector2i(-1, -5), Vector2i(6, -5),
-	Vector2i(-15, 7), Vector2i(-8, 7), Vector2i(-1, 7)]
+const CABINETS := {"clothes": "服装柜台", "accessories": "帽子与配饰", "garden": "花种柜", "tools": "工具柜", "crops": "果蔬种苗"}
+# Back row, centre islands and the front row in the 26m x 20m furniture wing ("left").
+# Each entry is the upper-left half-metre cell.
+const SHOWROOM := {
+	"furn_wardrobe": Vector2i(-24, -17), "furn_bed_wide": Vector2i(-18, -18),
+	"furn_nightstand_wood": Vector2i(-9, -17), "furn_bookshelf": Vector2i(-4, -17),
+	"furn_writing_desk": Vector2i(3, -17), "furn_kitchen_stove": Vector2i(10, -17),
+	"furn_hutch_china_cabinet": Vector2i(16, -17),
+	"furn_piano_upright": Vector2i(-24, -5), "furn_armchair_coral": Vector2i(-17, -5),
+	"furn_record_player": Vector2i(-11, -5), "furn_plush_sofa": Vector2i(-8, -5),
+	"furn_floor_lamp": Vector2i(0, -5), "furn_potted_plant": Vector2i(3, -5),
+	"furn_dining_table": Vector2i(8, -5), "furn_kitchen_counter": Vector2i(14, -5),
+	"furn_window_daybed_bench": Vector2i(-24, 9), "furn_wooden_trunk": Vector2i(-15, 9),
+	"furn_artist_easel_canvas": Vector2i(-8, 9), "furn_wooden_table": Vector2i(2, 9),
+	"furn_wooden_chair": Vector2i(10, 9),
+}
+# Curated boutique mannequin layout: 5-piece balanced showcase row (2 + center hero + 2) + 2 front window mannequins
+const MANNEQUINS := [
+	Vector2i(-15, -7), Vector2i(-9, -7), Vector2i(-1, -6),
+	Vector2i(7, -7), Vector2i(13, -7),
+	Vector2i(-15, 10), Vector2i(-8, 10),
+]
 var rooms := {
 	"furniture": SHOWROOM.keys(),
 	"clothes": ["canvas_tee", "canvas_dress", "coat_check", "dress_whale", "coat_post", "coat_school", "base_daily"],
@@ -106,9 +117,9 @@ func open_for_business(day: int, p_is_lake: bool = false) -> void:
 func sales_room(id: String) -> String:
 	match supply.get(id, ""):
 		"furniture":
-			return "main"
-		"clothes", "accessories":
 			return "left"
+		"clothes", "accessories":
+			return "clothes"
 		"tools", "garden", "crops":
 			return "right"
 	return ""
@@ -118,31 +129,81 @@ func room_items(room: String) -> Array:
 	var items := []
 	match room:
 		"main":
+			# Reception lobby (16m x 18m): centered front counter in front of the RoomShellBuilder timber staircase.
+			items.append({"id": "furn_kitchen_counter", "uid": "counter", "fixture": "counter", "x2": -5, "z2": -3})
+			items.append({"id": "furn_potted_plant", "uid": "lobby_plant_l", "decor": true, "x2": -15, "z2": -17})
+			items.append({"id": "furn_bookshelf", "uid": "lobby_shelf_l", "decor": true, "x2": -12, "z2": -17})
+			items.append({"id": "furn_bookshelf", "uid": "lobby_shelf_r", "decor": true, "x2": 6, "z2": -17})
+			items.append({"id": "furn_potted_plant", "uid": "lobby_plant_r", "decor": true, "x2": 12, "z2": -17})
+			items.append({"id": "furn_floor_lamp", "uid": "lobby_lamp_l", "decor": true, "x2": -14, "z2": 11})
+			items.append({"id": "furn_armchair_coral", "uid": "lobby_chair_l", "decor": true, "x2": -11, "z2": 11})
+			items.append({"id": "furn_floor_lamp", "uid": "lobby_lamp_r", "decor": true, "x2": 12, "z2": 12})
+		"left":
 			for i in rooms.furniture.size():
 				var id: String = rooms.furniture[i]
 				if stock.has(id):
 					var cell: Vector2i = SHOWROOM[initial.furniture[i]]
 					items.append({"id": id, "uid": stock[id], "display": true, "x2": cell.x, "z2": cell.y})
-			items.append({"id": "furn_kitchen_counter", "uid": "counter", "fixture": "counter", "x2": 15, "z2": 11})
-		"left":
+		"clothes":
+			# Curated boutique layout: unobstructed sunlit windows, clean central showcase, fitting alcove & counter pair.
 			for i in MANNEQUINS.size():
 				var id: String = rooms.clothes[i]
 				if stock.has(id):
 					var cell: Vector2i = MANNEQUINS[i]
 					items.append({"id": id, "uid": stock[id], "fixture": "mannequin", "x2": cell.x, "z2": cell.y})
-			items.append({"id": "furn_wooden_table", "uid": "tailor", "fixture": "tailor", "department": "clothes", "x2": 7, "z2": 7})
-			items.append({"id": "furn_tailor_booth", "uid": "booth", "department": "clothes", "x2": 14, "z2": -14})
-			items.append({"id": "furn_tailor_rack", "uid": "rack", "department": "clothes", "x2": -11, "z2": -14})
-			items.append({"id": "furn_vanity_mirror_desk", "uid": "accessories", "department": "accessories", "x2": 0, "z2": -14})
-			items.append({"id": "furn_wooden_table", "uid": "hats", "fixture": "hats", "department": "accessories", "x2": 13, "z2": 7})
+			# Interactive boutique department fixtures (rack, vanity accessories, fitting booth, folded clothes, hats)
+			items.append({"id": "furn_tailor_rack", "uid": "rack", "department": "clothes", "x2": -18, "z2": -17})
+			items.append({"id": "furn_vanity_mirror_desk", "uid": "accessories", "department": "accessories", "x2": -3, "z2": -17})
+			items.append({"id": "furn_tailor_booth", "uid": "booth", "department": "clothes", "x2": 19, "z2": -17})
+			items.append({"id": "furn_wooden_table", "uid": "tailor", "fixture": "tailor", "department": "clothes", "x2": 5, "z2": 10})
+			items.append({"id": "furn_wooden_table", "uid": "hats", "fixture": "hats", "department": "accessories", "x2": 13, "z2": 10})
+			# Disciplined boutique framing decor (non-sale, zero window obstruction)
+			items.append({"id": "furn_tailor_sewing", "uid": "cl_sewing", "decor": true, "x2": -23, "z2": -17})
+			items.append({"id": "furn_piano_bench_velvet", "uid": "cl_bench", "decor": true, "x2": 18, "z2": -10})
+			items.append({"id": "furn_floor_lamp", "uid": "cl_lamp_r", "decor": true, "x2": 22, "z2": -16})
+			items.append({"id": "furn_armchair_coral", "uid": "cl_lounge", "decor": true, "x2": -23, "z2": 10})
+			items.append({"id": "furn_potted_plant", "uid": "cl_plant_fl", "decor": true, "x2": -23, "z2": -11})
+			items.append({"id": "furn_potted_plant", "uid": "cl_plant_fr", "decor": true, "x2": 20, "z2": 10})
 		"right":
+			# Neat 3-bay village hardware, gardening & produce general store (Left: Tools, Center: Garden, Right: Crops).
+			var cab_xs := [-22, -3, 16]
 			for i in 3:
 				var department: String = ["tools", "garden", "crops"][i]
 				items.append({"id": "furn_bookshelf", "uid": "cabinet" if i == 1 else department, "fixture": department,
-					"department": department, "x2": -15 + 12 * i, "z2": -13})
-			items.append({"id": "furn_wooden_table", "uid": "seed_trays", "fixture": "seed_trays", "department": "crops", "x2": 8, "z2": 7})
-			items.append({"id": "furn_wooden_table", "uid": "flowers", "fixture": "flowers", "department": "garden", "x2": -2, "z2": 7})
-			items.append({"id": "furn_wooden_table", "uid": "workbench", "fixture": "tools_table", "department": "tools", "x2": -12, "z2": 7})
+					"department": department, "x2": cab_xs[i], "z2": -16})
+			# Upper display row aligned cleanly with the three department bays
+			items.append({"id": "furn_wooden_table", "uid": "workbench", "fixture": "tools_table", "department": "tools", "x2": -20, "z2": -6})
+			items.append({"id": "furn_wooden_table", "uid": "flowers", "fixture": "flowers", "department": "garden", "x2": -2, "z2": -6})
+			items.append({"id": "furn_wooden_table", "uid": "seed_trays", "fixture": "seed_trays", "department": "crops", "x2": 16, "z2": -6})
+			# Symmetrical back benches beneath the two sunlit windows + paired bay chests
+			items.append({"id": "furn_potting_bench", "uid": "sup_potting_l", "decor": true, "x2": -13, "z2": -16})
+			items.append({"id": "furn_potting_bench", "uid": "sup_potting_r", "decor": true, "x2": 8, "z2": -16})
+			items.append({"id": "furn_wooden_trunk", "uid": "sup_trunk_ul", "decor": true, "x2": -13, "z2": -6})
+			items.append({"id": "furn_wooden_trunk", "uid": "sup_trunk_ur", "decor": true, "x2": 8, "z2": -6})
+			# Clean front merchandising row mirroring the 3 bays
+			items.append({"id": "furn_firewood_rack", "uid": "sup_firewood", "decor": true, "x2": -20, "z2": 10})
+			items.append({"id": "furn_wooden_table", "uid": "sup_table_l", "decor": true, "x2": -14, "z2": 10})
+			items.append({"id": "camp_lantern", "uid": "sup_lantern_l", "decor": true, "x2": -13, "z2": 11})
+			items.append({"id": "furn_garden_planter_box", "uid": "sup_planter_l", "decor": true, "x2": -6, "z2": 10})
+			items.append({"id": "furn_wooden_table", "uid": "sup_table_c", "decor": true, "x2": -2, "z2": 10})
+			items.append({"id": "furn_picnic_basket", "uid": "sup_basket_c", "decor": true, "x2": -1, "z2": 11})
+			items.append({"id": "furn_garden_planter_box", "uid": "sup_planter_r", "decor": true, "x2": 3, "z2": 10})
+			items.append({"id": "furn_wooden_table", "uid": "sup_table_r", "decor": true, "x2": 10, "z2": 10})
+			items.append({"id": "furn_picnic_basket", "uid": "sup_basket_r", "decor": true, "x2": 11, "z2": 11})
+			items.append({"id": "furn_wooden_trunk", "uid": "sup_trunk_fr", "decor": true, "x2": 16, "z2": 10})
+			# Symmetrical corner greenery framing the front aisle
+			items.append({"id": "furn_potted_plant", "uid": "sup_plant_fl", "decor": true, "x2": -24, "z2": 13})
+			items.append({"id": "furn_potted_plant", "uid": "sup_plant_fr", "decor": true, "x2": 21, "z2": 13})
+		"upstairs":
+			# Partner's private 2F living quarters above the front lobby counter (tall bookcase behind desk so nothing occludes!).
+			items.append({"id": "furn_bed_wide", "uid": "partner_bed", "decor": true, "x2": -13, "z2": -9})
+			items.append({"id": "furn_nightstand_wood", "uid": "partner_nightstand", "decor": true, "x2": -13, "z2": 0})
+			items.append({"id": "furn_floor_lamp", "uid": "partner_lamp", "decor": true, "x2": -9, "z2": 4})
+			items.append({"id": "furn_plush_sofa", "uid": "partner_sofa", "decor": true, "x2": -6, "z2": 4})
+			items.append({"id": "furn_record_player", "uid": "partner_record", "decor": true, "x2": 1, "z2": 4})
+			items.append({"id": "furn_bookshelf", "uid": "partner_shelf", "decor": true, "x2": 7, "z2": -9})
+			items.append({"id": "furn_writing_desk", "uid": "partner_desk", "decor": true, "x2": 6, "z2": -1})
+			items.append({"id": "furn_potted_plant", "uid": "partner_plant", "decor": true, "x2": 10, "z2": 5})
 	return items
 
 
@@ -382,7 +443,7 @@ func deliver(day: int, mailbox, db) -> void:
 			quantities.erase(id)
 	for order in orders.duplicate():
 		if day >= int(order.due):
-			mailbox.deliver_letter("管理小屋", "订购到货", db.get_item_name(order.id), day,
+			mailbox.deliver_letter("搭档小屋", "订购到货", db.get_item_name(order.id), day,
 				{"item_id": order.id, "qty": 1, "meta": {"stock_id": order.uid}})
 			orders.erase(order)
 

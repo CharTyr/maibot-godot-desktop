@@ -180,12 +180,13 @@ func _check_symbol_only(actor: ValleyResidentActor, role: String) -> void:
 
 
 func _check_greeting() -> void:
+	k.autonomy.emerge_partner_from_cabin("starter_uchi", k.world_props)
 	var manager := k.world_props.get_npc_actor("starter_uchi")
 	_check_symbol_only(k.player_actor, "hero")
 	_check_symbol_only(manager, "manager")
 	var choices := k.resolve_world_actions({"ok": true, "pos": manager.current_anchor_pos})
 	var kinds := choices.map(func(option): return option.kind)
-	check("gift_villager" in kinds and "manager_services" in kinds and choices.front().label == "打招呼", "manager actions remain reachable", kinds)
+	check("partner_chat" in kinds and "gift_villager" in kinds and "manager_services" in kinds and "npc" in kinds, "manager actions remain reachable", kinds)
 	k._talk_to_npc("starter_uchi")
 	check(not k.ui_root.dialogue.is_open, "greeting does not open scripted dialogue")
 	var bubble := manager.active_bubble_info

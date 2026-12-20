@@ -1360,15 +1360,11 @@ func _build_airport_dock_and_seaplane() -> void:
 		_add_catalog_piece(gh, "lantern_wall_iron", Vector3(1.18, 2.74, fz + 0.04), 0.0, Vector3.ONE * 1.06)
 		_add_catalog_piece(gh, "lantern_pole_wood", Vector3(-2.78, 0.0, fz + 0.70), 10.0, Vector3.ONE * 1.16)
 		_add_solid_box_collider(gh, "GhLampSolid", Vector3(0.36, 2.10, 0.36), Vector3(-2.78, 1.05, fz + 0.70))
-		var gh_pots := _add_catalog_piece(gh, "prop_flowerpots", Vector3(2.45, 0.0, fz + 0.68), -15.0, Vector3.ONE * 1.10)
+		var gh_pots := _add_catalog_piece(gh, "prop_flowerpots", Vector3(2.22, 0.0, fz + 0.56), -15.0, Vector3.ONE * 1.04)
 		if gh_pots != null:
-			_attach_model_solid_collider(gh, gh_pots, "GhPotsSolid", 0.05, 1.20)
-		var gh_bl := _add_catalog_piece(gh, "env_bush_hydrangea", Vector3(-3.36, 0.0, 0.15), 12.0, Vector3.ONE * 1.04)
-		if gh_bl != null:
-			_attach_model_solid_collider(gh, gh_bl, "GhBushLSolid", 0.08, 1.25)
-		var gh_br := _add_catalog_piece(gh, "env_bush_hydrangea", Vector3(3.32, 0.0, 0.10), -18.0, Vector3.ONE * 1.02)
-		if gh_br != null:
-			_attach_model_solid_collider(gh, gh_br, "GhBushRSolid", 0.08, 1.25)
+			_attach_model_solid_collider(gh, gh_pots, "GhPotsSolid", 0.04, 1.15)
+		_add_catalog_piece(gh, "env_bush_hydrangea", Vector3(-3.05, 0.0, 0.10), 12.0, Vector3.ONE * 1.00)
+		_add_catalog_piece(gh, "env_bush_hydrangea", Vector3(2.92, 0.0, 0.06), -18.0, Vector3.ONE * 0.96)
 		var gh_bench := _add_catalog_piece(gh, "prop_garden_bench", Vector3(-4.05, 0.0, fz + 1.56), 22.0, Vector3.ONE * 1.08, "sage_bench")
 		if gh_bench != null:
 			_attach_model_solid_collider(gh, gh_bench, "GhBenchSolid", 0.05, 1.35)
@@ -1616,26 +1612,22 @@ func _build_lakeside_boathouse_and_ferry() -> void:
 		_attach_chimney_smoke(bh, bh_chim_pos, 1.12)
 		_add_catalog_piece(bh, "lantern_pole_wood", Vector3(-2.90, 0.0, fz + 0.74), 12.0, Vector3.ONE * 1.16)
 		_add_solid_box_collider(bh, "BhLampSolid", Vector3(0.36, 2.10, 0.36), Vector3(-2.90, 1.05, fz + 0.74))
-		var bh_lowl := _add_catalog_piece(bh, "prop_low_lantern_wood", Vector3(2.65, 0.0, fz + 0.72), -14.0, Vector3.ONE * 1.15, "stone_garden")
+		var bh_lowl := _add_catalog_piece(bh, "prop_low_lantern_wood", Vector3(2.15, 0.0, fz + 0.48), -14.0, Vector3.ONE * 1.10, "stone_garden")
 		if bh_lowl != null:
-			_attach_model_solid_collider(bh, bh_lowl, "BhLowLampSolid", 0.04, 1.40)
+			_attach_model_solid_collider(bh, bh_lowl, "BhLowLampSolid", 0.04, 1.35)
 		var bh_bench := _add_catalog_piece(bh, "prop_garden_bench", Vector3(-4.15, 0.0, fz + 1.45), 14.0, Vector3.ONE * 1.06, "sage_bench")
 		if bh_bench != null:
 			_attach_model_solid_collider(bh, bh_bench, "BhBenchSolid", 0.05, 1.35)
-		var bh_bl := _add_catalog_piece(bh, "env_bush_hydrangea", Vector3(-3.55, 0.0, 0.15), 16.0, Vector3.ONE * 1.10)
-		if bh_bl != null:
-			_attach_model_solid_collider(bh, bh_bl, "BhBushLSolid", 0.08, 1.25)
-		var bh_br := _add_catalog_piece(bh, "env_bush_hydrangea", Vector3(3.52, 0.0, 0.12), -22.0, Vector3.ONE * 1.06)
-		if bh_br != null:
-			_attach_model_solid_collider(bh, bh_br, "BhBushRSolid", 0.08, 1.25)
+		_add_catalog_piece(bh, "env_bush_hydrangea", Vector3(-3.12, 0.0, 0.12), 16.0, Vector3.ONE * 1.04)
+		_add_catalog_piece(bh, "env_bush_hydrangea", Vector3(2.96, 0.0, 0.08), -22.0, Vector3.ONE * 0.98)
 		var bh_lt := OmniLight3D.new()
 		bh_lt.position = Vector3(0.0, 2.84, fz + 0.65)
 		bh_lt.light_color = Color("#FFBA62"); bh_lt.light_energy = 0.52; bh_lt.omni_range = 4.6; bh_lt.omni_attenuation = 1.72
 		bh.add_child(bh_lt)
 
-	# Stacked seasoned firewood & alpine wooden trailhead signpost flanking boathouse
-	var fw_x := 2.45
-	var fw_z := -1.25
+	# Stacked seasoned firewood & alpine wooden trailhead signpost on the west boathouse flank (keeps eastern exit lane clear!)
+	var fw_x := -2.32
+	var fw_z := -1.85
 	for row_f in range(3):
 		for col_f in range(3 - row_f):
 			var log_m := _make_palette_box(Vector3(0.24, 0.20, 0.72), "wood_cedar" if ((row_f + col_f) % 2 == 0) else "wood_oak")
@@ -1643,12 +1635,12 @@ func _build_lakeside_boathouse_and_ferry() -> void:
 			root.add_child(log_m)
 	_add_solid_box_collider(root, "BhFirewoodSolid", Vector3(0.84, 0.66, 0.76), Vector3(fw_x, 0.33, fw_z))
 	var sign_post := _make_palette_box(Vector3(0.16, 2.15, 0.16), "wood_dark")
-	sign_post.position = Vector3(2.35, 1.08, 1.25); root.add_child(sign_post)
-	_add_solid_box_collider(root, "BhSignpostSolid", Vector3(0.38, 2.10, 0.38), Vector3(2.35, 1.05, 1.25))
+	sign_post.position = Vector3(-2.35, 1.08, 1.25); root.add_child(sign_post)
+	_add_solid_box_collider(root, "BhSignpostSolid", Vector3(0.38, 2.10, 0.38), Vector3(-2.35, 1.05, 1.25))
 	var sign_arm_a := _make_palette_box(Vector3(0.95, 0.24, 0.09), "wood_oak")
-	sign_arm_a.position = Vector3(2.74, 1.88, 1.25); sign_arm_a.rotation.y = 0.16; root.add_child(sign_arm_a)
+	sign_arm_a.position = Vector3(-1.96, 1.88, 1.25); sign_arm_a.rotation.y = 0.16; root.add_child(sign_arm_a)
 	var sign_arm_b := _make_palette_box(Vector3(0.86, 0.22, 0.09), "wood_cedar")
-	sign_arm_b.position = Vector3(1.98, 1.56, 1.25); sign_arm_b.rotation.y = -0.22; root.add_child(sign_arm_b)
+	sign_arm_b.position = Vector3(-2.72, 1.56, 1.25); sign_arm_b.rotation.y = -0.22; root.add_child(sign_arm_b)
 
 	# 2. Cedar Timber Lakeside Ferry Pier + Moss-Trimmed Pilings
 	var pier_z0 := -1.10
@@ -2073,19 +2065,27 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 	for nid in layout_spots.keys():
 		var cell: Vector2i = layout_spots[nid] as Vector2i
 		var wp := tile_map.cell_center_world(cell.x, cell.y)
+		var disp := db.get_npc_name(String(nid))
+		var is_live_partner: bool = (nid == "starter_uchi" and _villagers_ref != null and bool(_villagers_ref.manager_only) and not (_villagers_ref.manager_recipe as Dictionary).is_empty())
+		var partner_sig: String = ("%s|%s" % [disp, JSON.stringify(_villagers_ref.manager_recipe)]) if is_live_partner else ""
 		if _npc_actors.has(nid) and is_instance_valid(_npc_actors[nid]):
 			var existing: ValleyResidentActor = _npc_actors[nid] as ValleyResidentActor
-			if is_tour_island or not tour_recruit_vid.is_empty() or nid in ["pilot_haiyan", "steward_mai", "twin_lizi", "twin_songguo", "secretary_kui", "curator_moyu"]:
+			if is_live_partner and String(existing.get_meta("manager_sig", "")) != partner_sig:
+				var baked_upd := preload("res://scripts/isle/player/isle_closet.gd").bake_live_player_record(_villagers_ref.manager_recipe, null, null, reg, disp, "isle_manager_live")
+				if not baked_upd.is_empty():
+					existing.apply_character_record(baked_upd, true)
+				existing.set_meta("manager_sig", partner_sig)
+			if is_tour_island or not tour_recruit_vid.is_empty() or (is_live_partner and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK) or nid in ["pilot_haiyan", "steward_mai", "twin_lizi", "twin_songguo", "secretary_kui", "curator_moyu"]:
 				existing.current_anchor_pos = wp
 				existing.position = wp
 			continue
 		var actor := ValleyResidentActor.new()
 		actor.name = "Npc_%s" % nid
 		_npcs_root.add_child(actor)
-		var disp := db.get_npc_name(String(nid))
 		var rec: Dictionary
-		if nid == "starter_uchi" and _villagers_ref != null and _villagers_ref.manager_only and not _villagers_ref.manager_recipe.is_empty():
+		if is_live_partner:
 			rec = preload("res://scripts/isle/player/isle_closet.gd").bake_live_player_record(_villagers_ref.manager_recipe, null, null, reg, disp, "isle_manager_live")
+			actor.set_meta("manager_sig", partner_sig)
 		else:
 			rec = _ensure_unique_npc_record(reg, String(nid), disp)
 		if not rec.is_empty():
@@ -2116,7 +2116,7 @@ func get_nearest_npc(world_pos: Vector3, max_dist_m: float = 3.2) -> Dictionary:
 	var best_pos := Vector3.ZERO
 	for nid in _npc_actors.keys():
 		var a: ValleyResidentActor = _npc_actors[nid] as ValleyResidentActor
-		if a == null or not is_instance_valid(a):
+		if a == null or not is_instance_valid(a) or not a.visible:
 			continue
 		var d := Vector2(a.current_anchor_pos.x - world_pos.x, a.current_anchor_pos.z - world_pos.z).length()
 		if d < best_d:

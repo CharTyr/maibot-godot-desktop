@@ -966,6 +966,6 @@ func _draw_rating_tab(f: Font) -> void:
 	M.draw_segmented_meter(self, Rect2(rx, by_m + 16.0, rw, 10.0 if not is_large else 14.0), clampf(float(scn_pts) / 450.0, 0.0, 1.0), 12, Color("#6BC484"))
 
 	M.draw_badge_pill(self, Rect2(rx, p1_y, rw, p_h), "leaf", "花木 %d" % flora_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
-	M.draw_badge_pill(self, Rect2(rx, p2_y, rw, p_h), "hammer", "手作 %d" % diy_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+	M.draw_badge_pill(self, Rect2(rx, p2_y, rw, p_h), "hammer", "工作台 %d" % diy_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 	var clut_bad := clutter_cnt > IsleIslandEvalScript.CLUTTER_LIMIT
 	M.draw_badge_pill(self, Rect2(rx, p3_y, rw, p_h), "trash", "杂物 %d" % clutter_cnt, Color("#FDF1EA") if clut_bad else Color("#EDF6EE"), Color("#E6B094") if clut_bad else Color("#A9D2B2"), M.COL_DANGER if clut_bad else M.COL_ACCENT_TEXT)

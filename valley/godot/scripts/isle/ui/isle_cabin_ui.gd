@@ -49,7 +49,7 @@ static func open(k: Node) -> void:
 	var porch: Vector3 = k._find_building_front_door_pos(k.tile_map, int(house[0]), int(house[1]), 3, 3)
 	var door: Vector3 = k.tile_map.cell_center_world(int(house[0]) + 1, int(house[1]) + 2)
 	if not k.player_controller.walk_and_interact(porch, door, {"kind": "cabin_enter"}):
-		k.ui_root.show_toast("暂时走不到管理小屋")
+		k.ui_root.show_toast("暂时走不到搭档小屋")
 
 
 static func enter(k: Node) -> void:
@@ -62,6 +62,8 @@ static func enter(k: Node) -> void:
 		k._play_world_foley("door_step")
 		k._apply_season_visuals()
 		k._sync_player_handheld_prop()
+		if k.has_method("_sync_cabin_indoor_partner"):
+			k.call("_sync_cabin_indoor_partner")
 		if k.ui_root != null:
 			k.ui_root.pulse_room_reveal()
 
@@ -69,18 +71,21 @@ static func enter(k: Node) -> void:
 static func actions(room: String, item: Dictionary, name: String, stand: Vector3, face: Vector3) -> Array[Dictionary]:
 	if item.uid == "counter":
 		return [
-			{"kind": "cabin_sell", "label": "出售物品", "icon": "coin", "stand_pos": stand, "face_pos": face},
-			{"kind": "cabin_catalog", "label": "订购目录", "icon": "package", "stand_pos": stand, "face_pos": face},
-			{"kind": "cabin_ledger", "label": "进货簿", "icon": "book", "stand_pos": stand, "face_pos": face},
-			{"kind": "manager_services", "label": "办事", "icon": "terminal", "stand_pos": stand, "face_pos": face},
+			{"kind": "partner_chat", "npc_id": "starter_uchi", "label": "和搭档交谈", "icon": "chat", "stand_pos": stand, "face_pos": face},
+			{"kind": "cabin_sell", "label": "代售 · 出售物品", "icon": "coin", "stand_pos": stand, "face_pos": face},
+			{"kind": "cabin_catalog", "label": "代售 · 订购目录", "icon": "package", "stand_pos": stand, "face_pos": face},
+			{"kind": "cabin_ledger", "label": "代售 · 进货簿", "icon": "book", "stand_pos": stand, "face_pos": face},
 		]
+	if bool(item.get("decor", false)):
+		return [{"kind": "indoor_furniture", "sub": "admire", "uid": String(item.uid), "item_id": String(item.id),
+			"label": "查看", "icon": "sparkle", "stand_pos": stand, "face_pos": face}]
 	if item.has("department"):
 		return [{"kind": "cabin_cabinet", "immediate": true, "department": item.department,
-			"label": Cabin.CABINETS[item.department], "icon": "shirt" if room == "left" else "shop",
+			"label": Cabin.CABINETS[item.department], "icon": "shirt" if room == "clothes" else "shop",
 			"stand_pos": stand, "face_pos": face}]
 	return [{"kind": "cabin_buy", "uid": item.uid, "id": item.id, "label": "买下 " + name,
 		"immediate": true, "confirm_menu": true,
-		"icon": "shirt" if room == "left" else "shop", "stand_pos": stand, "face_pos": face}]
+		"icon": "shirt" if room == "clothes" else "shop", "stand_pos": stand, "face_pos": face}]
 
 
 static func _try_on(k: Node, id: String) -> Dictionary:
@@ -279,7 +284,7 @@ static func confirm(k: Node, entry: Dictionary) -> void:
 	var order: bool = not selling and entry.get("uid", "") == ""
 	var action := "出售一件" if selling else ("订购 · 明早送达" if order else "购买")
 	var text := "%s   %d G" % [k.db.get_item_name(entry.id), entry.price]
-	k.ui_root.open_dialogue([{"speaker_id": "", "speaker_name": "管理小屋", "text": text, "choices": [
+	k.ui_root.open_dialogue([{"speaker_id": "", "speaker_name": "搭档小屋", "text": text, "choices": [
 		{"id": "yes", "label": action}, {"id": "cancel", "label": "再看看"},
 	]}], func(cid: String) -> void:
 		if cid != "yes":

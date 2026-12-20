@@ -1001,10 +1001,11 @@ func _spawn_loft_stairs() -> void:
 		var rmp_trim := "wood_dark"
 		var rmp_runner := "fabric_coral" if not going_down else "fabric_teal"
 		var rmp_cream := "wall_cream"
-		var sw := clampf(lr.size.x * 0.92, 1.35, 1.95)
-		var steps := 5
-		var step_d := 0.24
-		var step_h := 0.22 if not going_down else 0.14
+		var is_centered := absf(lr.get_center().x) < 0.5
+		var sw := clampf(lr.size.x * 0.88, 1.35, 2.05) if is_centered else clampf(lr.size.x * 0.92, 1.35, 1.95)
+		var steps := 6 if is_centered else 5
+		var step_d := 0.27 if is_centered else 0.24
+		var step_h := (0.24 if is_centered else 0.22) if not going_down else 0.14
 		var base_x := lr.get_center().x
 		var back_z := -hz + 0.16
 		for si in range(steps):
@@ -1014,15 +1015,29 @@ func _spawn_loft_stairs() -> void:
 			ctx.add_box(Vector3(sw, h_i, step_d), Vector3(base_x, h_i * 0.5, z_i), rmp_trim)
 			ctx.add_box(Vector3(sw + 0.06, 0.07, step_d + 0.04), Vector3(base_x, h_i + 0.035, z_i), rmp_wood)
 			ctx.add_box(Vector3(sw * 0.56, 0.03, step_d), Vector3(base_x, h_i + 0.075, z_i), rmp_runner)
-		# Timber newel posts & subtle handrail along the inner side of the stair run
-		var rail_side := -1.0 if base_x >= 0.0 else 1.0
-		var rail_x := base_x + rail_side * (sw * 0.5 + 0.05)
+		# Timber newel posts & handrail(s) along the stair run (both sides for centered grand stairs!)
+		var rail_sides: Array[float] = []
+		if is_centered:
+			rail_sides = [-1.0, 1.0]
+		elif base_x >= 0.0:
+			rail_sides = [-1.0]
+		else:
+			rail_sides = [1.0]
 		var front_z := back_z + float(steps) * step_d
-		ctx.add_box(Vector3(0.11, 1.12, 0.11), Vector3(rail_x, 0.56, front_z - 0.06), rmp_trim)
-		ctx.add_box(Vector3(0.15, 0.09, 0.15), Vector3(rail_x, 1.15, front_z - 0.06), rmp_cream)
-		ctx.add_box(Vector3(0.11, 1.65, 0.11), Vector3(rail_x, 0.825, back_z + 0.10), rmp_trim)
-		ctx.add_box(Vector3(0.15, 0.09, 0.15), Vector3(rail_x, 1.68, back_z + 0.10), rmp_cream)
-		ctx.add_box(Vector3(0.08, 0.08, float(steps) * step_d + 0.06), Vector3(rail_x, 1.12, back_z + float(steps) * step_d * 0.5), rmp_wood)
+		for rail_side in rail_sides:
+			var rail_x := base_x + rail_side * (sw * 0.5 + 0.05)
+			ctx.add_box(Vector3(0.11, 1.12, 0.11), Vector3(rail_x, 0.56, front_z - 0.06), rmp_trim)
+			ctx.add_box(Vector3(0.15, 0.09, 0.15), Vector3(rail_x, 1.15, front_z - 0.06), rmp_cream)
+			ctx.add_box(Vector3(0.11, 1.85 if is_centered else 1.65, 0.11), Vector3(rail_x, (0.925 if is_centered else 0.825), back_z + 0.10), rmp_trim)
+			ctx.add_box(Vector3(0.15, 0.09, 0.15), Vector3(rail_x, 1.88 if is_centered else 1.68, back_z + 0.10), rmp_cream)
+			ctx.add_box(Vector3(0.08, 0.08, float(steps) * step_d + 0.06), Vector3(rail_x, 1.18 if is_centered else 1.12, back_z + float(steps) * step_d * 0.5), rmp_wood)
+		if is_centered:
+			# Warm upstairs/downstairs wall archway framing the stair landing on the back wall
+			var arch_y := (float(steps) * step_h) if not going_down else 0.0
+			var arch_h := 2.25 if not going_down else 2.60
+			ctx.add_box(Vector3(sw + 0.42, arch_h, 0.14), Vector3(base_x, arch_y + arch_h * 0.5, back_z - 0.04), rmp_trim)
+			ctx.add_box(Vector3(sw - 0.06, arch_h - 0.22, 0.10), Vector3(base_x, arch_y + (arch_h - 0.22) * 0.5, back_z + 0.01), "wood_dark")
+			ctx.add_box(Vector3(sw + 0.56, 0.16, 0.24), Vector3(base_x, arch_y + arch_h + 0.05, back_z + 0.02), rmp_wood)
 		var mi := MeshInstance3D.new()
 		mi.name = "LoftStair_%d" % st_idx
 		mi.mesh = ctx.sts.palette.commit()

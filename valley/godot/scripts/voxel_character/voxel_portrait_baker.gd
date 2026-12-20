@@ -16,6 +16,7 @@ const Y_COMP := 1.0 / cos(deg_to_rad(28.5))
 
 # Pose index (matching ValleyCharacterMaker.POSES): 0=front, 1=diag, 2=side, 3=back, 4=side_left, 5=diag_left, 6=sit
 const POSE_YAW_DEG: Array[float] = [0.0, 34.0, 66.0, 180.0, -66.0, -34.0, 0.0]
+const FRONT_HEAD_YAW_DEG := 12.0
 
 static var _light_dir: Vector3 = Vector3(0.42, 0.72, 0.56).normalized()
 
@@ -76,7 +77,7 @@ static func render_book_pose(book: PaintBook, pose: int, blink: bool = false, ou
 	var walk_bounce := 0.0 if seated else (floorf(absf(walk_swing) * 1.45) * 0.5)
 	var pelvis_xf := Transform3D(Basis.IDENTITY, Vector3(0.0, walk_bounce - seat_drop, 0.0))
 	var torso_xf := pelvis_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, leg_h, 0.0))
-	var head_prof_yaw := -10.0 if p_idx == 2 else (10.0 if p_idx == 4 else 0.0)
+	var head_prof_yaw := FRONT_HEAD_YAW_DEG if (p_idx == 0 or p_idx == 6) else (-10.0 if p_idx == 2 else (10.0 if p_idx == 4 else 0.0))
 	var head_xf := pelvis_xf * Transform3D(Basis(Vector3.UP, deg_to_rad(head_prof_yaw)), Vector3(0.0, body_h, 0.0))
 	var hat_xf := head_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 8.0, 0.0))
 	if int(book.settings.get("hat", 0)) == 1:
@@ -306,7 +307,7 @@ static func _render_focused_garment(book: PaintBook, slot: String) -> Image:
 			zoom = 1.12
 			focus_y = 12.6
 		"glasses", "clip":
-			yaw_deg = 0.0
+			yaw_deg = FRONT_HEAD_YAW_DEG
 			zoom = 1.42
 			focus_y = 12.0
 		"back":
@@ -610,7 +611,7 @@ static func _raster_tri(
 			var l1 := ((b.y - c.y) * (fx - c.x) + (c.x - b.x) * (fy - c.y)) * inv_d
 			var l2 := ((c.y - a.y) * (fx - c.x) + (a.x - c.x) * (fy - c.y)) * inv_d
 			var l3 := 1.0 - l1 - l2
-			if l1 < -0.01 or l2 < -0.01 or l3 < -0.01:
+			if l1 < -0.022 or l2 < -0.022 or l3 < -0.022:
 				continue
 			var z := l1 * a.z + l2 * b.z + l3 * c.z
 			var idx := py * w + px

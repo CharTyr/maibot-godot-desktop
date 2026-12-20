@@ -20,6 +20,13 @@ const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const PRIO_AUTONOMY: int = 1
 const PRIO_AGENT: int = 2
 const PRIO_PLAYER: int = 3
+const PARTNER_WORK_START_HOUR: int = 8
+const PARTNER_WORK_END_HOUR: int = 20
+
+
+static func is_partner_work_hours(clock_hour: int) -> bool:
+	var h := posmod(clock_hour, 24)
+	return h >= PARTNER_WORK_START_HOUR and h < PARTNER_WORK_END_HOUR
 
 const ACTIVITIES := [
 	{"id": "stroll_plaza", "label": "正在广场悠闲漫步", "short": "广场漫步", "bubble": "music"},
@@ -185,6 +192,7 @@ func claim(vid: String, owner: String, lease_id: String = "") -> Dictionary:
 			cur["prio"] = PRIO_AGENT
 			control[cid] = cur
 			_release_seat_booking_for(cid, true)
+			emerge_partner_from_cabin(cid)
 			return {"ok": true, "owner": "agent", "gen": next_gen, "lease_id": lid}
 		# Player holds higher priority right now; lease is still tracked so player release falls back to agent!
 		control[cid] = cur
@@ -254,10 +262,181 @@ func get_owner(vid: String) -> String:
 func get_activity_label(vid: String, compact: bool = false) -> String:
 	var cid := vid.strip_edges().to_lower()
 	var p := plans.get(cid, {}) as Dictionary
+	if String(p.get("mode", "")) == "in_cabin":
+		return "柜台值守" if compact else "正在搭档小屋前厅柜台值守"
+	if String(p.get("mode", "")) == "walk_to_cabin":
+		return "返回小屋" if compact else "正在走回搭档小屋"
 	if String(p.get("mode", "")) == "seated":
 		return "静坐小憩" if compact else "正在户外椅凳上惬意小憩"
 	var act: Dictionary = p.get("activity", ACTIVITIES[0]) as Dictionary
 	return String(act.get("short" if compact else "label", "广场漫步"))
+
+
+func is_partner_in_cabin(vid: String = "starter_uchi") -> bool:
+	var cid := vid.strip_edges().to_lower()
+	return String((plans.get(cid, {}) as Dictionary).get("mode", "")) == "in_cabin"
+
+
+func place_partner_in_cabin(
+	vid: String,
+	villagers: Variant,
+	tile_map: IsleTileMapScript,
+	world_props: Variant = null,
+	day_key: int = 0,
+	clock_hour: int = 10
+) -> void:
+	var cid := vid.strip_edges().to_lower()
+	if not control.has(cid):
+		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}}
+	if get_owner(cid) != "autonomy":
+		return
+	var wp: Variant = world_props if world_props != null else _last_world_props
+	var porch_cell := resolve_cabin_porch_cell(villagers, tile_map, null, cid)
+	var actor: ValleyResidentActor = null
+	if wp != null and wp.has_method("get_npc_actor"):
+		actor = wp.call("get_npc_actor", cid) as ValleyResidentActor
+	_release_seat_booking_for(cid, true, wp, tile_map)
+	if actor != null and is_instance_valid(actor):
+		actor.end_driven_control()
+		if porch_cell.x >= 0 and tile_map != null:
+			var pw := tile_map.cell_center_world(porch_cell.x, porch_cell.y)
+			actor.current_anchor_pos = pw
+			actor.position = pw
+		actor.visible = false
+	var prev: Dictionary = plans.get(cid, {}) as Dictionary
+	plans[cid] = {
+		"day_key": day_key,
+		"slot_hour": clock_hour,
+		"activity": {"id": "cabin_duty", "label": "正在搭档小屋前厅柜台值守", "short": "柜台值守", "bubble": "sparkle"},
+		"target_cell": porch_cell if porch_cell.x >= 0 else Vector2i(56, 63),
+		"waypoint_timer": 6.0,
+		"mode": "in_cabin",
+		"resume_mode": "",
+		"path_wps": [],
+		"path_idx": 0,
+		"path_dirty": false,
+		"seat_pid": "",
+		"seat": {},
+		"seat_stand_pos": Vector3.ZERO,
+		"seat_timer": 0.0,
+		"seat_prop": "",
+		"social_timer": 0.0,
+		"wish_timer": 28.0,
+		"weather_prop": String(prev.get("weather_prop", "")),
+		"replan_seq": int(prev.get("replan_seq", 0)) + 1,
+	}
+
+
+func emerge_partner_from_cabin(vid: String = "starter_uchi", world_props: Variant = null) -> void:
+	var cid := vid.strip_edges().to_lower()
+	var wp: Variant = world_props if world_props != null else _last_world_props
+	if wp != null and wp.has_method("get_npc_actor"):
+		var actor: ValleyResidentActor = wp.call("get_npc_actor", cid) as ValleyResidentActor
+		if actor != null and is_instance_valid(actor):
+			actor.visible = true
+	if plans.has(cid):
+		var p := plans[cid] as Dictionary
+		if String(p.get("mode", "")) == "in_cabin":
+			p["mode"] = "idle"
+			p["waypoint_timer"] = 2.0
+			plans[cid] = p
+
+
+static func resolve_cabin_porch_cell(villagers: Variant, tile_map: IsleTileMapScript, nav: IsleTileNavScript = null, cid: String = "starter_uchi") -> Vector2i:
+	if villagers == null or tile_map == null:
+		return Vector2i(-1, -1)
+	var ros_v: Variant = villagers.get("roster")
+	if not (ros_v is Dictionary) or not (ros_v as Dictionary).has(cid):
+		return Vector2i(-1, -1)
+	var vr := (ros_v as Dictionary)[cid] as Dictionary
+	var hc: Array = vr.get("house_cell", [-1, -1]) as Array
+	if hc.size() < 2 or int(hc[0]) < 0 or int(hc[1]) < 0:
+		return Vector2i(-1, -1)
+	var hx := int(hc[0])
+	var hz := int(hc[1])
+	var bld := tile_map.get_placement_at(hx, hz)
+	var bw := maxi(1, int(bld.get("w", 3)))
+	var bh := maxi(1, int(bld.get("h", 3)))
+	var mid_x := hx + bw / 2
+	var candidates: Array[Vector2i] = [
+		Vector2i(mid_x, hz + bh),
+		Vector2i(mid_x, hz + bh + 1),
+		Vector2i(mid_x - 1, hz + bh),
+		Vector2i(mid_x + 1, hz + bh),
+		Vector2i(mid_x - 1, hz + bh + 1),
+		Vector2i(mid_x + 1, hz + bh + 1),
+	]
+	for cand in candidates:
+		if not tile_map.in_bounds(cand.x, cand.y):
+			continue
+		if nav != null:
+			if nav.is_walkable(cand.x, cand.y):
+				return cand
+		elif tile_map.get_walkable_land(cand.x, cand.y):
+			return cand
+	return Vector2i(-1, -1)
+
+
+func send_to_cabin(
+	vid: String,
+	villagers: Variant,
+	tile_map: IsleTileMapScript,
+	tile_nav: Variant = null,
+	world_props: Variant = null,
+	day_key: int = 0,
+	clock_hour: int = 10
+) -> bool:
+	var cid := vid.strip_edges().to_lower()
+	if villagers == null or tile_map == null:
+		return false
+	if not control.has(cid):
+		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}}
+	if get_owner(cid) != "autonomy":
+		return false
+	var nav := _resolve_nav(tile_map, tile_nav)
+	var porch_cell := resolve_cabin_porch_cell(villagers, tile_map, nav, cid)
+	if porch_cell.x < 0:
+		return false
+	var wp: Variant = world_props if world_props != null else _last_world_props
+	var actor: ValleyResidentActor = null
+	if wp != null and wp.has_method("get_npc_actor"):
+		actor = wp.call("get_npc_actor", cid) as ValleyResidentActor
+	_release_seat_booking_for(cid, true, wp, tile_map)
+	var prev: Dictionary = plans.get(cid, {}) as Dictionary
+	var prev_wprop := String(prev.get("weather_prop", ""))
+	var target_w := tile_map.cell_center_world(porch_cell.x, porch_cell.y)
+	var path_wps: Array = []
+	var path_dirty := true
+	if actor != null and is_instance_valid(actor):
+		actor.visible = true
+		var pres := nav.find_path_world(actor.current_anchor_pos, target_w, false, false)
+		if bool(pres.get("ok", false)):
+			path_wps = pres.get("waypoints", []) as Array
+			path_dirty = false
+	_greet_cds[cid] = 25.0
+	plans[cid] = {
+		"day_key": day_key,
+		"slot_hour": clock_hour,
+		"activity": {"id": "return_cabin", "label": "正在走回搭档小屋", "short": "返回小屋", "bubble": "sparkle"},
+		"target_cell": porch_cell,
+		"waypoint_timer": 5.5,
+		"mode": "walk_to_cabin",
+		"resume_mode": "",
+		"path_wps": path_wps,
+		"path_idx": 0,
+		"path_dirty": path_dirty,
+		"seat_pid": "",
+		"seat": {},
+		"seat_stand_pos": Vector3.ZERO,
+		"seat_timer": 0.0,
+		"seat_prop": "",
+		"social_timer": 0.0,
+		"wish_timer": 28.0,
+		"weather_prop": prev_wprop,
+		"replan_seq": int(prev.get("replan_seq", 0)) + 1,
+		"_blocked_repath": false,
+	}
+	return true
 
 
 func on_agent_lease_acquired(vid: String, lease_id: String = "") -> int:
@@ -340,6 +519,40 @@ func _resolve_nav(tile_map: IsleTileMapScript, passed_nav: Variant) -> IsleTileN
 	if nav != null and tile_map != null and (nav.built_revision != tile_map.terrain_revision or nav._built_nav_revision != tile_map.nav_revision):
 		nav._ensure_synced()
 	return nav
+
+
+func _step_actor_safely(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_p: Vector3, wp_pos: Vector3, step_len: float) -> Vector3:
+	var d2 := Vector2(wp_pos.x - cur_p.x, wp_pos.z - cur_p.z)
+	if d2.length_squared() <= 0.00001:
+		return cur_p
+	var dir := d2.normalized()
+	var cand_direct := Vector3(cur_p.x + dir.x * step_len, 0.0, cur_p.z + dir.y * step_len)
+	cand_direct.y = tile_map.world_surface_y(cand_direct.x, cand_direct.z)
+	if _can_npc_step_to(actor, tile_map, cur_p, cand_direct):
+		return cand_direct
+	# Corner-slide fallback: keep moving along the unobstructed axis or re-center onto current walkable tile!
+	var cands: Array[Vector2] = []
+	if absf(dir.x) >= absf(dir.y):
+		if absf(dir.x) > 0.05:
+			cands.append(Vector2(signf(dir.x), 0.0))
+		if absf(dir.y) > 0.05:
+			cands.append(Vector2(0.0, signf(dir.y)))
+	else:
+		if absf(dir.y) > 0.05:
+			cands.append(Vector2(0.0, signf(dir.y)))
+		if absf(dir.x) > 0.05:
+			cands.append(Vector2(signf(dir.x), 0.0))
+	var cur_c := IsleTileMapScript.world_to_cell(cur_p.x, cur_p.z)
+	var cc_w := tile_map.cell_center_world(cur_c.x, cur_c.y)
+	var to_cc := Vector2(cc_w.x - cur_p.x, cc_w.z - cur_p.z)
+	if to_cc.length() > 0.08:
+		cands.append(to_cc.normalized())
+	for cdir in cands:
+		var cand := Vector3(cur_p.x + cdir.x * step_len, 0.0, cur_p.z + cdir.y * step_len)
+		cand.y = tile_map.world_surface_y(cand.x, cand.z)
+		if _can_npc_step_to(actor, tile_map, cur_p, cand):
+			return cand
+	return Vector3(INF, INF, INF)
 
 
 func _can_npc_step_to(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_p: Vector3, next_p: Vector3) -> bool:
@@ -471,10 +684,18 @@ func _plan_for_hour(cid: String, day_key: int, clock_hour: int, world_seed: int,
 	var act: Dictionary = ACTIVITIES[rng.randi_range(0, ACTIVITIES.size() - 1)]
 	var target := Vector2i(56, 63)
 	if tile_map != null:
-		var po := tile_map.get_plaza_origin()
+		var anchor_center := tile_map.get_plaza_origin()
+		var span_x := 12
+		var span_z := 10
+		if cid == "starter_uchi" and _last_villagers != null and bool(_last_villagers.get("manager_only")):
+			var cabin_c := resolve_cabin_porch_cell(_last_villagers, tile_map, null, cid)
+			if cabin_c.x >= 0:
+				anchor_center = cabin_c
+				span_x = 5
+				span_z = 5
 		for _i in range(24):
-			var tx := clampi(po.x + rng.randi_range(-12, 14), 10, IsleTileMapScript.WIDTH - 12)
-			var tz := clampi(po.y + rng.randi_range(-8, 12), 12, IsleTileMapScript.HEIGHT - 12)
+			var tx := clampi(anchor_center.x + rng.randi_range(-span_x, span_x), 10, IsleTileMapScript.WIDTH - 12)
+			var tz := clampi(anchor_center.y + rng.randi_range(-span_z, span_z), 12, IsleTileMapScript.HEIGHT - 12)
 			if tile_map.get_walkable_land(tx, tz):
 				target = Vector2i(tx, tz)
 				break
@@ -536,13 +757,22 @@ func _assign_next_goal(
 			return
 	# Otherwise pick a fresh reachable stroll target via IsleTileNav A*!
 	var po := tile_map.get_plaza_origin()
+	var roam_anchor := po
+	var roam_rx := 10
+	var roam_rz := 9
+	if cid == "starter_uchi" and _last_villagers != null and bool(_last_villagers.get("manager_only")):
+		var cabin_p := resolve_cabin_porch_cell(_last_villagers, tile_map, nav, cid)
+		if cabin_p.x >= 0:
+			roam_anchor = cabin_p
+			roam_rx = 5
+			roam_rz = 5
 	var acell := IsleTileMapScript.world_to_cell(actor.current_anchor_pos.x, actor.current_anchor_pos.z)
 	var chosen_cell := acell
 	var chosen_wps: Array = []
 	for attempt in range(18):
-		var anchor_c := po if attempt < 10 else acell
-		var tx := clampi(anchor_c.x + rng.randi_range(-10, 10), 10, IsleTileMapScript.WIDTH - 12)
-		var tz := clampi(anchor_c.y + rng.randi_range(-8, 10), 12, IsleTileMapScript.HEIGHT - 12)
+		var anchor_c := roam_anchor if attempt < 12 else acell
+		var tx := clampi(anchor_c.x + rng.randi_range(-roam_rx, roam_rx), 10, IsleTileMapScript.WIDTH - 12)
+		var tz := clampi(anchor_c.y + rng.randi_range(-roam_rz, roam_rz), 12, IsleTileMapScript.HEIGHT - 12)
 		if not nav.is_walkable(tx, tz) or Vector2i(tx, tz) == acell:
 			continue
 		var tgt_w := tile_map.cell_center_world(tx, tz)
@@ -580,12 +810,16 @@ func pause_for_conversation(cid: String, actor: ValleyResidentActor, speaker: Va
 	if get_owner(cid) != "autonomy" or not plans.has(cid) or not is_instance_valid(actor):
 		return
 	var plan: Dictionary = plans[cid]
-	if plan.get("mode") not in ["walk", "idle", "social"]:
+	var cur_m := String(plan.get("mode", ""))
+	if cur_m not in ["walk", "walk_to_cabin", "idle", "social"]:
 		return
 	actor.end_driven_control()
 	actor.face_towards_world_pos(speaker.current_anchor_pos, 4.0)
+	if cur_m == "walk_to_cabin":
+		plan["resume_mode"] = "walk_to_cabin"
+		plan["path_dirty"] = true
 	plan.mode = "social"
-	plan.social_timer = 12.0
+	plan.social_timer = 8.0 if cur_m == "walk_to_cabin" else 12.0
 	plan.wish_timer = maxf(14.0, plan.get("wish_timer", 0.0))
 	_greet_cds[cid] = 45.0
 
@@ -634,9 +868,21 @@ func tick(
 		if world_props != null and world_props.has_method("is_concert_spectator") and bool(world_props.call("is_concert_spectator", cid)):
 			continue
 		var p := plans.get(cid, {}) as Dictionary
-		if p.is_empty() or int(p.get("day_key", -1)) != day_key or int(p.get("slot_hour", -1)) != clock_hour:
-			_plan_for_hour(cid, day_key, clock_hour, world_seed, tile_map)
-			p = plans[cid] as Dictionary
+		var cur_mode_chk := String(p.get("mode", ""))
+		var is_partner_mgr := (cid == "starter_uchi" and bool(villagers.get("manager_only")))
+		if p.is_empty() or (cur_mode_chk != "walk_to_cabin" and cur_mode_chk != "in_cabin" and String(p.get("resume_mode", "")) != "walk_to_cabin" and (int(p.get("day_key", -1)) != day_key or int(p.get("slot_hour", -1)) != clock_hour)):
+			if is_partner_mgr and is_partner_work_hours(clock_hour) and not p.is_empty():
+				if send_to_cabin(cid, villagers, tile_map, nav, world_props, day_key, clock_hour):
+					p = plans[cid] as Dictionary
+				else:
+					_plan_for_hour(cid, day_key, clock_hour, world_seed, tile_map)
+					p = plans[cid] as Dictionary
+			else:
+				_plan_for_hour(cid, day_key, clock_hour, world_seed, tile_map)
+				p = plans[cid] as Dictionary
+		elif cur_mode_chk == "walk_to_cabin" or cur_mode_chk == "in_cabin":
+			p["day_key"] = day_key
+			p["slot_hour"] = clock_hour
 
 		if world_props == null or not world_props.has_method("get_npc_actor"):
 			continue
@@ -645,6 +891,14 @@ func tick(
 			continue
 
 		var mode := String(p.get("mode", "walk"))
+		if mode == "in_cabin":
+			if is_partner_mgr and is_partner_work_hours(clock_hour):
+				actor.visible = false
+				plans[cid] = p
+				continue
+			emerge_partner_from_cabin(cid, world_props)
+			p = plans[cid] as Dictionary
+			mode = String(p.get("mode", "idle"))
 
 		# 1. Periodic daydream wish cloud (~30s cadence when idle / seated / calm stroll)
 		var wish_t := float(p.get("wish_timer", 26.0)) - delta
@@ -688,8 +942,14 @@ func tick(
 		if mode == "social":
 			var soc_rem := float(p.get("social_timer", 0.0)) - delta
 			if soc_rem <= 0.0:
-				p["mode"] = "idle"
-				p["waypoint_timer"] = 1.4
+				var res_m := String(p.get("resume_mode", ""))
+				if not res_m.is_empty():
+					p["mode"] = res_m
+					p["resume_mode"] = ""
+					p["path_dirty"] = true
+				else:
+					p["mode"] = "idle"
+					p["waypoint_timer"] = 1.4
 			else:
 				p["social_timer"] = soc_rem
 			plans[cid] = p
@@ -704,7 +964,7 @@ func tick(
 				plans[cid] = p
 				continue
 
-		if mode == "walk" or mode == "walk_to_seat":
+		if mode == "walk" or mode == "walk_to_seat" or mode == "walk_to_cabin":
 			if bool(p.get("path_dirty", false)):
 				p["path_dirty"] = false
 				var tgt_c: Vector2i = p["target_cell"] as Vector2i
@@ -733,13 +993,12 @@ func tick(
 				var wp_pos := wps[pidx] as Vector3
 				var d2 := Vector2(wp_pos.x - actor.current_anchor_pos.x, wp_pos.z - actor.current_anchor_pos.z)
 				var dist := d2.length()
-				if dist > 0.32:
-					var dir := d2.normalized()
-					var spd := 1.48
+				var arrive_eps := 0.18 if (pidx < wps.size() - 1) else 0.32
+				if dist > arrive_eps:
+					var spd := 1.85 if mode == "walk_to_cabin" else 1.48
 					var step := minf(dist, spd * delta)
-					var next_p := Vector3(actor.current_anchor_pos.x + dir.x * step, 0.0, actor.current_anchor_pos.z + dir.y * step)
-					next_p.y = tile_map.world_surface_y(next_p.x, next_p.z)
-					if not _can_npc_step_to(actor, tile_map, actor.current_anchor_pos, next_p):
+					var next_p := _step_actor_safely(actor, tile_map, actor.current_anchor_pos, wp_pos, step)
+					if is_inf(next_p.x):
 						actor.end_driven_control()
 						p["path_wps"] = []
 						p["path_idx"] = 0
@@ -755,9 +1014,13 @@ func tick(
 							p["_blocked_repath"] = false
 						plans[cid] = p
 						continue
+					var move_v := Vector2(next_p.x - actor.current_anchor_pos.x, next_p.z - actor.current_anchor_pos.z)
+					var move_len := move_v.length()
+					var move_dir := move_v / move_len if move_len > 0.0001 else d2.normalized()
 					p["_blocked_repath"] = false
-					actor.apply_driven_motion(next_p, dir, step, 0.0)
-					active_social_actors.append({"cid": cid, "actor": actor, "p": p})
+					actor.apply_driven_motion(next_p, move_dir, move_len, 0.0)
+					if mode != "walk_to_cabin":
+						active_social_actors.append({"cid": cid, "actor": actor, "p": p})
 					plans[cid] = p
 					continue
 				else:
@@ -776,6 +1039,16 @@ func tick(
 					p["mode"] = "seated"
 					p["seat_prop"] = cozy_p
 					p["seat_timer"] = srng.randf_range(12.0, 22.0)
+				elif mode == "walk_to_cabin":
+					if is_partner_mgr and is_partner_work_hours(clock_hour):
+						actor.visible = false
+						p["mode"] = "in_cabin"
+						p["activity"] = {"id": "cabin_duty", "label": "正在搭档小屋前厅柜台值守", "short": "柜台值守", "bubble": "sparkle"}
+					else:
+						actor.face_towards_world_pos(actor.current_anchor_pos + Vector3(0.0, 0.0, 2.0), 3.0)
+						actor.show_pixel_bubble("sparkle", "", 2.4)
+						p["mode"] = "idle"
+						p["waypoint_timer"] = 6.0
 				else:
 					p["mode"] = "idle"
 			plans[cid] = p

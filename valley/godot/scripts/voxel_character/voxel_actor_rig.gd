@@ -7,6 +7,7 @@ const Wardrobe = preload("res://scripts/voxel_character/voxel_wardrobe.gd")
 const PaintShader = preload("res://shaders/voxel_character.gdshader")
 const OcclusionShader = preload("res://shaders/voxel_occlusion.gdshader")
 const U := Patch.UNIT_M
+const FRONT_HEAD_YAW_DEG := 12.0
 
 var root_pelvis: Node3D
 var torso_pivot: Node3D
@@ -972,6 +973,9 @@ func pose(dt: float) -> void:
 		if abs_y > 54.0 and abs_y < 120.0:
 			var prof_w := 1.0 - clampf(absf(abs_y - 84.0) / 34.0, 0.0, 1.0)
 			studio_prof_yaw = -signf(cur_y) * 18.0 * prof_w
+		elif abs_y < 28.0:
+			var front_w := 1.0 - clampf(abs_y / 28.0, 0.0, 1.0)
+			studio_prof_yaw = FRONT_HEAD_YAW_DEG * front_w
 	head_pivot.rotation_degrees = Vector3(-3.0 * both, one * 3.0 + studio_prof_yaw, 0.0 if _pixel_perfect_enabled else (-one * 3.5 + s * 1.6))
 	head_pivot.position = Vector3(0.0, float(metrics["body_h"]), 0.0) * U
 	_apply_hair_avoidance(lift[0], lift[1])

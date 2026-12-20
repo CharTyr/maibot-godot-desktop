@@ -700,14 +700,15 @@ func _test_manager_arrival() -> void:
 	k.clock.sim_now_utc_override = 1781488800 + 86400
 	var rolled := k.check_and_apply_day_rollover()
 	_check(bool(rolled.get("ok", false)) and k.onboarding.tent_pending and k.villagers.roster.size() == 1 and k.clock.get_current_day_key() > day, "manager_explore_overnight", str(rolled))
+	k.autonomy.emerge_partner_from_cabin("starter_uchi", k.world_props)
 	var manager := k.world_props.get_npc_actor("starter_uchi")
 	var acts := k.resolve_world_actions({"ok": true, "pos": manager.current_anchor_pos})
 	var kinds: Array = acts.map(func(a: Dictionary) -> String: return String(a["kind"]))
-	_check(kinds.has("npc") and kinds.has("manager_services") and kinds.has("shop"), "manager_talk_trade_and_services", str(kinds))
+	_check(kinds.has("partner_chat") and kinds.has("npc") and kinds.has("manager_services") and kinds.has("shop"), "manager_talk_trade_and_services", str(kinds))
 	var house: Array = k.villagers.roster["starter_uchi"]["house_cell"]
 	var door_actions := k.resolve_world_actions({"ok": true, "pos": k.tile_map.cell_center_world(int(house[0]), int(house[1]))})
 	var door_kinds: Array = door_actions.map(func(a: Dictionary) -> String: return String(a["kind"]))
-	_check(door_kinds.has("manager_services") and door_kinds.has("shop"), "manager_cabin_services", str(door_kinds))
+	_check(door_kinds.size() == 1 and door_kinds.has("shop"), "manager_cabin_unified_entry", str(door_kinds))
 	k._on_pending_action_arrived({"kind": "manager_services"})
 	k.ui_root.dialogue.close_dialogue("infra")
 	_check(k.ui_root.town_hall_modal.is_open and k.ui_root.town_hall_modal.active_tab == "infra", "manager_opens_construction_before_tent")

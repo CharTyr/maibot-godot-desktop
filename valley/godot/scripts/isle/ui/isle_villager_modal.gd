@@ -318,7 +318,7 @@ func _draw() -> void:
 
 func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: float, is_desk: bool) -> void:
 	if _selected_vid.is_empty():
-		M.draw_empty_state(self, _lcd_rect, "users", "暂无同行伙伴", "前往管理小屋即可结识伙伴")
+		M.draw_empty_state(self, _lcd_rect, "users", "暂无同行伙伴", "前往搭档小屋即可结识伙伴")
 		return
 
 	var vdef := db.get_villager_def(_selected_vid) if db != null else {}
@@ -343,7 +343,7 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 
 	var ny := port_r.end.y + (12.0 if is_desk else 9.0)
 	M.draw_text(self, f, Vector2(lx0, M.text_baseline_y(ny, 16.0, 12)), M.fit_text_px(disp_name, lw, 12), HORIZONTAL_ALIGNMENT_CENTER, lw, 12, M.COL_INK_DEEP)
-	M.draw_text(self, f, Vector2(lx0, M.text_baseline_y(ny + 18.0, 14.0, 12)), "管理小屋 · 管理者", HORIZONTAL_ALIGNMENT_CENTER, lw, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(lx0, M.text_baseline_y(ny + 18.0, 14.0, 12)), "搭档小屋 · 搭档", HORIZONTAL_ALIGNMENT_CENTER, lw, 12, M.COL_SCREEN_DIM)
 
 	var pill_h := 22.0 if is_desk else 20.0
 	var pill_y := minf(_lcd_rect.end.y - pill_h - 10.0, ny + 40.0)
@@ -379,7 +379,7 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 	M.draw_hairline(self, rx, y2 - 6.0, rw)
 	var ugc_ids: Array = vrec.get("ugc_crafted", []) as Array
 	var show_ids: Array = ugc_ids if not ugc_ids.is_empty() else (vdef.get("house_items", []) as Array)
-	var ws_lbl := ("伙伴手作 %d 件" % ugc_ids.size()) if not ugc_ids.is_empty() else "小屋陈设"
+	var ws_lbl := ("伙伴工作台 %d 件" % ugc_ids.size()) if not ugc_ids.is_empty() else "小屋陈设"
 	var ws_w := minf(rw, maxf(96.0, M.measure_text_px(ws_lbl, 12) + 42.0))
 	M.draw_badge_pill(self, Rect2(rx, y2, ws_w, 22.0 if is_desk else 20.0), "cube_plus", ws_lbl, Color("#FAF0CE"), M.COL_GOLD, Color("#5F4820"))
 
@@ -498,7 +498,7 @@ func _draw_legacy_roster_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 	M.draw_hairline(self, rx, y3 - 6.0, rw)
 	var ugc_ids: Array = vrec.get("ugc_crafted", []) as Array
 	var show_ids: Array = ugc_ids if not ugc_ids.is_empty() else (vdef.get("house_items", []) as Array)
-	var ws_lbl := ("手作 %d 件" % ugc_ids.size()) if not ugc_ids.is_empty() else "钟爱陈设"
+	var ws_lbl := ("工作台 %d 件" % ugc_ids.size()) if not ugc_ids.is_empty() else "钟爱陈设"
 	var ws_w := minf(rw, maxf(96.0, M.measure_text_px(ws_lbl, 12) + 42.0))
 	M.draw_badge_pill(self, Rect2(rx, y3, ws_w, 20.0), "cube_plus", ws_lbl, Color("#FAF0CE"), M.COL_GOLD, Color("#5F4820"))
 	var slot_sz := 42.0 if not is_desk else 48.0

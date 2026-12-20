@@ -37,6 +37,7 @@ var cabin: Cabin
 var documents: Dictionary = {}
 var manager_recipe: Dictionary = {}
 var manager_name := ""
+var partner_preset: String = ""
 var manager_only: bool = false
 var roster: Dictionary = {}
 # plots: plot_id -> {id, cx, cz, state:"empty"|"sold"|"occupied", vid:""}
@@ -61,6 +62,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	documents.clear()
 	manager_recipe.clear()
 	manager_name = ""
+	partner_preset = ""
 	roster.clear()
 	plots.clear()
 	campsite = {"built": false, "cx": -1, "cz": -1, "visitor_id": "", "visitor_day": -1, "recruited_day": -1}
@@ -770,6 +772,7 @@ func to_dict() -> Dictionary:
 		"documents": documents.duplicate(true),
 		"manager_recipe": manager_recipe.duplicate(true),
 		"manager_name": manager_name,
+		"partner_preset": partner_preset,
 		"cabin": cabin.to_dict() if manager_only else {},
 		"life": life.to_dict() if manager_only else {},
 		"roster": roster.duplicate(true),
@@ -787,6 +790,7 @@ func from_dict(d: Dictionary) -> void:
 	manager_only = bool(d.get("manager_only", false))
 	if manager_only:
 		manager_name = String(d.get("manager_name", ""))
+		partner_preset = String(d.get("partner_preset", ""))
 		if d.get("manager_recipe") is Dictionary:
 			manager_recipe = preload("res://scripts/valley_character_maker.gd").read_recipe(d.manager_recipe)
 			if not d.manager_recipe.is_empty() and manager_recipe.is_empty():

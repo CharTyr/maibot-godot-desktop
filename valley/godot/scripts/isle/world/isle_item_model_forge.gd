@@ -969,11 +969,23 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 	var width := float(spec.width_m)
 	var depth := float(spec.depth_m)
 	var wall_z := -depth * 0.5 + 0.24
-	var main: bool = spec.room_id == "main"
-	var tone: Color = {"main": Color("#418780"), "left": Color("#B65769"), "right": Color("#6D974B")}[spec.room_id]
+	var rid := String(spec.get("room_id", "main"))
 	var ivory := Color("#FFEDC8")
 	var wood := Color("#995F43")
-	# Shopfront canopy, ticket rail, and the carpet joining the two side entrances.
+	if rid == "upstairs":
+		# Cozy private living area rug instead of retail canopy & signage.
+		_add_box(shell, Vector3(-1.2, 0.018, 1.4), Vector3(6.6, 0.03, 4.0), Color("#D9A87E"))
+		_add_box(shell, Vector3(-1.2, 0.028, 1.4), Vector3(5.9, 0.02, 3.3), Color("#F4E1C1"))
+		return
+	var main: bool = rid == "main"
+	var tones := {
+		"main": Color("#418780"),
+		"left": Color("#C2764B"),
+		"clothes": Color("#B65769"),
+		"right": Color("#6D974B"),
+	}
+	var tone: Color = tones.get(rid, Color("#418780"))
+	# Shopfront canopy, ticket rail, and welcoming carpet runners.
 	var rail_y := float(spec.wall_height_m) - 0.5
 	for i in int(width):
 		var x := i - (width - 1.0) * 0.5
@@ -982,30 +994,73 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 		_add_box(shell, Vector3(x, rail_y - 0.43, wall_z + 1.02), Vector3(1.0, 0.46, 0.14), col)
 		_add_box(shell, Vector3(x, rail_y - 0.69, wall_z + 1.02), Vector3(0.77, 0.10, 0.14), col)
 	_add_box(shell, Vector3(0, rail_y + 0.26, wall_z), Vector3(width, 0.16, 0.42), wood)
-	var runner := Color("#AD5441") if main else tone
-	_add_box(shell, Vector3(0, 0.016, 1.11), Vector3(width, 0.03, 2.46), runner)
-	for z in [0.09, 2.13]:
-		var stripe := Color("#F7CB80")
-		_add_box(shell, Vector3(0, 0.04, z), Vector3(width, 0.02, 0.086), stripe)
 	if not main:
+		_add_box(shell, Vector3(0, 0.016, 1.11), Vector3(width, 0.03, 2.30), tone)
+		for z in [0.14, 2.08]:
+			_add_box(shell, Vector3(0, 0.04, z), Vector3(width, 0.02, 0.086), Color("#F7CB80"))
+		if rid == "clothes":
+			# One unified boutique showcase carpet under the upper 5-mannequin runway + one calm fitting mat.
+			_add_box(shell, Vector3(-0.5, 0.018, -3.2), Vector3(16.6, 0.024, 3.8), Color("#D8A49B"))
+			_add_box(shell, Vector3(-0.5, 0.028, -3.2), Vector3(15.8, 0.02, 3.0), Color("#FAF0DA"))
+			_add_box(shell, Vector3(9.8, 0.018, -5.8), Vector3(4.0, 0.024, 4.2), Color("#C9838B"))
+			_add_box(shell, Vector3(9.8, 0.028, -5.8), Vector3(3.3, 0.02, 3.5), Color("#F8E9D0"))
+			for x in [-7.8, 0.0, 7.8]:
+				_add_cyl(shell, Vector3(x, 5.56, wall_z + 1.55), 0.04, 0.04, 1.05, wood)
+				_add_cyl(shell, Vector3(x, 5.04, wall_z + 1.55), 0.46, 0.22, 0.36, Color("#EAB054"))
+				_add_sphere(shell, Vector3(x, 4.86, wall_z + 1.55), 0.18, ivory)
+		elif rid == "right":
+			# Symmetrical long display mats framing the upper & front general store bays cleanly.
+			_add_box(shell, Vector3(0.0, 0.018, -2.5), Vector3(21.6, 0.024, 3.2), Color("#92A578"))
+			_add_box(shell, Vector3(0.0, 0.028, -2.5), Vector3(20.8, 0.02, 2.5), Color("#ECE3C8"))
+			_add_box(shell, Vector3(0.0, 0.018, 5.6), Vector3(21.6, 0.024, 3.2), Color("#92A578"))
+			_add_box(shell, Vector3(0.0, 0.028, 5.6), Vector3(20.8, 0.02, 2.5), Color("#ECE3C8"))
+			for x in [-8.2, 0.0, 8.2]:
+				_add_cyl(shell, Vector3(x, 5.56, wall_z + 1.55), 0.04, 0.04, 1.05, wood)
+				_add_cyl(shell, Vector3(x, 5.04, wall_z + 1.55), 0.46, 0.22, 0.36, Color("#EAB054"))
+				_add_sphere(shell, Vector3(x, 4.86, wall_z + 1.55), 0.18, ivory)
 		return
-	_add_box(shell, Vector3(0, 0.024, 6.51), Vector3(3.16, 0.034, 10.9), runner)
-	for x in [-1.38, 1.38]:
-		_add_box(shell, Vector3(x, 0.055, 7.0), Vector3(0.095, 0.02, 9.9), ivory)
-	for x in [-10, -5, 0, 5, 10]:
-		_add_cyl(shell, Vector3(x, 5.89, wall_z + 1.55), 0.04, 0.04, 1.14, wood)
-		_add_cyl(shell, Vector3(x, 5.32, wall_z + 1.55), 0.53, 0.25, 0.4, Color("#EAB054"))
-		_add_sphere(shell, Vector3(x, 5.12, wall_z + 1.55), 0.21, ivory)
-	for side in ["left", "right"]:
+	var runner := Color("#AD5441")
+	var hx := width * 0.5
+	var hz := depth * 0.5
+	# Entry carpet leading straight from the south doorway to the front reception counter.
+	var entry_len := maxf(4.8, hz - 0.6)
+	var entry_cz := hz - entry_len * 0.5
+	_add_box(shell, Vector3(0, 0.024, entry_cz), Vector3(3.10, 0.034, entry_len), runner)
+	for x in [-1.35, 1.35]:
+		_add_box(shell, Vector3(x, 0.052, entry_cz), Vector3(0.09, 0.02, entry_len - 0.2), ivory)
+	# Branch carpets flush with every side wing entrance, staying clear of counter & corner lamps.
+	for door in RoomShellBuilder.doors(spec):
+		var d_target := String(door.get("target", ""))
+		var foot := RoomShellBuilder.room_door_foot_for(spec, door)
+		var is_l := String(door.get("side", "")) == "left"
+		var b_col := Color("#C2764B") if d_target == "left" else (Color("#B65769") if d_target == "clothes" else Color("#6D974B"))
+		var b_len := (hx - 2.6) if d_target != "clothes" else (hx - 1.55)
+		var b_cx := (-hx + b_len * 0.5) if is_l else (hx - b_len * 0.5)
+		_add_box(shell, Vector3(b_cx, 0.016, foot.z), Vector3(b_len, 0.03, 1.95), b_col)
+	for x in [-5.4, 0.0, 5.4]:
+		_add_cyl(shell, Vector3(x, 5.42, wall_z + 1.55), 0.04, 0.04, 1.05, wood)
+		_add_cyl(shell, Vector3(x, 4.90, wall_z + 1.55), 0.48, 0.23, 0.36, Color("#EAB054"))
+		_add_sphere(shell, Vector3(x, 4.72, wall_z + 1.55), 0.19, ivory)
+	# Wooden department signboards mounted above every wing entrance in the front lobby.
+	for door in RoomShellBuilder.doors(spec):
+		var d_target := String(door.get("target", ""))
 		var sign_board := Node3D.new()
 		shell.add_child(sign_board)
-		sign_board.position = RoomShellBuilder.room_door_center(spec, side) + Vector3(0, 3.44, 0.54)
+		sign_board.position = RoomShellBuilder.room_door_center_for(spec, door) + Vector3(0, 3.44, 0.54)
 		_add_box(sign_board, Vector3.ZERO, Vector3(1.22, 1.03, 0.16), Color("#80543E"))
 		_add_box(sign_board, Vector3(0, 0, 0.09), Vector3(1.07, 0.89, 0.06), Color("#FFF2C7"))
-		if side == "left":
+		if d_target == "left":
+			# Furniture wing motif (cozy sofa/chair silhouette)
+			_add_box(sign_board, Vector3(0, -0.08, 0.16), Vector3(0.76, 0.24, 0.07), Color("#C2764B"))
+			_add_box(sign_board, Vector3(0, 0.14, 0.16), Vector3(0.58, 0.26, 0.07), Color("#D88E5F"))
+			for sx in [-0.30, 0.30]:
+				_add_box(sign_board, Vector3(sx, -0.24, 0.16), Vector3(0.11, 0.16, 0.07), Color("#7D4C34"))
+		elif d_target == "clothes":
+			# Clothing wing motif (garment silhouette)
 			_add_box(sign_board, Vector3(0, 0, 0.16), Vector3(0.47, 0.62, 0.07), Color("#BA5865"))
 			_add_box(sign_board, Vector3(0, 0.19, 0.16), Vector3(0.85, 0.29, 0.07), Color("#BA5865"))
 		else:
+			# Tools & supplies wing motif (sprout & tools)
 			_add_box(sign_board, Vector3(0, -0.13, 0.16), Vector3(0.09, 0.4, 0.06), Color("#457458"))
 			for side_x in [-1, 1]:
 				_add_box(sign_board, Vector3(side_x * 0.17, 0.12, 0.16), Vector3(0.24, 0.44, 0.07), Color("#548C58"), Vector3(0, 0, -side_x * 0.8))

@@ -122,7 +122,7 @@ func _check_store_unlock() -> void:
 	k.wallet.credit_bells(2400)
 	var hero := login("clover", 13)
 	CabinUi.enter(k)
-	check(k.switch_interior_room("left").ok, "visit display")
+	check(k.switch_interior_room("clothes").ok, "visit display")
 	var args := {"item_id":"dress_starcat", "stock_id":uid}
 	var preview := preload("res://scripts/isle/agents/isle_agent_living.gd").preview(k, args)
 	check(preview.ok and not preview.owned and not k.closet.owns("dress_starcat"), "try-on does not grant ownership")

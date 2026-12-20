@@ -15,6 +15,7 @@ const CURRENT_VERSION := 8
 const MIN_SUPPORTED_VERSION := 1
 const DEFAULT_ROOT_DIR := "user://isles"
 const DEFAULT_RECOVERY_DIR := "user://recovered_isles"
+const FIXED_SLOT_IDS: Array[String] = ["slot_1", "slot_2", "slot_3"]
 
 var root_dir: String = DEFAULT_ROOT_DIR
 var recovery_dir: String = DEFAULT_RECOVERY_DIR
@@ -628,17 +629,10 @@ func slot_exists(slot_name: String) -> bool:
 
 
 func alloc_new_slot_id(prefix: String = "homestead") -> String:
-	var base := _sanitize_slot(prefix)
-	if base.is_empty():
-		base = "homestead"
-	var idx_n := 1
-	while idx_n < 10000:
-		var cand := "%s_%d" % [base, idx_n]
-		var abs_dir := ProjectSettings.globalize_path(slot_dir(cand))
-		if not slot_exists(cand) and not DirAccess.dir_exists_absolute(abs_dir):
-			return cand
-		idx_n += 1
-	return "%s_%d" % [base, int(Time.get_unix_time_from_system())]
+	for fixed_id in FIXED_SLOT_IDS:
+		if not slot_exists(fixed_id):
+			return fixed_id
+	return ""
 
 
 static func _season_for_unix_and_hemi(unix_sec: int, hemi: String) -> String:
@@ -666,6 +660,7 @@ static func summarize_world_dict(world_d: Dictionary, saved_at_unix: int = 0) ->
 	var cl: Dictionary = mods.get("closet", {}) as Dictionary if (mods.get("closet") is Dictionary) else {}
 	var ds: Dictionary = mods.get("designs", {}) as Dictionary if (mods.get("designs") is Dictionary) else {}
 	var ug: Dictionary = mods.get("ugc_registry", {}) as Dictionary if (mods.get("ugc_registry") is Dictionary) else {}
+	var vl: Dictionary = mods.get("villagers", {}) as Dictionary if (mods.get("villagers") is Dictionary) else {}
 
 	var phase := String(ob.get("phase", "checkin")).strip_edges()
 	if phase.is_empty():
@@ -699,6 +694,8 @@ static func summarize_world_dict(world_d: Dictionary, saved_at_unix: int = 0) ->
 		"phase": phase,
 		"player_name": player_name,
 		"player_preset": String(ob.get("player_preset", "clover")),
+		"partner_preset": String(vl.get("partner_preset", String(ob.get("partner_preset", "")))),
+		"partner_name": String(vl.get("manager_name", "")),
 		"player_recipe": p_rec,
 		"closet": cl.duplicate(true),
 		"designs": ds.duplicate(true),
@@ -839,6 +836,36 @@ func list_slots() -> Array[Dictionary]:
 		return String(a.get("slot_id", "")) < String(b.get("slot_id", ""))
 	)
 	return out
+
+
+func list_fixed_slots() -> Array[Dictionary]:
+	## Returns the stable three-slot selection model, including empty slots.
+	_migrate_legacy_default_slot()
+	var out: Array[Dictionary] = []
+	var last_active := get_last_active_slot()
+	for sid in FIXED_SLOT_IDS:
+		var info := inspect_slot_summary(sid)
+		if not bool(info.get("exists", false)):
+			info = {"exists": false, "slot_id": sid, "status": "empty", "read_only": false,
+				"player_name": "", "island_name": "", "phase": "empty", "is_lake": false,
+				"hemisphere": "north", "season_id": "summer", "saved_at_unix": 0,
+				"generation": 0, "version": CURRENT_VERSION, "total_bells": 0,
+				"days_played": 0, "home_stage": 0, "ugc_count": 0, "player_recipe": {},
+				"closet": {}, "designs": {}, "is_last_active": false}
+		else:
+			info["is_last_active"] = sid == last_active
+		out.append(info)
+	return out
+
+
+func _migrate_legacy_default_slot() -> void:
+	## Preserve the pre-fixed-slot default save when introducing slot 1.
+	if slot_exists("slot_1") or not slot_exists("default"):
+		return
+	var src := ProjectSettings.globalize_path(slot_dir("default"))
+	var dst := ProjectSettings.globalize_path(slot_dir("slot_1"))
+	if not DirAccess.dir_exists_absolute(dst):
+		DirAccess.rename_absolute(src, dst)
 
 
 func delete_slot(slot_name: String) -> Dictionary:

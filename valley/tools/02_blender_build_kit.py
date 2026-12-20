@@ -1020,7 +1020,7 @@ for sp_x in (-0.13, 0.0, 0.13):
 b.add_chamfer_box((0.68, 0.10, 0.14), (0.0, 0.30, 1.20), "wood_oak", bevel_w=0.025)
 b.finish_and_export(kit_col)
 
-# 40. 高精雕挑檐顶冠双联四层大书架
+# 40. 高精雕挑檐顶冠双联四层大书架 (每格独立错落排布：不等高立书、斜靠书、横叠书摞与绿植陶罐/木匣点缀)
 b = BlockBuilder("in_bookcase_double")
 b.add_box((2.48, 0.14, 3.25), (0.0, 0.22, 1.625), "wood_dark")
 b.add_chamfer_box((2.56, 0.60, 0.24), (0.0, 0.0, 0.12), "wood_dark", bevel_w=0.03)
@@ -1032,15 +1032,40 @@ for bay_x in (-0.59, 0.59):
     for si, shelf_z in enumerate((0.26, 0.96, 1.66, 2.36)):
         if si > 0:
             b.add_chamfer_box((1.06, 0.56, 0.09), (bay_x, -0.01, shelf_z), "wood_oak", bevel_w=0.015)
-        books = [
-            (-0.38, 0.16, 0.48, "fabric_coral", 0.0),
-            (-0.20, 0.15, 0.42, "fabric_teal", 0.0),
-            (-0.01, 0.18, 0.50, "fabric_ochre", 0.0),
-            ( 0.18, 0.16, 0.44, "fabric_navy", 0.0),
-            ( 0.36, 0.14, 0.39, "fabric_cream", 0.14),
-        ]
-        for bx, bw, bh, brmp, tilt in books:
-            b.add_chamfer_box((bw, 0.36, bh), (bay_x + bx, -0.06, shelf_z + 0.05 + bh * 0.5), brmp, bevel_w=0.015, rot_euler=(0.0, tilt, 0.0))
+# 8 compartments with distinct organic groupings (upright varied books, tilted books, flat stacks & curios)
+_SHELF_LAYOUTS = {
+    (-0.59, 3): [("u", -0.41, 0.12, 0.54, "fabric_navy", 0.0), ("u", -0.29, 0.10, 0.40, "fabric_cream", 0.0), ("u", -0.18, 0.09, 0.47, "fabric_coral", 0.0), ("u", -0.07, 0.12, 0.34, "wood_cedar", 0.0), ("u", 0.07, 0.10, 0.42, "fabric_teal", 0.33), ("vase", 0.34, "fabric_cream")],
+    ( 0.59, 3): [("stack", -0.24, [(0.41, 0.08, "fabric_navy"), (0.37, 0.07, "fabric_cream"), (0.32, 0.07, "fabric_ochre")]), ("u", 0.16, 0.10, 0.43, "fabric_coral", -0.26), ("u", 0.30, 0.12, 0.52, "fabric_teal", 0.0), ("u", 0.42, 0.10, 0.36, "wood_cedar", 0.0)],
+    (-0.59, 2): [("plant", -0.34), ("stack", -0.07, [(0.28, 0.07, "fabric_ochre"), (0.25, 0.06, "fabric_cream")]), ("u", 0.16, 0.10, 0.41, "fabric_navy", -0.35), ("u", 0.30, 0.12, 0.49, "fabric_coral", 0.0), ("u", 0.43, 0.10, 0.37, "fabric_teal", 0.0)],
+    ( 0.59, 2): [("u", -0.42, 0.10, 0.48, "wood_cedar", 0.0), ("u", -0.31, 0.11, 0.33, "fabric_cream", 0.0), ("u", -0.19, 0.12, 0.51, "fabric_teal", 0.0), ("u", -0.08, 0.09, 0.39, "fabric_ochre", 0.0), ("u", 0.02, 0.10, 0.43, "fabric_navy", 0.24), ("stack", 0.29, [(0.34, 0.07, "fabric_coral"), (0.31, 0.07, "fabric_cream")])],
+    (-0.59, 1): [("stack", -0.28, [(0.38, 0.09, "fabric_teal"), (0.35, 0.08, "fabric_ochre"), (0.29, 0.07, "wood_cedar")]), ("u", 0.10, 0.10, 0.37, "fabric_cream", -0.31), ("u", 0.23, 0.12, 0.49, "fabric_navy", 0.0), ("u", 0.34, 0.10, 0.34, "fabric_coral", 0.0), ("u", 0.43, 0.09, 0.45, "fabric_ochre", 0.0)],
+    ( 0.59, 1): [("box", -0.32, 0.32, 0.24, "wood_cedar"), ("u", -0.04, 0.11, 0.49, "fabric_navy", 0.0), ("u", 0.07, 0.11, 0.48, "fabric_navy", 0.0), ("u", 0.18, 0.10, 0.35, "fabric_cream", 0.0), ("u", 0.32, 0.10, 0.40, "fabric_coral", 0.31)],
+    (-0.59, 0): [("box", -0.26, 0.41, 0.34, "wood_cedar"), ("u", 0.09, 0.13, 0.55, "fabric_teal", 0.0), ("u", 0.23, 0.12, 0.51, "fabric_ochre", 0.0), ("u", 0.36, 0.14, 0.54, "fabric_navy", 0.0)],
+    ( 0.59, 0): [("u", -0.41, 0.12, 0.51, "fabric_ochre", 0.0), ("u", -0.29, 0.11, 0.39, "fabric_coral", 0.0), ("u", -0.18, 0.10, 0.46, "fabric_cream", 0.0), ("u", -0.05, 0.10, 0.42, "fabric_teal", 0.30), ("stack", 0.25, [(0.40, 0.10, "fabric_navy"), (0.37, 0.09, "wood_cedar"), (0.34, 0.08, "fabric_cream")])],
+}
+for (bay_x, si), entries in _SHELF_LAYOUTS.items():
+    shelf_z = (0.26, 0.96, 1.66, 2.36)[si]
+    base_z = shelf_z + 0.05
+    for e in entries:
+        if e[0] == "u":
+            _, bx, bw, bh, brmp, tilt = e
+            b.add_chamfer_box((bw, 0.34, bh), (bay_x + bx, -0.06, base_z + bh * 0.5), brmp, bevel_w=0.012, rot_euler=(0.0, tilt, 0.0))
+        elif e[0] == "stack":
+            _, bx, stk = e
+            cz = base_z
+            for sw, sth, srmp in stk:
+                b.add_chamfer_box((sw, 0.32, sth), (bay_x + bx, -0.06, cz + sth * 0.5), srmp, bevel_w=0.01)
+                cz += sth
+        elif e[0] == "box":
+            _, bx, bw, bh, brmp = e
+            b.add_chamfer_box((bw, 0.34, bh), (bay_x + bx, -0.06, base_z + bh * 0.5), brmp, bevel_w=0.015)
+        elif e[0] == "plant":
+            _, bx = e
+            b.add_chamfer_box((0.18, 0.18, 0.18), (bay_x + bx, -0.07, base_z + 0.09), "terracotta_pot", bevel_w=0.015)
+            b.add_foliage_puff((0.14, 0.14, 0.14), (bay_x + bx, -0.07, base_z + 0.24), "foliage_meadow", mat_idx=0, subdiv=1)
+        elif e[0] == "vase":
+            _, bx, brmp = e
+            b.add_chamfer_box((0.15, 0.15, 0.24), (bay_x + bx, -0.07, base_z + 0.12), brmp, bevel_w=0.02)
 b.finish_and_export(kit_col)
 
 # 41. 高精雕三抽屉银行家灯写字台

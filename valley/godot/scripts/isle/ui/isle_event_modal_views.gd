@@ -741,7 +741,7 @@ static func draw_cherry_view(host: Control, f: Font, compact: bool) -> void:
 	var rx := right_r.position.x + r_pad
 	var ry := right_r.position.y + r_pad
 	var rw := right_r.size.x - r_pad * 2.0
-	M.draw_text(host, f, Vector2(rx, ry + (13.0 if not short_b else 11.0)), "限定手作", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_text(host, f, Vector2(rx, ry + (13.0 if not short_b else 11.0)), "限定工作台", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	var cb_items := ["furn_outdoor_picnic_set", "furn_blossom_viewing_lantern", "furn_cherry_blossom_bonsai", "furn_cherry_blossom_branches", "furn_cherry_blossom_pond_stone", "furn_sakura_petal_pile"]
 	var avail_cb := cta_r.position.y - 8.0 - (ry + 22.0)
 	var cb_g := 8.0 if not short_b else 5.0

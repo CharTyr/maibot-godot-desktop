@@ -454,7 +454,7 @@ func _draw() -> void:
 	var ph := _panel_rect.size.y
 
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
-	var title: String = "料理灶台" if station_mode == "stove" else ("手作工坊" if at_workbench else "配方手帐")
+	var title: String = "料理灶台" if station_mode == "stove" else ("工作台工坊" if at_workbench else "配方手帐")
 	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, _close_rect.size.y, 12)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	var cnt_s := "%d/%d" % [diy.learned_recipes.size(), db.recipes.size()]
 	var cnt_w := clampf(M.measure_text_px(cnt_s, 12) + 46.0, 74.0, 118.0)

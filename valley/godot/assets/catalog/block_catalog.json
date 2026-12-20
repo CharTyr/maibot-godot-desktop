@@ -1213,11 +1213,15 @@
       "used_ramps": [
         "wood_dark",
         "wood_oak",
+        "wood_cedar",
         "fabric_coral",
         "fabric_teal",
         "fabric_ochre",
         "fabric_navy",
-        "fabric_cream"
+        "fabric_cream",
+        "terracotta_pot",
+        "foliage_meadow",
+        "brass_gold"
       ],
       "lights": [],
       "sockets": [],

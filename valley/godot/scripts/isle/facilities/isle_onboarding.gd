@@ -20,6 +20,27 @@ const PHASE_NAMING_CEREMONY := "naming_ceremony"
 const PHASE_DAY1_SLEEP := "day1_sleep"
 const PHASE_ACTIVE := "active"
 
+const DEFAULT_PARTNER_NAME := "搭档"
+const DEFAULT_PARTNER_PRESET_ID := "starcat"
+const PARTNER_PRESET_SPECS: Array[Dictionary] = [
+	{"id": "starcat", "voxel_preset_index": 1},
+	{"id": "scholar", "voxel_preset_index": 2},
+	{"id": "dragon", "voxel_preset_index": 3},
+	{"id": "star_orchid", "voxel_preset_index": 4},
+	{"id": "night_wolf", "voxel_preset_index": 5},
+	{"id": "whale_maid", "voxel_preset_index": 6},
+	{"id": "silver_rose", "voxel_preset_index": 7},
+]
+const PARTNER_PRESET_IDS: Array[String] = [
+	"starcat",
+	"scholar",
+	"dragon",
+	"star_orchid",
+	"night_wolf",
+	"whale_maid",
+	"silver_rose",
+]
+
 const REQUIRED_BRANCHES: int = 10
 const REQUIRED_FRUITS: int = 6
 const RELOCATION_FEE_BELLS: int = 49800
@@ -29,6 +50,7 @@ var phase: String = PHASE_CHECKIN
 var player_name: String = "麦麦"
 var player_preset: String = "clover"
 var player_recipe: Dictionary = {}
+var partner_preset: String = DEFAULT_PARTNER_PRESET_ID
 var birth_month: int = 5
 var birth_day: int = 1
 var island_name: String = "MaiValley"
@@ -72,6 +94,52 @@ static func get_preset_base_recipe(_preset_id: String = "clover") -> Dictionary:
 	return r
 
 
+static func get_partner_presets() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var src: Array = VoxelBridge.P.PRESETS
+	for i in range(PARTNER_PRESET_SPECS.size()):
+		var spec: Dictionary = PARTNER_PRESET_SPECS[i]
+		var v_idx: int = int(spec["voxel_preset_index"])
+		if v_idx < 1 or v_idx >= src.size():
+			continue
+		var pd: Dictionary = src[v_idx] as Dictionary
+		out.append({
+			"index": i,
+			"id": String(spec["id"]),
+			"voxel_preset_index": v_idx,
+			"dye": String(pd.get("dye", "8884f0")),
+		})
+	return out
+
+
+static func normalize_partner_preset_id(raw_id: String) -> String:
+	var clean := raw_id.strip_edges().to_lower()
+	if PARTNER_PRESET_IDS.has(clean):
+		return clean
+	if clean.is_valid_int():
+		var idx := int(clean)
+		if idx >= 0 and idx < PARTNER_PRESET_IDS.size():
+			return PARTNER_PRESET_IDS[idx]
+	return DEFAULT_PARTNER_PRESET_ID
+
+
+static func get_partner_voxel_preset_index(preset_id: String) -> int:
+	var norm := normalize_partner_preset_id(preset_id)
+	for spec: Dictionary in PARTNER_PRESET_SPECS:
+		if String(spec["id"]) == norm:
+			return int(spec["voxel_preset_index"])
+	return 1
+
+
+static func get_partner_preset_recipe(preset_id: String = DEFAULT_PARTNER_PRESET_ID) -> Dictionary:
+	var v_idx := get_partner_voxel_preset_index(preset_id)
+	var book := VoxelBridge.PaintBook.new()
+	book.apply_preset(v_idx)
+	var rec := VoxelBridge.recipe_from_book(book)
+	var clean := Maker.read_recipe(rec)
+	return clean if not clean.is_empty() else rec
+
+
 func get_effective_player_recipe() -> Dictionary:
 	if not player_recipe.is_empty():
 		var clean_r := Maker.read_recipe(player_recipe)
@@ -80,7 +148,7 @@ func get_effective_player_recipe() -> Dictionary:
 	return get_preset_base_recipe("clover")
 
 
-func complete_checkin(p_name: String, _p_preset: String, p_hemisphere: String, p_layout: int, p_date: String, p_native_fruit: String, p_birth_month: int = -1, p_birth_day: int = -1, p_recipe: Dictionary = {}) -> Dictionary:
+func complete_checkin(p_name: String, _p_preset: String, p_hemisphere: String, p_layout: int, p_date: String, p_native_fruit: String, p_birth_month: int = -1, p_birth_day: int = -1, p_recipe: Dictionary = {}, p_partner_preset: String = "") -> Dictionary:
 	var clean_rec := Maker.read_recipe(p_recipe) if not p_recipe.is_empty() else {}
 	if not clean_rec.is_empty() and not Closet.permits_studio_outfit(clean_rec, Closet.starter_access()):
 		return {"ok": false, "reason": "not_owned"}
@@ -88,6 +156,7 @@ func complete_checkin(p_name: String, _p_preset: String, p_hemisphere: String, p
 	if player_name.is_empty():
 		player_name = "麦麦"
 	player_preset = "clover"
+	partner_preset = normalize_partner_preset_id(p_partner_preset if not p_partner_preset.strip_edges().is_empty() else partner_preset)
 	hemisphere = "south" if p_hemisphere == "south" else "north"
 	layout_index = clampi(p_layout, 0, 3)
 	arrival_date = p_date
@@ -350,6 +419,7 @@ func to_dict() -> Dictionary:
 		"player_name": player_name,
 		"player_preset": player_preset,
 		"player_recipe": player_recipe.duplicate(true),
+		"partner_preset": partner_preset,
 		"birth_month": birth_month,
 		"birth_day": birth_day,
 		"island_name": island_name,
@@ -374,6 +444,7 @@ func from_dict(d: Dictionary) -> void:
 	phase = String(d.get("phase", PHASE_CHECKIN))
 	player_name = String(d.get("player_name", "麦麦"))
 	player_preset = "clover"
+	partner_preset = normalize_partner_preset_id(String(d.get("partner_preset", DEFAULT_PARTNER_PRESET_ID)))
 	if d.has("player_recipe"):
 		var pr_v: Variant = d.get("player_recipe")
 		if pr_v is Dictionary:
@@ -438,6 +509,8 @@ func validate_state() -> Array[String]:
 		errs.append("invalid_onboarding_phase")
 	if not (hemisphere in ["north", "south"]):
 		errs.append("invalid_onboarding_hemisphere")
+	if not PARTNER_PRESET_IDS.has(partner_preset):
+		errs.append("invalid_onboarding_partner_preset")
 	if phase != PHASE_CHECKIN and (player_name.strip_edges().is_empty() or island_name.strip_edges().is_empty()):
 		errs.append("empty_names_after_checkin")
 	if tent_pending:

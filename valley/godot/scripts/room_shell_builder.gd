@@ -286,23 +286,52 @@ static func has_front_exit(spec: Dictionary) -> bool:
 	return String(spec.get("exit_side", "front")) == "front" and not (stairs_v is Dictionary and bool((stairs_v as Dictionary).get("down", false)))
 
 
-static func room_door_center(spec: Dictionary, side: String) -> Vector3:
+static func room_door_center_for(spec: Dictionary, door: Dictionary) -> Vector3:
+	var side: String = String(door.get("side", "left"))
 	var width_x: float = clampf(float(spec.get("width_m", 16.0)), 6.0, 32.0)
 	var depth_z: float = clampf(float(spec.get("depth_m", 10.5)), 5.0, 24.0)
 	if side == "back":
-		return Vector3(0.0, 0.0, -depth_z * 0.5 + 0.24)
+		return Vector3(float(door.get("x", 0.0)), 0.0, -depth_z * 0.5 + 0.24)
 	var x: float = (width_x * 0.5 + 1.14) * (-1.0 if side == "left" else 1.0)
-	return Vector3(x, 0.0, 0.35)
+	return Vector3(x, 0.0, float(door.get("z", 0.35)))
 
 
-static func room_door_foot(spec: Dictionary, side: String) -> Vector3:
-	var p: Vector3 = room_door_center(spec, side)
+static func room_door_foot_for(spec: Dictionary, door: Dictionary) -> Vector3:
+	var side: String = String(door.get("side", "left"))
+	var p: Vector3 = room_door_center_for(spec, door)
 	if side == "back":
 		return p + Vector3.BACK * 1.02
 	return Vector3(p.x - signf(p.x) * 2.16, 0.0, p.z + 0.76)
 
 
+static func room_door_center(spec: Dictionary, side: String) -> Vector3:
+	for door in doors(spec):
+		if String(door.get("side", "")) == side:
+			return room_door_center_for(spec, door)
+	return room_door_center_for(spec, {"side": side, "z": 0.35})
+
+
+static func room_door_foot(spec: Dictionary, side: String) -> Vector3:
+	for door in doors(spec):
+		if String(door.get("side", "")) == side:
+			return room_door_foot_for(spec, door)
+	return room_door_foot_for(spec, {"side": side, "z": 0.35})
+
+
+static func side_door_openings_z(spec: Dictionary, side: String) -> Array[Vector2]:
+	var out: Array[Vector2] = []
+	for door in doors(spec):
+		if String(door.get("side", "")) == side:
+			var p: Vector3 = room_door_center_for(spec, door)
+			out.append(Vector2(p.z + SIDE_DOOR_OPEN_Z0_OFF, p.z + SIDE_DOOR_OPEN_Z1_OFF))
+	out.sort_custom(func(a: Vector2, b: Vector2) -> bool: return a.x < b.x)
+	return out
+
+
 static func side_door_opening_z(spec: Dictionary, side: String) -> Vector2:
+	var openings: Array[Vector2] = side_door_openings_z(spec, side)
+	if not openings.is_empty():
+		return openings[0]
 	var p: Vector3 = room_door_center(spec, side)
 	return Vector2(p.z + SIDE_DOOR_OPEN_Z0_OFF, p.z + SIDE_DOOR_OPEN_Z1_OFF)
 
@@ -314,10 +343,15 @@ static func _add_room_doors(st: SurfaceTool, root: Node3D, spec: Dictionary, cat
 	var carpet: Vector2 = catalog.get_ramp_uv("fabric_teal")
 	var gold: Vector2 = catalog.get_ramp_uv("fabric_ochre")
 	var light: Vector2 = catalog.get_ramp_uv("wall_butter")
-	for door in doors(spec):
+	var all_doors: Array[Dictionary] = doors(spec)
+	var side_counts: Dictionary = {}
+	for d_cnt in all_doors:
+		var sk_cnt: String = String(d_cnt["side"])
+		side_counts[sk_cnt] = int(side_counts.get(sk_cnt, 0)) + 1
+	for door in all_doors:
 		var d_side: String = String(door["side"])
 		var d_target: String = String(door["target"])
-		var p: Vector3 = room_door_center(spec, d_side)
+		var p: Vector3 = room_door_center_for(spec, door)
 		var back: bool = (d_side == "back")
 		var side: float = signf(p.x)
 		# A short side passage projects beyond the cutaway. Its trigger is outside
@@ -344,7 +378,7 @@ static func _add_room_doors(st: SurfaceTool, root: Node3D, spec: Dictionary, cat
 		_st_add_box(st, Vector3(1.70, 0.035, 0.12), p + Vector3(0.0, 0.12, 1.58), gold)
 		for i in range(3):
 			_st_add_box(st, Vector3(1.62, 0.08, 0.12), p + Vector3(0.0, 0.24 + float(i) * 0.14, 0.62 - float(i) * 0.12), wood)
-		var uid: String = "room_door_" + d_side
+		var uid: String = ("room_door_%s_%s" % [d_side, d_target]) if int(side_counts.get(d_side, 1)) > 1 else ("room_door_" + d_side)
 		_add_collider(root, uid, Vector3(2.34, 3.65, 1.85), p + Vector3(0.0, 1.8, 0.81),
 			ValleyPhysicsContract.LAYER_PORTAL_TRIGGER, {"portal_to": d_target, "bldg_id": uid})
 
@@ -353,6 +387,9 @@ static func _add_room_doors(st: SurfaceTool, root: Node3D, spec: Dictionary, cat
 static func stair_rect(spec: Dictionary) -> Rect2:
 	if not (spec.get("stairs") is Dictionary):
 		return Rect2()
+	var stairs_d: Dictionary = spec["stairs"]
+	if stairs_d.get("rect") is Rect2 and (stairs_d["rect"] as Rect2).has_area():
+		return stairs_d["rect"] as Rect2
 	var wing: Rect2 = front_wing(spec)
 	var door: float = entrance_x(spec)
 	var left: float = snappedf(door - wing.position.x, 0.001)
@@ -365,7 +402,14 @@ static func stair_rect(spec: Dictionary) -> Rect2:
 
 
 static func stair_foot(spec: Dictionary) -> Vector3:
-	var mid: Vector2 = stair_rect(spec).get_center()
+	var rect: Rect2 = stair_rect(spec)
+	var mid: Vector2 = rect.get_center()
+	var stairs_d: Dictionary = spec.get("stairs", {}) as Dictionary
+	if stairs_d.get("rect") is Rect2:
+		var dir_v: float = float(stairs_d.get("dir", 1.0))
+		if absf(dir_v) < 0.1:
+			dir_v = 1.0
+		return Vector3(mid.x - dir_v * (rect.size.x * 0.5 + 0.55), 0.0, rect.end.y + 0.35)
 	var door: float = entrance_x(spec)
 	return Vector3(door + signf(mid.x - door) * 0.82, 0.0, mid.y)
 
@@ -375,13 +419,16 @@ static func _add_stairs(st: SurfaceTool, root: Node3D, spec: Dictionary, catalog
 	if not rect.has_area():
 		return
 	var stairs_d: Dictionary = spec["stairs"]
+	var custom_rect: bool = stairs_d.get("rect") is Rect2
 	var down: bool = bool(stairs_d.get("down", false))
 	var trim: Vector2 = catalog.get_ramp_uv(String(th["trim"]))
 	var wood: Vector2 = catalog.get_ramp_uv(String(th["floor_a"]))
 	var light: Vector2 = catalog.get_ramp_uv(String(th["upper_wall"]))
 	var runner: Vector2 = catalog.get_ramp_uv(String(th["mat_a"]))
 	var mid: Vector3 = Vector3(rect.get_center().x, 0.0, rect.get_center().y)
-	var dir: float = signf(mid.x - entrance_x(spec))
+	var dir: float = float(stairs_d.get("dir", signf(mid.x - entrance_x(spec))))
+	if absf(dir) < 0.1:
+		dir = 1.0
 	var count: int = clampi(roundi(rect.size.x / 0.425), 4, 10)
 	var run: float = rect.size.x / float(count)
 	var rise: float = 0.23 if not down else -0.045
@@ -414,8 +461,8 @@ static func _add_stairs(st: SurfaceTool, root: Node3D, spec: Dictionary, catalog
 		for side in [-1.0, 1.0]:
 			var offset: Vector3 = Vector3(side * float(i) * 0.12, arrow_dir * (0.28 - float(i) * 0.12), 0.14)
 			_st_add_box(st, Vector3(0.14, 0.16, 0.04), sign_pos + offset, ivory)
-	# In cutaway view the second floor has a balustrade instead of an exterior exit.
-	if down:
+	# In cutaway view the second floor has a balustrade instead of an exterior exit (when stairs are in the front wing).
+	if down and not custom_rect:
 		_st_add_box(st, Vector3(2.55, 0.6, 0.27), Vector3(entrance_x(spec), 0.3, front_z(spec) + 0.16), trim)
 		_add_collider(root, "LandingRail", Vector3(2.6, 1.5, 0.27), Vector3(entrance_x(spec), 0.75, front_z(spec) + 0.16), 1, {})
 	_add_collider(root, "StairBody", Vector3(rect.size.x, h, width), mid + Vector3.UP * h * 0.5, 1, {"surface_kind": "stairs"})
@@ -874,15 +921,22 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 		var wx: float = side_s * (hx + 0.18)
 		var inward_x: float = -side_s * 0.14
 		var has_passage: bool = has_left_door if side_s < 0.0 else has_right_door
-		var d_z_range: Vector2 = side_door_opening_z(spec, side_key)
-		var door_z0: float = d_z_range.x
-		var door_z1: float = d_z_range.y
+		var openings: Array[Vector2] = []
+		if has_passage:
+			openings = side_door_openings_z(spec, side_key)
 
-		if not has_passage:
+		if openings.is_empty():
 			_st_add_box(st, Vector3(0.12, 0.20, depth_z), Vector3(wx + inward_x, 0.10, 0.0), trim_uv_main)
 		else:
-			_st_add_box_bounds(st, wx + inward_x - 0.06, wx + inward_x + 0.06, 0.0, 0.20, -hz, minf(hz, door_z0), trim_uv_main)
-			_st_add_box_bounds(st, wx + inward_x - 0.06, wx + inward_x + 0.06, 0.0, 0.20, maxf(-hz, door_z1), hz, trim_uv_main)
+			var bb_cur: float = -hz
+			for op_z: Vector2 in openings:
+				var oz0: float = clampf(op_z.x, -hz, hz)
+				var oz1: float = clampf(op_z.y, oz0, hz)
+				if oz0 - bb_cur > 0.03:
+					_st_add_box_bounds(st, wx + inward_x - 0.06, wx + inward_x + 0.06, 0.0, 0.20, bb_cur, oz0, trim_uv_main)
+				bb_cur = maxf(bb_cur, oz1)
+			if hz - bb_cur > 0.03:
+				_st_add_box_bounds(st, wx + inward_x - 0.06, wx + inward_x + 0.06, 0.0, 0.20, bb_cur, hz, trim_uv_main)
 
 		for gi in range(segs):
 			var sh: float = seg_hs[gi]
@@ -890,33 +944,47 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 			var seg_z1: float = seg_z0 + seg_d
 			var use_side_motif: bool = side_tid.is_empty()
 
-			if not has_passage or seg_z1 <= door_z0 + 0.01 or seg_z0 >= door_z1 - 0.01:
+			var seg_ops: Array[Vector2] = []
+			for op_z: Vector2 in openings:
+				if seg_z1 > op_z.x + 0.01 and seg_z0 < op_z.y - 0.01:
+					seg_ops.append(op_z)
+			if seg_ops.is_empty():
 				_emit_side_wall_solid_span(st, wx, inward_x, seg_z0, seg_z1, 0.02, 0.02, sh, dado_h, uv_s_dado, uv_s_upper, trim_uv_main, motif, use_side_motif)
 				continue
 
-			# 精确裁切侧门洞口 [door_z0, door_z1]，保留门洞两侧原高度侧墙与门洞上方过梁
-			if door_z0 > seg_z0 + 0.03:
-				_emit_side_wall_solid_span(st, wx, inward_x, seg_z0, door_z0, 0.02, 0.0, sh, dado_h, uv_s_dado, uv_s_upper, trim_uv_main, motif, use_side_motif)
-			if seg_z1 > door_z1 + 0.03:
-				_emit_side_wall_solid_span(st, wx, inward_x, door_z1, seg_z1, 0.0, 0.02, sh, dado_h, uv_s_dado, uv_s_upper, trim_uv_main, motif, use_side_motif)
+			# 精确裁切本段内所有侧门洞口 [door_z0, door_z1]，保留各门洞两侧实体侧墙与上方过梁
+			var cur_z: float = seg_z0
+			for oi in range(seg_ops.size()):
+				var op_z: Vector2 = seg_ops[oi]
+				var door_z0: float = op_z.x
+				var door_z1: float = op_z.y
+				if door_z0 > cur_z + 0.03:
+					var pad_s: float = 0.02 if cur_z <= seg_z0 + 0.001 else 0.0
+					_emit_side_wall_solid_span(st, wx, inward_x, cur_z, door_z0, pad_s, 0.0, sh, dado_h, uv_s_dado, uv_s_upper, trim_uv_main, motif, use_side_motif)
+				cur_z = maxf(cur_z, door_z1)
+			if seg_z1 > cur_z + 0.03:
+				_emit_side_wall_solid_span(st, wx, inward_x, cur_z, seg_z1, 0.0, 0.02, sh, dado_h, uv_s_dado, uv_s_upper, trim_uv_main, motif, use_side_motif)
 
-			var jamb_h: float = minf(sh, SIDE_DOOR_OPEN_Y1)
-			if door_z0 >= seg_z0 - 0.001 and door_z0 <= seg_z1 + 0.001:
-				_st_add_box_bounds(st, wx - 0.18, wx + 0.18, 0.0, jamb_h, door_z0 - 0.07, door_z0 + 0.01, trim_uv_main)
-			if door_z1 >= seg_z0 - 0.001 and door_z1 <= seg_z1 + 0.001:
-				_st_add_box_bounds(st, wx - 0.18, wx + 0.18, 0.0, jamb_h, door_z1 - 0.01, door_z1 + 0.07, trim_uv_main)
+			for op_z: Vector2 in seg_ops:
+				var door_z0: float = op_z.x
+				var door_z1: float = op_z.y
+				var jamb_h: float = minf(sh, SIDE_DOOR_OPEN_Y1)
+				if door_z0 >= seg_z0 - 0.001 and door_z0 <= seg_z1 + 0.001:
+					_st_add_box_bounds(st, wx - 0.18, wx + 0.18, 0.0, jamb_h, door_z0 - 0.07, door_z0 + 0.01, trim_uv_main)
+				if door_z1 >= seg_z0 - 0.001 and door_z1 <= seg_z1 + 0.001:
+					_st_add_box_bounds(st, wx - 0.18, wx + 0.18, 0.0, jamb_h, door_z1 - 0.01, door_z1 + 0.07, trim_uv_main)
 
-			var iz0: float = maxf(seg_z0, door_z0)
-			var iz1: float = minf(seg_z1, door_z1)
-			if (iz1 - iz0) > 0.03 and sh > SIDE_DOOR_OPEN_Y1 + 0.08:
-				var lintel_trim_top: float = minf(sh, SIDE_DOOR_OPEN_Y1 + 0.10)
-				_st_add_box_bounds(st, wx - 0.18, wx + 0.18, SIDE_DOOR_OPEN_Y1, lintel_trim_top, iz0 - 0.02, iz1 + 0.02, trim_uv_main)
-				if sh > lintel_trim_top + 0.03:
-					if use_side_motif and motif > 0:
-						st.set_uv2(Vector2(float(motif), 9.0))
-					_st_add_box_bounds(st, wx - 0.16, wx + 0.16, lintel_trim_top, sh, iz0 - 0.01, iz1 + 0.01, uv_s_upper)
-					st.set_uv2(Vector2.ZERO)
-				_st_add_box_bounds(st, wx - 0.21, wx + 0.21, sh - 0.02, sh + 0.12, iz0 - 0.05, iz1 + 0.05, trim_uv_main)
+				var iz0: float = maxf(seg_z0, door_z0)
+				var iz1: float = minf(seg_z1, door_z1)
+				if (iz1 - iz0) > 0.03 and sh > SIDE_DOOR_OPEN_Y1 + 0.08:
+					var lintel_trim_top: float = minf(sh, SIDE_DOOR_OPEN_Y1 + 0.10)
+					_st_add_box_bounds(st, wx - 0.18, wx + 0.18, SIDE_DOOR_OPEN_Y1, lintel_trim_top, iz0 - 0.02, iz1 + 0.02, trim_uv_main)
+					if sh > lintel_trim_top + 0.03:
+						if use_side_motif and motif > 0:
+							st.set_uv2(Vector2(float(motif), 9.0))
+						_st_add_box_bounds(st, wx - 0.16, wx + 0.16, lintel_trim_top, sh, iz0 - 0.01, iz1 + 0.01, uv_s_upper)
+						st.set_uv2(Vector2.ZERO)
+					_st_add_box_bounds(st, wx - 0.21, wx + 0.21, sh - 0.02, sh + 0.12, iz0 - 0.05, iz1 + 0.05, trim_uv_main)
 
 	# 前景低矮剖切压唇、可选前伸翼房外轮廓与玄关踏步迎宾垫
 	var gap_half: float = 1.48
@@ -1106,39 +1174,59 @@ static func _add_side_wall_colliders(
 	var meta: Dictionary = {"surface_kind": "wall", "wall_face": side_key}
 	var z_min: float = -hz - 0.20
 	var z_max: float = hz + 0.20
-	if not has_door:
+	var openings: Array[Vector2] = []
+	if has_door:
+		openings = side_door_openings_z(spec, side_key)
+	if openings.is_empty():
 		_add_collider(root, base_name, Vector3(0.38, wall_h, z_max - z_min), Vector3(wall_x, wall_h * 0.5, 0.0), 1 | 2, meta)
 		return
 
-	var dz: Vector2 = side_door_opening_z(spec, side_key)
-	var door_z0: float = clampf(dz.x, z_min, z_max)
-	var door_z1: float = clampf(dz.y, door_z0, z_max)
-	var back_len: float = door_z0 - z_min
-	var front_len: float = z_max - door_z1
-	if back_len > 0.08:
-		_add_collider(root, base_name, Vector3(0.38, wall_h, back_len), Vector3(wall_x, wall_h * 0.5, (z_min + door_z0) * 0.5), 1 | 2, meta)
-	if front_len > 0.08:
-		var front_cname: String = base_name + "Front" if back_len > 0.08 else base_name
-		_add_collider(root, front_cname, Vector3(0.38, wall_h, front_len), Vector3(wall_x, wall_h * 0.5, (door_z1 + z_max) * 0.5), 1 | 2, meta)
-	if (door_z1 - door_z0) > 0.08 and wall_h > SIDE_DOOR_OPEN_Y1 + 0.16:
-		var lintel_h: float = wall_h - SIDE_DOOR_OPEN_Y1
+	var cur_z: float = z_min
+	var seg_idx: int = 0
+	for oi in range(openings.size()):
+		var dz: Vector2 = openings[oi]
+		var door_z0: float = clampf(dz.x, z_min, z_max)
+		var door_z1: float = clampf(dz.y, door_z0, z_max)
+		var span_len: float = door_z0 - cur_z
+		if span_len > 0.08:
+			var cname: String = base_name if seg_idx == 0 else ("%sSeg%d" % [base_name, seg_idx])
+			_add_collider(root, cname, Vector3(0.38, wall_h, span_len), Vector3(wall_x, wall_h * 0.5, (cur_z + door_z0) * 0.5), 1 | 2, meta)
+			seg_idx += 1
+		if (door_z1 - door_z0) > 0.08 and wall_h > SIDE_DOOR_OPEN_Y1 + 0.16:
+			var lintel_h: float = wall_h - SIDE_DOOR_OPEN_Y1
+			var lname: String = (base_name + "Lintel") if openings.size() == 1 else ("%sLintel%d" % [base_name, oi])
+			_add_collider(
+				root,
+				lname,
+				Vector3(0.38, lintel_h, door_z1 - door_z0),
+				Vector3(wall_x, SIDE_DOOR_OPEN_Y1 + lintel_h * 0.5, (door_z0 + door_z1) * 0.5),
+				1 | 2,
+				meta
+			)
+		cur_z = maxf(cur_z, door_z1)
+	var tail_len: float = z_max - cur_z
+	if tail_len > 0.08:
+		var tname: String = base_name if seg_idx == 0 else (base_name + "Front")
+		_add_collider(root, tname, Vector3(0.38, wall_h, tail_len), Vector3(wall_x, wall_h * 0.5, (cur_z + z_max) * 0.5), 1 | 2, meta)
+
+	var side_doors_list: Array[Dictionary] = []
+	for d_item in doors(spec):
+		if String(d_item.get("side", "")) == side_key:
+			side_doors_list.append(d_item)
+	for di in range(side_doors_list.size()):
+		var p_door: Vector3 = room_door_center_for(spec, side_doors_list[di])
+		var dz0: float = p_door.z + SIDE_DOOR_OPEN_Z0_OFF
+		var dz1: float = p_door.z + SIDE_DOOR_OPEN_Z1_OFF
+		var base_fl_name: String = "LeftDoorFloorCollider" if side_key == "left" else "RightDoorFloorCollider"
+		var fl_name: String = base_fl_name if side_doors_list.size() == 1 else ("%s%d" % [base_fl_name, di])
 		_add_collider(
 			root,
-			base_name + "Lintel",
-			Vector3(0.38, lintel_h, door_z1 - door_z0),
-			Vector3(wall_x, SIDE_DOOR_OPEN_Y1 + lintel_h * 0.5, (door_z0 + door_z1) * 0.5),
-			1 | 2,
-			meta
+			fl_name,
+			Vector3(2.52, 0.24, maxf(dz1 - dz0 + 0.12, 1.45)),
+			Vector3(p_door.x, -0.12, (dz0 + dz1) * 0.5),
+			4,
+			{"surface_kind": "floor"}
 		)
-	var p_door: Vector3 = room_door_center(spec, side_key)
-	_add_collider(
-		root,
-		("LeftDoorFloorCollider" if side_key == "left" else "RightDoorFloorCollider"),
-		Vector3(2.52, 0.24, maxf(door_z1 - door_z0 + 0.12, 1.45)),
-		Vector3(p_door.x, -0.12, (door_z0 + door_z1) * 0.5),
-		4,
-		{"surface_kind": "floor"}
-	)
 
 
 static func build_indoor_window_lighting_rig(

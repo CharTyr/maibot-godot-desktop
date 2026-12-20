@@ -739,6 +739,7 @@ func _ensure_built() -> void:
 		island_named.emit(nm)
 	)
 	onboarding_ui.open_studio_requested.connect(func() -> void: studio_open_requested.emit("onboarding"))
+	onboarding_ui.open_partner_studio_requested.connect(func() -> void: studio_open_requested.emit("onboarding_partner"))
 	onboarding_ui.return_to_saves_requested.connect(func() -> void: onboarding_return_to_saves_requested.emit())
 	character_studio.canceled.connect(func() -> void: close_character_studio())
 	character_studio.applied.connect(func(rec_d: Dictionary, disp_nm: String, _mk_copy: bool) -> void:

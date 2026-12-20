@@ -208,6 +208,7 @@ static func _render_rig_thumb(
 	## with automatic projected bounding-box framing (zero cropping!) and immediately frees the rig (zero leaks).
 	var rig := ActorRig.new()
 	rig.setup(b)
+	rig.painting_mode = true
 	rig.pose(0.0)
 
 	# Compose face onto working skin texture

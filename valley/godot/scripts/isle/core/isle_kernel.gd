@@ -223,7 +223,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	save_store = IsleSaveScript.new(p_custom_save_root) if not p_custom_save_root.is_empty() else IsleSaveScript.new()
 	session = IsleSessionScript.new(save_store, event_bus)
 
-	var slot := "default"
+	var slot := "slot_1"
 	var has_explicit_slot := false
 	var seed_v := 20260501
 	var layout_idx := 0
@@ -231,7 +231,10 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	var hemi := "north"
 	var volatile := false
 	var skip_onboarding := false
-	var startup_select := false
+	# Normal desktop launches always begin at the fixed three-slot selector.
+	# Slot switches and the explicit gameplay flags below opt out of it.
+	var startup_select := true
+	var explicit_startup_select := false
 	var from_save_select := false
 	var focus_slot_arg := ""
 	var resident_port := -1
@@ -240,10 +243,16 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	for a in args:
 		if a == "--volatile-world":
 			volatile = true
+			if not explicit_startup_select:
+				startup_select = false
 		elif a == "--isle-save-select":
 			startup_select = true
+			explicit_startup_select = true
 		elif a == "--isle-from-save-select":
 			from_save_select = true
+			startup_select = false
+		elif a == "--no-startup-save-select":
+			startup_select = false
 		elif a.begins_with("--isle-focus-slot="):
 			focus_slot_arg = a.substr("--isle-focus-slot=".length())
 		elif a == "--isle-skip-onboarding":
@@ -255,6 +264,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		elif a.begins_with("--isle-slot="):
 			slot = a.substr("--isle-slot=".length())
 			has_explicit_slot = true
+			startup_select = false
 		elif a.begins_with("--isle-seed="):
 			seed_v = int(a.substr("--isle-seed=".length()))
 		elif a.begins_with("--isle-layout="):
@@ -564,7 +574,11 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		ui_root.onboarding_ui.open_checkin()
 	elif onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK:
 		_trigger_arrival_greeting()
-	elif bool(open_res.get("recovered_from_backup", false)):
+	elif onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and villagers.manager_only:
+		var boot_hr := int(clock.get_datetime().get("hour", 10))
+		if IsleVillagerAutonomyScript.is_partner_work_hours(boot_hr) and autonomy != null and autonomy.get_owner(IsleVillagersScript.MANAGER_ID) == "autonomy":
+			autonomy.place_partner_in_cabin(IsleVillagersScript.MANAGER_ID, villagers, tile_map, world_props, clock.get_current_day_key(), boot_hr)
+	if bool(open_res.get("recovered_from_backup", false)):
 		ui_root.show_toast("主存档异常，已从备份以只读保护模式打开（可在存档管理中一键恢复）")
 
 	return {"ok": true, "slot": slot, "seed": session.world_seed, "layout_id": tile_map.layout_id, "phase": onboarding.phase, "migrated_from": int(open_res.get("migrated_from", 0))}
@@ -690,6 +704,9 @@ func _on_session_world_imported() -> void:
 		diving.restore_otter_if_pending(clock.get_current_day_key(), clock.high_water_day_key, sea_field, anchor)
 		if world_props != null:
 			world_props.sync_m5_world_effects(diving, designs)
+	if db != null and villagers != null and villagers.manager_only and not villagers.manager_name.is_empty():
+		if db.npcs.has(IsleVillagersScript.MANAGER_ID):
+			db.npcs[IsleVillagersScript.MANAGER_ID]["name"] = villagers.manager_name
 	_refresh_player_closet_appearance()
 	_sync_almanac_context()
 
@@ -1522,7 +1539,7 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 	if world_props != null:
 		for nid_k in world_props._npc_actors.keys():
 			var act := world_props._npc_actors[nid_k] as ValleyResidentActor
-			if act == null or not is_instance_valid(act):
+			if act == null or not is_instance_valid(act) or not act.visible:
 				continue
 			var np := act.current_anchor_pos
 			var tn := _ray_aabb_t(ro, rd, AABB(Vector3(np.x - 0.78, np.y, np.z - 0.50), Vector3(1.56, 2.82, 1.00)))
@@ -1671,7 +1688,7 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 		# Cross-category closest-ray-depth comparison between indoor windows, NPCs & placed furniture!
 		var win_hit: Dictionary = interior_stage.pick_window_hit_by_ray(ro, rd) if (has_ray and interior_stage.has_method("pick_window_hit_by_ray")) else {}
 		var in_npc: Dictionary = {}
-		if interior_stage.site_id == "cafe_shop":
+		if interior_stage.site_id in ["cafe_shop", Cabin.SITE]:
 			in_npc = interior_stage.pick_indoor_npc_by_ray(ro, rd) if has_ray else interior_stage.get_nearest_indoor_npc(wp, 1.45)
 		var furn_hit: Dictionary = interior_stage.pick_placed_item_hit_by_ray(ro, rd) if has_ray else {}
 		var f_uid := String(furn_hit.get("uid", ""))
@@ -1702,6 +1719,19 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 		if npc_wins:
 			var in_nid := String(in_npc.get("npc_id", ""))
 			var in_npos: Vector3 = in_npc.get("pos", wp) as Vector3
+			if interior_stage.site_id == Cabin.SITE and in_nid == IsleVillagersScript.MANAGER_ID:
+				var partner_stand := interior_stage.walk.clamp_to_nearest_walkable(
+					Vector3(in_npos.x, 0.0, 1.35) if interior_stage.room_id == "main" else (in_npos + Vector3(0.0, 0.0, 1.45))
+				)
+				actions.append({
+					"kind": "partner_chat",
+					"npc_id": in_nid,
+					"label": "和%s交谈" % db.get_npc_name(in_nid),
+					"icon": "chat",
+					"stand_pos": partner_stand,
+					"face_pos": in_npos,
+				})
+				return actions
 			var in_stand := interior_stage.walk.clamp_to_nearest_walkable(in_npos + Vector3(0.0, 0.0, 1.35))
 			if in_nid == "barista_beidou":
 				return actions
@@ -1756,7 +1786,7 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 				var mlbl := "点唱机" if _is_jukebox_item(fiid) else "轻弹乐器"
 				actions.append({"kind": "indoor_furniture", "sub": "music", "uid": f_uid, "item_id": fiid, "label": mlbl, "icon": "music", "stand_pos": stand_i, "face_pos": fpos})
 			elif db.item_has_tag(fiid, "workbench"):
-				actions.append({"kind": "diy_workbench", "label": "DIY 手作", "icon": "hammer", "stand_pos": stand_i, "face_pos": fpos})
+				actions.append({"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": stand_i, "face_pos": fpos})
 			elif db.item_has_tag(fiid, "cooking"):
 				actions.append({"kind": "open_cooking_station", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
 				actions.append({"kind": "indoor_furniture", "sub": "hearth", "uid": f_uid, "item_id": fiid, "label": "暖炉", "icon": "fire", "stand_pos": stand_i, "face_pos": fpos})
@@ -1835,16 +1865,19 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 					stand_n = amap.cell_center_world(adj_n.x, adj_n.y)
 			var nid_s := String(npc["npc_id"])
 			var is_manager := not on_tour and villagers.manager_only and nid_s == IsleVillagersScript.MANAGER_ID
-			actions.append({"kind": "npc", "npc_id": nid_s, "label": "打招呼" if is_manager and onboarding.phase == "active" else "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
+			if is_manager and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
+				actions.append({"kind": "partner_chat", "npc_id": nid_s, "label": "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
+				actions.append({"kind": "npc", "npc_id": nid_s, "label": "打招呼", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
+				actions.append({"kind": "manager_services", "label": "家园管理", "icon": "home", "stand_pos": stand_n, "face_pos": npos})
+				actions.append({"kind": "gift_villager", "npc_id": nid_s, "label": "送礼物", "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
+				for event in _seasonal_choices(nid_s):
+					actions.append({"kind": "seasonal_villager", "npc_id": nid_s, "event": event.id, "label": event.label, "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
+				actions.append({"kind": "shop", "label": "去搭档小屋", "icon": "shop", "stand_pos": stand_n, "face_pos": npos})
+				actions.append({"kind": "profiles", "label": "角色档案", "icon": "sparkle", "stand_pos": stand_n, "face_pos": npos})
+				return actions
+			actions.append({"kind": "npc", "npc_id": nid_s, "label": "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
 			if onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
-				if is_manager:
-					actions.append({"kind": "gift_villager", "npc_id": nid_s, "label": "送礼物", "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
-					for event in _seasonal_choices(nid_s):
-						actions.append({"kind": "seasonal_villager", "npc_id": nid_s, "event": event.id, "label": event.label, "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
-					actions.append({"kind": "manager_services", "label": "办事", "icon": "home", "stand_pos": stand_n, "face_pos": npos})
-					actions.append({"kind": "shop", "label": "去小屋", "icon": "shop", "stand_pos": stand_n, "face_pos": npos})
-					actions.append({"kind": "profiles", "label": "角色", "icon": "sparkle", "stand_pos": stand_n, "face_pos": npos})
-				elif not on_tour and nid_s == "steward_mai":
+				if not on_tour and nid_s == "steward_mai":
 					actions.append({"kind": "nook_stop", "label": "终端机", "icon": "terminal", "stand_pos": stand_n, "face_pos": npos})
 					actions.append({"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": stand_n, "face_pos": npos})
 				elif not on_tour and nid_s in ["twin_lizi", "twin_songguo"]:
@@ -1881,12 +1914,22 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 		# 3. Plaza Facilities (Nook Stop Terminal, DIY Stump)
 		var po := amap.get_plaza_origin()
 		var atm_c := Vector2i(po.x + 1, po.y + 1)
-		if vol_type == "atm" or (vol_type.is_empty() and cell.distance_to(atm_c) <= 1.5):
+		# The tent footprint must win over the nearby plaza hit areas. Without this guard,
+		# a starter tent placed beside the plaza exposes only the terminal/workbench menu.
+		var clicked_player_home := false
+		if onboarding.player_tent_cell.x >= 0:
+			var early_tc := onboarding.player_tent_cell
+			var early_pl := amap.get_placement_at(early_tc.x, early_tc.y)
+			var early_w := maxi(3, int(early_pl.get("w", 4 if home.stage >= 1 else 3)))
+			var early_h := maxi(3, int(early_pl.get("h", 3)))
+			var early_door := Vector2i(early_tc.x + int(early_w / 2), early_tc.y + early_h)
+			clicked_player_home = vol_type == "player_home" or Rect2i(early_tc.x, early_tc.y, early_w, early_h).has_point(cell) or cell == early_door
+		if not clicked_player_home and (vol_type == "atm" or (vol_type.is_empty() and cell.distance_to(atm_c) <= 1.5)):
 			actions.append({"kind": "nook_stop", "label": "终端机", "icon": "terminal", "stand_pos": amap.cell_center_world(po.x + 1, po.y + 2), "face_pos": amap.cell_center_world(atm_c.x, atm_c.y)})
 			return actions
 		var diy_c := Vector2i(po.x + 4, po.y + 1)
-		if vol_type == "plaza_diy" or (vol_type.is_empty() and cell.distance_to(diy_c) <= 1.5):
-			actions.append({"kind": "diy_workbench", "label": "DIY 手作", "icon": "hammer", "stand_pos": amap.cell_center_world(po.x + 4, po.y + 2), "face_pos": amap.cell_center_world(diy_c.x, diy_c.y)})
+		if not clicked_player_home and (vol_type == "plaza_diy" or (vol_type.is_empty() and cell.distance_to(diy_c) <= 1.5)):
+			actions.append({"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": amap.cell_center_world(po.x + 4, po.y + 2), "face_pos": amap.cell_center_world(diy_c.x, diy_c.y)})
 			return actions
 
 		# 4. Player Tent / House & Mailbox (ALWAYS approaches SOUTH front doorway!)
@@ -2109,9 +2152,8 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			var v_door := _find_building_front_door_pos(amap, vhx, vhz, vhw, vhh)
 			var v_face := amap.cell_center_world(vhx + int(vhw / 2), vhz + vhh - 1)
 			if villagers.manager_only and h_vid == IsleVillagersScript.MANAGER_ID:
-				actions.append({"kind": "shop", "label": "进店", "icon": "shop", "stand_pos": v_door, "face_pos": v_face})
-				actions.append({"kind": "profiles", "label": "角色", "icon": "sparkle", "stand_pos": v_door, "face_pos": v_face})
-				actions.append({"kind": "manager_services", "label": "办事", "icon": "terminal", "stand_pos": v_door, "face_pos": v_face})
+				actions.append({"kind": "shop", "label": "进搭档小屋", "icon": "home", "stand_pos": v_door, "face_pos": v_face})
+				return actions
 			actions.append({"kind": "visit_villager_house", "npc_id": h_vid, "label": "进%s家" % db.get_npc_name(h_vid).substr(0, 2), "icon": "home", "stand_pos": v_door, "face_pos": v_face})
 			return actions
 		var adj_b2 := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
@@ -2413,7 +2455,10 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 	if k == "profiles":
 		_open_profiles()
 		return
-	if k == "manager_services":
+	if k == "partner_chat":
+		_open_partner_dialogue()
+		return
+	if k in ["manager_services", "partner_home_management"]:
 		_open_manager_services()
 		return
 	if k == "town_hall_counter":
@@ -2781,7 +2826,7 @@ func _update_context_prompt(pc: Vector2i) -> void:
 		var diy_stump_c := Vector2i(po.x + 4, po.y + 1)
 		if pc.distance_to(diy_stump_c) <= 2.2:
 			_last_context_target = {"kind": "diy_workbench"}
-			ui_root.hud.set_context_prompt("使用 DIY 工作台")
+			ui_root.hud.set_context_prompt("使用 工作台")
 			return
 		if onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and onboarding.player_tent_cell.x >= 0:
 			var fp_h := _get_player_house_footprint()
@@ -2817,7 +2862,7 @@ func _update_context_prompt(pc: Vector2i) -> void:
 		var wb_iid := String(wbp.get("item_id", ""))
 		if wb_iid == "furn_diy_workbench":
 			_last_context_target = {"kind": "diy_workbench"}
-			ui_root.hud.set_context_prompt("使用 DIY 工作台")
+			ui_root.hud.set_context_prompt("使用 工作台")
 			return
 		if db != null and db.item_has_tag(wb_iid, "cooking"):
 			_last_context_target = {"kind": "open_cooking_station"}
@@ -3429,13 +3474,27 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		var bm := ui_root.onboarding_ui.chosen_birth_month if (ui_root != null and ui_root.onboarding_ui != null) else 5
 		var bd := ui_root.onboarding_ui.chosen_birth_day if (ui_root != null and ui_root.onboarding_ui != null) else 1
 		var c_rec: Dictionary = ui_root.onboarding_ui.custom_player_recipe if (ui_root != null and ui_root.onboarding_ui != null) else {}
+		var p_preset_id := IsleOnboardingScript.DEFAULT_PARTNER_PRESET_ID
+		var p_partner_rec: Dictionary = {}
+		var p_partner_name := ""
+		if ui_root != null and ui_root.onboarding_ui != null:
+			p_preset_id = IsleOnboardingScript.normalize_partner_preset_id(ui_root.onboarding_ui.chosen_partner_preset)
+			p_partner_rec = ui_root.onboarding_ui.get_chosen_partner_recipe()
+			p_partner_name = ui_root.onboarding_ui.chosen_partner_name.strip_edges()
+		if p_partner_rec.is_empty():
+			p_partner_rec = IsleOnboardingScript.get_partner_preset_recipe(p_preset_id)
+		if p_partner_name.is_empty():
+			p_partner_name = IsleOnboardingScript.DEFAULT_PARTNER_NAME
 		villagers.manager_only = true
+		villagers.partner_preset = p_preset_id
+		villagers.manager_recipe = p_partner_rec.duplicate(true)
+		villagers.manager_name = p_partner_name.left(12)
 		villagers.cabin.open_for_business(dk, lake)
 		onboarding.island_name = tile_map.island_name
 		villagers.ensure_m4_bootstrap(db, tile_map)
 		if not villagers.validate_state(clock, tile_map).is_empty():
 			return {"ok": false, "reason": "manager_house_unavailable"}
-		return onboarding.complete_checkin(p_name, preset_id, hemi, layout_idx, clock.get_date_key_string(), nat_fruit, bm, bd, c_rec)
+		return onboarding.complete_checkin(p_name, preset_id, hemi, layout_idx, clock.get_date_key_string(), nat_fruit, bm, bd, c_rec, p_preset_id)
 	)
 	if not bool(res.get("ok", false)):
 		if res.get("reason") == "not_owned":
@@ -3443,6 +3502,8 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		else:
 			ui_root.show_toast("存档保存失败，请检查存档状态后重试")
 		return
+	if villagers.manager_only and not villagers.manager_name.is_empty() and db.npcs.has(IsleVillagersScript.MANAGER_ID):
+		db.npcs[IsleVillagersScript.MANAGER_ID]["name"] = villagers.manager_name
 	_checkin_vista_active = false
 	_checkin_saved_cam.clear()
 	ui_root.onboarding_ui.close_ui()
@@ -3537,10 +3598,13 @@ func _finish_manager_arrival(_choice: String) -> void:
 		return received
 	)
 	if not bool(res.get("ok", false)):
-		ui_root.show_toast("口袋需要三个空位" if res.get("reason") == "pocket_full" else "未能保存，找管理者重新领取")
+		ui_root.show_toast("口袋需要三个空位" if res.get("reason") == "pocket_full" else "未能保存，找搭档重新领取")
 		return
 	tile_nav.setup(tile_map)
 	_sync_main_island_npcs()
+	if autonomy != null and clock != null:
+		var dt_arr := clock.get_datetime()
+		autonomy.send_to_cabin(IsleVillagersScript.MANAGER_ID, villagers, tile_map, tile_nav, world_props, clock.get_current_day_key(), int(dt_arr.get("hour", 10)))
 	world_props.sync_m5_world_effects(diving, designs)
 	ui_root.refresh_all_views()
 	ui_root.show_toast("收到帐篷、行军床和露营灯")
@@ -3549,9 +3613,9 @@ func _finish_manager_arrival(_choice: String) -> void:
 func _open_profiles() -> void:
 	ui_root.open_dialogue([{"speaker_id": "", "speaker_name": "角色", "text": "角色档案与外形", "choices": [
 		{"id": "clover", "label": "主角档案"},
-		{"id": "starter_uchi", "label": "管理者档案"},
+		{"id": "starter_uchi", "label": "搭档档案"},
 		{"id": "hero", "label": "主角 · 角色自定义"},
-		{"id": "manager", "label": "管理者 · 角色自定义"},
+		{"id": "manager", "label": "搭档 · 角色自定义"},
 	]}], func(cid: String) -> void:
 		if cid in ["hero", "manager"]:
 			_on_studio_open_requested(cid)
@@ -3570,6 +3634,67 @@ func _open_profiles() -> void:
 	)
 
 
+func _open_partner_dialogue() -> void:
+	if not villagers.manager_only:
+		_open_manager_services()
+		return
+	if onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK:
+		_trigger_arrival_greeting()
+		return
+	var vid := IsleVillagersScript.MANAGER_ID
+	if game != null and game.is_inside_tree():
+		ValleyToyboxSfxScript.play_resident_chirp(vid, game)
+	elif is_inside_tree():
+		ValleyToyboxSfxScript.play_resident_chirp(vid, self)
+	var in_cabin := (interior_stage != null and interior_stage.is_active and interior_stage.site_id == Cabin.SITE)
+	if in_cabin:
+		var in_act: ValleyResidentActor = interior_stage._indoor_npc_actors.get(vid, null) as ValleyResidentActor
+		if in_act != null and is_instance_valid(in_act) and player_actor != null:
+			in_act.face_towards_world_pos(player_actor.current_anchor_pos)
+			in_act.trigger_greet_hop()
+			in_act.show_pixel_bubble("happy", "", 1.8)
+	elif world_props != null and world_props._npc_actors.has(vid) and player_actor != null:
+		var out_act: ValleyResidentActor = world_props._npc_actors[vid] as ValleyResidentActor
+		if out_act != null and is_instance_valid(out_act):
+			out_act.face_towards_world_pos(player_actor.current_anchor_pos)
+			out_act.trigger_greet_hop()
+			autonomy.pause_for_conversation(vid, out_act, player_actor)
+	var intro := "正好碰上了！有什么家园管理事务需要一起商量，还是随便聊聊？"
+	if in_cabin and interior_stage.room_id == "upstairs":
+		intro = "欢迎上来坐坐，这边是我的生活区。要调整家园管理事务，还是聊点别的？"
+	elif in_cabin:
+		intro = "欢迎来搭档小屋！左右两边代售区的家具、服装和工具随时可以挑选。需要调整家园管理事务吗？"
+	var choices: Array = [
+		{"id": "home_management", "label": "家园管理"},
+	]
+	if in_cabin:
+		choices.append({"id": "consignment", "label": "代售柜台（出售 / 订购 / 进货簿）"})
+	choices.append({"id": "gift", "label": "送礼物"})
+	for ev in _seasonal_choices(vid):
+		choices.append({"id": "seasonal:" + String(ev.id), "label": String(ev.label)})
+	choices.append({"id": "profiles", "label": "角色与档案"})
+	choices.append({"id": "greet", "label": "打个招呼"})
+	ui_root.open_dialogue([{
+		"speaker_id": vid,
+		"speaker_name": db.get_npc_name(vid),
+		"text": intro,
+		"choices": choices,
+	}], func(cid: String) -> void:
+		if cid == "home_management":
+			_open_manager_services()
+		elif cid == "consignment":
+			CabinUi.list_items(self, true)
+		elif cid == "gift":
+			ui_root.open_gift_picker(vid, db.get_npc_name(vid))
+		elif cid == "profiles":
+			_open_profiles()
+		elif cid.begins_with("seasonal:"):
+			_handle_seasonal_choice(vid, cid.substr("seasonal:".length()))
+		elif cid == "greet":
+			_talk_to_npc(vid)
+	)
+
+
 func _open_manager_services() -> void:
 	var choices := [
 		{"id": "infra", "label": "公共建设"},
@@ -3579,7 +3704,10 @@ func _open_manager_services() -> void:
 		{"id": "travel", "label": "出行"},
 	]
 	ui_root.open_dialogue([{
-		"speaker_id": "", "speaker_name": "管理小屋", "text": ManagerLines.SERVICES, "choices": choices,
+		"speaker_id": IsleVillagersScript.MANAGER_ID if villagers.manager_only else "",
+		"speaker_name": db.get_npc_name(IsleVillagersScript.MANAGER_ID) if villagers.manager_only else "搭档小屋",
+		"text": ManagerLines.SERVICES,
+		"choices": choices,
 	}], func(cid: String) -> void:
 		match cid:
 			"infra": ui_root.open_town_hall("infra")
@@ -3829,7 +3957,7 @@ func _talk_to_steward() -> void:
 				{"id": "nook_stop", "label": "打开服务终端机 (ATM/兑换/网购)"},
 				{"id": "home", "label": "住宅扩建与仓库管理"},
 				{"id": "town_hall", "label": "岛歌 / 岛旗 / 条例与公共建设"},
-				{"id": "diy", "label": "使用 DIY 工作台"},
+				{"id": "diy", "label": "使用 工作台"},
 			]
 			if town_hall != null and town_hall.stage == 0 and villagers != null and villagers.get_villager_count() >= 3 and shop != null and shop.stage >= 1:
 				choices.push_front({"id": "upgrade_hall", "label": "升级为「居民服务处大楼」（小葵到任）"})
@@ -4351,7 +4479,7 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 	var at_wb := (ui_root != null and ui_root.diy_modal != null and ui_root.diy_modal.at_workbench)
 	if not at_wb:
 		if ui_root != null:
-			ui_root.show_toast("请前往 DIY 工作台或厨房炉灶进行制作")
+			ui_root.show_toast("请前往 工作台或厨房炉灶进行制作")
 		return
 	var st_kind := "cooking" if (ui_root != null and ui_root.diy_modal != null and ui_root.diy_modal.station_mode == "stove") else "craft"
 	var res := session.commit_op("player", "craft_diy", func() -> Dictionary:
@@ -4380,7 +4508,7 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 	else:
 		var r_d := String(res.get("reason", ""))
 		if r_d == "wrong_station":
-			ui_root.show_toast("请到炉灶/红砖烤炉处进行料理，或到工作台做手作哦")
+			ui_root.show_toast("请到炉灶/红砖烤炉处进行料理，或在工作台制作")
 		elif r_d == "cooking_locked":
 			ui_root.show_toast("请先在服务终端机兑换「料理达人配方+」解锁烹饪")
 		else:
@@ -4389,7 +4517,7 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 
 func _on_diy_customize(pocket_slot: int, variant_id: String) -> void:
 	if ui_root != null and ui_root.diy_modal != null and (not ui_root.diy_modal.at_workbench or ui_root.diy_modal.station_mode == "stove"):
-		ui_root.show_toast("家具刷漆改造需要在 DIY 工作台进行哦")
+		ui_root.show_toast("家具刷漆改造需要在 工作台进行哦")
 		return
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	var res := session.commit_op("player", "customize_diy", func() -> Dictionary:
@@ -4548,7 +4676,7 @@ func _talk_to_shop_twin(npc_id: String) -> void:
 		var req: Dictionary = IsleShopScript.BUILD_REQUIREMENTS
 		var got: Dictionary = shop.build_progress
 		choices.append({"id": "donate_t1", "label": "捐赠建店建材（木%d/%d 铁%d/%d）" % [int(got.get("wood_normal", 0)), int(req["wood_normal"]), int(got.get("iron_nugget", 0)), int(req["iron_nugget"])]})
-	var intro := "欢迎光临！需要买东西或出手的物品请前往管理小屋实物货架与收银台。"
+	var intro := "欢迎光临！需要买东西或出手的物品请前往搭档小屋实物货架与收银台。"
 	if shop.stage == IsleShopScript.STAGE_TENT_COUNTER and home.stage >= 1:
 		intro = "我们正在筹备一间真正的木构杂货铺！如果你口袋里有木材、软木、硬木或铁矿石，可以随时捐给我们建新店哦！"
 	ui_root.open_dialogue([{"speaker_id": npc_id, "text": intro, "choices": choices}], func(cid: String) -> void:
@@ -4616,12 +4744,45 @@ func enter_player_home(room_id: String = "main") -> Dictionary:
 	return res
 
 
+func _sync_cabin_indoor_partner() -> void:
+	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != Cabin.SITE:
+		return
+	if not villagers.manager_only:
+		return
+	var vid := IsleVillagersScript.MANAGER_ID
+	var hr := int(clock.get_datetime().get("hour", 10)) if clock != null else 10
+	var on_duty := IsleVillagerAutonomyScript.is_partner_work_hours(hr)
+	var should_spawn := (on_duty and interior_stage.room_id == "main") or ((not on_duty) and interior_stage.room_id == "upstairs")
+	if not should_spawn:
+		interior_stage.remove_indoor_npcs_except([])
+		return
+	if on_duty and autonomy != null and autonomy.get_owner(vid) == "autonomy":
+		autonomy.place_partner_in_cabin(vid, villagers, tile_map, world_props, clock.get_current_day_key(), hr)
+	var cat_p: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	var loader_p: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
+	var reg_p: ValleyCharacterRegistry = loader_p.character_registry if (loader_p != null and loader_p.character_registry != null) else ValleyCharacterRegistry.get_shared(cat_p)
+	var disp := db.get_npc_name(vid)
+	var rec: Dictionary = {}
+	if not (villagers.manager_recipe as Dictionary).is_empty():
+		rec = IsleClosetScript.bake_live_player_record(villagers.manager_recipe, null, null, reg_p, disp, "isle_manager_live")
+	if rec.is_empty() and world_props != null and reg_p != null:
+		rec = world_props._ensure_unique_npc_record(reg_p, vid, disp)
+	if rec.is_empty():
+		return
+	var pos := Vector3(-0.25, 0.0, -2.75) if interior_stage.room_id == "main" else Vector3(1.85, 0.0, 0.55)
+	var p_actor := interior_stage.spawn_indoor_npc(vid, pos, Vector2(0.0, 1.0), rec, disp)
+	if p_actor != null:
+		p_actor.symbol_only_reactions = true
+
+
 func switch_interior_room(target_room: String, entry: String = "front") -> Dictionary:
 	if interior_stage == null or not interior_stage.is_active:
 		return {"ok": false, "reason": "not_in_interior"}
 	_stand_up_if_seated()
 	var res := interior_stage.switch_room(target_room, entry)
 	if bool(res.get("ok", false)):
+		if interior_stage.site_id == Cabin.SITE:
+			_sync_cabin_indoor_partner()
 		ValleyPocketUiTheme.play_sfx("tab", self)
 		ui_root.refresh_all_views()
 		ui_root.pulse_room_reveal()
@@ -4680,7 +4841,7 @@ func _update_indoor_context_prompt() -> void:
 			var wc := IsleRoomLayoutScript.cell_to_world_center(int(it.get("x2", 0)), int(it.get("z2", 0)), fp)
 			if Vector2(p.x - wc.x, p.z - wc.z).length() <= 1.85:
 				_last_context_target = {"kind": "diy_workbench"}
-				ui_root.hud.set_context_prompt("使用 DIY 工作台")
+				ui_root.hud.set_context_prompt("使用 工作台")
 				return
 	var er: Rect2 = interior_stage.current_mask_info.get("exit_rect", Rect2()) as Rect2
 	if er.has_area() and er.grow(0.45).has_point(Vector2(p.x, p.z)):
@@ -4909,7 +5070,7 @@ func _on_stop_redeem_miles(offer_id: String) -> void:
 func _on_stop_order_shopping(item_id: String) -> void:
 	if villagers.manager_only:
 		if not villagers.cabin.known.has(item_id):
-			ui_root.show_toast("管理小屋还没有这件商品的购买记录")
+			ui_root.show_toast("搭档小屋还没有这件商品的购买记录")
 			return
 		CabinUi.confirm(self, {"id": item_id, "uid": villagers.cabin.catalog_uid(item_id), "catalog": true, "price": db.get_item(item_id).buy_price})
 		return
@@ -6017,7 +6178,10 @@ func request_create_new_slot() -> Dictionary:
 	if not _startup_select_mode and session != null and not session.volatile_mode and not session.read_only and not session.is_ephemeral_scene:
 		manual_save_now()
 	if game != null and game.has_method("create_and_boot_new_isle_slot"):
-		return game.call("create_and_boot_new_isle_slot", _custom_save_root) as Dictionary
+		var requested := ""
+		if ui_root != null and ui_root.save_manager_modal != null:
+			requested = String(ui_root.save_manager_modal.get_selected_slot().get("slot_id", ""))
+		return game.call("create_and_boot_new_isle_slot", _custom_save_root, requested) as Dictionary
 	return {"ok": false, "reason": "host_create_unavailable"}
 
 
@@ -6610,6 +6774,8 @@ func _sync_main_island_npcs() -> void:
 		var manager := world_props.get_npc_actor(IsleVillagersScript.MANAGER_ID)
 		if manager != null:
 			manager.symbol_only_reactions = true
+			if autonomy != null and autonomy.is_partner_in_cabin(IsleVillagersScript.MANAGER_ID):
+				manager.visible = false
 	_sync_m6_concert_stage(false)
 
 
@@ -8928,6 +9094,14 @@ func _on_studio_open_requested(from_source: String) -> void:
 			initial.merge({"hair": 2, "bangs": 8, "hair_color": 4, "eyes": 5, "ears": 1, "ear_color": 4, "outfit": 3, "fabric": 4, "trim": 8, "mouth": 4, "face": 2, "skin": 1}, true)
 		ui_root.open_character_studio(maker, initial, db.get_npc_name(IsleVillagersScript.MANAGER_ID), false, null, from_source)
 		return
+	if from_source == "onboarding_partner" and ui_root.onboarding_ui != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
+		var init_pr: Dictionary = ui_root.onboarding_ui.get_chosen_partner_recipe()
+		var raw_pnm: String = ui_root.onboarding_ui._partner_name_edit.text if ui_root.onboarding_ui._partner_name_edit != null else ui_root.onboarding_ui.chosen_partner_name
+		var init_pnm: String = raw_pnm.strip_edges()
+		if init_pnm.is_empty():
+			init_pnm = IsleOnboardingScript.DEFAULT_PARTNER_NAME
+		ui_root.open_character_studio(maker, init_pr, init_pnm, false, null, from_source)
+		return
 	if from_source == "onboarding" and ui_root.onboarding_ui != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
 		var init_r: Dictionary = ui_root.onboarding_ui.custom_player_recipe
 		if init_r.is_empty():
@@ -8968,6 +9142,19 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 		if actor != null:
 			var baked := IsleClosetScript.bake_live_player_record(clean_rec, null, null, reg, villagers.manager_name, "isle_manager_live")
 			actor.apply_character_record(baked, true)
+		_sync_cabin_indoor_partner()
+		return
+	if _studio_return_source == "onboarding_partner" and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
+		if clean_rec.is_empty():
+			ui_root.show_toast("搭档外形无效")
+			return
+		var p_nm_final := clean_nm.left(12) if not clean_nm.is_empty() else IsleOnboardingScript.DEFAULT_PARTNER_NAME
+		var prev_p_rec := IsleClosetScript.bake_live_player_record(clean_rec, null, null, reg, p_nm_final, "isle_partner_checkin_preview")
+		var prev_p_texs: Dictionary = prev_p_rec.get("textures", {}) as Dictionary if (prev_p_rec.get("textures") is Dictionary) else {}
+		var prev_p_tex: Texture2D = (prev_p_texs.get("front", prev_p_rec.get("front", null))) as Texture2D
+		if ui_root != null and ui_root.onboarding_ui != null:
+			ui_root.onboarding_ui.set_custom_partner_preview(prev_p_tex, clean_rec, p_nm_final)
+		ValleyPocketUiTheme.play_sfx("confirm", self)
 		return
 	var access := closet.owned if closet.bootstrapped else IsleClosetScript.starter_access()
 	if clean_rec.is_empty() or not IsleClosetScript.permits_studio_outfit(clean_rec, access):

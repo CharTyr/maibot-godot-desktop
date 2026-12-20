@@ -1141,7 +1141,7 @@ func _exec_gift_player(cid: String, args: Dictionary) -> Dictionary:
 		if pk != null and bool(pk.call("can_add", item_id, 1, var_s, meta_d)):
 			pk.call("add_item", item_id, 1, -1, var_s, meta_d)
 		elif mb != null:
-			mb.call("deliver_letter", sender_nm, "送你的手作「%s」" % item_nm, note, dk, {"item_id": item_id, "qty": 1, "variant": var_s, "meta": meta_d})
+			mb.call("deliver_letter", sender_nm, "送你的工作台「%s」" % item_nm, note, dk, {"item_id": item_id, "qty": 1, "variant": var_s, "meta": meta_d})
 			dest = "mailbox"
 		else:
 			return {"ok": false, "reason": "player_pocket_full"}

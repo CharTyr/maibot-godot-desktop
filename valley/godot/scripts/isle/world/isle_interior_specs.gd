@@ -277,11 +277,121 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			"links": [],
 		}
 
+	# Unified Partner Cabin (搭档小屋):
+	# - main: 前厅柜台 (16m x 14m) with left door -> 家具出售区, right 1st door -> 服装出售区,
+	#   right 2nd door -> 工具与杂货出售区, and back-center staircase -> 二楼 搭档生活区.
+	# - left / clothes / right: equal spacious 26m x 20m sales wings.
+	# - upstairs: 14m x 10m partner living quarters.
+	if site_id == Cabin.SITE:
+		var rid := room_id if Cabin.TITLES.has(room_id) else "main"
+		var w_m := 16.0
+		var d_m := 14.0
+		var wh_m := 6.0
+		var ortho_h := 16.8
+		var c_theme := "oak_warm"
+		var front_exit := (rid == "main")
+		var front_wing: Dictionary = {"min_x": -2.2, "max_x": 2.2, "depth_m": 1.4} if rid == "main" else {}
+		var windows: Array[Dictionary] = []
+		var room_doors: Array[Dictionary] = []
+		var links: Array[Dictionary] = []
+
+		match rid:
+			"main":
+				w_m = 16.0; d_m = 18.0; wh_m = 6.0; ortho_h = 18.2; c_theme = "oak_warm"
+				room_doors = [
+					{"side": "left", "target": "left", "z": -1.80},
+					{"side": "right", "target": "clothes", "z": 2.55},
+					{"side": "right", "target": "right", "z": -6.65},
+				]
+			"left":
+				w_m = 26.0; d_m = 20.0; wh_m = 6.2; ortho_h = 20.5; c_theme = "oak_warm"
+				windows = [{"wall": "back", "offset": -5.5, "y": 2.82}, {"wall": "back", "offset": 5.5, "y": 2.82}]
+				room_doors = [{"side": "right", "target": "main", "z": 0.35}]
+			"clothes":
+				w_m = 26.0; d_m = 20.0; wh_m = 6.2; ortho_h = 20.5; c_theme = "blush_walnut"
+				windows = [{"wall": "back", "offset": -5.5, "y": 2.82}, {"wall": "back", "offset": 5.5, "y": 2.82}]
+				room_doors = [{"side": "left", "target": "main", "z": 0.35}]
+			"right":
+				w_m = 26.0; d_m = 20.0; wh_m = 6.2; ortho_h = 20.5; c_theme = "sage_teal"
+				windows = [{"wall": "back", "offset": -5.5, "y": 2.82}, {"wall": "back", "offset": 5.5, "y": 2.82}]
+				room_doors = [{"side": "left", "target": "main", "z": 0.35}]
+			"upstairs":
+				w_m = 14.0; d_m = 10.0; wh_m = 5.6; ortho_h = 15.2; c_theme = "lavender_conservatory"
+				windows = [{"wall": "back", "offset": -4.2, "y": 2.82}, {"wall": "back", "offset": 2.4, "y": 2.82}]
+
+		var c_spec := {
+			"site_id": Cabin.SITE,
+			"room_id": rid,
+			"style": "house_room",
+			"title_zh": String(Cabin.TITLES[rid]),
+			"width_m": w_m,
+			"depth_m": d_m,
+			"wall_height_m": wh_m,
+			"door_x": 0.0,
+			"front_exit": front_exit,
+			"exit_side": "front" if front_exit else "none",
+			"theme": c_theme,
+			"camera_ortho_h": ortho_h,
+			"camera_zoom": 1.0,
+			"camera_peek_limit": 14.0,
+			"editable": false,
+			"windows": windows,
+			"room_doors": room_doors,
+			"stair_side": "center",
+			"links": links,
+		}
+		if not front_wing.is_empty():
+			c_spec["front_wing"] = front_wing
+
+		for d_item in room_doors:
+			var d_side := String(d_item["side"])
+			var d_target := String(d_item["target"])
+			var center := RoomShellBuilder.room_door_center_for(c_spec, d_item)
+			var foot := RoomShellBuilder.room_door_foot_for(c_spec, d_item)
+			var entry_k := "west"
+			if rid == "main":
+				entry_k = "east" if d_side == "left" else "west"
+			elif rid == "left":
+				entry_k = "west_cabin"
+			elif rid == "clothes":
+				entry_k = "east_front"
+			elif rid == "right":
+				entry_k = "east_back"
+			var lrect := Rect2(-w_m * 0.5, foot.z - 1.0, 1.15, 2.0) if d_side == "left" else Rect2(w_m * 0.5 - 1.15, foot.z - 1.0, 1.15, 2.0)
+			links.append({
+				"target_room": d_target,
+				"label": String(Cabin.TITLES[d_target]),
+				"rect": lrect,
+				"entry": entry_k,
+				"door_box": AABB(center + Vector3(-1.3, 0.0, -0.2), Vector3(2.6, 3.7, 2.2)),
+			})
+
+		if rid == "main":
+			var st_r := Rect2(-2.15, -d_m * 0.5 + 0.15, 4.30, 1.70)
+			c_spec["stairs"] = {"target": "upstairs", "down": false, "dir": 1.0, "rect": st_r}
+			links.append({
+				"target_room": "upstairs",
+				"label": String(Cabin.TITLES["upstairs"]),
+				"rect": Rect2(st_r.position.x - 0.35, -d_m * 0.5, st_r.size.x + 0.70, st_r.size.y + 0.55),
+				"entry": "stairs",
+				"stair_side": "center",
+				"door_box": AABB(Vector3(st_r.position.x - 0.15, 0.0, st_r.position.y - 0.10), Vector3(st_r.size.x + 0.30, 2.95, st_r.size.y + 0.45)),
+			})
+		elif rid == "upstairs":
+			var st_u := Rect2(-1.95, -d_m * 0.5 + 0.15, 3.90, 1.60)
+			c_spec["stairs"] = {"target": "main", "down": true, "dir": 1.0, "rect": st_u}
+			links.append({
+				"target_room": "main",
+				"label": String(Cabin.TITLES["main"]),
+				"rect": Rect2(st_u.position.x - 0.35, -d_m * 0.5, st_u.size.x + 0.70, st_u.size.y + 0.55),
+				"entry": "upstairs",
+				"stair_side": "center",
+				"door_box": AABB(Vector3(st_u.position.x - 0.15, 0.0, st_u.position.y - 0.10), Vector3(st_u.size.x + 0.30, 2.45, st_u.size.y + 0.45)),
+			})
+		return c_spec
+
 	# Player House (Stages 1..7) — 6 Spacious Enterable Rooms!
-	if site_id == "home:player" or site_id == Cabin.SITE:
-		if site_id == Cabin.SITE:
-			home_stage = 2
-			unlocked = Cabin.TITLES.keys()
+	if site_id == "home:player":
 		var w_m := 13.0
 		var d_m := 9.6
 		var wh_m := 5.7
@@ -296,11 +406,6 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 		if room_id == "main":
 			if home_stage >= 2:
 				w_m = 16.0; d_m = 11.6; wh_m = 6.0; ortho_h = 16.8; cam_zoom = 1.0
-			if site_id == Cabin.SITE:
-				w_m = 26.0
-				d_m = 22.0
-				wh_m = 6.5
-				cam_zoom = 1.0
 			front_wing = {"min_x": -2.2, "max_x": 2.2, "depth_m": 1.4}
 			windows = [
 				{"wall": "back", "offset": -w_m * 0.28, "y": 2.82},
@@ -324,8 +429,8 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			windows = [{"wall": "back", "offset": 0.0, "y": 2.82}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(-1.2, d_m * 0.5 - 1.1, 2.4, 1.1), "entry": "north"})
 		elif room_id == "left":
-			w_m = 20.0 if site_id == Cabin.SITE else 12.6
-			d_m = 16.0 if site_id == Cabin.SITE else 9.4
+			w_m = 12.6
+			d_m = 9.4
 			wh_m = 5.6
 			ortho_h = 14.2
 			cam_zoom = 1.0
@@ -333,8 +438,8 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			windows = [{"wall": "back", "offset": -2.4, "y": 2.82}, {"wall": "back", "offset": 2.4, "y": 2.82}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(w_m * 0.5 - 1.0, -0.6, 1.0, 2.0), "entry": "west"})
 		elif room_id == "right":
-			w_m = 20.0 if site_id == Cabin.SITE else 12.6
-			d_m = 14.0 if site_id == Cabin.SITE else 9.4
+			w_m = 12.6
+			d_m = 9.4
 			wh_m = 5.6
 			ortho_h = 14.2
 			cam_zoom = 1.0
@@ -374,23 +479,6 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			spec["side_doors"] = side_doors
 		if floor_pat >= 0 and floor_pat < FLOOR_LAYING_KEYS.size():
 			spec["finishes"] = {"laying": FLOOR_LAYING_KEYS[floor_pat]}
-		if site_id == Cabin.SITE:
-			spec.editable = false
-			spec.title_zh = Cabin.TITLES[room_id]
-			spec.exit_side = "front" if front_exit else "none"
-			if room_id == "main":
-				windows.clear()
-			else:
-				windows[0].offset = -3.1
-				windows[1].offset = 3.1
-			spec.room_doors = []
-			for link in links:
-				var side := "left" if link.rect.get_center().x < 0 else "right"
-				spec.room_doors.append({"side": side, "target": link.target_room})
-				link.label = Cabin.TITLES[link.target_room]
-				var center := RoomShellBuilder.room_door_center(spec, side)
-				link.door_box = AABB(center + Vector3(-1.3, 0, -0.2), Vector3(2.6, 3.7, 2.2))
-				link.rect.position.y = RoomShellBuilder.room_door_foot(spec, side).z - 1.0
 		return spec
 
 	# M5 云锦衣坊 3D Interior (`tailor_shop`, spacious 13.2m x 9.2m x 5.1m)
@@ -615,8 +703,15 @@ static func get_spawn_pos(spec: Dictionary, mask_info: Dictionary, entry: String
 		"north": return Vector3(0.0, 0.0, -hz + 1.35)
 		"south": return Vector3(0.0, 0.0, hz - 1.35)
 		"west": return Vector3(-hx + 1.35, 0.0, 0.95)
+		"west_cabin": return Vector3(-hx + 1.35, 0.0, -1.04)
 		"east": return Vector3(hx - 1.35, 0.0, 0.95)
+		"east_front": return Vector3(hx - 1.35, 0.0, 3.31)
+		"east_back": return Vector3(hx - 1.35, 0.0, -5.89)
 		"upstairs", "stairs":
+			if spec.get("stairs") is Dictionary and (spec["stairs"] as Dictionary).get("rect") is Rect2:
+				return RoomShellBuilder.stair_foot(spec)
+			if stair_side == "center":
+				return Vector3(0.0, 0.0, -hz + 2.45)
 			return Vector3((hx - 1.6) if stair_side == "right" else (-hx + 1.6), 0.0, -hz + 1.55)
 		"basement":
 			return Vector3((-hx + 1.6) if stair_side == "right" else (hx - 1.6), 0.0, -hz + 1.55)

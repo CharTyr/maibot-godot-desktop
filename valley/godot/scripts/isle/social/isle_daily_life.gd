@@ -5,7 +5,7 @@ const MANAGER := "starter_uchi"
 const HISTORY := 160
 const HUNGRY := 36.0
 const TIRED := 28.0
-const SLEEP_RATE := 1.0 / 180.0
+const SLEEP_RATE := 1.5
 var fullness := 75.0
 var energy := 90.0
 var mode := "awake"
@@ -75,7 +75,7 @@ func advance(k: Node, seconds: float, loading := false) -> Dictionary:
 	elif not loading:
 		fullness = maxf(0, fullness - seconds / 540.0)
 		if mode == "rest":
-			energy = minf(100, energy + seconds * (0.45 if home_rest else 0.32))
+			energy = minf(100, energy + seconds * (0.75 if home_rest else 0.50))
 			if energy >= 88 or fullness < 12:
 				return change_rest(k, "awake")
 		else:

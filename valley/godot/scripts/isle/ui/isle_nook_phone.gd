@@ -190,11 +190,13 @@ func _active_idx() -> int:
 
 
 func _is_app_unlocked(aid: String) -> bool:
+	if aid in ["saves", "settings"]:
+		return true
 	if onboarding == null:
 		return true
 	if not onboarding.phone_unlocked:
 		return false
-	if aid in ["journal", "album", "saves", "settings"]:
+	if aid in ["journal", "album"]:
 		return true
 	return onboarding.is_app_unlocked(aid)
 

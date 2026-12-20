@@ -114,7 +114,7 @@ func _run_all() -> void:
 	k.ui_root.onboarding_ui.chosen_lake = false
 	k._on_checkin_completed("小满", "clover", "north", 0)
 	k.ui_root.dialogue.close_dialogue()
-	_assert(k.ui_root.hud._saves_btn.visible, "2.2 HUD top-left Save button is accessible on Day 1 even before phone unlock")
+	_assert((not k.ui_root.hud._saves_btn.visible) and k.ui_root.nook_phone._is_app_unlocked("saves"), "2.2 Top-left Save button moved into NookPhone handheld menu and unlocked")
 
 	# Give 小满 distinct funds, island name, and hoodie outfit
 	var mod_a := k.session.commit_op("player", "setup_slot_a", func() -> Dictionary:

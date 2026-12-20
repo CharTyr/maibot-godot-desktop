@@ -64,12 +64,12 @@ func _run() -> void:
 	check(gw._handle_observe("clover").isle.journal.size() == 2 and gw._handle_observe("starter_uchi").isle.journal.size() == 1, "no cross-resident facts")
 	k.villagers.life.energy = 30
 	check(submit(hero, "set_rest", {"mode":"sleep"}, "sleep").ok, "agent sleeps")
-	k.hero_life.tick(k, 60)
-	check(k.villagers.life.energy > 30 and k.villagers.life.energy < 31 and k.villagers.life.fullness == 100, "sleep restores gradually")
+	k.hero_life.tick(k, 10)
+	check(k.villagers.life.energy > 40 and k.villagers.life.energy < 50 and k.villagers.life.fullness == 100, "sleep restores briskly and gradually")
 	k.ui_root.hud.book_btn.pressed.emit()
 	check(k.ui_root.daily_book.visible and k.ui_root.daily_book.nap.display_label == "唤醒", "wake control in book")
 	k.ui_root.daily_book.nap.pressed.emit()
-	check(k.villagers.life.mode == "awake" and k.villagers.life.energy < 31, "player wakes without filling energy")
+	check(k.villagers.life.mode == "awake" and k.villagers.life.energy < 50, "player wakes without filling energy")
 	k.hero_life.tick(k, 46)
 	check(not k.hero_life.walking and k.villagers.life.mode == "awake", "no local action under lease")
 	k.villagers.life.energy = 20
@@ -79,9 +79,9 @@ func _run() -> void:
 	var count := k.villagers.life.serial
 	k.queue_free()
 	await process_frame
-	now += 3600
+	now += 20
 	_open()
-	check(k.villagers.life.mode == "sleep" and is_equal_approx(k.villagers.life.energy, 40) and is_equal_approx(k.villagers.life.fullness, satiety) and k.villagers.life.serial == count and k.wallet.pocket_bells == balance, "one hour closed restores only sleep")
+	check(k.villagers.life.mode == "sleep" and is_equal_approx(k.villagers.life.energy, 50) and is_equal_approx(k.villagers.life.fullness, satiety) and k.villagers.life.serial == count and k.wallet.pocket_bells == balance, "partial offline sleep restores briskly")
 	k.queue_free()
 	await process_frame
 	now += 86400

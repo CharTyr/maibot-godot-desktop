@@ -26,7 +26,7 @@ const MODE_META := {
 var close := Key.new("close", "合上", "normal", Vector2(28, 26), true)
 var prev := Key.new("chevron_left", "上一页", "normal", Vector2(28, 26), true)
 var next := Key.new("chevron_right", "下一页", "normal", Vector2(28, 26), true)
-var scope_btn := Key.new("users", "切换手帐对象", "normal", Vector2(74, 28), false, "主角")
+var scope_btn := Key.new("users", "切换查看对象", "normal", Vector2(74, 28), false, "主角")
 var nap := Key.new("tea", "休息", "mint", Vector2(82, 28), false, "休息")
 var sleep := Key.new("moon", "睡觉", "normal", Vector2(82, 28), false, "睡觉")
 var scope_idx: int = 0
@@ -243,13 +243,13 @@ func _draw() -> void:
 	var st_h := 22.0 if is_desk else 20.0
 	var st_r := Rect2(roundf(close.position.x - 8.0 - st_w), roundf(card.position.y + (_header_h - st_h) * 0.5), st_w, st_h)
 
-	# Header: Rainbow emblem + book icon + player journal title + engraved groove
+	# Header: Rainbow emblem + status icon + character status title + engraved groove
 	var hx := roundf(card.position.x + pad)
 	var y_mid := roundf(card.position.y + _header_h * 0.5)
 	var eh := 12.0 if is_desk else 10.0
 	var ew := M.draw_rainbow_emblem(self, Vector2(hx, roundf(y_mid - (eh + 2.0) * 0.5)), eh)
 	hx += ew + 7.0
-	var b_ic := M.get_duotone_icon("book", 12, false)
+	var b_ic := M.get_duotone_icon("status_heart", 12, false)
 	if b_ic != null:
 		draw_texture(b_ic, Vector2(hx, roundf(y_mid - 6.0)))
 		hx += 17.0
@@ -260,7 +260,7 @@ func _draw() -> void:
 	if partner_nm.is_empty():
 		partner_nm = "搭档"
 	var sc_draw := _current_scope()
-	var title := "%s的生活手帐" % pname if sc_draw == "clover" else ("%s的生活手帐" % partner_nm if sc_draw == "starter_uchi" else "双人生活手帐")
+	var title := "%s的状态" % pname if sc_draw == "clover" else ("%s的状态" % partner_nm if sc_draw == "starter_uchi" else "共同状态")
 	var title_w := maxf(48.0, st_r.position.x - hx - 8.0)
 	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(card.position.y, _header_h, 12)), M.fit_text_px(title, title_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 
@@ -296,10 +296,10 @@ func _draw() -> void:
 		M.draw_segmented_meter(self, Rect2(meter_x, roundf(kr.position.y + (kr.size.y - meter_h) * 0.5), meter_w, meter_h), float(val) / 100.0, 10, fill_c)
 		M.draw_text(self, f, Vector2(kr.end.x - val_w - 6.0, M.text_baseline_y(kr.position.y, kr.size.y, 12)), val_s, HORIZONTAL_ALIGNMENT_RIGHT, val_w, 12, M.COL_INK_DEEP)
 
-	# Recessed Dot-Matrix LCD Journal Feed
+	# Recessed Dot-Matrix LCD Status & Activity Feed
 	M.draw_lcd_screen(self, _paper_rect, false, true)
 	if records.is_empty():
-		M.draw_empty_state(self, _paper_rect, "book", "今天还没有新记事", "散步、采摘、下厨或小憩都会记录在这里")
+		M.draw_empty_state(self, _paper_rect, "status_heart", "今天还没有新动态", "散步、采摘、下厨或小憩都会记录在这里")
 	else:
 		var count := mini(per_page, records.size() - page * per_page)
 		var stamp_w := 98.0 if is_desk else 90.0
@@ -335,8 +335,8 @@ func _draw() -> void:
 	var pages := maxi(1, ceili(float(records.size()) / float(maxi(1, per_page))))
 	M.draw_lcd_screen(self, _page_lcd_rect, false, false)
 	M.draw_text(self, f, Vector2(_page_lcd_rect.position.x, M.text_baseline_y(_page_lcd_rect.position.y, _page_lcd_rect.size.y, 12)), "%d / %d" % [page + 1, pages], HORIZONTAL_ALIGNMENT_CENTER, _page_lcd_rect.size.x, 12, M.COL_SCREEN_INK)
-	var hint_x := next.position.x + next.size.x + 8.0
-	var hint_w := nap.position.x - hint_x - 8.0
-	if hint_w >= 86.0:
-		var rest_hint := "实时恢复精力 · 不跳次日" if cur_mode == "awake" else "恢复中 · 可在顶部随时唤醒"
+	var hint_x := scope_btn.position.x + scope_btn.size.x + 10.0
+	var hint_w := nap.position.x - hint_x - 10.0
+	if hint_w >= 64.0:
+		var rest_hint := "实时恢复精力" if cur_mode == "awake" else "恢复中 · 顶部可随时唤醒"
 		M.draw_text(self, f, Vector2(hint_x, M.text_baseline_y(_page_lcd_rect.position.y, _page_lcd_rect.size.y, 12)), M.fit_text_px(rest_hint, hint_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)

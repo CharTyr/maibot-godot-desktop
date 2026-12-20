@@ -229,6 +229,7 @@ const ICON_DUOTONE := {
 	"seat": [Color("#7A4F38"), Color("#8FD6A0")],
 	"lock": [Color("#7A5224"), Color("#F2C44E")],
 	"unlock": [Color("#4E5B52"), Color("#8FD6A0")],
+	"status_heart": [Color("#D8525C"), Color("#FFE8D6")],
 }
 
 ## Additional 12x12 duotone pixel UI icons ('#' primary, '+' accent, '.' transparent)
@@ -301,6 +302,20 @@ const EXTRA_PIXEL_ICONS_12 := {
 		"..#++##++#..",
 		"..#++++++#..",
 		"..########..",
+		"............",
+	],
+	"status_heart": [
+		"............",
+		"..###..###..",
+		".##+####+##.",
+		"##++########",
+		"##++########",
+		"############",
+		".##########.",
+		"..########..",
+		"...######...",
+		"....####....",
+		".....##.....",
 		"............",
 	],
 	"curtain": [

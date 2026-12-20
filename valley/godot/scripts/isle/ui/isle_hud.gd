@@ -282,7 +282,7 @@ func _ready() -> void:
 	_saves_btn.pressed.connect(func() -> void: saves_pressed.emit())
 	add_child(_saves_btn)
 
-	book_btn = MBtn.new("book", "生活手帐", "normal", Vector2(36, 34), false, "手帐")
+	book_btn = MBtn.new("status_heart", "角色状态", "normal", Vector2(36, 34), false, "状态")
 	book_btn.hide()
 	book_btn.pressed.connect(func() -> void: book_pressed.emit())
 	add_child(book_btn)
@@ -540,7 +540,6 @@ func _layout_controls() -> void:
 		_exit_in_btn.set_key_size(Vector2(sq_w, in_h))
 		_exit_in_btn.position = Vector2(roundf(in_x), in_y)
 		in_x = _exit_in_btn.position.x + _exit_in_btn.size.x + gap_tl
-	var saves_avail := (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and not modal_blocking and not dialogue_open
 	_settings_btn.visible = phone_unlocked and not modal_blocking and not dialogue_open
 	if _settings_btn.visible:
 		_settings_btn.icon_only = true
@@ -548,13 +547,8 @@ func _layout_controls() -> void:
 		_settings_btn.set_key_size(Vector2(sq_w, in_h))
 		_settings_btn.position = Vector2(roundf(in_x), in_y)
 		in_x = _settings_btn.position.x + _settings_btn.size.x + gap_tl
-	_saves_btn.visible = saves_avail
-	if _saves_btn.visible:
-		_saves_btn.icon_only = true
-		_saves_btn.display_label = ""
-		_saves_btn.set_key_size(Vector2(sq_w, in_h))
-		_saves_btn.position = Vector2(roundf(in_x), in_y)
-		in_x = _saves_btn.position.x + _saves_btn.size.x + gap_tl
+	# Save management now lives inside the NookPhone handheld menu ("存档") to keep top-left HUD uncluttered.
+	_saves_btn.visible = false
 	book_btn.visible = book_enabled and _settings_btn.visible
 	if book_btn.visible:
 		book_btn.icon_only = _is_compact and not px_desk
@@ -817,7 +811,7 @@ func _process(delta: float) -> void:
 	var next_phone_vis := (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
 	var next_recenter_vis := (not in_interior) and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and (not modal_blocking) and (not dialogue_open)
 	var next_settings_vis := (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
-	var next_saves_vis := (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and (not modal_blocking) and (not dialogue_open)
+	var next_saves_vis := false
 	var next_book_vis := book_enabled and next_settings_vis
 	var show_in := in_interior and not modal_blocking and not dialogue_open
 	var next_decor_vis := show_in and interior_editable

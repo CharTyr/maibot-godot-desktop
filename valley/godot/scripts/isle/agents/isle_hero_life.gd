@@ -251,10 +251,11 @@ func tick(k: Node, delta: float) -> void:
 	routine.quiet = maxf(0.0, routine.quiet - delta)
 	if not k.villagers.manager_only or k.onboarding.phase != "active" or k.session.read_only or k.session.commit_unknown_locked:
 		return
-	elapsed += delta
-	if elapsed >= 30.0:
-		advance(k)
 	var life: Life = k.villagers.life
+	elapsed += delta
+	var flush_interval: float = 2.0 if life.mode != "awake" else 30.0
+	if elapsed >= flush_interval:
+		advance(k)
 	if life.mode != "awake":
 		rest_bubble -= delta
 		if rest_bubble <= 0:

@@ -314,11 +314,17 @@ func _verify_two_resident_bench_duet_and_social_chemistry() -> void:
 	check(not k.player_actor.active_bubble_info.is_empty() and k.player_actor.active_bubble_info.get("full_text", "") == "",
 		"offline Clover reciprocates partner greeting with symbol-only wave", k.player_actor.active_bubble_info)
 
-	# 4. Indoor Partner Cabin shopkeeper micro-life
+	# 4. Indoor Partner Cabin single-presence anti-clone + shopkeeper micro-life
 	var saved_u := k.clock.sim_now_utc_override
 	var dt_now: Dictionary = k.clock.get_datetime()
 	k.clock.sim_now_utc_override = saved_u + (10 - int(dt_now.get("hour", 10))) * 3600
+	# Partner is currently visibly outdoors on plaza -> entering Cabin MUST NOT teleport or clone her indoors!
 	CabinUi.enter(k)
+	k._sync_cabin_indoor_partner()
+	check(not k.interior_stage._indoor_npc_actors.has("starter_uchi") and not k.autonomy.is_partner_in_cabin("starter_uchi"),
+		"entering cabin while partner is visibly outdoors never teleports or clones her inside")
+	# Once partner is actually inside cabin on daytime duty -> spawns in 1F lobby (and NOT upstairs)
+	k.autonomy.place_partner_in_cabin("starter_uchi", k.villagers, k.tile_map, k.world_props, k.clock.get_current_day_key(), 10)
 	k._sync_cabin_indoor_partner()
 	var indoor_partner: ValleyResidentActor = k.interior_stage._indoor_npc_actors.get("starter_uchi", null) as ValleyResidentActor
 	check(indoor_partner != null and indoor_partner.symbol_only_reactions, "indoor shopkeeper spawned with symbol_only_reactions")

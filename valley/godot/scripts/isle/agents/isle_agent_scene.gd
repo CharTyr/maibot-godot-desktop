@@ -118,6 +118,7 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 		scene.cabin_pending = bool(k.villagers.get("cabin_pending"))
 		if scene.in_cabin:
 			scene.site = k.Cabin.SITE
+			scene.room = k.autonomy.get_partner_cabin_room(cid)
 		scene.activity = k.autonomy.get_activity_label(cid) if k.autonomy.plans.has(cid) else ""
 		return scene
 	var design_summaries := []

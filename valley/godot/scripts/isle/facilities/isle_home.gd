@@ -20,6 +20,7 @@ const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_hou
 const IsleHouseRenovationScript = preload("res://scripts/isle/facilities/isle_house_renovation.gd")
 
 const FRIDGE_CAPACITY: int = 40
+const TENT_CHEST_STORAGE_CAPACITY: int = 40
 
 const HOUSE_STAGES: Array[Dictionary] = [
 	{"stage": 0, "name": "露营帐篷", "loan": 0, "storage": 0, "rooms": ["main"]},
@@ -187,7 +188,7 @@ func get_hearth_state(room_id: String, uid: String, default_lit: bool = true) ->
 
 func get_storage_capacity() -> int:
 	if stage <= 0:
-		return 0
+		return TENT_CHEST_STORAGE_CAPACITY
 	var base := int(HOUSE_STAGES[clampi(stage, 0, 7)]["storage"])
 	if storage_upgrade_tier > 0 and storage_upgrade_tier <= STORAGE_UPGRADES.size():
 		base = int(STORAGE_UPGRADES[storage_upgrade_tier - 1]["capacity"])
@@ -595,7 +596,7 @@ func withdraw_from_fridge(fridge_idx: int, qty: int, pockets: IslePocketsScript,
 
 
 func deposit_from_pocket(slot_idx: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
-	if stage <= 0:
+	if get_storage_capacity() <= 0:
 		return {"ok": false, "reason": "need_house_for_storage"}
 	var sd := pockets.get_slot(slot_idx)
 	if sd.is_empty():
@@ -737,7 +738,7 @@ func apply_interior_op(
 		var rot := posmod(int(op.get("rot", 0)), 360)
 		var entry: Dictionary = {}
 		if src == "storage":
-			if stage <= 0 or sidx < 0 or sidx >= storage_items.size():
+			if sidx < 0 or sidx >= storage_items.size():
 				return {"ok": false, "reason": "invalid_storage_index"}
 			entry = storage_items[sidx]
 		elif src == "pocket":
@@ -1221,13 +1222,11 @@ func validate_state() -> Array[String]:
 			errs.append(re)
 	if pending_upgrade_stage != -1 and (pending_upgrade_stage != stage + 1 or pending_upgrade_stage > 7):
 		errs.append("invalid_pending_upgrade_stage")
-	if stage == 0 and not storage_items.is_empty():
-		errs.append("storage_items_in_tent_stage")
 	for sv in storage_items:
 		if String(sv.get("id", "")).is_empty() or int(sv.get("qty", 0)) < 1:
 			errs.append("invalid_storage_item")
 			break
-	if stage > 0 and get_storage_used_count() > get_storage_capacity():
+	if get_storage_used_count() > get_storage_capacity():
 		errs.append("storage_exceeds_capacity")
 	for fv in fridge_items:
 		if String(fv.get("id", "")).is_empty() or int(fv.get("qty", 0)) < 1:

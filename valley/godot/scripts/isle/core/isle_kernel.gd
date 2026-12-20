@@ -642,8 +642,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		_trigger_arrival_greeting()
 	elif onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and villagers.manager_only:
 		var boot_hr := int(clock.get_datetime().get("hour", 10))
-		if not villagers.cabin_pending and IsleVillagerAutonomyScript.is_partner_work_hours(boot_hr) and autonomy != null and autonomy.get_owner(IsleVillagersScript.MANAGER_ID) == "autonomy":
-			autonomy.place_partner_in_cabin(IsleVillagersScript.MANAGER_ID, villagers, tile_map, world_props, clock.get_current_day_key(), boot_hr)
+		if not villagers.cabin_pending and autonomy != null and autonomy.get_owner(IsleVillagersScript.MANAGER_ID) == "autonomy":
+			autonomy.sync_partner_schedule_on_boot_or_jump(IsleVillagersScript.MANAGER_ID, villagers, tile_map, world_props, clock.get_current_day_key(), boot_hr)
 	if bool(open_res.get("recovered_from_backup", false)):
 		ui_root.show_toast("主存档异常，已以只读模式打开备份")
 
@@ -920,6 +920,8 @@ func check_and_apply_day_rollover() -> Dictionary:
 		if world_props != null and player_actor != null:
 			var pc := IsleTileMapScript.world_to_cell(player_actor.current_anchor_pos.x, player_actor.current_anchor_pos.z)
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
+			if int(ev.get("delta_days", 0)) > 0 and (interior_stage == null or not interior_stage.is_active) and villagers != null and villagers.manager_only and not villagers.cabin_pending and autonomy != null:
+				autonomy.sync_partner_schedule_on_boot_or_jump(IsleVillagersScript.MANAGER_ID, villagers, tile_map, world_props, clock.get_current_day_key(), int(clock.get_datetime().get("hour", 10)))
 			_sync_main_island_npcs()
 			world_props.sync_m5_world_effects(diving, designs)
 			_sync_world_visual_hooks()
@@ -2178,6 +2180,12 @@ func _build_indoor_npc_actions(in_npc: Dictionary, fast_nearby: bool = false) ->
 	return actions
 
 
+func _is_storage_furniture(item_id: String) -> bool:
+	if db == null or item_id.is_empty():
+		return false
+	return db.item_has_tag(item_id, "storage") or db.item_has_tag(item_id, "storage_decor")
+
+
 func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_nearby: bool = false) -> Array[Dictionary]:
 	var actions: Array[Dictionary] = []
 	if interior_stage == null or fent.is_empty() or player_actor == null:
@@ -2219,6 +2227,8 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 		actions.append({"kind": "indoor_furniture", "sub": "toggle_light", "uid": f_uid, "item_id": fiid, "label": "关灯" if is_on else "开灯", "icon": "sun", "stand_pos": stand_i, "face_pos": fpos})
 	elif db.item_has_tag(fiid, "wardrobe") or fiid.find("wardrobe") >= 0 or fiid.find("dresser") >= 0:
 		actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": stand_i, "face_pos": fpos})
+		if interior_stage.site_id == "home:player" and _is_storage_furniture(fiid):
+			actions.append({"kind": "open_home_storage", "label": "打开储物", "icon": "package", "stand_pos": stand_i, "face_pos": fpos})
 	elif db.item_has_tag(fiid, "vanity") or db.item_has_tag(fiid, "mirror") or fiid.find("vanity") >= 0 or fiid.find("mirror") >= 0:
 		actions.append({"kind": "open_character_studio", "label": "角色自定义", "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
 	elif db.item_has_tag(fiid, "bed"):
@@ -2236,6 +2246,8 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 		actions.append({"kind": "indoor_furniture", "sub": "hearth", "uid": f_uid, "item_id": fiid, "label": "暖炉", "icon": "fire", "stand_pos": stand_i, "face_pos": fpos})
 	elif db.item_has_tag(fiid, "fridge"):
 		actions.append({"kind": "open_fridge", "label": "打开冰箱", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
+	elif interior_stage.site_id == "home:player" and _is_storage_furniture(fiid):
+		actions.append({"kind": "open_home_storage", "label": "打开储物", "icon": "package", "stand_pos": stand_i, "face_pos": fpos})
 	elif not db.item_has_tag(fiid, "seat"):
 		actions.append({"kind": "indoor_furniture", "sub": "admire", "uid": f_uid, "item_id": fiid, "label": "查看·%s" % fname, "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
 	if bool(interior_stage.current_spec.get("editable", false)):
@@ -2459,6 +2471,10 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 				actions.append({"kind": "planter_plant", "pid": bpid, "label": "移栽入箱", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
 		elif db != null and (db.item_has_tag(biid, "wardrobe") or biid.find("wardrobe") >= 0 or biid.find("dresser") >= 0):
 			actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": sp_b, "face_pos": bpos})
+			if not on_tour and _is_storage_furniture(biid):
+				actions.append({"kind": "open_home_storage", "label": "打开储物", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
+		elif not on_tour and _is_storage_furniture(biid):
+			actions.append({"kind": "open_home_storage", "label": "打开储物", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
 		elif db != null and (db.item_has_tag(biid, "vanity") or db.item_has_tag(biid, "mirror") or biid.find("vanity") >= 0 or biid.find("mirror") >= 0):
 			actions.append({"kind": "open_character_studio", "label": "角色自定义", "icon": "sparkle", "stand_pos": sp_b, "face_pos": bpos})
 		elif db != null and db.item_has_tag(biid, "seat"):
@@ -4321,6 +4337,11 @@ func _on_world_interact() -> void:
 		if ui_root != null:
 			ui_root.open_home("fridge")
 		return
+	if k == "open_home_storage":
+		play_actor_interaction(player_actor, "interact_touch", _last_context_target.get("face_pos", Vector3.ZERO) as Vector3)
+		if ui_root != null:
+			ui_root.open_home("storage")
+		return
 	if k == "toggle_ornamental":
 		toggle_plant_ornamental_op(_last_context_target.get("cell", get_player_cell()) as Vector2i)
 		return
@@ -5085,17 +5106,18 @@ func _open_partner_dialogue() -> void:
 			out_act.trigger_greet_hop()
 			autonomy.pause_for_conversation(vid, out_act, player_actor)
 	var intro := "正好碰上了！想聊聊家园的事，还是随便坐会儿？"
+	var talk_hr := int(clock.get_datetime().get("hour", 10)) if clock != null else 10
 	if villagers.cabin_pending:
 		intro = ManagerLines.CABIN_SITE
 	elif in_cabin and interior_stage.room_id == "upstairs":
-		intro = "上来啦，随便坐吧！有什么事要商量吗？"
+		intro = "这么晚还没睡呀？我正准备休息，有事尽管说～" if IsleVillagerAutonomyScript.is_partner_sleep_hours(talk_hr) else "上来啦，随便坐吧！有什么事要商量吗？"
 	elif in_cabin:
 		intro = "来啦！我平时在这儿顺手帮大家代售些家具、衣服和工具，两边房间都能随便逛逛。今天想办什么事？"
 	var choices: Array = []
 	if villagers.cabin_pending:
 		choices.append({"id": "place_cabin", "label": "搭档小屋选址"})
 	choices.append({"id": "home_management", "label": "家园管理"})
-	if in_cabin:
+	if not villagers.cabin_pending:
 		choices.append({"id": "sell_items", "label": "出售物品"})
 		choices.append({"id": "order_catalog", "label": "订购目录"})
 		choices.append({"id": "stock_ledger", "label": "进货簿"})
@@ -6613,14 +6635,24 @@ func _sync_cabin_indoor_partner() -> void:
 	if not villagers.manager_only:
 		return
 	var vid := IsleVillagersScript.MANAGER_ID
-	var hr := int(clock.get_datetime().get("hour", 10)) if clock != null else 10
-	var on_duty := IsleVillagerAutonomyScript.is_partner_work_hours(hr)
-	var should_spawn := (on_duty and interior_stage.room_id == "main") or ((not on_duty) and interior_stage.room_id == "upstairs")
-	if not should_spawn:
+	if autonomy == null or not autonomy.is_partner_in_cabin(vid):
+		# Partner is currently outdoors (strolling plaza, daytime breather, walking home, or agent-leased):
+		# never clone or teleport her into the cabin!
 		interior_stage.remove_indoor_npcs_except([])
 		return
-	if on_duty and autonomy != null and autonomy.get_owner(vid) == "autonomy":
-		autonomy.place_partner_in_cabin(vid, villagers, tile_map, world_props, clock.get_current_day_key(), hr)
+	var hr := int(clock.get_datetime().get("hour", 10)) if clock != null else 10
+	var p_plan: Dictionary = autonomy.plans.get(vid, {}) as Dictionary
+	var target_room := IsleVillagerAutonomyScript.get_partner_target_cabin_room(hr)
+	if int(p_plan.get("slot_hour", hr)) != hr and autonomy.get_owner(vid) == "autonomy":
+		if target_room.is_empty():
+			autonomy.emerge_partner_from_cabin(vid, world_props, 0.0)
+			interior_stage.remove_indoor_npcs_except([])
+			return
+		autonomy.place_partner_in_cabin(vid, villagers, tile_map, world_props, clock.get_current_day_key(), hr, target_room)
+	var cur_room := autonomy.get_partner_cabin_room(vid)
+	if cur_room != interior_stage.room_id:
+		interior_stage.remove_indoor_npcs_except([])
+		return
 	var cat_p: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	if cat_p == null and interior_stage != null:
 		cat_p = interior_stage.catalog
@@ -6694,7 +6726,15 @@ func _tick_cabin_indoor_partner_micro_life(delta: float) -> void:
 			partner.play_tool_action("hum_sway")
 			partner.show_pixel_bubble("music", "", 2.2)
 	else:
-		if roll < 0.50:
+		var hr_up := int(clock.get_datetime().get("hour", 22)) if clock != null else 22
+		if IsleVillagerAutonomyScript.is_partner_sleep_hours(hr_up):
+			if roll < 0.55:
+				partner.play_tool_action("doze_nod")
+				partner.show_pixel_bubble("sleep", "", 2.6)
+			else:
+				partner.play_tool_action("stretch_yawn")
+				partner.show_pixel_bubble("wish:star", "", 3.4)
+		elif roll < 0.50:
 			partner.play_tool_action("hum_sway")
 			partner.show_pixel_bubble("music", "", 2.2)
 		else:
@@ -6711,10 +6751,15 @@ func _sync_home_visiting_partner(force: bool = false) -> ValleyResidentActor:
 	var vid := IsleVillagersScript.MANAGER_ID
 	var partner_offline_ok := (autonomy == null or autonomy.get_owner(vid) == "autonomy") and (resident_gateway == null or not resident_gateway.is_resident_ai_online(vid)) and (hero_life == null or hero_life.local(self))
 	var hr := int(clock.get_datetime().get("hour", 12)) if clock != null else 12
-	var visit_hour_ok := force or ((hr >= 20 and hr <= 22) or (hr >= 6 and hr < 8))
+	if autonomy != null and autonomy.is_partner_in_cabin(vid) and autonomy.get_owner(vid) == "autonomy":
+		var p_pl: Dictionary = autonomy.plans.get(vid, {}) as Dictionary
+		if int(p_pl.get("slot_hour", hr)) != hr and IsleVillagerAutonomyScript.get_partner_target_cabin_room(hr).is_empty():
+			autonomy.emerge_partner_from_cabin(vid, world_props, 0.0)
+	var partner_free_outdoors := force or (autonomy == null or not autonomy.is_partner_in_cabin(vid))
+	var visit_hour_ok := force or ((hr >= 20 and hr < 22) or (hr >= 7 and hr < 8))
 	var hero_resting_plan := hero_life != null and (hero_life.walking_to_bed or String(hero_life.plan.get("kind", "")) in ["sleep", "rest", "decorate"] or hero_life.activity == "decorate")
 	var room_ok := (interior_stage.room_id == "main") and (home != null and home.stage >= 1 or force) and not interior_stage.decor_mode and villagers.life.mode == "awake" and not hero_resting_plan
-	if not partner_offline_ok or not visit_hour_ok or not room_ok:
+	if not partner_offline_ok or not partner_free_outdoors or not visit_hour_ok or not room_ok:
 		interior_stage.remove_indoor_npcs_except([])
 		return null
 	if interior_stage._indoor_npc_actors.has(vid) and is_instance_valid(interior_stage._indoor_npc_actors[vid]):
@@ -7716,6 +7761,11 @@ func _on_home_deposit(pocket_slot: int) -> void:
 		play_actor_interaction(player_actor, "place_item")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		ui_root.refresh_all_views()
+	else:
+		var dr := String(res.get("reason", ""))
+		if dr == "storage_full": ui_root.show_toast("储物空间已满")
+		elif dr == "cannot_store_key_item": ui_root.show_toast("该物品无法存入储物")
+		elif dr == "need_house_for_storage": ui_root.show_toast("暂无可用储物空间")
 
 
 func _on_home_withdraw(storage_idx: int) -> void:
@@ -7726,6 +7776,8 @@ func _on_home_withdraw(storage_idx: int) -> void:
 		play_actor_interaction(player_actor, "pickup_surface", Vector3.ZERO, String(res.get("item_id", "")), "", "pickup")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		ui_root.refresh_all_views()
+	elif String(res.get("reason", "")) == "pocket_full":
+		ui_root.show_toast("口袋已满")
 
 
 func _on_home_fridge_deposit(pocket_slot: int) -> void:

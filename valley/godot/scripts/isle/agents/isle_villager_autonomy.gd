@@ -22,13 +22,38 @@ const Quirks = preload("res://scripts/isle/agents/isle_personality_quirks.gd")
 const PRIO_AUTONOMY: int = 1
 const PRIO_AGENT: int = 2
 const PRIO_PLAYER: int = 3
+const PARTNER_MORNING_START_HOUR: int = 7
 const PARTNER_WORK_START_HOUR: int = 8
 const PARTNER_WORK_END_HOUR: int = 20
+const PARTNER_EVENING_END_HOUR: int = 22
+const PARTNER_SLEEP_START_HOUR: int = 23
 
 
 static func is_partner_work_hours(clock_hour: int) -> bool:
 	var h := posmod(clock_hour, 24)
 	return h >= PARTNER_WORK_START_HOUR and h < PARTNER_WORK_END_HOUR
+
+
+static func is_partner_sleep_hours(clock_hour: int) -> bool:
+	var h := posmod(clock_hour, 24)
+	return h >= PARTNER_SLEEP_START_HOUR or h < PARTNER_MORNING_START_HOUR
+
+
+static func is_partner_upstairs_hours(clock_hour: int) -> bool:
+	var h := posmod(clock_hour, 24)
+	return h >= PARTNER_EVENING_END_HOUR or h < PARTNER_MORNING_START_HOUR
+
+
+static func get_partner_target_cabin_room(clock_hour: int) -> String:
+	if is_partner_work_hours(clock_hour):
+		return "main"
+	if is_partner_upstairs_hours(clock_hour):
+		return "upstairs"
+	return ""
+
+
+static func is_partner_cabin_hours(clock_hour: int) -> bool:
+	return not get_partner_target_cabin_room(clock_hour).is_empty()
 
 const ACTIVITIES := [
 	{"id": "stroll_plaza", "label": "正在广场悠闲漫步", "short": "广场漫步", "bubble": "music"},
@@ -384,6 +409,9 @@ func get_activity_label(vid: String, compact: bool = false) -> String:
 	var cid := vid.strip_edges().to_lower()
 	var p := plans.get(cid, {}) as Dictionary
 	if String(p.get("mode", "")) == "in_cabin":
+		var c_room := String(p.get("cabin_room", "main"))
+		if c_room == "upstairs":
+			return "搭档小屋" if compact else "搭档小屋 · 二楼"
 		return "搭档小屋" if compact else "搭档小屋 · 一楼前厅"
 	if String(p.get("mode", "")) == "walk_to_cabin":
 		return "返回小屋" if compact else "正在走回搭档小屋"
@@ -398,13 +426,36 @@ func is_partner_in_cabin(vid: String = "starter_uchi") -> bool:
 	return String((plans.get(cid, {}) as Dictionary).get("mode", "")) == "in_cabin"
 
 
+func get_partner_cabin_room(vid: String = "starter_uchi") -> String:
+	var cid := vid.strip_edges().to_lower()
+	var p := plans.get(cid, {}) as Dictionary
+	if String(p.get("mode", "")) != "in_cabin":
+		return ""
+	return String(p.get("cabin_room", "main"))
+
+
+func is_partner_sleeping_in_cabin(vid: String = "starter_uchi") -> bool:
+	var cid := vid.strip_edges().to_lower()
+	var p := plans.get(cid, {}) as Dictionary
+	return String(p.get("mode", "")) == "in_cabin" and String(p.get("cabin_room", "")) == "upstairs" and String(p.get("cabin_phase", "")) == "sleep"
+
+
+static func _cabin_activity_for(room_id: String, clock_hour: int) -> Dictionary:
+	if room_id == "upstairs":
+		if is_partner_sleep_hours(clock_hour):
+			return {"id": "cabin_sleep", "label": "搭档小屋 · 二楼", "short": "搭档小屋", "bubble": "sleep"}
+		return {"id": "cabin_upstairs", "label": "搭档小屋 · 二楼", "short": "搭档小屋", "bubble": "music"}
+	return {"id": "cabin_duty", "label": "搭档小屋 · 一楼前厅", "short": "搭档小屋", "bubble": "sparkle"}
+
+
 func place_partner_in_cabin(
 	vid: String,
 	villagers: Variant,
 	tile_map: IsleTileMapScript,
 	world_props: Variant = null,
 	day_key: int = 0,
-	clock_hour: int = 10
+	clock_hour: int = 10,
+	room_override: String = ""
 ) -> void:
 	var cid := vid.strip_edges().to_lower()
 	if villagers == null or tile_map == null or bool(villagers.get("cabin_pending")):
@@ -428,11 +479,18 @@ func place_partner_in_cabin(
 			actor.current_anchor_pos = pw
 			actor.position = pw
 		actor.visible = false
+	var target_room := room_override if not room_override.is_empty() else get_partner_target_cabin_room(clock_hour)
+	if target_room.is_empty():
+		target_room = "main"
+	var phase := "sleep" if (target_room == "upstairs" and is_partner_sleep_hours(clock_hour)) else ("relax" if target_room == "upstairs" else "duty")
 	var prev: Dictionary = plans.get(cid, {}) as Dictionary
 	plans[cid] = {
 		"day_key": day_key,
 		"slot_hour": clock_hour,
-		"activity": {"id": "cabin_duty", "label": "搭档小屋 · 一楼前厅", "short": "搭档小屋", "bubble": "sparkle"},
+		"activity": _cabin_activity_for(target_room, clock_hour),
+		"cabin_room": target_room,
+		"cabin_phase": phase,
+		"cabin_stint_s": 0.0,
 		"target_cell": porch_cell if porch_cell.x >= 0 else Vector2i(56, 63),
 		"waypoint_timer": 6.0,
 		"mode": "in_cabin",
@@ -457,7 +515,7 @@ var _cabin_duty_defer_until_ms: Dictionary = {}
 
 func defer_cabin_duty(vid: String = "starter_uchi", seconds: float = 30.0) -> void:
 	var cid := vid.strip_edges().to_lower()
-	if cid.is_empty():
+	if cid.is_empty() or seconds <= 0.0:
 		return
 	var until_ms := Time.get_ticks_msec() + maxi(1000, int(round(seconds * 1000.0)))
 	var prev_ms := int(_cabin_duty_defer_until_ms.get(cid, 0))
@@ -465,14 +523,42 @@ func defer_cabin_duty(vid: String = "starter_uchi", seconds: float = 30.0) -> vo
 		_cabin_duty_defer_until_ms[cid] = until_ms
 
 
+func clear_cabin_duty_defer(vid: String = "starter_uchi") -> void:
+	var cid := vid.strip_edges().to_lower()
+	if not cid.is_empty():
+		_cabin_duty_defer_until_ms.erase(cid)
+
+
 func is_cabin_duty_deferred(vid: String = "starter_uchi") -> bool:
 	var cid := vid.strip_edges().to_lower()
 	return int(_cabin_duty_defer_until_ms.get(cid, 0)) > Time.get_ticks_msec()
 
 
+func sync_partner_schedule_on_boot_or_jump(
+	vid: String,
+	villagers: Variant,
+	tile_map: IsleTileMapScript,
+	world_props: Variant = null,
+	day_key: int = 0,
+	clock_hour: int = 10
+) -> void:
+	var cid := vid.strip_edges().to_lower()
+	if villagers == null or tile_map == null or not bool(villagers.get("manager_only")) or bool(villagers.get("cabin_pending")):
+		return
+	if get_owner(cid) != "autonomy":
+		return
+	clear_cabin_duty_defer(cid)
+	var target_room := get_partner_target_cabin_room(clock_hour)
+	if not target_room.is_empty():
+		place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour, target_room)
+	elif is_partner_in_cabin(cid):
+		emerge_partner_from_cabin(cid, world_props, 0.0)
+
+
 func emerge_partner_from_cabin(vid: String = "starter_uchi", world_props: Variant = null, grace_seconds: float = 35.0) -> void:
 	var cid := vid.strip_edges().to_lower()
-	defer_cabin_duty(cid, grace_seconds)
+	if grace_seconds > 0.0:
+		defer_cabin_duty(cid, grace_seconds)
 	var wp: Variant = world_props if world_props != null else _last_world_props
 	if wp != null and wp.has_method("get_npc_actor"):
 		var actor: ValleyResidentActor = wp.call("get_npc_actor", cid) as ValleyResidentActor
@@ -488,6 +574,9 @@ func emerge_partner_from_cabin(vid: String = "starter_uchi", world_props: Varian
 		var p := plans[cid] as Dictionary
 		if String(p.get("mode", "")) == "in_cabin":
 			p["mode"] = "idle"
+			p["cabin_room"] = ""
+			p["cabin_phase"] = ""
+			p["activity"] = ACTIVITIES[0]
 			p["waypoint_timer"] = 6.0
 			plans[cid] = p
 
@@ -1313,7 +1402,7 @@ func tick(
 		var cur_mode_chk := String(p.get("mode", ""))
 		var is_partner_mgr := (cid == "starter_uchi" and bool(villagers.get("manager_only")) and not bool(villagers.get("cabin_pending")))
 		if p.is_empty() or (cur_mode_chk != "walk_to_cabin" and cur_mode_chk != "in_cabin" and String(p.get("resume_mode", "")) != "walk_to_cabin" and (int(p.get("day_key", -1)) != day_key or int(p.get("slot_hour", -1)) != clock_hour)):
-			if is_partner_mgr and is_partner_work_hours(clock_hour) and not is_cabin_duty_deferred(cid) and not p.is_empty():
+			if is_partner_mgr and is_partner_cabin_hours(clock_hour) and not is_cabin_duty_deferred(cid) and not p.is_empty():
 				if send_to_cabin(cid, villagers, tile_map, nav, world_props, day_key, clock_hour):
 					p = plans[cid] as Dictionary
 				else:
@@ -1334,8 +1423,17 @@ func tick(
 
 		var mode := String(p.get("mode", "walk"))
 		if mode == "in_cabin":
-			if is_partner_mgr and is_partner_work_hours(clock_hour) and not is_cabin_duty_deferred(cid):
-				if delta <= 0.5:
+			var desired_room := get_partner_target_cabin_room(clock_hour) if is_partner_mgr else ""
+			if is_partner_mgr and not desired_room.is_empty() and not is_cabin_duty_deferred(cid):
+				var cur_c_room := String(p.get("cabin_room", "main"))
+				var desired_phase := "sleep" if (desired_room == "upstairs" and is_partner_sleep_hours(clock_hour)) else ("relax" if desired_room == "upstairs" else "duty")
+				if cur_c_room != desired_room or String(p.get("cabin_phase", "")) != desired_phase:
+					p["cabin_room"] = desired_room
+					p["cabin_phase"] = desired_phase
+					p["activity"] = _cabin_activity_for(desired_room, clock_hour)
+					if cur_c_room != desired_room:
+						p["cabin_stint_s"] = 0.0
+				if desired_room == "main" and delta <= 0.5:
 					var stint_s := float(p.get("cabin_stint_s", 0.0)) + delta
 					p["cabin_stint_s"] = stint_s
 					# Daytime porch sunshine breather after >= 95s continuous indoor duty!
@@ -1356,7 +1454,7 @@ func tick(
 					plans[cid] = p
 					continue
 			else:
-				emerge_partner_from_cabin(cid, world_props)
+				emerge_partner_from_cabin(cid, world_props, 0.0)
 				p = plans[cid] as Dictionary
 				mode = String(p.get("mode", "idle"))
 
@@ -1486,7 +1584,7 @@ func tick(
 					p["path_idx"] = 1 if new_wps.size() > 1 else 0
 				else:
 					# Never straight-line walk through houses, furniture, rivers or cliffs when A* fails!
-					if mode == "walk_to_cabin" and is_partner_mgr and is_partner_work_hours(clock_hour):
+					if mode == "walk_to_cabin" and is_partner_mgr and is_partner_cabin_hours(clock_hour):
 						# Avoid stranding the partner forever on island docks/riverside if cabin path is blocked!
 						place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
 						continue
@@ -1509,7 +1607,7 @@ func tick(
 				var porch_w0 := tile_map.cell_center_world((p["target_cell"] as Vector2i).x, (p["target_cell"] as Vector2i).y)
 				var dist_porch0 := Vector2(porch_w0.x - actor.current_anchor_pos.x, porch_w0.z - actor.current_anchor_pos.z).length()
 				if dist_porch0 <= 1.45:
-					if is_partner_mgr and is_partner_work_hours(clock_hour):
+					if is_partner_mgr and is_partner_cabin_hours(clock_hour):
 						place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
 						continue
 					pidx = wps.size()
@@ -1527,7 +1625,7 @@ func tick(
 							p["_stall_repaths"] = sr
 							p["_stall_s"] = 0.0
 							if dist_porch0 <= 2.45 or sr >= 2:
-								if is_partner_mgr and is_partner_work_hours(clock_hour):
+								if is_partner_mgr and is_partner_cabin_hours(clock_hour):
 									place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
 									continue
 								pidx = wps.size()
@@ -1585,7 +1683,7 @@ func tick(
 							var dist_porch := Vector2(porch_w.x - actor.current_anchor_pos.x, porch_w.z - actor.current_anchor_pos.z).length()
 							if dist_porch <= 2.35 or bcnt >= 3:
 								# Close enough to doorway or repeatedly blocked by an island prop/actor -> cleanly enter cabin!
-								if is_partner_mgr and is_partner_work_hours(clock_hour):
+								if is_partner_mgr and is_partner_cabin_hours(clock_hour):
 									place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
 								else:
 									p["mode"] = "idle"
@@ -1652,11 +1750,9 @@ func tick(
 					p["seat_timer"] = srng.randf_range(22.0, 36.0) if co_now else srng.randf_range(14.0, 25.0)
 					p["seat_micro_cd"] = 2.2 if co_now else 4.5
 				elif mode == "walk_to_cabin":
-					if is_partner_mgr and is_partner_work_hours(clock_hour):
-						actor.visible = false
-						p["mode"] = "in_cabin"
-						p["cabin_stint_s"] = 0.0
-						p["activity"] = {"id": "cabin_duty", "label": "搭档小屋 · 一楼前厅", "short": "搭档小屋", "bubble": "sparkle"}
+					if is_partner_mgr and is_partner_cabin_hours(clock_hour):
+						place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
+						continue
 					else:
 						actor.face_towards_world_pos(actor.current_anchor_pos + Vector3(0.0, 0.0, 2.0), 3.0)
 						actor.show_pixel_bubble("sparkle", "", 2.4)
@@ -1687,7 +1783,7 @@ func tick(
 		_tick_idle_partner_micro_life(cid, actor, p, p_actor, delta, clock_hour, world_seed)
 		var wt := float(p.get("waypoint_timer", 5.0)) - delta
 		if wt <= 0.0:
-			if is_partner_mgr and is_partner_work_hours(clock_hour) and not is_cabin_duty_deferred(cid):
+			if is_partner_mgr and is_partner_cabin_hours(clock_hour) and not is_cabin_duty_deferred(cid):
 				send_to_cabin(cid, villagers, tile_map, nav, world_props, day_key, clock_hour)
 				continue
 			var act_d: Dictionary = p.get("activity", ACTIVITIES[0]) as Dictionary

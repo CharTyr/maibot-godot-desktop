@@ -45,7 +45,7 @@ static func food_count(k: Node) -> int:
 static func sorting_plan(k: Node) -> Dictionary:
 	var space: int = k.pockets.count_free_slots()
 	var capacity: int = k.home.get_storage_capacity() - k.home.get_storage_used_count()
-	if k.onboarding.player_tent_cell.x < 0:
+	if k.onboarding.player_tent_cell.x < 0 or k.home.stage <= 0:
 		capacity = 0
 	var skip := excluded(k)
 	var fish := {}

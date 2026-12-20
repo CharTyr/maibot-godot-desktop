@@ -584,7 +584,7 @@ func _draw() -> void:
 			if mid_w >= 68.0:
 				M.draw_text(self, f, Vector2(enter_3d_r.end.x + 6.0, M.text_baseline_y(cta_r.position.y, cta_r.size.y, 12)), M.fit_text_px(sel_desc, mid_w, 12), HORIZONTAL_ALIGNMENT_CENTER, mid_w, 12, M.COL_INK_DEEP)
 
-		var can_act := _selected_storage_idx >= 0 or (_selected_pocket_idx >= 0 and (is_fr_draw or home.stage > 0))
+		var can_act := _selected_storage_idx >= 0 or (_selected_pocket_idx >= 0 and (is_fr_draw or home.get_storage_capacity() > 0))
 		var b_ic := "withdraw" if _selected_storage_idx >= 0 else ("deposit" if _selected_pocket_idx >= 0 else "package")
 		var blbl := ("取出" if _selected_storage_idx >= 0 else ("冷藏" if is_fr_draw else "存入")) if can_act else "存取"
 		M.draw_icon_keycap(self, cta_r, b_ic, blbl, "coral" if can_act else "locked", can_act and _kstate.is_pressed("cta"), can_act and _kstate.is_hovered("cta"))

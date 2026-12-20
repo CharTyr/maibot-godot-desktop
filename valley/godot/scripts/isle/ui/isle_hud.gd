@@ -130,10 +130,11 @@ func _is_pixel_desktop() -> bool:
 
 
 func _compute_stamina_rect() -> Rect2:
+	var px_desk := _is_pixel_desktop()
 	var m := 8.0 if _is_compact else 16.0
 	var sx := maxf(m, _top_left_next_x)
-	var sw := (118.0 if _is_pixel_desktop() else 96.0) if _is_compact else 156.0
-	var sh := (24.0 if _is_pixel_desktop() else 30.0) if _is_compact else 40.0
+	var sw := 118.0 if px_desk else (96.0 if _is_compact else 156.0)
+	var sh := 24.0 if px_desk else (30.0 if _is_compact else 36.0)
 	return Rect2(roundf(sx), roundf(m), sw, sh)
 
 
@@ -488,23 +489,16 @@ func _layout_controls() -> void:
 
 	var phone_unlocked := onboarding == null or onboarding.phone_unlocked
 	_phone_btn.visible = phone_unlocked and not modal_blocking and not dialogue_open
-	if px_desk:
-		_phone_btn.set_key_size(Vector2(24.0, 24.0))
-		_phone_btn.position = Vector2(m, m)
-	elif _is_compact:
-		_phone_btn.set_key_size(Vector2(30.0, 30.0))
-		_phone_btn.position = Vector2(m, m)
-	else:
-		_phone_btn.set_key_size(Vector2(40.0, 40.0))
-		_phone_btn.position = Vector2(m, m)
+	var in_h := 24.0 if px_desk else (30.0 if _is_compact else 36.0)
+	var sq_w := in_h
+	var in_y := roundf(m)
+	_phone_btn.set_key_size(Vector2(sq_w, in_h))
+	_phone_btn.position = Vector2(roundf(m), in_y)
 
 	# Icon-first indoor quick pills OR outdoor RimWorld free-camera recenter icon key!
 	var show_in := in_interior and not modal_blocking and not dialogue_open
 	var gap_tl := 4.0 if px_desk else (6.0 if _is_compact else 8.0)
-	var in_x := (_phone_btn.position.x + _phone_btn.size.x + gap_tl) if _phone_btn.visible else m
-	var in_h := 24.0 if px_desk else (30.0 if _is_compact else 34.0)
-	var sq_w := 24.0 if px_desk else (30.0 if _is_compact else 36.0)
-	var in_y := roundf(m + (3.0 if not _is_compact else 0.0))
+	var in_x := (_phone_btn.position.x + _phone_btn.size.x + gap_tl) if _phone_btn.visible else roundf(m)
 	_recenter_btn.visible = (not in_interior) and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and not modal_blocking and not dialogue_open
 	if _recenter_btn.visible:
 		_recenter_btn.icon_only = true
@@ -797,6 +791,8 @@ func _process(delta: float) -> void:
 			nb.modulate.a = _chrome_alpha
 	_decor_btn.modulate.a = _chrome_alpha
 	_storage_btn.modulate.a = _chrome_alpha
+	if _room_light_btn != null:
+		_room_light_btn.modulate.a = _chrome_alpha
 	_exit_in_btn.modulate.a = _chrome_alpha
 	_recenter_btn.modulate.a = _chrome_alpha
 	if _settings_btn != null:

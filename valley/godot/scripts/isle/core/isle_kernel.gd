@@ -7790,7 +7790,7 @@ func _on_home_fridge_deposit(pocket_slot: int) -> void:
 		ui_root.refresh_all_views()
 	else:
 		var rr := String(res.get("reason", ""))
-		if rr == "fridge_full": ui_root.show_toast("冰箱已满（最多 40 份）")
+		if rr == "fridge_full": ui_root.show_toast("冰箱已满（最多 40 格）")
 		elif rr == "not_food_for_fridge": ui_root.show_toast("冰箱只能存放食材与料理")
 
 

@@ -196,10 +196,29 @@ func get_storage_capacity() -> int:
 
 
 func get_storage_used_count() -> int:
-	var total := 0
-	for s in storage_items:
-		total += maxi(1, int(s.get("qty", 1)))
-	return total
+	return storage_items.size()
+
+
+func calc_storage_slots_needed(iid: String, qty: int, variant: String, meta: Dictionary, db: IsleContentDBScript) -> int:
+	if qty <= 0:
+		return 0
+	var lim := db.get_stack_limit(iid) if db != null else 1
+	if lim <= 1:
+		return qty
+	var norm_meta := IslePocketsScript.normalize_item_meta(iid, meta)
+	for st in storage_items:
+		var st_m_raw: Dictionary = st.get("meta", {}) as Dictionary if (st.get("meta") is Dictionary) else {}
+		var st_m := IslePocketsScript.normalize_item_meta(iid, st_m_raw)
+		if String(st.get("id", "")) == iid and String(st.get("variant", "")) == variant and IsleFoodEcologyScript.can_merge_fresh_meta(iid, st_m, norm_meta, db):
+			return 0
+	return 1
+
+
+func can_store_item(iid: String, qty: int, variant: String, meta: Dictionary, db: IsleContentDBScript) -> bool:
+	var cap := get_storage_capacity()
+	if cap <= 0:
+		return false
+	return get_storage_used_count() + calc_storage_slots_needed(iid, qty, variant, meta, db) <= cap
 
 
 func get_effective_blueprint() -> Dictionary:
@@ -465,20 +484,44 @@ func _append_or_merge_storage(iid: String, qty: int, durability: int, variant: S
 				st["qty"] = int(st.get("qty", 1)) + qty
 				storage_items[i] = st
 				return
-	storage_items.append({
-		"id": iid,
-		"qty": qty,
-		"durability": durability,
-		"variant": variant,
-		"meta": norm_meta,
-	})
+		storage_items.append({
+			"id": iid,
+			"qty": qty,
+			"durability": durability,
+			"variant": variant,
+			"meta": norm_meta,
+		})
+		return
+	for _k in range(maxi(1, qty)):
+		storage_items.append({
+			"id": iid,
+			"qty": 1,
+			"durability": durability,
+			"variant": variant,
+			"meta": norm_meta.duplicate(true),
+		})
 
 
 func get_fridge_used_count() -> int:
-	var n := 0
-	for ft in fridge_items:
-		n += maxi(1, int(ft.get("qty", 1)))
-	return n
+	return fridge_items.size()
+
+
+func calc_fridge_slots_needed(iid: String, qty: int, variant: String, meta: Dictionary, db: IsleContentDBScript) -> int:
+	if qty <= 0:
+		return 0
+	var lim := maxi(1, db.get_stack_limit(iid) if db != null else 1)
+	var rem := qty
+	if lim > 1:
+		for ft in fridge_items:
+			if rem <= 0:
+				break
+			var ft_m: Dictionary = ft.get("meta", {}) as Dictionary if (ft.get("meta") is Dictionary) else {}
+			if String(ft.get("id", "")) == iid and String(ft.get("variant", "")) == variant and IsleFoodEcologyScript.can_merge_fresh_meta(iid, ft_m, meta, db):
+				var room := maxi(0, lim - int(ft.get("qty", 1)))
+				rem = maxi(0, rem - room)
+	if rem <= 0:
+		return 0
+	return int(ceil(float(rem) / float(lim)))
 
 
 func has_placed_fridge(db: IsleContentDBScript, tile_map: IsleTileMapScript = null) -> bool:
@@ -559,13 +602,13 @@ func deposit_to_fridge(slot_idx: int, pockets: IslePocketsScript, db: IsleConten
 	if not is_fridge_eligible_item(iid, db):
 		return {"ok": false, "reason": "not_food_for_fridge"}
 	var qty := maxi(1, int(sd.get("qty", 1)))
-	if get_fridge_used_count() + qty > FRIDGE_CAPACITY:
-		return {"ok": false, "reason": "fridge_full"}
-	pockets.remove_slot(slot_idx, qty)
 	var variant := String(sd.get("variant", ""))
 	var meta: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
 	if IsleFoodEcologyScript.is_perishable(iid, db) and not meta.has("fresh_u"):
 		meta = IsleFoodEcologyScript.make_fresh_meta(iid, qty, db, meta)
+	if get_fridge_used_count() + calc_fridge_slots_needed(iid, qty, variant, meta, db) > FRIDGE_CAPACITY:
+		return {"ok": false, "reason": "fridge_full"}
+	pockets.remove_slot(slot_idx, qty)
 	_append_or_merge_fridge(iid, qty, int(sd.get("durability", 0)), variant, meta, db)
 	return {"ok": true, "item_id": iid, "qty": qty}
 
@@ -605,11 +648,11 @@ func deposit_from_pocket(slot_idx: int, pockets: IslePocketsScript, db: IsleCont
 	if db != null and db.item_has_tag(iid, "unsellable"):
 		return {"ok": false, "reason": "cannot_store_key_item"}
 	var qty := maxi(1, int(sd.get("qty", 1)))
-	if get_storage_used_count() + qty > get_storage_capacity():
-		return {"ok": false, "reason": "storage_full"}
-	pockets.remove_slot(slot_idx, qty)
 	var variant := String(sd.get("variant", ""))
 	var meta := sd.get("meta", {}) as Dictionary
+	if not can_store_item(iid, qty, variant, meta, db):
+		return {"ok": false, "reason": "storage_full"}
+	pockets.remove_slot(slot_idx, qty)
 	_append_or_merge_storage(iid, qty, int(sd.get("durability", 0)), variant, meta, db)
 	return {"ok": true, "item_id": iid, "qty": qty}
 
@@ -916,13 +959,13 @@ func apply_interior_op(
 			return {"ok": false, "reason": "table_has_surface_items", "label": "请先收起桌面摆件"}
 
 		var dest := ""
-		if not prefer_pocket and stage > 0 and get_storage_used_count() + 1 <= get_storage_capacity():
+		if not prefer_pocket and stage > 0 and can_store_item(iid, 1, var_s, meta_d, db):
 			_append_or_merge_storage(iid, 1, dur, var_s, meta_d, db)
 			dest = "storage"
 		elif pockets != null and pockets.can_add(iid, 1, var_s, meta_d):
 			pockets.add_item(iid, 1, dur if dur > 0 else -1, var_s, meta_d)
 			dest = "pocket"
-		elif prefer_pocket and stage > 0 and get_storage_used_count() + 1 <= get_storage_capacity():
+		elif prefer_pocket and stage > 0 and can_store_item(iid, 1, var_s, meta_d, db):
 			_append_or_merge_storage(iid, 1, dur, var_s, meta_d, db)
 			dest = "storage"
 		else:
@@ -937,13 +980,13 @@ func apply_interior_op(
 			var smeta := _packed_meta(room_d, sj)
 			var sdur := int(sj.get("durability", 0))
 			var sdest := ""
-			if not prefer_pocket and stage > 0 and get_storage_used_count() + 1 <= get_storage_capacity():
+			if not prefer_pocket and stage > 0 and can_store_item(siid, 1, svar, smeta, db):
 				_append_or_merge_storage(siid, 1, sdur, svar, smeta, db)
 				sdest = "storage"
 			elif pockets != null and pockets.can_add(siid, 1, svar, smeta):
 				pockets.add_item(siid, 1, sdur if sdur > 0 else -1, svar, smeta)
 				sdest = "pocket"
-			elif stage > 0 and get_storage_used_count() + 1 <= get_storage_capacity():
+			elif stage > 0 and can_store_item(siid, 1, svar, smeta, db):
 				_append_or_merge_storage(siid, 1, sdur, svar, smeta, db)
 				sdest = "storage"
 			if not sdest.is_empty():

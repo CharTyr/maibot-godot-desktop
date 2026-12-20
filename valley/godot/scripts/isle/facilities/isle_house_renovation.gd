@@ -1317,13 +1317,13 @@ func withdraw_escrow_item(idx: int, to_storage: bool, home: Variant, pockets: Is
 	var meta := (entry.get("meta", {}) as Dictionary).duplicate(true) if entry.get("meta") is Dictionary else {}
 
 	var dest := ""
-	if to_storage and home != null and int(home.get("stage")) > 0 and int(home.call("get_storage_used_count")) + qty <= int(home.call("get_storage_capacity")):
+	if to_storage and home != null and int(home.get("stage")) > 0 and bool(home.call("can_store_item", iid, qty, var_s, meta, db)):
 		home.call("_append_or_merge_storage", iid, qty, dur, var_s, meta, db)
 		dest = "storage"
 	elif pockets != null and pockets.can_add(iid, qty, var_s, meta):
 		pockets.add_item(iid, qty, dur if dur > 0 else -1, var_s, meta)
 		dest = "pocket"
-	elif not to_storage and home != null and int(home.get("stage")) > 0 and int(home.call("get_storage_used_count")) + qty <= int(home.call("get_storage_capacity")):
+	elif not to_storage and home != null and int(home.get("stage")) > 0 and bool(home.call("can_store_item", iid, qty, var_s, meta, db)):
 		home.call("_append_or_merge_storage", iid, qty, dur, var_s, meta, db)
 		dest = "storage"
 	else:

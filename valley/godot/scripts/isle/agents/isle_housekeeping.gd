@@ -44,9 +44,8 @@ static func food_count(k: Node) -> int:
 # be sold individually under pressure. Never dispose of unrelated possessions.
 static func sorting_plan(k: Node) -> Dictionary:
 	var space: int = k.pockets.count_free_slots()
-	var capacity: int = k.home.get_storage_capacity() - k.home.get_storage_used_count()
-	if k.onboarding.player_tent_cell.x < 0 or k.home.stage <= 0:
-		capacity = 0
+	var can_store_home: bool = k.onboarding.player_tent_cell.x >= 0 and k.home.stage > 0
+	var capacity: int = maxi(0, k.home.get_storage_capacity() - k.home.get_storage_used_count()) if can_store_home else 0
 	var skip := excluded(k)
 	var fish := {}
 	for item in k.home.storage_items:
@@ -87,10 +86,11 @@ static func sorting_plan(k: Node) -> Dictionary:
 	for i in common + materials:
 		if space + sell.size() + store.size() >= FREE_SLOTS:
 			break
-		var qty: int = k.pockets.slots[i].qty
-		if capacity >= qty:
+		var item_s: Dictionary = k.pockets.slots[i]
+		var need_slots: int = k.home.calc_storage_slots_needed(String(item_s.id), int(item_s.qty), String(item_s.get("variant", "")), item_s.get("meta", {}) as Dictionary, k.db)
+		if can_store_home and capacity >= need_slots:
 			store.append(i)
-			capacity -= qty
+			capacity -= need_slots
 		elif i in common:
 			sell.append(i)
 	if sell.is_empty() and store.is_empty():

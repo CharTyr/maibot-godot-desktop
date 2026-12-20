@@ -63,6 +63,10 @@ var _last_indoor_win_sz: Vector2i = Vector2i(-1, -1)
 
 var last_screen_drift_px: float = 0.0
 var _last_synced_yaw_deg: float = -999.0
+var _magnify_accum: float = 0.0
+var _last_magnify_ms: int = 0
+const MAGNIFY_STEP_LOG: float = 0.13
+const MAGNIFY_RESET_MS: int = 360
 
 
 func _ready() -> void:
@@ -315,6 +319,34 @@ func step_zoom(dir_step: int) -> void:
 	_push_to_game(true, 0.016)
 	if pixel_scale_step != prev_step:
 		camera_zoom_changed.emit(pixel_scale_step, zoom_scale)
+
+
+func apply_magnify_gesture(factor: float) -> int:
+	## Smooth macOS trackpad pinch-to-zoom across discrete integer pixel scales:
+	## factor > 1.0 (pinch out) zooms IN; factor < 1.0 (pinch in) zooms OUT.
+	## Returns net integer zoom steps taken (+zoom in, -zoom out, 0 if accumulating or clamped).
+	if factor <= 0.001 or is_equal_approx(factor, 1.0):
+		return 0
+	var now_ms := Time.get_ticks_msec()
+	if _last_magnify_ms > 0 and now_ms - _last_magnify_ms > MAGNIFY_RESET_MS:
+		_magnify_accum = 0.0
+	_last_magnify_ms = now_ms
+	_magnify_accum += log(factor)
+	var steps_taken := 0
+	while absf(_magnify_accum) >= MAGNIFY_STEP_LOG:
+		var zoom_in := (_magnify_accum > 0.0)
+		var prev_step := pixel_scale_step
+		step_zoom(-1 if zoom_in else 1)
+		if pixel_scale_step == prev_step:
+			_magnify_accum = 0.0
+			break
+		if zoom_in:
+			_magnify_accum -= MAGNIFY_STEP_LOG
+			steps_taken += 1
+		else:
+			_magnify_accum += MAGNIFY_STEP_LOG
+			steps_taken -= 1
+	return steps_taken
 
 
 func set_zoom_target(z: float, _immediate: bool = false) -> void:

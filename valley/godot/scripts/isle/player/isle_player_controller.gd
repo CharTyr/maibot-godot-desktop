@@ -605,6 +605,13 @@ func _unhandled_input(event: InputEvent) -> void:
 					KEY_HOME:
 						camera_rig.step_peek_yaw(0)
 						camera_rig.recenter_on_player(false)
+	elif event is InputEventMagnifyGesture:
+		if camera_rig != null:
+			camera_rig.apply_magnify_gesture((event as InputEventMagnifyGesture).factor)
+			var vp_mg := get_viewport()
+			if vp_mg != null:
+				vp_mg.set_input_as_handled()
+		return
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed and camera_rig != null:

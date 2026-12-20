@@ -997,6 +997,12 @@ func _gui_input(event: InputEvent) -> void:
 				_begin_move_existing(d_uid)
 				queue_redraw()
 			accept_event()
+	elif event is InputEventMagnifyGesture:
+		var crig_in: Variant = player_controller.get("camera_rig") if player_controller != null else null
+		if crig_in != null and crig_in.has_method("apply_magnify_gesture"):
+			crig_in.call("apply_magnify_gesture", (event as InputEventMagnifyGesture).factor)
+		accept_event()
+		return
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		var mp := mb.position
@@ -1130,6 +1136,14 @@ func _gui_input(event: InputEvent) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not is_open:
+		return
+	if event is InputEventMagnifyGesture:
+		var crig_inu: Variant = player_controller.get("camera_rig") if player_controller != null else null
+		if crig_inu != null and crig_inu.has_method("apply_magnify_gesture"):
+			crig_inu.call("apply_magnify_gesture", (event as InputEventMagnifyGesture).factor)
+		var vp_mg := get_viewport()
+		if vp_mg != null:
+			vp_mg.set_input_as_handled()
 		return
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var kc := (event as InputEventKey).keycode

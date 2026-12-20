@@ -613,6 +613,15 @@ func _gui_input(event: InputEvent) -> void:
 		if dirty_m:
 			queue_redraw()
 		return
+	if event is InputEventMagnifyGesture:
+		if camera_rig != null and camera_rig.has_method("apply_magnify_gesture"):
+			var delta_steps: int = int(camera_rig.call("apply_magnify_gesture", (event as InputEventMagnifyGesture).factor))
+			if delta_steps != 0:
+				_sync_zoom_idx_from_rig()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+		accept_event()
+		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if not mb.pressed:
@@ -668,6 +677,17 @@ func _gui_input(event: InputEvent) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not is_open or _is_capturing:
+		return
+	if event is InputEventMagnifyGesture:
+		if camera_rig != null and camera_rig.has_method("apply_magnify_gesture"):
+			var delta_steps_u: int = int(camera_rig.call("apply_magnify_gesture", (event as InputEventMagnifyGesture).factor))
+			if delta_steps_u != 0:
+				_sync_zoom_idx_from_rig()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+		var vp_mg := get_viewport()
+		if vp_mg != null:
+			vp_mg.set_input_as_handled()
 		return
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var kc := (event as InputEventKey).keycode

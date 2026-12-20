@@ -415,35 +415,35 @@ func _compute_layout() -> void:
 	_tier = M.ui_tier(vs)
 	_is_compact = (_tier != M.TIER_DESKTOP)
 	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 760.0 and vs.y >= 480.0)
-	var pw: float = minf(vs.x - 16.0, 504.0 if _tier == M.TIER_TINY else (548.0 if not is_large else 620.0))
-	var ph: float = minf(vs.y - 16.0, 336.0 if _tier != M.TIER_DESKTOP else (444.0 if is_large else 376.0))
+	var pw: float = minf(vs.x - M.SP_16, 504.0 if _tier == M.TIER_TINY else (548.0 if not is_large else 624.0))
+	var ph: float = minf(vs.y - M.SP_16, 344.0 if _tier != M.TIER_DESKTOP else (448.0 if is_large else 384.0))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var pad := 10.0 if not is_large else 16.0
+	var pad := M.SP_12 if not is_large else M.SP_16
 	var hdr_y := py + pad
-	var hdr_h := 24.0 if not is_large else 30.0
-	var close_w := 26.0 if _tier == M.TIER_TINY else (32.0 if is_large else 28.0)
+	var hdr_h := M.H_KEY_SM if not is_large else M.SP_32
+	var close_w := 24.0 if _tier == M.TIER_TINY else (32.0 if is_large else 28.0)
 	_close_rect = Rect2(px + pw - pad - close_w, hdr_y, close_w, hdr_h)
 
-	var body_y := hdr_y + hdr_h + (8.0 if not is_large else 10.0)
+	var body_y := hdr_y + hdr_h + (M.SP_8 if not is_large else M.SP_12)
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, py + ph - pad - body_y)
 
-	var lpad := 10.0 if not is_large else 16.0
+	var lpad := M.SP_12 if not is_large else M.SP_16
 	var ix := _body_rect.position.x + lpad
 	var iw := _body_rect.size.x - lpad * 2.0
-	var lbl_w := 48.0 if not is_large else 58.0
+	var lbl_w := 48.0 if not is_large else 56.0
 	var pill_x0 := ix + lbl_w
 	var pill_area_w := iw - lbl_w
 
-	# Section 1: Audio (Ambience & SFX 4-tier pills) with balanced top/bottom margin
-	var y_cur := _body_rect.position.y + (12.0 if _tier != M.TIER_DESKTOP else (20.0 if is_large else 16.0))
-	y_cur += 20.0 if _tier != M.TIER_DESKTOP else (30.0 if is_large else 24.0)
-	var tier_h := 26.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0)
-	var row_gap := 8.0 if _tier != M.TIER_DESKTOP else (14.0 if is_large else 10.0)
-	var sec_gap := 24.0 if _tier != M.TIER_DESKTOP else (38.0 if is_large else 28.0)
-	var t_gap := 5.0 if not is_large else 8.0
+	# Section 1: Audio (Ambience & SFX 4-tier pills) — strict t_gap (4/8) < row_gap (8/12) < sec_gap (20/24/32)!
+	var y_cur := _body_rect.position.y + (M.SP_12 if _tier != M.TIER_DESKTOP else (M.SP_20 if is_large else M.SP_16))
+	y_cur += 20.0 if _tier != M.TIER_DESKTOP else (28.0 if is_large else 24.0)
+	var tier_h := M.H_KEY_SM if _tier != M.TIER_DESKTOP else (M.SP_32 if is_large else M.H_KEY_MD)
+	var row_gap := M.SP_8 if not is_large else M.SP_12
+	var sec_gap := M.SP_20 if _tier != M.TIER_DESKTOP else (M.SP_32 if is_large else M.SP_24)
+	var t_gap := M.SP_4 if not is_large else M.SP_8
 	var tw := floorf((pill_area_w - t_gap * 3.0) / 4.0)
 
 	_amb_rects.clear()
@@ -477,18 +477,18 @@ func _compute_layout() -> void:
 	y_cur += qh + sec_gap
 
 	# Section 3: AI Resident Gateway (header + resident selector + token controls)
-	y_cur += 26.0 if _tier != M.TIER_DESKTOP else (38.0 if is_large else 30.0)
+	y_cur += 24.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0)
 	var sel_h := tier_h
-	var arr_w := 26.0 if not is_large else 30.0
+	var arr_w := 24.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0)
 	_res_prev_rect = Rect2(ix, y_cur, arr_w, sel_h)
 	_res_next_rect = Rect2(ix + iw - arr_w, y_cur, arr_w, sel_h)
 	y_cur += sel_h + row_gap
 
-	var act_h := 26.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0)
-	var rev_w := 66.0 if not is_large else 74.0
-	var iss_w := 94.0 if not is_large else 104.0
+	var act_h := tier_h
+	var rev_w := 64.0 if not is_large else 72.0
+	var iss_w := 96.0 if not is_large else 104.0
 	_revoke_rect = Rect2(ix + iw - rev_w, y_cur, rev_w, act_h)
-	_issue_rect = Rect2(_revoke_rect.position.x - iss_w - (6.0 if not is_large else 8.0), y_cur, iss_w, act_h)
+	_issue_rect = Rect2(_revoke_rect.position.x - iss_w - M.SP_8, y_cur, iss_w, act_h)
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -562,23 +562,23 @@ func _draw() -> void:
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
 	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 760.0 and size.y >= 480.0)
-	var pad := 10.0 if not is_large else 16.0
+	var pad := M.SP_12 if not is_large else M.SP_16
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 
-	# Clean Header: Rainbow emblem + 10px gap + title + close button on ONE centerline
+	# Clean Header: Rainbow emblem + 8px gap + title + close button on ONE centerline
 	var hdr_y := py + pad
-	var hdr_h := 24.0 if not is_large else 30.0
+	var hdr_h := M.H_KEY_SM if not is_large else M.SP_32
 	var emb_h := 10.0 if not is_large else 14.0
 	var ew := M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(hdr_y + (hdr_h - (emb_h + 4.0)) * 0.5)), emb_h)
-	M.draw_text(self, f, Vector2(px + pad + ew + 8.0, M.text_baseline_y(hdr_y, hdr_h, 12)), "系统设置", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(px + pad + ew + M.SP_8, M.text_baseline_y(hdr_y, hdr_h, 12)), "系统设置", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	M.draw_lcd_screen(self, _body_rect, false, true)
-	var lpad := 10.0 if not is_large else 16.0
+	var lpad := M.SP_12 if not is_large else M.SP_16
 	var ix := _body_rect.position.x + lpad
 	var iw := _body_rect.size.x - lpad * 2.0
-	var sec_gap := 24.0 if _tier != M.TIER_DESKTOP else (38.0 if is_large else 28.0)
+	var sec_gap := M.SP_20 if _tier != M.TIER_DESKTOP else (M.SP_32 if is_large else M.SP_24)
 
 	# === Section 1: Audio ===
 	var sec1_y := _body_rect.position.y + (12.0 if _tier != M.TIER_DESKTOP else (20.0 if is_large else 16.0))
@@ -621,7 +621,7 @@ func _draw() -> void:
 		M.draw_hairline(self, ix, hl2_y, iw)
 
 	# === Section 3: AI Resident Gateway ===
-	var sec3_y := _res_prev_rect.position.y - (26.0 if _tier != M.TIER_DESKTOP else (38.0 if is_large else 30.0))
+	var sec3_y := _res_prev_rect.position.y - (24.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0))
 	var sec3_h := 20.0 if not is_large else 24.0
 	M.draw_icon(self, Vector2(ix, roundf(sec3_y + (sec3_h - 12.0) * 0.5)), "key_token", 12)
 	M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(sec3_y, sec3_h, 12)), "伙伴接入", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)

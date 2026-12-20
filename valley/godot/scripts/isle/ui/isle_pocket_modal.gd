@@ -208,56 +208,62 @@ func _compute_layout() -> void:
 	_is_compact = (_tier == M.TIER_TINY)
 	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 840.0 and vs.y >= 500.0)
 	var rows := maxi(2, (pockets.capacity if pockets != null else 20) / 10)
-	var cell := 44.0 if _is_compact else (46.0 if _tier == M.TIER_WIDE_SHORT else (56.0 if is_large else 50.0))
-	var gap := 4.0 if _tier != M.TIER_DESKTOP else (6.0 if is_large else 5.0)
-	var top_h := 36.0 if not is_large else 54.0
-	var bot_h := 32.0 if not is_large else 42.0
-	var pad := 10.0 if not is_large else 18.0
+	var cell := 44.0 if _is_compact else (48.0 if _tier == M.TIER_WIDE_SHORT else (56.0 if is_large else 48.0))
+	var gap := M.SP_4 if not is_large else M.SP_8
+	var top_h := 36.0 if not is_large else 48.0
+	var bot_h := 32.0 if not is_large else 40.0
+	var pad := M.SP_12 if not is_large else M.SP_16
+	var tray_pad := M.SP_4 if (_is_compact and rows >= 4) else M.SP_8
 	if rows >= 4 and not is_large:
-		cell = 42.0 if _is_compact else (44.0 if _tier == M.TIER_WIDE_SHORT else 48.0)
-		gap = 3.0 if _tier != M.TIER_DESKTOP else 4.0
-		top_h = 34.0
-		bot_h = 30.0
-		pad = 8.0 if _is_compact else 10.0
+		cell = 44.0 if not _is_compact else 44.0
+		gap = M.SP_4
+		top_h = 32.0 if _is_compact else 36.0
+		bot_h = 28.0 if _is_compact else 32.0
+		pad = M.SP_8 if _is_compact else M.SP_12
 	_pad = pad
 	_top_h = top_h
 	var grid_w := 10.0 * cell + 9.0 * gap
 	var grid_h := float(rows) * cell + float(rows - 1) * gap
-	var pw := minf(vs.x - 12.0, grid_w + pad * 2.0 + (16.0 if _is_compact else 20.0))
-	var ph := minf(vs.y - 10.0, top_h + bot_h + grid_h + pad * 2.0 + (14.0 if rows >= 4 and _is_compact else 18.0))
+	var sec_gap := M.SP_8 if (rows >= 4 and not is_large) else M.SP_12
+	var pw := minf(vs.x - M.SP_8, grid_w + tray_pad * 2.0 + pad * 2.0)
+	var ph := minf(vs.y - M.SP_8, top_h + sec_gap + grid_h + tray_pad * 2.0 + sec_gap + bot_h + pad)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var btn_h := 24.0 if not is_large else 30.0
-	var btn_y := roundf(py + (top_h - btn_h) * 0.5 + 1.0)
+	var btn_h := M.H_KEY_SM if not is_large else M.H_KEY_MD
+	var btn_y := roundf(py + (top_h - btn_h) * 0.5)
+	var gx0 := roundf(px + (pw - grid_w) * 0.5)
+	var tray_left := roundf(gx0 - tray_pad)
+	var tray_right := roundf(gx0 + grid_w + tray_pad)
 	if _is_compact:
 		_close_btn.icon_only = true
 		_sort_btn.icon_only = true
-		_close_btn.set_key_size(Vector2(26.0, btn_h))
-		_sort_btn.set_key_size(Vector2(26.0, btn_h))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 26.0), btn_y)
-		_sort_btn.position = Vector2(roundf(_close_btn.position.x - 32.0), btn_y)
+		_close_btn.set_key_size(Vector2(24.0, btn_h))
+		_sort_btn.set_key_size(Vector2(24.0, btn_h))
+		_close_btn.position = Vector2(roundf(tray_right - 24.0), btn_y)
+		_sort_btn.position = Vector2(roundf(_close_btn.position.x - 24.0 - M.SP_8), btn_y)
 	else:
 		_close_btn.icon_only = true
 		_sort_btn.icon_only = false
 		var cw_b := 32.0 if is_large else 28.0
-		var sw_b := 64.0 if is_large else 58.0
+		var sw_b := 64.0 if is_large else 60.0
 		_close_btn.set_key_size(Vector2(cw_b, btn_h))
 		_sort_btn.set_key_size(Vector2(sw_b, btn_h))
-		_close_btn.position = Vector2(roundf(px + pw - pad - cw_b), btn_y)
-		_sort_btn.position = Vector2(roundf(_close_btn.position.x - sw_b - 6.0), btn_y)
+		_close_btn.position = Vector2(roundf(tray_right - cw_b), btn_y)
+		_sort_btn.position = Vector2(roundf(_close_btn.position.x - sw_b - M.SP_8), btn_y)
 
 	_slot_rects.clear()
-	var gx0 := roundf(px + (pw - grid_w) * 0.5)
-	var gy0 := roundf(py + top_h + (10.0 if not is_large else 14.0))
+	var gy0 := roundf(py + top_h + sec_gap + tray_pad)
 	var cap := pockets.capacity if pockets != null else 20
 	for i in range(cap):
 		var col_i := i % 10
 		var row_i := i / 10
 		_slot_rects.append(Rect2(gx0 + float(col_i) * (cell + gap), gy0 + float(row_i) * (cell + gap), cell, cell))
 
-	_bells_bar_rect = Rect2(roundf(px + pad), roundf(py + ph - bot_h - (4.0 if not is_large else 8.0)), 170.0 if _is_compact else (204.0 if not is_large else 234.0), bot_h - 4.0)
+	# Align Bells purse module strictly to the exact left edge of the recessed LCD tray!
+	var footer_h := bot_h - M.SP_4
+	_bells_bar_rect = Rect2(tray_left, roundf(py + ph - pad - footer_h), 172.0 if _is_compact else (204.0 if not is_large else 236.0), footer_h)
 
 
 func _open_slot_popover(slot_idx: int) -> void:
@@ -340,9 +346,9 @@ func _open_slot_popover(slot_idx: int) -> void:
 		_popover_actions.append({"id": "drop", "label": "放下"})
 
 	var sr: Rect2 = _slot_rects[slot_idx]
-	var pop_w := 124.0 if _is_compact else 142.0
-	var pill_h := 26.0 if _is_compact else 30.0
-	var pill_gap := 5.0 if _is_compact else 6.0
+	var pop_w := 128.0 if _is_compact else 144.0
+	var pill_h := M.H_KEY_SM if _is_compact else M.H_KEY_MD
+	var pill_gap := M.SP_4
 	var pop_h := float(_popover_actions.size()) * pill_h + float(maxi(0, _popover_actions.size() - 1)) * pill_gap
 	var px := sr.end.x + 8.0
 	if px + pop_w > size.x - 8.0:
@@ -738,13 +744,14 @@ func _draw() -> void:
 
 	# Engraved horizontal chassis groove under header
 	var groove_y := roundf(_panel_rect.position.y + _top_h)
-	M.draw_engraved_groove(self, _panel_rect.position.x + 10.0, groove_y, _panel_rect.size.x - 20.0)
+	M.draw_engraved_groove(self, _panel_rect.position.x + _pad, groove_y, _panel_rect.size.x - _pad * 2.0)
 
 	# Deeply Recessed Dot-Matrix LCD Bay holding the 10-column Pocket Matrix
 	if not _slot_rects.is_empty():
 		var first_r := _slot_rects[0]
 		var last_r := _slot_rects[_slot_rects.size() - 1]
-		var tray_pad := 6.0 if _is_compact else 8.0
+		var rows_d := maxi(2, _slot_rects.size() / 10)
+		var tray_pad := M.SP_4 if (_is_compact and rows_d >= 4) else M.SP_8
 		var lcd_r := Rect2(first_r.position - Vector2(tray_pad, tray_pad), (last_r.end - first_r.position) + Vector2(tray_pad * 2.0, tray_pad * 2.0))
 		M.draw_lcd_screen(self, lcd_r, false, true)
 
@@ -834,15 +841,12 @@ func _draw() -> void:
 		var cap := maxi(1, pockets.capacity)
 		var cap_s := "%d / %d" % [used, cap]
 		var cap_w := M.measure_text_px(cap_s, 12)
-		var cap_x := roundf(_panel_rect.end.x - pad - cap_w)
+		var right_rail := _close_btn.position.x + _close_btn.size.x
+		var cap_x := roundf(right_rail - cap_w)
 		M.draw_text(self, f, Vector2(cap_x, bl_y), cap_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK)
 		if not _is_compact:
-			var meter_r := Rect2(roundf(cap_x - 104.0), roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y - 14.0) * 0.5), 94.0, 14.0)
+			var meter_r := Rect2(roundf(cap_x - 96.0 - M.SP_8), roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y - 12.0) * 0.5), 96.0, 12.0)
 			M.draw_segmented_meter(self, meter_r, float(used) / float(cap), 10, M.COL_METER)
-			var hint_x := _bells_bar_rect.end.x + 10.0
-			var hint_w := meter_r.position.x - hint_x - 10.0
-			if hint_w >= 110.0:
-				M.draw_text(self, f, Vector2(hint_x, bl_y), M.fit_text_px("拖拽格子可移动 / 堆叠 / 互换", hint_w, 12), HORIZONTAL_ALIGNMENT_CENTER, hint_w, 12, M.COL_SCREEN_DIM)
 
 	# Floating Rounded Bouncy Action Pills matching IsleContextMenu (130ms pop-in!)
 	if _popover_open:

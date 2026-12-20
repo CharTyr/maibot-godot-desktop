@@ -71,6 +71,28 @@ const TIER_TINY: int = 0
 const TIER_WIDE_SHORT: int = 1
 const TIER_DESKTOP: int = 2
 
+## 4px Base Spacing System & Proximity Hierarchy (intra-group < inter-group < section < screen):
+##   SP_4  (4px)  : Micro gap (icon-to-label, tightly bound pill pairs, 8-dir stepper)
+##   SP_8  (8px)  : Intra-group gap (sibling buttons in one functional cluster, compact margin)
+##   SP_12 (12px) : Inter-group gap / Compact panel padding / Destructive & exit quarantine detent
+##   SP_16 (16px) : Desktop panel padding / Major functional group or split-pane gutter
+##   SP_24 (24px) : Section separation (distinct settings / inspector sections)
+##   SP_32 (32px) : Desktop macro section separation / dual-page spread margin
+##   SP_48 (48px) : Standard desktop module header height & hero display rhythm
+const SP_4: float = 4.0
+const SP_8: float = 8.0
+const SP_12: float = 12.0
+const SP_16: float = 16.0
+const SP_20: float = 20.0
+const SP_24: float = 24.0
+const SP_32: float = 32.0
+const SP_48: float = 48.0
+
+## Standardized 4px-aligned tactile keycap heights (eliminates mixed 21/22/26/30/34px rows):
+const H_KEY_SM: float = 24.0
+const H_KEY_MD: float = 28.0
+const H_KEY_LG: float = 36.0
+
 
 static func ui_tier(vs: Vector2) -> int:
 	if vs.x <= 580.0:
@@ -1162,27 +1184,27 @@ static func draw_segmented_meter(ci: CanvasItem, r: Rect2, frac: float, segments
 
 
 static func draw_module_header(ci: CanvasItem, panel_r: Rect2, title: String, font: Font, is_compact: bool, right_limit_x: float, show_rainbow: bool = true, show_vents: bool = true) -> float:
-	var pad := 10.0 if is_compact else 16.0
-	var header_h := 36.0 if is_compact else 50.0
+	var pad := SP_12 if is_compact else SP_16
+	var header_h := 36.0 if is_compact else SP_48
 	var x := roundf(panel_r.position.x + pad)
 	var y_mid := roundf(panel_r.position.y + header_h * 0.5)
 	if show_rainbow:
 		var eh := 10.0 if is_compact else 14.0
 		var ew := draw_rainbow_emblem(ci, Vector2(x, roundf(y_mid - (eh + 4.0) * 0.5)), eh)
-		x += ew + (6.0 if is_compact else 10.0)
+		x += ew + SP_8
 	if font != null and not title.is_empty():
-		var avail_w := maxf(40.0, right_limit_x - x - 12.0)
+		var avail_w := maxf(40.0, right_limit_x - x - SP_12)
 		var fsz := 24 if (not is_compact and measure_text_px(title, 24) <= avail_w) else 12
 		var use_f := get_bold_font() if fsz >= 24 else get_body_font()
 		var disp_title := fit_text_px(title, avail_w, fsz)
 		var ty := text_baseline_y(panel_r.position.y, header_h, fsz)
 		draw_text(ci, use_f, Vector2(x, ty), disp_title, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, COL_INK_DEEP, true)
-		x += measure_text_px(disp_title, fsz) + 12.0
+		x += measure_text_px(disp_title, fsz) + SP_12
 	if show_vents and not is_compact and right_limit_x - x >= 44.0:
-		draw_vent_louvers(ci, right_limit_x - 10.0, roundf(y_mid - 6.0), 6, 12.0)
+		draw_vent_louvers(ci, right_limit_x - SP_12, roundf(y_mid - 6.0), 6, 12.0)
 	var groove_y := roundf(panel_r.position.y + header_h)
-	draw_engraved_groove(ci, panel_r.position.x + 10.0, groove_y, panel_r.size.x - 20.0)
-	return groove_y + 8.0
+	draw_engraved_groove(ci, panel_r.position.x + pad, groove_y, panel_r.size.x - pad * 2.0)
+	return groove_y + SP_8
 
 
 static func draw_slot_keytile(ci: CanvasItem, r: Rect2, selected: bool = false, equipped: bool = false, hovered: bool = false, occupied: bool = false) -> Rect2:
@@ -1553,9 +1575,9 @@ static func draw_icon_keycap(
 
 	var f := get_body_font()
 	var tex_l: ImageTexture = get_duotone_icon(icon_name, 12, muted, p_ov, a_ov) if not icon_name.is_empty() else null
-	var gap_px := 5.0 if face.size.x < 64.0 else 6.0
+	var gap_px := SP_4
 	var ic_gap := (12.0 + gap_px) if tex_l != null else 0.0
-	var side_pad := 6.0 if face.size.x < 60.0 else 9.0
+	var side_pad := SP_4 if face.size.x < 56.0 else SP_8
 	var clean_lbl := fit_text_px(label, maxf(12.0, face.size.x - ic_gap - side_pad * 2.0), 12)
 	var tw := measure_text_px(clean_lbl, 12)
 	var sx := roundf(face.position.x + maxf(side_pad, (face.size.x - (ic_gap + tw)) * 0.5))
@@ -1764,9 +1786,9 @@ static func draw_badge_pill(
 	var h := roundf(r.size.y)
 	_draw_round_box(ci, Rect2(x, y, w, h), bg_col, border_col, 1, int(roundf(h * 0.48)))
 	var ic: ImageTexture = get_duotone_icon(icon_name, 12, false) if not icon_name.is_empty() else null
-	var gap_px := 5.0 if w < 64.0 else 6.0
+	var gap_px := SP_4
 	var ic_gap := (12.0 + gap_px) if ic != null else 0.0
-	var side_pad := 8.0 if w < 64.0 else (10.0 if centered else 13.0)
+	var side_pad := SP_8 if (w < 64.0 or centered) else SP_12
 	var f := get_body_font()
 	var clean_t := fit_text_px(text, maxf(8.0, w - ic_gap - side_pad * 2.0), 12)
 	var tw := measure_text_px(clean_t, 12)

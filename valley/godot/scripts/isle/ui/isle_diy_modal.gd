@@ -227,17 +227,17 @@ func _compute_layout() -> void:
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var pad := 10.0 if _tier != M.TIER_DESKTOP else (12.0 if vs.x < 850.0 else 16.0)
-	var hdr_h := 24.0 if _tier != M.TIER_DESKTOP else 26.0
-	var close_w := 26.0 if is_tiny else 28.0
+	var pad := M.SP_12 if (_tier != M.TIER_DESKTOP or vs.x < 850.0) else M.SP_16
+	var hdr_h := M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD
+	var close_w := 24.0 if is_tiny else 28.0
 	_close_rect = Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h)
 	var filt_w := 28.0 if is_tiny else 60.0
-	_filter_rect = Rect2(_close_rect.position.x - filt_w - 6.0, py + pad, filt_w, hdr_h)
+	_filter_rect = Rect2(_close_rect.position.x - filt_w - M.SP_8, py + pad, filt_w, hdr_h)
 
 	_tab_rects.clear()
-	var ty := py + pad + hdr_h + 6.0
-	var th := 22.0 if _tier != M.TIER_DESKTOP else 24.0
-	var tab_gap := 4.0 if is_tiny else 5.0
+	var ty := py + pad + hdr_h + M.SP_8
+	var th := M.H_KEY_SM
+	var tab_gap := M.SP_4
 	var inner_w := pw - pad * 2.0
 	var n_tabs := CAT_TABS.size()
 	var tw := floorf((inner_w - tab_gap * float(n_tabs - 1)) / float(n_tabs))
@@ -247,25 +247,26 @@ func _compute_layout() -> void:
 		_tab_rects.append(Rect2(tx, ty, cur_tw, th))
 		tx += cur_tw + tab_gap
 
-	var body_y := ty + th + 6.0
+	var body_y := ty + th + M.SP_8
 	var body_h := py + ph - pad - body_y
-	var split_gap := 8.0 if is_tiny else 10.0
-	var left_w := 264.0 if is_tiny else (326.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.54))
+	var split_gap := M.SP_12 if _tier != M.TIER_DESKTOP else M.SP_16
+	var left_w := 260.0 if is_tiny else (324.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.54))
 	var right_x := px + pad + left_w + split_gap
 	var right_w := px + pw - pad - right_x
 
-	# Left paginated grid (zero cramped scrollbar!)
+	# Left paginated grid (intra-grid gap 4/8 < split_gap 12/16!)
 	_card_rects.clear()
 	var cols := 3 if is_tiny else 4
 	var rows_vis := 3
 	var per_page := cols * rows_vis
-	var gap := 5.0 if _tier != M.TIER_DESKTOP else 6.0
-	var pag_h := 22.0 if _tier != M.TIER_DESKTOP else 24.0
-	var inner_x := px + pad + 7.0
-	var inner_y := body_y + 7.0
-	var grid_w := left_w - 14.0
+	var gap := M.SP_4 if _tier != M.TIER_DESKTOP else M.SP_8
+	var pag_h := 20.0 if _tier != M.TIER_DESKTOP else M.H_KEY_SM
+	var inner_pad := M.SP_8
+	var inner_x := px + pad + inner_pad
+	var inner_y := body_y + inner_pad
+	var grid_w := left_w - inner_pad * 2.0
 	var cw := floorf((grid_w - gap * float(cols - 1)) / float(cols))
-	var ch := floorf((body_h - 14.0 - pag_h - 6.0 - gap * float(rows_vis - 1)) / float(rows_vis))
+	var ch := floorf((body_h - inner_pad * 2.0 - pag_h - M.SP_8 - gap * float(rows_vis - 1)) / float(rows_vis))
 
 	if _cat_filter == "customize":
 		var clist := _customizable_pocket_slots()
@@ -287,8 +288,9 @@ func _compute_layout() -> void:
 			var rec := list[s0 + k]
 			_card_rects.append({"rect": Rect2(inner_x + float(c_i) * (cw + gap), inner_y + float(r_i) * (ch + gap), cw, ch), "recipe_id": String(rec["id"])})
 
-	var cta_h := 26.0 if _tier != M.TIER_DESKTOP else 30.0
-	_craft_btn_rect = Rect2(right_x + 10.0, body_y + body_h - cta_h - 8.0, right_w - 20.0, cta_h)
+	var r_in_pad := M.SP_8 if is_tiny else M.SP_12
+	var cta_h := M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD
+	_craft_btn_rect = Rect2(right_x + r_in_pad, body_y + body_h - cta_h - M.SP_8, right_w - r_in_pad * 2.0, cta_h)
 
 	_batch_rects.clear()
 	_swatch_rects.clear()
@@ -296,23 +298,23 @@ func _compute_layout() -> void:
 		if _selected_cust_slot >= 0 and pockets != null and not pockets.get_slot(_selected_cust_slot).is_empty():
 			var sd := pockets.get_slot(_selected_cust_slot)
 			var vars := IsleCustomizationScript.get_variants_for_item(String(sd.get("id", "")), db, catalog)
-			var sw_sz := 26.0 if _tier != M.TIER_DESKTOP else 30.0
-			var sw_gap := 6.0
+			var sw_sz := M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD
+			var sw_gap := M.SP_8
 			var pbox_h := 48.0 if _tier != M.TIER_DESKTOP else 56.0
-			var sw_y := body_y + 10.0 + pbox_h + 30.0
-			var max_cols := maxi(1, int(floor((right_w - 20.0 + sw_gap) / (sw_sz + sw_gap))))
+			var sw_y := body_y + M.SP_12 + pbox_h + 28.0
+			var max_cols := maxi(1, int(floor((right_w - r_in_pad * 2.0 + sw_gap) / (sw_sz + sw_gap))))
 			for vi in range(vars.size()):
 				var vr := vi / max_cols; var vc := vi % max_cols
 				_swatch_rects.append({
 					"variant": vars[vi],
-					"rect": Rect2(right_x + 10.0 + float(vc) * (sw_sz + sw_gap), sw_y + float(vr) * (sw_sz + sw_gap), sw_sz, sw_sz),
+					"rect": Rect2(right_x + r_in_pad + float(vc) * (sw_sz + sw_gap), sw_y + float(vr) * (sw_sz + sw_gap), sw_sz, sw_sz),
 				})
 	else:
-		var bw := floorf((right_w - 20.0 - 16.0) / 5.0)
-		var bh := 22.0 if _tier != M.TIER_DESKTOP else 24.0
-		var by := _craft_btn_rect.position.y - bh - 5.0
+		var bw := floorf((right_w - r_in_pad * 2.0 - M.SP_4 * 4.0) / 5.0)
+		var bh := M.H_KEY_SM
+		var by := _craft_btn_rect.position.y - bh - M.SP_4
 		for bi in range(5):
-			_batch_rects.append(Rect2(right_x + 10.0 + float(bi) * (bw + 4.0), by, bw, bh))
+			_batch_rects.append(Rect2(right_x + r_in_pad + float(bi) * (bw + M.SP_4), by, bw, bh))
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -444,7 +446,7 @@ func _draw() -> void:
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
 	var is_tiny := (_tier == M.TIER_TINY)
-	var pad := 10.0 if _tier != M.TIER_DESKTOP else (12.0 if size.x < 850.0 else 16.0)
+	var pad := M.SP_12 if (_tier != M.TIER_DESKTOP or size.x < 850.0) else M.SP_16
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 	var pw := _panel_rect.size.x
@@ -452,10 +454,10 @@ func _draw() -> void:
 
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
 	var title: String = "料理灶台" if station_mode == "stove" else ("工作台工坊" if at_workbench else "配方手帐")
-	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, _close_rect.size.y, 12)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(px + pad + 24.0, M.text_baseline_y(py + pad, _close_rect.size.y, 12)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	var cnt_s := "%d/%d" % [diy.learned_recipes.size(), db.recipes.size()]
-	var cnt_w := clampf(M.measure_text_px(cnt_s, 12) + 46.0, 74.0, 118.0)
-	var cnt_right := (_filter_rect.position.x if _cat_filter != "customize" else _close_rect.position.x) - 6.0
+	var cnt_w := clampf(M.measure_text_px(cnt_s, 12) + 44.0, 72.0, 116.0)
+	var cnt_right := (_filter_rect.position.x if _cat_filter != "customize" else _close_rect.position.x) - M.SP_8
 	M.draw_badge_pill(self, Rect2(cnt_right - cnt_w, py + pad + 1.0, cnt_w, _close_rect.size.y - 2.0), "diy_card", cnt_s)
 
 	if _cat_filter != "customize":
@@ -470,11 +472,11 @@ func _draw() -> void:
 		var tk := "tab_%d" % ti
 		M.draw_icon_keycap(self, _tab_rects[ti], String(CAT_TABS[ti]["icon"]), tlbl, tone, _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
-	var body_y := _tab_rects[0].end.y + 6.0
+	var body_y := _tab_rects[0].end.y + M.SP_8
 	var body_h := py + ph - pad - body_y
-	var split_gap := 8.0 if is_tiny else 10.0
+	var split_gap := M.SP_12 if _tier != M.TIER_DESKTOP else M.SP_16
 	var inner_w := pw - pad * 2.0
-	var left_w := 264.0 if is_tiny else (326.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.54))
+	var left_w := 260.0 if is_tiny else (324.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.54))
 	var left_r := Rect2(px + pad, body_y, left_w, body_h)
 	M.draw_lcd_screen(self, left_r, false, true)
 	var right_x := left_r.end.x + split_gap
@@ -483,8 +485,8 @@ func _draw() -> void:
 
 	var cols := 3 if is_tiny else 4
 	var per_page := cols * 3
-	var pag_h := 20.0 if _tier != M.TIER_DESKTOP else 22.0
-	var pag_r := Rect2(left_r.position.x + 7.0, left_r.end.y - pag_h - 5.0, left_r.size.x - 14.0, pag_h)
+	var pag_h := 20.0 if _tier != M.TIER_DESKTOP else M.H_KEY_SM
+	var pag_r := Rect2(left_r.position.x + M.SP_8, left_r.end.y - pag_h - M.SP_4, left_r.size.x - M.SP_16, pag_h)
 
 	if _cat_filter == "customize":
 		_draw_customize_mode(f, left_r, right_r, pag_r, per_page)

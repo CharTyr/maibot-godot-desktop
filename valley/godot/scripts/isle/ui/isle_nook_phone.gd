@@ -280,44 +280,42 @@ func _compute_layout() -> void:
 	if vs.y >= 600.0 and vs.x >= 800.0:
 		# Generous Unscaled Desktop Clamshell (e.g. 1320x828 unscaled)
 		total_h = clampf(roundf(vs.y - 56.0), 500.0, 560.0)
-		hinge_h = 18.0
+		hinge_h = 16.0
 		pw = clampf(roundf(total_h * 0.80), 400.0, minf(448.0, vs.x - 40.0))
-		_bezel_x = 34.0
+		_bezel_x = 32.0
 		hinge_over = 4.0
-		top_pad_t = 18.0
-		top_pad_b = 14.0
-		bot_pad_t = 14.0
+		top_pad_t = 16.0
+		top_pad_b = 12.0
+		bot_pad_t = 12.0
 		pill_h = 28.0
-		pill_gap_top = 10.0
-		pill_gap_bot = 10.0
+		pill_gap_top = 8.0
+		pill_gap_bot = 12.0
 	elif vs.y >= 396.0:
 		# Primary 2x Pixel Desktop Clamshell (660x414 @ 1320x828 & 800x500!)
-		# True 1:1 halves: top_h=180, hinge=14, bot_h=180 -> 362x374 with 20px breathing air top & bottom!
 		total_h = clampf(roundf(vs.y - 40.0), 360.0, 424.0)
-		hinge_h = 14.0
-		pw = clampf(roundf(total_h * 0.96), 354.0, minf(384.0, vs.x - 24.0))
-		_bezel_x = 26.0
-		hinge_over = 2.0
-		top_pad_t = 10.0
-		top_pad_b = 9.0
-		bot_pad_t = 9.0
-		pill_h = 22.0
-		pill_gap_top = 6.0
-		pill_gap_bot = 7.0
+		hinge_h = 16.0
+		pw = clampf(roundf(total_h * 0.96), 356.0, minf(384.0, vs.x - 24.0))
+		_bezel_x = 24.0
+		hinge_over = 4.0
+		top_pad_t = 12.0
+		top_pad_b = 8.0
+		bot_pad_t = 8.0
+		pill_h = 24.0
+		pill_gap_top = 8.0
+		pill_gap_bot = 8.0
 	else:
 		# Compact Short-Viewport Clamshell (640x360 @ 1080p/720p & 540x360!)
-		# True 1:1 halves: top_h=164, hinge=12, bot_h=164 -> 346x340 (upper LCD 302x148, ZERO squishing!)
-		total_h = clampf(roundf(vs.y - 20.0), 288.0, 340.0)
+		total_h = clampf(roundf(vs.y - 16.0), 288.0, 344.0)
 		hinge_h = 12.0
 		pw = clampf(roundf(total_h * 1.02), 336.0, minf(356.0, vs.x - 16.0))
-		_bezel_x = 22.0
-		hinge_over = 2.0
+		_bezel_x = 24.0
+		hinge_over = 4.0
 		top_pad_t = 8.0
 		top_pad_b = 8.0
 		bot_pad_t = 8.0
-		pill_h = 21.0
-		pill_gap_top = 5.0
-		pill_gap_bot = 6.0
+		pill_h = 20.0
+		pill_gap_top = 4.0
+		pill_gap_bot = 8.0
 
 	var top_h := floorf((total_h - hinge_h) * 0.5)
 	var bot_h := total_h - hinge_h - top_h
@@ -333,27 +331,28 @@ func _compute_layout() -> void:
 	var lcd_w := roundf(pw - _bezel_x * 2.0)
 	var lcd_x := roundf(px + (pw - lcd_w) * 0.5)
 	_top_lcd = Rect2(lcd_x, py + top_pad_t, lcd_w, maxf(96.0, top_h - top_pad_t - top_pad_b))
-	var bot_lcd_h := maxf(106.0, bot_h - bot_pad_t - pill_gap_top - pill_h - pill_gap_bot)
+	var bot_lcd_h := maxf(104.0, bot_h - bot_pad_t - pill_gap_top - pill_h - pill_gap_bot)
 	_bot_lcd = Rect2(lcd_x, _bot_shell.position.y + bot_pad_t, lcd_w, bot_lcd_h)
 
-	# Strictly disjoint, proportionally balanced bottom hardware micro-buttons
+	# Proximity Grouping on Bottom Hardware Deck: [印记 + 静音] quick pair (4px intra-gap) vs [合上] exit (12px inter-group gap!)
 	var py_b := roundf(_bot_lcd.end.y + pill_gap_top)
-	var p_gap := 6.0
-	var close_w := 74.0 if lcd_w >= 310.0 else 68.0
-	var rem_w := lcd_w - close_w - p_gap * 2.0
+	var intra_p_gap := M.SP_4
+	var exit_p_gap := M.SP_12
+	var close_w := 76.0 if lcd_w >= 310.0 else 68.0
+	var rem_w := lcd_w - close_w - intra_p_gap - exit_p_gap
 	var miles_w := floorf(rem_w * 0.46)
 	var mute_w := rem_w - miles_w
 	_pill_miles_rect = Rect2(lcd_x, py_b, miles_w, pill_h)
-	_pill_mute_rect = Rect2(lcd_x + miles_w + p_gap, py_b, mute_w, pill_h)
+	_pill_mute_rect = Rect2(lcd_x + miles_w + intra_p_gap, py_b, mute_w, pill_h)
 	_pill_close_rect = Rect2(lcd_x + lcd_w - close_w, py_b, close_w, pill_h)
 
-	# Airy 4x2 Touch-Screen App Grid (8 apps/page w/ symmetric vertical/horizontal breathing air + tactile ● ○ page strip!)
+	# Airy 4x2 Touch-Screen App Grid (4px micro-margins, clear separation from page indicator strip!)
 	_app_rects.clear()
-	var pager_h := 14.0
-	var pager_bot := 4.0 if _bot_lcd.size.y >= 130.0 else 3.0
-	var pager_gap := 3.0 if _bot_lcd.size.y >= 130.0 else 2.0
-	var pad_x := 16.0 if _bot_lcd.size.x >= 300.0 else 12.0
-	var pad_top := 4.0 if _bot_lcd.size.y >= 130.0 else 3.0
+	var pager_h := 16.0
+	var pager_bot := M.SP_4
+	var pager_gap := M.SP_4
+	var pad_x := M.SP_16 if _bot_lcd.size.x >= 300.0 else M.SP_12
+	var pad_top := M.SP_4
 	var grid_h := maxf(84.0, _bot_lcd.size.y - pad_top - pager_h - pager_bot - pager_gap)
 	var cell_w := floorf((_bot_lcd.size.x - pad_x * 2.0) / float(GRID_COLS))
 	var cell_h := floorf(grid_h / float(GRID_ROWS))

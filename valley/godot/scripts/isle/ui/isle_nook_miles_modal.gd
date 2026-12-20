@@ -406,44 +406,47 @@ func _compute_layout() -> void:
 	_panel_rect = Rect2(px, py, pw, ph)
 	_split_two_pages = (pw >= 590.0 and ph >= 330.0)
 
-	var pad := 8.0 if tight_head else 10.0
-	var top_h := 34.0 if tight_head else 38.0
+	var pad := M.SP_8 if tight_head else M.SP_12
+	var top_h := 36.0 if tight_head else 40.0
 	var total_ready := nook_miles.count_claimable_total() if nook_miles != null else 0
 	var show_claim_all := total_ready > 0 and active_tab != "redeem"
 	_claim_all_btn.visible = show_claim_all
 
-	var btn_h := 24.0 if tight_head else 26.0
+	var btn_h := M.H_KEY_SM if tight_head else M.H_KEY_MD
 	var btn_y := roundf(py + (top_h - btn_h) * 0.5)
 	var use_narrow_head := (_is_compact or pw < 620.0)
+	var close_gap := M.SP_8 if use_narrow_head else M.SP_12
 	if tight_head:
 		_close_btn.icon_only = true
-		_close_btn.set_key_size(Vector2(26.0, btn_h))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 26.0), btn_y)
+		_close_btn.set_key_size(Vector2(24.0, btn_h))
+		_close_btn.position = Vector2(roundf(px + pw - pad - 24.0), btn_y)
 		var ca_lbl_s := "全盖" if use_narrow_head else "顺手全盖"
 		_claim_all_btn.display_label = ca_lbl_s
-		var ca_ws := 58.0 if use_narrow_head else 84.0
+		var ca_ws := 56.0 if use_narrow_head else 84.0
 		_claim_all_btn.set_key_size(Vector2(ca_ws, btn_h))
-		_claim_all_btn.position = Vector2(roundf(_close_btn.position.x - ca_ws - 5.0), btn_y)
+		_claim_all_btn.position = Vector2(roundf(_close_btn.position.x - ca_ws - close_gap), btn_y)
 	else:
 		_close_btn.icon_only = true
 		_close_btn.set_key_size(Vector2(28.0, btn_h))
 		_close_btn.position = Vector2(roundf(px + pw - pad - 28.0), btn_y)
 		var ca_lbl := "全盖" if use_narrow_head else "顺手全盖"
 		_claim_all_btn.display_label = ca_lbl
-		var ca_w := 62.0 if use_narrow_head else 84.0
+		var ca_w := 60.0 if use_narrow_head else 84.0
 		_claim_all_btn.set_key_size(Vector2(ca_w, btn_h))
-		_claim_all_btn.position = Vector2(roundf(_close_btn.position.x - ca_w - 5.0), btn_y)
+		_claim_all_btn.position = Vector2(roundf(_close_btn.position.x - ca_w - close_gap), btn_y)
 
 	var miles_disp := roundi(_display_miles)
 	var ms := "%s 里" % IsleWalletScript.format_number(miles_disp)
 	var mw := M.measure_text_px(ms, 12)
+	var odo_w := roundf(mw + 28.0)
+	var odo_gap := M.SP_8 if _claim_all_btn.visible else close_gap
 	var right_anchor := _claim_all_btn.position.x if _claim_all_btn.visible else _close_btn.position.x
 	var odo_h := btn_h
-	_odometer_rect = Rect2(roundf(right_anchor - mw - 33.0), btn_y, mw + 28.0, odo_h)
+	_odometer_rect = Rect2(roundf(right_anchor - odo_w - odo_gap), btn_y, odo_w, odo_h)
 
-	# 3 Cartridge Bookmark Tabs
+	# 3 Cartridge Bookmark Tabs (strict 4px intra-group tab spacing!)
 	_tab_rects.clear()
-	var tab_x := roundf(px + pad + (62.0 if _is_compact else 88.0))
+	var tab_x := roundf(px + pad + (64.0 if _is_compact else 88.0))
 	var tab_h := btn_h
 	var is_arr := nook_miles != null and nook_miles.is_arrival_guide_active()
 	var tab_defs: Array[Dictionary] = [
@@ -454,12 +457,12 @@ func _compute_layout() -> void:
 	for td in tab_defs:
 		var lbl_s := String(td["label"])
 		var has_l := bool(td["led"])
-		var tw := M.measure_text_px(lbl_s, 12) + (23.0 if has_l else 15.0) + (0.0 if use_narrow_head else 14.0)
+		var tw := M.measure_text_px(lbl_s, 12) + (24.0 if has_l else 16.0) + (0.0 if use_narrow_head else 12.0)
 		var tr := Rect2(tab_x, btn_y, roundf(tw), tab_h)
 		_tab_rects.append(tr)
-		tab_x += tr.size.x + (4.0 if use_narrow_head else 5.0)
+		tab_x += tr.size.x + M.SP_4
 
-	var body_y := roundf(py + top_h + 6.0)
+	var body_y := roundf(py + top_h + M.SP_8)
 	_spread_rect = Rect2(roundf(px + pad), body_y, roundf(pw - pad * 2.0), roundf(py + ph - pad - body_y))
 
 	if _split_two_pages:
@@ -643,7 +646,7 @@ func _draw() -> void:
 	# Header: Rainbow emblem + "生活印记" title + engraved groove
 	var tight_head := (_is_compact or _is_short_vp)
 	var use_narrow_head := (_is_compact or _panel_rect.size.x < 620.0)
-	var pad := 8.0 if tight_head else 10.0
+	var pad := M.SP_8 if tight_head else M.SP_12
 	var top_h := 34.0 if tight_head else 38.0
 	var hx := roundf(_panel_rect.position.x + pad)
 	var hy_mid := roundf(_panel_rect.position.y + top_h * 0.5)

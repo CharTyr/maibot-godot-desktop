@@ -1361,10 +1361,10 @@ func _draw() -> void:
 
 func _build_ui() -> void:
 	var pad_sb := StyleBoxEmpty.new()
-	pad_sb.content_margin_left = 10.0
-	pad_sb.content_margin_right = 10.0
-	pad_sb.content_margin_top = 10.0
-	pad_sb.content_margin_bottom = 10.0
+	pad_sb.content_margin_left = 12.0
+	pad_sb.content_margin_right = 12.0
+	pad_sb.content_margin_top = 12.0
+	pad_sb.content_margin_bottom = 12.0
 	add_theme_stylebox_override("panel", pad_sb)
 
 	_root_col = VBoxContainer.new()
@@ -1412,7 +1412,7 @@ func _build_ui() -> void:
 	# Left Column: Clean 3D Stage + Sleek Bottom Turntable Bar
 	_left_col = VBoxContainer.new()
 	_left_col.custom_minimum_size = Vector2(204, 0)
-	_left_col.add_theme_constant_override("separation", 5)
+	_left_col.add_theme_constant_override("separation", 8)
 	_body_row.add_child(_left_col)
 
 	view.own_world_3d = true
@@ -1437,7 +1437,7 @@ func _build_ui() -> void:
 	_left_col.add_child(_stage_frame)
 
 	_turn_row = HBoxContainer.new()
-	_turn_row.add_theme_constant_override("separation", 3)
+	_turn_row.add_theme_constant_override("separation", 4)
 	_left_col.add_child(_turn_row)
 	_btn_turn_l = MBtn.new("chevron_left", "向左转", "normal", Vector2(24, 24), true, "")
 	_btn_turn_l.pressed.connect(_rotate_step.bind(-1))
@@ -1457,7 +1457,7 @@ func _build_ui() -> void:
 	_right_col = VBoxContainer.new()
 	_right_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_right_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_right_col.add_theme_constant_override("separation", 5)
+	_right_col.add_theme_constant_override("separation", 8)
 	_body_row.add_child(_right_col)
 
 	_mode_row = HBoxContainer.new()
@@ -1480,7 +1480,7 @@ func _build_ui() -> void:
 
 	# --- Footer Row (Pixel Name Input + Dice + Feedback + Optional Legacy Buttons + Single Coral CTA) ---
 	_foot_row = HBoxContainer.new()
-	_foot_row.add_theme_constant_override("separation", 5)
+	_foot_row.add_theme_constant_override("separation", 8)
 	_root_col.add_child(_foot_row)
 
 	_name_lbl = Label.new()
@@ -1584,11 +1584,11 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 	add_theme_stylebox_override("panel", pad_sb)
 
 	if _root_col != null:
-		_root_col.add_theme_constant_override("separation", 6 if tier == 0 else (7 if tier == 1 else 10))
+		_root_col.add_theme_constant_override("separation", 8 if tier != 2 else 12)
 	if _top_row != null:
-		_top_row.add_theme_constant_override("separation", 3 if tier == 0 else (4 if tier == 1 else 6))
+		_top_row.add_theme_constant_override("separation", 4 if tier != 2 else 8)
 
-	var hdr_h := 24.0 if tier == 0 else (26.0 if tier == 1 else 30.0)
+	var hdr_h := 24.0 if tier == 0 else (24.0 if tier == 1 else 28.0)
 	if _title_spacer != null:
 		_title_spacer.custom_minimum_size = Vector2(88.0 if tier == 0 else 108.0, hdr_h)
 	var full_hdr := (tier == 2)
@@ -1609,15 +1609,15 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 		_btn_close.set_key_size(Vector2(26.0 if tier < 2 else 30.0, hdr_h))
 
 	if _body_row != null:
-		_body_row.add_theme_constant_override("separation", 6 if tier == 0 else (8 if tier == 1 else 12))
-	var left_w := 166.0 if panel_w < 580.0 else (210.0 if panel_w < 740.0 else 306.0)
+		_body_row.add_theme_constant_override("separation", 8 if tier == 0 else (12 if tier == 1 else 16))
+	var left_w := 168.0 if panel_w < 580.0 else (212.0 if panel_w < 740.0 else 304.0)
 	if _left_col != null:
 		_left_col.custom_minimum_size.x = left_w
-		_left_col.add_theme_constant_override("separation", 4 if _is_compact else 6)
+		_left_col.add_theme_constant_override("separation", 4 if _is_compact else 8)
 	if _stage_frame != null:
 		_stage_frame.custom_minimum_size = Vector2(120.0, 120.0) if _is_compact else Vector2(160.0, 160.0)
 
-	var turn_h := 22.0 if tier == 0 else (24.0 if tier == 1 else 28.0)
+	var turn_h := 24.0 if tier < 2 else 28.0
 	if _btn_turn_l != null:
 		_btn_turn_l.set_key_size(Vector2(22.0 if tier == 0 else 26.0, turn_h))
 	if _btn_turn != null:
@@ -1628,22 +1628,22 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 		_btn_pose.set_key_size(Vector2(48.0 if tier == 0 else (56.0 if tier == 1 else 68.0), turn_h))
 
 	if _right_col != null:
-		_right_col.add_theme_constant_override("separation", 4 if tier == 0 else (5 if tier == 1 else 7))
+		_right_col.add_theme_constant_override("separation", 4 if tier == 0 else 8)
 	if _mode_row != null:
-		_mode_row.add_theme_constant_override("separation", 3 if tier == 0 else (4 if tier == 1 else 6))
-	var tab_h := 22.0 if tier == 0 else (24.0 if tier == 1 else 28.0)
+		_mode_row.add_theme_constant_override("separation", 4)
+	var tab_h := 24.0 if tier < 2 else 28.0
 	for tb in _tab_btns:
 		tb.set_key_size(Vector2(56.0 if tier == 0 else (68.0 if tier == 1 else 84.0), tab_h))
 
-	var canvas_min := Vector2(200.0, 150.0) if tier == 0 else (Vector2(220.0, 176.0) if tier == 1 else Vector2(300.0, 240.0))
+	var canvas_min := Vector2(200.0, 148.0) if tier == 0 else (Vector2(220.0, 176.0) if tier == 1 else Vector2(300.0, 240.0))
 	if _style_canvas != null:
 		_style_canvas.custom_minimum_size = canvas_min
 	if _paint_page != null:
 		_paint_page.custom_minimum_size = canvas_min
 
-	var foot_h := 25.0 if tier == 0 else (26.0 if tier == 1 else 30.0)
+	var foot_h := 24.0 if tier < 2 else 28.0
 	if _foot_row != null:
-		_foot_row.add_theme_constant_override("separation", 4 if tier == 0 else (5 if tier == 1 else 8))
+		_foot_row.add_theme_constant_override("separation", 4 if tier == 0 else 8)
 	if name_input != null:
 		name_input.custom_minimum_size = Vector2(74.0 if tier == 0 else (92.0 if tier == 1 else 120.0), foot_h)
 	if _btn_rand_name != null:

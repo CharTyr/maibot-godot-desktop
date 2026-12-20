@@ -131,10 +131,10 @@ func _is_pixel_desktop() -> bool:
 
 func _compute_stamina_rect() -> Rect2:
 	var px_desk := _is_pixel_desktop()
-	var m := 8.0 if _is_compact else 16.0
+	var m := M.SP_8 if _is_compact else M.SP_16
 	var sx := maxf(m, _top_left_next_x)
-	var sw := 118.0 if px_desk else (96.0 if _is_compact else 156.0)
-	var sh := 24.0 if px_desk else (30.0 if _is_compact else 36.0)
+	var sw := 120.0 if px_desk else (96.0 if _is_compact else 156.0)
+	var sh := 24.0 if px_desk else (28.0 if _is_compact else 36.0)
 	return Rect2(roundf(sx), roundf(m), sw, sh)
 
 
@@ -163,13 +163,13 @@ func get_obstacle_rects() -> Array[Rect2]:
 		if _should_draw_minimap() and _minimap_rect.has_area():
 			out.append(_minimap_rect)
 	if not dialogue_open and clock != null:
-		var m := 8.0 if _is_compact else 16.0
+		var m := M.SP_8 if _is_compact else M.SP_16
 		if _is_pixel_desktop():
-			out.append(Rect2(m, roundf(size.y - m - 38.0), 124.0, 38.0))
+			out.append(Rect2(m, roundf(size.y - m - 40.0), 128.0, 40.0))
 		elif _is_compact:
-			out.append(Rect2(m, roundf(size.y - m - 30.0), 176.0, 30.0))
+			out.append(Rect2(m, roundf(size.y - m - 28.0), 176.0, 28.0))
 		else:
-			out.append(Rect2(m, roundf(size.y - m - 66.0), 214.0, 66.0))
+			out.append(Rect2(m, roundf(size.y - m - 64.0), 216.0, 64.0))
 	if _derby_pill_rect.has_area():
 		out.append(_derby_pill_rect)
 	if _sleep_pill_rect.has_area():
@@ -185,10 +185,10 @@ func get_obstacle_rects() -> Array[Rect2]:
 
 func compute_derby_pill_rect_for_size(vp_sz: Vector2) -> Rect2:
 	var compact := (vp_sz.x <= 760.0 or vp_sz.y <= 480.0)
-	var m := 8.0 if compact else 16.0
+	var m := M.SP_8 if compact else M.SP_16
 	var dp_w := 148.0 if compact else 196.0
-	var dp_h := 26.0 if compact else 30.0
-	return Rect2(roundf((vp_sz.x - dp_w) * 0.5), m + 2.0, dp_w, dp_h)
+	var dp_h := 28.0 if compact else 32.0
+	return Rect2(roundf((vp_sz.x - dp_w) * 0.5), m, dp_w, dp_h)
 
 
 func get_top_left_layout_audit() -> Dictionary:
@@ -485,72 +485,99 @@ func _layout_controls() -> void:
 	_last_layout_size = vs
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
 	var px_desk := _is_pixel_desktop()
-	var m := 8.0 if _is_compact else 16.0
+	var m := M.SP_8 if _is_compact else M.SP_16
 
 	var phone_unlocked := onboarding == null or onboarding.phone_unlocked
 	_phone_btn.visible = phone_unlocked and not modal_blocking and not dialogue_open
-	var in_h := 24.0 if px_desk else (30.0 if _is_compact else 36.0)
+	var in_h := M.H_KEY_SM if px_desk else (M.H_KEY_MD if _is_compact else M.H_KEY_LG)
 	var sq_w := in_h
+	var pill_w := 56.0 if px_desk else (sq_w if _is_compact else 68.0)
 	var in_y := roundf(m)
-	_phone_btn.set_key_size(Vector2(sq_w, in_h))
-	_phone_btn.position = Vector2(roundf(m), in_y)
+	var gap_intra := M.SP_4 if (px_desk or _is_compact) else M.SP_8
+	var gap_group := M.SP_12 if (px_desk or _is_compact) else M.SP_16
 
-	# Icon-first indoor quick pills OR outdoor RimWorld free-camera recenter icon key!
-	var show_in := in_interior and not modal_blocking and not dialogue_open
-	var gap_tl := 4.0 if px_desk else (6.0 if _is_compact else 8.0)
-	var in_x := (_phone_btn.position.x + _phone_btn.size.x + gap_tl) if _phone_btn.visible else roundf(m)
-	_recenter_btn.visible = (not in_interior) and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and not modal_blocking and not dialogue_open
-	if _recenter_btn.visible:
-		_recenter_btn.icon_only = true
-		_recenter_btn.set_key_size(Vector2(sq_w, in_h))
-		_recenter_btn.position = Vector2(roundf(in_x), in_y)
-		in_x = _recenter_btn.position.x + _recenter_btn.size.x + gap_tl
-	_decor_btn.visible = show_in and interior_editable
-	if _decor_btn.visible:
-		_decor_btn.icon_only = _is_compact and not px_desk
-		_decor_btn.display_label = "" if (_is_compact and not px_desk) else "布置"
-		_decor_btn.set_key_size(Vector2(54.0 if px_desk else (30.0 if _is_compact else 66.0), in_h))
-		_decor_btn.position = Vector2(roundf(in_x), in_y)
-		in_x = _decor_btn.position.x + _decor_btn.size.x + gap_tl
-	_storage_btn.visible = show_in and interior_editable and home_stage >= 1
-	if _storage_btn.visible:
-		_storage_btn.icon_only = _is_compact and not px_desk
-		_storage_btn.display_label = "" if (_is_compact and not px_desk) else "仓库"
-		_storage_btn.set_key_size(Vector2(54.0 if px_desk else (30.0 if _is_compact else 66.0), in_h))
-		_storage_btn.position = Vector2(roundf(in_x), in_y)
-		in_x = _storage_btn.position.x + _storage_btn.size.x + gap_tl
-	_room_light_btn.visible = show_in and interior_editable
-	if _room_light_btn.visible:
-		_room_light_btn.icon_only = _is_compact and not px_desk
-		_room_light_btn.display_label = "" if (_is_compact and not px_desk) else ("关灯" if room_light_on else "开灯")
-		_room_light_btn.tone = "mint" if room_light_on else "normal"
-		_room_light_btn.set_key_size(Vector2(54.0 if px_desk else (30.0 if _is_compact else 66.0), in_h))
-		_room_light_btn.position = Vector2(roundf(in_x), in_y)
-		in_x = _room_light_btn.position.x + _room_light_btn.size.x + gap_tl
-	_exit_in_btn.visible = show_in
-	if _exit_in_btn.visible:
-		_exit_in_btn.icon_only = true
-		_exit_in_btn.display_label = ""
-		_exit_in_btn.set_key_size(Vector2(sq_w, in_h))
-		_exit_in_btn.position = Vector2(roundf(in_x), in_y)
-		in_x = _exit_in_btn.position.x + _exit_in_btn.size.x + gap_tl
+	# Group 1 (System & Meta Anchor): [掌机] + [设置] + [状态] stay fixed indoors & outdoors (Nintendo muscle-memory rule!)
+	var in_x := roundf(m)
+	var has_sys_group := false
+	_phone_btn.set_key_size(Vector2(sq_w, in_h))
+	_phone_btn.position = Vector2(in_x, in_y)
+	if _phone_btn.visible:
+		in_x = _phone_btn.position.x + _phone_btn.size.x + gap_intra
+		has_sys_group = true
 	_settings_btn.visible = phone_unlocked and not modal_blocking and not dialogue_open
 	if _settings_btn.visible:
 		_settings_btn.icon_only = true
 		_settings_btn.display_label = ""
 		_settings_btn.set_key_size(Vector2(sq_w, in_h))
 		_settings_btn.position = Vector2(roundf(in_x), in_y)
-		in_x = _settings_btn.position.x + _settings_btn.size.x + gap_tl
-	# Save management now lives inside the NookPhone handheld menu ("存档") to keep top-left HUD uncluttered.
+		in_x = _settings_btn.position.x + _settings_btn.size.x + gap_intra
+		has_sys_group = true
 	_saves_btn.visible = false
 	book_btn.visible = book_enabled and _settings_btn.visible
 	if book_btn.visible:
 		book_btn.icon_only = _is_compact and not px_desk
-		book_btn.set_key_size(Vector2(54.0 if px_desk else (30.0 if _is_compact else 74.0), in_h))
+		book_btn.set_key_size(Vector2(56.0 if px_desk else (sq_w if _is_compact else 72.0), in_h))
 		book_btn.position = Vector2(roundf(in_x), in_y)
-		in_x += book_btn.size.x + gap_tl
+		in_x = book_btn.position.x + book_btn.size.x + gap_intra
+		has_sys_group = true
+	if has_sys_group:
+		in_x = in_x - gap_intra + gap_group
+
+	# Group 2 (Spatial / Room Context): Outdoor [镜头居中] OR Indoor [布置 + 仓库 + 关灯] + 12/16px quarantine + [走出家门]
+	var show_in := in_interior and not modal_blocking and not dialogue_open
+	var has_spatial_group := false
+	_recenter_btn.visible = (not in_interior) and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and not modal_blocking and not dialogue_open
+	if _recenter_btn.visible:
+		_recenter_btn.icon_only = true
+		_recenter_btn.set_key_size(Vector2(sq_w, in_h))
+		_recenter_btn.position = Vector2(roundf(in_x), in_y)
+		in_x = _recenter_btn.position.x + _recenter_btn.size.x + gap_intra
+		has_spatial_group = true
+	var has_room_edit := false
+	_decor_btn.visible = show_in and interior_editable
+	if _decor_btn.visible:
+		_decor_btn.icon_only = _is_compact and not px_desk
+		_decor_btn.display_label = "" if (_is_compact and not px_desk) else "布置"
+		_decor_btn.set_key_size(Vector2(pill_w, in_h))
+		_decor_btn.position = Vector2(roundf(in_x), in_y)
+		in_x = _decor_btn.position.x + _decor_btn.size.x + gap_intra
+		has_room_edit = true
+		has_spatial_group = true
+	_storage_btn.visible = show_in and interior_editable and home_stage >= 1
+	if _storage_btn.visible:
+		_storage_btn.icon_only = _is_compact and not px_desk
+		_storage_btn.display_label = "" if (_is_compact and not px_desk) else "仓库"
+		_storage_btn.set_key_size(Vector2(pill_w, in_h))
+		_storage_btn.position = Vector2(roundf(in_x), in_y)
+		in_x = _storage_btn.position.x + _storage_btn.size.x + gap_intra
+		has_room_edit = true
+		has_spatial_group = true
+	_room_light_btn.visible = show_in and interior_editable
+	if _room_light_btn.visible:
+		_room_light_btn.icon_only = _is_compact and not px_desk
+		_room_light_btn.display_label = "" if (_is_compact and not px_desk) else ("关灯" if room_light_on else "开灯")
+		_room_light_btn.tone = "mint" if room_light_on else "normal"
+		_room_light_btn.set_key_size(Vector2(pill_w, in_h))
+		_room_light_btn.position = Vector2(roundf(in_x), in_y)
+		in_x = _room_light_btn.position.x + _room_light_btn.size.x + gap_intra
+		has_room_edit = true
+		has_spatial_group = true
+	_exit_in_btn.visible = show_in
+	if _exit_in_btn.visible:
+		if has_room_edit:
+			in_x = in_x - gap_intra + gap_group
+		_exit_in_btn.icon_only = true
+		_exit_in_btn.display_label = ""
+		_exit_in_btn.set_key_size(Vector2(sq_w, in_h))
+		_exit_in_btn.position = Vector2(roundf(in_x), in_y)
+		in_x = _exit_in_btn.position.x + _exit_in_btn.size.x + gap_intra
+		has_spatial_group = true
+	if has_spatial_group:
+		in_x = in_x - gap_intra + gap_group
+	# Group 3 (Read-only Fruit Stamina Meter): strictly separated by gap_group from interactive buttons
 	_top_left_next_x = roundf(in_x)
 
+	# Bottom-Right Column: Unified right & left alignment rail across [口袋 + 工具] pair & Minimap bezel!
 	var hide_bottom := modal_blocking or dialogue_open
 	_pockets_btn.visible = not hide_bottom
 	_tools_btn.visible = not hide_bottom
@@ -558,38 +585,42 @@ func _layout_controls() -> void:
 		_pockets_btn.icon_only = false
 		_tools_btn.icon_only = false
 		var bw_d := 56.0
-		var bh_d := 24.0
+		var bh_d := M.H_KEY_SM
+		var pair_w_d := bw_d * 2.0 + M.SP_4 # 116px unified column width
+		var mm_h_d := 64.0
 		_tools_btn.set_key_size(Vector2(bw_d, bh_d))
 		_pockets_btn.set_key_size(Vector2(bw_d, bh_d))
 		_tools_btn.position = Vector2(vs.x - m - bw_d, vs.y - m - bh_d)
-		_pockets_btn.position = Vector2(vs.x - m - bw_d * 2.0 - 4.0, vs.y - m - bh_d)
-		_minimap_rect = Rect2(vs.x - m - 84.0, vs.y - m - bh_d - 66.0, 84.0, 62.0)
+		_pockets_btn.position = Vector2(vs.x - m - pair_w_d, vs.y - m - bh_d)
+		_minimap_rect = Rect2(vs.x - m - pair_w_d, vs.y - m - bh_d - M.SP_8 - mm_h_d, pair_w_d, mm_h_d)
 	elif _is_compact:
 		_pockets_btn.icon_only = true
 		_tools_btn.icon_only = true
-		_tools_btn.set_key_size(Vector2(30.0, 30.0))
-		_pockets_btn.set_key_size(Vector2(30.0, 30.0))
-		_tools_btn.position = Vector2(vs.x - m - 30.0, vs.y - m - 30.0)
-		_pockets_btn.position = Vector2(vs.x - m - 66.0, vs.y - m - 30.0)
+		_tools_btn.set_key_size(Vector2(M.H_KEY_MD, M.H_KEY_MD))
+		_pockets_btn.set_key_size(Vector2(M.H_KEY_MD, M.H_KEY_MD))
+		_tools_btn.position = Vector2(vs.x - m - M.H_KEY_MD, vs.y - m - M.H_KEY_MD)
+		_pockets_btn.position = Vector2(vs.x - m - M.H_KEY_MD * 2.0 - M.SP_4, vs.y - m - M.H_KEY_MD)
 		_minimap_rect = Rect2()
 	else:
 		_pockets_btn.icon_only = false
 		_tools_btn.icon_only = false
 		var bw := 76.0
-		var bh := 36.0
+		var bh := M.H_KEY_LG
+		var pair_w := bw * 2.0 + M.SP_8 # 160px unified column width
+		var mm_h := 104.0
 		_tools_btn.set_key_size(Vector2(bw, bh))
 		_pockets_btn.set_key_size(Vector2(bw, bh))
 		_tools_btn.position = Vector2(vs.x - m - bw, vs.y - m - bh)
-		_pockets_btn.position = Vector2(vs.x - m - bw * 2.0 - 8.0, vs.y - m - bh)
-		_minimap_rect = Rect2(vs.x - m - 136.0, vs.y - m - bh - 108.0, 136.0, 100.0)
+		_pockets_btn.position = Vector2(vs.x - m - pair_w, vs.y - m - bh)
+		_minimap_rect = Rect2(vs.x - m - pair_w, vs.y - m - bh - M.SP_8 - mm_h, pair_w, mm_h)
 
 	var show_nearby := (not _nearby_entries.is_empty()) and (not hide_bottom)
 	var draw_mm := _should_draw_minimap() and _minimap_rect.has_area()
 	_last_minimap_drawn = draw_mm
-	var stack_bottom_y := (_minimap_rect.position.y - 6.0) if draw_mm else (_pockets_btn.position.y - 8.0)
-	var stack_top_limit := m + (28.0 if px_desk else 44.0)
-	var n_ch := 24.0 if px_desk else (28.0 if _is_compact else 34.0)
-	var n_gap := 4.0 if (px_desk or _is_compact) else 5.0
+	var stack_bottom_y := (_minimap_rect.position.y - M.SP_12) if draw_mm else (_pockets_btn.position.y - M.SP_12)
+	var stack_top_limit := m + (M.SP_32 if px_desk else M.SP_48)
+	var n_ch := M.H_KEY_SM if px_desk else (M.H_KEY_MD if _is_compact else M.H_KEY_LG)
+	var n_gap := M.SP_4
 	var n_min_w := 76.0 if px_desk else (84.0 if _is_compact else 102.0)
 	var n_max_w := 148.0 if px_desk else (136.0 if _is_compact else 182.0)
 	var cur_y_bot := stack_bottom_y
@@ -658,13 +689,13 @@ func _get_rest_state() -> Dictionary:
 
 func _compute_top_banners() -> void:
 	var vs := size
-	var m := 8.0 if _is_compact else 16.0
+	var m := M.SP_8 if _is_compact else M.SP_16
 	_derby_pill_rect = Rect2()
 	if seasonal_events != null and bool(seasonal_events.get("derby_active")) and not modal_blocking:
 		var dp_w := 148.0 if _is_compact else 196.0
-		var dp_h := 26.0 if _is_compact else 30.0
-		_derby_pill_rect = Rect2(roundf((vs.x - dp_w) * 0.5), m + 2.0, dp_w, dp_h)
-	var top_banner_base := (_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0)
+		var dp_h := 28.0 if _is_compact else 32.0
+		_derby_pill_rect = Rect2(roundf((vs.x - dp_w) * 0.5), m, dp_w, dp_h)
+	var top_banner_base := (_derby_pill_rect.end.y + M.SP_8) if _derby_pill_rect.size.y > 0.0 else m
 
 	# Live Resting / Sleeping status pill with direct 1-click [唤醒] keycap right on HUD!
 	_sleep_pill_rect = Rect2()
@@ -673,26 +704,26 @@ func _compute_top_banners() -> void:
 		var is_sleep := String(rst["mode"]) == "sleep"
 		var ene := int(rst["energy"])
 		var txt := ("睡梦中 · 精力 %d/100" if is_sleep else "休息中 · 精力 %d/100") % ene
-		var wk_w := 56.0 if _is_compact else 62.0
-		var wk_h := 22.0 if _is_compact else 24.0
-		var sp_w := minf(vs.x - m * 2.0, roundf(M.measure_text_px(txt, 12) + wk_w + 42.0))
+		var wk_w := 56.0 if _is_compact else 64.0
+		var wk_h := 20.0 if _is_compact else 24.0
+		var sp_w := minf(vs.x - m * 2.0, roundf(M.measure_text_px(txt, 12) + wk_w + 40.0))
 		var sp_h := 28.0 if _is_compact else 32.0
 		var sp_y := top_banner_base
 		var cand := Rect2(roundf((vs.x - sp_w) * 0.5), sp_y, sp_w, sp_h)
 		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn]:
-			if tb != null and tb.visible and cand.intersects(Rect2(tb.position, tb.size).grow(4.0)):
-				cand.position.y = maxf(cand.position.y, roundf(tb.position.y + tb.size.y + 6.0))
+			if tb != null and tb.visible and cand.intersects(Rect2(tb.position, tb.size).grow(M.SP_4)):
+				cand.position.y = maxf(cand.position.y, roundf(tb.position.y + tb.size.y + M.SP_8))
 		if stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
 			var sr_st0 := _compute_stamina_rect()
-			if cand.intersects(sr_st0.grow(4.0)):
-				cand.position.y = maxf(cand.position.y, roundf(sr_st0.end.y + 6.0))
+			if cand.intersects(sr_st0.grow(M.SP_4)):
+				cand.position.y = maxf(cand.position.y, roundf(sr_st0.end.y + M.SP_8))
 		_sleep_pill_rect = cand
 		if _wake_btn != null:
 			_wake_btn.visible = true
 			_wake_btn.display_label = "唤醒" if is_sleep else "起身"
 			_wake_btn.set_key_size(Vector2(wk_w, wk_h))
-			_wake_btn.position = Vector2(roundf(_sleep_pill_rect.end.x - wk_w - 5.0), roundf(_sleep_pill_rect.position.y + (sp_h - wk_h) * 0.5))
-		top_banner_base = _sleep_pill_rect.end.y + 6.0
+			_wake_btn.position = Vector2(roundf(_sleep_pill_rect.end.x - wk_w - M.SP_4), roundf(_sleep_pill_rect.position.y + (sp_h - wk_h) * 0.5))
+		top_banner_base = _sleep_pill_rect.end.y + M.SP_8
 	elif _wake_btn != null:
 		_wake_btn.visible = false
 
@@ -702,24 +733,24 @@ func _compute_top_banners() -> void:
 		var pb_ok := bool(_place_banner.get("valid", false))
 		var pb_txt := String(_place_banner.get("text", ""))
 		var pb_tokens := M.tokenize_rich_text(pb_txt)
-		var cb_w := 54.0 if _is_compact else 60.0
-		var cb_h := 22.0 if _is_compact else 24.0
-		var pb_w := minf(vs.x - m * 2.0, roundf(M.measure_rich_tokens_px(pb_tokens, 12) + cb_w + 42.0))
-		var pb_h := 30.0 if _is_compact else 34.0
+		var cb_w := 56.0 if _is_compact else 60.0
+		var cb_h := 24.0
+		var pb_w := minf(vs.x - m * 2.0, roundf(M.measure_rich_tokens_px(pb_tokens, 12) + cb_w + 40.0))
+		var pb_h := 32.0
 		var cand_p := Rect2(roundf((vs.x - pb_w) * 0.5), top_banner_base, pb_w, pb_h)
 		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn]:
-			if tb != null and tb.visible and cand_p.intersects(Rect2(tb.position, tb.size).grow(4.0)):
-				cand_p.position.y = maxf(cand_p.position.y, roundf(tb.position.y + tb.size.y + 6.0))
+			if tb != null and tb.visible and cand_p.intersects(Rect2(tb.position, tb.size).grow(M.SP_4)):
+				cand_p.position.y = maxf(cand_p.position.y, roundf(tb.position.y + tb.size.y + M.SP_8))
 		if stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
 			var sr_st_p := _compute_stamina_rect()
-			if cand_p.intersects(sr_st_p.grow(4.0)):
-				cand_p.position.y = maxf(cand_p.position.y, roundf(sr_st_p.end.y + 6.0))
+			if cand_p.intersects(sr_st_p.grow(M.SP_4)):
+				cand_p.position.y = maxf(cand_p.position.y, roundf(sr_st_p.end.y + M.SP_8))
 		_place_banner_rect = cand_p
 		if _place_cancel_btn != null:
 			_place_cancel_btn.visible = true
 			_place_cancel_btn.set_key_size(Vector2(cb_w, cb_h))
-			_place_cancel_btn.position = Vector2(roundf(_place_banner_rect.end.x - cb_w - 5.0), roundf(_place_banner_rect.position.y + (pb_h - cb_h) * 0.5))
-		top_banner_base = _place_banner_rect.end.y + 6.0
+			_place_cancel_btn.position = Vector2(roundf(_place_banner_rect.end.x - cb_w - M.SP_4), roundf(_place_banner_rect.position.y + (pb_h - cb_h) * 0.5))
+		top_banner_base = _place_banner_rect.end.y + M.SP_8
 	elif _place_cancel_btn != null:
 		_place_cancel_btn.visible = false
 

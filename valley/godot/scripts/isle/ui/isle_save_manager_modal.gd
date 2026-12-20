@@ -407,25 +407,26 @@ func _compute_layout() -> void:
 	var ph := minf(vp.y - margin_y * 2.0, 382.0 if not _is_compact else 340.0)
 	_panel_rect = Rect2(roundf((vp.x - pw) * 0.5), roundf((vp.y - ph) * 0.5), roundf(pw), roundf(ph))
 
-	var pad := 12.0 if _tier == M.TIER_TINY else 14.0
-	var header_h := 38.0 if _is_compact else 46.0
-	var hy := roundf(_panel_rect.position.y + (header_h - 26.0) * 0.5)
+	var pad := M.SP_12 if _is_compact else M.SP_16
+	var header_h := 36.0 if _is_compact else 44.0
+	var h_btn_h := M.H_KEY_SM if _is_compact else M.H_KEY_MD
+	var hy := roundf(_panel_rect.position.y + (header_h - h_btn_h) * 0.5)
 
 	if mode == "ingame":
-		var close_sz := 26.0 if _is_compact else 28.0
+		var close_sz := M.H_KEY_SM if _is_compact else M.H_KEY_MD
 		_close_rect = Rect2(roundf(_panel_rect.end.x - pad - close_sz), roundf(_panel_rect.position.y + (header_h - close_sz) * 0.5), close_sz, close_sz)
-		var ret_w := 82.0 if _tier == M.TIER_TINY else 88.0
-		_header_title_return_rect = Rect2(roundf(_close_rect.position.x - 6.0 - ret_w), hy, ret_w, 26.0)
+		var ret_w := 80.0 if _tier == M.TIER_TINY else 88.0
+		_header_title_return_rect = Rect2(roundf(_close_rect.position.x - M.SP_12 - ret_w), hy, ret_w, h_btn_h)
 		if _sub_mode == "slots":
-			var sv_w := 96.0 if _tier == M.TIER_TINY else 98.0
-			_header_save_rect = Rect2(roundf(_header_title_return_rect.position.x - 6.0 - sv_w), hy, sv_w, 26.0)
+			var sv_w := 96.0
+			_header_save_rect = Rect2(roundf(_header_title_return_rect.position.x - M.SP_8 - sv_w), hy, sv_w, h_btn_h)
 
 	var groove_y := roundf(_panel_rect.position.y + header_h)
-	var footer_h := 30.0 if _is_compact else 32.0
+	var footer_h := M.H_KEY_MD if _is_compact else M.SP_32
 	var footer_y := roundf(_panel_rect.end.y - pad - footer_h)
-	var fb_strip_h := 18.0 if not _feedback_text.is_empty() else 0.0
-	var lcd_top := groove_y + 7.0
-	var lcd_bot := footer_y - 7.0 - (fb_strip_h + 3.0 if fb_strip_h > 0.0 else 0.0)
+	var fb_strip_h := 20.0 if not _feedback_text.is_empty() else 0.0
+	var lcd_top := groove_y + M.SP_8
+	var lcd_bot := footer_y - M.SP_8 - (fb_strip_h + M.SP_4 if fb_strip_h > 0.0 else 0.0)
 	_lcd_rect = Rect2(roundf(_panel_rect.position.x + pad), lcd_top, roundf(_panel_rect.size.x - pad * 2.0), maxf(80.0, roundf(lcd_bot - lcd_top)))
 
 	if _sub_mode == "slots":
@@ -438,9 +439,9 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 	var total_pages := maxi(1, int(ceilf(float(slots.size()) / float(CARDS_PER_PAGE))))
 	page = clampi(page, 0, total_pages - 1)
 	var pag_h := 22.0 if total_pages > 1 else 0.0
-	var inner_pad := 7.0 if _is_compact else 9.0
-	var avail_h := _lcd_rect.size.y - inner_pad * 2.0 - (pag_h + 4.0 if pag_h > 0.0 else 0.0)
-	var gap_y := 6.0 if _is_compact else 8.0
+	var inner_pad := M.SP_8
+	var avail_h := _lcd_rect.size.y - inner_pad * 2.0 - (pag_h + M.SP_4 if pag_h > 0.0 else 0.0)
+	var gap_y := M.SP_8
 	var card_h := floorf((avail_h - gap_y * float(CARDS_PER_PAGE - 1)) / float(CARDS_PER_PAGE))
 	card_h = clampf(card_h, 48.0, 108.0)
 	var start_idx := page * CARDS_PER_PAGE
@@ -473,18 +474,19 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 		_btn_confirm_del_rect = Rect2(roundf(_btn_cancel_del_rect.position.x - 6.0 - conf_w), footer_y, conf_w, footer_h)
 		return
 
-	var new_w := 96.0 if _tier == M.TIER_TINY else 100.0
-	var imp_w := 96.0 if _tier == M.TIER_TINY else 100.0
+	var new_w := 92.0 if _tier == M.TIER_TINY else 100.0
+	var imp_w := 92.0 if _tier == M.TIER_TINY else 100.0
 	_btn_new_rect = Rect2(left_x, footer_y, new_w, footer_h)
-	_btn_import_rect = Rect2(roundf(_btn_new_rect.end.x + 6.0), footer_y, imp_w, footer_h)
+	_btn_import_rect = Rect2(roundf(_btn_new_rect.end.x + M.SP_8), footer_y, imp_w, footer_h)
 
 	if not sel.is_empty():
 		var pri_w := 120.0 if _tier == M.TIER_TINY else 128.0
-		var exp_w := 66.0 if _tier == M.TIER_TINY else 70.0
-		var del_w := 66.0 if _tier == M.TIER_TINY else 70.0
+		var exp_w := 64.0 if _tier == M.TIER_TINY else 72.0
+		var del_w := 64.0 if _tier == M.TIER_TINY else 72.0
 		_btn_primary_rect = Rect2(roundf(right_x - pri_w), footer_y, pri_w, footer_h)
-		_btn_export_rect = Rect2(roundf(_btn_primary_rect.position.x - 6.0 - exp_w), footer_y, exp_w, footer_h)
-		_btn_delete_rect = Rect2(roundf(_btn_export_rect.position.x - 6.0 - del_w), footer_y, del_w, footer_h)
+		_btn_export_rect = Rect2(roundf(_btn_primary_rect.position.x - M.SP_8 - exp_w), footer_y, exp_w, footer_h)
+		# Nintendo Destructive Action Quarantine: 12px spatial detent separating [删除] from [导出 / 进入家园]
+		_btn_delete_rect = Rect2(roundf(_btn_export_rect.position.x - M.SP_12 - del_w), footer_y, del_w, footer_h)
 
 
 func _layout_import_subview(footer_y: float, footer_h: float, pad: float) -> void:

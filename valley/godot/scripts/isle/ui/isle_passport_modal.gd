@@ -622,29 +622,29 @@ func _compute_layout() -> void:
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var cover_pad := 8.0 if (_is_compact or is_wide_short) else (12.0 if is_large else 10.0)
-	var header_h := 34.0 if (_is_compact or is_wide_short) else (44.0 if is_large else 38.0)
+	var cover_pad := M.SP_8 if (_is_compact or is_wide_short) else M.SP_12
+	var header_h := 36.0 if (_is_compact or is_wide_short) else (44.0 if is_large else 40.0)
 
-	# Cover Header Right Controls: Profile Booklet Button + Close Button
-	var close_w := 26.0 if not is_large else 32.0
-	var close_h := 22.0 if (_is_compact or is_wide_short) else (28.0 if is_large else 24.0)
+	# Cover Header Right Controls: Profile Booklet Button + 8/12px separation + Close Button
+	var close_w := 24.0 if (_is_compact or is_wide_short) else (32.0 if is_large else 28.0)
+	var close_h := M.H_KEY_SM if not is_large else M.H_KEY_MD
 	_close_btn.icon_only = true
 	_close_btn.set_key_size(Vector2(close_w, close_h))
 	_close_btn.position = Vector2(roundf(px + pw - cover_pad - close_w), roundf(py + (header_h - close_h) * 0.5))
 
-	var prof_w := 66.0 if _is_compact else (86.0 if not is_large else 92.0)
+	var prof_w := 68.0 if _is_compact else (88.0 if not is_large else 96.0)
 	_profile_btn.display_label = "档案" if _is_compact else "个人档案"
 	_profile_btn.set_key_size(Vector2(prof_w, close_h))
-	_profile_btn.position = Vector2(roundf(_close_btn.position.x - 6.0 - prof_w), _close_btn.position.y)
+	_profile_btn.position = Vector2(roundf(_close_btn.position.x - (M.SP_8 if _is_compact else M.SP_12) - prof_w), _close_btn.position.y)
 
 	# Open Two-Page Cotton-Paper Spread inside Leather Cover
-	var spread_x := roundf(px + cover_pad + 2.0)
-	var spread_y := roundf(py + header_h + 1.0)
-	var spread_w := roundf(pw - (cover_pad + 2.0) * 2.0)
-	var spread_h := roundf(ph - header_h - cover_pad - 3.0)
+	var spread_x := roundf(px + cover_pad)
+	var spread_y := roundf(py + header_h)
+	var spread_w := roundf(pw - cover_pad * 2.0)
+	var spread_h := roundf(ph - header_h - cover_pad)
 	_spread_rect = Rect2(spread_x, spread_y, spread_w, spread_h)
 
-	var spine_w := 14.0 if _is_compact else (16.0 if not is_large else 18.0)
+	var spine_w := 12.0 if _is_compact else (16.0 if not is_large else 20.0)
 	var left_ratio := 0.37 if _is_compact else 0.38
 	var left_w := roundf((spread_w - spine_w) * left_ratio)
 	var right_w := roundf(spread_w - spine_w - left_w)
@@ -653,48 +653,48 @@ func _compute_layout() -> void:
 	_right_page_rect = Rect2(_spine_rect.end.x, spread_y, right_w, spread_h)
 
 	# Left Page Layout: Micro Header + Tall Live 3D Voxel Studio Portrait + Woven Homeland Flag Plaque + Clean Arrival Pill
-	var l_pad := 9.0 if _is_compact else (14.0 if is_large else 11.0)
+	var l_pad := M.SP_8 if _is_compact else (M.SP_16 if is_large else M.SP_12)
 	var lx := roundf(_left_page_rect.position.x + l_pad)
 	var lw := roundf(_left_page_rect.size.x - l_pad * 2.0)
-	var ly_top := roundf(_left_page_rect.position.y + (7.0 if not is_large else 10.0))
-	var ly_bot := roundf(_left_page_rect.end.y - (8.0 if not is_large else 11.0))
+	var ly_top := roundf(_left_page_rect.position.y + (M.SP_8 if not is_large else M.SP_12))
+	var ly_bot := roundf(_left_page_rect.end.y - (M.SP_8 if not is_large else M.SP_12))
 
-	var l_hdr_h := 16.0 if not is_large else 18.0
+	var l_hdr_h := 16.0 if not is_large else 20.0
 	_left_hdr_rect = Rect2(lx, ly_top, lw, l_hdr_h)
 
-	var card_gap := 5.0 if (_is_compact or is_wide_short) else (8.0 if is_large else 6.0)
-	var arr_h := 24.0 if (_is_compact or is_wide_short) else (28.0 if is_large else 26.0)
-	var flag_h := 44.0 if (_is_compact or is_wide_short) else (52.0 if is_large else 46.0)
+	var card_gap := M.SP_4 if (_is_compact or is_wide_short) else M.SP_8
+	var arr_h := 24.0 if (_is_compact or is_wide_short) else 28.0
+	var flag_h := 44.0 if (_is_compact or is_wide_short) else (52.0 if is_large else 48.0)
 	_arrival_pill_rect = Rect2(lx, roundf(ly_bot - arr_h), lw, arr_h)
 	_island_tag_rect = Rect2(lx, roundf(_arrival_pill_rect.position.y - card_gap - flag_h), lw, flag_h)
 
 	var port_top := roundf(_left_hdr_rect.end.y + card_gap)
-	var port_h := maxf(108.0, roundf(_island_tag_rect.position.y - card_gap - port_top))
+	var port_h := maxf(104.0, roundf(_island_tag_rect.position.y - card_gap - port_top))
 	_portrait_rect = Rect2(lx, port_top, lw, port_h)
 
-	# Right Page Layout: Hero Identity & Interactive Gold-Foil Title Plaque + Full-Height Visa Grid OR Direct 2-Column Word Selector
-	var r_pad := 10.0 if _is_compact else (15.0 if is_large else 12.0)
+	# Right Page Layout: Hero Identity (top group) + 8/12px inter-group gap + 2x2 Visa Stamp Grid (8px intra-grid gap)
+	var r_pad := M.SP_8 if _is_compact else (M.SP_16 if is_large else M.SP_12)
 	var rx := roundf(_right_page_rect.position.x + r_pad)
 	var rw := roundf(_right_page_rect.size.x - r_pad * 2.0)
 	var ry_top := ly_top
 	var ry_bot := ly_bot
 
-	var hero_h := 60.0 if (_is_compact or is_wide_short) else (76.0 if is_large else 66.0)
+	var hero_h := 60.0 if (_is_compact or is_wide_short) else (76.0 if is_large else 64.0)
 	_hero_card_rect = Rect2(rx, ry_top, rw, hero_h)
-	var h_pad := 8.0 if _is_compact else (12.0 if is_large else 10.0)
-	var plaque_h := 24.0 if (_is_compact or is_wide_short) else (30.0 if is_large else 26.0)
+	var h_pad := M.SP_8 if not is_large else M.SP_12
+	var plaque_h := 24.0 if (_is_compact or is_wide_short) else (28.0 if is_large else 24.0)
 	_title_plaque_rect = Rect2(
 		roundf(_hero_card_rect.position.x + h_pad),
-		roundf(_hero_card_rect.end.y - plaque_h - (6.0 if not is_large else 8.0)),
+		roundf(_hero_card_rect.end.y - plaque_h - (M.SP_4 if not is_large else M.SP_8)),
 		roundf(_hero_card_rect.size.x - h_pad * 2.0),
 		plaque_h
 	)
 
-	var mid_gap := 7.0 if (_is_compact or is_wide_short) else (10.0 if is_large else 8.0)
+	var mid_gap := M.SP_8 if (_is_compact or is_wide_short) else M.SP_12
 	var mid_top := roundf(_hero_card_rect.end.y + mid_gap)
 	var mid_h := maxf(96.0, ry_bot - mid_top)
 
-	var g_gap := 8.0 if _is_compact else (10.0 if is_large else 9.0)
+	var g_gap := M.SP_8
 	var cw := floorf((rw - g_gap) * 0.5)
 	var ch := floorf((mid_h - g_gap) * 0.5)
 	_info_card_rects.clear()

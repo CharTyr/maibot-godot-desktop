@@ -142,50 +142,53 @@ func _layout() -> void:
 	var sz := Vector2(minf(size.x - 16.0, target_w), minf(size.y - 16.0, target_h))
 	card = Rect2(((size - sz) * 0.5).round(), sz)
 
-	var pad := 14.0 if is_desk else 10.0
-	_header_h = 40.0 if is_desk else 36.0
+	var pad := M.SP_16 if is_desk else M.SP_12
+	_header_h = 44.0 if is_desk else 36.0
 	var kpi_h := 36.0 if is_desk else 32.0
-	var footer_h := 28.0 if is_desk else 26.0
-	var kpi_y := roundf(card.position.y + _header_h + 7.0)
+	var footer_h := M.H_KEY_MD if is_desk else M.H_KEY_SM
+	var kpi_y := roundf(card.position.y + _header_h + M.SP_8)
 	_kpi_rect = Rect2(roundf(card.position.x + pad), kpi_y, roundf(card.size.x - pad * 2.0), kpi_h)
-	var paper_y := roundf(_kpi_rect.end.y + 8.0)
+	var paper_y := roundf(_kpi_rect.end.y + (M.SP_12 if is_desk else M.SP_8))
 	var footer_y := roundf(card.end.y - pad - footer_h)
-	var paper_h := maxf(76.0, footer_y - paper_y - 8.0)
+	var paper_h := maxf(76.0, footer_y - paper_y - (M.SP_12 if is_desk else M.SP_8))
 	_paper_rect = Rect2(roundf(card.position.x + pad), paper_y, roundf(card.size.x - pad * 2.0), paper_h)
 
-	_row_h = 28.0 if is_desk else 26.0
-	per_page = maxi(1, int(floorf((paper_h - 12.0) / _row_h)))
+	_row_h = 28.0 if is_desk else 24.0
+	per_page = maxi(1, int(floorf((paper_h - M.SP_12) / _row_h)))
 	var pages := maxi(1, ceili(float(records.size()) / float(per_page)))
 	page = clampi(page, 0, pages - 1)
 
-	var close_sz := Vector2(28.0, 26.0) if is_desk else Vector2(26.0, 24.0)
+	var close_sz := Vector2(28.0, 28.0) if is_desk else Vector2(24.0, 24.0)
 	close.set_key_size(close_sz)
 	close.position = Vector2(roundf(card.end.x - pad - close_sz.x), roundf(card.position.y + (_header_h - close_sz.y) * 0.5))
 
-	var nav_w := 28.0 if is_desk else 26.0
+	# Footer Group A: Pagination ([◀] 4px [1/2] 4px [▶])
+	var nav_w := 28.0 if is_desk else 24.0
 	var mid_w := 56.0 if is_desk else 48.0
 	prev.set_key_size(Vector2(nav_w, footer_h))
 	next.set_key_size(Vector2(nav_w, footer_h))
 	prev.position = Vector2(roundf(card.position.x + pad), footer_y)
-	_page_lcd_rect = Rect2(prev.position.x + nav_w + 4.0, footer_y + 1.0, mid_w, footer_h - 2.0)
-	next.position = Vector2(_page_lcd_rect.end.x + 4.0, footer_y)
+	_page_lcd_rect = Rect2(prev.position.x + nav_w + M.SP_4, footer_y + 1.0, mid_w, footer_h - 2.0)
+	next.position = Vector2(_page_lcd_rect.end.x + M.SP_4, footer_y)
 	prev.disabled = page <= 0
 	next.disabled = (page + 1) * per_page >= records.size()
 
+	# Footer Group B: Scope Filter ([主角/搭档/全部]), separated by 12/16px inter-group gap from Pagination!
 	var sc_now := _current_scope()
-	var sc_w := 74.0 if is_desk else 68.0
+	var sc_w := 76.0 if is_desk else 68.0
 	scope_btn.set_key_size(Vector2(sc_w, footer_h))
-	scope_btn.position = Vector2(roundf(next.position.x + nav_w + 6.0), footer_y)
+	scope_btn.position = Vector2(roundf(next.position.x + nav_w + (M.SP_16 if is_desk else M.SP_12)), footer_y)
 	scope_btn.display_label = String(SCOPE_LABELS.get(sc_now, "主角"))
 	scope_btn.queue_redraw()
 
+	# Footer Group C: Rest Actions ([休息] 8px [睡觉]) anchored right
 	var cur_mode := String(cached.get("mode", "awake"))
-	var act_w := 82.0 if is_desk else 74.0
+	var act_w := 84.0 if is_desk else 76.0
 	sleep.visible = cur_mode == "awake"
 	sleep.set_key_size(Vector2(act_w, footer_h))
 	nap.set_key_size(Vector2(act_w, footer_h))
 	sleep.position = Vector2(roundf(card.end.x - pad - act_w), footer_y)
-	nap.position = Vector2(roundf(sleep.position.x - (act_w + 8.0 if sleep.visible else 0.0)), footer_y)
+	nap.position = Vector2(roundf(sleep.position.x - (act_w + M.SP_8 if sleep.visible else 0.0)), footer_y)
 	nap.display_label = String({"awake": "休息", "rest": "起身", "sleep": "唤醒"}.get(cur_mode, "休息"))
 	nap.icon_name = "tea" if sleep.visible else "sun"
 	nap.tooltip_text = nap.display_label
@@ -235,7 +238,7 @@ func _draw() -> void:
 	M.draw_chassis(self, card, true, M.COL_PANEL)
 
 	var is_desk := (_ui_tier == M.TIER_DESKTOP)
-	var pad := 14.0 if is_desk else 10.0
+	var pad := M.SP_16 if is_desk else M.SP_12
 	var cur_mode := String(cached.get("mode", "awake"))
 	var meta: Dictionary = MODE_META.get(cur_mode, MODE_META["awake"]) as Dictionary
 	var st_lbl := String(meta["label"])
@@ -268,10 +271,10 @@ func _draw() -> void:
 	M._draw_round_box(self, st_r, meta["bg"] as Color, meta["bd"] as Color, 1, 10)
 	M.draw_colored_led(self, Vector2(st_r.position.x + 7.0, roundf(st_r.position.y + (st_h - 6.0) * 0.5)), true, meta["led"] as Color, meta["hi"] as Color)
 	M.draw_text(self, f, Vector2(st_r.position.x + 17.0, M.text_baseline_y(st_r.position.y, st_h, 12)), st_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, meta["fg"] as Color)
-	M.draw_engraved_groove(self, card.position.x + 10.0, roundf(card.position.y + _header_h), card.size.x - 20.0)
+	M.draw_engraved_groove(self, card.position.x + pad, roundf(card.position.y + _header_h), card.size.x - pad * 2.0)
 
 	# Two Cozy Hardware Vital KPI Cards (Fullness & Energy w/ 10-segment LCD meters)
-	var k_gap := 10.0 if is_desk else 8.0
+	var k_gap := M.SP_12 if is_desk else M.SP_8
 	var half_w := floorf((_kpi_rect.size.x - k_gap) * 0.5)
 	for i in range(2):
 		var kr := Rect2(roundf(_kpi_rect.position.x + float(i) * (half_w + k_gap)), _kpi_rect.position.y, half_w, _kpi_rect.size.y)

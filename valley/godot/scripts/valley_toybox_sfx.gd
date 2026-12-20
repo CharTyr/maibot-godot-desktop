@@ -24,9 +24,18 @@ const MELODY_PHRASES: Array[int] = [0, 2, 3, 4, 5, 4, 3, 2, 1, 2, 4, 3, 0, 1, 2,
 
 static var _wav_cache: Dictionary = {}
 static var _players: Array[AudioStreamPlayer] = []
+static var _footstep_players: Array[AudioStreamPlayer] = []
 static var _ring_idx: int = 0
+static var _footstep_ring_idx: int = 0
+static var _footstep_variant_seq: int = 0
 static var _melody_step: int = 0
 static var _last_play_ms: Dictionary = {}
+static var _last_footstep_event: Dictionary = {}
+
+const VALID_FOOTSTEP_SURFACES: Array[String] = [
+	"grass", "dirt", "sand", "wet_sand", "stone", "brick",
+	"wood", "dock_wood", "rug", "mat", "tile", "snow", "swim"
+]
 
 
 static func resolve_listener_world_pos(ctx: Node) -> Vector3:
@@ -115,29 +124,130 @@ static func play(
 	pl.play()
 
 
+static func get_last_footstep_event() -> Dictionary:
+	return _last_footstep_event.duplicate(true)
+
+
+static func resolve_camera_lateral_offset(world_pos: Vector3, ctx: Node) -> float:
+	## Signed lateral screen-space meters relative to camera focus & yaw (<0 left, >0 right).
+	if not world_pos.is_finite() or ctx == null or not ctx.is_inside_tree():
+		return 0.0
+	var listener := resolve_listener_world_pos(ctx)
+	if not listener.is_finite():
+		return 0.0
+	var yaw_deg := 0.0
+	var root_vp: Window = ctx.get_tree().root
+	if root_vp != null:
+		for ch in root_vp.get_children():
+			if ch.get("cam_yaw_deg") is float:
+				yaw_deg = float(ch.get("cam_yaw_deg"))
+				break
+			var ik: Variant = ch.get("isle_kernel")
+			if ik != null and is_instance_valid(ik) and ik.get("camera_rig") != null:
+				var cr: Variant = ik.get("camera_rig")
+				if cr.get("current_yaw_offset_deg") is float:
+					yaw_deg = float(cr.get("current_yaw_offset_deg"))
+				break
+	var yaw_r := deg_to_rad(yaw_deg)
+	var right_xz := Vector2(cos(yaw_r), -sin(yaw_r))
+	return Vector2(world_pos.x - listener.x, world_pos.z - listener.z).dot(right_xz)
+
+
 static func play_footstep(surface: String, ctx: Node) -> void:
 	play_footstep_at(surface, Vector3.INF, ctx)
 
 
-static func play_footstep_at(surface: String, world_pos: Vector3, ctx: Node) -> void:
-	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
-		return
-	# Tighter 16.5m camera radius for footsteps (11m when window is unfocused as background white noise)
-	var far_r: float = 11.0 if UI.is_background_companion_mode() else 16.5
-	var spatial_db := compute_spatial_atten_db(world_pos, ctx, 3.8, far_r)
+static func play_footstep_at(
+	surface: String,
+	world_pos: Vector3,
+	ctx: Node,
+	is_right_foot: bool = false,
+	run_ratio: float = 0.45,
+	is_sneaking: bool = false,
+	is_wet: bool = false,
+	has_foliage: bool = false,
+	is_landing: bool = false,
+	ignore_cooldown: bool = false
+) -> void:
+	var clean_surf := surface if VALID_FOOTSTEP_SURFACES.has(surface) else "grass"
+	if clean_surf == "swim":
+		is_wet = false
+		has_foliage = false
+	# Tighter 18.0m camera radius for footsteps (11.5m when window is unfocused as background white noise)
+	var far_r: float = 11.5 if UI.is_background_companion_mode() else 18.0
+	var spatial_db := compute_spatial_atten_db(world_pos, ctx, 4.2, far_r) if (ctx != null and ctx.is_inside_tree()) else 0.0
 	if spatial_db <= -900.0:
 		return
+	# Per-actor anti-double-trigger guard (90 ms easily passes 187 ms sprint cadence & never collides across residents!)
+	var actor_key := "__step_%d__" % (ctx.get_instance_id() if ctx != null else 0)
 	var now_ms: int = Time.get_ticks_msec()
-	if now_ms - int(_last_play_ms.get("__step__", -999)) < 310:
+	if not ignore_cooldown and not is_landing and (now_ms - int(_last_play_ms.get(actor_key, -999)) < 90):
 		return
-	_last_play_ms["__step__"] = now_ms
-	var kind: String = "step_grass"
-	match surface:
-		"wood": kind = "step_wood"
-		"stone": kind = "step_stone"
-		"snow": kind = "step_snow"
-		"sand": kind = "step_sand"
-	play(kind, ctx, 0.08, -7.0 + spatial_db)
+	_last_play_ms[actor_key] = now_ms
+
+	_footstep_variant_seq = (_footstep_variant_seq + 1) & 0x7FFFFFFF
+	var v_idx: int = _footstep_variant_seq % 4
+	var cache_key := "fstep:%s:%d:%d:%d:%d" % [
+		clean_surf,
+		v_idx,
+		1 if is_right_foot else 0,
+		1 if is_wet else 0,
+		1 if has_foliage else 0
+	]
+	if not _wav_cache.has(cache_key):
+		_wav_cache[cache_key] = _build_footstep_wav(clean_surf, v_idx, is_right_foot, is_wet, has_foliage)
+
+	# Dynamics: sneaking is extra hushed (-5.5 dB), walking is warm ASMR (-13.2 dB), running adds brisk presence (+2.2 dB), landing (+2.6 dB)
+	var gait_db := 0.0
+	if is_landing:
+		gait_db = 2.6
+	elif is_sneaking:
+		gait_db = -5.5
+	else:
+		gait_db = lerpf(-1.2, 2.2, clampf(run_ratio, 0.0, 1.0))
+	var final_db := -13.2 + gait_db + spatial_db
+
+	# Subtle L/R foot pitch weight + organic micro-jitter
+	var foot_bias := 1.022 if is_right_foot else 0.980
+	if is_landing:
+		foot_bias = 0.945
+	elif is_sneaking:
+		foot_bias *= 0.955
+	var jitter_h := fposmod(sin(float(now_ms) * 0.0617 + float(_footstep_variant_seq) * 1.73) * 43758.5453, 1.0)
+	var final_pitch := clampf(foot_bias * (1.0 + (jitter_h * 2.0 - 1.0) * 0.035), 0.78, 1.25)
+
+	var lat_m := resolve_camera_lateral_offset(world_pos, ctx)
+	var target_bus := "SFX"
+	if lat_m < -1.65:
+		target_bus = "SFXStepL"
+	elif lat_m > 1.65:
+		target_bus = "SFXStepR"
+
+	_last_footstep_event = {
+		"surface": clean_surf,
+		"wet": is_wet,
+		"foliage": has_foliage,
+		"right_foot": is_right_foot,
+		"landing": is_landing,
+		"sneaking": is_sneaking,
+		"run_ratio": run_ratio,
+		"volume_db": final_db,
+		"pitch_scale": final_pitch,
+		"bus": target_bus,
+		"cache_key": cache_key,
+	}
+
+	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
+		return
+	UI.ensure_audio_buses()
+	var pl: AudioStreamPlayer = _acquire_footstep_player(ctx.get_tree().root)
+	if pl == null:
+		return
+	pl.bus = target_bus if AudioServer.get_bus_index(target_bus) >= 0 else "SFX"
+	pl.stream = _wav_cache[cache_key]
+	pl.pitch_scale = final_pitch
+	pl.volume_db = final_db
+	pl.play()
 
 
 static func play_instrument_note(
@@ -253,6 +363,285 @@ static func _acquire_player(root_vp: Window) -> AudioStreamPlayer:
 	var chosen: AudioStreamPlayer = _players[_ring_idx % _players.size()]
 	_ring_idx += 1
 	return chosen
+
+
+static func _acquire_footstep_player(root_vp: Window) -> AudioStreamPlayer:
+	if root_vp == null:
+		return null
+	var valid: Array[AudioStreamPlayer] = []
+	for p in _footstep_players:
+		if is_instance_valid(p) and p.is_inside_tree():
+			valid.append(p)
+	_footstep_players = valid
+	if _footstep_players.is_empty():
+		for idx in range(6):
+			var pl := AudioStreamPlayer.new()
+			pl.name = "ValleyFootstepSfx_%d" % idx
+			pl.bus = "SFX"
+			pl.volume_db = -13.2
+			root_vp.add_child(pl)
+			_footstep_players.append(pl)
+	var chosen: AudioStreamPlayer = _footstep_players[_footstep_ring_idx % _footstep_players.size()]
+	_footstep_ring_idx += 1
+	return chosen
+
+
+static func _build_footstep_wav(
+	surface: String,
+	variant_idx: int,
+	is_right_foot: bool,
+	is_wet: bool,
+	has_foliage: bool
+) -> AudioStreamWAV:
+	## Physically voiced Nintendo-style ASMR footsteps across 13 distinct materials + rain film & foliage brush.
+	## Every surface sits safely below 2.8 kHz (zero 3.5-4.5 kHz ear-canal harshness) with balanced tactile energy.
+	var dur: float = 0.092
+	match surface:
+		"grass": dur = 0.096
+		"dirt": dur = 0.088
+		"sand": dur = 0.118
+		"wet_sand": dur = 0.094
+		"stone": dur = 0.068
+		"brick": dur = 0.064
+		"wood": dur = 0.076
+		"dock_wood": dur = 0.098
+		"rug": dur = 0.078
+		"mat": dur = 0.086
+		"tile": dur = 0.058
+		"snow": dur = 0.112
+		"swim": dur = 0.175
+	if is_wet or has_foliage:
+		dur = maxf(dur, 0.104)
+
+	var n: int = int(float(SAMPLE_RATE) * dur)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+
+	var seed_off: int = variant_idx * 9973 + (4391 if is_right_foot else 0)
+	var f_mul: float = (1.025 if is_right_foot else 0.975) * (0.97 + 0.02 * float(variant_idx))
+	var lp1: float = 0.0
+	var lp2: float = 0.0
+	var lp_slow: float = 0.0
+	var out_lp1: float = 0.0
+	var out_lp2: float = 0.0
+	var velvet_a: float = 0.24
+	match surface:
+		"rug", "swim": velvet_a = 0.16
+		"grass", "wood", "dock_wood": velvet_a = 0.22
+		"sand", "wet_sand", "mat", "snow", "dirt": velvet_a = 0.23
+		"stone", "brick", "tile": velvet_a = 0.27
+	var ph1: float = 0.0
+	var ph2: float = 0.0
+	var ph_wet: float = 0.0
+
+	# Deterministic micro-grain times for dirt/snow/straw texture
+	var g1_t: float = 0.014 + 0.005 * float(variant_idx)
+	var g2_t: float = 0.033 + 0.004 * float((variant_idx + 1) % 4)
+	var g3_t: float = 0.052 + 0.005 * float((variant_idx + 2) % 4)
+
+	for i in range(n):
+		var t: float = float(i) * inv_sr
+		var u: float = clampf(t / dur, 0.0, 1.0)
+		var wn: float = _noise_at(i + seed_off)
+		var atk: float = minf(1.0, t / (0.022 if surface == "swim" else (0.009 if surface in ["sand", "rug", "snow"] else 0.0032)))
+		var rel: float = clampf((dur - t) / 0.014, 0.0, 1.0)
+		var s: float = 0.0
+
+		match surface:
+			"grass":
+				# Cushioned meadow turf pad (96->58 Hz) + soft dual-tuft velvet grass blade brush
+				lp1 += 0.145 * (wn - lp1)
+				lp2 += 0.135 * (lp1 - lp2)
+				lp_slow += 0.028 * (lp2 - lp_slow)
+				var bp_blade: float = lp2 - lp_slow
+				var f_pad: float = lerpf(98.0, 58.0, minf(1.0, t / 0.034)) * f_mul
+				ph1 += TAU * f_pad * inv_sr
+				var turf_pad: float = sin(ph1) * exp(-t * 58.0) * 0.24
+				var tuft_env: float = exp(-pow((t - 0.018) / 0.020, 2.0)) + 0.62 * exp(-pow((t - 0.048) / 0.026, 2.0))
+				s = turf_pad + bp_blade * tuft_env * 1.65
+
+			"dirt":
+				# Firm packed earth thud (142->84 Hz) + 3 fine mineral pebble micro-grains
+				lp1 += 0.22 * (wn - lp1)
+				lp2 += 0.20 * (lp1 - lp2)
+				lp_slow += 0.055 * (lp2 - lp_slow)
+				var grit: float = lp2 - lp_slow
+				var f_earth: float = lerpf(144.0, 82.0, minf(1.0, t / 0.028)) * f_mul
+				ph1 += TAU * f_earth * inv_sr
+				var thud: float = sin(ph1) * exp(-t * 68.0) * 0.34
+				var gr_env: float = (
+					exp(-pow((t - g1_t) / 0.008, 2.0))
+					+ 0.78 * exp(-pow((t - g2_t) / 0.009, 2.0))
+					+ 0.52 * exp(-pow((t - g3_t) / 0.010, 2.0))
+				)
+				s = thud + grit * gr_env * 1.95
+
+			"sand":
+				# Yielding dry beach sand sink + smooth heel-then-toe quartz grain slide
+				lp1 += 0.19 * (wn - lp1)
+				lp2 += 0.17 * (lp1 - lp2)
+				lp_slow += 0.050 * (lp2 - lp_slow)
+				var quartz: float = lp2 - lp_slow
+				var f_sink: float = lerpf(86.0, 50.0, minf(1.0, t / 0.045)) * f_mul
+				ph1 += TAU * f_sink * inv_sr
+				var sink_pad: float = sin(ph1) * exp(-t * 42.0) * 0.17
+				var slide_env: float = 0.75 * exp(-pow((t - 0.024) / 0.022, 2.0)) + 0.92 * exp(-pow((t - 0.064) / 0.032, 2.0))
+				s = sink_pad + quartz * slide_env * 1.85
+
+			"wet_sand":
+				# Firm shoreline wet-sand slap + gentle upward Minnaert water-film release
+				lp1 += 0.17 * (wn - lp1)
+				lp2 += 0.16 * (lp1 - lp2)
+				var f_slap: float = lerpf(156.0, 96.0, minf(1.0, t / 0.024)) * f_mul
+				var f_film: float = lerpf(360.0, 690.0, clampf((t - 0.012) / 0.055, 0.0, 1.0)) * f_mul
+				ph1 += TAU * f_slap * inv_sr
+				ph2 += TAU * f_film * inv_sr
+				var slap: float = sin(ph1) * exp(-t * 72.0) * 0.34
+				var film: float = sin(ph2) * exp(-pow((t - 0.030) / 0.020, 2.0)) * 0.16
+				s = slap + film + lp2 * exp(-t * 34.0) * 0.78
+
+			"stone":
+				# Grounded natural slate / cobble knock (inharmonic mineral modes, zero harsh click)
+				lp1 += 0.23 * (wn - lp1)
+				lp2 += 0.21 * (lp1 - lp2)
+				var f_st1: float = 238.0 * f_mul
+				var f_st2: float = 462.0 * f_mul
+				s = (
+					sin(TAU * f_st1 * t) * exp(-t * 88.0) * 0.32
+					+ sin(TAU * f_st2 * t) * exp(-t * 124.0) * 0.19
+					+ (lp1 - lp2) * exp(-t * 105.0) * 0.85
+				)
+
+			"brick":
+				# Warm Town-Plaza terracotta / fired-brick paver tap (cleaner, slightly higher ceramic body than granite)
+				lp1 += 0.25 * (wn - lp1)
+				lp2 += 0.22 * (lp1 - lp2)
+				var f_br1: float = 312.0 * f_mul
+				var f_br2: float = 618.0 * f_mul
+				var f_br3: float = 935.0 * f_mul
+				s = (
+					sin(TAU * f_br1 * t) * exp(-t * 96.0) * 0.29
+					+ sin(TAU * f_br2 * t) * exp(-t * 136.0) * 0.20
+					+ sin(TAU * f_br3 * t) * exp(-t * 175.0) * 0.08
+					+ (lp1 - lp2) * exp(-t * 125.0) * 0.65
+				)
+
+			"wood":
+				# Warm cottage oak/cedar floorboard resonance + soft leather sole tap
+				lp1 += 0.15 * (wn - lp1)
+				var f_wd1: float = 164.0 * f_mul
+				var f_wd2: float = 308.0 * f_mul
+				var f_wd3: float = 515.0 * f_mul
+				s = (
+					sin(TAU * f_wd1 * t) * exp(-t * 64.0) * 0.35
+					+ sin(TAU * f_wd2 * t) * exp(-t * 94.0) * 0.20
+					+ sin(TAU * f_wd3 * t) * exp(-t * 145.0) * 0.08
+					+ lp1 * exp(-t * 98.0) * 0.38
+				)
+
+			"dock_wood":
+				# Hollow harbor pier & timber bridge deck planks over water (deep 112 Hz chest + secondary board settle)
+				lp1 += 0.14 * (wn - lp1)
+				var f_dk1: float = 112.0 * f_mul
+				var f_dk2: float = 204.0 * f_mul
+				var main_plank: float = (
+					sin(TAU * f_dk1 * t) * exp(-t * 46.0) * 0.36
+					+ sin(TAU * f_dk2 * t) * exp(-t * 72.0) * 0.22
+					+ lp1 * exp(-t * 86.0) * 0.35
+				)
+				var settle: float = 0.0
+				if t >= 0.024:
+					var ts: float = t - 0.024
+					settle = sin(TAU * (268.0 * f_mul) * ts) * minf(1.0, ts / 0.003) * exp(-ts * 95.0) * 0.13
+				s = main_plank + settle
+
+			"rug":
+				# Pillowy woven wool/cotton rug: deep muted cushion thump + warm low-passed fabric nap brush
+				lp1 += 0.075 * (wn - lp1)
+				lp2 += 0.075 * (lp1 - lp2)
+				var f_rug: float = lerpf(92.0, 56.0, minf(1.0, t / 0.038)) * f_mul
+				ph1 += TAU * f_rug * inv_sr
+				s = sin(ph1) * exp(-t * 52.0) * 0.36 + lp2 * sin(u * PI) * exp(-t * 28.0) * 0.85
+
+			"mat":
+				# Camp tent woven rush/tatami straw mat: soft earth pad + dry woven reed fiber flex
+				lp1 += 0.18 * (wn - lp1)
+				lp2 += 0.16 * (lp1 - lp2)
+				lp_slow += 0.045 * (lp2 - lp_slow)
+				var reed: float = lp2 - lp_slow
+				var f_mat: float = lerpf(126.0, 78.0, minf(1.0, t / 0.030)) * f_mul
+				ph1 += TAU * f_mat * inv_sr
+				var reed_env: float = exp(-pow((t - 0.016) / 0.015, 2.0)) + 0.68 * exp(-pow((t - 0.042) / 0.020, 2.0))
+				s = sin(ph1) * exp(-t * 62.0) * 0.25 + reed * reed_env * 1.75
+
+			"tile":
+				# Smooth indoor glazed terracotta / slate studio tile tap (clean rounded ceramic knock, zero grit)
+				lp1 += 0.16 * (wn - lp1)
+				var f_tl1: float = 376.0 * f_mul
+				var f_tl2: float = 748.0 * f_mul
+				s = (
+					sin(TAU * f_tl1 * t) * exp(-t * 108.0) * 0.28
+					+ sin(TAU * f_tl2 * t) * exp(-t * 155.0) * 0.17
+					+ lp1 * exp(-t * 140.0) * 0.22
+				)
+
+			"snow":
+				# Cozy fresh powder crunch: low compression pad + multi-grain ice-crystal creak envelope
+				lp1 += 0.21 * (wn - lp1)
+				lp2 += 0.19 * (lp1 - lp2)
+				lp_slow += 0.048 * (lp2 - lp_slow)
+				var crystal: float = lp2 - lp_slow
+				var f_sn: float = lerpf(96.0, 58.0, minf(1.0, t / 0.040)) * f_mul
+				ph1 += TAU * f_sn * inv_sr
+				var creak_mod: float = 0.68 + 0.32 * sin(TAU * (34.0 + 4.0 * float(variant_idx)) * t)
+				var sn_env: float = 0.85 * exp(-pow((t - 0.022) / 0.020, 2.0)) + 0.90 * exp(-pow((t - 0.058) / 0.028, 2.0))
+				s = sin(ph1) * exp(-t * 48.0) * 0.20 + crystal * creak_mod * sn_env * 1.90
+
+			"swim":
+				# Gentle velvety water stroke glide (zero dry impact click)
+				lp1 += 0.11 * (wn - lp1)
+				lp2 += 0.10 * (lp1 - lp2)
+				var f_sw: float = lerpf(165.0, 285.0, sin(u * PI * 0.85)) * f_mul
+				ph1 += TAU * f_sw * inv_sr
+				var sw_env: float = pow(sin(u * PI), 1.35) * exp(-t * 4.2)
+				s = (lp2 * 1.75 + sin(ph1) * 0.11) * sw_env
+
+		# Dynamic Rainy-Day Wet Sheen Layer: delicate water-film droplet kiss on wet outdoor stone/brick/wood/grass/dirt
+		if is_wet:
+			var fw_chirp: float = (lerpf(520.0, 880.0, clampf((t - 0.014) / 0.024, 0.0, 1.0)) if t < 0.042 else lerpf(640.0, 1060.0, clampf((t - 0.042) / 0.026, 0.0, 1.0))) * f_mul
+			ph_wet += TAU * fw_chirp * inv_sr
+			var wet_env: float = exp(-pow((t - 0.024) / 0.011, 2.0)) + 0.65 * exp(-pow((t - 0.052) / 0.013, 2.0))
+			s += sin(ph_wet) * wet_env * 0.095 + lp2 * wet_env * 0.35
+
+		# Dynamic Flowerbed / Tall-Weed Foliage Brush Layer
+		if has_foliage:
+			var fol_env: float = exp(-pow((t - 0.046) / 0.026, 2.0))
+			s += lp2 * fol_env * 0.72
+
+		out_lp1 += velvet_a * (s - out_lp1)
+		out_lp2 += velvet_a * (out_lp1 - out_lp2)
+		buf[i] = out_lp2 * atk * rel
+
+	# Normalize per-surface perceptual peak envelope so soft turf/sand/rug are never drowned out by ambient beds,
+	# while wood/brick/stone stay warm, rounded, and gentle!
+	var target_peak: float = 0.44
+	match surface:
+		"rug": target_peak = 0.36
+		"grass", "sand", "mat": target_peak = 0.42
+		"wet_sand", "dirt", "snow": target_peak = 0.45
+		"wood", "dock_wood": target_peak = 0.46
+		"stone", "brick", "tile": target_peak = 0.44
+		"swim": target_peak = 0.38
+	var max_abs: float = 0.0001
+	for i in range(n):
+		var a: float = absf(buf[i])
+		if a > max_abs:
+			max_abs = a
+	var gain: float = target_peak / max_abs
+	for i in range(n):
+		buf[i] = clampf(buf[i] * gain, -0.88, 0.88)
+	return _pack_pcm(buf)
 
 
 static func _noise_at(i: int) -> float:

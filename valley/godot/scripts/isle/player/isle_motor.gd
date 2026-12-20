@@ -142,7 +142,12 @@ func step(actor: ValleyResidentActor, tile_map: IsleTileMapScript, input_xz: Vec
 	var cur_pos := actor.current_anchor_pos
 	var next_pos := _resolve_tile_safe_move(actor, tile_map, cur_pos, step_xz, other_actors)
 	var moved_m := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z).length()
-	var run_ratio := clampf(current_velocity_xz.length() / WALK_SPEED_MPS, 0.0, 1.0)
+	var spd_now := current_velocity_xz.length()
+	var run_ratio := (
+		clampf(spd_now / maxf(WALK_SPEED_MPS, 0.1), 0.0, 1.0) * 0.48
+		if spd_now <= WALK_SPEED_MPS + 0.05
+		else lerpf(0.48, 1.0, clampf((spd_now - WALK_SPEED_MPS) / maxf(RUN_SPEED_MPS - WALK_SPEED_MPS, 0.1), 0.0, 1.0))
+	)
 	actor.apply_driven_motion(next_pos, facing_xz, moved_m, run_ratio)
 	return {"moved_m": moved_m, "pos": next_pos, "facing": facing_xz}
 
@@ -188,7 +193,14 @@ func step_interior(actor: ValleyResidentActor, interior_walk: Variant, input_xz:
 			next_pos = cand_p
 			break
 	var moved_m := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z).length()
-	var run_ratio := clampf(current_velocity_xz.length() / maxf(WALK_SPEED_MPS * 0.85, 0.1), 0.0, 1.0)
+	var in_walk_spd := maxf(WALK_SPEED_MPS * 0.85, 0.1)
+	var in_run_spd := maxf(RUN_SPEED_MPS * 0.78, in_walk_spd + 0.1)
+	var spd_in := current_velocity_xz.length()
+	var run_ratio := (
+		clampf(spd_in / in_walk_spd, 0.0, 1.0) * 0.48
+		if spd_in <= in_walk_spd + 0.05
+		else lerpf(0.48, 1.0, clampf((spd_in - in_walk_spd) / (in_run_spd - in_walk_spd), 0.0, 1.0))
+	)
 	actor.apply_driven_motion(next_pos, facing_xz, moved_m, run_ratio)
 	return {"moved_m": moved_m, "pos": next_pos, "facing": facing_xz}
 

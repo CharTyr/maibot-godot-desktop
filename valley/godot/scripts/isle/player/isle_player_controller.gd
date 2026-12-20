@@ -872,6 +872,8 @@ func _process(delta: float) -> void:
 		if _river_vault_t >= _river_vault_dur:
 			_river_vault_active = false
 			actor.apply_driven_motion(_river_vault_to, _river_vault_facing, 0.0, 0.0)
+			if actor.has_method("emit_landing_footstep"):
+				actor.call("emit_landing_footstep")
 			_last_step_pos = _river_vault_to
 			_stuck_timer_s = 0.0
 			if _river_vault_advances_wp and _nav_wp_idx < _nav_waypoints.size():
@@ -953,6 +955,8 @@ func _process(delta: float) -> void:
 	if actor.is_seated_or_seating() or actor.is_getting_up():
 		motor.reset()
 		return
+	if actor.has_method("set_locomotion_sneak"):
+		actor.call("set_locomotion_sneak", _nav_sneaking)
 	var step_dt := delta * (0.52 if _nav_sneaking else 1.0)
 	if interior_walk != null:
 		var im_res := motor.step_interior(actor, interior_walk, world_dir, running and not _nav_sneaking, step_dt, other_actors)

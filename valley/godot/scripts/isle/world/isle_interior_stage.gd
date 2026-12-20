@@ -707,6 +707,57 @@ func is_camp_tent() -> bool:
 	return is_active and String(current_spec.get("style", "")) == "camp_tent"
 
 
+func resolve_floor_surface_at(wx: float, wz: float) -> String:
+	## Resolves tactile indoor footstep material ("rug", "mat", "tile", or "wood") at local (wx, wz).
+	if not is_active:
+		return "wood"
+	var c2 := IsleRoomLayoutScript.world_to_cell2(wx, wz)
+	var items := get_room_items()
+	for it_v in items:
+		var it := it_v as Dictionary
+		var iid := String(it.get("id", ""))
+		if iid.is_empty():
+			continue
+		if IsleRoomLayoutScript.get_item_place_layer(iid, db) != "rug":
+			continue
+		var rot := int(it.get("rot", 0))
+		var fp := IsleRoomLayoutScript.get_item_footprint(iid, db, rot)
+		var r := Rect2i(int(it.get("x2", 0)), int(it.get("z2", 0)), fp.x, fp.y)
+		if r.has_point(c2):
+			var low_id := iid.to_lower()
+			if "tatami" in low_id or "straw" in low_id or "bamboo" in low_id or "rush" in low_id or "mat" in low_id:
+				return "mat"
+			return "rug"
+	if is_camp_tent():
+		return "mat"
+	var finish_d: Dictionary = current_spec.get("finishes", {}) as Dictionary if current_spec.get("finishes") is Dictionary else {}
+	var eff_theme := String(finish_d.get("floor", current_spec.get("theme", "oak_warm")))
+	var raw_zones: Variant = current_spec.get("floor_zones", [])
+	if raw_zones is Array:
+		for zv in (raw_zones as Array):
+			if not (zv is Dictionary):
+				continue
+			var zd := zv as Dictionary
+			var z_th := String(zd.get("theme", ""))
+			if z_th.is_empty():
+				continue
+			if zd.has("rect") and zd["rect"] is Array and (zd["rect"] as Array).size() >= 4:
+				var ra := zd["rect"] as Array
+				var rx := float(ra[0])
+				var rz := float(ra[1])
+				var rw := float(ra[2])
+				var rd := float(ra[3])
+				if wx >= rx and wx <= rx + rw and wz >= rz and wz <= rz + rd:
+					eff_theme = z_th
+			elif zd.has("min_x"):
+				if wx >= float(zd.get("min_x", 0.0)) and wx <= float(zd.get("max_x", 0.0)) and wz >= float(zd.get("min_z", 0.0)) and wz <= float(zd.get("max_z", 0.0)):
+					eff_theme = z_th
+	var low_th := eff_theme.to_lower()
+	if low_th in ["terracotta_bakery", "slate_studio"] or "stone" in low_th or "tile" in low_th or "terracotta" in low_th or "brick" in low_th or "slate" in low_th:
+		return "tile"
+	return "wood"
+
+
 func get_open_window_ratio() -> float:
 	if not is_active or String(current_spec.get("style", "")) == "camp_tent":
 		return 0.0

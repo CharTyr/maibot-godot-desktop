@@ -1910,15 +1910,15 @@ static var _window_background_mode: bool = false
 static var _sfx_current_duck_db: float = 0.0
 
 
-static func _ensure_spatial_sub_bus(bus_name: String) -> AudioEffectPanner:
+static func _ensure_spatial_sub_bus(bus_name: String, send_bus: String = "Ambience", initial_pan: float = 0.0) -> AudioEffectPanner:
 	var idx: int = AudioServer.get_bus_index(bus_name)
 	if idx < 0:
 		AudioServer.add_bus()
 		idx = AudioServer.bus_count - 1
 		AudioServer.set_bus_name(idx, bus_name)
-		AudioServer.set_bus_send(idx, "Ambience")
+		AudioServer.set_bus_send(idx, send_bus)
 		var pan_fx := AudioEffectPanner.new()
-		pan_fx.pan = 0.0
+		pan_fx.pan = initial_pan
 		AudioServer.add_bus_effect(idx, pan_fx)
 		return pan_fx
 	for ei in range(AudioServer.get_bus_effect_count(idx)):
@@ -1998,6 +1998,8 @@ static func ensure_audio_buses() -> void:
 		s_comp.release_ms = 180.0
 		AudioServer.add_bus_effect(sfx_idx, s_comp)
 		_sfx_comp_fx = s_comp
+	_ensure_spatial_sub_bus("SFXStepL", "SFX", -0.18)
+	_ensure_spatial_sub_bus("SFXStepR", "SFX", 0.18)
 	var mus_idx: int = AudioServer.get_bus_index("Music")
 	if mus_idx < 0:
 		AudioServer.add_bus()

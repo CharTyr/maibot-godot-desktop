@@ -196,6 +196,17 @@ var _walk_speed: float = 4.4
 var _walk_facing_back: bool = false
 var _footstep_dist_m: float = 0.0
 var _last_foot_strike_half: int = -1
+var _footstep_phase_rad: float = PI * 0.56
+var _footstep_next_right: bool = false
+var _footstep_idle_s: float = 0.0
+var _locomotion_sneaking: bool = false
+var _cliff_hop_landed_sfx: bool = false
+var _cached_isle_kernel_ref: WeakRef = null
+var last_footstep_surface: String = ""
+var last_footstep_wet: bool = false
+var last_footstep_foliage: bool = false
+var last_footstep_right_foot: bool = false
+var footstep_emit_count: int = 0
 const ARRIVAL_HEIGHT_M := 0.14
 var _walk_stuck_accum: float = 0.0
 
@@ -1848,6 +1859,8 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 
 func _enter_standing_immediate(pos: Vector3) -> void:
 	_stride.reset()
+	_footstep_phase_rad = PI * 0.56
+	_footstep_idle_s = 0.0
 	_walk_facing_back = false
 	_standing_facing_mode = "front"
 	_standing_facing_dir = 0
@@ -2222,6 +2235,10 @@ func begin_driven_control() -> void:
 	_driven_moving = false
 
 
+func set_locomotion_sneak(sneaking: bool) -> void:
+	_locomotion_sneaking = sneaking
+
+
 func end_driven_control() -> void:
 	if state == State.DRIVEN:
 		state = State.STANDING
@@ -2229,6 +2246,9 @@ func end_driven_control() -> void:
 		_travel_speed = 0.0
 		_driven_moving = false
 		_last_foot_strike_half = -1
+		_footstep_phase_rad = PI * 0.56
+		_footstep_idle_s = 0.0
+		_locomotion_sneaking = false
 		_stride.reset()
 		_refresh_sprite_texture()
 
@@ -2286,25 +2306,28 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 	if facing_xz.length_squared() > 0.0001:
 		_world_facing_xz = facing_xz.normalized()
 		_has_world_facing = true
-	if moved_m > 0.0008 and disp_xz.length_squared() > 0.000001:
+	var step_disp_len := disp_xz.length()
+	if moved_m > 0.0008 and step_disp_len > 0.0008:
 		_driven_moving = true
 		_voxel_moving_now = true
+		_footstep_idle_s = 0.0
 		_voxel_run_ratio = clampf(run_ratio, 0.0, 1.0)
-		_voxel_stride_phase = fposmod(_voxel_stride_phase + disp_xz.length() * 3.1, TAU)
-		var cadence_scale := lerpf(0.76, 0.84, clampf(run_ratio, 0.0, 1.0))
+		_voxel_stride_phase = fposmod(_voxel_stride_phase + step_disp_len * 3.1, TAU)
+		var cadence_scale := lerpf(0.76, 0.84, _voxel_run_ratio)
 		_stride.advance(disp_xz * cadence_scale, deg_to_rad(cam_yaw_deg))
 		_walk_facing_back = _stride._back
-		var cur_half: int = _stride.pose_index() / 6
-		if cur_half != _last_foot_strike_half:
-			_last_foot_strike_half = cur_half
-			_footstep_dist_m = 0.0
-			_emit_soft_footstep()
+		if step_disp_len <= 1.85:
+			_advance_footstep_cadence(step_disp_len, _voxel_run_ratio)
+		else:
+			_footstep_phase_rad = PI * 0.56
 		# Keep sprite centered on snapped texel grid so 46px pixel rows NEVER shimmer or blur while moving!
 		sprite_mi.position = Vector3.ZERO
 	else:
 		_driven_moving = false
 		_voxel_moving_now = false
 		_last_foot_strike_half = -1
+		if step_disp_len > 1.85:
+			_footstep_phase_rad = PI * 0.56
 		_stride.reset()
 		_update_standing_facing_from_world()
 		sprite_mi.position = Vector3.ZERO
@@ -2359,42 +2382,162 @@ func apply_cliff_hop_pose(world_pos: Vector3, facing_xz: Vector2, u: float, is_u
 	_sync_attachments_transform()
 	_refresh_sprite_texture()
 	_sync_voxel_rig(0.0, false)
-	if t >= 0.999:
-		_emit_soft_footstep()
+	if t < 0.20:
+		_cliff_hop_landed_sfx = false
+	elif t >= 0.96 and not _cliff_hop_landed_sfx:
+		_cliff_hop_landed_sfx = true
+		emit_landing_footstep()
 
 
-func _emit_soft_footstep() -> void:
-	if DisplayServer.get_name() == "headless":
-		return
+func _resolve_isle_kernel() -> Variant:
+	if _cached_isle_kernel_ref != null:
+		var cached_ik: Variant = _cached_isle_kernel_ref.get_ref()
+		if cached_ik != null and is_instance_valid(cached_ik):
+			return cached_ik
+	var root_vp := get_tree().root if get_tree() != null else null
+	if root_vp == null:
+		return null
+	for ch in root_vp.get_children():
+		if ch.get("tile_map") != null and ch.get("interior_stage") != null:
+			_cached_isle_kernel_ref = weakref(ch)
+			return ch
+		var ik: Variant = ch.get("isle_kernel")
+		if ik != null and is_instance_valid(ik) and (ch.get("isle_mode_active") == null or bool(ch.get("isle_mode_active"))):
+			_cached_isle_kernel_ref = weakref(ik)
+			return ik
+	return null
+
+
+static func _is_near_waterline_swash(tm: Variant, cx: int, cz: int, wx: float, wz: float) -> bool:
+	## True when standing on the sloped wet-sand swash band bordering ocean, lake, or river-mouth water.
+	for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+		var nx: int = cx + d.x
+		var nz: int = cz + d.y
+		if not bool(tm.call("in_bounds", nx, nz)):
+			continue
+		var ng: int = int(tm.call("get_ground", nx, nz))
+		if ng == 0 or ng == 4 or ng == 5: # SEA / RIVER / POND
+			var edge_x: float = -112.0 + float(cx + (1 if d.x > 0 else 0)) * 2.0
+			var edge_z: float = -96.0 + float(cz + (1 if d.y > 0 else 0)) * 2.0
+			var dist_edge: float = absf(wx - edge_x) if d.x != 0 else absf(wz - edge_z)
+			if dist_edge <= 1.65:
+				return true
+	return false
+
+
+func resolve_footstep_context_at(world_pos: Vector3) -> Dictionary:
+	## Authoritative surface material resolver for both cutaway interiors and outdoor biomes.
+	## Returns {"surface": String, "wet": bool, "foliage": bool}.
 	var surf: String = "grass"
+	var is_wet: bool = false
+	var has_foliage: bool = false
+
+	var ik: Variant = _resolve_isle_kernel()
+	if ik != null:
+		var in_st: Variant = ik.get("interior_stage")
+		if in_st != null and is_instance_valid(in_st) and bool(in_st.get("is_active")):
+			if in_st.has_method("resolve_floor_surface_at"):
+				surf = String(in_st.call("resolve_floor_surface_at", world_pos.x, world_pos.z))
+			else:
+				surf = "wood"
+			return {"surface": surf, "wet": false, "foliage": false}
+
+		var swim_st: Variant = ik.get("swim_state")
+		if self == ik.get("player_actor") and swim_st != null and swim_st.has_method("is_swimming") and bool(swim_st.call("is_swimming")):
+			return {"surface": "swim", "wet": false, "foliage": false}
+
+		var tm: Variant = ik.get("tile_map")
+		if tm != null and tm.has_method("get_ground") and tm.has_method("get_path"):
+			var clk: Variant = ik.get("clock")
+			var season_s: String = String(clk.call("get_season_id")) if (clk != null and clk.has_method("get_season_id")) else "summer"
+			var tc: Variant = ik.get("terrain_chunks")
+			var snow_shader: bool = false
+			if tc != null and tc.get("mat_ground") != null:
+				snow_shader = float(tc.get("mat_ground").get_shader_parameter("snow_cover")) > 0.25
+			var snow_active: bool = (season_s == "winter") or snow_shader
+			var is_raining: bool = ik.has_method("is_currently_raining") and bool(ik.call("is_currently_raining"))
+
+			var c_isle: Vector2i = tm.call("world_to_cell", world_pos.x, world_pos.z)
+			var cx: int = c_isle.x
+			var cz: int = c_isle.y
+			var g_id: int = int(tm.call("get_ground", cx, cz))
+			var p_id: int = int(tm.call("get_path", cx, cz))
+			var on_bridge: bool = tm.has_method("is_bridge_cell") and bool(tm.call("is_bridge_cell", cx, cz))
+
+			if g_id == 0 and not on_bridge and world_pos.y <= -0.10:
+				return {"surface": "swim", "wet": false, "foliage": false}
+
+			# 1. Check non-blocking ground placements (outdoor rugs/mats & flowerbeds/weeds/crops)
+			if tm.has_method("get_ground_placement_at"):
+				var gp: Dictionary = tm.call("get_ground_placement_at", cx, cz) as Dictionary
+				if not gp.is_empty():
+					var gp_def: String = String(gp.get("def_id", "")).to_lower()
+					var gp_kind: String = String(gp.get("kind", "")).to_lower()
+					if "rug" in gp_def or gp_kind == "rug":
+						return {"surface": "rug", "wet": false, "foliage": false}
+					if "tatami" in gp_def or "straw" in gp_def or ("mat" in gp_def and gp_kind != "material"):
+						return {"surface": "mat", "wet": false, "foliage": false}
+					if gp_kind in ["flower", "weed", "crop"] or "flower" in gp_def or "weed" in gp_def or "crop" in gp_def:
+						has_foliage = true
+
+			# 2. Bridges (timber/suspension vs stone vs brick)
+			if on_bridge:
+				var b_cells: Dictionary = tm.get("_bridge_cells") as Dictionary if tm.get("_bridge_cells") is Dictionary else {}
+				var bridges_d: Dictionary = tm.get("bridges") as Dictionary if tm.get("bridges") is Dictionary else {}
+				var bid: String = String(b_cells.get(cz * 112 + cx, ""))
+				var bd: Dictionary = bridges_d.get(bid, {}) as Dictionary
+				var b_style: String = String(bd.get("style", "log_bridge")).to_lower()
+				if "brick" in b_style:
+					surf = "brick"
+				elif "stone" in b_style:
+					surf = "stone"
+				else:
+					surf = "dock_wood"
+			# 3. Inclines & staircases
+			elif tm.has_method("get_ramp_at") and not (tm.call("get_ramp_at", cx, cz) as Dictionary).is_empty():
+				var rd: Dictionary = tm.call("get_ramp_at", cx, cz) as Dictionary
+				var r_style: String = String(rd.get("style", "stone")).to_lower()
+				if "brick" in r_style:
+					surf = "brick"
+				elif "log" in r_style or "wood" in r_style:
+					surf = "dock_wood"
+				elif "natural" in r_style:
+					surf = "snow" if snow_active else "dirt"
+				else:
+					surf = "stone"
+			# 4. Harbor Pier / Airport timber deck
+			elif g_id == 8: # AIRPORT_DOCK
+				surf = "dock_wood"
+			# 5. Constructed Paths (DIRT/DARK_DIRT/SAND/STONE/BRICK/WOOD/TERRACOTTA/CUSTOM)
+			elif p_id != 0:
+				match p_id:
+					1, 2: surf = "dirt" # DIRT, DARK_DIRT
+					3: surf = "wet_sand" if is_raining else "sand" # SAND
+					4: surf = "stone" # STONE
+					5, 7: surf = "brick" # BRICK, TERRACOTTA
+					6: surf = "wood" # WOOD
+					8: surf = "tile" # CUSTOM
+					_: surf = "grass"
+			# 6. Natural Terrain
+			else:
+				match g_id:
+					7: surf = "brick" # PLAZA herringbone brick paving
+					2: surf = "stone" # ROCK_SHORE coastal rock
+					1: # BEACH (wet swash shoreline vs dry inland beach sand)
+						if is_raining or _is_near_waterline_swash(tm, cx, cz, world_pos.x, world_pos.z):
+							surf = "wet_sand"
+						else:
+							surf = "sand"
+					_:
+						surf = "snow" if snow_active else "grass"
+
+			is_wet = is_raining and not (surf in ["snow", "swim", "wet_sand"])
+			return {"surface": surf, "wet": is_wet, "foliage": has_foliage}
+
+	# Legacy v3 scene fallback
 	var root_vp := get_tree().root if get_tree() != null else null
 	if root_vp != null:
 		for ch in root_vp.get_children():
-			var ik: Variant = ch.get("isle_kernel")
-			if ik != null and bool(ch.get("isle_mode_active")):
-				var sc_i: Variant = ch.get("scene_loader")
-				if sc_i != null and bool(sc_i.get("is_indoor_scene")):
-					surf = "wood"
-				else:
-					var tm: Variant = ik.get("tile_map")
-					var clk: Variant = ik.get("clock")
-					var season_s: String = String(clk.call("get_season_id")) if (clk != null and clk.has_method("get_season_id")) else "summer"
-					if tm != null and tm.has_method("get_ground") and tm.has_method("get_path"):
-						var c_isle: Vector2i = tm.call("world_to_cell", current_anchor_pos.x, current_anchor_pos.z)
-						var g_id: int = int(tm.call("get_ground", c_isle.x, c_isle.y))
-						var p_id: int = int(tm.call("get_path", c_isle.x, c_isle.y))
-						var on_bridge: bool = tm.has_method("is_bridge_cell") and bool(tm.call("is_bridge_cell", c_isle.x, c_isle.y))
-						if on_bridge or g_id == 8 or p_id == 6: # Bridge / AIRPORT_DOCK / WOOD path
-							surf = "wood"
-						elif g_id in [2, 7] or p_id in [4, 5, 7]: # ROCK_SHORE / PLAZA / STONE / BRICK / TERRACOTTA
-							surf = "stone"
-						elif g_id == 1 or p_id == 3: # BEACH / SAND path
-							surf = "sand"
-						elif season_s == "winter" and g_id == 3 and p_id == 0: # Winter snow on bare GRASS
-							surf = "snow"
-						else:
-							surf = "grass"
-				break
 			var sc_l: Variant = ch.get("scene_loader")
 			if sc_l != null:
 				if bool(sc_l.get("is_indoor_scene")):
@@ -2402,14 +2545,64 @@ func _emit_soft_footstep() -> void:
 				elif String(sc_l.get("scene_weather")) == "soft_snow":
 					surf = "snow"
 				else:
+					if String(sc_l.get("scene_weather")) == "summer_rain":
+						is_wet = true
 					var tg: Variant = ch.get("terrain_grid")
 					if tg != null and bool(tg.get("is_active")) and tg.has_method("world_to_cell") and tg.has_method("get_surface"):
-						var c2: Vector2i = tg.call("world_to_cell", current_anchor_pos.x, current_anchor_pos.z)
+						var c2: Vector2i = tg.call("world_to_cell", world_pos.x, world_pos.z)
 						var sid: int = int(tg.call("get_surface", c2.x, c2.y))
 						if sid == 1 or sid == 3:
 							surf = "stone"
+						elif sid == 2:
+							surf = "dirt"
 				break
-	ToyboxSfx.play_footstep_at(surf, current_anchor_pos, self)
+	return {"surface": surf, "wet": is_wet, "foliage": has_foliage}
+
+
+func _advance_footstep_cadence(disp_len: float, run_ratio: float) -> void:
+	var ctx_d := resolve_footstep_context_at(current_anchor_pos)
+	var surf := String(ctx_d.get("surface", "grass"))
+	var phase_rate: float = 2.15 if surf == "swim" else 3.1
+	_footstep_phase_rad += disp_len * phase_rate
+	while _footstep_phase_rad >= PI:
+		_footstep_phase_rad -= PI
+		_footstep_next_right = not _footstep_next_right
+		_emit_surface_footstep(ctx_d, _footstep_next_right, run_ratio, _locomotion_sneaking, false)
+
+
+func emit_landing_footstep() -> void:
+	var ctx_d := resolve_footstep_context_at(current_anchor_pos)
+	_footstep_phase_rad = 0.28
+	_footstep_next_right = not _footstep_next_right
+	_emit_surface_footstep(ctx_d, _footstep_next_right, 0.85, false, true)
+
+
+func _emit_surface_footstep(ctx_d: Dictionary, is_right: bool, run_ratio: float, sneaking: bool, is_landing: bool) -> void:
+	var surf := String(ctx_d.get("surface", "grass"))
+	var is_wet := bool(ctx_d.get("wet", false))
+	var has_fol := bool(ctx_d.get("foliage", false))
+	last_footstep_surface = surf
+	last_footstep_wet = is_wet
+	last_footstep_foliage = has_fol
+	last_footstep_right_foot = is_right
+	footstep_emit_count += 1
+	ToyboxSfx.play_footstep_at(
+		surf,
+		current_anchor_pos,
+		self,
+		is_right,
+		run_ratio,
+		sneaking,
+		is_wet,
+		has_fol,
+		is_landing
+	)
+
+
+func _emit_soft_footstep() -> void:
+	var ctx_d := resolve_footstep_context_at(current_anchor_pos)
+	_footstep_next_right = not _footstep_next_right
+	_emit_surface_footstep(ctx_d, _footstep_next_right, _voxel_run_ratio, _locomotion_sneaking, false)
 
 
 func _refresh_sprite_texture() -> void:
@@ -2605,6 +2798,11 @@ func _process(delta: float) -> void:
 			else:
 				clear_pixel_bubble()
 
+	if not _voxel_moving_now:
+		_footstep_idle_s += delta
+		if _footstep_idle_s >= 0.16:
+			_footstep_phase_rad = PI * 0.56
+
 	if state == State.DRIVEN:
 		if _greet_hop_timer > 0.0:
 			_greet_hop_timer = maxf(0.0, _greet_hop_timer - delta)
@@ -2686,10 +2884,8 @@ func _process(delta: float) -> void:
 		_stride.advance(disp_xz, deg_to_rad(cam_yaw_deg))
 		_walk_facing_back = _stride._back
 		if disp_xz.length_squared() > 0.00001:
-			_footstep_dist_m += disp_xz.length()
-			if _footstep_dist_m >= 0.96:
-				_footstep_dist_m = fmod(_footstep_dist_m, 0.96)
-				_emit_soft_footstep()
+			_footstep_idle_s = 0.0
+			_advance_footstep_cadence(disp_xz.length(), _voxel_run_ratio)
 		var weight := _stride.weight_offset() * minf(1.0, _travel_speed / _walk_speed)
 		var yaw := deg_to_rad(cam_yaw_deg)
 		sprite_mi.position = Vector3(cos(yaw), 0, -sin(yaw)) * weight
@@ -2725,6 +2921,7 @@ func _process(delta: float) -> void:
 			var keep_stand_face := _has_world_facing and stand_face.length_squared() > 0.25
 			_forced_blink_timer = 0.13
 			_enter_standing_immediate(_hop_to)
+			emit_landing_footstep()
 			if keep_stand_face:
 				_world_facing_xz = stand_face
 				_has_world_facing = true

@@ -444,6 +444,227 @@ func _run() -> void:
 		"7.2 Off-screen resident foley & footsteps attenuate smoothly with distance and silence >22m (near=%.1f mid=%.1f far=%.1f)" % [att_near, att_mid, att_far]
 	)
 
+	# 8. Nintendo Surface-Aware Footstep Synthesis, Material Transitions & Zero-Drop Stride Cadence
+	var step_l_idx := AudioServer.get_bus_index("SFXStepL")
+	var step_r_idx := AudioServer.get_bus_index("SFXStepR")
+	_assert(
+		step_l_idx >= 0 and step_r_idx >= 0
+		and AudioServer.get_bus_send(step_l_idx) == "SFX"
+		and AudioServer.get_bus_send(step_r_idx) == "SFX",
+		"8.1 Stereo footstep sub-buses SFXStepL/SFXStepR route through SFX bus"
+	)
+
+	var surf_metrics: Dictionary = {}
+	var all_surfs_ok := true
+	for s_name in ValleyToyboxSfxScript.VALID_FOOTSTEP_SURFACES:
+		var wav_s: AudioStreamWAV = ValleyToyboxSfxScript._build_footstep_wav(s_name, 0, false, false, false)
+		var m_s := _decode_stream_metrics(wav_s, 4)
+		surf_metrics[s_name] = m_s
+		if not bool(m_s["ok"]) or float(m_s["peak"]) < 0.32 or float(m_s["rms"]) < 0.030 or float(m_s["brightness"]) > 0.25:
+			all_surfs_ok = false
+			printerr("Footstep surface envelope out of range: ", s_name, " -> ", m_s)
+	_assert(all_surfs_ok and surf_metrics.size() == 13, "8.2 All 13 surface materials synthesize audible, velvet ear-safe waveforms (bright <= 0.25)")
+	_assert(
+		float(surf_metrics["rug"]["brightness"]) < float(surf_metrics["wood"]["brightness"])
+		and float(surf_metrics["wood"]["brightness"]) < float(surf_metrics["brick"]["brightness"]),
+		"8.3 Material timbres separate cleanly (rug bright=%.3f < wood=%.3f < brick=%.3f)" % [
+			float(surf_metrics["rug"]["brightness"]),
+			float(surf_metrics["wood"]["brightness"]),
+			float(surf_metrics["brick"]["brightness"]),
+		]
+	)
+
+	# Restore Ocean Island topology (Section 4 switched tile_map to Lake District) & summer clear day
+	if kernel.interior_stage.is_active:
+		kernel.exit_interior()
+	IsleIslandGenScript.generate_island(kernel.tile_map, 20260518, 0, "north", "MaiValley", false)
+	kernel.clock.fixed_offset_sec = 0
+	kernel.clock.sim_now_utc_override = int(Time.get_unix_time_from_datetime_dict({"year": 2026, "month": 7, "day": 15, "hour": 10, "minute": 0, "second": 0}))
+	host.scene_loader.scene_weather = "clear_pollen"
+	host.weather_system.configure_weather("clear_pollen", false, "meadow_summer")
+	for _d_clr in range(30):
+		if not kernel.is_currently_raining():
+			break
+		kernel.clock.sim_now_utc_override += 86400
+
+	var pa := kernel.player_actor
+	var tm := kernel.tile_map
+	var grass_c := Vector2i(56, 48)
+	var dry_beach_c := Vector2i(-1, -1)
+	var wet_beach_c := Vector2i(-1, -1)
+	var plaza_c := tm.get_plaza_origin() + Vector2i(2, 2)
+	var dock_c := Vector2i(-1, -1)
+	for cz in range(4, tm.HEIGHT - 2):
+		for cx in range(4, tm.WIDTH - 4):
+			var g := tm.get_ground(cx, cz)
+			if g == 3 and tm.get_path(cx, cz) == 0 and tm.get_ground_placement_at(cx, cz).is_empty() and not tm.is_bridge_cell(cx, cz) and tm.get_ramp_at(cx, cz).is_empty():
+				grass_c = Vector2i(cx, cz)
+			elif g == 8 and dock_c.x < 0:
+				dock_c = Vector2i(cx, cz)
+			elif g == 1:
+				var adj_sea := false
+				for d4 in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					if tm.in_bounds(cx + d4.x, cz + d4.y) and (tm.get_ground(cx + d4.x, cz + d4.y) in [0, 4, 5]):
+						adj_sea = true
+				if adj_sea and wet_beach_c.x < 0:
+					wet_beach_c = Vector2i(cx, cz)
+				elif not adj_sea and dry_beach_c.x < 0:
+					dry_beach_c = Vector2i(cx, cz)
+
+	var grass_w := tm.cell_center_world(grass_c.x, grass_c.y)
+	_assert(String(pa.resolve_footstep_context_at(grass_w).get("surface", "")) == "grass", "8.4 Summer bare meadow tile resolves to 'grass'")
+
+	# Winter snow on bare grass
+	var saved_summer_utc := kernel.clock.sim_now_utc_override
+	kernel.clock.sim_now_utc_override = int(Time.get_unix_time_from_datetime_dict({"year": 2026, "month": 1, "day": 15, "hour": 10, "minute": 0, "second": 0}))
+	_assert(String(pa.resolve_footstep_context_at(grass_w).get("surface", "")) == "snow", "8.5 Winter bare meadow tile resolves to 'snow'")
+	kernel.clock.sim_now_utc_override = saved_summer_utc
+
+	# Constructed paths: DIRT (1), STONE (4), BRICK (5), WOOD (6), CUSTOM (8)
+	tm.set_path(grass_c.x, grass_c.y, 1)
+	_assert(String(pa.resolve_footstep_context_at(grass_w).get("surface", "")) == "dirt", "8.6 Dirt garden path resolves to 'dirt'")
+	tm.set_path(grass_c.x, grass_c.y, 4)
+	_assert(String(pa.resolve_footstep_context_at(grass_w).get("surface", "")) == "stone", "8.7 Flagstone path resolves to 'stone'")
+	tm.set_path(grass_c.x, grass_c.y, 5)
+	_assert(String(pa.resolve_footstep_context_at(grass_w).get("surface", "")) == "brick", "8.8 Brick path resolves to 'brick'")
+	tm.set_path(grass_c.x, grass_c.y, 6)
+	_assert(String(pa.resolve_footstep_context_at(grass_w).get("surface", "")) == "wood", "8.9 Garden wood plank path resolves to 'wood'")
+	tm.set_path(grass_c.x, grass_c.y, 8)
+	_assert(String(pa.resolve_footstep_context_at(grass_w).get("surface", "")) == "tile", "8.10 Custom pattern tile path resolves to 'tile'")
+	tm.set_path(grass_c.x, grass_c.y, 0)
+
+	# Plaza brick & Harbor Pier dock_wood
+	var plaza_w := tm.cell_center_world(plaza_c.x, plaza_c.y)
+	_assert(String(pa.resolve_footstep_context_at(plaza_w).get("surface", "")) == "brick", "8.11 Town Plaza herringbone paving resolves to 'brick'")
+	_assert(
+		dock_c.x >= 0 and String(pa.resolve_footstep_context_at(tm.cell_center_world(dock_c.x, dock_c.y)).get("surface", "")) == "dock_wood",
+		"8.12 Harbor pier / airport deck resolves to hollow 'dock_wood'"
+	)
+
+	# Dry beach sand vs wet shoreline swash sand
+	var dry_bw := tm.cell_center_world(dry_beach_c.x, dry_beach_c.y)
+	var wet_bw := tm.cell_center_world(wet_beach_c.x, wet_beach_c.y)
+	_assert(
+		dry_beach_c.x >= 0 and wet_beach_c.x >= 0
+		and String(pa.resolve_footstep_context_at(dry_bw).get("surface", "")) == "sand"
+		and String(pa.resolve_footstep_context_at(wet_bw).get("surface", "")) == "wet_sand",
+		"8.13 Beach separates dry inland 'sand' from shoreline swash 'wet_sand'"
+	)
+
+	# Bridges & Ramps by construction style
+	tm.add_bridge("test_log_br", 20, 20, "east", 3, "log_bridge")
+	var br_w := tm.cell_center_world(21, 20)
+	_assert(String(pa.resolve_footstep_context_at(br_w).get("surface", "")) == "dock_wood", "8.14 Wooden log bridge resolves to 'dock_wood'")
+	tm.remove_bridge("test_log_br")
+	tm.add_bridge("test_stone_br", 20, 20, "east", 3, "stone_bridge")
+	_assert(String(pa.resolve_footstep_context_at(br_w).get("surface", "")) == "stone", "8.15 Stone arch bridge resolves to 'stone'")
+	tm.remove_bridge("test_stone_br")
+
+	tm.set_ramp(grass_c.x, grass_c.y, "south", "natural_ramp")
+	_assert(String(pa.resolve_footstep_context_at(grass_w).get("surface", "")) == "dirt", "8.16 Natural rammed-earth ramp resolves to 'dirt'")
+	tm.set_ramp(grass_c.x, grass_c.y, "south", "brick_staircase")
+	_assert(String(pa.resolve_footstep_context_at(grass_w).get("surface", "")) == "brick", "8.17 Brick staircase incline resolves to 'brick'")
+	tm.erase_ramp(grass_c.x, grass_c.y)
+
+	# Flowerbed foliage layer & Rainy-day wet water-film layer
+	tm.add_placement({"id": "test_flw_step", "def_id": "flower_cosmos_red", "kind": "flower", "cx": grass_c.x, "cz": grass_c.y, "w": 1, "h": 1, "blocking": false})
+	host.scene_loader.scene_weather = "summer_rain"
+	var rain_flw_ctx := pa.resolve_footstep_context_at(grass_w)
+	_assert(
+		String(rain_flw_ctx.get("surface", "")) == "grass"
+		and bool(rain_flw_ctx.get("wet", false))
+		and bool(rain_flw_ctx.get("foliage", false)),
+		"8.18 Rainy flowerbed combines 'grass' + wet water-film + foliage leaf brush"
+	)
+	tm.remove_placement("test_flw_step")
+	host.scene_loader.scene_weather = "clear_pollen" 
+
+	# Ocean swimming -> 'swim' (never dry grass!)
+	var sea_ctx := pa.resolve_footstep_context_at(Vector3(-108.0, -0.22, -92.0))
+	_assert(String(sea_ctx.get("surface", "")) == "swim", "8.19 Open ocean water surface resolves to 'swim' strokes")
+
+	# Cutaway Interiors: Camp Tent ('mat') -> Timber Floor ('wood') -> Woven Rug ('rug') -> Bakery Floor Zone ('tile')
+	var saved_stage := kernel.home.stage
+	kernel.home.stage = 0
+	kernel.enter_player_home("main")
+	_assert(
+		kernel.interior_stage.is_camp_tent()
+		and String(pa.resolve_footstep_context_at(Vector3.ZERO).get("surface", "")) == "mat",
+		"8.20 Starter camp tent woven rush floor resolves to 'mat'"
+	)
+	kernel.exit_interior()
+
+	kernel.home.stage = maxi(saved_stage, 1)
+	var main_room_d: Dictionary = kernel.home.rooms["main"] as Dictionary
+	(main_room_d["items"] as Array).append({"uid": "test_rug_step", "id": "furn_rug_woven", "x2": -3, "z2": -2, "rot": 0})
+	kernel.enter_player_home("main")
+	var on_rug_s := String(pa.resolve_footstep_context_at(Vector3(0.0, 0.0, 0.0)).get("surface", ""))
+	var off_rug_s := String(pa.resolve_footstep_context_at(Vector3(4.5, 0.0, 3.0)).get("surface", ""))
+	_assert(
+		on_rug_s == "rug" and off_rug_s == "wood",
+		"8.21 Indoor room transitions cleanly between placed 'rug' (%s) and bare 'wood' (%s)" % [on_rug_s, off_rug_s]
+	)
+	kernel.interior_stage.current_spec["floor_zones"] = [{"theme": "terracotta_bakery", "rect": [3.5, 2.0, 3.0, 3.0]}]
+	var zone_tile_s := String(pa.resolve_footstep_context_at(Vector3(4.5, 0.0, 3.0)).get("surface", ""))
+	_assert(zone_tile_s == "tile", "8.22 Terracotta/slate indoor floor zone resolves to 'tile'")
+	kernel.exit_interior()
+
+	# Zero-drop sprint cadence & Left/Right alternation at 5.4 m/s (187 ms/step < old 310 ms bug!)
+	kernel.camera_rig.indoor_mode = false
+	kernel.camera_rig.locked_target_pos = plaza_w
+	pa.apply_driven_motion(plaza_w, Vector2(1.0, 0.0), 0.0, 0.0)
+	pa._footstep_phase_rad = PI * 0.56
+	var before_cnt := pa.footstep_emit_count
+	var lr_seq: Array[bool] = []
+	var cur_p := plaza_w
+	for _frame_i in range(68): # ~1.13s at 60 FPS * 5.4 m/s = 6.12 m -> expects 6 steps with zero drops!
+		var step_d := 5.4 / 60.0
+		cur_p += Vector3(step_d, 0.0, 0.0)
+		var prev_c := pa.footstep_emit_count
+		pa.apply_driven_motion(cur_p, Vector2(1.0, 0.0), step_d, 1.0)
+		if pa.footstep_emit_count > prev_c:
+			lr_seq.append(pa.last_footstep_right_foot)
+	var sprint_steps := pa.footstep_emit_count - before_cnt
+	var strict_alt := lr_seq.size() == 6
+	for li in range(1, lr_seq.size()):
+		if lr_seq[li] == lr_seq[li - 1]:
+			strict_alt = false
+	_assert(
+		sprint_steps == 6 and strict_alt,
+		"8.23 5.4 m/s sprint over 6.1m emits all %d footsteps with strict Left/Right alternation" % sprint_steps
+	)
+
+	# Sneak vs Run dynamic volume & Camera-relative Left/Right stereo bus routing
+	ValleyToyboxSfxScript.play_footstep_at("brick", plaza_w + Vector3(-3.0, 0.0, 0.0), pa, false, 0.20, true, false, false, false, true)
+	var sneak_ev := ValleyToyboxSfxScript.get_last_footstep_event()
+	ValleyToyboxSfxScript.play_footstep_at("brick", plaza_w + Vector3(3.0, 0.0, 0.0), pa, true, 1.0, false, false, false, false, true)
+	var run_ev := ValleyToyboxSfxScript.get_last_footstep_event()
+	_assert(
+		float(run_ev.get("volume_db", -99.0)) - float(sneak_ev.get("volume_db", 0.0)) > 6.5
+		and String(sneak_ev.get("bus", "")) == "SFXStepL"
+		and String(run_ev.get("bus", "")) == "SFXStepR",
+		"8.24 Sneak vs Run dynamics (%.1f dB vs %.1f dB) & L/R spatial buses (%s / %s)" % [
+			float(sneak_ev.get("volume_db", 0.0)),
+			float(run_ev.get("volume_db", 0.0)),
+			String(sneak_ev.get("bus", "")),
+			String(run_ev.get("bus", "")),
+		]
+	)
+
+	# Multi-resident independence: Clover & Partner stepping in the exact same millisecond never block each other!
+	var dummy_partner := Node.new()
+	host.add_child(dummy_partner)
+	ValleyToyboxSfxScript._last_play_ms.clear()
+	ValleyToyboxSfxScript.play_footstep_at("grass", plaza_w, pa, false, 0.45)
+	var ev_clover := ValleyToyboxSfxScript.get_last_footstep_event()
+	ValleyToyboxSfxScript.play_footstep_at("dock_wood", plaza_w, dummy_partner, true, 0.45)
+	var ev_partner := ValleyToyboxSfxScript.get_last_footstep_event()
+	_assert(
+		String(ev_clover.get("surface", "")) == "grass" and String(ev_partner.get("surface", "")) == "dock_wood",
+		"8.25 Concurrent Clover & Partner footsteps play independently without global cooldown collision"
+	)
+	dummy_partner.queue_free()
+
 	kernel.shutdown_kernel()
 	host.queue_free()
 	await process_frame

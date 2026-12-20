@@ -100,7 +100,6 @@ signal reaction_triggered(reaction_id: String)
 signal villager_gift_requested(vid: String, pocket_slot: int, auto_wrap: bool)
 signal gift_picker_opened(vid: String)
 signal gift_picker_closed(vid: String)
-signal villager_visit_house_requested(vid: String)
 signal villager_recruit_requested(vid: String)
 signal airport_depart_tour_requested()
 signal event_start_derby_requested(kind: String)
@@ -652,7 +651,6 @@ func _ensure_built() -> void:
 		var nm := villager_modal.db.get_npc_name(vid) if villager_modal.db != null else vid
 		open_gift_picker(vid, nm)
 	)
-	villager_modal.visit_house_requested.connect(func(vid: String) -> void: villager_visit_house_requested.emit(vid))
 	villager_modal.recruit_camper_requested.connect(func(vid: String) -> void: villager_recruit_requested.emit(vid))
 	villager_modal.closed.connect(_sync_hud_modal_flags)
 

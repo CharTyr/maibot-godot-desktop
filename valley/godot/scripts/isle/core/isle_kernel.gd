@@ -1251,7 +1251,6 @@ func _mount_ui() -> void:
 	ui_root.villager_gift_requested.connect(_on_villager_gift)
 	ui_root.gift_picker_opened.connect(_on_gift_picker_opened)
 	ui_root.gift_picker_closed.connect(_on_gift_picker_closed)
-	ui_root.villager_visit_house_requested.connect(_on_visit_villager_house)
 	ui_root.villager_recruit_requested.connect(_on_recruit_villager)
 	ui_root.airport_depart_tour_requested.connect(func() -> void: depart_mystery_tour())
 	ui_root.airport_return_home_requested.connect(func() -> void: return_from_mystery_tour())
@@ -6513,6 +6512,10 @@ func _on_visit_villager_house(vid: String) -> void:
 			ui_root.show_toast("离岛探险中暂不可登门拜访主岛居民，返航后再去吧")
 		return
 	if interior_stage == null or villagers == null or not villagers.roster.has(vid):
+		return
+	if villagers.manager_only and vid == IsleVillagersScript.MANAGER_ID:
+		ui_root.close_all_modals()
+		CabinUi.enter(self)
 		return
 	_deactivate_terraforming_helmet()
 	var vdef := db.get_villager_def(vid)

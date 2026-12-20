@@ -14,7 +14,6 @@ const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
 
 signal gift_villager_requested(vid: String)
-signal visit_house_requested(vid: String)
 signal recruit_camper_requested(vid: String)
 signal closed()
 
@@ -55,7 +54,6 @@ var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
 var _lcd_rect: Rect2 = Rect2()
 var _left_w: float = 176.0
-var _visit_rect: Rect2 = Rect2()
 var _cta_rect: Rect2 = Rect2()
 var _tile_hits: Array[Dictionary] = []
 var _kstate: M.KeycapState = M.KeycapState.new()
@@ -196,9 +194,7 @@ func _compute_layout() -> void:
 	var rw := _lcd_rect.end.x - rx0 - r_pad
 	var btn_h := 28.0 if not is_desk else 30.0
 	var by := _lcd_rect.end.y - btn_h - (10.0 if not is_desk else 12.0)
-	var visit_w := minf(114.0 if is_desk else 100.0, floorf((rw - 10.0) * 0.48))
-	var cta_w := minf(114.0 if is_desk else 100.0, floorf((rw - 10.0) * 0.48))
-	_visit_rect = Rect2(roundf(rx0), roundf(by), visit_w, btn_h)
+	var cta_w := minf(124.0 if is_desk else 108.0, rw)
 	_cta_rect = Rect2(roundf(rx0 + rw - cta_w), roundf(by), cta_w, btn_h)
 
 
@@ -209,9 +205,6 @@ func _collect_hit_rects() -> Dictionary:
 	for i in range(_ugc_hits.size()):
 		hits["ugc_%d" % i] = _ugc_hits[i]["rect"]
 	if not _selected_vid.is_empty():
-		var is_camper := (villagers != null and not villagers.roster.has(_selected_vid))
-		if not is_camper:
-			hits["visit"] = _visit_rect
 		hits["cta"] = _cta_rect
 	return hits
 
@@ -252,13 +245,6 @@ func _gui_input(event: InputEvent) -> void:
 				return
 		if not _selected_vid.is_empty():
 			var is_camper := (villagers != null and not villagers.roster.has(_selected_vid))
-			if not is_camper and _visit_rect.has_point(mp):
-				ValleyPocketUiTheme.play_sfx("confirm", self)
-				var tv := _selected_vid
-				close_modal()
-				visit_house_requested.emit(tv)
-				accept_event()
-				return
 			if _cta_rect.has_point(mp):
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				var cv := _selected_vid
@@ -410,11 +396,10 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 		var nm_lines := M.wrap_text_px("「%s」" % sel_nm, rw, 12)
 		var ny2 := slot_y + slot_sz + 14.0
 		for li in range(mini(2, nm_lines.size())):
-			if ny2 + float(li) * 15.0 < _visit_rect.position.y - 6.0:
+			if ny2 + float(li) * 15.0 < _cta_rect.position.y - 6.0:
 				M.draw_text(self, f, Vector2(rx, ny2 + float(li) * 15.0), nm_lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
-	# Section 3: Footer Actions
-	M.draw_icon_keycap(self, _visit_rect, "home", "拜访小屋", "normal", _kstate.is_pressed("visit"), _kstate.is_hovered("visit"))
+	# Section 3: Footer Action
 	M.draw_icon_keycap(self, _cta_rect, "gift", "赠送礼物", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 
 
@@ -523,5 +508,4 @@ func _draw_legacy_roster_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 	if is_camper_sel:
 		M.draw_icon_keycap(self, _cta_rect, "tent", "邀请移居", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 	else:
-		M.draw_icon_keycap(self, _visit_rect, "home", "拜访", "normal", _kstate.is_pressed("visit"), _kstate.is_hovered("visit"))
 		M.draw_icon_keycap(self, _cta_rect, "gift", "赠礼", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))

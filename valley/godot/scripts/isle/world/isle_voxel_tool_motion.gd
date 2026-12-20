@@ -16,6 +16,8 @@ const ACTION_ALIASES: Dictionary = {
 	"axe": "chop_axe",
 	"chop_axe": "chop_axe",
 	"chop_tree": "chop_axe",
+	"fell_tree": "chop_axe",
+	"chop_stump": "chop_axe",
 	"shovel": "dig_shovel",
 	"dig_shovel": "dig_shovel",
 	"shovel_cell": "dig_shovel",

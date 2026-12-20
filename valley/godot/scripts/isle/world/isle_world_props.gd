@@ -3729,7 +3729,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 
 	if kind == "stump":
 		var is_lk_st: bool = (tile_map != null and tile_map.is_lake())
-		var is_mossy := bool(p.get("mossy", false)) or is_lk_st
+		var is_mossy := bool(p.get("mossy", false)) or (is_lk_st and not bool(p.get("stump_regrows", false)))
 		IslePlant3D.build_tree_stump(root, is_mossy, catalog)
 		IslePlant3D.build_tree_grounding_embrace(root, "stump", _current_season_id, is_lk_st, absi(cx * 31 + cz * 17) % 3, catalog, true)
 		_apply_tree_ground_bounce(root, _tree_ground_bounce_color(false))

@@ -2331,8 +2331,14 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 		var req_t := "shovel" if _find_tool_slot_by_kind("shovel") >= 0 else "axe"
 		actions.append({"kind": "hit_rock", "pid": String(bp["id"]), "cell": cell, "require_tool": req_t, "label": ("碎石" if stamina.current > 0 else "敲矿") if has_sh_or_ax else "需铲/斧", "icon": "hammer", "disabled": not has_sh_or_ax, "stand_pos": sp_b, "face_pos": bpos})
 	elif bk == "stump":
+		var has_ax_st := _find_tool_slot_by_kind("axe") >= 0
 		var has_sh2 := _find_tool_slot_by_kind("shovel") >= 0
-		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "铲树桩" if has_sh2 else "需铲子", "icon": "hammer", "disabled": not has_sh2, "stand_pos": sp_b, "face_pos": bpos})
+		if has_ax_st:
+			actions.append({"kind": "chop_stump", "pid": String(bp["id"]), "cell": cell, "require_tool": "axe", "label": "砍断树桩", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
+		if has_sh2:
+			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "铲除树桩", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
+		if not has_ax_st and not has_sh2:
+			actions.append({"kind": "chop_stump", "pid": String(bp["id"]), "cell": cell, "require_tool": "axe", "label": "需斧/铲", "icon": "hammer", "disabled": true, "stand_pos": sp_b, "face_pos": bpos})
 	elif bk == "money_tree":
 		actions.append({"kind": "shake_money_tree", "pid": String(bp["id"]), "cell": cell, "label": "摇钱树", "icon": "bell_bag", "stand_pos": sp_b, "face_pos": bpos})
 	elif IsleTreesScript.is_tree_kind(bk):
@@ -2341,6 +2347,8 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 		var has_ax := _find_tool_slot_by_kind("axe") >= 0
 		var has_sh_t := _find_tool_slot_by_kind("shovel") >= 0
 		var can_shake := (trees == null or trees.can_shake_tree(tpid_a))
+		var chops_done := int(rocks_dig.tree_chops_today.get(tpid_a, 0)) if rocks_dig != null else 0
+		var can_harvest_wood := has_ax and chops_done < 3
 		var shake_act := {
 			"kind": "tree",
 			"pid": tpid_a,
@@ -2350,15 +2358,22 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 			"stand_pos": sp_b,
 			"face_pos": bpos,
 		}
+		var chop_act := {"kind": "chop_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos}
+		var fell_act := {"kind": "fell_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "砍断", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos}
 		if eq_now == "axe":
-			actions.append({"kind": "chop_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
+			if can_harvest_wood:
+				actions.append(chop_act)
+			if has_ax:
+				actions.append(fell_act)
 			if can_shake:
 				actions.append(shake_act)
 		else:
 			if can_shake:
 				actions.append(shake_act)
+			if can_harvest_wood:
+				actions.append(chop_act)
 			if has_ax:
-				actions.append({"kind": "chop_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
+				actions.append(fell_act)
 		if stamina.current > 0 and has_sh_t:
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "移栽挖树", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
 	_tag_actions_interact_rect(actions, brect)
@@ -3546,14 +3561,12 @@ func _process(delta: float) -> void:
 
 func _tree_display_name(bp: Dictionary) -> String:
 	var bk := String(bp.get("kind", ""))
-	if bk == "tree_cedar":
+	if bk == "cedar_tree" or String(bp.get("subtype", "")) == "cedar":
 		return "雪松"
-	if bk == "tree_coconut":
+	if bk == "palm_tree":
 		return "椰子树"
-	if bk == "tree_bamboo":
-		return "竹子"
-	if bk == "tree_fruit":
-		var fruit_id := String(bp.get("fruit", ""))
+	if IsleTreesScript.is_fruit_tree(bp):
+		var fruit_id := String(bp.get("fruit_id", ""))
 		if db != null and not fruit_id.is_empty() and db.has_item(fruit_id):
 			return "%s树" % db.get_item_name(fruit_id)
 		return "果树"
@@ -4372,16 +4385,78 @@ func _on_world_interact() -> void:
 		var amap_ch := _active_outdoor_map()
 		player_actor.play_tool_action(k, amap_ch.cell_center_world(cc.x, cc.y))
 		var ch_res := session.commit_op("player", "chop_tree", func() -> Dictionary:
-			return rocks_dig.chop_tree(tpid, amap_ch, pockets, trees, db, nook_miles, session.world_seed)
+			return rocks_dig.chop_tree(tpid, amap_ch, pockets, trees, db, nook_miles, session.world_seed, clock.get_current_day_key())
 		)
 		if bool(ch_res.get("ok", false)):
 			_play_world_foley("wood_tap")
-			world_props.play_tree_shake(tpid)
 			var tw_p := amap_ch.cell_center_world(cc.x, cc.y)
+			if bool(ch_res.get("felled", false)):
+				_play_world_foley("tree_rustle")
+				if trees != null:
+					trees.tree_shake_counts.erase(tpid)
+			else:
+				world_props.play_tree_shake(tpid)
 			world_props.spawn_action_puff(tw_p + Vector3(0.0, 0.65, 0.0), "wood")
-			world_props.spawn_drop_arc(tw_p + Vector3(0.0, 1.4, 0.0), tw_p + Vector3(0.85, 0.25, 0.55), String(ch_res.get("wood_id", "wood_normal")))
+			var w_iid := String(ch_res.get("wood_id", ""))
+			if not w_iid.is_empty():
+				var d_cell: Vector2i = ch_res.get("drop_cell", Vector2i(-1, -1)) as Vector2i
+				var drop_to := amap_ch.cell_center_world(d_cell.x, d_cell.y) + Vector3(0.0, 0.25, 0.0) if d_cell.x >= 0 else (tw_p + Vector3(0.85, 0.25, 0.55))
+				world_props.spawn_drop_arc(tw_p + Vector3(0.0, 1.4, 0.0), drop_to, w_iid)
 			_sync_player_handheld_prop()
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
+			if bool(ch_res.get("felled", false)):
+				_sync_world_visual_hooks()
+			ui_root.refresh_all_views()
+	elif k == "fell_tree":
+		var tpid_f := String(_last_context_target["pid"])
+		var cc_f: Vector2i = _last_context_target["cell"] as Vector2i
+		var amap_f := _active_outdoor_map()
+		player_actor.play_tool_action(k, amap_f.cell_center_world(cc_f.x, cc_f.y))
+		var fl_res := session.commit_op("player", "fell_tree", func() -> Dictionary:
+			return rocks_dig.fell_tree(tpid_f, amap_f, pockets, trees, db, nook_miles, session.world_seed, clock.get_current_day_key())
+		)
+		if bool(fl_res.get("ok", false)):
+			_play_world_foley("wood_tap")
+			_play_world_foley("tree_rustle")
+			if trees != null:
+				trees.tree_shake_counts.erase(tpid_f)
+			var tw_f := amap_f.cell_center_world(cc_f.x, cc_f.y)
+			world_props.spawn_action_puff(tw_f + Vector3(0.0, 0.72, 0.0), "wood")
+			var fw_iid := String(fl_res.get("wood_id", ""))
+			if not fw_iid.is_empty():
+				var fd_cell: Vector2i = fl_res.get("drop_cell", Vector2i(-1, -1)) as Vector2i
+				var fdrop_to := amap_f.cell_center_world(fd_cell.x, fd_cell.y) + Vector3(0.0, 0.25, 0.0) if fd_cell.x >= 0 else (tw_f + Vector3(0.85, 0.25, 0.55))
+				world_props.spawn_drop_arc(tw_f + Vector3(0.0, 1.4, 0.0), fdrop_to, fw_iid)
+			_sync_player_handheld_prop()
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc_f.x, cc_f.y), 1, true)
+			_sync_world_visual_hooks()
+			ui_root.refresh_all_views()
+	elif k == "chop_stump":
+		var spid_c := String(_last_context_target["pid"])
+		var cc_s: Vector2i = _last_context_target["cell"] as Vector2i
+		var amap_cs := _active_outdoor_map()
+		player_actor.play_tool_action(k, amap_cs.cell_center_world(cc_s.x, cc_s.y))
+		var cs_res := session.commit_op("player", "chop_stump", func() -> Dictionary:
+			return rocks_dig.chop_stump(spid_c, amap_cs, pockets, trees, db, nook_miles, session.world_seed)
+		)
+		if bool(cs_res.get("ok", false)):
+			_play_world_foley("wood_tap")
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			var sw_p := amap_cs.cell_center_world(cc_s.x, cc_s.y)
+			world_props.spawn_action_puff(sw_p + Vector3(0.0, 0.35, 0.0), "wood")
+			var sw_iid := String(cs_res.get("wood_id", ""))
+			if not sw_iid.is_empty():
+				var sd_cell: Vector2i = cs_res.get("drop_cell", Vector2i(-1, -1)) as Vector2i
+				var sdrop_to := amap_cs.cell_center_world(sd_cell.x, sd_cell.y) + Vector3(0.0, 0.25, 0.0) if sd_cell.x >= 0 else (sw_p + Vector3(0.0, 0.25, 0.0))
+				world_props.spawn_drop_arc(sw_p + Vector3(0.0, 0.55, 0.0), sdrop_to, sw_iid)
+			if amap_cs == tile_map and tile_nav != null:
+				var cs_ac := IsleTileMapScript.cell_to_acre(cc_s.x, cc_s.y)
+				tile_nav.patch_acre(cs_ac.x, cs_ac.y)
+				if sea_field != null:
+					sea_field.rebuild(tile_map, tile_nav)
+			_sync_player_handheld_prop()
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc_s.x, cc_s.y), 1, true)
+			_sync_world_visual_hooks()
 			ui_root.refresh_all_views()
 	elif k == "shake_money_tree":
 		var mpid := String(_last_context_target["pid"])

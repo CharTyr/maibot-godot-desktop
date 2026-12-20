@@ -22,6 +22,7 @@ const TARGET_ROCKS: int = 6
 const DAILY_FOSSILS: int = 4
 const MAX_FOSSILS: int = 6
 const DAILY_CLAMS: int = 4
+const STUMP_REGROW_DAYS: int = 3
 const ROCK_COMBO_WINDOW_MS: int = 10000
 const MONEY_ROCK_SEQ: Array[int] = [100, 200, 300, 500, 1000, 2000, 4000, 8000]
 
@@ -45,7 +46,7 @@ func reset_fresh(_seed: int = 0) -> void:
 
 
 func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int) -> Dictionary:
-	var summary := {"rocks_respawned": 0, "fossils_added": 0, "clams_added": 0, "glow_spawned": false, "money_trees_grown": 0}
+	var summary := {"rocks_respawned": 0, "fossils_added": 0, "clams_added": 0, "glow_spawned": false, "money_trees_grown": 0, "trees_regrown": 0}
 	if tile_map == null:
 		return summary
 	daily_day_key = day_key
@@ -56,15 +57,21 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int)
 
 	# 1. Grow planted Money Tree saplings (+1 day -> matures at day 3 into 3 Bell bags!)
 	var to_mature: Array[String] = []
+	var to_regrow_stumps: Array[String] = []
 	for pid_k in tile_map.placements.keys():
 		var p := (tile_map.placements[pid_k] as Dictionary).duplicate(true)
-		if String(p.get("kind", "")) == "money_tree_sapling":
+		var pk := String(p.get("kind", ""))
+		if pk == "money_tree_sapling":
 			var age := int(p.get("age_days", 0)) + 1
 			p["age_days"] = age
 			if age >= 3:
 				to_mature.append(String(pid_k))
 			else:
 				tile_map.update_placement(String(pid_k), p)
+		elif pk == "stump" and bool(p.get("stump_regrows", false)):
+			var reg_day := int(p.get("stump_regrow_day", 0))
+			if reg_day > 0 and day_key >= reg_day:
+				to_regrow_stumps.append(String(pid_k))
 	for mpid in to_mature:
 		var sp := (tile_map.placements[mpid] as Dictionary).duplicate(true)
 		sp["kind"] = "money_tree"
@@ -73,6 +80,34 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int)
 		tile_map.remove_placement(mpid)
 		tile_map.add_placement(sp)
 		summary["money_trees_grown"] = int(summary["money_trees_grown"]) + 1
+	# 1b. Regrow felled trees whose stumps were NOT chopped/dug out!
+	for spid in to_regrow_stumps:
+		if not tile_map.placements.has(spid):
+			continue
+		var stp := (tile_map.placements[spid] as Dictionary).duplicate(true)
+		var orig_k := String(stp.get("stump_origin_kind", "hardwood_tree"))
+		if not IsleTreesScript.is_tree_kind(orig_k):
+			orig_k = "hardwood_tree"
+		stp["kind"] = orig_k
+		stp["blocking"] = true
+		var orig_sub := String(stp.get("stump_origin_subtype", ""))
+		if not orig_sub.is_empty():
+			stp["subtype"] = orig_sub
+		var orig_fr := String(stp.get("stump_origin_fruit_id", ""))
+		if not orig_fr.is_empty():
+			stp["fruit_id"] = orig_fr
+		if IsleTreesScript.is_fruit_tree(stp):
+			stp["fruit_count"] = 3
+			stp["fruit_regrow_day"] = 0
+		stp.erase("stump_origin_kind")
+		stp.erase("stump_origin_subtype")
+		stp.erase("stump_origin_fruit_id")
+		stp.erase("stump_felled_day")
+		stp.erase("stump_regrow_day")
+		stp.erase("stump_regrows")
+		stp.erase("mossy")
+		if tile_map.update_placement(spid, stp):
+			summary["trees_regrown"] = int(summary["trees_regrown"]) + 1
 
 	# 2. Respawn at most 1 smashed rock per day up to TARGET_ROCKS (6)
 	var rock_ids := _get_rock_ids(tile_map)
@@ -689,6 +724,24 @@ func shake_money_tree(tree_pid: String, tile_map: IsleTileMapScript, wallet: Isl
 	return {"ok": true, "bags": bags, "bag_value": bag_val, "total_bells": total}
 
 
+static func _apply_felled_stump_fields(tp: Dictionary, day_key: int) -> void:
+	var orig_k := String(tp.get("kind", "hardwood_tree"))
+	if not IsleTreesScript.is_tree_kind(orig_k):
+		orig_k = "hardwood_tree"
+	tp["stump_origin_kind"] = orig_k
+	if not String(tp.get("subtype", "")).is_empty():
+		tp["stump_origin_subtype"] = String(tp.get("subtype", ""))
+	if not String(tp.get("fruit_id", "")).is_empty():
+		tp["stump_origin_fruit_id"] = String(tp.get("fruit_id", ""))
+	var eff_dk := maxi(0, day_key)
+	tp["stump_felled_day"] = eff_dk
+	tp["stump_regrow_day"] = eff_dk + STUMP_REGROW_DAYS
+	tp["stump_regrows"] = true
+	tp["mossy"] = false
+	tp["kind"] = "stump"
+	tp["blocking"] = true
+
+
 func chop_tree(
 	tree_pid: String,
 	tile_map: IsleTileMapScript,
@@ -696,7 +749,8 @@ func chop_tree(
 	trees: IsleTreesScript,
 	db: IsleContentDBScript,
 	nook_miles: IsleNookMilesScript,
-	world_seed: int
+	world_seed: int,
+	cur_day_key: int = -1
 ) -> Dictionary:
 	if tile_map == null or not tile_map.placements.has(tree_pid):
 		return {"ok": false, "reason": "not_found"}
@@ -716,11 +770,12 @@ func chop_tree(
 	var felled := false
 	var wood_id := ""
 	var drop_cell := Vector2i(-1, -1)
+	var eff_dk := cur_day_key if cur_day_key >= 0 else maxi(0, daily_day_key)
 
 	if chops < 3:
 		var free_c := trees.find_free_drop_cells(tx, tz, 1) if trees != null else []
 		if not free_c.is_empty():
-			var rng := IsleRngScript.for_stream(world_seed, "chop_%s" % tree_pid, daily_day_key * 8 + chops)
+			var rng := IsleRngScript.for_stream(world_seed, "chop_%s" % tree_pid, eff_dk * 8 + chops)
 			var woods := ["wood_soft", "wood_normal", "wood_hard"]
 			wood_id = woods[rng.randi_range(0, 2)]
 			drop_cell = free_c[0]
@@ -734,8 +789,7 @@ func chop_tree(
 
 	if chops >= 3 and bool(eq.get("felling", false)):
 		felled = true
-		tp["kind"] = "stump"
-		tp["blocking"] = true
+		_apply_felled_stump_fields(tp, eff_dk)
 		if not tile_map.update_placement(tree_pid, tp):
 			return {"ok": false, "reason": "map_write_fenced"}
 		if nook_miles != null:
@@ -747,6 +801,114 @@ func chop_tree(
 		"wood_id": wood_id,
 		"drop_cell": drop_cell,
 		"felled": felled,
+		"tool_broke": bool(dur.get("broke", false)),
+	}
+
+
+func fell_tree(
+	tree_pid: String,
+	tile_map: IsleTileMapScript,
+	pockets: IslePocketsScript,
+	trees: IsleTreesScript,
+	db: IsleContentDBScript,
+	nook_miles: IsleNookMilesScript,
+	world_seed: int,
+	cur_day_key: int = -1
+) -> Dictionary:
+	## Chops any tree cleanly down into a stump (works with any axe!).
+	## If left intact, the stump regrows back into its original tree after STUMP_REGROW_DAYS days.
+	if tile_map == null or not tile_map.placements.has(tree_pid):
+		return {"ok": false, "reason": "not_found"}
+	var tp := (tile_map.placements[tree_pid] as Dictionary).duplicate(true)
+	if not IsleTreesScript.is_tree_kind(String(tp.get("kind", ""))):
+		return {"ok": false, "reason": "not_tree"}
+	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
+	if String(eq.get("tool_kind", "")) != "axe":
+		return {"ok": false, "reason": "need_axe"}
+
+	var tx := int(tp.get("cx", 0))
+	var tz := int(tp.get("cz", 0))
+	var eff_dk := cur_day_key if cur_day_key >= 0 else maxi(0, daily_day_key)
+	var chops := int(tree_chops_today.get(tree_pid, 0))
+	var wood_id := ""
+	var drop_cell := Vector2i(-1, -1)
+
+	if chops < 3:
+		var free_c := trees.find_free_drop_cells(tx, tz, 1) if trees != null else []
+		if not free_c.is_empty():
+			var rng := IsleRngScript.for_stream(world_seed, "fell_%s" % tree_pid, eff_dk * 8 + chops)
+			var woods := ["wood_soft", "wood_normal", "wood_hard"]
+			wood_id = woods[rng.randi_range(0, 2)]
+			drop_cell = free_c[0]
+			trees.spawn_ground_item(drop_cell.x, drop_cell.y, wood_id, 1)
+			if nook_miles != null:
+				nook_miles.record_stat("wood_chopped", 1)
+
+	_apply_felled_stump_fields(tp, eff_dk)
+	if not tile_map.update_placement(tree_pid, tp):
+		return {"ok": false, "reason": "map_write_fenced"}
+	tree_chops_today[tree_pid] = 3
+	var dur := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
+	if nook_miles != null:
+		nook_miles.record_stat("trees_chopped", 1)
+	return {
+		"ok": true,
+		"felled": true,
+		"wood_id": wood_id,
+		"drop_cell": drop_cell,
+		"regrow_day": int(tp.get("stump_regrow_day", 0)),
+		"tool_broke": bool(dur.get("broke", false)),
+	}
+
+
+func chop_stump(
+	stump_pid: String,
+	tile_map: IsleTileMapScript,
+	pockets: IslePocketsScript,
+	trees: IsleTreesScript,
+	db: IsleContentDBScript,
+	nook_miles: IsleNookMilesScript,
+	world_seed: int
+) -> Dictionary:
+	## Permanently removes a tree stump with an axe (clears the tile completely; tree will NOT regrow!).
+	if tile_map == null or not tile_map.placements.has(stump_pid):
+		return {"ok": false, "reason": "not_found"}
+	var sp := tile_map.placements[stump_pid] as Dictionary
+	if String(sp.get("kind", "")) != "stump":
+		return {"ok": false, "reason": "not_stump"}
+	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
+	if String(eq.get("tool_kind", "")) != "axe":
+		return {"ok": false, "reason": "need_axe"}
+
+	var sx := int(sp.get("cx", 0))
+	var sz := int(sp.get("cz", 0))
+	if not tile_map.remove_placement(stump_pid):
+		return {"ok": false, "reason": "map_write_fenced"}
+	tree_chops_today.erase(stump_pid)
+
+	var wood_id := ""
+	var drop_cell := Vector2i(-1, -1)
+	if trees != null:
+		var rng := IsleRngScript.for_stream(world_seed, "chop_stump_%s" % stump_pid, maxi(0, daily_day_key) * 5 + sx + sz)
+		var cand_wood := "wood_hard" if rng.randf() < 0.45 else "wood_normal"
+		if not trees.spawn_ground_item(sx, sz, cand_wood, 1).is_empty():
+			wood_id = cand_wood
+			drop_cell = Vector2i(sx, sz)
+		else:
+			var free_c := trees.find_free_drop_cells(sx, sz, 1)
+			if not free_c.is_empty() and not trees.spawn_ground_item(free_c[0].x, free_c[0].y, cand_wood, 1).is_empty():
+				wood_id = cand_wood
+				drop_cell = free_c[0]
+		if not wood_id.is_empty() and nook_miles != null:
+			nook_miles.record_stat("wood_chopped", 1)
+
+	var dur := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
+	return {
+		"ok": true,
+		"removed_stump": true,
+		"cell": Vector2i(sx, sz),
+		"wood_id": wood_id,
+		"drop_cell": drop_cell,
 		"tool_broke": bool(dur.get("broke", false)),
 	}
 

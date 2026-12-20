@@ -253,13 +253,14 @@ func reindex() -> void:
 func _recompute_local_aabb() -> void:
 	var has_any := false
 	var acc := AABB()
+	var ref_root: Node3D = root_pelvis if (root_pelvis != null and is_instance_valid(root_pelvis)) else self
 	for item_v in surfaces:
 		var item := item_v as MeshInstance3D
 		if item == null or not is_instance_valid(item) or not item.visible or item.mesh == null:
 			continue
 		var cur: Node3D = item
 		var rel_xf := Transform3D.IDENTITY
-		while cur != null and cur != self:
+		while cur != null and cur != ref_root and cur != self:
 			rel_xf = cur.transform * rel_xf
 			cur = cur.get_parent() as Node3D
 		var box := rel_xf * item.mesh.get_aabb()
@@ -269,11 +270,11 @@ func _recompute_local_aabb() -> void:
 		else:
 			acc = acc.merge(box)
 	if has_any:
-		_local_aabb_min = Vector3(acc.position.x - 0.14, minf(acc.position.y - 0.18, -0.22), acc.position.z - 0.18)
-		_local_aabb_max = Vector3(acc.end.x + 0.14, acc.end.y + 0.12, acc.end.z + 0.18)
+		_local_aabb_min = Vector3(acc.position.x - 0.24, minf(acc.position.y - 0.24, -0.26), acc.position.z - 0.26)
+		_local_aabb_max = Vector3(acc.end.x + 0.24, acc.end.y + 0.22, acc.end.z + 0.34)
 	else:
-		_local_aabb_min = Vector3(-0.78, -0.22, -0.78)
-		_local_aabb_max = Vector3(0.78, 2.75, 0.78)
+		_local_aabb_min = Vector3(-0.84, -0.26, -0.84)
+		_local_aabb_max = Vector3(0.84, 2.85, 0.92)
 
 
 func show_layers() -> void:
@@ -394,25 +395,39 @@ func set_cast_shadow_enabled(enabled: bool) -> void:
 	_sync_surface_render_flags()
 
 
+func _sync_occlusion_xform() -> void:
+	if not _occlusion_enabled:
+		return
+	var ref_node: Node3D = root_pelvis if (root_pelvis != null and is_instance_valid(root_pelvis)) else self
+	var inv_xf: Transform3D
+	if ref_node.is_inside_tree():
+		inv_xf = ref_node.global_transform.affine_inverse()
+	elif ref_node != self:
+		inv_xf = (transform * ref_node.transform).affine_inverse()
+	else:
+		inv_xf = transform.affine_inverse()
+	var inv_proj := Projection(inv_xf)
+	var occ_max := Vector3(_local_aabb_max.x, _local_aabb_max.y, _local_aabb_max.z + _game_seat_blend * 0.36)
+	if solid_occ != null:
+		solid_occ.set_shader_parameter("actor_floor_y", _occlusion_floor_y)
+		solid_occ.set_shader_parameter("actor_inv_xform", inv_proj)
+		solid_occ.set_shader_parameter("actor_aabb_min", _local_aabb_min)
+		solid_occ.set_shader_parameter("actor_aabb_max", occ_max)
+	for k: String in occ_mats:
+		var om := occ_mats[k] as ShaderMaterial
+		om.set_shader_parameter("actor_floor_y", _occlusion_floor_y)
+		om.set_shader_parameter("actor_inv_xform", inv_proj)
+		om.set_shader_parameter("actor_aabb_min", _local_aabb_min)
+		om.set_shader_parameter("actor_aabb_max", occ_max)
+
+
 func set_occlusion_overlay(enabled: bool, actor_floor_y: float) -> void:
 	var state_changed := _occlusion_enabled != enabled
 	_occlusion_enabled = enabled
 	_occlusion_floor_y = actor_floor_y
 	if enabled:
 		_ensure_occlusion_materials()
-		var inv_xf := global_transform.affine_inverse() if is_inside_tree() else transform.affine_inverse()
-		var inv_proj := Projection(inv_xf)
-		if solid_occ != null:
-			solid_occ.set_shader_parameter("actor_floor_y", _occlusion_floor_y)
-			solid_occ.set_shader_parameter("actor_inv_xform", inv_proj)
-			solid_occ.set_shader_parameter("actor_aabb_min", _local_aabb_min)
-			solid_occ.set_shader_parameter("actor_aabb_max", _local_aabb_max)
-		for k: String in occ_mats:
-			var om := occ_mats[k] as ShaderMaterial
-			om.set_shader_parameter("actor_floor_y", _occlusion_floor_y)
-			om.set_shader_parameter("actor_inv_xform", inv_proj)
-			om.set_shader_parameter("actor_aabb_min", _local_aabb_min)
-			om.set_shader_parameter("actor_aabb_max", _local_aabb_max)
+		_sync_occlusion_xform()
 		_sync_pixel_snap_origin()
 	if state_changed:
 		_sync_surface_render_flags()
@@ -1244,6 +1259,8 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	head_pivot.position = Vector3(0.0, float(metrics["body_h"]), 1.55 * _game_lie_blend) * U
 	_apply_hair_avoidance(lift_vals[0], lift_vals[1])
 	_sync_pixel_snap_origin()
+	if _occlusion_enabled:
+		_sync_occlusion_xform()
 
 
 func lock_block(title: String, sz: Vector3, pos: Vector3, rot := Vector3.ZERO, track := "") -> void:

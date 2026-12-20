@@ -218,7 +218,7 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
 
-	_phone_btn = MBtn.new("phone", "双屏掌机", "normal", Vector2(40, 40), true, "")
+	_phone_btn = MBtn.new("phone", "掌机", "normal", Vector2(40, 40), true, "")
 	_phone_btn.show_led = true
 	_phone_btn.pressed.connect(func() -> void: phone_pressed.emit())
 	add_child(_phone_btn)

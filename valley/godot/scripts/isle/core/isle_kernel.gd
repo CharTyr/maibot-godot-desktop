@@ -2054,9 +2054,10 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 			var pt_p := amap.get_placement_at(tc.x, tc.y)
 			var bw := maxi(3, int(pt_p.get("w", 4 if home.stage >= 1 else 3)))
 			var bh := maxi(3, int(pt_p.get("h", 3)))
-			# Mailbox front-left of tent/house
-			var mb_w := amap.cell_center_world(tc.x, tc.y + bh)
-			var tmb := _ray_aabb_t(ro, rd, AABB(Vector3(mb_w.x - 0.85, mb_w.y, mb_w.z - 0.85), Vector3(1.70, 1.95, 1.70)))
+			# Mailbox front-left of tent/house (tracks live 3D mailbox rig so tent & house clickboxes never drift!)
+			var mb_live := world_props.get_player_mailbox_world_pos() if world_props != null else Vector3.INF
+			var mb_w := mb_live if mb_live.is_finite() else amap.cell_center_world(tc.x, tc.y + bh)
+			var tmb := _ray_aabb_t(ro, rd, AABB(Vector3(mb_w.x - 0.72, mb_w.y, mb_w.z - 0.72), Vector3(1.44, 1.95, 1.44)))
 			if onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and tmb >= 0.0 and tmb < best_t:
 				best_t = tmb
 				best = {"type": "mailbox"}
@@ -4002,7 +4003,8 @@ func _update_context_prompt(pc: Vector2i) -> void:
 				var face_h := amap.cell_center_world(hcx + int(hbw / 2), hcz + hbh - 1)
 				var d_hm := Vector2(p.x - door_w.x, p.z - door_w.z).length()
 				var mb_c := Vector2i(hcx, hcz + hbh)
-				var mb_w := amap.cell_center_world(mb_c.x, mb_c.y)
+				var mb_live_u := world_props.get_player_mailbox_world_pos() if world_props != null else Vector3.INF
+				var mb_w := mb_live_u if mb_live_u.is_finite() else amap.cell_center_world(mb_c.x, mb_c.y)
 				var mb_stand := _find_building_front_door_pos(amap, hcx, hcz, 1, hbh)
 				var d_mb := Vector2(p.x - mb_w.x, p.z - mb_w.z).length()
 				if onboarding.phase == IsleOnboardingScript.PHASE_DAY1_SLEEP:
@@ -5832,7 +5834,7 @@ func _do_sleep_into_day2() -> void:
 	ui_root.refresh_all_views()
 	ui_root.open_dialogue([
 		{"speaker_id": "steward_mai", "text": "早安，%s！欢迎迎来「%s」崭新的清晨！" % [onboarding.player_name, onboarding.island_name]},
-		{"speaker_id": "steward_mai", "text": "这是专属岛民的「双屏掌机」，地图、护照与里程+ 都已经装好，左上角随时能打开。"},
+		{"speaker_id": "steward_mai", "text": "这是专属岛民的「掌机」，地图、护照与里程+ 都已经装好，左上角随时能打开。"},
 		{"speaker_id": "steward_mai", "text": "另外，这次移居套餐的费用是 49,800 G——也可以用 5,000 里程里数轻松结清，慢慢享受海岛生活吧！"},
 	])
 
@@ -7268,7 +7270,13 @@ func _on_stop_deposit(amount: int) -> void:
 		_set_nook_stop_feedback("已存入 %s G 到储蓄账户" % IsleWalletScript.format_number(int(res.get("deposited", 0))), false)
 		ui_root.refresh_all_views()
 	else:
-		_set_nook_stop_feedback("随身 G 不足，无法存入", true)
+		var dr := String(res.get("reason", ""))
+		if dr == "abd_cap_exceeded":
+			_set_nook_stop_feedback("储蓄账户已达上限", true)
+		elif dr == "invalid_amount":
+			_set_nook_stop_feedback("请输入有效的存入金额", true)
+		else:
+			_set_nook_stop_feedback("随身 G 不足，无法存入", true)
 
 
 func _on_stop_withdraw(amount: int) -> void:
@@ -7281,7 +7289,13 @@ func _on_stop_withdraw(amount: int) -> void:
 		_set_nook_stop_feedback("已取出 %s G 到随身钱包" % IsleWalletScript.format_number(int(res.get("withdrawn", 0))), false)
 		ui_root.refresh_all_views()
 	else:
-		_set_nook_stop_feedback("储蓄账户余额不足", true)
+		var wr := String(res.get("reason", ""))
+		if wr == "pocket_bells_cap_exceeded":
+			_set_nook_stop_feedback("随身钱包最多携带 %s G" % IsleWalletScript.format_number(IsleWalletScript.POCKET_BELLS_CAP), true)
+		elif wr == "invalid_amount":
+			_set_nook_stop_feedback("请输入有效的取出金额", true)
+		else:
+			_set_nook_stop_feedback("储蓄账户余额不足", true)
 
 
 func _on_stop_pay_loan(amount: int) -> void:

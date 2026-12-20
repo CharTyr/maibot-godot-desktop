@@ -300,6 +300,12 @@ func wobble_mailbox() -> void:
 	_mailbox_wobble_t = 0.45
 
 
+func get_player_mailbox_world_pos() -> Vector3:
+	if _mailbox_holder != null and is_instance_valid(_mailbox_holder) and _mailbox_holder.is_inside_tree():
+		return _mailbox_holder.global_position
+	return Vector3.INF
+
+
 func spawn_drop_arc(start_world: Vector3, end_world: Vector3, item_id: String) -> void:
 	if _fx_root == null or DisplayServer.get_name() == "headless":
 		return
@@ -3625,11 +3631,11 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 	if kind == "player_tent" or kind == "villager_tent":
 		var tvar := "coral_stripe" if (kind == "villager_tent" and String(p.get("npc_id", "")) == "starter_uchi") else "default"
 		_build_tent_pavilion(root, WORLD_TENT_SCALE, tvar, true)
-		var tpots := _add_catalog_piece(root, "prop_flowerpots", Vector3(2.08, 0.0, 1.85), -18.0, Vector3.ONE * 1.06)
+		var tpots := _add_catalog_piece(root, "prop_flowerpots", Vector3(2.38, 0.0, 3.58), -18.0, Vector3.ONE * 0.92)
 		if tpots != null:
 			_attach_model_solid_collider(root, tpots, "TentPotsSolid", 0.05, 1.15)
 		if kind == "player_tent":
-			_mount_mailbox_with_flag(root, Vector3(-2.35, 0.0, 1.92), 14.0)
+			_mount_mailbox_with_flag(root, Vector3(-2.30, 0.0, 3.24), 14.0)
 		return root
 
 	if kind == "villager_house":

@@ -52,6 +52,10 @@ var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
 var _tab_rects: Array[Rect2] = []
 var _checkin_rect: Rect2 = Rect2()
+var _amount_edit: LineEdit = null
+var _amount_edit_rect: Rect2 = Rect2()
+var _custom_dep_rect: Rect2 = Rect2()
+var _custom_wd_rect: Rect2 = Rect2()
 var _action_btns: Array[Dictionary] = []
 var _loan_btns: Array[Dictionary] = []
 var _card_rects: Array[Dictionary] = []
@@ -69,11 +73,72 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_build_amount_edit()
 	resized.connect(func() -> void:
 		if is_open:
 			_compute_layout()
 			queue_redraw()
 	)
+
+
+func _build_amount_edit() -> void:
+	_amount_edit = LineEdit.new()
+	_amount_edit.name = "AbdCustomAmountEdit"
+	_amount_edit.visible = false
+	_amount_edit.max_length = 9
+	_amount_edit.placeholder_text = "自定义金额 G"
+	_amount_edit.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_amount_edit.caret_blink = true
+	_amount_edit.add_theme_font_override("font", M.get_body_font())
+	_amount_edit.add_theme_font_size_override("font_size", 12)
+	_amount_edit.add_theme_color_override("font_color", M.COL_INK_DEEP)
+	_amount_edit.add_theme_color_override("font_placeholder_color", M.COL_SCREEN_DIM)
+	_amount_edit.add_theme_color_override("caret_color", M.COL_INK_DEEP)
+	_amount_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#F6F1E4"), 6, 2))
+	_amount_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FFFDF7"), 6, 2))
+	_amount_edit.text_changed.connect(_on_amount_text_changed)
+	_amount_edit.gui_input.connect(func(ev: InputEvent) -> void:
+		if ev is InputEventKey and (ev as InputEventKey).pressed and not (ev as InputEventKey).echo:
+			if (ev as InputEventKey).keycode == KEY_ESCAPE:
+				_amount_edit.release_focus()
+				close_modal()
+				get_viewport().set_input_as_handled()
+	)
+	add_child(_amount_edit)
+
+
+func _on_amount_text_changed(raw: String) -> void:
+	var digits := ""
+	for i in range(raw.length()):
+		var ch := raw.substr(i, 1)
+		if ch >= "0" and ch <= "9":
+			digits += ch
+	if digits != raw and _amount_edit != null:
+		var prev_caret := _amount_edit.caret_column
+		_amount_edit.text = digits
+		_amount_edit.caret_column = mini(prev_caret, digits.length())
+	queue_redraw()
+
+
+func _get_custom_amount() -> int:
+	if _amount_edit == null:
+		return 0
+	var s := _amount_edit.text.strip_edges()
+	if s.is_empty() or not s.is_valid_int():
+		return 0
+	return maxi(0, int(s))
+
+
+func _sync_amount_edit_visibility() -> void:
+	if _amount_edit == null:
+		return
+	var show_ed := is_open and _tab == "abd" and _amount_edit_rect.has_area()
+	_amount_edit.visible = show_ed
+	if show_ed:
+		_amount_edit.position = _amount_edit_rect.position
+		_amount_edit.size = _amount_edit_rect.size
+	elif _amount_edit.has_focus():
+		_amount_edit.release_focus()
 
 
 func setup(p_db: IsleContentDBScript, p_wallet: IsleWalletScript, p_stop: IsleNookStopScript, p_home: IsleHomeScript, p_onb: IsleOnboardingScript, p_clock: IsleClockScript, p_baker: Variant = null) -> void:
@@ -93,6 +158,8 @@ func open_modal(initial_tab: String = "abd") -> void:
 	_miles_page = 0
 	_status_msg = ""
 	_status_is_err = false
+	if _amount_edit != null:
+		_amount_edit.text = ""
 	_kstate.reset(self)
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -102,6 +169,8 @@ func open_modal(initial_tab: String = "abd") -> void:
 func set_feedback(msg: String, is_err: bool = false) -> void:
 	_status_msg = msg
 	_status_is_err = is_err
+	if not is_err and _amount_edit != null:
+		_amount_edit.text = ""
 	if is_open:
 		_compute_layout()
 		queue_redraw()
@@ -111,6 +180,7 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	_sync_amount_edit_visibility()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -168,7 +238,7 @@ func _compute_layout() -> void:
 	_is_compact = (_ui_tier != M.TIER_DESKTOP)
 	var is_tiny := (_ui_tier == M.TIER_TINY)
 	var pw := minf(vs.x - 16.0, 516.0 if is_tiny else (588.0 if _is_compact else 612.0))
-	var ph := minf(vs.y - 16.0, 342.0 if _is_compact else 386.0)
+	var ph := minf(vs.y - 16.0, 344.0 if _is_compact else 418.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
@@ -207,41 +277,56 @@ func _compute_layout() -> void:
 	_loan_btns.clear()
 	_card_rects.clear()
 	_checkin_rect = Rect2()
+	_amount_edit_rect = Rect2()
+	_custom_dep_rect = Rect2()
+	_custom_wd_rect = Rect2()
 
 	var pag_reserve := 26.0
 	if _tab == "abd":
 		var lpad := 10.0 if is_tiny else 14.0
 		var ix := _body_rect.position.x + lpad
 		var iw := _body_rect.size.x - lpad * 2.0
-		var z1_y := _body_rect.position.y + (8.0 if _is_compact else 12.0)
+		var z1_y := _body_rect.position.y + (6.0 if _is_compact else 10.0)
 		var chk_w := 82.0 if is_tiny else 96.0
 		var chk_h := 24.0
 		_checkin_rect = Rect2(ix + iw - chk_w, z1_y, chk_w, chk_h)
 
-		var hl1_y := _checkin_rect.end.y + (7.0 if _is_compact else 10.0)
-		var kpi_y := hl1_y + (7.0 if _is_compact else 10.0)
-		var kpi_h := 44.0 if _is_compact else 52.0
-		var by := kpi_y + kpi_h + (8.0 if _is_compact else 12.0)
+		var hl1_y := _checkin_rect.end.y + (5.0 if _is_compact else 9.0)
+		var kpi_y := hl1_y + (5.0 if _is_compact else 9.0)
+		var kpi_h := 40.0 if _is_compact else 48.0
 		var gap_b := 6.0 if is_tiny else 8.0
+
+		# Row 3: Custom amount input + Deposit / Withdraw buttons
+		var cust_y := kpi_y + kpi_h + (6.0 if _is_compact else 10.0)
+		var cust_h := 24.0 if _is_compact else 28.0
+		var cbtn_w := 76.0 if is_tiny else 92.0
+		var ed_w := maxf(100.0, iw - cbtn_w * 2.0 - gap_b * 2.0)
+		_amount_edit_rect = Rect2(ix, cust_y, ed_w, cust_h)
+		_custom_dep_rect = Rect2(ix + ed_w + gap_b, cust_y, cbtn_w, cust_h)
+		_custom_wd_rect = Rect2(_custom_dep_rect.end.x + gap_b, cust_y, iw - ed_w - cbtn_w - gap_b * 2.0, cust_h)
+
+		# Row 4: Quick presets (1万 / 全存 / 取1万 / 全取)
+		var by := cust_y + cust_h + (5.0 if _is_compact else 8.0)
 		var bw := floorf((iw - gap_b * 3.0) / 4.0)
-		var bh := 26.0 if _is_compact else 30.0
+		var bh := 24.0 if _is_compact else 28.0
 		var ops := [
 			{"id": "dep_10k", "icon": "deposit", "label": "存1万" if is_tiny else "存 1万"},
 			{"id": "dep_all", "icon": "deposit", "label": "全存"},
 			{"id": "wd_10k", "icon": "withdraw", "label": "取1万" if is_tiny else "取 1万"},
-			{"id": "wd_50k", "icon": "withdraw", "label": "取5万" if is_tiny else "取 5万"},
+			{"id": "wd_all", "icon": "withdraw", "label": "全取"},
 		]
 		for i in range(ops.size()):
-			_action_btns.append({"id": ops[i]["id"], "icon": ops[i]["icon"], "label": ops[i]["label"], "rect": Rect2(ix + float(i) * (bw + gap_b), by, bw, bh)})
+			var cur_bw := bw if i < ops.size() - 1 else (ix + iw - (ix + float(i) * (bw + gap_b)))
+			_action_btns.append({"id": ops[i]["id"], "icon": ops[i]["icon"], "label": ops[i]["label"], "rect": Rect2(ix + float(i) * (bw + gap_b), by, cur_bw, bh)})
 
-		var hl2_y := by + bh + (8.0 if _is_compact else 12.0)
-		_loan_section_y = hl2_y + (7.0 if _is_compact else 10.0)
+		var hl2_y := by + bh + (6.0 if _is_compact else 10.0)
+		_loan_section_y = hl2_y + (5.0 if _is_compact else 9.0)
 		if not needs_reloc:
 			# Derive loan button Y directly below the meter bottom — ZERO overlap at every resolution!
-			var meter_h := 8.0 if _is_compact else 10.0
-			var meter_bot := _loan_section_y + 16.0 + meter_h
-			var lby := meter_bot + (8.0 if _is_compact else 10.0)
-			var lbh := clampf(_body_rect.end.y - lby - 8.0, 24.0, 30.0)
+			var meter_h := 7.0 if _is_compact else 9.0
+			var meter_bot := _loan_section_y + 15.0 + meter_h
+			var lby := meter_bot + (6.0 if _is_compact else 9.0)
+			var lbh := clampf(_body_rect.end.y - lby - 6.0, 22.0, 28.0)
 			var lbw := floorf((iw - gap_b * 2.0) / 3.0)
 			var lops := [
 				{"id": "pay_10k", "icon": "coin", "label": "还 1万", "amount": 10000},
@@ -268,6 +353,7 @@ func _compute_layout() -> void:
 			var o := vis_offers[s0 + k]
 			_card_rects.append({"id": String(o["id"]), "offer": o, "rect": Rect2(_body_rect.position.x + lpad + float(c_i) * (cw + gap), body_y + lpad + float(r_i) * (ch + gap), cw, ch)})
 	_sync_visible_selection()
+	_sync_amount_edit_visibility()
 
 
 func _sync_visible_selection() -> void:
@@ -299,6 +385,10 @@ func _collect_hit_rects() -> Dictionary:
 	if _tab == "abd":
 		if _checkin_rect.has_area():
 			hits["checkin"] = _checkin_rect
+		if _custom_dep_rect.has_area():
+			hits["custom_dep"] = _custom_dep_rect
+		if _custom_wd_rect.has_area():
+			hits["custom_wd"] = _custom_wd_rect
 		for ai in range(_action_btns.size()):
 			hits["act_%d" % ai] = _action_btns[ai]["rect"] as Rect2
 		for li in range(_loan_btns.size()):
@@ -392,13 +482,37 @@ func _gui_input(event: InputEvent) -> void:
 				daily_checkin_requested.emit()
 				accept_event()
 				return
+			if _custom_dep_rect.has_area() and _custom_dep_rect.has_point(mp):
+				var camt_d := _get_custom_amount()
+				if camt_d > 0:
+					abd_deposit_requested.emit(camt_d)
+				else:
+					ValleyPocketUiTheme.play_sfx("deny", self)
+					set_feedback("请输入要存入的金额", true)
+				accept_event()
+				return
+			if _custom_wd_rect.has_area() and _custom_wd_rect.has_point(mp):
+				var camt_w := _get_custom_amount()
+				if camt_w > 0:
+					abd_withdraw_requested.emit(camt_w)
+				else:
+					ValleyPocketUiTheme.play_sfx("deny", self)
+					set_feedback("请输入要取出的金额", true)
+				accept_event()
+				return
 			for ab in _action_btns:
 				if (ab["rect"] as Rect2).has_point(mp):
 					var aid := String(ab["id"])
-					if aid == "dep_10k": abd_deposit_requested.emit(10000)
-					elif aid == "dep_all": abd_deposit_requested.emit(wallet.pocket_bells if wallet != null else 0)
-					elif aid == "wd_10k": abd_withdraw_requested.emit(10000)
-					elif aid == "wd_50k": abd_withdraw_requested.emit(50000)
+					if aid == "dep_10k":
+						abd_deposit_requested.emit(10000)
+					elif aid == "dep_all":
+						var max_dep := mini(wallet.pocket_bells, IsleWalletScript.ABD_CAP - wallet.abd_bells) if wallet != null else 0
+						abd_deposit_requested.emit(max_dep)
+					elif aid == "wd_10k":
+						abd_withdraw_requested.emit(10000)
+					elif aid == "wd_all":
+						var max_wd := mini(wallet.abd_bells, IsleWalletScript.POCKET_BELLS_CAP - wallet.pocket_bells) if wallet != null else 0
+						abd_withdraw_requested.emit(max_wd)
 					accept_event()
 					return
 			var needs_reloc := _needs_relocation_fee()
@@ -499,11 +613,11 @@ func _draw() -> void:
 			M.draw_led(self, Vector2(led_x0 + float(di) * (12.0 if is_tiny else 14.0), z1_y + 8.0), di < mini(nook_stop.login_streak, 7))
 		M.draw_icon_keycap(self, _checkin_rect, "check", "签到" if can_chk else "已签", "mint" if can_chk else "locked", can_chk and _kstate.is_pressed("checkin"), can_chk and _kstate.is_hovered("checkin"))
 
-		var hl1_y := _checkin_rect.end.y + (7.0 if _is_compact else 10.0)
+		var hl1_y := _checkin_rect.end.y + (5.0 if _is_compact else 9.0)
 		M.draw_hairline(self, ix, hl1_y, iw)
 
-		var kpi_y := hl1_y + (7.0 if _is_compact else 10.0)
-		var kpi_h := 44.0 if _is_compact else 52.0
+		var kpi_y := hl1_y + (5.0 if _is_compact else 9.0)
+		var kpi_h := 40.0 if _is_compact else 48.0
 		var kpi_gap := 6.0 if is_tiny else 10.0
 		var kpi_w := floorf((iw - kpi_gap * 2.0) / 3.0)
 		M.draw_stat_tile(self, Rect2(ix, kpi_y, kpi_w, kpi_h), "coin", "随身 G", IsleWalletScript.format_number(wallet.pocket_bells), M.COL_INK_DEEP, true)
@@ -515,12 +629,18 @@ func _draw() -> void:
 		var c3_col := M.COL_HOT_SIDE if (needs_reloc or has_loan) else M.COL_ACCENT_TEXT
 		M.draw_stat_tile(self, Rect2(ix + (kpi_w + kpi_gap) * 2.0, kpi_y, iw - (kpi_w + kpi_gap) * 2.0, kpi_h), "home", c3_lbl, c3_val, c3_col, true)
 
+		var cust_amt := _get_custom_amount()
+		var can_c_dep := cust_amt > 0 and wallet.pocket_bells >= cust_amt
+		var can_c_wd := cust_amt > 0 and wallet.abd_bells >= cust_amt
+		M.draw_icon_keycap(self, _custom_dep_rect, "deposit", "存入", "mint" if can_c_dep else "normal", _kstate.is_pressed("custom_dep"), _kstate.is_hovered("custom_dep"))
+		M.draw_icon_keycap(self, _custom_wd_rect, "withdraw", "取出", "mint" if can_c_wd else "normal", _kstate.is_pressed("custom_wd"), _kstate.is_hovered("custom_wd"))
+
 		for ai in range(_action_btns.size()):
 			var ab := _action_btns[ai]
 			var ak := "act_%d" % ai
 			M.draw_icon_keycap(self, ab["rect"] as Rect2, String(ab["icon"]), String(ab["label"]), "normal", _kstate.is_pressed(ak), _kstate.is_hovered(ak))
 
-		var hl2_y := (_action_btns[0]["rect"] as Rect2).end.y + (8.0 if _is_compact else 12.0)
+		var hl2_y := (_action_btns[0]["rect"] as Rect2).end.y + (6.0 if _is_compact else 10.0)
 		M.draw_hairline(self, ix, hl2_y, iw)
 		var sec_y := _loan_section_y
 		if has_loan and not needs_reloc:
@@ -529,7 +649,7 @@ func _draw() -> void:
 			var st_nm := String(IsleHomeScript.HOUSE_STAGES[clampi(home.stage, 0, 7)]["name"])
 			M.draw_text(self, f, Vector2(ix, sec_y + 11.0), "房屋尾款 · %s" % st_nm, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_SCREEN_DIM)
 			M.draw_text(self, f, Vector2(ix + iw - 68.0, sec_y + 11.0), "%d%%" % int(roundf(paid_frac * 100.0)), HORIZONTAL_ALIGNMENT_RIGHT, 68.0, 12, M.COL_ACCENT_TEXT)
-			M.draw_segmented_meter(self, Rect2(ix, sec_y + 16.0, iw, 8.0 if _is_compact else 10.0), paid_frac, 14)
+			M.draw_segmented_meter(self, Rect2(ix, sec_y + 15.0, iw, 7.0 if _is_compact else 9.0), paid_frac, 14)
 			for li in range(_loan_btns.size()):
 				var lb := _loan_btns[li]
 				var amt := int(lb["amount"])

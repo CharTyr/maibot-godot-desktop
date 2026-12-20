@@ -3,7 +3,7 @@
 版本基准：`valley` 分支（基于 `HEAD: 2a3b669` 核对）  
 引擎环境：Godot `4.7.2.stable`（Desktop `forward_plus` + PC/手机浏览器 WebGL 2 `gl_compatibility`）
 
-> 说明：本页是 2026-12-20 的体检报告与路线草案，文中统计数字为当时实测。若与 [MaiValley 玩法决定](maivalley-gameplay.md) 冲突，以玩法决定为准（例如每个居住地只有主角 `clover` 与搭档 `starter_uchi` 两位常驻，V1.5 的“同岛 2–4 位 OC”不在当前设计内）。
+> 说明：本页是 2026-12-20 的体检报告与路线草案，文中统计数字与性能表格为当时实测。若与 [MaiValley 玩法决定](../maivalley-gameplay.md) 冲突，以玩法决定为准（例如每个居住地只有主角 `clover` 与搭档 `starter_uchi` 两位常驻，V1.5 的“同岛 2–4 位 OC”不在当前设计内）。此后 `c65c4e6` 已将 `MODAL_DEFS` 由 34 减至 33（删去 4 个废弃弹窗，另含独立懒加载 `character_studio`），移除 `M3` 门禁（`lint` 现为 6/6），并补齐 Web 端照片导出守卫。
 
 ---
 
@@ -27,7 +27,7 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 - **宿主渲染管线 (`scenes/main.tscn` -> `scripts/main_valley_v3.gd`)**：
   - 负责构建像素锁定正交 3D 视口（`SubViewport`，世界纹素密度严格锁定 `16.0 px/m`）、全屏 1px 暖棕描边与腔体 AO 后处理（`shaders/outline_post.gdshader`）、1-Tap 零模糊亚像素放大器（`shaders/subpixel_upscale.gdshader`）以及连续昼夜/天气光影场（`valley_nature.gd` + `ValleyWeatherSystem`）。
   - **架构清理成果**：此前 `main_valley_v3.gd` 在进入正式 `IsleKernel` 前无条件挂载 11 个早期原型节点（`SummerhouseWorkbench`、`ValleyAgentRpcDaemon:19770`、`ValleyAutonomousLifeDirector` 等）再逐一冻结。现已重构为 **`boot_isle_direct` 直通启动路径 + `_ensure_legacy_runtime_mounted()` 按需惰性回退**，单局常驻总节点数直接从 **2,430 降至 1,454（-40.2%）**，同时 100% 兼容所有旧版回归测试。
-- **顶层 `scripts/*.gd` 资产职责分布（共 98 个脚本）**：
+- **顶层 `scripts/*.gd` 资产职责分布（当前 99 个脚本；`scripts/isle/` 151 个，`scripts/voxel_character/` 9 个；`assets/isle_data/` 17 个 JSON，`scenes_data/` 11 个 JSON，`assets/blocks/` 96 个 `.glb`，`shaders/` 20 个 `.gdshader` + 1 个 `.gdshaderinc`）**：
   - **27 个核心共用模块**：被 `scripts/isle/` 正式调用，涵盖建筑外观生成（`outdoor_building_builder.gd`）、室内壳体与三面墙交互窗帘（`room_shell_builder.gd`、`valley_curtains.gd`）、3D 体素角色工坊（`valley_character_studio.gd`、`voxel_character/*`）、S0–S7 UGC 程序化家具（`ugc_procedural_asset_builder.gd`）、鱼类与道具锻造（`valley_fish_generator.gd`、`valley_prop_forge.gd`）、玩具盒拟音合成（`valley_toybox_sfx.gd`）及网关协议底座（`valley_resident_gateway.gd`）。
   - **分层 `scripts/isle/` 核心子系统**：
     - `core/`：`IsleKernel`（主协调器）、`IsleSession` & `IsleSave`（v8 原子化存档、40 个持久化模块 + 3 个临时模块、自动备份恢复）、`IsleContentDB`。
@@ -106,7 +106,7 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 - **平台交付**：Windows / macOS / Linux 桌面端 + PC WebGL 2 浏览器 + 手机浏览器触控直玩。
 
 ### Phase V1.5（历史路线草案）
-1. **同岛创造 2–4 位自建 OC 角色**（不在当前设计内：现行 [maivalley-gameplay.md](maivalley-gameplay.md) 规定每个居住地只有主角 `clover` 与搭档 `starter_uchi` 两位常驻）：原草案拟将 `IsleDailyLife` 升级为 `bodies_by_char_id` 多实例字典，支持在搭档小屋登记新居民地块。
+1. **同岛创造 2–4 位自建 OC 角色**（不在当前设计内：现行 [maivalley-gameplay.md](../maivalley-gameplay.md) 规定每个居住地只有主角 `clover` 与搭档 `starter_uchi` 两位常驻）：原草案拟将 `IsleDailyLife` 升级为 `bodies_by_char_id` 多实例字典，支持在搭档小屋登记新居民地块。
 2. **多 Agent 邻里串门与自主互动**（超出双人范围部分为历史草案）：不同 OC 可接入各自独立的 AI Agent（或本地轻量模型 + 离线规则混合），在搭档小屋、湖畔长椅或彼此家中串门喝茶、互赠礼物、在各自手帐中留下共同事实记录。
 3. **[已完成 · `a69a841`] Web 端 Agent 云端/局域网 WebSocket 桥接器**：`ValleyResidentGateway` 已挂载 `WebSocketPeer` 客户端，配合 `valley/tools/mai_valley_ws_relay.py`（默认 `--ws-port 19781 --tcp-port 19780`），支持网页端与远程 Agent 并发接入。
 
@@ -144,8 +144,8 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 2. **斩断 60 文件编译期强连通环（SCC）与叶子优先后序拓扑预热（`main_valley_v3.gd` / `isle_boot_warmup.gd`）**：
    - 解耦 `main_valley_v3.gd` 与 `valley_resident_gateway.gd` 对 11 套旧版 v2 原型子系统（`ValleyAutonomousLifeDirector`、`ValleyPocketHud`、`SummerhouseWorkbench`、`ValleyGameplayRuntime` 等）的编译期 `class_name` 强引用，同时拆解 `ValleyCatalog`、`ValleySceneLoader`、`ValleyResidentActor`、`ResidentPassing`、`ValleyCharacterMaker`（309 KB 旧版 2D 纸娃娃脚本按需懒加载）、`IsleCritterSpriteForge`（5 套 2D 图鉴像素画按需懒加载）与 `UgcProceduralAssetBuilder`（31 件内置程序化蓝图延迟至首次 `get_block()` 水合）的循环依赖链，使 Isle 启动期编译图化为 **0 环路 DAG**。
    - 新增 `IsleBootWarmup` 自底向上按叶子优先后序拓扑顺序单文件编译脚本，使 `GDScriptParser` 复用平坦栈顶 AST 内存池而非递归嵌套分配，将 `main.tscn` 加载期净静态内存从 **`+180.9 MB` 压降至 `+16.5 MB`（`11.0x` 压缩）**。
-3. **全量 34 个非 HUD 模态面板与离屏预览视口按需懒挂载（`isle_ui_root.gd` / `isle_house_renovation_modal.gd` / `valley_character_studio.gd`）**：
-   - 启动期仅挂载 `IsleHud`、`IsleWorldBubbleOverlay`、`IsleContextMenu`、`IsleDialogueBox` 与转场遮罩 5 个轻量节点；其余 34 个模态脚本与 `Control` 子树通过属性 Getter 在玩家首次打开时按需 `load()`、建树、接线并注入 `_ctx` 上下文。
+3. **全量非 HUD 模态面板与离屏预览视口按需懒挂载（`isle_ui_root.gd` / `isle_house_renovation_modal.gd` / `valley_character_studio.gd`）**：
+   - 启动期仅挂载 `IsleHud`、`IsleWorldBubbleOverlay`、`IsleContextMenu`、`IsleDialogueBox` 与转场遮罩 5 个轻量节点；其余模态脚本与 `Control` 子树（`c65c4e6` 删除 4 个废弃弹窗后 `MODAL_DEFS` 现为 33 项，另加独立懒加载 `character_studio`）通过属性 Getter 在玩家首次打开时按需 `load()`、建树、接线并注入 `_ctx` 上下文。
    - 房屋改建 3D 实时预览 `HousePreviewViewport`（`232×182`）改为打开弹窗时创建、关闭弹窗时立即销毁释放；角色工坊 PNG 导入原生文件窗口改为点击导入时按需创建。
 4. **剥离 `.glb` 冗余嵌入贴图与无阴影点光/全局着色器缓冲区裁剪（`project.godot` / `valley_scene_loader.gd`）**：
    - 确认全项目 `OmniLight3D` / `SpotLight3D` 均未开启点光阴影（仅 `DirectionalLight3D` 投射 `1024×1024` 太阳阴影），将 `positional_shadow/atlas_size` 设为 `0`，`global_shader_variables/buffer_size` 从 `16384` 收敛至 `256`，`gl_compatibility/item_buffer_size` 收敛至 `1024`。
@@ -163,10 +163,10 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 | **主场景加载净静态内存 (`1_loaded_main Net Static`)** | `+180.9 MB` (`211.9 MB` 总) | **`+16.5 MB`** (`40.7 MB` 总) | **`11.0x` 压缩 (-90.9%)** | 斩断 60 文件 SCC + 剥离未挂载旧版 v2 运行时 |
 | **全岛稳态运行净静态内存 (`3_settled_outdoor Net Static`)** | `+292.2 MB` (`Pk 558.4 MB`) | **`+93.0 MB`** (`Pk 330.7 MB`) | **`3.14x` 压缩 (-68.2%)** | 默认存档选择界面净静态内存仅 **`+88.9 MB`**（节点数 `1,403`） |
 | **纯引擎+游戏净物理内存 (`Net VmRSS`, 无软件 GPU LLVM JIT)** | `+1,113.8 MB` (`1,269.9 MB` 总) | **`+343.0 MB`** (`435.1 MB` 总) | **`3.25x` 压缩 (-69.2%)** | 消除递归 AST 峰值碎片与 `2048×4480` 软件光栅帧缓冲 |
-| **启动期离屏烘焙节点数 / 预挂载非 HUD 模态树数** | `4,427` 烘焙节点 / `34` 模态树 | **`0` 烘焙节点 / `0` 预挂载模态** | **`100%` 按需零常驻** | 口袋与改建 3D 视口均实现即开即建、即关即毁 |
+| **启动期离屏烘焙节点数 / 预挂载非 HUD 模态树数** | `4,427` 烘焙节点 / `34` 模态树（当时基线） | **`0` 烘焙节点 / `0` 预挂载模态** | **`100%` 按需零常驻** | 口袋与改建 3D 视口均实现即开即建、即关即毁 |
 
 ### 3. 全量门禁与无损回归验收结果
-- `python3 valley/tools/lint_valley_contracts.py --with-godot`：**`7/7 PASS`（`M1–M7 errors=0`）**。
+- `python3 valley/tools/lint_valley_contracts.py --with-godot`：当时 **`7/7 PASS`**（`c65c4e6` 移除 `M3` / `character_validator.gd` 后现为 **`6/6 PASS`**）。
 - 9 套无头功能与视觉契约回归测试集（`isle_household_check` `167/167`、`isle_house_renovation_check` `95/95`、`isle_save_system_check` `65/65`、`isle_voxel_wardrobe_check` `44/44`、`isle_resident_edges_check` `94/94`、`isle_m1_arrival_check` `133/133`、`isle_m9_heritage_polish_check` `247/247`、`nature_check` `127/127`、`isle_collision_overlap_check` `20/20`）：合计 **`992/992` 断言 100% 通过，`0` 失败**。
 
 ## 十、Agent 接入全栈审计与三批 18 项架构升级闭环（2026-12-20）
@@ -184,7 +184,7 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 - **双角色能力对称与核心玩法动词补齐（`isle_resident_gateway.gd` / `mai_valley_resident_sdk.py` / `mai_valley_mcp.py`）**：为主角（`clover`）解锁 `create_ugc_item`（S0–S7 程序化 3D 家具直入背包或家庭仓库），并新增 `place_partner_cabin`、`wear_design`、`clear_design`、`craft_diy`（支持广场永久露天工作台与室内工作台/炉灶距离校验）、`store_item`（家庭仓库与冰箱存取）、`manage_pocket`（锁定/解锁/拆分/移位/整理）与 `claim_mail`；为搭档在 MCP 中完整开放 `walk`、`fish`、`water_flower`、`water_crop`、`shake_tree`、`place_item`、`gift_player` 与 `create_ugc_item`。
 - **搭档空间地图与变质食物安全过滤（`isle_agent_scene.gd` / `isle_agent_vision.gd`）**：为搭档 `observe.scene` 补齐 `13×13` 局部地形与地标 `map`（严格保留主角背包与住宅隐私边界）；在主角背包动作中过滤 `spoiled_food` 与新鲜度耗尽食品并显式标注 `locked` 与 `freshness_s`。
 - **非阻塞 TCP 发送缓冲与诚实设置状态（`valley_resident_gateway.gd` / `isle_settings_modal.gd`）**：用每连接 `out_buf` + `put_partial_data()` 替代阻塞式 `put_data()`；设置界面区分 Web 桥接、剪贴板受限本地落盘（`已存本地目录`）与 `--no-resident-gateway` 状态。
-- **M4b 机械契约门禁升级（`lint_valley_contracts.py`）**：新增 `MaiValleyResidentClient.ALL_METHODS`（含 `self.look` 共 15 方法）与 `mai_valley_mcp.py` 动词覆盖率静态强制校验。
+- **M4b 机械契约门禁升级（`lint_valley_contracts.py`）**：新增 `MaiValleyResidentClient.ALL_METHODS`（含 `self.look` 共 15 方法）与 `mai_valley_mcp.py` 动词覆盖率静态强制校验（覆盖除 `donate_project` 外全部 35 个 `ISLE_VERBS`）。
 
 ### 3. 第三批（P2）：跨平台 WebSocket 多路复用桥接、上下文瘦身与双人生活手帐
 - **全平台 `WebSocketPeer` 外连桥接与 `mai_valley_ws_relay.py`（桌面 / WebGL 2 浏览器 / 手机浏览器 / MaiBot 通用）**：`ValleyResidentGateway` 原生内置 `WebSocketPeer` 客户端（支持 `--resident-ws=ws://...`、`MAI_VALLEY_RESIDENT_WS` 或 `audio_settings.json` 配置及断线自动重连），配套零第三方依赖的 RFC 6455 多路复用桥接器 `valley/tools/mai_valley_ws_relay.py`，单条游戏 WebSocket 连接可并发承载主角与搭档多个本地/远程 TCP SDK 及 `MAIVALLEY_RESIDENT=both` 单进程双角色 MCP 会话。

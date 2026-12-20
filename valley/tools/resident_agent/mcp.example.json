@@ -5,7 +5,6 @@
       "args": ["/absolute/path/MaiValley-Agent/mai_valley_mcp.py"],
       "env": {
         "MAIVALLEY_RESIDENT": "clover",
-        "MAIVALLEY_PORT": "19780",
         "MAIVALLEY_TOKEN_FILE": "~/.config/maivalley/clover.token"
       }
     }

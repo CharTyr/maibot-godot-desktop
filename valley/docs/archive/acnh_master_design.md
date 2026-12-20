@@ -1,14 +1,16 @@
 # MaiValley × 《集合啦！动物森友会》核心玩法地基 · 总体架构与设计总纲
 
-> 本页保留阶段基线。新开局和旧存档的区别见[双人居住地的第一天](acnh_phase_progress.md#双人居住地的第一天)，湖区、多房间管理小屋、展台试穿、采购、仓储、轮换与角色接管见[双人居住地的日常](acnh_phase_progress.md#双人居住地的日常)。本地活动间隔、取木采矿、七天收支验证、物资留用、住宅收纳、烹饪、休闲与事实手帐见[主角的自主生活](acnh_phase_progress.md#主角的自主生活)。设计见 [MaiValley 原创玩法决定](maivalley-gameplay.md)。
+> 本页保留阶段基线（`2026-12-18`）。**后续演进标注（至 `d9ea560`）**：① 运行代码与配表已清零「晴风」旧名；② `c65c4e6` 删除 `isle_shop_modal.gd` / `isle_visitor_modal.gd` / `isle_concert_modal.gd` / `isle_cafe_modal.gd` 四个旧弹窗及 `character_validator.gd`，并移除旧 `M3` 契约门禁（`lint_valley_contracts.py` 现为 6 项，里程碑基线回归 15 套）；③ 角色、工具/节庆道具/雨伞（28 项定义）、虫、海产与环境鸟/蝴蝶已改为 3D 体素/程序化建模，仅鱼类与衣物图标保持 2D；④ 现行掌机 `APPS` 15 项（`guide` 未解锁），`MODAL_DEFS` 33 项 + 独立 `character_studio`；⑤ 数据表当前为 `items_core` 172 项（19 工具）、`recipes_diy` 53 条、`critters_fish` 36 种、`cooking_recipes` 22 道；⑥ 玩家住宅已扩至帐篷 `10.4×8.0m` / S1 `13.0×9.6m` / S2 `16.0×11.6m` / 侧室 `12.6×9.4m` / 二楼地下室 `16.0×10.8m`；⑦ 现行双人设计以 [maivalley-gameplay.md](../maivalley-gameplay.md) 为准。
 
-住宅和户外使用同一套家具坐标。手动入座和自主活动都按模型的座位、坐垫顶面与实际朝向定位。取书、阅读、还书共用一次活动安排。休息时保存房间、床的实例编号和床位。详见[入座和休息](acnh_phases/M3.md#入座和休息)。
+> 新开局和旧存档的区别见[双人居住地的第一天](../acnh_phase_progress.md#双人居住地的第一天)，湖区、多房间搭档小屋、展台试穿、采购、仓储、轮换与角色接管见[双人居住地的日常](../acnh_phase_progress.md#双人居住地的日常)。本地活动间隔、取木采矿、七天收支验证、物资留用、住宅收纳、烹饪、休闲与事实手帐见[主角的自主生活](../acnh_phase_progress.md#主角的自主生活)。
 
-两位常住角色可以当面交谈。离线主角只用符号回应，离线管理者只在办理具体业务时使用口语台词。主角可按自己的审美试穿、换装和布置已解锁的住宅房间。主角在工坊里使用[衣橱里已有的衣物](acnh_phases/M5.md#体素角色与衣橱)。预览与实穿共用角色生成器，家具摆放与玩家共用通行和占地校验。
+住宅和户外使用同一套家具坐标。手动入座和自主活动都按模型的座位、坐垫顶面与实际朝向定位。取书、阅读、还书共用一次活动安排。休息时保存房间、床的实例编号和床位。详见[入座和休息](acnh-m0-m9-baseline.md#入座和休息)。
+
+两位常住角色可以当面交谈。离线主角只用符号回应，离线管理者只在办理具体业务时使用口语台词。主角可按自己的审美试穿、换装和布置已解锁的住宅房间。主角在工坊里使用[衣橱里已有的衣物](acnh-m0-m9-baseline.md#体素角色与衣橱)。预览与实穿共用角色生成器，家具摆放与玩家共用通行和占地校验。
 
 Agent 平时从角色观察中读取附近地形、行动和库存，需要辨认场景时再看一帧角色周围的游戏画面。取景独立于玩家镜头。步行到达、换房和鱼获都以游戏实际进度为准。
 
-逛店后，主角可以沿实际路径回家摆放刚买的家具、开灯或上床休息。玩家可以从书架发起读书。主角、本地模拟和外部 Agent 共用寻路、取还书与落座过程。接入时先观察，角色原本在做的休闲活动可以持续到自然结束。玩家点选新行动时优先响应。身体状态用日常语言描述，物品、库存和余额保留实数，经历按本人手帐回顾。见[角色接入和交接](acnh_phases/M4.md#角色接入和交接)。
+逛店后，主角可以沿实际路径回家摆放刚买的家具、开灯或上床休息。玩家可以从书架发起读书。主角、本地模拟和外部 Agent 共用寻路、取还书与落座过程。接入时先观察，角色原本在做的休闲活动可以持续到自然结束。玩家点选新行动时优先响应。身体状态用日常语言描述，物品、库存和余额保留实数，经历按本人手帐回顾。见[角色接入和交接](acnh-m0-m9-baseline.md#角色接入和交接)。
 
 > **战略定位（为什么先做动森玩法基线）**：
 > 旧自创原型已完整封存于 Git 分支 `archive/custom-gameplay-stage8`（tag `archive-pre-acnh-stage8`，commit `306f9b1`）。
@@ -41,7 +43,7 @@ Agent 平时从角色观察中读取附近地形、行动和库存，需要辨�
    - 室内外统一采用**精确 3D 射线对真实网格包围盒 (`mi.mesh.get_aabb()`) 最近深度 `t` 拾取**，彻底消除 `-28.5°` 俯角投影错位；进入任何建筑强制寻路至**南侧正门**（绝不绕到屋后）。
 5. **AI-Native 外部 Agent + AI 程序化创造 3D 家具 + 离线自主生活**：
    - `IsleResidentGateway`（默认本地 TCP `127.0.0.1:19780`，兼容 `mai_valley_resident_sdk.py`）：支持独立居民令牌签发/吊销（可在 `IsleSettingsModal` 可视化管理）、租约心跳、写围栏隔离、20+ 海岛生活动作与 `craft_ugc_item` 声明式 3D 家具/物品程序化创造（S0–S7 八道安全校验 + 持久化幂等回执）。
-   - 外部 AI 离线时，`IsleVillagerAutonomy` 自动无缝接管（`player > agent > autonomy`，`control_gen` 代次防冲突），驱动 10 位伙伴（注：属 M4 基线，现行双人常驻 `clover` 与 `starter_uchi` 见 [maivalley-gameplay.md](maivalley-gameplay.md)）按性格作息散步、撑伞、夜提暖灯、长椅小坐、浇花、看书、赏鱼与社交。
+   - 外部 AI 离线时，`IsleVillagerAutonomy` 自动无缝接管（`player > agent > autonomy`，`control_gen` 代次防冲突），驱动 10 位伙伴（注：属 M4 基线，现行双人常驻 `clover` 与 `starter_uchi` 见 [maivalley-gameplay.md](../maivalley-gameplay.md)）按性格作息散步、撑伞、夜提暖灯、长椅小坐、浇花、看书、赏鱼与社交。
 6. **原子存档安全（`IsleSave` v1→v8 + `IsleSession`）**：
    - 独立存档 `user://isles/<slot>/isle.json`（`schema = "mai_valley_isle"`，`FORMAT_VERSION = 8`），完整 `v1..v8` 无损迁移链、嵌套事务 `rollback_only` 保护、跨模块双向一致性校验、损坏零覆写只读恢复与单调 UTC 防回拨高水位守卫。
 
@@ -150,7 +152,7 @@ L0–L1 Core & Engine (scripts/isle/core/ + scripts/valley_*.gd + shaders/)
 ## 6. 文档真理源索引
 
 - **总体架构与设计总纲**：[valley/docs/acnh_master_design.md](acnh_master_design.md)
-- **全阶段推进与验收账本**：[valley/docs/acnh_phase_progress.md](acnh_phase_progress.md)
-- **分阶段设计与实施档案**：[M0.md](acnh_phases/M0.md) · [M1.md](acnh_phases/M1.md) · [M2.md](acnh_phases/M2.md) · [M3.md](acnh_phases/M3.md) · [M4.md](acnh_phases/M4.md) · [M5.md](acnh_phases/M5.md) · [M6.md](acnh_phases/M6.md) · [M7.md](acnh_phases/M7.md) · [M8.md](acnh_phases/M8.md) · [M9.md](acnh_phases/M9.md)
-- **工程准则与门禁红线**：[valley/AGENTS.md](../AGENTS.md)
+- **全阶段推进与验收账本**：[valley/docs/acnh_phase_progress.md](../acnh_phase_progress.md)
+- **分阶段设计与实施档案**：[M0.md](acnh-m0-m9-baseline.md#m0) · [M1.md](acnh-m0-m9-baseline.md#m1) · [M2.md](acnh-m0-m9-baseline.md#m2) · [M3.md](acnh-m0-m9-baseline.md#m3) · [M4.md](acnh-m0-m9-baseline.md#m4) · [M5.md](acnh-m0-m9-baseline.md#m5) · [M6.md](acnh-m0-m9-baseline.md#m6) · [M7.md](acnh-m0-m9-baseline.md#m7) · [M8.md](acnh-m0-m9-baseline.md#m8) · [M9.md](acnh-m0-m9-baseline.md#m9)
+- **工程准则与门禁红线**：[valley/AGENTS.md](../../AGENTS.md)
 - 后续在此地基之上新增或改造 MaiValley 原创玩法时，同步更新本总纲与阶段账本，保持“代码实现 = 自动化门禁 = 文档真理源”三位一体。

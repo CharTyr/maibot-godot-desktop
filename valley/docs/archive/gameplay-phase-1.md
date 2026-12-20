@@ -1,8 +1,8 @@
 # Mai Valley · 第一阶段开发拆解
 
-> 本页属于早期原型档案。当前设计见 [MaiValley 原创玩法决定](maivalley-gameplay.md)，尤其注意常驻人数、收入、消费权限与关闭游戏后的时间规则已调整。
+> 本页属于早期原型档案。当前设计见 [MaiValley 原创玩法决定](../maivalley-gameplay.md)，尤其注意常驻人数、收入、消费权限与关闭游戏后的时间规则已调整。
 
-> **实施状态：Tasks 1–8 已全部完成并通过回归与跨进程验收**（同时已扩展落盘露营登岛/建屋、垂钓/园艺/烹饪共餐、自有物品装修台、5 分类杂货摊、桌面小窗适配与自然声景优化；详见 [文档索引](README.md) 与 [基础玩法设计记录](gameplay-foundation.md)）。下文保留原始任务拆解与通过条件作为验收基线。
+> **实施状态：Tasks 1–8 已全部完成并通过回归与跨进程验收**（同时已扩展落盘露营登岛/建屋、垂钓/园艺/烹饪共餐、自有物品装修台、5 分类杂货摊、桌面小窗适配与自然声景优化；详见 [文档索引](../README.md) 与 [基础玩法设计记录](gameplay-foundation.md)）。下文保留原始任务拆解与通过条件作为验收基线。
 
 **第一段可玩的日常是居民在窗边读书。** 她自己拿书、找位置坐下。玩家点她一下，她用一个小图标回应，接着读。玩家把窗口缩到桌面一角，过一阵回来，能从桌上的书和手帐里看出她做过什么。下次拿起同一本书，还能接着读。
 
@@ -78,15 +78,15 @@
 
 | 任务 | 已有能力与需要注意的行为 |
 |---|---|
-| 1、6 | [场景输入](../godot/scripts/main_valley_v3.gd)把左键命中、暂停自主活动和坐站切换连在一起，右键按下即进入转视角流程。[伙伴卡](../godot/scripts/valley_pocket_hud.gd)的 `_resolve_active_resident` 会在选择为空时回退到其他居民。 |
-| 2 | [启动流程](../godot/scripts/main_valley_v3.gd)的 `_start_world` 当前在没有可用场景时加载内置索引 6。[地图与房屋](../godot/scripts/valley_world_topology.gd)的 `load_all` 从内置场景构建入口，改开局时要一起检查。 |
-| 3、4 | [手持外观](../godot/scripts/valley_resident_actor.gd)按款式生成节点。[自模拟](../godot/scripts/valley_autonomous_life.gd)已有导航和到达复查，换场景时会清空活动。把可保存的进度放在世界和物品中，场景只恢复相应表现。 |
-| 3、5 | [世界会话](../godot/scripts/valley_world_session.gd)的 `capture` 会重建居民位置记录。新增物品和经历需要覆盖采集、保存、读取与[存档校验](../godot/scripts/valley_world_store.gd)，验证保存失败、重试和旧档读取。 |
+| 1、6 | [场景输入](../../godot/scripts/main_valley_v3.gd)把左键命中、暂停自主活动和坐站切换连在一起，右键按下即进入转视角流程。[伙伴卡](../../godot/scripts/valley_pocket_hud.gd)的 `_resolve_active_resident` 会在选择为空时回退到其他居民。 |
+| 2 | [启动流程](../../godot/scripts/main_valley_v3.gd)的 `_start_world` 当前在没有可用场景时加载内置索引 6。[地图与房屋](../../godot/scripts/valley_world_topology.gd)的 `load_all` 从内置场景构建入口，改开局时要一起检查。 |
+| 3、4 | [手持外观](../../godot/scripts/valley_resident_actor.gd)按款式生成节点。[自模拟](../../godot/scripts/valley_autonomous_life.gd)已有导航和到达复查，换场景时会清空活动。把可保存的进度放在世界和物品中，场景只恢复相应表现。 |
+| 3、5 | [世界会话](../../godot/scripts/valley_world_session.gd)的 `capture` 会重建居民位置记录。新增物品和经历需要覆盖采集、保存、读取与[存档校验](../../godot/scripts/valley_world_store.gd)，验证保存失败、重试和旧档读取。 |
 | 5、7 | 伙伴卡在活动开始时按 `study_craft` 等类别套文案，聊天按钮也会把示例台词写进手帐。接入真实结果时同时检查这两个来源及偶遇记录。 |
-| 8 | [现有 RPC](../godot/scripts/valley_agent_rpc_daemon.gd)提供移动、交互和事件通知，也能编辑世界。复用动作执行能力，按居民身份过滤命令与感知。 |
+| 8 | [现有 RPC](../../godot/scripts/valley_agent_rpc_daemon.gd)提供移动、交互和事件通知，也能编辑世界。复用动作执行能力，按居民身份过滤命令与感知。 |
 
 ## 试玩与回归
 
 - **桌面实测。** 在普通窗口和桌面小窗各走一次「拿书、落座、轻触、切走、回来、回看」。检查角色命中、气泡遮挡、中文粘连与裁切，确认无回应时游戏继续。小窗沿用同一套玩法。
-- **自动检查。** 复用 [伙伴卡](../godot/tools/pocket_hud_check.gd)、[座位](../godot/tools/seat_check.gd)、[桌面承载](../godot/tools/surface_check.gd)和[世界会话](../godot/tools/world_session_check.gd)回归。新增用例按上面各项通过条件编写，跨进程恢复接入[存档回归](../tools/verify_world_session.py)。测试用临时存档，保持 `guest://` 与本岛存档隔离。
+- **自动检查。** 复用 [伙伴卡](../../godot/tools/pocket_hud_check.gd)、[座位](../../godot/tools/seat_check.gd)、[桌面承载](../../godot/tools/surface_check.gd)和[世界会话](../../godot/tools/world_session_check.gd)回归。新增用例按上面各项通过条件编写，跨进程恢复接入[存档回归](../../tools/verify_world_session.py)。测试用临时存档，保持 `guest://` 与本岛存档隔离。
 - **本阶段的取舍。** 先用阅读和分享验证陪伴、物品与记忆的连贯性。钓鱼、种植、经营、完整创作和广场交易按总纲后续安排推进，不阻塞第一次试玩。

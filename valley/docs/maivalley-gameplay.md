@@ -1,6 +1,6 @@
 # MaiValley 原创玩法决定
 
-2026-12-18 · 设计记录，2026-12-20 按 `cab1dc2` 的实际行为同步。实现进度见[新开局](acnh_phase_progress.md#双人居住地的第一天)和[双人居住地的日常](acnh_phase_progress.md#双人居住地的日常)。[M0–M9 基线](acnh_master_design.md)和[改动前实测](maivalley-baseline-review.md)保留供对照。与[早期设计](gameplay-foundation.md)冲突的规则以本页为准。
+2026-12-18 · 设计记录，2026-12-21 按 `d9ea560` 的实际行为复核。实现进度见[新开局](acnh_phase_progress.md#双人居住地的第一天)和[双人居住地的日常](acnh_phase_progress.md#双人居住地的日常)。[M0–M9 基线](archive/acnh_master_design.md)和[改动前实测](archive/2026-12-18-prototype-audit.md)保留供对照。与[早期设计](archive/gameplay-foundation.md)冲突的规则以本页为准。
 
 ## 1. 玩家陪伴的是谁
 
@@ -191,4 +191,4 @@
 
 不设置角色总等级、技能树、熟练度、好感度或自动人格演化。保留实际玩法需要的解锁和知识记录。主角为攒钱钓了七天鱼，图鉴和收入有据可查。她可以决定养鱼，也可以决定以后改为种花。即使她没有接入 Agent，重复劳动也不会自动变成兴趣。
 
-[现状对照](maivalley-baseline-review.md)记录了主线已有的行为和冲突，[原型复用实验](maivalley-prototype-reuse.md)记录了实物交易和亲历事实的接入结果。
+[现状对照与复用实验](archive/2026-12-18-prototype-audit.md)记录了主线早期行为、冲突以及实物交易与亲历事实的接入结果。

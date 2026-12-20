@@ -1,11 +1,13 @@
 # MaiValley 角色接入包
 
-在运行游戏的电脑上使用 Python 3.9 及以上版本。全包仅用标准库，走本机回环地址和 MCP stdio（当前 `serverInfo.version` 为 `1.4.0`）。默认单进程绑定一位角色，设 `MAIVALLEY_RESIDENT=both` 可在同一进程内操作双角色。
+在运行游戏的电脑上使用 Python 3.9 及以上版本（仅依赖标准库），走本机回环 TCP 与 MCP stdio（`serverInfo.version = "1.4.0"`）。支持单角色隔离模式（`clover` 或 `starter_uchi`）或单进程双角色模式（`MAIVALLEY_RESIDENT=both`）。
 
-## 连接（桌面回环 / 双角色单进程 / 网页与远程 WebSocket 桥接）
+打包清单（`python3 valley/tools/build_resident_agent.py` → `valley/dist/MaiValley-Agent.zip`）：`mai_valley_mcp.py`、`mai_valley_resident_sdk.py`、`mai_valley_ws_relay.py`、`README.md`、`mcp.example.json`（均扁平放在 `MaiValley-Agent/` 下，不含任何凭证或存档）。
 
-1. 进入双人居住地存档，打开游戏设置，选主角（`clover`）或搭档（`starter_uchi`），点「签发令牌」。令牌哈希立即随当前存档原子落盘（重启游戏无需重签），明文已复制到剪贴板（无剪贴板环境自动写入游戏本地用户目录 `issued_token_<角色>.txt`）。
-2. 将剪贴板中的令牌写入本机权限受限文件（搭档请把文件名换成 `starter_uchi.token`）：
+## 连接与鉴权
+
+1. 进入双人居住地存档，在游戏「设置 → 伙伴接入」选主角（`clover`）或搭档（`starter_uchi`），点「签发令牌」。令牌 SHA-256 哈希立即随当前存档原子落盘（重启游戏无需重签）；明文复制到剪贴板，无剪贴板或 headless 时写入 `user://issued_token_<角色>.txt`（Web 端禁用）。
+2. 将令牌写入本机权限受限文件（搭档文件名改为 `starter_uchi.token`）：
 
 ```sh
 # macOS
@@ -19,113 +21,107 @@ New-Item -ItemType Directory -Force "$HOME\.config\maivalley" | Out-Null
 Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 ```
 
-3. 按 `mcp.example.json` 在 MCP 客户端添加服务：
-   - **单角色隔离模式（推荐）**：`MAIVALLEY_RESIDENT=clover` 或 `starter_uchi`，各自指向对应令牌文件。
-   - **单进程双角色模式**：设 `MAIVALLEY_RESIDENT=both`，配置 `~/.config/maivalley/clover.token` 与 `starter_uchi.token`（或 `MAIVALLEY_TOKEN_FILE_CLOVER` / `MAIVALLEY_TOKEN_FILE_STARTER_UCHI`），工具参数增加可选 `resident` 字段切换控制对象。
-   - **自动端口发现**：若默认端口 `19780` 被占用，游戏会自动回退并写入 `resident_gateway_port.json`，SDK 与 MCP 未显式指定 `MAIVALLEY_PORT` 时会自动读取实际端口。
-   - **网页端（WebGL 2 / 手机浏览器）与 MaiBot 远程桥接**：先启动 `python3 mai_valley_ws_relay.py --ws-port 19781 --tcp-port 19780`（以上为默认端口）。桌面版游戏默认也监听 TCP `19780`，走中继时游戏须以 `--no-resident-gateway` 启动，并传入 `--resident-ws=ws://127.0.0.1:19781/game`（或写入 `audio_settings.json` 的 `resident_ws_url`）主动外连，即可避开端口冲突并在无本地 `TCPServer` 的浏览器沙盒中并发接入多位 Agent。
-4. 启动服务并调用 `observe`。工具发现不会占用角色；实际调用时自动连接，每 4 秒续租，默认租约 **60 秒**（上限 180 秒）。退出、调用 `release` 或连接失效后由本地生活平滑接续（搭档享有 30 秒离场宽限期，不会在对话中途闪退回屋）。
-
-## 看看周围
-
-平时用 `observe` 了解位置、正在做的事与最近经历。想看衣服、房间陈列或水边的情景时，调用 `look`，参数为 `{}`。支持图片的 MCP 客户端会收到一张 576×360 的 PNG 和一份 `markers`。标记以画面左上角为原点，提供角色、家具或鱼影的编号和像素位置。操作时用观察到的实例编号或地图格坐标，别把像素当作格子。
-
-镜头围绕当前绑定的角色单独取景。只在调用时渲染一帧，保留玩家自由镜头，排除桌面和游戏菜单。Python SDK 的 `client.look()` 会等待画面就绪，成功时 `data` 是 Base64 编码的 PNG。无图形设备时返回 `render_unavailable`，搭档不在当前场景时返回 `resident_not_in_scene`。此时仍可用 `observe`。
-
-## 取木和采矿
-
-在户外用 `observe` 查看 `targets`。取木选 `chop_tree`，只能用非砍树斧头（如简陋斧头、石斧）；采矿选 `hit_rock`，只能用铲子。如果 `tool_ready` 为假，可以去搭档小屋右间（`right`）购买简陋斧头（取木）或简陋铲子（采矿）。
-
-先用 `walk` 传目标的 `pid`，用 `wait_action` 等待到达。把同一目标的 `pid` 和 `task` 传给 `tend`。例如
+3. 按 `mcp.example.json` 配置 MCP 客户端（示例故意不硬编码 `MAIVALLEY_PORT`，以便自动发现回退端口）：
+   - **环境变量与令牌优先级**：
+     - `MAIVALLEY_RESIDENT`：默认 `clover`，可选 `clover` / `starter_uchi` / `both`。
+     - `MAIVALLEY_PORT`：仅在需要强制指定端口时设置（填纯数字会跳过自动发现）；未设置时调 `discover_local_port(19780)`，读取 `MAI_VALLEY_RESIDENT_PORT` 或 Godot `app_userdata/*/resident_gateway_port.json` 中最新的 `updated_unix`。
+     - 令牌按顺序查找：`MAIVALLEY_TOKEN_FILE_<UPPER>` → `MAIVALLEY_TOKEN_<UPPER>` →（仅单角色模式）`MAIVALLEY_TOKEN_FILE` / `MAIVALLEY_TOKEN` →（仅 `both` 模式）`~/.config/maivalley/<cid>.token`。
+   - **双角色 `both` 模式配置示例**：
 
 ```json
-{"verb":"tend","args":{"pid":"rock_02","task":"hit_rock"}}
+{
+  "mcpServers": {
+    "maivalley": {
+      "command": "python3",
+      "args": ["/absolute/path/MaiValley-Agent/mai_valley_mcp.py"],
+      "env": { "MAIVALLEY_RESIDENT": "both" }
+    }
+  }
+}
 ```
 
-每次敲一下，回执的 `item_id` 和 `qty` 是已装进口袋的材料。`remaining` 是剩余次数。每棵树每天最多取木三次，每块普通矿石从首次敲击起十秒内最多敲八次。后坐力可能让主角走出范围，遇到 `too_far` 时重新靠近。带有碎石力气时暂停采矿，钱石不列为矿点。原有摘果、拾取、浇水和收菜仍可只传 `pid`。
+   - **端口占用回退**：桌面端默认监听 `127.0.0.1:19780`，占用时顺序尝试 `+0..15` 并最终回退临时端口 `0`，同时写入 `user://resident_gateway_port.json`。可通过 `--resident-port=<port>` 或 `MAI_VALLEY_RESIDENT_PORT` 覆盖。
+   - **Web / 远程 WebSocket 中继**：先运行 `python3 mai_valley_ws_relay.py --ws-port 19781 --tcp-port 19780`（默认均绑定 `127.0.0.1`）。游戏侧按 `--resident-ws=<ws://...>` → `MAI_VALLEY_RESIDENT_WS` → `user://audio_settings.json` 的 `resident_ws_url` 连接（仅 Isle 内核读取 `audio_settings.json`；切槽位时 `main_valley_v3.gd` 当前不透传 `--resident-ws=`）。走中继时桌面端须加 `--no-resident-gateway` 避免占端口。断线后 `2.5s` 自动重连；中继自身无鉴权、仅接受 1 条活跃游戏 WS，且 WS 断开会关闭全部本地 TCP 客户端。
+4. 启动服务并调用 `observe`。工具发现不占角色；首次调用自动连接，每 `4s` 心跳续租，默认租约 **`60s`**（范围 `400ms..180s`）。退出、`release` 或失效后由本地生活接续（搭档离场宽限 `30s`）。
 
-## 到水边钓鱼
+## MCP 工具清单
 
-主角的户外观察包含 `map`，给出地图边界、家和商店的门口、附近 13×13 格的地形与图例。以下操作均通过 `act` 发起，每次取返回的 `action_id` 调用 `wait_action` 等待。若 `timed_out` 为真，可用同一编号继续等。
+| 工具 | 适用角色 | 说明 |
+| --- | --- | --- |
+| `observe` | 全部 | 连接角色并观察当前生活（MCP 将网关 `obs["isle"]` 常用字段拍平到顶层；`recap` 首连最多 8 条，`journal` 最多 32 条，`recent` 最多 5 条）。 |
+| `look` | 全部 | 按需渲染 `576×360` PNG 与左上原点 `markers`（含人物、家具、鱼影或户外 `targets` 像素坐标；仅看游戏世界，不扰动玩家镜头）。冷却 `700ms`，ticket `4s` 过期；无图形设备返回 `render_unavailable`，搭档不在当前场景返回 `resident_not_in_scene`。 |
+| `shop` | 全部 | 聚合 `observe["isle"]` 返回真实库存、价格、在途商品与搭档可用展位（注：Python SDK 无 `shop()` 方法，直接读 `observe()["isle"]`）。 |
+| `act` | 全部 | 提交动词 `{"verb", "args", "request_id?"}`；`both` 模式支持可选 `resident` 参数。 |
+| `release` | 全部 | 释放租约，交回本地自主生活。 |
+| `try_on` | `clover` | 在服装间传 `item_id` 与 `stock_id` 返回正/侧/背三视图，不扣款不改穿搭。**注意**：`both` 模式下 `try_on` 不接受 `resident` 参数，始终针对 `clover`。 |
+| `wait_action` | `clover` | 等到 `action_id` 结束或到达 `phase`（`seconds`: `0..60`，默认 `15`）。超时保留活动。**注意**：`both` 模式下不接受 `resident` 参数，始终针对 `clover`。 |
 
-1. 用 `{"verb":"walk","args":{"destination":"shore"}}` 找可达的湖岸或海岸。回执的 `destination_cell` 是目的地，等到活动结束再看 `activity.cell`。也可指定 `home`、`shop`、`manager`，或改传资源的 `pid` 或坐标 `cx,cz`。
-2. 带上钓竿。附近出现鱼影时用 `{"verb":"walk","args":{"destination":"fishing_spot"}}` 靠近，在到达结果里读取 `water`。
-3. 把 `water` 的两项分别作为 `cast_line` 的 `cx` 和 `cz`。等待结果里的 `catch` 是鱼获，`no_bite` 表示没有咬钩，`escaped` 表示鱼跑了。
+> **观察字段位置提醒**：网关原始 SDK `client.observe()` 将海岛数据放在 `obs["isle"]` 下（例如 `obs["isle"]["scene"]["conversation"]`、`obs["isle"]["cabin_pending"]`、`obs["isle"]["journal"]`）；MCP 的 `observe` 工具会自动将其拍平到顶层便于调用。
 
-## 在搭档小屋逛店与手作生活
+## 动词速查
 
-若首日 `observe.cabin_pending` 为真，主角可先调用 `{"verb":"place_partner_cabin","args":{"prefer_plaza":true}}` 安放搭档小屋。搭档小屋共五个房间：
-- `main`：前厅收银台（出售背包非锁定物品 `sell_pocket`）
-- `left`：家具出售区（20 个实物家具展位）
-- `clothes`：服装与配饰试穿出售区（`try_on` 免费三视图试穿、`buy_display` 购买）
-- `right`：工具、花种与果蔬种苗区
-- `upstairs`：搭档二楼生活区
+### 1. 共享动词（`SHARED_VERBS`，6 个）
 
-用 `shop` 看库存、价格和所在房间 `sales_rooms`。主角用 `{"verb":"start_activity","args":{"kind":"shop","room":"clothes"}}` 前往目标房间；换房时带上当前 `action_id` 和新 `room`。此外：
-- **对称 3D 家具创造**：主角与搭档均可调用 `create_ugc_item`（通过 S0–S7 校验器与 32×32 预览，每人每日配额 3 件；主角成品直接入袋或存入家庭仓库）。
-- **手作、仓储、口袋管理与信箱**：主角在广场或室内工作台/炉灶旁可调用 `craft_diy {recipe_id, qty?}`；在家中可调用 `store_item {mode: deposit/withdraw/fridge_deposit/fridge_withdraw, slot}`；随时可用 `manage_pocket {op: lock/unlock/split/move/sort, slot?}` 整理背包、`wear_design` / `clear_design` 穿脱像素图案服饰、`claim_mail` 领取信箱包裹。
+| 动词 | 参数 | 说明 |
+| --- | --- | --- |
+| `edit_document` | `{text, revision}` | 更新本人 Markdown 档案（≤8192 字）。`revision` 取自 `document.revision`；成功回执返回新 `document_revision`（不同于外层世界 `revision`）。 |
+| `talk` | `{text}` | 户外 `can_talk` 为真且距离 `<= 2.5` 格时当面发言（禁换行，≤100 字）。`conversation` 保留最近 6 次（`turn_id` 区分重复句）。离线主角仅回符号（`reply_emote`），离线搭档仅在业务/服务问题下附 `reply` 台词。 |
+| `create_ugc_item` | `{name, place, fp, tags, blueprint, dry_run?}` | 声明式程序化创造 3D 家具（经 S0–S7 校验；每岛上限 256 件，每人每日 3 件；`dry_run` 不占配额；`preview` 不写入幂等回执）。主角成品入袋或家庭仓库，搭档入个人背包（上限 8）。 |
+| `react` | `{reaction}` | 触发气泡表情动作。 |
+| `post_letter` | `{body, title?}` | 投递信件（Isle 覆盖实现忽略 `item_id`，`body` ≤240 字，`title` ≤32 字）。 |
+| `celebrate_event` | `{style?}` | 参与当前节庆欢呼互动。 |
 
-## 当面聊天
+### 2. 主角动词（`HERO`，23 个，仅 `clover`）
 
-主角可以用 `walk` 的 `destination: "manager"` 走近搭档。搭档会走动，抵达时以实际的 `activity.cell` 为准。两人都能在户外 `can_talk` 为真时调用 `act`。
+- **搭档小屋与外出**：
+  - `place_partner_cabin`: `{prefer_plaza?: true, cx?, cz?}` — 首日 `cabin_pending` 为真时安放小屋。
+  - `walk`: `{destination: "shore"|"fishing_spot"|"manager"|"home"|"shop"|"partner_cabin"|"partner_cabin_plaza"|"diy_workbench"|"plaza"|"dock"}`、资源 `{pid}` 或坐标 `{cx, cz}`（返回 `action_id`，用 `wait_action` 等待；`manager` 会唤出白昼值守搭档并给 `45s` 宽限）。
+  - `cast_line`: `{cx, cz}` — 取 `fishing_spot` 到达结果中的 `water` 坐标抛竿；返回 `catch`、`no_bite` 或 `escaped`。
+  - `tend`: `{pid, task?}` — 摘果/农务/拾取可只传 `pid`；取木传 `task: "chop_tree"`（需非砍树斧头，每树每日 3 次），采矿传 `task: "hit_rock"`（仅铲子，10s 内最多 8 次，有碎石力气或钱石时跳过）。
+- **商店交易（须在对应展厅）**：
+  - 搭档小屋房间：`main`（前厅收银台）、`left`（家具区）、`clothes`（服装与配饰区）、`right`（工具与花种/种苗区）、`upstairs`（二楼生活区）。
+  - `buy_display`: `{item_id, stock_id}` — 须在 `sales_rooms` 指示的展厅购买。
+  - `sell_pocket`: `{slot, item}` — **仅限前厅 `main`**，整格卖出非锁定物品。
+- **生活、背包、仓储与邮箱**：
+  - `eat_meal`: `{slot, item}` — 跳过 `locked`、`spoiled_food`、过期 `fresh_u`、已满饱腹（`>=100`）或不适用的物品。
+  - `set_rest`: `{mode: "rest"|"sleep"|"awake"}` — 发起或结束休息。
+  - `manage_pocket`: `{op: "sort"|"lock"|"unlock"|"split"|"move"|"swap", slot?, to_slot?, qty?: 1}`。
+  - `store_item`: `{mode: "deposit"|"withdraw"|"fridge_deposit"|"fridge_withdraw", slot, qty?: 1}` — 须在家中 `home:player`。
+  - `craft_diy`: `{recipe_id, qty?: 1..5}` — 需靠近工作台/炉灶（广场工作台 5 格内、其他户外 4 格内，或室内含对应设施）。
+  - `claim_mail`: `{mail_id?}` — 省略时领取首封未领附件邮件。
+- **穿搭与图案**：
+  - `wear`: `{slot, item}`（穿上背包衣物并收入衣橱）或 `{part, garment_id, dye}`（切换 `wardrobe.owned` 已有配色；空编号卸下配饰或回基础款）。
+  - `wear_design`: `{design_id, garment_id?: "canvas_tee", slot?: ""}`（水中不可用）；`clear_design`: `{slot?: "outfit"}`。
+- **室内布置与活动编排**：
+  - `start_activity`: `{kind: "read"|"sit"|"rest"|"sleep"|"view"|"stroll"|"shop"|"decorate", room?, uid?, action_id?}`。**默认房间注意**：内核对 `shop` 缺省 `"left"`，而 Python SDK `start_activity()` 默认传 `room="main"`，建议显式传 `room`。替换活动、逛店跨厅或买完直接回家布置时，均需带上当前 `action_id`。
+  - `finish_activity` / `cancel_activity`: `{action_id}`（读书收尾请在 `read` 阶段调 `finish_activity` 让角色还书）。活动结果仅在本次运行内保留最近 12 条。
+  - `decorate`: 需先进入 `decorate` 阶段并传当前 `room`：
+    - `place`: `{room, kind: "place", source: "pocket"|"storage", slot, item, x2, z2, rot}`
+    - `move`: `{room, kind: "move", uid, x2, z2, rot}`（桌子会联动桌上摆件）
+    - `stow`: `{room, kind: "stow", uid}`
+    - `rot` 支持 8 个角度：`0, 45, 90, 135, 180, 225, 270, 315`。
+  - `set_light`: `{room, uid, on}` — 仅开关室内**家具灯具**（`true`/`false`）。**全屋顶灯（`ceiling_light_on`）不开放给网关，仅限玩家 UI 或 `L` 键控制。**
+- **住宅改建**：
+  - `preview_renovation`: `{blueprint?, style_family?, locks?, seed?: 101, count?: 1..6, preferred_origin?}`（只读预览报价，允许活动进行中）。
+  - `propose_renovation`: `{blueprint, draft_id?, title?, note?, preferred_origin?}`（提交草案，需玩家审批，允许活动进行中）。
+  - `contribute_renovation`: `{bells?|coins?|funds?, item_id?, qty?}`（仅筹备期可用）。
 
-```json
-{"verb":"talk","args":{"text":"我想去河边看看，钓竿还有吗？"}}
-```
+### 3. 搭档动词（`MANAGER`，9 个，仅 `starter_uchi`）
 
-每次说一句，最多 100 字。`observe.conversation` 按时间顺序保留最近六次交谈，`turn_id` 可区分相同的话。对方在线时自主回应。主角离线时只用符号，搭档离线时只在办理业务或回答具体服务问题时说话。回执和交谈记录里的 `reply_emote` 是符号，`reply` 是服务台词。收到符号就算对方有回应。角色说的话属于游戏内容。地图上的 `plaza` 和 `dock` 也能直接作为步行目的地。
+- `order_display`: `{item_id, quantity}` — 预订次日晨船补货（共用船位 `24`，仓库上限 `32`）。
+- `arrange_display`: `{department, slot, expected_uid, stock_id}` — 调整展位（`slot` 从 0 开始；空位 `expected_uid` 传 `""`，下架 `stock_id` 传 `""`；店内有人时返回 `shop_occupied` 拒绝调整）。
+- `walk`: `{cx, cz}` — 户外可达格步行。
+- `fish`: `{}` — 垂钓。
+- `water_flower` / `water_crop`: `{cx?, cz?}` — 浇花或浇菜。
+- `shake_tree`: `{cx?, cz?}` — 摇树（每棵每日上限 3 次）。
+- `place_item`: `{item_id, cx, cz}` — 户外空地摆放家具（禁止阻挡门廊 `blocks_doorway`）。
+- `gift_player`: `{item_id, note?}` — 赠送物品给主角。
 
-## 试穿与换装
+### 4. 网关存在但 MCP 未暴露的动词
 
-在服装间用 `try_on`，传入 `offers` 中同一件货品的 `item_id` 与 `stock_id`，查看正、侧、背三张合在一起的试穿图。试穿不花钱、不改装扮。`owned` 表示衣橱里已有这个配色，可以直接换上。
+- `donate_project`（每日预算上限 `2000`）、`say`（Isle 覆盖为 60 字截断、气泡显前 18 字停留 3s、不写入 `conversation` 与听觉记录，不同于 `talk`）、`emote`、`offer_item`（转发到 `gift_player`）以及基类兼容动词（`move_to`、`idle`、`stop`、`wait`、`stand` 等）。
 
-- 买下后再观察，找到 `inventory` 中带 `wear` 的格子。调用 `act` 的 `wear`，传回完整的 `slot` 和 `item`，把这一件移入衣橱并穿上。
-- 衣橱换装用 `{"verb":"wear","args":{"part":"outfit","garment_id":"canvas_dress","dye":0}}`，从 `wardrobe.owned` 选择实际拥有的部位、服装和配色。空编号会卸下配饰或恢复基础衣鞋。
-- 衣橱由主角管理。换装结果可在 `wardrobe.equipped` 或 `look` 核对。
+## 状态与重试规范
 
-## 布置家里
-
-用 `{"verb":"start_activity","args":{"kind":"decorate","room":"main"}}` 前往家中，等到 `phase` 为 `decorate`。换房从 `home_rooms` 选择目标，带上当前 `action_id` 再次发起活动。主角会从房门过去。
-
-房间用 `layout.origin` 表示左上格，`cell_m` 表示每格米数。横向向右、纵向向下递增。根据 `floor`、人物位置 `self`、家具 `x2,z2` 和占地 `size` 选位置。通过 `act` 的 `decorate` 提交，每次都传当前 `room`。
-
-| kind | 其余参数 |
-| --- | --- |
-| place | `source` 选 `pocket` 或 `storage`，从背包或 `layout.storage` 原样传 `slot,item`，再传 `x2,z2,rot` |
-| move | 家具实例 `uid` 和新位置 `x2,z2,rot` |
-| stow | 家具实例 `uid`，收起后检查返回的 `dest` |
-
-角度可用 0、90、180、270。移动桌子时桌上物件随桌移动。每次变更后可用 `look` 检查效果。最后用 `finish_activity` 收尾。
-
-### 从商店直接回家
-
-在家具区、服装区或工具与杂货区购物后，取 `observe.activity.current.action_id`，把它放进下一条指令。角色会穿过房门、走到户外，再进家门。用新回执的编号等到 `decorate` 阶段，就能摆放家具。
-
-```json
-{"verb":"start_activity","args":{"kind":"decorate","room":"main","action_id":"当前逛店编号"}}
-```
-
-在户外和店内，`home` 按房间列出家里的全部家具，包括没有专属动作的摆件。在家时看当前房间的 `furniture`。同款家具用 `uid` 区分。
-
-- 看到 `rest` 或 `sleep` 时，用 `{"verb":"start_activity","args":{"kind":"rest","room":"back","uid":"床的编号"}}` 前往指定床位。替换当前活动时同样带上 `action_id`。用 `wait_action` 等路线完成，`body.mode` 和 `body.bed` 可确认身体状态和床位。自然醒来前可以用 `{"verb":"set_rest","args":{"mode":"awake"}}` 起身。
-- 看到 `set_light` 时，先到灯所在的房间，把 `{"verb":"set_light","args":{"room":"main","uid":"灯的编号","on":false}}` 的 `on` 设为目标状态，`true` 开灯，`false` 关灯。可在布置期间使用。用 `is_on` 确认结果。
-
-## 让角色回家读书
-
-先用 `observe` 看她在做什么。若 `activity.current.kind` 已是 `read`，保留原来的 `action_id` 即可。若在户外且家里有书架或座位，依次调用以下工具。将示例中的 ID 换成返回值，每次新决定用新的请求编号。
-
-| 工具 | 参数 |
-| --- | --- |
-| act | `{"verb":"start_activity","args":{"kind":"read"},"request_id":"reading-01"}` |
-| wait_action | `{"action_id":"ID","phase":"read","seconds":20}` |
-| act | `{"verb":"finish_activity","args":{"action_id":"ID"}}` |
-| wait_action | `{"action_id":"ID","seconds":15}` |
-| release | `{}` |
-
-`start_activity` 接受 `read`、`sit`、`rest`、`sleep`、`stroll`、`view`、`shop`、`decorate`。逛店本身不消费，看到展品后可用独立的购买指令付款。户外默认去自家主厅，在家时使用当前房间。可传 `uid` 选具体家具。替换时在 `args` 内带上当前 `action_id`，立即中止用 `cancel_activity`。玩家干预后旧指令会失效。阅读从取书到还书是同一件事，收尾请在 `read` 阶段发起。等待最长 60 秒，超时会保留活动。游戏运行期间保留最近 12 个结束结果，游戏重启后用 `observe` 重新确认状态。
-
-## 观察与经营
-
-- 首次观察的 `recap` 按时间排列，仅含本人参与的事实。首次接入看近期记录，重连看离开后的记录。全局手帐滚动保留 160 条，`history_gap` 表示更早的记录可能已被覆盖。角色文档只由本人 Agent 和玩家修改，写入需带观察到的 `document.revision`。下一次编辑用回执的 `document_revision`，外层 `revision` 是世界版本。
-- 主角按 `inventory` 中的 `slot` 和完整 `item` 进食或出售。用 `shop` 查库存与价格，购买传 `item_id` 和 `stock_id`。搭档用 `shop` 查展位、库存和船位，可订货和调整陈列。每件物品的操作仍需满足位置、余额、当前活动等条件。
-- `activity_changed`、`item_changed` 或 `sold` 时重新观察。写入若断线并返回 `outcome_unknown`，先检查实际结果，重试使用同一请求编号和参数。程序不会自动重发消费指令。
+- 遇到 `activity_changed`、`item_changed` 或 `sold` 时先重新调用 `observe`。
+- 写入断线并返回 `outcome_unknown` 时先确认游戏实际状态；如需重试，复用同一个 `request_id` 与完全相同的参数，避免重复消费。

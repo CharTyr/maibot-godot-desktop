@@ -1,7 +1,7 @@
 extends RefCounted
 class_name IsleTrees
 ## World gathering & item interactions on IsleTileMap:
-## - Shake trees (3 ripe fruits w/ 3-day regrow, infinite branches, daily 2 furniture, daily 5 wasps, daily 10 coins)
+## - Shake trees (up to 3 shakes/tree/day; 3 ripe fruits w/ 3-day regrow, daily 2 furniture, daily 5 wasps, daily 10 coins, branches/lake forage)
 ## - Pick up ground items (fruits, branches, shells, furniture leaves, Bell bags) & pull weeds
 ## - Drop / Place items from pockets & eat fruit for stamina.
 
@@ -12,6 +12,8 @@ const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleStaminaScript = preload("res://scripts/isle/player/isle_stamina.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
+
+const MAX_SHAKES_PER_TREE_PER_DAY: int = 3
 
 var db: IsleContentDBScript
 var tile_map: IsleTileMapScript
@@ -146,6 +148,24 @@ func spawn_ground_item(cx: int, cz: int, item_id: String, qty: int = 1, kind_ove
 	return entry
 
 
+func remaining_tree_shakes(tree_pid: String) -> int:
+	if tree_pid.is_empty():
+		return 0
+	return maxi(0, MAX_SHAKES_PER_TREE_PER_DAY - int(tree_shake_counts.get(tree_pid, 0)))
+
+
+func can_shake_tree(tree_pid: String) -> bool:
+	return remaining_tree_shakes(tree_pid) > 0
+
+
+func _record_tree_shake(pid: String) -> int:
+	var shakes := mini(MAX_SHAKES_PER_TREE_PER_DAY, int(tree_shake_counts.get(pid, 0)) + 1)
+	tree_shake_counts[pid] = shakes
+	if nook_miles != null:
+		nook_miles.record_stat("trees_shaken", 1)
+	return shakes
+
+
 func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionary:
 	if tile_map == null:
 		return {"ok": false, "reason": "no_map"}
@@ -153,10 +173,9 @@ func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionar
 	if p.is_empty() or not is_tree_kind(String(p.get("kind", ""))):
 		return {"ok": false, "reason": "no_tree"}
 	var pid := String(p.get("id", ""))
-	var shakes := int(tree_shake_counts.get(pid, 0)) + 1
-	tree_shake_counts[pid] = shakes
-	if nook_miles != null:
-		nook_miles.record_stat("trees_shaken", 1)
+	var prev_shakes := int(tree_shake_counts.get(pid, 0))
+	if prev_shakes >= MAX_SHAKES_PER_TREE_PER_DAY:
+		return {"ok": false, "reason": "tree_shake_exhausted", "tree_id": pid, "shakes": prev_shakes, "remaining_shakes": 0, "spawned": []}
 
 	var spawned: Array = []
 
@@ -172,11 +191,13 @@ func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionar
 				var g := spawn_ground_item(sp.x, sp.y, fruit_id, 1)
 				if not g.is_empty():
 					spawned.append(g)
+			if spawned.is_empty():
+				return {"ok": true, "outcome": "blocked_drop", "tree_id": pid, "spawned": []}
 			p["fruit_count"] = maxi(0, fc - spawned.size())
-			if spawned.size() > 0:
-				p["fruit_regrow_day"] = day_key + 3
+			p["fruit_regrow_day"] = day_key + 3
 			tile_map.placements[pid] = p
-			return {"ok": true, "outcome": "fruit", "tree_id": pid, "spawned": spawned, "fruit_id": fruit_id}
+			var shakes_f := _record_tree_shake(pid)
+			return {"ok": true, "outcome": "fruit", "tree_id": pid, "spawned": spawned, "fruit_id": fruit_id, "shakes": shakes_f, "remaining_shakes": remaining_tree_shakes(pid)}
 
 	# 2. Daily secret hidden furniture (2/day on non-fruit trees) - check free drop space BEFORE consuming eligibility!
 	if daily_furniture_trees.has(pid):
@@ -189,9 +210,10 @@ func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionar
 			return {"ok": true, "outcome": "blocked_drop", "tree_id": pid, "spawned": []}
 		daily_furniture_trees.erase(pid)
 		spawned.append(g)
+		var shakes_fn := _record_tree_shake(pid)
 		if nook_miles != null:
 			nook_miles.record_stat("furniture_shaken", 1)
-		return {"ok": true, "outcome": "furniture", "tree_id": pid, "spawned": spawned, "item_id": fid}
+		return {"ok": true, "outcome": "furniture", "tree_id": pid, "spawned": spawned, "item_id": fid, "shakes": shakes_fn, "remaining_shakes": remaining_tree_shakes(pid)}
 
 	# 3. Daily wasp nest (5/day on non-fruit trees) - check free drop space BEFORE consuming eligibility!
 	if daily_wasp_trees.has(pid):
@@ -203,7 +225,8 @@ func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionar
 			return {"ok": true, "outcome": "blocked_drop", "tree_id": pid, "spawned": []}
 		daily_wasp_trees.erase(pid)
 		spawned.append(g)
-		return {"ok": true, "outcome": "wasp", "tree_id": pid, "spawned": spawned}
+		var shakes_w := _record_tree_shake(pid)
+		return {"ok": true, "outcome": "wasp", "tree_id": pid, "spawned": spawned, "shakes": shakes_w, "remaining_shakes": remaining_tree_shakes(pid)}
 
 	# 4. Daily 100-Bell coin drop (10/day) - conserve full 100 Bells before consuming eligibility!
 	if daily_coin_trees.has(pid):
@@ -215,28 +238,30 @@ func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionar
 			else:
 				return {"ok": true, "outcome": "wallet_full", "tree_id": pid, "spawned": []}
 		daily_coin_trees.erase(pid)
+		var shakes_b := _record_tree_shake(pid)
 		if nook_miles != null:
 			nook_miles.record_stat("bells_earned", 100)
-		return {"ok": true, "outcome": "bells", "tree_id": pid, "bells": 100, "spawned": []}
+		return {"ok": true, "outcome": "bells", "tree_id": pid, "bells": 100, "spawned": [], "shakes": shakes_b, "remaining_shakes": remaining_tree_shakes(pid)}
 
-	# 5. Infinite branch / lake tree-drop (pinecone & acorn) harvest on repeat shakes
-	var rng := IsleRngScript.for_stream(world_seed, "tree_branch_shake", day_key, "%s:%d" % [pid, shakes])
-	if shakes <= 3 or rng.randf() < 0.55:
-		var spots := find_free_drop_cells(cx, cz, 1)
-		if not spots.is_empty():
-			var drop_iid := "tree_branch"
-			if tile_map.is_lake() and rng.randf() < 0.30:
-				var pk_sh := String(p.get("kind", ""))
-				if pk_sh == "cedar_tree" or String(p.get("subtype", "")) == "cedar":
-					drop_iid = "forage_pinecone"
-				elif pk_sh == "hardwood_tree" or pk_sh == "tree":
-					drop_iid = "forage_acorn"
-			var g := spawn_ground_item(spots[0].x, spots[0].y, drop_iid, 1)
-			if not g.is_empty():
-				spawned.append(g)
-			return {"ok": true, "outcome": "branch" if drop_iid == "tree_branch" else "forage", "tree_id": pid, "item_id": drop_iid, "spawned": spawned}
-
-	return {"ok": true, "outcome": "rustle", "tree_id": pid, "spawned": []}
+	# 5. Daily branch / lake tree-drop (pinecone & acorn) harvest within per-tree daily shake cap
+	var br_spots := find_free_drop_cells(cx, cz, 1)
+	if br_spots.is_empty():
+		return {"ok": true, "outcome": "blocked_drop", "tree_id": pid, "spawned": []}
+	var next_shake := prev_shakes + 1
+	var rng := IsleRngScript.for_stream(world_seed, "tree_branch_shake", day_key, "%s:%d" % [pid, next_shake])
+	var drop_iid := "tree_branch"
+	if tile_map.is_lake() and rng.randf() < 0.30:
+		var pk_sh := String(p.get("kind", ""))
+		if pk_sh == "cedar_tree" or String(p.get("subtype", "")) == "cedar":
+			drop_iid = "forage_pinecone"
+		elif pk_sh == "hardwood_tree" or pk_sh == "tree":
+			drop_iid = "forage_acorn"
+	var br_g := spawn_ground_item(br_spots[0].x, br_spots[0].y, drop_iid, 1)
+	if br_g.is_empty():
+		return {"ok": true, "outcome": "blocked_drop", "tree_id": pid, "spawned": []}
+	spawned.append(br_g)
+	var shakes_br := _record_tree_shake(pid)
+	return {"ok": true, "outcome": "branch" if drop_iid == "tree_branch" else "forage", "tree_id": pid, "item_id": drop_iid, "spawned": spawned, "shakes": shakes_br, "remaining_shakes": remaining_tree_shakes(pid)}
 
 
 func pickup_at(cx: int, cz: int) -> Dictionary:
@@ -615,5 +640,13 @@ func from_dict(d: Dictionary) -> void:
 	daily_furniture_trees = (d.get("daily_furniture_trees", {}) as Dictionary).duplicate(true)
 	daily_wasp_trees = (d.get("daily_wasp_trees", {}) as Dictionary).duplicate(true)
 	daily_coin_trees = (d.get("daily_coin_trees", {}) as Dictionary).duplicate(true)
-	tree_shake_counts = (d.get("tree_shake_counts", {}) as Dictionary).duplicate(true)
+	tree_shake_counts.clear()
+	var raw_shakes: Dictionary = d.get("tree_shake_counts", {}) as Dictionary if (d.get("tree_shake_counts") is Dictionary) else {}
+	for k in raw_shakes.keys():
+		var ks := String(k).strip_edges()
+		if ks.is_empty():
+			continue
+		var sv := clampi(int(raw_shakes[k]), 0, MAX_SHAKES_PER_TREE_PER_DAY)
+		if sv > 0:
+			tree_shake_counts[ks] = sv
 	ground_seq = maxi(1, int(d.get("ground_seq", 1)))

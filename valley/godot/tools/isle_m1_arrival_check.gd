@@ -613,6 +613,38 @@ func _test_astra_security_and_forge_regressions() -> void:
 			tm.add_placement({"id": "blk_%d_%d" % [bx, bz], "kind": "weed", "item_id": "weed_clump", "cx": bx, "cz": bz, "w": 1, "h": 1, "blocking": false})
 	var fsh := tr.shake_tree_at(fcx, fcz, 500, 123)
 	_check(String(fsh.get("outcome", "")) == "blocked_drop" and tr.daily_furniture_trees.has(fpid), "astra_p1_blocked_furniture_tree_keeps_eligibility")
+	_check(int(tr.tree_shake_counts.get(fpid, 0)) == 0, "blocked_tree_shake_consumes_no_daily_count")
+	_check(int(tr.tree_shake_counts.get(cpid2, 0)) == 0, "wallet_full_coin_tree_consumes_no_daily_count")
+
+	# 7b. Per-tree daily shake limit prevents infinite single-tree farming, persists across reload, and resets next day!
+	var cap_pid := ""
+	var cap_cx := 0
+	var cap_cz := 0
+	for pid_k in tm.placements.keys():
+		var pd_c: Dictionary = tm.placements[pid_k] as Dictionary
+		if IsleTreesScript.is_tree_kind(String(pd_c.get("kind", ""))) and not IsleTreesScript.is_fruit_tree(pd_c):
+			if not tr.daily_furniture_trees.has(pid_k) and not tr.daily_wasp_trees.has(pid_k) and not tr.daily_coin_trees.has(pid_k):
+				cap_pid = String(pid_k)
+				cap_cx = int(pd_c["cx"])
+				cap_cz = int(pd_c["cz"])
+				break
+	_check(not cap_pid.is_empty(), "found_plain_tree_for_daily_shake_cap")
+	var cap_ok := 0
+	for _si in range(6):
+		var sr := tr.shake_tree_at(cap_cx, cap_cz, 500, 123)
+		if bool(sr.get("ok", false)):
+			cap_ok += 1
+			for sp_v in (sr.get("spawned", []) as Array):
+				tm.remove_placement(String((sp_v as Dictionary).get("id", "")))
+	_check(cap_ok == IsleTreesScript.MAX_SHAKES_PER_TREE_PER_DAY and not tr.can_shake_tree(cap_pid), "single_tree_capped_at_daily_max_shakes")
+	var over_sh := tr.shake_tree_at(cap_cx, cap_cz, 500, 123)
+	_check(not bool(over_sh.get("ok", true)) and String(over_sh.get("reason", "")) == "tree_shake_exhausted", "over_limit_shake_returns_tree_shake_exhausted")
+	var tr_reloaded := IsleTreesScript.new()
+	tr_reloaded.setup(db, tm, p_full, w, tr.stamina, nm)
+	tr_reloaded.from_dict(tr.to_dict())
+	_check(not tr_reloaded.can_shake_tree(cap_pid) and not bool(tr_reloaded.shake_tree_at(cap_cx, cap_cz, 500, 123).get("ok", true)), "tree_shake_cap_persists_across_reload")
+	tr_reloaded.roll_daily_tree_secrets(501, 123, false)
+	_check(tr_reloaded.can_shake_tree(cap_pid) and bool(tr_reloaded.shake_tree_at(cap_cx, cap_cz, 501, 123).get("ok", false)), "next_day_rollover_refreshes_tree_shakes")
 
 	# 8. P1-06 & P2: Pockets & NookMiles strict sanitization + sort preserves equipped tool with distinct durability!
 	var p_tamper := IslePocketsScript.new()

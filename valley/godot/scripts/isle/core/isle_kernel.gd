@@ -2207,16 +2207,29 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			elif bk == "money_tree":
 				actions.append({"kind": "shake_money_tree", "pid": String(bp["id"]), "cell": cell, "label": "摇钱树", "icon": "bell_bag", "stand_pos": sp_b, "face_pos": bpos})
 			elif IsleTreesScript.is_tree_kind(bk):
+				var tpid_a := String(bp["id"])
 				var eq_now := String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", ""))
 				var has_ax := _find_tool_slot_by_kind("axe") >= 0
 				var has_sh_t := _find_tool_slot_by_kind("shovel") >= 0
+				var can_shake := (trees == null or trees.can_shake_tree(tpid_a))
+				var shake_act := {
+					"kind": "tree",
+					"pid": tpid_a,
+					"cell": cell,
+					"label": "摇树" if can_shake else "今日已摇完",
+					"disabled": not can_shake,
+					"disabled_toast": "这棵树今天已经摇完啦，明天再来吧",
+					"icon": "leaf",
+					"stand_pos": sp_b,
+					"face_pos": bpos,
+				}
 				if eq_now == "axe":
-					actions.append({"kind": "chop_tree", "pid": String(bp["id"]), "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
-					actions.append({"kind": "tree", "cell": cell, "label": "摇树", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
+					actions.append({"kind": "chop_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
+					actions.append(shake_act)
 				else:
-					actions.append({"kind": "tree", "cell": cell, "label": "摇树", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
+					actions.append(shake_act)
 					if has_ax:
-						actions.append({"kind": "chop_tree", "pid": String(bp["id"]), "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
+						actions.append({"kind": "chop_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
 				if stamina.current > 0 and has_sh_t:
 					actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "移栽挖树", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
 			if not actions.is_empty():
@@ -2329,7 +2342,7 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 	if act.is_empty() or player_controller == null:
 		return
 	if bool(act.get("disabled", false)):
-		ui_root.show_toast(String(act.get("label", "需要对应工具才能操作")))
+		ui_root.show_toast(String(act.get("disabled_toast", act.get("label", "需要对应工具才能操作"))))
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
 	hero_life.interrupt(self, true)
@@ -2960,12 +2973,13 @@ func _update_context_prompt(pc: Vector2i) -> void:
 			ui_root.hud.set_context_prompt("摇晃摇钱树")
 			return
 		if IsleTreesScript.is_tree_kind(bk):
+			var tpid_ctx := String(bp["id"])
 			if eq_kind == "axe":
-				_last_context_target = {"kind": "chop_tree", "pid": String(bp["id"]), "cell": check_c}
+				_last_context_target = {"kind": "chop_tree", "pid": tpid_ctx, "cell": check_c}
 				ui_root.hud.set_context_prompt("斧头取木")
 				return
 			_last_context_target = {"kind": "tree", "cell": check_c}
-			ui_root.hud.set_context_prompt("摇晃树木")
+			ui_root.hud.set_context_prompt("摇晃树木" if (trees == null or trees.can_shake_tree(tpid_ctx)) else "今日已摇完")
 			return
 
 	# 8. Shovel on bare grass/sand -> dig hole
@@ -3428,7 +3442,7 @@ func _on_world_interact() -> void:
 			var tw_s := tile_map.cell_center_world(cc.x, cc.y)
 			if out == "fruit":
 				_play_world_foley("apple_drop")
-			if out in ["fruit", "bells", "branch", "furniture"]:
+			if out in ["fruit", "bells", "branch", "forage", "furniture"]:
 				var drop_id := String(res.get("fruit_id", "fruit_apple")) if out == "fruit" else ("bells_bag_1000" if out == "bells" else ("tree_branch" if out == "branch" else String(res.get("item_id", "tree_branch"))))
 				world_props.spawn_drop_arc(tw_s + Vector3(0.0, 2.2, 0.0), tw_s + Vector3(0.95, 0.25, 0.75), drop_id)
 			match out:
@@ -3445,8 +3459,15 @@ func _on_world_interact() -> void:
 					ValleyPocketUiTheme.play_sfx("deny", self)
 					ui_root.show_toast("嗡嗡！！惊动了黄蜂群！快用捕虫网迎捕或逃跑！")
 				"branch": ui_root.show_toast("树梢落下一根树枝")
+				"forage": ui_root.show_toast("树梢落下了 %s！" % db.get_item_name(String(res.get("item_id", ""))))
+				"blocked_drop": ui_root.show_toast("树下没有空位啦，先清理周围地面吧")
+				"wallet_full": ui_root.show_toast("钱包和存款都满啦")
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
 			ui_root.refresh_all_views()
+		else:
+			ValleyPocketUiTheme.play_sfx("deny", self)
+			if String(res.get("reason", "")) == "tree_shake_exhausted":
+				ui_root.show_toast("这棵树今天已经摇完啦，明天再来吧")
 
 
 func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layout_idx: int) -> void:

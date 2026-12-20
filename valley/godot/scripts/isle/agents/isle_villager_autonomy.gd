@@ -53,10 +53,11 @@ var plans: Dictionary = {}
 var _tick_accum: float = 0.0
 
 # Outdoor seat occupancy & social/weather state (pure runtime, never saved!)
-var _occupied_seats: Dictionary = {} # pid -> cid
-var _villager_seat: Dictionary = {} # cid -> pid
+var _occupied_seats: Dictionary = {} # socket_uid ("pid:slot") -> cid
+var _villager_seat: Dictionary = {} # cid -> socket_uid
 var _pair_social_cds: Dictionary = {} # "cid_a|cid_b" -> remaining_sec
 var _greet_cds: Dictionary = {} # cid -> remaining_sec
+var on_greet_player: Callable = Callable()
 var _cached_nav: IsleTileNavScript = null
 var _bound_nav: IsleTileNavScript = null
 var _bound_player: ValleyResidentActor = null
@@ -109,15 +110,19 @@ func _ensure_ctrl(cid: String) -> Dictionary:
 func _release_seat_booking_for(cid: String, stand_actor: bool = false, world_props: Variant = null, tile_map: IsleTileMapScript = null) -> void:
 	if not _villager_seat.has(cid):
 		return
-	var pid := String(_villager_seat[cid])
+	var sock_key := String(_villager_seat[cid])
 	_villager_seat.erase(cid)
-	if String(_occupied_seats.get(pid, "")) == cid:
-		_occupied_seats.erase(pid)
+	if String(_occupied_seats.get(sock_key, "")) == cid:
+		_occupied_seats.erase(sock_key)
+	for ok in _occupied_seats.keys():
+		if String(_occupied_seats.get(ok, "")) == cid:
+			_occupied_seats.erase(ok)
 	var p := plans.get(cid, {}) as Dictionary
 	if not p.is_empty():
 		var stand_pos: Vector3 = p.get("seat_stand_pos", Vector3.ZERO) as Vector3
 		var was_seated := String(p.get("mode", "")) == "seated"
 		p["seat_pid"] = ""
+		p["seat_socket_uid"] = ""
 		p["seat_prop"] = ""
 		p["seat_timer"] = 0.0
 		if was_seated or String(p.get("mode", "")) == "walk_to_seat":
@@ -129,6 +134,7 @@ func _release_seat_booking_for(cid: String, stand_actor: bool = false, world_pro
 			if wp != null and wp.has_method("get_npc_actor"):
 				var actor: ValleyResidentActor = wp.call("get_npc_actor", cid) as ValleyResidentActor
 				if actor != null and is_instance_valid(actor):
+					actor.clear_curiosity_gaze()
 					actor.unequip_handheld_prop(false)
 					var tm := tile_map if tile_map != null else _last_tile_map
 					if stand_pos == Vector3.ZERO and tm != null:
@@ -138,17 +144,129 @@ func _release_seat_booking_for(cid: String, stand_actor: bool = false, world_pro
 					_apply_weather_time_prop_for_actor(cid, actor, p, _bound_catalog)
 
 
+func is_socket_occupied(socket_uid: String, ignore_cid: String = "") -> bool:
+	if socket_uid.is_empty():
+		return false
+	if _occupied_seats.has(socket_uid) and String(_occupied_seats[socket_uid]) != ignore_cid:
+		return true
+	var pid_only := socket_uid.split(":")[0] if socket_uid.find(":") >= 0 else socket_uid
+	if _occupied_seats.has(pid_only) and String(_occupied_seats[pid_only]) != ignore_cid:
+		return true
+	if ignore_cid != "clover" and is_instance_valid(_bound_player) and _bound_player.occupied_socket_uid == socket_uid:
+		return true
+	return false
+
+
 func is_furniture_occupied(pid: String) -> bool:
-	return _occupied_seats.has(pid) or (is_instance_valid(_bound_player) and _bound_player.occupied_socket_uid.begins_with(pid + ":"))
+	if pid.is_empty():
+		return false
+	var prefix := pid + ":"
+	for sk in _occupied_seats.keys():
+		var sk_s := String(sk)
+		if sk_s == pid or sk_s.begins_with(prefix):
+			return true
+	return is_instance_valid(_bound_player) and _bound_player.occupied_socket_uid.begins_with(prefix)
+
+
+func has_co_sitter_on_furniture(pid: String, ignore_cid: String = "") -> bool:
+	if pid.is_empty():
+		return false
+	var prefix := pid + ":"
+	if ignore_cid != "clover" and is_instance_valid(_bound_player) and _bound_player.occupied_socket_uid.begins_with(prefix):
+		return true
+	for sk in _occupied_seats.keys():
+		var sk_s := String(sk)
+		if (sk_s == pid or sk_s.begins_with(prefix)) and String(_occupied_seats[sk]) != ignore_cid:
+			return true
+	return false
 
 
 func evict_seat(pid: String, world_props: Variant = null, tile_map: IsleTileMapScript = null) -> bool:
-	## Safely stands up & releases any autonomous villager currently sitting on or walking to outdoor seat `pid`.
-	if not _occupied_seats.has(pid):
+	## Safely stands up & releases all autonomous villagers currently sitting on or walking to any socket of `pid`.
+	var prefix := pid + ":"
+	var cids_to_evict: Array[String] = []
+	for sk in _occupied_seats.keys():
+		var sk_s := String(sk)
+		if sk_s == pid or sk_s.begins_with(prefix):
+			var c_id := String(_occupied_seats[sk])
+			if not c_id.is_empty() and not cids_to_evict.has(c_id):
+				cids_to_evict.append(c_id)
+	if cids_to_evict.is_empty():
 		return false
-	var cid := String(_occupied_seats[pid])
-	_release_seat_booking_for(cid, true, world_props, tile_map)
+	for c_id in cids_to_evict:
+		_release_seat_booking_for(c_id, true, world_props, tile_map)
 	return true
+
+
+func _count_seat_sockets_for_item(db_ref: Variant, catalog_ref: ValleyCatalog, iid: String, bid_override: String = "") -> int:
+	if catalog_ref == null:
+		return 1
+	var bid := bid_override
+	if bid.is_empty() and db_ref != null:
+		bid = String(db_ref.get_item(iid).get("block_id", ""))
+		if bid.is_empty() or not catalog_ref.has_block(bid):
+			var upg: Dictionary = Seating.Forge.CURATED_CATALOG_UPGRADES.get(iid, {})
+			bid = String(upg.get("bid", ""))
+	if bid.is_empty() or not catalog_ref.has_block(bid):
+		return 1
+	var blk: Dictionary = catalog_ref.get_block(bid)
+	var cnt := 0
+	for s_v in Seating.effective_sockets(bid, iid, blk.get("sockets", []) as Array):
+		var s_d := s_v as Dictionary
+		if String(s_d.get("type", "")) in ["seat", "sleep"]:
+			cnt += 1
+	return maxi(1, cnt)
+
+
+func resolve_free_outdoor_seat(
+	db_ref: Variant,
+	catalog_ref: ValleyCatalog,
+	map: IsleTileMapScript,
+	placement: Dictionary,
+	hint: Vector3,
+	ignore_cid: String = "clover"
+) -> Dictionary:
+	var preferred := Seating.outdoor(db_ref, catalog_ref, map, placement, hint)
+	var pref_sock := String(preferred.get("socket_uid", ""))
+	if not is_socket_occupied(pref_sock, ignore_cid):
+		return preferred
+	var iid := String(placement.get("item_id", ""))
+	var pid := String(placement.get("id", ""))
+	var n_slots := _count_seat_sockets_for_item(db_ref, catalog_ref, iid)
+	if n_slots <= 1:
+		return {}
+	var center: Vector3 = map.cell_center_world(int(placement.cx), int(placement.cz))
+	center += Vector3(int(placement.get("w", 1)) - 1, 0, int(placement.get("h", 1)) - 1) * map.TILE_SIZE_M * 0.5
+	center.y = map.world_surface_y(center.x, center.z)
+	for slot_i in n_slots:
+		var cand := Seating.resolve(db_ref, catalog_ref, iid, pid, center, float(placement.get("rot", 0)), hint, slot_i, Seating.IsleWorldPropsScript.WORLD_OUTDOOR_FURN_SCALE)
+		if not is_socket_occupied(String(cand.get("socket_uid", "")), ignore_cid):
+			return cand
+	return {}
+
+
+func resolve_free_plaza_bench_seat(
+	catalog_ref: ValleyCatalog,
+	pb_info: Dictionary,
+	hint: Vector3,
+	ignore_cid: String = "clover"
+) -> Dictionary:
+	if pb_info.is_empty():
+		return {}
+	var pb_wp: Vector3 = pb_info.get("world_pos", Vector3.ZERO) as Vector3
+	var bid := String(pb_info.get("block_id", "prop_garden_bench"))
+	var uid := String(pb_info.get("uid", "plaza_garden_bench"))
+	var rot := float(pb_info.get("rot_deg", -14.0))
+	var sc := float(pb_info.get("scale", 1.14))
+	var preferred := Seating.resolve_block(catalog_ref, bid, uid, pb_wp, rot, hint, -1, sc)
+	if not is_socket_occupied(String(preferred.get("socket_uid", "")), ignore_cid):
+		return preferred
+	var n_slots := _count_seat_sockets_for_item(null, catalog_ref, "", bid)
+	for slot_i in n_slots:
+		var cand := Seating.resolve_block(catalog_ref, bid, uid, pb_wp, rot, hint, slot_i, sc)
+		if not is_socket_occupied(String(cand.get("socket_uid", "")), ignore_cid):
+			return cand
+	return {}
 
 
 func _recompute_effective_owner(cid: String, cur: Dictionary, clock_hour: int, day_key: int, world_seed: int, tile_map: IsleTileMapScript) -> void:
@@ -714,21 +832,72 @@ static func _is_outdoor_seat_placement(entry: Dictionary, db_ref: Variant) -> bo
 	return false
 
 
-func _find_nearby_outdoor_seat(
+func _outdoor_seat_still_exists(spid: String, tile_map: IsleTileMapScript, world_props: Variant = null) -> bool:
+	if spid.is_empty():
+		return false
+	if tile_map != null and tile_map.placements.has(spid):
+		return true
+	var wp: Variant = world_props if world_props != null else _last_world_props
+	if spid == "plaza_garden_bench" and wp != null and wp.has_method("get_plaza_bench_info"):
+		var pb: Dictionary = wp.call("get_plaza_bench_info") as Dictionary
+		return not pb.is_empty()
+	return false
+
+
+func _find_walkable_stand_for_seat(seat: Dictionary, fallback_cell: Vector2i, tile_map: IsleTileMapScript, nav: IsleTileNavScript) -> Vector2i:
+	var sfp: Vector3 = seat.get("stand_front_pos", seat.get("anchor_pos", Vector3.ZERO)) as Vector3
+	var sc := IsleTileMapScript.world_to_cell(sfp.x, sfp.z)
+	var ref_h := tile_map.get_height(fallback_cell.x, fallback_cell.y) if tile_map.in_bounds(fallback_cell.x, fallback_cell.y) else 0
+	if nav.is_walkable(sc.x, sc.y) and tile_map.get_height(sc.x, sc.y) == ref_h:
+		return sc
+	for off in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, 1)]:
+		var pc: Vector2i = fallback_cell + off
+		if nav.is_walkable(pc.x, pc.y) and tile_map.get_height(pc.x, pc.y) == ref_h:
+			return pc
+	return Vector2i(-1, -1)
+
+
+func _collect_outdoor_seat_candidates(
 	cid: String,
 	actor_pos: Vector3,
 	tile_map: IsleTileMapScript,
 	nav: IsleTileNavScript,
 	db_ref: Variant,
-	rng: Variant
-) -> Dictionary:
+	world_props: Variant = null,
+	max_dist: float = 18.0
+) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
 	if tile_map == null or nav == null:
-		return {}
-	var cands: Array[Dictionary] = []
+		return out
+	var cat_ref: ValleyCatalog = _bound_catalog as ValleyCatalog
+	var wp: Variant = world_props if world_props != null else _last_world_props
+	# 1. Day-1 Plaza Garden Bench (2-cushion co-sitting centerpiece!)
+	if wp != null and wp.has_method("get_plaza_bench_info"):
+		var pb_info: Dictionary = wp.call("get_plaza_bench_info") as Dictionary
+		if not pb_info.is_empty():
+			var pb_wp: Vector3 = pb_info.get("world_pos", Vector3.ZERO) as Vector3
+			var d_pb := Vector2(pb_wp.x - actor_pos.x, pb_wp.z - actor_pos.z).length()
+			if d_pb <= max_dist:
+				var pb_uid := String(pb_info.get("uid", "plaza_garden_bench"))
+				var pb_seat := resolve_free_plaza_bench_seat(cat_ref, pb_info, actor_pos, cid)
+				if not pb_seat.is_empty():
+					var pb_c := IsleTileMapScript.world_to_cell(pb_wp.x, pb_wp.z)
+					var pb_stand := _find_walkable_stand_for_seat(pb_seat, pb_c, tile_map, nav)
+					if pb_stand.x >= 0:
+						var co_pb := has_co_sitter_on_furniture(pb_uid, cid)
+						out.append({
+							"pid": pb_uid,
+							"socket_uid": String(pb_seat.get("socket_uid", pb_uid + ":0")),
+							"stand_cell": pb_stand,
+							"stand_pos": tile_map.cell_center_world(pb_stand.x, pb_stand.y),
+							"seat": pb_seat,
+							"dist": d_pb,
+							"co_sit": co_pb,
+							"score": (d_pb * 0.15 - 8.0) if co_pb else d_pb,
+						})
+	# 2. Placed outdoor chairs, sofas & benches (per-socket aware!)
 	for pid_k in tile_map.placements.keys():
 		var pid := String(pid_k)
-		if is_furniture_occupied(pid):
-			continue
 		var entry := tile_map.placements[pid] as Dictionary
 		if not _is_outdoor_seat_placement(entry, db_ref):
 			continue
@@ -739,47 +908,66 @@ func _find_nearby_outdoor_seat(
 		var sx := IsleTileMapScript.ORIGIN_X + (float(cx) + float(w) * 0.5) * IsleTileMapScript.TILE_SIZE_M
 		var sz := IsleTileMapScript.ORIGIN_Z + (float(cz) + float(h) * 0.5) * IsleTileMapScript.TILE_SIZE_M
 		var dist := Vector2(sx - actor_pos.x, sz - actor_pos.z).length()
-		if dist > 16.0:
+		if dist > max_dist:
 			continue
-		# Find an adjacent walkable stand-front cell around the seat footprint
-		var rot_d := posmod(int(entry.get("rot", 0)), 360)
-		var pref_dir := Vector2i(0, 1)
-		if rot_d == 90: pref_dir = Vector2i(1, 0)
-		elif rot_d == 180: pref_dir = Vector2i(0, -1)
-		elif rot_d == 270: pref_dir = Vector2i(-1, 0)
-		var probe_cells: Array[Vector2i] = []
-		var front_c := Vector2i(cx + w / 2, cz + h / 2) + pref_dir
-		probe_cells.append(front_c)
-		var card_dirs: Array[Vector2i] = [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1)]
-		for dd in card_dirs:
-			var pc := Vector2i(cx + w / 2, cz + h / 2) + dd
-			if not probe_cells.has(pc):
-				probe_cells.append(pc)
-		var best_stand_c := Vector2i(-1, -1)
-		for pc in probe_cells:
-			if nav.is_walkable(pc.x, pc.y) and tile_map.get_height(pc.x, pc.y) == tile_map.get_height(cx, cz):
-				best_stand_c = pc
-				break
+		var seat := resolve_free_outdoor_seat(db_ref, cat_ref, tile_map, entry, actor_pos, cid)
+		if seat.is_empty():
+			continue
+		var best_stand_c := _find_walkable_stand_for_seat(seat, Vector2i(cx + w / 2, cz + h / 2), tile_map, nav)
 		if best_stand_c.x < 0:
 			continue
-		var seat := Seating.outdoor(db_ref, _bound_catalog, tile_map, entry, actor_pos)
-		cands.append({
+		var co_f := has_co_sitter_on_furniture(pid, cid)
+		out.append({
 			"pid": pid,
+			"socket_uid": String(seat.get("socket_uid", pid + ":0")),
 			"stand_cell": best_stand_c,
 			"stand_pos": tile_map.cell_center_world(best_stand_c.x, best_stand_c.y),
 			"seat": seat,
 			"dist": dist,
+			"co_sit": co_f,
+			"score": (dist * 0.15 - 8.0) if co_f else dist,
 		})
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) < float(b["score"]))
+	return out
+
+
+func find_free_outdoor_bench_for_hero(
+	hero_pos: Vector3,
+	tile_map: IsleTileMapScript,
+	nav: IsleTileNavScript,
+	db_ref: Variant,
+	world_props: Variant,
+	require_co_sitter: bool = false
+) -> Dictionary:
+	var cands := _collect_outdoor_seat_candidates("clover", hero_pos, tile_map, nav, db_ref, world_props, 20.0)
+	for cand in cands:
+		if require_co_sitter and not bool(cand.get("co_sit", false)):
+			continue
+		if bool(nav.find_path_world(hero_pos, cand["stand_pos"] as Vector3, false, false).get("ok", false)):
+			return cand
+	return {}
+
+
+func _find_nearby_outdoor_seat(
+	cid: String,
+	actor_pos: Vector3,
+	tile_map: IsleTileMapScript,
+	nav: IsleTileNavScript,
+	db_ref: Variant,
+	rng: Variant
+) -> Dictionary:
+	var cands := _collect_outdoor_seat_candidates(cid, actor_pos, tile_map, nav, db_ref, _last_world_props, 18.0)
 	if cands.is_empty():
 		return {}
-	cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["dist"]) < float(b["dist"]))
-	var pick_n := mini(3, cands.size())
-	var chosen := cands[rng.randi_range(0, pick_n - 1)]
-	var path_res := nav.find_path_world(actor_pos, chosen["stand_pos"] as Vector3, false, false)
-	if not bool(path_res.get("ok", false)):
-		return {}
-	chosen["path_wps"] = path_res.get("waypoints", [])
-	return chosen
+	var pick_n := 1 if bool(cands[0].get("co_sit", false)) else mini(3, cands.size())
+	var start_idx: int = int(rng.randi_range(0, pick_n - 1))
+	for off in cands.size():
+		var chosen: Dictionary = cands[(start_idx + off) % cands.size()]
+		var path_res := nav.find_path_world(actor_pos, chosen["stand_pos"] as Vector3, false, false)
+		if bool(path_res.get("ok", false)):
+			chosen["path_wps"] = path_res.get("waypoints", [])
+			return chosen
+	return {}
 
 
 func _pick_contextual_wish(cid: String, p: Dictionary, clock_hour: int, rng: Variant) -> String:
@@ -858,21 +1046,38 @@ func _assign_next_goal(
 ) -> void:
 	var seq := int(p.get("replan_seq", 0)) + 1
 	var rng := IsleRngScript.for_stream(world_seed, "goal_%s_%d" % [cid, seq], day_key * 24 + posmod(clock_hour, 24))
-	# 38% chance to seek an inviting unoccupied outdoor seat/bench nearby!
-	if rng.randf() < 0.38:
+	var player_seated_outdoors := is_instance_valid(_bound_player) and not _bound_player.occupied_socket_uid.is_empty()
+	var seat_prob := 0.84 if player_seated_outdoors else 0.42
+	if not _last_is_raining and rng.randf() < seat_prob:
 		var seat_pick := _find_nearby_outdoor_seat(cid, actor.current_anchor_pos, tile_map, nav, db_ref, rng)
 		if not seat_pick.is_empty():
 			var spid := String(seat_pick["pid"])
-			_occupied_seats[spid] = cid
-			_villager_seat[cid] = spid
+			var ssock := String(seat_pick.get("socket_uid", spid + ":0"))
+			_occupied_seats[ssock] = cid
+			_villager_seat[cid] = ssock
 			p["mode"] = "walk_to_seat"
 			p["seat_pid"] = spid
+			p["seat_socket_uid"] = ssock
 			p["seat"] = seat_pick["seat"]
 			p["seat_stand_pos"] = seat_pick["stand_pos"]
 			p["target_cell"] = seat_pick["stand_cell"]
 			p["path_wps"] = seat_pick["path_wps"]
 			p["path_idx"] = 0
 			p["path_dirty"] = false
+			p["replan_seq"] = seq
+			return
+	# Evening dry-weather plaza campfire gathering (warm hands & hum island melody by the fire!)
+	if not _last_is_raining and (clock_hour >= 18 or clock_hour < 6) and _last_world_props != null and rng.randf() < 0.36:
+		var cf_goal := _find_campfire_gather_spot(actor.current_anchor_pos, tile_map, nav, rng)
+		if not cf_goal.is_empty():
+			p["activity"] = {"id": "campfire_warm", "label": "正在篝火旁烤火哼歌", "short": "篝火小聚", "bubble": "fire"}
+			p["target_cell"] = cf_goal["cell"]
+			p["campfire_pos"] = cf_goal["fire_pos"]
+			p["mode"] = "walk"
+			p["path_wps"] = cf_goal["path_wps"]
+			p["path_idx"] = 0
+			p["path_dirty"] = false
+			p["waypoint_timer"] = rng.randf_range(9.0, 14.0)
 			p["replan_seq"] = seq
 			return
 	# Otherwise pick a fresh reachable stroll target via IsleTileNav A*!
@@ -1013,12 +1218,30 @@ func tick(
 		var mode := String(p.get("mode", "walk"))
 		if mode == "in_cabin":
 			if is_partner_mgr and is_partner_work_hours(clock_hour) and not is_cabin_duty_deferred(cid):
-				actor.visible = false
-				plans[cid] = p
-				continue
-			emerge_partner_from_cabin(cid, world_props)
-			p = plans[cid] as Dictionary
-			mode = String(p.get("mode", "idle"))
+				if delta <= 0.5:
+					var stint_s := float(p.get("cabin_stint_s", 0.0)) + delta
+					p["cabin_stint_s"] = stint_s
+					# Daytime porch sunshine breather after >= 95s continuous indoor duty!
+					if stint_s >= 95.0 and not _last_is_raining:
+						p["cabin_stint_s"] = 0.0
+						plans[cid] = p
+						emerge_partner_from_cabin(cid, world_props, 52.0)
+						p = plans[cid] as Dictionary
+						actor.play_tool_action("stretch_yawn")
+						actor.show_pixel_bubble("coffee", "", 2.6)
+						mode = String(p.get("mode", "idle"))
+					else:
+						actor.visible = false
+						plans[cid] = p
+						continue
+				else:
+					actor.visible = false
+					plans[cid] = p
+					continue
+			else:
+				emerge_partner_from_cabin(cid, world_props)
+				p = plans[cid] as Dictionary
+				mode = String(p.get("mode", "idle"))
 
 		# 1. Periodic daydream wish cloud (~30s cadence when idle / seated / calm stroll)
 		var wish_t := float(p.get("wish_timer", 26.0)) - delta
@@ -1031,18 +1254,21 @@ func tick(
 		else:
 			p["wish_timer"] = wish_t
 
-		# 2. Friendly proximity wave to Clover (2.8m radius, 45s per-villager cooldown!)
+		# 2. Friendly proximity wave to Clover (2.8m radius, 45s per-villager cooldown!) + mutual wave hook!
 		if p_actor != null and is_instance_valid(p_actor) and mode in ["walk", "idle"]:
 			var d_pl := Vector2(p_actor.current_anchor_pos.x - actor.current_anchor_pos.x, p_actor.current_anchor_pos.z - actor.current_anchor_pos.z).length()
 			if d_pl <= 2.8 and not _greet_cds.has(cid):
 				_greet_cds[cid] = 45.0
 				actor.end_driven_control()
 				actor.face_towards_world_pos(p_actor.current_anchor_pos, 3.2)
+				actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 3.0, true)
 				actor.trigger_greet_hop()
 				var gr_em := GREET_BUBBLES[absi(cid.hash() + int(_tick_accum)) % GREET_BUBBLES.size()]
 				actor.show_pixel_bubble(gr_em, "", 2.8)
+				if on_greet_player.is_valid():
+					on_greet_player.call(cid, actor.current_anchor_pos)
 				p["mode"] = "social"
-				p["social_timer"] = 1.6
+				p["social_timer"] = 1.8
 				plans[cid] = p
 				continue
 
@@ -1050,12 +1276,13 @@ func tick(
 		if mode == "seated":
 			var spid := String(p.get("seat_pid", ""))
 			var st_rem := float(p.get("seat_timer", 0.0)) - delta
-			if spid.is_empty() or not tile_map.placements.has(spid) or st_rem <= 0.0:
+			if spid.is_empty() or not _outdoor_seat_still_exists(spid, tile_map, world_props) or st_rem <= 0.0:
 				_release_seat_booking_for(cid, true, world_props, tile_map)
 				p = plans[cid] as Dictionary
 				_assign_next_goal(cid, actor, p, tile_map, nav, _bound_db, day_key, clock_hour, world_seed)
 			else:
 				p["seat_timer"] = st_rem
+				_tick_seated_partner_micro_life(cid, actor, p, p_actor, delta, clock_hour, world_seed)
 			plans[cid] = p
 			continue
 
@@ -1077,7 +1304,8 @@ func tick(
 
 		if mode == "walk_to_seat":
 			var spid := String(p.get("seat_pid", ""))
-			if spid.is_empty() or not tile_map.placements.has(spid):
+			var ssock_chk := String(p.get("seat_socket_uid", spid + ":0"))
+			if spid.is_empty() or not _outdoor_seat_still_exists(spid, tile_map, world_props) or is_socket_occupied(ssock_chk, cid):
 				_release_seat_booking_for(cid, false, world_props, tile_map)
 				p = plans[cid] as Dictionary
 				_assign_next_goal(cid, actor, p, tile_map, nav, _bound_db, day_key, clock_hour, world_seed)
@@ -1225,13 +1453,16 @@ func tick(
 					var cozy_p := COZY_SEAT_PROPS[srng.randi_range(0, COZY_SEAT_PROPS.size() - 1)]
 					if _bound_catalog != null:
 						actor.equip_handheld_prop(_bound_catalog, cozy_p)
+					var co_now := has_co_sitter_on_furniture(String(p.get("seat_pid", "")), cid)
 					p["mode"] = "seated"
 					p["seat_prop"] = cozy_p
-					p["seat_timer"] = srng.randf_range(12.0, 22.0)
+					p["seat_timer"] = srng.randf_range(22.0, 36.0) if co_now else srng.randf_range(14.0, 25.0)
+					p["seat_micro_cd"] = 2.2 if co_now else 4.5
 				elif mode == "walk_to_cabin":
 					if is_partner_mgr and is_partner_work_hours(clock_hour):
 						actor.visible = false
 						p["mode"] = "in_cabin"
+						p["cabin_stint_s"] = 0.0
 						p["activity"] = {"id": "cabin_duty", "label": "搭档小屋 · 一楼前厅", "short": "搭档小屋", "bubble": "sparkle"}
 					else:
 						actor.face_towards_world_pos(actor.current_anchor_pos + Vector3(0.0, 0.0, 2.0), 3.0)
@@ -1240,17 +1471,30 @@ func tick(
 						p["waypoint_timer"] = 6.0
 				else:
 					p["mode"] = "idle"
+					p["idle_micro_cd"] = 2.0
 					var act_inf: Dictionary = p.get("activity", {}) as Dictionary
-					if String(act_inf.get("id", "")) == "water_garden":
+					var act_id_a := String(act_inf.get("id", ""))
+					if act_id_a == "water_garden":
 						actor.play_tool_action("interact_touch")
+					elif act_id_a == "campfire_warm":
+						var cf_p: Vector3 = p.get("campfire_pos", Vector3.INF) as Vector3
+						if cf_p.is_finite():
+							actor.face_towards_world_pos(cf_p, 4.5)
+							actor.play_tool_action("warm_hands", cf_p)
+							actor.show_pixel_bubble("fire", "", 2.5)
+					elif act_id_a == "hum_tune":
+						actor.play_tool_action("hum_sway")
+					elif act_id_a == "gaze_sky":
+						actor.play_tool_action("sky_gaze_wish")
 			plans[cid] = p
 			continue
 
-		# Idle wait before picking next stroll / seat goal
+		# Idle wait before picking next stroll / seat goal (with curiosity gaze & micro-choreo!)
 		active_social_actors.append({"cid": cid, "actor": actor, "p": p})
+		_tick_idle_partner_micro_life(cid, actor, p, p_actor, delta, clock_hour, world_seed)
 		var wt := float(p.get("waypoint_timer", 5.0)) - delta
 		if wt <= 0.0:
-			if is_partner_mgr and is_partner_work_hours(clock_hour):
+			if is_partner_mgr and is_partner_work_hours(clock_hour) and not is_cabin_duty_deferred(cid):
 				send_to_cabin(cid, villagers, tile_map, nav, world_props, day_key, clock_hour)
 				continue
 			var act_d: Dictionary = p.get("activity", ACTIVITIES[0]) as Dictionary
@@ -1297,3 +1541,121 @@ func tick(
 			plans[cid_a] = pa
 			plans[cid_b] = pb
 			break
+
+
+func _find_campfire_gather_spot(actor_pos: Vector3, tile_map: IsleTileMapScript, nav: IsleTileNavScript, rng: Variant) -> Dictionary:
+	if tile_map == null or nav == null:
+		return {}
+	var fire_points: Array[Vector3] = []
+	if _last_world_props != null:
+		var cnodes: Variant = _last_world_props.get("_campfire_nodes")
+		if cnodes is Array:
+			for fn_v in (cnodes as Array):
+				var fn := fn_v as Node3D
+				if fn != null and is_instance_valid(fn) and fn.is_inside_tree():
+					fire_points.append(fn.global_position)
+	for pv in tile_map.placements.values():
+		var pd := pv as Dictionary
+		if String(pd.get("item_id", "")) == "furn_campfire":
+			fire_points.append(tile_map.cell_center_world(int(pd.get("cx", 0)), int(pd.get("cz", 0))))
+	for fp in fire_points:
+		if Vector2(fp.x - actor_pos.x, fp.z - actor_pos.z).length() > 22.0:
+			continue
+		var fc := IsleTileMapScript.world_to_cell(fp.x, fp.z)
+		var ring: Array[Vector2i] = [Vector2i(-2, 1), Vector2i(2, 1), Vector2i(0, 2), Vector2i(-2, 0), Vector2i(2, 0), Vector2i(-1, 2), Vector2i(1, 2)]
+		var start_i := int(rng.randi_range(0, ring.size() - 1))
+		for off in ring.size():
+			var sc: Vector2i = fc + ring[(start_i + off) % ring.size()]
+			if not nav.is_walkable(sc.x, sc.y):
+				continue
+			var sw := tile_map.cell_center_world(sc.x, sc.y)
+			var pr := nav.find_path_world(actor_pos, sw, false, false)
+			if bool(pr.get("ok", false)):
+				return {"cell": sc, "fire_pos": fp, "path_wps": pr.get("waypoints", [])}
+	return {}
+
+
+func _tick_seated_partner_micro_life(
+	cid: String,
+	actor: ValleyResidentActor,
+	p: Dictionary,
+	p_actor: ValleyResidentActor,
+	delta: float,
+	clock_hour: int,
+	world_seed: int
+) -> void:
+	if delta > 0.5 or actor == null or actor.is_tool_action_active():
+		return
+	var cd := float(p.get("seat_micro_cd", 4.0)) - delta
+	if cd > 0.0:
+		p["seat_micro_cd"] = cd
+		return
+	var mrng := IsleRngScript.for_stream(world_seed, "seat_micro_%s_%d" % [cid, int(_tick_accum * 10.0)], clock_hour)
+	var spid := String(p.get("seat_pid", ""))
+	var sprop := String(p.get("seat_prop", ""))
+	var co_with_hero := (p_actor != null and is_instance_valid(p_actor) and not spid.is_empty() and p_actor.occupied_socket_uid.begins_with(spid + ":"))
+	p["seat_micro_cd"] = mrng.randf_range(4.6, 7.8) if co_with_hero else mrng.randf_range(5.8, 9.8)
+	if co_with_hero:
+		# Side-by-Side Bench Duet: share warm glances, staggered sips & dangling legs!
+		actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 2.8, true)
+		if get_owner("clover") == "autonomy":
+			p_actor.look_at_curiosity(actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 2.6, true)
+		var d_roll := mrng.randf()
+		if sprop in ["tea_cup", "coffee_cup"] and d_roll < 0.42:
+			actor.play_tool_action("sip_drink")
+			actor.show_pixel_bubble("coffee", "", 2.2)
+		elif d_roll < 0.76:
+			actor.play_tool_action("swing_legs")
+			if mrng.randf() < 0.55:
+				actor.show_pixel_bubble("heart" if mrng.randf() < 0.5 else "happy", "", 2.2)
+		else:
+			actor.play_tool_action("hum_sway")
+			actor.show_pixel_bubble("music", "", 2.3)
+		return
+	if p_actor != null and is_instance_valid(p_actor) and actor.current_anchor_pos.distance_to(p_actor.current_anchor_pos) <= 4.8:
+		actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 2.6, true)
+	var roll := mrng.randf()
+	if sprop in ["tea_cup", "coffee_cup"] and roll < 0.40:
+		actor.play_tool_action("sip_drink")
+	elif sprop == "book" and roll < 0.45:
+		actor.play_tool_action("turn_page")
+	elif roll < 0.78:
+		actor.play_tool_action("swing_legs")
+	elif clock_hour >= 15 or clock_hour < 7:
+		actor.play_tool_action("doze_nod")
+	else:
+		actor.play_tool_action("hum_sway")
+
+
+func _tick_idle_partner_micro_life(
+	cid: String,
+	actor: ValleyResidentActor,
+	p: Dictionary,
+	p_actor: ValleyResidentActor,
+	delta: float,
+	clock_hour: int,
+	world_seed: int
+) -> void:
+	if delta > 0.5 or actor == null or actor.is_tool_action_active():
+		return
+	var cd := float(p.get("idle_micro_cd", 3.5)) - delta
+	if cd > 0.0:
+		p["idle_micro_cd"] = cd
+		return
+	var irng := IsleRngScript.for_stream(world_seed, "idle_micro_%s_%d" % [cid, int(_tick_accum * 10.0)], clock_hour)
+	p["idle_micro_cd"] = irng.randf_range(4.2, 7.4)
+	if p_actor != null and is_instance_valid(p_actor) and actor.current_anchor_pos.distance_to(p_actor.current_anchor_pos) <= 5.0:
+		actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 2.6, true)
+	var act_id := String((p.get("activity", {}) as Dictionary).get("id", ""))
+	if act_id == "campfire_warm":
+		var cf_p: Vector3 = p.get("campfire_pos", Vector3.INF) as Vector3
+		if cf_p.is_finite():
+			actor.play_tool_action("warm_hands" if irng.randf() < 0.65 else "hum_sway", cf_p)
+			return
+	if _last_is_raining or clock_hour >= 19 or clock_hour < 5:
+		if irng.randf() < 0.55:
+			actor.play_tool_action("sky_gaze_wish")
+	elif irng.randf() < 0.55:
+		actor.play_tool_action("hum_sway")
+	elif irng.randf() < 0.35:
+		actor.play_tool_action("stretch_yawn")

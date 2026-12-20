@@ -64,6 +64,8 @@ var _game_clock := 0.0
 var _game_yaw_initialized := false
 var _game_yaw_rad := 0.0
 var _game_prof_head_yaw := 0.0
+var _game_gaze_yaw := 0.0
+var _game_gaze_pitch := 0.0
 var _last_turn_sign := 1.0
 var _active_hair_batch: Variant = null
 var _active_hair_parent: Node3D = null
@@ -1017,10 +1019,13 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	var fishing_phase := String(p.get("fishing_phase", ""))
 	var fishing_phase_t := float(p.get("fishing_phase_t", 0.0))
 	var tool_act: Dictionary = p.get("tool_action", {}) as Dictionary
-	var has_tool_act := not tool_act.is_empty() and seat_target < 0.4 and lie_target < 0.4
+	var allow_seated_act := bool(tool_act.get("seated_ok", false))
+	var has_tool_act := not tool_act.is_empty() and lie_target < 0.4 and (seat_target < 0.4 or allow_seated_act)
 	var greet_w := clampf(float(p.get("greet_weight", 0.0)), 0.0, 1.0)
 	var target_yaw_rad := float(p.get("yaw_rad", 0.0))
 	var target_prof_yaw := float(p.get("profile_head_yaw_deg", 0.0))
+	var target_gaze_yaw := clampf(float(p.get("gaze_yaw_deg", 0.0)), -26.0, 26.0)
+	var target_gaze_pitch := clampf(float(p.get("gaze_pitch_deg", 0.0)), -20.0, 16.0)
 	var instant := bool(p.get("instant", false))
 
 	# Smooth 3D voxel turnaround interpolation when moving/turning (never snaps instantaneously like a 2D flip!)
@@ -1028,6 +1033,8 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 		_game_yaw_initialized = true
 		_game_yaw_rad = target_yaw_rad
 		_game_prof_head_yaw = target_prof_yaw
+		_game_gaze_yaw = target_gaze_yaw
+		_game_gaze_pitch = target_gaze_pitch
 	elif dt > 0.0:
 		var diff := angle_difference(_game_yaw_rad, target_yaw_rad)
 		if absf(diff) > PI - 0.06:
@@ -1044,6 +1051,9 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 			_game_yaw_rad = wrapf(_game_yaw_rad + signf(diff) * step_rad, -PI, PI)
 		var head_step := maxf(absf(target_prof_yaw - _game_prof_head_yaw) * 12.0, 140.0) * dt
 		_game_prof_head_yaw = move_toward(_game_prof_head_yaw, target_prof_yaw, head_step)
+		var gaze_step := 105.0 * dt
+		_game_gaze_yaw = move_toward(_game_gaze_yaw, target_gaze_yaw, gaze_step)
+		_game_gaze_pitch = move_toward(_game_gaze_pitch, target_gaze_pitch, gaze_step)
 
 	rotation = Vector3(0.0, _game_yaw_rad, 0.0)
 	set_blink(blinking)
@@ -1105,14 +1115,16 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 				var lc_f := absf(sin(clampf(fishing_phase_t / 0.56, 0.0, 1.0) * PI * 2.0))
 				act_torso_rot = Vector3(-8.0, 0.0, 0.0)
 				act_pelvis_y_u = 0.65 * lc_f
-	var stand_or_sit_y := bounce + act_pelvis_y_u - _game_seat_blend * seat_y_drop
+	var eff_act_pelvis_y := act_pelvis_y_u * lerpf(1.0, 0.32, _game_seat_blend)
+	var stand_or_sit_y := bounce + eff_act_pelvis_y - _game_seat_blend * seat_y_drop
 	var seat_z_u := clampf(seat_z_bias_m / U, 0.0, 2.4) * _game_seat_blend
 	var body_h_u := float(metrics["body_h"])
 	var lie_y := 1.75
 	var lie_z := (body_h_u + 8.0) * 0.5
 	root_pelvis.position = Vector3(0.0, lerpf(stand_or_sit_y, lie_y, _game_lie_blend), lerpf(seat_z_u + act_pelvis_z_u * (1.0 - rest_w), lie_z, _game_lie_blend)) * U
 	root_pelvis.rotation_degrees = Vector3(lerpf(0.0, -88.0, _game_lie_blend), act_spin_deg * (1.0 - rest_w), 0.0)
-	torso_pivot.rotation_degrees = act_torso_rot * (1.0 - rest_w)
+	var torso_act_scale := (1.0 - _game_lie_blend) if allow_seated_act else (1.0 - rest_w)
+	torso_pivot.rotation_degrees = act_torso_rot * torso_act_scale
 
 	# Determine which arm holds a prop (in character local coords: k=0 is Right arm at -X, k=1 is Left arm at +X).
 	# Default hand_side >= 0 uses anatomical Right hand (k=0, "右手"); hand_side < 0 uses Left hand (k=1, "左手").
@@ -1130,7 +1142,8 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 		var leg_act_x := 0.0
 		if has_tool_act and bool(tool_act.get("use_legs", false)):
 			leg_act_x = deg_to_rad(float(tool_act.get("leg_hold_x_deg", 0.0)) if k == hold_k else float(tool_act.get("leg_off_x_deg", 0.0)))
-		var leg_sit_x := lerpf(leg_walk_x + leg_swim_x + leg_act_x, deg_to_rad(-86.0), _game_seat_blend)
+		var seat_leg_base := deg_to_rad(-86.0) + (leg_act_x if (has_tool_act and bool(tool_act.get("seated_leg_swing", false))) else 0.0)
+		var leg_sit_x := lerpf(leg_walk_x + leg_swim_x + leg_act_x, seat_leg_base, _game_seat_blend)
 		leg.rotation.x = lerpf(leg_sit_x, deg_to_rad(4.0), _game_lie_blend)
 
 		var arm_x := sign_x * s * 24.0 * walk_amp
@@ -1149,7 +1162,7 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 			arm_x = lerpf(arm_x, -36.0 + sign_x * swim_wave * 24.0, _game_swim_blend)
 			arm_z = lerpf(arm_z, sign_x * (34.0 + absf(swim_wave) * 18.0), _game_swim_blend)
 			elbow_x = -22.0 * _game_swim_blend
-		elif reading and _game_seat_blend > 0.4:
+		elif reading and _game_seat_blend > 0.4 and not (has_tool_act and bool(tool_act.get("reading_override", false))):
 			# Cradling an open book comfortably with both hands wrapped around left/right book edges while seated!
 			arm_x = -54.0
 			arm_y = -sign_x * 10.0
@@ -1254,13 +1267,15 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 		up.rotation_degrees = Vector3(arm_x, arm_y, arm_z)
 		lower.rotation_degrees = Vector3(elbow_x, 0.0, elbow_z)
 
-	var act_head_pitch := float(tool_act.get("head_pitch_deg", 0.0)) if has_tool_act else 0.0
-	var act_head_yaw := float(tool_act.get("head_yaw_deg", 0.0)) if has_tool_act else 0.0
+	var head_act_scale := (1.0 - _game_lie_blend) if allow_seated_act else (1.0 - rest_w)
+	var gaze_suppress := 0.25 if has_tool_act else 1.0
+	var act_head_pitch := (float(tool_act.get("head_pitch_deg", 0.0)) if has_tool_act else 0.0) + _game_gaze_pitch * gaze_suppress
+	var act_head_yaw := (float(tool_act.get("head_yaw_deg", 0.0)) if has_tool_act else 0.0) * head_act_scale + _game_gaze_yaw * gaze_suppress * (1.0 - _game_lie_blend)
 	var act_head_roll := float(tool_act.get("head_roll_deg", 0.0)) if has_tool_act else 0.0
 	var base_head_pitch := (0.0 if _pixel_perfect_enabled else (-2.5 * maxf(lift_vals[0], lift_vals[1]))) + act_head_pitch
 	var head_pitch := lerpf(base_head_pitch, 6.0, _game_lie_blend)
-	var head_roll := act_head_roll * (1.0 - rest_w) + (0.0 if _pixel_perfect_enabled else (s * 1.4))
-	head_pivot.rotation_degrees = Vector3(head_pitch, lerpf(_game_prof_head_yaw + act_head_yaw * (1.0 - rest_w), 0.0, _game_lie_blend), head_roll)
+	var head_roll := act_head_roll * head_act_scale + (0.0 if _pixel_perfect_enabled else (s * 1.4))
+	head_pivot.rotation_degrees = Vector3(head_pitch, lerpf(_game_prof_head_yaw + act_head_yaw, 0.0, _game_lie_blend), head_roll)
 	# Couple head_pivot cleanly to the rotated collar/neck tip of torso_pivot when bowing/leaning,
 	# while preserving Pillow lift (+1.55 U along local +Z -> world +Y) when lying flat!
 	var leg_h_u := float(metrics["leg_h"])

@@ -1084,18 +1084,35 @@ func _sync_player_handheld_prop(temporary_slot: int = -1) -> void:
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	if cat == null and interior_stage != null:
 		cat = interior_stage.catalog
+	if cat == null and world_props != null:
+		cat = world_props.catalog
 	if cat == null:
 		return
 	if hero_life.activity == "read" or not hero_life.book_source.is_empty():
 		if player_actor.equipped_prop_id != "book":
 			player_actor.equip_handheld_prop(cat, "book")
 		return
+	if hero_life.local(self) and not hero_life.micro_prop.is_empty() and (not hero_life.activity.is_empty() or _outdoor_seated) and (villagers == null or not villagers.manager_only or villagers.life.mode == "awake"):
+		if player_actor.equipped_prop_id != hero_life.micro_prop:
+			player_actor.equip_handheld_prop(cat, hero_life.micro_prop)
+		return
 	if _outdoor_seated or (interior_stage != null and interior_stage.is_active) or (swim_state != null and swim_state.is_in_water()) or (villagers.manager_only and villagers.life.mode != "awake"):
 		player_actor.equip_handheld_prop(cat, "")
 		return
 	var eq := pockets.get_slot(temporary_slot) if temporary_slot >= 0 else pockets.get_equipped_item()
 	if eq.is_empty():
-		player_actor.equip_handheld_prop(cat, "")
+		var ambient_prop := ""
+		if temporary_slot < 0 and villagers != null and villagers.manager_only and onboarding != null and onboarding.phase == "active" and hero_life.local(self) and hero_life.player_hold <= 0.0 and not hero_life.angling:
+			if is_currently_raining():
+				ambient_prop = "umbrella"
+			else:
+				var hr_amb := _get_effective_isle_render_hour()
+				if hr_amb >= 18.5 or hr_amb < 5.5:
+					ambient_prop = "hand_lantern"
+		if player_actor.equipped_prop_id != ambient_prop:
+			player_actor.equip_handheld_prop(cat, ambient_prop)
+			if ambient_prop == "umbrella":
+				player_actor.set_meta("auto_rain_umbrella", true)
 		return
 	var prop_id := IsleItemModelForgeScript.resolve_handheld_prop_id(String(eq.get("id", "")), db)
 	var paint_r := IsleItemModelForgeScript.tool_paint_ramp_for_variant(String(eq.get("variant", "")))
@@ -3607,6 +3624,7 @@ func _process(delta: float) -> void:
 				interior_stage.call("tick_lighting", _get_effective_isle_render_hour())
 			_update_indoor_context_prompt()
 			_tick_indoor_jukebox_audio(delta)
+			_tick_cabin_indoor_partner_micro_life(delta)
 		else:
 			var pc := get_player_cell()
 			var dt_live := clock.get_datetime()
@@ -3699,6 +3717,10 @@ func _process(delta: float) -> void:
 			if world_props != null:
 				world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 			if autonomy != null and (mystery_tour == null or not mystery_tour.is_active) and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
+				if not autonomy.on_greet_player.is_valid():
+					autonomy.on_greet_player = func(_cid: String, partner_pos: Vector3) -> void:
+						if hero_life != null:
+							hero_life.notify_partner_wave(self, partner_pos)
 				var cat_aut: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 				autonomy.tick(delta, villagers, world_props, tile_map, int(dt_live.get("hour", 10)), clock.get_current_day_key(), session.world_seed, tile_nav, player_actor, db, cat_aut)
 			_sync_ground_actor_contacts(delta)
@@ -6518,6 +6540,10 @@ func _sync_cabin_indoor_partner() -> void:
 	if on_duty and autonomy != null and autonomy.get_owner(vid) == "autonomy":
 		autonomy.place_partner_in_cabin(vid, villagers, tile_map, world_props, clock.get_current_day_key(), hr)
 	var cat_p: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	if cat_p == null and interior_stage != null:
+		cat_p = interior_stage.catalog
+	if cat_p == null and world_props != null:
+		cat_p = world_props.catalog
 	var loader_p: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
 	var reg_p: ValleyCharacterRegistry = loader_p.character_registry if (loader_p != null and loader_p.character_registry != null) else ValleyCharacterRegistry.get_shared(cat_p)
 	var disp := db.get_npc_name(vid)
@@ -6532,6 +6558,66 @@ func _sync_cabin_indoor_partner() -> void:
 	var p_actor := interior_stage.spawn_indoor_npc(vid, pos, Vector2(0.0, 1.0), rec, disp)
 	if p_actor != null:
 		p_actor.symbol_only_reactions = true
+		p_actor.set_meta("_cabin_micro_cd", 3.5)
+		p_actor.set_meta("_cabin_greet_cd", 0.0)
+
+
+func _tick_cabin_indoor_partner_micro_life(delta: float) -> void:
+	if delta > 0.5 or interior_stage == null or not interior_stage.is_active or interior_stage.site_id != Cabin.SITE:
+		return
+	if villagers == null or not villagers.manager_only or player_actor == null:
+		return
+	var vid := IsleVillagersScript.MANAGER_ID
+	if (autonomy != null and autonomy.get_owner(vid) != "autonomy") or (resident_gateway != null and resident_gateway.is_resident_ai_online(vid)):
+		return
+	var partner: ValleyResidentActor = interior_stage._indoor_npc_actors.get(vid, null) as ValleyResidentActor
+	if partner == null or not is_instance_valid(partner):
+		return
+	var greet_cd := maxf(0.0, float(partner.get_meta("_cabin_greet_cd", 0.0)) - delta)
+	partner.set_meta("_cabin_greet_cd", greet_cd)
+	var dist_p := partner.current_anchor_pos.distance_to(player_actor.current_anchor_pos)
+	if dist_p <= 4.4:
+		partner.look_at_curiosity(player_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 1.8, dist_p <= 2.9)
+	if dist_p <= 2.9 and greet_cd <= 0.0:
+		partner.set_meta("_cabin_greet_cd", 28.0)
+		partner.trigger_greet_hop()
+		partner.show_pixel_bubble("happy", "", 2.4)
+		if hero_life != null:
+			hero_life.notify_partner_wave(self, partner.current_anchor_pos)
+		return
+	if partner.is_tool_action_active():
+		if not partner.equipped_prop_id.is_empty() and float(partner.get_meta("_cabin_prop_clear_at", 0.0)) > 0.0:
+			pass
+		return
+	if partner.equipped_prop_id == "tea_cup" and bool(partner.get_meta("_cabin_temp_cup", false)):
+		partner.set_meta("_cabin_temp_cup", false)
+		partner.unequip_handheld_prop(false)
+	var mcd := float(partner.get_meta("_cabin_micro_cd", 5.0)) - delta
+	if mcd > 0.0:
+		partner.set_meta("_cabin_micro_cd", mcd)
+		return
+	partner.set_meta("_cabin_micro_cd", randf_range(9.5, 15.5))
+	var cat_c: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else interior_stage.catalog
+	var roll := randf()
+	if interior_stage.room_id == "main":
+		if roll < 0.38:
+			partner.play_tool_action("turn_page")
+			partner.show_pixel_bubble("book", "", 2.0)
+		elif roll < 0.72 and cat_c != null:
+			partner.equip_handheld_prop(cat_c, "tea_cup")
+			partner.set_meta("_cabin_temp_cup", true)
+			partner.play_tool_action("sip_drink")
+			partner.show_pixel_bubble("coffee", "", 2.2)
+		else:
+			partner.play_tool_action("hum_sway")
+			partner.show_pixel_bubble("music", "", 2.2)
+	else:
+		if roll < 0.50:
+			partner.play_tool_action("hum_sway")
+			partner.show_pixel_bubble("music", "", 2.2)
+		else:
+			partner.play_tool_action("stretch_yawn")
+			partner.show_pixel_bubble("sparkle", "", 2.0)
 
 
 func switch_interior_room(target_room: String, entry: String = "front") -> Dictionary:
@@ -11134,6 +11220,8 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 	if autonomy != null and not is_in:
 		var cat_a: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 		autonomy.sync_weather_and_time_props(rain_now, eff_h, cat_a)
+	if not is_in and not _temporary_tool_visible and hero_life != null and hero_life.local(self):
+		_sync_player_handheld_prop()
 
 
 func _is_point_occluded_by_outdoor_tall_prop(p: Vector3) -> bool:
@@ -11608,32 +11696,36 @@ func _handle_outdoor_furniture_interact(act: Dictionary) -> void:
 		var pb_inf: Dictionary = world_props.get_plaza_bench_info()
 		if pb_inf.is_empty():
 			return
-		var pb_wp: Vector3 = pb_inf.get("world_pos", Vector3.ZERO) as Vector3
 		var pb_hint: Vector3 = act.get("seat_hint", player_actor.current_anchor_pos) as Vector3
-		var pb_seat: Dictionary = Seating.resolve_block(
+		var pb_seat: Dictionary = autonomy.resolve_free_plaza_bench_seat(world_props.catalog, pb_inf, pb_hint, "clover") if autonomy != null else Seating.resolve_block(
 			world_props.catalog,
 			String(pb_inf.get("block_id", "prop_garden_bench")),
 			String(pb_inf.get("uid", "plaza_garden_bench")),
-			pb_wp,
+			pb_inf.get("world_pos", Vector3.ZERO) as Vector3,
 			float(pb_inf.get("rot_deg", -14.0)),
 			pb_hint,
 			-1,
 			float(pb_inf.get("scale", 1.14))
 		)
+		if pb_seat.is_empty():
+			if ui_root != null:
+				ui_root.show_toast("已有伙伴坐着")
+			return
 		_take_seat(pb_seat, false)
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		player_actor.show_pixel_bubble("tea", "", 2.4)
 		return
 	if k == "outdoor_sit":
-		if autonomy != null and autonomy.is_furniture_occupied(pid):
-			if ui_root != null:
-				ui_root.show_toast("已有伙伴坐着")
-			return
 		var placement: Dictionary = _active_outdoor_map().placements.get(pid, {})
 		if placement.get("item_id") != iid or not db.item_has_tag(iid, "seat"):
 			return
 		var hint: Vector3 = act.get("seat_hint", player_actor.current_anchor_pos)
-		_take_seat(Seating.outdoor(db, world_props.catalog, _active_outdoor_map(), placement, hint), false)
+		var free_seat: Dictionary = autonomy.resolve_free_outdoor_seat(db, world_props.catalog, _active_outdoor_map(), placement, hint, "clover") if autonomy != null else Seating.outdoor(db, world_props.catalog, _active_outdoor_map(), placement, hint)
+		if free_seat.is_empty():
+			if ui_root != null:
+				ui_root.show_toast("已有伙伴坐着")
+			return
+		_take_seat(free_seat, false)
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		player_actor.show_pixel_bubble("tea", "", 2.4)
 	elif k == "outdoor_toggle_light":

@@ -4,6 +4,20 @@ const Forge = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const IsleWorldPropsScript = preload("res://scripts/isle/world/isle_world_props.gd")
 
 
+static func effective_sockets(bid: String, iid: String, raw_sockets: Array) -> Array:
+	if bid == "prop_garden_bench" or iid == "furn_garden_bench":
+		return [
+			{"type": "seat", "offset": [-0.64, 0.777, 0.075], "facing_deg": 0.0},
+			{"type": "seat", "offset": [0.64, 0.777, 0.075], "facing_deg": 0.0},
+		]
+	if iid == "furn_driftwood_bench":
+		return [
+			{"type": "seat", "offset": [-0.44, 0.48, 0.04], "facing_deg": 0.0},
+			{"type": "seat", "offset": [0.44, 0.48, 0.04], "facing_deg": 0.0},
+		]
+	return raw_sockets
+
+
 static func outdoor(db, catalog: ValleyCatalog, map, placement: Dictionary, hint: Vector3) -> Dictionary:
 	var center: Vector3 = map.cell_center_world(placement.cx, placement.cz)
 	center += Vector3(placement.get("w", 1) - 1, 0, placement.get("h", 1) - 1) * map.TILE_SIZE_M * 0.5
@@ -20,7 +34,7 @@ static func resolve_block(catalog: ValleyCatalog, bid: String, uid: String, orig
 	var facing := rot
 	var index := 0
 	var nearest := INF
-	var sockets: Array = block.get("sockets", [])
+	var sockets: Array = effective_sockets(bid, "", block.get("sockets", []))
 	for i in sockets.size():
 		var socket: Dictionary = sockets[i]
 		if socket.get("type") not in ["seat", "sleep"]:
@@ -67,7 +81,8 @@ static func resolve(db, catalog: ValleyCatalog, iid: String, uid: String, origin
 	var facing := rot
 	var index := 0
 	var nearest := INF
-	var sockets: Array = block.get("sockets", [])
+	var resolved_bid := String(block.get("id", ""))
+	var sockets: Array = effective_sockets(resolved_bid, iid, block.get("sockets", []))
 	for i in sockets.size():
 		var socket: Dictionary = sockets[i]
 		if socket.get("type") not in ["seat", "sleep"]:

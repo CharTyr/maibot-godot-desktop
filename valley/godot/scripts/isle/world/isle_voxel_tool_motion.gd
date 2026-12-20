@@ -92,6 +92,32 @@ const ACTION_ALIASES: Dictionary = {
 	"eat_item": "eat_item",
 	"eat": "eat_item",
 	"eat_meal": "eat_item",
+	# --- Nintendo-grade autonomous micro-life & vignette choreographies ---
+	"stretch_yawn": "stretch_yawn",
+	"stretch": "stretch_yawn",
+	"yawn": "stretch_yawn",
+	"sip_drink": "sip_drink",
+	"sip": "sip_drink",
+	"drink_tea": "sip_drink",
+	"turn_page": "turn_page",
+	"flip_page": "turn_page",
+	"swing_legs": "swing_legs",
+	"dangle_legs": "swing_legs",
+	"doze_nod": "doze_nod",
+	"nod_off": "doze_nod",
+	"hum_sway": "hum_sway",
+	"hum": "hum_sway",
+	"sway_music": "hum_sway",
+	"warm_hands": "warm_hands",
+	"warm_fire": "warm_hands",
+	"admire_mirror": "admire_mirror",
+	"check_mirror": "admire_mirror",
+	"sketch_paint": "sketch_paint",
+	"paint_easel": "sketch_paint",
+	"play_instrument": "play_instrument",
+	"play_piano": "play_instrument",
+	"sky_gaze_wish": "sky_gaze_wish",
+	"star_wish": "sky_gaze_wish",
 }
 
 const ACTION_DURATIONS: Dictionary = {
@@ -120,6 +146,17 @@ const ACTION_DURATIONS: Dictionary = {
 	"cook_stir": 0.74,
 	"present_item": 0.52,
 	"eat_item": 0.66,
+	"stretch_yawn": 1.08,
+	"sip_drink": 0.96,
+	"turn_page": 0.74,
+	"swing_legs": 1.24,
+	"doze_nod": 1.48,
+	"hum_sway": 1.36,
+	"warm_hands": 1.16,
+	"admire_mirror": 1.12,
+	"sketch_paint": 1.26,
+	"play_instrument": 1.30,
+	"sky_gaze_wish": 1.18,
 }
 
 const ONE_HAND_INTERACT_KINDS: Array[String] = [
@@ -127,6 +164,17 @@ const ONE_HAND_INTERACT_KINDS: Array[String] = [
 	"pickup_surface",
 	"drop_item",
 	"interact_touch",
+	"admire_mirror",
+	"sky_gaze_wish",
+]
+
+const MICRO_LIFE_PROP_KEEP_KINDS: Array[String] = [
+	"sip_drink",
+	"turn_page",
+	"swing_legs",
+	"doze_nod",
+	"hum_sway",
+	"sketch_paint",
 ]
 
 const TWO_HAND_TUCK_KINDS: Array[String] = [
@@ -137,6 +185,9 @@ const TWO_HAND_TUCK_KINDS: Array[String] = [
 	"cook_stir",
 	"present_item",
 	"eat_item",
+	"stretch_yawn",
+	"warm_hands",
+	"play_instrument",
 ]
 
 
@@ -152,7 +203,7 @@ static func duration_for(kind: String) -> float:
 
 static func is_bare_hand_action(kind: String) -> bool:
 	var k := normalize_kind(kind)
-	return ONE_HAND_INTERACT_KINDS.has(k) or TWO_HAND_TUCK_KINDS.has(k)
+	return ONE_HAND_INTERACT_KINDS.has(k) or TWO_HAND_TUCK_KINDS.has(k) or MICRO_LIFE_PROP_KEEP_KINDS.has(k)
 
 
 static func is_two_hand_tuck_action(kind: String) -> bool:
@@ -202,6 +253,9 @@ static func eval_rig_pose(
 	var head_roll := 0.0
 	var happy_blink := false
 	var preserve_umbrella_hold := false
+	var seated_ok := false
+	var seated_leg_swing := false
+	var reading_override := false
 	var hold_arm := Vector3(-34.0, 0.0, sx * 18.0)
 	var hold_elbow := Vector3(-18.0, 0.0, 0.0)
 	var hold_lift := 0.0
@@ -943,6 +997,219 @@ static func eval_rig_pose(
 			off_elbow = Vector3((-52.0 - nibble * 8.0) * env_e, 0.0, 0.0)
 			off_lift = 0.36 * env_e
 
+		"stretch_yawn":
+			# Morning wake-up / post-reading full-body stretch: arms reach high overhead + gentle arch + happy closed eyes!
+			use_off_arm = true
+			seated_ok = true
+			var env_sy := _s01(u / 0.28) if u < 0.28 else (1.0 - _s01((u - 0.76) / 0.24) if u > 0.76 else 1.0)
+			var wig := sin(clampf((u - 0.24) / 0.52, 0.0, 1.0) * PI * 2.0) * env_sy
+			torso_rot = Vector3(-11.0 * env_sy, wig * 5.0, wig * 3.5)
+			pelvis_y_v = 0.55 * env_sy
+			head_pitch = -10.0 * env_sy
+			head_roll = wig * 4.5
+			happy_blink = (u >= 0.18 and u <= 0.82)
+			hold_arm = Vector3(lerpf(-34.0, -146.0, env_sy), -sx * 8.0 * env_sy, sx * (24.0 + wig * 6.0) * env_sy)
+			hold_elbow = Vector3(-14.0 * env_sy, 0.0, 0.0)
+			hold_lift = 0.88 * env_sy
+			off_arm = Vector3(lerpf(0.0, -146.0, env_sy), sx * 8.0 * env_sy, -sx * (24.0 - wig * 6.0) * env_sy)
+			off_elbow = Vector3(-14.0 * env_sy, 0.0, 0.0)
+			off_lift = 0.88 * env_sy
+
+		"sip_drink":
+			# Cozy teacup / coffee / soup sip (seated or standing): raise cup smoothly to lips, close eyes happily, warm steam!
+			seated_ok = true
+			var env_sp := _s01(u / 0.26) if u < 0.26 else (1.0 - _s01((u - 0.74) / 0.26) if u > 0.74 else 1.0)
+			var sip_pulse := sin(clampf((u - 0.28) / 0.44, 0.0, 1.0) * PI) * env_sp
+			torso_rot = Vector3((-3.0 + sip_pulse * 4.0) * env_sp, 0.0, 0.0)
+			head_pitch = (7.0 + sip_pulse * 5.0) * env_sp
+			happy_blink = (u >= 0.28 and u <= 0.76)
+			hold_arm = Vector3(lerpf(-32.0, -76.0 - sip_pulse * 6.0, env_sp), -sx * 16.0 * env_sp, lerpf(sx * 16.0, -sx * 8.0, env_sp))
+			hold_elbow = Vector3(lerpf(-16.0, -52.0, env_sp), 0.0, 0.0)
+			hold_lift = 0.36 * env_sp
+			use_off_arm = true
+			off_arm = Vector3(-28.0 * env_sp, sx * 8.0 * env_sp, -sx * 12.0)
+			off_elbow = Vector3(-18.0 * env_sp, 0.0, 0.0)
+
+		"turn_page":
+			# Seated or standing book page-flip: dominant hand cradles open book while off-hand sweeps across spread + nod!
+			use_off_arm = true
+			seated_ok = true
+			reading_override = true
+			var env_tp := _s01(u / 0.20) if u < 0.20 else (1.0 - _s01((u - 0.80) / 0.20) if u > 0.80 else 1.0)
+			var sweep := clampf((u - 0.16) / 0.56, 0.0, 1.0)
+			var nod := sin(clampf((u - 0.58) / 0.34, 0.0, 1.0) * PI)
+			head_yaw = lerpf(-9.0, 9.0, _s01(sweep)) * env_tp
+			head_pitch = 8.0 * env_tp + nod * 7.0
+			hold_arm = Vector3(-54.0, -sx * 10.0, sx * 4.0)
+			hold_elbow = Vector3(-26.0, 0.0, 0.0)
+			off_arm = Vector3(-56.0 - sin(sweep * PI) * 14.0 * env_tp, lerpf(sx * 18.0, -sx * 8.0, _s01(sweep)) * env_tp + sx * 10.0 * (1.0 - env_tp), -sx * 4.0)
+			off_elbow = Vector3(-28.0 - sin(sweep * PI) * 12.0 * env_tp, 0.0, 0.0)
+			off_lift = 0.18 * sin(sweep * PI) * env_tp
+
+		"swing_legs":
+			# Playful chibi seated leg-dangle on benches & sofas: alternating kicking feet + cheerful head tilt!
+			seated_ok = true
+			seated_leg_swing = true
+			use_legs = true
+			var env_sl := sin(u * PI)
+			var kick := sin(u * TAU * 2.0) * env_sl
+			torso_rot = Vector3(-2.0 * env_sl, 0.0, kick * 3.5)
+			head_roll = kick * 5.5
+			happy_blink = (u >= 0.36 and u <= 0.66)
+			leg_hold_x = kick * 19.0
+			leg_off_x = -kick * 19.0
+
+		"doze_nod":
+			# Classic Nintendo sleepy head-droop ("catching Zs") followed by a sudden cute startle-awake snap!
+			seated_ok = true
+			if u < 0.68:
+				var w_d := _ease_in(u / 0.68)
+				torso_rot = Vector3(10.0 * w_d, 0.0, 2.5 * w_d)
+				head_pitch = 23.0 * w_d
+				head_roll = 4.0 * w_d
+				happy_blink = true
+				hold_arm = Vector3(-24.0, 0.0, sx * 14.0)
+				hold_elbow = Vector3(-12.0, 0.0, 0.0)
+			elif u < 0.84:
+				var w_s := _ease_out((u - 0.68) / 0.16)
+				torso_rot = Vector3(lerpf(10.0, -4.0, w_s), 0.0, 0.0)
+				pelvis_y_v = sin(w_s * PI) * 0.42
+				head_pitch = lerpf(23.0, -6.0, w_s)
+				head_yaw = sin(w_s * PI) * 9.0
+				happy_blink = false
+				hold_arm = Vector3(-38.0, 0.0, sx * 22.0)
+				hold_elbow = Vector3(-20.0, 0.0, 0.0)
+			else:
+				var w_r := _s01((u - 0.84) / 0.16)
+				torso_rot = Vector3(lerpf(-4.0, 0.0, w_r), 0.0, 0.0)
+				head_pitch = lerpf(-6.0, 0.0, w_r)
+
+		"hum_sway":
+			# Cheerful musical body sway + floating pixel notes (seated or standing, preserves held prop/umbrella!)
+			seated_ok = true
+			var env_hm := sin(u * PI)
+			var sw_h := sin(u * TAU * 2.0) * env_hm
+			torso_rot = Vector3(0.0, sw_h * 5.0, sw_h * 8.5)
+			pelvis_y_v = absf(sw_h) * 0.42
+			head_roll = -sw_h * 6.5
+			head_yaw = sw_h * 7.0
+			happy_blink = (u >= 0.24 and u <= 0.78)
+			if holding_umbrella:
+				preserve_umbrella_hold = true
+				use_off_arm = true
+				off_arm = Vector3(-18.0 * env_hm, 0.0, -sx * (20.0 + absf(sw_h) * 14.0))
+				off_elbow = Vector3(-16.0 * env_hm, 0.0, 0.0)
+			else:
+				hold_arm = Vector3(-30.0 - absf(sw_h) * 10.0, 0.0, sx * (20.0 + sw_h * 10.0))
+				hold_elbow = Vector3(-20.0, 0.0, 0.0)
+				use_off_arm = true
+				off_arm = Vector3(-26.0 - absf(sw_h) * 10.0, 0.0, -sx * (20.0 - sw_h * 10.0))
+				off_elbow = Vector3(-18.0, 0.0, 0.0)
+
+		"warm_hands":
+			# Cozy campfire / hearth hand-warming rub!
+			use_off_arm = true
+			var env_wh := _s01(u / 0.20) if u < 0.20 else (1.0 - _s01((u - 0.82) / 0.18) if u > 0.82 else 1.0)
+			var rub := sin(u * TAU * 3.0) * env_wh
+			torso_rot = Vector3(11.0 * env_wh, 0.0, rub * 2.0)
+			pelvis_y_v = -0.25 * env_wh
+			head_pitch = 8.0 * env_wh
+			happy_blink = (u >= 0.26 and u <= 0.80)
+			hold_arm = Vector3((-64.0 + rub * 7.0) * env_wh, -sx * 12.0 * env_wh, lerpf(sx * 14.0, -sx * 8.0, env_wh))
+			hold_elbow = Vector3(-26.0 * env_wh, 0.0, 0.0)
+			hold_lift = 0.26 * env_wh
+			off_arm = Vector3((-64.0 - rub * 7.0) * env_wh, sx * 12.0 * env_wh, lerpf(-sx * 14.0, sx * 8.0, env_wh))
+			off_elbow = Vector3(-26.0 * env_wh, 0.0, 0.0)
+			off_lift = 0.26 * env_wh
+
+		"admire_mirror":
+			# Vanity mirror / wardrobe check: free hand touches cheek, tilts head left & right, happy bounce!
+			var env_am := _s01(u / 0.18) if u < 0.18 else (1.0 - _s01((u - 0.84) / 0.16) if u > 0.84 else 1.0)
+			var tilt_m := sin(clampf((u - 0.14) / 0.56, 0.0, 1.0) * TAU) * env_am
+			var hop_m := sin(clampf((u - 0.66) / 0.22, 0.0, 1.0) * PI)
+			torso_rot = Vector3(-3.0 * env_am, tilt_m * 9.0, tilt_m * 4.0)
+			pelvis_y_v = hop_m * 0.52
+			head_yaw = tilt_m * 14.0
+			head_roll = tilt_m * 6.5
+			happy_blink = (u >= 0.64 and u <= 0.90)
+			var ch_arm := Vector3(-78.0 * env_am, -rsx * 16.0 * env_am, rsx * 12.0)
+			var ch_elb := Vector3(-52.0 * env_am, 0.0, 0.0)
+			if use_free_off_hand:
+				use_off_arm = true
+				off_arm = ch_arm
+				off_elbow = ch_elb
+				off_lift = 0.32 * env_am
+				if holding_umbrella:
+					preserve_umbrella_hold = true
+			else:
+				hold_arm = ch_arm
+				hold_elbow = ch_elb
+				hold_lift = 0.32 * env_am
+
+		"sketch_paint":
+			# Artist easel sketching: lean back to measure composition -> 3 expressive brush strokes!
+			use_off_arm = true
+			var env_sk := _s01(u / 0.16) if u < 0.16 else (1.0 - _s01((u - 0.86) / 0.14) if u > 0.86 else 1.0)
+			if u < 0.34:
+				var wm := _s01(u / 0.34)
+				torso_rot = Vector3(-7.0 * wm, sx * 8.0 * wm, 0.0)
+				head_roll = sx * 7.0 * wm
+				head_pitch = -4.0 * wm
+				hold_arm = Vector3(lerpf(-34.0, -82.0, wm), -sx * 8.0 * wm, sx * 16.0)
+				hold_elbow = Vector3(-18.0, 0.0, 0.0)
+				hold_lift = 0.36 * wm
+			else:
+				var dab_u := clampf((u - 0.34) / 0.52, 0.0, 1.0)
+				var dab := sin(dab_u * TAU * 2.5) * env_sk
+				torso_rot = Vector3(6.0 * env_sk, (-sx * 6.0 + dab * 6.0) * env_sk, 0.0)
+				head_pitch = 4.0 * env_sk
+				head_yaw = dab * 6.0
+				happy_blink = (u >= 0.62 and u <= 0.88)
+				hold_arm = Vector3((-70.0 + dab * 14.0) * env_sk, (-sx * 6.0 + cos(dab_u * TAU * 2.5) * 12.0) * env_sk, sx * 14.0)
+				hold_elbow = Vector3((-24.0 - dab * 10.0) * env_sk, 0.0, 0.0)
+				hold_lift = 0.32 * env_sk
+			off_arm = Vector3(-46.0 * env_sk, sx * 12.0 * env_sk, -sx * 14.0)
+			off_elbow = Vector3(-28.0 * env_sk, 0.0, 0.0)
+
+		"play_instrument":
+			# Upright piano / musical performance: alternating dancing hands + expressive body sway!
+			use_off_arm = true
+			var env_pi := _s01(u / 0.16) if u < 0.16 else (1.0 - _s01((u - 0.86) / 0.14) if u > 0.86 else 1.0)
+			var key_beat := sin(u * TAU * 4.0) * env_pi
+			var phrase_sw := sin(u * TAU * 1.5) * env_pi
+			torso_rot = Vector3(5.0 * env_pi, phrase_sw * 7.0, phrase_sw * 5.0)
+			pelvis_y_v = absf(phrase_sw) * 0.28
+			head_pitch = 6.0 * env_pi - absf(phrase_sw) * 4.0
+			head_roll = phrase_sw * 5.5
+			happy_blink = (u >= 0.32 and u <= 0.78)
+			hold_arm = Vector3((-60.0 + key_beat * 10.0) * env_pi, (-sx * 8.0 + phrase_sw * 10.0) * env_pi, sx * 10.0)
+			hold_elbow = Vector3((-28.0 - key_beat * 8.0) * env_pi, 0.0, 0.0)
+			hold_lift = 0.26 * env_pi
+			off_arm = Vector3((-60.0 - key_beat * 10.0) * env_pi, (sx * 8.0 + phrase_sw * 10.0) * env_pi, -sx * 10.0)
+			off_elbow = Vector3((-28.0 + key_beat * 8.0) * env_pi, 0.0, 0.0)
+			off_lift = 0.26 * env_pi
+
+		"sky_gaze_wish":
+			# Gazing up at starry night / shooting star wish, OR reaching free hand out from under rain umbrella!
+			var env_sg := _s01(u / 0.22) if u < 0.22 else (1.0 - _s01((u - 0.80) / 0.20) if u > 0.80 else 1.0)
+			torso_rot = Vector3(-6.0 * env_sg, 0.0, 0.0)
+			head_pitch = -18.0 * env_sg
+			happy_blink = (u >= 0.34 and u <= 0.78)
+			if holding_umbrella:
+				preserve_umbrella_hold = true
+				use_off_arm = true
+				off_arm = Vector3(-64.0 * env_sg, sx * 8.0 * env_sg, -sx * 18.0)
+				off_elbow = Vector3(-16.0 * env_sg, 0.0, 0.0)
+				off_lift = 0.28 * env_sg
+			else:
+				use_off_arm = true
+				hold_arm = Vector3(-66.0 * env_sg, -sx * 18.0 * env_sg, lerpf(sx * 14.0, -sx * 14.0, env_sg))
+				hold_elbow = Vector3(-44.0 * env_sg, 0.0, 0.0)
+				hold_lift = 0.30 * env_sg
+				off_arm = Vector3(-66.0 * env_sg, sx * 18.0 * env_sg, lerpf(-sx * 14.0, sx * 14.0, env_sg))
+				off_elbow = Vector3(-44.0 * env_sg, 0.0, 0.0)
+				off_lift = 0.30 * env_sg
+
 	return {
 		"torso_rot_deg": torso_rot,
 		"pelvis_y_v": pelvis_y_v,
@@ -953,6 +1220,9 @@ static func eval_rig_pose(
 		"head_roll_deg": head_roll,
 		"happy_blink": happy_blink,
 		"preserve_umbrella_hold": preserve_umbrella_hold,
+		"seated_ok": seated_ok,
+		"seated_leg_swing": seated_leg_swing,
+		"reading_override": reading_override,
 		"hold_arm_deg": hold_arm,
 		"hold_elbow_deg": hold_elbow,
 		"hold_lift": hold_lift,
@@ -981,7 +1251,7 @@ static func eval_tool_pose(kind: String, u_raw: float, arm_x_sign: float) -> Dic
 		elif u > 0.86:
 			tuck_s = _s01((u - 0.86) / 0.14)
 		return {"active": false, "tuck_scale": tuck_s}
-	if ONE_HAND_INTERACT_KINDS.has(k):
+	if ONE_HAND_INTERACT_KINDS.has(k) or MICRO_LIFE_PROP_KEEP_KINDS.has(k):
 		return {"active": false, "tuck_scale": 1.0}
 
 	var blend := 1.0
@@ -1447,6 +1717,74 @@ static func spawn_micro_fx(
 					"grav": -4.6,
 					"age": 0.0,
 					"life": 0.26,
+				})
+		"sip_drink":
+			var st_cols: Array[Color] = [Color("#FAF4E6"), Color("#EFE4CE"), Color("#FFF7E4")]
+			for i in range(3):
+				var lat := (float(i) - 1.0) * 0.14
+				var sp := MeshInstance3D.new()
+				sp.mesh = _make_voxel_cube_mesh(0.82 if i != 1 else 1.0, st_cols[i % st_cols.size()])
+				sp.material_override = mat
+				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				sp.position = origin_local + r * lat + Vector3(0.0, 0.08, 0.0)
+				fx_root.add_child(sp)
+				fx_pool.append({
+					"node": sp,
+					"vel": r * (lat * 0.45) + Vector3(0.0, 0.72 + float(i) * 0.14, 0.0),
+					"grav": -0.18,
+					"age": 0.0,
+					"life": 0.48,
+				})
+		"hum_sway", "play_instrument":
+			var mcols: Array[Color] = [Color("#E5816E"), Color("#EAC465"), Color("#68AEA8")]
+			for i in range(3):
+				var lat := (float(i) - 1.0) * 0.28
+				var sp := MeshInstance3D.new()
+				sp.mesh = _make_voxel_cube_mesh(1.05 if i == 1 else 0.88, mcols[i % mcols.size()])
+				sp.material_override = mat
+				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				sp.position = origin_local + r * lat + Vector3(0.0, 0.55, 0.0)
+				fx_root.add_child(sp)
+				fx_pool.append({
+					"node": sp,
+					"vel": r * (lat * 0.8) + Vector3(0.0, 0.95 + float(i % 2) * 0.22, 0.0),
+					"grav": -0.25,
+					"age": 0.0,
+					"life": 0.52,
+				})
+		"warm_hands":
+			var wcols: Array[Color] = [Color("#FFD272"), Color("#FFA454"), Color("#FFF1B5")]
+			for i in range(3):
+				var lat := (float(i) - 1.0) * 0.18
+				var sp := MeshInstance3D.new()
+				sp.mesh = _make_voxel_cube_mesh(0.86, wcols[i % wcols.size()])
+				sp.material_override = mat
+				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				sp.position = origin_local + r * lat + f * 0.18
+				fx_root.add_child(sp)
+				fx_pool.append({
+					"node": sp,
+					"vel": r * (lat * 0.5) + Vector3(0.0, 0.85 + float(i) * 0.12, 0.0),
+					"grav": -0.30,
+					"age": 0.0,
+					"life": 0.44,
+				})
+		"stretch_yawn", "admire_mirror", "sky_gaze_wish", "sketch_paint":
+			var acols: Array[Color] = [Color("#FFF1B5"), Color("#EAC465"), Color("#E5816E"), Color("#68AEA8")]
+			for i in range(4):
+				var ang := float(i) * TAU / 4.0 + 0.35
+				var sp := MeshInstance3D.new()
+				sp.mesh = _make_voxel_cube_mesh(0.92, acols[i % acols.size()])
+				sp.material_override = mat
+				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				sp.position = origin_local + Vector3(cos(ang) * 0.18, 0.32, sin(ang) * 0.18)
+				fx_root.add_child(sp)
+				fx_pool.append({
+					"node": sp,
+					"vel": Vector3(cos(ang) * 0.55, 0.82 + float(i % 2) * 0.18, sin(ang) * 0.55),
+					"grav": -0.95,
+					"age": 0.0,
+					"life": 0.42,
 				})
 
 

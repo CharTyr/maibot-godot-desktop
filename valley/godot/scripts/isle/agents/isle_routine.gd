@@ -83,25 +83,42 @@ func options(k: Node, targets: Array) -> Array:
 		choices.append({"kind": "fish", "value": 32 + work + (7 if rain else 0)})
 	if home:
 		var seat := {}
+		var seat_room := "main"
 		var shelf := {}
+		var shelf_room := "main"
 		var stove := {}
-		for item in k.home.rooms.main.items:
-			if k.db.item_has_tag(item.id, "seat"):
-				seat = item
-			if item.id == "furn_bookshelf":
-				shelf = item
-			if k.db.item_has_tag(item.id, "cooking"):
-				stove = item
+		var stove_room := "main"
+		var scan_rooms: Array[String] = ["main"]
+		for rid_v in k.home.get_unlocked_rooms():
+			var rid_s := String(rid_v)
+			if rid_s != "main" and not scan_rooms.has(rid_s):
+				scan_rooms.append(rid_s)
+		for rid in scan_rooms:
+			var r_dict: Dictionary = k.home.rooms.get(rid, {}) as Dictionary
+			var r_items: Array = r_dict.get("items", []) as Array
+			for item_v in r_items:
+				var item: Dictionary = item_v as Dictionary
+				var iid := String(item.get("id", ""))
+				if k.db.item_has_tag(iid, "seat") and (seat.is_empty() or rid == "main"):
+					seat = item
+					seat_room = rid
+				if iid == "furn_bookshelf" and (shelf.is_empty() or rid == "main"):
+					shelf = item
+					shelf_room = rid
+				if k.db.item_has_tag(iid, "cooking") and (stove.is_empty() or rid == "main"):
+					stove = item
+					stove_room = rid
 		if not stove.is_empty():
 			var recipe := House.recipe(k)
 			if not recipe.is_empty():
-				choices.append({"kind": "cook", "value": 86 + shelter, "uid": stove.uid, "recipe": recipe})
+				choices.append({"kind": "cook", "value": 86 + shelter, "uid": stove.uid, "room": stove_room, "recipe": recipe})
 		if not seat.is_empty():
-			choices.append({"kind": "sit", "value": 30 + shelter + (10 if life.energy < 55 else 0), "uid": seat.uid})
+			choices.append({"kind": "sit", "value": 30 + shelter + (10 if life.energy < 55 else 0), "uid": seat.uid, "room": seat_room})
 		if not shelf.is_empty() or not seat.is_empty():
-			choices.append({"kind": "read", "value": 37 + shelter, "uid": seat.uid if shelf.is_empty() else shelf.uid})
+			var use_shelf := not shelf.is_empty()
+			choices.append({"kind": "read", "value": 37 + shelter, "uid": shelf.uid if use_shelf else seat.uid, "room": shelf_room if use_shelf else seat_room})
 	var shop := 46 + (8 if rain else 0)
-	if hour >= 8 and hour < 21:
+	if hour >= 8 and hour < 21 and not bool(k.villagers.get("cabin_pending")):
 		choices.append({"kind": "shop", "value": shop})
 	choices.append({"kind": "view", "value": 45 + (10 if evening else 0) - (22 if rain else 0)})
 	choices.append({"kind": "stroll", "value": 34 - (16 if rain else 0)})
@@ -117,6 +134,8 @@ func options(k: Node, targets: Array) -> Array:
 		if (kind == "plant" or kind in Gathering.TASKS) and last.has(kind) and now - last[kind] < 86400:
 			continue
 		if kind in ["fish", "gather"] and last.has(kind) and now - last[kind] < (14400 if pressure == 0.0 else 7200):
+			continue
+		if kind in ["sit", "read"] and last.has(kind) and now - last[kind] < 9000:
 			continue
 		if kind == "harvest" and food >= 2 and pressure < 0.6:
 			continue

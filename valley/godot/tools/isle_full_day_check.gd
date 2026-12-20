@@ -45,6 +45,8 @@ func _run() -> void:
 	_pitch_near_spawn()
 	k._manage_cabin()
 	if not tent:
+		if k.villagers.cabin_pending:
+			k._do_place_partner_cabin(k.tile_map.get_plaza_cabin_cell(), false)
 		check(k.home.request_house_upgrade(k.onboarding, true, k.tile_map).ok, "house")
 		_place("furn_plush_sofa", 2, 2)
 		_place("furn_kitchen_stove", 6, 2)

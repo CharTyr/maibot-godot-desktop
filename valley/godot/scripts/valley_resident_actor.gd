@@ -225,6 +225,9 @@ var _item_transfer_arcs: Array[Dictionary] = []
 var last_tool_action_recorded: String = ""
 var last_item_arc_info: Dictionary = {}
 var _pinwheel_spin_rad: float = 0.0
+var _gaze_target_world: Vector3 = Vector3.INF
+var _gaze_ttl: float = 0.0
+var _gaze_happy_squint: bool = false
 
 
 func setup_resident(
@@ -980,6 +983,24 @@ func play_item_transfer_arc(
 	return true
 
 
+func look_at_curiosity(world_pos: Vector3, duration_s: float = 3.2, happy_squint: bool = false) -> void:
+	if not world_pos.is_finite():
+		return
+	_gaze_target_world = world_pos
+	_gaze_ttl = maxf(0.25, duration_s)
+	_gaze_happy_squint = happy_squint
+
+
+func clear_curiosity_gaze() -> void:
+	_gaze_target_world = Vector3.INF
+	_gaze_ttl = 0.0
+	_gaze_happy_squint = false
+
+
+func has_curiosity_gaze() -> bool:
+	return _gaze_ttl > 0.0 and _gaze_target_world.is_finite()
+
+
 func is_tool_action_active() -> bool:
 	return not _tool_action_kind.is_empty() and _tool_action_t < _tool_action_dur
 
@@ -1110,7 +1131,7 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 		if stage_want > _tool_action_fx_stage:
 			_tool_action_fx_stage = stage_want
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "water_can", _resolve_tool_fx_local_origin(), fwd_v, nf)
-	elif _tool_action_kind in ["shake_tree", "craft_work", "cook_stir", "eat_item"]:
+	elif _tool_action_kind in ["shake_tree", "craft_work", "cook_stir", "eat_item", "sip_drink", "hum_sway", "warm_hands", "play_instrument", "sketch_paint"]:
 		var stage_multi := 0
 		if u >= 0.18 and u <= 0.80:
 			stage_multi = 1 + int(floor((u - 0.18) / 0.21))
@@ -1130,7 +1151,7 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 		if u >= trigger_u and _tool_action_fx_stage == 0:
 			_tool_action_fx_stage = 1
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
-	elif _tool_action_kind in ["pickup_ground", "pluck_harvest", "pickup_surface", "place_item", "drop_item", "interact_touch", "present_item"]:
+	elif _tool_action_kind in ["pickup_ground", "pluck_harvest", "pickup_surface", "place_item", "drop_item", "interact_touch", "present_item", "stretch_yawn", "admire_mirror", "sky_gaze_wish"]:
 		var trig_b := 0.45 if _tool_action_kind == "pluck_harvest" else (0.42 if _tool_action_kind in ["place_item", "drop_item"] else 0.32)
 		if u >= trig_b and _tool_action_fx_stage == 0 and DisplayServer.get_name() != "headless":
 			_tool_action_fx_stage = 1
@@ -1627,6 +1648,12 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 			if state == State.SITTING:
 				offset.y = -0.45
 			prop_socket.transform = Transform3D(umbrella_basis, umbrella_basis * offset + sprite_mi.position)
+		elif is_tool_action_active() and _tool_action_kind == "sip_drink" and equipped_prop_id in ["tea_cup", "coffee_cup", "soup_bowl", "stew_bowl", "croissant", "pastry"] and voxel_rig != null:
+			var hand_sip_xf := voxel_rig.get_hand_grip_transform(prop_hand_side)
+			var rig_yaw_sip := voxel_rig.rotation.y
+			var cup_basis := Basis(Vector3.UP, rig_yaw_sip) * Basis(Vector3.RIGHT, deg_to_rad(-16.0))
+			prop_socket.scale = Vector3.ONE
+			prop_socket.transform = Transform3D(cup_basis, hand_sip_xf.origin + Vector3(0.0, -0.10, 0.0))
 		elif equipped_prop_id == "book" and _uses_sitting_pose() and (active_activity_posture == "reading" or is_getting_up()):
 			if voxel_rig != null:
 				# Lock the 3D open book cleanly between the seated voxel reader's two cradling hands with zero torso/leg/sofa occlusion!
@@ -2557,6 +2584,11 @@ func _process(delta: float) -> void:
 		_forced_blink_timer = maxf(0.0, _forced_blink_timer - delta)
 	if state == State.STANDING and _standing_facing_ttl > 0.0:
 		_standing_facing_ttl = maxf(0.0, _standing_facing_ttl - delta)
+	if _gaze_ttl > 0.0:
+		_gaze_ttl = maxf(0.0, _gaze_ttl - delta)
+		if _gaze_ttl <= 0.0:
+			_gaze_target_world = Vector3.INF
+			_gaze_happy_squint = false
 
 	if not active_bubble_info.is_empty() and not _bubble_permanent:
 		_bubble_ttl -= delta
@@ -2872,6 +2904,20 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	var hold_k_now := 0 if prop_hand_side >= 0 else 1
 	var has_handheld_prop := not equipped_prop_id.is_empty() and equipped_prop_node != null and is_instance_valid(equipped_prop_node)
 	var is_holding_umb := equipped_prop_id in ["umbrella", "rain_umbrella"]
+	var gaze_yaw_d := 0.0
+	var gaze_pitch_d := 0.0
+	if _gaze_ttl > 0.0 and _gaze_target_world.is_finite() and not resting_on_bed and not moving_flag and _fishing_phase.is_empty():
+		var head_orig: Vector3 = (global_position if is_inside_tree() else current_anchor_pos) + Vector3(0.0, 1.25 if seated else 1.55, 0.0)
+		var to_g := _gaze_target_world - head_orig
+		var dist_g_xz := Vector2(to_g.x, to_g.z).length()
+		if dist_g_xz > 0.18:
+			var world_g_yaw := atan2(to_g.x, to_g.z)
+			var diff_g_yaw := rad_to_deg(angle_difference(yaw_rad, world_g_yaw))
+			if absf(diff_g_yaw) <= 105.0:
+				gaze_yaw_d = clampf(diff_g_yaw * 0.55, -24.0, 24.0)
+				gaze_pitch_d = clampf(-rad_to_deg(atan2(to_g.y, maxf(0.45, dist_g_xz))) * 0.52, -18.0, 15.0)
+				if _gaze_happy_squint and fposmod(_anim_time + blink_offset, 2.8) < 0.75:
+					blink_now = true
 	var tool_act_rig: Dictionary = {}
 	if is_tool_action_active():
 		var u_act := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
@@ -2899,6 +2945,8 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 		"greet_weight": greet_w,
 		"yaw_rad": yaw_rad,
 		"profile_head_yaw_deg": profile_head_yaw,
+		"gaze_yaw_deg": gaze_yaw_d,
+		"gaze_pitch_deg": gaze_pitch_d,
 		"instant": instant,
 	})
 	if _voxel_occlusion_enabled:
@@ -2906,7 +2954,7 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	if equipped_prop_node != null and is_instance_valid(equipped_prop_node):
 		if equipped_prop_node.has_meta("voxel_tool_3d"):
 			_sync_voxel_tool_attachment(0.0)
-		elif reading_book:
+		elif reading_book or (is_tool_action_active() and _tool_action_kind == "sip_drink"):
 			_sync_attachments_transform(0.0)
 
 

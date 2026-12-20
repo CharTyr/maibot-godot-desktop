@@ -9,6 +9,8 @@ const House = preload("res://scripts/isle/agents/isle_housekeeping.gd")
 const Gathering = preload("res://scripts/isle/agents/isle_resource_gathering.gd")
 const Routine = preload("res://scripts/isle/agents/isle_routine.gd")
 const CabinUi = preload("res://scripts/isle/ui/isle_cabin_ui.gd")
+const Seating = preload("res://scripts/isle/world/isle_seating.gd")
+const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const IDLE_SECONDS := 45.0
 const CAN := "tool_flimsy_watering_can"
 var idle := 0.0
@@ -36,6 +38,23 @@ var plan := {}
 var outcomes := []
 var pending := {}
 var travel_phase := "walking"
+# Pure-runtime Nintendo micro-theatre state (never serialized, never consumes routine.rng!)
+var micro_prop := ""
+var _micro_rng: RandomNumberGenerator = null
+var _micro_cd := 5.2
+var _gaze_cd := 2.2
+var _idle_act_cd := 16.0
+var _idle_wish_cd := 26.0
+var _indoor_roam_cd := 20.0
+var _shop_hop_cd := 19.0
+var _shop_resume_rem := 0.0
+var _vignette_done_this_visit := false
+var _vignette_kind := ""
+var _vignette_item_id := ""
+var _stroll_context := ""
+var _stroll_focus := Vector3.INF
+var _pending_wave_rem := 0.0
+var _pending_wave_pos := Vector3.ZERO
 
 
 func status() -> Dictionary:
@@ -127,6 +146,7 @@ func local(k: Node) -> bool:
 
 func interrupt(k: Node, player := false) -> void:
 	_end_plan("interrupted")
+	_clear_micro_runtime(k)
 	if not activity.is_empty() or not book_source.is_empty():
 		_finish_activity(k, true)
 	if indoors or walking_to_bed:
@@ -146,6 +166,7 @@ func interrupt(k: Node, player := false) -> void:
 	idle = 0.0
 	if player:
 		player_hold = 1.0
+		k._sync_player_handheld_prop()
 		if k.villagers.manager_only and k.villagers.life.mode != "awake":
 			request_rest(k, "awake")
 
@@ -153,7 +174,7 @@ func interrupt(k: Node, player := false) -> void:
 func blocked(k: Node, waking := false) -> bool:
 	return k.onboarding.phase != "active" or k.ui_root == null or k.ui_root.is_input_blocked() \
 		or k.mystery_tour.is_active or k.swim_state.is_in_water() or k.terraforming.helmet_on \
-		or (not waking and k.player_actor.is_seated_or_seating() and activity not in ["read", "sit"]) or player_hold > 0.0
+		or (not waking and k.player_actor.is_seated_or_seating() and activity not in ["read", "sit", "stroll", "vignette"]) or player_hold > 0.0
 
 
 func busy(k: Node, allow_indoor_needs := false) -> bool:
@@ -181,6 +202,7 @@ func resume(k: Node) -> void:
 
 func _show_rest(k: Node) -> void:
 	var mode: String = k.villagers.life.mode
+	var was_napping: bool = String(k.player_actor.active_activity_posture) == "napping" or bool(k.player_actor.get_meta("resting_on_bed", false))
 	var on_bed: bool = mode != "awake" and k._indoor_seated and k.villagers.life.home_rest
 	k.player_actor.set_meta("resting_on_bed", on_bed)
 	if mode == "awake":
@@ -189,7 +211,12 @@ func _show_rest(k: Node) -> void:
 		k.player_actor.clear_pixel_bubble()
 		wake_grace = 180.0
 		idle = 0.0
+		if was_napping and local(k) and player_hold <= 0.0:
+			k.player_actor.play_tool_action("stretch_yawn")
+			k.player_actor.show_pixel_bubble("happy", "", 2.2)
 	else:
+		micro_prop = ""
+		k.player_actor.clear_curiosity_gaze()
 		k.player_actor.set_activity_posture("napping")
 		k.player_actor.show_pixel_bubble("sleep", "", 10.0)
 		rest_bubble = 9.5
@@ -277,6 +304,10 @@ func tick(k: Node, delta: float) -> void:
 			interrupt(k)
 			return
 		remaining -= delta
+		if remaining > 0.0 and local(k):
+			_tick_active_micro_theatre(k, delta)
+			if activity.is_empty() or walking:
+				return
 		if remaining <= 0 and activity == "take_book" and life.fullness > Life.HUNGRY and life.energy > Life.TIRED:
 			activity = ""
 			_read_nearby(k)
@@ -319,6 +350,10 @@ func tick(k: Node, delta: float) -> void:
 			return
 		_end_plan("failed", "path_stopped")
 	walking = false
+	if local(k):
+		_tick_idle_micro_life(k, delta, inside)
+		if walking or not activity.is_empty():
+			return
 	idle += delta
 	if idle < IDLE_SECONDS or not local(k):
 		return
@@ -333,6 +368,8 @@ func tick(k: Node, delta: float) -> void:
 			_find_bed(k, "sleep" if night else "rest")
 		elif tired or life.fullness <= Life.HUNGRY:
 			k.exit_interior()
+		elif k.interior_stage.site_id == "home:player" and not resume_after_rest and delta < 0.5:
+			_try_start_room_vignette(k, false)
 		return
 	if tired:
 		_go_home(k, "sleep" if night else "rest")
@@ -485,8 +522,21 @@ func _launch(k: Node, option: Dictionary) -> bool:
 
 
 func _outdoors(k: Node, kind: String) -> bool:
+	_stroll_context = ""
+	_stroll_focus = Vector3.INF
 	var here: Vector2i = k.get_player_cell()
 	var first := routine.rng.randi_range(0, 7)
+	if kind == "stroll" and local(k):
+		var scenic := _pick_scenic_stroll_destination(k)
+		if not scenic.is_empty():
+			var sc_action: Dictionary = {"pause": "stroll"}
+			if scenic.has("bench_seat"):
+				sc_action["bench_seat"] = scenic["bench_seat"]
+			if scenic.has("context"):
+				sc_action["stroll_context"] = scenic["context"]
+				sc_action["stroll_focus"] = scenic["face"]
+			if _walk(k, scenic["stand"] as Vector3, scenic["face"] as Vector3, sc_action):
+				return true
 	for r in range(1, 15):
 		for i in 8:
 			var dir := Vector2.RIGHT.rotated((first + i) * PI / 4.0)
@@ -507,6 +557,8 @@ func _outdoors(k: Node, kind: String) -> bool:
 
 
 func _enter(k: Node, option: Dictionary) -> void:
+	_vignette_done_this_visit = false
+	_shop_resume_rem = 0.0
 	if option.kind == "shop":
 		CabinUi.enter(k)
 		if not k.interior_stage.is_active or k.interior_stage.site_id != Cabin.SITE:
@@ -517,7 +569,7 @@ func _enter(k: Node, option: Dictionary) -> void:
 	elif not k.enter_player_home().ok:
 		_end_plan("failed")
 		return
-	if option.kind in AT_HOME:
+	if option.kind in AT_HOME or (option.kind == "cook" and String(option.get("room", "main")) != k.interior_stage.room_id):
 		_browse(k, option)
 		return
 	if option.kind == "tidy":
@@ -535,7 +587,8 @@ func _enter(k: Node, option: Dictionary) -> void:
 func _browse(k: Node, option: Dictionary) -> void:
 	var stage = k.interior_stage
 	# Leave through the main room, then continue the same plan on the outdoor map.
-	var destination := Cabin.SITE if option.kind == "shop" else ("home:player" if option.kind in AT_HOME else "outdoors")
+	var home_dest: bool = option.kind in AT_HOME or option.kind in ["cook", "vignette"]
+	var destination := Cabin.SITE if option.kind == "shop" else ("home:player" if home_dest else "outdoors")
 	var leaving: bool = stage.site_id != destination
 	var room: String = "main" if leaving else option.get("room", stage.room_id)
 	if leaving and stage.room_id == "main":
@@ -549,7 +602,7 @@ func _browse(k: Node, option: Dictionary) -> void:
 			indoors = false
 		_end_plan("failed", "unreachable_exit")
 		return
-	if not leaving:
+	if not leaving and not plan.is_empty():
 		plan["room"] = room
 	if stage.room_id != room:
 		var next: String = room if stage.room_id == "main" else "main"
@@ -572,7 +625,7 @@ func _browse(k: Node, option: Dictionary) -> void:
 		activity = "decorate"
 		remaining = 600.0
 		return
-	elif option.kind in AT_HOME:
+	elif home_dest:
 		if _walk_furniture(k, option):
 			return
 		_end_plan("failed", "unreachable_furniture")
@@ -590,6 +643,13 @@ func _browse(k: Node, option: Dictionary) -> void:
 	leave_home = true
 
 
+func _furniture_max_reach(k: Node, entry: Dictionary, for_arrival := false) -> float:
+	var iid := String(entry.get("id", ""))
+	if k.db != null and (k.db.item_has_tag(iid, "seat") or k.db.item_has_tag(iid, "bed")):
+		return 4.45 if for_arrival else 4.25
+	return 3.45 if for_arrival else 3.25
+
+
 func _walk_furniture(k: Node, option: Dictionary) -> bool:
 	var entry: Dictionary = k.interior_stage.get_furniture_entry(option.uid)
 	if not entry.has("world_pos"):
@@ -598,7 +658,7 @@ func _walk_furniture(k: Node, option: Dictionary) -> bool:
 	var stand: Vector3 = k.interior_stage.walk.clamp_to_nearest_walkable(entry.world_pos + offset)
 	if option.kind in ["rest", "sleep"] or (option.kind in ["read", "sit"] and k.db.item_has_tag(entry.id, "seat")):
 		stand = k._seat_approach(entry, k.player_actor.current_anchor_pos)
-	if stand.distance_to(entry.world_pos) > 3.0:
+	if stand.distance_to(entry.world_pos) > _furniture_max_reach(k, entry, false):
 		return false
 	indoors = true
 	travel_phase = "return_book" if option.kind == "return_book" else ("find_seat" if not book_source.is_empty() else "approach")
@@ -640,8 +700,11 @@ func _tidy(k: Node) -> bool:
 func _at_furniture(k: Node, option: Dictionary) -> void:
 	var entry: Dictionary = k.interior_stage.get_furniture_entry(option.uid)
 	var shop: bool = option.kind == "shop"
-	if k.interior_stage.site_id != (Cabin.SITE if shop else "home:player") or not entry.has("world_pos") or k.player_actor.current_anchor_pos.distance_to(entry.world_pos) > 3.2:
+	if k.interior_stage.site_id != (Cabin.SITE if shop else "home:player") or not entry.has("world_pos") or k.player_actor.current_anchor_pos.distance_to(entry.world_pos) > _furniture_max_reach(k, entry, true):
 		_finish_activity(k, true)
+		return
+	if option.kind == "vignette":
+		_begin_room_vignette_at(k, entry, option)
 		return
 	if option.kind in ["rest", "sleep"]:
 		var result := request_rest(k, option.kind, true, option.uid)
@@ -678,6 +741,16 @@ func _at_furniture(k: Node, option: Dictionary) -> void:
 		k._play_world_foley("cook_chime")
 		k.ui_root.refresh_all_views()
 		return
+	if shop and _shop_resume_rem > 0.0:
+		activity = "shop"
+		remaining = _shop_resume_rem
+		_shop_resume_rem = 0.0
+		_shop_hop_cd = _rng_micro(k).randf_range(18.0, 26.0)
+		k.player_actor.look_at_curiosity((entry.world_pos as Vector3) + Vector3(0.0, 0.55, 0.0), 3.4, false)
+		k.player_actor.play_tool_action("interact_touch", entry.world_pos as Vector3)
+		var sh_em := "sparkle" if _rng_micro(k).randf() < 0.55 else "question"
+		k.player_actor.show_pixel_bubble(sh_em, "", 2.4)
+		return
 	if not shop:
 		if not k.db.item_has_tag(entry.id, "seat"):
 			_finish_activity(k, true)
@@ -709,19 +782,42 @@ func _pause(k: Node, kind: String, item := "") -> void:
 	# Let an offline resident linger by the water without scheduling extra trips.
 	if kind == "view" and local(k):
 		remaining = maxf(remaining, 15 * 60.0)
+	_micro_cd = _rng_micro(k).randf_range(3.6, 6.8)
+	_shop_hop_cd = _rng_micro(k).randf_range(18.0, 26.0)
+	if kind == "sit" and local(k):
+		var hr_sit := int(k.clock.get_datetime().get("hour", 14))
+		micro_prop = "tea_cup" if (hr_sit >= 16 or hr_sit < 9 or k.is_currently_raining()) else "coffee_cup"
+		k._sync_player_handheld_prop()
 	if kind == "read":
 		k._sync_player_handheld_prop()
 	if k._indoor_seated and kind == "read":
 		k.player_actor.set_activity_posture("reading")
+	if kind == "shop" and local(k):
+		k.player_actor.play_tool_action("interact_touch")
 	var icon: String = {"read":"book", "sit":"tea", "stroll":"leaf", "view":"sun", "shop":"shop"}[kind]
+	if kind == "stroll" and _stroll_context == "campfire":
+		icon = "fire"
+	elif kind == "stroll" and _stroll_context == "flower":
+		icon = "flower"
+	elif kind == "stroll" and k._outdoor_seated:
+		icon = "tea"
 	k.player_actor.show_pixel_bubble(icon, "", 3.0)
 
 
 func _finish_activity(k: Node, interrupted := false) -> void:
+	var finished_kind := activity
+	var was_auto_visit := not plan.is_empty()
 	var return_book: bool = not interrupted and activity == "read" and not book_source.is_empty() and k._indoor_seated
 	activity = ""
 	remaining = 0
 	idle = 0
+	micro_prop = ""
+	_vignette_kind = ""
+	_vignette_item_id = ""
+	_stroll_context = ""
+	_stroll_focus = Vector3.INF
+	_shop_resume_rem = 0.0
+	k.player_actor.clear_curiosity_gaze()
 	k.player_actor.clear_activity_posture()
 	k.player_actor.clear_pixel_bubble()
 	k._stand_up_if_seated(false)
@@ -729,13 +825,18 @@ func _finish_activity(k: Node, interrupted := false) -> void:
 		if _walk_furniture(k, {"kind": "return_book", "uid": book_source}):
 			return
 		interrupted = true
+	if not interrupted and finished_kind == "sit" and local(k) and k.interior_stage.is_active and k.interior_stage.site_id == "home:player" and not _vignette_done_this_visit:
+		var life: Life = k.villagers.life
+		if life.fullness > Life.HUNGRY and life.energy > Life.TIRED:
+			if _try_start_room_vignette(k, true):
+				return
 	if interrupted:
 		_end_plan("failed", "interaction_failed")
 	else:
 		_end_plan("done")
 	book_source = ""
 	k._sync_player_handheld_prop()
-	leave_home = k.interior_stage.is_active
+	leave_home = k.interior_stage.is_active and (was_auto_visit or finished_kind != "vignette")
 
 
 func _go_home(k: Node, mode: String) -> void:
@@ -992,7 +1093,23 @@ func arrive(k: Node, action: Dictionary) -> void:
 			request_rest(k, action.rest, true)
 		return
 	if action.has("pause"):
+		if action.has("stroll_context"):
+			_stroll_context = String(action["stroll_context"])
+			_stroll_focus = action.get("stroll_focus", Vector3.INF) as Vector3
+		if action.has("bench_seat") and local(k):
+			var bseat: Dictionary = action["bench_seat"] as Dictionary
+			var b_sock := String(bseat.get("socket_uid", ""))
+			if not b_sock.is_empty() and (k.autonomy == null or not k.autonomy.is_socket_occupied(b_sock)):
+				k._take_seat(bseat, false)
+				var hr_b := int(k.clock.get_datetime().get("hour", 14))
+				micro_prop = "tea_cup" if (hr_b >= 16 or hr_b < 9) else "coffee_cup"
 		_pause(k, action.pause)
+		if not micro_prop.is_empty():
+			k._sync_player_handheld_prop()
+		if _stroll_context == "campfire" and _stroll_focus.is_finite():
+			k.player_actor.play_tool_action("warm_hands", _stroll_focus)
+		elif _stroll_context == "flower" and _stroll_focus.is_finite():
+			k.player_actor.play_tool_action("interact_touch", _stroll_focus)
 		return
 	if action.has("water"):
 		start_cast(k, action.water, true)
@@ -1264,3 +1381,495 @@ func _tick_cast(k: Node, delta: float) -> void:
 		if k.world_props != null:
 			k.world_props.sync_living_critters_and_sky(k.fishing, k.bugs, null, k.player_actor)
 		k.ui_root.refresh_all_views()
+
+
+# =============================================================================
+# Nintendo-Style Offline Micro-Theatre (Zero routine.rng or journal side effects)
+# =============================================================================
+
+func _rng_micro(k: Node) -> RandomNumberGenerator:
+	if _micro_rng == null:
+		_micro_rng = RandomNumberGenerator.new()
+		var sd := int(k.session.world_seed) if (k != null and k.session != null) else 20260404
+		var ts := int(k.clock.get_effective_utc_sec()) if (k != null and k.clock != null) else 1
+		_micro_rng.seed = int((sd * 1103515245 + ts * 12345 + 0x5A17) & 0x7FFFFFFF)
+	return _micro_rng
+
+
+func _clear_micro_runtime(k: Node) -> void:
+	micro_prop = ""
+	_vignette_kind = ""
+	_vignette_item_id = ""
+	_stroll_context = ""
+	_stroll_focus = Vector3.INF
+	_shop_resume_rem = 0.0
+	_pending_wave_rem = 0.0
+	if k != null and k.player_actor != null:
+		k.player_actor.clear_curiosity_gaze()
+
+
+func notify_partner_wave(k: Node, partner_pos: Vector3) -> void:
+	if k == null or not local(k) or blocked(k) or angling or k.villagers.life.mode != "awake":
+		return
+	_pending_wave_rem = 0.34
+	_pending_wave_pos = partner_pos
+
+
+func _process_pending_partner_wave(k: Node, delta: float) -> void:
+	if _pending_wave_rem <= 0.0:
+		return
+	_pending_wave_rem -= delta
+	if _pending_wave_rem > 0.0:
+		return
+	if not local(k) or blocked(k) or angling or k.player_actor == null:
+		return
+	k.player_actor.look_at_curiosity(_pending_wave_pos + Vector3(0.0, 0.95, 0.0), 2.8, true)
+	if not k.player_actor.is_seated_or_seating() and not walking and not k.player_controller.is_moving():
+		k.player_actor.face_towards_world_pos(_pending_wave_pos, 4.2)
+		k.player_actor.trigger_greet_hop()
+	var reply_icons: Array[String] = ["happy", "heart", "music", "sparkle"]
+	var r := _rng_micro(k)
+	k.player_actor.show_pixel_bubble(reply_icons[r.randi_range(0, reply_icons.size() - 1)], "", 2.4)
+
+
+func _tick_active_micro_theatre(k: Node, delta: float) -> void:
+	_process_pending_partner_wave(k, delta)
+	if k.player_actor == null or k.player_actor.is_tool_action_active():
+		return
+	var r := _rng_micro(k)
+	if activity == "shop" and delta < 0.5 and k.interior_stage.is_active and k.interior_stage.site_id == Cabin.SITE:
+		_shop_hop_cd -= delta
+		if _shop_hop_cd <= 0.0 and remaining > 16.0:
+			_shop_hop_cd = r.randf_range(18.0, 26.0)
+			var displays: Array = k.interior_stage.get_room_items().filter(func(it): return String(it.get("uid", "")) != "counter" and not bool(it.get("decor", false)))
+			if displays.size() >= 2:
+				var start_i := r.randi_range(0, displays.size() - 1)
+				for off in displays.size():
+					var cand: Dictionary = displays[(start_i + off) % displays.size()]
+					var e: Dictionary = k.interior_stage.get_furniture_entry(String(cand.get("uid", "")))
+					if e.has("world_pos") and k.player_actor.current_anchor_pos.distance_to(e.world_pos as Vector3) > 1.35:
+						_shop_resume_rem = remaining
+						activity = ""
+						if _walk_furniture(k, {"kind": "shop", "uid": String(cand.get("uid", ""))}):
+							return
+						activity = "shop"
+						_shop_resume_rem = 0.0
+	_micro_cd -= delta
+	if _micro_cd > 0.0:
+		return
+	var hour: int = int(k.clock.get_datetime().get("hour", 12))
+	match activity:
+		"read":
+			_micro_cd = r.randf_range(6.8, 12.2)
+			var roll := r.randf()
+			if roll < 0.56:
+				k.player_actor.play_tool_action("turn_page")
+				if r.randf() < 0.36:
+					var b_icons: Array[String] = ["book", "question", "sparkle", "happy"]
+					k.player_actor.show_pixel_bubble(b_icons[r.randi_range(0, b_icons.size() - 1)], "", 2.1)
+			elif k._indoor_seated and roll < 0.86:
+				k.player_actor.play_tool_action("swing_legs")
+			else:
+				var focus := _scan_curiosity_target(k)
+				if focus.is_finite():
+					k.player_actor.look_at_curiosity(focus, 2.8, false)
+		"sit":
+			_micro_cd = r.randf_range(6.5, 11.8)
+			var roll_s := r.randf()
+			if not micro_prop.is_empty() and roll_s < 0.44:
+				k.player_actor.play_tool_action("sip_drink")
+				if r.randf() < 0.35:
+					k.player_actor.show_pixel_bubble("coffee", "", 2.1)
+			elif roll_s < 0.76:
+				k.player_actor.play_tool_action("swing_legs")
+			elif (hour >= 15 or hour < 7 or k.villagers.life.energy < 58.0) and roll_s < 0.92:
+				k.player_actor.play_tool_action("doze_nod")
+				k.player_actor.show_pixel_bubble("sleep", "", 1.9)
+			else:
+				var s_focus := _scan_curiosity_target(k)
+				if s_focus.is_finite():
+					k.player_actor.look_at_curiosity(s_focus, 3.0, true)
+		"vignette":
+			_micro_cd = r.randf_range(4.6, 7.2)
+			_replay_vignette_beat(k)
+		"view":
+			_micro_cd = r.randf_range(6.4, 11.5)
+			var v_focus := _scan_curiosity_target(k)
+			if v_focus.is_finite():
+				k.player_actor.look_at_curiosity(v_focus, 3.4, false)
+			if k.is_currently_raining():
+				k.player_actor.play_tool_action("sky_gaze_wish")
+				if r.randf() < 0.42:
+					k.player_actor.show_pixel_bubble("leaf", "", 2.4)
+			elif hour >= 19 or hour < 5:
+				k.player_actor.play_tool_action("sky_gaze_wish")
+				if r.randf() < 0.48:
+					k.player_actor.show_pixel_bubble("star", "", 2.6)
+			elif r.randf() < 0.62:
+				k.player_actor.play_tool_action("hum_sway")
+			else:
+				k.player_actor.play_tool_action("stretch_yawn")
+		"stroll":
+			_micro_cd = r.randf_range(5.8, 10.2)
+			if k._outdoor_seated:
+				var mate_p := _find_adjacent_bench_partner_pos(k)
+				if mate_p.is_finite() and r.randf() < 0.55:
+					k.player_actor.look_at_curiosity(mate_p + Vector3(0.0, 0.95, 0.0), 2.8, true)
+					var duet_em: Array[String] = ["heart", "music", "coffee", "happy"]
+					k.player_actor.show_pixel_bubble(duet_em[r.randi_range(0, duet_em.size() - 1)], "", 2.3)
+				if not micro_prop.is_empty() and r.randf() < 0.48:
+					k.player_actor.play_tool_action("sip_drink")
+				else:
+					k.player_actor.play_tool_action("swing_legs")
+			elif _stroll_context == "campfire" and _stroll_focus.is_finite():
+				k.player_actor.play_tool_action("warm_hands", _stroll_focus)
+				if r.randf() < 0.40:
+					k.player_actor.show_pixel_bubble("fire", "", 2.2)
+			elif _stroll_context == "flower" and _stroll_focus.is_finite() and r.randf() < 0.55:
+				k.player_actor.look_at_curiosity(_stroll_focus + Vector3(0.0, 0.25, 0.0), 2.8, true)
+				k.player_actor.play_tool_action("interact_touch", _stroll_focus)
+				k.player_actor.show_pixel_bubble("flower", "", 2.2)
+			else:
+				var st_focus := _scan_curiosity_target(k)
+				if st_focus.is_finite():
+					k.player_actor.look_at_curiosity(st_focus, 2.8, false)
+				if k.is_currently_raining() or hour >= 19 or hour < 5:
+					k.player_actor.play_tool_action("sky_gaze_wish")
+				else:
+					k.player_actor.play_tool_action("hum_sway")
+		"shop":
+			_micro_cd = r.randf_range(6.2, 10.5)
+			var sh_focus := _scan_curiosity_target(k)
+			if sh_focus.is_finite():
+				k.player_actor.look_at_curiosity(sh_focus, 2.8, true)
+			if r.randf() < 0.5:
+				k.player_actor.play_tool_action("hum_sway")
+			else:
+				k.player_actor.show_pixel_bubble("happy" if r.randf() < 0.5 else "sparkle", "", 2.0)
+
+
+func _tick_idle_micro_life(k: Node, delta: float, inside: bool) -> void:
+	_process_pending_partner_wave(k, delta)
+	if delta >= 0.5 or k.player_actor == null or blocked(k) or angling:
+		return
+	var r := _rng_micro(k)
+	_gaze_cd -= delta
+	if _gaze_cd <= 0.0:
+		_gaze_cd = r.randf_range(3.4, 6.2)
+		var focus := _scan_curiosity_target(k)
+		if focus.is_finite():
+			var near_partner := _is_partner_near_pos(k, focus, 0.9)
+			k.player_actor.look_at_curiosity(focus, r.randf_range(2.2, 3.6), near_partner)
+	if inside and k.interior_stage.site_id == "home:player" and not resume_after_rest:
+		_indoor_roam_cd -= delta
+		if _indoor_roam_cd <= 0.0:
+			_indoor_roam_cd = r.randf_range(20.0, 30.0)
+			if _try_start_room_vignette(k, false):
+				return
+	_idle_wish_cd -= delta
+	if _idle_wish_cd <= 0.0:
+		_idle_wish_cd = r.randf_range(27.0, 38.0)
+		var hr_w := int(k.clock.get_datetime().get("hour", 12))
+		var w_pool: Array[String] = ["wish:flower", "wish:seat", "wish:soup", "wish:star"]
+		if k.is_currently_raining():
+			w_pool = ["wish:soup", "wish:fire", "wish:lamp", "wish:seat"]
+		elif hr_w >= 18 or hr_w < 6:
+			w_pool = ["wish:star", "wish:lamp", "wish:fire", "wish:soup"]
+		elif k._find_tool_slot_by_kind("rod") >= 0:
+			w_pool = ["wish:fish", "wish:flower", "wish:soup", "wish:star"]
+		k.player_actor.show_pixel_bubble(w_pool[r.randi_range(0, w_pool.size() - 1)], "", 4.4)
+	if k.player_actor.is_tool_action_active() or k.player_actor.is_seated_or_seating():
+		return
+	_idle_act_cd -= delta
+	if _idle_act_cd <= 0.0:
+		_idle_act_cd = r.randf_range(14.5, 23.5)
+		var fire_p := _nearest_outdoor_campfire_pos(k, 3.8)
+		var hr_i := int(k.clock.get_datetime().get("hour", 12))
+		if not inside and fire_p.is_finite():
+			k.player_actor.play_tool_action("warm_hands", fire_p)
+		elif not inside and (k.is_currently_raining() or hr_i >= 19 or hr_i < 5):
+			k.player_actor.play_tool_action("sky_gaze_wish")
+		elif r.randf() < 0.58:
+			k.player_actor.play_tool_action("hum_sway")
+		else:
+			k.player_actor.play_tool_action("stretch_yawn")
+
+
+func _scan_curiosity_target(k: Node) -> Vector3:
+	if k == null or k.player_actor == null:
+		return Vector3.INF
+	var origin: Vector3 = k.player_actor.current_anchor_pos
+	if k.interior_stage != null and k.interior_stage.is_active:
+		var near_npcs: Array[Dictionary] = k.interior_stage.get_nearby_indoor_npcs(origin, 4.5)
+		if not near_npcs.is_empty():
+			return (near_npcs[0]["pos"] as Vector3) + Vector3(0.0, 0.95, 0.0)
+		var best_in := Vector3.INF
+		var best_in_d := 5.2 * 5.2
+		for item_v in k.interior_stage.get_room_items():
+			var it: Dictionary = item_v as Dictionary
+			var iid := String(it.get("id", ""))
+			var uid := String(it.get("uid", ""))
+			var interesting: bool = bool(k.db.item_has_tag(iid, "hearth")) or bool(k.db.item_has_tag(iid, "music")) or bool(k.db.item_has_tag(iid, "critter")) or bool(k.db.item_has_tag(iid, "fish")) or bool(k.db.item_has_tag(iid, "bug"))
+			if not interesting:
+				continue
+			var ent: Dictionary = k.interior_stage.get_furniture_entry(uid)
+			if not ent.has("world_pos"):
+				continue
+			var wp: Vector3 = ent.world_pos as Vector3
+			var d2 := origin.distance_squared_to(wp)
+			if d2 < best_in_d:
+				best_in_d = d2
+				best_in = wp + Vector3(0.0, 0.65, 0.0)
+		return best_in
+	# Outdoor curiosity priority: nearby partner -> fluttering bug -> swimming fish -> lit campfire
+	if k.world_props != null:
+		var mgr: ValleyResidentActor = k.world_props.get_npc_actor(Living.MANAGER)
+		if mgr != null and is_instance_valid(mgr) and mgr.visible:
+			var dm: float = origin.distance_to(mgr.current_anchor_pos)
+			if dm <= 5.2:
+				return mgr.current_anchor_pos + Vector3(0.0, 0.95, 0.0)
+	if k.bugs != null and k.bugs.get("active_bugs") is Dictionary:
+		var abugs: Dictionary = k.bugs.get("active_bugs") as Dictionary
+		var best_b := Vector3.INF
+		var best_bd := 6.0 * 6.0
+		for bv in abugs.values():
+			if bv is Dictionary and (bv as Dictionary).has("world_pos"):
+				var bp: Vector3 = (bv as Dictionary)["world_pos"] as Vector3
+				var d2b := origin.distance_squared_to(bp)
+				if d2b < best_bd:
+					best_bd = d2b
+					best_b = bp + Vector3(0.0, 0.35, 0.0)
+		if best_b.is_finite():
+			return best_b
+	if k.fishing != null:
+		var best_f := Vector3.INF
+		var best_fd := 7.2 * 7.2
+		for fv in k.fishing.active_shadows.values():
+			if fv is Dictionary and (fv as Dictionary).has("world_pos"):
+				var fp: Vector3 = (fv as Dictionary)["world_pos"] as Vector3
+				var d2f := origin.distance_squared_to(fp)
+				if d2f < best_fd:
+					best_fd = d2f
+					best_f = fp
+		if best_f.is_finite():
+			return best_f
+	var cfire := _nearest_outdoor_campfire_pos(k, 5.4)
+	if cfire.is_finite():
+		return cfire + Vector3(0.0, 0.45, 0.0)
+	return Vector3.INF
+
+
+func _is_partner_near_pos(k: Node, pos: Vector3, tol: float) -> bool:
+	if k.interior_stage != null and k.interior_stage.is_active:
+		return not k.interior_stage.get_nearby_indoor_npcs(pos, tol).is_empty()
+	if k.world_props != null:
+		var mgr: ValleyResidentActor = k.world_props.get_npc_actor(Living.MANAGER)
+		if mgr != null and is_instance_valid(mgr) and mgr.visible:
+			return Vector2(mgr.current_anchor_pos.x - pos.x, mgr.current_anchor_pos.z - pos.z).length() <= tol
+	return false
+
+
+func _nearest_outdoor_campfire_pos(k: Node, max_dist: float) -> Vector3:
+	if k == null or k.player_actor == null:
+		return Vector3.INF
+	var origin: Vector3 = k.player_actor.current_anchor_pos
+	var best := Vector3.INF
+	var best_d := max_dist
+	if k.world_props != null:
+		for fn_v in k.world_props._campfire_nodes:
+			var fn := fn_v as Node3D
+			if fn == null or not is_instance_valid(fn) or not fn.is_inside_tree():
+				continue
+			var d := Vector2(fn.global_position.x - origin.x, fn.global_position.z - origin.z).length()
+			if d < best_d:
+				best_d = d
+				best = fn.global_position
+	if k.tile_map != null:
+		var off_lights: Dictionary = k.get("_outdoor_light_off_pids") as Dictionary if k.get("_outdoor_light_off_pids") is Dictionary else {}
+		for pv in k.tile_map.placements.values():
+			var pd := pv as Dictionary
+			if String(pd.get("item_id", "")) != "furn_campfire" or off_lights.has(String(pd.get("id", ""))):
+				continue
+			var fw: Vector3 = k.tile_map.cell_center_world(int(pd.get("cx", 0)), int(pd.get("cz", 0)))
+			var df := Vector2(fw.x - origin.x, fw.z - origin.z).length()
+			if df < best_d:
+				best_d = df
+				best = fw
+	return best
+
+
+func _find_adjacent_bench_partner_pos(k: Node) -> Vector3:
+	if k == null or k.player_actor == null or k.world_props == null:
+		return Vector3.INF
+	var sock: String = String(k.player_actor.occupied_socket_uid)
+	if sock.is_empty() or sock.find(":") < 0:
+		return Vector3.INF
+	var bench_pid := sock.split(":")[0]
+	var mgr: ValleyResidentActor = k.world_props.get_npc_actor(Living.MANAGER)
+	if mgr != null and is_instance_valid(mgr) and mgr.visible and mgr.is_seated_or_seating():
+		if mgr.occupied_socket_uid.begins_with(bench_pid + ":"):
+			return mgr.current_anchor_pos
+	return Vector3.INF
+
+
+func _pick_scenic_stroll_destination(k: Node) -> Dictionary:
+	if k == null or k.tile_map == null or k.tile_nav == null or k.player_actor == null:
+		return {}
+	var r := _rng_micro(k)
+	var origin: Vector3 = k.player_actor.current_anchor_pos
+	# 1. Co-sitting magnet: if partner is sitting on a 2-seat bench nearby with an open cushion, join her!
+	if k.autonomy != null and k.world_props != null:
+		var co_pick: Dictionary = k.autonomy.find_free_outdoor_bench_for_hero(origin, k.tile_map, k.tile_nav, k.db, k.world_props, true)
+		if not co_pick.is_empty() and r.randf() < 0.80:
+			return {"stand": co_pick["stand_pos"], "face": (co_pick["seat"] as Dictionary).get("origin", co_pick["stand_pos"]), "bench_seat": co_pick["seat"], "context": "bench_duet"}
+	# 2. Evening / chilly plaza campfire hand-warming stroll
+	var hr_st := int(k.clock.get_datetime().get("hour", 14))
+	if not k.is_currently_raining() and (hr_st >= 17 or hr_st < 7) and r.randf() < 0.55:
+		var fire_w := _nearest_outdoor_campfire_pos(k, 22.0)
+		if fire_w.is_finite():
+			var fc := TileMapData.world_to_cell(fire_w.x, fire_w.z)
+			for off in [Vector2i(0, 2), Vector2i(-2, 0), Vector2i(2, 0), Vector2i(-1, 2), Vector2i(1, 2)]:
+				var sc: Vector2i = fc + off
+				if k.tile_nav.is_walkable(sc.x, sc.y):
+					var sw: Vector3 = k.tile_map.cell_center_world(sc.x, sc.y)
+					if bool(k.tile_nav.find_path_world(origin, sw, false, false).get("ok", false)):
+						return {"stand": sw, "face": fire_w, "context": "campfire"}
+	# 3. Solo plaza / garden bench breather on dry days
+	if not k.is_currently_raining() and k.autonomy != null and k.world_props != null and r.randf() < 0.38:
+		var solo_b: Dictionary = k.autonomy.find_free_outdoor_bench_for_hero(origin, k.tile_map, k.tile_nav, k.db, k.world_props, false)
+		if not solo_b.is_empty():
+			return {"stand": solo_b["stand_pos"], "face": (solo_b["seat"] as Dictionary).get("origin", solo_b["stand_pos"]), "bench_seat": solo_b["seat"], "context": "bench"}
+	# 4. Blooming flower appreciation pause
+	var here_c: Vector2i = k.get_player_cell()
+	var flowers: Array[Dictionary] = []
+	for pv in k.tile_map.placements.values():
+		var pd := pv as Dictionary
+		if String(pd.get("kind", "")) != "flower":
+			continue
+		var fc2 := Vector2i(int(pd.get("cx", 0)), int(pd.get("cz", 0)))
+		if here_c.distance_squared_to(fc2) > 16 * 16:
+			continue
+		for side in [Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP]:
+			var adj: Vector2i = fc2 + side
+			if k.tile_nav.is_walkable(adj.x, adj.y) and k.tile_map.get_height(adj.x, adj.y) == k.tile_map.get_height(fc2.x, fc2.y):
+				flowers.append({"stand": k.tile_map.cell_center_world(adj.x, adj.y), "face": k.tile_map.cell_center_world(fc2.x, fc2.y)})
+				break
+		if flowers.size() >= 6:
+			break
+	if not flowers.is_empty() and r.randf() < 0.45:
+		var pick_f: Dictionary = flowers[r.randi_range(0, flowers.size() - 1)]
+		if bool(k.tile_nav.find_path_world(origin, pick_f["stand"] as Vector3, false, false).get("ok", false)):
+			return {"stand": pick_f["stand"], "face": pick_f["face"], "context": "flower"}
+	return {}
+
+
+static func classify_vignette_item(k: Node, iid: String, uid: String = "") -> String:
+	if k == null or k.db == null or iid.is_empty():
+		return ""
+	var low := iid.to_lower()
+	if bool(k._is_jukebox_item(iid)):
+		return "jukebox"
+	if bool(k.db.item_has_tag(iid, "music")) or low.find("piano") >= 0 or low.find("guitar") >= 0 or low.find("harp") >= 0 or low.find("cello") >= 0 or low.find("violin") >= 0 or low.find("drum") >= 0 or low.find("marimba") >= 0 or low.find("flute") >= 0:
+		return "instrument"
+	if low.find("easel") >= 0 or low.find("canvas") >= 0 or low.find("paint_set") >= 0:
+		return "easel"
+	if k.db.item_has_tag(iid, "vanity") or k.db.item_has_tag(iid, "mirror") or low.find("vanity") >= 0 or low.find("mirror") >= 0:
+		return "mirror"
+	if k.db.item_has_tag(iid, "hearth") or iid == "furn_campfire":
+		if uid.is_empty() or k.interior_stage == null or k.interior_stage.is_furniture_hearth_lit(uid):
+			return "hearth"
+	if k.db.item_has_tag(iid, "critter") or k.db.item_has_tag(iid, "fish") or k.db.item_has_tag(iid, "bug") or k.db.item_has_tag(iid, "sea") or k.db.item_has_tag(iid, "specimen_model"):
+		return "critter"
+	return ""
+
+
+func _try_start_room_vignette(k: Node, current_room_only: bool) -> bool:
+	if k == null or k.interior_stage == null or not k.interior_stage.is_active or k.interior_stage.site_id != "home:player":
+		return false
+	var cur_room: String = k.interior_stage.room_id
+	var cands: Array[Dictionary] = []
+	var rooms_to_check: Array[String] = [cur_room]
+	if not current_room_only and k.home != null:
+		for rid_v in k.home.get_unlocked_rooms():
+			var rs := String(rid_v)
+			if not rooms_to_check.has(rs):
+				rooms_to_check.append(rs)
+	for rid in rooms_to_check:
+		var r_items: Array = k.interior_stage.get_room_items() if rid == cur_room else ((k.home.rooms.get(rid, {}) as Dictionary).get("items", []) as Array)
+		for it_v in r_items:
+			var it := it_v as Dictionary
+			var iid := String(it.get("id", ""))
+			var uid := String(it.get("uid", ""))
+			var vkind := classify_vignette_item(k, iid, uid if rid == cur_room else "")
+			if not vkind.is_empty():
+				cands.append({"kind": "vignette", "uid": uid, "room": rid, "vignette_kind": vkind, "item_id": iid})
+	if cands.is_empty():
+		return false
+	var r := _rng_micro(k)
+	var start_idx := r.randi_range(0, cands.size() - 1)
+	for off in cands.size():
+		var opt: Dictionary = cands[(start_idx + off) % cands.size()]
+		if String(opt["room"]) == cur_room:
+			if _walk_furniture(k, opt):
+				_vignette_done_this_visit = true
+				return true
+		else:
+			_vignette_done_this_visit = true
+			_browse(k, opt)
+			if indoors or walking:
+				return true
+	return false
+
+
+func _begin_room_vignette_at(k: Node, entry: Dictionary, option: Dictionary) -> void:
+	var iid := String(entry.get("id", option.get("item_id", "")))
+	var uid := String(option.get("uid", ""))
+	var vkind := String(option.get("vignette_kind", classify_vignette_item(k, iid, uid)))
+	if vkind.is_empty():
+		_finish_activity(k, true)
+		return
+	_vignette_done_this_visit = true
+	_vignette_kind = vkind
+	_vignette_item_id = iid
+	activity = "vignette"
+	remaining = _rng_micro(k).randf_range(11.5, 16.0)
+	_micro_cd = 5.0
+	micro_prop = "paintbrush" if vkind == "easel" else ""
+	k._sync_player_handheld_prop()
+	var wp: Vector3 = entry.get("world_pos", k.player_actor.current_anchor_pos) as Vector3
+	k.player_actor.face_towards_world_pos(wp, 5.0)
+	k.player_actor.look_at_curiosity(wp + Vector3(0.0, 0.65, 0.0), 4.0, vkind in ["mirror", "critter"])
+	_replay_vignette_beat(k, wp)
+
+
+func _replay_vignette_beat(k: Node, target_pos := Vector3.INF) -> void:
+	if k == null or k.player_actor == null:
+		return
+	var wp := target_pos
+	match _vignette_kind:
+		"instrument":
+			k.player_actor.play_tool_action("play_instrument", wp)
+			var ctx_i: Node = k.game if (k.game != null and k.game.is_inside_tree()) else k
+			if ctx_i.is_inside_tree() and not _vignette_item_id.is_empty():
+				ToyboxSfx.play_instrument_note(_vignette_item_id, ctx_i)
+			k.player_actor.show_pixel_bubble("music", "", 2.4)
+		"jukebox":
+			k.player_actor.play_tool_action("hum_sway", wp)
+			var ctx_j: Node = k.game if (k.game != null and k.game.is_inside_tree()) else k
+			if ctx_j.is_inside_tree():
+				var tkey := "gramophone" if _vignette_item_id.find("record") >= 0 else "radio"
+				ToyboxSfx.play_instrument_note(tkey, ctx_j)
+			k.player_actor.show_pixel_bubble("music", "", 2.4)
+		"easel":
+			k.player_actor.play_tool_action("sketch_paint", wp)
+			k.player_actor.show_pixel_bubble("star", "", 2.3)
+		"mirror":
+			k.player_actor.play_tool_action("admire_mirror", wp)
+			k.player_actor.show_pixel_bubble("sparkle", "", 2.3)
+		"hearth":
+			k.player_actor.play_tool_action("warm_hands", wp)
+			k.player_actor.show_pixel_bubble("fire", "", 2.3)
+		"critter":
+			k.player_actor.play_tool_action("interact_touch", wp)
+			var c_em: String = "fish" if (k.db != null and (bool(k.db.item_has_tag(_vignette_item_id, "fish")) or bool(k.db.item_has_tag(_vignette_item_id, "sea")))) else "leaf"
+			k.player_actor.show_pixel_bubble(c_em, "", 2.4)

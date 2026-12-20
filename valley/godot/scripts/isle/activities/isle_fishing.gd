@@ -20,12 +20,12 @@ const ValleyFishGenScript = preload("res://scripts/valley_fish_generator.gd")
 
 const MAX_ACTIVE_SHADOWS: int = 8
 const MIN_SHADOW_SPACING_CELLS: float = 3.8
-const VISION_RADIUS_M: float = 6.4
-const VISION_COS_MIN: float = 0.08 # ~85 deg half-cone in front of fish nose
-const SPLASH_NOTICE_RADIUS_M: float = 3.20 # Bobber splash near a fish quickly gets attention
-const CURIOSITY_RADIUS_M: float = 4.65 # Nearby fish slowly sense floating bobber/bait even if initially facing away
-const APPROACH_SPEED_MPS: float = 1.65
-const RIVER_DRIFT_MPS: float = 0.42
+const VISION_RADIUS_M: float = 7.6
+const VISION_COS_MIN: float = -0.18 # Generous front/side awareness (~100 deg half-cone)
+const SPLASH_NOTICE_RADIUS_M: float = 4.20 # Bobber splash near a fish quickly gets attention
+const CURIOSITY_RADIUS_M: float = 6.80 # Nearby fish slowly sense floating bobber/bait even if initially facing away
+const APPROACH_SPEED_MPS: float = 1.95
+const RIVER_DRIFT_MPS: float = 0.0
 const RUN_SCARE_RADIUS_M: float = 3.1
 
 const FISH_QUIPS_ZH := {
@@ -137,6 +137,7 @@ func cancel_cast() -> void:
 		var sh := active_shadows[hooked_shadow_uid] as Dictionary
 		sh["ai_state"] = "idle"
 		sh["nibble_lunge"] = 0.0
+		sh.erase("approach_path")
 	cast_state = "idle"
 	cast_habitat = ""
 	hooked_shadow_uid = ""
@@ -562,9 +563,65 @@ static func _water_path_clear(tile_map: IsleTileMapScript, p0: Vector3, p1: Vect
 	return true
 
 
+static func _find_water_path(tile_map: IsleTileMapScript, p0: Vector3, p1: Vector3, max_steps: int = 12) -> Array[Vector3]:
+	## 4-connected water-only BFS so a fish around a river bend or cove corner can still swim naturally to the bobber
+	## WITHOUT ever crossing a dry land tile or diagonal dry vertex!
+	var out: Array[Vector3] = []
+	if tile_map == null:
+		return [p1]
+	if _water_path_clear(tile_map, p0, p1):
+		return [p1]
+	var s := IsleTileMapScript.world_to_cell(p0.x, p0.z)
+	var g := IsleTileMapScript.world_to_cell(p1.x, p1.z)
+	if detect_water_habitat(tile_map, s).is_empty() or detect_water_habitat(tile_map, g).is_empty():
+		return out
+	if s == g:
+		return [p1]
+	var came_from: Dictionary = {s: s}
+	var dist_map: Dictionary = {s: 0}
+	var queue: Array[Vector2i] = [s]
+	var head := 0
+	var found := false
+	while head < queue.size():
+		var cur := queue[head]
+		head += 1
+		var cd := int(dist_map[cur])
+		if cur == g:
+			found = true
+			break
+		if cd >= max_steps:
+			continue
+		for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var nxt := cur + d
+			if came_from.has(nxt):
+				continue
+			if detect_water_habitat(tile_map, nxt).is_empty():
+				continue
+			came_from[nxt] = cur
+			dist_map[nxt] = cd + 1
+			queue.append(nxt)
+	if not found:
+		return out
+	var cells: Array[Vector2i] = []
+	var walk_c := g
+	while walk_c != s:
+		cells.append(walk_c)
+		walk_c = came_from[walk_c] as Vector2i
+	cells.reverse()
+	for i in range(cells.size()):
+		if i == cells.size() - 1:
+			out.append(p1)
+		else:
+			var c_pt := tile_map.cell_center_world(cells[i].x, cells[i].y)
+			c_pt.y = p0.y
+			out.append(c_pt)
+	return out
+
+
 func _try_attract_shadow(world_seed: int, on_landing_splash: bool = false, tile_map: IsleTileMapScript = null, allow_curiosity: bool = false) -> bool:
 	var best_uid := ""
 	var best_d := VISION_RADIUS_M
+	var best_path: Array[Vector3] = []
 	for uid in active_shadows.keys():
 		var sh := active_shadows[uid] as Dictionary
 		var sp: Vector3 = sh["world_pos"] as Vector3
@@ -578,14 +635,21 @@ func _try_attract_shadow(world_seed: int, on_landing_splash: bool = false, tile_
 		var in_splash := on_landing_splash and d <= SPLASH_NOTICE_RADIUS_M
 		# After floating briefly, bobber ripples gently draw curious nearby fish even if initially facing away!
 		var in_curiosity := allow_curiosity and d <= CURIOSITY_RADIUS_M
-		if (in_cone or in_splash or in_curiosity) and _water_path_clear(tile_map, sp, cast_bobber_pos):
-			best_d = d
-			best_uid = String(uid)
+		if not (in_cone or in_splash or in_curiosity):
+			continue
+		var wpath := _find_water_path(tile_map, sp, cast_bobber_pos, 10)
+		if wpath.is_empty():
+			continue
+		best_d = d
+		best_uid = String(uid)
+		best_path = wpath
 	if best_uid.is_empty():
 		return false
 	hooked_shadow_uid = best_uid
 	var hsh := active_shadows[best_uid] as Dictionary
-	var to_b := Vector2(cast_bobber_pos.x - (hsh["world_pos"] as Vector3).x, cast_bobber_pos.z - (hsh["world_pos"] as Vector3).z)
+	hsh["approach_path"] = best_path
+	var first_aim: Vector3 = best_path[0] if not best_path.is_empty() else cast_bobber_pos
+	var to_b := Vector2(first_aim.x - (hsh["world_pos"] as Vector3).x, first_aim.z - (hsh["world_pos"] as Vector3).z)
 	if to_b.length_squared() > 0.01:
 		hsh["target_facing"] = atan2(to_b.x, to_b.y)
 	hsh["ai_state"] = "noticing"
@@ -594,7 +658,7 @@ func _try_attract_shadow(world_seed: int, on_landing_splash: bool = false, tile_
 	# Authentic ACNH: 1..4 nibbles before final bite (5th ALWAYS bites!)
 	nibbles_remaining = rng.randi_range(1, 4)
 	cast_state = "noticing"
-	state_timer = 0.44
+	state_timer = 0.36
 	return true
 
 
@@ -735,16 +799,10 @@ func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int
 			return {"event": "landed_splash", "noticed": noticed_l, "shadow_uid": hooked_shadow_uid}
 		return {"event": "none"}
 
-	# 1. Floating on water: drift slowly downstream in rivers & gradually draw nearby fish shadows!
+	# 1. Floating on water: stay anchored in place (zero runaway downstream drift!) & draw nearby fish shadows!
 	if cast_state == "floating":
 		_float_elapsed += delta
-		if tile_map != null and cast_habitat in ["river", "clifftop", "river_mouth"]:
-			var next_pos := cast_bobber_pos + Vector3(0.0, 0.0, RIVER_DRIFT_MPS * delta)
-			var nc := IsleTileMapScript.world_to_cell(next_pos.x, next_pos.z)
-			if not detect_water_habitat(tile_map, nc).is_empty():
-				cast_bobber_pos = next_pos
-				cast_bobber_cell = nc
-		if _try_attract_shadow(world_seed, false, tile_map, _float_elapsed >= 0.55):
+		if _try_attract_shadow(world_seed, false, tile_map, _float_elapsed >= 0.45):
 			return {"event": "notice", "shadow_uid": hooked_shadow_uid}
 		return {"event": "none"}
 
@@ -755,9 +813,11 @@ func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int
 	var sh := active_shadows[hooked_shadow_uid] as Dictionary
 	var sp: Vector3 = sh["world_pos"] as Vector3
 
-	# 2. Noticing: fish pauses & rotates nose directly toward bobber
+	# 2. Noticing: fish pauses & rotates nose directly toward bobber (or next bend waypoint)
 	if cast_state == "noticing":
-		var to_b := Vector2(cast_bobber_pos.x - sp.x, cast_bobber_pos.z - sp.z)
+		var ap_n: Array = sh.get("approach_path", []) as Array
+		var aim_n: Vector3 = (ap_n[0] as Vector3) if not ap_n.is_empty() else cast_bobber_pos
+		var to_b := Vector2(aim_n.x - sp.x, aim_n.z - sp.z)
 		if to_b.length_squared() > 0.01:
 			sh["target_facing"] = atan2(to_b.x, to_b.y)
 		state_timer -= delta
@@ -766,8 +826,28 @@ func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int
 			sh["ai_state"] = "approaching"
 		return {"event": "none"}
 
-	# 3. Approaching: fish physically glides smoothly to bobber snout distance (~0.98m, NEVER teleports in a single frame!)
+	# 3. Approaching: fish physically glides smoothly along water path to bobber snout distance (~0.98m, NEVER clips land!)
 	if cast_state == "approaching":
+		var ap: Array = sh.get("approach_path", []) as Array
+		if ap.size() > 1:
+			var wp_next: Vector3 = ap[0] as Vector3
+			var to_wp := Vector2(wp_next.x - sp.x, wp_next.z - sp.z)
+			var d_wp := to_wp.length()
+			if d_wp <= 0.35 or (tile_map != null and _water_path_clear(tile_map, sp, cast_bobber_pos)):
+				ap.remove_at(0)
+				sh["approach_path"] = ap
+			else:
+				var dir_w := to_wp / d_wp
+				var step_w := minf(d_wp, APPROACH_SPEED_MPS * delta)
+				var nxt_w := Vector3(sp.x + dir_w.x * step_w, sp.y, sp.z + dir_w.y * step_w)
+				if tile_map == null or _water_path_clear(tile_map, sp, nxt_w):
+					sp = nxt_w
+					sh["world_pos"] = sp
+					sh["cell"] = IsleTileMapScript.world_to_cell(sp.x, sp.z)
+					sh["target_facing"] = atan2(dir_w.x, dir_w.y)
+					return {"event": "none"}
+				ap.remove_at(0)
+				sh["approach_path"] = ap
 		var to_b := Vector2(cast_bobber_pos.x - sp.x, cast_bobber_pos.z - sp.z)
 		var dist := to_b.length()
 		if dist < 0.86:
@@ -781,6 +861,7 @@ func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int
 				if tile_map == null or _water_path_clear(tile_map, sp, backed):
 					sp = backed
 					sh["world_pos"] = sp
+					sh["cell"] = IsleTileMapScript.world_to_cell(sp.x, sp.z)
 					var face_b := Vector2(cast_bobber_pos.x - sp.x, cast_bobber_pos.z - sp.z)
 					if face_b.length_squared() > 0.01:
 						sh["target_facing"] = atan2(face_b.x, face_b.y)
@@ -793,17 +874,24 @@ func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int
 			var step := minf(dist - 1.00, APPROACH_SPEED_MPS * delta)
 			var next_sp := Vector3(sp.x + dir2.x * step, sp.y, sp.z + dir2.y * step)
 			if tile_map != null and not _water_path_clear(tile_map, sp, next_sp):
+				var replan := _find_water_path(tile_map, sp, cast_bobber_pos, 10)
+				if replan.size() > 1:
+					sh["approach_path"] = replan
+					return {"event": "none"}
 				# Never allow a fish to swim across dry land or clip a land corner; release attention cleanly!
 				sh["ai_state"] = "idle"
+				sh.erase("approach_path")
 				hooked_shadow_uid = ""
 				cast_state = "floating"
 				state_timer = 0.0
 				return {"event": "none"}
 			sp = next_sp
 			sh["world_pos"] = sp
+			sh["cell"] = IsleTileMapScript.world_to_cell(sp.x, sp.z)
 			sh["target_facing"] = atan2(dir2.x, dir2.y)
 			return {"event": "none"}
 		# Arrived at bobber -> start first nibble/bite sequence!
+		sh.erase("approach_path")
 		cast_state = "waiting"
 		sh["ai_state"] = "nibbling"
 		state_timer = 0.25

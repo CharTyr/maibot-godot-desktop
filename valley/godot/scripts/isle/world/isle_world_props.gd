@@ -2178,6 +2178,19 @@ func get_nearest_npc(world_pos: Vector3, max_dist_m: float = 3.2) -> Dictionary:
 	return {"npc_id": best_id, "name": db.get_npc_name(best_id) if db != null else best_id, "dist": best_d, "pos": best_pos}
 
 
+func get_nearby_npcs(world_pos: Vector3, max_dist_m: float = 3.2) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for nid in _npc_actors.keys():
+		var a: ValleyResidentActor = _npc_actors[nid] as ValleyResidentActor
+		if a == null or not is_instance_valid(a) or not a.visible:
+			continue
+		var d := Vector2(a.current_anchor_pos.x - world_pos.x, a.current_anchor_pos.z - world_pos.z).length()
+		if d <= max_dist_m:
+			out.append({"npc_id": String(nid), "name": db.get_npc_name(String(nid)) if db != null else String(nid), "dist": d, "pos": a.current_anchor_pos})
+	out.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return float(x.get("dist", 99.0)) < float(y.get("dist", 99.0)))
+	return out
+
+
 func clear_dynamic_props() -> void:
 	for pid_k in _prop_nodes.keys():
 		var n: Node3D = _prop_nodes[pid_k] as Node3D

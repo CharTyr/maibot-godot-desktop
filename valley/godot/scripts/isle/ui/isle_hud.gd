@@ -25,6 +25,7 @@ signal pockets_pressed()
 signal tools_pressed()
 signal map_pressed()
 signal context_action_pressed()
+signal nearby_entry_pressed(index: int, anchor_ui_pos: Vector2)
 signal decor_mode_pressed()
 signal home_storage_pressed()
 signal exit_interior_pressed()
@@ -65,6 +66,11 @@ var _phone_btn: MBtn
 var _pockets_btn: MBtn
 var _tools_btn: MBtn
 var _ctx_btn: MBtn
+var _nearby_btns: Array[MBtn] = []
+var _nearby_entries: Array[Dictionary] = []
+var _nearby_sig: String = ""
+var _last_minimap_drawn: bool = false
+const MAX_NEARBY_BTNS: int = 6
 var _decor_btn: MBtn
 var _storage_btn: MBtn
 var _exit_in_btn: MBtn
@@ -142,9 +148,12 @@ func get_obstacle_rects() -> Array[Rect2]:
 	if modal_blocking:
 		return out
 	if _chrome_alpha > 0.15:
-		for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _ctx_btn, _wake_btn, _place_cancel_btn]:
+		for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _wake_btn, _place_cancel_btn]:
 			if b != null and b.visible and b.size.x > 1.0 and b.size.y > 1.0:
 				out.append(Rect2(b.position, b.size))
+		for nb in _nearby_btns:
+			if nb != null and nb.visible and nb.size.x > 1.0 and nb.size.y > 1.0:
+				out.append(Rect2(nb.position, nb.size))
 		if stamina != null and stamina.current > 0 and not dialogue_open:
 			out.append(_compute_stamina_rect())
 		if _should_draw_minimap() and _minimap_rect.has_area():
@@ -219,10 +228,21 @@ func _ready() -> void:
 	_tools_btn.pressed.connect(func() -> void: tools_pressed.emit())
 	add_child(_tools_btn)
 
-	_ctx_btn = MBtn.new("sparkle", "", "mint", Vector2(94, 34), false, "")
-	_ctx_btn.visible = false
-	_ctx_btn.pressed.connect(func() -> void: context_action_pressed.emit())
-	add_child(_ctx_btn)
+	_nearby_btns.clear()
+	for ni in range(MAX_NEARBY_BTNS):
+		var nb := MBtn.new("sparkle", "", "mint", Vector2(94, 34), false, "")
+		nb.visible = false
+		var idx_cap := ni
+		nb.pressed.connect(func() -> void:
+			if idx_cap < _nearby_entries.size():
+				var btn_ref := _nearby_btns[idx_cap]
+				nearby_entry_pressed.emit(idx_cap, Vector2(btn_ref.position.x, btn_ref.position.y + 4.0))
+			else:
+				context_action_pressed.emit()
+		)
+		add_child(nb)
+		_nearby_btns.append(nb)
+	_ctx_btn = _nearby_btns[0]
 
 	_decor_btn = MBtn.new("house_edit", "布置房间", "mint", Vector2(66, 34), false, "布置")
 	_decor_btn.visible = false
@@ -413,15 +433,40 @@ func show_catch_card(item_id: String, disp_name: String, cm_val: float, quip: St
 
 func set_context_prompt(label: String) -> void:
 	var eff := "" if (in_interior and label == "走出家门") else label
-	if context_prompt_label == eff:
-		return
-	context_prompt_label = eff
-	if eff.is_empty() or modal_blocking or dialogue_open:
-		_ctx_btn.visible = false
+	if eff.is_empty():
+		set_nearby_entries([])
 	else:
-		_ctx_btn.display_label = eff
-		_ctx_btn.visible = true
-		_layout_controls()
+		set_nearby_entries([{"key": "legacy:%s" % eff, "label": eff, "icon": "sparkle", "multi": false, "disabled": false, "legacy": true}])
+
+
+func set_nearby_entries(entries: Array[Dictionary]) -> void:
+	var filtered: Array[Dictionary] = []
+	for ev in entries:
+		var lbl := String(ev.get("label", "")).strip_edges()
+		if lbl.is_empty():
+			continue
+		if in_interior and lbl == "走出家门":
+			continue
+		filtered.append(ev)
+		if filtered.size() >= MAX_NEARBY_BTNS:
+			break
+	var sig_parts: PackedStringArray = PackedStringArray()
+	for fv in filtered:
+		sig_parts.append("%s|%s|%s|%d|%d" % [
+			String(fv.get("key", "")),
+			String(fv.get("label", "")),
+			String(fv.get("icon", "")),
+			1 if bool(fv.get("multi", false)) else 0,
+			1 if bool(fv.get("disabled", false)) else 0,
+		])
+	var next_sig := ";".join(sig_parts)
+	var next_primary := String(filtered[0].get("label", "")) if not filtered.is_empty() else ""
+	if next_sig == _nearby_sig and context_prompt_label == next_primary:
+		return
+	_nearby_sig = next_sig
+	_nearby_entries = filtered
+	context_prompt_label = next_primary
+	_layout_controls()
 
 
 func _layout_controls() -> void:
@@ -534,13 +579,38 @@ func _layout_controls() -> void:
 		_pockets_btn.position = Vector2(vs.x - m - bw * 2.0 - 8.0, vs.y - m - bh)
 		_minimap_rect = Rect2(vs.x - m - 136.0, vs.y - m - bh - 108.0, 136.0, 100.0)
 
-	if _ctx_btn.visible and not context_prompt_label.is_empty():
-		var tw := M.measure_text_px(context_prompt_label, 12)
-		var cw := roundf(maxf(86.0 if px_desk else 104.0, tw + (34.0 if px_desk else 46.0)))
-		var ch := 24.0 if px_desk else (30.0 if _is_compact else 36.0)
-		var cy := (_minimap_rect.position.y - ch - 6.0) if _minimap_rect.has_area() else (_pockets_btn.position.y - ch - 8.0)
-		_ctx_btn.set_key_size(Vector2(cw, ch))
-		_ctx_btn.position = Vector2(roundf(vs.x - m - cw), roundf(cy))
+	var show_nearby := (not _nearby_entries.is_empty()) and (not hide_bottom)
+	var draw_mm := _should_draw_minimap() and _minimap_rect.has_area()
+	_last_minimap_drawn = draw_mm
+	var stack_bottom_y := (_minimap_rect.position.y - 6.0) if draw_mm else (_pockets_btn.position.y - 8.0)
+	var stack_top_limit := m + (28.0 if px_desk else 44.0)
+	var n_ch := 24.0 if px_desk else (28.0 if _is_compact else 34.0)
+	var n_gap := 4.0 if (px_desk or _is_compact) else 5.0
+	var n_min_w := 76.0 if px_desk else (84.0 if _is_compact else 102.0)
+	var n_max_w := 148.0 if px_desk else (136.0 if _is_compact else 182.0)
+	var cur_y_bot := stack_bottom_y
+	for ni in range(_nearby_btns.size()):
+		var nb := _nearby_btns[ni]
+		if show_nearby and ni < _nearby_entries.size() and (cur_y_bot - n_ch) >= stack_top_limit:
+			var ent := _nearby_entries[ni]
+			var raw_lbl := String(ent.get("label", ""))
+			var is_multi := bool(ent.get("multi", false))
+			var pad_w := (34.0 if px_desk else 42.0) + (11.0 if is_multi else 0.0)
+			var fit_lbl := M.fit_text_px(raw_lbl, n_max_w - pad_w, 12)
+			var tw := M.measure_text_px(fit_lbl, 12)
+			var cw := roundf(clampf(tw + pad_w, n_min_w, n_max_w))
+			var cy := roundf(cur_y_bot - n_ch)
+			nb.icon_name = String(ent.get("icon", "sparkle"))
+			nb.display_label = fit_lbl
+			nb.show_more_dots = is_multi
+			nb.disabled = bool(ent.get("disabled", false))
+			nb.tone = "mint"
+			nb.set_key_size(Vector2(cw, n_ch))
+			nb.position = Vector2(roundf(vs.x - m - cw), cy)
+			nb.visible = true
+			cur_y_bot = cy - n_gap
+		else:
+			nb.visible = false
 	_compute_top_banners()
 
 
@@ -712,7 +782,9 @@ func _process(delta: float) -> void:
 	_phone_btn.modulate.a = _chrome_alpha
 	_pockets_btn.modulate.a = _chrome_alpha
 	_tools_btn.modulate.a = _chrome_alpha
-	_ctx_btn.modulate.a = _chrome_alpha
+	for nb in _nearby_btns:
+		if nb != null:
+			nb.modulate.a = _chrome_alpha
 	_decor_btn.modulate.a = _chrome_alpha
 	_storage_btn.modulate.a = _chrome_alpha
 	_exit_in_btn.modulate.a = _chrome_alpha
@@ -723,7 +795,9 @@ func _process(delta: float) -> void:
 		_saves_btn.modulate.a = _chrome_alpha
 	if book_btn != null:
 		book_btn.modulate.a = _chrome_alpha
-	_ctx_btn.visible = (not context_prompt_label.is_empty()) and (not modal_blocking) and (not dialogue_open)
+	var want_nearby_vis := (not _nearby_entries.is_empty()) and (not modal_blocking) and (not dialogue_open)
+	var cur_mm_drawn := _should_draw_minimap() and _minimap_rect.has_area()
+	var nearby_vis_changed := (_ctx_btn.visible != want_nearby_vis) or (cur_mm_drawn != _last_minimap_drawn)
 	var next_phone_vis := (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
 	var next_recenter_vis := (not in_interior) and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and (not modal_blocking) and (not dialogue_open)
 	var next_settings_vis := (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
@@ -753,7 +827,7 @@ func _process(delta: float) -> void:
 	_decor_btn.visible = next_decor_vis
 	_storage_btn.visible = next_storage_vis
 	_exit_in_btn.visible = show_in
-	if tl_changed:
+	if tl_changed or nearby_vis_changed:
 		_layout_controls()
 	var rst_sig: Dictionary = _get_rest_state()
 	var rst_h: int = (String(rst_sig.get("mode", "")).hash() * 17) ^ int(rst_sig.get("energy", -1)) ^ (String(_place_banner.get("text", "")).hash() * 7) ^ (1 if bool(_place_banner.get("valid", false)) else 0)

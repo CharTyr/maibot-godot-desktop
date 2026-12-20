@@ -345,6 +345,20 @@ func get_nearest_indoor_npc(world_pos: Vector3, max_radius: float = 1.45) -> Dic
 	return {"npc_id": best_id, "pos": best_pos}
 
 
+func get_nearby_indoor_npcs(world_pos: Vector3, max_radius: float = 2.9) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var max_d2 := max_radius * max_radius
+	for nid_v in _indoor_npc_actors.keys():
+		var act := _indoor_npc_actors[nid_v] as ValleyResidentActor
+		if act == null or not is_instance_valid(act):
+			continue
+		var d2 := Vector2(act.current_anchor_pos.x - world_pos.x, act.current_anchor_pos.z - world_pos.z).length_squared()
+		if d2 <= max_d2:
+			out.append({"npc_id": String(nid_v), "pos": act.current_anchor_pos, "dist": sqrt(d2)})
+	out.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return float(x.get("dist", 99.0)) < float(y.get("dist", 99.0)))
+	return out
+
+
 func get_furniture_entry(uid: String) -> Dictionary:
 	for it_v in get_room_items():
 		var it := it_v as Dictionary

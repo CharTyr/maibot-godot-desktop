@@ -13,6 +13,7 @@ var icon_only: bool = false
 var is_active_pressed: bool = false
 var show_led: bool = false
 var led_active: bool = false
+var show_more_dots: bool = false
 
 var _hovered: bool = false
 var _down: bool = false
@@ -71,6 +72,7 @@ func _draw() -> void:
 	var f := ValleyPocketUiTheme.get_pixel_font()
 	var show_txt := (not icon_only) and (not display_label.is_empty())
 	var led_space := 9.0 if show_led else 0.0
+	var dots_space := 11.0 if (show_more_dots and show_txt) else 0.0
 	var use_custom_ink := (eff_tone == "coral" or eff_tone == "hot" or eff_tone == "danger")
 	if show_txt and f != null:
 		var ic_px := 12
@@ -82,7 +84,7 @@ func _draw() -> void:
 				ic_tex = M.get_duotone_icon(icon_name, ic_px, disabled)
 		var tw := M.measure_text_px(display_label, 12)
 		var gap := float(ic_px + 4) if ic_tex != null else 0.0
-		var content_w := tw + gap + led_space
+		var content_w := tw + gap + led_space + dots_space
 		var sx := roundf(face_r.position.x + maxf(4.0, (face_r.size.x - content_w) * 0.5))
 		if show_led:
 			M.draw_led(self, Vector2(sx, roundf(face_r.position.y + (face_r.size.y - 6.0) * 0.5)), led_active)
@@ -92,6 +94,12 @@ func _draw() -> void:
 			sx += gap
 		var ty := M.text_baseline_y(face_r.position.y, face_r.size.y, 12)
 		M.draw_text(self, f, Vector2(sx, ty), display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
+		if show_more_dots:
+			var dx0 := roundf(sx + tw + 4.0)
+			var dy0 := roundf(face_r.position.y + (face_r.size.y - 2.0) * 0.5)
+			var dcol := Color(ink.r, ink.g, ink.b, 0.72)
+			for di in range(3):
+				draw_rect(Rect2(dx0 + float(di) * 3.0, dy0, 2.0, 2.0), dcol, true)
 	elif not icon_name.is_empty():
 		var ic_sz := 12 if minf(face_r.size.x, face_r.size.y) <= 32.0 else 24
 		var ic_tex: Texture2D = M.get_duotone_icon(icon_name, ic_sz, disabled, ink if use_custom_ink else Color(0, 0, 0, 0), Color("#FFF3DC") if use_custom_ink else Color(0, 0, 0, 0))

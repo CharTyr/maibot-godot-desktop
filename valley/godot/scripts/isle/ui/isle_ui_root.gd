@@ -47,6 +47,7 @@ const MODAL_DEFS: Dictionary = {
 }
 
 signal interact_requested()
+signal nearby_entry_selected(index: int, anchor_screen_pos: Vector2)
 signal world_context_action_selected(action: Dictionary)
 signal recenter_camera_requested()
 signal pocket_action_requested(action: String, slot_idx: int, extra: Dictionary)
@@ -561,6 +562,7 @@ func _ensure_built() -> void:
 	hud.tools_pressed.connect(func() -> void: toggle_tool_ring())
 	hud.map_pressed.connect(func() -> void: open_map())
 	hud.context_action_pressed.connect(func() -> void: interact_requested.emit())
+	hud.nearby_entry_pressed.connect(func(idx: int, anchor_ui: Vector2) -> void: nearby_entry_selected.emit(idx, ui_to_screen(anchor_ui)))
 	hud.decor_mode_pressed.connect(func() -> void: open_decor_mode())
 	hud.home_storage_pressed.connect(func() -> void: open_home("storage"))
 	hud.exit_interior_pressed.connect(func() -> void: exit_interior_requested.emit())

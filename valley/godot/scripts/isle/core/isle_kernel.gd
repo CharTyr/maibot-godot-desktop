@@ -157,6 +157,7 @@ const HANDHELD_ACTIONS := {
 	"spring_lantern_hand": "提起宫灯", "gift_sack": "晃晃礼物袋", "star_wand": "魔杖换装",
 }
 var _last_context_target: Dictionary = {}
+var _nearby_entries: Array[Dictionary] = []
 var _terraform_hover_cell: Vector2i = Vector2i(-1, -1)
 var _temporary_tool_visible := false
 var _test_force_photo_fail: bool = false
@@ -1229,6 +1230,7 @@ func _mount_ui() -> void:
 		cancel_building_place_mode(false)
 	)
 	ui_root.interact_requested.connect(_on_world_interact)
+	ui_root.nearby_entry_selected.connect(_on_nearby_entry_selected)
 	ui_root.world_context_action_selected.connect(_dispatch_rimworld_action)
 	ui_root.context_menu.ticket_outside_clicked.connect(_on_ticket_outside_clicked)
 	ui_root.recenter_camera_requested.connect(func() -> void:
@@ -1518,6 +1520,188 @@ func _find_adjacent_walkable_cell(target_cell: Vector2i, from_pos: Vector3) -> V
 				best_d = d
 				best = c
 	return best
+
+
+func _placement_center_world(amap: IsleTileMapScript, bp: Dictionary) -> Vector3:
+	var cx := int(bp.get("cx", 0))
+	var cz := int(bp.get("cz", 0))
+	var w := maxi(1, int(bp.get("w", 1)))
+	var h := maxi(1, int(bp.get("h", 1)))
+	var center := amap.cell_center_world(cx, cz)
+	center += Vector3(float(w - 1), 0.0, float(h - 1)) * (IsleTileMapScript.TILE_SIZE_M * 0.5)
+	center.y = amap.world_surface_y(center.x, center.z)
+	return center
+
+
+static func _dist_to_rect2(p: Vector2, r: Rect2) -> float:
+	var dx := maxf(r.position.x - p.x, maxf(0.0, p.x - r.end.x))
+	var dz := maxf(r.position.y - p.y, maxf(0.0, p.y - r.end.y))
+	return sqrt(dx * dx + dz * dz)
+
+
+func _outdoor_placement_rect(amap: IsleTileMapScript, bp: Dictionary) -> Rect2:
+	var cx := int(bp.get("cx", 0))
+	var cz := int(bp.get("cz", 0))
+	var w := maxi(1, int(bp.get("w", 1)))
+	var h := maxi(1, int(bp.get("h", 1)))
+	var ts := IsleTileMapScript.TILE_SIZE_M
+	return Rect2(
+		IsleTileMapScript.ORIGIN_X + float(cx) * ts,
+		IsleTileMapScript.ORIGIN_Z + float(cz) * ts,
+		float(w) * ts,
+		float(h) * ts
+	)
+
+
+func _indoor_furniture_rect(fent: Dictionary) -> Rect2:
+	var fpos: Vector3 = fent.get("world_pos", Vector3.ZERO) as Vector3
+	var fiid := String(fent.get("id", ""))
+	var rot_i := int(fent.get("rot", 0))
+	var fp_r := IsleRoomLayoutScript.get_item_footprint(fiid, db, rot_i)
+	var wx := maxf(0.55, float(fp_r.x) * IsleRoomLayoutScript.CELL_M)
+	var wz := maxf(0.55, float(fp_r.y) * IsleRoomLayoutScript.CELL_M)
+	return Rect2(fpos.x - wx * 0.5, fpos.z - wz * 0.5, wx, wz)
+
+
+static func _tag_actions_interact_rect(acts: Array[Dictionary], r: Rect2) -> void:
+	for a in acts:
+		if not a.has("interact_rect"):
+			a["interact_rect"] = r
+
+
+func _is_action_in_interact_range(act: Dictionary) -> bool:
+	## Allows interacting immediately from ANY side when Clover is already within comfortable reach —
+	## no forcing the character to walk around to the front of furniture, workbenches, chairs, trees, or NPCs!
+	if player_actor == null or act.is_empty():
+		return false
+	var k := String(act.get("kind", ""))
+	if k in ["walk", "swim_to", "enter_water", "exit_water"]:
+		return false
+	var p := player_actor.current_anchor_pos
+	var p2 := Vector2(p.x, p.z)
+	var stand_p: Vector3 = act.get("stand_pos", p) as Vector3
+	var face_p: Vector3 = act.get("face_pos", stand_p) as Vector3
+	var in_in := (interior_stage != null and interior_stage.is_active)
+	if not in_in and absf(p.y - face_p.y) > 0.90:
+		return false
+	var dist_stand := Vector2(p.x - stand_p.x, p.z - stand_p.z).length()
+	var dist_face := Vector2(p.x - face_p.x, p.z - face_p.z).length()
+	# Doorways, building entrances & room stairs: trigger directly when already near the doorway/landing!
+	if k in ["home_hub", "shop", "enter_shop_t2", "enter_tailor_shop", "visit_villager_house", "cabin_enter", "sleep_tent", "switch_room", "exit_interior"]:
+		if act.has("interact_rect") and _dist_to_rect2(p2, act["interact_rect"] as Rect2) <= (1.35 if in_in else 1.55):
+			return true
+		return dist_stand <= (1.55 if in_in else 2.05)
+	# NPCs & counter services: converse from any side within natural chat distance.
+	if k in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site", "cabin_sell", "cabin_catalog", "cabin_ledger", "cafe_cameo_chat", "recruit_villager", "town_hall_counter", "town_hall_rating", "museum_counter", "open_live_concert"]:
+		return dist_face <= 3.15 or dist_stand <= 1.85
+	if k == "swing_net":
+		return (not bool(act.get("sneak", false))) and dist_face <= 2.45
+	if k == "scatter_bait":
+		return dist_face <= 3.25 or dist_stand <= 1.65
+	if k == "airport_counter":
+		return dist_stand <= 3.20 or dist_face <= 4.20
+	# All indoor & outdoor furniture, seats, tools, trees, rocks, ground items, mailbox, displays:
+	if act.has("interact_rect"):
+		var edge_d := _dist_to_rect2(p2, act["interact_rect"] as Rect2)
+		return edge_d <= (1.45 if in_in else 1.85)
+	return dist_face <= (1.95 if in_in else 2.95) or dist_stand <= 1.55
+
+
+func _find_best_outdoor_placement_stand(amap: IsleTileMapScript, bp: Dictionary, from_pos: Vector3, seat_facing_deg: float = NAN) -> Vector3:
+	## Scans ALL walkable perimeter cells around a multi-tile / diagonally rotated outdoor placement's FULL w*h footprint!
+	## For seats, strongly prefers the open front/side hemisphere (never routing behind a chair's backrest when front/sides are open).
+	if amap == null or bp.is_empty():
+		return Vector3.INF
+	var cx := int(bp.get("cx", 0))
+	var cz := int(bp.get("cz", 0))
+	var w := maxi(1, int(bp.get("w", 1)))
+	var h := maxi(1, int(bp.get("h", 1)))
+	var frect := Rect2i(cx, cz, w, h)
+	var center := _placement_center_world(amap, bp)
+	var base_h := amap.get_height(cx, cz)
+	var on_tour_now := (mystery_tour != null and mystery_tour.is_active)
+	var nav_now: IsleTileNavScript = mystery_tour.tour_nav if (on_tour_now and mystery_tour.tour_nav != null) else tile_nav
+	var start_c := IsleTileMapScript.world_to_cell(from_pos.x, from_pos.z)
+	var has_seat_dir := not is_nan(seat_facing_deg)
+	var front_v := Vector2(sin(deg_to_rad(seat_facing_deg)), cos(deg_to_rad(seat_facing_deg))) if has_seat_dir else Vector2.ZERO
+
+	var best_front := Vector3.INF
+	var best_front_score := INF
+	var best_any := Vector3.INF
+	var best_any_score := INF
+
+	for tz in range(cz - 1, cz + h + 1):
+		for tx in range(cx - 1, cx + w + 1):
+			var c := Vector2i(tx, tz)
+			if frect.has_point(c):
+				continue
+			if not amap.in_bounds(c.x, c.y) or not amap.get_walkable_land(c.x, c.y):
+				continue
+			if absi(amap.get_height(c.x, c.y) - base_h) > 1:
+				continue
+			if nav_now != null and not nav_now.is_walkable(c.x, c.y):
+				continue
+			var wp := amap.cell_center_world(c.x, c.y)
+			var is_corner := (tx < cx or tx >= cx + w) and (tz < cz or tz >= cz + h)
+			var dist_from_player := Vector2(wp.x - from_pos.x, wp.z - from_pos.z).length()
+			var dist_to_center := Vector2(wp.x - center.x, wp.z - center.z).length()
+			var score := dist_from_player + dist_to_center * 0.25 + (0.35 if is_corner else 0.0)
+			# Verify actual reachability if nav is available (skip isolated pockets)
+			if nav_now != null and start_c != c:
+				var pr := nav_now.find_path_cells(start_c, c)
+				if not bool(pr.get("ok", false)):
+					continue
+			if has_seat_dir:
+				var rel := Vector2(wp.x - center.x, wp.z - center.z)
+				var dot_f := rel.normalized().dot(front_v) if rel.length_squared() > 0.01 else 1.0
+				# Prefer open front & side hemisphere (within ~100° of chair facing); reward front alignment gently!
+				if dot_f >= -0.18:
+					var seat_sc := score + (1.0 - dot_f) * 1.15
+					if seat_sc < best_front_score:
+						best_front_score = seat_sc
+						best_front = wp
+			if score < best_any_score:
+				best_any_score = score
+				best_any = wp
+	if best_front.is_finite():
+		return best_front
+	return best_any
+
+
+func _indoor_furniture_approach(fent: Dictionary, from_pos: Vector3) -> Vector3:
+	## Picks the closest reachable walkable spot around an indoor furniture item's perimeter,
+	## respecting its rotation & preferring its open front/sides instead of hardcoding +Z or snapping to the back!
+	if interior_stage == null or interior_stage.walk == null:
+		return fent.get("world_pos", from_pos) as Vector3
+	var fpos: Vector3 = fent.get("world_pos", from_pos) as Vector3
+	var fiid := String(fent.get("id", ""))
+	var rot_deg := float(fent.get("rot", 0))
+	var fp_r := IsleRoomLayoutScript.get_item_footprint(fiid, db, int(rot_deg))
+	var hx := maxf(0.45, float(fp_r.x) * IsleRoomLayoutScript.CELL_M * 0.5)
+	var hz := maxf(0.45, float(fp_r.y) * IsleRoomLayoutScript.CELL_M * 0.5)
+	var base_r := maxf(hx, hz) + 0.52
+	var best_pt := Vector3.INF
+	var best_sc := INF
+	var angles: Array[float] = [0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0]
+	for rad_add: float in [0.0, 0.30]:
+		var r := base_r + rad_add
+		for ang_off in angles:
+			var ang := deg_to_rad(rot_deg + ang_off)
+			var cand := Vector3(fpos.x + sin(ang) * r, 0.0, fpos.z + cos(ang) * r)
+			if not interior_stage.walk.is_point_walkable(cand.x, cand.z, 0.22):
+				continue
+			var path_r := interior_stage.walk.find_path_world(from_pos, cand)
+			if not bool(path_r.get("ok", false)):
+				continue
+			var sc := Vector2(cand.x - from_pos.x, cand.z - from_pos.z).length() + rad_add * 0.35
+			if sc < best_sc:
+				best_sc = sc
+				best_pt = cand
+		if best_pt.is_finite():
+			break
+	if best_pt.is_finite():
+		return best_pt
+	return interior_stage.walk.clamp_to_nearest_walkable(fpos + Vector3(sin(deg_to_rad(rot_deg)), 0.0, cos(deg_to_rad(rot_deg))) * base_r, from_pos)
 
 
 func _find_tool_slot_by_kind(kind: String) -> int:
@@ -1823,6 +2007,364 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 	return best
 
 
+func _build_indoor_npc_actions(in_npc: Dictionary, fast_nearby: bool = false) -> Array[Dictionary]:
+	var actions: Array[Dictionary] = []
+	if interior_stage == null or in_npc.is_empty():
+		return actions
+	var in_nid := String(in_npc.get("npc_id", ""))
+	var in_npos: Vector3 = in_npc.get("pos", Vector3.ZERO) as Vector3
+	if interior_stage.site_id == Cabin.SITE and in_nid == IsleVillagersScript.MANAGER_ID:
+		var partner_stand := player_actor.current_anchor_pos if (fast_nearby and player_actor != null) else interior_stage.walk.clamp_to_nearest_walkable(
+			Vector3(in_npos.x, 0.0, 1.35) if interior_stage.room_id == "main" else (in_npos + Vector3(0.0, 0.0, 1.45)),
+			player_actor.current_anchor_pos if player_actor != null else Vector3.INF
+		)
+		actions.append({"kind": "partner_chat", "npc_id": in_nid, "label": "交谈", "icon": "chat", "stand_pos": partner_stand, "face_pos": in_npos})
+		actions.append({"kind": "manager_services", "npc_id": in_nid, "label": "家园管理", "icon": "home", "stand_pos": partner_stand, "face_pos": in_npos})
+		if interior_stage.room_id == "main":
+			actions.append({"kind": "cabin_sell", "label": "出售物品", "icon": "coin", "stand_pos": partner_stand, "face_pos": in_npos})
+			actions.append({"kind": "cabin_catalog", "label": "订购目录", "icon": "package", "stand_pos": partner_stand, "face_pos": in_npos})
+			actions.append({"kind": "cabin_ledger", "label": "进货簿", "icon": "book", "stand_pos": partner_stand, "face_pos": in_npos})
+		return actions
+	var in_stand := player_actor.current_anchor_pos if (fast_nearby and player_actor != null) else interior_stage.walk.clamp_to_nearest_walkable(in_npos + Vector3(0.0, 0.0, 1.35), player_actor.current_anchor_pos if player_actor != null else Vector3.INF)
+	if in_nid == "barista_beidou":
+		return actions
+	actions.append({"kind": "cafe_cameo_chat", "npc_id": in_nid, "label": "打招呼" if villagers.manager_only else "和%s闲聊" % db.get_npc_name(in_nid).substr(0, 2), "icon": "chat", "stand_pos": in_stand, "face_pos": in_npos})
+	return actions
+
+
+func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_nearby: bool = false) -> Array[Dictionary]:
+	var actions: Array[Dictionary] = []
+	if interior_stage == null or fent.is_empty() or player_actor == null:
+		return actions
+	var f_uid := String(fent.get("uid", ""))
+	if f_uid.is_empty():
+		return actions
+	var fiid := String(fent.get("id", ""))
+	var fname := db.get_item_name(fiid)
+	var fpos: Vector3 = fent.get("world_pos", seat_hint) as Vector3
+	var frect := _indoor_furniture_rect(fent)
+	var stand_i := player_actor.current_anchor_pos if fast_nearby else _indoor_furniture_approach(fent, player_actor.current_anchor_pos)
+	if interior_stage.site_id == Cabin.SITE and interior_stage.room_id != "upstairs":
+		var cab_acts := CabinUi.actions(interior_stage.room_id, fent, "%s · %d G" % [fname, db.get_item(fiid).get("buy_price", 0)], stand_i, fpos)
+		_tag_actions_interact_rect(cab_acts, frect)
+		return cab_acts
+	if interior_stage.site_id == "cafe_shop" or interior_stage.site_id == "shop_t2":
+		return actions
+	if interior_stage.site_id == "tailor_shop":
+		if fiid == "furn_tailor_sewing":
+			actions.append({"kind": "talk_weaver", "label": "和织锦聊织布", "icon": "scissors", "stand_pos": stand_i, "face_pos": fpos})
+		_tag_actions_interact_rect(actions, frect)
+		return actions
+	if fiid == "furn_bookshelf" and villagers.manager_only and interior_stage.site_id == "home:player":
+		actions.append({"kind": "indoor_furniture", "sub": "read", "uid": f_uid, "item_id": fiid, "label": "读书", "icon": "book", "stand_pos": stand_i, "face_pos": fpos})
+	if not fast_nearby and (db.item_has_tag(fiid, "seat") or db.item_has_tag(fiid, "bed")):
+		stand_i = _seat_approach(fent, seat_hint)
+	if db.item_has_tag(fiid, "seat"):
+		actions.append({"kind": "indoor_furniture", "sub": "sit", "uid": f_uid, "seat_hint": seat_hint, "item_id": fiid, "label": "坐下", "icon": "chair", "stand_pos": stand_i, "face_pos": fpos})
+	if db.gyroids_by_id.has(fiid):
+		var g_md: Dictionary = fent.get("meta", {}) as Dictionary if (fent.get("meta") is Dictionary) else {}
+		var g_muted := bool(g_md.get("muted", false))
+		actions.append({"kind": "toggle_gyroid_mute", "uid": f_uid, "label": "唤醒音俑" if g_muted else "静音音俑", "icon": "gyroid", "stand_pos": stand_i, "face_pos": fpos})
+	elif db.item_has_tag(fiid, "hearth"):
+		var lit := interior_stage.is_furniture_hearth_lit(f_uid)
+		actions.append({"kind": "indoor_furniture", "sub": "hearth", "uid": f_uid, "item_id": fiid, "label": "熄火" if lit else "点火", "icon": "fire", "stand_pos": stand_i, "face_pos": fpos})
+	elif db.item_has_tag(fiid, "light"):
+		var is_on := interior_stage.is_furniture_light_on(f_uid)
+		actions.append({"kind": "indoor_furniture", "sub": "toggle_light", "uid": f_uid, "item_id": fiid, "label": "关灯" if is_on else "开灯", "icon": "sun", "stand_pos": stand_i, "face_pos": fpos})
+	elif db.item_has_tag(fiid, "wardrobe") or fiid.find("wardrobe") >= 0 or fiid.find("dresser") >= 0:
+		actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": stand_i, "face_pos": fpos})
+	elif db.item_has_tag(fiid, "vanity") or db.item_has_tag(fiid, "mirror") or fiid.find("vanity") >= 0 or fiid.find("mirror") >= 0:
+		actions.append({"kind": "open_character_studio", "label": "角色自定义", "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
+	elif db.item_has_tag(fiid, "bed"):
+		var b_lbl := "入睡" if onboarding.phase == IsleOnboardingScript.PHASE_DAY1_SLEEP else "小憩"
+		actions.append({"kind": "indoor_furniture", "sub": "rest", "seat_hint": seat_hint, "uid": f_uid, "item_id": fiid, "label": b_lbl, "icon": "sleep", "stand_pos": stand_i, "face_pos": fpos})
+		if villagers.manager_only and interior_stage.site_id == "home:player":
+			actions.append({"kind": "indoor_furniture", "sub": "rest", "mode": "sleep", "seat_hint": seat_hint, "uid": f_uid, "item_id": fiid, "label": "睡觉", "icon": "moon", "stand_pos": stand_i, "face_pos": fpos})
+	elif db.item_has_tag(fiid, "music"):
+		var mlbl := "点唱机" if _is_jukebox_item(fiid) else "轻弹乐器"
+		actions.append({"kind": "indoor_furniture", "sub": "music", "uid": f_uid, "item_id": fiid, "label": mlbl, "icon": "music", "stand_pos": stand_i, "face_pos": fpos})
+	elif db.item_has_tag(fiid, "workbench"):
+		actions.append({"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": stand_i, "face_pos": fpos})
+	elif db.item_has_tag(fiid, "cooking"):
+		actions.append({"kind": "open_cooking_station", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
+		actions.append({"kind": "indoor_furniture", "sub": "hearth", "uid": f_uid, "item_id": fiid, "label": "暖炉", "icon": "fire", "stand_pos": stand_i, "face_pos": fpos})
+	elif db.item_has_tag(fiid, "fridge"):
+		actions.append({"kind": "open_fridge", "label": "打开冰箱", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
+	elif not db.item_has_tag(fiid, "seat"):
+		actions.append({"kind": "indoor_furniture", "sub": "admire", "uid": f_uid, "item_id": fiid, "label": "查看·%s" % fname.substr(0, 3), "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
+	if bool(interior_stage.current_spec.get("editable", false)):
+		actions.append({"kind": "open_decor_mode", "label": "布置房间", "icon": "house_edit", "immediate": true})
+		actions.append({"kind": "indoor_stow_uid", "uid": f_uid, "label": "收回", "icon": "package", "immediate": true})
+	_tag_actions_interact_rect(actions, frect)
+	return actions
+
+
+func _build_outdoor_npc_actions(npc: Dictionary, amap: IsleTileMapScript, on_tour: bool) -> Array[Dictionary]:
+	var actions: Array[Dictionary] = []
+	if npc.is_empty() or amap == null or player_actor == null:
+		return actions
+	var npos: Vector3 = npc["pos"] as Vector3
+	var npc_cell := IsleTileMapScript.world_to_cell(npos.x, npos.z)
+	var to_player := Vector2(player_actor.current_anchor_pos.x - npos.x, player_actor.current_anchor_pos.z - npos.z)
+	var pref_dir := to_player.normalized() if to_player.length_squared() > 0.04 else Vector2(0.0, 1.0)
+	var stand_n := Vector3.INF
+	for cand_dir in [pref_dir, Vector2(0.0, 1.0), Vector2(1.0, 0.0), Vector2(-1.0, 0.0), Vector2(0.0, -1.0)]:
+		var cp := npos + Vector3(cand_dir.x * 1.48, 0.0, cand_dir.y * 1.48)
+		var cc := IsleTileMapScript.world_to_cell(cp.x, cp.z)
+		if cc != npc_cell and amap.in_bounds(cc.x, cc.y) and amap.get_walkable_land(cc.x, cc.y):
+			stand_n = amap.cell_center_world(cc.x, cc.y)
+			break
+	if not stand_n.is_finite():
+		var adj_n := _find_adjacent_walkable_cell(npc_cell, player_actor.current_anchor_pos)
+		stand_n = amap.cell_center_world(adj_n.x, adj_n.y) if adj_n.x >= 0 else (npos + Vector3(0.0, 0.0, 1.55))
+	var nid_s := String(npc["npc_id"])
+	var is_manager := not on_tour and villagers.manager_only and nid_s == IsleVillagersScript.MANAGER_ID
+	if is_manager and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
+		actions.append({"kind": "partner_chat", "npc_id": nid_s, "label": "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
+		actions.append({"kind": "npc", "npc_id": nid_s, "label": "打招呼", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
+		actions.append({"kind": "manager_services", "npc_id": nid_s, "label": "家园管理", "icon": "home", "stand_pos": stand_n, "face_pos": npos})
+		actions.append({"kind": "gift_villager", "npc_id": nid_s, "label": "送礼物", "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
+		for event in _seasonal_choices(nid_s):
+			actions.append({"kind": "seasonal_villager", "npc_id": nid_s, "event": event.id, "label": event.label, "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
+		if villagers.cabin_pending:
+			actions.append({"kind": "partner_cabin_site", "npc_id": nid_s, "label": "搭档小屋选址", "icon": "home", "stand_pos": stand_n, "face_pos": npos})
+		else:
+			actions.append({"kind": "shop", "label": "去搭档小屋", "icon": "shop", "immediate": true})
+		actions.append({"kind": "profiles", "label": "角色档案", "icon": "sparkle", "immediate": true})
+		return actions
+	actions.append({"kind": "npc", "npc_id": nid_s, "label": "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
+	if onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
+		if not on_tour and nid_s == "steward_mai":
+			actions.append({"kind": "nook_stop", "label": "终端机", "icon": "terminal", "stand_pos": stand_n, "face_pos": npos})
+			actions.append({"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": stand_n, "face_pos": npos})
+		elif not on_tour and nid_s in ["twin_lizi", "twin_songguo"]:
+			var hr_s := int(clock.get_datetime().get("hour", 10))
+			var shop_open: bool = not (shop != null and shop.stage >= IsleShopScript.STAGE_T1 and not IsleShopScript.is_store_open(hr_s, town_hall))
+			actions.append({
+				"kind": "shop",
+				"dropoff": not shop_open,
+				"label": "杂货铺" if shop_open else "收购箱",
+				"icon": "shop" if shop_open else "package",
+				"stand_pos": stand_n,
+				"face_pos": npos,
+			})
+		elif not on_tour and nid_s == "secretary_kui":
+			actions.append({"kind": "town_hall_rating", "label": "岛屿星级", "icon": "star_rating", "stand_pos": stand_n, "face_pos": npos})
+			actions.append({"kind": "town_hall_counter", "label": "岛务柜台", "icon": "flag", "stand_pos": stand_n, "face_pos": npos})
+			actions.append({"kind": "villager_roster", "label": "伙伴名录", "icon": "users", "immediate": true})
+		elif not on_tour and nid_s == "musician_xian" and not (villagers != null and villagers.manager_only):
+			actions.append({"kind": "open_live_concert", "label": "点歌音乐会", "icon": "guitar", "stand_pos": stand_n, "face_pos": npos})
+		elif nid_s == "pilot_haiyan":
+			actions.append({"kind": "airport_counter", "label": "离岛出行" if not on_tour else "返回本岛", "icon": "plane", "stand_pos": stand_n, "face_pos": npos})
+		elif not on_tour and nid_s == "curator_moyu" and MUSEUM_ENABLED and museum != null and museum.stage != "none":
+			actions.append({"kind": "museum_counter", "label": "捐赠鉴定", "icon": "owl", "stand_pos": stand_n, "face_pos": npos})
+		elif not on_tour and villagers != null and villagers.roster.has(nid_s):
+			actions.append({"kind": "gift_villager", "npc_id": nid_s, "label": "送礼物", "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
+			actions.append({"kind": "visit_villager_house", "npc_id": nid_s, "label": "参观家里", "icon": "home", "immediate": true})
+			actions.append({"kind": "villager_roster", "npc_id": nid_s, "label": "伙伴档案", "icon": "users", "immediate": true})
+		elif villagers != null and ((not on_tour and String(villagers.campsite.get("visitor_id", "")) == nid_s) or (on_tour and String(mystery_tour.tour_info.get("recruit_vid", "")) == nid_s)):
+			actions.append({"kind": "recruit_villager", "npc_id": nid_s, "label": "邀请移居", "icon": "tent", "stand_pos": stand_n, "face_pos": npos})
+	return actions
+
+
+func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell: Vector2i) -> Array[Dictionary]:
+	var actions: Array[Dictionary] = []
+	if amap == null or gp.is_empty() or player_actor == null:
+		return actions
+	var gk := String(gp.get("kind", ""))
+	var gpos := amap.cell_center_world(cell.x, cell.y)
+	var grect := _outdoor_placement_rect(amap, {"cx": cell.x, "cz": cell.y, "w": 1, "h": 1})
+	if gk == "message_bottle":
+		actions.append({"kind": "pickup_bottle", "pid": String(gp["id"]), "label": "漂流瓶", "icon": "gift", "stand_pos": gpos, "face_pos": gpos})
+	elif gk == "weed":
+		actions.append({"kind": "pickup", "cell": cell, "label": "拔草", "icon": "leaf", "stand_pos": gpos, "face_pos": gpos})
+	elif gk == "flower":
+		var has_wc_fl := _find_tool_slot_by_kind("watering_can") >= 0
+		var has_sh_fl := _find_tool_slot_by_kind("shovel") >= 0
+		var adj_fl := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+		var sp_fl := amap.cell_center_world(adj_fl.x, adj_fl.y) if adj_fl.x >= 0 else gpos
+		var fl_iid := IsleRocksAndDigScript.resolve_flower_dig_item_id(gp, db)
+		var fl_nm := db.get_item_name(fl_iid) if (not fl_iid.is_empty() and db.has_item(fl_iid)) else "花朵"
+		var fl_md: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
+		var fl_orn := bool(fl_md.get("ornamental", false))
+		if has_wc_fl:
+			var w_lbl := "浇水舒叶" if bool(fl_md.get("wilted", false)) else "浇水育花"
+			actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": w_lbl, "icon": "sparkle", "stand_pos": sp_fl, "face_pos": gpos})
+		actions.append({"kind": "toggle_ornamental", "cell": cell, "label": "取消观赏" if fl_orn else "设为观赏", "icon": "star", "stand_pos": sp_fl, "face_pos": gpos})
+		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": ("挖·%s" % fl_nm.substr(0, 3)) if has_sh_fl else "需铲子", "icon": "flower_bell" if fl_iid == "flower_lily_of_valley" else "leaf", "disabled": not has_sh_fl, "stand_pos": sp_fl, "face_pos": gpos})
+	elif gk == "crop":
+		var c_md: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
+		var c_stg := int(c_md.get("stage", 0))
+		var c_orn := bool(c_md.get("ornamental", false))
+		var adj_cr := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+		var sp_cr := amap.cell_center_world(adj_cr.x, adj_cr.y) if adj_cr.x >= 0 else gpos
+		if c_stg >= 3 and not c_orn:
+			actions.append({"kind": "harvest_crop", "cell": cell, "label": "采收农作物", "icon": "crop_wheat", "stand_pos": gpos, "face_pos": gpos})
+		if _find_tool_slot_by_kind("watering_can") >= 0:
+			var cw_lbl := "浇水舒叶" if bool(c_md.get("wilted", false)) else "浇灌提产"
+			actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": cw_lbl, "icon": "sparkle", "stand_pos": sp_cr, "face_pos": gpos})
+		actions.append({"kind": "toggle_ornamental", "cell": cell, "label": "取消观赏" if c_orn else "设为观赏", "icon": "star", "stand_pos": sp_cr, "face_pos": gpos})
+		if _find_tool_slot_by_kind("shovel") >= 0:
+			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖起幼苗", "icon": "shovel_build", "stand_pos": sp_cr, "face_pos": gpos})
+	elif gk == "gyroid_spot":
+		var has_sh_gy := _find_tool_slot_by_kind("shovel") >= 0
+		var adj_gy := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+		var sp_gy := amap.cell_center_world(adj_gy.x, adj_gy.y) if adj_gy.x >= 0 else gpos
+		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖陶俑" if has_sh_gy else "需铲子", "icon": "gyroid", "disabled": not has_sh_gy, "stand_pos": sp_gy, "face_pos": gpos})
+	elif gk == "gyroid_buried_fragment":
+		var adj_gf := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+		var sp_gf := amap.cell_center_world(adj_gf.x, adj_gf.y) if adj_gf.x >= 0 else gpos
+		if _find_tool_slot_by_kind("watering_can") >= 0:
+			actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": "浇水催芽", "icon": "sparkle", "stand_pos": sp_gf, "face_pos": gpos})
+		if _find_tool_slot_by_kind("shovel") >= 0:
+			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖出碎片", "icon": "gyroid", "stand_pos": sp_gf, "face_pos": gpos})
+	elif gk == "ground_item" or gk == "shell" or gk == "lake_forage" or gk == "star_shard":
+		var nm := db.get_item_name(String(gp.get("item_id", "")))
+		var pick_pfx := "采" if gk == "lake_forage" else "拾"
+		actions.append({"kind": "pickup", "cell": cell, "label": "%s·%s" % [pick_pfx, nm.substr(0, 3)], "icon": "meteor" if gk == "star_shard" else ("leaf" if gk == "lake_forage" else "hand"), "stand_pos": gpos, "face_pos": gpos})
+	elif gk == "comm_part":
+		var has_sh_cp := _find_tool_slot_by_kind("shovel") >= 0
+		var adj_cp := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+		var sp_cp := amap.cell_center_world(adj_cp.x, adj_cp.y) if adj_cp.x >= 0 else gpos
+		actions.append({"kind": "dig_comm_part", "pid": String(gp["id"]), "cell": cell, "require_tool": "shovel", "label": "挖通讯零件" if has_sh_cp else "需铲子", "icon": "hammer", "disabled": not has_sh_cp, "stand_pos": sp_cp, "face_pos": gpos})
+	elif gk == "glow_hole":
+		var adj_gh := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+		var sp_gh := amap.cell_center_world(adj_gh.x, adj_gh.y) if adj_gh.x >= 0 else gpos
+		var bag_slot := _find_first_bells_bag_slot()
+		var can_bury := (bag_slot >= 0) or (wallet != null and wallet.pocket_bells >= 1000)
+		if can_bury:
+			actions.append({"kind": "bury_glow_hole", "pid": String(gp["id"]), "cell": cell, "label": "种摇钱树", "icon": "bell_bag", "stand_pos": sp_gh, "face_pos": gpos})
+		var has_sh_gh := _find_tool_slot_by_kind("shovel") >= 0
+		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "填平坑" if has_sh_gh else "需铲子", "icon": "hammer", "disabled": not has_sh_gh, "stand_pos": sp_gh, "face_pos": gpos})
+	elif gk in ["fossil_spot", "glow_spot", "clam_spurt", "hole"]:
+		var has_sh := _find_tool_slot_by_kind("shovel") >= 0
+		var adj_g := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+		var sp_g := amap.cell_center_world(adj_g.x, adj_g.y) if adj_g.x >= 0 else gpos
+		var lbl_g := "挖化石" if gk == "fossil_spot" else ("挖金光" if gk == "glow_spot" else ("挖蛤蜊" if gk == "clam_spurt" else "填平坑"))
+		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": lbl_g if has_sh else "需铲子", "icon": "hammer", "disabled": not has_sh, "stand_pos": sp_g, "face_pos": gpos})
+	_tag_actions_interact_rect(actions, grect)
+	return actions
+
+
+func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, cell: Vector2i, on_tour: bool, seat_hint: Vector3, fast_nearby: bool = false) -> Array[Dictionary]:
+	var actions: Array[Dictionary] = []
+	if amap == null or bp.is_empty() or player_actor == null:
+		return actions
+	var bk := String(bp.get("kind", ""))
+	var bpos := amap.cell_center_world(cell.x, cell.y)
+	if not on_tour and bk == "villager_house":
+		var h_vid := String(bp.get("npc_id", ""))
+		var vhx := int(bp.get("cx", cell.x))
+		var vhz := int(bp.get("cz", cell.y))
+		var vhw := maxi(2, int(bp.get("w", 3)))
+		var vhh := maxi(2, int(bp.get("h", 3)))
+		var v_door := _find_building_front_door_pos(amap, vhx, vhz, vhw, vhh)
+		var v_face := amap.cell_center_world(vhx + int(vhw / 2), vhz + vhh - 1)
+		if villagers.manager_only and h_vid == IsleVillagersScript.MANAGER_ID:
+			actions.append({"kind": "shop", "label": "进入：搭档小屋", "icon": "home", "stand_pos": v_door, "face_pos": v_face})
+			return actions
+		actions.append({"kind": "visit_villager_house", "npc_id": h_vid, "label": "进入：%s家" % db.get_npc_name(h_vid).substr(0, 2), "icon": "home", "stand_pos": v_door, "face_pos": v_face})
+		return actions
+	var brect := _outdoor_placement_rect(amap, bp)
+	if bk in ["furniture", "fence", "construction_site"]:
+		bpos = _placement_center_world(amap, bp)
+	var sp_b := player_actor.current_anchor_pos if fast_nearby else (_find_best_outdoor_placement_stand(amap, bp, player_actor.current_anchor_pos) if bk in ["furniture", "fence", "construction_site"] else Vector3.INF)
+	if not sp_b.is_finite():
+		var adj_b2 := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+		if adj_b2.x >= 0:
+			sp_b = amap.cell_center_world(adj_b2.x, adj_b2.y)
+	if not sp_b.is_finite():
+		return actions
+	if not on_tour and bk == "construction_site":
+		actions.append({"kind": "donate_construction", "amount": 10000, "label": "捐助1万", "icon": "coin", "stand_pos": sp_b, "face_pos": bpos})
+		actions.append({"kind": "donate_construction", "amount": 999999, "label": "一次捐满", "icon": "bell_bag", "stand_pos": sp_b, "face_pos": bpos})
+		actions.append({"kind": "cancel_construction", "label": "撤回工程", "icon": "close", "stand_pos": sp_b, "face_pos": bpos})
+	elif bk in ["furniture", "fence"]:
+		var biid := String(bp.get("item_id", ""))
+		var bpid := String(bp.get("id", ""))
+		if biid == "furn_diy_workbench" or (db != null and db.item_has_tag(biid, "workbench")):
+			actions.append({"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
+		elif db != null and db.item_has_tag(biid, "terminal"):
+			actions.append({"kind": "nook_stop", "label": "终端机", "icon": "terminal", "stand_pos": sp_b, "face_pos": bpos})
+		elif db != null and db.item_has_tag(biid, "bulletin"):
+			actions.append({"kind": "open_almanac", "label": "查看公告", "icon": "newspaper", "stand_pos": sp_b, "face_pos": bpos})
+		elif db != null and db.item_has_tag(biid, "flagpole"):
+			actions.append({"kind": "open_flag_editor", "label": "更换旗帜", "icon": "flag", "stand_pos": sp_b, "face_pos": bpos})
+		elif db != null and db.item_has_tag(biid, "cooking"):
+			actions.append({"kind": "open_cooking_station", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": sp_b, "face_pos": bpos})
+		elif db != null and db.item_has_tag(biid, "fridge"):
+			actions.append({"kind": "open_fridge", "label": "打开冰箱", "icon": "cooking_pot", "stand_pos": sp_b, "face_pos": bpos})
+		elif db != null and db.item_has_tag(biid, "planter"):
+			var bp_m: Dictionary = bp.get("meta", {}) as Dictionary if (bp.get("meta") is Dictionary) else {}
+			var has_pl: bool = (bp_m.get("planted") is Dictionary) and not (bp_m["planted"] as Dictionary).is_empty()
+			if has_pl:
+				actions.append({"kind": "planter_water", "pid": bpid, "label": "浇盆花", "icon": "sparkle", "stand_pos": sp_b, "face_pos": bpos})
+				actions.append({"kind": "planter_retrieve", "pid": bpid, "label": "取出花株", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
+			elif _find_first_planter_flower_slot() >= 0:
+				actions.append({"kind": "planter_plant", "pid": bpid, "label": "移栽入箱", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
+		elif db != null and (db.item_has_tag(biid, "wardrobe") or biid.find("wardrobe") >= 0 or biid.find("dresser") >= 0):
+			actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": sp_b, "face_pos": bpos})
+		elif db != null and (db.item_has_tag(biid, "vanity") or db.item_has_tag(biid, "mirror") or biid.find("vanity") >= 0 or biid.find("mirror") >= 0):
+			actions.append({"kind": "open_character_studio", "label": "角色自定义", "icon": "sparkle", "stand_pos": sp_b, "face_pos": bpos})
+		elif db != null and db.item_has_tag(biid, "seat"):
+			var sp_seat := sp_b
+			if not fast_nearby:
+				var seat_rot_f := float(bp.get("rot", 0))
+				var seat_out := Seating.outdoor(db, world_props.catalog if world_props != null else null, amap, bp, seat_hint)
+				if seat_out.has("facing_deg"):
+					seat_rot_f = float(seat_out.get("facing_deg", seat_rot_f))
+				sp_seat = _find_best_outdoor_placement_stand(amap, bp, player_actor.current_anchor_pos, seat_rot_f)
+			actions.append({"kind": "outdoor_sit", "seat_hint": seat_hint, "pid": bpid, "item_id": biid, "rot": int(bp.get("rot", 0)), "label": "坐下", "icon": "chair", "stand_pos": sp_seat if sp_seat.is_finite() else sp_b, "face_pos": bpos})
+		if db != null and db.item_has_tag(biid, "light"):
+			var l_off := _outdoor_light_off_pids.has(bpid)
+			actions.append({"kind": "outdoor_toggle_light", "pid": bpid, "item_id": biid, "label": "开灯" if l_off else "关灯", "icon": "sun", "stand_pos": sp_b, "face_pos": bpos})
+		elif db != null and db.item_has_tag(biid, "music"):
+			var omlbl := "点唱机" if _is_jukebox_item(biid) else "轻弹乐器"
+			actions.append({"kind": "outdoor_music", "item_id": biid, "label": omlbl, "icon": "music", "stand_pos": sp_b, "face_pos": bpos})
+		elif db != null and db.gyroids_by_id.has(biid):
+			actions.append({"kind": "outdoor_pulse_gyroid", "pid": bpid, "item_id": biid, "label": "轻拍音俑", "icon": "gyroid", "stand_pos": sp_b, "face_pos": bpos})
+		if not on_tour:
+			actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "挪动", "icon": "house_edit", "immediate": true})
+			actions.append({"kind": "outdoor_pickup_furniture", "pid": bpid, "cell": cell, "label": "收回口袋", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
+	elif bk == "rock":
+		var has_sh_or_ax := (_find_tool_slot_by_kind("shovel") >= 0 or _find_tool_slot_by_kind("axe") >= 0)
+		var req_t := "shovel" if _find_tool_slot_by_kind("shovel") >= 0 else "axe"
+		actions.append({"kind": "hit_rock", "pid": String(bp["id"]), "cell": cell, "require_tool": req_t, "label": ("碎石" if stamina.current > 0 else "敲矿") if has_sh_or_ax else "需铲/斧", "icon": "hammer", "disabled": not has_sh_or_ax, "stand_pos": sp_b, "face_pos": bpos})
+	elif bk == "stump":
+		var has_sh2 := _find_tool_slot_by_kind("shovel") >= 0
+		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "铲树桩" if has_sh2 else "需铲子", "icon": "hammer", "disabled": not has_sh2, "stand_pos": sp_b, "face_pos": bpos})
+	elif bk == "money_tree":
+		actions.append({"kind": "shake_money_tree", "pid": String(bp["id"]), "cell": cell, "label": "摇钱树", "icon": "bell_bag", "stand_pos": sp_b, "face_pos": bpos})
+	elif IsleTreesScript.is_tree_kind(bk):
+		var tpid_a := String(bp["id"])
+		var eq_now := String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", ""))
+		var has_ax := _find_tool_slot_by_kind("axe") >= 0
+		var has_sh_t := _find_tool_slot_by_kind("shovel") >= 0
+		var can_shake := (trees == null or trees.can_shake_tree(tpid_a))
+		var shake_act := {
+			"kind": "tree",
+			"pid": tpid_a,
+			"cell": cell,
+			"label": "摇树",
+			"icon": "leaf",
+			"stand_pos": sp_b,
+			"face_pos": bpos,
+		}
+		if eq_now == "axe":
+			actions.append({"kind": "chop_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
+			if can_shake:
+				actions.append(shake_act)
+		else:
+			if can_shake:
+				actions.append(shake_act)
+			if has_ax:
+				actions.append({"kind": "chop_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
+		if stamina.current > 0 and has_sh_t:
+			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "移栽挖树", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
+	_tag_actions_interact_rect(actions, brect)
+	return actions
+
+
 func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 	## RimWorld target resolver: uses exact 3D ray-vs-AABB volume picking when ray_origin/ray_dir are present,
 	## falling back cleanly to ground-cell resolution, and returning prioritized actionable commands.
@@ -1899,85 +2441,11 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			else:
 				npc_wins = true
 		if npc_wins:
-			var in_nid := String(in_npc.get("npc_id", ""))
-			var in_npos: Vector3 = in_npc.get("pos", wp) as Vector3
-			if interior_stage.site_id == Cabin.SITE and in_nid == IsleVillagersScript.MANAGER_ID:
-				var partner_stand := interior_stage.walk.clamp_to_nearest_walkable(
-					Vector3(in_npos.x, 0.0, 1.35) if interior_stage.room_id == "main" else (in_npos + Vector3(0.0, 0.0, 1.45))
-				)
-				actions.append({"kind": "partner_chat", "npc_id": in_nid, "label": "交谈", "icon": "chat", "stand_pos": partner_stand, "face_pos": in_npos})
-				actions.append({"kind": "manager_services", "npc_id": in_nid, "label": "家园管理", "icon": "home", "stand_pos": partner_stand, "face_pos": in_npos})
-				if interior_stage.room_id == "main":
-					actions.append({"kind": "cabin_sell", "label": "出售物品", "icon": "coin", "stand_pos": partner_stand, "face_pos": in_npos})
-					actions.append({"kind": "cabin_catalog", "label": "订购目录", "icon": "package", "stand_pos": partner_stand, "face_pos": in_npos})
-					actions.append({"kind": "cabin_ledger", "label": "进货簿", "icon": "book", "stand_pos": partner_stand, "face_pos": in_npos})
-				return actions
-			var in_stand := interior_stage.walk.clamp_to_nearest_walkable(in_npos + Vector3(0.0, 0.0, 1.35))
-			if in_nid == "barista_beidou":
-				return actions
-			else:
-				actions.append({"kind": "cafe_cameo_chat", "npc_id": in_nid, "label": "打招呼" if villagers.manager_only else "和%s闲聊" % db.get_npc_name(in_nid).substr(0, 2), "icon": "chat", "stand_pos": in_stand, "face_pos": in_npos})
-				return actions
+			return _build_indoor_npc_actions(in_npc)
 		if not f_uid.is_empty():
 			var fent := interior_stage.get_furniture_entry(f_uid)
-			var fiid := String(fent.get("id", ""))
-			var fname := db.get_item_name(fiid)
-			var fpos: Vector3 = fent.get("world_pos", wp) as Vector3
-			var stand_i := interior_stage.walk.clamp_to_nearest_walkable(fpos + Vector3(0.0, 0.0, 0.95))
-			if interior_stage.site_id == Cabin.SITE and interior_stage.room_id != "upstairs":
-				var fp := IsleRoomLayoutScript.get_item_footprint(fiid, db)
-				stand_i = interior_stage.walk.clamp_to_nearest_walkable(fpos + Vector3(0, 0, fp.y * 0.25 + 0.86))
-				return CabinUi.actions(interior_stage.room_id, fent, "%s · %d G" % [fname, db.get_item(fiid).get("buy_price", 0)], stand_i, fpos)
-			if interior_stage.site_id == "cafe_shop":
-				return actions
-			if interior_stage.site_id == "tailor_shop":
-				if fiid == "furn_tailor_sewing":
-					actions.append({"kind": "talk_weaver", "label": "和织锦聊织布", "icon": "scissors", "stand_pos": stand_i, "face_pos": fpos})
-				return actions
-			if interior_stage.site_id == "shop_t2":
-				return actions
 			var seat_hint := ro + rd * float(furn_hit.t) if furn_hit.has("t") else wp
-			if fiid == "furn_bookshelf" and villagers.manager_only and interior_stage.site_id == "home:player":
-				actions.append({"kind": "indoor_furniture", "sub": "read", "uid": f_uid, "item_id": fiid, "label": "读书", "icon": "book", "stand_pos": stand_i, "face_pos": fpos})
-			if db.item_has_tag(fiid, "seat") or db.item_has_tag(fiid, "bed"):
-				stand_i = _seat_approach(fent, seat_hint)
-			if db.item_has_tag(fiid, "seat"):
-				actions.append({"kind": "indoor_furniture", "sub": "sit", "uid": f_uid, "seat_hint": seat_hint, "item_id": fiid, "label": "坐下", "icon": "chair", "stand_pos": stand_i, "face_pos": fpos})
-			if db.gyroids_by_id.has(fiid):
-				var g_md: Dictionary = fent.get("meta", {}) as Dictionary if (fent.get("meta") is Dictionary) else {}
-				var g_muted := bool(g_md.get("muted", false))
-				actions.append({"kind": "toggle_gyroid_mute", "uid": f_uid, "label": "唤醒音俑" if g_muted else "静音音俑", "icon": "gyroid", "stand_pos": stand_i, "face_pos": fpos})
-			elif db.item_has_tag(fiid, "hearth"):
-				var lit := interior_stage.is_furniture_hearth_lit(f_uid)
-				actions.append({"kind": "indoor_furniture", "sub": "hearth", "uid": f_uid, "item_id": fiid, "label": "熄火" if lit else "点火", "icon": "fire", "stand_pos": stand_i, "face_pos": fpos})
-			elif db.item_has_tag(fiid, "light"):
-				var is_on := interior_stage.is_furniture_light_on(f_uid)
-				actions.append({"kind": "indoor_furniture", "sub": "toggle_light", "uid": f_uid, "item_id": fiid, "label": "关灯" if is_on else "开灯", "icon": "sun", "stand_pos": stand_i, "face_pos": fpos})
-			elif db.item_has_tag(fiid, "wardrobe") or fiid.find("wardrobe") >= 0 or fiid.find("dresser") >= 0:
-				actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": stand_i, "face_pos": fpos})
-			elif db.item_has_tag(fiid, "vanity") or db.item_has_tag(fiid, "mirror") or fiid.find("vanity") >= 0 or fiid.find("mirror") >= 0:
-				actions.append({"kind": "open_character_studio", "label": "角色自定义", "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
-			elif db.item_has_tag(fiid, "bed"):
-				var b_lbl := "入睡" if onboarding.phase == IsleOnboardingScript.PHASE_DAY1_SLEEP else "小憩"
-				actions.append({"kind": "indoor_furniture", "sub": "rest", "seat_hint": seat_hint, "uid": f_uid, "item_id": fiid, "label": b_lbl, "icon": "sleep", "stand_pos": stand_i, "face_pos": fpos})
-				if villagers.manager_only and interior_stage.site_id == "home:player":
-					actions.append({"kind": "indoor_furniture", "sub": "rest", "mode": "sleep", "seat_hint": seat_hint, "uid": f_uid, "item_id": fiid, "label": "睡觉", "icon": "moon", "stand_pos": stand_i, "face_pos": fpos})
-			elif db.item_has_tag(fiid, "music"):
-				var mlbl := "点唱机" if _is_jukebox_item(fiid) else "轻弹乐器"
-				actions.append({"kind": "indoor_furniture", "sub": "music", "uid": f_uid, "item_id": fiid, "label": mlbl, "icon": "music", "stand_pos": stand_i, "face_pos": fpos})
-			elif db.item_has_tag(fiid, "workbench"):
-				actions.append({"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": stand_i, "face_pos": fpos})
-			elif db.item_has_tag(fiid, "cooking"):
-				actions.append({"kind": "open_cooking_station", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
-				actions.append({"kind": "indoor_furniture", "sub": "hearth", "uid": f_uid, "item_id": fiid, "label": "暖炉", "icon": "fire", "stand_pos": stand_i, "face_pos": fpos})
-			elif db.item_has_tag(fiid, "fridge"):
-				actions.append({"kind": "open_fridge", "label": "打开冰箱", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
-			elif not db.item_has_tag(fiid, "seat"):
-				actions.append({"kind": "indoor_furniture", "sub": "admire", "uid": f_uid, "item_id": fiid, "label": "查看·%s" % fname.substr(0, 3), "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
-			if bool(interior_stage.current_spec.get("editable", false)):
-				actions.append({"kind": "open_decor_mode", "label": "布置房间", "icon": "house_edit", "immediate": true})
-				actions.append({"kind": "indoor_stow_uid", "uid": f_uid, "label": "收回", "icon": "package", "immediate": true})
-			return actions
+			return _build_indoor_furniture_actions(fent, seat_hint)
 		if interior_stage.walk.is_point_walkable(wp.x, wp.z, 0.16):
 			actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": wp, "face_pos": wp})
 		return actions
@@ -2036,68 +2504,7 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 	if world_props != null and (vol_type.is_empty() or vol_type == "npc"):
 		var npc: Dictionary = {"npc_id": String(vol_hit["npc_id"]), "pos": vol_hit["pos"]} if vol_type == "npc" else world_props.get_nearest_npc(wp, 1.45)
 		if not npc.is_empty():
-			var npos: Vector3 = npc["pos"] as Vector3
-			var npc_cell := IsleTileMapScript.world_to_cell(npos.x, npos.z)
-			var to_player := Vector2(player_actor.current_anchor_pos.x - npos.x, player_actor.current_anchor_pos.z - npos.z)
-			var pref_dir := to_player.normalized() if to_player.length_squared() > 0.04 else Vector2(0.0, 1.0)
-			var stand_n := Vector3.INF
-			for cand_dir in [pref_dir, Vector2(0.0, 1.0), Vector2(1.0, 0.0), Vector2(-1.0, 0.0), Vector2(0.0, -1.0)]:
-				var cp := npos + Vector3(cand_dir.x * 1.48, 0.0, cand_dir.y * 1.48)
-				var cc := IsleTileMapScript.world_to_cell(cp.x, cp.z)
-				if cc != npc_cell and amap.in_bounds(cc.x, cc.y) and amap.get_walkable_land(cc.x, cc.y):
-					stand_n = amap.cell_center_world(cc.x, cc.y)
-					break
-			if not stand_n.is_finite():
-				var adj_n := _find_adjacent_walkable_cell(npc_cell, player_actor.current_anchor_pos)
-				stand_n = amap.cell_center_world(adj_n.x, adj_n.y) if adj_n.x >= 0 else (npos + Vector3(0.0, 0.0, 1.55))
-			var nid_s := String(npc["npc_id"])
-			var is_manager := not on_tour and villagers.manager_only and nid_s == IsleVillagersScript.MANAGER_ID
-			if is_manager and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
-				actions.append({"kind": "partner_chat", "npc_id": nid_s, "label": "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
-				actions.append({"kind": "npc", "npc_id": nid_s, "label": "打招呼", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
-				actions.append({"kind": "manager_services", "npc_id": nid_s, "label": "家园管理", "icon": "home", "stand_pos": stand_n, "face_pos": npos})
-				actions.append({"kind": "gift_villager", "npc_id": nid_s, "label": "送礼物", "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
-				for event in _seasonal_choices(nid_s):
-					actions.append({"kind": "seasonal_villager", "npc_id": nid_s, "event": event.id, "label": event.label, "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
-				if villagers.cabin_pending:
-					actions.append({"kind": "partner_cabin_site", "npc_id": nid_s, "label": "搭档小屋选址", "icon": "home", "stand_pos": stand_n, "face_pos": npos})
-				else:
-					actions.append({"kind": "shop", "label": "去搭档小屋", "icon": "shop", "immediate": true})
-				actions.append({"kind": "profiles", "label": "角色档案", "icon": "sparkle", "immediate": true})
-				return actions
-			actions.append({"kind": "npc", "npc_id": nid_s, "label": "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
-			if onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
-				if not on_tour and nid_s == "steward_mai":
-					actions.append({"kind": "nook_stop", "label": "终端机", "icon": "terminal", "stand_pos": stand_n, "face_pos": npos})
-					actions.append({"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": stand_n, "face_pos": npos})
-				elif not on_tour and nid_s in ["twin_lizi", "twin_songguo"]:
-					var hr_s := int(clock.get_datetime().get("hour", 10))
-					var shop_open: bool = not (shop != null and shop.stage >= IsleShopScript.STAGE_T1 and not IsleShopScript.is_store_open(hr_s, town_hall))
-					actions.append({
-						"kind": "shop",
-						"dropoff": not shop_open,
-						"label": "杂货铺" if shop_open else "收购箱",
-						"icon": "shop" if shop_open else "package",
-						"stand_pos": stand_n,
-						"face_pos": npos,
-					})
-				elif not on_tour and nid_s == "secretary_kui":
-					actions.append({"kind": "town_hall_rating", "label": "岛屿星级", "icon": "star_rating", "stand_pos": stand_n, "face_pos": npos})
-					actions.append({"kind": "town_hall_counter", "label": "岛务柜台", "icon": "flag", "stand_pos": stand_n, "face_pos": npos})
-					actions.append({"kind": "villager_roster", "label": "伙伴名录", "icon": "users", "immediate": true})
-				elif not on_tour and nid_s == "musician_xian" and not (villagers != null and villagers.manager_only):
-					actions.append({"kind": "open_live_concert", "label": "点歌音乐会", "icon": "guitar", "stand_pos": stand_n, "face_pos": npos})
-				elif nid_s == "pilot_haiyan":
-					actions.append({"kind": "airport_counter", "label": "离岛出行" if not on_tour else "返回本岛", "icon": "plane", "stand_pos": stand_n, "face_pos": npos})
-				elif not on_tour and nid_s == "curator_moyu" and MUSEUM_ENABLED and museum != null and museum.stage != "none":
-					actions.append({"kind": "museum_counter", "label": "捐赠鉴定", "icon": "owl", "stand_pos": stand_n, "face_pos": npos})
-				elif not on_tour and villagers != null and villagers.roster.has(nid_s):
-					actions.append({"kind": "gift_villager", "npc_id": nid_s, "label": "送礼物", "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
-					actions.append({"kind": "visit_villager_house", "npc_id": nid_s, "label": "参观家里", "icon": "home", "immediate": true})
-					actions.append({"kind": "villager_roster", "npc_id": nid_s, "label": "伙伴档案", "icon": "users", "immediate": true})
-				elif villagers != null and ((not on_tour and String(villagers.campsite.get("visitor_id", "")) == nid_s) or (on_tour and String(mystery_tour.tour_info.get("recruit_vid", "")) == nid_s)):
-					actions.append({"kind": "recruit_villager", "npc_id": nid_s, "label": "邀请移居", "icon": "tent", "stand_pos": stand_n, "face_pos": npos})
-			return actions
+			return _build_outdoor_npc_actions(npc, amap, on_tour)
 
 	# 3-5b. Home-Island Facilities ONLY (strictly disabled on Mystery Island tours!)
 	if not on_tour:
@@ -2309,181 +2716,16 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 	# 8. Ground placements (items, weeds, shells, message bottle, fossil/glow spots)
 	var gp := amap.get_ground_placement_at(cell.x, cell.y)
 	if not gp.is_empty():
-		var gk := String(gp.get("kind", ""))
-		var gpos := amap.cell_center_world(cell.x, cell.y)
-		if gk == "message_bottle":
-			actions.append({"kind": "pickup_bottle", "pid": String(gp["id"]), "label": "漂流瓶", "icon": "gift", "stand_pos": gpos, "face_pos": gpos})
-		elif gk == "weed":
-			actions.append({"kind": "pickup", "cell": cell, "label": "拔草", "icon": "leaf", "stand_pos": gpos, "face_pos": gpos})
-		elif gk == "flower":
-			var has_wc_fl := _find_tool_slot_by_kind("watering_can") >= 0
-			var has_sh_fl := _find_tool_slot_by_kind("shovel") >= 0
-			var adj_fl := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-			var sp_fl := amap.cell_center_world(adj_fl.x, adj_fl.y) if adj_fl.x >= 0 else gpos
-			var fl_iid := IsleRocksAndDigScript.resolve_flower_dig_item_id(gp, db)
-			var fl_nm := db.get_item_name(fl_iid) if (not fl_iid.is_empty() and db.has_item(fl_iid)) else "花朵"
-			var fl_md: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
-			var fl_orn := bool(fl_md.get("ornamental", false))
-			if has_wc_fl:
-				var w_lbl := "浇水舒叶" if bool(fl_md.get("wilted", false)) else "浇水育花"
-				actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": w_lbl, "icon": "sparkle", "stand_pos": sp_fl, "face_pos": gpos})
-			actions.append({"kind": "toggle_ornamental", "cell": cell, "label": "取消观赏" if fl_orn else "设为观赏", "icon": "star", "stand_pos": sp_fl, "face_pos": gpos})
-			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": ("挖·%s" % fl_nm.substr(0, 3)) if has_sh_fl else "需铲子", "icon": "flower_bell" if fl_iid == "flower_lily_of_valley" else "leaf", "disabled": not has_sh_fl, "stand_pos": sp_fl, "face_pos": gpos})
-		elif gk == "crop":
-			var c_md: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
-			var c_stg := int(c_md.get("stage", 0))
-			var c_orn := bool(c_md.get("ornamental", false))
-			var adj_cr := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-			var sp_cr := amap.cell_center_world(adj_cr.x, adj_cr.y) if adj_cr.x >= 0 else gpos
-			if c_stg >= 3 and not c_orn:
-				actions.append({"kind": "harvest_crop", "cell": cell, "label": "采收农作物", "icon": "crop_wheat", "stand_pos": gpos, "face_pos": gpos})
-			if _find_tool_slot_by_kind("watering_can") >= 0:
-				var cw_lbl := "浇水舒叶" if bool(c_md.get("wilted", false)) else "浇灌提产"
-				actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": cw_lbl, "icon": "sparkle", "stand_pos": sp_cr, "face_pos": gpos})
-			actions.append({"kind": "toggle_ornamental", "cell": cell, "label": "取消观赏" if c_orn else "设为观赏", "icon": "star", "stand_pos": sp_cr, "face_pos": gpos})
-			if _find_tool_slot_by_kind("shovel") >= 0:
-				actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖起幼苗", "icon": "shovel_build", "stand_pos": sp_cr, "face_pos": gpos})
-		elif gk == "gyroid_spot":
-			var has_sh_gy := _find_tool_slot_by_kind("shovel") >= 0
-			var adj_gy := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-			var sp_gy := amap.cell_center_world(adj_gy.x, adj_gy.y) if adj_gy.x >= 0 else gpos
-			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖陶俑" if has_sh_gy else "需铲子", "icon": "gyroid", "disabled": not has_sh_gy, "stand_pos": sp_gy, "face_pos": gpos})
-		elif gk == "gyroid_buried_fragment":
-			var adj_gf := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-			var sp_gf := amap.cell_center_world(adj_gf.x, adj_gf.y) if adj_gf.x >= 0 else gpos
-			if _find_tool_slot_by_kind("watering_can") >= 0:
-				actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": "浇水催芽", "icon": "sparkle", "stand_pos": sp_gf, "face_pos": gpos})
-			if _find_tool_slot_by_kind("shovel") >= 0:
-				actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖出碎片", "icon": "gyroid", "stand_pos": sp_gf, "face_pos": gpos})
-		elif gk == "ground_item" or gk == "shell" or gk == "lake_forage" or gk == "star_shard":
-			var nm := db.get_item_name(String(gp.get("item_id", "")))
-			var pick_pfx := "采" if gk == "lake_forage" else "拾"
-			actions.append({"kind": "pickup", "cell": cell, "label": "%s·%s" % [pick_pfx, nm.substr(0, 3)], "icon": "meteor" if gk == "star_shard" else ("leaf" if gk == "lake_forage" else "hand"), "stand_pos": gpos, "face_pos": gpos})
-		elif gk == "comm_part":
-			var has_sh_cp := _find_tool_slot_by_kind("shovel") >= 0
-			var adj_cp := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-			var sp_cp := amap.cell_center_world(adj_cp.x, adj_cp.y) if adj_cp.x >= 0 else gpos
-			actions.append({"kind": "dig_comm_part", "pid": String(gp["id"]), "cell": cell, "require_tool": "shovel", "label": "挖通讯零件" if has_sh_cp else "需铲子", "icon": "hammer", "disabled": not has_sh_cp, "stand_pos": sp_cp, "face_pos": gpos})
-		elif gk == "glow_hole":
-			var adj_gh := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-			var sp_gh := amap.cell_center_world(adj_gh.x, adj_gh.y) if adj_gh.x >= 0 else gpos
-			var bag_slot := _find_first_bells_bag_slot()
-			var can_bury := (bag_slot >= 0) or (wallet != null and wallet.pocket_bells >= 1000)
-			if can_bury:
-				actions.append({"kind": "bury_glow_hole", "pid": String(gp["id"]), "cell": cell, "label": "种摇钱树", "icon": "bell_bag", "stand_pos": sp_gh, "face_pos": gpos})
-			var has_sh_gh := _find_tool_slot_by_kind("shovel") >= 0
-			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "填平坑" if has_sh_gh else "需铲子", "icon": "hammer", "disabled": not has_sh_gh, "stand_pos": sp_gh, "face_pos": gpos})
-		elif gk in ["fossil_spot", "glow_spot", "clam_spurt", "hole"]:
-			var has_sh := _find_tool_slot_by_kind("shovel") >= 0
-			var adj_g := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-			var sp_g := amap.cell_center_world(adj_g.x, adj_g.y) if adj_g.x >= 0 else gpos
-			var lbl_g := "挖化石" if gk == "fossil_spot" else ("挖金光" if gk == "glow_spot" else ("挖蛤蜊" if gk == "clam_spurt" else "填平坑"))
-			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": lbl_g if has_sh else "需铲子", "icon": "hammer", "disabled": not has_sh, "stand_pos": sp_g, "face_pos": gpos})
-		if not actions.is_empty():
-			return actions
+		var g_acts := _build_outdoor_ground_actions(amap, gp, cell)
+		if not g_acts.is_empty():
+			return g_acts
 
 	# 9. Blocking world props (villager houses ALWAYS approach SOUTH front door; trees, rocks, stumps, money trees, outdoor workbench)
 	var bp := amap.get_placement_at(cell.x, cell.y)
 	if not bp.is_empty():
-		var bk := String(bp.get("kind", ""))
-		var bpos := amap.cell_center_world(cell.x, cell.y)
-		if not on_tour and bk == "villager_house":
-			var h_vid := String(bp.get("npc_id", ""))
-			var vhx := int(bp.get("cx", cell.x))
-			var vhz := int(bp.get("cz", cell.y))
-			var vhw := maxi(2, int(bp.get("w", 3)))
-			var vhh := maxi(2, int(bp.get("h", 3)))
-			var v_door := _find_building_front_door_pos(amap, vhx, vhz, vhw, vhh)
-			var v_face := amap.cell_center_world(vhx + int(vhw / 2), vhz + vhh - 1)
-			if villagers.manager_only and h_vid == IsleVillagersScript.MANAGER_ID:
-				actions.append({"kind": "shop", "label": "进入：搭档小屋", "icon": "home", "stand_pos": v_door, "face_pos": v_face})
-				return actions
-			actions.append({"kind": "visit_villager_house", "npc_id": h_vid, "label": "进入：%s家" % db.get_npc_name(h_vid).substr(0, 2), "icon": "home", "stand_pos": v_door, "face_pos": v_face})
-			return actions
-		var adj_b2 := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-		if adj_b2.x >= 0:
-			var sp_b := amap.cell_center_world(adj_b2.x, adj_b2.y)
-			if not on_tour and bk == "construction_site":
-				actions.append({"kind": "donate_construction", "amount": 10000, "label": "捐助1万", "icon": "coin", "stand_pos": sp_b, "face_pos": bpos})
-				actions.append({"kind": "donate_construction", "amount": 999999, "label": "一次捐满", "icon": "bell_bag", "stand_pos": sp_b, "face_pos": bpos})
-				actions.append({"kind": "cancel_construction", "label": "撤回工程", "icon": "close", "stand_pos": sp_b, "face_pos": bpos})
-			elif bk in ["furniture", "fence"]:
-				var biid := String(bp.get("item_id", ""))
-				var bpid := String(bp.get("id", ""))
-				if biid == "furn_diy_workbench" or (db != null and db.item_has_tag(biid, "workbench")):
-					actions.append({"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
-				elif db != null and db.item_has_tag(biid, "terminal"):
-					actions.append({"kind": "nook_stop", "label": "终端机", "icon": "terminal", "stand_pos": sp_b, "face_pos": bpos})
-				elif db != null and db.item_has_tag(biid, "bulletin"):
-					actions.append({"kind": "open_almanac", "label": "查看公告", "icon": "newspaper", "stand_pos": sp_b, "face_pos": bpos})
-				elif db != null and db.item_has_tag(biid, "flagpole"):
-					actions.append({"kind": "open_flag_editor", "label": "更换旗帜", "icon": "flag", "stand_pos": sp_b, "face_pos": bpos})
-				elif db != null and db.item_has_tag(biid, "cooking"):
-					actions.append({"kind": "open_cooking_station", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": sp_b, "face_pos": bpos})
-				elif db != null and db.item_has_tag(biid, "fridge"):
-					actions.append({"kind": "open_fridge", "label": "打开冰箱", "icon": "cooking_pot", "stand_pos": sp_b, "face_pos": bpos})
-				elif db != null and db.item_has_tag(biid, "planter"):
-					var bp_m: Dictionary = bp.get("meta", {}) as Dictionary if (bp.get("meta") is Dictionary) else {}
-					var has_pl: bool = (bp_m.get("planted") is Dictionary) and not (bp_m["planted"] as Dictionary).is_empty()
-					if has_pl:
-						actions.append({"kind": "planter_water", "pid": bpid, "label": "浇盆花", "icon": "sparkle", "stand_pos": sp_b, "face_pos": bpos})
-						actions.append({"kind": "planter_retrieve", "pid": bpid, "label": "取出花株", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
-					elif _find_first_planter_flower_slot() >= 0:
-						actions.append({"kind": "planter_plant", "pid": bpid, "label": "移栽入箱", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
-				elif db != null and (db.item_has_tag(biid, "wardrobe") or biid.find("wardrobe") >= 0 or biid.find("dresser") >= 0):
-					actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": sp_b, "face_pos": bpos})
-				elif db != null and (db.item_has_tag(biid, "vanity") or db.item_has_tag(biid, "mirror") or biid.find("vanity") >= 0 or biid.find("mirror") >= 0):
-					actions.append({"kind": "open_character_studio", "label": "角色自定义", "icon": "sparkle", "stand_pos": sp_b, "face_pos": bpos})
-				elif db != null and db.item_has_tag(biid, "seat"):
-					actions.append({"kind": "outdoor_sit", "seat_hint": vol_hit.get("pos", wp), "pid": bpid, "item_id": biid, "rot": int(bp.get("rot", 0)), "label": "坐下", "icon": "chair", "stand_pos": sp_b, "face_pos": bpos})
-				if db != null and db.item_has_tag(biid, "light"):
-					var l_off := _outdoor_light_off_pids.has(bpid)
-					actions.append({"kind": "outdoor_toggle_light", "pid": bpid, "item_id": biid, "label": "开灯" if l_off else "关灯", "icon": "sun", "stand_pos": sp_b, "face_pos": bpos})
-				elif db != null and db.item_has_tag(biid, "music"):
-					var omlbl := "点唱机" if _is_jukebox_item(biid) else "轻弹乐器"
-					actions.append({"kind": "outdoor_music", "item_id": biid, "label": omlbl, "icon": "music", "stand_pos": sp_b, "face_pos": bpos})
-				elif db != null and db.gyroids_by_id.has(biid):
-					actions.append({"kind": "outdoor_pulse_gyroid", "pid": bpid, "item_id": biid, "label": "轻拍音俑", "icon": "gyroid", "stand_pos": sp_b, "face_pos": bpos})
-				if not on_tour:
-					actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "挪动", "icon": "house_edit", "immediate": true})
-					actions.append({"kind": "outdoor_pickup_furniture", "pid": bpid, "cell": cell, "label": "收回口袋", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
-			elif bk == "rock":
-				var has_sh_or_ax := (_find_tool_slot_by_kind("shovel") >= 0 or _find_tool_slot_by_kind("axe") >= 0)
-				var req_t := "shovel" if _find_tool_slot_by_kind("shovel") >= 0 else "axe"
-				actions.append({"kind": "hit_rock", "pid": String(bp["id"]), "cell": cell, "require_tool": req_t, "label": ("碎石" if stamina.current > 0 else "敲矿") if has_sh_or_ax else "需铲/斧", "icon": "hammer", "disabled": not has_sh_or_ax, "stand_pos": sp_b, "face_pos": bpos})
-			elif bk == "stump":
-				var has_sh2 := _find_tool_slot_by_kind("shovel") >= 0
-				actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "铲树桩" if has_sh2 else "需铲子", "icon": "hammer", "disabled": not has_sh2, "stand_pos": sp_b, "face_pos": bpos})
-			elif bk == "money_tree":
-				actions.append({"kind": "shake_money_tree", "pid": String(bp["id"]), "cell": cell, "label": "摇钱树", "icon": "bell_bag", "stand_pos": sp_b, "face_pos": bpos})
-			elif IsleTreesScript.is_tree_kind(bk):
-				var tpid_a := String(bp["id"])
-				var eq_now := String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", ""))
-				var has_ax := _find_tool_slot_by_kind("axe") >= 0
-				var has_sh_t := _find_tool_slot_by_kind("shovel") >= 0
-				var can_shake := (trees == null or trees.can_shake_tree(tpid_a))
-				var shake_act := {
-					"kind": "tree",
-					"pid": tpid_a,
-					"cell": cell,
-					"label": "摇树",
-					"icon": "leaf",
-					"stand_pos": sp_b,
-					"face_pos": bpos,
-				}
-				if eq_now == "axe":
-					actions.append({"kind": "chop_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
-					if can_shake:
-						actions.append(shake_act)
-				else:
-					if can_shake:
-						actions.append(shake_act)
-					if has_ax:
-						actions.append({"kind": "chop_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
-				if stamina.current > 0 and has_sh_t:
-					actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "移栽挖树", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
-			if not actions.is_empty():
-				return actions
+		var p_acts := _build_outdoor_placement_actions(amap, bp, cell, on_tour, vol_hit.get("pos", _placement_center_world(amap, bp)))
+		if not p_acts.is_empty():
+			return p_acts
 
 	# 10. Active Island Designer Terraforming Mode (mouse-driven 1-click painting/sculpting on ANY reachable tile!)
 	if not on_tour and terraforming != null and terraforming.helmet_on:
@@ -2674,6 +2916,8 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 			autonomy.pause_for_conversation(target_nid, target_act, player_actor)
 	var stand_p: Vector3 = act.get("stand_pos", player_actor.current_anchor_pos) as Vector3
 	var face_p: Vector3 = act.get("face_pos", stand_p) as Vector3
+	if _is_action_in_interact_range(act):
+		stand_p = player_actor.current_anchor_pos
 	var reach_m := 1.65 if k in ["cabin_sell", "cabin_catalog", "cabin_ledger", "plaza_bench_sit"] else (1.15 if k in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site", "diy_workbench", "nook_stop", "shop", "cabin_enter", "home_hub", "mailbox", "open_almanac", "place_partner_cabin_plaza", "visit_villager_house", "airport_counter"] else 0.78)
 	var ok := player_controller.walk_and_interact(stand_p, face_p, act, face_p, reach_m)
 	if not ok:
@@ -3300,263 +3544,482 @@ func _process(delta: float) -> void:
 			check_and_deliver_house_renovation()
 
 
+func _tree_display_name(bp: Dictionary) -> String:
+	var bk := String(bp.get("kind", ""))
+	if bk == "tree_cedar":
+		return "雪松"
+	if bk == "tree_coconut":
+		return "椰子树"
+	if bk == "tree_bamboo":
+		return "竹子"
+	if bk == "tree_fruit":
+		var fruit_id := String(bp.get("fruit", ""))
+		if db != null and not fruit_id.is_empty() and db.has_item(fruit_id):
+			return "%s树" % db.get_item_name(fruit_id)
+		return "果树"
+	return "阔叶树"
+
+
+func _make_nearby_entry(key: String, obj_name: String, actions: Array[Dictionary], dist: float, priority: int, fallback_icon: String = "sparkle", single_label_override: String = "", primary_ctx: Dictionary = {}, allow_disabled: bool = false) -> Dictionary:
+	if actions.is_empty():
+		return {}
+	if not allow_disabled:
+		var any_enabled := false
+		for a in actions:
+			if not bool(a.get("disabled", false)):
+				any_enabled = true
+				break
+		if not any_enabled:
+			return {}
+	var first_k := String(actions[0].get("kind", ""))
+	var is_multi := (actions.size() >= 2) or bool(actions[0].get("confirm_menu", false)) or first_k == "trade_otter" or first_k == "cabin_buy"
+	var lbl := obj_name if is_multi else (single_label_override if not single_label_override.is_empty() else String(actions[0].get("label", obj_name)))
+	var ic := String(actions[0].get("icon", fallback_icon))
+	return {
+		"key": key,
+		"name": obj_name,
+		"label": lbl,
+		"icon": ic,
+		"multi": is_multi,
+		"disabled": (not is_multi) and bool(actions[0].get("disabled", false)),
+		"actions": actions,
+		"dist": dist,
+		"priority": priority,
+		"primary_ctx": primary_ctx,
+	}
+
+
+func _push_nearby_entries(entries: Array[Dictionary]) -> void:
+	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var pa := int(a.get("priority", 50))
+		var pb := int(b.get("priority", 50))
+		if pa != pb:
+			return pa < pb
+		var da := float(a.get("dist", 99.0))
+		var db_d := float(b.get("dist", 99.0))
+		if not is_equal_approx(da, db_d):
+			return da < db_d
+		return String(a.get("key", "")) < String(b.get("key", ""))
+	)
+	_nearby_entries = entries
+	if entries.is_empty():
+		_last_context_target = {}
+	else:
+		var pctx: Dictionary = entries[0].get("primary_ctx", {}) as Dictionary
+		if not pctx.is_empty():
+			_last_context_target = pctx.duplicate(true)
+		else:
+			var acts0: Array = entries[0].get("actions", []) as Array
+			_last_context_target = (acts0[0] as Dictionary).duplicate(true) if not acts0.is_empty() else {}
+	if ui_root != null and ui_root.hud != null:
+		ui_root.hud.set_nearby_entries(_nearby_entries)
+
+
+func _on_nearby_entry_selected(index: int, anchor_screen_pos: Vector2) -> void:
+	if index < 0 or index >= _nearby_entries.size():
+		return
+	var ent := _nearby_entries[index]
+	var acts_raw: Array = ent.get("actions", []) as Array
+	var acts: Array[Dictionary] = []
+	for av in acts_raw:
+		if av is Dictionary:
+			acts.append(av as Dictionary)
+	if acts.is_empty():
+		return
+	if bool(ent.get("multi", false)):
+		if ui_root != null:
+			_show_world_menu(anchor_screen_pos, acts)
+		return
+	if ui_root != null:
+		ui_root.close_context_menu()
+	var act0 := acts[0]
+	if bool(act0.get("direct_context", false)):
+		_last_context_target = act0.duplicate(true)
+		_on_world_interact()
+	else:
+		_dispatch_rimworld_action(act0)
+
+
 func _update_context_prompt(pc: Vector2i) -> void:
 	if is_building_place_mode():
-		if ui_root != null and ui_root.hud != null:
-			ui_root.hud.set_context_prompt("")
+		_push_nearby_entries([])
 		return
 	if onboarding.phase == IsleOnboardingScript.PHASE_PITCH_TENT:
 		var ghost_c := Vector2i(pc.x - 1, pc.y - 3)
 		var valid := IsleOnboardingScript.can_pitch_tent_at(tile_map, ghost_c.x, ghost_c.y)
 		world_props.show_tent_ghost(ghost_c, valid)
-		_last_context_target = {"kind": "pitch_tent", "cell": ghost_c, "valid": valid}
-		ui_root.hud.set_context_prompt("在此搭起帐篷" if valid else "此处空间不足")
+		var pt_act := {"kind": "pitch_tent", "cell": ghost_c, "valid": valid, "label": "在此搭起帐篷" if valid else "此处空间不足", "icon": "tent", "direct_context": true}
+		_push_nearby_entries([_make_nearby_entry("pitch_tent", "帐篷", [pt_act], 0.0, 0, "tent", String(pt_act["label"]), pt_act, true)])
 		return
 	if not (onboarding.tent_pending and ui_root.dialogue.is_open):
 		world_props.hide_tent_ghost()
 	if not (villagers.manager_only and ui_root.dialogue.is_open):
 		world_props.hide_partner_cabin_ghost()
 
-	# 00. Swimming mode prompts (dive / trade otter / climb ashore)
+	var entries: Array[Dictionary] = []
+	var p := player_actor.current_anchor_pos
+	var p2 := Vector2(p.x, p.z)
+
+	# 00. Swimming mode prompts (otter trade / climb ashore / dive — all applicable buttons shown!)
 	if swim_state != null and swim_state.is_in_water():
-		if diving != null and diving.otter_visible and Vector2(diving.otter_active_pos.x - player_actor.current_anchor_pos.x, diving.otter_active_pos.z - player_actor.current_anchor_pos.z).length() <= 3.6:
-			_last_context_target = {"kind": "trade_otter"}
-			ui_root.hud.set_context_prompt("把扇贝送给海獭浪哲")
-			return
+		if diving != null and diving.otter_visible:
+			var d_ot := Vector2(diving.otter_active_pos.x - p.x, diving.otter_active_pos.z - p.z).length()
+			if d_ot <= 3.6:
+				var ot_act := {"kind": "trade_otter", "label": "送扇贝给浪哲", "icon": "snorkel", "immediate": true, "confirm_menu": true}
+				entries.append(_make_nearby_entry("otter", "海獭浪哲", [ot_act], d_ot, 1, "snorkel", "", {"kind": "trade_otter"}))
 		if sea_field != null:
 			var ex_c := sea_field.get_exit_land_cell(pc)
 			if ex_c.x >= 0:
-				_last_context_target = {"kind": "exit_water", "cell": ex_c}
-				ui_root.hud.set_context_prompt("登上沙滩")
-				return
-		_last_context_target = {"kind": "dive"}
-		ui_root.hud.set_context_prompt("深海潜泳中..." if swim_state.is_diving() else "潜入深海捕捞")
+				var ex_act := {"kind": "exit_water", "cell": ex_c, "label": "登上沙滩", "icon": "pin", "direct_context": true}
+				entries.append(_make_nearby_entry("exit_water", "登上沙滩", [ex_act], 0.5, 2, "pin", "登上沙滩", {"kind": "exit_water", "cell": ex_c}))
+		var dive_lbl := "深海潜泳中..." if swim_state.is_diving() else "潜入深海捕捞"
+		var dive_act := {"kind": "dive", "label": dive_lbl, "icon": "snorkel", "direct_context": true}
+		entries.append(_make_nearby_entry("dive", dive_lbl, [dive_act], 1.0, 3, "snorkel", dive_lbl, {"kind": "dive"}))
+		_push_nearby_entries(entries)
 		return
 
 	# 0. Active fishing bobber takes highest priority (instant reel-in on bite!)
 	if fishing != null and fishing.cast_state != "idle":
-		_last_context_target = {"kind": "reel_fish"}
-		ui_root.hud.set_context_prompt("立即收杆！" if fishing.cast_state == "biting" else "拉回鱼线")
+		var rf_lbl := "立即收杆！" if fishing.cast_state == "biting" else "拉回鱼线"
+		var rf_act := {"kind": "reel_fish", "label": rf_lbl, "icon": "fish", "direct_context": true}
+		_push_nearby_entries([_make_nearby_entry("reel_fish", rf_lbl, [rf_act], 0.0, 0, "fish", rf_lbl, {"kind": "reel_fish"})])
 		return
 
+	var amap := _active_outdoor_map()
+	var on_tour := (mystery_tour != null and mystery_tour.is_active)
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	var eq_kind := String(eq.get("tool_kind", ""))
 	var fdir := _get_facing_cell_dir()
+	var p_h := amap.get_height(pc.x, pc.y) if (amap != null and amap.in_bounds(pc.x, pc.y)) else 0
 
 	# 0a. Active shooting star in clear night sky while bare-handed -> instant Wish!
-	if _active_meteor_idx >= 0 and eq.is_empty() and not (mystery_tour != null and mystery_tour.is_active):
-		_last_context_target = {"kind": "wish_meteor"}
-		ui_root.hud.set_context_prompt("流星划过！空手合掌许愿")
-		return
+	if _active_meteor_idx >= 0 and eq.is_empty() and not on_tour:
+		var w_act := {"kind": "wish_meteor", "label": "空手许愿", "icon": "meteor", "direct_context": true}
+		entries.append(_make_nearby_entry("meteor", "许愿", [w_act], 0.0, 4, "meteor", "空手许愿", {"kind": "wish_meteor"}))
 
 	# 0b. Balloon overhead with Slingshot equipped (Home Island ONLY!)
-	var on_tour_p := (mystery_tour != null and mystery_tour.is_active)
-	if not on_tour_p and eq_kind == "slingshot" and sky_gifts != null and sky_gifts.balloon_active:
+	if not on_tour and eq_kind == "slingshot" and sky_gifts != null and sky_gifts.balloon_active:
 		var bc := Vector2i(int(round(sky_gifts.balloon_cell_f.x)), int(round(sky_gifts.balloon_cell_f.y)))
-		if Vector2(float(bc.x - pc.x), float(bc.y - pc.y)).length() <= 6.5:
-			_last_context_target = {"kind": "shoot_balloon"}
-			ui_root.hud.set_context_prompt("弹弓击落气球")
-			return
+		var db_bl := Vector2(float(bc.x - pc.x), float(bc.y - pc.y)).length()
+		if db_bl <= 6.5:
+			var bl_act := {"kind": "shoot_balloon", "label": "弹弓击落气球", "icon": "sparkle", "direct_context": true}
+			entries.append(_make_nearby_entry("balloon", "气球", [bl_act], db_bl, 5, "sparkle", "弹弓击落气球", {"kind": "shoot_balloon"}))
 
-	# 1. Nearby NPC
-	var npc := world_props.get_nearest_npc(player_actor.current_anchor_pos, 3.0)
-	if not npc.is_empty():
-		_last_context_target = {"kind": "npc", "npc_id": String(npc["npc_id"])}
-		ui_root.hud.set_context_prompt("与%s交谈" % String(npc["name"]))
-		return
+	# 1. ALL Nearby NPCs (within 3.15m)
+	if world_props != null and amap != null:
+		for npc in world_props.get_nearby_npcs(p, 3.15):
+			var nid := String(npc.get("npc_id", ""))
+			var n_acts := _build_outdoor_npc_actions(npc, amap, on_tour)
+			if not n_acts.is_empty():
+				var n_name := String(npc.get("name", db.get_npc_name(nid)))
+				var ent_n := _make_nearby_entry("npc:%s" % nid, n_name, n_acts, float(npc.get("dist", 1.0)), 10, "chat", "与%s交谈" % n_name, {"kind": "npc", "npc_id": nid})
+				if not ent_n.is_empty():
+					entries.append(ent_n)
 
-	# 2. Standing near own tent entrance on Day 1 Sleep phase
-	if onboarding.phase == IsleOnboardingScript.PHASE_DAY1_SLEEP and onboarding.player_tent_cell.x >= 0:
-		var fp_s := _get_player_house_footprint()
-		var door_c := Vector2i(int(fp_s["cx"]) + int(int(fp_s["w"]) / 2), int(fp_s["cz"]) + int(fp_s["h"]))
-		if pc.distance_to(door_c) <= 2.0:
-			_last_context_target = {"kind": "sleep_tent"}
-			ui_root.hud.set_context_prompt("回帐篷休息")
-			return
+	# 2. Buildings, Facilities & Dock Travel Craft within reach
+	if amap != null:
+		if not on_tour:
+			# Partner Cabin doorway
+			if villagers != null and villagers.manager_only and not villagers.cabin_pending:
+				var pcab_rec := amap.placements.get("vhouse_%s" % IsleVillagersScript.MANAGER_ID, {}) as Dictionary
+				if not pcab_rec.is_empty():
+					var pcx := int(pcab_rec.get("cx", 0))
+					var pcz := int(pcab_rec.get("cz", 0))
+					var pcw := maxi(2, int(pcab_rec.get("w", 2)))
+					var pch := maxi(2, int(pcab_rec.get("h", 2)))
+					var pc_door := _find_building_front_door_pos(amap, pcx, pcz, pcw, pch)
+					var d_pc := Vector2(p.x - pc_door.x, p.z - pc_door.z).length()
+					var edge_pc := _dist_to_rect2(p2, _outdoor_placement_rect(amap, pcab_rec))
+					if d_pc <= 2.90 or edge_pc <= 1.55:
+						var pc_face := amap.cell_center_world(pcx + int(pcw / 2), pcz + pch - 1)
+						var cab_a := {"kind": "shop", "label": "进入：搭档小屋", "icon": "home", "stand_pos": pc_door, "face_pos": pc_face}
+						entries.append(_make_nearby_entry("partner_cabin", "搭档小屋", [cab_a], minf(d_pc, edge_pc), 18, "home", "进入：搭档小屋", {"kind": "shop"}))
 
-	# 2b. Near Plaza Nook Stop Terminal / DIY Stump / Player Home / Mailbox / General Store (Home Island ONLY!)
-	var amap := _active_outdoor_map()
-	var on_tour := (mystery_tour != null and mystery_tour.is_active)
-	if not on_tour:
-		var po := amap.get_plaza_origin()
-		var atm_c := Vector2i(po.x + 1, po.y + 1)
-		if pc.distance_to(atm_c) <= 2.2:
-			_last_context_target = {"kind": "nook_stop"}
-			ui_root.hud.set_context_prompt("使用服务终端机")
-			return
-		var diy_stump_c := Vector2i(po.x + 4, po.y + 1)
-		if pc.distance_to(diy_stump_c) <= 2.2:
-			_last_context_target = {"kind": "diy_workbench"}
-			ui_root.hud.set_context_prompt("使用 工作台")
-			return
-		if villagers.manager_only and villagers.cabin_pending and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
-			var pslot_p := amap.get_plaza_cabin_cell()
-			if pc.distance_to(pslot_p + Vector2i(1, 2)) <= 2.2:
-				_last_context_target = {"kind": "place_partner_cabin_plaza"}
-				ui_root.hud.set_context_prompt("在广场中央安放搭档小屋")
-				return
-		if onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and onboarding.player_tent_cell.x >= 0:
-			var fp_h := _get_player_house_footprint()
-			var mb_c := Vector2i(int(fp_h["cx"]), int(fp_h["cz"]) + int(fp_h["h"]))
-			var hm_c := Vector2i(int(fp_h["cx"]) + int(int(fp_h["w"]) / 2), int(fp_h["cz"]) + int(fp_h["h"]))
-			if pc.distance_to(mb_c) <= 1.2:
-				_last_context_target = {"kind": "mailbox"}
-				ui_root.hud.set_context_prompt("查看岛屿信箱")
-				return
-			if pc.distance_to(hm_c) <= 1.6:
-				_last_context_target = {"kind": "home_hub"}
-				ui_root.hud.set_context_prompt("进入我的露营帐篷" if home.stage <= 0 else "进入我的家")
-				return
-	if not on_tour and not villagers.manager_only and shop != null and shop.stage >= IsleShopScript.STAGE_T2 and shop.building_cell.x >= 0:
-		var sc_door := Vector2i(shop.building_cell.x + 2, shop.building_cell.y + 3)
-		if pc.distance_to(sc_door) <= 2.2:
-			var hr_now := int(clock.get_datetime().get("hour", 10))
-			var open_now := (not shop.is_renovating_on_day(clock.get_current_day_key())) and IsleShopScript.is_store_open(hr_now, town_hall)
-			if open_now:
-				_last_context_target = {"kind": "enter_shop_t2"}
-				ui_root.hud.set_context_prompt("进入杂货铺")
-				return
-	if not on_tour and not villagers.manager_only and tailor != null and tailor.stage >= IsleTailorScript.STAGE_OPEN and tailor.site_cell.x >= 0:
-		var tc_door := Vector2i(tailor.site_cell.x + 2, tailor.site_cell.y + 3)
-		if pc.distance_to(tc_door) <= 2.2:
-			var hr_t2 := int(clock.get_datetime().get("hour", 10))
-			var open_t2 := IsleTailorScript.is_open_at_hour(hr_t2, town_hall)
-			_last_context_target = {"kind": "enter_tailor_shop"}
-			ui_root.hud.set_context_prompt("进入云锦衣坊" if open_t2 else "云锦衣坊已打烊 (09:00–21:00)")
-			return
-	for check_wb in [pc + fdir, pc + Vector2i(0, -1), pc + Vector2i(0, 1), pc + Vector2i(-1, 0), pc + Vector2i(1, 0)]:
-		var wbp := amap.get_placement_at(check_wb.x, check_wb.y)
-		var wb_iid := String(wbp.get("item_id", ""))
-		if wb_iid == "furn_diy_workbench":
-			_last_context_target = {"kind": "diy_workbench"}
-			ui_root.hud.set_context_prompt("使用 工作台")
-			return
-		if db != null and db.item_has_tag(wb_iid, "cooking"):
-			_last_context_target = {"kind": "open_cooking_station"}
-			ui_root.hud.set_context_prompt("厨房烹饪")
-			return
+			# Partner Cabin Plaza Plot (while pending)
+			if villagers != null and villagers.manager_only and villagers.cabin_pending and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
+				var pslot_p := amap.get_plaza_cabin_cell()
+				var p_stand := _find_building_front_door_pos(amap, pslot_p.x, pslot_p.y, 2, 2)
+				var d_ps := Vector2(p.x - p_stand.x, p.z - p_stand.z).length()
+				if d_ps <= 3.2:
+					var ps_act := {"kind": "place_partner_cabin_plaza", "label": "安放搭档小屋", "icon": "home", "stand_pos": p_stand, "face_pos": amap.cell_center_world(pslot_p.x + 1, pslot_p.y + 1)}
+					entries.append(_make_nearby_entry("plaza_cabin_plot", "安放搭档小屋", [ps_act], d_ps, 18, "home", "安放搭档小屋", {"kind": "place_partner_cabin_plaza"}))
 
-	# 3. Vaulting Pole across river / Ladder on cliff
-	if eq_kind == "vault_pole":
-		var vr := IsleRocksAndDigScript.try_vault_river(pc, fdir, amap, pockets, db)
-		if bool(vr.get("ok", false)):
-			_last_context_target = {"kind": "vault_river", "target_cell": vr["target_cell"]}
-			ui_root.hud.set_context_prompt("撑杆跳河")
-			return
-	if eq_kind == "ladder":
-		var lr := IsleRocksAndDigScript.try_climb_cliff(pc, fdir, amap, pockets, db)
-		if bool(lr.get("ok", false)):
-			_last_context_target = {"kind": "climb_cliff", "target_cell": lr["target_cell"]}
-			ui_root.hud.set_context_prompt("架梯攀爬悬崖")
-			return
+			# Player Tent / House & Mailbox
+			if onboarding.player_tent_cell.x >= 0:
+				var fp_h := _get_player_house_footprint()
+				var hcx := int(fp_h["cx"])
+				var hcz := int(fp_h["cz"])
+				var hbw := int(fp_h["w"])
+				var hbh := int(fp_h["h"])
+				var door_w := _find_building_front_door_pos(amap, hcx, hcz, hbw, hbh)
+				var face_h := amap.cell_center_world(hcx + int(hbw / 2), hcz + hbh - 1)
+				var d_hm := Vector2(p.x - door_w.x, p.z - door_w.z).length()
+				var mb_c := Vector2i(hcx, hcz + hbh)
+				var mb_w := amap.cell_center_world(mb_c.x, mb_c.y)
+				var mb_stand := _find_building_front_door_pos(amap, hcx, hcz, 1, hbh)
+				var d_mb := Vector2(p.x - mb_w.x, p.z - mb_w.z).length()
+				if onboarding.phase == IsleOnboardingScript.PHASE_DAY1_SLEEP:
+					if d_hm <= 3.2:
+						var sl_a := {"kind": "sleep_tent", "label": "回帐篷休息", "icon": "sleep", "stand_pos": door_w, "face_pos": face_h}
+						entries.append(_make_nearby_entry("player_home", "帐篷", [sl_a], d_hm, 16, "sleep", "回帐篷休息", {"kind": "sleep_tent"}))
+				elif onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
+					if d_mb <= 2.45:
+						var has_nm := mailbox != null and (mailbox.unread_count() > 0 or mailbox.unclaimed_count() > 0)
+						var mb_acts: Array[Dictionary] = [{"kind": "mailbox", "label": "看信箱（有新信）" if has_nm else "看晨报 / 信箱", "icon": "mail" if has_nm else "newspaper", "stand_pos": mb_stand, "face_pos": mb_w}]
+						if has_nm:
+							mb_acts.append({"kind": "open_almanac", "label": "每日晨报", "icon": "newspaper", "stand_pos": mb_stand, "face_pos": mb_w})
+						entries.append(_make_nearby_entry("mailbox", "信箱", mb_acts, d_mb, 19, "mail", "信箱", {"kind": "mailbox"}))
+					if d_hm <= 2.95:
+						var h_acts: Array[Dictionary] = [{"kind": "home_hub", "label": "进入：露营帐篷" if home.stage <= 0 else "进入：我的家", "icon": "home", "stand_pos": door_w, "face_pos": face_h}]
+						if home.stage >= 1:
+							h_acts.append({"kind": "open_home_storage", "label": "仓库", "icon": "package", "stand_pos": door_w, "face_pos": face_h})
+							h_acts.append({"kind": "open_home_hha", "label": "家装评鉴", "icon": "trophy", "stand_pos": door_w, "face_pos": face_h})
+							h_acts.append({"kind": "open_home_upgrade", "label": "改建", "icon": "roof", "stand_pos": door_w, "face_pos": face_h})
+							h_acts.append({"kind": "mailbox", "label": "信箱", "icon": "mail", "stand_pos": mb_stand, "face_pos": mb_w})
+						entries.append(_make_nearby_entry("player_home", "我的家" if home.stage >= 1 else "露营帐篷", h_acts, d_hm, 18, "home", "进入：露营帐篷", {"kind": "home_hub"}))
 
-	# 4. Rod equipped: casting uses hold-to-charge ([左键] / [Space] hold), not a fixed 1-tile interact prompt!
+			# Legacy fixed Plaza facilities (only when plaza props are not yet movable placements)
+			if not bool(amap.landmarks.get("plaza_props_movable", false)):
+				var po := amap.get_plaza_origin()
+				var atm_c := Vector2i(po.x + 1, po.y + 1)
+				var atm_w := amap.cell_center_world(atm_c.x, atm_c.y)
+				var d_atm := Vector2(p.x - atm_w.x, p.z - atm_w.z).length()
+				if d_atm <= 3.2:
+					var atm_a := {"kind": "nook_stop", "label": "终端机", "icon": "terminal", "stand_pos": amap.cell_center_world(po.x + 1, po.y + 2), "face_pos": atm_w}
+					entries.append(_make_nearby_entry("plaza_atm", "终端机", [atm_a], d_atm, 22, "terminal", "终端机", {"kind": "nook_stop"}))
+				var diy_c := Vector2i(po.x + 4, po.y + 1)
+				var diy_w := amap.cell_center_world(diy_c.x, diy_c.y)
+				var d_diy := Vector2(p.x - diy_w.x, p.z - diy_w.z).length()
+				if d_diy <= 3.2:
+					var diy_a := {"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": amap.cell_center_world(po.x + 4, po.y + 2), "face_pos": diy_w}
+					entries.append(_make_nearby_entry("plaza_diy", "工作台", [diy_a], d_diy, 22, "hammer", "工作台", {"kind": "diy_workbench"}))
+				if world_props != null:
+					var pb_r: Dictionary = world_props.get_plaza_bench_info()
+					if not pb_r.is_empty():
+						var pb_wp: Vector3 = pb_r.get("world_pos", Vector3.ZERO) as Vector3
+						var d_pb := Vector2(p.x - pb_wp.x, p.z - pb_wp.z).length()
+						if d_pb <= 2.6:
+							var pb_a := {"kind": "plaza_bench_sit", "seat_hint": pb_wp, "label": "坐下 · 长椅", "icon": "chair", "stand_pos": p, "face_pos": pb_wp}
+							entries.append(_make_nearby_entry("plaza_bench", "长椅", [pb_a], d_pb, 24, "chair", "坐下 · 长椅"))
 
-	# 5. Net equipped -> Swing Net (especially near bug)
-	if eq_kind == "net":
-		_last_context_target = {"kind": "swing_net"}
-		ui_root.hud.set_context_prompt("挥动捕虫网")
-		return
+			# Legacy Shop T2 & Tailor (non-manager_only)
+			if not villagers.manager_only and shop != null and shop.stage >= IsleShopScript.STAGE_T2 and shop.building_cell.x >= 0:
+				var sc_door := _find_building_front_door_pos(amap, shop.building_cell.x, shop.building_cell.y, 4, 3)
+				var d_sh := Vector2(p.x - sc_door.x, p.z - sc_door.z).length()
+				if d_sh <= 3.2:
+					var hr_now := int(clock.get_datetime().get("hour", 10))
+					var open_now := (not shop.is_renovating_on_day(clock.get_current_day_key())) and IsleShopScript.is_store_open(hr_now, town_hall)
+					if open_now:
+						var sh_a := {"kind": "enter_shop_t2", "label": "进入：杂货铺", "icon": "shop", "stand_pos": sc_door, "face_pos": amap.cell_center_world(shop.building_cell.x + 2, shop.building_cell.y + 2)}
+						entries.append(_make_nearby_entry("shop_t2", "杂货铺", [sh_a], d_sh, 20, "shop", "进入：杂货铺", {"kind": "enter_shop_t2"}))
+			if not villagers.manager_only and tailor != null and tailor.stage >= IsleTailorScript.STAGE_OPEN and tailor.site_cell.x >= 0:
+				var tc_door := _find_building_front_door_pos(amap, tailor.site_cell.x, tailor.site_cell.y, 4, 3)
+				var d_tl := Vector2(p.x - tc_door.x, p.z - tc_door.z).length()
+				if d_tl <= 3.2:
+					var hr_t2 := int(clock.get_datetime().get("hour", 10))
+					var open_t2 := IsleTailorScript.is_open_at_hour(hr_t2, town_hall)
+					var tl_a := {"kind": "enter_tailor_shop", "label": "进入：云锦衣坊" if open_t2 else "衣坊已打烊", "icon": "scissors", "disabled": not open_t2, "stand_pos": tc_door, "face_pos": amap.cell_center_world(tailor.site_cell.x + 2, tailor.site_cell.y + 2)}
+					entries.append(_make_nearby_entry("tailor_shop", "云锦衣坊", [tl_a], d_tl, 20, "scissors", String(tl_a["label"]), {"kind": "enter_tailor_shop"}, true))
 
-	# 5b. Watering can equipped -> water flower / crop / buried gyroid fragment!
-	if eq_kind == "watering_can":
-		var wc_t := pc + fdir
-		for check_w in [wc_t, pc]:
-			var gp_w := amap.get_ground_placement_at(check_w.x, check_w.y)
-			if not gp_w.is_empty() and String(gp_w.get("kind", "")) in ["flower", "crop", "gyroid_buried_fragment"]:
-				_last_context_target = {"kind": "water_cell", "cell": check_w}
-				ui_root.hud.set_context_prompt("金色浇水 (3×3)" if String(eq.get("item_id", "")) == "tool_golden_watering_can" else "浇水育花/浇灌")
-				return
+		# Waterfront Travel Craft (Seaplane / Lake Ferry Boat)
+		if world_props != null and (on_tour or onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE):
+			var sp_n: Node3D = world_props.get("_seaplane_node") as Node3D
+			var lb_n: Node3D = world_props.get("_lake_boat_node") as Node3D
+			var craft_node: Node3D = sp_n if (sp_n != null and is_instance_valid(sp_n)) else (lb_n if (lb_n != null and is_instance_valid(lb_n)) else null)
+			if craft_node != null:
+				var dock_sp := _find_dock_stand_pos(amap, on_tour)
+				var craft_wp := craft_node.global_position
+				var d_cr := minf(Vector2(p.x - dock_sp.x, p.z - dock_sp.z).length(), Vector2(p.x - craft_wp.x, p.z - craft_wp.z).length() - 1.2)
+				if d_cr <= 3.4:
+					var is_lk_c := (not on_tour) and amap.is_lake()
+					var lbl_c := "返回家园" if on_tour else ("乘船出发" if is_lk_c else "乘机出发")
+					var cr_a := {"kind": "airport_counter", "label": lbl_c, "icon": "home" if on_tour else "plane", "stand_pos": dock_sp, "face_pos": craft_wp}
+					entries.append(_make_nearby_entry("travel_craft", lbl_c, [cr_a], maxf(0.0, d_cr), 20, String(cr_a["icon"]), lbl_c, {"kind": "airport_counter"}))
 
-	# 6. Ground items / Message Bottle / Weeds / Shells
-	for check_c in [pc, pc + fdir, pc + Vector2i(0, 1), pc + Vector2i(0, -1), pc + Vector2i(-1, 0), pc + Vector2i(1, 0)]:
-		var gp := amap.get_ground_placement_at(check_c.x, check_c.y)
-		if not gp.is_empty():
-			var k := String(gp.get("kind", ""))
-			if k == "message_bottle":
-				_last_context_target = {"kind": "pickup_bottle", "pid": String(gp["id"])}
-				ui_root.hud.set_context_prompt("拾取漂流瓶")
-				return
-			if k == "weed":
-				_last_context_target = {"kind": "pickup", "cell": check_c}
-				ui_root.hud.set_context_prompt("拔除杂草")
-				return
-			if k == "ground_item" or k == "shell" or k == "star_shard":
-				var nm := db.get_item_name(String(gp.get("item_id", "")))
-				_last_context_target = {"kind": "pickup", "cell": check_c}
-				ui_root.hud.set_context_prompt("拾取 %s" % nm)
-				return
-			if eq_kind == "shovel" and k == "comm_part":
-				_last_context_target = {"kind": "dig_comm_part", "pid": String(gp["id"]), "cell": check_c}
-				ui_root.hud.set_context_prompt("挖掘通讯零件")
-				return
-			if eq_kind == "shovel" and k in ["fossil_spot", "glow_spot", "clam_spurt", "hole", "glow_hole", "gyroid_spot", "gyroid_buried_fragment"]:
-				var lbl := "挖掘星星化石" if k == "fossil_spot" else ("挖掘发光地面" if k == "glow_spot" else ("挖掘蛤蜊" if k == "clam_spurt" else ("挖掘音乐陶俑" if k == "gyroid_spot" else ("挖出陶俑碎片" if k == "gyroid_buried_fragment" else "填平地洞"))))
-				_last_context_target = {"kind": "shovel_cell", "cell": check_c}
-				ui_root.hud.set_context_prompt(lbl)
-				return
-			if k == "crop":
-				var cm_p: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
-				if int(cm_p.get("stage", 0)) >= 3:
-					_last_context_target = {"kind": "harvest_crop", "cell": check_c}
-					ui_root.hud.set_context_prompt("采收成熟农作物")
-					return
+		# 3. Vaulting Pole across river / Ladder on cliff
+		if eq_kind == "vault_pole":
+			var vr := IsleRocksAndDigScript.try_vault_river(pc, fdir, amap, pockets, db)
+			if bool(vr.get("ok", false)):
+				var va := {"kind": "vault_river", "target_cell": vr["target_cell"], "label": "撑杆跳河", "icon": "sparkle", "direct_context": true}
+				entries.append(_make_nearby_entry("vault_river", "撑杆跳河", [va], 0.5, 24, "sparkle", "撑杆跳河", va))
+		if eq_kind == "ladder":
+			var lr := IsleRocksAndDigScript.try_climb_cliff(pc, fdir, amap, pockets, db)
+			if bool(lr.get("ok", false)):
+				var la := {"kind": "climb_cliff", "target_cell": lr["target_cell"], "label": "架梯攀爬", "icon": "sparkle", "direct_context": true}
+				entries.append(_make_nearby_entry("climb_cliff", "架梯攀爬", [la], 0.5, 24, "sparkle", "架梯攀爬", la))
 
-	# 7. Adjacent Rock / Tree / Stump / Money Tree
-	for check_c in [pc + fdir, pc + Vector2i(0, -1), pc + Vector2i(0, 1), pc + Vector2i(-1, 0), pc + Vector2i(1, 0)]:
-		var bp := amap.get_placement_at(check_c.x, check_c.y)
-		if bp.is_empty():
-			continue
-		var bk := String(bp.get("kind", ""))
-		if bk == "rock" and (eq_kind == "shovel" or eq_kind == "axe"):
-			_last_context_target = {"kind": "hit_rock", "pid": String(bp["id"]), "cell": check_c}
-			ui_root.hud.set_context_prompt("碎石" if stamina.current > 0 else "敲击岩石")
-			return
-		if bk == "stump" and eq_kind == "shovel":
-			_last_context_target = {"kind": "shovel_cell", "cell": check_c}
-			ui_root.hud.set_context_prompt("铲除树桩")
-			return
-		if bk == "money_tree":
-			_last_context_target = {"kind": "shake_money_tree", "pid": String(bp["id"]), "cell": check_c}
-			ui_root.hud.set_context_prompt("摇晃摇钱树")
-			return
-		if IsleTreesScript.is_tree_kind(bk):
-			var tpid_ctx := String(bp["id"])
-			if eq_kind == "axe":
-				_last_context_target = {"kind": "chop_tree", "pid": tpid_ctx, "cell": check_c}
-				ui_root.hud.set_context_prompt("斧头取木")
-				return
-			if trees == null or trees.can_shake_tree(tpid_ctx):
-				_last_context_target = {"kind": "tree", "cell": check_c}
-				ui_root.hud.set_context_prompt("摇晃树木")
-				return
+		# 4. ALL Nearby Outdoor Placements (furniture, fences, construction sites, trees, rocks, stumps, villager houses)
+		var seen_pids: Dictionary = {}
+		var dedup_res_idx: Dictionary = {} # label -> index in entries (keeps closest among identical rocks/trees)
+		for dz in range(-2, 3):
+			for dx in range(-2, 3):
+				var cc := Vector2i(pc.x + dx, pc.y + dz)
+				if not amap.in_bounds(cc.x, cc.y):
+					continue
+				var bp := amap.get_placement_at(cc.x, cc.y)
+				if bp.is_empty():
+					continue
+				var pid := String(bp.get("id", "%d_%d" % [cc.x, cc.y]))
+				if seen_pids.has(pid):
+					continue
+				seen_pids[pid] = true
+				var bk := String(bp.get("kind", ""))
+				if bk in ["player_tent", "player_house", "shop_t1", "shop_t2", "tailor_shop", "cafe_cabin"]:
+					continue
+				if bk == "villager_house" and villagers != null and villagers.manager_only and String(bp.get("npc_id", "")) == IsleVillagersScript.MANAGER_ID:
+					continue
+				var bp_h := amap.get_height(int(bp.get("cx", cc.x)), int(bp.get("cz", cc.y)))
+				if absi(bp_h - p_h) > 1:
+					continue
+				var brect := _outdoor_placement_rect(amap, bp)
+				var edge_d := _dist_to_rect2(p2, brect)
+				var is_furn := bk in ["furniture", "fence", "construction_site"]
+				if edge_d > (1.85 if is_furn else 1.65):
+					continue
+				if not is_furn and (absi(dx) > 1 or absi(dz) > 1):
+					continue
+				var bpos := _placement_center_world(amap, bp) if is_furn else amap.cell_center_world(cc.x, cc.y)
+				var p_acts := _build_outdoor_placement_actions(amap, bp, cc, on_tour, bpos, true)
+				if p_acts.is_empty():
+					continue
+				var obj_nm := ""
+				var prio := 30
+				if bk == "villager_house":
+					obj_nm = "%s家" % db.get_npc_name(String(bp.get("npc_id", ""))).substr(0, 2)
+					prio = 20
+				elif bk == "construction_site":
+					obj_nm = "施工牌"
+					prio = 26
+				elif bk in ["furniture", "fence"]:
+					obj_nm = db.get_item_name(String(bp.get("item_id", "")))
+					prio = 28
+				elif bk == "money_tree":
+					obj_nm = "摇钱树"
+					prio = 42
+				elif IsleTreesScript.is_tree_kind(bk):
+					obj_nm = _tree_display_name(bp)
+					prio = 48
+				elif bk == "rock":
+					obj_nm = "岩石"
+					prio = 46
+				elif bk == "stump":
+					obj_nm = "树桩"
+					prio = 47
+				else:
+					continue
+				var ent_p := _make_nearby_entry("prop:%s" % pid, obj_nm, p_acts, edge_d, prio)
+				if ent_p.is_empty():
+					continue
+				# Keep distinct furniture/buildings individual; collapse duplicate identical adjacent trees/rocks to the nearest one.
+				if not is_furn and bk != "villager_house":
+					var rkey := "%s|%s|%d" % [bk, String(ent_p["label"]), 1 if bool(ent_p["multi"]) else 0]
+					if dedup_res_idx.has(rkey):
+						var prev_i := int(dedup_res_idx[rkey])
+						if edge_d < float(entries[prev_i].get("dist", 99.0)):
+							entries[prev_i] = ent_p
+						continue
+					dedup_res_idx[rkey] = entries.size()
+				entries.append(ent_p)
 
-	# 8. Shovel on bare grass/sand -> dig hole
-	if eq_kind == "shovel":
-		var ahead := pc + fdir
-		if amap.in_bounds(ahead.x, ahead.y) and amap.get_any_placement_at(ahead.x, ahead.y).is_empty():
-			var g := amap.get_ground(ahead.x, ahead.y)
-			if g in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.BEACH]:
-				_last_context_target = {"kind": "shovel_cell", "cell": ahead}
-				ui_root.hud.set_context_prompt("铲地挖坑")
-				return
+		# 5. ALL Nearby Ground Placements (items, shells, weeds, bottles, mature crops, dig spots, flowers with water/shovel)
+		var seen_gpids: Dictionary = {}
+		var dedup_gp_idx: Dictionary = {}
+		for dz in range(-1, 2):
+			for dx in range(-1, 2):
+				var cc := Vector2i(pc.x + dx, pc.y + dz)
+				if not amap.in_bounds(cc.x, cc.y):
+					continue
+				var gp := amap.get_ground_placement_at(cc.x, cc.y)
+				if gp.is_empty():
+					continue
+				var gpid := String(gp.get("id", "g_%d_%d" % [cc.x, cc.y]))
+				if seen_gpids.has(gpid):
+					continue
+				seen_gpids[gpid] = true
+				if absi(amap.get_height(cc.x, cc.y) - p_h) > 1:
+					continue
+				var gpos := amap.cell_center_world(cc.x, cc.y)
+				var d_gp := Vector2(p.x - gpos.x, p.z - gpos.z).length()
+				if d_gp > 2.95:
+					continue
+				var gk := String(gp.get("kind", ""))
+				# Don't flood the nearby list with wild grass flowers unless holding watering can or shovel!
+				if gk == "flower" and not (eq_kind in ["watering_can", "shovel"]):
+					continue
+				if gk == "crop":
+					var cm_p: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
+					var mature := int(cm_p.get("stage", 0)) >= 3 and not bool(cm_p.get("ornamental", false))
+					if not mature and not (eq_kind in ["watering_can", "shovel"]):
+						continue
+				var g_acts := _build_outdoor_ground_actions(amap, gp, cc)
+				if g_acts.is_empty():
+					continue
+				var g_name := ""
+				var g_prio := 36
+				if gk == "message_bottle":
+					g_name = "漂流瓶"
+					g_prio = 32
+				elif gk == "weed":
+					g_name = "杂草"
+					g_prio = 40
+				elif gk == "flower":
+					var fl_iid := IsleRocksAndDigScript.resolve_flower_dig_item_id(gp, db)
+					g_name = db.get_item_name(fl_iid) if (not fl_iid.is_empty() and db.has_item(fl_iid)) else "花朵"
+					g_prio = 44
+				elif gk == "crop":
+					var cr_iid := String(gp.get("item_id", ""))
+					g_name = db.get_item_name(cr_iid) if (not cr_iid.is_empty() and db.has_item(cr_iid)) else "农作物"
+					g_prio = 35
+				elif gk in ["ground_item", "shell", "lake_forage", "star_shard"]:
+					g_name = db.get_item_name(String(gp.get("item_id", "")))
+					g_prio = 34
+				elif gk == "comm_part":
+					g_name = "通讯零件"
+					g_prio = 34
+				elif gk == "glow_hole":
+					g_name = "发光地洞"
+					g_prio = 35
+				elif gk in ["fossil_spot", "glow_spot", "clam_spurt", "hole", "gyroid_spot", "gyroid_buried_fragment"]:
+					g_name = "地面"
+					g_prio = 42
+				else:
+					continue
+				var ent_g := _make_nearby_entry("ground:%s" % gpid, g_name, g_acts, d_gp, g_prio)
+				if ent_g.is_empty():
+					continue
+				var gkey := "%s|%s|%d" % [gk, String(ent_g["label"]), 1 if bool(ent_g["multi"]) else 0]
+				if dedup_gp_idx.has(gkey):
+					var prev_gi := int(dedup_gp_idx[gkey])
+					if d_gp < float(entries[prev_gi].get("dist", 99.0)):
+						entries[prev_gi] = ent_g
+					continue
+				dedup_gp_idx[gkey] = entries.size()
+				entries.append(ent_g)
 
-	# Only offer an idle gesture once nearby people, objects and tools have had priority.
-	var prop := player_actor.equipped_prop_id
-	if HANDHELD_ACTIONS.has(prop) and prop == IsleItemModelForgeScript.resolve_handheld_prop_id(eq.get("item_id", ""), db):
-		_last_context_target = {"kind": "use_handheld", "prop": prop}
-		ui_root.hud.set_context_prompt(HANDHELD_ACTIONS[prop])
-		return
-	if eq_kind == "slingshot":
-		_last_context_target = {"kind": "aim_slingshot"}
-		ui_root.hud.set_context_prompt("向上弹射")
-		return
-	if eq_kind == "watering_can" and amap.in_bounds(pc.x + fdir.x, pc.y + fdir.y):
-		_last_context_target = {"kind": "water_cell", "cell": pc + fdir}
-		ui_root.hud.set_context_prompt("浇水")
-		return
-	_last_context_target = {}
-	ui_root.hud.set_context_prompt("")
+		# 6. Equipped Tool & Handheld Fallback Actions (lower priority than world objects)
+		if eq_kind == "net":
+			var net_a := {"kind": "swing_net", "label": "挥动捕虫网", "icon": "butterfly", "direct_context": true}
+			entries.append(_make_nearby_entry("tool_net", "捕虫网", [net_a], 0.0, 58, "butterfly", "挥动捕虫网", net_a))
+		if eq_kind == "shovel":
+			var ahead := pc + fdir
+			if amap.in_bounds(ahead.x, ahead.y) and amap.get_any_placement_at(ahead.x, ahead.y).is_empty():
+				var g_ah := amap.get_ground(ahead.x, ahead.y)
+				if g_ah in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.BEACH]:
+					var dig_a := {"kind": "shovel_cell", "cell": ahead, "label": "铲地挖坑", "icon": "hammer", "direct_context": true}
+					entries.append(_make_nearby_entry("tool_dig", "铲地挖坑", [dig_a], 0.0, 62, "hammer", "铲地挖坑", dig_a))
+		var prop := player_actor.equipped_prop_id
+		if HANDHELD_ACTIONS.has(prop) and prop == IsleItemModelForgeScript.resolve_handheld_prop_id(eq.get("item_id", ""), db):
+			var hh_lbl := String(HANDHELD_ACTIONS[prop])
+			var hh_a := {"kind": "use_handheld", "prop": prop, "label": hh_lbl, "icon": "sparkle", "direct_context": true}
+			entries.append(_make_nearby_entry("handheld:%s" % prop, hh_lbl, [hh_a], 0.0, 66, "sparkle", hh_lbl, hh_a))
+		elif eq_kind == "slingshot":
+			var sl_a := {"kind": "aim_slingshot", "label": "向上弹射", "icon": "sparkle", "direct_context": true}
+			entries.append(_make_nearby_entry("tool_slingshot", "向上弹射", [sl_a], 0.0, 66, "sparkle", "向上弹射", sl_a))
+		elif eq_kind == "watering_can" and amap.in_bounds(pc.x + fdir.x, pc.y + fdir.y):
+			var wc_a := {"kind": "water_cell", "cell": pc + fdir, "label": "浇水", "icon": "sparkle", "direct_context": true}
+			entries.append(_make_nearby_entry("tool_water", "浇水", [wc_a], 0.0, 66, "sparkle", "浇水", wc_a))
+
+	_push_nearby_entries(entries)
 
 
 func _on_world_interact() -> void:
@@ -5779,26 +6242,85 @@ func _update_indoor_context_prompt() -> void:
 	if interior_stage == null or not interior_stage.is_active or player_actor == null or ui_root == null:
 		return
 	if ui_root.is_modal_open("decor_ui"):
-		_last_context_target = {}
-		ui_root.hud.set_context_prompt("")
+		_push_nearby_entries([])
 		return
 	var p := player_actor.current_anchor_pos
+	var p2 := Vector2(p.x, p.z)
+	var entries: Array[Dictionary] = []
+
+	# 1. Nearby indoor NPCs (Partner in Partner Cabin lobby/upstairs, cafe guests)
+	if interior_stage.site_id in ["cafe_shop", Cabin.SITE]:
+		for in_npc in interior_stage.get_nearby_indoor_npcs(p, 3.05):
+			var nid := String(in_npc.get("npc_id", ""))
+			var n_acts := _build_indoor_npc_actions(in_npc, true)
+			if not n_acts.is_empty():
+				var n_name := db.get_npc_name(nid)
+				if nid == IsleVillagersScript.MANAGER_ID and villagers != null and not villagers.manager_name.is_empty():
+					n_name = villagers.manager_name
+				var ent_n := _make_nearby_entry("in_npc:%s" % nid, n_name, n_acts, float(in_npc.get("dist", 1.0)), 10, "chat")
+				if not ent_n.is_empty():
+					entries.append(ent_n)
+
+	# 2. Nearby indoor room links / stairs / doorways
+	for lk_v in (interior_stage.current_mask_info.get("links", []) as Array):
+		var lk := lk_v as Dictionary
+		var lr: Rect2 = lk.get("rect", Rect2()) as Rect2
+		if lr.has_area() and lr.grow(1.15).has_point(p2):
+			var lc := lr.get_center()
+			var lk_lbl := String(lk.get("label", "前往房间"))
+			var lk_a := {
+				"kind": "switch_room",
+				"target_room": String(lk.get("target_room", "main")),
+				"entry": String(lk.get("entry", "front")),
+				"label": lk_lbl,
+				"icon": "home",
+				"stand_pos": Vector3(lc.x, 0.0, lc.y),
+				"face_pos": Vector3(lc.x, 0.0, lc.y),
+				"interact_rect": lr,
+			}
+			var ent_lk := _make_nearby_entry("link:%s:%s" % [String(lk.get("target_room", "")), String(lk.get("entry", ""))], lk_lbl, [lk_a], _dist_to_rect2(p2, lr), 18, "home", lk_lbl)
+			if not ent_lk.is_empty():
+				entries.append(ent_lk)
+
+	# 3. ALL Nearby indoor furniture & showroom displays
 	for it_v in interior_stage.get_room_items():
 		var it := it_v as Dictionary
-		if String(it.get("id", "")) == "furn_diy_workbench":
-			var fp := IsleRoomLayoutScript.get_item_footprint("furn_diy_workbench", db, int(it.get("rot", 0)))
-			var wc := IsleRoomLayoutScript.cell_to_world_center(int(it.get("x2", 0)), int(it.get("z2", 0)), fp)
-			if Vector2(p.x - wc.x, p.z - wc.z).length() <= 1.85:
-				_last_context_target = {"kind": "diy_workbench"}
-				ui_root.hud.set_context_prompt("使用 工作台")
-				return
+		var f_uid := String(it.get("uid", ""))
+		if f_uid.is_empty():
+			continue
+		if interior_stage.site_id == Cabin.SITE and f_uid == "counter":
+			continue
+		var fent := interior_stage.get_furniture_entry(f_uid)
+		if fent.is_empty() or not fent.has("world_pos"):
+			continue
+		var frect := _indoor_furniture_rect(fent)
+		var edge_d := _dist_to_rect2(p2, frect)
+		if edge_d > 1.38:
+			continue
+		var fpos: Vector3 = fent["world_pos"] as Vector3
+		var f_acts := _build_indoor_furniture_actions(fent, fpos, true)
+		if f_acts.is_empty():
+			continue
+		var fiid := String(fent.get("id", ""))
+		var fname := db.get_item_name(fiid)
+		var single_ov := ""
+		if f_acts.size() == 1 and String(f_acts[0].get("kind", "")) != "cabin_buy":
+			var a0_lbl := String(f_acts[0].get("label", ""))
+			if a0_lbl in ["坐下", "开灯", "关灯", "点火", "熄火", "小憩", "入睡"]:
+				single_ov = "%s · %s" % [a0_lbl, fname]
+		var ent_f := _make_nearby_entry("in_furn:%s" % f_uid, fname, f_acts, edge_d, 25, "sparkle", single_ov)
+		if not ent_f.is_empty():
+			entries.append(ent_f)
+
+	# 4. Exit mat (Partner Cabin "离开小屋"; home "走出家门" filtered cleanly by HUD since top-left has exit keycap)
 	var er: Rect2 = interior_stage.current_mask_info.get("exit_rect", Rect2()) as Rect2
-	if er.has_area() and er.grow(0.45).has_point(Vector2(p.x, p.z)):
-		_last_context_target = {"kind": "exit_interior"}
-		ui_root.hud.set_context_prompt("走出家门")
-		return
-	_last_context_target = {}
-	ui_root.hud.set_context_prompt("")
+	if er.has_area() and er.grow(0.55).has_point(p2):
+		var ec := er.get_center()
+		var ex_lbl := "离开小屋" if interior_stage.site_id == Cabin.SITE else "走出家门"
+		var ex_a := {"kind": "exit_interior", "label": ex_lbl, "icon": "logout", "stand_pos": Vector3(ec.x, 0.0, ec.y - 0.15), "face_pos": Vector3(ec.x, 0.0, ec.y + 0.4), "interact_rect": er}
+		entries.append(_make_nearby_entry("exit_interior", ex_lbl, [ex_a], _dist_to_rect2(p2, er), 40, "logout", ex_lbl, {"kind": "exit_interior"}))
+
+	_push_nearby_entries(entries)
 
 
 func _on_enter_interior_decor() -> void:
@@ -6908,7 +7430,32 @@ func _indoor_seat(entry: Dictionary, hint: Vector3, slot := -1) -> Dictionary:
 
 
 func _seat_approach(entry: Dictionary, hint: Vector3) -> Vector3:
-	return interior_stage.walk.clamp_to_nearest_walkable(_indoor_seat(entry, hint).stand_front_pos)
+	var seat := _indoor_seat(entry, hint)
+	var from_p := player_actor.current_anchor_pos if player_actor != null else (seat.get("stand_front_pos", Vector3.ZERO) as Vector3)
+	var best_front := Vector3.INF
+	var best_front_sc := INF
+	var best_any := Vector3.INF
+	var best_any_sc := INF
+	for c_d in Seating.approach_candidates(seat):
+		var cand: Vector3 = c_d["pos"] as Vector3
+		if not interior_stage.walk.is_point_walkable(cand.x, cand.z, 0.22):
+			continue
+		var pr := interior_stage.walk.find_path_world(from_p, cand)
+		if not bool(pr.get("ok", false)):
+			continue
+		var sc := Vector2(cand.x - from_p.x, cand.z - from_p.z).length() + float(c_d["penalty"])
+		if not bool(c_d["is_back"]):
+			if sc < best_front_sc:
+				best_front_sc = sc
+				best_front = cand
+		if sc < best_any_sc:
+			best_any_sc = sc
+			best_any = cand
+	if best_front.is_finite():
+		return best_front
+	if best_any.is_finite():
+		return best_any
+	return interior_stage.walk.clamp_to_nearest_walkable(seat.stand_front_pos, from_p)
 
 
 func _bed_seat(entry: Dictionary, hint: Vector3, slot := -1) -> Dictionary:

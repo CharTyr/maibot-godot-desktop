@@ -117,23 +117,41 @@ func is_point_walkable(wx: float, wz: float, radius_m: float = 0.24) -> bool:
 	return true
 
 
-func clamp_to_nearest_walkable(pos: Vector3) -> Vector3:
+func clamp_to_nearest_walkable(pos: Vector3, prefer_near: Vector3 = Vector3.INF) -> Vector3:
 	if is_point_walkable(pos.x, pos.z):
 		return Vector3(pos.x, 0.0, pos.z)
 	var c0 := IsleRoomLayoutScript.world_to_cell2(pos.x, pos.z)
+	var best_pt := Vector3(INF, 0.0, INF)
+	var best_score := INF
 	var cell_fallback := Vector3(INF, 0.0, INF)
+	var fallback_score := INF
+	var has_pref := prefer_near.is_finite()
 	for r in range(1, 16):
+		var found_in_ring := false
 		for dz in range(-r, r + 1):
 			for dx in range(-r, r + 1):
 				if absi(dx) != r and absi(dz) != r:
 					continue
-				if _is_cell_walkable(c0.x + dx, c0.y + dz):
-					var wx := (float(c0.x + dx) + 0.5) * IsleRoomLayoutScript.CELL_M
-					var wz := (float(c0.y + dz) + 0.5) * IsleRoomLayoutScript.CELL_M
-					if is_point_walkable(wx, wz, 0.24):
-						return Vector3(wx, 0.0, wz)
-					if is_inf(cell_fallback.x):
-						cell_fallback = Vector3(wx, 0.0, wz)
+				if not _is_cell_walkable(c0.x + dx, c0.y + dz):
+					continue
+				var wx := (float(c0.x + dx) + 0.5) * IsleRoomLayoutScript.CELL_M
+				var wz := (float(c0.y + dz) + 0.5) * IsleRoomLayoutScript.CELL_M
+				var d_pos := Vector2(wx - pos.x, wz - pos.z).length()
+				var d_pref := Vector2(wx - prefer_near.x, wz - prefer_near.z).length() * 0.22 if has_pref else 0.0
+				var sc := d_pos + d_pref
+				if is_point_walkable(wx, wz, 0.24):
+					found_in_ring = true
+					if sc < best_score:
+						best_score = sc
+						best_pt = Vector3(wx, 0.0, wz)
+				elif sc < fallback_score:
+					fallback_score = sc
+					cell_fallback = Vector3(wx, 0.0, wz)
+		# Check one additional ring once we find a walkable cell so diagonal ring corners never beat a closer cardinal cell!
+		if found_in_ring and best_score < float(r) * IsleRoomLayoutScript.CELL_M:
+			break
+	if not is_inf(best_pt.x):
+		return best_pt
 	if not is_inf(cell_fallback.x):
 		return cell_fallback
 	return mask_info.get("spawn_front", Vector3.ZERO) as Vector3

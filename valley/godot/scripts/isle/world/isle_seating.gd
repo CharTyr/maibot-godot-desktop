@@ -38,9 +38,11 @@ static func resolve_block(catalog: ValleyCatalog, bid: String, uid: String, orig
 			break
 	var anchor := origin + offset.rotated(Vector3.UP, deg_to_rad(rot))
 	var depth := front - offset.z
+	var front_dir := Vector3(0.0, 0.0, 1.0).rotated(Vector3.UP, deg_to_rad(facing))
 	return {
 		"slot": index, "anchor_pos": anchor, "socket_uid": "%s:%d" % [uid, index], "facing_deg": facing,
-		"stand_front_pos": origin + Vector3(offset.x, 0, front + 0.6).rotated(Vector3.UP, deg_to_rad(rot)),
+		"origin": origin, "front_reach": maxf(0.45, front + 0.55),
+		"stand_front_pos": Vector3(anchor.x, 0.0, anchor.z) + front_dir * maxf(0.55, depth + 0.55),
 		"torso_z_bias": clampf(depth * 0.38, 0.08, 0.24),
 		"leg_z_advance": depth + 0.24,
 	}
@@ -98,9 +100,39 @@ static func resolve(db, catalog: ValleyCatalog, iid: String, uid: String, origin
 				front = 0.36 * fb_sc
 	var anchor := origin + offset.rotated(Vector3.UP, deg_to_rad(rot))
 	var depth := front - offset.z
+	var front_dir := Vector3(0.0, 0.0, 1.0).rotated(Vector3.UP, deg_to_rad(facing))
 	return {
 		"slot": index, "anchor_pos": anchor, "socket_uid": "%s:%d" % [uid, index], "facing_deg": facing,
-		"stand_front_pos": origin + Vector3(offset.x, 0, front + 0.6).rotated(Vector3.UP, deg_to_rad(rot)),
+		"origin": origin, "front_reach": maxf(0.45, front + 0.55),
+		"stand_front_pos": Vector3(anchor.x, 0.0, anchor.z) + front_dir * maxf(0.55, depth + 0.55),
 		"torso_z_bias": clampf(depth * 0.38, 0.08, 0.24),
 		"leg_z_advance": depth + 0.24,
 	}
+
+
+static func approach_candidates(seat: Dictionary) -> Array[Dictionary]:
+	## Generates ordered approach spots along the seat's OPEN front & side arc (never preferring behind the backrest!),
+	## working cleanly for cardinal AND 45-degree diagonally rotated chairs/sofas/benches.
+	var anchor: Vector3 = seat.get("anchor_pos", seat.get("origin", Vector3.ZERO)) as Vector3
+	var fdeg: float = float(seat.get("facing_deg", 0.0))
+	var base_r: float = maxf(0.68, float(seat.get("front_reach", 0.92)))
+	var out: Array[Dictionary] = []
+	var angle_specs := [
+		[0.0, 0.0],
+		[35.0, 0.12], [-35.0, 0.12],
+		[70.0, 0.26], [-70.0, 0.26],
+		[100.0, 0.45], [-100.0, 0.45],
+		[140.0, 1.60], [-140.0, 1.60],
+		[180.0, 2.20],
+	]
+	for rad_add: float in [0.0, 0.28, 0.58]:
+		var dist := base_r + rad_add
+		for aspec in angle_specs:
+			var ang_deg := fdeg + float(aspec[0])
+			var dir := Vector3(sin(deg_to_rad(ang_deg)), 0.0, cos(deg_to_rad(ang_deg)))
+			out.append({
+				"pos": Vector3(anchor.x + dir.x * dist, 0.0, anchor.z + dir.z * dist),
+				"penalty": float(aspec[1]) + rad_add * 0.35,
+				"is_back": absf(float(aspec[0])) > 110.0,
+			})
+	return out

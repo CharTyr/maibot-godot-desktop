@@ -1549,7 +1549,11 @@ void light() {
 		float clean_sh = smoothstep(0.40, 0.60, sh);
 		vec3 lit_mul = mix(shadow_col, mix(vec3(1.00, 0.995, 0.98), vec3(1.05, 1.02, 0.95), snow_cover * 0.65), clean_sh);
 		lit_mul *= max(1.0 - time_shade_bias * 0.21, 0.45);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		DIFFUSE_LIGHT += lit_mul * mv_srgb_to_lin(night_tint);
+#else
 		DIFFUSE_LIGHT += lit_mul * night_tint;
+#endif
 		if (wet_sun_spark > 0.001) {
 			vec3 sun_glint_col = mix(vec3(1.00, 0.95, 0.80), vec3(1.00, 0.78, 0.50), dusk_mix);
 			SPECULAR_LIGHT += sun_glint_col * (wet_sun_spark * clean_sh * 0.46);

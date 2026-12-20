@@ -146,7 +146,7 @@ func _check_table(hero: Dictionary) -> void:
 
 func _check_hearth() -> void:
 	_place("main", "rug_harvest_hearth", 1, 5)
-	_place("main", "furn_harvest_hearth", 4, 1)
+	_place("main", "furn_harvest_hearth", 1, 6)
 	var stage := k.interior_stage
 	stage.reconcile(false)
 	for item in stage.get_room_items():
@@ -165,7 +165,7 @@ func _check_hearth() -> void:
 		check(not stage.is_furniture_hearth_lit(item.uid) and not k.home.get_hearth_state("main", item.uid), "player can extinguish hearth")
 		var stow := k.home.apply_interior_op({"kind": "stow", "room_id": "main", "uid": item.uid, "prefer_pocket": true}, k.pockets, k.db)
 		check(stow.ok and not k.home.rooms.main.hearth_states.has(item.uid), "hearth switch removed when packed")
-		_place("main", item.id, 4, 1)
+		_place("main", item.id, 1, 6)
 		stage.reconcile(false)
 		var new_uid := stage.pick_placed_item_uid_at_world(entry.world_pos.x, entry.world_pos.z)
 		check(not new_uid.is_empty() and new_uid != item.uid and not stage.is_furniture_hearth_lit(new_uid), "hearth stays extinguished after placement")

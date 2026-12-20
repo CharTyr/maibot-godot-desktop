@@ -120,7 +120,8 @@ func redeem_miles_offer(
 	nook_miles: IsleNookMilesScript = null,
 	terraforming: Variant = null,
 	island_eval: Variant = null,
-	db: IsleContentDBScript = null
+	db: IsleContentDBScript = null,
+	is_lake: bool = false
 ) -> Dictionary:
 	var offer: Dictionary = {}
 	for o in MILES_CATALOG:
@@ -129,6 +130,8 @@ func redeem_miles_offer(
 			break
 	if offer.is_empty():
 		return {"ok": false, "reason": "unknown_offer"}
+	if is_lake and offer_id == "wetsuit_leaf":
+		return {"ok": false, "reason": "lake_no_wetsuit"}
 	if bool(offer.get("once", false)) and redeemed_once.has(offer_id):
 		return {"ok": false, "reason": "already_redeemed"}
 	if bool(offer.get("requires_designer", false)):

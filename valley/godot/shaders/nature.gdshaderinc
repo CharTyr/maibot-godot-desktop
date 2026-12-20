@@ -3,6 +3,17 @@ global uniform vec4 mv_climate;
 // xyz: unit vector pointing toward sun, w: Lake District alpine mountain shadow strength (0.0 on Ocean Island / indoors / night)
 global uniform vec4 mv_lake_shadow;
 
+vec3 mv_srgb_to_lin(vec3 c) {
+	vec3 cl = max(c, vec3(0.0));
+	return mix(cl / 12.92, pow((cl + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), cl));
+}
+
+vec3 mv_lin_to_srgb(vec3 c) {
+	vec3 cl = max(c, vec3(0.0));
+	return mix(cl * 12.92, 1.055 * pow(cl, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), cl));
+}
+
+
 float mv_fast_sin(float x) {
 	float u = fract(x * 0.15915494 + 0.25);
 	float tri = 1.0 - abs(u * 4.0 - 2.0);

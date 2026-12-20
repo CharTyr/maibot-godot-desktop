@@ -315,7 +315,8 @@ func _issue_token_for_selected() -> void:
 				resident_gateway.call("start_listening")
 		var tok := String(res.get("token", ""))
 		if not tok.is_empty() and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
-			DisplayServer.clipboard_set(tok)
+			if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+				DisplayServer.clipboard_set(tok)
 		_feedback_text = "已复制"
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		gateway_token_issued.emit(rid)

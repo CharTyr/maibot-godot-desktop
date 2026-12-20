@@ -98,6 +98,10 @@ func stop_director_listener() -> void:
 
 
 func _start_listening(base_port: int) -> void:
+	if OS.has_feature("web"):
+		is_listening = false
+		active_port = 0
+		return
 	tcp_server = TCPServer.new()
 	for offset in range(16):
 		var try_p: int = base_port + offset

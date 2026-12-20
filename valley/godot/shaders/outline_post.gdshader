@@ -88,11 +88,16 @@ void vertex() {
 
 vec3 get_view_pos_fast(vec2 uv, bool is_ortho, vec3 p_scale, vec3 p_bias, mat4 inv_proj) {
 	float raw_d = textureLod(depth_tex, uv, 0.0).r;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	float ndc_z = raw_d * 2.0 - 1.0;
+#else
+	float ndc_z = raw_d;
+#endif
 	if (is_ortho) {
 		vec2 ndc_xy = uv * 2.0 - 1.0;
-		return vec3(ndc_xy * p_scale.xy + p_bias.xy, raw_d * p_scale.z + p_bias.z);
+		return vec3(ndc_xy * p_scale.xy + p_bias.xy, ndc_z * p_scale.z + p_bias.z);
 	}
-	vec3 ndc = vec3(uv * 2.0 - 1.0, raw_d);
+	vec3 ndc = vec3(uv * 2.0 - 1.0, ndc_z);
 	vec4 view_p = inv_proj * vec4(ndc, 1.0);
 	return view_p.xyz / max(view_p.w, 0.0001);
 }
@@ -200,7 +205,11 @@ vec3 sampleWarmHalation442(vec2 center_uv, vec2 texel) {
 
 	for (int i = 0; i < 8; i++) {
 		vec2 suv = clamp(center_uv + HALO_RING_8[i] * texel, vec2(0.0), vec2(1.0));
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		vec3 c = textureLod(screen_tex, suv, 0.0).rgb;
+#else
 		vec3 c = lin_to_srgb(textureLod(screen_tex, suv, 0.0).rgb);
+#endif
 		float maxC = max(c.r, max(c.g, c.b));
 		if (maxC > thresh) {
 			float warmth = clamp((c.r - c.b) * 1.38 + (c.g - c.b) * 0.42, 0.0, 1.0);
@@ -214,7 +223,15 @@ vec3 sampleWarmHalation442(vec2 center_uv, vec2 texel) {
 
 void fragment() {
 	vec2 texel = 1.0 / VIEWPORT_SIZE;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	vec3 base_col = srgb_to_lin(textureLod(screen_tex, SCREEN_UV, 0.0).rgb);
+	vec3 outline_col_lin = srgb_to_lin(outline_color);
+	vec3 mist_col_lin = srgb_to_lin(mist_color);
+#else
 	vec3 base_col = textureLod(screen_tex, SCREEN_UV, 0.0).rgb;
+	vec3 outline_col_lin = outline_color;
+	vec3 mist_col_lin = mist_color;
+#endif
 
 	float ortho_scale = clamp((2.0 / max(1e-4, abs(PROJECTION_MATRIX[1][1]))) / 17.375, 0.5, 2.5);
 	float eff_depth_threshold = depth_threshold * ortho_scale;
@@ -249,10 +266,13 @@ void fragment() {
 				|| is_depth_edge(nt, p_tu - p_tc, eff_depth_threshold * 1.12)
 				|| is_depth_edge(nt, p_td - p_tc, eff_depth_threshold * 1.12);
 			if (t_edge) {
-				final_col = mix(base_col * 0.45, outline_color, 0.88);
+				final_col = mix(base_col * 0.45, outline_col_lin, 0.88);
 			}
 		}
 	} else {
+	vec3 p_c  = get_view_pos_fast(SCREEN_UV, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	float z_c = -p_c.z;
+	if (z_c < 180.0) {
 	vec2 uv_l  = SCREEN_UV + vec2(-texel.x, 0.0);
 	vec2 uv_r  = SCREEN_UV + vec2( texel.x, 0.0);
 	vec2 uv_u  = SCREEN_UV + vec2(0.0, -texel.y);
@@ -266,7 +286,6 @@ void fragment() {
 	vec2 uv_u2 = SCREEN_UV + vec2(0.0, -texel.y * 2.0);
 	vec2 uv_d2 = SCREEN_UV + vec2(0.0,  texel.y * 2.0);
 
-	vec3 p_c  = get_view_pos_fast(SCREEN_UV, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
 	vec3 p_l  = get_view_pos_fast(uv_l,  is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
 	vec3 p_r  = get_view_pos_fast(uv_r,  is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
 	vec3 p_u  = get_view_pos_fast(uv_u,  is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
@@ -280,7 +299,6 @@ void fragment() {
 	vec3 p_u2 = get_view_pos_fast(uv_u2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
 	vec3 p_d2 = get_view_pos_fast(uv_d2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
 
-	float z_c = -p_c.z;
 	float z_l = -p_l.z;
 	float z_r = -p_r.z;
 	float z_u = -p_u.z;
@@ -345,7 +363,7 @@ void fragment() {
 
 	if (is_silhouette) {
 		float base_luma = dot(base_col, vec3(0.299, 0.587, 0.114));
-		vec3 tinted_ink = mix(outline_color, base_col * 0.36 + outline_color * 0.52, 0.28);
+		vec3 tinted_ink = mix(outline_col_lin, base_col * 0.36 + outline_col_lin * 0.52, 0.28);
 		vec3 ink_col = mix(base_col * 0.45, tinted_ink, mix(0.86, 0.94, smoothstep(0.15, 0.65, base_luma)));
 		// Gently soften dark foreground ink outlines on unreachable deep-woods trees into muted pine-toned outlines
 		vec3 soft_ink = mix(base_col * 0.72, ink_col, 0.32);
@@ -394,8 +412,10 @@ void fragment() {
 				mist_amt *= smoothstep(9.5, 22.0, rel_depth) * 0.46;
 			}
 			float bright_keep = 1.0 - smoothstep(0.76, 0.98, max(final_col.r, max(final_col.g, final_col.b))) * 0.45;
-			final_col = mix(final_col, mist_color, mist_amt * bright_keep);
+			final_col = mix(final_col, mist_col_lin, mist_amt * bright_keep);
 		}
+	}
+
 	}
 
 	// Fused 442x278 HD-2D Halation, Horizon Air, Velvet Shadow Floor, Split Toning & Vignette
@@ -450,5 +470,10 @@ void fragment() {
 	}
 
 	}
-	ALBEDO = max(final_col, vec3(0.0086, 0.0060, 0.0052));
+	vec3 out_lin = max(final_col, vec3(0.0086, 0.0060, 0.0052));
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	ALBEDO = lin_to_srgb(out_lin);
+#else
+	ALBEDO = out_lin;
+#endif
 }

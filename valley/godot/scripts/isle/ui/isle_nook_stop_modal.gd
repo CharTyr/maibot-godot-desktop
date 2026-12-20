@@ -121,9 +121,12 @@ func _needs_relocation_fee() -> bool:
 
 func _visible_miles_offers() -> Array[Dictionary]:
 	var designer_ok := (island_eval != null and bool(island_eval.get("island_designer_unlocked")))
+	var is_lake := (residents != null and residents.get("cabin") != null and bool(residents.cabin.get("is_lake")))
 	var out: Array[Dictionary] = []
 	for o in IsleNookStopScript.MILES_CATALOG:
 		if bool(o.get("requires_designer", false)) and not designer_ok:
+			continue
+		if is_lake and String(o.get("id", "")) == "wetsuit_leaf":
 			continue
 		out.append(o)
 	return out

@@ -224,6 +224,11 @@ static func apply_rollover_days(
 	var m4_town_hall: Variant = m3.get("town_hall", null)
 	var m4_construction: Variant = m3.get("construction", null)
 	var m4_villagers: Variant = m3.get("villagers", null)
+	var m4_bugs: Variant = m3.get("bugs", null)
+	var is_mgr_only_loop := m4_villagers != null and bool(m4_villagers.get("manager_only"))
+	if not sim_days.is_empty() and not rolled_back and m4_bugs != null and bool(m4_bugs.get("player_stung")):
+		m4_bugs.set("player_stung", false)
+		summary["sting_recovered"] = true
 	var m5_tailor: Variant = m3.get("tailor", null)
 	var m5_visitors: Variant = m3.get("visitors", null)
 	var m5_starlight: Variant = m3.get("starlight", null)
@@ -328,19 +333,19 @@ static func apply_rollover_days(
 			var vs_sum: Dictionary = m4_villagers.call("on_day_rollover", db, tile_map, world_seed, dk)
 			if not String(vs_sum.get("campsite_visitor", "")).is_empty():
 				summary["campsite_visitor"] = String(vs_sum.get("campsite_visitor", ""))
-		if m3_shop != null and m3_shop.has_method("maybe_advance_t2"):
+		if not is_mgr_only_loop and m3_shop != null and m3_shop.has_method("maybe_advance_t2"):
 			var t2_res: Dictionary = m3_shop.call("maybe_advance_t2", dk, m5_visitors, tile_map) as Dictionary
 			if bool(t2_res.get("upgraded_t2", false)):
 				summary["shop_upgraded_t2"] = true
 			elif bool(t2_res.get("pending_t2", false)):
 				summary["shop_t2_pending"] = true
-		if m3_shop != null and m3_shop.has_method("on_day_rollover"):
+		if not is_mgr_only_loop and m3_shop != null and m3_shop.has_method("on_day_rollover"):
 			m3_shop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, dk)
-		if m5_tailor != null and m5_tailor.has_method("on_day_rollover"):
+		if not is_mgr_only_loop and m5_tailor != null and m5_tailor.has_method("on_day_rollover"):
 			var tl_r: Dictionary = m5_tailor.call("on_day_rollover", dk, tile_map, db, world_seed) as Dictionary
 			if bool(tl_r.get("opened_shop", false)):
 				summary["tailor_opened"] = true
-		if m5_visitors != null:
+		if not is_mgr_only_loop and m5_visitors != null:
 			if m5_visitors.has_method("close_visit"):
 				m5_visitors.call("close_visit", dk, tile_map)
 			if m5_visitors.has_method("ensure_week_plan"):
@@ -350,7 +355,7 @@ static func apply_rollover_days(
 				m5_visitors.call("ensure_week_plan", IsleClockScript.get_week_id_for_day_key(dk), world_seed, fangsha_ok, clock.hemisphere)
 			if m5_visitors.has_method("flush_ledger"):
 				summary["visitor_mail_sent"] = int(summary.get("visitor_mail_sent", 0)) + int(m5_visitors.call("flush_ledger", dk, m3_mailbox))
-		if m5_starlight != null and m5_starlight.has_method("payout_if_due"):
+		if not is_mgr_only_loop and m5_starlight != null and m5_starlight.has_method("payout_if_due"):
 			var sl_r: Dictionary = m5_starlight.call("payout_if_due", dk, tile_map, m3_mailbox, world_seed) as Dictionary
 			if bool(sl_r.get("settled", false)):
 				summary["star_shards_settled"] = int(summary.get("star_shards_settled", 0)) + int(sl_r.get("total", 0))
@@ -375,8 +380,8 @@ static func apply_rollover_days(
 			var ov: Dictionary = m5_visitors.call("open_visit", cur_dk, clock.high_water_day_key, tile_map, world_seed) as Dictionary
 			summary["visitors_opened"] = ov.get("opened", [])
 
-	# M6-1: Post-rollover Island Star Evaluation & 3-star Concert Unlock (ONLY on cur_dk == hw_dk!)
-	if m6_island_eval != null and cur_dk == clock.high_water_day_key:
+	# M6-1: Post-rollover Island Star Evaluation & 3-star Concert Unlock (ONLY on cur_dk == hw_dk, disabled in 2-resident manager_only core mode!)
+	if not is_mgr_only_ro and m6_island_eval != null and cur_dk == clock.high_water_day_key:
 		m6_island_eval.call("recompute", tile_map, db, m4_villagers, m4_town_hall, m4_construction)
 		if int(m6_island_eval.get("cached_stars")) >= 3 and m6_concert != null and not bool(m6_concert.get("unlocked")):
 			m6_concert.call("unlock_from_3star")
@@ -413,8 +418,8 @@ static func apply_rollover_days(
 					summary["ok"] = false
 					summary["reason"] = cf_reason
 
-	# M6-3: Sunday 05:00 Home Aesthetics Association Settlement (at most latest Sunday in sim_days; rollback-immune!)
-	if m6_home_eval != null and not rolled_back and cur_dk == clock.high_water_day_key and not sim_days.is_empty():
+	# M6-3: Sunday 05:00 Home Aesthetics Association Settlement (disabled in manager_only mode so ACNH HHA spam never interrupts OC life!)
+	if not is_mgr_only_ro and m6_home_eval != null and not rolled_back and cur_dk == clock.high_water_day_key and not sim_days.is_empty():
 		var latest_sunday_dk := -1
 		for dk_s in sim_days:
 			var dk_i := int(dk_s)

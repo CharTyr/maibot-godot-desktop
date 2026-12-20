@@ -36,7 +36,7 @@ func prepare(v: SubViewport, c: Camera3D, rect: TextureRect) -> void:
 		return
 	_setup_lighting()
 	_setup_ground()
-	if RenderingServer.get_current_rendering_method() == "forward_plus":
+	if RenderingServer.get_current_rendering_method() in ["forward_plus", "gl_compatibility", "mobile"]:
 		var outline_sh := load("res://shaders/outline_post.gdshader") as Shader
 		if outline_sh != null:
 			post = MeshInstance3D.new()
@@ -65,7 +65,7 @@ func _setup_lighting() -> void:
 	env.ambient_light_color = Color("6e7b90")
 	env.ambient_light_energy = 0.52
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.glow_enabled = true
+	env.glow_enabled = (RenderingServer.get_current_rendering_method() == "forward_plus")
 	env.glow_intensity = 0.22
 	env.glow_strength = 0.65
 	env.glow_bloom = 0.03

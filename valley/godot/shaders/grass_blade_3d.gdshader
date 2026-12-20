@@ -100,7 +100,8 @@ void vertex() {
 	VERTEX.z += dot(world_offset, m2) / max(dot(m2, m2), 0.0001);
 
 	v_part_glint = part_env_max * v_blade_h;
-	NORMAL = normalize((inverse(transpose(MODEL_MATRIX)) * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+	vec3 c_up = cross(m2, m0);
+	NORMAL = normalize((dot(c_up, m1) >= 0.0) ? c_up : -c_up);
 }
 
 void fragment() {
@@ -129,7 +130,11 @@ void light() {
 		float sh = clamp(ATTENUATION, 0.0, 1.0);
 		vec3 lit_mul = mix(vec3(0.56, 0.65, 0.83), vec3(0.99, 0.98, 0.95), sh);
 		lit_mul *= max(1.0 - time_shade_bias * 0.22, 0.46);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		DIFFUSE_LIGHT += lit_mul * mv_srgb_to_lin(night_tint);
+#else
 		DIFFUSE_LIGHT += lit_mul * night_tint;
+#endif
 	} else {
 		float a = clamp(ATTENUATION, 0.0, 1.0);
 		vec3 e = LIGHT_COLOR * (a * a * (3.0 - 2.0 * a)) * 0.65;

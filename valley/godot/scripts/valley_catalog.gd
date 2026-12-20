@@ -932,6 +932,41 @@ func get_surface_material(slot_kind: String, glass_mode: String, remap_dict: Dic
 	return mat
 
 
+func get_tree_variant_material(base_mat: ShaderMaterial, bounce_col: Color, recede: float = 0.0) -> ShaderMaterial:
+	if base_mat == null:
+		return null
+	var q_rec: float = snappedf(clampf(recede, 0.0, 1.0), 0.05)
+	if bounce_col.a <= 0.001 and q_rec <= 0.001:
+		return base_mat
+	var base_info: Dictionary = {}
+	for info in _mat_entries:
+		if info["mat"] == base_mat:
+			base_info = info
+			break
+	if base_info.is_empty():
+		return base_mat
+	var base_key := String(base_info["key"])
+	var cache_key := "%s|tb=%s|tr=%.2f" % [base_key, bounce_col.to_html(true), q_rec]
+	if _mat_pool.has(cache_key):
+		return _mat_pool[cache_key] as ShaderMaterial
+	var mat := base_mat.duplicate(false) as ShaderMaterial
+	mat.set_shader_parameter("ground_bounce", Vector4(bounce_col.r, bounce_col.g, bounce_col.b, bounce_col.a))
+	mat.set_shader_parameter("border_recede", q_rec)
+	var base_remap: Dictionary = _mat_base_remaps.get(base_key, {}).duplicate()
+	_mat_base_remaps[cache_key] = base_remap
+	_mat_pool[cache_key] = mat
+	_mat_entries.append({
+		"key": cache_key,
+		"mat": mat,
+		"slot_kind": String(base_info["slot_kind"]),
+		"glass_mode": String(base_info["glass_mode"]),
+		"is_ghost": bool(base_info["is_ghost"]),
+		"uses_dither": bool(base_info["uses_dither"]),
+		"allow_xray": bool(base_info["allow_xray"]),
+	})
+	return mat
+
+
 func apply_lighting_state(time_preset: int, is_indoor: bool, weather_id: String = "clear_pollen", biome_id: String = "meadow_summer") -> void:
 	_cur_time_preset = time_preset
 	var dw: float = 1.0 if time_preset == 1 else 0.0

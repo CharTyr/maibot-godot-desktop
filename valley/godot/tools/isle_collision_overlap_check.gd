@@ -81,6 +81,23 @@ func _run() -> void:
 	var motor: Object = pc.get("motor")
 
 	_check(tm != null and nav != null and wp != null and cat != null and act != null and motor != null, "kernel_ready")
+	if k.onboarding != null and k.onboarding.phase == "checkin":
+		k._on_checkin_completed("小满", "clover", "north", 0)
+		if k.ui_root != null and k.ui_root.dialogue != null:
+			k.ui_root.dialogue.close_dialogue()
+		act = k.get("player_actor") as ValleyResidentActor
+		if k.onboarding.tent_pending:
+			var base_c: Vector2i = k.get_player_cell()
+			for r in range(1, 28):
+				var pitched := false
+				for dx in range(-r, r + 1):
+					var cand := base_c + Vector2i(dx, -r)
+					if IsleOnboardingScript.can_pitch_tent_at(tm, cand.x, cand.y):
+						k._do_pitch_tent(cand)
+						pitched = true
+						break
+				if pitched:
+					break
 
 	# 1. Plaza landmark core (4x2) blocked in tile_map & nav; forecourt reachable; click-to-walk routes around tent
 	var po := tm.get_plaza_origin()

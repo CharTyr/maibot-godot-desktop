@@ -752,7 +752,7 @@ func advance(dt: float) -> void:
 			cover = 0.0
 			wind = 0.0
 	elif automatic:
-		if not game.workbench.is_open:
+		if game.workbench == null or not game.workbench.is_open:
 			phase += dt / (42.0 if preview else PERIOD)
 		if phase >= 1.0:
 			phase = fmod(phase, 1.0)
@@ -786,12 +786,13 @@ func advance(dt: float) -> void:
 			wet = keep_w
 			cover = keep_c
 			wind = keep_u
-			game.rpc_daemon.broadcast_event("environment_changed", {
+			if game.rpc_daemon != null:
+				game.rpc_daemon.broadcast_event("environment_changed", {
 				"weather": wanted,
 				"biome": scene.outdoor_biome,
 				"solar_hour": game.solar_hour,
-				"time_preset": scene.last_time_preset
-			})
+					"time_preset": scene.last_time_preset
+				})
 	else:
 		var tw4 := _target_weights_for_weather(scene.scene_weather, scene.is_indoor_scene)
 		if _manual_smooth_active and not scene.is_indoor_scene and dt < 2.0:
@@ -836,7 +837,7 @@ func advance(dt: float) -> void:
 			cover = saved_c
 			wind = saved_u
 		_sync_continuous_weather_visuals(night)
-	fauna.visible = temperate() and scene.scene_weather != SNOW and not game.workbench.is_open
+	fauna.visible = temperate() and scene.scene_weather != SNOW and (game.workbench == null or not game.workbench.is_open)
 	if fauna.visible:
 		var winter_now: bool = deterministic_model_enabled and current_season == "winter"
 		var p_st := _resolve_fauna_player_state()
@@ -1358,7 +1359,7 @@ func _rebuild() -> void:
 				lanes.append(path)
 			if lanes.size() == 4:
 				break
-	if grid.mat_water != null:
+	if grid != null and grid.mat_water != null:
 		grid.mat_water.set_shader_parameter("lane_count", lanes.size())
 		grid.mat_water.set_shader_parameter("crown_count", mini(trees.size(), 8))
 		lanes.resize(4)

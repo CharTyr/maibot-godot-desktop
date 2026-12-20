@@ -175,6 +175,10 @@ func has_any_credentials() -> bool:
 
 
 func start_listening(base_port: int = DEFAULT_PORT) -> bool:
+	if OS.has_feature("web"):
+		is_listening = false
+		active_port = 0
+		return false
 	if is_listening and tcp_server != null and tcp_server.is_listening():
 		return true
 	tcp_server = TCPServer.new()

@@ -767,13 +767,23 @@ func _visit_home(k: Node, action: Dictionary) -> bool:
 
 func _meal(k: Node) -> bool:
 	var slot := -1
-	var best := -1
+	var best := -1.0
 	for i in k.pockets.capacity:
 		var item: Dictionary = k.pockets.get_slot(i)
 		if item.is_empty() or Life.protected(item) or i == k.pockets.equipped_slot:
 			continue
-		if k.db.get_edible_stamina(item.id) > 0 and k.db.get_item(item.id).get("max_sips", 0) <= 1:
-			var score := 3 if item.id.begins_with("dish_") else (2 if k.db.get_item_category(item.id) == "fruit" else 1)
+		var iid := String(item.get("id", ""))
+		if iid == "spoiled_food":
+			continue
+		if k.db.get_edible_stamina(iid) > 0 and int(k.db.get_item(iid).get("max_sips", 0)) <= 1:
+			var score := 3.0 if iid.begins_with("dish_") else (2.0 if k.db.get_item_category(iid) == "fruit" else 1.0)
+			var meta_d: Dictionary = item.get("meta", {}) if item.get("meta") is Dictionary else {}
+			if meta_d.get("fresh_u") is Array and not (meta_d["fresh_u"] as Array).is_empty():
+				var rem_s := int((meta_d["fresh_u"] as Array)[0])
+				if rem_s <= 0:
+					continue
+				# Eat sooner-expiring fresh meals/fruit first (within up to +0.85 priority bonus)
+				score += clampf(1.0 - float(rem_s) / 259200.0, 0.0, 0.85)
 			if score > best:
 				best = score
 				slot = i

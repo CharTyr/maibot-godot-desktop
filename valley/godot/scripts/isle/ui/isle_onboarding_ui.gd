@@ -167,6 +167,7 @@ func open_checkin() -> void:
 	chosen_name = "麦麦"
 	chosen_preset = "clover"
 	chosen_hemisphere = "north"
+	chosen_lake = false
 	chosen_layout = 0
 	var dt := Time.get_datetime_dict_from_system()
 	chosen_birth_month = clampi(int(dt.get("month", 5)), 1, 12)

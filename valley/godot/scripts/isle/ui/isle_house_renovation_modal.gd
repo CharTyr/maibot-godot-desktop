@@ -285,7 +285,7 @@ func _ensure_preview_viewport() -> void:
 	_preview_world_root.add_child(_preview_cam)
 
 	# Dedicated Eastward 1px ink outline + cavity AO + dusk window halation post-quad (isolated from live world!)
-	if DisplayServer.get_name() != "headless" and RenderingServer.get_current_rendering_method() == "forward_plus":
+	if DisplayServer.get_name() != "headless" and RenderingServer.get_current_rendering_method() in ["forward_plus", "gl_compatibility", "mobile"]:
 		var oq := MeshInstance3D.new()
 		var qm := QuadMesh.new()
 		qm.size = Vector2(2.0, 2.0)

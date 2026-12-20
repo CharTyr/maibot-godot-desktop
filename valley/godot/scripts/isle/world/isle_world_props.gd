@@ -495,13 +495,22 @@ func _tree_ground_bounce_color(is_beach: bool) -> Color:
 	return Color(0.42, 0.58, 0.30, 0.62)
 
 
-func _apply_tree_ground_bounce(node: Node3D, bounce_col: Color) -> void:
-	if node == null:
+func _apply_tree_ground_bounce(node: Node3D, bounce_col: Color, recede: float = 0.0) -> void:
+	if node == null or catalog == null:
 		return
 	for ch in node.find_children("*", "MeshInstance3D", true, false):
 		var mi := ch as MeshInstance3D
-		if mi != null:
-			mi.set_instance_shader_parameter("ground_bounce", bounce_col)
+		if mi == null:
+			continue
+		if mi.material_override is ShaderMaterial:
+			mi.material_override = catalog.get_tree_variant_material(mi.material_override as ShaderMaterial, bounce_col, recede)
+		elif mi.mesh != null:
+			for si in mi.mesh.get_surface_count():
+				var sm := mi.get_surface_override_material(si)
+				if sm == null:
+					sm = mi.mesh.surface_get_material(si)
+				if sm is ShaderMaterial:
+					mi.set_surface_override_material(si, catalog.get_tree_variant_material(sm as ShaderMaterial, bounce_col, recede))
 
 
 func _sync_ground_tree_bases(mat_ground: ShaderMaterial, focus_pos: Vector3) -> void:
@@ -626,11 +635,8 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 		trunk_w.rotation_degrees.y = yaw_deg
 		trunk_w.scale = Vector3.ONE * sc
 		var t_mi := IsleTree3D.build_tree(trunk_w, arch, _current_season_id, _m8_sakura_tinted, var_i, catalog, grounded_near)
-		if t_mi != null:
-			if grounded_near:
-				t_mi.set_instance_shader_parameter("ground_bounce", bounce_col)
-			if recede > 0.005:
-				t_mi.set_instance_shader_parameter("border_recede", recede)
+		if t_mi != null and (grounded_near or recede > 0.005):
+			_apply_tree_ground_bounce(trunk_w, bounce_col if grounded_near else Color(0, 0, 0, 0), recede)
 		holder.add_child(trunk_w)
 		if grounded_near:
 			IslePlant3D.build_tree_grounding_embrace(holder, IsleTree3D.get_embrace_species(arch), _current_season_id, is_lake_b, var_i, catalog, true)

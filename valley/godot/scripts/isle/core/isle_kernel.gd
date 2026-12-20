@@ -534,6 +534,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	diving.restore_otter_if_pending(clock.get_current_day_key(), clock.high_water_day_key, sea_field)
 	_last_visitors_today_sig = ",".join(_get_visitors_today_ids())
 
+	if villagers != null and villagers.cabin != null and tile_map != null:
+		villagers.cabin.is_lake = tile_map.is_lake()
 	if villagers.manager_only and not villagers.manager_name.is_empty():
 		db.npcs[IsleVillagersScript.MANAGER_ID]["name"] = villagers.manager_name
 	_mount_scene_objects()
@@ -1146,7 +1148,6 @@ func _mount_ui() -> void:
 	thumb_baker.bake_all_async()
 	ui_root.hud.book_pressed.connect(func() -> void:
 		if villagers.manager_only and not ui_root.is_input_blocked():
-			hero_life.interrupt(self)
 			ui_root.daily_book.open(self)
 			ui_root._sync_hud_modal_flags()
 	)
@@ -2226,7 +2227,8 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 
 
 func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
-	hero_life.interrupt(self, true)
+	if villagers == null or not villagers.manager_only or villagers.life.mode == "awake":
+		hero_life.interrupt(self, true)
 	if ui_root != null and ui_root.terraforming_bar != null and ui_root.terraforming_bar.hit_test_point(screen_pos):
 		ui_root.terraforming_bar.handle_click(screen_pos)
 		return
@@ -2255,7 +2257,6 @@ func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 
 
 func _on_world_right_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
-	hero_life.interrupt(self, true)
 	if ui_root == null:
 		return
 	var acts := resolve_world_actions(hit)
@@ -2289,6 +2290,7 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 		ui_root.show_toast(String(act.get("label", "需要对应工具才能操作")))
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
+	hero_life.interrupt(self, true)
 	var k := String(act.get("kind", ""))
 	if k == "walk" or k == "swim_to":
 		_stand_up_if_seated(false)
@@ -3428,7 +3430,7 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		var bd := ui_root.onboarding_ui.chosen_birth_day if (ui_root != null and ui_root.onboarding_ui != null) else 1
 		var c_rec: Dictionary = ui_root.onboarding_ui.custom_player_recipe if (ui_root != null and ui_root.onboarding_ui != null) else {}
 		villagers.manager_only = true
-		villagers.cabin.open_for_business(dk)
+		villagers.cabin.open_for_business(dk, lake)
 		onboarding.island_name = tile_map.island_name
 		villagers.ensure_m4_bootstrap(db, tile_map)
 		if not villagers.validate_state(clock, tile_map).is_empty():
@@ -4080,6 +4082,8 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			"pitch_tent":
 				return {"ok": true, "close_and_pitch": true}
 			"wear_wetsuit":
+				if tile_map != null and tile_map.is_lake():
+					return {"ok": false, "reason": "lake_no_diving"}
 				var ws_sd := pockets.get_slot(slot_idx)
 				var ws_id := String(ws_sd.get("id", ""))
 				if not (ws_id in IsleClosetScript.WETSUIT_IDS):
@@ -4172,6 +4176,9 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				sea_field.rebuild(tile_map, tile_nav)
 			ui_root.show_toast("埋下了 %s G！3 天后将结出摇钱树！" % IsleWalletScript.format_number(int(res.get("buried_amount", 1000))))
 		elif action == "wear_wetsuit":
+			if String(res.get("reason", "")) == "lake_no_diving":
+				ui_root.show_toast("山谷湖畔水冷湍急，无需穿戴潜水服")
+				return
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			_refresh_player_closet_appearance()
 			ui_root.show_toast("换上了 %s！走到海边沙滩就能下海潜水啦" % db.get_item_name(String(res.get("wetsuit_id", "wetsuit_stripe"))))
@@ -4513,6 +4520,7 @@ func _m3_bundle() -> Dictionary:
 		"town_hall": town_hall,
 		"construction": construction,
 		"villagers": villagers,
+		"bugs": bugs,
 		"closet": closet,
 		"tailor": tailor,
 		"designs": designs,
@@ -4882,7 +4890,7 @@ func _on_stop_pay_relocation(use_miles: bool) -> void:
 func _on_stop_redeem_miles(offer_id: String) -> void:
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "redeem_miles", func() -> Dictionary:
-		return nook_stop.redeem_miles_offer(offer_id, wallet, pockets, diy, nook_miles, terraforming, island_eval, db)
+		return nook_stop.redeem_miles_offer(offer_id, wallet, pockets, diy, nook_miles, terraforming, island_eval, db, tile_map != null and tile_map.is_lake())
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)

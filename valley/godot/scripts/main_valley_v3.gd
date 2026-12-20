@@ -121,117 +121,46 @@ func _exit_tree() -> void:
 
 
 func _ready() -> void:
-	catalog = ValleyCatalog.new()
-	catalog.load_all()
-
-	world_topology = ValleyWorldTopology.new()
-	world_topology.load_all()
-
-	_build_viewport_pipeline()
-	get_viewport().size_changed.connect(sync_viewport_aspect)
-	_build_environment_and_lights()
-	_build_outdoor_terrain()
-
-	scene_loader = ValleySceneLoader.new()
-	scene_loader.setup(catalog)
-	sub_viewport.add_child(scene_loader)
-	scene_loader.structure_changed.connect(_on_scene_structure_changed)
-	scene_loader.nav_region_dirty.connect(_on_scene_nav_region_dirty)
-
-	weather_system = ValleyWeatherSystem.new()
-	weather_system.terrain_grid_ref = terrain_grid
-	weather_system.setup()
-	sub_viewport.add_child(weather_system)
-
-	nav_graph = ValleyNavGraph3D.new()
-
-	rpc_daemon = ValleyAgentRpcDaemon.new()
-	rpc_daemon.name = "ValleyAgentRpcDaemon"
-	add_child(rpc_daemon)
-	rpc_daemon.setup(self, scene_loader, scene_loader.capability_bus, world_topology, sub_viewport, 19770, nav_graph)
-
 	var u_args_init := OS.get_cmdline_user_args()
 	_detect_dev_mode_flags(u_args_init)
-
-	workbench = SummerhouseWorkbench.new()
-	workbench.rpc_daemon = rpc_daemon
-	workbench.nav_graph = nav_graph
-	add_child(workbench)
-	workbench.setup(catalog, scene_loader, sub_viewport, pixel_cam, terrain_grid, mat_ground_shared, world_topology)
-	if workbench.topology_overlay != null:
-		workbench.topology_overlay.nav_graph = nav_graph
-	workbench.request_switch_scene.connect(load_standalone_scene)
-	workbench.request_switch_scene_path.connect(func(scene_path: String) -> void: load_scene_by_path(scene_path))
-	workbench.save_world = save_world
-	workbench.request_cycle_biome.connect(_cycle_outdoor_biome)
-	workbench.request_cycle_weather.connect(_cycle_outdoor_weather)
-	workbench.request_ensure_terrain_grid.connect(_ensure_terrain_grid_for_current_scene)
-	workbench.request_peek_step.connect(_on_workbench_peek_step)
-	workbench.request_adjust_solar_hour.connect(_on_workbench_adjust_solar_hour)
-	if workbench.has_signal("request_visual_light_preview"):
-		workbench.connect("request_visual_light_preview", _on_workbench_visual_light_preview)
-
-	autonomy_director = ValleyAutonomousLifeDirector.new()
-	autonomy_director.name = "ValleyAutonomousLifeDirector"
-	add_child(autonomy_director)
-	autonomy_director.setup(self, scene_loader, scene_loader.capability_bus, nav_graph, workbench)
-	rpc_daemon.autonomy_director = autonomy_director
-	autonomy_director.autonomous_activity_started.connect(func(cid: String, role_s: String, uid_s: String, sum_s: String) -> void:
-		rpc_daemon.broadcast_event("resident_autonomous_activity", {"char_id": cid, "role": role_s, "target_uid": uid_s, "summary": sum_s})
-	)
-	autonomy_director.social_encounter_triggered.connect(func(ca: String, cb: String, sum_s: String) -> void:
-		rpc_daemon.broadcast_event("resident_social_encounter", {"char_a": ca, "char_b": cb, "summary": sum_s})
-	)
-	autonomy_director.activity_lifecycle_event.connect(_on_activity_lifecycle_event)
-
-	gameplay_runtime = ValleyGameplayRuntime.new()
-	gameplay_runtime.name = "ValleyGameplayRuntime"
-	add_child(gameplay_runtime)
-	gameplay_runtime.setup(self, scene_loader, autonomy_director, world_session)
-
-	nature = preload("res://scripts/valley_nature.gd").new()
-	sub_viewport.add_child(nature)
-	nature.setup(self)
-	passage_hint = nature.notice.duplicate() as Label
-	passage_hint.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-	passage_hint.add_theme_font_size_override("font_size", 12)
-	passage_hint.visible = false
-	passage_hint.modulate = Color.WHITE
-	add_child(passage_hint)
-
-	command_input = ValleyCommandInput.new()
-	command_input.name = "ValleyCommandInput"
-	add_child(command_input)
-	command_input.setup(self, scene_loader, autonomy_director, gameplay_runtime)
-
-	pocket_hud = ValleyPocketHud.new()
-	pocket_hud.name = "ValleyPocketHud"
-	add_child(pocket_hud)
-	move_child(workbench, get_child_count() - 1)
-	pocket_hud.setup(self)
-	workbench.open_state_changed.connect(func(open_now: bool) -> void:
-		if open_now:
-			_wb_pre_open_block_sigs = _snapshot_placed_block_sigs()
-			_sync_workbench_formal_decor_contract()
-			if command_input != null:
-				command_input.clear_transient_fishing_ui(true)
-				if command_input.context_menu != null:
-					command_input.context_menu.close_menu()
-		else:
-			clear_visual_light_preview()
-			_notify_autonomy_of_newly_placed_furniture()
-		if pocket_hud != null:
-			pocket_hud.sync_all_state()
-	)
-
-	var wants_legacy := false
+	var wants_legacy := not startup_world_slot_override.is_empty()
 	for ua in u_args_init:
 		if ua in ["--legacy-world", "--verify-pipeline", "--rpc-daemon-test"] \
 				or ua.begins_with("--dev-scene") or ua.begins_with("--verify-scene") \
 				or ua.begins_with("--scene=") or ua.begins_with("--world-slot="):
 			wants_legacy = true
 			break
-	if ("--isle" in u_args_init) or (not wants_legacy):
+	var boot_isle_direct := ("--isle" in u_args_init) or (not wants_legacy)
+
+	catalog = ValleyCatalog.new()
+	catalog.load_all()
+
+	_build_viewport_pipeline()
+	get_viewport().size_changed.connect(sync_viewport_aspect)
+	_build_environment_and_lights()
+	if boot_isle_direct:
+		_build_shared_ground_material_only()
+	else:
+		world_topology = ValleyWorldTopology.new()
+		world_topology.load_all()
+		_build_outdoor_terrain()
+
+	scene_loader = ValleySceneLoader.new()
+	scene_loader.setup(catalog)
+	sub_viewport.add_child(scene_loader)
+
+	weather_system = ValleyWeatherSystem.new()
+	weather_system.terrain_grid_ref = terrain_grid
+	weather_system.setup()
+	sub_viewport.add_child(weather_system)
+
+	nature = preload("res://scripts/valley_nature.gd").new()
+	sub_viewport.add_child(nature)
+	nature.setup(self)
+	if not boot_isle_direct:
+		_ensure_legacy_runtime_mounted()
+
+	if boot_isle_direct:
 		isle_mode_active = true
 		_isle_base_args = _extract_reusable_isle_args(u_args_init)
 		var launch_args := u_args_init.duplicate()
@@ -472,13 +401,10 @@ func _build_viewport_pipeline() -> void:
 	outline_quad.extra_cull_margin = 16384.0
 	outline_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var out_mat: ShaderMaterial = ShaderMaterial.new()
-	if uses_forward_plus():
+	if DisplayServer.get_name() != "headless":
 		out_mat.shader = load("res://shaders/outline_post.gdshader")
 	else:
-		# The normal/roughness buffer is only available in Forward+.
 		outline_quad.visible = false
-		if DisplayServer.get_name() != "headless":
-			push_warning("描边需要 Forward+。请使用 --rendering-method forward_plus 启动。")
 	out_mat.render_priority = 0
 	outline_quad.material_override = out_mat
 	if catalog != null:
@@ -496,7 +422,7 @@ func _build_environment_and_lights() -> void:
 	env.ambient_light_color = Color("#6E7B90")
 	env.ambient_light_energy = 0.52
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.glow_enabled = true
+	env.glow_enabled = uses_forward_plus()
 	env.glow_intensity = 0.22
 	env.glow_strength = 0.65
 	env.glow_bloom = 0.03
@@ -548,16 +474,22 @@ static func _build_meadow_noise_lut() -> ImageTexture:
 	if _cached_meadow_noise_lut != null:
 		return _cached_meadow_noise_lut
 	var sz: int = 256
+	var expected_len: int = sz * sz * 4
+	var cache_path := "user://meadow_noise_lut_v1.bin"
+	if FileAccess.file_exists(cache_path):
+		var cached_bytes := FileAccess.get_file_as_bytes(cache_path)
+		if cached_bytes.size() == expected_len:
+			var c_img := Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, cached_bytes)
+			_cached_meadow_noise_lut = ImageTexture.create_from_image(c_img)
+			return _cached_meadow_noise_lut
 	var inv_sz: float = 1.0 / float(sz)
 	var bytes := PackedByteArray()
-	bytes.resize(sz * sz * 4)
+	bytes.resize(expected_len)
 	var idx: int = 0
 	for y in range(sz):
 		var uy: float = float(y) * inv_sz
 		for x in range(sz):
 			var ux: float = float(x) * inv_sz
-			# Tileable multi-octave turf & clump noise mapped to 512 wp (32m) matching authentic wavelengths:
-			# macro ~6.4m (period 5 & 10), mid ~1.45m (period 22), clump ~3.55m (period 9 & 18)
 			var macro_n: float = 0.67 * _lut_tile_vnoise(ux * 5.0, uy * 5.0, 5, 1) + 0.33 * _lut_tile_vnoise(ux * 10.0, uy * 10.0, 10, 2)
 			var mid_n: float = _lut_tile_vnoise(ux * 22.0, uy * 22.0, 22, 3)
 			var clump_n: float = 0.67 * _lut_tile_vnoise(ux * 9.0, uy * 9.0, 9, 4) + 0.33 * _lut_tile_vnoise(ux * 18.0, uy * 18.0, 18, 5)
@@ -567,9 +499,20 @@ static func _build_meadow_noise_lut() -> ImageTexture:
 			bytes[idx + 2] = clampi(int(roundf(clump_n * 255.0)), 0, 255)
 			bytes[idx + 3] = clampi(int(roundf(grain_n * 255.0)), 0, 255)
 			idx += 4
+	var f_out := FileAccess.open(cache_path, FileAccess.WRITE)
+	if f_out != null:
+		f_out.store_buffer(bytes)
+		f_out.close()
 	var img: Image = Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, bytes)
 	_cached_meadow_noise_lut = ImageTexture.create_from_image(img)
 	return _cached_meadow_noise_lut
+
+
+func _build_shared_ground_material_only() -> void:
+	mat_ground_shared = ShaderMaterial.new()
+	mat_ground_shared.shader = load("res://shaders/meadow_grass.gdshader")
+	mat_ground_shared.set_shader_parameter("meadow_noise_lut", _build_meadow_noise_lut())
+	mat_ground_shared.set_shader_parameter("has_noise_lut", true)
 
 
 func _build_outdoor_terrain() -> void:
@@ -765,7 +708,8 @@ func _post_scene_loaded_sync() -> void:
 	if command_input != null:
 		command_input.dismiss_popups()
 	clear_visual_light_preview()
-	passage_hint.hide()
+	if passage_hint != null:
+		passage_hint.hide()
 	outdoor_terrain_root.visible = not scene_loader.is_indoor_scene
 	if scene_loader.is_indoor_scene:
 		terrain_grid.deactivate()
@@ -832,7 +776,91 @@ func load_formal_starter_scene() -> bool:
 	return load_scene_by_path(ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH)
 
 
+func _ensure_legacy_runtime_mounted() -> void:
+	if autonomy_director != null:
+		return
+	if world_topology == null:
+		world_topology = ValleyWorldTopology.new()
+		world_topology.load_all()
+	if outdoor_terrain_root == null:
+		_build_outdoor_terrain()
+		if weather_system != null:
+			weather_system.terrain_grid_ref = terrain_grid
+	if not scene_loader.structure_changed.is_connected(_on_scene_structure_changed):
+		scene_loader.structure_changed.connect(_on_scene_structure_changed)
+	if not scene_loader.nav_region_dirty.is_connected(_on_scene_nav_region_dirty):
+		scene_loader.nav_region_dirty.connect(_on_scene_nav_region_dirty)
+	nav_graph = ValleyNavGraph3D.new()
+	rpc_daemon = ValleyAgentRpcDaemon.new()
+	rpc_daemon.name = "ValleyAgentRpcDaemon"
+	add_child(rpc_daemon)
+	rpc_daemon.setup(self, scene_loader, scene_loader.capability_bus, world_topology, sub_viewport, 19770, nav_graph)
+	workbench = SummerhouseWorkbench.new()
+	workbench.rpc_daemon = rpc_daemon
+	workbench.nav_graph = nav_graph
+	add_child(workbench)
+	workbench.setup(catalog, scene_loader, sub_viewport, pixel_cam, terrain_grid, mat_ground_shared, world_topology)
+	if workbench.topology_overlay != null:
+		workbench.topology_overlay.nav_graph = nav_graph
+	workbench.request_switch_scene.connect(load_standalone_scene)
+	workbench.request_switch_scene_path.connect(func(scene_path: String) -> void: load_scene_by_path(scene_path))
+	workbench.save_world = save_world
+	workbench.request_cycle_biome.connect(_cycle_outdoor_biome)
+	workbench.request_cycle_weather.connect(_cycle_outdoor_weather)
+	workbench.request_ensure_terrain_grid.connect(_ensure_terrain_grid_for_current_scene)
+	workbench.request_peek_step.connect(_on_workbench_peek_step)
+	workbench.request_adjust_solar_hour.connect(_on_workbench_adjust_solar_hour)
+	if workbench.has_signal("request_visual_light_preview"):
+		workbench.connect("request_visual_light_preview", _on_workbench_visual_light_preview)
+	autonomy_director = ValleyAutonomousLifeDirector.new()
+	autonomy_director.name = "ValleyAutonomousLifeDirector"
+	add_child(autonomy_director)
+	autonomy_director.setup(self, scene_loader, scene_loader.capability_bus, nav_graph, workbench)
+	rpc_daemon.autonomy_director = autonomy_director
+	autonomy_director.autonomous_activity_started.connect(func(cid: String, role_s: String, uid_s: String, sum_s: String) -> void:
+		rpc_daemon.broadcast_event("resident_autonomous_activity", {"char_id": cid, "role": role_s, "target_uid": uid_s, "summary": sum_s})
+	)
+	autonomy_director.social_encounter_triggered.connect(func(ca: String, cb: String, sum_s: String) -> void:
+		rpc_daemon.broadcast_event("resident_social_encounter", {"char_a": ca, "char_b": cb, "summary": sum_s})
+	)
+	autonomy_director.activity_lifecycle_event.connect(_on_activity_lifecycle_event)
+	gameplay_runtime = ValleyGameplayRuntime.new()
+	gameplay_runtime.name = "ValleyGameplayRuntime"
+	add_child(gameplay_runtime)
+	gameplay_runtime.setup(self, scene_loader, autonomy_director, world_session)
+	passage_hint = nature.notice.duplicate() as Label
+	passage_hint.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	passage_hint.add_theme_font_size_override("font_size", 12)
+	passage_hint.visible = false
+	passage_hint.modulate = Color.WHITE
+	add_child(passage_hint)
+	command_input = ValleyCommandInput.new()
+	command_input.name = "ValleyCommandInput"
+	add_child(command_input)
+	command_input.setup(self, scene_loader, autonomy_director, gameplay_runtime)
+	pocket_hud = ValleyPocketHud.new()
+	pocket_hud.name = "ValleyPocketHud"
+	add_child(pocket_hud)
+	move_child(workbench, get_child_count() - 1)
+	pocket_hud.setup(self)
+	workbench.open_state_changed.connect(func(open_now: bool) -> void:
+		if open_now:
+			_wb_pre_open_block_sigs = _snapshot_placed_block_sigs()
+			_sync_workbench_formal_decor_contract()
+			if command_input != null:
+				command_input.clear_transient_fishing_ui(true)
+				if command_input.context_menu != null:
+					command_input.context_menu.close_menu()
+		else:
+			clear_visual_light_preview()
+			_notify_autonomy_of_newly_placed_furniture()
+		if pocket_hud != null:
+			pocket_hud.sync_all_state()
+	)
+
+
 func _start_world(args: PackedStringArray) -> void:
+	_ensure_legacy_runtime_mounted()
 	# Headless tools and test scenes should never load or autosave a player's slot.
 	var normal_game := get_tree().current_scene == self and DisplayServer.get_name() != "headless"
 	var cli := OS.get_cmdline_args()
@@ -2317,6 +2345,8 @@ func _process(delta: float) -> void:
 
 
 func _show_passage_hint(pos: Vector2) -> void:
+	if passage_hint == null or workbench == null or world_topology == null:
+		return
 	passage_hint.hide()
 	if not scene_loader.is_indoor_scene or workbench.is_open or is_mouse_peeking:
 		return

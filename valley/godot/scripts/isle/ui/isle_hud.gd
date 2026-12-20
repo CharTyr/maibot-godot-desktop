@@ -89,6 +89,7 @@ var _is_tiny_window: bool = false
 var _host_window_size: Vector2 = Vector2(1320.0, 828.0)
 var _ui_pixel_scale: int = 1
 var _last_layout_size: Vector2 = Vector2.ZERO
+var _last_draw_sig: int = -1
 var _top_left_next_x: float = 16.0
 
 
@@ -197,6 +198,7 @@ func _ready() -> void:
 	add_child(_phone_btn)
 
 	_pockets_btn = MBtn.new("bag", "随身口袋", "normal", Vector2(76, 36), false, "口袋")
+	_pockets_btn.show_led = true
 	_pockets_btn.pressed.connect(func() -> void: pockets_pressed.emit())
 	add_child(_pockets_btn)
 
@@ -427,7 +429,7 @@ func _layout_controls() -> void:
 	var in_h := 24.0 if px_desk else (30.0 if _is_compact else 34.0)
 	var sq_w := 24.0 if px_desk else (30.0 if _is_compact else 36.0)
 	var in_y := roundf(m + (3.0 if not _is_compact else 0.0))
-	_recenter_btn.visible = (not in_interior) and phone_unlocked and not modal_blocking and not dialogue_open
+	_recenter_btn.visible = (not in_interior) and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and not modal_blocking and not dialogue_open
 	if _recenter_btn.visible:
 		_recenter_btn.icon_only = true
 		_recenter_btn.set_key_size(Vector2(sq_w, in_h))
@@ -603,17 +605,24 @@ func _process(delta: float) -> void:
 		book_btn.modulate.a = _chrome_alpha
 	_ctx_btn.visible = (not context_prompt_label.is_empty()) and (not modal_blocking) and (not dialogue_open)
 	_phone_btn.visible = (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
-	_recenter_btn.visible = (not in_interior) and (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
+	_recenter_btn.visible = (not in_interior) and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and (not modal_blocking) and (not dialogue_open)
 	_settings_btn.visible = (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
 	_saves_btn.visible = (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and (not modal_blocking) and (not dialogue_open)
 	book_btn.visible = book_enabled and _settings_btn.visible
 	_pockets_btn.visible = not modal_blocking and not dialogue_open
+	_pockets_btn.led_active = (onboarding != null and onboarding.tent_pending)
 	_tools_btn.visible = not modal_blocking and not dialogue_open
 	var show_in := in_interior and not modal_blocking and not dialogue_open
 	_decor_btn.visible = show_in and interior_editable
 	_storage_btn.visible = show_in and interior_editable and home_stage >= 1
 	_exit_in_btn.visible = show_in
-	queue_redraw()
+	var stam_cur: int = stamina.current if stamina != null else 0
+	var hint_h: int = onboarding.get_current_objective_hint(pockets).hash() if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) else 0
+	var anim_active: bool = (_autosave_vis_t > 0.001 and _autosave_vis_t < 0.999) or (_toast_vis_t > 0.001 and _toast_vis_t < 0.999) or (_catch_vis_t > 0.001 and _catch_vis_t < 0.999) or not is_equal_approx(_chrome_alpha, target_a)
+	var sig: int = (stam_cur * 31) ^ hint_h ^ (int(roundf(_chrome_alpha * 100.0)) * 97) ^ (int(roundf(_autosave_vis_t * 100.0)) * 193) ^ (int(roundf(_toast_vis_t * 100.0)) * 389) ^ _toast_text.hash() ^ (int(roundf(_catch_vis_t * 100.0)) * 769) ^ (player_cell.x * 1543) ^ (player_cell.y * 3079) ^ (1 if player_moving else 0) ^ (2 if is_raining else 0) ^ (4 if in_interior else 0) ^ (8 if modal_blocking else 0) ^ (16 if dialogue_open else 0) ^ (minimap_mode * 6151) ^ int(size.x) ^ (int(size.y) * 12289)
+	if anim_active or sig != _last_draw_sig:
+		_last_draw_sig = sig
+		queue_redraw()
 
 
 func _input(event: InputEvent) -> void:

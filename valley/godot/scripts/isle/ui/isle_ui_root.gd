@@ -526,6 +526,16 @@ func _ensure_built() -> void:
 	room_wipe_rect.visible = false
 	ui_sub_viewport.add_child(room_wipe_rect)
 
+	for modal_n in ui_sub_viewport.get_children():
+		if modal_n == hud or modal_n == world_bubble_overlay or not (modal_n is CanvasItem):
+			continue
+		var ci_m := modal_n as CanvasItem
+		ci_m.visibility_changed.connect(func() -> void:
+			if is_instance_valid(ci_m):
+				ci_m.set_process(ci_m.visible)
+		)
+		ci_m.set_process(ci_m.visible)
+
 	_sync_viewport_sizes()
 	if get_viewport() != null:
 		get_viewport().size_changed.connect(_sync_viewport_sizes)

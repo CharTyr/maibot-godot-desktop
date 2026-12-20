@@ -56,7 +56,13 @@ void fragment() {
 			rgb = mix(rgb, vec3(0.24, 0.58, 0.76), 0.68);
 		}
 	}
-	ALBEDO = max(rgb, vec3(0.09, 0.07, 0.07));
+	vec3 out_rgb = max(rgb, vec3(0.09, 0.07, 0.07));
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	if (solid) {
+		out_rgb = mv_lin_to_srgb(out_rgb);
+	}
+#endif
+	ALBEDO = out_rgb;
 	ROUGHNESS = 0.5;
 	SPECULAR = 0.0;
 }
@@ -68,8 +74,13 @@ void light() {
 		float stepped = step(0.42, ndotl) * 0.68 + step(0.74, ndotl) * 0.32;
 		float mtn_sh = valley_mountain_shadow(v_world_pos);
 		float sh = min(clamp(ATTENUATION, 0.0, 1.0), 1.0 - mtn_sh * 0.88) * stepped;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		vec3 tint = mix(mv_srgb_to_lin(shadow_warm_tint), vec3(1.0, 0.99, 0.97), sh);
+		DIFFUSE_LIGHT += mv_srgb_to_lin(night_ambient_floor) * tint;
+#else
 		vec3 tint = mix(shadow_warm_tint, vec3(1.0, 0.99, 0.97), sh);
 		DIFFUSE_LIGHT += night_ambient_floor * tint;
+#endif
 	} else {
 		float wrap = abs(dot(NORMAL, LIGHT)) * 0.45 + 0.55;
 		float a = clamp(ATTENUATION, 0.0, 1.0);

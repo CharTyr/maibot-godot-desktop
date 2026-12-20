@@ -37,7 +37,12 @@ void fragment() {
 	if (sample_c.a < 0.5) {
 		discard;
 	}
-	float depth = textureLod(scene_depth, SCREEN_UV, 0.0).r;
+	float raw_d = textureLod(scene_depth, SCREEN_UV, 0.0).r;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	float depth = raw_d * 2.0 - 1.0;
+#else
+	float depth = raw_d;
+#endif
 	vec4 front = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
 	vec3 front_vs = front.xyz / max(front.w, 0.0001);
 	float gap = front_vs.z - VERTEX.z;

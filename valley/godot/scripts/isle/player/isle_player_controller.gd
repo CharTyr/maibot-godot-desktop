@@ -64,6 +64,11 @@ var _rmb_down_pos: Vector2 = Vector2.ZERO
 var _rmb_down_ms: int = 0
 var _rmb_is_dragging: bool = false
 var _hover_accum_s: float = 0.0
+var _touch_points: Dictionary = {}
+var _touch_pan_active: bool = false
+var _touch_down_pos: Vector2 = Vector2.ZERO
+var _touch_pinch_dist: float = 0.0
+var _suppress_touch_click_until_ms: int = 0
 
 # Subtle 3D ground destination ring showing where Clover is walking
 var _dest_ring_node: MeshInstance3D = null
@@ -373,6 +378,52 @@ func _unhandled_input(event: InputEvent) -> void:
 				camera_rig.end_mouse_pan()
 		_rmb_pressed = false
 		_rmb_is_dragging = false
+		_touch_points.clear()
+		_touch_pan_active = false
+		return
+
+	if event is InputEventScreenTouch:
+		var st := event as InputEventScreenTouch
+		if st.pressed:
+			_touch_points[st.index] = st.position
+			if _touch_points.size() == 1:
+				_touch_down_pos = st.position
+				_touch_pan_active = false
+			elif _touch_points.size() >= 2:
+				var vals := _touch_points.values()
+				_touch_pinch_dist = (vals[0] as Vector2).distance_to(vals[1] as Vector2)
+				_suppress_touch_click_until_ms = Time.get_ticks_msec() + 260
+				if _touch_pan_active and camera_rig != null and camera_rig.is_mouse_panning:
+					camera_rig.end_mouse_pan()
+				_touch_pan_active = false
+		else:
+			_touch_points.erase(st.index)
+			if _touch_pan_active:
+				_suppress_touch_click_until_ms = Time.get_ticks_msec() + 220
+				if camera_rig != null and camera_rig.is_mouse_panning:
+					camera_rig.end_mouse_pan()
+				_touch_pan_active = false
+			if _touch_points.size() < 2:
+				_touch_pinch_dist = 0.0
+		return
+	elif event is InputEventScreenDrag:
+		var sd := event as InputEventScreenDrag
+		_touch_points[sd.index] = sd.position
+		if _touch_points.size() >= 2 and camera_rig != null:
+			var vals := _touch_points.values()
+			var cur_d := (vals[0] as Vector2).distance_to(vals[1] as Vector2)
+			if _touch_pinch_dist > 1.0 and absf(cur_d - _touch_pinch_dist) >= 28.0:
+				camera_rig.step_zoom(-1 if cur_d > _touch_pinch_dist else 1)
+				_touch_pinch_dist = cur_d
+			_suppress_touch_click_until_ms = Time.get_ticks_msec() + 260
+			return
+		if _touch_points.size() == 1 and camera_rig != null:
+			if not _touch_pan_active and sd.position.distance_to(_touch_down_pos) >= 10.0:
+				_touch_pan_active = true
+				camera_rig.begin_mouse_pan()
+			if _touch_pan_active:
+				camera_rig.update_mouse_pan(sd.relative)
+				_suppress_touch_click_until_ms = Time.get_ticks_msec() + 220
 		return
 
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -421,6 +472,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					if bool(rhit.get("ok", false)):
 						world_right_clicked.emit(mb.position, rhit)
 		elif not camera_framing_only and mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			if _touch_pan_active or Time.get_ticks_msec() < _suppress_touch_click_until_ms:
+				return
 			var lhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mb.position)
 			if bool(lhit.get("ok", false)):
 				world_left_clicked.emit(mb.position, lhit)

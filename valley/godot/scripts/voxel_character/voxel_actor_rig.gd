@@ -64,6 +64,10 @@ var _game_yaw_initialized := false
 var _game_yaw_rad := 0.0
 var _game_prof_head_yaw := 0.0
 var _last_turn_sign := 1.0
+var _active_hair_batch: Variant = null
+var _active_hair_parent: Node3D = null
+var _active_solid_batch: Variant = null
+var _active_solid_parent: Node3D = null
 
 
 func _make_bone(parent: Node3D, title: String, pos: Vector3) -> Node3D:
@@ -79,7 +83,16 @@ func _clear_children(node: Node3D) -> void:
 		child.free()
 
 
+static func _local_xf_u(pos_u: Vector3, rot_deg: Vector3) -> Transform3D:
+	if rot_deg == Vector3.ZERO:
+		return Transform3D(Basis.IDENTITY, pos_u * U)
+	return Transform3D(Basis.from_euler(rot_deg * (PI / 180.0), EULER_ORDER_YXZ), pos_u * U)
+
+
 func _add_solid_cuboid(parent: Node3D, title: String, sz: Vector3, hex_c: String, pos: Vector3, rot := Vector3.ZERO) -> MeshInstance3D:
+	if _active_solid_batch != null and parent == _active_solid_parent:
+		(_active_solid_batch as Patch).box(Vector3.ZERO, sz, title, Color(hex_c), Rect2i(), _local_xf_u(pos, rot))
+		return null
 	var builder := Patch.new("")
 	builder.box(Vector3.ZERO, sz, title, Color(hex_c))
 	var m := builder.attach(parent, solid, title)
@@ -190,14 +203,19 @@ func refresh(key := "") -> void:
 			# Seat beret snugly on back-top crown pushed slightly back-right so front view shows a cute crescent over fluffy hair!
 			(joints["hat"] as Node3D).position = Vector3(0.18, -0.45, -0.42) * U if beret else Vector3.ZERO
 			(joints["hat"] as Node3D).rotation_degrees = Vector3(-11.0, 0.0, -8.5) if beret else Vector3.ZERO
+		var bone_batches: Dictionary = {}
+		var bone_order: Array[String] = []
 		for item: Array in Wardrobe.pieces(layer, int(book.settings.get(layer, 0)), metrics):
-			var m := Patch.new(layer)
-			m.box(Vector3.ZERO, item[2], String(item[1]))
-			var obj := m.attach(joints[String(item[0])], mats[layer], String(item[1]))
-			obj.position = (item[3] as Vector3) * U
-			if item.size() > 4:
-				obj.rotation_degrees = item[4]
-			(clothes[layer] as Array).append(obj)
+			var b_key := String(item[0])
+			if not bone_batches.has(b_key):
+				bone_batches[b_key] = Patch.new(layer)
+				bone_order.append(b_key)
+			var rot_d: Vector3 = (item[4] as Vector3) if item.size() > 4 else Vector3.ZERO
+			(bone_batches[b_key] as Patch).box(Vector3.ZERO, item[2] as Vector3, String(item[1]), Color.WHITE, Rect2i(), _local_xf_u(item[3] as Vector3, rot_d))
+		for b_key in bone_order:
+			var obj := (bone_batches[b_key] as Patch).attach(joints[b_key] as Node3D, mats[layer], layer + "_" + b_key)
+			if obj != null:
+				(clothes[layer] as Array).append(obj)
 	if key in ["", "hair", "hat"] or key in P.HAIR_SLOTS:
 		for part: String in curtains:
 			if key in ["", "hair"] or key == P.hair_slot(part) or (key == "hat" and part == "头顶"):
@@ -205,7 +223,17 @@ func refresh(key := "") -> void:
 	if key in ["", "hair", "locks"]:
 		_clear_children(locks_rig)
 		braid_locks.clear()
+		_active_hair_batch = Patch.new("hair")
+		_active_hair_parent = locks_rig
+		_active_solid_batch = Patch.new("")
+		_active_solid_parent = locks_rig
 		locks(int(book.settings.get("locks", 0)))
+		(_active_hair_batch as Patch).attach(locks_rig, mats["hair"], "LocksStatic")
+		(_active_solid_batch as Patch).attach(locks_rig, solid, "LocksSolid")
+		_active_hair_batch = null
+		_active_hair_parent = null
+		_active_solid_batch = null
+		_active_solid_parent = null
 	if key in ["", "pin"]:
 		var pin: int = int(book.settings.get("pin", 0))
 		var cid_use: String = String(book.clip_id) if (pin % 2) == 1 else "none"
@@ -495,6 +523,10 @@ func get_swim_submerge_mix() -> float:
 
 
 func hair_box(parent: Node3D, title: String, sz: Vector3, clip: Rect2i, pos: Vector3, rot := Vector3.ZERO, track := "") -> MeshInstance3D:
+	var is_dyn := (parent.name == "侧发") or (not track.is_empty()) or (title in ["Ahoge", "AhogeArc", "AhogeTip", "CrownCap"])
+	if not is_dyn and _active_hair_batch != null and parent == _active_hair_parent:
+		(_active_hair_batch as Patch).box(Vector3.ZERO, sz, "发束" if parent == locks_rig else String(parent.name), Color.WHITE, clip, _local_xf_u(pos, rot))
+		return null
 	var mesh := Patch.new("hair")
 	mesh.box(Vector3.ZERO, sz, "发束" if parent == locks_rig else String(parent.name), Color.WHITE, clip)
 	var m := mesh.attach(parent, mats["hair"], title)
@@ -832,6 +864,9 @@ func build_hair(part: String) -> void:
 	var style: int = int(book.settings[P.hair_slot(part)])
 	if not P.enabled(part, style):
 		return
+	var st := Patch.new("hair")
+	_active_hair_batch = st
+	_active_hair_parent = parent
 	if part != "头顶":
 		if style == 0:
 			clover(parent, part)
@@ -844,7 +879,8 @@ func build_hair(part: String) -> void:
 	else:
 		if not (int(book.settings.get("hat", 0)) in P.FULL_CROWN_HATS):
 			hair_box(parent, "CrownCap", Vector3(7.65, 0.42, 7.65), Rect2i(49, 1, 14, 14), Vector3(0.0, 8.18, 0.0))
-	var st := Patch.new("hair")
+	_active_hair_batch = null
+	_active_hair_parent = null
 	var r := P.rect("hair", part)
 	match part:
 		"前发":
@@ -1289,13 +1325,22 @@ func _rebuild_accessory_slots(glasses_id: String, clip_id: String, clip_dye: Str
 	_clear_children(glasses_socket)
 	_clear_children(clip_socket)
 	if glasses_id == "glasses_round":
+		var g_batch := Patch.new("")
+		_active_solid_batch = g_batch
+		_active_solid_parent = glasses_socket
 		_add_solid_cuboid(glasses_socket, "Bridge", Vector3(1.35, 0.35, 0.32), "#413647", Vector3(0.0, 0.25, 0.0))
 		for sxg: float in [-2.05, 2.05]:
 			var stg: String = "R" if sxg < 0.0 else "L"
 			_add_solid_cuboid(glasses_socket, "RimTop_%s" % stg, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, 0.95, 0.0))
 			_add_solid_cuboid(glasses_socket, "RimBot_%s" % stg, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, -0.95, 0.0))
+		g_batch.attach(glasses_socket, solid, "GlassesMerged")
+		_active_solid_batch = null
+		_active_solid_parent = null
 	if clip_id.is_empty() or clip_id == "none":
 		return
+	var c_batch := Patch.new("")
+	_active_solid_batch = c_batch
+	_active_solid_parent = clip_socket
 	var has_dye := clip_dye.length() == 6 and clip_dye.is_valid_hex_number(false)
 	var dc := Color(clip_dye) if has_dye else Color.WHITE
 	clip_socket.rotation_degrees = Vector3(-6.0, -14.0, 12.0)
@@ -1332,3 +1377,6 @@ func _rebuild_accessory_slots(glasses_id: String, clip_id: String, clip_dye: Str
 			_add_solid_cuboid(clip_socket, "LeafTR", Vector3(1.02, 1.02, 0.48), cl_dk, Vector3(0.58, 0.58, 0.0))
 			_add_solid_cuboid(clip_socket, "LeafBL", Vector3(1.02, 1.02, 0.48), cl_dk, Vector3(-0.58, -0.58, 0.0))
 			_add_solid_cuboid(clip_socket, "LeafBR", Vector3(1.02, 1.02, 0.48), cl_hi, Vector3(0.58, -0.58, 0.0))
+	c_batch.attach(clip_socket, solid, "ClipMerged")
+	_active_solid_batch = null
+	_active_solid_parent = null

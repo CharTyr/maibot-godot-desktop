@@ -1058,7 +1058,19 @@ func _gui_input(event: InputEvent) -> void:
 			if bool(hit.get("ok", false)):
 				var hp := hit["pos"] as Vector3
 				if _mode != "none":
-					_commit_place_or_move()
+					var fp_t := IsleRoomLayoutScript.get_item_footprint(_active_item_id, db, _cand_rot)
+					var nc_t := IsleRoomLayoutScript.world_to_min_cell(hp.x, hp.z, fp_t)
+					var moved_cell := (nc_t.x != _cand_x2 or nc_t.y != _cand_z2)
+					if moved_cell:
+						_cand_x2 = nc_t.x
+						_cand_z2 = nc_t.y
+						_auto_align_wall_yaw()
+						_sync_rot_pivot()
+						_revalidate_candidate()
+						_sync_ghost_transform()
+						queue_redraw()
+					if not (mb.device == InputEvent.DEVICE_ID_EMULATION and moved_cell):
+						_commit_place_or_move()
 				elif stage != null:
 					var uid := ""
 					var ro: Variant = hit.get("ray_origin", null)

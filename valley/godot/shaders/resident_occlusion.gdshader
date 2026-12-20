@@ -46,8 +46,17 @@ void vertex() {
 	v_upright_y = VERTEX.y;
 }
 
-float sample_view_z(vec2 uv, mat4 inv_proj) {
+float sample_depth_ndc(vec2 uv) {
 	float d = textureLod(scene_depth, uv, 0.0).r;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	return d * 2.0 - 1.0;
+#else
+	return d;
+#endif
+}
+
+float sample_view_z(vec2 uv, mat4 inv_proj) {
+	float d = sample_depth_ndc(uv);
 	if (abs(inv_proj[3][3] - 1.0) < 0.001) {
 		return d * inv_proj[2][2] + inv_proj[3][2];
 	}
@@ -57,7 +66,7 @@ float sample_view_z(vec2 uv, mat4 inv_proj) {
 
 void fragment() {
 	if (texture(sprite_tex, UV).a < 0.5) { discard; }
-	float depth = textureLod(scene_depth, SCREEN_UV, 0.0).r;
+	float depth = sample_depth_ndc(SCREEN_UV);
 	vec4 front = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
 	vec3 front_vs = front.xyz / front.w;
 	vec3 world_up_vs = (VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz;

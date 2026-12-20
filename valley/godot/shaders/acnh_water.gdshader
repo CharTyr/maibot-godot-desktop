@@ -849,7 +849,11 @@ void light() {
 		vec3 sh_tint = lake_mode ? vec3(0.54, 0.68, 0.86) : vec3(0.64, 0.74, 0.90);
 		vec3 lit_mul = mix(sh_tint, vec3(1.0, 0.99, 0.97), sh);
 		lit_mul *= max(1.0 - time_shade_bias * 0.20, 0.48);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		DIFFUSE_LIGHT += lit_mul * mv_srgb_to_lin(night_tint);
+#else
 		DIFFUSE_LIGHT += lit_mul * night_tint;
+#endif
 	} else {
 		float a = clamp(ATTENUATION, 0.0, 1.0);
 		float s_att = pow(a, 1.35);

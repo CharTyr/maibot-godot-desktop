@@ -14,7 +14,8 @@ uniform float wind_amp = 0.032;
 uniform float time_of_day_shade_bias : hint_range(-1.0, 2.0) = 0.0;
 uniform float shadow_floor : hint_range(0.20, 0.85) = 0.35;
 uniform vec3 night_tint : source_color = vec3(1.0, 1.0, 1.0);
-instance uniform float border_recede = 0.0;
+uniform float border_recede = 0.0;
+uniform vec4 ground_bounce = vec4(0.0, 0.0, 0.0, 0.0);
 
 uniform vec4 remap_src = vec4(-1.0, -1.0, -1.0, -1.0);
 uniform vec4 remap_dst = vec4(-1.0, -1.0, -1.0, -1.0);
@@ -232,7 +233,16 @@ void light() {
 		}
 
 		vec3 ramp_col = texelFetch(palette_tex, ivec2(step_idx, v_ramp_row), 0).rgb;
-		if (ghost_mix < 0.01 && emissive_strength < 0.05 && v_world_y >= -0.02 && v_world_y < 0.16) {
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		ramp_col = mv_srgb_to_lin(ramp_col);
+#endif
+		if (ghost_mix < 0.01 && emissive_strength < 0.05 && ground_bounce.a > 0.001 && v_local_y < 0.68) {
+			float loc_h = max(v_local_y, 0.0);
+			float crevice = (1.0 - smoothstep(0.0, 0.20, loc_h)) * ground_bounce.a;
+			float bounce = (1.0 - smoothstep(0.02, 0.64, loc_h)) * ground_bounce.a;
+			ramp_col *= mix(vec3(1.0), vec3(0.76, 0.79, 0.84), crevice * 0.64);
+			ramp_col = mix(ramp_col, ramp_col * 0.62 + ground_bounce.rgb * 0.46, bounce * 0.50);
+		} else if (ghost_mix < 0.01 && emissive_strength < 0.05 && v_world_y >= -0.02 && v_world_y < 0.16) {
 			float ground_anchor = 1.0 - smoothstep(0.0, 0.16, v_world_y);
 			ramp_col *= mix(vec3(1.0), vec3(0.90, 0.91, 0.96), ground_anchor * 0.36);
 		}
@@ -241,14 +251,22 @@ void light() {
 			if (border_recede > 0.005) {
 				float rec = clamp(border_recede, 0.0, 1.0);
 				vec3 mid_pal = texelFetch(palette_tex, ivec2(2, v_ramp_row), 0).rgb;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+				mid_pal = mv_srgb_to_lin(mid_pal);
+#endif
 				ramp_col = mix(ramp_col, mid_pal * 0.86, rec * 0.42);
 				float rluma = dot(ramp_col, vec3(0.299, 0.587, 0.114));
 				ramp_col = mix(ramp_col, vec3(rluma), rec * 0.34);
 				ramp_col = mix(ramp_col, vec3(0.16, 0.25, 0.27), rec * 0.48);
 			}
 		}
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		ramp_col = mix(ramp_col * v_paper_tint, mv_srgb_to_lin(ghost_tint), ghost_mix);
+		DIFFUSE_LIGHT += (ramp_col / max(ALBEDO, vec3(0.02))) * mv_srgb_to_lin(night_tint);
+#else
 		ramp_col = mix(ramp_col * v_paper_tint, ghost_tint, ghost_mix);
 		DIFFUSE_LIGHT += (ramp_col / max(ALBEDO, vec3(0.02))) * night_tint;
+#endif
 	} else {
 		float ndl = 0.30 + 0.70 * max(dot(NORMAL, LIGHT), 0.0);
 		float a = clamp(ATTENUATION, 0.0, 1.0);
@@ -272,6 +290,9 @@ void light() {
 
 		if (band > 0.0) {
 			vec3 warm_pal = texelFetch(palette_tex, ivec2(lit_step, v_ramp_row), 0).rgb;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+			warm_pal = mv_srgb_to_lin(warm_pal);
+#endif
 			vec3 raw_e = (warm_pal * v_paper_tint / max(ALBEDO, vec3(0.02))) * LIGHT_COLOR * (band * 0.76);
 			DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.88);
 		}

@@ -58,6 +58,7 @@ var inbound: Dictionary = {}
 var orders: Array = []
 var known: Array = []
 var serial := 0
+var is_lake := false
 
 
 func _issue() -> String:
@@ -93,12 +94,13 @@ func choices(department: String, index: int) -> Array:
 	return [base]
 
 
-func open_for_business(day: int) -> void:
+func open_for_business(day: int, p_is_lake: bool = false) -> void:
+	is_lake = p_is_lake
 	last_rotation = day
 	# Starter stock is issued only when founding a new settlement.
 	for id in ["furn_clawfoot_bathtub", "furn_potting_bench", "furn_kitchen_island_bar", "furn_piano_bench_velvet",
 			"furn_camp_stool", "wetsuit_stripe", "shoes_canvas", "canvas_cap", "fruit_peach"]:
-		warehouse[_issue()] = id
+		warehouse[_issue()] = ("dress_scholar" if (is_lake and id == "wetsuit_stripe") else id)
 
 
 func sales_room(id: String) -> String:
@@ -255,6 +257,8 @@ func _rotate(day: int, seed_value: int) -> void:
 		var candidates := []
 		for uid in ready:
 			var id: String = ready[uid]
+			if is_lake and id == "wetsuit_stripe":
+				continue
 			if supply[id] == dept and not stock.has(id):
 				candidates.append({"id": id, "uid": uid, "last": int(last_shown.get(id, 0)),
 					"tie": Rng.hash_seed(seed_value, "cabin_goods", day, uid)})
@@ -292,6 +296,8 @@ func _procure(day: int, seed_value: int) -> void:
 				request_stock(id, day)
 	var missing := []
 	for id in supply:
+		if is_lake and id == "wetsuit_stripe":
+			continue
 		if catalog_uid(id).is_empty() and not inbound.has(id):
 			missing.append({"id": id, "rank": Rng.hash_seed(seed_value, "cabin_buy", day, id)})
 	missing.sort_custom(func(a, b): return a.rank < b.rank)
@@ -407,7 +413,7 @@ func to_dict() -> Dictionary:
 	return {"layout_version": 3, "stock": stock, "inbound": inbound, "quantities": quantities,
 		"orders": orders, "known": known, "serial": serial, "rooms": rooms, "warehouse": warehouse,
 		"last_rotation": last_rotation, "last_procurement": last_procurement, "last_shown": last_shown,
-		"pending_sales": pending_sales}.duplicate(true)
+		"pending_sales": pending_sales, "is_lake": is_lake}.duplicate(true)
 
 
 func from_dict(d: Dictionary) -> void:
@@ -441,6 +447,8 @@ func from_dict(d: Dictionary) -> void:
 		last_shown = d.last_shown.duplicate()
 		last_rotation = int(d.get("last_rotation", -1))
 		last_procurement = int(d.get("last_procurement", -1))
+		is_lake = bool(d.get("is_lake", false))
+
 	elif version in [1, 2]:
 		for id in inbound:
 			quantities[id] = 1

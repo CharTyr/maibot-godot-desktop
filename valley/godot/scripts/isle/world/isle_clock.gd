@@ -22,7 +22,7 @@ var sim_now_utc_override: int = -1 # >= 0 in headless deterministic tests
 
 func initialize_fresh(p_hemisphere: String = "north", p_now_utc: int = -1) -> void:
 	hemisphere = "south" if p_hemisphere == "south" else "north"
-	timezone_offset_sec = int(Time.get_time_zone_from_system().get("bias", 480)) * 60
+	timezone_offset_sec = 28800 if p_now_utc >= 0 else int(Time.get_time_zone_from_system().get("bias", 480)) * 60
 	fixed_offset_sec = 0
 	sim_now_utc_override = p_now_utc
 	var eff_utc := get_effective_utc_sec()

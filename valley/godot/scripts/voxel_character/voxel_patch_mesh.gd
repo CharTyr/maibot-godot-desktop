@@ -16,25 +16,29 @@ func _init(key: String) -> void:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
 
-func plane(center: Vector3, h: Vector3, v: Vector3, n: Vector3, part: String, side: int, r: Rect2i, tint := Color.WHITE) -> void:
-	var p := (center - (h + v) * 0.5) * UNIT_M
-	var h_m := h * UNIT_M
-	var v_m := v * UNIT_M
+func plane(center: Vector3, h: Vector3, v: Vector3, n: Vector3, part: String, side: int, r: Rect2i, tint := Color.WHITE, xf := Transform3D.IDENTITY) -> void:
+	var p_raw := (center - (h + v) * 0.5) * UNIT_M
+	var h_raw := h * UNIT_M
+	var v_raw := v * UNIT_M
+	var p := xf * p_raw
+	var h_m := xf.basis * h_raw
+	var v_m := xf.basis * v_raw
+	var n_xf := (xf.basis * n).normalized()
 	var tex := (Vector2(r.position) + Vector2(0.005, 0.005)) / size
 	var span := (Vector2(r.size) - Vector2(0.01, 0.01)) / size
-	var order: Array = [0, 1, 3, 0, 3, 2] if v_m.cross(h_m).dot(n) > 0.0 else [0, 3, 1, 0, 2, 3]
+	var order: Array = [0, 1, 3, 0, 3, 2] if v_m.cross(h_m).dot(n_xf) > 0.0 else [0, 3, 1, 0, 2, 3]
 	for j_v in order:
 		var j: int = int(j_v)
 		var x := float(j % 2)
 		var y := float(int(j / 2))
-		st.set_normal(n)
+		st.set_normal(n_xf)
 		st.set_color(tint)
 		st.set_uv(tex + span * Vector2(x, y))
 		st.add_vertex(p + h_m * x + v_m * y)
-	faces.append([p, h_m, v_m, n, part, side, r])
+	faces.append([p, h_m, v_m, n_xf, part, side, r])
 
 
-func box(c: Vector3, sz: Vector3, part: String, tint := Color.WHITE, patch := Rect2i()) -> void:
+func box(c: Vector3, sz: Vector3, part: String, tint := Color.WHITE, patch := Rect2i(), xf := Transform3D.IDENTITY) -> void:
 	var x := Vector3.RIGHT * sz.x
 	var y := Vector3.DOWN * sz.y
 	var z := Vector3.BACK * sz.z
@@ -51,7 +55,7 @@ func box(c: Vector3, sz: Vector3, part: String, tint := Color.WHITE, patch := Re
 				ink = tint.darkened(0.16)
 			elif s != 0:
 				ink = tint.darkened(0.07)
-		plane(c + d[s] * 0.5, right[s], down[s], d[s].normalized(), part, 0 if layer == "hair" else s, r, ink)
+		plane(c + d[s] * 0.5, right[s], down[s], d[s].normalized(), part, 0 if layer == "hair" else s, r, ink, xf)
 
 
 func attach(parent: Node3D, mat: Material, title: String) -> MeshInstance3D:

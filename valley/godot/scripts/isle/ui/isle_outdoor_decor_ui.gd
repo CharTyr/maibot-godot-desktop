@@ -1149,8 +1149,10 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event(); return
 		# 4. Click on Island Ground: confirm placement/move if holding ghost, else pick/drag existing outdoor furniture!
 		if _mode != "none":
+			var prev_c := _cand_cell
 			_update_hover_from_screen(mp)
-			_try_commit()
+			if not (mb.device == InputEvent.DEVICE_ID_EMULATION and _cand_cell != prev_c):
+				_try_commit()
 			accept_event()
 			return
 		if player_controller != null and player_controller.has_method("raycast_terrain_from_screen"):

@@ -329,11 +329,15 @@ func _enqueue_hydration_job(job_in: Dictionary) -> void:
 		var mvpm_b: PackedByteArray = (job.get("mvpm_bytes", PackedByteArray()) as PackedByteArray).duplicate()
 		var r_map: Dictionary = catalog.ramp_row_to_name.duplicate()
 		var task_box: Dictionary = {"mvpm_bytes": mvpm_b, "ramp_map": r_map, "result": {}}
-		var tid: int = WorkerThreadPool.add_task(
-			func() -> void:
-				task_box["result"] = ValleyPaletteMesh.decode_surface_arrays(task_box["mvpm_bytes"], task_box["ramp_map"])
-		)
-		job["task_id"] = tid
+		if OS.has_feature("web"):
+			task_box["result"] = ValleyPaletteMesh.decode_surface_arrays(mvpm_b, r_map)
+			job["task_id"] = -1
+		else:
+			var tid: int = WorkerThreadPool.add_task(
+				func() -> void:
+					task_box["result"] = ValleyPaletteMesh.decode_surface_arrays(task_box["mvpm_bytes"], task_box["ramp_map"])
+			)
+			job["task_id"] = tid
 		job["task_box"] = task_box
 	_guest_hydration_jobs.append(job)
 

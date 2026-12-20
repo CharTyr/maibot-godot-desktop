@@ -45,13 +45,22 @@ gdscript/warnings/narrowing_conversion=0
 window/size/viewport_width=1320
 window/size/viewport_height=828
 window/size/resizable=true
+window/dpi/allow_hidpi=true
 window/vsync/vsync_mode=1
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 
+[input_devices]
+
+pointing/emulate_touch_from_mouse=false
+pointing/emulate_mouse_from_touch=true
+
 [rendering]
 
 renderer/rendering_method="forward_plus"
+renderer/rendering_method.mobile="gl_compatibility"
+renderer/rendering_method.web="gl_compatibility"
+limits/global_shader_variables/buffer_size=16384
 textures/canvas_textures/default_texture_filter=0
 anti_aliasing/quality/msaa_2d=0
 anti_aliasing/quality/msaa_3d=0

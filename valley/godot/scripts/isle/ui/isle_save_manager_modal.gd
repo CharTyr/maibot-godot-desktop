@@ -62,6 +62,7 @@ var _feedback_text: String = ""
 var _feedback_is_error: bool = false
 var _tab_anim_s: float = 1.0
 var _cursor_phase_s: float = 0.0
+var _web_upload_cb: Variant = null
 
 var _tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
@@ -637,10 +638,15 @@ func trigger_export_selected(dest_path: String = "") -> Dictionary:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		var fn := String(res.get("filename", res.get("path", "")))
+		var out_p := String(res.get("path", ""))
+		if OS.has_feature("web") and not out_p.is_empty() and FileAccess.file_exists(out_p):
+			var dl_bytes := FileAccess.get_file_as_bytes(out_p)
+			if not dl_bytes.is_empty():
+				JavaScriptBridge.download_buffer(dl_bytes, fn.get_file() if not fn.is_empty() else ("%s.mvsave.json" % sid), "application/json")
 		var ugc_n := int(res.get("ugc_count", 0))
 		var ugc_tag := "（含 %d 件自制物）" % ugc_n if ugc_n > 0 else ""
 		set_feedback("已导出存档包：%s%s" % [fn, ugc_tag], false)
-		slot_exported.emit(sid, String(res.get("abs_path", res.get("path", ""))))
+		slot_exported.emit(sid, String(res.get("abs_path", out_p)))
 	else:
 		ValleyPocketUiTheme.play_sfx("cancel", self)
 		set_feedback("导出失败：%s" % String(res.get("reason", "unknown")), true)
@@ -728,8 +734,46 @@ func confirm_delete_selected() -> Dictionary:
 	return res
 
 
+func _on_web_bundle_uploaded(args: Array) -> void:
+	if args.is_empty():
+		return
+	var raw_json := String(args[0])
+	if raw_json.is_empty():
+		set_feedback("读取存档文件为空", true)
+		return
+	var tmp_path := "user://web_upload_bundle.mvsave.json"
+	var wf := FileAccess.open(tmp_path, FileAccess.WRITE)
+	if wf == null:
+		set_feedback("无法写入浏览器暂存区", true)
+		return
+	wf.store_string(raw_json)
+	wf.close()
+	trigger_import_path(tmp_path)
+
+
 func _open_native_import_dialog() -> void:
 	if DisplayServer.get_name() == "headless":
+		return
+	if OS.has_feature("web"):
+		_web_upload_cb = JavaScriptBridge.create_callback(_on_web_bundle_uploaded)
+		var win := JavaScriptBridge.get_interface("window")
+		if win != null:
+			win._mvSaveImportCb = _web_upload_cb
+			JavaScriptBridge.eval("""
+				(function(){
+					var inp = document.createElement('input');
+					inp.type = 'file';
+					inp.accept = '.json,application/json';
+					inp.onchange = function(ev){
+						var f = ev.target.files && ev.target.files[0];
+						if (!f) return;
+						var r = new FileReader();
+						r.onload = function(){ if (window._mvSaveImportCb) window._mvSaveImportCb(String(r.result || '')); };
+						r.readAsText(f);
+					};
+					inp.click();
+				})();
+			""")
 		return
 	var start_dir := ProjectSettings.globalize_path(save_store.default_export_dir())
 	DirAccess.make_dir_recursive_absolute(start_dir)
@@ -901,7 +945,9 @@ func _activate_hit(hit_id: String) -> void:
 			ValleyPocketUiTheme.play_sfx("open", self)
 			_open_native_import_dialog()
 		"imp_folder":
-			if save_store != null and DisplayServer.get_name() != "headless":
+			if OS.has_feature("web"):
+				set_feedback("网页端存档保存在浏览器本地库，可通过「浏览文件」直接上传", false)
+			elif save_store != null and DisplayServer.get_name() != "headless":
 				var exp_abs := ProjectSettings.globalize_path(save_store.default_export_dir())
 				DirAccess.make_dir_recursive_absolute(exp_abs)
 				OS.shell_open(exp_abs)

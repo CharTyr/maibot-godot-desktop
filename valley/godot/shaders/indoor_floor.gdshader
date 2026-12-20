@@ -457,7 +457,11 @@ void light() {
 		}
 
 		lit_mul *= max(1.0 - time_of_day_shade_bias * 0.20, 0.50);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		DIFFUSE_LIGHT += lit_mul * mv_srgb_to_lin(night_tint);
+#else
 		DIFFUSE_LIGHT += lit_mul * night_tint;
+#endif
 	} else {
 		float a = clamp(ATTENUATION, 0.0, 1.0);
 		float ndl = 0.38 + 0.62 * max(dot(NORMAL, LIGHT), 0.0);

@@ -239,10 +239,14 @@ func is_freshwater_cell(cx: int, cz: int) -> bool:
 
 
 func is_bridge_cell(cx: int, cz: int) -> bool:
+	if _bridge_cells.is_empty():
+		return false
 	return in_bounds(cx, cz) and _bridge_cells.has(idx(cx, cz))
 
 
 func get_ramp_at(cx: int, cz: int) -> Dictionary:
+	if ramps.is_empty():
+		return {}
 	var key := "%d,%d" % [cx, cz]
 	return ramps.get(key, {}) as Dictionary
 

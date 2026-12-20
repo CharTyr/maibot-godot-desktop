@@ -539,10 +539,23 @@ func pick_placed_item_hit_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
 			h_est = 2.05
 		var aabb := AABB(Vector3(pos.x - hw, y0, pos.z - hd), Vector3(hw * 2.0, h_est, hd * 2.0))
 		if n != null and is_instance_valid(n):
-			var st := {"has": false, "aabb": AABB()}
-			_merge_mesh_bounds_recursive(n, Transform3D.IDENTITY, st)
-			if bool(st["has"]):
-				var mesh_aabb: AABB = (st["aabb"] as AABB).grow(0.06)
+			var has_cached := n.has_meta("_pick_mesh_xf") and (n.get_meta("_pick_mesh_xf") as Transform3D) == n.transform
+			var has_mesh_b := false
+			var mesh_aabb := AABB()
+			if has_cached:
+				has_mesh_b = bool(n.get_meta("_pick_mesh_has", false))
+				if has_mesh_b:
+					mesh_aabb = n.get_meta("_pick_mesh_aabb") as AABB
+			else:
+				var st := {"has": false, "aabb": AABB()}
+				_merge_mesh_bounds_recursive(n, Transform3D.IDENTITY, st)
+				has_mesh_b = bool(st["has"])
+				if has_mesh_b:
+					mesh_aabb = (st["aabb"] as AABB).grow(0.06)
+				n.set_meta("_pick_mesh_xf", n.transform)
+				n.set_meta("_pick_mesh_has", has_mesh_b)
+				n.set_meta("_pick_mesh_aabb", mesh_aabb)
+			if has_mesh_b:
 				aabb = aabb.merge(mesh_aabb)
 		var pt: Variant = aabb.intersects_ray(ro, rd)
 		if pt != null:

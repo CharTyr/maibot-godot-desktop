@@ -50,10 +50,11 @@ var shop_framing_min_w_px: float = 496.0
 var indoor_target_y: float = 1.25
 
 # Strict integer pixel-scale zoom (zero mixels, zero zoom boiling)
-var pixel_scale_step: int = 4
-var zoom_scale: float = 1.0
-var target_zoom_scale: float = 1.0
-var _desired_zoom_ref: float = 1.0
+const DEFAULT_OUTDOOR_ZOOM_REF: float = 4.0 # Resolves to _min_pixel_scale() (farthest view distance) across all window sizes
+var pixel_scale_step: int = 2
+var zoom_scale: float = 2.0
+var target_zoom_scale: float = 2.0
+var _desired_zoom_ref: float = DEFAULT_OUTDOOR_ZOOM_REF
 var _last_base_pixel_scale: int = -1
 var _last_shop_win_w: int = -1
 
@@ -74,8 +75,8 @@ func setup(p_game: Node, p_actor: ValleyResidentActor, p_world_props: Node = nul
 	latched_yaw_offset_deg = 0.0
 	drag_yaw_offset_deg = 0.0
 	current_yaw_offset_deg = 0.0
-	_desired_zoom_ref = 1.0
-	pixel_scale_step = _resolve_step_for_zoom(1.0)
+	_desired_zoom_ref = DEFAULT_OUTDOOR_ZOOM_REF
+	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
 	_sync_zoom_scale_from_step()
 	if target_actor != null:
 		snap_immediate(target_actor.current_anchor_pos)
@@ -93,6 +94,14 @@ func _min_pixel_scale() -> int:
 
 func _max_pixel_scale() -> int:
 	return 8
+
+
+func _max_zoom_ref() -> float:
+	return maxf(DEFAULT_OUTDOOR_ZOOM_REF, float(_get_base_scale()) / float(maxi(1, _min_pixel_scale())))
+
+
+func default_outdoor_zoom() -> float:
+	return float(_get_base_scale()) / float(maxi(1, _min_pixel_scale()))
 
 
 func _resolve_step_for_zoom(z: float) -> int:
@@ -184,14 +193,14 @@ func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_t
 	indoor_target_y = target_y
 	latched_yaw_offset_deg = clampf(latched_yaw_offset_deg, -max_peek_limit_deg, max_peek_limit_deg)
 	drag_yaw_offset_deg = 0.0
-	_desired_zoom_ref = clampf(zoom_target, 0.36, 2.0)
+	_desired_zoom_ref = clampf(zoom_target, 0.36, _max_zoom_ref())
 	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
 	_sync_zoom_scale_from_step()
 	_last_base_pixel_scale = _get_base_scale()
 	_last_shop_win_w = int(roundf((game.call("_get_active_window_size") as Vector2).x)) if (game != null and game.has_method("_get_active_window_size")) else -1
 
 
-func clear_indoor_constraints(restore_zoom: float = 1.0, restore_peek: float = 0.0) -> void:
+func clear_indoor_constraints(restore_zoom: float = DEFAULT_OUTDOOR_ZOOM_REF, restore_peek: float = 0.0) -> void:
 	shop_framing = false
 	indoor_mode = false
 	follow_actor = false
@@ -200,7 +209,7 @@ func clear_indoor_constraints(restore_zoom: float = 1.0, restore_peek: float = 0
 	pitch_override_deg = BASE_PITCH_DEG
 	latched_yaw_offset_deg = clampf(restore_peek, -MAX_PEEK_YAW_DEG, MAX_PEEK_YAW_DEG)
 	drag_yaw_offset_deg = 0.0
-	_desired_zoom_ref = clampf(restore_zoom, 0.50, 2.0)
+	_desired_zoom_ref = clampf(restore_zoom, 0.50, _max_zoom_ref())
 	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
 	_sync_zoom_scale_from_step()
 	_last_base_pixel_scale = _get_base_scale()
@@ -272,7 +281,7 @@ func step_zoom(dir_step: int) -> void:
 
 func set_zoom_target(z: float, _immediate: bool = false) -> void:
 	var prev_step := pixel_scale_step
-	_desired_zoom_ref = clampf(z, 0.36 if indoor_mode else 0.50, 2.0)
+	_desired_zoom_ref = clampf(z, 0.36 if indoor_mode else 0.50, _max_zoom_ref())
 	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
 	_sync_zoom_scale_from_step()
 	desired_target_pos = _clamp_camera_target(desired_target_pos)

@@ -63,7 +63,12 @@ var _rmb_pressed: bool = false
 var _rmb_down_pos: Vector2 = Vector2.ZERO
 var _rmb_down_ms: int = 0
 var _rmb_is_dragging: bool = false
-var _hover_accum_s: float = 0.0
+var _hover_mouse_pos: Vector2 = Vector2.ZERO
+var _has_hover_mouse_pos: bool = false
+var _hover_dirty: bool = false
+var _hover_last_cam_pos: Vector3 = Vector3(99999.0, 0.0, 0.0)
+var _hover_last_cam_yaw: float = -999.0
+var _hover_last_cam_step: int = -1
 var _touch_points: Dictionary = {}
 var _touch_pan_active: bool = false
 var _touch_down_pos: Vector2 = Vector2.ZERO
@@ -452,6 +457,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif mb.button_index == MOUSE_BUTTON_MIDDLE and camera_rig != null:
 			if mb.pressed:
 				camera_rig.begin_mouse_pan()
+				if _has_hover_mouse_pos:
+					_hover_dirty = false
+					world_hovered.emit(_hover_mouse_pos, {"ok": false})
 			else:
 				camera_rig.end_mouse_pan()
 		elif mb.button_index == MOUSE_BUTTON_RIGHT and camera_rig != null:
@@ -486,17 +494,23 @@ func _unhandled_input(event: InputEvent) -> void:
 			if not _rmb_is_dragging and mm.position.distance_to(_rmb_down_pos) >= RMB_DRAG_THRESHOLD_PX:
 				_rmb_is_dragging = true
 				camera_rig.begin_mouse_peek(MOUSE_BUTTON_RIGHT)
+				if _has_hover_mouse_pos:
+					_hover_dirty = false
+					world_hovered.emit(_hover_mouse_pos, {"ok": false})
 			if _rmb_is_dragging:
 				camera_rig.update_mouse_peek_dx(mm.relative.x)
 			return
 		if camera_framing_only:
 			return
-		# Lightweight throttled hover picking for tactile RimWorld world hover pills
-		_hover_accum_s += 0.016
-		if _hover_accum_s >= 0.045:
-			_hover_accum_s = 0.0
-			var hhit := raycast_indoor_floor_from_screen(mm.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mm.position)
-			world_hovered.emit(mm.position, hhit)
+		# Coalesce high-frequency mouse motion to once per frame in _process() for silky 60/120Hz hover pills!
+		_hover_mouse_pos = mm.position
+		_has_hover_mouse_pos = true
+		_hover_dirty = true
+
+
+func clear_hover_tracking() -> void:
+	_has_hover_mouse_pos = false
+	_hover_dirty = false
 
 
 func _process(delta: float) -> void:
@@ -512,6 +526,9 @@ func _process(delta: float) -> void:
 		if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): cam_pan.y += 1.0
 		if cam_pan.length_squared() > 0.001:
 			camera_rig.pan_by_input(cam_pan, Input.is_key_pressed(KEY_SHIFT), delta)
+
+	# 1b. Frame-locked world hover picking (runs at most once per display frame, even while seated!)
+	_tick_hover_picking()
 
 	if actor.is_getting_up():
 		return
@@ -578,6 +595,30 @@ func _process(delta: float) -> void:
 
 	if interior_walk == null:
 		_update_current_acre(actor.current_anchor_pos)
+
+
+func _tick_hover_picking() -> void:
+	if input_blocked or camera_framing_only or not _has_hover_mouse_pos:
+		return
+	var is_cam_drag := (camera_rig != null and (camera_rig.is_mouse_panning or camera_rig.is_mouse_peeking))
+	if is_cam_drag:
+		return
+	var cam_changed := false
+	if camera_rig != null:
+		cam_changed = (
+			camera_rig.locked_target_pos.distance_squared_to(_hover_last_cam_pos) > 0.0004
+			or absf(camera_rig.current_yaw_offset_deg - _hover_last_cam_yaw) > 0.02
+			or camera_rig.pixel_scale_step != _hover_last_cam_step
+		)
+	if not _hover_dirty and not cam_changed:
+		return
+	_hover_dirty = false
+	if camera_rig != null:
+		_hover_last_cam_pos = camera_rig.locked_target_pos
+		_hover_last_cam_yaw = camera_rig.current_yaw_offset_deg
+		_hover_last_cam_step = camera_rig.pixel_scale_step
+	var hhit := raycast_indoor_floor_from_screen(_hover_mouse_pos, 0.0) if interior_walk != null else raycast_terrain_from_screen(_hover_mouse_pos)
+	world_hovered.emit(_hover_mouse_pos, hhit)
 
 
 func _update_current_acre(world_pos: Vector3) -> void:

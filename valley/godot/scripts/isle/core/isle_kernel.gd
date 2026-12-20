@@ -3548,10 +3548,13 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	if player_actor != null:
 		player_actor.visible = true
 	if camera_rig != null:
-		camera_rig.set_zoom_target(1.0, true)
+		camera_rig.set_zoom_target(IsleCameraRigScript.DEFAULT_OUTDOOR_ZOOM_REF, true)
 		camera_rig.set_peek_yaw_immediate(0.0)
-	if camera_rig != null:
 		camera_rig.clear_outdoor_bounds()
+	var rad_after := _get_stream_radius()
+	if rad_after != rad_r:
+		terrain_chunks.set_active_window(acre, rad_after, true)
+		world_props.set_camera_view_acre(acre, rad_after, true)
 	teleport_player_to_cell(spawn_c)
 	camera_rig.set_follow_actor(true)
 	ui_root.refresh_all_views()
@@ -8720,15 +8723,16 @@ func frame_checkin_harbor_vista(immediate: bool = true) -> void:
 	var vista_anchor := _get_checkin_harbor_vista_anchor(_live_time_s)
 	var vista_cell := IsleTileMapScript.world_to_cell(vista_anchor.x, vista_anchor.z)
 	var vista_acre := IsleTileMapScript.cell_to_acre(vista_cell.x, vista_cell.y)
+	var vista_rad := _get_stream_radius()
 	if terrain_chunks != null:
-		terrain_chunks.set_active_window(vista_acre, 1)
+		terrain_chunks.set_active_window(vista_acre, vista_rad)
 	if world_props != null:
-		world_props.set_camera_view_acre(vista_acre, 1, false)
+		world_props.set_camera_view_acre(vista_acre, vista_rad, false)
 		if terrain_chunks != null and terrain_chunks.mat_ground != null:
 			world_props.sync_ground_building_rects(terrain_chunks.mat_ground, vista_anchor)
 	_refresh_fauna_and_water_anchors(vista_acre)
 	camera_rig.follow_actor = false
-	camera_rig.set_zoom_target(1.0, immediate)
+	camera_rig.set_zoom_target(IsleCameraRigScript.DEFAULT_OUTDOOR_ZOOM_REF, immediate)
 	var yaw_off := -3.2 + sin(_live_time_s * 0.34) * 1.8
 	if immediate:
 		camera_rig.snap_immediate(vista_anchor)
@@ -8815,7 +8819,7 @@ func _restore_from_checkin_vista() -> void:
 		player_actor.visible = bool(_checkin_saved_cam.get("player_vis", true))
 	if camera_rig != null and not _checkin_saved_cam.is_empty():
 		camera_rig.follow_actor = bool(_checkin_saved_cam.get("follow", false))
-		camera_rig.set_zoom_target(float(_checkin_saved_cam.get("zoom", 1.0)), true)
+		camera_rig.set_zoom_target(float(_checkin_saved_cam.get("zoom", IsleCameraRigScript.DEFAULT_OUTDOOR_ZOOM_REF)), true)
 		camera_rig.set_peek_yaw_immediate(float(_checkin_saved_cam.get("peek", 0.0)))
 		var prev_des: Vector3 = _checkin_saved_cam.get("desired", camera_rig.desired_target_pos) as Vector3
 		camera_rig.desired_target_pos = prev_des

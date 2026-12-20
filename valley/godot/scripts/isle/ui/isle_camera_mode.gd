@@ -51,6 +51,7 @@ var _is_compact: bool = false
 var _tier: int = M.TIER_DESKTOP
 var _is_capturing: bool = false
 var _zoom_idx: int = 0
+var _pre_open_zoom: float = -1.0
 var _light_slot: int = 0
 var _filter_idx: int = 0
 var _flash_alpha: float = 0.0
@@ -130,6 +131,7 @@ func open_mode() -> void:
 	_hover_tag = ""
 	_pressed_tag = ""
 	ValleyPocketUiTheme.play_sfx("drawer", self)
+	_pre_open_zoom = float(camera_rig.get("zoom_scale")) if (camera_rig != null and camera_rig.get("zoom_scale") != null) else -1.0
 	if camera_rig != null and camera_rig.has_method("set_zoom_target"):
 		camera_rig.call("set_zoom_target", ZOOM_FACTORS[_zoom_idx], false)
 	_compute_layout()
@@ -153,7 +155,9 @@ func close_mode() -> void:
 	_hover_tag = ""
 	_pressed_tag = ""
 	if camera_rig != null and camera_rig.has_method("set_zoom_target"):
-		camera_rig.call("set_zoom_target", 1.0, false)
+		var restore_z: float = _pre_open_zoom if _pre_open_zoom > 0.0 else (float(camera_rig.call("default_outdoor_zoom")) if camera_rig.has_method("default_outdoor_zoom") else 4.0)
+		camera_rig.call("set_zoom_target", restore_z, false)
+	_pre_open_zoom = -1.0
 	# Always restore real island solar lighting on camera close!
 	lighting_preview_requested.emit(-1)
 	mode_closed.emit()

@@ -37,6 +37,9 @@ var _ticket: Dictionary = {}
 var _hover_text: String = ""
 var _hover_icon: String = ""
 var _hover_pos: Vector2 = Vector2.ZERO
+var _drawn_hover_pos: Vector2 = Vector2(-9999.0, -9999.0)
+var _hover_text_w: float = 0.0
+var _last_cursor_shape: int = -1
 
 
 func _ui_to_screen(pt: Vector2) -> Vector2:
@@ -65,18 +68,36 @@ func _ready() -> void:
 	)
 
 
+func _apply_cursor_shape(shape: DisplayServer.CursorShape) -> void:
+	var si := int(shape)
+	if si == _last_cursor_shape:
+		return
+	_last_cursor_shape = si
+	DisplayServer.cursor_set_shape(shape)
+
+
 func set_hover_hint(screen_pos: Vector2, label: String, icon_name: String = "") -> void:
 	if is_open:
 		if not _hover_text.is_empty():
 			_hover_text = ""
+			_hover_icon = ""
+			_hover_text_w = 0.0
+			_drawn_hover_pos = Vector2(-9999.0, -9999.0)
 			queue_redraw()
 		return
-	var changed := (_hover_text != label or _hover_icon != icon_name or _hover_pos.distance_to(screen_pos) >= 3.0)
-	_hover_text = label
-	_hover_icon = icon_name
-	_hover_pos = screen_pos
-	DisplayServer.cursor_set_shape(DisplayServer.CURSOR_POINTING_HAND if not label.is_empty() else DisplayServer.CURSOR_ARROW)
-	if changed:
+	var next_pos := Vector2(roundf(screen_pos.x), roundf(screen_pos.y))
+	var text_changed := (_hover_text != label)
+	var icon_changed := (_hover_icon != icon_name)
+	var pos_changed := (not label.is_empty() and _drawn_hover_pos != next_pos)
+	if text_changed:
+		_hover_text = label
+		_hover_text_w = M.measure_text_px(label, 12) if not label.is_empty() else 0.0
+	if icon_changed:
+		_hover_icon = icon_name
+	_hover_pos = next_pos
+	_apply_cursor_shape(DisplayServer.CURSOR_POINTING_HAND if not label.is_empty() else DisplayServer.CURSOR_ARROW)
+	if text_changed or icon_changed or pos_changed:
+		_drawn_hover_pos = next_pos if not label.is_empty() else Vector2(-9999.0, -9999.0)
 		queue_redraw()
 
 
@@ -84,7 +105,9 @@ func clear_hover_hint() -> void:
 	if not _hover_text.is_empty():
 		_hover_text = ""
 		_hover_icon = ""
-		DisplayServer.cursor_set_shape(DisplayServer.CURSOR_ARROW)
+		_hover_text_w = 0.0
+		_drawn_hover_pos = Vector2(-9999.0, -9999.0)
+		_apply_cursor_shape(DisplayServer.CURSOR_ARROW)
 		queue_redraw()
 
 
@@ -343,7 +366,7 @@ func close_menu(play_sfx: bool = false) -> void:
 	_pop_animating = false
 	_kstate.reset(self)
 	if not _ticket.is_empty():
-		DisplayServer.cursor_set_shape(DisplayServer.CURSOR_ARROW)
+		_apply_cursor_shape(DisplayServer.CURSOR_ARROW)
 	_ticket = {}
 	_ticket_close_rect = Rect2()
 	_actions.clear()
@@ -463,7 +486,7 @@ func _draw() -> void:
 		return
 	# 1. Unobtrusive floating hover tag above cursor when hovering an interactable world object
 	if not is_open and not _hover_text.is_empty():
-		var tw := M.measure_text_px(_hover_text, 12)
+		var tw := _hover_text_w if _hover_text_w > 0.0 else M.measure_text_px(_hover_text, 12)
 		var has_ic := not _hover_icon.is_empty()
 		var pw := roundf(tw + (30.0 if has_ic else 16.0))
 		var ph := 22.0

@@ -209,6 +209,7 @@ var _player_cell_getter: Callable = Callable()
 var _last_vp_size: Vector2 = Vector2.ZERO
 var _forwarding_input: bool = false
 var _was_hovering_ui: bool = false
+var _hovering_blocking_ui: bool = false
 var _vp_mouse_inside: bool = false
 
 
@@ -238,6 +239,8 @@ func get_ui_viewport() -> Viewport:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_MOUSE_EXIT:
 		_vp_mouse_inside = false
+		if context_menu != null:
+			context_menu.clear_hover_hint()
 		if ui_sub_viewport != null:
 			ui_sub_viewport.notification(Node.NOTIFICATION_VP_MOUSE_EXIT)
 		if hud != null and hud.has_method("set_mouse_outside_window"):
@@ -311,14 +314,22 @@ func _input(event: InputEvent) -> void:
 		var hov := ui_sub_viewport.gui_get_hovered_control()
 		if hov != null:
 			_was_hovering_ui = true
+			_hovering_blocking_ui = (hov.mouse_filter == Control.MOUSE_FILTER_STOP)
 			var cshape := hov.get_cursor_shape(hov.get_local_mouse_position())
-			DisplayServer.cursor_set_shape(cshape as DisplayServer.CursorShape)
-			if context_menu != null and not is_input_blocked() and hov.mouse_filter == Control.MOUSE_FILTER_STOP:
+			if context_menu != null and context_menu.has_method("_apply_cursor_shape"):
+				context_menu._apply_cursor_shape(cshape as DisplayServer.CursorShape)
+			else:
+				DisplayServer.cursor_set_shape(cshape as DisplayServer.CursorShape)
+			if context_menu != null and not is_input_blocked() and _hovering_blocking_ui:
 				context_menu.clear_hover_hint()
 		elif _was_hovering_ui:
 			_was_hovering_ui = false
+			_hovering_blocking_ui = false
 			if context_menu == null or (not context_menu.is_open and String(context_menu.get("_hover_text")).is_empty()):
-				DisplayServer.cursor_set_shape(DisplayServer.CURSOR_ARROW)
+				if context_menu != null and context_menu.has_method("_apply_cursor_shape"):
+					context_menu._apply_cursor_shape(DisplayServer.CURSOR_ARROW)
+				else:
+					DisplayServer.cursor_set_shape(DisplayServer.CURSOR_ARROW)
 	if handled and get_viewport() != null:
 		get_viewport().set_input_as_handled()
 
@@ -882,7 +893,7 @@ func close_context_menu() -> void:
 
 func set_world_hover(screen_pos: Vector2, label: String, icon_name: String = "") -> void:
 	if context_menu != null:
-		if is_input_blocked():
+		if is_input_blocked() or _hovering_blocking_ui:
 			context_menu.clear_hover_hint()
 		else:
 			context_menu.set_hover_hint(screen_to_ui(screen_pos), label, icon_name)

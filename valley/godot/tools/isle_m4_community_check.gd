@@ -278,10 +278,10 @@ func _run_all() -> void:
 	var rc_v := Vector2i(icx, icz)
 	var foot_c := rc_v - i_step
 	var top_c := rc_v + i_step
-	_ok("nav_allows_climbing_incline_along_axis", k3.tile_nav._can_step_elevation(foot_c, rc_v, false) == "walk" and k3.tile_nav._can_step_elevation(rc_v, top_c, false) == "walk")
+	_ok("nav_allows_climbing_incline_along_axis", k3.tile_nav.can_step_between_cells(k3.tile_map, foot_c, rc_v, false) == "walk" and k3.tile_nav.can_step_between_cells(k3.tile_map, rc_v, top_c, false) == "walk")
 	# Check perpendicular side-entry onto ramp cell is REJECTED (Opus G3)!
 	var side_outside := rc_v - i_side
-	_ok("nav_rejects_side_entry_onto_ramp_g3", k3.tile_nav._can_step_elevation(side_outside, rc_v, false) == "")
+	_ok("nav_rejects_side_entry_onto_ramp_g3", k3.tile_nav.can_step_between_cells(k3.tile_map, side_outside, rc_v, false) == "")
 	_ok("placement_on_ramp_cell_refused_g3", not k3.tile_map.add_placement({"id": "illegal_ramp_prop", "kind": "furniture", "item_id": "camp_cot", "cx": icx, "cz": icz, "w": 1, "h": 1, "blocking": true}))
 
 	# =========================================================================

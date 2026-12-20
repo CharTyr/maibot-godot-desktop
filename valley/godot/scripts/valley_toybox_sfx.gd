@@ -54,7 +54,7 @@ static func play(kind: String, ctx: Node, pitch_jitter: float = 0.03, vol_offset
 		pl.pitch_scale = 1.0 + (h * 2.0 - 1.0) * pitch_jitter
 	else:
 		pl.pitch_scale = 1.0
-	pl.volume_db = -22.0 + vol_offset_db
+	pl.volume_db = -11.0 + vol_offset_db
 	pl.play()
 
 
@@ -71,7 +71,7 @@ static func play_footstep(surface: String, ctx: Node) -> void:
 		"stone": kind = "step_stone"
 		"snow": kind = "step_snow"
 		"sand": kind = "step_sand"
-	play(kind, ctx, 0.08, -7.5)
+	play(kind, ctx, 0.08, -6.0)
 
 
 static func play_instrument_note(block_id: String, ctx: Node) -> void:
@@ -112,7 +112,7 @@ static func play_instrument_note(block_id: String, ctx: Node) -> void:
 	pl.bus = "SFX"
 	pl.stream = _wav_cache[cache_key]
 	pl.pitch_scale = 1.0
-	pl.volume_db = -21.0
+	pl.volume_db = -10.0
 	pl.play()
 
 
@@ -135,7 +135,7 @@ static func play_resident_chirp(char_id: String, ctx: Node) -> void:
 	pl.bus = "SFX"
 	pl.stream = _wav_cache[cache_key]
 	pl.pitch_scale = 1.0
-	pl.volume_db = -23.0
+	pl.volume_db = -12.0
 	pl.play()
 
 
@@ -172,7 +172,7 @@ static func _acquire_player(root_vp: Window) -> AudioStreamPlayer:
 			var pl := AudioStreamPlayer.new()
 			pl.name = "ValleyToyboxSfx_%d" % idx
 			pl.bus = "SFX"
-			pl.volume_db = -22.0
+			pl.volume_db = -11.0
 			root_vp.add_child(pl)
 			_players.append(pl)
 	var chosen: AudioStreamPlayer = _players[_ring_idx % _players.size()]
@@ -528,7 +528,7 @@ static func play_acoustic_guitar_note(freq_hz: float, dur_sec: float, is_bass_th
 	pl.bus = "SFX"
 	pl.stream = _wav_cache[cache_key]
 	pl.pitch_scale = 1.0
-	pl.volume_db = -17.5 if is_bass_thumb else -16.0
+	pl.volume_db = -7.5 if is_bass_thumb else -6.0
 	pl.play()
 
 
@@ -603,5 +603,5 @@ static func play_gyroid_percussion(timbre: String, hz: float, ctx: Node) -> void
 	pl.bus = "SFX"
 	pl.stream = _wav_cache[key]
 	pl.pitch_scale = 1.0
-	pl.volume_db = -18.5
+	pl.volume_db = -8.5
 	pl.play()

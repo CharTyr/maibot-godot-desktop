@@ -3,6 +3,7 @@ extends RefCounted
 const House = preload("res://scripts/isle/agents/isle_housekeeping.gd")
 const Trees = preload("res://scripts/isle/activities/isle_trees.gd")
 const AXE := "tool_flimsy_axe"
+const SHOVEL := "tool_flimsy_shovel"
 const TASKS := ["chop_tree", "hit_rock"]
 const WOOD := ["wood_normal", "wood_soft", "wood_hard"]
 const MINERALS := ["stone", "clay", "iron_nugget", "gold_nugget"]
@@ -29,7 +30,7 @@ static func tool_slot(k: Node, task: String) -> int:
 			continue
 		var data: Dictionary = k.db.get_item(item.id)
 		var kind: String = data.get("tool_kind", "")
-		if kind == "axe" and (task == "hit_rock" or not data.get("tags", []).has("felling")):
+		if kind == "axe" and task == "chop_tree" and not data.get("tags", []).has("felling"):
 			return i
 		if kind == "shovel" and task == "hit_rock":
 			return i
@@ -40,9 +41,10 @@ static func tool_slot(k: Node, task: String) -> int:
 # No local deposits, orders, loans or construction.
 static func local_need(k: Node, task: String) -> bool:
 	var missing := tool_slot(k, task) < 0
+	var need_tool_id := SHOVEL if task == "hit_rock" else AXE
 	if k.pockets.count_free_slots() < 3 + 1 + int(missing):
 		return false
-	if missing and (not k.villagers.cabin.stock.has(AXE) or House.funds(k) < House.CASH_BUFFER + int(k.db.get_item(AXE).buy_price)):
+	if missing and (not k.villagers.cabin.stock.has(need_tool_id) or House.funds(k) < House.CASH_BUFFER + int(k.db.get_item(need_tool_id).buy_price)):
 		return false
 	var ren = k.home.renovation
 	var ids := WOOD if task == "chop_tree" else MINERALS
@@ -79,13 +81,14 @@ static func strike(k: Node, p: Dictionary, task: String, automatic: bool) -> Dic
 	var slot := tool_slot(k, task)
 	var cost := 0
 	if slot < 0 and automatic:
-		var purchase: Dictionary = k.villagers.cabin.buy(k, AXE, k.villagers.cabin.stock.get(AXE, ""))
+		var buy_tool_id := SHOVEL if mining else AXE
+		var purchase: Dictionary = k.villagers.cabin.buy(k, buy_tool_id, k.villagers.cabin.stock.get(buy_tool_id, ""))
 		if not purchase.ok:
 			return purchase
 		cost = purchase.price
 		slot = tool_slot(k, task)
 	if slot < 0:
-		return {"ok": false, "reason": "need_shovel_or_axe" if mining else "need_non_felling_axe"}
+		return {"ok": false, "reason": "need_shovel" if mining else "need_non_felling_axe"}
 	var prev: int = k.pockets.equipped_slot
 	if not k.pockets.equip_slot(slot):
 		return {"ok": false, "reason": "tool_changed"}

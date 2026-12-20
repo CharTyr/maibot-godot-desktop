@@ -60,6 +60,9 @@ func _check_resources() -> void:
 	var axe_slot := k.pockets.find_first_tool_slot(Gather.AXE)
 	if axe_slot >= 0:
 		k.pockets.remove_slot(axe_slot)
+	var shovel_slot := k.pockets.find_first_tool_slot(Gather.SHOVEL)
+	if shovel_slot >= 0:
+		k.pockets.remove_slot(shovel_slot)
 	var hero := login("clover", 1)
 	var manager := login("starter_uchi", 2)
 	var wood := _walk_to_task(hero, "chop_tree")
@@ -95,6 +98,9 @@ func _check_resources() -> void:
 	var ore := _walk_to_task(hero, "hit_rock")
 	if ore.is_empty():
 		return
+	var no_sh := submit(hero, "tend", ore, "no_shovel")
+	check(no_sh.get("reason") == "need_shovel", "axe cannot mine rock without shovel", no_sh)
+	k.pockets.add_item(Gather.SHOVEL, 1)
 	k.stamina.current = 1
 	var danger := submit(hero, "tend", ore, "smash")
 	check(danger.get("reason") == "would_smash_rock" and k.stamina.current == 1 and k.tile_map.placements.has(ore.pid), "never smash", danger)
@@ -150,7 +156,7 @@ func _local_round() -> void:
 		var latest: Dictionary = k.villagers.life.entries.back()
 		check(latest.kind == task and k.pockets.count_item(latest.details.item_id) > 0, "local return " + task, latest)
 		check(not life.routine.options(k, life.targets(k)).any(func(o): return o.kind == task), "local cooldown")
-	check(k.pockets.count_item(Gather.AXE) == 1 and before - House.funds(k) == 800, "one shared basic axe")
+	check(k.pockets.count_item(Gather.AXE) == 1 and k.pockets.count_item(Gather.SHOVEL) == 1 and before - House.funds(k) == 1600, "basic axe for wood and basic shovel for rock")
 	k.teleport_player_to_cell(k._get_initial_spawn_cell())
 
 
@@ -175,17 +181,18 @@ func _check_materials(hero: Dictionary) -> void:
 
 func _check_handhelds() -> void:
 	var bank := Vector2i(49, 53)
-	for d_clr: Vector2i in [Vector2i.ZERO, Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
-		var gp_clr: Dictionary = k.tile_map.get_ground_placement_at(bank.x + d_clr.x, bank.y + d_clr.y)
-		if not gp_clr.is_empty():
-			k.tile_map.remove_placement(String(gp_clr.get("id", "")))
+	for dz_c in range(-1, 2):
+		for dx_c in range(-1, 2):
+			var gp_c := k.tile_map.get_ground_placement_at(bank.x + dx_c, bank.y + dz_c)
+			if not gp_c.is_empty():
+				k.tile_map.remove_placement(String(gp_c["id"]))
 	k.teleport_player_to_cell(bank)
 	k.player_controller.motor.facing_xz = Vector2.DOWN
 	var gestures := {
 		"toy_pinwheel": "pinwheel", "toy_uchiwa_fan": "uchiwa_fan",
 		"item_glow_lightstick": "glow_lightstick", "item_spring_lantern_hand": "spring_lantern_hand",
 		"item_magic_gift_sack": "gift_sack", "tool_flimsy_net": "swing_net",
-		"tool_slingshot": "shoot_slingshot", "tool_flimsy_watering_can": "water_can",
+		"tool_flimsy_watering_can": "water_can",
 	}
 	for id in gestures:
 		k.pockets.add_item(id, 1)

@@ -91,6 +91,7 @@ var _npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
 var _fish_nodes: Dictionary = {} # shadow_uid -> Node3D
 var _bug_nodes: Dictionary = {} # bug_uid -> Node3D
 var _shake_anims: Dictionary = {} # placement_id -> float remaining_sec
+var _tree_fall_anims: Array[Dictionary] = [] # [{yaw_piv, tilt_piv, dir_xz, base_pos, t, dur, landed}]
 var _drop_arcs: Array[Dictionary] = [] # [{node, start, end, t, dur}]
 var _craft_puffs: Array[Dictionary] = [] # [{node, vel, t, dur}]
 var _building_footprints: Array[Vector4] = [] # [cx, cz, hx, hz] for meadow_grass bldg_rects/shelter_rects!
@@ -2199,6 +2200,11 @@ func clear_dynamic_props() -> void:
 			bn.queue_free()
 	_bridge_nodes.clear()
 	_shake_anims.clear()
+	for tf in _tree_fall_anims:
+		var ypiv := tf.get("yaw_piv", null) as Node3D
+		if ypiv != null and is_instance_valid(ypiv):
+			ypiv.queue_free()
+	_tree_fall_anims.clear()
 	_last_center_acre = Vector2i(-99, -99)
 	_last_center_radius = -1
 
@@ -2650,6 +2656,58 @@ func play_tree_shake(pid: String) -> void:
 	_shake_anims[pid] = 0.42
 
 
+static func _strip_physics_bodies_recursive(node: Node) -> void:
+	if node == null:
+		return
+	for ch in node.get_children():
+		if ch is StaticBody3D or ch is Area3D or ch is CollisionShape3D:
+			ch.queue_free()
+		else:
+			_strip_physics_bodies_recursive(ch)
+
+
+func play_tree_fall(pid: String, fall_dir_xz: Vector2 = Vector2(1.0, 0.25)) -> bool:
+	## Detaches the live 3D tree visual before stump replacement and topples it cleanly onto the grass
+	## with accelerating gravity tilt, landing impact dust/wood puffs, and cozy shrink-pop finish!
+	if _fx_root == null or not _prop_nodes.has(pid):
+		return false
+	var tree_n := _prop_nodes[pid] as Node3D
+	_prop_nodes.erase(pid)
+	_shake_anims.erase(pid)
+	if tree_n == null or not is_instance_valid(tree_n):
+		return false
+	if DisplayServer.get_name() == "headless":
+		tree_n.queue_free()
+		return true
+	var base_pos := tree_n.position
+	var orig_rot_y := tree_n.rotation.y
+	if tree_n.get_parent() != null:
+		tree_n.get_parent().remove_child(tree_n)
+	_strip_physics_bodies_recursive(tree_n)
+	var dir2 := fall_dir_xz.normalized() if fall_dir_xz.length_squared() > 0.001 else Vector2(1.0, 0.22).normalized()
+	var fall_yaw := atan2(dir2.x, dir2.y)
+	var yaw_piv := Node3D.new()
+	yaw_piv.name = "FallingTree_%s" % pid
+	yaw_piv.position = base_pos + Vector3(0.0, 0.24, 0.0)
+	yaw_piv.rotation.y = fall_yaw
+	var tilt_piv := Node3D.new()
+	yaw_piv.add_child(tilt_piv)
+	tree_n.position = Vector3(0.0, -0.24, 0.0)
+	tree_n.rotation = Vector3(0.0, orig_rot_y - fall_yaw, 0.0)
+	tilt_piv.add_child(tree_n)
+	_fx_root.add_child(yaw_piv)
+	_tree_fall_anims.append({
+		"yaw_piv": yaw_piv,
+		"tilt_piv": tilt_piv,
+		"dir_xz": dir2,
+		"base_pos": base_pos,
+		"t": 0.0,
+		"dur": 0.94,
+		"landed": false,
+	})
+	return true
+
+
 func show_tent_ghost(cell: Vector2i, is_valid: bool) -> void:
 	if tile_map == null:
 		return
@@ -3057,6 +3115,44 @@ func _process(delta: float) -> void:
 					(_prop_nodes[pid] as Node3D).rotation.z = sin(rem * 42.0) * 0.12 * (rem / 0.42)
 		for d_pid in done:
 			_shake_anims.erase(d_pid)
+	if not _tree_fall_anims.is_empty():
+		var keep_tf: Array[Dictionary] = []
+		for tf in _tree_fall_anims:
+			var ypiv: Node3D = tf["yaw_piv"] as Node3D
+			var tpiv: Node3D = tf["tilt_piv"] as Node3D
+			var t := float(tf["t"]) + delta
+			var dur := float(tf["dur"])
+			if t >= dur or ypiv == null or not is_instance_valid(ypiv) or tpiv == null or not is_instance_valid(tpiv):
+				if ypiv != null and is_instance_valid(ypiv):
+					ypiv.queue_free()
+				continue
+			var fall_t := 0.56
+			var bounce_t := 0.72
+			var max_ang := deg_to_rad(86.0)
+			if t < fall_t:
+				var u := clampf(t / fall_t, 0.0, 1.0)
+				# Slow timber creak start -> accelerating gravity topple
+				tpiv.rotation.x = max_ang * (u * u * (0.28 + 0.72 * u))
+			else:
+				if not bool(tf.get("landed", false)):
+					tf["landed"] = true
+					var bpos := tf["base_pos"] as Vector3
+					var d2 := tf["dir_xz"] as Vector2
+					var impact_mid := bpos + Vector3(d2.x * 1.95, 0.15, d2.y * 1.95)
+					var impact_crown := bpos + Vector3(d2.x * 3.15, 0.18, d2.y * 3.15)
+					spawn_action_puff(impact_mid, "wood")
+					spawn_action_puff(impact_crown, "dust")
+				if t < bounce_t:
+					var bu := clampf((t - fall_t) / maxf(0.01, bounce_t - fall_t), 0.0, 1.0)
+					tpiv.rotation.x = max_ang - sin(bu * PI) * deg_to_rad(5.5)
+				else:
+					tpiv.rotation.x = max_ang
+					var fu := clampf((t - bounce_t) / maxf(0.01, dur - bounce_t), 0.0, 1.0)
+					var sc := maxf(0.02, 1.0 - fu * fu)
+					ypiv.scale = Vector3.ONE * sc
+			tf["t"] = t
+			keep_tf.append(tf)
+		_tree_fall_anims = keep_tf
 	if not _drop_arcs.is_empty():
 		var keep_a: Array[Dictionary] = []
 		for arc in _drop_arcs:
@@ -4294,39 +4390,11 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 			if is_instance_valid(_bug_nodes[old_b]): (_bug_nodes[old_b] as Node3D).queue_free()
 			_bug_nodes.erase(old_b)
 
-	# 3. Drifting Colored Balloon Present + Ground Aiming Shadow
-	if sky_gifts != null and bool(sky_gifts.get("balloon_active")):
-		if _balloon_node == null or not is_instance_valid(_balloon_node):
-			_balloon_node = Node3D.new()
-			var sph := MeshInstance3D.new()
-			var sm := SphereMesh.new(); sm.radius = 0.62; sm.height = 1.24; sm.radial_segments = 12; sm.rings = 8
-			sph.mesh = sm; sph.name = "BalloonOrb"
-			sph.position = Vector3(0.0, 0.95, 0.0)
-			_balloon_node.add_child(sph)
-			var box := _make_box_mesh(Vector3(0.55, 0.50, 0.55), Color(0.94, 0.86, 0.62))
-			box.position = Vector3(0.0, -0.35, 0.0)
-			_balloon_node.add_child(box)
-			_critters_root.add_child(_balloon_node)
-		if _balloon_shadow == null or not is_instance_valid(_balloon_shadow):
-			_balloon_shadow = _make_box_mesh(Vector3(1.15, 0.05, 1.15), Color(0.24, 0.22, 0.20, 0.55))
-			_critters_root.add_child(_balloon_shadow)
-		var bc: Vector2 = sky_gifts.get("balloon_cell_f") as Vector2
-		var wx := IsleTileMapScript.ORIGIN_X + (bc.x + 0.5) * IsleTileMapScript.TILE_SIZE_M
-		var wz := IsleTileMapScript.ORIGIN_Z + (bc.y + 0.5) * IsleTileMapScript.TILE_SIZE_M
-		var wy := tile_map.world_surface_y(wx, wz)
-		_balloon_node.visible = true
-		_balloon_node.position = Vector3(wx, wy + 5.2 + sin(_time_acc * 2.4) * 0.24, wz)
-		var orb := _balloon_node.get_node_or_null("BalloonOrb") as MeshInstance3D
-		if orb != null:
-			var col_name := String(sky_gifts.get("balloon_color"))
-			var bc_col := Color("#E25A4E") if col_name == "red" else (Color("#528EC4") if col_name == "blue" else (Color("#ECC448") if col_name == "yellow" else Color("#62B474")))
-			var m_b := StandardMaterial3D.new(); m_b.albedo_color = bc_col; m_b.roughness = 0.65
-			orb.material_override = m_b
-		_balloon_shadow.visible = true
-		_balloon_shadow.position = Vector3(wx, wy + 0.05, wz)
-	else:
-		if _balloon_node != null and is_instance_valid(_balloon_node): _balloon_node.visible = false
-		if _balloon_shadow != null and is_instance_valid(_balloon_shadow): _balloon_shadow.visible = false
+	# 3. Sky balloons retired — ensure any stale balloon nodes stay hidden.
+	if _balloon_node != null and is_instance_valid(_balloon_node):
+		_balloon_node.visible = false
+	if _balloon_shadow != null and is_instance_valid(_balloon_shadow):
+		_balloon_shadow.visible = false
 
 
 func _make_flat_shadow_poly_mesh(pts_xz: Array, col: Color, y_thick: float = 0.04) -> MeshInstance3D:

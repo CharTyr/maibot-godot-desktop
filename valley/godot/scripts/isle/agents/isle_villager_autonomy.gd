@@ -703,9 +703,11 @@ static func _is_outdoor_seat_placement(entry: Dictionary, db_ref: Variant) -> bo
 	var iid := String(entry.get("item_id", "")).strip_edges().to_lower()
 	if iid.is_empty():
 		return false
-	if db_ref != null and db_ref.has_method("item_has_tag"):
-		if bool(db_ref.call("item_has_tag", iid, "seat")) or bool(db_ref.call("item_has_tag", iid, "chair")):
-			return true
+	if db_ref != null and db_ref.has_method("has_item") and bool(db_ref.call("has_item", iid)):
+		if db_ref.has_method("item_has_tag"):
+			return bool(db_ref.call("item_has_tag", iid, "seat")) or bool(db_ref.call("item_has_tag", iid, "chair"))
+	if iid.find("workbench") >= 0 or iid.find("potting_bench") >= 0:
+		return false
 	for kw in ["chair", "bench", "sofa", "stool", "throne", "settee", "seat"]:
 		if iid.find(kw) >= 0:
 			return true

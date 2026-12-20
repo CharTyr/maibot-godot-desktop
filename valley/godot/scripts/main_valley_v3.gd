@@ -717,13 +717,28 @@ func _sync_workbench_formal_decor_contract() -> void:
 
 func _apply_saved_audio_settings() -> void:
 	ValleyPocketUiTheme.ensure_audio_buses()
-	if world_session == null or not (world_session.settings is Dictionary):
-		return
-	var amb_muted: bool = bool(world_session.settings.get("ambience_muted", false))
-	var sfx_m: bool = bool(world_session.settings.get("sfx_muted", false))
-	var amb_lv: String = "off" if amb_muted else String(world_session.settings.get("ambience_volume", "soft"))
-	var sfx_lv: String = "off" if sfx_m else String(world_session.settings.get("sfx_volume", "soft"))
-	var saved_tier: String = String(world_session.settings.get("performance_tier", "quality"))
+	var amb_muted: bool = false
+	var sfx_m: bool = false
+	var amb_lv: String = "medium"
+	var sfx_lv: String = "medium"
+	var saved_tier: String = performance_tier
+	if world_session != null and (world_session.settings is Dictionary):
+		amb_muted = bool(world_session.settings.get("ambience_muted", false))
+		sfx_m = bool(world_session.settings.get("sfx_muted", false))
+		amb_lv = "off" if amb_muted else String(world_session.settings.get("ambience_volume", "medium"))
+		sfx_lv = "off" if sfx_m else String(world_session.settings.get("sfx_volume", "medium"))
+		saved_tier = String(world_session.settings.get("performance_tier", saved_tier))
+	if FileAccess.file_exists("user://audio_settings.json"):
+		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string("user://audio_settings.json"))
+		if parsed is Dictionary:
+			var d := parsed as Dictionary
+			amb_muted = bool(d.get("ambience_muted", false))
+			sfx_m = bool(d.get("sfx_muted", false))
+			amb_lv = "off" if amb_muted else String(d.get("ambience_volume", amb_lv)).strip_edges().to_lower()
+			sfx_lv = "off" if sfx_m else String(d.get("sfx_volume", sfx_lv)).strip_edges().to_lower()
+			var qm := String(d.get("quality_mode", "")).strip_edges().to_lower()
+			if qm in ["quality", "turbo"]:
+				saved_tier = qm
 	if nature != null:
 		nature.muted = amb_muted or (amb_lv == "off")
 	ValleyPocketUiTheme.sfx_muted = sfx_m or (sfx_lv == "off")
@@ -1516,10 +1531,24 @@ func sub_vp_to_screen(vp_pt: Vector2) -> Vector2:
 	return Vector2(suv.x * win_sz.x, suv.y * win_sz.y)
 
 
+func effective_cam_distance() -> float:
+	## Keeps the orthographic near plane cleanly in front of the lowest foreground water/terrain
+	## even at the widest zoom-out level, preventing near-plane slicing along the bottom screen edge.
+	var ortho_h: float = pixel_cam.size if pixel_cam != null else effective_ortho_size()
+	var pitch_rad: float = maxf(deg_to_rad(absf(cam_pitch_deg)), 0.18)
+	var min_clear_d: float = (ortho_h * 0.5) / tan(pitch_rad) + 7.0 / sin(pitch_rad) + 10.0
+	return maxf(cam_distance, min_clear_d)
+
+
 func _snap_camera_to_texel_grid() -> void:
 	var basis: Basis = Basis.from_euler(Vector3(deg_to_rad(cam_pitch_deg), deg_to_rad(cam_yaw_deg), 0.0))
+	var eff_dist: float = effective_cam_distance()
 	cam_rig.global_basis = basis
-	cam_rig.global_position = cam_target_pos + basis.z * cam_distance
+	cam_rig.global_position = cam_target_pos + basis.z * eff_dist
+	if pixel_cam != null:
+		pixel_cam.far = maxf(160.0, eff_dist + 165.0)
+	if outline_quad != null and outline_quad.material_override is ShaderMaterial:
+		(outline_quad.material_override as ShaderMaterial).set_shader_parameter("mist_focus_depth", eff_dist)
 	if scene_loader != null:
 		scene_loader.update_light_budget_focus(cam_target_pos)
 
@@ -1716,7 +1745,8 @@ func apply_visual_render_hour(hour_val: float) -> Dictionary:
 	var sun_eul: Vector3 = sun_basis.get_euler()
 	var sun_pitch: float = rad_to_deg(sun_eul.x)
 	var sun_yaw: float = rad_to_deg(sun_eul.y)
-	sun_light.directional_shadow_max_distance = 56.0 if is_in else 68.0
+	var eff_dist_sh: float = effective_cam_distance()
+	sun_light.directional_shadow_max_distance = maxf(56.0, eff_dist_sh + 24.0) if is_in else maxf(68.0, eff_dist_sh + 52.0)
 
 	var dir_to_sun: Vector3 = sun_basis.z.normalized()
 	if lake_mountain_shadow_active and not is_in:
@@ -2026,7 +2056,7 @@ func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 			out_mat.set_shader_parameter("mist_far_strength", last_mist_far)
 			out_mat.set_shader_parameter("mist_basin_strength", last_mist_basin)
 			out_mat.set_shader_parameter("mist_color", final_mist_c)
-			out_mat.set_shader_parameter("mist_focus_depth", cam_distance)
+			out_mat.set_shader_parameter("mist_focus_depth", effective_cam_distance())
 			out_mat.set_shader_parameter("mist_base_y", 0.0)
 
 
@@ -2217,7 +2247,7 @@ func _raycast_resident(screen_pos: Vector2) -> ValleyResidentActor:
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	var space: PhysicsDirectSpaceState3D = sub_viewport.find_world_3d().direct_space_state
-	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(ro, ro + rd * 120.0, ValleyPhysicsContract.LAYER_ACTOR_HITBOX)
+	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(ro, ro + rd * 240.0, ValleyPhysicsContract.LAYER_ACTOR_HITBOX)
 	var hit: Dictionary = space.intersect_ray(q)
 	if not hit.is_empty():
 		var col: Object = hit["collider"]
@@ -2237,7 +2267,7 @@ func _portal_hit(screen_pos: Vector2) -> Dictionary:
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	var space: PhysicsDirectSpaceState3D = sub_viewport.find_world_3d().direct_space_state
-	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(ro, ro + rd * 120.0, ValleyPhysicsContract.LAYER_PORTAL_TRIGGER)
+	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(ro, ro + rd * 240.0, ValleyPhysicsContract.LAYER_PORTAL_TRIGGER)
 	var hit: Dictionary = space.intersect_ray(q)
 	if not hit.is_empty():
 		var col: Object = hit["collider"]
@@ -2257,7 +2287,7 @@ func _raycast_functional_asset(screen_pos: Vector2) -> String:
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	var space: PhysicsDirectSpaceState3D = sub_viewport.find_world_3d().direct_space_state
-	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(ro, ro + rd * 120.0, ValleyPhysicsContract.LAYER_INTERACTIVE_DEVICE)
+	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(ro, ro + rd * 240.0, ValleyPhysicsContract.LAYER_INTERACTIVE_DEVICE)
 	var hit: Dictionary = space.intersect_ray(q)
 	if not hit.is_empty():
 		var col: Object = hit["collider"]

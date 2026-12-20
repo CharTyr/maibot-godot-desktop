@@ -12,6 +12,11 @@ const PROGRESSION_LOCKED_RECIPES: Array[String] = [
 	"diy_golden_watering_can",
 ]
 
+const RETIRED_RECIPES: Array[String] = [
+	"diy_slingshot",
+	"diy_golden_slingshot",
+]
+
 var db: IsleContentDBScript
 var learned_recipes: Array[String] = []
 var crafted_count: int = 0
@@ -73,6 +78,8 @@ func is_learned(recipe_id: String) -> bool:
 
 
 func learn_recipe(recipe_id: String, nook_miles: IsleNookMilesScript = null) -> Dictionary:
+	if RETIRED_RECIPES.has(recipe_id):
+		return {"ok": false, "reason": "retired_recipe"}
 	if db == null or db.get_recipe(recipe_id).is_empty():
 		return {"ok": false, "reason": "unknown_recipe"}
 	if learned_recipes.has(recipe_id):
@@ -232,7 +239,7 @@ func from_dict(d: Dictionary) -> void:
 	_import_errors.clear()
 	for r in (d.get("learned_recipes", []) as Array):
 		var rs := String(r)
-		if not rs.is_empty() and not learned_recipes.has(rs):
+		if not rs.is_empty() and not RETIRED_RECIPES.has(rs) and not learned_recipes.has(rs):
 			learned_recipes.append(rs)
 	var raw_cc: Variant = d.get("crafted_count", 0)
 	if (raw_cc is float and raw_cc != floor(raw_cc)) or int(raw_cc) < 0:

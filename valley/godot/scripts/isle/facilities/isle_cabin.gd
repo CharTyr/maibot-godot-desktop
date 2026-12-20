@@ -36,7 +36,7 @@ var rooms := {
 	"furniture": SHOWROOM.keys(),
 	"clothes": ["canvas_tee", "canvas_dress", "coat_check", "dress_whale", "coat_post", "coat_school", "base_daily"],
 	"accessories": ["beret_clover", "band_lace", "glasses_round", "pin_daisy", "pin_bow", "pin_leaf", "pin_star"],
-	"tools": ["tool_flimsy_rod", "tool_flimsy_net", "tool_flimsy_axe", "tool_flimsy_shovel", "tool_flimsy_watering_can", "tool_slingshot", "tool_rod", "tool_net"],
+	"tools": ["tool_flimsy_rod", "tool_flimsy_net", "tool_flimsy_axe", "tool_flimsy_shovel", "tool_flimsy_watering_can", "tool_shovel", "tool_rod", "tool_net"],
 	"garden": ["seed_rose_red", "seed_tulip_yellow", "seed_cosmos_white", "seed_lily_red", "seed_hyacinth_red", "seed_pansy_red", "seed_mum_red", "seed_windflower_red"],
 	"crops": ["start_tomato", "start_potato", "start_carrot", "start_sugarcane", "start_pumpkin", "start_wheat", "fruit_apple", "fruit_pear"],
 }
@@ -553,6 +553,57 @@ func from_dict(d: Dictionary) -> void:
 				if not stock.has(id) and not known.has(id):
 					serial = -1
 					return
+	_migrate_retired_items()
+
+
+func _migrate_retired_items() -> void:
+	## Seamlessly migrate retired slingshot shelf entries in existing saves to standard shovel.
+	const OLD_ID := "tool_slingshot"
+	const NEW_ID := "tool_shovel"
+	if rooms.get("tools") is Array:
+		var t_arr: Array = rooms["tools"]
+		var idx := t_arr.find(OLD_ID)
+		if idx >= 0:
+			if t_arr.has(NEW_ID):
+				t_arr.remove_at(idx)
+			else:
+				t_arr[idx] = NEW_ID
+	if stock.has(OLD_ID):
+		var uid_old: Variant = stock[OLD_ID]
+		stock.erase(OLD_ID)
+		if not stock.has(NEW_ID):
+			stock[NEW_ID] = uid_old
+	for w_uid in warehouse.keys():
+		if String(warehouse[w_uid]) == OLD_ID:
+			warehouse[w_uid] = NEW_ID
+	var k_idx := known.find(OLD_ID)
+	if k_idx >= 0:
+		known.remove_at(k_idx)
+		if not known.has(NEW_ID):
+			known.append(NEW_ID)
+	var ps_idx := pending_sales.find(OLD_ID)
+	if ps_idx >= 0:
+		pending_sales.remove_at(ps_idx)
+		if not pending_sales.has(NEW_ID):
+			pending_sales.append(NEW_ID)
+	if inbound.has(OLD_ID):
+		var in_due: Variant = inbound[OLD_ID]
+		inbound.erase(OLD_ID)
+		if not inbound.has(NEW_ID):
+			inbound[NEW_ID] = in_due
+	if quantities.has(OLD_ID):
+		var q_old: Variant = quantities[OLD_ID]
+		quantities.erase(OLD_ID)
+		if inbound.has(NEW_ID) and not quantities.has(NEW_ID):
+			quantities[NEW_ID] = q_old
+	if last_shown.has(OLD_ID):
+		var ls_old: Variant = last_shown[OLD_ID]
+		last_shown.erase(OLD_ID)
+		if not last_shown.has(NEW_ID):
+			last_shown[NEW_ID] = ls_old
+	for ord_v in orders:
+		if ord_v is Dictionary and String((ord_v as Dictionary).get("id", "")) == OLD_ID:
+			(ord_v as Dictionary)["id"] = NEW_ID
 
 
 func valid() -> bool:

@@ -37,8 +37,8 @@ var db: Variant = null
 var onboarding: Variant = null
 
 var is_open: bool = false
-var ambience_level: String = "soft"
-var sfx_level: String = "soft"
+var ambience_level: String = "medium"
+var sfx_level: String = "medium"
 var quality_mode: String = "quality"
 
 var _selected_resident_idx: int = 0
@@ -64,7 +64,7 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_load_saved_settings(false)
+	_load_saved_settings(true)
 	resized.connect(_on_resized)
 
 
@@ -159,12 +159,12 @@ func _load_saved_settings(apply_buses: bool = true) -> void:
 	if not (parsed is Dictionary):
 		return
 	var d := parsed as Dictionary
-	var a_lv := String(d.get("ambience_volume", "soft")).strip_edges().to_lower()
+	var a_lv := String(d.get("ambience_volume", "medium")).strip_edges().to_lower()
 	if bool(d.get("ambience_muted", false)):
 		a_lv = "off"
 	if a_lv in ["soft", "medium", "full", "off"]:
 		ambience_level = a_lv
-	var s_lv := String(d.get("sfx_volume", "soft")).strip_edges().to_lower()
+	var s_lv := String(d.get("sfx_volume", "medium")).strip_edges().to_lower()
 	if bool(d.get("sfx_muted", false)):
 		s_lv = "off"
 	if s_lv in ["soft", "medium", "full", "off"]:

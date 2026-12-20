@@ -15,9 +15,13 @@ const DEFAULT_KIND_ORDER: Array[String] = [
 	"axe",
 	"shovel",
 	"watering_can",
-	"slingshot",
 	"vault_pole",
 	"ladder",
+]
+
+const RETIRED_TOOL_IDS: Array[String] = [
+	"tool_slingshot",
+	"tool_golden_slingshot",
 ]
 
 var ring_slots: Array[String] = [] # 8 entries: item_id or ""
@@ -90,6 +94,8 @@ func bind_ring_slot(ring_idx: int, item_id: String, db: IsleContentDBScript) -> 
 	if item_id.is_empty():
 		ring_slots[ring_idx] = ""
 		return true
+	if RETIRED_TOOL_IDS.has(item_id):
+		return false
 	if db != null and String(db.get_item(item_id).get("category", "")) != "tool":
 		return false
 	# Remove duplicate binding on another slot so each tool appears once
@@ -191,7 +197,8 @@ func from_dict(d: Dictionary) -> void:
 	reset_fresh(0)
 	var arr := d.get("ring_slots", []) as Array
 	for i in range(mini(RING_SIZE, arr.size())):
-		ring_slots[i] = String(arr[i])
+		var rid := String(arr[i])
+		ring_slots[i] = "" if RETIRED_TOOL_IDS.has(rid) else rid
 
 
 func validate_state() -> Array[String]:

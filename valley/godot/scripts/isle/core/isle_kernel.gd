@@ -167,7 +167,11 @@ var _last_wake_pos: Vector3 = Vector3(-9999.0, 0.0, -9999.0)
 var _wake_step_side: float = 1.0
 var _wake_next_dist: float = 0.68
 var _wake_step_seq: int = 0
-var _balloon_whoosh_cd: float = 0.0
+var _fell_seq_active: bool = false
+var _fell_seq_pid: String = ""
+var _fell_seq_cell: Vector2i = Vector2i(-1, -1)
+var _fell_seq_timer: float = 0.0
+var _fell_seq_remaining_chops: int = 0
 var _indoor_seated: bool = false
 var _indoor_stand_pos: Vector3 = Vector3.ZERO
 var _indoor_seat_room: String = ""
@@ -605,10 +609,23 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		resident_gateway.start_listening_from_kernel(target_port)
 	if resident_ws_url.is_empty():
 		resident_ws_url = OS.get_environment("MAI_VALLEY_RESIDENT_WS").strip_edges()
-	if resident_ws_url.is_empty() and FileAccess.file_exists("user://audio_settings.json"):
+	if FileAccess.file_exists("user://audio_settings.json"):
 		var as_parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string("user://audio_settings.json"))
 		if as_parsed is Dictionary:
-			resident_ws_url = String((as_parsed as Dictionary).get("resident_ws_url", "")).strip_edges()
+			var as_d := as_parsed as Dictionary
+			if resident_ws_url.is_empty():
+				resident_ws_url = String(as_d.get("resident_ws_url", "")).strip_edges()
+			ValleyPocketUiTheme.ensure_audio_buses()
+			var amb_m_b := bool(as_d.get("ambience_muted", false))
+			var sfx_m_b := bool(as_d.get("sfx_muted", false))
+			var amb_lv_b := "off" if amb_m_b else String(as_d.get("ambience_volume", "medium")).strip_edges().to_lower()
+			var sfx_lv_b := "off" if sfx_m_b else String(as_d.get("sfx_volume", "medium")).strip_edges().to_lower()
+			ValleyPocketUiTheme.sfx_muted = sfx_m_b or (sfx_lv_b == "off")
+			ValleyPocketUiTheme.apply_bus_volume_levels(amb_lv_b, sfx_lv_b)
+			if game != null and game.get("nature") != null:
+				game.get("nature").set("muted", amb_m_b or (amb_lv_b == "off"))
+	if sky_gifts != null:
+		sky_gifts.balloon_active = false
 	if not resident_ws_url.is_empty():
 		resident_gateway.connect_ws_relay(resident_ws_url)
 	if game != null and game.get("catalog") != null and game.get("catalog").has_method("prune_unused_glb_cache"):
@@ -756,6 +773,9 @@ var _fishing_quota_world_id: String = ""
 
 
 func _on_session_world_imported() -> void:
+	_cancel_fell_tree_sequence()
+	if sky_gifts != null:
+		sky_gifts.balloon_active = false
 	if fishing != null and session != null:
 		if _fishing_quota_world_id != session.world_id:
 			_fishing_quota_world_id = session.world_id
@@ -1556,7 +1576,7 @@ func _trigger_critter_refresh(force: bool = false) -> void:
 	if bugs != null:
 		bugs.refresh_nearby_bugs(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live)
 	if world_props != null:
-		world_props.sync_living_critters_and_sky(fishing, bugs, null if on_tour_r else sky_gifts, player_actor)
+		world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 
 
 func _active_outdoor_map() -> IsleTileMapScript:
@@ -1879,20 +1899,10 @@ func _building_world_aabb(amap: IsleTileMapScript, bx: int, bz: int, bw: int, bh
 
 func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScript, on_tour: bool, ground_cell: Vector2i) -> Dictionary:
 	## Exact 3D ray-vs-AABB closest-hit volume picker across ALL elevated outdoor interactables
-	## (NPCs, floating balloons, bugs, buildings, trees, rocks, furniture & ground props),
+	## (NPCs, bugs, buildings, trees, rocks, furniture & ground props),
 	## eliminating the -28.5 deg ground-projection offset!
 	var best: Dictionary = {}
 	var best_t := INF
-
-	# 1. Sky Balloon (actual floating orb in midair!)
-	if not on_tour and sky_gifts != null and sky_gifts.balloon_active:
-		var b_wx := IsleTileMapScript.ORIGIN_X + (sky_gifts.balloon_cell_f.x + 0.5) * IsleTileMapScript.TILE_SIZE_M
-		var b_wz := IsleTileMapScript.ORIGIN_Z + (sky_gifts.balloon_cell_f.y + 0.5) * IsleTileMapScript.TILE_SIZE_M
-		var b_wy := amap.world_surface_y(b_wx, b_wz)
-		var tb := _ray_aabb_t(ro, rd, AABB(Vector3(b_wx - 1.25, b_wy + 3.8, b_wz - 1.25), Vector3(2.5, 2.8, 2.5)))
-		if tb >= 0.0 and tb < best_t:
-			best_t = tb
-			best = {"type": "balloon"}
 
 	# 2. All Outdoor NPCs (full 2.82m upright chibi volume)
 	if world_props != null:
@@ -2152,7 +2162,7 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 	elif db.item_has_tag(fiid, "fridge"):
 		actions.append({"kind": "open_fridge", "label": "打开冰箱", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
 	elif not db.item_has_tag(fiid, "seat"):
-		actions.append({"kind": "indoor_furniture", "sub": "admire", "uid": f_uid, "item_id": fiid, "label": "查看·%s" % fname.substr(0, 3), "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
+		actions.append({"kind": "indoor_furniture", "sub": "admire", "uid": f_uid, "item_id": fiid, "label": "查看·%s" % fname, "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
 	if bool(interior_stage.current_spec.get("editable", false)):
 		actions.append({"kind": "open_decor_mode", "label": "布置房间", "icon": "house_edit", "immediate": true})
 		actions.append({"kind": "indoor_stow_uid", "uid": f_uid, "label": "收回", "icon": "package", "immediate": true})
@@ -2252,7 +2262,7 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 			var w_lbl := "浇水舒叶" if bool(fl_md.get("wilted", false)) else "浇水育花"
 			actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": w_lbl, "icon": "sparkle", "stand_pos": sp_fl, "face_pos": gpos})
 		actions.append({"kind": "toggle_ornamental", "cell": cell, "label": "取消观赏" if fl_orn else "设为观赏", "icon": "star", "stand_pos": sp_fl, "face_pos": gpos})
-		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": ("挖·%s" % fl_nm.substr(0, 3)) if has_sh_fl else "需铲子", "icon": "flower_bell" if fl_iid == "flower_lily_of_valley" else "leaf", "disabled": not has_sh_fl, "stand_pos": sp_fl, "face_pos": gpos})
+		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": ("挖·%s" % fl_nm) if has_sh_fl else "需铲子", "icon": "flower_bell" if fl_iid == "flower_lily_of_valley" else "leaf", "disabled": not has_sh_fl, "stand_pos": sp_fl, "face_pos": gpos})
 	elif gk == "crop":
 		var c_md: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
 		var c_stg := int(c_md.get("stage", 0))
@@ -2282,7 +2292,7 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 	elif gk == "ground_item" or gk == "shell" or gk == "lake_forage" or gk == "star_shard":
 		var nm := db.get_item_name(String(gp.get("item_id", "")))
 		var pick_pfx := "采" if gk == "lake_forage" else "拾"
-		actions.append({"kind": "pickup", "cell": cell, "label": "%s·%s" % [pick_pfx, nm.substr(0, 3)], "icon": "meteor" if gk == "star_shard" else ("leaf" if gk == "lake_forage" else "hand"), "stand_pos": gpos, "face_pos": gpos})
+		actions.append({"kind": "pickup", "cell": cell, "label": "%s·%s" % [pick_pfx, nm], "icon": "meteor" if gk == "star_shard" else ("leaf" if gk == "lake_forage" else "hand"), "stand_pos": gpos, "face_pos": gpos})
 	elif gk == "comm_part":
 		var has_sh_cp := _find_tool_slot_by_kind("shovel") >= 0
 		var adj_cp := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
@@ -2324,7 +2334,7 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 		if villagers.manager_only and h_vid == IsleVillagersScript.MANAGER_ID:
 			actions.append({"kind": "shop", "label": "进入：搭档小屋", "icon": "home", "stand_pos": v_door, "face_pos": v_face})
 			return actions
-		actions.append({"kind": "visit_villager_house", "npc_id": h_vid, "label": "进入：%s家" % db.get_npc_name(h_vid).substr(0, 2), "icon": "home", "stand_pos": v_door, "face_pos": v_face})
+		actions.append({"kind": "visit_villager_house", "npc_id": h_vid, "label": "进入：%s家" % db.get_npc_name(h_vid), "icon": "home", "stand_pos": v_door, "face_pos": v_face})
 		return actions
 	var brect := _outdoor_placement_rect(amap, bp)
 	if bk in ["furniture", "fence", "construction_site"]:
@@ -2388,9 +2398,23 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 			actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "挪动", "icon": "house_edit", "immediate": true})
 			actions.append({"kind": "outdoor_pickup_furniture", "pid": bpid, "cell": cell, "label": "收回口袋", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
 	elif bk == "rock":
-		var has_sh_or_ax := (_find_tool_slot_by_kind("shovel") >= 0 or _find_tool_slot_by_kind("axe") >= 0)
-		var req_t := "shovel" if _find_tool_slot_by_kind("shovel") >= 0 else "axe"
-		actions.append({"kind": "hit_rock", "pid": String(bp["id"]), "cell": cell, "require_tool": req_t, "label": ("碎石" if stamina.current > 0 else "敲矿") if has_sh_or_ax else "需铲/斧", "icon": "hammer", "disabled": not has_sh_or_ax, "stand_pos": sp_b, "face_pos": bpos})
+		var rpid_b := String(bp["id"])
+		var can_smash := stamina != null and stamina.current > 0
+		var rem_hits := rocks_dig.remaining_rock_hits(rpid_b) if rocks_dig != null else 8
+		if can_smash or rem_hits > 0:
+			var has_sh_r := _find_tool_slot_by_kind("shovel") >= 0
+			actions.append({
+				"kind": "hit_rock",
+				"pid": rpid_b,
+				"cell": cell,
+				"require_tool": "shovel",
+				"label": ("碎石" if can_smash else "敲矿") if has_sh_r else "需铲子",
+				"icon": "shovel_build",
+				"disabled": not has_sh_r,
+				"disabled_toast": "需要铲子才能敲矿",
+				"stand_pos": sp_b,
+				"face_pos": bpos,
+			})
 	elif bk == "stump":
 		var has_ax_st := _find_tool_slot_by_kind("axe") >= 0
 		var has_sh2 := _find_tool_slot_by_kind("shovel") >= 0
@@ -2704,27 +2728,6 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 				actions.append({"kind": "enter_tailor_shop", "label": "进入：云锦衣坊" if open_t else "衣坊已打烊", "icon": "scissors", "disabled": not open_t, "stand_pos": stand_t, "face_pos": face_t})
 				return actions
 
-		# 5b. Active Sky Balloon (clicking balloon orb in midair OR its ground shadow!)
-		if sky_gifts != null and sky_gifts.balloon_active:
-			var b_wx := IsleTileMapScript.ORIGIN_X + (sky_gifts.balloon_cell_f.x + 0.5) * IsleTileMapScript.TILE_SIZE_M
-			var b_wz := IsleTileMapScript.ORIGIN_Z + (sky_gifts.balloon_cell_f.y + 0.5) * IsleTileMapScript.TILE_SIZE_M
-			if vol_type == "balloon" or (vol_type.is_empty() and Vector2(b_wx - wp.x, b_wz - wp.z).length() <= 2.6):
-				var has_sl := _find_tool_slot_by_kind("slingshot") >= 0
-				var b_cell := Vector2i(int(round(sky_gifts.balloon_cell_f.x)), int(round(sky_gifts.balloon_cell_f.y)))
-				var stand_bl := amap.cell_center_world(b_cell.x, b_cell.y) if amap.get_walkable_land(b_cell.x, b_cell.y) else player_actor.current_anchor_pos
-				var dist_bl := Vector2(b_wx - player_actor.current_anchor_pos.x, b_wz - player_actor.current_anchor_pos.z).length()
-				actions.append({
-					"kind": "shoot_balloon",
-					"require_tool": "slingshot",
-					"label": "弹弓击落" if has_sl else "需弹弓",
-					"icon": "sparkle",
-					"disabled": not has_sl,
-					"immediate": dist_bl <= 12.5,
-					"stand_pos": stand_bl,
-					"face_pos": Vector3(b_wx, stand_bl.y, b_wz),
-				})
-				return actions
-
 	# 5c. Waterfront Travel Craft (Island Seaplane / Lake Ferry Boat -> Depart to Material Island / future social travel!)
 	if vol_type == "airport_craft" and (on_tour or onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE):
 		var craft_pos: Vector3 = vol_hit.get("pos", amap.cell_center_world(amap.get_airport_tile().x, amap.get_airport_tile().y)) as Vector3
@@ -2887,6 +2890,7 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 
 
 func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
+	_cancel_fell_tree_sequence()
 	if is_building_place_mode():
 		if bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
 			_update_building_place_hover(hit["cell"] as Vector2i)
@@ -3532,6 +3536,7 @@ func _process(delta: float) -> void:
 		if ui_root.hud != null:
 			ui_root.hud.is_raining = is_currently_raining()
 		if interior_stage != null and interior_stage.is_active:
+			_cancel_fell_tree_sequence()
 			if player_controller != null:
 				player_controller.rod_hold_enabled = false
 			if _fish_charge_active:
@@ -3617,22 +3622,14 @@ func _process(delta: float) -> void:
 			_tick_m6_outdoor_runtime(delta, pc, on_tour_live)
 			_tick_m7_outdoor_runtime(pc, on_tour_live)
 			_tick_m8_seasonal_runtime(delta, on_tour_live)
-			if not on_tour_live and sky_gifts != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
-				sky_gifts.tick_balloon(delta, clock.get_local_unix_sec(), session.world_seed, tile_map, int(dt_live.get("hour", 10)))
-				if sky_gifts.balloon_active:
-					_balloon_whoosh_cd = maxf(0.0, _balloon_whoosh_cd - delta)
-					var bwx := IsleTileMapScript.ORIGIN_X + (sky_gifts.balloon_cell_f.x + 0.5) * IsleTileMapScript.TILE_SIZE_M
-					var bwz := IsleTileMapScript.ORIGIN_Z + (sky_gifts.balloon_cell_f.y + 0.5) * IsleTileMapScript.TILE_SIZE_M
-					if _balloon_whoosh_cd <= 0.0 and Vector2(bwx - player_actor.current_anchor_pos.x, bwz - player_actor.current_anchor_pos.z).length() <= 14.0:
-						_balloon_whoosh_cd = 4.2
-						_play_world_foley("tree_rustle")
+			_tick_fell_tree_sequence(delta)
 			_critter_refresh_acc += delta
 			# Calm, unhurried critter replenishment cadence (18s steady trickle; acre transitions handle gentle relocation)
 			if _critter_refresh_acc >= 18.0:
 				_critter_refresh_acc = 0.0
 				_trigger_critter_refresh(true)
 			if world_props != null:
-				world_props.sync_living_critters_and_sky(fishing, bugs, null if on_tour_live else sky_gifts, player_actor)
+				world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 			if autonomy != null and (mystery_tour == null or not mystery_tour.is_active) and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
 				var cat_aut: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 				autonomy.tick(delta, villagers, world_props, tile_map, int(dt_live.get("hour", 10)), clock.get_current_day_key(), session.world_seed, tile_nav, player_actor, db, cat_aut)
@@ -3811,14 +3808,6 @@ func _update_context_prompt(pc: Vector2i) -> void:
 	if _active_meteor_idx >= 0 and eq.is_empty() and not on_tour:
 		var w_act := {"kind": "wish_meteor", "label": "空手许愿", "icon": "meteor", "direct_context": true}
 		entries.append(_make_nearby_entry("meteor", "许愿", [w_act], 0.0, 4, "meteor", "空手许愿", {"kind": "wish_meteor"}))
-
-	# 0b. Balloon overhead with Slingshot equipped (Home Island ONLY!)
-	if not on_tour and eq_kind == "slingshot" and sky_gifts != null and sky_gifts.balloon_active:
-		var bc := Vector2i(int(round(sky_gifts.balloon_cell_f.x)), int(round(sky_gifts.balloon_cell_f.y)))
-		var db_bl := Vector2(float(bc.x - pc.x), float(bc.y - pc.y)).length()
-		if db_bl <= 6.5:
-			var bl_act := {"kind": "shoot_balloon", "label": "弹弓击落气球", "icon": "sparkle", "direct_context": true}
-			entries.append(_make_nearby_entry("balloon", "气球", [bl_act], db_bl, 5, "sparkle", "弹弓击落气球", {"kind": "shoot_balloon"}))
 
 	# 1. ALL Nearby NPCs (within 3.15m)
 	if world_props != null and amap != null:
@@ -4000,7 +3989,7 @@ func _update_context_prompt(pc: Vector2i) -> void:
 				var obj_nm := ""
 				var prio := 30
 				if bk == "villager_house":
-					obj_nm = "%s家" % db.get_npc_name(String(bp.get("npc_id", ""))).substr(0, 2)
+					obj_nm = "%s家" % db.get_npc_name(String(bp.get("npc_id", "")))
 					prio = 20
 				elif bk == "construction_site":
 					obj_nm = "施工牌"
@@ -4127,9 +4116,6 @@ func _update_context_prompt(pc: Vector2i) -> void:
 			var hh_lbl := String(HANDHELD_ACTIONS[prop])
 			var hh_a := {"kind": "use_handheld", "prop": prop, "label": hh_lbl, "icon": "sparkle", "direct_context": true}
 			entries.append(_make_nearby_entry("handheld:%s" % prop, hh_lbl, [hh_a], 0.0, 66, "sparkle", hh_lbl, hh_a))
-		elif eq_kind == "slingshot":
-			var sl_a := {"kind": "aim_slingshot", "label": "向上弹射", "icon": "sparkle", "direct_context": true}
-			entries.append(_make_nearby_entry("tool_slingshot", "向上弹射", [sl_a], 0.0, 66, "sparkle", "向上弹射", sl_a))
 		elif eq_kind == "watering_can" and amap.in_bounds(pc.x + fdir.x, pc.y + fdir.y):
 			var wc_a := {"kind": "water_cell", "cell": pc + fdir, "label": "浇水", "icon": "sparkle", "direct_context": true}
 			entries.append(_make_nearby_entry("tool_water", "浇水", [wc_a], 0.0, 66, "sparkle", "浇水", wc_a))
@@ -4148,14 +4134,12 @@ func _on_world_interact() -> void:
 	var k := String(_last_context_target.get("kind", ""))
 	var pc := get_player_cell()
 	var fdir := _get_facing_cell_dir()
-	if k == "use_handheld" or k == "aim_slingshot":
+	if k == "use_handheld":
 		var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
 		var prop := player_actor.equipped_prop_id
 		if prop != IsleItemModelForgeScript.resolve_handheld_prop_id(eq.get("item_id", ""), db):
 			return
-		if k == "aim_slingshot" and eq.get("tool_kind") == "slingshot":
-			player_actor.play_tool_action("shoot_slingshot")
-		elif HANDHELD_ACTIONS.has(prop) and prop == _last_context_target.get("prop"):
+		if HANDHELD_ACTIONS.has(prop) and prop == _last_context_target.get("prop"):
 			player_actor.play_tool_action(prop)
 			if prop == "star_wand":
 				open_home_wardrobe()
@@ -4343,8 +4327,7 @@ func _on_world_interact() -> void:
 			_play_world_foley("water_plop")
 			player_actor.set_fishing_motion_phase("escaped" if r_res.get("escaped", false) else "ended")
 		if world_props != null:
-			var on_t_rf := (mystery_tour != null and mystery_tour.is_active)
-			world_props.sync_living_critters_and_sky(fishing, bugs, null if on_t_rf else sky_gifts, player_actor)
+			world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 	elif k == "swing_net":
 		player_actor.play_tool_action(k)
 		_play_world_foley("tool_whoosh")
@@ -4403,27 +4386,6 @@ func _on_world_interact() -> void:
 			ValleyPocketUiTheme.play_sfx("press", self)
 			if bool(b_res.get("provoked_tarantula", false)):
 				player_actor.show_pixel_bubble("alert", "", 1.4)
-	elif k == "shoot_balloon":
-		if mystery_tour != null and mystery_tour.is_active:
-			return
-		var b_sky_pos := Vector3(
-			IsleTileMapScript.ORIGIN_X + (sky_gifts.balloon_cell_f.x + 0.5) * IsleTileMapScript.TILE_SIZE_M,
-			tile_map.world_surface_y(player_actor.current_anchor_pos.x, player_actor.current_anchor_pos.z) + 4.8,
-			IsleTileMapScript.ORIGIN_Z + (sky_gifts.balloon_cell_f.y + 0.5) * IsleTileMapScript.TILE_SIZE_M
-		)
-		player_actor.play_tool_action(k, b_sky_pos)
-		var s_res := session.commit_op("player", "shoot_balloon", func() -> Dictionary:
-			return sky_gifts.shoot_balloon(pc, pockets, tile_map, trees, db, nook_miles, session.world_seed)
-		)
-		if bool(s_res.get("ok", false)):
-			ValleyPocketUiTheme.play_sfx("success", self)
-			if bool(s_res.get("splashed", false)):
-				_play_world_foley("water_plop")
-			else:
-				var dc_b: Vector2i = s_res.get("drop_cell", pc) as Vector2i
-				world_props.spawn_drop_arc(b_sky_pos, tile_map.cell_center_world(dc_b.x, dc_b.y) + Vector3(0.0, 0.2, 0.0), "balloon_present")
-			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
-			ui_root.refresh_all_views()
 	elif k == "pickup_bottle":
 		var bpid := String(_last_context_target["pid"])
 		var amap_b := _active_outdoor_map()
@@ -4445,13 +4407,13 @@ func _on_world_interact() -> void:
 		var rpid := String(_last_context_target["pid"])
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
 		var amap_r := _active_outdoor_map()
-		player_actor.play_tool_action(k, amap_r.cell_center_world(cc.x, cc.y))
 		var h_res := session.commit_op("player", "hit_rock", func() -> Dictionary:
 			return rocks_dig.hit_rock(rpid, amap_r, pockets, stamina, trees, wallet, db, nook_miles, Time.get_ticks_msec(), session.world_seed)
 		, "", {}, true)
 		if bool(h_res.get("ok", false)) and not bool(h_res.get("expired", false)):
+			player_actor.play_tool_action(k, amap_r.cell_center_world(cc.x, cc.y))
 			_play_world_foley("wood_tap")
-			var rock_w := tile_map.cell_center_world(cc.x, cc.y)
+			var rock_w := amap_r.cell_center_world(cc.x, cc.y)
 			if world_props != null:
 				world_props.spawn_action_puff(rock_w + Vector3(0.0, 0.45, 0.0), "spark")
 			var dc_r: Vector2i = h_res.get("drop_cell", Vector2i(-1, -1)) as Vector2i
@@ -4466,10 +4428,23 @@ func _on_world_interact() -> void:
 				_apply_rock_knockback(cc)
 				if dc_r.x >= 0 and world_props != null:
 					var drop_iid := "bells_bag_1000" if bool(h_res.get("is_money_rock", false)) else String(h_res.get("item_id", "stone"))
-					world_props.spawn_drop_arc(rock_w + Vector3(0.0, 0.75, 0.0), tile_map.cell_center_world(dc_r.x, dc_r.y) + Vector3(0.0, 0.2, 0.0), drop_iid)
+					world_props.spawn_drop_arc(rock_w + Vector3(0.0, 0.75, 0.0), amap_r.cell_center_world(dc_r.x, dc_r.y) + Vector3(0.0, 0.2, 0.0), drop_iid)
 				if bool(h_res.get("is_money_rock", false)):
 					ValleyPocketUiTheme.play_sfx("confirm", self)
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
+			ui_root.refresh_all_views()
+		else:
+			ValleyPocketUiTheme.play_sfx("deny", self)
+			var h_reason := String(h_res.get("reason", ""))
+			if h_reason == "need_shovel":
+				ui_root.show_toast("需要铲子才能敲矿")
+			elif h_reason == "rock_exhausted" or h_reason == "combo_window_expired" or bool(h_res.get("expired", false)):
+				ui_root.show_toast("这块石头今天已经敲完了")
+			elif h_reason == "surrounding_blocked":
+				ui_root.show_toast("石头周围没有空位")
+			elif h_reason == "wallet_and_abd_full":
+				ui_root.show_toast("钱包和存款已满")
+			_update_context_prompt(pc)
 			ui_root.refresh_all_views()
 	elif k == "shovel_cell":
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
@@ -4508,47 +4483,31 @@ func _on_world_interact() -> void:
 		if bool(ch_res.get("ok", false)):
 			_play_world_foley("wood_tap")
 			var tw_p := amap_ch.cell_center_world(cc.x, cc.y)
-			if bool(ch_res.get("felled", false)):
+			var felled_now := bool(ch_res.get("felled", false))
+			if felled_now:
 				_play_world_foley("tree_rustle")
 				if trees != null:
 					trees.tree_shake_counts.erase(tpid)
+				if world_props != null:
+					world_props.play_tree_fall(tpid, _compute_tree_fall_dir_xz(tw_p))
 			else:
 				world_props.play_tree_shake(tpid)
 			world_props.spawn_action_puff(tw_p + Vector3(0.0, 0.65, 0.0), "wood")
 			var w_iid := String(ch_res.get("wood_id", ""))
+			var w_list: Array = []
 			if not w_iid.is_empty():
-				var d_cell: Vector2i = ch_res.get("drop_cell", Vector2i(-1, -1)) as Vector2i
-				var drop_to := amap_ch.cell_center_world(d_cell.x, d_cell.y) + Vector3(0.0, 0.25, 0.0) if d_cell.x >= 0 else (tw_p + Vector3(0.85, 0.25, 0.55))
-				world_props.spawn_drop_arc(tw_p + Vector3(0.0, 1.4, 0.0), drop_to, w_iid)
+				w_list.append({"item_id": w_iid, "cell": ch_res.get("drop_cell", Vector2i(-1, -1))})
+			_spawn_tree_drop_arcs(amap_ch, tw_p, w_list, ch_res.get("dropped_fruits", []) as Array)
 			_sync_player_handheld_prop()
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
-			if bool(ch_res.get("felled", false)):
+			if felled_now:
 				_sync_world_visual_hooks()
 			ui_root.refresh_all_views()
 	elif k == "fell_tree":
 		var tpid_f := String(_last_context_target["pid"])
 		var cc_f: Vector2i = _last_context_target["cell"] as Vector2i
 		var amap_f := _active_outdoor_map()
-		player_actor.play_tool_action(k, amap_f.cell_center_world(cc_f.x, cc_f.y))
-		var fl_res := session.commit_op("player", "fell_tree", func() -> Dictionary:
-			return rocks_dig.fell_tree(tpid_f, amap_f, pockets, trees, db, nook_miles, session.world_seed, clock.get_current_day_key())
-		, "", {}, true)
-		if bool(fl_res.get("ok", false)):
-			_play_world_foley("wood_tap")
-			_play_world_foley("tree_rustle")
-			if trees != null:
-				trees.tree_shake_counts.erase(tpid_f)
-			var tw_f := amap_f.cell_center_world(cc_f.x, cc_f.y)
-			world_props.spawn_action_puff(tw_f + Vector3(0.0, 0.72, 0.0), "wood")
-			var fw_iid := String(fl_res.get("wood_id", ""))
-			if not fw_iid.is_empty():
-				var fd_cell: Vector2i = fl_res.get("drop_cell", Vector2i(-1, -1)) as Vector2i
-				var fdrop_to := amap_f.cell_center_world(fd_cell.x, fd_cell.y) + Vector3(0.0, 0.25, 0.0) if fd_cell.x >= 0 else (tw_f + Vector3(0.85, 0.25, 0.55))
-				world_props.spawn_drop_arc(tw_f + Vector3(0.0, 1.4, 0.0), fdrop_to, fw_iid)
-			_sync_player_handheld_prop()
-			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc_f.x, cc_f.y), 1, true)
-			_sync_world_visual_hooks()
-			ui_root.refresh_all_views()
+		_start_fell_tree_sequence(tpid_f, cc_f, amap_f)
 	elif k == "chop_stump":
 		var spid_c := String(_last_context_target["pid"])
 		var cc_s: Vector2i = _last_context_target["cell"] as Vector2i
@@ -7658,6 +7617,166 @@ func _find_first_bells_bag_slot() -> int:
 
 func pc_b_fallback() -> Vector2i:
 	return get_player_cell()
+
+
+func _cancel_fell_tree_sequence() -> void:
+	_fell_seq_active = false
+	_fell_seq_pid = ""
+	_fell_seq_cell = Vector2i(-1, -1)
+	_fell_seq_timer = 0.0
+	_fell_seq_remaining_chops = 0
+
+
+func _compute_tree_fall_dir_xz(tree_world: Vector3) -> Vector2:
+	if player_actor == null:
+		return Vector2(1.0, 0.18).normalized()
+	var away := Vector2(tree_world.x - player_actor.current_anchor_pos.x, tree_world.z - player_actor.current_anchor_pos.z)
+	if away.length_squared() < 0.01:
+		return Vector2(1.0, 0.18).normalized()
+	away = away.normalized()
+	# Slight sideways bias so the falling trunk reads cleanly in isometric view and never clips into the player
+	var side := Vector2(-away.y, away.x) * (0.45 if away.x >= 0.0 else -0.45)
+	return (away + side).normalized()
+
+
+func _spawn_tree_drop_arcs(amap_t: IsleTileMapScript, tree_w: Vector3, wood_list: Array, fruit_list: Array) -> void:
+	if world_props == null or amap_t == null:
+		return
+	for w_v in wood_list:
+		if not (w_v is Dictionary):
+			continue
+		var wd := w_v as Dictionary
+		var w_iid := String(wd.get("item_id", ""))
+		if w_iid.is_empty():
+			continue
+		var wc: Vector2i = wd.get("cell", Vector2i(-1, -1)) as Vector2i
+		var dst := amap_t.cell_center_world(wc.x, wc.y) + Vector3(0.0, 0.25, 0.0) if wc.x >= 0 else (tree_w + Vector3(0.85, 0.25, 0.55))
+		world_props.spawn_drop_arc(tree_w + Vector3(0.0, 1.4, 0.0), dst, w_iid)
+	var has_fruit := false
+	for f_v in fruit_list:
+		if not (f_v is Dictionary):
+			continue
+		var fd := f_v as Dictionary
+		var f_iid := String(fd.get("item_id", ""))
+		if f_iid.is_empty():
+			continue
+		has_fruit = true
+		var fc: Vector2i = fd.get("cell", Vector2i(-1, -1)) as Vector2i
+		var fdst := amap_t.cell_center_world(fc.x, fc.y) + Vector3(0.0, 0.25, 0.0) if fc.x >= 0 else (tree_w + Vector3(-0.75, 0.25, 0.65))
+		world_props.spawn_drop_arc(tree_w + Vector3(0.0, 2.35, 0.0), fdst, f_iid)
+	if has_fruit:
+		_play_world_foley("apple_drop")
+
+
+func _start_fell_tree_sequence(tpid: String, cc: Vector2i, amap: IsleTileMapScript) -> void:
+	_cancel_fell_tree_sequence()
+	if amap == null or not amap.placements.has(tpid):
+		return
+	var chops_done := int(rocks_dig.tree_chops_today.get(tpid, 0)) if rocks_dig != null else 0
+	var total_swings := maxi(1, 3 - chops_done)
+	if total_swings <= 1:
+		_execute_fell_tree_final_swing(tpid, cc, amap)
+		return
+	if _execute_fell_tree_mid_swing(tpid, cc, amap):
+		_fell_seq_active = true
+		_fell_seq_pid = tpid
+		_fell_seq_cell = cc
+		_fell_seq_remaining_chops = total_swings - 1
+		_fell_seq_timer = 0.44
+
+
+func _execute_fell_tree_mid_swing(tpid: String, cc: Vector2i, amap: IsleTileMapScript) -> bool:
+	if amap == null or not amap.placements.has(tpid):
+		return false
+	if not _auto_equip_tool_kind("axe"):
+		return false
+	var tw_p := amap.cell_center_world(cc.x, cc.y)
+	player_actor.play_tool_action("chop_tree", tw_p)
+	var ch_res := session.commit_op("player", "chop_tree", func() -> Dictionary:
+		return rocks_dig.chop_tree(tpid, amap, pockets, trees, db, nook_miles, session.world_seed, clock.get_current_day_key())
+	, "", {}, true)
+	if not bool(ch_res.get("ok", false)):
+		return false
+	_play_world_foley("wood_tap")
+	var felled_now := bool(ch_res.get("felled", false))
+	if felled_now:
+		_play_world_foley("tree_rustle")
+		if trees != null:
+			trees.tree_shake_counts.erase(tpid)
+		if world_props != null:
+			world_props.play_tree_fall(tpid, _compute_tree_fall_dir_xz(tw_p))
+	elif world_props != null:
+		world_props.play_tree_shake(tpid)
+	if world_props != null:
+		world_props.spawn_action_puff(tw_p + Vector3(0.0, 0.65, 0.0), "wood")
+	var w_iid := String(ch_res.get("wood_id", ""))
+	var w_list: Array = []
+	if not w_iid.is_empty():
+		w_list.append({"item_id": w_iid, "cell": ch_res.get("drop_cell", Vector2i(-1, -1))})
+	_spawn_tree_drop_arcs(amap, tw_p, w_list, ch_res.get("dropped_fruits", []) as Array)
+	_sync_player_handheld_prop()
+	if world_props != null:
+		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
+	if felled_now:
+		_sync_world_visual_hooks()
+	ui_root.refresh_all_views()
+	return not felled_now
+
+
+func _execute_fell_tree_final_swing(tpid: String, cc: Vector2i, amap: IsleTileMapScript) -> void:
+	if amap == null or not amap.placements.has(tpid):
+		return
+	if not _auto_equip_tool_kind("axe"):
+		return
+	var tw_f := amap.cell_center_world(cc.x, cc.y)
+	player_actor.play_tool_action("fell_tree", tw_f)
+	var fl_res := session.commit_op("player", "fell_tree", func() -> Dictionary:
+		return rocks_dig.fell_tree(tpid, amap, pockets, trees, db, nook_miles, session.world_seed, clock.get_current_day_key(), true)
+	, "", {}, true)
+	if bool(fl_res.get("ok", false)):
+		_play_world_foley("wood_tap")
+		_play_world_foley("tree_rustle")
+		if trees != null:
+			trees.tree_shake_counts.erase(tpid)
+		if world_props != null:
+			world_props.play_tree_fall(tpid, _compute_tree_fall_dir_xz(tw_f))
+			world_props.spawn_action_puff(tw_f + Vector3(0.0, 0.72, 0.0), "wood")
+		_spawn_tree_drop_arcs(amap, tw_f, fl_res.get("dropped_woods", []) as Array, fl_res.get("dropped_fruits", []) as Array)
+		_sync_player_handheld_prop()
+		if world_props != null:
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
+		_sync_world_visual_hooks()
+		ui_root.refresh_all_views()
+
+
+func _tick_fell_tree_sequence(delta: float) -> void:
+	if not _fell_seq_active:
+		return
+	var amap := _active_outdoor_map()
+	if amap == null or player_actor == null or not amap.placements.has(_fell_seq_pid):
+		_cancel_fell_tree_sequence()
+		return
+	if (player_controller != null and player_controller.is_moving()) or _is_player_resting() or (swim_state != null and swim_state.is_in_water()) or (ui_root != null and ui_root.is_input_blocked()):
+		_cancel_fell_tree_sequence()
+		return
+	var tp := amap.placements[_fell_seq_pid] as Dictionary
+	if not IsleTreesScript.is_tree_kind(String(tp.get("kind", ""))):
+		_cancel_fell_tree_sequence()
+		return
+	_fell_seq_timer -= delta
+	if _fell_seq_timer > 0.0:
+		return
+	var tpid := _fell_seq_pid
+	var cc := _fell_seq_cell
+	if _fell_seq_remaining_chops > 1:
+		_fell_seq_remaining_chops -= 1
+		if _execute_fell_tree_mid_swing(tpid, cc, amap):
+			_fell_seq_timer = 0.44
+		else:
+			_cancel_fell_tree_sequence()
+	else:
+		_cancel_fell_tree_sequence()
+		_execute_fell_tree_final_swing(tpid, cc, amap)
 
 
 func _apply_rock_knockback(rock_cell: Vector2i) -> bool:

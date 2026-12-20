@@ -293,7 +293,7 @@ func _layout_bouncy_pills(vs: Vector2) -> void:
 	for act in _actions:
 		var lbl := String(act.get("label", "前往"))
 		var tw := M.measure_text_px(lbl, 12)
-		var cap := 148.0 if is_tiny else 168.0
+		var cap := 180.0 if is_tiny else 224.0
 		var pw := roundf(clampf(tw + 32.0, 62.0 if is_tiny else 68.0, cap))
 		widths.append(pw)
 
@@ -488,9 +488,11 @@ func _draw() -> void:
 	if not is_open and not _hover_text.is_empty():
 		var tw := _hover_text_w if _hover_text_w > 0.0 else M.measure_text_px(_hover_text, 12)
 		var has_ic := not _hover_icon.is_empty()
-		var pw := roundf(tw + (30.0 if has_ic else 16.0))
-		var ph := 22.0
+		var pad_extra := 30.0 if has_ic else 16.0
 		var vs := size
+		var max_pw := maxf(80.0, vs.x - 16.0)
+		var pw := roundf(minf(max_pw, tw + pad_extra))
+		var ph := 22.0
 		var hx := roundf(clampf(_hover_pos.x - pw * 0.5, 8.0, maxf(8.0, vs.x - pw - 8.0)))
 		var hy := roundf(clampf(_hover_pos.y - 30.0, 8.0, maxf(8.0, vs.y - ph - 8.0)))
 		var hr := Rect2(hx, hy, pw, ph)
@@ -502,7 +504,8 @@ func _draw() -> void:
 			if ic != null:
 				draw_texture_rect(ic, Rect2(hx + 6.0, hy + 5.0, 12.0, 12.0), false)
 			tx = hx + 22.0
-		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(hy, ph, 12)), _hover_text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
+		var disp_hover := M.fit_text_px(_hover_text, maxf(24.0, pw - pad_extra + 2.0), 12)
+		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(hy, ph, 12)), disp_hover, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
 		return
 
 	if not is_open or _actions.is_empty():

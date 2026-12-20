@@ -905,7 +905,7 @@ func targets(k: Node, limit := 10) -> Array:
 		var ready := Gathering.tool_slot(k, task) >= 0
 		for target in group.slice(0, 2):
 			target.tool_ready = ready
-			target.requires = "shovel_or_axe" if task == "hit_rock" else "non_felling_axe"
+			target.requires = "shovel" if task == "hit_rock" else "non_felling_axe"
 			nearby.append(target)
 	candidates.sort_custom(func(a, b): return a.rank < b.rank)
 	return (candidates.slice(0, maxi(1, limit - nearby.size())) + nearby).slice(0, limit)
@@ -1261,6 +1261,5 @@ func _tick_cast(k: Node, delta: float) -> void:
 		k.player_actor.set_fishing_motion_phase("landed", result.catch_pos)
 		k.player_actor.trigger_greet_hop()
 		if k.world_props != null:
-			var on_t_fl: bool = k.mystery_tour != null and bool(k.mystery_tour.is_active)
-			k.world_props.sync_living_critters_and_sky(k.fishing, k.bugs, null if on_t_fl else k.sky_gifts, k.player_actor)
+			k.world_props.sync_living_critters_and_sky(k.fishing, k.bugs, null, k.player_actor)
 		k.ui_root.refresh_all_views()

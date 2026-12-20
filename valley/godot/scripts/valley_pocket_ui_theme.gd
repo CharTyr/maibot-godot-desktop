@@ -1888,8 +1888,8 @@ static var _last_ui_sfx_ms: int = 0
 static var _last_ui_sfx_kind: String = ""
 static var _last_ui_sfx_player: AudioStreamPlayer = null
 static var sfx_muted: bool = false
-static var sfx_volume_level: String = "soft" # "off" | "soft" | "medium" | "full"
-static var ambience_volume_level: String = "soft" # "off" | "soft" | "medium" | "full"
+static var sfx_volume_level: String = "medium" # "off" | "soft" | "medium" | "full"
+static var ambience_volume_level: String = "medium" # "off" | "soft" | "medium" | "full"
 static var _audio_buses_ready: bool = false
 static var _ambience_lpf_fx: AudioEffectLowPassFilter = null
 
@@ -1938,19 +1938,19 @@ static func set_ambience_indoor_filter(is_indoor: bool) -> void:
 
 
 static func apply_bus_volume_levels(amb_level: String, sfx_level: String) -> void:
-	ambience_volume_level = amb_level if amb_level in ["off", "soft", "medium", "full"] else "soft"
-	sfx_volume_level = sfx_level if sfx_level in ["off", "soft", "medium", "full"] else "soft"
+	ambience_volume_level = amb_level if amb_level in ["off", "soft", "medium", "full"] else "medium"
+	sfx_volume_level = sfx_level if sfx_level in ["off", "soft", "medium", "full"] else "medium"
 	var amb_idx: int = AudioServer.get_bus_index("Ambience")
 	if amb_idx >= 0:
 		var amb_off: bool = (ambience_volume_level == "off")
 		AudioServer.set_bus_mute(amb_idx, amb_off)
-		var amb_db: float = -11.0 if ambience_volume_level == "soft" else (-6.5 if ambience_volume_level == "medium" else -2.5)
+		var amb_db: float = -4.0 if ambience_volume_level == "soft" else (1.5 if ambience_volume_level == "medium" else 6.0)
 		AudioServer.set_bus_volume_db(amb_idx, amb_db)
 	var sfx_idx: int = AudioServer.get_bus_index("SFX")
 	if sfx_idx >= 0:
 		var s_off: bool = (sfx_volume_level == "off") or sfx_muted
 		AudioServer.set_bus_mute(sfx_idx, s_off)
-		var sfx_db: float = -2.5 if sfx_volume_level == "soft" else (1.5 if sfx_volume_level == "medium" else 4.5)
+		var sfx_db: float = -5.0 if sfx_volume_level == "soft" else (0.0 if sfx_volume_level == "medium" else 4.5)
 		AudioServer.set_bus_volume_db(sfx_idx, sfx_db)
 
 
@@ -2192,7 +2192,7 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 			var pl := AudioStreamPlayer.new()
 			pl.name = "PocketUiSfx_%d" % idx
 			pl.bus = "SFX"
-			pl.volume_db = -22.5
+			pl.volume_db = -12.0
 			root_vp.add_child(pl)
 			_sfx_players.append(pl)
 
@@ -2205,26 +2205,26 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 		player.pitch_scale = float(blip_pitches[_sfx_ring_idx % blip_pitches.size()])
 	else:
 		player.pitch_scale = 1.0
-	var target_db := -23.0
+	var target_db := -12.0
 	match kind:
 		"bite":
-			target_db = -19.0
+			target_db = -8.5
 		"shutter":
-			target_db = -20.5
+			target_db = -9.5
 		"success", "coin", "fanfare":
-			target_db = -21.5
+			target_db = -10.5
 		"confirm":
-			target_db = -22.0
+			target_db = -11.0
 		"deny":
-			target_db = -22.5
+			target_db = -11.5
 		"blip":
-			target_db = -26.0
+			target_db = -15.0
 		"select":
-			target_db = -24.5
+			target_db = -13.5
 		"close", "drawer", "open", "cancel":
-			target_db = -24.0
+			target_db = -13.0
 		_:
-			target_db = -23.0
+			target_db = -12.0
 	player.volume_db = target_db
 	player.play()
 	_last_ui_sfx_ms = now_ms

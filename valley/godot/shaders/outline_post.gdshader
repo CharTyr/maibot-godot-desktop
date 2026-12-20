@@ -256,7 +256,7 @@ void fragment() {
 		int t_bg_cards = int(dl - dc > eff_depth_threshold) + int(dr - dc > eff_depth_threshold)
 			+ int(du - dc > eff_depth_threshold) + int(dd - dc > eff_depth_threshold);
 		bool t_xray_skip = has_xray && (t_bg_cards >= 3 || is_world_pos_in_xray_occluder_zone((INV_VIEW_MATRIX * vec4(p_tc, 1.0)).xyz));
-		if (!t_xray_skip && dc < 180.0) {
+		if (!t_xray_skip && dc < 280.0) {
 			vec3 nt = reconstruct_view_normal(p_tc, p_tl, p_tr, p_tu, p_td);
 			bool t_thin = ((dl - dc > eff_depth_threshold) && (dr - dc > eff_depth_threshold))
 				|| ((du - dc > eff_depth_threshold) && (dd - dc > eff_depth_threshold));
@@ -313,7 +313,7 @@ void fragment() {
 	float z_d2 = -p_d2.z;
 
 	bool has_border_fade = (border_woods_fade.w > 0.005) && (indoor_mix < 0.5);
-	bool need_world_c = has_xray || (((mist_far_strength > 0.002 || mist_basin_strength > 0.002) || has_border_fade) && z_c < 175.0);
+	bool need_world_c = has_xray || (((mist_far_strength > 0.002 || mist_basin_strength > 0.002) || has_border_fade) && z_c < 280.0);
 	vec3 world_c = need_world_c ? (INV_VIEW_MATRIX * vec4(p_c, 1.0)).xyz : vec3(0.0);
 
 	// Subtle impassable deep-woods outline softening (strictly crisp pixel art — NO blur, NO bright white fog!)
@@ -399,7 +399,7 @@ void fragment() {
 		}
 	}
 
-	if ((mist_far_strength > 0.002 || mist_basin_strength > 0.002) && z_c < 175.0) {
+	if ((mist_far_strength > 0.002 || mist_basin_strength > 0.002) && z_c < 280.0) {
 		float rel_depth = z_c - mist_focus_depth;
 		if (rel_depth > 1.6) {
 			float rel_y = world_c.y - mist_base_y;

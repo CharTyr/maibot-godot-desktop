@@ -43,6 +43,9 @@ var _ghost_node: Node3D
 var _seaplane_node: Node3D
 var _seaplane_propeller: Node3D
 var _lake_boat_node: Node3D = null
+var _lake_boat_flag_pivot: Node3D = null
+var _last_home_is_lake: bool = false
+var _was_tour_island_npcs: bool = false
 var _plaza_bench_info: Dictionary = {}
 var _harbor_windsock_pivot: Node3D = null
 var _harbor_buoy_node: Node3D = null
@@ -572,7 +575,7 @@ func _sync_ground_tree_bases(mat_ground: ShaderMaterial, focus_pos: Vector3) -> 
 	mat_ground.set_shader_parameter("tree_bases", t_arr)
 
 
-func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = null, villagers: Variant = null, is_tour_island: bool = false) -> void:
+func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = null, villagers: Variant = null, is_tour_island: bool = false, home_is_lake_override: int = -1) -> void:
 	_last_is_tour_island = is_tour_island
 	if town_hall != null:
 		_town_hall_ref = town_hall
@@ -583,6 +586,7 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 	_seaplane_node = null
 	_seaplane_propeller = null
 	_lake_boat_node = null
+	_lake_boat_flag_pivot = null
 	_plaza_bench_info = {}
 	_harbor_windsock_pivot = null
 	_harbor_buoy_node = null
@@ -597,8 +601,10 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 	_m8_led_last_txt = ""
 	if tile_map == null:
 		return
+	var home_is_lake: bool = (home_is_lake_override == 1) if home_is_lake_override >= 0 else tile_map.is_lake()
+	_last_home_is_lake = home_is_lake
 	if is_tour_island:
-		_build_tour_island_dock_and_camp()
+		_build_tour_island_dock_and_camp(home_is_lake)
 	else:
 		if _town_hall_ref != null and int(_town_hall_ref.get("stage")) >= 1:
 			_build_resident_services_hall(onboarding, _town_hall_ref)
@@ -803,48 +809,126 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 			_add_catalog_piece(root, "env_mossy_boulders", Vector3(sx, sh, sz + 2.2), float((si * 41) % 360), Vector3.ONE * 1.25)
 
 
-func _build_tour_island_dock_and_camp() -> void:
-	## Mystery Island Tour landmarks ONLY: rustic landing pier + Twin-Pontoon Seaplane + traveler campfire & DIY stump!
-	## Strictly excludes Home Island Resident Services Hall/Tent and Home Airport Gatehouse!
+func _build_tour_island_dock_and_camp(home_is_lake: bool = false) -> void:
+	## Mystery Island Tour landmarks:
+	## - Seamless Home-grade 3D timber pier transitioning naturally into tour island's beach OR mossy rock shore
+	## - Unified Home-matched travel craft ("TourCraft"): Seaplane when Home is Island, Grand Lake Ferry Boat when Home is Lake!
+	## - Cozy Traveler Campfire clearing (real interactive DIY workbench is placed on tile_map beside it).
 	var at := tile_map.get_airport_tile()
 	var wp := tile_map.cell_center_world(at.x, at.y)
+	var tour_is_lake := tile_map.is_lake()
 	var root := Node3D.new()
-	root.name = "TourSeaplaneDock"
+	root.name = "TourLakesideDock" if home_is_lake else "TourSeaplaneDock"
 	root.position = Vector3(wp.x, wp.y, wp.z)
 	_landmarks_root.add_child(root)
 
-	# Wooden mooring bollards flanking the Mystery Island pier
-	for bx in [-1.75, 1.75]:
-		for bz in [0.2, 2.4]:
-			var bol := _make_box_mesh(Vector3(0.24, 0.56, 0.24), Color(0.56, 0.40, 0.26))
-			bol.position = Vector3(bx, 0.28, bz); root.add_child(bol)
-			var cap := _make_box_mesh(Vector3(0.28, 0.08, 0.28), Color(0.84, 0.74, 0.54))
-			cap.position = Vector3(bx, 0.58, bz); root.add_child(cap)
+	# 1. Full 3D Timber Pier seamlessly anchored into shore (exact Home pier footprint: 4.24m wide, z = -0.78..6.75)
+	var pier_z0 := -0.78
+	var pier_z1 := 6.65 if home_is_lake else 6.85
+	var pz := pier_z0
+	var plank_idx := 0
+	while pz <= pier_z1:
+		var p_ramp := ("wood_cedar" if (plank_idx % 3 != 1) else "wood_oak") if tour_is_lake else ("wood_oak" if (plank_idx % 3 != 1) else "wood_cedar")
+		var plank := _make_palette_box(Vector3(4.24, 0.08, 0.46), p_ramp)
+		plank.position = Vector3(0.0, 0.04, pz)
+		root.add_child(plank)
+		pz += 0.54
+		plank_idx += 1
 
-	# Twin-Pontoon Seaplane waiting at the pier
-	var plane := Node3D.new()
-	plane.name = "TourSeaplane"
-	plane.position = Vector3(3.6, -0.14, 2.4)
-	plane.rotation.y = -0.38
-	root.add_child(plane)
-	_seaplane_node = plane
-	var fuse := _make_box_mesh(Vector3(1.24, 1.06, 3.10), Color(0.34, 0.62, 0.76))
-	fuse.position = Vector3(0.0, 0.88, -0.10); plane.add_child(fuse)
-	var nose := _make_box_mesh(Vector3(0.96, 0.82, 0.72), Color(0.94, 0.56, 0.38))
-	nose.position = Vector3(0.0, 0.84, 1.72); plane.add_child(nose)
-	var cabin_glass := _make_box_mesh(Vector3(1.12, 0.44, 0.86), Color(0.76, 0.90, 0.96), true)
-	cabin_glass.position = Vector3(0.0, 1.24, 0.98); plane.add_child(cabin_glass)
-	var stripe := _make_box_mesh(Vector3(1.30, 0.22, 3.16), Color(0.95, 0.91, 0.80))
-	stripe.position = Vector3(0.0, 0.78, -0.10); plane.add_child(stripe)
-	var wing := _make_box_mesh(Vector3(4.80, 0.16, 1.18), Color(0.94, 0.56, 0.38))
-	wing.position = Vector3(0.0, 1.46, 0.20); plane.add_child(wing)
-	var tail := _make_box_mesh(Vector3(0.18, 0.92, 0.86), Color(0.94, 0.56, 0.38))
-	tail.position = Vector3(0.0, 1.42, -1.42); plane.add_child(tail)
-	for px_f in [-0.88, 0.88]:
-		var flt := _make_box_mesh(Vector3(0.38, 0.32, 3.05), Color(0.90, 0.86, 0.76))
-		flt.position = Vector3(px_f, 0.14, 0.15); plane.add_child(flt)
+	# Smooth beveled timber ramp descending gently onto the Mystery Island shore (zero gap or z-fighting!)
+	var entry_ramp := _make_palette_box(Vector3(4.06, 0.07, 0.56), "wood_oak" if tour_is_lake else "wood_cedar")
+	entry_ramp.position = Vector3(0.0, 0.02, pier_z0 - 0.44)
+	entry_ramp.rotation.x = 0.09
+	root.add_child(entry_ramp)
 
-	# Cozy Traveler Campfire & Field DIY Stump on the Mystery Island clearing!
+	if tour_is_lake:
+		var shore_slabs := [
+			{"pos": Vector3(-0.32, 0.0, pier_z0 - 1.00), "sz": Vector3(1.52, 0.08, 0.60), "ry": 0.08, "ramp": "stone_warm"},
+			{"pos": Vector3(0.92, 0.0, pier_z0 - 1.12), "sz": Vector3(1.20, 0.08, 0.54), "ry": -0.11, "ramp": "stone_warm"},
+			{"pos": Vector3(0.16, 0.0, pier_z0 - 1.72), "sz": Vector3(1.56, 0.07, 0.56), "ry": -0.05, "ramp": "stone_warm"},
+		]
+		for sb_v in shore_slabs:
+			var sb := sb_v as Dictionary
+			var sb_p: Vector3 = sb["pos"] as Vector3
+			var sby_loc := (tile_map.world_surface_y(wp.x + sb_p.x, wp.z + sb_p.z) - wp.y) if tile_map != null else 0.0
+			var sbm := _make_palette_box(sb["sz"] as Vector3, String(sb["ramp"]))
+			sbm.position = Vector3(sb_p.x, sby_loc + 0.025, sb_p.z)
+			sbm.rotation.y = float(sb["ry"])
+			root.add_child(sbm)
+	else:
+		var sand_sleepers := [
+			{"pos": Vector3(-0.08, 0.0, pier_z0 - 0.98), "sz": Vector3(3.48, 0.07, 0.38), "ry": 0.025, "ramp": "wood_oak"},
+			{"pos": Vector3(0.12, 0.0, pier_z0 - 1.54), "sz": Vector3(2.84, 0.07, 0.36), "ry": -0.04, "ramp": "wood_cedar"},
+			{"pos": Vector3(-0.10, 0.0, pier_z0 - 2.10), "sz": Vector3(2.22, 0.06, 0.32), "ry": 0.03, "ramp": "wood_oak"},
+		]
+		for sl_v in sand_sleepers:
+			var sl := sl_v as Dictionary
+			var sp_p: Vector3 = sl["pos"] as Vector3
+			var sy_loc := (tile_map.world_surface_y(wp.x + sp_p.x, wp.z + sp_p.z) - wp.y) if tile_map != null else 0.0
+			var sp_m := _make_palette_box(sl["sz"] as Vector3, String(sl["ramp"]))
+			sp_m.position = Vector3(sp_p.x, sy_loc + 0.025, sp_p.z)
+			sp_m.rotation.y = float(sl["ry"])
+			root.add_child(sp_m)
+
+	# Flanking entry bollards + biome-matched shoreline dressing + side curbs & pilings
+	for bx_s in [-2.18, 2.18]:
+		var entry_post := _make_palette_box(Vector3(0.28, 0.66, 0.28), "wood_dark")
+		entry_post.position = Vector3(bx_s, 0.28, pier_z0 - 0.46)
+		root.add_child(entry_post)
+		var post_cap := _make_palette_box(Vector3(0.32, 0.08, 0.32), "roof_moss_green" if tour_is_lake else "brass_gold")
+		post_cap.position = Vector3(bx_s, 0.64, pier_z0 - 0.46)
+		root.add_child(post_cap)
+		if catalog != null:
+			if tour_is_lake:
+				_add_catalog_piece(root, "env_waterside_reeds", Vector3(bx_s * 1.24, -0.05, pier_z0 + 0.32), -16.0 if bx_s < 0.0 else 20.0, Vector3.ONE * 0.90)
+				_add_catalog_piece(root, "env_mossy_boulders", Vector3(bx_s * 1.38, -0.04, pier_z0 - 0.88), 14.0 if bx_s < 0.0 else -24.0, Vector3.ONE * 0.78)
+			else:
+				_add_catalog_piece(root, "env_tall_grass_tuft", Vector3(bx_s * 1.18, -0.02, pier_z0 - 0.96), 24.0 if bx_s < 0.0 else -18.0, Vector3.ONE * 0.82)
+				_add_catalog_piece(root, "env_waterside_reeds", Vector3(bx_s * 1.32, -0.06, pier_z0 + 0.42), -14.0 if bx_s < 0.0 else 22.0, Vector3.ONE * 0.78)
+
+	for side_x in [-2.16, 2.16]:
+		var curb := _make_palette_box(Vector3(0.18, 0.14, pier_z1 - pier_z0 + 0.28), "wood_dark")
+		curb.position = Vector3(side_x, 0.08, (pier_z0 + pier_z1) * 0.5)
+		root.add_child(curb)
+		for pile_z in [0.4, 2.5, 4.6, 6.55]:
+			var piling := _make_palette_box(Vector3(0.30, 1.12, 0.30), "wood_dark")
+			piling.position = Vector3(side_x * 0.98, -0.10, pile_z)
+			root.add_child(piling)
+			var pcap := _make_palette_box(Vector3(0.34, 0.08, 0.34), "roof_moss_green" if tour_is_lake else "brass_gold")
+			pcap.position = Vector3(side_x * 0.98, 0.48, pile_z)
+			root.add_child(pcap)
+
+	# Pier beacon lantern welcoming travelers back from the wilds
+	if catalog != null:
+		_add_catalog_piece(root, "lantern_pole_wood", Vector3(-1.92, 0.06, 6.28), 6.0, Vector3.ONE * 1.04)
+		_add_solid_box_collider(root, "TourPierLampSolid", Vector3(0.32, 2.00, 0.32), Vector3(-1.92, 1.06, 6.28))
+	var pier_lt := OmniLight3D.new()
+	pier_lt.position = Vector3(-1.92, 2.25, 6.28)
+	pier_lt.light_color = Color("#FFBA60"); pier_lt.light_energy = 0.54; pier_lt.omni_range = 4.8; pier_lt.omni_attenuation = 1.7
+	root.add_child(pier_lt)
+
+	# 2. Unified Home-Matched Travel Craft moored cleanly beside the Mystery Island pier!
+	if home_is_lake:
+		var gangplank := _make_palette_box(Vector3(1.62, 0.09, 1.12), "wood_cedar")
+		gangplank.position = Vector3(2.94, 0.05, 4.55)
+		root.add_child(gangplank)
+		var ferry := _build_lake_ferry_craft_node("TourCraft")
+		ferry.position = Vector3(4.95, -0.12, 4.65)
+		ferry.rotation.y = 0.08
+		root.add_child(ferry)
+	else:
+		var step_dock := _make_palette_box(Vector3(1.85, 0.10, 1.05), "wood_oak")
+		step_dock.position = Vector3(-0.65, -0.04, 7.15)
+		root.add_child(step_dock)
+		var step_curb := _make_palette_box(Vector3(1.92, 0.14, 0.14), "wood_dark")
+		step_curb.position = Vector3(-0.65, 0.02, 7.66)
+		root.add_child(step_curb)
+		var seaplane := _build_seaplane_craft_node("TourCraft")
+		seaplane.position = Vector3(-0.85, -0.14, 8.95)
+		seaplane.rotation.y = 0.44
+		root.add_child(seaplane)
+
+	# 3. Cozy Traveler Campfire clearing (real interactive DIY workbench is placed on tile_map beside it!)
 	var po := tile_map.get_plaza_origin()
 	var cp := tile_map.cell_center_world(po.x + 2, po.y + 2)
 	var camp := Node3D.new()
@@ -853,9 +937,6 @@ func _build_tour_island_dock_and_camp() -> void:
 	_landmarks_root.add_child(camp)
 	_add_catalog_piece(camp, "prop_campfire_warm", Vector3.ZERO, 0.0, Vector3.ONE * 0.96)
 	_add_solid_box_collider(camp, "TourCampfireSolid", Vector3(1.05, 0.85, 1.05), Vector3(0.0, 0.42, 0.0))
-	var tour_bench := _add_catalog_piece(camp, "in_potting_bench", Vector3(2.2, 0.0, -0.4), -16.0, Vector3.ONE * 0.82)
-	if tour_bench != null:
-		_attach_model_solid_collider(camp, tour_bench, "TourBenchSolid", 0.05, 1.80)
 	_campfire_flame = Node3D.new()
 	camp.add_child(_campfire_flame)
 	var fl_o := _make_box_mesh(Vector3(0.30, 0.42, 0.30), Color(0.95, 0.52, 0.24), true)
@@ -1526,66 +1607,11 @@ func _build_airport_dock_and_seaplane() -> void:
 		w_seg.position = Vector3(0.22 + float(wi) * 0.28, -float(wi) * 0.025, 0.0)
 		ws_piv.add_child(w_seg)
 
-	# 3. Palette-Shaded Twin-Pontoon Seaplane moored in real ocean water right off the southern pier tip!
-	var plane := Node3D.new()
-	plane.name = "MaiSeaplane"
+	# 3. Unified Palette-Shaded Twin-Pontoon Seaplane moored in real ocean water right off the southern pier tip!
+	var plane := _build_seaplane_craft_node("MaiSeaplane")
 	plane.position = Vector3(-0.85, -0.14, 8.95)
 	plane.rotation.y = 0.44
 	root.add_child(plane)
-	_seaplane_node = plane
-	var fuse := _make_palette_box(Vector3(1.28, 1.08, 3.18), "slate_blue")
-	fuse.position = Vector3(0.0, 0.90, -0.10); plane.add_child(fuse)
-	var belly := _make_palette_box(Vector3(1.32, 0.28, 3.22), "wall_cream")
-	belly.position = Vector3(0.0, 0.72, -0.10); plane.add_child(belly)
-	var nose := _make_palette_box(Vector3(0.98, 0.84, 0.76), "roof_terracotta")
-	nose.position = Vector3(0.0, 0.86, 1.76); plane.add_child(nose)
-	var cowl_ring := _make_palette_box(Vector3(0.82, 0.70, 0.18), "brass_gold")
-	cowl_ring.position = Vector3(0.0, 0.86, 2.16); plane.add_child(cowl_ring)
-	var cabin_glass := _make_box_mesh(Vector3(1.16, 0.46, 0.92), Color(0.78, 0.92, 0.98), true)
-	cabin_glass.position = Vector3(0.0, 1.26, 0.98); plane.add_child(cabin_glass)
-	for px_w in [-0.66, 0.66]:
-		for pz_w in [-0.05, -0.78]:
-			var port_w := _make_box_mesh(Vector3(0.06, 0.28, 0.34), Color(0.82, 0.94, 0.98), true)
-			port_w.position = Vector3(px_w, 1.04, pz_w); plane.add_child(port_w)
-	var wing := _make_palette_box(Vector3(5.10, 0.16, 1.24), "roof_terracotta")
-	wing.position = Vector3(0.0, 1.58, 0.14); plane.add_child(wing)
-	var wing_spar := _make_palette_box(Vector3(4.30, 0.06, 0.28), "wall_cream")
-	wing_spar.position = Vector3(0.0, 1.64, 0.46); plane.add_child(wing_spar)
-	var wing_tip_l := _make_palette_box(Vector3(0.42, 0.22, 1.28), "wall_cream")
-	wing_tip_l.position = Vector3(-2.48, 1.58, 0.14); plane.add_child(wing_tip_l)
-	var wing_tip_r := _make_palette_box(Vector3(0.42, 0.22, 1.28), "wall_cream")
-	wing_tip_r.position = Vector3(2.48, 1.58, 0.14); plane.add_child(wing_tip_r)
-	var nav_l := _make_box_mesh(Vector3(0.12, 0.12, 0.16), Color("#F06449"), true)
-	nav_l.position = Vector3(-2.68, 1.60, 0.42); plane.add_child(nav_l)
-	var nav_r := _make_box_mesh(Vector3(0.12, 0.12, 0.16), Color("#58C496"), true)
-	nav_r.position = Vector3(2.68, 1.60, 0.42); plane.add_child(nav_r)
-	var tail_v := _make_palette_box(Vector3(0.18, 1.04, 0.88), "roof_terracotta")
-	tail_v.position = Vector3(0.0, 1.58, -1.56); plane.add_child(tail_v)
-	var tail_fin_stripe := _make_palette_box(Vector3(0.20, 0.22, 0.84), "wall_cream")
-	tail_fin_stripe.position = Vector3(0.0, 1.72, -1.56); plane.add_child(tail_fin_stripe)
-	var tail_h := _make_palette_box(Vector3(1.96, 0.12, 0.60), "wall_cream")
-	tail_h.position = Vector3(0.0, 1.24, -1.58); plane.add_child(tail_h)
-	for sx in [-0.92, 0.92]:
-		var flt := _make_palette_box(Vector3(0.42, 0.30, 3.24), "wall_cream")
-		flt.position = Vector3(sx, 0.16, 0.18); plane.add_child(flt)
-		var flt_stripe := _make_palette_box(Vector3(0.44, 0.08, 3.26), "slate_blue")
-		flt_stripe.position = Vector3(sx, 0.26, 0.18); plane.add_child(flt_stripe)
-		var wing_strut := _make_palette_box(Vector3(0.08, 1.06, 0.10), "wood_oak")
-		wing_strut.position = Vector3(sx * 1.38, 1.12, 0.18); wing_strut.rotation.z = 0.56 * signf(sx)
-		plane.add_child(wing_strut)
-		for sz_s in [-0.58, 0.68]:
-			var strut := _make_palette_box(Vector3(0.10, 0.68, 0.10), "wood_dark")
-			strut.position = Vector3(sx * 0.78, 0.54, sz_s); strut.rotation.z = -0.35 * signf(sx)
-			plane.add_child(strut)
-	_seaplane_propeller = Node3D.new()
-	_seaplane_propeller.position = Vector3(0.0, 0.86, 2.30)
-	plane.add_child(_seaplane_propeller)
-	var prop_hub := _make_palette_box(Vector3(0.24, 0.24, 0.20), "brass_gold")
-	_seaplane_propeller.add_child(prop_hub)
-	var blade_a := _make_palette_box(Vector3(1.36, 0.13, 0.06), "wood_oak")
-	_seaplane_propeller.add_child(blade_a)
-	var blade_b := _make_palette_box(Vector3(0.13, 1.36, 0.06), "wood_oak")
-	_seaplane_propeller.add_child(blade_b)
 
 	# 4. Scenic Eastern Harbor Coastline & Offshore Channel Buoy (non-blocking visual framing!)
 	if catalog != null and tile_map != null:
@@ -1719,46 +1745,14 @@ func _build_lakeside_boathouse_and_ferry() -> void:
 	pier_lt.light_color = Color("#FFBA60"); pier_lt.light_energy = 0.56; pier_lt.omni_range = 5.2; pier_lt.omni_attenuation = 1.68
 	root.add_child(pier_lt)
 
-	# 3. Moored Wooden Canopy Lake Ferry Boat (`LakeFerryBoat` — flush gangplank connecting directly from east pier curb!)
+	# 3. Unified Grand Lakeside Launch / Ferry Boat (`LakeFerryBoat` — flush gangplank connecting directly from east pier curb!)
 	var gangplank := _make_palette_box(Vector3(1.62, 0.09, 1.12), "wood_cedar")
 	gangplank.position = Vector3(2.94, 0.05, 4.55)
 	root.add_child(gangplank)
-	var boat := Node3D.new()
-	boat.name = "LakeFerryBoat"
-	boat.position = Vector3(4.52, -0.14, 4.80)
-	boat.rotation.y = 0.12
+	var boat := _build_lake_ferry_craft_node("LakeFerryBoat")
+	boat.position = Vector3(4.95, -0.12, 4.65)
+	boat.rotation.y = 0.08
 	root.add_child(boat)
-	_lake_boat_node = boat
-	var hull_b := _make_palette_box(Vector3(1.72, 0.46, 3.65), "wood_cedar")
-	hull_b.position = Vector3(0.0, 0.26, 0.0); boat.add_child(hull_b)
-	var hull_bow := _make_palette_box(Vector3(1.18, 0.44, 0.72), "wood_cedar")
-	hull_bow.position = Vector3(0.0, 0.28, 2.04); boat.add_child(hull_bow)
-	var hull_trim := _make_palette_box(Vector3(1.82, 0.11, 3.74), "wood_dark")
-	hull_trim.position = Vector3(0.0, 0.52, 0.0); boat.add_child(hull_trim)
-	var deck_in := _make_palette_box(Vector3(1.42, 0.08, 3.24), "wood_oak")
-	deck_in.position = Vector3(0.0, 0.24, 0.0); boat.add_child(deck_in)
-	for bz in [-0.92, 0.15, 1.12]:
-		var thwart := _make_palette_box(Vector3(1.48, 0.09, 0.36), "wood_oak")
-		thwart.position = Vector3(0.0, 0.42, bz); boat.add_child(thwart)
-	# Four slim timber awning posts + cozy mossy-green & cream canvas ferry canopy
-	for px_c in [-0.74, 0.74]:
-		for pz_c in [-1.18, 0.85]:
-			var post_c := _make_palette_box(Vector3(0.09, 1.48, 0.09), "wood_dark")
-			post_c.position = Vector3(px_c, 1.24, pz_c); boat.add_child(post_c)
-	var roof_a := _make_palette_box(Vector3(1.74, 0.14, 2.38), "roof_moss_green")
-	roof_a.position = Vector3(0.0, 1.98, -0.16); boat.add_child(roof_a)
-	var roof_stripe := _make_palette_box(Vector3(1.76, 0.07, 0.68), "fabric_cream")
-	roof_stripe.position = Vector3(0.0, 2.04, -0.16); boat.add_child(roof_stripe)
-	# Resting wooden oars & warm brass bow lantern
-	for side_o in [-0.88, 0.88]:
-		var oar := _make_palette_box(Vector3(0.07, 0.07, 2.15), "wood_oak")
-		oar.position = Vector3(side_o, 0.54, 0.12); oar.rotation.x = 0.06; boat.add_child(oar)
-	var bow_lamp := _make_box_mesh(Vector3(0.20, 0.24, 0.20), Color("#FFE49C"), true)
-	bow_lamp.position = Vector3(0.0, 0.74, 2.22); boat.add_child(bow_lamp)
-	var boat_lt := OmniLight3D.new()
-	boat_lt.position = Vector3(0.0, 0.95, 2.25)
-	boat_lt.light_color = Color("#FFBE68"); boat_lt.light_energy = 0.42; boat_lt.omni_range = 3.8; boat_lt.omni_attenuation = 1.75
-	boat.add_child(boat_lt)
 
 	# 4. Scenic Eastern & Western Lake Shoreline Framing (reeds, mossy boulders, pines, stone lanterns)
 	if catalog != null and tile_map != null:
@@ -1807,6 +1801,317 @@ func _build_lakeside_boathouse_and_ferry() -> void:
 			_add_catalog_piece(jetty, "prop_low_lantern_wood", Vector3(-0.82, 0.10, 4.55), 14.0, Vector3.ONE * 1.05, "stone_garden")
 			if catalog.has_block("prop_fish_creel"):
 				_add_catalog_piece(jetty, "prop_fish_creel", Vector3(0.74, 0.10, 3.85), -18.0, Vector3.ONE * 1.02)
+
+
+func _build_seaplane_craft_node(node_name: String = "MaiSeaplane") -> Node3D:
+	## Unified Twin-Pontoon Seaplane shared across Home Island dock & Mystery Island docks!
+	var plane := Node3D.new()
+	plane.name = node_name
+	plane.set_meta("craft_kind", "seaplane")
+	_seaplane_node = plane
+
+	var fuse := _make_palette_box(Vector3(1.28, 1.08, 3.18), "roof_slate_blue")
+	fuse.position = Vector3(0.0, 0.90, -0.10); plane.add_child(fuse)
+	var belly := _make_palette_box(Vector3(1.32, 0.28, 3.22), "wall_cream")
+	belly.position = Vector3(0.0, 0.72, -0.10); plane.add_child(belly)
+	var nose := _make_palette_box(Vector3(0.98, 0.84, 0.76), "roof_terracotta")
+	nose.position = Vector3(0.0, 0.86, 1.76); plane.add_child(nose)
+	var cowl_ring := _make_palette_box(Vector3(0.82, 0.70, 0.18), "brass_gold")
+	cowl_ring.position = Vector3(0.0, 0.86, 2.16); plane.add_child(cowl_ring)
+	var cabin_glass := _make_box_mesh(Vector3(1.16, 0.46, 0.92), Color(0.78, 0.92, 0.98), true)
+	cabin_glass.position = Vector3(0.0, 1.26, 0.98); plane.add_child(cabin_glass)
+	for px_w in [-0.66, 0.66]:
+		for pz_w in [-0.05, -0.78]:
+			var port_w := _make_box_mesh(Vector3(0.06, 0.28, 0.34), Color(0.82, 0.94, 0.98), true)
+			port_w.position = Vector3(px_w, 1.04, pz_w); plane.add_child(port_w)
+	var wing := _make_palette_box(Vector3(5.10, 0.16, 1.24), "roof_terracotta")
+	wing.position = Vector3(0.0, 1.58, 0.14); plane.add_child(wing)
+	var wing_spar := _make_palette_box(Vector3(4.30, 0.06, 0.28), "wall_cream")
+	wing_spar.position = Vector3(0.0, 1.64, 0.46); plane.add_child(wing_spar)
+	var wing_tip_l := _make_palette_box(Vector3(0.42, 0.22, 1.28), "wall_cream")
+	wing_tip_l.position = Vector3(-2.48, 1.58, 0.14); plane.add_child(wing_tip_l)
+	var wing_tip_r := _make_palette_box(Vector3(0.42, 0.22, 1.28), "wall_cream")
+	wing_tip_r.position = Vector3(2.48, 1.58, 0.14); plane.add_child(wing_tip_r)
+	var nav_l := _make_box_mesh(Vector3(0.12, 0.12, 0.16), Color("#F06449"), true)
+	nav_l.position = Vector3(-2.68, 1.60, 0.42); plane.add_child(nav_l)
+	var nav_r := _make_box_mesh(Vector3(0.12, 0.12, 0.16), Color("#58C496"), true)
+	nav_r.position = Vector3(2.68, 1.60, 0.42); plane.add_child(nav_r)
+	var tail_v := _make_palette_box(Vector3(0.18, 1.04, 0.88), "roof_terracotta")
+	tail_v.position = Vector3(0.0, 1.58, -1.56); plane.add_child(tail_v)
+	var tail_fin_stripe := _make_palette_box(Vector3(0.20, 0.22, 0.84), "wall_cream")
+	tail_fin_stripe.position = Vector3(0.0, 1.72, -1.56); plane.add_child(tail_fin_stripe)
+	var tail_h := _make_palette_box(Vector3(1.96, 0.12, 0.60), "wall_cream")
+	tail_h.position = Vector3(0.0, 1.24, -1.58); plane.add_child(tail_h)
+	for sx in [-0.92, 0.92]:
+		var flt := _make_palette_box(Vector3(0.42, 0.30, 3.24), "wall_cream")
+		flt.position = Vector3(sx, 0.16, 0.18); plane.add_child(flt)
+		var flt_stripe := _make_palette_box(Vector3(0.44, 0.08, 3.26), "roof_slate_blue")
+		flt_stripe.position = Vector3(sx, 0.26, 0.18); plane.add_child(flt_stripe)
+		var wing_strut := _make_palette_box(Vector3(0.08, 1.06, 0.10), "wood_oak")
+		wing_strut.position = Vector3(sx * 1.38, 1.12, 0.18); wing_strut.rotation.z = 0.56 * signf(sx)
+		plane.add_child(wing_strut)
+		for sz_s in [-0.58, 0.68]:
+			var strut := _make_palette_box(Vector3(0.10, 0.68, 0.10), "wood_dark")
+			strut.position = Vector3(sx * 0.78, 0.54, sz_s); strut.rotation.z = -0.35 * signf(sx)
+			plane.add_child(strut)
+	_seaplane_propeller = Node3D.new()
+	_seaplane_propeller.name = "SeaplanePropeller"
+	_seaplane_propeller.position = Vector3(0.0, 0.86, 2.30)
+	plane.add_child(_seaplane_propeller)
+	var prop_hub := _make_palette_box(Vector3(0.24, 0.24, 0.20), "brass_gold")
+	_seaplane_propeller.add_child(prop_hub)
+	var blade_a := _make_palette_box(Vector3(1.36, 0.13, 0.06), "wood_oak")
+	_seaplane_propeller.add_child(blade_a)
+	var blade_b := _make_palette_box(Vector3(0.13, 1.36, 0.06), "wood_oak")
+	_seaplane_propeller.add_child(blade_b)
+	return plane
+
+
+func _build_lake_ferry_craft_node(node_name: String = "LakeFerryBoat") -> Node3D:
+	## Unified Grand Lakeside Launch / Ferry Boat shared across Home Lake dock & Mystery Island docks!
+	## Features sculpted multi-tiered hull & keel, curved bow prow & stern transom, warm-cream & lake-navy
+	## strakes, flared oak gunwales, bowsprit, brass cleats, rope fenders, covered wooden wheelhouse with
+	## glowing mullioned lantern windows & helm wheel, striped-canopy aft deck, roof luggage rack + brass
+	## railing, tall mast with fluttering pennant flag, navigation lanterns, lifebuoy ring & stern outboard!
+	## Zero pure-black colors; 100% MaiValley palette ramps.
+	var boat := Node3D.new()
+	boat.name = node_name
+	boat.set_meta("craft_kind", "lake_ferry")
+	_lake_boat_node = boat
+
+	# 1. Deep Keel & Multi-Tiered Sculpted Wooden Hull
+	var keel_mid := _make_palette_box(Vector3(1.52, 0.24, 3.76), "fabric_navy")
+	keel_mid.position = Vector3(0.0, 0.05, -0.04); boat.add_child(keel_mid)
+	var keel_bow := _make_palette_box(Vector3(1.06, 0.22, 0.78), "fabric_navy")
+	keel_bow.position = Vector3(0.0, 0.06, 2.06); boat.add_child(keel_bow)
+	var keel_stern := _make_palette_box(Vector3(1.20, 0.22, 0.44), "fabric_navy")
+	keel_stern.position = Vector3(0.0, 0.06, -2.02); boat.add_child(keel_stern)
+
+	# Mid warm cedar planking + curved 3-tier tapered bow prow + rounded stern transom
+	var hull_mid := _make_palette_box(Vector3(2.06, 0.34, 3.96), "wood_cedar")
+	hull_mid.position = Vector3(0.0, 0.29, -0.02); boat.add_child(hull_mid)
+	var bow_t1 := _make_palette_box(Vector3(1.64, 0.36, 0.56), "wood_cedar")
+	bow_t1.position = Vector3(0.0, 0.31, 2.16); boat.add_child(bow_t1)
+	var bow_t2 := _make_palette_box(Vector3(1.12, 0.38, 0.46), "wood_cedar")
+	bow_t2.position = Vector3(0.0, 0.34, 2.54); boat.add_child(bow_t2)
+	var bow_prow := _make_palette_box(Vector3(0.56, 0.42, 0.36), "wood_dark")
+	bow_prow.position = Vector3(0.0, 0.38, 2.86); boat.add_child(bow_prow)
+	var stern_t := _make_palette_box(Vector3(1.74, 0.34, 0.42), "wood_cedar")
+	stern_t.position = Vector3(0.0, 0.30, -2.10); boat.add_child(stern_t)
+
+	# Contrasting lake-navy belt & warm-cream shear strake wrapping flanks + bow
+	var strake_navy := _make_palette_box(Vector3(2.14, 0.10, 4.00), "fabric_navy")
+	strake_navy.position = Vector3(0.0, 0.36, -0.02); boat.add_child(strake_navy)
+	var strake_navy_b := _make_palette_box(Vector3(1.68, 0.10, 0.54), "fabric_navy")
+	strake_navy_b.position = Vector3(0.0, 0.38, 2.16); boat.add_child(strake_navy_b)
+	var strake_cream := _make_palette_box(Vector3(2.16, 0.13, 4.02), "wall_cream")
+	strake_cream.position = Vector3(0.0, 0.48, -0.02); boat.add_child(strake_cream)
+	var strake_cream_b1 := _make_palette_box(Vector3(1.70, 0.13, 0.56), "wall_cream")
+	strake_cream_b1.position = Vector3(0.0, 0.50, 2.16); boat.add_child(strake_cream_b1)
+	var strake_cream_b2 := _make_palette_box(Vector3(1.18, 0.13, 0.46), "wall_cream")
+	strake_cream_b2.position = Vector3(0.0, 0.53, 2.54); boat.add_child(strake_cream_b2)
+	var strake_cream_s := _make_palette_box(Vector3(1.80, 0.13, 0.42), "wall_cream")
+	strake_cream_s.position = Vector3(0.0, 0.49, -2.10); boat.add_child(strake_cream_s)
+
+	# Flared dark-oak gunwales & sheer rub rails
+	for sx in [-1.06, 1.06]:
+		var gunwale := _make_palette_box(Vector3(0.16, 0.12, 4.06), "wood_dark")
+		gunwale.position = Vector3(sx, 0.59, -0.02); boat.add_child(gunwale)
+		var rub_rail := _make_palette_box(Vector3(0.08, 0.08, 3.92), "wood_oak")
+		rub_rail.position = Vector3(sx * 1.06, 0.52, -0.02); boat.add_child(rub_rail)
+		# Brass mooring cleats fore & aft
+		for cz_cl in [-1.62, 1.72]:
+			var cleat := _make_palette_box(Vector3(0.09, 0.08, 0.24), "brass_gold")
+			cleat.position = Vector3(sx * 0.98, 0.67, cz_cl); boat.add_child(cleat)
+		# Hanging woven rope fenders along port & starboard flanks
+		for fz in [-1.18, 0.06, 1.24]:
+			var fender := _make_palette_cyl(0.085, 0.095, 0.36, "wood_drift", 8)
+			fender.position = Vector3(sx * 1.09, 0.36, fz); boat.add_child(fender)
+			var f_band := _make_palette_cyl(0.098, 0.098, 0.07, "fabric_cream", 8)
+			f_band.position = Vector3(sx * 1.09, 0.44, fz); boat.add_child(f_band)
+	var stern_cap := _make_palette_box(Vector3(1.86, 0.12, 0.18), "wood_dark")
+	stern_cap.position = Vector3(0.0, 0.59, -2.24); boat.add_child(stern_cap)
+	var foredeck := _make_palette_box(Vector3(1.48, 0.10, 0.96), "wood_oak")
+	foredeck.position = Vector3(0.0, 0.56, 2.24); boat.add_child(foredeck)
+
+	# Port-side boarding step meeting the dock gangplank flush (x = -1.16, z = -0.05)
+	var board_step := _make_palette_box(Vector3(0.32, 0.09, 1.04), "wood_oak")
+	board_step.position = Vector3(-1.14, 0.50, -0.05); boat.add_child(board_step)
+	var board_trim := _make_palette_box(Vector3(0.06, 0.08, 1.06), "brass_gold")
+	board_trim.position = Vector3(-1.29, 0.51, -0.05); boat.add_child(board_trim)
+
+	# Bowsprit spar with brass collar & finial tip
+	var bowsprit := _make_palette_cyl(0.048, 0.072, 1.15, "wood_oak", 8)
+	bowsprit.position = Vector3(0.0, 0.72, 3.22)
+	bowsprit.rotation.x = 1.32
+	boat.add_child(bowsprit)
+	var sprit_tip := _make_palette_cyl(0.064, 0.064, 0.14, "brass_gold", 8)
+	sprit_tip.position = Vector3(0.0, 0.85, 3.74)
+	sprit_tip.rotation.x = 1.32
+	boat.add_child(sprit_tip)
+
+	# 2. Planked Oak Inner Deck & Cozy Cushioned Passenger Benches
+	var inner_deck := _make_palette_box(Vector3(1.80, 0.09, 3.68), "wood_oak")
+	inner_deck.position = Vector3(0.0, 0.30, -0.08); boat.add_child(inner_deck)
+	var fore_bench := _make_palette_box(Vector3(1.36, 0.12, 0.38), "wood_oak")
+	fore_bench.position = Vector3(0.0, 0.46, 1.88); boat.add_child(fore_bench)
+	var fore_cush := _make_palette_box(Vector3(1.24, 0.08, 0.32), "fabric_coral")
+	fore_cush.position = Vector3(0.0, 0.54, 1.88); boat.add_child(fore_cush)
+	# Aft horseshoe lounge seating with lake-teal cushions
+	var stern_bench := _make_palette_box(Vector3(1.58, 0.12, 0.42), "wood_oak")
+	stern_bench.position = Vector3(0.0, 0.46, -1.78); boat.add_child(stern_bench)
+	var stern_cush := _make_palette_box(Vector3(1.46, 0.09, 0.36), "fabric_teal")
+	stern_cush.position = Vector3(0.0, 0.55, -1.78); boat.add_child(stern_cush)
+	for side_b in [-0.72, 0.72]:
+		var side_bench := _make_palette_box(Vector3(0.36, 0.12, 1.24), "wood_oak")
+		side_bench.position = Vector3(side_b, 0.46, -1.00); boat.add_child(side_bench)
+		var side_cush := _make_palette_box(Vector3(0.30, 0.08, 1.12), "fabric_cream")
+		side_cush.position = Vector3(side_b, 0.54, -1.00); boat.add_child(side_cush)
+
+	# 3. Covered Wooden Wheelhouse Cabin (warm glowing mullioned lantern windows + captain's helm!)
+	var cab := Node3D.new()
+	cab.name = "WheelhouseCabin"
+	boat.add_child(cab)
+	var cab_base := _make_palette_box(Vector3(1.66, 0.54, 1.54), "wood_cedar")
+	cab_base.position = Vector3(0.0, 0.80, 0.78); cab.add_child(cab_base)
+	var cab_trim := _make_palette_box(Vector3(1.72, 0.08, 1.60), "wall_cream")
+	cab_trim.position = Vector3(0.0, 1.07, 0.78); cab.add_child(cab_trim)
+	# Glowing warm lantern-window glass core + timber mullions
+	var win_front := _make_box_mesh(Vector3(1.42, 0.54, 0.08), Color("#FFF0B5"), true)
+	win_front.position = Vector3(0.0, 1.38, 1.51); cab.add_child(win_front)
+	for mx_f in [-0.74, -0.26, 0.26, 0.74]:
+		var mul_f := _make_palette_box(Vector3(0.08, 0.64, 0.11), "wood_dark")
+		mul_f.position = Vector3(mx_f, 1.39, 1.52); cab.add_child(mul_f)
+	for sx_w in [-0.80, 0.80]:
+		var win_side := _make_box_mesh(Vector3(0.08, 0.54, 1.32), Color("#FFF0B5"), true)
+		win_side.position = Vector3(sx_w, 1.38, 0.78); cab.add_child(win_side)
+		for mz_s in [0.06, 0.54, 1.02, 1.50]:
+			var mul_s := _make_palette_box(Vector3(0.11, 0.64, 0.08), "wood_dark")
+			mul_s.position = Vector3(sx_w, 1.39, mz_s); cab.add_child(mul_s)
+		var win_rail := _make_palette_box(Vector3(0.10, 0.06, 1.44), "wall_cream")
+		win_rail.position = Vector3(sx_w, 1.66, 0.78); cab.add_child(win_rail)
+	# Captain's wooden helm wheel & brass binnacle visible inside front windshield
+	var helm_col := _make_palette_cyl(0.06, 0.08, 0.44, "wood_dark", 8)
+	helm_col.position = Vector3(0.0, 1.12, 1.24); cab.add_child(helm_col)
+	var helm_hub := _make_palette_cyl(0.07, 0.07, 0.09, "brass_gold", 8)
+	helm_hub.position = Vector3(0.0, 1.34, 1.18); helm_hub.rotation.x = PI * 0.5; cab.add_child(helm_hub)
+	var helm_spoke_a := _make_palette_box(Vector3(0.46, 0.05, 0.05), "wood_oak")
+	helm_spoke_a.position = Vector3(0.0, 1.34, 1.18); cab.add_child(helm_spoke_a)
+	var helm_spoke_b := _make_palette_box(Vector3(0.05, 0.46, 0.05), "wood_oak")
+	helm_spoke_b.position = Vector3(0.0, 1.34, 1.18); cab.add_child(helm_spoke_b)
+	var cabin_lt := OmniLight3D.new()
+	cabin_lt.position = Vector3(0.0, 1.42, 0.80)
+	cabin_lt.light_color = Color("#FFCC78"); cabin_lt.light_energy = 0.36; cabin_lt.omni_range = 3.2; cabin_lt.omni_attenuation = 1.85
+	cab.add_child(cabin_lt)
+
+	# Stepped wheelhouse roof + brass luggage rack & cozy traveler trunk!
+	var cab_eave := _make_palette_box(Vector3(1.94, 0.10, 1.82), "wall_cream")
+	cab_eave.position = Vector3(0.0, 1.74, 0.78); cab.add_child(cab_eave)
+	var cab_roof := _make_palette_box(Vector3(1.82, 0.14, 1.70), "roof_moss_green")
+	cab_roof.position = Vector3(0.0, 1.84, 0.78); cab.add_child(cab_roof)
+	var roof_crown := _make_palette_box(Vector3(1.38, 0.08, 1.38), "wood_oak")
+	roof_crown.position = Vector3(0.0, 1.93, 0.78); cab.add_child(roof_crown)
+	# Brass roof safety railing + luggage rack
+	for rx_r in [-0.76, 0.76]:
+		var r_rail := _make_palette_box(Vector3(0.04, 0.04, 1.38), "brass_gold")
+		r_rail.position = Vector3(rx_r, 2.16, 0.78); cab.add_child(r_rail)
+		for rz_r in [0.14, 0.78, 1.42]:
+			var r_post := _make_palette_cyl(0.025, 0.025, 0.24, "brass_gold", 6)
+			r_post.position = Vector3(rx_r, 2.04, rz_r); cab.add_child(r_post)
+	for rz_end in [0.14, 1.42]:
+		var r_end := _make_palette_box(Vector3(1.56, 0.04, 0.04), "brass_gold")
+		r_end.position = Vector3(0.0, 2.16, rz_end); cab.add_child(r_end)
+	# Traveler leather trunk & rolled canvas pack strapped neatly on wheelhouse roof
+	var roof_trunk := _make_palette_box(Vector3(0.68, 0.30, 0.44), "wood_dark")
+	roof_trunk.position = Vector3(-0.26, 2.10, 0.56); roof_trunk.rotation.y = 0.08; cab.add_child(roof_trunk)
+	var trunk_strap := _make_palette_box(Vector3(0.70, 0.07, 0.46), "brass_gold")
+	trunk_strap.position = Vector3(-0.26, 2.16, 0.56); trunk_strap.rotation.y = 0.08; cab.add_child(trunk_strap)
+	var canvas_roll := _make_palette_cyl(0.11, 0.11, 0.62, "fabric_cream", 8)
+	canvas_roll.position = Vector3(0.36, 2.06, 0.62); canvas_roll.rotation.z = PI * 0.5; cab.add_child(canvas_roll)
+
+	# 4. Striped-Canopy Aft Passenger Deck (moss-green & cream awning + slim oak stanchions)
+	for px_a in [-0.88, 0.88]:
+		for pz_a in [-1.68, -0.78]:
+			var post_a := _make_palette_cyl(0.045, 0.052, 1.38, "wood_dark", 6)
+			post_a.position = Vector3(px_a, 1.24, pz_a); boat.add_child(post_a)
+	var canopy_base := _make_palette_box(Vector3(1.94, 0.11, 1.88), "roof_moss_green")
+	canopy_base.position = Vector3(0.0, 1.94, -0.88); boat.add_child(canopy_base)
+	for st_i in range(3):
+		var stripe_z := -1.48 + float(st_i) * 0.58
+		var stripe := _make_palette_box(Vector3(1.96, 0.06, 0.26), "fabric_cream")
+		stripe.position = Vector3(0.0, 1.99, stripe_z); boat.add_child(stripe)
+	for vx in [-0.96, 0.96]:
+		var valance := _make_palette_box(Vector3(0.06, 0.14, 1.90), "fabric_cream")
+		valance.position = Vector3(vx, 1.84, -0.88); boat.add_child(valance)
+	var aft_valance := _make_palette_box(Vector3(1.94, 0.14, 0.06), "fabric_cream")
+	aft_valance.position = Vector3(0.0, 1.84, -1.80); boat.add_child(aft_valance)
+
+	# 5. Tall Timber Mast, Yardarm & Gently Fluttering Pennant Flag!
+	var mast := _make_palette_cyl(0.036, 0.058, 1.48, "wood_oak", 8)
+	mast.position = Vector3(0.0, 2.66, 1.18); boat.add_child(mast)
+	var mast_finial := _make_palette_cyl(0.068, 0.050, 0.12, "brass_gold", 8)
+	mast_finial.position = Vector3(0.0, 3.44, 1.18); boat.add_child(mast_finial)
+	var yard := _make_palette_cyl(0.028, 0.028, 1.18, "wood_oak", 6)
+	yard.position = Vector3(0.0, 2.94, 1.18); yard.rotation.z = PI * 0.5; boat.add_child(yard)
+	var flag_piv := Node3D.new()
+	flag_piv.name = "LakeBoatFlagPivot"
+	flag_piv.position = Vector3(0.0, 3.24, 1.18)
+	flag_piv.rotation.y = 0.16
+	boat.add_child(flag_piv)
+	_lake_boat_flag_pivot = flag_piv
+	for fi in range(3):
+		var f_h := lerpf(0.28, 0.13, float(fi) / 2.0)
+		var f_seg := _make_palette_box(Vector3(0.05, f_h, 0.28), "fabric_coral" if (fi % 2 == 0) else "fabric_cream")
+		f_seg.position = Vector3(0.0, -float(fi) * 0.02, -0.18 - float(fi) * 0.26)
+		flag_piv.add_child(f_seg)
+
+	# 6. Bow, Side & Stern Navigation Lanterns + Mounted Lifebuoy Ring + Stern Rudder/Outboard!
+	var bow_post := _make_palette_cyl(0.035, 0.045, 0.48, "wood_dark", 6)
+	bow_post.position = Vector3(0.0, 0.78, 2.74); boat.add_child(bow_post)
+	var bow_cap := _make_palette_box(Vector3(0.24, 0.07, 0.24), "brass_gold")
+	bow_cap.position = Vector3(0.0, 1.16, 2.74); boat.add_child(bow_cap)
+	var bow_lamp := _make_box_mesh(Vector3(0.20, 0.24, 0.20), Color("#FFE49C"), true)
+	bow_lamp.position = Vector3(0.0, 1.02, 2.74); boat.add_child(bow_lamp)
+	var bow_lt := OmniLight3D.new()
+	bow_lt.position = Vector3(0.0, 1.15, 2.80)
+	bow_lt.light_color = Color("#FFBE68"); bow_lt.light_energy = 0.48; bow_lt.omni_range = 4.4; bow_lt.omni_attenuation = 1.72
+	boat.add_child(bow_lt)
+	# Port (coral-red) & Starboard (mint-green) eave navigation lamps
+	var nav_port := _make_box_mesh(Vector3(0.11, 0.12, 0.14), Color("#F06449"), true)
+	nav_port.position = Vector3(-0.98, 1.76, 1.54); boat.add_child(nav_port)
+	var nav_stbd := _make_box_mesh(Vector3(0.11, 0.12, 0.14), Color("#58C496"), true)
+	nav_stbd.position = Vector3(0.98, 1.76, 1.54); boat.add_child(nav_stbd)
+	# Stern anchor lantern pole
+	var stern_pole := _make_palette_cyl(0.03, 0.035, 0.88, "brass_gold", 6)
+	stern_pole.position = Vector3(0.76, 1.02, -2.14); boat.add_child(stern_pole)
+	var stern_lamp := _make_box_mesh(Vector3(0.16, 0.18, 0.16), Color("#FFE49C"), true)
+	stern_lamp.position = Vector3(0.76, 1.50, -2.14); boat.add_child(stern_lamp)
+
+	# Mounted cream-and-coral Lifebuoy Ring on starboard cabin flank
+	var buoy_root := Node3D.new()
+	buoy_root.name = "LifebuoyRing"
+	buoy_root.position = Vector3(0.90, 0.86, 0.62)
+	boat.add_child(buoy_root)
+	for ri in range(4):
+		var is_h := (ri % 2 == 0)
+		var seg := _make_palette_box(Vector3(0.10, 0.13 if is_h else 0.42, 0.42 if is_h else 0.13), "fabric_coral" if is_h else "fabric_cream")
+		var oy := 0.20 if ri == 0 else (-0.20 if ri == 2 else 0.0)
+		var oz := 0.20 if ri == 1 else (-0.20 if ri == 3 else 0.0)
+		seg.position = Vector3(0.0, oy, oz)
+		buoy_root.add_child(seg)
+
+	# Stern rudder blade & compact vintage lakeside outboard launch drive
+	var rudder := _make_palette_box(Vector3(0.10, 0.62, 0.34), "wood_dark")
+	rudder.position = Vector3(0.0, 0.14, -2.38); boat.add_child(rudder)
+	var outboard_shaft := _make_palette_box(Vector3(0.18, 0.48, 0.22), "iron_dark")
+	outboard_shaft.position = Vector3(0.0, 0.44, -2.36); boat.add_child(outboard_shaft)
+	var outboard_cowl := _make_palette_box(Vector3(0.46, 0.34, 0.42), "roof_slate_blue")
+	outboard_cowl.position = Vector3(0.0, 0.74, -2.36); boat.add_child(outboard_cowl)
+	var outboard_band := _make_palette_box(Vector3(0.48, 0.08, 0.44), "wall_cream")
+	outboard_band.position = Vector3(0.0, 0.78, -2.36); boat.add_child(outboard_band)
+	var tiller := _make_palette_cyl(0.028, 0.032, 0.56, "brass_gold", 6)
+	tiller.position = Vector3(0.0, 0.76, -2.02); tiller.rotation.x = 1.48; boat.add_child(tiller)
+	return boat
 
 
 func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, display_name: String) -> Dictionary:
@@ -2018,11 +2323,17 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 	var po := tile_map.get_plaza_origin()
 	var at := tile_map.get_airport_tile()
 	var layout_spots: Dictionary = {}
-	if is_tour_island or not tour_recruit_vid.is_empty():
-		# Mystery Island mode: ONLY show the pilot on the left dock edge + optional recruitable villager by campfire!
-		layout_spots["pilot_haiyan"] = Vector2i(at.x - 2, at.y - 1)
-		if not tour_recruit_vid.is_empty():
-			layout_spots[tour_recruit_vid] = Vector2i(po.x + 4, po.y + 3)
+	var tour_mode := is_tour_island or not tour_recruit_vid.is_empty()
+	if tour_mode:
+		# Mystery Island mode: spawn the player's Partner ("starter_uchi") on verified dry ground beside the dock
+		# (NEVER pilot_haiyan!) + optional recruitable villager on dry ground!
+		var p_raw: Variant = tile_map.landmarks.get("partner_cell", [at.x - 2, at.y - 2])
+		var p_cell := Vector2i(int((p_raw as Array)[0]), int((p_raw as Array)[1])) if (p_raw is Array and (p_raw as Array).size() >= 2) else Vector2i(at.x - 2, at.y - 2)
+		layout_spots["starter_uchi"] = _resolve_safe_npc_dry_cell(p_cell, at + Vector2i(0, -2))
+		if not tour_recruit_vid.is_empty() and tour_recruit_vid != "starter_uchi":
+			var r_raw: Variant = tile_map.landmarks.get("recruit_cell", [po.x + 4, po.y + 3])
+			var r_cell := Vector2i(int((r_raw as Array)[0]), int((r_raw as Array)[1])) if (r_raw is Array and (r_raw as Array).size() >= 2) else Vector2i(po.x + 4, po.y + 3)
+			layout_spots[tour_recruit_vid] = _resolve_safe_npc_dry_cell(r_cell, po + Vector2i(4, 3))
 	else:
 		layout_spots = {
 			"steward_mai": Vector2i(po.x + 2, po.y + 3),
@@ -2102,11 +2413,15 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 			a_old.queue_free()
 		_npc_actors.erase(sid_old)
 
+	var tour_switched := (tour_mode != _was_tour_island_npcs)
+	_was_tour_island_npcs = tour_mode
 	for nid in layout_spots.keys():
 		var cell: Vector2i = layout_spots[nid] as Vector2i
 		var wp := tile_map.cell_center_world(cell.x, cell.y)
 		var disp := db.get_npc_name(String(nid))
-		var is_live_partner: bool = (nid == "starter_uchi" and _villagers_ref != null and bool(_villagers_ref.manager_only) and not (_villagers_ref.manager_recipe as Dictionary).is_empty())
+		if nid == "starter_uchi" and _villagers_ref != null and not String(_villagers_ref.manager_name).strip_edges().is_empty():
+			disp = String(_villagers_ref.manager_name).strip_edges()
+		var is_live_partner: bool = (nid == "starter_uchi" and _villagers_ref != null and not (_villagers_ref.manager_recipe as Dictionary).is_empty())
 		var partner_sig: String = ("%s|%s" % [disp, JSON.stringify(_villagers_ref.manager_recipe)]) if is_live_partner else ""
 		if _npc_actors.has(nid) and is_instance_valid(_npc_actors[nid]):
 			var existing: ValleyResidentActor = _npc_actors[nid] as ValleyResidentActor
@@ -2115,9 +2430,15 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 				if not baked_upd.is_empty():
 					existing.apply_character_record(baked_upd, true)
 				existing.set_meta("manager_sig", partner_sig)
-			if is_tour_island or not tour_recruit_vid.is_empty() or (is_live_partner and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK) or nid in ["pilot_haiyan", "steward_mai", "twin_lizi", "twin_songguo", "secretary_kui", "curator_moyu"]:
+			if tour_mode or tour_switched or (is_live_partner and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK) or nid in ["pilot_haiyan", "steward_mai", "twin_lizi", "twin_songguo", "secretary_kui", "curator_moyu"]:
+				existing.end_driven_control()
+				if existing.is_seated_or_seating():
+					existing.stand_up_to(wp, true)
+				existing.visible = true
 				existing.current_anchor_pos = wp
 				existing.position = wp
+				if tour_mode:
+					existing.face_towards_world_pos(wp + Vector3(1.2, 0.0, 1.4))
 			continue
 		var actor := ValleyResidentActor.new()
 		actor.name = "Npc_%s" % nid
@@ -2133,9 +2454,27 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 		else:
 			actor.setup_resident("res://assets/characters/clover_front.png", wp, {}, _last_cam_pitch, _last_cam_yaw, reg)
 		actor.set_occlusion_hint(true)
+		if tour_mode:
+			actor.face_towards_world_pos(wp + Vector3(1.2, 0.0, 1.4))
 		_npc_actors[nid] = actor
 		if String(nid) == "musician_xian" and catalog != null:
 			actor.equip_handheld_prop(catalog, "acoustic_guitar")
+
+
+func _resolve_safe_npc_dry_cell(preferred: Vector2i, fallback_anchor: Vector2i) -> Vector2i:
+	if tile_map == null:
+		return preferred
+	if tile_map.in_bounds(preferred.x, preferred.y) and tile_map.get_walkable_land(preferred.x, preferred.y) and not tile_map.is_water_cell(preferred.x, preferred.y):
+		return preferred
+	for r in range(1, 7):
+		for dz in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if absi(dx) != r and absi(dz) != r:
+					continue
+				var c := preferred + Vector2i(dx, dz)
+				if tile_map.in_bounds(c.x, c.y) and tile_map.get_walkable_land(c.x, c.y) and not tile_map.is_water_cell(c.x, c.y):
+					return c
+	return fallback_anchor
 
 
 func get_occupied_npc_cells() -> Array[Vector2i]:
@@ -2205,6 +2544,9 @@ func clear_dynamic_props() -> void:
 		if ypiv != null and is_instance_valid(ypiv):
 			ypiv.queue_free()
 	_tree_fall_anims.clear()
+	if _context_chemistry != null and is_instance_valid(_context_chemistry):
+		_context_chemistry.queue_free()
+		_context_chemistry = null
 	_last_center_acre = Vector2i(-99, -99)
 	_last_center_radius = -1
 
@@ -2897,8 +3239,11 @@ func _process(delta: float) -> void:
 		if _seaplane_propeller != null and is_instance_valid(_seaplane_propeller):
 			_seaplane_propeller.rotation.z += delta * 5.6
 	if _lake_boat_node != null and is_instance_valid(_lake_boat_node):
-		_lake_boat_node.position.y = -0.10 + sin(_time_acc * 1.15) * 0.024
-		_lake_boat_node.rotation.z = sin(_time_acc * 0.85) * 0.014
+		_lake_boat_node.position.y = -0.12 + sin(_time_acc * 1.15) * 0.028
+		_lake_boat_node.rotation.z = sin(_time_acc * 0.85) * 0.016
+		if _lake_boat_flag_pivot != null and is_instance_valid(_lake_boat_flag_pivot):
+			_lake_boat_flag_pivot.rotation.y = 0.16 + sin(_time_acc * 2.55) * 0.24
+			_lake_boat_flag_pivot.rotation.z = sin(_time_acc * 3.10) * 0.055
 	if _harbor_windsock_pivot != null and is_instance_valid(_harbor_windsock_pivot):
 		_harbor_windsock_pivot.rotation.y = -0.35 + sin(_time_acc * 1.45) * 0.20
 		_harbor_windsock_pivot.rotation.z = 0.06 + sin(_time_acc * 2.85) * 0.065
@@ -4660,6 +5005,59 @@ func _make_palette_box(sz: Vector3, ramp_name: String) -> MeshInstance3D:
 		st.set_color(Color.WHITE); st.set_normal(fc[4] as Vector3); st.set_uv(uv)
 		st.add_vertex(fc[0] as Vector3); st.add_vertex(fc[1] as Vector3); st.add_vertex(fc[2] as Vector3)
 		st.add_vertex(fc[0] as Vector3); st.add_vertex(fc[2] as Vector3); st.add_vertex(fc[3] as Vector3)
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = _mat_palette
+	return mi
+
+
+func _make_palette_cyl(radius_top: float, radius_bot: float, height: float, ramp_name: String, radial_seg: int = 8) -> MeshInstance3D:
+	## Palette-shaded tapered cylinder mesh for masts, fenders, bowsprit, helm & brass railings (zero pure black!).
+	var segs := maxi(5, radial_seg)
+	if _mat_palette == null or catalog == null:
+		var mi_fb := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = radius_top
+		cm.bottom_radius = radius_bot
+		cm.height = height
+		cm.radial_segments = segs
+		mi_fb.mesh = cm
+		var m_fb := StandardMaterial3D.new()
+		m_fb.albedo_color = Color("#B89872")
+		m_fb.roughness = 0.92
+		mi_fb.material_override = m_fb
+		return mi_fb
+	var uv := catalog.get_ramp_uv(ramp_name)
+	var hy := height * 0.5
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(segs):
+		var a0 := TAU * float(i) / float(segs)
+		var a1 := TAU * float(i + 1) / float(segs)
+		var c0 := cos(a0); var s0 := sin(a0)
+		var c1 := cos(a1); var s1 := sin(a1)
+		var b0 := Vector3(c0 * radius_bot, -hy, s0 * radius_bot)
+		var b1 := Vector3(c1 * radius_bot, -hy, s1 * radius_bot)
+		var t0 := Vector3(c0 * radius_top, hy, s0 * radius_top)
+		var t1 := Vector3(c1 * radius_top, hy, s1 * radius_top)
+		var n0 := Vector3(c0, 0.0, s0).normalized()
+		var n1 := Vector3(c1, 0.0, s1).normalized()
+		# Side quad
+		st.set_color(Color.WHITE); st.set_uv(uv)
+		st.set_normal(n0); st.add_vertex(t0)
+		st.set_normal(n1); st.add_vertex(t1)
+		st.set_normal(n1); st.add_vertex(b1)
+		st.set_normal(n0); st.add_vertex(t0)
+		st.set_normal(n1); st.add_vertex(b1)
+		st.set_normal(n0); st.add_vertex(b0)
+		# Top cap
+		if radius_top > 0.001:
+			st.set_normal(Vector3.UP)
+			st.add_vertex(Vector3(0.0, hy, 0.0)); st.add_vertex(t1); st.add_vertex(t0)
+		# Bottom cap
+		if radius_bot > 0.001:
+			st.set_normal(Vector3.DOWN)
+			st.add_vertex(Vector3(0.0, -hy, 0.0)); st.add_vertex(b0); st.add_vertex(b1)
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.material_override = _mat_palette

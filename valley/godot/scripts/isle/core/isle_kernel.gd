@@ -1592,13 +1592,36 @@ func _find_adjacent_walkable_cell(target_cell: Vector2i, from_pos: Vector3) -> V
 	var dirs: Array[Vector2i] = [Vector2i(0, 1), Vector2i(0, -1), Vector2i(-1, 0), Vector2i(1, 0), Vector2i(-1, 1), Vector2i(1, 1), Vector2i(-1, -1), Vector2i(1, -1)]
 	for off in dirs:
 		var c: Vector2i = target_cell + off
-		if amap != null and amap.in_bounds(c.x, c.y) and amap.get_walkable_land(c.x, c.y):
+		if amap != null and amap.in_bounds(c.x, c.y) and amap.get_walkable_land(c.x, c.y) and not amap.is_water_cell(c.x, c.y):
 			var wp := amap.cell_center_world(c.x, c.y)
 			var d := Vector2(wp.x - from_pos.x, wp.z - from_pos.z).length_squared()
 			if d < best_d:
 				best_d = d
 				best = c
 	return best
+
+
+func _find_nearest_walkable_dry_cell(amap: IsleTileMapScript, preferred: Vector2i, max_radius: int = 12) -> Vector2i:
+	if amap == null:
+		return preferred
+	if amap.in_bounds(preferred.x, preferred.y) and amap.get_walkable_land(preferred.x, preferred.y) and not amap.is_water_cell(preferred.x, preferred.y):
+		return preferred
+	for r in range(1, max_radius + 1):
+		var best := Vector2i(-1, -1)
+		var best_d := 1e9
+		for dz in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if absi(dx) != r and absi(dz) != r:
+					continue
+				var c := preferred + Vector2i(dx, dz)
+				if amap.in_bounds(c.x, c.y) and amap.get_walkable_land(c.x, c.y) and not amap.is_water_cell(c.x, c.y):
+					var d := float(dx * dx + dz * dz)
+					if d < best_d:
+						best_d = d
+						best = c
+		if best.x >= 0:
+			return best
+	return preferred
 
 
 func _placement_center_world(amap: IsleTileMapScript, bp: Dictionary) -> Vector3:
@@ -2026,7 +2049,7 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 				best = {"type": "airport_craft", "pos": sp_w}
 		elif lb_node != null and is_instance_valid(lb_node):
 			var lb_w := lb_node.global_position
-			var tlb := _ray_aabb_t(ro, rd, AABB(Vector3(lb_w.x - 2.75, lb_w.y - 0.25, lb_w.z - 2.35), Vector3(5.50, 2.55, 4.70)))
+			var tlb := _ray_aabb_t(ro, rd, AABB(Vector3(lb_w.x - 2.65, lb_w.y - 0.30, lb_w.z - 3.30), Vector3(5.30, 3.65, 6.80)))
 			if tlb >= 0.0 and tlb < best_t:
 				best_t = tlb
 				best = {"type": "airport_craft", "pos": lb_w}
@@ -2182,13 +2205,20 @@ func _build_outdoor_npc_actions(npc: Dictionary, amap: IsleTileMapScript, on_tou
 	for cand_dir in [pref_dir, Vector2(0.0, 1.0), Vector2(1.0, 0.0), Vector2(-1.0, 0.0), Vector2(0.0, -1.0)]:
 		var cp := npos + Vector3(cand_dir.x * 1.48, 0.0, cand_dir.y * 1.48)
 		var cc := IsleTileMapScript.world_to_cell(cp.x, cp.z)
-		if cc != npc_cell and amap.in_bounds(cc.x, cc.y) and amap.get_walkable_land(cc.x, cc.y):
+		if cc != npc_cell and amap.in_bounds(cc.x, cc.y) and amap.get_walkable_land(cc.x, cc.y) and not amap.is_water_cell(cc.x, cc.y):
 			stand_n = amap.cell_center_world(cc.x, cc.y)
 			break
 	if not stand_n.is_finite():
 		var adj_n := _find_adjacent_walkable_cell(npc_cell, player_actor.current_anchor_pos)
-		stand_n = amap.cell_center_world(adj_n.x, adj_n.y) if adj_n.x >= 0 else (npos + Vector3(0.0, 0.0, 1.55))
+		if adj_n.x >= 0:
+			stand_n = amap.cell_center_world(adj_n.x, adj_n.y)
+		else:
+			var safe_n := _find_nearest_walkable_dry_cell(amap, npc_cell)
+			stand_n = amap.cell_center_world(safe_n.x, safe_n.y) if (amap.in_bounds(safe_n.x, safe_n.y) and amap.get_walkable_land(safe_n.x, safe_n.y)) else player_actor.current_anchor_pos
 	var nid_s := String(npc["npc_id"])
+	if on_tour and nid_s == IsleVillagersScript.MANAGER_ID:
+		actions.append({"kind": "npc", "npc_id": nid_s, "label": "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
+		return actions
 	var is_manager := not on_tour and villagers.manager_only and nid_s == IsleVillagersScript.MANAGER_ID
 	if is_manager and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
 		actions.append({"kind": "partner_chat", "npc_id": nid_s, "label": "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
@@ -3022,7 +3052,7 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 	if bool(act.get("immediate", false)):
 		_on_pending_action_arrived(act)
 		return
-	if k in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site"] and act.has("npc_id") and autonomy != null and world_props != null:
+	if k in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site"] and act.has("npc_id") and autonomy != null and world_props != null and (mystery_tour == null or not mystery_tour.is_active):
 		var target_nid := String(act.get("npc_id", ""))
 		var target_act := world_props.get_npc_actor(target_nid)
 		if target_act != null and is_instance_valid(target_act) and player_actor != null:
@@ -3048,16 +3078,16 @@ func _find_dock_stand_pos(amap: IsleTileMapScript, on_tour: bool = false) -> Vec
 		return player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO
 	var at := amap.get_airport_tile()
 	var cands: Array[Vector2i] = []
-	if on_tour:
-		cands = [at + Vector2i(0, 1), at, at + Vector2i(1, 0), at + Vector2i(-1, 0)]
-	elif amap.is_lake():
+	var craft_is_lake := (tile_map != null and tile_map.is_lake()) if on_tour else amap.is_lake()
+	if craft_is_lake:
 		cands = [at + Vector2i(1, 2), at + Vector2i(0, 2), at + Vector2i(1, 1), at + Vector2i(0, 1), at]
 	else:
 		cands = [at + Vector2i(0, 2), at + Vector2i(0, 1), at, at + Vector2i(1, 2), at + Vector2i(-1, 2)]
 	for c in cands:
 		if amap.in_bounds(c.x, c.y) and amap.get_walkable_land(c.x, c.y):
 			return amap.cell_center_world(c.x, c.y)
-	return amap.cell_center_world(at.x, at.y)
+	var safe_c := _find_nearest_walkable_dry_cell(amap, at)
+	return amap.cell_center_world(safe_c.x, safe_c.y)
 
 
 func _find_nearby_shore_cell(amap: IsleTileMapScript, water_cell: Vector2i, ref_pos: Vector3, max_radius: int = 3) -> Vector2i:
@@ -3402,6 +3432,8 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 		ui_root.open_home("hha")
 		return
 	if k == "airport_counter":
+		if bugs != null:
+			bugs.clear_hostile_pursuits()
 		ui_root.open_airport()
 		return
 	if k == "villager_roster":
@@ -3627,7 +3659,7 @@ func _process(delta: float) -> void:
 						critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 					player_actor.set_fishing_motion_phase("escaped", fishing.cast_bobber_pos)
 					_play_world_foley("water_plop")
-			if bugs != null:
+			if bugs != null and not blocked:
 				var eq_net := String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", "")) == "net"
 				var b_tick := bugs.tick_bugs(
 					_live_time_s,
@@ -5061,6 +5093,47 @@ func _handle_seasonal_choice(npc_id: String, cid: String) -> void:
 
 
 func _talk_to_npc(npc_id: String) -> void:
+	if bugs != null:
+		bugs.clear_hostile_pursuits()
+	var on_tour := (mystery_tour != null and mystery_tour.is_active)
+	if on_tour and npc_id == IsleVillagersScript.MANAGER_ID:
+		if game != null and game.is_inside_tree():
+			ValleyToyboxSfxScript.play_resident_chirp(npc_id, game)
+		elif is_inside_tree():
+			ValleyToyboxSfxScript.play_resident_chirp(npc_id, self)
+		var nact_t: ValleyResidentActor = world_props.get_npc_actor(npc_id) if world_props != null else null
+		if nact_t != null and is_instance_valid(nact_t) and player_actor != null:
+			var to_p_t := Vector2(player_actor.current_anchor_pos.x - nact_t.current_anchor_pos.x, player_actor.current_anchor_pos.z - nact_t.current_anchor_pos.z)
+			if to_p_t.length_squared() > 0.01:
+				nact_t.face_towards_world_pos(player_actor.current_anchor_pos)
+			nact_t.trigger_greet_hop()
+			nact_t.show_pixel_bubble("happy", "", 1.8)
+		var home_is_lake := tile_map != null and tile_map.is_lake()
+		var tour_is_lake := mystery_tour.tour_map != null and mystery_tour.tour_map.is_lake()
+		var tour_nm := String(mystery_tour.tour_info.get("name", "这座小岛"))
+		var partner_nm := db.get_npc_name(npc_id)
+		if villagers != null and not String(villagers.manager_name).strip_edges().is_empty():
+			partner_nm = String(villagers.manager_name).strip_edges()
+		var line_t := ""
+		if home_is_lake:
+			line_t = "这片%s的风景真清幽，我在码头旁帮你看着渡船呢。逛够了咱们就随时坐船回家吧！" % tour_nm if tour_is_lake else "吹着%s的海风真惬意呀，渡船我都系稳在码头边了。东西收齐了的话，要现在一起坐船回家吗？" % tour_nm
+		else:
+			line_t = "这处%s的湖风清清爽爽的，水上飞机就在码头边候着呢。要现在一起起飞回家，还是再多逛一会儿？" % tour_nm if tour_is_lake else "%s的风光真舒心呀，水上飞机已经稳稳停在码头边啦。要现在一起飞回家，还是再逛一会儿？" % tour_nm
+		ui_root.open_dialogue([{
+			"speaker_id": npc_id,
+			"speaker_name": partner_nm,
+			"text": line_t,
+			"choices": [
+				{"id": "return_home", "label": "返程回家"},
+				{"id": "stay_awhile", "label": "再逛一会儿"},
+			],
+		}], func(cid: String) -> void:
+			if cid == "return_home":
+				return_from_mystery_tour()
+			elif cid == "stay_awhile" and nact_t != null and is_instance_valid(nact_t):
+				nact_t.show_pixel_bubble("sparkle", "", 1.6)
+		)
+		return
 	if villagers.manager_only and npc_id == IsleVillagersScript.MANAGER_ID and onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK:
 		_trigger_arrival_greeting()
 		return
@@ -5976,8 +6049,12 @@ func _on_phone_app(app_id: String) -> void:
 			_stand_up_if_seated(true)
 			if swim_state != null and swim_state.is_in_water():
 				force_land_from_swim()
-			var po := tile_map.get_plaza_origin()
-			teleport_player_to_cell(Vector2i(po.x + 3, po.y + 6))
+			if mystery_tour != null and mystery_tour.is_active and mystery_tour.tour_map != null:
+				var tsp: Vector2i = mystery_tour.tour_info.get("spawn_cell", Vector2i(56, 68)) as Vector2i
+				teleport_player_to_cell(tsp)
+			else:
+				var po := tile_map.get_plaza_origin()
+				teleport_player_to_cell(Vector2i(po.x + 3, po.y + 6))
 
 
 func _on_camera_photo_saved(_photo_path: String) -> void:
@@ -7559,13 +7636,15 @@ func get_player_cell() -> Vector2i:
 
 
 func teleport_player_to_cell(cell: Vector2i) -> void:
-	if player_actor == null or tile_map == null:
+	var amap := _active_outdoor_map()
+	if player_actor == null or amap == null:
 		return
 	_stand_up_if_seated()
-	var wp := tile_map.cell_center_world(cell.x, cell.y)
+	var safe_cell := _find_nearest_walkable_dry_cell(amap, cell)
+	var wp := amap.cell_center_world(safe_cell.x, safe_cell.y)
 	player_actor.current_anchor_pos = wp
 	player_actor.position = wp
-	var acre := IsleTileMapScript.cell_to_acre(cell.x, cell.y)
+	var acre := IsleTileMapScript.cell_to_acre(safe_cell.x, safe_cell.y)
 	var rad_t := _get_stream_radius()
 	if terrain_chunks != null:
 		terrain_chunks.set_active_window(acre, rad_t)
@@ -7854,10 +7933,14 @@ func _faint_player_home(toast_msg: String) -> void:
 		bugs.clear_hostile_pursuits()
 	if fishing != null:
 		fishing.cancel_cast()
-	var dst := _get_initial_spawn_cell()
-	if onboarding != null and onboarding.player_tent_cell.x >= 0:
-		var fp_f := _get_player_house_footprint()
-		dst = Vector2i(int(fp_f["cx"]) + int(int(fp_f["w"]) / 2), int(fp_f["cz"]) + int(fp_f["h"]))
+	var dst := Vector2i(56, 68)
+	if mystery_tour != null and mystery_tour.is_active and mystery_tour.tour_map != null:
+		dst = mystery_tour.tour_info.get("spawn_cell", Vector2i(56, 68)) as Vector2i
+	else:
+		dst = _get_initial_spawn_cell()
+		if onboarding != null and onboarding.player_tent_cell.x >= 0:
+			var fp_f := _get_player_house_footprint()
+			dst = Vector2i(int(fp_f["cx"]) + int(int(fp_f["w"]) / 2), int(fp_f["cz"]) + int(fp_f["h"]))
 	teleport_player_to_cell(dst)
 	ValleyPocketUiTheme.play_sfx("deny", self)
 	if player_actor != null:
@@ -8590,7 +8673,7 @@ func _clear_outdoor_critter_runtime() -> void:
 		seasonal_events.live_bursts.clear()
 
 
-func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
+func depart_mystery_tour(force_archetype: String = "", force_biome: String = "") -> Dictionary:
 	## Opus Invariant #1 & M5 §2: Reject while swimming; persist ticket consumption FIRST!
 	if swim_state != null and swim_state.is_in_water():
 		return {"ok": false, "reason": "player_swimming"}
@@ -8599,7 +8682,7 @@ func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
 	if interior_stage != null and interior_stage.is_active:
 		exit_interior()
 	var plan_res := session.commit_op("player", "depart_mystery_tour", func() -> Dictionary:
-		var dep := mystery_tour.depart_with_ticket(tile_map, pockets, villagers, db, onboarding.native_fruit, clock.get_current_day_key(), session.world_seed, nook_miles, force_archetype, true)
+		var dep := mystery_tour.depart_with_ticket(tile_map, pockets, villagers, db, onboarding.native_fruit, clock.get_current_day_key(), session.world_seed, nook_miles, force_archetype, true, force_biome)
 		if bool(dep.get("ok", false)) and terraforming != null and terraforming.helmet_on:
 			terraforming.force_helmet_off()
 		return dep
@@ -8609,6 +8692,12 @@ func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
 			ui_root.show_toast("需要远行券" if String(plan_res.get("reason", "")) == "need_nook_miles_ticket" else "暂时无法出发")
 		return plan_res
 	_deactivate_terraforming_helmet()
+	_stand_up_if_seated(true)
+	if hero_life != null:
+		hero_life.interrupt(self, false)
+	if player_controller != null:
+		player_controller.abort_cliff_hop()
+		player_controller.cancel_click_walk(true)
 	var res := mystery_tour.activate_tour_runtime(tile_map, plan_res)
 	if not bool(res.get("ok", false)):
 		return res
@@ -8618,7 +8707,9 @@ func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
 	# Switch render & nav targets to tour_map (kernel.tile_map stays fenced & untouched!)
 	var tmap: IsleTileMapScript = mystery_tour.tour_map
 	var tnav: IsleTileNavScript = mystery_tour.tour_nav
-	var spawn_c: Vector2i = res.get("spawn_cell", Vector2i(56, 66)) as Vector2i
+	var home_is_lake := tile_map != null and tile_map.is_lake()
+	var raw_spawn: Vector2i = res.get("spawn_cell", Vector2i(56, 68)) as Vector2i
+	var spawn_c := _find_nearest_walkable_dry_cell(tmap, raw_spawn)
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	var rad_tr := _get_stream_radius()
 	if terrain_chunks != null:
@@ -8630,8 +8721,8 @@ func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
 		world_props.tile_map = tmap
 		world_props.clear_dynamic_props()
 		world_props.sync_m6_concert_stage(false, false, null)
-		world_props.rebuild_landmarks(onboarding, null, null, true)
-		world_props.sync_npcs(onboarding, null, null, null, String(res.get("recruit_vid", "")), true)
+		world_props.rebuild_landmarks(onboarding, null, villagers, true, 1 if home_is_lake else 0)
+		world_props.sync_npcs(onboarding, null, villagers, null, String(res.get("recruit_vid", "")), true)
 		world_props.set_camera_view_acre(acre, rad_tr, true)
 	if ui_root != null and ui_root.hud != null:
 		ui_root.hud.tile_map = tmap
@@ -8643,14 +8734,19 @@ func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
 		trees.tile_map = tmap
 	if sea_field != null:
 		sea_field.rebuild(tmap, tnav)
-	_sync_isle_atmosphere(true)
 	if player_actor != null:
 		var wp := tmap.cell_center_world(spawn_c.x, spawn_c.y)
 		player_actor.current_anchor_pos = wp
 		player_actor.position = wp
+		player_actor.apply_driven_motion(wp, Vector2(0.0, -1.0), 0.0, 0.0)
 		if camera_rig != null:
-			camera_rig.set_outdoor_bounds(Rect2(-52.0, -44.0, 104.0, 92.0))
+			camera_rig.set_outdoor_bounds(Rect2(-64.0, -54.0, 128.0, 114.0))
 			camera_rig.snap_immediate(wp)
+	_apply_season_visuals()
+	_sync_world_visual_hooks()
+	_critter_refresh_acc = 16.5
+	if world_props != null:
+		world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 	if ui_root != null:
 		ui_root.refresh_all_views()
 	return res
@@ -8661,6 +8757,10 @@ func return_from_mystery_tour() -> Dictionary:
 		return {"ok": false, "reason": "not_on_tour"}
 	if swim_state != null and swim_state.is_in_water():
 		swim_state.reset_to_land()
+	_stand_up_if_seated(true)
+	if player_controller != null:
+		player_controller.abort_cliff_hop()
+		player_controller.cancel_click_walk(true)
 	_clear_outdoor_critter_runtime()
 	var ret := mystery_tour.return_to_main_island()
 	# P1-01: Atomically build houses for any villagers recruited on Mystery Island now that main tile_map is unfenced!
@@ -8674,7 +8774,7 @@ func return_from_mystery_tour() -> Dictionary:
 			tile_nav.setup(tile_map)
 			ret["settled_recruits"] = moved_out
 	var at := tile_map.get_airport_tile()
-	var spawn_c := Vector2i(at.x, at.y - 3)
+	var spawn_c := _find_nearest_walkable_dry_cell(tile_map, Vector2i(at.x, at.y - 3))
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	var rad_rt := _get_stream_radius()
 	if terrain_chunks != null:
@@ -8685,7 +8785,7 @@ func return_from_mystery_tour() -> Dictionary:
 	if world_props != null:
 		world_props.tile_map = tile_map
 		world_props.clear_dynamic_props()
-		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false)
+		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false, 1 if tile_map.is_lake() else 0)
 		_last_concert_stage_sig = ""
 		_sync_main_island_npcs()
 		_sync_m6_concert_stage(true)
@@ -8703,13 +8803,14 @@ func return_from_mystery_tour() -> Dictionary:
 		trees.tile_map = tile_map
 	if sea_field != null:
 		sea_field.rebuild(tile_map, tile_nav)
-	_sync_isle_atmosphere(true)
-	if sea_field != null:
-		sea_field.rebuild(tile_map, tile_nav)
 	if camera_rig != null:
 		camera_rig.clear_outdoor_bounds()
 	teleport_player_to_cell(spawn_c)
+	_apply_season_visuals()
 	_sync_world_visual_hooks()
+	_critter_refresh_acc = 16.5
+	if world_props != null:
+		world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 	check_and_apply_day_rollover()
 	if ui_root != null:
 		ui_root.refresh_all_views()
@@ -10981,6 +11082,7 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 	if cat_m != null and cat_m.outline_post_mat != null:
 		var om := cat_m.outline_post_mat
 		var amap_m := _active_outdoor_map()
+		var has_north_ridge_m := (amap_m != null and amap_m.is_lake() and not amap_m.is_water_cell(IsleTileMapScript.WIDTH / 2, 0))
 		if not is_in and amap_m != null and amap_m.is_lake():
 			var dawn_mist := smoothstep(4.6, 6.2, eff_h) * (1.0 - smoothstep(7.4, 9.2, eff_h))
 			var nat_m: Variant = game.get("nature") if game != null else null
@@ -10993,18 +11095,21 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 			om.set_shader_parameter("mist_far_strength", far_s)
 			om.set_shader_parameter("mist_color", mist_col)
 			om.set_shader_parameter("mist_base_y", IsleTileMapScript.WATER_SURFACE_Y)
-			var bw_min_x := IsleTileMapScript.ORIGIN_X + 9.0
-			var bw_max_x := IsleTileMapScript.ORIGIN_X + float(IsleTileMapScript.WIDTH) * IsleTileMapScript.TILE_SIZE_M - 9.0
-			var bw_min_z := IsleTileMapScript.ORIGIN_Z + 9.0
-			om.set_shader_parameter("border_woods_fade", Vector4(bw_min_x, bw_max_x, bw_min_z, 1.0))
+			if has_north_ridge_m:
+				var bw_min_x := IsleTileMapScript.ORIGIN_X + 9.0
+				var bw_max_x := IsleTileMapScript.ORIGIN_X + float(IsleTileMapScript.WIDTH) * IsleTileMapScript.TILE_SIZE_M - 9.0
+				var bw_min_z := IsleTileMapScript.ORIGIN_Z + 9.0
+				om.set_shader_parameter("border_woods_fade", Vector4(bw_min_x, bw_max_x, bw_min_z, 1.0))
+			else:
+				om.set_shader_parameter("border_woods_fade", Vector4(-99.0, 99.0, -83.0, 0.0))
 		else:
 			if not is_in:
 				om.set_shader_parameter("mist_basin_strength", 0.0)
 				om.set_shader_parameter("mist_far_strength", 0.0)
 			om.set_shader_parameter("border_woods_fade", Vector4(-99.0, 99.0, -83.0, 0.0))
-	# Lake District towering ring-mountain sunlight occlusion (shifts naturally with solar hour; strictly 0.0 on Ocean Island & indoors!)
+	# Lake District towering ring-mountain sunlight occlusion (shifts naturally with solar hour; strictly 0.0 on Ocean Island, open-water Mystery Lake Isles & indoors!)
 	var amap_sh := _active_outdoor_map()
-	var lk_sh_on := (not is_in and amap_sh != null and amap_sh.is_lake())
+	var lk_sh_on := (not is_in and amap_sh != null and amap_sh.is_lake() and not amap_sh.is_water_cell(IsleTileMapScript.WIDTH / 2, 0))
 	if game != null:
 		game.set("lake_mountain_shadow_active", lk_sh_on)
 	if lk_sh_on:

@@ -62,7 +62,8 @@ func depart_with_ticket(
 	world_seed: int,
 	nook_miles: IsleNookMilesScript = null,
 	force_archetype: String = "",
-	defer_runtime: bool = false
+	defer_runtime: bool = false,
+	force_biome: String = ""
 ) -> Dictionary:
 	## Called inside session.commit_op to consume 1 nook_miles_ticket atomically!
 	if is_active:
@@ -128,6 +129,7 @@ func depart_with_ticket(
 	var plan := {
 		"ok": true,
 		"archetype_id": aid,
+		"force_biome": force_biome,
 		"recruit_vid": recruit_vid,
 		"tour_seed": world_seed + tours_taken * 997,
 		"native_fruit": native_fruit,
@@ -141,6 +143,7 @@ func activate_tour_runtime(main_tile_map: IsleTileMapScript, plan: Dictionary) -
 	if main_tile_map == null or not bool(plan.get("ok", false)):
 		return {"ok": false, "reason": "invalid_tour_plan"}
 	var aid := String(plan.get("archetype_id", "sister_fruit"))
+	var fb := String(plan.get("force_biome", ""))
 	var recruit_vid := String(plan.get("recruit_vid", ""))
 	var t_seed := int(plan.get("tour_seed", 101))
 	var n_fruit := String(plan.get("native_fruit", "fruit_apple"))
@@ -149,7 +152,7 @@ func activate_tour_runtime(main_tile_map: IsleTileMapScript, plan: Dictionary) -
 	_departure_checksum = IsleSaveScript.canonical_checksum(_departure_snapshot)
 	main_tile_map.write_fence = true
 
-	tour_info = IsleTourIslandGenScript.generate_tour_island(aid, t_seed, n_fruit, recruit_vid, maxi(1, tours_taken))
+	tour_info = IsleTourIslandGenScript.generate_tour_island(aid, t_seed, n_fruit, recruit_vid, maxi(1, tours_taken), fb)
 	tour_map = tour_info["tile_map"] as IsleTileMapScript
 	tour_nav = IsleTileNavScript.new()
 	tour_nav.setup(tour_map)
@@ -157,9 +160,12 @@ func activate_tour_runtime(main_tile_map: IsleTileMapScript, plan: Dictionary) -
 	return {
 		"ok": true,
 		"archetype_id": aid,
+		"biome": String(tour_info.get("biome", "lake" if tour_map.is_lake() else "island")),
+		"is_lake": bool(tour_info.get("is_lake", tour_map.is_lake())),
 		"island_name": String(tour_info.get("name", "素材离岛")),
 		"recruit_vid": recruit_vid,
-		"spawn_cell": tour_info.get("spawn_cell", Vector2i(56, 66)),
+		"spawn_cell": tour_info.get("spawn_cell", Vector2i(56, 68)),
+		"partner_cell": tour_info.get("partner_cell", Vector2i(54, 68)),
 		"departure_checksum": _departure_checksum,
 	}
 

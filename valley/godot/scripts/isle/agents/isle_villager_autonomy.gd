@@ -1238,6 +1238,9 @@ func tick(
 						p["waypoint_timer"] = 6.0
 				else:
 					p["mode"] = "idle"
+					var act_inf: Dictionary = p.get("activity", {}) as Dictionary
+					if String(act_inf.get("id", "")) == "water_garden":
+						actor.play_tool_action("interact_touch")
 			plans[cid] = p
 			continue
 

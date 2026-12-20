@@ -1071,8 +1071,11 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	var hold_k := 0 if hand_side >= 0 else 1
 	var hold_sx := -1.0 if hold_k == 0 else 1.0
 	var act_pelvis_y_u := (float(tool_act.get("pelvis_y_v", 0.0)) * 0.5) if has_tool_act else 0.0
+	var act_pelvis_z_u := (float(tool_act.get("pelvis_z_v", 0.0)) * 0.5) if has_tool_act else 0.0
 	var act_spin_deg := float(tool_act.get("pelvis_spin_deg", 0.0)) if has_tool_act else 0.0
 	var act_torso_rot: Vector3 = (tool_act.get("torso_rot_deg", Vector3.ZERO) as Vector3) if has_tool_act else Vector3.ZERO
+	if has_tool_act and bool(tool_act.get("happy_blink", false)):
+		set_blink(true)
 	if not has_tool_act and not fishing_phase.is_empty() and rest_w < 0.4:
 		match fishing_phase:
 			"casting":
@@ -1107,7 +1110,7 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	var body_h_u := float(metrics["body_h"])
 	var lie_y := 1.75
 	var lie_z := (body_h_u + 8.0) * 0.5
-	root_pelvis.position = Vector3(0.0, lerpf(stand_or_sit_y, lie_y, _game_lie_blend), lerpf(seat_z_u, lie_z, _game_lie_blend)) * U
+	root_pelvis.position = Vector3(0.0, lerpf(stand_or_sit_y, lie_y, _game_lie_blend), lerpf(seat_z_u + act_pelvis_z_u * (1.0 - rest_w), lie_z, _game_lie_blend)) * U
 	root_pelvis.rotation_degrees = Vector3(lerpf(0.0, -88.0, _game_lie_blend), act_spin_deg * (1.0 - rest_w), 0.0)
 	torso_pivot.rotation_degrees = act_torso_rot * (1.0 - rest_w)
 
@@ -1153,7 +1156,7 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 			arm_z = sign_x * 4.0
 			elbow_x = -26.0
 			elbow_z = 0.0
-		elif has_tool_act and k == hold_k:
+		elif has_tool_act and k == hold_k and not (holding_umbrella and bool(tool_act.get("preserve_umbrella_hold", false))):
 			var ha: Vector3 = tool_act.get("hold_arm_deg", Vector3(-34.0, 0.0, sign_x * 18.0)) as Vector3
 			var he: Vector3 = tool_act.get("hold_elbow_deg", Vector3(-18.0, 0.0, 0.0)) as Vector3
 			f_lift = float(tool_act.get("hold_lift", 0.0))
@@ -1178,7 +1181,8 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 			# frame the cheek cleanly and NEVER bisect the 8x8 pixel eyes/mouth!
 			var umb_bob := sin(stride_phase) * 2.2 * _game_walk_blend
 			f_lift = 0.64 + 0.14 * greet_w
-			arm_x = lerpf(-54.0, -24.0, umbrella_side_open) + umb_bob - 5.0 * greet_w
+			var bow_comp := (act_torso_rot.x * 0.85) if (has_tool_act and bool(tool_act.get("preserve_umbrella_hold", false))) else 0.0
+			arm_x = lerpf(-54.0, -24.0, umbrella_side_open) + umb_bob - 5.0 * greet_w - bow_comp
 			arm_y = sign_x * lerpf(-14.0, 22.0, umbrella_side_open)
 			arm_z = sign_x * lerpf(38.0, 56.0, umbrella_side_open)
 			elbow_x = lerpf(-32.0, -38.0, umbrella_side_open) - 4.0 * greet_w
@@ -1251,12 +1255,23 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 		lower.rotation_degrees = Vector3(elbow_x, 0.0, elbow_z)
 
 	var act_head_pitch := float(tool_act.get("head_pitch_deg", 0.0)) if has_tool_act else 0.0
+	var act_head_yaw := float(tool_act.get("head_yaw_deg", 0.0)) if has_tool_act else 0.0
+	var act_head_roll := float(tool_act.get("head_roll_deg", 0.0)) if has_tool_act else 0.0
 	var base_head_pitch := (0.0 if _pixel_perfect_enabled else (-2.5 * maxf(lift_vals[0], lift_vals[1]))) + act_head_pitch
 	var head_pitch := lerpf(base_head_pitch, 6.0, _game_lie_blend)
-	var head_roll := 0.0 if _pixel_perfect_enabled else (s * 1.4)
-	head_pivot.rotation_degrees = Vector3(head_pitch, lerpf(_game_prof_head_yaw, 0.0, _game_lie_blend), head_roll)
-	# Pillow lift (+1.55 U along local +Z -> world +Y when lying flat) keeps head cushioned on mattress without torso floating!
-	head_pivot.position = Vector3(0.0, float(metrics["body_h"]), 1.55 * _game_lie_blend) * U
+	var head_roll := act_head_roll * (1.0 - rest_w) + (0.0 if _pixel_perfect_enabled else (s * 1.4))
+	head_pivot.rotation_degrees = Vector3(head_pitch, lerpf(_game_prof_head_yaw + act_head_yaw * (1.0 - rest_w), 0.0, _game_lie_blend), head_roll)
+	# Couple head_pivot cleanly to the rotated collar/neck tip of torso_pivot when bowing/leaning,
+	# while preserving Pillow lift (+1.55 U along local +Z -> world +Y) when lying flat!
+	var leg_h_u := float(metrics["leg_h"])
+	var neck_u := Vector3(0.0, body_h_u, 0.0)
+	if act_torso_rot != Vector3.ZERO and _game_lie_blend < 0.99:
+		neck_u = Vector3(0.0, leg_h_u, 0.0) + torso_pivot.transform.basis * Vector3(0.0, body_h_u - leg_h_u, 0.0)
+	head_pivot.position = Vector3(
+		lerpf(neck_u.x, 0.0, _game_lie_blend),
+		lerpf(neck_u.y, body_h_u, _game_lie_blend),
+		lerpf(neck_u.z, 1.55, _game_lie_blend)
+	) * U
 	_apply_hair_avoidance(lift_vals[0], lift_vals[1])
 	_sync_pixel_snap_origin()
 	if _occlusion_enabled:

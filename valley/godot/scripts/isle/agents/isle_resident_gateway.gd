@@ -585,11 +585,14 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 			k.ui_root.refresh_all_views()
 		elif verb == "set_light" and result.changed:
 			# Change the cached scene and sound only after the home state committed.
+			var l_ent: Dictionary = k.interior_stage.get_furniture_entry(String(result.uid))
+			k.play_actor_interaction(k.player_actor, "interact_touch", l_ent.get("world_pos", Vector3.ZERO) as Vector3)
 			if k.interior_stage.is_furniture_light_on(result.uid) != result.is_on:
 				k.interior_stage.apply_furniture_light(result.uid, result.is_on)
 			k._play_world_foley("lamp_on" if result.is_on else "lamp_off")
 		elif verb == "decorate":
 			k.interior_stage.reconcile(false)
+			k.play_actor_interaction(k.player_actor, "place_item")
 			k._play_world_foley("furniture_pop")
 			k.ui_root.refresh_all_views()
 		elif verb == "set_rest" and not result.get("unchanged", false):
@@ -597,6 +600,8 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 				k.hero_life.resume_after_rest = true
 			k.hero_life._show_rest(k)
 		elif verb == "eat_meal":
+			var meal_iid := String((args.get("item", {}) as Dictionary).get("id", "")) if (args.get("item") is Dictionary) else ""
+			k.play_actor_interaction(k.player_actor, "eat_item", Vector3.ZERO, meal_iid, "", "eat")
 			k.player_actor.show_pixel_bubble("apple", "", 2.6)
 			k.ui_root.refresh_all_views()
 		elif verb == "tend":
@@ -605,6 +610,15 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 			if k.ui_root != null:
 				k.ui_root.refresh_all_views()
 		elif verb in ["buy_display", "sell_pocket", "arrange_display", "order_display"]:
+			var act_cab := _find_actor(cid)
+			if act_cab == null and cid == "clover":
+				act_cab = k.player_actor
+			if verb == "buy_display":
+				k.play_actor_interaction(act_cab, "pickup_surface", Vector3.ZERO, String(args.get("item_id", "")), "", "pickup")
+			elif verb == "arrange_display":
+				k.play_actor_interaction(act_cab, "place_item")
+			else:
+				k.play_actor_interaction(act_cab, "present_item")
 			k.CabinUi.refresh(k)
 			k.ui_root.refresh_all_views()
 	return result
@@ -938,7 +952,15 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 				return add_t
 			, _commit_req_id_for(cid, ctx_t), req_t) as Dictionary
 			if bool(t_res.get("ok", false)) and not bool(t_res.get("replayed", false)):
-				if act_t != null: act_t.show_pixel_bubble("leaf", "", 2.2)
+				var t_pl: Dictionary = pls_t.get(target_tpid, {}) as Dictionary
+				var t_wp: Vector3 = tm_t.call("cell_center_world", int(t_pl.get("cx", my_cell_t.x)), int(t_pl.get("cz", my_cell_t.y))) as Vector3
+				var wp_t: Variant = isle_kernel.get("world_props")
+				if wp_t != null and wp_t.has_method("play_tree_shake"):
+					wp_t.call("play_tree_shake", target_tpid)
+				if act_t != null:
+					isle_kernel.play_actor_interaction(act_t, "shake_tree", t_wp)
+					act_t.play_item_transfer_arc("tree_branch", t_wp + Vector3(0.0, 1.8, 0.0), act_t.current_anchor_pos, "pickup", {"db": isle_kernel.get("db"), "catalog": wp_t.get("catalog") if wp_t != null else null, "delay": 0.22})
+					act_t.show_pixel_bubble("leaf", "", 2.2)
 			return t_res
 		"donate_project":
 			var con: Variant = isle_kernel.get("construction")
@@ -1254,6 +1276,10 @@ func _exec_place_item(cid: String, args: Dictionary) -> Dictionary:
 			sf.call("rebuild", tm, nav)
 		if wp_n != null and wp_n.has_method("sync_active_props") and not touched_ac.is_empty():
 			wp_n.call("sync_active_props", touched_ac[0], 1, true)
+		var act_pl := _find_actor(cid)
+		if act_pl != null:
+			var pl_wp: Vector3 = tm.call("cell_center_world", cx, cz) as Vector3
+			isle_kernel.play_actor_interaction(act_pl, "place_item", pl_wp, item_id, "", "place")
 	return pres
 
 
@@ -1274,7 +1300,7 @@ func _exec_gift_player(cid: String, args: Dictionary) -> Dictionary:
 	var dk := int(clk.call("get_current_day_key")) if clk != null else 0
 	var ctx_g := _extract_req_ctx(args)
 	var commit_req_id := _commit_req_id_for(cid, ctx_g)
-	return sess.call("commit_op", cid, "agent_gift_player", func() -> Dictionary:
+	var g_res := sess.call("commit_op", cid, "agent_gift_player", func() -> Dictionary:
 		var rm: Dictionary = vil.call("remove_item_from_villager_inventory", cid, item_id) as Dictionary
 		if not bool(rm.get("ok", false)):
 			return rm
@@ -1296,6 +1322,13 @@ func _exec_gift_player(cid: String, args: Dictionary) -> Dictionary:
 			vil.life.record(isle_kernel, "gift", "把「%s」送给了%s" % [item_nm, isle_kernel.onboarding.player_name if isle_kernel.get("onboarding") != null else "主角"], {"item_id": item_id, "delivered_to": dest}, [cid, "clover"])
 		return {"ok": true, "item_id": item_id, "delivered_to": dest}
 	, commit_req_id, {"verb": "gift_player", "item_id": item_id, "note": note}) as Dictionary
+	if bool(g_res.get("ok", false)) and not bool(g_res.get("replayed", false)):
+		var act_g := _find_actor(cid)
+		if act_g != null:
+			var p_act_g: Variant = isle_kernel.get("player_actor")
+			isle_kernel.play_actor_interaction(act_g, "present_item", p_act_g.current_anchor_pos if p_act_g != null else Vector3.ZERO)
+			act_g.show_pixel_bubble("gift", "", 2.4)
+	return g_res
 
 
 
@@ -1467,6 +1500,7 @@ func _exec_craft_diy(cid: String, args: Dictionary) -> Dictionary:
 	, _commit_req_id_for(cid, ctx), payload)
 	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)):
 		var out_iid := String(res.get("output", ""))
+		k.play_actor_interaction(k.player_actor, "cook_stir" if st_kind == "cooking" else "craft_work", Vector3.ZERO, out_iid, "", "pickup")
 		if k.thumb_baker != null and k.thumb_baker.has_method("queue_bake_item"):
 			k.thumb_baker.call("queue_bake_item", out_iid, "")
 		k.ui_root.refresh_all_views()
@@ -1509,6 +1543,7 @@ func _exec_store_item(cid: String, args: Dictionary) -> Dictionary:
 		return {"ok": false, "reason": "invalid_mode"}
 	, _commit_req_id_for(cid, ctx), payload)
 	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)):
+		k.play_actor_interaction(k.player_actor, "place_item" if "deposit" in mode else "pickup_surface", Vector3.ZERO, String(res.get("item_id", "")), "", "place" if "deposit" in mode else "pickup")
 		k.ui_root.refresh_all_views()
 	return res
 
@@ -1596,6 +1631,7 @@ func _exec_claim_mail(cid: String, args: Dictionary) -> Dictionary:
 		return cr
 	, _commit_req_id_for(cid, ctx), payload)
 	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)):
+		k.play_actor_interaction(k.player_actor, "pickup_surface", Vector3.ZERO, String(res.get("item_id", "")), "", "pickup")
 		if k.world_props != null:
 			k.world_props.wobble_mailbox()
 		k._sync_world_visual_hooks()

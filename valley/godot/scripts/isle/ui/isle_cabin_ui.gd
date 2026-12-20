@@ -73,6 +73,8 @@ static func enter(k: Node) -> void:
 				k.nook_miles.set_stat_max("cabin_visited", 1)
 				return {"ok": true}
 			)
+		if k.has_method("play_actor_interaction"):
+			k.play_actor_interaction(k.player_actor, "interact_touch")
 		k._play_world_foley("door_step")
 		k._apply_season_visuals()
 		k._sync_player_handheld_prop()
@@ -351,6 +353,10 @@ static func confirm(k: Node, entry: Dictionary) -> void:
 static func trade(k: Node, entry: Dictionary) -> void:
 	var selling := entry.has("slot")
 	var order: bool = not selling and entry.get("uid", "") == ""
+	var disp_wp := Vector3.ZERO
+	if not selling and not order and k.interior_stage != null and k.interior_stage.is_active:
+		var fent: Dictionary = k.interior_stage.get_furniture_entry(String(entry.get("uid", "")))
+		disp_wp = fent.get("world_pos", Vector3.ZERO) as Vector3
 	k._guard_clock_before_economic_op()
 	var result: Dictionary = k.session.commit_op("player", "cabin_trade", func() -> Dictionary:
 		if selling:
@@ -358,6 +364,15 @@ static func trade(k: Node, entry: Dictionary) -> void:
 		return k.villagers.cabin.buy(k, entry.id, entry.uid, order, entry.get("catalog", false))
 	)
 	if result.ok:
+		if k.has_method("play_actor_interaction"):
+			var p_act: Variant = k.interior_stage._indoor_npc_actors.get("starter_uchi", null) if (k.interior_stage != null and k.interior_stage.is_active) else null
+			var p_wp: Vector3 = p_act.current_anchor_pos if p_act != null else Vector3(-0.25, 0.0, -2.75)
+			if selling or order or bool(entry.get("catalog", false)):
+				k.play_actor_interaction(k.player_actor, "present_item", p_wp)
+				if p_act != null:
+					k.play_actor_interaction(p_act, "present_item", k.player_actor.current_anchor_pos if k.player_actor != null else Vector3.ZERO)
+			else:
+				k.play_actor_interaction(k.player_actor, "pickup_surface", disp_wp + Vector3(0.0, 0.45, 0.0), String(entry.get("id", "")), "", "pickup")
 		refresh(k)
 		k._sync_player_handheld_prop()
 		k.ui_root.refresh_all_views()

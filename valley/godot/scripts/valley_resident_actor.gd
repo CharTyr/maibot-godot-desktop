@@ -1,6 +1,7 @@
 extends Node3D
 class_name ValleyResidentActor
 static func _prop_forge(): return load("res://scripts/valley_prop_forge.gd")
+static func _item_model_forge(): return load("res://scripts/isle/world/isle_item_model_forge.gd")
 const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const Limbs = preload("res://scripts/valley_character_limbs.gd")
 const VoxelRigScript = preload("res://scripts/voxel_character/voxel_actor_rig.gd")
@@ -217,8 +218,12 @@ var _tool_action_t: float = 0.0
 var _tool_action_dur: float = 0.0
 var _tool_action_fx_stage: int = 0
 var _tool_action_delta_world: Vector3 = Vector3.ZERO
+var _tool_action_target_world: Vector3 = Vector3.ZERO
 var _tool_fx_root: Node3D = null
 var _tool_fx_pool: Array[Dictionary] = []
+var _item_transfer_arcs: Array[Dictionary] = []
+var last_tool_action_recorded: String = ""
+var last_item_arc_info: Dictionary = {}
 var _pinwheel_spin_rad: float = 0.0
 
 
@@ -757,11 +762,13 @@ func set_activity_posture(
 			if catalog != null and held_item_id.is_empty():
 				equip_handheld_prop(catalog, "flower_bouquet")
 				set_meta("auto_activity_prop", true)
+			play_tool_action("pickup_ground", target_world_pos)
 			play_foraging_cue()
 		"cooking":
 			if catalog != null and held_item_id.is_empty():
 				equip_handheld_prop(catalog, "croissant")
 				set_meta("auto_activity_prop", true)
+			play_tool_action("cook_stir", target_world_pos)
 			play_cooking_cue("cooking")
 		"watering":
 			if catalog != null and held_item_id.is_empty():
@@ -871,17 +878,105 @@ func play_tool_action(action_kind: String, target_world_pos: Vector3 = Vector3.Z
 			_standing_facing_ttl = maxf(_standing_facing_ttl, 1.2)
 			_update_standing_facing_from_world()
 	_tool_action_kind = norm_k
+	last_tool_action_recorded = norm_k
 	_tool_action_t = 0.0
 	_tool_action_dur = float(extra.get("duration", IsleVoxelToolMotionScript.duration_for(norm_k)))
 	_tool_action_fx_stage = 0
 	_tool_action_delta_world = Vector3.ZERO
+	_tool_action_target_world = target_world_pos
 	if norm_k in ["vault_river", "climb_cliff"]:
 		var start_p: Vector3 = extra.get("start_pos", Vector3.ZERO) as Vector3
 		var end_p: Vector3 = extra.get("end_pos", current_anchor_pos) as Vector3
 		if start_p != Vector3.ZERO:
 			_tool_action_delta_world = start_p - end_p
+	var arc_iid := String(extra.get("item_id", "")).strip_edges()
+	if not arc_iid.is_empty():
+		var arc_mode := String(extra.get("arc_mode", ""))
+		if arc_mode.is_empty():
+			if norm_k in ["pickup_ground", "pluck_harvest", "pickup_surface"]:
+				arc_mode = "pickup"
+			elif norm_k in ["place_item", "drop_item"]:
+				arc_mode = "drop"
+			elif norm_k == "eat_item":
+				arc_mode = "eat"
+		if not arc_mode.is_empty():
+			var def_delay := 0.22 if norm_k == "pluck_harvest" else (0.14 if norm_k == "pickup_ground" else 0.11)
+			var extra_arc := extra.duplicate()
+			if not extra_arc.has("delay"):
+				extra_arc["delay"] = def_delay
+			if not extra_arc.has("pluck_jiggle"):
+				extra_arc["pluck_jiggle"] = (norm_k == "pluck_harvest")
+			play_item_transfer_arc(arc_iid, target_world_pos, target_world_pos, arc_mode, extra_arc)
 	if voxel_rig != null:
 		_sync_voxel_rig(0.0, false)
+	return true
+
+
+func play_item_transfer_arc(
+	item_id: String,
+	from_world: Vector3,
+	to_world: Vector3 = Vector3.ZERO,
+	mode: String = "pickup",
+	extra: Dictionary = {}
+) -> bool:
+	## Spawns a tactile 3D miniature item arc synced to character hand contact (ground/counter -> pocket,
+	## pocket -> drop/place tile, or held at mouth during nibbling). Works outdoors & inside cutaway rooms!
+	var clean_iid := item_id.strip_edges()
+	if clean_iid.is_empty():
+		return false
+	var clean_mode := mode.strip_edges().to_lower()
+	var base_p: Vector3 = global_position if is_inside_tree() else current_anchor_pos
+	var yaw_f: float = voxel_rig.rotation.y if voxel_rig != null else deg_to_rad(cam_yaw_deg)
+	var fwd_v := Vector3(sin(yaw_f), 0.0, cos(yaw_f))
+	var start_w := from_world if from_world != Vector3.ZERO else (base_p + fwd_v * 0.58 + Vector3(0.0, 0.18, 0.0))
+	var end_w := to_world if to_world != Vector3.ZERO else (base_p + fwd_v * 0.62 + Vector3(0.0, 0.18, 0.0))
+	last_item_arc_info = {
+		"item_id": clean_iid,
+		"mode": clean_mode,
+		"from_world": start_w,
+		"to_world": end_w,
+	}
+	if DisplayServer.get_name() == "headless" and not bool(extra.get("allow_headless_fx", false)):
+		return true
+	var forge: Variant = _item_model_forge()
+	if forge == null:
+		return false
+	var db_ref: Variant = extra.get("db", null)
+	var cat_ref: Variant = extra.get("catalog", null)
+	var var_s := String(extra.get("variant", ""))
+	var meta_d: Dictionary = extra.get("meta", {}) as Dictionary if (extra.get("meta") is Dictionary) else {}
+	var node: Node3D = forge.build_item_model(clean_iid, db_ref, cat_ref, var_s, meta_d)
+	if node == null:
+		return false
+	var fx_r := _ensure_tool_fx_root()
+	fx_r.add_child(node)
+	var base_sc := float(extra.get("scale", 0.54 if clean_mode == "eat" else 0.68))
+	var delay_s := float(extra.get("delay", 0.14 if clean_mode == "pickup" else 0.04))
+	var dur_s := float(extra.get("arc_dur", 0.56 if clean_mode == "eat" else 0.30))
+	var start_local := fx_r.to_local(start_w) if fx_r.is_inside_tree() else (start_w - base_p)
+	var end_local := fx_r.to_local(end_w) if fx_r.is_inside_tree() else (end_w - base_p)
+	if clean_mode == "eat":
+		node.position = Vector3(0.0, 0.64, 0.0) + fwd_v * 0.36
+		node.scale = Vector3.ONE * (base_sc * 0.35)
+	elif clean_mode in ["drop", "place"]:
+		node.position = Vector3(0.0, 0.46, 0.0) + fwd_v * 0.20
+		node.scale = Vector3.ONE * (base_sc * 0.32)
+	else:
+		node.position = start_local
+		node.scale = Vector3.ONE * base_sc
+	_item_transfer_arcs.append({
+		"node": node,
+		"mode": clean_mode,
+		"start_world": start_w,
+		"end_world": end_w,
+		"start_local": start_local,
+		"end_local": end_local,
+		"base_scale": base_sc,
+		"delay": maxf(0.0, delay_s),
+		"dur": maxf(0.10, dur_s),
+		"age": 0.0,
+		"pluck_jiggle": bool(extra.get("pluck_jiggle", false)),
+	})
 	return true
 
 
@@ -902,6 +997,22 @@ func _ensure_tool_fx_root() -> Node3D:
 
 
 func _resolve_tool_fx_local_origin() -> Vector3:
+	if IsleVoxelToolMotionScript.is_bare_hand_action(_tool_action_kind):
+		var yaw_b: float = voxel_rig.rotation.y if voxel_rig != null else deg_to_rad(cam_yaw_deg)
+		var fwd_b := Vector3(sin(yaw_b), 0.0, cos(yaw_b))
+		if _tool_action_target_world != Vector3.ZERO:
+			var base_p: Vector3 = global_position if is_inside_tree() else current_anchor_pos
+			var rel := _tool_action_target_world - base_p
+			var dist_xz := Vector2(rel.x, rel.z).length()
+			if dist_xz <= 1.85:
+				var cl_xz := Vector2(rel.x, rel.z).limit_length(0.95)
+				var h_y := 0.14 if _tool_action_kind in ["pickup_ground", "pluck_harvest", "place_item", "drop_item"] else 0.56
+				return Vector3(cl_xz.x, h_y, cl_xz.y)
+		if _tool_action_kind in ["pickup_ground", "pluck_harvest", "place_item", "drop_item"]:
+			return fwd_b * 0.56 + Vector3(0.0, 0.16, 0.0)
+		elif _tool_action_kind == "eat_item":
+			return fwd_b * 0.36 + Vector3(0.0, 0.64, 0.0)
+		return fwd_b * 0.52 + Vector3(0.0, 0.56, 0.0)
 	if equipped_prop_node != null and is_instance_valid(equipped_prop_node):
 		for aname in ["SpoutTipAnchor", "ForkTipAnchor", "StarTipAnchor", "RodTipAnchor"]:
 			var an := equipped_prop_node.get_node_or_null(aname) as Node3D
@@ -909,6 +1020,63 @@ func _resolve_tool_fx_local_origin() -> Vector3:
 				return prop_socket.transform * an.position
 		return prop_socket.position + Vector3(0.0, 0.35, 0.0)
 	return Vector3(0.0, 1.15, 0.0)
+
+
+func _tick_item_transfer_arcs(delta: float, fwd_v: Vector3) -> void:
+	if _item_transfer_arcs.is_empty():
+		return
+	var fx_r := _ensure_tool_fx_root()
+	var base_p: Vector3 = global_position if is_inside_tree() else current_anchor_pos
+	var chest_local := Vector3(0.0, 0.46, 0.0) + fwd_v * 0.20
+	var mouth_local := Vector3(0.0, 0.64, 0.0) + fwd_v * 0.36
+	var i := _item_transfer_arcs.size() - 1
+	while i >= 0:
+		var arc := _item_transfer_arcs[i]
+		var nd := arc.get("node", null) as Node3D
+		var age := float(arc.get("age", 0.0)) + delta
+		var delay_s := float(arc.get("delay", 0.0))
+		var dur_s := float(arc.get("dur", 0.30))
+		if nd == null or not is_instance_valid(nd) or age >= delay_s + dur_s:
+			if nd != null and is_instance_valid(nd):
+				nd.queue_free()
+			_item_transfer_arcs.remove_at(i)
+		else:
+			arc["age"] = age
+			var mode_a := String(arc.get("mode", "pickup"))
+			var base_sc := float(arc.get("base_scale", 0.68))
+			var st_w: Vector3 = arc.get("start_world", base_p) as Vector3
+			var en_w: Vector3 = arc.get("end_world", base_p) as Vector3
+			var st_loc := fx_r.to_local(st_w) if fx_r.is_inside_tree() else (st_w - base_p)
+			var en_loc := fx_r.to_local(en_w) if fx_r.is_inside_tree() else (en_w - base_p)
+			if mode_a == "eat":
+				var f_e := clampf((age - delay_s) / dur_s, 0.0, 1.0)
+				var nib := absf(sin(f_e * PI * 3.0)) * 0.05
+				nd.position = mouth_local + Vector3(0.0, nib, 0.0)
+				var sc_e := base_sc * (1.0 - clampf((f_e - 0.55) / 0.45, 0.0, 1.0) * 0.88)
+				nd.scale = Vector3.ONE * maxf(sc_e, 0.05)
+			elif age < delay_s:
+				var pre_u := age / maxf(delay_s, 0.001)
+				var jig := Vector3.ZERO
+				if bool(arc.get("pluck_jiggle", false)) and pre_u > 0.38:
+					jig = Vector3(sin(age * 54.0) * 0.035, pre_u * 0.06, cos(age * 48.0) * 0.035)
+				nd.position = (chest_local if mode_a in ["drop", "place"] else st_loc) + jig
+			else:
+				var f := clampf((age - delay_s) / dur_s, 0.0, 1.0)
+				var sm := f * f * (3.0 - 2.0 * f)
+				if mode_a in ["drop", "place"]:
+					var pos_d := chest_local.lerp(en_loc, sm)
+					pos_d.y += sin(f * PI) * 0.38
+					nd.position = pos_d
+					nd.scale = Vector3.ONE * lerpf(base_sc * 0.35, base_sc, clampf(f * 1.8, 0.0, 1.0))
+				else:
+					var pos_p := st_loc.lerp(chest_local, sm)
+					pos_p.y += sin(f * PI) * 0.46
+					nd.position = pos_p
+					var tuck_f := 1.0 - clampf((f - 0.68) / 0.32, 0.0, 1.0) * 0.82
+					nd.scale = Vector3.ONE * maxf(base_sc * tuck_f, 0.06)
+				if not nd.has_meta("critter_2d_billboard"):
+					nd.rotation.y += delta * 6.4
+		i -= 1
 
 
 func _tick_tool_action_and_fx(delta: float) -> void:
@@ -924,16 +1092,17 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 			_pinwheel_spin_rad = wrapf(_pinwheel_spin_rad + delta * spin_spd, 0.0, TAU)
 			rotor.rotation.z = _pinwheel_spin_rad
 
+	var yaw_f: float = voxel_rig.rotation.y if voxel_rig != null else deg_to_rad(cam_yaw_deg)
+	var fwd_v := Vector3(sin(yaw_f), 0.0, cos(yaw_f))
 	IsleVoxelToolMotionScript.tick_micro_fx(_tool_fx_pool, delta)
+	_tick_item_transfer_arcs(delta, fwd_v)
 	if _tool_action_kind.is_empty():
 		return
 	_tool_action_t += delta
 	var u: float = clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
-	var yaw_f: float = voxel_rig.rotation.y if voxel_rig != null else deg_to_rad(cam_yaw_deg)
-	var fwd_v := Vector3(sin(yaw_f), 0.0, cos(yaw_f))
 	var nf: Color = voxel_rig.get_night_ambient_floor() if voxel_rig != null else Color(0.95, 0.95, 0.98, 1.0)
 
-	# Timed crisp 3D voxel micro-VFX bursts synced to exact swing/pour/release frames!
+	# Timed crisp 3D voxel micro-VFX bursts synced to exact swing/pour/scoop/tap frames!
 	if _tool_action_kind == "water_can":
 		var stage_want := 0
 		if u >= 0.22 and u <= 0.78:
@@ -941,6 +1110,13 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 		if stage_want > _tool_action_fx_stage:
 			_tool_action_fx_stage = stage_want
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "water_can", _resolve_tool_fx_local_origin(), fwd_v, nf)
+	elif _tool_action_kind in ["shake_tree", "craft_work", "cook_stir", "eat_item"]:
+		var stage_multi := 0
+		if u >= 0.18 and u <= 0.80:
+			stage_multi = 1 + int(floor((u - 0.18) / 0.21))
+		if stage_multi > _tool_action_fx_stage and DisplayServer.get_name() != "headless":
+			_tool_action_fx_stage = stage_multi
+			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
 	elif _tool_action_kind == "shoot_slingshot":
 		if u >= 0.46 and _tool_action_fx_stage == 0:
 			_tool_action_fx_stage = 1
@@ -954,6 +1130,11 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 		if u >= trigger_u and _tool_action_fx_stage == 0:
 			_tool_action_fx_stage = 1
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
+	elif _tool_action_kind in ["pickup_ground", "pluck_harvest", "pickup_surface", "place_item", "drop_item", "interact_touch", "present_item"]:
+		var trig_b := 0.45 if _tool_action_kind == "pluck_harvest" else (0.42 if _tool_action_kind in ["place_item", "drop_item"] else 0.32)
+		if u >= trig_b and _tool_action_fx_stage == 0 and DisplayServer.get_name() != "headless":
+			_tool_action_fx_stage = 1
+			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
 
 	if _tool_action_t >= _tool_action_dur:
 		_tool_action_kind = ""
@@ -961,6 +1142,10 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 		_tool_action_dur = 0.0
 		_tool_action_fx_stage = 0
 		_tool_action_delta_world = Vector3.ZERO
+		_tool_action_target_world = Vector3.ZERO
+		if prop_socket != null:
+			prop_socket.scale = Vector3.ONE
+			prop_socket.visible = true
 
 
 func get_fishing_rod_tip_world_pos(fallback_wp: Vector3 = Vector3.ZERO) -> Vector3:
@@ -1040,6 +1225,10 @@ func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.
 	_tool_action_dur = 0.0
 	_tool_action_fx_stage = 0
 	_tool_action_delta_world = Vector3.ZERO
+	_tool_action_target_world = Vector3.ZERO
+	if prop_socket != null:
+		prop_socket.scale = Vector3.ONE
+		prop_socket.visible = true
 	_fishing_phase = ph
 	_fishing_phase_t = 0.0
 	match ph:
@@ -1268,6 +1457,10 @@ func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_over
 		_tool_action_dur = 0.0
 		_tool_action_fx_stage = 0
 		_tool_action_delta_world = Vector3.ZERO
+		_tool_action_target_world = Vector3.ZERO
+	if prop_socket != null:
+		prop_socket.scale = Vector3.ONE
+		prop_socket.visible = true
 	prop_hand_side = target_hand_side
 	equipped_prop_id = clean_id
 	held_item_id = ""
@@ -2607,10 +2800,12 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	var hold_m := _active_arm_hold_mode()
 	var reading_book := (equipped_prop_id == "book" and seated and not resting_on_bed and (active_activity_posture == "reading" or is_getting_up()))
 	var hold_k_now := 0 if prop_hand_side >= 0 else 1
+	var has_handheld_prop := not equipped_prop_id.is_empty() and equipped_prop_node != null and is_instance_valid(equipped_prop_node)
+	var is_holding_umb := equipped_prop_id in ["umbrella", "rain_umbrella"]
 	var tool_act_rig: Dictionary = {}
 	if is_tool_action_active():
 		var u_act := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
-		tool_act_rig = IsleVoxelToolMotionScript.eval_rig_pose(_tool_action_kind, u_act, hold_k_now)
+		tool_act_rig = IsleVoxelToolMotionScript.eval_rig_pose(_tool_action_kind, u_act, hold_k_now, has_handheld_prop, is_holding_umb)
 	voxel_rig.apply_game_pose(dt, {
 		"moving": moving_flag,
 		"stride_phase": _voxel_stride_phase,
@@ -2666,11 +2861,14 @@ func _sync_voxel_tool_attachment(stride_bob: float = 0.0) -> void:
 	var out_bias: float = 1.0 - side_profile_w * 0.88
 	var eff_char_yaw: float = voxel_rig.rotation.y + (voxel_rig.root_pelvis.rotation.y if voxel_rig.root_pelvis != null else 0.0)
 	var tool_act_pose: Dictionary = {}
+	var tuck_sc := 1.0
 	if is_tool_action_active():
 		var u_tp := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
 		tool_act_pose = IsleVoxelToolMotionScript.eval_tool_pose(_tool_action_kind, u_tp, arm_x_sign)
+		tuck_sc = clampf(float(tool_act_pose.get("tuck_scale", 1.0)), 0.0, 1.0)
 
-	prop_socket.scale = Vector3.ONE
+	prop_socket.visible = (tuck_sc > 0.02)
+	prop_socket.scale = Vector3.ONE * maxf(tuck_sc, 0.02)
 	if bool(tool_act_pose.get("active", false)) and mode_s != "rod":
 		var ab: float = clampf(float(tool_act_pose.get("blend", 1.0)), 0.0, 1.0)
 		var act_nudge: Vector3 = (tool_act_pose.get("nudge_v", Vector3.ZERO) as Vector3) * IsleVoxelToolForgeScript.V * ab

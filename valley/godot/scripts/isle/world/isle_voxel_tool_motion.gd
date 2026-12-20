@@ -1,11 +1,10 @@
 extends RefCounted
 class_name IsleVoxelToolMotion
-## Complete 3D Voxel Tool & Handheld Action Choreography + Voxel Micro-VFX Engine for MaiValley.
+## Complete 3D Voxel Tool, Item Pickup & World/Indoor Interaction Choreography + Voxel Micro-VFX Engine for MaiValley.
 ##
-## Drives full-body 3D voxel animations (torso twist/lean, pelvis dip/jump/twirl, active & off-hand
-## shoulder/elbow poses, leg lunges, head look-up/down) + palm-anchored 3D tool swing/pour/aim
-## arcs + crisp V=0.0625m voxel micro-VFX (water droplets, star sparkles, slingshot pellet,
-## net breeze streak, wood/stone/dirt puffs).
+## Drives full-body 3D voxel animations (torso twist/bow, neck-coupled head gaze/tilt, pelvis crouch/hop/twirl,
+## active & off-hand shoulder/elbow poses, leg lunges, free-hand routing while holding umbrella/tools,
+## and two-handed pocket-tuck) + palm-anchored 3D tool swing/pour/aim arcs + crisp V=0.0625m voxel micro-VFX.
 
 const PaintShader = preload("res://shaders/voxel_character.gdshader")
 const V: float = 0.0625
@@ -45,6 +44,54 @@ const ACTION_ALIASES: Dictionary = {
 	"spring_lantern": "spring_lantern_hand",
 	"spring_lantern_hand": "spring_lantern_hand",
 	"gift_sack": "gift_sack",
+	# --- Bare-hand pickup & world/indoor interaction actions ---
+	"pickup": "pickup_ground",
+	"pickup_ground": "pickup_ground",
+	"pickup_item": "pickup_ground",
+	"pickup_bottle": "pickup_ground",
+	"gather": "pickup_ground",
+	"pluck": "pluck_harvest",
+	"pluck_harvest": "pluck_harvest",
+	"harvest_crop": "pluck_harvest",
+	"pluck_weed": "pluck_harvest",
+	"pluck_flower": "pluck_harvest",
+	"pickup_surface": "pickup_surface",
+	"take_surface": "pickup_surface",
+	"claim_mail": "pickup_surface",
+	"buy_item": "pickup_surface",
+	"place": "place_item",
+	"place_item": "place_item",
+	"place_furniture": "place_item",
+	"stow_furniture": "place_item",
+	"plant_seed": "place_item",
+	"bury_item": "place_item",
+	"drop": "drop_item",
+	"drop_item": "drop_item",
+	"scatter_bait": "drop_item",
+	"shake_tree": "shake_tree",
+	"tree": "shake_tree",
+	"harvest": "shake_tree",
+	"shake_money_tree": "shake_tree",
+	"interact_touch": "interact_touch",
+	"touch": "interact_touch",
+	"toggle_switch": "interact_touch",
+	"open_door": "interact_touch",
+	"knock_door": "interact_touch",
+	"tap_terminal": "interact_touch",
+	"craft_work": "craft_work",
+	"craft": "craft_work",
+	"diy_craft": "craft_work",
+	"customize_diy": "craft_work",
+	"cook_stir": "cook_stir",
+	"cook": "cook_stir",
+	"cooking": "cook_stir",
+	"present_item": "present_item",
+	"give_item": "present_item",
+	"trade_item": "present_item",
+	"donate_item": "present_item",
+	"eat_item": "eat_item",
+	"eat": "eat_item",
+	"eat_meal": "eat_item",
 }
 
 const ACTION_DURATIONS: Dictionary = {
@@ -62,7 +109,35 @@ const ACTION_DURATIONS: Dictionary = {
 	"glow_lightstick": 0.64,
 	"spring_lantern_hand": 0.58,
 	"gift_sack": 0.54,
+	"pickup_ground": 0.48,
+	"pluck_harvest": 0.54,
+	"pickup_surface": 0.44,
+	"place_item": 0.48,
+	"drop_item": 0.42,
+	"shake_tree": 0.62,
+	"interact_touch": 0.38,
+	"craft_work": 0.72,
+	"cook_stir": 0.74,
+	"present_item": 0.52,
+	"eat_item": 0.66,
 }
+
+const ONE_HAND_INTERACT_KINDS: Array[String] = [
+	"pickup_ground",
+	"pickup_surface",
+	"drop_item",
+	"interact_touch",
+]
+
+const TWO_HAND_TUCK_KINDS: Array[String] = [
+	"pluck_harvest",
+	"place_item",
+	"shake_tree",
+	"craft_work",
+	"cook_stir",
+	"present_item",
+	"eat_item",
+]
 
 
 static func normalize_kind(raw_kind: String) -> String:
@@ -73,6 +148,16 @@ static func normalize_kind(raw_kind: String) -> String:
 static func duration_for(kind: String) -> float:
 	var k := normalize_kind(kind)
 	return float(ACTION_DURATIONS.get(k, 0.48))
+
+
+static func is_bare_hand_action(kind: String) -> bool:
+	var k := normalize_kind(kind)
+	return ONE_HAND_INTERACT_KINDS.has(k) or TWO_HAND_TUCK_KINDS.has(k)
+
+
+static func is_two_hand_tuck_action(kind: String) -> bool:
+	var k := normalize_kind(kind)
+	return TWO_HAND_TUCK_KINDS.has(k)
 
 
 static func _s01(x: float) -> float:
@@ -90,7 +175,13 @@ static func _ease_in(x: float) -> float:
 	return t * t
 
 
-static func eval_rig_pose(kind: String, u_raw: float, hold_k: int) -> Dictionary:
+static func eval_rig_pose(
+	kind: String,
+	u_raw: float,
+	hold_k: int,
+	has_equipped_prop: bool = false,
+	holding_umbrella: bool = false
+) -> Dictionary:
 	## Evaluate 3D voxel rig joint targets for normalized action progress u in [0, 1].
 	## Character local coords: +Z forward, +Y up, -X anatomical right (hold_k=0), +X anatomical left (hold_k=1).
 	var k := normalize_kind(kind)
@@ -98,11 +189,19 @@ static func eval_rig_pose(kind: String, u_raw: float, hold_k: int) -> Dictionary
 		return {}
 	var u := clampf(u_raw, 0.0, 1.0)
 	var sx := -1.0 if hold_k == 0 else 1.0 # anatomical X sign of holding arm (-1 right, +1 left)
+	# For single-hand bare-hand interactions while holding a prop/umbrella in hold_k, route the reach to the free off-hand!
+	var use_free_off_hand := ONE_HAND_INTERACT_KINDS.has(k) and has_equipped_prop
+	var rsx := -sx if use_free_off_hand else sx # anatomical X sign of the active reaching hand
 
 	var torso_rot := Vector3.ZERO
 	var pelvis_y_v := 0.0
+	var pelvis_z_v := 0.0
 	var pelvis_spin_deg := 0.0
 	var head_pitch := 0.0
+	var head_yaw := 0.0
+	var head_roll := 0.0
+	var happy_blink := false
+	var preserve_umbrella_hold := false
 	var hold_arm := Vector3(-34.0, 0.0, sx * 18.0)
 	var hold_elbow := Vector3(-18.0, 0.0, 0.0)
 	var hold_lift := 0.0
@@ -307,7 +406,6 @@ static func eval_rig_pose(kind: String, u_raw: float, hold_k: int) -> Dictionary
 				hold_arm = Vector3(lerpf(-34.0, -82.0, w), -sx * 10.0 * w, sx * 14.0)
 				hold_elbow = Vector3(lerpf(-18.0, -8.0, w), 0.0, 0.0)
 				hold_lift = 0.35 * w
-				# Off-hand reaches forward-across & pulls elastic pouch back!
 				use_off_arm = true
 				off_arm = Vector3(lerpf(0.0, -68.0, w), sx * 22.0 * w, -sx * 6.0)
 				off_elbow = Vector3(lerpf(0.0, -44.0, w), 0.0, 0.0)
@@ -380,7 +478,6 @@ static func eval_rig_pose(kind: String, u_raw: float, hold_k: int) -> Dictionary
 			off_elbow = Vector3(-16.0 * lift_env, 0.0, 0.0)
 
 		"pinwheel":
-			# Hold pinwheel up near cheek and blow a cheerful gust!
 			var env := sin(u * PI)
 			torso_rot = Vector3(-4.0 * env, -sx * 8.0 * env, 0.0)
 			hold_arm = Vector3(lerpf(-34.0, -78.0, env), -sx * 14.0 * env, sx * 14.0)
@@ -388,7 +485,6 @@ static func eval_rig_pose(kind: String, u_raw: float, hold_k: int) -> Dictionary
 			hold_lift = 0.35 * env
 
 		"uchiwa_fan":
-			# 3 brisk cool fanning flicks!
 			var env := sin(u * PI)
 			var wave := sin(u * TAU * 3.0)
 			torso_rot = Vector3(0.0, wave * 5.0 * env, 0.0)
@@ -397,7 +493,6 @@ static func eval_rig_pose(kind: String, u_raw: float, hold_k: int) -> Dictionary
 			hold_lift = 0.32 * env
 
 		"glow_lightstick":
-			# Energetic 2-beat overhead festival cheer wave!
 			var env := sin(u * PI)
 			var sway := sin(u * TAU * 2.0)
 			pelvis_y_v = absf(sway) * 0.9 * env
@@ -407,7 +502,6 @@ static func eval_rig_pose(kind: String, u_raw: float, hold_k: int) -> Dictionary
 			hold_lift = 0.78 * env
 
 		"spring_lantern_hand":
-			# Warm glowing lantern salute lifted high in front!
 			var env := sin(u * PI)
 			torso_rot = Vector3(-4.0 * env, 0.0, 0.0)
 			hold_arm = Vector3(lerpf(-56.0, -84.0, env), 0.0, sx * 18.0)
@@ -415,18 +509,450 @@ static func eval_rig_pose(kind: String, u_raw: float, hold_k: int) -> Dictionary
 			hold_lift = 0.55 * env
 
 		"gift_sack":
-			# Cheerful jingle bounce lifting the gift sack!
 			var bnc := absf(sin(u * PI * 2.0))
 			pelvis_y_v = bnc * 1.1
 			hold_arm = Vector3(-34.0 - bnc * 28.0, 0.0, sx * 22.0)
 			hold_elbow = Vector3(-18.0 - bnc * 18.0, 0.0, 0.0)
 			hold_lift = 0.35 * bnc
 
+		# =====================================================================
+		# Bare-Hand Pickup & World / Indoor Interaction Choreographies
+		# =====================================================================
+		"pickup_ground":
+			# Staggered knee lunge + neck-coupled bow + downward gaze + ground scoop -> crisp pocket tuck bounce!
+			var r_arm := Vector3.ZERO
+			var r_elbow := Vector3.ZERO
+			var r_lift := 0.0
+			var c_env := 0.0
+			if u < 0.34:
+				var w := _ease_out(u / 0.34)
+				c_env = w
+				torso_rot = Vector3(27.0 * w, -rsx * 14.0 * w, rsx * 4.0 * w)
+				pelvis_y_v = -1.10 * w
+				pelvis_z_v = -0.36 * w
+				head_pitch = 15.0 * w
+				head_yaw = rsx * 6.0 * w
+				r_arm = Vector3(lerpf(-10.0, -48.0, w), -rsx * 10.0 * w, lerpf(rsx * 14.0, -rsx * 10.0, w))
+				r_elbow = Vector3(lerpf(-8.0, -14.0, w), 0.0, 0.0)
+				r_lift = 0.14 * w
+				use_legs = true
+				var f_leg := -34.0 * w
+				var b_leg := 24.0 * w
+				leg_hold_x = b_leg if use_free_off_hand else f_leg
+				leg_off_x = f_leg if use_free_off_hand else b_leg
+			elif u < 0.72:
+				var w := _s01((u - 0.34) / 0.38)
+				c_env = 1.0 - w * 0.75
+				var pop := sin(w * PI)
+				torso_rot = Vector3(lerpf(27.0, -4.0, w), lerpf(-rsx * 14.0, rsx * 5.0, w), lerpf(rsx * 4.0, 0.0, w))
+				pelvis_y_v = lerpf(-1.10, 0.34, w) + pop * 0.16
+				pelvis_z_v = lerpf(-0.36, 0.0, w)
+				head_pitch = lerpf(15.0, 4.0, w)
+				head_yaw = lerpf(rsx * 6.0, 0.0, w)
+				happy_blink = (u >= 0.50 and u <= 0.74)
+				r_arm = Vector3(lerpf(-48.0, -54.0, w), lerpf(-rsx * 10.0, -rsx * 16.0, w), lerpf(-rsx * 10.0, -rsx * 16.0, w))
+				r_elbow = Vector3(lerpf(-14.0, -48.0, w), 0.0, -rsx * 8.0 * w)
+				r_lift = lerpf(0.14, 0.24, w)
+				use_legs = true
+				var f_leg2 := lerpf(-34.0, 0.0, w)
+				var b_leg2 := lerpf(24.0, 0.0, w)
+				leg_hold_x = b_leg2 if use_free_off_hand else f_leg2
+				leg_off_x = f_leg2 if use_free_off_hand else b_leg2
+			else:
+				var w := _s01((u - 0.72) / 0.28)
+				c_env = (1.0 - w) * 0.25
+				torso_rot = Vector3(lerpf(-4.0, 0.0, w), lerpf(rsx * 5.0, 0.0, w), 0.0)
+				pelvis_y_v = lerpf(0.34, 0.0, w)
+				head_pitch = lerpf(4.0, 0.0, w)
+				r_arm = Vector3(lerpf(-54.0, 0.0, w), lerpf(-rsx * 16.0, 0.0, w), lerpf(-rsx * 16.0, rsx * 14.0, w))
+				r_elbow = Vector3(lerpf(-48.0, 0.0, w), 0.0, lerpf(-rsx * 8.0, 0.0, w))
+				r_lift = lerpf(0.24, 0.0, w)
+			use_off_arm = true
+			if use_free_off_hand:
+				off_arm = r_arm
+				off_elbow = r_elbow
+				off_lift = r_lift
+				if holding_umbrella:
+					preserve_umbrella_hold = true
+				else:
+					hold_arm = Vector3(lerpf(-34.0, 14.0, c_env), 0.0, sx * lerpf(18.0, 30.0, c_env))
+					hold_elbow = Vector3(-18.0, 0.0, 0.0)
+			else:
+				hold_arm = r_arm
+				hold_elbow = r_elbow
+				hold_lift = r_lift
+				off_arm = Vector3(22.0 * c_env, 0.0, -sx * (14.0 + 14.0 * c_env))
+				off_elbow = Vector3(-14.0 * c_env, 0.0, 0.0)
+
+		"pluck_harvest":
+			# Two-handed stem grip crouch -> brief root-resistance tug -> joyful pop-free recoil hop!
+			use_off_arm = true
+			use_legs = true
+			if u < 0.26:
+				var w := _ease_out(u / 0.26)
+				torso_rot = Vector3(25.0 * w, 0.0, 0.0)
+				pelvis_y_v = -1.14 * w
+				pelvis_z_v = -0.34 * w
+				head_pitch = 15.0 * w
+				hold_arm = Vector3(lerpf(-12.0, -50.0, w), -sx * 8.0 * w, lerpf(sx * 14.0, -sx * 12.0, w))
+				hold_elbow = Vector3(-16.0 * w, 0.0, 0.0)
+				off_arm = Vector3(lerpf(-12.0, -50.0, w), sx * 8.0 * w, lerpf(-sx * 14.0, sx * 12.0, w))
+				off_elbow = Vector3(-16.0 * w, 0.0, 0.0)
+				leg_hold_x = -32.0 * w
+				leg_off_x = 22.0 * w
+			elif u < 0.46:
+				var w := (u - 0.26) / 0.20
+				var strain := sin(w * TAU * 2.0) * 3.5
+				torso_rot = Vector3(lerpf(25.0, 18.0, w) + strain * 0.5, strain * 0.8, 0.0)
+				pelvis_y_v = lerpf(-1.14, -1.24, w)
+				pelvis_z_v = -0.38
+				head_pitch = 14.0
+				hold_arm = Vector3(-50.0 + strain, -sx * 10.0, -sx * 13.0)
+				hold_elbow = Vector3(-20.0, 0.0, 0.0)
+				off_arm = Vector3(-50.0 + strain, sx * 10.0, sx * 13.0)
+				off_elbow = Vector3(-20.0, 0.0, 0.0)
+				leg_hold_x = -34.0
+				leg_off_x = 24.0
+			elif u < 0.76:
+				var w := _ease_out((u - 0.46) / 0.30)
+				var hop := sin(w * PI)
+				torso_rot = Vector3(lerpf(18.0, -10.0, w), 0.0, 0.0)
+				pelvis_y_v = lerpf(-1.24, 0.15, w) + hop * 0.85
+				pelvis_z_v = lerpf(-0.38, 0.15, w)
+				head_pitch = lerpf(14.0, -6.0, w)
+				happy_blink = true
+				hold_arm = Vector3(lerpf(-50.0, -72.0, w), -sx * 12.0, lerpf(-sx * 13.0, sx * 8.0, w))
+				hold_elbow = Vector3(lerpf(-20.0, -44.0, w), 0.0, 0.0)
+				hold_lift = 0.32 * w
+				off_arm = Vector3(lerpf(-50.0, -72.0, w), sx * 12.0, lerpf(sx * 13.0, -sx * 8.0, w))
+				off_elbow = Vector3(lerpf(-20.0, -44.0, w), 0.0, 0.0)
+				off_lift = 0.32 * w
+				leg_hold_x = lerpf(-34.0, -12.0 * hop, w)
+				leg_off_x = lerpf(24.0, 8.0 * hop, w)
+			else:
+				var w := _s01((u - 0.76) / 0.24)
+				torso_rot = Vector3(lerpf(-10.0, 0.0, w), 0.0, 0.0)
+				pelvis_y_v = lerpf(0.15, 0.0, w)
+				pelvis_z_v = lerpf(0.15, 0.0, w)
+				head_pitch = lerpf(-6.0, 0.0, w)
+				hold_arm = Vector3(lerpf(-72.0, 0.0, w), lerpf(-sx * 12.0, 0.0, w), lerpf(sx * 8.0, sx * 14.0, w))
+				hold_elbow = Vector3(lerpf(-44.0, 0.0, w), 0.0, 0.0)
+				hold_lift = lerpf(0.32, 0.0, w)
+				off_arm = Vector3(lerpf(-72.0, 0.0, w), lerpf(sx * 12.0, 0.0, w), lerpf(-sx * 8.0, -sx * 14.0, w))
+				off_elbow = Vector3(lerpf(-44.0, 0.0, w), 0.0, 0.0)
+				off_lift = lerpf(0.32, 0.0, w)
+
+		"pickup_surface":
+			# Counter / display / mailbox / planter waist-height reach -> draw into chest!
+			var r_arm_s := Vector3.ZERO
+			var r_elb_s := Vector3.ZERO
+			var r_lft_s := 0.0
+			var env_s := 0.0
+			if u < 0.36:
+				var w := _ease_out(u / 0.36)
+				env_s = w
+				torso_rot = Vector3(12.0 * w, -rsx * 10.0 * w, 0.0)
+				pelvis_y_v = -0.32 * w
+				pelvis_z_v = 0.22 * w
+				head_pitch = 6.0 * w
+				r_arm_s = Vector3(lerpf(-14.0, -72.0, w), -rsx * 8.0 * w, lerpf(rsx * 14.0, -rsx * 6.0, w))
+				r_elb_s = Vector3(lerpf(-10.0, -12.0, w), 0.0, 0.0)
+				r_lft_s = 0.28 * w
+			elif u < 0.72:
+				var w := _s01((u - 0.36) / 0.36)
+				env_s = 1.0 - w * 0.6
+				torso_rot = Vector3(lerpf(12.0, -3.0, w), lerpf(-rsx * 10.0, 0.0, w), 0.0)
+				pelvis_y_v = lerpf(-0.32, 0.26, w)
+				pelvis_z_v = lerpf(0.22, 0.0, w)
+				head_pitch = lerpf(6.0, 3.0, w)
+				happy_blink = (u >= 0.50 and u <= 0.72)
+				r_arm_s = Vector3(lerpf(-72.0, -52.0, w), lerpf(-rsx * 8.0, -rsx * 14.0, w), lerpf(-rsx * 6.0, -rsx * 14.0, w))
+				r_elb_s = Vector3(lerpf(-12.0, -46.0, w), 0.0, 0.0)
+				r_lft_s = lerpf(0.28, 0.22, w)
+			else:
+				var w := _s01((u - 0.72) / 0.28)
+				env_s = (1.0 - w) * 0.4
+				torso_rot = Vector3(lerpf(-3.0, 0.0, w), 0.0, 0.0)
+				pelvis_y_v = lerpf(0.26, 0.0, w)
+				head_pitch = lerpf(3.0, 0.0, w)
+				r_arm_s = Vector3(lerpf(-52.0, 0.0, w), lerpf(-rsx * 14.0, 0.0, w), lerpf(-rsx * 14.0, rsx * 14.0, w))
+				r_elb_s = Vector3(lerpf(-46.0, 0.0, w), 0.0, 0.0)
+				r_lft_s = lerpf(0.22, 0.0, w)
+			use_off_arm = true
+			if use_free_off_hand:
+				off_arm = r_arm_s
+				off_elbow = r_elb_s
+				off_lift = r_lft_s
+				if holding_umbrella:
+					preserve_umbrella_hold = true
+				else:
+					hold_arm = Vector3(lerpf(-34.0, 10.0, env_s), 0.0, sx * lerpf(18.0, 26.0, env_s))
+					hold_elbow = Vector3(-18.0, 0.0, 0.0)
+			else:
+				hold_arm = r_arm_s
+				hold_elbow = r_elb_s
+				hold_lift = r_lft_s
+				off_arm = Vector3(12.0 * env_s, 0.0, -sx * (14.0 + 8.0 * env_s))
+				off_elbow = Vector3(-10.0 * env_s, 0.0, 0.0)
+
+		"place_item":
+			# Two-handed careful set-down / furniture placement / planting pat -> light step-back!
+			use_off_arm = true
+			use_legs = true
+			if u < 0.42:
+				var w := _ease_out(u / 0.42)
+				torso_rot = Vector3(19.0 * w, 0.0, 0.0)
+				pelvis_y_v = -0.76 * w
+				pelvis_z_v = -0.20 * w
+				head_pitch = 12.0 * w
+				hold_arm = Vector3(lerpf(-28.0, -64.0, w), -sx * 8.0 * w, lerpf(sx * 14.0, -sx * 10.0, w))
+				hold_elbow = Vector3(lerpf(-26.0, -16.0, w), 0.0, 0.0)
+				hold_lift = 0.24 * w
+				off_arm = Vector3(lerpf(-28.0, -64.0, w), sx * 8.0 * w, lerpf(-sx * 14.0, sx * 10.0, w))
+				off_elbow = Vector3(lerpf(-26.0, -16.0, w), 0.0, 0.0)
+				off_lift = 0.24 * w
+				leg_hold_x = -24.0 * w
+				leg_off_x = 18.0 * w
+			elif u < 0.62:
+				var w := (u - 0.42) / 0.20
+				var pat := sin(w * PI)
+				torso_rot = Vector3(19.0 - pat * 4.0, 0.0, 0.0)
+				pelvis_y_v = -0.76 + pat * 0.22
+				pelvis_z_v = -0.20
+				head_pitch = 12.0
+				hold_arm = Vector3(-64.0 - pat * 8.0, -sx * 6.0, sx * 6.0 * pat)
+				hold_elbow = Vector3(-16.0, 0.0, 0.0)
+				hold_lift = 0.24
+				off_arm = Vector3(-64.0 - pat * 8.0, sx * 6.0, -sx * 6.0 * pat)
+				off_elbow = Vector3(-16.0, 0.0, 0.0)
+				off_lift = 0.24
+				leg_hold_x = -24.0
+				leg_off_x = 18.0
+			else:
+				var w := _s01((u - 0.62) / 0.38)
+				torso_rot = Vector3(lerpf(19.0, 0.0, w), 0.0, 0.0)
+				pelvis_y_v = lerpf(-0.76, 0.0, w)
+				pelvis_z_v = lerpf(-0.20, 0.0, w)
+				head_pitch = lerpf(12.0, 0.0, w)
+				hold_arm = Vector3(lerpf(-64.0, 0.0, w), lerpf(-sx * 6.0, 0.0, w), lerpf(0.0, sx * 14.0, w))
+				hold_elbow = Vector3(lerpf(-16.0, 0.0, w), 0.0, 0.0)
+				hold_lift = lerpf(0.24, 0.0, w)
+				off_arm = Vector3(lerpf(-64.0, 0.0, w), lerpf(sx * 6.0, 0.0, w), lerpf(0.0, -sx * 14.0, w))
+				off_elbow = Vector3(lerpf(-16.0, 0.0, w), 0.0, 0.0)
+				off_lift = lerpf(0.24, 0.0, w)
+				leg_hold_x = lerpf(-24.0, 0.0, w)
+				leg_off_x = lerpf(18.0, 0.0, w)
+
+		"drop_item":
+			# Crisp underhand forward toss / scatter!
+			var r_arm_d := Vector3.ZERO
+			var r_elb_d := Vector3.ZERO
+			var r_lft_d := 0.0
+			var env_d := 0.0
+			if u < 0.22:
+				var w := _s01(u / 0.22)
+				env_d = w
+				torso_rot = Vector3(-4.0 * w, rsx * 10.0 * w, 0.0)
+				r_arm_d = Vector3(lerpf(-18.0, 16.0, w), 0.0, rsx * 18.0)
+				r_elb_d = Vector3(-24.0 * w, 0.0, 0.0)
+			elif u < 0.54:
+				var w := _ease_out((u - 0.22) / 0.32)
+				env_d = 1.0
+				torso_rot = Vector3(lerpf(-4.0, 11.0, w), lerpf(rsx * 10.0, -rsx * 10.0, w), 0.0)
+				pelvis_y_v = sin(w * PI) * 0.32
+				head_pitch = 8.0 * w
+				r_arm_d = Vector3(lerpf(16.0, -72.0, w), -rsx * 8.0 * w, rsx * lerpf(18.0, 10.0, w))
+				r_elb_d = Vector3(lerpf(-24.0, -8.0, w), 0.0, 0.0)
+				r_lft_d = 0.28 * w
+			else:
+				var w := _s01((u - 0.54) / 0.46)
+				env_d = 1.0 - w
+				torso_rot = Vector3(lerpf(11.0, 0.0, w), lerpf(-rsx * 10.0, 0.0, w), 0.0)
+				head_pitch = lerpf(8.0, 0.0, w)
+				r_arm_d = Vector3(lerpf(-72.0, 0.0, w), lerpf(-rsx * 8.0, 0.0, w), rsx * lerpf(10.0, 14.0, w))
+				r_elb_d = Vector3(lerpf(-8.0, 0.0, w), 0.0, 0.0)
+				r_lft_d = lerpf(0.28, 0.0, w)
+			use_off_arm = true
+			if use_free_off_hand:
+				off_arm = r_arm_d
+				off_elbow = r_elb_d
+				off_lift = r_lft_d
+				if holding_umbrella:
+					preserve_umbrella_hold = true
+				else:
+					hold_arm = Vector3(lerpf(-34.0, 8.0, env_d), 0.0, sx * 22.0)
+					hold_elbow = Vector3(-18.0, 0.0, 0.0)
+			else:
+				hold_arm = r_arm_d
+				hold_elbow = r_elb_d
+				hold_lift = r_lft_d
+				off_arm = Vector3(12.0 * env_d, 0.0, -sx * 18.0)
+
+		"shake_tree":
+			# Step-in two-hand brace against tree trunk + upward canopy gaze + 3 rhythmic push-pull shakes!
+			use_off_arm = true
+			use_legs = true
+			var env_t := 0.0
+			if u < 0.16:
+				env_t = _ease_out(u / 0.16)
+			elif u < 0.78:
+				env_t = 1.0
+			else:
+				env_t = 1.0 - _s01((u - 0.78) / 0.22)
+			var sh_phase := clampf((u - 0.16) / 0.62, 0.0, 1.0)
+			var shake := sin(sh_phase * TAU * 3.0) * env_t if (u >= 0.16 and u <= 0.78) else 0.0
+			var pump := absf(shake)
+			torso_rot = Vector3((11.0 + shake * 8.5) * env_t, shake * 10.0, shake * 4.5)
+			pelvis_y_v = (-0.52 + pump * 0.42) * env_t
+			pelvis_z_v = (0.28 + shake * 0.22) * env_t
+			head_pitch = (-13.0 - pump * 4.0) * env_t
+			head_yaw = -shake * 6.0
+			hold_arm = Vector3((-76.0 - shake * 14.0) * env_t, -sx * 8.0 * env_t, lerpf(sx * 14.0, -sx * 9.0, env_t))
+			hold_elbow = Vector3((-18.0 + shake * 8.0) * env_t, 0.0, 0.0)
+			hold_lift = 0.36 * env_t
+			off_arm = Vector3((-76.0 + shake * 14.0) * env_t, sx * 8.0 * env_t, lerpf(-sx * 14.0, sx * 9.0, env_t))
+			off_elbow = Vector3((-18.0 - shake * 8.0) * env_t, 0.0, 0.0)
+			off_lift = 0.36 * env_t
+			leg_hold_x = (-20.0 - shake * 6.0) * env_t
+			leg_off_x = (16.0 - shake * 6.0) * env_t
+
+		"interact_touch":
+			# Crisp forward reach & double-tap for lamps, curtains, radio, doors, mailbox, Nook terminal!
+			var r_arm_i := Vector3.ZERO
+			var r_elb_i := Vector3.ZERO
+			var r_lft_i := 0.0
+			var env_i := 0.0
+			if u < 0.34:
+				var w := _ease_out(u / 0.34)
+				env_i = w
+				torso_rot = Vector3(8.0 * w, -rsx * 11.0 * w, 0.0)
+				pelvis_z_v = 0.18 * w
+				head_pitch = 4.0 * w
+				head_roll = rsx * 4.0 * w
+				r_arm_i = Vector3(lerpf(-10.0, -76.0, w), -rsx * 6.0 * w, lerpf(rsx * 14.0, -rsx * 5.0, w))
+				r_elb_i = Vector3(lerpf(-18.0, -6.0, w), 0.0, 0.0)
+				r_lft_i = 0.34 * w
+			elif u < 0.58:
+				var w := (u - 0.34) / 0.24
+				env_i = 1.0
+				var tap := sin(w * PI * 2.0) * 7.0
+				torso_rot = Vector3(8.0 + tap * 0.25, -rsx * 11.0, 0.0)
+				pelvis_y_v = absf(sin(w * PI)) * 0.22
+				pelvis_z_v = 0.18
+				head_pitch = 4.0
+				head_roll = rsx * 4.0
+				r_arm_i = Vector3(-76.0 - tap, -rsx * 6.0, -rsx * 5.0)
+				r_elb_i = Vector3(-6.0 - maxf(0.0, -tap), 0.0, 0.0)
+				r_lft_i = 0.34
+			else:
+				var w := _s01((u - 0.58) / 0.42)
+				env_i = 1.0 - w
+				torso_rot = Vector3(lerpf(8.0, 0.0, w), lerpf(-rsx * 11.0, 0.0, w), 0.0)
+				pelvis_z_v = lerpf(0.18, 0.0, w)
+				head_pitch = lerpf(4.0, 0.0, w)
+				head_roll = lerpf(rsx * 4.0, 0.0, w)
+				r_arm_i = Vector3(lerpf(-76.0, 0.0, w), lerpf(-rsx * 6.0, 0.0, w), lerpf(-rsx * 5.0, rsx * 14.0, w))
+				r_elb_i = Vector3(lerpf(-6.0, 0.0, w), 0.0, 0.0)
+				r_lft_i = lerpf(0.34, 0.0, w)
+			use_off_arm = true
+			if use_free_off_hand:
+				off_arm = r_arm_i
+				off_elbow = r_elb_i
+				off_lift = r_lft_i
+				if holding_umbrella:
+					preserve_umbrella_hold = true
+				else:
+					hold_arm = Vector3(lerpf(-34.0, 8.0, env_i), 0.0, sx * lerpf(18.0, 25.0, env_i))
+					hold_elbow = Vector3(-18.0, 0.0, 0.0)
+			else:
+				hold_arm = r_arm_i
+				hold_elbow = r_elb_i
+				hold_lift = r_lft_i
+				off_arm = Vector3(10.0 * env_i, 0.0, -sx * (14.0 + 6.0 * env_i))
+
+		"craft_work":
+			# DIY workbench tinkering: off-hand steadies workpiece while dominant hand delivers 3 brisk crafting beats!
+			use_off_arm = true
+			var env_c := _s01(u / 0.14) if u < 0.14 else (1.0 - _s01((u - 0.86) / 0.14) if u > 0.86 else 1.0)
+			var beat_u := clampf((u - 0.12) / 0.74, 0.0, 1.0)
+			var beat := absf(sin(beat_u * PI * 3.0)) * env_c
+			torso_rot = Vector3((10.0 + beat * 8.0) * env_c, (sx * 8.0 - sx * 14.0 * beat) * env_c, 0.0)
+			pelvis_y_v = (-0.25 - beat * 0.35) * env_c
+			head_pitch = (10.0 + beat * 6.0) * env_c
+			hold_arm = Vector3(lerpf(-98.0, -48.0, beat) * env_c, -sx * 8.0 * env_c, sx * lerpf(18.0, 6.0, beat))
+			hold_elbow = Vector3(lerpf(-34.0, -14.0, beat) * env_c, 0.0, 0.0)
+			hold_lift = (0.42 - 0.18 * beat) * env_c
+			off_arm = Vector3(-58.0 * env_c, sx * 12.0 * env_c, lerpf(-sx * 14.0, sx * 10.0, env_c))
+			off_elbow = Vector3(-28.0 * env_c, 0.0, 0.0)
+			off_lift = 0.20 * env_c
+
+		"cook_stir":
+			# Cozy stove stirring: dominant arm traces circular pan stir + off-hand seasoning gesture + happy smile!
+			use_off_arm = true
+			var env_k := _s01(u / 0.15) if u < 0.15 else (1.0 - _s01((u - 0.85) / 0.15) if u > 0.85 else 1.0)
+			var ang_k := u * TAU * 2.5
+			var stir_s := sin(ang_k)
+			var stir_c := cos(ang_k)
+			torso_rot = Vector3(9.0 * env_k, stir_c * 7.0 * env_k, stir_s * 3.0 * env_k)
+			pelvis_y_v = (-0.22 + absf(stir_s) * 0.25) * env_k
+			head_pitch = 10.0 * env_k
+			head_roll = stir_c * 4.0 * env_k
+			happy_blink = (u >= 0.45 and u <= 0.82)
+			hold_arm = Vector3((-64.0 + stir_s * 14.0) * env_k, (-sx * 8.0 + stir_c * 16.0) * env_k, sx * 10.0)
+			hold_elbow = Vector3((-30.0 - stir_s * 10.0) * env_k, 0.0, 0.0)
+			hold_lift = 0.26 * env_k
+			off_arm = Vector3((-44.0 - stir_s * 6.0) * env_k, sx * 10.0 * env_k, -sx * 12.0)
+			off_elbow = Vector3(-26.0 * env_k, 0.0, 0.0)
+			off_lift = 0.16 * env_k
+
+		"present_item":
+			# Warm two-handed presentation bow for gifting, trading at Partner Cabin, or donating!
+			use_off_arm = true
+			var env_p := sin(u * PI)
+			if u >= 0.22 and u <= 0.78:
+				env_p = 1.0
+			elif u < 0.22:
+				env_p = _ease_out(u / 0.22)
+			else:
+				env_p = 1.0 - _s01((u - 0.78) / 0.22)
+			torso_rot = Vector3(11.0 * env_p, 0.0, 0.0)
+			pelvis_y_v = sin(clampf((u - 0.20) / 0.35, 0.0, 1.0) * PI) * 0.35
+			head_pitch = 6.0 * env_p
+			happy_blink = (u >= 0.30 and u <= 0.72)
+			hold_arm = Vector3(-68.0 * env_p, -sx * 10.0 * env_p, lerpf(sx * 14.0, -sx * 10.0, env_p))
+			hold_elbow = Vector3(-24.0 * env_p, 0.0, 0.0)
+			hold_lift = 0.28 * env_p
+			off_arm = Vector3(-68.0 * env_p, sx * 10.0 * env_p, lerpf(-sx * 14.0, sx * 10.0, env_p))
+			off_elbow = Vector3(-24.0 * env_p, 0.0, 0.0)
+			off_lift = 0.28 * env_p
+
+		"eat_item":
+			# Cupping fruit/dish near mouth with both hands + 3 cheerful chibi nibble bobs!
+			use_off_arm = true
+			var env_e := _ease_out(u / 0.18) if u < 0.18 else (1.0 - _s01((u - 0.84) / 0.16) if u > 0.84 else 1.0)
+			var nib_u := clampf((u - 0.18) / 0.66, 0.0, 1.0)
+			var nibble := absf(sin(nib_u * PI * 3.0)) * env_e if (u >= 0.18 and u <= 0.84) else 0.0
+			torso_rot = Vector3((-3.0 + nibble * 5.0) * env_e, 0.0, sin(nib_u * TAU * 1.5) * 3.5 * env_e)
+			pelvis_y_v = nibble * 0.48
+			head_pitch = (6.0 + nibble * 7.0) * env_e
+			happy_blink = (u >= 0.22 and u <= 0.84)
+			hold_arm = Vector3((-78.0 - nibble * 8.0) * env_e, -sx * 14.0 * env_e, lerpf(sx * 14.0, -sx * 14.0, env_e))
+			hold_elbow = Vector3((-52.0 - nibble * 8.0) * env_e, 0.0, 0.0)
+			hold_lift = 0.36 * env_e
+			off_arm = Vector3((-78.0 - nibble * 8.0) * env_e, sx * 14.0 * env_e, lerpf(-sx * 14.0, sx * 14.0, env_e))
+			off_elbow = Vector3((-52.0 - nibble * 8.0) * env_e, 0.0, 0.0)
+			off_lift = 0.36 * env_e
+
 	return {
 		"torso_rot_deg": torso_rot,
 		"pelvis_y_v": pelvis_y_v,
+		"pelvis_z_v": pelvis_z_v,
 		"pelvis_spin_deg": pelvis_spin_deg,
 		"head_pitch_deg": head_pitch,
+		"head_yaw_deg": head_yaw,
+		"head_roll_deg": head_roll,
+		"happy_blink": happy_blink,
+		"preserve_umbrella_hold": preserve_umbrella_hold,
 		"hold_arm_deg": hold_arm,
 		"hold_elbow_deg": hold_elbow,
 		"hold_lift": hold_lift,
@@ -442,15 +968,22 @@ static func eval_rig_pose(kind: String, u_raw: float, hold_k: int) -> Dictionary
 
 static func eval_tool_pose(kind: String, u_raw: float, arm_x_sign: float) -> Dictionary:
 	## Evaluate 3D tool orientation in character space during active tool action (pivot locked at palm grip!).
-	## Returns:
-	##   active: bool
-	##   blend: 0..1 (blends from idle carry into crisp forward action frame and back!)
-	##   pitch_deg, yaw_deg, roll_deg (Euler applied in character yaw frame: UP(yaw) * BACK(roll) * RIGHT(pitch))
-	##   nudge_v: local offset in V units
+	## For bare-hand pickup/interaction actions, returns active=false plus tuck_scale so one-handed actions keep
+	## umbrellas/tools in their natural hold and two-handed actions briefly tuck handheld props into the pocket.
 	var k := normalize_kind(kind)
 	if k.is_empty():
-		return {"active": false}
+		return {"active": false, "tuck_scale": 1.0}
 	var u := clampf(u_raw, 0.0, 1.0)
+	if TWO_HAND_TUCK_KINDS.has(k):
+		var tuck_s := 0.0
+		if u < 0.12:
+			tuck_s = 1.0 - _s01(u / 0.12)
+		elif u > 0.86:
+			tuck_s = _s01((u - 0.86) / 0.14)
+		return {"active": false, "tuck_scale": tuck_s}
+	if ONE_HAND_INTERACT_KINDS.has(k):
+		return {"active": false, "tuck_scale": 1.0}
+
 	var blend := 1.0
 	if u < 0.12:
 		blend = _s01(u / 0.12)
@@ -464,7 +997,6 @@ static func eval_tool_pose(kind: String, u_raw: float, arm_x_sign: float) -> Dic
 
 	match k:
 		"swing_net":
-			# Wind back overhead (-48 deg) -> snap forward-down (+86 deg flat over ground/bug!) -> recover
 			if u < 0.28:
 				pitch = lerpf(14.0, -46.0, _s01(u / 0.28))
 			elif u < 0.52:
@@ -477,7 +1009,6 @@ static func eval_tool_pose(kind: String, u_raw: float, arm_x_sign: float) -> Dic
 			roll = -8.0 * arm_x_sign
 
 		"chop_axe":
-			# Coiled rear-outward backswing -> explosive diagonal cleave across front!
 			if u < 0.32:
 				var w := _s01(u / 0.32)
 				pitch = lerpf(14.0, -34.0, w)
@@ -504,7 +1035,6 @@ static func eval_tool_pose(kind: String, u_raw: float, arm_x_sign: float) -> Dic
 				nudge_v = Vector3(0.0, lerpf(-0.5, 0.0, w), lerpf(2.8, 0.0, w))
 
 		"dig_shovel":
-			# Flip spade tip downward to plunge into ground (+132 deg!), then scoop upward (+66 deg)!
 			if u < 0.24:
 				var w := _s01(u / 0.24)
 				pitch = lerpf(14.0, 78.0, w)
@@ -523,7 +1053,6 @@ static func eval_tool_pose(kind: String, u_raw: float, arm_x_sign: float) -> Dic
 				nudge_v = Vector3(0.0, lerpf(0.8, 0.0, w), lerpf(0.4, 0.0, w))
 
 		"hit_rock":
-			# Fast forward horizontal whack + bouncy rebound!
 			if u < 0.24:
 				pitch = lerpf(14.0, -18.0, _s01(u / 0.24))
 				roll = -30.0 * arm_x_sign
@@ -537,7 +1066,6 @@ static func eval_tool_pose(kind: String, u_raw: float, arm_x_sign: float) -> Dic
 				roll = lerpf(14.0, -22.0, w) * arm_x_sign
 
 		"water_can":
-			# Tip watering can nose-down (+44 deg!) straight forward over flowers while gently rocking!
 			var env := _s01(u / 0.18) if u < 0.18 else (1.0 - _s01((u - 0.82) / 0.18) if u > 0.82 else 1.0)
 			var rock := sin(clampf((u - 0.18) / 0.64, 0.0, 1.0) * TAU * 1.5) * env
 			pitch = 44.0 * env + rock * 7.0
@@ -546,7 +1074,6 @@ static func eval_tool_pose(kind: String, u_raw: float, arm_x_sign: float) -> Dic
 			nudge_v = Vector3(0.0, 0.6 * env, 1.6 * env)
 
 		"shoot_slingshot":
-			# Hold Y-fork cleanly out ahead of face angled skyward (+26 deg forward)!
 			var env := _s01(u / 0.24) if u < 0.24 else (1.0 - _s01((u - 0.72) / 0.28) if u > 0.72 else 1.0)
 			var recoil := sin(clampf((u - 0.46) / 0.20, 0.0, 1.0) * PI) * 18.0 if (u >= 0.46 and u <= 0.66) else 0.0
 			pitch = 26.0 * env - recoil
@@ -555,20 +1082,17 @@ static func eval_tool_pose(kind: String, u_raw: float, arm_x_sign: float) -> Dic
 			nudge_v = Vector3(0.0, 1.2 * env, 4.4 * env)
 
 		"vault_river":
-			# Plant pole steeply down-forward (+128 deg), then sweep smoothly beneath as character sails over!
 			pitch = lerpf(132.0, 38.0, _s01(u))
 			yaw = 0.0
 			roll = 0.0
 
 		"climb_cliff":
-			# Brace ladder upright straight in front!
 			pitch = 8.0
 			yaw = 0.0
 			roll = 0.0
 			nudge_v = Vector3(0.0, 0.0, 2.2)
 
 		"star_wand":
-			# High overhead flourish twirl!
 			var env := sin(u * PI)
 			pitch = lerpf(12.0, -18.0, env)
 			roll = (-24.0 - 24.0 * env) * arm_x_sign
@@ -602,6 +1126,7 @@ static func eval_tool_pose(kind: String, u_raw: float, arm_x_sign: float) -> Dic
 
 	return {
 		"active": true,
+		"tuck_scale": 1.0,
 		"blend": blend,
 		"pitch_deg": pitch,
 		"yaw_deg": yaw,
@@ -612,8 +1137,6 @@ static func eval_tool_pose(kind: String, u_raw: float, arm_x_sign: float) -> Dic
 
 static func eval_vault_or_climb_offset(kind: String, u_raw: float, delta_world: Vector3) -> Vector3:
 	## Visual offset from destination (end_pos) back toward start_pos while vaulting a river or climbing a cliff!
-	## Because backend teleports/commits to end_pos immediately, returning offset = (start - end) * (1 - progress) + arc_y
-	## lets the 3D character visibly leap across the river or climb up/down the cliff smoothly without breaking nav!
 	var k := normalize_kind(kind)
 	var u := clampf(u_raw, 0.0, 1.0)
 	if k == "vault_river":
@@ -801,6 +1324,129 @@ static func spawn_micro_fx(
 					"grav": -3.2,
 					"age": 0.0,
 					"life": 0.38,
+				})
+		"pickup_ground", "place_item", "drop_item":
+			var pcols: Array[Color] = [Color("#F7F1E2"), Color("#E6D8BE"), Color("#D2E2B2")]
+			var cnt_p := 5 if k == "place_item" else 4
+			var ground_p := Vector3(origin_local.x, 0.12, origin_local.z)
+			for i in range(cnt_p):
+				var ang := float(i) * TAU / float(cnt_p) + 0.35
+				var sp := MeshInstance3D.new()
+				sp.mesh = _make_voxel_cube_mesh(1.15 if (i % 2 == 0) else 0.90, pcols[i % pcols.size()])
+				sp.material_override = mat
+				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				sp.position = ground_p + Vector3(cos(ang) * 0.14, 0.04, sin(ang) * 0.14)
+				fx_root.add_child(sp)
+				fx_pool.append({
+					"node": sp,
+					"vel": Vector3(cos(ang) * 0.72, 0.88 + float(i % 2) * 0.25, sin(ang) * 0.72),
+					"grav": -2.8,
+					"age": 0.0,
+					"life": 0.30,
+				})
+		"pluck_harvest":
+			var hcols: Array[Color] = [Color("#86C46A"), Color("#B6DC84"), Color("#A87A4E"), Color("#F6ECCE")]
+			var ground_h := Vector3(origin_local.x, 0.16, origin_local.z)
+			for i in range(6):
+				var ang := float(i) * TAU / 6.0 + 0.2
+				var sp := MeshInstance3D.new()
+				sp.mesh = _make_voxel_cube_mesh(1.20 if (i % 2 == 0) else 0.92, hcols[i % hcols.size()])
+				sp.material_override = mat
+				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				sp.position = ground_h + Vector3(cos(ang) * 0.12, 0.05, sin(ang) * 0.12)
+				fx_root.add_child(sp)
+				fx_pool.append({
+					"node": sp,
+					"vel": Vector3(cos(ang) * 1.05, 1.75 + float(i % 2) * 0.45, sin(ang) * 1.05),
+					"grav": -5.8,
+					"age": 0.0,
+					"life": 0.38,
+				})
+		"shake_tree":
+			var lcols: Array[Color] = [Color("#7AC05E"), Color("#A8D878"), Color("#D8B86A")]
+			var canopy_p := origin_local + Vector3(0.0, 1.45, 0.0)
+			for i in range(4):
+				var lat := (float(i) - 1.5) * 0.28
+				var sp := MeshInstance3D.new()
+				sp.mesh = _make_voxel_cube_mesh(1.10, lcols[i % lcols.size()])
+				sp.material_override = mat
+				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				sp.position = canopy_p + r * lat + f * 0.18
+				fx_root.add_child(sp)
+				fx_pool.append({
+					"node": sp,
+					"vel": r * (lat * 1.5) - f * 0.35 + Vector3(0.0, 0.35, 0.0),
+					"grav": -2.4,
+					"age": 0.0,
+					"life": 0.46,
+				})
+		"interact_touch", "pickup_surface", "present_item":
+			var tcols: Array[Color] = [Color("#FFF2B2"), Color("#F8D06A"), Color("#FAF6EC")]
+			for i in range(3):
+				var ang := float(i) * TAU / 3.0 + 0.4
+				var sp := MeshInstance3D.new()
+				sp.mesh = _make_voxel_cube_mesh(0.92, tcols[i % tcols.size()])
+				sp.material_override = mat
+				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				sp.position = origin_local
+				fx_root.add_child(sp)
+				fx_pool.append({
+					"node": sp,
+					"vel": r * cos(ang) * 0.75 + Vector3(0.0, 0.95 + sin(ang) * 0.25, 0.0) + f * 0.25,
+					"grav": -2.2,
+					"age": 0.0,
+					"life": 0.26,
+				})
+		"craft_work":
+			var ccols: Array[Color] = [Color("#E2B878"), Color("#FFE694"), Color("#C89658")]
+			for i in range(4):
+				var spread := (float(i) - 1.5) * 0.45
+				var sp := MeshInstance3D.new()
+				sp.mesh = _make_voxel_cube_mesh(1.05 if (i % 2 == 0) else 0.85, ccols[i % ccols.size()])
+				sp.material_override = mat
+				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				sp.position = origin_local + r * (spread * 0.16)
+				fx_root.add_child(sp)
+				fx_pool.append({
+					"node": sp,
+					"vel": r * spread * 1.4 - f * 0.35 + Vector3(0.0, 1.35 + float(i % 2) * 0.35, 0.0),
+					"grav": -5.6,
+					"age": 0.0,
+					"life": 0.30,
+				})
+		"cook_stir":
+			var kcols: Array[Color] = [Color("#FAF6EE"), Color("#FFF0C2"), Color("#F5D88A")]
+			for i in range(3):
+				var lat := (float(i) - 1.0) * 0.18
+				var sp := MeshInstance3D.new()
+				sp.mesh = _make_voxel_cube_mesh(1.10 if i == 1 else 0.88, kcols[i % kcols.size()])
+				sp.material_override = mat
+				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				sp.position = origin_local + r * lat
+				fx_root.add_child(sp)
+				fx_pool.append({
+					"node": sp,
+					"vel": r * (lat * 0.7) + Vector3(0.0, 1.15 + float(i) * 0.18, 0.0),
+					"grav": -0.35,
+					"age": 0.0,
+					"life": 0.44,
+				})
+		"eat_item":
+			var ecols: Array[Color] = [Color("#FFF2B0"), Color("#F49A7E"), Color("#FAF4E4")]
+			for i in range(3):
+				var lat := (float(i) - 1.0) * 0.22
+				var sp := MeshInstance3D.new()
+				sp.mesh = _make_voxel_cube_mesh(0.85, ecols[i % ecols.size()])
+				sp.material_override = mat
+				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				sp.position = origin_local + r * (lat * 0.5)
+				fx_root.add_child(sp)
+				fx_pool.append({
+					"node": sp,
+					"vel": r * lat * 1.2 + f * 0.45 + Vector3(0.0, 0.85, 0.0),
+					"grav": -4.6,
+					"age": 0.0,
+					"life": 0.26,
 				})
 
 

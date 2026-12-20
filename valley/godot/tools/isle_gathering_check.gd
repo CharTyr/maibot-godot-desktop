@@ -175,6 +175,10 @@ func _check_materials(hero: Dictionary) -> void:
 
 func _check_handhelds() -> void:
 	var bank := Vector2i(49, 53)
+	for d_clr: Vector2i in [Vector2i.ZERO, Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+		var gp_clr: Dictionary = k.tile_map.get_ground_placement_at(bank.x + d_clr.x, bank.y + d_clr.y)
+		if not gp_clr.is_empty():
+			k.tile_map.remove_placement(String(gp_clr.get("id", "")))
 	k.teleport_player_to_cell(bank)
 	k.player_controller.motor.facing_xz = Vector2.DOWN
 	var gestures := {

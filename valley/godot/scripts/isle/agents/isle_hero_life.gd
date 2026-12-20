@@ -1097,7 +1097,7 @@ func work(k: Node, pid: String, automatic: bool, task := "") -> Dictionary:
 		k.villagers.life.effort(3)
 	else:
 		record_harvest(k, id, qty, verb)
-	return {"ok": true, "fruit": id, "verb": verb, "kept": kept, "earned": earned}
+	return {"ok": true, "fruit": id, "verb": verb, "kept": kept, "earned": earned, "cell": cell}
 
 
 func feedback(k: Node, pid: String, result: Dictionary) -> void:
@@ -1123,9 +1123,18 @@ func feedback(k: Node, pid: String, result: Dictionary) -> void:
 		k.player_actor.play_tool_action("water_can", k.tile_map.cell_center_world(crop.cx, crop.cz))
 		k.player_actor.show_pixel_bubble("flower", "", 2.0)
 	else:
+		var h_cell: Vector2i = result.get("cell", cell) as Vector2i
+		var h_wp: Vector3 = k.tile_map.cell_center_world(h_cell.x, h_cell.y)
+		var h_iid := String(result.get("fruit", ""))
 		if result.verb == "采摘":
 			k.world_props.play_tree_shake(pid)
-		k.player_actor.trigger_greet_hop()
+			k.play_actor_interaction(k.player_actor, "shake_tree", h_wp)
+			if not h_iid.is_empty():
+				k.player_actor.play_item_transfer_arc(h_iid, h_wp + Vector3(0.0, 1.8, 0.0), k.player_actor.current_anchor_pos, "pickup", {"db": k.db, "catalog": k.world_props.catalog, "delay": 0.24})
+		elif result.verb == "采收" or h_iid == "weed" or h_iid.begins_with("flower_"):
+			k.play_actor_interaction(k.player_actor, "pluck_harvest", h_wp + Vector3(0.0, 0.16, 0.0), h_iid, "", "pickup")
+		else:
+			k.play_actor_interaction(k.player_actor, "pickup_ground", h_wp + Vector3(0.0, 0.14, 0.0), h_iid, "", "pickup")
 	k.ui_root.refresh_all_views()
 
 

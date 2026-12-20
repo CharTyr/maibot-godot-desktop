@@ -3260,6 +3260,7 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 		_open_cooking_station()
 		return
 	if k == "open_fridge":
+		play_actor_interaction(player_actor, "interact_touch", act.get("face_pos", Vector3.ZERO) as Vector3)
 		if ui_root != null:
 			ui_root.open_home("fridge")
 		return
@@ -3288,6 +3289,7 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 		terraform_apply_op(act.get("cell", get_player_cell() + _get_facing_cell_dir()) as Vector2i, bool(act.get("cliff_raise", true)))
 		return
 	if k == "open_wardrobe":
+		play_actor_interaction(player_actor, "interact_touch", act.get("face_pos", Vector3.ZERO) as Vector3)
 		open_home_wardrobe()
 		return
 	if k == "talk_weaver":
@@ -3324,9 +3326,11 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 		_open_partner_cabin_placement(false, false)
 		return
 	if k == "cabin_cabinet":
+		play_actor_interaction(player_actor, "interact_touch", act.get("face_pos", Vector3.ZERO) as Vector3)
 		CabinUi.open_cabinet(self, act.department)
 		return
 	if k == "cabin_ledger":
+		play_actor_interaction(player_actor, "interact_touch", act.get("face_pos", Vector3.ZERO) as Vector3)
 		CabinUi.open_ledger(self)
 		return
 	if k in ["cabin_sell", "cabin_catalog"]:
@@ -3401,6 +3405,8 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 			return fishing.scatter_bait(pc_b, dir_b, amap_b, pockets, db, clock.hemisphere, int(dt_b.get("month", 6)), int(dt_b.get("hour", 10)), is_currently_raining(), session.world_seed, wc_b)
 		)
 		if bool(bres.get("ok", false)):
+			var bait_wp := amap_b.cell_center_world(wc_b.x, wc_b.y) if amap_b.in_bounds(wc_b.x, wc_b.y) else Vector3.ZERO
+			play_actor_interaction(player_actor, "drop_item", bait_wp, "fish_bait", "", "drop")
 			_play_world_foley("water_plop")
 			player_actor.show_pixel_bubble("sparkle", "", 1.5)
 			ui_root.refresh_all_views()
@@ -3427,6 +3433,7 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 			ValleyPocketUiTheme.play_sfx("success", self)
 			player_actor.show_pixel_bubble("sparkle", "", 1.8)
 			var g_cell: Vector2i = b_res.get("cell", cc_gh) as Vector2i
+			play_actor_interaction(player_actor, "place_item", tile_map.cell_center_world(g_cell.x, g_cell.y), "bells_bag_1000", "", "place")
 			var g_acre := IsleTileMapScript.cell_to_acre(g_cell.x, g_cell.y)
 			tile_nav.patch_acre(g_acre.x, g_acre.y)
 			if sea_field != null:
@@ -3440,6 +3447,7 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 		ui_root.open_decor_mode()
 		return
 	if k == "open_home_storage":
+		play_actor_interaction(player_actor, "interact_touch", act.get("face_pos", Vector3.ZERO) as Vector3)
 		ui_root.open_home("storage")
 		return
 	if k == "open_home_upgrade":
@@ -4171,6 +4179,7 @@ func _on_world_interact() -> void:
 		_open_cooking_station()
 		return
 	if k == "open_fridge":
+		play_actor_interaction(player_actor, "interact_touch", _last_context_target.get("face_pos", Vector3.ZERO) as Vector3)
 		if ui_root != null:
 			ui_root.open_home("fridge")
 		return
@@ -4215,8 +4224,10 @@ func _on_world_interact() -> void:
 	elif k == "sleep_tent":
 		_do_sleep_into_day2()
 	elif k == "diy_workbench":
+		play_actor_interaction(player_actor, "interact_touch", _last_context_target.get("face_pos", Vector3.ZERO) as Vector3)
 		ui_root.open_diy(true)
 	elif k == "nook_stop":
+		play_actor_interaction(player_actor, "interact_touch", _last_context_target.get("face_pos", Vector3.ZERO) as Vector3)
 		ui_root.open_nook_stop("abd")
 	elif k == "place_partner_cabin_plaza":
 		_open_partner_cabin_placement(true, false)
@@ -4227,6 +4238,7 @@ func _on_world_interact() -> void:
 	elif k == "exit_interior":
 		exit_interior()
 	elif k == "mailbox":
+		play_actor_interaction(player_actor, "interact_touch", _last_context_target.get("face_pos", Vector3.ZERO) as Vector3)
 		if world_props != null:
 			world_props.wobble_mailbox()
 		_sync_almanac_context()
@@ -4235,6 +4247,7 @@ func _on_world_interact() -> void:
 		else:
 			ui_root.open_mailbox()
 	elif k == "open_almanac":
+		play_actor_interaction(player_actor, "interact_touch", _last_context_target.get("face_pos", Vector3.ZERO) as Vector3)
 		if world_props != null:
 			world_props.wobble_mailbox()
 		_sync_almanac_context()
@@ -4405,10 +4418,15 @@ func _on_world_interact() -> void:
 	elif k == "pickup_bottle":
 		var bpid := String(_last_context_target["pid"])
 		var amap_b := _active_outdoor_map()
+		var pre_b: Dictionary = amap_b.placements.get(bpid, {}) as Dictionary
+		var bc_x := int(pre_b.get("cx", pc.x))
+		var bc_z := int(pre_b.get("cz", pc.y))
+		var bottle_wp := amap_b.cell_center_world(bc_x, bc_z) + Vector3(0.0, 0.14, 0.0)
 		var pb := session.commit_op("player", "pickup_bottle", func() -> Dictionary:
 			return sky_gifts.pickup_bottle(bpid, amap_b, pockets)
 		)
 		if bool(pb.get("ok", false)):
+			play_actor_interaction(player_actor, "pickup_ground", bottle_wp, String(pb.get("item_id", "message_bottle")), "", "pickup")
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
 			ui_root.refresh_all_views()
@@ -4553,15 +4571,28 @@ func _on_world_interact() -> void:
 		var mpid := String(_last_context_target["pid"])
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
 		var amap_mt := _active_outdoor_map()
+		var mt_wp := amap_mt.cell_center_world(cc.x, cc.y)
 		var mr := session.commit_op("player", "shake_money_tree", func() -> Dictionary:
 			return rocks_dig.shake_money_tree(mpid, amap_mt, wallet)
 		)
 		if bool(mr.get("ok", false)):
+			_play_world_foley("tree_rustle")
+			play_actor_interaction(player_actor, "shake_tree", mt_wp)
+			if player_actor != null:
+				var cat_mt: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else (world_props.catalog if world_props != null else null)
+				player_actor.play_item_transfer_arc("bells_bag_1000", mt_wp + Vector3(0.0, 1.85, 0.0), player_actor.current_anchor_pos, "pickup", {"db": db, "catalog": cat_mt, "delay": 0.22})
+			if world_props != null:
+				world_props.play_tree_shake(mpid)
 			ValleyPocketUiTheme.play_sfx("success", self)
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
 			ui_root.refresh_all_views()
 	elif k == "pickup":
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
+		var amap_pk := _active_outdoor_map()
+		var pre_gp: Dictionary = amap_pk.get_ground_placement_at(cc.x, cc.y) if amap_pk != null else {}
+		var pre_gkind := String(pre_gp.get("kind", ""))
+		var pre_var := String(pre_gp.get("variant", ""))
+		var pk_wp := (amap_pk.cell_center_world(cc.x, cc.y) if amap_pk != null else tile_map.cell_center_world(cc.x, cc.y)) + Vector3(0.0, 0.14, 0.0)
 		var res := session.commit_op("player", "pickup_item", func() -> Dictionary:
 			var pickup := trees.pickup_at(cc.x, cc.y)
 			if pickup.ok and villagers.manager_only and pickup.get("item_id", "") != "":
@@ -4570,6 +4601,8 @@ func _on_world_interact() -> void:
 		)
 		if bool(res.get("ok", false)):
 			var pk_iid := String(res.get("item_id", ""))
+			var is_pluck := (pk_iid == "weed" or pk_iid.begins_with("flower_") or pre_gkind in ["weed", "flower"])
+			play_actor_interaction(player_actor, "pluck_harvest" if is_pluck else "pickup_ground", pk_wp, pk_iid, pre_var, "pickup")
 			if pk_iid == "weed" or pk_iid.begins_with("flower_") or pk_iid.begins_with("fruit_") or pk_iid.begins_with("shell_") or pk_iid == "tree_branch":
 				_play_harvest_pluck_combo()
 			ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -4579,10 +4612,13 @@ func _on_world_interact() -> void:
 			ui_root.show_toast("口袋已满")
 	elif k == "tree":
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
+		var amap_tr := _active_outdoor_map()
+		var tr_wp := amap_tr.cell_center_world(cc.x, cc.y) if amap_tr != null else tile_map.cell_center_world(cc.x, cc.y)
 		var res := session.commit_op("player", "shake_tree", func() -> Dictionary:
 			return trees.shake_tree_at(cc.x, cc.y, clock.get_current_day_key(), session.world_seed)
 		)
 		if bool(res.get("ok", false)):
+			play_actor_interaction(player_actor, "shake_tree", tr_wp)
 			_play_world_foley("tree_rustle")
 			world_props.play_tree_shake(String(res.get("tree_id", "")))
 			var out := String(res.get("outcome", "rustle"))
@@ -5670,7 +5706,8 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			return
 	var pc := get_player_cell()
 	var fdir := _get_facing_cell_dir()
-	var pre_eat_slot := pockets.get_slot(slot_idx) if action == "eat" else {}
+	var pre_act_slot := pockets.get_slot(slot_idx)
+	var pre_eat_slot := pre_act_slot if action == "eat" else {}
 	var res := session.commit_op("player", "pocket_%s" % action, func() -> Dictionary:
 		if is_swim and action in ["equip", "unequip", "drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "wear_wetsuit", "wear_garment", "place_tailor_kit", "apply_compost"]:
 			return {"ok": false, "reason": "player_swimming"}
@@ -5793,9 +5830,21 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		_on_world_interact()
 		return
 	if bool(res.get("ok", false)):
+		var act_iid := String(pre_act_slot.get("id", ""))
+		var act_var := String(pre_act_slot.get("variant", ""))
+		var amap_pa := _active_outdoor_map()
+		var front_c := pc + fdir
+		var front_wp := amap_pa.cell_center_world(front_c.x, front_c.y) if (amap_pa != null and amap_pa.in_bounds(front_c.x, front_c.y)) else Vector3.ZERO
 		if action == "eat":
 			var eat_iid := String(res.get("item_id", pre_eat_slot.get("id", "")))
 			food_ecology.apply_eat_buff(eat_iid, pre_eat_slot, db)
+			play_actor_interaction(player_actor, "eat_item", Vector3.ZERO, eat_iid, act_var, "eat")
+		elif action == "drop":
+			var dc_p: Vector2i = res.get("cell", front_c) as Vector2i
+			var d_wp := (amap_pa.cell_center_world(dc_p.x, dc_p.y) if (amap_pa != null and amap_pa.in_bounds(dc_p.x, dc_p.y)) else front_wp) + Vector3(0.0, 0.16, 0.0)
+			play_actor_interaction(player_actor, "drop_item", d_wp, act_iid, act_var, "drop")
+		elif action in ["open_present", "open_bag"]:
+			play_actor_interaction(player_actor, "present_item")
 		elif action == "prep_fresh":
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 		elif action == "spoiled_to_compost":
@@ -5805,20 +5854,27 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		elif action == "discard_spoiled":
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 		elif action == "apply_compost":
+			play_actor_interaction(player_actor, "place_item", front_wp, "compost_mulch", "", "place")
 			ValleyPocketUiTheme.play_sfx("success", self)
 			_play_world_foley("wood_tap")
 		elif action == "redeem_voucher":
 			ValleyPocketUiTheme.play_sfx("success", self)
 		elif action == "learn_recipe":
+			play_actor_interaction(player_actor, "present_item")
 			var rec := db.get_recipe(String(res.get("recipe_id", "")))
 			ui_root.show_toast("学会配方：%s" % db.get_item_name(String(rec.get("output", ""))))
 		elif action == "scatter_bait":
+			play_actor_interaction(player_actor, "drop_item", front_wp, "fish_bait", "", "drop")
 			_play_world_foley("water_plop")
 		elif action == "use_medicine":
+			play_actor_interaction(player_actor, "eat_item", Vector3.ZERO, act_iid, "", "eat")
 			ValleyPocketUiTheme.play_sfx("success", self)
 			if player_actor != null:
 				player_actor.show_pixel_bubble("sparkle", "", 2.0)
 		elif action == "place":
+			var plc_c: Vector2i = res.get("cell", front_c) as Vector2i
+			var plc_wp := (amap_pa.cell_center_world(plc_c.x, plc_c.y) if (amap_pa != null and amap_pa.in_bounds(plc_c.x, plc_c.y)) else front_wp) + Vector3(0.0, 0.16, 0.0)
+			play_actor_interaction(player_actor, "place_item", plc_wp, act_iid, act_var, "place")
 			_play_world_foley("furniture_pop")
 			var p_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(pc.x, pc.y)]) as Array
 			var on_tour_p := (mystery_tour != null and mystery_tour.is_active)
@@ -5831,6 +5887,9 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			_refresh_player_closet_appearance()
 		elif action == "plant":
+			var pl_c: Vector2i = res.get("cell", front_c) as Vector2i
+			var pl_wp := (amap_pa.cell_center_world(pl_c.x, pl_c.y) if (amap_pa != null and amap_pa.in_bounds(pl_c.x, pl_c.y)) else front_wp) + Vector3(0.0, 0.14, 0.0)
+			play_actor_interaction(player_actor, "place_item", pl_wp, act_iid, act_var, "place")
 			_play_world_foley("wood_tap")
 			ValleyPocketUiTheme.play_sfx("success", self)
 			tile_nav.patch_acre(IsleTileMapScript.cell_to_acre(pc.x, pc.y).x, IsleTileMapScript.cell_to_acre(pc.x, pc.y).y)
@@ -5838,6 +5897,8 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				sea_field.rebuild(tile_map, tile_nav)
 		elif action == "bury_bells":
 			var bc_m: Vector2i = res.get("cell", pc) as Vector2i
+			var bb_wp := (amap_pa.cell_center_world(bc_m.x, bc_m.y) if (amap_pa != null and amap_pa.in_bounds(bc_m.x, bc_m.y)) else front_wp) + Vector3(0.0, 0.14, 0.0)
+			play_actor_interaction(player_actor, "place_item", bb_wp, act_iid, "", "place")
 			tile_nav.patch_acre(IsleTileMapScript.cell_to_acre(bc_m.x, bc_m.y).x, IsleTileMapScript.cell_to_acre(bc_m.x, bc_m.y).y)
 			if sea_field != null:
 				sea_field.rebuild(tile_map, tile_nav)
@@ -6096,13 +6157,14 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
+		var out_iid := String(res.get("output", ""))
+		play_actor_interaction(player_actor, "cook_stir" if st_kind == "cooking" else "craft_work", Vector3.ZERO, out_iid, "", "pickup")
 		if st_kind == "cooking":
 			_play_world_foley("cook_chime")
 		if world_props != null and player_actor != null and (interior_stage == null or not interior_stage.is_active):
 			world_props.spawn_craft_puffs(player_actor.current_anchor_pos)
 		if player_actor != null:
 			player_actor.show_pixel_bubble("sparkle", "", 1.6)
-		var out_iid := String(res.get("output", ""))
 		if thumb_baker != null and thumb_baker.has_method("queue_bake_item"):
 			thumb_baker.call("queue_bake_item", out_iid, "")
 		ui_root.refresh_all_views()
@@ -6127,6 +6189,7 @@ func _on_diy_customize(pocket_slot: int, variant_id: String) -> void:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		var iid := String(res.get("item_id", ""))
+		play_actor_interaction(player_actor, "craft_work", Vector3.ZERO, iid, variant_id, "pickup")
 		if thumb_baker != null and thumb_baker.has_method("queue_bake_item"):
 			thumb_baker.call("queue_bake_item", iid, variant_id)
 		if player_actor != null:
@@ -6157,6 +6220,7 @@ func _on_museum_donate(slot_indices: Array) -> void:
 		return museum.batch_donate(slot_indices, pockets, critterpedia, db, nook_miles)
 	)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "present_item")
 		ValleyPocketUiTheme.play_sfx("success", self)
 		var cnt := int(res.get("count", 0))
 		var msg := "呼呼～感谢你捐赠 %d 件珍贵藏品！" % cnt
@@ -6335,6 +6399,7 @@ func enter_player_home(room_id: String = "main") -> Dictionary:
 	_stand_up_if_seated()
 	var res := interior_stage.enter("home:player", room_id, "front")
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "interact_touch")
 		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
 		_apply_season_visuals()
@@ -6381,6 +6446,7 @@ func switch_interior_room(target_room: String, entry: String = "front") -> Dicti
 	_stand_up_if_seated()
 	var res := interior_stage.switch_room(target_room, entry)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "interact_touch")
 		if interior_stage.site_id == Cabin.SITE:
 			_sync_cabin_indoor_partner()
 		ValleyPocketUiTheme.play_sfx("tab", self)
@@ -6402,6 +6468,7 @@ func exit_interior() -> Dictionary:
 		ui_root.decor_ui.close_mode()
 	var res := interior_stage.exit()
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "interact_touch")
 		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
 		_apply_season_visuals()
@@ -6540,6 +6607,11 @@ func _on_interior_op(op: Dictionary) -> void:
 		return
 	var pc2 := IsleRoomLayoutScript.world_to_cell2(player_actor.current_anchor_pos.x, player_actor.current_anchor_pos.z) if player_actor != null else Vector2i(99999, 99999)
 	var kind := String(op.get("kind", "edit"))
+	var pre_uid := String(op.get("uid", ""))
+	var pre_ent: Dictionary = interior_stage.get_furniture_entry(pre_uid) if (interior_stage != null and interior_stage.is_active and not pre_uid.is_empty()) else {}
+	var pre_wp: Vector3 = pre_ent.get("world_pos", Vector3.ZERO) as Vector3
+	var s_idx_op := int(op.get("source_idx", op.get("slot_idx", -1)))
+	var pre_slot_d: Dictionary = (home.storage_items[s_idx_op] if (String(op.get("source", "pocket")) == "storage" and s_idx_op >= 0 and s_idx_op < home.storage_items.size()) else pockets.get_slot(s_idx_op)) if kind == "place" else {}
 	var res := session.commit_op("player", "interior_%s" % kind, func() -> Dictionary:
 		return home.apply_interior_op(op, pockets, db, pc2, tile_map, nook_miles)
 	)
@@ -6553,6 +6625,14 @@ func _on_interior_op(op: Dictionary) -> void:
 				thumb_baker.call("queue_bake_item", st_iid, st_var)
 		if interior_stage != null and interior_stage.is_active:
 			interior_stage.reconcile(kind in ["set_theme", "set_floor_pattern"])
+		if kind == "stow":
+			play_actor_interaction(player_actor, "pickup_surface", pre_wp, String(res.get("item_id", pre_ent.get("id", ""))), String(res.get("variant", "")), "pickup")
+		elif kind in ["place", "move"] and interior_stage != null and interior_stage.is_active:
+			var post_uid := String(res.get("uid", pre_uid))
+			var post_ent: Dictionary = interior_stage.get_furniture_entry(post_uid) if not post_uid.is_empty() else {}
+			var post_wp: Vector3 = post_ent.get("world_pos", pre_wp) as Vector3
+			var pl_iid := String(post_ent.get("id", pre_slot_d.get("id", "")))
+			play_actor_interaction(player_actor, "place_item", post_wp, pl_iid if kind == "place" else "", String(pre_slot_d.get("variant", "")), "place")
 		ui_root.refresh_all_views()
 	else:
 		var lbl := String(res.get("label", ""))
@@ -6580,6 +6660,7 @@ func _on_shop_buy_limited(idx: int) -> void:
 		return shop.buy_limited(idx, pockets, wallet, db, nook_stop, nook_miles, hr, cur_dk)
 	)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "pickup_surface", Vector3.ZERO, String(res.get("item_id", "")), "", "pickup")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		ui_root.refresh_all_views()
 	else:
@@ -6599,6 +6680,7 @@ func _on_shop_buy_cabinet(item_id: String, qty: int) -> void:
 		return shop.buy_cabinet(item_id, qty, pockets, wallet, db, nook_stop, nook_miles, hr, cur_dk, [], session.world_seed, nf)
 	)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "pickup_surface", Vector3.ZERO, item_id, "", "pickup")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		ui_root.refresh_all_views()
 	else:
@@ -6614,6 +6696,7 @@ func _on_shop_sell_slots(slot_indices: Array, use_dropoff: bool) -> void:
 		return shop.sell_slots(slot_indices, pockets, wallet, db, onboarding.native_fruit, use_dropoff, nook_miles, hr, town_hall, cur_dk)
 	)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "present_item")
 		ValleyPocketUiTheme.play_sfx("success", self)
 		if use_dropoff:
 			var amt_s := IsleWalletScript.format_number(int(res.get("payout", 0)))
@@ -6632,6 +6715,7 @@ func _on_turnip_buy(qty: int) -> void:
 		return turnips.buy_turnips(qty, wid, wd, int(dt.get("hour", 9)), clock.clock_rollback_event_id, pockets, wallet, session.world_seed, home, tile_map)
 	)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "pickup_surface", Vector3.ZERO, "turnip_white", "", "pickup")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		ui_root.refresh_all_views()
 	else:
@@ -6647,6 +6731,7 @@ func _on_turnip_sell() -> void:
 		return turnips.sell_all_turnips(wd, int(dt.get("hour", 10)), pockets, wallet, nook_miles, wid, clock.clock_rollback_event_id, home, tile_map)
 	)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "present_item")
 		ValleyPocketUiTheme.play_sfx("success", self)
 		ui_root.refresh_all_views()
 	elif int(res.get("spoiled", 0)) > 0:
@@ -7121,6 +7206,7 @@ func _on_home_deposit(pocket_slot: int) -> void:
 		return home.deposit_from_pocket(pocket_slot, pockets, db)
 	)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "place_item")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		ui_root.refresh_all_views()
 
@@ -7130,6 +7216,7 @@ func _on_home_withdraw(storage_idx: int) -> void:
 		return home.withdraw_to_pocket(storage_idx, 1, pockets, db)
 	)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "pickup_surface", Vector3.ZERO, String(res.get("item_id", "")), "", "pickup")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		ui_root.refresh_all_views()
 
@@ -7139,6 +7226,7 @@ func _on_home_fridge_deposit(pocket_slot: int) -> void:
 		return home.deposit_to_fridge(pocket_slot, pockets, db)
 	)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "place_item")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		ui_root.refresh_all_views()
 	else:
@@ -7152,6 +7240,7 @@ func _on_home_fridge_withdraw(fridge_idx: int) -> void:
 		return home.withdraw_from_fridge(fridge_idx, 1, pockets, db)
 	)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "pickup_surface", Vector3.ZERO, String(res.get("item_id", "")), "", "pickup")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		ui_root.refresh_all_views()
 	elif String(res.get("reason", "")) == "pocket_full":
@@ -7251,6 +7340,7 @@ func toggle_plant_ornamental_op(cell: Vector2i) -> Dictionary:
 		return {"ok": true, "ornamental": next_orn}
 	)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "interact_touch", amap.cell_center_world(cell.x, cell.y) + Vector3(0.0, 0.25, 0.0))
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		if world_props != null:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
@@ -7296,6 +7386,7 @@ func planter_plant_op(pid: String, pocket_slot: int = -1) -> Dictionary:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		var c_p: Vector2i = res.get("cell", get_player_cell()) as Vector2i
+		play_actor_interaction(player_actor, "place_item", amap.cell_center_world(c_p.x, c_p.y) + Vector3(0.0, 0.55, 0.0), String(res.get("item_id", "")), "", "place")
 		if world_props != null:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(c_p.x, c_p.y), 1, true)
 		if ui_root != null:
@@ -7366,6 +7457,7 @@ func planter_retrieve_op(pid: String) -> Dictionary:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		var c_p: Vector2i = res.get("cell", get_player_cell()) as Vector2i
+		play_actor_interaction(player_actor, "pickup_surface", amap.cell_center_world(c_p.x, c_p.y) + Vector3(0.0, 0.55, 0.0), String(res.get("item_id", "")), "", "pickup")
 		if world_props != null:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(c_p.x, c_p.y), 1, true)
 		if ui_root != null:
@@ -7387,6 +7479,7 @@ func _on_mailbox_claim(mail_id: String) -> void:
 		return mailbox.claim_attachment(mail_id, pockets, wallet)
 	)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "pickup_surface", Vector3.ZERO, String(res.get("item_id", "")), "", "pickup")
 		ValleyPocketUiTheme.play_sfx("success", self)
 		if world_props != null:
 			world_props.wobble_mailbox()
@@ -7423,6 +7516,7 @@ func _on_mailbox_claim_all() -> void:
 			stopped_reason = String(r.get("reason", ""))
 			break
 	if claimed_cnt > 0:
+		play_actor_interaction(player_actor, "pickup_surface")
 		ValleyPocketUiTheme.play_sfx("success", self)
 		if world_props != null:
 			world_props.wobble_mailbox()
@@ -7492,6 +7586,27 @@ func is_currently_raining() -> bool:
 
 var _harvest_combo_count: int = 0
 var _harvest_combo_last_ms: int = -99999
+
+
+func play_actor_interaction(
+	actor: ValleyResidentActor,
+	action_kind: String,
+	target_pos: Vector3 = Vector3.ZERO,
+	item_id: String = "",
+	variant: String = "",
+	arc_mode: String = ""
+) -> void:
+	if actor == null or not is_instance_valid(actor):
+		return
+	var cat_ref: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else (world_props.catalog if world_props != null else null)
+	var extra := {"db": db, "catalog": cat_ref}
+	if not item_id.is_empty():
+		extra["item_id"] = item_id
+	if not variant.is_empty():
+		extra["variant"] = variant
+	if not arc_mode.is_empty():
+		extra["arc_mode"] = arc_mode
+	actor.play_tool_action(action_kind, target_pos, extra)
 
 
 func _play_world_foley(sfx_name: String, pitch_scale_override: float = -1.0) -> void:
@@ -7723,6 +7838,7 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 		var applied := interior_stage.apply_furniture_hearth(fuid, enabled) if fire else interior_stage.apply_furniture_light(fuid, enabled)
 		if not applied.ok:
 			return
+		play_actor_interaction(player_actor, "interact_touch", fent.get("world_pos", Vector3.ZERO) as Vector3)
 		_play_world_foley(("hearth_on" if fire else "lamp_on") if enabled else "lamp_off")
 		player_actor.show_pixel_bubble("sparkle" if enabled else "happy", "", 1.4)
 		return
@@ -7748,6 +7864,7 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 		player_actor.show_pixel_bubble("sleep", "", 2.8)
 		return
 	if sub == "music":
+		play_actor_interaction(player_actor, "interact_touch", fent.get("world_pos", Vector3.ZERO) as Vector3)
 		var timbre_key := fiid if not _is_jukebox_item(fiid) else ("gramophone" if "record" in fiid else "radio")
 		if game != null and game.is_inside_tree():
 			ValleyToyboxSfxScript.play_instrument_note(timbre_key, game)
@@ -7755,6 +7872,7 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 			ValleyToyboxSfxScript.play_instrument_note(timbre_key, self)
 		player_actor.show_pixel_bubble("music", "", 2.4)
 		return
+	play_actor_interaction(player_actor, "interact_touch", fent.get("world_pos", Vector3.ZERO) as Vector3)
 	ValleyPocketUiTheme.play_sfx("confirm", self)
 	player_actor.show_pixel_bubble("happy", "", 1.8)
 
@@ -8172,9 +8290,14 @@ func _on_villager_gift(vid: String, pocket_slot: int, auto_wrap: bool) -> void:
 		ValleyPocketUiTheme.play_sfx("success", self)
 		var vname := db.get_npc_name(vid)
 		var nact := world_props.get_npc_actor(vid) if world_props != null else null
+		if (nact == null or not nact.visible) and interior_stage != null and interior_stage.is_active and interior_stage._indoor_npc_actors.has(vid):
+			nact = interior_stage._indoor_npc_actors[vid] as ValleyResidentActor
+		var gift_iid := String(res.get("item_id", ""))
+		var tgt_wp := nact.current_anchor_pos if nact != null else Vector3.ZERO
+		play_actor_interaction(player_actor, "present_item", tgt_wp)
 		if nact != null:
+			play_actor_interaction(nact, "pickup_surface", player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO, gift_iid, "", "pickup")
 			nact.show_pixel_bubble("gift" if villagers.manager_only else "heart", "", 2.6)
-			nact.trigger_greet_hop()
 		var msg := "「%s」非常开心收下了礼物！" % vname
 		if villagers.manager_only:
 			msg = "%s收到了%s" % [vname, db.get_item_name(String(res["item_id"]))]
@@ -8822,6 +8945,7 @@ func enter_tailor_shop() -> Dictionary:
 	_deactivate_terraforming_helmet()
 	var res := interior_stage.enter_custom_room("tailor_shop", "云锦衣坊", room_dict, false)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "interact_touch")
 		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
 		_apply_season_visuals()
@@ -8861,6 +8985,7 @@ func enter_shop_t2() -> Dictionary:
 	_deactivate_terraforming_helmet()
 	var res := interior_stage.enter_custom_room("shop_t2", "杂货铺 · 二代店", room_dict, false)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "interact_touch")
 		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
 		_apply_season_visuals()
@@ -9709,9 +9834,12 @@ func harvest_crop_op(target_cell: Vector2i) -> Dictionary:
 		return result
 	)
 	if bool(res.get("ok", false)):
+		var crop_wp := amap.cell_center_world(target_cell.x, target_cell.y) + Vector3(0.0, 0.16, 0.0)
+		play_actor_interaction(player_actor, "pluck_harvest", crop_wp, String(res.get("produce_id", "")), "", "pickup")
 		_play_harvest_pluck_combo()
 		ValleyPocketUiTheme.play_sfx("success", self)
 		if world_props != null:
+			world_props.spawn_action_puff(crop_wp, "dirt")
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(target_cell.x, target_cell.y), 1, true)
 		if player_actor != null:
 			player_actor.show_pixel_bubble("sparkle", "", 1.8)
@@ -9730,6 +9858,7 @@ func _open_cooking_station() -> void:
 	if not diy.cooking_unlocked:
 		ui_root.show_toast("尚未解锁料理")
 		return
+	play_actor_interaction(player_actor, "interact_touch")
 	ui_root.open_diy(true, "cooking", "stove")
 
 
@@ -9756,6 +9885,8 @@ func toggle_indoor_gyroid_mute_op(uid: String) -> Dictionary:
 		return {"ok": false, "reason": "uid_not_found"}
 	)
 	if bool(res.get("ok", false)):
+		var gent := interior_stage.get_furniture_entry(uid)
+		play_actor_interaction(player_actor, "interact_touch", gent.get("world_pos", Vector3.ZERO) as Vector3)
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 	return res
 
@@ -9790,6 +9921,7 @@ func enter_cafe_shop() -> Dictionary:
 		ui_root.close_all_modals()
 	var res := interior_stage.enter_custom_room("cafe_shop", "潮音咖啡角", room_dict, false)
 	if bool(res.get("ok", false)):
+		play_actor_interaction(player_actor, "interact_touch")
 		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
 		_apply_season_visuals()
@@ -10960,6 +11092,7 @@ func _on_toggle_window_curtain(win_idx: int) -> void:
 	var cr: Dictionary = interior_stage.toggle_window_curtain(win_idx)
 	if not bool(cr.get("ok", false)):
 		return
+	play_actor_interaction(player_actor, "interact_touch", cr.get("world_pos", Vector3.ZERO) as Vector3)
 	var closed_now := bool(cr.get("closed", false))
 	if interior_stage.site_id == "home:player" and home != null and session != null and not session.read_only:
 		var rid := interior_stage.room_id
@@ -10977,6 +11110,7 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 	if mystery_tour != null and mystery_tour.is_active:
 		return
 	var pc := get_player_cell()
+	var pre_op_sd := pockets.get_slot(slot_idx)
 	var npc_cells: Array[Vector2i] = world_props.get_occupied_npc_cells() if world_props != null else []
 	var res := session.commit_op("player", "outdoor_decor_place", func() -> Dictionary:
 		var lm := _require_land_mode(false, false)
@@ -10985,6 +11119,10 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 		return trees.place_furniture_from_pocket(slot_idx, pc, Vector2i.ZERO, rot_deg, cell, npc_cells)
 	)
 	if bool(res.get("ok", false)):
+		var op_wp := tile_map.cell_center_world(cell.x, cell.y) + Vector3(0.0, 0.16, 0.0)
+		play_actor_interaction(player_actor, "place_item", op_wp, String(pre_op_sd.get("id", "")), String(pre_op_sd.get("variant", "")), "place")
+		if world_props != null:
+			world_props.spawn_action_puff(op_wp, "dust")
 		_play_world_foley("furniture_pop")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		var p_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(cell.x, cell.y)]) as Array
@@ -11033,6 +11171,10 @@ func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> vo
 	if bool(res.get("ok", false)):
 		if was_occupied:
 			autonomy.evict_seat(pid, world_props, tile_map)
+		var mv_wp := tile_map.cell_center_world(cell.x, cell.y) + Vector3(0.0, 0.16, 0.0)
+		play_actor_interaction(player_actor, "place_item", mv_wp)
+		if world_props != null:
+			world_props.spawn_action_puff(mv_wp, "dust")
 		_play_world_foley("furniture_pop")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		var m_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(cell.x, cell.y)]) as Array
@@ -11077,6 +11219,10 @@ func _on_outdoor_stow_committed(pid: String) -> void:
 		var st_iid := String(res.get("item_id", ""))
 		var st_var := String(res.get("variant", "")).strip_edges()
 		var st_cell: Vector2i = res.get("cell", get_player_cell()) as Vector2i
+		var st_wp := tile_map.cell_center_world(st_cell.x, st_cell.y) + Vector3(0.0, 0.22, 0.0)
+		play_actor_interaction(player_actor, "pickup_surface", st_wp, st_iid, st_var, "pickup")
+		if world_props != null:
+			world_props.spawn_action_puff(st_wp, "dust")
 		if thumb_baker != null and thumb_baker.has_method("queue_bake_item") and not st_iid.is_empty() and not st_var.is_empty() and st_var != "normal":
 			thumb_baker.call("queue_bake_item", st_iid, st_var)
 		var s_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(st_cell.x, st_cell.y)]) as Array
@@ -11145,19 +11291,26 @@ func _handle_outdoor_furniture_interact(act: Dictionary) -> void:
 			_outdoor_light_off_pids[pid] = true
 		else:
 			_outdoor_light_off_pids.erase(pid)
+		var l_wp := act.get("face_pos", Vector3.ZERO) as Vector3
 		if world_props != null and world_props._prop_nodes.has(pid):
 			var pnode := world_props._prop_nodes[pid] as Node3D
 			if pnode != null and is_instance_valid(pnode):
+				l_wp = pnode.global_position
 				for ch in pnode.find_children("*", "Light3D", true, false):
 					(ch as Light3D).visible = not now_off
+		play_actor_interaction(player_actor, "interact_touch", l_wp)
 		_play_world_foley("lamp_off" if now_off else "lamp_on")
 	elif k == "outdoor_music":
+		var m_wp := (world_props._prop_nodes[pid] as Node3D).global_position if (world_props != null and world_props._prop_nodes.has(pid) and is_instance_valid(world_props._prop_nodes[pid])) else (act.get("face_pos", Vector3.ZERO) as Vector3)
+		play_actor_interaction(player_actor, "interact_touch", m_wp)
 		var o_timbre := iid if not _is_jukebox_item(iid) else ("gramophone" if "record" in iid else "radio")
 		var o_ctx: Node = game if (game != null and game.is_inside_tree()) else self
 		if o_ctx.is_inside_tree():
 			ValleyToyboxSfxScript.play_instrument_note(o_timbre, o_ctx)
 		player_actor.show_pixel_bubble("music", "", 2.2)
 	elif k == "outdoor_pulse_gyroid":
+		var g_wp := (world_props._prop_nodes[pid] as Node3D).global_position if (world_props != null and world_props._prop_nodes.has(pid) and is_instance_valid(world_props._prop_nodes[pid])) else (act.get("face_pos", Vector3.ZERO) as Vector3)
+		play_actor_interaction(player_actor, "interact_touch", g_wp)
 		if world_props != null and world_props._prop_nodes.has(pid):
 			IsleWorldPropsScript.pulse_gyroid_node(world_props._prop_nodes[pid] as Node3D, randi() % 8)
 		var ctx: Node = game if (game != null and game.is_inside_tree()) else self

@@ -481,22 +481,21 @@ func _ensure_comp_table(allow_vault: bool, allow_ladder: bool) -> PackedInt32Arr
 					var ng: int = g_arr[n_idx]
 					if ng >= 4 and ng <= 6:
 						var cur_h: int = h_arr[cur_idx]
-						for span: int in [2, 3]:
+						for span: int in [2, 3, 4, 5]:
 							var lx: int = cx + dx * span
 							var lz: int = cz + dz * span
 							if lx < 0 or lx >= w or lz < 0 or lz >= h:
-								continue
+								break
 							var l_idx: int = lz * w + lx
-							if w_bits[l_idx] != 1 or h_arr[l_idx] != cur_h:
+							var lg: int = g_arr[l_idx]
+							if lg >= 4 and lg <= 6:
 								continue
-							if span == 3:
-								var mg2: int = g_arr[(cz + dz * 2) * w + (cx + dx * 2)]
-								if mg2 < 4 or mg2 > 6:
-									continue
-							if comp[l_idx] == 0:
-								comp[l_idx] = cid
-								_bfs_queue[q_tail] = l_idx
-								q_tail += 1
+							var lh: int = h_arr[l_idx]
+							if w_bits[l_idx] == 1 and (lh == cur_h or (cur_h <= 1 and lh <= 1)):
+								if comp[l_idx] == 0:
+									comp[l_idx] = cid
+									_bfs_queue[q_tail] = l_idx
+									q_tail += 1
 							break
 	_comp_tables[mode_idx] = comp
 	_comp_valid[mode_idx] = true
@@ -598,29 +597,27 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 				var ng := g_arr[n_idx]
 				if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND or ng == IsleTileMapScript.Ground.WATERFALL:
 					var cur_h := h_arr[cur_idx]
-					for span: int in [2, 3]:
+					for span: int in [2, 3, 4, 5]:
 						var lx: int = cx + dx * span
 						var lz: int = cz + dz * span
 						if lx < 0 or lx >= w or lz < 0 or lz >= h:
-							continue
+							break
 						var l_idx: int = lz * w + lx
-						if _walkable_bits[l_idx] != 1 or h_arr[l_idx] != cur_h:
+						var lg := g_arr[l_idx]
+						if lg == IsleTileMapScript.Ground.RIVER or lg == IsleTileMapScript.Ground.POND or lg == IsleTileMapScript.Ground.WATERFALL:
 							continue
-						if span == 3:
-							var m2_idx := (cz + dz * 2) * w + (cx + dx * 2)
-							var mg2 := g_arr[m2_idx]
-							if mg2 != IsleTileMapScript.Ground.RIVER and mg2 != IsleTileMapScript.Ground.POND and mg2 != IsleTileMapScript.Ground.WATERFALL:
-								continue
-						if _closed_stamp[l_idx] != sid:
-							var cand_g := cur_g + float(span) + 1.8
-							if _seen_stamp[l_idx] != sid or cand_g < _g_buf[l_idx]:
-								_seen_stamp[l_idx] = sid
-								_g_buf[l_idx] = cand_g
-								_parent_buf[l_idx] = cur_idx
-								_edge_buf[l_idx] = EDGE_VAULT
-								var adx: int = absi(gx - lx); var adz: int = absi(gz - lz); var h_est: float = (float(adx if adx >= adz else adz) + 0.414 * float(adz if adx >= adz else adx)) * 1.0005
-								_heap_push(cand_g + h_est, push_seq, l_idx)
-								push_seq += 1
+						var lh := h_arr[l_idx]
+						if _walkable_bits[l_idx] == 1 and (lh == cur_h or (cur_h <= 1 and lh <= 1)):
+							if _closed_stamp[l_idx] != sid:
+								var cand_g := cur_g + float(span) + 1.8
+								if _seen_stamp[l_idx] != sid or cand_g < _g_buf[l_idx]:
+									_seen_stamp[l_idx] = sid
+									_g_buf[l_idx] = cand_g
+									_parent_buf[l_idx] = cur_idx
+									_edge_buf[l_idx] = EDGE_VAULT
+									var adx: int = absi(gx - lx); var adz: int = absi(gz - lz); var h_est: float = (float(adx if adx >= adz else adz) + 0.414 * float(adz if adx >= adz else adx)) * 1.0005
+									_heap_push(cand_g + h_est, push_seq, l_idx)
+									push_seq += 1
 						break
 
 		# Safe diagonal steps: (+1,+1), (-1,+1), (+1,-1), (-1,-1)

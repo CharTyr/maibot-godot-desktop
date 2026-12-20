@@ -14,6 +14,7 @@ const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 signal closed()
 signal photo_deleted(photo_path: String)
+signal photo_exported(export_path: String, ok: bool)
 
 const DEFAULT_PHOTOS_DIR := "user://isles/photos"
 const CARD_TILTS_DEG: Array[float] = [-1.8, 1.5, -1.2, 1.7, -1.5, 1.3]
@@ -54,6 +55,7 @@ var _page_next_rect: Rect2 = Rect2()
 # Lightbox hitboxes
 var _lb_frame_rect: Rect2 = Rect2()
 var _lb_prev_rect: Rect2 = Rect2()
+var _lb_export_rect: Rect2 = Rect2()
 var _lb_del_rect: Rect2 = Rect2()
 var _lb_back_rect: Rect2 = Rect2()
 var _lb_next_rect: Rect2 = Rect2()
@@ -248,6 +250,93 @@ func _get_ui_pixel_scale() -> float:
 	return 1.0
 
 
+func _build_export_image(photo_path: String) -> Image:
+	var src := _get_photo_image(photo_path)
+	if src == null or src.is_empty():
+		return null
+	var out := src.duplicate() as Image
+	var sw := out.get_width()
+	var sh := out.get_height()
+	# Upscale native pixel-art captures by an exact integer factor (2x..4x NEAREST) so exported PNGs
+	# stay razor-sharp & shareable at desktop resolution instead of tiny thumbnails!
+	if sw > 0 and sh > 0 and sw < 1080:
+		var k_up := clampi(int(ceil(1280.0 / float(sw))), 2, 4)
+		out.resize(sw * k_up, sh * k_up, Image.INTERPOLATE_NEAREST)
+	return out
+
+
+func _suggest_export_filename(meta: Dictionary) -> String:
+	var d_s := String(meta.get("local_date", "")).replace("/", "").replace("-", "")
+	var hm_s := String(meta.get("local_hm", "")).replace(":", "")
+	if not d_s.is_empty() and not hm_s.is_empty():
+		return "MaiValley_%s_%s.png" % [d_s, hm_s]
+	var fn := String(meta.get("filename", "photo.png")).get_basename()
+	return "MaiValley_%s.png" % fn
+
+
+func _default_export_dir() -> String:
+	var pics := OS.get_system_dir(OS.SYSTEM_DIR_PICTURES)
+	if not pics.is_empty() and DirAccess.dir_exists_absolute(pics):
+		return pics
+	var desk := OS.get_system_dir(OS.SYSTEM_DIR_DESKTOP)
+	if not desk.is_empty() and DirAccess.dir_exists_absolute(desk):
+		return desk
+	return OS.get_user_data_dir()
+
+
+func export_photo_to_path(photo_idx: int, dest_path: String) -> Dictionary:
+	if photo_idx < 0 or photo_idx >= _photos.size():
+		return {"ok": false, "reason": "invalid_index"}
+	var target_p := dest_path.strip_edges()
+	if target_p.is_empty():
+		return {"ok": false, "reason": "empty_path"}
+	if not target_p.to_lower().ends_with(".png"):
+		target_p += ".png"
+	var p_meta := _photos[photo_idx]
+	var exp_img := _build_export_image(String(p_meta.get("path", "")))
+	if exp_img == null:
+		return {"ok": false, "reason": "load_failed"}
+	var parent_dir := target_p.get_base_dir()
+	if not parent_dir.is_empty():
+		DirAccess.make_dir_recursive_absolute(parent_dir)
+	var err := exp_img.save_png(target_p)
+	if err != OK:
+		return {"ok": false, "reason": "save_failed", "err": err}
+	return {"ok": true, "path": target_p, "width": exp_img.get_width(), "height": exp_img.get_height()}
+
+
+func _request_export_selected_photo() -> void:
+	if _selected_idx < 0 or _selected_idx >= _photos.size():
+		return
+	var idx_snap := _selected_idx
+	var meta := _photos[idx_snap]
+	var def_dir := _default_export_dir()
+	var def_name := _suggest_export_filename(meta)
+	if DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
+		var err := DisplayServer.file_dialog_show(
+			"导出照片",
+			def_dir,
+			def_name,
+			false,
+			DisplayServer.FILE_DIALOG_MODE_SAVE_FILE,
+			PackedStringArray(["*.png ; PNG 图像"]),
+			func(status: bool, selected_paths: PackedStringArray, _filter_idx: int) -> void:
+				if not status or selected_paths.is_empty():
+					return
+				var res := export_photo_to_path(idx_snap, String(selected_paths[0]))
+				var ok := bool(res.get("ok", false))
+				ValleyPocketUiTheme.play_sfx("confirm" if ok else "deny", self)
+				photo_exported.emit(String(res.get("path", selected_paths[0])), ok)
+		)
+		if err == OK:
+			return
+	var fallback_dir := def_dir.path_join("MaiValley")
+	var res_fb := export_photo_to_path(idx_snap, fallback_dir.path_join(def_name))
+	var ok_fb := bool(res_fb.get("ok", false))
+	ValleyPocketUiTheme.play_sfx("confirm" if ok_fb else "deny", self)
+	photo_exported.emit(String(res_fb.get("path", "")), ok_fb)
+
+
 func _delete_selected_photo() -> void:
 	if _selected_idx < 0 or _selected_idx >= _photos.size():
 		return
@@ -293,9 +382,9 @@ func get_layout_audit() -> Dictionary:
 	var rects: Array[Rect2] = [_panel_rect, _close_rect, _count_pill_rect, _cork_rect]
 	var interactive: Array[Rect2] = [_close_rect]
 	if _selected_idx >= 0 and _selected_idx < _photos.size():
-		for lr in [_lb_frame_rect, _lb_prev_rect, _lb_del_rect, _lb_back_rect, _lb_next_rect]:
+		for lr in [_lb_frame_rect, _lb_prev_rect, _lb_export_rect, _lb_del_rect, _lb_back_rect, _lb_next_rect]:
 			rects.append(lr)
-		for lbi in [_lb_prev_rect, _lb_del_rect, _lb_back_rect, _lb_next_rect]:
+		for lbi in [_lb_prev_rect, _lb_export_rect, _lb_del_rect, _lb_back_rect, _lb_next_rect]:
 			interactive.append(lbi)
 	else:
 		for ce in _card_entries:
@@ -435,13 +524,15 @@ func _compute_layout() -> void:
 	# Full-Frame Lightbox Layout
 	var lb_btn_h := 26.0 if not is_large else 34.0
 	var lb_btn_y := roundf(_cork_rect.end.y - lb_btn_h - (8.0 if not is_large else 12.0))
-	var lb_gap := 8.0 if not is_large else 10.0
-	var w_nav := 34.0 if not is_large else 42.0
-	var w_del := (96.0 if _confirm_delete else 78.0) if not is_large else (112.0 if _confirm_delete else 88.0)
-	var w_back := 76.0 if not is_large else 88.0
-	var tot_lb_w := w_nav * 2.0 + w_del + w_back + lb_gap * 3.0
+	var lb_gap := 6.0 if not is_large else 10.0
+	var w_nav := 30.0 if not is_large else 42.0
+	var w_exp := 68.0 if not is_large else 88.0
+	var w_del := (86.0 if _confirm_delete else 68.0) if not is_large else (112.0 if _confirm_delete else 88.0)
+	var w_back := 64.0 if not is_large else 88.0
+	var tot_lb_w := w_nav * 2.0 + w_exp + w_del + w_back + lb_gap * 4.0
 	var lx := roundf(_cork_rect.position.x + (_cork_rect.size.x - tot_lb_w) * 0.5)
 	_lb_prev_rect = Rect2(lx, lb_btn_y, w_nav, lb_btn_h); lx += w_nav + lb_gap
+	_lb_export_rect = Rect2(lx, lb_btn_y, w_exp, lb_btn_h); lx += w_exp + lb_gap
 	_lb_del_rect = Rect2(lx, lb_btn_y, w_del, lb_btn_h); lx += w_del + lb_gap
 	_lb_back_rect = Rect2(lx, lb_btn_y, w_back, lb_btn_h); lx += w_back + lb_gap
 	_lb_next_rect = Rect2(lx, lb_btn_y, w_nav, lb_btn_h)
@@ -449,14 +540,27 @@ func _compute_layout() -> void:
 	var lb_pad := 10.0 if not is_large else 16.0
 	var lb_avail_h := maxf(80.0, lb_btn_y - _cork_rect.position.y - lb_pad * 2.0)
 	var lb_avail_w := _cork_rect.size.x - lb_pad * 2.0
-	var lb_h := lb_avail_h
-	var lb_w := minf(lb_avail_w, roundf(lb_h * 1.48))
-	lb_h = minf(lb_avail_h, roundf(lb_w / 1.32))
+	var border_p := 8.0 if not is_large else 12.0
+	var cap_h := 22.0 if not is_large else 30.0
+	var target_photo_aspect := 16.0 / 10.0
+	if _selected_idx >= 0 and _selected_idx < _photos.size():
+		var sel_img := _get_photo_image(String(_photos[_selected_idx].get("path", "")))
+		if sel_img != null and sel_img.get_height() > 0:
+			target_photo_aspect = clampf(float(sel_img.get_width()) / float(sel_img.get_height()), 1.0, 2.2)
+	var max_photo_w := maxf(40.0, lb_avail_w - border_p * 2.0)
+	var max_photo_h := maxf(40.0, lb_avail_h - border_p - cap_h)
+	var photo_w := max_photo_w
+	var photo_h := photo_w / target_photo_aspect
+	if photo_h > max_photo_h:
+		photo_h = max_photo_h
+		photo_w = photo_h * target_photo_aspect
+	var lb_w := roundf(photo_w + border_p * 2.0)
+	var lb_h := roundf(photo_h + border_p + cap_h)
 	_lb_frame_rect = Rect2(
 		roundf(_cork_rect.position.x + (_cork_rect.size.x - lb_w) * 0.5),
 		roundf(_cork_rect.position.y + lb_pad + (lb_avail_h - lb_h) * 0.5),
-		roundf(lb_w),
-		roundf(lb_h)
+		lb_w,
+		lb_h
 	)
 
 
@@ -465,6 +569,7 @@ func _hit_test_tag(mp: Vector2) -> String:
 		return "close"
 	if _selected_idx >= 0 and _selected_idx < _photos.size():
 		if _lb_prev_rect.has_point(mp): return "lb_prev"
+		if _lb_export_rect.has_point(mp): return "lb_export"
 		if _lb_del_rect.has_point(mp): return "lb_del"
 		if _lb_back_rect.has_point(mp): return "lb_back"
 		if _lb_next_rect.has_point(mp): return "lb_next"
@@ -533,6 +638,11 @@ func _gui_input(event: InputEvent) -> void:
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw()
 				accept_event(); return
+			if _lb_export_rect.has_point(mp):
+				_confirm_delete = false
+				_request_export_selected_photo()
+				queue_redraw()
+				accept_event(); return
 			if _lb_del_rect.has_point(mp):
 				if _confirm_delete:
 					_delete_selected_photo()
@@ -599,12 +709,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 
 
-func _draw_photo_aspect_fit(photo_path: String, box: Rect2, allow_integer_pixel_lock: bool = false) -> void:
+func _draw_photo_aspect_fit(photo_path: String, box: Rect2, _allow_integer_pixel_lock: bool = false) -> void:
 	if photo_path.is_empty() or box.size.x <= 2.0 or box.size.y <= 2.0:
 		return
 	var src_img := _get_photo_image(photo_path)
-	var raw_tex := _get_photo_texture(photo_path)
-	if src_img == null or raw_tex == null:
+	if src_img == null:
 		return
 	var sw := src_img.get_width()
 	var sh := src_img.get_height()
@@ -614,39 +723,32 @@ func _draw_photo_aspect_fit(photo_path: String, box: Rect2, allow_integer_pixel_
 	var dev_w := maxi(4, int(roundf(box.size.x * ui_sc)))
 	var dev_h := maxi(4, int(roundf(box.size.y * ui_sc)))
 
-	# In Lightbox view, prefer EXACT integer 1:1 / 2:1 pixel presentation when the native photo fits cleanly
-	# so pixel art looks 100% identical to live gameplay (zero mixels, zero dropped 1px outlines!).
-	if allow_integer_pixel_lock and sw <= dev_w and sh <= dev_h:
-		var k_int := maxi(1, mini(dev_w / sw, dev_h / sh))
-		var fit_w := float(sw * k_int) / ui_sc
-		var fit_h := float(sh * k_int) / ui_sc
-		if fit_w >= box.size.x * 0.68 or fit_h >= box.size.y * 0.68:
-			var dst_r := Rect2(
-				roundf(box.position.x + (box.size.x - fit_w) * 0.5),
-				roundf(box.position.y + (box.size.y - fit_h) * 0.5),
-				roundf(fit_w),
-				roundf(fit_h)
-			)
-			draw_texture_rect(raw_tex, dst_r, false)
-			return
-
-	# When downscaling (corkboard grid cards, small windows, or legacy upscaled PNGs), NEVER raw-nearest shrink
-	# directly on GPU (which shreds 1px outlines); bake & cache a crisp Lanczos-filtered texture at exact device pixels!
+	# Always fill the entire Polaroid frame edge-to-edge (zero floating margins!).
+	# For pixel-art upscaling, use sharp-bilinear (integer NEAREST upscale first, then BILINEAR to exact device
+	# dimensions) so every pixel stays crisp without mixel wobble; for downscaling, use LANCZOS!
 	var cache_k := "%s@%dx%d" % [photo_path, dev_w, dev_h]
 	var fit_tex: ImageTexture = _scaled_tex_cache.get(cache_k, null) as ImageTexture
 	if fit_tex == null:
 		var src_aspect := float(sw) / float(sh)
 		var dst_aspect := float(dev_w) / float(dev_h)
 		var crop_r := Rect2i(0, 0, sw, sh)
-		if src_aspect > dst_aspect:
-			var cw := clampi(int(roundf(float(sh) * dst_aspect)), 1, sw)
-			crop_r = Rect2i((sw - cw) / 2, 0, cw, sh)
-		else:
-			var ch := clampi(int(roundf(float(sw) / dst_aspect)), 1, sh)
-			crop_r = Rect2i(0, (sh - ch) / 2, sw, ch)
+		if absf(src_aspect - dst_aspect) > 0.015:
+			if src_aspect > dst_aspect:
+				var cw := clampi(int(roundf(float(sh) * dst_aspect)), 1, sw)
+				crop_r = Rect2i((sw - cw) / 2, 0, cw, sh)
+			else:
+				var ch := clampi(int(roundf(float(sw) / dst_aspect)), 1, sh)
+				crop_r = Rect2i(0, (sh - ch) / 2, sw, ch)
 		var sub := src_img.get_region(crop_r)
-		var interp := Image.INTERPOLATE_LANCZOS if (sub.get_width() > dev_w or sub.get_height() > dev_h) else Image.INTERPOLATE_BILINEAR
-		sub.resize(dev_w, dev_h, interp)
+		var sub_w := sub.get_width()
+		var sub_h := sub.get_height()
+		if sub_w < dev_w or sub_h < dev_h:
+			var up_k := clampi(int(ceil(maxf(float(dev_w) / float(maxi(1, sub_w)), float(dev_h) / float(maxi(1, sub_h))))), 2, 6)
+			sub.resize(sub_w * up_k, sub_h * up_k, Image.INTERPOLATE_NEAREST)
+			if sub.get_width() != dev_w or sub.get_height() != dev_h:
+				sub.resize(dev_w, dev_h, Image.INTERPOLATE_BILINEAR)
+		elif sub_w > dev_w or sub_h > dev_h:
+			sub.resize(dev_w, dev_h, Image.INTERPOLATE_LANCZOS)
 		fit_tex = ImageTexture.create_from_image(sub)
 		if _scaled_tex_cache.size() > 64:
 			_scaled_tex_cache.clear()
@@ -742,6 +844,7 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(_lb_frame_rect.position.x + 10.0, lb_chin_y), M.fit_text_px(cap_txt, _lb_frame_rect.size.x - 20.0, 12), HORIZONTAL_ALIGNMENT_CENTER, _lb_frame_rect.size.x - 20.0, 12, M.COL_INK_DEEP)
 
 		M.draw_icon_keycap(self, _lb_prev_rect, "chevron_left", "", "normal" if _selected_idx > 0 else "locked", _pressed_tag == "lb_prev", _hover_tag == "lb_prev")
+		M.draw_icon_keycap(self, _lb_export_rect, "save", "导出", "mint", _pressed_tag == "lb_export", _hover_tag == "lb_export")
 		M.draw_icon_keycap(self, _lb_del_rect, "trash", "确认删除" if _confirm_delete else "删除", "coral" if _confirm_delete else "danger", _pressed_tag == "lb_del", _hover_tag == "lb_del")
 		M.draw_icon_keycap(self, _lb_back_rect, "undo", "返回", "normal", _pressed_tag == "lb_back", _hover_tag == "lb_back")
 		M.draw_icon_keycap(self, _lb_next_rect, "chevron_right", "", "normal" if _selected_idx + 1 < _photos.size() else "locked", _pressed_tag == "lb_next", _hover_tag == "lb_next")

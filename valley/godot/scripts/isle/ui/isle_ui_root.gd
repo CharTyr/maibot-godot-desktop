@@ -633,8 +633,17 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.assess_requested.connect(func() -> void: museum_assess_requested.emit())
 			m.batch_donate_requested.connect(func(slots: Array) -> void: museum_donate_requested.emit(slots))
 			m.closed.connect(_sync_hud_modal_flags)
-		"cabin_shelf_tray", "cabin_ledger_modal", "photo_album_modal", "renovation_modal":
+		"cabin_shelf_tray", "cabin_ledger_modal", "renovation_modal":
 			m.closed.connect(_sync_hud_modal_flags)
+		"photo_album_modal":
+			m.closed.connect(_sync_hud_modal_flags)
+			if m.has_signal("photo_exported"):
+				m.photo_exported.connect(func(ep: String, ok: bool) -> void:
+					if ok:
+						show_toast("已导出照片：%s" % ep.get_file())
+					else:
+						show_toast("照片导出失败")
+				)
 		"daily_book", "profile_editor":
 			m.hidden.connect(_sync_hud_modal_flags)
 		"nook_stop_modal":

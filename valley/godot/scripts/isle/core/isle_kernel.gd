@@ -2775,7 +2775,22 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			actions.append({"kind": "terraform_cell", "cell": cell, "cliff_raise": true, "label": "前往填水", "icon": "waterfall", "stand_pos": sp_wf, "face_pos": amap.cell_center_world(cell.x, cell.y)})
 		if not actions.is_empty():
 			return actions
-	if g in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.SEA, IsleTileMapScript.Ground.POND]:
+	if g in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.SEA, IsleTileMapScript.Ground.POND, IsleTileMapScript.Ground.WATERFALL]:
+		var eq_water_kind := String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", ""))
+		if eq_water_kind == "vault_pole" and g in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.POND, IsleTileMapScript.Ground.WATERFALL]:
+			var vc := IsleRocksAndDigScript.find_vault_for_water_click(cell, player_actor.current_anchor_pos, amap)
+			if bool(vc.get("ok", false)):
+				var sc_v: Vector2i = vc["stand_cell"] as Vector2i
+				var tc_v: Vector2i = vc["target_cell"] as Vector2i
+				actions.append({
+					"kind": "vault_river",
+					"target_cell": tc_v,
+					"require_tool": "vault_pole",
+					"label": "撑杆跳河",
+					"icon": "sparkle",
+					"stand_pos": amap.cell_center_world(sc_v.x, sc_v.y),
+					"face_pos": amap.cell_center_world(tc_v.x, tc_v.y),
+				})
 		var allow_tour_swim := on_tour and mystery_tour != null and String(mystery_tour.tour_info.get("archetype_id", "")) == "coastal_reef_isle"
 		if (not on_tour or allow_tour_swim) and g == IsleTileMapScript.Ground.SEA and closet != null and closet.is_wearing_wetsuit() and sea_field != null and sea_field.is_swimmable(cell.x, cell.y):
 			var entry_c := sea_field.find_nearest_entry_cell(cell, 6)
@@ -2784,7 +2799,7 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 				if adj_sea_c.x >= 0:
 					actions.append({"kind": "enter_water", "sea_cell": adj_sea_c, "label": "下海潜水", "icon": "snorkel", "stand_pos": amap.cell_center_world(entry_c.x, entry_c.y), "face_pos": amap.cell_center_world(adj_sea_c.x, adj_sea_c.y)})
 		# Fishing now uses tactile hold-to-charge casting while holding a rod (no click-to-walk 1-tile shore gate!).
-		if pockets.count_item("fish_bait") > 0:
+		if pockets.count_item("fish_bait") > 0 and g != IsleTileMapScript.Ground.WATERFALL:
 			var shore_b := _find_nearby_shore_cell(amap, cell, player_actor.current_anchor_pos, 3)
 			if shore_b.x >= 0:
 				var shore_w := amap.cell_center_world(shore_b.x, shore_b.y)
@@ -3301,6 +3316,18 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 	if k == "talk_weaver":
 		_do_talk_weaver()
 		return
+	if k == "vault_river":
+		var dst_v: Vector2i = act.get("target_cell", Vector2i(-1, -1)) as Vector2i
+		var amap_v := _active_outdoor_map()
+		if amap_v != null and amap_v.in_bounds(dst_v.x, dst_v.y) and amap_v.get_walkable_land(dst_v.x, dst_v.y):
+			var dst_wp := amap_v.cell_center_world(dst_v.x, dst_v.y)
+			if player_controller != null:
+				player_controller.start_river_vault(player_actor.current_anchor_pos, dst_wp, false)
+			else:
+				var start_v := player_actor.current_anchor_pos
+				teleport_player_to_cell(dst_v)
+				player_actor.play_tool_action("vault_river", player_actor.current_anchor_pos, {"start_pos": start_v, "end_pos": player_actor.current_anchor_pos})
+		return
 	if k == "enter_water":
 		enter_water(act.get("sea_cell", Vector2i(-1, -1)) as Vector2i)
 		return
@@ -3539,6 +3566,7 @@ func _process(delta: float) -> void:
 			_cancel_fell_tree_sequence()
 			if player_controller != null:
 				player_controller.rod_hold_enabled = false
+				player_controller.allow_vault_nav = false
 			if _fish_charge_active:
 				_on_rod_charge_cancelled()
 			interior_stage.tick(delta)
@@ -3555,6 +3583,13 @@ func _process(delta: float) -> void:
 			var amap_tick := _active_outdoor_map()
 			if player_controller != null:
 				player_controller.rod_hold_enabled = _can_hold_charge_fishing_rod()
+				var eq_nav_kind := String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", "")) if (pockets != null and db != null) else ""
+				player_controller.allow_vault_nav = (
+					not _startup_select_mode
+					and not _is_player_resting()
+					and (swim_state == null or not swim_state.is_in_water())
+					and eq_nav_kind == "vault_pole"
+				)
 			# Authentic ACNH fishing: running right by water startles shadows; tick shadows & bobber every frame!
 			if fishing != null:
 				var on_tour_f := (mystery_tour != null and mystery_tour.is_active)
@@ -3942,7 +3977,7 @@ func _update_context_prompt(pc: Vector2i) -> void:
 
 		# 3. Vaulting Pole across river / Ladder on cliff
 		if eq_kind == "vault_pole":
-			var vr := IsleRocksAndDigScript.try_vault_river(pc, fdir, amap, pockets, db)
+			var vr := IsleRocksAndDigScript.try_vault_river(pc, fdir, amap, pockets, db, true)
 			if bool(vr.get("ok", false)):
 				var va := {"kind": "vault_river", "target_cell": vr["target_cell"], "label": "撑杆跳河", "icon": "sparkle", "direct_context": true}
 				entries.append(_make_nearby_entry("vault_river", "撑杆跳河", [va], 0.5, 24, "sparkle", "撑杆跳河", va))
@@ -4251,6 +4286,11 @@ func _on_world_interact() -> void:
 			return
 	elif k == "vault_river" or k == "climb_cliff":
 		var dst: Vector2i = _last_context_target["target_cell"] as Vector2i
+		if k == "vault_river" and player_controller != null:
+			var amap_vc := _active_outdoor_map()
+			if amap_vc != null and amap_vc.in_bounds(dst.x, dst.y):
+				player_controller.start_river_vault(player_actor.current_anchor_pos, amap_vc.cell_center_world(dst.x, dst.y), false)
+				return
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		var start := player_actor.current_anchor_pos
 		teleport_player_to_cell(dst)

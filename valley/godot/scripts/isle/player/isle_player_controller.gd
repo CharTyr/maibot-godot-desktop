@@ -70,6 +70,14 @@ var _cliff_hop_is_up: bool = true
 var _cliff_hop_facing: Vector2 = Vector2(0.0, 1.0)
 var _cliff_hop_advances_wp: bool = false
 
+# Smooth vaulting-pole leap across rivers/ponds (mirrors vault_river tool motion!)
+var _river_vault_active: bool = false
+var _river_vault_t: float = 0.0
+var _river_vault_dur: float = 0.56
+var _river_vault_to: Vector3 = Vector3.ZERO
+var _river_vault_facing: Vector2 = Vector2(0.0, 1.0)
+var _river_vault_advances_wp: bool = false
+
 # RimWorld Walk-Then-Interact pending action queue
 var _pending_action: Dictionary = {}
 var _pending_face_pos: Vector3 = Vector3.ZERO
@@ -212,6 +220,8 @@ func cancel_click_walk(clear_pending: bool = true) -> void:
 	_stuck_timer_s = 0.0
 	if _cliff_hop_active:
 		_cliff_hop_advances_wp = false
+	if _river_vault_active:
+		_river_vault_advances_wp = false
 	if clear_pending:
 		_pending_action.clear()
 		_has_pending_face = false
@@ -219,16 +229,22 @@ func cancel_click_walk(clear_pending: bool = true) -> void:
 
 
 func is_moving() -> bool:
-	return _cliff_hop_active or not _nav_waypoints.is_empty() or _forced_input_xz.length_squared() > 0.001
+	return _cliff_hop_active or _river_vault_active or not _nav_waypoints.is_empty() or _forced_input_xz.length_squared() > 0.001
 
 
 func is_cliff_hopping() -> bool:
 	return _cliff_hop_active
 
 
+func is_river_vaulting() -> bool:
+	return _river_vault_active
+
+
 func abort_cliff_hop() -> void:
 	_cliff_hop_active = false
 	_cliff_hop_advances_wp = false
+	_river_vault_active = false
+	_river_vault_advances_wp = false
 
 
 func _can_cliff_hop_between(from_c: Vector2i, to_c: Vector2i) -> bool:
@@ -279,6 +295,31 @@ func _start_cliff_hop(from_pos: Vector3, to_pos: Vector3, advances_wp: bool) -> 
 	ValleyPocketUiTheme.play_sfx("select", self)
 
 
+func start_river_vault(from_pos: Vector3, to_pos: Vector3, advances_wp: bool = false) -> void:
+	if actor == null:
+		return
+	_cliff_hop_active = false
+	_river_vault_active = true
+	_river_vault_t = 0.0
+	_river_vault_dur = 0.56
+	_river_vault_to = to_pos
+	_river_vault_advances_wp = advances_wp
+	var d_xz := Vector2(to_pos.x - from_pos.x, to_pos.z - from_pos.z)
+	if d_xz.length_squared() > 0.0004:
+		_river_vault_facing = d_xz.normalized()
+		motor.facing_xz = _river_vault_facing
+	else:
+		_river_vault_facing = motor.facing_xz
+	motor.reset()
+	_stuck_timer_s = 0.0
+	if terrain_chunks != null and terrain_chunks.tile_map == tile_map:
+		terrain_chunks.ensure_route_ground([to_pos])
+	actor.apply_driven_motion(to_pos, _river_vault_facing, 0.0, 0.0)
+	actor.play_tool_action("vault_river", to_pos, {"start_pos": from_pos, "end_pos": to_pos, "duration": _river_vault_dur})
+	_last_step_pos = to_pos
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+
+
 func is_running() -> bool:
 	return is_moving() and (_nav_running or _forced_running) and not _nav_sneaking
 
@@ -294,6 +335,7 @@ func set_interior_walk(p_walk: Variant) -> void:
 		if swim_state != null:
 			swim_state.force_land()
 	_cliff_hop_active = false
+	_river_vault_active = false
 	interior_walk = p_walk
 	cancel_click_walk(true)
 	motor.reset()
@@ -769,6 +811,29 @@ func _process(delta: float) -> void:
 			_update_current_acre(actor.current_anchor_pos)
 		return
 
+	# 1d. Active vaulting-pole river leap animation
+	if _river_vault_active:
+		_river_vault_t += delta
+		if _river_vault_t >= _river_vault_dur:
+			_river_vault_active = false
+			actor.apply_driven_motion(_river_vault_to, _river_vault_facing, 0.0, 0.0)
+			_last_step_pos = _river_vault_to
+			_stuck_timer_s = 0.0
+			if _river_vault_advances_wp and _nav_wp_idx < _nav_waypoints.size():
+				_nav_wp_idx += 1
+				if _nav_wp_idx >= _nav_waypoints.size():
+					var done_act_v := _pending_action.duplicate(true)
+					var do_face_v := _has_pending_face
+					var fp_v := _pending_face_pos
+					cancel_click_walk(true)
+					if do_face_v:
+						face_world_point(fp_v)
+					if not done_act_v.is_empty():
+						pending_action_arrived.emit(done_act_v)
+		if interior_walk == null:
+			_update_current_acre(actor.current_anchor_pos)
+		return
+
 	# 2. Avatar locomotion: strictly click-to-walk waypoints (or scripted test input)
 	var world_dir := Vector2.ZERO
 	var running := false
@@ -787,11 +852,16 @@ func _process(delta: float) -> void:
 			if to_xz.length() <= 0.22:
 				_nav_wp_idx += 1
 			else:
-				# Check if this segment crosses a ±1 cliff edge -> trigger crisp parabolic jump right at the cliff lip!
+				# Check if this segment vaults a river/pond OR crosses a ±1 cliff edge!
 				if interior_walk == null and swim_field == null:
+					var edge_tag := _nav_edges[_nav_wp_idx - 1] if (_nav_wp_idx - 1 >= 0 and _nav_wp_idx - 1 < _nav_edges.size()) else "walk"
+					if edge_tag == "vault":
+						if to_xz.length() <= 11.0:
+							start_river_vault(actor.current_anchor_pos, wp, true)
+							return
 					var cur_c_wp := IsleTileMapScript.world_to_cell(actor.current_anchor_pos.x, actor.current_anchor_pos.z)
 					var next_c_wp := IsleTileMapScript.world_to_cell(wp.x, wp.z)
-					var edge_is_cliff := (_nav_wp_idx - 1 >= 0 and _nav_wp_idx - 1 < _nav_edges.size() and _nav_edges[_nav_wp_idx - 1] == "ladder")
+					var edge_is_cliff := (edge_tag == "ladder")
 					var h_cur_wp := tile_map.get_height(cur_c_wp.x, cur_c_wp.y)
 					var h_nxt_wp := tile_map.get_height(next_c_wp.x, next_c_wp.y)
 					var is_true_cliff := (h_cur_wp >= 1 and h_nxt_wp >= 1 and absi(h_nxt_wp - h_cur_wp) == 1)

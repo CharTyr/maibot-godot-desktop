@@ -948,27 +948,111 @@ func chop_stump(
 	}
 
 
-static func try_vault_river(player_cell: Vector2i, facing_dir: Vector2i, tile_map: IsleTileMapScript, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
-	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
-	if String(eq.get("tool_kind", "")) != "vault_pole":
-		return {"ok": false, "reason": "need_vault_pole"}
-	var dir := Vector2i(clampi(facing_dir.x, -1, 1), clampi(facing_dir.y, -1, 1))
-	if dir == Vector2i.ZERO:
-		dir = Vector2i(0, 1)
+static func _is_vaultable_water(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+	if tile_map == null or not tile_map.in_bounds(cx, cz):
+		return false
+	var g := tile_map.get_ground(cx, cz)
+	return g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL
+
+
+static func _vault_heights_match(h0: int, h1: int) -> bool:
+	return h0 == h1 or (h0 <= 1 and h1 <= 1)
+
+
+static func _try_vault_river_in_dir(player_cell: Vector2i, dir: Vector2i, tile_map: IsleTileMapScript) -> Dictionary:
 	var step1 := player_cell + dir
-	if not tile_map.in_bounds(step1.x, step1.y) or tile_map.get_ground(step1.x, step1.y) != IsleTileMapScript.Ground.RIVER:
+	if not _is_vaultable_water(tile_map, step1.x, step1.y):
 		return {"ok": false, "reason": "no_river_ahead"}
 	var base_el: int = tile_map.get_height(player_cell.x, player_cell.y)
 	for dist in range(2, 6):
 		var dst: Vector2i = player_cell + dir * dist
 		if not tile_map.in_bounds(dst.x, dst.y):
 			break
-		if tile_map.get_ground(dst.x, dst.y) == IsleTileMapScript.Ground.RIVER:
+		if _is_vaultable_water(tile_map, dst.x, dst.y):
 			continue
-		if tile_map.get_walkable_land(dst.x, dst.y) and tile_map.get_height(dst.x, dst.y) == base_el:
-			return {"ok": true, "target_cell": dst}
+		if tile_map.get_walkable_land(dst.x, dst.y) and _vault_heights_match(base_el, tile_map.get_height(dst.x, dst.y)):
+			return {"ok": true, "target_cell": dst, "dir": dir}
 		break
 	return {"ok": false, "reason": "no_landing_spot"}
+
+
+static func try_vault_river(player_cell: Vector2i, facing_dir: Vector2i, tile_map: IsleTileMapScript, pockets: IslePocketsScript, db: IsleContentDBScript, allow_any_dir: bool = false) -> Dictionary:
+	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
+	if String(eq.get("tool_kind", "")) != "vault_pole":
+		return {"ok": false, "reason": "need_vault_pole"}
+	var dir := Vector2i(clampi(facing_dir.x, -1, 1), clampi(facing_dir.y, -1, 1))
+	if dir == Vector2i.ZERO:
+		dir = Vector2i(0, 1)
+	elif dir.x != 0 and dir.y != 0:
+		dir = Vector2i(dir.x, 0)
+	var r0 := _try_vault_river_in_dir(player_cell, dir, tile_map)
+	if bool(r0.get("ok", false)) or not allow_any_dir:
+		return r0
+	for alt_dir: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+		if alt_dir == dir:
+			continue
+		var ra := _try_vault_river_in_dir(player_cell, alt_dir, tile_map)
+		if bool(ra.get("ok", false)):
+			return ra
+	return r0
+
+
+static func find_vault_for_water_click(water_cell: Vector2i, player_pos: Vector3, tile_map: IsleTileMapScript) -> Dictionary:
+	## Given a clicked freshwater tile, locates the best opposite-bank vault crossing (1..4 water tiles wide)
+	## whose near bank is closest to the player so clicking a river with the vaulting pole vaults straight over!
+	if tile_map == null or not _is_vaultable_water(tile_map, water_cell.x, water_cell.y):
+		return {"ok": false}
+	var best_stand := Vector2i(-1, -1)
+	var best_target := Vector2i(-1, -1)
+	var best_score := 1e9
+	var probe_offsets: Array[Vector2i] = [Vector2i.ZERO, Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	for off in probe_offsets:
+		var wc := water_cell + off
+		if not _is_vaultable_water(tile_map, wc.x, wc.y):
+			continue
+		var off_pen := 0.0 if off == Vector2i.ZERO else 2.2
+		for axis: Vector2i in [Vector2i(1, 0), Vector2i(0, 1)]:
+			var bank_a := Vector2i(-1, -1)
+			var bank_b := Vector2i(-1, -1)
+			for step_n in range(1, 5):
+				var ca := wc - axis * step_n
+				if not tile_map.in_bounds(ca.x, ca.y):
+					break
+				if _is_vaultable_water(tile_map, ca.x, ca.y):
+					continue
+				if tile_map.get_walkable_land(ca.x, ca.y):
+					bank_a = ca
+				break
+			for step_p in range(1, 5):
+				var cb := wc + axis * step_p
+				if not tile_map.in_bounds(cb.x, cb.y):
+					break
+				if _is_vaultable_water(tile_map, cb.x, cb.y):
+					continue
+				if tile_map.get_walkable_land(cb.x, cb.y):
+					bank_b = cb
+				break
+			if bank_a.x < 0 or bank_b.x < 0:
+				continue
+			var span := absi(bank_b.x - bank_a.x) + absi(bank_b.y - bank_a.y)
+			if span < 2 or span > 5:
+				continue
+			if not _vault_heights_match(tile_map.get_height(bank_a.x, bank_a.y), tile_map.get_height(bank_b.x, bank_b.y)):
+				continue
+			var wa := tile_map.cell_center_world(bank_a.x, bank_a.y)
+			var wb := tile_map.cell_center_world(bank_b.x, bank_b.y)
+			var da := Vector2(wa.x - player_pos.x, wa.z - player_pos.z).length()
+			var db_d := Vector2(wb.x - player_pos.x, wb.z - player_pos.z).length()
+			var near_c := bank_a if da <= db_d else bank_b
+			var far_c := bank_b if da <= db_d else bank_a
+			var score := minf(da, db_d) + off_pen
+			if score < best_score:
+				best_score = score
+				best_stand = near_c
+				best_target = far_c
+	if best_stand.x >= 0 and best_target.x >= 0:
+		return {"ok": true, "stand_cell": best_stand, "target_cell": best_target}
+	return {"ok": false}
 
 
 static func try_climb_cliff(player_cell: Vector2i, facing_dir: Vector2i, tile_map: IsleTileMapScript, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:

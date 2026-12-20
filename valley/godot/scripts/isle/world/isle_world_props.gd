@@ -4041,10 +4041,6 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 				var swish_spd := 18.0 if ai_s in ["approaching", "nibbling", "biting"] else (11.5 if is_cr_f else 6.2)
 				var swish_amp := 0.42 if ai_s in ["approaching", "nibbling", "biting"] else (0.32 if is_cr_f else 0.20)
 				tail_piv.rotation.y = sin(_time_acc * swish_spd + float(sh_sz_hash(uid))) * swish_amp
-			var halo_ring := node_f.get_node_or_null("SurfaceRippleRing") as MeshInstance3D
-			if halo_ring != null:
-				var pulse_r := 1.0 + sin(_time_acc * (5.2 if ai_s != "idle" else 2.6) + float(sh_sz_hash(uid))) * 0.14
-				halo_ring.scale = Vector3(0.88 * pulse_r, 0.25, 1.25 * pulse_r)
 
 		# Smooth panicked tail-whip escape for startled / escaped fish shadows!
 		var f_flee_v: Variant = fishing.get("fleeing_shadows")
@@ -4406,27 +4402,6 @@ func _build_articulated_fish_shadow(sh_sz: int) -> Node3D:
 	var sc := 1.24 + float(sh_sz - 1) * 0.27
 	var col_sh := Color(0.04, 0.09, 0.17, 0.96)
 	var col_fin := Color(0.07, 0.14, 0.24, 0.90)
-
-	# Crisp subtle water-surface ripple halo so fish shadows are unmistakable even at farthest camera zoom!
-	var halo := MeshInstance3D.new()
-	halo.name = "SurfaceRippleRing"
-	var ring_m := TorusMesh.new()
-	ring_m.inner_radius = 0.42 * sc
-	ring_m.outer_radius = 0.56 * sc
-	ring_m.rings = 16
-	ring_m.ring_segments = 6
-	halo.mesh = ring_m
-	halo.position = Vector3(0.0, 0.048, 0.08 * sc)
-	halo.scale = Vector3(0.88, 0.25, 1.25)
-	var hmat := StandardMaterial3D.new()
-	hmat.albedo_color = Color(0.95, 1.0, 1.0, 0.72)
-	hmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	hmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	hmat.roughness = 1.0
-	hmat.render_priority = 2
-	halo.material_override = hmat
-	halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	fn.add_child(halo)
 
 	# Smooth organic tapered teardrop fish body (+Z = rounded snout, -Z = narrow tail stalk)
 	var body_pts := [

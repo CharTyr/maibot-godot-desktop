@@ -29,7 +29,7 @@ static func _world_scale_for(species_id: String) -> float:
 			return 0.38
 		"bug_honeybee", "bug_wasp", "bug_ladybug", "bug_firefly", "bug_snail", "bug_pill_bug":
 			return 0.32
-		"ambient_songbird_robin", "ambient_songbird_bluebird", "ambient_songbird_sparrow":
+		"ambient_songbird_robin", "ambient_songbird_bluebird", "ambient_songbird_sparrow", "ambient_songbird_owl":
 			return 0.40
 		_:
 			if species_id.begins_with("bug_ambient_butterfly"):
@@ -867,17 +867,33 @@ static func _build_tarantula_spec(cat: ValleyCatalog) -> Dictionary:
 	}
 
 
+static func _normalize_songbird_id(raw_id: String) -> String:
+	var bid := raw_id.strip_edges().to_lower()
+	if bid in ["ambient_songbird_robin", "ambient_songbird_bluebird", "ambient_songbird_sparrow", "ambient_songbird_owl"]:
+		return bid
+	if "robin" in bid:
+		return "ambient_songbird_robin"
+	if "blue" in bid:
+		return "ambient_songbird_bluebird"
+	if "owl" in bid:
+		return "ambient_songbird_owl"
+	return "ambient_songbird_sparrow"
+
+
 static func _build_songbird_spec(bird_id: String, cat: ValleyCatalog) -> Dictionary:
-	## Plump charming 3D Ghibli-cozy Songbird (Robin / Bluebird / Sparrow) with articulated 3D wings!
+	## Plump charming 3D Ghibli-cozy Songbird (Robin / Bluebird / Sparrow / Owl) with articulated 3D wings!
+	var norm_id := _normalize_songbird_id(bird_id)
 	var back_r := "wood_cedar"
 	var wing_r := "wood_dark"
 	var breast_r := "fabric_coral"
-	var belly_r := "fabric_cream"
+	var belly_r := "wall_cream"
 	var head_r := "wood_cedar"
-	if bird_id == "ambient_songbird_bluebird":
-		back_r = "sky_water"; wing_r = "fabric_navy"; breast_r = "fabric_coral"; belly_r = "fabric_cream"; head_r = "sky_water"
-	elif bird_id == "ambient_songbird_sparrow":
-		back_r = "wood_oak"; wing_r = "wood_dark"; breast_r = "wall_cream"; belly_r = "fabric_cream"; head_r = "wood_oak"
+	if norm_id == "ambient_songbird_bluebird":
+		back_r = "sky_water"; wing_r = "fabric_navy"; breast_r = "fabric_coral"; belly_r = "wall_cream"; head_r = "sky_water"
+	elif norm_id == "ambient_songbird_sparrow":
+		back_r = "wood_oak"; wing_r = "wood_dark"; breast_r = "wall_cream"; belly_r = "wall_cream"; head_r = "wood_oak"
+	elif norm_id == "ambient_songbird_owl":
+		back_r = "wood_drift"; wing_r = "wood_dark"; breast_r = "wall_cream"; belly_r = "stone_warm"; head_r = "wood_drift"
 
 	var bctx := S.SculptCtx.new(cat)
 	# Dainty perched legs grounded at y=0
@@ -895,7 +911,7 @@ static func _build_songbird_spec(bird_id: String, cat: ValleyCatalog) -> Diction
 	# Round cute head + expressive twin eyes + crisp golden conical beak!
 	S.add_ellipsoid(bctx, Vector3(0.0, 0.45, 0.16), Vector3(0.145, 0.14, 0.145), head_r, Vector3.ZERO, 8, 12)
 	S.add_tube_path(bctx, [Vector3(0.0, 0.44, 0.28), Vector3(0.0, 0.42, 0.39)], [0.045, 0.008], "fabric_ochre", 6)
-	if bird_id == "ambient_songbird_sparrow":
+	if norm_id in ["ambient_songbird_sparrow", "ambient_songbird_owl"]:
 		S.add_spot_dome(bctx, Vector3(0.115, 0.41, 0.20), Vector3(0.8, 0.0, 0.5), 0.044, 0.016, "wall_cream")
 		S.add_spot_dome(bctx, Vector3(-0.115, 0.41, 0.20), Vector3(-0.8, 0.0, 0.5), 0.044, 0.016, "wall_cream")
 	S.add_eye(bctx, Vector3(0.105, 0.48, 0.24), 0.036, Vector3(0.6, 0.2, 0.8), "fabric_cream", "outline", false)
@@ -918,7 +934,7 @@ static func _build_songbird_spec(bird_id: String, cat: ValleyCatalog) -> Diction
 		"default_wing_deg": -10.0,
 		"default_wing_yaw_deg": 82.0, # hugs smoothly backward along flanks when perched!
 		"kind": "songbird",
-		"scale": _world_scale_for(bird_id),
+		"scale": _world_scale_for(norm_id),
 	}
 
 
@@ -930,8 +946,8 @@ static func _get_or_build_spec(species_id: String, bdef: Dictionary, catalog: Va
 
 	var spec: Dictionary
 	var sid := species_id.strip_edges().to_lower()
-	if sid.begins_with("ambient_songbird"):
-		spec = _build_songbird_spec(sid, cat)
+	if sid.begins_with("ambient_songbird") or sid.begins_with("bird_") or sid.begins_with("songbird"):
+		spec = _build_songbird_spec(_normalize_songbird_id(sid), cat)
 	else:
 		var kind := String(bdef.get("mesh_kind", ""))
 		if kind.is_empty():
@@ -1062,7 +1078,7 @@ static func build_bug_node(species_id: String, bdef: Dictionary = {}, catalog: V
 		var ol := OmniLight3D.new()
 		ol.name = "FireflyGlowLight"
 		ol.light_color = spec["glow_color"] as Color
-		ol.light_energy = 1.15
+		ol.light_energy = 0.58
 		ol.omni_range = 2.6
 		ol.omni_attenuation = 1.6
 		ol.position = spec["glow_pos"] as Vector3
@@ -1079,7 +1095,7 @@ static func build_bug_node(species_id: String, bdef: Dictionary = {}, catalog: V
 
 
 static func build_songbird_node(bird_id: String, catalog: ValleyCatalog = null, cast_shadow: bool = false) -> Node3D:
-	return build_bug_node(bird_id, {}, catalog, cast_shadow)
+	return build_bug_node(_normalize_songbird_id(bird_id), {}, catalog, cast_shadow)
 
 
 static func _drive_tripod_legs(la: Node3D, lb: Node3D, u: float, freq: float, amp_x: float, lift_y: float, roll_z: float = 0.04) -> void:

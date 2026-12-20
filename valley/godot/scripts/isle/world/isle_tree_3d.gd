@@ -202,8 +202,8 @@ static func _resolve_foliage_ramps(archetype: String, season_id: String, sakura:
 			mid_r = "foliage_meadow"
 			deep_r = "roof_moss_green"
 			if sakura:
-				top_r = "wall_blush"
-				mid_r = "fabric_coral"
+				top_r = "fabric_coral"
+				mid_r = "wall_blush"
 				deep_r = "roof_berry_red"
 			elif is_aut:
 				top_r = "fabric_ochre"
@@ -219,8 +219,8 @@ static func _resolve_foliage_ramps(archetype: String, season_id: String, sakura:
 			mid_r = "roof_moss_green"
 			deep_r = "foliage_pine"
 			if sakura:
-				top_r = "wall_blush"
-				mid_r = "fabric_coral"
+				top_r = "fabric_coral"
+				mid_r = "wall_blush"
 				deep_r = "roof_berry_red"
 			elif is_aut:
 				# Iconic Lake District highland crimson & burnt-terracotta maple!
@@ -286,8 +286,8 @@ static func _resolve_foliage_ramps(archetype: String, season_id: String, sakura:
 			mid_r = "roof_moss_green"
 			deep_r = "foliage_pine"
 			if sakura:
-				top_r = "wall_blush"
-				mid_r = "fabric_coral"
+				top_r = "fabric_coral"
+				mid_r = "wall_blush"
 				deep_r = "roof_berry_red"
 			elif is_aut:
 				top_r = "fabric_ochre"
@@ -343,11 +343,12 @@ static func _add_rooted_trunk_base(
 
 static func _add_snow_cap(sctx: Sculpt.SculptCtx, center: Vector3, radii: Vector3, phase: float) -> void:
 	## Soft sculpted winter snow mantle resting organically on top of a canopy puff or conifer bough!
+	## Uses wall_sky cool alpine snow ramp so direct sun preserves crisp 3-band cel shading without flat white blowout!
 	Plant3D.add_foliage_puff(
 		sctx,
 		center + Vector3(0.0, radii.y * 0.62, 0.02),
 		Vector3(radii.x * 0.78, maxf(radii.y * 0.42, 0.16), radii.z * 0.78),
-		"wall_cream",
+		"wall_sky",
 		Vector3.ZERO,
 		5,
 		9,
@@ -848,27 +849,27 @@ static func _build_island_cedar(sctx: Sculpt.SculptCtx, r_top: String, r_mid: St
 
 
 static func _build_orchard_tree(sctx: Sculpt.SculptCtx, r_top: String, r_mid: String, r_deep: String, snow: bool, flip: float, is_lake: bool) -> void:
-	## Warm Gnarled Orchard Fruit Tree: Lake orchard is slightly taller/airier; Island orchard is fuller & plush!
-	_add_rooted_trunk_base(sctx, 0.40, "wood_cedar", 4, 0.36 * flip, 0.76)
+	## Pruned Open-Goblet Orchard Fruit Tree: lower 3-forked cedar scaffold boughs & 3 distinct rounded fruiting lobes!
+	_add_rooted_trunk_base(sctx, 0.38, "wood_cedar", 4, 0.36 * flip, 0.72)
 	var tr: Array[Vector3] = [
 		Vector3(0.0, 0.0, 0.0),
-		Vector3(-0.08 * flip, 1.15, 0.04),
-		Vector3( 0.05 * flip, 2.25, -0.02),
-		Vector3( 0.0, 3.05, 0.0),
+		Vector3(-0.06 * flip, 0.96, 0.04),
+		Vector3( 0.04 * flip, 1.88, -0.02),
 	]
-	Sculpt.add_tube_path(sctx, tr, [0.39, 0.31, 0.24, 0.15], "wood_cedar", 8, 3, false, true, Vector2.ONE, "palette")
-	Sculpt.add_tube_path(sctx, [Vector3(-0.02 * flip, 1.98, 0.02), Vector3(-0.74 * flip, 2.68, 0.16)], [0.18, 0.10], "wood_cedar", 6, 2, false, true, Vector2.ONE, "palette")
-	Sculpt.add_tube_path(sctx, [Vector3( 0.04 * flip, 2.12, 0.0),  Vector3( 0.76 * flip, 2.82, 0.14)], [0.18, 0.10], "wood_cedar", 6, 2, false, true, Vector2.ONE, "palette")
+	Sculpt.add_tube_path(sctx, tr, [0.37, 0.30, 0.23], "wood_cedar", 8, 2, false, true, Vector2.ONE, "palette")
+	Sculpt.add_tube_path(sctx, [Vector3(0.02 * flip, 1.72, 0.0), Vector3(-0.92 * flip, 2.58, 0.24)], [0.18, 0.095], "wood_cedar", 6, 2, false, true, Vector2.ONE, "palette")
+	Sculpt.add_tube_path(sctx, [Vector3(0.04 * flip, 1.76, 0.0), Vector3( 0.94 * flip, 2.64, 0.20)], [0.18, 0.095], "wood_cedar", 6, 2, false, true, Vector2.ONE, "palette")
+	Sculpt.add_tube_path(sctx, [Vector3(0.02 * flip, 1.78, -0.02), Vector3(0.04 * flip, 2.74, -0.78)], [0.17, 0.095], "wood_cedar", 6, 2, false, true, Vector2.ONE, "palette")
 
 	var w_sc: float = 0.94 if is_lake else 1.06
 	var h_off: float = 0.14 if is_lake else 0.0
 	var puffs: Array[Array] = [
-		[Vector3(-1.04 * flip * w_sc, 3.36 + h_off,  0.22), Vector3(1.04 * w_sc, 0.84, 0.96), r_deep, 0.7],
-		[Vector3( 1.04 * flip * w_sc, 3.48 + h_off,  0.18), Vector3(1.02 * w_sc, 0.82, 0.94), r_mid,  2.0],
-		[Vector3( 0.00,               3.52 + h_off, -0.56), Vector3(1.18 * w_sc, 0.88, 0.98), r_deep, 3.3],
-		[Vector3(-0.56 * flip * w_sc, 4.18 + h_off,  0.24), Vector3(1.12 * w_sc, 0.88, 1.00), r_top,  4.6],
-		[Vector3( 0.58 * flip * w_sc, 4.26 + h_off,  0.14), Vector3(1.08 * w_sc, 0.86, 0.96), r_top,  5.9],
-		[Vector3( 0.02 * flip,        4.76 + h_off,  0.02), Vector3(1.24 * w_sc, 0.88, 1.08), r_top,  7.2],
+		[Vector3(-1.18 * flip * w_sc, 3.12 + h_off,  0.28), Vector3(0.96 * w_sc, 0.78, 0.90), r_mid,  0.7],
+		[Vector3( 1.18 * flip * w_sc, 3.18 + h_off,  0.22), Vector3(0.96 * w_sc, 0.78, 0.90), r_top,  2.0],
+		[Vector3( 0.04 * flip,        3.24 + h_off, -0.84), Vector3(1.02 * w_sc, 0.80, 0.92), r_deep, 3.3],
+		[Vector3(-0.66 * flip * w_sc, 3.86 + h_off,  0.18), Vector3(0.92 * w_sc, 0.74, 0.86), r_top,  4.6],
+		[Vector3( 0.68 * flip * w_sc, 3.92 + h_off,  0.12), Vector3(0.90 * w_sc, 0.74, 0.84), r_top,  5.9],
+		[Vector3( 0.00,               4.34 + h_off, -0.08), Vector3(1.04 * w_sc, 0.72, 0.94), r_top,  7.2],
 	]
 	for pf in puffs:
 		var pc: Vector3 = pf[0] as Vector3

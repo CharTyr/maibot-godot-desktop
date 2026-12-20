@@ -140,10 +140,30 @@ class VoxelMeshBuilder extends RefCounted:
 		_emit_quad(c - hx - hy + hz, c + hx - hy + hz, c + hx - hy - hz, c - hx - hy - hz, -basis.y, c_bot)
 
 	func voxel_oct_cyl(center_v: Vector3, radius_v: float, height_v: float, col: Color) -> void:
-		var d_long := radius_v * 2.0
-		var d_short := radius_v * 1.38
-		box(center_v, Vector3(d_long, height_v, d_short), col)
-		box(center_v, Vector3(d_short, height_v, d_long), col)
+		## True non-overlapping 8-sided octagonal prism (zero coplanar Z-fighting on top/bottom caps).
+		var c := center_v * V
+		var hy := height_v * 0.5 * V
+		var r_m := (radius_v / cos(PI / 8.0)) * V * 0.94
+		var base := _safe(col)
+		var c_top := _safe(base.lightened(0.08))
+		var c_bot := _safe(base.darkened(0.18))
+		var ring_t: Array[Vector3] = []
+		var ring_b: Array[Vector3] = []
+		for i in range(8):
+			var ang := (float(i) + 0.5) * TAU / 8.0
+			var dx := cos(ang) * r_m
+			var dz := sin(ang) * r_m
+			ring_t.append(Vector3(c.x + dx, c.y + hy, c.z + dz))
+			ring_b.append(Vector3(c.x + dx, c.y - hy, c.z + dz))
+		for i in range(8):
+			var ni := (i + 1) % 8
+			var mid_ang := (float(i) + 1.0) * TAU / 8.0
+			var side_n := Vector3(cos(mid_ang), 0.0, sin(mid_ang))
+			var side_c := base if side_n.z >= 0.25 else (_safe(base.darkened(0.12)) if side_n.z <= -0.25 else _safe(base.darkened(0.07)))
+			_emit_quad(ring_t[i], ring_t[ni], ring_b[ni], ring_b[i], side_n, side_c)
+		for i in range(1, 7):
+			emit_tri(ring_t[0], ring_t[i + 1], ring_t[i], Vector3.UP, c_top)
+			emit_tri(ring_b[0], ring_b[i], ring_b[i + 1], Vector3.DOWN, c_bot)
 
 	func commit_to(parent: Node3D, mat: Material, title: String) -> MeshInstance3D:
 		if not has_verts:
@@ -979,20 +999,21 @@ static func _build_umbrella(b: VoxelMeshBuilder, cloth_ramp: String, hand_side: 
 	b.beam(j2, j3, Vector2(1.78, 1.78), handle_hi)
 	b.beam(j3, j4, Vector2(1.88, 1.88), brass_hi)
 
-	# 2. Straight Solid Hardwood Shaft + Sliding Brass Runner
-	var hub_y := 44.5
-	b.box(Vector3(0.0, 23.6, 0.0), Vector3(1.52, 41.4, 1.52), shaft_mid)
-	b.box(Vector3(0.0, 23.6, 0.35), Vector3(0.92, 41.0, 0.92), shaft_hi)
-	b.box(Vector3(0.0, 34.0, 0.0), Vector3(2.30, 1.70, 2.30), brass_mid)
-	b.box(Vector3(0.0, 33.0, 0.0), Vector3(1.90, 0.65, 1.90), shaft_dk)
-	b.box(Vector3(0.0, hub_y - 1.4, 0.0), Vector3(2.42, 1.40, 2.42), shaft_dk)
+	# 2. Straight Solid Hardwood Shaft + Sliding Brass Runner (scaled cleanly to VoxelActorRig chibi proportions!)
+	var hub_y := 37.5
+	var r_sc := 0.76
+	b.box(Vector3(0.0, 20.1, 0.0), Vector3(1.44, 34.4, 1.44), shaft_mid)
+	b.box(Vector3(0.0, 20.1, 0.32), Vector3(0.88, 34.0, 0.88), shaft_hi)
+	b.box(Vector3(0.0, 28.8, 0.0), Vector3(2.15, 1.55, 2.15), brass_mid)
+	b.box(Vector3(0.0, 27.9, 0.0), Vector3(1.80, 0.60, 1.80), shaft_dk)
+	b.box(Vector3(0.0, hub_y - 1.25, 0.0), Vector3(2.26, 1.30, 2.26), shaft_dk)
 
 	# 3. 16-Segment (8-Gore x 2 Sub-Facets) 5-Band Plump Bell Canopy Dome
 	var hub_v := Vector3(0.0, hub_y, 0.0)
 	var n_seg := 16
 	var ang_off := PI / 8.0
-	var base_r: Array[float] = [1.50, 6.85, 12.45, 17.25, 20.15, 21.55]
-	var base_dy: Array[float] = [0.30, -0.65, -2.45, -5.15, -8.10, -10.15]
+	var base_r: Array[float] = [1.35, 5.25, 9.50, 13.15, 15.35, 16.40]
+	var base_dy: Array[float] = [0.25, -0.50, -1.85, -3.90, -6.15, -7.70]
 
 	var outer_grid: Array = []
 	var inner_grid: Array = []
@@ -1008,9 +1029,9 @@ static func _build_umbrella(b: VoxelMeshBuilder, cloth_ramp: String, hand_side: 
 			if r_idx in [2, 3, 4]:
 				yy += 0.20 if is_rib else -0.12
 			elif r_idx == 5:
-				# Scalloped valence border: dips at the 8 rib tips, arches +1.35V up at gore centers!
-				rr = 21.75 if is_rib else 20.85
-				yy = -10.45 if is_rib else -9.10
+				# Scalloped valence border: dips at the 8 rib tips, arches +1.05V up at gore centers!
+				rr = 16.55 if is_rib else 15.85
+				yy = -7.90 if is_rib else -6.85
 			var p_out := (hub_v + dir_xz * rr + Vector3(0.0, yy, 0.0)) * V
 			var r_in := maxf(1.20, rr - 0.62)
 			var y_in := yy - 0.74
@@ -1070,32 +1091,32 @@ static func _build_umbrella(b: VoxelMeshBuilder, cloth_ramp: String, hand_side: 
 		var dir_r := Vector3(cos(rib_ang), 0.0, sin(rib_ang))
 
 		# Diagonal stretcher strut from sliding brass runner out to mid-dome hinge
-		var st_p0 := dir_r * 0.95 + Vector3(0.0, 34.2, 0.0)
-		var st_p1 := dir_r * 13.0 + Vector3(0.0, hub_y - 4.85, 0.0)
-		b.beam(st_p0, st_p1, Vector2(0.78, 0.78), strut_c)
-		b.box(st_p1, Vector3(1.12, 1.05, 1.12), brass_dk)
+		var st_p0 := dir_r * 0.90 + Vector3(0.0, 29.0, 0.0)
+		var st_p1 := dir_r * (13.0 * r_sc) + Vector3(0.0, hub_y - 3.70, 0.0)
+		b.beam(st_p0, st_p1, Vector2(0.72, 0.72), strut_c)
+		b.box(st_p1, Vector3(1.04, 0.98, 1.04), brass_dk)
 
 		# Under-canopy wooden rib spine
-		var rb_mid := dir_r * 13.0 + Vector3(0.0, hub_y - 4.55, 0.0)
-		var rb_tip := dir_r * 21.65 + Vector3(0.0, hub_y - 10.75, 0.0)
-		b.beam(dir_r * 1.85 + Vector3(0.0, hub_y - 1.25, 0.0), rb_mid, Vector2(0.78, 0.78), shaft_mid)
-		b.beam(rb_mid, rb_tip, Vector2(0.74, 0.74), shaft_mid)
+		var rb_mid := dir_r * (13.0 * r_sc) + Vector3(0.0, hub_y - 3.45, 0.0)
+		var rb_tip := dir_r * 16.48 + Vector3(0.0, hub_y - 8.15, 0.0)
+		b.beam(dir_r * 1.65 + Vector3(0.0, hub_y - 1.05, 0.0), rb_mid, Vector2(0.72, 0.72), shaft_mid)
+		b.beam(rb_mid, rb_tip, Vector2(0.68, 0.68), shaft_mid)
 
 		# Crisp outer rib seam spine along the dome curve so all 8 gores read sharply at 16px/m!
-		var or1 := dir_r * 6.85 + Vector3(0.0, hub_y - 0.35, 0.0)
-		var or2 := dir_r * 12.45 + Vector3(0.0, hub_y - 2.05, 0.0)
-		var or3 := dir_r * 17.25 + Vector3(0.0, hub_y - 4.75, 0.0)
-		var or4 := dir_r * 21.75 + Vector3(0.0, hub_y - 10.25, 0.0)
-		b.beam(or1, or2, Vector2(0.58, 0.58), seam_ridge_c)
-		b.beam(or2, or3, Vector2(0.58, 0.58), seam_ridge_c)
-		b.beam(or3, or4, Vector2(0.56, 0.56), seam_ridge_c)
+		var or1 := dir_r * 5.25 + Vector3(0.0, hub_y - 0.25, 0.0)
+		var or2 := dir_r * 9.50 + Vector3(0.0, hub_y - 1.55, 0.0)
+		var or3 := dir_r * 13.15 + Vector3(0.0, hub_y - 3.60, 0.0)
+		var or4 := dir_r * 16.55 + Vector3(0.0, hub_y - 7.75, 0.0)
+		b.beam(or1, or2, Vector2(0.52, 0.52), seam_ridge_c)
+		b.beam(or2, or3, Vector2(0.52, 0.52), seam_ridge_c)
+		b.beam(or3, or4, Vector2(0.50, 0.50), seam_ridge_c)
 
 		# Turned walnut & brass ferrule bead at each of the 8 rib tips!
-		b.box(dir_r * 22.05 + Vector3(0.0, hub_y - 10.60, 0.0), Vector3(1.34, 1.34, 1.34), handle_dk)
-		b.box(dir_r * 22.58 + Vector3(0.0, hub_y - 10.82, 0.0), Vector3(0.90, 0.90, 0.90), brass_mid)
+		b.box(dir_r * 16.80 + Vector3(0.0, hub_y - 8.05, 0.0), Vector3(1.18, 1.18, 1.18), handle_dk)
+		b.box(dir_r * 17.22 + Vector3(0.0, hub_y - 8.22, 0.0), Vector3(0.82, 0.82, 0.82), brass_mid)
 
 	# 5. Top Leather/Walnut Rosette Cap & Turned Brass Spire Finial
-	b.voxel_oct_cyl(Vector3(0.0, hub_y + 0.45, 0.0), 2.45, 0.85, handle_dk)
-	b.voxel_oct_cyl(Vector3(0.0, hub_y + 1.15, 0.0), 1.60, 0.85, brass_mid)
-	b.box(Vector3(0.0, hub_y + 2.25, 0.0), Vector3(1.22, 1.65, 1.22), brass_hi)
-	b.box(Vector3(0.0, hub_y + 3.35, 0.0), Vector3(1.55, 1.15, 1.55), brass_hi)
+	b.voxel_oct_cyl(Vector3(0.0, hub_y + 0.40, 0.0), 2.05, 0.78, handle_dk)
+	b.voxel_oct_cyl(Vector3(0.0, hub_y + 1.05, 0.0), 1.38, 0.78, brass_mid)
+	b.box(Vector3(0.0, hub_y + 2.00, 0.0), Vector3(1.08, 1.45, 1.08), brass_hi)
+	b.box(Vector3(0.0, hub_y + 2.95, 0.0), Vector3(1.36, 1.02, 1.36), brass_hi)

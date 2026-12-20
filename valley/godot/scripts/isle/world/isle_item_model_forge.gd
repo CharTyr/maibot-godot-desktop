@@ -123,7 +123,6 @@ const CURATED_CATALOG_UPGRADES := {
 	# Crafted furniture upgrades (GLB + 31 builtin_ugc_blueprints!)
 	"furn_harvest_feast_table": {"bid": "ugc_long_feast_table", "var": "default"},
 	"furn_harvest_chair": {"bid": "in_chair_wood", "var": "walnut"},
-	"furn_hay_bed": {"bid": "in_bed_wide", "var": "ochre_coral"},
 	"furn_mermaid_bed": {"bid": "in_bed_wide", "var": "lavender", "remap": {"wood_oak": "wall_cream", "fabric_ochre": "fabric_teal"}},
 	"furn_mermaid_vanity": {"bid": "in_vanity_mirror_desk", "var": "lavender_blush"},
 	"furn_mermaid_shelf": {"bid": "ugc_arched_curio_alcove", "var": "default", "remap": {"wood_oak": "wall_cream", "fabric_ochre": "fabric_teal"}},
@@ -741,22 +740,35 @@ static func _build_wood_bundle(root: Node3D, item_id: String) -> void:
 
 static func _build_mineral(root: Node3D, item_id: String) -> void:
 	var col := Color("#8C8B88")
+	var mid := Color("#767572")
 	var hi := Color("#AEACA8")
 	match item_id:
 		"clay":
-			col = Color("#B87650"); hi = Color("#D4966E")
+			col = Color("#B87650"); mid = Color("#9B5E3E"); hi = Color("#D4966E")
 		"iron_nugget":
-			col = Color("#58626E"); hi = Color("#8694A4")
+			col = Color("#5E6A78"); mid = Color("#48525E"); hi = Color("#92A2B4")
 		"gold_nugget":
-			col = Color("#E6B846"); hi = Color("#FFF094")
-	_add_box(root, Vector3(0.0, 0.22, 0.0), Vector3(0.56, 0.40, 0.50), col, Vector3(0.15, 0.35, 0.10))
-	_add_box(root, Vector3(0.14, 0.36, 0.10), Vector3(0.32, 0.28, 0.30), hi, Vector3(-0.2, 0.6, 0.2))
+			col = Color("#DFAF3C"); mid = Color("#BE8E2A"); hi = Color("#F8DC78")
+	# Grounded faceted mineral cluster (minY == 0.0, zero interpenetrating flat-box Z-slivers)
+	_add_m7_cyl(root, Vector3(-0.03, 0.14, 0.01), 0.22, 0.28, 0.28, mid, Vector3(0.0, 18.0, 0.0), 7)
+	_add_m7_cyl(root, Vector3(-0.05, 0.27, -0.02), 0.14, 0.23, 0.22, col, Vector3(0.0, 44.0, 0.0), 6)
+	_add_m7_cyl(root, Vector3(0.14, 0.12, 0.10), 0.11, 0.16, 0.24, hi, Vector3(0.0, -28.0, 0.0), 6)
+	_add_m7_cyl(root, Vector3(-0.15, 0.09, 0.12), 0.09, 0.13, 0.18, hi, Vector3(0.0, 32.0, 0.0), 5)
 
 
 static func _build_wasp_nest(root: Node3D) -> void:
-	_add_sphere(root, Vector3(0.0, 0.34, 0.0), 0.28, Color("#CFA86E"))
-	_add_sphere(root, Vector3(0.0, 0.16, 0.0), 0.20, Color("#B68C54"))
-	_add_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.60, 0.08, 0.60), Color("#DFBE88"))
+	# Multi-tiered layered paper-wasp hive with woody twig cap & dark entrance tunnel (minY == 0.0)
+	var tiers := [
+		[0.055, 0.15, 0.08, 0.11, "#9E8460"],
+		[0.155, 0.23, 0.16, 0.11, "#B4966C"],
+		[0.265, 0.27, 0.24, 0.13, "#CAA97A"],
+		[0.390, 0.24, 0.27, 0.13, "#B89A6E"],
+		[0.505, 0.15, 0.23, 0.11, "#D4B688"],
+	]
+	for t in tiers:
+		_add_m7_cyl(root, Vector3(0.0, float(t[0]), 0.0), float(t[1]), float(t[2]), float(t[3]), Color(String(t[4])), Vector3.ZERO, 10)
+	_add_m7_cyl(root, Vector3(0.0, 0.59, 0.0), 0.032, 0.048, 0.11, Color("#6C4A32"), Vector3(0.0, 0.0, 12.0), 7)
+	_add_m7_cyl(root, Vector3(0.0, 0.19, 0.235), 0.058, 0.058, 0.05, Color("#3E2E28"), Vector3(90.0, 0.0, 0.0), 8)
 
 
 static func _build_medicine_bag(root: Node3D) -> void:
@@ -863,11 +875,12 @@ static func _build_lake_furniture(root: Node3D, item_id: String, catalog: Valley
 
 static func _build_bells_bag(root: Node3D, item_id: String) -> void:
 	var sc := 1.0 if item_id == "bells_bag_1000" else (1.12 if item_id == "bells_bag_10000" else 1.24)
-	_add_sphere(root, Vector3(0.0, 0.26 * sc, 0.0), 0.28 * sc, Color("#EAC24C"))
-	_add_box(root, Vector3(0.0, 0.48 * sc, 0.0), Vector3(0.28 * sc, 0.10 * sc, 0.28 * sc), Color("#D8524A"))
-	_add_box(root, Vector3(0.0, 0.60 * sc, 0.0), Vector3(0.32 * sc, 0.16 * sc, 0.24 * sc), Color("#F4D46E"))
+	_add_m7_cyl(root, Vector3(0.0, 0.04 * sc, 0.0), 0.21 * sc, 0.18 * sc, 0.08 * sc, Color("#DFB442"), Vector3.ZERO, 12)
+	_add_sphere(root, Vector3(0.0, 0.28 * sc, 0.0), 0.28 * sc, Color("#EAC24C"))
+	_add_m7_cyl(root, Vector3(0.0, 0.50 * sc, 0.0), 0.15 * sc, 0.15 * sc, 0.09 * sc, Color("#D8524A"), Vector3.ZERO, 10)
+	_add_m7_cyl(root, Vector3(0.0, 0.61 * sc, 0.0), 0.18 * sc, 0.12 * sc, 0.15 * sc, Color("#F4D46E"), Vector3.ZERO, 10)
 	# Red star emblem on front
-	_add_box(root, Vector3(0.0, 0.26 * sc, 0.26 * sc), Vector3(0.18 * sc, 0.18 * sc, 0.05 * sc), Color("#D8524A"), Vector3(0.0, 0.0, 0.785))
+	_add_box(root, Vector3(0.0, 0.28 * sc, 0.265 * sc), Vector3(0.17 * sc, 0.17 * sc, 0.05 * sc), Color("#D8524A"), Vector3(0.0, 0.0, 0.785))
 
 
 static func _build_tent_kit(root: Node3D) -> void:
@@ -892,10 +905,14 @@ static func _build_camp_lantern(root: Node3D) -> void:
 
 
 static func _build_camp_radio(root: Node3D) -> void:
+	for fx in [-0.23, 0.23]:
+		for fz in [-0.09, 0.09]:
+			_add_box(root, Vector3(fx, 0.02, fz), Vector3(0.09, 0.04, 0.07), Color("#423E3A"))
 	_add_box(root, Vector3(0.0, 0.24, 0.0), Vector3(0.62, 0.40, 0.28), Color("#76B2AC"))
-	_add_box(root, Vector3(-0.14, 0.24, 0.15), Vector3(0.22, 0.24, 0.04), Color("#4A4640"))
-	_add_box(root, Vector3(0.16, 0.28, 0.15), Vector3(0.18, 0.12, 0.04), Color("#FAF4E6"))
-	_add_box(root, Vector3(0.20, 0.56, 0.0), Vector3(0.075, 0.36, 0.075), Color("#8C8880"), Vector3(0.0, 0.0, -0.25))
+	_add_box(root, Vector3(-0.14, 0.24, 0.145), Vector3(0.22, 0.24, 0.03), Color("#4A4640"))
+	_add_box(root, Vector3(0.16, 0.29, 0.145), Vector3(0.18, 0.11, 0.03), Color("#EFE8DA"))
+	_add_m7_cyl(root, Vector3(0.16, 0.16, 0.155), 0.045, 0.045, 0.035, Color("#E4C46A"), Vector3(90.0, 0.0, 0.0), 10)
+	_add_box(root, Vector3(0.20, 0.56, 0.0), Vector3(0.055, 0.34, 0.055), Color("#8C8880"), Vector3(0.0, 0.0, -0.25))
 
 
 static func _build_tool(root: Node3D, item_id: String) -> void:
@@ -1254,10 +1271,17 @@ static func _build_fish_bait(root: Node3D) -> void:
 
 
 static func _build_unassessed_fossil(root: Node3D) -> void:
-	# Iconic ACNH sky-blue round fossil stone with cream spiral ammonite relief
-	_add_sphere(root, Vector3(0.0, 0.28, 0.0), 0.32, Color("#5696C2"))
-	_add_box(root, Vector3(0.0, 0.28, 0.28), Vector3(0.32, 0.32, 0.06), Color("#F2E8D4"), Vector3(0.0, 0.0, 0.35))
-	_add_box(root, Vector3(0.04, 0.30, 0.31), Vector3(0.16, 0.16, 0.05), Color("#5696C2"))
+	# Sculpted sky-blue fossilized stone disc (minY == 0.0) with raised 8-chamber cream ammonite spiral!
+	_add_m7_cyl(root, Vector3(0.0, 0.035, 0.0), 0.24, 0.26, 0.07, Color("#457DA6"), Vector3.ZERO, 12)
+	_add_m7_cyl(root, Vector3(0.0, 0.30, 0.0), 0.30, 0.30, 0.20, Color("#5696C2"), Vector3(90.0, 0.0, 0.0), 14)
+	_add_m7_cyl(root, Vector3(0.0, 0.30, 0.0), 0.24, 0.24, 0.23, Color("#62A2CE"), Vector3(90.0, 0.0, 0.0), 14)
+	for si in range(9):
+		var t := float(si) / 8.0
+		var ang := 0.35 + t * TAU * 1.32
+		var rad := lerpf(0.025, 0.175, t)
+		var seg_r := lerpf(0.026, 0.056, t)
+		var pos_s := Vector3(cos(ang) * rad, 0.30 + sin(ang) * rad, 0.125)
+		_add_m7_cyl(root, pos_s, seg_r, seg_r * 1.06, 0.036, Color("#F0E6D0") if si % 2 == 0 else Color("#DFD2B8"), Vector3(90.0, 0.0, 0.0), 8)
 
 
 static func _build_diy_recipe_card(root: Node3D) -> void:
@@ -1321,17 +1345,34 @@ static func _build_island_flagpole_thumb(root: Node3D) -> void:
 
 static func _build_stone_piece(root: Node3D, is_table: bool) -> void:
 	if is_table:
-		_add_box(root, Vector3(0.0, 0.42, 0.0), Vector3(0.72, 0.14, 0.72), Color("#989690"))
-		_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(0.36, 0.36, 0.36), Color("#7A7874"))
+		# Wide heavy carved stone table (~1.02 x 0.62 x 0.92 m, minY == 0.0)
+		_add_box(root, Vector3(0.0, 0.05, 0.0), Vector3(0.60, 0.10, 0.56), Color("#706E6A"))
+		_add_box(root, Vector3(0.0, 0.29, 0.0), Vector3(0.46, 0.38, 0.44), Color("#807E78"))
+		_add_box(root, Vector3(0.0, 0.55, 0.0), Vector3(1.02, 0.14, 0.92), Color("#A6A49E"))
 	else:
-		_add_box(root, Vector3(0, 0.23, 0), Vector3(0.64, 0.46, 0.62), Color("#7A7874"))
-		_add_box(root, Vector3(0, 0.54, 0), Vector3(0.96, 0.16, 0.84), Color("#A6A49E"))
+		# Compact octagonal carved stone stool (~0.52 x 0.42 x 0.52 m, minY == 0.0)
+		_add_m7_cyl(root, Vector3(0.0, 0.04, 0.0), 0.22, 0.24, 0.08, Color("#706E6A"), Vector3.ZERO, 8)
+		_add_m7_cyl(root, Vector3(0.0, 0.19, 0.0), 0.17, 0.19, 0.22, Color("#807E78"), Vector3.ZERO, 8)
+		_add_m7_cyl(root, Vector3(0.0, 0.36, 0.0), 0.26, 0.25, 0.12, Color("#9E9C96"), Vector3.ZERO, 10)
 
 
 static func _build_hay_bed(root: Node3D) -> void:
-	_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(0.76, 0.28, 0.52), Color("#D6BA68"))
-	_add_box(root, Vector3(-0.24, 0.34, 0.0), Vector3(0.20, 0.10, 0.40), Color("#E8D48C"))
-	_add_box(root, Vector3(0.12, 0.24, 0.0), Vector3(0.42, 0.24, 0.54), Color("#B8984C"))
+	# Rustic timber-framed golden straw single bed (~1.16 x 0.64 x 1.78 m, minY == 0.0)
+	var wood_dk := Color("#744E34")
+	var wood_mid := Color("#966642")
+	for sx in [-0.52, 0.52]:
+		for sz in [-0.82, 0.82]:
+			var ph := 0.62 if sz < 0.0 else 0.42
+			_add_m7_cyl(root, Vector3(sx, ph * 0.5, sz), 0.055, 0.06, ph, wood_dk, Vector3.ZERO, 8)
+	_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(1.10, 0.12, 1.70), wood_mid)
+	_add_box(root, Vector3(0.0, 0.48, -0.82), Vector3(1.04, 0.16, 0.07), wood_mid)
+	# Layered golden straw mattress + side straw bundles + woven linen bolster pillow
+	_add_box(root, Vector3(0.0, 0.33, 0.03), Vector3(1.02, 0.22, 1.58), Color("#CFAF5E"))
+	_add_box(root, Vector3(0.0, 0.41, 0.10), Vector3(0.96, 0.10, 1.38), Color("#DFC272"))
+	for ti in range(4):
+		var tz := -0.46 + float(ti) * 0.34
+		_add_box(root, Vector3(0.0, 0.37, tz), Vector3(1.06, 0.08, 0.18), Color("#E6CC80") if ti % 2 == 0 else Color("#C2A050"), Vector3(0.0, 0.03 if ti % 2 == 0 else -0.03, 0.0))
+	_add_m7_cyl(root, Vector3(0.0, 0.49, -0.58), 0.10, 0.10, 0.82, Color("#EDE2C8"), Vector3(0.0, 0.0, 90.0), 10)
 
 
 static func _build_brick_oven(root: Node3D) -> void:

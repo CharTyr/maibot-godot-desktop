@@ -1325,10 +1325,10 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 		else:
 			_bubble_base_y = snappedf(2.3125 + sit_ahoge_lift, 0.0625) if state == State.SITTING else snappedf(stand_top_y, 0.0625)
 		if equipped_prop_id in ["umbrella", "rain_umbrella"]:
-			# Project the 3D voxel umbrella's brass finial (~4.02m standing / ~3.68m sitting) cleanly into bubble world-up frame.
-			var umb_finial_y := 3.74 - (0.32 if state == State.SITTING else 0.0)
+			# Project the scaled 3D voxel umbrella's brass finial (~3.56m standing / ~3.24m sitting) cleanly into bubble world-up frame.
+			var umb_finial_y := 3.38 - (0.32 if state == State.SITTING else 0.0)
 			if voxel_rig != null and voxel_rig.book != null:
-				umb_finial_y = maxf(umb_finial_y, voxel_rig.get_head_top_m() + 0.98 - (0.32 if state == State.SITTING else 0.0))
+				umb_finial_y = maxf(umb_finial_y, voxel_rig.get_head_top_m() + 0.72 - (0.32 if state == State.SITTING else 0.0))
 			_bubble_base_y = snappedf(umb_finial_y + 0.125, 0.0625)
 		elif equipped_prop_id.begins_with("fishing_rod") or equipped_prop_id in ["broom", "lantern", "hand_lantern"] and state != State.SITTING:
 			_bubble_base_y += 0.3125

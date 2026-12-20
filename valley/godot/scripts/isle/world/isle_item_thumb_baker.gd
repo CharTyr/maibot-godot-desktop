@@ -248,7 +248,7 @@ func _bake_micro_batch_internal(batch: Array[Dictionary]) -> void:
 		_apply_thumb_showcase_pose(model, iid)
 		var aabb := _compute_aabb(model)
 		var center := aabb.position + aabb.size * 0.5
-		var half_m := maxf(0.18, maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z)) * 0.56)
+		var half_m := _compute_ortho_half_extent(aabb)
 		var fit := FIT_HALF / half_m
 
 		var holder := Node3D.new()
@@ -348,7 +348,7 @@ func _bake_chunk_grid(batch: Array[Dictionary], cols: int) -> void:
 		_apply_thumb_showcase_pose(model, iid)
 		var aabb := _compute_aabb(model)
 		var center := aabb.position + aabb.size * 0.5
-		var half_m := maxf(0.18, maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z)) * 0.56)
+		var half_m := _compute_ortho_half_extent(aabb)
 		var holder := Node3D.new()
 		holder.position = anchor
 		holder.scale = Vector3.ONE * (FIT_HALF / half_m)
@@ -672,3 +672,12 @@ static func _finalize_pixel_outline(src: Image) -> Image:
 				out_bytes[bo + 2] = ink_b
 				out_bytes[bo + 3] = 255
 	return Image.create_from_data(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8, out_bytes)
+
+
+func _compute_ortho_half_extent(aabb: AABB) -> float:
+	var hx := aabb.size.x * 0.5
+	var hy := aabb.size.y * 0.5
+	var hz := aabb.size.z * 0.5
+	var max_proj_x := hx * absf(_cam_basis.x.x) + hy * absf(_cam_basis.x.y) + hz * absf(_cam_basis.x.z)
+	var max_proj_y := hx * absf(_cam_basis.y.x) + hy * absf(_cam_basis.y.y) + hz * absf(_cam_basis.y.z)
+	return maxf(0.18, maxf(max_proj_x, max_proj_y) * 1.10)

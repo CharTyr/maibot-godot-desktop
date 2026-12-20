@@ -48,6 +48,7 @@
       "category": "outdoor_arch",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -102,6 +103,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -149,8 +151,7 @@
         "ochre_stripe": {
           "fabric_coral": "fabric_ochre"
         }
-      },
-      "rotatable": false
+      }
     },
     "bldg_stone_well_canopy": {
       "id": "bldg_stone_well_canopy",
@@ -158,6 +159,7 @@
       "category": "outdoor_arch",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -215,6 +217,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "surface",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -261,6 +264,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "greenhouse",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -269,29 +273,28 @@
       "hidden_in_drawer": false,
       "aabb": {
         "min": [
-          -1.48,
-          -0.45,
-          -0.07
+          -1.34,
+          0.0,
+          -0.0
         ],
         "max": [
-          1.48,
-          3.19,
-          1.15
+          1.34,
+          2.96,
+          0.48
         ],
         "size": [
+          2.68,
           2.96,
-          3.64,
-          1.22
+          0.48
         ],
-        "top_y": 3.19
+        "top_y": 2.96
       },
       "used_ramps": [
         "stone_warm",
         "wall_cream",
         "window_night",
         "wall_lavender",
-        "brass_gold",
-        "stone_field"
+        "brass_gold"
       ],
       "lights": [],
       "sockets": [
@@ -327,6 +330,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -335,21 +339,21 @@
       "hidden_in_drawer": false,
       "aabb": {
         "min": [
-          -1.2312,
-          -0.486,
-          -0.0684
+          -0.9828,
+          0.0,
+          -0.0
         ],
         "max": [
-          1.2312,
-          3.1212,
-          1.2768
+          0.9828,
+          2.784,
+          0.4968
         ],
         "size": [
-          2.4624,
-          3.6072,
-          1.3452
+          1.9656,
+          2.784,
+          0.4968
         ],
-        "top_y": 3.1212
+        "top_y": 2.784
       },
       "used_ramps": [
         "wood_dark",
@@ -358,8 +362,7 @@
         "iron_dark",
         "brass_gold",
         "window_night",
-        "stone_warm",
-        "stone_field"
+        "stone_warm"
       ],
       "lights": [],
       "sockets": [
@@ -368,7 +371,7 @@
           "offset": [
             0.0,
             0.0,
-            0.969
+            0.918
           ],
           "facing_deg": 0.0
         }
@@ -389,6 +392,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -439,6 +443,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -483,6 +488,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -528,6 +534,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -572,6 +579,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -612,6 +620,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -658,6 +667,7 @@
       "category": "nature_yard",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -701,6 +711,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -733,8 +744,7 @@
       "sockets": [],
       "variants": {
         "default": {}
-      },
-      "rotatable": false
+      }
     },
     "greenhouse_base_3m": {
       "id": "greenhouse_base_3m",
@@ -742,6 +752,7 @@
       "category": "outdoor_arch",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -751,20 +762,20 @@
       "aabb": {
         "min": [
           -1.8998,
-          -0.096,
+          0.0,
           -1.5458
         ],
         "max": [
           1.8998,
-          1.296,
+          1.284,
           1.9352
         ],
         "size": [
           3.7996,
-          1.392,
+          1.284,
           3.481
         ],
-        "top_y": 1.296
+        "top_y": 1.284
       },
       "used_ramps": [
         "stone_field",
@@ -787,6 +798,7 @@
       "category": "outdoor_arch",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "greenhouse",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -828,6 +840,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -892,6 +905,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -952,6 +966,7 @@
       "category": "kitchen_study",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "greenhouse",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -1054,6 +1069,7 @@
       "category": "kitchen_study",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -1118,6 +1134,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -1186,9 +1203,10 @@
       "category": "kitchen_study",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
-      "is_surface_host": true,
+      "is_surface_host": false,
       "is_flat_floor": false,
       "brushable": false,
       "hidden_in_drawer": false,
@@ -1213,15 +1231,14 @@
       "used_ramps": [
         "wood_dark",
         "wood_oak",
-        "wood_cedar",
-        "fabric_coral",
-        "fabric_teal",
-        "fabric_ochre",
         "fabric_navy",
         "fabric_cream",
+        "fabric_coral",
+        "wood_cedar",
+        "fabric_teal",
+        "fabric_ochre",
         "terracotta_pot",
-        "foliage_meadow",
-        "brass_gold"
+        "foliage_meadow"
       ],
       "lights": [],
       "sockets": [],
@@ -1233,33 +1250,7 @@
         "sage_paint": {
           "wood_dark": "roof_moss_green"
         }
-      },
-      "surface_planes": [
-        {
-          "id": "tier_0",
-          "y": 1.18,
-          "min_x": -1.68,
-          "max_x": 1.68,
-          "min_z": -0.26,
-          "max_z": 0.36
-        },
-        {
-          "id": "tier_1",
-          "y": 2.24,
-          "min_x": -1.68,
-          "max_x": 1.68,
-          "min_z": -0.26,
-          "max_z": 0.36
-        },
-        {
-          "id": "tier_2",
-          "y": 3.3,
-          "min_x": -1.68,
-          "max_x": 1.68,
-          "min_z": -0.26,
-          "max_z": 0.36
-        }
-      ]
+      }
     },
     "in_chair_wood": {
       "id": "in_chair_wood",
@@ -1267,6 +1258,7 @@
       "category": "kitchen_study",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -1326,6 +1318,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -1379,6 +1372,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -1444,6 +1438,7 @@
       "category": "kitchen_study",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -1502,6 +1497,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -1510,21 +1506,21 @@
       "hidden_in_drawer": false,
       "aabb": {
         "min": [
-          -0.4527,
+          -0.3945,
           0.0,
-          -0.476
+          -0.4148
         ],
         "max": [
-          0.4527,
-          3.2256,
-          0.476
+          0.3945,
+          2.6432,
+          0.4148
         ],
         "size": [
-          0.9054,
-          3.2256,
-          0.952
+          0.789,
+          2.6432,
+          0.8296
         ],
-        "top_y": 3.2256
+        "top_y": 2.6432
       },
       "used_ramps": [
         "wood_dark",
@@ -1540,8 +1536,8 @@
           "range": 5.4,
           "offset": [
             0.0,
-            2.376,
-            0.49
+            1.947,
+            0.427
           ]
         }
       ],
@@ -1556,6 +1552,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -1565,12 +1562,12 @@
       "aabb": {
         "min": [
           -1.3419,
-          0.02,
+          0.0,
           -0.187
         ],
         "max": [
           1.3437,
-          2.94,
+          2.92,
           0.264
         ],
         "size": [
@@ -1578,7 +1575,7 @@
           2.92,
           0.451
         ],
-        "top_y": 2.94
+        "top_y": 2.92
       },
       "used_ramps": [
         "wood_dark",
@@ -1611,6 +1608,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -1653,9 +1651,10 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
-      "is_surface_host": true,
+      "is_surface_host": false,
       "is_flat_floor": false,
       "brushable": false,
       "hidden_in_drawer": false,
@@ -1667,15 +1666,15 @@
         ],
         "max": [
           1.7816,
-          5.7456,
+          4.2462,
           0.9514
         ],
         "size": [
           3.5632,
-          5.7456,
+          4.2462,
           1.5812
         ],
-        "top_y": 5.7456
+        "top_y": 4.2462
       },
       "used_ramps": [
         "stone_field",
@@ -1743,7 +1742,7 @@
           "max_z": 0.88
         },
         {
-          "id": "tier_0",
+          "id": "mantel",
           "y": 2.495,
           "min_x": -1.66,
           "max_x": 1.66,
@@ -1758,9 +1757,10 @@
       "category": "kitchen_study",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "greenhouse",
       "is_wall_host": false,
-      "is_surface_host": true,
+      "is_surface_host": false,
       "is_flat_floor": false,
       "brushable": false,
       "hidden_in_drawer": false,
@@ -1809,25 +1809,7 @@
         "teal_hutch": {
           "wall_sage": "fabric_teal"
         }
-      },
-      "surface_planes": [
-        {
-          "id": "tier_0",
-          "y": 1.54,
-          "min_x": -1.12,
-          "max_x": 1.12,
-          "min_z": -0.34,
-          "max_z": 0.42
-        },
-        {
-          "id": "tier_1",
-          "y": 2.66,
-          "min_x": -1.08,
-          "max_x": 1.08,
-          "min_z": -0.28,
-          "max_z": 0.36
-        }
-      ]
+      }
     },
     "in_kitchen_counter": {
       "id": "in_kitchen_counter",
@@ -1835,6 +1817,7 @@
       "category": "kitchen_study",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -1911,6 +1894,7 @@
       "category": "kitchen_study",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -1978,6 +1962,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -2039,6 +2024,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -2099,6 +2085,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -2183,6 +2170,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -2231,6 +2219,7 @@
       "category": "nature_yard",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -2285,6 +2274,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -2299,15 +2289,15 @@
         ],
         "max": [
           3.2016,
-          0.075,
+          0.07,
           2.13
         ],
         "size": [
           6.4032,
-          0.075,
+          0.07,
           4.26
         ],
-        "top_y": 0.075
+        "top_y": 0.07
       },
       "used_ramps": [
         "fabric_cream",
@@ -2335,6 +2325,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -2349,15 +2340,15 @@
         ],
         "max": [
           2.7472,
-          0.075,
+          0.0625,
           1.82
         ],
         "size": [
           5.4944,
-          0.075,
+          0.0625,
           3.64
         ],
-        "top_y": 0.075
+        "top_y": 0.0625
       },
       "used_ramps": [
         "fabric_cream",
@@ -2384,6 +2375,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -2458,6 +2450,7 @@
       "category": "kitchen_study",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -2472,15 +2465,15 @@
         ],
         "max": [
           1.0074,
-          5.159,
+          3.9932,
           0.8073
         ],
         "size": [
           2.0148,
-          5.159,
+          3.9932,
           1.4697
         ],
-        "top_y": 5.159
+        "top_y": 3.9932
       },
       "used_ramps": [
         "iron_dark",
@@ -2511,6 +2504,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -2583,9 +2577,10 @@
       "category": "wall_surface_prop",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
-      "is_surface_host": true,
+      "is_surface_host": false,
       "is_flat_floor": false,
       "brushable": false,
       "hidden_in_drawer": false,
@@ -2623,26 +2618,7 @@
         "white_shelf": {
           "wood_oak": "wall_cream"
         }
-      },
-      "rotatable": false,
-      "surface_planes": [
-        {
-          "id": "tier_0",
-          "y": 0.12,
-          "min_x": -1.48,
-          "max_x": 1.48,
-          "min_z": 0.06,
-          "max_z": 0.42
-        },
-        {
-          "id": "tier_1",
-          "y": 0.78,
-          "min_x": -1.48,
-          "max_x": 1.48,
-          "min_z": 0.06,
-          "max_z": 0.42
-        }
-      ]
+      }
     },
     "in_wardrobe_armoire": {
       "id": "in_wardrobe_armoire",
@@ -2650,6 +2626,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -2704,6 +2681,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "sky",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -2750,8 +2728,7 @@
           "fabric_cream": "wall_sage",
           "fabric_coral": "roof_moss_green"
         }
-      },
-      "rotatable": false
+      }
     },
     "in_window_daybed_bench": {
       "id": "in_window_daybed_bench",
@@ -2759,6 +2736,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -2834,6 +2812,7 @@
       "category": "indoor_furniture",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -2891,6 +2870,7 @@
       "category": "kitchen_study",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -2974,6 +2954,7 @@
       "category": "nature_yard",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3031,6 +3012,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3075,8 +3057,7 @@
       "sockets": [],
       "variants": {
         "default": {}
-      },
-      "rotatable": false
+      }
     },
     "outdoor_cafe_bistro_set": {
       "id": "outdoor_cafe_bistro_set",
@@ -3084,6 +3065,7 @@
       "category": "nature_yard",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -3146,6 +3128,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3195,6 +3178,7 @@
       "category": "wall_surface_prop",
       "source": "builtin_kit",
       "mount": "surface",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3241,6 +3225,7 @@
       "category": "wall_surface_prop",
       "source": "builtin_kit",
       "mount": "surface",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3286,6 +3271,7 @@
       "category": "nature_yard",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3330,6 +3316,7 @@
       "category": "wall_surface_prop",
       "source": "builtin_kit",
       "mount": "surface",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3383,6 +3370,7 @@
       "category": "nature_yard",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3424,6 +3412,7 @@
       "category": "nature_yard",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3478,6 +3467,7 @@
       "category": "nature_yard",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3486,21 +3476,21 @@
       "hidden_in_drawer": false,
       "aabb": {
         "min": [
-          -0.324,
+          -0.27,
           0.0,
-          -0.408
+          -0.34
         ],
         "max": [
-          0.384,
-          2.16,
-          0.528
+          0.32,
+          1.728,
+          0.44
         ],
         "size": [
-          0.708,
-          2.16,
-          0.936
+          0.59,
+          1.728,
+          0.78
         ],
-        "top_y": 2.16
+        "top_y": 1.728
       },
       "used_ramps": [
         "wood_dark",
@@ -3520,6 +3510,7 @@
       "category": "wall_surface_prop",
       "source": "builtin_kit",
       "mount": "surface",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3567,6 +3558,7 @@
       "category": "wall_surface_prop",
       "source": "builtin_kit",
       "mount": "surface",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3626,6 +3618,7 @@
       "category": "nature_yard",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -3678,6 +3671,7 @@
       "category": "wall_surface_prop",
       "source": "builtin_kit",
       "mount": "surface",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3729,6 +3723,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "surface",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3738,7 +3733,7 @@
       "aabb": {
         "min": [
           -0.8941,
-          -0.08,
+          0.0,
           -0.87
         ],
         "max": [
@@ -3748,7 +3743,7 @@
         ],
         "size": [
           1.7882,
-          2.04,
+          1.96,
           1.71
         ],
         "top_y": 1.96
@@ -3799,6 +3794,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3850,6 +3846,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3896,6 +3893,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "surface",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3944,6 +3942,7 @@
       "category": "outdoor_arch",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3953,20 +3952,20 @@
       "aabb": {
         "min": [
           -6.9,
-          -0.45,
-          -4.48
+          -0.44,
+          -4.49
         ],
         "max": [
           6.9,
-          4.75,
+          4.76,
           5.075
         ],
         "size": [
           13.8,
           5.2,
-          9.555
+          9.565
         ],
-        "top_y": 4.75
+        "top_y": 4.76
       },
       "used_ramps": [
         "wood_dark",
@@ -3988,6 +3987,7 @@
       "category": "outdoor_arch",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -3997,20 +3997,20 @@
       "aabb": {
         "min": [
           -6.0,
-          -0.45,
-          -4.18
+          -0.44,
+          -4.19
         ],
         "max": [
           6.0,
-          4.6,
+          4.61,
           4.775
         ],
         "size": [
           12.0,
           5.05,
-          8.955
+          8.965
         ],
-        "top_y": 4.6
+        "top_y": 4.61
       },
       "used_ramps": [
         "wood_dark",
@@ -4033,6 +4033,7 @@
       "category": "outdoor_arch",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4077,6 +4078,7 @@
       "category": "nature_yard",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4121,6 +4123,7 @@
       "category": "outdoor_arch",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4129,21 +4132,21 @@
       "hidden_in_drawer": false,
       "aabb": {
         "min": [
-          -1.36,
-          -0.05,
-          -0.975
+          -1.4,
+          0.0,
+          -0.97
         ],
         "max": [
-          1.36,
-          1.27,
-          1.275
+          1.4,
+          1.289,
+          1.27
         ],
         "size": [
-          2.72,
-          1.32,
-          2.25
+          2.8,
+          1.289,
+          2.24
         ],
-        "top_y": 1.27
+        "top_y": 1.289
       },
       "used_ramps": [
         "stone_warm",
@@ -4161,6 +4164,7 @@
       "category": "outdoor_arch",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4208,6 +4212,7 @@
       "category": "outdoor_arch",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -4263,6 +4268,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -4319,6 +4325,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4360,6 +4367,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": true,
@@ -4417,6 +4425,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4461,6 +4470,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4506,6 +4516,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4556,6 +4567,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4605,6 +4617,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4648,6 +4661,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4689,8 +4703,7 @@
         "sage_rail": {
           "wood_oak": "wall_sage"
         }
-      },
-      "rotatable": false
+      }
     },
     "wall_banner_tapestry": {
       "id": "wall_banner_tapestry",
@@ -4698,6 +4711,7 @@
       "category": "wall_surface_prop",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4708,17 +4722,17 @@
         "min": [
           -0.6432,
           -0.6566,
-          0.0134
+          -0.0
         ],
         "max": [
           0.6432,
           0.8174,
-          0.1876
+          0.1608
         ],
         "size": [
           1.2864,
           1.474,
-          0.1742
+          0.1608
         ],
         "top_y": 0.8174
       },
@@ -4738,8 +4752,7 @@
         "lavender": {
           "fabric_teal": "roof_lavender"
         }
-      },
-      "rotatable": false
+      }
     },
     "wall_clock_pendulum": {
       "id": "wall_clock_pendulum",
@@ -4747,6 +4760,7 @@
       "category": "wall_surface_prop",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4761,15 +4775,15 @@
         ],
         "max": [
           0.3618,
-          0.6968,
-          0.2814
+          0.7236,
+          0.2881
         ],
         "size": [
           0.7236,
-          1.3132,
-          0.2814
+          1.34,
+          0.2881
         ],
-        "top_y": 0.6968
+        "top_y": 0.7236
       },
       "used_ramps": [
         "wood_dark",
@@ -4788,8 +4802,7 @@
         "sage_clock": {
           "wood_dark": "roof_moss_green"
         }
-      },
-      "rotatable": false
+      }
     },
     "wall_coat_rack": {
       "id": "wall_coat_rack",
@@ -4797,6 +4810,7 @@
       "category": "wall_surface_prop",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4838,8 +4852,7 @@
         "ochre_scarf": {
           "fabric_coral": "fabric_ochre"
         }
-      },
-      "rotatable": false
+      }
     },
     "wall_flower_trellis_tall": {
       "id": "wall_flower_trellis_tall",
@@ -4847,6 +4860,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4888,8 +4902,7 @@
         "golden_bloom": {
           "fabric_coral": "fabric_ochre"
         }
-      },
-      "rotatable": false
+      }
     },
     "wall_painting_landscape": {
       "id": "wall_painting_landscape",
@@ -4897,6 +4910,7 @@
       "category": "wall_surface_prop",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -4940,8 +4954,7 @@
           "sky_water": "wall_lavender",
           "foliage_meadow": "roof_lavender"
         }
-      },
-      "rotatable": false
+      }
     },
     "wall_sconce_double_candle": {
       "id": "wall_sconce_double_candle",
@@ -4949,6 +4962,7 @@
       "category": "wall_surface_prop",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -5000,8 +5014,7 @@
         "rose_copper": {
           "brass_gold": "terracotta_pot"
         }
-      },
-      "rotatable": false
+      }
     },
     "wall_shop_signboard": {
       "id": "wall_shop_signboard",
@@ -5009,6 +5022,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -5056,8 +5070,7 @@
           "wall_butter": "wall_blush",
           "roof_terracotta": "roof_berry_red"
         }
-      },
-      "rotatable": false
+      }
     },
     "wall_timber_solid_4m": {
       "id": "wall_timber_solid_4m",
@@ -5065,6 +5078,7 @@
       "category": "outdoor_arch",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": true,
       "is_surface_host": false,
@@ -5080,12 +5094,12 @@
         "max": [
           2.07,
           3.56,
-          1.6
+          1.58
         ],
         "size": [
           4.14,
           3.56,
-          3.18
+          3.16
         ],
         "top_y": 3.56
       },
@@ -5115,6 +5129,7 @@
       "category": "terrain_flora",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -5154,8 +5169,7 @@
         "white_jasmine": {
           "roof_lavender": "fabric_cream"
         }
-      },
-      "rotatable": false
+      }
     },
     "window_arched_2f": {
       "id": "window_arched_2f",
@@ -5163,6 +5177,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -5214,8 +5229,7 @@
         "sage_trim": {
           "wood_dark": "roof_moss_green"
         }
-      },
-      "rotatable": false
+      }
     },
     "window_bay_oriel": {
       "id": "window_bay_oriel",
@@ -5223,6 +5237,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -5283,8 +5298,7 @@
         "moss_roof": {
           "roof_slate_blue": "roof_moss_green"
         }
-      },
-      "rotatable": false
+      }
     },
     "window_round_rose": {
       "id": "window_round_rose",
@@ -5292,6 +5306,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -5302,17 +5317,17 @@
         "min": [
           -0.815,
           -0.815,
-          -0.02
+          -0.0
         ],
         "max": [
           0.815,
           0.815,
-          0.22
+          0.226
         ],
         "size": [
           1.63,
           1.63,
-          0.24
+          0.226
         ],
         "top_y": 0.815
       },
@@ -5346,8 +5361,7 @@
           "stone_warm": "stone_slate",
           "stone_field": "stone_slate"
         }
-      },
-      "rotatable": false
+      }
     },
     "window_shutters_flowerbox": {
       "id": "window_shutters_flowerbox",
@@ -5355,6 +5369,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "wall",
+      "rotatable": false,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -5411,8 +5426,7 @@
         "coral_shutter": {
           "roof_moss_green": "fabric_coral"
         }
-      },
-      "rotatable": false
+      }
     },
     "wood_bridge_3m": {
       "id": "wood_bridge_3m",
@@ -5420,6 +5434,7 @@
       "category": "nature_yard",
       "source": "builtin_kit",
       "mount": "ground",
+      "rotatable": true,
       "glass_mode": "warm",
       "is_wall_host": false,
       "is_surface_host": false,
@@ -8521,7 +8536,7 @@
           ],
           "pos": [
             0.12,
-            0.16,
+            0.168,
             0.14
           ],
           "rot_deg": [
@@ -8541,7 +8556,7 @@
           ],
           "pos": [
             0.12,
-            0.16,
+            0.168,
             -0.14
           ],
           "rot_deg": [
@@ -12350,10 +12365,22 @@
         {
           "kind": "prism_xy",
           "pts": [
-            [0.0, 2.534],
-            [-1.775, 0.406],
-            [-1.66, 0.31],
-            [0.0, 2.3]
+            [
+              0.0,
+              2.534
+            ],
+            [
+              -1.775,
+              0.406
+            ],
+            [
+              -1.66,
+              0.31
+            ],
+            [
+              0.0,
+              2.3
+            ]
           ],
           "z0": -1.62,
           "z1": 1.62,
@@ -12362,10 +12389,22 @@
         {
           "kind": "prism_xy",
           "pts": [
-            [0.0, 2.3],
-            [1.66, 0.31],
-            [1.775, 0.406],
-            [0.0, 2.534]
+            [
+              0.0,
+              2.3
+            ],
+            [
+              1.66,
+              0.31
+            ],
+            [
+              1.775,
+              0.406
+            ],
+            [
+              0.0,
+              2.534
+            ]
           ],
           "z0": -1.62,
           "z1": 1.62,
@@ -12374,10 +12413,22 @@
         {
           "kind": "prism_xy",
           "pts": [
-            [-1.404, 0.907],
-            [-1.803, 0.429],
-            [-1.775, 0.406],
-            [-1.377, 0.884]
+            [
+              -1.404,
+              0.907
+            ],
+            [
+              -1.803,
+              0.429
+            ],
+            [
+              -1.775,
+              0.406
+            ],
+            [
+              -1.377,
+              0.884
+            ]
           ],
           "z0": -1.635,
           "z1": 1.635,
@@ -12386,10 +12437,22 @@
         {
           "kind": "prism_xy",
           "pts": [
-            [1.377, 0.884],
-            [1.775, 0.406],
-            [1.803, 0.429],
-            [1.404, 0.907]
+            [
+              1.377,
+              0.884
+            ],
+            [
+              1.775,
+              0.406
+            ],
+            [
+              1.803,
+              0.429
+            ],
+            [
+              1.404,
+              0.907
+            ]
           ],
           "z0": -1.635,
           "z1": 1.635,
@@ -12398,11 +12461,26 @@
         {
           "kind": "prism_xy",
           "pts": [
-            [-1.66, 0.21],
-            [1.66, 0.21],
-            [1.66, 0.35],
-            [0.0, 2.34],
-            [-1.66, 0.35]
+            [
+              -1.66,
+              0.21
+            ],
+            [
+              1.66,
+              0.21
+            ],
+            [
+              1.66,
+              0.35
+            ],
+            [
+              0.0,
+              2.34
+            ],
+            [
+              -1.66,
+              0.35
+            ]
           ],
           "z0": -1.52,
           "z1": -1.38,
@@ -12411,9 +12489,18 @@
         {
           "kind": "prism_xy",
           "pts": [
-            [-0.71, 1.49],
-            [0.71, 1.49],
-            [0.0, 2.34]
+            [
+              -0.71,
+              1.49
+            ],
+            [
+              0.71,
+              1.49
+            ],
+            [
+              0.0,
+              2.34
+            ]
           ],
           "z0": 1.34,
           "z1": 1.48,
@@ -12422,10 +12509,22 @@
         {
           "kind": "prism_xy",
           "pts": [
-            [-0.52, 1.716],
-            [-1.66, 0.35],
-            [-1.66, 0.21],
-            [-0.52, 0.21]
+            [
+              -0.52,
+              1.716
+            ],
+            [
+              -1.66,
+              0.35
+            ],
+            [
+              -1.66,
+              0.21
+            ],
+            [
+              -0.52,
+              0.21
+            ]
           ],
           "z0": 1.34,
           "z1": 1.48,
@@ -12434,10 +12533,22 @@
         {
           "kind": "prism_xy",
           "pts": [
-            [0.52, 0.21],
-            [1.66, 0.21],
-            [1.66, 0.35],
-            [0.52, 1.716]
+            [
+              0.52,
+              0.21
+            ],
+            [
+              1.66,
+              0.21
+            ],
+            [
+              1.66,
+              0.35
+            ],
+            [
+              0.52,
+              1.716
+            ]
           ],
           "z0": 1.34,
           "z1": 1.48,
@@ -12506,10 +12617,22 @@
         {
           "kind": "prism_xy",
           "pts": [
-            [-0.55, 1.46],
-            [-0.96, 0.98],
-            [-0.96, 0.21],
-            [-0.55, 0.21]
+            [
+              -0.55,
+              1.46
+            ],
+            [
+              -0.96,
+              0.98
+            ],
+            [
+              -0.96,
+              0.218
+            ],
+            [
+              -0.55,
+              0.218
+            ]
           ],
           "z0": 1.48,
           "z1": 1.57,
@@ -12518,10 +12641,22 @@
         {
           "kind": "prism_xy",
           "pts": [
-            [0.55, 0.21],
-            [0.96, 0.21],
-            [0.96, 0.98],
-            [0.55, 1.46]
+            [
+              0.55,
+              0.218
+            ],
+            [
+              0.96,
+              0.218
+            ],
+            [
+              0.96,
+              0.98
+            ],
+            [
+              0.55,
+              1.46
+            ]
           ],
           "z0": 1.48,
           "z1": 1.57,

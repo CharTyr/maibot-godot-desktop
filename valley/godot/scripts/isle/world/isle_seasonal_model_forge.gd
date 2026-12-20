@@ -97,6 +97,78 @@ static func _add_jack_o_lantern(parent: Node3D, center: Vector3, r: float, body_
 	_box(parent, Vector3(center.x, center.y - r * 0.20, fz), Vector3(r * 0.72, r * 0.20, r * 0.12), em_c, Vector3.ZERO, em_c, em_e)
 
 
+static func _merge_seasonal_primitives(root: Node3D) -> void:
+	## Merges primitive MeshInstance3D children into at most 2 unified ArrayMesh nodes (matte + emissive)
+	## using vertex colors, cutting 58+ separate MeshInstance3D/StandardMaterial3D draw calls down to 2!
+	var st_lit := SurfaceTool.new()
+	var st_em := SurfaceTool.new()
+	st_lit.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st_em.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var has_lit := false
+	var has_em := false
+	var em_color := Color("#FFD858")
+	var to_remove: Array[MeshInstance3D] = []
+	for ch in root.get_children():
+		var mi := ch as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		var smat := mi.material_override as StandardMaterial3D
+		if smat != null and smat.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+			continue
+		var is_em := smat != null and smat.emission_enabled
+		var col := smat.albedo_color if smat != null else Color.WHITE
+		if is_em and smat != null:
+			em_color = smat.emission
+		var arrays := mi.mesh.surface_get_arrays(0)
+		if arrays.is_empty():
+			continue
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+		var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+		var xf := mi.transform
+		var n_basis := xf.basis.inverse().transposed()
+		var st := st_em if is_em else st_lit
+		if is_em:
+			has_em = true
+		else:
+			has_lit = true
+		if indices.size() > 0:
+			for idx in indices:
+				st.set_color(col)
+				st.set_normal((n_basis * norms[idx]).normalized())
+				st.add_vertex(xf * verts[idx])
+		else:
+			for vi in range(verts.size()):
+				st.set_color(col)
+				st.set_normal((n_basis * norms[vi]).normalized())
+				st.add_vertex(xf * verts[vi])
+		to_remove.append(mi)
+	for mi_old in to_remove:
+		root.remove_child(mi_old)
+		mi_old.free()
+	if has_lit:
+		var mi_lit := MeshInstance3D.new()
+		mi_lit.name = "MergedSeasonalBody"
+		mi_lit.mesh = st_lit.commit()
+		var m_lit := StandardMaterial3D.new()
+		m_lit.vertex_color_use_as_albedo = true
+		m_lit.roughness = 0.78
+		mi_lit.material_override = m_lit
+		root.add_child(mi_lit)
+	if has_em:
+		var mi_em := MeshInstance3D.new()
+		mi_em.name = "MergedSeasonalGlow"
+		mi_em.mesh = st_em.commit()
+		var m_em := StandardMaterial3D.new()
+		m_em.vertex_color_use_as_albedo = true
+		m_em.roughness = 0.45
+		m_em.emission_enabled = true
+		m_em.emission = em_color
+		m_em.emission_energy_multiplier = 1.05
+		mi_em.material_override = m_em
+		root.add_child(mi_em)
+
+
 static func try_build_item(root: Node3D, item_id: String) -> bool:
 	match item_id:
 		# ======================================================================
@@ -320,6 +392,7 @@ static func try_build_item(root: Node3D, item_id: String) -> bool:
 			_add_jack_o_lantern(root, Vector3(-0.44, 1.48, 0.05), 0.17, Color("#F2A236"), true)
 			_add_jack_o_lantern(root, Vector3( 0.44, 1.48, 0.05), 0.17, Color("#F2A236"), true)
 			_add_jack_o_lantern(root, Vector3(0.0, 1.72, 0.04), 0.23, Color("#EE7828"), true)
+			_merge_seasonal_primitives(root)
 			root.set_meta("emissive_glow", true)
 			return true
 
@@ -453,35 +526,29 @@ static func try_build_item(root: Node3D, item_id: String) -> bool:
 			return true
 
 		"furn_festive_stocking":
-			# Iconic L-shaped plush crimson knit winter wall stocking with snow-white fur cuff & golden star bell!
-			# Hanging loop at top-left
-			_cyl(root, Vector3(-0.10, 0.68, 0.02), 0.042, 0.042, 0.03, Color("#F2C44E"), Vector3(90.0, 0.0, 0.0), 10, 0.45)
-			# Plush snow-white fluffy top cuff
-			_box(root, Vector3(-0.04, 0.56, 0.03), Vector3(0.32, 0.15, 0.14), Color("#FAF6EE"))
-			_sph(root, Vector3(-0.16, 0.56, 0.03), 0.078, Vector3(1.0, 1.0, 0.9), Color("#F4EEE2"))
-			_sph(root, Vector3( 0.08, 0.56, 0.03), 0.078, Vector3(1.0, 1.0, 0.9), Color("#F4EEE2"))
-			# Knitted crimson stocking leg
-			_box(root, Vector3(-0.04, 0.34, 0.02), Vector3(0.25, 0.34, 0.12), Color("#D84440"))
-			# Golden knit snowflake stripe across leg
-			_box(root, Vector3(-0.04, 0.36, 0.082), Vector3(0.24, 0.055, 0.018), Color("#F4C852"))
-			# Rounded heel (left) & forward-pointing boot foot + snow-white toe cap (right)
-			_sph(root, Vector3(-0.12, 0.15, 0.02), 0.125, Vector3(1.0, 1.0, 0.62), Color("#FAF6EE"))
-			_box(root, Vector3(0.06, 0.14, 0.02), Vector3(0.28, 0.21, 0.12), Color("#D84440"))
-			_sph(root, Vector3(0.20, 0.14, 0.02), 0.115, Vector3(1.05, 0.96, 0.62), Color("#FAF6EE"))
-			# Dangling golden star-bell charm on cuff
-			_cyl(root, Vector3(0.08, 0.44, 0.10), 0.028, 0.052, 0.095, Color("#F6CC52"), Vector3(0.0, 0.0, 14.0), 10, 0.58)
-			_sph(root, Vector3(0.07, 0.50, 0.10), 0.036, Vector3.ONE, Color("#4E9E62"))
+			# Iconic L-shaped plush crimson knit winter wall stocking grounded cleanly at minY == 0.0!
+			var sy := -0.025
+			_cyl(root, Vector3(-0.10, 0.68 + sy, 0.02), 0.042, 0.042, 0.03, Color("#F2C44E"), Vector3(90.0, 0.0, 0.0), 10, 0.45)
+			_box(root, Vector3(-0.04, 0.56 + sy, 0.03), Vector3(0.32, 0.15, 0.14), Color("#EFE9DD"))
+			_sph(root, Vector3(-0.16, 0.56 + sy, 0.03), 0.078, Vector3(1.0, 1.0, 0.9), Color("#E8E1D4"))
+			_sph(root, Vector3( 0.08, 0.56 + sy, 0.03), 0.078, Vector3(1.0, 1.0, 0.9), Color("#E8E1D4"))
+			_box(root, Vector3(-0.04, 0.34 + sy, 0.02), Vector3(0.25, 0.34, 0.12), Color("#D84440"))
+			_box(root, Vector3(-0.04, 0.36 + sy, 0.082), Vector3(0.24, 0.055, 0.018), Color("#F4C852"))
+			_sph(root, Vector3(-0.12, 0.15 + sy, 0.02), 0.125, Vector3(1.0, 1.0, 0.62), Color("#EFE9DD"))
+			_box(root, Vector3(0.06, 0.14 + sy, 0.02), Vector3(0.28, 0.21, 0.12), Color("#D84440"))
+			_sph(root, Vector3(0.20, 0.14 + sy, 0.02), 0.115, Vector3(1.05, 0.96, 0.62), Color("#EFE9DD"))
+			_cyl(root, Vector3(0.08, 0.44 + sy, 0.10), 0.028, 0.052, 0.095, Color("#F6CC52"), Vector3(0.0, 0.0, 14.0), 10, 0.58)
+			_sph(root, Vector3(0.07, 0.50 + sy, 0.10), 0.036, Vector3.ONE, Color("#4E9E62"))
 			return true
 
 		"furn_festive_sleigh":
-			# Carved crimson-and-gold gift sleigh with upturned golden metal runners & pile of wrapped gifts inside!
-			# Twin curved upturned golden sleigh runners (-Z and +Z)
+			# Carved crimson-and-gold gift sleigh with upturned golden metal runners seated flush on minY == 0.0!
 			for rz in [-0.34, 0.34]:
-				_box(root, Vector3(-0.04, 0.06, rz), Vector3(1.26, 0.065, 0.065), Color("#F0C24A"), Vector3.ZERO, Color(0, 0, 0, 0), 0.0, 0.55)
-				_box(root, Vector3(0.66, 0.17, rz), Vector3(0.28, 0.065, 0.065), Color("#F0C24A"), Vector3(0.0, 0.0, 42.0), Color(0, 0, 0, 0), 0.0, 0.55)
-				_cyl(root, Vector3(0.75, 0.27, rz), 0.065, 0.065, 0.065, Color("#F6D468"), Vector3(90.0, 0.0, 0.0), 10, 0.58)
+				_box(root, Vector3(-0.04, 0.0325, rz), Vector3(1.26, 0.065, 0.065), Color("#F0C24A"), Vector3.ZERO, Color(0, 0, 0, 0), 0.0, 0.55)
+				_box(root, Vector3(0.66, 0.1425, rz), Vector3(0.28, 0.065, 0.065), Color("#F0C24A"), Vector3(0.0, 0.0, 42.0), Color(0, 0, 0, 0), 0.0, 0.55)
+				_cyl(root, Vector3(0.75, 0.2425, rz), 0.065, 0.065, 0.065, Color("#F6D468"), Vector3(90.0, 0.0, 0.0), 10, 0.58)
 				for sx in [-0.36, 0.32]:
-					_cyl(root, Vector3(sx, 0.18, rz), 0.028, 0.030, 0.22, Color("#D8A63C"), Vector3.ZERO, 8, 0.52)
+					_cyl(root, Vector3(sx, 0.165, rz), 0.028, 0.030, 0.23, Color("#D8A63C"), Vector3.ZERO, 8, 0.52)
 			# Sculpted crimson lacquered sleigh hull with gilded gold side rails & tall curved backrest
 			_box(root, Vector3(-0.02, 0.34, 0.0), Vector3(1.12, 0.22, 0.68), Color("#C83E3A"))
 			_box(root, Vector3(-0.02, 0.46, -0.31), Vector3(1.14, 0.14, 0.07), Color("#B43430"))

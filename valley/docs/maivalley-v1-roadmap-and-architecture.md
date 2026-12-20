@@ -1,7 +1,9 @@
 # Mai Valley 全项目深度体检、架构总图、动森剥离方案、跨端 1:1 无损渲染与百倍性能优化报告
 
-版本基准：`valley` 分支（基于 `HEAD: d7c9be6` 演进与实机修复验证）  
+版本基准：`valley` 分支（基于 `HEAD: 2a3b669` 核对）  
 引擎环境：Godot `4.7.2.stable`（Desktop `forward_plus` + PC/手机浏览器 WebGL 2 `gl_compatibility`）
+
+> 说明：本页是 2026-12-20 的体检报告与路线草案，文中统计数字为当时实测。若与 [MaiValley 玩法决定](maivalley-gameplay.md) 冲突，以玩法决定为准（例如每个居住地只有主角 `clover` 与搭档 `starter_uchi` 两位常驻，V1.5 的“同岛 2–4 位 OC”不在当前设计内）。
 
 ---
 
@@ -11,7 +13,7 @@
 Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活》（Tomodachi Collection / Tomodachi Life）的**「屏幕外造物与陪伴者」**模型，并融合了外部 **AI Agent 灵魂接管** 机制：
 - **无玩家肉身化身**：世界里不存在“玩家本人”的角色、独立钱包或私人背包。玩家在开局登记（或角色工坊）中创造原创角色（当前 V1 主角为 `clover`/麦麦，底层已预留多 OC 扩展接缝），把她安顿在海岛或高山湖区，观察并照料她的日常生活。
 - **双态自洽的 AI-Native 角色生命**：
-  - **接入外部 AI Agent 时（在线态）**：通过居民网关（桌面端 `127.0.0.1:19780` JSON-RPC / Web 端优雅降级与 WebSocket 桥接扩展位）租约绑定具体角色。Agent 拥有该角色的主观解释权——自主读写 Markdown `角色档案`、逛管理小屋挑选现货家具/新衣、自主室内软装、发起住宅改建工程草案交由玩家审批、打造 S0–S7 程序化 3D UGC 家具，并自然开口说话。
+  - **接入外部 AI Agent 时（在线态）**：通过居民网关（桌面端 `127.0.0.1:19780` JSON-RPC / Web 端 `WebSocketPeer` 桥接已于 `a69a841` 完成）租约绑定具体角色。Agent 拥有该角色的主观解释权——自主读写 Markdown `角色档案`、逛搭档小屋挑选现货家具/新衣、自主室内软装、发起住宅改建工程草案交由玩家审批、打造 S0–S7 程序化 3D UGC 家具，并自然开口说话。
   - **未接入 AI Agent 时（离线克制自治态）**：严格遵循“不伪造灵魂”铁律——零预设闲聊台词、零好感度数值条、零虚假性格漂移；角色仅通过像素符号气泡表达情绪，围绕饱腹、精力、遮雨、整理收纳、阅读、垂钓、浇水与看海展开克制且自洽的日常生活。
 - **观察与介入的礼仪边界**：
   - **纯观察动作绝不惊醒角色**：翻阅事实手帐（`IsleDailyBook`）、查看角色档案（`IsleProfileEditor`）、浏览地图与相册均属于“屏幕外静默观察”，已修复此前点击手帐即调用 `hero_life.interrupt(self, true)` 惊醒熟睡主角的缺陷。
@@ -28,10 +30,10 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 - **顶层 `scripts/*.gd` 资产职责分布（共 98 个脚本）**：
   - **27 个核心共用模块**：被 `scripts/isle/` 正式调用，涵盖建筑外观生成（`outdoor_building_builder.gd`）、室内壳体与三面墙交互窗帘（`room_shell_builder.gd`、`valley_curtains.gd`）、3D 体素角色工坊（`valley_character_studio.gd`、`voxel_character/*`）、S0–S7 UGC 程序化家具（`ugc_procedural_asset_builder.gd`）、鱼类与道具锻造（`valley_fish_generator.gd`、`valley_prop_forge.gd`）、玩具盒拟音合成（`valley_toybox_sfx.gd`）及网关协议底座（`valley_resident_gateway.gd`）。
   - **分层 `scripts/isle/` 核心子系统**：
-    - `core/`：`IsleKernel`（主协调器）、`IsleSession` & `IsleSave`（v8 原子化存档、40 个持久化模块 + 3 个临时模块、自动备份恢复）、`IsleContentDB`、`IsleDayRollover`（05:00 换日结算）。
-    - `world/`：`IsleTileMap`（`112×96` 逻辑网格，7×6 区块）、`IsleIslandGen`（海岛 / 湖区双地貌生成）、`IsleTileNav`（零分配二叉堆 A* + 4 模式连通分量 `O(1)` 剪枝）、`IsleTerrainChunks`、`IsleWorldProps`、`IsleInteriorStage`、`IsleItemModelForge`、`IsleVoxelToolForge`。
-    - `player/` & `social/` & `facilities/`：`IslePlayerController`（键鼠 + 移动端多点触控状态机）、`IsleCameraRig`、`IsleCloset`、`IsleCabin`（实体三厅管理小屋）、`IsleHome` & `IsleHouseRenovation`、`IsleFoodEcology`。
-    - `agents/`：`IsleResidentGateway`、`IsleHeroLife`（离线自治与在线指令执行器）、`IsleManagerAgent`。
+    - `core/`：`IsleKernel`（主协调器）、`IsleSession` & `IsleSave`（v8 原子化存档、40 个持久化模块 + 3 个临时模块、自动备份恢复）、`IsleContentDB`。
+    - `world/`：`IsleTileMap`（`112×96` 逻辑网格，7×6 区块）、`IsleIslandGen`（海岛 / 湖区双地貌生成）、`IsleTileNav`（零分配二叉堆 A* + 4 模式连通分量 `O(1)` 剪枝）、`IsleTerrainChunks`、`IsleWorldProps`、`IsleInteriorStage`、`IsleItemModelForge`、`IsleVoxelToolForge`、`IsleDayRollover`（`isle_day_rollover.gd`，05:00 换日结算）。
+    - `player/` & `social/` & `facilities/`：`IslePlayerController`（键鼠 + 移动端多点触控状态机）、`IsleCameraRig`、`IsleCloset`、`IsleCabin`（五房间搭档小屋：前厅 `main` 16×18m、家具区 `left`/服装区 `clothes`/工具与杂货区 `right` 各 26×20m、二楼搭档生活区 `upstairs` 14×10m）、`IsleHome` & `IsleHouseRenovation`、`IsleFoodEcology`。
+    - `agents/`：`isle_agent_living.gd`、`isle_agent_navigation.gd`、`isle_agent_scene.gd`、`isle_agent_vision.gd`、`isle_hero_life.gd`（主角本地自主与在线指令执行器）、`isle_housekeeping.gd`、`isle_resident_gateway.gd`、`isle_resource_gathering.gd`、`isle_routine.gd`、`isle_ugc_registry.gd`、`isle_ugc_validator.gd`、`isle_villager_autonomy.gd`（搭档本地自主）。
     - `ui/`：`IsleUiRoot`（独立 `IsleUiPixelViewport` 2x 整数像素 UI 层 + 隐藏弹窗零空转门控）、`IsleHud`、`IsleOnboardingUi` 等千禧暖米色硬件风界面。
 
 ---
@@ -42,7 +44,7 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 
 | 分类 | 包含系统模块 | 处置策略与理由 |
 |---|---|---|
-| **1. 核心保留并精磨（V1 自洽闭环支柱）** | 实时 3D 船票开局登记 + 3D 体素捏脸与手绘工坊；海岛/湖区四季昼夜生态；零耐久 3D 体素工具、垂钓（含 DDA 保底）、潜行捕虫、砍树敲石、6 作物农耕 + 花卉杂交、16 道厨房料理 + 食物保鲜；**实体三厅管理小屋**（实物唯一 UID、服装假人试穿、每日 05:00 货船补货）；帐篷选址 -> 多房间住宅改建与 3D 室内外软装；AI Agent 网关 + 离线克制自治 + 事实手帐 + Markdown 角色档案 + 拍立得相册 + 跨年/春节庆典 | 构成“创造角色 -> 安家探索 -> 采集烹饪赚钱 -> 逛店置办穿搭与家具 -> 扩建温馨家园 -> 观察/陪伴 AI 角色生活”的完整高密度正反馈闭环。 |
+| **1. 核心保留并精磨（V1 自洽闭环支柱）** | 实时 3D 船票开局登记 + 3D 体素捏脸与手绘工坊；海岛/湖区四季昼夜生态；零耐久 3D 体素工具、垂钓（含 DDA 保底）、潜行捕虫、砍树敲石、6 作物农耕 + 花卉杂交、16 道厨房料理 + 食物保鲜；**五房间搭档小屋**（实物唯一 UID、服装假人试穿、每日 05:00 货船补货）；帐篷选址 -> 多房间住宅改建与 3D 室内外软装；AI Agent 网关 + 离线克制自治 + 事实手帐 + Markdown 角色档案 + 拍立得相册 + 跨年/春节庆典 | 构成“创造角色 -> 安家探索 -> 采集烹饪赚钱 -> 逛店置办穿搭与家具 -> 扩建温馨家园 -> 观察/陪伴 AI 角色生活”的完整高密度正反馈闭环。 |
 | **2. 按“屏幕外陪伴 + 多 OC”视角重构** | 观察类 UI（手帐/档案/地图）与接管解耦；首分钟无废话空间引导（镜头回中常驻可达 + 待搭帐篷口袋呼吸灯提示）；离线自治进食接入 `IsleFoodEcology` 腐坏过滤；多角色 `char_id` 状态字典扩展接缝 | 贴合《朋友收集》式陪伴感，消除把玩家当成“跑腿工具人”的割裂感，为 V1.5 多自建角色同岛共居铺平道路。 |
 | **3. 动森独有冗余剥离/静默（V1 冻结后台空转）** | 博物馆捐赠（`MUSEUM_ENABLED=false`）、周日大头菜投机（`TURNIPS_ENABLED=false`）、旧版独立商店 T1/T2（`IsleShop`）、旧版独立裁缝店（`IsleTailor`）、周常动森 NPC 访客账本（`IsleVisitors`）、周日美家协会风水评分信（`IsleHomeEval`）、7–8 村民人口门槛的 1–5 星岛屿评价与弦音演出 | 保留 `IsleSave` 序列化壳位确保零坏档；已在 `IsleDayRollover` 中通过 `not is_mgr_only_ro` 彻底切断换日后台空转与无关信件打扰。 |
 
@@ -50,12 +52,12 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 
 ## 四、全流程游玩体验体检与已修复卡点账本
 
-通过从冷启动建档、首日拓荒、管理小屋消费、室内外装修到跨日演化的端到端严苛排查，定位并直接修复了以下关键卡点：
+通过从冷启动建档、首日拓荒、搭档小屋消费、室内外装修到跨日演化的端到端严苛排查，定位并直接修复了以下关键卡点：
 
-1. **[已修复 · P0] 湖区地貌售卖无用潜水服死胡同**：湖区模式（`tile_map.is_lake() == true`）无海洋游泳区，但管理小屋仍在首日库存塞入 `3,000 G` 的条纹潜水服，且穿戴后弹出“走到海边沙滩就能下海潜水啦”错误提示。现已在湖区模式下自动过滤潜水服库存并修正穿戴反馈。
+1. **[已修复 · P0] 湖区地貌售卖无用潜水服死胡同**：湖区模式（`tile_map.is_lake() == true`）无海洋游泳区，但搭档小屋仍在首日库存塞入 `3,000 G` 的条纹潜水服，且穿戴后弹出“走到海边沙滩就能下海潜水啦”错误提示。现已在湖区模式下自动过滤潜水服库存并修正穿戴反馈。
 2. **[已修复 · P0] 首分钟镜头平移迷路与搭帐篷引导断层**：遵守“零废话说明文”铁律的同时，此前在 `phone_unlocked` 解锁前隐藏了 HUD 左上角「镜头回中」按钮，新玩家按 `WASD` 移开自由镜头后极易丢失主角位置；且领到帐篷后口袋按钮无视觉焦点。现已在登岛后立即开放镜头回中按钮，并在 `tent_pending` 期间点亮口袋按钮柔和指示灯，零文字完成任天堂式直觉引导。
 3. **[已修复 · P1] 翻看手帐误惊醒熟睡/自主行动角色**：移除 `book_pressed` 上的强制 `hero_life.interrupt(self, true)`，确保玩家随时打开事实手帐静默观察而不打断角色睡眠或 Agent 任务。
-4. **[已修复 · P1] 黄蜂蛰伤跨夜不愈**：严格保留管理小屋 58 货位 / 84 SKU / 9 初始仓容账本契约（`medicine` 由 DIY 工作台蜂巢+杂草随时合成），并在 `IsleDayRollover` 05:00 跨夜结算时自动消除昨日黄蜂蛰肿状态（`player_stung = false`）。
+4. **[已修复 · P1] 黄蜂蛰伤跨夜不愈**：严格保留搭档小屋 58 货位 / 84 SKU / 9 初始仓容账本契约（`medicine` 由 DIY 工作台蜂巢+杂草随时合成），并在 `IsleDayRollover` 05:00 跨夜结算时自动消除昨日黄蜂蛰肿状态（`player_stung = false`）。
 5. **[已修复 · P1] 离线自治进食未跳过腐坏食物**：在 `IsleHeroLife._meal()` 中过滤 `spoiled_food`，防止角色离线误食变质料理。
 6. **[已修复 · P2] 登记页返回重开 `chosen_lake` 状态残留**：在 `IsleOnboardingUi.open_checkin()` 中重置 `chosen_lake = false` 并同步切换按钮文案。
 7. **[已修复 · P1] 动森遗留换日泄漏与跨时区模拟时钟测试失败**：封堵 `IsleDayRollover` 在双人共居模式下的旧商店/访客/美家协会信件泄漏；修复 `IsleClock` 模拟时间戳在非 UTC+8 机器上的时区偏移。
@@ -73,7 +75,7 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
    - 数学级无损对齐：在 `toon_palette*.gdshader` 仅对 `light()` 内的调色板采样与色温参数执行 `#if CURRENT_RENDERER == RENDERER_COMPATIBILITY` 线性转换，在其余 5 类地表/水面/体素角色着色器对齐光照色温与纯色顶点线性空间，并在 `outline_post.gdshader` 首尾完成 sRGB ↔ Linear 边界闭合，实测双端逐像素平均绝对误差降至 **`MAE = 2.38 / 255`**。
 4. **彻底根除 WebGL 2 `4,096` 实例缓冲区（UBO）硬件溢出报错**：将树木根部反光 `ground_bounce` 与远林退晕 `border_recede` 从消耗全局 64KB UBO 槽位的 `instance uniform` 迁移至 `ValleyCatalog.get_tree_variant_material()` 池化材质，使全场景 `instance uniform` 占用降为 **0**，`gl_compatibility` 实机运行 **0 渲染报错**。
 5. **Web 导出预设与手机浏览器完整多点触控体验**：
-   - 新增 `valley/godot/export_presets.cfg`（WebGL 2 预设、移动端防误触视口 `touch-action: none` 与安全区配置）及 Web 环境 `TCPServer` 安全门禁。
+   - Web 环境 `TCPServer` 安全门禁已启用；`valley/godot/export_presets.cfg` 被 `valley/.gitignore` 忽略，当前仓库内不存在（WebGL 2 导出预设需在本地按需配置）。
    - 在 `IslePlayerController` 实装多点触控手势状态机：**单指轻点寻路/交互、单指拖拽平滑平移自由镜头（抬手自动抑制误触走路）、双指捏合无级切换整数像素缩放档位**。
 
 ---
@@ -99,21 +101,21 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 
 ## 七、V1 首发版至 V2 社交版演进路线图
 
-### Phase V1.0（当前已就绪可玩闭环：单主角自洽陪伴版）
-- **体验主线**：海港/湖畔船票建档与 3D 捏脸 -> 自由选址搭设帐篷 -> 采集果木鱼虫到管理小屋换取第一桶金与零耐久工具 -> 实体三厅逛店试衣与目录订货 -> 扩建多房间住宅并自由 3D 软装 -> 随时接入外部 AI Agent 或享受安静克制的离线陪伴生活。
+### Phase V1.0（当前已就绪可玩闭环：主角 + 搭档双人自洽陪伴版）
+- **体验主线**：海港/湖畔船票建档与 3D 捏脸 -> 自由选址搭设帐篷 -> 采集果木鱼虫到搭档小屋换取第一桶金与零耐久工具 -> 五房间搭档小屋逛店试衣与目录订货 -> 扩建多房间住宅并自由 3D 软装 -> 随时接入外部 AI Agent 或享受安静克制的离线陪伴生活。
 - **平台交付**：Windows / macOS / Linux 桌面端 + PC WebGL 2 浏览器 + 手机浏览器触控直玩。
 
-### Phase V1.5（多自建角色共居版：《朋友收集》核心乐趣全面展开）
-1. **同岛创造 2–4 位自建 OC 角色**：基于本次已梳理的参数化接缝，将 `IsleDailyLife` 升级为 `bodies_by_char_id` 多实例字典，支持玩家在管理小屋登记新居民地块并为每位 OC 定制独立 3D 体素造型与 Markdown `角色档案`。
-2. **多 Agent 邻里串门与自主互动**：不同 OC 可接入各自独立的 AI Agent（或本地轻量模型 + 离线规则混合），在管理小屋、湖畔长椅或彼此家中串门喝茶、互赠礼物、在各自手帐中留下共同事实记录。
-3. **Web 端 Agent 云端/局域网 WebSocket 桥接器**：在 `ValleyResidentGateway` Web 分支上挂载轻量 `WebSocketPeer` 客户端，让手机/网页版也能一键连入本地或云端运行的 MaiBot Agent。
+### Phase V1.5（历史路线草案）
+1. **同岛创造 2–4 位自建 OC 角色**（不在当前设计内：现行 [maivalley-gameplay.md](maivalley-gameplay.md) 规定每个居住地只有主角 `clover` 与搭档 `starter_uchi` 两位常驻）：原草案拟将 `IsleDailyLife` 升级为 `bodies_by_char_id` 多实例字典，支持在搭档小屋登记新居民地块。
+2. **多 Agent 邻里串门与自主互动**（超出双人范围部分为历史草案）：不同 OC 可接入各自独立的 AI Agent（或本地轻量模型 + 离线规则混合），在搭档小屋、湖畔长椅或彼此家中串门喝茶、互赠礼物、在各自手帐中留下共同事实记录。
+3. **[已完成 · `a69a841`] Web 端 Agent 云端/局域网 WebSocket 桥接器**：`ValleyResidentGateway` 已挂载 `WebSocketPeer` 客户端，配合 `valley/tools/mai_valley_ws_relay.py`（默认 `--ws-port 19781 --tcp-port 19780`），支持网页端与远程 Agent 并发接入。
 
 ### Phase V2.0（跨岛好友拜访与创意市集版）
 1. **异步/同步家园串门**：导出轻量家园快照码或通过中继房间邀请好友的 OC 乘水上飞机/渡船登岛做客。
-2. **3D 体素穿搭画册与 S0–S7 UGC 家具图纸交换**：支持将角色工坊手绘服装 PNG 画册与 Agent 创作的程序化家具蓝图打包分享至好友管理小屋展台。
+2. **3D 体素穿搭画册与 S0–S7 UGC 家具图纸交换**：支持将角色工坊手绘服装 PNG 画册与 Agent 创作的程序化家具蓝图打包分享至好友搭档小屋展台。
 
 
-## 九、最终轮补齐与全量实测验收清单（2026-12-20）
+## 八、最终轮补齐与全量实测验收清单（2026-12-20）
 
 ### 1. 桌面端 (`forward_plus`) 与网页/手机浏览器 (`gl_compatibility` / WebGL 2) 1:1 像素级渲染对齐
 - **根因定位与数学闭环**：Godot 4.7 `gl_compatibility` 在带光照 Spatial 着色器中会在 `fragment()` 结束后自动执行 `srgb_to_linear(ALBEDO)` 并在 `light()` 结束后执行 `linear_to_srgb`，但 `light()` 内部直接 `texelFetch(palette_tex)` 或读取 `: source_color` uniform 时仍保持 sRGB，且 `render_mode unshaded` 的全屏后处理 `outline_post.gdshader` 直接读写 sRGB 帧缓冲。
@@ -129,9 +131,9 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 
 ### 3. 「屏幕外的陪伴者」观察礼仪、动森旧系统跨天隔离与玩法自洽修复
 - **观察礼仪**：打开 `角色档案` 手账（`hud.book_pressed`）、右键弹出世界查看菜单（`_on_world_right_clicked`）或角色熟睡中误点空白地面，均不再强行打断 OC 的自主生活或睡眠。
-- **跨天结算剥离与生态闭环**：`isle_day_rollover.gd` 在 `manager_only` 模式下隔离动森专属商店升级、裁缝铺、周访客、流星碎片信件、岛屿星级演唱会与周日快乐家协会评分信件，并在跨天 `05:00` 自动治愈昨日蜂蜇状态（`player_stung = false`）；湖区（`Lake District`）在管理小屋轮换进货、终端机里程兑换与穿戴入口全链路过滤海洋潜水服（保留 58 货位 / 9 件初始仓容契约）；`isle_hero_life.gd:_meal()` 严格跳过变质食物并优先食用临期新鲜料理与果蔬。
+- **跨天结算剥离与生态闭环**：`isle_day_rollover.gd` 在 `manager_only` 模式下隔离动森专属商店升级、裁缝铺、周访客、流星碎片信件、岛屿星级演唱会与周日快乐家协会评分信件，并在跨天 `05:00` 自动治愈昨日蜂蜇状态（`player_stung = false`）；湖区（`Lake District`）在搭档小屋轮换进货、终端机里程兑换与穿戴入口全链路过滤海洋潜水服（保留 58 货位 / 9 件初始仓容契约）；`isle_hero_life.gd:_meal()` 严格跳过变质食物并优先食用临期新鲜料理与果蔬。
 
-## 十、无损 10x 显存与内存压缩架构与实测报告（2026-12-20）
+## 九、无损 10x 显存与内存压缩架构与实测报告（2026-12-20）
 
 在不牺牲任何一像素渲染精度（`1320×828` 整数倍最近邻像素视口、`1024×1024` 平行太阳阴影、全屏 13 采样 HD-2D 深度法线描边、2×2 Bayer 树冠/墙体透视镂空、真实 3D 正交 4× SSAA `32×32` 家具缩略图、四声道程序化环境音与全部 34 个交互模态及 AI Agent 网关能力）的前提下，完成了全栈内存与显存压缩闭环：
 
@@ -167,7 +169,7 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 - `python3 valley/tools/lint_valley_contracts.py --with-godot`：**`7/7 PASS`（`M1–M7 errors=0`）**。
 - 9 套无头功能与视觉契约回归测试集（`isle_household_check` `167/167`、`isle_house_renovation_check` `95/95`、`isle_save_system_check` `65/65`、`isle_voxel_wardrobe_check` `44/44`、`isle_resident_edges_check` `94/94`、`isle_m1_arrival_check` `133/133`、`isle_m9_heritage_polish_check` `247/247`、`nature_check` `127/127`、`isle_collision_overlap_check` `20/20`）：合计 **`992/992` 断言 100% 通过，`0` 失败**。
 
-## 十一、Agent 接入全栈审计与三批 18 项架构升级闭环（2026-12-20）
+## 十、Agent 接入全栈审计与三批 18 项架构升级闭环（2026-12-20）
 
 围绕「屏幕外的陪伴者」双角色身份隔离网关（`IsleResidentGateway` 端口 `19780` + 跨平台 `WebSocketPeer` 桥接），完成了传输安全、存档持久化、空间物理寻路、对称玩法动词、上下文瘦身与多角色工具链的三批 18 项全量修复：
 

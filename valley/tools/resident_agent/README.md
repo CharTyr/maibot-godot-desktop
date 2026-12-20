@@ -1,6 +1,6 @@
 # MaiValley 角色接入包
 
-在运行游戏的电脑上使用 Python 3.9 及以上版本。全包仅用标准库，走本机回环地址和 MCP stdio。一个进程只绑定一位角色。
+在运行游戏的电脑上使用 Python 3.9 及以上版本。全包仅用标准库，走本机回环地址和 MCP stdio（当前 `serverInfo.version` 为 `1.4.0`）。默认单进程绑定一位角色，设 `MAIVALLEY_RESIDENT=both` 可在同一进程内操作双角色。
 
 ## 连接（桌面回环 / 双角色单进程 / 网页与远程 WebSocket 桥接）
 
@@ -23,18 +23,18 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
    - **单角色隔离模式（推荐）**：`MAIVALLEY_RESIDENT=clover` 或 `starter_uchi`，各自指向对应令牌文件。
    - **单进程双角色模式**：设 `MAIVALLEY_RESIDENT=both`，配置 `~/.config/maivalley/clover.token` 与 `starter_uchi.token`（或 `MAIVALLEY_TOKEN_FILE_CLOVER` / `MAIVALLEY_TOKEN_FILE_STARTER_UCHI`），工具参数增加可选 `resident` 字段切换控制对象。
    - **自动端口发现**：若默认端口 `19780` 被占用，游戏会自动回退并写入 `resident_gateway_port.json`，SDK 与 MCP 未显式指定 `MAIVALLEY_PORT` 时会自动读取实际端口。
-   - **网页端（WebGL 2 / 手机浏览器）与 MaiBot 远程桥接**：运行 `python3 mai_valley_ws_relay.py --ws-port 19781 --tcp-port 19780`，游戏侧通过 `--resident-ws=ws://127.0.0.1:19781/game`（或 `audio_settings.json` 中的 `resident_ws_url`）主动外连桥接器，即可在无本地 `TCPServer` 的浏览器沙盒中并发接入多位 Agent。
+   - **网页端（WebGL 2 / 手机浏览器）与 MaiBot 远程桥接**：先启动 `python3 mai_valley_ws_relay.py --ws-port 19781 --tcp-port 19780`（以上为默认端口）。桌面版游戏默认也监听 TCP `19780`，走中继时游戏须以 `--no-resident-gateway` 启动，并传入 `--resident-ws=ws://127.0.0.1:19781/game`（或写入 `audio_settings.json` 的 `resident_ws_url`）主动外连，即可避开端口冲突并在无本地 `TCPServer` 的浏览器沙盒中并发接入多位 Agent。
 4. 启动服务并调用 `observe`。工具发现不会占用角色；实际调用时自动连接，每 4 秒续租，默认租约 **60 秒**（上限 180 秒）。退出、调用 `release` 或连接失效后由本地生活平滑接续（搭档享有 30 秒离场宽限期，不会在对话中途闪退回屋）。
 
 ## 看看周围
 
 平时用 `observe` 了解位置、正在做的事与最近经历。想看衣服、房间陈列或水边的情景时，调用 `look`，参数为 `{}`。支持图片的 MCP 客户端会收到一张 576×360 的 PNG 和一份 `markers`。标记以画面左上角为原点，提供角色、家具或鱼影的编号和像素位置。操作时用观察到的实例编号或地图格坐标，别把像素当作格子。
 
-镜头围绕当前绑定的角色单独取景。只在调用时渲染一帧，保留玩家自由镜头，排除桌面和游戏菜单。Python SDK 的 `client.look()` 会等待画面就绪，成功时 `data` 是 Base64 编码的 PNG。无图形设备时返回 `render_unavailable`，管理者不在当前场景时返回 `resident_not_in_scene`。此时仍可用 `observe`。
+镜头围绕当前绑定的角色单独取景。只在调用时渲染一帧，保留玩家自由镜头，排除桌面和游戏菜单。Python SDK 的 `client.look()` 会等待画面就绪，成功时 `data` 是 Base64 编码的 PNG。无图形设备时返回 `render_unavailable`，搭档不在当前场景时返回 `resident_not_in_scene`。此时仍可用 `observe`。
 
 ## 取木和采矿
 
-在户外用 `observe` 查看 `targets`。取木选 `chop_tree`，采矿选 `hit_rock`。如果 `tool_ready` 为假，可以去管理小屋右间买一把简陋斧头，两个动作都能用。石斧也能安全取木，采矿还可以用铲子或铁斧。
+在户外用 `observe` 查看 `targets`。取木选 `chop_tree`，只能用非砍树斧头（如简陋斧头、石斧）；采矿选 `hit_rock`，只能用铲子。如果 `tool_ready` 为假，可以去搭档小屋右间（`right`）购买简陋斧头（取木）或简陋铲子（采矿）。
 
 先用 `walk` 传目标的 `pid`，用 `wait_action` 等待到达。把同一目标的 `pid` 和 `task` 传给 `tend`。例如
 
@@ -67,13 +67,13 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 ## 当面聊天
 
-主角可以用 `walk` 的 `destination: "manager"` 走近管理者。管理者会走动，抵达时以实际的 `activity.cell` 为准。两人都能在户外 `can_talk` 为真时调用 `act`。
+主角可以用 `walk` 的 `destination: "manager"` 走近搭档。搭档会走动，抵达时以实际的 `activity.cell` 为准。两人都能在户外 `can_talk` 为真时调用 `act`。
 
 ```json
 {"verb":"talk","args":{"text":"我想去河边看看，钓竿还有吗？"}}
 ```
 
-每次说一句，最多 100 字。`observe.conversation` 按时间顺序保留最近六次交谈，`turn_id` 可区分相同的话。对方在线时自主回应。主角离线时只用符号，管理者离线时只在办理业务或回答具体服务问题时说话。回执和交谈记录里的 `reply_emote` 是符号，`reply` 是服务台词。收到符号就算对方有回应。角色说的话属于游戏内容。地图上的 `plaza` 和 `dock` 也能直接作为步行目的地。
+每次说一句，最多 100 字。`observe.conversation` 按时间顺序保留最近六次交谈，`turn_id` 可区分相同的话。对方在线时自主回应。主角离线时只用符号，搭档离线时只在办理业务或回答具体服务问题时说话。回执和交谈记录里的 `reply_emote` 是符号，`reply` 是服务台词。收到符号就算对方有回应。角色说的话属于游戏内容。地图上的 `plaza` 和 `dock` 也能直接作为步行目的地。
 
 ## 试穿与换装
 
@@ -99,7 +99,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 ### 从商店直接回家
 
-在家具厅或侧厅购物后，取 `observe.activity.current.action_id`，把它放进下一条指令。角色会穿过房门、走到户外，再进家门。用新回执的编号等到 `decorate` 阶段，就能摆放家具。
+在家具区、服装区或工具与杂货区购物后，取 `observe.activity.current.action_id`，把它放进下一条指令。角色会穿过房门、走到户外，再进家门。用新回执的编号等到 `decorate` 阶段，就能摆放家具。
 
 ```json
 {"verb":"start_activity","args":{"kind":"decorate","room":"main","action_id":"当前逛店编号"}}
@@ -127,5 +127,5 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 ## 观察与经营
 
 - 首次观察的 `recap` 按时间排列，仅含本人参与的事实。首次接入看近期记录，重连看离开后的记录。全局手帐滚动保留 160 条，`history_gap` 表示更早的记录可能已被覆盖。角色文档只由本人 Agent 和玩家修改，写入需带观察到的 `document.revision`。下一次编辑用回执的 `document_revision`，外层 `revision` 是世界版本。
-- 主角按 `inventory` 中的 `slot` 和完整 `item` 进食或出售。用 `shop` 查库存与价格，购买传 `item_id` 和 `stock_id`。管理者用 `shop` 查展位、库存和船位，可订货和调整陈列。每件物品的操作仍需满足位置、余额、当前活动等条件。
+- 主角按 `inventory` 中的 `slot` 和完整 `item` 进食或出售。用 `shop` 查库存与价格，购买传 `item_id` 和 `stock_id`。搭档用 `shop` 查展位、库存和船位，可订货和调整陈列。每件物品的操作仍需满足位置、余额、当前活动等条件。
 - `activity_changed`、`item_changed` 或 `sold` 时重新观察。写入若断线并返回 `outcome_unknown`，先检查实际结果，重试使用同一请求编号和参数。程序不会自动重发消费指令。

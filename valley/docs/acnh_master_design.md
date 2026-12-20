@@ -41,7 +41,7 @@ Agent 平时从角色观察中读取附近地形、行动和库存，需要辨�
    - 室内外统一采用**精确 3D 射线对真实网格包围盒 (`mi.mesh.get_aabb()`) 最近深度 `t` 拾取**，彻底消除 `-28.5°` 俯角投影错位；进入任何建筑强制寻路至**南侧正门**（绝不绕到屋后）。
 5. **AI-Native 外部 Agent + AI 程序化创造 3D 家具 + 离线自主生活**：
    - `IsleResidentGateway`（默认本地 TCP `127.0.0.1:19780`，兼容 `mai_valley_resident_sdk.py`）：支持独立居民令牌签发/吊销（可在 `IsleSettingsModal` 可视化管理）、租约心跳、写围栏隔离、20+ 海岛生活动作与 `craft_ugc_item` 声明式 3D 家具/物品程序化创造（S0–S7 八道安全校验 + 持久化幂等回执）。
-   - 外部 AI 离线时，`IsleVillagerAutonomy` 自动无缝接管（`player > agent > autonomy`，`control_gen` 代次防冲突），驱动 10 位伙伴按性格作息散步、撑伞、夜提暖灯、长椅小坐、浇花、看书、赏鱼与社交。
+   - 外部 AI 离线时，`IsleVillagerAutonomy` 自动无缝接管（`player > agent > autonomy`，`control_gen` 代次防冲突），驱动 10 位伙伴（注：属 M4 基线，现行双人常驻 `clover` 与 `starter_uchi` 见 [maivalley-gameplay.md](maivalley-gameplay.md)）按性格作息散步、撑伞、夜提暖灯、长椅小坐、浇花、看书、赏鱼与社交。
 6. **原子存档安全（`IsleSave` v1→v8 + `IsleSession`）**：
    - 独立存档 `user://isles/<slot>/isle.json`（`schema = "mai_valley_isle"`，`FORMAT_VERSION = 8`），完整 `v1..v8` 无损迁移链、嵌套事务 `rollback_only` 保护、跨模块双向一致性校验、损坏零覆写只读恢复与单调 UTC 防回拨高水位守卫。
 
@@ -92,7 +92,7 @@ L5 Facilities (scripts/isle/facilities/)
 
 L4 Activities (scripts/isle/activities/)
    ├── IsleFishing (DDA视线+鱼影试探咬钩) / IsleBugs (潜行/黄蜂群/狼蛛红绿灯) / IsleDiving (32海产+浪哲换珍珠)
-   ├── IsleTrees (摇树/砍树/移栽) / IsleRocksAndDig (8连敲矿石/发光洞摇钱树/竹笋) / IsleSkyGifts (昼夜风向气球)
+   ├── IsleTrees (摇树/砍树/移栽) / IsleRocksAndDig (8连敲矿石/发光洞摇钱树/竹笋) / IsleSkyGifts (昼夜风向气球；气球与弹弓已于 1dfbb29 下线)
    ├── IsleDiy / IsleCustomization / IsleDesigns (16×16 & 32×32像素图案)
    └── IsleTerraforming (铺路/垒崖/开河瀑布/10类安全守卫) / IsleFlowerGenetics (8物种孟德尔杂交) / IsleFarming / IsleGyroids
 
@@ -116,7 +116,7 @@ L0–L1 Core & Engine (scripts/isle/core/ + scripts/valley_*.gd + shaders/)
 |---|---|---|
 | **M0 底座** | `IsleSave`/`IsleSession` 原子事务与损坏只读保护、`112×96` `IsleTileMap`、42-acre `IsleTerrainChunks`、A* `IsleTileNav`、自由相机与纹素锁步移动 | `isle_m0_foundation_check.gd` (`32/32`) |
 | **M1 登岛** | 4 套候选岛型生成、登岛船票（唯一初始形象「麦麦」+「角色自定义」+ 实时 3D 海港水上飞机背景）、搭帐篷、篝火命名、05:00 日结、口袋/里程/地图/护照/相机 | `isle_m1_arrival_check.gd` (`100/100`) |
-| **M2 采集与生物** | 零耐久工具轮盘、DIY 手作与改色、6 矿石 8 连敲与摇钱树、真实动森 DDA 钓鱼与潜行捕虫（全 2D 面向摄像机生物）、气球礼物、活态生物图鉴 | `isle_m2_activities_check.gd` (`79/79`) |
+| **M2 采集与生物** | 零耐久工具轮盘、DIY 手作与改色、6 矿石 8 连敲与摇钱树、真实动森 DDA 钓鱼与潜行捕虫（全 2D 面向摄像机生物）、气球礼物（已于 `1dfbb29` 下线）、活态生物图鉴 | `isle_m2_activities_check.gd` (`79/79`) |
 | **M3 经济与居家** | 帐篷→6 房间住宅扩建与 5,000 格仓库、舒展真 3D 室内与家具互动、杂货铺 T1/热卖/收购箱、终端机 ABD/里数兑换/网购次日达、信箱 | `isle_m3_economy_check.gd` (`79/79`) |
 | **M4 社区与 AI-Native** | `IsleResidentGateway` (19780) + Python SDK + S0–S7 AI 程序化 3D 家具创造 + `IsleVillagerAutonomy` 离线自治；10 位原创岛民与 3D 村民屋、市政厅（岛歌/岛旗/4 条例）、5 桥 4 坡道、素材离岛、表情轮盘 | `isle_m4_community_check.gd` (`108/108`) + `verify_isle_m4_sdk.py` (`11/11`) |
 | **M5 衣坊、潜水与访客** | 云锦衣坊与衣柜、16×16/32×32 图案工坊、32 种海产潜水（双层 Voronoi 焦散 + 海獭浪哲）、5 位周常访客 + 星语流星夜许愿、杂货铺 T2 | `isle_m5_couture/ocean/visitors_check.gd` (`413/413`) |

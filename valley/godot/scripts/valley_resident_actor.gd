@@ -2409,7 +2409,7 @@ func _emit_soft_footstep() -> void:
 						if sid == 1 or sid == 3:
 							surf = "stone"
 				break
-	ToyboxSfx.play_footstep(surf, self)
+	ToyboxSfx.play_footstep_at(surf, current_anchor_pos, self)
 
 
 func _refresh_sprite_texture() -> void:

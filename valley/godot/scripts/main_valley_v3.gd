@@ -1050,16 +1050,19 @@ func _notice(message: String, reason: String) -> void:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_IN or what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		ValleyPocketUiTheme.set_background_companion_mode(false)
 		if _unfocused_fps_throttled:
 			_unfocused_fps_throttled = false
 			Engine.max_fps = 0
 			request_3d_frame(3)
 		return
-	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
-		if DisplayServer.get_name() != "headless" and not _unfocused_fps_throttled:
-			_unfocused_fps_throttled = true
-			Engine.max_fps = 18
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		if DisplayServer.get_name() != "headless":
+			ValleyPocketUiTheme.set_background_companion_mode(true)
+			if not _unfocused_fps_throttled:
+				_unfocused_fps_throttled = true
+				Engine.max_fps = 18
 		if gameplay_runtime != null and gameplay_runtime.fishing != null:
 			gameplay_runtime.fishing.notify_window_blur()
 		return

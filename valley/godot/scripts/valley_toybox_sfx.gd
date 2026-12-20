@@ -1,8 +1,9 @@
 extends RefCounted
 class_name ValleyToyboxSfx
 ## Mai Valley · Gentle Warm Procedural Toybox Foley & Felt-Kalimba Synth
-## Uses phase-integrated oscillators, smooth attack/release envelopes (zero digital pops),
-## mellow mid-low frequency voicing, and per-kind cooldown throttling routed through the SFX LPF bus.
+## Uses phase-integrated oscillators, smooth cosine/exponential envelopes (zero digital pops),
+## mellow Nintendo-style wooden/felt voicing, camera-focus 3D distance attenuation,
+## and per-kind cooldown throttling routed through the SFX velvet LPF & compressor bus.
 
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
 
@@ -28,8 +29,64 @@ static var _melody_step: int = 0
 static var _last_play_ms: Dictionary = {}
 
 
-static func play(kind: String, ctx: Node, pitch_jitter: float = 0.03, vol_offset_db: float = 0.0, pitch_scale_override: float = -1.0) -> void:
+static func resolve_listener_world_pos(ctx: Node) -> Vector3:
+	## Resolves the active companion camera focus position so off-screen autonomous foley
+	## attenuates naturally with distance instead of playing unattenuated in the user's ear.
+	if ctx == null or not ctx.is_inside_tree():
+		return Vector3.INF
+	var root_vp: Window = ctx.get_tree().root
+	if root_vp == null:
+		return Vector3.INF
+	for ch in root_vp.get_children():
+		var ik: Variant = ch.get("isle_kernel")
+		if ik != null and is_instance_valid(ik) and bool(ch.get("isle_mode_active")):
+			var in_st: Variant = ik.get("interior_stage")
+			if in_st != null and is_instance_valid(in_st) and bool(in_st.get("is_active")):
+				var pa_in: Variant = ik.get("player_actor")
+				if pa_in != null and is_instance_valid(pa_in):
+					return pa_in.get("current_anchor_pos") as Vector3
+				return Vector3.ZERO
+			var cr: Variant = ik.get("camera_rig")
+			if cr != null and is_instance_valid(cr) and cr.get("locked_target_pos") is Vector3:
+				return cr.get("locked_target_pos") as Vector3
+			var pa: Variant = ik.get("player_actor")
+			if pa != null and is_instance_valid(pa) and pa.get("current_anchor_pos") is Vector3:
+				return pa.get("current_anchor_pos") as Vector3
+		if ch.get("cam_target_pos") is Vector3:
+			return ch.get("cam_target_pos") as Vector3
+	return Vector3.INF
+
+
+static func compute_spatial_atten_db(world_pos: Vector3, ctx: Node, near_m: float = 4.5, far_m: float = 22.0) -> float:
+	## Returns 0.0 dB within near_m, smooth natural rolloff down to -20.0 dB at far_m,
+	## and -999.0 beyond far_m so distant off-screen actions stay peacefully silent.
+	if not world_pos.is_finite():
+		return 0.0
+	var listener := resolve_listener_world_pos(ctx)
+	if not listener.is_finite():
+		return 0.0
+	var dist := Vector2(world_pos.x - listener.x, world_pos.z - listener.z).length()
+	if dist <= near_m:
+		return 0.0
+	if dist >= far_m:
+		return -999.0
+	var u := clampf((dist - near_m) / maxf(0.1, far_m - near_m), 0.0, 1.0)
+	var smooth_u := u * u * (3.0 - 2.0 * u)
+	return lerpf(0.0, -20.0, smooth_u)
+
+
+static func play(
+	kind: String,
+	ctx: Node,
+	pitch_jitter: float = 0.03,
+	vol_offset_db: float = 0.0,
+	pitch_scale_override: float = -1.0,
+	world_pos: Vector3 = Vector3.INF
+) -> void:
 	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
+		return
+	var spatial_db := compute_spatial_atten_db(world_pos, ctx)
+	if spatial_db <= -900.0:
 		return
 	var now_ms: int = Time.get_ticks_msec()
 	var prev_ms: int = int(_last_play_ms.get(kind, -999))
@@ -54,15 +111,24 @@ static func play(kind: String, ctx: Node, pitch_jitter: float = 0.03, vol_offset
 		pl.pitch_scale = 1.0 + (h * 2.0 - 1.0) * pitch_jitter
 	else:
 		pl.pitch_scale = 1.0
-	pl.volume_db = -11.0 + vol_offset_db
+	pl.volume_db = -11.5 + vol_offset_db + spatial_db
 	pl.play()
 
 
 static func play_footstep(surface: String, ctx: Node) -> void:
+	play_footstep_at(surface, Vector3.INF, ctx)
+
+
+static func play_footstep_at(surface: String, world_pos: Vector3, ctx: Node) -> void:
 	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
 		return
+	# Tighter 16.5m camera radius for footsteps (11m when window is unfocused as background white noise)
+	var far_r: float = 11.0 if UI.is_background_companion_mode() else 16.5
+	var spatial_db := compute_spatial_atten_db(world_pos, ctx, 3.8, far_r)
+	if spatial_db <= -900.0:
+		return
 	var now_ms: int = Time.get_ticks_msec()
-	if now_ms - int(_last_play_ms.get("__step__", -999)) < 300:
+	if now_ms - int(_last_play_ms.get("__step__", -999)) < 310:
 		return
 	_last_play_ms["__step__"] = now_ms
 	var kind: String = "step_grass"
@@ -71,12 +137,21 @@ static func play_footstep(surface: String, ctx: Node) -> void:
 		"stone": kind = "step_stone"
 		"snow": kind = "step_snow"
 		"sand": kind = "step_sand"
-	play(kind, ctx, 0.08, -6.0)
+	play(kind, ctx, 0.08, -7.0 + spatial_db)
 
 
-static func play_instrument_note(block_id: String, ctx: Node) -> void:
+static func play_instrument_note(
+	block_id: String,
+	ctx: Node,
+	world_pos: Vector3 = Vector3.INF,
+	vol_offset_db: float = 0.0
+) -> void:
 	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
 		return
+	var spatial_db := compute_spatial_atten_db(world_pos, ctx, 4.5, 21.0)
+	if spatial_db <= -900.0:
+		return
+	var total_offset_db := vol_offset_db + spatial_db
 	var now_ms: int = Time.get_ticks_msec()
 	if now_ms - int(_last_play_ms.get("__inst__", -999)) < 145:
 		return
@@ -87,16 +162,16 @@ static func play_instrument_note(block_id: String, ctx: Node) -> void:
 	_melody_step += 1
 	var bid: String = block_id.to_lower()
 	if "guitar" in bid or "ukulele" in bid or "harp" in bid or "lute" in bid or "banjo" in bid:
-		play_acoustic_guitar_note(PENTATONIC_HZ[note_idx], 0.48, note_idx <= 1, ctx)
+		play_acoustic_guitar_note(PENTATONIC_HZ[note_idx], 0.48, note_idx <= 1, ctx, total_offset_db)
 		return
 	if "marimba" in bid or "xylophone" in bid or "kalimba" in bid:
-		play_gyroid_percussion("marimba", PENTATONIC_HZ[note_idx], ctx)
+		play_gyroid_percussion("marimba", PENTATONIC_HZ[note_idx], ctx, total_offset_db)
 		return
 	if "drum" in bid or "bongo" in bid or "taiko" in bid:
-		play_gyroid_percussion("bass_drum" if (note_idx % 2 == 0) else "woodblock", PENTATONIC_HZ[note_idx] * 0.55, ctx)
+		play_gyroid_percussion("bass_drum" if (note_idx % 2 == 0) else "woodblock", PENTATONIC_HZ[note_idx] * 0.55, ctx, total_offset_db)
 		return
 	if "flute" in bid or "ocarina" in bid or "panpipe" in bid:
-		play_gyroid_percussion("ocarina_hoot", PENTATONIC_HZ[note_idx], ctx)
+		play_gyroid_percussion("ocarina_hoot", PENTATONIC_HZ[note_idx], ctx, total_offset_db)
 		return
 	var timbre: String = "piano"
 	if "gramophone" in bid:
@@ -112,7 +187,7 @@ static func play_instrument_note(block_id: String, ctx: Node) -> void:
 	pl.bus = "SFX"
 	pl.stream = _wav_cache[cache_key]
 	pl.pitch_scale = 1.0
-	pl.volume_db = -10.0
+	pl.volume_db = -10.5 + total_offset_db
 	pl.play()
 
 
@@ -135,7 +210,7 @@ static func play_resident_chirp(char_id: String, ctx: Node) -> void:
 	pl.bus = "SFX"
 	pl.stream = _wav_cache[cache_key]
 	pl.pitch_scale = 1.0
-	pl.volume_db = -12.0
+	pl.volume_db = -12.5
 	pl.play()
 
 
@@ -172,7 +247,7 @@ static func _acquire_player(root_vp: Window) -> AudioStreamPlayer:
 			var pl := AudioStreamPlayer.new()
 			pl.name = "ValleyToyboxSfx_%d" % idx
 			pl.bus = "SFX"
-			pl.volume_db = -11.0
+			pl.volume_db = -11.5
 			root_vp.add_child(pl)
 			_players.append(pl)
 	var chosen: AudioStreamPlayer = _players[_ring_idx % _players.size()]
@@ -203,7 +278,7 @@ static func _pack_pcm(samples: PackedFloat32Array) -> AudioStreamWAV:
 
 
 static func _build_instrument_note_wav(timbre: String, freq: float) -> AudioStreamWAV:
-	var dur: float = 0.36 if timbre != "radio" else 0.24
+	var dur: float = 0.38 if timbre != "radio" else 0.25
 	var n: int = int(float(SAMPLE_RATE) * dur)
 	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
 	var buf := PackedFloat32Array()
@@ -211,27 +286,28 @@ static func _build_instrument_note_wav(timbre: String, freq: float) -> AudioStre
 	var ph: float = 0.0
 	for i in range(n):
 		var t: float = float(i) * inv_sr
-		var rel: float = clampf((dur - t) / 0.015, 0.0, 1.0)
+		var rel: float = clampf((dur - t) / 0.018, 0.0, 1.0)
 		var s: float = 0.0
 		if timbre == "piano":
-			var env: float = exp(-t * 8.2) * minf(1.0, t / 0.005)
+			# Felt upright piano: gentle hammer onset (7ms) and warm low-harmonic body
+			var env: float = exp(-t * 7.6) * minf(1.0, t / 0.007)
 			ph += TAU * freq * inv_sr
-			s = (sin(ph) * 0.74 + sin(ph * 2.0) * 0.18 + sin(ph * 3.0) * 0.04) * env
+			s = (sin(ph) * 0.78 + sin(ph * 2.0) * 0.16 * exp(-t * 3.0) + sin(ph * 3.0) * 0.03 * exp(-t * 6.0)) * env
 		elif timbre == "gramophone":
-			var f_v: float = freq * (1.0 + 0.004 * sin(TAU * 5.2 * t))
+			var f_v: float = freq * (1.0 + 0.0035 * sin(TAU * 4.8 * t))
 			ph += TAU * f_v * inv_sr
-			var env_g: float = exp(-t * 6.5) * minf(1.0, t / 0.008)
-			s = (sin(ph) * 0.68 + sin(ph * 1.5) * 0.18 + sin(ph * 2.0) * 0.10) * env_g
+			var env_g: float = exp(-t * 6.2) * minf(1.0, t / 0.010)
+			s = (sin(ph) * 0.72 + sin(ph * 1.5) * 0.15 + sin(ph * 2.0) * 0.09) * env_g
 		else:
 			ph += TAU * freq * inv_sr
-			var env_r: float = exp(-t * 11.5) * minf(1.0, t / 0.005)
-			s = (sin(ph) * 0.72 + sin(ph * 2.0) * 0.14) * env_r
-		buf[i] = clampf(s * 0.34 * rel, -0.9, 0.9)
+			var env_r: float = exp(-t * 10.8) * minf(1.0, t / 0.007)
+			s = (sin(ph) * 0.76 + sin(ph * 2.0) * 0.12) * env_r
+		buf[i] = clampf(s * 0.32 * rel, -0.9, 0.9)
 	return _pack_pcm(buf)
 
 
 static func _build_chirp_wav(base_hz: float) -> AudioStreamWAV:
-	var dur: float = 0.092
+	var dur: float = 0.094
 	var n: int = int(float(SAMPLE_RATE) * dur)
 	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
 	var buf := PackedFloat32Array()
@@ -240,10 +316,10 @@ static func _build_chirp_wav(base_hz: float) -> AudioStreamWAV:
 	for i in range(n):
 		var t: float = float(i) * inv_sr
 		var u: float = clampf(t / dur, 0.0, 1.0)
-		var f: float = lerpf(base_hz * 0.90, base_hz * 1.12, u)
+		var f: float = lerpf(base_hz * 0.90, base_hz * 1.10, u)
 		ph += TAU * f * inv_sr
-		var env: float = sin(u * PI) * minf(1.0, t / 0.005) * exp(-t * 14.0)
-		buf[i] = (sin(ph) * 0.80 + sin(ph * 2.0) * 0.12) * env * 0.28
+		var env: float = sin(u * PI) * minf(1.0, t / 0.0065) * exp(-t * 13.5)
+		buf[i] = (sin(ph) * 0.82 + sin(ph * 2.0) * 0.10) * env * 0.26
 	return _pack_pcm(buf)
 
 
@@ -253,41 +329,41 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 		"lamp_on", "lamp_off":
 			dur = 0.058
 		"curtain_open", "curtain_close":
-			dur = 0.155
+			dur = 0.165
 		"hearth_on":
-			dur = 0.195
+			dur = 0.200
 		"furniture_pop":
 			dur = 0.075
 		"tree_rustle":
-			dur = 0.175
+			dur = 0.180
 		"apple_drop":
 			dur = 0.195
 		"water_plop":
-			dur = 0.135
+			dur = 0.138
 		"crop_pluck":
 			dur = 0.095
 		"water_pour":
-			dur = 0.190
+			dur = 0.195
 		"cook_chime":
 			dur = 0.340
 		"meteor_chime":
-			dur = 0.420
+			dur = 0.440
 		"wish_confirm":
 			dur = 0.520
 		"dive_splash":
 			dur = 0.240
 		"wood_tap":
-			dur = 0.082
+			dur = 0.084
 		"cottage_fanfare":
 			dur = 0.780
 		"inauguration_chord":
 			dur = 0.920
 		"step_grass", "step_snow":
-			dur = 0.068
+			dur = 0.074
 		"step_sand":
-			dur = 0.082
+			dur = 0.086
 		"step_wood", "step_stone":
-			dur = 0.056
+			dur = 0.062
 		"tool_whoosh":
 			dur = 0.145
 		"reel_splash":
@@ -297,7 +373,7 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 		"fish_bite":
 			dur = 0.285
 		"campfire_crackle":
-			dur = 0.095
+			dur = 0.092
 		"door_step":
 			dur = 0.088
 	var n: int = int(float(SAMPLE_RATE) * dur)
@@ -310,77 +386,76 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 	for i in range(n):
 		var t: float = float(i) * inv_sr
 		var wn: float = _noise_at(i)
-		var atk: float = minf(1.0, t / 0.004)
-		var rel: float = clampf((dur - t) / 0.008, 0.0, 1.0)
+		var atk: float = minf(1.0, t / 0.0055)
+		var rel: float = clampf((dur - t) / 0.010, 0.0, 1.0)
 		var s: float = 0.0
 		match kind:
 			"lamp_on":
 				var t2: float = maxf(0.0, t - 0.024)
-				s = sin(TAU * 680.0 * t) * exp(-t * 145.0) * 0.26
+				s = sin(TAU * 620.0 * t) * exp(-t * 140.0) * 0.24
 				if t >= 0.024:
-					s += sin(TAU * 920.0 * t2) * minf(1.0, t2 / 0.0025) * exp(-t2 * 135.0) * 0.30
+					s += sin(TAU * 840.0 * t2) * minf(1.0, t2 / 0.003) * exp(-t2 * 130.0) * 0.27
 			"lamp_off":
 				var t2_o: float = maxf(0.0, t - 0.024)
-				s = sin(TAU * 760.0 * t) * exp(-t * 145.0) * 0.26
+				s = sin(TAU * 700.0 * t) * exp(-t * 140.0) * 0.24
 				if t >= 0.024:
-					s += sin(TAU * 520.0 * t2_o) * minf(1.0, t2_o / 0.0025) * exp(-t2_o * 135.0) * 0.28
+					s += sin(TAU * 480.0 * t2_o) * minf(1.0, t2_o / 0.003) * exp(-t2_o * 130.0) * 0.26
 			"curtain_open", "curtain_close":
-				var alpha: float = 0.14 if kind == "curtain_open" else 0.10
+				var alpha: float = 0.11 if kind == "curtain_open" else 0.082
 				lp = lp + alpha * (wn - lp)
 				lp2 = lp2 + alpha * (lp - lp2)
-				var env_c: float = sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 6.5)
-				s = lp2 * env_c * 2.4
+				var env_c: float = sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 6.2)
+				s = lp2 * env_c * 2.15
 			"hearth_on":
-				lp = lp + 0.06 * (wn - lp)
-				var pop1: float = sin(TAU * 195.0 * t) * exp(-t * 42.0) * 0.34
+				lp = lp + 0.055 * (wn - lp)
+				var pop1: float = sin(TAU * 185.0 * t) * exp(-t * 40.0) * 0.32
 				var t_p2: float = maxf(0.0, t - 0.065)
-				var pop2: float = (sin(TAU * 360.0 * t_p2) * minf(1.0, t_p2 / 0.003) * exp(-t_p2 * 72.0) * 0.24) if t >= 0.065 else 0.0
-				s = pop1 + pop2 + lp * exp(-t * 8.5) * 0.28
+				var pop2: float = (sin(TAU * 330.0 * t_p2) * minf(1.0, t_p2 / 0.004) * exp(-t_p2 * 68.0) * 0.22) if t >= 0.065 else 0.0
+				s = pop1 + pop2 + lp * exp(-t * 8.0) * 0.26
 			"furniture_pop":
-				var f_p: float = lerpf(220.0, 340.0, clampf(t / dur, 0.0, 1.0))
+				var f_p: float = lerpf(210.0, 320.0, clampf(t / dur, 0.0, 1.0))
 				ph += TAU * f_p * inv_sr
-				s = (sin(ph) * 0.84 + sin(ph * 2.0) * 0.12) * exp(-t * 48.0) * 0.32
+				s = (sin(ph) * 0.85 + sin(ph * 2.0) * 0.10) * exp(-t * 46.0) * 0.30
 			"tree_rustle":
-				lp = lp + 0.18 * (wn - lp)
-				lp2 = lp2 + 0.18 * (lp - lp2)
-				var burst1: float = exp(-pow((t - 0.036) / 0.032, 2.0))
-				var burst2: float = exp(-pow((t - 0.108) / 0.038, 2.0)) * 0.78
-				s = lp2 * (burst1 + burst2) * 2.2
+				lp = lp + 0.14 * (wn - lp)
+				lp2 = lp2 + 0.14 * (lp - lp2)
+				var burst1: float = exp(-pow((t - 0.038) / 0.034, 2.0))
+				var burst2: float = exp(-pow((t - 0.112) / 0.040, 2.0)) * 0.76
+				s = lp2 * (burst1 + burst2) * 2.0
 			"apple_drop":
-				s = sin(TAU * 310.0 * t) * exp(-t * 48.0) * 0.32
+				s = sin(TAU * 290.0 * t) * exp(-t * 46.0) * 0.30
 				if t >= 0.095:
 					var tb: float = t - 0.095
-					s += sin(TAU * 410.0 * tb) * minf(1.0, tb / 0.003) * exp(-tb * 58.0) * 0.26
+					s += sin(TAU * 385.0 * tb) * minf(1.0, tb / 0.004) * exp(-tb * 56.0) * 0.24
 			"water_plop":
-				var u_w: float = clampf(t / 0.105, 0.0, 1.0)
-				var f_w: float = 310.0 + 380.0 * u_w * u_w
+				var u_w: float = clampf(t / 0.108, 0.0, 1.0)
+				var f_w: float = 285.0 + 340.0 * u_w * u_w
 				ph += TAU * f_w * inv_sr
-				var env_w: float = sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 18.0)
-				s = sin(ph) * env_w * 0.36
+				var env_w: float = sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 17.5)
+				s = sin(ph) * env_w * 0.33
 			"crop_pluck":
 				var u_cp: float = clampf(t / 0.070, 0.0, 1.0)
-				var f_cp: float = lerpf(260.0, 520.0, u_cp)
+				var f_cp: float = lerpf(250.0, 490.0, u_cp)
 				ph += TAU * f_cp * inv_sr
-				s = (sin(ph) * 0.84 + sin(ph * 2.0) * 0.14) * exp(-t * 36.0) * 0.30
+				s = (sin(ph) * 0.85 + sin(ph * 2.0) * 0.12) * exp(-t * 36.0) * 0.28
 			"water_pour":
-				lp = lp + 0.15 * (wn - lp)
-				lp2 = lp2 + 0.15 * (lp - lp2)
-				var f_pr: float = 390.0 + 55.0 * sin(TAU * 12.0 * t)
+				lp = lp + 0.12 * (wn - lp)
+				lp2 = lp2 + 0.12 * (lp - lp2)
+				var f_pr: float = 365.0 + 48.0 * sin(TAU * 11.0 * t)
 				ph += TAU * f_pr * inv_sr
-				var ripple_mod: float = 0.76 + 0.24 * sin(TAU * 18.0 * t)
-				s = (lp2 * 3.2 + sin(ph) * 0.08) * ripple_mod * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.36
+				var ripple_mod: float = 0.78 + 0.22 * sin(TAU * 16.5 * t)
+				s = (lp2 * 2.9 + sin(ph) * 0.075) * ripple_mod * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.34
 			"cook_chime":
-				var fn: float = 523.25 if t < 0.095 else (659.25 if t < 0.190 else 783.99)
+				var fn: float = 440.00 if t < 0.095 else (554.37 if t < 0.190 else 659.25)
 				var lt: float = t if t < 0.095 else ((t - 0.095) if t < 0.190 else (t - 0.190))
-				var env_ch: float = minf(1.0, lt / 0.004) * exp(-lt * 19.0)
-				s = (sin(TAU * fn * lt) * 0.82 + sin(TAU * fn * 2.0 * lt) * 0.14) * env_ch * 0.28
+				var env_ch: float = minf(1.0, lt / 0.0055) * exp(-lt * 18.5)
+				s = (sin(TAU * fn * lt) * 0.84 + sin(TAU * fn * 2.0 * lt) * 0.11) * env_ch * 0.25
 			"wood_tap":
-				lp = lp + 0.22 * (wn - lp)
-				var knock: float = sin(TAU * 245.0 * t) * exp(-t * 68.0) * 0.42
-				var body: float = sin(TAU * 430.0 * t) * exp(-t * 95.0) * 0.22
-				s = knock + body + lp * exp(-t * 110.0) * 0.16
+				lp = lp + 0.18 * (wn - lp)
+				var knock: float = sin(TAU * 230.0 * t) * exp(-t * 66.0) * 0.38
+				var body: float = sin(TAU * 395.0 * t) * exp(-t * 92.0) * 0.20
+				s = knock + body + lp * exp(-t * 105.0) * 0.14
 			"cottage_fanfare":
-				# Warm acoustic guitar + wind-chime Cmaj9 arpeggio (C4 -> E4 -> G4 -> B4 -> D5)
 				var freqs: Array[float] = [261.63, 329.63, 392.00, 493.88, 587.33]
 				var starts: Array[float] = [0.00, 0.095, 0.190, 0.285, 0.390]
 				var acc: float = 0.0
@@ -388,11 +463,10 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 					var nt_l: float = t - starts[ni]
 					if nt_l >= 0.0:
 						var f_v: float = freqs[ni]
-						var n_env: float = minf(1.0, nt_l / 0.007) * exp(-nt_l * (4.2 if ni == 4 else 5.6))
-						acc += (sin(TAU * f_v * nt_l) * 0.72 + sin(TAU * f_v * 2.0 * nt_l) * 0.18 + sin(TAU * f_v * 3.0 * nt_l) * 0.05) * n_env
-				s = acc * 0.20
+						var n_env: float = minf(1.0, nt_l / 0.008) * exp(-nt_l * (4.2 if ni == 4 else 5.6))
+						acc += (sin(TAU * f_v * nt_l) * 0.74 + sin(TAU * f_v * 2.0 * nt_l) * 0.16 + sin(TAU * f_v * 3.0 * nt_l) * 0.04) * n_env
+				s = acc * 0.19
 			"inauguration_chord":
-				# Warm celebratory Fmaj9 -> Cmaj9 strummed chime chord for island naming & public works inauguration!
 				var i_freqs: Array[float] = [261.63, 329.63, 392.00, 493.88, 523.25, 659.25]
 				var i_starts: Array[float] = [0.00, 0.045, 0.090, 0.135, 0.220, 0.265]
 				var i_acc: float = 0.0
@@ -400,102 +474,105 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 					var it_l: float = t - i_starts[ii]
 					if it_l >= 0.0:
 						var fi: float = i_freqs[ii]
-						var ie: float = minf(1.0, it_l / 0.008) * exp(-it_l * (3.2 if ii >= 4 else 4.6))
-						i_acc += (sin(TAU * fi * it_l) * 0.70 + sin(TAU * fi * 2.0 * it_l) * 0.20 + sin(TAU * fi * 3.0 * it_l) * 0.06) * ie
-				s = i_acc * 0.18
+						var ie: float = minf(1.0, it_l / 0.009) * exp(-it_l * (3.2 if ii >= 4 else 4.6))
+						i_acc += (sin(TAU * fi * it_l) * 0.72 + sin(TAU * fi * 2.0 * it_l) * 0.18 + sin(TAU * fi * 3.0 * it_l) * 0.05) * ie
+				s = i_acc * 0.17
 			"step_grass":
-				lp = lp + 0.14 * (wn - lp)
-				lp2 = lp2 + 0.14 * (lp - lp2)
-				s = lp2 * sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 28.0) * 2.4
+				lp = lp + 0.11 * (wn - lp)
+				lp2 = lp2 + 0.11 * (lp - lp2)
+				s = lp2 * sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 25.0) * 2.1
 			"step_snow":
-				lp = lp + 0.22 * (wn - lp)
-				var crunch: float = lp * (0.72 + 0.28 * sin(TAU * 42.0 * t))
-				s = crunch * sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 24.0) * 0.32
+				lp = lp + 0.17 * (wn - lp)
+				lp2 = lp2 + 0.18 * (lp - lp2)
+				var crunch: float = lp2 * (0.76 + 0.24 * sin(TAU * 38.0 * t))
+				s = crunch * sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 22.0) * 1.35
 			"step_wood":
-				lp = lp + 0.10 * (wn - lp)
-				s = (sin(TAU * 175.0 * t) * exp(-t * 78.0) * 0.34 + lp * exp(-t * 95.0) * 0.14)
+				lp = lp + 0.085 * (wn - lp)
+				s = (sin(TAU * 162.0 * t) * exp(-t * 76.0) * 0.30 + lp * exp(-t * 92.0) * 0.12)
 			"step_stone":
-				lp = lp + 0.18 * (wn - lp)
-				s = (sin(TAU * 310.0 * t) * exp(-t * 96.0) * 0.24 + lp * exp(-t * 115.0) * 0.18)
+				lp = lp + 0.14 * (wn - lp)
+				s = (sin(TAU * 275.0 * t) * exp(-t * 94.0) * 0.21 + lp * exp(-t * 112.0) * 0.15)
 			"step_sand":
-				# Soft low-passed granular beach sand swish
-				lp = lp + 0.16 * (wn - lp)
-				lp2 = lp2 + 0.20 * (lp - lp2)
-				var grain: float = 0.78 + 0.22 * sin(TAU * 54.0 * t)
-				s = lp2 * grain * sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 15.0) * 2.55
+				lp = lp + 0.13 * (wn - lp)
+				lp2 = lp2 + 0.16 * (lp - lp2)
+				var grain: float = 0.80 + 0.20 * sin(TAU * 48.0 * t)
+				s = lp2 * grain * sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 14.5) * 2.25
 			"tool_whoosh":
-				# Gentle airy net / rod / tool swing whoosh
 				var u_tw: float = clampf(t / dur, 0.0, 1.0)
 				var arch_tw: float = sin(u_tw * PI)
-				var a_tw: float = lerpf(0.08, 0.28, arch_tw)
+				var a_tw: float = lerpf(0.07, 0.24, arch_tw)
 				lp = lp + a_tw * (wn - lp)
 				lp2 = lp2 + (a_tw * 0.85) * (lp - lp2)
-				var f_tw: float = lerpf(190.0, 420.0, u_tw)
+				var f_tw: float = lerpf(185.0, 390.0, u_tw)
 				ph += TAU * f_tw * inv_sr
 				var env_tw: float = pow(arch_tw, 1.35) * exp(-t * 4.5)
-				s = (lp2 * 2.65 + sin(ph) * 0.09) * env_tw * 0.42
+				s = (lp2 * 2.45 + sin(ph) * 0.08) * env_tw * 0.40
 			"reel_splash":
-				lp = lp + 0.19 * (wn - lp)
-				lp2 = lp2 + 0.19 * (lp - lp2)
-				var u_rs: float = clampf(t / dur, 0.0, 1.0)
-				var f_rs: float = 340.0 + 460.0 * sin(u_rs * PI * 0.65)
-				ph += TAU * f_rs * inv_sr
-				s = (lp2 * 2.8 + sin(ph) * 0.18) * sin(u_rs * PI) * exp(-t * 7.5) * 0.40
-			"fish_nibble":
-				# Soft, unmistakable ACNH gentle "bloop / don" bobber tap
-				var u_fn: float = clampf(t / dur, 0.0, 1.0)
-				var f_fn: float = lerpf(270.0, 440.0, u_fn * u_fn)
-				ph += TAU * f_fn * inv_sr
-				s = sin(ph) * sin(u_fn * PI) * exp(-t * 24.0) * 0.34
-			"fish_bite":
-				# Distinct heavy submerged "KER-PLUNK!" splash so players can fish purely by ear!
-				lp = lp + 0.24 * (wn - lp)
-				lp2 = lp2 + 0.24 * (lp - lp2)
-				var u_fb: float = clampf(t / dur, 0.0, 1.0)
-				var f_drop: float = lerpf(520.0, 155.0, minf(1.0, t / 0.095))
-				ph += TAU * f_drop * inv_sr
-				var plunk: float = sin(ph) * exp(-t * 16.0) * 0.46
-				var splash_env: float = exp(-pow((t - 0.055) / 0.068, 2.0))
-				s = plunk + lp2 * splash_env * 2.15 * 0.38
-			"campfire_crackle":
-				lp = lp + 0.26 * (wn - lp)
-				var pop_env: float = exp(-pow((t - 0.018) / 0.012, 2.0)) + 0.55 * exp(-pow((t - 0.058) / 0.010, 2.0))
-				s = (lp * 0.65 + sin(TAU * 620.0 * t) * exp(-t * 90.0) * 0.14) * pop_env * 0.32
-			"door_step":
 				lp = lp + 0.16 * (wn - lp)
-				s = (sin(TAU * 165.0 * t) * exp(-t * 62.0) * 0.36 + lp * exp(-t * 105.0) * 0.14)
+				lp2 = lp2 + 0.16 * (lp - lp2)
+				var u_rs: float = clampf(t / dur, 0.0, 1.0)
+				var f_rs: float = 320.0 + 420.0 * sin(u_rs * PI * 0.65)
+				ph += TAU * f_rs * inv_sr
+				s = (lp2 * 2.5 + sin(ph) * 0.16) * sin(u_rs * PI) * exp(-t * 7.5) * 0.38
+			"fish_nibble":
+				var u_fn: float = clampf(t / dur, 0.0, 1.0)
+				var f_fn: float = lerpf(265.0, 425.0, u_fn * u_fn)
+				ph += TAU * f_fn * inv_sr
+				s = sin(ph) * sin(u_fn * PI) * exp(-t * 24.0) * 0.33
+			"fish_bite":
+				lp = lp + 0.22 * (wn - lp)
+				lp2 = lp2 + 0.22 * (lp - lp2)
+				var f_drop: float = lerpf(500.0, 150.0, minf(1.0, t / 0.095))
+				ph += TAU * f_drop * inv_sr
+				var plunk: float = sin(ph) * exp(-t * 16.0) * 0.45
+				var splash_env: float = exp(-pow((t - 0.055) / 0.068, 2.0))
+				s = plunk + lp2 * splash_env * 2.0 * 0.36
+			"campfire_crackle":
+				# Soft warm cedar-charcoal ember micro-shift (zero sharp high-frequency snap)
+				lp = lp + 0.13 * (wn - lp)
+				lp2 = lp2 + 0.15 * (lp - lp2)
+				var pop_env: float = exp(-pow((t - 0.020) / 0.014, 2.0)) + 0.48 * exp(-pow((t - 0.058) / 0.013, 2.0))
+				s = (lp2 * 1.45 + sin(TAU * 310.0 * t) * exp(-t * 82.0) * 0.12) * pop_env * 0.26
+			"door_step":
+				lp = lp + 0.14 * (wn - lp)
+				s = (sin(TAU * 160.0 * t) * exp(-t * 62.0) * 0.34 + lp * exp(-t * 102.0) * 0.13)
 			"meteor_chime":
-				# Carbon §3.1: Gentle warm celesta double-grace note (E6 1318.5 Hz + B6 1975.5 Hz at t=0.055s)
-				var e1: float = minf(1.0, t / 0.004) * exp(-t * 4.8)
-				var m1: float = (sin(TAU * 1318.5 * t) * 0.72 + sin(TAU * 2637.0 * t) * 0.24) * e1
+				# Warm felt-celesta starlight double-grace note (A5 880 Hz -> E6 1318.5 Hz, zero 4kHz piercing harmonic)
+				var e1: float = minf(1.0, t / 0.008) * exp(-t * 5.0)
+				var m1: float = (sin(TAU * 880.0 * t) * 0.80 + sin(TAU * 1760.0 * t) * 0.14) * e1
 				var m2: float = 0.0
-				if t >= 0.055:
-					var t2: float = t - 0.055
-					var e2: float = minf(1.0, t2 / 0.004) * exp(-t2 * 5.2)
-					m2 = (sin(TAU * 1975.5 * t2) * 0.68 + sin(TAU * 3951.0 * t2) * 0.20) * e2
-				s = (m1 + m2) * 0.24
+				if t >= 0.060:
+					var t2: float = t - 0.060
+					var e2: float = minf(1.0, t2 / 0.008) * exp(-t2 * 5.4)
+					m2 = (sin(TAU * 1318.5 * t2) * 0.78 + sin(TAU * 2637.0 * t2) * 0.10) * e2
+				s = (m1 + m2) * 0.21
 			"wish_confirm":
-				# Carbon §3.2: Warm C5-E5-G5-C6 harp arpeggio
 				var w_freqs: Array[float] = [523.25, 659.25, 783.99, 1046.50]
 				var w_starts: Array[float] = [0.00, 0.075, 0.150, 0.225]
 				var w_acc: float = 0.0
 				for wi in range(w_freqs.size()):
 					var wt: float = t - w_starts[wi]
 					if wt >= 0.0:
-						var we: float = minf(1.0, wt / 0.005) * exp(-wt * 6.4)
-						w_acc += (sin(TAU * w_freqs[wi] * wt) * 0.76 + sin(TAU * w_freqs[wi] * 2.0 * wt) * 0.18) * we
-				s = w_acc * 0.22
+						var we: float = minf(1.0, wt / 0.0065) * exp(-wt * 6.4)
+						w_acc += (sin(TAU * w_freqs[wi] * wt) * 0.78 + sin(TAU * w_freqs[wi] * 2.0 * wt) * 0.14) * we
+				s = w_acc * 0.20
 			"dive_splash":
-				lp = lp + 0.16 * (wn - lp)
+				lp = lp + 0.15 * (wn - lp)
 				lp2 = lp2 + 0.14 * (lp - lp2)
-				var f_dv: float = lerpf(360.0, 115.0, minf(1.0, t / 0.14))
+				var f_dv: float = lerpf(350.0, 112.0, minf(1.0, t / 0.14))
 				ph += TAU * f_dv * inv_sr
-				s = (sin(ph) * exp(-t * 14.0) * 0.42 + lp2 * sin(clampf(t / dur, 0.0, 1.0) * PI) * 2.4 * 0.34)
+				s = (sin(ph) * exp(-t * 14.0) * 0.40 + lp2 * sin(clampf(t / dur, 0.0, 1.0) * PI) * 2.25 * 0.33)
 		buf[i] = clampf(s * atk * rel, -0.9, 0.9)
 	return _pack_pcm(buf)
 
 
-static func play_acoustic_guitar_note(freq_hz: float, dur_sec: float, is_bass_thumb: bool, ctx: Node) -> void:
+static func play_acoustic_guitar_note(
+	freq_hz: float,
+	dur_sec: float,
+	is_bass_thumb: bool,
+	ctx: Node,
+	vol_offset_db: float = 0.0
+) -> void:
 	## Procedural warm spruce-body acoustic guitar pluck for Saturday evening plaza concerts & indoor record players!
 	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
 		return
@@ -512,14 +589,14 @@ static func play_acoustic_guitar_note(freq_hz: float, dur_sec: float, is_bass_th
 		var decay := 4.4 if is_bass_thumb else 5.8
 		for i in range(n):
 			var t := float(i) * inv_sr
-			var atk := minf(1.0, t / 0.004)
-			var rel := clampf((d_clamped - t) / 0.025, 0.0, 1.0)
+			var atk := minf(1.0, t / 0.0055)
+			var rel := clampf((d_clamped - t) / 0.028, 0.0, 1.0)
 			var env := exp(-t * decay)
-			var bright_env := exp(-t * 14.5)
+			var bright_env := exp(-t * 16.0)
 			ph += TAU * f_clamped * inv_sr
-			var body := sin(ph) * 0.72 + sin(ph * 2.0) * (0.20 if is_bass_thumb else 0.28) * exp(-t * 2.2)
-			var pluck := (sin(ph * 3.0) * 0.12 + sin(ph * 4.0) * 0.06) * bright_env
-			var amp := 0.24 if is_bass_thumb else 0.28
+			var body := sin(ph) * 0.74 + sin(ph * 2.0) * (0.19 if is_bass_thumb else 0.25) * exp(-t * 2.4)
+			var pluck := (sin(ph * 3.0) * 0.09 + sin(ph * 4.0) * 0.04) * bright_env
+			var amp := 0.23 if is_bass_thumb else 0.26
 			buf[i] = clampf((body + pluck) * env * atk * rel * amp, -0.88, 0.88)
 		_wav_cache[cache_key] = _pack_pcm(buf)
 	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
@@ -528,11 +605,11 @@ static func play_acoustic_guitar_note(freq_hz: float, dur_sec: float, is_bass_th
 	pl.bus = "SFX"
 	pl.stream = _wav_cache[cache_key]
 	pl.pitch_scale = 1.0
-	pl.volume_db = -7.5 if is_bass_thumb else -6.0
+	pl.volume_db = (-8.0 if is_bass_thumb else -6.5) + vol_offset_db
 	pl.play()
 
 
-static func play_gyroid_percussion(timbre: String, hz: float, ctx: Node) -> void:
+static func play_gyroid_percussion(timbre: String, hz: float, ctx: Node, vol_offset_db: float = 0.0) -> void:
 	## M7 Procedural Musical Gyroid Ensemble Synthesizer (9 distinct warm pixel timbres).
 	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
 		return
@@ -559,42 +636,42 @@ static func play_gyroid_percussion(timbre: String, hz: float, ctx: Node) -> void
 		for i in range(n):
 			var t := float(i) * inv_sr
 			var wn := _noise_at(i + int(f0))
-			var atk := minf(1.0, t / 0.004)
-			var rel := clampf((dur - t) / 0.014, 0.0, 1.0)
+			var atk := minf(1.0, t / 0.005)
+			var rel := clampf((dur - t) / 0.016, 0.0, 1.0)
 			var s := 0.0
 			match clean_t:
 				"bubble_pop":
-					var fb := lerpf(f0 * 0.72, f0 * 1.48, clampf(t / 0.095, 0.0, 1.0))
+					var fb := lerpf(f0 * 0.72, f0 * 1.44, clampf(t / 0.095, 0.0, 1.0))
 					ph += TAU * fb * inv_sr
-					s = sin(ph) * exp(-t * 24.0) * 0.36
+					s = sin(ph) * exp(-t * 24.0) * 0.34
 				"woodblock":
-					s = (sin(TAU * f0 * t) * 0.70 + sin(TAU * f0 * 2.42 * t) * 0.28) * exp(-t * 48.0) * 0.38
+					s = (sin(TAU * f0 * t) * 0.72 + sin(TAU * f0 * 2.42 * t) * 0.24) * exp(-t * 48.0) * 0.35
 				"marimba":
-					s = (sin(TAU * f0 * t) * 0.80 + sin(TAU * f0 * 4.0 * t) * 0.16 * exp(-t * 16.0)) * exp(-t * 14.0) * 0.34
+					s = (sin(TAU * f0 * t) * 0.82 + sin(TAU * f0 * 4.0 * t) * 0.13 * exp(-t * 18.0)) * exp(-t * 14.0) * 0.32
 				"shaker":
-					lp = lp + 0.32 * (wn - lp)
-					s = (wn - lp) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.32
+					lp = lp + 0.28 * (wn - lp)
+					s = (wn - lp) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.28
 				"bass_drum":
-					var fd := lerpf(f0 * 1.55, f0 * 0.58, clampf(t / 0.12, 0.0, 1.0))
+					var fd := lerpf(f0 * 1.50, f0 * 0.58, clampf(t / 0.12, 0.0, 1.0))
 					ph += TAU * fd * inv_sr
-					s = sin(ph) * exp(-t * 14.5) * 0.44
+					s = sin(ph) * exp(-t * 14.5) * 0.42
 				"ocarina_hoot":
-					var vib := 1.0 + sin(TAU * 5.8 * t) * 0.018
+					var vib := 1.0 + sin(TAU * 5.6 * t) * 0.016
 					ph += TAU * f0 * vib * inv_sr
-					s = (sin(ph) * 0.82 + sin(ph * 2.0) * 0.10) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.30
+					s = (sin(ph) * 0.84 + sin(ph * 2.0) * 0.09) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.28
 				"brass_bell":
-					s = (sin(TAU * f0 * t) * 0.65 + sin(TAU * f0 * 2.756 * t) * 0.25 + sin(TAU * f0 * 5.4 * t) * 0.10) * exp(-t * 8.5) * 0.26
+					s = (sin(TAU * f0 * t) * 0.68 + sin(TAU * f0 * 2.756 * t) * 0.22 + sin(TAU * f0 * 5.4 * t) * 0.07) * exp(-t * 8.8) * 0.24
 				"spring_boing":
-					var fs := f0 * (1.0 + 0.34 * sin(TAU * 18.0 * t) * exp(-t * 6.0))
+					var fs := f0 * (1.0 + 0.32 * sin(TAU * 17.5 * t) * exp(-t * 6.2))
 					ph += TAU * fs * inv_sr
-					s = (sin(ph) * 0.78 + sin(ph * 2.0) * 0.18) * exp(-t * 8.0) * 0.34
+					s = (sin(ph) * 0.80 + sin(ph * 2.0) * 0.15) * exp(-t * 8.2) * 0.32
 				"siphon_coo":
 					var fc := lerpf(f0 * 0.92, f0 * 1.06, sin(clampf(t / dur, 0.0, 1.0) * PI))
 					ph += TAU * fc * inv_sr
-					lp = lp + 0.14 * (wn - lp)
-					s = (sin(ph) * 0.72 + lp * 0.30) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.30
+					lp = lp + 0.12 * (wn - lp)
+					s = (sin(ph) * 0.74 + lp * 0.26) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.28
 				_:
-					s = sin(TAU * f0 * t) * exp(-t * 20.0) * 0.30
+					s = sin(TAU * f0 * t) * exp(-t * 20.0) * 0.28
 			buf[i] = clampf(s * atk * rel, -0.88, 0.88)
 		_wav_cache[key] = _pack_pcm(buf)
 	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
@@ -603,5 +680,5 @@ static func play_gyroid_percussion(timbre: String, hz: float, ctx: Node) -> void
 	pl.bus = "SFX"
 	pl.stream = _wav_cache[key]
 	pl.pitch_scale = 1.0
-	pl.volume_db = -8.5
+	pl.volume_db = -9.0 + vol_offset_db
 	pl.play()

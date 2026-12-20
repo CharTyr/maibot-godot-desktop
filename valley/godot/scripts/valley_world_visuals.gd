@@ -1831,7 +1831,7 @@ func _tick_campfire_crackle_sfx(dt: float) -> void:
 	_campfire_crackle_cd -= dt
 	if _campfire_crackle_cd > 0.0:
 		return
-	_campfire_crackle_cd = 1.65 + fposmod(sin(_sim_t * 3.7) * 43.0, 1.55)
+	_campfire_crackle_cd = 3.6 + fposmod(sin(_sim_t * 3.7) * 43.0, 3.2)
 	var cam_t: Vector3 = game.get("cam_target_pos") if game.get("cam_target_pos") is Vector3 else Vector3.ZERO
 	for rec in scene_loader.spawned_records:
 		if not (rec is Dictionary):
@@ -1843,9 +1843,9 @@ func _tick_campfire_crackle_sfx(dt: float) -> void:
 		var n: Variant = rec.get("node", null)
 		if n is Node3D and is_instance_valid(n):
 			var dist: float = (n as Node3D).global_position.distance_to(cam_t)
-			if dist <= 12.0:
-				var atten_db: float = clampf(-4.0 - dist * 0.75, -13.0, -4.0)
-				ToyboxSfx.play("campfire_crackle", game, 0.10, atten_db)
+			if dist <= 11.5:
+				var atten_db: float = clampf(-8.5 - dist * 0.80, -17.5, -8.5)
+				ToyboxSfx.play("campfire_crackle", game, 0.09, atten_db)
 				return
 
 

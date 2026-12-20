@@ -40,13 +40,13 @@ do
   /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s "tools/${t}.gd" -- --no-resident-gateway
 done
 
-# 3. 双人主线、3D 体素与专项回归（其余 18 套，合计 33 套 isle_*_check.gd）
+# 3. 双人主线、3D 体素与专项回归（其余 19 套，合计 34 套 isle_*_check.gd）
 for t in \
   isle_household_check isle_daily_life_check isle_gathering_check isle_nintendo_autonomy_check \
   isle_seating_check isle_home_routine_check isle_resident_edges_check isle_agent_handoff_check \
   isle_voxel_wardrobe_check isle_save_system_check isle_collision_overlap_check \
   isle_pickup_interaction_anim_check isle_house_renovation_check isle_passport_booklet_check \
-  isle_boundary_streaming_check isle_ecology_check isle_tree_grounding_check
+  isle_ambient_soundscape_check isle_boundary_streaming_check isle_ecology_check isle_tree_grounding_check
 do
   /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s "tools/${t}.gd" -- --no-resident-gateway
 done
@@ -58,6 +58,7 @@ done
 # 配套非 isle 前缀专项检查
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/umbrella_check.gd
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/character_maker_check.gd
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/nature_check.gd -- --dev-scene=0
 
 # 4. 外部 AI 居民网关（默认 19780 / WebSocket 中继 19781）与 MCP 端到端
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_isle_agent.py          # 可加 --rendered 检查离屏 look

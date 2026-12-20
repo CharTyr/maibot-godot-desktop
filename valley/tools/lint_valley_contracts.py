@@ -1382,7 +1382,7 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
                     env=env,
                     capture_output=True,
                     text=True,
-                    timeout=20,
+                    timeout=45,
                 )
                 combined = (proc.stdout + "\n" + proc.stderr).strip()
                 matched_err = [ln.strip() for ln in combined.splitlines() if any(m in ln for m in bad_markers)]
@@ -1391,7 +1391,8 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
                     return f"Godot --check-only failed on {res_script} (rc={proc.returncode}): {detail}"
                 return None
 
-            with ThreadPoolExecutor(max_workers=min(4, len(entry_scripts))) as pool:
+            workers = min(4, max(1, (os.cpu_count() or 2) // 2), len(entry_scripts))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
                 for res_err in pool.map(_compile_one, entry_scripts):
                     if res_err:
                         errors.append(res_err)

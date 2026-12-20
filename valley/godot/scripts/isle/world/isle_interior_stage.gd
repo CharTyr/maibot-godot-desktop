@@ -703,18 +703,40 @@ func toggle_window_curtain(win_idx: int) -> Dictionary:
 	return {"ok": true, "win_idx": win_idx, "closed": next_closed}
 
 
-func has_open_window() -> bool:
-	if not is_active:
-		return false
-	if String(current_spec.get("style", "")) == "camp_tent":
-		return false
+func is_camp_tent() -> bool:
+	return is_active and String(current_spec.get("style", "")) == "camp_tent"
+
+
+func get_open_window_ratio() -> float:
+	if not is_active or String(current_spec.get("style", "")) == "camp_tent":
+		return 0.0
 	var wins: Array = current_spec.get("windows", []) as Array
+	var total_w := 0
+	var open_w := 0
 	for i in range(wins.size()):
 		var wd := wins[i] as Dictionary
 		var wall := String(wd.get("wall", "back")).strip_edges().to_lower()
-		if (wall in ["back", "left", "right"]) and not _is_window_closed(i):
+		if wall in ["back", "left", "right"]:
+			total_w += 1
+			if not _is_window_closed(i):
+				open_w += 1
+	if total_w <= 0:
+		return 0.0
+	return clampf(float(open_w) / float(total_w), 0.0, 1.0)
+
+
+func has_lit_hearth() -> bool:
+	if not is_active or _hearth_flames.is_empty():
+		return false
+	for rec in _hearth_flames:
+		var uid := String(rec.get("uid", ""))
+		if not uid.is_empty() and is_furniture_hearth_lit(uid):
 			return true
 	return false
+
+
+func has_open_window() -> bool:
+	return get_open_window_ratio() > 0.0
 
 
 func is_ceiling_light_on() -> bool:
@@ -1353,8 +1375,8 @@ func _tick_indoor_hearths(delta: float) -> void:
 	if any_lit and game != null and DisplayServer.get_name() != "headless":
 		_hearth_crackle_cd -= delta
 		if _hearth_crackle_cd <= 0.0:
-			_hearth_crackle_cd = randf_range(2.6, 4.4)
-			ValleyToyboxSfxScript.play("campfire_crackle", game, -9.5)
+			_hearth_crackle_cd = randf_range(4.8, 8.6)
+			ValleyToyboxSfxScript.play("campfire_crackle", game, 0.08, -11.5)
 
 
 func _teardown_interior_nodes() -> void:

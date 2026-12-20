@@ -333,8 +333,9 @@ static func play_pitched_note(host: Node, note_idx: int, duration_sec: float = 0
 	wav.stereo = false
 	wav.data = pcm
 	var p := AudioStreamPlayer.new()
+	p.bus = "SFX"
 	p.stream = wav
-	p.volume_db = -8.0
+	p.volume_db = -9.5
 	host.add_child(p)
 	p.finished.connect(p.queue_free)
 	p.play()

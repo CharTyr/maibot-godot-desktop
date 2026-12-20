@@ -1,5 +1,6 @@
 extends Node3D
-## Transient environment. U and RPC pin the current scene. No simulated state in saves.
+## Transient environment, circadian white-noise mixer & spatial soundscape director.
+## U and RPC pin the current scene. No simulated state in saves.
 const Fauna = preload("res://scripts/valley_fauna.gd")
 const WeatherModel = preload("res://scripts/valley_weather_model.gd")
 const RAIN = "summer_rain"
@@ -10,7 +11,9 @@ const PERIOD = 360.0
 const WATER_TRIM_DB := -8.0
 const LOOPS = ["canopy", "brook", "rain", "roof"]
 const CALL_COUNTS = {"songbirds": 8, "crickets": 4, "frogs": 3, "leaves": 3, "ripples": 3}
-const CALL_GAINS = {"songbirds": 0.048, "crickets": 0.042, "frogs": 0.046, "leaves": 0.048, "ripples": 0.044}
+const CALL_GAINS = {"songbirds": 0.038, "crickets": 0.034, "frogs": 0.038, "leaves": 0.036, "ripples": 0.036}
+const OWL_CALL_COUNT := 3
+const OWL_CALL_GAIN := 0.033
 const UITheme = preload("res://scripts/valley_pocket_ui_theme.gd")
 const SKY_CLEAR_FLOOR := Color(0.05, 0.04, 0.04, 1.0)
 
@@ -28,16 +31,25 @@ var audio_rng := RandomNumberGenerator.new()
 var gust := 0.0
 var gust_target := 0.0
 var gust_wait := 0.0
+
 var call_player := AudioStreamPlayer.new()
 var room_player := AudioStreamPlayer.new()
 var pink_bed_player := AudioStreamPlayer.new()
 var ocean_player := AudioStreamPlayer.new()
+var lake_lap_player := AudioStreamPlayer.new()
+var waterfall_player := AudioStreamPlayer.new()
+var hearth_player := AudioStreamPlayer.new()
 var cicada_player := AudioStreamPlayer.new()
+var _extra_streams_loaded := false
+
 var _call_fading_out := false
 var outdoor_rain_held := false
 var call_bank := {}
 var call_bags := {}
 var last_calls := {}
+var owl_bank: Array[AudioStreamOggVorbis] = []
+var owl_bag: Array = []
+var last_owl_call: AudioStreamOggVorbis = null
 var call_kind := ""
 var call_wait := 0.0
 var muted := false
@@ -54,13 +66,31 @@ var wind := 0.0
 var roof := 0.0
 var roof_hold := 0.0
 var clock := 0.0
+
 var water := PackedVector3Array()
 var falls := PackedVector3Array()
 var coast := PackedVector3Array()
+var lake_shore := PackedVector3Array()
+var perches_anchors := PackedVector3Array()
+var bank_anchors := PackedVector3Array()
+
 var timer := 0.0
 var water_gain := 0.0
+var waterfall_gain := 0.0
 var coast_gain := 0.0
+var lake_gain := 0.0
+var hearth_gain := 0.0
+var water_pan := 0.0
+var coast_pan := 0.0
+var call_pan := 0.0
+
 var _isle_is_lake := false
+var _indoor_open_window_ratio := 0.0
+var _indoor_lit_hearth := false
+var _indoor_is_tent := false
+var _study_modal_open := false
+var _outdoor_campfire_prox := 0.0
+
 var notice: Label
 var remaining := 0.0
 
@@ -84,187 +114,57 @@ var _isle_solar_h: float = 12.0
 
 func _exit_tree() -> void:
 	call_player.stop()
-	if is_instance_valid(room_player):
-		room_player.stop()
-	if is_instance_valid(pink_bed_player):
-		pink_bed_player.stop()
-	if is_instance_valid(ocean_player):
-		ocean_player.stop()
-	if is_instance_valid(cicada_player):
-		cicada_player.stop()
+	for extra_p in [room_player, pink_bed_player, ocean_player, lake_lap_player, waterfall_player, hearth_player, cicada_player]:
+		if is_instance_valid(extra_p):
+			(extra_p as AudioStreamPlayer).stop()
 	for p_v in players.values():
 		if is_instance_valid(p_v):
 			(p_v as AudioStreamPlayer).stop()
 
 
-static func _build_velvet_pink_loop(warm_brown: bool, seed_val: int) -> AudioStreamWAV:
-	## Seamless 4.0s stereo Paul-Kellet pink/brown white-noise bed with smooth loop crossfade
-	var sr: int = 22050
-	var dur: float = 4.0
-	var n: int = int(float(sr) * dur)
-	var xfade: int = int(float(sr) * 0.40)
-	var total_n: int = n + xfade
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_val
-	var ch_l := PackedFloat32Array()
-	var ch_r := PackedFloat32Array()
-	ch_l.resize(total_n)
-	ch_r.resize(total_n)
-	for ci in range(2):
-		var b0 := 0.0; var b1 := 0.0; var b2 := 0.0; var b3 := 0.0; var b4 := 0.0; var b5 := 0.0; var b6 := 0.0
-		var lp := 0.0
-		var alpha: float = 0.085 if warm_brown else 0.24
-		var buf: PackedFloat32Array = ch_l if ci == 0 else ch_r
-		for i in range(total_n):
-			var white: float = rng.randf_range(-1.0, 1.0)
-			b0 = 0.99886 * b0 + white * 0.0555179
-			b1 = 0.99332 * b1 + white * 0.0750759
-			b2 = 0.96900 * b2 + white * 0.1538520
-			b3 = 0.86650 * b3 + white * 0.3104856
-			b4 = 0.55000 * b4 + white * 0.5329522
-			b5 = -0.7616 * b5 - white * 0.0168980
-			var pink: float = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.075
-			b6 = white * 0.115926
-			lp = lp + alpha * (pink - lp)
-			buf[i] = lp * (1.25 if warm_brown else 0.95)
-	var pcm := PackedByteArray()
-	pcm.resize(n * 4)
-	for i in range(n):
-		var sl: float = ch_l[i]
-		var sr_s: float = ch_r[i]
-		if i < xfade:
-			var u: float = float(i) / float(xfade)
-			var w_in: float = sin(u * PI * 0.5)
-			var w_out: float = cos(u * PI * 0.5)
-			sl = sl * w_in + ch_l[n + i] * w_out
-			sr_s = sr_s * w_in + ch_r[n + i] * w_out
-		# Gentle stereo coherence (72% mid, 28% side) for soothing wide-headspace feel
-		var mid: float = (sl + sr_s) * 0.5
-		var side: float = (sl - sr_s) * 0.28
-		var fl: float = clampf(mid + side, -0.85, 0.85)
-		var fr: float = clampf(mid - side, -0.85, 0.85)
-		var ql: int = clampi(int(roundf(fl * 32767.0)), -32767, 32767) & 0xFFFF
-		var qr: int = clampi(int(roundf(fr * 32767.0)), -32767, 32767) & 0xFFFF
-		pcm[i * 4] = ql & 0xFF
-		pcm[i * 4 + 1] = (ql >> 8) & 0xFF
-		pcm[i * 4 + 2] = qr & 0xFF
-		pcm[i * 4 + 3] = (qr >> 8) & 0xFF
-	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = sr
-	wav.stereo = true
-	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
-	wav.loop_begin = 0
-	wav.loop_end = n
-	wav.data = pcm
-	return wav
+static func _load_looping_ogg(asset_stem: String) -> AudioStreamOggVorbis:
+	var path := "res://assets/ambience/%s.ogg" % asset_stem
+	if not ResourceLoader.exists(path):
+		return null
+	var st := load(path) as AudioStreamOggVorbis
+	if st != null:
+		st.loop = true
+	return st
 
 
-static func _build_ocean_surf_loop(seed_val: int) -> AudioStreamWAV:
-	## Seamless 6.0s stereo ocean surf wash: gentle low-passed breaking swell + silky receding foam.
-	var sr: int = 22050
-	var dur: float = 6.0
-	var n: int = int(float(sr) * dur)
-	var xfade: int = int(float(sr) * 0.50)
-	var total_n: int = n + xfade
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_val
-	var ch_l := PackedFloat32Array()
-	var ch_r := PackedFloat32Array()
-	ch_l.resize(total_n)
-	ch_r.resize(total_n)
-	for ci in range(2):
-		var b0 := 0.0; var b1 := 0.0; var b2 := 0.0
-		var lp_deep := 0.0
-		var lp_foam := 0.0
-		var buf: PackedFloat32Array = ch_l if ci == 0 else ch_r
-		var ph_off := 0.35 * float(ci)
-		for i in range(total_n):
-			var t := float(i) / float(sr)
-			var w := rng.randf_range(-1.0, 1.0)
-			b0 = 0.997 * b0 + w * 0.06
-			b1 = 0.985 * b1 + w * 0.10
-			b2 = 0.945 * b2 + w * 0.18
-			var pink := (b0 + b1 + b2 + w * 0.22) * 0.24
-			# Two overlapping wave swells per 6s cycle (loop-aligned integer frequencies 1/6 & 2/6 Hz)
-			var swell := 0.52 + 0.48 * sin(TAU * (t / dur) + ph_off)
-			var crest := pow(maxf(0.0, sin(TAU * (t / dur) - 0.55 + ph_off)), 2.2)
-			lp_deep = lp_deep + 0.045 * (pink - lp_deep)
-			lp_foam = lp_foam + (0.14 + 0.16 * crest) * (pink - lp_foam)
-			buf[i] = (lp_deep * (0.68 + 0.55 * swell) + lp_foam * (0.20 + 0.65 * crest)) * 0.95
-	var pcm := PackedByteArray()
-	pcm.resize(n * 4)
-	for i in range(n):
-		var sl: float = ch_l[i]
-		var sr_s: float = ch_r[i]
-		if i < xfade:
-			var u: float = float(i) / float(xfade)
-			var w_in: float = sin(u * PI * 0.5)
-			var w_out: float = cos(u * PI * 0.5)
-			sl = sl * w_in + ch_l[n + i] * w_out
-			sr_s = sr_s * w_in + ch_r[n + i] * w_out
-		var mid: float = (sl + sr_s) * 0.5
-		var side: float = (sl - sr_s) * 0.36
-		var fl: float = clampf(mid + side, -0.85, 0.85)
-		var fr: float = clampf(mid - side, -0.85, 0.85)
-		var ql: int = clampi(int(roundf(fl * 32767.0)), -32767, 32767) & 0xFFFF
-		var qr: int = clampi(int(roundf(fr * 32767.0)), -32767, 32767) & 0xFFFF
-		pcm[i * 4] = ql & 0xFF
-		pcm[i * 4 + 1] = (ql >> 8) & 0xFF
-		pcm[i * 4 + 2] = qr & 0xFF
-		pcm[i * 4 + 3] = (qr >> 8) & 0xFF
-	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = sr
-	wav.stereo = true
-	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
-	wav.loop_begin = 0
-	wav.loop_end = n
-	wav.data = pcm
-	return wav
-
-
-static func _build_summer_cicada_loop(seed_val: int) -> AudioStreamWAV:
-	## Seamless 4.0s gentle summer cicada shimmer (soft warm band-limited chorus, zero harsh buzz).
-	var sr: int = 22050
-	var dur: float = 4.0
-	var n: int = int(float(sr) * dur)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_val
-	var pcm := PackedByteArray()
-	pcm.resize(n * 4)
-	var lp_l := 0.0
-	var hp_l := 0.0
-	var lp_r := 0.0
-	var hp_r := 0.0
-	for i in range(n):
-		var t := float(i) / float(sr)
-		# Gentle breathing chorus wave aligned to 4s loop (0.25 Hz & 0.5 Hz) + rapid insect wing pulse (~16 Hz)
-		var env_l := (0.55 + 0.45 * sin(TAU * (t / dur))) * (0.76 + 0.24 * sin(TAU * 16.0 * t))
-		var env_r := (0.55 + 0.45 * sin(TAU * (t / dur) + 1.4)) * (0.76 + 0.24 * sin(TAU * 15.5 * t + 0.6))
-		var carrier_l := sin(TAU * 3650.0 * t) * 0.35 + sin(TAU * 4280.0 * t) * 0.28 + rng.randf_range(-0.35, 0.35)
-		var carrier_r := sin(TAU * 3820.0 * t) * 0.35 + sin(TAU * 4410.0 * t) * 0.26 + rng.randf_range(-0.35, 0.35)
-		lp_l += 0.42 * (carrier_l - lp_l)
-		hp_l += 0.18 * (lp_l - hp_l)
-		var bp_l := (lp_l - hp_l) * env_l * 0.42
-		lp_r += 0.42 * (carrier_r - lp_r)
-		hp_r += 0.18 * (lp_r - hp_r)
-		var bp_r := (lp_r - hp_r) * env_r * 0.42
-		var ql: int = clampi(int(roundf(clampf(bp_l, -0.75, 0.75) * 32767.0)), -32767, 32767) & 0xFFFF
-		var qr: int = clampi(int(roundf(clampf(bp_r, -0.75, 0.75) * 32767.0)), -32767, 32767) & 0xFFFF
-		pcm[i * 4] = ql & 0xFF
-		pcm[i * 4 + 1] = (ql >> 8) & 0xFF
-		pcm[i * 4 + 2] = qr & 0xFF
-		pcm[i * 4 + 3] = (qr >> 8) & 0xFF
-	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = sr
-	wav.stereo = true
-	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
-	wav.loop_begin = 0
-	wav.loop_end = n
-	wav.data = pcm
-	return wav
+func ensure_extra_streams_loaded() -> void:
+	## Lazily mounts the 7 prime-cycle biome/sanctuary Vorbis beds + nocturnal owl call bank.
+	## Called automatically when audio playback is active, or explicitly in headless acoustic tests.
+	if _extra_streams_loaded:
+		return
+	_extra_streams_loaded = true
+	var bed_defs: Array[Array] = [
+		[room_player, "room_tone", 0.98, 1.02],
+		[pink_bed_player, "breeze_velvet", 0.96, 1.03],
+		[ocean_player, "ocean_surf", 0.97, 1.03],
+		[lake_lap_player, "lake_lap", 0.97, 1.03],
+		[waterfall_player, "waterfall_mist", 0.97, 1.03],
+		[hearth_player, "hearth_ember", 0.96, 1.04],
+		[cicada_player, "cicadas_distant", 0.97, 1.02],
+	]
+	for bd in bed_defs:
+		var pl := bd[0] as AudioStreamPlayer
+		var stem := String(bd[1])
+		var st := _load_looping_ogg(stem)
+		if pl != null and st != null:
+			pl.stream = st
+			pl.pitch_scale = audio_rng.randf_range(float(bd[2]), float(bd[3]))
+			if playback and pl.is_inside_tree() and not pl.playing:
+				pl.play(audio_rng.randf_range(0.0, maxf(0.1, st.get_length() - 0.2)))
+	owl_bank.clear()
+	for i in range(OWL_CALL_COUNT):
+		var suffix := "" if i == 0 else ("_" + str(i + 1))
+		var owl_path := "res://assets/ambience/owl%s.ogg" % suffix
+		if ResourceLoader.exists(owl_path):
+			var ost := load(owl_path) as AudioStreamOggVorbis
+			if ost != null:
+				ost.loop = false
+				owl_bank.append(ost)
 
 
 func setup(owner_game) -> void:
@@ -285,7 +185,7 @@ func setup(owner_game) -> void:
 	for key in LOOPS:
 		var player := AudioStreamPlayer.new()
 		player.name = "Ambient_" + key
-		player.bus = "Ambience"
+		player.bus = "AmbienceWater" if key == "brook" else "Ambience"
 		var stream := load("res://assets/ambience/%s.ogg" % key) as AudioStreamOggVorbis
 		stream.loop = true
 		player.stream = stream
@@ -295,48 +195,40 @@ func setup(owner_game) -> void:
 		if playback:
 			player.pitch_scale = audio_rng.randf_range(0.97, 1.03)
 			player.play(audio_rng.randf_range(0.0, stream.get_length()))
+
 	call_player.name = "Ambient_Call"
-	call_player.bus = "Ambience"
+	call_player.bus = "AmbienceCall"
 	add_child(call_player)
 
-	# Separate soft white-noise beds (intentionally outside `players` dict so nature_check loop/canopy invariants stay intact)
-	room_player.name = "Ambient_RoomTone"
-	room_player.bus = "Ambience"
-	room_player.volume_db = -100.0
-	add_child(room_player)
+	# Separate prime-length Vorbis white-noise beds (outside `players` dict so nature_check invariants stay intact)
+	var extra_specs: Array[Array] = [
+		[room_player, "Ambient_RoomTone", "Ambience"],
+		[pink_bed_player, "Ambient_PinkBreeze", "Ambience"],
+		[ocean_player, "Ambient_OceanSurf", "AmbienceCoast"],
+		[lake_lap_player, "Ambient_LakeLap", "AmbienceCoast"],
+		[waterfall_player, "Ambient_WaterfallMist", "AmbienceWater"],
+		[hearth_player, "Ambient_HearthEmber", "Ambience"],
+		[cicada_player, "Ambient_SummerCicadas", "Ambience"],
+	]
+	for es in extra_specs:
+		var ep := es[0] as AudioStreamPlayer
+		ep.name = String(es[1])
+		ep.bus = String(es[2])
+		ep.volume_db = -100.0
+		add_child(ep)
 	if playback:
-		room_player.stream = _build_velvet_pink_loop(true, 9101)
-		room_player.play(audio_rng.randf_range(0.0, 3.8))
+		ensure_extra_streams_loaded()
 
-	pink_bed_player.name = "Ambient_PinkBreeze"
-	pink_bed_player.bus = "Ambience"
-	pink_bed_player.volume_db = -100.0
-	add_child(pink_bed_player)
-	if playback:
-		pink_bed_player.stream = _build_velvet_pink_loop(false, 9102)
-		pink_bed_player.play(audio_rng.randf_range(0.0, 3.8))
-
-	ocean_player.name = "Ambient_OceanSurf"
-	ocean_player.bus = "Ambience"
-	ocean_player.volume_db = -100.0
-	add_child(ocean_player)
-	if playback:
-		ocean_player.stream = _build_ocean_surf_loop(9103)
-		ocean_player.play(audio_rng.randf_range(0.0, 5.5))
-
-	cicada_player.name = "Ambient_SummerCicadas"
-	cicada_player.bus = "Ambience"
-	cicada_player.volume_db = -100.0
-	add_child(cicada_player)
-	if playback:
-		cicada_player.stream = _build_summer_cicada_loop(9104)
-		cicada_player.play(audio_rng.randf_range(0.0, 3.5))
 	for kind in CALL_COUNTS:
 		var clips: Array[AudioStreamOggVorbis] = []
 		for i in CALL_COUNTS[kind]:
 			var suffix := "" if i == 0 else "_" + str(i + 1)
-			clips.append(load("res://assets/ambience/%s%s.ogg" % [kind, suffix]))
+			var c_st := load("res://assets/ambience/%s%s.ogg" % [kind, suffix]) as AudioStreamOggVorbis
+			if c_st != null:
+				c_st.loop = false
+			clips.append(c_st)
 		call_bank[kind] = clips
+
 	notice = Label.new()
 	notice.position = Vector2(20, 68)
 	notice.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
@@ -377,9 +269,67 @@ func temperate() -> bool:
 	return not scene.is_indoor_scene and scene.outdoor_biome != "arid_sandstone"
 
 
+func sync_isle_indoor_acoustics(
+	p_open_window_ratio: float,
+	p_lit_hearth: bool,
+	p_is_tent: bool = false,
+	p_study_modal: bool = false
+) -> void:
+	_indoor_open_window_ratio = clampf(p_open_window_ratio, 0.0, 1.0)
+	_indoor_lit_hearth = p_lit_hearth
+	_indoor_is_tent = p_is_tent
+	_study_modal_open = p_study_modal
+	UITheme.set_ambience_acoustic_profile(
+		_is_indoor_now(),
+		_indoor_open_window_ratio,
+		_indoor_is_tent,
+		_weather_now() == SNOW,
+		_study_modal_open,
+		false
+	)
+
+
+func _poll_live_isle_acoustic_context() -> void:
+	if not _isle_climate_active or game == null:
+		_indoor_open_window_ratio = 0.0
+		_indoor_lit_hearth = false
+		_indoor_is_tent = false
+		_study_modal_open = false
+		_outdoor_campfire_prox = 0.0
+		return
+	var ik: Variant = game.get("isle_kernel")
+	if ik == null or not is_instance_valid(ik):
+		return
+	var in_st: Variant = ik.get("interior_stage")
+	if _isle_is_indoor:
+		if in_st != null and is_instance_valid(in_st) and bool(in_st.get("is_active")):
+			_indoor_open_window_ratio = float(in_st.call("get_open_window_ratio")) if in_st.has_method("get_open_window_ratio") else (1.0 if bool(in_st.call("has_open_window")) else 0.0)
+			_indoor_lit_hearth = bool(in_st.call("has_lit_hearth")) if in_st.has_method("has_lit_hearth") else false
+			_indoor_is_tent = bool(in_st.call("is_camp_tent")) if in_st.has_method("is_camp_tent") else false
+		_outdoor_campfire_prox = 0.0
+	else:
+		_indoor_open_window_ratio = 0.0
+		_indoor_lit_hearth = false
+		_indoor_is_tent = false
+		var wp_mod: Variant = ik.get("world_props")
+		if wp_mod != null and is_instance_valid(wp_mod) and wp_mod.has_method("get_nearest_lit_campfire_distance"):
+			var d_cf := float(wp_mod.call("get_nearest_lit_campfire_distance", _listener_world_pos()))
+			_outdoor_campfire_prox = 1.0 - smoothstep(2.0, 13.5, d_cf) if d_cf < 13.5 else 0.0
+		else:
+			_outdoor_campfire_prox = 0.0
+	var ui_r: Variant = ik.get("ui_root")
+	var book_open := false
+	if ui_r != null and is_instance_valid(ui_r) and ui_r.has_method("is_modal_open"):
+		for m_id in ["passport_modal", "daily_book", "critterpedia_modal", "mailbox_modal", "photo_album_modal"]:
+			if bool(ui_r.call("is_modal_open", m_id)):
+				book_open = true
+				break
+	_study_modal_open = book_open
+
+
 func apply_isle_climate(weather_id: String, season_id: String, is_indoor: bool, solar_h: float = 12.0) -> void:
-	## Direct Isle climate bridge: drives mv_climate, wind gusts, rain/roof beds, pink breeze bed,
-	## wildlife call bank, and 2D pixel fauna + fireflies without relying on legacy scene_loader paths!
+	## Direct Isle climate bridge: drives mv_climate, wind gusts, rain/roof beds, cutaway window trickle,
+	## biome shoreline/waterfall/hearth beds, wildlife call bank, and 2D pixel fauna + fireflies!
 	var clean_w := weather_id.strip_edges().to_lower()
 	if clean_w.is_empty():
 		clean_w = CLEAR
@@ -400,12 +350,23 @@ func apply_isle_climate(weather_id: String, season_id: String, is_indoor: bool, 
 
 	if (not was_active) or (is_indoor != prev_indoor):
 		_isle_is_indoor = is_indoor
-		UITheme.set_ambience_indoor_filter(is_indoor)
+		_poll_live_isle_acoustic_context()
+		UITheme.set_ambience_acoustic_profile(
+			is_indoor,
+			_indoor_open_window_ratio,
+			_indoor_is_tent,
+			clean_w == SNOW,
+			_study_modal_open,
+			not was_active
+		)
 		if is_indoor:
 			_reset_call()
 			for key in LOOPS:
 				if key != "roof" and players.has(key):
 					(players[key] as AudioStreamPlayer).volume_db = -100.0
+			for ep_in in [ocean_player, lake_lap_player, waterfall_player, cicada_player]:
+				if is_instance_valid(ep_in):
+					(ep_in as AudioStreamPlayer).volume_db = -100.0
 			var rain_src := maxf(rain, 1.0 if clean_w == RAIN else 0.0)
 			if rain_src > 0.01:
 				outdoor_rain_held = true
@@ -424,6 +385,15 @@ func apply_isle_climate(weather_id: String, season_id: String, is_indoor: bool, 
 				(players["rain"] as AudioStreamPlayer).volume_db = -100.0
 	else:
 		_isle_is_indoor = is_indoor
+		_poll_live_isle_acoustic_context()
+		UITheme.set_ambience_acoustic_profile(
+			is_indoor,
+			_indoor_open_window_ratio,
+			_indoor_is_tent,
+			clean_w == SNOW,
+			_study_modal_open,
+			false
+		)
 		if is_indoor:
 			outdoor_rain_held = (clean_w == RAIN)
 			if outdoor_rain_held:
@@ -485,17 +455,21 @@ static func _coerce_vec3_array(raw: Variant) -> PackedVector3Array:
 
 
 func sync_isle_spatial_anchors(anchors: Dictionary) -> void:
-	## Receives {blossoms, perches, bank, water, falls, buildings} from IsleWorldProps.collect_fauna_and_water_anchors()
-	## to drive proximity brook/waterfall audio, frogs/ripples call banks, building OBB avoidance, and 2D fauna/fireflies!
+	## Receives {blossoms, perches, bank, water, falls, coast, lake_shore, buildings}
+	## from IsleWorldProps.collect_fauna_and_water_anchors() to drive spatial brook, waterfall mist,
+	## ocean surf, alpine lake shore lap, directional wildlife calls, and 2D fauna/fireflies!
 	dirty = false
 	timer = 0.0
 	water = _coerce_vec3_array(anchors.get("water", PackedVector3Array()))
 	falls = _coerce_vec3_array(anchors.get("falls", PackedVector3Array()))
 	coast = _coerce_vec3_array(anchors.get("coast", PackedVector3Array()))
+	lake_shore = _coerce_vec3_array(anchors.get("lake_shore", PackedVector3Array()))
 	_isle_is_lake = bool(anchors.get("is_lake", false))
 	var blossoms := _coerce_vec3_array(anchors.get("blossoms", PackedVector3Array()))
 	var perches := _coerce_vec3_array(anchors.get("perches", PackedVector3Array()))
 	var bank := _coerce_vec3_array(anchors.get("bank", PackedVector3Array()))
+	perches_anchors = perches
+	bank_anchors = bank
 
 	var bldg_boxes: Array[Dictionary] = []
 	var raw_b: Variant = anchors.get("buildings", [])
@@ -519,7 +493,13 @@ func sync_isle_spatial_anchors(anchors: Dictionary) -> void:
 	fauna.set_environment_obstacles(nav_grid, bldg_boxes)
 	if game != null and game.get("catalog") != null:
 		fauna.set_catalog(game.get("catalog") as ValleyCatalog)
-	fauna.populate(blossoms, perches, bank, water, _isle_is_lake)
+	var fauna_water := water.duplicate()
+	if _isle_is_lake and not lake_shore.is_empty():
+		for lw in lake_shore:
+			if fauna_water.size() >= 128:
+				break
+			fauna_water.append(lw)
+	fauna.populate(blossoms, perches, bank, fauna_water, _isle_is_lake)
 
 
 func set_deterministic_model_enabled(enabled: bool) -> void:
@@ -692,6 +672,7 @@ func _process(delta: float) -> void:
 	clock = fmod(clock + dt, 4096.0)
 	advance(dt)
 	_mix(dt)
+	UITheme.tick_audio_bus_smoothing(dt)
 
 
 func advance(dt: float) -> void:
@@ -707,7 +688,6 @@ func advance(dt: float) -> void:
 			elif _isle_weather_id == SNOW:
 				wet = move_toward(wet, 0.0, dt / 12.0)
 			else:
-				# Gradual ~45s post-rain drying curve + morning dew unlocks wet ground sheen, sun glint & post-rain frog chorus!
 				var dew_floor := 0.26 if (_isle_season_id != "winter" and _isle_solar_h >= 5.5 and _isle_solar_h <= 8.25) else 0.0
 				wet = move_toward(wet, dew_floor, dt / 45.0)
 		var night_i := _night()
@@ -823,7 +803,15 @@ func advance(dt: float) -> void:
 		air = saved_r
 	RenderingServer.global_shader_parameter_set("mv_climate", Vector4(roof if scene.is_indoor_scene else saved_c, saved_u, daylight, clock))
 	var cur_rh: float = _render_hour()
-	var q_pack: int = (1 if scene.is_indoor_scene else 0) 		^ (int(round(cur_rh * 250.0)) * 31) 		^ (int(round(saved_r * 500.0)) * 997) 		^ (int(round(saved_w * 500.0)) * 8191) 		^ (int(round(saved_c * 500.0)) * 65521) 		^ (int(round(saved_u * 250.0)) * 262139) 		^ (int(round(air * 333.0)) * 1048573) 		^ scene.outdoor_biome.hash() 		^ (scene.scene_weather.hash() * 7)
+	var q_pack: int = (1 if scene.is_indoor_scene else 0) \
+		^ (int(round(cur_rh * 250.0)) * 31) \
+		^ (int(round(saved_r * 500.0)) * 997) \
+		^ (int(round(saved_w * 500.0)) * 8191) \
+		^ (int(round(saved_c * 500.0)) * 65521) \
+		^ (int(round(saved_u * 250.0)) * 262139) \
+		^ (int(round(air * 333.0)) * 1048573) \
+		^ scene.outdoor_biome.hash() \
+		^ (scene.scene_weather.hash() * 7)
 	var atmo_sig: String = str(q_pack)
 	if atmo_sig != _last_atmo_sync_sig:
 		_last_atmo_sync_sig = atmo_sig
@@ -945,7 +933,6 @@ func _sync_continuous_weather_visuals(night_w: float) -> void:
 	if game.weather_system != null:
 		game.weather_system.apply_time_of_day_tint(night_w, dusk_w)
 
-	# 1) Sync Environment.background_color continuously across solar hours & weather (with >= Color(0.05, 0.04, 0.04) floor)
 	if game.world_env != null and game.world_env.environment != null:
 		if is_in:
 			var in_bg := Color("#1B1513").lerp(Color("#191312"), dusk_w).lerp(Color("#120F12"), night_w)
@@ -964,8 +951,6 @@ func _sync_continuous_weather_visuals(night_w: float) -> void:
 	if is_in:
 		return
 
-	# 2) Drive wet specular, overcast light dimming, and daytime rain window/streetlamp warm glow
-	#    continuously from live smoothed (rain, wet, cover, wind) instead of discrete preset jumps!
 	var is_arid: bool = b_id == "arid_sandstone"
 	var overcast_w: float = clampf(maxf(cover * 0.82, rain), 0.0, 1.0)
 	var warm_glow_w: float = clampf(maxf(rain, cover * 0.65), 0.0, 1.0)
@@ -1018,7 +1003,6 @@ func _sync_continuous_weather_visuals(night_w: float) -> void:
 		game.catalog.outline_post_mat.set_shader_parameter("dusk_mix", dusk_w)
 		game.catalog.outline_post_mat.set_shader_parameter("night_mix", night_w)
 
-	# Smoothly drive pooled toon materials (overcast shade bias, foliage wind, and warm daytime rain windows)
 	if game.catalog != null:
 		var toon_day_tint := Color(1.0, 1.0, 1.0).lerp(Color(0.86, 0.92, 0.99), overcast_w)
 		var toon_dusk_tint := Color(1.04, 0.89, 0.80)
@@ -1060,7 +1044,6 @@ func _sync_continuous_weather_visuals(night_w: float) -> void:
 				mat.set_shader_parameter("time_of_day_shade_bias", toon_cur_bias)
 				mat.set_shader_parameter("night_tint", toon_cur_tint)
 
-	# Smoothly drive streetlamp / lantern OmniLight3Ds from warm_glow_w without discrete pop
 	var night_mult := lerpf(lerpf(0.44 * warm_glow_w, 0.74, dusk_w), 1.0, night_w)
 	var always_mult := lerpf(lerpf(lerpf(0.62, 0.80, warm_glow_w), 0.88, dusk_w), 1.0, night_w)
 	if absf(night_mult - _last_applied_night_mult) > 0.002 or absf(always_mult - _last_applied_always_mult) > 0.002:
@@ -1087,55 +1070,179 @@ func _night() -> float:
 	return maxf(1.0 - smoothstep(5.05, 6.65, h), smoothstep(18.25, 20.10, h))
 
 
+func _camera_right_xz() -> Vector2:
+	if game != null:
+		var cam: Variant = game.get("pixel_cam")
+		if cam is Camera3D and is_instance_valid(cam):
+			var rx := (cam as Camera3D).global_basis.x
+			var v := Vector2(rx.x, rx.z)
+			if v.length_squared() > 0.001:
+				return v.normalized()
+		var yaw_v: Variant = game.get("cam_yaw_deg")
+		if yaw_v is float or yaw_v is int:
+			var rad := deg_to_rad(float(yaw_v))
+			return Vector2(cos(rad), -sin(rad))
+	return Vector2.RIGHT
+
+
+func _compute_anchor_pan(points: PackedVector3Array, max_dist_m: float, max_pan: float) -> float:
+	if points.is_empty():
+		return 0.0
+	var listener := _listener_world_pos()
+	var right_xz := _camera_right_xz()
+	var max_d2 := max_dist_m * max_dist_m
+	var sum_lat := 0.0
+	var sum_w := 0.0
+	for p in points:
+		var dx := p.x - listener.x
+		var dz := p.z - listener.z
+		var d2 := dx * dx + dz * dz
+		if d2 > max_d2:
+			continue
+		var w := 1.0 / (2.2 + d2)
+		var lat := (dx * right_xz.x + dz * right_xz.y) / maxf(3.0, sqrt(d2) + 1.5)
+		sum_lat += lat * w
+		sum_w += w
+	if sum_w <= 0.00001:
+		return 0.0
+	return clampf((sum_lat / sum_w) * max_pan * 1.45, -max_pan, max_pan)
+
+
+func _pick_call_spatial_pan(kind: String) -> float:
+	var src_pts := perches_anchors
+	if kind in ["frogs", "ripples"]:
+		if not bank_anchors.is_empty():
+			src_pts = bank_anchors
+		elif not water.is_empty():
+			src_pts = water
+		elif not lake_shore.is_empty():
+			src_pts = lake_shore
+	if src_pts.is_empty():
+		return clampf(audio_rng.randf_range(-0.22, 0.22), -0.26, 0.26)
+	var listener := _listener_world_pos()
+	var right_xz := _camera_right_xz()
+	# Pick a random nearby habitat anchor within 28m for organic directional variety
+	var nearby: Array[Vector3] = []
+	for pt in src_pts:
+		if pt.distance_squared_to(listener) <= 784.0:
+			nearby.append(pt)
+	var chosen: Vector3 = nearby[audio_rng.randi_range(0, nearby.size() - 1)] if not nearby.is_empty() else src_pts[audio_rng.randi_range(0, src_pts.size() - 1)]
+	var dx := chosen.x - listener.x
+	var dz := chosen.z - listener.z
+	var dist := maxf(3.5, sqrt(dx * dx + dz * dz))
+	var lat := (dx * right_xz.x + dz * right_xz.y) / dist
+	return clampf(lat * 0.26, -0.26, 0.26)
+
+
 func _mix(dt: float) -> void:
 	timer -= dt
 	if timer <= 0.0:
 		timer = 0.24
+		_poll_live_isle_acoustic_context()
 		var water_mult := 0.44 if _isle_is_lake else 0.36
+		# Keep water_gain formula strictly compatible with nature_check.gd (-8.0 dB trim invariant)
 		water_gain = db_to_linear(WATER_TRIM_DB) * maxf(_proximity(water) * water_mult, _proximity(falls) * 0.67)
-		coast_gain = 0.0 if _isle_is_lake else (db_to_linear(-7.0) * _proximity_range(coast, 4.0, 26.0))
+		waterfall_gain = db_to_linear(-9.5) * _proximity_range(falls, 2.5, 18.0) * 0.62 if _isle_climate_active else 0.0
+		coast_gain = 0.0 if _isle_is_lake else (db_to_linear(-6.5) * _proximity_range(coast, 3.5, 28.0))
+		lake_gain = (db_to_linear(-7.5) * _proximity_range(lake_shore, 3.0, 24.0)) if _isle_is_lake else 0.0
+
+		var w_pan_pts := falls if (not falls.is_empty() and _proximity(falls) > _proximity(water)) else water
+		water_pan = _compute_anchor_pan(w_pan_pts, 18.0, 0.22)
+		var c_pan_pts := lake_shore if _isle_is_lake else coast
+		coast_pan = _compute_anchor_pan(c_pan_pts, 28.0, 0.24)
+		UITheme.set_ambience_spatial_pans(water_pan, coast_pan)
+		if _isle_climate_active:
+			UITheme.set_ambience_acoustic_profile(
+				_isle_is_indoor,
+				_indoor_open_window_ratio,
+				_indoor_is_tent,
+				_weather_now() == SNOW,
+				_study_modal_open,
+				false
+			)
+
 	var is_in := _is_indoor_now()
 	var w_now := _weather_now()
 	var outdoors := 0.0 if is_in else 1.0
 	var is_snow_out: bool = (not is_in) and w_now == SNOW
+
+	# Nintendo Cutaway Window Trickle: opening indoor window curtains lets a soft, hushed
+	# veil of outdoor rain, breeze, or distant shoreline drift gently into the study!
+	var win_bleed: float = (_indoor_open_window_ratio * 0.18) if (_isle_climate_active and is_in and not _indoor_is_tent) else 0.0
+	var tent_bleed: float = 0.24 if (_isle_climate_active and is_in and _indoor_is_tent) else 0.0
+	var shelter_bleed: float = maxf(win_bleed, tent_bleed)
+
 	gust_wait -= dt
 	if gust_wait <= 0.0:
-		gust_wait = audio_rng.randf_range(8.0, 20.0)
+		gust_wait = audio_rng.randf_range(9.5, 22.0)
 		gust_target = audio_rng.randf()
-	gust = lerpf(gust, gust_target, 1.0 - exp(-dt * 0.24))
-	# Tame canopy harshness and blend silky pink/brown white-noise air underneath
+	gust = lerpf(gust, gust_target, 1.0 - exp(-dt * 0.20))
+
 	var canopy_mul: float = 0.42 if is_snow_out else 1.0
-	_gain("canopy", (0.056 + gust * 0.030 + wind * 0.068) * canopy_mul * outdoors, dt)
-	_gain("brook", water_gain * outdoors, dt)
-	var eff_rain := 0.0 if (is_in or rain < 0.01) else rain * 0.19
-	var eff_roof := 0.0 if (not is_in or roof < 0.01) else roof * 0.20
-	_gain("rain", eff_rain, dt, rain < 0.01 or is_in)
+	var night_calm: float = 1.0 - 0.18 * _night()
+	var canopy_base: float = (0.048 + gust * 0.026 + wind * 0.058) * canopy_mul * night_calm
+	var canopy_target: float = canopy_base * outdoors + (0.026 + gust * 0.014) * win_bleed
+	_gain("canopy", canopy_target, dt, is_in and win_bleed <= 0.001)
+
+	var brook_target: float = water_gain * (outdoors + win_bleed * 0.85)
+	_gain("brook", brook_target, dt, is_in and win_bleed <= 0.001)
+	_gain_player(waterfall_player, waterfall_gain * (outdoors + win_bleed * 0.75), dt, is_in and win_bleed <= 0.001)
+
+	var out_rain_amt: float = rain if not is_in else (roof if outdoor_rain_held else 0.0)
+	var eff_rain := 0.0
+	if not is_in and rain >= 0.01:
+		eff_rain = rain * 0.175
+	elif is_in and win_bleed > 0.001 and out_rain_amt >= 0.01:
+		eff_rain = out_rain_amt * 0.095 * _indoor_open_window_ratio
+	var eff_roof := 0.0 if (not is_in or roof < 0.01) else roof * (0.23 if _indoor_is_tent else 0.19)
+	_gain("rain", eff_rain, dt, eff_rain <= 0.0005)
 	_gain("roof", eff_roof, dt, roof < 0.01 or not is_in)
 
-	# Warm cozy cabin room tone indoors (never -100 dB vacuum!) + silky outdoor breeze/rain/snow pink bed
-	var room_target: float = (0.044 + roof * 0.018) if is_in else 0.0
+	# Warm cozy cabin room tone indoors + silky 41s outdoor pink-brown velvet breeze cushion
+	var room_target: float = (0.040 + roof * 0.016 + (0.008 if _indoor_lit_hearth else 0.0)) if is_in else 0.0
 	_gain_player(room_player, room_target, dt, false)
+
 	var pink_target: float = 0.0
 	if not is_in:
 		if is_snow_out:
-			pink_bed_player.pitch_scale = 0.78
-			pink_target = 0.054 + gust * 0.016
+			pink_bed_player.pitch_scale = 0.82
+			pink_target = 0.050 + gust * 0.015
 		elif rain >= 0.01:
-			pink_bed_player.pitch_scale = 1.04
-			pink_target = 0.042 + rain * 0.068
+			pink_bed_player.pitch_scale = 1.02
+			pink_target = 0.040 + rain * 0.058
 		else:
-			pink_bed_player.pitch_scale = 0.94
-			pink_target = 0.038 + gust * 0.016 + wind * 0.030
-	_gain_player(pink_bed_player, pink_target, dt, is_in)
-	# Coastal surf wash (silent inland and on lake maps with zero Ground.SEA tiles!)
-	var ocean_target: float = coast_gain * (0.32 + 0.10 * sin(clock * 0.72) + wind * 0.16) * outdoors
-	_gain_player(ocean_player, ocean_target, dt, is_in)
-	# Gentle summer daytime cicada shimmer (dry warm hours 09:30–17:45 only)
+			pink_bed_player.pitch_scale = 0.96
+			pink_target = (0.034 + gust * 0.015 + wind * 0.026) * night_calm
+	elif shelter_bleed > 0.001:
+		pink_bed_player.pitch_scale = 0.90
+		pink_target = (0.022 + gust * 0.010 + out_rain_amt * 0.024) * shelter_bleed
+	_gain_player(pink_bed_player, pink_target, dt, is_in and shelter_bleed <= 0.001)
+
+	# Ocean Island 47s polyrhythmic surf wash vs Lake District 34s alpine cedar-dock water lapping
+	var surf_breath := 0.36 + 0.07 * sin(clock * 0.31) + wind * 0.15
+	var ocean_target: float = coast_gain * surf_breath * (outdoors + win_bleed * 0.80)
+	_gain_player(ocean_player, ocean_target, dt, is_in and win_bleed <= 0.001)
+
+	var lake_breath := 0.34 + 0.06 * sin(clock * 0.43 + 0.8) + wind * 0.10
+	var lake_target: float = lake_gain * lake_breath * (outdoors + win_bleed * 0.80)
+	_gain_player(lake_lap_player, lake_target, dt, is_in and win_bleed <= 0.001)
+
+	# Cozy continuous fireplace / stove / outdoor campfire ember convection warmth on Ambience bus
+	hearth_gain = 0.0
+	if is_in and _indoor_lit_hearth:
+		hearth_gain = 0.054
+	elif not is_in and _outdoor_campfire_prox > 0.001:
+		hearth_gain = 0.048 * _outdoor_campfire_prox * (1.0 - rain * 0.45)
+	_gain_player(hearth_player, hearth_gain, dt, hearth_gain <= 0.0005)
+
+	# Distant air-absorbed 33s summer afternoon woodland shimmer (whisper-gentle 09:30–17:30)
 	var cicada_h := _render_hour()
-	var cicada_w := smoothstep(9.5, 11.0, cicada_h) * (1.0 - smoothstep(16.0, 17.8, cicada_h))
-	var cicada_target: float = (0.022 * cicada_w * (1.0 - rain)) if ((not is_in) and current_season == "summer" and w_now != SNOW and rain < 0.25) else 0.0
+	var cicada_w := smoothstep(9.5, 11.2, cicada_h) * (1.0 - smoothstep(15.8, 17.6, cicada_h))
+	var cicada_target: float = (0.015 * cicada_w * (1.0 - rain)) if ((not is_in) and current_season == "summer" and w_now != SNOW and rain < 0.25) else 0.0
 	_gain_player(cicada_player, cicada_target, dt, is_in or rain >= 0.25)
+
 	_mix_calls(dt)
+
 
 func _reset_call() -> void:
 	_call_fading_out = false
@@ -1143,11 +1250,30 @@ func _reset_call() -> void:
 	call_kind = ""
 	call_wait = audio_rng.randf_range(6.5, 13.0)
 
+
+func _next_owl_phrase() -> AudioStreamOggVorbis:
+	if owl_bank.is_empty():
+		ensure_extra_streams_loaded()
+	if owl_bank.is_empty():
+		return _next_phrase("crickets")
+	if owl_bag.is_empty():
+		owl_bag = owl_bank.duplicate()
+	var index := audio_rng.randi_range(0, owl_bag.size() - 1)
+	if owl_bag[index] == last_owl_call and owl_bag.size() > 1:
+		index = (index + 1) % owl_bag.size()
+	var clip: AudioStreamOggVorbis = owl_bag.pop_at(index)
+	last_owl_call = clip
+	return clip
+
+
 func _mix_calls(dt: float) -> void:
-	# One foreground voice leaves gaps between phrases even in a busy habitat.
+	# One foreground voice leaves generous peaceful gaps between phrases.
 	var w_now := _weather_now()
-	if muted or not temperate() or w_now == "soft_snow" or rain >= 0.5:
-		if not call_kind.is_empty() or call_player.playing: _reset_call()
+	var is_in := _is_indoor_now()
+	var allow_window_calls := _isle_climate_active and is_in and _indoor_open_window_ratio >= 0.25 and roof < 0.45
+	if muted or ((not temperate()) and not allow_window_calls) or w_now == "soft_snow" or rain >= 0.5:
+		if not call_kind.is_empty() or call_player.playing:
+			_reset_call()
 		return
 	if _call_fading_out:
 		if not call_player.playing:
@@ -1163,45 +1289,94 @@ func _mix_calls(dt: float) -> void:
 			else:
 				call_player.volume_db = linear_to_db(next_lin)
 		return
+
 	var night := _night() >= 0.5
-	var bank := smoothstep(0.025, 0.14, water_gain)
-	if (call_kind == "songbirds" and night) or (call_kind in ["crickets", "frogs"] and not night) \
+	var water_presence := maxf(water_gain, lake_gain * 0.85)
+	var bank := smoothstep(0.025, 0.14, water_presence)
+	var post_rain_fresh := _isle_climate_active and wet > 0.30 and rain < 0.15
+
+	if (call_kind == "songbirds" and night) or (call_kind in ["crickets", "owl"] and not night) \
+			or (call_kind == "frogs" and not night and not post_rain_fresh) \
 			or (call_kind in ["frogs", "ripples"] and bank == 0.0):
 		if playback and call_player.playing:
 			_call_fading_out = true
 			return
 		_reset_call()
+
 	call_wait -= dt
-	if call_wait > 0.0 or call_player.playing: return
+	if call_wait > 0.0 or call_player.playing:
+		return
+
+	var cur_h: float = _render_hour()
 	var primary := "crickets" if night else "songbirds"
-	var choices := [primary, primary, primary, "leaves"]
-	if w_now == AUTUMN: choices.append("leaves")
+	var choices: Array[String] = [primary, primary, primary, "leaves"]
+	if w_now == AUTUMN or current_season == "autumn":
+		choices.append("leaves")
 	if bank > 0.0:
 		choices.append("ripples")
-		if night: choices.append("frogs")
+		if night or post_rain_fresh:
+			choices.append("frogs")
+	var deep_night := _isle_climate_active and night and (cur_h >= 21.0 or cur_h < 4.5) and rain < 0.15 and not perches_anchors.is_empty()
+	if deep_night and call_kind != "owl" and (not owl_bank.is_empty() or playback):
+		choices.append("owl")
+
 	var kind: String = choices[audio_rng.randi_range(0, choices.size() - 1)]
-	if kind == call_kind and kind != primary: kind = primary
+	if kind == call_kind and kind != primary:
+		kind = primary
 	call_kind = kind
-	call_player.stream = _next_phrase(kind)
-	call_player.pitch_scale = audio_rng.randf_range(0.92, 1.07)
-	var gain: float = CALL_GAINS[kind] * audio_rng.randf_range(0.62, 0.96) * (1.0 - rain)
-	if kind in ["frogs", "ripples"]: gain *= bank
+
+	if kind == "owl":
+		call_player.stream = _next_owl_phrase()
+		call_player.pitch_scale = audio_rng.randf_range(0.94, 1.04)
+	else:
+		call_player.stream = _next_phrase(kind)
+		var lo_p := 0.88 if (kind == "leaves" and current_season == "autumn") else 0.93
+		var hi_p := 0.99 if (kind == "leaves" and current_season == "autumn") else 1.05
+		call_player.pitch_scale = audio_rng.randf_range(lo_p, hi_p)
+
+	var base_g: float = OWL_CALL_GAIN if kind == "owl" else float(CALL_GAINS[kind])
+	var gain: float = base_g * audio_rng.randf_range(0.64, 0.94) * (1.0 - rain)
+	if kind in ["frogs", "ripples"]:
+		gain *= bank
+	if allow_window_calls:
+		gain *= 0.24 * _indoor_open_window_ratio
+	call_pan = 0.0 if allow_window_calls else _pick_call_spatial_pan(kind)
+	UITheme.set_ambience_spatial_pans(water_pan, coast_pan, call_pan)
+
 	call_player.volume_db = linear_to_db(maxf(gain, 0.00001))
-	if playback: call_player.play()
-	var cur_h: float = _render_hour()
-	var dawn: bool = cur_h >= 6.0 and cur_h < 9.0
-	call_wait = audio_rng.randf_range(9.5, 16.0) if dawn else audio_rng.randf_range(11.0, 17.6)
+	if playback:
+		call_player.play()
+
+	var dawn: bool = cur_h >= 5.8 and cur_h < 9.0
+	if allow_window_calls:
+		call_wait = audio_rng.randf_range(16.0, 26.0)
+	elif dawn or post_rain_fresh:
+		call_wait = audio_rng.randf_range(9.5, 16.0)
+	elif night:
+		call_wait = audio_rng.randf_range(12.0, 19.5) if _isle_climate_active else audio_rng.randf_range(11.0, 17.6)
+	else:
+		call_wait = audio_rng.randf_range(11.0, 17.6)
+
 
 func _listener_world_pos() -> Vector3:
+	## Tracks the off-screen companion's free-roaming camera focus (`camera_rig.locked_target_pos`)
+	## in Isle mode so panning across rivers, waterfalls, ocean beaches, lake docks, or campfires
+	## updates spatial white noise live! Falls back to player_actor when camera_rig is absent.
 	if _isle_climate_active and game != null:
 		var ik: Variant = game.get("isle_kernel")
-		if ik != null:
+		if ik != null and is_instance_valid(ik):
+			var cr: Variant = ik.get("camera_rig")
+			if cr != null and is_instance_valid(cr) and not bool(cr.get("indoor_mode")):
+				var ltp: Variant = cr.get("locked_target_pos")
+				if ltp is Vector3 and (ltp as Vector3).is_finite():
+					return ltp as Vector3
 			var pa: Variant = ik.get("player_actor")
 			if pa is Node3D and is_instance_valid(pa):
 				return (pa as Node3D).global_position
 	if game != null and game.get("cam_target_pos") is Vector3:
 		return game.cam_target_pos
 	return Vector3.ZERO
+
 
 func _proximity(points: PackedVector3Array) -> float:
 	return _proximity_range(points, 2.5, 15.0)
@@ -1233,7 +1408,7 @@ func _gain_player(track: AudioStreamPlayer, gain: float, dt: float, fast_fade: b
 		return
 	if absf(current - target) < 0.0003:
 		return
-	var speed: float = 16.0 if (muted or fast_fade) else 2.4
+	var speed: float = 16.0 if (muted or fast_fade) else 2.2
 	var value: float = lerpf(current, target, 1.0 - exp(-dt * speed))
 	if target <= 0.0001 and value < 0.0006:
 		track.volume_db = -100.0
@@ -1303,6 +1478,8 @@ func _rebuild() -> void:
 	_last_rebuilt_biome = scene.outdoor_biome if scene != null else ""
 	water.clear()
 	falls.clear()
+	coast.clear()
+	lake_shore.clear()
 	var blossoms := PackedVector3Array()
 	var perches := PackedVector3Array()
 	var bank := PackedVector3Array()
@@ -1346,7 +1523,8 @@ func _rebuild() -> void:
 								paths.append(Vector4(here.x, here.z, other.x, other.z))
 						else:
 							falls.append((here + other) * 0.5)
-	# Prefer separated lanes near the camera centre, never crossing weirs. Hide pond fish in soft_snow winter freeze.
+	perches_anchors = perches
+	bank_anchors = bank
 	if allow_pond_fish:
 		var candidates := Array(paths)
 		candidates.sort_custom(func(a, b): return Vector2(a.x, a.y).length_squared() < Vector2(b.x, b.y).length_squared())
@@ -1390,8 +1568,9 @@ func get_status_snapshot() -> Dictionary:
 			if sp.visible:
 				vis_fireflies += 1
 	var fish_lanes := 0
-	if game != null and game.terrain_grid != null and game.terrain_grid.mat_water != null:
-		var raw_lanes: Variant = game.terrain_grid.mat_water.get_shader_parameter("lane_count")
+	var tg_snap: Variant = game.get("terrain_grid") if game != null else null
+	if tg_snap != null and tg_snap.get("mat_water") != null:
+		var raw_lanes: Variant = (tg_snap.get("mat_water") as ShaderMaterial).get_shader_parameter("lane_count")
 		fish_lanes = int(raw_lanes) if raw_lanes != null else 0
 	return {
 		"ok": true,
@@ -1415,9 +1594,17 @@ func get_status_snapshot() -> Dictionary:
 		"roof_hold_s": snappedf(roof_hold, 0.01),
 		"ambience_muted": muted,
 		"water_gain": snappedf(water_gain, 0.001),
+		"waterfall_gain": snappedf(waterfall_gain, 0.001),
 		"coast_gain": snappedf(coast_gain, 0.001),
+		"lake_gain": snappedf(lake_gain, 0.001),
+		"hearth_gain": snappedf(hearth_gain, 0.001),
+		"open_window_ratio": snappedf(_indoor_open_window_ratio, 0.001),
+		"water_pan": snappedf(water_pan, 0.001),
+		"coast_pan": snappedf(coast_pan, 0.001),
+		"background_companion_mode": UITheme.is_background_companion_mode(),
 		"water_cells": water.size(),
 		"coast_cells": coast.size(),
+		"lake_shore_cells": lake_shore.size(),
 		"waterfall_cells": falls.size(),
 		"fish_lanes": fish_lanes,
 		"fauna_visible": fauna.visible if fauna != null else false,

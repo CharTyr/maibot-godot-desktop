@@ -747,7 +747,7 @@ func _at_furniture(k: Node, option: Dictionary) -> void:
 		activity = "cook"
 		remaining = 12.0
 		k.player_actor.set_activity_posture("cooking")
-		k._play_world_foley("cook_chime")
+		k._play_world_foley("cook_chime", -1.0, entry.get("world_pos", k.player_actor.current_anchor_pos) as Vector3, -3.5)
 		k.ui_root.refresh_all_views()
 		return
 	if shop and _shop_resume_rem > 0.0:
@@ -1253,7 +1253,7 @@ func feedback(k: Node, pid: String, result: Dictionary) -> void:
 		var wood: bool = result.task == "chop_tree"
 		k._sync_player_handheld_prop(Gathering.tool_slot(k, result.task))
 		k.player_actor.play_tool_action(result.task, pos)
-		k._play_world_foley("wood_tap")
+		k._play_world_foley("wood_tap", -1.0, pos, -3.5)
 		if wood:
 			k.world_props.play_tree_shake(pid)
 		else:
@@ -1357,7 +1357,7 @@ func cast_feedback(k: Node, result: Dictionary) -> void:
 	cast_time = 0
 	k._sync_player_handheld_prop()
 	k.player_actor.set_activity_posture("fishing", k.fishing.cast_bobber_pos)
-	k._play_world_foley("water_plop")
+	k._play_world_foley("water_plop", -1.0, k.fishing.cast_bobber_pos, -3.0)
 	k.ui_root.refresh_all_views()
 
 
@@ -2093,14 +2093,14 @@ func _replay_vignette_beat(k: Node, target_pos := Vector3.INF) -> void:
 			k.player_actor.play_tool_action("play_instrument", wp)
 			var ctx_i: Node = k.game if (k.game != null and k.game.is_inside_tree()) else k
 			if ctx_i.is_inside_tree() and not _vignette_item_id.is_empty():
-				ToyboxSfx.play_instrument_note(_vignette_item_id, ctx_i)
+				ToyboxSfx.play_instrument_note(_vignette_item_id, ctx_i, wp, -3.5)
 			k.player_actor.show_pixel_bubble("music", "", 2.4)
 		"jukebox":
 			k.player_actor.play_tool_action("hum_sway", wp)
 			var ctx_j: Node = k.game if (k.game != null and k.game.is_inside_tree()) else k
 			if ctx_j.is_inside_tree():
 				var tkey := "gramophone" if _vignette_item_id.find("record") >= 0 else "radio"
-				ToyboxSfx.play_instrument_note(tkey, ctx_j)
+				ToyboxSfx.play_instrument_note(tkey, ctx_j, wp, -3.5)
 			k.player_actor.show_pixel_bubble("music", "", 2.4)
 		"easel":
 			k.player_actor.play_tool_action("sketch_paint", wp)

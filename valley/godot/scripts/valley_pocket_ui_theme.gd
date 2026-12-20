@@ -1891,7 +1891,43 @@ static var sfx_muted: bool = false
 static var sfx_volume_level: String = "medium" # "off" | "soft" | "medium" | "full"
 static var ambience_volume_level: String = "medium" # "off" | "soft" | "medium" | "full"
 static var _audio_buses_ready: bool = false
+static var _ambience_eq_fx: AudioEffectEQ6 = null
 static var _ambience_lpf_fx: AudioEffectLowPassFilter = null
+static var _ambience_reverb_fx: AudioEffectReverb = null
+static var _ambience_comp_fx: AudioEffectCompressor = null
+static var _sfx_lpf_fx: AudioEffectLowPassFilter = null
+static var _sfx_comp_fx: AudioEffectCompressor = null
+static var _amb_water_panner: AudioEffectPanner = null
+static var _amb_coast_panner: AudioEffectPanner = null
+static var _amb_call_panner: AudioEffectPanner = null
+
+static var _ambience_target_cutoff_hz: float = 5800.0
+static var _ambience_target_reverb_wet: float = 0.13
+static var _target_water_pan: float = 0.0
+static var _target_coast_pan: float = 0.0
+static var _target_call_pan: float = 0.0
+static var _window_background_mode: bool = false
+static var _sfx_current_duck_db: float = 0.0
+
+
+static func _ensure_spatial_sub_bus(bus_name: String) -> AudioEffectPanner:
+	var idx: int = AudioServer.get_bus_index(bus_name)
+	if idx < 0:
+		AudioServer.add_bus()
+		idx = AudioServer.bus_count - 1
+		AudioServer.set_bus_name(idx, bus_name)
+		AudioServer.set_bus_send(idx, "Ambience")
+		var pan_fx := AudioEffectPanner.new()
+		pan_fx.pan = 0.0
+		AudioServer.add_bus_effect(idx, pan_fx)
+		return pan_fx
+	for ei in range(AudioServer.get_bus_effect_count(idx)):
+		var fx := AudioServer.get_bus_effect(idx, ei)
+		if fx is AudioEffectPanner:
+			return fx as AudioEffectPanner
+	var fallback := AudioEffectPanner.new()
+	AudioServer.add_bus_effect(idx, fallback)
+	return fallback
 
 
 static func ensure_audio_buses() -> void:
@@ -1904,19 +1940,45 @@ static func ensure_audio_buses() -> void:
 		amb_idx = AudioServer.bus_count - 1
 		AudioServer.set_bus_name(amb_idx, "Ambience")
 		AudioServer.set_bus_send(amb_idx, "Master")
+		# 1. Fletcher-Munson non-fatiguing comfort EQ: trim sub-rumble & 3.2kHz ear-canal resonance, warm 100-320Hz wood/earth body
+		var eq := AudioEffectEQ6.new()
+		eq.set_band_gain_db(0, -5.0) # 32 Hz sub-rumble cut
+		eq.set_band_gain_db(1, 0.8)  # 100 Hz warm swell/cabin body
+		eq.set_band_gain_db(2, 1.2)  # 320 Hz plush cedar/earth warmth
+		eq.set_band_gain_db(3, 0.0)  # 1000 Hz natural presence
+		eq.set_band_gain_db(4, -2.8) # 3200 Hz ear-canal fatigue dip
+		eq.set_band_gain_db(5, -3.5) # 10000 Hz silky air rolloff
+		AudioServer.add_bus_effect(amb_idx, eq)
+		_ambience_eq_fx = eq
+		# 2. Smoothly glided outdoor/cutaway-window/sealed-cabin low-pass filter
 		var lpf := AudioEffectLowPassFilter.new()
-		lpf.cutoff_hz = 7200.0
-		lpf.resonance = 0.28
+		lpf.cutoff_hz = _ambience_target_cutoff_hz
+		lpf.resonance = 0.24
 		lpf.db = AudioEffectFilter.FILTER_12DB
 		AudioServer.add_bus_effect(amb_idx, lpf)
 		_ambience_lpf_fx = lpf
+		# 3. Natural open-air / timber-room diffuse tail
 		var rev := AudioEffectReverb.new()
-		rev.room_size = 0.42
-		rev.damping = 0.82
-		rev.spread = 0.76
-		rev.dry = 0.88
-		rev.wet = 0.14
+		rev.room_size = 0.40
+		rev.damping = 0.85
+		rev.spread = 0.78
+		rev.dry = 0.89
+		rev.wet = _ambience_target_reverb_wet
 		AudioServer.add_bus_effect(amb_idx, rev)
+		_ambience_reverb_fx = rev
+		# 4. Gentle glue ceiling compressor so rain + waterfall + gusts + calls never spike
+		var comp := AudioEffectCompressor.new()
+		comp.threshold = -14.5
+		comp.ratio = 3.2
+		comp.attack_us = 20000.0
+		comp.release_ms = 340.0
+		AudioServer.add_bus_effect(amb_idx, comp)
+		_ambience_comp_fx = comp
+
+	_amb_water_panner = _ensure_spatial_sub_bus("AmbienceWater")
+	_amb_coast_panner = _ensure_spatial_sub_bus("AmbienceCoast")
+	_amb_call_panner = _ensure_spatial_sub_bus("AmbienceCall")
+
 	var sfx_idx: int = AudioServer.get_bus_index("SFX")
 	if sfx_idx < 0:
 		AudioServer.add_bus()
@@ -1924,17 +1986,118 @@ static func ensure_audio_buses() -> void:
 		AudioServer.set_bus_name(sfx_idx, "SFX")
 		AudioServer.set_bus_send(sfx_idx, "Master")
 		var s_lpf := AudioEffectLowPassFilter.new()
-		s_lpf.cutoff_hz = 5800.0
-		s_lpf.resonance = 0.25
+		s_lpf.cutoff_hz = 5400.0
+		s_lpf.resonance = 0.22
 		s_lpf.db = AudioEffectFilter.FILTER_12DB
 		AudioServer.add_bus_effect(sfx_idx, s_lpf)
+		_sfx_lpf_fx = s_lpf
+		var s_comp := AudioEffectCompressor.new()
+		s_comp.threshold = -12.0
+		s_comp.ratio = 3.8
+		s_comp.attack_us = 6000.0
+		s_comp.release_ms = 180.0
+		AudioServer.add_bus_effect(sfx_idx, s_comp)
+		_sfx_comp_fx = s_comp
 	apply_bus_volume_levels(ambience_volume_level, sfx_volume_level)
 
 
-static func set_ambience_indoor_filter(is_indoor: bool) -> void:
+static func set_ambience_acoustic_profile(
+	is_indoor: bool,
+	open_window_ratio: float = 0.0,
+	is_tent: bool = false,
+	is_snow: bool = false,
+	study_modal_open: bool = false,
+	immediate: bool = false
+) -> void:
 	ensure_audio_buses()
-	if _ambience_lpf_fx != null:
-		_ambience_lpf_fx.cutoff_hz = 2400.0 if is_indoor else 7200.0
+	var target_hz := 5800.0
+	var target_wet := 0.13
+	if is_indoor:
+		if is_tent:
+			target_hz = 2750.0
+			target_wet = 0.10
+		else:
+			target_hz = lerpf(2150.0, 3450.0, clampf(open_window_ratio, 0.0, 1.0))
+			target_wet = lerpf(0.16, 0.13, clampf(open_window_ratio, 0.0, 1.0))
+	else:
+		if is_snow:
+			target_hz = 4200.0
+			target_wet = 0.10
+		elif study_modal_open:
+			target_hz = 4500.0
+			target_wet = 0.12
+	_ambience_target_cutoff_hz = target_hz
+	_ambience_target_reverb_wet = target_wet
+	if immediate:
+		if _ambience_lpf_fx != null:
+			_ambience_lpf_fx.cutoff_hz = _ambience_target_cutoff_hz
+		if _ambience_reverb_fx != null:
+			_ambience_reverb_fx.wet = _ambience_target_reverb_wet
+
+
+static func set_ambience_indoor_filter(is_indoor: bool) -> void:
+	set_ambience_acoustic_profile(is_indoor, 0.0, false, false, false, true)
+
+
+static func set_ambience_spatial_pans(water_pan: float, coast_pan: float, call_pan: float = 99.0) -> void:
+	ensure_audio_buses()
+	_target_water_pan = clampf(water_pan, -0.22, 0.22)
+	_target_coast_pan = clampf(coast_pan, -0.24, 0.24)
+	if absf(call_pan) <= 1.0:
+		_target_call_pan = clampf(call_pan, -0.28, 0.28)
+		if _amb_call_panner != null:
+			_amb_call_panner.pan = _target_call_pan
+
+
+static func set_background_companion_mode(unfocused: bool, immediate: bool = false) -> void:
+	## When Mai Valley is placed to the side (window unfocused), keep Ambience 100% lush
+	## while gently softening & ducking foreground SFX (-7.5 dB, 2450 Hz felt LPF) so zero startles occur!
+	ensure_audio_buses()
+	_window_background_mode = unfocused
+	if immediate:
+		_sfx_current_duck_db = -7.5 if unfocused else 0.0
+		if _sfx_lpf_fx != null:
+			_sfx_lpf_fx.cutoff_hz = 2450.0 if unfocused else 5400.0
+		_sync_sfx_bus_db()
+
+
+static func is_background_companion_mode() -> bool:
+	return _window_background_mode
+
+
+static func _base_sfx_bus_db() -> float:
+	return -5.0 if sfx_volume_level == "soft" else (0.0 if sfx_volume_level == "medium" else 4.5)
+
+
+static func _sync_sfx_bus_db() -> void:
+	var sfx_idx: int = AudioServer.get_bus_index("SFX")
+	if sfx_idx >= 0:
+		var s_off: bool = (sfx_volume_level == "off") or sfx_muted
+		AudioServer.set_bus_mute(sfx_idx, s_off)
+		AudioServer.set_bus_volume_db(sfx_idx, _base_sfx_bus_db() + _sfx_current_duck_db)
+
+
+static func tick_audio_bus_smoothing(dt: float) -> void:
+	if not _audio_buses_ready:
+		return
+	var k_filt := 1.0 - exp(-dt * 4.2)
+	if _ambience_lpf_fx != null and absf(_ambience_lpf_fx.cutoff_hz - _ambience_target_cutoff_hz) > 1.5:
+		_ambience_lpf_fx.cutoff_hz = lerpf(_ambience_lpf_fx.cutoff_hz, _ambience_target_cutoff_hz, k_filt)
+	if _ambience_reverb_fx != null and absf(_ambience_reverb_fx.wet - _ambience_target_reverb_wet) > 0.001:
+		_ambience_reverb_fx.wet = lerpf(_ambience_reverb_fx.wet, _ambience_target_reverb_wet, k_filt)
+	var k_pan := 1.0 - exp(-dt * 2.4)
+	if _amb_water_panner != null and absf(_amb_water_panner.pan - _target_water_pan) > 0.001:
+		_amb_water_panner.pan = lerpf(_amb_water_panner.pan, _target_water_pan, k_pan)
+	if _amb_coast_panner != null and absf(_amb_coast_panner.pan - _target_coast_pan) > 0.001:
+		_amb_coast_panner.pan = lerpf(_amb_coast_panner.pan, _target_coast_pan, k_pan)
+	var want_sfx_hz := 2450.0 if _window_background_mode else 5400.0
+	var want_duck_db := -7.5 if _window_background_mode else 0.0
+	var k_bg := 1.0 - exp(-dt * 3.0)
+	if _sfx_lpf_fx != null and absf(_sfx_lpf_fx.cutoff_hz - want_sfx_hz) > 1.5:
+		_sfx_lpf_fx.cutoff_hz = lerpf(_sfx_lpf_fx.cutoff_hz, want_sfx_hz, k_bg)
+	if absf(_sfx_current_duck_db - want_duck_db) > 0.02:
+		_sfx_current_duck_db = lerpf(_sfx_current_duck_db, want_duck_db, k_bg)
+		_sync_sfx_bus_db()
 
 
 static func apply_bus_volume_levels(amb_level: String, sfx_level: String) -> void:
@@ -1946,12 +2109,7 @@ static func apply_bus_volume_levels(amb_level: String, sfx_level: String) -> voi
 		AudioServer.set_bus_mute(amb_idx, amb_off)
 		var amb_db: float = -4.0 if ambience_volume_level == "soft" else (1.5 if ambience_volume_level == "medium" else 6.0)
 		AudioServer.set_bus_volume_db(amb_idx, amb_db)
-	var sfx_idx: int = AudioServer.get_bus_index("SFX")
-	if sfx_idx >= 0:
-		var s_off: bool = (sfx_volume_level == "off") or sfx_muted
-		AudioServer.set_bus_mute(sfx_idx, s_off)
-		var sfx_db: float = -5.0 if sfx_volume_level == "soft" else (0.0 if sfx_volume_level == "medium" else 4.5)
-		AudioServer.set_bus_volume_db(sfx_idx, sfx_db)
+	_sync_sfx_bus_db()
 
 
 static func get_pixel_font() -> Font:

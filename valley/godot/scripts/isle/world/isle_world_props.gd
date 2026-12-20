@@ -215,6 +215,20 @@ func set_listener_world_pos(pos: Vector3) -> void:
 	_has_listener_pos = true
 
 
+func get_nearest_lit_campfire_distance(listener_pos: Vector3) -> float:
+	if _campfire_nodes.is_empty() or not listener_pos.is_finite():
+		return 999.0
+	var main_lit := (_campfire_flame == null or (is_instance_valid(_campfire_flame) and _campfire_flame.visible))
+	var best_d := 999.0
+	for cf_n in _campfire_nodes:
+		if cf_n == null or not is_instance_valid(cf_n) or not cf_n.is_inside_tree():
+			continue
+		if cf_n.name == "PlazaCampfire" and not main_lit:
+			continue
+		best_d = minf(best_d, cf_n.global_position.distance_to(listener_pos))
+	return best_d
+
+
 func _resolve_listener_pos() -> Vector3:
 	if _has_listener_pos:
 		return _listener_world_pos
@@ -3290,16 +3304,11 @@ func _process(delta: float) -> void:
 					})
 		_campfire_crackle_cd -= delta
 		if _campfire_crackle_cd <= 0.0:
-			_campfire_crackle_cd = 1.65 + fposmod(sin(_time_acc * 3.7) * 43.0, 1.55)
-			var listener := _resolve_listener_pos()
-			var best_d := 999.0
-			for cf_n in _campfire_nodes:
-				if cf_n.name == "PlazaCampfire" and not main_lit:
-					continue
-				best_d = minf(best_d, cf_n.global_position.distance_to(listener))
-			if best_d <= 12.0:
-				var atten_db := clampf(-4.0 - best_d * 0.75, -13.0, -4.0)
-				ToyboxSfxScript.play("campfire_crackle", self, 0.10, atten_db)
+			_campfire_crackle_cd = 3.6 + fposmod(sin(_time_acc * 3.7) * 43.0, 3.2)
+			var best_d := get_nearest_lit_campfire_distance(_resolve_listener_pos())
+			if best_d <= 11.5:
+				var atten_db := clampf(-8.5 - best_d * 0.80, -17.5, -8.5)
+				ToyboxSfxScript.play("campfire_crackle", self, 0.09, atten_db)
 	if not _campfire_embers.is_empty():
 		var keep_em: Array[Dictionary] = []
 		for em_d in _campfire_embers:
@@ -5890,6 +5899,7 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 	var water := PackedVector3Array()
 	var falls := PackedVector3Array()
 	var coast := PackedVector3Array()
+	var lake_shore := PackedVector3Array()
 	var buildings: Array[Dictionary] = []
 	var crowns: Array = []
 	var fish_lanes: Array = []
@@ -5897,8 +5907,8 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 	if tile_map == null:
 		return {
 			"blossoms": blossoms, "perches": perches, "bank": bank,
-			"water": water, "falls": falls, "coast": coast, "buildings": buildings,
-			"crowns": crowns, "fish_lanes": fish_lanes, "tile_map": null,
+			"water": water, "falls": falls, "coast": coast, "lake_shore": lake_shore,
+			"buildings": buildings, "crowns": crowns, "fish_lanes": fish_lanes, "tile_map": null,
 		}
 
 	var r := maxi(1, radius)
@@ -5909,19 +5919,29 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 	var center_wx := IsleTileMapScript.ORIGIN_X + (float(center_acre.x) + 0.5) * float(IsleTileMapScript.ACRE_SIZE) * IsleTileMapScript.TILE_SIZE_M
 	var center_wz := IsleTileMapScript.ORIGIN_Z + (float(center_acre.y) + 0.5) * float(IsleTileMapScript.ACRE_SIZE) * IsleTileMapScript.TILE_SIZE_M
 	var center_xz := Vector2(center_wx, center_wz)
+	var is_lake_map := tile_map.is_lake()
 
-	# 1. Scan active 3x3 cells for water, waterfalls, bank reeds, wildflower fallbacks & candidate fish lanes
+	# 1. Scan active 3x3 cells for true surf/lakeshore edges, inland water, waterfalls, bank reeds & fish lanes
 	var lane_candidates: Array[Vector4] = []
 	for cz in range(min_z, max_z + 1):
 		for cx in range(min_x, max_x + 1):
 			var g := tile_map.get_ground(cx, cz)
 			var lv := tile_map.get_height(cx, cz)
 			if g == IsleTileMapScript.Ground.SEA:
-				if tile_map.is_lake():
-					if water.size() < 96 and ((cx + cz) % 3 == 0):
-						water.append(tile_map.cell_center_world(cx, cz))
-				elif coast.size() < 48 and ((cx + cz) % 3 == 0):
-					coast.append(tile_map.cell_center_world(cx, cz))
+				var near_shore := false
+				for ds_v in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
+					var ds: Vector2i = ds_v as Vector2i
+					var sx: int = cx + ds.x
+					var sz: int = cz + ds.y
+					if tile_map.in_bounds(sx, sz) and tile_map.get_ground(sx, sz) != IsleTileMapScript.Ground.SEA:
+						near_shore = true
+						break
+				if near_shore:
+					var shore_pt := tile_map.cell_center_world(cx, cz)
+					if is_lake_map:
+						lake_shore.append(shore_pt)
+					else:
+						coast.append(shore_pt)
 			elif g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
 				var here := tile_map.cell_center_world(cx, cz)
 				water.append(here)
@@ -5978,8 +5998,9 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 			if perches.size() < 32:
 				perches.append(tp + Vector3(0.0, 4.35, 0.0))
 			var min_wd2 := 9999.0
-			for wi in range(0, water.size(), maxi(1, water.size() / 64)):
-				var wpt := water[wi]
+			var crown_water := water if not water.is_empty() else lake_shore
+			for wi in range(0, crown_water.size(), maxi(1, crown_water.size() / 64)):
+				var wpt := crown_water[wi]
 				var wd2 := Vector2(tp.x - wpt.x, tp.z - wpt.z).length_squared()
 				if wd2 < min_wd2:
 					min_wd2 = wd2
@@ -6034,7 +6055,8 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 		"water": water,
 		"falls": falls,
 		"coast": coast,
-		"is_lake": tile_map.is_lake(),
+		"lake_shore": lake_shore,
+		"is_lake": is_lake_map,
 		"buildings": buildings,
 		"crowns": crowns,
 		"fish_lanes": fish_lanes,

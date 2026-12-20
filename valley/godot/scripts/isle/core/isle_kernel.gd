@@ -8032,11 +8032,16 @@ func play_actor_interaction(
 	actor.play_tool_action(action_kind, target_pos, extra)
 
 
-func _play_world_foley(sfx_name: String, pitch_scale_override: float = -1.0) -> void:
+func _play_world_foley(
+	sfx_name: String,
+	pitch_scale_override: float = -1.0,
+	world_pos: Vector3 = Vector3.INF,
+	vol_offset_db: float = 0.0
+) -> void:
 	if game != null and game.is_inside_tree():
-		ValleyToyboxSfxScript.play(sfx_name, game, 0.03, 0.0, pitch_scale_override)
+		ValleyToyboxSfxScript.play(sfx_name, game, 0.03, vol_offset_db, pitch_scale_override, world_pos)
 	elif is_inside_tree():
-		ValleyToyboxSfxScript.play(sfx_name, self, 0.03, 0.0, pitch_scale_override)
+		ValleyToyboxSfxScript.play(sfx_name, self, 0.03, vol_offset_db, pitch_scale_override, world_pos)
 
 
 func _play_harvest_pluck_combo() -> void:
@@ -8425,6 +8430,8 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 		var applied := interior_stage.apply_furniture_hearth(fuid, enabled) if fire else interior_stage.apply_furniture_light(fuid, enabled)
 		if not applied.ok:
 			return
+		if fire:
+			_sync_isle_atmosphere(true)
 		play_actor_interaction(player_actor, "interact_touch", fent.get("world_pos", Vector3.ZERO) as Vector3)
 		_play_world_foley(("hearth_on" if fire else "lamp_on") if enabled else "lamp_off")
 		player_actor.show_pixel_bubble("sparkle" if enabled else "happy", "", 1.4)
@@ -11335,8 +11342,16 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 
 	if game != null:
 		var nat: Variant = game.get("nature")
-		if nat != null and nat.has_method("apply_isle_climate"):
-			nat.call("apply_isle_climate", w_id, s_id, is_in, eff_h)
+		if nat != null:
+			if nat.has_method("sync_isle_indoor_acoustics") and interior_stage != null:
+				nat.call(
+					"sync_isle_indoor_acoustics",
+					interior_stage.get_open_window_ratio() if is_in else 0.0,
+					interior_stage.has_lit_hearth() if is_in else false,
+					interior_stage.is_camp_tent() if is_in else false
+				)
+			if nat.has_method("apply_isle_climate"):
+				nat.call("apply_isle_climate", w_id, s_id, is_in, eff_h)
 		if prev_active or is_in:
 			if game.has_method("apply_visual_render_hour"):
 				game.call("apply_visual_render_hour", eff_h)
@@ -11509,8 +11524,9 @@ func _tick_live_atmosphere_and_shaders(delta: float) -> void:
 			terrain_chunks.push_water_ripple(pt, 0.95)
 	if terrain_chunks != null and not is_in:
 		terrain_chunks.tick_water_fx(delta)
-	if world_props != null and player_actor != null:
-		world_props.set_listener_world_pos(player_actor.current_anchor_pos)
+	if world_props != null:
+		var listen_p := camera_rig.locked_target_pos if (camera_rig != null and not is_in) else (player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO)
+		world_props.set_listener_world_pos(listen_p)
 	if game != null:
 		var ws: Variant = game.get("weather_system")
 		var pitch_d := float(game.get("cam_pitch_deg")) if game.get("cam_pitch_deg") != null else -28.5

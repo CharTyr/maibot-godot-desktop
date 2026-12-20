@@ -23,6 +23,8 @@ const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleToolRingScript = preload("res://scripts/isle/player/isle_tool_ring.gd")
 const IsleCameraRigScript = preload("res://scripts/isle/player/isle_camera_rig.gd")
 const IslePlayerControllerScript = preload("res://scripts/isle/player/isle_player_controller.gd")
+const IsleMotorScript = preload("res://scripts/isle/player/isle_motor.gd")
+const IsleHeroLifeScript = preload("res://scripts/isle/agents/isle_hero_life.gd")
 const IsleTreesScript = preload("res://scripts/isle/activities/isle_trees.gd")
 const IsleDiyScript = preload("res://scripts/isle/activities/isle_diy.gd")
 const IsleSkyGiftsScript = preload("res://scripts/isle/activities/isle_sky_gifts.gd")
@@ -3358,8 +3360,8 @@ func _on_rod_charge_released(_screen_pos: Vector2, hit: Dictionary) -> void:
 		player_actor.set_fishing_motion_phase("ended")
 
 
-func _on_pending_action_aborted(_act: Dictionary, _reason: String) -> void:
-	if ui_root == null:
+func _on_pending_action_aborted(act: Dictionary, _reason: String) -> void:
+	if ui_root == null or String(act.get("kind", "")) == "local_work":
 		return
 	ui_root.show_toast("走不过去")
 
@@ -6812,12 +6814,16 @@ func _sync_home_visiting_partner(force: bool = false) -> ValleyResidentActor:
 	var g_actor := interior_stage.spawn_indoor_npc(vid, guest_pos, face_v.normalized(), rec, disp)
 	if g_actor != null:
 		g_actor.symbol_only_reactions = true
+		g_actor.set_meta("_visit_forced", force)
+		g_actor.set_meta("_visit_departing", false)
 		g_actor.set_meta("_visit_greet_done", false)
 		g_actor.set_meta("_visit_beat_cd", 0.65)
 		g_actor.set_meta("_visit_duo_cd", 5.2)
 		g_actor.set_meta("_visit_rps_rem", 0.0)
 		g_actor.set_meta("_visit_rps_won", false)
-		g_actor.set_meta("_visit_walk_tgt", Vector3.INF)
+		g_actor.set_meta("_visit_walk_wps", [])
+		g_actor.set_meta("_visit_walk_idx", 0)
+		g_actor.set_meta("_visit_admire_iid", "")
 	return g_actor
 
 
@@ -6850,31 +6856,109 @@ func _tick_home_visiting_partner_micro_life(delta: float) -> void:
 		else:
 			partner.set_meta("_visit_rps_rem", rps_rem)
 		return
-	# Smooth indoor guest walk along walkable floor to admire Clover's furniture!
-	var walk_tgt: Vector3 = partner.get_meta("_visit_walk_tgt", Vector3.INF) as Vector3
-	if walk_tgt.is_finite():
-		var to_t := Vector2(walk_tgt.x - partner.current_anchor_pos.x, walk_tgt.z - partner.current_anchor_pos.z)
+	var cur_hr_v := int(clock.get_datetime().get("hour", 20)) if clock != null else 20
+	var visit_window_still_ok := bool(partner.get_meta("_visit_forced", false)) or ((cur_hr_v >= 20 and cur_hr_v < 22) or (cur_hr_v >= 7 and cur_hr_v < 8))
+	if not visit_window_still_ok and not bool(partner.get_meta("_visit_departing", false)):
+		partner.set_meta("_visit_departing", true)
+		if player_actor != null:
+			partner.face_towards_world_pos(player_actor.current_anchor_pos, 4.0)
+		partner.play_tool_action("fourth_wall_wave")
+		partner.show_pixel_bubble("happy", "", 2.0)
+		var exit_r: Rect2 = interior_stage.current_mask_info.get("exit_rect", Rect2())
+		var exit_pt := Vector3(exit_r.get_center().x, 0.0, exit_r.get_center().y) if exit_r.has_area() else Vector3(0.0, 0.0, 2.4)
+		var exit_cl: Vector3 = interior_stage.walk.clamp_to_nearest_walkable(exit_pt)
+		var ep_res: Dictionary = interior_stage.walk.find_path_world(partner.current_anchor_pos, exit_cl)
+		var ewps: Array = ep_res.get("waypoints", [exit_cl]) as Array if bool(ep_res.get("ok", false)) else [exit_cl]
+		partner.set_meta("_visit_walk_wps", ewps)
+		partner.set_meta("_visit_walk_idx", 1 if ewps.size() > 1 else 0)
+		return
+
+	# Smooth indoor A* waypoint guest walk along walkable floor (with tangential slide around Clover!)
+	if partner.is_tool_action_active():
+		return
+	var is_dep := bool(partner.get_meta("_visit_departing", false))
+	if is_dep:
+		var dep_s := float(partner.get_meta("_visit_depart_s", 0.0)) + delta
+		partner.set_meta("_visit_depart_s", dep_s)
+		if dep_s >= 7.5:
+			interior_stage.remove_indoor_npcs_except([])
+			if autonomy != null:
+				autonomy.sync_partner_schedule_on_boot_or_jump(vid, villagers, tile_map, world_props, clock.get_current_day_key(), cur_hr_v)
+			return
+	var walk_wps: Array = partner.get_meta("_visit_walk_wps", []) as Array
+	var walk_idx: int = int(partner.get_meta("_visit_walk_idx", 0))
+	if walk_idx < walk_wps.size():
+		var wp_t: Vector3 = walk_wps[walk_idx] as Vector3
+		var to_t := Vector2(wp_t.x - partner.current_anchor_pos.x, wp_t.z - partner.current_anchor_pos.z)
 		var d_t := to_t.length()
-		if d_t <= 0.14:
-			partner.set_meta("_visit_walk_tgt", Vector3.INF)
-			partner.apply_driven_motion(partner.current_anchor_pos, Vector2(0.0, 1.0), 0.0, 0.0)
-			var admire_p: Vector3 = partner.get_meta("_visit_admire_pos", Vector3.INF) as Vector3
-			if admire_p.is_finite():
-				partner.face_towards_world_pos(admire_p, 3.8)
-				partner.look_at_curiosity(admire_p + Vector3(0.0, 0.55, 0.0), 3.2, true)
-				partner.play_tool_action("interact_touch", admire_p)
-				partner.show_pixel_bubble("sparkle", "", 2.2)
+		var eps_t := 0.20 if (walk_idx < walk_wps.size() - 1) else (0.92 if is_dep else 0.16)
+		if d_t <= eps_t:
+			walk_idx += 1
+			partner.set_meta("_visit_walk_idx", walk_idx)
+			if walk_idx >= walk_wps.size():
+				partner.set_meta("_visit_walk_wps", [])
+				partner.apply_driven_motion(partner.current_anchor_pos, Vector2(0.0, 1.0), 0.0, 0.0)
+				if bool(partner.get_meta("_visit_departing", false)):
+					interior_stage.remove_indoor_npcs_except([])
+					if autonomy != null:
+						autonomy.sync_partner_schedule_on_boot_or_jump(vid, villagers, tile_map, world_props, clock.get_current_day_key(), cur_hr_v)
+					return
+				var admire_p: Vector3 = partner.get_meta("_visit_admire_pos", Vector3.INF) as Vector3
+				var admire_iid := String(partner.get_meta("_visit_admire_iid", ""))
+				if admire_p.is_finite():
+					partner.face_towards_world_pos(admire_p, 3.8)
+					partner.look_at_curiosity(admire_p + Vector3(0.0, 0.60, 0.0), 3.2, true)
+					var v_cls := IsleHeroLifeScript.classify_vignette_item(self, admire_iid)
+					if v_cls == "workbench":
+						partner.play_tool_action("chin_think_eureka", admire_p)
+						partner.show_pixel_bubble("lamp", "", 2.3)
+					elif v_cls == "instrument":
+						partner.play_tool_action("play_instrument", admire_p)
+						partner.show_pixel_bubble("music", "", 2.4)
+					elif v_cls == "jukebox":
+						partner.play_tool_action("hum_sway", admire_p)
+						partner.show_pixel_bubble("music", "", 2.4)
+					elif v_cls == "bookshelf_browse":
+						partner.play_tool_action("chin_think_eureka", admire_p)
+						partner.show_pixel_bubble("book", "", 2.3)
+					elif v_cls == "mirror":
+						partner.play_tool_action("admire_mirror", admire_p)
+						partner.show_pixel_bubble("sparkle", "", 2.3)
+					elif v_cls == "hearth":
+						partner.play_tool_action("warm_hands", admire_p)
+						partner.show_pixel_bubble("fire", "", 2.3)
+					else:
+						partner.play_tool_action("interact_touch", admire_p)
+						partner.show_pixel_bubble("sparkle", "", 2.2)
 		else:
 			var dir_t := to_t / d_t
-			var step_t := minf(d_t, 1.45 * delta)
-			var cand_t := partner.current_anchor_pos + Vector3(dir_t.x * step_t, 0.0, dir_t.y * step_t)
-			if interior_stage.walk.is_point_walkable(cand_t.x, cand_t.z) and (player_actor == null or cand_t.distance_to(player_actor.current_anchor_pos) >= 0.85):
-				partner.apply_driven_motion(cand_t, dir_t, step_t, 0.0)
-			else:
-				partner.set_meta("_visit_walk_tgt", Vector3.INF)
-				partner.apply_driven_motion(partner.current_anchor_pos, dir_t, 0.0, 0.0)
-		return
-	if partner.is_tool_action_active():
+			var step_t := minf(d_t, 1.48 * delta)
+			var step_vec := dir_t * step_t
+			var hero_obs: Array = [player_actor] if (player_actor != null and is_instance_valid(player_actor) and player_actor.visible) else []
+			var try_steps: Array[Vector2] = [step_vec]
+			var direct_p := partner.current_anchor_pos + Vector3(step_vec.x, 0.0, step_vec.y)
+			var blk_h := IsleMotorScript.find_blocking_actor(partner, partner.current_anchor_pos, direct_p, hero_obs, IsleMotorScript.ACTOR_SEP_INDOOR_M, IsleMotorScript.ACTOR_SEP_INDOOR_SEATED_M)
+			if blk_h != null:
+				for sl_v in IsleMotorScript.build_actor_slide_candidates(step_vec, partner.current_anchor_pos, blk_h.current_anchor_pos, -1.0):
+					try_steps.append(sl_v)
+			var moved_ok := false
+			for sv in try_steps:
+				var cand_t := partner.current_anchor_pos + Vector3(sv.x, 0.0, sv.y)
+				if not interior_stage.walk.is_point_walkable(cand_t.x, cand_t.z, IsleMotorScript.INDOOR_ACTOR_RADIUS_M):
+					continue
+				if IsleMotorScript.find_blocking_actor(partner, partner.current_anchor_pos, cand_t, hero_obs, IsleMotorScript.ACTOR_SEP_INDOOR_M, IsleMotorScript.ACTOR_SEP_INDOOR_SEATED_M) != null:
+					continue
+				partner.apply_driven_motion(cand_t, sv.normalized(), sv.length(), 0.0)
+				moved_ok = true
+				break
+			if not moved_ok:
+				if bool(partner.get_meta("_visit_departing", false)):
+					interior_stage.remove_indoor_npcs_except([])
+					if autonomy != null:
+						autonomy.sync_partner_schedule_on_boot_or_jump(vid, villagers, tile_map, world_props, clock.get_current_day_key(), cur_hr_v)
+				else:
+					partner.set_meta("_visit_walk_wps", [])
+					partner.apply_driven_motion(partner.current_anchor_pos, dir_t, 0.0, 0.0)
 		return
 	if not bool(partner.get_meta("_visit_greet_done", false)) and player_actor != null:
 		var bcd0 := float(partner.get_meta("_visit_beat_cd", 0.5)) - delta
@@ -6925,10 +7009,16 @@ func _tick_home_visiting_partner_micro_life(delta: float) -> void:
 		if fent.has("world_pos"):
 			var fwp: Vector3 = fent["world_pos"] as Vector3
 			var appr: Vector3 = interior_stage.walk.clamp_to_nearest_walkable(fwp + Vector3(0.0, 0.0, 1.05))
-			if appr.distance_to(fwp) <= 2.4 and (player_actor == null or appr.distance_to(player_actor.current_anchor_pos) >= 1.0):
-				partner.set_meta("_visit_admire_pos", fwp)
-				partner.set_meta("_visit_walk_tgt", appr)
-				return
+			if appr.distance_to(fwp) <= 2.4 and (player_actor == null or appr.distance_to(player_actor.current_anchor_pos) >= 0.95):
+				var f_path: Dictionary = interior_stage.walk.find_path_world(partner.current_anchor_pos, appr)
+				if bool(f_path.get("ok", false)):
+					var fwps: Array = f_path.get("waypoints", []) as Array
+					if not fwps.is_empty():
+						partner.set_meta("_visit_admire_pos", fwp)
+						partner.set_meta("_visit_admire_iid", String(pick_it.get("id", "")))
+						partner.set_meta("_visit_walk_wps", fwps)
+						partner.set_meta("_visit_walk_idx", 1 if fwps.size() > 1 else 0)
+						return
 	if player_actor != null and partner.current_anchor_pos.distance_to(player_actor.current_anchor_pos) <= 4.2:
 		partner.look_at_curiosity(player_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 2.8, true)
 	if randf() < 0.52:

@@ -1191,20 +1191,33 @@ func _pick_contextual_wish(cid: String, p: Dictionary, clock_hour: int, rng: Var
 	return pool[rng.randi_range(0, pool.size() - 1)]
 
 
+const OPEN_STROLL_ACTIVITIES := [
+	{"id": "stroll_plaza", "label": "正在岛上悠闲漫步", "short": "悠闲漫步", "bubble": "music"},
+	{"id": "hum_tune", "label": "正在轻轻哼唱岛歌", "short": "哼唱岛歌", "bubble": "music"},
+	{"id": "sip_tea", "label": "正在微风里散步小憩", "short": "散步小憩", "bubble": "coffee"},
+]
+
+
 func _plan_for_hour(cid: String, day_key: int, clock_hour: int, world_seed: int, tile_map: IsleTileMapScript) -> void:
 	var rng := IsleRngScript.for_stream(world_seed, "routine_%s" % cid, day_key * 24 + posmod(clock_hour, 24))
-	var act: Dictionary = ACTIVITIES[rng.randi_range(0, ACTIVITIES.size() - 1)]
+	var act: Dictionary = OPEN_STROLL_ACTIVITIES[rng.randi_range(0, OPEN_STROLL_ACTIVITIES.size() - 1)]
 	var target := Vector2i(56, 63)
 	if tile_map != null:
-		var anchor_center := tile_map.get_plaza_origin()
+		var po := tile_map.get_plaza_origin()
+		var anchor_center := po
 		var span_x := 12
 		var span_z := 10
 		if cid == "starter_uchi" and _last_villagers != null and bool(_last_villagers.get("manager_only")):
 			var cabin_c := resolve_cabin_porch_cell(_last_villagers, tile_map, null, cid)
 			if cabin_c.x >= 0:
-				anchor_center = cabin_c
-				span_x = 5
-				span_z = 5
+				if is_partner_work_hours(clock_hour):
+					anchor_center = cabin_c
+					span_x = 6
+					span_z = 5
+				else:
+					anchor_center = Vector2i(int((cabin_c.x + po.x + 3) / 2), int((cabin_c.y + po.y + 3) / 2))
+					span_x = 14
+					span_z = 12
 		for _i in range(24):
 			var tx := clampi(anchor_center.x + rng.randi_range(-span_x, span_x), 10, IsleTileMapScript.WIDTH - 12)
 			var tz := clampi(anchor_center.y + rng.randi_range(-span_z, span_z), 12, IsleTileMapScript.HEIGHT - 12)
@@ -1284,17 +1297,39 @@ func _assign_next_goal(
 			p["waypoint_timer"] = rng.randf_range(9.0, 14.0)
 			p["replan_seq"] = seq
 			return
-	# Otherwise pick a fresh reachable stroll target via IsleTileNav A*!
+	# Grounded semantic landmark goal (shoreline water-gazing/fish-watching, real flowers/crops, DIY workbench, bulletin, music, or off-duty visit near Clover!)
+	var is_partner_breather := (cid == "starter_uchi" and _last_villagers != null and bool(_last_villagers.get("manager_only")) and is_partner_work_hours(clock_hour))
+	var sem_max_r := 11.0 if is_partner_breather else 24.0
+	if rng.randf() < 0.72:
+		var sem_goal := _find_semantic_outdoor_goal(cid, actor.current_anchor_pos, tile_map, nav, db_ref, clock_hour, sem_max_r, rng)
+		if not sem_goal.is_empty():
+			p["activity"] = sem_goal["activity"]
+			p["target_cell"] = sem_goal["cell"]
+			p["goal_face_pos"] = sem_goal["face_pos"]
+			p["mode"] = "walk"
+			p["path_wps"] = sem_goal["path_wps"]
+			p["path_idx"] = 0
+			p["path_dirty"] = false
+			p["waypoint_timer"] = rng.randf_range(7.0, 12.5)
+			p["replan_seq"] = seq
+			return
+
+	# Otherwise pick a fresh reachable stroll target via IsleTileNav A* (using honest open-stroll activity labels!)
 	var po := tile_map.get_plaza_origin()
 	var roam_anchor := po
-	var roam_rx := 10
-	var roam_rz := 9
+	var roam_rx := 12
+	var roam_rz := 10
 	if cid == "starter_uchi" and _last_villagers != null and bool(_last_villagers.get("manager_only")):
 		var cabin_p := resolve_cabin_porch_cell(_last_villagers, tile_map, nav, cid)
 		if cabin_p.x >= 0:
-			roam_anchor = cabin_p
-			roam_rx = 5
-			roam_rz = 5
+			if is_partner_work_hours(clock_hour):
+				roam_anchor = cabin_p
+				roam_rx = 6
+				roam_rz = 5
+			else:
+				roam_anchor = Vector2i(int((cabin_p.x + po.x + 3) / 2), int((cabin_p.y + po.y + 3) / 2))
+				roam_rx = 14
+				roam_rz = 12
 	var acell := IsleTileMapScript.world_to_cell(actor.current_anchor_pos.x, actor.current_anchor_pos.z)
 	var chosen_cell := acell
 	var chosen_wps: Array = []
@@ -1310,13 +1345,14 @@ func _assign_next_goal(
 			chosen_cell = Vector2i(tx, tz)
 			chosen_wps = res.get("waypoints", []) as Array
 			break
-	p["activity"] = ACTIVITIES[rng.randi_range(0, ACTIVITIES.size() - 1)]
+	p["activity"] = OPEN_STROLL_ACTIVITIES[rng.randi_range(0, OPEN_STROLL_ACTIVITIES.size() - 1)]
 	p["target_cell"] = chosen_cell
+	p["goal_face_pos"] = Vector3.INF
 	p["mode"] = "walk"
 	p["path_wps"] = chosen_wps
 	p["path_idx"] = 0
 	p["path_dirty"] = false
-	p["waypoint_timer"] = rng.randf_range(4.5, 9.0)
+	p["waypoint_timer"] = rng.randf_range(5.0, 9.5)
 	p["replan_seq"] = seq
 
 
@@ -1760,11 +1796,34 @@ func tick(
 						p["waypoint_timer"] = 6.0
 				else:
 					p["mode"] = "idle"
-					p["idle_micro_cd"] = 2.0
+					p["idle_micro_cd"] = 2.4
+					var g_face: Vector3 = p.get("goal_face_pos", Vector3.INF) as Vector3
+					if g_face.is_finite():
+						actor.face_towards_world_pos(g_face, 4.5)
 					var act_inf: Dictionary = p.get("activity", {}) as Dictionary
 					var act_id_a := String(act_inf.get("id", ""))
 					if act_id_a == "water_garden":
-						actor.play_tool_action("interact_touch")
+						if g_face.is_finite():
+							actor.look_at_curiosity(g_face + Vector3(0.0, 0.25, 0.0), 3.0, true)
+						actor.play_tool_action("interact_touch", g_face)
+						actor.show_pixel_bubble("flower", "", 2.4)
+					elif act_id_a == "diy_tinker":
+						if g_face.is_finite():
+							actor.look_at_curiosity(g_face + Vector3(0.0, 0.85, 0.0), 3.0, false)
+						actor.play_tool_action("chin_think_eureka", g_face)
+						actor.show_pixel_bubble("lamp", "", 2.4)
+					elif act_id_a == "bulletin_read":
+						if g_face.is_finite():
+							actor.look_at_curiosity(g_face + Vector3(0.0, 1.05, 0.0), 3.0, false)
+						actor.play_tool_action("chin_think_eureka", g_face)
+						actor.show_pixel_bubble("question", "", 2.3)
+					elif act_id_a == "music_listen":
+						actor.play_tool_action("sync_happy_dance", g_face)
+						actor.show_pixel_bubble("music", "", 2.4)
+					elif act_id_a == "fish_bank":
+						if g_face.is_finite():
+							actor.look_at_curiosity(g_face, 3.4, false)
+						actor.show_pixel_bubble("fish", "", 2.4)
 					elif act_id_a == "campfire_warm":
 						var cf_p: Vector3 = p.get("campfire_pos", Vector3.INF) as Vector3
 						if cf_p.is_finite():
@@ -1775,6 +1834,7 @@ func tick(
 						actor.play_tool_action("hum_sway")
 					elif act_id_a == "gaze_sky":
 						actor.play_tool_action("sky_gaze_wish")
+						actor.show_pixel_bubble("star" if (clock_hour >= 19 or clock_hour < 6) else "sun", "", 2.4)
 			plans[cid] = p
 			continue
 
@@ -1949,8 +2009,132 @@ func _tick_idle_partner_micro_life(
 	elif (_last_is_raining or clock_hour >= 19 or clock_hour < 5) and irng.randf() < 0.52:
 		actor.play_tool_action("sky_gaze_wish")
 	else:
+		var g_face_i: Vector3 = p.get("goal_face_pos", Vector3.INF) as Vector3
+		if act_id == "water_garden" and g_face_i.is_finite() and irng.randf() < 0.60:
+			actor.face_towards_world_pos(g_face_i, 4.0)
+			actor.play_tool_action("interact_touch", g_face_i)
+			actor.show_pixel_bubble("flower", "", 2.1)
+			return
+		if act_id == "diy_tinker" and g_face_i.is_finite() and irng.randf() < 0.60:
+			actor.face_towards_world_pos(g_face_i, 4.0)
+			actor.play_tool_action("chin_think_eureka" if irng.randf() < 0.55 else "interact_touch", g_face_i)
+			actor.show_pixel_bubble("lamp" if irng.randf() < 0.5 else "sparkle", "", 2.1)
+			return
+		if act_id == "music_listen" and irng.randf() < 0.68:
+			actor.play_tool_action("sync_happy_dance" if irng.randf() < 0.4 else "hum_sway")
+			actor.show_pixel_bubble("music", "", 2.2)
+			return
 		var qk_p := Quirks.pick_signature_idle_quirk(temp_p, false, irng.randf())
 		actor.play_tool_action(String(qk_p.get("action", "hum_sway")))
 		var qem_p := String(qk_p.get("emote", ""))
 		if not qem_p.is_empty() and irng.randf() < 0.55:
 			actor.show_pixel_bubble(qem_p, "", 2.1)
+
+
+func _find_semantic_outdoor_goal(
+	cid: String,
+	actor_pos: Vector3,
+	tile_map: IsleTileMapScript,
+	nav: IsleTileNavScript,
+	db_ref: Variant,
+	clock_hour: int,
+	max_dist_m: float,
+	rng: Variant
+) -> Dictionary:
+	if tile_map == null or nav == null:
+		return {}
+	var acell := IsleTileMapScript.world_to_cell(actor_pos.x, actor_pos.z)
+	var max_cells := maxi(5, int(round(max_dist_m / IsleTileMapScript.TILE_SIZE_M)))
+	var pool: Array[Dictionary] = []
+
+	# 1. Off-duty social stroll toward Clover when Clover is visibly outdoors!
+	if not is_partner_work_hours(clock_hour) and _bound_player != null and is_instance_valid(_bound_player) and _bound_player.visible:
+		var d_hero := Vector2(_bound_player.current_anchor_pos.x - actor_pos.x, _bound_player.current_anchor_pos.z - actor_pos.z).length()
+		if d_hero >= 4.0 and d_hero <= max_dist_m:
+			var hc := IsleTileMapScript.world_to_cell(_bound_player.current_anchor_pos.x, _bound_player.current_anchor_pos.z)
+			for hoff in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, 1)]:
+				var h_stand: Vector2i = hc + hoff
+				if nav.is_walkable(h_stand.x, h_stand.y) and h_stand != acell:
+					pool.append({
+						"cell": h_stand,
+						"face_pos": _bound_player.current_anchor_pos,
+						"activity": {"id": "stroll_plaza", "label": "正在散步顺路看看伙伴", "short": "探望伙伴", "bubble": "heart"},
+					})
+					break
+
+	# 2. Real island placements: flowers/crops, DIY workbench, bulletin board, outdoor music/radio
+	var has_fl := false
+	var has_wb := false
+	var has_bb := false
+	var has_mu := false
+	for pv in tile_map.placements.values():
+		var pd := pv as Dictionary
+		var pk := String(pd.get("kind", ""))
+		var piid := String(pd.get("item_id", ""))
+		var pcx := int(pd.get("cx", 0))
+		var pcz := int(pd.get("cz", 0))
+		if absi(pcx - acell.x) > max_cells or absi(pcz - acell.y) > max_cells:
+			continue
+		var act_spec: Dictionary = {}
+		if not has_fl and not _last_is_raining and pk in ["flower", "crop"]:
+			act_spec = {"id": "water_garden", "label": "正在照料庭院花草", "short": "照料花草", "bubble": "flower"}
+		elif not has_wb and not _last_is_raining and pk == "furniture" and (piid == "furn_diy_workbench" or (db_ref != null and db_ref.has_method("item_has_tag") and bool(db_ref.call("item_has_tag", piid, "workbench")))):
+			act_spec = {"id": "diy_tinker", "label": "正在工作台琢磨手作", "short": "琢磨手作", "bubble": "lamp"}
+		elif not has_bb and pk == "furniture" and (piid == "furn_bulletin_board" or (db_ref != null and db_ref.has_method("item_has_tag") and bool(db_ref.call("item_has_tag", piid, "bulletin")))):
+			act_spec = {"id": "bulletin_read", "label": "正在公告栏看岛屿近况", "short": "浏览公告", "bubble": "question"}
+		elif not has_mu and pk == "furniture" and (piid in ["camp_radio", "furn_record_player"] or (db_ref != null and db_ref.has_method("item_has_tag") and bool(db_ref.call("item_has_tag", piid, "music")))):
+			act_spec = {"id": "music_listen", "label": "正在伴着音乐轻轻摇摆", "short": "听曲摇摆", "bubble": "music"}
+		if act_spec.is_empty():
+			continue
+		var pw_w := maxi(1, int(pd.get("w", 1)))
+		var pw_h := maxi(1, int(pd.get("h", 1)))
+		var fp_w := Vector3(
+			IsleTileMapScript.ORIGIN_X + (float(pcx) + float(pw_w) * 0.5) * IsleTileMapScript.TILE_SIZE_M,
+			0.0,
+			IsleTileMapScript.ORIGIN_Z + (float(pcz) + float(pw_h) * 0.5) * IsleTileMapScript.TILE_SIZE_M
+		)
+		fp_w.y = tile_map.world_surface_y(fp_w.x, fp_w.z)
+		for sc_cand in [Vector2i(pcx, pcz + pw_h), Vector2i(pcx - 1, pcz), Vector2i(pcx + pw_w, pcz), Vector2i(pcx, pcz - 1)]:
+			if sc_cand != acell and nav.is_walkable(sc_cand.x, sc_cand.y) and tile_map.get_height(sc_cand.x, sc_cand.y) == tile_map.get_height(pcx, pcz):
+				pool.append({"cell": sc_cand, "face_pos": fp_w, "activity": act_spec})
+				var aid := String(act_spec["id"])
+				if aid == "water_garden": has_fl = true
+				elif aid == "diy_tinker": has_wb = true
+				elif aid == "bulletin_read": has_bb = true
+				elif aid == "music_listen": has_mu = true
+				break
+
+	# 3. Real shoreline water-gazing / fish-watching (strictly adjacent to actual RIVER / POND / SEA!)
+	for _wi in range(16):
+		var wx := clampi(acell.x + int(rng.randi_range(-max_cells, max_cells)), 8, IsleTileMapScript.WIDTH - 9)
+		var wz := clampi(acell.y + int(rng.randi_range(-max_cells, max_cells)), 8, IsleTileMapScript.HEIGHT - 9)
+		if Vector2i(wx, wz) == acell or not nav.is_walkable(wx, wz):
+			continue
+		var water_nb := Vector2i(-1, -1)
+		for wdir: Vector2i in [Vector2i.DOWN, Vector2i.UP, Vector2i.LEFT, Vector2i.RIGHT]:
+			var nb: Vector2i = Vector2i(wx, wz) + wdir
+			if tile_map.in_bounds(nb.x, nb.y) and tile_map.get_ground(nb.x, nb.y) in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.POND, IsleTileMapScript.Ground.SEA]:
+				water_nb = nb
+				break
+		if water_nb.x >= 0:
+			var w_act: Dictionary = ACTIVITIES[1] if (int(rng.randi_range(0, 1)) == 0 and not _last_is_raining) else ACTIVITIES[5]
+			pool.append({
+				"cell": Vector2i(wx, wz),
+				"face_pos": tile_map.cell_center_world(water_nb.x, water_nb.y),
+				"activity": w_act,
+			})
+			break
+
+	if pool.is_empty():
+		return {}
+	var start_i := int(rng.randi_range(0, pool.size() - 1))
+	for off in pool.size():
+		var cand := pool[(start_i + off) % pool.size()]
+		var sw := tile_map.cell_center_world((cand["cell"] as Vector2i).x, (cand["cell"] as Vector2i).y)
+		if Vector2(sw.x - actor_pos.x, sw.z - actor_pos.z).length() > max_dist_m:
+			continue
+		var pr := nav.find_path_world(actor_pos, sw, false, false)
+		if bool(pr.get("ok", false)):
+			cand["path_wps"] = pr.get("waypoints", [])
+			return cand
+	return {}

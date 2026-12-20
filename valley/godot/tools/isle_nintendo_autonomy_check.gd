@@ -35,6 +35,7 @@ func _run() -> void:
 	await _verify_multi_room_discovery_and_hobby_vignettes()
 	_verify_two_resident_bench_duet_and_social_chemistry()
 	await _verify_tomodachi_dream_life_expansion()
+	await _verify_phase4_grounded_autonomy_optimizations()
 
 	k.queue_free()
 	await process_frame
@@ -447,3 +448,153 @@ func _verify_tomodachi_dream_life_expansion() -> void:
 
 	k.exit_interior()
 	k.clock.sim_now_utc_override = saved_u2
+
+
+func _verify_phase4_grounded_autonomy_optimizations() -> void:
+	# 1. Borrowed Fishing Rod Auto-Stow on Catch & Interrupt (preserves rain umbrella / night lantern!)
+	var water_spot := Vector2i(-1, -1)
+	var shore_spot := Vector2i(-1, -1)
+	for z in range(16, k.tile_map.HEIGHT - 16):
+		for x in range(16, k.tile_map.WIDTH - 16):
+			if k.tile_map.get_ground(x, z) in [k.tile_map.Ground.POND, k.tile_map.Ground.RIVER] and k.tile_nav.is_walkable(x, z - 1) and k.tile_map.get_height(x, z - 1) == k.tile_map.get_height(x, z):
+				water_spot = Vector2i(x, z)
+				shore_spot = Vector2i(x, z - 1)
+				break
+		if shore_spot.x >= 0:
+			break
+	check(shore_spot.x >= 0, "found walkable lake/river bank for borrowed-rod auto-stow check")
+	if shore_spot.x >= 0:
+		k.teleport_player_to_cell(shore_spot)
+		k.fishing.reset_runtime()
+		if k.pockets.count_item("tool_flimsy_rod") == 0:
+			k.pockets.add_item("tool_flimsy_rod", 1)
+		k.pockets.equip_slot(-1)
+		k._sync_player_handheld_prop()
+		check(k.pockets.equipped_slot == -1, "hands empty before autonomous fishing")
+
+		# Case A: Interrupt / end_cast stows borrowed rod cleanly back to slot -1
+		var fish_a := k.fishing.spawn_shadow_at(water_spot, k.tile_map, k.db, "north", 6, 10, false, k.session.world_seed)
+		check(not fish_a.is_empty(), "spawned shadow for autonomous interrupt stow check")
+		k.hero_life.start_cast(k, water_spot, true)
+		check(k.hero_life.angling and String(k.pockets.get_equipped_item().get("id", "")) == "tool_flimsy_rod", "autonomous cast temporarily equips borrowed rod")
+		k.hero_life.interrupt(k, false)
+		check(k.pockets.equipped_slot == -1 and k.pockets.get_equipped_item().is_empty(),
+			"autonomous cast interrupt automatically stows borrowed rod back to empty hand", k.pockets.equipped_slot)
+
+		# Case B: Successful autonomous catch ALSO stows borrowed rod back to slot -1 so night lantern works!
+		k.fishing.reset_runtime()
+		var fish_b := k.fishing.spawn_shadow_at(water_spot, k.tile_map, k.db, "north", 6, 10, false, k.session.world_seed)
+		check(not fish_b.is_empty(), "spawned shadow for autonomous catch stow check")
+		k.hero_life.player_hold = 0.0
+		k.hero_life.start_cast(k, water_spot, true)
+		for _fi in 800:
+			k.fishing.tick_cast(0.04, k.tile_map, k.session.world_seed)
+			k.hero_life.tick(k, 0.04)
+			if not k.hero_life.angling:
+				break
+		check(not k.hero_life.angling and k.pockets.equipped_slot == -1 and k.pockets.get_equipped_item().is_empty(),
+			"autonomous fish catch commits fish and automatically stows borrowed rod", [k.hero_life.angling, k.pockets.equipped_slot])
+
+	# 2. Autonomous local_work Walks Suppress Ghost Click-Ring & Spurious '走不过去' Toast
+	var pc_pos := k.player_actor.current_anchor_pos
+	k.player_controller.walk_and_interact(pc_pos + Vector3(1.5, 0.0, 0.0), pc_pos + Vector3(1.5, 0.0, 0.0), {"kind": "ground"})
+	check(k.player_controller._dest_ring_node != null and k.player_controller._dest_ring_node.visible,
+		"manual player click walk displays destination cursor ring")
+	k.player_controller.walk_and_interact(pc_pos + Vector3(1.5, 0.0, 0.0), pc_pos + Vector3(1.5, 0.0, 0.0), {"kind": "local_work"})
+	check(k.player_controller._dest_ring_node == null or not k.player_controller._dest_ring_node.visible,
+		"autonomous local_work walk hides player click destination ring")
+	k.player_controller.cancel_click_walk()
+	k.ui_root.hud.clear_toast()
+	k._on_pending_action_aborted({"kind": "local_work"}, "stuck")
+	check(k.ui_root.hud._toast_text.is_empty(), "autonomous local_work path abort never flashes spurious '走不过去' toast", k.ui_root.hud._toast_text)
+
+	# 3. Shop Routine Hours Strictly Match Partner 08:00-20:00 Cabin 1F Duty
+	var saved_u_shop := k.clock.sim_now_utc_override
+	var base_u_shop: int = k.clock.get_effective_utc_sec()
+	var dt_shop: Dictionary = k.clock.get_datetime()
+	k.hero_life.routine.last_attempt.erase("shop")
+	k.hero_life.routine.last_choice = ""
+	k.clock.sim_now_utc_override = base_u_shop + (19 - int(dt_shop.get("hour", 12))) * 3600 + 86400 * 2
+	var acts_19: Array[String] = []
+	for opt_v in k.hero_life.routine.options(k, []):
+		acts_19.append(String((opt_v as Dictionary).get("kind", "")))
+	k.clock.sim_now_utc_override = base_u_shop + (20 - int(dt_shop.get("hour", 12))) * 3600 + 86400 * 2
+	var acts_20: Array[String] = []
+	for opt_v in k.hero_life.routine.options(k, []):
+		acts_20.append(String((opt_v as Dictionary).get("kind", "")))
+	k.clock.sim_now_utc_override = base_u_shop + (7 - int(dt_shop.get("hour", 12))) * 3600 + 86400 * 2
+	var acts_07: Array[String] = []
+	for opt_v in k.hero_life.routine.options(k, []):
+		acts_07.append(String((opt_v as Dictionary).get("kind", "")))
+	k.clock.sim_now_utc_override = saved_u_shop
+	check("shop" in acts_19, "routine offers shop browse at 19:00 while Partner is on duty", acts_19)
+	check(not ("shop" in acts_20) and not ("shop" in acts_07),
+		"routine excludes shop browse at 20:00 and 07:00 when Partner is off-duty outdoors", [acts_07, acts_20])
+
+	# 4. Quiet-Time Outdoor Micro-Excursion & DIY Workbench Classification (Zero Journal / Profile Pollution!)
+	check(k.hero_life.classify_vignette_item(k, "furn_diy_workbench") == "workbench", "classify furn_diy_workbench as workbench vignette")
+	check(k.hero_life.classify_vignette_item(k, "furn_bookshelf") == "bookshelf_browse", "classify furn_bookshelf as bookshelf_browse vignette")
+	var plaza_c: Vector2i = k.tile_map.get_plaza_cabin_cell() + Vector2i(1, 5)
+	var plaza_w: Vector3 = k.tile_map.cell_center_world(plaza_c.x, plaza_c.y)
+	k.teleport_player_to_cell(plaza_c)
+	k.hero_life.interrupt(k, false)
+	k.hero_life.player_hold = 0.0
+	k.hero_life.routine.quiet = 1800.0
+	var doc_rev0 := int(k.villagers.document("clover").get("revision", 0))
+	var life_cnt0 := k.villagers.life.entries.size()
+	var started_exc := k.hero_life.try_start_outdoor_micro_excursion(k)
+	check(started_exc and k.player_controller._pending_action.get("kind", "") == "local_work",
+		"quiet-time Clover starts real-time outdoor micro-excursion toward nearby island landmark")
+	if started_exc:
+		var pend_exc: Dictionary = k.player_controller._pending_action.duplicate(true)
+		k.player_controller.cancel_click_walk()
+		k._on_pending_action_arrived(pend_exc)
+		check(k.hero_life.activity == "micro_stroll" and not k.hero_life._stroll_context.is_empty(),
+			"arrival enters non-blocking micro_stroll landmark vignette", [k.hero_life.activity, k.hero_life._stroll_context])
+		check(not k.hero_life.blocked(k), "micro_stroll stays non-blocking so urgent needs or player input preempt instantly")
+		k.hero_life.interrupt(k, true)
+		check(k.hero_life.activity.is_empty(), "player input immediately preempts micro_stroll")
+	check(int(k.villagers.document("clover").get("revision", 0)) == doc_rev0 and k.villagers.life.entries.size() == life_cnt0,
+		"quiet-time micro-excursion never mutates OC profile or spams persistent daily journal")
+	k.hero_life.player_hold = 0.0
+
+	# 5. Partner Semantic Outdoor Goal Planner & Zero Fake-Fishing/Fake-Watering Open-Ground Fallback
+	for open_act_v in k.autonomy.OPEN_STROLL_ACTIVITIES:
+		var oaid := String((open_act_v as Dictionary).get("id", ""))
+		check(oaid != "fish_bank" and oaid != "water_garden", "OPEN_STROLL_ACTIVITIES excludes fake " + oaid)
+	var sem_rng := RandomNumberGenerator.new()
+	sem_rng.seed = 20261220
+	var sem_goal: Dictionary = k.autonomy._find_semantic_outdoor_goal(
+		"starter_uchi", plaza_w + Vector3(2.0, 0.0, 2.0), k.tile_map, k.tile_nav, k.db, 20, 18.0, sem_rng
+	)
+	check(not sem_goal.is_empty() and sem_goal.has("cell") and sem_goal.has("face_pos") and sem_goal.has("activity"),
+		"Partner semantic outdoor planner resolves grounded landmark/shoreline/companion goal", sem_goal)
+	if not sem_goal.is_empty():
+		var sc: Vector2i = sem_goal["cell"] as Vector2i
+		check(k.tile_nav.is_walkable(sc.x, sc.y), "semantic outdoor goal stand cell is walkable", sc)
+
+	# 6. Visiting Partner 22:00 Curfew Goodbye Wave & Doorway Departure into Cabin 2F
+	var saved_u3 := k.clock.sim_now_utc_override
+	var dt3: Dictionary = k.clock.get_datetime()
+	k.clock.sim_now_utc_override = saved_u3 + (21 - int(dt3.get("hour", 12))) * 3600
+	check(k.enter_player_home("main").ok, "enter player home at 21:00 for curfew departure check")
+	await physics_frame
+	var curfew_guest: ValleyResidentActor = k.interior_stage._indoor_npc_actors.get("starter_uchi", null) as ValleyResidentActor
+	check(curfew_guest != null and is_instance_valid(curfew_guest), "visiting Partner present at 21:00 before curfew")
+	if curfew_guest != null:
+		curfew_guest.set_meta("_visit_forced", false)
+		curfew_guest._tick_tool_action_and_fx(4.0)
+		var dt_21: Dictionary = k.clock.get_datetime()
+		k.clock.sim_now_utc_override = k.clock.sim_now_utc_override + (22 - int(dt_21.get("hour", 21))) * 3600 + 60
+		k._tick_home_visiting_partner_micro_life(0.10)
+		check(bool(curfew_guest.get_meta("_visit_departing", false)) and curfew_guest.get_tool_action_kind() == "fourth_wall_wave",
+			"at 22:00 curfew visiting Partner waves goodbye before walking out", curfew_guest.get_tool_action_kind())
+		for _step_d in 120:
+			if not k.interior_stage._indoor_npc_actors.has("starter_uchi"):
+				break
+			curfew_guest._process(0.10)
+			k._tick_home_visiting_partner_micro_life(0.10)
+		check(not k.interior_stage._indoor_npc_actors.has("starter_uchi"),
+			"visiting Partner walks to doorway and exits living room cleanly at 22:00 curfew")
+	k.exit_interior()
+	k.clock.sim_now_utc_override = saved_u3

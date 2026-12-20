@@ -458,7 +458,10 @@ func walk_and_interact(stand_pos: Vector3, face_pos: Vector3, action: Dictionary
 		_has_pending_face = false
 		return false
 	_nav_sneaking = do_sneak
-	_show_dest_ring(ring_pos if ring_pos != Vector3.ZERO else face_pos, true)
+	if String(action.get("kind", "")) == "local_work":
+		_hide_dest_ring()
+	else:
+		_show_dest_ring(ring_pos if ring_pos != Vector3.ZERO else face_pos, true)
 	return true
 
 
@@ -992,7 +995,8 @@ func _process(delta: float) -> void:
 			_wp_best_dist = cur_wp_d
 		if progress < 0.015 * maxf(delta * 60.0, 0.5) or not closing:
 			_stuck_timer_s += delta
-			if _stuck_timer_s >= 0.72:
+			var stuck_limit := 1.28 if String(_pending_action.get("kind", "")) == "local_work" else 0.72
+			if _stuck_timer_s >= stuck_limit:
 				var stuck_act := _pending_action.duplicate(true)
 				var do_face_s := _has_pending_face
 				var fp_s := _pending_face_pos

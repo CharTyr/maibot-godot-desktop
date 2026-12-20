@@ -4,11 +4,11 @@ const Gathering = preload("res://scripts/isle/agents/isle_resource_gathering.gd"
 const House = preload("res://scripts/isle/agents/isle_housekeeping.gd")
 const Rng = preload("res://scripts/isle/core/isle_rng.gd")
 const WORDS := {
-	"chop_tree": ["取木", "伐木"], "hit_rock": ["采矿", "敲矿"],
-	"fish": ["钓鱼", "垂钓"], "read": ["读书", "阅读", "看书"], "sit": ["安静", "宅家"],
-	"shop": ["逛店", "逛街", "购物"], "cook": ["做饭", "烹饪", "料理"],
+	"chop_tree": ["取木", "伐木", "手作"], "hit_rock": ["采矿", "敲矿"],
+	"fish": ["钓鱼", "垂钓"], "read": ["读书", "阅读", "看书"], "sit": ["安静", "宅家", "品茶"],
+	"shop": ["逛店", "逛街", "购物"], "cook": ["做饭", "烹饪", "料理", "下厨"],
 	"plant": ["种菜", "园艺", "种植"], "harvest": ["果树", "摘果"],
-	"view": ["风景", "看海", "看湖"], "stroll": ["散步", "漫步"], "gather": ["采集", "捡贝壳"],
+	"view": ["风景", "看海", "看湖", "看星"], "stroll": ["散步", "漫步", "赏花"], "gather": ["采集", "捡贝壳"],
 }
 # Quiet time runs only in the active world. A player interruption cancels
 # travel, but doesn't immediately replace it with another outing.
@@ -118,7 +118,7 @@ func options(k: Node, targets: Array) -> Array:
 			var use_shelf := not shelf.is_empty()
 			choices.append({"kind": "read", "value": 37 + shelter, "uid": shelf.uid if use_shelf else seat.uid, "room": shelf_room if use_shelf else seat_room})
 	var shop := 46 + (8 if rain else 0)
-	if hour >= 8 and hour < 21 and not bool(k.villagers.get("cabin_pending")):
+	if hour >= 8 and hour < 20 and not bool(k.villagers.get("cabin_pending")):
 		choices.append({"kind": "shop", "value": shop})
 	choices.append({"kind": "view", "value": 45 + (10 if evening else 0) - (22 if rain else 0)})
 	choices.append({"kind": "stroll", "value": 34 - (16 if rain else 0)})

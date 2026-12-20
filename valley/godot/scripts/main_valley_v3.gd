@@ -115,6 +115,9 @@ var solar_hour: float = 10.5
 var _last_outdoor_occ_hint: int = -1
 var _last_outdoor_occ_actor_cnt: int = -1
 var _free_cam_zoom_factor: float = 1.0
+var _pan_zoom_accum: float = 0.0
+var _last_pan_zoom_ms: int = 0
+var _last_pan_zoom_step_ms: int = 0
 var _last_hover_probe_pos: Vector2 = Vector2(-999.0, -999.0)
 var performance_tier: String = "quality" # "quality" | "turbo"
 var _unfocused_fps_throttled: bool = false
@@ -2493,6 +2496,42 @@ func _unhandled_input(event: InputEvent) -> void:
 	if isle_mode_active:
 		return
 	if pocket_hud != null and not pocket_hud.active_modal.is_empty():
+		return
+
+	if event is InputEventPanGesture:
+		var pg_v3 := event as InputEventPanGesture
+		if absf(pg_v3.delta.y) > 0.0005 and absf(pg_v3.delta.y) >= absf(pg_v3.delta.x) * 0.35:
+			var now_p := Time.get_ticks_msec()
+			if _last_pan_zoom_ms > 0 and now_p - _last_pan_zoom_ms > 320:
+				_pan_zoom_accum = 0.0
+			elif (_pan_zoom_accum > 0.0 and pg_v3.delta.y < 0.0) or (_pan_zoom_accum < 0.0 and pg_v3.delta.y > 0.0):
+				_pan_zoom_accum = 0.0
+			_last_pan_zoom_ms = now_p
+			_pan_zoom_accum += pg_v3.delta.y
+			if absf(_pan_zoom_accum) >= 0.95:
+				if _last_pan_zoom_step_ms == 0 or now_p - _last_pan_zoom_step_ms >= 85:
+					var zoom_in_v3 := (_pan_zoom_accum < 0.0)
+					_last_pan_zoom_step_ms = now_p
+					_pan_zoom_accum = clampf(_pan_zoom_accum + (0.95 if zoom_in_v3 else -0.95), -0.45, 0.45)
+					if pocket_hud != null and pocket_hud.is_camera_mode:
+						pocket_hud.step_camera_zoom(1 if zoom_in_v3 else -1, false)
+					elif workbench == null or not workbench.is_open:
+						if pixelation_enabled:
+							var step_sv3: int = 1 if zoom_in_v3 else -1
+							var next_sv3: int = clampi(pixel_scale + step_sv3, 2, 8)
+							var base_sv3: float = float(get_base_pixel_scale())
+							_free_cam_zoom_factor = base_sv3 / float(next_sv3)
+							cam_zoom_scale = _free_cam_zoom_factor
+							set_pixel_scale(next_sv3)
+						else:
+							var step_zv3: float = -0.09 if zoom_in_v3 else 0.09
+							_free_cam_zoom_factor = clampf(_free_cam_zoom_factor + step_zv3, 0.72, 1.38)
+							cam_zoom_scale = _free_cam_zoom_factor
+							if pixel_cam != null:
+								pixel_cam.size = effective_ortho_size()
+								_snap_camera_to_texel_grid()
+				else:
+					_pan_zoom_accum = clampf(_pan_zoom_accum, -0.5, 0.5)
 		return
 
 	if pocket_hud != null and pocket_hud.is_camera_mode:

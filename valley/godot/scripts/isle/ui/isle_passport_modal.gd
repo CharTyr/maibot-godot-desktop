@@ -797,6 +797,25 @@ func _gui_input(event: InputEvent) -> void:
 	if _kstate != null:
 		_kstate.update(self, event, _hit_rects)
 
+	if event is InputEventPanGesture:
+		var pg := event as InputEventPanGesture
+		if _word_tray_open and _word_col_rects.size() >= 2 and absf(pg.delta.y) > 0.0005 and absf(pg.delta.y) >= absf(pg.delta.x) * 0.35:
+			var delta_px := pg.delta.y * 28.0
+			if _word_col_rects[0].has_point(pg.position):
+				var next_p := clampf(_pref_scroll_y + delta_px, 0.0, _pref_max_scroll)
+				if not is_equal_approx(next_p, _pref_scroll_y):
+					_pref_scroll_y = next_p
+					_rebuild_interactive_hits()
+					queue_redraw()
+			elif _word_col_rects[1].has_point(pg.position):
+				var next_s := clampf(_suff_scroll_y + delta_px, 0.0, _suff_max_scroll)
+				if not is_equal_approx(next_s, _suff_scroll_y):
+					_suff_scroll_y = next_s
+					_rebuild_interactive_hits()
+					queue_redraw()
+		accept_event()
+		return
+
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:

@@ -612,6 +612,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			if vp_mg != null:
 				vp_mg.set_input_as_handled()
 		return
+	elif event is InputEventPanGesture:
+		if camera_rig != null:
+			var pg := event as InputEventPanGesture
+			if absf(pg.delta.y) > 0.0005 and absf(pg.delta.y) >= absf(pg.delta.x) * 0.35:
+				camera_rig.apply_pan_zoom_gesture(pg.delta.y)
+			var vp_pg := get_viewport()
+			if vp_pg != null:
+				vp_pg.set_input_as_handled()
+		return
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed and camera_rig != null:

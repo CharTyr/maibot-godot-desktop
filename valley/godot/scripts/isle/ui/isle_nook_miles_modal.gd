@@ -506,6 +506,15 @@ func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
 	_kstate.update(self, event, _collect_hit_rects())
+	if event is InputEventPanGesture:
+		var pg := event as InputEventPanGesture
+		if absf(pg.delta.y) > 0.0005 and absf(pg.delta.y) >= absf(pg.delta.x) * 0.35 and _max_scroll > 0.0:
+			var next_y := clampf(_scroll_y + pg.delta.y * 34.0, 0.0, _max_scroll)
+			if not is_equal_approx(next_y, _scroll_y):
+				_scroll_y = next_y
+				_redraw_all()
+		accept_event()
+		return
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:

@@ -255,6 +255,14 @@ var _forwarding_input: bool = false
 var _was_hovering_ui: bool = false
 var _hovering_blocking_ui: bool = false
 var _vp_mouse_inside: bool = false
+var _pan_wheel_accum: float = 0.0
+var _last_pan_wheel_ms: int = 0
+var _last_pan_step_ms: int = 0
+var _last_magnify_ms: int = 0
+const PAN_WHEEL_STEP: float = 0.85
+const PAN_WHEEL_RESET_MS: int = 280
+const PAN_WHEEL_COOLDOWN_MS: int = 85
+const PAN_AFTER_MAGNIFY_GUARD_MS: int = 150
 
 
 static func compute_ui_pixel_scale(root_sz: Vector2) -> int:
@@ -448,10 +456,21 @@ func _input(event: InputEvent) -> void:
 			ui_sub_viewport.notification(Node.NOTIFICATION_VP_MOUSE_ENTER)
 		var inv_s := 1.0 / float(maxi(1, ui_pixel_scale))
 		ev_local = event.xformed_by(Transform2D(0.0, Vector2(inv_s, inv_s), 0.0, Vector2.ZERO))
+	if event is InputEventMagnifyGesture:
+		_last_magnify_ms = Time.get_ticks_msec()
+		_pan_wheel_accum = 0.0
 	_forwarding_input = true
 	ui_sub_viewport.push_input(ev_local, true)
 	_forwarding_input = false
 	var handled := ui_sub_viewport.is_input_handled()
+	if event is InputEventPanGesture:
+		if handled:
+			_pan_wheel_accum = 0.0
+		elif is_input_blocked():
+			handled = true
+			_handle_ui_pan_gesture_fallback(ev_local as InputEventPanGesture)
+		else:
+			_pan_wheel_accum = 0.0
 	if event is InputEventMouseMotion:
 		var hov := ui_sub_viewport.gui_get_hovered_control()
 		if hov != null:
@@ -474,6 +493,45 @@ func _input(event: InputEvent) -> void:
 					DisplayServer.cursor_set_shape(DisplayServer.CURSOR_ARROW)
 	if handled and get_viewport() != null:
 		get_viewport().set_input_as_handled()
+
+
+func _handle_ui_pan_gesture_fallback(pg_local: InputEventPanGesture) -> void:
+	if pg_local == null or ui_sub_viewport == null:
+		return
+	var now_ms := Time.get_ticks_msec()
+	if _last_magnify_ms > 0 and now_ms - _last_magnify_ms < PAN_AFTER_MAGNIFY_GUARD_MS:
+		_pan_wheel_accum = 0.0
+		return
+	var dy := pg_local.delta.y
+	if absf(dy) <= 0.0005 or absf(dy) < absf(pg_local.delta.x) * 0.35:
+		return
+	if _last_pan_wheel_ms > 0 and now_ms - _last_pan_wheel_ms > PAN_WHEEL_RESET_MS:
+		_pan_wheel_accum = 0.0
+	elif (_pan_wheel_accum > 0.0 and dy < 0.0) or (_pan_wheel_accum < 0.0 and dy > 0.0):
+		_pan_wheel_accum = 0.0
+	_last_pan_wheel_ms = now_ms
+	_pan_wheel_accum += dy
+	if absf(_pan_wheel_accum) < PAN_WHEEL_STEP:
+		return
+	if _last_pan_step_ms > 0 and now_ms - _last_pan_step_ms < PAN_WHEEL_COOLDOWN_MS:
+		_pan_wheel_accum = clampf(_pan_wheel_accum, -PAN_WHEEL_STEP * 0.55, PAN_WHEEL_STEP * 0.55)
+		return
+	var step_dir := 1 if _pan_wheel_accum > 0.0 else -1
+	_pan_wheel_accum = clampf(_pan_wheel_accum - float(step_dir) * PAN_WHEEL_STEP, -PAN_WHEEL_STEP * 0.45, PAN_WHEEL_STEP * 0.45)
+	_last_pan_step_ms = now_ms
+	var wb := InputEventMouseButton.new()
+	wb.button_index = MOUSE_BUTTON_WHEEL_DOWN if step_dir > 0 else MOUSE_BUTTON_WHEEL_UP
+	wb.pressed = true
+	wb.factor = 1.0
+	wb.position = pg_local.position
+	wb.global_position = pg_local.position
+	wb.shift_pressed = pg_local.shift_pressed
+	wb.ctrl_pressed = pg_local.ctrl_pressed
+	wb.alt_pressed = pg_local.alt_pressed
+	wb.meta_pressed = pg_local.meta_pressed
+	_forwarding_input = true
+	ui_sub_viewport.push_input(wb, true)
+	_forwarding_input = false
 
 
 func _ready() -> void:

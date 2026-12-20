@@ -1065,6 +1065,15 @@ func _gui_input(event: InputEvent) -> void:
 		var mp := mb.position
 		if _name_edit != null and _name_edit.has_focus() and not _name_rect.has_point(mp):
 			_name_edit.release_focus()
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			if not _painting and _total_slot_pages() > 1:
+				var next_sp := clampi(_slot_page + (-1 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1), 0, _total_slot_pages() - 1)
+				if next_sp != _slot_page:
+					_slot_page = next_sp
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					queue_redraw()
+			accept_event()
+			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if _canvas_rect.has_point(mp):
 				_paint_at(mp, true, true)

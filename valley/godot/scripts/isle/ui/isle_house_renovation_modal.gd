@@ -1253,6 +1253,12 @@ func _gui_input(event: InputEvent) -> void:
 				return
 			_kstate.update(self, event, _collect_hit_rects())
 			return
+		if mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+			if _tab == "drafts":
+				_handle_action("draft_page", -1 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1)
+				queue_redraw()
+			accept_event()
+			return
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT:
 			close_modal()
 			accept_event()

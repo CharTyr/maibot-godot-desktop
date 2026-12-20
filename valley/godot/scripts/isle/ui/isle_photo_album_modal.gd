@@ -616,6 +616,23 @@ func _gui_input(event: InputEvent) -> void:
 				_pressed_tag = ""
 				queue_redraw()
 			return
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			var step := -1 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1
+			if _selected_idx >= 0 and _selected_idx < _photos.size():
+				var next_idx := clampi(_selected_idx + step, 0, _photos.size() - 1)
+				if next_idx != _selected_idx:
+					_selected_idx = next_idx
+					_confirm_delete = false
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					queue_redraw()
+			elif _total_pages > 1:
+				var next_pg := clampi(_page + step, 0, _total_pages - 1)
+				if next_pg != _page:
+					_page = next_pg
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					queue_redraw()
+			accept_event()
+			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if _selected_idx >= 0:
 				_selected_idx = -1

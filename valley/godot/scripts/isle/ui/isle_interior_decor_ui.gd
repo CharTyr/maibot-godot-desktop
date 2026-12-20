@@ -1012,12 +1012,18 @@ func _gui_input(event: InputEvent) -> void:
 			if _mode != "none":
 				_rotate_candidate(90 if (mb.shift_pressed or mb.ctrl_pressed) else 45)
 				accept_event(); return
+			var crig_wu: Variant = player_controller.get("camera_rig") if player_controller != null else null
+			if crig_wu != null:
+				crig_wu.call("step_zoom", -1); accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if _shelf_rect.has_point(mp):
 				_shelf_page += 1; queue_redraw(); accept_event(); return
 			if _mode != "none":
 				_rotate_candidate(-90 if (mb.shift_pressed or mb.ctrl_pressed) else -45)
 				accept_event(); return
+			var crig_wd: Variant = player_controller.get("camera_rig") if player_controller != null else null
+			if crig_wd != null:
+				crig_wd.call("step_zoom", 1); accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if _mode != "none":
 				_rotate_candidate(90 if mb.shift_pressed else 45)

@@ -65,8 +65,15 @@ var last_screen_drift_px: float = 0.0
 var _last_synced_yaw_deg: float = -999.0
 var _magnify_accum: float = 0.0
 var _last_magnify_ms: int = 0
+var _pan_zoom_accum: float = 0.0
+var _last_pan_zoom_ms: int = 0
+var _last_pan_zoom_step_ms: int = 0
 const MAGNIFY_STEP_LOG: float = 0.13
 const MAGNIFY_RESET_MS: int = 360
+const PAN_ZOOM_STEP: float = 0.95
+const PAN_ZOOM_RESET_MS: int = 320
+const PAN_ZOOM_COOLDOWN_MS: int = 85
+const PAN_AFTER_MAGNIFY_GUARD_MS: int = 150
 
 
 func _ready() -> void:
@@ -331,6 +338,7 @@ func apply_magnify_gesture(factor: float) -> int:
 	if _last_magnify_ms > 0 and now_ms - _last_magnify_ms > MAGNIFY_RESET_MS:
 		_magnify_accum = 0.0
 	_last_magnify_ms = now_ms
+	_pan_zoom_accum = 0.0
 	_magnify_accum += log(factor)
 	var steps_taken := 0
 	while absf(_magnify_accum) >= MAGNIFY_STEP_LOG:
@@ -347,6 +355,41 @@ func apply_magnify_gesture(factor: float) -> int:
 			_magnify_accum += MAGNIFY_STEP_LOG
 			steps_taken -= 1
 	return steps_taken
+
+
+func apply_pan_zoom_gesture(delta_y: float) -> int:
+	## Smooth macOS trackpad two-finger vertical scroll across discrete integer pixel scales:
+	## delta_y < 0 (WHEEL_UP) zooms IN; delta_y > 0 (WHEEL_DOWN) zooms OUT.
+	## Returns net integer zoom steps taken (+1 zoom in, -1 zoom out, 0 if accumulating/cooldown/clamped).
+	if absf(delta_y) <= 0.0005:
+		return 0
+	var now_ms := Time.get_ticks_msec()
+	if _last_magnify_ms > 0 and now_ms - _last_magnify_ms < PAN_AFTER_MAGNIFY_GUARD_MS:
+		_pan_zoom_accum = 0.0
+		return 0
+	if _last_pan_zoom_ms > 0 and now_ms - _last_pan_zoom_ms > PAN_ZOOM_RESET_MS:
+		_pan_zoom_accum = 0.0
+	elif (_pan_zoom_accum > 0.0 and delta_y < 0.0) or (_pan_zoom_accum < 0.0 and delta_y > 0.0):
+		_pan_zoom_accum = 0.0
+	_last_pan_zoom_ms = now_ms
+	_pan_zoom_accum += delta_y
+	if absf(_pan_zoom_accum) < PAN_ZOOM_STEP:
+		return 0
+	if _last_pan_zoom_step_ms > 0 and now_ms - _last_pan_zoom_step_ms < PAN_ZOOM_COOLDOWN_MS:
+		_pan_zoom_accum = clampf(_pan_zoom_accum, -PAN_ZOOM_STEP * 0.55, PAN_ZOOM_STEP * 0.55)
+		return 0
+	var zoom_in := (_pan_zoom_accum < 0.0)
+	var prev_step := pixel_scale_step
+	step_zoom(-1 if zoom_in else 1)
+	_last_pan_zoom_step_ms = now_ms
+	if pixel_scale_step == prev_step:
+		_pan_zoom_accum = 0.0
+		return 0
+	if zoom_in:
+		_pan_zoom_accum = clampf(_pan_zoom_accum + PAN_ZOOM_STEP, -PAN_ZOOM_STEP * 0.45, PAN_ZOOM_STEP * 0.45)
+		return 1
+	_pan_zoom_accum = clampf(_pan_zoom_accum - PAN_ZOOM_STEP, -PAN_ZOOM_STEP * 0.45, PAN_ZOOM_STEP * 0.45)
+	return -1
 
 
 func set_zoom_target(z: float, _immediate: bool = false) -> void:

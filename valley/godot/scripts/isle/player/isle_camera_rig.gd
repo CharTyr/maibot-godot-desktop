@@ -47,6 +47,8 @@ var pitch_override_deg: float = BASE_PITCH_DEG
 var indoor_mode: bool = false
 var shop_framing := false
 var shop_framing_min_w_px: float = 496.0
+var indoor_fit_w_px: float = 0.0
+var indoor_fit_h_px: float = 0.0
 var indoor_target_y: float = 1.25
 
 # Strict integer pixel-scale zoom (zero mixels, zero zoom boiling)
@@ -57,6 +59,7 @@ var target_zoom_scale: float = 2.0
 var _desired_zoom_ref: float = DEFAULT_OUTDOOR_ZOOM_REF
 var _last_base_pixel_scale: int = -1
 var _last_shop_win_w: int = -1
+var _last_indoor_win_sz: Vector2i = Vector2i(-1, -1)
 
 var last_screen_drift_px: float = 0.0
 var _last_synced_yaw_deg: float = -999.0
@@ -88,7 +91,24 @@ func _get_base_scale() -> int:
 	return 4
 
 
+func _active_window_size() -> Vector2:
+	if game != null and game.has_method("_get_active_window_size"):
+		var ws: Vector2 = game.call("_get_active_window_size")
+		if ws.x > 64.0 and ws.y > 64.0:
+			return ws
+	if get_viewport() != null:
+		var vs := get_viewport().get_visible_rect().size
+		if vs.x > 64.0 and vs.y > 64.0:
+			return vs
+	return Vector2(1320.0, 828.0)
+
+
 func _min_pixel_scale() -> int:
+	if indoor_mode and indoor_fit_w_px > 1.0 and indoor_fit_h_px > 1.0:
+		# Largest integer pixel_scale that keeps the ENTIRE indoor room + comfortable breathing margin inside the window.
+		var win_sz := _active_window_size()
+		var fit_s := int(floorf(minf(win_sz.x / indoor_fit_w_px, win_sz.y / indoor_fit_h_px)))
+		return clampi(fit_s, 1, _max_pixel_scale())
 	return 1 if shop_framing else 2
 
 
@@ -193,9 +213,11 @@ func end_mouse_pan() -> void:
 	is_mouse_panning = false
 
 
-func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_target: float = 1.0, pitch_deg: float = BASE_PITCH_DEG, target_y: float = 1.25, p_shop_framing: bool = false, p_shop_min_w_px: float = 496.0) -> void:
+func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_target: float = 1.0, pitch_deg: float = BASE_PITCH_DEG, target_y: float = 1.25, p_shop_framing: bool = false, p_shop_min_w_px: float = 496.0, p_fit_w_px: float = 0.0, p_fit_h_px: float = 0.0) -> void:
 	shop_framing = p_shop_framing
 	shop_framing_min_w_px = maxf(240.0, p_shop_min_w_px)
+	indoor_fit_w_px = maxf(0.0, p_fit_w_px)
+	indoor_fit_h_px = maxf(0.0, p_fit_h_px)
 	indoor_mode = true
 	follow_actor = false
 	follow_bounds_rect = bounds_rect
@@ -208,11 +230,15 @@ func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_t
 	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
 	_sync_zoom_scale_from_step()
 	_last_base_pixel_scale = _get_base_scale()
-	_last_shop_win_w = int(roundf((game.call("_get_active_window_size") as Vector2).x)) if (game != null and game.has_method("_get_active_window_size")) else -1
+	var win_now := _active_window_size()
+	_last_shop_win_w = int(roundf(win_now.x))
+	_last_indoor_win_sz = Vector2i(int(roundf(win_now.x)), int(roundf(win_now.y)))
 
 
 func clear_indoor_constraints(restore_zoom: float = DEFAULT_OUTDOOR_ZOOM_REF, restore_peek: float = 0.0) -> void:
 	shop_framing = false
+	indoor_fit_w_px = 0.0
+	indoor_fit_h_px = 0.0
 	indoor_mode = false
 	follow_actor = false
 	follow_bounds_rect = Rect2()
@@ -225,6 +251,7 @@ func clear_indoor_constraints(restore_zoom: float = DEFAULT_OUTDOOR_ZOOM_REF, re
 	_sync_zoom_scale_from_step()
 	_last_base_pixel_scale = _get_base_scale()
 	_last_shop_win_w = -1
+	_last_indoor_win_sz = Vector2i(-1, -1)
 
 
 func step_peek_yaw(dir_step: int, fine: bool = true) -> void:
@@ -385,10 +412,13 @@ func _process(delta: float) -> void:
 	if absf(current_yaw_offset_deg - want_yaw_off) <= 0.04:
 		current_yaw_offset_deg = want_yaw_off
 	var cur_base_s := _get_base_scale()
-	var cur_win_w := int(roundf((game.call("_get_active_window_size") as Vector2).x)) if game.has_method("_get_active_window_size") else -1
-	if cur_base_s != _last_base_pixel_scale or (shop_framing and cur_win_w != _last_shop_win_w):
+	var win_now := _active_window_size()
+	var cur_win_sz := Vector2i(int(roundf(win_now.x)), int(roundf(win_now.y)))
+	var cur_win_w := cur_win_sz.x
+	if cur_base_s != _last_base_pixel_scale or (shop_framing and cur_win_w != _last_shop_win_w) or (indoor_mode and cur_win_sz != _last_indoor_win_sz):
 		_last_base_pixel_scale = cur_base_s
 		_last_shop_win_w = cur_win_w
+		_last_indoor_win_sz = cur_win_sz
 		pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
 		_sync_zoom_scale_from_step()
 

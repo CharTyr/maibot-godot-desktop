@@ -19,7 +19,7 @@ const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const ValleyFishGenScript = preload("res://scripts/valley_fish_generator.gd")
 
 const MAX_ACTIVE_SHADOWS: int = 8
-const MIN_SHADOW_SPACING_CELLS: float = 3.8
+const MIN_SHADOW_SPACING_CELLS: float = 2.8
 const VISION_RADIUS_M: float = 7.6
 const VISION_COS_MIN: float = -0.18 # Generous front/side awareness (~100 deg half-cone)
 const SPLASH_NOTICE_RADIUS_M: float = 4.20 # Bobber splash near a fish quickly gets attention
@@ -163,6 +163,18 @@ func has_shadow_near_pos(world_pos: Vector3, radius_m: float = 10.0) -> bool:
 	return false
 
 
+func count_shadows_near(center_cell: Vector2i, radius_cells: float = 10.5) -> int:
+	if center_cell.x < 0:
+		return 0
+	var cnt := 0
+	for uid in active_shadows.keys():
+		var sd := active_shadows[uid] as Dictionary
+		var sc: Vector2i = sd.get("cell", Vector2i(-999, -999)) as Vector2i
+		if Vector2(float(sc.x - center_cell.x), float(sc.y - center_cell.y)).length() <= radius_cells:
+			cnt += 1
+	return cnt
+
+
 func cancel_cast() -> void:
 	if not hooked_shadow_uid.is_empty() and active_shadows.has(hooked_shadow_uid):
 		var sh := active_shadows[hooked_shadow_uid] as Dictionary
@@ -252,28 +264,33 @@ func refresh_nearby_shadows(
 ) -> void:
 	if tile_map == null or db == null:
 		return
+	var has_cam := (keep_cell.x >= 0)
 	var drop_uids: Array[String] = []
 	var near_player_cnt := 0
+	var near_cam_cnt := 0
 	for uid in active_shadows.keys():
 		if uid == hooked_shadow_uid:
 			near_player_cnt += 1
+			near_cam_cnt += 1
 			continue
 		var sd := active_shadows[uid] as Dictionary
 		var sc: Vector2i = sd["cell"] as Vector2i
 		var d_player := Vector2(float(sc.x - player_cell.x), float(sc.y - player_cell.y)).length()
-		var d_cam := Vector2(float(sc.x - keep_cell.x), float(sc.y - keep_cell.y)).length() if keep_cell.x >= 0 else 999.0
-		var far_player := d_player > 22.0
-		var far_cam := (keep_cell.x < 0) or (d_cam > 22.0)
-		if far_player and far_cam:
+		var d_cam := Vector2(float(sc.x - keep_cell.x), float(sc.y - keep_cell.y)).length() if has_cam else 999.0
+		if d_player > 19.0 and ((not has_cam) or d_cam > 19.0):
 			drop_uids.append(String(uid))
-		elif d_player <= 11.0 or (keep_cell.x >= 0 and d_cam <= 11.0):
-			near_player_cnt += 1
+		else:
+			if d_player <= 10.5:
+				near_player_cnt += 1
+			if has_cam and d_cam <= 10.5:
+				near_cam_cnt += 1
 	for d in drop_uids:
 		active_shadows.erase(d)
 
-	# When moving to a new water body (e.g. from inland creeks down to the southern lake), recycle
-	# up to 2 faraway shadows (>14 tiles from both player and camera) so local water always populates!
-	if active_shadows.size() >= MAX_ACTIVE_SHADOWS and near_player_cnt < 2:
+	# Recycle faraway shadows (>13 tiles from BOTH player and camera) whenever local water has <3 visible shadows,
+	# even before reaching MAX_ACTIVE_SHADOWS — prevents walking along a shoreline and leaving all fish 30-140m behind!
+	var need_local_recycle := (near_player_cnt < 3) or (has_cam and near_cam_cnt < 3)
+	if need_local_recycle and active_shadows.size() >= 4:
 		var far_cands: Array[Dictionary] = []
 		for uid in active_shadows.keys():
 			if uid == hooked_shadow_uid:
@@ -281,66 +298,102 @@ func refresh_nearby_shadows(
 			var sd := active_shadows[uid] as Dictionary
 			var sc: Vector2i = sd["cell"] as Vector2i
 			var d_p := Vector2(float(sc.x - player_cell.x), float(sc.y - player_cell.y)).length()
-			var d_c := Vector2(float(sc.x - keep_cell.x), float(sc.y - keep_cell.y)).length() if keep_cell.x >= 0 else d_p
+			var d_c := Vector2(float(sc.x - keep_cell.x), float(sc.y - keep_cell.y)).length() if has_cam else d_p
 			var d_min := minf(d_p, d_c)
-			if d_min > 14.0:
+			if d_min > 13.0:
 				far_cands.append({"uid": String(uid), "d": d_min})
 		far_cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["d"]) > float(b["d"]))
-		for ri in range(mini(2, far_cands.size())):
+		var max_rec := mini(3, far_cands.size())
+		for ri in range(max_rec):
 			active_shadows.erase(String(far_cands[ri]["uid"]))
 
 	if active_shadows.size() >= MAX_ACTIVE_SHADOWS:
 		return
 
-	var rng := IsleRngScript.for_stream(world_seed, "fish_spawn", _spawn_seq + month * 100 + hour)
-	var spawn_origin := player_cell
-	if keep_cell.x >= 0 and Vector2(float(keep_cell.x - player_cell.x), float(keep_cell.y - player_cell.y)).length() > 14.0 and (_spawn_seq % 2 == 0):
-		spawn_origin = keep_cell
+	var rng := IsleRngScript.for_stream(world_seed, "fish_spawn", _spawn_seq + month * 100 + hour + player_cell.x * 13 + player_cell.y * 7)
+	var origins: Array[Vector2i] = []
+	var cam_far := has_cam and Vector2(float(keep_cell.x - player_cell.x), float(keep_cell.y - player_cell.y)).length() > 10.0
+	if cam_far:
+		if near_cam_cnt < near_player_cnt:
+			origins = [keep_cell, player_cell]
+		else:
+			origins = [player_cell, keep_cell]
+	else:
+		origins = [player_cell]
+
 	var added := 0
-	var max_add := 4 if active_shadows.size() < 4 else 2
-	# Pass 1: prioritize shoreline-accessible water within castable reach (never clamp samples onto map border!)
-	for _attempt in range(72):
+	var max_add := 5 if (near_player_cnt == 0 or (has_cam and near_cam_cnt == 0)) else (4 if active_shadows.size() < 5 else 2)
+
+	for origin in origins:
 		if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= max_add:
 			break
-		var cx := spawn_origin.x + rng.randi_range(-14, 14)
-		var cz := spawn_origin.y + rng.randi_range(-14, 14)
-		if cx < 2 or cx > IsleTileMapScript.WIDTH - 3 or cz < 2 or cz > IsleTileMapScript.HEIGHT - 3:
-			continue
-		if Vector2(float(cx - spawn_origin.x), float(cz - spawn_origin.y)).length() < 2.2:
-			continue
-		var c := Vector2i(cx, cz)
-		var hab := detect_water_habitat(tile_map, c)
-		if hab.is_empty():
-			continue
-		if not _is_near_walkable_shore(tile_map, c, 4):
-			continue
-		if _last_catch_cooldown > 0.0 and _last_catch_pos.is_finite():
-			var cw := tile_map.cell_center_world(cx, cz)
-			if Vector2(cw.x - _last_catch_pos.x, cw.z - _last_catch_pos.z).length() < 3.6:
-				continue
-		if _has_shadow_near(c, MIN_SHADOW_SPACING_CELLS):
-			continue
-		if not spawn_shadow_at(c, tile_map, db, hemisphere, month, hour, is_raining, world_seed).is_empty():
-			added += 1
-
-	# Pass 2: broader open-water fallback if shoreline density is low
-	if added == 0 and active_shadows.size() < 4:
-		for _attempt2 in range(36):
-			if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= 2:
+		# Pass 1: tight visible shoreline ring (±9 tiles = ±18m) so castable fish appear immediately on screen!
+		for _attempt in range(64):
+			if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= max_add:
 				break
-			var cx2 := spawn_origin.x + rng.randi_range(-16, 16)
-			var cz2 := spawn_origin.y + rng.randi_range(-16, 16)
-			if cx2 < 2 or cx2 > IsleTileMapScript.WIDTH - 3 or cz2 < 2 or cz2 > IsleTileMapScript.HEIGHT - 3:
+			var cx := origin.x + rng.randi_range(-9, 9)
+			var cz := origin.y + rng.randi_range(-9, 9)
+			if cx < 2 or cx > IsleTileMapScript.WIDTH - 3 or cz < 2 or cz > IsleTileMapScript.HEIGHT - 3:
 				continue
-			if Vector2(float(cx2 - spawn_origin.x), float(cz2 - spawn_origin.y)).length() < 2.2:
+			if Vector2(float(cx - origin.x), float(cz - origin.y)).length() < 1.6:
 				continue
-			var c2 := Vector2i(cx2, cz2)
-			if detect_water_habitat(tile_map, c2).is_empty():
+			var c := Vector2i(cx, cz)
+			if detect_water_habitat(tile_map, c).is_empty():
 				continue
-			if _has_shadow_near(c2, MIN_SHADOW_SPACING_CELLS):
+			if not _is_near_walkable_shore(tile_map, c, 4):
 				continue
-			if not spawn_shadow_at(c2, tile_map, db, hemisphere, month, hour, is_raining, world_seed).is_empty():
+			if _last_catch_cooldown > 0.0 and _last_catch_pos.is_finite():
+				var cw := tile_map.cell_center_world(cx, cz)
+				if Vector2(cw.x - _last_catch_pos.x, cw.z - _last_catch_pos.z).length() < 3.6:
+					continue
+			if _has_shadow_near(c, MIN_SHADOW_SPACING_CELLS):
+				continue
+			if not spawn_shadow_at(c, tile_map, db, hemisphere, month, hour, is_raining, world_seed).is_empty():
 				added += 1
+
+		# Pass 2: medium shoreline ring (±13 tiles) if tight ring had sparse nearby water
+		if added < 3 and active_shadows.size() < MAX_ACTIVE_SHADOWS:
+			for _attempt_m in range(48):
+				if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= max_add:
+					break
+				var cxm := origin.x + rng.randi_range(-13, 13)
+				var czm := origin.y + rng.randi_range(-13, 13)
+				if cxm < 2 or cxm > IsleTileMapScript.WIDTH - 3 or czm < 2 or czm > IsleTileMapScript.HEIGHT - 3:
+					continue
+				if Vector2(float(cxm - origin.x), float(czm - origin.y)).length() < 1.8:
+					continue
+				var cm := Vector2i(cxm, czm)
+				if detect_water_habitat(tile_map, cm).is_empty():
+					continue
+				if not _is_near_walkable_shore(tile_map, cm, 4):
+					continue
+				if _last_catch_cooldown > 0.0 and _last_catch_pos.is_finite():
+					var cwm := tile_map.cell_center_world(cxm, czm)
+					if Vector2(cwm.x - _last_catch_pos.x, cwm.z - _last_catch_pos.z).length() < 3.6:
+						continue
+				if _has_shadow_near(cm, MIN_SHADOW_SPACING_CELLS):
+					continue
+				if not spawn_shadow_at(cm, tile_map, db, hemisphere, month, hour, is_raining, world_seed).is_empty():
+					added += 1
+
+		# Pass 3: open-water fallback if viewing deep lake / ocean without shore cells in range
+		if added < 2 and active_shadows.size() < 5:
+			for _attempt2 in range(36):
+				if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= 3:
+					break
+				var cx2 := origin.x + rng.randi_range(-12, 12)
+				var cz2 := origin.y + rng.randi_range(-12, 12)
+				if cx2 < 2 or cx2 > IsleTileMapScript.WIDTH - 3 or cz2 < 2 or cz2 > IsleTileMapScript.HEIGHT - 3:
+					continue
+				if Vector2(float(cx2 - origin.x), float(cz2 - origin.y)).length() < 1.8:
+					continue
+				var c2 := Vector2i(cx2, cz2)
+				if detect_water_habitat(tile_map, c2).is_empty():
+					continue
+				if _has_shadow_near(c2, MIN_SHADOW_SPACING_CELLS):
+					continue
+				if not spawn_shadow_at(c2, tile_map, db, hemisphere, month, hour, is_raining, world_seed).is_empty():
+					added += 1
 
 
 func spawn_shadow_at(

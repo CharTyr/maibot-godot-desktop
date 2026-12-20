@@ -1518,16 +1518,18 @@ func _trigger_critter_refresh(force: bool = false) -> void:
 		return
 	if interior_stage != null and interior_stage.is_active:
 		return
-	if not force and (_live_time_s - _last_acre_critter_refresh_s) < 1.8:
+	var pc := get_player_cell()
+	var cam_c_live := _get_visual_view_cell(pc)
+	var fish_starved := fishing != null and fishing.count_shadows_near(pc, 10.5) == 0 and fishing.count_shadows_near(cam_c_live, 10.5) == 0
+	var min_interval := 0.35 if fish_starved else 1.8
+	if not force and (_live_time_s - _last_acre_critter_refresh_s) < min_interval:
 		return
 	_last_acre_critter_refresh_s = _live_time_s
-	var pc := get_player_cell()
 	var dt_live := clock.get_datetime()
 	var m_now := int(dt_live.get("month", 6))
 	var h_now := int(dt_live.get("hour", 10))
 	var raining_now := is_currently_raining()
 	var amap_live := _active_outdoor_map()
-	var cam_c_live := _get_visual_view_cell(pc)
 	if fishing != null:
 		fishing.refresh_nearby_shadows(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live)
 	if bugs != null:
@@ -1628,8 +1630,10 @@ func _is_action_in_interact_range(act: Dictionary) -> bool:
 		if act.has("interact_rect") and _dist_to_rect2(p2, act["interact_rect"] as Rect2) <= (1.35 if in_in else 1.55):
 			return true
 		return dist_stand <= (1.55 if in_in else 2.05)
-	# NPCs & counter services: converse from any side within natural chat distance.
+	# NPCs & counter services: converse from any side within natural chat distance (Partner behind Cabin counter is ~4.1m from counter front).
 	if k in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site", "cabin_sell", "cabin_catalog", "cabin_ledger", "cafe_cameo_chat", "recruit_villager", "town_hall_counter", "town_hall_rating", "museum_counter", "open_live_concert"]:
+		if in_in and interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main" and k in ["partner_chat", "manager_services", "cabin_sell", "cabin_catalog", "cabin_ledger"]:
+			return dist_face <= 4.85 or dist_stand <= 2.65
 		return dist_face <= 3.15 or dist_stand <= 1.85
 	if k == "swing_net":
 		return (not bool(act.get("sneak", false))) and dist_face <= 2.45
@@ -3588,8 +3592,9 @@ func _process(delta: float) -> void:
 						_balloon_whoosh_cd = 4.2
 						_play_world_foley("tree_rustle")
 			_critter_refresh_acc += delta
-			# Responsive critter replenishment (5s trickle + immediate refresh on boot & acre transition)
-			if _critter_refresh_acc >= 5.0:
+			# Responsive critter replenishment (faster 2.5s trickle when local water has <2 shadows, 5s steady cadence otherwise)
+			var refresh_interval := 2.5 if (fishing != null and fishing.count_shadows_near(pc, 10.5) < 2) else 5.0
+			if _critter_refresh_acc >= refresh_interval:
 				_critter_refresh_acc = 0.0
 				_trigger_critter_refresh(true)
 			if world_props != null:
@@ -6411,7 +6416,8 @@ func _update_indoor_context_prompt() -> void:
 
 	# 1. Nearby indoor NPCs (Partner in Partner Cabin lobby/upstairs, cafe guests)
 	if interior_stage.site_id in ["cafe_shop", Cabin.SITE]:
-		for in_npc in interior_stage.get_nearby_indoor_npcs(p, 3.05):
+		var npc_near_r := 4.85 if (interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main") else 3.05
+		for in_npc in interior_stage.get_nearby_indoor_npcs(p, npc_near_r):
 			var nid := String(in_npc.get("npc_id", ""))
 			var n_acts := _build_indoor_npc_actions(in_npc, true)
 			if not n_acts.is_empty():
@@ -7141,8 +7147,10 @@ func _tick_running_food_freshness(delta: float) -> void:
 	if int(fr.get("spoiled_count", 0)) > 0:
 		if ui_root != null:
 			ui_root.show_toast("有 %d 份食材变质了，可制成堆肥或鱼饵" % int(fr["spoiled_count"]))
+			CabinUi.refresh(self)
 			ui_root.refresh_all_views()
 	elif bool(fr.get("state_changed", false)) and ui_root != null:
+		CabinUi.refresh(self)
 		ui_root.refresh_all_views()
 
 

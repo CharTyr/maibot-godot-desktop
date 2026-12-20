@@ -358,7 +358,7 @@ static func _add_room_doors(st: SurfaceTool, root: Node3D, spec: Dictionary, cat
 		# the furnishing footprint so the player can always click through.
 		if not back:
 			_st_add_box(st, Vector3(2.64, 0.38, 2.36), p + Vector3(0.0, -0.21, 0.74), trim)
-			_st_add_box(st, Vector3(1.70, 0.10, 1.36), p + Vector3(-side * 1.24, 0.043, 1.02), carpet)
+			_st_add_box(st, Vector3(1.20, 0.075, 1.36), p + Vector3(-side * 1.46, 0.062, 0.99), carpet)
 			_st_add_box(st, Vector3(2.52, 0.12, 2.05), p + Vector3(0.0, -0.03, 0.78), wood)
 			_st_add_box(st, Vector3(0.25, 0.56, 2.06), p + Vector3(side * 1.17, 0.28, 0.82), trim)
 			_st_add_box(st, Vector3(0.30, 0.09, 2.08), p + Vector3(side * 1.17, 0.59, 0.82), wood)
@@ -368,7 +368,7 @@ static func _add_room_doors(st: SurfaceTool, root: Node3D, spec: Dictionary, cat
 			_st_add_box(st, Vector3(0.23, 3.12, 0.27), p + Vector3(s * 1.00, 1.56, 0.31), wood)
 			_st_add_box(st, Vector3(0.34, 0.35, 0.32), p + Vector3(s * 1.00, 0.175, 0.32), trim)
 			_st_add_box(st, Vector3(0.38, 0.16, 0.35), p + Vector3(s * 0.97, 2.66, 0.31), gold)
-			_st_add_box(st, Vector3(0.42, 0.15, 0.24), p + Vector3(s * 0.80, 2.84, 0.31), wood, -s * 0.67)
+			_st_add_box(st, Vector3(0.42, 0.15, 0.20), p + Vector3(s * 0.80, 2.84, 0.30), wood, -s * 0.67)
 		_st_add_box(st, Vector3(2.56, 0.22, 0.62), p + Vector3(0.0, 3.51, 0.14), trim)
 		_st_add_box(st, Vector3(2.25, 0.15, 0.29), p + Vector3(0.0, 3.05, 0.345), wood)
 		_st_add_box(st, Vector3(1.70, 0.24, 0.15), p + Vector3(0.0, 3.26, 0.24), light)
@@ -435,20 +435,27 @@ static func _add_stairs(st: SurfaceTool, root: Node3D, spec: Dictionary, catalog
 	var width: float = rect.size.y
 	var h: float = 0.24 + absf(rise) * float(count)
 	var start: float = mid.x - dir * rect.size.x * 0.5
+	var tread_h: float = 0.042 if down else 0.09
+	var tread_run: float = run if down else (run + 0.04)
 	for i in count:
 		var x: float = start + dir * (float(i) + 0.5) * run
 		var y: float = (h + rise * float(i) if down else rise * float(i + 1))
 		var top: Vector3 = Vector3(x, y, mid.z)
-		_st_add_box(st, Vector3(run, y, width), top - Vector3.UP * y * 0.5, trim)
-		_st_add_box(st, Vector3(run + 0.04, 0.09, width + 0.07), top, wood)
-		_st_add_box(st, Vector3(run, 0.04, width * 0.58), top + Vector3.UP * 0.065, runner if not down else trim)
-		_st_add_box(st, Vector3(0.055, 0.045, width), top + Vector3(-dir * run * 0.43, 0.06, 0.0), light)
+		var tread_bot: float = y - tread_h * 0.5
+		if tread_bot > 0.01:
+			_st_add_box(st, Vector3(run - 0.004, tread_bot, width), Vector3(x, tread_bot * 0.5, mid.z), trim)
+		_st_add_box(st, Vector3(tread_run, tread_h, width + 0.07), top, wood)
+		var tread_top: float = y + tread_h * 0.5
+		_st_add_box(st, Vector3(run - 0.06, 0.032, width * 0.58), Vector3(x + dir * 0.025, tread_top + 0.016, mid.z), runner if not down else trim)
+		_st_add_box(st, Vector3(0.052, 0.032, width), Vector3(x - dir * run * 0.43, tread_top + 0.016, mid.z), light)
 		var post: Vector3 = top - Vector3.BACK * width * 0.47
-		_st_add_box(st, Vector3(0.10, 0.88, 0.10), post + Vector3.UP * 0.44, trim)
-		_st_add_box(st, Vector3(Vector2(run, rise).length() + 0.04, 0.12, 0.15), post + Vector3.UP * 0.88, wood, atan2(dir * rise, run))
+		var post_y0: float = tread_top + 0.002
+		var post_h_eff: float = maxf(0.10, (y + 0.88) - post_y0)
+		_st_add_box(st, Vector3(0.10, post_h_eff, 0.10), Vector3(post.x, post_y0 + post_h_eff * 0.5, post.z), trim)
+		_st_add_box(st, Vector3(Vector2(run, rise).length() + 0.02, 0.12, 0.14), Vector3(post.x, y + 0.88, post.z + (0.004 if (i % 2 == 1) else 0.0)), wood, atan2(dir * rise, run))
 		if i == 0 or i == count - 1:
-			_st_add_box(st, Vector3(0.23, 1.04, 0.23), post + Vector3.UP * 0.52, trim)
-			_st_add_box(st, Vector3(0.29, 0.17, 0.29), post + Vector3.UP * 1.05, light)
+			_st_add_box(st, Vector3(0.23, 1.04, 0.23), Vector3(post.x, y + 0.52, post.z), trim)
+			_st_add_box(st, Vector3(0.29, 0.17, 0.29), Vector3(post.x, y + 1.05, post.z), light)
 	# Direction plaque on the near stringer, legible at native pixel scale.
 	var sign_pos: Vector3 = Vector3(mid.x + dir * rect.size.x * (0.0 if down else 0.23), 0.80, mid.z + width * 0.5 + 0.085)
 	_st_add_box(st, Vector3(0.18, 0.7, 0.12), Vector3(sign_pos.x, 0.35, sign_pos.z), trim)
@@ -456,11 +463,11 @@ static func _add_stairs(st: SurfaceTool, root: Node3D, spec: Dictionary, catalog
 	_st_add_box(st, Vector3(0.85, 0.90, 0.06), sign_pos + Vector3.BACK * 0.09, catalog.get_ramp_uv("fabric_teal"))
 	var arrow_dir: float = -1.0 if down else 1.0
 	var ivory: Vector2 = catalog.get_ramp_uv("wall_cream")
-	_st_add_box(st, Vector3(0.14, 0.67, 0.04), sign_pos + Vector3.BACK * 0.14, ivory)
+	_st_add_box(st, Vector3(0.14, 0.67, 0.036), sign_pos + Vector3.BACK * 0.138, ivory)
 	for i in range(1, 3):
 		for side in [-1.0, 1.0]:
-			var offset: Vector3 = Vector3(side * float(i) * 0.12, arrow_dir * (0.28 - float(i) * 0.12), 0.14)
-			_st_add_box(st, Vector3(0.14, 0.16, 0.04), sign_pos + offset, ivory)
+			var offset: Vector3 = Vector3(side * float(i) * 0.12, arrow_dir * (0.28 - float(i) * 0.12), 0.162)
+			_st_add_box(st, Vector3(0.12, 0.14, 0.032), sign_pos + offset, ivory)
 	# In cutaway view the second floor has a balustrade instead of an exterior exit (when stairs are in the front wing).
 	if down and not custom_rect:
 		_st_add_box(st, Vector3(2.55, 0.6, 0.27), Vector3(entrance_x(spec), 0.3, front_z(spec) + 0.16), trim)
@@ -742,10 +749,10 @@ static func _emit_side_wall_solid_span(
 		st,
 		wx - 0.21,
 		wx + 0.21,
-		sh - 0.02,
+		sh,
 		sh + 0.12,
-		z_a - pad_a * 2.5,
-		z_b + pad_b * 2.5,
+		z_a - pad_a,
+		z_b + pad_b,
 		uv_trim
 	)
 
@@ -824,7 +831,7 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 		if front_exit:
 			_st_add_box_bounds(floor_st, door_x - 1.27, door_x + 1.27, -0.08, 0.0, eff_front_z + 0.04, eff_front_z + 0.92, Vector2(0.5, 0.5))
 	elif front_exit:
-		_st_add_box(floor_st, Vector3(2.54, 0.08, 0.96), Vector3(door_x, -0.04, hz + 0.44), Vector2(0.5, 0.5))
+		_st_add_box_bounds(floor_st, door_x - 1.27, door_x + 1.27, -0.08, 0.0, hz + 0.04, hz + 0.92, Vector2(0.5, 0.5))
 	var floor_mi: MeshInstance3D = MeshInstance3D.new()
 	floor_mi.name = "IndoorArtisanFloor"
 	floor_st.index()
@@ -867,8 +874,10 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 			st.set_uv2(Vector2(float(motif), 8.0))
 		_st_add_box(st, Vector3(b_span, wall_h - dado_h, 0.32), Vector3(b_cx, dado_h + (wall_h - dado_h) * 0.5, bz - 0.01), catalog.get_ramp_uv(b_upper))
 		st.set_uv2(Vector2.ZERO)
-		_st_add_box(st, Vector3(b_span - 0.02, 0.14, 0.10), Vector3(b_cx, 0.27, bz + 0.15), catalog.get_ramp_uv(b_dado))
-		_st_add_box(st, Vector3(b_span - 0.02, 0.14, 0.10), Vector3(b_cx, dado_h - 0.13, bz + 0.15), catalog.get_ramp_uv(b_dado))
+		var rail_x0: float = bx0 + (0.06 if bi == 0 else 0.01)
+		var rail_x1: float = bx1 - (0.06 if bi == 2 else 0.01)
+		_st_add_box_bounds(st, rail_x0, rail_x1, 0.20, 0.34, bz + 0.10, bz + 0.20, catalog.get_ramp_uv(b_dado))
+		_st_add_box_bounds(st, rail_x0, rail_x1, dado_h - 0.20, dado_h - 0.06, bz + 0.10, bz + 0.20, catalog.get_ramp_uv(b_dado))
 
 	# 异色墙段交界处自动立起通高实木分界壁柱 (Pilaster Divider) + 梁托牛腿
 	for split_i in [1, 2]:
@@ -878,23 +887,27 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 			_st_add_box(st, Vector3(0.20, 0.42, 0.36), Vector3(sp_x, wall_h - 0.22, bz + 0.30), catalog.get_ramp_uv(trim_ramp))
 
 	# 贯通全屋的实木踢脚线、立体腰线、上部挂镜线与顶角檐梁
-	_st_add_box(st, Vector3(width_x + 0.74, 0.20, 0.38), Vector3(0.0, 0.10, bz + 0.03), catalog.get_ramp_uv(trim_ramp))
+	_st_add_box(st, Vector3(width_x + 0.64, 0.194, 0.36), Vector3(0.0, 0.103, bz + 0.04), catalog.get_ramp_uv(trim_ramp))
 	_st_add_box(st, Vector3(width_x + 0.80, 0.15, 0.40), Vector3(0.0, dado_h, bz + 0.05), catalog.get_ramp_uv(trim_ramp))
 	var pic_rail_y: float = dado_h + (wall_h - dado_h) * 0.74
 	_st_add_box(st, Vector3(width_x + 0.74, 0.09, 0.37), Vector3(0.0, pic_rail_y, bz + 0.02), catalog.get_ramp_uv(trim_ramp))
 	_st_add_box(st, Vector3(width_x + 0.88, 0.24, 0.48), Vector3(0.0, wall_h + 0.08, bz + 0.05), catalog.get_ramp_uv(trim_ramp))
 
-	# 后墙凹凸护墙板立梃 (按所在开间自适应匹配护墙色带) 与木构主柱牛腿
+	# 后墙凹凸护墙板立梃 (按所在开间自适应匹配护墙色带，严格嵌于上下横档之间避免共面闪烁) 与木构主柱牛腿
 	var n_stiles: int = maxi(6, int(round(width_x / 1.85)) + 1)
+	var stile_y0: float = 0.34
+	var stile_y1: float = maxf(stile_y0 + 0.10, dado_h - 0.20)
+	var pilaster_h: float = maxf(1.0, wall_h - 0.045)
 	for si in range(n_stiles):
 		var sx_p: float = -hx + float(si) * (width_x / float(n_stiles - 1))
 		var bay_idx: int = 0 if sx_p < bay_x_edges[1] else (2 if sx_p > bay_x_edges[2] else 1)
 		var st_th: Dictionary = get_theme_by_id(bay_themes[bay_idx])
 		var st_dado: String = dado_ramp if (bay_themes[bay_idx].is_empty()) else String(st_th["dado"])
-		_st_add_box(st, Vector3(0.18, dado_h - 0.28, 0.10), Vector3(sx_p, 0.20 + (dado_h - 0.28) * 0.5, bz + 0.15), catalog.get_ramp_uv(st_dado))
 		if si == 0 or si == n_stiles - 1 or (si % 2 == 0):
-			_st_add_box(st, Vector3(0.24, wall_h, 0.15), Vector3(sx_p, wall_h * 0.5, bz + 0.18), catalog.get_ramp_uv(trim_ramp))
-			_st_add_box(st, Vector3(0.20, 0.42, 0.36), Vector3(sx_p, wall_h - 0.22, bz + 0.30), catalog.get_ramp_uv(trim_ramp))
+			_st_add_box(st, Vector3(0.24, pilaster_h, 0.15), Vector3(sx_p, 0.005 + pilaster_h * 0.5, bz + 0.18), catalog.get_ramp_uv(trim_ramp))
+			_st_add_box(st, Vector3(0.20, 0.42, 0.36), Vector3(sx_p, wall_h - 0.25, bz + 0.30), catalog.get_ramp_uv(trim_ramp))
+		else:
+			_st_add_box(st, Vector3(0.18, stile_y1 - stile_y0, 0.10), Vector3(sx_p, (stile_y0 + stile_y1) * 0.5, bz + 0.15), catalog.get_ramp_uv(st_dado))
 
 	# 左右阶梯斜切剖面侧墙 (支持 `left` / `right` 独立主题涂刷，并按侧门 [door_z0, door_z1] 精确开孔 + 门楣过梁收口!)
 	var segs: int = 4
@@ -926,65 +939,67 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 			openings = side_door_openings_z(spec, side_key)
 
 		if openings.is_empty():
-			_st_add_box(st, Vector3(0.12, 0.20, depth_z), Vector3(wx + inward_x, 0.10, 0.0), trim_uv_main)
+			_st_add_box_bounds(st, wx + inward_x - 0.06, wx + inward_x + 0.06, 0.004, 0.194, -hz + 0.06, hz - 0.02, trim_uv_main)
 		else:
-			var bb_cur: float = -hz
+			var bb_cur: float = -hz + 0.06
 			for op_z: Vector2 in openings:
-				var oz0: float = clampf(op_z.x, -hz, hz)
-				var oz1: float = clampf(op_z.y, oz0, hz)
+				var oz0: float = clampf(op_z.x - 0.07, -hz + 0.06, hz - 0.02)
+				var oz1: float = clampf(op_z.y + 0.07, oz0, hz - 0.02)
 				if oz0 - bb_cur > 0.03:
-					_st_add_box_bounds(st, wx + inward_x - 0.06, wx + inward_x + 0.06, 0.0, 0.20, bb_cur, oz0, trim_uv_main)
+					_st_add_box_bounds(st, wx + inward_x - 0.06, wx + inward_x + 0.06, 0.004, 0.194, bb_cur, oz0, trim_uv_main)
 				bb_cur = maxf(bb_cur, oz1)
-			if hz - bb_cur > 0.03:
-				_st_add_box_bounds(st, wx + inward_x - 0.06, wx + inward_x + 0.06, 0.0, 0.20, bb_cur, hz, trim_uv_main)
+			if (hz - 0.02) - bb_cur > 0.03:
+				_st_add_box_bounds(st, wx + inward_x - 0.06, wx + inward_x + 0.06, 0.004, 0.194, bb_cur, hz - 0.02, trim_uv_main)
 
 		for gi in range(segs):
 			var sh: float = seg_hs[gi]
 			var seg_z0: float = -hz + float(gi) * seg_d
 			var seg_z1: float = seg_z0 + seg_d
 			var use_side_motif: bool = side_tid.is_empty()
+			var seg_pad_a: float = 0.02 if gi == 0 else 0.0
+			var seg_pad_b: float = 0.02 if gi == segs - 1 else 0.0
 
 			var seg_ops: Array[Vector2] = []
 			for op_z: Vector2 in openings:
 				if seg_z1 > op_z.x + 0.01 and seg_z0 < op_z.y - 0.01:
 					seg_ops.append(op_z)
 			if seg_ops.is_empty():
-				_emit_side_wall_solid_span(st, wx, inward_x, seg_z0, seg_z1, 0.02, 0.02, sh, dado_h, uv_s_dado, uv_s_upper, trim_uv_main, motif, use_side_motif)
+				_emit_side_wall_solid_span(st, wx, inward_x, seg_z0, seg_z1, seg_pad_a, seg_pad_b, sh, dado_h, uv_s_dado, uv_s_upper, trim_uv_main, motif, use_side_motif)
 				continue
 
-			# 精确裁切本段内所有侧门洞口 [door_z0, door_z1]，保留各门洞两侧实体侧墙与上方过梁
+			# 精确裁切本段内所有侧门洞口 [door_z0, door_z1]，保留各门洞两侧实体侧墙与上方过梁（零共面重叠）
 			var cur_z: float = seg_z0
 			for oi in range(seg_ops.size()):
 				var op_z: Vector2 = seg_ops[oi]
 				var door_z0: float = op_z.x
 				var door_z1: float = op_z.y
-				if door_z0 > cur_z + 0.03:
-					var pad_s: float = 0.02 if cur_z <= seg_z0 + 0.001 else 0.0
-					_emit_side_wall_solid_span(st, wx, inward_x, cur_z, door_z0, pad_s, 0.0, sh, dado_h, uv_s_dado, uv_s_upper, trim_uv_main, motif, use_side_motif)
-				cur_z = maxf(cur_z, door_z1)
+				if door_z0 - 0.07 > cur_z + 0.03:
+					var pad_s: float = seg_pad_a if cur_z <= seg_z0 + 0.001 else 0.0
+					_emit_side_wall_solid_span(st, wx, inward_x, cur_z, door_z0 - 0.07, pad_s, 0.0, sh, dado_h, uv_s_dado, uv_s_upper, trim_uv_main, motif, use_side_motif)
+				cur_z = maxf(cur_z, door_z1 + 0.07)
 			if seg_z1 > cur_z + 0.03:
-				_emit_side_wall_solid_span(st, wx, inward_x, cur_z, seg_z1, 0.0, 0.02, sh, dado_h, uv_s_dado, uv_s_upper, trim_uv_main, motif, use_side_motif)
+				_emit_side_wall_solid_span(st, wx, inward_x, cur_z, seg_z1, 0.0, seg_pad_b, sh, dado_h, uv_s_dado, uv_s_upper, trim_uv_main, motif, use_side_motif)
 
 			for op_z: Vector2 in seg_ops:
 				var door_z0: float = op_z.x
 				var door_z1: float = op_z.y
 				var jamb_h: float = minf(sh, SIDE_DOOR_OPEN_Y1)
 				if door_z0 >= seg_z0 - 0.001 and door_z0 <= seg_z1 + 0.001:
-					_st_add_box_bounds(st, wx - 0.18, wx + 0.18, 0.0, jamb_h, door_z0 - 0.07, door_z0 + 0.01, trim_uv_main)
+					_st_add_box_bounds(st, wx - 0.18, wx + 0.18, 0.0, jamb_h, door_z0 - 0.07, door_z0, trim_uv_main)
 				if door_z1 >= seg_z0 - 0.001 and door_z1 <= seg_z1 + 0.001:
-					_st_add_box_bounds(st, wx - 0.18, wx + 0.18, 0.0, jamb_h, door_z1 - 0.01, door_z1 + 0.07, trim_uv_main)
+					_st_add_box_bounds(st, wx - 0.18, wx + 0.18, 0.0, jamb_h, door_z1, door_z1 + 0.07, trim_uv_main)
 
-				var iz0: float = maxf(seg_z0, door_z0)
-				var iz1: float = minf(seg_z1, door_z1)
+				var iz0: float = maxf(seg_z0, door_z0 - 0.07)
+				var iz1: float = minf(seg_z1, door_z1 + 0.07)
 				if (iz1 - iz0) > 0.03 and sh > SIDE_DOOR_OPEN_Y1 + 0.08:
 					var lintel_trim_top: float = minf(sh, SIDE_DOOR_OPEN_Y1 + 0.10)
-					_st_add_box_bounds(st, wx - 0.18, wx + 0.18, SIDE_DOOR_OPEN_Y1, lintel_trim_top, iz0 - 0.02, iz1 + 0.02, trim_uv_main)
+					_st_add_box_bounds(st, wx - 0.18, wx + 0.18, SIDE_DOOR_OPEN_Y1, lintel_trim_top, iz0, iz1, trim_uv_main)
 					if sh > lintel_trim_top + 0.03:
 						if use_side_motif and motif > 0:
 							st.set_uv2(Vector2(float(motif), 9.0))
-						_st_add_box_bounds(st, wx - 0.16, wx + 0.16, lintel_trim_top, sh, iz0 - 0.01, iz1 + 0.01, uv_s_upper)
+						_st_add_box_bounds(st, wx - 0.16, wx + 0.16, lintel_trim_top, sh, iz0, iz1, uv_s_upper)
 						st.set_uv2(Vector2.ZERO)
-					_st_add_box_bounds(st, wx - 0.21, wx + 0.21, sh - 0.02, sh + 0.12, iz0 - 0.05, iz1 + 0.05, trim_uv_main)
+					_st_add_box_bounds(st, wx - 0.21, wx + 0.21, sh, sh + 0.12, iz0, iz1, trim_uv_main)
 
 	# 前景低矮剖切压唇、可选前伸翼房外轮廓与玄关踏步迎宾垫
 	var gap_half: float = 1.48
@@ -1005,9 +1020,9 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 		_st_add_box(st, Vector3(right_span + 0.44, 0.12, 0.44), Vector3(right_cx, 0.44, fz), catalog.get_ramp_uv(trim_ramp))
 
 		_st_add_box(st, Vector3(2.96, 0.40, 1.15), Vector3(door_x, -0.26, fz + 0.38), catalog.get_ramp_uv(trim_ramp))
-		_st_add_box(st, Vector3(2.58, 0.06, 0.14), Vector3(door_x, 0.01, hz + 0.02), catalog.get_ramp_uv(floor_a))
-		_st_add_box(st, Vector3(1.85, 0.045, 0.92), Vector3(door_x, 0.022, hz - 0.62), catalog.get_ramp_uv(mat_a))
-		_st_add_box(st, Vector3(1.58, 0.055, 0.68), Vector3(door_x, 0.028, hz - 0.62), catalog.get_ramp_uv(mat_b))
+		_st_add_box(st, Vector3(2.46, 0.04, 0.14), Vector3(door_x, 0.024, hz + 0.02), catalog.get_ramp_uv(floor_a))
+		_st_add_box(st, Vector3(1.85, 0.036, 0.92), Vector3(door_x, 0.024, hz - 0.62), catalog.get_ramp_uv(mat_a))
+		_st_add_box(st, Vector3(1.58, 0.022, 0.68), Vector3(door_x, 0.053, hz - 0.62), catalog.get_ramp_uv(mat_b))
 	else:
 		var dado_uv: Vector2 = catalog.get_ramp_uv(dado_ramp)
 		var trim_uv: Vector2 = catalog.get_ramp_uv(trim_ramp)
@@ -1056,13 +1071,13 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 			_st_add_box_bounds(st, wf_l_cap_x0, wf_r_cap_x1, 0.38, 0.50, eff_front_z - 0.04, eff_front_z + 0.40, trim_uv)
 			_st_add_box_bounds(st, wf_l_base_x0, wf_r_base_x1, 0.0, 0.20, eff_front_z - 0.02, eff_front_z + 0.04, trim_uv)
 		else:
-			_st_add_box_bounds(st, wf_l_wall_x0, door_x - 1.29, 0.0, 0.42, eff_front_z, eff_front_z + 0.36, dado_uv)
-			_st_add_box_bounds(st, wf_l_cap_x0, door_x - 1.26, 0.38, 0.50, eff_front_z - 0.04, eff_front_z + 0.40, trim_uv)
-			_st_add_box_bounds(st, wf_l_base_x0, door_x - 1.29, 0.0, 0.20, eff_front_z - 0.02, eff_front_z + 0.04, trim_uv)
+			_st_add_box_bounds(st, wf_l_wall_x0, door_x - 1.44, 0.0, 0.42, eff_front_z, eff_front_z + 0.36, dado_uv)
+			_st_add_box_bounds(st, wf_l_cap_x0, door_x - 1.44, 0.42, 0.52, eff_front_z - 0.04, eff_front_z + 0.40, trim_uv)
+			_st_add_box_bounds(st, wf_l_base_x0, door_x - 1.44, 0.004, 0.194, eff_front_z - 0.02, eff_front_z + 0.04, trim_uv)
 
-			_st_add_box_bounds(st, door_x + 1.29, wf_r_wall_x1, 0.0, 0.42, eff_front_z, eff_front_z + 0.36, dado_uv)
-			_st_add_box_bounds(st, door_x + 1.26, wf_r_cap_x1, 0.38, 0.50, eff_front_z - 0.04, eff_front_z + 0.40, trim_uv)
-			_st_add_box_bounds(st, door_x + 1.29, wf_r_base_x1, 0.0, 0.20, eff_front_z - 0.02, eff_front_z + 0.04, trim_uv)
+			_st_add_box_bounds(st, door_x + 1.44, wf_r_wall_x1, 0.0, 0.42, eff_front_z, eff_front_z + 0.36, dado_uv)
+			_st_add_box_bounds(st, door_x + 1.44, wf_r_cap_x1, 0.42, 0.52, eff_front_z - 0.04, eff_front_z + 0.40, trim_uv)
+			_st_add_box_bounds(st, door_x + 1.44, wf_r_base_x1, 0.004, 0.194, eff_front_z - 0.02, eff_front_z + 0.04, trim_uv)
 
 		# 2d. 低矮实木转角方柱与门垛收头 (清晰标识主房/翼房交界与门洞，避免高层遮挡室内视线)
 		if left_aligned:
@@ -1098,11 +1113,11 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 			_st_add_box_bounds(st, door_x + 1.21, door_x + 1.47, 0.56, 0.62, eff_front_z - 0.08, eff_front_z + 0.44, trim_uv)
 
 		if front_exit:
-			# 2e. 出口底座、门槛条与迎宾垫随翼房外移至 eff_front_z
+			# 2e. 出口底座、门槛条与迎宾垫随翼房外移至 eff_front_z（严格分离 y 层级，零共面 Z-fighting）
 			_st_add_box(st, Vector3(2.96, 0.40, 1.15), Vector3(door_x, -0.26, wfz + 0.38), trim_uv)
-			_st_add_box(st, Vector3(2.58, 0.06, 0.14), Vector3(door_x, 0.01, eff_front_z + 0.02), catalog.get_ramp_uv(floor_a))
-			_st_add_box(st, Vector3(1.85, 0.045, 0.92), Vector3(door_x, 0.022, eff_front_z - 0.62), catalog.get_ramp_uv(mat_a))
-			_st_add_box(st, Vector3(1.58, 0.055, 0.68), Vector3(door_x, 0.028, eff_front_z - 0.62), catalog.get_ramp_uv(mat_b))
+			_st_add_box(st, Vector3(2.44, 0.04, 0.14), Vector3(door_x, 0.024, eff_front_z + 0.02), catalog.get_ramp_uv(floor_a))
+			_st_add_box(st, Vector3(1.85, 0.036, 0.92), Vector3(door_x, 0.024, eff_front_z - 0.62), catalog.get_ramp_uv(mat_a))
+			_st_add_box(st, Vector3(1.58, 0.022, 0.68), Vector3(door_x, 0.053, eff_front_z - 0.62), catalog.get_ramp_uv(mat_b))
 
 	_add_room_doors(st, root, spec, catalog, eff_th)
 	_add_stairs(st, root, spec, catalog, eff_th)
@@ -1491,7 +1506,7 @@ static func build_camp_tent_node(spec: Dictionary, catalog: ValleyCatalog) -> No
 	var floor_st: SurfaceTool = SurfaceTool.new()
 	floor_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	_st_add_box(floor_st, Vector3(width_x + 0.08, 0.08, depth_z + 0.08), Vector3(0.0, -0.04, 0.0), Vector2(0.5, 0.5))
-	_st_add_box(floor_st, Vector3(2.20, 0.08, 0.86), Vector3(door_x, -0.04, hz + 0.38), Vector2(0.5, 0.5))
+	_st_add_box_bounds(floor_st, door_x - 1.10, door_x + 1.10, -0.08, 0.0, hz + 0.04, hz + 0.81, Vector2(0.5, 0.5))
 	var floor_mi: MeshInstance3D = MeshInstance3D.new()
 	floor_mi.name = "IndoorArtisanFloor"
 	floor_st.index()
@@ -1526,9 +1541,9 @@ static func build_camp_tent_node(spec: Dictionary, catalog: ValleyCatalog) -> No
 	var uv_brass: Vector2 = catalog.get_ramp_uv("brass_gold")
 	var uv_iron: Vector2 = catalog.get_ramp_uv("iron_dark")
 
-	# Timber groundsheet plinth base rim
-	_st_add_box(st, Vector3(width_x + 0.52, 0.28, depth_z + 0.52), Vector3(0.0, -0.22, 0.0), uv_rope)
-	_st_add_box(st, Vector3(width_x + 0.34, 0.10, depth_z + 0.34), Vector3(0.0, -0.05, 0.0), uv_pole)
+	# Timber groundsheet plinth base rim (strictly recessed below y = -0.02 so ZERO Z-fighting with IndoorArtisanFloor at y = 0.00!)
+	_st_add_box(st, Vector3(width_x + 0.52, 0.24, depth_z + 0.52), Vector3(0.0, -0.24, 0.0), uv_rope)
+	_st_add_box(st, Vector3(width_x + 0.34, 0.10, depth_z + 0.34), Vector3(0.0, -0.07, 0.0), uv_pole)
 
 	var skirt_h: float = 1.22
 	var ridge_y: float = wall_h
@@ -1537,7 +1552,7 @@ static func build_camp_tent_node(spec: Dictionary, catalog: ValleyCatalog) -> No
 	var slope_len: float = sqrt(dx_slope * dx_slope + dy_slope * dy_slope)
 	var slope_ang: float = atan2(dy_slope, dx_slope) # radians from horizontal
 
-	# Back gable triangular canvas wall (lower sage band + warm oat canvas + stepped gable peak)
+	# Back gable triangular canvas wall (lower sage band + warm oat canvas + stepped gable peak, zero band overlap)
 	var bz: float = -hz - 0.10
 	_st_add_box(st, Vector3(width_x + 0.24, 0.56, 0.20), Vector3(0.0, 0.28, bz), uv_sage)
 	_st_add_box(st, Vector3(width_x + 0.24, skirt_h - 0.56, 0.20), Vector3(0.0, 0.56 + (skirt_h - 0.56) * 0.5, bz), uv_canvas)
@@ -1548,37 +1563,45 @@ static func build_camp_tent_node(spec: Dictionary, catalog: ValleyCatalog) -> No
 		var frac: float = (float(gi) + 0.5) / float(gable_bands)
 		var bw: float = maxf(0.28, (width_x + 0.24) * (1.0 - frac))
 		var band_uv: Vector2 = uv_canvas if (gi % 2 == 0) else uv_canvas_warm
-		_st_add_box(st, Vector3(bw, band_h + 0.02, 0.18), Vector3(0.0, y0 + band_h * 0.5, bz), band_uv)
-
-	# Center back ridge pine mast + horizontal seam trim
-	_st_add_box(st, Vector3(0.14, ridge_y, 0.14), Vector3(0.0, ridge_y * 0.5, bz + 0.13), uv_pole)
-	_st_add_box(st, Vector3(width_x + 0.26, 0.09, 0.24), Vector3(0.0, skirt_h, bz + 0.02), uv_pine)
+		_st_add_box(st, Vector3(bw, band_h, 0.18), Vector3(0.0, y0 + band_h * 0.5, bz), band_uv)
 
 	# Rolled-up mesh camping vent window centered on back gable (soft sky mesh, no house muntins)
 	var vent_y: float = 1.32
 	var vent_w: float = 0.96
 	var vent_h: float = 0.62
-	_st_add_box(st, Vector3(vent_w + 0.12, vent_h + 0.10, 0.08), Vector3(0.0, vent_y, bz + 0.10), uv_rope)
-	_st_add_box(st, Vector3(vent_w, vent_h, 0.09), Vector3(0.0, vent_y, bz + 0.11), uv_vent_sky)
+	var vent_bot: float = vent_y - vent_h * 0.5 - 0.05
+	var vent_top: float = vent_y + vent_h * 0.5 + 0.19
+	# Center back ridge pine mast (split cleanly below & above vent assembly) + horizontal seam trim
+	if vent_bot > 0.04:
+		_st_add_box_bounds(st, -0.07, 0.07, 0.005, vent_bot, bz + 0.105, bz + 0.245, uv_pole)
+	if ridge_y > vent_top + 0.04:
+		_st_add_box_bounds(st, -0.07, 0.07, vent_top, ridge_y, bz + 0.105, bz + 0.245, uv_pole)
+	var seam_half_gap: float = vent_w * 0.5 + 0.08
+	var back_half_w: float = (width_x + 0.26) * 0.5
+	_st_add_box_bounds(st, -back_half_w, -seam_half_gap, skirt_h - 0.045, skirt_h + 0.045, bz - 0.115, bz + 0.135, uv_pine)
+	_st_add_box_bounds(st, seam_half_gap, back_half_w, skirt_h - 0.045, skirt_h + 0.045, bz - 0.115, bz + 0.135, uv_pine)
+
+	_st_add_box(st, Vector3(vent_w + 0.12, vent_h + 0.10, 0.07), Vector3(0.0, vent_y, bz + 0.14), uv_rope)
+	_st_add_box(st, Vector3(vent_w, vent_h, 0.05), Vector3(0.0, vent_y, bz + 0.16), uv_vent_sky)
 	# Rolled canvas bundle above vent + two dark leather straps
-	_st_add_box(st, Vector3(vent_w + 0.16, 0.16, 0.16), Vector3(0.0, vent_y + vent_h * 0.5 + 0.10, bz + 0.15), uv_canvas_warm)
+	_st_add_box(st, Vector3(vent_w + 0.16, 0.16, 0.16), Vector3(0.0, vent_y + vent_h * 0.5 + 0.11, bz + 0.18), uv_canvas_warm)
 	for sx_strap in [-0.28, 0.28]:
-		_st_add_box(st, Vector3(0.07, 0.22, 0.19), Vector3(sx_strap, vent_y + vent_h * 0.5 + 0.10, bz + 0.15), uv_rope)
+		_st_add_box(st, Vector3(0.07, 0.20, 0.19), Vector3(sx_strap, vent_y + vent_h * 0.5 + 0.11, bz + 0.18), uv_rope)
 
 	# Sloped A-frame left & right canvas walls:
-	# Short rear gable canopy hood (z = -hz .. -hz + 0.85) + cleanly stepped low cutaway side walls
+	# Short rear gable canopy hood (z = -hz .. -hz + 0.56) + cleanly stepped low cutaway side walls
 	# so -30 deg camera sees 100% of bed, crate table, lamp, book & trunk unobstructed.
-	var hood_z0: float = -hz - 0.10
+	var hood_z0: float = -hz + 0.01
 	var hood_z1: float = -hz + 0.56
 	var hood_d: float = hood_z1 - hood_z0
 	var hood_zc: float = (hood_z0 + hood_z1) * 0.5
 
-	var mid_z0: float = hood_z1
+	var mid_z0: float = hood_z1 + 0.005
 	var mid_z1: float = 0.25
 	var mid_d: float = mid_z1 - mid_z0
 	var mid_zc: float = (mid_z0 + mid_z1) * 0.5
 
-	var front_z0: float = mid_z1
+	var front_z0: float = mid_z1 + 0.07
 	var front_z1: float = hz + 0.06
 	var front_d: float = front_z1 - front_z0
 	var front_zc: float = (front_z0 + front_z1) * 0.5
@@ -1586,11 +1609,13 @@ static func build_camp_tent_node(spec: Dictionary, catalog: ValleyCatalog) -> No
 	for side_s in [-1.0, 1.0]:
 		var wx_edge: float = side_s * (hx + 0.08)
 		var roll_a: float = -side_s * slope_ang
-		# Rear vertical sidewall (full skirt_h) + front stepped low skirt
-		_st_add_box(st, Vector3(0.14, 0.56, depth_z + 0.20), Vector3(wx_edge, 0.28, 0.0), uv_sage)
-		_st_add_box(st, Vector3(0.14, skirt_h - 0.56, hood_d + mid_d), Vector3(wx_edge, 0.56 + (skirt_h - 0.56) * 0.5, (hood_z0 + mid_z1) * 0.5), uv_canvas)
-		_st_add_box(st, Vector3(0.18, 0.09, hood_d + mid_d + 0.04), Vector3(wx_edge, skirt_h, (hood_z0 + mid_z1) * 0.5), uv_pine)
-		_st_add_box(st, Vector3(0.18, 0.09, front_d + 0.04), Vector3(wx_edge, 0.56, front_zc), uv_pine)
+		# Rear vertical sidewall (starts cleanly in front of back wall z = -hz + 0.005 to avoid corner Z-fighting!)
+		var side_z0: float = -hz + 0.005
+		var side_z1: float = hz - 0.005
+		_st_add_box_bounds(st, wx_edge - 0.07, wx_edge + 0.07, 0.005, 0.56, side_z0, side_z1, uv_sage)
+		_st_add_box_bounds(st, wx_edge - 0.07, wx_edge + 0.07, 0.56, skirt_h, side_z0, mid_z1 - 0.07, uv_canvas)
+		_st_add_box_bounds(st, wx_edge - 0.09, wx_edge + 0.09, skirt_h, skirt_h + 0.08, side_z0 + 0.04, mid_z1 - 0.075, uv_pine)
+		_st_add_box_bounds(st, wx_edge - 0.09, wx_edge + 0.09, 0.56, 0.64, front_z0, side_z1, uv_pine)
 
 		# Rear gable A-frame canvas hood rising smoothly to ridge (frames back gable + vent without blocking furniture)
 		var mid_x_back: float = side_s * (hx + 0.08) * 0.5
@@ -1599,7 +1624,7 @@ static func build_camp_tent_node(spec: Dictionary, catalog: ValleyCatalog) -> No
 		_st_add_box(st, Vector3(slope_len, 0.11, 0.11), Vector3(mid_x_back, mid_y_back - 0.07, hood_z1 - 0.04), uv_pole, roll_a)
 		_st_add_box(st, Vector3(slope_len, 0.10, 0.10), Vector3(mid_x_back, mid_y_back - 0.07, -hz + 0.10), uv_pole, roll_a)
 
-		# Mid cutaway wing (short 24% eave lip hinting the tent slope while leaving table/bed 100% open)
+		# Mid cutaway wing (short 22% eave lip hinting the tent slope while leaving table/bed 100% open)
 		var cut_frac: float = 0.22
 		var cut_len: float = slope_len * cut_frac
 		var mid_x_cut: float = side_s * ((hx + 0.08) * (1.0 - cut_frac * 0.5))
@@ -1639,15 +1664,15 @@ static func build_camp_tent_node(spec: Dictionary, catalog: ValleyCatalog) -> No
 	var gap_half: float = 1.08
 	var left_w: float = maxf(0.2, (door_x - gap_half) - (-hx - 0.10))
 	var right_w: float = maxf(0.2, (hx + 0.10) - (door_x + gap_half))
-	_st_add_box(st, Vector3(left_w, 0.24, 0.16), Vector3(-hx - 0.10 + left_w * 0.5, 0.12, fz), uv_sage)
-	_st_add_box(st, Vector3(right_w, 0.24, 0.16), Vector3(door_x + gap_half + right_w * 0.5, 0.12, fz), uv_sage)
+	_st_add_box(st, Vector3(left_w, 0.235, 0.16), Vector3(-hx - 0.10 + left_w * 0.5, 0.1225, fz), uv_sage)
+	_st_add_box(st, Vector3(right_w, 0.235, 0.16), Vector3(door_x + gap_half + right_w * 0.5, 0.1225, fz), uv_sage)
 	_st_add_box(st, Vector3(0.14, 0.30, 0.18), Vector3(door_x - gap_half - 0.06, 0.15, fz), uv_pole)
 	_st_add_box(st, Vector3(0.14, 0.30, 0.18), Vector3(door_x + gap_half + 0.06, 0.15, fz), uv_pole)
 
-	# Entrance step base & warm coir exit mat
-	_st_add_box(st, Vector3(2.40, 0.32, 0.96), Vector3(door_x, -0.20, hz + 0.36), uv_rope)
-	_st_add_box(st, Vector3(1.66, 0.04, 0.76), Vector3(door_x, 0.02, hz - 0.42), uv_pine)
-	_st_add_box(st, Vector3(1.38, 0.05, 0.56), Vector3(door_x, 0.025, hz - 0.42), uv_coral)
+	# Entrance step base & warm coir exit mat (strictly non-overlapping layers!)
+	_st_add_box_bounds(st, door_x - 1.20, door_x + 1.20, -0.36, -0.08, hz + 0.26, hz + 0.84, uv_rope)
+	_st_add_box(st, Vector3(1.66, 0.036, 0.76), Vector3(door_x, 0.024, hz - 0.42), uv_pine)
+	_st_add_box(st, Vector3(1.38, 0.022, 0.56), Vector3(door_x, 0.053, hz - 0.42), uv_coral)
 
 	st.index()
 	var mi: MeshInstance3D = MeshInstance3D.new()

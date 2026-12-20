@@ -452,18 +452,31 @@ func deliver(day: int, mailbox, db) -> void:
 			orders.erase(order)
 
 
-static func sell(k: Node, slot: int, expected: Dictionary, automatic: bool, harvest := false) -> Dictionary:
+static func _normalize_sell_snapshot(d: Dictionary) -> Dictionary:
+	var out: Dictionary = JSON.parse_string(JSON.stringify(d)) if not d.is_empty() else {}
+	if out.get("meta") is Dictionary:
+		var m := (out["meta"] as Dictionary).duplicate(true)
+		# Running 15s food freshness ticks decrement `fresh_u` continuously while browsing the sell drawer;
+		# still strictly compare `fresh_state` (e.g. fresh -> spoiled), `id`, `qty`, `variant`, `durability` & all other meta!
+		m.erase("fresh_u")
+		out["meta"] = m
+	return out
+
+
+static func sell(k: Node, slot: int, expected: Dictionary, automatic: bool, harvest := false, qty: int = 1) -> Dictionary:
 	var item: Dictionary = k.pockets.get_slot(slot)
-	# JSON-RPC turns integer quantities into floats. Compare both snapshots in wire format.
-	if item.is_empty() or (item != expected and JSON.parse_string(JSON.stringify(item)) != expected):
+	# JSON-RPC turns integer quantities into floats; also tolerate volatile fresh_u timer ticks on the exact same slot item.
+	if item.is_empty() or (item != expected and _normalize_sell_snapshot(item) != _normalize_sell_snapshot(expected)):
 		return {"ok": false, "reason": "item_changed"}
 	var meta: Dictionary = item.get("meta", {})
 	if automatic and (slot == k.pockets.equipped_slot or meta.get("protected", false) or meta.has("gift_from") or meta.get("locked", false) or meta.get("keepsake", false)):
 		return {"ok": false, "reason": "protected"}
-	var price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
-	if price <= 0 or not k.wallet.can_credit_bells(price):
+	var unit_price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
+	var sell_qty := clampi(qty, 1, maxi(1, int(item.get("qty", 1))))
+	var price := unit_price * sell_qty
+	if unit_price <= 0 or price <= 0 or not k.wallet.can_credit_bells(price):
 		return {"ok": false, "reason": "cannot_sell"}
-	var removed: Dictionary = k.pockets.remove_slot(slot, 1)
+	var removed: Dictionary = k.pockets.remove_slot(slot, sell_qty)
 	if not removed.ok:
 		return removed
 	var payment: Dictionary = k.wallet.credit_bells(price)
@@ -471,9 +484,11 @@ static func sell(k: Node, slot: int, expected: Dictionary, automatic: bool, harv
 		if k.nook_miles != null:
 			k.nook_miles.record_stat("bells_earned", price)
 		if not harvest:
-			k.villagers.life.record(k, "sell", "卖出%s  +%d G" % [k.db.get_item_name(item.id), price],
-				{"item_id": item.id, "earned": price, "stock_id": meta.get("stock_id", "")})
+			var qty_suffix := (" ×%d" % sell_qty) if sell_qty > 1 else ""
+			k.villagers.life.record(k, "sell", "卖出%s%s  +%d G" % [k.db.get_item_name(item.id), qty_suffix, price],
+				{"item_id": item.id, "qty": sell_qty, "earned": price, "stock_id": meta.get("stock_id", "")})
 	payment["price"] = price
+	payment["qty"] = sell_qty
 	return payment
 
 

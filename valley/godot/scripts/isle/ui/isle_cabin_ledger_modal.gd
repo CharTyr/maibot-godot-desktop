@@ -42,6 +42,9 @@ var _total_pages: int = 1
 var _ui_tier: int = M.TIER_DESKTOP
 var _kstate: M.KeycapState = M.KeycapState.new()
 var _callbacks: Dictionary = {}
+var _feedback_text: String = ""
+var _feedback_ok: bool = true
+var _feedback_until_ms: int = 0
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
@@ -81,6 +84,8 @@ func open_modal(initial_tab: String, data: Dictionary, callbacks: Dictionary = {
 	_selected_sell_slots.clear()
 	_selected_catalog_idx = 0
 	_page = 0
+	_feedback_text = ""
+	_feedback_until_ms = 0
 	_apply_data(data)
 	_kstate.reset(self)
 	is_open = true
@@ -88,6 +93,13 @@ func open_modal(initial_tab: String, data: Dictionary, callbacks: Dictionary = {
 	_compute_layout()
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
+	queue_redraw()
+
+
+func set_feedback(ok: bool, text: String, duration_ms: int = 2800) -> void:
+	_feedback_ok = ok
+	_feedback_text = text
+	_feedback_until_ms = Time.get_ticks_msec() + maxi(800, duration_ms)
 	queue_redraw()
 
 
@@ -144,12 +156,14 @@ func close_modal() -> void:
 
 func _selected_sell_payout() -> Dictionary:
 	var total := 0
+	var units := 0
 	var picked: Array[Dictionary] = []
 	for en in sell_entries:
 		if _selected_sell_slots.has(int(en.get("slot", -1))):
 			picked.append(en)
 			total += int(en.get("price", 0))
-	return {"entries": picked, "total": total}
+			units += maxi(1, int(en.get("qty", int((en.get("item", {}) as Dictionary).get("qty", 1)))))
+	return {"entries": picked, "total": total, "units": units}
 
 
 func _compute_layout() -> void:
@@ -499,20 +513,25 @@ func _draw() -> void:
 
 		var pay := _selected_sell_payout()
 		var cnt_s := (pay["entries"] as Array).size()
+		var units_s := int(pay.get("units", cnt_s))
 		var tot_s := int(pay["total"])
 		var fy := _cta_rect.position.y
 		var fh := _cta_rect.size.y
 		var left_end := _aux_btn_rect.position.x - 8.0 if _aux_btn_rect.has_area() else _cta_rect.position.x - 8.0
-		var pay_r := Rect2(px + pad, fy + 2.0, minf(152.0, maxf(76.0, left_end - (px + pad))), fh - 4.0)
+		var has_fb := (not _feedback_text.is_empty()) and Time.get_ticks_msec() <= _feedback_until_ms
+		var max_pay_w := maxf(76.0, left_end - (px + pad))
+		var pay_r := Rect2(px + pad, fy + 2.0, minf(224.0 if has_fb and cnt_s == 0 else 156.0, max_pay_w), fh - 4.0)
 		if cnt_s > 0:
 			M.draw_price_tag(self, pay_r, "+%s G" % IsleWalletScript.format_number(tot_s), true, true, true)
+		elif has_fb:
+			M.draw_badge_pill(self, pay_r, "check" if _feedback_ok else "alert", _feedback_text, Color("#EDF6EE") if _feedback_ok else Color("#FCECE8"), Color("#A9D2B2") if _feedback_ok else Color("#DDA092"), M.COL_ACCENT_TEXT if _feedback_ok else M.COL_DANGER, false)
 		else:
 			M.draw_badge_pill(self, pay_r, "coin", "点选要卖出的物品", Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_DIM, false)
 		if _aux_btn_rect.has_area():
 			var all_sel := _selected_sell_slots.size() >= sell_entries.size()
 			M.draw_icon_keycap(self, _aux_btn_rect, "", "清空" if all_sel else "全选", "normal", _kstate.is_pressed("aux"), _kstate.is_hovered("aux"))
 		var can_sell := cnt_s > 0
-		M.draw_icon_keycap(self, _cta_rect, "coin" if can_sell else "", ("卖出 %d 件" % cnt_s) if can_sell else "未选物品", "coral" if can_sell else "locked", can_sell and _kstate.is_pressed("cta"), can_sell and _kstate.is_hovered("cta"))
+		M.draw_icon_keycap(self, _cta_rect, "coin" if can_sell else "", ("卖出 %d 件" % units_s) if can_sell else "未选物品", "coral" if can_sell else "locked", can_sell and _kstate.is_pressed("cta"), can_sell and _kstate.is_hovered("cta"))
 		return
 
 	# Tab 2: Catalog (订购目录)

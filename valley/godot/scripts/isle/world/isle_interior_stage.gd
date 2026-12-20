@@ -1352,8 +1352,27 @@ func _apply_indoor_camera_constraints(in_decor: bool) -> void:
 	var pitch_d := -31.5 if in_decor else (-30.0 if is_tent else -28.5)
 	var target_y := 1.02 if is_tent else (1.52 if float(current_spec.get("wall_height_m", 4.8)) >= 5.0 else 1.38)
 	if camera_rig.has_method("set_indoor_constraints"):
-		var shop_span_m := float(current_spec.get("width_m", 26.0)) + (5.0 if room_id == "main" else 3.0)
-		camera_rig.call("set_indoor_constraints", brect, peek_lim, zoom_t, pitch_d, target_y, site_id == Cabin.SITE, shop_span_m * 16.0)
+		var rsb = load("res://scripts/room_shell_builder.gd")
+		var room_w_m := float(current_spec.get("width_m", 10.4))
+		var room_d_m := float(current_spec.get("depth_m", 8.0))
+		var wall_h_m := float(current_spec.get("wall_height_m", 4.8))
+		var fw_rect: Rect2 = rsb.front_wing(current_spec) if rsb != null else Rect2()
+		if fw_rect.has_area():
+			room_d_m += fw_rect.size.y
+		var left_door_extra := 0.0
+		var right_door_extra := 0.0
+		for rd_v in (current_spec.get("room_doors", []) as Array):
+			if rd_v is Dictionary:
+				var sd_s := String((rd_v as Dictionary).get("side", ""))
+				if sd_s == "left":
+					left_door_extra = 1.85
+				elif sd_s == "right":
+					right_door_extra = 1.85
+		var pitch_rad := absf(deg_to_rad(pitch_d))
+		var fit_w_m := room_w_m + left_door_extra + right_door_extra + 2.2
+		var fit_h_m := room_d_m * sin(pitch_rad) + wall_h_m * cos(pitch_rad) + 1.8
+		var shop_span_m := room_w_m + (5.0 if room_id == "main" else 3.0)
+		camera_rig.call("set_indoor_constraints", brect, peek_lim, zoom_t, pitch_d, target_y, site_id == Cabin.SITE, shop_span_m * 16.0, fit_w_m * 16.0, fit_h_m * 16.0)
 	if player_actor != null and camera_rig.has_method("snap_immediate"):
 		var focus_p := Vector3(0.0, 0.0, 0.25) if (in_decor or is_tent) else Vector3(player_actor.current_anchor_pos.x * 0.45, 0.0, 0.15)
 		if site_id == Cabin.SITE:

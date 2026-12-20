@@ -208,9 +208,10 @@ static func _counter_data(k: Node) -> Dictionary:
 	var sell_list: Array[Dictionary] = []
 	for slot in k.pockets.capacity:
 		var item: Dictionary = k.pockets.get_slot(slot)
-		var price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
-		if price > 0 and String(item.get("id", "")) not in ["camp_tent_kit", "partner_cabin_kit"]:
-			sell_list.append({"slot": slot, "item": item.duplicate(true), "id": item.id, "price": price})
+		var unit_price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
+		if unit_price > 0 and String(item.get("id", "")) not in ["camp_tent_kit", "partner_cabin_kit"]:
+			var q := maxi(1, int(item.get("qty", 1)))
+			sell_list.append({"slot": slot, "item": item.duplicate(true), "id": item.id, "qty": q, "unit_price": unit_price, "price": unit_price * q})
 	var cat_list: Array[Dictionary] = []
 	for id in cabin.known:
 		var buy_p := int(k.db.get_item(id).get("buy_price", 0))
@@ -251,12 +252,56 @@ static func _counter_data(k: Node) -> Dictionary:
 static func _counter_callbacks(k: Node) -> Dictionary:
 	return {
 		"on_sell": func(entries_arr: Array) -> void:
-			for ev in entries_arr:
-				if ev is Dictionary:
-					trade(k, ev as Dictionary),
+			sell_batch(k, entries_arr),
 		"on_catalog_buy": func(entry: Dictionary) -> void:
 			trade(k, entry),
 	}
+
+
+static func sell_batch(k: Node, entries_arr: Array) -> void:
+	if entries_arr.is_empty():
+		return
+	k._guard_clock_before_economic_op()
+	var result: Dictionary = k.session.commit_op("player", "cabin_sell_batch", func() -> Dictionary:
+		var total_earned := 0
+		var total_qty := 0
+		var sold_slots := 0
+		var last_reason := ""
+		for ev in entries_arr:
+			if not (ev is Dictionary):
+				continue
+			var ed := ev as Dictionary
+			var sl := int(ed.get("slot", -1))
+			var want_qty := maxi(1, int(ed.get("qty", int((ed.get("item", {}) as Dictionary).get("qty", 1)))))
+			var r: Dictionary = Cabin.sell(k, sl, ed.get("item", {}) as Dictionary, false, false, want_qty)
+			if bool(r.get("ok", false)):
+				total_earned += int(r.get("price", 0))
+				total_qty += int(r.get("qty", want_qty))
+				sold_slots += 1
+			else:
+				last_reason = String(r.get("reason", ""))
+		if sold_slots <= 0:
+			return {"ok": false, "reason": last_reason if not last_reason.is_empty() else "cannot_sell"}
+		return {"ok": true, "earned": total_earned, "qty": total_qty, "slots": sold_slots}
+	)
+	var ledger_m: Variant = k.ui_root.cabin_ledger_modal if (k.ui_root != null and k.ui_root.has_modal_built("cabin_ledger_modal")) else null
+	if bool(result.get("ok", false)):
+		refresh(k)
+		k._sync_player_handheld_prop()
+		k.ui_root.refresh_all_views()
+		ValleyPocketUiTheme.play_sfx("confirm", k)
+		var msg_ok := "已售出 %d 件 · +%s G" % [int(result.get("qty", 1)), Wallet.format_number(int(result.get("earned", 0)))]
+		if ledger_m != null and ledger_m.is_open and ledger_m.has_method("set_feedback"):
+			ledger_m.call("set_feedback", true, msg_ok)
+	else:
+		refresh(k)
+		ValleyPocketUiTheme.play_sfx("deny", k)
+		var messages := {"insufficient_funds": "余额不足", "pocket_full": "口袋已满", "sold": "已售出", "boat_full": "明早补给位已满", "item_changed": "物品状态已刷新，请再点一次", "read_only_session": "当前存档为只读模式", "cannot_sell": "这件物品暂不能出售"}
+		var err_msg := String(messages.get(String(result.get("reason", "")), "交易未完成"))
+		if ledger_m != null and ledger_m.is_open and ledger_m.has_method("set_feedback"):
+			ledger_m.call("set_feedback", false, err_msg)
+		elif k.ui_root != null:
+			k.ui_root.show_toast(err_msg)
 
 
 static func open_ledger(k: Node) -> void:
@@ -276,6 +321,7 @@ static func refresh(k: Node) -> void:
 		var tray: Variant = k.ui_root.cabin_shelf_tray
 		if tray != null and tray.is_open and Cabin.CABINETS.has(String(tray.department)):
 			tray.refresh_entries(_cabinet_entries(k, String(tray.department)), k.wallet.pocket_bells + k.wallet.abd_bells)
+	if k.ui_root != null and k.ui_root.has_modal_built("cabin_ledger_modal"):
 		var ledger_m: Variant = k.ui_root.cabin_ledger_modal
 		if ledger_m != null and ledger_m.is_open:
 			ledger_m.refresh_data(_counter_data(k))
@@ -317,5 +363,11 @@ static func trade(k: Node, entry: Dictionary) -> void:
 		k.ui_root.refresh_all_views()
 		ValleyPocketUiTheme.play_sfx("confirm", k)
 	else:
+		refresh(k)
+		ValleyPocketUiTheme.play_sfx("deny", k)
 		var messages := {"insufficient_funds": "余额不足", "pocket_full": "口袋已满", "sold": "已售出", "boat_full": "明早补给位已满", "item_changed": "物品已变动"}
-		k.ui_root.show_toast(messages.get(result.get("reason", ""), "交易未完成"))
+		var err_s := String(messages.get(String(result.get("reason", "")), "交易未完成"))
+		if k.ui_root != null and k.ui_root.has_modal_built("cabin_ledger_modal") and k.ui_root.cabin_ledger_modal.is_open and k.ui_root.cabin_ledger_modal.has_method("set_feedback"):
+			k.ui_root.cabin_ledger_modal.call("set_feedback", false, err_s)
+		elif k.ui_root != null:
+			k.ui_root.show_toast(err_s)

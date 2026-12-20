@@ -4044,7 +4044,7 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 			var halo_ring := node_f.get_node_or_null("SurfaceRippleRing") as MeshInstance3D
 			if halo_ring != null:
 				var pulse_r := 1.0 + sin(_time_acc * (5.2 if ai_s != "idle" else 2.6) + float(sh_sz_hash(uid))) * 0.14
-				halo_ring.scale = Vector3(pulse_r, 1.0, pulse_r)
+				halo_ring.scale = Vector3(0.88 * pulse_r, 0.25, 1.25 * pulse_r)
 
 		# Smooth panicked tail-whip escape for startled / escaped fish shadows!
 		var f_flee_v: Variant = fishing.get("fleeing_shadows")
@@ -4330,10 +4330,11 @@ func _make_flat_shadow_poly_mesh(pts_xz: Array, col: Color, y_thick: float = 0.0
 	mi.mesh = st.commit()
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(maxf(col.r, 0.14), maxf(col.g, 0.12), maxf(col.b, 0.14), col.a)
+	m.albedo_color = col
 	m.roughness = 0.95
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.render_priority = 2
 	if col.a < 0.99:
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mi.material_override = m
@@ -4403,8 +4404,8 @@ func _build_articulated_fish_shadow(sh_sz: int) -> Node3D:
 	## and curved protruding dorsal fin breaking the water surface for Shadow Size 7 (Sharks)!
 	var fn := Node3D.new()
 	var sc := 1.24 + float(sh_sz - 1) * 0.27
-	var col_sh := Color(0.05, 0.12, 0.22, 0.95)
-	var col_fin := Color(0.09, 0.18, 0.28, 0.88)
+	var col_sh := Color(0.04, 0.09, 0.17, 0.96)
+	var col_fin := Color(0.07, 0.14, 0.24, 0.90)
 
 	# Crisp subtle water-surface ripple halo so fish shadows are unmistakable even at farthest camera zoom!
 	var halo := MeshInstance3D.new()
@@ -4422,6 +4423,7 @@ func _build_articulated_fish_shadow(sh_sz: int) -> Node3D:
 	hmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	hmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	hmat.roughness = 1.0
+	hmat.render_priority = 2
 	halo.material_override = hmat
 	halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	fn.add_child(halo)

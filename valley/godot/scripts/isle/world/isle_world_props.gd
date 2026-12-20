@@ -2612,13 +2612,19 @@ func show_tent_ghost(cell: Vector2i, is_valid: bool) -> void:
 		_ghost_node = Node3D.new()
 		_ghost_node.name = "TentGhost"
 		add_child(_ghost_node)
-		var footprint := _make_box_mesh(Vector3(5.85, 0.08, 5.85), Color(0.46, 0.86, 0.58, 0.62), true)
+		var footprint := _make_box_mesh(Vector3(5.85, 0.08, 5.85), Color(0.46, 0.88, 0.58, 0.72), true)
 		footprint.name = "Footprint"
-		footprint.position = Vector3(0.0, 0.06, 0.0)
+		footprint.position = Vector3(0.0, 0.14, 0.0)
+		if footprint.material_override is StandardMaterial3D:
+			(footprint.material_override as StandardMaterial3D).transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			(footprint.material_override as StandardMaterial3D).render_priority = 2
 		_ghost_node.add_child(footprint)
-		var door_mat := _make_box_mesh(Vector3(1.65, 0.09, 1.45), Color(0.96, 0.88, 0.56, 0.72), true)
+		var door_mat := _make_box_mesh(Vector3(1.75, 0.08, 1.45), Color(0.96, 0.88, 0.52, 0.82), true)
 		door_mat.name = "DoorMarker"
-		door_mat.position = Vector3(0.0, 0.07, 3.65)
+		door_mat.position = Vector3(0.0, 0.16, 3.65)
+		if door_mat.material_override is StandardMaterial3D:
+			(door_mat.material_override as StandardMaterial3D).transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			(door_mat.material_override as StandardMaterial3D).render_priority = 3
 		_ghost_node.add_child(door_mat)
 		var tent := _instantiate_catalog_block("prop_camp_tent", "default", true)
 		if tent != null:
@@ -2633,7 +2639,10 @@ func show_tent_ghost(cell: Vector2i, is_valid: bool) -> void:
 	_ghost_node.position = Vector3(cx_w, y_w, cz_w)
 	var fp := _ghost_node.get_node_or_null("Footprint") as MeshInstance3D
 	if fp != null and fp.material_override is StandardMaterial3D:
-		(fp.material_override as StandardMaterial3D).albedo_color = Color(0.58, 0.84, 0.64, 0.65) if is_valid else Color(0.90, 0.46, 0.38, 0.65)
+		(fp.material_override as StandardMaterial3D).albedo_color = Color(0.46, 0.88, 0.58, 0.70) if is_valid else Color(0.92, 0.42, 0.34, 0.72)
+	var dm := _ghost_node.get_node_or_null("DoorMarker") as MeshInstance3D
+	if dm != null and dm.material_override is StandardMaterial3D:
+		(dm.material_override as StandardMaterial3D).albedo_color = Color(0.96, 0.88, 0.56, 0.78) if is_valid else Color(0.92, 0.42, 0.34, 0.58)
 
 
 func hide_tent_ghost() -> void:
@@ -2648,13 +2657,19 @@ func show_partner_cabin_ghost(cell: Vector2i, on_plaza: bool, is_valid: bool, st
 		_cabin_ghost_node = Node3D.new()
 		_cabin_ghost_node.name = "PartnerCabinGhost"
 		add_child(_cabin_ghost_node)
-		var footprint := _make_box_mesh(Vector3(5.3, 0.08, 4.4), Color(0.46, 0.86, 0.58, 0.64), true)
+		var footprint := _make_box_mesh(Vector3(5.3, 0.08, 4.4), Color(0.46, 0.88, 0.58, 0.72), true)
 		footprint.name = "Footprint"
-		footprint.position = Vector3(0.0, 0.06, 0.0)
+		footprint.position = Vector3(0.0, 0.14, 0.0)
+		if footprint.material_override is StandardMaterial3D:
+			(footprint.material_override as StandardMaterial3D).transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			(footprint.material_override as StandardMaterial3D).render_priority = 2
 		_cabin_ghost_node.add_child(footprint)
-		var door_mat := _make_box_mesh(Vector3(1.85, 0.09, 1.35), Color(0.96, 0.88, 0.56, 0.74), true)
+		var door_mat := _make_box_mesh(Vector3(1.85, 0.08, 1.35), Color(0.96, 0.88, 0.52, 0.82), true)
 		door_mat.name = "DoorMarker"
-		door_mat.position = Vector3(0.0, 0.07, 2.85)
+		door_mat.position = Vector3(0.0, 0.16, 2.55)
+		if door_mat.material_override is StandardMaterial3D:
+			(door_mat.material_override as StandardMaterial3D).transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			(door_mat.material_override as StandardMaterial3D).render_priority = 3
 		_cabin_ghost_node.add_child(door_mat)
 		var st := IsleVillagerHousesScript.get_exterior_style(style_idx)
 		if catalog != null:
@@ -2698,6 +2713,11 @@ func show_partner_cabin_ghost(cell: Vector2i, on_plaza: bool, is_valid: bool, st
 		fp.scale = Vector3(0.84, 1.0, 0.92) if on_plaza else Vector3(1.12, 1.0, 1.32)
 		if fp.material_override is StandardMaterial3D:
 			(fp.material_override as StandardMaterial3D).albedo_color = Color(0.46, 0.88, 0.58, 0.74) if is_valid else Color(0.92, 0.42, 0.34, 0.74)
+	var cdm := _cabin_ghost_node.get_node_or_null("DoorMarker") as MeshInstance3D
+	if cdm != null:
+		cdm.position = Vector3(0.0, 0.16, 2.55 if on_plaza else 3.55)
+		if cdm.material_override is StandardMaterial3D:
+			(cdm.material_override as StandardMaterial3D).albedo_color = Color(0.96, 0.88, 0.56, 0.78) if is_valid else Color(0.92, 0.42, 0.34, 0.58)
 
 
 func hide_partner_cabin_ghost() -> void:

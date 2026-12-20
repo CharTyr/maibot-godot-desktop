@@ -788,17 +788,19 @@ func _test_manager_arrival() -> void:
 	k.pockets.from_dict(saved_pockets)
 	k.teleport_player_to_cell(site + Vector2i(1, 3))
 	k._on_pocket_action("pitch_tent", kit, {})
-	_check(k.ui_root.dialogue.is_open, "manager_tent_confirm")
-	k.ui_root.dialogue.close_dialogue("cancel")
-	_check(k.onboarding.tent_pending and k.pockets.count_item("camp_tent_kit") == 1, "manager_cancel_keeps_kit")
+	_check(k.is_building_place_mode(), "manager_tent_confirm")
+	k.cancel_building_place_mode()
+	_check(not k.is_building_place_mode() and k.onboarding.tent_pending and k.pockets.count_item("camp_tent_kit") == 1, "manager_cancel_keeps_kit")
 	k._on_pocket_action("pitch_tent", kit, {})
+	var click_site_cell := site + Vector2i(1, 1)
+	var click_site_hit := {"ok": true, "cell": click_site_cell, "pos": k.tile_map.cell_center_world(click_site_cell.x, click_site_cell.y)}
 	k.save_store._test_fail_before_rename = true
-	k.ui_root.dialogue.close_dialogue("pitch")
+	k._on_world_left_clicked(Vector2.ZERO, click_site_hit)
 	k.save_store._test_fail_before_rename = false
 	_check(k.onboarding.tent_pending and k.pockets.count_item("camp_tent_kit") == 1 and k._validate_cross_module_consistency().is_empty(), "manager_pitch_failure_rolls_back")
 	k._on_pocket_action("pitch_tent", kit, {})
-	k.ui_root.dialogue.close_dialogue("pitch")
-	_check(k.onboarding.phase == "active" and not k.onboarding.tent_pending and k.onboarding.player_tent_cell == site and not k.ui_root.dialogue.is_open, "manager_pitch_without_ceremony")
+	k._on_world_left_clicked(Vector2.ZERO, click_site_hit)
+	_check(k.onboarding.phase == "active" and not k.onboarding.tent_pending and k.onboarding.player_tent_cell == site and not k.is_building_place_mode() and not k.ui_root.dialogue.is_open, "manager_pitch_without_ceremony")
 	_check(k.pockets.count_item("camp_tent_kit") == 0 and k.pockets.count_item("camp_cot") == 1 and k.pockets.count_item("camp_lantern") == 1, "manager_no_duplicate_gifts")
 	k.queue_free()
 	await process_frame

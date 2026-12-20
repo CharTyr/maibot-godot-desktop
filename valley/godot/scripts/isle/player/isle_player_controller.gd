@@ -39,13 +39,14 @@ var input_blocked: bool = false
 var camera_framing_only: bool = false # True during Camera Studio so WASD/Q/E/RMB/Wheel compose shots freely!
 var current_acre: Vector2i = Vector2i(-1, -1)
 var allow_vault_nav: bool = false
-var allow_ladder_nav: bool = false
+var allow_ladder_nav: bool = true # Players can freely hop up/down 1 cliff tier!
 var interior_walk: Variant = null # Non-null IsleInteriorWalk when inside any 3D interior!
 var swim_field: IsleSeaFieldScript = null # Non-null ONLY while actively swimming (mutually exclusive w/ interior_walk!)
 var swim_motor: IsleSwimMotorScript = null
 var swim_state: IsleSwimStateScript = null
 
 var _nav_waypoints: Array[Vector3] = []
+var _nav_edges: Array[String] = []
 var _nav_wp_idx: int = 0
 var _nav_running: bool = false
 var _nav_sneaking: bool = false
@@ -53,6 +54,16 @@ var _stuck_timer_s: float = 0.0
 var _last_step_pos: Vector3 = Vector3.ZERO
 var _forced_input_xz: Vector2 = Vector2.ZERO
 var _forced_running: bool = false
+
+# Smooth parabolic 1-tier cliff hop state (up +1 or down -1 tier!)
+var _cliff_hop_active: bool = false
+var _cliff_hop_t: float = 0.0
+var _cliff_hop_dur: float = 0.28
+var _cliff_hop_from: Vector3 = Vector3.ZERO
+var _cliff_hop_to: Vector3 = Vector3.ZERO
+var _cliff_hop_is_up: bool = true
+var _cliff_hop_facing: Vector2 = Vector2(0.0, 1.0)
+var _cliff_hop_advances_wp: bool = false
 
 # RimWorld Walk-Then-Interact pending action queue
 var _pending_action: Dictionary = {}
@@ -180,10 +191,13 @@ func face_world_point(world_pt: Vector3) -> void:
 
 func cancel_click_walk(clear_pending: bool = true) -> void:
 	_nav_waypoints.clear()
+	_nav_edges.clear()
 	_nav_wp_idx = 0
 	_nav_running = false
 	_nav_sneaking = false
 	_stuck_timer_s = 0.0
+	if _cliff_hop_active:
+		_cliff_hop_advances_wp = false
 	if clear_pending:
 		_pending_action.clear()
 		_has_pending_face = false
@@ -191,7 +205,64 @@ func cancel_click_walk(clear_pending: bool = true) -> void:
 
 
 func is_moving() -> bool:
-	return not _nav_waypoints.is_empty() or _forced_input_xz.length_squared() > 0.001
+	return _cliff_hop_active or not _nav_waypoints.is_empty() or _forced_input_xz.length_squared() > 0.001
+
+
+func is_cliff_hopping() -> bool:
+	return _cliff_hop_active
+
+
+func abort_cliff_hop() -> void:
+	_cliff_hop_active = false
+	_cliff_hop_advances_wp = false
+
+
+func _can_cliff_hop_between(from_c: Vector2i, to_c: Vector2i) -> bool:
+	if tile_map == null or from_c == to_c:
+		return false
+	if not tile_map.in_bounds(to_c.x, to_c.y) or not tile_map.get_walkable_land(to_c.x, to_c.y):
+		return false
+	var step := to_c - from_c
+	if absi(step.x) + absi(step.y) != 1:
+		return false
+	var h0 := tile_map.get_height(from_c.x, from_c.y)
+	var h1 := tile_map.get_height(to_c.x, to_c.y)
+	# Beach (0) <-> L1 grass (1) is a smooth walkable slope; real cliffs are strictly L1<->L2 and L2<->L3!
+	if h0 < 1 or h1 < 1 or absi(h1 - h0) != 1:
+		return false
+	# Respect ramp cheek walls and let ramps themselves walk smoothly without hopping
+	if not tile_map.ramps.is_empty():
+		var r0 := tile_map.get_ramp_at(from_c.x, from_c.y)
+		var r1 := tile_map.get_ramp_at(to_c.x, to_c.y)
+		if not r0.is_empty() or not r1.is_empty():
+			return false
+	# Ensure destination cell center is not blocked by a solid building/prop collider
+	if actor != null and actor.is_inside_tree():
+		var w3d := actor.get_world_3d()
+		if w3d != null and w3d.direct_space_state != null:
+			var dst_w := tile_map.cell_center_world(to_c.x, to_c.y)
+			if not ValleyPhysicsContract._is_capsule_free_at(w3d.direct_space_state, dst_w, 0.30, IsleMotorScript.ACTOR_HEIGHT_M):
+				return false
+	return true
+
+
+func _start_cliff_hop(from_pos: Vector3, to_pos: Vector3, advances_wp: bool) -> void:
+	_cliff_hop_active = true
+	_cliff_hop_t = 0.0
+	_cliff_hop_from = from_pos
+	_cliff_hop_to = to_pos
+	_cliff_hop_is_up = (to_pos.y > from_pos.y + 0.1)
+	_cliff_hop_dur = 0.30 if _cliff_hop_is_up else 0.26
+	_cliff_hop_advances_wp = advances_wp
+	var d_xz := Vector2(to_pos.x - from_pos.x, to_pos.z - from_pos.z)
+	if d_xz.length_squared() > 0.0004:
+		_cliff_hop_facing = d_xz.normalized()
+		motor.facing_xz = _cliff_hop_facing
+	else:
+		_cliff_hop_facing = motor.facing_xz
+	motor.reset()
+	_stuck_timer_s = 0.0
+	ValleyPocketUiTheme.play_sfx("select", self)
 
 
 func is_running() -> bool:
@@ -208,6 +279,7 @@ func set_interior_walk(p_walk: Variant) -> void:
 		swim_motor = null
 		if swim_state != null:
 			swim_state.force_land()
+	_cliff_hop_active = false
 	interior_walk = p_walk
 	cancel_click_walk(true)
 	motor.reset()
@@ -271,11 +343,18 @@ func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pendin
 	if not bool(res.get("ok", false)):
 		return false
 	_nav_waypoints.clear()
+	_nav_edges.clear()
 	for wp in (res.get("waypoints", []) as Array):
 		_nav_waypoints.append(wp as Vector3)
+	for ed in (res.get("edges", []) as Array):
+		_nav_edges.append(String(ed))
 	if terrain_chunks != null and terrain_chunks.tile_map == tile_map:
 		terrain_chunks.ensure_route_ground(_nav_waypoints)
 	_nav_wp_idx = 1 if _nav_waypoints.size() > 1 else 0
+	if _nav_wp_idx < _nav_waypoints.size():
+		var first_d := Vector2(_nav_waypoints[_nav_wp_idx].x - actor.current_anchor_pos.x, _nav_waypoints[_nav_wp_idx].z - actor.current_anchor_pos.z)
+		if first_d.length_squared() > 0.0004 and motor.current_velocity_xz.dot(first_d.normalized()) < 0.0:
+			motor.reset()
 	_nav_running = run_fast
 	_stuck_timer_s = 0.0
 	_last_step_pos = actor.current_anchor_pos
@@ -534,6 +613,42 @@ func _process(delta: float) -> void:
 	if actor.is_getting_up():
 		return
 
+	# 1c. Active 1-tier parabolic cliff hop animation (up +1 or down -1 tier!)
+	if _cliff_hop_active:
+		_cliff_hop_t += delta
+		var u := clampf(_cliff_hop_t / maxf(_cliff_hop_dur, 0.05), 0.0, 1.0)
+		var ux := lerpf(u, u * u * (3.0 - 2.0 * u), 0.35)
+		var cx := lerpf(_cliff_hop_from.x, _cliff_hop_to.x, ux)
+		var cz := lerpf(_cliff_hop_from.z, _cliff_hop_to.z, ux)
+		# Quadratic Bezier arc clears the upper cliff lip smoothly without clipping into CliffBody!
+		var p0 := _cliff_hop_from.y
+		var p2 := _cliff_hop_to.y
+		var ctrl_y := maxf(p0, p2) + (1.15 if _cliff_hop_is_up else 0.72)
+		var inv_u := 1.0 - u
+		var cy := inv_u * inv_u * p0 + 2.0 * inv_u * u * ctrl_y + u * u * p2
+		var hop_pos := Vector3(cx, cy, cz)
+		var g_below := tile_map.world_surface_y(cx, cz)
+		actor.apply_cliff_hop_pose(hop_pos, _cliff_hop_facing, u, _cliff_hop_is_up, g_below)
+		if u >= 1.0:
+			_cliff_hop_active = false
+			actor.apply_driven_motion(_cliff_hop_to, _cliff_hop_facing, 0.0, 0.0)
+			_last_step_pos = _cliff_hop_to
+			_stuck_timer_s = 0.0
+			if _cliff_hop_advances_wp and _nav_wp_idx < _nav_waypoints.size():
+				_nav_wp_idx += 1
+				if _nav_wp_idx >= _nav_waypoints.size():
+					var done_act_h := _pending_action.duplicate(true)
+					var do_face_h := _has_pending_face
+					var fp_h := _pending_face_pos
+					cancel_click_walk(true)
+					if do_face_h:
+						face_world_point(fp_h)
+					if not done_act_h.is_empty():
+						pending_action_arrived.emit(done_act_h)
+		if interior_walk == null:
+			_update_current_acre(actor.current_anchor_pos)
+		return
+
 	# 2. Avatar locomotion: strictly click-to-walk waypoints (or scripted test input)
 	var world_dir := Vector2.ZERO
 	var running := false
@@ -552,6 +667,17 @@ func _process(delta: float) -> void:
 			if to_xz.length() <= 0.22:
 				_nav_wp_idx += 1
 			else:
+				# Check if this segment crosses a ±1 cliff edge -> trigger crisp parabolic jump right at the cliff lip!
+				if interior_walk == null and swim_field == null:
+					var cur_c_wp := IsleTileMapScript.world_to_cell(actor.current_anchor_pos.x, actor.current_anchor_pos.z)
+					var next_c_wp := IsleTileMapScript.world_to_cell(wp.x, wp.z)
+					var edge_is_cliff := (_nav_wp_idx - 1 >= 0 and _nav_wp_idx - 1 < _nav_edges.size() and _nav_edges[_nav_wp_idx - 1] == "ladder")
+					var h_cur_wp := tile_map.get_height(cur_c_wp.x, cur_c_wp.y)
+					var h_nxt_wp := tile_map.get_height(next_c_wp.x, next_c_wp.y)
+					var is_true_cliff := (h_cur_wp >= 1 and h_nxt_wp >= 1 and absi(h_nxt_wp - h_cur_wp) == 1)
+					if (edge_is_cliff or is_true_cliff) and to_xz.length() <= 1.54 and _can_cliff_hop_between(cur_c_wp, next_c_wp):
+						_start_cliff_hop(actor.current_anchor_pos, wp, true)
+						return
 				world_dir = to_xz.normalized()
 				running = _nav_running
 				break
@@ -575,7 +701,17 @@ func _process(delta: float) -> void:
 	elif swim_field != null and swim_motor != null and swim_state != null:
 		swim_motor.step_swim(actor, swim_field, swim_state, world_dir, running and not _nav_sneaking, step_dt)
 	else:
-		motor.step(actor, tile_map, world_dir, running and not _nav_sneaking, step_dt)
+		var m_res := motor.step(actor, tile_map, world_dir, running and not _nav_sneaking, step_dt)
+		# Direct input pushing straight into a ±1 cliff edge also hops cleanly up or down 1 tier!
+		if world_dir.length_squared() > 0.01 and float(m_res.get("moved_m", 0.0)) < 0.004:
+			var cur_c_m := IsleTileMapScript.world_to_cell(actor.current_anchor_pos.x, actor.current_anchor_pos.z)
+			var card_step := Vector2i(1 if world_dir.x >= 0.0 else -1, 0) if absf(world_dir.x) >= absf(world_dir.y) else Vector2i(0, 1 if world_dir.y >= 0.0 else -1)
+			var adj_c_m := cur_c_m + card_step
+			if _can_cliff_hop_between(cur_c_m, adj_c_m):
+				var dst_w_m := tile_map.cell_center_world(adj_c_m.x, adj_c_m.y)
+				var is_wp_match := (not _nav_waypoints.is_empty() and _nav_wp_idx < _nav_waypoints.size() and IsleTileMapScript.world_to_cell(_nav_waypoints[_nav_wp_idx].x, _nav_waypoints[_nav_wp_idx].z) == adj_c_m)
+				_start_cliff_hop(actor.current_anchor_pos, _nav_waypoints[_nav_wp_idx] if is_wp_match else dst_w_m, is_wp_match)
+				return
 
 	# Stuck-path safeguard: fulfill close-enough pending interactions instead of silently dropping them,
 	# and explicitly notify the kernel if the target is truly unreachable!

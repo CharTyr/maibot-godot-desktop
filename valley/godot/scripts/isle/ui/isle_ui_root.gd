@@ -1582,11 +1582,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				close_all_modals()
 				_play_close_sfx()
 				get_viewport().set_input_as_handled()
+			elif hud != null and hud.has_method("is_building_place_active") and bool(hud.call("is_building_place_active")):
+				hud.cancel_building_place_requested.emit()
+				_play_close_sfx()
+				get_viewport().set_input_as_handled()
 			elif is_modal_open("terraforming_bar"):
 				terraform_exit_requested.emit()
 				_play_close_sfx()
 				get_viewport().set_input_as_handled()
-		KEY_TAB, KEY_I:
+		KEY_TAB, KEY_I, KEY_B:
 			if not any_modal or is_modal_open("pocket_modal"):
 				toggle_pockets()
 				get_viewport().set_input_as_handled()

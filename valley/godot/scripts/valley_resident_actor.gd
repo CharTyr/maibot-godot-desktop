@@ -2007,11 +2007,53 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 	shadow_mi.position.y = 0.022
 	if shadow_mat != null:
 		shadow_mat.set_shader_parameter("opacity_scale", 1.0)
+	if voxel_rig != null:
+		voxel_rig.scale = Vector3.ONE
 	_sync_selection_ring_position(0.0)
 	_apply_camera_orientation(0.0)
 	_sync_attachments_transform()
 	_refresh_sprite_texture()
 	_sync_voxel_rig(0.0, false)
+
+
+func apply_cliff_hop_pose(world_pos: Vector3, facing_xz: Vector2, u: float, is_up: bool, ground_y_below: float) -> void:
+	## Drives a crisp parabolic 1-tier cliff hop (up or down) with grounded shadow separation & subtle squash/stretch.
+	if state != State.DRIVEN:
+		state = State.DRIVEN
+	current_anchor_pos = world_pos
+	position = world_pos
+	if facing_xz.length_squared() > 0.0001:
+		_world_facing_xz = facing_xz.normalized()
+		_has_world_facing = true
+	var t := clampf(u, 0.0, 1.0)
+	var air_k := sin(t * PI)
+	_driven_moving = (t < 0.999)
+	_voxel_moving_now = (t < 0.999)
+	_voxel_run_ratio = 1.0 if is_up else 0.78
+	_voxel_stride_phase = fposmod(PI * (0.45 + t * 0.85), TAU)
+	_update_standing_facing_from_world()
+	sprite_mi.position = Vector3.ZERO
+	var h_above := maxf(0.0, world_pos.y - ground_y_below)
+	shadow_mi.position.y = clampf(ground_y_below - world_pos.y, -4.2, 0.0) + 0.022
+	if shadow_mat != null:
+		shadow_mat.set_shader_parameter("opacity_scale", clampf(1.0 - minf(h_above * 0.24, 0.56), 0.36, 1.0))
+	if voxel_rig != null:
+		if t >= 0.999:
+			voxel_rig.scale = Vector3.ONE
+		else:
+			var stretch_y := 1.0 + air_k * (0.10 if is_up else 0.07)
+			if t > 0.84:
+				var land_k := sin(((t - 0.84) / 0.16) * PI)
+				stretch_y = 1.0 - land_k * 0.09
+			var squash_xz := 1.0 / sqrt(maxf(stretch_y, 0.75))
+			voxel_rig.scale = Vector3(squash_xz, stretch_y, squash_xz)
+	_sync_selection_ring_position(h_above)
+	_apply_camera_orientation(0.0)
+	_sync_attachments_transform()
+	_refresh_sprite_texture()
+	_sync_voxel_rig(0.0, false)
+	if t >= 0.999:
+		_emit_soft_footstep()
 
 
 func _emit_soft_footstep() -> void:

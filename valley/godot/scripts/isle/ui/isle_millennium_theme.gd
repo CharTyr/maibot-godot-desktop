@@ -1256,7 +1256,7 @@ static func wrap_text_px(text: String, max_px: float, font_size: int = 12) -> Pa
 	return lines
 
 
-const KEY_BADGE_TOKENS := ["左键", "右键", "滚轮", "WASD", "Tab", "B", "N", "E", "Home"]
+const KEY_BADGE_TOKENS := ["左键", "右键", "滚轮", "WASD", "Tab", "B", "T", "N", "E", "Home"]
 
 
 static func _draw_pixel_mouse_glyph(ci: CanvasItem, pos: Vector2, mode: String, px: float) -> void:
@@ -1346,7 +1346,7 @@ static func draw_pixel_key_badge(ci: CanvasItem, token: String, pos_x: float, ba
 	# Single mechanical keyboard keycap (Tab, B, N, E, Home)
 	var kw := roundf(maxf(15.0 * s, measure_text_px(token, sz) + 9.0 * s))
 	var kr_k := Rect2(x0, ky, kw, kh)
-	var is_mint := token in ["Tab", "B"]
+	var is_mint := token in ["Tab", "B", "T"]
 	var face_c := Color("#EAF5EC") if is_mint else Color("#FCF9EE")
 	var base_c := Color("#B9D8C0") if is_mint else Color("#CEC5AE")
 	var ink_c := COL_ACCENT_TEXT if is_mint else COL_INK_DEEP

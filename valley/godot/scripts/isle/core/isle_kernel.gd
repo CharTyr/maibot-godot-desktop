@@ -213,6 +213,7 @@ var _startup_select_mode: bool = false
 var _created_from_save_select: bool = false
 var _startup_preview_hemi: String = "north"
 var _custom_save_root: String = ""
+var _building_place_mode: Dictionary = {} # {kind, is_relocate, slot_idx, site, on_plaza, valid, reason, style_idx}
 
 
 func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_save_root: String = "") -> Dictionary:
@@ -1190,6 +1191,9 @@ func _mount_ui() -> void:
 			hero_life.request_rest(self, "awake")
 			if ui_root != null:
 				ui_root.refresh_all_views()
+	)
+	ui_root.hud.cancel_building_place_requested.connect(func() -> void:
+		cancel_building_place_mode(false)
 	)
 	ui_root.interact_requested.connect(_on_world_interact)
 	ui_root.world_context_action_selected.connect(_dispatch_rimworld_action)
@@ -2422,6 +2426,12 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 		else:
 			game.call("set_meadow_mouse_world_pos", Vector2(9999.0, 9999.0))
 	var over_tf_bar: bool = ui_root != null and ui_root.is_terraforming_bar_hit(screen_pos)
+	if is_building_place_mode():
+		if bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
+			_update_building_place_hover(hit["cell"] as Vector2i)
+		if ui_root != null:
+			ui_root.set_world_hover(screen_pos, "", "")
+		return
 	if terraforming != null and terraforming.helmet_on and not over_tf_bar and bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
 		_terraform_hover_cell = hit["cell"] as Vector2i
 	else:
@@ -2439,6 +2449,11 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 
 
 func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
+	if is_building_place_mode():
+		if bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
+			_update_building_place_hover(hit["cell"] as Vector2i)
+			_commit_building_place_at_cursor()
+		return
 	if villagers == null or not villagers.manager_only or villagers.life.mode == "awake":
 		hero_life.interrupt(self, true)
 	if ui_root != null and ui_root.is_terraforming_bar_hit(screen_pos):
@@ -2469,6 +2484,10 @@ func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 
 
 func _on_world_right_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
+	if is_building_place_mode():
+		ValleyPocketUiTheme.play_sfx("close", self)
+		cancel_building_place_mode(false)
+		return
 	if ui_root == null:
 		return
 	var acts := resolve_world_actions(hit)
@@ -2957,6 +2976,10 @@ func _process(delta: float) -> void:
 
 
 func _update_context_prompt(pc: Vector2i) -> void:
+	if is_building_place_mode():
+		if ui_root != null and ui_root.hud != null:
+			ui_root.hud.set_context_prompt("")
+		return
 	if onboarding.phase == IsleOnboardingScript.PHASE_PITCH_TENT:
 		var ghost_c := Vector2i(pc.x - 1, pc.y - 3)
 		var valid := IsleOnboardingScript.can_pitch_tent_at(tile_map, ghost_c.x, ghost_c.y)
@@ -3983,7 +4006,7 @@ func _open_starter_guide() -> void:
 		{
 			"speaker_id": vid,
 			"speaker_name": spk,
-			"text": "平时点 [左键] 走动和互动，[WASD] 平移镜头，[滚轮] 缩放视野；按 [B] 打开口袋，按 [Tab] 快速切换工具。",
+			"text": "平时点 [左键] 走动和互动，[WASD] 平移镜头，[滚轮] 缩放视野；按 [B] 打开口袋，按 [T] 快速切换工具。高低一格悬崖可以直接跳上跳下哦！",
 		},
 		{
 			"speaker_id": vid,
@@ -4325,63 +4348,176 @@ func _find_partner_cabin_site_near_player(is_relocate: bool = false, search_radi
 	return best_site
 
 
-func _open_partner_cabin_placement(prefer_plaza: bool = false, is_relocate: bool = false, force_off_plaza: bool = false) -> void:
-	if not villagers.manager_only or tile_map == null:
+func is_building_place_mode() -> bool:
+	return not _building_place_mode.is_empty()
+
+
+func _explain_tent_invalid_reason(amap: IsleTileMapScript, site: Vector2i) -> String:
+	if amap == null or not amap.in_bounds(site.x, site.y) or not amap.in_bounds(site.x + 2, site.y + 3):
+		return "靠近边缘"
+	var po := amap.get_plaza_origin()
+	if Rect2i(po.x - 2, po.y - 2, 10, 9).intersects(Rect2i(site.x, site.y, 3, 4)):
+		return "离广场太近"
+	for dz in range(3):
+		for dx in range(3):
+			if amap.get_path(site.x + dx, site.y + dz) != IsleTileMapScript.PathKind.NONE:
+				return "不可占主路"
+			if amap.get_height(site.x + dx, site.y + dz) != 1:
+				return "需平整草地"
+	if not amap.get_walkable_land(site.x + 1, site.y + 3):
+		return "门前不可通行"
+	return "空间被占用"
+
+
+func _explain_partner_cabin_invalid_reason(reason: String) -> String:
+	match reason:
+		"plaza_blocked": return "广场区域被占用"
+		"plaza_door_blocked": return "广场门前被挡"
+		"invalid_plaza_site": return "需对齐广场中央"
+		_: return "需平整开阔草地或广场中央"
+
+
+func _update_building_place_hover(cell: Vector2i) -> void:
+	if _building_place_mode.is_empty() or tile_map == null or world_props == null:
+		return
+	var bkind := String(_building_place_mode.get("kind", ""))
+	if bkind == "partner_cabin":
+		var is_reloc := bool(_building_place_mode.get("is_relocate", false))
+		var ignore_pid := ("vhouse_%s" % IsleVillagersScript.MANAGER_ID) if is_reloc else ""
+		var pslot := tile_map.get_plaza_cabin_cell()
+		var plaza_snap_r := Rect2i(pslot.x - 1, pslot.y - 1, 4, 4)
+		var on_plaza := plaza_snap_r.has_point(cell)
+		var site := pslot if on_plaza else (cell - Vector2i(1, 1))
+		var chk := IsleVillagersScript.can_place_partner_cabin_at(tile_map, site.x, site.y, ignore_pid)
+		var ok := bool(chk.get("ok", false))
+		var reason := "" if ok else _explain_partner_cabin_invalid_reason(String(chk.get("reason", "")))
+		var style_idx := int(_building_place_mode.get("style_idx", 0))
+		_building_place_mode["site"] = site
+		_building_place_mode["on_plaza"] = on_plaza
+		_building_place_mode["valid"] = ok
+		_building_place_mode["reason"] = reason
+		world_props.show_partner_cabin_ghost(site, on_plaza, ok, style_idx)
+		if ui_root != null and ui_root.hud != null:
+			var spot_lbl := "广场中央 2×2" if on_plaza else "草地 3×3"
+			var verb := "迁移搭档小屋" if is_reloc else "安放搭档小屋"
+			var banner_txt := "%s（%s） [左键] 放下  [WASD] 移镜头  [右键] 取消" % [verb, spot_lbl] if ok else "%s · %s" % [verb, reason]
+			ui_root.hud.set_building_place_banner({"valid": ok, "text": banner_txt})
+	elif bkind == "player_tent":
+		var site := cell - Vector2i(1, 1)
+		var ok := IsleOnboardingScript.can_pitch_tent_at(tile_map, site.x, site.y)
+		var reason := "" if ok else _explain_tent_invalid_reason(tile_map, site)
+		_building_place_mode["site"] = site
+		_building_place_mode["on_plaza"] = false
+		_building_place_mode["valid"] = ok
+		_building_place_mode["reason"] = reason
+		world_props.show_tent_ghost(site, ok)
+		if ui_root != null and ui_root.hud != null:
+			var banner_txt := "搭起露营帐篷（3×3 草地） [左键] 放下  [WASD] 移镜头  [右键] 取消" if ok else "搭起露营帐篷 · %s" % reason
+			ui_root.hud.set_building_place_banner({"valid": ok, "text": banner_txt})
+
+
+func _begin_building_place_mode(kind: String, is_relocate: bool = false, prefer_plaza: bool = false, slot_idx: int = -1) -> void:
+	if tile_map == null or world_props == null:
 		return
 	if mystery_tour != null and mystery_tour.is_active:
-		ui_root.show_toast("回家后再为搭档小屋选址")
+		ui_root.show_toast("回家后再进行建筑选址")
 		return
 	if interior_stage != null and interior_stage.is_active:
-		ui_root.show_toast("请先走到户外再选择搭档小屋位置")
+		ui_root.show_toast("请先走到户外再选择建筑位置")
 		return
-	if not is_relocate and not villagers.cabin_pending:
+	if swim_state != null and swim_state.is_in_water():
+		ui_root.show_toast("请先登上沙滩再选择建筑位置")
 		return
-	var ignore_pid := ("vhouse_%s" % IsleVillagersScript.MANAGER_ID) if is_relocate else ""
-	var plaza_cell := tile_map.get_plaza_cabin_cell()
-	var plaza_ok := bool(IsleVillagersScript.can_place_partner_cabin_at(tile_map, plaza_cell.x, plaza_cell.y, ignore_pid).get("ok", false))
-	var pc := get_player_cell()
-	var near_plaza := Vector2(pc - (plaza_cell + Vector2i(1, 2))).length() <= 5.5
-	var site := Vector2i(-1, -1)
-	var on_plaza := false
-	if not force_off_plaza and (prefer_plaza or near_plaza) and plaza_ok:
-		site = plaza_cell
-		on_plaza = true
+	if kind == "partner_cabin" and (not villagers.manager_only or (not is_relocate and not villagers.cabin_pending)):
+		return
+	if kind == "player_tent" and not onboarding.tent_pending:
+		return
+	if ui_root != null:
+		ui_root.close_all_modals(true)
+	if player_controller != null:
+		player_controller.cancel_click_walk(true)
+	var style_idx := int((villagers.roster.get(IsleVillagersScript.MANAGER_ID, {}) as Dictionary).get("house_style_idx", 0)) if villagers != null else 0
+	_building_place_mode = {
+		"kind": kind,
+		"is_relocate": is_relocate,
+		"slot_idx": slot_idx,
+		"site": Vector2i(-1, -1),
+		"on_plaza": false,
+		"valid": false,
+		"reason": "",
+		"style_idx": style_idx,
+	}
+	# Choose a sensible initial preview site so the ghost appears immediately before the mouse even moves!
+	var init_hover_cell := get_player_cell() - Vector2i(0, 2)
+	if kind == "partner_cabin":
+		var pslot := tile_map.get_plaza_cabin_cell()
+		var ignore_pid := ("vhouse_%s" % IsleVillagersScript.MANAGER_ID) if is_relocate else ""
+		var plaza_ok := bool(IsleVillagersScript.can_place_partner_cabin_at(tile_map, pslot.x, pslot.y, ignore_pid).get("ok", false))
+		var pc := get_player_cell()
+		var near_plaza := Vector2(pc - (pslot + Vector2i(1, 2))).length() <= 6.5
+		if (prefer_plaza or near_plaza) and plaza_ok:
+			init_hover_cell = pslot + Vector2i(1, 1)
+		else:
+			var g_site := _find_partner_cabin_site_near_player(is_relocate, 6)
+			if g_site.x >= 0:
+				init_hover_cell = g_site + Vector2i(1, 1)
+			elif plaza_ok:
+				init_hover_cell = pslot + Vector2i(1, 1)
 	else:
-		site = _find_partner_cabin_site_near_player(is_relocate, 10 if force_off_plaza else 5)
-	if site.x < 0 and not force_off_plaza and plaza_ok:
-		site = plaza_cell
-		on_plaza = true
-	if site.x < 0:
-		ui_root.show_toast("附近空地不够，请走到开阔草坪或广场中央再安放搭档小屋")
+		var t_site := _find_pitch_tent_site_near_player()
+		if t_site.x >= 0:
+			init_hover_cell = t_site + Vector2i(1, 1)
+	_update_building_place_hover(init_hover_cell)
+	var placed_site: Vector2i = _building_place_mode.get("site", Vector2i(-1, -1)) as Vector2i
+	if placed_site.x >= 0:
+		var on_p := bool(_building_place_mode.get("on_plaza", false))
+		_frame_building_preview_camera(placed_site, 2 if on_p else 3, 2 if on_p else 3)
+	ValleyPocketUiTheme.play_sfx("open", self)
+
+
+func _commit_building_place_at_cursor() -> Dictionary:
+	if _building_place_mode.is_empty():
+		return {"ok": false, "reason": "not_placing"}
+	if not bool(_building_place_mode.get("valid", false)):
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		var r_txt := String(_building_place_mode.get("reason", "此处无法安放"))
+		if ui_root != null:
+			ui_root.show_toast("无法安放：%s，移动鼠标到绿色区域再点左键" % r_txt)
+		return {"ok": false, "reason": "invalid_site"}
+	var bkind := String(_building_place_mode.get("kind", ""))
+	var is_reloc := bool(_building_place_mode.get("is_relocate", false))
+	var site: Vector2i = _building_place_mode.get("site", Vector2i(-1, -1)) as Vector2i
+	if bkind == "partner_cabin":
+		var res := _do_place_partner_cabin(site, is_reloc)
+		if bool(res.get("ok", false)):
+			cancel_building_place_mode(true)
+		return res
+	if bkind == "player_tent":
+		var origin_pc := get_player_cell()
+		if Rect2i(site.x, site.y, 3, 3).has_point(origin_pc):
+			teleport_player_to_cell(site + Vector2i(1, 3))
+		var pitch_ok := _do_pitch_tent(site)
+		if pitch_ok:
+			cancel_building_place_mode(true)
+		return {"ok": pitch_ok, "site": site}
+	return {"ok": false, "reason": "unknown_kind"}
+
+
+func cancel_building_place_mode(silent: bool = false) -> void:
+	if _building_place_mode.is_empty():
 		return
-	var style_idx := int((villagers.roster.get(IsleVillagersScript.MANAGER_ID, {}) as Dictionary).get("house_style_idx", 0))
-	var grass_alt := _find_partner_cabin_site_near_player(is_relocate, 10) if on_plaza else Vector2i(-1, -1)
-	ui_root.close_all_modals()
-	world_props.show_partner_cabin_ghost(site, on_plaza, true, style_idx)
-	_frame_building_preview_camera(site, 2 if on_plaza else 3, 2 if on_plaza else 3)
-	var dim_txt := "2×2 广场中央" if on_plaza else "3×3 平整草地"
-	var verb := "迁移" if is_relocate else "安放"
-	var prompt_txt := "把搭档小屋%s在这里？（%s · 可安放，门朝南）" % [verb, dim_txt]
-	var choices: Array = [{"id": "place_here", "label": "确认安放" if not is_relocate else "确认迁到这里"}]
-	if on_plaza and grass_alt.x >= 0:
-		choices.append({"id": "switch_grass", "label": "改看附近草地"})
-	elif not on_plaza and plaza_ok:
-		choices.append({"id": "switch_plaza", "label": "改看广场中央"})
-	choices.append({"id": "cancel", "label": "换个位置再看"})
-	ui_root.open_dialogue([{
-		"speaker_id": IsleVillagersScript.MANAGER_ID,
-		"speaker_name": db.get_npc_name(IsleVillagersScript.MANAGER_ID),
-		"text": prompt_txt,
-		"choices": choices,
-	}], func(choice: String) -> void:
+	_building_place_mode.clear()
+	if world_props != null:
+		world_props.hide_tent_ghost()
 		world_props.hide_partner_cabin_ghost()
-		if choice == "place_here":
-			_do_place_partner_cabin(site, is_relocate)
-		elif choice == "switch_plaza" and plaza_ok:
-			_open_partner_cabin_placement(true, is_relocate, false)
-		elif choice == "switch_grass":
-			_open_partner_cabin_placement(false, is_relocate, true)
-	)
+	if ui_root != null and ui_root.hud != null:
+		ui_root.hud.set_building_place_banner({})
+		if not silent:
+			ui_root.show_toast("已取消建筑选址")
+
+
+func _open_partner_cabin_placement(prefer_plaza: bool = false, is_relocate: bool = false, _force_off_plaza: bool = false) -> void:
+	_begin_building_place_mode("partner_cabin", is_relocate, prefer_plaza)
 
 
 func _do_place_partner_cabin(site: Vector2i, is_relocate: bool = false) -> Dictionary:
@@ -4448,7 +4584,7 @@ func _find_pitch_tent_site_near_player() -> Vector2i:
 	return best_site
 
 
-func _do_pitch_tent(tc: Vector2i) -> void:
+func _do_pitch_tent(tc: Vector2i) -> bool:
 	var res := session.commit_op("player", "pitch_tent", func() -> Dictionary:
 		return onboarding.pitch_player_tent(tile_map, pockets, nook_miles, tc.x, tc.y)
 	)
@@ -4458,7 +4594,7 @@ func _do_pitch_tent(tc: Vector2i) -> void:
 			ui_root.show_toast("请至少留出 1 个空位，以便收下麦叔赠送的露营床与营地灯")
 		else:
 			ui_root.show_toast("此处无法搭起帐篷或保存失败")
-		return
+		return false
 	ValleyPocketUiTheme.play_sfx("success", self)
 	tile_nav.patch_acre(IsleTileMapScript.cell_to_acre(tc.x, tc.y).x, IsleTileMapScript.cell_to_acre(tc.x, tc.y).y)
 	world_props.hide_tent_ghost()
@@ -4467,11 +4603,12 @@ func _do_pitch_tent(tc: Vector2i) -> void:
 	if villagers.manager_only:
 		_sync_world_visual_hooks()
 		ui_root.show_toast("帐篷搭好了")
-		return
+		return true
 	ui_root.open_dialogue([
 		{"speaker_id": "steward_mai", "text": "漂亮的露营选址！行军床和露营灯已经放进你的口袋啦。"},
 		{"speaker_id": "steward_mai", "text": "接下来收集 10 根树枝和 6 个%s回广场找我，我们一起点起迎新篝火！" % db.get_item_name(onboarding.native_fruit)},
 	])
+	return true
 
 
 func _on_island_named(chosen_name: String) -> void:
@@ -4569,29 +4706,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 	if action == "pitch_tent" and onboarding.tent_pending:
 		if String(pockets.get_slot(slot_idx).get("id", "")) != "camp_tent_kit":
 			return
-		if mystery_tour != null and mystery_tour.is_active:
-			ui_root.show_toast("回家后再搭帐篷")
-			return
-		var site := _find_pitch_tent_site_near_player()
-		if site.x < 0:
-			ui_root.show_toast("附近空地不够，请走到开阔草坪再搭帐篷")
-			return
-		ui_root.close_all_modals()
-		world_props.show_tent_ghost(site, true)
-		_frame_building_preview_camera(site, 3, 3)
-		var origin_pc := get_player_cell()
-		ui_root.open_dialogue([{
-			"speaker_id": "", "speaker_name": "露营选址",
-			"text": "在这里搭起露营帐篷？（3×3 草地 · 已避开主路，门朝南）",
-			"choices": [{"id": "pitch", "label": "搭帐篷"}, {"id": "cancel", "label": "换个位置"}],
-		}], func(choice: String) -> void:
-			world_props.hide_tent_ghost()
-			if choice == "pitch" and get_player_cell() == origin_pc:
-				var foot_r := Rect2i(site.x, site.y, 3, 3)
-				if foot_r.has_point(origin_pc):
-					teleport_player_to_cell(site + Vector2i(1, 3))
-				_do_pitch_tent(site)
-		)
+		_begin_building_place_mode("player_tent", false, false, slot_idx)
 		return
 	if action == "place_3d":
 		if mystery_tour != null and mystery_tour.is_active:
@@ -6372,6 +6487,7 @@ func teleport_player_to_cell(cell: Vector2i) -> void:
 	if camera_rig != null:
 		camera_rig.snap_immediate(wp)
 	if player_controller != null:
+		player_controller.abort_cliff_hop()
 		player_controller.cancel_click_walk()
 
 

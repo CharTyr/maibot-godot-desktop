@@ -32,6 +32,7 @@ signal recenter_camera_pressed()
 signal settings_pressed()
 signal saves_pressed()
 signal wake_requested()
+signal cancel_building_place_requested()
 
 var db: IsleContentDBScript
 var tile_map: IsleTileMapScript
@@ -44,6 +45,8 @@ var villagers: Variant = null
 var seasonal_events: Variant = null
 var _derby_pill_rect: Rect2 = Rect2()
 var _sleep_pill_rect: Rect2 = Rect2()
+var _place_banner: Dictionary = {}
+var _place_banner_rect: Rect2 = Rect2()
 var _last_catch_card_rect: Rect2 = Rect2()
 
 var minimap_mode: int = 0 # 0=always, 1=while_moving, 2=hidden
@@ -70,6 +73,7 @@ var _saves_btn: MBtn
 var book_enabled := false
 var book_btn: MBtn
 var _wake_btn: MBtn
+var _place_cancel_btn: MBtn
 
 var _minimap_tex: ImageTexture = null
 var _minimap_rect: Rect2 = Rect2()
@@ -137,7 +141,7 @@ func get_obstacle_rects() -> Array[Rect2]:
 	if modal_blocking:
 		return out
 	if _chrome_alpha > 0.15:
-		for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _ctx_btn, _wake_btn]:
+		for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _ctx_btn, _wake_btn, _place_cancel_btn]:
 			if b != null and b.visible and b.size.x > 1.0 and b.size.y > 1.0:
 				out.append(Rect2(b.position, b.size))
 		if stamina != null and stamina.current > 0 and not dialogue_open:
@@ -156,6 +160,8 @@ func get_obstacle_rects() -> Array[Rect2]:
 		out.append(_derby_pill_rect)
 	if _sleep_pill_rect.has_area():
 		out.append(_sleep_pill_rect)
+	if _place_banner_rect.has_area():
+		out.append(_place_banner_rect)
 	if _last_catch_card_rect.has_area():
 		out.append(_last_catch_card_rect)
 	if _last_autosave_rect.has_area():
@@ -256,6 +262,11 @@ func _ready() -> void:
 	_wake_btn.hide()
 	_wake_btn.pressed.connect(func() -> void: wake_requested.emit())
 	add_child(_wake_btn)
+
+	_place_cancel_btn = MBtn.new("close", "取消选址", "normal", Vector2(58, 24), false, "取消")
+	_place_cancel_btn.hide()
+	_place_cancel_btn.pressed.connect(func() -> void: cancel_building_place_requested.emit())
+	add_child(_place_cancel_btn)
 
 
 func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_clock: IsleClockScript, p_stamina: IsleStaminaScript, p_miles: IsleNookMilesScript, p_onb: IsleOnboardingScript, p_pockets: IslePocketsScript) -> void:
@@ -532,6 +543,16 @@ func _layout_controls() -> void:
 	_compute_top_banners()
 
 
+func set_building_place_banner(info: Dictionary) -> void:
+	_place_banner = info.duplicate(true)
+	_compute_top_banners()
+	queue_redraw()
+
+
+func is_building_place_active() -> bool:
+	return not _place_banner.is_empty()
+
+
 func _get_rest_state() -> Dictionary:
 	if villagers == null or not bool(villagers.get("manager_only")):
 		return {}
@@ -584,6 +605,33 @@ func _compute_top_banners() -> void:
 		top_banner_base = _sleep_pill_rect.end.y + 6.0
 	elif _wake_btn != null:
 		_wake_btn.visible = false
+
+	# Live Direct-Mouse Building Placement Banner with inline pixel keycaps + [取消] button
+	_place_banner_rect = Rect2()
+	if not _place_banner.is_empty() and not modal_blocking and not dialogue_open:
+		var pb_ok := bool(_place_banner.get("valid", false))
+		var pb_txt := String(_place_banner.get("text", ""))
+		var pb_tokens := M.tokenize_rich_text(pb_txt)
+		var cb_w := 54.0 if _is_compact else 60.0
+		var cb_h := 22.0 if _is_compact else 24.0
+		var pb_w := minf(vs.x - m * 2.0, roundf(M.measure_rich_tokens_px(pb_tokens, 12) + cb_w + 42.0))
+		var pb_h := 30.0 if _is_compact else 34.0
+		var cand_p := Rect2(roundf((vs.x - pb_w) * 0.5), top_banner_base, pb_w, pb_h)
+		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn]:
+			if tb != null and tb.visible and cand_p.intersects(Rect2(tb.position, tb.size).grow(4.0)):
+				cand_p.position.y = maxf(cand_p.position.y, roundf(tb.position.y + tb.size.y + 6.0))
+		if stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
+			var sr_st_p := _compute_stamina_rect()
+			if cand_p.intersects(sr_st_p.grow(4.0)):
+				cand_p.position.y = maxf(cand_p.position.y, roundf(sr_st_p.end.y + 6.0))
+		_place_banner_rect = cand_p
+		if _place_cancel_btn != null:
+			_place_cancel_btn.visible = true
+			_place_cancel_btn.set_key_size(Vector2(cb_w, cb_h))
+			_place_cancel_btn.position = Vector2(roundf(_place_banner_rect.end.x - cb_w - 5.0), roundf(_place_banner_rect.position.y + (pb_h - cb_h) * 0.5))
+		top_banner_base = _place_banner_rect.end.y + 6.0
+	elif _place_cancel_btn != null:
+		_place_cancel_btn.visible = false
 
 	_last_catch_card_rect = Rect2()
 	if _catch_card_ttl > 0.0 and not _catch_card.is_empty():
@@ -672,7 +720,7 @@ func _process(delta: float) -> void:
 	_storage_btn.visible = show_in and interior_editable and home_stage >= 1
 	_exit_in_btn.visible = show_in
 	var rst_sig: Dictionary = _get_rest_state()
-	var rst_h: int = (String(rst_sig.get("mode", "")).hash() * 17) ^ int(rst_sig.get("energy", -1))
+	var rst_h: int = (String(rst_sig.get("mode", "")).hash() * 17) ^ int(rst_sig.get("energy", -1)) ^ (String(_place_banner.get("text", "")).hash() * 7) ^ (1 if bool(_place_banner.get("valid", false)) else 0)
 	var stam_cur: int = stamina.current if stamina != null else 0
 	var hint_h: int = onboarding.get_current_objective_hint(pockets).hash() if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) else 0
 	var anim_active: bool = (_autosave_vis_t > 0.001 and _autosave_vis_t < 0.999) or (_toast_vis_t > 0.001 and _toast_vis_t < 0.999) or (_catch_vis_t > 0.001 and _catch_vis_t < 0.999) or not is_equal_approx(_chrome_alpha, target_a)
@@ -848,8 +896,23 @@ func _draw() -> void:
 		var sl_txt := ("睡梦中 · 精力 %d/100" if is_slp else "休息中 · 精力 %d/100") % ene_d
 		M.draw_text(self, f, Vector2(sl_in.position.x + 17.0, M.text_baseline_y(sl_in.position.y, sl_in.size.y, 12)), M.fit_text_px(sl_txt, sl_in.size.x - 22.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, sl_fg)
 
+	# 5c. Live Direct-Mouse Building Placement Banner
+	if _place_banner_rect.size.y > 0.0 and not _place_banner.is_empty():
+		var pb_ok := bool(_place_banner.get("valid", false))
+		var pb_bg := Color("#EDF6EE") if pb_ok else Color("#FBECE9")
+		var pb_bd := Color("#88C499") if pb_ok else Color("#DF9E92")
+		var pb_fg := Color("#26754B") if pb_ok else M.COL_DANGER
+		var pb_led := Color("#4FD07A") if pb_ok else Color("#E26A5B")
+		var pb_hi := Color("#D8FFE4") if pb_ok else Color("#FFD7D2")
+		M.draw_chassis(self, _place_banner_rect, true, M.COL_PANEL)
+		var pb_in := Rect2(_place_banner_rect.position.x + 4.0, _place_banner_rect.position.y + 4.0, maxf(24.0, (_place_cancel_btn.position.x - _place_banner_rect.position.x) - 8.0), _place_banner_rect.size.y - 8.0)
+		M._draw_round_box(self, pb_in, pb_bg, pb_bd, 1, 7)
+		M.draw_colored_led(self, Vector2(pb_in.position.x + 7.0, roundf(pb_in.position.y + (pb_in.size.y - 6.0) * 0.5)), true, pb_led, pb_hi)
+		var pb_toks := M.tokenize_rich_text(String(_place_banner.get("text", "")))
+		M.draw_rich_text_line(self, f, Vector2(pb_in.position.x + 18.0, M.text_baseline_y(pb_in.position.y, pb_in.size.y, 12)), pb_toks, 12, pb_fg)
+
 	# 6. Top-center ACNH Catch Showcase Card OR Millennium LCD Toast Notification ($animate smooth ease-out glide!)
-	var top_banner_base := (_sleep_pill_rect.end.y + 6.0) if _sleep_pill_rect.size.y > 0.0 else ((_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0))
+	var top_banner_base := (_place_banner_rect.end.y + 6.0) if _place_banner_rect.size.y > 0.0 else ((_sleep_pill_rect.end.y + 6.0) if _sleep_pill_rect.size.y > 0.0 else ((_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0)))
 	if _last_catch_card_rect.size.y > 0.0:
 		var cr_c := _last_catch_card_rect
 		M.draw_chassis(self, cr_c, true, M.COL_PANEL)

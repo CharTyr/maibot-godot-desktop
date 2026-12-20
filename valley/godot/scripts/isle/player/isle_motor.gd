@@ -13,6 +13,11 @@ const DECEL_RATE: float = 34.0
 const ACTOR_RADIUS_M: float = 0.40
 const INDOOR_ACTOR_RADIUS_M: float = 0.24
 const ACTOR_HEIGHT_M: float = 1.76
+const ACTOR_SEP_OUTDOOR_M: float = 0.72
+const ACTOR_SEP_OUTDOOR_SEATED_M: float = 0.54
+const ACTOR_SEP_INDOOR_M: float = 0.56
+const ACTOR_SEP_INDOOR_SEATED_M: float = 0.44
+const ACTOR_SEP_MAX_DY_M: float = 0.85
 
 var current_velocity_xz: Vector2 = Vector2.ZERO
 var facing_xz: Vector2 = Vector2(0.0, 1.0)
@@ -22,7 +27,102 @@ func reset() -> void:
 	current_velocity_xz = Vector2.ZERO
 
 
-func step(actor: ValleyResidentActor, tile_map: IsleTileMapScript, input_xz: Vector2, is_running: bool, delta: float) -> Dictionary:
+static func find_blocking_actor(
+	self_actor: ValleyResidentActor,
+	cur_pos: Vector3,
+	next_pos: Vector3,
+	other_actors: Array,
+	min_dist: float = ACTOR_SEP_OUTDOOR_M,
+	seated_min_dist: float = ACTOR_SEP_OUTDOOR_SEATED_M
+) -> ValleyResidentActor:
+	## Solid circular actor-vs-actor collision with depenetration safety:
+	## Blocks entering another visible same-tier actor's body, while ALWAYS allowing steps that strictly move OUT of an existing overlap!
+	if other_actors.is_empty():
+		return null
+	var nearest: ValleyResidentActor = null
+	var nearest_d := INF
+	for o_v in other_actors:
+		if not (o_v is ValleyResidentActor):
+			continue
+		var other := o_v as ValleyResidentActor
+		if other == self_actor or not is_instance_valid(other) or not other.visible:
+			continue
+		var op := other.current_anchor_pos
+		if absf(op.y - next_pos.y) > ACTOR_SEP_MAX_DY_M:
+			continue
+		var req_d := seated_min_dist if (other.is_seated_or_seating() or other.is_getting_up()) else min_dist
+		var next_d := Vector2(next_pos.x - op.x, next_pos.z - op.z).length()
+		if next_d >= req_d:
+			continue
+		var cur_d := Vector2(cur_pos.x - op.x, cur_pos.z - op.z).length()
+		if cur_d < req_d and next_d > cur_d + 0.002:
+			continue
+		if next_d < nearest_d:
+			nearest_d = next_d
+			nearest = other
+	return nearest
+
+
+static func find_overlapping_actor(
+	self_actor: ValleyResidentActor,
+	cur_pos: Vector3,
+	other_actors: Array,
+	min_dist: float = ACTOR_SEP_OUTDOOR_M,
+	seated_min_dist: float = ACTOR_SEP_OUTDOOR_SEATED_M
+) -> Dictionary:
+	## Returns the deepest currently overlapping visible same-tier actor, with a guaranteed unit-length escape vector away_xz.
+	var best: Dictionary = {}
+	var best_pen := 0.0
+	for o_v in other_actors:
+		if not (o_v is ValleyResidentActor):
+			continue
+		var other := o_v as ValleyResidentActor
+		if other == self_actor or not is_instance_valid(other) or not other.visible:
+			continue
+		var op := other.current_anchor_pos
+		if absf(op.y - cur_pos.y) > ACTOR_SEP_MAX_DY_M:
+			continue
+		var req_d := seated_min_dist if (other.is_seated_or_seating() or other.is_getting_up()) else min_dist
+		var diff := Vector2(cur_pos.x - op.x, cur_pos.z - op.z)
+		var d := diff.length()
+		var pen := req_d - d
+		if pen > 0.02 and pen > best_pen:
+			best_pen = pen
+			var away := (diff / d) if d > 0.005 else Vector2(1.0, 0.0)
+			best = {"actor": other, "dist": d, "req_d": req_d, "pen": pen, "away_xz": away}
+	return best
+
+
+static func build_actor_slide_candidates(step_xz: Vector2, cur_pos: Vector3, blocker_pos: Vector3, hand_sign: float = 1.0) -> Array[Vector2]:
+	## Generates smooth non-zero tangential & outward slide vectors around a blocking character (zero head-on cancellation!).
+	var out: Array[Vector2] = []
+	var step_len := step_xz.length()
+	if step_len < 0.0001:
+		return out
+	var dir := step_xz / step_len
+	var diff := Vector2(cur_pos.x - blocker_pos.x, cur_pos.z - blocker_pos.z)
+	var d := diff.length()
+	var away := (diff / d) if d > 0.005 else Vector2(-dir.y * hand_sign, dir.x * hand_sign)
+	var tang_l := Vector2(-away.y, away.x)
+	var tang_r := Vector2(away.y, -away.x)
+	var dot_l := tang_l.dot(dir)
+	var dot_r := tang_r.dot(dir)
+	var tang_pref := tang_r if (dot_r > dot_l + 0.04 or (absf(dot_r - dot_l) <= 0.04 and hand_sign >= 0.0)) else tang_l
+	var tang_alt := tang_l if tang_pref == tang_r else tang_r
+	for v in [
+		(tang_pref * 0.88 + away * 0.32).normalized(),
+		tang_pref,
+		(tang_pref * 0.60 + away * 0.80).normalized(),
+		(tang_alt * 0.88 + away * 0.32).normalized(),
+		tang_alt,
+		away,
+	]:
+		if v.length_squared() > 0.01:
+			out.append(v * step_len)
+	return out
+
+
+func step(actor: ValleyResidentActor, tile_map: IsleTileMapScript, input_xz: Vector2, is_running: bool, delta: float, other_actors: Array = []) -> Dictionary:
 	if actor == null or tile_map == null or delta <= 0.0:
 		return {"moved_m": 0.0, "pos": Vector3.ZERO, "facing": facing_xz}
 
@@ -40,15 +140,15 @@ func step(actor: ValleyResidentActor, tile_map: IsleTileMapScript, input_xz: Vec
 		return {"moved_m": 0.0, "pos": actor.current_anchor_pos, "facing": facing_xz}
 
 	var cur_pos := actor.current_anchor_pos
-	var next_pos := _resolve_tile_safe_move(actor, tile_map, cur_pos, step_xz)
+	var next_pos := _resolve_tile_safe_move(actor, tile_map, cur_pos, step_xz, other_actors)
 	var moved_m := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z).length()
 	var run_ratio := clampf(current_velocity_xz.length() / WALK_SPEED_MPS, 0.0, 1.0)
 	actor.apply_driven_motion(next_pos, facing_xz, moved_m, run_ratio)
 	return {"moved_m": moved_m, "pos": next_pos, "facing": facing_xz}
 
 
-func step_interior(actor: ValleyResidentActor, interior_walk: Variant, input_xz: Vector2, is_running: bool, delta: float) -> Dictionary:
-	## Deterministic indoor kinematic movement along IsleInteriorWalk (0.5m cell grid, smooth wall slide).
+func step_interior(actor: ValleyResidentActor, interior_walk: Variant, input_xz: Vector2, is_running: bool, delta: float, other_actors: Array = []) -> Dictionary:
+	## Deterministic indoor kinematic movement along IsleInteriorWalk (0.5m cell grid, smooth wall & actor slide).
 	if actor == null or interior_walk == null or delta <= 0.0:
 		return {"moved_m": 0.0, "pos": Vector3.ZERO, "facing": facing_xz}
 	var max_spd := (RUN_SPEED_MPS * 0.78) if is_running else (WALK_SPEED_MPS * 0.85)
@@ -65,22 +165,81 @@ func step_interior(actor: ValleyResidentActor, interior_walk: Variant, input_xz:
 	var cur_pos := actor.current_anchor_pos
 	var next_pos := cur_pos
 	var cur_ok := bool(interior_walk.call("is_point_walkable", cur_pos.x, cur_pos.z, INDOOR_ACTOR_RADIUS_M))
-	for cand_v in [step_xz, Vector2(step_xz.x, 0.0), Vector2(0.0, step_xz.y)]:
-		var cand: Vector2 = cand_v as Vector2
+	var cands: Array[Vector2] = [step_xz]
+	var full_p := Vector3(cur_pos.x + step_xz.x, 0.0, cur_pos.z + step_xz.y)
+	var blk := find_blocking_actor(actor, cur_pos, full_p, other_actors, ACTOR_SEP_INDOOR_M, ACTOR_SEP_INDOOR_SEATED_M)
+	if blk != null:
+		for sc in build_actor_slide_candidates(step_xz, cur_pos, blk.current_anchor_pos, 1.0):
+			cands.append(sc)
+	cands.append(Vector2(step_xz.x, 0.0))
+	cands.append(Vector2(0.0, step_xz.y))
+	for cand: Vector2 in cands:
 		if cand.length_squared() < 0.0000001:
 			continue
 		var tx := cur_pos.x + cand.x
 		var tz := cur_pos.z + cand.y
+		var cand_p := Vector3(tx, 0.0, tz)
+		if find_blocking_actor(actor, cur_pos, cand_p, other_actors, ACTOR_SEP_INDOOR_M, ACTOR_SEP_INDOOR_SEATED_M) != null:
+			continue
 		if bool(interior_walk.call("is_point_walkable", tx, tz, INDOOR_ACTOR_RADIUS_M)):
-			next_pos = Vector3(tx, 0.0, tz)
+			next_pos = cand_p
 			break
 		if not cur_ok and bool(interior_walk.call("is_point_walkable", tx, tz, 0.12)):
-			next_pos = Vector3(tx, 0.0, tz)
+			next_pos = cand_p
 			break
 	var moved_m := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z).length()
 	var run_ratio := clampf(current_velocity_xz.length() / maxf(WALK_SPEED_MPS * 0.85, 0.1), 0.0, 1.0)
 	actor.apply_driven_motion(next_pos, facing_xz, moved_m, run_ratio)
 	return {"moved_m": moved_m, "pos": next_pos, "facing": facing_xz}
+
+
+func resolve_overlap_indoors(actor: ValleyResidentActor, interior_walk: Variant, other_actors: Array, delta: float) -> bool:
+	if actor == null or interior_walk == null or other_actors.is_empty() or delta <= 0.0:
+		return false
+	var ov := find_overlapping_actor(actor, actor.current_anchor_pos, other_actors, ACTOR_SEP_INDOOR_M, ACTOR_SEP_INDOOR_SEATED_M)
+	if ov.is_empty():
+		return false
+	var step_len := minf(float(ov["pen"]) + 0.03, 2.2 * delta)
+	var away: Vector2 = ov["away_xz"] as Vector2
+	var cur_pos := actor.current_anchor_pos
+	for ang_deg in [0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0]:
+		var d := away.rotated(deg_to_rad(ang_deg))
+		var cand_p := Vector3(cur_pos.x + d.x * step_len, 0.0, cur_pos.z + d.y * step_len)
+		if not bool(interior_walk.call("is_point_walkable", cand_p.x, cand_p.z, INDOOR_ACTOR_RADIUS_M)):
+			continue
+		if find_blocking_actor(actor, cur_pos, cand_p, other_actors, ACTOR_SEP_INDOOR_M, ACTOR_SEP_INDOOR_SEATED_M) != null:
+			continue
+		actor.apply_driven_motion(cand_p, facing_xz, step_len, 0.0)
+		return true
+	return false
+
+
+func resolve_overlap_outdoors(actor: ValleyResidentActor, tile_map: IsleTileMapScript, other_actors: Array, delta: float) -> bool:
+	if actor == null or tile_map == null or other_actors.is_empty() or delta <= 0.0:
+		return false
+	var ov := find_overlapping_actor(actor, actor.current_anchor_pos, other_actors, ACTOR_SEP_OUTDOOR_M, ACTOR_SEP_OUTDOOR_SEATED_M)
+	if ov.is_empty():
+		return false
+	# Only displace the player when overlapping a seated/stationary actor (autonomous standing NPCs also depenetrate symmetrically!)
+	var step_len := minf(float(ov["pen"]) * 0.55 + 0.02, 2.0 * delta)
+	var away: Vector2 = ov["away_xz"] as Vector2
+	var cur_pos := actor.current_anchor_pos
+	var cur_cell := IsleTileMapScript.world_to_cell(cur_pos.x, cur_pos.z)
+	var w3d := actor.get_world_3d() if actor.is_inside_tree() else null
+	for ang_deg in [0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0]:
+		var d := away.rotated(deg_to_rad(ang_deg))
+		var tx := cur_pos.x + d.x * step_len
+		var tz := cur_pos.z + d.y * step_len
+		if not _is_point_walkable_from(tile_map, cur_cell, tx, tz):
+			continue
+		var cand_p := Vector3(tx, tile_map.world_surface_y(tx, tz), tz)
+		if find_blocking_actor(actor, cur_pos, cand_p, other_actors, ACTOR_SEP_OUTDOOR_M, ACTOR_SEP_OUTDOOR_SEATED_M) != null:
+			continue
+		if w3d != null and not _is_solid_clear_at(w3d, cand_p, ACTOR_RADIUS_M):
+			continue
+		actor.apply_driven_motion(cand_p, facing_xz, step_len, 0.0)
+		return true
+	return false
 
 
 func _is_solid_clear_at(w3d: World3D, foot_pos: Vector3, radius_m: float) -> bool:
@@ -89,13 +248,21 @@ func _is_solid_clear_at(w3d: World3D, foot_pos: Vector3, radius_m: float) -> boo
 	return ValleyPhysicsContract._is_capsule_free_at(w3d.direct_space_state, foot_pos, radius_m, ACTOR_HEIGHT_M)
 
 
-func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_pos: Vector3, step_xz: Vector2) -> Vector3:
-	# Try full move, then slide along X, then slide along Z so building/furniture/shore/cliff contact feels buttery smooth
+func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_pos: Vector3, step_xz: Vector2, other_actors: Array = []) -> Vector3:
+	# Try full move, then smooth tangential actor-slide if blocked by a character, then axis wall slides
 	var cur_cell := IsleTileMapScript.world_to_cell(cur_pos.x, cur_pos.z)
 	var w3d := actor.get_world_3d() if actor.is_inside_tree() else null
 	var cur_solid_ok := _is_solid_clear_at(w3d, cur_pos, maxf(0.20, ACTOR_RADIUS_M - 0.04))
-	for cand_v in [step_xz, Vector2(step_xz.x, 0.0), Vector2(0.0, step_xz.y)]:
-		var cand_xz: Vector2 = cand_v as Vector2
+	var cands: Array[Vector2] = [step_xz]
+	if not other_actors.is_empty():
+		var full_y := tile_map.world_surface_y(cur_pos.x + step_xz.x, cur_pos.z + step_xz.y)
+		var blk := find_blocking_actor(actor, cur_pos, Vector3(cur_pos.x + step_xz.x, full_y, cur_pos.z + step_xz.y), other_actors, ACTOR_SEP_OUTDOOR_M, ACTOR_SEP_OUTDOOR_SEATED_M)
+		if blk != null:
+			for sc in build_actor_slide_candidates(step_xz, cur_pos, blk.current_anchor_pos, 1.0):
+				cands.append(sc)
+	cands.append(Vector2(step_xz.x, 0.0))
+	cands.append(Vector2(0.0, step_xz.y))
+	for cand_xz: Vector2 in cands:
 		if cand_xz.length_squared() < 0.0000001:
 			continue
 		var test_x: float = cur_pos.x + cand_xz.x
@@ -104,6 +271,8 @@ func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapSc
 			continue
 		var target_y: float = tile_map.world_surface_y(test_x, test_z)
 		var out_p := Vector3(test_x, target_y, test_z)
+		if not other_actors.is_empty() and find_blocking_actor(actor, cur_pos, out_p, other_actors, ACTOR_SEP_OUTDOOR_M, ACTOR_SEP_OUTDOOR_SEATED_M) != null:
+			continue
 		# Strictly honor live 3D static solid colliders (buildings, tents, plaza props, outdoor furniture)
 		# without conflating unbaked terrain chunks as obstacles; allow unstuck exit if spawned overlapping!
 		if w3d != null:

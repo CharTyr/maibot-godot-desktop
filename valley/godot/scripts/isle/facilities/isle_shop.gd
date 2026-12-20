@@ -38,7 +38,6 @@ const CABINET_ITEMS: Array[String] = [
 	"tool_flimsy_shovel",
 	"tool_flimsy_watering_can",
 	"wetsuit_stripe",
-	"customization_kit",
 	"medicine",
 	"wrapping_paper",
 	"seed_rose_red",

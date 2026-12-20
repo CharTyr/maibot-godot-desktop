@@ -213,11 +213,13 @@ func hit_rock(
 		rock_hits_today.erase(rock_pid)
 		rock_combo_start_ms.erase(rock_pid)
 		rock_combo_start_unix.erase(rock_pid)
+		if money_rock_id == rock_pid:
+			money_rock_id = ""
 		var drop_c := Vector2i(rx, rz)
 		if trees != null:
 			trees.spawn_ground_item(drop_c.x, drop_c.y, "stone", 1)
 		var dur_s := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
-		return {"ok": true, "smashed": true, "item_id": "stone", "tool_broke": bool(dur_s.get("broke", false))}
+		return {"ok": true, "smashed": true, "removed_rock": true, "item_id": "stone", "drop_cell": drop_c, "tool_broke": bool(dur_s.get("broke", false))}
 
 	# Timed 10-second 8-hit combo! Window persisted in save so rollback/reload can NEVER reset it!
 	var hits_done := int(rock_hits_today.get(rock_pid, 0))
@@ -304,6 +306,58 @@ func hit_rock(
 		"item_id": mineral,
 		"drop_cell": dc,
 		"tool_broke": bool(dur.get("broke", false)),
+	}
+
+
+func break_rock(
+	rock_pid: String,
+	tile_map: IsleTileMapScript,
+	pockets: IslePocketsScript,
+	_stamina: IsleStaminaScript,
+	trees: IsleTreesScript,
+	db: IsleContentDBScript,
+	nook_miles: IsleNookMilesScript
+) -> Dictionary:
+	## Completely digs/breaks away a rock boulder with an equipped shovel (works even when stamina == 0
+	## or daily rock mining hits are exhausted!). Drops 1 stone and frees the tile cleanly.
+	if tile_map == null or not tile_map.placements.has(rock_pid):
+		return {"ok": false, "reason": "not_found"}
+	var rp := tile_map.placements[rock_pid] as Dictionary
+	if String(rp.get("kind", "")) != "rock":
+		return {"ok": false, "reason": "not_rock"}
+	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
+	if String(eq.get("tool_kind", "")) != "shovel":
+		return {"ok": false, "reason": "need_shovel"}
+
+	var rx := int(rp.get("cx", 0))
+	var rz := int(rp.get("cz", 0))
+	if not tile_map.remove_placement(rock_pid):
+		return {"ok": false, "reason": "map_write_fenced"}
+	rock_hits_today.erase(rock_pid)
+	rock_combo_start_ms.erase(rock_pid)
+	rock_combo_start_unix.erase(rock_pid)
+	if money_rock_id == rock_pid:
+		money_rock_id = ""
+
+	var drop_cell := Vector2i(-1, -1)
+	if trees != null:
+		if not trees.spawn_ground_item(rx, rz, "stone", 1).is_empty():
+			drop_cell = Vector2i(rx, rz)
+		else:
+			var free_c := trees.find_free_drop_cells(rx, rz, 1)
+			if not free_c.is_empty() and not trees.spawn_ground_item(free_c[0].x, free_c[0].y, "stone", 1).is_empty():
+				drop_cell = free_c[0]
+	var dur_s := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
+	if nook_miles != null:
+		nook_miles.record_stat("rocks_hit", 1)
+	return {
+		"ok": true,
+		"smashed": true,
+		"removed_rock": true,
+		"cell": Vector2i(rx, rz),
+		"item_id": "stone",
+		"drop_cell": drop_cell,
+		"tool_broke": bool(dur_s.get("broke", false)),
 	}
 
 

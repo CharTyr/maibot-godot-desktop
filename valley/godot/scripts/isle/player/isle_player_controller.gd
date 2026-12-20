@@ -39,6 +39,7 @@ var terrain_chunks: IsleTerrainChunksScript = null
 var camera_rig: IsleCameraRigScript = null
 var event_bus: IsleEventBusScript = null
 var motor: IsleMotorScript = IsleMotorScript.new()
+var actor_obstacles_getter: Callable = Callable()
 
 var input_blocked: bool = false
 var camera_framing_only: bool = false # True during Camera Studio so WASD/Q/E/RMB/Wheel compose shots freely!
@@ -57,6 +58,8 @@ var _nav_running: bool = false
 var _nav_sneaking: bool = false
 var _stuck_timer_s: float = 0.0
 var _last_step_pos: Vector3 = Vector3.ZERO
+var _wp_best_dist: float = INF
+var _wp_best_idx: int = -1
 var _forced_input_xz: Vector2 = Vector2.ZERO
 var _forced_running: bool = false
 
@@ -218,6 +221,8 @@ func cancel_click_walk(clear_pending: bool = true) -> void:
 	_nav_running = false
 	_nav_sneaking = false
 	_stuck_timer_s = 0.0
+	_wp_best_dist = INF
+	_wp_best_idx = -1
 	if _cliff_hop_active:
 		_cliff_hop_advances_wp = false
 	if _river_vault_active:
@@ -375,6 +380,8 @@ func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pendin
 		_nav_wp_idx = 1 if _nav_waypoints.size() > 1 else 0
 		_nav_running = run_fast
 		_stuck_timer_s = 0.0
+		_wp_best_dist = INF
+		_wp_best_idx = -1
 		_last_step_pos = actor.current_anchor_pos
 		if not _nav_waypoints.is_empty():
 			_show_dest_ring(_nav_waypoints[_nav_waypoints.size() - 1], not clear_pending)
@@ -389,6 +396,8 @@ func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pendin
 		_nav_wp_idx = 0
 		_nav_running = run_fast
 		_stuck_timer_s = 0.0
+		_wp_best_dist = INF
+		_wp_best_idx = -1
 		_last_step_pos = actor.current_anchor_pos
 		if not _nav_waypoints.is_empty():
 			_show_dest_ring(_nav_waypoints[_nav_waypoints.size() - 1], not clear_pending)
@@ -413,6 +422,8 @@ func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pendin
 			motor.reset()
 	_nav_running = run_fast
 	_stuck_timer_s = 0.0
+	_wp_best_dist = INF
+	_wp_best_idx = -1
 	_last_step_pos = actor.current_anchor_pos
 	if not _nav_waypoints.is_empty():
 		_show_dest_ring(_nav_waypoints[_nav_waypoints.size() - 1], not clear_pending)
@@ -734,6 +745,34 @@ func cancel_rod_charge(emit_sig: bool = false) -> void:
 		rod_charge_cancelled.emit()
 
 
+func _waypoint_actor_clearance_r(wp: Vector3, other_actors: Array, indoor: bool) -> float:
+	if other_actors.is_empty():
+		return 0.0
+	var max_r := 0.0
+	for ov in other_actors:
+		var op := Vector3.ZERO
+		var seated := false
+		if ov is Dictionary:
+			var od := ov as Dictionary
+			op = od.get("pos", Vector3.ZERO) as Vector3
+			seated = bool(od.get("seated", false))
+		elif ov is Node3D and is_instance_valid(ov):
+			var onode := ov as Node3D
+			if not onode.visible:
+				continue
+			op = onode.get("current_anchor_pos") if ("current_anchor_pos" in onode) else onode.global_position
+			if onode.has_method("is_seated_or_seating"):
+				seated = bool(onode.call("is_seated_or_seating"))
+		else:
+			continue
+		if absf(op.y - wp.y) > IsleMotorScript.ACTOR_SEP_MAX_DY_M:
+			continue
+		var req_d := (IsleMotorScript.ACTOR_SEP_INDOOR_SEATED_M if seated else IsleMotorScript.ACTOR_SEP_INDOOR_M) if indoor else (IsleMotorScript.ACTOR_SEP_OUTDOOR_SEATED_M if seated else IsleMotorScript.ACTOR_SEP_OUTDOOR_M)
+		if Vector2(wp.x - op.x, wp.z - op.z).length() <= req_d + 0.16:
+			max_r = maxf(max_r, req_d)
+	return max_r
+
+
 func _process(delta: float) -> void:
 	if actor == null or tile_map == null or not is_instance_valid(actor):
 		return
@@ -851,6 +890,7 @@ func _process(delta: float) -> void:
 		return
 
 	# 2. Avatar locomotion: strictly click-to-walk waypoints (or scripted test input)
+	var other_actors: Array = actor_obstacles_getter.call() if actor_obstacles_getter.is_valid() else []
 	var world_dir := Vector2.ZERO
 	var running := false
 	if not input_blocked and _forced_input_xz.length_squared() > 0.001:
@@ -865,14 +905,26 @@ func _process(delta: float) -> void:
 		while _nav_wp_idx < _nav_waypoints.size():
 			var wp := _nav_waypoints[_nav_wp_idx]
 			var to_xz := Vector2(wp.x - actor.current_anchor_pos.x, wp.z - actor.current_anchor_pos.z)
-			if to_xz.length() <= 0.22:
+			var dist_wp_now := to_xz.length()
+			var is_last_wp := (_nav_wp_idx >= _nav_waypoints.size() - 1)
+			var cur_edge_tag := _nav_edges[_nav_wp_idx - 1] if (_nav_wp_idx - 1 >= 0 and _nav_wp_idx - 1 < _nav_edges.size()) else "walk"
+			var nxt_edge_tag := _nav_edges[_nav_wp_idx] if (_nav_wp_idx >= 0 and _nav_wp_idx < _nav_edges.size()) else "walk"
+			var reach_wp := 0.22
+			if not other_actors.is_empty():
+				var occ_r := _waypoint_actor_clearance_r(wp, other_actors, interior_walk != null)
+				if occ_r > 0.0:
+					if is_last_wp:
+						reach_wp = maxf(reach_wp, occ_r + 0.24)
+					elif cur_edge_tag == "walk" and nxt_edge_tag == "walk":
+						reach_wp = maxf(reach_wp, occ_r + 0.72)
+			if dist_wp_now <= reach_wp:
 				_nav_wp_idx += 1
 			else:
 				# Check if this segment vaults a river/pond OR crosses a ±1 cliff edge!
 				if interior_walk == null and swim_field == null:
-					var edge_tag := _nav_edges[_nav_wp_idx - 1] if (_nav_wp_idx - 1 >= 0 and _nav_wp_idx - 1 < _nav_edges.size()) else "walk"
+					var edge_tag := cur_edge_tag
 					if edge_tag == "vault":
-						if to_xz.length() <= 11.0:
+						if dist_wp_now <= 11.0:
 							start_river_vault(actor.current_anchor_pos, wp, true)
 							return
 					var cur_c_wp := IsleTileMapScript.world_to_cell(actor.current_anchor_pos.x, actor.current_anchor_pos.z)
@@ -881,7 +933,7 @@ func _process(delta: float) -> void:
 					var h_cur_wp := tile_map.get_height(cur_c_wp.x, cur_c_wp.y)
 					var h_nxt_wp := tile_map.get_height(next_c_wp.x, next_c_wp.y)
 					var is_true_cliff := (h_cur_wp >= 1 and h_nxt_wp >= 1 and absi(h_nxt_wp - h_cur_wp) == 1)
-					if (edge_is_cliff or is_true_cliff) and to_xz.length() <= 1.54 and _can_cliff_hop_between(cur_c_wp, next_c_wp):
+					if (edge_is_cliff or is_true_cliff) and dist_wp_now <= 1.54 and _can_cliff_hop_between(cur_c_wp, next_c_wp):
 						_start_cliff_hop(actor.current_anchor_pos, wp, true)
 						return
 				world_dir = to_xz.normalized()
@@ -903,11 +955,15 @@ func _process(delta: float) -> void:
 		return
 	var step_dt := delta * (0.52 if _nav_sneaking else 1.0)
 	if interior_walk != null:
-		motor.step_interior(actor, interior_walk, world_dir, running and not _nav_sneaking, step_dt)
+		var im_res := motor.step_interior(actor, interior_walk, world_dir, running and not _nav_sneaking, step_dt, other_actors)
+		if world_dir.length_squared() <= 0.001 and float(im_res.get("moved_m", 0.0)) <= 0.0001 and not other_actors.is_empty():
+			motor.resolve_overlap_indoors(actor, interior_walk, other_actors, delta)
 	elif swim_field != null and swim_motor != null and swim_state != null:
 		swim_motor.step_swim(actor, swim_field, swim_state, world_dir, running and not _nav_sneaking, step_dt)
 	else:
-		var m_res := motor.step(actor, tile_map, world_dir, running and not _nav_sneaking, step_dt)
+		var m_res := motor.step(actor, tile_map, world_dir, running and not _nav_sneaking, step_dt, other_actors)
+		if world_dir.length_squared() <= 0.001 and float(m_res.get("moved_m", 0.0)) <= 0.0001 and not other_actors.is_empty():
+			motor.resolve_overlap_outdoors(actor, tile_map, other_actors, delta)
 		# Direct input pushing straight into a ±1 cliff edge also hops cleanly up or down 1 tier!
 		if world_dir.length_squared() > 0.01 and float(m_res.get("moved_m", 0.0)) < 0.004:
 			var cur_c_m := IsleTileMapScript.world_to_cell(actor.current_anchor_pos.x, actor.current_anchor_pos.z)
@@ -919,11 +975,18 @@ func _process(delta: float) -> void:
 				_start_cliff_hop(actor.current_anchor_pos, _nav_waypoints[_nav_wp_idx] if is_wp_match else dst_w_m, is_wp_match)
 				return
 
-	# Stuck-path safeguard: fulfill close-enough pending interactions instead of silently dropping them,
-	# and explicitly notify the kernel if the target is truly unreachable!
-	if not _nav_waypoints.is_empty():
+	# Stuck-path safeguard: detect both standstill AND orbiting around an obstacle without closing on waypoint!
+	if not _nav_waypoints.is_empty() and _nav_wp_idx < _nav_waypoints.size():
 		var progress := Vector2(actor.current_anchor_pos.x - _last_step_pos.x, actor.current_anchor_pos.z - _last_step_pos.z).length()
-		if progress < 0.015 * maxf(delta * 60.0, 0.5):
+		var cur_wp_v := _nav_waypoints[_nav_wp_idx]
+		var cur_wp_d := Vector2(cur_wp_v.x - actor.current_anchor_pos.x, cur_wp_v.z - actor.current_anchor_pos.z).length()
+		if _wp_best_idx != _nav_wp_idx:
+			_wp_best_idx = _nav_wp_idx
+			_wp_best_dist = cur_wp_d
+		var closing := (cur_wp_d < _wp_best_dist - 0.03)
+		if closing:
+			_wp_best_dist = cur_wp_d
+		if progress < 0.015 * maxf(delta * 60.0, 0.5) or not closing:
 			_stuck_timer_s += delta
 			if _stuck_timer_s >= 0.72:
 				var stuck_act := _pending_action.duplicate(true)

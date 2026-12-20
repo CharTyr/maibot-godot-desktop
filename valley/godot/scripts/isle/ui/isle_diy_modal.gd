@@ -1,10 +1,8 @@
 extends Control
 class_name IsleDiyModal
-## Cozy Rounded MaiBot Millennium DIY Workbench, Recipe Book & Customization Studio UI.
-## - Tabs: [全部][工具][家具][小物][栅栏] + 6th Tab [改造配色] (at workbench!)
+## Cozy Rounded MaiBot Millennium DIY Workbench & Recipe Book UI.
+## - Tabs: [全部][工具][家具][小物][栅栏][料理]
 ## - Clean hardware pagination bar (zero cramped 16px scrollbar touching cards!), M.fit_text_px everywhere
-## - Customization Tab: customizable pocket items w/ real variant 3D thumb + dual-tone palette swatch keycaps
-##   + standard tool full-durability reset badge + kit counter + single Coral [开始刷漆改造] CTA!
 ## Zero overflow at 1320x828 and 540x360.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
@@ -25,7 +23,6 @@ const CAT_TABS: Array[Dictionary] = [
 	{"id": "misc", "label": "小物", "icon": "cup"},
 	{"id": "fences", "label": "栅栏", "icon": "fence_yard"},
 	{"id": "cooking", "label": "料理", "icon": "cooking_pot"},
-	{"id": "customize", "label": "改色", "icon": "roller"},
 ]
 
 var db: IsleContentDBScript
@@ -93,11 +90,11 @@ func open_modal(p_at_workbench: bool = true, initial_tab: String = "", p_station
 		station_mode = p_station_mode
 	else:
 		station_mode = "workbench" if p_at_workbench else "book"
-	if not initial_tab.is_empty():
+	if not initial_tab.is_empty() and initial_tab != "customize":
 		_cat_filter = initial_tab
 	elif station_mode == "stove":
 		_cat_filter = "cooking"
-	elif not at_workbench and _cat_filter == "customize":
+	elif _cat_filter == "customize":
 		_cat_filter = "all"
 	is_open = true
 	visible = true

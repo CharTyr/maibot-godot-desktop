@@ -1016,6 +1016,7 @@ func _mount_scene_objects() -> void:
 	player_controller.name = "IslePlayerController"
 	add_child(player_controller)
 	player_controller.setup(game, player_actor, tile_map, tile_nav, terrain_chunks, camera_rig, event_bus)
+	player_controller.actor_obstacles_getter = _collect_collidable_npc_actors
 	player_controller.world_left_clicked.connect(_on_world_left_clicked)
 	player_controller.world_right_clicked.connect(_on_world_right_clicked)
 	player_controller.world_hovered.connect(_on_world_hovered)
@@ -1196,6 +1197,20 @@ func _get_initial_spawn_cell() -> Vector2i:
 		return Vector2i(int(fp["cx"]) + int(int(fp["w"]) / 2), int(fp["cz"]) + int(fp["h"]))
 	var spawn_arr: Array = tile_map.landmarks.get("spawn_tile", [56, 63]) as Array
 	return Vector2i(int(spawn_arr[0]), int(spawn_arr[1])) if spawn_arr.size() >= 2 else Vector2i(56, 63)
+
+
+func _collect_collidable_npc_actors() -> Array:
+	var out: Array = []
+	if interior_stage != null and interior_stage.is_active:
+		for n_v in interior_stage._indoor_npc_actors.values():
+			if n_v is ValleyResidentActor and is_instance_valid(n_v) and (n_v as ValleyResidentActor).visible:
+				out.append(n_v)
+		return out
+	if world_props != null:
+		for n_v in world_props._npc_actors.values():
+			if n_v is ValleyResidentActor and is_instance_valid(n_v) and (n_v as ValleyResidentActor).visible:
+				out.append(n_v)
+	return out
 
 
 func _spawn_player_avatar(spawn_pos: Vector3, cat: ValleyCatalog, loader: ValleySceneLoader, _preset_id: String) -> ValleyResidentActor:
@@ -1885,6 +1900,24 @@ func _sync_nook_miles_context(allow_sanitize_commit: bool = false) -> void:
 			)
 
 
+func _is_tool_equipped(kind: String) -> bool:
+	if pockets == null or db == null or kind.is_empty():
+		return false
+	return String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", "")) == kind
+
+
+func _tool_kind_name_zh(kind: String) -> String:
+	match kind:
+		"shovel": return "铲子"
+		"axe": return "斧头"
+		"watering_can": return "浇水壶"
+		"net": return "捕虫网"
+		"rod": return "钓竿"
+		"vault_pole": return "撑杆跳杆"
+		"ladder": return "梯子"
+	return "对应工具"
+
+
 func _auto_equip_tool_kind(kind: String) -> bool:
 	var cur := IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	if String(cur.get("tool_kind", "")) == kind:
@@ -2298,8 +2331,8 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 	elif gk == "weed":
 		actions.append({"kind": "pickup", "cell": cell, "label": "拔草", "icon": "leaf", "stand_pos": gpos, "face_pos": gpos})
 	elif gk == "flower":
-		var has_wc_fl := _find_tool_slot_by_kind("watering_can") >= 0
-		var has_sh_fl := _find_tool_slot_by_kind("shovel") >= 0
+		var has_wc_fl := _is_tool_equipped("watering_can")
+		var has_sh_fl := _is_tool_equipped("shovel")
 		var adj_fl := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 		var sp_fl := amap.cell_center_world(adj_fl.x, adj_fl.y) if adj_fl.x >= 0 else gpos
 		var fl_iid := IsleRocksAndDigScript.resolve_flower_dig_item_id(gp, db)
@@ -2310,7 +2343,8 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 			var w_lbl := "浇水舒叶" if bool(fl_md.get("wilted", false)) else "浇水育花"
 			actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": w_lbl, "icon": "sparkle", "stand_pos": sp_fl, "face_pos": gpos})
 		actions.append({"kind": "toggle_ornamental", "cell": cell, "label": "取消观赏" if fl_orn else "设为观赏", "icon": "star", "stand_pos": sp_fl, "face_pos": gpos})
-		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": ("挖·%s" % fl_nm) if has_sh_fl else "需铲子", "icon": "flower_bell" if fl_iid == "flower_lily_of_valley" else "leaf", "disabled": not has_sh_fl, "stand_pos": sp_fl, "face_pos": gpos})
+		if has_sh_fl:
+			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖·%s" % fl_nm, "icon": "flower_bell" if fl_iid == "flower_lily_of_valley" else "leaf", "stand_pos": sp_fl, "face_pos": gpos})
 	elif gk == "crop":
 		var c_md: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
 		var c_stg := int(c_md.get("stage", 0))
@@ -2319,33 +2353,33 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 		var sp_cr := amap.cell_center_world(adj_cr.x, adj_cr.y) if adj_cr.x >= 0 else gpos
 		if c_stg >= 3 and not c_orn:
 			actions.append({"kind": "harvest_crop", "cell": cell, "label": "采收农作物", "icon": "crop_wheat", "stand_pos": gpos, "face_pos": gpos})
-		if _find_tool_slot_by_kind("watering_can") >= 0:
+		if _is_tool_equipped("watering_can"):
 			var cw_lbl := "浇水舒叶" if bool(c_md.get("wilted", false)) else "浇灌提产"
 			actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": cw_lbl, "icon": "sparkle", "stand_pos": sp_cr, "face_pos": gpos})
 		actions.append({"kind": "toggle_ornamental", "cell": cell, "label": "取消观赏" if c_orn else "设为观赏", "icon": "star", "stand_pos": sp_cr, "face_pos": gpos})
-		if _find_tool_slot_by_kind("shovel") >= 0:
+		if _is_tool_equipped("shovel"):
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖起幼苗", "icon": "shovel_build", "stand_pos": sp_cr, "face_pos": gpos})
 	elif gk == "gyroid_spot":
-		var has_sh_gy := _find_tool_slot_by_kind("shovel") >= 0
-		var adj_gy := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-		var sp_gy := amap.cell_center_world(adj_gy.x, adj_gy.y) if adj_gy.x >= 0 else gpos
-		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖陶俑" if has_sh_gy else "需铲子", "icon": "gyroid", "disabled": not has_sh_gy, "stand_pos": sp_gy, "face_pos": gpos})
+		if _is_tool_equipped("shovel"):
+			var adj_gy := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+			var sp_gy := amap.cell_center_world(adj_gy.x, adj_gy.y) if adj_gy.x >= 0 else gpos
+			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖陶俑", "icon": "gyroid", "stand_pos": sp_gy, "face_pos": gpos})
 	elif gk == "gyroid_buried_fragment":
 		var adj_gf := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 		var sp_gf := amap.cell_center_world(adj_gf.x, adj_gf.y) if adj_gf.x >= 0 else gpos
-		if _find_tool_slot_by_kind("watering_can") >= 0:
+		if _is_tool_equipped("watering_can"):
 			actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": "浇水催芽", "icon": "sparkle", "stand_pos": sp_gf, "face_pos": gpos})
-		if _find_tool_slot_by_kind("shovel") >= 0:
+		if _is_tool_equipped("shovel"):
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖出碎片", "icon": "gyroid", "stand_pos": sp_gf, "face_pos": gpos})
 	elif gk == "ground_item" or gk == "shell" or gk == "lake_forage" or gk == "star_shard":
 		var nm := db.get_item_name(String(gp.get("item_id", "")))
 		var pick_pfx := "采" if gk == "lake_forage" else "拾"
 		actions.append({"kind": "pickup", "cell": cell, "label": "%s·%s" % [pick_pfx, nm], "icon": "meteor" if gk == "star_shard" else ("leaf" if gk == "lake_forage" else "hand"), "stand_pos": gpos, "face_pos": gpos})
 	elif gk == "comm_part":
-		var has_sh_cp := _find_tool_slot_by_kind("shovel") >= 0
-		var adj_cp := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-		var sp_cp := amap.cell_center_world(adj_cp.x, adj_cp.y) if adj_cp.x >= 0 else gpos
-		actions.append({"kind": "dig_comm_part", "pid": String(gp["id"]), "cell": cell, "require_tool": "shovel", "label": "挖通讯零件" if has_sh_cp else "需铲子", "icon": "hammer", "disabled": not has_sh_cp, "stand_pos": sp_cp, "face_pos": gpos})
+		if _is_tool_equipped("shovel"):
+			var adj_cp := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+			var sp_cp := amap.cell_center_world(adj_cp.x, adj_cp.y) if adj_cp.x >= 0 else gpos
+			actions.append({"kind": "dig_comm_part", "pid": String(gp["id"]), "cell": cell, "require_tool": "shovel", "label": "挖通讯零件", "icon": "hammer", "stand_pos": sp_cp, "face_pos": gpos})
 	elif gk == "glow_hole":
 		var adj_gh := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 		var sp_gh := amap.cell_center_world(adj_gh.x, adj_gh.y) if adj_gh.x >= 0 else gpos
@@ -2353,14 +2387,14 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 		var can_bury := (bag_slot >= 0) or (wallet != null and wallet.pocket_bells >= 1000)
 		if can_bury:
 			actions.append({"kind": "bury_glow_hole", "pid": String(gp["id"]), "cell": cell, "label": "种摇钱树", "icon": "bell_bag", "stand_pos": sp_gh, "face_pos": gpos})
-		var has_sh_gh := _find_tool_slot_by_kind("shovel") >= 0
-		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "填平坑" if has_sh_gh else "需铲子", "icon": "hammer", "disabled": not has_sh_gh, "stand_pos": sp_gh, "face_pos": gpos})
+		if _is_tool_equipped("shovel"):
+			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "填平坑", "icon": "hammer", "stand_pos": sp_gh, "face_pos": gpos})
 	elif gk in ["fossil_spot", "glow_spot", "clam_spurt", "hole"]:
-		var has_sh := _find_tool_slot_by_kind("shovel") >= 0
-		var adj_g := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-		var sp_g := amap.cell_center_world(adj_g.x, adj_g.y) if adj_g.x >= 0 else gpos
-		var lbl_g := "挖化石" if gk == "fossil_spot" else ("挖金光" if gk == "glow_spot" else ("挖蛤蜊" if gk == "clam_spurt" else "填平坑"))
-		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": lbl_g if has_sh else "需铲子", "icon": "hammer", "disabled": not has_sh, "stand_pos": sp_g, "face_pos": gpos})
+		if _is_tool_equipped("shovel"):
+			var adj_g := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+			var sp_g := amap.cell_center_world(adj_g.x, adj_g.y) if adj_g.x >= 0 else gpos
+			var lbl_g := "挖化石" if gk == "fossil_spot" else ("挖金光" if gk == "glow_spot" else ("挖蛤蜊" if gk == "clam_spurt" else "填平坑"))
+			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": lbl_g, "icon": "hammer", "stand_pos": sp_g, "face_pos": gpos})
 	_tag_actions_interact_rect(actions, grect)
 	return actions
 
@@ -2417,7 +2451,8 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 			var bp_m: Dictionary = bp.get("meta", {}) as Dictionary if (bp.get("meta") is Dictionary) else {}
 			var has_pl: bool = (bp_m.get("planted") is Dictionary) and not (bp_m["planted"] as Dictionary).is_empty()
 			if has_pl:
-				actions.append({"kind": "planter_water", "pid": bpid, "label": "浇盆花", "icon": "sparkle", "stand_pos": sp_b, "face_pos": bpos})
+				if _is_tool_equipped("watering_can"):
+					actions.append({"kind": "planter_water", "pid": bpid, "require_tool": "watering_can", "label": "浇盆花", "icon": "sparkle", "stand_pos": sp_b, "face_pos": bpos})
 				actions.append({"kind": "planter_retrieve", "pid": bpid, "label": "取出花株", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
 			elif _find_first_planter_flower_slot() >= 0:
 				actions.append({"kind": "planter_plant", "pid": bpid, "label": "移栽入箱", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
@@ -2446,39 +2481,54 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 			actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "挪动", "icon": "house_edit", "immediate": true})
 			actions.append({"kind": "outdoor_pickup_furniture", "pid": bpid, "cell": cell, "label": "收回口袋", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
 	elif bk == "rock":
-		var rpid_b := String(bp["id"])
-		var can_smash := stamina != null and stamina.current > 0
-		var rem_hits := rocks_dig.remaining_rock_hits(rpid_b) if rocks_dig != null else 8
-		if can_smash or rem_hits > 0:
-			var has_sh_r := _find_tool_slot_by_kind("shovel") >= 0
-			actions.append({
-				"kind": "hit_rock",
-				"pid": rpid_b,
-				"cell": cell,
-				"require_tool": "shovel",
-				"label": ("碎石" if can_smash else "敲矿") if has_sh_r else "需铲子",
-				"icon": "shovel_build",
-				"disabled": not has_sh_r,
-				"disabled_toast": "需要铲子才能敲矿",
-				"stand_pos": sp_b,
-				"face_pos": bpos,
-			})
+		if _is_tool_equipped("shovel"):
+			var rpid_b := String(bp["id"])
+			var can_smash := stamina != null and stamina.current > 0
+			var rem_hits := rocks_dig.remaining_rock_hits(rpid_b) if rocks_dig != null else 8
+			if can_smash:
+				actions.append({
+					"kind": "hit_rock",
+					"pid": rpid_b,
+					"cell": cell,
+					"require_tool": "shovel",
+					"label": "挖走石头",
+					"icon": "shovel_build",
+					"stand_pos": sp_b,
+					"face_pos": bpos,
+				})
+			else:
+				if rem_hits > 0:
+					actions.append({
+						"kind": "hit_rock",
+						"pid": rpid_b,
+						"cell": cell,
+						"require_tool": "shovel",
+						"label": "敲矿",
+						"icon": "shovel_build",
+						"stand_pos": sp_b,
+						"face_pos": bpos,
+					})
+				actions.append({
+					"kind": "break_rock",
+					"pid": rpid_b,
+					"cell": cell,
+					"require_tool": "shovel",
+					"label": "挖走石头",
+					"icon": "shovel_build",
+					"stand_pos": sp_b,
+					"face_pos": bpos,
+				})
 	elif bk == "stump":
-		var has_ax_st := _find_tool_slot_by_kind("axe") >= 0
-		var has_sh2 := _find_tool_slot_by_kind("shovel") >= 0
-		if has_ax_st:
+		if _is_tool_equipped("axe"):
 			actions.append({"kind": "chop_stump", "pid": String(bp["id"]), "cell": cell, "require_tool": "axe", "label": "砍断树桩", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
-		if has_sh2:
+		if _is_tool_equipped("shovel"):
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "铲除树桩", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
-		if not has_ax_st and not has_sh2:
-			actions.append({"kind": "chop_stump", "pid": String(bp["id"]), "cell": cell, "require_tool": "axe", "label": "需斧/铲", "icon": "hammer", "disabled": true, "stand_pos": sp_b, "face_pos": bpos})
 	elif bk == "money_tree":
 		actions.append({"kind": "shake_money_tree", "pid": String(bp["id"]), "cell": cell, "label": "摇钱树", "icon": "bell_bag", "stand_pos": sp_b, "face_pos": bpos})
 	elif IsleTreesScript.is_tree_kind(bk):
 		var tpid_a := String(bp["id"])
-		var eq_now := String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", ""))
-		var has_ax := _find_tool_slot_by_kind("axe") >= 0
-		var has_sh_t := _find_tool_slot_by_kind("shovel") >= 0
+		var has_ax := _is_tool_equipped("axe")
+		var has_sh_t := _is_tool_equipped("shovel")
 		var can_shake := (trees == null or trees.can_shake_tree(tpid_a))
 		var chops_done := int(rocks_dig.tree_chops_today.get(tpid_a, 0)) if rocks_dig != null else 0
 		var can_harvest_wood := has_ax and chops_done < 3
@@ -2493,20 +2543,15 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 		}
 		var chop_act := {"kind": "chop_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos}
 		var fell_act := {"kind": "fell_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "砍断", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos}
-		if eq_now == "axe":
+		if has_ax:
 			if can_harvest_wood:
 				actions.append(chop_act)
-			if has_ax:
-				actions.append(fell_act)
+			actions.append(fell_act)
 			if can_shake:
 				actions.append(shake_act)
 		else:
 			if can_shake:
 				actions.append(shake_act)
-			if can_harvest_wood:
-				actions.append(chop_act)
-			if has_ax:
-				actions.append(fell_act)
 		if stamina.current > 0 and has_sh_t:
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "移栽挖树", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
 	_tag_actions_interact_rect(actions, brect)
@@ -2786,28 +2831,27 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 		actions.append({"kind": "airport_counter", "label": lbl_craft, "icon": ic_craft, "stand_pos": stand_craft, "face_pos": craft_pos})
 		return actions
 
-	# 6. Live Bugs & Buzzing Wasp Swarms (exact 3D hit FIRST, fallback to 2.1m ground radius!)
-	if bugs != null and (vol_type.is_empty() or vol_type == "bug"):
+	# 6. Live Bugs & Buzzing Wasp Swarms (exact 3D hit FIRST, fallback to 2.1m ground radius! Only active while holding a net!)
+	if bugs != null and _is_tool_equipped("net") and (vol_type.is_empty() or vol_type == "bug"):
 		var bug_list: Array = [vol_hit["bd"]] if vol_type == "bug" else bugs.active_bugs.values()
 		for bv in bug_list:
 			var bd := bv as Dictionary
 			var bpos: Vector3 = bd.get("world_pos", Vector3.ZERO) as Vector3
 			if vol_type == "bug" or Vector2(bpos.x - wp.x, bpos.z - wp.z).length() <= 2.1:
-				var has_net := _find_tool_slot_by_kind("net") >= 0
 				var is_sw := bool(bd.get("is_swarm", false))
 				var sk := int(bd.get("skittish", 0))
 				var dist_p := Vector2(bpos.x - player_actor.current_anchor_pos.x, bpos.z - player_actor.current_anchor_pos.z).length()
 				if is_sw:
-					actions.append({"kind": "swing_net", "require_tool": "net", "label": "捕黄蜂" if has_net else "需虫网", "icon": "butterfly", "disabled": not has_net, "immediate": dist_p <= 3.4, "stand_pos": player_actor.current_anchor_pos, "face_pos": bpos})
+					actions.append({"kind": "swing_net", "require_tool": "net", "label": "捕黄蜂", "icon": "butterfly", "immediate": dist_p <= 3.4, "stand_pos": player_actor.current_anchor_pos, "face_pos": bpos})
 					return actions
 				var bcell: Vector2i = bd.get("cell", IsleTileMapScript.world_to_cell(bpos.x, bpos.z)) as Vector2i
 				var adj_b := _find_adjacent_walkable_cell(bcell, player_actor.current_anchor_pos)
 				if adj_b.x >= 0:
 					var sp_bug := amap.cell_center_world(adj_b.x, adj_b.y)
 					if sk >= 1:
-						actions.append({"kind": "swing_net", "require_tool": "net", "sneak": true, "label": "潜行捕虫" if has_net else "需虫网", "icon": "butterfly", "disabled": not has_net, "stand_pos": sp_bug, "face_pos": bpos})
+						actions.append({"kind": "swing_net", "require_tool": "net", "sneak": true, "label": "潜行捕虫", "icon": "butterfly", "stand_pos": sp_bug, "face_pos": bpos})
 					else:
-						actions.append({"kind": "swing_net", "require_tool": "net", "label": "捕虫" if has_net else "需虫网", "icon": "butterfly", "disabled": not has_net, "stand_pos": sp_bug, "face_pos": bpos})
+						actions.append({"kind": "swing_net", "require_tool": "net", "label": "捕虫", "icon": "butterfly", "stand_pos": sp_bug, "face_pos": bpos})
 					return actions
 
 	# 7. Water / Fish Shadow / Ocean Swimming (River, Sea, Pond) — Waterscaping helmet takes priority on freshwater!
@@ -2905,7 +2949,7 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 	if amap.get_walkable_land(cell.x, cell.y):
 		var cpos := amap.cell_center_world(cell.x, cell.y)
 		actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": cpos, "face_pos": cpos})
-		if g in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.BEACH] and _find_tool_slot_by_kind("shovel") >= 0:
+		if g in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.BEACH] and _is_tool_equipped("shovel"):
 			var adj_d := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 			if adj_d.x >= 0:
 				actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "铲地挖坑", "icon": "hammer", "stand_pos": amap.cell_center_world(adj_d.x, adj_d.y), "face_pos": cpos})
@@ -3307,9 +3351,12 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 	var k := String(act.get("kind", ""))
 	var req_tool := String(act.get("require_tool", ""))
 	if not req_tool.is_empty():
-		if not _auto_equip_tool_kind(req_tool):
-			ui_root.show_toast("缺少对应工具")
+		if not _is_tool_equipped(req_tool):
+			if ui_root != null:
+				ui_root.show_toast("请先手持%s" % _tool_kind_name_zh(req_tool))
 			return
+		if _temporary_tool_visible:
+			_sync_player_handheld_prop()
 	if k == "museum_counter":
 		ui_root.open_museum()
 		return
@@ -4346,6 +4393,11 @@ func _on_world_interact() -> void:
 			CabinUi.open(self)
 			return
 	elif k == "vault_river" or k == "climb_cliff":
+		var need_tk := "vault_pole" if k == "vault_river" else "ladder"
+		if not _is_tool_equipped(need_tk):
+			if ui_root != null:
+				ui_root.show_toast("请先手持%s" % _tool_kind_name_zh(need_tk))
+			return
 		var dst: Vector2i = _last_context_target["target_cell"] as Vector2i
 		if k == "vault_river" and player_controller != null:
 			var amap_vc := _active_outdoor_map()
@@ -4520,11 +4572,15 @@ func _on_world_interact() -> void:
 			var dc_r: Vector2i = h_res.get("drop_cell", Vector2i(-1, -1)) as Vector2i
 			if bool(h_res.get("smashed", false)):
 				ValleyPocketUiTheme.play_sfx("success", self)
+				if dc_r.x >= 0 and world_props != null:
+					world_props.spawn_drop_arc(rock_w + Vector3(0.0, 0.65, 0.0), amap_r.cell_center_world(dc_r.x, dc_r.y) + Vector3(0.0, 0.2, 0.0), String(h_res.get("item_id", "stone")))
 				if amap_r == tile_map and tile_nav != null:
 					var r_ac := IsleTileMapScript.cell_to_acre(cc.x, cc.y)
 					tile_nav.patch_acre(r_ac.x, r_ac.y)
 					if sea_field != null:
 						sea_field.rebuild(tile_map, tile_nav)
+				_sync_player_handheld_prop()
+				_sync_world_visual_hooks()
 			else:
 				_apply_rock_knockback(cc)
 				if dc_r.x >= 0 and world_props != null:
@@ -4532,19 +4588,53 @@ func _on_world_interact() -> void:
 					world_props.spawn_drop_arc(rock_w + Vector3(0.0, 0.75, 0.0), amap_r.cell_center_world(dc_r.x, dc_r.y) + Vector3(0.0, 0.2, 0.0), drop_iid)
 				if bool(h_res.get("is_money_rock", false)):
 					ValleyPocketUiTheme.play_sfx("confirm", self)
+				_sync_player_handheld_prop()
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
 			ui_root.refresh_all_views()
 		else:
 			ValleyPocketUiTheme.play_sfx("deny", self)
 			var h_reason := String(h_res.get("reason", ""))
 			if h_reason == "need_shovel":
-				ui_root.show_toast("需要铲子才能敲矿")
+				ui_root.show_toast("请先手持铲子")
 			elif h_reason == "rock_exhausted" or h_reason == "combo_window_expired" or bool(h_res.get("expired", false)):
 				ui_root.show_toast("这块石头今天已经敲完了")
 			elif h_reason == "surrounding_blocked":
 				ui_root.show_toast("石头周围没有空位")
 			elif h_reason == "wallet_and_abd_full":
 				ui_root.show_toast("钱包和存款已满")
+			_update_context_prompt(pc)
+			ui_root.refresh_all_views()
+	elif k == "break_rock":
+		var br_pid := String(_last_context_target["pid"])
+		var cc_br: Vector2i = _last_context_target["cell"] as Vector2i
+		var amap_br := _active_outdoor_map()
+		var br_res := session.commit_op("player", "break_rock", func() -> Dictionary:
+			return rocks_dig.break_rock(br_pid, amap_br, pockets, stamina, trees, db, nook_miles)
+		, "", {}, true)
+		if bool(br_res.get("ok", false)):
+			var rock_w_br := amap_br.cell_center_world(cc_br.x, cc_br.y)
+			player_actor.play_tool_action("hit_rock", rock_w_br)
+			_play_world_foley("wood_tap")
+			ValleyPocketUiTheme.play_sfx("success", self)
+			if world_props != null:
+				world_props.spawn_action_puff(rock_w_br + Vector3(0.0, 0.45, 0.0), "spark")
+				world_props.spawn_action_puff(rock_w_br + Vector3(0.0, 0.25, 0.0), "dirt")
+				var dc_br: Vector2i = br_res.get("drop_cell", Vector2i(-1, -1)) as Vector2i
+				if dc_br.x >= 0:
+					world_props.spawn_drop_arc(rock_w_br + Vector3(0.0, 0.65, 0.0), amap_br.cell_center_world(dc_br.x, dc_br.y) + Vector3(0.0, 0.2, 0.0), String(br_res.get("item_id", "stone")))
+			if amap_br == tile_map and tile_nav != null:
+				var br_ac := IsleTileMapScript.cell_to_acre(cc_br.x, cc_br.y)
+				tile_nav.patch_acre(br_ac.x, br_ac.y)
+				if sea_field != null:
+					sea_field.rebuild(tile_map, tile_nav)
+			_sync_player_handheld_prop()
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc_br.x, cc_br.y), 1, true)
+			_sync_world_visual_hooks()
+			ui_root.refresh_all_views()
+		else:
+			ValleyPocketUiTheme.play_sfx("deny", self)
+			if String(br_res.get("reason", "")) == "need_shovel":
+				ui_root.show_toast("请先手持铲子")
 			_update_context_prompt(pc)
 			ui_root.refresh_all_views()
 	elif k == "shovel_cell":
@@ -6300,27 +6390,9 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 			ui_root.show_toast("材料或空间不足")
 
 
-func _on_diy_customize(pocket_slot: int, variant_id: String) -> void:
-	if ui_root != null and ui_root.has_modal_built("diy_modal") and (not bool(ui_root.diy_modal.at_workbench) or String(ui_root.diy_modal.station_mode) == "stove"):
-		ui_root.show_toast("需在工作台改造")
-		return
-	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
-	var res := session.commit_op("player", "customize_diy", func() -> Dictionary:
-		return IsleCustomizationScript.customize_pocket_slot(pocket_slot, variant_id, pockets, db, nook_miles, cat)
-	)
-	if bool(res.get("ok", false)):
-		ValleyPocketUiTheme.play_sfx("success", self)
-		var iid := String(res.get("item_id", ""))
-		play_actor_interaction(player_actor, "craft_work", Vector3.ZERO, iid, variant_id, "pickup")
-		if thumb_baker != null and thumb_baker.has_method("queue_bake_item"):
-			thumb_baker.call("queue_bake_item", iid, variant_id)
-		if player_actor != null:
-			player_actor.show_pixel_bubble("sparkle", "", 1.8)
-		_sync_player_handheld_prop()
-		ui_root.refresh_all_views()
-	else:
-		var r := String(res.get("reason", ""))
-		ui_root.show_toast("缺少改造工具组" if r == "need_customization_kit" else "无法应用该配色")
+func _on_diy_customize(_pocket_slot: int, _variant_id: String) -> void:
+	if ui_root != null:
+		ui_root.show_toast("改色功能暂未开放")
 
 
 func _on_museum_assess() -> void:
@@ -7819,6 +7891,12 @@ func planter_water_op(pid: String) -> Dictionary:
 	var amap := _active_outdoor_map()
 	if amap == null or pid.is_empty():
 		return {"ok": false, "reason": "invalid_target"}
+	if not _is_tool_equipped("watering_can"):
+		if ui_root != null:
+			ui_root.show_toast("请先手持浇水壶")
+		return {"ok": false, "reason": "need_watering_can"}
+	if _temporary_tool_visible:
+		_sync_player_handheld_prop()
 	var res := session.commit_op("player", "planter_water", func() -> Dictionary:
 		if not amap.placements.has(pid):
 			return {"ok": false, "reason": "planter_missing"}
@@ -7842,9 +7920,8 @@ func planter_water_op(pid: String) -> Dictionary:
 		_play_world_foley("water_plop")
 		var c_p: Vector2i = res.get("cell", get_player_cell()) as Vector2i
 		if player_actor != null:
-			var wslot := _find_tool_slot_by_kind("watering_can")
-			if wslot >= 0 and not player_actor.equipped_prop_id.begins_with("watering_can"):
-				_sync_player_handheld_prop(wslot)
+			if not player_actor.equipped_prop_id.begins_with("watering_can"):
+				_sync_player_handheld_prop()
 			if player_actor.equipped_prop_id.begins_with("watering_can"):
 				player_actor.play_tool_action("water_can", amap.cell_center_world(c_p.x, c_p.y))
 		if world_props != null:
@@ -8143,8 +8220,10 @@ func _start_fell_tree_sequence(tpid: String, cc: Vector2i, amap: IsleTileMapScri
 func _execute_fell_tree_mid_swing(tpid: String, cc: Vector2i, amap: IsleTileMapScript) -> bool:
 	if amap == null or not amap.placements.has(tpid):
 		return false
-	if not _auto_equip_tool_kind("axe"):
+	if not _is_tool_equipped("axe"):
 		return false
+	if _temporary_tool_visible:
+		_sync_player_handheld_prop()
 	var tw_p := amap.cell_center_world(cc.x, cc.y)
 	player_actor.play_tool_action("chop_tree", tw_p)
 	var ch_res := session.commit_op("player", "chop_tree", func() -> Dictionary:
@@ -8181,8 +8260,10 @@ func _execute_fell_tree_mid_swing(tpid: String, cc: Vector2i, amap: IsleTileMapS
 func _execute_fell_tree_final_swing(tpid: String, cc: Vector2i, amap: IsleTileMapScript) -> void:
 	if amap == null or not amap.placements.has(tpid):
 		return
-	if not _auto_equip_tool_kind("axe"):
+	if not _is_tool_equipped("axe"):
 		return
+	if _temporary_tool_visible:
+		_sync_player_handheld_prop()
 	var tw_f := amap.cell_center_world(cc.x, cc.y)
 	player_actor.play_tool_action("fell_tree", tw_f)
 	var fl_res := session.commit_op("player", "fell_tree", func() -> Dictionary:
@@ -8211,7 +8292,7 @@ func _tick_fell_tree_sequence(delta: float) -> void:
 	if amap == null or player_actor == null or not amap.placements.has(_fell_seq_pid):
 		_cancel_fell_tree_sequence()
 		return
-	if (player_controller != null and player_controller.is_moving()) or _is_player_resting() or (swim_state != null and swim_state.is_in_water()) or (ui_root != null and ui_root.is_input_blocked()):
+	if not _is_tool_equipped("axe") or (player_controller != null and player_controller.is_moving()) or _is_player_resting() or (swim_state != null and swim_state.is_in_water()) or (ui_root != null and ui_root.is_input_blocked()):
 		_cancel_fell_tree_sequence()
 		return
 	var tp := amap.placements[_fell_seq_pid] as Dictionary
@@ -9694,7 +9775,7 @@ func _do_talk_weaver() -> void:
 	if bool(res.get("ok", false)) and ui_root != null:
 		var cnt := int(res.get("talk_count", 1))
 		if bool(res.get("fabric_unlocked", false)):
-			ui_root.open_dialogue([{"speaker_id": "tailor_zhijin", "text": "谢谢你每天都来陪我聊织布～这批手工织花布料送给你，做 DIY 改色时都能用上哦！（好感 %d/10 已解锁）" % cnt}])
+			ui_root.open_dialogue([{"speaker_id": "tailor_zhijin", "text": "谢谢你每天都来陪我聊织布～这批手工织花布料送给你留作纪念哦！（好感 %d/10 已解锁）" % cnt}])
 		else:
 			ui_root.open_dialogue([{"speaker_id": "tailor_zhijin", "text": "哒哒哒……这匹棉麻织得正顺手，欢迎常来衣坊坐坐呀。（熟络进度 %d/10）" % cnt}])
 
@@ -9815,6 +9896,10 @@ func _open_m5_visitor(vid: String) -> void:
 
 
 func _do_dig_comm_part(pid: String, cc: Vector2i) -> void:
+	if not _is_tool_equipped("shovel"):
+		if ui_root != null:
+			ui_root.show_toast("请先手持铲子")
+		return
 	var res := session.commit_op("player", "dig_comm_part", func() -> Dictionary:
 		var lm := _require_land_mode(false, false)
 		if not bool(lm.get("ok", false)):
@@ -10391,13 +10476,11 @@ func water_cell_op(target_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 		return lm
 	if _temporary_tool_visible:
 		_sync_player_handheld_prop()
+	if not _is_tool_equipped("watering_can"):
+		if ui_root != null:
+			ui_root.show_toast("请先手持浇水壶")
+		return {"ok": false, "reason": "need_watering_can"}
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
-	if String(eq.get("tool_kind", "")) != "watering_can":
-		if not _auto_equip_tool_kind("watering_can"):
-			if ui_root != null:
-				ui_root.show_toast("缺少浇水壶")
-			return {"ok": false, "reason": "need_watering_can"}
-		eq = IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	var is_gold := (String(eq.get("item_id", "")) == "tool_golden_watering_can")
 	var pc := get_player_cell()
 	var tc := target_cell if target_cell.x >= 0 else (_terraform_hover_cell if (_terraform_hover_cell.x >= 0 and tile_map.in_bounds(_terraform_hover_cell.x, _terraform_hover_cell.y)) else (pc + _get_facing_cell_dir()))

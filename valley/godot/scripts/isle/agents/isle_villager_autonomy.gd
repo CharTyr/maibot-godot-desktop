@@ -13,6 +13,7 @@ class_name IsleVillagerAutonomy
 ##       * Periodic Contextual 3D Stepped Wish Cloud Daydreams (~30s idle cadence: wish:lamp/soup/seat/star/fish/flower/fire)
 
 const Seating = preload("res://scripts/isle/world/isle_seating.gd")
+const IsleMotorScript = preload("res://scripts/isle/player/isle_motor.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleTileNavScript = preload("res://scripts/isle/world/isle_tile_nav.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
@@ -743,26 +744,135 @@ func _resolve_nav(tile_map: IsleTileMapScript, passed_nav: Variant) -> IsleTileN
 	return nav
 
 
-func _step_actor_safely(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_p: Vector3, wp_pos: Vector3, step_len: float, avoid_player: bool = true) -> Vector3:
+func _collect_solid_other_actors(self_actor: ValleyResidentActor, world_props: Variant = null, p_actor: ValleyResidentActor = null) -> Array:
+	var out: Array = []
+	var pl := p_actor if (p_actor != null and is_instance_valid(p_actor)) else _bound_player
+	if pl != null and is_instance_valid(pl) and pl != self_actor and pl.visible:
+		out.append(pl)
+	var wp: Variant = world_props if world_props != null else _last_world_props
+	if wp != null:
+		var npc_map: Variant = wp.get("_npc_actors")
+		if npc_map is Dictionary:
+			for nv in (npc_map as Dictionary).values():
+				if nv is ValleyResidentActor and is_instance_valid(nv) and nv != self_actor and (nv as ValleyResidentActor).visible:
+					out.append(nv)
+	return out
+
+
+func _resolve_npc_actor_overlap(actor: ValleyResidentActor, tile_map: IsleTileMapScript, other_actors: Array, delta: float, cid_seed: String = "") -> bool:
+	## Smoothly glides a standing autonomous NPC out of any accidental body overlap (e.g. spawn/emerge/stand-up).
+	if actor == null or tile_map == null or other_actors.is_empty() or delta <= 0.0:
+		return false
+	if not actor.visible or actor.is_seated_or_seating() or actor.is_getting_up():
+		return false
+	var cur_p := actor.current_anchor_pos
+	var ov := IsleMotorScript.find_overlapping_actor(actor, cur_p, other_actors, IsleMotorScript.ACTOR_SEP_OUTDOOR_M, IsleMotorScript.ACTOR_SEP_OUTDOOR_SEATED_M)
+	if ov.is_empty():
+		return false
+	var pen := float(ov["pen"])
+	var step_len := clampf(pen + 0.04, 0.04, maxf(0.10, 2.4 * delta))
+	var away: Vector2 = ov["away_xz"] as Vector2
+	if float(ov["dist"]) <= 0.005:
+		var ang0 := float(absi(cid_seed.hash()) % 8) * (PI * 0.25)
+		away = Vector2(cos(ang0), sin(ang0))
+	var hand := 1.0 if (absi(cid_seed.hash()) % 2 == 0) else -1.0
+	for deg in [0.0, 35.0 * hand, -35.0 * hand, 75.0 * hand, -75.0 * hand, 115.0 * hand, -115.0 * hand, 160.0 * hand]:
+		var d := away.rotated(deg_to_rad(deg))
+		var cand := Vector3(cur_p.x + d.x * step_len, 0.0, cur_p.z + d.y * step_len)
+		cand.y = tile_map.world_surface_y(cand.x, cand.z)
+		if _can_npc_step_to(actor, tile_map, cur_p, cand, other_actors):
+			actor.apply_driven_motion(cand, d, step_len, 0.0)
+			return true
+	return false
+
+
+func _step_actor_safely(
+	actor: ValleyResidentActor,
+	tile_map: IsleTileMapScript,
+	cur_p: Vector3,
+	wp_pos: Vector3,
+	step_len: float,
+	avoid_player: bool = true,
+	other_actors: Array = [],
+	cid_seed: String = ""
+) -> Vector3:
 	var d2 := Vector2(wp_pos.x - cur_p.x, wp_pos.z - cur_p.z)
 	if d2.length_squared() <= 0.00001:
 		return cur_p
 	var dir := d2.normalized()
-	# Gentle personal-space separation from the player so partner never overlaps inside the player!
-	if avoid_player and _bound_player != null and is_instance_valid(_bound_player):
-		var away_p := Vector2(cur_p.x - _bound_player.current_anchor_pos.x, cur_p.z - _bound_player.current_anchor_pos.z)
-		var pd := away_p.length()
-		if pd > 0.01 and pd < 1.12:
-			var sep_dir := (dir + away_p.normalized() * clampf((1.12 - pd) * 1.4, 0.25, 1.15)).normalized()
-			var cand_sep := Vector3(cur_p.x + sep_dir.x * step_len, 0.0, cur_p.z + sep_dir.y * step_len)
-			cand_sep.y = tile_map.world_surface_y(cand_sep.x, cand_sep.z)
-			if _can_npc_step_to(actor, tile_map, cur_p, cand_sep):
-				return cand_sep
+	var solid_actors: Array = other_actors if not other_actors.is_empty() else _collect_solid_other_actors(actor)
+	var hand := 1.0 if (absi(cid_seed.hash()) % 2 == 0) else -1.0
+
+	# 1. Proactive tangential circle-steering around nearby player / NPCs (NEVER cancels to zero head-on!)
+	if avoid_player and not solid_actors.is_empty():
+		var near_blk: ValleyResidentActor = null
+		var near_d := 1.24
+		var near_req := IsleMotorScript.ACTOR_SEP_OUTDOOR_M
+		for o_v in solid_actors:
+			if not (o_v is ValleyResidentActor):
+				continue
+			var other := o_v as ValleyResidentActor
+			if other == actor or not is_instance_valid(other) or not other.visible:
+				continue
+			if absf(other.current_anchor_pos.y - cur_p.y) > IsleMotorScript.ACTOR_SEP_MAX_DY_M:
+				continue
+			var od := Vector2(cur_p.x - other.current_anchor_pos.x, cur_p.z - other.current_anchor_pos.z).length()
+			var req_o := IsleMotorScript.ACTOR_SEP_OUTDOOR_SEATED_M if (other.is_seated_or_seating() or other.is_getting_up()) else IsleMotorScript.ACTOR_SEP_OUTDOOR_M
+			if od < near_d:
+				var to_o := Vector2(other.current_anchor_pos.x - cur_p.x, other.current_anchor_pos.z - cur_p.z)
+				var moving_into := (od < req_o + 0.06) or (to_o.length() > 0.005 and to_o.normalized().dot(dir) > 0.12)
+				if moving_into:
+					near_d = od
+					near_blk = other
+					near_req = req_o
+		if near_blk != null:
+			var bp := near_blk.current_anchor_pos
+			var diff_b := Vector2(cur_p.x - bp.x, cur_p.z - bp.z)
+			var away_b := (diff_b / near_d) if near_d > 0.005 else Vector2(-dir.y * hand, dir.x * hand)
+			var tang_l := Vector2(-away_b.y, away_b.x)
+			var tang_r := Vector2(away_b.y, -away_b.x)
+			var dot_l := tang_l.dot(dir)
+			var dot_r := tang_r.dot(dir)
+			var tang_pref := tang_r if (dot_r > dot_l + 0.05 or (absf(dot_r - dot_l) <= 0.05 and hand >= 0.0)) else tang_l
+			var tang_alt := tang_l if tang_pref == tang_r else tang_r
+			var steer_dirs: Array[Vector2] = []
+			if near_d < near_req:
+				# Already overlapping: prioritize escaping cleanly outward first!
+				steer_dirs = [
+					away_b,
+					(away_b * 0.78 + tang_pref * 0.62).normalized(),
+					(away_b * 0.78 + tang_alt * 0.62).normalized(),
+					tang_pref,
+					tang_alt,
+					(tang_pref * 0.65 - away_b * 0.35).normalized(),
+					(tang_alt * 0.65 - away_b * 0.35).normalized(),
+				]
+			else:
+				# Approaching personal space: curve smoothly around their shoulder!
+				steer_dirs = [
+					(dir * 0.50 + tang_pref * 0.86).normalized(),
+					tang_pref,
+					(tang_pref * 0.76 + away_b * 0.65).normalized(),
+					(dir * 0.50 + tang_alt * 0.86).normalized(),
+					tang_alt,
+					(tang_alt * 0.76 + away_b * 0.65).normalized(),
+					away_b,
+				]
+			for sdir: Vector2 in steer_dirs:
+				if sdir.length_squared() < 0.01:
+					continue
+				var cand_s := Vector3(cur_p.x + sdir.x * step_len, 0.0, cur_p.z + sdir.y * step_len)
+				cand_s.y = tile_map.world_surface_y(cand_s.x, cand_s.z)
+				if _can_npc_step_to(actor, tile_map, cur_p, cand_s, solid_actors):
+					return cand_s
+
+	# 2. Direct step (strictly enforces solid actor collision!)
 	var cand_direct := Vector3(cur_p.x + dir.x * step_len, 0.0, cur_p.z + dir.y * step_len)
 	cand_direct.y = tile_map.world_surface_y(cand_direct.x, cand_direct.z)
-	if _can_npc_step_to(actor, tile_map, cur_p, cand_direct):
+	if _can_npc_step_to(actor, tile_map, cur_p, cand_direct, solid_actors):
 		return cand_direct
-	# Corner-slide & perpendicular detour fallback so 3D prop colliders never freeze NPCs in place!
+
+	# 3. Corner-slide & perpendicular detour fallback so 3D prop / actor colliders never freeze NPCs in place!
 	var cands: Array[Vector2] = []
 	if absf(dir.x) >= absf(dir.y):
 		if absf(dir.x) > 0.05:
@@ -776,10 +886,10 @@ func _step_actor_safely(actor: ValleyResidentActor, tile_map: IsleTileMapScript,
 			cands.append(Vector2(signf(dir.x), 0.0))
 	var perp_l := Vector2(-dir.y, dir.x).normalized()
 	var perp_r := Vector2(dir.y, -dir.x).normalized()
-	cands.append((dir + perp_l).normalized())
-	cands.append((dir + perp_r).normalized())
-	cands.append(perp_l)
-	cands.append(perp_r)
+	cands.append((dir + (perp_r if hand >= 0.0 else perp_l)).normalized())
+	cands.append((dir + (perp_l if hand >= 0.0 else perp_r)).normalized())
+	cands.append(perp_r if hand >= 0.0 else perp_l)
+	cands.append(perp_l if hand >= 0.0 else perp_r)
 	var cur_c := IsleTileMapScript.world_to_cell(cur_p.x, cur_p.z)
 	var cc_w := tile_map.cell_center_world(cur_c.x, cur_c.y)
 	var to_cc := Vector2(cc_w.x - cur_p.x, cc_w.z - cur_p.z)
@@ -788,14 +898,17 @@ func _step_actor_safely(actor: ValleyResidentActor, tile_map: IsleTileMapScript,
 	for cdir in cands:
 		var cand := Vector3(cur_p.x + cdir.x * step_len, 0.0, cur_p.z + cdir.y * step_len)
 		cand.y = tile_map.world_surface_y(cand.x, cand.z)
-		if _can_npc_step_to(actor, tile_map, cur_p, cand):
+		if _can_npc_step_to(actor, tile_map, cur_p, cand, solid_actors):
 			return cand
 	return Vector3(INF, INF, INF)
 
 
-func _can_npc_step_to(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_p: Vector3, next_p: Vector3) -> bool:
+func _can_npc_step_to(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_p: Vector3, next_p: Vector3, other_actors: Array = []) -> bool:
 	if tile_map == null:
 		return true
+	if not other_actors.is_empty():
+		if IsleMotorScript.find_blocking_actor(actor, cur_p, next_p, other_actors, IsleMotorScript.ACTOR_SEP_OUTDOOR_M, IsleMotorScript.ACTOR_SEP_OUTDOOR_SEATED_M) != null:
+			return false
 	var r_m := 0.36
 	var cur_c := IsleTileMapScript.world_to_cell(cur_p.x, cur_p.z)
 	var cur_c_ok := tile_map.get_walkable_land(cur_c.x, cur_c.y)
@@ -1179,6 +1292,8 @@ func tick(
 	elif _bound_catalog == null and world_props != null:
 		_bound_catalog = world_props.get("catalog")
 	var p_actor: ValleyResidentActor = player_actor as ValleyResidentActor if player_actor is ValleyResidentActor else _bound_player
+	if p_actor != null and is_instance_valid(p_actor):
+		_bound_player = p_actor
 	var nav := _resolve_nav(tile_map, tile_nav)
 
 	_decrement_cooldowns(delta)
@@ -1245,7 +1360,13 @@ func tick(
 				p = plans[cid] as Dictionary
 				mode = String(p.get("mode", "idle"))
 
-		# 1. Periodic daydream wish cloud (~30s cadence when idle / seated / calm stroll)
+		# 1. Gentle depenetration if standing NPC ever overlaps player or another NPC (never affects seated/in_cabin)
+		var other_actors := _collect_solid_other_actors(actor, world_props, p_actor)
+		if mode != "seated" and _resolve_npc_actor_overlap(actor, tile_map, other_actors, delta, cid):
+			plans[cid] = p
+			continue
+
+		# 1b. Periodic daydream wish cloud (~30s cadence when idle / seated / calm stroll)
 		var wish_t := float(p.get("wish_timer", 26.0)) - delta
 		if wish_t <= 0.0:
 			var wrng := IsleRngScript.for_stream(world_seed, "wish_%s_%d" % [cid, int(_tick_accum)], day_key * 24 + posmod(clock_hour, 24))
@@ -1422,15 +1543,40 @@ func tick(
 				var d2 := Vector2(wp_pos.x - actor.current_anchor_pos.x, wp_pos.z - actor.current_anchor_pos.z)
 				var dist := d2.length()
 				var arrive_eps := 0.24 if (pidx < wps.size() - 1) else 0.42
+				if not other_actors.is_empty():
+					for oa_v in other_actors:
+						if not (oa_v is ValleyResidentActor):
+							continue
+						var oa := oa_v as ValleyResidentActor
+						if oa == actor or not is_instance_valid(oa) or not oa.visible:
+							continue
+						var oap := oa.current_anchor_pos
+						if absf(oap.y - wp_pos.y) > IsleMotorScript.ACTOR_SEP_MAX_DY_M:
+							continue
+						var o_req := IsleMotorScript.ACTOR_SEP_OUTDOOR_SEATED_M if (oa.is_seated_or_seating() or oa.is_getting_up()) else IsleMotorScript.ACTOR_SEP_OUTDOOR_M
+						if Vector2(wp_pos.x - oap.x, wp_pos.z - oap.z).length() <= o_req + 0.18:
+							arrive_eps = maxf(arrive_eps, (o_req + 0.72) if (pidx < wps.size() - 1) else (o_req + 0.28))
 				if dist > arrive_eps:
 					var spd := 1.85 if mode == "walk_to_cabin" else 1.48
 					var step := minf(dist, spd * delta)
-					var avoid_p := true
-					if mode == "walk_to_cabin":
-						var porch_chk := tile_map.cell_center_world((p["target_cell"] as Vector2i).x, (p["target_cell"] as Vector2i).y)
-						avoid_p = Vector2(porch_chk.x - actor.current_anchor_pos.x, porch_chk.z - actor.current_anchor_pos.z).length() > 2.6
-					var next_p := _step_actor_safely(actor, tile_map, actor.current_anchor_pos, wp_pos, step, avoid_p)
-					if is_inf(next_p.x):
+					var next_p := _step_actor_safely(actor, tile_map, actor.current_anchor_pos, wp_pos, step, true, other_actors, cid)
+					var stalled_step := is_inf(next_p.x)
+					if not stalled_step:
+						var prog_anchor: Variant = p.get("_walk_prog_pos", null)
+						if not (prog_anchor is Vector3):
+							p["_walk_prog_pos"] = actor.current_anchor_pos
+							p["_walk_stall_s"] = 0.0
+						elif Vector2(next_p.x - (prog_anchor as Vector3).x, next_p.z - (prog_anchor as Vector3).z).length() >= 0.14:
+							p["_walk_prog_pos"] = next_p
+							p["_walk_stall_s"] = 0.0
+						else:
+							var ws := float(p.get("_walk_stall_s", 0.0)) + delta
+							p["_walk_stall_s"] = ws
+							if ws >= 0.90:
+								p["_walk_stall_s"] = 0.0
+								p["_walk_prog_pos"] = next_p
+								stalled_step = true
+					if stalled_step:
 						actor.end_driven_control()
 						var bcnt := int(p.get("_blocked_count", 0)) + 1
 						p["_blocked_count"] = bcnt
@@ -1438,7 +1584,7 @@ func tick(
 							var porch_w := tile_map.cell_center_world((p["target_cell"] as Vector2i).x, (p["target_cell"] as Vector2i).y)
 							var dist_porch := Vector2(porch_w.x - actor.current_anchor_pos.x, porch_w.z - actor.current_anchor_pos.z).length()
 							if dist_porch <= 2.35 or bcnt >= 3:
-								# Close enough to doorway or repeatedly blocked by an island prop collider -> cleanly enter cabin!
+								# Close enough to doorway or repeatedly blocked by an island prop/actor -> cleanly enter cabin!
 								if is_partner_mgr and is_partner_work_hours(clock_hour):
 									place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
 								else:
@@ -1454,6 +1600,11 @@ func tick(
 								p["path_wps"] = []
 								p["path_idx"] = 0
 								p["path_dirty"] = true
+							plans[cid] = p
+							continue
+						# For regular walk / walk_to_seat: skip intermediate waypoint blocked by an actor, repath once, then pick a fresh goal!
+						if pidx + 1 < wps.size() and bcnt == 1:
+							p["path_idx"] = pidx + 1
 							plans[cid] = p
 							continue
 						p["path_wps"] = []
@@ -1474,8 +1625,9 @@ func tick(
 					var move_v := Vector2(next_p.x - actor.current_anchor_pos.x, next_p.z - actor.current_anchor_pos.z)
 					var move_len := move_v.length()
 					var move_dir := move_v / move_len if move_len > 0.0001 else d2.normalized()
-					p["_blocked_repath"] = false
-					p["_blocked_count"] = 0
+					if move_len > 0.0005:
+						p["_blocked_repath"] = false
+						p["_blocked_count"] = 0
 					actor.apply_driven_motion(next_p, move_dir, move_len, 0.0)
 					if mode != "walk_to_cabin":
 						active_social_actors.append({"cid": cid, "actor": actor, "p": p})

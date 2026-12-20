@@ -110,6 +110,7 @@ func _run() -> void:
 			frag_slot = i; break
 	var bf := kernel.rocks_dig.plant_from_pocket(frag_slot, gc, kernel.tile_map, kernel.pockets, kernel.db, kernel.nook_miles, Vector2i(-1, -1), kernel.flora_genetics, kernel.farming, kernel.gyroids, kernel.session.world_seed, cur_dk, false)
 	_assert(bool(bf.get("ok", false)) and String(kernel.tile_map.get_ground_placement_at(gc.x, gc.y).get("kind", "")) == "gyroid_buried_fragment", "Buried gyroid_fragment into hole")
+	kernel._auto_equip_tool_kind("watering_can")
 	var wg := kernel.water_cell_op(gc)
 	_assert(bool(wg.get("ok", false)) and int(wg.get("gyroids", 0)) == 1, "Watered buried gyroid fragment (steaming)")
 

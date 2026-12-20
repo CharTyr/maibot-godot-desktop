@@ -1041,7 +1041,7 @@ func _test_section_5_curtains_models_outdoor_decor_villagers(host: HeritageGameH
 	var act_labels: Array[String] = []
 	for oa in o_acts:
 		act_labels.append(String(oa.get("label", "")))
-	_assert(act_labels.has("坐下") and act_labels.has("3D 挪动") and act_labels.has("收回口袋"), "5.24 Outdoor seat resolve_world_actions exposes 坐下, 3D 挪动, 收回口袋 (got %s)" % str(act_labels))
+	_assert(act_labels.has("坐下") and act_labels.has("挪动") and act_labels.has("收回口袋"), "5.24 Outdoor seat resolve_world_actions exposes 坐下, 挪动, 收回口袋 (got %s)" % str(act_labels))
 
 	# Simulate autonomous villager seated on placed_pid, then move & stow -> verify clean eviction!
 	var dt_now: Dictionary = kernel.clock.get_datetime()
@@ -1110,7 +1110,7 @@ func _test_section_5_curtains_models_outdoor_decor_villagers(host: HeritageGameH
 # ==============================================================================
 func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 	print("-- [6/6] Morning Almanac, Living Critterpedia, 13 Core Phone Apps & Tri-Res Layout Audits --")
-	_assert(IsleNookPhoneScript.APPS.size() == 14 and IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "saves") and not IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "shopping"), "6.1 Island Phone exposes 14 core apps including 'saves' with pure-UI 'shopping' app removed (got %d)" % IsleNookPhoneScript.APPS.size())
+	_assert(IsleNookPhoneScript.APPS.size() == 15 and IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "saves") and IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "guide") and not IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "shopping"), "6.1 Island Phone exposes 15 core apps including 'saves' & 'guide' with pure-UI 'shopping' app removed (got %d)" % IsleNookPhoneScript.APPS.size())
 
 	# Phone app routing: journal, album, settings
 	kernel.ui_root.phone_app_requested.emit("journal")

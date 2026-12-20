@@ -433,6 +433,9 @@ func walk_partner_to_plaza(
 		"path_wps": path_wps,
 		"path_idx": 1 if path_wps.size() > 1 else 0,
 		"path_dirty": path_dirty,
+		"_best_porch_dist": 9999.0,
+		"_stall_s": 0.0,
+		"_stall_repaths": 0,
 		"seat_pid": "",
 		"seat": {},
 		"seat_stand_pos": Vector3.ZERO,
@@ -492,8 +495,11 @@ func send_to_cabin(
 		"mode": "walk_to_cabin",
 		"resume_mode": "",
 		"path_wps": path_wps,
-		"path_idx": 0,
+		"path_idx": 1 if path_wps.size() > 1 else 0,
 		"path_dirty": path_dirty,
+		"_best_porch_dist": 9999.0,
+		"_stall_s": 0.0,
+		"_stall_repaths": 0,
 		"seat_pid": "",
 		"seat": {},
 		"seat_stand_pos": Vector3.ZERO,
@@ -504,6 +510,7 @@ func send_to_cabin(
 		"weather_prop": prev_wprop,
 		"replan_seq": int(prev.get("replan_seq", 0)) + 1,
 		"_blocked_repath": false,
+		"_blocked_count": 0,
 	}
 	return true
 
@@ -590,16 +597,26 @@ func _resolve_nav(tile_map: IsleTileMapScript, passed_nav: Variant) -> IsleTileN
 	return nav
 
 
-func _step_actor_safely(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_p: Vector3, wp_pos: Vector3, step_len: float) -> Vector3:
+func _step_actor_safely(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_p: Vector3, wp_pos: Vector3, step_len: float, avoid_player: bool = true) -> Vector3:
 	var d2 := Vector2(wp_pos.x - cur_p.x, wp_pos.z - cur_p.z)
 	if d2.length_squared() <= 0.00001:
 		return cur_p
 	var dir := d2.normalized()
+	# Gentle personal-space separation from the player so partner never overlaps inside the player!
+	if avoid_player and _bound_player != null and is_instance_valid(_bound_player):
+		var away_p := Vector2(cur_p.x - _bound_player.current_anchor_pos.x, cur_p.z - _bound_player.current_anchor_pos.z)
+		var pd := away_p.length()
+		if pd > 0.01 and pd < 1.12:
+			var sep_dir := (dir + away_p.normalized() * clampf((1.12 - pd) * 1.4, 0.25, 1.15)).normalized()
+			var cand_sep := Vector3(cur_p.x + sep_dir.x * step_len, 0.0, cur_p.z + sep_dir.y * step_len)
+			cand_sep.y = tile_map.world_surface_y(cand_sep.x, cand_sep.z)
+			if _can_npc_step_to(actor, tile_map, cur_p, cand_sep):
+				return cand_sep
 	var cand_direct := Vector3(cur_p.x + dir.x * step_len, 0.0, cur_p.z + dir.y * step_len)
 	cand_direct.y = tile_map.world_surface_y(cand_direct.x, cand_direct.z)
 	if _can_npc_step_to(actor, tile_map, cur_p, cand_direct):
 		return cand_direct
-	# Corner-slide fallback: keep moving along the unobstructed axis or re-center onto current walkable tile!
+	# Corner-slide & perpendicular detour fallback so 3D prop colliders never freeze NPCs in place!
 	var cands: Array[Vector2] = []
 	if absf(dir.x) >= absf(dir.y):
 		if absf(dir.x) > 0.05:
@@ -611,6 +628,12 @@ func _step_actor_safely(actor: ValleyResidentActor, tile_map: IsleTileMapScript,
 			cands.append(Vector2(0.0, signf(dir.y)))
 		if absf(dir.x) > 0.05:
 			cands.append(Vector2(signf(dir.x), 0.0))
+	var perp_l := Vector2(-dir.y, dir.x).normalized()
+	var perp_r := Vector2(dir.y, -dir.x).normalized()
+	cands.append((dir + perp_l).normalized())
+	cands.append((dir + perp_r).normalized())
+	cands.append(perp_l)
+	cands.append(perp_r)
 	var cur_c := IsleTileMapScript.world_to_cell(cur_p.x, cur_p.z)
 	var cc_w := tile_map.cell_center_world(cur_c.x, cur_c.y)
 	var to_cc := Vector2(cc_w.x - cur_p.x, cc_w.z - cur_p.z)
@@ -1040,10 +1063,15 @@ func tick(
 				var tgt_w := tile_map.cell_center_world(tgt_c.x, tgt_c.y)
 				var pres := nav.find_path_world(actor.current_anchor_pos, tgt_w, false, false)
 				if bool(pres.get("ok", false)):
-					p["path_wps"] = pres.get("waypoints", []) as Array
-					p["path_idx"] = 0
+					var new_wps := pres.get("waypoints", []) as Array
+					p["path_wps"] = new_wps
+					p["path_idx"] = 1 if new_wps.size() > 1 else 0
 				else:
 					# Never straight-line walk through houses, furniture, rivers or cliffs when A* fails!
+					if mode == "walk_to_cabin" and is_partner_mgr and is_partner_work_hours(clock_hour):
+						# Avoid stranding the partner forever on island docks/riverside if cabin path is blocked!
+						place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
+						continue
 					if mode == "walk_to_seat":
 						_release_seat_booking_for(cid, false, world_props, tile_map)
 						p = plans[cid] as Dictionary
@@ -1053,22 +1081,84 @@ func tick(
 					p["mode"] = "idle"
 					p["waypoint_timer"] = 1.2
 					p["_blocked_repath"] = false
+					p["_blocked_count"] = 0
 					plans[cid] = p
 					continue
 
 			var wps: Array = p.get("path_wps", []) as Array
 			var pidx := int(p.get("path_idx", 0))
+			if mode == "walk_to_cabin":
+				var porch_w0 := tile_map.cell_center_world((p["target_cell"] as Vector2i).x, (p["target_cell"] as Vector2i).y)
+				var dist_porch0 := Vector2(porch_w0.x - actor.current_anchor_pos.x, porch_w0.z - actor.current_anchor_pos.z).length()
+				if dist_porch0 <= 1.45:
+					if is_partner_mgr and is_partner_work_hours(clock_hour):
+						place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
+						continue
+					pidx = wps.size()
+					p["path_idx"] = pidx
+				else:
+					var best_d := float(p.get("_best_porch_dist", 9999.0))
+					if dist_porch0 < best_d - 0.12:
+						p["_best_porch_dist"] = dist_porch0
+						p["_stall_s"] = 0.0
+					else:
+						var stall_s := float(p.get("_stall_s", 0.0)) + delta
+						p["_stall_s"] = stall_s
+						if stall_s >= 1.5:
+							var sr := int(p.get("_stall_repaths", 0)) + 1
+							p["_stall_repaths"] = sr
+							p["_stall_s"] = 0.0
+							if dist_porch0 <= 2.45 or sr >= 2:
+								if is_partner_mgr and is_partner_work_hours(clock_hour):
+									place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
+									continue
+								pidx = wps.size()
+								p["path_idx"] = pidx
+							else:
+								p["path_wps"] = []
+								p["path_idx"] = 0
+								p["path_dirty"] = true
+								plans[cid] = p
+								continue
 			if pidx < wps.size():
 				var wp_pos := wps[pidx] as Vector3
 				var d2 := Vector2(wp_pos.x - actor.current_anchor_pos.x, wp_pos.z - actor.current_anchor_pos.z)
 				var dist := d2.length()
-				var arrive_eps := 0.18 if (pidx < wps.size() - 1) else 0.32
+				var arrive_eps := 0.24 if (pidx < wps.size() - 1) else 0.42
 				if dist > arrive_eps:
 					var spd := 1.85 if mode == "walk_to_cabin" else 1.48
 					var step := minf(dist, spd * delta)
-					var next_p := _step_actor_safely(actor, tile_map, actor.current_anchor_pos, wp_pos, step)
+					var avoid_p := true
+					if mode == "walk_to_cabin":
+						var porch_chk := tile_map.cell_center_world((p["target_cell"] as Vector2i).x, (p["target_cell"] as Vector2i).y)
+						avoid_p = Vector2(porch_chk.x - actor.current_anchor_pos.x, porch_chk.z - actor.current_anchor_pos.z).length() > 2.6
+					var next_p := _step_actor_safely(actor, tile_map, actor.current_anchor_pos, wp_pos, step, avoid_p)
 					if is_inf(next_p.x):
 						actor.end_driven_control()
+						var bcnt := int(p.get("_blocked_count", 0)) + 1
+						p["_blocked_count"] = bcnt
+						if mode == "walk_to_cabin":
+							var porch_w := tile_map.cell_center_world((p["target_cell"] as Vector2i).x, (p["target_cell"] as Vector2i).y)
+							var dist_porch := Vector2(porch_w.x - actor.current_anchor_pos.x, porch_w.z - actor.current_anchor_pos.z).length()
+							if dist_porch <= 2.35 or bcnt >= 3:
+								# Close enough to doorway or repeatedly blocked by an island prop collider -> cleanly enter cabin!
+								if is_partner_mgr and is_partner_work_hours(clock_hour):
+									place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
+								else:
+									p["mode"] = "idle"
+									p["waypoint_timer"] = 3.0
+									p["_blocked_count"] = 0
+									plans[cid] = p
+								continue
+							# Skip stuck intermediate waypoint first before forcing a full repath!
+							if pidx + 1 < wps.size():
+								p["path_idx"] = pidx + 1
+							else:
+								p["path_wps"] = []
+								p["path_idx"] = 0
+								p["path_dirty"] = true
+							plans[cid] = p
+							continue
 						p["path_wps"] = []
 						p["path_idx"] = 0
 						if not bool(p.get("_blocked_repath", false)):
@@ -1081,12 +1171,14 @@ func tick(
 							p["mode"] = "idle"
 							p["waypoint_timer"] = 1.0
 							p["_blocked_repath"] = false
+							p["_blocked_count"] = 0
 						plans[cid] = p
 						continue
 					var move_v := Vector2(next_p.x - actor.current_anchor_pos.x, next_p.z - actor.current_anchor_pos.z)
 					var move_len := move_v.length()
 					var move_dir := move_v / move_len if move_len > 0.0001 else d2.normalized()
 					p["_blocked_repath"] = false
+					p["_blocked_count"] = 0
 					actor.apply_driven_motion(next_p, move_dir, move_len, 0.0)
 					if mode != "walk_to_cabin":
 						active_social_actors.append({"cid": cid, "actor": actor, "p": p})
@@ -1127,6 +1219,9 @@ func tick(
 		active_social_actors.append({"cid": cid, "actor": actor, "p": p})
 		var wt := float(p.get("waypoint_timer", 5.0)) - delta
 		if wt <= 0.0:
+			if is_partner_mgr and is_partner_work_hours(clock_hour):
+				send_to_cabin(cid, villagers, tile_map, nav, world_props, day_key, clock_hour)
+				continue
 			var act_d: Dictionary = p.get("activity", ACTIVITIES[0]) as Dictionary
 			actor.show_pixel_bubble(String(act_d.get("bubble", "sparkle")), "", 2.4)
 			_assign_next_goal(cid, actor, p, tile_map, nav, _bound_db, day_key, clock_hour, world_seed)

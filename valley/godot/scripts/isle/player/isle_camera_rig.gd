@@ -141,6 +141,17 @@ func recenter_on_player(toggle_follow: bool = false) -> void:
 	desired_target_pos = _target_for_actor()
 
 
+func focus_world_pos(world_pos: Vector3, immediate: bool = false) -> void:
+	## Smoothly pans (or snaps) the free camera to frame a world position (e.g. building placement preview).
+	follow_actor = false
+	var t := Vector3(world_pos.x, follow_offset.y, world_pos.z + follow_offset.z)
+	desired_target_pos = _clamp_camera_target(t)
+	if immediate:
+		locked_target_pos = desired_target_pos
+		_push_to_game(true, 0.016)
+		_check_camera_acre_change()
+
+
 func pan_by_input(dir_xz: Vector2, fast: bool, delta: float) -> void:
 	if dir_xz.length_squared() < 0.0001 or delta <= 0.0:
 		return

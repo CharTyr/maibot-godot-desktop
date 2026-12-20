@@ -954,6 +954,7 @@ func _mount_scene_objects() -> void:
 	player_controller.world_right_clicked.connect(_on_world_right_clicked)
 	player_controller.world_hovered.connect(_on_world_hovered)
 	player_controller.pending_action_arrived.connect(_on_pending_action_arrived)
+	player_controller.pending_action_aborted.connect(_on_pending_action_aborted)
 
 	interior_stage = IsleInteriorStageScript.new()
 	interior_stage.name = "IsleInteriorRoot"
@@ -1178,10 +1179,17 @@ func _mount_ui() -> void:
 			ui_root.refresh_all_views()
 	)
 	thumb_baker.mark_ready_lazy()
+	ui_root.hud.villagers = villagers
 	ui_root.hud.book_pressed.connect(func() -> void:
 		if villagers.manager_only and not ui_root.is_input_blocked():
 			ui_root.daily_book.open(self)
 			ui_root._sync_hud_modal_flags()
+	)
+	ui_root.hud.wake_requested.connect(func() -> void:
+		if villagers != null and villagers.manager_only and hero_life != null:
+			hero_life.request_rest(self, "awake")
+			if ui_root != null:
+				ui_root.refresh_all_views()
 	)
 	ui_root.interact_requested.connect(_on_world_interact)
 	ui_root.world_context_action_selected.connect(_dispatch_rimworld_action)
@@ -1631,12 +1639,14 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 		var plaza_nz := (float(po.y) + 1.0) * IsleTileMapScript.TILE_SIZE_M + IsleTileMapScript.ORIGIN_Z
 		var is_partner_plaza := villagers != null and villagers.manager_only
 		var atm_w := Vector3(plaza_cx - 4.35, amap.world_surface_y(plaza_cx - 4.35, plaza_nz - 0.58), plaza_nz - 0.58) if is_partner_plaza else amap.cell_center_world(po.x + 1, po.y + 1)
-		var tatm := _ray_aabb_t(ro, rd, AABB(Vector3(atm_w.x - 1.05, atm_w.y, atm_w.z - 1.05), Vector3(2.10, 2.55, 2.10)))
+		var atm_half := 0.74 if is_partner_plaza else 1.05
+		var tatm := _ray_aabb_t(ro, rd, AABB(Vector3(atm_w.x - atm_half, atm_w.y, atm_w.z - atm_half), Vector3(atm_half * 2.0, 2.55, atm_half * 2.0)))
 		if tatm >= 0.0 and tatm < best_t:
 			best_t = tatm
 			best = {"type": "atm"}
-		var diy_w := Vector3(plaza_cx + 4.35, amap.world_surface_y(plaza_cx + 4.35, plaza_nz + 0.60), plaza_nz + 0.60) if is_partner_plaza else amap.cell_center_world(po.x + 4, po.y + 1)
-		var tdiy := _ray_aabb_t(ro, rd, AABB(Vector3(diy_w.x - 1.05, diy_w.y, diy_w.z - 1.05), Vector3(2.10, 1.55, 2.10)))
+		var diy_w := Vector3(plaza_cx + 4.45, amap.world_surface_y(plaza_cx + 4.45, plaza_nz + 0.35), plaza_nz + 0.35) if is_partner_plaza else amap.cell_center_world(po.x + 4, po.y + 1)
+		var diy_half := 0.74 if is_partner_plaza else 1.05
+		var tdiy := _ray_aabb_t(ro, rd, AABB(Vector3(diy_w.x - diy_half, diy_w.y, diy_w.z - diy_half), Vector3(diy_half * 2.0, 1.55, diy_half * 2.0)))
 		if tdiy >= 0.0 and tdiy < best_t:
 			best_t = tdiy
 			best = {"type": "plaza_diy"}
@@ -1646,6 +1656,17 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 			if tplot >= 0.0 and tplot < best_t:
 				best_t = tplot
 				best = {"type": "plaza_cabin_plot"}
+		elif is_partner_plaza and not villagers.cabin_pending:
+			var pcab_p := amap.placements.get("vhouse_%s" % IsleVillagersScript.MANAGER_ID, {}) as Dictionary
+			if not pcab_p.is_empty():
+				var pcx := int(pcab_p.get("cx", 0))
+				var pcz := int(pcab_p.get("cz", 0))
+				var pcw := maxi(2, int(pcab_p.get("w", 2)))
+				var pch := maxi(2, int(pcab_p.get("h", 2)))
+				var tpcab := _ray_aabb_t(ro, rd, _building_world_aabb(amap, pcx, pcz, pcw, pch, 6.25, 0.58 if bool(pcab_p.get("on_plaza", false)) else 0.35))
+				if tpcab >= 0.0 and tpcab < best_t:
+					best_t = tpcab
+					best = {"type": "partner_cabin", "cell": Vector2i(pcx, pcz), "bw": pcw, "bh": pch}
 
 		if onboarding.player_tent_cell.x >= 0:
 			var tc := onboarding.player_tent_cell
@@ -1933,26 +1954,33 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 		var npc: Dictionary = {"npc_id": String(vol_hit["npc_id"]), "pos": vol_hit["pos"]} if vol_type == "npc" else world_props.get_nearest_npc(wp, 1.45)
 		if not npc.is_empty():
 			var npos: Vector3 = npc["pos"] as Vector3
-			var stand_n := npos + Vector3(0.0, 0.0, 1.55)
-			var nc := IsleTileMapScript.world_to_cell(stand_n.x, stand_n.z)
-			if not amap.in_bounds(nc.x, nc.y) or not amap.get_walkable_land(nc.x, nc.y):
-				var adj_n := _find_adjacent_walkable_cell(IsleTileMapScript.world_to_cell(npos.x, npos.z), player_actor.current_anchor_pos)
-				if adj_n.x >= 0:
-					stand_n = amap.cell_center_world(adj_n.x, adj_n.y)
+			var npc_cell := IsleTileMapScript.world_to_cell(npos.x, npos.z)
+			var to_player := Vector2(player_actor.current_anchor_pos.x - npos.x, player_actor.current_anchor_pos.z - npos.z)
+			var pref_dir := to_player.normalized() if to_player.length_squared() > 0.04 else Vector2(0.0, 1.0)
+			var stand_n := Vector3.INF
+			for cand_dir in [pref_dir, Vector2(0.0, 1.0), Vector2(1.0, 0.0), Vector2(-1.0, 0.0), Vector2(0.0, -1.0)]:
+				var cp := npos + Vector3(cand_dir.x * 1.48, 0.0, cand_dir.y * 1.48)
+				var cc := IsleTileMapScript.world_to_cell(cp.x, cp.z)
+				if cc != npc_cell and amap.in_bounds(cc.x, cc.y) and amap.get_walkable_land(cc.x, cc.y):
+					stand_n = amap.cell_center_world(cc.x, cc.y)
+					break
+			if not stand_n.is_finite():
+				var adj_n := _find_adjacent_walkable_cell(npc_cell, player_actor.current_anchor_pos)
+				stand_n = amap.cell_center_world(adj_n.x, adj_n.y) if adj_n.x >= 0 else (npos + Vector3(0.0, 0.0, 1.55))
 			var nid_s := String(npc["npc_id"])
 			var is_manager := not on_tour and villagers.manager_only and nid_s == IsleVillagersScript.MANAGER_ID
 			if is_manager and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
 				actions.append({"kind": "partner_chat", "npc_id": nid_s, "label": "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
 				actions.append({"kind": "npc", "npc_id": nid_s, "label": "打招呼", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
-				actions.append({"kind": "manager_services", "label": "家园管理", "icon": "home", "stand_pos": stand_n, "face_pos": npos})
+				actions.append({"kind": "manager_services", "npc_id": nid_s, "label": "家园管理", "icon": "home", "stand_pos": stand_n, "face_pos": npos})
 				actions.append({"kind": "gift_villager", "npc_id": nid_s, "label": "送礼物", "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
 				for event in _seasonal_choices(nid_s):
 					actions.append({"kind": "seasonal_villager", "npc_id": nid_s, "event": event.id, "label": event.label, "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
 				if villagers.cabin_pending:
-					actions.append({"kind": "partner_cabin_site", "label": "搭档小屋选址", "icon": "home", "stand_pos": stand_n, "face_pos": npos})
+					actions.append({"kind": "partner_cabin_site", "npc_id": nid_s, "label": "搭档小屋选址", "icon": "home", "stand_pos": stand_n, "face_pos": npos})
 				else:
-					actions.append({"kind": "shop", "label": "去搭档小屋", "icon": "shop", "stand_pos": stand_n, "face_pos": npos})
-				actions.append({"kind": "profiles", "label": "角色档案", "icon": "sparkle", "stand_pos": stand_n, "face_pos": npos})
+					actions.append({"kind": "shop", "label": "去搭档小屋", "icon": "shop", "immediate": true})
+				actions.append({"kind": "profiles", "label": "角色档案", "icon": "sparkle", "immediate": true})
 				return actions
 			actions.append({"kind": "npc", "npc_id": nid_s, "label": "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
 			if onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
@@ -2003,6 +2031,24 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			var early_h := maxi(3, int(early_pl.get("h", 3)))
 			var early_door := Vector2i(early_tc.x + int(early_w / 2), early_tc.y + early_h)
 			clicked_player_home = vol_type == "player_home" or Rect2i(early_tc.x, early_tc.y, early_w, early_h).has_point(cell) or cell == early_door
+		var clicked_partner_cabin := false
+		var pcab_rec := amap.placements.get("vhouse_%s" % IsleVillagersScript.MANAGER_ID, {}) as Dictionary if (villagers != null and villagers.manager_only and not villagers.cabin_pending) else {}
+		if not pcab_rec.is_empty():
+			var pcx := int(pcab_rec.get("cx", 0))
+			var pcz := int(pcab_rec.get("cz", 0))
+			var pcw := maxi(2, int(pcab_rec.get("w", 2)))
+			var pch := maxi(2, int(pcab_rec.get("h", 2)))
+			# Include full building footprint AND entire front doorway apron row (left/center/right)!
+			clicked_partner_cabin = (vol_type == "partner_cabin") or (vol_type.is_empty() and Rect2i(pcx, pcz, pcw, pch + 1).has_point(cell))
+		if clicked_partner_cabin:
+			var pcx2 := int(pcab_rec.get("cx", 0))
+			var pcz2 := int(pcab_rec.get("cz", 0))
+			var pcw2 := maxi(2, int(pcab_rec.get("w", 2)))
+			var pch2 := maxi(2, int(pcab_rec.get("h", 2)))
+			var pc_door := _find_building_front_door_pos(amap, pcx2, pcz2, pcw2, pch2)
+			var pc_face := amap.cell_center_world(pcx2 + int(pcw2 / 2), pcz2 + pch2 - 1)
+			actions.append({"kind": "shop", "label": "进搭档小屋", "icon": "home", "stand_pos": pc_door, "face_pos": pc_face})
+			return actions
 		if not clicked_player_home and (vol_type == "atm" or (vol_type.is_empty() and cell.distance_to(atm_c) <= 0.85)):
 			actions.append({"kind": "nook_stop", "label": "终端机", "icon": "terminal", "stand_pos": amap.cell_center_world(po.x + 1, po.y + 2), "face_pos": amap.cell_center_world(atm_c.x, atm_c.y)})
 			return actions
@@ -2030,7 +2076,10 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			var door_w := _find_building_front_door_pos(amap, tc.x, tc.y, h_bw, h_bh)
 			var mb_stand := _find_building_front_door_pos(amap, tc.x, tc.y, 1, h_bh)
 			if (vol_type == "mailbox" or (vol_type.is_empty() and cell == mb_c)) and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
-				actions.append({"kind": "mailbox", "label": "看信箱", "icon": "mail", "stand_pos": mb_stand, "face_pos": amap.cell_center_world(mb_c.x, mb_c.y)})
+				var has_new_mail := mailbox != null and (mailbox.unread_count() > 0 or mailbox.unclaimed_count() > 0)
+				actions.append({"kind": "mailbox", "label": "看信箱（有新信）" if has_new_mail else "看晨报 / 信箱", "icon": "mail" if has_new_mail else "newspaper", "stand_pos": mb_stand, "face_pos": amap.cell_center_world(mb_c.x, mb_c.y)})
+				if has_new_mail:
+					actions.append({"kind": "open_almanac", "label": "每日晨报", "icon": "newspaper", "stand_pos": mb_stand, "face_pos": amap.cell_center_world(mb_c.x, mb_c.y)})
 				return actions
 			var house_r := Rect2i(tc.x, tc.y, h_bw, h_bh)
 			if vol_type == "player_home" or (vol_type.is_empty() and (house_r.has_point(cell) or cell == door_c)):
@@ -2479,11 +2528,34 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 	if bool(act.get("immediate", false)):
 		_on_pending_action_arrived(act)
 		return
+	if k in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site"] and act.has("npc_id") and autonomy != null and world_props != null:
+		var target_nid := String(act.get("npc_id", ""))
+		var target_act := world_props.get_npc_actor(target_nid)
+		if target_act != null and is_instance_valid(target_act) and player_actor != null:
+			autonomy.pause_for_conversation(target_nid, target_act, player_actor)
 	var stand_p: Vector3 = act.get("stand_pos", player_actor.current_anchor_pos) as Vector3
 	var face_p: Vector3 = act.get("face_pos", stand_p) as Vector3
-	var ok := player_controller.walk_and_interact(stand_p, face_p, act, face_p, 0.72)
+	var reach_m := 1.15 if k in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site", "diy_workbench", "nook_stop", "shop", "cabin_enter", "home_hub", "mailbox", "open_almanac", "place_partner_cabin_plaza", "visit_villager_house"] else 0.78
+	var ok := player_controller.walk_and_interact(stand_p, face_p, act, face_p, reach_m)
 	if not ok:
-		ui_root.show_toast("暂时走不过去哦")
+		var dist_now := Vector2(player_actor.current_anchor_pos.x - stand_p.x, player_actor.current_anchor_pos.z - stand_p.z).length()
+		var face_now := Vector2(player_actor.current_anchor_pos.x - face_p.x, player_actor.current_anchor_pos.z - face_p.z).length()
+		if minf(dist_now, face_now) <= 2.35:
+			player_actor.face_towards_world_pos(face_p)
+			_on_pending_action_arrived(act)
+		else:
+			var act_lbl := String(act.get("label", ""))
+			ui_root.show_toast("前方有障碍挡住，暂时走不到「%s」，请换个方向靠近试试" % act_lbl if not act_lbl.is_empty() else "前方有障碍挡住，暂时走不过去哦")
+
+
+func _on_pending_action_aborted(act: Dictionary, _reason: String) -> void:
+	if ui_root == null:
+		return
+	var act_lbl := String(act.get("label", ""))
+	if not act_lbl.is_empty():
+		ui_root.show_toast("前方有障碍挡住，暂时走不到「%s」，请换个方向靠近试试" % act_lbl)
+	else:
+		ui_root.show_toast("前方有障碍挡住，暂时走不过去哦")
 
 
 func _on_pending_action_arrived(act: Dictionary) -> void:
@@ -3253,7 +3325,16 @@ func _on_world_interact() -> void:
 	elif k == "mailbox":
 		if world_props != null:
 			world_props.wobble_mailbox()
-		ui_root.open_mailbox()
+		_sync_almanac_context()
+		if mailbox != null and mailbox.unread_count() == 0 and mailbox.unclaimed_count() == 0:
+			ui_root.open_almanac()
+		else:
+			ui_root.open_mailbox()
+	elif k == "open_almanac":
+		if world_props != null:
+			world_props.wobble_mailbox()
+		_sync_almanac_context()
+		ui_root.open_almanac()
 	elif k == "shop":
 		if villagers.manager_only:
 			CabinUi.open(self)
@@ -3276,7 +3357,12 @@ func _on_world_interact() -> void:
 			_play_world_foley("water_plop")
 			if terrain_chunks != null:
 				terrain_chunks.push_water_ripple(Vector2(fishing.cast_bobber_pos.x, fishing.cast_bobber_pos.z), 1.35)
-			ui_root.show_toast("噗通～浮标落水，有鱼影游过来了！" if bool(cr.get("noticed", false)) else "噗通～浮标落水，静候附近的鱼影发现...")
+			if bool(cr.get("noticed", false)):
+				ui_root.show_toast("浮标落水，鱼影游过来了！等猛沉溅水花再点 [左键] 收竿", 3.2)
+			elif fishing.has_shadow_near_pos(fishing.cast_bobber_pos, 9.5):
+				ui_root.show_toast("浮标落水，抛在鱼影正前方更易咬钩", 3.0)
+			else:
+				ui_root.show_toast("附近暂无鱼影，可沿岸换位或撒鱼饲料", 3.2)
 		else:
 			ui_root.show_toast("请面向河岸、池塘或海面再抛竿哦")
 	elif k == "reel_fish":
@@ -3337,9 +3423,12 @@ func _on_world_interact() -> void:
 			_play_world_foley("water_plop")
 			player_actor.set_fishing_motion_phase("escaped" if r_res.get("escaped", false) else "ended")
 			if String(r_res.get("reason", "")) == "retrieved_empty":
-				ui_root.show_toast("收回了鱼线")
+				if fishing.has_shadow_near_pos(player_actor.current_anchor_pos, 11.0):
+					ui_root.show_toast("收回鱼线（抛在鱼影前方等咬钩）", 2.8)
+				else:
+					ui_root.show_toast("收回鱼线（附近暂无鱼影，换个岸边试试）", 3.0)
 			else:
-				ui_root.show_toast("拉早了一点，鱼儿受惊游走了...")
+				ui_root.show_toast("收早了！等浮标猛沉溅水花再点 [左键] 收竿", 3.0)
 	elif k == "swing_net":
 		player_actor.play_tool_action(k)
 		_play_world_foley("tool_whoosh")
@@ -3737,7 +3826,10 @@ func _trigger_arrival_greeting() -> void:
 		if host != null and player_actor != null:
 			host.face_towards_world_pos(player_actor.current_anchor_pos)
 			player_actor.face_towards_world_pos(host.current_anchor_pos)
-		ui_root.open_dialogue([{"speaker_id": IsleVillagersScript.MANAGER_ID, "text": ManagerLines.ARRIVAL}], _finish_manager_arrival)
+		ui_root.open_dialogue([
+			{"speaker_id": IsleVillagersScript.MANAGER_ID, "text": ManagerLines.ARRIVAL},
+			{"speaker_id": IsleVillagersScript.MANAGER_ID, "text": ManagerLines.ARRIVAL_GUIDE},
+		], _finish_manager_arrival)
 		return
 	ui_root.open_dialogue([
 		{"speaker_id": "steward_mai", "text": "欢迎登上这座崭新的无人海岛，%s！我是负责岛屿移居事务的麦叔。" % onboarding.player_name},
@@ -3847,6 +3939,7 @@ func _open_partner_dialogue() -> void:
 	choices.append({"id": "gift", "label": "送礼物"})
 	for ev in _seasonal_choices(vid):
 		choices.append({"id": "seasonal:" + String(ev.id), "label": String(ev.label)})
+	choices.append({"id": "starter_guide", "label": "操作指南"})
 	choices.append({"id": "profiles", "label": "角色与档案"})
 	choices.append({"id": "greet", "label": "打个招呼"})
 	ui_root.open_dialogue([{
@@ -3863,6 +3956,8 @@ func _open_partner_dialogue() -> void:
 			CabinUi.list_items(self, true)
 		elif cid == "gift":
 			ui_root.open_gift_picker(vid, db.get_npc_name(vid))
+		elif cid == "starter_guide":
+			_open_starter_guide()
 		elif cid == "profiles":
 			_open_profiles()
 		elif cid.begins_with("seasonal:"):
@@ -3870,6 +3965,32 @@ func _open_partner_dialogue() -> void:
 		elif cid == "greet":
 			_talk_to_npc(vid)
 	)
+
+
+func _open_starter_guide() -> void:
+	if ui_root == null:
+		return
+	var twigs := pockets.count_item("tree_branch") if pockets != null else 0
+	var tool_cnt := 0
+	if pockets != null and db != null:
+		for si in range(pockets.capacity):
+			var sd := pockets.get_slot(si)
+			if not sd.is_empty() and String(db.get_item(String(sd.get("id", ""))).get("category", "")) == "tool":
+				tool_cnt += 1
+	var vid := IsleVillagersScript.MANAGER_ID if (villagers != null and villagers.manager_only) else ""
+	var spk := db.get_npc_name(vid) if not vid.is_empty() else "搭档"
+	ui_root.open_dialogue([
+		{
+			"speaker_id": vid,
+			"speaker_name": spk,
+			"text": "平时点 [左键] 走动和互动，[WASD] 平移镜头，[滚轮] 缩放视野；按 [B] 打开口袋，按 [Tab] 快速切换工具。",
+		},
+		{
+			"speaker_id": vid,
+			"speaker_name": spk,
+			"text": "摇树捡 5 根树枝（%d/5）就能去广场右侧工作台做工具（现有 %d 件）。钓鱼抛在鱼影前，猛沉溅水花再点 [左键] 收竿；休息或睡觉实时回精力，不跳次日哦～" % [mini(twigs, 5), tool_cnt],
+		},
+	])
 
 
 func _open_manager_services() -> void:
@@ -4164,19 +4285,31 @@ func _talk_to_steward() -> void:
 			)
 
 
-func _find_partner_cabin_site_near_player(is_relocate: bool = false) -> Vector2i:
+func _frame_building_preview_camera(site: Vector2i, bw: int, bh: int) -> void:
+	if camera_rig == null or tile_map == null:
+		return
+	var cx_w := IsleTileMapScript.ORIGIN_X + (float(site.x) + float(bw) * 0.5) * IsleTileMapScript.TILE_SIZE_M
+	var cz_w := IsleTileMapScript.ORIGIN_Z + (float(site.y) + float(bh) * 0.5) * IsleTileMapScript.TILE_SIZE_M
+	var cy_w := tile_map.world_surface_y(cx_w, cz_w)
+	# Shift camera target slightly south (+2.8m Z) so the ghost building sits cleanly in upper-middle viewport ABOVE the dialogue box!
+	camera_rig.focus_world_pos(Vector3(cx_w, cy_w, cz_w + 2.8), false)
+
+
+func _find_partner_cabin_site_near_player(is_relocate: bool = false, search_radius: int = 5) -> Vector2i:
 	var ignore_pid := ("vhouse_%s" % IsleVillagersScript.MANAGER_ID) if is_relocate else ""
 	var pc := get_player_cell()
 	var preferred := pc - Vector2i(1, 3)
-	if bool(IsleVillagersScript.can_place_partner_cabin_at(tile_map, preferred.x, preferred.y, ignore_pid).get("ok", false)):
+	if not IsleVillagersScript.is_plaza_cabin_spot(tile_map, preferred.x, preferred.y) and bool(IsleVillagersScript.can_place_partner_cabin_at(tile_map, preferred.x, preferred.y, ignore_pid).get("ok", false)):
 		return preferred
 	var fdir := _get_facing_cell_dir()
 	var focus_site := pc + fdir * 2 - Vector2i(1, 1)
 	var best_site := Vector2i(-1, -1)
 	var best_score := INF
-	for dz in range(-4, 3):
-		for dx in range(-3, 4):
+	for dz in range(-search_radius, search_radius + 1):
+		for dx in range(-search_radius, search_radius + 1):
 			var cand := Vector2i(pc.x - 1 + dx, pc.y - 1 + dz)
+			if IsleVillagersScript.is_plaza_cabin_spot(tile_map, cand.x, cand.y):
+				continue
 			var chk := IsleVillagersScript.can_place_partner_cabin_at(tile_map, cand.x, cand.y, ignore_pid)
 			if not bool(chk.get("ok", false)):
 				continue
@@ -4192,7 +4325,7 @@ func _find_partner_cabin_site_near_player(is_relocate: bool = false) -> Vector2i
 	return best_site
 
 
-func _open_partner_cabin_placement(prefer_plaza: bool = false, is_relocate: bool = false) -> void:
+func _open_partner_cabin_placement(prefer_plaza: bool = false, is_relocate: bool = false, force_off_plaza: bool = false) -> void:
 	if not villagers.manager_only or tile_map == null:
 		return
 	if mystery_tour != null and mystery_tour.is_active:
@@ -4210,25 +4343,31 @@ func _open_partner_cabin_placement(prefer_plaza: bool = false, is_relocate: bool
 	var near_plaza := Vector2(pc - (plaza_cell + Vector2i(1, 2))).length() <= 5.5
 	var site := Vector2i(-1, -1)
 	var on_plaza := false
-	if (prefer_plaza or near_plaza) and plaza_ok:
+	if not force_off_plaza and (prefer_plaza or near_plaza) and plaza_ok:
 		site = plaza_cell
 		on_plaza = true
 	else:
-		site = _find_partner_cabin_site_near_player(is_relocate)
-	if site.x < 0 and plaza_ok:
+		site = _find_partner_cabin_site_near_player(is_relocate, 10 if force_off_plaza else 5)
+	if site.x < 0 and not force_off_plaza and plaza_ok:
 		site = plaza_cell
 		on_plaza = true
 	if site.x < 0:
 		ui_root.show_toast("附近空地不够，请走到开阔草坪或广场中央再安放搭档小屋")
 		return
 	var style_idx := int((villagers.roster.get(IsleVillagersScript.MANAGER_ID, {}) as Dictionary).get("house_style_idx", 0))
+	var grass_alt := _find_partner_cabin_site_near_player(is_relocate, 10) if on_plaza else Vector2i(-1, -1)
 	ui_root.close_all_modals()
 	world_props.show_partner_cabin_ghost(site, on_plaza, true, style_idx)
-	var prompt_txt := "把搭档小屋%s在广场中央？" % ("迁移" if is_relocate else "安放") if on_plaza else "把搭档小屋%s在这片草地？" % ("迁移" if is_relocate else "安放")
-	var choices: Array = [{"id": "place_here", "label": "安放搭档小屋" if not is_relocate else "迁到这里"}]
-	if not on_plaza and plaza_ok:
-		choices.append({"id": "place_plaza", "label": "放到广场中央"})
-	choices.append({"id": "cancel", "label": "再看看"})
+	_frame_building_preview_camera(site, 2 if on_plaza else 3, 2 if on_plaza else 3)
+	var dim_txt := "2×2 广场中央" if on_plaza else "3×3 平整草地"
+	var verb := "迁移" if is_relocate else "安放"
+	var prompt_txt := "把搭档小屋%s在这里？（%s · 可安放，门朝南）" % [verb, dim_txt]
+	var choices: Array = [{"id": "place_here", "label": "确认安放" if not is_relocate else "确认迁到这里"}]
+	if on_plaza and grass_alt.x >= 0:
+		choices.append({"id": "switch_grass", "label": "改看附近草地"})
+	elif not on_plaza and plaza_ok:
+		choices.append({"id": "switch_plaza", "label": "改看广场中央"})
+	choices.append({"id": "cancel", "label": "换个位置再看"})
 	ui_root.open_dialogue([{
 		"speaker_id": IsleVillagersScript.MANAGER_ID,
 		"speaker_name": db.get_npc_name(IsleVillagersScript.MANAGER_ID),
@@ -4238,8 +4377,10 @@ func _open_partner_cabin_placement(prefer_plaza: bool = false, is_relocate: bool
 		world_props.hide_partner_cabin_ghost()
 		if choice == "place_here":
 			_do_place_partner_cabin(site, is_relocate)
-		elif choice == "place_plaza" and plaza_ok:
-			_do_place_partner_cabin(plaza_cell, is_relocate)
+		elif choice == "switch_plaza" and plaza_ok:
+			_open_partner_cabin_placement(true, is_relocate, false)
+		elif choice == "switch_grass":
+			_open_partner_cabin_placement(false, is_relocate, true)
 	)
 
 
@@ -4437,10 +4578,12 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			return
 		ui_root.close_all_modals()
 		world_props.show_tent_ghost(site, true)
+		_frame_building_preview_camera(site, 3, 3)
 		var origin_pc := get_player_cell()
 		ui_root.open_dialogue([{
-			"speaker_id": "", "text": "在这里搭起帐篷？",
-			"choices": [{"id": "pitch", "label": "搭帐篷"}, {"id": "cancel", "label": "再看看"}],
+			"speaker_id": "", "speaker_name": "露营选址",
+			"text": "在这里搭起露营帐篷？（3×3 草地 · 已避开主路，门朝南）",
+			"choices": [{"id": "pitch", "label": "搭帐篷"}, {"id": "cancel", "label": "换个位置"}],
 		}], func(choice: String) -> void:
 			world_props.hide_tent_ghost()
 			if choice == "pitch" and get_player_cell() == origin_pc:
@@ -4503,6 +4646,13 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				return trees.place_furniture_from_pocket(slot_idx, pc, fdir)
 			"open_bag":
 				return pockets.open_bells_bag(slot_idx, wallet)
+			"redeem_voucher":
+				var v_sd := pockets.get_slot(slot_idx)
+				if String(v_sd.get("id", "")) != "bell_voucher":
+					return {"ok": false, "reason": "not_voucher"}
+				pockets.remove_slot(slot_idx, 1)
+				wallet.credit_bells(3000, true)
+				return {"ok": true, "amount": 3000}
 			"split_bells":
 				return pockets.split_bells_bag(int(extra.get("amount", 1000)), wallet)
 			"learn_recipe":
@@ -4610,6 +4760,9 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				ui_root.show_toast("已合并 ×%d（目标格已达堆叠上限）" % int(res.get("moved", 0)))
 		elif action == "open_bag":
 			ui_root.show_toast("已收回 %s G 到钱包" % IsleWalletScript.format_number(int(res.get("amount", 0))))
+		elif action == "redeem_voucher":
+			ValleyPocketUiTheme.play_sfx("success", self)
+			ui_root.show_toast("已兑换金币兑换券，钱包获得 +3,000 G！")
 		elif action == "learn_recipe":
 			var rec := db.get_recipe(String(res.get("recipe_id", "")))
 			ui_root.show_toast("学会了新配方：%s！" % db.get_item_name(String(rec.get("output", ""))))
@@ -4700,6 +4853,8 @@ func _on_phone_app(app_id: String) -> void:
 			open_save_manager()
 		"settings":
 			ui_root.open_settings()
+		"guide":
+			_open_starter_guide()
 		"designer":
 			toggle_terraforming_helmet_op(-1)
 		"camera":
@@ -5400,6 +5555,16 @@ func _on_turnip_sell() -> void:
 		ui_root.refresh_all_views()
 
 
+func _set_nook_stop_feedback(msg: String, is_err: bool = false) -> void:
+	if ui_root == null:
+		return
+	ui_root.show_toast(msg, 3.6 if not is_err else 3.0)
+	if ui_root.has_modal_built("nook_stop_modal"):
+		var ns = ui_root.nook_stop_modal
+		if ns != null and ns.has_method("set_feedback"):
+			ns.call("set_feedback", msg, is_err)
+
+
 func _on_stop_checkin() -> void:
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "stop_checkin", func() -> Dictionary:
@@ -5407,10 +5572,10 @@ func _on_stop_checkin() -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
-		ui_root.show_toast("终端机连签第 %d 天！+%d 里数" % [int(res.get("streak", 1)), int(res.get("reward", 50))])
+		_set_nook_stop_feedback("终端机连签第 %d 天！+%d 里数" % [int(res.get("streak", 1)), int(res.get("reward", 50))], false)
 		ui_root.refresh_all_views()
 	else:
-		ui_root.show_toast("今日已完成终端签到")
+		_set_nook_stop_feedback("今日已完成终端签到", true)
 
 
 func _on_stop_deposit(amount: int) -> void:
@@ -5420,8 +5585,10 @@ func _on_stop_deposit(amount: int) -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
-		ui_root.show_toast("已存入 %s G 到 ABD" % IsleWalletScript.format_number(int(res.get("deposited", 0))))
+		_set_nook_stop_feedback("已存入 %s G 到储蓄账户" % IsleWalletScript.format_number(int(res.get("deposited", 0))), false)
 		ui_root.refresh_all_views()
+	else:
+		_set_nook_stop_feedback("随身 G 不足，无法存入", true)
 
 
 func _on_stop_withdraw(amount: int) -> void:
@@ -5431,8 +5598,10 @@ func _on_stop_withdraw(amount: int) -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
-		ui_root.show_toast("已取出 %s G 到钱包" % IsleWalletScript.format_number(int(res.get("withdrawn", 0))))
+		_set_nook_stop_feedback("已取出 %s G 到随身钱包" % IsleWalletScript.format_number(int(res.get("withdrawn", 0))), false)
 		ui_root.refresh_all_views()
+	else:
+		_set_nook_stop_feedback("储蓄账户余额不足", true)
 
 
 func _on_stop_pay_loan(amount: int) -> void:
@@ -5442,7 +5611,7 @@ func _on_stop_pay_loan(amount: int) -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
-		ui_root.show_toast("房贷已全部结清！可以申请下一阶扩建啦" if bool(res.get("paid_off", false)) else "已偿还 %s G 房贷" % IsleWalletScript.format_number(int(res.get("paid", 0))))
+		_set_nook_stop_feedback("房贷已全部结清！可以申请下一阶扩建啦" if bool(res.get("paid_off", false)) else "已偿还 %s G 房贷" % IsleWalletScript.format_number(int(res.get("paid", 0))), false)
 		ui_root.refresh_all_views()
 
 
@@ -5453,10 +5622,10 @@ func _on_stop_pay_relocation(use_miles: bool) -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
-		ui_root.show_toast("移居套餐已结清！可以建起你的第一座海岛小屋啦！")
+		_set_nook_stop_feedback("移居套餐已结清！可以建起你的第一座海岛小屋啦！", false)
 		ui_root.refresh_all_views()
 	else:
-		ui_root.show_toast("里数或 G 不足以结清移居套餐")
+		_set_nook_stop_feedback("里数或 G 不足以结清移居套餐", true)
 
 
 func _on_stop_redeem_miles(offer_id: String) -> void:
@@ -5466,16 +5635,38 @@ func _on_stop_redeem_miles(offer_id: String) -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
-		ui_root.show_toast("里程兑换成功！")
+		var msg := "里程兑换成功！"
+		if offer_id == "bell_voucher":
+			msg = "金币兑换券已放入口袋，点它可直接兑 3,000 G"
+		elif offer_id == "nook_miles_ticket":
+			msg = "已兑换「远行券」并放入口袋！找搭档选择「出行」即可前往离岛"
+		else:
+			for o in IsleNookStopScript.MILES_CATALOG:
+				if String(o.get("id", "")) == offer_id:
+					var okind := String(o.get("kind", ""))
+					if okind == "item":
+						msg = "已兑换「%s」并放入口袋！" % db.get_item_name(String(o.get("item_id", "")))
+					elif okind == "pocket_upgrade":
+						msg = "口袋已扩容至 %d 格！" % int(o.get("target_cap", 30))
+					elif okind in ["recipe", "recipe_pack", "cooking_unlock"]:
+						msg = "已学会新配方！前往工作台或厨房即可制作"
+					elif okind == "terraform_permit":
+						msg = "已解锁施工许可！打开掌机「施工」即可使用"
+					break
+		_set_nook_stop_feedback(msg, false)
 		ui_root.refresh_all_views()
 	else:
 		var r := String(res.get("reason", ""))
 		if r == "all_recipes_already_learned":
-			ui_root.show_toast("该包内的 DIY 配方你已经全部学会啦")
+			_set_nook_stop_feedback("该包内的工作台配方你已经全部学会啦", true)
 		elif r == "designer_not_unlocked":
-			ui_root.show_toast("需达成三星并举办首场音乐会解锁岛屿规划师")
+			_set_nook_stop_feedback("需先解锁地形施工后再兑换此许可", true)
+		elif r == "pocket_full":
+			_set_nook_stop_feedback("随身口袋已满，请先腾出一个空位再兑换", true)
+		elif r == "insufficient_miles":
+			_set_nook_stop_feedback("里程里数不足，完成掌机「里程+」任务可获取更多里数", true)
 		else:
-			ui_root.show_toast("里数不足、前置未解锁或口袋已满")
+			_set_nook_stop_feedback("里数不足、前置未解锁或口袋已满", true)
 
 
 func _on_stop_order_shopping(item_id: String) -> void:

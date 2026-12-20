@@ -21,6 +21,7 @@ signal world_left_clicked(screen_pos: Vector2, hit: Dictionary)
 signal world_right_clicked(screen_pos: Vector2, hit: Dictionary)
 signal world_hovered(screen_pos: Vector2, hit: Dictionary)
 signal pending_action_arrived(action: Dictionary)
+signal pending_action_aborted(action: Dictionary, reason: String)
 
 const RMB_DRAG_THRESHOLD_PX: float = 6.0
 const RMB_CLICK_MAX_MS: int = 280
@@ -576,13 +577,29 @@ func _process(delta: float) -> void:
 	else:
 		motor.step(actor, tile_map, world_dir, running and not _nav_sneaking, step_dt)
 
-	# Stuck-path safeguard so Clover never walks in place indefinitely if blocked
+	# Stuck-path safeguard: fulfill close-enough pending interactions instead of silently dropping them,
+	# and explicitly notify the kernel if the target is truly unreachable!
 	if not _nav_waypoints.is_empty():
 		var progress := Vector2(actor.current_anchor_pos.x - _last_step_pos.x, actor.current_anchor_pos.z - _last_step_pos.z).length()
 		if progress < 0.015 * maxf(delta * 60.0, 0.5):
 			_stuck_timer_s += delta
 			if _stuck_timer_s >= 0.72:
+				var stuck_act := _pending_action.duplicate(true)
+				var do_face_s := _has_pending_face
+				var fp_s := _pending_face_pos
+				var last_wp := _nav_waypoints[_nav_waypoints.size() - 1]
 				cancel_click_walk(true)
+				if not stuck_act.is_empty():
+					var dist_wp := Vector2(last_wp.x - actor.current_anchor_pos.x, last_wp.z - actor.current_anchor_pos.z).length()
+					var dist_face := Vector2(fp_s.x - actor.current_anchor_pos.x, fp_s.z - actor.current_anchor_pos.z).length() if do_face_s else dist_wp
+					var ak_s := String(stuck_act.get("kind", ""))
+					var close_reach := 2.45 if ak_s in ["partner_chat", "npc", "manager_services", "gift_villager", "diy_workbench", "nook_stop", "shop", "cabin_enter", "home_hub", "mailbox", "place_partner_cabin_plaza"] else 1.75
+					if dist_wp <= close_reach or dist_face <= close_reach:
+						if do_face_s:
+							face_world_point(fp_s)
+						pending_action_arrived.emit(stuck_act)
+					else:
+						pending_action_aborted.emit(stuck_act, "blocked")
 		else:
 			_stuck_timer_s = 0.0
 		_last_step_pos = actor.current_anchor_pos

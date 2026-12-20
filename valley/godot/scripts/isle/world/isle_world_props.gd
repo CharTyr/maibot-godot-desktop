@@ -1119,15 +1119,17 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 
 	var atm_x := -4.35 if is_partner_mode else -3.70
 	var board_x := -4.45 if is_partner_mode else -3.80
-	var diy_x := 4.35 if is_partner_mode else 3.75
-	var pots_x := 3.95 if is_partner_mode else 3.35
+	var diy_x := 4.45 if is_partner_mode else 3.75
+	var pots_x := 4.65 if is_partner_mode else 3.35
+	var bench_pos := Vector3(4.65, 0.0, 3.35) if is_partner_mode else Vector3(4.05, 0.0, 3.10)
+	var diy_z := 0.35 if is_partner_mode else 0.60
 
 	# Crafted MaiValley Plaza Props: wooden lamp posts, hydrangea bushes, sage garden bench, flowerpots!
 	_add_catalog_piece(root, "lantern_pole_wood", Vector3(-5.30, 0.0, 2.55), 18.0, Vector3.ONE * 1.16)
 	_add_solid_box_collider(root, "PlazaLampLSolid", Vector3(0.38, 2.10, 0.38), Vector3(-5.30, 1.05, 2.55))
 	_add_catalog_piece(root, "lantern_pole_wood", Vector3(5.30, 0.0, 2.55), -162.0, Vector3.ONE * 1.16)
 	_add_solid_box_collider(root, "PlazaLampRSolid", Vector3(0.38, 2.10, 0.38), Vector3(5.30, 1.05, 2.55))
-	var p_bench := _add_catalog_piece(root, "prop_garden_bench", Vector3(4.05, 0.0, 3.10), -14.0, Vector3.ONE * 1.14, "sage_bench")
+	var p_bench := _add_catalog_piece(root, "prop_garden_bench", bench_pos, -14.0, Vector3.ONE * 1.14, "sage_bench")
 	if p_bench != null:
 		_attach_model_solid_collider(root, p_bench, "PlazaBenchSolid", 0.05, 1.40)
 	var p_bush_l := _add_catalog_piece(root, "env_bush_hydrangea", Vector3(-5.05, 0.0, -0.75), 14.0, Vector3.ONE * 1.18, "pink_hydrangea")
@@ -1140,14 +1142,14 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 	if p_pots != null:
 		_attach_model_solid_collider(root, p_pots, "PlazaPotsSolid", 0.06, 1.20)
 
-	# Outdoor DIY workbench potting bench on right side of Plaza!
-	var diy_bench := _add_catalog_piece(root, "in_potting_bench", Vector3(diy_x, 0.0, 0.60), -18.0, Vector3.ONE * 1.02)
+	# Outdoor DIY workbench potting bench on right side of Plaza (clean front clearance on po.x+4, po.y+2)!
+	var diy_bench := _add_catalog_piece(root, "in_potting_bench", Vector3(diy_x, 0.0, diy_z), -18.0, Vector3.ONE * 1.02)
 	if diy_bench != null:
 		_attach_model_solid_collider(root, diy_bench, "PlazaDiyBenchSolid", 0.05, 1.60)
 	else:
 		var stump := _make_box_mesh(Vector3(0.76, 0.62, 0.76), Color(0.56, 0.39, 0.25))
-		stump.position = Vector3(diy_x, 0.31, 0.45); root.add_child(stump)
-		_add_solid_box_collider(root, "PlazaDiyBenchSolid", Vector3(0.76, 0.62, 0.76), Vector3(diy_x, 0.31, 0.45))
+		stump.position = Vector3(diy_x, 0.31, diy_z); root.add_child(stump)
+		_add_solid_box_collider(root, "PlazaDiyBenchSolid", Vector3(0.76, 0.62, 0.76), Vector3(diy_x, 0.31, diy_z))
 
 	# Crafted wooden island bulletin board w/ pitched shingle roof, notes & warm fairy-light bulbs
 	_build_dressed_bulletin_board(root, Vector3(board_x, 0.0, 0.90))
@@ -1167,10 +1169,10 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 	atm_canopy.position = Vector3(atm_x, 1.74, -0.56); root.add_child(atm_canopy)
 	_add_solid_box_collider(root, "PlazaAtmSolid", Vector3(0.94, 1.82, 0.80), Vector3(atm_x, 0.91, -0.56))
 
-	# Warm Plaza Campfire south of the pavilion using handcrafted prop_campfire_warm!
+	# Warm Plaza Campfire: in partner mode place on southwest plaza corner so the center doorway stays 100% open!
 	var fire_root := Node3D.new()
 	fire_root.name = "PlazaCampfire"
-	fire_root.position = Vector3(0.0, 0.0, 4.35)
+	fire_root.position = Vector3(-4.25, 0.0, 3.65) if is_partner_mode else Vector3(0.0, 0.0, 4.35)
 	root.add_child(fire_root)
 	if _add_catalog_piece(fire_root, "prop_campfire_warm", Vector3.ZERO, 0.0, Vector3.ONE * 1.18) == null:
 		for i in range(8):
@@ -2610,10 +2612,14 @@ func show_tent_ghost(cell: Vector2i, is_valid: bool) -> void:
 		_ghost_node = Node3D.new()
 		_ghost_node.name = "TentGhost"
 		add_child(_ghost_node)
-		var footprint := _make_box_mesh(Vector3(5.6, 0.08, 5.6), Color(0.58, 0.84, 0.64, 0.55), true)
+		var footprint := _make_box_mesh(Vector3(5.85, 0.08, 5.85), Color(0.46, 0.86, 0.58, 0.62), true)
 		footprint.name = "Footprint"
 		footprint.position = Vector3(0.0, 0.06, 0.0)
 		_ghost_node.add_child(footprint)
+		var door_mat := _make_box_mesh(Vector3(1.65, 0.09, 1.45), Color(0.96, 0.88, 0.56, 0.72), true)
+		door_mat.name = "DoorMarker"
+		door_mat.position = Vector3(0.0, 0.07, 3.65)
+		_ghost_node.add_child(door_mat)
 		var tent := _instantiate_catalog_block("prop_camp_tent", "default", true)
 		if tent != null:
 			tent.scale = Vector3.ONE * WORLD_TENT_SCALE
@@ -2642,10 +2648,14 @@ func show_partner_cabin_ghost(cell: Vector2i, on_plaza: bool, is_valid: bool, st
 		_cabin_ghost_node = Node3D.new()
 		_cabin_ghost_node.name = "PartnerCabinGhost"
 		add_child(_cabin_ghost_node)
-		var footprint := _make_box_mesh(Vector3(5.3, 0.08, 4.4), Color(0.52, 0.86, 0.62, 0.60), true)
+		var footprint := _make_box_mesh(Vector3(5.3, 0.08, 4.4), Color(0.46, 0.86, 0.58, 0.64), true)
 		footprint.name = "Footprint"
 		footprint.position = Vector3(0.0, 0.06, 0.0)
 		_cabin_ghost_node.add_child(footprint)
+		var door_mat := _make_box_mesh(Vector3(1.85, 0.09, 1.35), Color(0.96, 0.88, 0.56, 0.74), true)
+		door_mat.name = "DoorMarker"
+		door_mat.position = Vector3(0.0, 0.07, 2.85)
+		_cabin_ghost_node.add_child(door_mat)
 		var st := IsleVillagerHousesScript.get_exterior_style(style_idx)
 		if catalog != null:
 			var prev_piv := Node3D.new()
@@ -2682,10 +2692,12 @@ func show_partner_cabin_ghost(cell: Vector2i, on_plaza: bool, is_valid: bool, st
 	_cabin_ghost_node.position = Vector3(cx_w, y_w, cz_w)
 	var piv := _cabin_ghost_node.get_node_or_null("CabinPreviewPivot") as Node3D
 	if piv != null:
-		piv.position = Vector3(0.0, 0.0, -0.08 if on_plaza else -0.48)
+		piv.position = Vector3(0.0, 0.0, -0.34 if on_plaza else -0.48)
 	var fp := _cabin_ghost_node.get_node_or_null("Footprint") as MeshInstance3D
-	if fp != null and fp.material_override is StandardMaterial3D:
-		(fp.material_override as StandardMaterial3D).albedo_color = Color(0.52, 0.86, 0.62, 0.68) if is_valid else Color(0.90, 0.46, 0.38, 0.68)
+	if fp != null:
+		fp.scale = Vector3(0.84, 1.0, 0.92) if on_plaza else Vector3(1.12, 1.0, 1.32)
+		if fp.material_override is StandardMaterial3D:
+			(fp.material_override as StandardMaterial3D).albedo_color = Color(0.46, 0.88, 0.58, 0.74) if is_valid else Color(0.92, 0.42, 0.34, 0.74)
 
 
 func hide_partner_cabin_ghost() -> void:
@@ -3051,7 +3063,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		if catalog != null:
 			var vh_piv := Node3D.new()
 			vh_piv.name = "VillagerHousePivot"
-			vh_piv.position = Vector3(0.0, 0.0, -0.08 if on_plaza_vh else -0.48)
+			vh_piv.position = Vector3(0.0, 0.0, -0.34 if on_plaza_vh else -0.48)
 			root.add_child(vh_piv)
 			var v_spec := {
 				"id": "villager_house_%s" % str(p.get("npc_id", sidx)),
@@ -3071,9 +3083,10 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			vh_piv.add_child(OutdoorBuildingBuilder.build_building_node(v_spec, catalog))
 			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(v_spec, 0)
 			_add_catalog_piece(vh_piv, String(st.get("door", "door_oak_entry")), Vector3(0.0, 0.68, fz), 0.0, Vector3.ONE * 1.12, String(st.get("door_var", "default")))
-			var vh_steps := _add_catalog_piece(vh_piv, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.64), 0.0, Vector3(0.94, 0.72, 0.60))
-			if vh_steps != null:
-				_attach_model_solid_collider(vh_piv, vh_steps, "VhStepsSolid", 0.04, 1.15)
+			var vh_steps := _add_catalog_piece(vh_piv, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.56), 0.0, Vector3(0.94, 0.72, 0.54))
+			# Keep low porch steps walkable without a protruding wall collider on the doorway tile!
+			if vh_steps != null and not on_plaza_vh:
+				_attach_model_solid_collider(vh_piv, vh_steps, "VhStepsSolid", 0.02, 0.80)
 			var awn := String(st.get("awning", ""))
 			if not awn.is_empty():
 				var awn_y := 3.55 if awn == "awning_striped_cafe_3m" else 0.68
@@ -3946,6 +3959,10 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 				var swish_spd := 18.0 if ai_s in ["approaching", "nibbling", "biting"] else (11.5 if is_cr_f else 6.2)
 				var swish_amp := 0.42 if ai_s in ["approaching", "nibbling", "biting"] else (0.32 if is_cr_f else 0.20)
 				tail_piv.rotation.y = sin(_time_acc * swish_spd + float(sh_sz_hash(uid))) * swish_amp
+			var halo_ring := node_f.get_node_or_null("SurfaceRippleRing") as MeshInstance3D
+			if halo_ring != null:
+				var pulse_r := 1.0 + sin(_time_acc * (5.2 if ai_s != "idle" else 2.6) + float(sh_sz_hash(uid))) * 0.14
+				halo_ring.scale = Vector3(pulse_r, 1.0, pulse_r)
 
 		# Smooth panicked tail-whip escape for startled / escaped fish shadows!
 		var f_flee_v: Variant = fishing.get("fleeing_shadows")
@@ -4238,9 +4255,29 @@ func _build_articulated_fish_shadow(sh_sz: int) -> Node3D:
 	## graceful swept pectoral fins (sizes 4..7), articulated crescent caudal tail on TailPivot (-Z),
 	## and curved protruding dorsal fin breaking the water surface for Shadow Size 7 (Sharks)!
 	var fn := Node3D.new()
-	var sc := 1.08 + float(sh_sz - 1) * 0.24
-	var col_sh := Color(0.14, 0.24, 0.34, 0.88)
-	var col_fin := Color(0.18, 0.30, 0.40, 0.80)
+	var sc := 1.24 + float(sh_sz - 1) * 0.27
+	var col_sh := Color(0.05, 0.12, 0.22, 0.95)
+	var col_fin := Color(0.09, 0.18, 0.28, 0.88)
+
+	# Crisp subtle water-surface ripple halo so fish shadows are unmistakable even at farthest camera zoom!
+	var halo := MeshInstance3D.new()
+	halo.name = "SurfaceRippleRing"
+	var ring_m := TorusMesh.new()
+	ring_m.inner_radius = 0.42 * sc
+	ring_m.outer_radius = 0.56 * sc
+	ring_m.rings = 16
+	ring_m.ring_segments = 6
+	halo.mesh = ring_m
+	halo.position = Vector3(0.0, 0.048, 0.08 * sc)
+	halo.scale = Vector3(0.88, 0.25, 1.25)
+	var hmat := StandardMaterial3D.new()
+	hmat.albedo_color = Color(0.95, 1.0, 1.0, 0.72)
+	hmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	hmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	hmat.roughness = 1.0
+	halo.material_override = hmat
+	halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	fn.add_child(halo)
 
 	# Smooth organic tapered teardrop fish body (+Z = rounded snout, -Z = narrow tail stalk)
 	var body_pts := [
@@ -4557,7 +4594,8 @@ func sync_m6_concert_stage(concert_active: bool, is_playing: bool, villagers: Va
 	if hall_n != null:
 		var fire_n := hall_n.get_node_or_null("PlazaCampfire") as Node3D
 		if fire_n != null:
-			fire_n.position = Vector3(3.15, 0.0, 4.55) if concert_active else Vector3(0.0, 0.0, 4.10)
+			var is_partner_m := (villagers != null and bool(villagers.get("manager_only")))
+			fire_n.position = Vector3(3.15, 0.0, 4.55) if concert_active else (Vector3(-4.25, 0.0, 3.65) if is_partner_m else Vector3(0.0, 0.0, 4.10))
 
 	if not concert_active:
 		_concert_spectator_ids.clear()

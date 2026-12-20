@@ -226,6 +226,13 @@ func request_rest(k: Node, mode: String, auto_home := false, bed_uid := "", hint
 		if not seat.is_empty():
 			k._take_seat(seat, true)
 		_show_rest(k)
+		if not auto_home and k.ui_root != null:
+			if mode == "sleep":
+				k.ui_root.show_toast("开始睡眠（不跳次日，实时恢复精力；点顶部「唤醒」可起身）", 3.6)
+			elif mode == "rest":
+				k.ui_root.show_toast("开始小憩（不跳次日，实时恢复精力；点顶部「唤醒」可起身）", 3.4)
+			elif mode == "awake":
+				k.ui_root.show_toast("已唤醒")
 	return result
 
 

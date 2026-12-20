@@ -695,7 +695,7 @@ func _test_manager_arrival() -> void:
 	_check(bool(boot.get("ok", false)), "manager_fresh_boot", str(boot))
 	k._on_checkin_completed("小满", "clover", "north", 1)
 	_check(k.onboarding.phase == "landed_dock" and k.ui_root.dialogue.is_open, "manager_at_dock")
-	_check(k.ui_root.dialogue._pages.size() == 1 and k.ui_root.dialogue._full_text == k.ManagerLines.ARRIVAL, "only_supply_handoff_at_dock")
+	_check(k.ui_root.dialogue._pages.size() == 2 and k.ui_root.dialogue._full_text == k.ManagerLines.ARRIVAL, "only_supply_handoff_at_dock")
 	_check(k.villagers.manager_only and k.villagers.roster.keys() == ["starter_uchi"] and not k.villagers.campsite.built, "manager_is_only_resident")
 	var actors := k.world_props._npc_actors
 	_check(actors.has("starter_uchi") and not actors.has("starter_jock") and not actors.has("steward_mai") and not actors.has("twin_lizi") and not actors.has("pilot_haiyan"), "manager_replaces_service_cast")

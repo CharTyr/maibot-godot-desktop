@@ -31,6 +31,7 @@ signal exit_interior_pressed()
 signal recenter_camera_pressed()
 signal settings_pressed()
 signal saves_pressed()
+signal wake_requested()
 
 var db: IsleContentDBScript
 var tile_map: IsleTileMapScript
@@ -39,8 +40,10 @@ var stamina: IsleStaminaScript
 var nook_miles: IsleNookMilesScript
 var onboarding: IsleOnboardingScript
 var pockets: IslePocketsScript
+var villagers: Variant = null
 var seasonal_events: Variant = null
 var _derby_pill_rect: Rect2 = Rect2()
+var _sleep_pill_rect: Rect2 = Rect2()
 var _last_catch_card_rect: Rect2 = Rect2()
 
 var minimap_mode: int = 0 # 0=always, 1=while_moving, 2=hidden
@@ -66,6 +69,7 @@ var _settings_btn: MBtn
 var _saves_btn: MBtn
 var book_enabled := false
 var book_btn: MBtn
+var _wake_btn: MBtn
 
 var _minimap_tex: ImageTexture = null
 var _minimap_rect: Rect2 = Rect2()
@@ -133,7 +137,7 @@ func get_obstacle_rects() -> Array[Rect2]:
 	if modal_blocking:
 		return out
 	if _chrome_alpha > 0.15:
-		for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _ctx_btn]:
+		for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _ctx_btn, _wake_btn]:
 			if b != null and b.visible and b.size.x > 1.0 and b.size.y > 1.0:
 				out.append(Rect2(b.position, b.size))
 		if stamina != null and stamina.current > 0 and not dialogue_open:
@@ -150,6 +154,8 @@ func get_obstacle_rects() -> Array[Rect2]:
 			out.append(Rect2(m, roundf(size.y - m - 66.0), 214.0, 66.0))
 	if _derby_pill_rect.has_area():
 		out.append(_derby_pill_rect)
+	if _sleep_pill_rect.has_area():
+		out.append(_sleep_pill_rect)
 	if _last_catch_card_rect.has_area():
 		out.append(_last_catch_card_rect)
 	if _last_autosave_rect.has_area():
@@ -245,6 +251,11 @@ func _ready() -> void:
 	book_btn.hide()
 	book_btn.pressed.connect(func() -> void: book_pressed.emit())
 	add_child(book_btn)
+
+	_wake_btn = MBtn.new("sun", "唤醒角色", "mint", Vector2(58, 24), false, "唤醒")
+	_wake_btn.hide()
+	_wake_btn.pressed.connect(func() -> void: wake_requested.emit())
+	add_child(_wake_btn)
 
 
 func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_clock: IsleClockScript, p_stamina: IsleStaminaScript, p_miles: IsleNookMilesScript, p_onb: IsleOnboardingScript, p_pockets: IslePocketsScript) -> void:
@@ -521,6 +532,19 @@ func _layout_controls() -> void:
 	_compute_top_banners()
 
 
+func _get_rest_state() -> Dictionary:
+	if villagers == null or not bool(villagers.get("manager_only")):
+		return {}
+	var life: Variant = villagers.get("life")
+	if life == null:
+		return {}
+	var mode := String(life.get("mode"))
+	if mode == "awake" or mode.is_empty():
+		return {}
+	var body: Dictionary = life.call("body") if life.has_method("body") else {}
+	return {"mode": mode, "energy": clampi(roundi(float(body.get("energy", 100.0))), 0, 100)}
+
+
 func _compute_top_banners() -> void:
 	var vs := size
 	var m := 8.0 if _is_compact else 16.0
@@ -530,6 +554,37 @@ func _compute_top_banners() -> void:
 		var dp_h := 26.0 if _is_compact else 30.0
 		_derby_pill_rect = Rect2(roundf((vs.x - dp_w) * 0.5), m + 2.0, dp_w, dp_h)
 	var top_banner_base := (_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0)
+
+	# Live Resting / Sleeping status pill with direct 1-click [唤醒] keycap right on HUD!
+	_sleep_pill_rect = Rect2()
+	var rst := _get_rest_state()
+	if not rst.is_empty() and not modal_blocking and not dialogue_open:
+		var is_sleep := String(rst["mode"]) == "sleep"
+		var ene := int(rst["energy"])
+		var txt := ("睡梦中 · 精力 %d/100" if is_sleep else "休息中 · 精力 %d/100") % ene
+		var wk_w := 56.0 if _is_compact else 62.0
+		var wk_h := 22.0 if _is_compact else 24.0
+		var sp_w := minf(vs.x - m * 2.0, roundf(M.measure_text_px(txt, 12) + wk_w + 42.0))
+		var sp_h := 28.0 if _is_compact else 32.0
+		var sp_y := top_banner_base
+		var cand := Rect2(roundf((vs.x - sp_w) * 0.5), sp_y, sp_w, sp_h)
+		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn]:
+			if tb != null and tb.visible and cand.intersects(Rect2(tb.position, tb.size).grow(4.0)):
+				cand.position.y = maxf(cand.position.y, roundf(tb.position.y + tb.size.y + 6.0))
+		if stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
+			var sr_st0 := _compute_stamina_rect()
+			if cand.intersects(sr_st0.grow(4.0)):
+				cand.position.y = maxf(cand.position.y, roundf(sr_st0.end.y + 6.0))
+		_sleep_pill_rect = cand
+		if _wake_btn != null:
+			_wake_btn.visible = true
+			_wake_btn.display_label = "唤醒" if is_sleep else "起身"
+			_wake_btn.set_key_size(Vector2(wk_w, wk_h))
+			_wake_btn.position = Vector2(roundf(_sleep_pill_rect.end.x - wk_w - 5.0), roundf(_sleep_pill_rect.position.y + (sp_h - wk_h) * 0.5))
+		top_banner_base = _sleep_pill_rect.end.y + 6.0
+	elif _wake_btn != null:
+		_wake_btn.visible = false
+
 	_last_catch_card_rect = Rect2()
 	if _catch_card_ttl > 0.0 and not _catch_card.is_empty():
 		var c_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _catch_vis_t))
@@ -616,12 +671,15 @@ func _process(delta: float) -> void:
 	_decor_btn.visible = show_in and interior_editable
 	_storage_btn.visible = show_in and interior_editable and home_stage >= 1
 	_exit_in_btn.visible = show_in
+	var rst_sig: Dictionary = _get_rest_state()
+	var rst_h: int = (String(rst_sig.get("mode", "")).hash() * 17) ^ int(rst_sig.get("energy", -1))
 	var stam_cur: int = stamina.current if stamina != null else 0
 	var hint_h: int = onboarding.get_current_objective_hint(pockets).hash() if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) else 0
 	var anim_active: bool = (_autosave_vis_t > 0.001 and _autosave_vis_t < 0.999) or (_toast_vis_t > 0.001 and _toast_vis_t < 0.999) or (_catch_vis_t > 0.001 and _catch_vis_t < 0.999) or not is_equal_approx(_chrome_alpha, target_a)
-	var sig: int = (stam_cur * 31) ^ hint_h ^ (int(roundf(_chrome_alpha * 100.0)) * 97) ^ (int(roundf(_autosave_vis_t * 100.0)) * 193) ^ (int(roundf(_toast_vis_t * 100.0)) * 389) ^ _toast_text.hash() ^ (int(roundf(_catch_vis_t * 100.0)) * 769) ^ (player_cell.x * 1543) ^ (player_cell.y * 3079) ^ (1 if player_moving else 0) ^ (2 if is_raining else 0) ^ (4 if in_interior else 0) ^ (8 if modal_blocking else 0) ^ (16 if dialogue_open else 0) ^ (minimap_mode * 6151) ^ int(size.x) ^ (int(size.y) * 12289)
+	var sig: int = (stam_cur * 31) ^ hint_h ^ rst_h ^ (int(roundf(_chrome_alpha * 100.0)) * 97) ^ (int(roundf(_autosave_vis_t * 100.0)) * 193) ^ (int(roundf(_toast_vis_t * 100.0)) * 389) ^ _toast_text.hash() ^ (int(roundf(_catch_vis_t * 100.0)) * 769) ^ (player_cell.x * 1543) ^ (player_cell.y * 3079) ^ (1 if player_moving else 0) ^ (2 if is_raining else 0) ^ (4 if in_interior else 0) ^ (8 if modal_blocking else 0) ^ (16 if dialogue_open else 0) ^ (minimap_mode * 6151) ^ int(size.x) ^ (int(size.y) * 12289)
 	if anim_active or sig != _last_draw_sig:
 		_last_draw_sig = sig
+		_compute_top_banners()
 		queue_redraw()
 
 
@@ -773,8 +831,25 @@ func _draw() -> void:
 		var d_col := Color("#F08A5D") if d_tl <= 20.0 else Color("#8FD6A0")
 		M.draw_text(self, f, Vector2(_derby_pill_rect.position.x + 24.0, M.text_baseline_y(_derby_pill_rect.position.y, dp_h, 12)), d_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, d_col)
 
+	# 5b. Live Resting / Sleeping Status Pill with direct 1-click [唤醒] keycap
+	if _sleep_pill_rect.size.y > 0.0:
+		var rst_d := _get_rest_state()
+		var is_slp := String(rst_d.get("mode", "rest")) == "sleep"
+		var ene_d := int(rst_d.get("energy", 100))
+		var sl_bg := Color("#ECF0F8") if is_slp else Color("#FAF3DF")
+		var sl_bd := Color("#9FB1D4") if is_slp else Color("#DFB553")
+		var sl_fg := Color("#42567A") if is_slp else Color("#7A591E")
+		var sl_led := Color("#7C9CD6") if is_slp else Color("#E6B84C")
+		var sl_hi := Color("#E6F0FF") if is_slp else Color("#FFF7CC")
+		M.draw_chassis(self, _sleep_pill_rect, true, M.COL_PANEL)
+		var sl_in := Rect2(_sleep_pill_rect.position.x + 4.0, _sleep_pill_rect.position.y + 4.0, maxf(24.0, (_wake_btn.position.x - _sleep_pill_rect.position.x) - 8.0), _sleep_pill_rect.size.y - 8.0)
+		M._draw_round_box(self, sl_in, sl_bg, sl_bd, 1, 7)
+		M.draw_colored_led(self, Vector2(sl_in.position.x + 7.0, roundf(sl_in.position.y + (sl_in.size.y - 6.0) * 0.5)), true, sl_led, sl_hi)
+		var sl_txt := ("睡梦中 · 精力 %d/100" if is_slp else "休息中 · 精力 %d/100") % ene_d
+		M.draw_text(self, f, Vector2(sl_in.position.x + 17.0, M.text_baseline_y(sl_in.position.y, sl_in.size.y, 12)), M.fit_text_px(sl_txt, sl_in.size.x - 22.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, sl_fg)
+
 	# 6. Top-center ACNH Catch Showcase Card OR Millennium LCD Toast Notification ($animate smooth ease-out glide!)
-	var top_banner_base := (_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0)
+	var top_banner_base := (_sleep_pill_rect.end.y + 6.0) if _sleep_pill_rect.size.y > 0.0 else ((_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0))
 	if _last_catch_card_rect.size.y > 0.0:
 		var cr_c := _last_catch_card_rect
 		M.draw_chassis(self, cr_c, true, M.COL_PANEL)
@@ -823,7 +898,8 @@ func _draw() -> void:
 	elif _toast_ttl > 0.0 and not _toast_text.is_empty():
 		var t_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _toast_vis_t))
 		var t_slide := roundf((1.0 - t_ease) * -8.0)
-		var tw := roundf(M.measure_text_px(_toast_text, 12) + 32.0)
+		var toast_tokens := M.tokenize_rich_text(_toast_text)
+		var tw := roundf(M.measure_rich_tokens_px(toast_tokens, 12) + 32.0)
 		var th := 24.0 if _is_pixel_desktop() else 30.0
 		var ty_top := maxf(top_banner_base, m + (30.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0)) + t_slide
 		var tr := Rect2(roundf((vs.x - tw) * 0.5), ty_top, tw, th)
@@ -842,7 +918,7 @@ func _draw() -> void:
 		M.draw_chassis(self, tr, true, M.COL_PANEL)
 		M.draw_led(self, Vector2(tr.position.x + 8.0, roundf(tr.position.y + (th - 6.0) * 0.5)), true)
 		var base_y := M.text_baseline_y(tr.position.y, th, 12)
-		M.draw_text(self, f, Vector2(roundf(tr.position.x + 19.0), base_y), _toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		M.draw_rich_text_line(self, f, Vector2(roundf(tr.position.x + 19.0), base_y), toast_tokens, 12, M.COL_INK_DEEP)
 
 	# 7. Quiet Top-Right Millennium Auto-Save Whisper Pill ($animate 140ms retargetable ease-out, zero input blocking!)
 	_last_autosave_rect = Rect2()

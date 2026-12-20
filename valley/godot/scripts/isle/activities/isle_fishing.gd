@@ -18,11 +18,11 @@ const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd"
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const ValleyFishGenScript = preload("res://scripts/valley_fish_generator.gd")
 
-const MAX_ACTIVE_SHADOWS: int = 5
-const MIN_SHADOW_SPACING_CELLS: float = 5.5
-const VISION_RADIUS_M: float = 4.6
-const VISION_COS_MIN: float = 0.22 # ~77 deg half-cone in front of fish nose
-const SPLASH_NOTICE_RADIUS_M: float = 1.35 # Bobber landing right next to a fish immediately gets attention
+const MAX_ACTIVE_SHADOWS: int = 8
+const MIN_SHADOW_SPACING_CELLS: float = 3.8
+const VISION_RADIUS_M: float = 5.4
+const VISION_COS_MIN: float = 0.14 # ~82 deg half-cone in front of fish nose
+const SPLASH_NOTICE_RADIUS_M: float = 2.15 # Bobber landing right next to a fish immediately gets attention
 const APPROACH_SPEED_MPS: float = 1.95
 const RIVER_DRIFT_MPS: float = 0.42
 const RUN_SCARE_RADIUS_M: float = 3.1
@@ -115,6 +115,15 @@ func reset_runtime() -> void:
 	active_shadows.clear()
 	fleeing_shadows.clear()
 	cancel_cast()
+
+
+func has_shadow_near_pos(world_pos: Vector3, radius_m: float = 10.0) -> bool:
+	for uid in active_shadows.keys():
+		var sd := active_shadows[uid] as Dictionary
+		var sp: Vector3 = sd.get("world_pos", Vector3.ZERO) as Vector3
+		if Vector2(sp.x - world_pos.x, sp.z - world_pos.z).length() <= radius_m:
+			return true
+	return false
 
 
 func cancel_cast() -> void:
@@ -223,13 +232,13 @@ func refresh_nearby_shadows(
 	if keep_cell.x >= 0 and Vector2(float(keep_cell.x - player_cell.x), float(keep_cell.y - player_cell.y)).length() > 14.0 and (_spawn_seq % 2 == 0):
 		spawn_origin = keep_cell
 	var added := 0
-	var max_add := 2 if active_shadows.is_empty() else 1
-	for _attempt in range(44):
+	var max_add := 3 if active_shadows.size() < 3 else 2
+	for _attempt in range(56):
 		if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= max_add:
 			break
 		var cx := clampi(spawn_origin.x + rng.randi_range(-16, 16), 2, IsleTileMapScript.WIDTH - 3)
 		var cz := clampi(spawn_origin.y + rng.randi_range(-16, 16), 2, IsleTileMapScript.HEIGHT - 3)
-		if Vector2(float(cx - spawn_origin.x), float(cz - spawn_origin.y)).length() < 4.0:
+		if Vector2(float(cx - spawn_origin.x), float(cz - spawn_origin.y)).length() < 2.2:
 			continue
 		var hab := detect_water_habitat(tile_map, Vector2i(cx, cz))
 		if hab.is_empty():

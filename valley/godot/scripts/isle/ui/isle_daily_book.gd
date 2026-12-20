@@ -294,3 +294,8 @@ func _draw() -> void:
 	var pages := maxi(1, ceili(float(records.size()) / float(maxi(1, per_page))))
 	M.draw_lcd_screen(self, _page_lcd_rect, false, false)
 	M.draw_text(self, f, Vector2(_page_lcd_rect.position.x, M.text_baseline_y(_page_lcd_rect.position.y, _page_lcd_rect.size.y, 12)), "%d / %d" % [page + 1, pages], HORIZONTAL_ALIGNMENT_CENTER, _page_lcd_rect.size.x, 12, M.COL_SCREEN_INK)
+	var hint_x := next.position.x + next.size.x + 8.0
+	var hint_w := nap.position.x - hint_x - 8.0
+	if hint_w >= 86.0:
+		var rest_hint := "实时恢复精力 · 不跳次日" if cur_mode == "awake" else "恢复中 · 可在顶部随时唤醒"
+		M.draw_text(self, f, Vector2(hint_x, M.text_baseline_y(_page_lcd_rect.position.y, _page_lcd_rect.size.y, 12)), M.fit_text_px(rest_hint, hint_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)

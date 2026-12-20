@@ -246,6 +246,12 @@ func _draw() -> void:
 			preview_slot = -1
 			preview_id = ""
 
+	var has_any_tool := false
+	for ti in range(IsleToolRingScript.RING_SIZE):
+		if tool_ring.resolve_pocket_slot_for_ring(ti, pockets) >= 0:
+			has_any_tool = true
+			break
+
 	if not preview_id.is_empty():
 		var nm := M.fit_text_px(db.get_item_name(preview_id), lcd_r.size.x - 8.0, 12)
 		var r1_h := floorf(lcd_r.size.y * 0.52)
@@ -258,6 +264,10 @@ func _draw() -> void:
 		if dur_i >= 0 and max_d > 0:
 			sub = "耐久 %d/%d" % [dur_i, max_d]
 		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y + r1_h, lcd_r.size.y - r1_h - 2.0, 12)), M.fit_text_px(sub, lcd_r.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_ACCENT_TEXT if preview_slot == pockets.equipped_slot else M.COL_SCREEN_DIM)
+	elif not has_any_tool:
+		var r1_e := floorf(lcd_r.size.y * 0.50)
+		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y + 2.0, r1_e, 12)), "暂无工具", HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y + r1_e, lcd_r.size.y - r1_e - 2.0, 12)), "工作台制作", HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_ACCENT_TEXT)
 	else:
 		var lbl := "点此收起" if not eq_id.is_empty() else "工具轮盘"
 		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y, lcd_r.size.y, 12)), M.fit_text_px(lbl, lcd_r.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_INK_DEEP if hub_hov else M.COL_SCREEN_DIM)
@@ -315,3 +325,23 @@ func _draw() -> void:
 		var dir_p := (_slot_centers[active_idx] - _center_pos).normalized()
 		var ptr_dist := _ring_radius - _slot_radius - 6.0
 		M.draw_pixel_pointer(self, _center_pos, dir_p, ptr_dist, M.COL_HOT, M.COL_LINE)
+
+	# Empty-ring starter acquisition banner cleanly below the ring (never overflows viewport!)
+	if not has_any_tool:
+		var twigs := pockets.count_item("tree_branch")
+		var tip_txt := "摇树捡树枝(%d/5) → 广场右侧工作台制作工具" % mini(twigs, 5)
+		var max_bw := minf(size.x - 24.0, 380.0)
+		var bw := clampf(M.measure_text_px(tip_txt, 12) + 40.0, 220.0, max_bw)
+		var bh := 30.0
+		var by := minf(size.y - bh - 12.0, _center_pos.y + _ring_radius + _slot_radius + 12.0)
+		var br := Rect2(roundf((size.x - bw) * 0.5), roundf(by), bw, bh)
+		M.draw_chassis(self, br, true, M.COL_PANEL)
+		var inner_b := Rect2(br.position.x + 5.0, br.position.y + 5.0, br.size.x - 10.0, br.size.y - 10.0)
+		M.draw_lcd_screen(self, inner_b, false, false)
+		var ic_h := M.get_duotone_icon("hammer", 12, false)
+		var tx_b := inner_b.position.x + 7.0
+		if ic_h != null:
+			draw_texture(ic_h, Vector2(tx_b, roundf(inner_b.position.y + (inner_b.size.y - 12.0) * 0.5)))
+			tx_b += 16.0
+		var fit_tip := M.fit_text_px(tip_txt, inner_b.end.x - tx_b - 6.0, 12)
+		M.draw_text(self, f, Vector2(tx_b, M.text_baseline_y(inner_b.position.y, inner_b.size.y, 12)), fit_tip, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ACCENT_TEXT)

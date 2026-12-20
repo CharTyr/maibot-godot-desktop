@@ -17,6 +17,7 @@ var is_open: bool = false
 var _pages: Array = []
 var _page_idx: int = 0
 var _full_text: String = ""
+var _tokens: Array[Dictionary] = []
 var _shown_chars: float = 0.0
 var _text_done: bool = false
 var _choices: Array = [] # [{id, label}]
@@ -93,8 +94,9 @@ func _load_current_page() -> void:
 		_nameplate_bg = Color("#7D513B")
 		_nameplate_fg = Color("#FAF8F0")
 	_full_text = String(pg.get("text", ""))
+	_tokens = M.tokenize_rich_text(_full_text)
 	_shown_chars = 0.0
-	_text_done = _full_text.is_empty()
+	_text_done = _tokens.is_empty()
 	_choices = (pg.get("choices", []) as Array).duplicate(true)
 	_choice_idx = 0
 	_choice_pop_started = _text_done and not _choices.is_empty()
@@ -107,7 +109,7 @@ func advance_or_select() -> void:
 	if not is_open:
 		return
 	if not _text_done:
-		_shown_chars = float(_full_text.length())
+		_shown_chars = float(_tokens.size())
 		_text_done = true
 		queue_redraw()
 		return
@@ -125,7 +127,7 @@ func advance_or_select() -> void:
 
 
 func finish_reveal_immediately() -> void:
-	_shown_chars = float(_full_text.length())
+	_shown_chars = float(_tokens.size())
 	_text_done = true
 	queue_redraw()
 
@@ -136,11 +138,11 @@ func _process(delta: float) -> void:
 	_bob_t += delta
 	if not _text_done:
 		var prev_i := int(_shown_chars)
-		_shown_chars = minf(float(_full_text.length()), _shown_chars + delta * 34.0)
+		_shown_chars = minf(float(_tokens.size()), _shown_chars + delta * 34.0)
 		var cur_i := int(_shown_chars)
 		if cur_i > prev_i and (cur_i % 3 == 0):
 			ValleyPocketUiTheme.play_sfx("blip", self)
-		if cur_i >= _full_text.length():
+		if cur_i >= _tokens.size():
 			_text_done = true
 	if _text_done and not _choices.is_empty():
 		if not _choice_pop_started:
@@ -258,19 +260,20 @@ func _draw() -> void:
 		var ny := M.text_baseline_y(np_r.position.y, np_h, 12)
 		M.draw_text(self, f, Vector2(roundf(np_r.position.x + 19.0), ny), _speaker_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, _nameplate_fg)
 
-	# Dialogue text inside recessed LCD (Chinese Kinsoku punctuation-safe wrap, up to 4 lines on 12px!)
+	# Dialogue text inside recessed LCD (supports inline tactile pixel keycap / mouse button icons!)
 	var fsz := 24 if is_hi_raw else 12
 	var pad_x := 16.0 if is_hi_raw else 12.0
 	var pad_top := 14.0 if is_hi_raw else 9.0
-	var line_h := 32.0 if is_hi_raw else (18.0 if is_desk else 17.0)
+	var line_h := 34.0 if is_hi_raw else (19.0 if is_desk else 18.0)
 	var max_lines := 3 if is_hi_raw else 4
 	var max_w := lcd_r.size.x - pad_x * 2.0 - 22.0
-	var shown_str := _full_text.substr(0, int(_shown_chars))
-	var lines := M.wrap_text_px(shown_str, max_w, fsz)
+	var shown_n := clampi(int(_shown_chars), 0, _tokens.size())
+	var vis_tokens: Array = _tokens.slice(0, shown_n)
+	var rich_lines := M.wrap_rich_tokens(vis_tokens, max_w, fsz)
 	var use_f := M.get_bold_font() if fsz >= 24 else f
-	for i in range(mini(lines.size(), max_lines)):
+	for i in range(mini(rich_lines.size(), max_lines)):
 		var ty := roundf(lcd_r.position.y + pad_top + float(i) * line_h + use_f.get_ascent(fsz))
-		M.draw_text(self, use_f, Vector2(roundf(lcd_r.position.x + pad_x), ty), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, M.COL_SCREEN_INK)
+		M.draw_rich_text_line(self, use_f, Vector2(roundf(lcd_r.position.x + pad_x), ty), rich_lines[i] as Array, fsz, M.COL_SCREEN_INK)
 
 	# Page counter & bouncing Coral continuation pixel triangle
 	if _pages.size() > 1:

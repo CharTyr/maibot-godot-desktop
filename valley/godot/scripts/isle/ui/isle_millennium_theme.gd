@@ -1256,6 +1256,210 @@ static func wrap_text_px(text: String, max_px: float, font_size: int = 12) -> Pa
 	return lines
 
 
+const KEY_BADGE_TOKENS := ["左键", "右键", "滚轮", "WASD", "Tab", "B", "N", "E", "Home"]
+
+
+static func _draw_pixel_mouse_glyph(ci: CanvasItem, pos: Vector2, mode: String, px: float) -> void:
+	## Draws a crisp 9x11 pixel-art mouse button icon with left/right/wheel lit in warm Coral.
+	var x := roundf(pos.x)
+	var y := roundf(pos.y)
+	# Outer dark pixel silhouette (rounded top & bottom)
+	ci.draw_rect(Rect2(x + 2.0 * px, y, 5.0 * px, 1.0 * px), COL_LINE, true)
+	ci.draw_rect(Rect2(x + 1.0 * px, y + 1.0 * px, 7.0 * px, 1.0 * px), COL_LINE, true)
+	ci.draw_rect(Rect2(x, y + 2.0 * px, 9.0 * px, 7.0 * px), COL_LINE, true)
+	ci.draw_rect(Rect2(x + 1.0 * px, y + 9.0 * px, 7.0 * px, 1.0 * px), COL_LINE, true)
+	ci.draw_rect(Rect2(x + 2.0 * px, y + 10.0 * px, 5.0 * px, 1.0 * px), COL_LINE, true)
+	# Creamy shell body
+	var shell := Color("#FAF6EA")
+	var lit := COL_HOT
+	var lit_hi := Color("#F7B398")
+	ci.draw_rect(Rect2(x + 2.0 * px, y + 1.0 * px, 5.0 * px, 9.0 * px), shell, true)
+	ci.draw_rect(Rect2(x + 1.0 * px, y + 2.0 * px, 7.0 * px, 7.0 * px), shell, true)
+	# Active highlight zone
+	if mode == "left":
+		ci.draw_rect(Rect2(x + 1.0 * px, y + 2.0 * px, 3.0 * px, 3.0 * px), lit, true)
+		ci.draw_rect(Rect2(x + 2.0 * px, y + 1.0 * px, 2.0 * px, 1.0 * px), lit, true)
+		ci.draw_rect(Rect2(x + 2.0 * px, y + 2.0 * px, 1.0 * px, 1.0 * px), lit_hi, true)
+	elif mode == "right":
+		ci.draw_rect(Rect2(x + 5.0 * px, y + 2.0 * px, 3.0 * px, 3.0 * px), lit, true)
+		ci.draw_rect(Rect2(x + 5.0 * px, y + 1.0 * px, 2.0 * px, 1.0 * px), lit, true)
+		ci.draw_rect(Rect2(x + 6.0 * px, y + 2.0 * px, 1.0 * px, 1.0 * px), lit_hi, true)
+	# Button divider cross + scroll wheel
+	ci.draw_rect(Rect2(x + 4.0 * px, y + 1.0 * px, 1.0 * px, 4.0 * px), COL_LINE, true)
+	ci.draw_rect(Rect2(x + 1.0 * px, y + 5.0 * px, 7.0 * px, 1.0 * px), Color("#9B917E"), true)
+	if mode == "wheel":
+		ci.draw_rect(Rect2(x + 4.0 * px, y + 2.0 * px, 1.0 * px, 3.0 * px), lit, true)
+		ci.draw_rect(Rect2(x + 3.0 * px, y + 3.0 * px, 3.0 * px, 1.0 * px), lit_hi, true)
+		ci.draw_rect(Rect2(x + 4.0 * px, y + 2.0 * px, 1.0 * px, 2.0 * px), lit, true)
+
+
+static func measure_pixel_key_badge(token: String, font_size: int = 12) -> float:
+	var sz := snap_font_size(font_size)
+	var s := 2.0 if sz >= 24 else 1.0
+	if token == "WASD":
+		return roundf((13.0 * 4.0 + 1.0 * 3.0 + 4.0) * s)
+	if token in ["左键", "右键", "滚轮"]:
+		var tw := measure_text_px(token, sz)
+		return roundf(tw + 9.0 * s + 12.0 * s + 4.0 * s)
+	var kw := maxf(15.0 * s, measure_text_px(token, sz) + 9.0 * s)
+	return roundf(kw + 4.0 * s)
+
+
+static func draw_pixel_key_badge(ci: CanvasItem, token: String, pos_x: float, baseline_y: float, font_size: int = 12) -> float:
+	## Draws a tactile raised 3D pixel keycap / pixel mouse button aligned inline with text.
+	var sz := snap_font_size(font_size)
+	var s := 2.0 if sz >= 24 else 1.0
+	var f := get_bold_font() if sz >= 24 else get_body_font()
+	var kh := 15.0 * s
+	var ky := roundf(baseline_y - float(sz) * 0.86 - 1.5 * s)
+	var x0 := roundf(pos_x + 2.0 * s)
+	var rad := 3 if sz < 24 else 5
+
+	if token == "WASD":
+		var letters := ["W", "A", "S", "D"]
+		var cw := 13.0 * s
+		var gap := 1.0 * s
+		for i in range(4):
+			var kr_w := Rect2(roundf(x0 + float(i) * (cw + gap)), ky, cw, kh)
+			_draw_round_box(ci, Rect2(kr_w.position.x, kr_w.position.y + 1.5 * s, kr_w.size.x, kr_w.size.y), Color("#CEC5AE"), COL_LINE, 1, rad)
+			_draw_round_box(ci, kr_w, Color("#FCF9EE"), COL_LINE, 1, rad)
+			ci.draw_rect(Rect2(kr_w.position.x + 2.0 * s, kr_w.position.y + 1.0 * s, kr_w.size.x - 4.0 * s, 1.0 * s), Color("#FFFFFF", 0.9), true)
+			if f != null:
+				var ly := text_baseline_y(kr_w.position.y, kr_w.size.y, sz)
+				draw_text(ci, f, Vector2(kr_w.position.x, ly), letters[i], HORIZONTAL_ALIGNMENT_CENTER, kr_w.size.x, sz, COL_INK_DEEP)
+		return measure_pixel_key_badge(token, sz)
+
+	if token in ["左键", "右键", "滚轮"]:
+		var tw := measure_text_px(token, sz)
+		var bw := roundf(tw + 9.0 * s + 12.0 * s)
+		var kr_m := Rect2(x0, ky, bw, kh)
+		_draw_round_box(ci, Rect2(kr_m.position.x, kr_m.position.y + 1.5 * s, kr_m.size.x, kr_m.size.y), Color("#CEC5AE"), COL_LINE, 1, rad)
+		_draw_round_box(ci, kr_m, Color("#FDF8EC"), COL_LINE, 1, rad)
+		ci.draw_rect(Rect2(kr_m.position.x + 2.0 * s, kr_m.position.y + 1.0 * s, kr_m.size.x - 4.0 * s, 1.0 * s), Color("#FFFFFF", 0.9), true)
+		var m_mode := "left" if token == "左键" else ("right" if token == "右键" else "wheel")
+		_draw_pixel_mouse_glyph(ci, Vector2(kr_m.position.x + 4.0 * s, roundf(kr_m.position.y + (kh - 11.0 * s) * 0.5)), m_mode, s)
+		if f != null:
+			var ly := text_baseline_y(kr_m.position.y, kr_m.size.y, sz)
+			draw_text(ci, f, Vector2(kr_m.position.x + 15.0 * s, ly), token, HORIZONTAL_ALIGNMENT_LEFT, -1.0, sz, COL_INK_DEEP)
+		return measure_pixel_key_badge(token, sz)
+
+	# Single mechanical keyboard keycap (Tab, B, N, E, Home)
+	var kw := roundf(maxf(15.0 * s, measure_text_px(token, sz) + 9.0 * s))
+	var kr_k := Rect2(x0, ky, kw, kh)
+	var is_mint := token in ["Tab", "B"]
+	var face_c := Color("#EAF5EC") if is_mint else Color("#FCF9EE")
+	var base_c := Color("#B9D8C0") if is_mint else Color("#CEC5AE")
+	var ink_c := COL_ACCENT_TEXT if is_mint else COL_INK_DEEP
+	_draw_round_box(ci, Rect2(kr_k.position.x, kr_k.position.y + 1.5 * s, kr_k.size.x, kr_k.size.y), base_c, COL_LINE, 1, rad)
+	_draw_round_box(ci, kr_k, face_c, COL_LINE, 1, rad)
+	ci.draw_rect(Rect2(kr_k.position.x + 2.0 * s, kr_k.position.y + 1.0 * s, kr_k.size.x - 4.0 * s, 1.0 * s), Color("#FFFFFF", 0.9), true)
+	if f != null:
+		var ly := text_baseline_y(kr_k.position.y, kr_k.size.y, sz)
+		draw_text(ci, f, Vector2(kr_k.position.x, ly), token, HORIZONTAL_ALIGNMENT_CENTER, kr_k.size.x, sz, ink_c)
+	return measure_pixel_key_badge(token, sz)
+
+
+static func tokenize_rich_text(text: String) -> Array[Dictionary]:
+	## Splits text into atomic character/newline/key-badge tokens ([左键], [WASD], [Tab], etc.).
+	var out: Array[Dictionary] = []
+	var i := 0
+	var n := text.length()
+	while i < n:
+		var ch := text.substr(i, 1)
+		if ch == "\n":
+			out.append({"kind": "nl", "text": "\n"})
+			i += 1
+			continue
+		if ch == "[":
+			var close_i := text.find("]", i + 1)
+			if close_i > i + 1:
+				var inner := text.substr(i + 1, close_i - i - 1)
+				if KEY_BADGE_TOKENS.has(inner):
+					out.append({"kind": "key", "id": inner, "text": "[%s]" % inner})
+					i = close_i + 1
+					continue
+		out.append({"kind": "char", "text": ch})
+		i += 1
+	return out
+
+
+static func measure_rich_tokens_px(tokens: Array, font_size: int = 12) -> float:
+	var w := 0.0
+	var run := ""
+	for tv in tokens:
+		var t := tv as Dictionary
+		var k := String(t.get("kind", "char"))
+		if k == "key":
+			if not run.is_empty():
+				w += measure_text_px(run, font_size)
+				run = ""
+			w += measure_pixel_key_badge(String(t.get("id", "")), font_size)
+		elif k == "char":
+			run += String(t.get("text", ""))
+	if not run.is_empty():
+		w += measure_text_px(run, font_size)
+	return w
+
+
+static func wrap_rich_tokens(tokens: Array, max_px: float, font_size: int = 12) -> Array:
+	## Pixel-accurate line wrapper supporting inline pixel keycap badges & CJK Kinsoku punctuation.
+	var lines: Array = []
+	if tokens.is_empty() or max_px <= 14.0:
+		return lines
+	var kinsoku_tail := "。，！？、；：）》」』.,!?;:)"
+	var cur_line: Array = []
+	var cur_w := 0.0
+	for tv in tokens:
+		var t := tv as Dictionary
+		var k := String(t.get("kind", "char"))
+		if k == "nl":
+			lines.append(cur_line)
+			cur_line = []
+			cur_w = 0.0
+			continue
+		var tw := measure_pixel_key_badge(String(t.get("id", "")), font_size) if k == "key" else measure_text_px(String(t.get("text", "")), font_size)
+		if cur_line.is_empty() and k == "char" and String(t.get("text", "")) == " ":
+			continue
+		var is_kinsoku := (k == "char" and kinsoku_tail.contains(String(t.get("text", ""))))
+		if not cur_line.is_empty() and (cur_w + tw) > max_px:
+			if is_kinsoku and (cur_w + tw) <= max_px + 6.0:
+				cur_line.append(t)
+				lines.append(cur_line)
+				cur_line = []
+				cur_w = 0.0
+				continue
+			lines.append(cur_line)
+			cur_line = []
+			cur_w = 0.0
+			if k == "char" and String(t.get("text", "")) == " ":
+				continue
+		cur_line.append(t)
+		cur_w += tw
+	if not cur_line.is_empty():
+		lines.append(cur_line)
+	return lines
+
+
+static func draw_rich_text_line(ci: CanvasItem, f: Font, pos: Vector2, line_tokens: Array, font_size: int = 12, color: Color = COL_SCREEN_INK) -> void:
+	## Draws a single line of mixed text and inline pixel keycap / mouse button icons.
+	var cx := roundf(pos.x)
+	var by := roundf(pos.y)
+	var run := ""
+	for tv in line_tokens:
+		var t := tv as Dictionary
+		var k := String(t.get("kind", "char"))
+		if k == "key":
+			if not run.is_empty():
+				draw_text(ci, f, Vector2(cx, by), run, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size, color)
+				cx += measure_text_px(run, font_size)
+				run = ""
+			cx += draw_pixel_key_badge(ci, String(t.get("id", "")), cx, by, font_size)
+		elif k == "char":
+			run += String(t.get("text", ""))
+	if not run.is_empty():
+		draw_text(ci, f, Vector2(cx, by), run, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size, color)
+
+
 static func draw_hairline(ci: CanvasItem, x0: float, y0: float, length: float, vertical: bool = false, col: Color = COL_RULE) -> void:
 	## 1px pixel-aligned editorial divider replacing illegal 3rd-layer nested chassis boxes!
 	if length <= 1.0:

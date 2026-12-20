@@ -271,6 +271,11 @@ static func _tent_fits(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
 		return false
 	if tile_map.get_height(cx, cz) != 1:
 		return false
+	# Keep painted roads clear so the starter tent never lands on top of the main road
+	for dz_p in range(3):
+		for dx_p in range(3):
+			if tile_map.get_path(cx + dx_p, cz + dz_p) != IsleTileMapScript.PathKind.NONE:
+				return false
 	# Ensure entrance tile (cx+1, cz+3) is walkable land and entire front apron row has no outdoor furniture/fence
 	if not tile_map.get_walkable_land(cx + 1, cz + 3):
 		return false

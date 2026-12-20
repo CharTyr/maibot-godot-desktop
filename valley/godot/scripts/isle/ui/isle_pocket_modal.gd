@@ -190,7 +190,7 @@ static func _action_icon_for(aid: String) -> String:
 		"use_medicine": return "heart"
 		"plant": return "leaf"
 		"equip", "unequip": return "tool_ring"
-		"open_bag", "bury_bells": return "bell_bag"
+		"open_bag", "bury_bells", "redeem_voucher": return "bell_bag"
 		"eat": return "apple"
 		"place": return "sofa"
 		"split_one", "split_pick": return "sort"
@@ -309,6 +309,8 @@ func _open_slot_popover(slot_idx: int) -> void:
 			_popover_actions.append({"id": "unequip", "label": "收起"})
 		else:
 			_popover_actions.append({"id": "equip", "label": "装备", "primary": true})
+	elif iid == "bell_voucher":
+		_popover_actions.append({"id": "redeem_voucher", "label": "兑换 3,000 G", "primary": true})
 	elif cat == "bells_bag":
 		_popover_actions.append({"id": "open_bag", "label": "收入钱包", "primary": true})
 		_popover_actions.append({"id": "bury_bells", "label": "埋入"})

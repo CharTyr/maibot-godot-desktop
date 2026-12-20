@@ -1448,8 +1448,8 @@ func open_dialogue(pages: Array, on_done: Callable = Callable()) -> void:
 	_sync_hud_modal_flags()
 
 
-func show_toast(msg: String) -> void:
-	hud.show_toast(msg)
+func show_toast(msg: String, duration: float = 2.6) -> void:
+	hud.show_toast(msg, duration)
 
 
 func refresh_all_views() -> void:

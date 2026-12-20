@@ -45,6 +45,7 @@ const APPS := [
 	{"id": "album", "short": "相册", "title": "拍立得相册", "desc": "回味收藏在相册里的生活瞬间", "icon": "camera_album", "bg": "#F7EBD8"},
 	{"id": "saves", "short": "存档", "title": "家园存档", "desc": "立即保存、切换家园或导出备份存档", "icon": "save_card", "bg": "#E2F1F5"},
 	{"id": "settings", "short": "设置", "title": "系统设置", "desc": "调节音量、画质与伙伴接入", "icon": "gear", "bg": "#EAE6DE"},
+	{"id": "guide", "short": "指南", "title": "新手指南", "desc": "查看操作说明、工具制作与钓鱼贴士", "icon": "book", "bg": "#E8F4E2"},
 	{"id": "rescue", "short": "救援", "title": "紧急返家", "desc": "迷路时一键安全返回家门前", "icon": "lifebuoy", "bg": "#E2EFF8"},
 ]
 

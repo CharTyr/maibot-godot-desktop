@@ -42,6 +42,9 @@ var is_open: bool = false
 var _tab: String = "abd"
 var _miles_page: int = 0
 var _selected_offer_id: String = "pocket_30"
+var _status_msg: String = ""
+var _status_is_err: bool = false
+var _status_rect: Rect2 = Rect2()
 var _ui_tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
 
@@ -88,10 +91,20 @@ func open_modal(initial_tab: String = "abd") -> void:
 	is_open = true
 	visible = true
 	_miles_page = 0
+	_status_msg = ""
+	_status_is_err = false
 	_kstate.reset(self)
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
+
+
+func set_feedback(msg: String, is_err: bool = false) -> void:
+	_status_msg = msg
+	_status_is_err = is_err
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func close_modal() -> void:
@@ -181,6 +194,11 @@ func _compute_layout() -> void:
 	_alt_reloc_rect = Rect2(_cta_rect.position.x - (130.0 if is_tiny else 150.0) - 8.0, foot_y, 130.0 if is_tiny else 150.0, foot_h) if (_tab == "abd" and needs_reloc) else Rect2()
 
 	var body_y := ty + th + 6.0
+	if not _status_msg.is_empty():
+		_status_rect = Rect2(px + pad, body_y, pw - pad * 2.0, 22.0)
+		body_y = _status_rect.end.y + 5.0
+	else:
+		_status_rect = Rect2()
 	var body_end := (foot_y - 6.0) if _has_footer_bar else (py + ph - pad)
 	var body_h := maxf(80.0, body_end - body_y)
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, body_h)
@@ -344,6 +362,8 @@ func _gui_input(event: InputEvent) -> void:
 				var next_t := String(TABS[ti]["id"])
 				if next_t != _tab:
 					_tab = next_t
+					_status_msg = ""
+					_status_is_err = false
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					_compute_layout()
 					queue_redraw()
@@ -450,6 +470,12 @@ func _draw() -> void:
 		var lbl := String(TABS[ti]["short"]) if is_tiny else String(TABS[ti]["label"])
 		var tk := "tab_%d" % ti
 		M.draw_icon_keycap(self, _tab_rects[ti], String(TABS[ti]["icon"]), lbl, "mint" if active else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
+
+	if not _status_msg.is_empty() and _status_rect.has_area():
+		var fb_bg := Color("#FBECE9") if _status_is_err else Color("#EDF6EE")
+		var fb_bd := Color("#DF9E92") if _status_is_err else Color("#A9D2B2")
+		var fb_fg := M.COL_DANGER if _status_is_err else M.COL_ACCENT_TEXT
+		M.draw_badge_pill(self, _status_rect, "close" if _status_is_err else "check", M.fit_text_px(_status_msg, _status_rect.size.x - 32.0, 12), fb_bg, fb_bd, fb_fg, false)
 
 	M.draw_lcd_screen(self, _body_rect, false, true)
 	var pag_h := 22.0
@@ -563,5 +589,9 @@ func _draw() -> void:
 		var can_rd := not sel_done and sel_cost > 0 and wallet.miles >= sel_cost
 		var info_w := maxf(48.0, _cta_rect.position.x - (px + pad) - 8.0)
 		var info_s := "已兑换" if sel_done else ("%s · %s 里" % [sel_name, IsleWalletScript.format_number(sel_cost)])
-		M.draw_badge_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, info_w, _cta_rect.size.y - 6.0), "nook_stamp", info_s, Color("#EDF6EE") if can_rd else Color("#F3EFE2"), Color("#A9D2B2") if can_rd else M.COL_RULE, M.COL_ACCENT_TEXT if can_rd else M.COL_SCREEN_DIM, false)
+		if not sel_done and _selected_offer_id == "bell_voucher":
+			info_s = "放入口袋 · 点券直接兑 3,000 G"
+		elif not sel_done and _selected_offer_id == "nook_miles_ticket":
+			info_s = "放入口袋 · 找搭档「出行」使用"
+		M.draw_badge_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, info_w, _cta_rect.size.y - 6.0), "nook_stamp", M.fit_text_px(info_s, info_w - 28.0, 12), Color("#EDF6EE") if can_rd else Color("#F3EFE2"), Color("#A9D2B2") if can_rd else M.COL_RULE, M.COL_ACCENT_TEXT if can_rd else M.COL_SCREEN_DIM, false)
 		M.draw_icon_keycap(self, _cta_rect, "nook_stamp" if can_rd else "", "兑换" if not sel_done else "已兑换", "coral" if can_rd else "locked", can_rd and _kstate.is_pressed("cta"), can_rd and _kstate.is_hovered("cta"))

@@ -138,7 +138,8 @@ func _ready() -> void:
 	for ua in u_args_init:
 		if ua in ["--legacy-world", "--verify-pipeline", "--rpc-daemon-test"] \
 				or ua.begins_with("--dev-scene") or ua.begins_with("--verify-scene") \
-				or ua.begins_with("--scene=") or ua.begins_with("--world-slot="):
+				or ua.begins_with("--scene=") or ua.begins_with("--world-slot=") \
+				or ua.begins_with("--rpc-port="):
 			wants_legacy = true
 			break
 	var boot_isle_direct := ("--isle" in u_args_init) or (not wants_legacy)

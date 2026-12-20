@@ -22,16 +22,22 @@ static func terrain(k: Node, c: Vector2i) -> String:
 	return "land" if tm.get_walkable_land(c.x, c.y) else "blocked"
 
 
+static func _has_placed_partner_cabin(k: Node) -> bool:
+	if k == null or k.villagers == null or bool(k.villagers.get("cabin_pending")):
+		return false
+	if not k.villagers.roster.has("starter_uchi"):
+		return false
+	var house: Array = k.villagers.roster.starter_uchi.get("house_cell", [-1, -1])
+	return house.size() >= 2 and int(house[0]) >= 0 and int(house[1]) >= 0
+
+
 static func shop_door(k: Node) -> Vector3:
-	if bool(k.villagers.get("cabin_pending")) or not k.villagers.roster.has("starter_uchi"):
+	if not _has_placed_partner_cabin(k):
 		var po: Vector2i = k.tile_map.get_plaza_origin()
 		return k.tile_map.cell_center_world(po.x + 2, po.y + 3)
 	var house: Array = k.villagers.roster.starter_uchi.house_cell
-	if house.size() < 2 or int(house[0]) < 0:
-		var po2: Vector2i = k.tile_map.get_plaza_origin()
-		return k.tile_map.cell_center_world(po2.x + 2, po2.y + 3)
-	var building: Dictionary = k.tile_map.get_placement_at(house[0], house[1])
-	return k._find_building_front_door_pos(k.tile_map, house[0], house[1], int(building.get("w", 3)), int(building.get("h", 3)))
+	var building: Dictionary = k.tile_map.get_placement_at(int(house[0]), int(house[1]))
+	return k._find_building_front_door_pos(k.tile_map, int(house[0]), int(house[1]), int(building.get("w", 3)), int(building.get("h", 3)))
 
 
 static func landmarks(k: Node) -> Dictionary:
@@ -45,14 +51,26 @@ static func landmarks(k: Node) -> Dictionary:
 			if k.tile_nav.is_walkable(cell.x, cell.y):
 				out[key] = [cell.x, cell.y]
 				break
-	var front := shop_door(k)
-	var door := Map.world_to_cell(front.x, front.z)
-	out.shop = [door.x, door.y]
+	if _has_placed_partner_cabin(k):
+		var front := shop_door(k)
+		var door := Map.world_to_cell(front.x, front.z)
+		out.shop = [door.x, door.y]
+		out.partner_cabin = [door.x, door.y]
+	else:
+		var pcab: Vector2i = k.tile_map.get_plaza_cabin_cell()
+		for dz in range(3, 7):
+			var stand_c := Vector2i(pcab.x + 1, pcab.y + dz)
+			if k.tile_nav.is_walkable(stand_c.x, stand_c.y):
+				out.partner_cabin_plaza = [stand_c.x, stand_c.y]
+				break
+	var po_wb: Vector2i = k.tile_map.get_plaza_origin() + Vector2i(5, 2)
+	if k.tile_nav.is_walkable(po_wb.x, po_wb.y):
+		out.diy_workbench = [po_wb.x, po_wb.y]
 	var home: Vector2i = k.onboarding.player_tent_cell
 	if home.x >= 0:
 		var porch: Vector3 = k.hero_life.home_door(k)
-		door = Map.world_to_cell(porch.x, porch.z)
-		out.home = [door.x, door.y]
+		var hdoor := Map.world_to_cell(porch.x, porch.z)
+		out.home = [hdoor.x, hdoor.y]
 	return out
 
 
@@ -90,6 +108,11 @@ static func _shore(k: Node, here: Vector2i) -> Dictionary:
 	return {"ok": false, "reason": "no_reachable_shore"}
 
 
+static func _is_harbor_gate_apron(k: Node, c: Vector2i) -> bool:
+	var dock: Vector2i = k.tile_map.get_airport_tile()
+	return absi(c.x - dock.x) <= 1 and c.y >= dock.y - 3 and c.y <= dock.y
+
+
 static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictionary:
 	var here: Vector2i = k.get_player_cell()
 	var name = args.get("destination", "")
@@ -117,19 +140,43 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictio
 		coast.shadow = false
 		return coast
 	if name == "manager":
-		var actor = k.world_props.get_npc_actor("starter_uchi")
+		var actor = k.world_props.get_npc_actor("starter_uchi") if k.world_props != null else null
+		if (actor == null or not actor.is_visible_in_tree()) and k.autonomy != null and k.autonomy.is_partner_in_cabin("starter_uchi") and not k.mystery_tour.is_active and _has_placed_partner_cabin(k):
+			k.autonomy.emerge_partner_from_cabin("starter_uchi", k.world_props, 45.0)
+			actor = k.world_props.get_npc_actor("starter_uchi") if k.world_props != null else null
 		if actor != null and actor.is_visible_in_tree():
 			var pos := Map.world_to_cell(actor.position.x, actor.position.z)
-			var shortest := 1 << 30
-			var best: Vector2i
-			for dir in Nav.DIRS_4:
-				var path: Dictionary = k.tile_nav.find_path_cells(here, pos + dir)
-				if path.ok and path.cells.size() < shortest:
-					shortest = path.cells.size()
-					best = pos + dir
-			if shortest < 1 << 30:
+			var space: PhysicsDirectSpaceState3D = null
+			if k.player_actor != null and k.player_actor.is_inside_tree() and k.player_actor.get_world_3d() != null:
+				space = k.player_actor.get_world_3d().direct_space_state
+			var best_score := 1 << 30
+			var best: Vector2i = pos
+			for dz in range(-2, 3):
+				for dx in range(-2, 3):
+					if dx == 0 and dz == 0:
+						continue
+					if Vector2(dx, dz).length() > 2.3:
+						continue
+					var cand := pos + Vector2i(dx, dz)
+					if not Map.in_bounds(cand.x, cand.y):
+						continue
+					if not k.tile_nav.is_walkable(cand.x, cand.y):
+						continue
+					if space != null and not ValleyPhysicsContract._is_capsule_free_at(space, k.tile_map.cell_center_world(cand.x, cand.y), 0.42, 1.76):
+						continue
+					var path: Dictionary = k.tile_nav.find_path_cells(here, cand)
+					if path.ok:
+						var ring := maxi(absi(dx), absi(dz))
+						var ring_pen := 0 if (absi(dx) + absi(dz) == 1) else (3 if ring == 1 else 6)
+						var sc := ring_pen + int(path.cells.size())
+						if sc < best_score:
+							best_score = sc
+							best = cand
+			if best_score < 1 << 30:
 				return {"ok": true, "cell": best, "face": pos}
 		return {"ok": false, "reason": "manager_not_nearby"}
+	if name in ["shop", "partner_cabin"] and bool(k.villagers.get("cabin_pending")):
+		return {"ok": false, "reason": "cabin_pending"}
 	var doors := landmarks(k)
 	if doors.has(name):
 		return {"ok": true, "cell": Vector2i(doors[name][0], doors[name][1])}

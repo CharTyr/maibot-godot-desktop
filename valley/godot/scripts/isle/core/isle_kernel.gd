@@ -241,6 +241,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	var from_save_select := false
 	var focus_slot_arg := ""
 	var resident_port := -1
+	var resident_ws_url := ""
 	var disable_gateway_tcp := false
 	var sim_utc_arg := -1
 	for a in args:
@@ -264,6 +265,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			disable_gateway_tcp = true
 		elif a.begins_with("--resident-port="):
 			resident_port = int(a.substr("--resident-port=".length()))
+		elif a.begins_with("--resident-ws="):
+			resident_ws_url = a.substr("--resident-ws=".length()).strip_edges()
 		elif a.begins_with("--isle-slot="):
 			slot = a.substr("--isle-slot=".length())
 			has_explicit_slot = true
@@ -570,9 +573,19 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			"startup_save_select": true,
 			"slot_count": ui_root.save_manager_modal.slots.size() if (ui_root != null and ui_root.save_manager_modal != null) else 0,
 		}
+	var target_port := resident_port if resident_port > 0 else IsleResidentGatewayScript.DEFAULT_PORT
+	resident_gateway.configured_port = target_port
+	resident_gateway.tcp_disabled_by_flag = disable_gateway_tcp
 	if not disable_gateway_tcp and (resident_port > 0 or DisplayServer.get_name() != "headless"):
-		var target_port := resident_port if resident_port > 0 else IsleResidentGatewayScript.DEFAULT_PORT
 		resident_gateway.start_listening_from_kernel(target_port)
+	if resident_ws_url.is_empty():
+		resident_ws_url = OS.get_environment("MAI_VALLEY_RESIDENT_WS").strip_edges()
+	if resident_ws_url.is_empty() and FileAccess.file_exists("user://audio_settings.json"):
+		var as_parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string("user://audio_settings.json"))
+		if as_parsed is Dictionary:
+			resident_ws_url = String((as_parsed as Dictionary).get("resident_ws_url", "")).strip_edges()
+	if not resident_ws_url.is_empty():
+		resident_gateway.connect_ws_relay(resident_ws_url)
 	if game != null and game.get("catalog") != null and game.get("catalog").has_method("prune_unused_glb_cache"):
 		game.get("catalog").call("prune_unused_glb_cache")
 	_is_booted = true
@@ -1255,6 +1268,8 @@ func _mount_ui() -> void:
 	ui_root.outdoor_move_requested.connect(_on_outdoor_move_committed)
 	ui_root.outdoor_stow_requested.connect(_on_outdoor_stow_committed)
 	ui_root.settings_quality_changed.connect(_on_settings_quality_changed)
+	ui_root.gateway_token_issued.connect(_on_gateway_credential_changed)
+	ui_root.gateway_token_revoked.connect(_on_gateway_credential_changed)
 	ui_root.save_open_requested.connect(func() -> void: open_save_manager())
 	ui_root.save_enter_slot_requested.connect(func(sid: String) -> void: request_switch_to_slot(sid))
 	ui_root.save_create_new_slot_requested.connect(func() -> void: request_create_new_slot())
@@ -10202,6 +10217,14 @@ func _set_world_bubbles_suppressed(suppressed: bool) -> void:
 			if va != null and is_instance_valid(va) and va.bubble_mi != null:
 				va.bubble_mi.visible = true
 		_saved_capture_bubble_vis.clear()
+
+
+func _on_gateway_credential_changed(resident_id: String) -> void:
+	if session == null or session.read_only or session.commit_unknown_locked:
+		return
+	session.commit_op("player", "gateway_credential_change", func() -> Dictionary:
+		return {"ok": true, "resident_id": resident_id}
+	)
 
 
 func _on_settings_quality_changed(mode_id: String) -> void:

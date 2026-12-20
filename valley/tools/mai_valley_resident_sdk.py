@@ -18,8 +18,10 @@ Usage:
 from __future__ import annotations
 
 import json
+import os
 import socket
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
@@ -41,6 +43,7 @@ class MaiValleyResidentClient:
         "session.heartbeat",
         "session.release",
         "self.observe",
+        "self.look",
         "self.activity",
         "action.submit",
         "action.cancel",
@@ -53,6 +56,37 @@ class MaiValleyResidentClient:
         "journal.personal",
     )
 
+    @staticmethod
+    def discover_local_port(default_port: int = 19780) -> int:
+        """Reads `resident_gateway_port.json` from Godot app_userdata if present."""
+        env_p = os.environ.get("MAIVALLEY_PORT", os.environ.get("MAI_VALLEY_RESIDENT_PORT", "")).strip()
+        if env_p.isdigit() and int(env_p) > 0:
+            return int(env_p)
+        home = Path.home()
+        roots = [
+            home / "Library" / "Application Support" / "Godot" / "app_userdata",
+            home / ".local" / "share" / "godot" / "app_userdata",
+        ]
+        appdata = os.environ.get("APPDATA", "")
+        if appdata:
+            roots.append(Path(appdata) / "Godot" / "app_userdata")
+        best_port = default_port
+        best_ts = -1
+        for base in roots:
+            if not base.is_dir():
+                continue
+            for p in base.glob("*/resident_gateway_port.json"):
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    cand_p = int(data.get("port", 0))
+                    ts = int(data.get("updated_unix", 0))
+                    if cand_p > 0 and ts >= best_ts:
+                        best_ts = ts
+                        best_port = cand_p
+                except Exception:
+                    continue
+        return best_port
+
     def __init__(
         self,
         host: str = "127.0.0.1",
@@ -60,7 +94,7 @@ class MaiValleyResidentClient:
         timeout: float = 10.0,
     ) -> None:
         self.host = host
-        self.port = int(port)
+        self.port = int(port) if int(port) > 0 else self.discover_local_port()
         self.timeout = float(timeout)
         self._sock: Optional[socket.socket] = None
         self._buf = bytearray()
@@ -235,11 +269,11 @@ class MaiValleyResidentClient:
     def observe(self, *, char_id: Optional[str] = None) -> Dict[str, Any]:
         """Returns first-person observation snapshot for the bound resident.
 
-        In ACNH Isle mode, `obs["isle"]` includes readonly public world cues:
-          - `visitors_today`: list[str] of active public visitors (`[]` on rolled-back clock)
-          - `starry_night`: bool indicating clear shooting-star evening sky
-          - `shop_tier`: int (0=tent counter, 1=General Store T1, 2=General Store T2)
-          - `tailor_open`: bool indicating whether Cloud-Brocade Tailor Shop is open now
+        In two-resident `manager_only` mode (`clover` + `starter_uchi`), `obs["isle"]` includes:
+          - `scene`: spatial 13x13 `map`, `conversation`, `can_talk`, `furniture`, and hero `inventory`/`wardrobe`/`body`
+          - `cabin_pending` / `tent_pending`: bool flags for Day-1 partner cabin and player tent placement
+          - `displays`, `prices`, `sales_rooms`, `names`, `inbound` (plus `shop` fixtures/warehouse for `starter_uchi`)
+          - `known_recipes`, `cooking_unlocked`, `mailbox`, `renovation`, `ugc_remaining_today`, `journal`, `document`
         """
         params: Dict[str, Any] = {}
         if char_id is not None:
@@ -380,13 +414,15 @@ class MaiValleyResidentClient:
         self,
         *,
         bells: int = 0,
+        coins: int = 0,
         item_id: str = "",
         qty: int = 0,
         request_id: str,
     ) -> Dict[str, Any]:
         args: Dict[str, Any] = {}
-        if bells > 0:
-            args["bells"] = int(bells)
+        amt = int(coins if coins > 0 else bells)
+        if amt > 0:
+            args["bells"] = amt
         if item_id and qty > 0:
             args["item_id"] = str(item_id)
             args["qty"] = int(qty)
@@ -823,6 +859,107 @@ class MaiValleyResidentClient:
             lease_id=lease_id,
             queue_mode="replace",
         )
+
+    def place_partner_cabin(
+        self,
+        *,
+        cx: Optional[int] = None,
+        cz: Optional[int] = None,
+        prefer_plaza: bool = True,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = dict(self._validate_optional_coords(cx, cz))
+        args["prefer_plaza"] = bool(prefer_plaza)
+        return self.action_submit("place_partner_cabin", args, request_id=request_id, epoch=epoch, lease_id=lease_id)
+
+    def wear_design(
+        self,
+        design_id: str,
+        *,
+        garment_id: str = "canvas_tee",
+        slot: str = "",
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"design_id": str(design_id), "garment_id": str(garment_id)}
+        if slot:
+            args["slot"] = str(slot)
+        return self.action_submit("wear_design", args, request_id=request_id, epoch=epoch, lease_id=lease_id)
+
+    def clear_design(
+        self,
+        slot: str = "outfit",
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.action_submit("clear_design", {"slot": str(slot)}, request_id=request_id, epoch=epoch, lease_id=lease_id)
+
+    def craft_diy(
+        self,
+        recipe_id: str,
+        *,
+        qty: int = 1,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.action_submit(
+            "craft_diy", {"recipe_id": str(recipe_id), "qty": int(qty)},
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def store_item(
+        self,
+        mode: str,
+        slot: int,
+        *,
+        qty: int = 1,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.action_submit(
+            "store_item", {"mode": str(mode), "slot": int(slot), "qty": int(qty)},
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def manage_pocket(
+        self,
+        op: str,
+        *,
+        slot: Optional[int] = None,
+        to_slot: Optional[int] = None,
+        qty: Optional[int] = None,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"op": str(op)}
+        if slot is not None:
+            args["slot"] = int(slot)
+        if to_slot is not None:
+            args["to_slot"] = int(to_slot)
+        if qty is not None:
+            args["qty"] = int(qty)
+        return self.action_submit("manage_pocket", args, request_id=request_id, epoch=epoch, lease_id=lease_id)
+
+    def claim_mail(
+        self,
+        mail_id: str = "",
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if mail_id:
+            args["mail_id"] = str(mail_id)
+        return self.action_submit("claim_mail", args, request_id=request_id, epoch=epoch, lease_id=lease_id)
 
 
 if __name__ == "__main__":

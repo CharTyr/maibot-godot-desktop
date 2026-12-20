@@ -27,10 +27,13 @@ const PrivateChatStore = preload("res://scripts/valley_private_chat_store.gd")
 const ResidentEvents = preload("res://scripts/valley_resident_events.gd")
 
 const DEFAULT_PORT: int = 19780
+const PORT_DISCOVERY_PATH: String = "user://resident_gateway_port.json"
 const MAX_RPC_BUFFER_BYTES: int = 1024 * 1024
-const DEFAULT_LEASE_TTL_MS: int = 15000
+const MAX_OUTBOUND_BUFFER_BYTES: int = 4 * 1024 * 1024
+const DEFAULT_LEASE_TTL_MS: int = 60000
 const MIN_LEASE_TTL_MS: int = 400
-const MAX_LEASE_TTL_MS: int = 60000
+const MAX_LEASE_TTL_MS: int = 180000
+const WS_RECONNECT_BACKOFF_MS: int = 2500
 const MIN_TOKEN_LENGTH: int = 16
 const MAX_HEARD_SPEECH: int = 32
 const MAX_HEAR_RADIUS_M: float = 8.0
@@ -86,8 +89,14 @@ var item_policy:
 
 var tcp_server: TCPServer = null
 var active_port: int = 0
+var configured_port: int = DEFAULT_PORT
+var tcp_disabled_by_flag: bool = false
 var is_listening: bool = false
 var default_lease_ttl_ms: int = DEFAULT_LEASE_TTL_MS
+var ws_peer: WebSocketPeer = null
+var ws_relay_url: String = ""
+var ws_connected: bool = false
+var _ws_reconnect_after_ms: int = 0
 
 var _world_epoch: int = 1
 var _clients: Array[Dictionary] = []
@@ -153,9 +162,15 @@ func setup(
 				req_port = int(p_str)
 		elif arg == "--resident-gateway":
 			should_listen = true
+		elif arg.begins_with("--resident-ws="):
+			ws_relay_url = arg.substr("--resident-ws=".length()).strip_edges()
 
+	if ws_relay_url.is_empty():
+		ws_relay_url = OS.get_environment("MAI_VALLEY_RESIDENT_WS").strip_edges()
 	if should_listen:
 		start_listening(req_port)
+	if not ws_relay_url.is_empty():
+		connect_ws_relay(ws_relay_url)
 
 
 func _get_ws():
@@ -177,7 +192,32 @@ func has_any_credentials() -> bool:
 	return not _cid_to_token_hash.is_empty()
 
 
+func _write_port_discovery(requested_port: int) -> void:
+	if active_port <= 0 or OS.has_feature("web"):
+		return
+	var f := FileAccess.open(PORT_DISCOVERY_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify({
+			"host": "127.0.0.1",
+			"port": active_port,
+			"requested_port": requested_port,
+			"pid": OS.get_process_id(),
+			"updated_unix": int(Time.get_unix_time_from_system()),
+		}))
+		f.close()
+
+
+func _clear_port_discovery(bound_port: int) -> void:
+	if bound_port <= 0 or OS.has_feature("web") or not FileAccess.file_exists(PORT_DISCOVERY_PATH):
+		return
+	var raw := FileAccess.get_file_as_string(PORT_DISCOVERY_PATH)
+	var parsed: Variant = JSON.parse_string(raw)
+	if parsed is Dictionary and int((parsed as Dictionary).get("port", -1)) == bound_port:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(PORT_DISCOVERY_PATH))
+
+
 func start_listening(base_port: int = DEFAULT_PORT) -> bool:
+	configured_port = base_port if base_port > 0 else DEFAULT_PORT
 	if OS.has_feature("web"):
 		is_listening = false
 		active_port = 0
@@ -186,33 +226,84 @@ func start_listening(base_port: int = DEFAULT_PORT) -> bool:
 		return true
 	tcp_server = TCPServer.new()
 	for offset in range(16):
-		var try_p: int = base_port + offset
+		var try_p: int = configured_port + offset
 		if tcp_server.listen(try_p, "127.0.0.1") == OK:
 			active_port = tcp_server.get_local_port()
 			is_listening = true
+			if active_port != configured_port:
+				push_warning("[ValleyResidentGateway] Requested port %d busy; bound fallback loopback port %d" % [configured_port, active_port])
+			_write_port_discovery(configured_port)
 			return true
 	if tcp_server.listen(0, "127.0.0.1") == OK:
 		active_port = tcp_server.get_local_port()
 		is_listening = true
+		push_warning("[ValleyResidentGateway] Requested port %d range busy; bound ephemeral loopback port %d" % [configured_port, active_port])
+		_write_port_discovery(configured_port)
 		return true
 	is_listening = false
 	active_port = 0
 	return false
 
 
+func connect_ws_relay(url: String) -> bool:
+	var clean_url := url.strip_edges()
+	if clean_url.is_empty():
+		disconnect_ws_relay()
+		return false
+	if not (clean_url.begins_with("ws://") or clean_url.begins_with("wss://")):
+		return false
+	if ws_peer != null:
+		_drop_ws_clients("ws_reconnecting")
+		ws_peer.close()
+	ws_relay_url = clean_url
+	ws_peer = WebSocketPeer.new()
+	ws_peer.inbound_buffer_size = MAX_RPC_BUFFER_BYTES + 65536
+	ws_peer.outbound_buffer_size = MAX_OUTBOUND_BUFFER_BYTES
+	var err := ws_peer.connect_to_url(clean_url)
+	ws_connected = false
+	_ws_reconnect_after_ms = 0
+	return err == OK
+
+
+func disconnect_ws_relay() -> void:
+	ws_relay_url = ""
+	ws_connected = false
+	_ws_reconnect_after_ms = 0
+	_drop_ws_clients("ws_disconnected")
+	if ws_peer != null:
+		ws_peer.close()
+		ws_peer = null
+
+
+func _drop_ws_clients(reason: String) -> void:
+	for i in range(_clients.size() - 1, -1, -1):
+		var cd: Dictionary = _clients[i]
+		if not cd.has("ws_stream_id"):
+			continue
+		var cid_l := String(cd.get("char_id", ""))
+		if not cid_l.is_empty() and _leases.has(cid_l):
+			if int((_leases[cid_l] as Dictionary).get("client_id", -1)) == int(cd.get("id", -2)):
+				_drop_lease(cid_l, reason)
+		_clients.remove_at(i)
+
+
 func stop_listening() -> void:
+	var prev_port := active_port
+	disconnect_ws_relay()
 	for cd in _clients:
 		var cid_l := String(cd.get("char_id", ""))
 		if not cid_l.is_empty() and _leases.has(cid_l):
 			if int((_leases[cid_l] as Dictionary).get("client_id", -1)) == int(cd.get("id", -2)):
 				_drop_lease(cid_l, "gateway_stopped")
-		var peer: StreamPeerTCP = cd["peer"]
-		peer.disconnect_from_host()
+		var peer: StreamPeerTCP = cd.get("peer", null)
+		if peer != null:
+			peer.disconnect_from_host()
 	_clients.clear()
 	if tcp_server != null and tcp_server.is_listening():
 		tcp_server.stop()
 	is_listening = false
 	active_port = 0
+	_clear_port_discovery(prev_port)
 
 
 func reset_for_slot_change(new_slot: String = "") -> void:
@@ -360,6 +451,18 @@ func has_credential(char_id: String) -> bool:
 	return _cid_to_token_hash.has(_norm_cid(char_id))
 
 
+func save_local_token_fallback(char_id: String, token: String) -> bool:
+	var cid_s := PrivateChatStore.sanitize_resident_key(_norm_cid(char_id))
+	if cid_s.is_empty() or token.is_empty() or OS.has_feature("web"):
+		return false
+	var tf := FileAccess.open("user://issued_token_%s.txt" % cid_s, FileAccess.WRITE)
+	if tf == null:
+		return false
+	tf.store_string(token + "\n")
+	tf.close()
+	return true
+
+
 func _clear_client_auth(cd: Dictionary) -> void:
 	cd["authenticated"] = false
 	cd["char_id"] = ""
@@ -378,6 +481,10 @@ func _disconnect_clients_for(cid_l: String, except_client_id: int = -1) -> int:
 			var peer: StreamPeerTCP = cd.get("peer", null)
 			if peer != null:
 				peer.disconnect_from_host()
+			elif cd.has("ws_stream_id") and ws_peer != null and ws_peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
+				var sid_k := String(cd.get("ws_stream_id", ""))
+				if sid_k != "__direct__":
+					ws_peer.send_text(JSON.stringify({"_ws_mux": "close", "stream_id": sid_k}))
 			_clients.remove_at(i)
 			kicked += 1
 	return kicked
@@ -797,9 +904,112 @@ func record_heard_speech(
 
 
 # =============================================================================
-# TCP NDJSON Transport Loop
+# TCP NDJSON + Cross-Platform WebSocket Relay Transport Loop
 # =============================================================================
+func _ensure_ws_client(stream_id: String) -> Dictionary:
+	for cd in _clients:
+		if String(cd.get("ws_stream_id", "")) == stream_id:
+			return cd
+	var cid_num: int = _next_client_id
+	_next_client_id += 1
+	var ws_cd := {
+		"id": cid_num,
+		"peer": null,
+		"ws_stream_id": stream_id,
+		"buf": PackedByteArray(),
+		"out_buf": PackedByteArray(),
+		"authenticated": false,
+		"char_id": "",
+		"lease_id": "",
+		"credential_gen": -1,
+	}
+	_clients.append(ws_cd)
+	return ws_cd
+
+
+func _poll_ws_relay() -> void:
+	if ws_relay_url.is_empty():
+		return
+	var now_ms := Time.get_ticks_msec()
+	if ws_peer == null:
+		if now_ms >= _ws_reconnect_after_ms:
+			connect_ws_relay(ws_relay_url)
+		return
+	ws_peer.poll()
+	var state := ws_peer.get_ready_state()
+	if state == WebSocketPeer.STATE_OPEN:
+		ws_connected = true
+		while ws_peer.get_available_packet_count() > 0:
+			var pkt := ws_peer.get_packet()
+			if pkt.size() > MAX_RPC_BUFFER_BYTES:
+				continue
+			var txt := pkt.get_string_from_utf8().strip_edges()
+			if txt.is_empty():
+				continue
+			var parsed: Variant = JSON.parse_string(txt)
+			if parsed is Dictionary and (parsed as Dictionary).has("_ws_mux"):
+				var mux := parsed as Dictionary
+				var op := String(mux.get("_ws_mux", ""))
+				var sid := String(mux.get("stream_id", "")).strip_edges()
+				if sid.is_empty():
+					continue
+				if op == "open":
+					_ensure_ws_client(sid)
+				elif op == "close":
+					for i in range(_clients.size() - 1, -1, -1):
+						var cd_i: Dictionary = _clients[i]
+						if String(cd_i.get("ws_stream_id", "")) == sid:
+							var dead_cid := String(cd_i.get("char_id", ""))
+							if not dead_cid.is_empty() and _leases.has(dead_cid):
+								if int((_leases[dead_cid] as Dictionary).get("client_id", -1)) == int(cd_i.get("id", -2)):
+									_drop_lease(dead_cid, "peer_disconnected")
+							_clients.remove_at(i)
+				elif op == "rpc":
+					var ws_cd := _ensure_ws_client(sid)
+					var inner: Variant = mux.get("payload", null)
+					if inner is Dictionary:
+						var resp := _dispatch_single_rpc(ws_cd, inner as Dictionary)
+						if not resp.is_empty():
+							_send_json_to_client(ws_cd, resp)
+					elif inner is String:
+						_handle_client_json_line(ws_cd, String(inner))
+			else:
+				var direct_cd := _ensure_ws_client("__direct__")
+				_handle_client_json_line(direct_cd, txt)
+	elif state == WebSocketPeer.STATE_CLOSED:
+		ws_connected = false
+		_drop_ws_clients("peer_disconnected")
+		ws_peer = null
+		_ws_reconnect_after_ms = now_ms + WS_RECONNECT_BACKOFF_MS
+
+
+func _flush_client_out_buf(cd: Dictionary) -> bool:
+	var peer: StreamPeerTCP = cd.get("peer", null)
+	if peer == null:
+		return true
+	if peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+		return false
+	var out_buf: PackedByteArray = cd.get("out_buf", PackedByteArray())
+	if out_buf.is_empty():
+		return true
+	if out_buf.size() > MAX_OUTBOUND_BUFFER_BYTES:
+		out_buf.clear()
+		cd["out_buf"] = out_buf
+		peer.disconnect_from_host()
+		return false
+	var res: Array = peer.put_partial_data(out_buf)
+	var err := int(res[0])
+	var sent := int(res[1]) if res.size() > 1 else 0
+	if sent > 0:
+		out_buf = out_buf.slice(sent)
+		cd["out_buf"] = out_buf
+	if err != OK and err != ERR_BUSY:
+		return false
+	return true
+
+
 func poll_once() -> void:
+	_poll_ws_relay()
 	if not is_listening or tcp_server == null:
 		return
 
@@ -813,6 +1023,7 @@ func poll_once() -> void:
 				"id": cid_num,
 				"peer": peer,
 				"buf": PackedByteArray(),
+				"out_buf": PackedByteArray(),
 				"authenticated": false,
 				"char_id": "",
 				"lease_id": "",
@@ -822,6 +1033,9 @@ func poll_once() -> void:
 	var idx := 0
 	while idx < _clients.size():
 		var cd: Dictionary = _clients[idx]
+		if cd.has("ws_stream_id"):
+			idx += 1
+			continue
 		var peer: StreamPeerTCP = cd["peer"]
 		peer.poll()
 		var st: int = peer.get_status()
@@ -834,6 +1048,13 @@ func poll_once() -> void:
 			continue
 		if st != StreamPeerTCP.STATUS_CONNECTED:
 			idx += 1
+			continue
+		if not _flush_client_out_buf(cd):
+			var drop_cid := String(cd.get("char_id", ""))
+			if not drop_cid.is_empty() and _leases.has(drop_cid):
+				if int((_leases[drop_cid] as Dictionary).get("client_id", -1)) == int(cd.get("id", -2)):
+					_drop_lease(drop_cid, "peer_disconnected")
+			_clients.remove_at(idx)
 			continue
 		var avail: int = peer.get_available_bytes()
 		if avail > 0:
@@ -882,16 +1103,28 @@ func poll_once() -> void:
 					_clients.remove_at(idx)
 					continue
 				cd["buf"] = cur_buf
+				_flush_client_out_buf(cd)
 		idx += 1
 
 
 func _send_json_to_client(cd: Dictionary, payload: Variant) -> void:
+	if cd.has("ws_stream_id"):
+		if ws_peer != null and ws_peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
+			var sid := String(cd.get("ws_stream_id", ""))
+			if sid == "__direct__":
+				ws_peer.send_text(JSON.stringify(payload))
+			else:
+				ws_peer.send_text(JSON.stringify({"_ws_mux": "rpc", "stream_id": sid, "payload": payload}))
+		return
 	if not cd.has("peer") or cd["peer"] == null:
 		return
 	var peer: StreamPeerTCP = cd["peer"]
 	if peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
 		var raw: PackedByteArray = (JSON.stringify(payload) + "\n").to_utf8_buffer()
-		peer.put_data(raw)
+		var out_buf: PackedByteArray = cd.get("out_buf", PackedByteArray())
+		out_buf.append_array(raw)
+		cd["out_buf"] = out_buf
+		_flush_client_out_buf(cd)
 
 
 func _handle_client_json_line(cd: Dictionary, line_str: String) -> void:

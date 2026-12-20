@@ -232,6 +232,15 @@ func _set_quality_mode(mode_id: String) -> void:
 func _resident_ids() -> Array[String]:
 	var out: Array[String] = []
 	if villagers != null:
+		if bool(villagers.get("manager_only")):
+			out = ["clover", "starter_uchi"]
+			var ros_m: Variant = villagers.get("roster")
+			if ros_m is Dictionary:
+				for k in (ros_m as Dictionary).keys():
+					var ks := String(k)
+					if not ks.is_empty() and not out.has(ks):
+						out.append(ks)
+			return out
 		var ros: Variant = villagers.get("roster")
 		if ros is Dictionary:
 			for k in (ros as Dictionary).keys():
@@ -239,10 +248,8 @@ func _resident_ids() -> Array[String]:
 				if not ks.is_empty():
 					out.append(ks)
 			out.sort()
-			if villagers.get("manager_only"):
-				out.push_front("clover")
 	if out.is_empty():
-		out = ["starter_uchi", "starter_jock"]
+		out = ["clover", "starter_uchi"]
 	return out
 
 
@@ -256,7 +263,8 @@ func _selected_resident_id() -> String:
 
 func _resident_display_name(rid: String) -> String:
 	if rid == "clover":
-		return onboarding.player_name if onboarding != null else "主角"
+		var pn := String(onboarding.player_name).strip_edges() if onboarding != null else ""
+		return pn if not pn.is_empty() else "主角"
 	if db != null and db.has_method("get_npc_name"):
 		var nm := String(db.call("get_npc_name", rid))
 		if not nm.is_empty():
@@ -271,7 +279,7 @@ func _resident_display_name(rid: String) -> String:
 func _gateway_port() -> int:
 	if resident_gateway == null:
 		return 0
-	for prop in ["active_port", "bound_port", "listen_port"]:
+	for prop in ["active_port", "configured_port", "bound_port", "listen_port"]:
 		var pv: Variant = resident_gateway.get(prop)
 		if pv != null and int(pv) > 0:
 			return int(pv)
@@ -286,6 +294,23 @@ func _gateway_port() -> int:
 
 func _gateway_listening() -> bool:
 	return resident_gateway != null and bool(resident_gateway.get("is_listening"))
+
+
+func _gateway_ws_connected() -> bool:
+	return resident_gateway != null and bool(resident_gateway.get("ws_connected"))
+
+
+func _gateway_tcp_disabled() -> bool:
+	return resident_gateway != null and bool(resident_gateway.get("tcp_disabled_by_flag"))
+
+
+func _is_session_read_only() -> bool:
+	if resident_gateway == null:
+		return false
+	var ws: Variant = resident_gateway.get("world_session")
+	if ws == null:
+		return false
+	return bool(ws.get("read_only")) or bool(ws.get("commit_unknown_locked"))
 
 
 func _resident_has_cred(rid: String) -> bool:
@@ -305,19 +330,39 @@ func _issue_token_for_selected() -> void:
 		_feedback_text = "未连接"
 		queue_redraw()
 		return
+	if _is_session_read_only():
+		_feedback_text = "只读保护"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
 	var rid := _selected_resident_id()
 	var res: Dictionary = resident_gateway.call("issue_credential", rid) as Dictionary
 	if bool(res.get("ok", false)):
-		if not _gateway_listening():
+		if not OS.has_feature("web") and not _gateway_tcp_disabled() and not _gateway_listening():
+			var pref_p := _gateway_port()
 			if resident_gateway.has_method("start_listening_from_kernel"):
-				resident_gateway.call("start_listening_from_kernel")
+				if pref_p > 0:
+					resident_gateway.call("start_listening_from_kernel", pref_p)
+				else:
+					resident_gateway.call("start_listening_from_kernel")
 			elif resident_gateway.has_method("start_listening"):
-				resident_gateway.call("start_listening")
+				if pref_p > 0:
+					resident_gateway.call("start_listening", pref_p)
+				else:
+					resident_gateway.call("start_listening")
 		var tok := String(res.get("token", ""))
+		var copied := false
 		if not tok.is_empty() and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
-			if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
-				DisplayServer.clipboard_set(tok)
-		_feedback_text = "已复制"
+			DisplayServer.clipboard_set(tok)
+			copied = DisplayServer.get_name() != "headless"
+		if copied:
+			_feedback_text = "已复制"
+		elif not tok.is_empty() and resident_gateway.has_method("save_local_token_fallback") and bool(resident_gateway.call("save_local_token_fallback", rid, tok)):
+			_feedback_text = "已存本地目录"
+		elif not tok.is_empty():
+			_feedback_text = "剪贴板受限"
+		else:
+			_feedback_text = "签发失败"
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		gateway_token_issued.emit(rid)
 	else:
@@ -328,6 +373,11 @@ func _issue_token_for_selected() -> void:
 
 func _revoke_token_for_selected() -> void:
 	if resident_gateway == null or not resident_gateway.has_method("revoke_resident"):
+		return
+	if _is_session_read_only():
+		_feedback_text = "只读保护"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
 		return
 	var rid := _selected_resident_id()
 	if not _resident_has_cred(rid):
@@ -576,9 +626,21 @@ func _draw() -> void:
 	M.draw_icon(self, Vector2(ix, roundf(sec3_y + (sec3_h - 12.0) * 0.5)), "key_token", 12)
 	M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(sec3_y, sec3_h, 12)), "伙伴接入", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
-	var gw_on := _gateway_listening()
+	var tcp_on := _gateway_listening()
+	var ws_on := _gateway_ws_connected()
+	var gw_on := tcp_on or ws_on
 	var gw_port := _gateway_port()
-	var gw_lbl := ("端口 %d · 在线" % gw_port) if (gw_on and gw_port > 0) else (("端口 %d · 待机" % gw_port) if gw_port > 0 else "待机")
+	var gw_lbl := "待机"
+	if OS.has_feature("web"):
+		gw_lbl = "网页桥接 · 在线" if ws_on else "网页桥接 · 待机"
+	elif tcp_on and gw_port > 0:
+		gw_lbl = ("端口 %d · 双模在线" % gw_port) if ws_on else ("端口 %d · 在线" % gw_port)
+	elif ws_on:
+		gw_lbl = "远程桥接 · 在线"
+	elif _gateway_tcp_disabled():
+		gw_lbl = "本地连接已关闭"
+	elif gw_port > 0:
+		gw_lbl = "端口 %d · 待机" % gw_port
 	var gw_min_w := 120.0 if not is_large else 136.0
 	var gw_w := clampf(maxf(gw_min_w, M.measure_text_px(gw_lbl, 12) + 6.0 + 6.0 + 22.0), gw_min_w, iw * 0.62)
 	var gw_r := Rect2(ix + iw - gw_w, sec3_y, gw_w, sec3_h)

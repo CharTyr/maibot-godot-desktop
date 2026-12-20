@@ -23,7 +23,8 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 	var source: Camera3D = k.game.pixel_cam
 	if not is_instance_valid(actor) or not actor.is_visible_in_tree() or source == null or (cid != "clover" and (stage.is_active or k.mystery_tour.is_active)):
 		clear(cid)
-		return {"ok": false, "reason": "resident_not_in_scene"}
+		var active_site := String(stage.site_id) if (stage != null and stage.is_active) else ("tour" if k.mystery_tour.is_active else "outdoors")
+		return {"ok": false, "reason": "resident_not_in_scene", "active_site": active_site}
 	var site: String = stage.site_id if stage.is_active else ("tour" if k.mystery_tour.is_active else "outdoors")
 	var room: String = stage.room_id if stage.is_active else ""
 	var now := Time.get_ticks_msec()
@@ -85,10 +86,11 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 				_mark(cam, markers, node.global_position + Vector3.UP * 0.6, item.uid, {"name": Scene.label(k, item)})
 	else:
 		k.terrain_chunks.show_capture_ground(focus)
-		if cid == "clover" and not k.mystery_tour.is_active:
-			for target in k.hero_life.targets(k):
-				var pos: Vector3 = k.tile_map.cell_center_world(target.x, target.z)
-				_mark(cam, markers, pos, target.pid, {"task": target.task})
+		if not k.mystery_tour.is_active:
+			if cid == "clover":
+				for target in k.hero_life.targets(k):
+					var pos: Vector3 = k.tile_map.cell_center_world(target.x, target.z)
+					_mark(cam, markers, pos, target.pid, {"task": target.task})
 			for uid in k.fishing.active_shadows:
 				var fish: Dictionary = k.fishing.active_shadows[uid]
 				var c: Vector2i = k.tile_map.world_to_cell(fish.world_pos.x, fish.world_pos.z)

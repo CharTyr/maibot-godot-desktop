@@ -146,6 +146,8 @@ signal outdoor_place_requested(slot_idx: int, cell: Vector2i, rot_deg: int)
 signal outdoor_move_requested(pid: String, cell: Vector2i, rot_deg: int)
 signal outdoor_stow_requested(pid: String)
 signal settings_quality_changed(mode_id: String)
+signal gateway_token_issued(resident_id: String)
+signal gateway_token_revoked(resident_id: String)
 signal save_open_requested()
 signal save_enter_slot_requested(slot_id: String)
 signal save_create_new_slot_requested()
@@ -659,6 +661,8 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.mode_closed.connect(_sync_hud_modal_flags)
 		"settings_modal":
 			m.quality_mode_changed.connect(func(mid: String) -> void: settings_quality_changed.emit(mid))
+			m.gateway_token_issued.connect(func(rid: String) -> void: gateway_token_issued.emit(rid))
+			m.gateway_token_revoked.connect(func(rid: String) -> void: gateway_token_revoked.emit(rid))
 			m.closed.connect(_sync_hud_modal_flags)
 		"save_manager_modal":
 			m.enter_slot_requested.connect(func(sid: String) -> void: save_enter_slot_requested.emit(sid))

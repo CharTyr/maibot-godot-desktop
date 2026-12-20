@@ -1377,9 +1377,7 @@ func _build_airport_dock_and_seaplane() -> void:
 		_add_catalog_piece(gh, "porch_awning_2m", Vector3(0.0, 0.66, fz + 0.02), 0.0, Vector3(1.18, 1.08, 1.08), "slate_blue")
 		_add_catalog_piece(gh, "wall_shop_signboard", Vector3(0.0, 3.84, fz + 0.04), 0.0, Vector3.ONE * 1.04)
 		_add_catalog_piece(gh, "roof_weathervane_spire", Vector3(0.0, 6.32, -0.18), 0.0, Vector3.ONE * 1.10, "verdigris_teal")
-		var gh_steps := _add_catalog_piece(gh, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.66), 0.0, Vector3(1.02, 0.72, 0.62))
-		if gh_steps != null:
-			_attach_model_solid_collider(gh, gh_steps, "GhStepsSolid", 0.04, 1.20)
+		_add_catalog_piece(gh, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.66), 0.0, Vector3(1.02, 0.72, 0.62))
 		_add_catalog_piece(gh, "window_round_rose", Vector3(-1.88, 2.62, fz), 0.0, Vector3.ONE * 0.84, "slate_ring")
 		_add_catalog_piece(gh, "window_round_rose", Vector3(1.88, 2.62, fz), 0.0, Vector3.ONE * 0.84, "slate_ring")
 		_add_catalog_piece(gh, "lantern_wall_iron", Vector3(-1.18, 2.74, fz + 0.04), 0.0, Vector3.ONE * 1.06)
@@ -1626,9 +1624,7 @@ func _build_lakeside_boathouse_and_ferry() -> void:
 		var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(bh_spec, 0)
 		_add_catalog_piece(bh, "door_oak_entry", Vector3(0.0, 0.68, fz), 0.0, Vector3.ONE * 1.12, "default")
 		_add_catalog_piece(bh, "porch_awning_2m", Vector3(0.0, 0.68, fz + 0.02), 0.0, Vector3(1.18, 1.08, 1.08), "moss_green")
-		var bh_steps := _add_catalog_piece(bh, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.66), 0.0, Vector3(1.04, 0.74, 0.62))
-		if bh_steps != null:
-			_attach_model_solid_collider(bh, bh_steps, "BhStepsSolid", 0.04, 1.20)
+		_add_catalog_piece(bh, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.66), 0.0, Vector3(1.04, 0.74, 0.62))
 		_add_catalog_piece(bh, "window_shutters_flowerbox", Vector3(-1.88, 2.62, fz), 0.0, Vector3.ONE * 1.04, "default")
 		_add_catalog_piece(bh, "window_shutters_flowerbox", Vector3(1.88, 2.62, fz), 0.0, Vector3.ONE * 1.04, "default")
 		_add_catalog_piece(bh, "lantern_wall_iron", Vector3(-1.14, 2.82, fz + 0.04), 0.0, Vector3.ONE * 1.08)

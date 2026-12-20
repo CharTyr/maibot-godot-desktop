@@ -158,7 +158,7 @@ def exercise(root, fixture, rendered, captures):
         purchase = dict(verb="buy_display", args={"item_id": "tool_flimsy_rod", "stock_id": stock["tool_flimsy_rod"]})
         assert hero("act", **purchase)["reason"] == "wrong_shop_room"
         print("PASS identity, scene, private camera, document revision and remote purchase guard", flush=True)
-        visit = hero("act", verb="start_activity", args={"kind": "shop"})
+        visit = hero("act", verb="start_activity", args={"kind": "shop", "room": "main"})
         wait(hero, visit, "shop")
         assert hero("act", **purchase)["required_room"] == "right"
         counter = next(f for f in hero("observe")["furniture"] if f["uid"] == "counter")
@@ -176,9 +176,9 @@ def exercise(root, fixture, rendered, captures):
         assert "tool_flimsy_rod" not in hero("shop")["displays"]
         axe = {"item_id": "tool_flimsy_axe", "stock_id": stock["tool_flimsy_axe"]}
         assert hero("act", verb="buy_display", args=axe)["ok"]
-        visit = hero("act", verb="start_activity", args={"kind": "shop", "room": "left", "action_id": visit["action_id"]})
+        visit = hero("act", verb="start_activity", args={"kind": "shop", "room": "clothes", "action_id": visit["action_id"]})
         wait(hero, visit, "shop")
-        assert hero("observe")["room"] == "left"
+        assert hero("observe")["room"] == "clothes"
         photo(hero, "clothing")
         before = hero("observe")
         outfit = {"item_id": "canvas_dress", "stock_id": stock["canvas_dress"]}

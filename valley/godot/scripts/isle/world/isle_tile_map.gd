@@ -622,8 +622,10 @@ func is_boundary_ridge(cx: int, cz: int) -> bool:
 func is_gatehouse_cell(cx: int, cz: int) -> bool:
 	if cz < HEIGHT - 13 or not landmarks.has("layout_name"):
 		return false
-	# The harbor building is a procedural landmark outside the placement grid.
+	# The harbor building (and Lake Boathouse west bench at dock.x - 2, dock.y) are procedural landmarks outside the placement grid.
 	var dock := get_airport_tile()
+	if cx == dock.x - 2 and cz == dock.y:
+		return true
 	return absi(cx - dock.x) <= 1 and cz >= dock.y - 3 and cz < dock.y
 
 

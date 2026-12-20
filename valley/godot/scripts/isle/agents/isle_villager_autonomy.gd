@@ -331,18 +331,43 @@ func place_partner_in_cabin(
 	}
 
 
-func emerge_partner_from_cabin(vid: String = "starter_uchi", world_props: Variant = null) -> void:
+var _cabin_duty_defer_until_ms: Dictionary = {}
+
+
+func defer_cabin_duty(vid: String = "starter_uchi", seconds: float = 30.0) -> void:
 	var cid := vid.strip_edges().to_lower()
+	if cid.is_empty():
+		return
+	var until_ms := Time.get_ticks_msec() + maxi(1000, int(round(seconds * 1000.0)))
+	var prev_ms := int(_cabin_duty_defer_until_ms.get(cid, 0))
+	if until_ms > prev_ms:
+		_cabin_duty_defer_until_ms[cid] = until_ms
+
+
+func is_cabin_duty_deferred(vid: String = "starter_uchi") -> bool:
+	var cid := vid.strip_edges().to_lower()
+	return int(_cabin_duty_defer_until_ms.get(cid, 0)) > Time.get_ticks_msec()
+
+
+func emerge_partner_from_cabin(vid: String = "starter_uchi", world_props: Variant = null, grace_seconds: float = 35.0) -> void:
+	var cid := vid.strip_edges().to_lower()
+	defer_cabin_duty(cid, grace_seconds)
 	var wp: Variant = world_props if world_props != null else _last_world_props
 	if wp != null and wp.has_method("get_npc_actor"):
 		var actor: ValleyResidentActor = wp.call("get_npc_actor", cid) as ValleyResidentActor
 		if actor != null and is_instance_valid(actor):
+			if not actor.visible and _last_villagers != null and _last_tile_map != null:
+				var porch := resolve_cabin_porch_cell(_last_villagers, _last_tile_map, null, cid)
+				if porch.x >= 0:
+					var pw := _last_tile_map.cell_center_world(porch.x, porch.y)
+					actor.current_anchor_pos = pw
+					actor.position = pw
 			actor.visible = true
 	if plans.has(cid):
 		var p := plans[cid] as Dictionary
 		if String(p.get("mode", "")) == "in_cabin":
 			p["mode"] = "idle"
-			p["waypoint_timer"] = 2.0
+			p["waypoint_timer"] = 6.0
 			plans[cid] = p
 
 
@@ -521,6 +546,7 @@ func on_agent_lease_acquired(vid: String, lease_id: String = "") -> int:
 
 
 func on_agent_lease_ended(vid: String, clock_hour: int, day_key: int, world_seed: int, tile_map: IsleTileMapScript, lease_id: String = "") -> bool:
+	defer_cabin_duty(vid, 30.0)
 	return release(vid, "agent", -1, clock_hour, day_key, world_seed, tile_map, lease_id)
 
 
@@ -963,7 +989,7 @@ func tick(
 		var cur_mode_chk := String(p.get("mode", ""))
 		var is_partner_mgr := (cid == "starter_uchi" and bool(villagers.get("manager_only")) and not bool(villagers.get("cabin_pending")))
 		if p.is_empty() or (cur_mode_chk != "walk_to_cabin" and cur_mode_chk != "in_cabin" and String(p.get("resume_mode", "")) != "walk_to_cabin" and (int(p.get("day_key", -1)) != day_key or int(p.get("slot_hour", -1)) != clock_hour)):
-			if is_partner_mgr and is_partner_work_hours(clock_hour) and not p.is_empty():
+			if is_partner_mgr and is_partner_work_hours(clock_hour) and not is_cabin_duty_deferred(cid) and not p.is_empty():
 				if send_to_cabin(cid, villagers, tile_map, nav, world_props, day_key, clock_hour):
 					p = plans[cid] as Dictionary
 				else:
@@ -984,7 +1010,7 @@ func tick(
 
 		var mode := String(p.get("mode", "walk"))
 		if mode == "in_cabin":
-			if is_partner_mgr and is_partner_work_hours(clock_hour):
+			if is_partner_mgr and is_partner_work_hours(clock_hour) and not is_cabin_duty_deferred(cid):
 				actor.visible = false
 				plans[cid] = p
 				continue

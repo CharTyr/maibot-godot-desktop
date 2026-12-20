@@ -92,6 +92,8 @@ func direct(k: Node, verb: String, args: Dictionary) -> Dictionary:
 	if stage.is_active and stage.site_id not in [Cabin.SITE, "home:player"]:
 		return {"ok": false, "reason": "wrong_location"}
 	if kind == "shop":
+		if bool(k.villagers.get("cabin_pending")):
+			return {"ok": false, "reason": "cabin_pending"}
 		option.room = args.get("room", "left")
 		if not option.room is String or not Cabin.TITLES.has(option.room):
 			return {"ok": false, "reason": "wrong_location"}
@@ -305,6 +307,10 @@ func tick(k: Node, delta: float) -> void:
 		idle = 0.0
 		return
 	if walking:
+		if plan.get("destination") == "manager" and Living.can_talk(k):
+			walking = false
+			_finish_approach(k)
+			return
 		_end_plan("failed", "path_stopped")
 	walking = false
 	idle += delta

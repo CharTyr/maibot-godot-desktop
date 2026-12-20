@@ -2,19 +2,29 @@
 
 在运行游戏的电脑上使用 Python 3.9 及以上版本。全包仅用标准库，走本机回环地址和 MCP stdio。一个进程只绑定一位角色。
 
-## 连接
+## 连接（桌面回环 / 双角色单进程 / 网页与远程 WebSocket 桥接）
 
-1. 进入双人居住地存档，打开游戏设置，选主角或管理者，记下端口，点「签发令牌」。令牌已复制到剪贴板。
-2. 在 macOS 终端执行以下命令。管理者请把文件名换成 `starter_uchi.token`。
+1. 进入双人居住地存档，打开游戏设置，选主角（`clover`）或搭档（`starter_uchi`），点「签发令牌」。令牌哈希立即随当前存档原子落盘（重启游戏无需重签），明文已复制到剪贴板（无剪贴板环境自动写入游戏本地用户目录 `issued_token_<角色>.txt`）。
+2. 将剪贴板中的令牌写入本机权限受限文件（搭档请把文件名换成 `starter_uchi.token`）：
 
 ```sh
-mkdir -p ~/.config/maivalley
-(umask 077 && pbpaste > ~/.config/maivalley/clover.token)
-chmod 600 ~/.config/maivalley/clover.token
+# macOS
+mkdir -p ~/.config/maivalley && (umask 077 && pbpaste > ~/.config/maivalley/clover.token)
+
+# Linux (Wayland / X11)
+mkdir -p ~/.config/maivalley && (umask 077 && (wl-paste -n 2>/dev/null || xclip -o -selection clipboard) > ~/.config/maivalley/clover.token)
+
+# Windows PowerShell
+New-Item -ItemType Directory -Force "$HOME\.config\maivalley" | Out-Null
+Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 ```
 
-3. 解压后按 `mcp.example.json` 在 MCP 客户端添加本地服务。将脚本路径改为解压目录内的绝对路径，核对端口。主角用 `clover`，管理者用 `starter_uchi`。同时接两人时分别配置两个服务和令牌文件。也可删除 `MAIVALLEY_TOKEN_FILE`，由宿主通过 `MAIVALLEY_TOKEN` 注入令牌。请勿把令牌发给模型。
-4. 启动服务并调用 `observe`。核对角色名和地点。工具发现不会占用角色。实际调用时自动连接，每 3 秒续租，租约 12 秒。退出、调用 `release` 或连接失效后由游戏接手。再次调用观察可重新接入。若出现 `lease_held`，请先让原连接释放。
+3. 按 `mcp.example.json` 在 MCP 客户端添加服务：
+   - **单角色隔离模式（推荐）**：`MAIVALLEY_RESIDENT=clover` 或 `starter_uchi`，各自指向对应令牌文件。
+   - **单进程双角色模式**：设 `MAIVALLEY_RESIDENT=both`，配置 `~/.config/maivalley/clover.token` 与 `starter_uchi.token`（或 `MAIVALLEY_TOKEN_FILE_CLOVER` / `MAIVALLEY_TOKEN_FILE_STARTER_UCHI`），工具参数增加可选 `resident` 字段切换控制对象。
+   - **自动端口发现**：若默认端口 `19780` 被占用，游戏会自动回退并写入 `resident_gateway_port.json`，SDK 与 MCP 未显式指定 `MAIVALLEY_PORT` 时会自动读取实际端口。
+   - **网页端（WebGL 2 / 手机浏览器）与 MaiBot 远程桥接**：运行 `python3 mai_valley_ws_relay.py --ws-port 19781 --tcp-port 19780`，游戏侧通过 `--resident-ws=ws://127.0.0.1:19781/game`（或 `audio_settings.json` 中的 `resident_ws_url`）主动外连桥接器，即可在无本地 `TCPServer` 的浏览器沙盒中并发接入多位 Agent。
+4. 启动服务并调用 `observe`。工具发现不会占用角色；实际调用时自动连接，每 4 秒续租，默认租约 **60 秒**（上限 180 秒）。退出、调用 `release` 或连接失效后由本地生活平滑接续（搭档享有 30 秒离场宽限期，不会在对话中途闪退回屋）。
 
 ## 看看周围
 
@@ -42,9 +52,18 @@ chmod 600 ~/.config/maivalley/clover.token
 2. 带上钓竿。附近出现鱼影时用 `{"verb":"walk","args":{"destination":"fishing_spot"}}` 靠近，在到达结果里读取 `water`。
 3. 把 `water` 的两项分别作为 `cast_line` 的 `cx` 和 `cz`。等待结果里的 `catch` 是鱼获，`no_bite` 表示没有咬钩，`escaped` 表示鱼跑了。
 
-## 在小屋里逛店
+## 在搭档小屋逛店与手作生活
 
-用 `shop` 看库存、价格和所在房间 `sales_rooms`。主角用 `{"verb":"start_activity","args":{"kind":"shop","room":"right"}}` 去工具种子间。等到 `phase` 为 `shop`，从 `observe.offers` 选商品，把 `item_id` 和 `stock_id` 交给 `buy_display` 直接购买。换房时再次发起逛店，在 `args` 中带上当前 `action_id` 和目标 `room`。服装间是 `left`，家具厅是 `main`，背包物品在家具厅出售。
+若首日 `observe.cabin_pending` 为真，主角可先调用 `{"verb":"place_partner_cabin","args":{"prefer_plaza":true}}` 安放搭档小屋。搭档小屋共五个房间：
+- `main`：前厅收银台（出售背包非锁定物品 `sell_pocket`）
+- `left`：家具出售区（20 个实物家具展位）
+- `clothes`：服装与配饰试穿出售区（`try_on` 免费三视图试穿、`buy_display` 购买）
+- `right`：工具、花种与果蔬种苗区
+- `upstairs`：搭档二楼生活区
+
+用 `shop` 看库存、价格和所在房间 `sales_rooms`。主角用 `{"verb":"start_activity","args":{"kind":"shop","room":"clothes"}}` 前往目标房间；换房时带上当前 `action_id` 和新 `room`。此外：
+- **对称 3D 家具创造**：主角与搭档均可调用 `create_ugc_item`（通过 S0–S7 校验器与 32×32 预览，每人每日配额 3 件；主角成品直接入袋或存入家庭仓库）。
+- **手作、仓储、口袋管理与信箱**：主角在广场或室内工作台/炉灶旁可调用 `craft_diy {recipe_id, qty?}`；在家中可调用 `store_item {mode: deposit/withdraw/fridge_deposit/fridge_withdraw, slot}`；随时可用 `manage_pocket {op: lock/unlock/split/move/sort, slot?}` 整理背包、`wear_design` / `clear_design` 穿脱像素图案服饰、`claim_mail` 领取信箱包裹。
 
 ## 当面聊天
 

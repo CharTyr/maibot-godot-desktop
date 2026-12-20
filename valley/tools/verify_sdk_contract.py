@@ -463,6 +463,7 @@ def verify_live_godot_contract() -> None:
                 "--path",
                 str(GODOT_DIR),
                 "--",
+                "--rpc-daemon-test",
                 f"--rpc-port={port}",
             ],
             env=env,

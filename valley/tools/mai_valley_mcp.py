@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MaiValley resident MCP server. stdio only, one bound identity per process."""
+"""MaiValley resident MCP server. stdio only, supports single bound resident or `both`."""
 from __future__ import annotations
 
 import json
@@ -12,11 +12,23 @@ from pathlib import Path
 
 from mai_valley_resident_sdk import MaiValleyResidentClient, MaiValleyResidentError
 
-HERO = ("wear", "decorate", "set_light", "start_activity", "finish_activity", "cancel_activity", "walk", "eat_meal",
-        "set_rest", "buy_display", "sell_pocket", "tend", "cast_line",
-        "preview_renovation", "propose_renovation", "contribute_renovation")
-MANAGER = ("order_display", "arrange_display")
+LEASE_TTL_MS = 60000
+SHARED_VERBS = (
+    "edit_document", "talk", "create_ugc_item", "react", "post_letter", "celebrate_event",
+)
+HERO = (
+    "wear", "wear_design", "clear_design", "decorate", "set_light",
+    "start_activity", "finish_activity", "cancel_activity", "walk", "eat_meal",
+    "set_rest", "buy_display", "sell_pocket", "tend", "cast_line",
+    "place_partner_cabin", "craft_diy", "store_item", "manage_pocket", "claim_mail",
+    "preview_renovation", "propose_renovation", "contribute_renovation",
+)
+MANAGER = (
+    "order_display", "arrange_display", "walk", "fish", "water_flower",
+    "water_crop", "shake_tree", "place_item", "gift_player",
+)
 STRING = {"type": "string", "minLength": 1}
+RESIDENT_ENUM = {"type": "string", "enum": ["clover", "starter_uchi"]}
 
 
 def tool(name, description, properties=None, required=()):
@@ -26,31 +38,57 @@ def tool(name, description, properties=None, required=()):
     }}
 
 
-def tools_for(cid):
-    verbs = ("edit_document", "talk") + (HERO if cid == "clover" else MANAGER)
-    description = ("start_activity {kind: read/sit/rest/sleep/view/stroll/shop/decorate, uid?: 家具编号, room?: main家具厅/left服装间/right工具种子间, action_id?: 替换活动或换房时传当前编号}。买完直接传当前 action_id 和 kind:decorate，角色会自己出店回家。"
-                   "finish_activity 自然收尾，cancel_activity 立即停止，均需 {action_id}。"
-                   "walk 用 {destination: shore/fishing_spot/manager/home/shop/plaza/dock}、{pid} 或 {cx,cz}。"
-                   "找不到鱼影时先到岸边。步行和 cast_line {cx,cz} 返回 action_id，用 wait_action 等结果。摘果、农务、拾取用 tend {pid}。取木和采矿先 walk {pid}，到达后 tend {pid,task}，task 取 targets 的 chop_tree 或 hit_rock。每次敲一下，产物自动入包，tool_ready 为假时先去右间买简陋斧头。eat_meal / sell_pocket {slot,item} 传观察原值，"
-                   "指定床用 start_activity {kind:rest/sleep,room,uid}，到床后路线完成，set_rest {mode:awake} 起身。原地 set_rest {mode:sleep/rest/awake}，家中开关灯 set_light {room,uid,on:布尔值}，在对应房间 buy_display {item_id,stock_id}，出售在家具厅。"
-                   "wear {slot,item} 穿上背包衣物，或 {part,garment_id,dye} 换上 wardrobe 中的衣物，空编号脱下。"
-                   "start_activity {kind:decorate,room} 回家，等到 decorate 后按 layout 布置。decorate {room,kind:place,source:pocket/storage,slot,item,x2,z2,rot}，"
-                   "move 改传 uid 和坐标角度，stow 只需 room,kind,uid。角度用 0/90/180/270。"
-                   "住宅改建：preview_renovation {blueprint?,style_family?,locks?,seed?,count?,preferred_origin?} 只读预览报价与冲突（不动资金）；"
-                   "propose_renovation {blueprint,title,note?,draft_id?,preferred_origin?} 提交或修改免费改建草案交玩家审核；"
-                   "contribute_renovation {bells?,item_id?,qty?} 仅在玩家已立项筹备期自愿投入资金或未锁定材料。"
-                   if cid == "clover" else
-                   "order_display {item_id,quantity}，arrange_display {department,slot,expected_uid,stock_id}。")
-    result = [
-        tool("observe", "连接角色并观察当前生活。首次观察含离开期间的经历。已有活动可直接接续。"),
-        tool("look", "按需看一眼角色周围的游戏画面。返回 PNG 和人物、家具编号的像素位置，原点在左上。"),
-        tool("shop", "查看真实库存、价格、在途商品和管理者可用的陈列位置。"),
-        tool("act", description + "当 can_talk 为真，talk {text} 和身边的另一位常住角色说话，最多100字。通过 observe.conversation 看回复，reply_emote 是符号，reply 是管理者的服务台词。edit_document {text,revision} 更新自己的角色文档。重试同一请求沿用 request_id。",
-             {"verb": {"type": "string", "enum": list(verbs)}, "args": {"type": "object"},
-              "request_id": STRING}, ("verb", "args")),
-        tool("release", "释放控制权。由本地生活继续当前活动。"),
-    ]
+def _verbs_for(cid: str) -> tuple[str, ...]:
+    if cid == "both":
+        seen = []
+        for v in SHARED_VERBS + HERO + MANAGER:
+            if v not in seen:
+                seen.append(v)
+        return tuple(seen)
+    return SHARED_VERBS + (HERO if cid == "clover" else MANAGER)
+
+
+def tools_for(cid: str):
+    verbs = _verbs_for(cid)
+    opt_res = {"resident": RESIDENT_ENUM} if cid == "both" else {}
+    hero_desc = (
+        "start_activity {kind: read/sit/rest/sleep/view/stroll/shop/decorate, uid?: 家具编号, room?: main前厅收银台/left家具厅/clothes服装间/right工具种子间/upstairs搭档二楼, action_id?: 替换活动或换房时传当前编号}。买完直接传当前 action_id 和 kind:decorate，角色会自己出店回家。"
+        "finish_activity 自然收尾，cancel_activity 立即停止，均需 {action_id}。"
+        "walk 用 {destination: shore/fishing_spot/manager/home/shop/partner_cabin/plaza/dock}、{pid} 或 {cx,cz}。"
+        "若 cabin_pending 为真，用 place_partner_cabin {prefer_plaza?:true, cx?, cz?} 安放搭档小屋。"
+        "找不到鱼影时先到岸边。步行和 cast_line {cx,cz} 返回 action_id，用 wait_action 等结果。摘果、农务、拾取用 tend {pid}。取木和采矿先 walk {pid}，到达后 tend {pid,task}，task 取 targets 的 chop_tree 或 hit_rock。"
+        "eat_meal / sell_pocket {slot,item} 传观察原值（跳过 locked 或变质食物）；manage_pocket {op:lock/unlock/split/move/sort, slot?, to_slot?, qty?} 管理口袋；"
+        "在家中可用 store_item {mode:deposit/withdraw/fridge_deposit/fridge_withdraw, slot, qty?} 存取家庭仓库或冰箱；工作台/炉灶旁可用 craft_diy {recipe_id, qty?} 制作与下厨；claim_mail {mail_id?} 领取信箱包裹。"
+        "wear {slot,item} 穿上背包衣物，或 {part,garment_id,dye} 换装；wear_design {design_id,garment_id?,slot?} / clear_design {slot} 穿脱自制图案。"
+        "decorate {room,kind:place,source:pocket/storage,slot,item,x2,z2,rot}，move 改传 uid 和坐标角度，stow 只需 room,kind,uid。"
+        "住宅改建：preview_renovation 只读预览报价；propose_renovation 提交草案；contribute_renovation {bells?/coins?,item_id?,qty?} 筹备期投入。"
+    )
+    mgr_desc = (
+        "order_display {item_id,quantity} 预订次日晨船补货，arrange_display {department,slot,expected_uid,stock_id} 调整店内陈列；"
+        "户外生活：walk {cx,cz} 可达格步行，fish {} 垂钓，water_flower / water_crop {cx?,cz?} 浇花浇菜，shake_tree {cx?,cz?} 摇树（每棵每日上限3次），"
+        "place_item {item_id,cx,cz} 在户外空地摆放家具，gift_player {item_id,note?} 送礼给主角。"
+    )
+    shared_desc = (
+        "create_ugc_item {name,place,fp,tags,blueprint,dry_run?} 程序化创造 3D 家具（每日配额3件）；"
+        "react {reaction} 气泡表情，post_letter {body,title?} 投递信件，celebrate_event {style?} 节庆欢呼；"
+        "当 can_talk 为真，talk {text} 和身边的另一位常住角色当面说话（最多100字）；edit_document {text,revision} 更新自己的角色文档。重试同一请求沿用 request_id。"
+    )
     if cid == "clover":
+        description = hero_desc + shared_desc
+    elif cid == "starter_uchi":
+        description = mgr_desc + shared_desc
+    else:
+        description = "【主角 clover】" + hero_desc + "【搭档 starter_uchi】" + mgr_desc + shared_desc
+    result = [
+        tool("observe", "连接角色并观察当前生活。首次观察含离开期间的经历。已有活动可直接接续。", dict(opt_res)),
+        tool("look", "按需看一眼角色周围的游戏画面。返回 PNG 和人物、家具编号的像素位置，原点在左上。", dict(opt_res)),
+        tool("shop", "查看真实库存、价格、在途商品和管理者可用的陈列位置。", dict(opt_res)),
+        tool("act", description,
+             {"verb": {"type": "string", "enum": list(verbs)}, "args": {"type": "object"},
+              "request_id": STRING, **opt_res}, ("verb", "args")),
+        tool("release", "释放控制权。由本地生活继续当前活动。", dict(opt_res)),
+    ]
+    if cid in ("clover", "both"):
         result.append(tool("try_on", "在服装间按 offers 试穿，返回三视图，不消费。",
                            {"item_id": STRING, "stock_id": STRING}, ("item_id", "stock_id")))
         result.append(tool("wait_action", "等到活动结束或进入指定阶段。超时返回当前进度，活动继续。",
@@ -64,44 +102,60 @@ def error(reason, **extra):
     return {"ok": False, "reason": reason, **extra}
 
 
-class Resident:
-    def __init__(self):
-        self.cid = os.environ.get("MAIVALLEY_RESIDENT", "clover")
-        if self.cid not in ("clover", "starter_uchi"):
-            raise SystemExit("MAIVALLEY_RESIDENT must be clover or starter_uchi")
-        self.tools = tools_for(self.cid)
+def _resolve_token_for(cid: str, single_mode: bool) -> str:
+    upper = cid.upper()
+    role_file = os.environ.get(f"MAIVALLEY_TOKEN_FILE_{upper}")
+    if role_file:
+        p = Path(role_file).expanduser()
+        if p.is_file():
+            return p.read_text(encoding="utf-8").strip()
+    role_tok = os.environ.get(f"MAIVALLEY_TOKEN_{upper}", "").strip()
+    if role_tok:
+        return role_tok
+    if single_mode:
+        path = os.environ.get("MAIVALLEY_TOKEN_FILE")
+        if path:
+            return Path(path).expanduser().read_text(encoding="utf-8").strip()
+        return os.environ.get("MAIVALLEY_TOKEN", "").strip()
+    default_f = Path.home() / ".config" / "maivalley" / f"{cid}.token"
+    if default_f.is_file():
+        return default_f.read_text(encoding="utf-8").strip()
+    return ""
+
+
+class _SingleSlot:
+    def __init__(self, cid: str, single_mode: bool):
+        self.cid = cid
+        self.single_mode = single_mode
         self.lock = threading.RLock()
-        self.client = None
+        self.client: MaiValleyResidentClient | None = None
         self.recap = None
-        self.stop = threading.Event()
-        self.worker = threading.Thread(target=self.heartbeat, daemon=True)
-        self.worker.start()
 
     def disconnect(self):
         if self.client:
             self.client.close()
             self.client = None
 
-    def heartbeat(self):
-        while not self.stop.wait(3):
-            with self.lock:
-                if self.client:
-                    try:
-                        if not self.client.heartbeat().get("ok"):
-                            self.disconnect()
-                        else:
-                            self.client.pending_notifications.clear()
-                    except (OSError, MaiValleyResidentError, ValueError):
+    def heartbeat_once(self):
+        with self.lock:
+            if self.client:
+                try:
+                    if not self.client.heartbeat(lease_ttl_ms=LEASE_TTL_MS).get("ok"):
                         self.disconnect()
+                    else:
+                        self.client.pending_notifications.clear()
+                except (OSError, MaiValleyResidentError, ValueError):
+                    self.disconnect()
 
     def connect(self):
-        path = os.environ.get("MAIVALLEY_TOKEN_FILE")
-        token = Path(path).expanduser().read_text().strip() if path else os.environ.get("MAIVALLEY_TOKEN", "").strip()
+        token = _resolve_token_for(self.cid, self.single_mode)
         if not token:
-            return error("missing_token")
-        client = MaiValleyResidentClient(port=int(os.environ.get("MAIVALLEY_PORT", "19780")), timeout=4)
+            return error("missing_token", char_id=self.cid)
+        raw_port = os.environ.get("MAIVALLEY_PORT", "").strip()
+        port = int(raw_port) if raw_port.isdigit() else MaiValleyResidentClient.discover_local_port(19780)
+        client = MaiValleyResidentClient(port=port, timeout=6)
         try:
-            auth = client.authenticate(token, char_id=self.cid, lease_ttl_ms=12000)
+            auth = client.authenticate(token, char_id=self.cid, lease_ttl_ms=LEASE_TTL_MS)
             if not auth.get("ok"):
                 return error(auth.get("reason", "authentication_failed"))
             if client.char_id != self.cid:
@@ -122,7 +176,8 @@ class Resident:
             finally:
                 self.disconnect()
 
-    def read(self, name):
+    def read(self, name: str):
+        assert self.client is not None
         if name == "look":
             return self.client.look()
         obs = self.client.observe()
@@ -132,8 +187,14 @@ class Resident:
         if name == "shop":
             return {"ok": True, **{k: world[k] for k in ("displays", "prices", "inbound", "shop", "names", "sales_rooms") if k in world}}
         view = {"ok": True, "char_id": self.cid, **world["scene"]}
-        for key in ("name", "role", "region", "document", "wallet", "targets", "fishing_spots", "fishing_state", "renovation"):
-            if key in world:
+        for key in (
+            "name", "role", "region", "cabin_pending", "tent_pending", "in_cabin", "cell",
+            "inventory", "ugc_remaining_today", "ugc_crafted", "known_recipes",
+            "cooking_unlocked", "mailbox", "unwatered_flowers_count", "unwatered_crops_count",
+            "nearest_unwatered_flora", "document", "wallet", "targets", "fishing_spots",
+            "fishing_state", "renovation",
+        ):
+            if key in world and key not in view:
                 view[key] = world[key]
         if self.recap is not None:
             view["recap"] = self.recap
@@ -141,7 +202,7 @@ class Resident:
         view["recent"] = [{k: f[k] for k in ("id", "stamp", "kind", "summary")} for f in world["journal"][:5]]
         return view
 
-    def call(self, name, args):
+    def call(self, name: str, args: dict):
         if name == "release":
             return self.release()
         request = args.get("request_id") or uuid.uuid4().hex
@@ -154,13 +215,14 @@ class Resident:
                         failure = self.connect()
                         if failure:
                             return failure
+                    assert self.client is not None
                     if name == "act":
                         sent = True
                         return self.client.action_submit(args["verb"], args["args"], request_id=request)
                     if name == "wait_action":
                         return self.client.activity()
                     if name == "try_on":
-                        return self.client.try_on(**args)
+                        return self.client.try_on(args["item_id"], args["stock_id"])
                     return self.read(name)
                 except MaiValleyResidentError as exc:
                     self.disconnect()
@@ -173,7 +235,43 @@ class Resident:
                     if attempt:
                         return error("check_game_port_and_token_file")
 
-    def wait(self, args, cancel, result, session):
+
+class Resident:
+    def __init__(self):
+        self.mode = os.environ.get("MAIVALLEY_RESIDENT", "clover").strip().lower()
+        if self.mode not in ("clover", "starter_uchi", "both"):
+            raise SystemExit("MAIVALLEY_RESIDENT must be clover, starter_uchi, or both")
+        self.tools = tools_for(self.mode)
+        cids = ("clover", "starter_uchi") if self.mode == "both" else (self.mode,)
+        self.slots = {c: _SingleSlot(c, self.mode != "both") for c in cids}
+        self.stop = threading.Event()
+        self.worker = threading.Thread(target=self.heartbeat, daemon=True)
+        self.worker.start()
+
+    def slot_for(self, args: dict) -> _SingleSlot:
+        if self.mode != "both":
+            return self.slots[self.mode]
+        target = args.get("resident", "clover")
+        return self.slots[target if target in self.slots else "clover"]
+
+    def heartbeat(self):
+        while not self.stop.wait(4):
+            for sl in self.slots.values():
+                sl.heartbeat_once()
+
+    def release_all(self):
+        out = {}
+        for cid, sl in self.slots.items():
+            out[cid] = sl.release()
+        return out[self.mode] if self.mode != "both" else {"ok": True, "released": out}
+
+    def call(self, name: str, args: dict):
+        if name == "release" and self.mode == "both" and "resident" not in args:
+            return self.release_all()
+        sl = self.slot_for(args)
+        return sl.call(name, args)
+
+    def wait(self, args: dict, cancel: threading.Event, result: dict, session, sl: _SingleSlot):
         deadline = time.monotonic() + args.get("seconds", 15)
         while result.get("ok"):
             state = result.get("isle_activity", {})
@@ -188,10 +286,10 @@ class Resident:
                         and activity.get("phase") != args.get("phase")}
             if cancel.wait(min(left, 0.5)):
                 return error("cancelled")
-            with self.lock:
-                if session is not self.client:
+            with sl.lock:
+                if session is not sl.client:
                     return error("session_ended")
-                result = self.call("wait_action", args)
+                result = sl.call("wait_action", args)
         return result
 
 
@@ -225,9 +323,9 @@ def main():
             content.append({"type": "image", "mimeType": "image/png", "data": png})
         send(rid, result={"content": content, "isError": not result["ok"]})
 
-    def wait_action(rid, args, cancel, initial, session):
+    def wait_action(rid, args, cancel, initial, session, sl):
         try:
-            result = resident.wait(args, cancel, initial, session)
+            result = resident.wait(args, cancel, initial, session, sl)
         finally:
             waits.pop(rid, None)
         if not cancel.is_set():
@@ -258,7 +356,7 @@ def main():
             elif method == "initialize":
                 version = params.get("protocolVersion")
                 send(rid, result={"protocolVersion": version if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25") else "2025-11-25",
-                                  "capabilities": {"tools": {}}, "serverInfo": {"name": "maivalley", "version": "1.3.0"}})
+                                  "capabilities": {"tools": {}}, "serverInfo": {"name": "maivalley", "version": "1.4.0"}})
             elif method == "ping":
                 send(rid, result={})
             elif method == "tools/list":
@@ -271,13 +369,14 @@ def main():
                     if waits:
                         answer(rid, error("wait_in_progress"))
                         continue
+                    sl = resident.slots["clover"]
                     # Acquire in input order so a pending wait cannot reclaim a released lease.
-                    with resident.lock:
-                        initial = resident.call(name, args)
-                        session = resident.client
+                    with sl.lock:
+                        initial = sl.call(name, args)
+                        session = sl.client
                     waits[rid] = threading.Event()
-                    params = (rid, args, waits[rid], initial, session)
-                    threading.Thread(target=wait_action, args=params, daemon=True).start()
+                    t_args = (rid, args, waits[rid], initial, session, sl)
+                    threading.Thread(target=wait_action, args=t_args, daemon=True).start()
                 else:
                     answer(rid, resident.call(name, args))
             else:
@@ -286,7 +385,7 @@ def main():
         resident.stop.set()
         for cancel in list(waits.values()):
             cancel.set()
-        resident.release()
+        resident.release_all()
         resident.worker.join()
 
 

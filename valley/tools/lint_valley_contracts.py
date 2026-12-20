@@ -1371,6 +1371,7 @@ def check_m4_catalog_capability_rpc_sdk_parity(valley_root: Path) -> List[str]:
     rgw_base_p = godot_dir / "scripts/valley_resident_gateway.gd"
     rgw_isle_p = godot_dir / "scripts/isle/agents/isle_resident_gateway.gd"
     rsdk_p = valley_root / "tools/mai_valley_resident_sdk.py"
+    rmcp_p = valley_root / "tools/mai_valley_mcp.py"
     ugc_val_p = godot_dir / "scripts/isle/agents/isle_ugc_validator.gd"
     ugc_decl_p = valley_root / "godot" / "scripts" / "ugc_declarative_v2.gd"
     for req_label, req_p in (
@@ -1406,6 +1407,33 @@ def check_m4_catalog_capability_rpc_sdk_parity(valley_root: Path) -> List[str]:
         missing_isle = sorted(isle_verbs - sdk_verbs)
         if missing_isle:
             errors.append(f"M4b resident_verb_parity: ISLE_VERBS missing typed SDK helpers {missing_isle}")
+        # Verify MaiValleyResidentClient.ALL_METHODS matches every RPC literal passed to self.call("...")
+        m_all_m = re.search(r"ALL_METHODS\s*(?::[^=]+)?=\s*\((.*?)\)", rsdk_txt, re.S)
+        declared_rpc_methods = set(re.findall(r'"([a-z0-9_.]+)"', m_all_m.group(1))) if m_all_m else set()
+        called_rpc_methods = set(re.findall(r'self\.call\(\s*"([a-z0-9_.]+)"', rsdk_txt))
+        if declared_rpc_methods != called_rpc_methods:
+            errors.append(
+                f"M4b resident_verb_parity: MaiValleyResidentClient.ALL_METHODS mismatch "
+                f"(missing={sorted(called_rpc_methods - declared_rpc_methods)}, "
+                f"unused={sorted(declared_rpc_methods - called_rpc_methods)})"
+            )
+        # Verify mai_valley_mcp.py exposes 100% of live manager_only ISLE_VERBS (excluding legacy ACNH-only donate_project)
+        if not rmcp_p.is_file():
+            errors.append("M4b resident_verb_parity: required contract file missing (mai_valley_mcp.py)")
+        else:
+            rmcp_txt = rmcp_p.read_text(encoding="utf-8")
+            mcp_verbs: Set[str] = set()
+            for tup_name in ("SHARED_VERBS", "HERO", "MANAGER"):
+                m_tup = re.search(rf"^{tup_name}\s*=\s*\((.*?)\)", rmcp_txt, re.M | re.S)
+                if m_tup:
+                    mcp_verbs |= set(re.findall(r'"([a-z0-9_]+)"', m_tup.group(1)))
+            unknown_mcp = sorted(mcp_verbs - server_verbs)
+            if unknown_mcp:
+                errors.append(f"M4b resident_verb_parity: mai_valley_mcp.py exposes unknown server verbs {unknown_mcp}")
+            mcp_legacy_only = {"donate_project"}
+            missing_mcp = sorted((isle_verbs - mcp_legacy_only) - mcp_verbs)
+            if missing_mcp:
+                errors.append(f"M4b resident_verb_parity: mai_valley_mcp.py missing live ISLE_VERBS {missing_mcp}")
         # Verify every declared ISLE_VERB has an actual `match verb:` dispatch arm at exact arm indentation!
         m_exec = re.search(r"func\s+_execute_resident_verb\b.*?(?=\nfunc\s+|\Z)", rgw_isle_txt, re.S)
         if not m_exec:

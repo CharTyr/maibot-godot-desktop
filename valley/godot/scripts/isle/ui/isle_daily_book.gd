@@ -6,11 +6,17 @@ const Key = preload("res://scripts/isle/ui/isle_millennium_button.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 const ICONS := {
-	"water": "water", "harvest": "leaf", "fish": "fish", "sell": "coin", "buy": "bag",
+	"water": "water", "water_flower": "water", "water_crop": "water",
+	"harvest": "leaf", "fish": "fish", "sell": "coin", "buy": "bag",
 	"order": "package", "eat": "apple", "gift": "gift", "rest": "tea", "sleep": "moon",
-	"awake": "sun", "craft": "hammer", "cooking": "cooking_pot", "manage": "shop", "store": "bag",
-	"plant": "leaf", "read": "book", "sit": "sofa", "stroll": "leaf", "view": "sun", "shop": "shop",
+	"awake": "sun", "craft": "hammer", "ugc_create": "hammer", "cooking": "cooking_pot",
+	"manage": "shop", "partner_cabin": "shop", "store": "bag", "mail": "package",
+	"plant": "leaf", "read": "book", "sit": "sofa", "place_item": "sofa",
+	"wear_design": "sparkle", "renovation_draft": "hammer", "renovation_contribute": "coin",
+	"stroll": "leaf", "view": "sun", "shop": "shop",
 }
+const SCOPE_MODES: Array[String] = ["clover", "starter_uchi", "all"]
+const SCOPE_LABELS := {"clover": "主角", "starter_uchi": "搭档", "all": "全部"}
 const MODE_META := {
 	"awake": {"label": "醒着", "bg": Color("#EDF6EE"), "bd": Color("#88C499"), "fg": Color("#26754B"), "led": Color("#4FD07A"), "hi": Color("#D8FFE4")},
 	"rest": {"label": "休息中", "bg": Color("#FAF3DF"), "bd": Color("#DFB553"), "fg": Color("#7A591E"), "led": Color("#E6B84C"), "hi": Color("#FFF7CC")},
@@ -20,8 +26,10 @@ const MODE_META := {
 var close := Key.new("close", "合上", "normal", Vector2(28, 26), true)
 var prev := Key.new("chevron_left", "上一页", "normal", Vector2(28, 26), true)
 var next := Key.new("chevron_right", "下一页", "normal", Vector2(28, 26), true)
+var scope_btn := Key.new("users", "切换手帐对象", "normal", Vector2(74, 28), false, "主角")
 var nap := Key.new("tea", "休息", "mint", Vector2(82, 28), false, "休息")
 var sleep := Key.new("moon", "睡觉", "normal", Vector2(82, 28), false, "睡觉")
+var scope_idx: int = 0
 var kernel: Node
 var card: Rect2
 var page := 0
@@ -40,7 +48,7 @@ var _page_lcd_rect: Rect2 = Rect2()
 
 func _init() -> void:
 	hide()
-	for button in [close, prev, next, nap, sleep]:
+	for button in [close, prev, next, scope_btn, nap, sleep]:
 		add_child(button)
 
 
@@ -51,6 +59,7 @@ func _ready() -> void:
 	close.pressed.connect(_request_close)
 	prev.pressed.connect(func() -> void: _turn(-1))
 	next.pressed.connect(func() -> void: _turn(1))
+	scope_btn.pressed.connect(_cycle_scope)
 	nap.pressed.connect(func() -> void:
 		if kernel == null or kernel.villagers == null or kernel.villagers.life == null:
 			return
@@ -92,11 +101,23 @@ func _process(_delta: float) -> void:
 			_refresh()
 
 
+func _current_scope() -> String:
+	return SCOPE_MODES[posmod(scope_idx, SCOPE_MODES.size())]
+
+
+func _cycle_scope() -> void:
+	scope_idx = posmod(scope_idx + 1, SCOPE_MODES.size())
+	page = 0
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	_refresh()
+
+
 func _refresh() -> void:
 	if kernel == null or kernel.villagers == null or kernel.villagers.life == null:
 		return
 	last_serial = kernel.villagers.life.serial
-	records = kernel.villagers.life.recent("clover")
+	var sc := _current_scope()
+	records = kernel.villagers.life.recent("" if sc == "all" else sc)
 	cached = kernel.villagers.life.body()
 	_layout()
 
@@ -151,8 +172,15 @@ func _layout() -> void:
 	prev.disabled = page <= 0
 	next.disabled = (page + 1) * per_page >= records.size()
 
+	var sc_now := _current_scope()
+	var sc_w := 74.0 if is_desk else 68.0
+	scope_btn.set_key_size(Vector2(sc_w, footer_h))
+	scope_btn.position = Vector2(roundf(next.position.x + nav_w + 6.0), footer_y)
+	scope_btn.display_label = String(SCOPE_LABELS.get(sc_now, "主角"))
+	scope_btn.queue_redraw()
+
 	var cur_mode := String(cached.get("mode", "awake"))
-	var act_w := 82.0 if is_desk else 76.0
+	var act_w := 82.0 if is_desk else 74.0
 	sleep.visible = cur_mode == "awake"
 	sleep.set_key_size(Vector2(act_w, footer_h))
 	nap.set_key_size(Vector2(act_w, footer_h))
@@ -225,8 +253,14 @@ func _draw() -> void:
 	if b_ic != null:
 		draw_texture(b_ic, Vector2(hx, roundf(y_mid - 6.0)))
 		hx += 17.0
-	var pname: String = String(kernel.onboarding.player_name) if (kernel != null and kernel.onboarding != null) else "主角"
-	var title := "%s的生活手帐" % pname
+	var pname: String = String(kernel.onboarding.player_name).strip_edges() if (kernel != null and kernel.onboarding != null) else ""
+	if pname.is_empty():
+		pname = "主角"
+	var partner_nm: String = String(kernel.db.get_npc_name("starter_uchi")).strip_edges() if (kernel != null and kernel.get("db") != null) else ""
+	if partner_nm.is_empty():
+		partner_nm = "搭档"
+	var sc_draw := _current_scope()
+	var title := "%s的生活手帐" % pname if sc_draw == "clover" else ("%s的生活手帐" % partner_nm if sc_draw == "starter_uchi" else "双人生活手帐")
 	var title_w := maxf(48.0, st_r.position.x - hx - 8.0)
 	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(card.position.y, _header_h, 12)), M.fit_text_px(title, title_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 
@@ -288,7 +322,14 @@ func _draw() -> void:
 				draw_texture(e_ic, Vector2(ic_x, roundf(ry + (_row_h - 12.0) * 0.5)))
 			var sum_x := ic_x + 18.0
 			var sum_w := _paper_rect.end.x - sum_x - row_pad
-			M.draw_text(self, f, Vector2(sum_x, base_y), M.fit_text_px(String(e.get("summary", "")), sum_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+			var sum_txt := String(e.get("summary", ""))
+			if sc_draw == "all":
+				var parts: Array = e.get("participants", []) as Array if e.get("participants") is Array else []
+				if "starter_uchi" in parts and not ("clover" in parts):
+					sum_txt = "%s · %s" % [partner_nm, sum_txt]
+				elif "clover" in parts and not ("starter_uchi" in parts):
+					sum_txt = "%s · %s" % [pname, sum_txt]
+			M.draw_text(self, f, Vector2(sum_x, base_y), M.fit_text_px(sum_txt, sum_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	# Unified Recessed LCD Page Indicator between Prev & Next keycaps
 	var pages := maxi(1, ceili(float(records.size()) / float(maxi(1, per_page))))

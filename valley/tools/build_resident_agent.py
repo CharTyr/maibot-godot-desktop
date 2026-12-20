@@ -8,7 +8,7 @@ TOOLS = Path(__file__).resolve().parent
 def build(output: Path) -> Path:
     output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(output, "w") as archive:
-        for name in ("mai_valley_mcp.py", "mai_valley_resident_sdk.py",
+        for name in ("mai_valley_mcp.py", "mai_valley_resident_sdk.py", "mai_valley_ws_relay.py",
                      "resident_agent/README.md", "resident_agent/mcp.example.json"):
             source = TOOLS / name
             info = ZipInfo("MaiValley-Agent/" + source.name)

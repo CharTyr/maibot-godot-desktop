@@ -166,3 +166,24 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 ### 3. 全量门禁与无损回归验收结果
 - `python3 valley/tools/lint_valley_contracts.py --with-godot`：**`7/7 PASS`（`M1–M7 errors=0`）**。
 - 9 套无头功能与视觉契约回归测试集（`isle_household_check` `167/167`、`isle_house_renovation_check` `95/95`、`isle_save_system_check` `65/65`、`isle_voxel_wardrobe_check` `44/44`、`isle_resident_edges_check` `94/94`、`isle_m1_arrival_check` `133/133`、`isle_m9_heritage_polish_check` `247/247`、`nature_check` `127/127`、`isle_collision_overlap_check` `20/20`）：合计 **`992/992` 断言 100% 通过，`0` 失败**。
+
+## 十一、Agent 接入全栈审计与三批 18 项架构升级闭环（2026-12-20）
+
+围绕「屏幕外的陪伴者」双角色身份隔离网关（`IsleResidentGateway` 端口 `19780` + 跨平台 `WebSocketPeer` 桥接），完成了传输安全、存档持久化、空间物理寻路、对称玩法动词、上下文瘦身与多角色工具链的三批 18 项全量修复：
+
+### 1. 第一批（P0）：凭证落盘、长稳租约、物理避障与规则守卫
+- **设置面板令牌原子持久化与只读保护（`isle_settings_modal.gd` / `isle_ui_root.gd` / `isle_kernel.gd`）**：将 `gateway_token_issued` 与 `gateway_token_revoked` 信号接入 `IsleSession.commit_op("player", "gateway_credential_change", ...)`，使 UI 签发或吊销的 SHA-256 凭证哈希与 `credential_gen` 即时落盘并在重启后无缝生效；备份恢复只读模式下显式拦截并返回「只读保护」反馈。
+- **60s 租约窗口、30s 离场宽限与白昼值守自动迎客（`valley_resident_gateway.gd` / `isle_villager_autonomy.gd` / `isle_agent_navigation.gd`）**：默认租约从 `15s`（MCP `12s`）提升至 **`60s`**（上限 `180s`），消除大模型推理或视觉编码期间的误断租；搭档租约释放后享有 `30s` 户外驻留宽限期；白昼（`08:00–20:00`）搭档在小屋值守（`in_cabin`）时，主角执行 `walk(destination="manager")` 会自动唤出搭档至门廊会面并保持说话距离。
+- **湖区船屋与广场搭档小屋 2D/3D 碰撞对齐（`isle_tile_map.gd` / `isle_tile_nav.gd` / `isle_world_props.gd` / `isle_hero_life.gd`）**：同步门楼西侧长椅格 `(dock.x - 2, dock.y)` 至 `IsleTileMap` 与 `IsleTileNav` 位图，移除门前平铺石阶（`stone_steps_2m`）误挂载的高墙碰撞体并微调双人模式广场篝火偏移，彻底消除 `verify_isle_agent.py` 在码头与广场小屋门前的 `path_stopped`。
+- **搭档户外动词规则与手帐记事闭环（`isle_resident_gateway.gd`）**：搭档 `shake_tree` 严格执行每棵树每日 `3` 次上限（`tree_shake_exhausted`），`place_item` 新增门廊阻挡保护（`blocks_doorway`），`walk` 接入 `IsleTileNav` 可达性校验，所有户外劳动与赠礼自动写入 `IsleDailyLife` 事实手帐。
+- **首日 `cabin_pending` 暴露与 `place_partner_cabin` 动词**：在 `observe` 中暴露 `cabin_pending` / `tent_pending`，新增 `place_partner_cabin` 动词与五房间小屋导航契约。
+
+### 2. 第二批（P1）：主客对称创造、完整玩法动词、非阻塞发送队列与 M4b 门禁升级
+- **双角色能力对称与核心玩法动词补齐（`isle_resident_gateway.gd` / `mai_valley_resident_sdk.py` / `mai_valley_mcp.py`）**：为主角（`clover`）解锁 `create_ugc_item`（S0–S7 程序化 3D 家具直入背包或家庭仓库），并新增 `place_partner_cabin`、`wear_design`、`clear_design`、`craft_diy`（支持广场永久露天工作台与室内工作台/炉灶距离校验）、`store_item`（家庭仓库与冰箱存取）、`manage_pocket`（锁定/解锁/拆分/移位/整理）与 `claim_mail`；为搭档在 MCP 中完整开放 `walk`、`fish`、`water_flower`、`water_crop`、`shake_tree`、`place_item`、`gift_player` 与 `create_ugc_item`。
+- **搭档空间地图与变质食物安全过滤（`isle_agent_scene.gd` / `isle_agent_vision.gd`）**：为搭档 `observe.scene` 补齐 `13×13` 局部地形与地标 `map`（严格保留主角背包与住宅隐私边界）；在主角背包动作中过滤 `spoiled_food` 与新鲜度耗尽食品并显式标注 `locked` 与 `freshness_s`。
+- **非阻塞 TCP 发送缓冲与诚实设置状态（`valley_resident_gateway.gd` / `isle_settings_modal.gd`）**：用每连接 `out_buf` + `put_partial_data()` 替代阻塞式 `put_data()`；设置界面区分 Web 桥接、剪贴板受限本地落盘（`已存本地目录`）与 `--no-resident-gateway` 状态。
+- **M4b 机械契约门禁升级（`lint_valley_contracts.py`）**：新增 `MaiValleyResidentClient.ALL_METHODS`（含 `self.look` 共 15 方法）与 `mai_valley_mcp.py` 动词覆盖率静态强制校验。
+
+### 3. 第三批（P2）：跨平台 WebSocket 多路复用桥接、上下文瘦身与双人生活手帐
+- **全平台 `WebSocketPeer` 外连桥接与 `mai_valley_ws_relay.py`（桌面 / WebGL 2 浏览器 / 手机浏览器 / MaiBot 通用）**：`ValleyResidentGateway` 原生内置 `WebSocketPeer` 客户端（支持 `--resident-ws=ws://...`、`MAI_VALLEY_RESIDENT_WS` 或 `audio_settings.json` 配置及断线自动重连），配套零第三方依赖的 RFC 6455 多路复用桥接器 `valley/tools/mai_valley_ws_relay.py`，单条游戏 WebSocket 连接可并发承载主角与搭档多个本地/远程 TCP SDK 及 `MAIVALLEY_RESIDENT=both` 单进程双角色 MCP 会话。
+- **双人模式上下文瘦身与双视角「生活手帐」（`isle_resident_gateway.gd` / `isle_daily_book.gd`）**：在 `manager_only` 下裁剪全部 11 个旧版动森专属观测字段，兼容 `bells`/`coins`/`funds` 参数别名，写入 `resident_gateway_port.json` 支持自动端口发现；游戏内 `IsleDailyBook` 新增「`主角` / `搭档` / `全部`」千禧实体键帽切换，玩家可随时翻阅两人的完整日常记事。

@@ -98,8 +98,12 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 		scene.furniture.sort_custom(func(a, b): return a.distance_m < b.distance_m)
 	elif self_actor != null:
 		var cell: Vector2i = k.tile_map.world_to_cell(self_actor.position.x, self_actor.position.z)
+		if not hero and k.autonomy != null and k.autonomy.is_partner_in_cabin(cid):
+			var porch_c: Vector2i = k.autonomy.resolve_cabin_porch_cell(k.villagers, k.tile_map, k.tile_nav, cid)
+			if porch_c.x >= 0:
+				cell = porch_c
 		scene.cell = [cell.x, cell.y]
-		if hero and not k.mystery_tour.is_active:
+		if not k.mystery_tour.is_active:
 			scene.map = Navigation.describe(k, cell)
 		if not inside and k.world_props != null:
 			for other in k.world_props._npc_actors.keys() + ["clover"]:
@@ -110,9 +114,23 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 				if distance <= VIEW_HEIGHT * 1.6:
 					scene.people.append({"char_id": other, "name": k.onboarding.player_name if other == "clover" else k.db.get_npc_name(other), "distance_m": snappedf(distance, 0.1)})
 	if not hero:
+		scene.in_cabin = k.autonomy != null and k.autonomy.is_partner_in_cabin(cid)
+		scene.cabin_pending = bool(k.villagers.get("cabin_pending"))
+		if scene.in_cabin:
+			scene.site = k.Cabin.SITE
 		scene.activity = k.autonomy.get_activity_label(cid) if k.autonomy.plans.has(cid) else ""
 		return scene
-	scene.wardrobe = {"equipped": k.closet.equipped.duplicate(), "dyes": k.closet.equipped_variant.duplicate(), "owned": []}
+	var design_summaries := []
+	if k.get("designs") != null:
+		for ds in k.designs.slots:
+			design_summaries.append({"id": String(ds.get("id", "")), "name": String(ds.get("name", "")), "kind": String(ds.get("kind", "s16"))})
+	scene.wardrobe = {
+		"equipped": k.closet.equipped.duplicate(),
+		"dyes": k.closet.equipped_variant.duplicate(),
+		"worn_design": k.closet.worn_design.duplicate(),
+		"designs": design_summaries,
+		"owned": [],
+	}
 	for id in k.closet.owned:
 		scene.wardrobe.owned.append({"garment_id": id, "part": Living.Closet.slot_for_garment(id), "dyes": k.closet.owned[id].duplicate(),
 			"name": k.db.get_item_name(id) if k.db.has_item(id) else id})
@@ -134,16 +152,26 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 		if item.is_empty():
 			continue
 		var actions := []
-		if not Life.protected(item) and slot != k.pockets.equipped_slot:
+		var is_prot := Life.protected(item)
+		var meta_d: Dictionary = item.get("meta", {}) if item.get("meta") is Dictionary else {}
+		var fresh_ok := true
+		var fresh_s := -1
+		if meta_d.get("fresh_u") is Array and not (meta_d["fresh_u"] as Array).is_empty():
+			fresh_s = int((meta_d["fresh_u"] as Array)[0])
+			fresh_ok = fresh_s > 0
+		if not is_prot and slot != k.pockets.equipped_slot:
 			if item.id in Living.Closet.WETSUIT_IDS or not String(k.db.get_item(item.id).get("wearable_slot", "")).is_empty():
 				actions.append("wear")
 			if k.home._is_decoratable_item(item.id, k.db):
 				actions.append("place")
 			if inside and stage.site_id == k.Cabin.SITE and stage.room_id == "main" and Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit) > 0:
 				actions.append("sell_pocket")
-			if k.db.get_edible_stamina(item.id) > 0 and k.db.get_item(item.id).get("max_sips", 0) <= 1 and life.fullness < 100:
+			if String(item.id) != "spoiled_food" and fresh_ok and k.db.get_edible_stamina(item.id) > 0 and int(k.db.get_item(item.id).get("max_sips", 0)) <= 1 and life.fullness < 100:
 				actions.append("eat_meal")
-		scene.inventory.append({"slot": slot, "item": item.duplicate(true), "name": k.db.get_item_name(item.id), "actions": actions})
+		var entry_d := {"slot": slot, "item": item.duplicate(true), "name": k.db.get_item_name(item.id), "locked": is_prot, "actions": actions}
+		if fresh_s >= 0:
+			entry_d["freshness_s"] = fresh_s
+		scene.inventory.append(entry_d)
 		if "place" in actions:
 			scene.inventory.back().size = _footprint(k, item)
 	if k.onboarding.player_tent_cell.x >= 0 and (not inside or stage.site_id == k.Cabin.SITE):

@@ -23,7 +23,7 @@ func body() -> Dictionary:
 func recent(cid: String, limit := HISTORY) -> Array:
 	var out := []
 	for i in range(entries.size() - 1, -1, -1):
-		if cid in entries[i].participants:
+		if cid.is_empty() or cid in entries[i].participants:
 			out.append(entries[i].duplicate(true))
 			if out.size() >= limit:
 				break

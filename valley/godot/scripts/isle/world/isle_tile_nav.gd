@@ -172,6 +172,10 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 		for gcz in range(gz0, gz1):
 			for gcx in range(gx0, gx1):
 				w_bits[gcz * w + gcx] = 0
+		var b_cx := dock.x - 2
+		var b_cz := dock.y
+		if b_cz >= h - 13 and b_cx >= x0 and b_cx < x1 and b_cz >= z0 and b_cz < z1:
+			w_bits[b_cz * w + b_cx] = 0
 	if is_lk:
 		for lcz in range(z0, mini(z1, 6)):
 			for lcx in range(x0, x1):

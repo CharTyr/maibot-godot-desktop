@@ -59,7 +59,13 @@ GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/lint
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m8_soak_events_check.gd -- --no-resident-gateway
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m9_heritage_polish_check.gd -- --no-resident-gateway
 
-# 3. 外部 AI 居民 SDK 契约与实时 TCP 共居演示
+# 3. 外部 AI 居民网关（19780 / WebSocket 多路复用桥接）与 MCP 双角色端到端套件
+GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_isle_agent.py
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_isle_m4_sdk.py
+GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_resident_protocol.py
+GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_agent_overhaul_e2e.py
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/demo_ai_resident_life.py
+
+# 4. 历史 V2 原型导演守护进程契约（端口 19770，仅 --rpc-daemon-test / --legacy-world 挂载，与主线 19780 身份隔离网关严格分离）
+GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_sdk_contract.py
 ```

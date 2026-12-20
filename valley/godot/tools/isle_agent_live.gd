@@ -18,6 +18,8 @@ func _run() -> void:
 	k.ui_root.onboarding_ui.chosen_lake = true
 	k._on_checkin_completed("小满", "clover", "north", 1)
 	k.ui_root.dialogue.close_dialogue()
+	if k.villagers.cabin_pending:
+		k._do_place_partner_cabin(k.tile_map.get_plaza_cabin_cell(), false)
 	_pitch_near_spawn()
 	check(k.home.request_house_upgrade(k.onboarding, true, k.tile_map).ok, "upgrade")
 	_place("main", "furn_plush_sofa", 1, 2)

@@ -11,6 +11,8 @@ const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
 const IsleTailorScript = preload("res://scripts/isle/facilities/isle_tailor.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 
+const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd")
+const IsleVillagerAutonomyScript = preload("res://scripts/isle/agents/isle_villager_autonomy.gd")
 const Living = preload("res://scripts/isle/agents/isle_agent_living.gd")
 const Navigation = preload("res://scripts/isle/agents/isle_agent_navigation.gd")
 const AgentScene = preload("res://scripts/isle/agents/isle_agent_scene.gd")
@@ -21,6 +23,13 @@ const ISLE_VERBS: PackedStringArray = [
 	"preview_renovation",
 	"propose_renovation",
 	"contribute_renovation",
+	"place_partner_cabin",
+	"wear_design",
+	"clear_design",
+	"craft_diy",
+	"store_item",
+	"manage_pocket",
+	"claim_mail",
 	"buy_display",
 	"sell_pocket",
 	"order_display",
@@ -286,28 +295,30 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		actor_cell_o = tm_o.call("world_to_cell", act_o.position.x, act_o.position.z) as Vector2i
 	var cafe_open_o := bool(cf_o != null and bool(cf_o.get("is_open")))
 	var cafe_bc: Vector2i = cf_o.get("building_cell") as Vector2i if cafe_open_o else Vector2i(-1, -1)
+	var is_mgr_only := (vil != null and bool(vil.get("manager_only")))
 	var isle_obs := {
 		"day_key": dk,
 		"player_away": bool(tour != null and bool(tour.get("is_active"))),
 		"ugc_remaining_today": int(ugc.call("get_remaining_quota", cid, dk)) if ugc != null else 0,
 		"visitors_today": vis_today,
 		"starry_night": int(winfo_o.get("meteor", 0)) > 0,
-		"shop_tier": int(shp.get("stage")) if shp != null else 0,
-		"tailor_open": t_open,
-		"island_stars": int(iev.get("cached_stars")) if iev != null else 1,
-		"concert_tonight": bool(con != null and con.has_method("is_concert_window_open") and bool(con.call("is_concert_window_open", dk, hw_dk, hr_o, rb_o))),
-		"island_designer_unlocked": bool(iev != null and bool(iev.get("island_designer_unlocked"))),
-		"hha_last_rank": String(hev.get("last_rank")) if hev != null else "",
-		"terraforming_unlocked": bool(iev != null and bool(iev.get("island_designer_unlocked"))),
-		"terraforming_active": bool(tf_o != null and bool(tf_o.get("helmet_on"))),
-		"cafe_open": cafe_open_o,
-		"cafe_cell": [cafe_bc.x, cafe_bc.y] if (cafe_open_o and cafe_bc.x >= 0) else [],
-		"cafe_cameo_resident_id": String(cf_o.call("get_cameo_villager_id", vil, aut_o, wseed_o, dk, hr_o)) if (cf_o != null and cf_o.has_method("get_cameo_villager_id")) else "",
 		"unwatered_flowers_count": int(fg_o.call("count_unwatered_for_resident", tm_o, cid)) if (fg_o != null and fg_o.has_method("count_unwatered_for_resident")) else 0,
 		"unwatered_crops_count": int(fm_o.call("count_unwatered_for_resident", tm_o, cid)) if (fm_o != null and fm_o.has_method("count_unwatered_for_resident")) else 0,
 		"nearest_unwatered_flora": fg_o.call("peek_nearest_garden_target", tm_o, actor_cell_o, cid, 24) if (fg_o != null and fg_o.has_method("peek_nearest_garden_target")) else {},
 		"active_event": active_ev_o,
 	}
+	if not is_mgr_only:
+		isle_obs["shop_tier"] = int(shp.get("stage")) if shp != null else 0
+		isle_obs["tailor_open"] = t_open
+		isle_obs["island_stars"] = int(iev.get("cached_stars")) if iev != null else 1
+		isle_obs["concert_tonight"] = bool(con != null and con.has_method("is_concert_window_open") and bool(con.call("is_concert_window_open", dk, hw_dk, hr_o, rb_o)))
+		isle_obs["island_designer_unlocked"] = bool(iev != null and bool(iev.get("island_designer_unlocked")))
+		isle_obs["hha_last_rank"] = String(hev.get("last_rank")) if hev != null else ""
+		isle_obs["terraforming_unlocked"] = bool(iev != null and bool(iev.get("island_designer_unlocked")))
+		isle_obs["terraforming_active"] = bool(tf_o != null and bool(tf_o.get("helmet_on")))
+		isle_obs["cafe_open"] = cafe_open_o
+		isle_obs["cafe_cell"] = [cafe_bc.x, cafe_bc.y] if (cafe_open_o and cafe_bc.x >= 0) else []
+		isle_obs["cafe_cameo_resident_id"] = String(cf_o.call("get_cameo_villager_id", vil, aut_o, wseed_o, dk, hr_o)) if (cf_o != null and cf_o.has_method("get_cameo_villager_id")) else ""
 	if vil != null:
 		var ros: Dictionary = vil.get("roster") as Dictionary
 		if ros.has(cid):
@@ -319,7 +330,9 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			isle_obs["inventory"] = (vr.get("inventory", []) as Array).duplicate(true)
 			isle_obs["ugc_crafted"] = (vr.get("ugc_crafted", []) as Array).duplicate(true)
 			isle_obs["favor"] = (vr.get("favor", {}) as Dictionary).duplicate(true)
-	if vil != null and vil.manager_only and cid in ["clover", "starter_uchi"]:
+	if is_mgr_only and cid in ["clover", "starter_uchi"]:
+		isle_obs["cabin_pending"] = bool(vil.get("cabin_pending"))
+		isle_obs["tent_pending"] = bool(isle_kernel.onboarding.tent_pending) if isle_kernel.get("onboarding") != null else false
 		isle_obs["scene"] = AgentScene.snapshot(isle_kernel, cid, winfo_o, dt_o)
 		isle_obs["document"] = vil.document(cid)
 		isle_obs["journal"] = vil.life.recent(cid, 32)
@@ -333,8 +346,15 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		for id in vil.cabin.supply:
 			isle_obs.sales_rooms[id] = vil.cabin.sales_room(id)
 			isle_obs.names[id] = isle_kernel.db.get_item_name(id)
-			isle_obs.prices[id] = isle_kernel.db.get_item(id).buy_price
+			isle_obs.prices[id] = int(isle_kernel.db.get_item(id).get("buy_price", 0))
 		if cid == "starter_uchi":
+			var in_cab := bool(aut_o != null and aut_o.is_partner_in_cabin(cid))
+			if in_cab and tm_o != null:
+				var p_cell := IsleVillagerAutonomyScript.resolve_cabin_porch_cell(vil, tm_o, isle_kernel.get("tile_nav"), cid)
+				if p_cell.x >= 0:
+					actor_cell_o = p_cell
+			isle_obs["cell"] = [actor_cell_o.x, actor_cell_o.y]
+			isle_obs["in_cabin"] = in_cab
 			isle_obs["shop"] = vil.cabin.manager_view()
 			isle_obs.shop["names"] = isle_obs.names
 		if cid == "clover":
@@ -348,7 +368,26 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			isle_obs["name"] = isle_kernel.onboarding.player_name
 			isle_obs["wallet"] = isle_kernel.wallet.to_dict()
 			isle_obs["inventory"] = isle_kernel.pockets.slots.duplicate(true)
+			isle_obs["ugc_crafted"] = (ugc.call("get_creator_items", cid) as Array) if (ugc != null and ugc.has_method("get_creator_items")) else []
 			isle_obs["targets"] = [] if isle_kernel.hero_life.busy(isle_kernel) else isle_kernel.hero_life.targets(isle_kernel)
+			if isle_kernel.get("diy") != null:
+				isle_obs["known_recipes"] = isle_kernel.diy.learned_recipes.duplicate()
+				isle_obs["cooking_unlocked"] = bool(isle_kernel.diy.cooking_unlocked)
+			if isle_kernel.get("mailbox") != null:
+				var mail_list := []
+				for lv in isle_kernel.mailbox.letters:
+					var ld := lv as Dictionary
+					var att_v: Variant = ld.get("attachment", ld.get("attachments", {}))
+					var has_att := (att_v is Dictionary and not (att_v as Dictionary).is_empty()) or (att_v is Array and not (att_v as Array).is_empty())
+					mail_list.append({
+						"id": String(ld.get("id", "")),
+						"sender": String(ld.get("sender", "")),
+						"title": String(ld.get("title", "")),
+						"read": bool(ld.get("read", false)),
+						"claimed": bool(ld.get("claimed", false)),
+						"has_attachment": has_att,
+					})
+				isle_obs["mailbox"] = mail_list
 		else:
 			isle_obs["name"] = isle_kernel.db.get_npc_name(cid)
 		if isle_kernel.home != null and isle_kernel.home.renovation != null:
@@ -404,6 +443,8 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 			pref_o = Vector2i(int((po_v as Array)[0]), int((po_v as Array)[1]))
 		var q: Dictionary = k.home.renovation.quote_blueprint(bp_in, k.home, k.tile_map, k.onboarding, k.db, pref_o)
 		return {"ok": true, "quote": q, "proposals": proposals}
+	if verb == "propose_renovation" and (k.mystery_tour.is_active or (k.autonomy != null and k.autonomy.get_owner(cid) == "player")):
+		return {"ok": false, "reason": "player_priority_active"}
 	if verb not in ["edit_document", "propose_renovation"]:
 		if verb != "talk" and (verb in ["order_display", "arrange_display"]) != (cid == "starter_uchi"):
 			return {"ok": false, "reason": "wrong_role"}
@@ -477,7 +518,8 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 					return {"ok": false, "reason": "wrong_role"}
 				if not k.home.renovation.is_preparing():
 					return {"ok": false, "reason": "no_preparing_project"}
-				var bells_amt := int(args.get("bells", 0)) if _is_int_like(args.get("bells", 0)) else 0
+				var raw_b: Variant = args.get("bells", args.get("coins", args.get("funds", 0)))
+				var bells_amt := int(raw_b) if _is_int_like(raw_b) else 0
 				var mat_id := String(args.get("item_id", "")).strip_edges()
 				var mat_qty := int(args.get("qty", 0)) if _is_int_like(args.get("qty", 0)) else 0
 				if bells_amt <= 0 and (mat_id.is_empty() or mat_qty <= 0):
@@ -578,12 +620,20 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 	var tour: Variant = isle_kernel.get("mystery_tour")
 	var player_away: bool = (tour != null and bool(tour.get("is_active")))
 	var route_command := verb in ["start_activity", "cancel_activity", "finish_activity"]
+	var hero_direct_verbs := [
+		"talk", "wear", "decorate", "set_light", "edit_document",
+		"preview_renovation", "propose_renovation", "contribute_renovation",
+		"place_partner_cabin", "wear_design", "clear_design", "craft_diy",
+		"store_item", "manage_pocket", "claim_mail", "create_ugc_item", "post_letter",
+		"buy_display", "sell_pocket", "order_display", "arrange_display",
+		"tend", "eat_meal", "set_rest", "cast_line",
+	]
 	if cid == "clover" and isle_kernel.villagers.manager_only and not route_command:
-		var browsing: bool = (isle_kernel.hero_life.activity == "shop" and verb in ["buy_display", "sell_pocket", "wear"]) \
-			or (isle_kernel.hero_life.activity == "decorate" and verb in ["decorate", "wear", "set_light"])
-		if not isle_kernel.hero_life.plan.is_empty() and not browsing and verb not in ["edit_document", "preview_renovation", "propose_renovation"]:
+		var browsing: bool = (isle_kernel.hero_life.activity == "shop" and verb in ["buy_display", "sell_pocket", "wear", "wear_design", "clear_design", "manage_pocket"]) \
+			or (isle_kernel.hero_life.activity == "decorate" and verb in ["decorate", "wear", "wear_design", "clear_design", "set_light", "store_item", "manage_pocket", "craft_diy"])
+		if not isle_kernel.hero_life.plan.is_empty() and not browsing and verb not in ["edit_document", "preview_renovation", "propose_renovation", "create_ugc_item"]:
 			return {"ok": false, "reason": "activity_in_progress"}
-	if cid == "clover" and isle_kernel.villagers.manager_only and not route_command and verb not in ["talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation", "propose_renovation", "contribute_renovation", "buy_display", "sell_pocket", "order_display", "arrange_display", "tend", "eat_meal", "set_rest", "cast_line"]:
+	if cid == "clover" and isle_kernel.villagers.manager_only and not route_command and verb not in hero_direct_verbs:
 		if isle_kernel.hero_life.busy(isle_kernel) or isle_kernel.player_controller.is_moving():
 			return {"ok": false, "reason": "player_priority_active"}
 		if verb in ["walk", "move_to"]:
@@ -601,6 +651,18 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			return isle_kernel.hero_life.direct(isle_kernel, verb, args)
 		"talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation", "propose_renovation", "contribute_renovation", "buy_display", "sell_pocket", "order_display", "arrange_display", "tend", "eat_meal", "set_rest", "cast_line":
 			return _household_verb(cid, verb, args)
+		"place_partner_cabin":
+			return _exec_place_partner_cabin(cid, args)
+		"wear_design", "clear_design":
+			return _exec_design_wear(cid, verb, args)
+		"craft_diy":
+			return _exec_craft_diy(cid, args)
+		"store_item":
+			return _exec_store_item(cid, args)
+		"manage_pocket":
+			return _exec_manage_pocket(cid, args)
+		"claim_mail":
+			return _exec_claim_mail(cid, args)
 		"create_ugc_item":
 			return _exec_create_ugc_item(cid, args)
 		"gift_player":
@@ -624,8 +686,18 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			var tx := int(args.get("cx", args.get("x", -1)))
 			var tz := int(args.get("cz", args.get("z", -1)))
 			var tm: Variant = isle_kernel.get("tile_map")
-			if tm != null and tm.call("in_bounds", tx, tz) and bool(tm.call("get_walkable_land", tx, tz)):
+			var nav_m: Variant = isle_kernel.get("tile_nav")
+			var walkable_ok: bool = (tm != null and bool(tm.call("in_bounds", tx, tz)) and (bool(nav_m.call("is_walkable", tx, tz)) if nav_m != null else bool(tm.call("get_walkable_land", tx, tz))))
+			if walkable_ok:
+				if aut != null and aut.has_method("is_partner_in_cabin") and bool(aut.call("is_partner_in_cabin", cid)):
+					aut.call("emerge_partner_from_cabin", cid, isle_kernel.get("world_props"), 45.0)
 				var act := _find_actor(cid)
+				if act != null and nav_m != null:
+					var cur_c: Vector2i = tm.call("world_to_cell", act.position.x, act.position.z) as Vector2i
+					if bool(nav_m.call("is_walkable", cur_c.x, cur_c.y)):
+						var p_chk: Dictionary = nav_m.call("find_path_cells", cur_c, Vector2i(tx, tz)) as Dictionary
+						if not bool(p_chk.get("ok", false)):
+							return {"ok": false, "reason": "unreachable", "cell": [tx, tz]}
 				if act != null:
 					var wp: Vector3 = tm.call("cell_center_world", tx, tz) as Vector3
 					act.current_anchor_pos = wp
@@ -660,6 +732,8 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 				if not bool(add_r.get("ok", false)):
 					return add_r
 				add_r["caught_id"] = caught_id
+				if bool(vil_f.get("manager_only")):
+					vil_f.life.record(isle_kernel, "fish", "钓到了" + String(db_f.call("get_item_name", caught_id)), {"item_id": caught_id}, [cid])
 				return add_r
 			, _commit_req_id_for(cid, ctx_f), req_f) as Dictionary
 			if bool(f_res.get("ok", false)) and not bool(f_res.get("replayed", false)) and act != null:
@@ -734,6 +808,8 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 				return {"ok": true, "activity": "water_flower", "flower_pid": target_fpid}
 			, _commit_req_id_for(cid, ctx_w), req_w) as Dictionary
 			if bool(w_res.get("ok", false)) and not bool(w_res.get("replayed", false)):
+				if bool(vil_w.get("manager_only")):
+					vil_w.life.record(isle_kernel, "water_flower", "给花朵浇了水", {"cell": [target_fcell.x, target_fcell.y]}, [cid])
 				var act := _find_actor(cid)
 				if act != null: act.show_pixel_bubble("water", "", 2.4)
 			return w_res
@@ -791,15 +867,24 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 				return {"ok": true, "activity": "water_crop", "crop_pid": target_cpid, "cell": [target_ccell.x, target_ccell.y]}
 			, _commit_req_id_for(cid, ctx_wc), req_wc) as Dictionary
 			if bool(wc_res.get("ok", false)) and not bool(wc_res.get("replayed", false)):
+				if bool(vil_wc.get("manager_only")):
+					vil_wc.life.record(isle_kernel, "water_crop", "照料并浇灌了菜地", {"cell": [target_ccell.x, target_ccell.y]}, [cid])
 				var act_c := _find_actor(cid)
 				if act_c != null: act_c.show_pixel_bubble("water", "", 2.4)
 			return wc_res
 		"shake_tree":
 			var vil_t: Variant = isle_kernel.get("villagers")
 			var tm_t: Variant = isle_kernel.get("tile_map")
+			var tr_t: Variant = isle_kernel.get("trees")
 			var sess_t: Variant = isle_kernel.get("session")
 			var ctx_t := _extract_req_ctx(args)
+			var coord_t := _parse_optional_cell_coords(args, tm_t)
+			if not bool(coord_t.get("ok", false)):
+				return {"ok": false, "reason": String(coord_t.get("reason", "invalid_params"))}
 			var req_t := {"verb": "shake_tree"}
+			if String(coord_t.get("mode", "auto")) == "explicit":
+				req_t["cx"] = int(coord_t["cx"])
+				req_t["cz"] = int(coord_t["cz"])
 			var hit_t := _precheck_persisted_receipt(sess_t, cid, "agent_shake_tree", ctx_t, req_t)
 			if bool(hit_t.get("found", false)):
 				if bool(hit_t.get("conflict", false)):
@@ -807,32 +892,59 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 				return hit_t["result"] as Dictionary
 			if vil_t == null or tm_t == null or sess_t == null or not (vil_t.get("roster") as Dictionary).has(cid):
 				return {"ok": false, "reason": "not_resident"}
+			var act_t := _find_actor(cid)
+			var my_cell_t := Vector2i(56, 48)
+			if act_t != null:
+				my_cell_t = tm_t.call("world_to_cell", act_t.position.x, act_t.position.z) as Vector2i
 			var target_tpid := ""
 			var pls_t: Dictionary = tm_t.get("placements") as Dictionary
-			var pkeys_t := pls_t.keys()
-			pkeys_t.sort()
-			for pk in pkeys_t:
-				var pd := pls_t[pk] as Dictionary
-				if String(pd.get("kind", "")) in ["hardwood_tree", "cedar_tree", "fruit_tree"]:
-					target_tpid = String(pk); break
-			if target_tpid.is_empty():
-				return {"ok": false, "reason": "no_tree"}
+			if String(coord_t.get("mode", "auto")) == "explicit":
+				var tp_ex: Dictionary = tm_t.call("get_placement_at", int(coord_t["cx"]), int(coord_t["cz"])) as Dictionary
+				if tp_ex.is_empty() or String(tp_ex.get("kind", "")) not in ["hardwood_tree", "cedar_tree", "fruit_tree"]:
+					return {"ok": false, "reason": "no_tree"}
+				target_tpid = String(tp_ex.get("id", ""))
+			else:
+				var best_d2 := 1 << 30
+				var any_tree_found := false
+				var pkeys_t := pls_t.keys()
+				pkeys_t.sort()
+				for pk in pkeys_t:
+					var pd := pls_t[pk] as Dictionary
+					if String(pd.get("kind", "")) in ["hardwood_tree", "cedar_tree", "fruit_tree"]:
+						any_tree_found = true
+						var pid_s := String(pk)
+						if tr_t != null and tr_t.has_method("can_shake_tree") and not bool(tr_t.call("can_shake_tree", pid_s)):
+							continue
+						var dx_t := int(pd.get("cx", 0)) - my_cell_t.x
+						var dz_t := int(pd.get("cz", 0)) - my_cell_t.y
+						var d2_t := dx_t * dx_t + dz_t * dz_t
+						if d2_t < best_d2:
+							best_d2 = d2_t
+							target_tpid = pid_s
+				if target_tpid.is_empty():
+					return {"ok": false, "reason": "tree_shake_exhausted" if any_tree_found else "no_tree"}
+			if tr_t != null and tr_t.has_method("can_shake_tree") and not bool(tr_t.call("can_shake_tree", target_tpid)):
+				return {"ok": false, "reason": "tree_shake_exhausted", "tree_pid": target_tpid}
 			var t_res: Dictionary = sess_t.call("commit_op", cid, "agent_shake_tree", func() -> Dictionary:
 				var add_t: Dictionary = vil_t.call("add_item_to_villager_inventory", cid, "tree_branch", false) as Dictionary
 				if not bool(add_t.get("ok", false)):
 					return add_t
+				if tr_t != null and tr_t.has_method("_record_tree_shake"):
+					add_t["shakes"] = int(tr_t.call("_record_tree_shake", target_tpid))
+					add_t["remaining_shakes"] = int(tr_t.call("remaining_tree_shakes", target_tpid))
 				add_t["tree_pid"] = target_tpid
+				if bool(vil_t.get("manager_only")):
+					vil_t.life.record(isle_kernel, "harvest", "摇树拾起了树枝", {"tree_pid": target_tpid, "item_id": "tree_branch"}, [cid])
 				return add_t
 			, _commit_req_id_for(cid, ctx_t), req_t) as Dictionary
 			if bool(t_res.get("ok", false)) and not bool(t_res.get("replayed", false)):
-				var act := _find_actor(cid)
-				if act != null: act.show_pixel_bubble("leaf", "", 2.2)
+				if act_t != null: act_t.show_pixel_bubble("leaf", "", 2.2)
 			return t_res
 		"donate_project":
 			var con: Variant = isle_kernel.get("construction")
 			var vil_d: Variant = isle_kernel.get("villagers")
 			var clk_d: Variant = isle_kernel.get("clock")
-			var raw_bells: Variant = args.get("bells", 0)
+			var raw_bells: Variant = args.get("bells", args.get("coins", args.get("funds", 0)))
 			if not (raw_bells is int or raw_bells is float) or int(raw_bells) <= 0:
 				return {"ok": false, "reason": "invalid_amount"}
 			var amt := int(raw_bells)
@@ -995,13 +1107,22 @@ func _exec_create_ugc_item(cid: String, args: Dictionary) -> Dictionary:
 
 	if bool(sess.get("read_only")) or bool(sess.get("commit_unknown_locked")):
 		return {"ok": false, "reason": "read_only_session"}
-	if vil == null or not (vil.get("roster") as Dictionary).has(cid):
+	var is_hero_creator := (cid == "clover" and vil != null and bool(vil.get("manager_only")))
+	var pock_u: Variant = isle_kernel.get("pockets")
+	var home_u: Variant = isle_kernel.get("home")
+	if not is_hero_creator and (vil == null or not (vil.get("roster") as Dictionary).has(cid)):
 		return {"ok": false, "reason": "not_resident"}
 	if int(ugc.call("get_remaining_quota", cid, dk)) <= 0:
 		return {"ok": false, "reason": "daily_ugc_quota_exceeded"}
-	var vr_pre: Dictionary = (vil.get("roster") as Dictionary)[cid] as Dictionary
-	if (vr_pre.get("inventory", []) as Array).size() >= 8:
-		return {"ok": false, "reason": "villager_inventory_full"}
+	if is_hero_creator:
+		var p_free := int(pock_u.call("count_free_slots")) if pock_u != null else 0
+		var s_free := (int(home_u.call("get_storage_capacity")) - int(home_u.call("get_storage_used_count"))) if home_u != null else 0
+		if p_free <= 0 and s_free <= 0:
+			return {"ok": false, "reason": "pocket_full"}
+	else:
+		var vr_pre: Dictionary = (vil.get("roster") as Dictionary)[cid] as Dictionary
+		if (vr_pre.get("inventory", []) as Array).size() >= 8:
+			return {"ok": false, "reason": "villager_inventory_full"}
 	var ugc_defs: Dictionary = ugc.get("defs") as Dictionary
 	var already_defined := ugc_defs.has(pre_iid)
 	if already_defined:
@@ -1018,10 +1139,23 @@ func _exec_create_ugc_item(cid: String, args: Dictionary) -> Dictionary:
 		if not bool(reg_r.get("ok", false)):
 			return reg_r
 		var iid := String(reg_r["item_id"])
-		var inv_r: Dictionary = vil.call("add_item_to_villager_inventory", cid, iid, true) as Dictionary
-		if not bool(inv_r.get("ok", false)):
-			return inv_r
-		return {"ok": true, "item_id": iid, "deduped": bool(reg_r.get("deduped", false))}
+		var delivered_to := "villager_inventory"
+		if is_hero_creator:
+			if pock_u != null and int(pock_u.call("count_free_slots")) > 0:
+				pock_u.call("add_item", iid, 1)
+				delivered_to = "pockets"
+			elif home_u != null:
+				(home_u.get("storage_items") as Array).append({"id": iid, "qty": 1})
+				delivered_to = "home_storage"
+			else:
+				return {"ok": false, "reason": "pocket_full"}
+		else:
+			var inv_r: Dictionary = vil.call("add_item_to_villager_inventory", cid, iid, true) as Dictionary
+			if not bool(inv_r.get("ok", false)):
+				return inv_r
+		if vil != null and bool(vil.get("manager_only")):
+			vil.life.record(isle_kernel, "ugc_create", "亲手打造了「%s」" % String(val["name"]), {"item_id": iid, "delivered_to": delivered_to}, [cid])
+		return {"ok": true, "item_id": iid, "delivered_to": delivered_to, "deduped": bool(reg_r.get("deduped", false))}
 	, commit_req_id, req_u) as Dictionary
 
 	if not bool(c_res.get("ok", false)):
@@ -1071,16 +1205,27 @@ func _exec_place_item(cid: String, args: Dictionary) -> Dictionary:
 		return hit_p["result"] as Dictionary
 	var commit_req_id := _commit_req_id_for(cid, ctx_p)
 	var pres: Dictionary = sess.call("commit_op", cid, "agent_place_item", func() -> Dictionary:
+		if blk:
+			var fp_rect := Rect2i(cx, cz, w_t, h_t)
+			var cabin_porch := IsleVillagerAutonomyScript.resolve_cabin_porch_cell(vil, tm, null, "starter_uchi")
+			if cabin_porch.x >= 0 and fp_rect.has_point(cabin_porch):
+				return {"ok": false, "reason": "blocks_doorway"}
+			if isle_kernel.get("onboarding") != null and isle_kernel.onboarding.player_tent_cell.x >= 0 and isle_kernel.get("hero_life") != null:
+				var h_porch_w: Vector3 = isle_kernel.hero_life.home_door(isle_kernel)
+				var h_porch_c := IsleTileMapScript.world_to_cell(h_porch_w.x, h_porch_w.z)
+				if fp_rect.has_point(h_porch_c):
+					return {"ok": false, "reason": "blocks_doorway"}
 		if not bool(tm.call("can_place_footprint", cx, cz, w_t, h_t, false, false)):
 			return {"ok": false, "reason": "footprint_blocked"}
 		if blk:
+			var fp_rect := Rect2i(cx, cz, w_t, h_t)
 			var p_act: Variant = isle_kernel.get("player_actor")
 			var istg: Variant = isle_kernel.get("interior_stage")
 			var mtour: Variant = isle_kernel.get("mystery_tour")
 			var player_on_main := (p_act != null) and (istg == null or not bool(istg.get("is_active"))) and (mtour == null or not bool(mtour.get("is_active")))
 			if player_on_main:
 				var pc_p: Vector2i = isle_kernel.call("get_player_cell") as Vector2i
-				if Rect2i(cx, cz, w_t, h_t).has_point(pc_p):
+				if fp_rect.has_point(pc_p):
 					return {"ok": false, "reason": "overlaps_player"}
 		var rm: Dictionary = vil.call("remove_item_from_villager_inventory", cid, item_id) as Dictionary
 		if not bool(rm.get("ok", false)):
@@ -1089,6 +1234,8 @@ func _exec_place_item(cid: String, args: Dictionary) -> Dictionary:
 		var pid := "ugc_pl_%s_%d_%d_%d_%d" % [cid, cx, cz, int(sess.get("next_seq")), _place_seq]
 		if not bool(tm.call("add_placement", {"id": pid, "kind": "furniture", "item_id": item_id, "def_id": item_id, "cx": cx, "cz": cz, "w": w_t, "h": h_t, "blocking": blk, "owner": cid})):
 			return {"ok": false, "reason": "placement_failed"}
+		if bool(vil.get("manager_only")):
+			vil.life.record(isle_kernel, "place_item", "在户外摆放了「%s」" % String(db.call("get_item_name", item_id)), {"item_id": item_id, "cell": [cx, cz]}, [cid])
 		return {"ok": true, "placement_id": pid, "item_id": item_id, "cell": [cx, cz]}
 	, commit_req_id, req_p) as Dictionary
 	if bool(pres.get("ok", false)) and not bool(pres.get("replayed", false)):
@@ -1145,8 +1292,315 @@ func _exec_gift_player(cid: String, args: Dictionary) -> Dictionary:
 			dest = "mailbox"
 		else:
 			return {"ok": false, "reason": "player_pocket_full"}
+		if bool(vil.get("manager_only")):
+			vil.life.record(isle_kernel, "gift", "把「%s」送给了%s" % [item_nm, isle_kernel.onboarding.player_name if isle_kernel.get("onboarding") != null else "主角"], {"item_id": item_id, "delivered_to": dest}, [cid, "clover"])
 		return {"ok": true, "item_id": item_id, "delivered_to": dest}
 	, commit_req_id, {"verb": "gift_player", "item_id": item_id, "note": note}) as Dictionary
+
+
+
+
+func _require_hero_ready(cid: String, allow_indoor: bool = true) -> Dictionary:
+	var k := isle_kernel
+	if k == null or not k.villagers.manager_only or k.onboarding.phase != "active":
+		return {"ok": false, "reason": "not_resident"}
+	if cid != "clover":
+		return {"ok": false, "reason": "wrong_role"}
+	if k.mystery_tour.is_active or k.hero_life.blocked(k) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake" or k.player_controller.is_moving():
+		return {"ok": false, "reason": "player_priority_active"}
+	if not allow_indoor and k.interior_stage.is_active:
+		return {"ok": false, "reason": "must_be_outdoors"}
+	return {"ok": true}
+
+
+func _exec_place_partner_cabin(cid: String, args: Dictionary) -> Dictionary:
+	var k := isle_kernel
+	var ctx := _extract_req_ctx(args)
+	var payload := args.duplicate(true)
+	payload.erase("__req_ctx")
+	var prior := _precheck_persisted_receipt(k.session, cid, "agent_place_partner_cabin", ctx, payload)
+	if bool(prior.get("found", false)):
+		return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
+	var rdy := _require_hero_ready(cid, false)
+	if not bool(rdy.get("ok", false)):
+		return rdy
+	var is_relocate := not bool(k.villagers.cabin_pending)
+	var coords := _parse_optional_cell_coords(args, k.tile_map)
+	if not bool(coords.get("ok", false)):
+		return coords
+	var site := Vector2i(-1, -1)
+	if String(coords.get("mode", "auto")) == "explicit":
+		site = Vector2i(int(coords["cx"]), int(coords["cz"]))
+	else:
+		var prefer_plaza := bool(args.get("prefer_plaza", true))
+		var ignore_pid := "house_starter_uchi" if is_relocate else ""
+		var plaza_c: Vector2i = k.tile_map.get_plaza_cabin_cell()
+		if prefer_plaza and bool(IsleVillagersScript.can_place_partner_cabin_at(k.tile_map, plaza_c.x, plaza_c.y, ignore_pid).get("ok", false)):
+			site = plaza_c
+		else:
+			site = k._find_partner_cabin_site_near_player(is_relocate)
+	if site.x < 0:
+		return {"ok": false, "reason": "no_valid_cabin_site"}
+	var res: Dictionary = k.session.commit_op(cid, "agent_place_partner_cabin", func() -> Dictionary:
+		var pr: Dictionary = k.villagers.place_partner_cabin(k.tile_map, k.pockets, site.x, site.y, is_relocate)
+		if bool(pr.get("ok", false)):
+			k.villagers.life.record(k, "partner_cabin", "安放了搭档小屋", {"cell": [site.x, site.y], "relocated": is_relocate}, ["clover", "starter_uchi"])
+		return pr
+	, _commit_req_id_for(cid, ctx), payload)
+	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)):
+		var bw := int(res.get("w", 3))
+		var bh := int(res.get("h", 3))
+		var pc_now: Vector2i = k.get_player_cell()
+		if Rect2i(site.x, site.y, bw, bh).has_point(pc_now):
+			var door_pos: Vector3 = k._find_building_front_door_pos(k.tile_map, site.x, site.y, bw, bh)
+			k.teleport_player_to_cell(IsleTileMapScript.world_to_cell(door_pos.x, door_pos.z))
+		k.tile_nav.setup(k.tile_map)
+		if k.sea_field != null:
+			k.sea_field.rebuild(k.tile_map, k.tile_nav)
+		k.world_props.hide_partner_cabin_ghost()
+		k.world_props.rebuild_landmarks(k.onboarding, k.town_hall, k.villagers)
+		var site_acre := IsleTileMapScript.cell_to_acre(site.x, site.y)
+		k.world_props.sync_active_props(site_acre, 2, true)
+		if k.autonomy != null and k.clock != null:
+			var dt_c: Dictionary = k.clock.get_datetime()
+			k.autonomy.send_to_cabin(IsleVillagersScript.MANAGER_ID, k.villagers, k.tile_map, k.tile_nav, k.world_props, k.clock.get_current_day_key(), int(dt_c.get("hour", 10)))
+		k._sync_world_visual_hooks()
+		k.ui_root.refresh_all_views()
+	return res
+
+
+func _exec_design_wear(cid: String, verb: String, args: Dictionary) -> Dictionary:
+	var k := isle_kernel
+	var ctx := _extract_req_ctx(args)
+	var payload := args.duplicate(true)
+	payload.erase("__req_ctx")
+	var op := "agent_" + verb
+	var prior := _precheck_persisted_receipt(k.session, cid, op, ctx, payload)
+	if bool(prior.get("found", false)):
+		return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
+	var rdy := _require_hero_ready(cid, true)
+	if not bool(rdy.get("ok", false)):
+		return rdy
+	if k.swim_state != null and k.swim_state.is_in_water():
+		return {"ok": false, "reason": "in_water"}
+	var res: Dictionary = k.session.commit_op(cid, op, func() -> Dictionary:
+		if verb == "clear_design":
+			var slot_c := String(args.get("slot", "outfit")).strip_edges()
+			return k.closet.set_worn_design("", "", slot_c)
+		var design_id := String(args.get("design_id", "")).strip_edges()
+		if design_id.is_empty() or k.designs.get_slot_by_id(design_id).is_empty():
+			return {"ok": false, "reason": "unknown_design"}
+		var garment_id := String(args.get("garment_id", "canvas_tee")).strip_edges()
+		var slot_id := String(args.get("slot", "")).strip_edges()
+		var wr: Dictionary = k.closet.set_worn_design(design_id, garment_id, slot_id)
+		if bool(wr.get("ok", false)):
+			var d_nm := String(k.designs.get_slot_by_id(design_id).get("name", design_id))
+			k.villagers.life.record(k, "wear_design", "换上了自制图案「%s」" % d_nm, {"design_id": design_id, "slot": String(wr.get("slot", slot_id))}, ["clover"])
+		return wr
+	, _commit_req_id_for(cid, ctx), payload)
+	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)):
+		k._refresh_player_closet_appearance()
+		k.ui_root.refresh_all_views()
+	return res
+
+
+func _has_nearby_crafting_station(k: Node, st_kind: String) -> bool:
+	var want_stove := (st_kind == "cooking")
+	if k.interior_stage != null and k.interior_stage.is_active:
+		for item in k.interior_stage.get_room_items():
+			var iid := String(item.get("id", ""))
+			if want_stove and (k.db.item_has_tag(iid, "stove") or "stove" in iid or "oven" in iid or "kitchen" in iid):
+				return true
+			if not want_stove and (k.db.item_has_tag(iid, "workbench") or "workbench" in iid):
+				return true
+		return false
+	var pc: Vector2i = k.get_player_cell()
+	if not want_stove and k.tile_map != null:
+		var po_wb: Vector2i = k.tile_map.get_plaza_origin() + Vector2i(5, 1)
+		var pdx := po_wb.x - pc.x
+		var pdz := po_wb.y - pc.y
+		if pdx * pdx + pdz * pdz <= 25:
+			return true
+	for pd_v in k.tile_map.placements.values():
+		var pd := pd_v as Dictionary
+		var iid := String(pd.get("item_id", pd.get("def_id", "")))
+		var pkind := String(pd.get("kind", ""))
+		var match_st := false
+		if want_stove:
+			match_st = k.db.item_has_tag(iid, "stove") or "stove" in iid or "oven" in iid or "kitchen" in iid
+		else:
+			match_st = pkind == "workbench" or k.db.item_has_tag(iid, "workbench") or "workbench" in iid
+		if match_st:
+			var dx := int(pd.get("cx", -999)) - pc.x
+			var dz := int(pd.get("cz", -999)) - pc.y
+			if dx * dx + dz * dz <= 16:
+				return true
+	return false
+
+
+func _exec_craft_diy(cid: String, args: Dictionary) -> Dictionary:
+	var k := isle_kernel
+	var ctx := _extract_req_ctx(args)
+	var payload := args.duplicate(true)
+	payload.erase("__req_ctx")
+	var prior := _precheck_persisted_receipt(k.session, cid, "agent_craft_diy", ctx, payload)
+	if bool(prior.get("found", false)):
+		return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
+	var rdy := _require_hero_ready(cid, true)
+	if not bool(rdy.get("ok", false)):
+		return rdy
+	var recipe_id := String(args.get("recipe_id", "")).strip_edges()
+	var batch_qty := clampi(int(args.get("qty", 1)), 1, 5)
+	if recipe_id.is_empty():
+		return {"ok": false, "reason": "invalid_params"}
+	var st_kind: String = k.diy.get_recipe_station_kind(recipe_id)
+	if not _has_nearby_crafting_station(k, st_kind):
+		return {"ok": false, "reason": "station_not_nearby", "required_station": "stove" if st_kind == "cooking" else "workbench"}
+	var res: Dictionary = k.session.commit_op(cid, "agent_craft_diy", func() -> Dictionary:
+		var cr: Dictionary = k.diy.craft_on(recipe_id, k.pockets, st_kind, k.nook_miles, batch_qty)
+		if bool(cr.get("ok", false)):
+			var verb_zh := "做了" if st_kind == "cooking" else "制作"
+			k.villagers.life.record(k, st_kind, verb_zh + k.db.get_item_name(String(cr.get("output", ""))) + " ×%d" % int(cr.get("qty", 1)), {"item_id": String(cr.get("output", ""))}, ["clover"])
+			k.villagers.life.effort(2)
+			k.tool_ring.auto_fill_from_pockets(k.pockets, k.db)
+		return cr
+	, _commit_req_id_for(cid, ctx), payload)
+	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)):
+		var out_iid := String(res.get("output", ""))
+		if k.thumb_baker != null and k.thumb_baker.has_method("queue_bake_item"):
+			k.thumb_baker.call("queue_bake_item", out_iid, "")
+		k.ui_root.refresh_all_views()
+	return res
+
+
+func _exec_store_item(cid: String, args: Dictionary) -> Dictionary:
+	var k := isle_kernel
+	var ctx := _extract_req_ctx(args)
+	var payload := args.duplicate(true)
+	payload.erase("__req_ctx")
+	var prior := _precheck_persisted_receipt(k.session, cid, "agent_store_item", ctx, payload)
+	if bool(prior.get("found", false)):
+		return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
+	var rdy := _require_hero_ready(cid, true)
+	if not bool(rdy.get("ok", false)):
+		return rdy
+	if k.interior_stage == null or not k.interior_stage.is_active or k.interior_stage.site_id != "home:player":
+		return {"ok": false, "reason": "must_be_at_home"}
+	var mode := String(args.get("mode", "deposit")).strip_edges().to_lower()
+	if not _is_int_like(args.get("slot", null)):
+		return {"ok": false, "reason": "invalid_params"}
+	var slot_idx := int(args["slot"])
+	var qty := maxi(1, int(args.get("qty", 1)))
+	var res: Dictionary = k.session.commit_op(cid, "agent_store_item", func() -> Dictionary:
+		if mode == "deposit":
+			var p_it: Dictionary = k.pockets.get_slot(slot_idx)
+			if not p_it.is_empty() and Living.Life.protected(p_it):
+				return {"ok": false, "reason": "protected"}
+			return k.home.deposit_from_pocket(slot_idx, k.pockets, k.db)
+		if mode == "withdraw":
+			return k.home.withdraw_to_pocket(slot_idx, qty, k.pockets, k.db)
+		if mode == "fridge_deposit":
+			var pf_it: Dictionary = k.pockets.get_slot(slot_idx)
+			if not pf_it.is_empty() and Living.Life.protected(pf_it):
+				return {"ok": false, "reason": "protected"}
+			return k.home.deposit_to_fridge(slot_idx, k.pockets, k.db)
+		if mode == "fridge_withdraw":
+			return k.home.withdraw_from_fridge(slot_idx, qty, k.pockets, k.db)
+		return {"ok": false, "reason": "invalid_mode"}
+	, _commit_req_id_for(cid, ctx), payload)
+	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)):
+		k.ui_root.refresh_all_views()
+	return res
+
+
+func _exec_manage_pocket(cid: String, args: Dictionary) -> Dictionary:
+	var k := isle_kernel
+	var ctx := _extract_req_ctx(args)
+	var payload := args.duplicate(true)
+	payload.erase("__req_ctx")
+	var prior := _precheck_persisted_receipt(k.session, cid, "agent_manage_pocket", ctx, payload)
+	if bool(prior.get("found", false)):
+		return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
+	var rdy := _require_hero_ready(cid, true)
+	if not bool(rdy.get("ok", false)):
+		return rdy
+	var op_m := String(args.get("op", "")).strip_edges().to_lower()
+	var res: Dictionary = k.session.commit_op(cid, "agent_manage_pocket", func() -> Dictionary:
+		if op_m == "sort":
+			k.pockets.sort_pockets()
+			return {"ok": true, "op": "sort"}
+		if not _is_int_like(args.get("slot", null)):
+			return {"ok": false, "reason": "invalid_params"}
+		var slot_i := int(args["slot"])
+		if slot_i < 0 or slot_i >= k.pockets.capacity:
+			return {"ok": false, "reason": "slot_out_of_range"}
+		var cur_it: Dictionary = k.pockets.get_slot(slot_i)
+		if op_m in ["lock", "unlock"]:
+			if cur_it.is_empty():
+				return {"ok": false, "reason": "empty_slot"}
+			var meta_d: Dictionary = (cur_it.get("meta", {}) as Dictionary).duplicate(true) if cur_it.get("meta") is Dictionary else {}
+			if op_m == "lock":
+				meta_d["locked"] = true
+			else:
+				meta_d.erase("locked")
+			cur_it["meta"] = meta_d
+			k.pockets.slots[slot_i] = cur_it
+			return {"ok": true, "op": op_m, "slot": slot_i, "locked": Living.Life.protected(cur_it)}
+		if op_m == "split":
+			var qty_s := int(args.get("qty", 1))
+			var to_s := int(args.get("to_slot", -1))
+			if qty_s <= 1 and to_s < 0:
+				return k.pockets.split_one(slot_i)
+			return k.pockets.split_slot(slot_i, qty_s, to_s)
+		if op_m in ["move", "swap"]:
+			if not _is_int_like(args.get("to_slot", null)):
+				return {"ok": false, "reason": "invalid_params"}
+			return k.pockets.move_or_merge_slot(slot_i, int(args["to_slot"]))
+		return {"ok": false, "reason": "invalid_op"}
+	, _commit_req_id_for(cid, ctx), payload)
+	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)):
+		k.ui_root.refresh_all_views()
+	return res
+
+
+func _exec_claim_mail(cid: String, args: Dictionary) -> Dictionary:
+	var k := isle_kernel
+	var ctx := _extract_req_ctx(args)
+	var payload := args.duplicate(true)
+	payload.erase("__req_ctx")
+	var prior := _precheck_persisted_receipt(k.session, cid, "agent_claim_mail", ctx, payload)
+	if bool(prior.get("found", false)):
+		return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
+	var rdy := _require_hero_ready(cid, true)
+	if not bool(rdy.get("ok", false)):
+		return rdy
+	if k.mailbox == null:
+		return {"ok": false, "reason": "mailbox_unavailable"}
+	k._guard_clock_before_economic_op()
+	var mail_id := String(args.get("mail_id", "")).strip_edges()
+	if mail_id.is_empty():
+		for lv in k.mailbox.letters:
+			var ld := lv as Dictionary
+			var att_v: Variant = ld.get("attachment", ld.get("attachments", {}))
+			var has_att := (att_v is Dictionary and not (att_v as Dictionary).is_empty()) or (att_v is Array and not (att_v as Array).is_empty())
+			if has_att and not bool(ld.get("claimed", false)):
+				mail_id = String(ld.get("id", ""))
+				break
+	if mail_id.is_empty():
+		return {"ok": false, "reason": "no_unclaimed_mail"}
+	var res: Dictionary = k.session.commit_op(cid, "agent_claim_mail", func() -> Dictionary:
+		k.mailbox.mark_read(mail_id)
+		var cr: Dictionary = k.mailbox.claim_attachment(mail_id, k.pockets, k.wallet)
+		if bool(cr.get("ok", false)):
+			k.villagers.life.record(k, "mail", "从信箱取出了包裹", {"mail_id": mail_id}, ["clover"])
+		return cr
+	, _commit_req_id_for(cid, ctx), payload)
+	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)):
+		if k.world_props != null:
+			k.world_props.wobble_mailbox()
+		k._sync_world_visual_hooks()
+		k.ui_root.refresh_all_views()
+	return res
 
 
 func is_resident_ai_online(vid: String) -> bool:

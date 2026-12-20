@@ -1375,7 +1375,7 @@ static func tokenize_rich_text(text: String) -> Array[Dictionary]:
 			if close_i > i + 1:
 				var inner := text.substr(i + 1, close_i - i - 1)
 				if KEY_BADGE_TOKENS.has(inner):
-					out.append({"kind": "key", "id": inner, "text": "[%s]" % inner})
+					out.append({"kind": "key", "id": inner, "text": text.substr(i, close_i - i + 1)})
 					i = close_i + 1
 					continue
 		out.append({"kind": "char", "text": ch})

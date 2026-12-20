@@ -1,12 +1,12 @@
 extends Control
 class_name IsleNookMilesModal
-## MaiValley Life Marks & Excursion Stamp Passbook (生活印记 · 方案 A 游园集章手帐):
-## - Open spiral-bound passbook chassis w/ 3 cartridge tabs (初到/游园 · 印章册 · 兑换架)
+## MaiValley Life Marks & Excursion Stamp Passbook (生活印记 · 游园集章手帐):
+## - Open spiral-bound passbook chassis w/ 3 cartridge tabs (初到/随记 · 印章册 · 兑换)
 ## - Smooth hardware-clipped left page scrolling (zero abrupt card popping)
 ## - Perforated tear-off excursion tickets w/ tangible collectible pixel icon pips & 1/day free swap
 ## - Circular recessed rubber-stamp ink wells w/ angled multi-color seals & right-page tier inspector
-## - Toy-shop pegboard blister cards for direct in-panel redemption + pinned wish display cubby
-## - Live blinking & hopping pixel Maimai meadow/coast diorama + flying star particles & rolling odometer.
+## - Toy-shop pegboard blister cards for direct in-panel redemption + pinned redemption card
+## - Full-width player title plaque, flying star particles & rolling odometer.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
@@ -40,10 +40,6 @@ const STAMP_BG_COLORS: Array[Color] = [
 	Color("#F5ECF8"),
 ]
 
-const TEX_SIT_PATH := "res://assets/characters/clover_sit.png"
-const TEX_SIT_BLINK_PATH := "res://assets/characters/clover_sit_blink.png"
-const TEX_FRONT_PATH := "res://assets/characters/clover_front.png"
-
 var db: IsleContentDBScript
 var nook_miles: IsleNookMilesScript
 var wallet: IsleWalletScript
@@ -57,10 +53,6 @@ var clock: Variant = null
 var onboarding: Variant = null
 var thumb_baker: Variant = null
 var live_portrait_tex: Texture2D = null
-
-var _tex_sit: Texture2D = null
-var _tex_sit_blink: Texture2D = null
-var _tex_front: Texture2D = null
 
 var is_open: bool = false
 var active_tab: String = "today" # "today" | "stamps" | "redeem"
@@ -94,11 +86,6 @@ var _kstate: M.KeycapState = M.KeycapState.new()
 var _display_miles: float = 0.0
 var _odo_pop_t: float = 0.0
 var _bump_t: float = 0.0
-var _blink_timer: float = 0.0
-var _is_blinking: bool = false
-var _hop_t: float = 0.0
-var _bubble_text: String = ""
-var _bubble_ttl: float = 0.0
 var _fx_stars: Array[Dictionary] = [] # {from, to, t}
 var _last_click_pos: Vector2 = Vector2.ZERO
 
@@ -109,13 +96,6 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
-
-	if ResourceLoader.exists(TEX_SIT_PATH):
-		_tex_sit = load(TEX_SIT_PATH) as Texture2D
-	if ResourceLoader.exists(TEX_SIT_BLINK_PATH):
-		_tex_sit_blink = load(TEX_SIT_BLINK_PATH) as Texture2D
-	if ResourceLoader.exists(TEX_FRONT_PATH):
-		_tex_front = load(TEX_FRONT_PATH) as Texture2D
 
 	_left_clip = Control.new()
 	_left_clip.name = "PassbookLeftClip"
@@ -183,8 +163,6 @@ func setup_extended(
 
 func set_live_portrait_texture(tex: Texture2D) -> void:
 	live_portrait_tex = tex
-	if is_open:
-		_redraw_all()
 
 
 func open_modal(initial_tab: String = "") -> void:
@@ -194,9 +172,7 @@ func open_modal(initial_tab: String = "") -> void:
 		active_tab = initial_tab
 	_scroll_y = 0.0
 	_fx_stars.clear()
-	_hop_t = 0.0
 	_bump_t = 0.0
-	_bubble_ttl = 0.0
 	if wallet != null:
 		_display_miles = float(wallet.miles)
 	if nook_miles != null and not nook_miles.pinned_offer_id.is_empty():
@@ -248,26 +224,6 @@ func _process(delta: float) -> void:
 		_bump_t = maxf(0.0, _bump_t - delta * 6.0)
 		dirty = true
 
-	if _hop_t > 0.0:
-		_hop_t = maxf(0.0, _hop_t - delta * 2.2)
-		dirty = true
-
-	if _bubble_ttl > 0.0:
-		_bubble_ttl = maxf(0.0, _bubble_ttl - delta)
-		if _bubble_ttl <= 0.0:
-			_bubble_text = ""
-			dirty = true
-
-	_blink_timer += delta
-	if not _is_blinking and _blink_timer >= 3.2:
-		_is_blinking = true
-		_blink_timer = 0.0
-		dirty = true
-	elif _is_blinking and _blink_timer >= 0.16:
-		_is_blinking = false
-		_blink_timer = 0.0
-		dirty = true
-
 	if not _fx_stars.is_empty():
 		var idx := _fx_stars.size() - 1
 		while idx >= 0:
@@ -289,11 +245,8 @@ func _process(delta: float) -> void:
 		_redraw_all()
 
 
-func _trigger_celebration(msg: String, from_global_pt: Vector2) -> void:
-	_hop_t = 1.0
+func _trigger_celebration(_msg: String, from_global_pt: Vector2) -> void:
 	_bump_t = 1.0
-	_bubble_text = msg
-	_bubble_ttl = 1.15
 	if DisplayServer.get_name() == "headless" or _odometer_rect.size.x <= 1.0:
 		return
 	var dst := _odometer_rect.position + _odometer_rect.size * 0.5
@@ -445,57 +398,58 @@ func _compute_layout() -> void:
 	_is_compact = (vs.x < 600.0)
 	_is_short_vp = (vs.y <= 390.0)
 	var tight_head := (_is_compact or _is_short_vp)
-	var pw := minf(vs.x - 16.0, 524.0 if _is_compact else 804.0)
-	var ph := minf(vs.y - (14.0 if _is_short_vp else 16.0), 344.0 if _is_compact else 524.0)
+	var pw := minf(vs.x - 10.0, 524.0 if _is_compact else 824.0)
+	var ph := minf(vs.y - 10.0, 348.0 if _is_compact else 540.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var bump_y := roundf(sin(_bump_t * PI) * 2.0) if _bump_t > 0.01 else 0.0
 	var py := clampf(roundf((vs.y - ph) * 0.5) + bump_y, 2.0, maxf(2.0, vs.y - ph - 2.0))
 	_panel_rect = Rect2(px, py, pw, ph)
 	_split_two_pages = (pw >= 590.0 and ph >= 330.0)
 
-	var pad := 9.0 if tight_head else 14.0
-	var top_h := 36.0 if tight_head else 46.0
+	var pad := 8.0 if tight_head else 10.0
+	var top_h := 34.0 if tight_head else 38.0
 	var total_ready := nook_miles.count_claimable_total() if nook_miles != null else 0
 	var show_claim_all := total_ready > 0 and active_tab != "redeem"
 	_claim_all_btn.visible = show_claim_all
 
-	var btn_y := roundf(py + (5.0 if tight_head else 9.0))
-	var use_narrow_head := (_is_compact or pw < 660.0)
+	var btn_h := 24.0 if tight_head else 26.0
+	var btn_y := roundf(py + (top_h - btn_h) * 0.5)
+	var use_narrow_head := (_is_compact or pw < 620.0)
 	if tight_head:
 		_close_btn.icon_only = true
-		_close_btn.set_key_size(Vector2(26.0, 26.0))
+		_close_btn.set_key_size(Vector2(26.0, btn_h))
 		_close_btn.position = Vector2(roundf(px + pw - pad - 26.0), btn_y)
 		var ca_lbl_s := "全盖" if use_narrow_head else "顺手全盖"
 		_claim_all_btn.display_label = ca_lbl_s
-		var ca_ws := 58.0 if use_narrow_head else 86.0
-		_claim_all_btn.set_key_size(Vector2(ca_ws, 26.0))
+		var ca_ws := 58.0 if use_narrow_head else 84.0
+		_claim_all_btn.set_key_size(Vector2(ca_ws, btn_h))
 		_claim_all_btn.position = Vector2(roundf(_close_btn.position.x - ca_ws - 5.0), btn_y)
 	else:
 		_close_btn.icon_only = true
-		_close_btn.set_key_size(Vector2(30.0, 28.0))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 30.0), btn_y)
+		_close_btn.set_key_size(Vector2(28.0, btn_h))
+		_close_btn.position = Vector2(roundf(px + pw - pad - 28.0), btn_y)
 		var ca_lbl := "全盖" if use_narrow_head else "顺手全盖"
 		_claim_all_btn.display_label = ca_lbl
-		var ca_w := 64.0 if use_narrow_head else 88.0
-		_claim_all_btn.set_key_size(Vector2(ca_w, 28.0))
-		_claim_all_btn.position = Vector2(roundf(_close_btn.position.x - ca_w - 6.0), btn_y)
+		var ca_w := 62.0 if use_narrow_head else 84.0
+		_claim_all_btn.set_key_size(Vector2(ca_w, btn_h))
+		_claim_all_btn.position = Vector2(roundf(_close_btn.position.x - ca_w - 5.0), btn_y)
 
 	var miles_disp := roundi(_display_miles)
 	var ms := "%s 里" % IsleWalletScript.format_number(miles_disp)
 	var mw := M.measure_text_px(ms, 12)
 	var right_anchor := _claim_all_btn.position.x if _claim_all_btn.visible else _close_btn.position.x
-	var odo_h := 26.0 if tight_head else 28.0
+	var odo_h := btn_h
 	_odometer_rect = Rect2(roundf(right_anchor - mw - 33.0), btn_y, mw + 28.0, odo_h)
 
 	# 3 Cartridge Bookmark Tabs
 	_tab_rects.clear()
-	var tab_x := roundf(px + pad + (66.0 if _is_compact else 98.0))
-	var tab_h := 26.0 if tight_head else 28.0
+	var tab_x := roundf(px + pad + (62.0 if _is_compact else 88.0))
+	var tab_h := btn_h
 	var is_arr := nook_miles != null and nook_miles.is_arrival_guide_active()
 	var tab_defs: Array[Dictionary] = [
 		{"id": "today", "label": "初到" if is_arr else "随记", "led": nook_miles != null and nook_miles.count_claimable_today() > 0},
 		{"id": "stamps", "label": "印章" if use_narrow_head else "印章册", "led": nook_miles != null and nook_miles.count_claimable_stamps() > 0},
-		{"id": "redeem", "label": "好物" if use_narrow_head else "好物架", "led": false},
+		{"id": "redeem", "label": "兑换", "led": false},
 	]
 	for td in tab_defs:
 		var lbl_s := String(td["label"])
@@ -503,22 +457,22 @@ func _compute_layout() -> void:
 		var tw := M.measure_text_px(lbl_s, 12) + (23.0 if has_l else 15.0) + (0.0 if use_narrow_head else 14.0)
 		var tr := Rect2(tab_x, btn_y, roundf(tw), tab_h)
 		_tab_rects.append(tr)
-		tab_x += tr.size.x + (4.0 if use_narrow_head else 6.0)
+		tab_x += tr.size.x + (4.0 if use_narrow_head else 5.0)
 
-	var body_y := roundf(py + top_h + (5.0 if tight_head else 8.0))
+	var body_y := roundf(py + top_h + 6.0)
 	_spread_rect = Rect2(roundf(px + pad), body_y, roundf(pw - pad * 2.0), roundf(py + ph - pad - body_y))
 
 	if _split_two_pages:
-		var spine_w := 18.0
-		var lw := floorf((_spread_rect.size.x - spine_w) * 0.58)
+		var spine_w := 14.0
+		var lw := floorf((_spread_rect.size.x - spine_w) * 0.57)
 		_left_page_rect = Rect2(_spread_rect.position.x, _spread_rect.position.y, lw, _spread_rect.size.y)
 		_spine_rect = Rect2(_left_page_rect.end.x, _spread_rect.position.y, spine_w, _spread_rect.size.y)
 		_right_page_rect = Rect2(_spine_rect.end.x, _spread_rect.position.y, _spread_rect.end.x - _spine_rect.end.x, _spread_rect.size.y)
 		_compact_footer_rect = Rect2()
 		if _left_clip != null:
-			var head_band := 26.0
-			_left_clip.position = Vector2(_left_page_rect.position.x + 8.0, _left_page_rect.position.y + head_band + 4.0)
-			_left_clip.size = Vector2(maxf(40.0, _left_page_rect.size.x - 16.0), maxf(40.0, _left_page_rect.size.y - head_band - 12.0))
+			var head_band := 25.0
+			_left_clip.position = Vector2(_left_page_rect.position.x + 6.0, _left_page_rect.position.y + head_band + 4.0)
+			_left_clip.size = Vector2(maxf(40.0, _left_page_rect.size.x - 12.0), maxf(40.0, _left_page_rect.size.y - head_band - 10.0))
 	else:
 		var foot_h := 38.0
 		_left_page_rect = Rect2(_spread_rect.position.x, _spread_rect.position.y, _spread_rect.size.x, _spread_rect.size.y - foot_h - 4.0)
@@ -661,9 +615,7 @@ func _dispatch_hit_action(item: Dictionary, click_pt: Vector2) -> void:
 		_redraw_all()
 	elif kind == "redeem_offer":
 		var roid := String(item.get("offer_id", ""))
-		_hop_t = 1.0
-		_bubble_text = "好耶!"
-		_bubble_ttl = 1.1
+		_bump_t = 1.0
 		redeem_miles_requested.emit(roid)
 
 
@@ -681,12 +633,12 @@ func _draw() -> void:
 
 	# Header: Rainbow emblem + "生活印记" title + engraved groove
 	var tight_head := (_is_compact or _is_short_vp)
-	var use_narrow_head := (_is_compact or _panel_rect.size.x < 660.0)
-	var pad := 9.0 if tight_head else 14.0
-	var top_h := 36.0 if tight_head else 46.0
+	var use_narrow_head := (_is_compact or _panel_rect.size.x < 620.0)
+	var pad := 8.0 if tight_head else 10.0
+	var top_h := 34.0 if tight_head else 38.0
 	var hx := roundf(_panel_rect.position.x + pad)
 	var hy_mid := roundf(_panel_rect.position.y + top_h * 0.5)
-	var eh := 10.0 if tight_head else 12.0
+	var eh := 10.0 if tight_head else 11.0
 	var ew := M.draw_rainbow_emblem(self, Vector2(hx, roundf(hy_mid - (eh + 2.0) * 0.5)), eh)
 	M.draw_text(self, f, Vector2(roundf(hx + ew + 6.0), M.text_baseline_y(_panel_rect.position.y, top_h, 12)), "印记" if _is_compact else "生活印记", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_engraved_groove(self, _panel_rect.position.x + 10.0, roundf(_panel_rect.position.y + top_h), _panel_rect.size.x - 20.0)
@@ -696,7 +648,7 @@ func _draw() -> void:
 	var tab_meta: Array[Dictionary] = [
 		{"id": "today", "label": "初到" if is_arr else "随记", "icon": "tent" if is_arr else "sun", "led": nook_miles != null and nook_miles.count_claimable_today() > 0},
 		{"id": "stamps", "label": "印章" if use_narrow_head else "印章册", "icon": "wax_seal", "led": nook_miles != null and nook_miles.count_claimable_stamps() > 0},
-		{"id": "redeem", "label": "好物" if use_narrow_head else "好物架", "icon": "bag", "led": false},
+		{"id": "redeem", "label": "兑换", "icon": "bag", "led": false},
 	]
 	for ti in range(mini(3, _tab_rects.size())):
 		var tr := _tab_rects[ti]
@@ -785,8 +737,8 @@ func _draw() -> void:
 
 
 func _draw_left_page_header(f: Font) -> void:
-	var hx := roundf(_left_page_rect.position.x + 10.0)
-	var hy := roundf(_left_page_rect.position.y + 6.0)
+	var hx := roundf(_left_page_rect.position.x + 8.0)
+	var hy := roundf(_left_page_rect.position.y + 5.0)
 	var title_s := "山谷日常随记"
 	var ic_name := "sun"
 	var right_note := ""
@@ -803,21 +755,70 @@ func _draw_left_page_header(f: Font) -> void:
 		ic_name = "passport"
 		right_note = "顺其自然的足迹"
 	else:
-		title_s = "山谷好物架"
+		title_s = "里程兑换"
 		ic_name = "shop"
 		right_note = "看中随时带走"
 
-	var tag_w := M.measure_text_px(title_s, 12) + 28.0
+	var tag_w := M.measure_text_px(title_s, 12) + 26.0
 	var tag_r := Rect2(hx, hy, tag_w, 20.0)
 	M._draw_round_box(self, tag_r, Color("#ECE4D0"), Color("#C6BBA2"), 1, 5)
 	var ic := M.get_duotone_icon(ic_name, 12, false)
 	if ic != null:
 		draw_texture(ic, Vector2(hx + 6.0, hy + 4.0))
-	M.draw_text(self, f, Vector2(hx + 21.0, M.text_baseline_y(hy, 20.0, 12)), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(hx + 20.0, M.text_baseline_y(hy, 20.0, 12)), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	if not right_note.is_empty():
 		var nw := M.measure_text_px(right_note, 12)
-		M.draw_text(self, f, Vector2(roundf(_left_page_rect.end.x - nw - 12.0), M.text_baseline_y(hy, 20.0, 12)), right_note, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		var note_x := roundf(_left_page_rect.end.x - nw - 10.0)
+		if note_x >= tag_r.end.x + 8.0:
+			M.draw_text(self, f, Vector2(note_x, M.text_baseline_y(hy, 20.0, 12)), right_note, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+
+
+func _count_total_claimed_stamps() -> int:
+	if nook_miles == null:
+		return 0
+	var total := 0
+	for md in nook_miles.get_sorted_visible_milestones():
+		var mid := String(md.get("id", ""))
+		var tiers: Array = md.get("tiers", []) as Array
+		for ti in range(tiers.size()):
+			if nook_miles.is_tier_claimed(mid, ti):
+				total += 1
+	return total
+
+
+func _short_claim_date(raw_date: String) -> String:
+	var s := raw_date.strip_edges()
+	if s.length() >= 10 and s[4] == "-" and s[7] == "-":
+		return "%s/%s" % [s.substr(5, 2), s.substr(8, 2)]
+	return s
+
+
+func _draw_wrapped_lines(
+	ci: CanvasItem,
+	f: Font,
+	x: float,
+	y: float,
+	max_w: float,
+	text: String,
+	max_lines: int,
+	line_h: float,
+	col: Color,
+	align: HorizontalAlignment = HORIZONTAL_ALIGNMENT_LEFT
+) -> float:
+	if text.is_empty() or max_w <= 12.0 or max_lines <= 0:
+		return y
+	var wrapped := M.wrap_text_px(text, max_w, 12)
+	var cnt := mini(max_lines, wrapped.size())
+	var cur_y := y
+	for li in range(cnt):
+		var line_s := String(wrapped[li])
+		if li == cnt - 1 and wrapped.size() > max_lines:
+			line_s = M.fit_text_px(line_s + String(wrapped[li + 1]), max_w, 12)
+		var w_arg := max_w if align != HORIZONTAL_ALIGNMENT_LEFT else -1.0
+		M.draw_text(ci, f, Vector2(x, M.text_baseline_y(cur_y, line_h, 12)), line_s, align, w_arg, 12, col)
+		cur_y += line_h
+	return cur_y
 
 
 # =============================================================================
@@ -844,8 +845,8 @@ func _draw_left_page_clipped() -> void:
 func _draw_today_tickets_clipped(f: Font, w: float, h: float) -> void:
 	var is_arr := nook_miles.is_arrival_guide_active()
 	var items: Array = nook_miles.get_visible_arrival_steps(4) if is_arr else nook_miles.active_plus_cards
-	var card_h := 58.0 if _is_compact else 72.0
-	var gap := 6.0 if _is_compact else 8.0
+	var card_h := 60.0 if _is_compact else 70.0
+	var gap := 6.0 if _is_compact else 7.0
 	var content_h := float(items.size()) * card_h + float(maxi(0, items.size() - 1)) * gap + 4.0
 	_max_scroll = maxf(0.0, content_h - h)
 	_scroll_y = clampf(_scroll_y, 0.0, _max_scroll)
@@ -868,7 +869,7 @@ func _draw_today_tickets_clipped(f: Font, w: float, h: float) -> void:
 		var mult := 1 if is_arr else maxi(1, int(d.get("mult", 1)))
 		var rew := int(d.get("reward", 150)) * mult
 
-		var stub_w := 74.0 if _is_compact else 92.0
+		var stub_w := 70.0 if _is_compact else 80.0
 		var tear_x := roundf(cr.end.x - stub_w)
 		var bd_c := Color("#549668") if ready else Color("#C9BEA7")
 		var bg_c := Color("#FAFDF9") if ready else Color("#FFFDF7")
@@ -888,8 +889,8 @@ func _draw_today_tickets_clipped(f: Font, w: float, h: float) -> void:
 		M._draw_round_box(_left_clip, Rect2(tear_x - 3.0, cr.position.y - 2.0, 8.0, 5.0), Color("#FBF8EE"), bd_c, 1, 3)
 		M._draw_round_box(_left_clip, Rect2(tear_x - 3.0, cr.end.y - 3.0, 8.0, 5.0), Color("#FBF8EE"), bd_c, 1, 3)
 
-		# Left Pixel Icon Medallion (+ Step Badge on Arrival tickets)
-		var med_sz := 28.0 if _is_compact else 36.0
+		# Left Pixel Icon Medallion
+		var med_sz := 28.0 if _is_compact else 32.0
 		var med_r := Rect2(cr.position.x + 8.0, roundf(cr.position.y + (card_h - med_sz) * 0.5), med_sz, med_sz)
 		M._draw_round_box(_left_clip, med_r, Color("#F3ECE0"), Color("#D6CBB4"), 1, 7)
 		var ic_px := 12 if _is_compact else 24
@@ -897,39 +898,25 @@ func _draw_today_tickets_clipped(f: Font, w: float, h: float) -> void:
 		if ic_tex != null:
 			_left_clip.draw_texture(ic_tex, Vector2(roundf(med_r.position.x + (med_sz - float(ic_px)) * 0.5), roundf(med_r.position.y + (med_sz - float(ic_px)) * 0.5)))
 
-		# Note Title + Location Chip + Warm Mood Tag (zero MMO step numbers or x5/x2 FOMO tags!)
-		var tx := roundf(med_r.end.x + 9.0)
+		# Full-Width Note Title on Top Row (place & mood chips sit cleanly on bottom pip row -> zero truncation!)
+		var tx := roundf(med_r.end.x + 8.0)
 		var max_main_x := tear_x - 6.0
-		var title_y := cr.position.y + (6.0 if _is_compact else 10.0)
-		var place_s := String(d.get("place", ""))
-		var mult_w := 0.0
-		if mult > 1 and not _is_compact:
-			var m_tag := "好兴致" if mult >= 5 else "闲趣"
-			mult_w = M.measure_text_px(m_tag, 12) + 10.0
-			var mr := Rect2(roundf(max_main_x - mult_w), title_y, mult_w, 16.0)
-			M._draw_round_box(_left_clip, mr, Color("#FBF0D4"), Color("#D9B574"), 1, 4)
-			M.draw_text(_left_clip, f, Vector2(mr.position.x, M.text_baseline_y(mr.position.y, 16.0, 12)), m_tag, HORIZONTAL_ALIGNMENT_CENTER, mult_w, 12, Color("#7A561B"))
+		var title_avail := maxf(64.0, max_main_x - tx)
+		var title_y := cr.position.y + (7.0 if _is_compact else 10.0)
+		var raw_title := String(d.get("title", ""))
+		var title_lines := M.wrap_text_px(raw_title, title_avail, 12)
+		if title_lines.size() <= 1:
+			M.draw_text(_left_clip, f, Vector2(tx, M.text_baseline_y(title_y, 16.0, 12)), raw_title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		else:
+			_draw_wrapped_lines(_left_clip, f, tx, cr.position.y + 6.0, title_avail, raw_title, 2, 14.0, M.COL_INK_DEEP)
 
-		var place_w := 0.0
-		if not _is_compact and not place_s.is_empty():
-			place_w = M.measure_text_px(place_s, 12) + 10.0
-			var pr := Rect2(roundf(max_main_x - mult_w - (4.0 if mult_w > 0.0 else 0.0) - place_w), title_y, place_w, 16.0)
-			if pr.position.x > tx + 68.0:
-				M._draw_round_box(_left_clip, pr, Color("#EDE5D4"), Color("#D6CCB7"), 1, 4)
-				M.draw_text(_left_clip, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, 16.0, 12)), place_s, HORIZONTAL_ALIGNMENT_CENTER, place_w, 12, M.COL_PRINT)
-			else:
-				place_w = 0.0
-
-		var title_avail := maxf(44.0, max_main_x - tx - mult_w - place_w - 8.0)
-		M.draw_text(_left_clip, f, Vector2(tx, M.text_baseline_y(title_y, 16.0, 12)), M.fit_text_px(String(d.get("title", "")), title_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-
-		# Tangible Collectible Pixel Icon Pips (Replaces corporate progress bar!)
+		# Tangible Collectible Pixel Icon Pips + Bottom-Right Location / Mood Chips
 		var pips_max := clampi(int(d.get("pips_max", mini(5, tgt))), 1, 5)
 		var pips_lit := clampi(int(floor(float(mini(prog, tgt)) / float(tgt) * float(pips_max))), 0, pips_max)
 		if prog > 0 and pips_lit == 0:
 			pips_lit = 1
-		var pip_sz := 16.0 if _is_compact else 19.0
-		var pip_y := roundf(cr.end.y - pip_sz - (6.0 if _is_compact else 9.0))
+		var pip_sz := 16.0 if _is_compact else 18.0
+		var pip_y := roundf(cr.end.y - pip_sz - (6.0 if _is_compact else 8.0))
 		var pip_ic := M.get_duotone_icon(String(d.get("pip_icon", d.get("icon", "nook_stamp"))), 12, false)
 		for pi in range(pips_max):
 			var is_lit := (pi < pips_lit)
@@ -937,6 +924,25 @@ func _draw_today_tickets_clipped(f: Font, w: float, h: float) -> void:
 			M._draw_round_box(_left_clip, slot_r, Color("#FFF6DA") if is_lit else Color("#EDE6D7"), Color("#D4A84E") if is_lit else Color("#CFC5B0"), 1, 5)
 			if pip_ic != null:
 				_left_clip.draw_texture(pip_ic, Vector2(roundf(slot_r.position.x + (pip_sz - 12.0) * 0.5), roundf(slot_r.position.y + (pip_sz - 12.0) * 0.5)), Color(1, 1, 1, 1.0 if is_lit else 0.24))
+		var pips_end_x := tx + float(pips_max) * (pip_sz + 3.0)
+		var chip_right_x := max_main_x
+		var chip_y := roundf(pip_y + (pip_sz - 16.0) * 0.5)
+		if mult > 1 and not _is_compact:
+			var m_tag := "好兴致" if mult >= 5 else "闲趣"
+			var mult_w := M.measure_text_px(m_tag, 12) + 10.0
+			if chip_right_x - mult_w >= pips_end_x + 4.0:
+				var mr := Rect2(roundf(chip_right_x - mult_w), chip_y, mult_w, 16.0)
+				M._draw_round_box(_left_clip, mr, Color("#FBF0D4"), Color("#D9B574"), 1, 4)
+				M.draw_text(_left_clip, f, Vector2(mr.position.x, M.text_baseline_y(mr.position.y, 16.0, 12)), m_tag, HORIZONTAL_ALIGNMENT_CENTER, mult_w, 12, Color("#7A561B"))
+				chip_right_x = mr.position.x - 4.0
+		var place_s := String(d.get("place", ""))
+		if not _is_compact and not place_s.is_empty():
+			var place_w := M.measure_text_px(place_s, 12) + 10.0
+			if chip_right_x - place_w >= pips_end_x + 4.0:
+				var pr := Rect2(roundf(chip_right_x - place_w), chip_y, place_w, 16.0)
+				M._draw_round_box(_left_clip, pr, Color("#EDE5D4"), Color("#D6CCB7"), 1, 4)
+				M.draw_text(_left_clip, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, 16.0, 12)), place_s, HORIZONTAL_ALIGNMENT_CENTER, place_w, 12, M.COL_PRINT)
+
 		# Right Stub Content (quiet tactile stamp without 0/N task fraction counters)
 		if ready:
 			var seal_ic := M.get_duotone_icon("wax_seal", 12, false)
@@ -970,10 +976,10 @@ func _draw_today_tickets_clipped(f: Font, w: float, h: float) -> void:
 
 func _draw_stamp_rally_clipped(f: Font, w: float, h: float) -> void:
 	var stamps := nook_miles.get_sorted_visible_milestones()
-	var cols := 2 if w >= 330.0 else 1
-	var gap := 7.0
+	var cols := 2 if w >= 320.0 else 1
+	var gap := 6.0
 	var cw := floorf((w - float(cols - 1) * gap) / float(cols))
-	var ch := 66.0 if _is_compact else 74.0
+	var ch := 66.0 if _is_compact else 72.0
 	var rows := int(ceil(float(stamps.size()) / float(cols)))
 	var content_h := float(rows) * ch + float(maxi(0, rows - 1)) * gap + 4.0
 	_max_scroll = maxf(0.0, content_h - h)
@@ -999,7 +1005,7 @@ func _draw_stamp_rally_clipped(f: Font, w: float, h: float) -> void:
 		_left_hit_items.append({"id": sel_id, "kind": "select_stamp", "mid": mid, "rect_local": cr})
 
 		var ic := M.get_duotone_icon(String(md.get("icon", "nook_stamp")), 12, false)
-		var tx := cr.position.x + 8.0
+		var tx := cr.position.x + 7.0
 		if ic != null:
 			_left_clip.draw_texture(ic, Vector2(tx, cr.position.y + 7.0))
 			tx += 15.0
@@ -1008,19 +1014,22 @@ func _draw_stamp_rally_clipped(f: Font, w: float, h: float) -> void:
 		for ti_c in range(tiers.size()):
 			if nook_miles.is_tier_claimed(mid, ti_c):
 				claimed_cnt += 1
-		var tag_s := "可盖章" if has_rdy else ("集齐" if claimed_cnt >= tiers.size() else ("" if claimed_cnt <= 0 else "%d 枚" % claimed_cnt))
+		var tag_s := "可盖" if has_rdy else ("已满" if claimed_cnt >= tiers.size() else ("" if claimed_cnt <= 0 else "%d印" % claimed_cnt))
 		var tag_w := (M.measure_text_px(tag_s, 12) + 4.0) if not tag_s.is_empty() else 0.0
-		M.draw_text(_left_clip, f, Vector2(tx, cr.position.y + 17.0), M.fit_text_px(String(md.get("name", "")), cr.end.x - tx - tag_w - 8.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		M.draw_text(_left_clip, f, Vector2(tx, cr.position.y + 17.0), M.fit_text_px(String(md.get("name", "")), cr.end.x - tx - tag_w - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		if not tag_s.is_empty():
-			M.draw_text(_left_clip, f, Vector2(cr.end.x - tag_w - 6.0, cr.position.y + 17.0), tag_s, HORIZONTAL_ALIGNMENT_RIGHT, tag_w, 12, Color("#246E44") if has_rdy else M.COL_SCREEN_DIM)
+			M.draw_text(_left_clip, f, Vector2(cr.end.x - tag_w - 5.0, cr.position.y + 17.0), tag_s, HORIZONTAL_ALIGNMENT_RIGHT, tag_w, 12, Color("#246E44") if has_rdy else M.COL_SCREEN_DIM)
 
-		# Circular Recessed Rubber-Stamp Ink Wells!
+		# Circular Recessed Rubber-Stamp Ink Wells (centered cleanly inside card width)
 		var well_sz := 26.0 if cw < 190.0 else 30.0
 		var well_gap := 4.0 if cw < 190.0 else 6.0
+		var n_wells := mini(5, tiers.size())
+		var row_total_w := float(n_wells) * well_sz + float(maxi(0, n_wells - 1)) * well_gap
+		var well_x0 := roundf(cr.position.x + maxf(7.0, (cw - row_total_w) * 0.5)) if n_wells >= 5 else roundf(cr.position.x + 8.0)
 		var wy := roundf(cr.end.y - well_sz - 6.0)
 		const SEAL_NUMS: Array[String] = ["一", "二", "三", "四", "五"]
-		for ti in range(mini(5, tiers.size())):
-			var wx := roundf(cr.position.x + 8.0 + float(ti) * (well_sz + well_gap))
+		for ti in range(n_wells):
+			var wx := roundf(well_x0 + float(ti) * (well_sz + well_gap))
 			var wr := Rect2(wx, wy, well_sz, well_sz)
 			var center := wr.position + wr.size * 0.5
 			var rad := well_sz * 0.5 - 1.0
@@ -1056,9 +1065,9 @@ func _draw_stamp_rally_clipped(f: Font, w: float, h: float) -> void:
 func _draw_pegboard_clipped(f: Font, w: float, h: float) -> void:
 	var offers := _get_visible_offers()
 	var cols := 2
-	var gap := 8.0
+	var gap := 7.0
 	var cw := floorf((w - float(cols - 1) * gap) / float(cols))
-	var ch := 84.0 if _is_compact else 98.0
+	var ch := 88.0 if _is_compact else 98.0
 	var rows := int(ceil(float(offers.size()) / float(cols)))
 	var content_h := float(rows) * ch + float(maxi(0, rows - 1)) * gap + 4.0
 	_max_scroll = maxf(0.0, content_h - h)
@@ -1095,8 +1104,12 @@ func _draw_pegboard_clipped(f: Font, w: float, h: float) -> void:
 			if ic != null:
 				_left_clip.draw_texture(ic, Vector2(roundf(bub_r.position.x + (bub_sz - 24.0) * 0.5), roundf(bub_r.position.y + (bub_sz - 24.0) * 0.5)))
 
-		var nm := M.fit_text_px(_short_offer_name(String(o.get("name", ""))), cw - 10.0, 12)
-		M.draw_text(_left_clip, f, Vector2(cr.position.x + 5.0, bub_r.end.y + 13.0), nm, HORIZONTAL_ALIGNMENT_CENTER, cw - 10.0, 12, M.COL_INK_DEEP)
+		var short_nm := _short_offer_name(String(o.get("name", "")))
+		var nm_w := cw - 8.0
+		if M.measure_text_px(short_nm, 12) <= nm_w:
+			M.draw_text(_left_clip, f, Vector2(cr.position.x + 4.0, bub_r.end.y + 14.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, nm_w, 12, M.COL_INK_DEEP)
+		else:
+			_draw_wrapped_lines(_left_clip, f, cr.position.x + 4.0, bub_r.end.y + 2.0, nm_w, short_nm, 2, 13.0, M.COL_INK_DEEP, HORIZONTAL_ALIGNMENT_CENTER)
 
 		var cost := int(o.get("cost", 0))
 		var pill_w := minf(cw - 16.0, 82.0)
@@ -1118,7 +1131,7 @@ func _draw_pegboard_clipped(f: Font, w: float, h: float) -> void:
 
 
 # =============================================================================
-# Right Page Renderer (Maimai Diorama + Wish Cubby / Stamp Visa / Counter)
+# Right Page Renderer (Title Plaque + Pinned Redemption / Stamp Visa / Counter)
 # =============================================================================
 func _draw_right_page(f: Font) -> void:
 	var pad := 10.0
@@ -1132,59 +1145,31 @@ func _draw_right_page(f: Font) -> void:
 
 
 func _draw_right_today(f: Font, inner: Rect2) -> void:
-	var dio_h := clampf(floorf(inner.size.y * 0.28), 78.0, 108.0)
-	var dio_r := Rect2(inner.position.x, inner.position.y, inner.size.x, dio_h)
-	var is_lk := _is_lake_biome()
+	# 1. Clean Full-Width Stationery Title Plaque (no 2D pixel sprite diorama!)
+	var title_h := 54.0
+	var title_r := Rect2(inner.position.x, inner.position.y, inner.size.x, title_h)
+	M.draw_cozy_card(self, title_r, Color("#FFFDF7"), Color("#C9BEA7"), Color("#DFD5BF"), 2.0)
 
-	# 1. Live Blinking & Hopping Maimai Meadow/Coast Diorama!
-	M._draw_round_box(self, dio_r, Color("#CFE8E5") if is_lk else Color("#C6E7F5"), Color("#7C7261"), 1, 8)
-	var grass_h := roundf(dio_h * 0.36)
-	var grass_r := Rect2(dio_r.position.x + 1.0, dio_r.end.y - grass_h, dio_r.size.x - 2.0, grass_h - 1.0)
-	M._draw_round_box(self, grass_r, Color("#8EB874") if is_lk else Color("#E6D4A2"), Color(0.25, 0.22, 0.18, 0.0), 0, 7)
-	# Fluffy pixel clouds + Sun + Meadow flora
-	M._draw_round_box(self, Rect2(dio_r.position.x + 12.0, dio_r.position.y + 8.0, 24.0, 7.0), Color("#FFFDF7"), Color(0.25, 0.22, 0.18, 0.0), 0, 3)
-	M._draw_round_box(self, Rect2(dio_r.position.x + 86.0, dio_r.position.y + 13.0, 18.0, 5.0), Color(1.0, 0.99, 0.96, 0.78), Color(0.25, 0.22, 0.18, 0.0), 0, 2)
-	var sun_ic := M.get_duotone_icon("sun", 12, false)
-	if sun_ic != null:
-		draw_texture(sun_ic, Vector2(dio_r.end.x - 22.0, dio_r.position.y + 7.0))
-	var prop_ic := M.get_duotone_icon("leaf_item" if is_lk else "sparkle", 12, false)
-	if prop_ic != null:
-		draw_texture(prop_ic, Vector2(dio_r.position.x + 56.0, grass_r.position.y + 4.0))
-
-	var sp_tex: Texture2D = _tex_sit
-	if _hop_t > 0.05 and _tex_front != null:
-		sp_tex = _tex_front
-	elif _is_blinking and _tex_sit_blink != null:
-		sp_tex = _tex_sit_blink
-	elif sp_tex == null:
-		sp_tex = live_portrait_tex
-	if sp_tex != null:
-		var hop_off := roundf(sin(clampf(_hop_t, 0.0, 1.0) * PI) * 10.0)
-		var sw := float(sp_tex.get_width())
-		var sh := float(sp_tex.get_height())
-		var sc := 1.0 if dio_h < 92.0 else minf(1.35, (dio_h - 16.0) / maxf(1.0, sh))
-		var dw := roundf(sw * sc)
-		var dh := roundf(sh * sc)
-		var sx := roundf(dio_r.position.x + 12.0)
-		var sy := roundf(dio_r.end.y - dh - 5.0 - hop_off)
-		draw_texture_rect(sp_tex, Rect2(sx, sy, dw, dh), false)
-		if _bubble_ttl > 0.0 and not _bubble_text.is_empty():
-			var bw := M.measure_text_px(_bubble_text, 12) + 12.0
-			var br := Rect2(sx + dw - 4.0, maxf(dio_r.position.y + 4.0, sy - 6.0), bw, 18.0)
-			M._draw_round_box(self, br, Color("#FFFDF7"), M.COL_LINE, 1, 6)
-			M.draw_text(self, f, Vector2(br.position.x, M.text_baseline_y(br.position.y, 18.0, 12)), _bubble_text, HORIZONTAL_ALIGNMENT_CENTER, bw, 12, M.COL_HOT_SIDE)
-
-	# Title Nameplate inside Diorama
-	var full_title := nook_miles.get_full_title() if nook_miles != null else "初来乍到的住客"
-	var card_w := minf(dio_r.size.x - 74.0, maxf(108.0, M.measure_text_px(full_title, 12) + 16.0))
-	var card_r := Rect2(roundf(dio_r.end.x - card_w - 7.0), roundf(dio_r.end.y - 38.0), card_w, 32.0)
-	M._draw_round_box(self, card_r, Color(1.0, 0.99, 0.96, 0.93), Color("#8A7F6C"), 1, 6)
 	var pname := String(onboarding.get("player_name")) if onboarding != null else "麦麦"
-	M.draw_text(self, f, Vector2(card_r.position.x + 6.0, card_r.position.y + 12.0), M.fit_text_px("%s的称号" % pname, card_w - 12.0, 12), HORIZONTAL_ALIGNMENT_RIGHT, card_w - 12.0, 12, M.COL_SCREEN_DIM)
-	M.draw_text(self, f, Vector2(card_r.position.x + 6.0, card_r.position.y + 26.0), M.fit_text_px(full_title, card_w - 12.0, 12), HORIZONTAL_ALIGNMENT_RIGHT, card_w - 12.0, 12, M.COL_INK_DEEP)
+	var full_title := nook_miles.get_full_title() if nook_miles != null else "初来乍到的住客"
+	var total_stamps := _count_total_claimed_stamps()
+	var meta_s := ("已集 %d 印" % total_stamps) if total_stamps > 0 else ("湖畔时光" if _is_lake_biome() else "海岛时光")
+	var meta_w := M.measure_text_px(meta_s, 12)
 
-	# 2. Cozy Pinned Shop Tag (心仪好物签 — zero XP grind bar or deficit anxiety!)
-	var cub_y := roundf(dio_r.end.y + 8.0)
+	var tx0 := title_r.position.x + 10.0
+	var tw0 := title_r.size.x - 20.0
+	var p_ic := M.get_duotone_icon("passport", 12, false)
+	var name_x := tx0
+	if p_ic != null:
+		draw_texture(p_ic, Vector2(tx0, title_r.position.y + 9.0))
+		name_x += 16.0
+	var name_avail := maxf(48.0, tw0 - (name_x - tx0) - meta_w - 8.0)
+	M.draw_text(self, f, Vector2(name_x, title_r.position.y + 19.0), M.fit_text_px("%s的称号" % pname, name_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(tx0, title_r.position.y + 19.0), meta_s, HORIZONTAL_ALIGNMENT_RIGHT, tw0, 12, Color("#3B827E") if total_stamps > 0 else M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(tx0, title_r.position.y + 40.0), M.fit_text_px(full_title, tw0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+
+	# 2. Cozy Pinned Redemption Tag (心仪兑换签)
+	var cub_y := roundf(title_r.end.y + 8.0)
 	var cub_r := Rect2(inner.position.x, cub_y, inner.size.x, inner.end.y - cub_y)
 	M.draw_cozy_card(self, cub_r, Color("#FFFDF7"), Color("#C9BEA7"), Color("#DFD5BF"), 2.5)
 
@@ -1198,22 +1183,22 @@ func _draw_right_today(f: Font, inner: Rect2) -> void:
 	var diff := maxi(0, cost - cur_m)
 
 	var cx := cub_r.position.x + 10.0
-	var cy := cub_r.position.y + 7.0
+	var cy := cub_r.position.y + 8.0
 	var cw := cub_r.size.x - 20.0
 	var st_ic := M.get_duotone_icon("star", 12, false)
 	if st_ic != null:
 		draw_texture(st_ic, Vector2(cx, cy + 2.0))
-	M.draw_text(self, f, Vector2(cx + 16.0, cy + 12.0), "心仪好物签", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_PRINT)
-	var st_txt := "已带回家" if done else ("随时能换" if diff == 0 else "%s 里" % IsleWalletScript.format_number(cost))
+	M.draw_text(self, f, Vector2(cx + 16.0, cy + 12.0), "心仪兑换签", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_PRINT)
+	var st_txt := "已带回家" if done else ("随时可兑" if diff == 0 else "%s 里" % IsleWalletScript.format_number(cost))
 	M.draw_text(self, f, Vector2(cx, cy + 12.0), st_txt, HORIZONTAL_ALIGNMENT_RIGHT, cw, 12, Color("#246E44") if (diff == 0 and not done) else M.COL_SCREEN_DIM)
 
-	# Pinned Postcard Item Box
-	var box_y := cy + 19.0
-	var box_h := 54.0 if cub_r.size.y < 195.0 else 64.0
+	# Pinned Postcard Item Box (wrapped name + spec -> zero truncation!)
+	var box_y := cy + 20.0
+	var box_h := 62.0 if cub_r.size.y < 210.0 else 72.0
 	var box_r := Rect2(cx, box_y, cw, box_h)
 	M._draw_round_box(self, box_r, Color("#F6F0E2"), Color("#DDD3BE"), 1, 7)
-	var fr_sz := box_h - 10.0
-	var fr_r := Rect2(box_r.position.x + 6.0, box_r.position.y + 5.0, fr_sz, fr_sz)
+	var fr_sz := minf(52.0, box_h - 12.0)
+	var fr_r := Rect2(box_r.position.x + 6.0, roundf(box_r.position.y + (box_h - fr_sz) * 0.5), fr_sz, fr_sz)
 	M._draw_round_box(self, fr_r, Color("#FFFDF8"), Color("#CFC3AC"), 1, 7)
 	var vis := _offer_icon_and_thumb(pinned)
 	var th: Texture2D = vis["thumb"] as Texture2D
@@ -1226,14 +1211,14 @@ func _draw_right_today(f: Font, inner: Rect2) -> void:
 
 	var ix := fr_r.end.x + 8.0
 	var iw := box_r.end.x - ix - 6.0
-	M.draw_text(self, f, Vector2(ix, box_r.position.y + 18.0), M.fit_text_px(_short_offer_name(String(pinned.get("name", ""))), iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-	M.draw_text(self, f, Vector2(ix, box_r.end.y - 10.0), M.fit_text_px(_offer_spec_line(pinned), iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	var nm_end_y := _draw_wrapped_lines(self, f, ix, box_r.position.y + 8.0, iw, _short_offer_name(String(pinned.get("name", ""))), 2, 15.0, M.COL_INK_DEEP)
+	_draw_wrapped_lines(self, f, ix, maxf(nm_end_y + 3.0, box_r.end.y - 24.0), iw, _offer_spec_line(pinned), 2, 14.0, M.COL_SCREEN_DIM)
 
 	# 4 Quick-Pin Sticker Buttons (if vertical space permits)
-	var btn_h := 26.0
-	var jump_r := Rect2(cx, cub_r.end.y - btn_h - 8.0, cw, btn_h)
-	var sticker_y := box_r.end.y + 8.0
-	if jump_r.position.y - sticker_y >= 30.0:
+	var btn_h := 28.0
+	var jump_r := Rect2(cx, cub_r.end.y - btn_h - 9.0, cw, btn_h)
+	var sticker_y := box_r.end.y + 10.0
+	if jump_r.position.y - sticker_y >= 32.0:
 		var quick_list: Array[Dictionary] = []
 		for qo in offers:
 			if not _is_offer_redeemed(qo):
@@ -1246,29 +1231,31 @@ func _draw_right_today(f: Font, inner: Rect2) -> void:
 					quick_list.append(qo2)
 					if quick_list.size() >= 4:
 						break
-		var sg := 5.0
+		var sg := 6.0
 		var sw_b := floorf((cw - float(maxi(0, quick_list.size() - 1)) * sg) / float(maxi(1, quick_list.size())))
 		for qi in range(quick_list.size()):
 			var qd := quick_list[qi]
 			var qid := String(qd.get("id", ""))
-			var qr := Rect2(cx + float(qi) * (sw_b + sg), sticker_y, sw_b, 25.0)
+			var qr := Rect2(cx + float(qi) * (sw_b + sg), sticker_y, sw_b, 27.0)
 			var is_qp := (qid == String(pinned.get("id", "")))
 			M._draw_round_box(self, qr, Color("#FFF8E3") if is_qp else Color("#F5EFE1"), M.COL_LINE if is_qp else Color("#CFC4AE"), 1, 6)
 			var qvis := _offer_icon_and_thumb(qd)
 			var qic := M.get_duotone_icon(String(qvis["icon"]), 12, false)
 			if qic != null:
-				draw_texture(qic, Vector2(roundf(qr.position.x + (sw_b - 12.0) * 0.5), roundf(qr.position.y + 6.0)))
+				draw_texture(qic, Vector2(roundf(qr.position.x + (sw_b - 12.0) * 0.5), roundf(qr.position.y + 7.0)))
 			_right_hit_items.append({
 				"id": "qpin_%s" % qid,
 				"kind": "pin_offer",
 				"offer_id": qid,
 				"rect_global": qr,
 			})
+		if jump_r.position.y - (sticker_y + 27.0) >= 22.0:
+			M.draw_text(self, f, Vector2(cx, sticker_y + 42.0), "点上方图标切换心仪兑换", HORIZONTAL_ALIGNMENT_CENTER, cw, 12, M.COL_SCREEN_DIM)
 
 	var ready_buy := (diff == 0 and not done)
 	var j_id := "jump_redeem"
 	var jf := M.draw_keycap(self, jump_r, "mint" if ready_buy else "normal", _kstate.is_pressed(j_id), _kstate.is_hovered(j_id))
-	var j_lbl := "去好物架带回家" if ready_buy else "逛逛好物架"
+	var j_lbl := "去兑换带回家" if ready_buy else "逛逛兑换"
 	M.draw_text(self, f, Vector2(jf.position.x, M.text_baseline_y(jf.position.y, jf.size.y, 12)), j_lbl, HORIZONTAL_ALIGNMENT_CENTER, jf.size.x, 12, M.COL_ON_INK if ready_buy else M.COL_INK_DEEP)
 	_right_hit_items.append({"id": j_id, "kind": "goto_tab", "tab": "redeem", "rect_global": jump_r})
 
@@ -1288,29 +1275,31 @@ func _draw_right_stamp_inspector(f: Font, inner: Rect2) -> void:
 	var tiers: Array = md.get("tiers", []) as Array
 
 	var cx := inner.position.x + 10.0
-	var cy := inner.position.y + 9.0
+	var cy := inner.position.y + 8.0
 	var cw := inner.size.x - 20.0
 
-	var fr_r := Rect2(cx, cy, 36.0, 36.0)
+	var fr_r := Rect2(cx, cy, 34.0, 34.0)
 	M._draw_round_box(self, fr_r, Color("#F6F0E2"), Color("#CFC3AC"), 1, 8)
 	var ic := M.get_duotone_icon(String(md.get("icon", "nook_stamp")), 24, false)
 	if ic != null:
-		draw_texture(ic, Vector2(fr_r.position.x + 6.0, fr_r.position.y + 6.0))
+		draw_texture(ic, Vector2(fr_r.position.x + 5.0, fr_r.position.y + 5.0))
 
-	M.draw_text(self, f, Vector2(fr_r.end.x + 8.0, cy + 14.0), M.fit_text_px(String(md.get("name", "")), cw - 46.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(fr_r.end.x + 8.0, cy + 13.0), M.fit_text_px(String(md.get("name", "")), cw - 42.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var foot_s := "已记录 %s 次点滴" % IsleWalletScript.format_number(cur) if cur > 0 else "等待第一枚纪念印"
-	M.draw_text(self, f, Vector2(fr_r.end.x + 8.0, cy + 30.0), M.fit_text_px(foot_s, cw - 46.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#246E44") if cur > 0 else M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(fr_r.end.x + 8.0, cy + 29.0), M.fit_text_px(foot_s, cw - 42.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#246E44") if cur > 0 else M.COL_SCREEN_DIM)
 
-	var desc_y := fr_r.end.y + 6.0
-	var desc_s := M.fit_text_px(String(md.get("desc", "")), cw, 12)
-	M.draw_text(self, f, Vector2(cx, desc_y + 12.0), desc_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	# Full wrapped description (never single-line chopped!)
+	var desc_end_y := _draw_wrapped_lines(self, f, cx, fr_r.end.y + 6.0, cw, String(md.get("desc", "")), 3, 15.0, M.COL_SCREEN_DIM)
 
-	var row_y := desc_y + 20.0
+	var bot_r := Rect2(cx, inner.end.y - 34.0, cw, 26.0)
+	var row_y := desc_end_y + 6.0
+	var tier_n := mini(5, tiers.size())
+	var row_gap := 4.0
+	var avail_rows_h := maxf(24.0, bot_r.position.y - 6.0 - row_y)
+	var row_h := clampf(floorf((avail_rows_h - float(maxi(0, tier_n - 1)) * row_gap) / float(maxi(1, tier_n))), 20.0, 27.0)
 	var claim_ti := -1
-	var row_h := 22.0 if inner.size.y < 290.0 else 26.0
-	var row_gap := 3.0 if inner.size.y < 290.0 else 5.0
 	const ROW_NUMS: Array[String] = ["一", "二", "三", "四", "五"]
-	for ti in range(mini(5, tiers.size())):
+	for ti in range(tier_n):
 		var td: Dictionary = tiers[ti] as Dictionary
 		var rew := int(td.get("reward", 300))
 		var claimed := nook_miles.is_tier_claimed(mid, ti)
@@ -1318,18 +1307,25 @@ func _draw_right_stamp_inspector(f: Font, inner: Rect2) -> void:
 		if rdy and claim_ti < 0:
 			claim_ti = ti
 		var rr := Rect2(cx, row_y + float(ti) * (row_h + row_gap), cw, row_h)
-		if rr.end.y > inner.end.y - 38.0:
+		if rr.end.y > bot_r.position.y - 2.0:
 			break
 		M._draw_round_box(self, rr, Color("#EAF8EE") if rdy else Color("#F6F0E2"), Color("#549668") if rdy else Color("#DCD3BF"), 1, 5)
-		var title_pair := "%s%s" % [String(td.get("prefix", "")), String(td.get("suffix", ""))]
+		# Compact tier badge pill ("一".."五") so full prefix+suffix title never truncates!
+		var badge_r := Rect2(rr.position.x + 5.0, roundf(rr.position.y + (row_h - 16.0) * 0.5), 18.0, 16.0)
+		var badge_bg := Color("#D6F0DD") if rdy else (STAMP_BG_COLORS[ti % STAMP_BG_COLORS.size()] if claimed else Color("#EAE2D1"))
+		var badge_bd := Color("#549668") if rdy else (STAMP_COLORS[ti % STAMP_COLORS.size()] if claimed else Color("#C9BEA7"))
+		M._draw_round_box(self, badge_r, badge_bg, badge_bd, 1, 4)
 		var r_num := ROW_NUMS[ti] if ti < ROW_NUMS.size() else str(ti + 1)
-		var left_s := "第%s印 · %s" % [r_num, title_pair]
-		var right_s := ("印 %s" % nook_miles.get_tier_claim_date(mid, ti)) if claimed else "+%d" % rew
-		var rw_t := M.measure_text_px(right_s, 12) + 8.0
-		M.draw_text(self, f, Vector2(rr.position.x + 6.0, M.text_baseline_y(rr.position.y, row_h, 12)), M.fit_text_px(left_s, cw - rw_t - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(badge_r.position.x, M.text_baseline_y(badge_r.position.y, 16.0, 12)), r_num, HORIZONTAL_ALIGNMENT_CENTER, 18.0, 12, badge_bd if claimed else M.COL_INK_DEEP)
+
+		var title_pair := "%s%s" % [String(td.get("prefix", "")), String(td.get("suffix", ""))]
+		var right_s := ("印 %s" % _short_claim_date(nook_miles.get_tier_claim_date(mid, ti))) if claimed else "+%s" % IsleWalletScript.format_number(rew)
+		var rw_t := M.measure_text_px(right_s, 12) + 6.0
+		var title_x := badge_r.end.x + 5.0
+		var title_w := maxf(40.0, rr.end.x - rw_t - 6.0 - title_x)
+		M.draw_text(self, f, Vector2(title_x, M.text_baseline_y(rr.position.y, row_h, 12)), M.fit_text_px(title_pair, title_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		M.draw_text(self, f, Vector2(rr.end.x - rw_t - 4.0, M.text_baseline_y(rr.position.y, row_h, 12)), right_s, HORIZONTAL_ALIGNMENT_RIGHT, rw_t, 12, Color("#3B827E") if claimed else M.COL_INK_DEEP)
 
-	var bot_r := Rect2(cx, inner.end.y - 34.0, cw, 26.0)
 	if claim_ti >= 0:
 		var c_rew := int((tiers[claim_ti] as Dictionary).get("reward", 300))
 		var bid := "insp_claim_%s" % mid
@@ -1367,7 +1363,7 @@ func _draw_right_redeem_counter(f: Font, inner: Rect2) -> void:
 	M._draw_round_box(self, tr, Color("#EDE5D4"), Color("#D6CCB7"), 1, 5)
 	M.draw_text(self, f, Vector2(tr.position.x, M.text_baseline_y(tr.position.y, 18.0, 12)), tag_s, HORIZONTAL_ALIGNMENT_CENTER, tw, 12, M.COL_PRINT)
 
-	var bub_sz := 48.0 if inner.size.y < 290.0 else 58.0
+	var bub_sz := 48.0 if inner.size.y < 290.0 else 56.0
 	var bub_r := Rect2(roundf(cx + (cw - bub_sz) * 0.5), tr.end.y + 8.0, bub_sz, bub_sz)
 	M._draw_round_box(self, bub_r, Color("#F6F0E2"), Color("#D5CAB4"), 1, 10)
 	var vis := _offer_icon_and_thumb(sel)
@@ -1379,12 +1375,12 @@ func _draw_right_redeem_counter(f: Font, inner: Rect2) -> void:
 		if ic != null:
 			draw_texture(ic, Vector2(roundf(bub_r.position.x + (bub_sz - 24.0) * 0.5), roundf(bub_r.position.y + (bub_sz - 24.0) * 0.5)))
 
-	M.draw_text(self, f, Vector2(cx, bub_r.end.y + 16.0), M.fit_text_px(_short_offer_name(String(sel.get("name", ""))), cw, 12), HORIZONTAL_ALIGNMENT_CENTER, cw, 12, M.COL_INK_DEEP)
-	M.draw_text(self, f, Vector2(cx, bub_r.end.y + 32.0), M.fit_text_px(_offer_spec_line(sel), cw, 12), HORIZONTAL_ALIGNMENT_CENTER, cw, 12, M.COL_SCREEN_DIM)
+	var name_end_y := _draw_wrapped_lines(self, f, cx, bub_r.end.y + 6.0, cw, _short_offer_name(String(sel.get("name", ""))), 2, 15.0, M.COL_INK_DEEP, HORIZONTAL_ALIGNMENT_CENTER)
+	var spec_end_y := _draw_wrapped_lines(self, f, cx, name_end_y + 2.0, cw, _offer_spec_line(sel), 2, 14.0, M.COL_SCREEN_DIM, HORIZONTAL_ALIGNMENT_CENTER)
 
-	var info_y := bub_r.end.y + 42.0
+	var info_y := spec_end_y + 8.0
 	var info_r := Rect2(cx, info_y, cw, 44.0)
-	if info_r.end.y < inner.end.y - 42.0:
+	if info_r.end.y < inner.end.y - 40.0:
 		M._draw_round_box(self, info_r, Color("#F5EFE0"), Color("#DDD3BE"), 1, 7)
 		M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "所需里数", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "%s 里" % IsleWalletScript.format_number(cost), HORIZONTAL_ALIGNMENT_RIGHT, cw - 16.0, 12, M.COL_INK_DEEP)
@@ -1399,10 +1395,10 @@ func _draw_right_redeem_counter(f: Font, inner: Rect2) -> void:
 	elif can_afford:
 		var bid := "buy_of_%s" % oid
 		var bf := M.draw_keycap(self, buy_r, "coral", _kstate.is_pressed(bid), _kstate.is_hovered(bid))
-		M.draw_text(self, f, Vector2(bf.position.x, M.text_baseline_y(bf.position.y, bf.size.y, 12)), "立即拿下 · %s 里" % IsleWalletScript.format_number(cost), HORIZONTAL_ALIGNMENT_CENTER, bf.size.x, 12, M.COL_HOT_INK)
+		M.draw_text(self, f, Vector2(bf.position.x, M.text_baseline_y(bf.position.y, bf.size.y, 12)), "立即兑换 · %s 里" % IsleWalletScript.format_number(cost), HORIZONTAL_ALIGNMENT_CENTER, bf.size.x, 12, M.COL_HOT_INK)
 		_right_hit_items.append({"id": bid, "kind": "redeem_offer", "offer_id": oid, "rect_global": buy_r})
 	else:
-		M.draw_badge_pill(self, buy_r, "star", "已钉入心愿橱窗", Color("#F6F0E2"), Color("#D6CCB7"), M.COL_PRINT)
+		M.draw_badge_pill(self, buy_r, "star", "已加入心仪兑换", Color("#F6F0E2"), Color("#D6CCB7"), M.COL_PRINT)
 
 
 func _draw_compact_footer(f: Font) -> void:
@@ -1419,11 +1415,11 @@ func _draw_compact_footer(f: Font) -> void:
 		var pinned := _resolve_pinned_offer(offers)
 		var cost := int(pinned.get("cost", 1000))
 		var cur_m := wallet.miles if wallet != null else 0
-		var btn_r := Rect2(_compact_footer_rect.end.x - 74.0, cy + 6.0, 66.0, ch - 12.0)
-		var txt := "心仪好物：%s · %s 里" % [_short_offer_name(String(pinned.get("name", ""))), IsleWalletScript.format_number(cost)]
+		var btn_r := Rect2(_compact_footer_rect.end.x - 68.0, cy + 6.0, 60.0, ch - 12.0)
+		var txt := "心仪兑换：%s · %s 里" % [_short_offer_name(String(pinned.get("name", ""))), IsleWalletScript.format_number(cost)]
 		M.draw_text(self, f, Vector2(pad_x, M.text_baseline_y(cy, ch, 12)), M.fit_text_px(txt, btn_r.position.x - pad_x - 8.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		var bf := M.draw_keycap(self, btn_r, "mint" if (cur_m >= cost and not _is_offer_redeemed(pinned)) else "normal", false, _kstate.is_hovered("c_jump"))
-		M.draw_text(self, f, Vector2(bf.position.x, M.text_baseline_y(bf.position.y, bf.size.y, 12)), "好物架", HORIZONTAL_ALIGNMENT_CENTER, bf.size.x, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(bf.position.x, M.text_baseline_y(bf.position.y, bf.size.y, 12)), "兑换", HORIZONTAL_ALIGNMENT_CENTER, bf.size.x, 12, M.COL_INK_DEEP)
 		_right_hit_items.append({"id": "c_jump", "kind": "goto_tab", "tab": "redeem", "rect_global": btn_r})
 	elif active_tab == "stamps" and db != null and nook_miles != null:
 		var md := db.get_milestone(selected_stamp_id)

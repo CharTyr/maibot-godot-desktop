@@ -840,7 +840,7 @@ func list_slots() -> Array[Dictionary]:
 
 func list_fixed_slots() -> Array[Dictionary]:
 	## Returns the stable three-slot selection model, including empty slots.
-	_migrate_legacy_default_slot()
+	_migrate_legacy_slots()
 	var out: Array[Dictionary] = []
 	var last_active := get_last_active_slot()
 	for sid in FIXED_SLOT_IDS:
@@ -858,14 +858,81 @@ func list_fixed_slots() -> Array[Dictionary]:
 	return out
 
 
-func _migrate_legacy_default_slot() -> void:
-	## Preserve the pre-fixed-slot default save when introducing slot 1.
-	if slot_exists("slot_1") or not slot_exists("default"):
+func _move_legacy_slot_into(src_id: String, dst_id: String) -> bool:
+	if src_id.is_empty() or dst_id.is_empty() or src_id == dst_id or slot_exists(dst_id) or not slot_exists(src_id):
+		return false
+	var src := ProjectSettings.globalize_path(slot_dir(src_id))
+	var dst := ProjectSettings.globalize_path(slot_dir(dst_id))
+	if DirAccess.dir_exists_absolute(dst):
+		return false
+	if DirAccess.rename_absolute(src, dst) != OK:
+		return false
+	var idx := read_index()
+	var changed := false
+	if String(idx.get("last_active_slot", "")).strip_edges().to_lower() == src_id:
+		idx["last_active_slot"] = dst_id
+		changed = true
+	var ord: Array = (idx.get("slot_order", []) as Array).duplicate()
+	var pos := ord.find(src_id)
+	if pos >= 0:
+		if not ord.has(dst_id):
+			ord[pos] = dst_id
+		else:
+			ord.remove_at(pos)
+		idx["slot_order"] = ord
+		changed = true
+	if changed:
+		write_index(idx)
+	return true
+
+
+func _migrate_legacy_slots() -> void:
+	## Preserve pre-fixed-slot saves (`default` and 85ffddc-era `homestead_N`) into free fixed slots `slot_1`..`slot_3`.
+	if not slot_exists("slot_1") and slot_exists("default"):
+		_move_legacy_slot_into("default", "slot_1")
+	var free_slots: Array[String] = []
+	for fid in FIXED_SLOT_IDS:
+		if not slot_exists(fid) and not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(slot_dir(fid))):
+			free_slots.append(fid)
+	if free_slots.is_empty():
 		return
-	var src := ProjectSettings.globalize_path(slot_dir("default"))
-	var dst := ProjectSettings.globalize_path(slot_dir("slot_1"))
-	if not DirAccess.dir_exists_absolute(dst):
-		DirAccess.rename_absolute(src, dst)
+	var root_abs := ProjectSettings.globalize_path(root_dir)
+	var d := DirAccess.open(root_abs)
+	if d == null:
+		return
+	var last_active := String(read_index().get("last_active_slot", "")).strip_edges().to_lower()
+	var legacy_entries: Array[Dictionary] = []
+	d.list_dir_begin()
+	var fn := d.get_next()
+	while not fn.is_empty():
+		if d.current_is_dir() and not fn.begins_with(".") and not fn.begins_with("_"):
+			var clean := fn.strip_edges().to_lower()
+			if clean.begins_with("homestead_") and _sanitize_slot(clean) == clean and slot_exists(clean):
+				var info := inspect_slot_summary(clean)
+				legacy_entries.append({
+					"id": clean,
+					"is_last": clean == last_active,
+					"ts": int(info.get("saved_at_unix", 0)),
+				})
+		fn = d.get_next()
+	d.list_dir_end()
+	if legacy_entries.is_empty():
+		return
+	legacy_entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if bool(a["is_last"]) != bool(b["is_last"]):
+			return bool(a["is_last"])
+		var ta := int(a["ts"])
+		var tb := int(b["ts"])
+		if ta != tb:
+			return ta > tb
+		return String(a["id"]) < String(b["id"])
+	)
+	var fi := 0
+	for ent in legacy_entries:
+		if fi >= free_slots.size():
+			break
+		if _move_legacy_slot_into(String(ent["id"]), free_slots[fi]):
+			fi += 1
 
 
 func delete_slot(slot_name: String) -> Dictionary:
@@ -949,6 +1016,8 @@ func recover_slot_from_backup(slot_name: String, target_slot: String = "") -> Di
 	var dst := target_slot.strip_edges().to_lower()
 	if dst.is_empty() or _sanitize_slot(dst) != dst or slot_exists(dst):
 		dst = alloc_new_slot_id("%s_restored" % src)
+	if dst.is_empty():
+		return {"ok": false, "reason": "slots_full"}
 
 	var ugc_hashes := _extract_world_ugc_hashes(world_d)
 	for h in ugc_hashes:
@@ -1143,6 +1212,8 @@ func import_slot_bundle(src_path: String, target_slot: String = "") -> Dictionar
 	if dst.is_empty() or _sanitize_slot(dst) != dst or slot_exists(dst) or DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(slot_dir(dst))):
 		var base_hint := _sanitize_slot(String(chk.get("source_slot", "imported")))
 		dst = alloc_new_slot_id(base_hint if not base_hint.is_empty() else "imported")
+	if dst.is_empty():
+		return {"ok": false, "reason": "slots_full"}
 
 	var blobs: Dictionary = chk["ugc_blobs"] as Dictionary
 	for hk in blobs.keys():

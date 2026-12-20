@@ -18,7 +18,6 @@ const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleGyroidsScript = preload("res://scripts/isle/activities/isle_gyroids.gd")
 const IsleCafeScript = preload("res://scripts/isle/facilities/isle_cafe.gd")
-const IsleCafeModalScript = preload("res://scripts/isle/ui/isle_cafe_modal.gd")
 const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
 const IsleDayRolloverScript = preload("res://scripts/isle/world/isle_day_rollover.gd")
 const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
@@ -373,19 +372,6 @@ func _run() -> void:
 	var wf_out := wf_map.placements.get("leg_wf", {}) as Dictionary
 	var wf_md := wf_out.get("meta", {}) as Dictionary
 	_assert(String(wf_out.get("item_id", "")) == "flower_windflower_orange" and String(wf_out.get("def_id", "")) == "flower_windflower_orange" and String(wf_md.get("color", "")) == "orange" and int(wf_md.get("genes", -1)) == kernel.flora_genetics.pack_genes(0, 2, 0), "Legacy windflower_yellow migrates strictly to authentic windflower_orange (genes=020)")
-
-	# 9. Tri-Resolution (1320x828, 800x500 & 540x360) Zero-Overflow Gate on `IsleCafeModal`!
-	var cf_m := IsleCafeModalScript.new()
-	cf_m.setup(kernel.db, kernel.cafe, kernel.wallet, kernel.pockets, null)
-	root.add_child(cf_m)
-	cf_m.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	cf_m.open_modal("dine_in")
-	for vp_sz in [Vector2(1320, 828), Vector2(800, 500), Vector2(540, 360)]:
-		cf_m.size = vp_sz
-		cf_m._compute_layout()
-		var pr: Rect2 = cf_m.get_panel_rect()
-		_assert(pr.position.x >= 0.0 and pr.position.y >= 0.0 and pr.end.x <= vp_sz.x and pr.end.y <= vp_sz.y, "IsleCafeModal zero overflow at %dx%d (rect=%s)" % [int(vp_sz.x), int(vp_sz.y), str(pr)])
-	cf_m.queue_free()
 
 	kernel.queue_free()
 	_cleanup_dir(ProjectSettings.globalize_path(tmp_root))

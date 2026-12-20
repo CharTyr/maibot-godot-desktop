@@ -725,6 +725,10 @@ func import_state(d: Dictionary) -> void:
 	ramps = (d.get("ramps", {}) as Dictionary).duplicate(true) if (d.get("ramps") is Dictionary) else {}
 	bridges = (d.get("bridges", {}) as Dictionary).duplicate(true) if (d.get("bridges") is Dictionary) else {}
 	placements = (d.get("placements", {}) as Dictionary).duplicate(true) if (d.get("placements") is Dictionary) else {}
+	for retired_pk in placements.keys():
+		var rp_v: Variant = placements[retired_pk]
+		if rp_v is Dictionary and String((rp_v as Dictionary).get("item_id", "")) in ["tool_slingshot", "tool_golden_slingshot"]:
+			placements.erase(retired_pk)
 	landmarks = (d.get("landmarks", {}) as Dictionary).duplicate(true) if (d.get("landmarks") is Dictionary) else {}
 	_rebuild_bridge_index()
 	_rebuild_occupancy_index()

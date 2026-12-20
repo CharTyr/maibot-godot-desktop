@@ -1097,6 +1097,9 @@ func from_dict(d: Dictionary) -> void:
 	storage_items.clear()
 	for sv in (d.get("storage_items", []) as Array):
 		if sv is Dictionary:
+			var sv_id := String((sv as Dictionary).get("id", ""))
+			if sv_id in ["tool_slingshot", "tool_golden_slingshot"]:
+				continue
 			storage_items.append((sv as Dictionary).duplicate(true))
 	fridge_items.clear()
 	for fv in (d.get("fridge_items", []) as Array):
@@ -1104,7 +1107,10 @@ func from_dict(d: Dictionary) -> void:
 			fridge_items.append((fv as Dictionary).duplicate(true))
 	migration_overflow.clear()
 	for mv in (d.get("migration_overflow", []) as Array):
-		if mv is Dictionary and not String((mv as Dictionary).get("id", "")).is_empty():
+		if mv is Dictionary:
+			var mv_id := String((mv as Dictionary).get("id", ""))
+			if mv_id.is_empty() or mv_id in ["tool_slingshot", "tool_golden_slingshot"]:
+				continue
 			migration_overflow.append((mv as Dictionary).duplicate(true))
 	var rraw := d.get("rooms", {}) as Dictionary
 	var ver := int(d.get("_v", 1))

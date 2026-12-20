@@ -490,8 +490,6 @@ func _run_all() -> void:
 	# Keyboard balloon & phone roster visit/gift MUST be blocked while on Mystery Island!
 	k3.sky_gifts.balloon_active = true
 	k3.sky_gifts.balloon_cell_f = Vector2(56.0, 65.0)
-	k3.pockets.add_item("tool_slingshot", 1)
-	k3.pockets.equip_slot(_find_slot(k3.pockets, "tool_slingshot"))
 	k3._update_context_prompt(Vector2i(56, 65))
 	var kb_no_balloon := String(k3._last_context_target.get("kind", "")) != "shoot_balloon"
 	var pre_pop := k3.sky_gifts.balloons_popped

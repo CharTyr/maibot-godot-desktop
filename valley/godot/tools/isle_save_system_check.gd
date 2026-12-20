@@ -91,7 +91,11 @@ func _run_all() -> void:
 	var k: IsleKernelScript = game.isle_kernel as IsleKernelScript
 	_assert(bool(boot0.get("ok", false)) and bool(boot0.get("startup_save_select", false)), "1.1 Startup save select boots cleanly", boot0)
 	_assert(k != null and k._startup_select_mode and k.ui_root.save_manager_modal.is_open and k.ui_root.save_manager_modal.mode == "startup", "1.2 SaveManagerModal opens in startup mode")
-	_assert(k.ui_root.save_manager_modal.slots.is_empty(), "1.3 Empty save root lists 0 slots")
+	var empty_cnt_0 := 0
+	for sl0 in k.ui_root.save_manager_modal.slots:
+		if not bool((sl0 as Dictionary).get("exists", true)):
+			empty_cnt_0 += 1
+	_assert(k.ui_root.save_manager_modal.slots.size() == 3 and empty_cnt_0 == 3, "1.3 Empty save root lists 3 fixed empty slots", k.ui_root.save_manager_modal.slots.size())
 	_assert(not k.resident_gateway.is_listening, "1.4 Resident Gateway TCP does not bind during startup save select screen")
 
 	# 1.5 Create new slot -> Boarding Pass Step 0 -> Cancel back to save select cleans up draft slot!
@@ -209,15 +213,24 @@ func _run_all() -> void:
 	await process_frame
 	k = game.isle_kernel as IsleKernelScript
 	var sm: IsleSaveManagerModal = k.ui_root.save_manager_modal
-	_assert(k._startup_select_mode and sm.is_open and sm.slots.size() == 2, "4.1 Returning to Startup Save Selection lists both slots", sm.slots.size())
-	var s0: Dictionary = sm.slots[0]
-	var s1: Dictionary = sm.slots[1]
-	_assert(String(s0.get("slot_id", "")) == slot_b and bool(s0.get("is_last_active", false)), "4.2 Most recently active Slot B is sorted first")
-	_assert(bool(s0.get("is_lake", false)) and int(s0.get("total_bells", 0)) == 12800 and int(s0.get("ugc_count", 0)) == 1, "4.3 Slot B card shows Lake biome, 12,800 G total bells, and 1 UGC item", s0)
-	_assert(String(s1.get("slot_id", "")) == slot_a and not bool(s1.get("is_lake", true)) and int(s1.get("total_bells", 0)) == 4500, "4.4 Slot A card shows Island biome and 4,500 G total bells", s1)
+	var occupied_4: Array[Dictionary] = []
+	for sl4 in sm.slots:
+		if bool((sl4 as Dictionary).get("exists", false)):
+			occupied_4.append(sl4 as Dictionary)
+	_assert(k._startup_select_mode and sm.is_open and sm.slots.size() == 3 and occupied_4.size() == 2, "4.1 Returning to Startup Save Selection lists 3 fixed slots (2 occupied, 1 empty)", [sm.slots.size(), occupied_4.size()])
+	var s_a: Dictionary = {}
+	var s_b: Dictionary = {}
+	for sl4 in occupied_4:
+		if String(sl4.get("slot_id", "")) == slot_a:
+			s_a = sl4
+		elif String(sl4.get("slot_id", "")) == slot_b:
+			s_b = sl4
+	_assert(String(s_b.get("slot_id", "")) == slot_b and bool(s_b.get("is_last_active", false)), "4.2 Most recently active Slot B is marked is_last_active")
+	_assert(bool(s_b.get("is_lake", false)) and int(s_b.get("total_bells", 0)) == 12800 and int(s_b.get("ugc_count", 0)) == 1, "4.3 Slot B card shows Lake biome, 12,800 G total bells, and 1 UGC item", s_b)
+	_assert(String(s_a.get("slot_id", "")) == slot_a and not bool(s_a.get("is_lake", true)) and int(s_a.get("total_bells", 0)) == 4500, "4.4 Slot A card shows Island biome and 4,500 G total bells", s_a)
 
-	var port_b: ImageTexture = sm._get_slot_portrait(s0)
-	var port_a: ImageTexture = sm._get_slot_portrait(s1)
+	var port_b: ImageTexture = sm._get_slot_portrait(s_b)
+	var port_a: ImageTexture = sm._get_slot_portrait(s_a)
 	_assert(port_b != null and port_a != null and port_b.get_image().get_data() != port_a.get_image().get_data(), "4.5 Clothed 3D voxel portraits render distinctly for different slot outfits")
 
 	sm.select_slot_by_id(slot_b)
@@ -372,6 +385,56 @@ func _run_all() -> void:
 	mm_ev.position = sm._btn_new_rect.get_center()
 	sm._gui_input(mm_ev)
 	_assert(sm._kstate.is_hovered("new_slot"), "8.5 SaveManager pointer hover updates KeycapState without errors")
+
+	# 9. Three-Slot Cap, Full-Slot Import/Recovery Guard (Zero Hidden 'default' Write!), Legacy homestead_N Migration, Coalesced Deferred Write & Read-Only Ceiling Light Safety
+	# At this point _tmp_root has all 3 slots filled (slot_1 = Slot A, slot_2 = corrupt Slot B, slot_3 = recovered Slot B)!
+	_assert(k.save_store.alloc_new_slot_id().is_empty(), "9.1 alloc_new_slot_id returns empty string when all 3 fixed slots are occupied")
+	var imp_full := k.save_store.import_slot_bundle(bundle_path)
+	_assert(not bool(imp_full.get("ok", true)) and String(imp_full.get("reason", "")) == "slots_full" and not k.save_store.slot_exists("default"), "9.2 Full 3-slot store refuses bundle import cleanly without writing hidden default slot", imp_full)
+	var rec_full := k.save_store.recover_slot_from_backup(slot_b)
+	_assert(not bool(rec_full.get("ok", true)) and String(rec_full.get("reason", "")) == "slots_full" and not k.save_store.slot_exists("default"), "9.3 Full 3-slot store refuses backup recovery cleanly without writing hidden default slot", rec_full)
+
+	# Coalesced deferred write test: defer_disk_write=true updates in-memory state immediately, defers disk generation bump until flush_pending_save!
+	var gen_pre_def := int(k.session.save_generation)
+	var def_op := k.session.commit_op("player", "deferred_coalesce_test", func() -> Dictionary:
+		k.wallet.add_pocket_bells(50, false)
+		return {"ok": true}
+	, "", {}, true)
+	_assert(bool(def_op.get("ok", false)) and k.session.dirty_unflushed and int(k.session.save_generation) == gen_pre_def, "9.4 Deferred commit_op coalesces disk write without immediate generation bump", [def_op, k.session.save_generation, gen_pre_def])
+	var flush_res := k.session.flush_pending_save(false, "manual_flush_test")
+	_assert(bool(flush_res.get("ok", false)) and not k.session.dirty_unflushed and int(k.session.save_generation) == gen_pre_def + 1, "9.5 flush_pending_save commits coalesced state atomically to disk", flush_res)
+
+	# Legacy homestead_N migration into slot_1..slot_3
+	var leg_root := "/tmp/mv_save_leg_%s" % stamp
+	DirAccess.make_dir_recursive_absolute(leg_root)
+	var leg_store := IsleSaveScript.new(leg_root)
+	var src_w: Dictionary = k.save_store.open_slot(slot_a)
+	var leg_world: Dictionary = src_w.get("world", {}) as Dictionary
+	leg_store.save_slot_atomic("homestead_1", leg_world, 1, 0)
+	leg_store.save_slot_atomic("homestead_2", leg_world, 1, 0)
+	leg_store.set_last_active_slot("homestead_2")
+	var fixed_after := leg_store.list_fixed_slots()
+	var s1_occ := bool((fixed_after[0] as Dictionary).get("exists", false))
+	var s2_occ := bool((fixed_after[1] as Dictionary).get("exists", false))
+	var s3_empty := not bool((fixed_after[2] as Dictionary).get("exists", true))
+	_assert(s1_occ and s2_occ and s3_empty and leg_store.get_last_active_slot() == "slot_1" and not leg_store.slot_exists("homestead_1") and not leg_store.slot_exists("homestead_2"), "9.6 Legacy homestead_N directories migrate cleanly into slot_1..slot_3 preserving last_active_slot", [s1_occ, s2_occ, s3_empty, leg_store.get_last_active_slot()])
+	_rm_tree(leg_root)
+
+	# Read-only ceiling light toggle MUST NOT mutate room state before commit!
+	k.ui_root.close_all_modals(true)
+	if k.onboarding.player_tent_cell.x < 0:
+		k.onboarding.tent_pending = false
+		k.onboarding.player_tent_cell = Vector2i(50, 50)
+	var ent_h := k.enter_player_home("main")
+	if bool(ent_h.get("ok", false)):
+		var pre_light := k.home.is_ceiling_light_on("main")
+		k.session.read_only = true
+		k._on_toggle_room_ceiling_light()
+		_assert(k.home.is_ceiling_light_on("main") == pre_light, "9.7 Read-only save blocks ceiling light mutation before touching room visuals")
+		k.session.read_only = false
+		k._on_toggle_room_ceiling_light()
+		_assert(k.home.is_ceiling_light_on("main") != pre_light, "9.8 Writable save commits ceiling light toggle cleanly")
+		k.exit_interior()
 
 	# Cleanup
 	if game.isle_kernel != null and game.isle_kernel.has_method("shutdown_kernel"):

@@ -95,7 +95,6 @@ fi
 echo "=== [5/6] Importing Godot Project & Auditing All Mesh Triangles (0 Degenerate / 0 Inverted) ==="
 run_with_timeout 60 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" --import > "$WORK_TMP/godot_import.log" 2>&1 || true
 run_with_timeout 45 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" --script res://tools/audit_r21_meshes.gd
-run_with_timeout 45 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s tools/character_validator.gd
 
 echo "=== [6/6] Running Forward+ Pixel Pipeline & ACP JSON-RPC 2.0 Verification ==="
 if [ "${#DISPLAY_PREFIX[@]}" -gt 0 ]; then

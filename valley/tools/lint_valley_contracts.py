@@ -8,9 +8,6 @@ replacing unstructured prose rules with executable checks:
   - M2 (pixel_viewport_and_font_contract): 1320x828 3x viewport, 442x278 SubViewport
     (440x276 active), 16.0 px/m (17.375m ortho), forward_plus, nearest filter,
     MSAA/SSAA disabled, and binary non-AA pixel font import & FontFile settings.
-  - M3 (character_manifest_and_sprites): Static validation of characters/manifest.json
-    and all 52+ sprite PNGs (46px height, 24..48px width, y=45 grounding, 0px blink
-    silhouette drift, genuine L/R pixel asymmetry, 0 pure-black px, 0 half-alpha fringe).
   - M4 (catalog_capability_rpc_sdk_parity): 4-way cross-check across block_catalog.json,
     builtin_ugc_blueprints.json, capability_defaults.json, palette_lookup.json
     (mount=="wall" -> rotatable==false, valid categories/ramps/capabilities), AND
@@ -645,231 +642,6 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
                     errors.append(f"{rel_gd}: loads .ttf / FontFile without setting {req_setting}")
     if font_loader_count == 0:
         errors.append("No FontFile / .ttf loader scripts found in valley/godot/scripts/")
-
-    return errors
-
-
-# =============================================================================
-# M3: character_manifest_and_sprites
-# =============================================================================
-def _count_asymmetry_vs_mirror(left_buf: RgbaBuffer, right_buf: RgbaBuffer) -> int:
-    """Return number of visible pixels differing between left_buf and horizontally flipped right_buf."""
-    if left_buf.width != right_buf.width or left_buf.height != right_buf.height:
-        return max(left_buf.width, right_buf.width) * left_buf.height
-    if left_buf.arr is not None and right_buf.arr is not None:
-        r_flip = right_buf.arr[:, ::-1, :]
-        l_arr = left_buf.arr
-        l_op = l_arr[:, :, 3] >= 128
-        r_op = r_flip[:, :, 3] >= 128
-        alpha_diff = l_op != r_op
-        rgb_diff = _np.any(l_arr[:, :, :3] != r_flip[:, :, :3], axis=2) & (l_op | r_op)
-        return int(_np.sum(alpha_diff | rgb_diff))
-    w, h = left_buf.width, left_buf.height
-    diff = 0
-    for y in range(h):
-        for x in range(w):
-            li = (y * w + x) * 4
-            ri = (y * w + (w - 1 - x)) * 4
-            la = left_buf.raw[li + 3] >= 128
-            ra = right_buf.raw[ri + 3] >= 128
-            if la != ra:
-                diff += 1
-            elif (la or ra) and left_buf.raw[li : li + 3] != right_buf.raw[ri : ri + 3]:
-                diff += 1
-    return diff
-
-
-def _count_silhouette_drift(a_buf: RgbaBuffer, b_buf: RgbaBuffer) -> int:
-    if a_buf.width != b_buf.width or a_buf.height != b_buf.height:
-        return 999999
-    if a_buf.arr is not None and b_buf.arr is not None:
-        return int(_np.sum((a_buf.arr[:, :, 3] >= 128) != (b_buf.arr[:, :, 3] >= 128)))
-    diff = 0
-    for i in range(3, len(a_buf.raw), 4):
-        if (a_buf.raw[i] >= 128) != (b_buf.raw[i] >= 128):
-            diff += 1
-    return diff
-
-
-def check_m3_character_manifest_and_sprites(valley_root: Path) -> List[str]:
-    errors: List[str] = []
-    godot_dir = valley_root / "godot"
-    char_dir = godot_dir / "assets/characters"
-    manifest_p = char_dir / "manifest.json"
-    palette_p = godot_dir / "assets/palette/palette_lookup.json"
-
-    if not manifest_p.is_file():
-        return ["Missing valley/godot/assets/characters/manifest.json"]
-    manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
-    valid_ramps: Set[str] = set()
-    if palette_p.is_file():
-        valid_ramps = set(json.loads(palette_p.read_text(encoding="utf-8")).get("ramps", {}).keys())
-
-    if manifest.get("schema") != "mai_valley_character_manifest_v2":
-        errors.append(f"characters/manifest.json: unexpected schema={manifest.get('schema')}")
-    if manifest.get("strictHeightPx") != 46:
-        errors.append(f"characters/manifest.json: strictHeightPx={manifest.get('strictHeightPx')} (expected 46)")
-    if float(manifest.get("pixelsPerMeter", 0.0)) != 16.0:
-        errors.append(f"characters/manifest.json: pixelsPerMeter={manifest.get('pixelsPerMeter')} (expected 16.0)")
-
-    chars = manifest.get("characters", [])
-    if not isinstance(chars, list) or len(chars) < 4:
-        errors.append("characters/manifest.json: expected >= 4 built-in character definitions")
-        return errors
-
-    required_slots = (
-        "front",
-        "frontBlink",
-        "back",
-        "sit",
-        "sitBlink",
-        "side",
-        "sideBlink",
-        "sideLeft",
-        "sideLeftBlink",
-        "diag",
-        "diagBlink",
-        "diagLeft",
-        "diagLeftBlink",
-    )
-    grounded_slots = {
-        "front",
-        "frontBlink",
-        "back",
-        "side",
-        "sideBlink",
-        "sideLeft",
-        "sideLeftBlink",
-        "diag",
-        "diagBlink",
-        "diagLeft",
-        "diagLeftBlink",
-    }
-    blink_pairs = (
-        ("front", "frontBlink"),
-        ("sit", "sitBlink"),
-        ("side", "sideBlink"),
-        ("sideLeft", "sideLeftBlink"),
-        ("diag", "diagBlink"),
-        ("diagLeft", "diagLeftBlink"),
-    )
-    asym_pairs = (("side", "sideLeft"), ("diag", "diagLeft"))
-    valid_roles = {"rest_seat", "musical_stage", "culinary_tea", "study_craft", "lighting_tender", "window_nature"}
-    valid_drinks = {"tea_cup", "coffee_cup", "croissant", "book", "paintbrush", "hand_lantern"}
-
-    seen_cids: Set[str] = set()
-    for ch in chars:
-        cid = str(ch.get("id", ""))
-        if not re.match(r"^[a-z0-9_]{1,36}$", cid):
-            errors.append(f"characters/manifest.json: invalid character id '{cid}'")
-            continue
-        if cid in seen_cids:
-            errors.append(f"characters/manifest.json: duplicate character id '{cid}'")
-        seen_cids.add(cid)
-
-        umb_ramp = str(ch.get("umbrella_ramp", ""))
-        if valid_ramps and umb_ramp not in valid_ramps:
-            errors.append(f"character '{cid}': invalid umbrella_ramp '{umb_ramp}'")
-
-        persona = ch.get("persona", {})
-        for r in persona.get("fav_roles", []):
-            if r not in valid_roles:
-                errors.append(f"character '{cid}': invalid fav_role '{r}'")
-        if persona.get("drink") not in valid_drinks:
-            errors.append(f"character '{cid}': invalid persona.drink '{persona.get('drink')}'")
-
-        assets = ch.get("assets", {})
-        if not isinstance(assets, dict):
-            errors.append(f"character '{cid}': missing assets dict")
-            continue
-
-        loaded: Dict[str, RgbaBuffer] = {}
-        for slot in required_slots:
-            rel_name = assets.get(slot)
-            if not isinstance(rel_name, str) or not rel_name or ".." in rel_name or "/" in rel_name or "\\" in rel_name:
-                errors.append(f"character '{cid}': missing or unsafe asset filename for slot '{slot}': {rel_name!r}")
-                continue
-            png_p = char_dir / rel_name
-            if not png_p.is_file():
-                errors.append(f"character '{cid}': missing sprite file {png_p.relative_to(valley_root)}")
-                continue
-            if not Path(str(png_p) + ".import").is_file():
-                errors.append(f"character '{cid}': missing .png.import for {rel_name}")
-            buf = load_rgba_png(png_p)
-            loaded[slot] = buf
-
-            if buf.height != 46:
-                errors.append(f"character '{cid}' slot '{slot}' ({rel_name}): height={buf.height}px (must be 46px)")
-            if not (24 <= buf.width <= 48):
-                errors.append(f"character '{cid}' slot '{slot}' ({rel_name}): width={buf.width}px (must be 24..48px)")
-
-            pblack = count_opaque_pure_black(buf)
-            if pblack > 0:
-                errors.append(f"character '{cid}' slot '{slot}' ({rel_name}): {pblack} pure-black pixels")
-
-            if buf.arr is not None:
-                alpha_ch = buf.arr[:, :, 3]
-                fringe_px = int(_np.sum((alpha_ch > 38) & (alpha_ch < 217)))
-                opaque_mask = alpha_ch >= 128
-                opaque_px = int(_np.sum(opaque_mask))
-                ys = _np.where(opaque_mask)[0]
-                max_y = int(ys.max()) if len(ys) > 0 else -1
-                bot_xs = _np.where(opaque_mask[buf.height - 1, :])[0] if buf.height > 0 else []
-                bot_cnt = len(bot_xs)
-                sole_cx = float(_np.mean(bot_xs + 0.5)) if bot_cnt > 0 else buf.width * 0.5
-            else:
-                fringe_px = 0
-                opaque_px = 0
-                max_y = -1
-                bot_xs_l: List[int] = []
-                for y in range(buf.height):
-                    for x in range(buf.width):
-                        a_v = buf.raw[(y * buf.width + x) * 4 + 3]
-                        if 38 < a_v < 217:
-                            fringe_px += 1
-                        if a_v >= 128:
-                            opaque_px += 1
-                            if y > max_y:
-                                max_y = y
-                            if y == buf.height - 1:
-                                bot_xs_l.append(x)
-                bot_cnt = len(bot_xs_l)
-                sole_cx = (sum(x + 0.5 for x in bot_xs_l) / bot_cnt) if bot_cnt > 0 else buf.width * 0.5
-
-            if opaque_px < 32:
-                errors.append(f"character '{cid}' slot '{slot}': only {opaque_px} opaque px (need >= 32)")
-            if fringe_px > 0:
-                errors.append(
-                    f"character '{cid}' slot '{slot}' ({rel_name}): {fringe_px} half-alpha fringe pixels (38 < a < 217)"
-                )
-            if slot in grounded_slots:
-                if max_y != 45 or bot_cnt < 2:
-                    errors.append(
-                        f"character '{cid}' grounded slot '{slot}': ungrounded bottom row (max_y={max_y}, y45_px={bot_cnt})"
-                    )
-                if abs(sole_cx - buf.width * 0.5) > 7.5:
-                    errors.append(
-                        f"character '{cid}' grounded slot '{slot}': sole centroid off-center by {abs(sole_cx - buf.width * 0.5):.1f}px"
-                    )
-
-        for base_k, blink_k in blink_pairs:
-            if base_k in loaded and blink_k in loaded:
-                drift = _count_silhouette_drift(loaded[base_k], loaded[blink_k])
-                if drift != 0:
-                    errors.append(
-                        f"character '{cid}': {blink_k} silhouette drifts from {base_k} by {drift}px (must be 0px)"
-                    )
-
-        for right_k, left_k in asym_pairs:
-            if right_k in loaded and left_k in loaded:
-                asym_diff = _count_asymmetry_vs_mirror(loaded[left_k], loaded[right_k])
-                if asym_diff < 16:
-                    errors.append(
-                        f"character '{cid}': {left_k} lacks genuine L/R asymmetry vs mirror({right_k}) (diff={asym_diff}px)"
-                    )
-
-    if manifest.get("defaultActiveId") not in seen_cids:
-        errors.append(f"characters/manifest.json: defaultActiveId '{manifest.get('defaultActiveId')}' not in characters")
 
     return errors
 
@@ -1554,7 +1326,6 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
 
         entry_scripts: List[str] = [
             "res://scripts/main_valley_v3.gd",
-            "res://tools/character_validator.gd",
             "res://tools/audit_r21_meshes.gd",
             "res://tools/bubble_probe.gd",
         ]
@@ -1671,14 +1442,12 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
         "scripts/isle/meta/isle_starlight.gd",
         "scripts/isle/ui/isle_tailor_modal.gd",
         "scripts/isle/ui/isle_design_modal.gd",
-        "scripts/isle/ui/isle_visitor_modal.gd",
         "assets/isle_data/critters_sea.json",
         "assets/isle_data/clothing_m5.json",
         "assets/isle_data/visitors.json",
         "scripts/isle/meta/isle_island_eval.gd",
         "scripts/isle/facilities/isle_concert.gd",
         "scripts/isle/meta/isle_home_eval.gd",
-        "scripts/isle/ui/isle_concert_modal.gd",
         "assets/isle_data/m6_eval_concert.json",
         "scripts/isle/activities/isle_terraforming.gd",
         "scripts/isle/activities/isle_flower_genetics.gd",
@@ -1686,7 +1455,6 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
         "scripts/isle/activities/isle_gyroids.gd",
         "scripts/isle/facilities/isle_cafe.gd",
         "scripts/isle/ui/isle_terraforming_bar.gd",
-        "scripts/isle/ui/isle_cafe_modal.gd",
         "assets/isle_data/m7_flora_farm_cafe.json",
         "scripts/isle/facilities/isle_seasonal_events.gd",
         "scripts/isle/ui/isle_event_modal.gd",
@@ -2331,7 +2099,6 @@ def run_all_checks(
     check_table: List[Tuple[str, str, Callable[[], List[str]]]] = [
         ("M1", "pure_black_floor", lambda: check_m1_pure_black_floor(valley_root)),
         ("M2", "pixel_viewport_and_font_contract", lambda: check_m2_pixel_viewport_and_font_contract(valley_root)),
-        ("M3", "character_manifest_and_sprites", lambda: check_m3_character_manifest_and_sprites(valley_root)),
         ("M4", "catalog_capability_rpc_sdk_parity", lambda: check_m4_catalog_capability_rpc_sdk_parity(valley_root)),
         ("M5", "gdscript_compile_and_uid_gate", lambda: check_m5_gdscript_compile_and_uid_gate(valley_root, run_godot)),
         ("M6", "consumer_ui_anti_slop_and_keycaps", lambda: check_m6_consumer_ui_anti_slop_and_keycaps(valley_root)),

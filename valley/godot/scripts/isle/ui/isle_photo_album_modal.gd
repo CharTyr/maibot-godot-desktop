@@ -310,8 +310,17 @@ func _request_export_selected_photo() -> void:
 		return
 	var idx_snap := _selected_idx
 	var meta := _photos[idx_snap]
-	var def_dir := _default_export_dir()
 	var def_name := _suggest_export_filename(meta)
+	if OS.has_feature("web"):
+		var exp_img := _build_export_image(String(meta.get("path", "")))
+		var png_bytes := exp_img.save_png_to_buffer() if exp_img != null else PackedByteArray()
+		var ok_web := not png_bytes.is_empty()
+		if ok_web:
+			JavaScriptBridge.download_buffer(png_bytes, def_name, "image/png")
+		ValleyPocketUiTheme.play_sfx("confirm" if ok_web else "deny", self)
+		photo_exported.emit(def_name, ok_web)
+		return
+	var def_dir := _default_export_dir()
 	if DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
 		var err := DisplayServer.file_dialog_show(
 			"导出照片",

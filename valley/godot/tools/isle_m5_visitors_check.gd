@@ -9,7 +9,6 @@ const IsleVisitorSchedulerScript = preload("res://scripts/isle/facilities/isle_v
 const IsleVisitorsScript = preload("res://scripts/isle/facilities/isle_visitors.gd")
 const IsleShopScript = preload("res://scripts/isle/facilities/isle_shop.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
-const IsleVisitorModalScript = preload("res://scripts/isle/ui/isle_visitor_modal.gd")
 
 var _pass: int = 0
 var _fail: int = 0
@@ -267,18 +266,6 @@ func _run() -> void:
 	_assert(isle_obs.has("visitors_today") and isle_obs.has("starry_night") and isle_obs.has("shop_tier") and isle_obs.has("tailor_open"), "Gateway observe includes all 4 M5 readonly isle fields")
 	for secret_k in ["meteors", "wished", "otter", "rug_tickets", "ledger", "swimming", "swim_state"]:
 		_assert(not isle_obs.has(secret_k), "Gateway observe does NOT leak secret field '%s'" % secret_k)
-
-	# 5. Dual-res UI zero-overflow check (1320x828 & 540x360) across ALL 6 visitors!
-	for vp_sz in [Vector2(1320.0, 828.0), Vector2(540.0, 360.0)]:
-		var vm := IsleVisitorModalScript.new()
-		root.add_child(vm)
-		vm.setup(kernel.db, kernel.visitors, kernel.tailor, kernel.pockets, kernel.wallet, kernel.clock, null)
-		vm.size = vp_sz
-		for vid in ["visitor_chanming", "visitor_langhua", "visitor_rongsha", "visitor_xingyu", "visitor_ouming", "tailor_fangsha"]:
-			vm.open_modal(vid, kernel.onboarding.native_fruit)
-			var pr := vm.get_panel_rect()
-			_assert(pr.position.x >= 0.0 and pr.position.y >= 0.0 and pr.end.x <= vp_sz.x + 0.5 and pr.end.y <= vp_sz.y + 0.5, "IsleVisitorModal(%s) zero overflow at %dx%d" % [vid, int(vp_sz.x), int(vp_sz.y)])
-		vm.queue_free()
 
 	_finish(kernel)
 

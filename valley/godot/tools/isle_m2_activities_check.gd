@@ -8,7 +8,7 @@ extends SceneTree
 ##      Glowing Spot + Money Tree exact formula (<=10k 100%, >10k ~30%/70%), 4 daily fossils,
 ##      Stone vs Iron Axe chopping/stump, Vaulting Pole river jump, Ladder cliff climb
 ##   6. Seasonal Fishing (bait, cast->nibble->bite->reel, 0 durability on early pull) & Procedural 3D Bugs
-##   7. Sky Gifts (daily beach bottle, slingshot balloon pop, present open on full pocket)
+##   7. Sky Gifts (daily beach message bottle -> DIY recipe card)
 ##   8. Museum Tent unlock (5 critters to Mai), Moyu batch fossil assessment & 15-item Hall prerequisite
 ##   9. Save v1 -> v2 schema migration + dual-resolution (1320x828 & 540x360) M2 UI bounds!
 
@@ -61,6 +61,7 @@ func _run_all() -> void:
 	_check(db.bugs.size() == 30, "m2_30_bugs_loaded", str(db.bugs.size()))
 	_check(db.fossils.size() == 24, "m2_24_fossils_loaded", str(db.fossils.size()))
 	_check(db.has_item("fish_coelacanth") and db.has_item("bug_emperor_butterfly") and db.has_item("fossil_trex_skull"), "m2_critters_and_fossils_auto_registered_in_items")
+	_check(not db.has_item("tool_slingshot") and not db.has_item("tool_golden_slingshot") and db.get_recipe("diy_slingshot").is_empty(), "m2_retired_slingshot_removed_from_db")
 
 	var salmon := db.get_fish("fish_salmon") # Sept in North -> March in South!
 	_check(IsleContentDBScript.is_critter_active(salmon, "north", 9, 12, false) and not IsleContentDBScript.is_critter_active(salmon, "north", 3, 12, false), "m2_north_salmon_september")
@@ -407,22 +408,12 @@ func _run_all() -> void:
 		if String(up_p.get_slot(si).get("id", "")) == "potted_tree": pt_slot = si; break
 	var replant_res := rd.plant_from_pocket(pt_slot, up_tree_cell, tm, up_p, db, miles) if pt_slot >= 0 else {"ok": false}
 	_check(bool(up_res.get("ok", false)) and String(up_res.get("action", "")) == "uprooted_tree" and pt_slot >= 0 and bool(replant_res.get("ok", false)) and up_p.count_item("potted_tree") == 0, "m2_tree_uproot_stores_potted_tree_and_replants")
-	var b_day := sky.spawn_balloon_now(20260501, 5, tm, -1.0, 10)
-	var b_night := sky.spawn_balloon_now(20260501, 5, tm, -1.0, 21)
-	_check(float(b_day.get("dir_x", 0.0)) == -float(b_night.get("dir_x", 0.0)), "m2_balloon_reverses_coastal_wind_day_vs_night")
 
-	# === 6. Sky Gifts (Message Bottle + Slingshot Balloon) ===
+	# === 6. Beach Gifts (Daily Message Bottle) ===
 	var btl := sky.spawn_daily_bottle(tm, diy, db, 20260501, 105)
 	_check(bool(btl.get("ok", false)), "m2_daily_message_bottle_spawned")
 	var btl_pick := sky.pickup_bottle(String(btl["placement_id"]), tm, np)
 	_check(bool(btl_pick.get("ok", false)) and np.count_item("diy_recipe_card") == 1, "m2_bottle_gives_diy_recipe_card")
-	sky.spawn_balloon_now(20260501, 5, tm, float(tm.get_plaza_origin().y + 6))
-	sky.balloon_cell_f = Vector2(float(tm.get_plaza_origin().x + 2), float(tm.get_plaza_origin().y + 6))
-	np.add_item("tool_slingshot", 1, 20)
-	for si in range(np.slots.size()):
-		if String(np.get_slot(si).get("id", "")) == "tool_slingshot": np.equip_slot(si); break
-	var pop_r := sky.shoot_balloon(Vector2i(tm.get_plaza_origin().x + 2, tm.get_plaza_origin().y + 7), np, tm, trees, db, miles, 20260501)
-	_check(bool(pop_r.get("ok", false)) and bool(pop_r.get("popped", false)) and not bool(pop_r.get("splashed", true)), "m2_slingshot_pops_balloon_onto_land")
 
 	# === 7. Museum Tent (5 critters to Mai -> Curator Moyu batch assess & 15-item Hall prereq!) ===
 	var mus := IsleMuseumScript.new()
@@ -473,7 +464,7 @@ func _run_all() -> void:
 	var repl_p: Dictionary = tm.get_placement_at(grass_c.x, grass_c.y)
 	_check(not bool(plant_self.get("ok", true)) and String(plant_self.get("reason", "")) == "cannot_plant_on_player" and bool(plant_ahead.get("ok", false)) and int(repl_p.get("fruit_regrow_day", 0)) == 150, "m2_tree_replant_never_traps_player_and_preserves_regrow_day")
 
-	# P2: Scatter bait replaces nearby shadow instead of stacking; balloon monotonic slot rejects rollback respawn!
+	# P2: Scatter bait replaces nearby shadow instead of stacking!
 	var bait_p := IslePocketsScript.new(); bait_p.setup(db, 20); bait_p.add_item("fish_bait", 3)
 	var b_water := Vector2i(-1, -1)
 	for bz in range(30, 75):
@@ -484,14 +475,7 @@ func _run_all() -> void:
 	var fish_b := IsleFishingScript.new()
 	fish_b.scatter_bait(b_water + Vector2i(0, -1), Vector2i(0, 1), tm, bait_p, db, "north", 6, 10, false, 101, b_water)
 	fish_b.scatter_bait(b_water + Vector2i(0, -1), Vector2i(0, 1), tm, bait_p, db, "north", 6, 10, false, 101, b_water)
-	var sky_m := IsleSkyGiftsScript.new()
-	sky_m.tick_balloon(0.1, 3000, 101, tm, 10) # :50 (non :x4/:x9) -> baseline only, no spawn
-	var no_init_spawn := not sky_m.balloon_active
-	sky_m.tick_balloon(0.1, 3250, 101, tm, 10) # :54 -> spawns
-	var spawned_54 := sky_m.balloon_active
-	sky_m.balloon_active = false
-	sky_m.tick_balloon(0.1, 2950, 101, tm, 10) # rolled back -> MUST NOT respawn!
-	_check(fish_b.active_shadows.size() == 1 and no_init_spawn and spawned_54 and not sky_m.balloon_active, "m2_bait_replaces_shadow_and_balloon_monotonic_slot")
+	_check(fish_b.active_shadows.size() == 1, "m2_bait_replaces_shadow_without_stacking")
 
 	# P2: Tarantula Red-Light threat provokes chase EVEN when sneaking!
 	var bugs_t := IsleBugsScript.new()

@@ -16,7 +16,6 @@ const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
 const IsleHomeEvalScript = preload("res://scripts/isle/meta/isle_home_eval.gd")
 const IsleConcertScript = preload("res://scripts/isle/facilities/isle_concert.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
-const IsleConcertModalScript = preload("res://scripts/isle/ui/isle_concert_modal.gd")
 const IsleHomeModalScript = preload("res://scripts/isle/ui/isle_home_modal.gd")
 
 var _pass: int = 0
@@ -213,16 +212,8 @@ func _run() -> void:
 	kernel.pockets.slots.fill({})
 	kernel.pockets.add_item("music_song_03", 1) # slot 0
 	kernel.pockets.add_item("music_song_04", 1) # slot 1
-	var cmod_sel := IsleConcertModalScript.new()
-	root.add_child(cmod_sel)
-	cmod_sel.setup(kernel.db, kernel.concert, kernel.pockets)
-	cmod_sel.open_modal("jukebox")
-	cmod_sel._selected_song_id = "song_04"
-	var pick_slot := cmod_sel._find_pocket_record_for_register()
-	_assert(pick_slot == 1, "P2-04: Selecting second unregistered vinyl (song_04) resolves pocket slot 1 (NOT slot 0!)")
-	var reg4 := kernel.register_jukebox_record_op(pick_slot)
+	var reg4 := kernel.register_jukebox_record_op(1)
 	_assert(bool(reg4.get("ok", false)) and kernel.concert.jukebox_tracks.has("song_04") and kernel.pockets.count_item("music_song_03") == 1 and kernel.pockets.count_item("music_song_04") == 0, "P2-04: Registering selected slot consumes song_04 and keeps song_03 untouched")
-	cmod_sel.queue_free()
 
 	# Duplicate registration of already-registered song_04 rejected cleanly!
 	kernel.pockets.add_item("music_song_04", 1)
@@ -418,21 +409,8 @@ func _run() -> void:
 	_assert(not bad_hha.validate_state().is_empty(), "P1-06: Corrupt skipped-tier awarded_tiers=['tier_150k'] rejected by validate_state()")
 
 	# =========================================================================
-	# PART E: Dual-Res (1320x828 & 540x360) Zero-Overflow UI Check for Concert & Home HHA
+	# PART E: Dual-Res (1320x828 & 540x360) Zero-Overflow UI Check for Home HHA
 	# =========================================================================
-	var cmod := IsleConcertModalScript.new()
-	root.add_child(cmod)
-	cmod.setup(kernel.db, kernel.concert, kernel.pockets)
-	cmod.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	for sz in [Vector2(1320.0, 828.0), Vector2(540.0, 360.0)]:
-		cmod.size = sz
-		for cmode in ["live_concert", "jukebox"]:
-			cmod.open_modal(cmode)
-			var pr := cmod.get_panel_rect()
-			_assert(pr.position.x >= 0.0 and pr.position.y >= 0.0 and pr.end.x <= sz.x and pr.end.y <= sz.y, "ConcertModal(%s) fits inside %dx%d" % [cmode, int(sz.x), int(sz.y)])
-			_assert(cmod._cta_rect.end.x <= pr.end.x and cmod._cta_rect.end.y <= pr.end.y, "ConcertModal(%s) CTA inside panel at %dx%d" % [cmode, int(sz.x), int(sz.y)])
-	cmod.queue_free()
-
 	var hmod := IsleHomeModalScript.new()
 	root.add_child(hmod)
 	hmod.setup(kernel.db, kernel.pockets, kernel.wallet, kernel.home, kernel.onboarding, kernel.thumb_baker)

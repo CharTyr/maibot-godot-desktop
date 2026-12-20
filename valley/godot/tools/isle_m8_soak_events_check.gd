@@ -16,7 +16,6 @@ const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleSeasonalEventsScript = preload("res://scripts/isle/facilities/isle_seasonal_events.gd")
 const IsleEventModalScript = preload("res://scripts/isle/ui/isle_event_modal.gd")
-const IsleShopModalScript = preload("res://scripts/isle/ui/isle_shop_modal.gd")
 const IsleHudScript = preload("res://scripts/isle/ui/isle_hud.gd")
 const IsleReactionsUiScript = preload("res://scripts/isle/ui/isle_reactions_ui.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
@@ -504,20 +503,10 @@ func _run() -> void:
 			_assert(had_stage_1 and sig_cleared and had_stage_2, "WorldProps.rebuild_landmarks resets _m8_festival_sig so festival stage cleanly rebuilds after Mystery Island return")
 			kernel.clock.sim_now_utc_override = prev_u_fw
 
-		# Exercise Event 5a: October Daily Candy Limit + Shop Modal Entry (Oct 15)
+		# Exercise Event 5a: October Daily Candy Limit (Oct 15)
 		if not tested_oct_candy and gm == 10 and gd == 15:
 			tested_oct_candy = true
 			kernel.pockets.slots.fill({})
-			var sm_oct := IsleShopModalScript.new()
-			sm_oct.setup(kernel.db, kernel.pockets, kernel.wallet, kernel.shop, null, kernel.clock, null)
-			sm_oct.seasonal_events = kernel.seasonal_events
-			var buy_entries := sm_oct._all_buy_entries()
-			var has_candy_entry := false
-			for be in buy_entries:
-				if String((be as Dictionary).get("id", "")) == "item_candy" and String((be as Dictionary).get("kind", "")) == "cabinet" and not bool((be as Dictionary).get("sold", true)):
-					has_candy_entry = true; break
-			_assert(has_candy_entry, "IsleShopModal exposes October daily 'item_candy' entry in player shop UI")
-			sm_oct.free()
 			var c1 := kernel.buy_october_candy_op()
 			var c2 := kernel.buy_october_candy_op()
 			_assert(bool(c1.get("ok", false)) and not bool(c2.get("ok", false)) and String(c2.get("reason", "")) == "daily_candy_limit_reached", "October shop enforces 1 item_candy per day")
@@ -1034,7 +1023,7 @@ func _run() -> void:
 			printerr("  [2D_FORGE_FAIL] %s non_empty=%d pure_black=%d" % [s2id, non_empty, pure_black])
 	_assert(forge_2d_ok, "IsleCritterSpriteForge builds crisp 2D pixel sprites (ZERO pure black) across fish (incl. dynamic giant canvases) & wearables")
 	# 3D Voxel Tools & Festival Handhelds verification (matching 3D VoxelActorRig grain, ArrayMesh, ZERO BoxMesh!)
-	var sample_voxel_tools := ["tool_flimsy_rod", "tool_rod", "tool_golden_rod", "tool_net", "tool_iron_axe", "tool_shovel", "tool_watering_can", "tool_slingshot", "tool_star_wand", "item_spring_lantern_hand", "item_glow_lightstick"]
+	var sample_voxel_tools := ["tool_flimsy_rod", "tool_rod", "tool_golden_rod", "tool_net", "tool_iron_axe", "tool_shovel", "tool_watering_can", "tool_star_wand", "item_spring_lantern_hand", "item_glow_lightstick"]
 	var voxel_tool_ok := true
 	for vtid in sample_voxel_tools:
 		if IsleCritterSpriteForgeScript.is_2d_character_asset(vtid, kernel.db):

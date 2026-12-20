@@ -12,7 +12,6 @@ const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
 const IsleDayRolloverScript = preload("res://scripts/isle/world/isle_day_rollover.gd")
 const IsleTailorModalScript = preload("res://scripts/isle/ui/isle_tailor_modal.gd")
 const IsleDesignModalScript = preload("res://scripts/isle/ui/isle_design_modal.gd")
-const IsleShopModalScript = preload("res://scripts/isle/ui/isle_shop_modal.gd")
 
 var _pass: int = 0
 var _fail: int = 0
@@ -272,16 +271,7 @@ func _run() -> void:
 		if int((it as Dictionary).get("limit", 1)) == -1: unlim_n += 1
 		else: lim_n += 1
 	_assert(lim_n == 3 and unlim_n == 2, "Shop T2 has exact 3 limited + 2 unlimited slots (got %d/%d)" % [lim_n, unlim_n])
-	# Verify IsleShopModal T2 cabinet includes wetsuit_leaf via shop.get_cabinet_items()!
-	var sm_t2 := IsleShopModalScript.new()
-	root.add_child(sm_t2)
-	sm_t2.setup(kernel.db, kernel.pockets, kernel.wallet, kernel.shop, kernel.turnips, kernel.clock, null)
-	var found_leaf_ws := false
-	for ent in sm_t2._all_buy_entries():
-		if String(ent.get("id", "")) == "wetsuit_leaf":
-			found_leaf_ws = true; break
-	_assert(found_leaf_ws, "IsleShopModal T2 cabinet exposes wetsuit_leaf via shop.get_cabinet_items()")
-	sm_t2.queue_free()
+	_assert(kernel.shop.get_cabinet_items().has("wetsuit_leaf"), "Shop T2 cabinet exposes wetsuit_leaf via shop.get_cabinet_items()")
 
 	# 6. Tri-res UI zero-overflow & zero-overlap check (1320x828, 800x500 & 540x360) for IsleTailorModal & IsleDesignModal!
 	for vp_sz in [Vector2(1320.0, 828.0), Vector2(800.0, 500.0), Vector2(540.0, 360.0)]:

@@ -5462,7 +5462,7 @@ func _update_building_place_hover(cell: Vector2i) -> void:
 		if ui_root != null and ui_root.hud != null:
 			var spot_lbl := "广场中央 2×2" if on_plaza else "草地 3×3"
 			var verb := "迁移搭档小屋" if is_reloc else "安放搭档小屋"
-			var banner_txt := "%s（%s） [左键] 放下  [WASD] 移镜头  [右键] 取消" % [verb, spot_lbl] if ok else "%s · %s" % [verb, reason]
+			var banner_txt := "%s · %s  [左键] [WASD] [右键]" % [verb, spot_lbl] if ok else "%s · %s" % [verb, reason]
 			ui_root.hud.set_building_place_banner({"valid": ok, "text": banner_txt})
 	elif bkind == "player_tent":
 		var site := cell - Vector2i(1, 1)
@@ -5474,7 +5474,7 @@ func _update_building_place_hover(cell: Vector2i) -> void:
 		_building_place_mode["reason"] = reason
 		world_props.show_tent_ghost(site, ok)
 		if ui_root != null and ui_root.hud != null:
-			var banner_txt := "搭起露营帐篷（3×3 草地） [左键] 放下  [WASD] 移镜头  [右键] 取消" if ok else "搭起露营帐篷 · %s" % reason
+			var banner_txt := "露营帐篷 · 3×3 草地  [左键] [WASD] [右键]" if ok else "露营帐篷 · %s" % reason
 			ui_root.hud.set_building_place_banner({"valid": ok, "text": banner_txt})
 
 
@@ -9655,8 +9655,6 @@ func _start_live_song_playback(song_id: String) -> void:
 	_live_song_step_idx = 0
 	_live_song_steps_left = _live_song_freqs.size()
 	_live_song_acc = 0.0
-	if ui_root != null and ui_root.concert_modal != null:
-		ui_root.concert_modal.is_playing_live = true
 	if world_props != null:
 		_sync_m6_concert_stage(true)
 
@@ -9669,8 +9667,6 @@ func _cancel_live_concert_runtime() -> void:
 	_live_song_acc = 0.0
 	_live_song_freqs.clear()
 	_pending_concert_req.clear()
-	if ui_root != null and ui_root.concert_modal != null:
-		ui_root.concert_modal.is_playing_live = false
 
 
 func _open_musician_xian_interaction() -> void:
@@ -9772,8 +9768,6 @@ func perform_concert_op(req_mode: String = "title", arg: String = "song_01", fin
 		if ui_root != null:
 			var rr := String(prep.get("reason", ""))
 			var emsg := "18:00 后才能点歌演出哦" if rr == "concert_not_open" else ("回拨时钟期间暂无法点歌" if rr == "clock_rolled_back" else "需要满 3 星才能开启广场音乐会")
-			if ui_root.concert_modal != null:
-				ui_root.concert_modal.set_status(emsg)
 			ui_root.show_toast(emsg)
 		return prep
 
@@ -9790,8 +9784,6 @@ func perform_concert_op(req_mode: String = "title", arg: String = "song_01", fin
 	_sync_main_island_npcs()
 	ValleyPocketUiTheme.play_sfx("confirm", self)
 	if ui_root != null:
-		if ui_root.concert_modal != null:
-			ui_root.concert_modal.set_status("正在演奏「%s」" % s_title)
 		ui_root.refresh_all_views()
 	if finish_immediately:
 		return finish_live_concert_op()
@@ -9808,8 +9800,6 @@ func finish_live_concert_op() -> Dictionary:
 	_live_song_steps_left = 0
 	_live_song_acc = 0.0
 	_pending_concert_req.clear()
-	if ui_root != null and ui_root.concert_modal != null:
-		ui_root.concert_modal.is_playing_live = false
 
 	var cur_dk := clock.get_current_day_key()
 	var hw_dk := clock.high_water_day_key
@@ -9838,15 +9828,11 @@ func finish_live_concert_op() -> Dictionary:
 				st_msg += "（获赠实体黑胶%s）" % ("已寄信箱" if String(res.get("delivered_to", "")) == "mailbox" else "已入口袋")
 			if bool(res.get("debut_completed", false)):
 				st_msg = "首场音乐会圆满落幕！岛屿规划师 App 已解锁！"
-			if ui_root.concert_modal != null:
-				ui_root.concert_modal.set_status(st_msg)
 			ui_root.show_toast(st_msg)
 			ui_root.refresh_all_views()
 	elif ui_root != null:
 		var rr := String(res.get("reason", ""))
 		var emsg := "回拨时钟期间暂无法完成演出结算" if rr == "clock_rolled_back" else "演出结算失败"
-		if ui_root.concert_modal != null:
-			ui_root.concert_modal.set_status(emsg)
 		ui_root.show_toast(emsg)
 	return res
 
@@ -9858,13 +9844,8 @@ func register_jukebox_record_op(pocket_slot: int) -> Dictionary:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
-		var sdef := db.get_song_def(String(res.get("song_id", "")))
 		if ui_root != null:
-			if ui_root.concert_modal != null:
-				ui_root.concert_modal.set_status("已将「%s」黑胶登记至居家唱机！" % String(sdef.get("title", "")))
 			ui_root.refresh_all_views()
-	elif ui_root != null and ui_root.concert_modal != null:
-		ui_root.concert_modal.set_status("这张唱片已经登记过啦")
 	return res
 
 
@@ -9877,15 +9858,7 @@ func play_jukebox_song_op(song_id: String) -> Dictionary:
 		_indoor_jukebox_acc = 0.0
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		if ui_root != null:
-			if ui_root.concert_modal != null:
-				if song_id.is_empty():
-					ui_root.concert_modal.set_status("已停止播放唱机")
-				else:
-					var sdef := db.get_song_def(song_id)
-					ui_root.concert_modal.set_status("正在室内循环播放「%s」～" % String(sdef.get("title", song_id)))
 			ui_root.refresh_all_views()
-	elif ui_root != null and ui_root.concert_modal != null:
-		ui_root.concert_modal.set_status("请先获得并登记这张黑胶唱片")
 	return res
 
 
@@ -11434,18 +11407,22 @@ func _on_toggle_window_curtain(win_idx: int) -> void:
 
 
 func _on_toggle_room_ceiling_light() -> void:
-	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "home:player" or home == null:
+	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "home:player" or home == null or session == null:
 		return
-	var lr: Dictionary = interior_stage.toggle_ceiling_light()
-	if not bool(lr.get("ok", false)):
+	if session.read_only:
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		if ui_root != null:
+			ui_root.show_toast("只读存档不可更改房间照明")
 		return
-	var next_on := bool(lr.get("ceiling_light_on", true))
-	var rid := String(lr.get("room_id", interior_stage.room_id))
-	if session != null and not session.read_only:
-		session.commit_op("player", "toggle_ceiling_light", func() -> Dictionary:
-			home.set_ceiling_light_on(rid, next_on)
-			return {"ok": true, "ceiling_light_on": next_on}
-		, "", {}, true)
+	var rid := interior_stage.room_id
+	var next_on := not home.is_ceiling_light_on(rid)
+	var res := session.commit_op("player", "toggle_ceiling_light", func() -> Dictionary:
+		home.set_ceiling_light_on(rid, next_on)
+		return {"ok": true, "room_id": rid, "ceiling_light_on": next_on}
+	, "", {}, true)
+	if not bool(res.get("ok", false)):
+		return
+	interior_stage.apply_ceiling_light_visual(true)
 	if ui_root != null and ui_root.hud != null:
 		ui_root.hud.room_light_on = next_on
 		ui_root.hud._layout_controls()

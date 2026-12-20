@@ -274,9 +274,6 @@ func _run_all() -> void:
 	_check(bool(br.get("ok", false)), "m3_kernel_live_boot_ok")
 	for res_v in [Vector2(1320.0, 828.0), Vector2(540.0, 360.0)]:
 		var tag := "%dx%d" % [int(res_v.x), int(res_v.y)]
-		k.ui_root.shop_modal.size = res_v; k.ui_root.shop_modal.open_modal("buy")
-		var r1 = k.ui_root.shop_modal.get_panel_rect()
-		_check(r1.position.x >= 0.0 and r1.position.y >= 0.0 and r1.end.x <= res_v.x and r1.end.y <= res_v.y, "m3_shop_modal_fits_%s" % tag, str(r1))
 		k.ui_root.nook_stop_modal.size = res_v; k.ui_root.nook_stop_modal.open_modal("abd")
 		var r2 = k.ui_root.nook_stop_modal.get_panel_rect()
 		_check(r2.position.x >= 0.0 and r2.position.y >= 0.0 and r2.end.x <= res_v.x and r2.end.y <= res_v.y, "m3_nook_stop_fits_%s" % tag, str(r2))
@@ -406,12 +403,9 @@ func _run_all() -> void:
 	var no_ascii := (not zh_co.is_empty()) and (not zh_sc.is_empty()) and (not ("_" in zh_co)) and (not ("_" in zh_sc)) and (not ("coral" in zh_co.to_lower()))
 	_check(not eq_furn and eq_tool and pk_eq.equipped_slot == 1 and no_ascii, "m3_equip_tool_only_and_variant_labels_100pct_zh", "co=%s sc=%s" % [zh_co, zh_sc])
 
-	# 8.9 Store hours enforcement + Drop-Off UI tab lock + T1 site failure rollback!
+	# 8.9 Store hours enforcement + T1 site failure rollback!
 	var closed_buy := shop.buy_cabinet("medicine", 1, sp, wallet, db, nstop, miles, 23)
 	var open_buy := shop.buy_cabinet("medicine", 1, sp, wallet, db, nstop, miles, 10)
-	k.ui_root.shop_modal.open_modal("buy", true)
-	var dropoff_locked = (k.ui_root.shop_modal._tab == "sell")
-	k.ui_root.shop_modal.close_modal()
 	var sh_fail := IsleShopScript.new()
 	var tm_blk := IsleTileMapScript.new()
 	for z_b in range(IsleTileMapScript.HEIGHT):
@@ -420,7 +414,7 @@ func _run_all() -> void:
 	var sp_f := IslePocketsScript.new(); sp_f.setup(db, 20)
 	sp_f.add_item("wood_normal", 30); sp_f.add_item("wood_soft", 30); sp_f.add_item("wood_hard", 30); sp_f.add_item("iron_nugget", 30)
 	var site_fail := sh_fail.donate_build_materials(sp_f, tm_blk)
-	_check(not bool(closed_buy.get("ok", true)) and String(closed_buy.get("reason", "")) == "store_closed" and bool(open_buy.get("ok", false)) and dropoff_locked and not bool(site_fail.get("ok", true)) and sh_fail.stage == IsleShopScript.STAGE_TENT_COUNTER and sp_f.count_item("iron_nugget") == 30, "m3_store_hours_dropoff_lock_and_t1_site_failure_rollback")
+	_check(not bool(closed_buy.get("ok", true)) and String(closed_buy.get("reason", "")) == "store_closed" and bool(open_buy.get("ok", false)) and not bool(site_fail.get("ok", true)) and sh_fail.stage == IsleShopScript.STAGE_TENT_COUNTER and sp_f.count_item("iron_nugget") == 30, "m3_store_hours_and_t1_site_failure_rollback")
 
 	# 8.10 Headless / forced-fail camera shutter NEVER increments photos_taken!
 	var pre_ph := k.nook_miles.get_stat("photos_taken")

@@ -659,7 +659,8 @@ func trigger_import_path(src_path: String) -> Dictionary:
 		slot_imported.emit(new_id, src_path)
 	else:
 		ValleyPocketUiTheme.play_sfx("cancel", self)
-		set_feedback("导入校验未通过：%s" % String(res.get("reason", "invalid_bundle")), true)
+		var imp_reason := String(res.get("reason", "invalid_bundle"))
+		set_feedback("3 个存档槽已满，请先删除一个空位" if imp_reason == "slots_full" else ("导入校验未通过：%s" % imp_reason), true)
 	return res
 
 
@@ -678,7 +679,8 @@ func trigger_recover_selected() -> Dictionary:
 		slot_recovered.emit(sid, new_id)
 	else:
 		ValleyPocketUiTheme.play_sfx("cancel", self)
-		set_feedback("备份恢复失败：%s" % String(res.get("reason", "recover_failed")), true)
+		var rec_reason := String(res.get("reason", "recover_failed"))
+		set_feedback("3 个存档槽已满，请先删除一个空位" if rec_reason == "slots_full" else ("备份恢复失败：%s" % rec_reason), true)
 	return res
 
 
@@ -1205,8 +1207,8 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 			self,
 			_lcd_rect,
 			"save_card",
-			"还没有已保存的家园记录",
-			"点左下「新建家园」登记出发船票，或「导入存档」恢复本地备份"
+			"暂无家园存档",
+			""
 		)
 		return
 
@@ -1231,7 +1233,7 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 				M.draw_focus_brackets(self, r, _cursor_phase_s, M.COL_HOT)
 			var empty_title := "存档 %d · 空槽" % (idx + 1)
 			M.draw_text(self, f, Vector2(r.position.x + 16.0, M.text_baseline_y(r.position.y + 16.0, 22.0, 14)), empty_title, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, M.COL_INK_DEEP, true)
-			M.draw_text(self, f, Vector2(r.position.x + 16.0, M.text_baseline_y(r.position.y + 42.0, 18.0, 12)), "选择后创建一座全新的家园", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(r.position.x + 16.0, M.text_baseline_y(r.position.y + 42.0, 18.0, 12)), "新建家园", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 			continue
 
 		var fill_c := Color("#FFFDF7") if is_sel else (Color("#FBF7EC") if is_hov else Color("#F5EFE1"))

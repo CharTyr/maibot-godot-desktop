@@ -197,7 +197,6 @@ var critterpedia_modal:
 	get: return _ensure_modal("critterpedia_modal")
 var museum_modal:
 	get: return _ensure_modal("museum_modal")
-var shop_modal = null
 var nook_stop_modal:
 	get: return _ensure_modal("nook_stop_modal")
 var home_modal:
@@ -222,11 +221,8 @@ var tailor_modal:
 	get: return _ensure_modal("tailor_modal")
 var design_modal:
 	get: return _ensure_modal("design_modal")
-var visitor_modal: Control = null
-var concert_modal: Control = null
 var terraforming_bar:
 	get: return _ensure_modal("terraforming_bar")
-var cafe_modal: Control = null
 var event_modal:
 	get: return _ensure_modal("event_modal")
 var outdoor_decor_ui:
@@ -426,7 +422,7 @@ func _sync_viewport_sizes() -> void:
 	if ui_blit_rect != null:
 		ui_blit_rect.position = Vector2.ZERO
 		ui_blit_rect.size = Vector2(float(vp_w * ui_pixel_scale), float(vp_h * ui_pixel_scale))
-	for c in [world_bubble_overlay, hud, context_menu, dialogue, concert_modal, room_wipe_rect]:
+	for c in [world_bubble_overlay, hud, context_menu, dialogue, room_wipe_rect]:
 		_apply_ctrl_rect(c, vis_sz)
 	for k in _modals.keys():
 		_apply_ctrl_rect(_modals[k], vis_sz)
@@ -540,11 +536,6 @@ func _ensure_built() -> void:
 	dialogue.dialogue_finished.connect(func(_c: String) -> void: _sync_hud_modal_flags())
 	ui_sub_viewport.add_child(dialogue)
 	_bind_idle_process_gate(dialogue)
-
-	shop_modal = null
-	visitor_modal = null
-	concert_modal = null
-	cafe_modal = null
 
 	room_wipe_rect = ColorRect.new()
 	room_wipe_rect.name = "WarmInkRoomWipe"
@@ -1045,8 +1036,6 @@ func setup_m8(db: Variant, seasonal_events: Variant, clock: Variant, wallet: Var
 	_ctx["thumb_baker"] = thumb_baker
 	if hud != null:
 		hud.seasonal_events = seasonal_events
-	if shop_modal != null:
-		shop_modal.seasonal_events = seasonal_events
 	_refresh_built_modal_setup(["event_modal"])
 
 
@@ -1110,8 +1099,6 @@ func setup_renovation(p_kernel: Node, p_catalog: ValleyCatalog = null) -> void:
 
 func is_any_modal_open() -> bool:
 	if _character_studio != null and _character_studio.visible:
-		return true
-	if concert_modal != null and concert_modal.is_open:
 		return true
 	for k in _modals.keys():
 		if k == "terraforming_bar":
@@ -1178,8 +1165,6 @@ func close_all_modals(immediate: bool = false) -> void:
 		else:
 			if m.is_open:
 				m.close_modal()
-	if concert_modal != null and concert_modal.is_open:
-		concert_modal.close_modal()
 	if _character_studio != null and _character_studio.visible:
 		_character_studio.hide()
 	IsleMotionScript.force_immediate_close = prev_imm
@@ -1524,8 +1509,6 @@ func refresh_all_views() -> void:
 		else:
 			if m.is_open:
 				m.queue_redraw()
-	if concert_modal != null and concert_modal.is_open:
-		concert_modal.queue_redraw()
 
 
 func run_room_transition(swap_cb: Callable) -> void:

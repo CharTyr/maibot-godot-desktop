@@ -723,13 +723,12 @@ func is_ceiling_light_on() -> bool:
 	return true
 
 
-func toggle_ceiling_light() -> Dictionary:
+func apply_ceiling_light_visual(play_sfx: bool = true) -> void:
 	if not is_active or site_id != "home:player" or home == null:
-		return {"ok": false, "reason": "not_own_home"}
-	var next_on := not is_ceiling_light_on()
-	home.set_ceiling_light_on(room_id, next_on)
-	if game != null:
-		ValleyToyboxSfxScript.play("lamp_on" if next_on else "lamp_off", game)
+		return
+	var is_on := is_ceiling_light_on()
+	if play_sfx and game != null:
+		ValleyToyboxSfxScript.play("lamp_on" if is_on else "lamp_off", game)
 	var h := _effective_render_hour()
 	_sync_room_lighting_override(true)
 	if game != null and game.has_method("apply_visual_render_hour"):
@@ -737,6 +736,14 @@ func toggle_ceiling_light() -> Dictionary:
 	_sync_indoor_fill_light(h)
 	_sync_window_lights(h)
 	_sync_indoor_motes(h)
+
+
+func toggle_ceiling_light() -> Dictionary:
+	if not is_active or site_id != "home:player" or home == null:
+		return {"ok": false, "reason": "not_own_home"}
+	var next_on := not is_ceiling_light_on()
+	home.set_ceiling_light_on(room_id, next_on)
+	apply_ceiling_light_visual(true)
 	return {"ok": true, "room_id": room_id, "ceiling_light_on": next_on}
 
 

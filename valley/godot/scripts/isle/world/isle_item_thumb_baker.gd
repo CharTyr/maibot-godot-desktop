@@ -24,7 +24,7 @@ const CELL_SPAN: float = 5.2
 const FIT_HALF: float = 1.44
 const OUTLINE_INK: Color = Color("#422A2D")
 const DISK_CACHE_PATH: String = "user://isle_thumb_cache_v2.bin"
-const DISK_CACHE_VER: int = 2
+const DISK_CACHE_VER: int = 3
 
 var db: IsleContentDBScript
 var catalog: ValleyCatalog

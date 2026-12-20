@@ -229,7 +229,7 @@ static func _fallback_block_id_for_table_host(item_id: String) -> String:
 	match item_id:
 		"furn_wooden_table": return "in_coffee_table_set"
 		"furn_dining_table": return "in_dining_table_round"
-		"furn_diy_workbench": return "in_potting_bench"
+		"furn_diy_workbench": return "ugc_diy_workbench"
 		"furn_harvest_feast_table": return "ugc_long_feast_table"
 		"furn_spooky_table": return "in_dining_table_round"
 		"furn_mermaid_vanity": return "in_vanity_mirror_desk"
@@ -274,7 +274,7 @@ static func get_table_surface_y(item_id: String, db: IsleContentDBScript, catalo
 	match item_id:
 		"furn_wooden_table": return 0.91
 		"furn_dining_table", "furn_spooky_table": return 1.33
-		"furn_diy_workbench": return 1.23
+		"furn_diy_workbench": return 1.04
 		"furn_harvest_feast_table": return 1.18
 		"furn_mermaid_vanity": return 1.20
 		"furn_stone_table": return 0.78

@@ -527,6 +527,8 @@ static func build_ugc_package(
 			_gen_interior_partition(ctx, p, rng)
 		"ugc_indoor_daylight_window":
 			_gen_indoor_daylight_window(ctx, p, rng)
+		"ugc_diy_workbench":
+			_gen_diy_workbench(ctx, p, rng)
 		_:
 			var decl_out: Dictionary = _decl_v2().build_declarative_assembly(ctx, b_meta, p, ugc_seed)
 			dyn_sockets = decl_out["sockets"]
@@ -1676,3 +1678,211 @@ static func _gen_indoor_daylight_window(ctx: BuildCtx, p: Dictionary, rng: Rando
 		var flw_r: String = "fabric_coral" if rng.randf() < 0.5 else "roof_lavender"
 		add_foliage_puff(ctx, Vector3(0.075, 0.075, 0.045), Vector3(pot_x + 0.035, -hh + 0.35, 0.158), flw_r, "foliage", 1, pot_x * 5.7)
 
+
+# 20. r33 · 匠心木工手作工作台 (厚拼橡木屠夫台面 + 铸铁双导杆木工台虎钳 + 洞洞板挂锯/羊角锤/扳手/扁凿 + 摊开工程蓝图 + 木槌角尺 + 底层原木与红铁皮工具箱)
+static func _gen_diy_workbench(ctx: BuildCtx, p: Dictionary, _rng: RandomNumberGenerator) -> void:
+	var top_r: String = String(p.get("top_ramp", "wood_oak"))
+	var frame_r: String = String(p.get("frame_ramp", "wood_dark"))
+	var accent_r: String = String(p.get("accent_wood_ramp", "wood_cedar"))
+	var box_r: String = String(p.get("toolbox_ramp", "roof_berry_red"))
+
+	# 1. 四角包铁垫脚 (minY == 0.000) + 粗壮胡桃木榫卯立柱 (y: 0.06..0.92m)
+	for sx in [-0.78, 0.78]:
+		for sz in [-0.31, 0.31]:
+			add_chamfer_box(ctx, Vector3(0.16, 0.06, 0.16), Vector3(sx, 0.03, sz), "iron_dark", 0.010, Vector3.ZERO, "palette", 2)
+			add_chamfer_box(ctx, Vector3(0.136, 0.86, 0.136), Vector3(sx, 0.49, sz), frame_r, 0.016, Vector3.ZERO, "palette", 1)
+		# 前立面外露橡木双榫销
+		for ty in [0.805, 0.865]:
+			add_chamfer_box(ctx, Vector3(0.036, 0.036, 0.032), Vector3(sx, ty, 0.390), top_r, 0.006, Vector3.ZERO, "palette", 0)
+
+	# 上层围裙横枨与下层承重横枨 (严格收于立柱内侧 [-0.712..0.712] / [-0.242..0.242]，零共面重叠)
+	for sz in [-0.31, 0.31]:
+		add_chamfer_box(ctx, Vector3(1.424, 0.13, 0.084), Vector3(0.0, 0.835, sz), accent_r, 0.014, Vector3.ZERO, "palette", 2)
+		add_chamfer_box(ctx, Vector3(1.424, 0.076, 0.072), Vector3(0.0, 0.228, sz), accent_r, 0.012, Vector3.ZERO, "palette", 2)
+	for sx in [-0.78, 0.78]:
+		add_chamfer_box(ctx, Vector3(0.084, 0.13, 0.484), Vector3(sx, 0.835, 0.0), accent_r, 0.014, Vector3.ZERO, "palette", 2)
+		add_chamfer_box(ctx, Vector3(0.084, 0.076, 0.484), Vector3(sx, 0.228, 0.0), accent_r, 0.012, Vector3.ZERO, "palette", 2)
+
+	# 底层格栅储木隔板 (6 根前后通长格栅木条，y: 0.266..0.306m)
+	for si in range(6):
+		var slat_x: float = -0.575 + float(si) * 0.23
+		add_chamfer_box(ctx, Vector3(0.185, 0.040, 0.66), Vector3(slat_x, 0.286, 0.0), top_r, 0.010, Vector3.ZERO, "palette", 2)
+
+	# 2. 底层收纳叙事：左侧备料木板与切面原木 + 右侧经典红铁皮折顶工具箱
+	add_chamfer_box(ctx, Vector3(0.58, 0.050, 0.20), Vector3(-0.36, 0.331, 0.10), accent_r, 0.010, Vector3(0.0, 3.0, 0.0), "palette", 1)
+	add_chamfer_box(ctx, Vector3(0.54, 0.046, 0.18), Vector3(-0.35, 0.382, 0.09), top_r, 0.010, Vector3(0.0, -5.0, 0.0), "palette", 0)
+	for lz in [-0.09, -0.22]:
+		add_tapered_limb(ctx, 0.060, 0.058, Vector3(-0.63, 0.366, lz), Vector3(-0.09, 0.366, lz), frame_r, 8, "palette", 2)
+		add_tapered_limb(ctx, 0.042, 0.042, Vector3(-0.638, 0.366, lz), Vector3(-0.620, 0.366, lz), "wall_butter", 8, "palette", 0)
+		add_tapered_limb(ctx, 0.041, 0.041, Vector3(-0.100, 0.366, lz), Vector3(-0.082, 0.366, lz), "wall_butter", 8, "palette", 0)
+	add_tapered_limb(ctx, 0.054, 0.052, Vector3(-0.60, 0.458, -0.155), Vector3(-0.12, 0.458, -0.155), accent_r, 8, "palette", 2)
+	add_tapered_limb(ctx, 0.037, 0.037, Vector3(-0.608, 0.458, -0.155), Vector3(-0.590, 0.458, -0.155), "wall_cream", 8, "palette", 0)
+	add_tapered_limb(ctx, 0.036, 0.036, Vector3(-0.130, 0.458, -0.155), Vector3(-0.112, 0.458, -0.155), "wall_cream", 8, "palette", 0)
+
+	# 右侧红铁皮折顶木工工具箱 (rot_y = -8 deg)
+	var tb_rot := Vector3(0.0, -8.0, 0.0)
+	var tb_basis := Basis.from_euler(Vector3(0.0, deg_to_rad(-8.0), 0.0))
+	var tb_ctr := Vector3(0.39, 0.394, 0.03)
+	add_chamfer_box(ctx, Vector3(0.48, 0.175, 0.25), tb_ctr, box_r, 0.016, tb_rot, "palette", 1)
+	add_chamfer_box(ctx, Vector3(0.504, 0.076, 0.272), tb_ctr + Vector3(0.0, 0.124, 0.0), "fabric_coral", 0.026, tb_rot, "palette", 1)
+	for hx_tb in [-0.11, 0.11]:
+		add_chamfer_box(ctx, Vector3(0.034, 0.044, 0.036), tb_ctr + tb_basis * Vector3(hx_tb, 0.174, 0.0), "iron_dark", 0.006, tb_rot, "palette", 2)
+	add_chamfer_box(ctx, Vector3(0.26, 0.034, 0.040), tb_ctr + Vector3(0.0, 0.204, 0.0), "iron_dark", 0.008, tb_rot, "palette", 1)
+	add_chamfer_box(ctx, Vector3(0.068, 0.074, 0.032), tb_ctr + tb_basis * Vector3(0.0, 0.076, 0.132), "brass_gold", 0.006, tb_rot, "palette", 0)
+
+	# 3. 厚拼橡木屠夫工作台面 (y: 0.920..1.040m) + 后侧下沉工具槽 + 两端胡桃木防翘封边 + 包角铁件
+	add_chamfer_box(ctx, Vector3(1.64, 0.120, 0.274), Vector3(0.0, 0.980, 0.275), top_r, 0.015, Vector3.ZERO, "palette", 1)
+	add_chamfer_box(ctx, Vector3(1.64, 0.120, 0.274), Vector3(0.0, 0.980, 0.000), top_r, 0.015, Vector3.ZERO, "palette", 0)
+	add_chamfer_box(ctx, Vector3(1.64, 0.092, 0.236), Vector3(0.0, 0.966, -0.256), accent_r, 0.010, Vector3.ZERO, "palette", 2)
+	add_chamfer_box(ctx, Vector3(1.64, 0.126, 0.056), Vector3(0.0, 0.983, -0.403), top_r, 0.012, Vector3.ZERO, "palette", 1)
+	for side_x in [-1.0, 1.0]:
+		var ex: float = side_x * 0.875
+		add_chamfer_box(ctx, Vector3(0.110, 0.128, 0.872), Vector3(ex, 0.982, -0.005), frame_r, 0.018, Vector3.ZERO, "palette", 1)
+		add_chamfer_box(ctx, Vector3(0.124, 0.102, 0.032), Vector3(ex, 0.982, 0.436), "iron_dark", 0.006, Vector3.ZERO, "palette", 2)
+		add_chamfer_box(ctx, Vector3(0.034, 0.034, 0.022), Vector3(ex, 0.982, 0.454), "brass_gold", 0.004, Vector3.ZERO, "palette", 0)
+	# 台面前排木工方榫孔 (Bench Dog Holes)
+	for dog_x in [-0.62, -0.24, 0.06]:
+		add_chamfer_box(ctx, Vector3(0.046, 0.024, 0.046), Vector3(dog_x, 1.036, 0.315), frame_r, 0.004, Vector3.ZERO, "palette", 4)
+	# 后侧凹槽内的木工铅笔与圆木榫条
+	add_tapered_limb(ctx, 0.015, 0.015, Vector3(-0.34, 1.028, -0.26), Vector3(-0.08, 1.028, -0.25), "fabric_ochre", 6, "palette", 0)
+	add_tapered_limb(ctx, 0.018, 0.018, Vector3(0.05, 1.030, -0.27), Vector3(0.32, 1.030, -0.25), top_r, 6, "palette", 0)
+
+	# 4. 前缘左侧铸铁双导杆木工台虎钳 (Front Carpenter's Bench Vise — 工作台第一视觉锚点!)
+	var vx: float = -0.52
+	add_chamfer_box(ctx, Vector3(0.34, 0.114, 0.042), Vector3(vx, 0.955, 0.428), "iron_dark", 0.008, Vector3.ZERO, "palette", 2)
+	for gx in [vx - 0.11, vx + 0.11]:
+		add_tapered_limb(ctx, 0.019, 0.019, Vector3(gx, 0.955, 0.436), Vector3(gx, 0.955, 0.560), "stone_slate", 8, "palette", 0)
+	add_tapered_limb(ctx, 0.028, 0.028, Vector3(vx, 0.955, 0.436), Vector3(vx, 0.955, 0.574), "stone_slate", 8, "palette", 1)
+	add_chamfer_box(ctx, Vector3(0.35, 0.124, 0.034), Vector3(vx, 0.962, 0.506), accent_r, 0.008, Vector3.ZERO, "palette", 1)
+	add_chamfer_box(ctx, Vector3(0.38, 0.136, 0.046), Vector3(vx, 0.962, 0.548), "iron_dark", 0.014, Vector3.ZERO, "palette", 1)
+	add_tapered_limb(ctx, 0.044, 0.040, Vector3(vx, 0.955, 0.566), Vector3(vx, 0.955, 0.614), "brass_gold", 8, "palette", 0)
+	var h_dir := Vector3(cos(0.49), sin(0.49), 0.0)
+	var h_c := Vector3(vx, 0.955, 0.594)
+	var hp0 := h_c - h_dir * 0.14
+	var hp1 := h_c + h_dir * 0.14
+	add_tapered_limb(ctx, 0.019, 0.019, hp0, hp1, top_r, 8, "palette", 0)
+	add_tapered_limb(ctx, 0.027, 0.025, hp0 - h_dir * 0.028, hp0 + h_dir * 0.006, frame_r, 8, "palette", 1)
+	add_tapered_limb(ctx, 0.025, 0.027, hp1 - h_dir * 0.006, hp1 + h_dir * 0.028, frame_r, 8, "palette", 1)
+
+	# 5. 实木框洞洞板工具背架 (y: 1.04..1.86m, z ≈ -0.39m) + 悬挂立体手锯、羊角锤、开口扳手与扁凿
+	for sx in [-0.855, 0.855]:
+		add_chamfer_box(ctx, Vector3(0.106, 0.78, 0.096), Vector3(sx, 1.430, -0.392), frame_r, 0.014, Vector3.ZERO, "palette", 1)
+	add_chamfer_box(ctx, Vector3(1.604, 0.068, 0.082), Vector3(0.0, 1.115, -0.392), top_r, 0.010, Vector3.ZERO, "palette", 1)
+	add_chamfer_box(ctx, Vector3(1.604, 0.072, 0.082), Vector3(0.0, 1.774, -0.392), top_r, 0.010, Vector3.ZERO, "palette", 1)
+	add_chamfer_box(ctx, Vector3(1.88, 0.052, 0.168), Vector3(0.0, 1.838, -0.365), accent_r, 0.012, Vector3.ZERO, "palette", 1)
+	add_chamfer_box(ctx, Vector3(1.604, 0.586, 0.044), Vector3(0.0, 1.444, -0.400), "wood_drift", 0.006, Vector3.ZERO, "palette", 0)
+	# 洞洞板阵列暗色圆孔栓点
+	for py_hole in [1.28, 1.44, 1.60]:
+		for hi in range(9):
+			var hx_hole: float = -0.68 + float(hi) * 0.17
+			add_chamfer_box(ctx, Vector3(0.026, 0.026, 0.022), Vector3(hx_hole, py_hole, -0.373), frame_r, 0.003, Vector3.ZERO, "palette", 4)
+
+	# 5a. 左侧悬挂：木工手锯 (D 型木握柄 + 亮钢锥形锯身 + 立体锯齿)
+	add_tapered_limb(ctx, 0.017, 0.015, Vector3(-0.55, 1.67, -0.382), Vector3(-0.55, 1.67, -0.300), "brass_gold", 6, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.15, 0.040, 0.042), Vector3(-0.54, 1.685, -0.332), accent_r, 0.008, Vector3(0.0, 0.0, -8.0), "palette", 1)
+	add_chamfer_box(ctx, Vector3(0.15, 0.038, 0.042), Vector3(-0.55, 1.565, -0.332), accent_r, 0.008, Vector3(0.0, 0.0, -8.0), "palette", 1)
+	add_chamfer_box(ctx, Vector3(0.042, 0.125, 0.046), Vector3(-0.605, 1.625, -0.332), accent_r, 0.008, Vector3(0.0, 0.0, -8.0), "palette", 2)
+	add_chamfer_box(ctx, Vector3(0.036, 0.125, 0.038), Vector3(-0.485, 1.622, -0.332), accent_r, 0.006, Vector3(0.0, 0.0, -8.0), "palette", 1)
+	add_prism_xy(ctx, [
+		Vector2(-0.595, 1.555),
+		Vector2(-0.470, 1.572),
+		Vector2(-0.425, 1.195),
+		Vector2(-0.510, 1.185),
+	], -0.344, -0.320, "stone_slate", "palette", 0)
+	for ti in range(4):
+		var ty0: float = 1.52 - float(ti) * 0.082
+		var tx0: float = -0.468 + float(ti) * 0.011
+		add_prism_xy(ctx, [
+			Vector2(tx0 - 0.012, ty0),
+			Vector2(tx0 + 0.034, ty0 - 0.034),
+			Vector2(tx0 - 0.006, ty0 - 0.068),
+		], -0.339, -0.325, "iron_dark", "palette", 1)
+
+	# 5b. 中央悬挂：木柄羊角锤 (白蜡木锤柄 + 锻铁锤身 + 亮钢锤面 + 弧形起钉羊角)
+	for hpx in [-0.06, 0.03]:
+		add_tapered_limb(ctx, 0.016, 0.014, Vector3(hpx, 1.565, -0.382), Vector3(hpx, 1.565, -0.302), "brass_gold", 6, "palette", 0)
+	add_tapered_limb(ctx, 0.028, 0.021, Vector3(-0.015, 1.215, -0.332), Vector3(-0.015, 1.655, -0.332), top_r, 8, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.15, 0.072, 0.064), Vector3(-0.01, 1.612, -0.332), "iron_dark", 0.012, Vector3.ZERO, "palette", 1)
+	add_tapered_limb(ctx, 0.033, 0.038, Vector3(0.055, 1.612, -0.332), Vector3(0.130, 1.612, -0.332), "stone_slate", 8, "palette", 0)
+	add_prism_xy(ctx, [
+		Vector2(-0.080, 1.644),
+		Vector2(-0.080, 1.580),
+		Vector2(-0.175, 1.534),
+		Vector2(-0.198, 1.576),
+	], -0.356, -0.308, "iron_dark", "palette", 2)
+
+	# 5c. 右侧悬挂：双头开口钢扳手 + 朱红木柄扁凿
+	add_tapered_limb(ctx, 0.016, 0.014, Vector3(0.35, 1.61, -0.382), Vector3(0.35, 1.61, -0.302), "brass_gold", 6, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.050, 0.30, 0.032), Vector3(0.35, 1.46, -0.332), "stone_slate", 0.006, Vector3.ZERO, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.120, 0.046, 0.036), Vector3(0.35, 1.615, -0.332), "stone_slate", 0.006, Vector3.ZERO, "palette", 0)
+	for wjx in [0.307, 0.393]:
+		add_chamfer_box(ctx, Vector3(0.034, 0.064, 0.038), Vector3(wjx, 1.658, -0.332), "stone_slate", 0.005, Vector3.ZERO, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.112, 0.042, 0.036), Vector3(0.35, 1.305, -0.332), "stone_slate", 0.006, Vector3.ZERO, "palette", 0)
+	for wjx2 in [0.311, 0.389]:
+		add_chamfer_box(ctx, Vector3(0.034, 0.056, 0.038), Vector3(wjx2, 1.266, -0.332), "stone_slate", 0.005, Vector3.ZERO, "palette", 0)
+
+	add_tapered_limb(ctx, 0.016, 0.014, Vector3(0.60, 1.50, -0.382), Vector3(0.60, 1.50, -0.302), "brass_gold", 6, "palette", 0)
+	add_tapered_limb(ctx, 0.027, 0.032, Vector3(0.60, 1.50, -0.332), Vector3(0.60, 1.675, -0.332), "fabric_coral", 8, "palette", 1)
+	add_tapered_limb(ctx, 0.023, 0.025, Vector3(0.60, 1.462, -0.332), Vector3(0.60, 1.50, -0.332), "brass_gold", 8, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.048, 0.165, 0.032), Vector3(0.60, 1.380, -0.332), "stone_slate", 0.005, Vector3.ZERO, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.052, 0.038, 0.040), Vector3(0.60, 1.278, -0.332), "iron_dark", 0.004, Vector3.ZERO, "palette", 1)
+
+	# 顶檐窄架木蜡油罐、青绿木漆罐与麻绳卷 (y >= 1.864m)
+	add_tapered_limb(ctx, 0.068, 0.068, Vector3(-0.63, 1.864, -0.362), Vector3(-0.63, 2.012, -0.362), "fabric_teal", 10, "palette", 1)
+	add_tapered_limb(ctx, 0.073, 0.073, Vector3(-0.63, 2.012, -0.362), Vector3(-0.63, 2.036, -0.362), "stone_slate", 10, "palette", 0)
+	add_tapered_limb(ctx, 0.048, 0.048, Vector3(-0.44, 1.864, -0.362), Vector3(-0.44, 1.962, -0.362), "wall_butter", 8, "palette", 0)
+	add_tapered_limb(ctx, 0.055, 0.055, Vector3(-0.44, 1.962, -0.362), Vector3(-0.44, 1.980, -0.362), frame_r, 8, "palette", 1)
+	add_tapered_limb(ctx, 0.058, 0.054, Vector3(0.49, 1.864, -0.362), Vector3(0.49, 1.988, -0.362), "fabric_ochre", 10, "palette", 0)
+	add_tapered_limb(ctx, 0.036, 0.040, Vector3(0.49, 1.988, -0.362), Vector3(0.49, 2.022, -0.362), frame_r, 8, "palette", 1)
+	add_chamfer_box(ctx, Vector3(0.16, 0.105, 0.115), Vector3(0.69, 1.916, -0.362), top_r, 0.010, Vector3.ZERO, "palette", 2)
+	add_chamfer_box(ctx, Vector3(0.08, 0.044, 0.022), Vector3(0.69, 1.918, -0.298), "brass_gold", 0.004, Vector3.ZERO, "palette", 0)
+
+	# 6. 台面在制手作叙事：右侧摊开卷边工程蓝图 + 左侧黄铜直角尺、试作木块与方头木槌
+	var bp_rot := Vector3(0.0, -7.0, 0.0)
+	var bp_basis := Basis.from_euler(Vector3(0.0, deg_to_rad(-7.0), 0.0))
+	var bp_ctr := Vector3(0.40, 1.055, 0.06)
+	add_chamfer_box(ctx, Vector3(0.58, 0.030, 0.42), bp_ctr, "fabric_navy", 0.004, bp_rot, "palette", 0)
+	# 右侧卷起蓝图图纸筒边
+	var roll_p0 := bp_ctr + bp_basis * Vector3(0.285, 0.019, -0.215)
+	var roll_p1 := bp_ctr + bp_basis * Vector3(0.285, 0.019, 0.215)
+	add_tapered_limb(ctx, 0.028, 0.028, roll_p0, roll_p1, "wall_sky", 8, "palette", 0)
+	# 蓝图白色工程制图框线与家具三视图示意线 (统一 fabric_cream step 0，高于底纸 1.1cm，零共面冲突)
+	add_chamfer_box(ctx, Vector3(0.44, 0.014, 0.022), bp_ctr + bp_basis * Vector3(-0.03, 0.012, -0.15), "fabric_cream", 0.002, bp_rot, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.44, 0.014, 0.022), bp_ctr + bp_basis * Vector3(-0.03, 0.012, 0.15), "fabric_cream", 0.002, bp_rot, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.022, 0.014, 0.30), bp_ctr + bp_basis * Vector3(-0.24, 0.012, 0.0), "fabric_cream", 0.002, bp_rot, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.022, 0.014, 0.30), bp_ctr + bp_basis * Vector3(0.18, 0.012, 0.0), "fabric_cream", 0.002, bp_rot, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.22, 0.014, 0.024), bp_ctr + bp_basis * Vector3(-0.03, 0.012, -0.02), "fabric_cream", 0.002, bp_rot, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.024, 0.014, 0.14), bp_ctr + bp_basis * Vector3(-0.12, 0.012, 0.04), "fabric_cream", 0.002, bp_rot, "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.024, 0.014, 0.14), bp_ctr + bp_basis * Vector3(0.06, 0.012, 0.04), "fabric_cream", 0.002, bp_rot, "palette", 0)
+	# 压图黄铜镇纸圆钮
+	var pw_pos := bp_ctr + bp_basis * Vector3(-0.19, 0.0, -0.11)
+	add_tapered_limb(ctx, 0.036, 0.032, Vector3(pw_pos.x, 1.058, pw_pos.z), Vector3(pw_pos.x, 1.094, pw_pos.z), "brass_gold", 8, "palette", 0)
+
+	# 左侧木工黄铜直角尺 (Try-Square)
+	var sq_rot := Vector3(0.0, 8.0, 0.0)
+	var sq_basis := Basis.from_euler(Vector3(0.0, deg_to_rad(8.0), 0.0))
+	var sq_ctr := Vector3(-0.72, 1.055, 0.16)
+	add_chamfer_box(ctx, Vector3(0.054, 0.030, 0.22), sq_ctr, frame_r, 0.005, sq_rot, "palette", 1)
+	add_chamfer_box(ctx, Vector3(0.18, 0.020, 0.042), sq_ctr + sq_basis * Vector3(0.105, -0.004, -0.085), "brass_gold", 0.003, sq_rot, "palette", 0)
+
+	# 半成型燕尾榫试作木块 + 刨花木屑 + 方头木工槌
+	add_chamfer_box(ctx, Vector3(0.165, 0.088, 0.125), Vector3(-0.39, 1.084, -0.07), "wall_butter", 0.014, Vector3(0.0, -14.0, 0.0), "palette", 0)
+	add_chamfer_box(ctx, Vector3(0.046, 0.020, 0.030), Vector3(-0.31, 1.050, -0.09), top_r, 0.004, Vector3(0.0, 24.0, 0.0), "palette", 0)
+	var mal_rot := Vector3(0.0, 32.0, 0.0)
+	var mal_basis := Basis.from_euler(Vector3(0.0, deg_to_rad(32.0), 0.0))
+	var mal_ctr := Vector3(-0.22, 1.089, 0.13)
+	add_chamfer_box(ctx, Vector3(0.176, 0.098, 0.102), mal_ctr, accent_r, 0.018, mal_rot, "palette", 1)
+	add_tapered_limb(
+		ctx,
+		0.021,
+		0.025,
+		mal_ctr + mal_basis * Vector3(0.0, 0.0, -0.068),
+		mal_ctr + mal_basis * Vector3(0.0, -0.016, 0.255),
+		top_r,
+		8,
+		"palette",
+		0
+	)
+
+	ctx.add_surface_plane("worktop", 1.04, -0.90, 0.90, -0.26, 0.41)
+	ctx.add_collider_box(Vector3(1.92, 1.86, 0.94), Vector3(0.0, 0.93, 0.0), Vector3.ZERO, 1 | 4)

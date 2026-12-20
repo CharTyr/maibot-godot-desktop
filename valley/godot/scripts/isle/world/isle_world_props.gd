@@ -1293,7 +1293,7 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 		_attach_model_solid_collider(root, p_pots, "PlazaPotsSolid", 0.06, 1.20)
 
 	# Outdoor DIY workbench potting bench on right side of Plaza (clean front clearance on po.x+4, po.y+2)!
-	var diy_bench := _add_catalog_piece(root, "in_potting_bench", Vector3(diy_x, 0.0, diy_z), -18.0, Vector3.ONE * 1.02)
+	var diy_bench := _add_catalog_piece(root, "ugc_diy_workbench", Vector3(diy_x, 0.0, diy_z), -18.0, Vector3.ONE * 1.06)
 	if diy_bench != null:
 		_attach_model_solid_collider(root, diy_bench, "PlazaDiyBenchSolid", 0.05, 1.60)
 	else:
@@ -1442,7 +1442,7 @@ func _build_resident_services_hall(onboarding: IsleOnboardingScript, town_hall: 
 		"block_id": "prop_garden_bench",
 		"uid": "plaza_garden_bench",
 	}
-	var h_diy := _add_catalog_piece(root, "in_potting_bench", Vector3(4.55, 0.0, 0.85), -18.0, Vector3.ONE * 0.84)
+	var h_diy := _add_catalog_piece(root, "ugc_diy_workbench", Vector3(4.55, 0.0, 0.85), -18.0, Vector3.ONE * 0.94)
 	if h_diy != null:
 		_attach_model_solid_collider(root, h_diy, "HallDiySolid", 0.05, 1.60)
 	_build_dressed_bulletin_board(root, Vector3(-4.65, 0.0, 1.45))

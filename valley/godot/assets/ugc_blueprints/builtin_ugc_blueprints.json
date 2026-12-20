@@ -2872,6 +2872,54 @@
           "wood_cedar": "wood_dark"
         }
       }
+    },
+    {
+      "id": "ugc_diy_workbench",
+      "label": "UGC·木工手作工作台",
+      "category": "ugc_procedural",
+      "archetype": "ugc_diy_workbench",
+      "mount": "ground",
+      "is_surface_host": true,
+      "default_seed": 101,
+      "params": {
+        "width_m": 1.86,
+        "depth_m": 0.87,
+        "top_ramp": "wood_oak",
+        "frame_ramp": "wood_dark",
+        "accent_wood_ramp": "wood_cedar",
+        "toolbox_ramp": "roof_berry_red"
+      },
+      "variants": {
+        "default": {},
+        "natural": {
+          "wood_dark": "wood_cedar",
+          "wood_cedar": "wood_oak"
+        },
+        "walnut": {
+          "wood_oak": "wood_dark",
+          "wood_cedar": "wood_dark",
+          "wood_drift": "wood_cedar"
+        },
+        "cream": {
+          "wood_oak": "wall_cream",
+          "wood_dark": "wood_drift",
+          "roof_berry_red": "fabric_coral"
+        },
+        "mint": {
+          "wood_cedar": "wall_sage",
+          "roof_berry_red": "fabric_teal",
+          "fabric_coral": "fabric_teal"
+        },
+        "coral": {
+          "fabric_navy": "fabric_coral",
+          "fabric_teal": "fabric_ochre"
+        },
+        "navy": {
+          "roof_berry_red": "fabric_navy",
+          "fabric_coral": "roof_slate_blue",
+          "wood_oak": "wood_drift"
+        }
+      }
     }
   ]
 }

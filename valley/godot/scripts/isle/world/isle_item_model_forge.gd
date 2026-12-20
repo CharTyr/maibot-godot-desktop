@@ -1308,12 +1308,24 @@ static func _build_campfire(root: Node3D) -> void:
 
 
 static func _build_diy_workbench(root: Node3D) -> void:
-	_add_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.76, 0.10, 0.46), Color("#C49058"))
-	for sx in [-0.30, 0.30]:
-		for sz in [-0.16, 0.16]:
-			_add_box(root, Vector3(sx, 0.22, sz), Vector3(0.09, 0.44, 0.09), Color("#8E5E38"))
-	_add_box(root, Vector3(-0.18, 0.54, 0.0), Vector3(0.24, 0.08, 0.12), Color("#6E7884"), Vector3(0.0, 0.4, 0.0))
-	_add_box(root, Vector3(0.18, 0.56, -0.06), Vector3(0.22, 0.14, 0.18), Color("#D86B54"))
+	# Headless sculpted carpenter workbench fallback (minY == 0.0, butcher-block top, front vise, pegboard tools & lower toolbox)
+	for sx in [-0.78, 0.78]:
+		for sz in [-0.31, 0.31]:
+			_add_m7_petal_box(root, Vector3(sx, 0.03, sz), Vector3(0.16, 0.06, 0.16), Color("#4D5366"))
+			_add_m7_petal_box(root, Vector3(sx, 0.49, sz), Vector3(0.136, 0.86, 0.136), Color("#694C42"))
+	_add_m7_petal_box(root, Vector3(0.0, 0.28, 0.0), Vector3(1.52, 0.05, 0.64), Color("#C99862"))
+	_add_m7_petal_box(root, Vector3(0.39, 0.41, 0.03), Vector3(0.48, 0.22, 0.25), Color("#D26563"), Vector3(0.0, -8.0, 0.0))
+	_add_m7_petal_box(root, Vector3(0.0, 0.98, 0.0), Vector3(1.86, 0.12, 0.86), Color("#C99862"))
+	_add_m7_petal_box(root, Vector3(-0.52, 0.96, 0.53), Vector3(0.36, 0.13, 0.14), Color("#676F82"))
+	_add_m7_cyl(root, Vector3(-0.52, 0.96, 0.59), 0.02, 0.02, 0.28, Color("#E6C490"), Vector3(0.0, 0.0, 62.0), 8)
+	for sx2 in [-0.855, 0.855]:
+		_add_m7_petal_box(root, Vector3(sx2, 1.43, -0.39), Vector3(0.10, 0.78, 0.09), Color("#694C42"))
+	_add_m7_petal_box(root, Vector3(0.0, 1.44, -0.40), Vector3(1.62, 0.64, 0.05), Color("#B8A894"))
+	_add_m7_petal_box(root, Vector3(0.0, 1.84, -0.37), Vector3(1.88, 0.05, 0.16), Color("#9D6040"))
+	_add_m7_petal_box(root, Vector3(-0.50, 1.42, -0.33), Vector3(0.11, 0.36, 0.03), Color("#94A0B0"), Vector3(0.0, 0.0, -10.0))
+	_add_m7_cyl(root, Vector3(-0.02, 1.43, -0.33), 0.022, 0.026, 0.42, Color("#E6C490"), Vector3.ZERO, 8)
+	_add_m7_petal_box(root, Vector3(-0.01, 1.61, -0.33), Vector3(0.22, 0.07, 0.06), Color("#4D5366"))
+	_add_m7_petal_box(root, Vector3(0.40, 1.05, 0.06), Vector3(0.56, 0.02, 0.40), Color("#5E7EB2"), Vector3(0.0, -7.0, 0.0))
 
 
 static func _build_nook_terminal(root: Node3D) -> void:

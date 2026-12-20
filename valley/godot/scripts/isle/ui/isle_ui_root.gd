@@ -59,6 +59,7 @@ signal miles_pin_offer_requested(offer_id: String)
 signal claim_milestone_requested(mid: String, tier_idx: int)
 signal claim_all_miles_requested()
 signal title_changed(prefix: String, suffix: String)
+signal passport_profile_requested()
 signal checkin_completed(player_name: String, preset_id: String, hemisphere: String, layout_idx: int)
 signal checkin_opened()
 signal checkin_closed()
@@ -342,6 +343,9 @@ func set_player_actor_ref(actor_ref: Variant) -> void:
 	var odu = _peek_modal("outdoor_decor_ui")
 	if odu != null:
 		odu.player_actor = actor_ref
+	var pm_a = _peek_modal("passport_modal")
+	if pm_a != null and pm_a.has_method("setup_extended"):
+		pm_a.call("setup_extended", null, null, null, null, actor_ref, null)
 
 
 func set_live_player_portrait(p_tex: Texture2D, base_rec: Dictionary) -> void:
@@ -777,6 +781,8 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.closed.connect(_sync_hud_modal_flags)
 		"passport_modal":
 			m.title_changed.connect(func(p: String, s: String) -> void: title_changed.emit(p, s))
+			if m.has_signal("profile_requested"):
+				m.profile_requested.connect(func() -> void: passport_profile_requested.emit())
 			m.closed.connect(_sync_hud_modal_flags)
 		"onboarding_ui":
 			m.checkin_completed.connect(func(pn: String, pr: String, hm: String, li: int) -> void:
@@ -843,6 +849,8 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 		"passport_modal":
 			if _ctx.has("db"):
 				m.setup(_ctx.get("db"), _ctx.get("onboarding"), _ctx.get("nook_miles"), _ctx.get("wallet"))
+			if m.has_method("setup_extended"):
+				m.call("setup_extended", _ctx.get("tile_map"), _ctx.get("clock"), _ctx.get("town_hall"), _ctx.get("villagers"), _ctx.get("actor"), _ctx.get("thumb_baker"))
 			if _ctx.get("live_portrait_tex") != null and m.has_method("set_live_portrait_texture"):
 				m.call("set_live_portrait_texture", _ctx.get("live_portrait_tex"))
 		"onboarding_ui":
@@ -993,7 +1001,7 @@ func setup_m4(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, to
 	_ctx["thumb_baker"] = thumb_baker
 	if catalog != null:
 		_ctx["catalog"] = catalog
-	_refresh_built_modal_setup(["town_hall_modal", "reactions_ui", "villager_modal", "gift_picker_modal", "airport_modal", "settings_modal"])
+	_refresh_built_modal_setup(["town_hall_modal", "reactions_ui", "villager_modal", "gift_picker_modal", "airport_modal", "settings_modal", "passport_modal"])
 
 
 func setup_m5(db: Variant, closet: Variant, tailor: Variant, designs: Variant, _visitors: Variant, _pockets: Variant, wallet: Variant, _clock: Variant, _thumb_baker: Variant = null, town_hall: Variant = null) -> void:
@@ -1004,7 +1012,7 @@ func setup_m5(db: Variant, closet: Variant, tailor: Variant, designs: Variant, _
 	_ctx["wallet"] = wallet
 	if town_hall != null:
 		_ctx["town_hall"] = town_hall
-	_refresh_built_modal_setup(["tailor_modal", "design_modal"])
+	_refresh_built_modal_setup(["tailor_modal", "design_modal", "passport_modal"])
 
 
 func setup_m6(_db: Variant, island_eval: Variant, concert: Variant, home_eval: Variant, _pockets: Variant, diy: Variant = null) -> void:
@@ -1465,6 +1473,7 @@ func open_map() -> void:
 
 func open_passport() -> void:
 	close_all_modals(true)
+	_apply_modal_setup("passport_modal", passport_modal)
 	passport_modal.open_modal()
 	IsleMotionScript.animate_modal_open(passport_modal)
 	_sync_hud_modal_flags()

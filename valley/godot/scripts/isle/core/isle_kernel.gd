@@ -1281,6 +1281,7 @@ func _mount_ui() -> void:
 	ui_root.claim_milestone_requested.connect(_on_claim_milestone)
 	ui_root.claim_all_miles_requested.connect(_on_claim_all_miles)
 	ui_root.title_changed.connect(_on_title_changed)
+	ui_root.passport_profile_requested.connect(_on_passport_profile_requested)
 	ui_root.checkin_completed.connect(_on_checkin_completed)
 	ui_root.checkin_opened.connect(func() -> void: frame_checkin_harbor_vista(true))
 	ui_root.checkin_closed.connect(func() -> void: _restore_from_checkin_vista())
@@ -6169,6 +6170,12 @@ func _on_claim_all_miles() -> void:
 	if bool(res.get("ok", false)):
 		_last_miles_claimable_n = nook_miles.count_claimable_total()
 		ui_root.refresh_all_views()
+
+
+func _on_passport_profile_requested() -> void:
+	if ui_root != null:
+		ui_root.close_all_modals(true)
+	_open_profiles()
 
 
 func _on_title_changed(pref: String, suff: String) -> void:

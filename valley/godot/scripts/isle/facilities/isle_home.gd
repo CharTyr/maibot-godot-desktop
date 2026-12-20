@@ -653,7 +653,8 @@ func apply_interior_op(
 	pockets: IslePocketsScript,
 	db: IsleContentDBScript,
 	player_cell2: Vector2i = Vector2i(99999, 99999),
-	tile_map: IsleTileMapScript = null
+	tile_map: IsleTileMapScript = null,
+	nook_miles: IsleNookMilesScript = null
 ) -> Dictionary:
 	## Unified atomic 3D room mutation engine (place / move / stow / set_theme / set_floor_pattern / set_roof_color).
 	## Validates every spatial invariant through IsleRoomLayout.can_place BEFORE mutating storage/pockets!
@@ -775,6 +776,8 @@ func apply_interior_op(
 		r_items.append(rec)
 		room_d["items"] = r_items
 		rooms[room_id] = room_d
+		if nook_miles != null:
+			nook_miles.record_stat("items_placed", 1)
 		return {"ok": true, "placed": rec, "layer": check.get("layer", "floor"), "host_uid": check.get("host_uid", "")}
 
 	if kind == "move":
@@ -971,10 +974,10 @@ func _find_room_item_index(r_items: Array, uid: String) -> int:
 
 
 # Backwards-compatible convenience wrappers delegating to unified apply_interior_op
-func place_furniture_in_room(room_id: String, slot_idx: int, gx: int, gz: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
+func place_furniture_in_room(room_id: String, slot_idx: int, gx: int, gz: int, pockets: IslePocketsScript, db: IsleContentDBScript, nook_miles: IsleNookMilesScript = null) -> Dictionary:
 	var x2 := (gx - 4) * 2
 	var z2 := (gz - 4) * 2
-	return apply_interior_op({"kind": "place", "room_id": room_id, "source": "pocket", "source_idx": slot_idx, "x2": x2, "z2": z2, "rot": 0}, pockets, db)
+	return apply_interior_op({"kind": "place", "room_id": room_id, "source": "pocket", "source_idx": slot_idx, "x2": x2, "z2": z2, "rot": 0}, pockets, db, Vector2i(99999, 99999), null, nook_miles)
 
 
 func rotate_room_furniture(room_id: String, furn_uid: String, db: IsleContentDBScript = null) -> Dictionary:

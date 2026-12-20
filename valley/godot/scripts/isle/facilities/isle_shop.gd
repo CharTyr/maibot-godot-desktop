@@ -497,6 +497,7 @@ func sell_slots(
 		to_abd = int(cr.get("to_abd", 0))
 	if nook_miles != null:
 		nook_miles.record_stat("bells_earned_sales", total_payout)
+		nook_miles.record_stat("bells_earned", total_payout)
 	return {
 		"ok": true,
 		"payout": total_payout,

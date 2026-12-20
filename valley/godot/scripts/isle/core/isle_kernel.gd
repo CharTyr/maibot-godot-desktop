@@ -178,6 +178,7 @@ var _splash_ring_pos: Vector3 = Vector3.ZERO
 var _splash_ring_t: float = 0.0
 var _m5_effect_acc: float = 0.0
 var _last_visitors_today_sig: String = ""
+var _last_miles_claimable_n: int = 0
 var _last_concert_stage_sig: String = ""
 var _last_sprint_cell: Vector2i = Vector2i(-1, -1)
 var _live_song_id: String = ""
@@ -549,6 +550,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 
 	if villagers != null and villagers.cabin != null and tile_map != null:
 		villagers.cabin.is_lake = tile_map.is_lake()
+	_sync_nook_miles_context(true)
+	_last_miles_claimable_n = nook_miles.count_claimable_total() if nook_miles != null else 0
 	if villagers.manager_only and not villagers.manager_name.is_empty():
 		db.npcs[IsleVillagersScript.MANAGER_ID]["name"] = villagers.manager_name
 	_mount_scene_objects()
@@ -1190,6 +1193,9 @@ func _mount_ui() -> void:
 	ui_root.pocket_action_requested.connect(_on_pocket_action)
 	ui_root.phone_app_requested.connect(_on_phone_app)
 	ui_root.claim_plus_requested.connect(_on_claim_plus)
+	ui_root.claim_arrival_requested.connect(_on_claim_arrival_step)
+	ui_root.reroll_plus_requested.connect(_on_reroll_plus)
+	ui_root.miles_pin_offer_requested.connect(_on_pin_miles_offer)
 	ui_root.claim_milestone_requested.connect(_on_claim_milestone)
 	ui_root.claim_all_miles_requested.connect(_on_claim_all_miles)
 	ui_root.title_changed.connect(_on_title_changed)
@@ -1478,6 +1484,52 @@ func _find_tool_slot_by_kind(kind: String) -> int:
 		if db.get_item_category(iid) == "tool" and String(db.get_item(iid).get("tool_kind", "")) == kind:
 			return i
 	return -1
+
+
+func _player_owns_tool_kind(kind: String) -> bool:
+	if _find_tool_slot_by_kind(kind) >= 0:
+		return true
+	if home != null and db != null:
+		for st_d in home.storage_items:
+			var iid := String(st_d.get("id", ""))
+			if db.get_item_category(iid) == "tool" and String(db.get_item(iid).get("tool_kind", "")) == kind:
+				return true
+		for rm_v in home.rooms.values():
+			if rm_v is Dictionary:
+				for fi_v in ((rm_v as Dictionary).get("items", []) as Array):
+					if fi_v is Dictionary:
+						var fi_id := String((fi_v as Dictionary).get("id", ""))
+						if db.get_item_category(fi_id) == "tool" and String(db.get_item(fi_id).get("tool_kind", "")) == kind:
+							return true
+	return false
+
+
+func _build_miles_context() -> Dictionary:
+	var has_crop_plots := (farming != null and farming.total_harvested > 0) or (tile_map != null and IsleFarmingScript.count_crops(tile_map) > 0)
+	return {
+		"is_lake": tile_map != null and tile_map.is_lake(),
+		"manager_only": villagers != null and villagers.manager_only,
+		"has_rod": _player_owns_tool_kind("rod"),
+		"has_net": _player_owns_tool_kind("net"),
+		"has_axe": _player_owns_tool_kind("axe"),
+		"has_can": _player_owns_tool_kind("watering_can"),
+		"cooking_unlocked": diy != null and diy.cooking_unlocked,
+		"has_crops": has_crop_plots,
+	}
+
+
+func _sync_nook_miles_context(allow_sanitize_commit: bool = false) -> void:
+	if nook_miles == null:
+		return
+	var ctx := _build_miles_context()
+	var ws := session.world_seed if session != null else 20260501
+	nook_miles.set_runtime_context(ctx, ws, false)
+	if allow_sanitize_commit and not _startup_select_mode and session != null and not session.volatile_mode and not session.read_only and not session.commit_unknown_locked and onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
+		if nook_miles.has_biome_illegal_active_card(ctx):
+			session.commit_op("system", "miles_biome_sanitize", func() -> Dictionary:
+				var fixed := nook_miles.sanitize_active_cards_for_context(ws, ctx)
+				return {"ok": true, "fixed": fixed}
+			)
 
 
 func _auto_equip_tool_kind(kind: String) -> bool:
@@ -3613,6 +3665,8 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		return
 	if villagers.manager_only and not villagers.manager_name.is_empty() and db.npcs.has(IsleVillagersScript.MANAGER_ID):
 		db.npcs[IsleVillagersScript.MANAGER_ID]["name"] = villagers.manager_name
+	_sync_nook_miles_context(true)
+	_last_miles_claimable_n = nook_miles.count_claimable_total() if nook_miles != null else 0
 	_checkin_vista_active = false
 	_checkin_saved_cam.clear()
 	ui_root.onboarding_ui.close_ui()
@@ -3719,6 +3773,8 @@ func _finish_manager_arrival(_choice: String) -> void:
 		else:
 			autonomy.send_to_cabin(IsleVillagersScript.MANAGER_ID, villagers, tile_map, tile_nav, world_props, clock.get_current_day_key(), int(dt_arr.get("hour", 10)))
 	world_props.sync_m5_world_effects(diving, designs)
+	_sync_nook_miles_context(false)
+	_last_miles_claimable_n = nook_miles.count_claimable_total() if nook_miles != null else 0
 	ui_root.refresh_all_views()
 	if villagers.cabin_pending:
 		ui_root.show_toast("收到「搭档小屋选址包」与露营装备！可点广场中央安放，或在草地打开背包使用")
@@ -4096,7 +4152,9 @@ func _talk_to_steward() -> void:
 				"text": "欢迎来到%s服务处！%s。广场两侧有终端机和 DIY 树桩随时使用。" % [onboarding.island_name, debt_s],
 				"choices": choices,
 			}], func(cid: String) -> void:
-				if cid == "miles": ui_root.open_miles()
+				if cid == "miles":
+					_sync_nook_miles_context(false)
+					ui_root.open_miles()
 				elif cid == "diy": ui_root.open_diy(true)
 				elif cid == "nook_stop": ui_root.open_nook_stop("abd")
 				elif cid == "home": ui_root.open_home("upgrade")
@@ -4624,7 +4682,9 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 
 func _on_phone_app(app_id: String) -> void:
 	match app_id:
-		"nook_miles": ui_root.open_miles()
+		"nook_miles":
+			_sync_nook_miles_context(false)
+			ui_root.open_miles()
 		"critterpedia": ui_root.open_critterpedia()
 		"diy": ui_root.open_diy(false)
 		"designs": ui_root.open_design_studio(_get_player_base_recipe())
@@ -4667,11 +4727,52 @@ func _on_camera_photo_saved(_photo_path: String) -> void:
 
 
 func _on_claim_plus(slot_idx: int) -> void:
+	var ctx := _build_miles_context()
 	var res := session.commit_op("player", "claim_miles_plus", func() -> Dictionary:
-		return nook_miles.claim_plus_card(slot_idx, wallet, session.world_seed)
+		return nook_miles.claim_plus_card(slot_idx, wallet, session.world_seed, ctx)
 	)
 	if bool(res.get("ok", false)):
-		ui_root.show_toast("领取 +%d 里数！已刷新新任务" % int(res.get("reward", 0)))
+		_last_miles_claimable_n = nook_miles.count_claimable_total()
+		ui_root.show_toast("记下一笔日常，+%d 里" % int(res.get("reward", 0)))
+		ui_root.refresh_all_views()
+
+
+func _on_claim_arrival_step(step_id: String) -> void:
+	_sync_nook_miles_context(false)
+	var res := session.commit_op("player", "claim_arrival_step", func() -> Dictionary:
+		return nook_miles.claim_arrival_step(step_id, wallet)
+	)
+	if bool(res.get("ok", false)):
+		_last_miles_claimable_n = nook_miles.count_claimable_total()
+		if bool(res.get("all_arrival_done", false)):
+			ui_root.show_toast("初到小事都安顿妥当啦，+%d 里" % int(res.get("reward", 0)))
+		else:
+			ui_root.show_toast("记下初到点滴，+%d 里" % int(res.get("reward", 0)))
+		ui_root.refresh_all_views()
+
+
+func _on_reroll_plus(slot_idx: int) -> void:
+	_guard_clock_before_economic_op()
+	var ctx := _build_miles_context()
+	var cur_dk := clock.get_current_day_key()
+	var hw_dk := clock.high_water_day_key
+	var res := session.commit_op("player", "reroll_miles_plus", func() -> Dictionary:
+		return nook_miles.reroll_plus_card(slot_idx, session.world_seed, cur_dk, hw_dk, ctx)
+	)
+	if bool(res.get("ok", false)):
+		_last_miles_claimable_n = nook_miles.count_claimable_total()
+		ui_root.show_toast("换了一张顺眼的小便签")
+		ui_root.refresh_all_views()
+
+
+func _on_pin_miles_offer(offer_id: String) -> void:
+	if offer_id.is_empty() or nook_miles.pinned_offer_id == offer_id:
+		return
+	var res := session.commit_op("player", "pin_miles_offer", func() -> Dictionary:
+		nook_miles.pinned_offer_id = offer_id
+		return {"ok": true}
+	)
+	if bool(res.get("ok", false)):
 		ui_root.refresh_all_views()
 
 
@@ -4682,22 +4783,43 @@ func _on_claim_milestone(mid: String, tier_idx: int) -> void:
 		return nook_miles.claim_milestone_tier(mid, tier_idx, wallet, dshort)
 	)
 	if bool(res.get("ok", false)):
-		ui_root.show_toast("盖章完成！+%d 里数，解锁新称号词条" % int(res.get("reward", 0)))
+		_last_miles_claimable_n = nook_miles.count_claimable_total()
+		ui_root.show_toast("啪嗒盖章！+%d 里，解锁新护照称号" % int(res.get("reward", 0)))
 		ui_root.refresh_all_views()
 
 
 func _on_claim_all_miles() -> void:
 	var dt := clock.get_datetime()
 	var dshort := "%d/%d" % [int(dt.get("month", 1)), int(dt.get("day", 1))]
+	var ctx := _build_miles_context()
+	_sync_nook_miles_context(false)
 	var res := session.commit_op("player", "claim_all_miles", func() -> Dictionary:
 		var total_gain := 0
-		for i in range(nook_miles.active_plus_cards.size()):
-			if nook_miles.can_claim_plus_card(i):
-				var cr := nook_miles.claim_plus_card(i, wallet, session.world_seed)
-				if bool(cr.get("ok", false)):
-					total_gain += int(cr.get("reward", 0))
+		if nook_miles.is_arrival_guide_active(ctx):
+			var guard_a := 0
+			while guard_a < 12:
+				guard_a += 1
+				var vis_a := nook_miles.get_visible_arrival_steps(4)
+				var claimed_any_a := false
+				for ad in vis_a:
+					var sid := String(ad.get("id", ""))
+					if nook_miles.can_claim_arrival_step(sid):
+						var ar := nook_miles.claim_arrival_step(sid, wallet)
+						if bool(ar.get("ok", false)):
+							total_gain += int(ar.get("reward", 0))
+							claimed_any_a = true
+				if not claimed_any_a:
+					break
+		else:
+			for i in range(nook_miles.active_plus_cards.size()):
+				if nook_miles.can_claim_plus_card(i):
+					var cr := nook_miles.claim_plus_card(i, wallet, session.world_seed, ctx)
+					if bool(cr.get("ok", false)):
+						total_gain += int(cr.get("reward", 0))
 		for m in db.milestones:
 			var md := m as Dictionary
+			if not nook_miles.is_milestone_visible(md, ctx):
+				continue
 			var mid := String(md.get("id", ""))
 			var tiers: Array = md.get("tiers", []) as Array
 			for ti in range(tiers.size()):
@@ -4710,7 +4832,8 @@ func _on_claim_all_miles() -> void:
 		return {"ok": true, "reward": total_gain}
 	)
 	if bool(res.get("ok", false)):
-		ui_root.show_toast("已全部领取 +%d 里数！" % int(res.get("reward", 0)))
+		_last_miles_claimable_n = nook_miles.count_claimable_total()
+		ui_root.show_toast("手帐印章一并盖好，+%d 里！" % int(res.get("reward", 0)))
 		ui_root.refresh_all_views()
 
 
@@ -5160,7 +5283,7 @@ func _on_interior_op(op: Dictionary) -> void:
 	var pc2 := IsleRoomLayoutScript.world_to_cell2(player_actor.current_anchor_pos.x, player_actor.current_anchor_pos.z) if player_actor != null else Vector2i(99999, 99999)
 	var kind := String(op.get("kind", "edit"))
 	var res := session.commit_op("player", "interior_%s" % kind, func() -> Dictionary:
-		return home.apply_interior_op(op, pockets, db, pc2, tile_map)
+		return home.apply_interior_op(op, pockets, db, pc2, tile_map, nook_miles)
 	)
 	if bool(res.get("ok", false)):
 		if kind in ["place", "move", "stow"]:
@@ -6378,6 +6501,9 @@ func _exit_tree() -> void:
 func _on_transaction_committed(op_name: String, _world_rev: int) -> void:
 	if not _is_booted or _startup_select_mode:
 		return
+	_sync_nook_miles_context(false)
+	if nook_miles != null:
+		_last_miles_claimable_n = nook_miles.count_claimable_total()
 	if session == null or session.volatile_mode or session.read_only or session.is_ephemeral_scene:
 		return
 	if op_name in ["manual_save", "init_new_isle"]:

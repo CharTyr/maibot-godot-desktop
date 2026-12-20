@@ -52,6 +52,9 @@ signal recenter_camera_requested()
 signal pocket_action_requested(action: String, slot_idx: int, extra: Dictionary)
 signal phone_app_requested(app_id: String)
 signal claim_plus_requested(slot_idx: int)
+signal claim_arrival_requested(step_id: String)
+signal reroll_plus_requested(slot_idx: int)
+signal miles_pin_offer_requested(offer_id: String)
 signal claim_milestone_requested(mid: String, tier_idx: int)
 signal claim_all_miles_requested()
 signal title_changed(prefix: String, suffix: String)
@@ -346,6 +349,9 @@ func set_live_player_portrait(p_tex: Texture2D, base_rec: Dictionary) -> void:
 	var pm = _peek_modal("passport_modal")
 	if pm != null and pm.has_method("set_live_portrait_texture"):
 		pm.call("set_live_portrait_texture", p_tex)
+	var mm = _peek_modal("miles_modal")
+	if mm != null and mm.has_method("set_live_portrait_texture"):
+		mm.call("set_live_portrait_texture", p_tex)
 	var np = _peek_modal("nook_phone")
 	if np != null and np.has_method("set_live_portrait"):
 		np.call("set_live_portrait", p_tex)
@@ -741,8 +747,12 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.closed.connect(_sync_hud_modal_flags)
 		"miles_modal":
 			m.claim_plus_requested.connect(func(s: int) -> void: claim_plus_requested.emit(s))
+			m.claim_arrival_requested.connect(func(sid: String) -> void: claim_arrival_requested.emit(sid))
+			m.reroll_plus_requested.connect(func(s: int) -> void: reroll_plus_requested.emit(s))
 			m.claim_milestone_requested.connect(func(mid: String, t: int) -> void: claim_milestone_requested.emit(mid, t))
 			m.claim_all_requested.connect(func() -> void: claim_all_miles_requested.emit())
+			m.redeem_miles_requested.connect(func(o: String) -> void: stop_redeem_miles_requested.emit(o))
+			m.pin_offer_requested.connect(func(o: String) -> void: miles_pin_offer_requested.emit(o))
 			m.closed.connect(_sync_hud_modal_flags)
 		"map_modal":
 			m.minimap_mode_changed.connect(func(mode_i: int) -> void:
@@ -798,6 +808,20 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 		"miles_modal":
 			if _ctx.has("db"):
 				m.setup(_ctx.get("db"), _ctx.get("nook_miles"), _ctx.get("wallet"))
+			if m.has_method("setup_extended"):
+				m.setup_extended(
+					_ctx.get("nook_stop"),
+					_ctx.get("pockets"),
+					_ctx.get("diy"),
+					_ctx.get("terraforming"),
+					_ctx.get("island_eval"),
+					_ctx.get("tile_map"),
+					_ctx.get("clock"),
+					_ctx.get("onboarding"),
+					_ctx.get("thumb_baker")
+				)
+			if _ctx.get("live_portrait_tex") != null and m.has_method("set_live_portrait_texture"):
+				m.call("set_live_portrait_texture", _ctx.get("live_portrait_tex"))
 		"map_modal":
 			if _ctx.has("tile_map"):
 				m.setup(_ctx.get("tile_map"), _ctx.get("onboarding"))
@@ -924,7 +948,7 @@ func setup_m2(db: Variant, pockets: Variant, clock: Variant, tool_ring: Variant,
 	_ctx["thumb_baker"] = thumb_baker
 	if catalog != null:
 		_ctx["catalog"] = catalog
-	_refresh_built_modal_setup(["tool_ring_ui", "diy_modal", "critterpedia_modal", "museum_modal"])
+	_refresh_built_modal_setup(["tool_ring_ui", "diy_modal", "critterpedia_modal", "museum_modal", "miles_modal"])
 
 
 func setup_m3(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, onboarding: Variant, _shop: Variant, nook_stop: Variant, home: Variant, _turnips: Variant, mailbox: Variant, thumb_baker: Variant = null) -> void:
@@ -937,7 +961,7 @@ func setup_m3(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, on
 	_ctx["home"] = home
 	_ctx["mailbox"] = mailbox
 	_ctx["thumb_baker"] = thumb_baker
-	_refresh_built_modal_setup(["cabin_shelf_tray", "cabin_ledger_modal", "nook_stop_modal", "home_modal", "mailbox_modal"])
+	_refresh_built_modal_setup(["cabin_shelf_tray", "cabin_ledger_modal", "nook_stop_modal", "home_modal", "mailbox_modal", "miles_modal"])
 
 
 func setup_m4(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, town_hall: Variant, construction: Variant, villagers: Variant, mystery_tour: Variant, autonomy: Variant, gateway: Variant, thumb_baker: Variant = null, catalog: ValleyCatalog = null) -> void:
@@ -974,7 +998,7 @@ func setup_m6(_db: Variant, island_eval: Variant, concert: Variant, home_eval: V
 	_ctx["home_eval"] = home_eval
 	if diy != null:
 		_ctx["diy"] = diy
-	_refresh_built_modal_setup(["town_hall_modal", "home_modal"])
+	_refresh_built_modal_setup(["town_hall_modal", "home_modal", "miles_modal"])
 
 
 func setup_m7(_db: Variant, terraforming: Variant, _cafe: Variant, _wallet: Variant, _pockets: Variant, _thumb_baker: Variant = null, island_eval: Variant = null, _world_seed: int = 20260501, _native_flower: String = "rose", designs: Variant = null) -> void:
@@ -983,7 +1007,7 @@ func setup_m7(_db: Variant, terraforming: Variant, _cafe: Variant, _wallet: Vari
 		_ctx["island_eval"] = island_eval
 	if designs != null:
 		_ctx["designs"] = designs
-	_refresh_built_modal_setup(["terraforming_bar", "nook_stop_modal"])
+	_refresh_built_modal_setup(["terraforming_bar", "nook_stop_modal", "miles_modal"])
 
 
 func setup_m8(db: Variant, seasonal_events: Variant, clock: Variant, wallet: Variant, pockets: Variant, designs: Variant, villagers: Variant, thumb_baker: Variant = null) -> void:

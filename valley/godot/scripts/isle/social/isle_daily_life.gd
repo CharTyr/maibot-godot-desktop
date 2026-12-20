@@ -107,6 +107,8 @@ func eat(k: Node, slot: int, expected: Dictionary, automatic: bool) -> Dictionar
 	else:
 		res = k.trees.eat_from_pocket(slot, fullness < 100)
 	if res.ok:
+		if automatic and k.nook_miles != null:
+			k.nook_miles.record_stat("fruit_eaten", 1)
 		fullness = minf(100, fullness + 24 + 8 * points)
 		energy = minf(100, energy + 3 * points)
 		var verb := "喝了一口" if k.db.get_item(id).get("max_sips", 0) > 1 else "吃了"

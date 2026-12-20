@@ -426,6 +426,10 @@ func buy(k: Node, id: String, uid: String, customer_order: bool = false, from_ca
 			request_stock(id, day)
 		elif not stored and not pending_sales.has(id):
 			pending_sales.append(id)
+	if k.nook_miles != null:
+		k.nook_miles.record_stat("bells_spent", price)
+		if not customer_order and (k.db.get_item_category(id) == "tool" or id.begins_with("tool_")):
+			k.nook_miles.record_stat("tools_acquired", 1)
 	var verb := "订购" if customer_order else "买下"
 	k.villagers.life.record(k, "order" if customer_order else "buy", verb + k.db.get_item_name(id) + "  −%d G" % price,
 		{"item_id": id, "stock_id": uid, "cost": price})
@@ -463,9 +467,12 @@ static func sell(k: Node, slot: int, expected: Dictionary, automatic: bool, harv
 	if not removed.ok:
 		return removed
 	var payment: Dictionary = k.wallet.credit_bells(price)
-	if payment.ok and not harvest:
-		k.villagers.life.record(k, "sell", "卖出%s  +%d G" % [k.db.get_item_name(item.id), price],
-			{"item_id": item.id, "earned": price, "stock_id": meta.get("stock_id", "")})
+	if payment.ok:
+		if k.nook_miles != null:
+			k.nook_miles.record_stat("bells_earned", price)
+		if not harvest:
+			k.villagers.life.record(k, "sell", "卖出%s  +%d G" % [k.db.get_item_name(item.id), price],
+				{"item_id": item.id, "earned": price, "stock_id": meta.get("stock_id", "")})
 	payment["price"] = price
 	return payment
 

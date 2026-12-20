@@ -1,144 +1,120 @@
 {
-  "schema": "mai_valley_isle_miles_v1",
+  "schema": "mai_valley_isle_miles_v2",
+  "arrival_guide_steps": [
+    {
+      "id": "ag_pitch_tent",
+      "step": 1,
+      "title": "挑块顺眼的草坪搭起帐篷",
+      "place": "草坪",
+      "stat": "tent_pitched",
+      "target": 1,
+      "reward": 300,
+      "icon": "tent",
+      "pip_icon": "tent",
+      "pips_max": 1
+    },
+    {
+      "id": "ag_place_bed_lamp",
+      "step": 2,
+      "title": "进帐篷摆好床铺和提灯",
+      "place": "小窝",
+      "stat": "items_placed",
+      "target": 2,
+      "reward": 300,
+      "icon": "lamp",
+      "pip_icon": "lamp",
+      "pips_max": 2
+    },
+    {
+      "id": "ag_visit_cabin",
+      "step": 3,
+      "title": "推门去搭档小屋串个门",
+      "place": "小屋",
+      "stat": "cabin_visited",
+      "target": 1,
+      "reward": 200,
+      "icon": "shop",
+      "pip_icon": "shop",
+      "pips_max": 1
+    },
+    {
+      "id": "ag_forage_nature",
+      "step": 4,
+      "title": "在林子里拾点野果或落枝",
+      "place": "林间",
+      "stat": "arrival_foraged",
+      "target": 2,
+      "reward": 200,
+      "icon": "apple",
+      "pip_icon": "apple",
+      "pips_max": 2
+    },
+    {
+      "id": "ag_get_first_tool",
+      "step": 5,
+      "title": "给自己添件趁手的小工具",
+      "place": "手作",
+      "stat": "tools_acquired",
+      "target": 1,
+      "reward": 250,
+      "icon": "diy_card",
+      "pip_icon": "diy_card",
+      "pips_max": 1
+    },
+    {
+      "id": "ag_sell_specialty",
+      "step": 6,
+      "title": "带点山谷特产去小屋换零花",
+      "place": "小屋",
+      "stat": "bells_earned",
+      "target": 100,
+      "reward": 250,
+      "icon": "bell_bag",
+      "pip_icon": "coin",
+      "pips_max": 1
+    }
+  ],
   "milestones": [
     {
       "id": "ms_arrival",
-      "name": "无人岛拓荒者",
+      "name": "初到山谷帖",
+      "icon": "tent",
       "stat": "tent_pitched",
-      "desc": "在崭新的海岛上搭起第一顶属于自己的露营帐篷。",
+      "desc": "在崭新的家园草坪上搭起第一顶露营帐篷。",
       "tiers": [
         {"target": 1, "reward": 500, "prefix": "拓荒的", "suffix": "先驱"}
       ]
     },
     {
+      "id": "ms_homestead_decor",
+      "name": "山谷安家记",
+      "icon": "lamp",
+      "stat": "items_placed",
+      "desc": "随心布置屋里与院落的小物件，把小窝收拾得温暖妥帖。",
+      "tiers": [
+        {"target": 2, "reward": 300, "prefix": "安顿下来的", "suffix": "住客"},
+        {"target": 10, "reward": 500, "prefix": "爱布置的", "suffix": "生活家"},
+        {"target": 30, "reward": 1000, "prefix": "温馨的", "suffix": "筑巢人"},
+        {"target": 80, "reward": 2000, "prefix": "巧思的", "suffix": "空间师"}
+      ]
+    },
+    {
       "id": "ms_naming",
-      "name": "海岛命名之夜",
+      "name": "篝火命名之夜",
+      "icon": "flag",
       "stat": "island_named",
-      "desc": "与伙伴们围坐在篝火旁，为这座海岛定下名字。",
+      "legacy_only": true,
+      "desc": "与伙伴们围坐在篝火旁，为家园定下名字。",
       "tiers": [
         {"target": 1, "reward": 500, "prefix": "山谷的", "suffix": "岛主"}
       ]
     },
     {
-      "id": "ms_weeds",
-      "name": "杂草清道夫",
-      "stat": "weeds_picked",
-      "desc": "亲手拔除岛上茂盛的野草，让草坪重现清爽。",
-      "tiers": [
-        {"target": 5, "reward": 300, "prefix": "爱整洁的", "suffix": "园艺师"},
-        {"target": 25, "reward": 500, "prefix": "勤快的", "suffix": "拔草手"},
-        {"target": 100, "reward": 1000, "prefix": "一丝不苟的", "suffix": "护草人"},
-        {"target": 300, "reward": 2000, "prefix": "翠绿的", "suffix": "守望者"},
-        {"target": 1000, "reward": 3000, "prefix": "传说的", "suffix": "田园家"}
-      ]
-    },
-    {
-      "id": "ms_fruit",
-      "name": "丰收果园手",
-      "stat": "fruit_picked",
-      "desc": "摇落并拾取海岛树梢上熟透的香甜果实。",
-      "tiers": [
-        {"target": 6, "reward": 300, "prefix": "香甜的", "suffix": "采果人"},
-        {"target": 30, "reward": 500, "prefix": "丰收的", "suffix": "果农"},
-        {"target": 100, "reward": 1000, "prefix": "多汁的", "suffix": "美食家"},
-        {"target": 300, "reward": 2000, "prefix": "阳光的", "suffix": "大亨"},
-        {"target": 1000, "reward": 3000, "prefix": "四季的", "suffix": "果园主"}
-      ]
-    },
-    {
-      "id": "ms_branches",
-      "name": "林间拾柴人",
-      "stat": "branches_picked",
-      "desc": "收集林间掉落与摇下的树枝，为工作台制作做准备。",
-      "tiers": [
-        {"target": 10, "reward": 300, "prefix": "踏实的", "suffix": "拾柴人"},
-        {"target": 50, "reward": 500, "prefix": "灵巧的", "suffix": "林间客"},
-        {"target": 200, "reward": 1000, "prefix": "熟稔的", "suffix": "木柴手"},
-        {"target": 500, "reward": 2000, "prefix": "深林的", "suffix": "旅人"},
-        {"target": 1500, "reward": 3000, "prefix": "森林之", "suffix": "眷族"}
-      ]
-    },
-    {
-      "id": "ms_trees_shaken",
-      "name": "摇树寻宝家",
-      "stat": "trees_shaken",
-      "desc": "轻摇枝繁叶茂的树冠，看看会掉下什么惊喜。",
-      "tiers": [
-        {"target": 5, "reward": 300, "prefix": "好奇的", "suffix": "摇树人"},
-        {"target": 25, "reward": 500, "prefix": "幸运的", "suffix": "寻宝客"},
-        {"target": 100, "reward": 1000, "prefix": "眼疾手快的", "suffix": "探索者"},
-        {"target": 300, "reward": 2000, "prefix": "风中的", "suffix": "聆听者"},
-        {"target": 1000, "reward": 3000, "prefix": "树冠的", "suffix": "知音"}
-      ]
-    },
-    {
-      "id": "ms_shells",
-      "name": "潮汐拾贝客",
-      "stat": "shells_picked",
-      "desc": "沿着金色海岸漫步，拾起浪花送来的贝壳。",
-      "tiers": [
-        {"target": 5, "reward": 300, "prefix": "听涛的", "suffix": "拾贝人"},
-        {"target": 30, "reward": 500, "prefix": "海风的", "suffix": "漫步者"},
-        {"target": 100, "reward": 1000, "prefix": "潮汐的", "suffix": "收藏家"},
-        {"target": 300, "reward": 2000, "prefix": "蔚蓝的", "suffix": "诗人"},
-        {"target": 1000, "reward": 3000, "prefix": "大海的", "suffix": "朋友"}
-      ]
-    },
-    {
-      "id": "ms_stamina",
-      "name": "元气果腹派",
-      "stat": "fruit_eaten",
-      "desc": "品尝刚摘下的水果，感受满满的行动元气。",
-      "tiers": [
-        {"target": 1, "reward": 300, "prefix": "元气的", "suffix": "吃货"},
-        {"target": 10, "reward": 500, "prefix": "精力充沛的", "suffix": "健将"},
-        {"target": 30, "reward": 1000, "prefix": "大口咀嚼的", "suffix": "行家"},
-        {"target": 100, "reward": 2000, "prefix": "生机勃勃的", "suffix": "达人"},
-        {"target": 300, "reward": 3000, "prefix": "永不疲倦的", "suffix": "活力王"}
-      ]
-    },
-    {
-      "id": "ms_furniture_drop",
-      "name": "树影里的惊喜",
-      "stat": "furniture_shaken",
-      "desc": "从摇晃的树木中发现隐藏的树叶家具。",
-      "tiers": [
-        {"target": 1, "reward": 300, "prefix": "惊喜的", "suffix": "发现者"},
-        {"target": 10, "reward": 500, "prefix": "福星高照的", "suffix": "拾遗客"},
-        {"target": 50, "reward": 1000, "prefix": "慧眼的", "suffix": "鉴赏家"}
-      ]
-    },
-    {
-      "id": "ms_neighbors",
-      "name": "暖心岛邻",
-      "stat": "villagers_greeted",
-      "desc": "每天主动和岛上的伙伴们打声招呼聊聊天。",
-      "tiers": [
-        {"target": 3, "reward": 300, "prefix": "友善的", "suffix": "邻居"},
-        {"target": 20, "reward": 500, "prefix": "健谈的", "suffix": "挚友"},
-        {"target": 100, "reward": 1000, "prefix": "温暖的", "suffix": "倾听者"},
-        {"target": 300, "reward": 2000, "prefix": "值得信赖的", "suffix": "伙伴"},
-        {"target": 1000, "reward": 3000, "prefix": "全岛最爱的", "suffix": "知己"}
-      ]
-    },
-    {
-      "id": "ms_days",
-      "name": "岁月如歌",
-      "stat": "days_visited",
-      "desc": "在海岛上度过每一个清晨与黄昏。",
-      "tiers": [
-        {"target": 2, "reward": 300, "prefix": "崭新的", "suffix": "定居者"},
-        {"target": 7, "reward": 500, "prefix": "长驻的", "suffix": "岛民"},
-        {"target": 30, "reward": 1000, "prefix": "四季相伴的", "suffix": "原住民"},
-        {"target": 100, "reward": 2000, "prefix": "扎根的", "suffix": "岛魂"},
-        {"target": 365, "reward": 5000, "prefix": "永恒的", "suffix": "海岛传奇"}
-      ]
-    },
-    {
       "id": "ms_bells_earned",
-      "name": "海岛小金库",
+      "name": "山谷风物集",
+      "icon": "bell_bag",
       "stat": "bells_earned",
-      "desc": "靠自己的双手在海岛上积累第一桶金。",
+      "desc": "拿果子、作物与渔获去小屋换些日常零花 G。",
       "tiers": [
         {"target": 1000, "reward": 300, "prefix": "节俭的", "suffix": "存钱罐"},
         {"target": 10000, "reward": 500, "prefix": "精明的", "suffix": "掌柜"},
@@ -148,10 +124,119 @@
       ]
     },
     {
+      "id": "ms_fruit",
+      "name": "枝头甜果帖",
+      "icon": "apple",
+      "stat": "fruit_picked",
+      "desc": "散步经过果林时，摘下枝头熟透的香甜果实。",
+      "tiers": [
+        {"target": 6, "reward": 300, "prefix": "香甜的", "suffix": "采果人"},
+        {"target": 30, "reward": 500, "prefix": "丰收的", "suffix": "果农"},
+        {"target": 100, "reward": 1000, "prefix": "多汁的", "suffix": "美食家"},
+        {"target": 300, "reward": 2000, "prefix": "阳光的", "suffix": "大亨"},
+        {"target": 1000, "reward": 3000, "prefix": "四季的", "suffix": "果园主"}
+      ]
+    },
+    {
+      "id": "ms_garden_harvest",
+      "name": "小院菜畦记",
+      "icon": "crop_wheat",
+      "stat": "crops_harvested",
+      "desc": "在屋旁空地种点果蔬，收下带着泥土香的应季食材。",
+      "tiers": [
+        {"target": 3, "reward": 300, "prefix": "沾泥带露的", "suffix": "园丁"},
+        {"target": 20, "reward": 500, "prefix": "耕耘的", "suffix": "种菜人"},
+        {"target": 80, "reward": 1000, "prefix": "田园的", "suffix": "农艺师"},
+        {"target": 250, "reward": 2000, "prefix": "金穗的", "suffix": "庄园主"}
+      ]
+    },
+    {
+      "id": "ms_home_cooking",
+      "name": "四季小餐桌",
+      "icon": "cooking_pot",
+      "stat": "dishes_cooked",
+      "desc": "站在炉灶前做顿热气腾腾的家常饭菜。",
+      "tiers": [
+        {"target": 1, "reward": 300, "prefix": "暖胃的", "suffix": "料理手"},
+        {"target": 10, "reward": 500, "prefix": "烟火气的", "suffix": "小厨"},
+        {"target": 40, "reward": 1000, "prefix": "知味的", "suffix": "主厨"},
+        {"target": 120, "reward": 2000, "prefix": "四季三餐的", "suffix": "食神"}
+      ]
+    },
+    {
+      "id": "ms_stamina",
+      "name": "好好吃饭帖",
+      "icon": "tea",
+      "stat": "fruit_eaten",
+      "desc": "饿了就尝口鲜果或热菜，把肚子照顾得舒舒服服。",
+      "tiers": [
+        {"target": 1, "reward": 300, "prefix": "元气的", "suffix": "吃货"},
+        {"target": 10, "reward": 500, "prefix": "精力充沛的", "suffix": "健将"},
+        {"target": 30, "reward": 1000, "prefix": "大口咀嚼的", "suffix": "行家"},
+        {"target": 100, "reward": 2000, "prefix": "生机勃勃的", "suffix": "达人"},
+        {"target": 300, "reward": 3000, "prefix": "永不疲倦的", "suffix": "活力王"}
+      ]
+    },
+    {
+      "id": "ms_branches",
+      "name": "林间拾柴记",
+      "icon": "leaf_item",
+      "stat": "branches_picked",
+      "desc": "顺手捡起树下掉落的细枝，留着做点小手工。",
+      "tiers": [
+        {"target": 10, "reward": 300, "prefix": "踏实的", "suffix": "拾柴人"},
+        {"target": 50, "reward": 500, "prefix": "灵巧的", "suffix": "林间客"},
+        {"target": 200, "reward": 1000, "prefix": "熟稔的", "suffix": "木柴手"},
+        {"target": 500, "reward": 2000, "prefix": "深林的", "suffix": "旅人"},
+        {"target": 1500, "reward": 3000, "prefix": "森林之", "suffix": "眷族"}
+      ]
+    },
+    {
+      "id": "ms_weeds",
+      "name": "青草庭院帖",
+      "icon": "leaf",
+      "stat": "weeds_picked",
+      "desc": "散步时随手拔掉脚边冒头的野草，草坪看着更清爽。",
+      "tiers": [
+        {"target": 5, "reward": 300, "prefix": "爱整洁的", "suffix": "园艺师"},
+        {"target": 25, "reward": 500, "prefix": "勤快的", "suffix": "拔草手"},
+        {"target": 100, "reward": 1000, "prefix": "一丝不苟的", "suffix": "护草人"},
+        {"target": 300, "reward": 2000, "prefix": "翠绿的", "suffix": "守望者"},
+        {"target": 1000, "reward": 3000, "prefix": "传说的", "suffix": "田园家"}
+      ]
+    },
+    {
+      "id": "ms_trees_shaken",
+      "name": "树冠听风帖",
+      "icon": "maple",
+      "stat": "trees_shaken",
+      "desc": "轻轻摇一摇茂密的树冠，说不定会掉下小惊喜。",
+      "tiers": [
+        {"target": 5, "reward": 300, "prefix": "好奇的", "suffix": "摇树人"},
+        {"target": 25, "reward": 500, "prefix": "幸运的", "suffix": "寻宝客"},
+        {"target": 100, "reward": 1000, "prefix": "眼疾手快的", "suffix": "探索者"},
+        {"target": 300, "reward": 2000, "prefix": "风中的", "suffix": "聆听者"},
+        {"target": 1000, "reward": 3000, "prefix": "树冠的", "suffix": "知音"}
+      ]
+    },
+    {
+      "id": "ms_furniture_drop",
+      "name": "树影小惊喜",
+      "icon": "sofa",
+      "stat": "furniture_shaken",
+      "desc": "从摇晃的枝叶间意外收获藏在树上的家具。",
+      "tiers": [
+        {"target": 1, "reward": 300, "prefix": "惊喜的", "suffix": "发现者"},
+        {"target": 10, "reward": 500, "prefix": "福星高照的", "suffix": "拾遗客"},
+        {"target": 50, "reward": 1000, "prefix": "慧眼的", "suffix": "鉴赏家"}
+      ]
+    },
+    {
       "id": "ms_fishing",
-      "name": "海岛垂钓客",
+      "name": "水岸垂钓帖",
+      "icon": "fish",
       "stat": "fish_caught",
-      "desc": "在溪流、山池与海岸边钓起各种鲜活鱼类。",
+      "desc": "在水边发呆抛竿，等一条愿者上钩的鱼。",
       "tiers": [
         {"target": 5, "reward": 500, "prefix": "耐心的", "suffix": "垂钓客"},
         {"target": 50, "reward": 1000, "prefix": "稳健的", "suffix": "钓手"},
@@ -161,9 +246,10 @@
     },
     {
       "id": "ms_bugs",
-      "name": "草间捕虫手",
+      "name": "草间寻虫记",
+      "icon": "butterfly",
       "stat": "bugs_caught",
-      "desc": "轻步靠近花草与树干，捕获灵动的昆虫。",
+      "desc": "放轻脚步靠近花丛与树干，和灵动的小虫打个照面。",
       "tiers": [
         {"target": 5, "reward": 500, "prefix": "轻盈的", "suffix": "捕虫手"},
         {"target": 50, "reward": 1000, "prefix": "敏锐的", "suffix": "观察者"},
@@ -173,9 +259,10 @@
     },
     {
       "id": "ms_diy",
-      "name": "巧手工作台",
+      "name": "木工手作记",
+      "icon": "diy_card",
       "stat": "diy_crafted",
-      "desc": "利用岛上的自然材料，亲手制作工具与家具。",
+      "desc": "用攒下的木料与矿石，在工作台敲敲打打做点物件。",
       "tiers": [
         {"target": 5, "reward": 500, "prefix": "心灵手巧的", "suffix": "学徒"},
         {"target": 50, "reward": 1000, "prefix": "专注的", "suffix": "木匠"},
@@ -184,29 +271,77 @@
       ]
     },
     {
+      "id": "ms_shells",
+      "name": "潮汐拾贝记",
+      "icon": "sparkle",
+      "biome": "island",
+      "stat": "shells_picked",
+      "desc": "沿着海岸慢悠悠散步，捡起浪花送来的贝壳。",
+      "tiers": [
+        {"target": 5, "reward": 300, "prefix": "听涛的", "suffix": "拾贝人"},
+        {"target": 30, "reward": 500, "prefix": "海风的", "suffix": "漫步者"},
+        {"target": 100, "reward": 1000, "prefix": "潮汐的", "suffix": "收藏家"},
+        {"target": 300, "reward": 2000, "prefix": "蔚蓝的", "suffix": "诗人"},
+        {"target": 1000, "reward": 3000, "prefix": "大海的", "suffix": "朋友"}
+      ]
+    },
+    {
+      "id": "ms_neighbors",
+      "name": "朝夕闲聊录",
+      "icon": "chat",
+      "stat": "villagers_greeted",
+      "desc": "路过伙伴身边时停下来打声招呼、聊两句家常。",
+      "tiers": [
+        {"target": 3, "reward": 300, "prefix": "友善的", "suffix": "邻居"},
+        {"target": 20, "reward": 500, "prefix": "健谈的", "suffix": "挚友"},
+        {"target": 100, "reward": 1000, "prefix": "温暖的", "suffix": "倾听者"},
+        {"target": 300, "reward": 2000, "prefix": "值得信赖的", "suffix": "伙伴"},
+        {"target": 1000, "reward": 3000, "prefix": "全岛最爱的", "suffix": "知己"}
+      ]
+    },
+    {
       "id": "ms_photos",
-      "name": "旅拍相册",
+      "name": "拍立得影集",
+      "icon": "camera",
       "stat": "photos_taken",
-      "desc": "用双屏掌机记录下家园每一个温柔瞬间。",
+      "desc": "举起拍立得相机，留住山谷里好看的光影瞬间。",
       "tiers": [
         {"target": 1, "reward": 300, "prefix": "爱拍照的", "suffix": "记录者"},
         {"target": 10, "reward": 500, "prefix": "定格时光的", "suffix": "摄影师"},
         {"target": 50, "reward": 1000, "prefix": "光影的", "suffix": "艺术家"}
       ]
+    },
+    {
+      "id": "ms_days",
+      "name": "山谷晴雨录",
+      "icon": "sun",
+      "stat": "days_visited",
+      "desc": "在家园里慢慢度过每一个晴雨清晨与黄昏。",
+      "tiers": [
+        {"target": 2, "reward": 300, "prefix": "崭新的", "suffix": "定居者"},
+        {"target": 7, "reward": 500, "prefix": "长驻的", "suffix": "岛民"},
+        {"target": 30, "reward": 1000, "prefix": "四季相伴的", "suffix": "原住民"},
+        {"target": 100, "reward": 2000, "prefix": "扎根的", "suffix": "岛魂"},
+        {"target": 365, "reward": 5000, "prefix": "永恒的", "suffix": "海岛传奇"}
+      ]
     }
   ],
   "miles_plus_pool": [
-    {"id": "mp_weeds_5", "title": "拔草 5 株", "stat": "weeds_picked", "target": 5, "reward": 100, "icon": "leaf_item"},
-    {"id": "mp_branches_5", "title": "拾枝 5 根", "stat": "branches_picked", "target": 5, "reward": 100, "icon": "leaf_item"},
-    {"id": "mp_fruit_3", "title": "采果 3 个", "stat": "fruit_picked", "target": 3, "reward": 150, "icon": "apple"},
-    {"id": "mp_shake_3", "title": "摇树 3 次", "stat": "trees_shaken", "target": 3, "reward": 100, "icon": "leaf_item"},
-    {"id": "mp_shells_3", "title": "拾贝 3 枚", "stat": "shells_picked", "target": 3, "reward": 150, "icon": "sparkle"},
-    {"id": "mp_eat_1", "title": "吃果补气", "stat": "fruit_eaten", "target": 1, "reward": 100, "icon": "apple"},
-    {"id": "mp_greet_2", "title": "问候 2 人", "stat": "villagers_greeted", "target": 2, "reward": 150, "icon": "chat"},
-    {"id": "mp_sell_500", "title": "得 500 币", "stat": "bells_earned", "target": 500, "reward": 150, "icon": "bell_bag"},
-    {"id": "mp_photo_1", "title": "拍照留影", "stat": "photos_taken", "target": 1, "reward": 100, "icon": "camera"},
-    {"id": "mp_place_1", "title": "摆 1 家具", "stat": "items_placed", "target": 1, "reward": 150, "icon": "tent"},
-    {"id": "mp_fish_3", "title": "钓 3 条鱼", "stat": "fish_caught", "target": 3, "reward": 150, "icon": "tool_ring"},
-    {"id": "mp_bug_3", "title": "捕 3 只虫", "stat": "bugs_caught", "target": 3, "reward": 150, "icon": "butterfly"}
+    {"id": "mp_weeds_5", "title": "随手理理草坪", "place": "草坪", "stat": "weeds_picked", "target": 3, "reward": 100, "icon": "leaf_item", "pip_icon": "leaf_item", "pips_max": 3, "biome": "any"},
+    {"id": "mp_branches_5", "title": "林间拾几根落枝", "place": "林间", "stat": "branches_picked", "target": 3, "reward": 100, "icon": "leaf_item", "pip_icon": "leaf_item", "pips_max": 3, "biome": "any"},
+    {"id": "mp_fruit_3", "title": "摘几颗枝头鲜果", "place": "果林", "stat": "fruit_picked", "target": 2, "reward": 150, "icon": "apple", "pip_icon": "apple", "pips_max": 2, "biome": "any"},
+    {"id": "mp_shake_3", "title": "摇摇树冠听风声", "place": "树林", "stat": "trees_shaken", "target": 2, "reward": 100, "icon": "maple", "pip_icon": "leaf", "pips_max": 2, "biome": "any"},
+    {"id": "mp_shells_3", "title": "沿着海岸捡枚贝壳", "place": "海滩", "stat": "shells_picked", "target": 2, "reward": 150, "icon": "sparkle", "pip_icon": "sparkle", "pips_max": 2, "biome": "island"},
+    {"id": "mp_eat_1", "title": "尝口果子垫垫肚子", "place": "小憩", "stat": "fruit_eaten", "target": 1, "reward": 100, "icon": "apple", "pip_icon": "apple", "pips_max": 1, "biome": "any"},
+    {"id": "mp_greet_2", "title": "找搭档聊两句近况", "place": "闲聊", "stat": "villagers_greeted", "target": 1, "reward": 150, "icon": "chat", "pip_icon": "chat", "pips_max": 1, "biome": "any"},
+    {"id": "mp_sell_500", "title": "带点山货去小屋换零花", "place": "小屋", "stat": "bells_earned", "target": 100, "reward": 150, "icon": "bell_bag", "pip_icon": "coin", "pips_max": 1, "biome": "any"},
+    {"id": "mp_photo_1", "title": "用拍立得留张今日风景", "place": "留影", "stat": "photos_taken", "target": 1, "reward": 150, "icon": "camera", "pip_icon": "camera", "pips_max": 1, "biome": "any"},
+    {"id": "mp_place_1", "title": "给屋里或院子添件摆设", "place": "小窝", "stat": "items_placed", "target": 1, "reward": 150, "icon": "lamp", "pip_icon": "lamp", "pips_max": 1, "biome": "any"},
+    {"id": "mp_fish_3", "title": "去水边抛竿钓会儿鱼", "place": "水岸", "stat": "fish_caught", "target": 1, "reward": 150, "icon": "fish", "pip_icon": "fish", "pips_max": 1, "biome": "any", "requires_tool": "rod"},
+    {"id": "mp_bug_3", "title": "追着花间小虫挥一网", "place": "花丛", "stat": "bugs_caught", "target": 1, "reward": 150, "icon": "butterfly", "pip_icon": "butterfly", "pips_max": 1, "biome": "any", "requires_tool": "net"},
+    {"id": "mp_harvest_2", "title": "去菜畦收点熟透的果蔬", "place": "菜畦", "stat": "crops_harvested", "target": 1, "reward": 150, "icon": "crop_wheat", "pip_icon": "crop_wheat", "pips_max": 1, "biome": "any", "requires_crops": true},
+    {"id": "mp_water_3", "title": "提水壶润润花草", "place": "庭院", "stat": "flowers_watered", "target": 2, "reward": 150, "icon": "water", "pip_icon": "water", "pips_max": 2, "biome": "any", "requires_tool": "can"},
+    {"id": "mp_cook_1", "title": "站在灶台前做顿热乎饭", "place": "厨房", "stat": "dishes_cooked", "target": 1, "reward": 200, "icon": "cooking_pot", "pip_icon": "cooking_pot", "pips_max": 1, "biome": "any", "requires_cooking": true},
+    {"id": "mp_chop_3", "title": "进林子备点木料", "place": "树林", "stat": "wood_chopped", "target": 2, "reward": 150, "icon": "diy_card", "pip_icon": "diy_card", "pips_max": 2, "biome": "any", "requires_tool": "axe"}
   ]
 }

@@ -208,6 +208,7 @@ func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: Strin
 			nook_miles.record_stat("dishes_cooked", batch_qty)
 		if db.get_item_category(out_id) == "tool":
 			nook_miles.record_stat("tools_crafted", batch_qty)
+			nook_miles.record_stat("tools_acquired", batch_qty)
 	return {"ok": true, "recipe_id": recipe_id, "output": out_id, "qty": maxi(1, int(recipe.get("qty", 1))) * batch_qty, "cooked": is_cook}
 
 

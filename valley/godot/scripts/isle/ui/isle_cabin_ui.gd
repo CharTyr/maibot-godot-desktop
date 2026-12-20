@@ -68,6 +68,11 @@ static func enter(k: Node) -> void:
 	k.ui_root.close_all_modals(true)
 	k._deactivate_terraforming_helmet()
 	if k.interior_stage.enter(Cabin.SITE).ok:
+		if k.nook_miles != null and k.nook_miles.get_stat("cabin_visited") < 1 and k.session != null and not k.session.read_only and not k.session.commit_unknown_locked:
+			k.session.commit_op("player", "visit_cabin", func() -> Dictionary:
+				k.nook_miles.set_stat_max("cabin_visited", 1)
+				return {"ok": true}
+			)
 		k._play_world_foley("door_step")
 		k._apply_season_visuals()
 		k._sync_player_handheld_prop()

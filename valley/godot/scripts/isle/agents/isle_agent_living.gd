@@ -260,7 +260,7 @@ static func decorate(k: Node, args: Dictionary) -> Dictionary:
 		op.uid = items[index].uid
 		id = items[index].id
 	var pos: Vector3 = k.player_actor.current_anchor_pos
-	var result: Dictionary = k.home.apply_interior_op(op, k.pockets, k.db, k.IsleRoomLayoutScript.world_to_cell2(pos.x, pos.z), k.tile_map)
+	var result: Dictionary = k.home.apply_interior_op(op, k.pockets, k.db, k.IsleRoomLayoutScript.world_to_cell2(pos.x, pos.z), k.tile_map, k.nook_miles)
 	if result.ok:
 		var label: String = {"place":"摆好", "move":"挪动", "stow":"收起"}[kind]
 		k.villagers.life.record(k, "decorate", label + k.db.get_item_name(id), {"room": stage.room_id, "kind": kind, "item_id": id})

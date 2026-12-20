@@ -453,7 +453,7 @@ static func apply_rollover_days(
 
 	# Only refresh daily Miles+ cards on forward rollover or initial Day-1 bootstrap (NEVER on rollback!)
 	if nook_miles != null and not rolled_back and (delta_days > 0 or not sim_days.is_empty() or nook_miles.plus_day_key < 0):
-		nook_miles.refresh_daily_plus_cards(maxi(cur_dk, clock.high_water_day_key), world_seed)
+		nook_miles.refresh_daily_plus_cards(maxi(cur_dk, clock.high_water_day_key), world_seed, {"is_lake": tile_map != null and tile_map.is_lake()})
 	if trees != null and trees.daily_secret_day < 0:
 		trees.roll_daily_tree_secrets(cur_dk, world_seed)
 	return summary

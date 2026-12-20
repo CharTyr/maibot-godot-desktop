@@ -32,7 +32,7 @@ const APPS_PER_PAGE: int = GRID_COLS * GRID_ROWS
 const APPS := [
 	# Page 1: 8 core daily apps (full 4x2 grid!)
 	{"id": "camera", "short": "拍照", "title": "拍立得相机", "desc": "定格家园的此刻风景与光影", "icon": "camera", "bg": "#E1F0F8"},
-	{"id": "nook_miles", "short": "里程", "title": "里程+", "desc": "每日目标与集章奖励", "icon": "nook_stamp", "bg": "#DEF2E4"},
+	{"id": "nook_miles", "short": "印记", "title": "生活印记", "desc": "随手记下山谷日常，集章换点小物件", "icon": "nook_stamp", "bg": "#DEF2E4"},
 	{"id": "critterpedia", "short": "图鉴", "title": "生物图鉴", "desc": "记录身边的鱼类、昆虫与水产", "icon": "butterfly", "bg": "#FAF0D0"},
 	{"id": "diy", "short": "配方", "title": "工作台配方", "desc": "浏览已学会的家具与料理配方", "icon": "diy_card", "bg": "#F8E5D4"},
 	{"id": "map", "short": "地图", "title": "家园地图", "desc": "随时查看全区地形与当前位置", "icon": "map", "bg": "#E6F3D8"},
@@ -628,11 +628,10 @@ func _draw() -> void:
 		draw_rect(Rect2(anim_bot_lcd.position.x + 4.0, scan_yb, anim_bot_lcd.size.x - 8.0, 3.0), Color(0.56, 0.84, 0.63, 0.75 * (1.0 - lcd_wake)), true)
 
 	# === 5. SLEEK BOTTOM HARDWARE MICRO-BUTTONS (Quick Miles / Real SFX Toggle / Close Lid) ===
-	var has_claim := nook_miles != null and nook_miles.count_claimable_total() > 0
-	var f_m := M.draw_keycap(self, _pill_miles_rect, "coral" if has_claim else "normal", _kstate.is_pressed("pill_miles"), _kstate.is_hovered("pill_miles"))
-	var m_txt := "领里程" if has_claim else "里程"
+	var f_m := M.draw_keycap(self, _pill_miles_rect, "normal", _kstate.is_pressed("pill_miles"), _kstate.is_hovered("pill_miles"))
+	var m_txt := "印记"
 	var m_tw := M.measure_text_px(m_txt, 12)
-	M.draw_text(self, f, Vector2(roundf(f_m.position.x + (f_m.size.x - m_tw) * 0.5), M.text_baseline_y(f_m.position.y, f_m.size.y, 12)), m_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_INK if has_claim else M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(roundf(f_m.position.x + (f_m.size.x - m_tw) * 0.5), M.text_baseline_y(f_m.position.y, f_m.size.y, 12)), m_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	var is_muted := ValleyPocketUiTheme.sfx_muted
 	var f_s := M.draw_keycap(self, _pill_mute_rect, "locked" if is_muted else "normal", _kstate.is_pressed("pill_mute"), _kstate.is_hovered("pill_mute"))
@@ -747,7 +746,10 @@ func _draw_top_screen_content(f: Font) -> void:
 		badge_bd = M.COL_RULE
 		badge_fg = M.COL_SCREEN_DIM
 	elif aid == "nook_miles" and claim_n > 0:
-		badge_s = "%d 项可领" % claim_n
+		badge_s = "可盖章"
+		badge_bg = Color("#EAF6ED")
+		badge_bd = Color("#98C9A4")
+		badge_fg = Color("#246E44")
 	var badge_w := roundf(M.measure_text_px(badge_s, 12) + 18.0) if not badge_s.is_empty() else 0.0
 	var title_avail := max_rw - (badge_w + 6.0 if badge_w > 0.0 else 0.0)
 	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(row_top, title_h, 12)), M.fit_text_px(app_nm, title_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if unlocked else M.COL_SCREEN_DIM)

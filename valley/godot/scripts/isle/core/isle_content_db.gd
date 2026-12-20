@@ -30,6 +30,8 @@ var _static_item_ids: Dictionary = {} # item_id -> true (immutable static IDs!)
 var milestones: Array = []
 var milestones_by_id: Dictionary = {}
 var miles_plus_pool: Array = []
+var arrival_guide_steps: Array = []
+var arrival_steps_by_id: Dictionary = {}
 var recipes: Array = []
 var recipes_by_id: Dictionary = {}
 var fish: Array = []
@@ -101,6 +103,13 @@ func load_all() -> bool:
 			if mid != "":
 				milestones_by_id[mid] = m
 	miles_plus_pool = miles_doc.get("miles_plus_pool", []) as Array
+	arrival_guide_steps = miles_doc.get("arrival_guide_steps", []) as Array
+	arrival_steps_by_id.clear()
+	for ag in arrival_guide_steps:
+		if ag is Dictionary:
+			var ag_id := String((ag as Dictionary).get("id", ""))
+			if ag_id != "":
+				arrival_steps_by_id[ag_id] = ag
 
 	recipes = diy_doc.get("recipes", []) as Array
 	recipes_by_id.clear()
@@ -581,6 +590,10 @@ func get_island_layouts() -> Array:
 
 func get_milestone(mid: String) -> Dictionary:
 	return milestones_by_id.get(mid, {}) as Dictionary
+
+
+func get_arrival_step(step_id: String) -> Dictionary:
+	return arrival_steps_by_id.get(step_id, {}) as Dictionary
 
 
 func get_recipe(rid: String) -> Dictionary:

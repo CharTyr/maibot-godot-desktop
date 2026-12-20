@@ -293,28 +293,22 @@ ivec4 fetchGridCellFast(ivec2 cc, int gw, int gh) {
 float beachSideVal(ivec4 c, int lv0) {
 	if (c.z > lv0) return 0.0;
 	if (c.x == 5 && c.y == 0) return 1.0;
-	// Water, piers/docks, and rock shore are neutral (0.5): grass+water=0.25 (pure grass), beach+water=0.75 (pure sand)!
-	if (c.y > 0 || c.x == 6 || c.x == 1) return 0.5;
+	// Water, piers/docks, rock shore, plazas, and paved paths are neutral (0.5): grass+water=0.25 (pure grass), beach+path/pier/water=0.75 (pure sand flush to seam)!
+	if (c.y > 0 || c.x >= 1) return 0.5;
 	return 0.0;
 }
 
 bool tilesConnectFlush(int mySurf, int myLv, ivec4 nb) {
 	if (nb.y > 0) {
-		// Sandy beaches (5), rocky shores (1), and wooden piers/docks (6) extend flush into water without a green grass border!
+		// Sandy beaches (5), rocky shores (1), wooden piers/docks (6), and bridge/ramp cells (w == 2) extend flush into water without a grass border!
 		return (mySurf == 5 || mySurf == 1 || mySurf == 6 || nb.w == 2);
-	}
-	// Beach sand (5), wooden piers/docks (6), and rocky shores (1) connect flush without exposing a green meadow-grass strip between pier and sand!
-	if ((mySurf == 5 && (nb.x == 6 || nb.x == 1)) || (mySurf == 6 && nb.x == 5) || (mySurf == 1 && nb.x == 5)) {
-		return true;
 	}
 	if (nb.z != myLv) {
 		return (nb.w == 2);
 	}
-	if (nb.x == mySurf) {
-		return true;
-	}
-	// Legacy 4-step grid merges all non-zero paths; M7 9-step keeps differing path types separated by natural ~3px grass seam!
-	if (grid_surf_step > 40.0 && mySurf >= 1 && nb.x >= 1) {
+	// Any paved path or architectural/coastal floor (stone/rock-shore, dirt, brick/plaza, dark dirt, sand/beach, wood/dock, terracotta, custom)
+	// connects flush across the shared tile border so paths join stone embankments, plazas, docks, beaches, and neighboring paths without rounded gaps!
+	if (mySurf >= 1 && nb.x >= 1) {
 		return true;
 	}
 	return false;

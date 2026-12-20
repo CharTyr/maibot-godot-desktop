@@ -202,42 +202,44 @@ static func can_terraform_cell(
 				if ng in [IsleTileMapScript.Ground.SEA, IsleTileMapScript.Ground.BEACH, IsleTileMapScript.Ground.ROCK_SHORE]:
 					return {"ok": false, "reason": "coastal_boundary_locked"}
 
-	# Guard 3: Plaza & 1-tile apron
+	# Guard 3: Plaza & 1-tile apron (paths may be laid flush against the plaza border, never over plaza tiles)
 	var po := tile_map.get_plaza_origin()
 	var plaza_rect := Rect2i(po.x - 1, po.y - 1, 10, 8)
-	if g == IsleTileMapScript.Ground.PLAZA or plaza_rect.has_point(Vector2i(cx, cz)):
+	if g == IsleTileMapScript.Ground.PLAZA or (op != "path" and plaza_rect.has_point(Vector2i(cx, cz))):
 		return {"ok": false, "reason": "plaza_protected"}
 
-	# Guard 4: Airport dock, pier & secret beach
+	# Guard 4: Airport dock, pier & secret beach (paths may reach adjacent grass cells, never overwrite dock itself)
 	if g == IsleTileMapScript.Ground.AIRPORT_DOCK:
 		return {"ok": false, "reason": "landmark_protected"}
-	for lmk in ["airport_tile", "pier_tile", "secret_beach_tile"]:
-		var lv: Variant = tile_map.landmarks.get(lmk, null)
-		if lv is Array and (lv as Array).size() >= 2:
-			var lx := int((lv as Array)[0])
-			var lz := int((lv as Array)[1])
-			if abs(cx - lx) + abs(cz - lz) <= 2:
-				return {"ok": false, "reason": "landmark_protected"}
+	if op != "path":
+		for lmk in ["airport_tile", "pier_tile", "secret_beach_tile"]:
+			var lv: Variant = tile_map.landmarks.get(lmk, null)
+			if lv is Array and (lv as Array).size() >= 2:
+				var lx := int((lv as Array)[0])
+				var lz := int((lv as Array)[1])
+				if abs(cx - lx) + abs(cz - lz) <= 2:
+					return {"ok": false, "reason": "landmark_protected"}
 
-	# Guard 5: 3x3 river mouths protection
-	var rms: Variant = tile_map.landmarks.get("river_mouths", [])
-	if rms is Array:
-		for rm_v in (rms as Array):
-			if rm_v is Array and (rm_v as Array).size() >= 2:
-				var rx := int((rm_v as Array)[0])
-				var rz := int((rm_v as Array)[1])
-				if abs(cx - rx) <= 1 and abs(cz - rz) <= 1:
-					return {"ok": false, "reason": "river_mouth_protected"}
+	# Guard 5: 3x3 river mouths protection (water/cliff/chamfer locked; grass banks allow path paving)
+	if op != "path":
+		var rms: Variant = tile_map.landmarks.get("river_mouths", [])
+		if rms is Array:
+			for rm_v in (rms as Array):
+				if rm_v is Array and (rm_v as Array).size() >= 2:
+					var rx := int((rm_v as Array)[0])
+					var rz := int((rm_v as Array)[1])
+					if abs(cx - rx) <= 1 and abs(cz - rz) <= 1:
+						return {"ok": false, "reason": "river_mouth_protected"}
 
-	# Guard 6: Bridges & 1-tile abutments
-	if _is_bridge_or_abutment(tile_map, cx, cz):
+	# Guard 6: Bridges & 1-tile abutments (paths may connect onto grass abutments right up to the bridge deck)
+	if tile_map.is_bridge_cell(cx, cz) or (op != "path" and _is_bridge_or_abutment(tile_map, cx, cz)):
 		return {"ok": false, "reason": "bridge_abutment_locked"}
 
-	# Guard 7: Ramps/inclines & top/bottom approach tiles
-	if _is_ramp_or_approach(tile_map, cx, cz):
+	# Guard 7: Ramps/inclines & top/bottom approach tiles (paths may connect onto grass approach tiles)
+	if not tile_map.get_ramp_at(cx, cz).is_empty() or (op != "path" and _is_ramp_or_approach(tile_map, cx, cz)):
 		return {"ok": false, "reason": "incline_access_locked"}
 
-	# Guard 8: All building footprints + 2-tile south porch aprons (includes cafe_cabin!)
+	# Guard 8: All building footprints + 2-tile south porch aprons (paths may lead right up to building doorways)
 	for pv in tile_map.placements.values():
 		if not (pv is Dictionary):
 			continue
@@ -247,7 +249,7 @@ static func can_terraform_cell(
 			var bz := int(p.get("cz", 0))
 			var bw := maxi(1, int(p.get("w", 1)))
 			var bh := maxi(1, int(p.get("h", 1)))
-			var b_rect := Rect2i(bx, bz, bw, bh + 2)
+			var b_rect := Rect2i(bx, bz, bw, bh if op == "path" else (bh + 2))
 			if b_rect.has_point(Vector2i(cx, cz)):
 				return {"ok": false, "reason": "building_footprint_locked"}
 

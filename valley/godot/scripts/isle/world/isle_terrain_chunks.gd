@@ -88,14 +88,14 @@ func _compute_grid_cell_color(cx: int, cz: int) -> Color:
 	elif pk == IsleTileMapScript.PathKind.STONE or g == IsleTileMapScript.Ground.ROCK_SHORE:
 		surf = 1
 	var wat := 1 if tile_map.is_water_cell(cx, cz) else 0
-	var has_ramp := not tile_map.get_ramp_at(cx, cz).is_empty()
+	var has_ramp_or_bridge := (not tile_map.get_ramp_at(cx, cz).is_empty()) or tile_map.is_bridge_cell(cx, cz)
 	var has_higher_nb := (
 		tile_map.get_height(cx, cz - 1) > lv
 		or tile_map.get_height(cx, cz + 1) > lv
 		or tile_map.get_height(cx - 1, cz) > lv
 		or tile_map.get_height(cx + 1, cz) > lv
 	)
-	var flag_f := 1.0 if has_ramp else (0.5 if has_higher_nb else 0.0)
+	var flag_f := 1.0 if has_ramp_or_bridge else (0.5 if has_higher_nb else 0.0)
 	return Color(float(surf * 28) / 255.0, float(wat), float(lv * 50) / 255.0, flag_f)
 
 
@@ -847,11 +847,12 @@ func rebuild_acre(ax: int, az: int) -> float:
 					continue
 
 			var is_arch := _is_architectural_cell(cx, cz)
+			var is_struct_arch := _is_structural_architectural_cell(cx, cz)
 			var is_beach_tile := (g == IsleTileMapScript.Ground.BEACH or tile_map.get_path(cx, cz) == IsleTileMapScript.PathKind.SAND)
-			var soft_bch_n := (not is_arch and not is_beach_tile and _is_soft_beach_seam(cx, cz - 1, lv))
-			var soft_bch_s := (not is_arch and not is_beach_tile and _is_soft_beach_seam(cx, cz + 1, lv))
-			var soft_bch_w := (not is_arch and not is_beach_tile and _is_soft_beach_seam(cx - 1, cz, lv))
-			var soft_bch_e := (not is_arch and not is_beach_tile and _is_soft_beach_seam(cx + 1, cz, lv))
+			var soft_bch_n := (not is_struct_arch and not is_beach_tile and _is_soft_beach_seam(cx, cz - 1, lv))
+			var soft_bch_s := (not is_struct_arch and not is_beach_tile and _is_soft_beach_seam(cx, cz + 1, lv))
+			var soft_bch_w := (not is_struct_arch and not is_beach_tile and _is_soft_beach_seam(cx - 1, cz, lv))
+			var soft_bch_e := (not is_struct_arch and not is_beach_tile and _is_soft_beach_seam(cx + 1, cz, lv))
 
 			# Soft beach seams weld watertight directly to the adjacent sloped L0 BEACH cell (no vertical cliff drop!)
 			var drop_n := _neighbor_height_for_mesh(cx, cz - 1, lv) < lv and not soft_bch_n
@@ -892,11 +893,11 @@ func rebuild_acre(ax: int, az: int) -> float:
 			var pin_e0 := (c_ne > 0.0) or _is_architectural_cell(cx, cz - 1) or _neighbor_height_for_mesh(cx, cz - 1, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz - 1, lv) >= lv
 			var pin_e1 := (c_se > 0.0) or _is_architectural_cell(cx, cz + 1) or _neighbor_height_for_mesh(cx, cz + 1, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz + 1, lv) >= lv
 
-			# Classify gentle L1->L0 coastal transitions (meadow-to-beach / rock-shore berm & low lakeside banks) vs tall cliffs!
-			var berm_n := drop_n and not is_arch and not is_beach_tile and _is_gentle_coastal_step(cx, cz - 1, lv)
-			var berm_s := drop_s and not is_arch and not is_beach_tile and _is_gentle_coastal_step(cx, cz + 1, lv)
-			var berm_w := drop_w and not is_arch and not is_beach_tile and _is_gentle_coastal_step(cx - 1, cz, lv)
-			var berm_e := drop_e and not is_arch and not is_beach_tile and _is_gentle_coastal_step(cx + 1, cz, lv)
+			# Classify gentle L1->L0 coastal transitions (meadow/path-to-beach / rock-shore berm & low lakeside banks) vs tall cliffs!
+			var berm_n := drop_n and not is_struct_arch and not is_beach_tile and _is_gentle_coastal_step(cx, cz - 1, lv)
+			var berm_s := drop_s and not is_struct_arch and not is_beach_tile and _is_gentle_coastal_step(cx, cz + 1, lv)
+			var berm_w := drop_w and not is_struct_arch and not is_beach_tile and _is_gentle_coastal_step(cx - 1, cz, lv)
+			var berm_e := drop_e and not is_struct_arch and not is_beach_tile and _is_gentle_coastal_step(cx + 1, cz, lv)
 
 			var low_wat_n := drop_n and not is_arch and lv == 1 and tile_map.is_water_cell(cx, cz - 1)
 			var low_wat_s := drop_s and not is_arch and lv == 1 and tile_map.is_water_cell(cx, cz + 1)
@@ -1112,32 +1113,38 @@ func _tile_surface_color(g: int, path_k: int) -> Color:
 	return Color(1.0, 1.0, 1.0, 1.0)
 
 
-func _is_architectural_cell(cx: int, cz: int) -> bool:
+func _is_structural_architectural_cell(cx: int, cz: int) -> bool:
 	if tile_map == null or not tile_map.in_bounds(cx, cz):
 		return false
 	if tile_map.is_bridge_cell(cx, cz) or not tile_map.get_ramp_at(cx, cz).is_empty():
 		return true
 	var g := tile_map.get_ground(cx, cz)
-	if g == IsleTileMapScript.Ground.PLAZA or g == IsleTileMapScript.Ground.AIRPORT_DOCK:
+	return g == IsleTileMapScript.Ground.PLAZA or g == IsleTileMapScript.Ground.AIRPORT_DOCK
+
+
+func _is_architectural_cell(cx: int, cz: int) -> bool:
+	if _is_structural_architectural_cell(cx, cz):
 		return true
+	if tile_map == null or not tile_map.in_bounds(cx, cz):
+		return false
 	var pk := tile_map.get_path(cx, cz)
 	return pk == IsleTileMapScript.PathKind.BRICK or pk == IsleTileMapScript.PathKind.WOOD or pk == IsleTileMapScript.PathKind.TERRACOTTA
 
 
 func _is_soft_beach_seam(nx: int, nz: int, lv: int) -> bool:
-	## True for L1 meadow -> L0 sandy beach seam (welds watertight via continuous sloped beach vertices with zero hard edge!).
+	## True for L1 meadow/path -> L0 sandy beach seam (welds watertight via continuous sloped beach vertices with zero hard edge!).
 	if lv != 1 or not tile_map.in_bounds(nx, nz):
 		return false
-	return _is_coastal_sand_cell(nx, nz) and not _is_architectural_cell(nx, nz)
+	return _is_coastal_sand_cell(nx, nz) and not _is_structural_architectural_cell(nx, nz)
 
 
 func _is_gentle_coastal_step(nx: int, nz: int, lv: int) -> bool:
-	## True for the gentle 0.18m L1 meadow -> L0 mossy rock-shore transition (uses soft sloped grass berm, never a vertical cliff wall!).
+	## True for the gentle 0.18m L1 meadow/path -> L0 mossy rock-shore transition (uses soft sloped berm, never a vertical cliff wall!).
 	if lv != 1 or not tile_map.in_bounds(nx, nz):
 		return false
 	if tile_map.get_height(nx, nz) != 0:
 		return false
-	if _is_architectural_cell(nx, nz):
+	if _is_structural_architectural_cell(nx, nz):
 		return false
 	var ng := tile_map.get_ground(nx, nz)
 	return ng == IsleTileMapScript.Ground.BEACH or ng == IsleTileMapScript.Ground.ROCK_SHORE
@@ -1341,7 +1348,7 @@ func _corner_l1_grass_weight(gx: int, gz: int) -> float:
 			var tz: int = gz + int(dz)
 			if not tile_map.in_bounds(tx, tz):
 				continue
-			if _is_architectural_cell(tx, tz):
+			if _is_structural_architectural_cell(tx, tz):
 				return 0.0
 			var h := tile_map.get_height(tx, tz)
 			if h >= 2:

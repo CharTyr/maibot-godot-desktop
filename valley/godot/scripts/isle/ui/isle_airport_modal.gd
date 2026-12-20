@@ -163,7 +163,8 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, pr, true, M.COL_PANEL)
 	var on_tour := (mystery_tour != null and mystery_tour.is_active)
-	M.draw_module_header(self, pr, "水上航站", f, not is_large, close_r.position.x - 10.0, true, is_large)
+	var is_lake := (villagers != null and villagers.cabin != null and bool(villagers.cabin.is_lake))
+	M.draw_module_header(self, pr, "湖畔渡船" if is_lake else "水上飞机", f, not is_large, close_r.position.x - 10.0, true, is_large)
 	M.draw_icon_keycap(self, close_r, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	M.draw_lcd_screen(self, lcd_r, false, true)
@@ -186,7 +187,7 @@ func _draw() -> void:
 		if ic_p != null:
 			draw_texture(ic_p, Vector2(roundf(med_r.position.x + (med_sz - 24.0) * 0.5), roundf(med_r.position.y + (med_sz - 24.0) * 0.5)))
 		M.draw_text(self, f, Vector2(px0, M.text_baseline_y(med_r.end.y + 10.0, 18.0, 12)), iname, HORIZONTAL_ALIGNMENT_CENTER, rw, 12, M.COL_INK_DEEP, true)
-		M.draw_text(self, f, Vector2(px0, M.text_baseline_y(med_r.end.y + 32.0, 16.0, 12)), "随时可搭乘水上飞机返回家园", HORIZONTAL_ALIGNMENT_CENTER, rw, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(px0, M.text_baseline_y(med_r.end.y + 32.0, 16.0, 12)), "随时可乘渡船返回家园" if is_lake else "随时可搭乘水上飞机返回家园", HORIZONTAL_ALIGNMENT_CENTER, rw, 12, M.COL_SCREEN_DIM)
 		var foot_pill := Rect2(lcd_r.position.x, cta_r.position.y, cta_r.position.x - lcd_r.position.x - 10.0, cta_r.size.y)
 		M.draw_badge_pill(self, foot_pill, "plane", "远行途中 · 可随时返航", Color("#EAF4FA"), Color("#94BFD8"), M.COL_INK_DEEP)
 		M.draw_icon_keycap(self, cta_r, "home", "返航", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
@@ -201,7 +202,7 @@ func _draw() -> void:
 		var ic_r := M.get_duotone_icon("plane", 24, false)
 		if ic_r != null:
 			draw_texture(ic_r, Vector2(px0, roundf(sy0 + (hdr_h - 24.0) * 0.5)))
-		M.draw_text(self, f, Vector2(px0 + 32.0, M.text_baseline_y(sy0, hdr_h, 12)), "素材远行航线", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+		M.draw_text(self, f, Vector2(px0 + 32.0, M.text_baseline_y(sy0, hdr_h, 12)), "前往素材岛" if not is_lake else "乘船去素材岛", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 		var sub_r := Rect2(lcd_r.end.x - pad_x - 138.0, sy0 + 3.0, 138.0, hdr_h - 6.0)
 		M.draw_badge_pill(self, sub_r, "sparkle", "采集稀缺资源", Color("#F7F2E2"), M.COL_RULE, M.COL_SCREEN_DIM)
 
@@ -210,13 +211,13 @@ func _draw() -> void:
 
 		var stat_y := hl_y + 1.0 + g2
 		var sw := floorf((rw - 12.0) * 0.5)
-		M.draw_stat_tile(self, Rect2(px0, stat_y, sw, sh), "ticket", "旅行券", "%d 张" % t_cnt, M.COL_ACCENT_TEXT if t_cnt > 0 else M.COL_HOT_SIDE, _is_compact)
+		M.draw_stat_tile(self, Rect2(px0, stat_y, sw, sh), "ticket", "远行券", "%d 张" % t_cnt, M.COL_ACCENT_TEXT if t_cnt > 0 else M.COL_HOT_SIDE, _is_compact)
 		if is_manager_only:
-			M.draw_stat_tile(self, Rect2(px0 + sw + 12.0, stat_y, rw - sw - 12.0, sh), "map", "航线状态", "天气晴朗", M.COL_ACCENT_TEXT, _is_compact)
+			M.draw_stat_tile(self, Rect2(px0 + sw + 12.0, stat_y, rw - sw - 12.0, sh), "map", "出行目的", "素材岛 · 可出发", M.COL_ACCENT_TEXT, _is_compact)
 		else:
 			M.draw_stat_tile(self, Rect2(px0 + sw + 12.0, stat_y, rw - sw - 12.0, sh), "home", "宅地空位", "空宅地" if has_plot else "已住满", M.COL_ACCENT_TEXT if has_plot else M.COL_SCREEN_DIM, _is_compact)
 
 		var foot_pill := Rect2(lcd_r.position.x, cta_r.position.y, cta_r.position.x - lcd_r.position.x - 10.0, cta_r.size.y)
-		var tip_s := "消耗 1 张旅行券立即起飞" if t_cnt > 0 else "需持有旅行券方可出发"
+		var tip_s := ("消耗 1 张远行券立即启程" if is_lake else "消耗 1 张远行券立即起飞") if t_cnt > 0 else "需持有远行券方可出发"
 		M.draw_badge_pill(self, foot_pill, "ticket", tip_s, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK if t_cnt > 0 else M.COL_SCREEN_DIM)
 		M.draw_icon_keycap(self, cta_r, "plane", "出发", "coral" if t_cnt > 0 else "locked", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))

@@ -11,6 +11,41 @@ static func outdoor(db, catalog: ValleyCatalog, map, placement: Dictionary, hint
 	return resolve(db, catalog, placement.item_id, placement.id, center, placement.get("rot", 0), hint, -1, IsleWorldPropsScript.WORLD_OUTDOOR_FURN_SCALE)
 
 
+static func resolve_block(catalog: ValleyCatalog, bid: String, uid: String, origin: Vector3, rot: float, hint: Vector3, preferred_slot := -1, extra_scale: float = 1.0) -> Dictionary:
+	var block: Dictionary = catalog.get_block(bid) if (catalog != null and not bid.is_empty() and catalog.has_block(bid)) else {}
+	var scale := maxf(0.25, extra_scale)
+	var local := (hint - origin).rotated(Vector3.UP, -deg_to_rad(rot))
+	var front := float(block.get("aabb", {}).get("max", [0, 0, 0.5])[2]) * scale
+	var offset := Vector3(0.0, 0.55 * scale, 0.06 * scale)
+	var facing := rot
+	var index := 0
+	var nearest := INF
+	var sockets: Array = block.get("sockets", [])
+	for i in sockets.size():
+		var socket: Dictionary = sockets[i]
+		if socket.get("type") not in ["seat", "sleep"]:
+			continue
+		var xyz: Array = socket.offset
+		var pos := Vector3(xyz[0], xyz[1], xyz[2]) * scale
+		var dist := Vector2(local.x - pos.x, local.z - pos.z).length_squared()
+		if i != preferred_slot and dist >= nearest:
+			continue
+		nearest = dist
+		offset = pos
+		facing = rot + float(socket.get("facing_deg", 0))
+		index = i
+		if i == preferred_slot:
+			break
+	var anchor := origin + offset.rotated(Vector3.UP, deg_to_rad(rot))
+	var depth := front - offset.z
+	return {
+		"slot": index, "anchor_pos": anchor, "socket_uid": "%s:%d" % [uid, index], "facing_deg": facing,
+		"stand_front_pos": origin + Vector3(offset.x, 0, front + 0.6).rotated(Vector3.UP, deg_to_rad(rot)),
+		"torso_z_bias": clampf(depth * 0.38, 0.08, 0.24),
+		"leg_z_advance": depth + 0.24,
+	}
+
+
 static func resolve(db, catalog: ValleyCatalog, iid: String, uid: String, origin: Vector3, rot: float, hint: Vector3, preferred_slot := -1, extra_scale: float = 1.0) -> Dictionary:
 	var block: Dictionary = {}
 	var scale := 1.0

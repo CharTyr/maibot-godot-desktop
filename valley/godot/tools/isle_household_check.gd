@@ -132,7 +132,7 @@ func _maps() -> void:
 		var nav := Nav.new()
 		nav.setup(lake)
 		var path := nav.find_path_cells(lake.get_airport_tile(), lake.get_plaza_origin() + Vector2i(2, 4))
-		check(path.ok and not path.cells.any(func(c): return lake.is_gatehouse_cell(c.x, c.y)) and not lake.get_walkable_land(55, 84), "lake %d avoids gatehouse" % i)
+		check(path.ok and lake.get_walkable_land(55, 84), "lake %d pier approach open and walkable" % i)
 		check(path.ok and lake.validate_state().is_empty(), "lake %d dock to plaza" % i, path)
 		check(lake.placements.values().filter(trees).size() > island.placements.values().filter(trees).size(), "lake %d forest" % i)
 		check(lake.get_height(0, 46) == 3 and lake.get_height(54, 0) == 3 and lake.get_height(111, 46) == 3, "lake %d ridges" % i)

@@ -101,24 +101,27 @@ func _run() -> void:
 				if pitched:
 					break
 
-	# 1. Plaza landmark core (4x2) blocked in tile_map & nav; forecourt reachable; click-to-walk routes around tent
+	# 1. Plaza landmark core blocked in tile_map & nav; forecourt reachable; click-to-walk routes around plaza building
 	var po := tm.get_plaza_origin()
+	var is_movable_plaza := bool(tm.landmarks.get("plaza_props_movable", false))
 	var blocked_core := 0
+	var expected_core := 4 if is_movable_plaza else 8
+	var dx_range: Array = [2, 3] if is_movable_plaza else [1, 2, 3, 4]
 	for dz in range(0, 2):
-		for dx in range(1, 5):
-			if not tm.get_walkable_land(po.x + dx, po.y + dz) and not nav.is_walkable(po.x + dx, po.y + dz):
+		for dx in dx_range:
+			if not tm.get_walkable_land(po.x + int(dx), po.y + dz) and not nav.is_walkable(po.x + int(dx), po.y + dz):
 				blocked_core += 1
-	_check(blocked_core == 8, "plaza_core_4x2_blocked_in_map_and_nav (%d/8)" % blocked_core)
+	_check(blocked_core == expected_core, "plaza_core_blocked_in_map_and_nav (%d/%d)" % [blocked_core, expected_core])
 	_check(tm.get_walkable_land(po.x + 2, po.y + 4) and nav.is_walkable(po.x + 2, po.y + 4), "plaza_forecourt_arrival_tile_walkable")
 	var around_path := nav.find_path_cells(Vector2i(po.x + 3, po.y + 4), Vector2i(po.x + 3, po.y - 1))
 	var crossed_tent := false
 	for cv in (around_path.get("cells", []) as Array):
 		var c: Vector2i = cv as Vector2i
-		if tm.is_plaza_landmark_cell(c.x, c.y):
+		if tm.is_plaza_landmark_cell(c.x, c.y) or not tm.get_walkable_land(c.x, c.y):
 			crossed_tent = true
 	_check(bool(around_path.get("ok", false)) and not crossed_tent, "click_to_walk_routes_around_resident_services_tent")
 
-	# 2. Live 3D StaticBody3D colliders exist on tents, plaza props & outdoor furniture; IsleMotor cannot clip into ResidentServicesTent
+	# 2. Live 3D StaticBody3D colliders exist on tents, plaza props & outdoor furniture; IsleMotor cannot clip into plaza building
 	var cam_ac := IsleTileMapScript.cell_to_acre(po.x + 3, po.y + 2)
 	k.terrain_chunks.set_active_window(cam_ac, 2, true)
 	wp.call("set_camera_view_acre", cam_ac, 2, true)
@@ -132,7 +135,7 @@ func _run() -> void:
 	for _s in range(60):
 		motor.step(act, tm, Vector2(0.0, -1.0), true, 0.05)
 		var cc := IsleTileMapScript.world_to_cell(act.current_anchor_pos.x, act.current_anchor_pos.z)
-		if tm.is_plaza_landmark_cell(cc.x, cc.y):
+		if tm.is_plaza_landmark_cell(cc.x, cc.y) or (is_movable_plaza and Rect2i(po.x + 2, po.y, 2, 2).has_point(cc)):
 			clipped_tent = true
 	_check(not clipped_tent, "motor_blocked_by_resident_services_tent (end=%s vs center=%s)" % [str(act.current_anchor_pos), str(tent_center_w)])
 
@@ -187,7 +190,10 @@ func _run() -> void:
 		var hh := int(sample_house_p.get("h", 3))
 		_check(tm.is_building_doorway_or_apron_cell(hcx + 1, hcz + hh), "building_front_apron_detected")
 		_check(not tm.can_place_footprint(hcx + 1, hcz + hh, 1, 1, true, false), "cannot_place_furniture_on_building_doorway_apron")
-		_check(not tm.can_place_footprint(po.x + 2, po.y - 1, 1, 1, true, false), "cannot_place_furniture_on_plaza_north_curb")
+		if is_movable_plaza:
+			_check(tm.can_place_footprint(po.x + 2, po.y + 3, 1, 1, true, false, "", true), "can_place_furniture_on_movable_plaza")
+		else:
+			_check(not tm.can_place_footprint(po.x + 2, po.y - 1, 1, 1, true, false), "cannot_place_furniture_on_plaza_north_curb")
 
 	# 5. All outdoor building types' ground-level visual geometry fits inside logical tile bounds (<= 0.12m)
 	var bldg_specs: Array[Dictionary] = [

@@ -191,9 +191,11 @@ static func _action_icon_for(aid: String) -> String:
 		"plant": return "leaf"
 		"equip", "unequip": return "tool_ring"
 		"open_bag", "bury_bells", "redeem_voucher": return "bell_bag"
+		"open_airport": return "plane"
 		"eat": return "apple"
 		"place": return "sofa"
 		"split_one", "split_pick": return "sort"
+		"toggle_lock": return "lock"
 		"drop": return "package"
 		_: return "close"
 
@@ -311,6 +313,8 @@ func _open_slot_popover(slot_idx: int) -> void:
 			_popover_actions.append({"id": "equip", "label": "装备", "primary": true})
 	elif iid == "bell_voucher":
 		_popover_actions.append({"id": "redeem_voucher", "label": "兑换 3,000 G", "primary": true})
+	elif iid == "nook_miles_ticket":
+		_popover_actions.append({"id": "open_airport", "label": "使用远行券", "primary": true})
 	elif cat == "bells_bag":
 		_popover_actions.append({"id": "open_bag", "label": "收入钱包", "primary": true})
 		_popover_actions.append({"id": "bury_bells", "label": "埋入"})
@@ -332,9 +336,9 @@ func _open_slot_popover(slot_idx: int) -> void:
 		_popover_actions.append({"id": "split_pick", "label": "拆分数量..."})
 	if iid not in ["camp_tent_kit", "partner_cabin_kit"]:
 		if allow_lock:
-			_popover_actions.append({"id": "toggle_lock", "label": "解除锁定" if sd.get("meta", {}).get("locked", false) else "锁定"})
+			var is_item_locked := bool((sd.get("meta", {}) as Dictionary).get("locked", false)) if (sd.get("meta") is Dictionary) else false
+			_popover_actions.append({"id": "toggle_lock", "label": "解除锁定" if is_item_locked else "锁定", "icon": "unlock" if is_item_locked else "lock"})
 		_popover_actions.append({"id": "drop", "label": "放下"})
-	_popover_actions.append({"id": "cancel", "label": "取消"})
 
 	var sr: Rect2 = _slot_rects[slot_idx]
 	var pop_w := 124.0 if _is_compact else 142.0
@@ -402,10 +406,7 @@ func _open_split_popover(slot_idx: int) -> void:
 	_split_btn_rects["q_keep1"] = Rect2(ix + (cw + cg) * 2.0, y2, iw - (cw + cg) * 2.0, chip_h)
 
 	var y3 := y2 + chip_h + rgap
-	var fg := 6.0
-	var cancel_w := floorf(iw * 0.38)
-	_split_btn_rects["cancel"] = Rect2(ix, y3, cancel_w, foot_h)
-	_split_btn_rects["confirm"] = Rect2(ix + cancel_w + fg, y3, iw - cancel_w - fg, foot_h)
+	_split_btn_rects["confirm"] = Rect2(ix, y3, iw, foot_h)
 
 	_start_popover_pop(sr.get_center())
 	ValleyPocketUiTheme.play_sfx("tab", self)
@@ -595,7 +596,7 @@ func _gui_input(event: InputEvent) -> void:
 				ValleyPocketUiTheme.play_sfx("press", self); queue_redraw(); accept_event(); return
 			if (_split_btn_rects.get("confirm", Rect2()) as Rect2).has_point(mb.position):
 				_confirm_split_popover(); accept_event(); return
-			if (_split_btn_rects.get("cancel", Rect2()) as Rect2).has_point(mb.position) or not _split_pop_rect.has_point(mb.position):
+			if not _split_pop_rect.has_point(mb.position):
 				_close_popovers(); queue_redraw(); accept_event(); return
 			accept_event()
 			return
@@ -706,11 +707,12 @@ func _draw() -> void:
 				fresh_s = " · %s%d%%" % [String(fi_b.get("state_zh", "新鲜")), int(fi_b.get("min_pct", 100))]
 			elif bool(fi_b.get("is_live", false)):
 				fresh_s = " · 活体"
+			var lock_s := " · 已锁定" if (sd.get("meta") is Dictionary and bool((sd.get("meta") as Dictionary).get("locked", false))) else ""
 			if _is_compact:
-				item_banner = ("%s ×%d%s" % [nm, q, fresh_s]) if q > 1 else ("%s%s" % [nm, fresh_s])
+				item_banner = ("%s ×%d%s%s" % [nm, q, fresh_s, lock_s]) if q > 1 else ("%s%s%s" % [nm, fresh_s, lock_s])
 			else:
 				var price_s := (" · %s G" % IsleWalletScript.format_number(sp)) if sp > 0 else ""
-				item_banner = ("%s ×%d%s%s" % [nm, q, fresh_s, price_s]) if q > 1 else ("%s%s%s" % [nm, fresh_s, price_s])
+				item_banner = ("%s ×%d%s%s%s" % [nm, q, fresh_s, price_s, lock_s]) if q > 1 else ("%s%s%s%s" % [nm, fresh_s, price_s, lock_s])
 
 	var bub_h := 24.0 if not is_large else 34.0
 	var right_lim := _sort_btn.position.x - (8.0 if not is_large else 46.0)
@@ -764,8 +766,11 @@ func _draw() -> void:
 			var iid := String(sd.get("id", ""))
 			var var_s := String(sd.get("variant", ""))
 			var qty := int(sd.get("qty", 1))
+			var is_locked := (sd.get("meta") is Dictionary and bool((sd.get("meta") as Dictionary).get("locked", false)))
 			var thumb := _get_item_thumb(iid, var_s)
 			var item_mod := Color(1.0, 1.0, 1.0, 0.34) if is_drag_src else Color.WHITE
+			if is_locked and not is_drag_src:
+				M._draw_round_box(self, face.grow(-0.5), Color(0.95, 0.77, 0.30, 0.14), Color("#C98E2B"), 1, 5)
 			if thumb != null:
 				# Strict integer 1:1 (32x32) or 2:1 (64x64) pixel thumb centered cleanly inside tile!
 				var thumb_box := face.grow(-1.0)
@@ -799,6 +804,16 @@ func _draw() -> void:
 						var dr := Rect2(roundf(face.end.x - 9.0), roundf(face.position.y + 2.0), 7.0, 7.0)
 						M._draw_round_box(self, dr, dot_c, M.COL_LINE, 1, 2)
 						draw_rect(Rect2(dr.position.x + 2.0, dr.position.y + 1.0, 1.0, 1.0), Color("#FFFBF0", 0.85), true)
+
+			# Golden pixel padlock badge on locked items (top-left if unequipped, bottom-left if equipped LED occupies top-left)
+			if is_locked and not is_drag_src:
+				var lbx := roundf(face.position.x + 1.0)
+				var lby := roundf(face.end.y - 15.0) if is_eq else roundf(face.position.y + 1.0)
+				var lock_badge := Rect2(lbx, lby, 14.0, 14.0)
+				M._draw_round_box(self, lock_badge, Color("#FDF2CF"), Color("#9E6E22"), 1, 4)
+				var l_ic := M.get_duotone_icon("lock", 12, false)
+				if l_ic != null:
+					draw_texture(l_ic, Vector2(lbx + 1.0, lby + 1.0))
 
 		if is_drag_dst and not drag_mode.is_empty():
 			var ring_col: Color = Color("#42A868") if drag_mode == "merge" else (Color("#E67A45") if drag_mode == "swap" else M.COL_ON_SIDE)
@@ -854,7 +869,10 @@ func _draw() -> void:
 			var is_prim := bool(ad.get("primary", false))
 			var tone := "coral" if is_prim else ("mint" if is_hov else "normal")
 			var aid := String(ad.get("id", "cancel"))
-			M.draw_icon_keycap(self, rr, _action_icon_for(aid), String(ad.get("label", "")), tone, is_prs, is_hov)
+			var act_ic := String(ad.get("icon", ""))
+			if act_ic.is_empty():
+				act_ic = _action_icon_for(aid)
+			M.draw_icon_keycap(self, rr, act_ic, String(ad.get("label", "")), tone, is_prs, is_hov)
 
 	# Floating Rounded Bouncy Bells Split Pills matching IsleContextMenu (130ms pop-in!)
 	if _bells_pop_open:
@@ -921,9 +939,7 @@ func _draw() -> void:
 			M.draw_keycap(self, cr, "mint" if c_act else "normal", _kstate.is_pressed("sp_" + ck), _kstate.is_hovered("sp_" + ck))
 			M.draw_text(self, f, Vector2(cr.position.x, M.text_baseline_y(cr.position.y, cr.size.y, 12)), String(chip_d["lbl"]), HORIZONTAL_ALIGNMENT_CENTER, cr.size.x, 12, M.COL_ON_INK if c_act else M.COL_INK_DEEP)
 
-		var r_can := _split_btn_rects.get("cancel", Rect2()) as Rect2
 		var r_ok := _split_btn_rects.get("confirm", Rect2()) as Rect2
-		M.draw_icon_keycap(self, r_can, "close", "取消", "normal", _kstate.is_pressed("sp_cancel"), _kstate.is_hovered("sp_cancel"))
 		M.draw_icon_keycap(self, r_ok, "check", "确认拆分", "coral", _kstate.is_pressed("sp_confirm"), _kstate.is_hovered("sp_confirm"))
 
 	# Floating Lifted Item Ghost Following Cursor While Dragging!

@@ -410,6 +410,8 @@ func is_plaza_landmark_cell(cx: int, cz: int) -> bool:
 		return false
 	if get_ground(cx, cz) != Ground.PLAZA:
 		return false
+	if bool(landmarks.get("plaza_props_movable", false)):
+		return false
 	var po := get_plaza_origin()
 	if bool(landmarks.get("open_plaza_center", false)):
 		return (cx == po.x + 1 or cx == po.x + 4) and cz >= po.y and cz <= po.y + 1
@@ -424,6 +426,8 @@ func get_plaza_cabin_cell() -> Vector2i:
 func is_plaza_curb_clearance_cell(cx: int, cz: int) -> bool:
 	## Keeps outdoor furniture/trees off the 1-tile north stone curb & eave strip directly behind Resident Services!
 	if not landmarks.has("layout_name") or not landmarks.has("plaza_origin"):
+		return false
+	if bool(landmarks.get("plaza_props_movable", false)):
 		return false
 	var po := get_plaza_origin()
 	return cx >= po.x and cx <= po.x + 5 and cz == po.y - 1
@@ -445,7 +449,7 @@ func is_building_doorway_or_apron_cell(cx: int, cz: int, ignore_pid: String = ""
 	return false
 
 
-func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = false, allow_non_blocking: bool = false, ignore_pid: String = "") -> bool:
+func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = false, allow_non_blocking: bool = false, ignore_pid: String = "", allow_plaza: bool = false) -> bool:
 	var base_lv := get_height(cx, cz)
 	for dz in range(h):
 		for dx in range(w):
@@ -454,7 +458,9 @@ func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = f
 			if not in_bounds(tx, tz) or is_boundary_ridge(tx, tz) or is_gatehouse_cell(tx, tz) or is_plaza_landmark_cell(tx, tz) or is_plaza_curb_clearance_cell(tx, tz):
 				return false
 			var g := get_ground(tx, tz)
-			if g == Ground.SEA or g == Ground.RIVER or g == Ground.POND or g == Ground.WATERFALL or g == Ground.PLAZA or g == Ground.AIRPORT_DOCK:
+			if g == Ground.SEA or g == Ground.RIVER or g == Ground.POND or g == Ground.WATERFALL or g == Ground.AIRPORT_DOCK:
+				return false
+			if not allow_plaza and g == Ground.PLAZA:
 				return false
 			if not allow_beach and (g == Ground.BEACH or g == Ground.ROCK_SHORE):
 				return false
@@ -622,15 +628,13 @@ func is_boundary_ridge(cx: int, cz: int) -> bool:
 func is_gatehouse_cell(cx: int, cz: int) -> bool:
 	if cz < HEIGHT - 13 or not landmarks.has("layout_name"):
 		return false
-	# The harbor building (and Lake Boathouse west bench at dock.x - 2, dock.y) are procedural landmarks outside the placement grid.
+	# Keep the open 3x3 pier approach apron free of trees, rocks, weeds, and placed buildings.
 	var dock := get_airport_tile()
-	if cx == dock.x - 2 and cz == dock.y:
-		return true
 	return absi(cx - dock.x) <= 1 and cz >= dock.y - 3 and cz < dock.y
 
 
 func get_walkable_land(cx: int, cz: int) -> bool:
-	if not in_bounds(cx, cz) or is_boundary_ridge(cx, cz) or is_gatehouse_cell(cx, cz) or is_plaza_landmark_cell(cx, cz):
+	if not in_bounds(cx, cz) or is_boundary_ridge(cx, cz) or is_plaza_landmark_cell(cx, cz):
 		return false
 	if is_bridge_cell(cx, cz):
 		return true

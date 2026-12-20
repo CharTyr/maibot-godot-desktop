@@ -588,8 +588,8 @@ func _validate_cell(cell: Vector2i, rot_deg: int) -> Dictionary:
 			var g := tile_map.get_ground(tx, tz)
 			if g == IsleTileMapScript.Ground.SEA or g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
 				return {"ok": false, "reason": "water", "label": "不能摆在水面"}
-			if g == IsleTileMapScript.Ground.PLAZA or g == IsleTileMapScript.Ground.AIRPORT_DOCK:
-				return {"ok": false, "reason": "plaza", "label": "广场区不可摆放"}
+			if g == IsleTileMapScript.Ground.AIRPORT_DOCK:
+				return {"ok": false, "reason": "dock", "label": "码头栈桥不可摆放"}
 			if tile_map.get_height(tx, tz) != base_lv:
 				return {"ok": false, "reason": "uneven", "label": "地面高低不平"}
 			if not tile_map.get_ramp_at(tx, tz).is_empty() or tile_map.is_bridge_cell(tx, tz):

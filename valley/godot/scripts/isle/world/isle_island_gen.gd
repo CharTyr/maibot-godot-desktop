@@ -104,11 +104,11 @@ static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout
 			tile_map.set_height(tx, tz, 1)
 			tile_map.set_path(tx, tz, IsleTileMapScript.PathKind.TERRACOTTA)
 
-	# 5. Stamp Dodo Airlines Southern Airport Dock + Pier
+	# 5. Stamp Southern Seaplane Pier (3 tiles wide = 4.2m, flush with 3D timber boardwalk!)
 	var airport_cx: int = 55
 	var airport_cz: int = H - 10
 	for dz in range(4):
-		for dx in range(-2, 3):
+		for dx in range(-1, 2):
 			var tx := airport_cx + dx
 			var tz := airport_cz + dz
 			if IsleTileMapScript.in_bounds(tx, tz):
@@ -252,21 +252,22 @@ static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumb
 			tile_map.set_height(tx, tz, 1)
 			tile_map.set_path(tx, tz, IsleTileMapScript.PathKind.STONE)
 
-	# 5. Stamp Lakeside Boathouse Ferry Dock at (55, 86) — preserves airport_tile & is_gatehouse_cell contracts!
+	# 5. Stamp Lakeside Ferry Pier at (55, 86) — 3 tiles wide (4.2m) flush with cedar boardwalk!
 	var airport_cx: int = 55
 	var airport_cz: int = H - 10 # 86
-	# Ensure walkable stone/grass landing apron flanking the boathouse gatehouse (x=50..60, z=80..85)
-	for tz in range(80, airport_cz):
-		for tx in range(airport_cx - 5, airport_cx + 6):
+	# Organic tapered pebble landing apron meeting the forest path cleanly (no boxy boathouse slab!)
+	for tz in range(82, airport_cz):
+		var half_w := 3 if tz >= 84 else 2
+		for tx in range(airport_cx - half_w, airport_cx + half_w + 1):
 			if IsleTileMapScript.in_bounds(tx, tz):
-				if tz >= 83:
+				if tz >= 84:
 					tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.ROCK_SHORE)
 					tile_map.set_height(tx, tz, 0)
 				else:
 					tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.GRASS)
 					tile_map.set_height(tx, tz, 1)
 	for dz in range(4):
-		for dx in range(-2, 3):
+		for dx in range(-1, 2):
 			var tx := airport_cx + dx
 			var tz := airport_cz + dz
 			if IsleTileMapScript.in_bounds(tx, tz):
@@ -274,12 +275,15 @@ static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumb
 				tile_map.set_height(tx, tz, 0)
 				tile_map.set_path(tx, tz, IsleTileMapScript.PathKind.WOOD)
 
-	# Welcoming forest gravel/dirt trail from boathouse up to plaza (routing cleanly around gatehouse!)
-	for tz in range(plaza_cz + 5, 83):
+	# Welcoming forest dirt/stone trail smoothly reaching the lakeside pier threshold
+	for tz in range(plaza_cz + 5, airport_cz):
 		for dx in range(0, 2):
 			var tx := airport_cx + dx - 1
-			if tile_map.get_ground(tx, tz) == IsleTileMapScript.Ground.GRASS:
+			var tg_p := tile_map.get_ground(tx, tz)
+			if tg_p == IsleTileMapScript.Ground.GRASS:
 				tile_map.set_path(tx, tz, IsleTileMapScript.PathKind.DIRT)
+			elif tg_p == IsleTileMapScript.Ground.ROCK_SHORE and tz >= 84:
+				tile_map.set_path(tx, tz, IsleTileMapScript.PathKind.STONE)
 
 	# Scenic Lakeside Cedar Fishing Jetty jutting into the calm bay
 	var jetty_cx: int = 75 if (clean_layout % 2 == 0) else 37
@@ -573,7 +577,8 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 			tries += 1
 			var cx := rng.randi_range(10 if lake else 14, 100 if lake else 96)
 			var cz := rng.randi_range(int(spec["z_min"]), int(spec["z_max"]))
-			if abs(cx - (plaza_cx + 3)) < 5 and abs(cz - (plaza_cz + 2)) < 5:
+			# Keep generous clear lawn around the 6x5 Plaza (no trees blocking Plaza view, Cabin or starter lawn!)
+			if cx >= plaza_cx - 6 and cx <= plaza_cx + 11 and cz >= plaza_cz - 5 and cz <= plaza_cz + 10:
 				continue
 			if lake and abs(cx - 55) <= 6 and cz >= 78:
 				continue
@@ -609,7 +614,7 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 			st_tries += 1
 			var sx := rng.randi_range(16, 94)
 			var sz := rng.randi_range(24, 78)
-			if abs(sx - (plaza_cx + 3)) < 7 and abs(sz - (plaza_cz + 2)) < 6:
+			if sx >= plaza_cx - 6 and sx <= plaza_cx + 11 and sz >= plaza_cz - 5 and sz <= plaza_cz + 10:
 				continue
 			if abs(sx - 55) <= 6 and sz >= 78:
 				continue
@@ -759,6 +764,110 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 				"blocking": false,
 				"meta": {"species": tile_map.native_flower, "color": col_s, "watered_today": false, "stage": 3},
 			})
+
+	# 4. Guaranteed Day-1 starter gatherables right around the Plaza (branches, pickable stones & weeds)
+	# so new players can craft starter tools immediately without hunting across the whole map!
+	var p_mid_x := plaza_cx + 3
+	var p_mid_z := plaza_cz + 2
+	var plaza_ring: Array[Vector2i] = []
+	for dz in range(-9, 10):
+		for dx in range(-9, 10):
+			var tx := p_mid_x + dx
+			var tz := p_mid_z + dz
+			if not IsleTileMapScript.in_bounds(tx, tz):
+				continue
+			if tx >= plaza_cx - 1 and tx <= plaza_cx + 6 and tz >= plaza_cz - 1 and tz <= plaza_cz + 5:
+				continue
+			var d_man := absi(dx) + absi(dz)
+			if d_man < 5 or d_man > 12:
+				continue
+			if tile_map.get_ground(tx, tz) != IsleTileMapScript.Ground.GRASS:
+				continue
+			if tile_map.get_height(tx, tz) != 1:
+				continue
+			if tile_map.get_path(tx, tz) != IsleTileMapScript.PathKind.NONE or tile_map.is_gatehouse_cell(tx, tz):
+				continue
+			if not tile_map.get_any_placement_at(tx, tz).is_empty():
+				continue
+			plaza_ring.append(Vector2i(tx, tz))
+	# Deterministic shuffle using generator rng
+	for si in range(plaza_ring.size() - 1, 0, -1):
+		var sj := rng.randi_range(0, si)
+		var tmp := plaza_ring[si]
+		plaza_ring[si] = plaza_ring[sj]
+		plaza_ring[sj] = tmp
+	var starter_seq := 0
+	var used_starter: Array[Vector2i] = []
+	var spawn_starter := func(kind_s: String, item_s: String, target_n: int) -> void:
+		var got := 0
+		for cand in plaza_ring:
+			if got >= target_n:
+				break
+			var too_close := false
+			for u in used_starter:
+				if absi(u.x - cand.x) + absi(u.y - cand.y) < 2:
+					too_close = true
+					break
+			if too_close or not tile_map.get_any_placement_at(cand.x, cand.y).is_empty():
+				continue
+			used_starter.append(cand)
+			starter_seq += 1
+			got += 1
+			if kind_s == "weed":
+				tile_map.add_placement({
+					"id": "starter_weed_%02d" % starter_seq,
+					"def_id": "clump_of_weeds",
+					"kind": "weed",
+					"cx": cand.x,
+					"cz": cand.y,
+					"w": 1,
+					"h": 1,
+					"rot": 0,
+					"blocking": false,
+					"meta": {"stage": 1},
+				})
+			else:
+				tile_map.add_placement({
+					"id": "starter_%s_%02d" % [item_s, starter_seq],
+					"kind": "ground_item",
+					"item_id": item_s,
+					"qty": 1,
+					"cx": cand.x,
+					"cz": cand.y,
+					"w": 1,
+					"h": 1,
+					"blocking": false,
+				})
+	spawn_starter.call("ground_item", "tree_branch", 6)
+	spawn_starter.call("ground_item", "stone", 5)
+	spawn_starter.call("weed", "clump_of_weeds", 4)
+
+	# 4b. Scatter 3 extra loose pickable stones right beside natural mineral boulders
+	var rock_stone_seq := 0
+	for pv_r in tile_map.placements.values():
+		if rock_stone_seq >= 3:
+			break
+		if not (pv_r is Dictionary) or String((pv_r as Dictionary).get("kind", "")) != "rock":
+			continue
+		var rx := int((pv_r as Dictionary).get("cx", 0))
+		var rz := int((pv_r as Dictionary).get("cz", 0))
+		for off_r: Vector2i in [Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, 0), Vector2i(0, 1)]:
+			var sx: int = rx + off_r.x
+			var sz: int = rz + off_r.y
+			if IsleTileMapScript.in_bounds(sx, sz) and tile_map.get_walkable_land(sx, sz) and tile_map.get_any_placement_at(sx, sz).is_empty():
+				rock_stone_seq += 1
+				tile_map.add_placement({
+					"id": "rock_stone_%02d" % rock_stone_seq,
+					"kind": "ground_item",
+					"item_id": "stone",
+					"qty": 1,
+					"cx": sx,
+					"cz": sz,
+					"w": 1,
+					"h": 1,
+					"blocking": false,
+				})
+				break
 
 
 const _MIGRATE_BUILDING_KINDS := [

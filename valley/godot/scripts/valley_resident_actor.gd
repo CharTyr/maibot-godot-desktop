@@ -200,6 +200,7 @@ var _walk_stuck_accum: float = 0.0
 
 # --- 6 阶段垂钓角色与 3D 鱼竿编舞状态 + 轻触情境连击 ---
 var _fishing_phase: String = ""
+var _fishing_charge_ratio: float = 0.0
 var _fishing_phase_t: float = 0.0
 var _fishing_water_pos: Vector3 = Vector3.ZERO
 var _fishing_pulse_timer: float = 0.0
@@ -999,6 +1000,21 @@ func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.
 		_sync_attachments_transform(0.0)
 		return
 
+	if ph == "charging":
+		_tool_action_kind = ""
+		_tool_action_t = 0.0
+		_tool_action_dur = 0.0
+		_clear_fishing_trophy()
+		_fishing_charge_ratio = clampf(float(extra.get("charge", _fishing_charge_ratio)), 0.0, 1.0)
+		if _fishing_phase != "charging":
+			_fishing_phase = "charging"
+			_fishing_phase_t = 0.0
+		if _fishing_water_pos != Vector3.ZERO and state in [State.STANDING, State.DRIVEN]:
+			_face_fishing_water_stance(_fishing_water_pos, 18.0)
+		_sync_attachments_transform(0.0)
+		_refresh_sprite_texture()
+		return
+
 	if ph == "nibble_pulse":
 		_tool_action_kind = ""
 		_tool_action_t = 0.0
@@ -1380,6 +1396,7 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 			var roll_2d: float = sprite_mi.rotation_degrees.z * 0.35
 			if equipped_prop_id.begins_with("fishing_rod") and not _fishing_phase.is_empty():
 				match _fishing_phase:
+					"charging": roll_2d = lerpf(-12.0, -34.0, clampf(_fishing_charge_ratio, 0.0, 1.0)) * p2d_side
 					"casting": roll_2d = lerpf(-28.0, 22.0, clampf(_fishing_phase_t / 0.60, 0.0, 1.0)) * p2d_side
 					"waiting": roll_2d = (6.0 + sin(_anim_time * 2.0) * 3.0) * p2d_side
 					"nibbling": roll_2d = (12.0 + sin(_anim_time * 16.0) * 5.0) * p2d_side
@@ -2434,6 +2451,8 @@ func _process(delta: float) -> void:
 		var fish_shift_px: int = 0
 		if not _fishing_phase.is_empty():
 			match _fishing_phase:
+				"charging":
+					fish_shift_px = -1
 				"casting":
 					var ct_b: float = clampf(_fishing_phase_t / 0.60, 0.0, 1.0)
 					if ct_b < 0.36:
@@ -2700,6 +2719,14 @@ func _sync_voxel_tool_attachment(stride_bob: float = 0.0) -> void:
 			rod_yaw_off_rad = 0.0
 			rod_roll_rad = 0.0
 			match _fishing_phase:
+				"charging":
+					var cr_c: float = clampf(_fishing_charge_ratio, 0.0, 1.0)
+					var sm_c: float = cr_c * cr_c * (3.0 - 2.0 * cr_c)
+					show_idle_lure = true
+					var jitter_c: float = sin(_anim_time * 22.0) * 0.032 * sm_c
+					rod_pitch_rad = lerpf(-0.22, -1.32, sm_c) + jitter_c
+					rod_roll_rad = -0.36 * arm_x_sign * sm_c
+					rod_yaw_off_rad = 0.24 * arm_x_sign * sm_c
 				"casting":
 					var ct: float = clampf(_fishing_phase_t / 0.60, 0.0, 1.0)
 					show_idle_lure = (ct < 0.34)

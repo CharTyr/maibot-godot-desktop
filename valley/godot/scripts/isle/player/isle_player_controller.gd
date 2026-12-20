@@ -22,9 +22,14 @@ signal world_right_clicked(screen_pos: Vector2, hit: Dictionary)
 signal world_hovered(screen_pos: Vector2, hit: Dictionary)
 signal pending_action_arrived(action: Dictionary)
 signal pending_action_aborted(action: Dictionary, reason: String)
+signal rod_charge_started(screen_pos: Vector2, hit: Dictionary)
+signal rod_charge_updated(screen_pos: Vector2, hit: Dictionary, delta: float)
+signal rod_charge_released(screen_pos: Vector2, hit: Dictionary)
+signal rod_charge_cancelled()
 
 const RMB_DRAG_THRESHOLD_PX: float = 6.0
 const RMB_CLICK_MAX_MS: int = 280
+const ROD_HOLD_START_MS: int = 175
 
 var game: Node = null
 var actor: ValleyResidentActor = null
@@ -78,6 +83,15 @@ var _rmb_is_dragging: bool = false
 var _hover_mouse_pos: Vector2 = Vector2.ZERO
 var _has_hover_mouse_pos: bool = false
 var _hover_dirty: bool = false
+
+# Hold-to-charge fishing rod state (water press starts immediately; land hold >=175ms charges; short tap still walks/interacts!)
+var rod_hold_enabled: bool = false
+var _rod_charge_active: bool = false
+var _rod_key_charging: bool = false
+var _lmb_hold_pending: bool = false
+var _lmb_down_pos: Vector2 = Vector2.ZERO
+var _lmb_down_ms: int = 0
+var _lmb_down_hit: Dictionary = {}
 var _hover_last_cam_pos: Vector3 = Vector3(99999.0, 0.0, 0.0)
 var _hover_last_cam_yaw: float = -999.0
 var _hover_last_cam_step: int = -1
@@ -463,6 +477,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				camera_rig.end_mouse_pan()
 		_rmb_pressed = false
 		_rmb_is_dragging = false
+		cancel_rod_charge(true)
 		_touch_points.clear()
 		_touch_pan_active = false
 		return
@@ -511,23 +526,43 @@ func _unhandled_input(event: InputEvent) -> void:
 				_suppress_touch_click_until_ms = Time.get_ticks_msec() + 220
 		return
 
-	if event is InputEventKey and event.pressed and not event.echo:
+	if event is InputEventKey:
 		var ke := event as InputEventKey
-		if not camera_framing_only and (ke.keycode == KEY_SPACE or ke.keycode == KEY_ENTER or ke.keycode == KEY_F):
-			interact_requested.emit(get_facing_tile(), motor.facing_xz)
-		elif camera_rig != null:
-			match ke.keycode:
-				KEY_Q:
-					camera_rig.step_peek_yaw(-1, true)
-				KEY_E:
-					camera_rig.step_peek_yaw(1, true)
-				KEY_COMMA:
-					camera_rig.step_peek_yaw(-1, false)
-				KEY_PERIOD:
-					camera_rig.step_peek_yaw(1, false)
-				KEY_HOME:
-					camera_rig.step_peek_yaw(0)
-					camera_rig.recenter_on_player(false)
+		if ke.keycode == KEY_ESCAPE and ke.pressed and not ke.echo and (_rod_charge_active or _lmb_hold_pending):
+			cancel_rod_charge(true)
+			return
+		if not camera_framing_only and ke.keycode == KEY_SPACE:
+			if ke.pressed and not ke.echo:
+				if rod_hold_enabled and not _rod_charge_active:
+					_rod_charge_active = true
+					_rod_key_charging = true
+					_lmb_hold_pending = false
+					var aim_w := actor.current_anchor_pos + Vector3(motor.facing_xz.x * 4.0, 0.0, motor.facing_xz.y * 4.0)
+					rod_charge_started.emit(Vector2.ZERO, {"ok": true, "pos": aim_w, "cell": IsleTileMapScript.world_to_cell(aim_w.x, aim_w.z), "keyboard": true})
+				elif not _rod_charge_active:
+					interact_requested.emit(get_facing_tile(), motor.facing_xz)
+			elif not ke.pressed and _rod_key_charging:
+				_rod_charge_active = false
+				_rod_key_charging = false
+				var aim_r := actor.current_anchor_pos + Vector3(motor.facing_xz.x * 4.0, 0.0, motor.facing_xz.y * 4.0)
+				rod_charge_released.emit(Vector2.ZERO, {"ok": true, "pos": aim_r, "cell": IsleTileMapScript.world_to_cell(aim_r.x, aim_r.z), "keyboard": true})
+			return
+		if ke.pressed and not ke.echo:
+			if not camera_framing_only and (ke.keycode == KEY_ENTER or ke.keycode == KEY_F):
+				interact_requested.emit(get_facing_tile(), motor.facing_xz)
+			elif camera_rig != null:
+				match ke.keycode:
+					KEY_Q:
+						camera_rig.step_peek_yaw(-1, true)
+					KEY_E:
+						camera_rig.step_peek_yaw(1, true)
+					KEY_COMMA:
+						camera_rig.step_peek_yaw(-1, false)
+					KEY_PERIOD:
+						camera_rig.step_peek_yaw(1, false)
+					KEY_HOME:
+						camera_rig.step_peek_yaw(0)
+						camera_rig.recenter_on_player(false)
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed and camera_rig != null:
@@ -544,6 +579,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				camera_rig.end_mouse_pan()
 		elif mb.button_index == MOUSE_BUTTON_RIGHT and camera_rig != null:
 			if mb.pressed:
+				if _rod_charge_active or _lmb_hold_pending:
+					cancel_rod_charge(true)
+					return
 				_rmb_pressed = true
 				_rmb_is_dragging = false
 				_rmb_down_pos = mb.position
@@ -559,12 +597,43 @@ func _unhandled_input(event: InputEvent) -> void:
 					var rhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mb.position)
 					if bool(rhit.get("ok", false)):
 						world_right_clicked.emit(mb.position, rhit)
-		elif not camera_framing_only and mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
-			if _touch_pan_active or Time.get_ticks_msec() < _suppress_touch_click_until_ms:
-				return
-			var lhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mb.position)
-			if bool(lhit.get("ok", false)):
+		elif not camera_framing_only and mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				if _touch_pan_active or Time.get_ticks_msec() < _suppress_touch_click_until_ms:
+					return
+				var lhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mb.position)
+				if not bool(lhit.get("ok", false)):
+					return
+				if rod_hold_enabled and interior_walk == null and swim_field == null:
+					_hover_mouse_pos = mb.position
+					_has_hover_mouse_pos = true
+					_lmb_down_pos = mb.position
+					_lmb_down_ms = Time.get_ticks_msec()
+					_lmb_down_hit = lhit
+					var lc: Vector2i = lhit.get("cell", Vector2i(-1, -1)) as Vector2i
+					var is_water_press := tile_map != null and tile_map.in_bounds(lc.x, lc.y) and tile_map.get_ground(lc.x, lc.y) in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.SEA, IsleTileMapScript.Ground.POND]
+					if is_water_press:
+						_rod_charge_active = true
+						_rod_key_charging = false
+						_lmb_hold_pending = false
+						rod_charge_started.emit(mb.position, lhit)
+					else:
+						_lmb_hold_pending = true
+					return
 				world_left_clicked.emit(mb.position, lhit)
+			else:
+				if _rod_charge_active and not _rod_key_charging:
+					_rod_charge_active = false
+					_lmb_hold_pending = false
+					var r_hit := raycast_terrain_from_screen(mb.position)
+					if not bool(r_hit.get("ok", false)):
+						r_hit = _lmb_down_hit
+					rod_charge_released.emit(mb.position, r_hit)
+					return
+				if _lmb_hold_pending:
+					_lmb_hold_pending = false
+					world_left_clicked.emit(_lmb_down_pos, _lmb_down_hit)
+					return
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		if camera_rig != null and camera_rig.is_mouse_panning:
@@ -593,9 +662,60 @@ func clear_hover_tracking() -> void:
 	_hover_dirty = false
 
 
+func is_rod_charging() -> bool:
+	return _rod_charge_active
+
+
+func cancel_rod_charge(emit_sig: bool = false) -> void:
+	var was_active := _rod_charge_active
+	_rod_charge_active = false
+	_rod_key_charging = false
+	_lmb_hold_pending = false
+	_lmb_down_hit = {}
+	if was_active and emit_sig:
+		rod_charge_cancelled.emit()
+
+
 func _process(delta: float) -> void:
 	if actor == null or tile_map == null or not is_instance_valid(actor):
 		return
+
+	# 0. Hold-to-charge fishing rod state progression (land hold >=175ms transitions into charge; active charge streams aim every frame!)
+	if not rod_hold_enabled and (_rod_charge_active or _lmb_hold_pending):
+		cancel_rod_charge(true)
+	elif _lmb_hold_pending:
+		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			_lmb_hold_pending = false
+			world_left_clicked.emit(_lmb_down_pos, _lmb_down_hit)
+		elif Time.get_ticks_msec() - _lmb_down_ms >= ROD_HOLD_START_MS:
+			_lmb_hold_pending = false
+			_rod_charge_active = true
+			_rod_key_charging = false
+			var m_pos := _hover_mouse_pos if _has_hover_mouse_pos else _lmb_down_pos
+			var cur_h := raycast_terrain_from_screen(m_pos)
+			if not bool(cur_h.get("ok", false)):
+				cur_h = _lmb_down_hit
+			rod_charge_started.emit(m_pos, cur_h)
+	elif _rod_charge_active:
+		if _rod_key_charging:
+			if not Input.is_key_pressed(KEY_SPACE):
+				_rod_charge_active = false
+				_rod_key_charging = false
+				var aim_kr := actor.current_anchor_pos + Vector3(motor.facing_xz.x * 4.0, 0.0, motor.facing_xz.y * 4.0)
+				rod_charge_released.emit(Vector2.ZERO, {"ok": true, "pos": aim_kr, "cell": IsleTileMapScript.world_to_cell(aim_kr.x, aim_kr.z), "keyboard": true})
+			else:
+				var aim_ku := actor.current_anchor_pos + Vector3(motor.facing_xz.x * 4.0, 0.0, motor.facing_xz.y * 4.0)
+				rod_charge_updated.emit(Vector2.ZERO, {"ok": true, "pos": aim_ku, "cell": IsleTileMapScript.world_to_cell(aim_ku.x, aim_ku.z), "keyboard": true}, delta)
+		else:
+			var m_now := _hover_mouse_pos if _has_hover_mouse_pos else _lmb_down_pos
+			var h_now := raycast_terrain_from_screen(m_now)
+			if not bool(h_now.get("ok", false)):
+				h_now = _lmb_down_hit
+			if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+				_rod_charge_active = false
+				rod_charge_released.emit(m_now, h_now)
+			else:
+				rod_charge_updated.emit(m_now, h_now, delta)
 
 	# 1. RimWorld Free-Camera Panning via WASD / Arrow keys (NEVER moves Clover!)
 	if (not input_blocked or camera_framing_only) and camera_rig != null:
@@ -729,7 +849,7 @@ func _process(delta: float) -> void:
 					var dist_wp := Vector2(last_wp.x - actor.current_anchor_pos.x, last_wp.z - actor.current_anchor_pos.z).length()
 					var dist_face := Vector2(fp_s.x - actor.current_anchor_pos.x, fp_s.z - actor.current_anchor_pos.z).length() if do_face_s else dist_wp
 					var ak_s := String(stuck_act.get("kind", ""))
-					var close_reach := 2.45 if ak_s in ["partner_chat", "npc", "manager_services", "gift_villager", "diy_workbench", "nook_stop", "shop", "cabin_enter", "home_hub", "mailbox", "place_partner_cabin_plaza"] else 1.75
+					var close_reach := 2.45 if ak_s in ["partner_chat", "npc", "manager_services", "gift_villager", "diy_workbench", "nook_stop", "shop", "cabin_enter", "cabin_sell", "cabin_catalog", "cabin_ledger", "home_hub", "mailbox", "place_partner_cabin_plaza", "airport_counter"] else 1.75
 					if dist_wp <= close_reach or dist_face <= close_reach:
 						if do_face_s:
 							face_world_point(fp_s)

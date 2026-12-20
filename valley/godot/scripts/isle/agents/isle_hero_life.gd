@@ -228,13 +228,6 @@ func request_rest(k: Node, mode: String, auto_home := false, bed_uid := "", hint
 		if not seat.is_empty():
 			k._take_seat(seat, true)
 		_show_rest(k)
-		if not auto_home and k.ui_root != null:
-			if mode == "sleep":
-				k.ui_root.show_toast("开始睡眠（不跳次日，实时恢复精力；点顶部「唤醒」可起身）", 3.6)
-			elif mode == "rest":
-				k.ui_root.show_toast("开始小憩（不跳次日，实时恢复精力；点顶部「唤醒」可起身）", 3.4)
-			elif mode == "awake":
-				k.ui_root.show_toast("已唤醒")
 	return result
 
 
@@ -833,7 +826,6 @@ func _meal(k: Node) -> bool:
 	)
 	if result.ok:
 		k.player_actor.show_pixel_bubble("apple", "", 2.6)
-		k.ui_root.show_toast("吃了" + k.db.get_item_name(result.item_id))
 		k.ui_root.refresh_all_views()
 	return result.ok
 
@@ -1113,23 +1105,15 @@ func feedback(k: Node, pid: String, result: Dictionary) -> void:
 			k._apply_rock_knockback(center)
 		k.world_props.spawn_action_puff(pos + Vector3.UP * 0.6, "wood" if wood else "spark")
 		k.world_props.spawn_drop_arc(pos + Vector3.UP, k.player_actor.current_anchor_pos + Vector3.UP * 0.4, result.item_id)
-		var label: String = k.db.get_item_name(result.item_id) + " ×1"
-		if result.spent > 0:
-			label += "  −%d G" % result.spent
-		k.ui_root.show_toast(label)
 	elif result.get("watered", false):
 		var crop: Dictionary = k.tile_map.placements[pid]
 		k._sync_player_handheld_prop(k._find_tool_slot_by_kind("watering_can"))
 		k.player_actor.play_tool_action("water_can", k.tile_map.cell_center_world(crop.cx, crop.cz))
 		k.player_actor.show_pixel_bubble("flower", "", 2.0)
-		if result.spent > 0:
-			k.ui_root.show_toast("添置浇水壶 −%d G" % result.spent)
 	else:
 		if result.verb == "采摘":
 			k.world_props.play_tree_shake(pid)
 		k.player_actor.trigger_greet_hop()
-		var label: String = result.verb + k.db.get_item_name(result.fruit)
-		k.ui_root.show_toast(label + ("  +%d G" % result.earned if result.earned > 0 else " ×%d" % result.kept))
 	k.ui_root.refresh_all_views()
 
 
@@ -1255,5 +1239,4 @@ func _tick_cast(k: Node, delta: float) -> void:
 	if result.ok:
 		k.player_actor.set_fishing_motion_phase("landed", result.catch_pos)
 		k.player_actor.trigger_greet_hop()
-		k.ui_root.show_toast("钓到了%s  %d 毫米" % [result.name, result.length_mm])
 		k.ui_root.refresh_all_views()

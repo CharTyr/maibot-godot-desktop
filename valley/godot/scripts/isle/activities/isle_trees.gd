@@ -455,7 +455,7 @@ func place_furniture_from_pocket(
 		for nc_v in occupied_npc_cells:
 			if nc_v is Vector2i and f_rect.has_point(nc_v as Vector2i):
 				return {"ok": false, "reason": "overlaps_npc", "label": "不能压在岛民位置"}
-	if not tile_map.can_place_footprint(target.x, target.y, w_t, h_t, true, false):
+	if not tile_map.can_place_footprint(target.x, target.y, w_t, h_t, true, false, "", true):
 		for dz_c in range(h_t):
 			for dx_c in range(w_t):
 				if tile_map.is_building_doorway_or_apron_cell(target.x + dx_c, target.y + dz_c):
@@ -585,7 +585,7 @@ func move_placed_furniture(
 	var removed := tm.remove_placement(pid)
 	if removed.is_empty():
 		return {"ok": false, "reason": "remove_failed"}
-	if not tm.can_place_footprint(new_cell.x, new_cell.y, w_t, h_t, true, false):
+	if not tm.can_place_footprint(new_cell.x, new_cell.y, w_t, h_t, true, false, pid, true):
 		tm.add_placement(old_entry)
 		return {"ok": false, "reason": "blocked", "label": "此处无法摆放"}
 	var moved_entry := old_entry.duplicate(true)

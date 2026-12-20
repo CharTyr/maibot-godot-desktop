@@ -18,8 +18,8 @@ signal pose_requested()
 signal open_album_requested()
 signal capture_bubbles_suppressed(suppressed: bool)
 
-const ZOOM_FACTORS: Array[float] = [1.0, 0.75, 0.60]
-const ZOOM_LABELS: Array[String] = ["远", "中", "近"]
+const ZOOM_FACTORS: Array[float] = [4.0, 1.34, 1.0, 0.67]
+const ZOOM_LABELS: Array[String] = ["最远", "远", "中", "近"]
 const LIGHT_PRESETS: Array[Dictionary] = [
 	{"idx": -1, "label": "实景", "icon": "sun"},
 	{"idx": 0, "label": "晨", "icon": "dawn"},
@@ -89,6 +89,33 @@ func _get_ui_pixel_scale() -> float:
 	return 1.0
 
 
+func _get_native_pixel_subviewport() -> SubViewport:
+	if camera_rig != null:
+		var gm: Variant = camera_rig.get("game")
+		if gm != null:
+			var svp: Variant = gm.get("sub_viewport")
+			if svp is SubViewport and (svp as SubViewport).get_texture() != null:
+				return svp as SubViewport
+	return null
+
+
+func _sync_zoom_idx_from_rig() -> void:
+	if camera_rig == null:
+		return
+	var cur_z: float = float(camera_rig.get("zoom_scale")) if camera_rig.get("zoom_scale") != null else 4.0
+	var best_i := 0
+	var best_d := 1e9
+	for i in range(ZOOM_FACTORS.size()):
+		var ref_z := ZOOM_FACTORS[i]
+		if i == 0 and camera_rig.has_method("default_outdoor_zoom"):
+			ref_z = float(camera_rig.call("default_outdoor_zoom"))
+		var d := absf(cur_z - ref_z)
+		if d < best_d:
+			best_d = d
+			best_i = i
+	_zoom_idx = best_i
+
+
 func _get_capture_viewport() -> Viewport:
 	if get_tree() != null and get_tree().root != null:
 		return get_tree().root
@@ -132,8 +159,10 @@ func open_mode() -> void:
 	_pressed_tag = ""
 	ValleyPocketUiTheme.play_sfx("drawer", self)
 	_pre_open_zoom = float(camera_rig.get("zoom_scale")) if (camera_rig != null and camera_rig.get("zoom_scale") != null) else -1.0
-	if camera_rig != null and camera_rig.has_method("set_zoom_target"):
-		camera_rig.call("set_zoom_target", ZOOM_FACTORS[_zoom_idx], false)
+	# Preserve the player's current zoom (defaulting to farthest view) instead of snapping zoomed-in!
+	if _pre_open_zoom <= 0.0 and camera_rig != null and camera_rig.has_method("set_zoom_target"):
+		camera_rig.call("set_zoom_target", ZOOM_FACTORS[0], false)
+	_sync_zoom_idx_from_rig()
 	_compute_layout()
 	queue_redraw()
 
@@ -204,6 +233,16 @@ func get_layout_audit() -> Dictionary:
 
 
 func step_zoom(dir_step: int, wrap: bool = true) -> void:
+	if not wrap and camera_rig != null and camera_rig.has_method("step_zoom"):
+		# Mouse wheel steps across EVERY exact integer pixel scale from farthest (_min_pixel_scale) to closest (_max_pixel_scale)!
+		var prev_s: int = int(camera_rig.get("pixel_scale_step")) if camera_rig.get("pixel_scale_step") != null else -1
+		camera_rig.call("step_zoom", -dir_step)
+		var next_s: int = int(camera_rig.get("pixel_scale_step")) if camera_rig.get("pixel_scale_step") != null else -1
+		_sync_zoom_idx_from_rig()
+		if next_s != prev_s:
+			ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
 	var nxt := _zoom_idx + dir_step
 	if wrap:
 		nxt = posmod(nxt, ZOOM_FACTORS.size())
@@ -337,7 +376,8 @@ static func auto_crop_non_void_room_image(raw_img: Image, out_w: int = 280, out_
 			crop_rect = Rect2i(rx, ry, rw, rh)
 
 	var cropped := src.get_region(crop_rect)
-	cropped.resize(out_w, out_h, Image.INTERPOLATE_NEAREST)
+	var interp := Image.INTERPOLATE_LANCZOS if (cropped.get_width() > out_w or cropped.get_height() > out_h) else Image.INTERPOLATE_NEAREST
+	cropped.resize(out_w, out_h, interp)
 	for py2 in range(out_h):
 		for px2 in range(out_w):
 			var c2 := cropped.get_pixel(px2, py2)
@@ -377,7 +417,20 @@ func _capture_polaroid_async() -> void:
 		_is_capturing = false
 		return
 
-	var img := cap_vp.get_texture().get_image()
+	var native_svp := _get_native_pixel_subviewport()
+	var img: Image = null
+	var captured_native := false
+	if native_svp != null and native_svp.get_texture() != null:
+		var raw_sub := native_svp.get_texture().get_image()
+		if raw_sub != null and not raw_sub.is_empty():
+			# Trim the 1px subpixel-stabilization border so the saved PNG is 100% pure 1:1 native game pixel art!
+			if raw_sub.get_width() > 4 and raw_sub.get_height() > 4:
+				img = raw_sub.get_region(Rect2i(1, 1, raw_sub.get_width() - 2, raw_sub.get_height() - 2))
+			else:
+				img = raw_sub
+			captured_native = true
+	if img == null or img.is_empty():
+		img = cap_vp.get_texture().get_image()
 	var saved_ok := false
 	var photo_path := ""
 	var dt_local: Dictionary = clock.call("get_datetime") as Dictionary if (clock != null and clock.has_method("get_datetime")) else Time.get_datetime_dict_from_system(false)
@@ -434,6 +487,9 @@ func _capture_polaroid_async() -> void:
 					"island_name": island_nm,
 					"filter_id": active_filter_id,
 					"lighting_index": lighting_idx,
+					"native_pixel_art": captured_native,
+					"pixel_w": img.get_width(),
+					"pixel_h": img.get_height(),
 				}
 				var sidecar_f := FileAccess.open("%s/%s.json" % [pdir, stem], FileAccess.WRITE)
 				if sidecar_f != null:
@@ -450,11 +506,11 @@ func _capture_polaroid_async() -> void:
 		queue_redraw()
 		return
 
-	# Prepare developing Polaroid card preview with indoor void auto-crop!
+	# Prepare developing Polaroid card preview with indoor void auto-crop (Lanczos downscale prevents pixel shred!)
 	var thumb := auto_crop_non_void_room_image(img, 280, 176)
 	if thumb == null:
 		thumb = img.duplicate() as Image
-		thumb.resize(280, 176, Image.INTERPOLATE_NEAREST)
+		thumb.resize(280, 176, Image.INTERPOLATE_LANCZOS if (img.get_width() > 280 or img.get_height() > 176) else Image.INTERPOLATE_NEAREST)
 	_polaroid_tex = ImageTexture.create_from_image(thumb)
 	_polaroid_caption = "%s · %s" % [island_nm, hm_str]
 	_polaroid_visible = true

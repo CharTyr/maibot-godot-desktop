@@ -1093,10 +1093,14 @@ func _unhandled_input(event: InputEvent) -> void:
 					_activate_hit("new_slot")
 				else:
 					_activate_hit("primary_cta")
-				get_viewport().set_input_as_handled()
+				var vp_e := get_viewport()
+				if vp_e != null:
+					vp_e.set_input_as_handled()
 			elif _sub_mode == "import" and _selected_bundle_idx >= 0:
 				_activate_hit("imp_apply")
-				get_viewport().set_input_as_handled()
+				var vp_i := get_viewport()
+				if vp_i != null:
+					vp_i.set_input_as_handled()
 
 
 func _draw() -> void:

@@ -84,12 +84,7 @@ static func enter(k: Node) -> void:
 
 static func actions(room: String, item: Dictionary, name: String, stand: Vector3, face: Vector3) -> Array[Dictionary]:
 	if item.uid == "counter":
-		return [
-			{"kind": "partner_chat", "npc_id": "starter_uchi", "label": "和搭档交谈", "icon": "chat", "stand_pos": stand, "face_pos": face},
-			{"kind": "cabin_sell", "label": "代售 · 出售物品", "icon": "coin", "stand_pos": stand, "face_pos": face},
-			{"kind": "cabin_catalog", "label": "代售 · 订购目录", "icon": "package", "stand_pos": stand, "face_pos": face},
-			{"kind": "cabin_ledger", "label": "代售 · 进货簿", "icon": "book", "stand_pos": stand, "face_pos": face},
-		]
+		return []
 	if bool(item.get("decor", false)):
 		return [{"kind": "indoor_furniture", "sub": "admire", "uid": String(item.uid), "item_id": String(item.id),
 			"label": "查看", "icon": "sparkle", "stand_pos": stand, "face_pos": face}]
@@ -321,9 +316,6 @@ static func trade(k: Node, entry: Dictionary) -> void:
 		k._sync_player_handheld_prop()
 		k.ui_root.refresh_all_views()
 		ValleyPocketUiTheme.play_sfx("confirm", k)
-		var verb := "售出" if selling else ("订购" if order else "买下")
-		var sign_text := "+" if selling else "−"
-		k.ui_root.show_toast("%s%s  %s%s G" % [verb, k.db.get_item_name(entry.id), sign_text, Wallet.format_number(result.price)])
 	else:
-		var messages := {"insufficient_funds": "余额不足", "pocket_full": "口袋满了", "sold": "这件已售出", "boat_full": "明早补给位已满", "item_changed": "物品已变动"}
+		var messages := {"insufficient_funds": "余额不足", "pocket_full": "口袋已满", "sold": "已售出", "boat_full": "明早补给位已满", "item_changed": "物品已变动"}
 		k.ui_root.show_toast(messages.get(result.get("reason", ""), "交易未完成"))

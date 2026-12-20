@@ -4,11 +4,11 @@ const Rng = preload("res://scripts/isle/core/isle_rng.gd")
 const Shop = preload("res://scripts/isle/facilities/isle_shop.gd")
 const SITE := "manager_cabin"
 const TITLES := {
-	"main": "前厅柜台",
-	"left": "家具出售区",
-	"clothes": "服装出售区",
-	"right": "工具与杂货出售区",
-	"upstairs": "搭档生活区",
+	"main": "一楼前厅",
+	"left": "家具区",
+	"clothes": "服装区",
+	"right": "工具与杂货区",
+	"upstairs": "二楼",
 }
 const CABINETS := {"clothes": "服装柜台", "accessories": "帽子与配饰", "garden": "花种柜", "tools": "工具柜", "crops": "果蔬种苗"}
 # Back row, centre islands and the front row in the 26m x 20m furniture wing ("left").

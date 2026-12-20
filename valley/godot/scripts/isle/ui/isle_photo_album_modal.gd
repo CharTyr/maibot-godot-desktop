@@ -31,6 +31,8 @@ var photos_dir_override: String = ""
 
 var _photos: Array[Dictionary] = [] # [{path, filename, unix_ts, date_short, date_full, stamp_code}]
 var _tex_cache: Dictionary = {} # path -> ImageTexture
+var _img_cache: Dictionary = {} # path -> Image (native source for crisp integer / Lanczos resampling)
+var _scaled_tex_cache: Dictionary = {} # "path@wxh" -> ImageTexture
 var _page: int = 0
 var _total_pages: int = 1
 var _selected_idx: int = -1 # -1 = corkboard grid, >= 0 = full-frame lightbox viewer
@@ -133,6 +135,14 @@ func refresh_photos() -> void:
 	for k in _tex_cache.keys():
 		if not live_paths.has(String(k)):
 			_tex_cache.erase(k)
+	for k2 in _img_cache.keys():
+		if not live_paths.has(String(k2)):
+			_img_cache.erase(k2)
+	for k3 in _scaled_tex_cache.keys():
+		var ks := String(k3)
+		var base_p := ks.split("@")[0]
+		if not live_paths.has(base_p):
+			_scaled_tex_cache.erase(k3)
 	if _selected_idx >= _photos.size():
 		_selected_idx = _photos.size() - 1
 	_compute_layout()
@@ -204,9 +214,9 @@ static func _parse_photo_meta(full_path: String, fn: String = "") -> Dictionary:
 	}
 
 
-func _get_photo_texture(photo_path: String) -> ImageTexture:
-	if _tex_cache.has(photo_path):
-		return _tex_cache[photo_path] as ImageTexture
+func _get_photo_image(photo_path: String) -> Image:
+	if _img_cache.has(photo_path):
+		return _img_cache[photo_path] as Image
 	if not FileAccess.file_exists(photo_path):
 		return null
 	var img := Image.new()
@@ -214,9 +224,28 @@ func _get_photo_texture(photo_path: String) -> ImageTexture:
 		return null
 	if img.get_format() != Image.FORMAT_RGBA8:
 		img.convert(Image.FORMAT_RGBA8)
+	_img_cache[photo_path] = img
+	return img
+
+
+func _get_photo_texture(photo_path: String) -> ImageTexture:
+	if _tex_cache.has(photo_path):
+		return _tex_cache[photo_path] as ImageTexture
+	var img := _get_photo_image(photo_path)
+	if img == null:
+		return null
 	var tex := ImageTexture.create_from_image(img)
 	_tex_cache[photo_path] = tex
 	return tex
+
+
+func _get_ui_pixel_scale() -> float:
+	var par := get_parent()
+	while par != null:
+		if par.get("ui_pixel_scale") != null:
+			return float(maxi(1, int(par.get("ui_pixel_scale"))))
+		par = par.get_parent()
+	return 1.0
 
 
 func _delete_selected_photo() -> void:
@@ -231,6 +260,10 @@ func _delete_selected_photo() -> void:
 		if FileAccess.file_exists(sidecar_p):
 			DirAccess.remove_absolute(sidecar_p)
 	_tex_cache.erase(p)
+	_img_cache.erase(p)
+	for k3 in _scaled_tex_cache.keys():
+		if String(k3).begins_with(p + "@"):
+			_scaled_tex_cache.erase(k3)
 	_photos.remove_at(_selected_idx)
 	_confirm_delete = false
 	ValleyPocketUiTheme.play_sfx("tab", self)
@@ -566,21 +599,59 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 
 
-func _draw_photo_aspect_fit(tex: Texture2D, box: Rect2) -> void:
-	if tex == null or box.size.x <= 2.0 or box.size.y <= 2.0:
+func _draw_photo_aspect_fit(photo_path: String, box: Rect2, allow_integer_pixel_lock: bool = false) -> void:
+	if photo_path.is_empty() or box.size.x <= 2.0 or box.size.y <= 2.0:
 		return
-	var tw := float(maxi(1, tex.get_width()))
-	var th := float(maxi(1, tex.get_height()))
-	var src_aspect := tw / th
-	var dst_aspect := box.size.x / box.size.y
-	var src_r := Rect2(0.0, 0.0, tw, th)
-	if src_aspect > dst_aspect:
-		var crop_w := th * dst_aspect
-		src_r = Rect2((tw - crop_w) * 0.5, 0.0, crop_w, th)
-	else:
-		var crop_h := tw / dst_aspect
-		src_r = Rect2(0.0, (th - crop_h) * 0.5, tw, crop_h)
-	draw_texture_rect_region(tex, box, src_r)
+	var src_img := _get_photo_image(photo_path)
+	var raw_tex := _get_photo_texture(photo_path)
+	if src_img == null or raw_tex == null:
+		return
+	var sw := src_img.get_width()
+	var sh := src_img.get_height()
+	if sw <= 1 or sh <= 1:
+		return
+	var ui_sc := _get_ui_pixel_scale()
+	var dev_w := maxi(4, int(roundf(box.size.x * ui_sc)))
+	var dev_h := maxi(4, int(roundf(box.size.y * ui_sc)))
+
+	# In Lightbox view, prefer EXACT integer 1:1 / 2:1 pixel presentation when the native photo fits cleanly
+	# so pixel art looks 100% identical to live gameplay (zero mixels, zero dropped 1px outlines!).
+	if allow_integer_pixel_lock and sw <= dev_w and sh <= dev_h:
+		var k_int := maxi(1, mini(dev_w / sw, dev_h / sh))
+		var fit_w := float(sw * k_int) / ui_sc
+		var fit_h := float(sh * k_int) / ui_sc
+		if fit_w >= box.size.x * 0.68 or fit_h >= box.size.y * 0.68:
+			var dst_r := Rect2(
+				roundf(box.position.x + (box.size.x - fit_w) * 0.5),
+				roundf(box.position.y + (box.size.y - fit_h) * 0.5),
+				roundf(fit_w),
+				roundf(fit_h)
+			)
+			draw_texture_rect(raw_tex, dst_r, false)
+			return
+
+	# When downscaling (corkboard grid cards, small windows, or legacy upscaled PNGs), NEVER raw-nearest shrink
+	# directly on GPU (which shreds 1px outlines); bake & cache a crisp Lanczos-filtered texture at exact device pixels!
+	var cache_k := "%s@%dx%d" % [photo_path, dev_w, dev_h]
+	var fit_tex: ImageTexture = _scaled_tex_cache.get(cache_k, null) as ImageTexture
+	if fit_tex == null:
+		var src_aspect := float(sw) / float(sh)
+		var dst_aspect := float(dev_w) / float(dev_h)
+		var crop_r := Rect2i(0, 0, sw, sh)
+		if src_aspect > dst_aspect:
+			var cw := clampi(int(roundf(float(sh) * dst_aspect)), 1, sw)
+			crop_r = Rect2i((sw - cw) / 2, 0, cw, sh)
+		else:
+			var ch := clampi(int(roundf(float(sw) / dst_aspect)), 1, sh)
+			crop_r = Rect2i(0, (sh - ch) / 2, sw, ch)
+		var sub := src_img.get_region(crop_r)
+		var interp := Image.INTERPOLATE_LANCZOS if (sub.get_width() > dev_w or sub.get_height() > dev_h) else Image.INTERPOLATE_BILINEAR
+		sub.resize(dev_w, dev_h, interp)
+		fit_tex = ImageTexture.create_from_image(sub)
+		if _scaled_tex_cache.size() > 64:
+			_scaled_tex_cache.clear()
+		_scaled_tex_cache[cache_k] = fit_tex
+	draw_texture_rect(fit_tex, box, false)
 
 
 func _draw_postal_date_stamp(photo_r: Rect2, stamp_code: String, f: Font) -> void:
@@ -655,15 +726,14 @@ func _draw() -> void:
 	# Full-Frame Polaroid Lightbox View
 	if _selected_idx >= 0 and _selected_idx < _photos.size():
 		var p_meta := _photos[_selected_idx]
-		var p_tex := _get_photo_texture(String(p_meta["path"]))
+		var p_path := String(p_meta["path"])
 		M._draw_round_box(self, Rect2(_lb_frame_rect.position + Vector2(0.0, 4.0), _lb_frame_rect.size), Color(0.24, 0.18, 0.14, 0.28), Color(0.2, 0.2, 0.2, 0.0), 0, 10)
 		M._draw_round_box(self, _lb_frame_rect, Color("#FAF7EE"), Color("#6E6050"), 2, 10)
 		var border_p := 8.0 if not is_large else 12.0
 		var cap_h := 22.0 if not is_large else 30.0
 		var photo_r := Rect2(_lb_frame_rect.position.x + border_p, _lb_frame_rect.position.y + border_p, _lb_frame_rect.size.x - border_p * 2.0, _lb_frame_rect.size.y - border_p - cap_h)
 		M._draw_round_box(self, photo_r, Color("#E5DDD0"), Color("#C4B9A5"), 1, 4)
-		if p_tex != null:
-			_draw_photo_aspect_fit(p_tex, photo_r)
+		_draw_photo_aspect_fit(p_path, photo_r, true)
 		draw_rect(photo_r, M.COL_LINE, false, 1.0)
 		_draw_postal_date_stamp(photo_r, String(p_meta["stamp_code"]), f)
 
@@ -683,7 +753,7 @@ func _draw() -> void:
 		var cr := ce["rect"] as Rect2
 		var p_idx := int(ce["idx"])
 		var p_meta := _photos[p_idx]
-		var p_tex := _get_photo_texture(String(p_meta["path"]))
+		var p_path := String(p_meta["path"])
 		var tag_c := "card_%d" % ci
 		var is_hov := (_hover_tag == tag_c)
 		var is_prs := (_pressed_tag == tag_c)
@@ -696,8 +766,7 @@ func _draw() -> void:
 		var cap_h := 20.0 if not is_large else 26.0
 		var photo_r := Rect2(dr.position.x + img_pad, dr.position.y + img_pad, dr.size.x - img_pad * 2.0, dr.size.y - img_pad - cap_h)
 		M._draw_round_box(self, photo_r, Color("#E8E0D2"), Color("#CFC5B0"), 1, 3)
-		if p_tex != null:
-			_draw_photo_aspect_fit(p_tex, photo_r)
+		_draw_photo_aspect_fit(p_path, photo_r, false)
 		draw_rect(photo_r, M.COL_LINE, false, 1.0)
 
 		var card_chin_y := M.text_baseline_y(photo_r.end.y, dr.end.y - photo_r.end.y, 12)

@@ -14,6 +14,7 @@ const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
 
 const MAX_WEEDS: int = 150
 const MAX_DAILY_BRANCHES: int = 15
+const MAX_DAILY_STONES: int = 6
 const MAX_BEACH_SHELLS: int = 10
 const MAX_LAKE_FORAGE: int = 10
 const MAX_LAKE_FORAGE_RAIN: int = 13
@@ -309,6 +310,7 @@ static func apply_rollover_days(
 						touched_acres.append(acvg)
 			summary["weeds_added"] = int(summary["weeds_added"]) + _spawn_weeds(tile_map, world_seed, dk, weed_want)
 			summary["branches_added"] = int(summary["branches_added"]) + _replenish_branches(tile_map, trees, world_seed, dk)
+			summary["stones_added"] = int(summary.get("stones_added", 0)) + _replenish_stones(tile_map, trees, world_seed, dk)
 			summary["shells_added"] = int(summary["shells_added"]) + _replenish_shells(tile_map, trees, db, world_seed, dk)
 			summary["lake_forage_added"] = int(summary.get("lake_forage_added", 0)) + _replenish_lake_forage(tile_map, trees, db, world_seed, dk, rained_yesterday, clock.get_season_id())
 			if rocks_dig != null and rocks_dig.has_method("on_day_rollover"):
@@ -517,6 +519,59 @@ static func _replenish_branches(tile_map: IsleTileMapScript, trees: IsleTreesScr
 		if not spots.is_empty():
 			var g := trees.spawn_ground_item(spots[0].x, spots[0].y, "tree_branch", 1)
 			if not g.is_empty():
+				added += 1
+	return added
+
+
+static func _replenish_stones(tile_map: IsleTileMapScript, trees: IsleTreesScript, world_seed: int, dk: int) -> int:
+	if trees == null or tile_map == null:
+		return 0
+	var cur := 0
+	var anchor_cells: Array[Vector2i] = []
+	for p_v in tile_map.placements.values():
+		var p := p_v as Dictionary
+		var pk := String(p.get("kind", ""))
+		if pk == "ground_item" and String(p.get("item_id", "")) == "stone":
+			cur += 1
+		elif pk == "rock":
+			anchor_cells.append(Vector2i(int(p.get("cx", 0)), int(p.get("cz", 0))))
+	var want := maxi(0, MAX_DAILY_STONES - cur)
+	if want <= 0:
+		return 0
+	var rng := IsleRngScript.for_stream(world_seed, "daily_stones", dk)
+	rng.shuffle(anchor_cells)
+	var added := 0
+	for rc in anchor_cells:
+		if added >= want:
+			break
+		var spots := trees.find_free_drop_cells(rc.x, rc.y, 1)
+		if not spots.is_empty() and tile_map.get_path(spots[0].x, spots[0].y) == IsleTileMapScript.PathKind.NONE:
+			var g := trees.spawn_ground_item(spots[0].x, spots[0].y, "stone", 1)
+			if not g.is_empty():
+				added += 1
+	if added < want:
+		var po := tile_map.get_plaza_origin()
+		var p_mid := Vector2i(po.x + 3, po.y + 2)
+		var candidates: Array[Vector2i] = []
+		for dz in range(-10, 11):
+			for dx in range(-10, 11):
+				var tx := p_mid.x + dx
+				var tz := p_mid.y + dz
+				if not IsleTileMapScript.in_bounds(tx, tz):
+					continue
+				if tile_map.get_ground(tx, tz) != IsleTileMapScript.Ground.GRASS or tile_map.get_height(tx, tz) != 1:
+					continue
+				if tile_map.get_path(tx, tz) != IsleTileMapScript.PathKind.NONE or tile_map.is_gatehouse_cell(tx, tz):
+					continue
+				if not tile_map.get_any_placement_at(tx, tz).is_empty():
+					continue
+				candidates.append(Vector2i(tx, tz))
+		rng.shuffle(candidates)
+		for cc in candidates:
+			if added >= want:
+				break
+			var g2 := trees.spawn_ground_item(cc.x, cc.y, "stone", 1)
+			if not g2.is_empty():
 				added += 1
 	return added
 

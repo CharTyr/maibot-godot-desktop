@@ -47,6 +47,7 @@ var _derby_pill_rect: Rect2 = Rect2()
 var _sleep_pill_rect: Rect2 = Rect2()
 var _place_banner: Dictionary = {}
 var _place_banner_rect: Rect2 = Rect2()
+var _fish_charge_state: Dictionary = {} # {active, ratio, valid, dist_m}
 var _last_catch_card_rect: Rect2 = Rect2()
 
 var minimap_mode: int = 0 # 0=always, 1=while_moving, 2=hidden
@@ -553,6 +554,21 @@ func is_building_place_active() -> bool:
 	return not _place_banner.is_empty()
 
 
+func set_fishing_charge_state(active: bool, ratio: float = 0.0, valid_water: bool = false, dist_m: float = 0.0) -> void:
+	if not active:
+		if not _fish_charge_state.is_empty():
+			_fish_charge_state.clear()
+			queue_redraw()
+		return
+	_fish_charge_state = {
+		"active": true,
+		"ratio": clampf(ratio, 0.0, 1.0),
+		"valid": valid_water,
+		"dist_m": dist_m,
+	}
+	queue_redraw()
+
+
 func _get_rest_state() -> Dictionary:
 	if villagers == null or not bool(villagers.get("manager_only")):
 		return {}
@@ -707,18 +723,37 @@ func _process(delta: float) -> void:
 	if book_btn != null:
 		book_btn.modulate.a = _chrome_alpha
 	_ctx_btn.visible = (not context_prompt_label.is_empty()) and (not modal_blocking) and (not dialogue_open)
-	_phone_btn.visible = (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
-	_recenter_btn.visible = (not in_interior) and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and (not modal_blocking) and (not dialogue_open)
-	_settings_btn.visible = (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
-	_saves_btn.visible = (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and (not modal_blocking) and (not dialogue_open)
-	book_btn.visible = book_enabled and _settings_btn.visible
+	var next_phone_vis := (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
+	var next_recenter_vis := (not in_interior) and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and (not modal_blocking) and (not dialogue_open)
+	var next_settings_vis := (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
+	var next_saves_vis := (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and (not modal_blocking) and (not dialogue_open)
+	var next_book_vis := book_enabled and next_settings_vis
+	var show_in := in_interior and not modal_blocking and not dialogue_open
+	var next_decor_vis := show_in and interior_editable
+	var next_storage_vis := show_in and interior_editable and home_stage >= 1
+	var tl_changed := (
+		_phone_btn.visible != next_phone_vis
+		or _recenter_btn.visible != next_recenter_vis
+		or _settings_btn.visible != next_settings_vis
+		or _saves_btn.visible != next_saves_vis
+		or book_btn.visible != next_book_vis
+		or _decor_btn.visible != next_decor_vis
+		or _storage_btn.visible != next_storage_vis
+		or _exit_in_btn.visible != show_in
+	)
+	_phone_btn.visible = next_phone_vis
+	_recenter_btn.visible = next_recenter_vis
+	_settings_btn.visible = next_settings_vis
+	_saves_btn.visible = next_saves_vis
+	book_btn.visible = next_book_vis
 	_pockets_btn.visible = not modal_blocking and not dialogue_open
 	_pockets_btn.led_active = (onboarding != null and onboarding.tent_pending)
 	_tools_btn.visible = not modal_blocking and not dialogue_open
-	var show_in := in_interior and not modal_blocking and not dialogue_open
-	_decor_btn.visible = show_in and interior_editable
-	_storage_btn.visible = show_in and interior_editable and home_stage >= 1
+	_decor_btn.visible = next_decor_vis
+	_storage_btn.visible = next_storage_vis
 	_exit_in_btn.visible = show_in
+	if tl_changed:
+		_layout_controls()
 	var rst_sig: Dictionary = _get_rest_state()
 	var rst_h: int = (String(rst_sig.get("mode", "")).hash() * 17) ^ int(rst_sig.get("energy", -1)) ^ (String(_place_banner.get("text", "")).hash() * 7) ^ (1 if bool(_place_banner.get("valid", false)) else 0)
 	var stam_cur: int = stamina.current if stamina != null else 0
@@ -910,6 +945,37 @@ func _draw() -> void:
 		M.draw_colored_led(self, Vector2(pb_in.position.x + 7.0, roundf(pb_in.position.y + (pb_in.size.y - 6.0) * 0.5)), true, pb_led, pb_hi)
 		var pb_toks := M.tokenize_rich_text(String(_place_banner.get("text", "")))
 		M.draw_rich_text_line(self, f, Vector2(pb_in.position.x + 18.0, M.text_baseline_y(pb_in.position.y, pb_in.size.y, 12)), pb_toks, 12, pb_fg)
+
+	# 5d. Live Hold-to-Charge Fishing Rod Gauge Pill
+	if bool(_fish_charge_state.get("active", false)) and not modal_blocking and not dialogue_open:
+		var fc_ok := bool(_fish_charge_state.get("valid", false))
+		var fc_r := clampf(float(_fish_charge_state.get("ratio", 0.0)), 0.0, 1.0)
+		var fc_d := float(_fish_charge_state.get("dist_m", 2.0))
+		var fc_w := minf(vs.x - m * 2.0, 266.0 if _is_compact else 304.0)
+		var fc_h := 30.0 if _is_compact else 34.0
+		var fc_y := (_place_banner_rect.end.y + 6.0) if _place_banner_rect.size.y > 0.0 else ((_sleep_pill_rect.end.y + 6.0) if _sleep_pill_rect.size.y > 0.0 else (m + 42.0 if not _is_compact else m + 36.0))
+		var fc_rect := Rect2(roundf((vs.x - fc_w) * 0.5), roundf(fc_y), fc_w, fc_h)
+		M.draw_chassis(self, fc_rect, true, M.COL_PANEL)
+		var fc_in := Rect2(fc_rect.position.x + 4.0, fc_rect.position.y + 4.0, fc_rect.size.x - 8.0, fc_rect.size.y - 8.0)
+		var fc_bg := Color("#EDF6EE") if fc_ok else Color("#FBECE9")
+		var fc_bd := Color("#88C499") if fc_ok else Color("#DF9E92")
+		var fc_fg := Color("#246E44") if fc_ok else M.COL_DANGER
+		M._draw_round_box(self, fc_in, fc_bg, fc_bd, 1, 7)
+		M.draw_colored_led(self, Vector2(fc_in.position.x + 7.0, roundf(fc_in.position.y + (fc_in.size.y - 6.0) * 0.5)), true, Color("#4FD07A") if fc_ok else Color("#E26A5B"), Color("#D8FFE4") if fc_ok else Color("#FFD7D2"))
+		var fc_lbl := "松开抛竿" if fc_ok else "瞄准水面"
+		M.draw_text(self, f, Vector2(fc_in.position.x + 17.0, M.text_baseline_y(fc_in.position.y, fc_in.size.y, 12)), fc_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, fc_fg)
+		var dist_s := "%.1fm" % fc_d
+		var dist_w := M.measure_text_px(dist_s, 12) + 8.0
+		M.draw_text(self, f, Vector2(fc_in.end.x - dist_w - 4.0, M.text_baseline_y(fc_in.position.y, fc_in.size.y, 12)), dist_s, HORIZONTAL_ALIGNMENT_RIGHT, dist_w, 12, fc_fg)
+		# Crisp segmented pixel power bar
+		var bar_x := fc_in.position.x + 72.0
+		var bar_w := maxf(48.0, fc_in.end.x - dist_w - 10.0 - bar_x)
+		var bar_h := 10.0
+		var bar_y := roundf(fc_in.position.y + (fc_in.size.y - bar_h) * 0.5)
+		M._draw_round_box(self, Rect2(bar_x, bar_y, bar_w, bar_h), Color("#E3DDD0"), Color("#B9B09A"), 1, 4)
+		var fill_w := maxf(4.0, roundf((bar_w - 4.0) * fc_r))
+		var fill_col := (Color("#59C97E").lerp(Color("#E6A93B"), fc_r)) if fc_ok else Color("#E27D6D")
+		M._draw_round_box(self, Rect2(bar_x + 2.0, bar_y + 2.0, fill_w, bar_h - 4.0), fill_col, Color(0, 0, 0, 0), 0, 2)
 
 	# 6. Top-center ACNH Catch Showcase Card OR Millennium LCD Toast Notification ($animate smooth ease-out glide!)
 	var top_banner_base := (_place_banner_rect.end.y + 6.0) if _place_banner_rect.size.y > 0.0 else ((_sleep_pill_rect.end.y + 6.0) if _sleep_pill_rect.size.y > 0.0 else ((_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0)))

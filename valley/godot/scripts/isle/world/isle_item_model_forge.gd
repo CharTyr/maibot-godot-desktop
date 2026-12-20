@@ -448,6 +448,8 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 				use_var = String(idef.get("default_variant", "default")).strip_edges()
 			var inst := instantiate_catalog_block(catalog, bid, use_var)
 			if inst != null:
+				if item_id == "furn_hydrangea_bush":
+					inst.scale = Vector3.ONE * 0.86
 				root.add_child(inst)
 				if HOT_STEAM_DISH_IDS.has(item_id):
 					_attach_coffee_steam_quads(root, Vector3(0.0, 0.34, 0.0), 0.88)
@@ -521,6 +523,15 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			return root
 		"furn_diy_workbench":
 			_build_diy_workbench(root)
+			return root
+		"furn_nook_terminal":
+			_build_nook_terminal(root)
+			return root
+		"furn_bulletin_board":
+			_build_bulletin_board(root)
+			return root
+		"furn_island_flagpole":
+			_build_island_flagpole_thumb(root)
 			return root
 		"furn_stone_stool":
 			_build_stone_piece(root, false)
@@ -1279,6 +1290,33 @@ static func _build_diy_workbench(root: Node3D) -> void:
 			_add_box(root, Vector3(sx, 0.22, sz), Vector3(0.09, 0.44, 0.09), Color("#8E5E38"))
 	_add_box(root, Vector3(-0.18, 0.54, 0.0), Vector3(0.24, 0.08, 0.12), Color("#6E7884"), Vector3(0.0, 0.4, 0.0))
 	_add_box(root, Vector3(0.18, 0.56, -0.06), Vector3(0.22, 0.14, 0.18), Color("#D86B54"))
+
+
+static func _build_nook_terminal(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.08, 0.0), Vector3(0.92, 0.16, 0.78), Color(0.54, 0.50, 0.44))
+	_add_box(root, Vector3(0.0, 0.92, 0.0), Vector3(0.82, 1.54, 0.66), Color(0.89, 0.85, 0.76))
+	_add_box(root, Vector3(0.0, 1.28, 0.32), Vector3(0.66, 0.54, 0.10), Color(0.35, 0.33, 0.29))
+	_add_box(root, Vector3(0.0, 1.28, 0.34), Vector3(0.56, 0.42, 0.12), Color(0.42, 0.82, 0.62), Vector3.ZERO, true)
+	_add_box(root, Vector3(0.0, 0.86, 0.36), Vector3(0.58, 0.14, 0.22), Color(0.94, 0.91, 0.84), Vector3(0.35, 0.0, 0.0))
+	_add_box(root, Vector3(0.0, 1.74, 0.02), Vector3(0.90, 0.16, 0.78), Color(0.38, 0.66, 0.50))
+
+
+static func _build_bulletin_board(root: Node3D) -> void:
+	for sx in [-0.52, 0.52]:
+		_add_box(root, Vector3(sx, 0.76, 0.0), Vector3(0.14, 1.52, 0.14), Color(0.54, 0.37, 0.24))
+	_add_box(root, Vector3(0.0, 1.18, 0.0), Vector3(1.16, 0.78, 0.12), Color(0.62, 0.44, 0.28))
+	_add_box(root, Vector3(0.0, 1.18, 0.04), Vector3(1.00, 0.64, 0.08), Color(0.86, 0.76, 0.58))
+	_add_box(root, Vector3(-0.24, 1.22, 0.09), Vector3(0.30, 0.34, 0.03), Color(0.98, 0.96, 0.88))
+	_add_box(root, Vector3(0.18, 1.16, 0.09), Vector3(0.32, 0.30, 0.03), Color(0.96, 0.90, 0.76))
+	_add_box(root, Vector3(0.0, 1.68, 0.0), Vector3(1.36, 0.18, 0.48), Color(0.76, 0.44, 0.32))
+
+
+static func _build_island_flagpole_thumb(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.14, 0.0), Vector3(0.56, 0.28, 0.56), Color(0.68, 0.65, 0.58))
+	_add_box(root, Vector3(0.0, 1.55, 0.0), Vector3(0.12, 2.85, 0.12), Color(0.64, 0.46, 0.30))
+	_add_box(root, Vector3(0.0, 3.04, 0.0), Vector3(0.22, 0.22, 0.22), Color(0.90, 0.74, 0.34))
+	_add_box(root, Vector3(0.68, 2.48, 0.0), Vector3(1.28, 0.84, 0.06), Color(0.45, 0.76, 0.50))
+	_add_box(root, Vector3(0.68, 2.48, 0.04), Vector3(0.46, 0.46, 0.04), Color(0.96, 0.90, 0.62))
 
 
 static func _build_stone_piece(root: Node3D, is_table: bool) -> void:

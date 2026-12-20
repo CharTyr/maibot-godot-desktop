@@ -20,10 +20,11 @@ const ValleyFishGenScript = preload("res://scripts/valley_fish_generator.gd")
 
 const MAX_ACTIVE_SHADOWS: int = 8
 const MIN_SHADOW_SPACING_CELLS: float = 3.8
-const VISION_RADIUS_M: float = 5.4
-const VISION_COS_MIN: float = 0.14 # ~82 deg half-cone in front of fish nose
-const SPLASH_NOTICE_RADIUS_M: float = 2.15 # Bobber landing right next to a fish immediately gets attention
-const APPROACH_SPEED_MPS: float = 1.95
+const VISION_RADIUS_M: float = 6.4
+const VISION_COS_MIN: float = 0.08 # ~85 deg half-cone in front of fish nose
+const SPLASH_NOTICE_RADIUS_M: float = 3.20 # Bobber splash near a fish quickly gets attention
+const CURIOSITY_RADIUS_M: float = 4.65 # Nearby fish slowly sense floating bobber/bait even if initially facing away
+const APPROACH_SPEED_MPS: float = 1.65
 const RIVER_DRIFT_MPS: float = 0.42
 const RUN_SCARE_RADIUS_M: float = 3.1
 
@@ -68,10 +69,15 @@ const FISH_QUIPS_ZH := {
 
 var active_shadows: Dictionary = {} # uid -> {uid, fish_id, habitat, cell, shadow, price, world_pos, home_pos, facing, target_facing, turn_timer, ai_state, nibble_lunge, cruise_target, cruise_timer}
 var fleeing_shadows: Array[Dictionary] = [] # Visual-only startled/escaped fish shadows dashing away before fade!
-var cast_state: String = "idle" # idle, floating, noticing, approaching, waiting, nibbling, biting
+var cast_state: String = "idle" # idle, casting_flight, floating, noticing, approaching, waiting, nibbling, biting
 var cast_habitat: String = ""
 var cast_bobber_cell: Vector2i = Vector2i(-1, -1)
 var cast_bobber_pos: Vector3 = Vector3.ZERO
+var cast_flight_from: Vector3 = Vector3.ZERO
+var cast_flight_target: Vector3 = Vector3.ZERO
+var cast_flight_t: float = 0.0
+var cast_flight_dur: float = 0.26
+var _float_elapsed: float = 0.0
 var cast_is_golden_rod: bool = false
 var hooked_shadow_uid: String = ""
 var state_timer: float = 0.0
@@ -136,6 +142,8 @@ func cancel_cast() -> void:
 	hooked_shadow_uid = ""
 	state_timer = 0.0
 	nibbles_remaining = 0
+	cast_flight_t = 0.0
+	_float_elapsed = 0.0
 
 
 static func detect_water_habitat(tile_map: IsleTileMapScript, cell: Vector2i) -> String:
@@ -416,27 +424,37 @@ func cast_rod(
 	_hour: int,
 	_is_raining: bool,
 	world_seed: int,
-	target_water_cell: Vector2i = Vector2i(-1, -1)
+	target_water_cell: Vector2i = Vector2i(-1, -1),
+	exact_bobber_world: Vector3 = Vector3.INF,
+	caster_tip_world: Vector3 = Vector3.INF
 ) -> Dictionary:
-	## Authentic ACNH cast: drops bobber into water, NEVER invents a phantom fish!
-	## Fish in vision cone notice the bobber, turn toward it, swim up, nibble 1..5 times, then plunge!
+	## Authentic cast: drops bobber into water (with optional charged landing spot & parabolic flight),
+	## NEVER invents a phantom fish! Nearby fish gradually discover the bobber, turn, swim over, nibble, then bite!
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	if String(eq.get("tool_kind", "")) != "rod":
 		return {"ok": false, "reason": "need_rod"}
-	var wcell := target_water_cell if (target_water_cell.x >= 0 and not detect_water_habitat(tile_map, target_water_cell).is_empty()) else find_water_cell_ahead(player_cell, facing_dir, tile_map)
+	var wcell := target_water_cell
+	if exact_bobber_world.is_finite():
+		var ec := IsleTileMapScript.world_to_cell(exact_bobber_world.x, exact_bobber_world.z)
+		if not detect_water_habitat(tile_map, ec).is_empty():
+			wcell = ec
+	if wcell.x < 0 or detect_water_habitat(tile_map, wcell).is_empty():
+		wcell = find_water_cell_ahead(player_cell, facing_dir, tile_map)
 	if wcell.x < 0:
 		return {"ok": false, "reason": "no_water_ahead"}
 
 	cancel_cast()
 	cast_habitat = detect_water_habitat(tile_map, wcell)
 	cast_bobber_cell = wcell
-	cast_bobber_pos = tile_map.cell_center_world(wcell.x, wcell.y)
-	cast_bobber_pos.y = tile_map.world_surface_y(cast_bobber_pos.x, cast_bobber_pos.z) + 0.08
+	if exact_bobber_world.is_finite():
+		cast_bobber_pos = Vector3(exact_bobber_world.x, tile_map.world_surface_y(exact_bobber_world.x, exact_bobber_world.z) + 0.08, exact_bobber_world.z)
+	else:
+		cast_bobber_pos = tile_map.cell_center_world(wcell.x, wcell.y)
+		cast_bobber_pos.y = tile_map.world_surface_y(cast_bobber_pos.x, cast_bobber_pos.z) + 0.08
 	cast_is_golden_rod = (String(eq.get("tier", "")) == "golden")
-	cast_state = "floating"
 	state_timer = 0.0
+	_float_elapsed = 0.0
 
-	# Immediately check if bobber landed inside a nearby fish's vision cone (or splash radius!)
 	# If bobber lands concentrically right on top of an existing shadow (<0.86m), offset bobber
 	# smoothly toward the caster along a verified water vector so ZERO frame-0 overlap or pop occurs!
 	for uid_o in active_shadows.keys():
@@ -454,9 +472,31 @@ func cast_rod(
 					cast_bobber_cell = IsleTileMapScript.world_to_cell(np.x, np.z)
 					break
 			break
+
+	if caster_tip_world.is_finite():
+		cast_flight_from = caster_tip_world
+		cast_flight_target = cast_bobber_pos
+		var f_dist := Vector2(cast_flight_target.x - cast_flight_from.x, cast_flight_target.z - cast_flight_from.z).length()
+		cast_flight_dur = clampf(0.18 + f_dist * 0.025, 0.20, 0.36)
+		cast_flight_t = 0.0
+		cast_bobber_pos = cast_flight_from
+		cast_state = "casting_flight"
+		return {
+			"ok": true,
+			"in_flight": true,
+			"bobber_cell": cast_bobber_cell,
+			"target_pos": cast_flight_target,
+			"habitat": cast_habitat,
+			"noticed": false,
+			"shadow_uid": "",
+			"nibbles": 0,
+		}
+
+	cast_state = "floating"
 	var noticed := _try_attract_shadow(world_seed, true, tile_map)
 	return {
 		"ok": true,
+		"in_flight": false,
 		"bobber_cell": cast_bobber_cell,
 		"habitat": cast_habitat,
 		"noticed": noticed,
@@ -522,7 +562,7 @@ static func _water_path_clear(tile_map: IsleTileMapScript, p0: Vector3, p1: Vect
 	return true
 
 
-func _try_attract_shadow(world_seed: int, on_landing_splash: bool = false, tile_map: IsleTileMapScript = null) -> bool:
+func _try_attract_shadow(world_seed: int, on_landing_splash: bool = false, tile_map: IsleTileMapScript = null, allow_curiosity: bool = false) -> bool:
 	var best_uid := ""
 	var best_d := VISION_RADIUS_M
 	for uid in active_shadows.keys():
@@ -536,7 +576,9 @@ func _try_attract_shadow(world_seed: int, on_landing_splash: bool = false, tile_
 		var f_vec := Vector2(sin(f_ang), cos(f_ang))
 		var in_cone := (d <= 0.15) or (to_bob.normalized().dot(f_vec) >= VISION_COS_MIN)
 		var in_splash := on_landing_splash and d <= SPLASH_NOTICE_RADIUS_M
-		if (in_cone or in_splash) and _water_path_clear(tile_map, sp, cast_bobber_pos):
+		# After floating briefly, bobber ripples gently draw curious nearby fish even if initially facing away!
+		var in_curiosity := allow_curiosity and d <= CURIOSITY_RADIUS_M
+		if (in_cone or in_splash or in_curiosity) and _water_path_clear(tile_map, sp, cast_bobber_pos):
 			best_d = d
 			best_uid = String(uid)
 	if best_uid.is_empty():
@@ -549,22 +591,22 @@ func _try_attract_shadow(world_seed: int, on_landing_splash: bool = false, tile_
 	hsh["ai_state"] = "noticing"
 	_tick_seq += 1
 	var rng := IsleRngScript.for_stream(world_seed, "fish_nibble_cnt", _spawn_seq * 17 + _tick_seq)
-	# Authentic ACNH: 0..4 nibbles before final bite (= 1..5 total strikes, 5th ALWAYS bites!)
+	# Authentic ACNH: 1..4 nibbles before final bite (5th ALWAYS bites!)
 	nibbles_remaining = rng.randi_range(1, 4)
 	cast_state = "noticing"
-	state_timer = 0.36
+	state_timer = 0.44
 	return true
 
 
 static func bite_window_for_fish(price: int, shadow_sz: int, golden_rod: bool) -> float:
-	var base := 1.05
+	var base := 1.15
 	if shadow_sz == 7 or price >= 10000:
-		base = 0.62
-	elif price >= 5000:
 		base = 0.74
+	elif price >= 5000:
+		base = 0.85
 	elif price >= 1000:
-		base = 0.86
-	return base + (0.22 if golden_rod else 0.0)
+		base = 0.96
+	return base + (0.25 if golden_rod else 0.0)
 
 
 func tick_shadows(delta: float, world_seed: int = 101, tile_map: IsleTileMapScript = null) -> void:
@@ -674,15 +716,35 @@ func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int
 	if cast_state == "idle":
 		return {"event": "none"}
 
-	# 1. Floating on water: drift slowly downstream in rivers & scan fish vision cones!
+	# 0. Airborne parabolic bobber flight from rod tip to charged water landing point!
+	if cast_state == "casting_flight":
+		cast_flight_t += delta / maxf(cast_flight_dur, 0.08)
+		var u := clampf(cast_flight_t, 0.0, 1.0)
+		var horiz := cast_flight_from.lerp(cast_flight_target, u)
+		var f_dist := Vector2(cast_flight_target.x - cast_flight_from.x, cast_flight_target.z - cast_flight_from.z).length()
+		var ctrl_y := maxf(cast_flight_from.y, cast_flight_target.y) + 0.82 + f_dist * 0.13
+		var inv_u := 1.0 - u
+		var arc_y := inv_u * inv_u * cast_flight_from.y + 2.0 * inv_u * u * ctrl_y + u * u * cast_flight_target.y
+		cast_bobber_pos = Vector3(horiz.x, arc_y, horiz.z)
+		if u >= 1.0:
+			cast_bobber_pos = cast_flight_target
+			cast_bobber_cell = IsleTileMapScript.world_to_cell(cast_bobber_pos.x, cast_bobber_pos.z)
+			cast_state = "floating"
+			_float_elapsed = 0.0
+			var noticed_l := _try_attract_shadow(world_seed, true, tile_map, false)
+			return {"event": "landed_splash", "noticed": noticed_l, "shadow_uid": hooked_shadow_uid}
+		return {"event": "none"}
+
+	# 1. Floating on water: drift slowly downstream in rivers & gradually draw nearby fish shadows!
 	if cast_state == "floating":
+		_float_elapsed += delta
 		if tile_map != null and cast_habitat in ["river", "clifftop", "river_mouth"]:
 			var next_pos := cast_bobber_pos + Vector3(0.0, 0.0, RIVER_DRIFT_MPS * delta)
 			var nc := IsleTileMapScript.world_to_cell(next_pos.x, next_pos.z)
 			if not detect_water_habitat(tile_map, nc).is_empty():
 				cast_bobber_pos = next_pos
 				cast_bobber_cell = nc
-		if _try_attract_shadow(world_seed, false, tile_map):
+		if _try_attract_shadow(world_seed, false, tile_map, _float_elapsed >= 0.55):
 			return {"event": "notice", "shadow_uid": hooked_shadow_uid}
 		return {"event": "none"}
 
@@ -798,7 +860,7 @@ func reel_in(
 	if cast_state == "idle":
 		return {"ok": false, "reason": "not_cast"}
 	# Retrieving empty bobber before any fish noticed -> safe pull-back, ZERO streak loss & ZERO scared fish!
-	if cast_state == "floating":
+	if cast_state in ["floating", "casting_flight"]:
 		cancel_cast()
 		return {"ok": false, "reason": "retrieved_empty", "escaped": false}
 	if cast_state != "biting":

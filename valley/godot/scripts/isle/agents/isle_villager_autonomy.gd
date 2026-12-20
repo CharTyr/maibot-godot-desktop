@@ -263,7 +263,7 @@ func get_activity_label(vid: String, compact: bool = false) -> String:
 	var cid := vid.strip_edges().to_lower()
 	var p := plans.get(cid, {}) as Dictionary
 	if String(p.get("mode", "")) == "in_cabin":
-		return "柜台值守" if compact else "正在搭档小屋前厅柜台值守"
+		return "搭档小屋" if compact else "搭档小屋 · 一楼前厅"
 	if String(p.get("mode", "")) == "walk_to_cabin":
 		return "返回小屋" if compact else "正在走回搭档小屋"
 	if String(p.get("mode", "")) == "seated":
@@ -311,7 +311,7 @@ func place_partner_in_cabin(
 	plans[cid] = {
 		"day_key": day_key,
 		"slot_hour": clock_hour,
-		"activity": {"id": "cabin_duty", "label": "正在搭档小屋前厅柜台值守", "short": "柜台值守", "bubble": "sparkle"},
+		"activity": {"id": "cabin_duty", "label": "搭档小屋 · 一楼前厅", "short": "搭档小屋", "bubble": "sparkle"},
 		"target_cell": porch_cell if porch_cell.x >= 0 else Vector2i(56, 63),
 		"waypoint_timer": 6.0,
 		"mode": "in_cabin",
@@ -1230,7 +1230,7 @@ func tick(
 					if is_partner_mgr and is_partner_work_hours(clock_hour):
 						actor.visible = false
 						p["mode"] = "in_cabin"
-						p["activity"] = {"id": "cabin_duty", "label": "正在搭档小屋前厅柜台值守", "short": "柜台值守", "bubble": "sparkle"}
+						p["activity"] = {"id": "cabin_duty", "label": "搭档小屋 · 一楼前厅", "short": "搭档小屋", "bubble": "sparkle"}
 					else:
 						actor.face_towards_world_pos(actor.current_anchor_pos + Vector3(0.0, 0.0, 2.0), 3.0)
 						actor.show_pixel_bubble("sparkle", "", 2.4)

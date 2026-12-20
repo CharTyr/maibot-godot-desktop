@@ -168,8 +168,8 @@ func _compute_layout() -> void:
 	var pw: float
 	var ph: float
 	if dual:
-		pw = minf(vs.x - 16.0, 504.0 if is_tiny else (536.0 if not is_desk else (596.0 if vs.x >= 760.0 else 556.0)))
-		ph = minf(vs.y - 16.0, 326.0 if not is_desk else (376.0 if vs.y >= 460.0 else 350.0))
+		pw = minf(vs.x - 16.0, 412.0 if is_tiny else (436.0 if not is_desk else 456.0))
+		ph = minf(vs.y - 16.0, 232.0 if not is_desk else 258.0)
 	else:
 		pw = minf(vs.x - 16.0, 516.0 if is_tiny else (596.0 if not is_desk else (760.0 if vs.x >= 800.0 else 616.0)))
 		ph = minf(vs.y - 16.0, 336.0 if not is_desk else (456.0 if vs.y >= 490.0 else 380.0))
@@ -185,7 +185,7 @@ func _compute_layout() -> void:
 	_lcd_rect = Rect2(roundf(px + pad), roundf(py + hdr_h + 8.0), roundf(pw - pad * 2.0), roundf(ph - hdr_h - pad - 8.0))
 
 	if dual:
-		_left_w = 158.0 if not is_desk else 178.0
+		_left_w = 144.0 if not is_desk else 160.0
 	else:
 		_left_w = minf(224.0 if vs.x >= 800.0 else 174.0, roundf(_lcd_rect.size.x * 0.34))
 
@@ -308,17 +308,16 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 		return
 
 	var vdef := db.get_villager_def(_selected_vid) if db != null else {}
-	var vrec: Dictionary = villagers.roster.get(_selected_vid, {}) as Dictionary if villagers != null else {}
 	var disp_name := db.get_npc_name(_selected_vid) if db != null else _selected_vid
 	var ai_live := _is_ai_online(_selected_vid)
-	var act_lbl := "在线协作" if ai_live else (String(autonomy.call("get_activity_label", _selected_vid, not is_desk)) if (autonomy != null and autonomy.has_method("get_activity_label")) else "家园漫步")
-	act_lbl = act_lbl.replace("海岛", "家园")
+	var loc_lbl := "在线协作" if ai_live else (String(autonomy.call("get_activity_label", _selected_vid, false)) if (autonomy != null and autonomy.has_method("get_activity_label")) else "家园广场附近")
+	loc_lbl = loc_lbl.replace("海岛", "家园")
 
-	# Left Showcase Bay: Full-body 3D Voxel Sprite + Nameplate + Role + Live Status LED Pill
+	# Left Showcase Bay: Full-body 3D Voxel Sprite
 	var lx0 := _lcd_rect.position.x + 10.0
 	var lw := _left_w - 20.0
-	var port_sz := 124.0 if is_desk else 112.0
-	var port_r := Rect2(roundf(lx0 + (lw - port_sz) * 0.5), roundf(_lcd_rect.position.y + (16.0 if is_desk else 12.0)), port_sz, port_sz)
+	var port_sz := minf(lw, _lcd_rect.size.y - 24.0)
+	var port_r := Rect2(roundf(lx0 + (lw - port_sz) * 0.5), roundf(_lcd_rect.position.y + (_lcd_rect.size.y - port_sz) * 0.5), port_sz, port_sz)
 	var p_bg := Color.html(String(vdef.get("nameplate_bg", "#EADAC6"))).lerp(Color("#FCF9F1"), 0.78)
 	M.draw_cozy_card(self, port_r, p_bg, Color("#CFC4AE"), Color("#E2DAC7"), 4.0)
 	var ped_w := roundf(port_sz * 0.58)
@@ -327,79 +326,30 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 	if body_tex != null:
 		M.draw_pixel_thumb(self, body_tex, Rect2(port_r.position + Vector2(6.0, 6.0), port_r.size - Vector2(12.0, 12.0)))
 
-	var ny := port_r.end.y + (12.0 if is_desk else 9.0)
-	M.draw_text(self, f, Vector2(lx0, M.text_baseline_y(ny, 16.0, 12)), M.fit_text_px(disp_name, lw, 12), HORIZONTAL_ALIGNMENT_CENTER, lw, 12, M.COL_INK_DEEP)
-	M.draw_text(self, f, Vector2(lx0, M.text_baseline_y(ny + 18.0, 14.0, 12)), "搭档小屋 · 搭档", HORIZONTAL_ALIGNMENT_CENTER, lw, 12, M.COL_SCREEN_DIM)
-
-	var pill_h := 22.0 if is_desk else 20.0
-	var pill_y := minf(_lcd_rect.end.y - pill_h - 10.0, ny + 40.0)
-	var pill_w := minf(lw, maxf(96.0, M.measure_text_px(act_lbl, 12) + 34.0))
-	var st_r := Rect2(roundf(lx0 + (lw - pill_w) * 0.5), roundf(pill_y), pill_w, pill_h)
-	M._draw_round_box(self, st_r, Color("#EDF6EE") if ai_live else Color("#FAF3DF"), M.COL_METER if ai_live else M.COL_GOLD, 1, 10)
-	if ai_live:
-		M.draw_led(self, Vector2(st_r.position.x + 8.0, roundf(st_r.position.y + (pill_h - 6.0) * 0.5)), true)
-	else:
-		M.draw_colored_led(self, Vector2(st_r.position.x + 8.0, roundf(st_r.position.y + (pill_h - 6.0) * 0.5)), true, M.COL_GOLD, Color("#FFF7CC"))
-	M.draw_text(self, f, Vector2(st_r.position.x + 19.0, M.text_baseline_y(st_r.position.y, pill_h, 12)), M.fit_text_px(act_lbl, pill_w - 24.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ai_live else Color("#6C4F1A"))
-
-	# Right Bay: Daily Interaction Stamps + 3D Furnishing Showcase + Actions
+	# Right Bay: Clean Name + Current Location Only + Gift Action
 	var r_pad := 14.0 if is_desk else 10.0
 	var rx := div_x + r_pad
 	var rw := _lcd_rect.end.x - rx - r_pad
-	var ry := _lcd_rect.position.y + (14.0 if is_desk else 10.0)
+	var ry := _lcd_rect.position.y + (16.0 if is_desk else 12.0)
 
-	# Section 1: Today's companion status strip
-	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(ry, 14.0, 12)), "今日互动", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-	var cur_dk := clock.get_current_day_key() if clock != null else 0
-	var talked := (int(vrec.get("last_talk_day", -99)) == cur_dk)
-	var gifted := (int(vrec.get("last_gift_day", -99)) == cur_dk)
-	var st_y := ry + 20.0
-	var p_gap := 8.0
-	var pw2 := floorf((rw - p_gap) * 0.5)
-	var ph2 := 24.0 if is_desk else 22.0
-	M.draw_badge_pill(self, Rect2(rx, st_y, pw2, ph2), "chat", "今日已寒暄" if talked else "今日待寒暄", Color("#EDF6EE") if talked else Color("#F3EFE2"), M.COL_METER if talked else M.COL_RULE, M.COL_ACCENT_TEXT if talked else M.COL_SCREEN_DIM)
-	M.draw_badge_pill(self, Rect2(rx + pw2 + p_gap, st_y, pw2, ph2), "gift", "今日已赠礼" if gifted else "今日可赠礼", Color("#EDF6EE") if gifted else Color("#FFF7E4"), M.COL_METER if gifted else M.COL_GOLD, M.COL_ACCENT_TEXT if gifted else M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(ry, 18.0, 12)), M.fit_text_px(disp_name, rw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(ry + 20.0, 14.0, 12)), "搭档", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
-	# Section 2: Companion Home Furnishings / Handcrafted Works (3 slots)
-	var y2 := st_y + ph2 + (14.0 if is_desk else 10.0)
-	M.draw_hairline(self, rx, y2 - 6.0, rw)
-	var ugc_ids: Array = vrec.get("ugc_crafted", []) as Array
-	var show_ids: Array = ugc_ids if not ugc_ids.is_empty() else (vdef.get("house_items", []) as Array)
-	var ws_lbl := ("伙伴工作台 %d 件" % ugc_ids.size()) if not ugc_ids.is_empty() else "小屋陈设"
-	var ws_w := minf(rw, maxf(96.0, M.measure_text_px(ws_lbl, 12) + 42.0))
-	M.draw_badge_pill(self, Rect2(rx, y2, ws_w, 22.0 if is_desk else 20.0), "cube_plus", ws_lbl, Color("#FAF0CE"), M.COL_GOLD, Color("#5F4820"))
+	var y_loc := ry + (44.0 if is_desk else 38.0)
+	M.draw_hairline(self, rx, y_loc - 8.0, rw)
+	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(y_loc, 14.0, 12)), "当前位置", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
-	var slot_sz := 50.0 if is_desk else 44.0
-	var slot_gap := 12.0 if is_desk else 10.0
-	var slot_y := y2 + (28.0 if is_desk else 24.0)
-	var sel_si := clampi(_selected_ugc_slot, 0, maxi(0, mini(3, show_ids.size()) - 1))
-	for si in range(3):
-		var sr := Rect2(rx + float(si) * (slot_sz + slot_gap), slot_y, slot_sz, slot_sz)
-		var has_u := si < show_ids.size()
-		var is_sel_u := (has_u and si == sel_si)
-		var u_key := "ugc_%d" % si
-		var sf := M.draw_slot_keytile(self, sr, is_sel_u, false, has_u and _kstate.is_hovered(u_key), has_u)
-		if has_u:
-			var iid := String(show_ids[si])
-			var tex: Texture2D = thumb_baker.call("get_thumb", iid, "") as Texture2D if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
-			if tex != null:
-				M.draw_pixel_thumb(self, tex, sf)
-			else:
-				var ic2 := M.get_duotone_icon("sofa", 24)
-				if ic2 != null:
-					draw_texture(ic2, Vector2(roundf(sf.position.x + (sf.size.x - 24.0) * 0.5), roundf(sf.position.y + (sf.size.y - 24.0) * 0.5)))
-			_ugc_hits.append({"rect": sr, "idx": si})
+	var pill_h := 26.0 if is_desk else 24.0
+	var pill_y := y_loc + 20.0
+	var st_r := Rect2(rx, pill_y, rw, pill_h)
+	M._draw_round_box(self, st_r, Color("#EDF6EE") if ai_live else Color("#FAF3DF"), M.COL_METER if ai_live else M.COL_GOLD, 1, 8)
+	if ai_live:
+		M.draw_led(self, Vector2(st_r.position.x + 9.0, roundf(st_r.position.y + (pill_h - 6.0) * 0.5)), true)
+	else:
+		M.draw_colored_led(self, Vector2(st_r.position.x + 9.0, roundf(st_r.position.y + (pill_h - 6.0) * 0.5)), true, M.COL_GOLD, Color("#FFF7CC"))
+	M.draw_text(self, f, Vector2(st_r.position.x + 21.0, M.text_baseline_y(st_r.position.y, pill_h, 12)), M.fit_text_px(loc_lbl, rw - 28.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ai_live else Color("#6C4F1A"))
 
-	if not show_ids.is_empty():
-		var sel_iid := String(show_ids[sel_si])
-		var sel_nm := db.get_item_name(sel_iid) if db != null else sel_iid
-		var nm_lines := M.wrap_text_px("「%s」" % sel_nm, rw, 12)
-		var ny2 := slot_y + slot_sz + 14.0
-		for li in range(mini(2, nm_lines.size())):
-			if ny2 + float(li) * 15.0 < _cta_rect.position.y - 6.0:
-				M.draw_text(self, f, Vector2(rx, ny2 + float(li) * 15.0), nm_lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-
-	# Section 3: Footer Action
+	# Footer Action
 	M.draw_icon_keycap(self, _cta_rect, "gift", "赠送礼物", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 
 

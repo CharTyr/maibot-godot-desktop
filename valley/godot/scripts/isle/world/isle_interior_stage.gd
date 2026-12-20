@@ -725,20 +725,24 @@ func tick(delta: float) -> void:
 	var p := player_actor.current_anchor_pos
 	var p2 := Vector2(p.x, p.z)
 
-	# Check coir front exit mat (trigger only when walking onto the door threshold!)
+	var pending_kind := ""
+	if player_controller != null and player_controller.get("_pending_action") is Dictionary:
+		pending_kind = String((player_controller.get("_pending_action") as Dictionary).get("kind", ""))
+
+	# Check coir front exit mat (trigger only when walking onto the door threshold, never hijacking furniture/NPC actions!)
 	var exit_rect: Rect2 = current_mask_info.get("exit_rect", Rect2()) as Rect2
-	if exit_rect.has_area() and exit_rect.has_point(p2):
+	if exit_rect.has_area() and exit_rect.has_point(p2) and (pending_kind.is_empty() or pending_kind == "exit_interior"):
 		if player_controller == null or player_controller.call("is_moving"):
 			_entry_cooldown_s = 0.5
 			exit_requested.emit()
 			return
 
-	# Check inter-room doorway triggers
+	# Check inter-room doorway / stair triggers (never hijack when walking toward furniture or NPCs!)
 	var links: Array = current_mask_info.get("links", []) as Array
 	for lk_v in links:
 		var lk := lk_v as Dictionary
 		var lr: Rect2 = lk.get("rect", Rect2()) as Rect2
-		if lr.has_area() and lr.has_point(p2):
+		if lr.has_area() and lr.has_point(p2) and (pending_kind.is_empty() or pending_kind == "switch_room"):
 			if player_controller == null or player_controller.call("is_moving"):
 				_entry_cooldown_s = 0.5
 				room_switch_requested.emit(String(lk.get("target_room", "main")), String(lk.get("entry", "front")))

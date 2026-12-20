@@ -153,7 +153,7 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 				w_bits[bci] = 1
 
 	# 4. Landmark & lake-ridge border exclusions (exact precedence match)
-	if has_po:
+	if has_po and not bool(tile_map.landmarks.get("plaza_props_movable", false)):
 		var po := tile_map.get_plaza_origin()
 		var open_plaza := bool(tile_map.landmarks.get("open_plaza_center", false))
 		for pcz in range(maxi(z0, po.y), mini(z1, po.y + 2)):
@@ -163,19 +163,6 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 				var pci: int = pcz * w + pcx
 				if g_arr[pci] == 7:
 					w_bits[pci] = 0
-	if has_ln:
-		var dock := tile_map.get_airport_tile()
-		var gz0 := maxi(z0, maxi(h - 13, dock.y - 3))
-		var gz1 := mini(z1, dock.y)
-		var gx0 := maxi(x0, dock.x - 1)
-		var gx1 := mini(x1, dock.x + 2)
-		for gcz in range(gz0, gz1):
-			for gcx in range(gx0, gx1):
-				w_bits[gcz * w + gcx] = 0
-		var b_cx := dock.x - 2
-		var b_cz := dock.y
-		if b_cz >= h - 13 and b_cx >= x0 and b_cx < x1 and b_cz >= z0 and b_cz < z1:
-			w_bits[b_cz * w + b_cx] = 0
 	if is_lk:
 		for lcz in range(z0, mini(z1, 6)):
 			for lcx in range(x0, x1):

@@ -361,7 +361,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			var lrect := Rect2(-w_m * 0.5, foot.z - 1.0, 1.15, 2.0) if d_side == "left" else Rect2(w_m * 0.5 - 1.15, foot.z - 1.0, 1.15, 2.0)
 			links.append({
 				"target_room": d_target,
-				"label": String(Cabin.TITLES[d_target]),
+				"label": "进入：%s" % String(Cabin.TITLES[d_target]),
 				"rect": lrect,
 				"entry": entry_k,
 				"door_box": AABB(center + Vector3(-1.3, 0.0, -0.2), Vector3(2.6, 3.7, 2.2)),
@@ -372,22 +372,22 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			c_spec["stairs"] = {"target": "upstairs", "down": false, "dir": 1.0, "rect": st_r}
 			links.append({
 				"target_room": "upstairs",
-				"label": String(Cabin.TITLES["upstairs"]),
-				"rect": Rect2(st_r.position.x - 0.35, -d_m * 0.5, st_r.size.x + 0.70, st_r.size.y + 0.55),
+				"label": "上楼",
+				"rect": Rect2(st_r.position.x + 0.15, -d_m * 0.5, st_r.size.x - 0.30, st_r.size.y - 0.05),
 				"entry": "stairs",
 				"stair_side": "center",
-				"door_box": AABB(Vector3(st_r.position.x - 0.15, 0.0, st_r.position.y - 0.10), Vector3(st_r.size.x + 0.30, 2.95, st_r.size.y + 0.45)),
+				"door_box": AABB(Vector3(st_r.position.x, 0.0, st_r.position.y), Vector3(st_r.size.x, 2.85, st_r.size.y + 0.15)),
 			})
 		elif rid == "upstairs":
 			var st_u := Rect2(-1.95, -d_m * 0.5 + 0.15, 3.90, 1.60)
 			c_spec["stairs"] = {"target": "main", "down": true, "dir": 1.0, "rect": st_u}
 			links.append({
 				"target_room": "main",
-				"label": String(Cabin.TITLES["main"]),
-				"rect": Rect2(st_u.position.x - 0.35, -d_m * 0.5, st_u.size.x + 0.70, st_u.size.y + 0.55),
+				"label": "下楼",
+				"rect": Rect2(st_u.position.x + 0.20, -d_m * 0.5, st_u.size.x - 0.40, st_u.size.y - 0.10),
 				"entry": "upstairs",
 				"stair_side": "center",
-				"door_box": AABB(Vector3(st_u.position.x - 0.15, 0.0, st_u.position.y - 0.10), Vector3(st_u.size.x + 0.30, 2.45, st_u.size.y + 0.45)),
+				"door_box": AABB(Vector3(st_u.position.x, 0.0, st_u.position.y), Vector3(st_u.size.x, 2.35, st_u.size.y + 0.10)),
 			})
 		return c_spec
 
@@ -710,9 +710,12 @@ static func get_spawn_pos(spec: Dictionary, mask_info: Dictionary, entry: String
 		"east_back": return Vector3(hx - 1.35, 0.0, -5.89)
 		"upstairs", "stairs":
 			if spec.get("stairs") is Dictionary and (spec["stairs"] as Dictionary).get("rect") is Rect2:
+				if stair_side == "center":
+					var sr_c: Rect2 = (spec["stairs"] as Dictionary)["rect"] as Rect2
+					return Vector3(sr_c.get_center().x, 0.0, sr_c.end.y + 0.85)
 				return _rsb().stair_foot(spec)
 			if stair_side == "center":
-				return Vector3(0.0, 0.0, -hz + 2.45)
+				return Vector3(0.0, 0.0, -hz + 2.55)
 			return Vector3((hx - 1.6) if stair_side == "right" else (-hx + 1.6), 0.0, -hz + 1.55)
 		"basement":
 			return Vector3((-hx + 1.6) if stair_side == "right" else (hx - 1.6), 0.0, -hz + 1.55)

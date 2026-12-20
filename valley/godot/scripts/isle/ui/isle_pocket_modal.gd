@@ -193,7 +193,7 @@ static func _action_icon_for(aid: String) -> String:
 		"open_bag", "bury_bells", "redeem_voucher": return "bell_bag"
 		"open_airport": return "plane"
 		"eat": return "apple"
-		"place": return "sofa"
+		"place", "place_3d": return "sofa"
 		"split_one", "split_pick": return "sort"
 		"toggle_lock": return "lock"
 		"drop": return "package"
@@ -326,8 +326,7 @@ func _open_slot_popover(slot_idx: int) -> void:
 		if iid in ["crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_pumpkin_white", "crop_pumpkin_green"]:
 			_popover_actions.append({"id": "plant", "label": "栽种"})
 	if cat == "furniture" or cat == "fence":
-		_popover_actions.append({"id": "place_3d", "label": "选位摆放", "primary": true})
-		_popover_actions.append({"id": "place", "label": "摆放"})
+		_popover_actions.append({"id": "place_3d", "label": "摆放", "icon": "sofa", "primary": true})
 	elif bool(IsleFoodEcologyScript.can_prep_live_critter(iid, db).get("ok", false)):
 		_popover_actions.append({"id": "prep_fresh", "label": "处理成生鲜"})
 	if qty == 2:

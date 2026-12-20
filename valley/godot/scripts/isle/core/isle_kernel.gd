@@ -4991,7 +4991,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 	var is_indoor := interior_stage != null and interior_stage.is_active
 	var is_swim := swim_state != null and swim_state.is_in_water()
 	if is_swim and action in ["equip", "unequip", "drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_partner_cabin", "wear_wetsuit", "wear_garment", "place_tailor_kit", "open_airport"]:
-		ui_root.show_toast("在海里游泳时无法执行此操作，请先登上沙滩")
+		ui_root.show_toast("需先上岸")
 		return
 	if action == "open_airport":
 		if ui_root != null:
@@ -5005,10 +5005,10 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			if ui_root.decor_ui != null and ui_root.decor_ui.has_method("begin_place_from_pocket_slot"):
 				ui_root.decor_ui.call("begin_place_from_pocket_slot", slot_idx)
 		elif ui_root != null:
-			ui_root.show_toast("这里不能摆放家具哦")
+			ui_root.show_toast("这里不能摆放")
 		return
 	if is_indoor and action in ["drop", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_partner_cabin", "place_tailor_kit", "apply_compost"]:
-		ui_root.show_toast("室内布置请点击「布置」，户外操作需先走出家门哦")
+		ui_root.show_toast("需到户外使用")
 		return
 	if action == "place_partner_cabin" and villagers.manager_only and villagers.cabin_pending:
 		if String(pockets.get_slot(slot_idx).get("id", "")) != "partner_cabin_kit":
@@ -5022,12 +5022,12 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		return
 	if action == "place_3d":
 		if mystery_tour != null and mystery_tour.is_active:
-			ui_root.show_toast("离岛探险中可使用「原地摆放」")
+			action = "place"
+		else:
+			var p3_sd := pockets.get_slot(slot_idx)
+			if not p3_sd.is_empty() and ui_root != null:
+				ui_root.open_outdoor_decor_place(slot_idx, String(p3_sd.get("id", "")), String(p3_sd.get("variant", "")))
 			return
-		var p3_sd := pockets.get_slot(slot_idx)
-		if not p3_sd.is_empty() and ui_root != null:
-			ui_root.open_outdoor_decor_place(slot_idx, String(p3_sd.get("id", "")), String(p3_sd.get("variant", "")))
-		return
 	var pc := get_player_cell()
 	var fdir := _get_facing_cell_dir()
 	var pre_eat_slot := pockets.get_slot(slot_idx) if action == "eat" else {}

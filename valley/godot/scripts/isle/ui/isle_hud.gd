@@ -653,8 +653,9 @@ func _compute_top_banners() -> void:
 	if _catch_card_ttl > 0.0 and not _catch_card.is_empty():
 		var c_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _catch_vis_t))
 		var c_slide := roundf((1.0 - c_ease) * (8.0 if _derby_pill_rect.size.y > 0.0 else -14.0))
-		var cw_c := 316.0 if _is_compact else 412.0
-		var ch_c := 60.0 if _is_compact else 70.0
+		var has_sub_c := bool(_catch_card.get("full_pocket", false))
+		var cw_c := (312.0 if _is_compact else 380.0) if not has_sub_c else (336.0 if _is_compact else 412.0)
+		var ch_c := (52.0 if _is_compact else 58.0) if not has_sub_c else (62.0 if _is_compact else 70.0)
 		var c_rect := Rect2(roundf((vs.x - cw_c) * 0.5), top_banner_base + c_slide, cw_c, ch_c)
 		if not dialogue_open and stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
 			var sr_st := _compute_stamina_rect()
@@ -981,10 +982,11 @@ func _draw() -> void:
 	var top_banner_base := (_place_banner_rect.end.y + 6.0) if _place_banner_rect.size.y > 0.0 else ((_sleep_pill_rect.end.y + 6.0) if _sleep_pill_rect.size.y > 0.0 else ((_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0)))
 	if _last_catch_card_rect.size.y > 0.0:
 		var cr_c := _last_catch_card_rect
+		var full_pk_c := bool(_catch_card.get("full_pocket", false))
 		M.draw_chassis(self, cr_c, true, M.COL_PANEL)
 		var lcd_c := Rect2(cr_c.position.x + 6.0, cr_c.position.y + 6.0, cr_c.size.x - 12.0, cr_c.size.y - 12.0)
 		M.draw_lcd_screen(self, lcd_c, false, true)
-		var tsz_c := 42.0 if _is_compact else 50.0
+		var tsz_c := (34.0 if _is_compact else 40.0) if not full_pk_c else (42.0 if _is_compact else 50.0)
 		var tx_c := lcd_c.position.x + 6.0
 		var ty_c := roundf(lcd_c.position.y + (lcd_c.size.y - tsz_c) * 0.5)
 		var is_new_c := bool(_catch_card.get("is_new", false))
@@ -1017,13 +1019,16 @@ func _draw() -> void:
 			badge_bd = Color("#A9D2B2")
 			badge_fg = M.COL_ACCENT_TEXT
 		var badge_w := roundf(M.measure_text_px(badge_txt, 12) + 46.0) if not badge_txt.is_empty() else 0.0
-		M.draw_text(self, f, Vector2(ix_c, lcd_c.position.y + (18.0 if _is_compact else 21.0)), M.fit_text_px(title_c, avail_c - (badge_w + 8.0 if badge_w > 0.0 else 4.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-		if badge_w > 0.0:
-			M.draw_badge_pill(self, Rect2(lcd_c.end.x - badge_w - 6.0, lcd_c.position.y + 5.0, badge_w, 18.0), badge_ic, badge_txt, badge_bg, badge_bd, badge_fg)
-		var sub_c := String(_catch_card.get("quip", ""))
-		if bool(_catch_card.get("full_pocket", false)):
-			sub_c = "口袋已满！已收录图鉴并暂先放生～"
-		M.draw_text(self, f, Vector2(ix_c, lcd_c.end.y - (8.0 if _is_compact else 12.0)), M.fit_text_px(sub_c, avail_c, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		if full_pk_c:
+			M.draw_text(self, f, Vector2(ix_c, lcd_c.position.y + (18.0 if _is_compact else 21.0)), M.fit_text_px(title_c, avail_c - (badge_w + 8.0 if badge_w > 0.0 else 4.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+			if badge_w > 0.0:
+				M.draw_badge_pill(self, Rect2(lcd_c.end.x - badge_w - 6.0, lcd_c.position.y + 5.0, badge_w, 18.0), badge_ic, badge_txt, badge_bg, badge_bd, badge_fg)
+			M.draw_text(self, f, Vector2(ix_c, lcd_c.end.y - (8.0 if _is_compact else 12.0)), M.fit_text_px("口袋已满，已收录图鉴并放生", avail_c, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		else:
+			var title_y := M.text_baseline_y(lcd_c.position.y, lcd_c.size.y, 12)
+			M.draw_text(self, f, Vector2(ix_c, title_y), M.fit_text_px(title_c, avail_c - (badge_w + 8.0 if badge_w > 0.0 else 4.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+			if badge_w > 0.0:
+				M.draw_badge_pill(self, Rect2(lcd_c.end.x - badge_w - 6.0, roundf(lcd_c.position.y + (lcd_c.size.y - 20.0) * 0.5), badge_w, 20.0), badge_ic, badge_txt, badge_bg, badge_bd, badge_fg)
 	elif _toast_ttl > 0.0 and not _toast_text.is_empty():
 		var t_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _toast_vis_t))
 		var t_slide := roundf((1.0 - t_ease) * -8.0)

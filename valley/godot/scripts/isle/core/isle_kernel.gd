@@ -149,6 +149,7 @@ var _is_booted: bool = false
 var _last_rollover_check_s: float = 0.0
 var _last_renovation_check_s: float = 0.0
 var _critter_refresh_acc: float = 0.0
+var _last_acre_critter_refresh_s: float = -10.0
 var _freshness_tick_acc: float = 0.0
 var _live_time_s: float = 0.0
 var _cabin_retry_at := 0.0
@@ -611,6 +612,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		game.get("catalog").call("prune_unused_glb_cache")
 	_is_booted = true
 	hero_life.resume(self)
+	if interior_stage == null or not interior_stage.is_active:
+		_trigger_critter_refresh(true)
 
 	if onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
 		ui_root.onboarding_ui.can_return_to_saves = _created_from_save_select or save_store.list_slots().size() > 1
@@ -1492,12 +1495,46 @@ func _on_camera_moved_acre(acre: Vector2i) -> void:
 		if terrain_chunks != null and terrain_chunks.mat_ground != null and camera_rig != null:
 			world_props.sync_ground_building_rects(terrain_chunks.mat_ground, camera_rig.locked_target_pos)
 	_refresh_fauna_and_water_anchors(acre)
+	_trigger_critter_refresh(false)
 
 
 func _on_player_moved_acre(_acre: Vector2i) -> void:
 	# Free-roaming camera owns visual chunk/prop/fauna streaming so walking far away NEVER unloads
 	# trees, buildings, flora, or ambience on the stationary camera's side!
 	_sync_world_visual_hooks()
+	_trigger_critter_refresh(false)
+
+
+func _is_player_resting() -> bool:
+	return villagers != null and villagers.manager_only and villagers.life != null and villagers.life.mode != "awake"
+
+
+func _is_player_seated() -> bool:
+	return _outdoor_seated or _indoor_seated or (player_actor != null and (player_actor.is_seated_or_seating() or player_actor.is_getting_up()))
+
+
+func _trigger_critter_refresh(force: bool = false) -> void:
+	if not _is_booted or _startup_select_mode or player_actor == null or db == null or clock == null or session == null:
+		return
+	if interior_stage != null and interior_stage.is_active:
+		return
+	if not force and (_live_time_s - _last_acre_critter_refresh_s) < 1.8:
+		return
+	_last_acre_critter_refresh_s = _live_time_s
+	var pc := get_player_cell()
+	var dt_live := clock.get_datetime()
+	var m_now := int(dt_live.get("month", 6))
+	var h_now := int(dt_live.get("hour", 10))
+	var raining_now := is_currently_raining()
+	var amap_live := _active_outdoor_map()
+	var cam_c_live := _get_visual_view_cell(pc)
+	if fishing != null:
+		fishing.refresh_nearby_shadows(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live)
+	if bugs != null:
+		bugs.refresh_nearby_bugs(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live)
+	if world_props != null:
+		var on_tour_r := (mystery_tour != null and mystery_tour.is_active)
+		world_props.sync_living_critters_and_sky(fishing, bugs, null if on_tour_r else sky_gifts, player_actor)
 
 
 func _active_outdoor_map() -> IsleTileMapScript:
@@ -2808,7 +2845,7 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 	if over_tf_bar:
 		ui_root.set_world_hover(screen_pos, "", "")
 		return
-	if _fish_charge_active:
+	if _fish_charge_active or _is_player_resting():
 		if ui_root != null:
 			ui_root.set_world_hover(screen_pos, "", "")
 		return
@@ -2830,6 +2867,11 @@ func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 		if bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
 			_update_building_place_hover(hit["cell"] as Vector2i)
 			_commit_building_place_at_cursor()
+		return
+	if _is_player_resting():
+		if ui_root != null:
+			ui_root.close_context_menu()
+			ui_root.show_toast("需先起身")
 		return
 	if villagers == null or not villagers.manager_only or villagers.life.mode == "awake":
 		hero_life.interrupt(self, true)
@@ -2866,6 +2908,9 @@ func _on_world_right_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 		cancel_building_place_mode(false)
 		return
 	if ui_root == null:
+		return
+	if _is_player_resting():
+		ui_root.close_context_menu()
 		return
 	var acts := resolve_world_actions(hit)
 	if terraforming != null and terraforming.helmet_on and bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
@@ -2910,8 +2955,18 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 		ui_root.show_toast(String(act.get("disabled_toast", act.get("label", "需要对应工具才能操作"))))
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
-	hero_life.interrupt(self, true)
 	var k := String(act.get("kind", ""))
+	if k == "wake_from_rest":
+		if villagers != null and villagers.manager_only and hero_life != null:
+			hero_life.request_rest(self, "awake")
+			if ui_root != null:
+				ui_root.refresh_all_views()
+		return
+	if _is_player_resting():
+		if ui_root != null:
+			ui_root.show_toast("需先起身")
+		return
+	hero_life.interrupt(self, true)
 	if k == "walk" or k == "swim_to":
 		_stand_up_if_seated(false)
 		var dst: Vector3 = act.get("stand_pos", Vector3.ZERO) as Vector3
@@ -2992,6 +3047,8 @@ func _can_hold_charge_fishing_rod() -> bool:
 	if terraforming != null and terraforming.helmet_on:
 		return false
 	if _outdoor_seated or player_actor.is_seated_or_seating() or player_actor.is_getting_up():
+		return false
+	if _is_player_resting() or (hero_life != null and hero_life.angling):
 		return false
 	if ui_root != null and ui_root.is_input_blocked():
 		return false
@@ -3531,16 +3588,10 @@ func _process(delta: float) -> void:
 						_balloon_whoosh_cd = 4.2
 						_play_world_foley("tree_rustle")
 			_critter_refresh_acc += delta
-			# Restrained ACNH-style critter replenishment cadence (12s trickle instead of dense 2.2s waves)
-			if _critter_refresh_acc >= 12.0:
+			# Responsive critter replenishment (5s trickle + immediate refresh on boot & acre transition)
+			if _critter_refresh_acc >= 5.0:
 				_critter_refresh_acc = 0.0
-				var m_now := int(dt_live.get("month", 6))
-				var h_now := int(dt_live.get("hour", 10))
-				var cam_c_live := _get_visual_view_cell(pc)
-				if fishing != null:
-					fishing.refresh_nearby_shadows(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live)
-				if bugs != null:
-					bugs.refresh_nearby_bugs(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live)
+				_trigger_critter_refresh(true)
 			if world_props != null:
 				world_props.sync_living_critters_and_sky(fishing, bugs, null if on_tour_live else sky_gifts, player_actor)
 			if autonomy != null and (mystery_tour == null or not mystery_tour.is_active) and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
@@ -3656,6 +3707,11 @@ func _on_nearby_entry_selected(index: int, anchor_screen_pos: Vector2) -> void:
 func _update_context_prompt(pc: Vector2i) -> void:
 	if is_building_place_mode():
 		_push_nearby_entries([])
+		return
+	if _is_player_resting():
+		var wk_lbl := "唤醒" if String(villagers.life.mode) == "sleep" else "起身"
+		var wk_act := {"kind": "wake_from_rest", "label": wk_lbl, "icon": "sun", "immediate": true}
+		_push_nearby_entries([_make_nearby_entry("wake_from_rest", wk_lbl, [wk_act], 0.0, 0, "sun", wk_lbl, wk_act)])
 		return
 	if onboarding.phase == IsleOnboardingScript.PHASE_PITCH_TENT:
 		var ghost_c := Vector2i(pc.x - 1, pc.y - 3)
@@ -4232,6 +4288,9 @@ func _on_world_interact() -> void:
 		else:
 			_play_world_foley("water_plop")
 			player_actor.set_fishing_motion_phase("escaped" if r_res.get("escaped", false) else "ended")
+		if world_props != null:
+			var on_t_rf := (mystery_tour != null and mystery_tour.is_active)
+			world_props.sync_living_critters_and_sky(fishing, bugs, null if on_t_rf else sky_gifts, player_actor)
 	elif k == "swing_net":
 		player_actor.play_tool_action(k)
 		_play_world_foley("tool_whoosh")
@@ -5276,6 +5335,9 @@ func _begin_building_place_mode(kind: String, is_relocate: bool = false, prefer_
 	if mystery_tour != null and mystery_tour.is_active:
 		ui_root.show_toast("回家后再进行建筑选址")
 		return
+	if _is_player_resting() or _is_player_seated():
+		ui_root.show_toast("需先起身")
+		return
 	if interior_stage != null and interior_stage.is_active:
 		ui_root.show_toast("请先走到户外再选择建筑位置")
 		return
@@ -5528,7 +5590,15 @@ func wear_pocket_garment(slot_idx: int) -> Dictionary:
 func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void:
 	var is_indoor := interior_stage != null and interior_stage.is_active
 	var is_swim := swim_state != null and swim_state.is_in_water()
-	if is_swim and action in ["equip", "unequip", "drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_partner_cabin", "wear_wetsuit", "wear_garment", "place_tailor_kit", "open_airport"]:
+	var is_rest := _is_player_resting()
+	var is_seated := _is_player_seated()
+	if is_rest and action in ["equip", "unequip", "eat", "drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_partner_cabin", "wear_wetsuit", "wear_garment", "place_tailor_kit", "apply_compost", "open_airport", "use_medicine"]:
+		ui_root.show_toast("需先起身")
+		return
+	if is_seated and action in ["drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_partner_cabin", "wear_wetsuit", "place_tailor_kit", "apply_compost"]:
+		ui_root.show_toast("需先起身")
+		return
+	if is_swim and action in ["equip", "unequip", "drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_partner_cabin", "wear_wetsuit", "wear_garment", "place_tailor_kit", "apply_compost", "open_airport"]:
 		ui_root.show_toast("需先上岸")
 		return
 	if action == "open_airport":
@@ -5799,6 +5869,9 @@ func _on_phone_app(app_id: String) -> void:
 			ui_root.camera_mode.force_fail_for_test = _test_force_photo_fail
 			ui_root.open_camera_mode()
 		"rescue":
+			if _is_player_resting() and hero_life != null:
+				hero_life.request_rest(self, "awake")
+			_stand_up_if_seated(true)
 			if swim_state != null and swim_state.is_in_water():
 				force_land_from_swim()
 			var po := tile_map.get_plaza_origin()
@@ -5930,6 +6003,10 @@ func _on_title_changed(pref: String, suff: String) -> void:
 
 
 func _on_tool_ring_chosen(ring_idx: int) -> void:
+	if _is_player_resting():
+		if ui_root != null:
+			ui_root.show_toast("需先起身")
+		return
 	var res := session.commit_op("player", "equip_tool_ring", func() -> Dictionary:
 		var lm := _require_land_mode(true, true)
 		if not bool(lm.get("ok", false)):
@@ -5951,6 +6028,10 @@ func _on_tool_ring_chosen(ring_idx: int) -> void:
 
 
 func _on_tool_unequip() -> void:
+	if _is_player_resting():
+		if ui_root != null:
+			ui_root.show_toast("需先起身")
+		return
 	var res := session.commit_op("player", "unequip_tool", func() -> Dictionary:
 		var lm := _require_land_mode(true, true)
 		if not bool(lm.get("ok", false)):
@@ -6319,6 +6400,11 @@ func _update_indoor_context_prompt() -> void:
 	if ui_root.is_modal_open("decor_ui"):
 		_push_nearby_entries([])
 		return
+	if _is_player_resting():
+		var wk_in_lbl := "唤醒" if String(villagers.life.mode) == "sleep" else "起身"
+		var wk_in_act := {"kind": "wake_from_rest", "label": wk_in_lbl, "icon": "sun", "immediate": true}
+		_push_nearby_entries([_make_nearby_entry("wake_from_rest", wk_in_lbl, [wk_in_act], 0.0, 0, "sun", wk_in_lbl, wk_in_act)])
+		return
 	var p := player_actor.current_anchor_pos
 	var p2 := Vector2(p.x, p.z)
 	var entries: Array[Dictionary] = []
@@ -6401,6 +6487,10 @@ func _update_indoor_context_prompt() -> void:
 func _on_enter_interior_decor() -> void:
 	if interior_stage == null:
 		return
+	if _is_player_resting():
+		if ui_root != null:
+			ui_root.show_toast("需先起身")
+		return
 	if not interior_stage.is_active:
 		var er := enter_player_home("main")
 		if not bool(er.get("ok", false)):
@@ -6412,7 +6502,7 @@ func _on_enter_interior_decor() -> void:
 
 
 func _on_interior_op(op: Dictionary) -> void:
-	if _indoor_seated:
+	if _indoor_seated or _is_player_resting():
 		ui_root.show_toast("先起身再布置")
 		return
 	var pc2 := IsleRoomLayoutScript.world_to_cell2(player_actor.current_anchor_pos.x, player_actor.current_anchor_pos.z) if player_actor != null else Vector2i(99999, 99999)
@@ -7973,6 +8063,8 @@ func _on_town_hall_buy_plot() -> void:
 
 
 func _on_reaction_triggered(reaction_id: String) -> void:
+	if _is_player_resting():
+		return
 	var rdef := db.get_reaction_def(reaction_id)
 	var b_icon := String(rdef.get("bubble", "sparkle"))
 	if player_actor != null:
@@ -9425,6 +9517,11 @@ func _on_terraform_path_selected(path_kind: int, design_slot: int = 0) -> void:
 func toggle_terraforming_helmet_op(force_state: int = -1) -> Dictionary:
 	if terraforming == null or session == null:
 		return {"ok": false, "reason": "missing_dep"}
+	var want_enable := (force_state == 1) or (force_state == -1 and not terraforming.helmet_on)
+	if want_enable and (_is_player_resting() or _is_player_seated()):
+		if ui_root != null:
+			ui_root.show_toast("需先起身")
+		return {"ok": false, "reason": "player_resting"}
 	var on_t := (mystery_tour != null and mystery_tour.is_active)
 	var in_i := (interior_stage != null and interior_stage.is_active)
 	var sw_n := (swim_state != null and swim_state.is_in_water())
@@ -9449,6 +9546,8 @@ func toggle_terraforming_helmet_op(force_state: int = -1) -> Dictionary:
 
 
 func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: bool = true, chamfer_bit: int = 0) -> Dictionary:
+	if _is_player_resting() or _is_player_seated():
+		return {"ok": false, "reason": "player_resting"}
 	var lm := _require_land_mode(false, false)
 	if not bool(lm.get("ok", false)):
 		return lm
@@ -10428,7 +10527,9 @@ func _refresh_fauna_and_water_anchors(center_acre: Vector2i) -> void:
 		return
 	var anchors: Dictionary = world_props.call("collect_fauna_and_water_anchors", center_acre, 1) as Dictionary
 	if terrain_chunks != null and terrain_chunks.has_method("sync_water_anchors"):
-		terrain_chunks.call("sync_water_anchors", anchors.get("crowns", []) as Array, anchors.get("fish_lanes", []) as Array)
+		# Never feed decorative shader-only fish_lanes into the live island water: every visible fish shadow
+		# in water MUST correspond 1:1 to a real catchable IsleFishing shadow that vanishes when caught!
+		terrain_chunks.call("sync_water_anchors", anchors.get("crowns", []) as Array, [])
 	if game != null:
 		var nat: Variant = game.get("nature")
 		if nat != null and nat.has_method("sync_isle_spatial_anchors"):
@@ -10834,6 +10935,10 @@ func _on_toggle_window_curtain(win_idx: int) -> void:
 
 
 func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) -> void:
+	if _is_player_resting():
+		if ui_root != null:
+			ui_root.show_toast("需先起身")
+		return
 	if mystery_tour != null and mystery_tour.is_active:
 		return
 	var pc := get_player_cell()
@@ -10867,7 +10972,7 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 
 
 func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> void:
-	if _outdoor_seated and player_actor.occupied_socket_uid.begins_with(pid + ":"):
+	if _is_player_resting() or (_outdoor_seated and player_actor.occupied_socket_uid.begins_with(pid + ":")):
 		ui_root.show_toast("需先起身")
 		return
 	if mystery_tour != null and mystery_tour.is_active:
@@ -10917,7 +11022,7 @@ func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> vo
 
 
 func _on_outdoor_stow_committed(pid: String) -> void:
-	if _outdoor_seated and player_actor.occupied_socket_uid.begins_with(pid + ":"):
+	if _is_player_resting() or (_outdoor_seated and player_actor.occupied_socket_uid.begins_with(pid + ":")):
 		ui_root.show_toast("需先起身")
 		return
 	if mystery_tour != null and mystery_tour.is_active:

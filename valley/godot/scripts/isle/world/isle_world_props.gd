@@ -741,26 +741,7 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 				var arch_e: String = "lake_spruce" if sp_e < 4 else ("lake_fir" if sp_e < 7 else ("lake_scots_pine" if sp_e < 9 else "lake_birch"))
 				spawn_horizon_tree.call(Vector3(wx_e, y3, wz_e), arch_e, sc_w, float((h_e % 60) - 30), h_e % 3, false, rec_w)
 
-		# 3. Distant far-shore pine crowns across the wide southern lake (z = map_z1 + 26..36)
-		var far_islets: Array[Array] = [
-			[-76.0, map_z1 + 28.0, 22.0, 1.35],
-			[-18.0, map_z1 + 36.0, 18.0, 1.05],
-			[44.0, map_z1 + 32.0, 26.0, 1.50],
-			[98.0, map_z1 + 26.0, 20.0, 1.25],
-		]
-		for fi in range(far_islets.size()):
-			var ispec: Array = far_islets[fi]
-			var icx: float = float(ispec[0])
-			var icz: float = float(ispec[1])
-			var span_x: float = float(ispec[2])
-			var ih: float = float(ispec[3])
-			for ti in range(-3, 4):
-				var tx := icx + float(ti) * (span_x * 0.28)
-				var tz := icz + sin(float(ti + fi) * 1.4) * 3.2
-				var arch_f: String = "lake_spruce" if ((ti + fi) % 2 == 0) else "lake_fir"
-				spawn_horizon_tree.call(Vector3(tx, ih, tz), arch_f, 1.06 + absf(sin(float(ti * 3 + fi))) * 0.24, float(((ti * 53 + fi * 91) % 50) - 25), absi(ti + fi) % 2, false)
-
-		# 4. Subtle timber channel markers floating gently near the southern lake horizon (keeps boathouse lane open!)
+		# 3. Subtle timber channel markers floating gently near the southern lake horizon (keeps boathouse lane open!)
 		var wy_lk := IsleTileMapScript.tier_y(0) - 0.22
 		for bx in range(10, IsleTileMapScript.WIDTH - 8, 16):
 			if absi(bx - 55) <= 10:
@@ -807,8 +788,6 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 			[map_x1 + 26.0, 52.0, 0.95],
 			[-48.0, map_z0 - 26.0, 1.35],
 			[56.0, map_z0 - 30.0, 1.20],
-			[-62.0, map_z1 + 30.0, 1.10],
-			[68.0, map_z1 + 32.0, 1.15],
 		]
 		for si in range(sea_stacks.size()):
 			var stk: Array = sea_stacks[si]
@@ -4103,7 +4082,7 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 			if cstate == "casting_flight":
 				b_live = bpos
 			else:
-				var dip := 0.13 if cstate == "biting" else (0.19 if cstate == "nibbling" else (0.24 + sin(_time_acc * 3.8) * 0.025))
+				var dip := 0.04 if cstate == "biting" else (0.14 if cstate == "nibbling" else (0.24 + sin(_time_acc * 3.8) * 0.025))
 				b_live = Vector3(bpos.x, bpos.y + dip, bpos.z)
 			_bobber_node.position = b_live
 

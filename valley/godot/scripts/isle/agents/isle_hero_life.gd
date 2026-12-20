@@ -200,7 +200,11 @@ func request_rest(k: Node, mode: String, auto_home := false, bed_uid := "", hint
 	if not k.villagers.manager_only or k.onboarding.phase != "active":
 		return {"ok": false, "reason": "not_resident"}
 	var at_home: bool = k.interior_stage.is_active and k.interior_stage.site_id == "home:player"
-	if mode != "awake" and (k.mystery_tour.is_active or k.swim_state.is_in_water() or k.fishing.cast_state != "idle" or (k.interior_stage.is_active and not at_home) or k.player_actor.is_seated_or_seating()):
+	var charging_rod: bool = bool(k.get("_fish_charge_active"))
+	var placing_bld: bool = k.has_method("is_building_place_mode") and bool(k.call("is_building_place_mode"))
+	var helmet_on: bool = k.terraforming != null and bool(k.terraforming.helmet_on)
+	var seated_or_hop: bool = bool(k.get("_outdoor_seated")) or bool(k.get("_indoor_seated")) or bool(k.player_actor.is_seated_or_seating()) or bool(k.player_actor.is_getting_up()) or (k.player_controller != null and bool(k.player_controller.is_cliff_hopping()))
+	if mode != "awake" and (k.mystery_tour.is_active or k.swim_state.is_in_water() or k.fishing.cast_state != "idle" or charging_rod or placing_bld or helmet_on or (k.interior_stage.is_active and not at_home) or seated_or_hop):
 		return {"ok": false, "reason": "busy"}
 	var seat := {}
 	var bed := {}
@@ -222,6 +226,14 @@ func request_rest(k: Node, mode: String, auto_home := false, bed_uid := "", hint
 	)
 	if result.ok:
 		k.player_controller.cancel_click_walk()
+		if mode != "awake":
+			if k.has_method("_on_rod_charge_cancelled"):
+				k.call("_on_rod_charge_cancelled")
+			k.player_controller.cancel_rod_charge(false)
+			k.player_controller.rod_hold_enabled = false
+			if k.ui_root != null:
+				k.ui_root.close_context_menu()
+				k.ui_root.set_world_hover(Vector2.ZERO, "", "")
 		walking = false
 		leave_home = false
 		resume_after_rest = auto_home and at_home and mode != "awake"
@@ -1239,4 +1251,7 @@ func _tick_cast(k: Node, delta: float) -> void:
 	if result.ok:
 		k.player_actor.set_fishing_motion_phase("landed", result.catch_pos)
 		k.player_actor.trigger_greet_hop()
+		if k.world_props != null:
+			var on_t_fl: bool = k.mystery_tour != null and bool(k.mystery_tour.is_active)
+			k.world_props.sync_living_critters_and_sky(k.fishing, k.bugs, null if on_t_fl else k.sky_gifts, k.player_actor)
 		k.ui_root.refresh_all_views()

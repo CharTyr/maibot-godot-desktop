@@ -1217,13 +1217,23 @@ func open_save_manager_ingame(store: Variant, active_slot: String, read_only: bo
 	_sync_hud_modal_flags()
 
 
+func _is_player_resting() -> bool:
+	return hud != null and hud.villagers != null and bool(hud.villagers.get("manager_only")) and hud.villagers.life != null and String(hud.villagers.life.mode) != "awake"
+
+
 func open_outdoor_decor_place(slot_idx: int, item_id: String, variant: String = "") -> void:
+	if _is_player_resting():
+		show_toast("需先起身")
+		return
 	close_all_modals(true)
 	outdoor_decor_ui.begin_place_from_pocket(slot_idx, item_id, variant)
 	_sync_hud_modal_flags()
 
 
 func open_outdoor_decor_edit(pid: String) -> void:
+	if _is_player_resting():
+		show_toast("需先起身")
+		return
 	close_all_modals(true)
 	outdoor_decor_ui.begin_edit_existing(pid)
 	_sync_hud_modal_flags()
@@ -1295,6 +1305,9 @@ func open_town_hall(tab: String = "tune") -> void:
 func toggle_reactions() -> void:
 	if is_modal_open("onboarding_ui") or dialogue.is_open:
 		return
+	if _is_player_resting():
+		show_toast("需先起身")
+		return
 	if is_modal_open("reactions_ui"):
 		reactions_ui.close_wheel()
 	else:
@@ -1327,6 +1340,9 @@ func open_airport() -> void:
 
 
 func open_decor_mode() -> void:
+	if _is_player_resting():
+		show_toast("需先起身")
+		return
 	close_all_modals(true)
 	decor_ui.open_mode()
 	_sync_hud_modal_flags()
@@ -1372,6 +1388,9 @@ func open_mailbox() -> void:
 
 func toggle_tool_ring() -> void:
 	if is_modal_open("onboarding_ui") or dialogue.is_open:
+		return
+	if _is_player_resting() and not is_modal_open("tool_ring_ui"):
+		show_toast("需先起身")
 		return
 	if is_modal_open("tool_ring_ui"):
 		tool_ring_ui.close_ring()

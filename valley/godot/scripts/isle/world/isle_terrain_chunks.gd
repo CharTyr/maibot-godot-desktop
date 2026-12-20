@@ -555,28 +555,8 @@ func rebuild_horizon_skirt() -> void:
 		emit_alpine_peak.call( 48.0, map_z0 - 35.0, 24.0, 13.0, y4, 22.0, 4)
 		emit_alpine_peak.call( 96.0, map_z0 - 32.0, 20.0, 12.0, y4, 17.0, 4)
 
-		# Distant far-shore pine ridge islets across the wide southern lake (z = map_z1 + 26..48)
-		var far_islets: Array[Array] = [
-			[-76.0, map_z1 + 28.0, 26.0, 11.0, 1.35],
-			[-18.0, map_z1 + 36.0, 22.0, 9.0, 1.05],
-			[44.0, map_z1 + 32.0, 30.0, 12.0, 1.50],
-			[98.0, map_z1 + 26.0, 24.0, 10.0, 1.25],
-		]
-		for isl_spec in far_islets:
-			var icx: float = float(isl_spec[0])
-			var icz: float = float(isl_spec[1])
-			var irx: float = float(isl_spec[2])
-			var irz: float = float(isl_spec[3])
-			var ih: float = float(isl_spec[4])
-			_emit_grass_quad(st_grass, icx - irx, icx + irx, icz - irz, icz + irz, ih, g_col)
-			_emit_cliff_span(st_cliff, Vector3(icx - irx, 0.0, icz - irz), Vector3(icx + irx, 0.0, icz - irz), ih, by0, Vector3(0, 0, -1), uv_lip, uv_stone_a, uv_earth_deep)
-			_emit_cliff_span(st_cliff, Vector3(icx + irx, 0.0, icz + irz), Vector3(icx - irx, 0.0, icz + irz), ih, by0, Vector3(0, 0, 1), uv_lip, uv_stone_a, uv_earth_deep)
-			_emit_cliff_span(st_cliff, Vector3(icx - irx, 0.0, icz + irz), Vector3(icx - irx, 0.0, icz - irz), ih, by0, Vector3(-1, 0, 0), uv_lip, uv_stone_a, uv_earth_deep)
-			_emit_cliff_span(st_cliff, Vector3(icx + irx, 0.0, icz - irz), Vector3(icx + irx, 0.0, icz + irz), ih, by0, Vector3(1, 0, 0), uv_lip, uv_stone_a, uv_earth_deep)
-
-		# Towering SW & SE fjord crags rising behind the southern far-shore pine terraces (leaving central ferry pass sunlit!)
-		emit_alpine_peak.call(-74.0, map_z1 + 36.0, 34.0, 18.0, 1.35, 24.0, 5)
-		emit_alpine_peak.call( 76.0, map_z1 + 34.0, 36.0, 18.0, 1.45, 26.0, 5)
+		# South horizon stays open deep lake water so the north-looking orthographic camera never
+		# clips through foreground islets or fjord peaks along the bottom of the viewport.
 	else:
 		# Ocean Island & Mystery Tour Islets: seamless infinite water on all 4 sides!
 		emit_water_rect.call(map_x0 - ext, map_x1 + ext, map_z0 - ext, map_z0)
@@ -584,7 +564,7 @@ func rebuild_horizon_skirt() -> void:
 		emit_water_rect.call(map_x0 - ext, map_x0, map_z0, map_z1)
 		emit_water_rect.call(map_x1, map_x1 + ext, map_z0, map_z1)
 
-		# Distant scenic reef sea-stack islets far out on the horizon (26..44m outside playable ocean!)
+		# Distant scenic reef sea-stack islets along W/E/N horizons (south stays open ocean for camera clearance!)
 		var g_col_i := Color(1.0, 1.0, 1.0, 1.0)
 		var sea_stacks: Array[Array] = [
 			[map_x0 - 28.0, -44.0, 9.0, 7.0, 1.05],
@@ -593,8 +573,6 @@ func rebuild_horizon_skirt() -> void:
 			[map_x1 + 26.0, 52.0, 8.5, 6.5, 0.95],
 			[-48.0, map_z0 - 26.0, 14.0, 8.0, 1.35],
 			[56.0, map_z0 - 30.0, 12.0, 7.5, 1.20],
-			[-62.0, map_z1 + 30.0, 12.0, 7.0, 1.10],
-			[68.0, map_z1 + 32.0, 13.0, 7.5, 1.15],
 		]
 		for stk in sea_stacks:
 			var sx: float = float(stk[0])

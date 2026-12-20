@@ -81,6 +81,7 @@ var _ghost_sig: String = ""
 var _ghost_mats: Array[ShaderMaterial] = []
 var _ghost_local_aabb: AABB = AABB()
 var _has_ghost_aabb: bool = false
+var _ghost_dragging: bool = false
 
 # Layout hitboxes
 var _tl_rect: Rect2 = Rect2()
@@ -449,6 +450,7 @@ func _rotate_candidate(delta_deg: int) -> void:
 
 func _cancel_selection() -> void:
 	_reset_drag_state(true)
+	_ghost_dragging = false
 	_mode = "none"
 	_active_item_id = ""
 	_active_move_uid = ""
@@ -829,12 +831,9 @@ func _compute_layout() -> void:
 		var e := _shelf_entries[start_idx + i]
 		_shelf_card_rects.append({"entry": e, "rect": Rect2(cx0 + float(i) * (cell_sz + gap), row_y, cell_sz, cell_sz)})
 
-	# 4. Floating 3-Key Action Tray: [放这] / [旋转] / [收回|取消] (7px outer tray pad, 6px button gap)
+	# 4. Steady Docked 3-Key Action Tray: [放这] / [旋转] / [收回|取消] centered above shelf
 	_capsule_rect = Rect2()
 	if _mode != "none" and stage != null and not _active_item_id.is_empty():
-		var fp := IsleRoomLayoutScript.get_item_footprint(_active_item_id, db, _cand_rot)
-		var wc := IsleRoomLayoutScript.cell_to_world_center(_cand_x2, _cand_z2, fp)
-		var sc := _project_world(wc)
 		var tray_pad := 5.0 if _is_compact else 7.0
 		var btn_gap := 5.0 if _is_compact else 6.0
 		var w_place := 62.0 if _is_compact else 74.0
@@ -843,8 +842,8 @@ func _compute_layout() -> void:
 		var bh := 26.0 if _is_compact else 30.0
 		var cap_w := tray_pad * 2.0 + w_place + btn_gap + w_rot + btn_gap + w_stow
 		var cap_h := bh + tray_pad * 2.0
-		var cap_x := clampf(roundf(sc.x - cap_w * 0.5), m, vs.x - m - cap_w)
-		var cap_y := clampf(roundf(sc.y + (24.0 if _is_compact else 34.0)), _tl_rect.end.y + 8.0, _shelf_rect.position.y - cap_h - 8.0)
+		var cap_x := clampf(roundf((vs.x - cap_w) * 0.5), m, vs.x - m - cap_w)
+		var cap_y := clampf(roundf(_shelf_rect.position.y - cap_h - (6.0 if _is_compact else 8.0)), _tl_rect.end.y + 8.0, _shelf_rect.position.y - cap_h - 4.0)
 		_capsule_rect = Rect2(cap_x, cap_y, cap_w, cap_h)
 		var by := cap_y + tray_pad
 		_cap_place_r = Rect2(cap_x + tray_pad, by, w_place, bh)
@@ -922,7 +921,7 @@ func _gui_input(event: InputEvent) -> void:
 		var mp := (event as InputEventMouseMotion).position
 		if _drag_pending and not _drag_active and (mp - _drag_press_pos).length() >= 8.0:
 			_activate_furniture_drag()
-		if _mode != "none" and (not _point_hits_ui_chrome(mp) or _drag_active) and player_controller != null and player_controller.has_method("raycast_indoor_floor_from_screen"):
+		if _mode != "none" and (_ghost_dragging or _drag_active) and player_controller != null and player_controller.has_method("raycast_indoor_floor_from_screen"):
 			var hit: Dictionary = player_controller.call("raycast_indoor_floor_from_screen", _ui_to_screen(mp), 0.0) as Dictionary
 			if bool(hit.get("ok", false)):
 				var hp := hit["pos"] as Vector3
@@ -938,7 +937,10 @@ func _gui_input(event: InputEvent) -> void:
 					queue_redraw()
 	elif event is InputEventMouseButton and not (event as InputEventMouseButton).pressed:
 		var mb_up := event as InputEventMouseButton
-		if mb_up.button_index == MOUSE_BUTTON_LEFT and _drag_pending:
+		if mb_up.button_index == MOUSE_BUTTON_LEFT and _ghost_dragging:
+			_ghost_dragging = false
+			accept_event()
+		elif mb_up.button_index == MOUSE_BUTTON_LEFT and _drag_pending:
 			var was_drag := _drag_active
 			var d_uid := _drag_uid
 			var orig_x2 := _drag_orig_x2
@@ -1069,8 +1071,11 @@ func _gui_input(event: InputEvent) -> void:
 						_revalidate_candidate()
 						_sync_ghost_transform()
 						queue_redraw()
-					if not (mb.device == InputEvent.DEVICE_ID_EMULATION and moved_cell):
+					if mb.double_click and not moved_cell:
+						_ghost_dragging = false
 						_commit_place_or_move()
+					else:
+						_ghost_dragging = true
 				elif stage != null:
 					var uid := ""
 					var ro: Variant = hit.get("ray_origin", null)

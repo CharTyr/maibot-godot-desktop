@@ -286,12 +286,16 @@ func place_partner_in_cabin(
 	clock_hour: int = 10
 ) -> void:
 	var cid := vid.strip_edges().to_lower()
+	if villagers == null or tile_map == null or bool(villagers.get("cabin_pending")):
+		return
 	if not control.has(cid):
 		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}}
 	if get_owner(cid) != "autonomy":
 		return
 	var wp: Variant = world_props if world_props != null else _last_world_props
 	var porch_cell := resolve_cabin_porch_cell(villagers, tile_map, null, cid)
+	if porch_cell.x < 0:
+		return
 	var actor: ValleyResidentActor = null
 	if wp != null and wp.has_method("get_npc_actor"):
 		actor = wp.call("get_npc_actor", cid) as ValleyResidentActor
@@ -377,6 +381,71 @@ static func resolve_cabin_porch_cell(villagers: Variant, tile_map: IsleTileMapSc
 	return Vector2i(-1, -1)
 
 
+func walk_partner_to_plaza(
+	vid: String,
+	tile_map: IsleTileMapScript,
+	tile_nav: Variant = null,
+	world_props: Variant = null,
+	day_key: int = 0,
+	clock_hour: int = 10
+) -> bool:
+	var cid := vid.strip_edges().to_lower()
+	if tile_map == null:
+		return false
+	if not control.has(cid):
+		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}}
+	if get_owner(cid) != "autonomy":
+		return false
+	var nav := _resolve_nav(tile_map, tile_nav)
+	var po := tile_map.get_plaza_origin()
+	var target_cell := Vector2i(-1, -1)
+	for cand in [Vector2i(po.x + 2, po.y + 3), Vector2i(po.x + 3, po.y + 3), Vector2i(po.x + 2, po.y + 4), Vector2i(po.x + 3, po.y + 4)]:
+		if nav.is_walkable(cand.x, cand.y):
+			target_cell = cand
+			break
+	if target_cell.x < 0:
+		return false
+	var wp: Variant = world_props if world_props != null else _last_world_props
+	var actor: ValleyResidentActor = null
+	if wp != null and wp.has_method("get_npc_actor"):
+		actor = wp.call("get_npc_actor", cid) as ValleyResidentActor
+	_release_seat_booking_for(cid, true, wp, tile_map)
+	var prev: Dictionary = plans.get(cid, {}) as Dictionary
+	var prev_wprop := String(prev.get("weather_prop", ""))
+	var target_w := tile_map.cell_center_world(target_cell.x, target_cell.y)
+	var path_wps: Array = []
+	var path_dirty := true
+	if actor != null and is_instance_valid(actor):
+		actor.visible = true
+		var pres := nav.find_path_world(actor.current_anchor_pos, target_w, false, false)
+		if bool(pres.get("ok", false)):
+			path_wps = pres.get("waypoints", []) as Array
+			path_dirty = false
+	_greet_cds[cid] = 20.0
+	plans[cid] = {
+		"day_key": day_key,
+		"slot_hour": clock_hour,
+		"activity": {"id": "wait_plaza_site", "label": "在广场等候选址", "short": "等候选址", "bubble": "sparkle"},
+		"target_cell": target_cell,
+		"waypoint_timer": 6.0,
+		"mode": "walk",
+		"resume_mode": "",
+		"path_wps": path_wps,
+		"path_idx": 1 if path_wps.size() > 1 else 0,
+		"path_dirty": path_dirty,
+		"seat_pid": "",
+		"seat": {},
+		"seat_stand_pos": Vector3.ZERO,
+		"seat_timer": 0.0,
+		"seat_prop": "",
+		"social_timer": 0.0,
+		"wish_timer": 28.0,
+		"weather_prop": prev_wprop,
+		"replan_seq": int(prev.get("replan_seq", 0)) + 1,
+	}
+	return true
+
+
 func send_to_cabin(
 	vid: String,
 	villagers: Variant,
@@ -387,7 +456,7 @@ func send_to_cabin(
 	clock_hour: int = 10
 ) -> bool:
 	var cid := vid.strip_edges().to_lower()
-	if villagers == null or tile_map == null:
+	if villagers == null or tile_map == null or bool(villagers.get("cabin_pending")):
 		return false
 	if not control.has(cid):
 		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}}
@@ -869,7 +938,7 @@ func tick(
 			continue
 		var p := plans.get(cid, {}) as Dictionary
 		var cur_mode_chk := String(p.get("mode", ""))
-		var is_partner_mgr := (cid == "starter_uchi" and bool(villagers.get("manager_only")))
+		var is_partner_mgr := (cid == "starter_uchi" and bool(villagers.get("manager_only")) and not bool(villagers.get("cabin_pending")))
 		if p.is_empty() or (cur_mode_chk != "walk_to_cabin" and cur_mode_chk != "in_cabin" and String(p.get("resume_mode", "")) != "walk_to_cabin" and (int(p.get("day_key", -1)) != day_key or int(p.get("slot_hour", -1)) != clock_hour)):
 			if is_partner_mgr and is_partner_work_hours(clock_hour) and not p.is_empty():
 				if send_to_cabin(cid, villagers, tile_map, nav, world_props, day_key, clock_hour):

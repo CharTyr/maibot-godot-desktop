@@ -45,9 +45,18 @@ static func _cached_try_on_tex(k: Node, id: String, pose: int) -> ImageTexture:
 static func open(k: Node) -> void:
 	if k.interior_stage.is_active or k.mystery_tour.is_active:
 		return
+	if bool(k.villagers.get("cabin_pending")):
+		if k.has_method("_open_partner_cabin_placement"):
+			k.call("_open_partner_cabin_placement", false, false)
+		return
 	var house: Array = k.villagers.roster.starter_uchi.house_cell
-	var porch: Vector3 = k._find_building_front_door_pos(k.tile_map, int(house[0]), int(house[1]), 3, 3)
-	var door: Vector3 = k.tile_map.cell_center_world(int(house[0]) + 1, int(house[1]) + 2)
+	if house.size() < 2 or int(house[0]) < 0:
+		return
+	var bld: Dictionary = k.tile_map.get_placement_at(int(house[0]), int(house[1]))
+	var bw := maxi(2, int(bld.get("w", 3)))
+	var bh := maxi(2, int(bld.get("h", 3)))
+	var porch: Vector3 = k._find_building_front_door_pos(k.tile_map, int(house[0]), int(house[1]), bw, bh)
+	var door: Vector3 = k.tile_map.cell_center_world(int(house[0]) + int(bw / 2), int(house[1]) + bh - 1)
 	if not k.player_controller.walk_and_interact(porch, door, {"kind": "cabin_enter"}):
 		k.ui_root.show_toast("暂时走不到搭档小屋")
 
@@ -200,7 +209,7 @@ static func _counter_data(k: Node) -> Dictionary:
 	for slot in k.pockets.capacity:
 		var item: Dictionary = k.pockets.get_slot(slot)
 		var price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
-		if price > 0 and String(item.get("id", "")) != "camp_tent_kit":
+		if price > 0 and String(item.get("id", "")) not in ["camp_tent_kit", "partner_cabin_kit"]:
 			sell_list.append({"slot": slot, "item": item.duplicate(true), "id": item.id, "price": price})
 	var cat_list: Array[Dictionary] = []
 	for id in cabin.known:

@@ -445,9 +445,16 @@ func _launch(k: Node, option: Dictionary) -> bool:
 		"read", "sit", "rest", "sleep", "decorate", "cook":
 			return _visit_home(k, {"visit": option})
 		"shop":
+			if bool(k.villagers.get("cabin_pending")):
+				return false
 			var house: Array = k.villagers.roster.starter_uchi.house_cell
+			if house.size() < 2 or int(house[0]) < 0:
+				return false
+			var bld_s: Dictionary = k.tile_map.get_placement_at(int(house[0]), int(house[1]))
+			var bw_s := maxi(2, int(bld_s.get("w", 3)))
+			var bh_s := maxi(2, int(bld_s.get("h", 3)))
 			var porch := Navigation.shop_door(k)
-			return _walk(k, porch, k.tile_map.cell_center_world(house[0] + 1, house[1] + 2), {"visit": option})
+			return _walk(k, porch, k.tile_map.cell_center_world(int(house[0]) + int(bw_s / 2), int(house[1]) + bh_s - 1), {"visit": option})
 		"view", "stroll":
 			return _outdoors(k, option.kind)
 	for target in option.targets:

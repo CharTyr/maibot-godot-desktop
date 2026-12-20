@@ -117,7 +117,7 @@ static func get_preferred_canvas_px(item_id: String, db: IsleContentDBScript = n
 	##   - Compact chibi world proportions for flying bugs (20..30px) & songbirds (22px), while keeping
 	##     standard UI sprites crisp 32x32 and ambient fauna at 32x32 UI / natural world scale.
 	var cat := db.get_item_category(item_id) if db != null else ""
-	if cat == "fish" or item_id.begins_with("fish_"):
+	if item_id != "fish_bait" and (cat == "fish" or item_id.begins_with("fish_")):
 		var fdef := db.get_fish(item_id) if db != null else {}
 		var base_px := FishArt.preferred_canvas_px(item_id, fdef)
 		if for_world and base_px == 32:
@@ -204,7 +204,7 @@ static func is_2d_character_asset(item_id: String, db: IsleContentDBScript) -> b
 	##   - Character clothing, hats, wetsuits & wearable accessories!
 	## Handheld tools & festival hand props are true 3D voxel models (IsleVoxelToolForge) matching VoxelActorRig!
 	## Non-fish creatures (bugs, sea creatures, songbirds) are procedural 3D models via IsleCritterBug3D / IsleCritterSea3D.
-	if item_id.is_empty():
+	if item_id.is_empty() or item_id == "fish_bait":
 		return false
 	if item_id.begins_with("bug_") or item_id.begins_with("sea_") or item_id.begins_with("ambient_songbird"):
 		return false

@@ -13,6 +13,8 @@ const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall
 const Bridge = Maker.VoxelBridge
 const WETSUIT_IDS: Array[String] = ["wetsuit_stripe", "wetsuit_leaf"]
 const VALID_SLOTS: Array[String] = ["outfit", "bottom", "shoes", "hat", "glasses", "clip", "back"]
+const DESIGNABLE_SLOTS: Array[String] = ["outfit", "bottom", "hat", "shoes", "back"]
+const CANVAS_GARMENTS: Array[String] = ["canvas_tee", "canvas_dress", "canvas_coat", "canvas_cap"]
 const GARMENT_TO_MAKER_ID: Dictionary = {
 	"hat_bopper_star": "bopper_star",
 	"hat_bopper_heart": "bopper_heart",
@@ -291,29 +293,50 @@ func equip_garment(slot: String, garment_id: String, dye_idx: int = 0) -> Dictio
 		return {"ok": false, "reason": "slot_mismatch"}
 	if not owns(garment_id, dv):
 		return {"ok": false, "reason": "not_owned"}
+	var prev_gid := String(equipped.get(slot, ""))
 	equipped[slot] = garment_id
 	equipped_variant[slot] = dv
 	if garment_id in ["canvas_dress", "dress_sundress", "dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid", "coat_clover", "dress_whale_maid", "dress_silver_rose"]:
 		equipped["bottom"] = ""
 		equipped_variant["bottom"] = 0
-	if garment_id not in ["canvas_tee", "canvas_dress", "canvas_coat", "canvas_cap", "beret_clover"]:
+	if garment_id != prev_gid:
 		worn_design.erase(slot)
 	return {"ok": true, "slot": slot, "garment_id": garment_id, "dye": dv}
 
 
-func set_worn_design(design_id: String, garment_id: String = "canvas_tee") -> Dictionary:
-	var target_slot := "hat" if garment_id in ["canvas_cap", "beret_clover"] else "outfit"
+func set_worn_design(design_id: String, garment_id: String = "canvas_tee", explicit_slot: String = "") -> Dictionary:
+	## Applies (or clears when design_id is empty) a custom pixel design on ANY owned garment
+	## across all 5 designable slots (outfit / bottom / hat / shoes / back), plus starter canvas blanks!
+	var g := garment_id.strip_edges()
+	var target_slot := slot_for_garment(g) if not g.is_empty() else ""
+	if target_slot.is_empty() and explicit_slot in DESIGNABLE_SLOTS:
+		target_slot = explicit_slot
+	if target_slot.is_empty():
+		target_slot = "outfit"
+	if target_slot not in DESIGNABLE_SLOTS:
+		return {"ok": false, "reason": "slot_not_designable"}
 	if design_id.is_empty():
 		worn_design.erase(target_slot)
 		return {"ok": true, "cleared": true, "slot": target_slot}
-	var g := garment_id if garment_id in ["canvas_tee", "canvas_dress", "canvas_coat", "canvas_cap", "beret_clover"] else "canvas_tee"
-	grant_garment(g, 0)
-	equipped[target_slot] = g
-	equipped_variant[target_slot] = 0
-	if g == "canvas_dress":
-		# 一体式自制连衣裙自动卸下独立短裤/百褶裙覆盖层，确保整条定制裙摆完整呈现!
+	if g.is_empty():
+		g = String(equipped.get(target_slot, ""))
+	if g.is_empty() and target_slot == "outfit":
+		g = "canvas_tee"
+	if g in CANVAS_GARMENTS or g == "beret_clover":
+		grant_garment(g, 0)
+	elif not owns_any_variant(g) and String(equipped.get(target_slot, "")) != g:
+		return {"ok": false, "reason": "not_owned"}
+	if String(equipped.get(target_slot, "")) != g:
+		var use_dye := 0
+		if owned.has(g) and not (owned[g] as Array).is_empty():
+			use_dye = int((owned[g] as Array)[0])
+		equipped[target_slot] = g
+		equipped_variant[target_slot] = use_dye
+	if g in ["canvas_dress", "dress_sundress", "dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid", "coat_clover", "dress_whale_maid", "dress_silver_rose"]:
+		# Full-set dress clears separate bottom override so signature skirt/dress hem renders cleanly!
 		equipped["bottom"] = ""
 		equipped_variant["bottom"] = 0
+		worn_design.erase("bottom")
 	worn_design[target_slot] = design_id
 	return {"ok": true, "slot": target_slot, "garment_id": g, "design_id": design_id}
 
@@ -344,9 +367,9 @@ func apply_to_recipe(base_recipe: Dictionary, designs_mod: Variant = null) -> Di
 		var dk := _primary_dye_key(slot)
 		if not dk.is_empty():
 			r[dk] = dv
-	# Layer custom pixel design across ALL 7 poses + moving sleeves via 360° cylindrical UV surface projection!
+	# Layer custom pixel design across ALL 5 designable slots (outfit / bottom / hat / shoes / back)!
 	if designs_mod != null and designs_mod.has_method("get_slot_by_id"):
-		for ugc_slot in ["outfit", "hat"]:
+		for ugc_slot in DESIGNABLE_SLOTS:
 			var did := String(worn_design.get(ugc_slot, ""))
 			if did.is_empty():
 				continue
@@ -362,9 +385,10 @@ func apply_to_recipe(base_recipe: Dictionary, designs_mod: Variant = null) -> Di
 				var ugc_payload := {"kind": kind_s, "px": px_s}
 				var st: Dictionary = (styles.get(item_id, {}) as Dictionary).duplicate(true)
 				st["ugc"] = ugc_payload
-				var baked_px := Clothes.bake_ugc_pixel_map(r, ugc_slot, ugc_payload, Maker._palette(r))
-				if not baked_px.is_empty():
-					st["pixels"] = baked_px
+				if ugc_slot in ["outfit", "hat"]:
+					var baked_px := Clothes.bake_ugc_pixel_map(r, ugc_slot, ugc_payload, Maker._palette(r))
+					if not baked_px.is_empty():
+						st["pixels"] = baked_px
 				styles[item_id] = st
 	return r
 

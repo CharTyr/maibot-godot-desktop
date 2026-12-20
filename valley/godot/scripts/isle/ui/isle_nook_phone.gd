@@ -39,8 +39,8 @@ const APPS := [
 	{"id": "passport", "short": "护照", "title": "住民护照", "desc": "查看住民称号、特产与档案", "icon": "passport", "bg": "#E8EED8"},
 	{"id": "neighbors", "short": "伙伴", "title": "家园伙伴", "desc": "查看伙伴的状态与日常动态", "icon": "users", "bg": "#EFE8F6"},
 	{"id": "journal", "short": "晨报", "title": "每日晨报", "desc": "查看今日天气与山谷生活速递", "icon": "newspaper", "bg": "#E6F2E8"},
-	# Page 2: 6 creative & utility apps (pure-UI shopping removed; purchases happen physically in Management Cabin!)
-	{"id": "designs", "short": "设计", "title": "像素工坊", "desc": "绘制专属衣饰、地砖与旗帜", "icon": "shirt_pen", "bg": "#F9E2E8"},
+	# Page 2: 6 creative & utility apps (Pattern Studio refactored for full wardrobe support!)
+	{"id": "designs", "short": "图案", "title": "图案工坊", "desc": "绘制专属像素图案，适配全衣橱服饰与旗帜", "icon": "shirt_pen", "bg": "#F9E2E8"},
 	{"id": "designer", "short": "施工", "title": "地形施工", "desc": "铺设小径、水岸与地形地貌", "icon": "hardhat", "bg": "#FCEAC0"},
 	{"id": "album", "short": "相册", "title": "拍立得相册", "desc": "回味收藏在相册里的生活瞬间", "icon": "camera_album", "bg": "#F7EBD8"},
 	{"id": "saves", "short": "存档", "title": "家园存档", "desc": "立即保存、切换家园或导出备份存档", "icon": "save_card", "bg": "#E2F1F5"},

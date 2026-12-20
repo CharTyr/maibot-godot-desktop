@@ -19,7 +19,7 @@
     "gold_nugget": {"name": "金矿石", "category": "material", "stack_limit": 30, "sell_price": 10000, "buy_price": 0, "icon": "leaf_item", "color": "#DFB553", "tags": ["material", "mineral", "craft"]},
     "wasp_nest": {"name": "蜂巢", "category": "material", "stack_limit": 10, "sell_price": 300, "buy_price": 0, "icon": "leaf_item", "color": "#C9A56B", "tags": ["material", "craft"]},
     "manila_clam": {"name": "蛤蜊", "category": "material", "stack_limit": 1, "sell_price": 100, "buy_price": 0, "icon": "sparkle", "color": "#A89B8C", "tags": ["material", "beach", "craft"]},
-    "fish_bait": {"name": "鱼饲料", "category": "consumable", "stack_limit": 10, "sell_price": 200, "buy_price": 0, "icon": "fish", "color": "#D4B684", "tags": ["consumable", "bait"]},
+    "fish_bait": {"name": "鱼饲料", "category": "consumable", "stack_limit": 10, "sell_price": 200, "buy_price": 0, "icon": "fish_bait", "color": "#D4B684", "tags": ["consumable", "bait"]},
     "medicine": {"name": "药", "category": "consumable", "stack_limit": 10, "sell_price": 100, "buy_price": 400, "edible_stamina": 0, "icon": "heart", "color": "#E68068", "tags": ["consumable", "cure"]},
     "fossil_unassessed": {"name": "未鉴定的化石", "category": "fossil", "stack_limit": 1, "sell_price": 100, "buy_price": 0, "icon": "star", "color": "#649EC4", "tags": ["fossil", "unassessed"]},
     "diy_recipe_card": {"name": "DIY 配方卡片", "category": "recipe", "stack_limit": 1, "sell_price": 200, "buy_price": 0, "icon": "diy_card", "color": "#E8B874", "tags": ["recipe", "learnable"]},
@@ -90,6 +90,7 @@
     "bells_bag_10000": {"name": "10,000 G 钱袋", "category": "bells_bag", "stack_limit": 1, "sell_price": 10000, "buy_price": 0, "bells_value": 10000, "icon": "bell_bag", "color": "#DFB553", "tags": ["currency"]},
     "bells_bag_99000": {"name": "99,000 G 钱袋", "category": "bells_bag", "stack_limit": 1, "sell_price": 99000, "buy_price": 0, "bells_value": 99000, "icon": "bell_bag", "color": "#DFB553", "tags": ["currency"]},
 
+    "partner_cabin_kit": {"name": "搭档小屋选址包", "category": "kit", "stack_limit": 1, "sell_price": 0, "buy_price": 0, "icon": "home", "color": "#5DA878", "tags": ["onboarding", "cabin_kit", "unsellable"]},
     "camp_tent_kit": {"name": "露营帐篷包", "category": "kit", "stack_limit": 1, "sell_price": 0, "buy_price": 0, "icon": "tent", "color": "#DFB553", "tags": ["onboarding", "tent_kit", "unsellable"]},
     "camp_cot": {"name": "折叠行军床", "category": "furniture", "stack_limit": 1, "sell_price": 450, "buy_price": 1800, "block_id": "in_window_daybed_bench", "default_variant": "sage_linen", "fp": [5, 2], "place": "floor", "icon": "leaf_item", "color": "#94B388", "tags": ["furniture", "bed"]},
     "camp_lantern": {"name": "暖光露营灯", "category": "furniture", "stack_limit": 1, "sell_price": 375, "buy_price": 1500, "block_id": "prop_low_lantern_wood", "fp": [1, 1], "place": "surface", "icon": "leaf_item", "color": "#E6A65C", "tags": ["furniture", "light"]},

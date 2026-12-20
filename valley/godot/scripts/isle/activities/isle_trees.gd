@@ -285,7 +285,8 @@ func pickup_at(cx: int, cz: int) -> Dictionary:
 	if item_id.is_empty():
 		return {"ok": false, "reason": "invalid_item"}
 	var gp_var := String(gp.get("variant", ""))
-	var gp_meta := (gp.get("meta", {}) as Dictionary).duplicate(true)
+	# World weeds carry visual growth-stage metadata ("stage": 1|2); never leak it into inventory stacks!
+	var gp_meta: Dictionary = {} if kind == "weed" else (gp.get("meta", {}) as Dictionary).duplicate(true)
 	if gp.has("bells_amount") and wallet != null:
 		var bamt := int(gp.get("bells_amount", 0))
 		if bamt > 0:

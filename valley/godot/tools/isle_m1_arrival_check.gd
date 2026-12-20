@@ -732,6 +732,9 @@ func _test_manager_arrival() -> void:
 	k.clock.sim_now_utc_override = 1781488800 + 86400
 	var rolled := k.check_and_apply_day_rollover()
 	_check(bool(rolled.get("ok", false)) and k.onboarding.tent_pending and k.villagers.roster.size() == 1 and k.clock.get_current_day_key() > day, "manager_explore_overnight", str(rolled))
+	_check(k.villagers.cabin_pending and k.pockets.count_item("partner_cabin_kit") == 1, "manager_partner_cabin_pending_with_kit")
+	k._do_place_partner_cabin(k.tile_map.get_plaza_cabin_cell(), false)
+	_check(not k.villagers.cabin_pending and k.pockets.count_item("partner_cabin_kit") == 0, "manager_partner_cabin_placed_on_plaza")
 	k.autonomy.emerge_partner_from_cabin("starter_uchi", k.world_props)
 	var manager := k.world_props.get_npc_actor("starter_uchi")
 	var acts := k.resolve_world_actions({"ok": true, "pos": manager.current_anchor_pos})

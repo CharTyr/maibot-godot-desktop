@@ -18,6 +18,7 @@ signal mode_selected(mode_id: String)
 signal path_kind_selected(path_kind: int, design_slot: int)
 signal apply_requested()
 signal exit_requested()
+signal permit_locked_clicked(label: String)
 
 const PATH_SWATCHES: Array[Dictionary] = [
 	{"kind": 0, "short": "草地", "name": "草地复原", "c1": "#6F9C4C", "c2": "#90B858", "permit": ""},
@@ -283,6 +284,7 @@ func handle_click(mp: Vector2) -> bool:
 					queue_redraw()
 				else:
 					ValleyPocketUiTheme.play_sfx("cancel", self)
+					permit_locked_clicked.emit("自制图案砖")
 				return true
 		for sw in _swatch_rects:
 			if (sw["rect"] as Rect2).has_point(mp):
@@ -298,6 +300,7 @@ func handle_click(mp: Vector2) -> bool:
 					queue_redraw()
 				else:
 					ValleyPocketUiTheme.play_sfx("cancel", self)
+					permit_locked_clicked.emit(String(sw.get("name", "此路面材质")))
 				return true
 		if not _bar_rect.has_point(mp):
 			_swatch_open = false
@@ -331,6 +334,7 @@ func handle_click(mp: Vector2) -> bool:
 			queue_redraw()
 		else:
 			ValleyPocketUiTheme.play_sfx("cancel", self)
+			permit_locked_clicked.emit("水域改造")
 		return true
 	if _btn_cliff.has_point(mp):
 		if _has_permit("permit_cliff"):
@@ -340,6 +344,7 @@ func handle_click(mp: Vector2) -> bool:
 			queue_redraw()
 		else:
 			ValleyPocketUiTheme.play_sfx("cancel", self)
+			permit_locked_clicked.emit("悬崖改造")
 		return true
 	if _btn_chamfer.has_point(mp):
 		if _has_permit("permit_cliff") or _has_permit("permit_waterscaping"):
@@ -349,6 +354,7 @@ func handle_click(mp: Vector2) -> bool:
 			queue_redraw()
 		else:
 			ValleyPocketUiTheme.play_sfx("cancel", self)
+			permit_locked_clicked.emit("圆角修边")
 		return true
 	if _btn_apply.has_point(mp):
 		if target_valid:
@@ -569,7 +575,7 @@ func _draw() -> void:
 	M.draw_chassis(self, _bar_rect, true, M.COL_PANEL)
 
 	# Layer 2: Tool mode keycaps + single Coral Apply CTA + pure [close] icon keycap
-	M.draw_icon_keycap(self, _btn_road, "shovel_build", "道路" if _show_labels else "", "mint" if mode == "path" else "normal", mode == "path" or _kstate.is_pressed("road"), _kstate.is_hovered("road"))
+	M.draw_icon_keycap(self, _btn_road, "shovel_build", "铺路" if _show_labels else "", "mint" if mode == "path" else "normal", mode == "path" or _kstate.is_pressed("road"), _kstate.is_hovered("road"))
 
 	var mat_tone := "normal" if mode == "path" else "locked"
 	var mf := M.draw_keycap(self, _btn_mat, mat_tone, _swatch_open or _kstate.is_pressed("mat"), mode == "path" and _kstate.is_hovered("mat"))

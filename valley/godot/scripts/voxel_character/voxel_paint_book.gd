@@ -326,7 +326,79 @@ func stroke(layer: String, box_r: Rect2i, pt: Vector2i, tool: String, color: Col
 	origin = pt
 
 
-func apply_ugc_design(layer: String, ugc_payload: Dictionary, palette_hex: Array) -> void:
+static func _sample_ugc_uv(part: String, side: int, dx: int, dy: int, rw: int, rh: int, v_start: float, v_end: float) -> Vector2:
+	var u_raw := (float(dx) + 0.5) / float(maxi(1, rw))
+	var v_raw := (float(dy) + 0.5) / float(maxi(1, rh))
+	var v_span := maxf(0.01, v_end - v_start)
+	var v := v_start + v_raw * v_span
+	match part:
+		"衣身", "外裙", "下摆", "主体":
+			if side == 0:
+				return Vector2(u_raw, v)
+			elif side == 1:
+				return Vector2(1.0 - u_raw, v)
+			elif side == 2:
+				return Vector2(0.04 + u_raw * 0.20, v)
+			elif side == 3:
+				return Vector2(0.76 + u_raw * 0.20, v)
+			elif side == 4:
+				return Vector2(u_raw, v_start + 0.06 * v_span)
+			else:
+				return Vector2(u_raw, v_end - 0.06 * v_span)
+		"衣摆":
+			var vh := lerpf(maxf(v_start, 0.68), v_end, v_raw)
+			if side == 1:
+				return Vector2(1.0 - u_raw, vh)
+			return Vector2(u_raw, vh)
+		"右袖":
+			var su_r := lerpf(0.04, 0.28, u_raw)
+			var sv_r := lerpf(0.10, 0.56, v_raw)
+			return Vector2(su_r, sv_r)
+		"左袖":
+			var su_l := lerpf(0.72, 0.96, u_raw)
+			var sv_l := lerpf(0.10, 0.56, v_raw)
+			return Vector2(su_l, sv_l)
+		"右袖口":
+			return Vector2(lerpf(0.04, 0.26, u_raw), lerpf(0.78, 0.96, v_raw))
+		"左袖口":
+			return Vector2(lerpf(0.74, 0.96, u_raw), lerpf(0.78, 0.96, v_raw))
+		"领饰":
+			return Vector2(lerpf(0.28, 0.72, u_raw), lerpf(0.02, 0.20, v_raw))
+		"腰饰":
+			return Vector2(u_raw, lerpf(v_start, v_start + 0.22 * v_span, v_raw))
+		"右裤脚":
+			return Vector2(lerpf(0.06, 0.46, u_raw), lerpf(v_start + 0.35 * v_span, v_end, v_raw))
+		"左裤脚":
+			return Vector2(lerpf(0.54, 0.94, u_raw), lerpf(v_start + 0.35 * v_span, v_end, v_raw))
+		"帽顶":
+			if side == 4 or side == 5:
+				return Vector2(u_raw, v_raw)
+			return Vector2(u_raw, lerpf(0.14, 0.58, v_raw))
+		"帽身":
+			if side == 1:
+				return Vector2(1.0 - u_raw, lerpf(0.24, 0.80, v_raw))
+			elif side == 2:
+				return Vector2(0.06 + u_raw * 0.22, lerpf(0.24, 0.80, v_raw))
+			elif side == 3:
+				return Vector2(0.72 + u_raw * 0.22, lerpf(0.24, 0.80, v_raw))
+			return Vector2(u_raw, lerpf(0.24, 0.80, v_raw))
+		"帽檐", "帽带":
+			return Vector2(u_raw, lerpf(0.78, 0.98, v_raw))
+		"帽钮", "叶饰", "饰件", "猫耳", "角饰", "内耳", "眼罩":
+			return Vector2(lerpf(0.32, 0.68, u_raw), lerpf(0.12, 0.48, v_raw))
+		"右袜", "左袜":
+			return Vector2(u_raw, lerpf(0.04, 0.48, v_raw))
+		"右鞋", "左鞋":
+			return Vector2(u_raw, lerpf(0.50, 0.96, v_raw))
+		"尾身", "尾尖", "副翼", "饰结":
+			return Vector2(lerpf(0.18, 0.82, u_raw), lerpf(0.18, 0.82, v_raw))
+		_:
+			return Vector2(u_raw, v)
+
+
+func apply_ugc_design(layer: String, ugc_payload: Dictionary, palette_hex: Array, v_start: float = 0.0, v_end: float = 1.0) -> void:
+	## Universally projects a 16x16 or 32x32 custom pattern onto EVERY sculpted part of ANY garment
+	## (top, bottom, hat, shoes, back) while preserving the garment's native 3D folds, pleats, seams & shading!
 	if not overlays.has(layer) or palette_hex.is_empty():
 		return
 	var px_str := String(ugc_payload.get("px", "")).to_lower()
@@ -338,27 +410,54 @@ func apply_ugc_design(layer: String, ugc_payload: Dictionary, palette_hex: Array
 	if base_im == null:
 		rebuild(layer)
 		base_im = bases[layer]
+	if base_im == null or not P.MAP.has(layer):
+		return
+	var layer_map := P.MAP[layer] as Dictionary
 	var ov: Image = P.blank(layer)
-	var target_parts: Array = ["衣身", "衣摆"] if layer == "top" else (["帽身", "帽檐"] if layer == "hat" else [])
-	for part_v in target_parts:
+	for part_v in layer_map.keys():
 		var part := String(part_v)
-		if not (P.MAP[layer] as Dictionary).has(part):
+		# Pass 1: compute part's mean base luminance so shading modulation stays faithful on both light & dark cuts
+		var lum_sum := 0.0
+		var lum_cnt := 0
+		for side_a in 6:
+			var ra := P.rect(layer, part, side_a)
+			if ra.size.x <= 0 or ra.size.y <= 0:
+				continue
+			for dy_a in ra.size.y:
+				for dx_a in ra.size.x:
+					var bc_a := base_im.get_pixelv(ra.position + Vector2i(dx_a, dy_a))
+					if bc_a.a >= 0.5:
+						lum_sum += bc_a.get_luminance()
+						lum_cnt += 1
+		if lum_cnt == 0:
 			continue
+		var avg_lum := maxf(0.16, lum_sum / float(lum_cnt))
+		# Pass 2: sample UV-mapped pattern color + preserve sculpted folds/shadows via clamped value transfer
 		for side in 6:
 			var r := P.rect(layer, part, side)
 			if r.size.x <= 0 or r.size.y <= 0:
 				continue
 			for dy in r.size.y:
-				var sy := clampi((dy * dim) / r.size.y, 0, dim - 1)
 				for dx in r.size.x:
 					var px_pt := r.position + Vector2i(dx, dy)
-					if base_im.get_pixelv(px_pt).a < 0.5:
+					var base_c := base_im.get_pixelv(px_pt)
+					if base_c.a < 0.5:
 						continue
-					var sx := clampi((dx * dim) / r.size.x, 0, dim - 1)
+					var uv := _sample_ugc_uv(part, side, dx, dy, r.size.x, r.size.y, v_start, v_end)
+					var sx := clampi(int(floorf(uv.x * float(dim))), 0, dim - 1)
+					var sy := clampi(int(floorf(uv.y * float(dim))), 0, dim - 1)
 					var ch := px_str.substr(sy * dim + sx, 1)
 					var ci := clampi(("0x" + ch).hex_to_int(), 0, palette_hex.size() - 1)
-					var col := Atlas.sanitize_non_black(Color(String(palette_hex[ci])))
-					ov.set_pixelv(px_pt, col)
+					var raw_col := Color(String(palette_hex[ci]))
+					var lum_ratio := clampf(base_c.get_luminance() / avg_lum, 0.78, 1.16)
+					var shade := lerpf(1.0, lum_ratio, 0.52)
+					var final_col := Color(
+						clampf(raw_col.r * shade, 0.0, 1.0),
+						clampf(raw_col.g * shade, 0.0, 1.0),
+						clampf(raw_col.b * shade, 0.0, 1.0),
+						base_c.a
+					)
+					ov.set_pixelv(px_pt, Atlas.sanitize_non_black(final_col))
 	overlays[layer] = ov
 	rebuild(layer)
 

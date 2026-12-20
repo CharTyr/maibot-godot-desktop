@@ -52,6 +52,9 @@ var chosen_hemisphere: String = "north"
 var chosen_lake := false
 var _region_btn: MBtn
 var chosen_layout: int = 0
+var chosen_island_name: String = ""
+var _island_name_custom: bool = false
+var _updating_island_name_edit: bool = false
 var chosen_birth_month: int = 5
 var chosen_birth_day: int = 1
 var custom_player_preview_tex: Texture2D = null
@@ -82,6 +85,7 @@ var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _name_edit: LineEdit
 var _partner_name_edit: LineEdit
+var _island_name_edit: LineEdit
 var _back_btn: MBtn
 var _next_btn: MBtn
 
@@ -122,10 +126,30 @@ func _ready() -> void:
 	_partner_name_edit.visible = false
 	add_child(_partner_name_edit)
 
+	_island_name_edit = LineEdit.new()
+	_island_name_edit.max_length = 12
+	_island_name_edit.placeholder_text = "输入家园名称"
+	_island_name_edit.add_theme_font_override("font", ValleyPocketUiTheme.get_pixel_font())
+	_island_name_edit.add_theme_font_size_override("font_size", 12)
+	_island_name_edit.add_theme_color_override("font_color", M.COL_SCREEN_INK)
+	_island_name_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_island_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, M.COL_SCREEN, 10, 4))
+	_island_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, M.COL_SCREEN, 10, 4))
+	_island_name_edit.text_changed.connect(func(t: String) -> void:
+		if _updating_island_name_edit:
+			return
+		chosen_island_name = t
+		_island_name_custom = not t.strip_edges().is_empty()
+		queue_redraw()
+	)
+	_island_name_edit.visible = false
+	add_child(_island_name_edit)
+
 	_region_btn = MBtn.new("map", "切换海岛或湖区地貌", "mint", Vector2(118, 30), false, "切至湖区")
 	_region_btn.pressed.connect(func() -> void:
 		chosen_lake = not chosen_lake
 		_sync_region_button_label()
+		_sync_island_name_edit()
 		_build_candidate_minimaps()
 		region_preview_changed.emit(chosen_lake, chosen_layout)
 		ValleyPocketUiTheme.play_sfx("tab", self)
@@ -155,7 +179,43 @@ func _sync_region_button_label() -> void:
 func setup(p_db: IsleContentDBScript, p_seed: int) -> void:
 	db = p_db
 	world_seed = p_seed
+	_sync_island_name_edit()
 	_build_candidate_minimaps()
+
+
+func default_island_name_for(is_lake: bool, layout_idx: int) -> String:
+	var idx := clampi(layout_idx, 0, 3)
+	if is_lake:
+		if idx < IsleIslandGenScript.LAKE_NAMES.size():
+			return String(IsleIslandGenScript.LAKE_NAMES[idx])
+		return "翠杉湖"
+	var layouts := db.get_island_layouts() if db != null else []
+	if idx < layouts.size():
+		var lnm := String((layouts[idx] as Dictionary).get("name", "")).strip_edges()
+		if not lnm.is_empty():
+			return lnm
+	return "MaiValley"
+
+
+func get_chosen_island_name(lake_override: Variant = null, layout_override: int = -1) -> String:
+	var use_lake: bool = bool(lake_override) if lake_override != null else chosen_lake
+	var use_layout: int = clampi(layout_override if layout_override >= 0 else chosen_layout, 0, 3)
+	var raw := chosen_island_name.strip_edges()
+	if not raw.is_empty():
+		return raw.left(12)
+	return default_island_name_for(use_lake, use_layout)
+
+
+func _sync_island_name_edit() -> void:
+	if _island_name_edit == null:
+		return
+	var def_nm := default_island_name_for(chosen_lake, chosen_layout)
+	_island_name_edit.placeholder_text = "留空默认「%s」" % def_nm
+	if _island_name_custom:
+		return
+	_updating_island_name_edit = true
+	_island_name_edit.text = def_nm
+	_updating_island_name_edit = false
 
 
 func _build_candidate_minimaps() -> void:
@@ -262,6 +322,8 @@ func open_checkin() -> void:
 	chosen_hemisphere = "north"
 	chosen_lake = false
 	chosen_layout = 0
+	chosen_island_name = ""
+	_island_name_custom = false
 	var dt := Time.get_datetime_dict_from_system()
 	chosen_birth_month = clampi(int(dt.get("month", 5)), 1, 12)
 	chosen_birth_day = clampi(int(dt.get("day", 1)), 1, _days_in_month(chosen_birth_month))
@@ -272,6 +334,7 @@ func open_checkin() -> void:
 	if _partner_name_edit != null:
 		_partner_name_edit.placeholder_text = IsleOnboardingScript.DEFAULT_PARTNER_NAME
 		_partner_name_edit.text = chosen_partner_name
+	_sync_island_name_edit()
 	visible = true
 	_sync_controls()
 	checkin_opened.emit()
@@ -355,10 +418,23 @@ func _on_next() -> void:
 				chosen_partner_name = pnm if not pnm.is_empty() else IsleOnboardingScript.DEFAULT_PARTNER_NAME
 				if _partner_name_edit != null:
 					_partner_name_edit.text = chosen_partner_name
+			elif step == 3 and _island_name_edit != null:
+				var inm := _island_name_edit.text.strip_edges()
+				if _island_name_custom and not inm.is_empty():
+					chosen_island_name = inm.left(12)
+					_updating_island_name_edit = true
+					_island_name_edit.text = chosen_island_name
+					_updating_island_name_edit = false
+				elif inm.is_empty():
+					chosen_island_name = ""
+					_island_name_custom = false
+					_sync_island_name_edit()
 			step += 1
 			_kstate.reset(self)
-			if step == 3 and (_minimap_hemi != chosen_hemisphere or _candidate_texs.is_empty()):
-				_build_candidate_minimaps()
+			if step == 3:
+				_sync_island_name_edit()
+				if _minimap_hemi != chosen_hemisphere or _candidate_texs.is_empty():
+					_build_candidate_minimaps()
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			_sync_controls()
 			queue_redraw()
@@ -394,6 +470,10 @@ func get_layout_audit() -> Dictionary:
 		var pnr := Rect2(_partner_name_edit.position, _partner_name_edit.size)
 		rects.append(pnr)
 		interactive.append(pnr)
+	if _island_name_edit != null and _island_name_edit.visible:
+		var inr := Rect2(_island_name_edit.position, _island_name_edit.size)
+		rects.append(inr)
+		interactive.append(inr)
 	if _studio_rect.size.x > 0.0:
 		rects.append(_studio_rect)
 		interactive.append(_studio_rect)
@@ -459,6 +539,8 @@ func _sync_controls() -> void:
 	_name_edit.visible = (mode == "naming") or (mode == "checkin" and step == 0)
 	if _partner_name_edit != null:
 		_partner_name_edit.visible = (mode == "checkin" and step == 1)
+	if _island_name_edit != null:
+		_island_name_edit.visible = (mode == "checkin" and step == 3)
 	_bday_rects.clear()
 	_studio_rect = Rect2()
 	_reset_avatar_rect = Rect2()
@@ -573,12 +655,20 @@ func _sync_controls() -> void:
 			for i in range(2):
 				_item_rects.append(Rect2(roundf(cx + pad + float(i) * (bw + gap)), cards_y, bw, bh))
 		elif step == 3:
-			var v_pad := 12.0 if is_desk else 10.0
+			var top_pad := 8.0 if is_wide_raw else (7.0 if is_desk else 6.0)
+			var edit_h3 := 28.0 if is_wide_raw else (26.0 if is_desk else 24.0)
+			var lbl_w3 := 60.0 if is_desk else 56.0
+			var name_y3 := roundf(stub_y + top_pad)
+			if _island_name_edit != null:
+				_island_name_edit.position = Vector2(roundf(cx + pad + lbl_w3), name_y3)
+				_island_name_edit.size = Vector2(roundf(cw - pad * 2.0 - lbl_w3), edit_h3)
+			var grid_top3 := name_y3 + edit_h3 + (8.0 if is_wide_raw else (7.0 if is_desk else 6.0))
+			var v_bot := 10.0 if is_desk else 8.0
 			var gap := 10.0 if is_desk else 8.0
-			var avail_h := btn_y - stub_y - v_pad * 2.0
+			var avail_h := maxf(80.0, btn_y - grid_top3 - v_bot)
 			var bh := floorf((avail_h - gap) * 0.5)
 			var total_grid_h := bh * 2.0 + gap
-			var cards_y := roundf(stub_y + (btn_y - stub_y - total_grid_h) * 0.5)
+			var cards_y := roundf(grid_top3 + maxf(0.0, (avail_h - total_grid_h) * 0.5))
 			var bw := floorf((cw - pad * 2.0 - gap) * 0.5)
 			for i in range(4):
 				var col_i := i % 2
@@ -712,6 +802,7 @@ func _gui_input(event: InputEvent) -> void:
 					elif mode == "checkin" and step == 3:
 						if chosen_layout != i:
 							chosen_layout = i
+							_sync_island_name_edit()
 							region_preview_changed.emit(chosen_lake, chosen_layout)
 					queue_redraw()
 					accept_event()
@@ -763,7 +854,7 @@ func _draw() -> void:
 	if t_ic != null:
 		draw_texture(t_ic, Vector2(hx, roundf(cy + (hdr_band_h - 12.0) * 0.5)))
 		hx += 18.0
-	var step_titles: PackedStringArray = PackedStringArray(["出发船票 · 旅客登记", "出发船票 · 选择搭档", "出发船票 · 选择半球", "出发船票 · 选择地形", "出发船票 · 启程确认"])
+	var step_titles: PackedStringArray = PackedStringArray(["出发船票 · 旅客登记", "出发船票 · 选择搭档", "出发船票 · 选择半球", "出发船票 · 地形与命名", "出发船票 · 启程确认"])
 	var title: String = step_titles[clampi(step, 0, LAST_CHECKIN_STEP)] if mode == "checkin" else "家园命名"
 	if cw < 460.0 and mode == "checkin":
 		title = "出发船票"
@@ -929,6 +1020,17 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(face.position.x, M.text_baseline_y(tag_y + 24.0, 14.0, 12)), desc, HORIZONTAL_ALIGNMENT_CENTER, face.size.x, 12, Color("#245234") if sel else M.COL_SCREEN_DIM)
 
 	elif step == 3:
+		if _island_name_edit != null and _island_name_edit.visible:
+			M.draw_text(
+				self,
+				f,
+				Vector2(roundf(cx + pad), M.text_baseline_y(_island_name_edit.position.y, _island_name_edit.size.y, 12)),
+				"家园名称",
+				HORIZONTAL_ALIGNMENT_LEFT,
+				-1,
+				12,
+				M.COL_SCREEN_DIM
+			)
 		var layouts := db.get_island_layouts() if db != null else []
 		for i in range(mini(4, _item_rects.size())):
 			var r := _item_rects[i]
@@ -985,12 +1087,11 @@ func _draw() -> void:
 		var stub_box := Rect2(sx, roundf(py0), sw, sh)
 		M.draw_cozy_card(self, stub_box, Color("#FBF9F0"), Color("#D2C7B0"), Color("#E2D9C6"), 4.0)
 
-		var layouts := db.get_island_layouts() if db != null else []
-		var lnm := String((layouts[chosen_layout] as Dictionary).get("name", "MaiValley")) if chosen_layout < layouts.size() else "MaiValley"
 		var cur_m := _current_real_month()
 		var sinfo := _season_info_for(cur_m, chosen_hemisphere)
 		var hemi_zh := "南半球" if chosen_hemisphere == "south" else "北半球"
-		var dest_s := ("湖区 · %s" % IsleIslandGenScript.LAKE_NAMES[chosen_layout]) if chosen_lake else ("海岛 · %s" % lnm)
+		var isl_disp := get_chosen_island_name()
+		var dest_s := ("湖区 · %s" % isl_disp) if chosen_lake else ("海岛 · %s" % isl_disp)
 		var partner_disp := chosen_partner_name.strip_edges()
 		if partner_disp.is_empty():
 			partner_disp = IsleOnboardingScript.DEFAULT_PARTNER_NAME

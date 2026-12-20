@@ -131,6 +131,7 @@ const ICON_DUOTONE := {
 	"heart": [Color("#D85858"), Color("#F8A8A8")],
 	"music": [Color("#4E6E98"), Color("#F08A5D")],
 	"fish": [Color("#3C7298"), Color("#78C4D8")],
+	"fish_bait": [Color("#9E673B"), Color("#F5CA4B")],
 	"coin": [Color("#C88E28"), Color("#F8D668")],
 	"gift": [Color("#C8524C"), Color("#F4C458")],
 	"chat": [Color("#4E5E72"), Color("#8FD6A0")],

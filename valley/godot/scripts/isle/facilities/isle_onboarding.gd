@@ -175,10 +175,15 @@ func complete_checkin(p_name: String, _p_preset: String, p_hemisphere: String, p
 	return {"ok": true, "phase": phase}
 
 
-func accept_arrival_supplies(pockets: IslePocketsScript) -> Dictionary:
+func accept_arrival_supplies(pockets: IslePocketsScript, include_partner_cabin_kit: bool = false) -> Dictionary:
 	if phase != PHASE_LANDED_DOCK:
 		return {"ok": false, "reason": "wrong_phase"}
-	var supplies := [{"id": "camp_tent_kit"}, {"id": "camp_cot"}, {"id": "camp_lantern"}]
+	var supplies: Array = []
+	if include_partner_cabin_kit:
+		supplies.append({"id": "partner_cabin_kit"})
+	supplies.append({"id": "camp_tent_kit"})
+	supplies.append({"id": "camp_cot"})
+	supplies.append({"id": "camp_lantern"})
 	if pockets == null or not pockets.can_replace_items({}, supplies):
 		return {"ok": false, "reason": "pocket_full"}
 	for item in supplies:

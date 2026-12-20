@@ -155,8 +155,11 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 	# 4. Landmark & lake-ridge border exclusions (exact precedence match)
 	if has_po:
 		var po := tile_map.get_plaza_origin()
+		var open_plaza := bool(tile_map.landmarks.get("open_plaza_center", false))
 		for pcz in range(maxi(z0, po.y), mini(z1, po.y + 2)):
 			for pcx in range(maxi(x0, po.x + 1), mini(x1, po.x + 5)):
+				if open_plaza and pcx != po.x + 1 and pcx != po.x + 4:
+					continue
 				var pci: int = pcz * w + pcx
 				if g_arr[pci] == 7:
 					w_bits[pci] = 0

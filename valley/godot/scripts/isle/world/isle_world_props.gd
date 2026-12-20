@@ -93,6 +93,7 @@ var _building_footprints: Array[Vector4] = [] # [cx, cz, hx, hz] for meadow_gras
 var _boundary_tree_spots: Array[Vector4] = [] # [wx, wz, wy, style+scale] for meadow_grass tree_bases!
 var _mat_ground_ref: ShaderMaterial = null
 var _last_ground_sync_pos: Vector3 = Vector3(9999.0, 0.0, 9999.0)
+var _cabin_ghost_node: Node3D = null
 var _last_is_tour_island: bool = false
 var _mat_palette: ShaderMaterial
 var _mat_line: StandardMaterial3D
@@ -1088,8 +1089,30 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 	root.position = Vector3(center_x, base_y, north_z)
 	_landmarks_root.add_child(root)
 
-	# Spacious palette-ramped Resident Services Pavilion (1.56x so doorway & eaves shelter 2.875m residents!)
-	_build_tent_pavilion(root, WORLD_PAVILION_SCALE, "default", true)
+	var is_partner_mode := (_villagers_ref != null and bool(_villagers_ref.get("manager_only")))
+	var cabin_pending_plaza := is_partner_mode and bool(_villagers_ref.get("cabin_pending"))
+	if is_partner_mode:
+		# Partner Cabin replaces the legacy Resident Services tent — keep the center of the brick
+		# plaza completely open so the player can either place Partner's Cabin right here or enjoy
+		# an open village square (never showing a fake non-enterable camping tent!).
+		if cabin_pending_plaza:
+			var marker := Node3D.new()
+			marker.name = "PartnerCabinPlazaPlotMarker"
+			root.add_child(marker)
+			var pad_mesh := _make_box_mesh(Vector3(4.90, 0.04, 3.80), Color(0.45, 0.78, 0.56, 0.42), true)
+			pad_mesh.position = Vector3(0.0, 0.03, 0.0)
+			marker.add_child(pad_mesh)
+			for sx in [-2.35, 2.35]:
+				for sz in [-1.80, 1.80]:
+					var stake := _make_box_mesh(Vector3(0.14, 0.62, 0.14), Color(0.56, 0.39, 0.24))
+					stake.position = Vector3(sx, 0.31, sz)
+					marker.add_child(stake)
+					var cap := _make_box_mesh(Vector3(0.18, 0.12, 0.18), Color(0.92, 0.56, 0.36), true)
+					cap.position = Vector3(sx, 0.62, sz)
+					marker.add_child(cap)
+	else:
+		# Spacious palette-ramped Resident Services Pavilion (1.56x so doorway & eaves shelter 2.875m residents!)
+		_build_tent_pavilion(root, WORLD_PAVILION_SCALE, "default", true)
 
 	# Stone perimeter curbing edging the brick Plaza strictly along the plaza border (no overhang into grass!)
 	for kx in [-4.0, 0.0, 4.0]:
@@ -1098,50 +1121,55 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 		_add_catalog_piece(root, "stone_curb_4m", Vector3(-5.90, -0.35, kz), 90.0, Vector3(0.95, 0.55, 0.16), "default")
 		_add_catalog_piece(root, "stone_curb_4m", Vector3(5.90, -0.35, kz), 90.0, Vector3(0.95, 0.55, 0.16), "default")
 
+	var atm_x := -4.35 if is_partner_mode else -3.70
+	var board_x := -4.45 if is_partner_mode else -3.80
+	var diy_x := 4.35 if is_partner_mode else 3.75
+	var pots_x := 3.95 if is_partner_mode else 3.35
+
 	# Crafted MaiValley Plaza Props: wooden lamp posts, hydrangea bushes, sage garden bench, flowerpots!
-	_add_catalog_piece(root, "lantern_pole_wood", Vector3(-5.25, 0.0, 2.55), 18.0, Vector3.ONE * 1.16)
-	_add_solid_box_collider(root, "PlazaLampLSolid", Vector3(0.38, 2.10, 0.38), Vector3(-5.25, 1.05, 2.55))
-	_add_catalog_piece(root, "lantern_pole_wood", Vector3(5.25, 0.0, 2.55), -162.0, Vector3.ONE * 1.16)
-	_add_solid_box_collider(root, "PlazaLampRSolid", Vector3(0.38, 2.10, 0.38), Vector3(5.25, 1.05, 2.55))
-	var p_bench := _add_catalog_piece(root, "prop_garden_bench", Vector3(4.00, 0.0, 3.05), -14.0, Vector3.ONE * 1.14, "sage_bench")
+	_add_catalog_piece(root, "lantern_pole_wood", Vector3(-5.30, 0.0, 2.55), 18.0, Vector3.ONE * 1.16)
+	_add_solid_box_collider(root, "PlazaLampLSolid", Vector3(0.38, 2.10, 0.38), Vector3(-5.30, 1.05, 2.55))
+	_add_catalog_piece(root, "lantern_pole_wood", Vector3(5.30, 0.0, 2.55), -162.0, Vector3.ONE * 1.16)
+	_add_solid_box_collider(root, "PlazaLampRSolid", Vector3(0.38, 2.10, 0.38), Vector3(5.30, 1.05, 2.55))
+	var p_bench := _add_catalog_piece(root, "prop_garden_bench", Vector3(4.05, 0.0, 3.10), -14.0, Vector3.ONE * 1.14, "sage_bench")
 	if p_bench != null:
 		_attach_model_solid_collider(root, p_bench, "PlazaBenchSolid", 0.05, 1.40)
-	var p_bush_l := _add_catalog_piece(root, "env_bush_hydrangea", Vector3(-4.90, 0.0, -0.65), 14.0, Vector3.ONE * 1.18, "pink_hydrangea")
+	var p_bush_l := _add_catalog_piece(root, "env_bush_hydrangea", Vector3(-5.05, 0.0, -0.75), 14.0, Vector3.ONE * 1.18, "pink_hydrangea")
 	if p_bush_l != null:
 		_attach_model_solid_collider(root, p_bush_l, "PlazaBushLSolid", 0.08, 1.30)
-	var p_bush_r := _add_catalog_piece(root, "env_bush_hydrangea", Vector3(4.90, 0.0, -0.65), -20.0, Vector3.ONE * 1.18, "lavender_hydrangea")
+	var p_bush_r := _add_catalog_piece(root, "env_bush_hydrangea", Vector3(5.05, 0.0, -0.75), -20.0, Vector3.ONE * 1.18, "lavender_hydrangea")
 	if p_bush_r != null:
 		_attach_model_solid_collider(root, p_bush_r, "PlazaBushRSolid", 0.08, 1.30)
-	var p_pots := _add_catalog_piece(root, "prop_flowerpots", Vector3(3.35, 0.0, 1.95), -12.0, Vector3.ONE * 1.12)
+	var p_pots := _add_catalog_piece(root, "prop_flowerpots", Vector3(pots_x, 0.0, 1.95), -12.0, Vector3.ONE * 1.12)
 	if p_pots != null:
 		_attach_model_solid_collider(root, p_pots, "PlazaPotsSolid", 0.06, 1.20)
 
-	# Outdoor DIY workbench potting bench on right side of Resident Services pavilion!
-	var diy_bench := _add_catalog_piece(root, "in_potting_bench", Vector3(3.75, 0.0, 0.60), -18.0, Vector3.ONE * 1.02)
+	# Outdoor DIY workbench potting bench on right side of Plaza!
+	var diy_bench := _add_catalog_piece(root, "in_potting_bench", Vector3(diy_x, 0.0, 0.60), -18.0, Vector3.ONE * 1.02)
 	if diy_bench != null:
 		_attach_model_solid_collider(root, diy_bench, "PlazaDiyBenchSolid", 0.05, 1.60)
 	else:
 		var stump := _make_box_mesh(Vector3(0.76, 0.62, 0.76), Color(0.56, 0.39, 0.25))
-		stump.position = Vector3(3.65, 0.31, 0.45); root.add_child(stump)
-		_add_solid_box_collider(root, "PlazaDiyBenchSolid", Vector3(0.76, 0.62, 0.76), Vector3(3.65, 0.31, 0.45))
+		stump.position = Vector3(diy_x, 0.31, 0.45); root.add_child(stump)
+		_add_solid_box_collider(root, "PlazaDiyBenchSolid", Vector3(0.76, 0.62, 0.76), Vector3(diy_x, 0.31, 0.45))
 
 	# Crafted wooden island bulletin board w/ pitched shingle roof, notes & warm fairy-light bulbs
-	_build_dressed_bulletin_board(root, Vector3(-3.80, 0.0, 0.85))
+	_build_dressed_bulletin_board(root, Vector3(board_x, 0.0, 0.90))
 
 	# Sculpted Millennium Nook Stop Terminal ATM kiosk
 	var atm_base := _make_box_mesh(Vector3(0.92, 0.16, 0.78), Color(0.54, 0.50, 0.44))
-	atm_base.position = Vector3(-3.70, 0.08, -0.58); root.add_child(atm_base)
+	atm_base.position = Vector3(atm_x, 0.08, -0.58); root.add_child(atm_base)
 	var atm_body := _make_box_mesh(Vector3(0.82, 1.54, 0.66), Color(0.89, 0.85, 0.76))
-	atm_body.position = Vector3(-3.70, 0.92, -0.58); root.add_child(atm_body)
+	atm_body.position = Vector3(atm_x, 0.92, -0.58); root.add_child(atm_body)
 	var atm_bezel := _make_box_mesh(Vector3(0.66, 0.54, 0.10), Color(0.35, 0.33, 0.29))
-	atm_bezel.position = Vector3(-3.70, 1.28, -0.26); root.add_child(atm_bezel)
+	atm_bezel.position = Vector3(atm_x, 1.28, -0.26); root.add_child(atm_bezel)
 	var atm_scr := _make_box_mesh(Vector3(0.56, 0.42, 0.12), Color(0.42, 0.82, 0.62), true)
-	atm_scr.position = Vector3(-3.70, 1.28, -0.24); root.add_child(atm_scr)
+	atm_scr.position = Vector3(atm_x, 1.28, -0.24); root.add_child(atm_scr)
 	var atm_key := _make_box_mesh(Vector3(0.58, 0.14, 0.22), Color(0.94, 0.91, 0.84))
-	atm_key.position = Vector3(-3.70, 0.86, -0.22); atm_key.rotation.x = 0.35; root.add_child(atm_key)
+	atm_key.position = Vector3(atm_x, 0.86, -0.22); atm_key.rotation.x = 0.35; root.add_child(atm_key)
 	var atm_canopy := _make_box_mesh(Vector3(0.90, 0.16, 0.78), Color(0.38, 0.66, 0.50))
-	atm_canopy.position = Vector3(-3.70, 1.74, -0.56); root.add_child(atm_canopy)
-	_add_solid_box_collider(root, "PlazaAtmSolid", Vector3(0.94, 1.82, 0.80), Vector3(-3.70, 0.91, -0.56))
+	atm_canopy.position = Vector3(atm_x, 1.74, -0.56); root.add_child(atm_canopy)
+	_add_solid_box_collider(root, "PlazaAtmSolid", Vector3(0.94, 1.82, 0.80), Vector3(atm_x, 0.91, -0.56))
 
 	# Warm Plaza Campfire south of the pavilion using handcrafted prop_campfire_warm!
 	var fire_root := Node3D.new()
@@ -2020,12 +2048,14 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 				var vid := String(vid_k)
 				var vr := ros[vid] as Dictionary
 				var hc: Array = vr.get("house_cell", [-1, -1]) as Array
-				var stand_c := Vector2i(po.x + 1, po.y + 5)
+				var stand_c := Vector2i(po.x + 2, po.y + 3) if (_villagers_ref.manager_only and bool(_villagers_ref.get("cabin_pending"))) else Vector2i(po.x + 1, po.y + 5)
 				if hc.size() == 2 and int(hc[0]) >= 0:
-					stand_c = Vector2i(int(hc[0]) + 1, int(hc[1]) + 4)
+					var hbld := tile_map.get_placement_at(int(hc[0]), int(hc[1]))
+					var hbh := maxi(2, int(hbld.get("h", 3)))
+					stand_c = Vector2i(int(hc[0]) + 1, int(hc[1]) + hbh + 1)
 					if not tile_map.get_placement_at(stand_c.x, stand_c.y).is_empty():
 						for alt_dx in [0, 2, -1, 3]:
-							var ac := Vector2i(int(hc[0]) + alt_dx, int(hc[1]) + 4)
+							var ac := Vector2i(int(hc[0]) + alt_dx, int(hc[1]) + hbh + 1)
 							if tile_map.in_bounds(ac.x, ac.y) and tile_map.get_walkable_land(ac.x, ac.y):
 								stand_c = ac
 								break
@@ -2605,6 +2635,64 @@ func hide_tent_ghost() -> void:
 		_ghost_node.visible = false
 
 
+func show_partner_cabin_ghost(cell: Vector2i, on_plaza: bool, is_valid: bool, style_idx: int = 0) -> void:
+	if tile_map == null:
+		return
+	if _cabin_ghost_node == null or not is_instance_valid(_cabin_ghost_node):
+		_cabin_ghost_node = Node3D.new()
+		_cabin_ghost_node.name = "PartnerCabinGhost"
+		add_child(_cabin_ghost_node)
+		var footprint := _make_box_mesh(Vector3(5.3, 0.08, 4.4), Color(0.52, 0.86, 0.62, 0.60), true)
+		footprint.name = "Footprint"
+		footprint.position = Vector3(0.0, 0.06, 0.0)
+		_cabin_ghost_node.add_child(footprint)
+		var st := IsleVillagerHousesScript.get_exterior_style(style_idx)
+		if catalog != null:
+			var prev_piv := Node3D.new()
+			prev_piv.name = "CabinPreviewPivot"
+			_cabin_ghost_node.add_child(prev_piv)
+			var v_spec := {
+				"id": "partner_cabin_ghost",
+				"pos": [0.0, 0.0, 0.0],
+				"width_m": 5.02,
+				"depth_m": 3.80,
+				"floors": 1,
+				"floor_height_m": 4.00,
+				"plinth_height_m": 0.68,
+				"roof_type": String(st.get("roof_type", "gable")),
+				"roof_height_m": 2.25,
+				"wing_mode": "none",
+				"recessed_porch": false,
+				"theme": String(st.get("theme", "timber_cream")),
+				"roof_ramp": String(st.get("roof_ramp", "roof_terracotta")),
+			}
+			prev_piv.add_child(OutdoorBuildingBuilder.build_building_node(v_spec, catalog))
+			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(v_spec, 0)
+			_add_catalog_piece(prev_piv, String(st.get("door", "door_oak_entry")), Vector3(0.0, 0.68, fz), 0.0, Vector3.ONE * 1.12, String(st.get("door_var", "default")))
+		else:
+			var box := _make_box_mesh(Vector3(5.0, 3.8, 3.8), Color(0.92, 0.88, 0.78))
+			box.position = Vector3(0.0, 1.9, 0.0)
+			_cabin_ghost_node.add_child(box)
+	_cabin_ghost_node.visible = true
+	var span_w := 2.0 if on_plaza else 3.0
+	var span_h := 2.0 if on_plaza else 3.0
+	var cx_w := IsleTileMapScript.ORIGIN_X + (float(cell.x) + span_w * 0.5) * IsleTileMapScript.TILE_SIZE_M
+	var cz_w := IsleTileMapScript.ORIGIN_Z + (float(cell.y) + span_h * 0.5) * IsleTileMapScript.TILE_SIZE_M
+	var y_w := tile_map.world_surface_y(cx_w, cz_w)
+	_cabin_ghost_node.position = Vector3(cx_w, y_w, cz_w)
+	var piv := _cabin_ghost_node.get_node_or_null("CabinPreviewPivot") as Node3D
+	if piv != null:
+		piv.position = Vector3(0.0, 0.0, -0.08 if on_plaza else -0.48)
+	var fp := _cabin_ghost_node.get_node_or_null("Footprint") as MeshInstance3D
+	if fp != null and fp.material_override is StandardMaterial3D:
+		(fp.material_override as StandardMaterial3D).albedo_color = Color(0.52, 0.86, 0.62, 0.68) if is_valid else Color(0.90, 0.46, 0.38, 0.68)
+
+
+func hide_partner_cabin_ghost() -> void:
+	if _cabin_ghost_node != null and is_instance_valid(_cabin_ghost_node):
+		_cabin_ghost_node.visible = false
+
+
 func _process(delta: float) -> void:
 	_time_acc += delta
 	if _seaplane_node != null and is_instance_valid(_seaplane_node):
@@ -2957,12 +3045,13 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 
 	if kind == "villager_house":
 		# Carbon's 10-Theme Zero-Clone OutdoorBuildingBuilder Villager House (centered cleanly inside 3x3 = 6x6m!)
+		var on_plaza_vh := bool(p.get("on_plaza", false))
 		var sidx := int(p.get("house_style_idx", p.get("style_idx", 0)))
 		var st := IsleVillagerHousesScript.get_exterior_style(sidx)
 		if catalog != null:
 			var vh_piv := Node3D.new()
 			vh_piv.name = "VillagerHousePivot"
-			vh_piv.position = Vector3(0.0, 0.0, -0.48)
+			vh_piv.position = Vector3(0.0, 0.0, -0.08 if on_plaza_vh else -0.48)
 			root.add_child(vh_piv)
 			var v_spec := {
 				"id": "villager_house_%s" % str(p.get("npc_id", sidx)),
@@ -2999,7 +3088,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				_add_catalog_piece(vh_piv, crown, crown_pos, 0.0, Vector3.ONE * 1.10, String(st.get("crown_var", "default")))
 				if crown == "chimney_stone":
 					_attach_chimney_smoke(vh_piv, crown_pos, 1.10)
-			var yp := String(st.get("yard_prop", "prop_flowerpots"))
+			var yp := "" if on_plaza_vh else String(st.get("yard_prop", "prop_flowerpots"))
 			if not yp.is_empty():
 				var yp_n := _add_catalog_piece(vh_piv, yp, Vector3(2.08, 0.0, fz + 0.60), -18.0, Vector3.ONE * 1.02)
 				if yp_n != null:

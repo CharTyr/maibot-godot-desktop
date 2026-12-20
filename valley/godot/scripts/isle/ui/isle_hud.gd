@@ -211,7 +211,7 @@ func _ready() -> void:
 	_ctx_btn.pressed.connect(func() -> void: context_action_pressed.emit())
 	add_child(_ctx_btn)
 
-	_decor_btn = MBtn.new("house_edit", "3D 布置房间", "mint", Vector2(66, 34), false, "布置")
+	_decor_btn = MBtn.new("house_edit", "布置房间", "mint", Vector2(66, 34), false, "布置")
 	_decor_btn.visible = false
 	_decor_btn.pressed.connect(func() -> void: decor_mode_pressed.emit())
 	add_child(_decor_btn)
@@ -827,10 +827,18 @@ func _draw() -> void:
 		var th := 24.0 if _is_pixel_desktop() else 30.0
 		var ty_top := maxf(top_banner_base, m + (30.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0)) + t_slide
 		var tr := Rect2(roundf((vs.x - tw) * 0.5), ty_top, tw, th)
+		# Keep long toast banners cleanly below top-left toolbar buttons so nothing overlaps!
+		var top_clear_y := ty_top
+		for tb in [_phone_btn, _recenter_btn, _settings_btn, _saves_btn, book_btn]:
+			if tb != null and tb.visible:
+				var tb_r := Rect2(tb.position, tb.size).grow(4.0)
+				if tr.intersects(tb_r):
+					top_clear_y = maxf(top_clear_y, roundf(tb.position.y + tb.size.y + 6.0) + t_slide)
+		tr.position.y = top_clear_y
 		if not dialogue_open and stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
 			var sr_st := _compute_stamina_rect()
 			if tr.intersects(sr_st.grow(4.0)):
-				tr.position.y = roundf(sr_st.end.y + 6.0) + t_slide
+				tr.position.y = maxf(tr.position.y, roundf(sr_st.end.y + 6.0) + t_slide)
 		M.draw_chassis(self, tr, true, M.COL_PANEL)
 		M.draw_led(self, Vector2(tr.position.x + 8.0, roundf(tr.position.y + (th - 6.0) * 0.5)), true)
 		var base_y := M.text_baseline_y(tr.position.y, th, 12)

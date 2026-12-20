@@ -86,6 +86,7 @@ var _drag_press_sec: float = 0.0
 var _drag_press_pos: Vector2 = Vector2.ZERO
 var _drag_orig_cell: Vector2i = Vector2i.ZERO
 var _drag_orig_rot: int = 0
+var _ghost_dragging: bool = false
 
 # Camera pan / oblique peek mouse state while decorating
 var _rmb_pressed: bool = false
@@ -343,6 +344,7 @@ func _reset_drag_state(restore_visibility: bool = true) -> void:
 		_set_hidden_edit_node("")
 	_drag_pending = false
 	_drag_active = false
+	_ghost_dragging = false
 	_drag_pid = ""
 	_drag_press_sec = 0.0
 
@@ -931,11 +933,10 @@ func _compute_layout() -> void:
 		var e := _shelf_entries[start_idx + i]
 		_shelf_card_rects.append({"entry": e, "rect": Rect2(cx0 + float(i) * (cell_sz + gap), row_y, cell_sz, cell_sz)})
 
-	# 3. Floating 3-pill action tray: [放这] / [旋转] / [收回|取消]
+	# 3. Steady Docked 3-Pill Action Tray: [放这] / [旋转] / [收回|取消]
+	# Anchored cleanly above the bottom shelf so buttons NEVER flee when moving the mouse!
 	_capsule_rect = Rect2()
 	if _mode != "none" and not _item_id.is_empty():
-		var wc := _footprint_world_center()
-		var sc := _project_world(wc)
 		var tray_pad := 5.0 if _is_compact else 7.0
 		var btn_gap := 5.0 if _is_compact else 6.0
 		var w_place := 62.0 if _is_compact else 74.0
@@ -944,8 +945,8 @@ func _compute_layout() -> void:
 		var bh := 24.0 if _is_compact else 30.0
 		var cap_w := tray_pad * 2.0 + w_place + btn_gap + w_rot + btn_gap + w_stow
 		var cap_h := bh + tray_pad * 2.0
-		var cap_x := clampf(roundf(sc.x - cap_w * 0.5), m, vs.x - m - cap_w)
-		var cap_y := clampf(roundf(sc.y + (24.0 if _is_compact else 36.0)), _tr_rect.end.y + 8.0, _shelf_rect.position.y - cap_h - 6.0)
+		var cap_x := clampf(roundf((vs.x - cap_w) * 0.5), m, vs.x - m - cap_w)
+		var cap_y := clampf(roundf(_shelf_rect.position.y - cap_h - (6.0 if _is_compact else 8.0)), _tr_rect.end.y + 8.0, _shelf_rect.position.y - cap_h - 4.0)
 		_capsule_rect = Rect2(cap_x, cap_y, cap_w, cap_h)
 		var by := cap_y + tray_pad
 		_cap_place_r = Rect2(cap_x + tray_pad, by, w_place, bh)
@@ -1029,7 +1030,12 @@ func _gui_input(event: InputEvent) -> void:
 				return
 		if _drag_pending and not _drag_active and (mp - _drag_press_pos).length() >= 8.0:
 			_activate_furniture_drag()
-		if not _hits_chrome(mp) or _drag_active:
+		# Only drag the ghost while left mouse is held (_ghost_dragging / _drag_active), NEVER on free hover,
+		# so moving the mouse toward [旋转] / [放这] / [收回] keeps the furniture steady!
+		if _mode == "none":
+			if not _hits_chrome(mp):
+				_update_hover_from_screen(mp)
+		elif _ghost_dragging or _drag_active:
 			_update_hover_from_screen(mp)
 		return
 
@@ -1047,6 +1053,10 @@ func _gui_input(event: InputEvent) -> void:
 				crig.call("end_mouse_peek", mb_up.shift_pressed)
 			if not was_rmb_drag and _mode != "none":
 				_rotate_candidate(90 if mb_up.shift_pressed else 45)
+			accept_event()
+			return
+		if mb_up.button_index == MOUSE_BUTTON_LEFT and _ghost_dragging:
+			_ghost_dragging = false
 			accept_event()
 			return
 		if mb_up.button_index == MOUSE_BUTTON_LEFT and _drag_pending:
@@ -1147,12 +1157,15 @@ func _gui_input(event: InputEvent) -> void:
 					begin_place_from_pocket(int(e.get("slot_idx", -1)), String(e.get("id", "")), String(e.get("variant", "")))
 					accept_event(); return
 			accept_event(); return
-		# 4. Click on Island Ground: confirm placement/move if holding ghost, else pick/drag existing outdoor furniture!
+		# 4. Click/Drag on Island Ground: move ghost to clicked spot & drag while held; double-click or [放这] confirms!
 		if _mode != "none":
 			var prev_c := _cand_cell
 			_update_hover_from_screen(mp)
-			if not (mb.device == InputEvent.DEVICE_ID_EMULATION and _cand_cell != prev_c):
+			if mb.double_click and _cand_cell == prev_c:
+				_ghost_dragging = false
 				_try_commit()
+			else:
+				_ghost_dragging = true
 			accept_event()
 			return
 		if player_controller != null and player_controller.has_method("raycast_terrain_from_screen"):

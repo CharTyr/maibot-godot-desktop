@@ -320,17 +320,52 @@ static func _apply_recipe_garments_to_book(book: PaintBook, recipe: Dictionary, 
 		else:
 			book.clip_dye = ""
 
-	# Project Isle custom UGC pixel designs (`styles[item_id]["ugc"]`) onto voxel top/hat overlays!
+	# Project Isle custom UGC pixel designs (`styles[item_id]["ugc"]`) across ALL 5 garment layers!
+	_apply_ugc_designs_to_book(book, recipe)
+
+
+static func _apply_ugc_designs_to_book(book: PaintBook, recipe: Dictionary) -> void:
 	var styles_d: Dictionary = recipe.get("styles", {}) as Dictionary if recipe.get("styles") is Dictionary else {}
-	if not styles_d.is_empty():
-		var out_st: Dictionary = styles_d.get(outfit_id, {}) as Dictionary if styles_d.get(outfit_id) is Dictionary else {}
-		if out_st.has("ugc") and out_st["ugc"] is Dictionary:
-			book.rebuild("top")
-			book.apply_ugc_design("top", out_st["ugc"] as Dictionary, IsleTownHallScript.FLAG_PALETTE_HEX)
-		var hat_st: Dictionary = styles_d.get(hat_id, {}) as Dictionary if styles_d.get(hat_id) is Dictionary else {}
-		if hat_st.has("ugc") and hat_st["ugc"] is Dictionary:
-			book.rebuild("hat")
-			book.apply_ugc_design("hat", hat_st["ugc"] as Dictionary, IsleTownHallScript.FLAG_PALETTE_HEX)
+	if styles_d.is_empty():
+		return
+	var slot_pairs := [
+		["outfit", "top"],
+		["bottom", "bottom"],
+		["hat", "hat"],
+		["shoes", "shoes"],
+		["back", "back"],
+	]
+	var outfit_ugc: Dictionary = {}
+	var has_bottom_ugc := false
+	var bot_gid_chk := _slot_id_from_recipe(recipe, "bottom")
+	if not bot_gid_chk.is_empty():
+		var bst_v: Variant = styles_d.get(bot_gid_chk, null)
+		has_bottom_ugc = bst_v is Dictionary and (bst_v as Dictionary).has("ugc") and (bst_v as Dictionary)["ugc"] is Dictionary
+	var oid_chk := _slot_id_from_recipe(recipe, "outfit")
+	var top_idx_chk := int(book.settings.get("top", 0))
+	var bot_idx_chk := int(book.settings.get("bottom", P.Wardrobe.EMPTY["bottom"]))
+	var split_full_dress := (not has_bottom_ugc) and (bot_idx_chk != P.Wardrobe.EMPTY["bottom"]) and (OUTFIT_SIGNATURE_EXTRAS.has(oid_chk) or (top_idx_chk in P.FULL_DRESS_TOPS) or oid_chk in ["dress_sundress", "canvas_dress"])
+
+	for sp in slot_pairs:
+		var slot_k: String = sp[0]
+		var layer_k: String = sp[1]
+		var gid := _slot_id_from_recipe(recipe, slot_k)
+		if gid.is_empty():
+			continue
+		var st_v: Variant = styles_d.get(gid, null)
+		if st_v is Dictionary and (st_v as Dictionary).has("ugc") and (st_v as Dictionary)["ugc"] is Dictionary:
+			var ugc_d := (st_v as Dictionary)["ugc"] as Dictionary
+			book.rebuild(layer_k)
+			if slot_k == "outfit" and split_full_dress:
+				book.apply_ugc_design(layer_k, ugc_d, IsleTownHallScript.FLAG_PALETTE_HEX, 0.0, 0.56)
+			else:
+				book.apply_ugc_design(layer_k, ugc_d, IsleTownHallScript.FLAG_PALETTE_HEX)
+			if slot_k == "outfit":
+				outfit_ugc = ugc_d
+	# Seamless full-set dress/coat skirt continuity: project the lower half (v = 0.50..1.0) onto the paired skirt!
+	if not outfit_ugc.is_empty() and split_full_dress:
+		book.rebuild("bottom")
+		book.apply_ugc_design("bottom", outfit_ugc, IsleTownHallScript.FLAG_PALETTE_HEX, 0.50, 1.0)
 
 
 static func book_from_recipe(recipe: Dictionary, char_id: String = "") -> PaintBook:
@@ -410,15 +445,8 @@ static func book_from_recipe(recipe: Dictionary, char_id: String = "") -> PaintB
 						book.overlays[layer_k] = P.blank(layer_k)
 				_apply_recipe_garments_to_book(book, recipe, changed_slots)
 			else:
-				# Still project any active UGC design overlays
-				var styles_d: Dictionary = recipe.get("styles", {}) as Dictionary if recipe.get("styles") is Dictionary else {}
-				if not styles_d.is_empty():
-					var oid := _slot_id_from_recipe(recipe, "outfit")
-					var hid := _slot_id_from_recipe(recipe, "hat")
-					if styles_d.get(oid) is Dictionary and (styles_d[oid] as Dictionary).has("ugc"):
-						book.apply_ugc_design("top", (styles_d[oid] as Dictionary)["ugc"] as Dictionary, IsleTownHallScript.FLAG_PALETTE_HEX)
-					if styles_d.get(hid) is Dictionary and (styles_d[hid] as Dictionary).has("ugc"):
-						book.apply_ugc_design("hat", (styles_d[hid] as Dictionary)["ugc"] as Dictionary, IsleTownHallScript.FLAG_PALETTE_HEX)
+				# Still project any active UGC design overlays across all 5 garment layers
+				_apply_ugc_designs_to_book(book, recipe)
 			book.rebuild()
 			return book
 

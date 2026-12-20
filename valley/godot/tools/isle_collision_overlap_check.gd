@@ -86,6 +86,8 @@ func _run() -> void:
 		if k.ui_root != null and k.ui_root.dialogue != null:
 			k.ui_root.dialogue.close_dialogue()
 		act = k.get("player_actor") as ValleyResidentActor
+		if k.villagers != null and k.villagers.cabin_pending:
+			k._do_place_partner_cabin(tm.get_plaza_cabin_cell(), false)
 		if k.onboarding.tent_pending:
 			var base_c: Vector2i = k.get_player_cell()
 			for r in range(1, 28):

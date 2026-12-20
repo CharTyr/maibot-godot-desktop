@@ -171,6 +171,9 @@ func _run() -> void:
 		check(ui._region_btn.visible and audit.overflow == 0 and audit.internal_overlaps == 0, "map controls " + str(size), audit)
 	k._on_checkin_completed("小满", "clover", "north", 1)
 	k.ui_root.dialogue.close_dialogue()
+	if k.villagers.cabin_pending:
+		k._do_place_partner_cabin(k.tile_map.get_plaza_cabin_cell(), false)
+		check(not k.villagers.cabin_pending and k.pockets.count_item("partner_cabin_kit") == 0, "place partner cabin on plaza")
 	check(k.tile_map.is_lake() and not k.sea_field.is_swimmable(50, 93) and k.onboarding.island_name == "双溪湖", "lake checkin")
 	check(k.ui_root.settings_modal._resident_ids() == ["clover", "starter_uchi"], "settings both identities")
 	k._open_profiles()

@@ -23,7 +23,13 @@ static func terrain(k: Node, c: Vector2i) -> String:
 
 
 static func shop_door(k: Node) -> Vector3:
+	if bool(k.villagers.get("cabin_pending")) or not k.villagers.roster.has("starter_uchi"):
+		var po: Vector2i = k.tile_map.get_plaza_origin()
+		return k.tile_map.cell_center_world(po.x + 2, po.y + 3)
 	var house: Array = k.villagers.roster.starter_uchi.house_cell
+	if house.size() < 2 or int(house[0]) < 0:
+		var po2: Vector2i = k.tile_map.get_plaza_origin()
+		return k.tile_map.cell_center_world(po2.x + 2, po2.y + 3)
 	var building: Dictionary = k.tile_map.get_placement_at(house[0], house[1])
 	return k._find_building_front_door_pos(k.tile_map, house[0], house[1], int(building.get("w", 3)), int(building.get("h", 3)))
 

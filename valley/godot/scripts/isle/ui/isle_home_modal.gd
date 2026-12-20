@@ -494,7 +494,7 @@ func _draw() -> void:
 			M.draw_icon_keycap(self, _filter_rects[fi], String(STORAGE_FILTERS[fi]["icon"]), flbl, "mint" if fact else "normal", _kstate.is_pressed(fk), _kstate.is_hovered(fk))
 
 	# Bottom-Left Direct 3D Decorate Mode Entry
-	M.draw_icon_keycap(self, enter_3d_r, "sofa", "布置" if _is_compact else "3D 布置", "mint", _kstate.is_pressed("enter_3d"), _kstate.is_hovered("enter_3d"))
+	M.draw_icon_keycap(self, enter_3d_r, "sofa", "布置" if _is_compact else "布置房间", "mint", _kstate.is_pressed("enter_3d"), _kstate.is_hovered("enter_3d"))
 
 	var body_y := _tab_rects[0].end.y + (6.0 if not is_large else 8.0)
 	var body_h := cta_r.position.y - body_y - (6.0 if not is_large else 8.0)

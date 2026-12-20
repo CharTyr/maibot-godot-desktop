@@ -39,6 +39,7 @@ var manager_recipe: Dictionary = {}
 var manager_name := ""
 var partner_preset: String = ""
 var manager_only: bool = false
+var cabin_pending: bool = false
 var roster: Dictionary = {}
 # plots: plot_id -> {id, cx, cz, state:"empty"|"sold"|"occupied", vid:""}
 var plots: Dictionary = {}
@@ -57,6 +58,7 @@ func _init() -> void:
 
 func reset_fresh(_seed: int = 0) -> void:
 	manager_only = false
+	cabin_pending = false
 	cabin = Cabin.new()
 	life = DailyLife.new()
 	documents.clear()
@@ -83,6 +85,14 @@ func ensure_m4_bootstrap(db: IsleContentDBScript, tile_map: IsleTileMapScript) -
 	for starter_id in starters:
 		if not roster.has(starter_id):
 			var def := db.get_villager_def(starter_id)
+			if manager_only and starter_id == MANAGER_ID:
+				# Partner Cabin site is chosen by the player after landing (plaza center or any clear grass spot!)
+				cabin_pending = true
+				var record_m := _make_villager_record(starter_id, def, "", Vector2i(-1, -1))
+				record_m.erase("friendship")
+				roster[starter_id] = record_m
+				changed = true
+				continue
 			var cell := _find_existing_villager_placement(tile_map, starter_id)
 			if cell.x < 0:
 				cell = find_clear_house_spot(tile_map, starter_id.hash(), manager_only)
@@ -450,7 +460,7 @@ func give_gift(
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
 	var iid := String(sd.get("id", ""))
-	if iid in ["camp_tent_kit", "wrapping_paper"] or iid.begins_with("bells_bag_"):
+	if iid in ["camp_tent_kit", "partner_cabin_kit", "wrapping_paper"] or iid.begins_with("bells_bag_"):
 		return {"ok": false, "reason": "ungiftable_item"}
 
 	var already_wrapped := bool((sd.get("meta", {}) as Dictionary).get("wrapped", false))
@@ -658,10 +668,10 @@ func _find_existing_villager_placement(tile_map: IsleTileMapScript, vid: String)
 	return Vector2i(-1, -1)
 
 
-func _place_villager_building(tile_map: IsleTileMapScript, vid: String, cell: Vector2i, style_idx: int) -> bool:
+func _place_villager_building(tile_map: IsleTileMapScript, vid: String, cell: Vector2i, style_idx: int, bw: int = 3, bh: int = 3, on_plaza: bool = false) -> bool:
 	if tile_map == null or tile_map.write_fence:
 		return false
-	# Replace any prior starter tent for this villager cleanly
+	# Replace any prior starter tent/house for this villager cleanly
 	var to_rm: Array[String] = []
 	for pk in tile_map.placements.keys():
 		var pd := tile_map.placements[pk] as Dictionary
@@ -672,7 +682,7 @@ func _place_villager_building(tile_map: IsleTileMapScript, vid: String, cell: Ve
 		var old_p := tile_map.remove_placement(rm_id)
 		if not old_p.is_empty():
 			removed_old.append(old_p)
-	var added := tile_map.add_placement({
+	var entry := {
 		"id": "vhouse_%s" % vid,
 		"kind": "villager_house",
 		"npc_id": vid,
@@ -680,10 +690,13 @@ func _place_villager_building(tile_map: IsleTileMapScript, vid: String, cell: Ve
 		"style_idx": style_idx,
 		"cx": cell.x,
 		"cz": cell.y,
-		"w": 3,
-		"h": 3,
+		"w": bw,
+		"h": bh,
 		"blocking": true,
-	})
+	}
+	if on_plaza:
+		entry["on_plaza"] = true
+	var added := tile_map.add_placement(entry)
 	if not added:
 		for old_p in removed_old:
 			tile_map.add_placement(old_p)
@@ -691,8 +704,69 @@ func _place_villager_building(tile_map: IsleTileMapScript, vid: String, cell: Ve
 	return true
 
 
-static func _can_place_house_at(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
-	if not tile_map.can_place_footprint(cx, cz, 3, 3, false):
+static func is_plaza_cabin_spot(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+	if tile_map == null or not bool(tile_map.landmarks.get("open_plaza_center", false)):
+		return false
+	return Vector2i(cx, cz) == tile_map.get_plaza_cabin_cell()
+
+
+static func can_place_partner_cabin_at(tile_map: IsleTileMapScript, cx: int, cz: int, ignore_pid: String = "") -> Dictionary:
+	if tile_map == null:
+		return {"ok": false, "reason": "missing_map"}
+	if is_plaza_cabin_spot(tile_map, cx, cz):
+		for dz in range(2):
+			for dx in range(2):
+				var tx := cx + dx
+				var tz := cz + dz
+				if not tile_map.in_bounds(tx, tz) or tile_map.get_ground(tx, tz) != IsleTileMapScript.Ground.PLAZA:
+					return {"ok": false, "reason": "invalid_plaza_site"}
+				var occ := tile_map.get_placement_at(tx, tz)
+				if not occ.is_empty() and (ignore_pid.is_empty() or String(occ.get("id", "")) != ignore_pid):
+					return {"ok": false, "reason": "plaza_blocked"}
+				var grd := tile_map.get_ground_placement_at(tx, tz)
+				if not grd.is_empty() and (ignore_pid.is_empty() or String(grd.get("id", "")) != ignore_pid):
+					return {"ok": false, "reason": "plaza_blocked"}
+		if not tile_map.get_walkable_land(cx, cz + 2) and not tile_map.get_walkable_land(cx + 1, cz + 2):
+			return {"ok": false, "reason": "plaza_door_blocked"}
+		return {"ok": true, "on_plaza": true, "w": 2, "h": 2, "cell": Vector2i(cx, cz)}
+	if not _can_place_house_at(tile_map, cx, cz, ignore_pid):
+		return {"ok": false, "reason": "invalid_grass_site"}
+	return {"ok": true, "on_plaza": false, "w": 3, "h": 3, "cell": Vector2i(cx, cz)}
+
+
+func place_partner_cabin(tile_map: IsleTileMapScript, pockets: Variant, cx: int, cz: int, is_relocate: bool = false) -> Dictionary:
+	if not manager_only or tile_map == null or not roster.has(MANAGER_ID):
+		return {"ok": false, "reason": "not_manager_mode"}
+	if not is_relocate and not cabin_pending:
+		return {"ok": false, "reason": "cabin_already_placed"}
+	var ignore_pid := ("vhouse_%s" % MANAGER_ID) if is_relocate else ""
+	var chk := can_place_partner_cabin_at(tile_map, cx, cz, ignore_pid)
+	if not bool(chk.get("ok", false)):
+		return chk
+	if not is_relocate:
+		if pockets == null or int(pockets.call("count_item", "partner_cabin_kit")) < 1:
+			return {"ok": false, "reason": "missing_cabin_kit"}
+		var cr: Dictionary = pockets.call("consume_items", {"partner_cabin_kit": 1}) as Dictionary
+		if not bool(cr.get("ok", false)):
+			return cr
+	var vr := roster[MANAGER_ID] as Dictionary
+	var style_idx := int(vr.get("house_style_idx", 0))
+	var bw := int(chk.get("w", 3))
+	var bh := int(chk.get("h", 3))
+	var on_plaza := bool(chk.get("on_plaza", false))
+	if not _place_villager_building(tile_map, MANAGER_ID, Vector2i(cx, cz), style_idx, bw, bh, on_plaza):
+		return {"ok": false, "reason": "cabin_placement_failed"}
+	var pid := "plot_%s" % MANAGER_ID
+	plots[pid] = {"id": pid, "cx": cx, "cz": cz, "state": "occupied", "vid": MANAGER_ID}
+	vr["plot_id"] = pid
+	vr["house_cell"] = [cx, cz]
+	roster[MANAGER_ID] = vr
+	cabin_pending = false
+	return {"ok": true, "cell": Vector2i(cx, cz), "on_plaza": on_plaza, "w": bw, "h": bh}
+
+
+static func _can_place_house_at(tile_map: IsleTileMapScript, cx: int, cz: int, ignore_pid: String = "") -> bool:
+	if not tile_map.can_place_footprint(cx, cz, 3, 3, false, false, ignore_pid):
 		return false
 	# Ensure walkable 1-tile front entrance porch at (cx+1, cz+3) and clear apron free of furniture/fences!
 	if not tile_map.in_bounds(cx + 1, cz + 3) or not tile_map.get_walkable_land(cx + 1, cz + 3):
@@ -701,7 +775,7 @@ static func _can_place_house_at(tile_map: IsleTileMapScript, cx: int, cz: int) -
 		return false
 	for dx_v in range(3):
 		var fp_v := tile_map.get_any_placement_at(cx + dx_v, cz + 3)
-		if not fp_v.is_empty() and bool(fp_v.get("blocking", true)) and String(fp_v.get("kind", "")) in ["furniture", "fence"]:
+		if not fp_v.is_empty() and (ignore_pid.is_empty() or String(fp_v.get("id", "")) != ignore_pid) and bool(fp_v.get("blocking", true)) and String(fp_v.get("kind", "")) in ["furniture", "fence"]:
 			return false
 	return true
 
@@ -769,6 +843,7 @@ func to_dict() -> Dictionary:
 	return {
 		"_v": 1,
 		"manager_only": manager_only,
+		"cabin_pending": cabin_pending,
 		"documents": documents.duplicate(true),
 		"manager_recipe": manager_recipe.duplicate(true),
 		"manager_name": manager_name,
@@ -788,6 +863,7 @@ func to_dict() -> Dictionary:
 func from_dict(d: Dictionary) -> void:
 	reset_fresh(0)
 	manager_only = bool(d.get("manager_only", false))
+	cabin_pending = bool(d.get("cabin_pending", false)) if manager_only else false
 	if manager_only:
 		manager_name = String(d.get("manager_name", ""))
 		partner_preset = String(d.get("partner_preset", ""))
@@ -916,7 +992,10 @@ func validate_state(clock_ref: Variant = null, tile_map_ref: Variant = null) -> 
 			var doc: Variant = documents[cid]
 			if cid not in ["clover", MANAGER_ID] or not doc is Dictionary or not doc.get("text") is String or doc.text.length() > DOCUMENT_LIMIT or int(doc.get("revision", 0)) < 1:
 				errs.append("invalid_resident_document")
-		if not roster.has(MANAGER_ID) or roster.size() != 1 or plots.size() != 1 or bool(campsite.get("built", false)):
+		if cabin_pending:
+			if not roster.has(MANAGER_ID) or roster.size() != 1 or not plots.is_empty() or bool(campsite.get("built", false)) or not tm_houses_by_vid.is_empty():
+				errs.append("invalid_manager_pending_cabin")
+		elif not roster.has(MANAGER_ID) or roster.size() != 1 or plots.size() != 1 or bool(campsite.get("built", false)):
 			errs.append("invalid_manager_roster")
 	elif villagers_active:
 		for req_starter in ["starter_uchi", "starter_jock"]:
@@ -999,21 +1078,31 @@ func validate_state(clock_ref: Variant = null, tile_map_ref: Variant = null) -> 
 				seq_pairs.append([js, jd])
 		if hw_dk >= 18260 and jd > hw_dk:
 			errs.append("future_joined_day_%s" % sk)
+		var is_pending_manager := (manager_only and cabin_pending and sk == MANAGER_ID)
 		var hc_v_parsed := _parse_strict_house_cell(v.get("house_cell", null))
-		if not bool(hc_v_parsed["ok"]):
-			errs.append("invalid_villager_house_cell_%s" % sk)
-		var v_pid := String(v.get("plot_id", ""))
-		if v_pid.is_empty() or not plots.has(v_pid):
-			errs.append("missing_plot_for_villager_%s" % sk)
+		if is_pending_manager:
+			var raw_hc: Variant = v.get("house_cell", null)
+			if not (raw_hc is Array) or (raw_hc as Array).size() != 2 or int((raw_hc as Array)[0]) != -1 or int((raw_hc as Array)[1]) != -1:
+				errs.append("invalid_pending_manager_house_cell")
+			if not String(v.get("plot_id", "")).is_empty():
+				errs.append("unexpected_pending_manager_plot")
+			if tile_map_ref != null and tm_houses_by_vid.has(sk):
+				errs.append("unexpected_pending_manager_house_placement")
 		else:
-			var p_ref := plots[v_pid] as Dictionary
-			if String(p_ref.get("state", "")) != "occupied" or String(p_ref.get("vid", "")) != sk:
-				errs.append("roster_plot_mismatch_%s" % sk)
-		if tile_map_ref != null and villagers_active:
-			if not tm_houses_by_vid.has(sk):
-				errs.append("missing_villager_house_%s" % sk)
-			elif not bool(hc_v_parsed["ok"]) or (hc_v_parsed["cell"] as Vector2i) != (tm_houses_by_vid[sk] as Vector2i):
-				errs.append("villager_house_coord_mismatch_%s" % sk)
+			if not bool(hc_v_parsed["ok"]):
+				errs.append("invalid_villager_house_cell_%s" % sk)
+			var v_pid := String(v.get("plot_id", ""))
+			if v_pid.is_empty() or not plots.has(v_pid):
+				errs.append("missing_plot_for_villager_%s" % sk)
+			else:
+				var p_ref := plots[v_pid] as Dictionary
+				if String(p_ref.get("state", "")) != "occupied" or String(p_ref.get("vid", "")) != sk:
+					errs.append("roster_plot_mismatch_%s" % sk)
+			if tile_map_ref != null and villagers_active:
+				if not tm_houses_by_vid.has(sk):
+					errs.append("missing_villager_house_%s" % sk)
+				elif not bool(hc_v_parsed["ok"]) or (hc_v_parsed["cell"] as Vector2i) != (tm_houses_by_vid[sk] as Vector2i):
+					errs.append("villager_house_coord_mismatch_%s" % sk)
 	if tile_map_ref != null and villagers_active:
 		for hvid in tm_houses_by_vid.keys():
 			if not roster.has(String(hvid)):

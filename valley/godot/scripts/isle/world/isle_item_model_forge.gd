@@ -489,7 +489,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		"bells_bag_1000", "bells_bag_10000", "bells_bag_99000":
 			_build_bells_bag(root, item_id)
 			return root
-		"camp_tent_kit":
+		"camp_tent_kit", "partner_cabin_kit":
 			_build_tent_kit(root)
 			return root
 		"camp_cot":
@@ -1229,9 +1229,17 @@ static func _build_manila_clam(root: Node3D) -> void:
 
 
 static func _build_fish_bait(root: Node3D) -> void:
-	_add_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.46, 0.48, 0.28), Color("#D2AE78"))
-	_add_box(root, Vector3(0.0, 0.50, 0.0), Vector3(0.36, 0.10, 0.22), Color("#A47848"))
-	_add_box(root, Vector3(0.0, 0.28, 0.15), Vector3(0.26, 0.14, 0.04), Color("#4E8AB4"))
+	# Tied kraft-paper fish bait pouch with ruffled top, coral tie, cream/blue wave label & golden bait pellets
+	_add_box(root, Vector3(-0.04, 0.22, -0.02), Vector3(0.46, 0.40, 0.30), Color("#D2AE78"))
+	_add_box(root, Vector3(-0.04, 0.44, -0.02), Vector3(0.32, 0.08, 0.22), Color("#D8684A"))
+	_add_box(root, Vector3(-0.04, 0.54, -0.02), Vector3(0.40, 0.14, 0.24), Color("#E4C796"))
+	_add_box(root, Vector3(-0.04, 0.24, 0.14), Vector3(0.32, 0.18, 0.03), Color("#FAF4E6"))
+	_add_box(root, Vector3(-0.04, 0.23, 0.16), Vector3(0.24, 0.06, 0.02), Color("#52A2D4"))
+	# Scattered golden-amber bait granules right beside the pouch
+	_add_sphere(root, Vector3(0.22, 0.06, 0.16), 0.065, Color("#E4B65A"))
+	_add_sphere(root, Vector3(0.30, 0.05, 0.06), 0.055, Color("#C88E38"))
+	_add_sphere(root, Vector3(0.14, 0.05, 0.24), 0.050, Color("#F2CE72"))
+	_add_sphere(root, Vector3(0.26, 0.05, 0.24), 0.052, Color("#D89E44"))
 
 
 static func _build_unassessed_fossil(root: Node3D) -> void:

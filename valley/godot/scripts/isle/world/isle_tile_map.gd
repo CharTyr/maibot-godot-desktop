@@ -403,13 +403,22 @@ func _update_building_apron_index(pid: String, p: Dictionary, is_add: bool) -> v
 
 func is_plaza_landmark_cell(cx: int, cz: int) -> bool:
 	## Resident Services Pavilion / Town Hall + flanking ATM & DIY bench occupy the north 4x2 core of the 6x5 Plaza.
-	## Forecourt rows (dz = 2..4) including ATM/DIY stand tiles, plaza NPCs & arrival path remain 100% walkable!
+	## When landmarks["open_plaza_center"] is enabled (partner mode), only the flanking terminal (po.x+1)
+	## and workbench (po.x+4) columns are blocked, leaving the center 2x2 (po.x+2..3, po.y..po.y+1) open
+	## so the player can either place Partner's Cabin right on the plaza center or keep it an open square!
 	if not landmarks.has("layout_name") or not landmarks.has("plaza_origin"):
 		return false
 	if get_ground(cx, cz) != Ground.PLAZA:
 		return false
 	var po := get_plaza_origin()
+	if bool(landmarks.get("open_plaza_center", false)):
+		return (cx == po.x + 1 or cx == po.x + 4) and cz >= po.y and cz <= po.y + 1
 	return cx >= po.x + 1 and cx <= po.x + 4 and cz >= po.y and cz <= po.y + 1
+
+
+func get_plaza_cabin_cell() -> Vector2i:
+	var po := get_plaza_origin()
+	return Vector2i(po.x + 2, po.y)
 
 
 func is_plaza_curb_clearance_cell(cx: int, cz: int) -> bool:

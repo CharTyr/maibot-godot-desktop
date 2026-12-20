@@ -94,7 +94,7 @@ func _is_slot_giftable(idx: int) -> bool:
 	if st.is_empty():
 		return false
 	var iid := String(st.get("id", ""))
-	if iid.is_empty() or iid == "camp_tent_kit" or iid == "wrapping_paper":
+	if iid.is_empty() or iid in ["camp_tent_kit", "partner_cabin_kit", "wrapping_paper"]:
 		return false
 	return true
 

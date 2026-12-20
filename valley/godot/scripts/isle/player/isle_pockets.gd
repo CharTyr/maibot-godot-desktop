@@ -36,6 +36,16 @@ func _default_durability(item_id: String) -> int:
 	return 0
 
 
+static func normalize_item_meta(item_id: String, meta: Dictionary) -> Dictionary:
+	if meta.is_empty():
+		return {}
+	var clean := meta.duplicate(true)
+	# Legacy ground weeds carried map-only growth "stage" metadata that prevented stacking.
+	if item_id == "weed_clump":
+		clean.erase("stage")
+	return clean
+
+
 func _stack_compatible(slot: Dictionary, item_id: String, variant: String, meta: Dictionary) -> bool:
 	if slot.is_empty():
 		return false
@@ -45,10 +55,12 @@ func _stack_compatible(slot: Dictionary, item_id: String, variant: String, meta:
 		return false
 	if String(slot.get("variant", "")) != variant:
 		return false
-	var sm: Dictionary = slot.get("meta", {}) as Dictionary if (slot.get("meta") is Dictionary) else {}
-	if sm == meta:
+	var sm_raw: Dictionary = slot.get("meta", {}) as Dictionary if (slot.get("meta") is Dictionary) else {}
+	var sm := normalize_item_meta(item_id, sm_raw)
+	var nm := normalize_item_meta(item_id, meta)
+	if sm == nm:
 		return true
-	return IsleFoodEcologyScript.can_merge_fresh_meta(item_id, sm, meta, db)
+	return IsleFoodEcologyScript.can_merge_fresh_meta(item_id, sm, nm, db)
 
 
 func count_used_slots() -> int:
@@ -130,12 +142,13 @@ func can_add(item_id: String, qty: int = 1, variant: String = "", meta: Dictiona
 		return false
 	if db != null and not db.has_item(item_id):
 		return false
+	var norm_meta := normalize_item_meta(item_id, meta)
 	var lim := _stack_limit(item_id)
 	var rem := qty
 	if lim > 1:
 		for s in slots:
 			var sd := s as Dictionary
-			if _stack_compatible(sd, item_id, variant, meta):
+			if _stack_compatible(sd, item_id, variant, norm_meta):
 				var room := maxi(0, lim - int(sd.get("qty", 0)))
 				rem -= mini(rem, room)
 				if rem <= 0:
@@ -150,6 +163,7 @@ func add_item(item_id: String, qty: int = 1, durability: int = -1, variant: Stri
 		return {"ok": false, "reason": "invalid_qty", "added": 0, "overflow": qty}
 	if db != null and not db.has_item(item_id):
 		return {"ok": false, "reason": "unknown_item", "added": 0, "overflow": qty}
+	meta = normalize_item_meta(item_id, meta)
 	if not can_add(item_id, qty, variant, meta):
 		return {"ok": false, "reason": "pocket_full", "added": 0, "overflow": qty}
 
@@ -291,68 +305,144 @@ func consume_items(req_map: Dictionary, excluded := {}) -> Dictionary:
 	return {"ok": true}
 
 
+func can_merge_slots(from_idx: int, to_idx: int) -> bool:
+	if from_idx < 0 or to_idx < 0 or from_idx >= slots.size() or to_idx >= slots.size() or from_idx == to_idx:
+		return false
+	var sa := slots[from_idx] as Dictionary
+	var sb := slots[to_idx] as Dictionary
+	if sa.is_empty() or sb.is_empty():
+		return false
+	var aid := String(sa.get("id", ""))
+	var lim := _stack_limit(aid)
+	if lim <= 1:
+		return false
+	var ma: Dictionary = sa.get("meta", {}) as Dictionary if (sa.get("meta") is Dictionary) else {}
+	if not _stack_compatible(sb, aid, String(sa.get("variant", "")), ma):
+		return false
+	return int(sb.get("qty", 0)) < lim
+
+
+func move_or_merge_slot(from_idx: int, to_idx: int) -> Dictionary:
+	## Drag/drop pocket reorganization:
+	## - Empty target -> moves stack cleanly.
+	## - Same stackable item with room -> merges (fills up to stack_limit, remainder stays in source).
+	## - Other item or already-full stack -> swaps positions.
+	if from_idx < 0 or to_idx < 0 or from_idx >= slots.size() or to_idx >= slots.size() or from_idx == to_idx:
+		return {"ok": false, "reason": "invalid_slot"}
+	var sa := slots[from_idx] as Dictionary
+	var sb := slots[to_idx] as Dictionary
+	if sa.is_empty():
+		return {"ok": false, "reason": "empty_slot"}
+	if sb.is_empty():
+		slots[to_idx] = sa
+		slots[from_idx] = {}
+		if equipped_slot == from_idx:
+			equipped_slot = to_idx
+		return {"ok": true, "mode": "move", "from": from_idx, "to": to_idx, "moved": int(sa.get("qty", 1))}
+	var aid := String(sa.get("id", ""))
+	var lim := _stack_limit(aid)
+	var ma_raw: Dictionary = sa.get("meta", {}) as Dictionary if (sa.get("meta") is Dictionary) else {}
+	var ma := normalize_item_meta(aid, ma_raw)
+	if lim > 1 and _stack_compatible(sb, aid, String(sa.get("variant", "")), ma):
+		var qa := int(sa.get("qty", 0))
+		var qb := int(sb.get("qty", 0))
+		var move := mini(qa, lim - qb)
+		if move > 0:
+			var mb_raw: Dictionary = sb.get("meta", {}) as Dictionary if (sb.get("meta") is Dictionary) else {}
+			var mb := normalize_item_meta(aid, mb_raw)
+			var sp_sw := IsleFoodEcologyScript.pop_fifo_fresh_meta(aid, ma, qa, move, db)
+			sb["meta"] = IsleFoodEcologyScript.merge_fresh_meta(aid, mb, qb, sp_sw["taken_meta"] as Dictionary, move, db)
+			sb["qty"] = qb + move
+			slots[to_idx] = sb
+			if qa == move:
+				slots[from_idx] = {}
+				if equipped_slot == from_idx:
+					equipped_slot = to_idx
+				return {"ok": true, "mode": "merge", "from": from_idx, "to": to_idx, "moved": move}
+			else:
+				sa["meta"] = (sp_sw["remain_meta"] as Dictionary).duplicate(true)
+				sa["qty"] = qa - move
+				slots[from_idx] = sa
+				return {"ok": true, "mode": "partial_merge", "from": from_idx, "to": to_idx, "moved": move}
+	slots[from_idx] = sb
+	slots[to_idx] = sa
+	if equipped_slot == from_idx:
+		equipped_slot = to_idx
+	elif equipped_slot == to_idx:
+		equipped_slot = from_idx
+	return {"ok": true, "mode": "swap", "from": from_idx, "to": to_idx}
+
+
 func swap_or_merge_slots(a: int, b: int) -> bool:
 	if a < 0 or b < 0 or a >= slots.size() or b >= slots.size() or a == b:
 		return false
 	var sa := slots[a] as Dictionary
 	var sb := slots[b] as Dictionary
-	if not sa.is_empty() and not sb.is_empty():
-		var aid := String(sa.get("id", ""))
-		var lim := _stack_limit(aid)
-		if lim > 1 and _stack_compatible(sb, aid, String(sa.get("variant", "")), sa.get("meta", {}) as Dictionary):
-			var qa := int(sa.get("qty", 0))
-			var qb := int(sb.get("qty", 0))
-			var move := mini(qa, lim - qb)
-			if move > 0:
-				var ma: Dictionary = sa.get("meta", {}) as Dictionary if (sa.get("meta") is Dictionary) else {}
-				var mb: Dictionary = sb.get("meta", {}) as Dictionary if (sb.get("meta") is Dictionary) else {}
-				var sp_sw := IsleFoodEcologyScript.pop_fifo_fresh_meta(aid, ma, qa, move, db)
-				sb["meta"] = IsleFoodEcologyScript.merge_fresh_meta(aid, mb, qb, sp_sw["taken_meta"] as Dictionary, move, db)
-				sb["qty"] = qb + move
-				slots[b] = sb
-				if qa == move:
-					slots[a] = {}
-					if equipped_slot == a:
-						equipped_slot = b
-				else:
-					sa["meta"] = (sp_sw["remain_meta"] as Dictionary).duplicate(true)
-					sa["qty"] = qa - move
-					slots[a] = sa
-				return true
-	slots[a] = sb
-	slots[b] = sa
-	if equipped_slot == a:
-		equipped_slot = b
-	elif equipped_slot == b:
-		equipped_slot = a
-	return true
+	if sa.is_empty() and sb.is_empty():
+		return true
+	if sa.is_empty():
+		slots[a] = sb
+		slots[b] = {}
+		if equipped_slot == b:
+			equipped_slot = a
+		return true
+	return bool(move_or_merge_slot(a, b).get("ok", false))
 
 
-func split_one(idx: int) -> Dictionary:
+func split_slot(idx: int, split_qty: int = 1, target_slot: int = -1) -> Dictionary:
 	if idx < 0 or idx >= slots.size():
 		return {"ok": false, "reason": "invalid_slot"}
 	var sd := slots[idx] as Dictionary
-	if sd.is_empty() or int(sd.get("qty", 0)) <= 1:
-		return {"ok": false, "reason": "cannot_split"}
-	var empty_idx := -1
-	for i in range(slots.size()):
-		if (slots[i] as Dictionary).is_empty():
-			empty_idx = i
-			break
-	if empty_idx < 0:
-		return {"ok": false, "reason": "pocket_full"}
 	var sp_cur := int(sd.get("qty", 0))
+	if sd.is_empty() or sp_cur <= 1:
+		return {"ok": false, "reason": "cannot_split"}
+	var take_q := clampi(split_qty, 1, sp_cur - 1)
+	if split_qty < 1 or split_qty >= sp_cur:
+		return {"ok": false, "reason": "invalid_split_qty"}
 	var sp_iid := String(sd.get("id", ""))
-	var sp_meta: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
-	var sp_res := IsleFoodEcologyScript.pop_fifo_fresh_meta(sp_iid, sp_meta, sp_cur, 1, db)
-	sd["qty"] = sp_cur - 1
+	var sp_var := String(sd.get("variant", ""))
+	var sp_meta_raw: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
+	var sp_meta := normalize_item_meta(sp_iid, sp_meta_raw)
+	var dest_idx := -1
+	var merge_into_target := false
+	if target_slot >= 0 and target_slot < slots.size() and target_slot != idx:
+		var td := slots[target_slot] as Dictionary
+		if td.is_empty():
+			dest_idx = target_slot
+		elif _stack_compatible(td, sp_iid, sp_var, sp_meta) and (int(td.get("qty", 0)) + take_q) <= _stack_limit(sp_iid):
+			dest_idx = target_slot
+			merge_into_target = true
+		else:
+			return {"ok": false, "reason": "target_occupied"}
+	else:
+		for i in range(slots.size()):
+			if (slots[i] as Dictionary).is_empty():
+				dest_idx = i
+				break
+		if dest_idx < 0:
+			return {"ok": false, "reason": "pocket_full"}
+	var sp_res := IsleFoodEcologyScript.pop_fifo_fresh_meta(sp_iid, sp_meta, sp_cur, take_q, db)
+	sd["qty"] = sp_cur - take_q
 	sd["meta"] = (sp_res["remain_meta"] as Dictionary).duplicate(true)
 	slots[idx] = sd
-	var single := sd.duplicate(true)
-	single["qty"] = 1
-	single["meta"] = (sp_res["taken_meta"] as Dictionary).duplicate(true)
-	slots[empty_idx] = single
-	return {"ok": true, "new_slot": empty_idx}
+	if merge_into_target:
+		var td2 := slots[dest_idx] as Dictionary
+		var t_meta_raw: Dictionary = td2.get("meta", {}) as Dictionary if (td2.get("meta") is Dictionary) else {}
+		var t_meta := normalize_item_meta(sp_iid, t_meta_raw)
+		var t_qty := int(td2.get("qty", 0))
+		td2["meta"] = IsleFoodEcologyScript.merge_fresh_meta(sp_iid, t_meta, t_qty, sp_res["taken_meta"] as Dictionary, take_q, db)
+		td2["qty"] = t_qty + take_q
+		slots[dest_idx] = td2
+	else:
+		var split_out := sd.duplicate(true)
+		split_out["qty"] = take_q
+		split_out["meta"] = (sp_res["taken_meta"] as Dictionary).duplicate(true)
+		slots[dest_idx] = split_out
+	return {"ok": true, "new_slot": dest_idx, "qty": take_q, "merged": merge_into_target}
+
+
+func split_one(idx: int) -> Dictionary:
+	return split_slot(idx, 1)
 
 
 func sort_pockets() -> void:
@@ -503,12 +593,13 @@ func from_dict(d: Dictionary) -> void:
 			var max_d := _default_durability(iid)
 			var dur := clampi(int(raw.get("durability", max_d)), 0, max_d) if max_d > 0 else 0
 			var m_v: Variant = raw.get("meta", {})
+			var norm_m := normalize_item_meta(iid, (m_v as Dictionary) if m_v is Dictionary else {})
 			slots.append({
 				"id": iid,
 				"qty": q,
 				"durability": dur,
 				"variant": String(raw.get("variant", "")),
-				"meta": (m_v as Dictionary).duplicate(true) if m_v is Dictionary else {},
+				"meta": norm_m,
 			})
 		else:
 			slots.append({})

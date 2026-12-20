@@ -436,13 +436,15 @@ func buy_independent_storage_upgrade(wallet: IsleWalletScript) -> Dictionary:
 
 
 func _append_or_merge_storage(iid: String, qty: int, durability: int, variant: String, meta: Dictionary, db: IsleContentDBScript) -> void:
+	var norm_meta := IslePocketsScript.normalize_item_meta(iid, meta)
 	var lim := db.get_stack_limit(iid) if db != null else 1
 	if lim > 1:
 		for i in range(storage_items.size()):
 			var st := storage_items[i]
-			var st_m: Dictionary = st.get("meta", {}) as Dictionary if (st.get("meta") is Dictionary) else {}
-			if String(st.get("id", "")) == iid and String(st.get("variant", "")) == variant and IsleFoodEcologyScript.can_merge_fresh_meta(iid, st_m, meta, db):
-				st["meta"] = IsleFoodEcologyScript.merge_fresh_meta(iid, st_m, int(st.get("qty", 1)), meta, qty, db)
+			var st_m_raw: Dictionary = st.get("meta", {}) as Dictionary if (st.get("meta") is Dictionary) else {}
+			var st_m := IslePocketsScript.normalize_item_meta(iid, st_m_raw)
+			if String(st.get("id", "")) == iid and String(st.get("variant", "")) == variant and IsleFoodEcologyScript.can_merge_fresh_meta(iid, st_m, norm_meta, db):
+				st["meta"] = IsleFoodEcologyScript.merge_fresh_meta(iid, st_m, int(st.get("qty", 1)), norm_meta, qty, db)
 				st["qty"] = int(st.get("qty", 1)) + qty
 				storage_items[i] = st
 				return
@@ -451,7 +453,7 @@ func _append_or_merge_storage(iid: String, qty: int, durability: int, variant: S
 		"qty": qty,
 		"durability": durability,
 		"variant": variant,
-		"meta": meta.duplicate(true),
+		"meta": norm_meta,
 	})
 
 

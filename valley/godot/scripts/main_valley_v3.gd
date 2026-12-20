@@ -30,6 +30,7 @@ var pocket_hud = null
 var weather_system: ValleyWeatherSystem
 var nav_graph = null
 var nature
+var ambient_bgm = null
 var rpc_daemon = null
 var autonomy_director = null
 var gameplay_runtime = null
@@ -183,6 +184,10 @@ func _ready() -> void:
 	nature = preload("res://scripts/valley_nature.gd").new()
 	sub_viewport.add_child(nature)
 	nature.setup(self)
+	ambient_bgm = preload("res://scripts/valley_midi_sequencer.gd").new()
+	ambient_bgm.name = "ValleyAmbientBgm"
+	sub_viewport.add_child(ambient_bgm)
+	ambient_bgm.setup_ambient_director(self)
 	if not boot_isle_direct:
 		_ensure_legacy_runtime_mounted()
 

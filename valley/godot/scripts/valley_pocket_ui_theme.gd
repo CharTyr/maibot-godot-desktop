@@ -1998,6 +1998,30 @@ static func ensure_audio_buses() -> void:
 		s_comp.release_ms = 180.0
 		AudioServer.add_bus_effect(sfx_idx, s_comp)
 		_sfx_comp_fx = s_comp
+	var mus_idx: int = AudioServer.get_bus_index("Music")
+	if mus_idx < 0:
+		AudioServer.add_bus()
+		mus_idx = AudioServer.bus_count - 1
+		AudioServer.set_bus_name(mus_idx, "Music")
+		AudioServer.set_bus_send(mus_idx, "Master")
+		var m_eq := AudioEffectEQ6.new()
+		m_eq.set_band_gain_db(0, -4.5) # 32 Hz rumble cut
+		m_eq.set_band_gain_db(2, 1.0)  # 320 Hz warm spruce/felt body
+		m_eq.set_band_gain_db(4, -2.4) # 3.2 kHz Fletcher-Munson ear-comfort dip
+		m_eq.set_band_gain_db(5, -2.5) # 10 kHz silky rolloff
+		AudioServer.add_bus_effect(mus_idx, m_eq)
+		var m_lpf := AudioEffectLowPassFilter.new()
+		m_lpf.cutoff_hz = 7600.0
+		m_lpf.resonance = 0.22
+		m_lpf.db = AudioEffectFilter.FILTER_12DB
+		AudioServer.add_bus_effect(mus_idx, m_lpf)
+		var m_rev := AudioEffectReverb.new()
+		m_rev.room_size = 0.44
+		m_rev.damping = 0.80
+		m_rev.spread = 0.80
+		m_rev.dry = 0.85
+		m_rev.wet = 0.17
+		AudioServer.add_bus_effect(mus_idx, m_rev)
 	apply_bus_volume_levels(ambience_volume_level, sfx_volume_level)
 
 
@@ -2109,6 +2133,12 @@ static func apply_bus_volume_levels(amb_level: String, sfx_level: String) -> voi
 		AudioServer.set_bus_mute(amb_idx, amb_off)
 		var amb_db: float = -4.0 if ambience_volume_level == "soft" else (1.5 if ambience_volume_level == "medium" else 6.0)
 		AudioServer.set_bus_volume_db(amb_idx, amb_db)
+	var mus_idx: int = AudioServer.get_bus_index("Music")
+	if mus_idx >= 0:
+		var mus_off: bool = (ambience_volume_level == "off")
+		AudioServer.set_bus_mute(mus_idx, mus_off)
+		var mus_db: float = -5.5 if ambience_volume_level == "soft" else (-1.0 if ambience_volume_level == "medium" else 3.0)
+		AudioServer.set_bus_volume_db(mus_idx, mus_db)
 	_sync_sfx_bus_db()
 
 

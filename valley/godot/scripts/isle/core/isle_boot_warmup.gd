@@ -44,6 +44,7 @@ const LEAF_POST_ORDER: Array[String] = [
 	"res://scripts/resident_passing.gd",
 	"res://scripts/valley_pocket_ui_theme.gd",
 	"res://scripts/valley_toybox_sfx.gd",
+	"res://scripts/valley_midi_sequencer.gd",
 	"res://scripts/voxel_character/voxel_patch_mesh.gd",
 	"res://scripts/voxel_character/voxel_actor_rig.gd",
 	"res://scripts/valley_resident_actor.gd",

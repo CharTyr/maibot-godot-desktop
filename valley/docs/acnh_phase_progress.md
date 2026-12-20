@@ -99,3 +99,8 @@
 | [M7](archive/acnh-m0-m9-baseline.md#m7) | 地形改造、孟德尔花卉、农耕料理、陶俑、咖啡角 | `c46441b` | `lint 7/7`, `M7 223/223` |
 | [M8](archive/acnh-m0-m9-baseline.md#m8) | 春节/跨年旗舰节庆、旧 2D 管线、365 日压测、AI 演示 | `7ee7ff3` | `lint 7/7`, `M8 169/169`, `Demo 8/8` |
 | [M9](archive/acnh-m0-m9-baseline.md#m9) | 归档工艺融合、角色工坊、窗帘、室外软装、晨报、海岸湿沙与去动森货币 `G` | `d8552a7` → `e52ec8f` | `lint 7/7`, 16 套 `1,667/1,667`, `SDK 11/11`, `Demo 8/8` |
+
+
+### Nintendo SMF `.mid` Micro-Wavetable Sequencer & Sparse Ambient BGM (`ValleyMidiSequencer`)
+- **Zero-Bloat `.mid` Direct Playback (`valley_midi_sequencer.gd` + `tools/audio_to_valley_midi.py`)**: Parses Standard MIDI Files (`sunlight_through_the_pines.mid`, `4,429 B` vs `3.74 MB` MP3 — `844x` reduction) and synthesizes 5-octave (`C2..C6`) pure-harmonic procedural `SWAR` wavetables (`felt_piano`, `warm_strings`, `celesta_box`, `spruce_guitar`, `woodwind_flute`, `kalimba_noteblock`, `acoustic_bass`) on the Fletcher-Munson `Music` bus.
+- **Minecraft-Paced Breathing Silence**: Waits `4–8 min` (`240–480 s`) after entering active island life before playing one non-looping track, then rests `11–20 min` (`660–1200 s`) between songs, auto-selecting `chamber_original` (daytime), `rainy_music_box` (rain), or `campfire_guitar` (night `>=19:30` / `<05:12`) and smoothly fading out (`1.6 s`) whenever plaza concerts or home vinyl jukeboxes play.

@@ -75,6 +75,7 @@ var _drag_orig_x2: int = 0
 var _drag_orig_z2: int = 0
 var _drag_orig_rot: int = 0
 var _hidden_drag_uid: String = ""
+var _hidden_stacked_uids: Array[String] = []
 
 var _ghost_node: Node3D = null
 var _ghost_sig: String = ""
@@ -191,6 +192,8 @@ func refresh() -> void:
 					break
 		if not still_exists:
 			_cancel_selection()
+		else:
+			_set_hidden_drag_node(_active_move_uid)
 	elif _mode == "new":
 		# Re-bind source index if item stack still exists
 		var rebound := _find_matching_shelf_entry(_active_item_id, _active_variant)
@@ -266,11 +269,33 @@ func _set_hidden_drag_node(uid: String) -> void:
 		var prev_n := stage.get_furniture_node(_hidden_drag_uid)
 		if prev_n != null and is_instance_valid(prev_n):
 			prev_n.visible = true
+	for suid in _hidden_stacked_uids:
+		if stage != null:
+			var sn := stage.get_furniture_node(suid)
+			if sn != null and is_instance_valid(sn):
+				sn.visible = true
+	_hidden_stacked_uids.clear()
 	_hidden_drag_uid = uid
 	if not _hidden_drag_uid.is_empty() and stage != null:
 		var cur_n := stage.get_furniture_node(_hidden_drag_uid)
 		if cur_n != null and is_instance_valid(cur_n):
 			cur_n.visible = false
+		# If moving a table host, also hide surface items stacked atop it so no orphaned duplicates float in place!
+		var r_items := stage.get_room_items()
+		var host_idx := -1
+		for ri in range(r_items.size()):
+			if String((r_items[ri] as Dictionary).get("uid", "")) == _hidden_drag_uid:
+				host_idx = ri
+				break
+		if host_idx >= 0 and db != null:
+			for si in IsleHomeScript.surface_indices(r_items, host_idx, db):
+				var su := String((r_items[si] as Dictionary).get("uid", ""))
+				if su.is_empty() or su == _hidden_drag_uid:
+					continue
+				var sn2 := stage.get_furniture_node(su)
+				if sn2 != null and is_instance_valid(sn2):
+					sn2.visible = false
+					_hidden_stacked_uids.append(su)
 
 
 func _reset_drag_state(restore_visibility: bool = true) -> void:
@@ -288,7 +313,6 @@ func _activate_furniture_drag() -> void:
 		return
 	_drag_active = true
 	_begin_move_existing(_drag_uid)
-	_set_hidden_drag_node(_drag_uid)
 	if game != null:
 		ValleyToyboxSfxScript.play("furniture_pop", game)
 	queue_redraw()
@@ -379,6 +403,7 @@ func _find_matching_shelf_entry(iid: String, var_s: String) -> Dictionary:
 
 
 func _begin_place_from_entry(entry: Dictionary) -> void:
+	_set_hidden_drag_node("")
 	_mode = "new"
 	_active_item_id = String(entry["id"])
 	_active_variant = String(entry.get("variant", ""))
@@ -414,6 +439,7 @@ func _begin_move_existing(uid: String) -> void:
 			_cand_x2 = int(it.get("x2", 0))
 			_cand_z2 = int(it.get("z2", 0))
 			_cand_rot = int(it.get("rot", 0))
+			_set_hidden_drag_node(uid)
 			_sync_rot_pivot()
 			_revalidate_candidate()
 			_sync_ghost_transform()
@@ -946,13 +972,17 @@ func _gui_input(event: InputEvent) -> void:
 			var orig_x2 := _drag_orig_x2
 			var orig_z2 := _drag_orig_z2
 			var orig_rot := _drag_orig_rot
-			_reset_drag_state(true)
+			_reset_drag_state(false)
 			if was_drag:
 				_revalidate_candidate()
 				var moved_any := (_cand_x2 != orig_x2 or _cand_z2 != orig_z2 or _cand_rot != orig_rot)
 				if bool(_cand_check.get("ok", false)):
 					if moved_any:
 						_commit_place_or_move()
+					else:
+						# Stay in move mode with original node hidden so user can rotate/nudge without duplicate!
+						_set_hidden_drag_node(d_uid)
+						queue_redraw()
 				else:
 					# Conflict auto-revert with damped shake!
 					_cand_x2 = orig_x2
@@ -963,7 +993,7 @@ func _gui_input(event: InputEvent) -> void:
 					_cancel_selection()
 					queue_redraw()
 			elif not d_uid.is_empty():
-				# Quick tap (< 0.14s): select placed furniture into 3-key action capsule
+				# Quick tap (< 0.14s): select placed furniture into 3-key action capsule (hiding original node!)
 				_begin_move_existing(d_uid)
 				queue_redraw()
 			accept_event()

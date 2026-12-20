@@ -324,11 +324,14 @@ func _draw() -> void:
 
 	var actors := _collect_live_actors()
 	var face_guards: Array[Dictionary] = []
+	var anchor_cache: Dictionary = {}
 	var speakers: Array[ValleyResidentActor] = []
 	for act in actors:
-		var head_y := 2.15 if act.is_seated_or_seating() else 2.75
-		var head_sp := _world_to_hud(game_c, cam, act.global_position + Vector3(0.0, head_y, 0.0), win_sz)
-		var torso_sp := _world_to_hud(game_c, cam, act.global_position + Vector3(0.0, 0.95, 0.0), win_sz)
+		var ainfo: Dictionary = act.get_bubble_anchor_info()
+		anchor_cache[act.get_instance_id()] = ainfo
+		var is_lying_a := bool(ainfo.get("is_lying", false))
+		var head_sp := _world_to_hud(game_c, cam, ainfo.get("face_top_world", act.global_position + Vector3(0.0, 2.5, 0.0)) as Vector3, win_sz)
+		var torso_sp := _world_to_hud(game_c, cam, ainfo.get("face_bot_world", act.global_position + Vector3(0.0, 0.95, 0.0)) as Vector3, win_sz)
 		var min_vis_y := minf(head_sp.y, torso_sp.y)
 		var max_vis_y := maxf(head_sp.y, torso_sp.y)
 		if (
@@ -338,23 +341,22 @@ func _draw() -> void:
 			or min_vis_y > win_sz.y + OFFSCREEN_CULL_MARGIN_PX
 		):
 			continue
-		var face_half_w := 25.0 * zoom_scale
-		var face_top_pad := 6.0 * zoom_scale
-		var fh := clampf(absf(torso_sp.y - head_sp.y) + 18.0 * zoom_scale, 44.0 * zoom_scale, 96.0 * zoom_scale)
+		var face_half_w := (20.0 if is_lying_a else 24.0) * zoom_scale
+		var fh := clampf(absf(torso_sp.y - head_sp.y) + (10.0 if is_lying_a else 14.0) * zoom_scale, (22.0 if is_lying_a else 36.0) * zoom_scale, (46.0 if is_lying_a else 88.0) * zoom_scale)
+		# Guard strictly starts AT head_sp.y (never extending upward into the speaker's own overhead bubble zone!)
 		face_guards.append({
 			"cid": act.char_id,
-			"rect": Rect2(Vector2(head_sp.x - face_half_w, head_sp.y - face_top_pad), Vector2(face_half_w * 2.0, fh)),
+			"rect": Rect2(Vector2(head_sp.x - face_half_w, head_sp.y), Vector2(face_half_w * 2.0, fh)),
 		})
-		if act.equipped_prop_id in ["umbrella", "rain_umbrella"]:
-			var umb_y_off := -0.45 if act.is_seated_or_seating() else 0.0
-			var umb_top := _world_to_hud(game_c, cam, act.global_position + Vector3(0.0, 3.82 + umb_y_off, 0.0), win_sz)
-			var umb_rim := _world_to_hud(game_c, cam, act.global_position + Vector3(0.0, 2.82 + umb_y_off, 0.0), win_sz)
-			var umb_half_w := 56.0 * zoom_scale
-			var umb_top_pad := 4.0 * zoom_scale
-			var umb_h := clampf(absf(umb_rim.y - umb_top.y) + 12.0 * zoom_scale, 34.0 * zoom_scale, 84.0 * zoom_scale)
+		if bool(ainfo.get("has_umbrella", false)):
+			var anc_u_w: Vector3 = ainfo.get("anchor_world", act.global_position + Vector3(0.0, 3.6, 0.0)) as Vector3
+			var umb_top := _world_to_hud(game_c, cam, anc_u_w + Vector3(0.0, -0.10, 0.0), win_sz)
+			var umb_rim := _world_to_hud(game_c, cam, anc_u_w + Vector3(0.0, -0.95, 0.0), win_sz)
+			var umb_half_w := 52.0 * zoom_scale
+			var umb_h := clampf(absf(umb_rim.y - umb_top.y) + 8.0 * zoom_scale, 30.0 * zoom_scale, 76.0 * zoom_scale)
 			face_guards.append({
 				"cid": act.char_id,
-				"rect": Rect2(Vector2(umb_top.x - umb_half_w, umb_top.y - umb_top_pad), Vector2(umb_half_w * 2.0, umb_h)),
+				"rect": Rect2(Vector2(umb_top.x - umb_half_w, umb_top.y), Vector2(umb_half_w * 2.0, umb_h)),
 			})
 		if not act.active_bubble_info.is_empty() and act.bubble_mi != null and act.bubble_mi.visible:
 			speakers.append(act)
@@ -433,20 +435,21 @@ func _draw() -> void:
 			if int(box_h) % 2 == 1:
 				box_h += 1.0
 
-		var crown_y := maxf(2.05, act._bubble_base_y - 0.14)
-		var anchor_sp := _world_to_hud(game_c, cam, act.global_position + Vector3(0.0, crown_y, 0.0), win_sz)
+		var ainfo_s: Dictionary = anchor_cache.get(act.get_instance_id(), act.get_bubble_anchor_info()) as Dictionary
+		var anchor_w_s: Vector3 = ainfo_s.get("anchor_world", act.global_position + Vector3(0.0, 2.6, 0.0)) as Vector3
+		var anchor_sp := _world_to_hud(game_c, cam, anchor_w_s, win_sz)
 		var wish_side_sign: float = 1.0 if (anchor_sp.x < win_sz.x * 0.72) else -1.0
-		var base_pos := Vector2(anchor_sp.x - box_w * 0.5, anchor_sp.y - box_h - 9.0 * zoom_scale)
+		var tail_pad_h := 10.0 if is_wish_bubble else 7.0
+		var base_pos := Vector2(roundf(anchor_sp.x - box_w * 0.5), roundf(anchor_sp.y - box_h - tail_pad_h - 3.0))
 		if is_wish_bubble:
 			var tx_off := (14.0 if is_compact else 18.0) * wish_side_sign
 			var ty_off := (11.0 if is_compact else 13.0) * zoom_scale
 			base_pos = Vector2(roundf(anchor_sp.x - box_w * 0.5 + tx_off), roundf(anchor_sp.y - box_h - ty_off))
-		var tail_pad_h := 10.0 if is_wish_bubble else 7.0
 		var near_top_edge: bool = base_pos.y < top_safe_y + 4.0
 		var side_tail_dir: int = 0 # 0 = bottom tail, -1 = bubble on right (tail left), 1 = bubble on left (tail right)
 
-		var x_offsets: Array[float] = [0.0, -42.0, 42.0, -84.0, 84.0, -128.0, 128.0, -176.0, 176.0, 224.0, -224.0]
-		var y_offsets: Array[float] = [0.0, -22.0, -44.0, -68.0, -96.0, -128.0, -162.0, -198.0, 16.0, 38.0]
+		var x_offsets: Array[float] = [0.0, 36.0, -36.0, 72.0, -72.0, 116.0, -116.0, 168.0, -168.0, 224.0, -224.0]
+		var y_offsets: Array[float] = [0.0, -8.0, -16.0, -28.0, -44.0, -68.0, -96.0, -128.0, -162.0, 16.0, 38.0]
 		if near_top_edge:
 			var face_clear_x := 28.0 * zoom_scale
 			x_offsets.insert(0, (anchor_sp.x + face_clear_x) - base_pos.x)
@@ -459,7 +462,7 @@ func _draw() -> void:
 		for fg_prev in face_guards:
 			var fg_r0: Rect2 = fg_prev["rect"]
 			if absf(fg_r0.get_center().x - anchor_sp.x) <= box_w + 48.0 * zoom_scale:
-				y_offsets.append((fg_r0.position.y - box_h - 10.0) - base_pos.y)
+				y_offsets.append((fg_r0.position.y - box_h - tail_pad_h - 3.0) - base_pos.y)
 				x_offsets.append((fg_r0.position.x - box_w - 8.0) - base_pos.x)
 				x_offsets.append((fg_r0.end.x + 8.0) - base_pos.x)
 		for obs_r0 in ui_obstacles:
@@ -473,11 +476,12 @@ func _draw() -> void:
 		for dy in y_offsets:
 			for dx in x_offsets:
 				var cand_x := roundf(clampf(base_pos.x + dx, side_margin, maxf(side_margin, win_sz.x - box_w - side_margin)))
-				var cand_y := roundf(clampf(base_pos.y + dy, top_safe_y, maxf(top_safe_y, bot_safe_y - box_h - 7.0)))
-				var cand_r := Rect2(Vector2(cand_x, cand_y), Vector2(box_w, box_h + 7.0))
+				var cand_y := roundf(clampf(base_pos.y + dy, top_safe_y, maxf(top_safe_y, bot_safe_y - box_h - tail_pad_h)))
+				var cand_r := Rect2(Vector2(cand_x, cand_y), Vector2(box_w, box_h + tail_pad_h))
 				var eff_dx := cand_x - base_pos.x
 				var eff_dy := cand_y - base_pos.y
-				var pen := absf(eff_dx) * 0.45 + absf(eff_dy) * 0.75
+				# Strongly prefer staying horizontally centered above the speaker's head over drifting sideways!
+				var pen := absf(eff_dx) * 1.45 + absf(eff_dy) * 0.55
 
 				for fg in face_guards:
 					var fg_r: Rect2 = fg["rect"]

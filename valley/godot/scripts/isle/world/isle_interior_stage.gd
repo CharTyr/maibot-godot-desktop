@@ -693,10 +693,60 @@ func toggle_window_curtain(win_idx: int) -> Dictionary:
 	if game != null:
 		ValleyToyboxSfxScript.play("curtain_close" if next_closed else "curtain_open", game)
 	var h := _effective_render_hour()
+	_sync_room_lighting_override(true)
+	if game != null and game.has_method("apply_visual_render_hour"):
+		game.call("apply_visual_render_hour", h)
 	_sync_window_lights(h)
 	_rebuild_window_lighting_rig()
+	_sync_indoor_fill_light(h)
 	_sync_indoor_motes(h)
 	return {"ok": true, "win_idx": win_idx, "closed": next_closed}
+
+
+func has_open_window() -> bool:
+	if not is_active:
+		return false
+	if String(current_spec.get("style", "")) == "camp_tent":
+		return false
+	var wins: Array = current_spec.get("windows", []) as Array
+	for i in range(wins.size()):
+		var wd := wins[i] as Dictionary
+		var wall := String(wd.get("wall", "back")).strip_edges().to_lower()
+		if (wall in ["back", "left", "right"]) and not _is_window_closed(i):
+			return true
+	return false
+
+
+func is_ceiling_light_on() -> bool:
+	if site_id == "home:player" and home != null:
+		return home.is_ceiling_light_on(room_id)
+	return true
+
+
+func toggle_ceiling_light() -> Dictionary:
+	if not is_active or site_id != "home:player" or home == null:
+		return {"ok": false, "reason": "not_own_home"}
+	var next_on := not is_ceiling_light_on()
+	home.set_ceiling_light_on(room_id, next_on)
+	if game != null:
+		ValleyToyboxSfxScript.play("lamp_on" if next_on else "lamp_off", game)
+	var h := _effective_render_hour()
+	_sync_room_lighting_override(true)
+	if game != null and game.has_method("apply_visual_render_hour"):
+		game.call("apply_visual_render_hour", h)
+	_sync_indoor_fill_light(h)
+	_sync_window_lights(h)
+	_sync_indoor_motes(h)
+	return {"ok": true, "room_id": room_id, "ceiling_light_on": next_on}
+
+
+func _sync_room_lighting_override(entering: bool) -> void:
+	var has_win := has_open_window() if entering else true
+	var ceil_on := is_ceiling_light_on() if entering else true
+	if game != null and game.has_method("set_indoor_lighting_override"):
+		game.call("set_indoor_lighting_override", entering, has_win, ceil_on)
+	elif catalog != null and catalog.has_method("set_indoor_room_lighting_state"):
+		catalog.call("set_indoor_room_lighting_state", entering, has_win, ceil_on)
 
 
 func tick_lighting(hour_val: float) -> void:
@@ -819,6 +869,9 @@ func _rebuild_room_scene(rebuild_shell: bool) -> void:
 		add_child(_ambient_light)
 		var init_h := _effective_render_hour()
 		_last_lighting_hour = init_h
+		_sync_room_lighting_override(true)
+		if game != null and game.has_method("apply_visual_render_hour"):
+			game.call("apply_visual_render_hour", init_h)
 		_sync_indoor_fill_light(init_h)
 		_sync_window_lights(init_h)
 
@@ -1399,6 +1452,7 @@ func _apply_indoor_environment(entering: bool) -> void:
 		if nature != null and nature.has_method("on_scene") and not bool(nature.get("_isle_climate_active")):
 			nature.call("on_scene")
 		var h := _effective_render_hour()
+		_sync_room_lighting_override(true)
 		if game.has_method("apply_visual_render_hour"):
 			game.call("apply_visual_render_hour", h)
 		_last_lighting_hour = h
@@ -1407,6 +1461,7 @@ func _apply_indoor_environment(entering: bool) -> void:
 		_sync_window_lights(h)
 		_sync_indoor_motes(h)
 	else:
+		_sync_room_lighting_override(false)
 		if catalog != null:
 			catalog.clear_indoor_daylight_field()
 		_motes_active = false
@@ -1436,17 +1491,28 @@ func _sync_indoor_fill_light(hour_val: float) -> void:
 	if _ambient_light == null or not is_instance_valid(_ambient_light):
 		return
 	var is_tent := String(current_spec.get("style", "")) == "camp_tent"
+	var ceil_on := is_ceiling_light_on()
+	if not ceil_on:
+		_ambient_light.visible = false
+		_ambient_light.light_energy = 0.0
+		return
+	_ambient_light.visible = true
+	if not has_open_window():
+		# Windowless room (tent, basement, hall, or closed curtains): steady warm interior light independent of outdoor sun!
+		_ambient_light.light_color = Color("#FFDCAA") if is_tent else Color("#FFE6C2")
+		_ambient_light.light_energy = 0.68 if is_tent else 0.58
+		return
 	var is_night := (hour_val < 6.0 or hour_val >= 19.2)
 	var is_dusk := (not is_night) and (hour_val < 8.0 or hour_val >= 16.5)
 	if is_night:
-		_ambient_light.light_color = Color("#FFCA8A") if is_tent else Color("#FFD7A4")
-		_ambient_light.light_energy = 0.78 if is_tent else 0.62
+		_ambient_light.light_color = Color("#FFD7A4")
+		_ambient_light.light_energy = 0.68
 	elif is_dusk:
 		_ambient_light.light_color = Color("#FFE0B0")
 		_ambient_light.light_energy = 0.54
 	else:
 		_ambient_light.light_color = Color("#FFF4E2")
-		_ambient_light.light_energy = 0.30 if is_tent else 0.22
+		_ambient_light.light_energy = 0.28
 
 
 func _sync_window_lights(hour_val: float) -> void:

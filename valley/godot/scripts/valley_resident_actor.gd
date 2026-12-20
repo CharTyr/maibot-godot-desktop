@@ -1500,6 +1500,76 @@ func unequip_handheld_prop(emit_ev: bool = true) -> void:
 		emit_signal("prop_changed", char_id, "")
 
 
+func get_bubble_anchor_info() -> Dictionary:
+	## Authoritative world-space bubble anchor & face guard bounds across ALL poses
+	## (standing, seated, umbrella-held, AND lying horizontally on a bed!).
+	var base_w := global_position if is_inside_tree() else current_anchor_pos
+	var resting_bed := bool(get_meta("resting_on_bed", false)) and (active_activity_posture == "napping" or _uses_sitting_pose())
+	var has_umb := equipped_prop_id in ["umbrella", "rain_umbrella"]
+	if voxel_rig != null and is_instance_valid(voxel_rig) and voxel_rig.visible and voxel_rig.head_pivot != null and voxel_rig.is_inside_tree():
+		var u_v: float = voxel_rig.U
+		var lie_b: float = clampf(float(voxel_rig.get("_game_lie_blend")), 0.0, 1.0)
+		var is_lying: bool = resting_bed or lie_b > 0.45
+		var head_ctr_w: Vector3 = voxel_rig.head_pivot.to_global(Vector3(0.0, 4.0 * u_v, 0.0))
+		if is_lying:
+			var sc_y: float = absf(voxel_rig.scale.y)
+			var head_r_y: float = maxf(0.32, 4.4 * u_v * sc_y)
+			var face_top_l := head_ctr_w + Vector3(0.0, head_r_y, 0.0)
+			var face_bot_l := head_ctr_w + Vector3(0.0, -head_r_y * 0.65, 0.0)
+			return {
+				"anchor_world": face_top_l + Vector3(0.0, 0.24, 0.0),
+				"face_top_world": face_top_l,
+				"face_bot_world": face_bot_l,
+				"is_lying": true,
+				"has_umbrella": false,
+			}
+		var crown_u := 8.4
+		if voxel_rig.book != null:
+			var hat_id := int(voxel_rig.book.settings.get("hat", 0))
+			if hat_id in [7, 10, 15, 16]:
+				crown_u += 4.2
+			elif hat_id > 0:
+				crown_u += 2.6
+			elif int(voxel_rig.book.settings.get("locks", 0)) in [2, 6, 7, 12, 13]:
+				crown_u += 2.2
+		var crown_w: Vector3 = voxel_rig.head_pivot.to_global(Vector3(0.0, crown_u * u_v, 0.0))
+		var face_top_w := Vector3(head_ctr_w.x, maxf(crown_w.y, head_ctr_w.y + 0.34), head_ctr_w.z)
+		var face_bot_w := Vector3(head_ctr_w.x, maxf(base_w.y + 0.35, head_ctr_w.y - 0.58), head_ctr_w.z)
+		var anchor_w := face_top_w + Vector3(0.0, 0.22, 0.0)
+		if has_umb:
+			anchor_w = Vector3(head_ctr_w.x, face_top_w.y + 0.90, head_ctr_w.z)
+		elif (equipped_prop_id.begins_with("fishing_rod") or equipped_prop_id in ["broom", "lantern", "hand_lantern"]) and state != State.SITTING:
+			anchor_w.y += 0.20
+		return {
+			"anchor_world": anchor_w,
+			"face_top_world": face_top_w,
+			"face_bot_world": face_bot_w,
+			"is_lying": false,
+			"has_umbrella": has_umb,
+		}
+	# Fallback for 2D billboard actors
+	var spr_off := Vector3(sprite_mi.position.x, 0.0, sprite_mi.position.z) if sprite_mi != null else Vector3.ZERO
+	if resting_bed:
+		var ft := base_w + spr_off + Vector3(0.0, 1.10, 0.0)
+		return {
+			"anchor_world": ft + Vector3(0.0, 0.24, 0.0),
+			"face_top_world": ft,
+			"face_bot_world": base_w + spr_off + Vector3(0.0, 0.55, 0.0),
+			"is_lying": true,
+			"has_umbrella": false,
+		}
+	var head_y_fb := 2.10 if is_seated_or_seating() else 2.68
+	var ft_fb := base_w + spr_off + Vector3(0.0, head_y_fb, 0.0)
+	var anc_fb := ft_fb + Vector3(0.0, 0.88 if has_umb else 0.24, 0.0)
+	return {
+		"anchor_world": anc_fb,
+		"face_top_world": ft_fb,
+		"face_bot_world": base_w + spr_off + Vector3(0.0, 0.95, 0.0),
+		"is_lying": false,
+		"has_umbrella": has_umb,
+	}
+
+
 func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 	var yaw_rad: float = deg_to_rad(cam_yaw_deg)
 	var cam_right: Vector3 = Vector3(cos(yaw_rad), 0.0, -sin(yaw_rad))

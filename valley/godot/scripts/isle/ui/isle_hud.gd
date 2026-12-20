@@ -28,6 +28,7 @@ signal context_action_pressed()
 signal nearby_entry_pressed(index: int, anchor_ui_pos: Vector2)
 signal decor_mode_pressed()
 signal home_storage_pressed()
+signal room_light_toggle_pressed()
 signal exit_interior_pressed()
 signal recenter_camera_pressed()
 signal settings_pressed()
@@ -60,6 +61,7 @@ var modal_blocking: bool = false
 var dialogue_open: bool = false
 var in_interior: bool = false
 var interior_editable: bool = false
+var room_light_on: bool = true
 var home_stage: int = 0
 
 var _phone_btn: MBtn
@@ -73,6 +75,7 @@ var _last_minimap_drawn: bool = false
 const MAX_NEARBY_BTNS: int = 6
 var _decor_btn: MBtn
 var _storage_btn: MBtn
+var _room_light_btn: MBtn
 var _exit_in_btn: MBtn
 var _recenter_btn: MBtn
 var _settings_btn: MBtn
@@ -148,7 +151,7 @@ func get_obstacle_rects() -> Array[Rect2]:
 	if modal_blocking:
 		return out
 	if _chrome_alpha > 0.15:
-		for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _wake_btn, _place_cancel_btn]:
+		for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _wake_btn, _place_cancel_btn]:
 			if b != null and b.visible and b.size.x > 1.0 and b.size.y > 1.0:
 				out.append(Rect2(b.position, b.size))
 		for nb in _nearby_btns:
@@ -191,7 +194,7 @@ func get_top_left_layout_audit() -> Dictionary:
 	_layout_controls()
 	var vp := Rect2(Vector2.ZERO, size)
 	var rects: Array[Rect2] = []
-	for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn]:
+	for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn]:
 		if b != null and b.visible:
 			rects.append(Rect2(b.position, b.size))
 	if not dialogue_open and stamina != null and stamina.current > 0:
@@ -253,6 +256,11 @@ func _ready() -> void:
 	_storage_btn.visible = false
 	_storage_btn.pressed.connect(func() -> void: home_storage_pressed.emit())
 	add_child(_storage_btn)
+
+	_room_light_btn = MBtn.new("lamp", "总灯开关", "mint", Vector2(66, 34), false, "关灯")
+	_room_light_btn.visible = false
+	_room_light_btn.pressed.connect(func() -> void: room_light_toggle_pressed.emit())
+	add_child(_room_light_btn)
 
 	_exit_in_btn = MBtn.new("logout", "走出家门", "normal", Vector2(36, 34), true, "")
 	_exit_in_btn.visible = false
@@ -517,6 +525,14 @@ func _layout_controls() -> void:
 		_storage_btn.set_key_size(Vector2(54.0 if px_desk else (30.0 if _is_compact else 66.0), in_h))
 		_storage_btn.position = Vector2(roundf(in_x), in_y)
 		in_x = _storage_btn.position.x + _storage_btn.size.x + gap_tl
+	_room_light_btn.visible = show_in and interior_editable
+	if _room_light_btn.visible:
+		_room_light_btn.icon_only = _is_compact and not px_desk
+		_room_light_btn.display_label = "" if (_is_compact and not px_desk) else ("关灯" if room_light_on else "开灯")
+		_room_light_btn.tone = "mint" if room_light_on else "normal"
+		_room_light_btn.set_key_size(Vector2(54.0 if px_desk else (30.0 if _is_compact else 66.0), in_h))
+		_room_light_btn.position = Vector2(roundf(in_x), in_y)
+		in_x = _room_light_btn.position.x + _room_light_btn.size.x + gap_tl
 	_exit_in_btn.visible = show_in
 	if _exit_in_btn.visible:
 		_exit_in_btn.icon_only = true
@@ -675,7 +691,7 @@ func _compute_top_banners() -> void:
 		var sp_h := 28.0 if _is_compact else 32.0
 		var sp_y := top_banner_base
 		var cand := Rect2(roundf((vs.x - sp_w) * 0.5), sp_y, sp_w, sp_h)
-		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn]:
+		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn]:
 			if tb != null and tb.visible and cand.intersects(Rect2(tb.position, tb.size).grow(4.0)):
 				cand.position.y = maxf(cand.position.y, roundf(tb.position.y + tb.size.y + 6.0))
 		if stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
@@ -703,7 +719,7 @@ func _compute_top_banners() -> void:
 		var pb_w := minf(vs.x - m * 2.0, roundf(M.measure_rich_tokens_px(pb_tokens, 12) + cb_w + 42.0))
 		var pb_h := 30.0 if _is_compact else 34.0
 		var cand_p := Rect2(roundf((vs.x - pb_w) * 0.5), top_banner_base, pb_w, pb_h)
-		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn]:
+		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn]:
 			if tb != null and tb.visible and cand_p.intersects(Rect2(tb.position, tb.size).grow(4.0)):
 				cand_p.position.y = maxf(cand_p.position.y, roundf(tb.position.y + tb.size.y + 6.0))
 		if stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:

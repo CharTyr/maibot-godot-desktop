@@ -30,6 +30,8 @@ var read_only: bool = false
 var commit_unknown_locked: bool = false
 var is_ephemeral_scene: bool = false # true on guest:// or mystery island tours
 var volatile_mode: bool = false
+var dirty_unflushed: bool = false
+var last_dirty_unix: int = 0
 
 var _modules: Dictionary = {} # key -> Object (export_state / import_state / optional validate_state)
 var _module_order: Array[String] = []
@@ -119,6 +121,8 @@ func _init_fresh_world(p_seed: int) -> void:
 	world_revision = 0
 	save_generation = 0
 	next_seq = 1
+	dirty_unflushed = false
+	last_dirty_unix = 0
 	_receipts.clear()
 	_receipt_order.clear()
 	for k in _module_order:
@@ -188,6 +192,7 @@ func _persist_current_world() -> Dictionary:
 	if bool(sres.get("ok", false)):
 		save_generation = next_gen
 		last_saved_at_unix = int(sres.get("saved_at_unix", int(Time.get_unix_time_from_system())))
+		dirty_unflushed = false
 		if next_gen == 1:
 			store.set_last_active_slot(slot_name)
 	elif String(sres.get("status", "")) == "commit_unknown":
@@ -251,7 +256,30 @@ func lookup_receipt(actor_id: String, op_name: String, request_id: String, reque
 	return {"found": true, "conflict": false, "result": replay}
 
 
-func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: String = "", request_args: Dictionary = {}) -> Dictionary:
+func flush_pending_save(force: bool = false, reason: String = "autosave_flush") -> Dictionary:
+	## Persists coalesced in-memory deferred mutations atomically to disk when dirty (or forced).
+	if commit_unknown_locked:
+		return {"ok": false, "flushed": false, "status": "commit_unknown", "reason": "commit_unknown_write_locked"}
+	if read_only or is_ephemeral_scene or volatile_mode:
+		dirty_unflushed = false
+		return {"ok": true, "flushed": false}
+	if not dirty_unflushed and not force:
+		return {"ok": true, "flushed": false}
+	var save_res := _persist_current_world()
+	if not bool(save_res.get("ok", false)):
+		return {
+			"ok": false,
+			"flushed": false,
+			"status": String(save_res.get("status", "failed")),
+			"reason": String(save_res.get("reason", "save_failed")),
+		}
+	dirty_unflushed = false
+	if event_bus != null:
+		event_bus.transaction_committed.emit(reason, world_revision)
+	return {"ok": true, "flushed": true, "generation": save_generation}
+
+
+func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: String = "", request_args: Dictionary = {}, defer_disk_write: bool = false) -> Dictionary:
 	if commit_unknown_locked:
 		return {"ok": false, "status": "commit_unknown", "reason": "commit_unknown_write_locked"}
 	if read_only:
@@ -319,6 +347,16 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 	res["status"] = "committed"
 	_record_receipt(request_id, args_hash, res)
 
+	var can_defer := defer_disk_write and request_id.is_empty() and save_generation > 0 and not volatile_mode
+	if can_defer:
+		dirty_unflushed = true
+		last_dirty_unix = int(Time.get_unix_time_from_system())
+		res["status"] = "committed_deferred"
+		_tx_root_snapshot = {}
+		_tx_ephemeral_snapshot = {}
+		_tx_rollback_only = false
+		return res
+
 	var save_res := _persist_current_world()
 	if not bool(save_res.get("ok", false)):
 		var st := String(save_res.get("status", "rolled_back"))
@@ -334,6 +372,7 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 			"reason": String(save_res.get("reason", "save_failed")),
 		}
 
+	dirty_unflushed = false
 	_tx_root_snapshot = {}
 	_tx_ephemeral_snapshot = {}
 	_tx_rollback_only = false

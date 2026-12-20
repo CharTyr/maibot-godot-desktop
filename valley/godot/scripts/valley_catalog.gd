@@ -57,6 +57,9 @@ var _cur_night_w: float = 0.0
 var _cur_weather_id: String = "clear_pollen"
 var _cur_biome_id: String = "meadow_summer"
 var _cur_ghost_state: String = "valid"
+var _indoor_light_override_active: bool = false
+var _indoor_has_open_window: bool = true
+var _indoor_ceiling_light_on: bool = true
 
 # r20 · 室内无灯态天光漫射 GI 与 4 格窗棂投射场全局缓存
 var _indoor_gi_active: bool = false
@@ -253,16 +256,49 @@ func set_indoor_floor_brush_hover(active: bool, rect_center_half: Vector4 = Vect
 	indoor_floor_mat.set_shader_parameter("brush_hover_rect", rect_center_half)
 
 
+func set_indoor_room_lighting_state(active: bool, has_open_window: bool = true, ceiling_light_on: bool = true) -> void:
+	_indoor_light_override_active = active
+	_indoor_has_open_window = has_open_window
+	_indoor_ceiling_light_on = ceiling_light_on
+	_apply_indoor_floor_lighting_params()
+	for info in _mat_entries:
+		_apply_continuous_lighting_to_mat(
+			info["mat"] as ShaderMaterial,
+			String(info["slot_kind"]),
+			String(info["glass_mode"]),
+			_cur_dusk_w,
+			_cur_night_w,
+			_cur_is_indoor,
+			_cur_weather_id
+		)
+
+
+func _eval_indoor_lighting_tint_bias(dusk_w: float, night_w: float) -> Dictionary:
+	if not _indoor_light_override_active:
+		var def_tint: Color = Color(1.0, 1.0, 1.0).lerp(Color(1.04, 0.89, 0.80), dusk_w).lerp(Color(0.70, 0.74, 0.90), night_w)
+		var def_bias: float = lerpf(lerpf(0.0, 0.34, dusk_w), 0.74, night_w)
+		return {"tint": def_tint, "bias": def_bias}
+	# Windowless room (or all curtains drawn): strictly 0% external sun/dusk/night influence!
+	if not _indoor_has_open_window:
+		if _indoor_ceiling_light_on:
+			return {"tint": Color(1.0, 0.97, 0.92), "bias": 0.14}
+		return {"tint": Color(0.55, 0.59, 0.72), "bias": 0.88}
+	# Room with open window(s): outdoor sunlight enters naturally; ceiling main light boosts/dims interior!
+	if _indoor_ceiling_light_on:
+		var t_on: Color = Color(1.0, 1.0, 1.0).lerp(Color(1.04, 0.90, 0.82), dusk_w).lerp(Color(0.86, 0.84, 0.86), night_w)
+		var b_on: float = lerpf(lerpf(0.0, 0.26, dusk_w), 0.34, night_w)
+		return {"tint": t_on, "bias": b_on}
+	var t_off: Color = Color(0.84, 0.87, 0.93).lerp(Color(0.82, 0.72, 0.72), dusk_w).lerp(Color(0.50, 0.56, 0.72), night_w)
+	var b_off: float = lerpf(lerpf(0.30, 0.56, dusk_w), 0.90, night_w)
+	return {"tint": t_off, "bias": b_off}
+
+
 func _apply_indoor_floor_lighting_params() -> void:
 	if indoor_floor_mat == null:
 		return
-	var day_tint: Color = Color(1.0, 1.0, 1.0)
-	var dusk_tint: Color = Color(1.04, 0.89, 0.80)
-	var night_c: Color = Color(0.70, 0.74, 0.90)
-	var cur_tint: Color = day_tint.lerp(dusk_tint, _cur_dusk_w).lerp(night_c, _cur_night_w)
-	var cur_bias: float = lerpf(lerpf(0.0, 0.34, _cur_dusk_w), 0.74, _cur_night_w)
-	indoor_floor_mat.set_shader_parameter("time_of_day_shade_bias", cur_bias)
-	indoor_floor_mat.set_shader_parameter("night_tint", cur_tint)
+	var lb := _eval_indoor_lighting_tint_bias(_cur_dusk_w, _cur_night_w)
+	indoor_floor_mat.set_shader_parameter("time_of_day_shade_bias", float(lb["bias"]))
+	indoor_floor_mat.set_shader_parameter("night_tint", lb["tint"] as Color)
 
 
 func _apply_indoor_daylight_to_toon_mat(mat: ShaderMaterial, is_ghost: bool) -> void:
@@ -1052,6 +1088,10 @@ func _apply_continuous_lighting_to_mat(mat: ShaderMaterial, slot_kind: String, g
 
 	var cur_tint: Color = day_tint.lerp(dusk_tint, dusk_w).lerp(night_c, night_w)
 	var cur_bias: float = lerpf(lerpf(day_bias, dusk_bias, dusk_w), night_bias, night_w)
+	if is_indoor and _indoor_light_override_active:
+		var lb_m := _eval_indoor_lighting_tint_bias(dusk_w, night_w)
+		cur_tint = lb_m["tint"] as Color
+		cur_bias = float(lb_m["bias"])
 	var cur_emissive: float = 0.0
 
 	if slot_kind == "glass":

@@ -373,7 +373,7 @@ func advance(k: Node) -> void:
 	elapsed = 0.0
 	var result: Dictionary = k.session.commit_op("system", "daily_needs", func() -> Dictionary:
 		return k.villagers.life.advance(k, seconds)
-	)
+	, "", {}, true)
 	if result.ok and k.villagers.life.mode != before:
 		_show_rest(k)
 

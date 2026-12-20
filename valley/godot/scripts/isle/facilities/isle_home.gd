@@ -102,11 +102,27 @@ func _default_room_dict(room_id: String) -> Dictionary:
 		"floor_pattern": -1,
 		"wallpaper": "warm_plaster",
 		"flooring": "oak_plank",
+		"ceiling_light_on": true,
 		"window_curtains": {},
 		"lamp_states": {},
 		"hearth_states": {},
 		"items": [],
 	}
+
+
+func set_ceiling_light_on(room_id: String, is_on: bool) -> void:
+	if not rooms.has(room_id):
+		return
+	var rd := rooms[room_id] as Dictionary
+	rd["ceiling_light_on"] = is_on
+	rooms[room_id] = rd
+
+
+func is_ceiling_light_on(room_id: String) -> bool:
+	if not rooms.has(room_id):
+		return true
+	var rd := rooms[room_id] as Dictionary
+	return bool(rd.get("ceiling_light_on", true))
 
 
 func set_window_curtain(room_id: String, win_idx: int, closed: bool) -> void:
@@ -1104,6 +1120,7 @@ func from_dict(d: Dictionary) -> void:
 			rd_out["floor_pattern"] = clampi(int(rd_in.get("floor_pattern", -1)), -1, IsleInteriorSpecsScript.FLOOR_LAYING_KEYS.size() - 1)
 			rd_out["wallpaper"] = String(rd_in.get("wallpaper", "warm_plaster"))
 			rd_out["flooring"] = String(rd_in.get("flooring", "oak_plank"))
+			rd_out["ceiling_light_on"] = bool(rd_in.get("ceiling_light_on", true))
 			var wc_in: Variant = rd_in.get("window_curtains", {})
 			var wc_out: Dictionary = {}
 			if wc_in is Dictionary:

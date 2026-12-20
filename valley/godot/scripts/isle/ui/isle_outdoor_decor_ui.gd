@@ -324,6 +324,10 @@ func _clear_selection(restore_hidden: bool = true) -> void:
 
 
 func _set_hidden_edit_node(pid: String) -> void:
+	if world_props != null and world_props.has_method("set_hidden_edit_prop"):
+		_hidden_edit_pid = pid
+		world_props.call("set_hidden_edit_prop", pid)
+		return
 	if not _hidden_edit_pid.is_empty() and world_props != null:
 		var pnodes_prev: Variant = world_props.get("_prop_nodes")
 		if pnodes_prev is Dictionary and (pnodes_prev as Dictionary).has(_hidden_edit_pid):
@@ -762,7 +766,7 @@ func _try_commit() -> void:
 			"old_cell": Vector2i(int(prev_e.get("cx", cell.x)), int(prev_e.get("cz", cell.y))),
 			"old_rot": posmod(int(prev_e.get("rot", 0)), 360),
 		}
-	_clear_selection(true)
+	_clear_selection(cur_mode != "edit")
 	if cur_mode == "place":
 		commit_place_requested.emit(s_idx, cell, rdeg)
 	elif cur_mode == "edit":
@@ -785,7 +789,7 @@ func _try_stow_or_cancel() -> void:
 				"old_rot": posmod(int(prev_e.get("rot", 0)), 360),
 			}
 		ValleyPocketUiTheme.play_sfx("tab", self)
-		_clear_selection(true)
+		_clear_selection(false)
 		stow_existing_requested.emit(pid)
 		_rebuild_shelf_entries()
 		queue_redraw()
@@ -1072,7 +1076,8 @@ func _gui_input(event: InputEvent) -> void:
 					if moved_any:
 						_try_commit()
 					else:
-						_clear_selection(true)
+						# Stay in edit mode with original node hidden so user can rotate/nudge seamlessly!
+						_set_hidden_edit_node(d_pid)
 						queue_redraw()
 				else:
 					_cand_cell = orig_cell

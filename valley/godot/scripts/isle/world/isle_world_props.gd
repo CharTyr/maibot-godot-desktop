@@ -85,6 +85,7 @@ var _wish_stars: Array[Dictionary] = [] # [{node, center, angle, t, dur}]
 var _visitors_today_cache: Array[String] = []
 
 var _prop_nodes: Dictionary = {} # placement_id -> Node3D
+var hidden_edit_pid: String = "" # Placement currently hidden while rotating/moving in Outdoor Decor mode
 var _acre_flora_nodes: Dictionary = {} # Vector2i acre -> Node3D
 var _npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
 var _fish_nodes: Dictionary = {} # shadow_uid -> Node3D
@@ -1323,6 +1324,10 @@ func _build_resident_services_hall(onboarding: IsleOnboardingScript, town_hall: 
 		_add_catalog_piece(root, "stone_curb_4m", Vector3(-5.90, -0.35, kz), 90.0, Vector3(0.95, 0.55, 0.16), "default")
 		_add_catalog_piece(root, "stone_curb_4m", Vector3(5.90, -0.35, kz), 90.0, Vector3(0.95, 0.55, 0.16), "default")
 
+	var movable_plaza_h := (_villagers_ref != null and bool(_villagers_ref.get("manager_only"))) and tile_map != null and bool(tile_map.landmarks.get("plaza_props_movable", false))
+	if movable_plaza_h:
+		return
+
 	# Live cloth-waving 16x16 IslandFlagRig at right front plinth (4.25, 0, 2.65)
 	_build_island_flag_rig(root, Vector3(4.25, 0.0, 2.65), town_hall)
 
@@ -2450,6 +2455,18 @@ func clear_camera_view_anchor() -> void:
 	_camera_view_radius = 1
 
 
+func set_hidden_edit_prop(pid: String) -> void:
+	if not hidden_edit_pid.is_empty() and _prop_nodes.has(hidden_edit_pid):
+		var pn_prev := _prop_nodes[hidden_edit_pid] as Node3D
+		if pn_prev != null and is_instance_valid(pn_prev):
+			pn_prev.visible = true
+	hidden_edit_pid = pid
+	if not hidden_edit_pid.is_empty() and _prop_nodes.has(hidden_edit_pid):
+		var pn_cur := _prop_nodes[hidden_edit_pid] as Node3D
+		if pn_cur != null and is_instance_valid(pn_cur):
+			pn_cur.visible = false
+
+
 func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = false) -> void:
 	if tile_map == null:
 		return
@@ -2506,6 +2523,9 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		if not need_spawn:
 			var cur_n: Node3D = _prop_nodes[pid] as Node3D
 			if String(cur_n.get_meta("prop_kind", "")) != pk_now or int(cur_n.get_meta("house_stage", 0)) != hs_now or String(cur_n.get_meta("roof_color", "")) != rc_now or String(cur_n.get_meta("bp_sig", "")) != bp_sig or String(cur_n.get_meta("cs_vis", "")) != cs_vis or String(cur_n.get_meta("m7_visual_sig", "")) != m7_sig:
+				cur_n.visible = false
+				if cur_n.get_parent() != null:
+					cur_n.get_parent().remove_child(cur_n)
 				cur_n.queue_free()
 				_prop_nodes.erase(pid)
 				need_spawn = true
@@ -2518,12 +2538,16 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 				node.set_meta("bp_sig", bp_sig)
 				node.set_meta("cs_vis", cs_vis)
 				node.set_meta("m7_visual_sig", m7_sig)
+				if not hidden_edit_pid.is_empty() and pid == hidden_edit_pid:
+					node.visible = false
 				_props_root.add_child(node)
 				_prop_nodes[pid] = node
 		else:
+			var keep_n: Node3D = _prop_nodes[pid] as Node3D
+			if not hidden_edit_pid.is_empty() and pid == hidden_edit_pid:
+				keep_n.visible = false
 			if pk_now == "fruit_tree" or pk_now == "palm_tree" or (pk_now == "tree" and String(p.get("subtype", "")) == "fruit"):
-				var tn: Node3D = _prop_nodes[pid] as Node3D
-				var fc_node := tn.find_child("FruitCluster", true, false)
+				var fc_node := keep_n.find_child("FruitCluster", true, false)
 				if fc_node != null:
 					fc_node.visible = int(p.get("fruit_count", 3)) > 0
 

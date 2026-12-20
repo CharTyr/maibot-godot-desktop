@@ -146,6 +146,8 @@ signal mailbox_claim_all_requested()
 signal outdoor_place_requested(slot_idx: int, cell: Vector2i, rot_deg: int)
 signal outdoor_move_requested(pid: String, cell: Vector2i, rot_deg: int)
 signal outdoor_stow_requested(pid: String)
+signal decor_session_closed()
+signal room_ceiling_light_toggle_requested()
 signal settings_quality_changed(mode_id: String)
 signal gateway_token_issued(resident_id: String)
 signal gateway_token_revoked(resident_id: String)
@@ -565,6 +567,7 @@ func _ensure_built() -> void:
 	hud.nearby_entry_pressed.connect(func(idx: int, anchor_ui: Vector2) -> void: nearby_entry_selected.emit(idx, ui_to_screen(anchor_ui)))
 	hud.decor_mode_pressed.connect(func() -> void: open_decor_mode())
 	hud.home_storage_pressed.connect(func() -> void: open_home("storage"))
+	hud.room_light_toggle_pressed.connect(func() -> void: room_ceiling_light_toggle_requested.emit())
 	hud.exit_interior_pressed.connect(func() -> void: exit_interior_requested.emit())
 	hud.recenter_camera_pressed.connect(func() -> void: recenter_camera_requested.emit())
 	hud.settings_pressed.connect(func() -> void: open_settings())
@@ -605,11 +608,17 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.commit_move_requested.connect(func(pid: String, c: Vector2i, r: int) -> void: outdoor_move_requested.emit(pid, c, r))
 			m.stow_existing_requested.connect(func(pid: String) -> void: outdoor_stow_requested.emit(pid))
 			m.lighting_preview_requested.connect(func(pi: int) -> void: camera_lighting_preview_requested.emit(pi))
-			m.mode_closed.connect(_sync_hud_modal_flags)
+			m.mode_closed.connect(func() -> void:
+				_sync_hud_modal_flags()
+				decor_session_closed.emit()
+			)
 		"decor_ui":
 			m.interior_op_requested.connect(func(op: Dictionary) -> void: interior_op_requested.emit(op))
 			m.room_switch_requested.connect(func(rid: String) -> void: interior_room_switch_requested.emit(rid))
-			m.closed.connect(_sync_hud_modal_flags)
+			m.closed.connect(func() -> void:
+				_sync_hud_modal_flags()
+				decor_session_closed.emit()
+			)
 		"tool_ring_ui":
 			m.ring_slot_chosen.connect(func(ri: int) -> void: tool_ring_slot_chosen.emit(ri))
 			m.unequip_requested.connect(func() -> void: tool_unequip_requested.emit())
@@ -1641,6 +1650,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_H:
 			if hud.in_interior and hud.interior_editable and not any_modal:
 				open_decor_mode()
+				get_viewport().set_input_as_handled()
+		KEY_L:
+			if hud.in_interior and hud.interior_editable and not any_modal:
+				room_ceiling_light_toggle_requested.emit()
 				get_viewport().set_input_as_handled()
 		KEY_F, KEY_SPACE:
 			if not any_modal:

@@ -74,6 +74,17 @@ var last_mist_far: float = 0.0
 var last_mist_basin: float = 0.0
 var lake_mountain_shadow_active: bool = false
 var last_lake_shadow_vec: Vector4 = Vector4(0.0, 1.0, 0.0, 0.0)
+var indoor_lighting_override: bool = false
+var indoor_has_open_window: bool = true
+var indoor_ceiling_light_on: bool = true
+
+
+func set_indoor_lighting_override(active: bool, has_open_window: bool = true, ceiling_light_on: bool = true) -> void:
+	indoor_lighting_override = active
+	indoor_has_open_window = has_open_window
+	indoor_ceiling_light_on = ceiling_light_on
+	if catalog != null and catalog.has_method("set_indoor_room_lighting_state"):
+		catalog.call("set_indoor_room_lighting_state", active, has_open_window, ceiling_light_on)
 
 var cam_home_target_pos: Vector3 = Vector3(0.15, 2.35, -0.35)
 var cam_target_pos: Vector3 = Vector3(0.15, 2.35, -0.35)
@@ -1699,7 +1710,8 @@ func apply_visual_render_hour(hour_val: float) -> Dictionary:
 			dusk_t = snappedf(dusk_t, 0.05)
 		final_q = sun_q.slerp(moon_q, dusk_t)
 
-	var sun_basis: Basis = Basis(final_q)
+	var sun_blocked_in: bool = is_in and indoor_lighting_override and (not indoor_has_open_window)
+	var sun_basis: Basis = Basis.from_euler(Vector3(deg_to_rad(-62.0), deg_to_rad(-24.0), 0.0)) if sun_blocked_in else Basis(final_q)
 	sun_light.basis = sun_basis
 	var sun_eul: Vector3 = sun_basis.get_euler()
 	var sun_pitch: float = rad_to_deg(sun_eul.x)
@@ -1715,46 +1727,69 @@ func apply_visual_render_hour(hour_val: float) -> Dictionary:
 		last_lake_shadow_vec = Vector4(0.0, 1.0, 0.0, 0.0)
 		RenderingServer.global_shader_parameter_set("mv_lake_shadow", last_lake_shadow_vec)
 
-	catalog.apply_continuous_lighting_state(dusk_w, night_w, is_in, w_id, b_id)
+	if catalog != null and catalog.has_method("set_indoor_room_lighting_state"):
+		catalog.call("set_indoor_room_lighting_state", is_in and indoor_lighting_override, indoor_has_open_window, indoor_ceiling_light_on)
+	catalog.apply_continuous_lighting_state(0.0 if sun_blocked_in else dusk_w, 0.0 if sun_blocked_in else night_w, is_in, w_id, b_id)
 	if scene_loader != null:
 		var saved_last_preset: int = scene_loader.last_time_preset
-		scene_loader.apply_continuous_lights(dusk_w, night_w, w_id, dir_to_sun)
+		scene_loader.apply_continuous_lights(0.0 if sun_blocked_in else dusk_w, 0.0 if sun_blocked_in else night_w, w_id, dir_to_sun)
 		scene_loader.last_time_preset = saved_last_preset
 
 	mat_ground_shared.set_shader_parameter("rain_amount", rain_amt)
 
+	var eff_post_dusk: float = dusk_w
+	var eff_post_night: float = night_w
+	var out_beam_s: float = lerpf(0.25, 0.38, dusk_w) * (1.0 - night_w) * (0.0 if is_rain_out else 1.0)
+	if is_in and indoor_lighting_override:
+		if sun_blocked_in:
+			eff_post_dusk = 0.0
+			eff_post_night = 0.0 if indoor_ceiling_light_on else 0.78
+			out_beam_s = 0.0
+		else:
+			eff_post_night = (night_w * 0.35) if indoor_ceiling_light_on else clampf(night_w + 0.28, 0.0, 1.0)
 	if upscaler_mat != null:
 		upscaler_mat.set_shader_parameter("indoor_mix", 1.0 if is_in else 0.0)
 		upscaler_mat.set_shader_parameter("rain_mix", rain_amt)
-		upscaler_mat.set_shader_parameter("dusk_mix", dusk_w)
-		upscaler_mat.set_shader_parameter("night_mix", night_w)
-		var out_beam_s: float = lerpf(0.25, 0.38, dusk_w) * (1.0 - night_w) * (0.0 if is_rain_out else 1.0)
+		upscaler_mat.set_shader_parameter("dusk_mix", eff_post_dusk)
+		upscaler_mat.set_shader_parameter("night_mix", eff_post_night)
 		upscaler_mat.set_shader_parameter("sunbeam_strength", out_beam_s)
 	if catalog != null and catalog.outline_post_mat != null:
 		catalog.outline_post_mat.set_shader_parameter("indoor_mix", 1.0 if is_in else 0.0)
 		catalog.outline_post_mat.set_shader_parameter("rain_mix", rain_amt)
-		catalog.outline_post_mat.set_shader_parameter("dusk_mix", dusk_w)
-		catalog.outline_post_mat.set_shader_parameter("night_mix", night_w)
+		catalog.outline_post_mat.set_shader_parameter("dusk_mix", eff_post_dusk)
+		catalog.outline_post_mat.set_shader_parameter("night_mix", eff_post_night)
 
 	var day_sun_c: Color = Color("#C9DCF0") if is_rain_out else (Color("#FFF0DC") if is_arid else Color("#FFF4EA"))
 	var dawn_sun_c: Color = Color("#FFD2B3")
 	var dusk_sun_c: Color = Color("#FFB457")
 	var night_sun_c: Color = Color("#86A4D4")
 	var eve_w: float = clampf(dusk_afternoon * (1.0 - night_w * 0.88), 0.0, 1.0)
-	sun_light.light_color = day_sun_c.lerp(dawn_sun_c, dawn_w).lerp(dusk_sun_c, eve_w).lerp(night_sun_c, night_w)
-
 	var day_sun_e: float = 0.74 if is_rain_out else (1.02 if is_in else (1.08 if is_arid else 1.04))
 	var twilight_dip: float = _eval_twilight_energy_dip(render_h)
-	sun_light.light_energy = lerpf(lerpf(lerpf(day_sun_e, 0.94, dawn_w), 0.92, eve_w), 0.42 if is_in else 0.40, night_w) * twilight_dip
-
 	var day_amb_c: Color = Color("#657A92") if is_rain_out else (Color("#7E889E") if is_in else (Color("#7D768E") if is_arid else Color("#6C7A91")))
 	var dawn_amb_c: Color = Color("#7D7896")
 	var dusk_amb_c: Color = Color("#65587E") if is_arid else Color("#5F5980")
 	var night_amb_c: Color = Color("#41456A") if is_in else Color("#373B60")
-	world_env.environment.ambient_light_color = day_amb_c.lerp(dawn_amb_c, dawn_w).lerp(dusk_amb_c, eve_w).lerp(night_amb_c, night_w)
-
 	var day_amb_e: float = 0.60 if is_rain_out else (0.58 if is_in else (0.54 if is_arid else 0.50))
-	world_env.environment.ambient_light_energy = lerpf(lerpf(day_amb_e, 0.52, dusk_w), 0.55, night_w)
+
+	if sun_blocked_in:
+		# Windowless interior: strictly isolated from outdoor sunrise/sunset/night sun color & energy!
+		sun_light.light_color = Color("#FFF3E0") if indoor_ceiling_light_on else Color("#7684A4")
+		sun_light.light_energy = 0.90 if indoor_ceiling_light_on else 0.36
+		world_env.environment.ambient_light_color = Color("#8A847A") if indoor_ceiling_light_on else Color("#30364D")
+		world_env.environment.ambient_light_energy = 0.58 if indoor_ceiling_light_on else 0.34
+	else:
+		sun_light.light_color = day_sun_c.lerp(dawn_sun_c, dawn_w).lerp(dusk_sun_c, eve_w).lerp(night_sun_c, night_w)
+		sun_light.light_energy = lerpf(lerpf(lerpf(day_sun_e, 0.94, dawn_w), 0.92, eve_w), 0.42 if is_in else 0.40, night_w) * twilight_dip
+		world_env.environment.ambient_light_color = day_amb_c.lerp(dawn_amb_c, dawn_w).lerp(dusk_amb_c, eve_w).lerp(night_amb_c, night_w)
+		world_env.environment.ambient_light_energy = lerpf(lerpf(day_amb_e, 0.52, dusk_w), 0.55, night_w)
+		if is_in and indoor_lighting_override:
+			if indoor_ceiling_light_on:
+				sun_light.light_color = sun_light.light_color.lerp(Color("#FFE8C8"), night_w * 0.55)
+				sun_light.light_energy = maxf(sun_light.light_energy, lerpf(0.84, 0.72, night_w))
+			else:
+				sun_light.light_energy *= lerpf(0.76, 0.58, night_w)
+				world_env.environment.ambient_light_energy *= lerpf(0.72, 0.56, night_w)
 
 	var g_day_bias: float = 0.30 if is_rain_out else 0.0
 	var g_bias: float = lerpf(lerpf(g_day_bias, 0.40, dusk_w), 1.02, night_w)

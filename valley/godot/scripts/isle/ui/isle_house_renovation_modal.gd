@@ -1033,7 +1033,7 @@ func _layout_exterior_tab(br: Rect2) -> void:
 		{"k": "door_style", "ic": "arch", "lbl": _opt_label(Blueprint.DOOR_OPTIONS, String(ext_d.get("door_style", "oak_classic")))},
 		{"k": "window_style", "ic": "window", "lbl": _opt_label(Blueprint.WINDOW_OPTIONS, String(ext_d.get("window_style", "shutter_blue")))},
 		{"k": "awning_style", "ic": "curtain", "lbl": _opt_label(Blueprint.AWNING_OPTIONS, String(ext_d.get("awning_style", "porch_default")))},
-		{"k": "crown_style", "ic": "fire", "lbl": _opt_label(Blueprint.CROWN_OPTIONS, String(ext_d.get("crown_style", "chimney_brick")))},
+		{"k": "crown_style", "ic": "fire", "lbl": _opt_label(Blueprint.CROWN_OPTIONS, "spire_teal" if (String(ext_d.get("roof_type", "gable")) in ["shed", "flat_parapet", "hip_pavilion", "dome_kasbah"] and String(ext_d.get("crown_style", "")).begins_with("dormer_")) else String(ext_d.get("crown_style", "chimney_brick")))},
 		{"k": "lantern_style", "ic": "lamp", "lbl": _opt_label(Blueprint.LANTERN_OPTIONS, String(ext_d.get("lantern_style", "wall_iron")))},
 		{"k": "yard_decor", "ic": "flower_bell", "lbl": _opt_label(Blueprint.YARD_DECOR_OPTIONS, String(ext_d.get("yard_decor", "flowerpots")))},
 		{"k": "flowerboxes", "ic": "sakura", "lbl": "花箱·开" if bool(ext_d.get("flowerboxes", true)) else "花箱·关"},
@@ -1480,7 +1480,14 @@ func _handle_button(action: String, payload: Variant) -> void:
 				"door_style": ext["door_style"] = _cycle_opt(Blueprint.DOOR_OPTIONS, String(ext["door_style"]))
 				"window_style": ext["window_style"] = _cycle_opt(Blueprint.WINDOW_OPTIONS, String(ext["window_style"]))
 				"awning_style": ext["awning_style"] = _cycle_opt(Blueprint.AWNING_OPTIONS, String(ext["awning_style"]))
-				"crown_style": ext["crown_style"] = _cycle_opt(Blueprint.CROWN_OPTIONS, String(ext["crown_style"]))
+				"crown_style":
+					var next_crn := _cycle_opt(Blueprint.CROWN_OPTIONS, String(ext["crown_style"]))
+					if String(ext.get("roof_type", "gable")) in ["shed", "flat_parapet", "hip_pavilion", "dome_kasbah"]:
+						for _ci in range(Blueprint.CROWN_OPTIONS.size()):
+							if not next_crn.begins_with("dormer_"):
+								break
+							next_crn = _cycle_opt(Blueprint.CROWN_OPTIONS, next_crn)
+					ext["crown_style"] = next_crn
 				"lantern_style": ext["lantern_style"] = _cycle_opt(Blueprint.LANTERN_OPTIONS, String(ext["lantern_style"]))
 				"yard_decor": ext["yard_decor"] = _cycle_opt(Blueprint.YARD_DECOR_OPTIONS, String(ext["yard_decor"]))
 				"flowerboxes": ext["flowerboxes"] = not bool(ext.get("flowerboxes", true))

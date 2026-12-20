@@ -76,7 +76,7 @@ CHIBI_SCALE_XYZ = {
     "in_nightstand_wood":       (1.42, 1.42, 1.42),
     "in_wooden_trunk":          (1.42, 1.42, 1.38),
     "in_gramophone":            (1.36, 1.36, 1.36),
-    "in_floor_lamp":            (1.40, 1.40, 1.44),
+    "in_floor_lamp":            (1.22, 1.22, 1.18),
     "in_planter_tall":          (1.34, 1.34, 1.34),
     # 餐厨与书房家具
     "in_kitchen_counter":       (1.36, 1.40, 1.34),
@@ -102,13 +102,13 @@ CHIBI_SCALE_XYZ = {
     "prop_garden_bench":        (1.42, 1.50, 1.34),
     "prop_tea_table":           (1.32, 1.34, 1.26),
     "prop_flowerpots":          (1.26, 1.26, 1.26),
-    "prop_mailbox":             (1.20, 1.20, 1.20),
+    "prop_mailbox":             (1.00, 1.00, 0.96),
     "prop_clothesline":         (1.22, 1.22, 1.24),
     "fence_wood_2m":            (1.00, 1.15, 1.22),
     "wood_bridge_3m":           (1.10, 1.24, 1.22),
     "greenhouse_base_3m":       (1.18, 1.18, 1.20),
     "greenhouse_roof_3m":       (1.18, 1.18, 1.20),
-    "door_oak_entry":           (1.14, 1.14, 1.08),
+    "door_oak_entry":           (1.08, 1.08, 0.96),
     "porch_awning_2m":          (1.14, 1.14, 1.08),
 }
 
@@ -324,15 +324,26 @@ class BlockBuilder:
             ramps = EXPORTED_METRICS[self.name]["used_ramps"]
             ramps.extend(r for r in inset.used_ramps if r not in ramps)
         if not ONLY_BLOCKS or self.name in ONLY_BLOCKS:
+            out_gltf = os.path.join(BLOCKS_OUT, f"{self.name}.gltf")
             out_glb = os.path.join(BLOCKS_OUT, f"{self.name}.glb")
-            bpy.ops.export_scene.gltf(
-                filepath=out_glb,
-                use_selection=True,
-                export_format='GLB',
-                export_yup=True,
-                export_apply=True,
-                export_materials='EXPORT',
-            )
+            if os.path.exists(out_gltf) and not os.path.exists(out_glb):
+                bpy.ops.export_scene.gltf(
+                    filepath=out_gltf,
+                    use_selection=True,
+                    export_format='GLTF_EMBEDDED',
+                    export_yup=True,
+                    export_apply=True,
+                    export_materials='EXPORT',
+                )
+            else:
+                bpy.ops.export_scene.gltf(
+                    filepath=out_glb,
+                    use_selection=True,
+                    export_format='GLB',
+                    export_yup=True,
+                    export_apply=True,
+                    export_materials='EXPORT',
+                )
         if inset is not None:
             detail.parent = obj  # Keep the pair together in the Blender kit.
         return obj
@@ -357,14 +368,15 @@ b.finish_and_export(kit_col)
 
 # 2. 实心精修半木筋灰泥主体墙 (无需妥协空心尺寸，四面立体木筋构架)
 b = BlockBuilder("wall_timber_solid_4m")
-b.add_box((3.96, 3.00, 3.55), (0.0, 0.0, 1.775), "wall_cream")
+b.add_box((3.96, 3.00, 3.30), (0.0, 0.0, 1.76), "wall_cream")
 for px in (-1.94, 0.0, 1.94):
-    b.add_box((0.26, 3.12, 3.55), (px, 0.0, 1.775), "wood_dark")
+    b.add_box((0.26, 3.12, 3.24), (px, 0.0, 1.75), "wood_dark")
 b.add_box((4.12, 3.16, 0.28), (0.0, 0.0, 3.42), "wood_oak")
-b.add_box((4.08, 3.12, 0.22), (0.0, 0.0, 0.11), "wood_dark")
-b.add_box((4.08, 3.10, 0.18), (0.0, 0.0, 1.48), "wood_dark")
-b.add_box((0.20, 0.16, 1.35), (-1.40, -1.52, 2.68), "wood_dark", rot_euler=(0.0, 0.55, 0.0))
-b.add_box((0.20, 0.16, 1.35), ( 1.40, -1.52, 2.68), "wood_dark", rot_euler=(0.0, -0.55, 0.0))
+b.add_box((4.08, 3.14, 0.22), (0.0, 0.0, 0.11), "wood_dark")
+b.add_box((4.06, 3.10, 0.18), (0.0, 0.0, 1.48), "wood_dark")
+for sy_face in (-1.505, 1.505):
+    b.add_box((0.20, 0.12, 1.72), (-1.47, sy_face, 2.77), "wood_dark", rot_euler=(0.0, 0.56, 0.0))
+    b.add_box((0.20, 0.12, 1.72), ( 1.47, sy_face, 2.77), "wood_dark", rot_euler=(0.0, -0.56, 0.0))
 b.finish_and_export(kit_col)
 
 # 3. 红陶瓦人字斜屋顶
@@ -449,23 +461,20 @@ b.finish_and_export(kit_col)
 
 # 8. 高精雕铁艺铰链竖板橡木正门 (竖纹木板 + 铁艺铆钉合页 + 四格气窗 + 黄铜门环 + 弧边双层踏步石)
 b = BlockBuilder("door_oak_entry")
-b.add_chamfer_box((1.58, 0.28, 2.76), (0.0, -0.08, 1.38), "wood_dark", bevel_w=0.035)
-b.add_chamfer_box((1.82, 0.41, 0.22), (0.0, -0.155, 2.78), "wood_oak", bevel_w=0.035)
+b.add_chamfer_box((1.58, 0.25, 2.54), (0.0, -0.135, 1.39), "wood_dark", bevel_w=0.035)
+b.add_chamfer_box((1.82, 0.40, 0.22), (0.0, -0.20, 2.79), "wood_oak", bevel_w=0.035)
 for bx in (-0.68, 0.68):
-    b.add_box((0.12, 0.32, 0.24), (bx, -0.18, 2.58), "wood_dark", rot_euler=(0.45, 0.0, 0.0))
+    b.add_box((0.12, 0.30, 0.24), (bx, -0.22, 2.58), "wood_dark", rot_euler=(0.45, 0.0, 0.0))
 for px in (-0.45, -0.15, 0.15, 0.45):
-    b.add_chamfer_box((0.28, 0.20, 2.52), (px, -0.09, 1.26), "wood_cedar", bevel_w=0.02)
-# Keep the upper hinge and its brass stud below the lower-left pane.
-for hz in (0.62, 1.60):
-    b.add_box((0.52, 0.22, 0.09), (-0.34, -0.12, hz), "iron_dark")
-    b.add_box((0.06, 0.24, 0.06), (-0.16, -0.13, hz), "brass_gold")
-# Door face at 0.22, pane at 0.25, muntins at 0.275.
-b.add_box((0.48, 0.16, 0.48), (0.0, -0.17, 1.96), "window_night", mat_idx=1, step_col=2)
-b.add_box((0.52, 0.19, 0.06), (0.0, -0.18, 1.96), "wood_dark")
-b.add_box((0.06, 0.19, 0.52), (0.0, -0.18, 1.96), "wood_dark")
-b.add_chamfer_box((0.14, 0.22, 0.24), (0.42, -0.18, 1.18), "brass_gold", bevel_w=0.025)
-b.add_chamfer_box((1.88, 0.74, 0.24), (0.0, -0.38, -0.12), "stone_warm", bevel_w=0.045)
-b.add_chamfer_box((2.16, 1.12, 0.22), (0.0, -0.56, -0.34), "stone_field", bevel_w=0.045)
+    b.add_chamfer_box((0.28, 0.18, 2.46), (px, -0.15, 1.35), "wood_cedar", bevel_w=0.02)
+for hz in (0.68, 1.62):
+    b.add_box((0.52, 0.06, 0.09), (-0.34, -0.25, hz), "iron_dark")
+    b.add_box((0.06, 0.05, 0.06), (-0.16, -0.275, hz), "brass_gold")
+b.add_box((0.48, 0.06, 0.48), (0.0, -0.24, 1.98), "window_night", mat_idx=1, step_col=2)
+b.add_box((0.52, 0.05, 0.06), (0.0, -0.265, 1.98), "wood_dark")
+b.add_box((0.06, 0.04, 0.52), (0.0, -0.278, 1.98), "wood_dark")
+b.add_chamfer_box((0.14, 0.08, 0.24), (0.42, -0.26, 1.22), "brass_gold", bevel_w=0.02)
+b.add_chamfer_box((1.76, 0.46, 0.12), (0.0, -0.23, 0.06), "stone_warm", bevel_w=0.03)
 b.finish_and_export(kit_col)
 
 # 9. 高精雕倒角桩帽木栅栏
@@ -479,14 +488,14 @@ b.finish_and_export(kit_col)
 
 # 10. 维多利亚细木棂镂空向阳玻璃花房 (移除旧版厚实心蓝块，采用精致细铁艺窗棂+薄透天窗玻璃，通透可见内部育苗台!)
 b = BlockBuilder("greenhouse_base_3m")
-b.add_chamfer_box((3.22, 2.62, 0.44), (0.0, 0.0, 0.14), "stone_field", bevel_w=0.04)
-b.add_chamfer_box((3.04, 2.44, 0.08), (0.0, 0.0, 0.38), "terracotta_pot", bevel_w=0.02)
-b.add_chamfer_box((3.18, 0.16, 0.72), (0.0,  1.21, 0.72), "wall_sage", bevel_w=0.025)
-b.add_chamfer_box((0.16, 2.58, 0.72), (-1.50, 0.0, 0.72), "wall_sage", bevel_w=0.025)
-b.add_chamfer_box((0.16, 2.58, 0.72), ( 1.50, 0.0, 0.72), "wall_sage", bevel_w=0.025)
+b.add_chamfer_box((3.22, 2.62, 0.36), (0.0, 0.0, 0.18), "stone_field", bevel_w=0.035)
+b.add_chamfer_box((3.02, 2.42, 0.08), (0.0, 0.0, 0.39), "terracotta_pot", bevel_w=0.02)
+b.add_chamfer_box((3.18, 0.16, 0.72), (0.0,  1.21, 0.71), "wall_sage", bevel_w=0.025)
+b.add_chamfer_box((0.16, 2.28, 0.70), (-1.50, 0.0, 0.71), "wall_sage", bevel_w=0.022)
+b.add_chamfer_box((0.16, 2.28, 0.70), ( 1.50, 0.0, 0.71), "wall_sage", bevel_w=0.022)
 for side_s in (-1.0, 1.0):
-    b.add_chamfer_box((0.96, 0.16, 0.72), (side_s * 1.10, -1.21, 0.72), "wall_sage", bevel_w=0.025)
-b.add_chamfer_box((1.22, 0.56, 0.16), (0.0, -1.36, 0.18), "stone_warm", bevel_w=0.03)
+    b.add_chamfer_box((0.96, 0.16, 0.72), (side_s * 1.10, -1.21, 0.71), "wall_sage", bevel_w=0.025)
+b.add_chamfer_box((1.22, 0.52, 0.18), (0.0, -1.38, 0.095), "stone_warm", bevel_w=0.03)
 b.finish_and_export(kit_col)
 
 b = BlockBuilder("greenhouse_roof_3m")
@@ -709,11 +718,12 @@ b.finish_and_export(kit_col)
 
 b = BlockBuilder("stone_steps_2m")
 for step_i in range(4):
-    sz_z = (step_i + 1) * 0.33
-    py = -0.95 + step_i * 0.52
-    b.add_box((2.30, 0.52, sz_z), (0.0, py, sz_z * 0.5 - 0.05), "stone_warm" if step_i % 2 == 0 else "stone_field")
-b.add_box((0.28, 2.25, 0.85), (-1.22, -0.15, 0.40), "stone_field")
-b.add_box((0.28, 2.25, 0.85), ( 1.22, -0.15, 0.40), "stone_field")
+    sz_z = (step_i + 1) * 0.32
+    py = -0.94 + step_i * 0.52
+    sx_step = 2.26 - step_i * 0.008
+    b.add_box((sx_step, 0.55, sz_z), (0.0, py, sz_z * 0.5 + step_i * 0.003), "stone_warm" if step_i % 2 == 0 else "stone_field")
+b.add_box((0.28, 2.24, 0.86), (-1.26, -0.15, 0.435), "stone_field")
+b.add_box((0.28, 2.24, 0.86), ( 1.26, -0.15, 0.435), "stone_field")
 b.finish_and_export(kit_col)
 
 
@@ -733,60 +743,58 @@ def build_standalone_room_shell(name: str, width_x: float, depth_y: float, wall_
     hx = width_x * 0.5
     hy = depth_y * 0.5
 
-    # 1. 建筑底盘基座与错缝木地板条 (顶面 z = 0.0)
-    rb.add_box((width_x + 0.72, depth_y + 0.72, 0.42), (0.0, 0.0, -0.24), "wood_dark")
+    # 1. 建筑底盘基座与错缝木地板条 (顶面严格位于 z = 0.0，层间错开杜绝共面)
+    rb.add_box((width_x + 0.72, depth_y + 0.72, 0.38), (0.0, 0.0, -0.25), "wood_dark")
     n_planks = int(round(depth_y / 0.52))
     plank_d = depth_y / float(n_planks)
     for i in range(n_planks):
         py = -hy + (i + 0.5) * plank_d
         rmp = floor_ramp_a if i % 2 == 0 else floor_ramp_b
-        rb.add_box((width_x - 0.04, plank_d - 0.03, 0.10), (0.0, py, -0.04), rmp)
+        rb.add_box((width_x - 0.04, plank_d - 0.03, 0.08), (0.0, py, -0.04), rmp)
 
-    # 2. 后墙 (y = +hy + 0.18): 下部 1.45m 护墙板 (Dado) + 上部灰泥墙 + 木筋立柱 + 顶梁
+    # 2. 后墙 (y = +hy + 0.18): 下部 1.40m 护墙板 (Dado) + 上部灰泥墙 (起始于 z=1.39，零底面共面) + 木筋立柱 + 顶梁
     by = hy + 0.18
-    rb.add_box((width_x + 0.40, 0.36, wall_h), (0.0, by, wall_h * 0.5), upper_wall_ramp)
-    rb.add_box((width_x + 0.12, 0.42, 1.42), (0.0, by - 0.04, 0.71), dado_ramp)
-    rb.add_box((width_x + 0.16, 0.46, 0.14), (0.0, by - 0.06, 1.45), "wood_dark") # 护墙板压顶腰线
-    rb.add_box((width_x + 0.56, 0.48, 0.30), (0.0, by - 0.04, wall_h - 0.12), "wood_dark") # 顶梁
+    up_h = wall_h - 1.40
+    rb.add_box((width_x + 0.40, 0.36, up_h), (0.0, by, 1.39 + up_h * 0.5), upper_wall_ramp)
+    rb.add_box((width_x + 0.12, 0.38, 1.37), (0.0, by - 0.04, 0.715), dado_ramp)
+    rb.add_box((width_x + 0.16, 0.44, 0.14), (0.0, by - 0.06, 1.46), "wood_dark")
+    rb.add_box((width_x + 0.56, 0.48, 0.30), (0.0, by - 0.04, wall_h - 0.11), "wood_dark")
 
     n_bays = 4 if width_x > 12.0 else 3
     for bi in range(n_bays + 1):
         px = -hx + bi * (width_x / float(n_bays))
-        rb.add_box((0.28, 0.50, wall_h + 0.06), (px, by - 0.05, wall_h * 0.5), "wood_dark")
+        rb.add_box((0.28, 0.52, wall_h + 0.06), (px, by - 0.05, wall_h * 0.5 + 0.01), "wood_dark")
 
-    # 3. 左右阶梯剖切侧墙 (后半段全高，中段降至 2.1m，前段降至 0.42m 剖切唇边，严禁挡住镜头!)
+    # 3. 左右阶梯剖切侧墙 (上墙从护墙板上方起始，各段端面与底面严格分层，零共面重叠)
     for side in (-1, 1):
         sx = side * (hx + 0.18)
-        # 后段 (占深度的 45%)
         back_len = depth_y * 0.46
-        back_cy = hy - back_len * 0.5 + 0.18
-        rb.add_box((0.36, back_len, wall_h), (sx, back_cy, wall_h * 0.5), upper_wall_ramp)
-        rb.add_box((0.40, back_len - 0.02, 1.42), (sx - side * 0.04, back_cy, 0.71), dado_ramp)
-        rb.add_box((0.44, back_len + 0.08, 0.16), (sx, back_cy, wall_h + 0.02), "wood_dark")
-        # 中段过渡阶梯 (高 1.85m)
+        back_cy = hy - back_len * 0.5 + 0.17
+        side_up_h = wall_h - 1.40
+        rb.add_box((0.35, back_len - 0.03, side_up_h), (sx + side * 0.005, back_cy, 1.40 + side_up_h * 0.5), upper_wall_ramp)
+        rb.add_box((0.38, back_len - 0.04, 1.37), (sx - side * 0.04, back_cy, 0.72), dado_ramp)
+        rb.add_box((0.44, back_len + 0.04, 0.16), (sx, back_cy, wall_h + 0.03), "wood_dark")
         mid_len = depth_y * 0.24
         mid_cy = back_cy - back_len * 0.5 - mid_len * 0.5
-        rb.add_box((0.36, mid_len, 1.85), (sx, mid_cy, 0.925), upper_wall_ramp)
-        rb.add_box((0.40, mid_len - 0.02, 1.42), (sx - side * 0.04, mid_cy, 0.71), dado_ramp)
-        rb.add_box((0.44, mid_len + 0.06, 0.14), (sx, mid_cy, 1.88), "wood_dark")
-        # 前段矮剖切边 (高 0.42m)
+        rb.add_box((0.34, mid_len - 0.03, 0.44), (sx, mid_cy, 1.62), upper_wall_ramp)
+        rb.add_box((0.37, mid_len - 0.04, 1.36), (sx - side * 0.042, mid_cy, 0.725), dado_ramp)
+        rb.add_box((0.44, mid_len + 0.02, 0.14), (sx, mid_cy, 1.89), "wood_dark")
         front_len = depth_y * 0.34
-        front_cy = -hy + front_len * 0.5 - 0.18
-        rb.add_box((0.34, front_len, 0.42), (sx - side * 0.01, front_cy, 0.21), dado_ramp)
-        rb.add_box((0.44, front_len + 0.06, 0.10), (sx, front_cy, 0.44), "wood_dark")
+        front_cy = -hy + front_len * 0.5 - 0.17
+        rb.add_box((0.33, front_len - 0.04, 0.39), (sx - side * 0.01, front_cy, 0.235), dado_ramp)
+        rb.add_box((0.44, front_len + 0.02, 0.10), (sx, front_cy, 0.45), "wood_dark")
 
     # 4. 前缘切面矮唇边 + 中央玄关入口门垫 (-Y 侧)
     fy = -hy - 0.18
     seg_w = (width_x - 2.10) * 0.5
     for side in (-1, 1):
         cx = side * (1.05 + seg_w * 0.5 + 0.18)
-        rb.add_box((seg_w + 0.36, 0.36, 0.36), (cx, fy, 0.18), dado_ramp)
-        rb.add_box((seg_w + 0.42, 0.44, 0.10), (cx, fy, 0.38), "wood_dark")
-    # 玄关外凸小门廊与迎宾织垫
-    rb.add_box((2.30, 0.95, 0.38), (0.0, fy - 0.32, -0.20), "wood_dark")
-    rb.add_box((1.96, 0.82, 0.08), (0.0, fy - 0.26, -0.02), floor_ramp_a)
-    rb.add_box((1.35, 0.68, 0.05), (0.0, -hy + 0.48, 0.025), "fabric_ochre")
-    rb.add_box((1.15, 0.50, 0.06), (0.0, -hy + 0.48, 0.03), "fabric_coral")
+        rb.add_box((seg_w + 0.32, 0.35, 0.34), (cx, fy, 0.195), dado_ramp)
+        rb.add_box((seg_w + 0.40, 0.43, 0.10), (cx, fy, 0.395), "wood_dark")
+    rb.add_box((2.30, 0.95, 0.36), (0.0, fy - 0.32, -0.23), "wood_dark")
+    rb.add_box((1.96, 0.82, 0.07), (0.0, fy - 0.26, -0.025), floor_ramp_a)
+    rb.add_box((1.35, 0.68, 0.04), (0.0, -hy + 0.48, 0.022), "fabric_ochre")
+    rb.add_box((1.15, 0.50, 0.036), (0.0, -hy + 0.48, 0.048), "fabric_coral")
 
     rb.finish_and_export(kit_col)
 
@@ -837,64 +845,62 @@ b.finish_and_export(kit_col)
 b = BlockBuilder("in_hearth_grand")
 # Leave the firebox open between the stone jambs and below the lintel.
 for x in (-0.91, 0.91):
-    b.add_chamfer_box((0.56, 0.92, 1.86), (x, 0.0, 0.93), "stone_field", bevel_w=0.04)
-b.add_box((1.26, 0.92, 0.58), (0.0, 0.0, 1.57), "stone_field")
+    b.add_chamfer_box((0.56, 0.92, 1.72), (x, 0.0, 1.00), "stone_field", bevel_w=0.038)
+b.add_box((1.22, 0.88, 0.54), (0.0, 0.0, 1.56), "stone_field")
 b.add_chamfer_box((2.60, 1.18, 0.16), (0.0, -0.12, 0.08), "stone_slate", bevel_w=0.035)
 for hx_brick in (-0.75, -0.25, 0.25, 0.75):
-    b.add_chamfer_box((0.44, 0.36, 0.04), (hx_brick, -0.46, 0.17), "terracotta_pot", bevel_w=0.01)
-b.add_chamfer_box((1.42, 0.76, 2.76), (0.0, 0.06, 3.18), "stone_warm", bevel_w=0.04)
-# 炉口石砌立柱与拱心石
+    b.add_chamfer_box((0.44, 0.36, 0.045), (hx_brick, -0.46, 0.178), "terracotta_pot", bevel_w=0.01)
+# Chimney shaft & slate crown capped to 3.37m Blender Z -> 4.25m exported -> 4.84m @ 1.14x (fits under all 5.0m+ cutaway walls!)
+b.add_chamfer_box((1.42, 0.74, 1.34), (0.0, 0.07, 2.61), "stone_warm", bevel_w=0.038)
+b.add_chamfer_box((1.54, 0.82, 0.12), (0.0, 0.06, 3.31), "stone_slate", bevel_w=0.03)
 for px in (-0.76, 0.76):
-    b.add_chamfer_box((0.24, 0.22, 1.24), (px, -0.42, 0.72), "stone_warm", bevel_w=0.03)
-b.add_chamfer_box((1.68, 0.24, 0.24), (0.0, -0.43, 1.38), "stone_warm", bevel_w=0.03)
-b.add_chamfer_box((0.28, 0.28, 0.30), (0.0, -0.45, 1.40), "stone_slate", bevel_w=0.03)
+    b.add_chamfer_box((0.24, 0.22, 1.18), (px, -0.42, 0.74), "stone_warm", bevel_w=0.028)
+b.add_chamfer_box((1.68, 0.24, 0.24), (0.0, -0.435, 1.38), "stone_warm", bevel_w=0.028)
+b.add_chamfer_box((0.28, 0.28, 0.30), (0.0, -0.455, 1.40), "stone_slate", bevel_w=0.028)
 for cx_c in (-0.96, 0.96):
-    b.add_chamfer_box((0.18, 0.32, 0.26), (cx_c, -0.42, 1.72), "wood_dark", bevel_w=0.025)
+    b.add_chamfer_box((0.18, 0.32, 0.24), (cx_c, -0.425, 1.72), "wood_dark", bevel_w=0.025)
 b.add_chamfer_box((2.62, 1.07, 0.20), (0.0, -0.085, 1.88), "wood_dark", bevel_w=0.035)
-# 炉膛暗腔、锻铁柴架、圆木柴与双层暖火芯
-b.add_box((1.26, 0.39, 1.12), (0.0, 0.265, 0.72), "iron_dark", step_col=4)
+b.add_box((1.20, 0.36, 1.08), (0.0, 0.26, 0.72), "iron_dark", step_col=4)
 for gx in (-0.42, 0.42):
-    b.add_box((0.07, 0.40, 0.10), (gx, -0.28, 0.23), "iron_dark")
-    b.add_box((0.07, 0.07, 0.24), (gx, -0.49, 0.32), "iron_dark")
-b.add_box((0.94, 0.06, 0.06), (0.0, -0.49, 0.25), "iron_dark")
+    b.add_box((0.066, 0.38, 0.095), (gx, -0.28, 0.23), "iron_dark")
+    b.add_box((0.082, 0.082, 0.24), (gx, -0.495, 0.32), "iron_dark")
+b.add_box((0.92, 0.056, 0.056), (0.0, -0.495, 0.255), "iron_dark")
 b.add_tapered_limb(0.095, 0.085, (-0.46, -0.39, 0.34), (0.46, -0.34, 0.36), "wood_cedar", sides=7)
 b.add_tapered_limb(0.085, 0.075, (-0.38, -0.16, 0.36), (0.40, -0.30, 0.47), "wood_dark", sides=7)
 flame = BlockBuilder("HearthFlame")
-# Darker, bent outer tongues surround a small luminous core.
 for x, bend, height, radius in [(-0.245, -0.065, 0.79, 0.14), (-0.02, 0.075, 1.02, 0.205), (0.225, 0.055, 0.73, 0.14)]:
     waist = (x + bend, -0.29, 0.40 + (height - 0.40) * 0.55)
     flame.add_tapered_limb(radius, radius * 0.65, (x, -0.29, 0.40), waist, "window_night")
     flame.add_tapered_limb(radius * 0.68, 0.01, waist, (x - bend * 0.45, -0.26, height), "window_night")
     flame.add_tapered_limb(radius * 0.64, 0.012, (x, -0.435, 0.43), (x + bend, -0.41, waist[2]),
                            "window_night", mat_idx=1, step_col=1)
-# 壁炉架摆件: 黄铜烛台 + 精致木框油画 + 青瓷小瓶
 b.add_tapered_limb(0.09, 0.05, (-0.92, -0.18, 1.98), (-0.92, -0.18, 2.34), "brass_gold", sides=8)
-b.add_box((0.08, 0.08, 0.16), (-0.92, -0.18, 2.42), "window_night", mat_idx=1, step_col=0)
+b.add_box((0.08, 0.08, 0.16), (-0.92, -0.18, 2.43), "window_night", mat_idx=1, step_col=0)
 b.add_tapered_limb(0.11, 0.07, (0.88, -0.18, 1.98), (0.88, -0.18, 2.28), "fabric_teal", sides=8)
-b.add_chamfer_box((1.10, 0.12, 0.80), (0.0, -0.34, 2.68), "wood_dark", bevel_w=0.025)
-b.add_box((0.90, 0.14, 0.60), (0.0, -0.35, 2.68), "foliage_meadow")
-b.add_box((0.88, 0.145, 0.26), (0.0, -0.355, 2.84), "sky_water")
+b.add_chamfer_box((1.10, 0.10, 0.76), (0.0, -0.33, 2.62), "wood_dark", bevel_w=0.025)
+b.add_box((0.90, 0.05, 0.56), (0.0, -0.375, 2.62), "foliage_meadow")
+b.add_box((0.88, 0.036, 0.24), (0.0, -0.395, 2.77), "sky_water")
 b.finish_and_export(kit_col, inset=flame)
 
 # 30. 客厅流苏镶边编织羊毛大地毯 (4.4m x 3.0m)
 b = BlockBuilder("in_rug_parlor_large")
-b.add_chamfer_box((4.40, 3.00, 0.04), (0.0, 0.0, 0.02), "fabric_cream", bevel_w=0.015)
-b.add_chamfer_box((3.98, 2.58, 0.05), (0.0, 0.0, 0.025), "fabric_coral", bevel_w=0.015)
-b.add_chamfer_box((3.32, 1.94, 0.055), (0.0, 0.0, 0.028), "wall_butter", bevel_w=0.015)
-b.add_chamfer_box((1.92, 0.98, 0.06), (0.0, 0.0, 0.03), "fabric_teal", bevel_w=0.015)
+b.add_chamfer_box((4.40, 3.00, 0.032), (0.0, 0.0, 0.016), "fabric_cream", bevel_w=0.012)
+b.add_chamfer_box((3.98, 2.58, 0.032), (0.0, 0.0, 0.024), "fabric_coral", bevel_w=0.012)
+b.add_chamfer_box((3.32, 1.94, 0.032), (0.0, 0.0, 0.032), "wall_butter", bevel_w=0.012)
+b.add_chamfer_box((1.92, 0.98, 0.032), (0.0, 0.0, 0.040), "fabric_teal", bevel_w=0.012)
 for fy in (-1.32, -0.88, -0.44, 0.0, 0.44, 0.88, 1.32):
-    b.add_box((0.14, 0.12, 0.025), (-2.25, fy, 0.013), "fabric_cream")
-    b.add_box((0.14, 0.12, 0.025), ( 2.25, fy, 0.013), "fabric_cream")
+    b.add_box((0.14, 0.12, 0.020), (-2.25, fy, 0.014), "fabric_cream")
+    b.add_box((0.14, 0.12, 0.020), ( 2.25, fy, 0.014), "fabric_cream")
 b.finish_and_export(kit_col)
 
 # 31. 书房流苏鼠尾草青绿大织毯 (3.8m x 2.6m)
 b = BlockBuilder("in_rug_sage_large")
-b.add_chamfer_box((3.80, 2.60, 0.04), (0.0, 0.0, 0.02), "fabric_cream", bevel_w=0.015)
-b.add_chamfer_box((3.42, 2.22, 0.05), (0.0, 0.0, 0.025), "roof_moss_green", bevel_w=0.015)
-b.add_chamfer_box((2.46, 1.36, 0.06), (0.0, 0.0, 0.03), "fabric_teal", bevel_w=0.015)
+b.add_chamfer_box((3.80, 2.60, 0.032), (0.0, 0.0, 0.016), "fabric_cream", bevel_w=0.012)
+b.add_chamfer_box((3.42, 2.22, 0.032), (0.0, 0.0, 0.025), "roof_moss_green", bevel_w=0.012)
+b.add_chamfer_box((2.46, 1.36, 0.032), (0.0, 0.0, 0.034), "fabric_teal", bevel_w=0.012)
 for fy in (-1.10, -0.55, 0.0, 0.55, 1.10):
-    b.add_box((0.14, 0.12, 0.025), (-1.95, fy, 0.013), "fabric_cream")
-    b.add_box((0.14, 0.12, 0.025), ( 1.95, fy, 0.013), "fabric_cream")
+    b.add_box((0.14, 0.12, 0.020), (-1.95, fy, 0.014), "fabric_cream")
+    b.add_box((0.14, 0.12, 0.020), ( 1.95, fy, 0.014), "fabric_cream")
 b.finish_and_export(kit_col)
 
 # 32. 高精雕滚边圆扶手三人软包大沙发 (车削圆锥木腿 + 3 分体倒角厚坐垫 + 3 分体拉扣靠垫 + 圆柱滚边扶手)
@@ -967,15 +973,16 @@ b.finish_and_export(kit_col)
 b = BlockBuilder("in_stove_castiron")
 b.add_chamfer_box((1.38, 0.92, 0.88), (0.0, 0.0, 0.56), "iron_dark", bevel_w=0.035)
 b.add_chamfer_box((1.46, 1.00, 0.10), (0.0, -0.02, 1.02), "iron_dark", bevel_w=0.03)
-b.add_tapered_limb(0.025, 0.025, (-0.68, -0.56, 0.98), (0.68, -0.56, 0.98), "brass_gold", sides=6) # 前侧黄铜毛巾护杆
+b.add_tapered_limb(0.025, 0.025, (-0.68, -0.56, 0.98), (0.68, -0.56, 0.98), "brass_gold", sides=6)
 for lx in (-0.58, 0.58):
     for ly in (-0.36, 0.36):
         b.add_tapered_limb(0.05, 0.08, (lx, ly, 0.0), (lx, ly, 0.16), "iron_dark", sides=6)
-b.add_chamfer_box((0.56, 0.08, 0.34), (-0.28, -0.46, 0.54), "iron_dark", bevel_w=0.02)
-b.add_box((0.46, 0.10, 0.24), (-0.28, -0.47, 0.54), "window_night", mat_idx=1, step_col=2)
-b.add_chamfer_box((0.46, 0.08, 0.44), ( 0.34, -0.46, 0.54), "iron_dark", bevel_w=0.02)
-b.add_box((0.10, 0.12, 0.06), (0.18, -0.50, 0.56), "brass_gold")
-b.add_tapered_limb(0.13, 0.12, (0.0, 0.26, 1.05), (0.0, 0.26, 3.85), "iron_dark", sides=8)
+b.add_chamfer_box((0.56, 0.07, 0.34), (-0.28, -0.468, 0.54), "iron_dark", bevel_w=0.02)
+b.add_box((0.46, 0.04, 0.24), (-0.28, -0.495, 0.54), "window_night", mat_idx=1, step_col=2)
+b.add_chamfer_box((0.46, 0.07, 0.44), ( 0.34, -0.468, 0.54), "iron_dark", bevel_w=0.02)
+b.add_box((0.10, 0.05, 0.06), (0.18, -0.512, 0.56), "brass_gold")
+b.add_tapered_limb(0.13, 0.12, (0.0, 0.26, 1.05), (0.0, 0.26, 2.94), "iron_dark", sides=8)
+b.add_tapered_limb(0.15, 0.15, (0.0, 0.26, 2.90), (0.0, 0.26, 2.98), "brass_gold", sides=8)
 b.add_tapered_limb(0.18, 0.14, (-0.34, -0.08, 1.07), (-0.34, -0.08, 1.36), "brass_gold", sides=8)
 b.add_tapered_limb(0.21, 0.19, ( 0.34, -0.06, 1.07), ( 0.34, -0.06, 1.16), "iron_dark", sides=8)
 b.finish_and_export(kit_col)
@@ -1022,12 +1029,12 @@ b.finish_and_export(kit_col)
 
 # 40. 高精雕挑檐顶冠双联四层大书架 (每格独立错落排布：不等高立书、斜靠书、横叠书摞与绿植陶罐/木匣点缀)
 b = BlockBuilder("in_bookcase_double")
-b.add_box((2.48, 0.14, 3.25), (0.0, 0.22, 1.625), "wood_dark")
+b.add_box((2.44, 0.12, 3.02), (0.0, 0.22, 1.70), "wood_dark")
 b.add_chamfer_box((2.56, 0.60, 0.24), (0.0, 0.0, 0.12), "wood_dark", bevel_w=0.03)
 b.add_chamfer_box((2.70, 0.68, 0.18), (0.0, -0.04, 3.32), "wood_oak", bevel_w=0.035)
 b.add_chamfer_box((2.58, 0.62, 0.10), (0.0, -0.02, 3.20), "wood_dark", bevel_w=0.02)
 for vx in (-1.18, 0.0, 1.18):
-    b.add_chamfer_box((0.16, 0.58, 3.25), (vx, 0.0, 1.625), "wood_dark", bevel_w=0.02)
+    b.add_chamfer_box((0.16, 0.56, 2.96), (vx, -0.01, 1.70), "wood_dark", bevel_w=0.02)
 for bay_x in (-0.59, 0.59):
     for si, shelf_z in enumerate((0.26, 0.96, 1.66, 2.36)):
         if si > 0:
@@ -1046,16 +1053,17 @@ _SHELF_LAYOUTS = {
 for (bay_x, si), entries in _SHELF_LAYOUTS.items():
     shelf_z = (0.26, 0.96, 1.66, 2.36)[si]
     base_z = shelf_z + 0.05
-    for e in entries:
+    for ei, e in enumerate(entries):
+        y_jit = (ei % 3 - 1) * 0.006
         if e[0] == "u":
             _, bx, bw, bh, brmp, tilt = e
-            b.add_chamfer_box((bw, 0.34, bh), (bay_x + bx, -0.06, base_z + bh * 0.5), brmp, bevel_w=0.012, rot_euler=(0.0, tilt, 0.0))
+            b.add_chamfer_box((bw * 0.96, 0.34 + y_jit, bh), (bay_x + bx, -0.06 + y_jit, base_z + 0.004 + bh * 0.5), brmp, bevel_w=0.012, rot_euler=(0.0, tilt, 0.0))
         elif e[0] == "stack":
             _, bx, stk = e
-            cz = base_z
-            for sw, sth, srmp in stk:
-                b.add_chamfer_box((sw, 0.32, sth), (bay_x + bx, -0.06, cz + sth * 0.5), srmp, bevel_w=0.01)
-                cz += sth
+            cz = base_z + 0.004
+            for si_b, (sw, sth, srmp) in enumerate(stk):
+                b.add_chamfer_box((sw, 0.32 - si_b * 0.006, sth), (bay_x + bx, -0.06, cz + sth * 0.5), srmp, bevel_w=0.01)
+                cz += sth + 0.004
         elif e[0] == "box":
             _, bx, bw, bh, brmp = e
             b.add_chamfer_box((bw, 0.34, bh), (bay_x + bx, -0.06, base_z + bh * 0.5), brmp, bevel_w=0.015)
@@ -1165,12 +1173,12 @@ b.finish_and_export(kit_col)
 
 # 49. 挂墙古典黄铜摆钟 (mount: wall)
 b = BlockBuilder("wall_clock_pendulum")
-b.add_box((0.46, 0.16, 0.92), (0.0, -0.08, 0.0), "wood_dark")
-b.add_box((0.54, 0.19, 0.12), (0.0, -0.105, 0.46), "wood_oak")
-b.add_box((0.32, 0.18, 0.32), (0.0, -0.10, 0.20), "fabric_cream")
-b.add_box((0.06, 0.20, 0.14), (0.0, -0.11, 0.23), "iron_dark")
-b.add_box((0.20, 0.15, 0.34), (0.0, -0.095, -0.20), "iron_dark", step_col=4)
-b.add_box((0.12, 0.16, 0.12), (0.0, -0.11, -0.24), "brass_gold")
+b.add_box((0.46, 0.16, 0.90), (0.0, -0.08, -0.01), "wood_dark")
+b.add_box((0.54, 0.20, 0.12), (0.0, -0.105, 0.48), "wood_oak")
+b.add_box((0.32, 0.05, 0.32), (0.0, -0.17, 0.20), "fabric_cream")
+b.add_box((0.06, 0.04, 0.14), (0.0, -0.195, 0.23), "iron_dark")
+b.add_box((0.20, 0.04, 0.34), (0.0, -0.165, -0.20), "iron_dark", step_col=4)
+b.add_box((0.12, 0.04, 0.12), (0.0, -0.19, -0.24), "brass_gold")
 b.finish_and_export(kit_col)
 
 # 50. 挂墙玄关衣帽围巾木挂架 (mount: wall)
@@ -1186,10 +1194,10 @@ b.finish_and_export(kit_col)
 
 # 51. 挂墙几何编织挂毯旗 (mount: wall)
 b = BlockBuilder("wall_banner_tapestry")
-b.add_box((0.96, 0.11, 0.10), (0.0, -0.065, 0.56), "wood_dark")
-b.add_box((0.78, 0.08, 1.02), (0.0, -0.07, 0.02), "fabric_cream")
-b.add_box((0.58, 0.09, 0.62), (0.0, -0.08, 0.08), "fabric_teal")
-b.add_box((0.30, 0.10, 0.28), (0.0, -0.09, 0.12), "fabric_ochre")
+b.add_box((0.96, 0.11, 0.10), (0.0, -0.055, 0.56), "wood_dark")
+b.add_box((0.78, 0.06, 1.02), (0.0, -0.045, 0.02), "fabric_cream")
+b.add_box((0.58, 0.04, 0.62), (0.0, -0.080, 0.08), "fabric_teal")
+b.add_box((0.30, 0.036, 0.28), (0.0, -0.102, 0.12), "fabric_ochre")
 b.finish_and_export(kit_col)
 
 # 52. 桌面木托盘茶壶双杯组 (mount: surface — 可叠放到任意桌、柜、台面)
@@ -1297,18 +1305,16 @@ b.finish_and_export(kit_col)
 
 # 62. 模块化商业街石板路与路缘石 (mount: ground, is_flat_floor: true, 3.0m x 2.2m 可无缝拼接街道)
 b = BlockBuilder("street_cobble_plaza_3m")
-b.add_box((3.00, 2.16, 0.06), (0.0, 0.0, 0.03), "stone_field")
-# 前后路缘压边条石
+b.add_box((3.00, 2.16, 0.056), (0.0, 0.0, 0.028), "stone_field")
 for cy in (-1.02, 1.02):
     for cx in (-1.12, -0.38, 0.38, 1.12):
-        b.add_box((0.70, 0.22, 0.09), (cx, cy, 0.045), "stone_slate" if int(abs(cx*10)) % 2 == 0 else "stone_warm")
-# 中央错缝石板砖
+        b.add_box((0.70, 0.22, 0.056), (cx, cy, 0.062), "stone_slate" if int(abs(cx*10)) % 2 == 0 else "stone_warm")
 for r_i, ry in enumerate((-0.56, 0.0, 0.56)):
     off_x = 0.22 if r_i % 2 == 1 else -0.18
     for c_i, rx in enumerate((-1.05, -0.35, 0.35, 1.05)):
         px = max(-1.18, min(1.18, rx + off_x * 0.4))
         rmp = "stone_warm" if (r_i + c_i) % 2 == 0 else "stone_field"
-        b.add_box((0.62, 0.46, 0.075), (px, ry, 0.038), rmp)
+        b.add_box((0.62, 0.46, 0.044), (px, ry, 0.054), rmp)
 b.finish_and_export(kit_col)
 
 
@@ -1454,7 +1460,7 @@ for cx in (-0.68, 0.0, 0.68):
 b.add_chamfer_box((1.06, 0.14, 1.36), (0.0, -0.54, 0.04), "wall_cream", bevel_w=0.02)
 b.add_box((0.86, 0.10, 1.12), (0.0, -0.58, 0.06), "window_night", mat_idx=1, step_col=1)
 b.add_box((0.90, 0.14, 0.07), (0.0, -0.58, 0.08), "wood_dark")
-b.add_box((0.07, 0.14, 1.16), (0.0, -0.58, 0.08), "wood_dark")
+b.add_box((0.07, 0.126, 1.16), (0.0, -0.583, 0.08), "wood_dark")
 for sgn in (-1.0, 1.0):
     ang_z = sgn * 0.66
     b.add_chamfer_box((0.68, 0.14, 1.36), (sgn * 0.76, -0.32, 0.04), "wall_cream", bevel_w=0.02, rot_euler=(0.0, 0.0, ang_z))
@@ -1477,28 +1483,28 @@ b.finish_and_export(kit_col)
 
 # 76. 圆拱玫瑰花格窗 (mount: wall — 十二瓣石砌拱圈 + 暖光彩绘玻璃 + 八辐黄铜车轮窗棂)
 b = BlockBuilder("window_round_rose")
-b.add_tapered_limb(0.74, 0.74, (0.0, 0.02, 0.0), (0.0, -0.09, 0.0), "wood_dark", sides=12)
+b.add_tapered_limb(0.74, 0.74, (0.0, 0.0, 0.0), (0.0, -0.088, 0.0), "wood_dark", sides=12)
 for i in range(12):
     ang = i * (math.pi * 2.0 / 12.0)
     rmp = "stone_warm" if i % 3 == 0 else "stone_field"
     sz_k = 0.25 if i % 3 == 0 else 0.20
-    b.add_chamfer_box((sz_k, 0.22, sz_k), (math.cos(ang) * 0.69, -0.11, math.sin(ang) * 0.69), rmp, bevel_w=0.025, rot_euler=(0.0, -ang, 0.0))
-b.add_tapered_limb(0.58, 0.58, (0.0, -0.09, 0.0), (0.0, -0.165, 0.0), "window_night", sides=12, mat_idx=1, step_col=1)
+    b.add_chamfer_box((sz_k, 0.21, sz_k), (math.cos(ang) * 0.69, -0.112, math.sin(ang) * 0.69), rmp, bevel_w=0.025, rot_euler=(0.0, -ang, 0.0))
+b.add_tapered_limb(0.58, 0.58, (0.0, -0.092, 0.0), (0.0, -0.152, 0.0), "window_night", sides=12, mat_idx=1, step_col=1)
 for i in range(4):
     ang = i * (math.pi / 4.0)
-    b.add_box((1.14, 0.06, 0.065), (0.0, -0.18, 0.0), "wood_dark", rot_euler=(0.0, ang, 0.0))
-b.add_tapered_limb(0.16, 0.16, (0.0, -0.15, 0.0), (0.0, -0.22, 0.0), "brass_gold", sides=10)
+    b.add_box((1.14, 0.036 + i * 0.005, 0.065), (0.0, -0.174 - i * 0.003, 0.0), "wood_dark", rot_euler=(0.0, ang, 0.0))
+b.add_tapered_limb(0.16, 0.16, (0.0, -0.148, 0.0), (0.0, -0.226, 0.0), "brass_gold", sides=10)
 b.finish_and_export(kit_col)
 
 # 77. 屋顶阁楼老虎窗 (mount: surface — 可直接吸附放置在斜屋顶/折线谷仓顶上)
 b = BlockBuilder("roof_dormer_gable")
-b.add_chamfer_box((1.42, 1.38, 1.18), (0.0, 0.06, 0.52), "wall_cream", bevel_w=0.03)
+b.add_chamfer_box((1.42, 1.38, 1.14), (0.0, 0.06, 0.57), "wall_cream", bevel_w=0.03)
 for sx in (-0.70, 0.70):
-    b.add_box((0.12, 1.42, 1.20), (sx, 0.05, 0.52), "wood_dark")
+    b.add_box((0.12, 1.42, 1.11), (sx, 0.05, 0.56), "wood_dark")
 b.add_chamfer_box((1.06, 0.16, 0.96), (0.0, -0.64, 0.58), "wood_dark", bevel_w=0.025)
-b.add_box((0.82, 0.10, 0.74), (0.0, -0.68, 0.58), "window_night", mat_idx=1, step_col=1)
-b.add_box((0.86, 0.14, 0.06), (0.0, -0.70, 0.58), "wood_oak")
-b.add_box((0.06, 0.14, 0.78), (0.0, -0.70, 0.58), "wood_oak")
+b.add_box((0.82, 0.08, 0.74), (0.0, -0.69, 0.58), "window_night", mat_idx=1, step_col=1)
+b.add_box((0.86, 0.06, 0.06), (0.0, -0.72, 0.58), "wood_oak")
+b.add_box((0.06, 0.05, 0.78), (0.0, -0.732, 0.58), "wood_oak")
 b.add_chamfer_box((1.22, 0.24, 0.12), (0.0, -0.72, 0.08), "stone_warm", bevel_w=0.02)
 b.add_prism_gable(1.56, 1.54, 0.54, 1.10, "wall_cream")
 dor_ang = 0.58
@@ -1539,27 +1545,23 @@ b.finish_and_export(kit_col)
 
 # 80. 双开拱楣玻璃法式店铺正门 (mount: ground — 二头身挑高 3.18m + 半圆扇形气窗 + 黄铜长拉手 + 双阶迎宾石)
 b = BlockBuilder("door_double_glass_french")
-b.add_chamfer_box((2.52, 0.30, 3.04), (0.0, -0.08, 1.52), "stone_warm", bevel_w=0.04)
-b.add_chamfer_box((2.76, 0.44, 0.22), (0.0, -0.16, 3.08), "stone_warm", bevel_w=0.035)
-b.add_chamfer_box((2.18, 0.24, 2.84), (0.0, -0.10, 1.44), "wall_cream", bevel_w=0.03)
-# 顶部气窗与门扇玻璃均比石质底板前凸 2 cm，窗棂再向前 2 cm。
-b.add_box((1.92, 0.14, 0.48), (0.0, -0.18, 2.52), "window_night", mat_idx=1, step_col=1)
-for ang_d in (-0.55, 0.0, 0.55):
-    b.add_box((0.06, 0.18, 0.50), (math.sin(ang_d) * 0.42, -0.18, 2.52), "wall_cream", rot_euler=(0.0, ang_d, 0.0))
-b.add_chamfer_box((2.06, 0.22, 0.12), (0.0, -0.15, 2.24), "wall_cream", bevel_w=0.02)
-# 左右双开法式玻璃格门
+b.add_chamfer_box((2.46, 0.28, 2.74), (0.0, -0.14, 1.47), "stone_warm", bevel_w=0.038)
+b.add_chamfer_box((2.68, 0.42, 0.20), (0.0, -0.21, 2.86), "stone_warm", bevel_w=0.035)
+b.add_chamfer_box((2.14, 0.22, 2.54), (0.0, -0.16, 1.41), "wall_cream", bevel_w=0.03)
+b.add_box((1.88, 0.08, 0.42), (0.0, -0.25, 2.38), "window_night", mat_idx=1, step_col=1)
+for idx_a, ang_d in enumerate((-0.55, 0.0, 0.55)):
+    b.add_box((0.06, 0.06 + idx_a * 0.004, 0.44), (math.sin(ang_d) * 0.42, -0.275, 2.38), "wall_cream", rot_euler=(0.0, ang_d, 0.0))
+b.add_chamfer_box((2.04, 0.20, 0.11), (0.0, -0.21, 2.12), "wall_cream", bevel_w=0.02)
 for sgn in (-1.0, 1.0):
     dx = sgn * 0.50
-    b.add_chamfer_box((0.96, 0.18, 2.18), (dx, -0.13, 1.11), "wall_cream", bevel_w=0.025)
-    b.add_chamfer_box((0.76, 0.21, 0.52), (dx, -0.14, 0.34), "wall_lavender", bevel_w=0.02)
-    b.add_box((0.74, 0.12, 1.38), (dx, -0.19, 1.40), "window_night", mat_idx=1, step_col=1)
-    for gz in (1.06, 1.52):
-        b.add_box((0.78, 0.16, 0.055), (dx, -0.19, gz), "wall_cream")
-    b.add_box((0.055, 0.16, 1.40), (dx, -0.19, 1.40), "wall_cream")
-    # 黄铜立式推拉长把手
-    b.add_chamfer_box((0.07, 0.14, 0.46), (sgn * 0.12, -0.22, 1.08), "brass_gold", bevel_w=0.015)
-b.add_chamfer_box((2.64, 0.76, 0.24), (0.0, -0.40, -0.12), "stone_warm", bevel_w=0.045)
-b.add_chamfer_box((2.96, 1.14, 0.22), (0.0, -0.58, -0.34), "stone_field", bevel_w=0.045)
+    b.add_chamfer_box((0.95, 0.16, 1.98), (dx, -0.19, 1.09), "wall_cream", bevel_w=0.025)
+    b.add_chamfer_box((0.76, 0.18, 0.48), (dx, -0.205, 0.36), "wall_lavender", bevel_w=0.02)
+    b.add_box((0.74, 0.06, 1.24), (dx, -0.255, 1.34), "window_night", mat_idx=1, step_col=1)
+    for gz in (1.02, 1.46):
+        b.add_box((0.78, 0.055, 0.055), (dx, -0.276, gz), "wall_cream")
+    b.add_box((0.055, 0.045, 1.26), (dx, -0.285, 1.34), "wall_cream")
+    b.add_chamfer_box((0.07, 0.09, 0.44), (sgn * 0.12, -0.295, 1.04), "brass_gold", bevel_w=0.015)
+b.add_chamfer_box((2.58, 0.48, 0.11), (0.0, -0.24, 0.055), "stone_warm", bevel_w=0.03)
 b.finish_and_export(kit_col)
 
 # 81. 紫藤木构廊架拱门 3.3m (mount: ground — 净高 3.06m 适配二头身角色穿行 + 雕花梁头 + 垂坠紫藤花串)
@@ -1593,7 +1595,7 @@ for sx in (-0.86, 0.86):
     b.add_chamfer_box((0.18, 0.18, 1.88), (sx, 0.0, 1.82), "wood_dark", bevel_w=0.025)
 b.add_tapered_limb(0.14, 0.14, (-0.80, 0.0, 1.98), (0.80, 0.0, 1.98), "wood_oak", sides=8)
 b.add_box((0.08, 0.08, 0.36), (0.98, 0.0, 1.84), "iron_dark")
-b.add_box((0.20, 0.08, 0.08), (1.06, 0.0, 1.68), "iron_dark")
+b.add_box((0.20, 0.066, 0.08), (1.06, 0.0, 1.68), "iron_dark")
 b.add_tapered_limb(0.03, 0.03, (0.0, -0.14, 1.38), (0.0, -0.14, 1.98), "roof_honey_thatch", sides=5)
 b.add_tapered_limb(0.18, 0.22, (0.0, -0.14, 1.06), (0.0, -0.14, 1.38), "wood_cedar", sides=8)
 b.add_box((0.38, 0.05, 0.05), (0.0, -0.14, 1.38), "iron_dark")
@@ -1739,7 +1741,7 @@ b.finish_and_export(kit_col)
 b = BlockBuilder("in_folding_screen_3panel")
 panel_specs = [(-0.88, -0.10, 0.26), (0.0, 0.04, -0.22), (0.88, -0.08, 0.24)]
 for px, py, rot_z in panel_specs:
-    b.add_chamfer_box((0.94, 0.10, 2.92), (px, py, 1.48), "wood_dark", bevel_w=0.02, rot_euler=(0.0, 0.0, rot_z))
+    b.add_chamfer_box((0.94, 0.10, 2.92), (px, py, 1.46), "wood_dark", bevel_w=0.02, rot_euler=(0.0, 0.0, rot_z))
     b.add_box((0.78, 0.115, 2.18), (px, py, 1.42), "fabric_cream", rot_euler=(0.0, 0.0, rot_z))
     # 丝绸屏芯远山与紫藤纹样
     b.add_box((0.76, 0.122, 0.56), (px, py, 0.62), "foliage_meadow", rot_euler=(0.0, 0.0, rot_z))
@@ -1770,7 +1772,7 @@ b.finish_and_export(kit_col)
 
 # 92. 发光玻璃烘焙甜品展台 (mount: ground, is_surface_host: True — 双层玻璃橱窗内置草莓塔/可颂/马卡龙 + 黄铜收银机)
 b = BlockBuilder("in_bakery_display_case")
-b.add_chamfer_box((3.12, 1.22, 0.72), (0.0, 0.0, 0.36), "wall_lavender", bevel_w=0.03)
+b.add_chamfer_box((3.12, 1.22, 0.62), (0.0, 0.0, 0.41), "wall_lavender", bevel_w=0.03)
 b.add_chamfer_box((3.18, 1.28, 0.12), (0.0, 0.0, 0.06), "wood_dark", bevel_w=0.02)
 for px in (-1.02, 0.0, 1.02):
     b.add_chamfer_box((0.84, 0.08, 0.44), (px, -0.60, 0.40), "wall_cream", bevel_w=0.02)
@@ -1783,12 +1785,12 @@ for tx, rmp_base, rmp_top in ((-1.12, "roof_honey_thatch", "roof_berry_red"), (-
     b.add_chamfer_box((0.24, 0.18, 0.12), (tx, -0.04, 1.14), rmp_top, bevel_w=0.03)
     b.add_foliage_puff((0.06, 0.06, 0.05), (tx, -0.04, 1.22), "fabric_cream", mat_idx=0, subdiv=1, wobble=0.0)
 # 开放式挑檐玻璃黄铜展罩框架 (不遮挡内部双层草莓塔/可颂/马卡龙!) + 暖光灯带 + 右侧复古收银台
-for gx in (-1.48, -0.36, 0.72):
-    b.add_box((0.055, 0.055, 0.68), (gx, -0.54, 1.12), "brass_gold")
-    b.add_box((0.055, 0.055, 0.68), (gx,  0.50, 1.12), "brass_gold")
-b.add_box((2.24, 0.06, 0.06), (-0.38, -0.54, 1.44), "brass_gold")
-b.add_box((2.20, 0.10, 0.05), (-0.38, -0.38, 1.42), "window_night", mat_idx=1, step_col=0)
-b.add_box((2.24, 0.34, 0.045), (-0.38, -0.38, 1.46), "window_day", mat_idx=1, step_col=0, rot_euler=(0.18, 0.0, 0.0))
+for gx in (-1.46, -0.38, 0.65):
+    b.add_box((0.055, 0.055, 0.64), (gx, -0.54, 1.10), "brass_gold")
+    b.add_box((0.055, 0.055, 0.64), (gx,  0.50, 1.10), "brass_gold")
+b.add_box((2.24, 0.068, 0.06), (-0.38, -0.54, 1.44), "brass_gold")
+b.add_box((2.14, 0.10, 0.05), (-0.38, -0.38, 1.41), "window_night", mat_idx=1, step_col=0)
+b.add_box((2.20, 0.34, 0.045), (-0.38, -0.38, 1.46), "window_day", mat_idx=1, step_col=0, rot_euler=(0.18, 0.0, 0.0))
 b.add_chamfer_box((3.16, 0.72, 0.08), (0.0, 0.20, 1.45), "wood_oak", bevel_w=0.02)
 b.add_chamfer_box((0.86, 1.22, 0.68), (1.12, 0.0, 1.10), "wall_cream", bevel_w=0.025)
 b.add_chamfer_box((0.48, 0.44, 0.34), (1.12, -0.06, 1.60), "brass_gold", bevel_w=0.03)
@@ -1797,7 +1799,7 @@ b.finish_and_export(kit_col)
 
 # 93. 大理石面厨房中岛吧台 (mount: ground, is_surface_host: True — 台面高 1.32m + 前挑吧台檐 + 侧面铜锅开放格)
 b = BlockBuilder("in_kitchen_island_bar")
-b.add_chamfer_box((3.04, 1.12, 1.22), (0.0, 0.14, 0.61), "wall_sage", bevel_w=0.03)
+b.add_chamfer_box((3.04, 1.12, 1.12), (0.0, 0.14, 0.66), "wall_sage", bevel_w=0.03)
 b.add_chamfer_box((3.10, 1.18, 0.12), (0.0, 0.14, 0.06), "wood_dark", bevel_w=0.02)
 b.add_chamfer_box((3.36, 1.48, 0.12), (0.0, 0.0, 1.27), "wall_cream", bevel_w=0.03)
 for px in (-0.96, 0.0, 0.96):
@@ -1826,24 +1828,23 @@ for dx in (-0.76, 0.0, 0.76):
     b.add_chamfer_box((0.68, 0.08, 0.26), (dx, -0.50, 1.12), "wood_cedar", bevel_w=0.02)
     b.add_chamfer_box((0.68, 0.08, 0.72), (dx, -0.50, 0.52), "wall_sage", bevel_w=0.02)
 # 中腰背板与茶壶罐摆件
-b.add_box((2.36, 0.12, 0.68), (0.0, 0.38, 1.72), "wood_oak")
+b.add_box((2.24, 0.12, 0.65), (0.0, 0.38, 1.725), "wood_oak")
 for sx in (-1.14, 1.14):
     b.add_chamfer_box((0.14, 0.82, 0.68), (sx, 0.04, 1.72), "wall_cream", bevel_w=0.02)
 b.add_tapered_limb(0.16, 0.12, (-0.54, 0.02, 1.41), (-0.54, 0.02, 1.72), "fabric_teal", sides=8)
 b.add_tapered_limb(0.14, 0.14, ( 0.48, 0.04, 1.41), ( 0.48, 0.04, 1.74), "brass_gold", sides=8)
-# 上层通透法式格棂彩瓷展示高柜 (深木内衬背板 + 镂空奶油木窗棂，7 只彩瓷圆盘一目了然!)
-b.add_chamfer_box((2.36, 0.16, 2.00), (0.0, 0.39, 3.06), "wood_cedar", bevel_w=0.025)
+b.add_chamfer_box((2.24, 0.16, 1.96), (0.0, 0.39, 3.06), "wood_cedar", bevel_w=0.025)
 for sx in (-1.14, 1.14):
     b.add_chamfer_box((0.14, 0.76, 2.02), (sx, 0.10, 3.06), "wall_cream", bevel_w=0.025)
-b.add_box((2.28, 0.68, 0.08), (0.0, 0.10, 2.98), "wood_oak")
+b.add_box((2.14, 0.66, 0.08), (0.0, 0.09, 2.98), "wood_oak")
 b.add_chamfer_box((2.58, 0.88, 0.18), (0.0, 0.08, 4.14), "wood_oak", bevel_w=0.03)
 for px, pz, prmp in ((-0.76, 2.48, "fabric_coral"), (-0.25, 2.48, "wall_sky"), (0.25, 2.48, "fabric_cream"), (0.76, 2.48, "roof_lavender"), (-0.68, 3.44, "fabric_cream"), (0.0, 3.44, "fabric_teal"), (0.68, 3.44, "fabric_ochre")):
     b.add_tapered_limb(0.24, 0.24, (px, 0.02, pz), (px, -0.10, pz), prmp, sides=10)
     b.add_tapered_limb(0.13, 0.13, (px, -0.08, pz), (px, -0.13, pz), "fabric_cream" if prmp != "fabric_cream" else "brass_gold", sides=8)
 for fx in (-1.12, 0.0, 1.12):
-    b.add_box((0.10, 0.08, 1.96), (fx, -0.26, 3.06), "wall_cream")
+    b.add_box((0.10, 0.082, 1.96), (fx, -0.26, 3.06), "wall_cream")
 for fz in (2.12, 2.98, 4.00):
-    b.add_box((2.32, 0.08, 0.09), (0.0, -0.26, fz), "wall_cream")
+    b.add_box((2.32, 0.068, 0.09), (0.0, -0.262, fz), "wall_cream")
 b.finish_and_export(kit_col)
 
 # 96. 木制三脚画架与麦谷风景油画 (mount: ground — 斜倚榉木画架 + 调色盘画笔筒 + 立体画布)

@@ -144,7 +144,7 @@ const PRESETS := [
 	{"name": "原版麦麦", "settings": {"bangs": 0, "sides": 0, "rear": 0, "locks": 0, "hat": 1, "pin": 0, "top": 0, "bottom": 0, "shoes": 0, "back": 0, "ratio": 0}, "dye": "f9a263"},
 	{"name": "星夜猫娘", "settings": {"bangs": 8, "sides": 7, "rear": 7, "locks": 7, "hat": 8, "pin": 0, "top": 11, "bottom": 7, "shoes": 6, "back": 1, "ratio": 3}, "dye": "8884f0"},
 	{"name": "暖阳学者", "settings": {"bangs": 9, "sides": 6, "rear": 6, "locks": 0, "hat": 9, "pin": 0, "top": 12, "bottom": 8, "shoes": 7, "back": 0, "ratio": 4}, "dye": "d9653b"},
-	{"name": "白龙圣女", "settings": {"bangs": 10, "sides": 7, "rear": 8, "locks": 0, "hat": 10, "pin": 0, "top": 13, "bottom": 9, "shoes": 8, "back": 3, "ratio": 5}, "dye": "eceff8"},
+	{"name": "白龙圣女", "settings": {"bangs": 10, "sides": 7, "rear": 8, "locks": 0, "hat": 10, "pin": 0, "top": 13, "bottom": 9, "shoes": 8, "back": 3, "ratio": 5}, "dye": "dce2f2"},
 	{"name": "星兰广袖", "settings": {"bangs": 7, "sides": 9, "rear": 9, "locks": 3, "hat": 11, "pin": 0, "top": 14, "bottom": 10, "shoes": 3, "back": 5, "ratio": 4}, "dye": "8492e8"},
 	{"name": "夜狼学徒", "settings": {"bangs": 7, "sides": 8, "rear": 10, "locks": 0, "hat": 12, "pin": 0, "top": 15, "bottom": 11, "shoes": 7, "back": 4, "ratio": 3}, "dye": "33364a"},
 	{"name": "蓝鲸女仆", "settings": {"bangs": 13, "sides": 10, "rear": 11, "locks": 12, "hat": 17, "pin": 0, "top": 18, "bottom": 12, "shoes": 9, "back": 8, "ratio": 3}, "dye": "4a76c6"},
@@ -171,7 +171,7 @@ const HATS := [
 	{"帽身": "3E3959", "帽檐": "34304C", "帽带": "C89E54", "眼罩": "494369"},
 	{"猫耳": "7478E0", "内耳": "F5C6DE", "饰件": "8CE0FF", "角饰": "E2B86B"},
 	{"饰件": "E0743A", "眼罩": "3B3236", "角饰": "F4EAD8"},
-	{"角饰": "EDF0F8", "饰件": "DCE1EE", "眼罩": "C8CFE2"},
+	{"角饰": "DCE2F0", "饰件": "C8D0E4", "眼罩": "B2BCD6"},
 	{"帽带": "4B4E82", "饰件": "F2EFEA", "角饰": "A9B2EA", "眼罩": "E4E6F7"},
 	{"猫耳": "2F3344", "内耳": "D9DEE8", "眼罩": "2D3040", "帽带": "F4F5F8", "饰件": "C5CEDB", "角饰": "4A72A8"},
 	{"角饰": "4C4766", "饰件": "F6D66E", "眼罩": "FFF2A8"},
@@ -1319,21 +1319,21 @@ static func _paint_top_style(img: Image, style: int, regions: Dictionary) -> voi
 			img.set_pixel(tf4.position.x + 6, tf4.position.y + 2, sh_gold)
 			img.set_pixel(tf4.position.x + 4, tf4.end.y - 2, sh_gold)
 			img.set_pixel(tf4.position.x + 7, tf4.end.y - 2, sh_gold)
-		13: # 仙女垂袖裙（白龙圣女：霜银缎面礼服 + 冰蓝竖向束腰系带 + 淡金龙纹胸饰，告别纯白平涂）
-			var dr_base := Color("edf0fa")
-			var dr_ice := Color("bac6e4")
-			var dr_deep := Color("8898c8")
-			var dr_gold := Color("e0cc8e")
+		13: # 仙女垂袖裙（白龙圣女：霜银缎面礼服 + 冰蓝竖向束腰系带 + 淡金龙纹胸饰，保留阳光下清晰赛璐珞阶梯）
+			var dr_base := Color("dde3f2")
+			var dr_ice := Color("aebce0")
+			var dr_deep := Color("7f90c2")
+			var dr_gold := Color("dec884")
 			for p: String in regions:
-				_fill_part(img, "top", p, "edf0fa")
+				_fill_part(img, "top", p, "dde3f2")
 			if regions.has("领饰"):
-				_fill_part(img, "top", "领饰", "bac6e4")
+				_fill_part(img, "top", "领饰", "aebce0")
 				for s in 4:
 					var l13 := rect("top", "领饰", s)
 					img.fill_rect(Rect2i(l13.position.x, l13.end.y - 1, l13.size.x, 1), dr_gold)
 			for p: String in ["右袖", "左袖", "右袖口", "左袖口"]:
 				if regions.has(p):
-					_fill_part(img, "top", p, "e4e9f7")
+					_fill_part(img, "top", p, "d3dbf0")
 					for s in 4:
 						var s13 := rect("top", p, s)
 						img.fill_rect(Rect2i(s13.position.x, s13.end.y - 1, s13.size.x, 1), dr_deep)
@@ -1936,14 +1936,14 @@ static func _paint_bottom_style(img: Image, style: int, regions: Dictionary) -> 
 					img.fill_rect(Rect2i(w8.position.x, w8.end.y - 1, w8.size.x, 1), sc_gold)
 				var w8f := rect("bottom", "腰饰", 0)
 				img.fill_rect(Rect2i(w8f.position.x + 2, w8f.position.y + 1, 2, 2), sc_gold)
-		9: # 高开叉长裙（白龙圣女：霜银冰蓝褶皱礼裙 + 冰紫金线龙纹外摆 + 霜蓝垂坠腰带，彻底告别纯白无层次）
-			var dg_in := Color("eaedf8")
-			var dg_pl := Color("b4c0df")
-			var dg_ice := Color("889acc")
-			var dg_out := Color("d0d8f0")
-			var dg_out_dk := Color("9aaad8")
-			var dg_gold := Color("e2cd8e")
-			_fill_part(img, "bottom", "下摆", "eaedf8")
+		9: # 高开叉长裙（白龙圣女：霜银冰蓝褶皱礼裙 + 冰紫金线龙纹外摆 + 霜蓝垂坠腰带，保留清晰赛璐珞阶梯）
+			var dg_in := Color("dae0f0")
+			var dg_pl := Color("a8b6da")
+			var dg_ice := Color("7f92c6")
+			var dg_out := Color("c4cef0")
+			var dg_out_dk := Color("92a3d2")
+			var dg_gold := Color("dec884")
+			_fill_part(img, "bottom", "下摆", "dae0f0")
 			for s in 4:
 				var br9 := rect("bottom", "下摆", s)
 				img.fill_rect(br9, dg_in if s <= 1 else dg_pl)

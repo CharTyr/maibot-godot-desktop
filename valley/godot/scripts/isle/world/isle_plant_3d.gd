@@ -970,10 +970,10 @@ static func build_harvested_crop(root: Node3D, item_id: String, catalog: ValleyC
 
 static func build_turnip(root: Node3D, spoiled: bool, catalog: ValleyCatalog = null) -> void:
 	var mi := _get_or_build("turnip|%d" % (1 if spoiled else 0), catalog, func(sctx: Sculpt.SculptCtx) -> void:
-		var body_r := "wood_drift" if spoiled else "fabric_cream"
-		var top_r := "wood_dark" if spoiled else "wall_lavender"
+		var body_r := "wood_drift" if spoiled else "wall_cream"
+		var top_r := "wood_dark" if spoiled else "roof_lavender"
 		var leaf_r := "wood_dark" if spoiled else "foliage_meadow"
-		add_lathe(sctx, Vector3(0.0, 0.02, 0.0), [
+		add_lathe(sctx, Vector3.ZERO, [
 			Vector2(0.015, 0.0), Vector2(0.095, 0.055), Vector2(0.24, 0.17), Vector2(0.26, 0.28), Vector2(0.19, 0.38), Vector2(0.05, 0.43), Vector2(0.002, 0.44)
 		], body_r, 12, Vector3.ZERO, 0, 0.0, "palette", true, true, top_r, 3)
 		for li in range(4):
@@ -991,14 +991,14 @@ static func build_fruit(root: Node3D, item_id: String, catalog: ValleyCatalog = 
 	var mi := _get_or_build("fruit|%s|%s" % [item_id, slot], catalog, func(sctx: Sculpt.SculptCtx) -> void:
 		match item_id:
 			"fruit_apple":
-				add_lathe(sctx, Vector3(0.0, 0.02, 0.0), [
-					Vector2(0.002, 0.04), Vector2(0.16, 0.02), Vector2(0.255, 0.17), Vector2(0.265, 0.32), Vector2(0.20, 0.45), Vector2(0.06, 0.46), Vector2(0.002, 0.41)
+				add_lathe(sctx, Vector3.ZERO, [
+					Vector2(0.002, 0.02), Vector2(0.16, 0.0), Vector2(0.255, 0.15), Vector2(0.265, 0.30), Vector2(0.20, 0.43), Vector2(0.06, 0.44), Vector2(0.002, 0.39)
 				], "roof_berry_red", 12, Vector3.ZERO, 5, 0.04, slot)
-				Sculpt.add_tube_path(sctx, [Vector3(0.0, 0.42, 0.0), Vector3(0.02, 0.54, 0.01), Vector3(0.05, 0.60, 0.02)], [0.024, 0.020, 0.018], "wood_dark", 6, 1, false, true, Vector2.ONE, slot)
-				add_curved_leaf(sctx, Vector3(0.02, 0.51, 0.01), 0.22, 0.115, 0.045, -0.02, Vector3(-16.0, 78.0, 0.0), "foliage_meadow", slot, 4)
+				Sculpt.add_tube_path(sctx, [Vector3(0.0, 0.40, 0.0), Vector3(0.02, 0.52, 0.01), Vector3(0.05, 0.58, 0.02)], [0.024, 0.020, 0.018], "wood_dark", 6, 1, false, true, Vector2.ONE, slot)
+				add_curved_leaf(sctx, Vector3(0.02, 0.49, 0.01), 0.22, 0.115, 0.045, -0.02, Vector3(-16.0, 78.0, 0.0), "foliage_meadow", slot, 4)
 			"fruit_pear":
-				add_lathe(sctx, Vector3(0.0, 0.02, 0.0), [
-					Vector2(0.002, 0.02), Vector2(0.16, 0.03), Vector2(0.245, 0.16), Vector2(0.215, 0.29), Vector2(0.145, 0.40), Vector2(0.11, 0.50), Vector2(0.035, 0.56), Vector2(0.002, 0.565)
+				add_lathe(sctx, Vector3.ZERO, [
+					Vector2(0.002, 0.0), Vector2(0.16, 0.015), Vector2(0.245, 0.145), Vector2(0.215, 0.275), Vector2(0.145, 0.385), Vector2(0.11, 0.485), Vector2(0.035, 0.545), Vector2(0.002, 0.55)
 				], "foliage_meadow", 12, Vector3.ZERO, 0, 0.0, slot)
 				Sculpt.add_tube_path(sctx, [Vector3(0.0, 0.55, 0.0), Vector3(0.03, 0.66, 0.0)], [0.022, 0.016], "wood_dark", 6, 1, false, true, Vector2.ONE, slot)
 				add_curved_leaf(sctx, Vector3(0.01, 0.59, 0.0), 0.20, 0.105, 0.042, -0.02, Vector3(-12.0, 88.0, 0.0), "foliage_pine", slot, 4)
@@ -1015,14 +1015,14 @@ static func build_fruit(root: Node3D, item_id: String, catalog: ValleyCatalog = 
 				Sculpt.add_tube_path(sctx, [Vector3( 0.14, 0.26, -0.04), Vector3( 0.08, 0.43, -0.02), Vector3(0.0, 0.56, 0.0)], [0.018, 0.015, 0.016], "foliage_pine", 6, 2, false, true, Vector2.ONE, slot)
 				add_curved_leaf(sctx, Vector3(0.0, 0.54, 0.0), 0.22, 0.105, 0.042, -0.02, Vector3(-12.0, 82.0, 0.0), "foliage_meadow", slot, 4)
 			"fruit_orange":
-				add_lathe(sctx, Vector3(0.0, 0.02, 0.0), [
-					Vector2(0.002, 0.02), Vector2(0.17, 0.05), Vector2(0.26, 0.22), Vector2(0.24, 0.39), Vector2(0.14, 0.47), Vector2(0.002, 0.49)
+				add_lathe(sctx, Vector3.ZERO, [
+					Vector2(0.002, 0.0), Vector2(0.17, 0.035), Vector2(0.26, 0.20), Vector2(0.24, 0.37), Vector2(0.14, 0.45), Vector2(0.002, 0.47)
 				], "roof_terracotta", 12, Vector3.ZERO, 0, 0.0, slot)
-				Sculpt.add_dome(sctx, Vector3(0.0, 0.49, 0.0), Vector3(0.068, 0.026, 0.068), "foliage_pine", Vector3.ZERO, 4, 8, true, slot)
-				add_curved_leaf(sctx, Vector3(0.0, 0.50, 0.0), 0.23, 0.11, 0.044, -0.02, Vector3(-16.0, 72.0, 0.0), "foliage_meadow", slot, 4)
+				Sculpt.add_dome(sctx, Vector3(0.0, 0.47, 0.0), Vector3(0.068, 0.026, 0.068), "foliage_pine", Vector3.ZERO, 4, 8, true, slot)
+				add_curved_leaf(sctx, Vector3(0.0, 0.48, 0.0), 0.23, 0.11, 0.044, -0.02, Vector3(-16.0, 72.0, 0.0), "foliage_meadow", slot, 4)
 			_: # fruit_coconut
-				add_lathe(sctx, Vector3(0.0, 0.02, 0.0), [
-					Vector2(0.002, 0.01), Vector2(0.18, 0.06), Vector2(0.27, 0.25), Vector2(0.24, 0.44), Vector2(0.12, 0.54), Vector2(0.002, 0.57)
+				add_lathe(sctx, Vector3.ZERO, [
+					Vector2(0.002, 0.0), Vector2(0.18, 0.045), Vector2(0.27, 0.235), Vector2(0.24, 0.425), Vector2(0.12, 0.525), Vector2(0.002, 0.555)
 				], "wood_dark", 12, Vector3.ZERO, 3, 0.05, slot)
 				for ep_v in [Vector3(0.075, 0.36, 0.22), Vector3(-0.075, 0.36, 0.22), Vector3(0.0, 0.25, 0.245)]:
 					Sculpt.add_ellipsoid(sctx, ep_v as Vector3, Vector3(0.044, 0.044, 0.028), "outline", Vector3.ZERO, 4, 6, 1.0, slot)
@@ -1165,20 +1165,20 @@ static func build_weed(root: Node3D, catalog: ValleyCatalog = null) -> void:
 
 
 static func build_branch(root: Node3D, catalog: ValleyCatalog = null) -> void:
-	## Sculpted forked wooden tree branch with organic curved twig & tiny leaf bud!
+	## Sculpted forked wooden tree branch resting grounded on y == 0.0 with curved twig & tiny leaf bud!
 	var mi := _get_or_build("branch_item", catalog, func(sctx: Sculpt.SculptCtx) -> void:
 		Sculpt.add_tube_path(sctx, [
-			Vector3(-0.38, 0.09, -0.08),
-			Vector3(-0.08, 0.15, 0.02),
-			Vector3(0.22, 0.18, 0.06),
-			Vector3(0.42, 0.24, 0.12),
-		], [0.055, 0.048, 0.038, 0.022], "wood_cedar", 7, 2, true, true)
+			Vector3(-0.38, 0.052, -0.08),
+			Vector3(-0.08, 0.078, 0.02),
+			Vector3(0.22, 0.095, 0.06),
+			Vector3(0.42, 0.145, 0.12),
+		], [0.052, 0.046, 0.038, 0.022], "wood_cedar", 7, 2, true, true)
 		Sculpt.add_tube_path(sctx, [
-			Vector3(0.02, 0.16, 0.03),
-			Vector3(0.16, 0.25, -0.14),
-			Vector3(0.28, 0.31, -0.22),
+			Vector3(0.02, 0.084, 0.03),
+			Vector3(0.16, 0.165, -0.14),
+			Vector3(0.28, 0.225, -0.22),
 		], [0.036, 0.026, 0.015], "wood_dark", 6, 2, false, true)
-		add_curved_leaf(sctx, Vector3(0.26, 0.29, -0.20), 0.15, 0.075, 0.035, -0.015, Vector3(-16.0, 28.0, 0.0), "foliage_meadow", "palette", 3)
+		add_curved_leaf(sctx, Vector3(0.26, 0.205, -0.20), 0.15, 0.075, 0.035, -0.015, Vector3(-16.0, 28.0, 0.0), "foliage_meadow", "palette", 3)
 	, "BranchMesh", "warm", true)
 	root.add_child(mi)
 

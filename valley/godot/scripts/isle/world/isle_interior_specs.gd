@@ -318,7 +318,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 				room_doors = [{"side": "left", "target": "main", "z": 0.35}]
 			"upstairs":
 				w_m = 14.0; d_m = 10.0; wh_m = 5.6; ortho_h = 15.2; c_theme = "lavender_conservatory"
-				windows = [{"wall": "back", "offset": -4.2, "y": 2.82}, {"wall": "back", "offset": 2.4, "y": 2.82}]
+				windows = [{"wall": "back", "offset": -4.2, "y": 2.82}, {"wall": "back", "offset": 4.2, "y": 2.82}]
 
 		var c_spec := {
 			"site_id": Cabin.SITE,

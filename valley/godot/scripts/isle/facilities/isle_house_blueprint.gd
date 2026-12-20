@@ -753,7 +753,7 @@ static func generate_style_proposal(
 			ext["awning_style"] = pick_from.call(fam["awnings"] as Array)
 	if not bool(locks.get("crown_style", false)):
 		var crn_cands: Array = (fam["crowns"] as Array).duplicate()
-		if String(ext["roof_type"]) in ["shed", "flat_parapet", "hip_pavilion"]:
+		if String(ext["roof_type"]) in ["shed", "flat_parapet", "hip_pavilion", "dome_kasbah"]:
 			crn_cands = crn_cands.filter(func(c: Variant) -> bool: return not String(c).begins_with("dormer_"))
 		ext["crown_style"] = pick_from.call(crn_cands if not crn_cands.is_empty() else ["chimney_brick", "spire_teal"])
 	if not bool(locks.get("lantern_style", false)):
@@ -860,6 +860,7 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 		"jetty_2f": jetty_2f,
 		"theme": String(ext["theme"]),
 		"roof_ramp": roof_color_to_ramp(String(ext["roof_color"])),
+		"skip_facade_windows": true,
 	}
 	if not String(ext.get("wall_ramp", "")).is_empty():
 		b_spec["wall_ramp"] = String(ext["wall_ramp"])
@@ -870,9 +871,17 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 	var fz1 := OutdoorBuildingBuilder.compute_front_wall_local_z(b_spec, 1)
 	var pieces: Array[Dictionary] = []
 
+	var lan_opt := _find_opt(LANTERN_OPTIONS, String(ext["lantern_style"]))
+	var lan_blk := String(lan_opt["block"])
+	var has_wall_lantern := (lan_blk == "lantern_wall_iron")
+
 	# 1. Door + Steps + Awning (recessed_porch already has recessed built-in door & steps!)
 	var door_opt := _find_opt(DOOR_OPTIONS, String(ext["door_style"]))
 	var is_french := String(door_opt["block"]) == "door_double_glass_french"
+	var door_sc := 0.96 if is_french else 1.04
+	var door_half_w := (porch_w * 0.5 + 0.06) if porch else (1.29 if is_french else 1.03)
+	var awn_opt := _find_opt(AWNING_OPTIONS, String(ext["awning_style"]))
+	var awn_blk := String(awn_opt["block"])
 	if not porch:
 		pieces.append({
 			"role": "door",
@@ -880,7 +889,7 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 			"var": String(door_opt["var"]),
 			"pos": Vector3(0.0, plinth_h, fz0),
 			"rot_y": 0.0,
-			"scale": Vector3.ONE * 1.12,
+			"scale": Vector3.ONE * door_sc,
 		})
 		pieces.append({
 			"role": "steps",
@@ -888,40 +897,41 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 			"var": "default",
 			"pos": Vector3(0.0, 0.0, fz0 + 0.62),
 			"rot_y": 0.0,
-			"scale": Vector3(1.04 if is_french else 0.94, 0.74, 0.64),
+			"scale": Vector3(1.00 if is_french else 0.92, 0.72, 0.62),
 		})
-		var awn_opt := _find_opt(AWNING_OPTIONS, String(ext["awning_style"]))
-		var awn_blk := String(awn_opt["block"])
 		if not awn_blk.is_empty():
 			if awn_blk == "porch_awning_2m":
+				var p_sx := 1.04 if is_french else 0.98
+				door_half_w = maxf(door_half_w, 1.334 * p_sx + 0.04)
 				pieces.append({
 					"role": "awning",
 					"block": awn_blk,
 					"var": String(awn_opt["var"]),
 					"pos": Vector3(0.0, plinth_h, fz0 + 0.02),
 					"rot_y": 0.0,
-					"scale": Vector3(1.16 if is_french else 1.10, 1.08, 1.08),
+					"scale": Vector3(p_sx, 1.02, 1.04),
 				})
 			else:
-				# Striped awning clamped to sit cleanly above doorway without clipping side windows
-				var awn_sx := clampf((b_w * 0.44) / 2.8, 0.92, 1.38)
+				# Striped awning strictly bounded over doorway so it never clips flanking bay/shutter windows
+				var awn_sx := clampf((door_half_w * 2.04) / 3.24, 0.70, 0.98)
 				pieces.append({
 					"role": "awning",
 					"block": awn_blk,
 					"var": String(awn_opt["var"]),
-					"pos": Vector3(0.0, plinth_h + 2.86, fz0 + 0.05),
+					"pos": Vector3(0.0, plinth_h + 2.98, fz0 + 0.05),
 					"rot_y": 0.0,
-					"scale": Vector3(awn_sx, 1.02, 1.04),
+					"scale": Vector3(awn_sx, 1.00, 1.02),
 				})
 
-	# 2. Dynamically spaced 1F & 2F Windows (guaranteed clear of door, corners & porch!)
+	# 2. Dynamically spaced 1F & 2F Windows (mathematically guaranteed clear of door, wall lantern, corners & porch!)
 	var win_opt := _find_opt(WINDOW_OPTIONS, String(ext["window_style"]))
 	var win_blk := String(win_opt["block"])
 	var win_var := String(win_opt["var"])
-	var win_sc := 0.86 if win_blk == "window_round_rose" else (0.98 if win_blk == "window_bay_oriel" else 1.02)
+	var win_sc := 0.84 if win_blk == "window_round_rose" else (0.94 if win_blk == "window_bay_oriel" else 1.00)
+	var raw_win_half_w := 1.157 if win_blk == "window_bay_oriel" else (0.92 if win_blk == "window_shutters_flowerbox" else (0.815 if win_blk == "window_round_rose" else 0.60))
 	var win_y0 := plinth_h + (1.68 if win_blk == "window_bay_oriel" else 1.92)
-	var half_door_clear := (porch_w * 0.5 + 0.42) if porch else (1.42 if is_french else 1.24)
-	var corner_margin := 0.74
+	var half_door_clear := door_half_w + (0.28 if (has_wall_lantern and awn_blk != "porch_awning_2m") else 0.08)
+	var corner_margin := 0.64
 	var side_span := (b_w * 0.5 - corner_margin) - half_door_clear
 	var win_xs_1f: Array[float] = []
 	if side_span >= 2.25:
@@ -929,25 +939,36 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 		var x_in := half_door_clear + side_span * 0.28
 		var x_out := half_door_clear + side_span * 0.78
 		win_xs_1f = [-x_out, -x_in, x_in, x_out]
-	elif side_span >= 0.52:
-		var x_mid := half_door_clear + side_span * 0.50
+	elif side_span >= 0.45:
+		var x_mid := half_door_clear + side_span * 0.52
 		win_xs_1f = [-x_mid, x_mid]
-	for wx in win_xs_1f:
+	for w_i in range(win_xs_1f.size()):
+		var wx: float = win_xs_1f[w_i]
+		var avail_in: float = absf(wx) - half_door_clear
+		var avail_out: float = (b_w * 0.5 - 0.16) - absf(wx)
+		var max_hw: float = minf(avail_in, avail_out)
+		if win_xs_1f.size() >= 4:
+			var pair_gap: float = absf(win_xs_1f[1] - win_xs_1f[0]) * 0.46
+			if w_i == 0 or w_i == 3:
+				max_hw = minf(avail_out, pair_gap)
+			else:
+				max_hw = minf(avail_in, pair_gap)
+		var sc_x: float = clampf(max_hw / maxf(raw_win_half_w, 0.35), 0.52, win_sc)
 		pieces.append({
 			"role": "window_1f",
 			"block": win_blk,
 			"var": win_var,
 			"pos": Vector3(wx, win_y0, fz0),
 			"rot_y": 0.0,
-			"scale": Vector3.ONE * win_sc,
+			"scale": Vector3(sc_x, win_sc, win_sc),
 			"add_flowerbox": bool(ext.get("flowerboxes", true)) and (win_blk != "window_shutters_flowerbox"),
 		})
 
 	if floors >= 2:
-		var win_y1 := plinth_h + floor_h + 1.88
+		var win_y1 := plinth_h + floor_h + 1.84
 		var f2_blk := win_blk if win_blk != "window_bay_oriel" else "window_arched_2f"
 		var f2_var := win_var if f2_blk == win_blk else "oak_light"
-		var f2_sc := 0.86 if f2_blk == "window_round_rose" else 1.00
+		var f2_sc := 0.84 if f2_blk == "window_round_rose" else 0.96
 		var f2_xs: Array[float] = []
 		if win_xs_1f.size() >= 4:
 			f2_xs = [win_xs_1f[0], 0.0, win_xs_1f[3]]
@@ -968,6 +989,37 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 				"add_flowerbox": false,
 			})
 
+	# Rear cottage windows so rear (-Z) elevation is rich & cohesive instead of a blank box
+	if wing_m != "rear_t":
+		var rear_blk := "window_shutters_flowerbox" if win_blk == "window_bay_oriel" else win_blk
+		var rear_var := "blue_shutter" if win_blk == "window_bay_oriel" else win_var
+		var rear_xs: Array[float] = []
+		if b_w >= 6.2:
+			rear_xs = [-b_w * 0.24, b_w * 0.24]
+		else:
+			rear_xs = [0.0]
+		for rx_w in rear_xs:
+			pieces.append({
+				"role": "window_rear",
+				"block": rear_blk,
+				"var": rear_var,
+				"pos": Vector3(rx_w, win_y0, -b_d * 0.5),
+				"rot_y": 180.0,
+				"scale": Vector3.ONE * minf(win_sc, 0.88),
+				"add_flowerbox": false,
+			})
+		if floors >= 2:
+			var rear2_z := -(b_d + (0.28 if jetty_2f else 0.0)) * 0.5
+			pieces.append({
+				"role": "window_rear_2f",
+				"block": rear_blk if rear_blk != "window_shutters_flowerbox" else "window_arched_2f",
+				"var": rear_var if rear_blk != "window_shutters_flowerbox" else "oak_light",
+				"pos": Vector3(0.0, plinth_h + floor_h + 1.84, rear2_z),
+				"rot_y": 180.0,
+				"scale": Vector3.ONE * 0.88,
+				"add_flowerbox": false,
+			})
+
 	# Wing front window when L-wing exists
 	var wing_info := OutdoorBuildingBuilder.compute_wing_layout(b_spec)
 	if bool(wing_info.get("active", false)) and String(wing_info.get("mode", "")) in ["left_l", "right_l"]:
@@ -978,68 +1030,57 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 			"role": "window_wing",
 			"block": "window_shutters_flowerbox" if win_blk == "window_bay_oriel" else win_blk,
 			"var": "blue_shutter" if win_blk == "window_bay_oriel" else win_var,
-			"pos": Vector3(w_cx, plinth_h + 1.88, w_cz + w_d * 0.5),
+			"pos": Vector3(w_cx, plinth_h + 1.72, w_cz + w_d * 0.5),
 			"rot_y": 0.0,
-			"scale": Vector3.ONE * 0.90,
+			"scale": Vector3.ONE * 0.86,
 			"add_flowerbox": false,
 		})
 
-	# 3. Roof-aware Crown (chimney / dormer / spire strictly seated on actual roof plane!)
+	# 3. Roof-aware Crown (chimney / dormer / spire strictly seated on actual roof plane across all 8 roof types!)
 	var crn_opt := _find_opt(CROWN_OPTIONS, String(ext["crown_style"]))
 	var crn_blk := String(crn_opt["block"])
 	var crn_var := String(crn_opt["var"])
 	var eave_y := plinth_h + float(floors) * floor_h
-	if crn_blk == "roof_dormer_gable" and roof_t in ["shed", "flat_parapet", "hip_pavilion"]:
+	if crn_blk == "roof_dormer_gable" and roof_t in ["shed", "flat_parapet", "hip_pavilion", "dome_kasbah"]:
 		crn_blk = "roof_weathervane_spire"
 		crn_var = "verdigris_teal"
 	var chimney_pos := Vector3.ZERO
 	var has_chimney := false
 	if not crn_blk.is_empty():
+		var crn_sc := 1.08 if crn_blk == "chimney_stone" else (0.96 if crn_blk == "roof_dormer_gable" else 1.10)
+		var crn_place := OutdoorBuildingBuilder.compute_crown_placement(b_spec, crn_blk, crn_sc)
+		var crn_pos: Vector3 = crn_place["pos"] as Vector3
+		var crn_rot_y: float = float(crn_place["rot_y"])
 		if crn_blk == "chimney_stone":
-			chimney_pos = Vector3(-b_w * 0.27, eave_y + eff_roof_h * 0.46, -b_d * 0.14)
+			chimney_pos = crn_pos
 			has_chimney = true
-			pieces.append({
-				"role": "crown",
-				"block": crn_blk,
-				"var": crn_var,
-				"pos": chimney_pos,
-				"rot_y": 0.0,
-				"scale": Vector3.ONE * 1.10,
-			})
-		elif crn_blk == "roof_dormer_gable":
-			pieces.append({
-				"role": "crown",
-				"block": crn_blk,
-				"var": crn_var,
-				"pos": Vector3(0.0, eave_y + 0.08, b_d * 0.20),
-				"rot_y": 0.0,
-				"scale": Vector3.ONE * 0.98,
-			})
-		elif crn_blk == "roof_weathervane_spire":
-			pieces.append({
-				"role": "crown",
-				"block": crn_blk,
-				"var": crn_var,
-				"pos": Vector3(0.0, eave_y + eff_roof_h - 0.10, 0.0),
-				"rot_y": 0.0,
-				"scale": Vector3.ONE * 1.12,
-			})
+		pieces.append({
+			"role": "crown",
+			"block": crn_blk,
+			"var": crn_var,
+			"pos": crn_pos,
+			"rot_y": crn_rot_y,
+			"scale": Vector3.ONE * crn_sc,
+		})
 
-	# 4. Lantern (never clips doorway or windows!)
-	var lan_opt := _find_opt(LANTERN_OPTIONS, String(ext["lantern_style"]))
-	var lan_blk := String(lan_opt["block"])
+	# 4. Lantern (seated cleanly on porch column or reserved door-jamb pier — zero shutter overlap!)
 	var light_pos := Vector3(0.0, plinth_h + 2.20, fz0 + 0.55)
 	if lan_blk == "lantern_wall_iron":
-		var lx := (porch_w * 0.5 + 0.18) if porch else (1.28 if is_french else 1.14)
+		var lx := (porch_w * 0.5 - 0.11) if porch else (door_half_w + 0.14)
+		var lz := (fz0 - 0.06) if porch else (fz0 + 0.05)
+		if not porch and awn_blk == "porch_awning_2m":
+			var p_sx_l := 1.04 if is_french else 0.98
+			lx = 1.094 * p_sx_l
+			lz = fz0 + 1.02
 		pieces.append({
 			"role": "lantern",
 			"block": lan_blk,
 			"var": "default",
-			"pos": Vector3(lx, plinth_h + 2.16, fz0 + 0.05),
+			"pos": Vector3(lx, plinth_h + 2.08, lz),
 			"rot_y": 0.0,
-			"scale": Vector3.ONE * 1.06,
+			"scale": Vector3.ONE * 0.98,
 		})
-		light_pos = Vector3(lx, plinth_h + 2.12, fz0 + 0.48)
+		light_pos = Vector3(lx, plinth_h + 2.04, lz + 0.44)
 	elif lan_blk == "lantern_pole_wood":
 		var plx := minf(b_w * 0.5 + 0.32, (max_plot_w * 0.5 - 0.38) - group_offset_x)
 		var plz := minf(fz0 + 0.68, (max_plot_d * 0.5 - 0.34) - group_offset_z)

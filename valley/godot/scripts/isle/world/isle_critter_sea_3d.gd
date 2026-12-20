@@ -87,9 +87,9 @@ static func _build_sea_grapes(cat: ValleyCatalog) -> Dictionary:
 	var piv := Vector3(0.0, 0.04, 0.0)
 	var fctx := S.SculptCtx.new(cat)
 	var stalks := [
-		[Vector3(0.0, 0.04, 0.0), Vector3(-0.16, 0.36, 0.08), Vector3(-0.22, 0.68, 0.12), 6],
-		[Vector3(0.0, 0.04, 0.0), Vector3(0.02, 0.44, -0.02), Vector3(0.04, 0.80, -0.04), 7],
-		[Vector3(0.0, 0.04, 0.0), Vector3(0.18, 0.34, -0.08), Vector3(0.24, 0.64, -0.10), 6],
+		[Vector3(0.0, 0.04, 0.0), Vector3(-0.16, 0.36, 0.08), Vector3(-0.22, 0.68, 0.12), 5],
+		[Vector3(0.0, 0.04, 0.0), Vector3(0.02, 0.44, -0.02), Vector3(0.04, 0.80, -0.04), 6],
+		[Vector3(0.0, 0.04, 0.0), Vector3(0.18, 0.34, -0.08), Vector3(0.24, 0.64, -0.10), 5],
 	]
 	for st in stalks:
 		var p0: Vector3 = (st[0] as Vector3) - piv
@@ -103,8 +103,8 @@ static func _build_sea_grapes(cat: ValleyCatalog) -> Dictionary:
 			for ring_i in range(3):
 				var ang := float(bi) * 1.45 + float(ring_i) * TAU / 3.0
 				var off := Vector3(cos(ang) * 0.068, 0.0, sin(ang) * 0.068)
-				S.add_ellipsoid(fctx, ctr + off, Vector3.ONE * 0.056, "foliage_meadow" if (bi + ring_i) % 2 == 0 else "roof_moss_green", Vector3.ZERO, 5, 8)
-		S.add_ellipsoid(fctx, p2 + Vector3(0, 0.04, 0), Vector3.ONE * 0.058, "foliage_meadow", Vector3.ZERO, 5, 8)
+				S.add_ellipsoid(fctx, ctr + off, Vector3.ONE * 0.058, "foliage_meadow" if (bi + ring_i) % 2 == 0 else "roof_moss_green", Vector3.ZERO, 4, 6)
+		S.add_ellipsoid(fctx, p2 + Vector3(0, 0.04, 0), Vector3.ONE * 0.060, "foliage_meadow", Vector3.ZERO, 4, 6)
 
 	var parts: Array = []
 	_add_part(parts, "FrondPivot", fctx.commit_mesh(), piv)
@@ -253,20 +253,25 @@ static func _build_bivalve(cat: ValleyCatalog, sea_id: String) -> Dictionary:
 			S.add_ellipsoid(vctx, Vector3(0.0, 0.24, -0.02) - piv, Vector3(0.22, 0.10, 0.13), "wall_cream", Vector3(6.0, 0.0, 0.0), 6, 10)
 			_add_part(parts, "TopValvePivot", vctx.commit_mesh(), piv)
 		_:
-			# sea_gigantic_clam: Bottom heavy valve + turquoise mantle on Body; upper heavy fluted valve hinged at rear!
-			var piv := Vector3(0.0, 0.16, -0.24)
-			S.add_fluted_shell(bctx, Vector3(0.0, 0.14, 0.04), 0.48, 0.15, 5, 0.048, PI * 1.04, "stone_warm", Vector3(166.0, 0.0, 0.0), "palette", "wall_cream")
+			# sea_gigantic_clam: Grounded (minY == 0.0) solid fluted lower shell + pearlescent cavity + plush turquoise mantle + hinged upper valve!
+			var piv := Vector3(0.0, 0.21, -0.24)
+			S.add_dome(bctx, Vector3(0.0, 0.0, -0.02), Vector3(0.34, 0.14, 0.26), "stone_warm", Vector3.ZERO, 5, 12)
+			S.add_fluted_shell(bctx, Vector3(0.0, 0.20, 0.04), 0.48, 0.14, 5, 0.042, PI * 1.04, "stone_warm", Vector3(168.0, 0.0, 0.0), "palette", "wall_cream")
+			# Solid inner pearlescent bowl & plump sapphire-teal mantle cushion so shell interior never looks hollow!
+			S.add_ellipsoid(bctx, Vector3(0.0, 0.18, 0.03), Vector3(0.38, 0.065, 0.28), "wall_cream", Vector3.ZERO, 6, 12)
+			S.add_ellipsoid(bctx, Vector3(0.0, 0.22, 0.07), Vector3(0.35, 0.085, 0.24), "sky_water", Vector3.ZERO, 6, 12)
 			var m_pts: Array = []
 			var m_rads: Array = []
 			for mi in range(11):
 				var u := float(mi) / 10.0
 				var x := lerpf(-0.38, 0.38, u)
 				var z := 0.20 + sin(u * PI) * 0.14 + sin(u * TAU * 2.5) * 0.035
-				var y := 0.21 + sin(u * TAU * 2.5) * 0.030
+				var y := 0.25 + sin(u * TAU * 2.5) * 0.028
 				m_pts.append(Vector3(x, y, z))
-				m_rads.append(0.064 + sin(u * PI) * 0.026)
+				m_rads.append(0.066 + sin(u * PI) * 0.026)
 			S.add_tube_path(bctx, m_pts, m_rads, "fabric_teal", 8, 1, true, true, Vector2.ONE, "palette", "sky_water", 2)
-			S.add_fluted_shell(vctx, Vector3(0.0, 0.26, -0.08) - piv, 0.48, 0.17, 5, 0.048, PI * 1.04, "stone_warm", Vector3(-34.0, 0.0, 0.0), "palette", "wall_cream")
+			S.add_fluted_shell(vctx, Vector3(0.0, 0.31, -0.08) - piv, 0.48, 0.16, 5, 0.044, PI * 1.04, "stone_warm", Vector3(-32.0, 0.0, 0.0), "palette", "wall_cream")
+			S.add_ellipsoid(vctx, Vector3(0.0, 0.32, 0.02) - piv, Vector3(0.35, 0.045, 0.24), "wall_cream", Vector3(-32.0, 0.0, 0.0), 5, 10)
 			_add_part(parts, "TopValvePivot", vctx.commit_mesh(), piv)
 	return {"body": bctx.commit_mesh(), "parts": parts, "anim_kind": "bivalve"}
 
@@ -280,25 +285,27 @@ static func _build_spiral(cat: ValleyCatalog, sea_id: String) -> Dictionary:
 			S.add_ellipsoid(bctx, Vector3(0.14, 0.19, 0.14), Vector3(0.085, 0.115, 0.055), "wood_dark", Vector3(0, 42.0, 0), 5, 8)
 			return {"body": bctx.commit_mesh(), "parts": parts, "anim_kind": "benthic"}
 		"sea_abalone":
-			S.add_dome(bctx, Vector3(0.0, 0.14, 0.0), Vector3(0.38, 0.14, 0.28), "foliage_pine", Vector3(198.0, 0.0, 14.0), 7, 14)
-			S.add_ellipsoid(bctx, Vector3(0.0, 0.17, 0.01), Vector3(0.32, 0.055, 0.23), "fabric_teal", Vector3(18.0, 0.0, -14.0), 6, 14)
-			S.add_ellipsoid(bctx, Vector3(-0.04, 0.205, 0.02), Vector3(0.20, 0.036, 0.14), "sky_water", Vector3(18.0, 0.0, -14.0), 5, 12)
-			S.add_ellipsoid(bctx, Vector3(-0.08, 0.225, 0.03), Vector3(0.10, 0.025, 0.075), "wall_lavender", Vector3(18.0, 0.0, -14.0), 4, 8)
+			var ay := 0.055
+			S.add_dome(bctx, Vector3(0.0, 0.14 + ay, 0.0), Vector3(0.38, 0.14, 0.28), "foliage_pine", Vector3(198.0, 0.0, 14.0), 7, 14)
+			S.add_ellipsoid(bctx, Vector3(0.0, 0.17 + ay, 0.01), Vector3(0.32, 0.055, 0.23), "fabric_teal", Vector3(18.0, 0.0, -14.0), 6, 14)
+			S.add_ellipsoid(bctx, Vector3(-0.04, 0.205 + ay, 0.02), Vector3(0.20, 0.036, 0.14), "sky_water", Vector3(18.0, 0.0, -14.0), 5, 12)
+			S.add_ellipsoid(bctx, Vector3(-0.08, 0.225 + ay, 0.03), Vector3(0.10, 0.025, 0.075), "wall_lavender", Vector3(18.0, 0.0, -14.0), 4, 8)
 			for pi in range(5):
 				var a := lerpf(-0.65, 1.25, float(pi) / 4.0)
-				S.add_spot_dome(bctx, Vector3(cos(a) * 0.30, 0.20 + sin(a) * 0.045, sin(a) * 0.21), Vector3.UP, 0.028, 0.018, "outline")
+				S.add_spot_dome(bctx, Vector3(cos(a) * 0.30, 0.20 + ay + sin(a) * 0.045, sin(a) * 0.21), Vector3.UP, 0.028, 0.018, "outline")
 			return {"body": bctx.commit_mesh(), "parts": parts, "anim_kind": "benthic"}
 		_:
-			# sea_chambered_nautilus: Coiled shell + eyes on Body; waving coral tentacles on TentaclesPivot!
-			S.add_spiral_shell(bctx, Vector3(0.0, 0.34, -0.02), 2.55, 0.015, 0.24, 0.024, 0.165, 0.0, "fabric_cream", "terracotta_pot", Vector3(0.0, -52.0, 90.0), 34, 10)
-			S.add_ellipsoid(bctx, Vector3(0.06, 0.23, 0.22), Vector3(0.12, 0.11, 0.11), "wall_blush", Vector3.ZERO, 6, 8)
-			S.add_eye(bctx, Vector3(0.16, 0.25, 0.24), 0.040, Vector3(0.7, 0.1, 0.7), "fabric_cream", "outline", true)
-			S.add_eye(bctx, Vector3(-0.04, 0.25, 0.27), 0.040, Vector3(-0.3, 0.1, 0.9), "fabric_cream", "outline", true)
-			var tpiv := Vector3(0.02, 0.18, 0.30)
+			# sea_chambered_nautilus: Coiled shell + eyes on Body (grounded minY == 0.0); waving coral tentacles on TentaclesPivot!
+			var ny := 0.068
+			S.add_spiral_shell(bctx, Vector3(0.0, 0.34 + ny, -0.02), 2.55, 0.015, 0.24, 0.024, 0.165, 0.0, "wall_cream", "terracotta_pot", Vector3(0.0, -52.0, 90.0), 34, 10)
+			S.add_ellipsoid(bctx, Vector3(0.06, 0.23 + ny, 0.22), Vector3(0.12, 0.11, 0.11), "wall_blush", Vector3.ZERO, 6, 8)
+			S.add_eye(bctx, Vector3(0.16, 0.25 + ny, 0.24), 0.040, Vector3(0.7, 0.1, 0.7), "wall_cream", "outline", true)
+			S.add_eye(bctx, Vector3(-0.04, 0.25 + ny, 0.27), 0.040, Vector3(-0.3, 0.1, 0.9), "wall_cream", "outline", true)
+			var tpiv := Vector3(0.02, 0.18 + ny, 0.30)
 			var tctx := S.SculptCtx.new(cat)
 			for ti in range(5):
 				var tx := lerpf(-0.08, 0.12, float(ti) / 4.0)
-				S.add_tube_path(tctx, _shift_pts([Vector3(tx, 0.18, 0.30), Vector3(tx * 1.3, 0.14, 0.42), Vector3(tx * 1.5, 0.17, 0.49)], tpiv), [0.024, 0.016, 0.010], "fabric_coral", 5, 2)
+				S.add_tube_path(tctx, _shift_pts([Vector3(tx, 0.18 + ny, 0.30), Vector3(tx * 1.3, 0.14 + ny, 0.42), Vector3(tx * 1.5, 0.17 + ny, 0.49)], tpiv), [0.024, 0.016, 0.010], "fabric_coral", 5, 2)
 			_add_part(parts, "TentaclesPivot", tctx.commit_mesh(), tpiv)
 			return {"body": bctx.commit_mesh(), "parts": parts, "anim_kind": "nautilus"}
 
@@ -753,7 +760,7 @@ static func build_sea_node(sea_id: String, sdef: Dictionary = {}, catalog: Valle
 		var ol := OmniLight3D.new()
 		ol.name = "BioGlowLight"
 		ol.light_color = spec["glow_color"] as Color
-		ol.light_energy = 0.9
+		ol.light_energy = 0.52
 		ol.omni_range = 2.0
 		ol.position = spec["glow_pos"] as Vector3
 		rig.add_child(ol)

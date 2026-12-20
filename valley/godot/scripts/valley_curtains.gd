@@ -11,7 +11,7 @@ func _init(catalog: ValleyCatalog, meta: Dictionary, overrides: Dictionary, rema
 	var p: Dictionary = (load("res://scripts/ugc_declarative_v2.gd")).resolve_effective_params(meta, overrides)
 	var builtin: bool = meta.id == "in_window_curtains_large"
 	# Local dimensions match the scaled Blender frame and the procedural window respectively.
-	var half := 1.15 if builtin else clampf(float(p.get("width_m", 2.2)), 1.25, 4.2) * 0.5
+	var half := 1.50 if builtin else clampf(float(p.get("width_m", 2.2)), 1.25, 4.2) * 0.5
 	var height := 2.80 if builtin else clampf(float(p.get("height_m", 1.92)), 1.3, 2.6)
 	var cloth := String(p.get("curtain_ramp", "fabric_cream"))
 	var trim := "fabric_coral" if builtin else "fabric_ochre"
@@ -35,7 +35,7 @@ func _init(catalog: ValleyCatalog, meta: Dictionary, overrides: Dictionary, rema
 		var panel := MeshInstance3D.new()
 		panel.mesh = ctx.sts.palette.commit()
 		panel.set_surface_override_material(0, material)
-		panel.position = Vector3(side * half, 0.035 if builtin else 0.0, 0.375 if builtin else 0.252)
+		panel.position = Vector3(side * half, 0.035 if builtin else 0.0, 0.435 if builtin else 0.252)
 		add_child(panel)
 	hide()
 

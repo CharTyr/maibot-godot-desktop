@@ -4257,13 +4257,13 @@ func _open_partner_dialogue() -> void:
 			out_act.face_towards_world_pos(player_actor.current_anchor_pos)
 			out_act.trigger_greet_hop()
 			autonomy.pause_for_conversation(vid, out_act, player_actor)
-	var intro := "正好碰上了！有什么家园管理事务需要一起商量，还是随便聊聊？"
+	var intro := "正好碰上了！想聊聊家园的事，还是随便坐会儿？"
 	if villagers.cabin_pending:
 		intro = ManagerLines.CABIN_SITE
 	elif in_cabin and interior_stage.room_id == "upstairs":
-		intro = "欢迎上来坐坐！要调整家园管理事务，还是随便聊聊？"
+		intro = "上来啦，随便坐吧！有什么事要商量吗？"
 	elif in_cabin:
-		intro = "欢迎来搭档小屋！我平时在这边帮大家代售家具、服装和工具，左右两边展区都可以随时挑选。要调整家园管理事务，还是随便聊聊？"
+		intro = "来啦！我平时在这儿顺手帮大家代售些家具、衣服和工具，两边房间都能随便逛逛。今天想办什么事？"
 	var choices: Array = []
 	if villagers.cabin_pending:
 		choices.append({"id": "place_cabin", "label": "搭档小屋选址"})
@@ -4323,12 +4323,12 @@ func _open_starter_guide() -> void:
 		{
 			"speaker_id": vid,
 			"speaker_name": spk,
-			"text": "点地面就能走动或互动，拖屏和滚轮能看远近，按 B 可以翻口袋、按 T 能换工具。一格高的坡可以直接跳上跳下。",
+			"text": "点 [左键] 走动和互动，[WASD] 挪镜头、[滚轮] 拉远拉近；按 [B] 翻口袋，按 [T] 切工具，一格高的坡直接跳就行。",
 		},
 		{
 			"speaker_id": vid,
 			"speaker_name": spk,
-			"text": "摇摇树捡够树枝，去工作台做把鱼竿吧。拿着鱼竿长按水面就能蓄力抛竿，等浮标猛地沉下去再收竿就行。",
+			"text": "摇树捡些树枝就能在工作台做工具。拿着鱼竿长按 [左键] 蓄力抛到水里，等鱼影游近把浮标拽沉再点一下收竿。",
 		},
 	])
 

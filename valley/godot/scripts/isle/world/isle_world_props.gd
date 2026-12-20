@@ -1164,30 +1164,10 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 	_landmarks_root.add_child(root)
 
 	var is_partner_mode := (_villagers_ref != null and bool(_villagers_ref.get("manager_only")))
-	var cabin_pending_plaza := is_partner_mode and bool(_villagers_ref.get("cabin_pending"))
 	var movable_plaza := is_partner_mode and tile_map != null and bool(tile_map.landmarks.get("plaza_props_movable", false))
 	if is_partner_mode:
 		# Partner Cabin replaces the legacy Resident Services tent — keep the center of the brick
-		# plaza completely open so the player can either place Partner's Cabin right here or enjoy
-		# an open village square (never showing a fake non-enterable camping tent!).
-		if cabin_pending_plaza:
-			var marker := Node3D.new()
-			marker.name = "PartnerCabinPlazaPlotMarker"
-			root.add_child(marker)
-			var pad_mesh := _make_box_mesh(Vector3(4.90, 0.04, 3.80), Color(0.45, 0.78, 0.56, 0.34), true)
-			if pad_mesh.material_override is StandardMaterial3D:
-				(pad_mesh.material_override as StandardMaterial3D).depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-			pad_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			pad_mesh.position = Vector3(0.0, 0.03, 0.0)
-			marker.add_child(pad_mesh)
-			for sx in [-2.35, 2.35]:
-				for sz in [-1.80, 1.80]:
-					var stake := _make_box_mesh(Vector3(0.14, 0.62, 0.14), Color(0.56, 0.39, 0.24))
-					stake.position = Vector3(sx, 0.31, sz)
-					marker.add_child(stake)
-					var cap := _make_box_mesh(Vector3(0.18, 0.12, 0.18), Color(0.92, 0.56, 0.36), true)
-					cap.position = Vector3(sx, 0.62, sz)
-					marker.add_child(cap)
+		# plaza completely clean and open (no fake tent and no stray wooden stakes).
 		if movable_plaza:
 			# In movable-plaza mode, the Plaza is pure starter brick flooring + real stowable/movable furniture placements!
 			return

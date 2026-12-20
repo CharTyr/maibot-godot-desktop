@@ -569,7 +569,7 @@ func _test_end_to_end_renovation_lifecycle() -> void:
 
 	# Test UI modal: 6-draft pagination + selected draft quote parity + 2-step procurement confirmation!
 	k3.ui_root.setup_renovation(k3, null)
-	var modal := k3.ui_root.renovation_modal
+	var modal: IsleHouseRenovationModal = k3.ui_root.renovation_modal
 	modal.size = Vector2(660, 414)
 	var shrink_ui_bp := BlueprintScript.default_blueprint_for_stage(1)
 	var q_ui_exp: Dictionary = k3.renovation_quote(shrink_ui_bp)
@@ -632,7 +632,7 @@ func _test_end_to_end_renovation_lifecycle() -> void:
 	modal.close_modal()
 
 	# Verify unified IsleHomeModal 'upgrade' tab has no legacy linear 98k/满级 copy and routes to Renovation Studio
-	var hm_ui := k3.ui_root.home_modal
+	var hm_ui: IsleHomeModal = k3.ui_root.home_modal
 	hm_ui.size = Vector2(660, 414)
 	k3.ui_root.open_home("upgrade")
 	hm_ui._compute_layout()

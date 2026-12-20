@@ -17,6 +17,7 @@ const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const ValleyRoomFinishesScript = preload("res://scripts/valley_room_finishes.gd")
+static func _rsb(): return load("res://scripts/room_shell_builder.gd")
 
 # =============================================================================
 # 1. Tunable Playtest Rules: Outdoor Footprint <-> Indoor Area & Structural Caps
@@ -434,7 +435,7 @@ static func default_blueprint_for_stage(stage: int, roof_color: String = "terrac
 			w_m = 16.0; d_m = 11.0
 		var prev_r: Dictionary = existing_rooms.get(rid, {}) as Dictionary if existing_rooms.get(rid) is Dictionary else {}
 		var th_id := String(prev_r.get("theme", rm["def_theme"]))
-		if not RoomShellBuilder.has_theme_id(th_id):
+		if not _rsb().has_theme_id(th_id):
 			th_id = String(rm["def_theme"])
 		var fp_i := int(prev_r.get("floor_pattern", -1))
 		var wins := default_windows_for_room(rid, w_m, is_tent)
@@ -551,7 +552,7 @@ static func normalize_blueprint(raw: Dictionary) -> Dictionary:
 		var d_m := 8.0 if is_tent else clampf(snappedf(float(r_in.get("depth_m", meta["def_d"])), 0.2), float(meta["min_d"]), max_d)
 		var wh_m := 5.0 if is_tent else clampf(float(r_in.get("wall_height_m", 6.0 if w_m >= 15.0 else 5.6)), 5.0, 6.4)
 		var th_id := String(r_in.get("theme", meta["def_theme"]))
-		if not RoomShellBuilder.has_theme_id(th_id):
+		if not _rsb().has_theme_id(th_id):
 			th_id = String(meta["def_theme"])
 		var fp_i := clampi(int(r_in.get("floor_pattern", -1)), -1, 5)
 		var fin_in: Dictionary = r_in.get("finishes", {}) as Dictionary if r_in.get("finishes") is Dictionary else {}
@@ -1479,7 +1480,7 @@ static func validate_and_quote(
 	var displaced_items: Array[Dictionary] = []
 	var reanchored_items: Array[Dictionary] = []
 	var preserved_count := 0
-	var Specs = preload("res://scripts/isle/world/isle_interior_specs.gd")
+	var Specs = load("res://scripts/isle/world/isle_interior_specs.gd")
 	for rid_k in current_rooms_items.keys():
 		var rid := String(rid_k)
 		var items_arr: Array = current_rooms_items[rid_k] as Array if current_rooms_items[rid_k] is Array else []

@@ -222,7 +222,7 @@ static func synthesize_guest_proxy_blueprint(
 
 
 static func _export_legacy_v1_bundle(
-	scene_loader: ValleySceneLoader,
+	scene_loader: Node,
 	catalog: ValleyCatalog,
 	owner_meta: Dictionary = {}
 ) -> Dictionary:
@@ -306,7 +306,7 @@ static func _export_legacy_v1_bundle(
 
 
 static func export_portable_home_bundle(
-	scene_loader: ValleySceneLoader,
+	scene_loader: Node,
 	catalog: ValleyCatalog,
 	owner_meta: Dictionary = {},
 	version: int = 2,
@@ -318,7 +318,7 @@ static func export_portable_home_bundle(
 
 
 static func export_portable_home_bundle_v2(
-	scene_loader: ValleySceneLoader,
+	scene_loader: Node,
 	catalog: ValleyCatalog,
 	owner_meta: Dictionary = {},
 	include_blobs: bool = true,

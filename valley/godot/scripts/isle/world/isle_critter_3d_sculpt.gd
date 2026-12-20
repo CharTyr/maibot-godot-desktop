@@ -6,7 +6,6 @@ class_name IsleCritter3DSculpt
 ## and full atmospheric daylight/dusk/night/indoor GI cohesion!).
 
 const UgcBuilder = preload("res://scripts/ugc_procedural_asset_builder.gd")
-const SceneLoader = preload("res://scripts/valley_scene_loader.gd")
 
 static var _shared_catalog: ValleyCatalog = null
 static var _fallback_ramp_colors: Dictionary = {}
@@ -143,7 +142,7 @@ static func commit_mesh_instance(sctx: SculptCtx, node_name: String = "PartMesh"
 	mi.mesh = sctx.commit_mesh()
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if sctx.catalog != null:
-		SceneLoader.bind_block_materials_with_catalog(sctx.catalog, mi, glass_mode, {}, false, false)
+		(load("res://scripts/valley_scene_loader.gd")).call("bind_block_materials_with_catalog", sctx.catalog, mi, glass_mode, {}, false, false)
 	return mi
 
 
@@ -154,7 +153,7 @@ static func bind_mesh_instance(mesh: ArrayMesh, catalog: ValleyCatalog, node_nam
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var cat := resolve_catalog(catalog)
 	if cat != null:
-		SceneLoader.bind_block_materials_with_catalog(cat, mi, glass_mode, {}, false, false)
+		(load("res://scripts/valley_scene_loader.gd")).call("bind_block_materials_with_catalog", cat, mi, glass_mode, {}, false, false)
 	return mi
 
 

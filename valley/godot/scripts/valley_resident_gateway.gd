@@ -25,8 +25,6 @@ signal resident_action_dispatched(char_id: String, verb: String, args: Dictionar
 
 const PrivateChatStore = preload("res://scripts/valley_private_chat_store.gd")
 const ResidentEvents = preload("res://scripts/valley_resident_events.gd")
-const JournalLedger = preload("res://scripts/valley_journal_ledger.gd")
-const ItemPolicy = preload("res://scripts/valley_item_policy.gd")
 
 const DEFAULT_PORT: int = 19780
 const MAX_RPC_BUFFER_BYTES: int = 1024 * 1024
@@ -72,14 +70,19 @@ const ALLOWED_VERBS: PackedStringArray = [
 
 var main_ctrl: Control = null
 var scene_loader: ValleySceneLoader = null
-var autonomy_director: ValleyAutonomousLifeDirector = null
+var autonomy_director: Node = null
 var world_session = null
 var action_scheduler = null
 var resident_needs = null
 
 var private_chat = PrivateChatStore.new()
 var resident_events = ResidentEvents.new()
-var item_policy = ItemPolicy.new()
+var _item_policy = null
+var item_policy:
+	get:
+		if _item_policy == null:
+			_item_policy = (load("res://scripts/valley_item_policy.gd")).new()
+		return _item_policy
 
 var tcp_server: TCPServer = null
 var active_port: int = 0
@@ -124,7 +127,7 @@ var _crypto: Crypto = Crypto.new()
 func setup(
 	p_main: Control = null,
 	p_loader: ValleySceneLoader = null,
-	p_autonomy: ValleyAutonomousLifeDirector = null,
+	p_autonomy: Node = null,
 	preferred_port: int = DEFAULT_PORT,
 	enable_tcp: bool = false
 ) -> void:
@@ -230,7 +233,8 @@ func reset_for_slot_change(new_slot: String = "") -> void:
 	_agent_queue_paused.clear()
 	_player_priority_holds.clear()
 	_pending_offers.clear()
-	item_policy.pending_offers.clear()
+	if _item_policy != null:
+		_item_policy.pending_offers.clear()
 	_heard_speech.clear()
 	_wake_push_counts.clear()
 	_offline_wake_blocked_counts.clear()
@@ -1458,7 +1462,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			if _norm_cid(String(rk)) == bound_cid and res_map[rk] is Dictionary:
 				sc_path = String((res_map[rk] as Dictionary).get("scene_path", sc_path))
 				break
-	var place_name := JournalLedger.scene_display_name(sc_path)
+	var place_name: String = String((load("res://scripts/valley_journal_ledger.gd")).call("scene_display_name", sc_path))
 	var my_pos := act.current_anchor_pos if act != null else Vector3.ZERO
 	var in_live_scene := (act != null and scene_loader != null and sc_path == scene_loader.current_scene_path)
 
@@ -1562,7 +1566,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 				var st_d: Dictionary = (rec.get("capabilities", {}) as Dictionary).get("state", {})
 				exits.append({
 					"portal_uid": String(rdata.get("inst_uid", "")),
-					"label": JournalLedger.scene_display_name(p_to),
+					"label": String((load("res://scripts/valley_journal_ledger.gd")).call("scene_display_name", p_to)),
 					"target_scene": p_to,
 					"locked": bool(st_d.get("locked", false)),
 				})
@@ -1571,7 +1575,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			if not ex_to.is_empty():
 				exits.append({
 					"portal_uid": "room_exit_door",
-					"label": JournalLedger.scene_display_name(ex_to),
+					"label": String((load("res://scripts/valley_journal_ledger.gd")).call("scene_display_name", ex_to)),
 					"target_scene": ex_to,
 					"locked": false,
 				})

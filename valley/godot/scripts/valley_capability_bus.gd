@@ -119,7 +119,7 @@ func resolve_base_capability_spec(block_id: String, ugc_params: Dictionary = {})
 			return (bm["capabilities"] as Dictionary).duplicate(true)
 		rule_id = String(bm.get("origin_id", block_id))
 		if bm.get("archetype") == "ugc_indoor_daylight_window":
-			var params := UgcProceduralAssetBuilder.DeclarativeV2.resolve_effective_params(bm, ugc_params)
+			var params: Dictionary = (load("res://scripts/ugc_declarative_v2.gd")).resolve_effective_params(bm, ugc_params)
 			if not bool(params.get("has_curtains", true)):
 				return fallback_rule.duplicate(true)
 			rule_id = "ugc_indoor_daylight_window"

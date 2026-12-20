@@ -164,7 +164,10 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_ensure_preview_viewport()
+
+
+func _exit_tree() -> void:
+	_teardown_preview_viewport()
 
 
 func setup(p_kernel: Node, p_catalog: ValleyCatalog = null) -> void:
@@ -184,6 +187,7 @@ func _ensure_preview_viewport() -> void:
 	_preview_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 	_preview_vp.use_taa = false
 	_preview_vp.use_debanding = false
+	_preview_vp.positional_shadow_atlas_size = 0
 	_preview_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
 	_preview_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(_preview_vp)
@@ -452,6 +456,8 @@ func open_modal(initial_tab: String = "structure") -> void:
 		_selected_draft_id = ""
 	is_open = true
 	visible = true
+	if DisplayServer.get_name() != "headless":
+		_ensure_preview_viewport()
 	_refresh_quote_and_preview(true)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
@@ -466,8 +472,30 @@ func close_modal() -> void:
 	if _preview_vp != null:
 		_preview_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	IsleMotionScript.animate_modal_close(self, func() -> void:
+		if not is_open:
+			_teardown_preview_viewport()
 		closed.emit()
 	)
+
+
+func _teardown_preview_viewport() -> void:
+	if _preview_vp != null and is_instance_valid(_preview_vp):
+		if _preview_vp.get_parent() == self:
+			remove_child(_preview_vp)
+		_preview_vp.free()
+	_preview_vp = null
+	_preview_world_root = null
+	_preview_model_holder = null
+	_preview_cam = null
+	_preview_env = null
+	_preview_sun = null
+	_preview_porch_light = null
+	_preview_outline_mat = null
+	_preview_turf_mat = null
+	_preview_rim_mat = null
+	_preview_stone_mat = null
+	_preview_mat_pool.clear()
+	_last_preview_sig = ""
 
 
 func refresh() -> void:

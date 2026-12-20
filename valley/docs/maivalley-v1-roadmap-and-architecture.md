@@ -130,3 +130,39 @@ Mai Valley 在底层交互上采用类似任天堂《朋友收集：梦想生活
 ### 3. 「屏幕外的陪伴者」观察礼仪、动森旧系统跨天隔离与玩法自洽修复
 - **观察礼仪**：打开 `角色档案` 手账（`hud.book_pressed`）、右键弹出世界查看菜单（`_on_world_right_clicked`）或角色熟睡中误点空白地面，均不再强行打断 OC 的自主生活或睡眠。
 - **跨天结算剥离与生态闭环**：`isle_day_rollover.gd` 在 `manager_only` 模式下隔离动森专属商店升级、裁缝铺、周访客、流星碎片信件、岛屿星级演唱会与周日快乐家协会评分信件，并在跨天 `05:00` 自动治愈昨日蜂蜇状态（`player_stung = false`）；湖区（`Lake District`）在管理小屋轮换进货、终端机里程兑换与穿戴入口全链路过滤海洋潜水服（保留 58 货位 / 9 件初始仓容契约）；`isle_hero_life.gd:_meal()` 严格跳过变质食物并优先食用临期新鲜料理与果蔬。
+
+## 十、无损 10x 显存与内存压缩架构与实测报告（2026-12-20）
+
+在不牺牲任何一像素渲染精度（`1320×828` 整数倍最近邻像素视口、`1024×1024` 平行太阳阴影、全屏 13 采样 HD-2D 深度法线描边、2×2 Bayer 树冠/墙体透视镂空、真实 3D 正交 4× SSAA `32×32` 家具缩略图、四声道程序化环境音与全部 34 个交互模态及 AI Agent 网关能力）的前提下，完成了全栈内存与显存压缩闭环：
+
+### 1. 五大无损内存压缩架构改造
+1. **离屏 3D 缩略图按需微批烘焙与摄影棚即时销毁（`isle_item_thumb_baker.gd`）**：
+   - 移除启动期一次性创建 `2048×4480` HDR 离屏 `SubViewport` 并实例化全部 ~560 件 3D 家具/昆虫/工具模型（`4,427` 个节点、`73.4 MB` 帧缓冲与纹理显存）的重型预烘焙流程。
+   - 改为 `get_thumb()` 按需入队、`1×1..4×2`（`128×128..512×256`）正交微批实时烘焙（保持完全一致的 `CELL_SPAN = 5.2`、`FIT_HALF = 1.44`、4× SSAA 中位色降采样与 `1px #422A2D` 暖墨描边），落盘持久化至 `user://isle_thumb_cache_v2.bin`，并在队列清空当帧自动执行 `_teardown_studio()`（`_vp.free()`）与 `catalog.prune_unused_glb_cache()`，常驻离屏视口显存降为 **`0 MB`**。
+2. **斩断 60 文件编译期强连通环（SCC）与叶子优先后序拓扑预热（`main_valley_v3.gd` / `isle_boot_warmup.gd`）**：
+   - 解耦 `main_valley_v3.gd` 与 `valley_resident_gateway.gd` 对 11 套旧版 v2 原型子系统（`ValleyAutonomousLifeDirector`、`ValleyPocketHud`、`SummerhouseWorkbench`、`ValleyGameplayRuntime` 等）的编译期 `class_name` 强引用，同时拆解 `ValleyCatalog`、`ValleySceneLoader`、`ValleyResidentActor`、`ResidentPassing`、`ValleyCharacterMaker`（309 KB 旧版 2D 纸娃娃脚本按需懒加载）、`IsleCritterSpriteForge`（5 套 2D 图鉴像素画按需懒加载）与 `UgcProceduralAssetBuilder`（31 件内置程序化蓝图延迟至首次 `get_block()` 水合）的循环依赖链，使 Isle 启动期编译图化为 **0 环路 DAG**。
+   - 新增 `IsleBootWarmup` 自底向上按叶子优先后序拓扑顺序单文件编译脚本，使 `GDScriptParser` 复用平坦栈顶 AST 内存池而非递归嵌套分配，将 `main.tscn` 加载期净静态内存从 **`+180.9 MB` 压降至 `+16.5 MB`（`11.0x` 压缩）**。
+3. **全量 34 个非 HUD 模态面板与离屏预览视口按需懒挂载（`isle_ui_root.gd` / `isle_house_renovation_modal.gd` / `valley_character_studio.gd`）**：
+   - 启动期仅挂载 `IsleHud`、`IsleWorldBubbleOverlay`、`IsleContextMenu`、`IsleDialogueBox` 与转场遮罩 5 个轻量节点；其余 34 个模态脚本与 `Control` 子树通过属性 Getter 在玩家首次打开时按需 `load()`、建树、接线并注入 `_ctx` 上下文。
+   - 房屋改建 3D 实时预览 `HousePreviewViewport`（`232×182`）改为打开弹窗时创建、关闭弹窗时立即销毁释放；角色工坊 PNG 导入原生文件窗口改为点击导入时按需创建。
+4. **剥离 `.glb` 冗余嵌入贴图与无阴影点光/全局着色器缓冲区裁剪（`project.godot` / `valley_scene_loader.gd`）**：
+   - 确认全项目 `OmniLight3D` / `SpotLight3D` 均未开启点光阴影（仅 `DirectionalLight3D` 投射 `1024×1024` 太阳阴影），将 `positional_shadow/atlas_size` 设为 `0`，`global_shader_variables/buffer_size` 从 `16384` 收敛至 `256`，`gl_compatibility/item_buffer_size` 收敛至 `1024`。
+   - 在 `ValleySceneLoader.bind_block_materials_with_catalog` 完成统一 `toon_palette.gdshader` 调色板材质覆写后，保留原表面材质 `resource_name`（`palette` / `glass` / `foliage` / `shadow_gobo`）并清空未使用的导入 `albedo_texture` 引用，配合室外/室内建场后的 `prune_unused_glb_cache()`，彻底释放重复 `.ctex` 贴图显存。
+5. **环境音 PCM 缓冲按需合成（`valley_nature.gd`）**：
+   - 仅在 `playback == true`（真实音频输出可用）时合成 4 路双声道循环 PCM 环境音样本缓冲。
+
+### 2. 优化前后实测对比表（Godot 4.7.2，`1320×828`）
+
+| 指标维度 | 基线 (`cd4d761`) | 优化后实测 | 压缩倍率 / 收益 | 说明 |
+| :--- | :---: | :---: | :---: | :--- |
+| **游戏净显存占用 (`Net Game VRAM`, GLES3 稳态户外)** | `+100.7 MB` (`115.2 MB` 总) | **`+7.2 MB`** (`22.5 MB` 总) | **`14.0x` 压缩 (-92.8%)** | 扣除 GLES3 空 3D 视口固定 `15.3 MB` 引擎底座（`Tex 8.5 + UBO Ring 6.8`） |
+| **游戏净纹理显存 (`Net Texture VRAM`, GLES3 稳态户外)** | `+82.1 MB` (`90.5 MB` 总) | **`+6.4 MB`** (`14.9 MB` 总) | **`12.8x` 压缩 (-92.2%)** | 消除 `2048×4480` 离屏图集与 `.glb` 冗余嵌入 `.ctex` |
+| **桌面端 Vulkan (`forward_plus`) 稳态户外净纹理显存** | `>60s` 超时卡死 | **`+6.0 MB`** (`Net VRAM +20.6 MB`) | **秒级流畅渲染** | 基线因第 2 帧烘焙 4,427 节点大图集超时，现 16 帧全流程顺畅通过 |
+| **主场景加载净静态内存 (`1_loaded_main Net Static`)** | `+180.9 MB` (`211.9 MB` 总) | **`+16.5 MB`** (`40.7 MB` 总) | **`11.0x` 压缩 (-90.9%)** | 斩断 60 文件 SCC + 剥离未挂载旧版 v2 运行时 |
+| **全岛稳态运行净静态内存 (`3_settled_outdoor Net Static`)** | `+292.2 MB` (`Pk 558.4 MB`) | **`+93.0 MB`** (`Pk 330.7 MB`) | **`3.14x` 压缩 (-68.2%)** | 默认存档选择界面净静态内存仅 **`+88.9 MB`**（节点数 `1,403`） |
+| **纯引擎+游戏净物理内存 (`Net VmRSS`, 无软件 GPU LLVM JIT)** | `+1,113.8 MB` (`1,269.9 MB` 总) | **`+343.0 MB`** (`435.1 MB` 总) | **`3.25x` 压缩 (-69.2%)** | 消除递归 AST 峰值碎片与 `2048×4480` 软件光栅帧缓冲 |
+| **启动期离屏烘焙节点数 / 预挂载非 HUD 模态树数** | `4,427` 烘焙节点 / `34` 模态树 | **`0` 烘焙节点 / `0` 预挂载模态** | **`100%` 按需零常驻** | 口袋与改建 3D 视口均实现即开即建、即关即毁 |
+
+### 3. 全量门禁与无损回归验收结果
+- `python3 valley/tools/lint_valley_contracts.py --with-godot`：**`7/7 PASS`（`M1–M7 errors=0`）**。
+- 9 套无头功能与视觉契约回归测试集（`isle_household_check` `167/167`、`isle_house_renovation_check` `95/95`、`isle_save_system_check` `65/65`、`isle_voxel_wardrobe_check` `44/44`、`isle_resident_edges_check` `94/94`、`isle_m1_arrival_check` `133/133`、`isle_m9_heritage_polish_check` `247/247`、`nature_check` `127/127`、`isle_collision_overlap_check` `20/20`）：合计 **`992/992` 断言 100% 通过，`0` 失败**。

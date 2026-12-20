@@ -1281,7 +1281,7 @@ func _draw() -> void:
 	draw_rect(_canvas_rect, M.COL_LINE, false, 2.0)
 	if is_large:
 		var hint_y := _canvas_rect.end.y + 15.0
-		M.draw_text(self, f, Vector2(_body_rect.position.x + 6.0, hint_y), "左键绘制 · 右键吸色 · 拖拽3D人偶可360°旋转", HORIZONTAL_ALIGNMENT_CENTER, left_w - 12.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(_body_rect.position.x + 6.0, hint_y), "左键绘制 · 右键吸色 · 拖拽3D人偶可自由旋转", HORIZONTAL_ALIGNMENT_CENTER, left_w - 12.0, 12, M.COL_SCREEN_DIM)
 
 	# 16 Warm Colors Palette
 	for pi in range(_pal_rects.size()):

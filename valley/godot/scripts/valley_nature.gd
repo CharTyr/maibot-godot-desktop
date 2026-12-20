@@ -302,34 +302,34 @@ func setup(owner_game) -> void:
 	# Separate soft white-noise beds (intentionally outside `players` dict so nature_check loop/canopy invariants stay intact)
 	room_player.name = "Ambient_RoomTone"
 	room_player.bus = "Ambience"
-	room_player.stream = _build_velvet_pink_loop(true, 9101)
 	room_player.volume_db = -100.0
 	add_child(room_player)
 	if playback:
+		room_player.stream = _build_velvet_pink_loop(true, 9101)
 		room_player.play(audio_rng.randf_range(0.0, 3.8))
 
 	pink_bed_player.name = "Ambient_PinkBreeze"
 	pink_bed_player.bus = "Ambience"
-	pink_bed_player.stream = _build_velvet_pink_loop(false, 9102)
 	pink_bed_player.volume_db = -100.0
 	add_child(pink_bed_player)
 	if playback:
+		pink_bed_player.stream = _build_velvet_pink_loop(false, 9102)
 		pink_bed_player.play(audio_rng.randf_range(0.0, 3.8))
 
 	ocean_player.name = "Ambient_OceanSurf"
 	ocean_player.bus = "Ambience"
-	ocean_player.stream = _build_ocean_surf_loop(9103)
 	ocean_player.volume_db = -100.0
 	add_child(ocean_player)
 	if playback:
+		ocean_player.stream = _build_ocean_surf_loop(9103)
 		ocean_player.play(audio_rng.randf_range(0.0, 5.5))
 
 	cicada_player.name = "Ambient_SummerCicadas"
 	cicada_player.bus = "Ambience"
-	cicada_player.stream = _build_summer_cicada_loop(9104)
 	cicada_player.volume_db = -100.0
 	add_child(cicada_player)
 	if playback:
+		cicada_player.stream = _build_summer_cicada_loop(9104)
 		cicada_player.play(audio_rng.randf_range(0.0, 3.5))
 	for kind in CALL_COUNTS:
 		var clips: Array[AudioStreamOggVorbis] = []
@@ -951,7 +951,7 @@ func _sync_continuous_weather_visuals(night_w: float) -> void:
 			var in_bg := Color("#1B1513").lerp(Color("#191312"), dusk_w).lerp(Color("#120F12"), night_w)
 			game.world_env.environment.background_color = _clamp_sky_floor(in_bg)
 		else:
-			var bp_d: Dictionary = MeadowFloraScatter.get_biome_by_id(b_id)
+			var bp_d: Dictionary = (load("res://scripts/meadow_flora_scatter.gd")).get_biome_by_id(b_id)
 			var day_bg := Color(String(bp_d.get("bg", "#88B06A")))
 			var rain_bg := day_bg.darkened(0.18).lerp(Color("#4E6878"), 0.32)
 			var overcast_bg_w := clampf(maxf(cover * 0.82, rain), 0.0, 1.0)

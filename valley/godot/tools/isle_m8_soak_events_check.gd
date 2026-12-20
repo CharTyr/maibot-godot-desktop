@@ -962,7 +962,7 @@ func _run() -> void:
 			hf_k.pockets.slots[si_f] = {"id": "stone", "qty": 30, "variant": "", "meta": {}}
 		hf_k.ui_root.event_modal._fb_text = ""
 		var res_hf := hf_k.submit_harvest_course_op("course_pumpkin_pie")
-		var actual_fb := String(hf_k.ui_root.event_modal._fb_text)
+		var actual_fb = String(hf_k.ui_root.event_modal._fb_text)
 		var r_del := String(res_hf.get("delivered_to", ""))
 		var g_del := String(res_hf.get("grand_bonus_delivered_to", ""))
 		var in_pock_r := hf_k.pockets.count_item("furn_harvest_casserole") == 1
@@ -1380,13 +1380,13 @@ func _run() -> void:
 	var atm_hit := {"ok": true, "indoor": false, "pos": ux_k.tile_map.cell_center_world(po_u.x + 1, po_u.y + 1), "cell": Vector2i(po_u.x + 1, po_u.y + 1)}
 	var atm_acts := ux_k.resolve_world_actions(atm_hit)
 	ux_k._on_world_left_clicked(Vector2(200, 200), atm_hit)
-	var atm_closed_before_walk := (not ux_k.ui_root.nook_stop_modal.is_open) and (not ux_k.ui_root.context_menu.is_open) and ux_k.player_controller.is_moving()
+	var atm_closed_before_walk = (not ux_k.ui_root.nook_stop_modal.is_open) and (not ux_k.ui_root.context_menu.is_open) and ux_k.player_controller.is_moving()
 	for _step_i in range(160):
 		if ux_k.ui_root.nook_stop_modal.is_open:
 			break
 		ux_k.player_controller._process(0.05)
 	var atm_walked_dist := ux_k.player_actor.current_anchor_pos.distance_to(atm_start_pos)
-	var atm_actually_opened := ux_k.ui_root.nook_stop_modal.is_open
+	var atm_actually_opened = ux_k.ui_root.nook_stop_modal.is_open
 	ux_k.ui_root.close_all_modals()
 	_assert(atm_acts.size() == 1 and String(atm_acts[0].get("kind", "")) == "nook_stop" and atm_closed_before_walk and atm_walked_dist >= 6.0 and atm_actually_opened, "UX-1 & P2-4: Single-option ATM click starts closed, walks %.2fm via _process(), and opens NookStop on arrival" % atm_walked_dist)
 

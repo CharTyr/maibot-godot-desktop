@@ -756,7 +756,7 @@ static func _add_oriented_box(
 ## 原语 A: 车削回转体 (碗、茶杯、花瓶、台灯灯罩、喷泉水盆、车削木柱)
 static func add_lathe(
 	ctx: RefCounted,
-	profile_pts: Array[Vector2],
+	profile_pts: Array,
 	center: Vector3,
 	rot_deg: Vector3,
 	ramp_name: String,
@@ -2407,7 +2407,8 @@ static func rasterize_32x32_preview(
 								zbuf[b_idx] = z_val
 								raw_img.set_pixel(px, py, tri_col)
 
-	var final_img: Image = UgcThumbnailBaker._finalize_32x32_icon(raw_img)
+	var baker_sc: Variant = load("res://scripts/ugc_thumbnail_baker.gd")
+	var final_img: Image = baker_sc.call("_finalize_32x32_icon", raw_img) as Image
 	var png_bytes: PackedByteArray = final_img.save_png_to_buffer()
 	var b64_png: String = Marshalls.raw_to_base64(png_bytes)
 

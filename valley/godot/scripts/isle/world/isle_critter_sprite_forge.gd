@@ -11,11 +11,11 @@ class_name IsleCritterSpriteForge
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const Px = preload("res://scripts/isle/world/isle_critter_pixel_canvas.gd")
-const FishArt = preload("res://scripts/isle/world/isle_critter_fish_art.gd")
-const BugArt = preload("res://scripts/isle/world/isle_critter_bug_art.gd")
-const SeaArt = preload("res://scripts/isle/world/isle_critter_sea_art.gd")
-const FaunaArt = preload("res://scripts/isle/world/isle_critter_fauna_art.gd")
-const ToolAtlas = preload("res://scripts/isle/world/isle_tool_sprite_atlas.gd")
+static func _fish_art(): return load("res://scripts/isle/world/isle_critter_fish_art.gd")
+static func _bug_art(): return load("res://scripts/isle/world/isle_critter_bug_art.gd")
+static func _sea_art(): return load("res://scripts/isle/world/isle_critter_sea_art.gd")
+static func _fauna_art(): return load("res://scripts/isle/world/isle_critter_fauna_art.gd")
+static func _tool_atlas(): return load("res://scripts/isle/world/isle_tool_sprite_atlas.gd")
 const RESIDENT_SPRITE_SHADER_PATH := "res://shaders/resident_sprite3d.gdshader"
 
 const SPRITE_PX: int = 32
@@ -119,7 +119,7 @@ static func get_preferred_canvas_px(item_id: String, db: IsleContentDBScript = n
 	var cat := db.get_item_category(item_id) if db != null else ""
 	if item_id != "fish_bait" and (cat == "fish" or item_id.begins_with("fish_")):
 		var fdef := db.get_fish(item_id) if db != null else {}
-		var base_px := FishArt.preferred_canvas_px(item_id, fdef)
+		var base_px = _fish_art().preferred_canvas_px(item_id, fdef)
 		if for_world and base_px == 32:
 			var sh := int(fdef.get("shadow", 2))
 			if sh <= 1:
@@ -128,25 +128,25 @@ static func get_preferred_canvas_px(item_id: String, db: IsleContentDBScript = n
 				return 28
 		return base_px
 	if cat == "bug" or item_id.begins_with("bug_"):
-		return BugArt.preferred_canvas_px(item_id, for_world)
+		return _bug_art().preferred_canvas_px(item_id, for_world)
 	if cat == "sea" or item_id.begins_with("sea_"):
 		var sdef := db.get_sea_creature(item_id) if db != null else {}
-		return SeaArt.preferred_canvas_px(item_id, sdef)
+		return _sea_art().preferred_canvas_px(item_id, sdef)
 	if item_id.begins_with("ambient_songbird"):
 		return 22 if for_world else 32
 	return SPRITE_PX
 
 
 static func render_fish_image(fish_id: String, fdef: Dictionary, variant_override: String = "", item_meta: Dictionary = {}, px_size: int = 0) -> Image:
-	return FishArt.render(fish_id, fdef, variant_override, item_meta, px_size)
+	return _fish_art().render(fish_id, fdef, variant_override, item_meta, px_size)
 
 
 static func render_bug_image(bug_id: String, bdef: Dictionary, flap_frame: int = 0, px_size: int = 0) -> Image:
-	return BugArt.render(bug_id, bdef, flap_frame, px_size)
+	return _bug_art().render(bug_id, bdef, flap_frame, px_size)
 
 
 static func render_sea_image(sea_id: String, sdef: Dictionary, px_size: int = 0) -> Image:
-	return SeaArt.render(sea_id, sdef, px_size)
+	return _sea_art().render(sea_id, sdef, px_size)
 
 
 static func render_ambient_fauna_image(ambient_id: String, flap_frame: int = 0, px_size: int = 32) -> Image:
@@ -180,7 +180,7 @@ static func render_ambient_fauna_image(ambient_id: String, flap_frame: int = 0, 
 		_draw_line_px(img, 22, 18, 23, 19, EYE_DARK)
 		_put_px(img, 21, 20, nose_pink)
 		return _apply_warm_outline(img)
-	return FaunaArt.render(ambient_id, flap_frame, px_size)
+	return _fauna_art().render(ambient_id, flap_frame, px_size)
 
 
 static func is_critter_item(item_id: String, db: IsleContentDBScript) -> bool:
@@ -243,8 +243,8 @@ static func render_handheld_tool_image(prop_id: String, paint_ramp: String = "")
 		return render_fish_image("fish_red_snapper", {"color": "#E56B58", "accent": "#FAF0DC"}, "normal", {}, 32)
 	if pid == "caught_fish_teal":
 		return render_fish_image("fish_bluegill", {"color": "#5EA6B6", "accent": "#9ED4DC"}, "normal", {}, 32)
-	if ToolAtlas.has_tool(pid):
-		return ToolAtlas.render_tool_32(pid, paint_ramp)
+	if _tool_atlas().has_tool(pid):
+		return _tool_atlas().render_tool_32(pid, paint_ramp)
 	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.2, 0.2, 0.2, 0.0))
 	return img

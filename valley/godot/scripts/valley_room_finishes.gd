@@ -24,7 +24,8 @@ static func choices(field: String) -> Dictionary:
 		"laying": return LAYING
 		"floor":
 			var floors := {}
-			for th in RoomShellBuilder.ROOM_THEMES:
+			var r_themes: Array = (load("res://scripts/room_shell_builder.gd")).ROOM_THEMES
+			for th in r_themes:
 				floors[th.id] = th.label
 			return floors
 	return {}
@@ -33,7 +34,8 @@ static func choices(field: String) -> Dictionary:
 static func generate(seed_value: int) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value
-	var th: Dictionary = RoomShellBuilder.ROOM_THEMES[rng.randi_range(0, RoomShellBuilder.ROOM_THEMES.size() - 1)]
+	var r_themes2: Array = (load("res://scripts/room_shell_builder.gd")).ROOM_THEMES
+	var th: Dictionary = r_themes2[rng.randi_range(0, r_themes2.size() - 1)]
 	var papers := ["wall_cream", "wall_butter", "wall_blush"] if th.floor_a in ["wood_cedar", "wood_oak"] else ["wall_sage", "wall_sky", "wall_lavender"]
 	var patterns := ["check", "stone", "diamond"] if th.floor_pattern == 3 else ["basket", "chevron", "planks"]
 	return {

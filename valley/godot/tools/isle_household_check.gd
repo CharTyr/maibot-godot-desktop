@@ -158,7 +158,7 @@ func _run() -> void:
 	var migrated := CabinUi.Cabin.new()
 	migrated.from_dict(old)
 	check(migrated.valid() and migrated.serial == 58 and migrated.stock.size() == 57 and migrated.inbound.furn_wooden_chair == 44 and not migrated.stock.has("furn_wooden_chair") and migrated.stock.furn_bookshelf == "cabin_1", "existing stock, empty slots and orders preserved")
-	var ui := k.ui_root.onboarding_ui
+	var ui: IsleOnboardingUi = k.ui_root.onboarding_ui
 	ui._on_next()
 	ui._on_next()
 	ui._on_next()
@@ -262,7 +262,7 @@ func _run() -> void:
 	check(stage.current_spec.room_doors.size() == 3 and stage.current_mask_info.links.size() == 4 and not stage.current_spec.editable, "front lobby with three side passages and upstairs stairs")
 	check(submit(manager, "arrange_display", swap, "occupied").get("reason") == "shop_occupied", "no moving displays under visitor")
 	k._on_pending_action_arrived({"kind": "cabin_ledger"})
-	var ledger := k.ui_root.cabin_ledger_modal
+	var ledger: IsleCabinLedgerModal = k.ui_root.cabin_ledger_modal
 	check(ledger != null and ledger.is_open and ledger.active_tab == "ledger" and ledger.ledger_entries.size() >= 9 and ledger.ledger_stored_count == 9, "counter shows stored and incoming units")
 	check(not ledger._cta_rect.has_area(), "ledger tab has no purchase button")
 	if not ledger._card_rects.is_empty():
@@ -337,7 +337,7 @@ func _run() -> void:
 	check(k.player_actor.current_anchor_pos == fitting_origin and not k.player_controller.is_moving() and k.pockets.count_item("dress_whale") == 1, "buy on mannequin without visiting counter")
 	var before_preview := k.closet.to_dict().duplicate(true)
 	interact_at(stage.get_furniture_entry("tailor").world_pos)
-	var tray := k.ui_root.cabin_shelf_tray
+	var tray: IsleCabinShelfTray = k.ui_root.cabin_shelf_tray
 	check(tray != null and tray.is_open and tray.department == "clothes" and tray.entries.size() == 7 and tray.entries[0].has("preview") and tray.entries[0].get("views", []).size() == 3, "clothing counter")
 	check(tray.entries[3].sold and not k.villagers.cabin.stock.has("dress_whale") and stage.get_furniture_node(dress) == null and k.pockets.count_item("dress_whale") == 1, "shared mannequin stock")
 	tray.selected_index = 3

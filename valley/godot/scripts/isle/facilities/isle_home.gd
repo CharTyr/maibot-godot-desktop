@@ -694,7 +694,7 @@ func apply_interior_op(
 		if stage <= 0:
 			return {"ok": false, "reason": "tent_fixed_shell"}
 		var th_id := String(op.get("theme", ""))
-		if not RoomShellBuilder.has_theme_id(th_id):
+		if not (load("res://scripts/room_shell_builder.gd")).has_theme_id(th_id):
 			return {"ok": false, "reason": "invalid_theme"}
 		room_d["theme"] = th_id
 		rooms[room_id] = room_d
@@ -1096,7 +1096,7 @@ func from_dict(d: Dictionary) -> void:
 			var rd_in := rraw[rid_k] as Dictionary
 			var rd_out := _default_room_dict(rid)
 			var th_in := String(rd_in.get("theme", rd_out["theme"]))
-			if RoomShellBuilder.has_theme_id(th_in):
+			if (load("res://scripts/room_shell_builder.gd")).has_theme_id(th_in):
 				rd_out["theme"] = th_in
 			rd_out["floor_pattern"] = clampi(int(rd_in.get("floor_pattern", -1)), -1, IsleInteriorSpecsScript.FLOOR_LAYING_KEYS.size() - 1)
 			rd_out["wallpaper"] = String(rd_in.get("wallpaper", "warm_plaster"))

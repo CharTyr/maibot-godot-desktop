@@ -502,7 +502,7 @@ func _run_all() -> void:
 	k3._on_visit_villager_house("starter_uchi")
 	var visit_blocked := (k3.interior_stage == null or not k3.interior_stage.is_active)
 	k3.ui_root.open_gift_picker("starter_uchi", "朝霞")
-	var gift_ui_blocked := not k3.ui_root.gift_picker_modal.is_open
+	var gift_ui_blocked = not k3.ui_root.gift_picker_modal.is_open
 	_ok("p0_02_tour_resolves_tour_map_and_blocks_home_facilities", b_has_pickup and (not leaked_atm) and bool(pb_tour.get("ok", false)) and kb_no_balloon and balloon_unpopped and visit_blocked and gift_ui_blocked, "has_b=%s leak=%s pb=%s kbb=%s pop=%s vis=%s gft=%s" % [str(b_has_pickup), str(leaked_atm), str(pb_tour.get("ok")), str(kb_no_balloon), str(balloon_unpopped), str(visit_blocked), str(gift_ui_blocked)])
 
 	# P1-07: Money Rock Isle tour rocks honor money_rock flag!

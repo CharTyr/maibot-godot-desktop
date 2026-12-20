@@ -9,7 +9,7 @@ class_name UgcProceduralAssetBuilder
 ##      - 按 [; / '] 伸缩 width_m：按物理步长动态增减窗格列数、遮阳篷条纹肋数、阳台栏杆柱、花廊椽木以及长椅二头身 seat 坐席锚点数量 (绝不拉扁像素木柱比例!)。
 
 
-const DeclarativeV2 = preload("res://scripts/ugc_declarative_v2.gd")
+static func _decl_v2(): return load("res://scripts/ugc_declarative_v2.gd")
 const MAX_PRIMITIVES_PER_BLUEPRINT: int = 384
 const MAX_PACKAGE_CACHE_ENTRIES: int = 512
 
@@ -146,23 +146,23 @@ static func create_build_ctx(catalog: ValleyCatalog) -> BuildCtx:
 
 
 static func extract_editable_param_specs(bp: Dictionary) -> Array[Dictionary]:
-	return DeclarativeV2.extract_editable_param_specs(bp)
+	return _decl_v2().extract_editable_param_specs(bp)
 
 
 static func cycle_param_value(spec: Dictionary, cur_val: Variant, dir_sign: int = 1) -> Variant:
-	return DeclarativeV2.cycle_param_value(spec, cur_val, dir_sign)
+	return _decl_v2().cycle_param_value(spec, cur_val, dir_sign)
 
 
 static func format_param_badge(spec: Dictionary, val: Variant) -> String:
-	return DeclarativeV2.format_param_badge(spec, val)
+	return _decl_v2().format_param_badge(spec, val)
 
 
 static func lint_blueprint(catalog: ValleyCatalog, bp: Dictionary, ugc_seed: int = -1, override_params: Dictionary = {}) -> Dictionary:
-	return DeclarativeV2.lint_blueprint(UgcProceduralAssetBuilder, catalog, bp, ugc_seed, override_params)
+	return _decl_v2().lint_blueprint(UgcProceduralAssetBuilder, catalog, bp, ugc_seed, override_params)
 
 
 static func rasterize_32x32_preview(catalog: ValleyCatalog, b_meta: Dictionary, ugc_seed: int = -1, override_params: Dictionary = {}, remap_dict: Dictionary = {}, yaw_deg: float = 0.0) -> Dictionary:
-	return DeclarativeV2.rasterize_32x32_preview(UgcProceduralAssetBuilder, catalog, b_meta, ugc_seed, override_params, remap_dict, yaw_deg)
+	return _decl_v2().rasterize_32x32_preview(UgcProceduralAssetBuilder, catalog, b_meta, ugc_seed, override_params, remap_dict, yaw_deg)
 
 
 static func add_chamfer_box(
@@ -474,7 +474,7 @@ static func build_ugc_package(
 		cache_hits += 1
 		return _pkg_cache[cache_key]
 
-	var p: Dictionary = DeclarativeV2.resolve_effective_params(b_meta, override_params)
+	var p: Dictionary = _decl_v2().resolve_effective_params(b_meta, override_params)
 	cache_misses += 1
 	var ctx: BuildCtx = BuildCtx.new(catalog)
 
@@ -528,7 +528,7 @@ static func build_ugc_package(
 		"ugc_indoor_daylight_window":
 			_gen_indoor_daylight_window(ctx, p, rng)
 		_:
-			var decl_out: Dictionary = DeclarativeV2.build_declarative_assembly(ctx, b_meta, p, ugc_seed)
+			var decl_out: Dictionary = _decl_v2().build_declarative_assembly(ctx, b_meta, p, ugc_seed)
 			dyn_sockets = decl_out["sockets"]
 			dyn_lights = decl_out["lights"]
 			ctx.surface_planes = decl_out["surface_planes"]
@@ -592,7 +592,7 @@ static func instantiate_ugc_node(
 	root.add_child(mi)
 
 	var glass_mode: String = String(b_meta.get("glass_mode", "warm"))
-	ValleySceneLoader.bind_block_materials_with_catalog(catalog, root, glass_mode, remap_dict, is_ghost)
+	(load("res://scripts/valley_scene_loader.gd")).call("bind_block_materials_with_catalog", catalog, root, glass_mode, remap_dict, is_ghost)
 	return {
 		"node": root,
 		"mesh": pkg["mesh"],
@@ -723,14 +723,14 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 				add_foliage_puff(ctx, Vector3(0.11, 0.22, 0.11), Vector3(rx, 2.14, hd + 0.04), vine_r, "foliage", 1, rx * 3.7)
 
 		# 左侧外挑弯铁挂臂 + 悬空繁花吊篮 (一眼可辨的非对称侧剪影!)
-		DeclarativeV2.add_curved_tube(
+		_decl_v2().add_curved_tube(
 			ctx,
 			Vector3(-hw + 0.12, 1.92, hd - 0.18),
 			Vector3(-hw - 0.26, 2.26, hd + 0.04),
 			Vector3(-hw - 0.34, 2.02, hd + 0.08),
 			0.04, 0.032, "iron_dark", 6, 7, true, "palette", 2
 		)
-		DeclarativeV2.add_lathe(
+		_decl_v2().add_lathe(
 			ctx, [Vector2(0.05, 0.0), Vector2(0.18, 0.12), Vector2(0.20, 0.20)],
 			Vector3(-hw - 0.34, 1.70, hd + 0.08), Vector3.ZERO, "terracotta_pot", 8, 0.065, true, false, "wood_dark"
 		)
@@ -750,7 +750,7 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 			for pi in range(n_pots):
 				var px: float = -hw + 0.34 + (float(pi) + 0.5) * ((w - 0.68) / float(n_pots))
 				var pot_r: String = "terracotta_pot" if ((pi + ti) % 2 == 0) else "wall_cream"
-				DeclarativeV2.add_lathe(
+				_decl_v2().add_lathe(
 					ctx, [Vector2(0.08, 0.0), Vector2(0.13, 0.15), Vector2(0.145, 0.20)],
 					Vector3(px, sy + 0.04, sz_p), Vector3.ZERO, pot_r, 8, 0.05, true, false, "wood_dark"
 				)
@@ -772,7 +772,7 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 		# 右侧红砖烤炉基座 + 圆拱炉膛火光 + 高烟囱 + 蒸汽团
 		add_chamfer_box(ctx, Vector3(oven_w, 1.24, d - 0.10), Vector3(oven_cx, 0.62, -0.02), "stone_warm", 0.03)
 		add_chamfer_box(ctx, Vector3(oven_w - 0.06, 0.64, d - 0.18), Vector3(oven_cx, 1.54, -0.04), "terracotta_pot", 0.03)
-		DeclarativeV2.add_arch(
+		_decl_v2().add_arch(
 			ctx, oven_w - 0.12, 0.44, d - 0.16, 0.15,
 			Vector3(oven_cx, 1.84, -0.04), Vector3.ZERO, "terracotta_pot", 10, 0.0, 180.0, true, "stone_warm"
 		)
@@ -780,7 +780,7 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 		add_chamfer_box(ctx, Vector3(oven_w * 0.46, 0.34, 0.14), Vector3(oven_cx, 1.48, hd - 0.14), "fabric_coral", 0.02, Vector3.ZERO, "glass", 0)
 		# 高挑砖砌烟囱与黄铜风帽 (直冲 y = 3.22m，形成极强纵向地标轮廓!)
 		add_chamfer_box(ctx, Vector3(0.34, 1.22, 0.34), Vector3(oven_cx + 0.10, 2.62, -hd + 0.32), "terracotta_pot", 0.02)
-		DeclarativeV2.add_lathe(
+		_decl_v2().add_lathe(
 			ctx, [Vector2(0.24, 0.0), Vector2(0.06, 0.16), Vector2(0.0, 0.20)],
 			Vector3(oven_cx + 0.10, 3.24, -hd + 0.32), Vector3.ZERO, "brass_gold", 8
 		)
@@ -790,7 +790,7 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 		add_chamfer_box(ctx, Vector3(counter_w, 0.96, d - 0.14), Vector3(cnt_cx, 0.48, 0.02), wood_r, 0.03)
 		add_chamfer_box(ctx, Vector3(counter_w + 0.10, 0.10, d + 0.04), Vector3(cnt_cx, 1.00, 0.03), "wood_dark", 0.02)
 		ctx.add_surface_plane("counter_0", 1.05, cnt_cx - counter_w * 0.46, cnt_cx + counter_w * 0.46, -hd + 0.16, hd - 0.12)
-		DeclarativeV2.add_wedge_or_gable(
+		_decl_v2().add_wedge_or_gable(
 			ctx, Vector3(counter_w * 0.56, 0.36, 0.54),
 			Vector3(cnt_cx - counter_w * 0.18, 1.23, 0.08), Vector3.ZERO,
 			"window_day", false, "+z", 0.32, "x", "glass", 1
@@ -798,7 +798,7 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 		# 饱满大尺寸金黄圆欧包与斜插法棍篮 (>= 5px 清晰可读!)
 		add_foliage_puff(ctx, Vector3(0.20, 0.14, 0.18), Vector3(cnt_cx - counter_w * 0.22, 1.16, 0.08), "roof_honey_thatch", "palette", 1, 0.5)
 		add_foliage_puff(ctx, Vector3(0.18, 0.13, 0.16), Vector3(cnt_cx + counter_w * 0.18, 1.16, 0.14), "fabric_ochre", "palette", 1, 2.1)
-		DeclarativeV2.add_hollow_box(
+		_decl_v2().add_hollow_box(
 			ctx, Vector3(0.42, 0.32, 0.34), Vector3(cnt_cx + counter_w * 0.24, 1.21, -0.18),
 			Vector3.ZERO, "wood_cedar", 0.065, 0.065, "+y"
 		)
@@ -823,7 +823,7 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 			add_chamfer_box(ctx, Vector3(sw_b * 0.90, 0.20, 0.08), Vector3(sx_b, 2.18, hd + 0.26), r_b, 0.018)
 
 		add_chamfer_box(ctx, Vector3(0.08, 0.08, 0.48), Vector3(-hw + 0.14, 2.02, hd + 0.08), "iron_dark", 0.01)
-		DeclarativeV2.add_arch(
+		_decl_v2().add_arch(
 			ctx, 0.34, 0.20, 0.09, 0.09,
 			Vector3(-hw + 0.14, 1.76, hd + 0.24), Vector3(0.0, 90.0, 0.0), "brass_gold", 8, 0.0, 180.0, false
 		)
@@ -838,7 +838,7 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 		var wh_cx: float = hw - wheel_w * 0.5
 
 		# 左侧三层敞口博古窑木高架 (hollow_box + 分层隔板 + 大尺寸 lathe 陶罐群)
-		DeclarativeV2.add_hollow_box(
+		_decl_v2().add_hollow_box(
 			ctx, Vector3(tower_w, 2.18, d - 0.28), Vector3(tw_cx, 1.14, -0.08),
 			Vector3.ZERO, "wood_dark", 0.10, 0.12, "+z", 0.02, "wood_cedar"
 		)
@@ -855,13 +855,13 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 				var jr: String = jar_ramps[(ji * 2 + ti + rng.randi_range(0, 4)) % jar_ramps.size()]
 				if (ji + ti) % 2 == 0:
 					# 高挑细颈彩陶瓶 (0.48m = 7.7px 高!)
-					DeclarativeV2.add_lathe(
+					_decl_v2().add_lathe(
 						ctx, [Vector2(0.09, 0.0), Vector2(0.17, 0.18), Vector2(0.075, 0.36), Vector2(0.11, 0.46)],
 						Vector3(jx, sy_p + 0.04, -0.04), Vector3.ZERO, jr, 10, 0.063, true
 					)
 				else:
 					# 宽腹大陶瓮 (0.38m = 6.1px 宽!)
-					DeclarativeV2.add_lathe(
+					_decl_v2().add_lathe(
 						ctx, [Vector2(0.12, 0.0), Vector2(0.20, 0.16), Vector2(0.15, 0.32)],
 						Vector3(jx, sy_p + 0.04, -0.04), Vector3.ZERO, jr, 10, 0.065, true
 					)
@@ -870,7 +870,7 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 		add_chamfer_box(ctx, Vector3(wheel_w, 0.72, d - 0.20), Vector3(wh_cx, 0.36, 0.06), wood_r, 0.025)
 		ctx.add_surface_plane("wheel_table", 0.72, wh_cx - wheel_w * 0.45, wh_cx + wheel_w * 0.45, -hd + 0.18, hd - 0.12)
 		add_tapered_limb(ctx, 0.24, 0.24, Vector3(wh_cx, 0.72, 0.08), Vector3(wh_cx, 0.79, 0.08), "stone_slate", 12)
-		DeclarativeV2.add_lathe(
+		_decl_v2().add_lathe(
 			ctx, [Vector2(0.11, 0.0), Vector2(0.19, 0.16), Vector2(0.13, 0.30), Vector2(0.16, 0.38)],
 			Vector3(wh_cx, 0.79, 0.08), Vector3.ZERO, "terracotta_pot", 10, 0.063, true
 		)
@@ -887,7 +887,7 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 			ctx, Vector3(w * 0.48, 0.07, d + 0.36),
 			Vector3(-hw * 0.38, 2.66, 0.04), str_a, 0.018, Vector3(8.0, 0.0, -14.0)
 		)
-		DeclarativeV2.add_lathe(
+		_decl_v2().add_lathe(
 			ctx, [Vector2(0.04, 0.0), Vector2(0.12, 0.10), Vector2(0.08, 0.22), Vector2(0.0, 0.25)],
 			Vector3(wh_cx + 0.18, 1.76, hd + 0.04), Vector3.ZERO, "window_night", 8, 0.0, false, false, "", "glass", 0
 		)
@@ -906,7 +906,7 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 
 	# 右前高挑商会燕尾三角旗桅杆 (y = 3.06m)
 	add_tapered_limb(ctx, 0.055, 0.045, Vector3(hw - 0.16, 2.48, hd - 0.16), Vector3(hw - 0.16, 3.08, hd - 0.16), "wood_dark", 6)
-	DeclarativeV2.add_wedge_or_gable(
+	_decl_v2().add_wedge_or_gable(
 		ctx, Vector3(0.46, 0.24, 0.07), Vector3(hw + 0.08, 2.92, hd - 0.16),
 		Vector3(0.0, 0.0, -90.0), str_a, false, "+z", 0.0
 	)
@@ -927,14 +927,14 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 	for ci in range(n_crates):
 		var cx: float = -hw + 0.12 + (float(ci) + 0.5) * crate_span
 		var cw: float = crate_span * 0.84
-		DeclarativeV2.add_hollow_box(ctx, Vector3(cw, 0.22, 0.62), Vector3(cx, 1.26, 0.06), Vector3(8.0, rng.randf_range(-4.0, 4.0), 0.0), "wood_cedar", 0.065, 0.065, "+y")
+		_decl_v2().add_hollow_box(ctx, Vector3(cw, 0.22, 0.62), Vector3(cx, 1.26, 0.06), Vector3(8.0, rng.randf_range(-4.0, 4.0), 0.0), "wood_cedar", 0.065, 0.065, "+y")
 		var g_roll: int = rng.randi_range(0, 2)
 		if g_roll == 0:
 			add_foliage_puff(ctx, Vector3(cw * 0.42, 0.18, 0.24), Vector3(cx, 1.42, 0.06), "foliage_meadow", "foliage", 2, cx * 2.3)
 		elif g_roll == 1:
 			add_foliage_puff(ctx, Vector3(0.18, 0.14, 0.16), Vector3(cx - 0.08, 1.40, 0.04), "roof_honey_thatch", "palette", 1, cx)
 		else:
-			DeclarativeV2.add_lathe(ctx, [Vector2(0.09, 0.0), Vector2(0.15, 0.15), Vector2(0.11, 0.28)], Vector3(cx, 1.32, 0.06), Vector3.ZERO, "fabric_teal", 8, 0.063, true)
+			_decl_v2().add_lathe(ctx, [Vector2(0.09, 0.0), Vector2(0.15, 0.15), Vector2(0.11, 0.28)], Vector3(cx, 1.32, 0.06), Vector3.ZERO, "fabric_teal", 8, 0.063, true)
 
 
 # 3. 程序化自适应分格店铺凸窗 (mount: wall — 随 width_m 自动从 2 格窗平滑增殖至 3/4/5/6 格橱窗 + 条纹雨篷 + 花箱!)

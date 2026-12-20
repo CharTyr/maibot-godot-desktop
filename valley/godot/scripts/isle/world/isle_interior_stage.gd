@@ -12,12 +12,12 @@ const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.
 const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
 const IsleInteriorWalkScript = preload("res://scripts/isle/world/isle_interior_walk.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
-const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
-const IsleCritterBug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
-const IsleCritterSea3D = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
 const ValleyCurtainsScript = preload("res://scripts/valley_curtains.gd")
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
-const UgcContextChemistryScript = preload("res://scripts/ugc_context_chemistry.gd")
+static func _critter_sprite_forge(): return load("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+static func _bug_3d(): return load("res://scripts/isle/world/isle_critter_bug_3d.gd")
+static func _sea_3d(): return load("res://scripts/isle/world/isle_critter_sea_3d.gd")
+static func _chem_script(): return load("res://scripts/ugc_context_chemistry.gd")
 
 signal exit_requested()
 signal room_switch_requested(target_room: String, entry: String)
@@ -62,7 +62,7 @@ var _hearth_states: Dictionary = {} # uid -> bool (hearth lit/unlit state!)
 var _hearth_flames: Array[Dictionary] = [] # [{uid, flame, light, base_y, base_e, phase}]
 var _hearth_crackle_cd: float = 1.4
 var _hearth_time: float = 0.0
-var _context_chemistry: UgcContextChemistry = null
+var _context_chemistry = null
 var _last_shell_signature: String = ""
 var _last_lighting_hour: float = -99.0
 var _motes_active: bool = false
@@ -607,7 +607,7 @@ func _sync_indoor_2d_billboards() -> void:
 	for uid_v in _furniture_nodes.keys():
 		var fn := _furniture_nodes[uid_v] as Node3D
 		if fn != null and is_instance_valid(fn) and fn.has_meta("critter_2d_billboard"):
-			IsleCritterSpriteForgeScript.sync_billboard_to_camera(fn, pitch_d, yaw_d)
+			_critter_sprite_forge().sync_billboard_to_camera(fn, pitch_d, yaw_d)
 
 
 func _tick_indoor_3d_critters() -> void:
@@ -617,12 +617,12 @@ func _tick_indoor_3d_critters() -> void:
 		if fn == null or not is_instance_valid(fn):
 			continue
 		if fn.has_meta("live_sea_3d"):
-			IsleCritterSea3D.animate_sea_3d(fn.get_meta("live_sea_3d") as Node3D, _critter_anim_time, float(c_idx) * 1.41)
+			_sea_3d().animate_sea_3d(fn.get_meta("live_sea_3d") as Node3D, _critter_anim_time, float(c_idx) * 1.41)
 		elif fn.has_meta("live_bug_3d"):
 			var lb := fn.get_meta("live_bug_3d") as Node3D
 			var b_kind := String(lb.get_meta("critter_kind", "beetle")) if (lb != null and is_instance_valid(lb)) else "beetle"
 			var b_fly := (b_kind in ["butterfly", "dragonfly", "bee", "firefly"])
-			IsleCritterBug3D.animate_bug_3d(lb, _critter_anim_time, float(c_idx) * 1.41, NAN, b_fly, false, "idle")
+			_bug_3d().animate_bug_3d(lb, _critter_anim_time, float(c_idx) * 1.41, NAN, b_fly, false, "idle")
 		c_idx += 1
 
 
@@ -778,7 +778,7 @@ func _rebuild_room_scene(rebuild_shell: bool) -> void:
 	if rebuild_shell:
 		_teardown_interior_nodes()
 		if catalog != null:
-			_shell_node = RoomShellBuilder.build_room_node(current_spec, catalog)
+			_shell_node = (load("res://scripts/room_shell_builder.gd")).build_room_node(current_spec, catalog)
 			add_child(_shell_node)
 			if site_id == Cabin.SITE:
 				IsleItemModelForgeScript.dress_showroom(_shell_node, current_spec)
@@ -807,7 +807,7 @@ func _rebuild_room_scene(rebuild_shell: bool) -> void:
 		_furniture_holder = Node3D.new()
 		_furniture_holder.name = "InteriorFurniture"
 		add_child(_furniture_holder)
-		_context_chemistry = UgcContextChemistryScript.new()
+		_context_chemistry = _chem_script().new()
 		_context_chemistry.name = "InteriorContextChemistry"
 		add_child(_context_chemistry)
 		_last_shell_signature = _compute_shell_signature(current_spec)
@@ -1092,7 +1092,7 @@ func _rebuild_window_lighting_rig() -> void:
 	# The builder also refreshes ambient light for windowless rooms, even without a shaft material.
 	var sun_light: DirectionalLight3D = game.get("sun_light") as DirectionalLight3D if game != null else null
 	var dir_to_sun := sun_light.basis.z.normalized() if sun_light != null else Vector3(0.32, 0.78, 0.54).normalized()
-	_window_rig = RoomShellBuilder.build_indoor_window_lighting_rig(current_spec, win_recs, dir_to_sun, catalog, shaft_mat)
+	_window_rig = (load("res://scripts/room_shell_builder.gd")).build_indoor_window_lighting_rig(current_spec, win_recs, dir_to_sun, catalog, shaft_mat)
 	_shell_node.add_child(_window_rig)
 
 
@@ -1159,7 +1159,7 @@ func _rebuild_furniture_nodes() -> void:
 		if node.has_meta("critter_2d_billboard"):
 			var pitch_d := player_actor.cam_pitch_deg if player_actor != null else -28.5
 			var yaw_d := player_actor.cam_yaw_deg if player_actor != null else 0.0
-			IsleCritterSpriteForgeScript.sync_billboard_to_camera(node, pitch_d, yaw_d)
+			_critter_sprite_forge().sync_billboard_to_camera(node, pitch_d, yaw_d)
 		# Add / bind cozy toggleable warm lamp glow & hearth flame on indoor fixtures (with persisted state!)
 		var idef_l: Dictionary = db.get_item(iid) if db != null else {}
 		var tags_l: Array = idef_l.get("tags", []) as Array
@@ -1224,6 +1224,8 @@ func _rebuild_furniture_nodes() -> void:
 
 	if _context_chemistry != null and is_instance_valid(_context_chemistry):
 		_context_chemistry.rebuild_for_isle_indoor(items, catalog, db, current_spec)
+	if catalog != null and catalog.has_method("prune_unused_glb_cache"):
+		catalog.prune_unused_glb_cache()
 
 
 func _build_fallback_hearth_flame() -> Node3D:

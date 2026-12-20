@@ -10,17 +10,15 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
-const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+static func _critter_sprite_forge(): return load("res://scripts/isle/world/isle_critter_sprite_forge.gd")
 const IsleCritter3DSculpt = preload("res://scripts/isle/world/isle_critter_3d_sculpt.gd")
-const IsleCritterBug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
-const IsleCritterSea3D = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
 const IslePlant3D = preload("res://scripts/isle/world/isle_plant_3d.gd")
 const IsleTree3D = preload("res://scripts/isle/world/isle_tree_3d.gd")
 const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
-const UgcContextChemistryScript = preload("res://scripts/ugc_context_chemistry.gd")
+static func _chem_script(): return load("res://scripts/ugc_context_chemistry.gd")
 
 ## Unified 1A world proportion constants (read by IsleWorldProps, placement ghosts & peer occlusion/camera queries).
 const WORLD_TREE_SCALE_BASE: float = 1.40
@@ -40,7 +38,7 @@ var _flora_root: Node3D
 var _npcs_root: Node3D
 var _critters_root: Node3D
 var _fx_root: Node3D
-var _context_chemistry: UgcContextChemistry = null
+var _context_chemistry = null
 var _ghost_node: Node3D
 var _seaplane_node: Node3D
 var _seaplane_propeller: Node3D
@@ -168,9 +166,7 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleCo
 	_fx_root = Node3D.new()
 	_fx_root.name = "IsleWorldFx"
 	add_child(_fx_root)
-	_context_chemistry = UgcContextChemistryScript.new()
-	_context_chemistry.name = "IsleContextChemistry"
-	add_child(_context_chemistry)
+	_context_chemistry = null
 
 
 func sync_npcs_to_camera(pitch_deg: float, yaw_deg: float) -> void:
@@ -183,15 +179,15 @@ func sync_npcs_to_camera(pitch_deg: float, yaw_deg: float) -> void:
 	for bid_k in _bug_nodes.keys():
 		var bn: Node3D = _bug_nodes[bid_k] as Node3D
 		if bn != null and is_instance_valid(bn) and bn.has_meta("critter_2d_billboard"):
-			IsleCritterSpriteForgeScript.sync_billboard_to_camera(bn, pitch_deg, yaw_deg)
+			_critter_sprite_forge().sync_billboard_to_camera(bn, pitch_deg, yaw_deg)
 	for pid_k in _prop_nodes.keys():
 		var pn: Node3D = _prop_nodes[pid_k] as Node3D
 		if pn != null and is_instance_valid(pn) and pn.has_meta("critter_2d_billboard"):
-			IsleCritterSpriteForgeScript.sync_billboard_to_camera(pn, pitch_deg, yaw_deg)
+			_critter_sprite_forge().sync_billboard_to_camera(pn, pitch_deg, yaw_deg)
 	for arc in _drop_arcs:
 		var an := arc.get("node", null) as Node3D
 		if an != null and is_instance_valid(an) and an.has_meta("critter_2d_billboard"):
-			IsleCritterSpriteForgeScript.sync_billboard_to_camera(an, pitch_deg, yaw_deg)
+			_critter_sprite_forge().sync_billboard_to_camera(an, pitch_deg, yaw_deg)
 	if _context_chemistry != null and is_instance_valid(_context_chemistry) and _context_chemistry.has_method("sync_to_camera"):
 		_context_chemistry.sync_to_camera(pitch_deg, yaw_deg)
 
@@ -286,7 +282,7 @@ func spawn_drop_arc(start_world: Vector3, end_world: Vector3, item_id: String) -
 	node.position = start_world
 	_fx_root.add_child(node)
 	if node.has_meta("critter_2d_billboard"):
-		IsleCritterSpriteForgeScript.sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
+		_critter_sprite_forge().sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
 	_drop_arcs.append({
 		"node": node,
 		"start": start_world,
@@ -2521,6 +2517,10 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 	_rebuild_building_footprint_cache()
 	if _mat_ground_ref != null:
 		_sync_ground_tree_bases(_mat_ground_ref, _last_ground_sync_pos)
+	if (_context_chemistry == null or not is_instance_valid(_context_chemistry)) and not tile_map.placements.is_empty():
+		_context_chemistry = _chem_script().new()
+		_context_chemistry.name = "IsleContextChemistry"
+		add_child(_context_chemistry)
 	if _context_chemistry != null and is_instance_valid(_context_chemistry):
 		_context_chemistry.rebuild_for_isle_outdoor(tile_map, _building_footprints, catalog, db, eff_acre, eff_radius, false)
 
@@ -2897,7 +2897,7 @@ func _process(delta: float) -> void:
 			if pn == null or not is_instance_valid(pn):
 				continue
 			if pn.has_meta("live_sea_3d"):
-				IsleCritterSea3D.animate_sea_3d(pn.get_meta("live_sea_3d") as Node3D, _time_acc, float(p_idx) * 1.37)
+				(load("res://scripts/isle/world/isle_critter_sea_3d.gd")).animate_sea_3d(pn.get_meta("live_sea_3d") as Node3D, _time_acc, float(p_idx) * 1.37)
 			elif pn.has_meta("live_bug_3d"):
 				var lb := pn.get_meta("live_bug_3d") as Node3D
 				var b_kind := String(lb.get_meta("critter_kind", "beetle")) if (lb != null and is_instance_valid(lb)) else "beetle"
@@ -3853,7 +3853,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		root.add_child(model)
 		if model.has_meta("critter_2d_billboard"):
 			root.set_meta("critter_2d_billboard", true)
-			IsleCritterSpriteForgeScript.sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
+			_critter_sprite_forge().sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
 		return root
 
 	if kind == "furniture":
@@ -3888,7 +3888,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 					root.add_child(pw)
 		if model.has_meta("critter_2d_billboard"):
 			root.set_meta("critter_2d_billboard", true)
-			IsleCritterSpriteForgeScript.sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
+			_critter_sprite_forge().sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
 		return root
 
 	return root
@@ -4316,7 +4316,7 @@ func play_fish_catch_arc(fish_id: String, start_pos: Vector3, player_pos: Vector
 	node.scale = Vector3.ONE * 1.15
 	_critters_root.add_child(node)
 	if node.has_meta("critter_2d_billboard"):
-		IsleCritterSpriteForgeScript.sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
+		_critter_sprite_forge().sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
 	_drop_arcs.append({
 		"node": node,
 		"start": start_pos,
@@ -4347,7 +4347,7 @@ func play_bug_catch_arc(bug_id: String, start_pos: Vector3, player_pos: Vector3)
 	node.scale = Vector3.ONE * 1.1
 	_critters_root.add_child(node)
 	if node.has_meta("critter_2d_billboard"):
-		IsleCritterSpriteForgeScript.sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
+		_critter_sprite_forge().sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
 	_drop_arcs.append({
 		"node": node,
 		"start": start_pos,

@@ -41,7 +41,7 @@ func _run() -> void:
 	game.load_standalone_scene(1)
 	game.set_solar_hour(12.0)
 	loader = game.scene_loader
-	var bus := loader.capability_bus
+	var bus = loader.capability_bus
 	await settle()
 	var a := loader.find_record_by_uid("window_curtain_01")
 	var b := loader.find_record_by_uid("window_curtain_05")

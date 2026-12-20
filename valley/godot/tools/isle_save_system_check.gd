@@ -208,7 +208,7 @@ func _run_all() -> void:
 	k.request_return_to_startup()
 	await process_frame
 	k = game.isle_kernel as IsleKernelScript
-	var sm := k.ui_root.save_manager_modal
+	var sm: IsleSaveManagerModal = k.ui_root.save_manager_modal
 	_assert(k._startup_select_mode and sm.is_open and sm.slots.size() == 2, "4.1 Returning to Startup Save Selection lists both slots", sm.slots.size())
 	var s0: Dictionary = sm.slots[0]
 	var s1: Dictionary = sm.slots[1]

@@ -1441,9 +1441,10 @@ static func _add_partition(st: SurfaceTool, root: Node3D, spec: Dictionary, cata
 	if not (spec.get("partition") is Dictionary):
 		return
 	var wall: Dictionary = spec["partition"]
-	var x: float = ValleyHomePackage._finite_f(wall.get("x"), 0.0, -hx + 1.0, hx - 1.0)
-	var end_z: float = ValleyHomePackage._finite_f(wall.get("end_z"), -1.5, -hz + 0.8, hz - 1.5)
-	var turn: float = ValleyHomePackage._finite_f(wall.get("return_m"), 0.0, -hx - x, hx - x)
+	var hpkg_sc: Variant = load("res://scripts/valley_home_package.gd")
+	var x: float = float(hpkg_sc.call("_finite_f", wall.get("x"), 0.0, -hx + 1.0, hx - 1.0))
+	var end_z: float = float(hpkg_sc.call("_finite_f", wall.get("end_z"), -1.5, -hz + 0.8, hz - 1.5))
+	var turn: float = float(hpkg_sc.call("_finite_f", wall.get("return_m"), 0.0, -hx - x, hx - x))
 	var trim: Vector2 = catalog.get_ramp_uv(String(th["trim"]))
 	var panel: Vector2 = catalog.get_ramp_uv(String(th["dado"]))
 	var inset: Vector2 = catalog.get_ramp_uv(String(th["upper_wall"]))

@@ -169,7 +169,7 @@ var _btn_more: MBtn = null
 var _btn_close: MBtn = null
 
 var _selector: _MillenniumPopupMenu = null
-var _file_dlg: FileDialog = FileDialog.new()
+var _file_dlg: FileDialog = null
 var _menu_cb: Callable = Callable()
 
 
@@ -1416,6 +1416,7 @@ func _build_ui() -> void:
 	_body_row.add_child(_left_col)
 
 	view.own_world_3d = true
+	view.positional_shadow_atlas_size = 0
 	view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(view)
 	view.add_child(cam)
@@ -1541,12 +1542,7 @@ func _build_ui() -> void:
 		if _menu_cb.is_valid():
 			_menu_cb.call(idx)
 	)
-	_file_dlg.access = FileDialog.ACCESS_FILESYSTEM
-	_file_dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	_file_dlg.use_native_dialog = true
-	_file_dlg.filters = PackedStringArray(["*.png ; PNG"])
-	_file_dlg.file_selected.connect(func(p: String) -> void: _on_files_dropped(PackedStringArray([p])))
-	add_child(_file_dlg)
+	# FileDialog allocated lazily on demand to avoid idle 1320x828 Window Viewport allocation
 
 	# Bespoke Millennium Color Picker Popover (mounts over right half, keeps 3D character visible!)
 	_color_picker = ColorPickerPop.new()
@@ -2851,6 +2847,14 @@ func _on_more_menu_choice(idx: int) -> void:
 
 func _open_import_file() -> void:
 	_end_input()
+	if _file_dlg == null:
+		_file_dlg = FileDialog.new()
+		_file_dlg.access = FileDialog.ACCESS_FILESYSTEM
+		_file_dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		_file_dlg.use_native_dialog = true
+		_file_dlg.filters = PackedStringArray(["*.png ; PNG"])
+		_file_dlg.file_selected.connect(func(p: String) -> void: _on_files_dropped(PackedStringArray([p])))
+		add_child(_file_dlg)
 	_file_dlg.popup_centered_ratio(0.65)
 
 

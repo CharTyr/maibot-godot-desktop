@@ -13,19 +13,27 @@ const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const VP_W: int = 442
 const VP_H: int = 278
 
+static func _finite_f(val: Variant, def_v: float, lo: float, hi: float) -> float:
+	if not (val is float or val is int):
+		return def_v
+	var f: float = float(val)
+	if is_nan(f) or is_inf(f):
+		return def_v
+	return clampf(f, lo, hi)
+
 var catalog: ValleyCatalog
-var world_topology: ValleyWorldTopology
+var world_topology = null
 var passage_hint: Label
 var scene_loader: ValleySceneLoader
-var workbench: SummerhouseWorkbench
-var pocket_hud: ValleyPocketHud
+var workbench = null
+var pocket_hud = null
 var weather_system: ValleyWeatherSystem
-var nav_graph: ValleyNavGraph3D
+var nav_graph = null
 var nature
-var rpc_daemon: ValleyAgentRpcDaemon
-var autonomy_director: ValleyAutonomousLifeDirector
-var gameplay_runtime: ValleyGameplayRuntime
-var command_input: ValleyCommandInput
+var rpc_daemon = null
+var autonomy_director = null
+var gameplay_runtime = null
+var command_input = null
 var _dev_solar_pinned: bool = false
 var _dev_mode_explicit: bool = false
 var _error_overlay: Control = null
@@ -44,9 +52,9 @@ var world_env: WorldEnvironment
 
 var outdoor_terrain_root: Node3D
 var flat_ground_root: Node3D
-var terrain_grid: ValleyTerrainGrid
+var terrain_grid = null
 var mat_ground_shared: ShaderMaterial
-var flora_scatter: MeadowFloraScatter
+var flora_scatter = null
 
 var current_scene_idx: int = 0
 var startup_world_slot_override: String = ""
@@ -55,7 +63,7 @@ var isle_mode_active: bool = false
 var isle_kernel: Node = null
 var _isle_base_args: PackedStringArray = PackedStringArray()
 var _isle_custom_save_root: String = ""
-var world_session := preload("res://scripts/valley_world_session.gd").new()
+var world_session = null
 var _nav_rebake_countdown: int = 0
 var _nav_physics_sync_ticks: int = 0
 var _nav_baked_pre_sync: bool = false
@@ -112,9 +120,12 @@ func _exit_tree() -> void:
 			RenderingServer.frame_pre_draw.disconnect(scene_loader._layout_bubbles)
 		scene_loader.clear_multimesh_batches(false)
 		scene_loader._mm_styled_mesh_cache.clear()
-	UgcProceduralAssetBuilder.clear_package_cache()
-	ValleyCapabilityBus._fx_mesh_cache.clear()
-	UgcContextChemistry._chem_mesh_cache.clear()
+	if ResourceLoader.has_cached("res://scripts/ugc_procedural_asset_builder.gd"):
+		(load("res://scripts/ugc_procedural_asset_builder.gd")).clear_package_cache()
+	if ResourceLoader.has_cached("res://scripts/valley_capability_bus.gd"):
+		(load("res://scripts/valley_capability_bus.gd"))._fx_mesh_cache.clear()
+	if ResourceLoader.has_cached("res://scripts/ugc_context_chemistry.gd"):
+		(load("res://scripts/ugc_context_chemistry.gd"))._chem_mesh_cache.clear()
 	nav_graph = null
 	catalog = null
 	world_topology = null
@@ -141,7 +152,7 @@ func _ready() -> void:
 	if boot_isle_direct:
 		_build_shared_ground_material_only()
 	else:
-		world_topology = ValleyWorldTopology.new()
+		world_topology = (load("res://scripts/valley_world_topology.gd")).new()
 		world_topology.load_all()
 		_build_outdoor_terrain()
 
@@ -222,7 +233,9 @@ func boot_isle_kernel(p_args: PackedStringArray, p_custom_save_root: String = ""
 			remove_child(old_k)
 		old_k.name = "IsleKernelClosing"
 		old_k.queue_free()
+	var _leaf_pins: Array = (load("res://scripts/isle/core/isle_boot_warmup.gd")).prewarm_leaf_first()
 	var kernel_sc := load("res://scripts/isle/core/isle_kernel.gd")
+	_leaf_pins.clear()
 	isle_kernel = kernel_sc.new()
 	isle_kernel.name = "IsleKernel"
 	add_child(isle_kernel)
@@ -329,7 +342,7 @@ func ensure_nav_graph_baked_now() -> Dictionary:
 	return nav_graph.get_stats()
 
 
-func rebake_nav_graph_now(p_step_m: float = ValleyNavGraph3D.DEFAULT_STEP_M) -> Dictionary:
+func rebake_nav_graph_now(p_step_m: float = 0.50) -> Dictionary:
 	_nav_patch_countdown = 0
 	_has_pending_nav_dirty_rect = false
 	if _nav_physics_sync_ticks > 0:
@@ -548,12 +561,12 @@ func _build_outdoor_terrain() -> void:
 	upper_lawn.material_override = mat_ground_shared
 	flat_ground_root.add_child(upper_lawn)
 
-	terrain_grid = ValleyTerrainGrid.new()
+	terrain_grid = (load("res://scripts/valley_terrain_grid.gd")).new()
 	terrain_grid.setup(catalog, mat_ground_shared)
 	terrain_grid.terrain_modified.connect(_on_terrain_grid_modified)
 	outdoor_terrain_root.add_child(terrain_grid)
 
-	flora_scatter = MeadowFloraScatter.new()
+	flora_scatter = (load("res://scripts/meadow_flora_scatter.gd")).new()
 	flora_scatter.setup(mat_ground_shared)
 	outdoor_terrain_root.add_child(flora_scatter)
 
@@ -587,24 +600,24 @@ func _apply_camera_header_from_scene_dict(pre_d: Dictionary) -> void:
 	var tgt: Array = cam_cfg.get("target", [0.0, 1.5, 0.0]) if cam_cfg.get("target", null) is Array else [0.0, 1.5, 0.0]
 	if tgt.size() >= 3:
 		cam_home_target_pos = Vector3(
-			ValleyHomePackage._finite_f(tgt[0], 0.0, -64.0, 64.0),
-			ValleyHomePackage._finite_f(tgt[1], 1.5, -4.0, 18.0),
-			ValleyHomePackage._finite_f(tgt[2], 0.0, -64.0, 64.0)
+			_finite_f(tgt[0], 0.0, -64.0, 64.0),
+			_finite_f(tgt[1], 1.5, -4.0, 18.0),
+			_finite_f(tgt[2], 0.0, -64.0, 64.0)
 		)
 	else:
 		cam_home_target_pos = Vector3(0.0, 1.5, 0.0)
 	cam_target_pos = cam_home_target_pos
 	cam_desired_target_pos = cam_home_target_pos
-	base_ortho_size = ValleyHomePackage._finite_f(cam_cfg.get("ortho_height_m", 17.375), 17.375, 6.5, 28.0)
-	cam_pitch_deg = ValleyHomePackage._finite_f(cam_cfg.get("pitch", -30.0 if is_in_pre else -28.0), -28.5, -62.0, -12.0)
-	cam_base_yaw_deg = ValleyHomePackage._finite_f(cam_cfg.get("yaw", 0.0), 0.0, -180.0, 180.0)
+	base_ortho_size = _finite_f(cam_cfg.get("ortho_height_m", 17.375), 17.375, 6.5, 28.0)
+	cam_pitch_deg = _finite_f(cam_cfg.get("pitch", -30.0 if is_in_pre else -28.0), -28.5, -62.0, -12.0)
+	cam_base_yaw_deg = _finite_f(cam_cfg.get("yaw", 0.0), 0.0, -180.0, 180.0)
 	cam_max_peek_yaw_deg = clampf(float(cam_cfg.get("max_peek_yaw_deg", 14.0 if is_in_pre else 18.0)), 6.0, 24.0)
 	if cam_cfg.has("pan_limit_xz") and cam_cfg["pan_limit_xz"] is Array and (cam_cfg["pan_limit_xz"] as Array).size() >= 2:
 		var pl: Array = cam_cfg["pan_limit_xz"]
 		custom_pan_xz = Vector2(float(pl[0]), float(pl[1]))
 	# Center the expanded footprint without moving the authored furniture.
 	if is_in_pre and pre_d.get("room_spec") is Dictionary:
-		var extra := RoomShellBuilder.front_wing(pre_d.room_spec).size.y
+		var extra = (load("res://scripts/room_shell_builder.gd")).front_wing(pre_d.room_spec).size.y
 		cam_home_target_pos.z += extra * 0.5
 		cam_target_pos = cam_home_target_pos
 		cam_desired_target_pos = cam_home_target_pos
@@ -777,14 +790,16 @@ func load_formal_starter_scene() -> bool:
 	if world_session != null:
 		world_session.world_mode = "formal"
 		world_session.ensure_formal_items_bootstrapped()
-	return load_scene_by_path(ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH)
+	return load_scene_by_path(String((load("res://scripts/valley_world_topology.gd")).FORMAL_STARTER_OUTDOOR_PATH))
 
 
 func _ensure_legacy_runtime_mounted() -> void:
 	if autonomy_director != null:
 		return
+	if world_session == null:
+		world_session = (load("res://scripts/valley_world_session.gd")).new()
 	if world_topology == null:
-		world_topology = ValleyWorldTopology.new()
+		world_topology = (load("res://scripts/valley_world_topology.gd")).new()
 		world_topology.load_all()
 	if outdoor_terrain_root == null:
 		_build_outdoor_terrain()
@@ -794,12 +809,12 @@ func _ensure_legacy_runtime_mounted() -> void:
 		scene_loader.structure_changed.connect(_on_scene_structure_changed)
 	if not scene_loader.nav_region_dirty.is_connected(_on_scene_nav_region_dirty):
 		scene_loader.nav_region_dirty.connect(_on_scene_nav_region_dirty)
-	nav_graph = ValleyNavGraph3D.new()
-	rpc_daemon = ValleyAgentRpcDaemon.new()
+	nav_graph = (load("res://scripts/valley_nav_graph_3d.gd")).new()
+	rpc_daemon = (load("res://scripts/valley_agent_rpc_daemon.gd")).new()
 	rpc_daemon.name = "ValleyAgentRpcDaemon"
 	add_child(rpc_daemon)
 	rpc_daemon.setup(self, scene_loader, scene_loader.capability_bus, world_topology, sub_viewport, 19770, nav_graph)
-	workbench = SummerhouseWorkbench.new()
+	workbench = (load("res://scripts/summerhouse_workbench.gd")).new()
 	workbench.rpc_daemon = rpc_daemon
 	workbench.nav_graph = nav_graph
 	add_child(workbench)
@@ -816,7 +831,7 @@ func _ensure_legacy_runtime_mounted() -> void:
 	workbench.request_adjust_solar_hour.connect(_on_workbench_adjust_solar_hour)
 	if workbench.has_signal("request_visual_light_preview"):
 		workbench.connect("request_visual_light_preview", _on_workbench_visual_light_preview)
-	autonomy_director = ValleyAutonomousLifeDirector.new()
+	autonomy_director = (load("res://scripts/valley_autonomous_life.gd")).new()
 	autonomy_director.name = "ValleyAutonomousLifeDirector"
 	add_child(autonomy_director)
 	autonomy_director.setup(self, scene_loader, scene_loader.capability_bus, nav_graph, workbench)
@@ -828,7 +843,7 @@ func _ensure_legacy_runtime_mounted() -> void:
 		rpc_daemon.broadcast_event("resident_social_encounter", {"char_a": ca, "char_b": cb, "summary": sum_s})
 	)
 	autonomy_director.activity_lifecycle_event.connect(_on_activity_lifecycle_event)
-	gameplay_runtime = ValleyGameplayRuntime.new()
+	gameplay_runtime = (load("res://scripts/valley_gameplay_runtime.gd")).new()
 	gameplay_runtime.name = "ValleyGameplayRuntime"
 	add_child(gameplay_runtime)
 	gameplay_runtime.setup(self, scene_loader, autonomy_director, world_session)
@@ -838,11 +853,11 @@ func _ensure_legacy_runtime_mounted() -> void:
 	passage_hint.visible = false
 	passage_hint.modulate = Color.WHITE
 	add_child(passage_hint)
-	command_input = ValleyCommandInput.new()
+	command_input = (load("res://scripts/valley_command_input.gd")).new()
 	command_input.name = "ValleyCommandInput"
 	add_child(command_input)
 	command_input.setup(self, scene_loader, autonomy_director, gameplay_runtime)
-	pocket_hud = ValleyPocketHud.new()
+	pocket_hud = (load("res://scripts/valley_pocket_hud.gd")).new()
 	pocket_hud.name = "ValleyPocketHud"
 	add_child(pocket_hud)
 	move_child(workbench, get_child_count() - 1)
@@ -897,7 +912,7 @@ func _start_world(args: PackedStringArray) -> void:
 					if bf != null:
 						bf.store_buffer(raw_b)
 						bf.close()
-		world_session = preload("res://scripts/valley_world_session.gd").new()
+		world_session = (load("res://scripts/valley_world_session.gd")).new()
 		world_session.slot = slot
 		world_session.store = legacy_store
 		world_session.world_epoch = prev_epoch
@@ -915,9 +930,9 @@ func _start_world(args: PackedStringArray) -> void:
 	if scene_loader.current_scene_path.is_empty():
 		if not world_session.load_error.is_empty():
 			# Never use the failed slot as the fallback template or overwrite it.
-			var reason := world_session.load_error
-			var slot_name := world_session.slot
-			world_session = preload("res://scripts/valley_world_session.gd").new()
+			var reason: String = String(world_session.load_error)
+			var slot_name: String = String(world_session.slot)
+			world_session = (load("res://scripts/valley_world_session.gd")).new()
 			world_session.load_error = reason
 			world_session.slot = slot_name
 			if gameplay_runtime != null:
@@ -1066,8 +1081,8 @@ func prepare_destination(scene_path: String, reset: bool = false) -> Dictionary:
 		var parent := scene_loader.serialize_scene_dict() if scene_loader.current_scene_path == plan.parent else prepare_destination(plan.parent)
 		if not parent.get("room_spec") is Dictionary:
 			return {}
-		initial = ValleyWorldTopology.Rooms.generate(parent, plan)
-	var scene := world_session.prepare_scene(scene_path, scene_loader.character_registry, reset, initial, catalog)
+		initial = (load("res://scripts/valley_world_topology.gd")).Rooms.generate(parent, plan)
+	var scene: Dictionary = world_session.prepare_scene(scene_path, scene_loader.character_registry, reset, initial, catalog)
 	world_topology.configure_floor(scene_path, scene)
 	return scene
 
@@ -1077,20 +1092,20 @@ func load_scene_by_path(scene_path: String, bypass_draft: bool = false, portal_u
 		return true
 	if not world_topology.has_scene_path(scene_path):
 		return false
-	var idx := world_topology.find_index_by_path(scene_path)
+	var idx: int = int(world_topology.find_index_by_path(scene_path))
 	if idx < 0:
 		idx = world_topology.find_formal_index_by_path(scene_path)
 	var data := prepare_destination(scene_path, bypass_draft)
 	if data.is_empty():
 		return false
-	if ValleyWorldTopology.is_dev_scene_path(scene_path) and world_session != null:
+	if bool((load("res://scripts/valley_world_topology.gd")).call("is_dev_scene_path", scene_path)) and world_session != null:
 		world_session.world_mode = "dev"
 		world_session.set_realtime_clock_enabled(false)
 	if data.get("type") == "indoor":
 		if world_topology.formal_home_keys.has(scene_path):
 			data["interior_key"] = world_topology.formal_home_keys[scene_path]
-		elif scene_path == ValleyWorldTopology.FORMAL_STARTER_TENT_PATH:
-			data["interior_key"] = ValleyWorldTopology.FORMAL_STARTER_TENT_KEY
+		elif scene_path == String((load("res://scripts/valley_world_topology.gd")).FORMAL_STARTER_TENT_PATH):
+			data["interior_key"] = String((load("res://scripts/valley_world_topology.gd")).FORMAL_STARTER_TENT_KEY)
 		elif world_topology.home_keys.has(scene_path):
 			data["interior_key"] = world_topology.home_keys[scene_path]
 		if not world_topology.room_plans.has(scene_path) and not portal_uid.is_empty() and not scene_loader.is_indoor_scene and not scene_loader.current_scene_path.begins_with("guest://") and data.has("room_spec"):
@@ -1106,7 +1121,7 @@ func load_scene_by_path(scene_path: String, bypass_draft: bool = false, portal_u
 				departed_guest_meta["weather_id"] = w_id_g
 				var w_lbl_g: String = String(gameplay_runtime.last_weather_sample.get("weather_label", "")).strip_edges()
 				if w_lbl_g.is_empty() and not w_id_g.is_empty():
-					w_lbl_g = String(ValleyGameplayRuntime.WeatherModelScript.WEATHER_LABELS.get(w_id_g, ""))
+					w_lbl_g = String((load("res://scripts/valley_weather_model.gd")).WEATHER_LABELS.get(w_id_g, ""))
 				if not w_lbl_g.is_empty():
 					departed_guest_meta["weather_label"] = w_lbl_g
 		gameplay_runtime.active_guest_owner_meta.clear()
@@ -1895,7 +1910,7 @@ func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 		if is_in:
 			bg_col = Color("#1B1513").lerp(Color("#191312"), dusk_w).lerp(Color("#120F12"), night_w)
 		else:
-			var bp_d: Dictionary = MeadowFloraScatter.get_biome_by_id(b_id)
+			var bp_d: Dictionary = (load("res://scripts/meadow_flora_scatter.gd")).call("get_biome_by_id", b_id) as Dictionary
 			var day_bg := Color(String(bp_d.get("bg", "#88B06A")))
 			var rain_bg := day_bg.darkened(0.18).lerp(Color("#4E6878"), 0.32)
 			var cur_bg := day_bg.lerp(rain_bg, cloud_dim)
@@ -2249,7 +2264,7 @@ func _process(delta: float) -> void:
 		else:
 			sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	if workbench != null and scene_loader != null and not scene_loader.is_indoor_scene:
-		var hint := outline_quad.visible and workbench.xray_mode != "off" and not workbench.is_open
+		var hint: bool = outline_quad.visible and workbench.xray_mode != "off" and not workbench.is_open
 		var hint_i: int = 1 if hint else 0
 		var ac_cnt: int = scene_loader.resident_actors.size()
 		if hint_i != _last_outdoor_occ_hint or ac_cnt != _last_outdoor_occ_actor_cnt:
@@ -2261,7 +2276,7 @@ func _process(delta: float) -> void:
 	if _nav_rebake_countdown > 0 and _nav_physics_sync_ticks <= 0:
 		_nav_rebake_countdown -= 1
 		if _nav_rebake_countdown == 0:
-			rebake_nav_graph_now(ValleyNavGraph3D.DEFAULT_STEP_M)
+			rebake_nav_graph_now(0.50)
 	elif _nav_patch_countdown > 0 and _nav_physics_sync_ticks <= 0:
 		_nav_patch_countdown -= 1
 		if _nav_patch_countdown == 0:
@@ -2359,9 +2374,9 @@ func _show_passage_hint(pos: Vector2) -> void:
 	var portal := _portal_hit(pos)
 	if portal.is_empty():
 		return
-	var raw_t := world_topology.get_friendly_title(portal.destination)
+	var raw_t: String = String(world_topology.get_friendly_title(portal.destination))
 	if " · " in raw_t:
-		var pts := raw_t.split(" · ", false)
+		var pts: PackedStringArray = raw_t.split(" · ", false)
 		raw_t = pts[pts.size() - 1]
 	passage_hint.text = raw_t
 	passage_hint.reset_size()
@@ -2633,7 +2648,7 @@ func _run_external_rpc_daemon_hold() -> void:
 	for _f in range(4):
 		await get_tree().process_frame
 	await workbench.ensure_thumbnails_ready(false)
-	rebake_nav_graph_now(ValleyNavGraph3D.DEFAULT_STEP_M)
+	rebake_nav_graph_now(0.50)
 	print("[RPC_READY] port=%d scene=%s nav_nodes=%d" % [rpc_daemon.active_port, scene_loader.current_scene_path, nav_graph.walkable_count])
 	await get_tree().create_timer(4.2).timeout
 	get_tree().quit(0)
@@ -2836,7 +2851,7 @@ static func _build_visited_atelier_guest_home_bundle() -> Dictionary:
 			g_waters.append(1 if is_stream else 0)
 
 	return {
-		"schema": ValleyHomePackage.SCHEMA_ID,
+		"schema": "mai_valley.home_package.v1",
 		"owner": {"author_id": "player_momo_atelier", "home_title": "桃桃的手作花房小院"},
 		"embedded_blueprints": embedded_bps,
 		"embedded_catalog_capabilities": embedded_caps,
@@ -3017,7 +3032,7 @@ static func _build_820_asset_megahome_stress_bundle() -> Dictionary:
 			waters.append(1 if (r == 10 and c >= 4 and c <= 15 and lv == 0) else 0)
 
 	return {
-		"schema": ValleyHomePackage.SCHEMA_ID,
+		"schema": "mai_valley.home_package.v1",
 		"owner": {"author_id": "stress_architect_820", "home_title": "1620件异构UGC串门极限压测岛"},
 		"embedded_blueprints": stress_bps,
 		"asset_manifest": {
@@ -3383,19 +3398,19 @@ func _run_headless_verification() -> void:
 	var stress_bundle: Dictionary = _build_820_asset_megahome_stress_bundle()
 
 	# 5A) 测量程序化 UGC 几何构建缓存加速比 (冷构建 180 次 vs _pkg_cache 共享 ArrayMesh 命中 180 次)
-	UgcProceduralAssetBuilder.clear_package_cache()
+	(load("res://scripts/ugc_procedural_asset_builder.gd")).clear_package_cache()
 	var sample_ugc_bp: Dictionary = catalog.get_block("ugc_market_stall")
 	var t_ugc_cold0: int = Time.get_ticks_usec()
 	for ui_c in range(180):
-		UgcProceduralAssetBuilder.clear_package_cache()
-		UgcProceduralAssetBuilder.build_ugc_package(catalog, sample_ugc_bp, 101 + (ui_c % 4) * 37, {})
+		(load("res://scripts/ugc_procedural_asset_builder.gd")).clear_package_cache()
+		(load("res://scripts/ugc_procedural_asset_builder.gd")).build_ugc_package(catalog, sample_ugc_bp, 101 + (ui_c % 4) * 37, {})
 	var ugc_cold_180_ms: float = float(Time.get_ticks_usec() - t_ugc_cold0) / 1000.0
 
 	for ui_pre in range(4):
-		UgcProceduralAssetBuilder.build_ugc_package(catalog, sample_ugc_bp, 101 + ui_pre * 37, {})
+		(load("res://scripts/ugc_procedural_asset_builder.gd")).build_ugc_package(catalog, sample_ugc_bp, 101 + ui_pre * 37, {})
 	var t_ugc_warm0: int = Time.get_ticks_usec()
 	for ui_w in range(180):
-		UgcProceduralAssetBuilder.build_ugc_package(catalog, sample_ugc_bp, 101 + (ui_w % 4) * 37, {})
+		(load("res://scripts/ugc_procedural_asset_builder.gd")).build_ugc_package(catalog, sample_ugc_bp, 101 + (ui_w % 4) * 37, {})
 	var ugc_warm_180_ms: float = maxf(float(Time.get_ticks_usec() - t_ugc_warm0) / 1000.0, 0.001)
 	var ugc_cache_speedup_x: float = ugc_cold_180_ms / ugc_warm_180_ms
 
@@ -3521,7 +3536,7 @@ func _run_headless_verification() -> void:
 				"cold_180_instantiations_ms": snappedf(ugc_cold_180_ms, 0.02),
 				"cached_180_instantiations_ms": snappedf(ugc_warm_180_ms, 0.003),
 				"ugc_geometry_cache_speedup_x": snappedf(ugc_cache_speedup_x, 0.1),
-				"cache_telemetry": UgcProceduralAssetBuilder.get_cache_stats()
+				"cache_telemetry": (load("res://scripts/ugc_procedural_asset_builder.gd")).get_cache_stats()
 			},
 			"4_uid_hash_index_lookup": {
 				"queries_count": 3000,
@@ -3645,7 +3660,7 @@ func _sync_building_chemistry_uniforms() -> void:
 			shelter_rects[shelter_cnt] = Vector4(center_xz.x, center_xz.y, hw + 0.58, hd + 0.58)
 			shelter_axes[shelter_cnt] = b_axis
 			shelter_cnt += 1
-		var w_lay: Dictionary = OutdoorBuildingBuilder.compute_wing_layout(b_spec)
+		var w_lay: Dictionary = (load("res://scripts/outdoor_building_builder.gd")).call("compute_wing_layout", b_spec) as Dictionary
 		if bool(w_lay.get("active", false)):
 			var w_center: Vector2 = center_xz + b_axis * float(w_lay["cx"]) + b_axis.orthogonal() * float(w_lay["cz"])
 			var whw: float = float(w_lay["width_m"]) * 0.5
@@ -3720,7 +3735,7 @@ func _refresh_outdoor_flora() -> void:
 func _cycle_outdoor_biome() -> void:
 	if scene_loader == null or scene_loader.is_indoor_scene:
 		return
-	var next_b: String = MeadowFloraScatter.next_biome_id(scene_loader.outdoor_biome)
+	var next_b: String = String((load("res://scripts/meadow_flora_scatter.gd")).call("next_biome_id", scene_loader.outdoor_biome))
 	if not scene_loader.transient_weather_base.is_empty():
 		scene_loader.scene_weather = scene_loader.transient_weather_base
 		scene_loader.transient_weather_base = ""

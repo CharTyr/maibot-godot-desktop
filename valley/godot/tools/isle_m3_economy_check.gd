@@ -275,19 +275,19 @@ func _run_all() -> void:
 	for res_v in [Vector2(1320.0, 828.0), Vector2(540.0, 360.0)]:
 		var tag := "%dx%d" % [int(res_v.x), int(res_v.y)]
 		k.ui_root.shop_modal.size = res_v; k.ui_root.shop_modal.open_modal("buy")
-		var r1 := k.ui_root.shop_modal.get_panel_rect()
+		var r1 = k.ui_root.shop_modal.get_panel_rect()
 		_check(r1.position.x >= 0.0 and r1.position.y >= 0.0 and r1.end.x <= res_v.x and r1.end.y <= res_v.y, "m3_shop_modal_fits_%s" % tag, str(r1))
 		k.ui_root.nook_stop_modal.size = res_v; k.ui_root.nook_stop_modal.open_modal("abd")
-		var r2 := k.ui_root.nook_stop_modal.get_panel_rect()
+		var r2 = k.ui_root.nook_stop_modal.get_panel_rect()
 		_check(r2.position.x >= 0.0 and r2.position.y >= 0.0 and r2.end.x <= res_v.x and r2.end.y <= res_v.y, "m3_nook_stop_fits_%s" % tag, str(r2))
 		k.ui_root.home_modal.size = res_v; k.ui_root.home_modal.open_modal("storage")
-		var r3 := k.ui_root.home_modal.get_panel_rect()
+		var r3 = k.ui_root.home_modal.get_panel_rect()
 		_check(r3.position.x >= 0.0 and r3.position.y >= 0.0 and r3.end.x <= res_v.x and r3.end.y <= res_v.y, "m3_home_modal_fits_%s" % tag, str(r3))
 		k.ui_root.mailbox_modal.size = res_v; k.ui_root.mailbox_modal.open_modal()
-		var r4 := k.ui_root.mailbox_modal.get_panel_rect()
+		var r4 = k.ui_root.mailbox_modal.get_panel_rect()
 		_check(r4.position.x >= 0.0 and r4.position.y >= 0.0 and r4.end.x <= res_v.x and r4.end.y <= res_v.y, "m3_mailbox_modal_fits_%s" % tag, str(r4))
 		k.ui_root.camera_mode.size = res_v; k.ui_root.camera_mode.open_mode()
-		var r5 := k.ui_root.camera_mode.get_panel_rect()
+		var r5 = k.ui_root.camera_mode.get_panel_rect()
 		_check(r5.position.x >= 0.0 and r5.position.y >= 0.0 and r5.end.x <= res_v.x and r5.end.y <= res_v.y, "m3_camera_mode_fits_%s" % tag, str(r5))
 		k.ui_root.camera_mode.close_mode()
 	# Verify native MaiValley left/right oblique peek & player DRIVEN walk animation frame advance!
@@ -410,7 +410,7 @@ func _run_all() -> void:
 	var closed_buy := shop.buy_cabinet("medicine", 1, sp, wallet, db, nstop, miles, 23)
 	var open_buy := shop.buy_cabinet("medicine", 1, sp, wallet, db, nstop, miles, 10)
 	k.ui_root.shop_modal.open_modal("buy", true)
-	var dropoff_locked := (k.ui_root.shop_modal._tab == "sell")
+	var dropoff_locked = (k.ui_root.shop_modal._tab == "sell")
 	k.ui_root.shop_modal.close_modal()
 	var sh_fail := IsleShopScript.new()
 	var tm_blk := IsleTileMapScript.new()
@@ -487,8 +487,8 @@ func _run_all() -> void:
 		k.ui_root.decor_ui.size = res_d
 		k.ui_root.open_decor_mode()
 		k.ui_root.decor_ui._compute_layout()
-		var sr := k.ui_root.decor_ui._shelf_rect
-		var tr := k.ui_root.decor_ui._tr_rect
+		var sr = k.ui_root.decor_ui._shelf_rect
+		var tr = k.ui_root.decor_ui._tr_rect
 		_check(k.ui_root.decor_ui.is_open and sr.position.x >= 0.0 and sr.end.x <= res_d.x and sr.end.y <= res_d.y and tr.position.x >= 0.0 and tr.end.x <= res_d.x, "m3_3d_decor_ui_fits_%dx%d" % [int(res_d.x), int(res_d.y)])
 		k.ui_root.decor_ui.close_mode()
 	k.exit_interior()

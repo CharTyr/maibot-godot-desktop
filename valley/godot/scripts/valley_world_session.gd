@@ -1086,7 +1086,7 @@ func settle_asset(loader: ValleySceneLoader, hour: float, request_id: String, ui
 		return replay
 	if not load_error.is_empty():
 		return {"ok": false, "reason": load_error}
-	var bus := loader.capability_bus
+	var bus = loader.capability_bus
 	var before := {}
 	if store != null:
 		for rec in loader.spawned_records:

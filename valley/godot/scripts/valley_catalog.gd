@@ -16,7 +16,12 @@ var ramp_rows: Dictionary = {}
 var ramp_row_to_name: Dictionary = {}
 var ramp_base_colors: Dictionary = {}
 var paintable_ramps: Array[String] = []
-var prefab_mgr: UgcPrefabManager
+var _prefab_mgr = null
+var prefab_mgr:
+	get:
+		return _ensure_prefab_mgr()
+	set(v):
+		_prefab_mgr = v
 var categories: Array = []
 var blocks: Dictionary = {}
 var _builtin_block_ids: Dictionary = {}
@@ -158,8 +163,10 @@ func _ensure_floor_theme_palette_uploaded() -> void:
 	var t_brd: Array[Vector3] = []
 	var t_inl: Array[Vector3] = []
 	var t_grv: Array[Vector3] = []
+	var rsb_sc: Variant = load("res://scripts/room_shell_builder.gd")
+	var r_themes: Array = rsb_sc.ROOM_THEMES
 	for i in range(8):
-		var th_d: Dictionary = RoomShellBuilder.ROOM_THEMES[mini(i, RoomShellBuilder.ROOM_THEMES.size() - 1)]
+		var th_d: Dictionary = r_themes[mini(i, r_themes.size() - 1)]
 		t_pats.append(int(th_d.get("floor_pattern", 0)))
 		var c_p: Color = Color(String(th_d.get("wood_primary", "#C99862")))
 		var c_s: Color = Color(String(th_d.get("wood_secondary", "#B98653")))
@@ -199,7 +206,7 @@ func update_indoor_floor_zones_texture(hx: float, hz: float, floor_zones: Array,
 		if not (zv is Dictionary):
 			continue
 		var zd: Dictionary = zv
-		var tid_b: int = RoomShellBuilder.get_theme_index_1based(String(zd.get("theme", "terracotta_bakery")))
+		var tid_b: int = int((load("res://scripts/room_shell_builder.gd")).call("get_theme_index_1based", String(zd.get("theme", "terracotta_bakery"))))
 		var ix0: int = clampi(int(roundf((float(zd.get("min_x", -2.0)) + hx) / (hx * 2.0) * w_px)), 0, w_px)
 		var ix1: int = clampi(int(roundf((float(zd.get("max_x", 2.0)) + hx) / (hx * 2.0) * w_px)), 0, w_px)
 		var iz0: int = clampi(int(roundf((float(zd.get("min_z", -2.0)) + hz) / depth * h_px)), 0, h_px)
@@ -360,9 +367,9 @@ func _ingest_ugc_blueprint_file(path: String) -> void:
 	if d.has("blueprints") and d["blueprints"] is Array:
 		for bp_v in d["blueprints"]:
 			if bp_v is Dictionary:
-				register_ugc_blueprint(bp_v as Dictionary, false)
+				register_ugc_blueprint(bp_v as Dictionary, false, true)
 	elif d.has("id"):
-		register_ugc_blueprint(d, false)
+		register_ugc_blueprint(d, false, true)
 
 
 static func sanitize_block_id(raw_id: String) -> String:
@@ -377,7 +384,7 @@ static func sanitize_block_id(raw_id: String) -> String:
 	return s
 
 
-func register_ugc_blueprint(bp: Dictionary, persist_to_user: bool = false) -> String:
+func register_ugc_blueprint(bp: Dictionary, persist_to_user: bool = false, defer_hydrate: bool = false) -> String:
 	var bid: String = sanitize_block_id(String(bp.get("id", "")))
 	if bid.is_empty():
 		return ""
@@ -412,13 +419,10 @@ func register_ugc_blueprint(bp: Dictionary, persist_to_user: bool = false) -> St
 	elif bp.has("surface_planes") and bp["surface_planes"] is Array:
 		entry["declarative_surface_planes"] = (bp["surface_planes"] as Array).duplicate(true)
 
-	var def_seed: int = int(entry.get("default_seed", 101))
-	var pkg: Dictionary = UgcProceduralAssetBuilder.build_ugc_package(self, entry, def_seed, {})
-	entry["aabb"] = pkg["aabb"]
-	entry["sockets"] = pkg["sockets"]
-	entry["lights"] = pkg["lights"]
-	entry["surface_planes"] = pkg.get("surface_planes", [])
-	entry["used_ramps"] = pkg["used_ramps"]
+	if defer_hydrate and not persist_to_user:
+		entry["_ugc_needs_hydrate"] = true
+	else:
+		_hydrate_ugc_entry(entry)
 	blocks[bid] = entry
 
 	if persist_to_user:
@@ -501,13 +505,13 @@ func register_palette_mesh_from_decoded(
 
 	var cas_hash: String = String(meta_overrides.get("cas_hash", ""))
 	if cas_hash.is_empty() and not raw_mvpm.is_empty():
-		cas_hash = ValleyCasStore.compute_palette_mesh_cas_hash(raw_mvpm)
+		cas_hash = (load("res://scripts/valley_cas_store.gd")).compute_palette_mesh_cas_hash(raw_mvpm)
 
 	var arr_mesh: ArrayMesh = null
 	if not cas_hash.is_empty() and _cas_mesh_cache.has(cas_hash):
 		arr_mesh = _cas_mesh_cache[cas_hash]
 	else:
-		arr_mesh = ValleyPaletteMesh.commit_array_mesh(decoded)
+		arr_mesh = (load("res://scripts/valley_palette_mesh.gd")).commit_array_mesh(decoded)
 		if arr_mesh != null and not cas_hash.is_empty():
 			_cas_mesh_cache[cas_hash] = arr_mesh
 	if arr_mesh == null:
@@ -578,7 +582,7 @@ func register_palette_mesh_from_bytes(
 	is_guest: bool = true,
 	persist_to_user: bool = false
 ) -> String:
-	var decoded: Dictionary = ValleyPaletteMesh.decode_surface_arrays(raw_mvpm, ramp_row_to_name)
+	var decoded: Dictionary = (load("res://scripts/valley_palette_mesh.gd")).decode_surface_arrays(raw_mvpm, ramp_row_to_name)
 	if not bool(decoded.get("ok", false)):
 		return ""
 	return register_palette_mesh_from_decoded(block_id, decoded, raw_mvpm, meta_overrides, is_guest, persist_to_user)
@@ -600,7 +604,7 @@ func export_block_mvpm_bytes(block_id: String) -> PackedByteArray:
 		var inst: Node = ps.instantiate()
 		var mesh_entries: Array = []
 		_collect_mesh_instances_recursive(inst, Transform3D.IDENTITY, mesh_entries, true)
-		var enc: PackedByteArray = ValleyPaletteMesh.encode_from_mesh_instances(mesh_entries, b_meta) if not mesh_entries.is_empty() else PackedByteArray()
+		var enc: PackedByteArray = (load("res://scripts/valley_palette_mesh.gd")).encode_from_mesh_instances(mesh_entries, b_meta) if not mesh_entries.is_empty() else PackedByteArray()
 		inst.free()
 		return enc
 	return PackedByteArray()
@@ -674,9 +678,25 @@ func has_block(block_id: String) -> bool:
 	return blocks.has(block_id)
 
 
+func _hydrate_ugc_entry(entry: Dictionary) -> void:
+	if not bool(entry.get("_ugc_needs_hydrate", false)) and entry.has("aabb"):
+		return
+	entry.erase("_ugc_needs_hydrate")
+	var def_seed: int = int(entry.get("default_seed", 101))
+	var ugc_sc = load("res://scripts/ugc_procedural_asset_builder.gd")
+	var pkg: Dictionary = ugc_sc.call("build_ugc_package", self, entry, def_seed, {}) as Dictionary
+	entry["aabb"] = pkg["aabb"]
+	entry["sockets"] = pkg["sockets"]
+	entry["lights"] = pkg["lights"]
+	entry["surface_planes"] = pkg.get("surface_planes", [])
+	entry["used_ramps"] = pkg["used_ramps"]
+
+
 func get_block(block_id: String) -> Dictionary:
 	if blocks.has(block_id):
 		var b: Dictionary = blocks[block_id]
+		if bool(b.get("_ugc_needs_hydrate", false)):
+			_hydrate_ugc_entry(b)
 		return b
 	return {}
 
@@ -1067,8 +1087,14 @@ func _load_all_ugc_prefabs() -> void:
 			break
 	if not has_pf_cat:
 		categories.append({"id": "ugc_prefab", "label": "印章"})
-	prefab_mgr = UgcPrefabManager.new()
-	prefab_mgr.load_all()
+	_prefab_mgr = null
+
+
+func _ensure_prefab_mgr():
+	if _prefab_mgr == null:
+		_prefab_mgr = (load("res://scripts/ugc_prefab_manager.gd")).new()
+		_prefab_mgr.load_all()
+	return _prefab_mgr
 
 
 func resolve_effective_remap(block_id: String, variant_name: String, custom_remap: Dictionary = {}) -> Dictionary:
@@ -1113,3 +1139,8 @@ func ingest_agent_or_clipboard_json(raw_txt: String) -> Dictionary:
 		var bid: String = register_ugc_blueprint(d, true)
 		return {"ok": not bid.is_empty(), "kind": "block", "id": bid, "msg": "已零重启热加载新资产 -> " + bid}
 	return {"ok": false, "msg": "未识别的 UGC JSON：需包含 primitives/archetype 或 prefab blocks"}
+
+
+func prune_unused_glb_cache() -> void:
+	_glb_scene_cache.clear()
+	_palette_mesh_raw_blobs.clear()

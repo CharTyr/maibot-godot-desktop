@@ -286,7 +286,7 @@ func _rasterize_procedural_software_icon(block_id: String, variant_name: String,
 		return null
 	var b_meta: Dictionary = catalog.get_block(block_id)
 	var remap_d: Dictionary = catalog.resolve_effective_remap(block_id, variant_name, {})
-	var res: Dictionary = UgcProceduralAssetBuilder.DeclarativeV2.rasterize_32x32_preview(
+	var res: Dictionary = (load("res://scripts/ugc_declarative_v2.gd")).rasterize_32x32_preview(
 		UgcProceduralAssetBuilder,
 		catalog,
 		b_meta,

@@ -569,6 +569,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	if not disable_gateway_tcp and (resident_port > 0 or DisplayServer.get_name() != "headless"):
 		var target_port := resident_port if resident_port > 0 else IsleResidentGatewayScript.DEFAULT_PORT
 		resident_gateway.start_listening_from_kernel(target_port)
+	if game != null and game.get("catalog") != null and game.get("catalog").has_method("prune_unused_glb_cache"):
+		game.get("catalog").call("prune_unused_glb_cache")
 	_is_booted = true
 	hero_life.resume(self)
 
@@ -1150,8 +1152,8 @@ func _mount_ui() -> void:
 	ui_root.setup_all(db, tile_map, clock, stamina, nook_miles, onboarding, pockets, wallet, session.world_seed, get_player_cell, thumb_baker)
 	ui_root.setup_m2(db, pockets, clock, tool_ring, diy, critterpedia, museum, thumb_baker, cat)
 	ui_root.setup_m3(db, pockets, wallet, clock, onboarding, shop, nook_stop, home, turnips, mailbox, thumb_baker)
-	ui_root.pocket_modal.allow_lock = villagers.manager_only
-	ui_root.nook_stop_modal.residents = villagers
+	ui_root.set_pocket_allow_lock(villagers.manager_only)
+	ui_root.set_nook_stop_residents(villagers)
 	ui_root.setup_m4(db, pockets, wallet, clock, town_hall, construction, villagers, mystery_tour, autonomy, resident_gateway, thumb_baker, cat)
 	ui_root.setup_m5(db, closet, tailor, designs, visitors, pockets, wallet, clock, thumb_baker, town_hall)
 	ui_root.setup_m6(db, island_eval, concert, home_eval, pockets, diy)
@@ -1163,18 +1165,16 @@ func _mount_ui() -> void:
 	ui_root.setup_renovation(self, cat)
 	if ui_root.world_bubble_overlay != null:
 		ui_root.world_bubble_overlay.setup(ui_root, self)
-	if ui_root.camera_mode != null and ui_root.camera_mode.has_signal("capture_bubbles_suppressed"):
-		ui_root.camera_mode.capture_bubbles_suppressed.connect(_set_world_bubbles_suppressed)
-	if game != null and game.has_method("set_performance_tier") and ui_root.settings_modal != null:
-		game.call("set_performance_tier", ui_root.settings_modal.quality_mode)
+	ui_root.capture_bubbles_suppressed.connect(_set_world_bubbles_suppressed)
+	if game != null and game.has_method("set_performance_tier"):
+		game.call("set_performance_tier", ui_root.get_initial_quality_mode())
 	_sync_almanac_context()
 	_sync_player_portraits_to_ui()
 	thumb_baker.thumbnails_ready.connect(func() -> void:
 		if ui_root != null:
 			ui_root.refresh_all_views()
 	)
-	_queue_saved_variant_thumbs()
-	thumb_baker.bake_all_async()
+	thumb_baker.mark_ready_lazy()
 	ui_root.hud.book_pressed.connect(func() -> void:
 		if villagers.manager_only and not ui_root.is_input_blocked():
 			ui_root.daily_book.open(self)
@@ -2320,7 +2320,7 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 			game.call("set_meadow_mouse_world_pos", Vector2(hp.x, hp.z))
 		else:
 			game.call("set_meadow_mouse_world_pos", Vector2(9999.0, 9999.0))
-	var over_tf_bar := ui_root != null and ui_root.terraforming_bar != null and ui_root.terraforming_bar.hit_test_point(screen_pos)
+	var over_tf_bar: bool = ui_root != null and ui_root.is_terraforming_bar_hit(screen_pos)
 	if terraforming != null and terraforming.helmet_on and not over_tf_bar and bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
 		_terraform_hover_cell = hit["cell"] as Vector2i
 	else:
@@ -2340,7 +2340,7 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 	if villagers == null or not villagers.manager_only or villagers.life.mode == "awake":
 		hero_life.interrupt(self, true)
-	if ui_root != null and ui_root.terraforming_bar != null and ui_root.terraforming_bar.hit_test_point(screen_pos):
+	if ui_root != null and ui_root.is_terraforming_bar_hit(screen_pos):
 		ui_root.terraforming_bar.handle_click(screen_pos)
 		return
 	if ui_root != null:
@@ -3568,8 +3568,8 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		if onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
 			return {"ok": false, "reason": "not_in_checkin"}
 		clock.initialize_fresh(hemi, clock.sim_now_utc_override)
-		var lake := ui_root != null and ui_root.onboarding_ui != null and ui_root.onboarding_ui.chosen_lake
-		var custom_isl_name: String = ui_root.onboarding_ui.get_chosen_island_name(lake, layout_idx) if (ui_root != null and ui_root.onboarding_ui != null) else (IsleIslandGenScript.LAKE_NAMES[layout_idx] if lake else "MaiValley")
+		var lake: bool = ui_root != null and ui_root.has_modal_built("onboarding_ui") and bool(ui_root.onboarding_ui.chosen_lake)
+		var custom_isl_name: String = String(ui_root.onboarding_ui.get_chosen_island_name(lake, layout_idx)) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else (IsleIslandGenScript.LAKE_NAMES[layout_idx] if lake else "MaiValley")
 		IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hemi, custom_isl_name, lake)
 		tile_map.landmarks["open_plaza_center"] = true
 		trees.native_fruit = nat_fruit
@@ -3580,16 +3580,16 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		var dk := clock.get_current_day_key()
 		var ev_init := {"local_sec": clock.get_local_unix_sec(), "current_day_key": dk, "delta_days": 0, "sim_day_keys": [dk], "skipped_excess_days": 0, "rolled_back": false}
 		IsleDayRolloverScript.apply_rollover_days(clock, tile_map, trees, nook_miles, db, session.world_seed, ev_init, rocks_dig, sky_gifts, diy, _m3_bundle())
-		var bm := ui_root.onboarding_ui.chosen_birth_month if (ui_root != null and ui_root.onboarding_ui != null) else 5
-		var bd := ui_root.onboarding_ui.chosen_birth_day if (ui_root != null and ui_root.onboarding_ui != null) else 1
-		var c_rec: Dictionary = ui_root.onboarding_ui.custom_player_recipe if (ui_root != null and ui_root.onboarding_ui != null) else {}
+		var bm: int = int(ui_root.onboarding_ui.chosen_birth_month) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else 5
+		var bd: int = int(ui_root.onboarding_ui.chosen_birth_day) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else 1
+		var c_rec: Dictionary = ui_root.onboarding_ui.custom_player_recipe if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else {}
 		var p_preset_id := IsleOnboardingScript.DEFAULT_PARTNER_PRESET_ID
 		var p_partner_rec: Dictionary = {}
 		var p_partner_name := ""
-		if ui_root != null and ui_root.onboarding_ui != null:
+		if ui_root != null and ui_root.has_modal_built("onboarding_ui"):
 			p_preset_id = IsleOnboardingScript.normalize_partner_preset_id(ui_root.onboarding_ui.chosen_partner_preset)
 			p_partner_rec = ui_root.onboarding_ui.get_chosen_partner_recipe()
-			p_partner_name = ui_root.onboarding_ui.chosen_partner_name.strip_edges()
+			p_partner_name = String(ui_root.onboarding_ui.chosen_partner_name).strip_edges()
 		if p_partner_rec.is_empty():
 			p_partner_rec = IsleOnboardingScript.get_partner_preset_recipe(p_preset_id)
 		if p_partner_name.is_empty():
@@ -3616,7 +3616,7 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	_checkin_vista_active = false
 	_checkin_saved_cam.clear()
 	ui_root.onboarding_ui.close_ui()
-	ui_root.pocket_modal.allow_lock = true
+	ui_root.set_pocket_allow_lock(true)
 	tile_nav.setup(tile_map)
 	sea_field.rebuild(tile_map, tile_nav)
 	terrain_chunks.sync_grid_data_texture()
@@ -3667,10 +3667,8 @@ func _apply_player_preset(preset_id: String, pos: Vector3) -> void:
 		player_actor.begin_driven_control()
 	if interior_stage != null:
 		interior_stage.player_actor = player_actor
-	if ui_root != null and ui_root.decor_ui != null:
-		ui_root.decor_ui.player_actor = player_actor
-	if ui_root != null and ui_root.outdoor_decor_ui != null:
-		ui_root.outdoor_decor_ui.player_actor = player_actor
+	if ui_root != null:
+		ui_root.set_player_actor_ref(player_actor)
 	if autonomy != null:
 		autonomy.bind_world_context(tile_nav, player_actor, db, cat)
 	_sync_player_portraits_to_ui()
@@ -4766,12 +4764,12 @@ func _on_tool_unequip() -> void:
 
 
 func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
-	var at_wb := (ui_root != null and ui_root.diy_modal != null and ui_root.diy_modal.at_workbench)
+	var at_wb: bool = (ui_root != null and ui_root.has_modal_built("diy_modal") and bool(ui_root.diy_modal.at_workbench))
 	if not at_wb:
 		if ui_root != null:
 			ui_root.show_toast("请前往 工作台或厨房炉灶进行制作")
 		return
-	var st_kind := "cooking" if (ui_root != null and ui_root.diy_modal != null and ui_root.diy_modal.station_mode == "stove") else "craft"
+	var st_kind: String = "cooking" if (ui_root != null and ui_root.has_modal_built("diy_modal") and String(ui_root.diy_modal.station_mode) == "stove") else "craft"
 	var res := session.commit_op("player", "craft_diy", func() -> Dictionary:
 		var cr := diy.craft_on(recipe_id, pockets, st_kind, nook_miles, batch_qty)
 		if bool(cr.get("ok", false)):
@@ -4806,7 +4804,7 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 
 
 func _on_diy_customize(pocket_slot: int, variant_id: String) -> void:
-	if ui_root != null and ui_root.diy_modal != null and (not ui_root.diy_modal.at_workbench or ui_root.diy_modal.station_mode == "stove"):
+	if ui_root != null and ui_root.has_modal_built("diy_modal") and (not bool(ui_root.diy_modal.at_workbench) or String(ui_root.diy_modal.station_mode) == "stove"):
 		ui_root.show_toast("家具刷漆改造需要在 工作台进行哦")
 		return
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
@@ -5088,7 +5086,7 @@ func exit_interior() -> Dictionary:
 	if interior_stage == null or not interior_stage.is_active:
 		return {"ok": false, "reason": "not_in_interior"}
 	_stand_up_if_seated()
-	if ui_root != null and ui_root.decor_ui.is_open:
+	if ui_root != null and ui_root.is_modal_open("decor_ui"):
 		ui_root.decor_ui.close_mode()
 	var res := interior_stage.exit()
 	if bool(res.get("ok", false)):
@@ -5119,7 +5117,7 @@ func _on_interior_changed(active: bool, _site_id: String, _room_id: String) -> v
 func _update_indoor_context_prompt() -> void:
 	if interior_stage == null or not interior_stage.is_active or player_actor == null or ui_root == null:
 		return
-	if ui_root.decor_ui.is_open:
+	if ui_root.is_modal_open("decor_ui"):
 		_last_context_target = {}
 		ui_root.hud.set_context_prompt("")
 		return
@@ -6440,7 +6438,7 @@ func manual_save_now() -> Dictionary:
 			if ui_root.hud != null:
 				ui_root.hud.pulse_autosave("已手动保存", 1.8)
 			ui_root.show_toast("家园进度已立即保存")
-			if ui_root.save_manager_modal != null and ui_root.save_manager_modal.is_open:
+			if ui_root.is_modal_open("save_manager_modal"):
 				ui_root.save_manager_modal.refresh_slots(session.slot_name)
 				ui_root.save_manager_modal.set_feedback("当前家园进度已立即保存", false)
 	else:
@@ -6454,7 +6452,7 @@ func request_switch_to_slot(slot_id: String) -> Dictionary:
 	if clean.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
 	if not _startup_select_mode and session != null and not session.volatile_mode and clean == session.slot_name:
-		if ui_root != null and ui_root.save_manager_modal != null and ui_root.save_manager_modal.is_open:
+		if ui_root != null and ui_root.is_modal_open("save_manager_modal"):
 			ui_root.save_manager_modal.close_modal()
 		return {"ok": true, "slot": clean, "noop": true}
 	if not _startup_select_mode and session != null and not session.volatile_mode and not session.read_only and not session.is_ephemeral_scene:
@@ -6500,7 +6498,7 @@ func _on_onboarding_return_to_saves() -> void:
 		game.call("open_isle_startup_save_select", "", _custom_save_root)
 		if should_discard and store_ref != null:
 			store_ref.delete_slot(cur_slot)
-			if game.get("isle_kernel") != null and game.isle_kernel.ui_root != null and game.isle_kernel.ui_root.save_manager_modal != null:
+			if game.get("isle_kernel") != null and game.isle_kernel.ui_root != null and game.isle_kernel.ui_root.has_modal_built("save_manager_modal"):
 				game.isle_kernel.ui_root.save_manager_modal.refresh_slots()
 
 
@@ -7029,12 +7027,7 @@ func _sync_player_portraits_to_ui() -> void:
 	if ui_root == null:
 		return
 	var p_tex: Texture2D = player_actor.tex_front if player_actor != null else null
-	if ui_root.passport_modal != null and ui_root.passport_modal.has_method("set_live_portrait_texture"):
-		ui_root.passport_modal.call("set_live_portrait_texture", p_tex)
-	if ui_root.nook_phone != null and ui_root.nook_phone.has_method("set_live_portrait"):
-		ui_root.nook_phone.call("set_live_portrait", p_tex)
-	if ui_root.tailor_modal != null and ui_root.tailor_modal.has_method("set_player_base_recipe"):
-		ui_root.tailor_modal.call("set_player_base_recipe", _get_player_base_recipe())
+	ui_root.set_live_player_portrait(p_tex, _get_player_base_recipe())
 
 
 func _get_visitors_today_ids() -> Array[String]:
@@ -8125,7 +8118,7 @@ func _on_terraform_mode_selected(mode: String) -> void:
 	if terraforming == null:
 		return
 	terraforming.set_active_mode(mode)
-	if ui_root != null and ui_root.terraforming_bar != null:
+	if ui_root != null and ui_root.has_modal_built("terraforming_bar"):
 		ui_root.terraforming_bar.queue_redraw()
 
 
@@ -8133,7 +8126,7 @@ func _on_terraform_path_selected(path_kind: int, design_slot: int = 0) -> void:
 	if terraforming == null:
 		return
 	terraforming.set_selected_path(path_kind, design_slot)
-	if ui_root != null and ui_root.terraforming_bar != null:
+	if ui_root != null and ui_root.has_modal_built("terraforming_bar"):
 		ui_root.terraforming_bar.queue_redraw()
 
 
@@ -8970,7 +8963,7 @@ func delete_design_slot_op(design_id: String) -> Dictionary:
 func _is_checkin_vista_open() -> bool:
 	if _startup_select_mode:
 		return true
-	return ui_root != null and ui_root.onboarding_ui != null and ui_root.onboarding_ui.visible and ui_root.onboarding_ui.mode == "checkin"
+	return ui_root != null and ui_root.is_onboarding_checkin_open()
 
 
 func get_visual_season_id() -> String:
@@ -8979,8 +8972,8 @@ func get_visual_season_id() -> String:
 		if clock != null and clock.sim_now_utc_override > 0:
 			m_st = clampi(int(clock.get_datetime().get("month", 6)), 1, 12)
 		return ValleyWeatherModelScript.season_for_month(m_st, _startup_preview_hemi)
-	if _is_checkin_vista_open() and ui_root != null and ui_root.onboarding_ui != null:
-		var ob := ui_root.onboarding_ui
+	if _is_checkin_vista_open() and ui_root != null and ui_root.has_modal_built("onboarding_ui"):
+		var ob = ui_root.onboarding_ui
 		if ob.step == 0 and (clock == null or clock.sim_now_utc_override <= 0):
 			return "summer"
 		var m := 6
@@ -9043,7 +9036,7 @@ func frame_checkin_harbor_vista(immediate: bool = true) -> void:
 		var wp := tile_map.cell_center_world(at.x, at.y)
 		terrain_chunks.push_water_ripple(Vector2(wp.x - 1.65, wp.z + 8.95), 1.05)
 		terrain_chunks.push_water_ripple(Vector2(wp.x + 0.05, wp.z + 9.05), 0.90)
-	var hm := ui_root.onboarding_ui.chosen_hemisphere if (ui_root != null and ui_root.onboarding_ui != null) else "north"
+	var hm: String = String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else _startup_preview_hemi
 	_apply_checkin_hemisphere_preview(hm)
 
 
@@ -9078,7 +9071,7 @@ func _apply_checkin_hemisphere_preview(_hemi: String) -> void:
 func _apply_checkin_region_preview(is_lake: bool, layout_idx: int) -> void:
 	if not _is_checkin_vista_open() or tile_map == null:
 		return
-	var hm := ui_root.onboarding_ui.chosen_hemisphere if (ui_root != null and ui_root.onboarding_ui != null) else tile_map.hemisphere
+	var hm: String = String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else tile_map.hemisphere
 	var nm := String(IsleIslandGenScript.LAKE_NAMES[posmod(layout_idx, 4)]) if is_lake else String(tile_map.island_name)
 	IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hm, nm, is_lake)
 	if terrain_chunks != null:
@@ -9138,9 +9131,9 @@ func _get_effective_isle_render_hour() -> float:
 
 
 func _sync_almanac_context() -> void:
-	if ui_root == null or ui_root.mailbox_modal == null or not ui_root.mailbox_modal.has_method("set_almanac_context"):
+	if ui_root == null:
 		return
-	ui_root.mailbox_modal.call("set_almanac_context", {
+	ui_root.set_almanac_context({
 		"clock": clock,
 		"shop": shop,
 		"visitors": visitors,
@@ -9174,7 +9167,7 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 	var checkin_open := _is_checkin_vista_open() and not is_in
 	var s_id := clock.get_season_id()
 	var w_id := _resolve_live_weather_id(s_id)
-	if checkin_open and ui_root != null and ui_root.onboarding_ui != null:
+	if checkin_open and ui_root != null and ui_root.has_modal_built("onboarding_ui"):
 		s_id = get_visual_season_id()
 		w_id = "soft_snow" if s_id == "winter" else ("falling_leaves" if s_id == "autumn" else "clear_pollen")
 	var rain_now := (not is_in) and (not checkin_open) and (w_id == "summer_rain" or is_currently_raining())
@@ -9361,10 +9354,10 @@ func _tick_live_atmosphere_and_shaders(delta: float) -> void:
 		var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog
 		var cam: Camera3D = game.get("pixel_cam") as Camera3D
 		if cat != null and player_actor != null:
-			var cam_open := (ui_root != null and ui_root.camera_mode != null and ui_root.camera_mode.is_open) or checkin_open
+			var cam_open: bool = (ui_root != null and ui_root.is_modal_open("camera_mode")) or checkin_open
 			var cam_fwd := (-cam.global_basis.z) if cam != null else Vector3(0.0, -0.47, -0.88)
-			var in_decor_open := is_in and ui_root != null and ui_root.decor_ui != null and ui_root.decor_ui.is_open
-			var out_decor_open := (not is_in) and ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open
+			var in_decor_open: bool = is_in and ui_root != null and ui_root.is_modal_open("decor_ui")
+			var out_decor_open: bool = (not is_in) and ui_root != null and ui_root.is_modal_open("outdoor_decor_ui")
 			var xray_focus := player_actor.current_anchor_pos
 			var want_xray := false
 			if not cam_open:
@@ -9591,7 +9584,7 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 		if world_props != null:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
 		_refresh_fauna_and_water_anchors(IsleTileMapScript.cell_to_acre(cell.x, cell.y))
-		if ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open and ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
+		if ui_root != null and ui_root.is_modal_open("outdoor_decor_ui") and ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
 			ui_root.outdoor_decor_ui.call("notify_operation_committed", "place", res)
 		if ui_root != null:
 			ui_root.refresh_all_views()
@@ -9641,7 +9634,7 @@ func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> vo
 		if world_props != null:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
 		_refresh_fauna_and_water_anchors(IsleTileMapScript.cell_to_acre(cell.x, cell.y))
-		if ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open and ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
+		if ui_root != null and ui_root.is_modal_open("outdoor_decor_ui") and ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
 			ui_root.outdoor_decor_ui.call("notify_operation_committed", "move", res)
 		if ui_root != null:
 			ui_root.refresh_all_views()
@@ -9683,7 +9676,7 @@ func _on_outdoor_stow_committed(pid: String) -> void:
 		if world_props != null:
 			var pc_s := get_player_cell()
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc_s.x, pc_s.y), 1, true)
-		if ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open and ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
+		if ui_root != null and ui_root.is_modal_open("outdoor_decor_ui") and ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
 			ui_root.outdoor_decor_ui.call("notify_operation_committed", "stow", res)
 		if ui_root != null:
 			ui_root.show_toast("已将「%s」收回口袋" % db.get_item_name(st_iid))

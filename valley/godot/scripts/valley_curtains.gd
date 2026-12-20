@@ -8,7 +8,7 @@ var _motion: Tween
 
 func _init(catalog: ValleyCatalog, meta: Dictionary, overrides: Dictionary, remap: Dictionary) -> void:
 	name = "Curtains"
-	var p := UgcProceduralAssetBuilder.DeclarativeV2.resolve_effective_params(meta, overrides)
+	var p: Dictionary = (load("res://scripts/ugc_declarative_v2.gd")).resolve_effective_params(meta, overrides)
 	var builtin: bool = meta.id == "in_window_curtains_large"
 	# Local dimensions match the scaled Blender frame and the procedural window respectively.
 	var half := 1.15 if builtin else clampf(float(p.get("width_m", 2.2)), 1.25, 4.2) * 0.5

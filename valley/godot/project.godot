@@ -60,7 +60,8 @@ pointing/emulate_mouse_from_touch=true
 renderer/rendering_method="forward_plus"
 renderer/rendering_method.mobile="gl_compatibility"
 renderer/rendering_method.web="gl_compatibility"
-limits/global_shader_variables/buffer_size=16384
+gl_compatibility/item_buffer_size=1024
+limits/global_shader_variables/buffer_size=256
 textures/canvas_textures/default_texture_filter=0
 anti_aliasing/quality/msaa_2d=0
 anti_aliasing/quality/msaa_3d=0
@@ -69,7 +70,7 @@ anti_aliasing/screen_space_roughness_limiter/enabled=false
 lights_and_shadows/directional_shadow/size=1024
 lights_and_shadows/directional_shadow/16_bits=true
 lights_and_shadows/directional_shadow/soft_shadow_filter_quality=0
-lights_and_shadows/positional_shadow/atlas_size=1024
+lights_and_shadows/positional_shadow/atlas_size=0
 lights_and_shadows/positional_shadow/soft_shadow_filter_quality=0
 
 [shader_globals]

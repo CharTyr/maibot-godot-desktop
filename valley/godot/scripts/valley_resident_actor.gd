@@ -1,5 +1,6 @@
 extends Node3D
 class_name ValleyResidentActor
+static func _prop_forge(): return load("res://scripts/valley_prop_forge.gd")
 const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const Limbs = preload("res://scripts/valley_character_limbs.gd")
 const VoxelRigScript = preload("res://scripts/voxel_character/voxel_actor_rig.gd")
@@ -806,7 +807,7 @@ func _spawn_fishing_trophy(extra: Dictionary) -> void:
 		trophy_prop = "caught_fish_gold"
 	elif "carp" in sid or "salmon" in sid or "trout" in sid or "coral" in pvar or "red" in pvar:
 		trophy_prop = "caught_fish_coral"
-	var built: Node3D = ValleyPropForge.build_handheld_prop_node(cat, trophy_prop, "fabric_coral", prop_hand_side)
+	var built: Node3D = _prop_forge().build_handheld_prop_node(cat, trophy_prop, "fabric_coral", prop_hand_side)
 	if built != null:
 		built.name = "FishingCatchTrophy3D"
 		# Attach 3 sparkling golden pixel motes around the caught fish
@@ -1118,7 +1119,7 @@ static func _split_speech_pages(raw_text: String, max_chars: int = 12) -> Array[
 
 
 func _apply_bubble_page(emote_id: String, page_text: String, full_text: String, page_dur: float, style_tone: String) -> Dictionary:
-	var built: Dictionary = ValleyPropForge.build_bubble_texture(emote_id, page_text, style_tone)
+	var built: Dictionary = _prop_forge().build_bubble_texture(emote_id, page_text, style_tone)
 	var tex: Texture2D = built["texture"]
 	var w_m: float = float(built["width_px"]) / PIXELS_PER_METER
 	var h_m: float = float(built["height_px"]) / PIXELS_PER_METER
@@ -1163,7 +1164,7 @@ func _display_bubble(emote_id: String, text_str: String, duration_s: float, styl
 		_bubble_page_dur = clampf(duration_s / float(_bubble_pages.size()), 2.1, 3.2)
 		return _apply_bubble_page(emote_id, _bubble_pages[0], clean_full, _bubble_page_dur, style_tone)
 	_bubble_pages.clear()
-	var built: Dictionary = ValleyPropForge.build_bubble_texture(emote_id, text_str, style_tone)
+	var built: Dictionary = _prop_forge().build_bubble_texture(emote_id, text_str, style_tone)
 	var tex: Texture2D = built["texture"]
 	var w_m: float = float(built["width_px"]) / PIXELS_PER_METER
 	var h_m: float = float(built["height_px"]) / PIXELS_PER_METER
@@ -1239,7 +1240,7 @@ func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_over
 		cloth = umbrella_ramp if not umbrella_ramp.is_empty() else "fabric_coral"
 		if catalog != null and not catalog.ramp_rows.is_empty() and not catalog.ramp_rows.has(cloth):
 			cloth = "fabric_coral"
-	var built_node: Node3D = ValleyPropForge.build_handheld_prop_node(catalog, clean_id, cloth, target_hand_side, paint_ramp)
+	var built_node: Node3D = _prop_forge().build_handheld_prop_node(catalog, clean_id, cloth, target_hand_side, paint_ramp)
 	if built_node == null:
 		return {"ok": false, "char_id": char_id, "msg": "Failed to build prop: " + clean_id}
 
@@ -2296,7 +2297,7 @@ func _process(delta: float) -> void:
 		var before := current_anchor_pos
 		var sw_res: Dictionary = ValleyPhysicsContract.sweep_actor_step_move(
 			get_world_3d(), current_anchor_pos, step_vec, 0.25, 1.76,
-			ValleyNavGraph3D.MAX_STEP_CLIMB_M, ValleyNavGraph3D.MAX_STEP_DROP_M, _walk_target.y)
+			0.72, 0.96, _walk_target.y)
 		var next_p: Vector3 = sw_res.get("pos", current_anchor_pos)
 		var held := _passing.speed_scale < 0.01 or _passing.blocks_step(before, next_p)
 		_passing.waiting = _passing.waiting + delta if held else 0.0

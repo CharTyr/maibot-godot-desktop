@@ -5,6 +5,7 @@ class_name IsleInteriorSpecs
 
 const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
+static func _rsb(): return load("res://scripts/room_shell_builder.gd")
 
 const FLOOR_LAYING_KEYS: Array[String] = ["planks", "chevron", "basket", "stone", "check", "diamond"]
 
@@ -73,7 +74,7 @@ static func room_spec_from_blueprint(
 
 	# Theme / floor pattern: prefer live room runtime overrides when present, else blueprint default
 	var theme_id := String(room_runtime_data.get("theme", r_bp.get("theme", "")))
-	if theme_id.is_empty() or not RoomShellBuilder.has_theme_id(theme_id):
+	if theme_id.is_empty() or not _rsb().has_theme_id(theme_id):
 		theme_id = String(DEFAULT_THEME_BY_ROOM.get(rid, "oak_warm"))
 	var floor_pat := int(room_runtime_data.get("floor_pattern", r_bp.get("floor_pattern", -1)))
 
@@ -168,8 +169,8 @@ static func room_spec_from_blueprint(
 				if not used_door_sides.has(my_side):
 					used_door_sides[my_side] = true
 					room_doors.append({"side": my_side, "target": other})
-				var center := RoomShellBuilder.room_door_center(base_spec_for_door, my_side)
-				var foot := RoomShellBuilder.room_door_foot(base_spec_for_door, my_side)
+				var center: Vector3 = _rsb().room_door_center(base_spec_for_door, my_side)
+				var foot: Vector3 = _rsb().room_door_foot(base_spec_for_door, my_side)
 				var lrect: Rect2
 				if my_side == "back":
 					lrect = Rect2(-1.1, -d_m * 0.5, 2.2, 1.15)
@@ -247,7 +248,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 	var unlocked: Array = ctx.get("unlocked_rooms", ["main"]) as Array
 
 	var theme_id := String(room_data.get("theme", ""))
-	if theme_id.is_empty() or not RoomShellBuilder.has_theme_id(theme_id):
+	if theme_id.is_empty() or not _rsb().has_theme_id(theme_id):
 		theme_id = String(DEFAULT_THEME_BY_ROOM.get(room_id, "oak_warm"))
 	var floor_pat := int(room_data.get("floor_pattern", -1))
 
@@ -346,8 +347,8 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 		for d_item in room_doors:
 			var d_side := String(d_item["side"])
 			var d_target := String(d_item["target"])
-			var center := RoomShellBuilder.room_door_center_for(c_spec, d_item)
-			var foot := RoomShellBuilder.room_door_foot_for(c_spec, d_item)
+			var center = _rsb().room_door_center_for(c_spec, d_item)
+			var foot = _rsb().room_door_foot_for(c_spec, d_item)
 			var entry_k := "west"
 			if rid == "main":
 				entry_k = "east" if d_side == "left" else "west"
@@ -594,8 +595,8 @@ static func build_mask_info(spec: Dictionary) -> Dictionary:
 	var d_m := float(spec.get("depth_m", 7.2))
 	var hx := w_m * 0.5
 	var hz := d_m * 0.5
-	var fz := RoomShellBuilder.front_z(spec)
-	var dx := RoomShellBuilder.entrance_x(spec)
+	var fz: float = _rsb().front_z(spec)
+	var dx: float = _rsb().entrance_x(spec)
 	var has_front_exit := bool(spec.get("front_exit", true)) and (String(spec.get("room_id", "main")) == "main" or bool(spec.get("garden_exit", false)))
 
 	var ox := int(floor(-hx / IsleRoomLayoutScript.CELL_M))
@@ -616,7 +617,7 @@ static func build_mask_info(spec: Dictionary) -> Dictionary:
 	wall_mask.fill(0)
 
 	var exit_rect := Rect2(dx - 1.15, fz - 0.95, 2.30, 1.05) if has_front_exit else Rect2()
-	var fw := RoomShellBuilder.front_wing(spec)
+	var fw: Rect2 = _rsb().front_wing(spec)
 	var links: Array = spec.get("links", []) as Array
 	var part_rects: Array[Rect2] = []
 	if spec.get("partition") is Dictionary and not (spec["partition"] as Dictionary).is_empty():
@@ -709,7 +710,7 @@ static func get_spawn_pos(spec: Dictionary, mask_info: Dictionary, entry: String
 		"east_back": return Vector3(hx - 1.35, 0.0, -5.89)
 		"upstairs", "stairs":
 			if spec.get("stairs") is Dictionary and (spec["stairs"] as Dictionary).get("rect") is Rect2:
-				return RoomShellBuilder.stair_foot(spec)
+				return _rsb().stair_foot(spec)
 			if stair_side == "center":
 				return Vector3(0.0, 0.0, -hz + 2.45)
 			return Vector3((hx - 1.6) if stair_side == "right" else (-hx + 1.6), 0.0, -hz + 1.55)
@@ -717,10 +718,10 @@ static func get_spawn_pos(spec: Dictionary, mask_info: Dictionary, entry: String
 			return Vector3((-hx + 1.6) if stair_side == "right" else (hx - 1.6), 0.0, -hz + 1.55)
 		_:
 			if bool(spec.get("front_exit", true)):
-				return Vector3(RoomShellBuilder.entrance_x(spec), 0.0, fz - 1.45)
+				return Vector3(_rsb().entrance_x(spec), 0.0, fz - 1.45)
 			return Vector3(0.0, 0.0, 0.4)
 
 
 static func theme_label_zh(theme_id: String) -> String:
-	var th := RoomShellBuilder.get_theme_by_id(theme_id)
+	var th: Dictionary = _rsb().get_theme_by_id(theme_id)
 	return String(th.get("label", "暖橡木客厅"))

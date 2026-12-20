@@ -11,7 +11,7 @@ class_name IsleUgcRegistry
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 const IsleUgcValidatorScript = preload("res://scripts/isle/agents/isle_ugc_validator.gd")
-const ValleyHomePackageScript = preload("res://scripts/valley_home_package.gd")
+static func _home_pkg(): return load("res://scripts/valley_home_package.gd")
 
 const MAX_DEFS_PER_ISLAND: int = 256
 const MAX_CREATIONS_PER_DAY: int = 3
@@ -216,7 +216,7 @@ func _sync_single_def_into_db_and_catalog(rec: Dictionary) -> bool:
 			"mount": "wall" if place == "wall" else ("surface" if place == "surface" else "ground"),
 			"tags": tags_in,
 		}
-		bp_loaded = ValleyHomePackageScript.synthesize_guest_proxy_blueprint(iid, hint, {}, catalog)
+		bp_loaded = _home_pkg().synthesize_guest_proxy_blueprint(iid, hint, {}, catalog)
 	bp_loaded["id"] = iid
 	# Opus G6: NEVER pass persist_to_user=true so UGC stays strictly scoped to this save slot!
 	catalog.register_ugc_blueprint(bp_loaded, false)

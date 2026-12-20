@@ -6,7 +6,7 @@ class_name IsleCloset
 
 const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
-const Clothes = preload("res://scripts/valley_character_clothes.gd")
+static func _clothes(): return load("res://scripts/valley_character_clothes.gd")
 const Ink = preload("res://scripts/valley_character_ink.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 
@@ -386,7 +386,7 @@ func apply_to_recipe(base_recipe: Dictionary, designs_mod: Variant = null) -> Di
 				var st: Dictionary = (styles.get(item_id, {}) as Dictionary).duplicate(true)
 				st["ugc"] = ugc_payload
 				if ugc_slot in ["outfit", "hat"]:
-					var baked_px := Clothes.bake_ugc_pixel_map(r, ugc_slot, ugc_payload, Maker._palette(r))
+					var baked_px = _clothes().bake_ugc_pixel_map(r, ugc_slot, ugc_payload, Maker._palette(r))
 					if not baked_px.is_empty():
 						st["pixels"] = baked_px
 				styles[item_id] = st
@@ -475,7 +475,7 @@ static func bake_live_player_record(
 					if slot_name != "back":
 						images[slot_name + "_blink"] = maker.render(clean, i, true)
 					if slot_name != "sit":
-						var feet: Vector3i = Clothes.RIG[i]
+						var feet: Vector3i = _clothes().RIG[i]
 						rig[slot_name] = [feet.x, feet.y, feet.z]
 				var spec := Wardrobe.split(clean)
 				spec.merge({

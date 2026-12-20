@@ -2403,7 +2403,7 @@ static func make_pixel_tile_style(bg_col: Color, border_col: Color, top_hi_col: 
 	return sb.duplicate() as StyleBoxTexture
 
 
-static func get_character_face_icon(reg: ValleyCharacterRegistry, char_id: String) -> Texture2D:
+static func get_character_face_icon(reg: RefCounted, char_id: String) -> Texture2D:
 	var clean_id := char_id.strip_edges().to_lower()
 	if clean_id.is_empty():
 		clean_id = "marina"

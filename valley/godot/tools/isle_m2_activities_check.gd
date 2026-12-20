@@ -536,16 +536,16 @@ func _run_all() -> void:
 	for res_v in [Vector2(1320.0, 828.0), Vector2(540.0, 360.0)]:
 		var tag := "%dx%d" % [int(res_v.x), int(res_v.y)]
 		k.ui_root.tool_ring_ui.size = res_v; k.ui_root.tool_ring_ui.open_ring()
-		var tr_r := k.ui_root.tool_ring_ui.get_panel_rect()
+		var tr_r = k.ui_root.tool_ring_ui.get_panel_rect()
 		_check(tr_r.position.x >= 0.0 and tr_r.position.y >= 0.0 and tr_r.end.x <= res_v.x and tr_r.end.y <= res_v.y, "m2_tool_ring_fits_%s" % tag, str(tr_r))
 		k.ui_root.diy_modal.size = res_v; k.ui_root.diy_modal.open_modal(true)
-		var dy_r := k.ui_root.diy_modal.get_panel_rect()
+		var dy_r = k.ui_root.diy_modal.get_panel_rect()
 		_check(dy_r.position.x >= 0.0 and dy_r.position.y >= 0.0 and dy_r.end.x <= res_v.x and dy_r.end.y <= res_v.y, "m2_diy_modal_fits_%s" % tag, str(dy_r))
 		k.ui_root.critterpedia_modal.size = res_v; k.ui_root.critterpedia_modal.open_modal("fish")
-		var cp_r := k.ui_root.critterpedia_modal.get_panel_rect()
+		var cp_r = k.ui_root.critterpedia_modal.get_panel_rect()
 		_check(cp_r.position.x >= 0.0 and cp_r.position.y >= 0.0 and cp_r.end.x <= res_v.x and cp_r.end.y <= res_v.y, "m2_critterpedia_fits_%s" % tag, str(cp_r))
 		k.ui_root.museum_modal.size = res_v; k.ui_root.museum_modal.open_modal()
-		var ms_r := k.ui_root.museum_modal.get_panel_rect()
+		var ms_r = k.ui_root.museum_modal.get_panel_rect()
 		_check(ms_r.position.x >= 0.0 and ms_r.position.y >= 0.0 and ms_r.end.x <= res_v.x and ms_r.end.y <= res_v.y, "m2_museum_modal_fits_%s" % tag, str(ms_r))
 	k.free()
 

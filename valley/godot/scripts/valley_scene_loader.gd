@@ -1,5 +1,12 @@
 extends Node3D
 class_name ValleySceneLoader
+
+static func _rsb():
+	return load("res://scripts/room_shell_builder.gd")
+
+
+static func _home_pkg():
+	return load("res://scripts/valley_home_package.gd")
 ## Mai Valley v3 (r20) · 室内外全参数化纯数据场景内核 + 动态 MultiMesh 硬件批渲染池 + 跨玩家家园 100% 兼容沙箱挂载器
 ## 核心职责 (r20 100x 性能与兼容重构):
 ##   1. 动态 MultiMesh 硬件实例化批渲染器 (ValleyMultiMeshBatcher):
@@ -46,7 +53,7 @@ const WALKABLE_SURFACE_HOST_IDS: Array[String] = [
 ]
 
 var catalog: ValleyCatalog
-var capability_bus: ValleyCapabilityBus
+var capability_bus = null
 var outdoor_biome: String = "meadow_summer"
 var transient_weather_base := ""
 var scene_weather: String = "clear_pollen"
@@ -81,7 +88,7 @@ var multimesh_batches_root: Node3D
 var residents_root: Node3D
 var lights_root: Node3D
 var tactile_fx_root: Node3D
-var chemistry: UgcContextChemistry
+var chemistry = null
 var character_registry: ValleyCharacterRegistry
 
 var spawned_records: Array[Dictionary] = []
@@ -177,12 +184,12 @@ func setup(p_catalog: ValleyCatalog) -> void:
 	dust_quad_mesh = QuadMesh.new()
 	dust_quad_mesh.size = Vector2(0.085, 0.085)
 
-	capability_bus = ValleyCapabilityBus.new()
+	capability_bus = (load("res://scripts/valley_capability_bus.gd")).new()
 	capability_bus.name = "CapabilityEventBusRoot"
 	capability_bus.setup(catalog)
 	add_child(capability_bus)
 
-	chemistry = UgcContextChemistry.new()
+	chemistry = (load("res://scripts/ugc_context_chemistry.gd")).new()
 	chemistry.name = "ChemistryEasterEggsRoot"
 	add_child(chemistry)
 	structure_changed.connect(_schedule_chemistry_rebuild)
@@ -274,7 +281,7 @@ func load_home_bundle(
 	var t0: int = Time.get_ticks_usec()
 	_cancel_and_drain_hydration_tasks()
 	_hydrated_swap_count = 0
-	var prep: Dictionary = ValleyHomePackage.prepare_and_sanitize_guest_bundle(
+	var prep: Dictionary = _home_pkg().prepare_and_sanitize_guest_bundle(
 		payload,
 		catalog,
 		capability_bus,
@@ -296,7 +303,7 @@ func load_home_bundle(
 	var total_ms: float = float(Time.get_ticks_usec() - t0) / 1000.0
 	_last_guest_visit_report = {
 		"ok": true,
-		"schema": prep.get("schema", ValleyHomePackage.SCHEMA_ID_V1),
+		"schema": prep.get("schema", _home_pkg().SCHEMA_ID_V1),
 		"scene_path": current_scene_path,
 		"spawned_blocks": spawned_records.size(),
 		"input_blocks": (scene_d.get("blocks", []) as Array).size(),
@@ -368,7 +375,7 @@ func pump_guest_hydrations(budget_ms: float = GUEST_HYDRATION_BUDGET_MS, wait_fo
 			var decoded: Dictionary = task_box.get("result", {})
 			var mvpm_bytes: PackedByteArray = job.get("mvpm_bytes", PackedByteArray())
 			var meta_ov: Dictionary = job.get("meta", {})
-			if bool(decoded.get("ok", false)) and int(decoded.get("tri_count", 0)) <= ValleyHomePackage.MAX_TRIS_PER_CUSTOM_MESH:
+			if bool(decoded.get("ok", false)) and int(decoded.get("tri_count", 0)) <= _home_pkg().MAX_TRIS_PER_CUSTOM_MESH:
 				var reg_pm: String = catalog.register_palette_mesh_from_decoded(alias, decoded, mvpm_bytes, meta_ov, not persist_b, persist_b)
 				if not reg_pm.is_empty():
 					_swap_hydrated_block_records(alias)
@@ -508,7 +515,7 @@ func notify_cas_blobs_arrived(cas_hashes: Array, defer_hydration: bool = true) -
 			bp_raw["origin_id"] = String(meta_d.get("origin_id", alias))
 			bp_raw["cas_hash"] = norm_h
 			bp_raw["hidden_in_drawer"] = true
-			var clean_bp: Dictionary = ValleyHomePackage._sanitize_blueprint_dict(bp_raw, catalog)
+			var clean_bp: Dictionary = _home_pkg()._sanitize_blueprint_dict(bp_raw, catalog)
 			_enqueue_hydration_job({"alias": alias, "cas_hash": norm_h, "kind": "ugc_blueprint", "blueprint": clean_bp, "meta": meta_d, "persist": false})
 			_pending_cas_aliases.erase(norm_h)
 			enqueued_assets += 1
@@ -1059,7 +1066,7 @@ func _rebuild_parametric_room_shell() -> void:
 		room_shell_node.queue_free()
 		room_shell_node = null
 	if is_indoor_scene and not room_spec.is_empty():
-		room_shell_node = RoomShellBuilder.build_room_node(room_spec, catalog)
+		room_shell_node = _rsb().build_room_node(room_spec, catalog)
 		add_child(room_shell_node)
 		if not _is_bulk_loading:
 			rebuild_indoor_window_lighting_rig(last_sun_dir_to_light)
@@ -1097,7 +1104,7 @@ func rebuild_indoor_window_lighting_rig(dir_to_sun: Vector3 = Vector3.ZERO) -> v
 			continue
 		var d: Dictionary = rec.get("data", {})
 		var bid: String = String(d.get("id", ""))
-		if RoomShellBuilder.is_indoor_window_block(bid) or rec.has("curtains"):
+		if _rsb().is_indoor_window_block(bid) or rec.has("curtains"):
 			var ap_w: float = 2.42 if ("curtains" in bid or "bay" in bid) else 2.02
 			var ap_h: float = 2.08
 			if catalog != null and catalog.has_block(bid):
@@ -1115,7 +1122,7 @@ func rebuild_indoor_window_lighting_rig(dir_to_sun: Vector3 = Vector3.ZERO) -> v
 				"aperture_h": ap_h
 			})
 
-	indoor_window_rig = RoomShellBuilder.build_indoor_window_lighting_rig(
+	indoor_window_rig = _rsb().build_indoor_window_lighting_rig(
 		room_spec,
 		win_list,
 		last_sun_dir_to_light,
@@ -1138,13 +1145,13 @@ func _room_spec_diff_is_floor_zones_only(old_s: Dictionary, new_s: Dictionary) -
 func contains_floor_point(point: Vector3) -> bool:
 	if not is_indoor_scene or room_spec.is_empty():
 		return true
-	if RoomShellBuilder.stair_rect(room_spec).has_point(Vector2(point.x, point.z)):
+	if _rsb().stair_rect(room_spec).has_point(Vector2(point.x, point.z)):
 		return false
 	var hx := float(room_spec.get("width_m", 16.0)) * 0.5
 	var hz := float(room_spec.get("depth_m", 10.5)) * 0.5
 	if absf(point.x) <= hx and absf(point.z) <= hz:
 		return true
-	return RoomShellBuilder.front_wing(room_spec).has_point(Vector2(point.x, point.z))
+	return _rsb().front_wing(room_spec).has_point(Vector2(point.x, point.z))
 
 
 func update_room_spec(new_spec: Dictionary) -> void:
@@ -1155,8 +1162,8 @@ func update_room_spec(new_spec: Dictionary) -> void:
 		# B3: 纯地板分区刷绘快路径——仅刷新 0.25m R8 索引贴图，0 房壳重建、0 窗光重建、0 寻路失活!
 		var width_x: float = clampf(float(room_spec.get("width_m", 16.0)), 6.0, 32.0)
 		var depth_z: float = clampf(float(room_spec.get("depth_m", 10.5)), 5.0, 24.0)
-		var fz: Array[Dictionary] = RoomShellBuilder.normalize_floor_zones(room_spec)
-		catalog.update_indoor_floor_zones_texture(width_x * 0.5, depth_z * 0.5, fz, RoomShellBuilder.front_wing(room_spec))
+		var fz: Array[Dictionary] = _rsb().normalize_floor_zones(room_spec)
+		catalog.update_indoor_floor_zones_texture(width_x * 0.5, depth_z * 0.5, fz, _rsb().front_wing(room_spec))
 		return
 	_rebuild_parametric_room_shell()
 	emit_signal("structure_changed")
@@ -1606,7 +1613,7 @@ func spawn_block_from_entry(entry: Dictionary, play_pop_tween: bool = false) -> 
 		_set_surface_binding(rec, entry.surface_binding)
 
 	if not _is_bulk_loading:
-		if is_indoor_scene and (RoomShellBuilder.is_indoor_window_block(block_id) or rec.has("curtains")):
+		if is_indoor_scene and (_rsb().is_indoor_window_block(block_id) or rec.has("curtains")):
 			rebuild_indoor_window_lighting_rig(last_sun_dir_to_light)
 		if capability_bus != null:
 			capability_bus._persist_and_apply_effectors(self, rec, "none")
@@ -1708,7 +1715,7 @@ func transform_placed_block(
 
 	_sync_record_lights_world_pos(rec)
 
-	if is_indoor_scene and (RoomShellBuilder.is_indoor_window_block(block_id) or rec.has("curtains")):
+	if is_indoor_scene and (_rsb().is_indoor_window_block(block_id) or rec.has("curtains")):
 		rebuild_indoor_window_lighting_rig(last_sun_dir_to_light)
 
 	if capability_bus != null:
@@ -1755,6 +1762,8 @@ static func bind_block_materials_with_catalog(catalog_ref: ValleyCatalog, node: 
 			for s_idx in range(mi.mesh.get_surface_count()):
 				var orig_mat: Material = mi.mesh.surface_get_material(s_idx)
 				var m_name: String = orig_mat.resource_name if orig_mat != null else ""
+				if orig_mat is BaseMaterial3D and (orig_mat as BaseMaterial3D).albedo_texture != null:
+					(orig_mat as BaseMaterial3D).albedo_texture = null
 				var slot_kind: String = "palette"
 				if "glass" in m_name:
 					slot_kind = "glass"
@@ -2314,7 +2323,7 @@ func remove_block_node_bundle(inst: Node3D, cascade: bool = true, keeping_seats:
 					l_obj.queue_free()
 			spawned_records.remove_at(i)
 			inst.queue_free()
-			if is_indoor_scene and (RoomShellBuilder.is_indoor_window_block(block_id) or rec.has("curtains")):
+			if is_indoor_scene and (_rsb().is_indoor_window_block(block_id) or rec.has("curtains")):
 				rebuild_indoor_window_lighting_rig(last_sun_dir_to_light)
 			_mm_dirty_frames = maxi(_mm_dirty_frames, 4)
 			_schedule_chemistry_rebuild()
@@ -3054,7 +3063,7 @@ func find_nearest_seat_anchor(
 func _clamp_indoor_stand_xz(pt: Vector3) -> Vector3:
 	if not is_indoor_scene or room_spec.is_empty():
 		return pt
-	var wing: Rect2 = RoomShellBuilder.front_wing(room_spec)
+	var wing: Rect2 = _rsb().front_wing(room_spec)
 	if wing.has_area() and wing.grow(-0.28).has_point(Vector2(pt.x, pt.z)):
 		return pt
 	var hx: float = maxf(1.2, float(room_spec.get("width_m", 16.0)) * 0.5 - 0.34)

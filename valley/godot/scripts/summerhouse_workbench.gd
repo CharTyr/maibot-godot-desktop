@@ -1956,7 +1956,7 @@ func execute_ugc_mutation_with_history(
 		target_params[String(k)] = param_patch[k]
 
 	if not target_params.is_empty():
-		var resolved_all: Dictionary = UgcProceduralAssetBuilder.DeclarativeV2.resolve_effective_params(b_meta, target_params)
+		var resolved_all: Dictionary = (load("res://scripts/ugc_declarative_v2.gd")).resolve_effective_params(b_meta, target_params)
 		for tk in target_params.keys():
 			if resolved_all.has(tk):
 				target_params[tk] = resolved_all[tk]

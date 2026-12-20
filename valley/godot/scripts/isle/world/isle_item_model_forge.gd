@@ -8,14 +8,14 @@ class_name IsleItemModelForge
 const Closet = preload("res://scripts/isle/player/isle_closet.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
-const ValleyPropForgeScript = preload("res://scripts/valley_prop_forge.gd")
-const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
 const IsleCritter3DSculptScript = preload("res://scripts/isle/world/isle_critter_3d_sculpt.gd")
-const IsleCritterBug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
-const IsleCritterSea3D = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
 const IslePlant3DScript = preload("res://scripts/isle/world/isle_plant_3d.gd")
 const IsleVoxelToolForgeScript = preload("res://scripts/isle/world/isle_voxel_tool_forge.gd")
-const IsleSeasonalModelForgeScript = preload("res://scripts/isle/world/isle_seasonal_model_forge.gd")
+static func _prop_forge(): return load("res://scripts/valley_prop_forge.gd")
+static func _critter_sprite_forge(): return load("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+static func _bug_3d(): return load("res://scripts/isle/world/isle_critter_bug_3d.gd")
+static func _sea_3d(): return load("res://scripts/isle/world/isle_critter_sea_3d.gd")
+static func _seasonal_forge(): return load("res://scripts/isle/world/isle_seasonal_model_forge.gd")
 
 
 static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = null) -> String:
@@ -363,18 +363,18 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 
 	# 0. Character-adjacent assets (ALL critters: fish/bugs/sea, ALL handheld tools & festival hand props,
 	#    and ALL character wearables/hats/clothing/wetsuits) render as crisp 2D always-camera-facing pixel art!
-	if IsleCritterSpriteForgeScript.is_2d_character_asset(item_id, db):
+	if _critter_sprite_forge().is_2d_character_asset(item_id, db):
 		var hpid := resolve_handheld_prop_id(item_id, db)
-		if not hpid.is_empty() and IsleCritterSpriteForgeScript.is_2d_handheld_prop(hpid):
+		if not hpid.is_empty() and _critter_sprite_forge().is_2d_handheld_prop(hpid):
 			var paint_r := tool_paint_ramp_for_variant(variant_override)
-			var p2d := IsleCritterSpriteForgeScript.build_2d_handheld_node(hpid, paint_r, 1)
+			var p2d = _critter_sprite_forge().build_2d_handheld_node(hpid, paint_r, 1)
 			if p2d != null:
 				root.add_child(p2d)
 				root.set_meta("critter_2d_billboard", true)
 				if p2d.has_meta("emissive_glow"):
 					root.set_meta("emissive_glow", true)
 				return root
-		var bn2d := IsleCritterSpriteForgeScript.build_world_billboard_node(item_id, db, variant_override, item_meta, 1.12)
+		var bn2d = _critter_sprite_forge().build_world_billboard_node(item_id, db, variant_override, item_meta, 1.12)
 		root.add_child(bn2d)
 		root.set_meta("critter_2d_billboard", true)
 		return root
@@ -411,14 +411,14 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	var cat_s := db.get_item_category(item_id) if db != null else ""
 	if cat_s == "bug" or item_id.begins_with("bug_"):
 		var bdef := db.get_bug(item_id) if db != null else {}
-		var b3d := IsleCritterBug3D.build_bug_node(item_id, bdef, catalog, true)
+		var b3d = _bug_3d().build_bug_node(item_id, bdef, catalog, true)
 		root.add_child(b3d)
 		root.set_meta("critter_3d", true)
 		root.set_meta("live_bug_3d", b3d)
 		return root
 	if cat_s == "sea" or item_id.begins_with("sea_"):
 		var sdef := db.get_sea_creature(item_id) if db != null else {}
-		var s3d := IsleCritterSea3D.build_sea_node(item_id, sdef, catalog, true)
+		var s3d = _sea_3d().build_sea_node(item_id, sdef, catalog, true)
 		root.add_child(s3d)
 		root.set_meta("critter_3d", true)
 		root.set_meta("live_sea_3d", s3d)
@@ -429,14 +429,14 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		var hpid := resolve_handheld_prop_id(item_id, db)
 		if not hpid.is_empty():
 			var paint_r := tool_paint_ramp_for_variant(variant_override)
-			var prop_n := ValleyPropForgeScript.build_handheld_prop_node(catalog, hpid, "fabric_coral", 1, paint_r)
+			var prop_n = _prop_forge().build_handheld_prop_node(catalog, hpid, "fabric_coral", 1, paint_r)
 			if prop_n != null:
 				prop_n.scale = Vector3.ONE
 				root.add_child(prop_n)
 				return root
 
 	# 1.8 Bespoke sculpted overrides that take priority over legacy generic block_id mappings
-	if item_id == "rug_clover_round" and IsleSeasonalModelForgeScript.try_build_item(root, item_id):
+	if item_id == "rug_clover_round" and _seasonal_forge().try_build_item(root, item_id):
 		return root
 
 	# 2. REAL handcrafted palette-ramped .glb / UGC assets from block_catalog.json FIRST!
@@ -589,7 +589,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			_build_mermaid_furniture(root, item_id)
 			return root
 		"furn_mermaid_lamp":
-			IsleSeasonalModelForgeScript.try_build_item(root, item_id)
+			_seasonal_forge().try_build_item(root, item_id)
 			return root
 		"furn_nautical_compass", "furn_harbor_lighthouse", "furn_ship_bottle":
 			_build_nautical_furniture(root, item_id)
@@ -665,7 +665,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	if item_id.begins_with("food_"):
 		_build_food_prep_bag(root, item_id)
 		return root
-	if IsleSeasonalModelForgeScript.try_build_item(root, item_id):
+	if _seasonal_forge().try_build_item(root, item_id):
 		if HOT_STEAM_DISH_IDS.has(item_id):
 			_attach_coffee_steam_quads(root, Vector3(0.0, 0.36, 0.0), 0.85)
 		return root
@@ -1046,7 +1046,7 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 		var d_target := String(door.get("target", ""))
 		var sign_board := Node3D.new()
 		shell.add_child(sign_board)
-		sign_board.position = RoomShellBuilder.room_door_center_for(spec, door) + Vector3(0, 3.44, 0.54)
+		sign_board.position = (load("res://scripts/room_shell_builder.gd")).room_door_center_for(spec, door) + Vector3(0, 3.44, 0.54)
 		_add_box(sign_board, Vector3.ZERO, Vector3(1.22, 1.03, 0.16), Color("#80543E"))
 		_add_box(sign_board, Vector3(0, 0, 0.09), Vector3(1.07, 0.89, 0.06), Color("#FFF2C7"))
 		if d_target == "left":
@@ -1873,14 +1873,14 @@ static func _build_specimen_trophy(root: Node3D, item_id: String, idef: Dictiona
 			c_id = item_id.substr("model_".length())
 	if not c_id.is_empty() and db != null and db.has_item(c_id):
 		if c_id.begins_with("bug_") or db.get_item_category(c_id) == "bug":
-			var sub3d := IsleCritterBug3D.build_bug_node(c_id, db.get_bug(c_id), catalog, true)
+			var sub3d = _bug_3d().build_bug_node(c_id, db.get_bug(c_id), catalog, true)
 			sub3d.position = Vector3(0.0, 0.28, 0.0)
 			sub3d.scale = Vector3.ONE * 1.15
 			root.add_child(sub3d)
 			root.set_meta("critter_3d", true)
 			root.set_meta("is_specimen_trophy", true)
 		else:
-			var sub := IsleCritterSpriteForgeScript.build_world_billboard_node(c_id, db)
+			var sub = _critter_sprite_forge().build_world_billboard_node(c_id, db)
 			sub.position = Vector3(0.0, 0.24, 0.0)
 			root.add_child(sub)
 			root.set_meta("critter_2d_billboard", true)

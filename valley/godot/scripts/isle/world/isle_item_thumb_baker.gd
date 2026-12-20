@@ -1,8 +1,11 @@
 extends Node
 class_name IsleItemThumbBaker
-## Offscreen isometric 3D studio baker rendering REAL 3D models from IsleItemModelForge
+## Offscreen isometric 3D micro-studio baker rendering REAL 3D models from IsleItemModelForge
 ## into crisp 32x32 pixel-art thumbnails with 1px #422A2D hand-drawn pixel outline (zero pure black!).
-## Every item in IslePocketModal / ToolRing / DIY / Shop displays its genuine 3D model silhouette!
+## Memory-optimized architecture:
+##   - On-demand lazy baking + persistent disk tile cache (zero 2048x4480 FBO, zero boot-time 560-model load)
+##   - Dynamic 1x1..4x2 micro-batches (128x128..512x256) with immediate SubViewport teardown after drain
+##   - 100% bit-identical 4x SSAA (128x128 -> 32x32) medoid downsampling & 1px #422A2D outline
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
@@ -13,60 +16,138 @@ signal thumbnails_ready()
 
 const RENDER_PX: int = 128
 const TILE_PX: int = 32
-const COLS: int = 16
+const TILE_BYTES: int = TILE_PX * TILE_PX * 4
+const MICRO_MAX_BATCH: int = 8
+const FULL_BATCH_COLS: int = 4
+const FULL_BATCH_ROWS: int = 4
 const CELL_SPAN: float = 5.2
 const FIT_HALF: float = 1.44
 const OUTLINE_INK: Color = Color("#422A2D")
+const DISK_CACHE_PATH: String = "user://isle_thumb_cache_v2.bin"
+const DISK_CACHE_VER: int = 2
 
 var db: IsleContentDBScript
 var catalog: ValleyCatalog
-var textures: Dictionary = {} # item_id -> ImageTexture (32x32 nearest crisp 3D model)
+var textures: Dictionary = {} # key -> ImageTexture (32x32 nearest crisp 3D model)
 var is_ready: bool = false
 
-var _vp: SubViewport
-var _stage: Node3D
-var _cam: Camera3D
+var _vp: SubViewport = null
+var _stage: Node3D = null
+var _cam: Camera3D = null
 var _cam_basis: Basis
 var _baking: bool = false
-var _bake_queue: Array[Dictionary] = [] # FIFO queue [{id, variant}] drained safely after any active bake!
+var _bake_queue: Array[Dictionary] = [] # FIFO queue [{id, variant}]
+var _queued_keys: Dictionary = {}
+var _disk_loaded: bool = false
+var _disk_tiles: Dictionary = {} # key -> PackedByteArray (4096 RGBA8 bytes)
+var _disk_dirty: bool = false
+var _persist_enabled: bool = true
+
+
+func _exit_tree() -> void:
+	_flush_disk_cache()
+	_teardown_studio()
 
 
 func setup(p_db: IsleContentDBScript, p_catalog: ValleyCatalog) -> void:
 	db = p_db
 	catalog = p_catalog
-	# Classic 2:1 pixel-art isometric yaw (45°) so rectangular furniture edges form clean pixel staircases!
+	# Classic 2:1 pixel-art isometric yaw (45 deg) so rectangular furniture edges form clean pixel staircases!
 	_cam_basis = Basis.from_euler(Vector3(deg_to_rad(-30.0), deg_to_rad(45.0), 0.0))
+	var u_args := OS.get_cmdline_user_args()
+	_persist_enabled = (DisplayServer.get_name() != "headless") and not ("--volatile-world" in u_args)
+
+
+func mark_ready_lazy() -> void:
+	is_ready = true
+	if not _baking and not _bake_queue.is_empty():
+		_drain_bake_queue_async()
+
+
+func _ensure_disk_cache_loaded() -> void:
+	if _disk_loaded:
+		return
+	_disk_loaded = true
+	if not _persist_enabled or not FileAccess.file_exists(DISK_CACHE_PATH):
+		return
+	var f := FileAccess.open(DISK_CACHE_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var payload: Variant = f.get_var(false)
+	if payload is Dictionary:
+		var pd := payload as Dictionary
+		if int(pd.get("ver", 0)) == DISK_CACHE_VER and pd.get("tiles") is Dictionary:
+			_disk_tiles = (pd["tiles"] as Dictionary).duplicate()
+
+
+func _flush_disk_cache() -> void:
+	if not _disk_dirty or not _persist_enabled:
+		_disk_dirty = false
+		return
+	_disk_dirty = false
+	var f := FileAccess.open(DISK_CACHE_PATH, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_var({"ver": DISK_CACHE_VER, "tiles": _disk_tiles}, false)
+
+
+func _restore_from_disk_cache(key: String) -> Texture2D:
+	_ensure_disk_cache_loaded()
+	if not _disk_tiles.has(key):
+		return null
+	var raw_v: Variant = _disk_tiles.get(key)
+	if not (raw_v is PackedByteArray) or (raw_v as PackedByteArray).size() != TILE_BYTES:
+		_disk_tiles.erase(key)
+		return null
+	var img := Image.create_from_data(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8, raw_v as PackedByteArray)
+	var tex := ImageTexture.create_from_image(img)
+	textures[key] = tex
+	return tex
+
+
+func _store_baked_tile(key: String, outlined: Image) -> void:
+	if outlined == null or outlined.is_empty():
+		return
+	textures[key] = ImageTexture.create_from_image(outlined)
+	if _persist_enabled:
+		_ensure_disk_cache_loaded()
+		var raw := outlined.get_data()
+		if raw.size() == TILE_BYTES:
+			_disk_tiles[key] = raw
+			_disk_dirty = true
 
 
 func get_thumb(item_id: String, variant: String = "") -> Texture2D:
-	if not variant.is_empty():
-		var vk := "%s|%s" % [item_id, variant]
-		if textures.has(vk):
-			return textures[vk] as Texture2D
-		if IsleCritterSpriteForgeScript.is_2d_character_asset(item_id, db):
-			var t2v: ImageTexture = IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, variant)
-			textures[vk] = t2v
-			return t2v
-	if textures.has(item_id):
-		return textures[item_id] as Texture2D
+	if item_id.is_empty():
+		return null
+	var clean_v := variant.strip_edges()
+	var key := ("%s|%s" % [item_id, clean_v]) if not clean_v.is_empty() else item_id
+	if textures.has(key):
+		return textures[key] as Texture2D
 	if IsleCritterSpriteForgeScript.is_2d_character_asset(item_id, db):
-		var t2d: ImageTexture = IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, variant)
-		textures[item_id] = t2d
+		var t2d: ImageTexture = IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, clean_v)
+		textures[key] = t2d
 		return t2d
+	var cached_tex := _restore_from_disk_cache(key)
+	if cached_tex != null:
+		return cached_tex
 	if DisplayServer.get_name() == "headless":
 		var hpid := IsleItemModelForgeScript.resolve_handheld_prop_id(item_id, db)
 		if not hpid.is_empty() and IsleVoxelToolForgeScript.has_voxel_tool(hpid):
-			var paint_r := IsleItemModelForgeScript.tool_paint_ramp_for_variant(variant)
+			var paint_r := IsleItemModelForgeScript.tool_paint_ramp_for_variant(clean_v)
 			var img_h := IsleCritterSpriteForgeScript.render_handheld_tool_image(hpid, paint_r)
 			if img_h != null and not img_h.is_empty():
 				var th := ImageTexture.create_from_image(img_h)
-				textures[item_id if variant.is_empty() else ("%s|%s" % [item_id, variant])] = th
+				textures[key] = th
 				return th
+		return null
+	if db != null:
+		queue_bake_item(item_id, clean_v)
 	return null
 
 
 func queue_bake_item(item_id: String, variant: String = "") -> void:
-	## Safe FIFO queue for runtime UGC items & customized/rare variants (never dropped if _baking is busy!).
+	## Safe FIFO queue for on-demand UI slots, runtime UGC items & customized/rare variants.
 	if db == null or item_id.is_empty():
 		return
 	var clean_v := variant.strip_edges()
@@ -77,10 +158,13 @@ func queue_bake_item(item_id: String, variant: String = "") -> void:
 		textures[key] = IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, clean_v)
 		thumbnails_ready.emit()
 		return
-	for q in _bake_queue:
-		if String(q.get("id", "")) == item_id and String(q.get("variant", "")) == clean_v:
-			return
-	_bake_queue.append({"id": item_id, "variant": clean_v})
+	if _restore_from_disk_cache(key) != null:
+		thumbnails_ready.emit()
+		return
+	if _queued_keys.has(key):
+		return
+	_queued_keys[key] = true
+	_bake_queue.append({"id": item_id, "variant": clean_v, "key": key})
 	if not _baking and is_ready:
 		_drain_bake_queue_async()
 
@@ -90,127 +174,77 @@ func _drain_bake_queue_async() -> void:
 		return
 	if DisplayServer.get_name() == "headless":
 		_bake_queue.clear()
+		_queued_keys.clear()
 		return
-	var next_req := _bake_queue.pop_front() as Dictionary
-	var iid := String(next_req.get("id", ""))
-	var var_s := String(next_req.get("variant", ""))
-	await _bake_single_async(iid, var_s)
-	if not _bake_queue.is_empty():
-		_drain_bake_queue_async()
+	_baking = true
+	while not _bake_queue.is_empty() and is_inside_tree():
+		var batch: Array[Dictionary] = []
+		while batch.size() < MICRO_MAX_BATCH and not _bake_queue.is_empty():
+			var req := _bake_queue.pop_front() as Dictionary
+			var rk := String(req.get("key", ""))
+			_queued_keys.erase(rk)
+			if not rk.is_empty() and not textures.has(rk):
+				if _restore_from_disk_cache(rk) == null:
+					batch.append(req)
+		if not batch.is_empty():
+			await _bake_micro_batch_internal(batch)
+			thumbnails_ready.emit()
+	_flush_disk_cache()
+	_teardown_studio()
+	_baking = false
 
 
 func bake_variant_async(item_id: String, variant: String) -> void:
 	if db == null or variant.is_empty() or DisplayServer.get_name() == "headless":
 		return
-	var vk := "%s|%s" % [item_id, variant]
-	if textures.has(vk):
+	var clean_v := variant.strip_edges()
+	var vk := "%s|%s" % [item_id, clean_v]
+	if textures.has(vk) or _restore_from_disk_cache(vk) != null:
 		return
 	if _baking:
-		queue_bake_item(item_id, variant)
+		queue_bake_item(item_id, clean_v)
 		return
-	await _bake_single_async(item_id, variant)
+	_baking = true
+	await _bake_micro_batch_internal([{"id": item_id, "variant": clean_v, "key": vk}])
+	_flush_disk_cache()
+	if _bake_queue.is_empty():
+		_teardown_studio()
+	_baking = false
+	thumbnails_ready.emit()
 	if not _bake_queue.is_empty():
 		_drain_bake_queue_async()
 
 
-func _bake_single_async(item_id: String, variant: String = "") -> void:
-	if db == null or item_id.is_empty():
+func _bake_micro_batch_internal(batch: Array[Dictionary]) -> void:
+	if batch.is_empty() or not is_inside_tree():
 		return
-	var key := ("%s|%s" % [item_id, variant]) if not variant.is_empty() else item_id
-	if textures.has(key):
-		return
-	if IsleCritterSpriteForgeScript.is_2d_character_asset(item_id, db):
-		textures[key] = IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, variant)
-		thumbnails_ready.emit()
-		return
-	if DisplayServer.get_name() == "headless":
-		return
-	_baking = true
-	_ensure_studio()
-	_vp.size = Vector2i(RENDER_PX, RENDER_PX)
-	_cam.size = CELL_SPAN
-	_cam.global_transform = Transform3D(_cam_basis, _cam_basis.z * 42.0)
-	for ch in _stage.get_children():
-		ch.free()
-	var model := IsleItemModelForgeScript.build_item_model(item_id, db, catalog, variant)
-	_apply_thumb_showcase_pose(model, item_id)
-	var aabb := _compute_aabb(model)
-	var center := aabb.position + aabb.size * 0.5
-	var half_m := maxf(0.18, maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z)) * 0.56)
-	var holder := Node3D.new()
-	holder.scale = Vector3.ONE * (FIT_HALF / half_m)
-	model.position = -center
-	holder.add_child(model)
-	_stage.add_child(holder)
-	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	await RenderingServer.frame_post_draw
-	await RenderingServer.frame_post_draw
-	var img: Image = _vp.get_texture().get_image() if (_vp != null and _vp.get_texture() != null) else null
-	if img != null and not img.is_empty():
-		textures[key] = ImageTexture.create_from_image(_finalize_pixel_outline(img))
-	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	for ch in _stage.get_children():
-		ch.free()
-	_baking = false
-	thumbnails_ready.emit()
-
-
-func bake_all_async() -> void:
-	if db == null or _baking:
-		return
-	# All 2D character assets (fish, bugs, sea creatures, handheld tools & festival props, wearables)
-	# synthesize instantly via IsleCritterSpriteForge with crisp 32x32 pixel art & zero pure black!
-	var ids: Array[String] = []
-	for k in db.items.keys():
-		var ks := String(k)
-		if textures.has(ks):
-			continue
-		if IsleCritterSpriteForgeScript.is_2d_character_asset(ks, db):
-			textures[ks] = IsleCritterSpriteForgeScript.build_critter_texture(ks, db, "")
-		else:
-			ids.append(ks)
-	for extra_cafe_id in [
-		"cafe_blend_tide",
-		"cafe_oat_latte",
-		"cafe_citrus_brew",
-		"cafe_cane_mocha",
-		"cafe_takeout_tide",
-		"cafe_takeout_oat",
-		"cafe_takeout_citrus",
-		"cafe_takeout_mocha",
-	]:
-		if not textures.has(extra_cafe_id) and not ids.has(extra_cafe_id):
-			ids.append(extra_cafe_id)
-	if DisplayServer.get_name() == "headless":
-		is_ready = true
-		thumbnails_ready.emit()
-		return
-	_baking = true
-	ids.sort()
-	if ids.is_empty():
-		_baking = false
-		is_ready = true
-		thumbnails_ready.emit()
-		return
+	var cnt := batch.size()
+	var cols := 1
+	if cnt >= 5:
+		cols = 4
+	elif cnt >= 2:
+		cols = 2
+	var rows := maxi(1, int(ceil(float(cnt) / float(cols))))
 
 	_ensure_studio()
-	var rows := maxi(1, int(ceil(float(ids.size()) / float(COLS))))
-	_vp.size = Vector2i(COLS * RENDER_PX, rows * RENDER_PX)
+	_vp.size = Vector2i(cols * RENDER_PX, rows * RENDER_PX)
 	_cam.size = float(rows) * CELL_SPAN
 	_cam.global_transform = Transform3D(_cam_basis, _cam_basis.z * 42.0)
 
 	for ch in _stage.get_children():
 		ch.free()
 
-	for idx in range(ids.size()):
-		var iid := ids[idx]
-		var col := idx % COLS
-		var row := idx / COLS
-		var cx := (float(col) - (float(COLS) - 1.0) * 0.5) * CELL_SPAN
+	for idx in range(cnt):
+		var req := batch[idx]
+		var iid := String(req.get("id", ""))
+		var var_s := String(req.get("variant", ""))
+		var col := idx % cols
+		var row := idx / cols
+		var cx := (float(col) - (float(cols) - 1.0) * 0.5) * CELL_SPAN
 		var cy := ((float(rows) - 1.0) * 0.5 - float(row)) * CELL_SPAN
 		var anchor := _cam_basis.x * cx + _cam_basis.y * cy
 
-		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog)
+		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s)
 		_apply_thumb_showcase_pose(model, iid)
 		var aabb := _compute_aabb(model)
 		var center := aabb.position + aabb.size * 0.5
@@ -227,18 +261,65 @@ func bake_all_async() -> void:
 	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
-	var atlas: Image = _vp.get_texture().get_image() if (_vp != null and _vp.get_texture() != null) else null
+	if _vp == null or not is_inside_tree():
+		return
+	var atlas: Image = _vp.get_texture().get_image() if _vp.get_texture() != null else null
 	if atlas != null and not atlas.is_empty():
-		for idx in range(ids.size()):
-			var iid := ids[idx]
-			var col := idx % COLS
-			var row := idx / COLS
+		for idx in range(cnt):
+			var req := batch[idx]
+			var rk := String(req.get("key", ""))
+			var col := idx % cols
+			var row := idx / cols
 			var tile := atlas.get_region(Rect2i(col * RENDER_PX, row * RENDER_PX, RENDER_PX, RENDER_PX))
 			var outlined := _finalize_pixel_outline(tile)
-			textures[iid] = ImageTexture.create_from_image(outlined)
+			_store_baked_tile(rk, outlined)
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	for ch in _stage.get_children():
 		ch.free()
+
+
+func bake_all_async() -> void:
+	if db == null or _baking:
+		return
+	var ids: Array[String] = []
+	for k in db.items.keys():
+		var ks := String(k)
+		if textures.has(ks):
+			continue
+		if IsleCritterSpriteForgeScript.is_2d_character_asset(ks, db):
+			textures[ks] = IsleCritterSpriteForgeScript.build_critter_texture(ks, db, "")
+		elif _restore_from_disk_cache(ks) == null:
+			ids.append(ks)
+	for extra_cafe_id in [
+		"cafe_blend_tide",
+		"cafe_oat_latte",
+		"cafe_citrus_brew",
+		"cafe_cane_mocha",
+		"cafe_takeout_tide",
+		"cafe_takeout_oat",
+		"cafe_takeout_citrus",
+		"cafe_takeout_mocha",
+	]:
+		if not textures.has(extra_cafe_id) and _restore_from_disk_cache(extra_cafe_id) == null and not ids.has(extra_cafe_id):
+			ids.append(extra_cafe_id)
+	if DisplayServer.get_name() == "headless":
+		is_ready = true
+		thumbnails_ready.emit()
+		return
+	_baking = true
+	ids.sort()
+	var chunk_sz := FULL_BATCH_COLS * FULL_BATCH_ROWS
+	var offset := 0
+	while offset < ids.size() and is_inside_tree():
+		var batch: Array[Dictionary] = []
+		var end_i := mini(offset + chunk_sz, ids.size())
+		for i in range(offset, end_i):
+			var iid := ids[i]
+			batch.append({"id": iid, "variant": "", "key": iid})
+		offset = end_i
+		await _bake_chunk_grid(batch, FULL_BATCH_COLS)
+	_flush_disk_cache()
+	_teardown_studio()
 	_baking = false
 	is_ready = true
 	thumbnails_ready.emit()
@@ -246,8 +327,54 @@ func bake_all_async() -> void:
 		_drain_bake_queue_async()
 
 
+func _bake_chunk_grid(batch: Array[Dictionary], cols: int) -> void:
+	if batch.is_empty() or not is_inside_tree():
+		return
+	var rows := maxi(1, int(ceil(float(batch.size()) / float(cols))))
+	_ensure_studio()
+	_vp.size = Vector2i(cols * RENDER_PX, rows * RENDER_PX)
+	_cam.size = float(rows) * CELL_SPAN
+	_cam.global_transform = Transform3D(_cam_basis, _cam_basis.z * 42.0)
+	for ch in _stage.get_children():
+		ch.free()
+	for idx in range(batch.size()):
+		var iid := String(batch[idx].get("id", ""))
+		var col := idx % cols
+		var row := idx / cols
+		var cx := (float(col) - (float(cols) - 1.0) * 0.5) * CELL_SPAN
+		var cy := ((float(rows) - 1.0) * 0.5 - float(row)) * CELL_SPAN
+		var anchor := _cam_basis.x * cx + _cam_basis.y * cy
+		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog)
+		_apply_thumb_showcase_pose(model, iid)
+		var aabb := _compute_aabb(model)
+		var center := aabb.position + aabb.size * 0.5
+		var half_m := maxf(0.18, maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z)) * 0.56)
+		var holder := Node3D.new()
+		holder.position = anchor
+		holder.scale = Vector3.ONE * (FIT_HALF / half_m)
+		model.position = -center
+		holder.add_child(model)
+		_stage.add_child(holder)
+	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	if _vp == null or not is_inside_tree():
+		return
+	var atlas: Image = _vp.get_texture().get_image() if _vp.get_texture() != null else null
+	if atlas != null and not atlas.is_empty():
+		for idx in range(batch.size()):
+			var rk := String(batch[idx].get("key", ""))
+			var col := idx % cols
+			var row := idx / cols
+			var tile := atlas.get_region(Rect2i(col * RENDER_PX, row * RENDER_PX, RENDER_PX, RENDER_PX))
+			_store_baked_tile(rk, _finalize_pixel_outline(tile))
+	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	for ch in _stage.get_children():
+		ch.free()
+
+
 func _ensure_studio() -> void:
-	if _vp != null:
+	if _vp != null and is_instance_valid(_vp):
 		return
 	_vp = SubViewport.new()
 	_vp.name = "IsleThumbStudioVP"
@@ -256,6 +383,7 @@ func _ensure_studio() -> void:
 	_vp.msaa_3d = Viewport.MSAA_DISABLED
 	_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 	_vp.use_taa = false
+	_vp.positional_shadow_atlas_size = 0
 	_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(_vp)
@@ -288,20 +416,29 @@ func _ensure_studio() -> void:
 	_vp.add_child(_stage)
 
 
+func _teardown_studio() -> void:
+	if catalog != null and catalog.has_method("prune_unused_glb_cache"):
+		catalog.call("prune_unused_glb_cache")
+	if _vp != null and is_instance_valid(_vp):
+		if _vp.get_parent() == self:
+			remove_child(_vp)
+		_vp.free()
+	_vp = null
+	_stage = null
+	_cam = null
+
+
 func ensure_baked() -> void:
-	if is_ready:
-		return
 	if not _baking:
-		bake_all_async()
-	while not is_ready:
+		await bake_all_async()
+		return
+	while _baking:
 		await thumbnails_ready
 
 
 static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
 	## Iconic 3/4 diagonal showcase poses for 3D voxel tools & critters in the 128x128 -> 32x32 studio baker
 	## so every silhouette fills the 32x32 pixel icon boldly and unmistakably!
-	# Studio already applies 0.66 ambient_light_energy on top of voxel_character.gdshader DIFFUSE_LIGHT;
-	# calibrate studio diffuse floor so golden, crimson & sky palettes stay rich and never blow out!
 	if model != null and model.has_meta("voxel_tool_mat"):
 		var vmat := model.get_meta("voxel_tool_mat") as ShaderMaterial
 		if vmat != null:
@@ -314,7 +451,6 @@ static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
 	elif item_id in ["tool_flimsy_axe", "tool_stone_axe", "tool_iron_axe", "tool_golden_axe"]:
 		model.rotation_degrees = Vector3(6.0, -52.0, -28.0)
 	elif item_id in ["tool_flimsy_shovel", "tool_shovel", "tool_golden_shovel"]:
-		# Face the wide concave shield blade & hollow 3D D-handle squarely toward the +45 deg studio camera!
 		model.rotation_degrees = Vector3(8.0, 44.0, -34.0)
 	elif item_id in ["tool_flimsy_watering_can", "tool_watering_can", "tool_golden_watering_can"]:
 		model.rotation_degrees = Vector3(6.0, -56.0, 0.0)
@@ -323,7 +459,6 @@ static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
 	elif item_id == "tool_vault_pole":
 		model.rotation_degrees = Vector3(0.0, -18.0, -38.0)
 	elif item_id == "tool_ladder":
-		# Face the twin cedar rails & 4 open oak rungs cleanly toward the +45 deg studio camera!
 		model.rotation_degrees = Vector3(4.0, 38.0, -28.0)
 	elif item_id == "tool_star_wand":
 		model.rotation_degrees = Vector3(6.0, 26.0, -28.0)
@@ -401,10 +536,7 @@ func _accumulate_aabb(cur: Node, parent_xf: Transform3D, state: Dictionary) -> v
 
 
 static func _finalize_pixel_outline(src: Image) -> Image:
-	## 4x SSAA (128x128 -> 32x32) coverage-preserving medoid downsampler + 1px #422A2D pixel-art outline:
-	## - Zero fractional nearest-neighbor line dropping (thin legs/rods/bars stay intact via >=25% coverage!)
-	## - Pure-palette medoid color selection (no muddy RGB averaging!)
-	## - Stray 1px speck cleanup + crisp 4-neighbor 1px outline on final 32x32 canvas (matches 2D critters 1:1!)
+	## 4x SSAA (128x128 -> 32x32) coverage-preserving medoid downsampler + 1px #422A2D pixel-art outline
 	var img := src
 	if img.get_format() != Image.FORMAT_RGBA8:
 		img = src.duplicate() as Image
@@ -438,7 +570,7 @@ static func _finalize_pixel_outline(src: Image) -> Image:
 
 	var crop_w := max_x - min_x + 1
 	var crop_h := max_y - min_y + 1
-	var max_inner := TILE_PX - 4 # 28px inner silhouette inside 32x32 -> clean 2px margin for 1px outline!
+	var max_inner := TILE_PX - 4
 	var span := maxi(crop_w, crop_h)
 	var dw := clampi(int(roundf(float(crop_w) * float(max_inner) / float(span))), 4, max_inner)
 	var dh := clampi(int(roundf(float(crop_h) * float(max_inner) / float(span))), 4, max_inner)
@@ -486,7 +618,6 @@ static func _finalize_pixel_outline(src: Image) -> Image:
 						sum_g += pg
 						sum_b += pb
 			var occ := occ_r.size()
-			# Coverage >= 25% preserves thin legs, chair rungs, fishing rods & lantern posts!
 			if occ > 0 and occ * 4 >= tot:
 				var mr := float(sum_r) / float(occ)
 				var mg := float(sum_g) / float(occ)
@@ -509,7 +640,6 @@ static func _finalize_pixel_outline(src: Image) -> Image:
 				out_bytes[bo + 2] = maxi(occ_b[best_i], 31)
 				out_bytes[bo + 3] = 255
 
-	# Remove isolated 1px floating specks (0 orthogonal neighbors & <=1 diagonal neighbor)
 	for y in range(1, TILE_PX - 1):
 		for x in range(1, TILE_PX - 1):
 			var pidx := y * TILE_PX + x
@@ -522,7 +652,6 @@ static func _finalize_pixel_outline(src: Image) -> Image:
 					solid[pidx] = 0
 					out_bytes[pidx * 4 + 3] = 0
 
-	# Crisp 4-neighbor 1px #422A2D pixel-art outline around the tight-fitted 32x32 silhouette!
 	var ink_r := int(roundf(OUTLINE_INK.r * 255.0))
 	var ink_g := int(roundf(OUTLINE_INK.g * 255.0))
 	var ink_b := int(roundf(OUTLINE_INK.b * 255.0))

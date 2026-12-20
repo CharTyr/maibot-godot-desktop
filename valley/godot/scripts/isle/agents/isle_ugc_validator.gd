@@ -6,13 +6,14 @@ class_name IsleUgcValidator
 ##   - S1: Structural walk w/o geometry: whitelisted leaf/container kinds, nesting <= 4, visit bound V <= 2048, leaves <= 256
 ##   - S2: Literal ramp whitelist (39 ramps minus outline & skin_*; glass ramps only in glass slot)
 ##   - S3: Lights strictly gated by "light" tag, warm/non-black color floor >= 0x30, sanitized declarative_lights
-##   - S4: _sanitize_blueprint_dict + UgcProceduralAssetBuilder.lint_blueprint (<= 256 prims, <= 3000 tris, 0 subpixel warnings)
+##   - S4: _sanitize_blueprint_dict + _ugc_builder().lint_blueprint (<= 256 prims, <= 3000 tris, 0 subpixel warnings)
 ##   - S5: AABB bounds matching declared half-tile footprint [w2, d2] & place layer
 ##   - S6: Tag contracts (seat -> seat socket, table -> surface plane, light -> light, music -> built-in jingle)
 ##   - S7: CPU 32x32 isometric preview rasterizer: pure_black_px == 0 AND solid_px >= 24!
 
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
-const ValleyHomePackageScript = preload("res://scripts/valley_home_package.gd")
+static func _home_pkg(): return load("res://scripts/valley_home_package.gd")
+static func _ugc_builder(): return load("res://scripts/ugc_procedural_asset_builder.gd")
 
 const MAX_BYTES: int = 8192
 const MAX_JSON_DEPTH: int = 12
@@ -182,7 +183,7 @@ static func validate(catalog: ValleyCatalog, args: Dictionary) -> Dictionary:
 	var id_hash := IsleSaveScript.canonical_checksum(hash_input)
 	var item_id := "ugc_%s_%s" % [slugify_name(disp_name), id_hash.substr(0, 10)]
 	clean_bp["id"] = item_id
-	clean_bp = ValleyHomePackageScript._sanitize_blueprint_dict(clean_bp, catalog)
+	clean_bp = _home_pkg()._sanitize_blueprint_dict(clean_bp, catalog)
 	clean_bp["id"] = item_id
 	clean_bp["archetype"] = "ugc_primitive_assembly"
 	clean_bp["pixel_guard"] = true
@@ -190,7 +191,7 @@ static func validate(catalog: ValleyCatalog, args: Dictionary) -> Dictionary:
 	var bp_hash := IsleSaveScript.canonical_checksum(clean_bp)
 
 	# S4: Native lint_blueprint (geometry expansion, triangles, subpixel warnings, unknown ramps)
-	var lint_res: Dictionary = UgcProceduralAssetBuilder.lint_blueprint(catalog, clean_bp, int(clean_bp["default_seed"]))
+	var lint_res: Dictionary = _ugc_builder().lint_blueprint(catalog, clean_bp, int(clean_bp["default_seed"]))
 	if not bool(lint_res.get("ok", false)):
 		return {"ok": false, "reason": "ugc_lint_failed", "lint": lint_res}
 	var unk_ramps: Array = lint_res.get("unknown_ramps", []) as Array
@@ -223,7 +224,7 @@ static func validate(catalog: ValleyCatalog, args: Dictionary) -> Dictionary:
 		return {"ok": false, "reason": "ugc_out_of_bounds", "aabb": aabb_d}
 
 	# S6: Tag contracts (seat, table, light)
-	var pkg: Dictionary = UgcProceduralAssetBuilder.build_ugc_package(catalog, clean_bp, int(clean_bp["default_seed"]))
+	var pkg: Dictionary = _ugc_builder().build_ugc_package(catalog, clean_bp, int(clean_bp["default_seed"]))
 	if tags_clean.has("seat"):
 		var has_seat := false
 		for sk_arr in [pkg.get("sockets", []), clean_bp.get("sockets", []), clean_bp.get("declarative_sockets", [])]:
@@ -246,7 +247,7 @@ static func validate(catalog: ValleyCatalog, args: Dictionary) -> Dictionary:
 			return {"ok": false, "reason": "ugc_tag_contract", "detail": "light_requires_light_def"}
 
 	# S7: Pure CPU 32x32 isometric preview rasterizer — ZERO pure black & >= 24 solid pixels!
-	var prev: Dictionary = UgcProceduralAssetBuilder.rasterize_32x32_preview(catalog, clean_bp, int(clean_bp["default_seed"]))
+	var prev: Dictionary = _ugc_builder().rasterize_32x32_preview(catalog, clean_bp, int(clean_bp["default_seed"]))
 	var solid_px := int(prev.get("solid_px", 0))
 	var pure_black_px := _count_preview_pure_black(prev)
 	if pure_black_px > 0 or solid_px < MIN_SOLID_PX:
@@ -481,8 +482,8 @@ static func _stage_s3_lights(bp_in: Dictionary, tags: Array[String]) -> Dictiona
 		if not d2.has("offset") and d2.has("pos"):
 			d2["offset"] = d2["pos"]
 		norm_dl.append(d2)
-	var clean_l := ValleyHomePackageScript._sanitize_lights_array(norm_l)
-	var clean_dl := ValleyHomePackageScript._sanitize_lights_array(norm_dl)
+	var clean_l = _home_pkg()._sanitize_lights_array(norm_l)
+	var clean_dl = _home_pkg()._sanitize_lights_array(norm_dl)
 	return {"ok": true, "lights": clean_l, "declarative_lights": clean_dl}
 
 

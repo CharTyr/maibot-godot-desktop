@@ -91,6 +91,12 @@ var _next_btn: MBtn
 
 
 func _ready() -> void:
+	_ensure_controls()
+
+
+func _ensure_controls() -> void:
+	if _name_edit != null:
+		return
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	visible = false
 	set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -309,6 +315,7 @@ func set_custom_partner_preview(tex: Texture2D, recipe: Dictionary = {}, partner
 
 
 func open_checkin() -> void:
+	_ensure_controls()
 	mode = "checkin"
 	step = 0
 	chosen_name = "麦麦"
@@ -343,6 +350,7 @@ func open_checkin() -> void:
 
 
 func open_naming(default_island: String = "MaiValley") -> void:
+	_ensure_controls()
 	mode = "naming"
 	chosen_name = default_island
 	_kstate.reset(self)

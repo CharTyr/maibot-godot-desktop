@@ -1131,7 +1131,7 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 		if stage_want > _tool_action_fx_stage:
 			_tool_action_fx_stage = stage_want
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "water_can", _resolve_tool_fx_local_origin(), fwd_v, nf)
-	elif _tool_action_kind in ["shake_tree", "craft_work", "cook_stir", "eat_item", "sip_drink", "hum_sway", "warm_hands", "play_instrument", "sketch_paint"]:
+	elif _tool_action_kind in ["shake_tree", "craft_work", "cook_stir", "eat_item", "sip_drink", "hum_sway", "warm_hands", "play_instrument", "sketch_paint", "floor_roll", "food_bliss_spin", "sync_happy_dance"]:
 		var stage_multi := 0
 		if u >= 0.18 and u <= 0.80:
 			stage_multi = 1 + int(floor((u - 0.18) / 0.21))
@@ -1151,8 +1151,8 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 		if u >= trigger_u and _tool_action_fx_stage == 0:
 			_tool_action_fx_stage = 1
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
-	elif _tool_action_kind in ["pickup_ground", "pluck_harvest", "pickup_surface", "place_item", "drop_item", "interact_touch", "present_item", "stretch_yawn", "admire_mirror", "sky_gaze_wish"]:
-		var trig_b := 0.45 if _tool_action_kind == "pluck_harvest" else (0.42 if _tool_action_kind in ["place_item", "drop_item"] else 0.32)
+	elif _tool_action_kind in ["pickup_ground", "pluck_harvest", "pickup_surface", "place_item", "drop_item", "interact_touch", "present_item", "stretch_yawn", "admire_mirror", "sky_gaze_wish", "fourth_wall_wave", "camera_shy_blush", "chin_think_eureka", "cute_sneeze_hiccup", "window_peek", "rps_win"]:
+		var trig_b := 0.60 if _tool_action_kind == "chin_think_eureka" else (0.50 if _tool_action_kind == "cute_sneeze_hiccup" else (0.45 if _tool_action_kind == "pluck_harvest" else (0.42 if _tool_action_kind in ["place_item", "drop_item"] else 0.28)))
 		if u >= trig_b and _tool_action_fx_stage == 0 and DisplayServer.get_name() != "headless":
 			_tool_action_fx_stage = 1
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
@@ -2949,6 +2949,10 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 		"gaze_pitch_deg": gaze_pitch_d,
 		"instant": instant,
 	})
+	if shadow_mi != null and voxel_rig.root_pelvis != null:
+		var pel_off: Vector3 = voxel_rig.transform.basis * Vector3(voxel_rig.root_pelvis.position.x, 0.0, 0.0)
+		shadow_mi.position.x = pel_off.x
+		shadow_mi.position.z = 0.04 + pel_off.z
 	if _voxel_occlusion_enabled:
 		voxel_rig.set_occlusion_overlay(true, _compute_occlusion_floor_y())
 	if equipped_prop_node != null and is_instance_valid(equipped_prop_node):

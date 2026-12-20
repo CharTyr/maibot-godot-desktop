@@ -16,6 +16,7 @@ const Seating = preload("res://scripts/isle/world/isle_seating.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleTileNavScript = preload("res://scripts/isle/world/isle_tile_nav.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
+const Quirks = preload("res://scripts/isle/agents/isle_personality_quirks.gd")
 
 const PRIO_AUTONOMY: int = 1
 const PRIO_AGENT: int = 2
@@ -58,6 +59,7 @@ var _villager_seat: Dictionary = {} # cid -> socket_uid
 var _pair_social_cds: Dictionary = {} # "cid_a|cid_b" -> remaining_sec
 var _greet_cds: Dictionary = {} # cid -> remaining_sec
 var on_greet_player: Callable = Callable()
+var on_duo_game_player: Callable = Callable()
 var _cached_nav: IsleTileNavScript = null
 var _bound_nav: IsleTileNavScript = null
 var _bound_player: ValleyResidentActor = null
@@ -1254,21 +1256,46 @@ func tick(
 		else:
 			p["wish_timer"] = wish_t
 
-		# 2. Friendly proximity wave to Clover (2.8m radius, 45s per-villager cooldown!) + mutual wave hook!
+		# 2. Friendly proximity encounter with Clover (2.8m, 45s CD): mutual wave OR Tomodachi Life 2-person RPS / sync dance!
 		if p_actor != null and is_instance_valid(p_actor) and mode in ["walk", "idle"]:
 			var d_pl := Vector2(p_actor.current_anchor_pos.x - actor.current_anchor_pos.x, p_actor.current_anchor_pos.z - actor.current_anchor_pos.z).length()
 			if d_pl <= 2.8 and not _greet_cds.has(cid):
 				_greet_cds[cid] = 45.0
 				actor.end_driven_control()
-				actor.face_towards_world_pos(p_actor.current_anchor_pos, 3.2)
-				actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 3.0, true)
-				actor.trigger_greet_hop()
-				var gr_em := GREET_BUBBLES[absi(cid.hash() + int(_tick_accum)) % GREET_BUBBLES.size()]
-				actor.show_pixel_bubble(gr_em, "", 2.8)
-				if on_greet_player.is_valid():
-					on_greet_player.call(cid, actor.current_anchor_pos)
-				p["mode"] = "social"
-				p["social_timer"] = 1.8
+				var erng := IsleRngScript.for_stream(world_seed, "enc_%s_%d" % [cid, int(_tick_accum * 10.0)], day_key * 24 + posmod(clock_hour, 24))
+				var duo_started := false
+				if not _last_is_raining and get_owner("clover") == "autonomy" and on_duo_game_player.is_valid() and d_pl >= 0.95 and not p_actor.is_seated_or_seating():
+					var eroll := erng.randf()
+					if eroll < 0.24:
+						var clover_wins := erng.randf() < 0.5
+						if bool(on_duo_game_player.call("rps", actor.current_anchor_pos, clover_wins)):
+							actor.face_towards_world_pos(p_actor.current_anchor_pos, 3.6)
+							actor.play_tool_action("rps_throw", p_actor.current_anchor_pos)
+							actor.show_pixel_bubble("think", "", 1.15)
+							p["_rps_rem"] = 1.16
+							p["_rps_won"] = not clover_wins
+							p["mode"] = "social"
+							p["social_timer"] = 2.6
+							duo_started = true
+					elif eroll < 0.46:
+						if bool(on_duo_game_player.call("sync_dance", actor.current_anchor_pos, true)):
+							var cy_d := deg_to_rad(actor.cam_yaw_deg)
+							actor.face_towards_world_pos(actor.current_anchor_pos + Vector3(sin(cy_d), 0.0, cos(cy_d)) * 2.2, 3.6)
+							actor.play_tool_action("sync_happy_dance")
+							actor.show_pixel_bubble("heart", "", 2.4)
+							p["mode"] = "social"
+							p["social_timer"] = 2.3
+							duo_started = true
+				if not duo_started:
+					actor.face_towards_world_pos(p_actor.current_anchor_pos, 3.2)
+					actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 3.0, true)
+					actor.trigger_greet_hop()
+					var gr_em := GREET_BUBBLES[absi(cid.hash() + int(_tick_accum)) % GREET_BUBBLES.size()]
+					actor.show_pixel_bubble(gr_em, "", 2.8)
+					if on_greet_player.is_valid():
+						on_greet_player.call(cid, actor.current_anchor_pos)
+					p["mode"] = "social"
+					p["social_timer"] = 1.8
 				plans[cid] = p
 				continue
 
@@ -1287,8 +1314,22 @@ func tick(
 			continue
 
 		if mode == "social":
+			var rps_r := float(p.get("_rps_rem", 0.0))
+			if rps_r > 0.0:
+				rps_r -= delta
+				if rps_r <= 0.0:
+					p["_rps_rem"] = 0.0
+					if bool(p.get("_rps_won", false)):
+						actor.play_tool_action("rps_win")
+						actor.show_pixel_bubble("happy", "", 2.3)
+					else:
+						actor.play_tool_action("rps_lose")
+						actor.show_pixel_bubble("sweat", "", 2.3)
+				else:
+					p["_rps_rem"] = rps_r
 			var soc_rem := float(p.get("social_timer", 0.0)) - delta
 			if soc_rem <= 0.0:
+				p["_rps_rem"] = 0.0
 				var res_m := String(p.get("resume_mode", ""))
 				if not res_m.is_empty():
 					p["mode"] = res_m
@@ -1652,10 +1693,16 @@ func _tick_idle_partner_micro_life(
 		if cf_p.is_finite():
 			actor.play_tool_action("warm_hands" if irng.randf() < 0.65 else "hum_sway", cf_p)
 			return
-	if _last_is_raining or clock_hour >= 19 or clock_hour < 5:
-		if irng.randf() < 0.55:
-			actor.play_tool_action("sky_gaze_wish")
-	elif irng.randf() < 0.55:
-		actor.play_tool_action("hum_sway")
-	elif irng.randf() < 0.35:
-		actor.play_tool_action("stretch_yawn")
+	var chilly_p := _last_is_raining or clock_hour >= 21 or clock_hour < 6
+	var temp_p := Quirks.resolve_temperament(_last_villagers, cid)
+	if chilly_p and irng.randf() < 0.20:
+		actor.play_tool_action("cute_sneeze_hiccup")
+		actor.show_pixel_bubble("sweat", "", 2.0)
+	elif (_last_is_raining or clock_hour >= 19 or clock_hour < 5) and irng.randf() < 0.52:
+		actor.play_tool_action("sky_gaze_wish")
+	else:
+		var qk_p := Quirks.pick_signature_idle_quirk(temp_p, false, irng.randf())
+		actor.play_tool_action(String(qk_p.get("action", "hum_sway")))
+		var qem_p := String(qk_p.get("emote", ""))
+		if not qem_p.is_empty() and irng.randf() < 0.55:
+			actor.show_pixel_bubble(qem_p, "", 2.1)

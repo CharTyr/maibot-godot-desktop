@@ -2125,14 +2125,14 @@ func _build_indoor_npc_actions(in_npc: Dictionary, fast_nearby: bool = false) ->
 		return actions
 	var in_nid := String(in_npc.get("npc_id", ""))
 	var in_npos: Vector3 = in_npc.get("pos", Vector3.ZERO) as Vector3
-	if interior_stage.site_id == Cabin.SITE and in_nid == IsleVillagersScript.MANAGER_ID:
+	if interior_stage.site_id in [Cabin.SITE, "home:player"] and in_nid == IsleVillagersScript.MANAGER_ID:
 		var partner_stand := player_actor.current_anchor_pos if (fast_nearby and player_actor != null) else interior_stage.walk.clamp_to_nearest_walkable(
-			Vector3(in_npos.x, 0.0, 1.35) if interior_stage.room_id == "main" else (in_npos + Vector3(0.0, 0.0, 1.45)),
+			Vector3(in_npos.x, 0.0, 1.35) if (interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main") else (in_npos + Vector3(0.0, 0.0, 1.35)),
 			player_actor.current_anchor_pos if player_actor != null else Vector3.INF
 		)
 		actions.append({"kind": "partner_chat", "npc_id": in_nid, "label": "交谈", "icon": "chat", "stand_pos": partner_stand, "face_pos": in_npos})
 		actions.append({"kind": "manager_services", "npc_id": in_nid, "label": "家园管理", "icon": "home", "stand_pos": partner_stand, "face_pos": in_npos})
-		if interior_stage.room_id == "main":
+		if interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main":
 			actions.append({"kind": "cabin_sell", "label": "出售物品", "icon": "coin", "stand_pos": partner_stand, "face_pos": in_npos})
 			actions.append({"kind": "cabin_catalog", "label": "订购目录", "icon": "package", "stand_pos": partner_stand, "face_pos": in_npos})
 			actions.append({"kind": "cabin_ledger", "label": "进货簿", "icon": "book", "stand_pos": partner_stand, "face_pos": in_npos})
@@ -3625,6 +3625,8 @@ func _process(delta: float) -> void:
 			_update_indoor_context_prompt()
 			_tick_indoor_jukebox_audio(delta)
 			_tick_cabin_indoor_partner_micro_life(delta)
+			_tick_home_visiting_partner_micro_life(delta)
+			_tick_partner_fourth_wall_camera(delta, true)
 		else:
 			var pc := get_player_cell()
 			var dt_live := clock.get_datetime()
@@ -3721,8 +3723,12 @@ func _process(delta: float) -> void:
 					autonomy.on_greet_player = func(_cid: String, partner_pos: Vector3) -> void:
 						if hero_life != null:
 							hero_life.notify_partner_wave(self, partner_pos)
+				if not autonomy.on_duo_game_player.is_valid():
+					autonomy.on_duo_game_player = func(game_kind: String, partner_pos: Vector3, clover_wins: bool) -> bool:
+						return hero_life != null and hero_life.notify_partner_duo_game(self, game_kind, partner_pos, clover_wins)
 				var cat_aut: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 				autonomy.tick(delta, villagers, world_props, tile_map, int(dt_live.get("hour", 10)), clock.get_current_day_key(), session.world_seed, tile_nav, player_actor, db, cat_aut)
+				_tick_partner_fourth_wall_camera(delta, false)
 			_sync_ground_actor_contacts(delta)
 			_update_context_prompt(pc)
 	if _is_booted and not _startup_select_mode and session != null and session.dirty_unflushed:
@@ -4973,7 +4979,8 @@ func _open_partner_dialogue() -> void:
 	elif is_inside_tree():
 		ValleyToyboxSfxScript.play_resident_chirp(vid, self)
 	var in_cabin := (interior_stage != null and interior_stage.is_active and interior_stage.site_id == Cabin.SITE)
-	if in_cabin:
+	var in_home_visit := (interior_stage != null and interior_stage.is_active and interior_stage.site_id == "home:player" and interior_stage._indoor_npc_actors.has(vid))
+	if in_cabin or in_home_visit:
 		var in_act: ValleyResidentActor = interior_stage._indoor_npc_actors.get(vid, null) as ValleyResidentActor
 		if in_act != null and is_instance_valid(in_act) and player_actor != null:
 			in_act.face_towards_world_pos(player_actor.current_anchor_pos)
@@ -6520,6 +6527,7 @@ func enter_player_home(room_id: String = "main") -> Dictionary:
 		ValleyPocketUiTheme.play_sfx("open", self)
 		_apply_season_visuals()
 		_sync_player_handheld_prop()
+		_sync_home_visiting_partner(false)
 		if ui_root != null:
 			ui_root.pulse_room_reveal()
 	return res
@@ -6620,6 +6628,234 @@ func _tick_cabin_indoor_partner_micro_life(delta: float) -> void:
 			partner.show_pixel_bubble("sparkle", "", 2.0)
 
 
+func _sync_home_visiting_partner(force: bool = false) -> ValleyResidentActor:
+	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "home:player":
+		return null
+	if villagers == null or not villagers.manager_only or villagers.cabin_pending or onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE:
+		interior_stage.remove_indoor_npcs_except([])
+		return null
+	var vid := IsleVillagersScript.MANAGER_ID
+	var partner_offline_ok := (autonomy == null or autonomy.get_owner(vid) == "autonomy") and (resident_gateway == null or not resident_gateway.is_resident_ai_online(vid)) and (hero_life == null or hero_life.local(self))
+	var hr := int(clock.get_datetime().get("hour", 12)) if clock != null else 12
+	var visit_hour_ok := force or ((hr >= 20 and hr <= 22) or (hr >= 6 and hr < 8))
+	var hero_resting_plan := hero_life != null and (hero_life.walking_to_bed or String(hero_life.plan.get("kind", "")) in ["sleep", "rest", "decorate"] or hero_life.activity == "decorate")
+	var room_ok := (interior_stage.room_id == "main") and (home != null and home.stage >= 1 or force) and not interior_stage.decor_mode and villagers.life.mode == "awake" and not hero_resting_plan
+	if not partner_offline_ok or not visit_hour_ok or not room_ok:
+		interior_stage.remove_indoor_npcs_except([])
+		return null
+	if interior_stage._indoor_npc_actors.has(vid) and is_instance_valid(interior_stage._indoor_npc_actors[vid]):
+		return interior_stage._indoor_npc_actors[vid] as ValleyResidentActor
+	var cat_p: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	if cat_p == null and interior_stage != null:
+		cat_p = interior_stage.catalog
+	if cat_p == null and world_props != null:
+		cat_p = world_props.catalog
+	var loader_p: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
+	var reg_p: ValleyCharacterRegistry = loader_p.character_registry if (loader_p != null and loader_p.character_registry != null) else ValleyCharacterRegistry.get_shared(cat_p)
+	var disp := db.get_npc_name(vid)
+	var rec: Dictionary = {}
+	if not (villagers.manager_recipe as Dictionary).is_empty():
+		rec = IsleClosetScript.bake_live_player_record(villagers.manager_recipe, null, null, reg_p, disp, "isle_manager_live")
+	if rec.is_empty() and world_props != null and reg_p != null:
+		rec = world_props._ensure_unique_npc_record(reg_p, vid, disp)
+	if rec.is_empty():
+		return null
+	var p_pos := player_actor.current_anchor_pos if player_actor != null else Vector3(0.0, 0.0, 1.8)
+	var furn_positions: Array[Vector3] = []
+	for fit_v in interior_stage.get_room_items():
+		var f_ent: Dictionary = interior_stage.get_furniture_entry(String((fit_v as Dictionary).get("uid", "")))
+		if f_ent.has("world_pos"):
+			furn_positions.append(f_ent["world_pos"] as Vector3)
+	var guest_pos := Vector3.INF
+	for cand_p in [Vector3(-1.55, 0.0, 1.05), Vector3(1.55, 0.0, 1.05), Vector3(-1.45, 0.0, -0.35), Vector3(1.45, 0.0, -0.35), Vector3(0.0, 0.0, 0.45), Vector3(0.0, 0.0, -0.45)]:
+		var cl_p: Vector3 = interior_stage.walk.clamp_to_nearest_walkable(cand_p)
+		if cl_p.distance_to(p_pos) < 1.15:
+			continue
+		var clear_of_furn := true
+		for fwp_chk in furn_positions:
+			if Vector2(cl_p.x - fwp_chk.x, cl_p.z - fwp_chk.z).length() < 1.35:
+				clear_of_furn = false
+				break
+		if clear_of_furn:
+			guest_pos = cl_p
+			break
+	if not guest_pos.is_finite():
+		for cand_fb in [Vector3(-1.35, 0.0, 0.85), Vector3(1.35, 0.0, 0.85), Vector3(0.0, 0.0, 0.25)]:
+			var cl_fb: Vector3 = interior_stage.walk.clamp_to_nearest_walkable(cand_fb)
+			if cl_fb.distance_to(p_pos) >= 1.10:
+				guest_pos = cl_fb
+				break
+	if not guest_pos.is_finite():
+		return null
+	var face_v := Vector2(p_pos.x - guest_pos.x, p_pos.z - guest_pos.z)
+	if face_v.length_squared() < 0.01:
+		face_v = Vector2(0.0, 1.0)
+	var g_actor := interior_stage.spawn_indoor_npc(vid, guest_pos, face_v.normalized(), rec, disp)
+	if g_actor != null:
+		g_actor.symbol_only_reactions = true
+		g_actor.set_meta("_visit_greet_done", false)
+		g_actor.set_meta("_visit_beat_cd", 0.65)
+		g_actor.set_meta("_visit_duo_cd", 5.2)
+		g_actor.set_meta("_visit_rps_rem", 0.0)
+		g_actor.set_meta("_visit_rps_won", false)
+		g_actor.set_meta("_visit_walk_tgt", Vector3.INF)
+	return g_actor
+
+
+func _tick_home_visiting_partner_micro_life(delta: float) -> void:
+	if delta > 0.5 or interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "home:player":
+		return
+	var vid := IsleVillagersScript.MANAGER_ID
+	if not interior_stage._indoor_npc_actors.has(vid):
+		return
+	var partner: ValleyResidentActor = interior_stage._indoor_npc_actors.get(vid, null) as ValleyResidentActor
+	if partner == null or not is_instance_valid(partner):
+		return
+	var offline_ok := (autonomy == null or autonomy.get_owner(vid) == "autonomy") and (resident_gateway == null or not resident_gateway.is_resident_ai_online(vid)) and (hero_life == null or hero_life.local(self))
+	var hero_going_sleep := hero_life != null and (hero_life.walking_to_bed or String(hero_life.plan.get("kind", "")) in ["sleep", "rest", "decorate"] or hero_life.activity == "decorate")
+	if not offline_ok or interior_stage.decor_mode or villagers == null or villagers.life.mode != "awake" or hero_going_sleep:
+		interior_stage.remove_indoor_npcs_except([])
+		return
+	# Pending RPS outcome beat
+	var rps_rem := float(partner.get_meta("_visit_rps_rem", 0.0))
+	if rps_rem > 0.0:
+		rps_rem -= delta
+		if rps_rem <= 0.0:
+			partner.set_meta("_visit_rps_rem", 0.0)
+			if bool(partner.get_meta("_visit_rps_won", false)):
+				partner.play_tool_action("rps_win")
+				partner.show_pixel_bubble("happy", "", 2.3)
+			else:
+				partner.play_tool_action("rps_lose")
+				partner.show_pixel_bubble("sweat", "", 2.3)
+		else:
+			partner.set_meta("_visit_rps_rem", rps_rem)
+		return
+	# Smooth indoor guest walk along walkable floor to admire Clover's furniture!
+	var walk_tgt: Vector3 = partner.get_meta("_visit_walk_tgt", Vector3.INF) as Vector3
+	if walk_tgt.is_finite():
+		var to_t := Vector2(walk_tgt.x - partner.current_anchor_pos.x, walk_tgt.z - partner.current_anchor_pos.z)
+		var d_t := to_t.length()
+		if d_t <= 0.14:
+			partner.set_meta("_visit_walk_tgt", Vector3.INF)
+			partner.apply_driven_motion(partner.current_anchor_pos, Vector2(0.0, 1.0), 0.0, 0.0)
+			var admire_p: Vector3 = partner.get_meta("_visit_admire_pos", Vector3.INF) as Vector3
+			if admire_p.is_finite():
+				partner.face_towards_world_pos(admire_p, 3.8)
+				partner.look_at_curiosity(admire_p + Vector3(0.0, 0.55, 0.0), 3.2, true)
+				partner.play_tool_action("interact_touch", admire_p)
+				partner.show_pixel_bubble("sparkle", "", 2.2)
+		else:
+			var dir_t := to_t / d_t
+			var step_t := minf(d_t, 1.45 * delta)
+			var cand_t := partner.current_anchor_pos + Vector3(dir_t.x * step_t, 0.0, dir_t.y * step_t)
+			if interior_stage.walk.is_point_walkable(cand_t.x, cand_t.z) and (player_actor == null or cand_t.distance_to(player_actor.current_anchor_pos) >= 0.85):
+				partner.apply_driven_motion(cand_t, dir_t, step_t, 0.0)
+			else:
+				partner.set_meta("_visit_walk_tgt", Vector3.INF)
+				partner.apply_driven_motion(partner.current_anchor_pos, dir_t, 0.0, 0.0)
+		return
+	if partner.is_tool_action_active():
+		return
+	if not bool(partner.get_meta("_visit_greet_done", false)) and player_actor != null:
+		var bcd0 := float(partner.get_meta("_visit_beat_cd", 0.5)) - delta
+		if bcd0 > 0.0:
+			partner.set_meta("_visit_beat_cd", bcd0)
+			return
+		partner.set_meta("_visit_greet_done", true)
+		partner.set_meta("_visit_beat_cd", 6.5)
+		partner.face_towards_world_pos(player_actor.current_anchor_pos, 3.6)
+		partner.look_at_curiosity(player_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 3.0, true)
+		partner.trigger_greet_hop()
+		partner.show_pixel_bubble("heart", "", 2.5)
+		if hero_life != null:
+			hero_life.notify_partner_wave(self, partner.current_anchor_pos)
+		return
+	var duo_cd := maxf(0.0, float(partner.get_meta("_visit_duo_cd", 8.0)) - delta)
+	partner.set_meta("_visit_duo_cd", duo_cd)
+	if duo_cd <= 0.0 and player_actor != null and hero_life != null and hero_life.local(self):
+		var dist_h := partner.current_anchor_pos.distance_to(player_actor.current_anchor_pos)
+		if dist_h <= 3.35 and dist_h >= 0.85:
+			partner.set_meta("_visit_duo_cd", randf_range(15.0, 22.0))
+			partner.set_meta("_visit_beat_cd", 6.0)
+			if randf() < 0.52:
+				var c_wins := randf() < 0.5
+				if hero_life.notify_partner_duo_game(self, "rps", partner.current_anchor_pos, c_wins):
+					partner.face_towards_world_pos(player_actor.current_anchor_pos, 4.0)
+					partner.play_tool_action("rps_throw", player_actor.current_anchor_pos)
+					partner.show_pixel_bubble("think", "", 1.15)
+					partner.set_meta("_visit_rps_rem", 1.16)
+					partner.set_meta("_visit_rps_won", not c_wins)
+					return
+			else:
+				if hero_life.notify_partner_duo_game(self, "sync_dance", partner.current_anchor_pos, true):
+					var cy_in := deg_to_rad(partner.cam_yaw_deg)
+					partner.face_towards_world_pos(partner.current_anchor_pos + Vector3(sin(cy_in), 0.0, cos(cy_in)) * 2.2, 4.0)
+					partner.play_tool_action("sync_happy_dance")
+					partner.show_pixel_bubble("heart", "", 2.4)
+					return
+	var bcd := float(partner.get_meta("_visit_beat_cd", 6.0)) - delta
+	if bcd > 0.0:
+		partner.set_meta("_visit_beat_cd", bcd)
+		return
+	partner.set_meta("_visit_beat_cd", randf_range(6.8, 11.2))
+	var f_items := interior_stage.get_room_items()
+	if not f_items.is_empty() and randf() < 0.58:
+		var pick_it: Dictionary = f_items[randi_range(0, f_items.size() - 1)] as Dictionary
+		var fent: Dictionary = interior_stage.get_furniture_entry(String(pick_it.get("uid", "")))
+		if fent.has("world_pos"):
+			var fwp: Vector3 = fent["world_pos"] as Vector3
+			var appr: Vector3 = interior_stage.walk.clamp_to_nearest_walkable(fwp + Vector3(0.0, 0.0, 1.05))
+			if appr.distance_to(fwp) <= 2.4 and (player_actor == null or appr.distance_to(player_actor.current_anchor_pos) >= 1.0):
+				partner.set_meta("_visit_admire_pos", fwp)
+				partner.set_meta("_visit_walk_tgt", appr)
+				return
+	if player_actor != null and partner.current_anchor_pos.distance_to(player_actor.current_anchor_pos) <= 4.2:
+		partner.look_at_curiosity(player_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 2.8, true)
+	if randf() < 0.52:
+		partner.play_tool_action("hum_sway")
+		partner.show_pixel_bubble("music", "", 2.2)
+	else:
+		partner.play_tool_action("chin_think_eureka")
+		partner.show_pixel_bubble("sparkle", "", 2.2)
+
+
+func _tick_partner_fourth_wall_camera(delta: float, is_indoor: bool) -> void:
+	if delta >= 0.5 or villagers == null or not villagers.manager_only or ui_root == null or ui_root.is_input_blocked():
+		return
+	var vid := IsleVillagersScript.MANAGER_ID
+	if (autonomy != null and autonomy.get_owner(vid) != "autonomy") or (resident_gateway != null and resident_gateway.is_resident_ai_online(vid)):
+		return
+	var partner: ValleyResidentActor = null
+	if is_indoor and interior_stage != null and interior_stage.is_active:
+		partner = interior_stage._indoor_npc_actors.get(vid, null) as ValleyResidentActor
+	elif not is_indoor and world_props != null:
+		partner = world_props.get_npc_actor(vid)
+	if partner == null or not is_instance_valid(partner) or not partner.visible:
+		return
+	var cd := maxf(0.0, float(partner.get_meta("_fourth_wall_cd", 0.0)) - delta)
+	partner.set_meta("_fourth_wall_cd", cd)
+	if cd > 0.0 or partner.is_tool_action_active() or (player_controller != null and player_controller.is_moving()):
+		partner.set_meta("_fourth_wall_watch_s", 0.0)
+		return
+	if hero_life != null and hero_life.is_camera_watching_closely(self, partner.current_anchor_pos):
+		var ws := float(partner.get_meta("_fourth_wall_watch_s", 0.0)) + delta
+		if ws >= 2.5:
+			partner.set_meta("_fourth_wall_watch_s", 0.0)
+			partner.set_meta("_fourth_wall_cd", 38.0)
+			if not partner.is_seated_or_seating():
+				var cy_p := deg_to_rad(partner.cam_yaw_deg)
+				partner.face_towards_world_pos(partner.current_anchor_pos + Vector3(sin(cy_p), 0.0, cos(cy_p)) * 2.2, 4.0)
+			var temp_p := hero_life.Quirks.resolve_temperament(villagers, vid)
+			var react_p := hero_life.Quirks.fourth_wall_reaction_for(temp_p, randf())
+			partner.play_tool_action(String(react_p.get("action", "fourth_wall_wave")))
+			partner.show_pixel_bubble(String(react_p.get("emote", "music")), "", 2.6)
+		else:
+			partner.set_meta("_fourth_wall_watch_s", ws)
+	else:
+		partner.set_meta("_fourth_wall_watch_s", maxf(0.0, float(partner.get_meta("_fourth_wall_watch_s", 0.0)) - delta * 1.5))
+
+
 func switch_interior_room(target_room: String, entry: String = "front") -> Dictionary:
 	if interior_stage == null or not interior_stage.is_active:
 		return {"ok": false, "reason": "not_in_interior"}
@@ -6629,6 +6865,8 @@ func switch_interior_room(target_room: String, entry: String = "front") -> Dicti
 		play_actor_interaction(player_actor, "interact_touch")
 		if interior_stage.site_id == Cabin.SITE:
 			_sync_cabin_indoor_partner()
+		elif interior_stage.site_id == "home:player":
+			_sync_home_visiting_partner(false)
 		ValleyPocketUiTheme.play_sfx("tab", self)
 		ui_root.refresh_all_views()
 		ui_root.pulse_room_reveal()
@@ -6690,8 +6928,8 @@ func _update_indoor_context_prompt() -> void:
 	var p2 := Vector2(p.x, p.z)
 	var entries: Array[Dictionary] = []
 
-	# 1. Nearby indoor NPCs (Partner in Partner Cabin lobby/upstairs, cafe guests)
-	if interior_stage.site_id in ["cafe_shop", Cabin.SITE]:
+	# 1. Nearby indoor NPCs (Partner in Partner Cabin lobby/upstairs or visiting player home, cafe guests)
+	if interior_stage.site_id in ["cafe_shop", Cabin.SITE, "home:player"]:
 		var npc_near_r := 4.85 if (interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main") else 3.05
 		for in_npc in interior_stage.get_nearby_indoor_npcs(p, npc_near_r):
 			var nid := String(in_npc.get("npc_id", ""))

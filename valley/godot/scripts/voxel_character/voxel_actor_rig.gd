@@ -1080,9 +1080,13 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	var seat_y_drop := float(metrics["leg_h"]) - 1.30
 	var hold_k := 0 if hand_side >= 0 else 1
 	var hold_sx := -1.0 if hold_k == 0 else 1.0
+	var act_pelvis_x_u := (float(tool_act.get("pelvis_x_v", 0.0)) * 0.5) if has_tool_act else 0.0
 	var act_pelvis_y_u := (float(tool_act.get("pelvis_y_v", 0.0)) * 0.5) if has_tool_act else 0.0
 	var act_pelvis_z_u := (float(tool_act.get("pelvis_z_v", 0.0)) * 0.5) if has_tool_act else 0.0
 	var act_spin_deg := float(tool_act.get("pelvis_spin_deg", 0.0)) if has_tool_act else 0.0
+	var act_pelvis_pitch := float(tool_act.get("pelvis_pitch_deg", 0.0)) if has_tool_act else 0.0
+	var act_pelvis_roll := float(tool_act.get("pelvis_roll_deg", 0.0)) if has_tool_act else 0.0
+	var act_head_pillow_z_u := float(tool_act.get("head_pillow_z_u", 0.0)) if has_tool_act else 0.0
 	var act_torso_rot: Vector3 = (tool_act.get("torso_rot_deg", Vector3.ZERO) as Vector3) if has_tool_act else Vector3.ZERO
 	if has_tool_act and bool(tool_act.get("happy_blink", false)):
 		set_blink(true)
@@ -1121,8 +1125,11 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	var body_h_u := float(metrics["body_h"])
 	var lie_y := 1.75
 	var lie_z := (body_h_u + 8.0) * 0.5
-	root_pelvis.position = Vector3(0.0, lerpf(stand_or_sit_y, lie_y, _game_lie_blend), lerpf(seat_z_u + act_pelvis_z_u * (1.0 - rest_w), lie_z, _game_lie_blend)) * U
-	root_pelvis.rotation_degrees = Vector3(lerpf(0.0, -88.0, _game_lie_blend), act_spin_deg * (1.0 - rest_w), 0.0)
+	root_pelvis.position = Vector3(act_pelvis_x_u * (1.0 - rest_w), lerpf(stand_or_sit_y, lie_y, _game_lie_blend), lerpf(seat_z_u + act_pelvis_z_u * (1.0 - rest_w), lie_z, _game_lie_blend)) * U
+	if absf(act_pelvis_pitch) > 0.01 and rest_w < 0.4:
+		root_pelvis.basis = (Basis(Vector3.RIGHT, deg_to_rad(act_pelvis_pitch)) * Basis(Vector3.UP, deg_to_rad(act_pelvis_roll + act_spin_deg))).orthonormalized()
+	else:
+		root_pelvis.rotation_degrees = Vector3(lerpf(0.0, -88.0, _game_lie_blend), act_spin_deg * (1.0 - rest_w), act_pelvis_roll * (1.0 - rest_w))
 	var torso_act_scale := (1.0 - _game_lie_blend) if allow_seated_act else (1.0 - rest_w)
 	torso_pivot.rotation_degrees = act_torso_rot * torso_act_scale
 
@@ -1140,11 +1147,13 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 		var leg_walk_x := -sign_x * s * 0.54 * walk_amp
 		var leg_swim_x := -sign_x * swim_wave * 0.45
 		var leg_act_x := 0.0
+		var leg_act_z := 0.0
 		if has_tool_act and bool(tool_act.get("use_legs", false)):
 			leg_act_x = deg_to_rad(float(tool_act.get("leg_hold_x_deg", 0.0)) if k == hold_k else float(tool_act.get("leg_off_x_deg", 0.0)))
+			leg_act_z = deg_to_rad(float(tool_act.get("leg_hold_z_deg", 0.0)) if k == hold_k else float(tool_act.get("leg_off_z_deg", 0.0)))
 		var seat_leg_base := deg_to_rad(-86.0) + (leg_act_x if (has_tool_act and bool(tool_act.get("seated_leg_swing", false))) else 0.0)
 		var leg_sit_x := lerpf(leg_walk_x + leg_swim_x + leg_act_x, seat_leg_base, _game_seat_blend)
-		leg.rotation.x = lerpf(leg_sit_x, deg_to_rad(4.0), _game_lie_blend)
+		leg.rotation = Vector3(lerpf(leg_sit_x, deg_to_rad(4.0), _game_lie_blend), 0.0, leg_act_z * (1.0 - rest_w))
 
 		var arm_x := sign_x * s * 24.0 * walk_amp
 		var arm_y := 0.0
@@ -1279,9 +1288,9 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	# Couple head_pivot cleanly to the rotated collar/neck tip of torso_pivot when bowing/leaning,
 	# while preserving Pillow lift (+1.55 U along local +Z -> world +Y) when lying flat!
 	var leg_h_u := float(metrics["leg_h"])
-	var neck_u := Vector3(0.0, body_h_u, 0.0)
+	var neck_u := Vector3(0.0, body_h_u, act_head_pillow_z_u * (1.0 - rest_w))
 	if act_torso_rot != Vector3.ZERO and _game_lie_blend < 0.99:
-		neck_u = Vector3(0.0, leg_h_u, 0.0) + torso_pivot.transform.basis * Vector3(0.0, body_h_u - leg_h_u, 0.0)
+		neck_u = Vector3(0.0, leg_h_u, act_head_pillow_z_u * (1.0 - rest_w)) + torso_pivot.transform.basis * Vector3(0.0, body_h_u - leg_h_u, 0.0)
 	head_pivot.position = Vector3(
 		lerpf(neck_u.x, 0.0, _game_lie_blend),
 		lerpf(neck_u.y, body_h_u, _game_lie_blend),

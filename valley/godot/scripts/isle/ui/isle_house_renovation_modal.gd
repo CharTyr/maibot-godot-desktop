@@ -6,8 +6,9 @@ class_name IsleHouseRenovationModal
 ##     paired with a directly clickable 2D Architectural Blueprint Floorplan (zero duplicate room wall!).
 ##   - Right column: 4 clean icon-led tabs [结构 / 外观 / 草案 / 工程]:
 ##     * 结构: Visual grid-silhouette footprint cards, focused single-room card, real 3D material thumb strip.
-##     * 外观: Dual-tone style mood cards, direct 6-color roof swatches, 10 dual-tone wall swatches,
-##       icon-led part pills with crisp lock pins (zero raw key:value text table!).
+##     * 外观: Dual-tone style mood cards, direct 6-color roof swatches, 镶边色 (eave edge + ridge cap)
+##       swatches with 主题 default, 10 dual-tone wall swatches, icon-led part pills with crisp lock pins
+##       (zero raw key:value text table!).
 ##     * 草案: Color-badged draft cards with pagination (4/page) & live 3D/quote parity.
 ##     * 工程: Focused 2-subtab split [当前工程 / 房贷与仓] with segmented meters, real 3D material thumbs,
 ##       2-step procurement confirmation, and clear pre-start payment/loan settlement preview.
@@ -965,6 +966,23 @@ func _layout_structure_tab(br: Rect2) -> void:
 	_add_btn(Rect2(ix + mw2 + 6.0, my_row, mw2, tg_h), "toggle_porch", null, "mint" if porch_on else "normal", porch_on, "arch", "凹门廊" if porch_on else "无门廊")
 
 
+func _ext_sf_h() -> float:
+	return 24.0 if _is_compact else 27.0
+
+
+func _ext_sw_h() -> float:
+	return 20.0 if _is_compact else 22.0
+
+
+func _ext_row_gap() -> float:
+	return 6.0 if _is_compact else 8.0
+
+
+func _ext_lbl_w() -> float:
+	## Shared label column width for the 屋瓦 / 镶边 / 外墙 rows (buttons and labels must agree).
+	return 34.0
+
+
 func _layout_exterior_tab(br: Rect2) -> void:
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
@@ -974,7 +992,7 @@ func _layout_exterior_tab(br: Rect2) -> void:
 	# Row 1: 6 Dual-Tone Style Mood Cards + Sparkle Shuffle Button
 	var shuf_w := 44.0 if _is_compact else 52.0
 	var sf_w := floorf((iw - shuf_w - gap * 6.0) / 6.0)
-	var sf_h := 24.0 if _is_compact else 27.0
+	var sf_h := _ext_sf_h()
 	var ext_d: Dictionary = _working_bp.get("exterior", {}) as Dictionary
 	var cur_sf := String(ext_d.get("style_family", "cottage"))
 	for i in range(Blueprint.STYLE_FAMILIES.size()):
@@ -991,8 +1009,8 @@ func _layout_exterior_tab(br: Rect2) -> void:
 
 	# Row 2: Direct 6-Color Roof Tile Swatches + Lock Pin
 	var ry2 := y + sf_h + (7.0 if _is_compact else 9.0)
-	var sw_h := 20.0 if _is_compact else 22.0
-	var lbl_w := 34.0
+	var sw_h := _ext_sw_h()
+	var lbl_w := _ext_lbl_w()
 	var lock_w := 20.0
 	var cur_rc := String(ext_d.get("roof_color", "terracotta"))
 	var r_sw_w := floorf((iw - lbl_w - lock_w - 6.0 - 5.0 * 3.0) / 6.0)
@@ -1007,8 +1025,23 @@ func _layout_exterior_tab(br: Rect2) -> void:
 	var r_locked := bool(_locks.get("roof_color", false))
 	_add_btn(Rect2(ix + iw - lock_w, ry2, lock_w, sw_h), "toggle_lock", "roof_color", "gold" if r_locked else "normal", r_locked, "pin", "", {"kind": "lock_pin"})
 
-	# Row 3: Direct 10 Dual-Tone Wall Theme Swatches + Lock Pin
-	var ry3 := ry2 + sw_h + (6.0 if _is_compact else 8.0)
+	# Row 3: Roof Edge Accent (镶边色 = 最外一条檐边 + 屋脊盖) — 主题 default + 6 independent colors
+	var ry2b := ry2 + sw_h + _ext_row_gap()
+	var cur_rac := String(ext_d.get("roof_alt_color", ""))
+	# No lock pin on this row (an explicit 镶边色 is kept by 换/风格 cards), so swatches span the full width.
+	var a_sw_w := floorf((iw - lbl_w - 6.0 * 3.0) / 7.0)
+	_add_btn(Rect2(ix + lbl_w, ry2b, a_sw_w, sw_h), "set_roof_alt_color", "", "mint" if cur_rac.is_empty() else "normal", cur_rac.is_empty(), "", "主题", {"kind": "ext_default_swatch"})
+	for ai in range(ROOF_ORDER.size()):
+		var acid := ROOF_ORDER[ai]
+		_add_btn(
+			Rect2(ix + lbl_w + float(ai + 1) * (a_sw_w + 3.0), ry2b, a_sw_w, sw_h),
+			"set_roof_alt_color", acid,
+			"normal", acid == cur_rac, "", "",
+			{"kind": "roof_swatch", "col": ROOF_SWATCH_COLORS[acid]}
+		)
+
+	# Row 4: Direct 10 Dual-Tone Wall Theme Swatches + Lock Pin
+	var ry3 := ry2b + sw_h + _ext_row_gap()
 	var cur_th := String(ext_d.get("theme", "timber_cream"))
 	var n_th := Blueprint.EXTERIOR_THEME_OPTIONS.size()
 	var t_sw_w := floorf((iw - lbl_w - lock_w - 6.0 - float(n_th - 1) * 2.0) / float(n_th))
@@ -1024,7 +1057,7 @@ func _layout_exterior_tab(br: Rect2) -> void:
 	var th_locked := bool(_locks.get("theme", false))
 	_add_btn(Rect2(ix + iw - lock_w, ry3, lock_w, sw_h), "toggle_lock", "theme", "gold" if th_locked else "normal", th_locked, "pin", "", {"kind": "lock_pin"})
 
-	# Rows 4..7: 8 Clean Icon-Led Architectural Detail Pills (2x4 Grid + Mini Lock Pin!)
+	# Rows 5..8: 8 Clean Icon-Led Architectural Detail Pills (2x4 Grid + Mini Lock Pin!)
 	var ry4 := ry3 + sw_h + (8.0 if _is_compact else 11.0)
 	var pr_h := 20.0 if _is_compact else 23.0
 	var pr_gap := 4.0 if _is_compact else 5.0
@@ -1463,6 +1496,13 @@ func _handle_button(action: String, payload: Variant) -> void:
 			_working_bp["exterior"] = ext
 			_refresh_quote_and_preview(true)
 			ValleyPocketUiTheme.play_sfx("press", self)
+		"set_roof_alt_color":
+			# "" = 主题自带镶边色 (default, keeps existing looks); otherwise an independent roof color id.
+			var ext_a := (_working_bp["exterior"] as Dictionary).duplicate(true)
+			ext_a["roof_alt_color"] = String(payload) if payload is String else ""
+			_working_bp["exterior"] = ext_a
+			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
 		"set_ext_theme":
 			var ext := (_working_bp["exterior"] as Dictionary).duplicate(true)
 			ext["theme"] = String(payload)
@@ -1891,6 +1931,9 @@ func _draw_button_item(f: Font, b: Dictionary) -> void:
 				var cy := roundf(rf.position.y + rf.size.y * 0.5)
 				draw_rect(Rect2(cx - 3.0, cy - 3.0, 6.0, 6.0), Color("#FFFBF0"), true)
 				draw_rect(Rect2(cx - 2.0, cy - 2.0, 4.0, 4.0), base_c.darkened(0.28), true)
+		"ext_default_swatch":
+			var rf := M.draw_keycap(self, r, sty, prs or act_b, hov)
+			M.draw_text(self, f, Vector2(rf.position.x, M.text_baseline_y(rf.position.y, rf.size.y, 12)), String(b["label"]), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x, 12, M.COL_ON_INK if act_b else M.COL_INK_DEEP)
 		"wall_swatch":
 			var w_c: Color = b["wall"] as Color
 			var t_c: Color = b["trim"] as Color
@@ -2077,14 +2120,18 @@ func _draw_exterior_info(f: Font, br: Rect2) -> void:
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
 	var y := br.position.y + 7.0
-	var sf_h := 24.0 if _is_compact else 27.0
-	var sw_h := 20.0 if _is_compact else 22.0
+	var sf_h := _ext_sf_h()
+	var sw_h := _ext_sw_h()
+	var lbl_w := _ext_lbl_w()
 
 	var ry2 := y + sf_h + (7.0 if _is_compact else 9.0)
-	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ry2, sw_h, 12)), "屋瓦", HORIZONTAL_ALIGNMENT_LEFT, 32.0, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ry2, sw_h, 12)), "屋瓦", HORIZONTAL_ALIGNMENT_LEFT, lbl_w - 2.0, 12, M.COL_SCREEN_DIM)
 
-	var ry3 := ry2 + sw_h + (6.0 if _is_compact else 8.0)
-	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ry3, sw_h, 12)), "外墙", HORIZONTAL_ALIGNMENT_LEFT, 32.0, 12, M.COL_SCREEN_DIM)
+	var ry2b := ry2 + sw_h + _ext_row_gap()
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ry2b, sw_h, 12)), "镶边", HORIZONTAL_ALIGNMENT_LEFT, lbl_w - 2.0, 12, M.COL_SCREEN_DIM)
+
+	var ry3 := ry2b + sw_h + _ext_row_gap()
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ry3, sw_h, 12)), "外墙", HORIZONTAL_ALIGNMENT_LEFT, lbl_w - 2.0, 12, M.COL_SCREEN_DIM)
 
 	# Bottom compact quote pill
 	var qy := br.end.y - 24.0

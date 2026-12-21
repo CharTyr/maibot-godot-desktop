@@ -393,7 +393,11 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 	var uv_trim: Vector2 = catalog.get_ramp_uv(String(spec.get("trim_ramp", th["trim"])))
 	var uv_accent: Vector2 = catalog.get_ramp_uv(String(th["accent"]))
 	var uv_roof: Vector2 = catalog.get_ramp_uv(String(spec.get("roof_ramp", th["roof"])))
-	var uv_roof_alt: Vector2 = catalog.get_ramp_uv(String(th["roof_alt"]))
+	# 屋檐镶边 (最外一条檐边 + 屋脊盖): 可由 spec.roof_alt_ramp 单独指定；缺省时沿用主题自带 roof_alt。
+	var roof_alt_ramp := String(spec.get("roof_alt_ramp", ""))
+	if roof_alt_ramp.is_empty():
+		roof_alt_ramp = String(th["roof_alt"])
+	var uv_roof_alt: Vector2 = catalog.get_ramp_uv(roof_alt_ramp)
 	var uv_plinth_a: Vector2 = catalog.get_ramp_uv(String(th["plinth_a"]))
 	var uv_plinth_b: Vector2 = catalog.get_ramp_uv(String(th["plinth_b"]))
 	var uv_brass: Vector2 = catalog.get_ramp_uv("brass_gold")

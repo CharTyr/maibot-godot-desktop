@@ -166,6 +166,63 @@ func _test_procedural_exterior_and_locks() -> void:
 			w1_wide += 1
 	_assert(w1_wide == 4, "5x4 wide facade scales up to 4 front windows (got %d)" % w1_wide)
 
+	# Roof edge accent (镶边色): outermost eave tier + ridge cap must follow the blueprint's
+	# `roof_alt_color` when set, and stay on the theme's built-in accent when left at default!
+	var cat_ra := ValleyCatalog.new()
+	cat_ra.load_all()
+	var row_honey := cat_ra.get_ramp_row("roof_honey_thatch")
+	var row_slate := cat_ra.get_ramp_row("roof_slate_blue")
+	var ra_bp := BlueprintScript.default_blueprint_for_stage(1, "moss_green")
+	var ra_ext: Dictionary = ra_bp["exterior"] as Dictionary
+	ra_ext["theme"] = "butter_bakery"
+	var ra_def_rows := _roof_ramp_row_counts(BlueprintScript.build_exterior_preview_node(ra_bp, cat_ra))
+	_assert(String((ra_bp["exterior"] as Dictionary).get("roof_alt_color", "")) == "" and int(ra_def_rows.get(row_honey, 0)) > 0, "theme-default roof edge keeps the theme's built-in accent (existing look unchanged)")
+	var ra_custom_ok := true
+	var ra_roof_types: Array = ["gable", "gable_wide", "gambrel", "mansard", "hip_pavilion", "shed", "flat_parapet"]
+	for rt in ra_roof_types:
+		ra_bp["exterior"]["roof_type"] = rt
+		ra_bp["exterior"]["roof_alt_color"] = "slate_blue"
+		var ra_rows := _roof_ramp_row_counts(BlueprintScript.build_exterior_preview_node(ra_bp, cat_ra))
+		if int(ra_rows.get(row_honey, 0)) != 0 or int(ra_rows.get(row_slate, 0)) <= 0:
+			ra_custom_ok = false
+			print("    roof_type=%s rows=%s" % [String(rt), str(ra_rows)])
+	_assert(ra_custom_ok, "all 7 roof types recolour the edge tier + ridge cap to 镶边色 (theme accent row fully gone)")
+	# Winged stage-4 house (butter_bakery + left_l wing ridge) must honour it too
+	var ra_wing_bp := BlueprintScript.default_blueprint_for_stage(4, "moss_green")
+	ra_wing_bp["exterior"]["roof_alt_color"] = "slate_blue"
+	var ra_wing_rows := _roof_ramp_row_counts(BlueprintScript.build_exterior_preview_node(ra_wing_bp, cat_ra))
+	_assert(int(ra_wing_rows.get(row_honey, 0)) == 0 and int(ra_wing_rows.get(row_slate, 0)) > 0, "wing ridge cap also recolours to 镶边色")
+	# Normalization keeps unknown values out & equality with the roof color is legal
+	var ra_norm := BlueprintScript.normalize_blueprint(ra_bp)
+	_assert(String((ra_norm["exterior"] as Dictionary)["roof_alt_color"]) == "slate_blue", "roof_alt_color survives normalization")
+	var ra_bad := BlueprintScript.normalize_blueprint({"exterior": {"roof_alt_color": "neon_pink"}})
+	_assert(String((ra_bad["exterior"] as Dictionary)["roof_alt_color"]) == "", "unknown roof_alt_color falls back to theme default")
+	var ra_same := BlueprintScript.normalize_blueprint(ra_bp)
+	ra_same["exterior"]["roof_alt_color"] = "moss_green"
+	var ra_same_spec: Dictionary = (BlueprintScript.build_outdoor_render_plan(ra_same)["b_spec"] as Dictionary)
+	_assert(String(ra_same_spec.get("roof_alt_ramp", "")) == "roof_moss_green", "镶边色 may be set to the same color as the roof")
+	var ra_diff := BlueprintScript.classify_changes(ra_bp, ra_same)
+	_assert((ra_diff["cosmetic_diffs"] as Array).has("roof_alt_color") and String(ra_diff["kind"]) == "cosmetic", "changing only 镶边色 is a pure cosmetic change")
+
+
+func _roof_ramp_row_counts(node: Node) -> Dictionary:
+	## Palette row (floor(uv.y * 64)) -> vertex count across every mesh surface under `node`.
+	var out := {}
+	var stack: Array[Node] = [node]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is MeshInstance3D and (n as MeshInstance3D).mesh != null:
+			var m: Mesh = (n as MeshInstance3D).mesh
+			for si in range(m.get_surface_count()):
+				var arr: Array = m.surface_get_arrays(si)
+				var uvs: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV]
+				for uv in uvs:
+					var r := int(floor(uv.y * 64.0))
+					out[r] = int(out.get(r, 0)) + 1
+		for c in n.get_children():
+			stack.append(c)
+	return out
+
 
 func _boot_isolated_kernel(slot: String, now_utc: int, skip_onboarding: bool = false) -> IsleKernelScript:
 	var k := IsleKernelScript.new()
@@ -629,6 +686,26 @@ func _test_end_to_end_renovation_lifecycle() -> void:
 		_assert(bool(cp_ui2.get("ok", false)) and not bool(modal._use_loan) and not bool(sp_new.get("use_loan", true)), "New project never inherits previous project's loan toggle")
 		k3.renovation_cancel_project_op()
 		k3.home.loan_balance = saved_loan_ui
+
+	# Roof edge accent (镶边色) swatch row on the exterior tab: theme default + 6 independent colors
+	modal.open_modal("exterior")
+	modal.size = Vector2(660, 414)
+	modal._compute_layout_and_buttons()
+	var ra_cols: Array[String] = []
+	for b in modal._buttons:
+		if String(b.get("action", "")) == "set_roof_alt_color":
+			ra_cols.append(String(b.get("payload", "")))
+	_assert(ra_cols.size() == 7 and ra_cols.has("") and ra_cols.has("slate_blue"), "Exterior tab exposes 镶边色 swatch row (theme default + 6 colors)")
+	modal._handle_button("set_roof_alt_color", "slate_blue")
+	modal._compute_layout_and_buttons()
+	var ra_q: Dictionary = modal._quote_cache
+	var ra_diffs: Array = (ra_q.get("diff", {}) as Dictionary).get("cosmetic_diffs", []) as Array
+	var ra_spec: Dictionary = (BlueprintScript.build_outdoor_render_plan(modal._get_preview_blueprint())["b_spec"] as Dictionary)
+	_assert(String(((modal._working_bp["exterior"] as Dictionary).get("roof_alt_color", ""))) == "slate_blue" and String(ra_spec.get("roof_alt_ramp", "")) == "roof_slate_blue" and ra_diffs.has("roof_alt_color"), "Clicking a 镶边色 swatch recolours the roof edge in the live 3D preview & quote")
+	modal._handle_button("set_roof_alt_color", "")
+	modal._compute_layout_and_buttons()
+	var ra_diffs2: Array = (modal._quote_cache.get("diff", {}) as Dictionary).get("cosmetic_diffs", []) as Array
+	_assert(String(((modal._working_bp["exterior"] as Dictionary).get("roof_alt_color", ""))) == "" and not ra_diffs2.has("roof_alt_color"), "Picking 主题 restores the theme's built-in roof edge accent")
 	modal.close_modal()
 
 	# Verify unified IsleHomeModal 'upgrade' tab has no legacy linear 98k/满级 copy and routes to Renovation Studio

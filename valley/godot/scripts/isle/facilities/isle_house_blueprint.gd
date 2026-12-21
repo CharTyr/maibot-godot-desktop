@@ -348,7 +348,7 @@ const STYLE_FAMILIES: Array[Dictionary] = [
 ]
 
 const COSMETIC_EXTERIOR_KEYS: Array[String] = [
-	"style_family", "theme", "wall_ramp", "trim_ramp", "roof_type", "roof_color",
+	"style_family", "theme", "wall_ramp", "trim_ramp", "roof_type", "roof_color", "roof_alt_color",
 	"door_style", "window_style", "awning_style", "crown_style",
 	"lantern_style", "yard_decor", "flowerboxes",
 ]
@@ -470,6 +470,7 @@ static func default_blueprint_for_stage(stage: int, roof_color: String = "terrac
 			"trim_ramp": "",
 			"roof_type": b_roof,
 			"roof_color": roof_color if ROOF_COLOR_TO_RAMP.has(roof_color) else "terracotta",
+			"roof_alt_color": "",
 			"wing_mode": wing,
 			"recessed_porch": false,
 			"jetty_2f": floors >= 2,
@@ -654,6 +655,10 @@ static func normalize_blueprint(raw: Dictionary) -> Dictionary:
 	var roof_c := String(ext_in.get("roof_color", "terracotta")).strip_edges().to_lower()
 	if not ROOF_COLOR_TO_RAMP.has(roof_c):
 		roof_c = "terracotta"
+	# Roof edge accent (最外檐边 + 屋脊盖): "" = 主题自带镶边色; otherwise an independent roof color id.
+	var roof_alt_c := String(ext_in.get("roof_alt_color", "")).strip_edges().to_lower()
+	if not ROOF_COLOR_TO_RAMP.has(roof_alt_c):
+		roof_alt_c = ""
 	var allow_wings: Array = tier["allow_wings"] as Array
 	var wing_m := String(ext_in.get("wing_mode", "none"))
 	if not allow_wings.has(wing_m):
@@ -688,6 +693,7 @@ static func normalize_blueprint(raw: Dictionary) -> Dictionary:
 			"trim_ramp": String(ext_in.get("trim_ramp", "")),
 			"roof_type": roof_t,
 			"roof_color": roof_c,
+			"roof_alt_color": roof_alt_c,
 			"wing_mode": wing_m,
 			"recessed_porch": porch_b,
 			"jetty_2f": jetty_b,
@@ -866,6 +872,9 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 		b_spec["wall_ramp"] = String(ext["wall_ramp"])
 	if not String(ext.get("trim_ramp", "")).is_empty():
 		b_spec["trim_ramp"] = String(ext["trim_ramp"])
+	# Optional roof edge accent override: omitted => builder keeps the theme's built-in roof_alt.
+	if not String(ext.get("roof_alt_color", "")).is_empty():
+		b_spec["roof_alt_ramp"] = roof_color_to_ramp(String(ext["roof_alt_color"]))
 
 	var fz0 := OutdoorBuildingBuilder.compute_front_wall_local_z(b_spec, 0)
 	var fz1 := OutdoorBuildingBuilder.compute_front_wall_local_z(b_spec, 1)

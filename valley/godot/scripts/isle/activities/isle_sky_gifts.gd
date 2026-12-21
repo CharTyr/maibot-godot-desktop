@@ -60,6 +60,45 @@ func spawn_daily_bottle(tile_map: IsleTileMapScript, diy: IsleDiyScript, db: Isl
 			if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.BEACH and tile_map.get_any_placement_at(cx, cz).is_empty():
 				beach_cells.append(Vector2i(cx, cz))
 	if beach_cells.is_empty():
+		# Lake District fallback: wash ashore along southern lakefront pebble/grass banks reachable on foot from plaza
+		var reachable_land: Dictionary = {}
+		var seed_c := tile_map.get_plaza_origin() + Vector2i(2, 4)
+		if tile_map.in_bounds(seed_c.x, seed_c.y) and tile_map.get_walkable_land(seed_c.x, seed_c.y):
+			var q: Array[Vector2i] = [seed_c]
+			reachable_land[seed_c] = true
+			var qi := 0
+			while qi < q.size():
+				var cur := q[qi]
+				qi += 1
+				var cur_h := tile_map.get_height(cur.x, cur.y)
+				for d4 in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var nxt: Vector2i = cur + d4
+					if not tile_map.in_bounds(nxt.x, nxt.y) or reachable_land.has(nxt):
+						continue
+					if tile_map.get_walkable_land(nxt.x, nxt.y) and absi(tile_map.get_height(nxt.x, nxt.y) - cur_h) <= 1:
+						reachable_land[nxt] = true
+						q.append(nxt)
+		var all_shore: Array[Vector2i] = []
+		for cz in range(66, IsleTileMapScript.HEIGHT - 3):
+			for cx in range(12, IsleTileMapScript.WIDTH - 12):
+				var g := tile_map.get_ground(cx, cz)
+				if g not in [IsleTileMapScript.Ground.ROCK_SHORE, IsleTileMapScript.Ground.GRASS]:
+					continue
+				if tile_map.get_height(cx, cz) > 1 or not tile_map.get_walkable_land(cx, cz) or not tile_map.get_any_placement_at(cx, cz).is_empty():
+					continue
+				var touches_lake := false
+				for nb in [Vector2i(cx, cz + 1), Vector2i(cx, cz - 1), Vector2i(cx - 1, cz), Vector2i(cx + 1, cz)]:
+					if tile_map.in_bounds(nb.x, nb.y) and tile_map.get_ground(nb.x, nb.y) == IsleTileMapScript.Ground.SEA:
+						touches_lake = true
+						break
+				if touches_lake:
+					var cell_v := Vector2i(cx, cz)
+					all_shore.append(cell_v)
+					if reachable_land.is_empty() or reachable_land.has(cell_v):
+						beach_cells.append(cell_v)
+		if beach_cells.is_empty():
+			beach_cells = all_shore
+	if beach_cells.is_empty():
 		return {"ok": false, "reason": "no_beach_spot"}
 
 	var rng := IsleRngScript.for_stream(world_seed, "daily_bottle", day_key)

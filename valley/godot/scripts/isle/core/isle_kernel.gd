@@ -75,6 +75,7 @@ const IsleGyroidsScript = preload("res://scripts/isle/activities/isle_gyroids.gd
 const IsleCafeScript = preload("res://scripts/isle/facilities/isle_cafe.gd")
 const IsleSeasonalEventsScript = preload("res://scripts/isle/facilities/isle_seasonal_events.gd")
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
+const ValleyMidiSequencerScript = preload("res://scripts/valley_midi_sequencer.gd")
 const ValleyLightingPreviewScript = preload("res://scripts/valley_lighting_preview.gd")
 const ValleyCharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ValleyWeatherModelScript = preload("res://scripts/valley_weather_model.gd")
@@ -200,6 +201,8 @@ var _indoor_jukebox_acc: float = 0.0
 var _indoor_jukebox_step: int = 0
 var _indoor_jukebox_freqs: Array[float] = []
 var _indoor_jukebox_id: String = ""
+var _indoor_jukebox_mode: String = ""
+var _indoor_jukebox_midi: ValleyMidiSequencerScript = null
 var _indoor_gyroid_acc: float = 0.0
 var _indoor_gyroid_step: int = 0
 var lighting_preview: RefCounted = null
@@ -3704,6 +3707,7 @@ func _process(delta: float) -> void:
 			_tick_home_visiting_partner_micro_life(delta)
 			_tick_partner_fourth_wall_camera(delta, true)
 		else:
+			_stop_indoor_jukebox_midi()
 			var pc := get_player_cell()
 			var dt_live := clock.get_datetime()
 			var raining_now := is_currently_raining()
@@ -5133,6 +5137,8 @@ func _open_partner_dialogue() -> void:
 		choices.append({"id": "sell_items", "label": "出售物品"})
 		choices.append({"id": "order_catalog", "label": "订购目录"})
 		choices.append({"id": "stock_ledger", "label": "进货簿"})
+	if pockets != null and pockets.count_item("fossil_unassessed") > 0:
+		choices.append({"id": "assess_fossils", "label": "辨认化石"})
 	choices.append({"id": "gift", "label": "送礼物"})
 	for ev in _seasonal_choices(vid):
 		choices.append({"id": "seasonal:" + String(ev.id), "label": String(ev.label)})
@@ -5155,6 +5161,8 @@ func _open_partner_dialogue() -> void:
 			CabinUi.list_items(self, false)
 		elif cid == "stock_ledger":
 			CabinUi.open_ledger(self)
+		elif cid == "assess_fossils":
+			_assess_fossils_with_partner(vid)
 		elif cid == "gift":
 			ui_root.open_gift_picker(vid, db.get_npc_name(vid))
 		elif cid == "starter_guide":
@@ -5166,6 +5174,33 @@ func _open_partner_dialogue() -> void:
 		elif cid == "greet":
 			_talk_to_npc(vid)
 	)
+
+
+func _assess_fossils_with_partner(vid: String) -> void:
+	if museum == null or pockets == null or db == null:
+		return
+	var res := session.commit_op("player", "assess_fossils", func() -> Dictionary:
+		return museum.assess_all_fossils(pockets, db, session.world_seed, nook_miles)
+	)
+	if not bool(res.get("ok", false)):
+		return
+	ValleyPocketUiTheme.play_sfx("success", self)
+	if ui_root != null:
+		ui_root.refresh_all_views()
+		var items_a: Array = res.get("assessed", []) as Array
+		var names: PackedStringArray = []
+		for entry in items_a:
+			if entry is Dictionary:
+				var nm := String((entry as Dictionary).get("name", ""))
+				if not nm.is_empty() and not names.has(nm):
+					names.append(nm)
+		var summary := "、".join(names)
+		var line := "清理好啦！这回辨认出了%s，摆在家里或院子里都挺好看。" % (summary if not summary.is_empty() else "古生物标本")
+		ui_root.open_dialogue([{
+			"speaker_id": vid,
+			"speaker_name": db.get_npc_name(vid),
+			"text": line,
+		}])
 
 
 func _open_starter_guide() -> void:
@@ -5999,6 +6034,8 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				return pockets.split_bells_bag(int(extra.get("amount", 1000)), wallet)
 			"learn_recipe":
 				return diy.learn_card_from_pocket(pockets, slot_idx, nook_miles)
+			"register_record":
+				return concert.register_record_from_pocket(slot_idx, pockets, db)
 			"open_present":
 				return sky_gifts.open_present(slot_idx, pockets, wallet, diy, db, session.world_seed, seasonal_events, clock)
 			"scatter_bait":
@@ -6101,6 +6138,11 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			play_actor_interaction(player_actor, "present_item")
 			var rec := db.get_recipe(String(res.get("recipe_id", "")))
 			ui_root.show_toast("学会配方：%s" % db.get_item_name(String(rec.get("output", ""))))
+		elif action == "register_record":
+			play_actor_interaction(player_actor, "present_item")
+			ValleyPocketUiTheme.play_sfx("success", self)
+			var sdef_r := db.get_song_def(String(res.get("song_id", "")))
+			ui_root.show_toast("已收录唱片：%s" % String(sdef_r.get("title", "新曲目")))
 		elif action == "scatter_bait":
 			play_actor_interaction(player_actor, "drop_item", front_wp, "fish_bait", "", "drop")
 			_play_world_foley("water_plop")
@@ -7253,9 +7295,16 @@ func _on_interior_op(op: Dictionary) -> void:
 	var pre_slot_d: Dictionary = (home.storage_items[s_idx_op] if (String(op.get("source", "pocket")) == "storage" and s_idx_op >= 0 and s_idx_op < home.storage_items.size()) else pockets.get_slot(s_idx_op)) if kind == "place" else {}
 	var defer_in_io: bool = kind in ["place", "move", "stow", "set_theme", "set_floor_pattern"]
 	var res := session.commit_op("player", "interior_%s" % kind, func() -> Dictionary:
-		return home.apply_interior_op(op, pockets, db, pc2, tile_map, nook_miles)
+		var r_in := home.apply_interior_op(op, pockets, db, pc2, tile_map, nook_miles)
+		if bool(r_in.get("ok", false)) and kind == "stow" and concert != null and not concert.active_indoor_song_id.is_empty():
+			if not _house_has_any_jukebox():
+				concert.set_active_indoor_song("")
+				r_in["jukebox_auto_stopped"] = true
+		return r_in
 	, "", {}, defer_in_io)
 	if bool(res.get("ok", false)):
+		if bool(res.get("jukebox_auto_stopped", false)):
+			_stop_indoor_jukebox_midi()
 		if kind in ["place", "move", "stow"]:
 			_play_world_foley("furniture_pop")
 		if kind == "stow" and thumb_baker != null and thumb_baker.has_method("queue_bake_item"):
@@ -8706,6 +8755,9 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 		return
 	if sub == "music":
 		play_actor_interaction(player_actor, "interact_touch", fent.get("world_pos", Vector3.ZERO) as Vector3)
+		if _is_jukebox_item(fiid) and interior_stage != null and interior_stage.is_active and interior_stage.site_id == "home:player" and concert != null:
+			if _open_home_jukebox_picker(fiid):
+				return
 		var timbre_key := fiid if not _is_jukebox_item(fiid) else ("gramophone" if "record" in fiid else "radio")
 		if game != null and game.is_inside_tree():
 			ValleyToyboxSfxScript.play_instrument_note(timbre_key, game)
@@ -10193,17 +10245,128 @@ func _tick_m6_outdoor_runtime(delta: float, pc: Vector2i, on_tour_live: bool) ->
 				finish_live_concert_op()
 
 
+func _ensure_indoor_jukebox_midi() -> ValleyMidiSequencerScript:
+	if _indoor_jukebox_midi != null and is_instance_valid(_indoor_jukebox_midi):
+		return _indoor_jukebox_midi
+	_indoor_jukebox_midi = ValleyMidiSequencerScript.new()
+	_indoor_jukebox_midi.name = "IndoorJukeboxMidi"
+	_indoor_jukebox_midi.ambient_director_enabled = false
+	_indoor_jukebox_midi.loop_enabled = true
+	_indoor_jukebox_midi.master_volume_db = -4.5
+	add_child(_indoor_jukebox_midi)
+	_indoor_jukebox_midi.set_process(false)
+	_indoor_jukebox_midi.step_16_pulsed.connect(_on_indoor_jukebox_step_16_pulsed)
+	return _indoor_jukebox_midi
+
+
+var _indoor_jukebox_muffled: bool = false
+
+
+func _house_has_any_jukebox() -> bool:
+	if home == null:
+		return false
+	for rid in home.get_unlocked_rooms():
+		var rd: Dictionary = home.rooms.get(rid, {}) as Dictionary
+		for it_v in (rd.get("items", []) as Array):
+			if it_v is Dictionary and _is_jukebox_item(String((it_v as Dictionary).get("id", ""))):
+				return true
+	return false
+
+
+func _room_has_jukebox(room_items: Array) -> bool:
+	for it_v in room_items:
+		if it_v is Dictionary and _is_jukebox_item(String((it_v as Dictionary).get("id", ""))):
+			return true
+	return false
+
+
+func _apply_indoor_jukebox_room_acoustics(seq: ValleyMidiSequencerScript, room_items: Array) -> void:
+	var in_room := _room_has_jukebox(room_items)
+	var in_house := in_room or _house_has_any_jukebox()
+	# Muffle through interior doorway (2800 Hz LPF + -8.0 dB) only when a speaker exists in another room!
+	var want_muffle := (in_house and not in_room)
+	seq.master_volume_db = -8.0 if want_muffle else -4.5
+	if want_muffle != _indoor_jukebox_muffled:
+		_indoor_jukebox_muffled = want_muffle
+		ValleyMidiSequencerScript.set_music_indoor_muffle(want_muffle)
+
+
+func _stop_indoor_jukebox_midi() -> void:
+	if _indoor_jukebox_midi != null and is_instance_valid(_indoor_jukebox_midi) and _indoor_jukebox_midi.is_playing:
+		_indoor_jukebox_midi.stop_playback()
+	if _indoor_jukebox_muffled:
+		_indoor_jukebox_muffled = false
+		ValleyMidiSequencerScript.set_music_indoor_muffle(false)
+	_indoor_jukebox_id = ""
+	_indoor_jukebox_mode = ""
+
+
+func _resolve_room_jukebox_arrangement(room_items: Array) -> String:
+	var has_music_box := false
+	var has_full_player := false
+	for it_v in room_items:
+		if it_v is Dictionary:
+			var iid := String((it_v as Dictionary).get("id", ""))
+			if iid == "toy_winter_music_box":
+				has_music_box = true
+			elif _is_jukebox_item(iid):
+				has_full_player = true
+	if has_music_box and not has_full_player:
+		return "rainy_music_box"
+	return "chamber_original"
+
+
+func _on_indoor_jukebox_step_16_pulsed(step_idx: int, root_hz: float) -> void:
+	_indoor_jukebox_step = step_idx + 1
+	if gyroids == null or interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "home:player" or db == null:
+		return
+	var ctx: Node = game if (game != null and game.is_inside_tree()) else self
+	var room_items := interior_stage.get_room_items()
+	if room_items.is_empty():
+		return
+	var trig := gyroids.evaluate_music_step(step_idx, {"root_hz": root_hz}, room_items, db, ctx)
+	for tv in trig:
+		IsleWorldPropsScript.pulse_gyroid_node(interior_stage.get_furniture_node(String(tv.get("uid", ""))), step_idx)
+
+
 func _tick_indoor_jukebox_audio(delta: float) -> void:
 	# P2-04: Home jukebox & musical Gyroids ONLY play inside the player's own house!
 	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "home:player" or db == null:
+		_stop_indoor_jukebox_midi()
 		return
 	var ctx: Node = game if (game != null and game.is_inside_tree()) else self
 	var room_items := interior_stage.get_room_items()
 	if concert != null and not concert.active_indoor_song_id.is_empty():
-		var sdef := db.get_song_def(concert.active_indoor_song_id)
+		var sid := concert.active_indoor_song_id
+		var sdef := db.get_song_def(sid)
 		if not sdef.is_empty():
-			if _indoor_jukebox_id != concert.active_indoor_song_id or _indoor_jukebox_freqs.is_empty():
-				_indoor_jukebox_id = concert.active_indoor_song_id
+			var midi_path := ValleyMidiSequencerScript.get_vinyl_midi_path(sid)
+			var target_mode := _resolve_room_jukebox_arrangement(room_items)
+			if FileAccess.file_exists(midi_path):
+				var seq := _ensure_indoor_jukebox_midi()
+				if not seq.is_playing or _indoor_jukebox_id != sid:
+					var parsed := ValleyMidiSequencerScript.load_midi_file(midi_path)
+					if bool(parsed.get("ok", false)):
+						var song_doc := parsed.duplicate(false)
+						song_doc["root_hz"] = float(sdef.get("root_hz", parsed.get("root_hz", 261.63)))
+						seq.loop_enabled = true
+						seq.start_loaded_song(song_doc, target_mode, false)
+						_indoor_jukebox_id = sid
+						_indoor_jukebox_mode = target_mode
+				elif _indoor_jukebox_mode != target_mode:
+					seq.set_arrangement_mode(target_mode)
+					_indoor_jukebox_mode = target_mode
+				if seq.is_playing:
+					_apply_indoor_jukebox_room_acoustics(seq, room_items)
+					var rem := clampf(delta, 0.0, 2.0)
+					while rem > 0.0001:
+						var sl := minf(rem, 0.05)
+						seq.advance_playback(sl)
+						rem -= sl
+					return
+			# Fallback only if external song lacks a .mid asset
+			if _indoor_jukebox_id != sid or _indoor_jukebox_freqs.is_empty():
+				_indoor_jukebox_id = sid
 				_indoor_jukebox_freqs = _compile_song_freqs(sdef)
 			var bpm := float(int(sdef.get("bpm", 96)))
 			var step_dur := 60.0 / maxf(60.0, bpm) * 0.5
@@ -10220,6 +10383,7 @@ func _tick_indoor_jukebox_audio(delta: float) -> void:
 						IsleWorldPropsScript.pulse_gyroid_node(interior_stage.get_furniture_node(String(tv.get("uid", ""))), cur_step)
 				_indoor_jukebox_step += 1
 			return
+	_stop_indoor_jukebox_midi()
 	# Ambient 96 BPM pulse for unmuted indoor gyroids even when jukebox is quiet!
 	if gyroids != null and not room_items.is_empty():
 		_indoor_gyroid_acc += delta
@@ -10438,11 +10602,71 @@ func register_jukebox_record_op(pocket_slot: int) -> Dictionary:
 	return res
 
 
+func _find_pocket_record_slots() -> Array[int]:
+	var out: Array[int] = []
+	if pockets == null or db == null:
+		return out
+	for si in range(pockets.capacity):
+		var sd := pockets.get_slot(si)
+		if not sd.is_empty() and db.item_has_tag(String(sd.get("id", "")), "music_record"):
+			out.append(si)
+	return out
+
+
+func _open_home_jukebox_picker(item_id: String) -> bool:
+	if ui_root == null or concert == null or db == null:
+		return false
+	var rec_slots := _find_pocket_record_slots()
+	if concert.jukebox_tracks.is_empty() and rec_slots.is_empty():
+		return false
+	var choices: Array = []
+	if not rec_slots.is_empty():
+		choices.append({"id": "register_pocket", "label": "收录口袋唱片"})
+	if not concert.active_indoor_song_id.is_empty():
+		choices.append({"id": "stop", "label": "停止播放"})
+	for sid in concert.jukebox_tracks:
+		var sdef := db.get_song_def(sid)
+		var title := String(sdef.get("title", sid))
+		var genre := String(sdef.get("genre", ""))
+		var prefix := "♪ " if sid == concert.active_indoor_song_id else ""
+		var lbl := "%s%s · %s" % [prefix, title, genre] if not genre.is_empty() else (prefix + title)
+		choices.append({"id": "play:" + sid, "label": lbl})
+	var head_line := "还没有点播唱片。"
+	if not concert.active_indoor_song_id.is_empty():
+		var cur_def := db.get_song_def(concert.active_indoor_song_id)
+		head_line = "♪ %s · %s" % [String(cur_def.get("title", concert.active_indoor_song_id)), String(cur_def.get("genre", "黑胶"))]
+	ui_root.open_dialogue([{
+		"speaker_id": "",
+		"speaker_name": db.get_item_name(item_id),
+		"text": head_line,
+		"choices": choices,
+	}], func(cid: String) -> void:
+		if cid == "register_pocket":
+			var added_cnt := 0
+			for si in range(pockets.capacity - 1, -1, -1):
+				var sd_r := pockets.get_slot(si)
+				if not sd_r.is_empty() and db.item_has_tag(String(sd_r.get("id", "")), "music_record"):
+					if bool(register_jukebox_record_op(si).get("ok", false)):
+						added_cnt += 1
+			if added_cnt > 0:
+				ui_root.show_toast("已收录 %d 张黑胶唱片" % added_cnt)
+			_open_home_jukebox_picker(item_id)
+		elif cid == "stop":
+			play_jukebox_song_op("")
+		elif cid.begins_with("play:"):
+			var target_sid := cid.substr("play:".length())
+			if bool(play_jukebox_song_op(target_sid).get("ok", false)) and player_actor != null:
+				player_actor.show_pixel_bubble("music", "", 2.4)
+	)
+	return true
+
+
 func play_jukebox_song_op(song_id: String) -> Dictionary:
 	var res := session.commit_op("player", "play_jukebox_song", func() -> Dictionary:
 		return concert.set_active_indoor_song(song_id)
 	)
 	if bool(res.get("ok", false)):
+		_stop_indoor_jukebox_midi()
 		_indoor_jukebox_step = 0
 		_indoor_jukebox_acc = 0.0
 		ValleyPocketUiTheme.play_sfx("confirm", self)

@@ -28,7 +28,16 @@ const ZONE_ROOT_MIDIS: Array[int] = [36, 48, 60, 72, 84] # C2, C3, C4, C5, C6
 
 const BUILTIN_AMBIENT_MIDIS: Array[String] = [
 	"res://assets/music/sunlight_through_the_pines.mid",
+	"res://assets/music/harbor_morning_breeze.mid",
+	"res://assets/music/raindrops_on_the_eaves.mid",
+	"res://assets/music/starlight_over_quiet_water.mid",
 ]
+
+const VINYL_RECORDS_DIR: String = "res://assets/music/records"
+
+
+static func get_vinyl_midi_path(song_id: String) -> String:
+	return "%s/%s.mid" % [VINYL_RECORDS_DIR, song_id.strip_edges()]
 
 # Minecraft MusicTracker-style sparse breathing intervals (never constant loop spam!)
 const AMBIENT_INITIAL_MIN_SEC: float = 240.0  # 4.0 min initial calm world immersion
@@ -247,11 +256,22 @@ func _trigger_next_ambient_track() -> bool:
 	if tracks.is_empty():
 		schedule_next_ambient_cooldown(false)
 		return false
+	var mode := resolve_contextual_arrangement()
 	var pool: Array[String] = []
 	for tp in tracks:
 		if tracks.size() == 1 or tp != last_ambient_track_path:
 			pool.append(tp)
-	var chosen: String = pool[_rng.randi_range(0, pool.size() - 1)]
+	var preferred: Array[String] = []
+	for tp in pool:
+		var fn := tp.get_file().to_lower()
+		if mode == "rainy_music_box" and ("rain" in fn or "eaves" in fn):
+			preferred.append(tp)
+		elif mode == "campfire_guitar" and ("starlight" in fn or "night" in fn or "quiet_water" in fn):
+			preferred.append(tp)
+		elif mode == "chamber_original" and ("sunlight" in fn or "morning" in fn or "breeze" in fn):
+			preferred.append(tp)
+	var pick_from := preferred if (not preferred.is_empty() and _rng.randf() < 0.78) else pool
+	var chosen: String = pick_from[_rng.randi_range(0, pick_from.size() - 1)]
 	var parsed: Dictionary = {}
 	if _parsed_midi_cache.has(chosen):
 		parsed = _parsed_midi_cache[chosen] as Dictionary
@@ -262,8 +282,6 @@ func _trigger_next_ambient_track() -> bool:
 	if not bool(parsed.get("ok", false)):
 		schedule_next_ambient_cooldown(false)
 		return false
-
-	var mode := resolve_contextual_arrangement()
 	last_ambient_track_path = chosen
 	loop_enabled = false
 	start_loaded_song(parsed, mode, true)
@@ -788,6 +806,10 @@ func stop_playback() -> void:
 func _process(delta: float) -> void:
 	var raw_dt: float = clampf(delta, 0.0, 0.25)
 	_tick_ambient_director(raw_dt)
+	advance_playback(raw_dt)
+
+
+func advance_playback(raw_dt: float) -> void:
 	if not is_playing or loaded_song.is_empty():
 		return
 
@@ -805,9 +827,10 @@ func _process(delta: float) -> void:
 	var bpm: float = maxf(40.0, float(loaded_song.get("bpm", 75.0)))
 	var step16_dur: float = 60.0 / bpm * 0.25
 	var cur_step16: int = int(floor(playhead_sec / step16_dur))
-	if cur_step16 > _last_step16:
-		_last_step16 = cur_step16
-		step_16_pulsed.emit(cur_step16, float(loaded_song.get("root_hz", 261.63)))
+	var song_root_hz: float = float(loaded_song.get("root_hz", 261.63))
+	while _last_step16 < cur_step16:
+		_last_step16 += 1
+		step_16_pulsed.emit(_last_step16, song_root_hz)
 
 	var events: Array = loaded_song.get("events", []) as Array
 	var n_ev: int = events.size()

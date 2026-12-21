@@ -429,7 +429,7 @@ func place_furniture_from_pocket(
 	var iid := String(sd.get("id", ""))
 	var cat := db.get_item_category(iid)
 	var use_explicit_target := target_cell.x > -90000
-	if cat != "furniture" and cat != "fence":
+	if cat != "furniture" and cat != "fence" and not (cat == "fossil" and iid != "fossil_unassessed"):
 		if use_explicit_target:
 			return {"ok": false, "reason": "not_furniture"}
 		return drop_from_pocket(slot_idx, player_cell, facing_dir)

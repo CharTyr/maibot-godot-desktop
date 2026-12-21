@@ -30,7 +30,14 @@ var _bob_t: float = 0.0
 var _choice_pop_t: float = 1.0
 var _choice_pop_started: bool = false
 var _box_rect: Rect2 = Rect2()
+var _choices_panel_rect: Rect2 = Rect2()
 var _choice_rects: Array[Rect2] = []
+var _choice_vis_indices: Array[int] = []
+var _choice_scroll: int = 0
+var _choice_vis_cap: int = 6
+var _scroll_up_rect: Rect2 = Rect2()
+var _scroll_dn_rect: Rect2 = Rect2()
+var _pan_accum: float = 0.0
 var _is_compact: bool = false
 var _ui_tier: int = M.TIER_DESKTOP
 var _kstate: M.KeycapState = M.KeycapState.new()
@@ -68,6 +75,9 @@ func close_dialogue(choice_id: String = "") -> void:
 	_kstate.reset(self)
 	_pages.clear()
 	_choices.clear()
+	_choice_rects.clear()
+	_choice_vis_indices.clear()
+	_choice_scroll = 0
 	var cb := _on_complete
 	_on_complete = Callable()
 	visible = false
@@ -99,6 +109,8 @@ func _load_current_page() -> void:
 	_text_done = _tokens.is_empty()
 	_choices = (pg.get("choices", []) as Array).duplicate(true)
 	_choice_idx = 0
+	_choice_scroll = 0
+	_pan_accum = 0.0
 	_choice_pop_started = _text_done and not _choices.is_empty()
 	_choice_pop_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
 	_kstate.reset(self)
@@ -153,11 +165,83 @@ func _process(delta: float) -> void:
 	queue_redraw()
 
 
+func compute_choice_layout() -> void:
+	var vs := size
+	if vs.x < 10.0 or vs.y < 10.0:
+		return
+	_ui_tier = M.ui_tier(vs)
+	var is_desk := (_ui_tier == M.TIER_DESKTOP)
+	var is_hi_raw := (vs.x >= 960.0 and vs.y >= 600.0)
+	var bw := 748.0 if is_hi_raw else (minf(vs.x - 32.0, 588.0) if is_desk else (564.0 if _ui_tier == M.TIER_WIDE_SHORT else minf(vs.x - 16.0, 508.0)))
+	var bh := 156.0 if is_hi_raw else (108.0 if is_desk else 98.0)
+	var bx := roundf((vs.x - bw) * 0.5)
+	var by := roundf(vs.y - bh - (24.0 if is_hi_raw else (14.0 if is_desk else 10.0)))
+	_box_rect = Rect2(bx, by, bw, bh)
+	_choice_rects.clear()
+	_choice_vis_indices.clear()
+	_choices_panel_rect = Rect2()
+	_scroll_up_rect = Rect2()
+	_scroll_dn_rect = Rect2()
+	if not _text_done or _choices.is_empty():
+		return
+	var max_lbl_w := 120.0
+	for c_v in _choices:
+		max_lbl_w = maxf(max_lbl_w, M.measure_text_px(String((c_v as Dictionary).get("label", "")), 12))
+	var cw := clampf(roundf(max_lbl_w + 46.0), 172.0 if not is_hi_raw else 210.0, minf(bw * 0.62, 284.0 if not is_hi_raw else 340.0))
+	var max_avail_ch := maxf(96.0, by - 16.0)
+	var min_row_h := float(M.H_KEY_SM) + 4.0
+	var pref_row_h := 34.0 if is_hi_raw else (30.0 if is_desk else 28.0)
+	var raw_cap := maxi(2, int(floorf((max_avail_ch - 16.0) / min_row_h)))
+	var scrolling := _choices.size() > raw_cap
+	var bar_pad := 14.0 if scrolling else 0.0
+	_choice_vis_cap = clampi(int(floorf((max_avail_ch - 16.0 - bar_pad * 2.0) / min_row_h)), 2, _choices.size()) if scrolling else _choices.size()
+	_ensure_choice_idx_visible()
+	var row_h := clampf(floorf((max_avail_ch - 16.0 - bar_pad * 2.0) / float(maxi(1, _choice_vis_cap))), min_row_h, pref_row_h)
+	var ch := float(_choice_vis_cap) * row_h + 16.0 + bar_pad * 2.0
+	var cx := roundf(bx + bw - cw - 6.0)
+	var cy := maxf(8.0, roundf(by - ch - 8.0))
+	_choices_panel_rect = Rect2(cx, cy, cw, ch)
+	if scrolling:
+		_scroll_up_rect = Rect2(cx + 8.0, cy + 4.0, cw - 16.0, bar_pad)
+		_scroll_dn_rect = Rect2(cx + 8.0, cy + ch - 4.0 - bar_pad, cw - 16.0, bar_pad)
+	for vi in range(_choice_vis_cap):
+		var g_i := _choice_scroll + vi
+		if g_i >= _choices.size():
+			break
+		_choice_rects.append(Rect2(cx + 8.0, cy + 8.0 + bar_pad + float(vi) * row_h, cw - 16.0, row_h - 4.0))
+		_choice_vis_indices.append(g_i)
+
+
+func _ensure_choice_idx_visible() -> void:
+	if _choices.size() <= _choice_vis_cap:
+		_choice_scroll = 0
+		return
+	if _choice_idx < _choice_scroll:
+		_choice_scroll = _choice_idx
+	elif _choice_idx >= _choice_scroll + _choice_vis_cap:
+		_choice_scroll = _choice_idx - _choice_vis_cap + 1
+	_choice_scroll = clampi(_choice_scroll, 0, maxi(0, _choices.size() - _choice_vis_cap))
+
+
+func _scroll_choices_by(delta_rows: int) -> bool:
+	if not _text_done or _choices.size() <= _choice_vis_cap or delta_rows == 0:
+		return false
+	var max_sc := maxi(0, _choices.size() - _choice_vis_cap)
+	var next_sc := clampi(_choice_scroll + delta_rows, 0, max_sc)
+	if next_sc == _choice_scroll:
+		return false
+	_choice_scroll = next_sc
+	_choice_idx = clampi(_choice_idx, _choice_scroll, _choice_scroll + _choice_vis_cap - 1)
+	ValleyPocketUiTheme.play_sfx("select", self)
+	queue_redraw()
+	return true
+
+
 func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {}
 	if _text_done and not _choices.is_empty():
 		for i in range(_choice_rects.size()):
-			hits["choice_%d" % i] = _choice_rects[i]
+			hits["choice_%d" % _choice_vis_indices[i]] = _choice_rects[i]
 	return hits
 
 
@@ -165,24 +249,51 @@ func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
 	_kstate.update(self, event, _collect_hit_rects())
+	if event is InputEventPanGesture and _text_done and _choices.size() > _choice_vis_cap:
+		var pg := event as InputEventPanGesture
+		_pan_accum += pg.delta.y
+		if absf(_pan_accum) >= 0.65:
+			var steps: int = int(_pan_accum / 0.65)
+			_pan_accum -= float(steps) * 0.65
+			_scroll_choices_by(steps)
+		accept_event()
+		return
 	if event is InputEventMouseMotion:
 		var mp: Vector2 = (event as InputEventMouseMotion).position
 		if _text_done and not _choices.is_empty():
 			for i in range(_choice_rects.size()):
-				if _choice_rects[i].has_point(mp) and _choice_idx != i:
-					_choice_idx = i
+				var g_idx: int = _choice_vis_indices[i]
+				if _choice_rects[i].has_point(mp) and _choice_idx != g_idx:
+					_choice_idx = g_idx
 					ValleyPocketUiTheme.play_sfx("select", self)
 					queue_redraw()
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and _scroll_choices_by(-1):
+			accept_event()
+			return
+		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and _scroll_choices_by(1):
+			accept_event()
+			return
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if _text_done and not _choices.is_empty():
+				if _scroll_up_rect.has_area() and _scroll_up_rect.has_point(mb.position):
+					_scroll_choices_by(-1)
+					accept_event()
+					return
+				if _scroll_dn_rect.has_area() and _scroll_dn_rect.has_point(mb.position):
+					_scroll_choices_by(1)
+					accept_event()
+					return
 				for i in range(_choice_rects.size()):
 					if _choice_rects[i].has_point(mb.position):
-						_choice_idx = i
+						_choice_idx = _choice_vis_indices[i]
 						advance_or_select()
 						accept_event()
 						return
+				if _choices_panel_rect.has_area() and _choices_panel_rect.has_point(mb.position):
+					accept_event()
+					return
 			advance_or_select()
 			accept_event()
 
@@ -195,12 +306,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _text_done and not _choices.is_empty():
 			if kc == KEY_UP or kc == KEY_W:
 				_choice_idx = posmod(_choice_idx - 1, _choices.size())
+				_ensure_choice_idx_visible()
 				ValleyPocketUiTheme.play_sfx("select", self)
 				queue_redraw()
 				get_viewport().set_input_as_handled()
 				return
 			if kc == KEY_DOWN or kc == KEY_S:
 				_choice_idx = posmod(_choice_idx + 1, _choices.size())
+				_ensure_choice_idx_visible()
 				ValleyPocketUiTheme.play_sfx("select", self)
 				queue_redraw()
 				get_viewport().set_input_as_handled()
@@ -292,8 +405,12 @@ func _draw() -> void:
 		draw_rect(Rect2(tx + 2.0, ty + 2.0, 6.0, 2.0), M.COL_HOT, true)
 		draw_rect(Rect2(tx + 4.0, ty + 4.0, 2.0, 2.0), M.COL_HOT, true)
 
-	# Right-floating Millennium Branching Choice Pills (dynamic width + strict top viewport clamp!)
+	# Right-floating Millennium Branching Choice Pills (>=24px keycaps + zero-overlap scroll window!)
 	_choice_rects.clear()
+	_choice_vis_indices.clear()
+	_choices_panel_rect = Rect2()
+	_scroll_up_rect = Rect2()
+	_scroll_dn_rect = Rect2()
 	if _text_done and not _choices.is_empty():
 		var pop_k := 1.0 if DisplayServer.get_name() == "headless" else IsleMotionScript.ease_out_ui(_choice_pop_t)
 		var pop_dy := roundf((1.0 - pop_k) * 6.0)
@@ -301,19 +418,46 @@ func _draw() -> void:
 		for c_v in _choices:
 			max_lbl_w = maxf(max_lbl_w, M.measure_text_px(String((c_v as Dictionary).get("label", "")), 12))
 		var cw := clampf(roundf(max_lbl_w + 46.0), 172.0 if not is_hi_raw else 210.0, minf(bw * 0.62, 284.0 if not is_hi_raw else 340.0))
-		var max_avail_ch := maxf(64.0, by - 18.0)
-		var pref_row_h := 34.0 if is_hi_raw else (29.0 if is_desk else 27.0)
-		var row_h := clampf(floorf((max_avail_ch - 14.0) / float(maxi(1, _choices.size()))), 22.0, pref_row_h)
-		var ch := float(_choices.size()) * row_h + 14.0
+		var max_avail_ch := maxf(96.0, by - 16.0)
+		var min_row_h := float(M.H_KEY_SM) + 4.0 # 28px slot -> 24px (H_KEY_SM) minimum keycap face!
+		var pref_row_h := 34.0 if is_hi_raw else (30.0 if is_desk else 28.0)
+		var raw_cap := maxi(2, int(floorf((max_avail_ch - 16.0) / min_row_h)))
+		var scrolling := _choices.size() > raw_cap
+		var bar_pad := 14.0 if scrolling else 0.0
+		_choice_vis_cap = clampi(int(floorf((max_avail_ch - 16.0 - bar_pad * 2.0) / min_row_h)), 2, _choices.size()) if scrolling else _choices.size()
+		_ensure_choice_idx_visible()
+		var row_h := clampf(floorf((max_avail_ch - 16.0 - bar_pad * 2.0) / float(maxi(1, _choice_vis_cap))), min_row_h, pref_row_h)
+		var ch := float(_choice_vis_cap) * row_h + 16.0 + bar_pad * 2.0
 		var cx := roundf(bx + bw - cw - 6.0)
-		var cy := maxf(8.0, roundf(by - ch - 10.0 + pop_dy))
-		M.draw_chassis(self, Rect2(cx, cy, cw, ch), true, M.COL_PANEL)
-		for i in range(_choices.size()):
-			var cd: Dictionary = _choices[i] as Dictionary
-			var rr := Rect2(cx + 7.0, cy + 7.0 + float(i) * row_h, cw - 14.0, row_h - 4.0)
+		var cy := maxf(8.0, roundf(by - ch - 8.0 + pop_dy))
+		_choices_panel_rect = Rect2(cx, cy, cw, ch)
+		M.draw_chassis(self, _choices_panel_rect, true, M.COL_PANEL)
+		if scrolling:
+			var can_up := _choice_scroll > 0
+			var can_dn := (_choice_scroll + _choice_vis_cap) < _choices.size()
+			_scroll_up_rect = Rect2(cx + 8.0, cy + 4.0, cw - 16.0, bar_pad)
+			_scroll_dn_rect = Rect2(cx + 8.0, cy + ch - 4.0 - bar_pad, cw - 16.0, bar_pad)
+			var mid_x := roundf(cx + cw * 0.5)
+			var up_col := M.COL_INK_DEEP if can_up else M.COL_SCREEN_DIM
+			var dn_col := M.COL_INK_DEEP if can_dn else M.COL_SCREEN_DIM
+			var uy := roundf(_scroll_up_rect.position.y + 4.0)
+			draw_rect(Rect2(mid_x - 1.0, uy, 2.0, 2.0), up_col, true)
+			draw_rect(Rect2(mid_x - 3.0, uy + 2.0, 6.0, 2.0), up_col, true)
+			draw_rect(Rect2(mid_x - 5.0, uy + 4.0, 10.0, 2.0), up_col, true)
+			var dy := roundf(_scroll_dn_rect.position.y + 3.0)
+			draw_rect(Rect2(mid_x - 5.0, dy, 10.0, 2.0), dn_col, true)
+			draw_rect(Rect2(mid_x - 3.0, dy + 2.0, 6.0, 2.0), dn_col, true)
+			draw_rect(Rect2(mid_x - 1.0, dy + 4.0, 2.0, 2.0), dn_col, true)
+		for vi in range(_choice_vis_cap):
+			var g_i := _choice_scroll + vi
+			if g_i >= _choices.size():
+				break
+			var cd: Dictionary = _choices[g_i] as Dictionary
+			var rr := Rect2(cx + 8.0, cy + 8.0 + bar_pad + float(vi) * row_h, cw - 16.0, row_h - 4.0)
 			_choice_rects.append(rr)
-			var ck := "choice_%d" % i
-			var sel := (i == _choice_idx)
+			_choice_vis_indices.append(g_i)
+			var ck := "choice_%d" % g_i
+			var sel := (g_i == _choice_idx)
 			var is_hov := _kstate.is_hovered(ck)
 			var is_prs := _kstate.is_pressed(ck)
 			var face := M.draw_keycap(self, rr, "mint" if sel else "normal", is_prs, is_hov or sel)

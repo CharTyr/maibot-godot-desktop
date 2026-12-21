@@ -41,21 +41,57 @@ var rooms := {
 	"crops": ["start_tomato", "start_potato", "start_carrot", "start_sugarcane", "start_pumpkin", "start_wheat", "fruit_apple", "fruit_pear"],
 }
 const BOAT_CAPACITY := 24
-const STORAGE_CAPACITY := 32
+const STORAGE_CAPACITY := 160
 # Each group fits every anchor in that group. Other fixtures keep their original range.
 const FURNITURE_GROUPS := [
-	["furn_writing_desk", "furn_piano_upright", "furn_hutch_china_cabinet", "furn_plush_sofa", "furn_clawfoot_bathtub", "furn_folding_screen_3panel"],
-	["furn_wooden_trunk", "furn_coffee_table_set", "furn_vanity_mirror_desk", "furn_potting_bench", "camp_cot"],
-	["furn_window_daybed_bench", "furn_kitchen_counter", "furn_kitchen_island_bar", "furn_bakery_display_case"],
-	["furn_wooden_table", "furn_kitchen_stove", "furn_piano_bench_velvet"],
-	["furn_wooden_chair", "furn_floor_lamp", "furn_record_player", "furn_camp_stool"],
+	["furn_writing_desk", "furn_piano_upright", "furn_hutch_china_cabinet", "furn_plush_sofa", "furn_clawfoot_bathtub", "furn_folding_screen_3panel",
+		"furn_garden_bench", "furn_rug_woven", "rug_harbor_mosaic", "rug_garden_botanical"],
+	["furn_wooden_trunk", "furn_coffee_table_set", "furn_vanity_mirror_desk", "furn_potting_bench", "camp_cot",
+		"furn_garden_planter_box", "rug_woven_kilim", "rug_amber_check"],
+	["furn_window_daybed_bench", "furn_kitchen_counter", "furn_kitchen_island_bar", "furn_bakery_display_case",
+		"furn_retro_fridge", "furn_wood_streetlamp", "furn_hydrangea_bush", "furn_plaza_flowerpots"],
+	["furn_wooden_table", "furn_kitchen_stove", "furn_piano_bench_velvet",
+		"furn_terracotta_flowerpot", "rug_welcome_stripe", "rug_clover_round",
+		"music_song_01", "music_song_02", "music_song_03", "music_song_04", "music_song_05", "music_song_06"],
+	["furn_wooden_chair", "furn_floor_lamp", "furn_record_player", "furn_camp_stool",
+		"camp_radio", "camp_lantern", "furn_desk_lamp", "furn_ceramic_vase", "furn_picnic_basket", "furn_tea_set",
+		"music_song_07", "music_song_08", "music_song_09", "music_song_10", "music_song_11", "music_song_12"],
 ]
-# Themed outfits use the same seven mannequins and delivery queue.
-const EXTRA_CLOTHES := ["wetsuit_stripe", "dress_starcat", "dress_scholar", "dress_dragon",
-	"dress_lady", "dress_maid", "dress_whale_maid", "dress_silver_rose"]
-const EXTRA_ACCESSORIES := ["canvas_cap", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals"]
-const FRUITS := ["fruit_apple", "fruit_pear", "fruit_peach", "fruit_cherry", "fruit_orange"]
-const ROTATE := {"furniture": 3, "clothes": 1, "accessories": 2, "crops": 1}
+# Full priced wardrobe & accessories share the seven mannequins / boutique trays and delivery queue.
+const EXTRA_CLOTHES := [
+	"wetsuit_stripe", "dress_starcat", "dress_scholar", "dress_dragon",
+	"dress_lady", "dress_maid", "dress_whale_maid", "dress_silver_rose",
+	"tee_stripe", "hoodie_casual", "vest_shirt", "dress_sundress",
+	"canvas_coat", "coat_clover", "coat_asya", "coat_marina",
+	"top_long_tee", "top_sailor", "top_puff_blouse", "top_trench", "top_halter",
+	"skirt_pleated", "pants_short", "pants_long", "skirt_midi",
+	"skirt_cake", "pants_wide", "skirt_floor", "skirt_whale_maid", "skirt_silver_rose",
+]
+const EXTRA_ACCESSORIES := [
+	"canvas_cap", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals",
+	"shoes_boots", "shoes_mid_boots", "shoes_knee_socks", "shoes_starcat",
+	"shoes_lace_boots", "shoes_heels", "shoes_whale_maid", "shoes_silver_rose",
+	"cap_casual", "hat_straw", "hat_cat_basic", "hat_beanie", "hat_wizard",
+	"hat_starcat", "hat_sunflower_bow", "hat_dragon_horns", "hat_lady_bonnet",
+	"hat_maid_mask", "hat_whale_maid", "hat_silver_rose", "pin_clover",
+	"back_cat_tail", "back_dragon_wings", "back_dragon_set", "back_wolf_tail",
+	"back_bow", "back_cape", "back_backpack", "back_whale_tail",
+]
+const FLOWER_SEED_GROUPS := [
+	["seed_rose_red", "seed_rose_yellow", "seed_rose_white"],
+	["seed_tulip_yellow", "seed_tulip_red", "seed_tulip_white"],
+	["seed_cosmos_white", "seed_cosmos_red", "seed_cosmos_yellow"],
+	["seed_lily_red", "seed_lily_yellow", "seed_lily_white"],
+	["seed_hyacinth_red", "seed_hyacinth_yellow", "seed_hyacinth_white"],
+	["seed_pansy_red", "seed_pansy_yellow", "seed_pansy_white"],
+	["seed_mum_red", "seed_mum_yellow", "seed_mum_white"],
+	["seed_windflower_red", "seed_windflower_orange", "seed_windflower_white"],
+]
+const FRUITS := [
+	"fruit_apple", "fruit_pear", "fruit_peach", "fruit_cherry",
+	"fruit_orange", "fruit_coconut", "sapling_hardwood", "sapling_cedar",
+]
+const ROTATE := {"furniture": 6, "clothes": 4, "accessories": 4, "garden": 3, "crops": 2}
 var initial: Dictionary
 var supply := {}
 var warehouse := {} # stock UID -> item id
@@ -99,6 +135,10 @@ func choices(department: String, index: int) -> Array:
 			return initial.clothes + EXTRA_CLOTHES
 		"accessories":
 			return initial.accessories + EXTRA_ACCESSORIES
+		"garden":
+			for sgroup in FLOWER_SEED_GROUPS:
+				if base in sgroup:
+					return sgroup
 		"crops":
 			if base in FRUITS:
 				return FRUITS
@@ -362,7 +402,8 @@ func _procure(day: int, seed_value: int) -> void:
 		if catalog_uid(id).is_empty() and not inbound.has(id):
 			missing.append({"id": id, "rank": Rng.hash_seed(seed_value, "cabin_buy", day, id)})
 	missing.sort_custom(func(a, b): return a.rank < b.rank)
-	for entry in missing.slice(0, 5):
+	var batch_cap := 5 if last_procurement == 0 else 10
+	for entry in missing.slice(0, batch_cap):
 		if boat_free() <= 6 or storage_free() <= 6:
 			break
 		request_stock(entry.id, day)

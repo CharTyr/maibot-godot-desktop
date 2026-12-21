@@ -180,6 +180,7 @@ static func _action_icon_for(aid: String) -> String:
 		"wear_wetsuit": return "snorkel"
 		"wear_garment": return "shirt"
 		"learn_recipe": return "diy_card"
+		"register_record": return "music"
 		"open_present": return "gift"
 		"scatter_bait": return "fish_bait"
 		"prep_fresh": return "cooking_pot"
@@ -331,8 +332,11 @@ func _open_slot_popover(slot_idx: int) -> void:
 		_popover_actions.append({"id": "eat", "label": "享用", "primary": true})
 		if iid in ["crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_pumpkin_white", "crop_pumpkin_green"]:
 			_popover_actions.append({"id": "plant", "label": "栽种"})
-	if cat == "furniture" or cat == "fence":
-		_popover_actions.append({"id": "place_3d", "label": "摆放", "icon": "sofa", "primary": true})
+	var is_music_rec := db.item_has_tag(iid, "music_record")
+	if is_music_rec:
+		_popover_actions.append({"id": "register_record", "label": "收录曲目", "icon": "music", "primary": true})
+	if cat == "furniture" or cat == "fence" or (cat == "fossil" and iid != "fossil_unassessed"):
+		_popover_actions.append({"id": "place_3d", "label": "摆放", "icon": "sofa", "primary": not is_music_rec})
 	elif bool(IsleFoodEcologyScript.can_prep_live_critter(iid, db).get("ok", false)):
 		_popover_actions.append({"id": "prep_fresh", "label": "处理成生鲜"})
 	if qty == 2:

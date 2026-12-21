@@ -493,6 +493,7 @@ func _run() -> void:
 	k._manage_cabin()
 	check(reloaded.rooms == current_rooms and reloaded.inbound.has(sale_id) and reloaded.boat_free() == shipping - 1, "same-day handoff orders missing unit without rerolling")
 	await _check_watering()
+	_check_step1_pipelines()
 	k.queue_free()
 	await process_frame
 	print("[SUMMARY] household passed=%d failed=%d" % [passed, failed])
@@ -525,7 +526,7 @@ func _check_watering() -> void:
 func _check_shop_days() -> void:
 	var shop := CabinUi.Cabin.new()
 	shop.open_for_business(100)
-	check(shop.supply.size() == 84 and shop.supply.keys().all(func(id): return k.db.has_item(id) and k.db.get_item(id).buy_price > 0), "all suppliers have purchase prices", shop.supply.size())
+	check(shop.supply.size() == 186 and shop.supply.keys().all(func(id): return k.db.has_item(id) and k.db.get_item(id).buy_price > 0), "all 186 suppliers have purchase prices", shop.supply.size())
 	shop.manage(100, 42)
 	var first := shop.to_dict()
 	shop.manage(100, 777)
@@ -544,15 +545,16 @@ func _check_shop_days() -> void:
 		stable = (stable and shop.valid() and shop.stock.size() == 58
 			and shop.serial == shop.stock.size() + shop.warehouse.size() and today == shop.to_dict()
 			and shop.rooms == clone.rooms and shop.stock == clone.stock
-			and shop.rooms.tools == shop.initial.tools and shop.rooms.garden == shop.initial.garden)
+			and shop.rooms.tools == shop.initial.tools)
 		for id in shop.stock:
 			reached[id] = true
-		var occupied: Array[Rect2i] = []
-		for item in shop.room_items("main"):
-			var rect := Rect2i(Vector2i(item.x2, item.z2), CabinUi.Layout.get_item_footprint(item.id, k.db))
-			for other in occupied:
-				clear = clear and not rect.intersects(other)
-			occupied.append(rect)
+		for r_chk in ["main", "left"]:
+			var occupied: Array[Rect2i] = []
+			for item in shop.room_items(r_chk):
+				var rect := Rect2i(Vector2i(item.x2, item.z2), CabinUi.Layout.get_item_footprint(item.id, k.db))
+				for other in occupied:
+					clear = clear and not rect.intersects(other)
+				occupied.append(rect)
 	check(stable and reached.size() == shop.supply.size(), "31 days deterministic, all products seen, fixed essentials, no duplication", reached.size())
 	check(clear, "rotating furniture clears other displays and checkout")
 	var cap := CabinUi.Cabin.new()
@@ -561,7 +563,14 @@ func _check_shop_days() -> void:
 	check(cap.valid() and cap.warehouse.is_empty() and cap.stock == legacy.stock, "migrate v2 without extra goods")
 	check(cap.request_stock("canvas_tee", 1, 24).ok and cap.request_stock("coat_post", 1).get("reason") == "boat_full" and cap.warehouse.is_empty(), "24 boat slots by unit")
 	cap.deliver(2, k.mailbox, k.db)
-	check(cap.request_stock("coat_post", 2, 8).ok and cap.storage_free() == 0 and cap.request_stock("canvas_tee", 2).get("reason") == "warehouse_full" and cap.valid(), "reserve space before dispatch")
+	for fill_d in range(2, 8):
+		var step_q := mini(CabinUi.Cabin.BOAT_CAPACITY, cap.storage_free())
+		if step_q <= 0:
+			break
+		check(cap.request_stock("coat_post", fill_d, step_q).ok, "fill warehouse batch day %d" % fill_d)
+		if cap.storage_free() > 0:
+			cap.deliver(fill_d + 1, k.mailbox, k.db)
+	check(cap.storage_free() == 0 and cap.request_stock("canvas_tee", 9, 1).get("reason") == "warehouse_full" and cap.valid(), "reserve space before dispatch")
 	var shirts := cap.stock.duplicate()
 	check(cap.arrange("clothes", 0, shirts.canvas_tee, "", 2).get("reason") == "warehouse_full", "no putting away a shirt in reserved space")
 	check(cap.arrange("clothes", 0, shirts.canvas_tee, shirts.canvas_dress, 2).ok and cap.rooms.clothes[1] == "canvas_tee" and cap.stock == shirts and cap.valid(), "swap two displays at full capacity")
@@ -581,3 +590,113 @@ func _check_shop_days() -> void:
 	bad.quantities[bad.inbound.keys()[0]] = 0.5
 	clone.from_dict(bad)
 	check(not clone.valid(), "reject partial shipment units")
+
+
+func _check_step1_pipelines() -> void:
+	# 1. Lake District daily recipe bottle spawns on walkable shore across all 4 lake layouts
+	for li in 4:
+		var lmap := Map.new()
+		Generator.generate_island(lmap, 20261221 + li, li, "north", "松湖", true)
+		var lnav := Nav.new()
+		lnav.setup(lmap)
+		var bres := k.sky_gifts.spawn_daily_bottle(lmap, k.diy, k.db, 20261221 + li, 300 + li)
+		var bcell: Vector2i = bres.get("cell", Vector2i(-1, -1))
+		var bpath := lnav.find_path_cells(lmap.get_plaza_origin() + Vector2i(2, 4), bcell)
+		check(bool(bres.get("ok", false)) and bpath.ok, "lake %d daily recipe bottle walkable" % li, bres)
+	# 2. Partner fossil assessment & 3D specimen placement in formal dual-resident save
+	if k.interior_stage.is_active:
+		k.exit_interior()
+	var add_f := k.pockets.add_item("fossil_unassessed", 1)
+	check(bool(add_f.get("ok", false)), "add unassessed fossil")
+	k._assess_fossils_with_partner("starter_uchi")
+	k.ui_root.close_all_modals()
+	check(k.pockets.count_item("fossil_unassessed") == 0, "partner assessed fossil")
+	var f_slot := -1
+	for si in k.pockets.capacity:
+		var sd := k.pockets.get_slot(si)
+		if not sd.is_empty() and k.db.get_item_category(String(sd.get("id", ""))) == "fossil":
+			f_slot = si
+			break
+	check(f_slot >= 0, "assessed fossil present in pockets")
+	if f_slot >= 0:
+		var pc_f := k.get_player_cell()
+		var placed_f := {}
+		for d_f in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN, Vector2i(-2, 0), Vector2i(2, 0)]:
+			placed_f = k.session.commit_op("player", "test_place_fossil", func() -> Dictionary:
+				return k.trees.place_furniture_from_pocket(f_slot, pc_f, Vector2i.ZERO, 0, pc_f + d_f, [])
+			)
+			if bool(placed_f.get("ok", false)):
+				break
+		check(bool(placed_f.get("ok", false)), "assessed fossil places as 3D outdoor specimen", placed_f)
+	# 3. Vinyl record registration & home jukebox track switching
+	var rec_add := k.pockets.add_item("music_song_01", 1)
+	var rec_slot := -1
+	for rsi in k.pockets.capacity:
+		if String(k.pockets.get_slot(rsi).get("id", "")) == "music_song_01":
+			rec_slot = rsi
+			break
+	check(bool(rec_add.get("ok", false)) and rec_slot >= 0, "add vinyl record to pockets")
+	var reg_r := k.register_jukebox_record_op(rec_slot)
+	check(bool(reg_r.get("ok", false)) and k.concert.jukebox_tracks.has("song_01"), "register vinyl record track", reg_r)
+	var play_r := k.play_jukebox_song_op("song_01")
+	check(bool(play_r.get("ok", false)) and k.concert.active_indoor_song_id == "song_01", "play registered vinyl track", play_r)
+	# Enter player tent/house with a placed Gyroid and verify 4-voice ValleyMidiSequencer + step_16_pulsed Gyroid sync!
+	k.home.rooms["main"]["items"].append({"uid": "test_gyr_sync", "id": "gyroid_bassboom", "x2": 0, "z2": 0, "rot": 0, "meta": {}})
+	k.interior_stage.is_active = true
+	k.interior_stage.site_id = "home:player"
+	k.interior_stage.room_id = "main"
+	k._indoor_jukebox_step = 0
+	k._tick_indoor_jukebox_audio(1.2)
+	check(
+		k._indoor_jukebox_midi != null and k._indoor_jukebox_midi.is_playing
+		and k._indoor_jukebox_id == "song_01" and k._indoor_jukebox_step >= 4,
+		"home jukebox drives 4-voice ValleyMidiSequencer and step_16_pulsed gyroid beats",
+		k._indoor_jukebox_step
+	)
+	k.interior_stage.is_active = false
+	k._tick_indoor_jukebox_audio(0.1)
+	check(not k._indoor_jukebox_midi.is_playing, "leaving home cleanly stops indoor vinyl MIDI voices")
+	# Verify cross-room doorway LPF muffle when speaker is in 'main' and resident walks to 'left'
+	k.home.rooms["main"]["items"].append({"uid": "test_rec_pl", "id": "furn_record_player", "x2": -4, "z2": -4, "rot": 0, "meta": {}})
+	k.home.rooms["left"] = {"theme": "oak_warm", "floor_pattern": -1, "wallpaper": "warm_plaster", "flooring": "oak", "items": []}
+	k.interior_stage.is_active = true
+	k.interior_stage.site_id = "home:player"
+	k.interior_stage.room_id = "main"
+	k._tick_indoor_jukebox_audio(0.1)
+	check(not k._indoor_jukebox_muffled and is_equal_approx(k._indoor_jukebox_midi.master_volume_db, -4.5), "direct clarity in room with record player")
+	k.interior_stage.room_id = "left"
+	k._tick_indoor_jukebox_audio(0.1)
+	check(k._indoor_jukebox_muffled and is_equal_approx(k._indoor_jukebox_midi.master_volume_db, -8.0), "doorway muffle in adjacent room without speaker")
+	k.interior_stage.is_active = false
+	k._tick_indoor_jukebox_audio(0.1)
+	check(not k._indoor_jukebox_muffled, "exiting house resets doorway muffle on Music bus")
+	k.home.rooms["main"]["items"].pop_back()
+	k.home.rooms["main"]["items"].pop_back()
+
+	# Verify vinyl price ticket shows genre, BPM & 已收录 status
+	k.villagers.cabin.stock["music_song_01"] = "cabin_test_rec"
+	var rec_tkt := CabinUi.ticket(k, {"id": "music_song_01", "uid": "cabin_test_rec"})
+	check("海岛民谣" in String(rec_tkt.get("dimensions", "")) and "已收录" in String(rec_tkt.get("dimensions", "")), "vinyl ticket shows genre, BPM and registered status", rec_tkt)
+	k.villagers.cabin.stock.erase("music_song_01")
+
+	# Verify 14-item jukebox menu in IsleDialogueBox at 540x360 has >=24px keycaps and zero overlap with dialogue box!
+	for s_i in range(2, 13):
+		var sid_x := "song_%02d" % s_i
+		if not k.concert.jukebox_tracks.has(sid_x):
+			k.concert.jukebox_tracks.append(sid_x)
+	k.ui_root.dialogue.size = Vector2(540, 360)
+	k._open_home_jukebox_picker("furn_record_player")
+	k.ui_root.dialogue.finish_reveal_immediately()
+	k.ui_root.dialogue.compute_choice_layout()
+	var dbox := k.ui_root.dialogue
+	var panel_clear := dbox._choices_panel_rect.end.y <= dbox._box_rect.position.y
+	var min_key_ok := dbox._choice_rects.size() >= 3 and dbox._choice_rects[0].size.y >= 24.0
+	var scrolled_ok := dbox._scroll_choices_by(4) and dbox._choice_scroll == 4
+	check(panel_clear and min_key_ok and scrolled_ok, "14-choice jukebox menu fits 540x360 with >=24px keycaps and clean scrolling", {
+		"panel_end_y": dbox._choices_panel_rect.end.y, "box_top_y": dbox._box_rect.position.y,
+		"key_h": dbox._choice_rects[0].size.y if not dbox._choice_rects.is_empty() else 0.0,
+	})
+	k.ui_root.close_all_modals()
+
+	var stop_r := k.play_jukebox_song_op("")
+	check(bool(stop_r.get("ok", false)) and k.concert.active_indoor_song_id.is_empty(), "stop home jukebox playback", stop_r)

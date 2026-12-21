@@ -421,6 +421,8 @@ func _classify_shelf_item(iid: String) -> String:
 	var cat := db.get_item_category(iid)
 	if cat == "fence":
 		return "fence"
+	if cat == "fossil" and iid != "fossil_unassessed":
+		return "furniture"
 	if cat != "furniture":
 		return ""
 	var idef := db.get_item(iid)

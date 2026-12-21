@@ -75,7 +75,11 @@ func _run() -> void:
 		]
 	)
 	var tracks := ValleyMidiSequencerScript.discover_ambient_tracks()
-	_assert(tracks.has(mid_path), "1.2 Built-in ambient MIDI track discovered in res://assets/music/")
+	var all_midis_ok := tracks.size() >= 4
+	for tp in ValleyMidiSequencerScript.BUILTIN_AMBIENT_MIDIS:
+		var p_each: Dictionary = ValleyMidiSequencerScript.load_midi_file(tp)
+		all_midis_ok = all_midis_ok and tracks.has(tp) and bool(p_each.get("ok", false)) and int(p_each.get("byte_size", 0)) < 8192 and int(p_each.get("note_count", 0)) > 350
+	_assert(all_midis_ok, "1.2 All 4 built-in ambient MIDI tracks (<8 KB, >350 notes) discovered in res://assets/music/ (count=%d)" % tracks.size())
 
 	# 2. "Music" Mastering Bus & Ambience Volume Coupling
 	ValleyPocketUiThemeScript.ensure_audio_buses()
@@ -177,6 +181,37 @@ func _run() -> void:
 		bgm.is_playing and bgm.arrangement_mode == "campfire_guitar",
 		"6.2 Evening/night hours (21:30) automatically re-orchestrate into 'campfire_guitar'"
 	)
+
+	# 7. All 12 Vinyl Record 4-Voice SMF .mid Assets & 16-Step Gyroid Pulse Contract
+	var all_vinyls_ok := true
+	for vi in range(1, 13):
+		var sid := "song_%02d" % vi
+		var vp := ValleyMidiSequencerScript.get_vinyl_midi_path(sid)
+		var vp_doc: Dictionary = ValleyMidiSequencerScript.load_midi_file(vp)
+		all_vinyls_ok = all_vinyls_ok and bool(vp_doc.get("ok", false)) and int(vp_doc.get("byte_size", 0)) < 8192 and int(vp_doc.get("note_count", 0)) >= 200
+	_assert(all_vinyls_ok, "7.1 All 12 vinyl record .mid files (<8 KB, 4-voice SWAR) parse cleanly")
+
+	var pulse_steps: Array[int] = []
+	var pulse_hz: Array[float] = []
+	var vseq := ValleyMidiSequencerScript.new()
+	vseq.ambient_director_enabled = false
+	vseq.loop_enabled = true
+	host.add_child(vseq)
+	vseq.set_process(false)
+	vseq.step_16_pulsed.connect(func(st: int, rhz: float) -> void:
+		pulse_steps.append(st)
+		pulse_hz.append(rhz)
+	)
+	var v04 := ValleyMidiSequencerScript.load_midi_file(ValleyMidiSequencerScript.get_vinyl_midi_path("song_04"))
+	v04["root_hz"] = 220.0
+	vseq.start_loaded_song(v04, "chamber_original", false)
+	for _s in range(40):
+		vseq.advance_playback(0.05)
+	_assert(
+		pulse_steps.size() >= 8 and pulse_steps[0] == 0 and pulse_steps[1] == 1 and is_equal_approx(pulse_hz[0], 220.0),
+		"7.2 Vinyl jukebox ValleyMidiSequencer emits contiguous step_16_pulsed beats with exact tonic root_hz (pulses=%d)" % pulse_steps.size()
+	)
+	vseq.stop_playback()
 
 	bgm.stop_playback()
 	host.queue_free()

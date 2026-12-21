@@ -2159,10 +2159,12 @@ func _replay_vignette_beat(k: Node, target_pos := Vector3.INF) -> void:
 			k.player_actor.show_pixel_bubble("music", "", 2.4)
 		"jukebox":
 			k.player_actor.play_tool_action("hum_sway", wp)
-			var ctx_j: Node = k.game if (k.game != null and k.game.is_inside_tree()) else k
-			if ctx_j.is_inside_tree():
-				var tkey := "gramophone" if _vignette_item_id.find("record") >= 0 else "radio"
-				ToyboxSfx.play_instrument_note(tkey, ctx_j, wp, -3.5)
+			var vinyl_live: bool = (k.concert != null and not String(k.concert.active_indoor_song_id).is_empty())
+			if not vinyl_live:
+				var ctx_j: Node = k.game if (k.game != null and k.game.is_inside_tree()) else k
+				if ctx_j.is_inside_tree():
+					var tkey := "gramophone" if _vignette_item_id.find("record") >= 0 else "radio"
+					ToyboxSfx.play_instrument_note(tkey, ctx_j, wp, -3.5)
 			k.player_actor.show_pixel_bubble("music", "", 2.4)
 		"easel":
 			k.player_actor.play_tool_action("sketch_paint", wp)

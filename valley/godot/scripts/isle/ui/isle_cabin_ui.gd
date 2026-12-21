@@ -132,6 +132,14 @@ static func ticket(k: Node, act: Dictionary) -> Dictionary:
 		data.views = []
 		for pose in [0, 2, 3]:
 			data.views.append(_cached_try_on_tex(k, act.id, pose))
+	elif k.db.item_has_tag(act.id, "music_record"):
+		var sid := String(k.db.get_item(act.id).get("song_id", act.id.trim_prefix("music_")))
+		var sdef: Dictionary = k.db.get_song_def(sid) as Dictionary
+		var genre: String = String(sdef.get("genre", "黑胶唱片"))
+		var bpm: int = int(sdef.get("bpm", 92))
+		var owned: bool = (k.concert != null and bool(k.concert.jukebox_tracks.has(sid)))
+		data.footprint = Layout.get_item_footprint(act.id, k.db)
+		data.dimensions = "%s · %d BPM%s" % [genre, bpm, " · 已收录" if owned else ""]
 	else:
 		var fp := Layout.get_item_footprint(act.id, k.db)
 		data.footprint = fp

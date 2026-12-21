@@ -55,6 +55,7 @@ func _handoff() -> void:
 		check(not submit(hero, "set_light", light.merged({"on": true}, true), "stale_light").ok, "old light handle cannot affect new placement")
 	_check_table(hero)
 	_check_hearth()
+	k.villagers.life.energy = 35.0
 	var sleep_route := submit(hero, "start_activity", {"kind": "sleep", "uid": uid, "action_id": route.action_id}, "bed")
 	_frames(450)
 	check(sleep_route.ok and k.villagers.life.mode == "sleep", "sleep on designated bed", sleep_route)
@@ -80,7 +81,7 @@ func _handoff() -> void:
 
 func _reload_sleep(bed: String, lamp: String) -> void:
 	var hero := login("clover", 3)
-	k.villagers.life.energy = 60
+	k.villagers.life.energy = 10.0
 	var route := submit(hero, "start_activity", {"kind": "sleep", "uid": bed}, "bed_again")
 	await physics_frame
 	await physics_frame
@@ -88,7 +89,7 @@ func _reload_sleep(bed: String, lamp: String) -> void:
 	check(route.ok and k.villagers.life.mode == "sleep", "sleep before reload", route)
 	k.queue_free()
 	await process_frame
-	now += 120
+	now += 20
 	_open()
 	k.player_controller.set_process(false)
 	k.interior_stage.catalog = catalog

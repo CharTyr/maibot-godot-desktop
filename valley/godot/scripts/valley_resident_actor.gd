@@ -2607,10 +2607,20 @@ func _emit_soft_footstep() -> void:
 	_emit_surface_footstep(ctx_d, _footstep_next_right, _voxel_run_ratio, _locomotion_sneaking, false)
 
 
+var _last_sprite_sig: int = 0
+
 func _refresh_sprite_texture() -> void:
 	if sprite_mat == null:
 		return
 	var blink: bool = _is_blinking_now()
+	var is_walking_fast_chk: bool = (state == State.WALKING) or (state == State.DRIVEN and _driven_moving)
+	if voxel_rig != null and voxel_rig.visible and sprite_mi != null and sprite_mi.layers == 0 and not is_walking_fast_chk:
+		var sig: int = (int(state) << 20) ^ (1 << 19 if blink else 0) ^ (int(roundf(seat_facing_deg - cam_yaw_deg)) & 0x3FF) ^ (active_activity_posture.hash() << 4) ^ _standing_facing_mode.hash() ^ (_standing_facing_dir + 2)
+		if sig == _last_sprite_sig and _last_applied_sprite_tex != null:
+			return
+		_last_sprite_sig = sig
+	else:
+		_last_sprite_sig = 0
 	var chosen: Texture2D = tex_front
 	var using_side_profile: bool = false
 	var using_diag_profile: bool = false

@@ -8743,7 +8743,7 @@ func _flush_deferred_autosave_on_transition() -> void:
 func _notification(what: int) -> void:
 	if what in [NOTIFICATION_WM_CLOSE_REQUEST, NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_FOCUS_OUT]:
 		if _is_booted and not _startup_select_mode and session != null and not session.read_only and not session.volatile_mode and not session.is_ephemeral_scene:
-			if what == NOTIFICATION_WM_CLOSE_REQUEST and villagers != null and villagers.manager_only:
+			if what in [NOTIFICATION_WM_CLOSE_REQUEST, NOTIFICATION_APPLICATION_PAUSED] and villagers != null and villagers.manager_only:
 				hero_life.advance(self)
 			if session.dirty_unflushed:
 				session.flush_pending_save(false, "exit_flush")

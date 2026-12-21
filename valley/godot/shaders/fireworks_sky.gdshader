@@ -105,6 +105,7 @@ void fragment() {
 			acc_rgb += mix(col_primary, col_core, head * 0.45) * (head * 1.15 + glow) * tip_tw * env_fade;
 
 			// 4 trailing discrete ember beads curving along the exact ballistic arc
+			const float TAIL_FALLOFF[4] = float[](0.7565933, 0.5279989, 0.3183043, 0.1337481);
 			for (int k = 1; k <= 4; k++) {
 				float fk = float(k);
 				float tk = t - fk * 0.052;
@@ -113,7 +114,7 @@ void fragment() {
 					float dk = length(p - bpos);
 					float rad = mix(0.034, 0.018, fk / 4.0);
 					float bead = 1.0 - smoothstep(rad * 0.40, rad, dk);
-					float falloff = pow(1.0 - fk / 5.0, 1.25);
+					float falloff = TAIL_FALLOFF[k - 1];
 					vec3 tcol = mix(col_primary, col_accent, (fk - 1.0) / 3.5);
 					acc_rgb += tcol * bead * falloff * 0.90 * env_fade * pix_twink;
 				}

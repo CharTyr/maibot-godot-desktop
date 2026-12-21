@@ -301,9 +301,10 @@ func _run() -> void:
 	# P2-04: General Store buy_cabinet enforces today's exact get_m7_garden_cabinet stock (rejects non-stocked flower seed)!
 	var today_stock := kernel.shop.get_m7_garden_cabinet(kernel.session.world_seed, cur_dk, kernel._get_native_flower_species(), kernel.db)
 	var off_seed := ""
+	var perm_cab := kernel.shop.get_cabinet_items()
 	for sp_t in ["rose", "tulip", "cosmos", "lily", "pansy", "hyacinth", "windflower", "mum"]:
 		var cand_s := "seed_%s_red" % sp_t
-		if not today_stock.has(cand_s):
+		if not today_stock.has(cand_s) and not perm_cab.has(cand_s):
 			off_seed = cand_s; break
 	kernel.wallet.add_pocket_bells(5000, false)
 	kernel.pockets.slots[0] = {}

@@ -140,6 +140,9 @@ var _m8_sakura_tinted: bool = false
 var _current_season_id: String = "summer"
 var _m8_fw_shader: Shader = null
 var _last_player_cast_state: String = ""
+var _ember_shared_mesh: BoxMesh = null
+var _ember_mat_hi: StandardMaterial3D = null
+var _ember_mat_lo: StandardMaterial3D = null
 
 
 func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleContentDBScript) -> void:
@@ -3277,11 +3280,10 @@ func _process(delta: float) -> void:
 			_campfire_light.light_energy = 0.72 + sin(_time_acc * 7.2) * 0.10
 	# Rising warm campfire ember sparks & distance-attenuated (<= 12m) crackle foley
 	if not _campfire_nodes.is_empty():
-		var valid_fires: Array[Node3D] = []
-		for fn_c in _campfire_nodes:
-			if fn_c != null and is_instance_valid(fn_c) and fn_c.is_inside_tree():
-				valid_fires.append(fn_c)
-		_campfire_nodes = valid_fires
+		for fi in range(_campfire_nodes.size() - 1, -1, -1):
+			var fn_c: Node3D = _campfire_nodes[fi]
+			if fn_c == null or not is_instance_valid(fn_c) or not fn_c.is_inside_tree():
+				_campfire_nodes.remove_at(fi)
 	if not _campfire_nodes.is_empty() and DisplayServer.get_name() != "headless":
 		var main_lit := (_campfire_flame == null or (is_instance_valid(_campfire_flame) and _campfire_flame.visible))
 		if _fx_root != null:
@@ -3294,8 +3296,7 @@ func _process(delta: float) -> void:
 					if _campfire_embers.size() >= 10:
 						break
 					var h_e := fposmod(sin(_time_acc * 17.3 + float(_campfire_embers.size()) * 5.7) * 43758.5453, 1.0)
-					var col_e := Color("#FFD272", 0.95) if h_e > 0.45 else Color("#FF9448", 0.92)
-					var em := _make_box_mesh(Vector3(0.075, 0.075, 0.075), col_e, true)
+					var em := _make_shared_campfire_ember(h_e > 0.45)
 					em.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 					em.rotation_degrees = Vector3(45.0, 45.0, 0.0)
 					var ang_e := h_e * TAU
@@ -3316,14 +3317,15 @@ func _process(delta: float) -> void:
 				var atten_db := clampf(-8.5 - best_d * 0.80, -17.5, -8.5)
 				ToyboxSfxScript.play("campfire_crackle", self, 0.09, atten_db)
 	if not _campfire_embers.is_empty():
-		var keep_em: Array[Dictionary] = []
-		for em_d in _campfire_embers:
+		for ei in range(_campfire_embers.size() - 1, -1, -1):
+			var em_d: Dictionary = _campfire_embers[ei]
 			var en: Node3D = em_d["node"] as Node3D
 			var et := float(em_d["t"]) + delta
 			var edur := float(em_d["dur"])
 			if et >= edur or en == null or not is_instance_valid(en):
 				if en != null and is_instance_valid(en):
 					en.queue_free()
+				_campfire_embers.remove_at(ei)
 			else:
 				var eu := et / edur
 				var ev: Vector3 = em_d["vel"] as Vector3
@@ -3331,8 +3333,6 @@ func _process(delta: float) -> void:
 				en.position += Vector3(ev.x + sin(_time_acc * 4.8 + ph_e) * 0.22, ev.y, ev.z + cos(_time_acc * 4.2 + ph_e) * 0.18) * delta
 				en.scale = Vector3.ONE * maxf(0.12, (1.0 - eu) * 1.15)
 				em_d["t"] = et
-				keep_em.append(em_d)
-		_campfire_embers = keep_em
 	# Dual-harmonic sea-breeze flutter on raised mailbox unread flag + spring wobble on interaction
 	if _mailbox_flag_pivot != null and is_instance_valid(_mailbox_flag_pivot) and _mailbox_flag_raised:
 		var tw_running := (_mailbox_flag_tween != null and is_instance_valid(_mailbox_flag_tween) and _mailbox_flag_tween.is_running())
@@ -3367,14 +3367,13 @@ func _process(delta: float) -> void:
 		_otter_node.visible = false
 	# M6: Gentle breeze sway on planted cliff-edge Lily of the Valley stems!
 	if not _lily_pivots.is_empty():
-		var keep_l: Array[Dictionary] = []
-		for lp_d in _lily_pivots:
+		for li in range(_lily_pivots.size() - 1, -1, -1):
+			var lp_d: Dictionary = _lily_pivots[li]
 			var raw_l: Variant = lp_d.get("node", null)
 			if raw_l != null and is_instance_valid(raw_l):
-				var lp_n := raw_l as Node3D
-				lp_n.rotation.z = sin(_time_acc * 2.1 + float(lp_d["phase"])) * 0.065
-				keep_l.append(lp_d)
-		_lily_pivots = keep_l
+				(raw_l as Node3D).rotation.z = sin(_time_acc * 2.1 + float(lp_d["phase"])) * 0.065
+			else:
+				_lily_pivots.remove_at(li)
 	# M6: Saturday Concert Stage warm breathing glow, floating pixel 8th-notes & bokeh motes (static-safe in headless!)
 	if _concert_active and _concert_stage_light != null and is_instance_valid(_concert_stage_light):
 		_concert_stage_light.light_energy = 0.62 + (sin(_time_acc * 4.2) * 0.05 if _concert_playing else 0.0)
@@ -3384,14 +3383,15 @@ func _process(delta: float) -> void:
 			_concert_note_acc = 0.0
 			_spawn_concert_music_note(_concert_stage_root.global_position + Vector3(0.0, 1.55, 3.85))
 	if not _concert_notes.is_empty():
-		var keep_n: Array[Dictionary] = []
-		for nd in _concert_notes:
+		for ni in range(_concert_notes.size() - 1, -1, -1):
+			var nd: Dictionary = _concert_notes[ni]
 			var raw_n: Variant = nd.get("node", null)
 			var nt := float(nd["t"]) + delta
 			var ndur := float(nd["dur"])
 			if nt >= ndur or raw_n == null or not is_instance_valid(raw_n):
 				if raw_n != null and is_instance_valid(raw_n):
 					(raw_n as Node3D).queue_free()
+				_concert_notes.remove_at(ni)
 			else:
 				var nn := raw_n as Node3D
 				var u := nt / ndur
@@ -3400,43 +3400,41 @@ func _process(delta: float) -> void:
 				var sc_n := lerpf(0.86, 1.0, minf(1.0, nt / 0.22))
 				nn.scale = Vector3.ONE * sc_n
 				nd["t"] = nt
-				keep_n.append(nd)
-		_concert_notes = keep_n
 	if not _concert_bokeh.is_empty() and DisplayServer.get_name() != "headless":
-		var keep_b: Array[Dictionary] = []
-		for bd_m in _concert_bokeh:
+		for bi in range(_concert_bokeh.size() - 1, -1, -1):
+			var bd_m: Dictionary = _concert_bokeh[bi]
 			var raw_b: Variant = bd_m.get("node", null)
 			if raw_b != null and is_instance_valid(raw_b):
 				var bn := raw_b as Node3D
 				var bp: Vector3 = bd_m["base"] as Vector3
 				var ph_b := float(bd_m["phase"])
 				bn.position = bp + Vector3(sin(_time_acc * 0.7 + ph_b) * 0.14, sin(_time_acc * 1.1 + ph_b * 1.3) * 0.12, 0.0)
-				keep_b.append(bd_m)
-		_concert_bokeh = keep_b
+			else:
+				_concert_bokeh.remove_at(bi)
 	if not _meteor_streaks.is_empty():
-		var keep_m: Array[Dictionary] = []
-		for ms in _meteor_streaks:
+		for mi_i in range(_meteor_streaks.size() - 1, -1, -1):
+			var ms: Dictionary = _meteor_streaks[mi_i]
 			var mn: Node3D = ms["node"] as Node3D
 			var mt := float(ms["t"]) + delta
 			var mdur := float(ms["dur"])
 			if mt >= mdur or mn == null or not is_instance_valid(mn):
 				if mn != null and is_instance_valid(mn):
 					mn.queue_free()
+				_meteor_streaks.remove_at(mi_i)
 			else:
 				var u := mt / mdur
 				mn.position = (ms["start"] as Vector3).lerp(ms["end"] as Vector3, u)
 				ms["t"] = mt
-				keep_m.append(ms)
-		_meteor_streaks = keep_m
 	if not _wish_stars.is_empty():
-		var keep_w: Array[Dictionary] = []
-		for ws in _wish_stars:
+		for wi in range(_wish_stars.size() - 1, -1, -1):
+			var ws: Dictionary = _wish_stars[wi]
 			var wn: Node3D = ws["node"] as Node3D
 			var wt := float(ws["t"]) + delta
 			var wdur := float(ws["dur"])
 			if wt >= wdur or wn == null or not is_instance_valid(wn):
 				if wn != null and is_instance_valid(wn):
 					wn.queue_free()
+				_wish_stars.remove_at(wi)
 			else:
 				var u := wt / wdur
 				var ang := float(ws["angle"]) + u * 3.4
@@ -3445,8 +3443,6 @@ func _process(delta: float) -> void:
 				wn.position = ctr + Vector3(cos(ang) * rad, u * 0.84, sin(ang) * rad)
 				wn.scale = Vector3.ONE * (1.0 - u * 0.75)
 				ws["t"] = wt
-				keep_w.append(ws)
-		_wish_stars = keep_w
 	if not _prop_nodes.is_empty():
 		var p_idx := 0
 		for pid_k in _prop_nodes.keys():
@@ -3630,12 +3626,16 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 
 	if kind == "player_tent" or kind == "villager_tent":
 		var tvar := "coral_stripe" if (kind == "villager_tent" and String(p.get("npc_id", "")) == "starter_uchi") else "default"
-		_build_tent_pavilion(root, WORLD_TENT_SCALE, tvar, true)
-		var tpots := _add_catalog_piece(root, "prop_flowerpots", Vector3(2.38, 0.0, 3.58), -18.0, Vector3.ONE * 0.92)
+		var tent_piv := Node3D.new()
+		tent_piv.name = "TentPavilionPivot"
+		tent_piv.position = Vector3(0.0, 0.0, -0.34)
+		root.add_child(tent_piv)
+		_build_tent_pavilion(tent_piv, WORLD_TENT_SCALE, tvar, true)
+		var tpots := _add_catalog_piece(root, "prop_flowerpots", Vector3(2.26, 0.0, 2.46), -18.0, Vector3.ONE * 0.92)
 		if tpots != null:
 			_attach_model_solid_collider(root, tpots, "TentPotsSolid", 0.05, 1.15)
 		if kind == "player_tent":
-			_mount_mailbox_with_flag(root, Vector3(-2.30, 0.0, 3.24), 14.0)
+			_mount_mailbox_with_flag(root, Vector3(-2.30, 0.0, 2.52), 14.0)
 		return root
 
 	if kind == "villager_house":
@@ -5076,6 +5076,28 @@ func _make_palette_cyl(radius_top: float, radius_bot: float, height: float, ramp
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.material_override = _mat_palette
+	return mi
+
+
+func _make_shared_campfire_ember(is_gold: bool) -> MeshInstance3D:
+	if _ember_shared_mesh == null:
+		_ember_shared_mesh = BoxMesh.new()
+		_ember_shared_mesh.size = Vector3(0.075, 0.075, 0.075)
+	if _ember_mat_hi == null:
+		_ember_mat_hi = StandardMaterial3D.new()
+		_ember_mat_hi.albedo_color = Color("#FFD272", 0.95)
+		_ember_mat_hi.roughness = 0.92
+		_ember_mat_hi.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_ember_mat_hi.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	if _ember_mat_lo == null:
+		_ember_mat_lo = StandardMaterial3D.new()
+		_ember_mat_lo.albedo_color = Color("#FF9448", 0.92)
+		_ember_mat_lo.roughness = 0.92
+		_ember_mat_lo.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_ember_mat_lo.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var mi := MeshInstance3D.new()
+	mi.mesh = _ember_shared_mesh
+	mi.material_override = _ember_mat_hi if is_gold else _ember_mat_lo
 	return mi
 
 

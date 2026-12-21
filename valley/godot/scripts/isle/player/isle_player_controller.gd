@@ -110,9 +110,34 @@ var _hover_last_cam_yaw: float = -999.0
 var _hover_last_cam_step: int = -1
 var _touch_points: Dictionary = {}
 var _touch_pan_active: bool = false
+var _touch_multi_gesture: bool = false
 var _touch_down_pos: Vector2 = Vector2.ZERO
 var _touch_pinch_dist: float = 0.0
 var _suppress_touch_click_until_ms: int = 0
+
+
+func _has_text_input_focus() -> bool:
+	var vp := get_viewport()
+	if vp != null:
+		var fc := vp.gui_get_focus_owner()
+		if fc is LineEdit or fc is TextEdit:
+			return true
+	if game != null:
+		var ik: Variant = game.get("isle_kernel")
+		var uir: Variant = ik.get("ui_root") if ik != null else null
+		if uir != null and uir.has_method("get_ui_viewport"):
+			var uvp: Viewport = uir.call("get_ui_viewport") as Viewport
+			if uvp != null:
+				var ufc := uvp.gui_get_focus_owner()
+				if ufc is LineEdit or ufc is TextEdit:
+					return true
+	return false
+
+
+func _mark_input_handled() -> void:
+	var vp := get_viewport()
+	if vp != null:
+		vp.set_input_as_handled()
 
 # Subtle 3D ground destination ring showing where Clover is walking
 var _dest_ring_node: MeshInstance3D = null
@@ -558,6 +583,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		cancel_rod_charge(true)
 		_touch_points.clear()
 		_touch_pan_active = false
+		_touch_multi_gesture = false
 		return
 
 	if event is InputEventScreenTouch:
@@ -567,7 +593,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _touch_points.size() == 1:
 				_touch_down_pos = st.position
 				_touch_pan_active = false
+				_touch_multi_gesture = false
 			elif _touch_points.size() >= 2:
+				_touch_multi_gesture = true
+				cancel_rod_charge(true)
 				var vals := _touch_points.values()
 				_touch_pinch_dist = (vals[0] as Vector2).distance_to(vals[1] as Vector2)
 				_suppress_touch_click_until_ms = Time.get_ticks_msec() + 260
@@ -575,19 +604,28 @@ func _unhandled_input(event: InputEvent) -> void:
 					camera_rig.end_mouse_pan()
 				_touch_pan_active = false
 		else:
+			var was_tap := (_touch_points.size() == 1 and not _touch_pan_active and not _touch_multi_gesture and st.position.distance_to(_touch_down_pos) < 10.0 and Time.get_ticks_msec() >= _suppress_touch_click_until_ms)
 			_touch_points.erase(st.index)
 			if _touch_pan_active:
 				_suppress_touch_click_until_ms = Time.get_ticks_msec() + 220
 				if camera_rig != null and camera_rig.is_mouse_panning:
 					camera_rig.end_mouse_pan()
 				_touch_pan_active = false
+			elif was_tap and not camera_framing_only:
+				var thit := raycast_indoor_floor_from_screen(st.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(st.position)
+				if bool(thit.get("ok", false)):
+					world_left_clicked.emit(st.position, thit)
 			if _touch_points.size() < 2:
 				_touch_pinch_dist = 0.0
+			if _touch_points.is_empty():
+				_touch_multi_gesture = false
 		return
 	elif event is InputEventScreenDrag:
 		var sd := event as InputEventScreenDrag
 		_touch_points[sd.index] = sd.position
 		if _touch_points.size() >= 2 and camera_rig != null:
+			_touch_multi_gesture = true
+			cancel_rod_charge(true)
 			var vals := _touch_points.values()
 			var cur_d := (vals[0] as Vector2).distance_to(vals[1] as Vector2)
 			if _touch_pinch_dist > 1.0 and absf(cur_d - _touch_pinch_dist) >= 28.0:
@@ -595,9 +633,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				_touch_pinch_dist = cur_d
 			_suppress_touch_click_until_ms = Time.get_ticks_msec() + 260
 			return
-		if _touch_points.size() == 1 and camera_rig != null:
+		if _touch_points.size() == 1 and camera_rig != null and not _touch_multi_gesture:
 			if not _touch_pan_active and sd.position.distance_to(_touch_down_pos) >= 10.0:
 				_touch_pan_active = true
+				cancel_rod_charge(true)
 				camera_rig.begin_mouse_pan()
 			if _touch_pan_active:
 				camera_rig.update_mouse_pan(sd.relative)
@@ -605,9 +644,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 
 	if event is InputEventKey:
+		if _has_text_input_focus():
+			return
 		var ke := event as InputEventKey
 		if ke.keycode == KEY_ESCAPE and ke.pressed and not ke.echo and (_rod_charge_active or _lmb_hold_pending):
 			cancel_rod_charge(true)
+			_mark_input_handled()
 			return
 		if not camera_framing_only and ke.keycode == KEY_SPACE:
 			if ke.pressed and not ke.echo:
@@ -619,28 +661,36 @@ func _unhandled_input(event: InputEvent) -> void:
 					rod_charge_started.emit(Vector2.ZERO, {"ok": true, "pos": aim_w, "cell": IsleTileMapScript.world_to_cell(aim_w.x, aim_w.z), "keyboard": true})
 				elif not _rod_charge_active:
 					interact_requested.emit(get_facing_tile(), motor.facing_xz)
+				_mark_input_handled()
 			elif not ke.pressed and _rod_key_charging:
 				_rod_charge_active = false
 				_rod_key_charging = false
 				var aim_r := actor.current_anchor_pos + Vector3(motor.facing_xz.x * 4.0, 0.0, motor.facing_xz.y * 4.0)
 				rod_charge_released.emit(Vector2.ZERO, {"ok": true, "pos": aim_r, "cell": IsleTileMapScript.world_to_cell(aim_r.x, aim_r.z), "keyboard": true})
+				_mark_input_handled()
 			return
 		if ke.pressed and not ke.echo:
 			if not camera_framing_only and (ke.keycode == KEY_ENTER or ke.keycode == KEY_F):
 				interact_requested.emit(get_facing_tile(), motor.facing_xz)
+				_mark_input_handled()
 			elif camera_rig != null:
 				match ke.keycode:
 					KEY_Q:
 						camera_rig.step_peek_yaw(-1, true)
+						_mark_input_handled()
 					KEY_E:
 						camera_rig.step_peek_yaw(1, true)
+						_mark_input_handled()
 					KEY_COMMA:
 						camera_rig.step_peek_yaw(-1, false)
+						_mark_input_handled()
 					KEY_PERIOD:
 						camera_rig.step_peek_yaw(1, false)
+						_mark_input_handled()
 					KEY_HOME:
 						camera_rig.step_peek_yaw(0)
 						camera_rig.recenter_on_player(false)
+						_mark_input_handled()
 	elif event is InputEventMagnifyGesture:
 		if camera_rig != null:
 			camera_rig.apply_magnify_gesture((event as InputEventMagnifyGesture).factor)
@@ -692,8 +742,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					if bool(rhit.get("ok", false)):
 						world_right_clicked.emit(mb.position, rhit)
 		elif not camera_framing_only and mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.device == InputEvent.DEVICE_ID_EMULATION and not _touch_points.is_empty():
+				return
 			if mb.pressed:
-				if _touch_pan_active or Time.get_ticks_msec() < _suppress_touch_click_until_ms:
+				if _touch_pan_active or not _touch_points.is_empty() or Time.get_ticks_msec() < _suppress_touch_click_until_ms:
 					return
 				var lhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mb.position)
 				if not bool(lhit.get("ok", false)):
@@ -890,7 +942,7 @@ func _process(delta: float) -> void:
 				rod_charge_updated.emit(m_now, h_now, delta)
 
 	# 1. RimWorld Free-Camera Panning via WASD / Arrow keys (NEVER moves Clover!)
-	if (not input_blocked or camera_framing_only) and camera_rig != null:
+	if (not input_blocked or camera_framing_only) and camera_rig != null and not _has_text_input_focus():
 		var cam_pan := Vector2.ZERO
 		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): cam_pan.x -= 1.0
 		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): cam_pan.x += 1.0

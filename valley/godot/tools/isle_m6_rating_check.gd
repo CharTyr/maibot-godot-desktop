@@ -313,18 +313,25 @@ func _run() -> void:
 	# Weed boundary: 100 (+30), 101 (+29), 130 (0)
 	var base_scn := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)["scenery_pts"])
 	var extra_weeds: Array[String] = []
-	for wi_i in range(130):
-		var wx := 10 + (wi_i % 65)
-		var wz := 80 + (wi_i / 65)
-		var wid_x := "m6_xw_%d" % wi_i
-		kernel.tile_map.add_placement({"id": wid_x, "kind": "weed", "item_id": "weed_clump", "cx": wx, "cz": wz, "w": 1, "h": 1, "blocking": false})
-		extra_weeds.append(wid_x)
-		if wi_i == 99:
-			var s100 := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)["scenery_pts"])
-			_assert(s100 == base_scn, "Weed boundary: 100 weeds retains full +30 weed scenery bonus")
-		elif wi_i == 100:
-			var s101 := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)["scenery_pts"])
-			_assert(s101 == base_scn - 1, "Weed boundary: 101 weeds drops scenery by exactly 1 pt (+29)")
+	var pre_weeds := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)["weed_count"])
+	for wz in range(12, 86):
+		if pre_weeds + extra_weeds.size() >= 130:
+			break
+		for wx in range(12, 96):
+			if pre_weeds + extra_weeds.size() >= 130:
+				break
+			if not kernel.tile_map.get_any_placement_at(wx, wz).is_empty():
+				continue
+			var wid_x := "m6_xw_%d" % extra_weeds.size()
+			if kernel.tile_map.add_placement({"id": wid_x, "kind": "weed", "item_id": "weed_clump", "cx": wx, "cz": wz, "w": 1, "h": 1, "blocking": false}):
+				extra_weeds.append(wid_x)
+				var total_w := pre_weeds + extra_weeds.size()
+				if total_w == 100:
+					var s100 := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)["scenery_pts"])
+					_assert(s100 == base_scn, "Weed boundary: 100 weeds retains full +30 weed scenery bonus")
+				elif total_w == 101:
+					var s101 := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)["scenery_pts"])
+					_assert(s101 == base_scn - 1, "Weed boundary: 101 weeds drops scenery by exactly 1 pt (+29)")
 	var s130 := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)["scenery_pts"])
 	_assert(s130 == base_scn - 30, "Weed boundary: 130 weeds reduces weed scenery bonus to 0 (base - 30)")
 	for wrm in extra_weeds:

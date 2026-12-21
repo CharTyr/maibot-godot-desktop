@@ -419,8 +419,8 @@ func _run() -> void:
 	for sz in [Vector2(1320.0, 828.0), Vector2(540.0, 360.0)]:
 		hmod.size = sz
 		hmod.open_modal("storage")
-		_assert(hmod._tab_rects.size() == 3, "HomeModal renders all 3 tabs")
-		_assert(not hmod._filter_rects.is_empty() and hmod._filter_rects[0].position.x > hmod._tab_rects[2].end.x, "HomeModal storage filters clear Tab 3 at %dx%d" % [int(sz.x), int(sz.y)])
+		_assert(hmod._tab_rects.size() == IsleHomeModalScript.TABS.size(), "HomeModal renders all active tabs")
+		_assert(not hmod._filter_rects.is_empty() and hmod._filter_rects[0].position.x > hmod._tab_rects[hmod._tab_rects.size() - 1].end.x, "HomeModal storage filters clear last tab at %dx%d" % [int(sz.x), int(sz.y)])
 		hmod.open_modal("hha")
 		var hpr := hmod.get_panel_rect()
 		_assert(hpr.position.x >= 0.0 and hpr.position.y >= 0.0 and hpr.end.x <= sz.x and hpr.end.y <= sz.y, "HomeModal(hha) fits inside %dx%d" % [int(sz.x), int(sz.y)])

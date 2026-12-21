@@ -25,7 +25,10 @@ var suppressed_for_capture: bool = false
 
 var _anim_states: Dictionary = {} # char_id -> {pop: float, shift: Vector2, has_shift: bool, sig: String}
 var _bound_actor_ids: Dictionary = {}
+var _scratch_live_cids: Dictionary = {}
+var _scratch_live_iids: Dictionary = {}
 var _had_active_last_frame: bool = false
+var _last_settled_sig: int = 0
 var _last_delta: float = 0.016
 
 var last_placed_rects: Array[Rect2] = []
@@ -256,42 +259,63 @@ func _process(delta: float) -> void:
 		return
 	var actors := _collect_live_actors()
 	var has_active := false
-	var needs_redraw := false
-	var live_cids: Dictionary = {}
-	var live_iids: Dictionary = {}
+	var animating := false
+	var frame_sig: int = int(size.x) * 73856093 ^ int(size.y) * 19349663 ^ (1 if suppressed_for_capture else 0)
+	var game_c: Node = kernel.get("game") as Node
+	if game_c != null:
+		var cam: Camera3D = game_c.get("pixel_cam") as Camera3D
+		if cam != null:
+			var cp := cam.global_position
+			var cr := cam.global_rotation
+			frame_sig ^= (int(roundf(cp.x * 32.0)) * 83492791) ^ (int(roundf(cp.y * 32.0)) * 2654435761) ^ (int(roundf(cp.z * 32.0)) * 40503) ^ int(roundf(cam.size * 64.0)) ^ (int(roundf(cr.y * 200.0)) * 97)
+	_scratch_live_cids.clear()
+	_scratch_live_iids.clear()
 	for act in actors:
-		live_cids[act.char_id] = true
+		_scratch_live_cids[act.char_id] = true
 		if not act.hud_bubble_delegate:
 			act.set_hud_bubble_delegate(true)
 		var iid := act.get_instance_id()
-		live_iids[iid] = true
+		_scratch_live_iids[iid] = true
 		if not _bound_actor_ids.has(iid):
 			_bound_actor_ids[iid] = true
 			if not act.bubble_changed.is_connected(_on_actor_bubble_changed):
 				act.bubble_changed.connect(_on_actor_bubble_changed)
+		var ap := act.global_position
+		frame_sig ^= (int(roundf(ap.x * 32.0)) * 131) ^ (int(roundf(ap.y * 32.0)) * 257) ^ (int(roundf(ap.z * 32.0)) * 521)
 		if not act.active_bubble_info.is_empty() and act.bubble_mi != null and act.bubble_mi.visible:
 			has_active = true
 			var cid := act.char_id
 			var full_t := String(act.active_bubble_info.get("full_text", act.active_bubble_info.get("text", "")))
 			var sig := String(act.active_bubble_info.get("emote", "")) + "|" + full_t
+			frame_sig ^= sig.hash()
 			var st: Dictionary = _anim_states.get(cid, {"pop": 0.01, "shift": Vector2.ZERO, "has_shift": false, "sig": sig})
 			if String(st.get("sig", "")) != sig:
 				st["pop"] = 0.01
 				st["has_shift"] = false
 				st["sig"] = sig
+				animating = true
 			var cur_p := float(st.get("pop", 1.0))
 			if cur_p < 1.0:
 				cur_p = minf(1.0, cur_p + delta / 0.14)
 				st["pop"] = cur_p
+				animating = true
 			_anim_states[cid] = st
-			needs_redraw = true
-	if _bound_actor_ids.size() > live_iids.size():
-		_bound_actor_ids = live_iids
-	if _anim_states.size() > live_cids.size():
+	if _bound_actor_ids.size() > _scratch_live_iids.size():
+		for k_iid in _bound_actor_ids.keys():
+			if not _scratch_live_iids.has(k_iid):
+				_bound_actor_ids.erase(k_iid)
+	if _anim_states.size() > _scratch_live_cids.size():
 		for k_cid in _anim_states.keys():
-			if not live_cids.has(k_cid):
+			if not _scratch_live_cids.has(k_cid):
 				_anim_states.erase(k_cid)
-	if has_active or needs_redraw or _had_active_last_frame:
+	if has_active:
+		var obs_n := _collect_open_ui_obstacles(size).size()
+		frame_sig ^= obs_n * 65537
+		if animating or not _had_active_last_frame or frame_sig != _last_settled_sig:
+			_last_settled_sig = frame_sig
+			queue_redraw()
+	elif _had_active_last_frame:
+		_last_settled_sig = 0
 		queue_redraw()
 	_had_active_last_frame = has_active
 

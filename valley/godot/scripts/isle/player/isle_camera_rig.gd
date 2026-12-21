@@ -92,7 +92,7 @@ func setup(p_game: Node, p_actor: ValleyResidentActor, p_world_props: Node = nul
 	_desired_zoom_ref = DEFAULT_OUTDOOR_ZOOM_REF
 	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
 	_sync_zoom_scale_from_step()
-	if target_actor != null:
+	if target_actor != null and is_instance_valid(target_actor):
 		snap_immediate(target_actor.current_anchor_pos)
 
 
@@ -160,12 +160,12 @@ func set_move_direction_xz(_dir_xz: Vector2) -> void:
 
 func set_follow_actor(enabled: bool) -> void:
 	follow_actor = enabled
-	if enabled and target_actor != null:
+	if enabled and target_actor != null and is_instance_valid(target_actor):
 		desired_target_pos = _target_for_actor()
 
 
 func recenter_on_player(toggle_follow: bool = false) -> void:
-	if target_actor == null:
+	if target_actor == null or not is_instance_valid(target_actor):
 		return
 	if toggle_follow:
 		follow_actor = not follow_actor
@@ -418,7 +418,7 @@ func snap_immediate(anchor_pos: Vector3) -> void:
 
 
 func _target_for_actor() -> Vector3:
-	if target_actor == null:
+	if target_actor == null or not is_instance_valid(target_actor):
 		return desired_target_pos
 	if indoor_mode:
 		var anchor := Vector3(target_actor.current_anchor_pos.x, indoor_target_y, target_actor.current_anchor_pos.z + 0.15)
@@ -562,6 +562,6 @@ func _push_to_game(_immediate: bool, _delta: float = 0.016) -> void:
 
 	if game.has_method("_snap_camera_to_texel_grid"):
 		game.call("_snap_camera_to_texel_grid")
-	if target_actor != null and game.has_method("_world_to_screen"):
+	if target_actor != null and is_instance_valid(target_actor) and game.has_method("_world_to_screen"):
 		var sp: Vector2 = game.call("_world_to_screen", target_actor.current_anchor_pos)
 		last_screen_drift_px = absf(sp.x - roundf(sp.x)) + absf(sp.y - roundf(sp.y))

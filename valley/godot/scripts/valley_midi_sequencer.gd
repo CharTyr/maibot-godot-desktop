@@ -737,6 +737,7 @@ func start_loaded_song(song: Dictionary, mode: String = "chamber_original", soft
 	loaded_song = song
 	set_arrangement_mode(mode)
 	_init_channel_state()
+	_prewarm_loaded_song_swar()
 	playhead_sec = 0.0
 	_event_cursor = 0
 	_last_step16 = -1
@@ -748,6 +749,28 @@ func start_loaded_song(song: Dictionary, mode: String = "chamber_original", soft
 func set_arrangement_mode(mode: String) -> void:
 	if ARRANGEMENT_MODES.has(mode):
 		arrangement_mode = mode
+
+
+func _prewarm_loaded_song_swar() -> void:
+	var events: Array = loaded_song.get("events", []) as Array
+	if events.is_empty():
+		return
+	var prog_sim: Array[int] = []
+	prog_sim.resize(16)
+	prog_sim.fill(0)
+	for ev_v in events:
+		var ev := ev_v as Dictionary
+		var kind := String(ev.get("kind", ""))
+		var ch := clampi(int(ev.get("ch", 0)), 0, 15)
+		if kind == "program":
+			prog_sim[ch] = int(ev.get("val", 0))
+		elif kind == "note_on":
+			var pitch := clampi(int(ev.get("pitch", 60)), 21, 108)
+			var patch := resolve_patch_for_channel(ch, prog_sim[ch], pitch, arrangement_mode)
+			var zm := _nearest_zone_midi(pitch)
+			var key := "%s:%d" % [patch, zm]
+			if not _swar_cache.has(key):
+				_swar_cache[key] = _bake_swar_zone(patch, zm)
 
 
 func stop_playback() -> void:
@@ -802,6 +825,10 @@ func _process(delta: float) -> void:
 		var title_s := String(loaded_song.get("title", ""))
 		if loop_enabled:
 			_init_channel_state()
+			for v_loop in _voices:
+				if bool(v_loop["active"]):
+					v_loop["held_by_pedal"] = false
+					v_loop["releasing"] = true
 			playhead_sec = 0.0
 			_event_cursor = 0
 			_last_step16 = -1

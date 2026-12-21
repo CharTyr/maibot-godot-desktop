@@ -51,7 +51,7 @@ def _wait_ready_json(ready_file: Path, timeout_s: float = 25.0) -> dict:
 
 
 def main() -> int:
-    godot_bin = os.environ.get("GODOT_BIN", "/Applications/Godot.app/Contents/MacOS/Godot")
+    godot_bin = os.environ.get("GODOT_BIN") or shutil.which("godot") or "/Applications/Godot.app/Contents/MacOS/Godot"
     tmp_dir = Path(tempfile.mkdtemp(prefix="maivalley_m4_sdk_"))
     save_dir = tmp_dir / "saves"
     save_dir.mkdir(parents=True, exist_ok=True)

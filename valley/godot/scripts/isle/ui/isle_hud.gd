@@ -108,6 +108,9 @@ var _host_window_size: Vector2 = Vector2(1320.0, 828.0)
 var _ui_pixel_scale: int = 1
 var _last_layout_size: Vector2 = Vector2.ZERO
 var _last_draw_sig: int = -1
+var _last_applied_chrome_alpha: float = -1.0
+var _miles_led_check_acc: float = 1.0
+var _cached_miles_led: bool = false
 var _top_left_next_x: float = 16.0
 
 
@@ -475,6 +478,7 @@ func set_nearby_entries(entries: Array[Dictionary]) -> void:
 	_nearby_sig = next_sig
 	_nearby_entries = filtered
 	context_prompt_label = next_primary
+	_last_applied_chrome_alpha = -1.0
 	_layout_controls()
 
 
@@ -802,7 +806,8 @@ func _process(delta: float) -> void:
 			_catch_card.clear()
 	else:
 		_catch_vis_t = move_toward(_catch_vis_t, 0.0, delta / 0.14)
-	var mp := get_viewport().get_mouse_position()
+	var vp_hud := get_viewport()
+	var mp := vp_hud.get_mouse_position() if vp_hud != null else _last_mouse_pos
 	if (not _mouse_outside_window and mp.distance_to(_last_mouse_pos) > 8.0) or modal_blocking or dialogue_open or player_moving:
 		_idle_sec = 0.0
 		_last_mouse_pos = mp
@@ -813,25 +818,31 @@ func _process(delta: float) -> void:
 	if _is_tiny_window and _is_compact and _idle_sec >= quiet_threshold and not modal_blocking and not dialogue_open:
 		target_a = 0.0
 	_chrome_alpha = move_toward(_chrome_alpha, target_a, delta * (4.0 if target_a > _chrome_alpha else 2.4))
-	_phone_btn.led_active = (nook_miles != null and nook_miles.count_claimable_total() > 0)
-	_phone_btn.modulate.a = _chrome_alpha
-	_pockets_btn.modulate.a = _chrome_alpha
-	_tools_btn.modulate.a = _chrome_alpha
-	for nb in _nearby_btns:
-		if nb != null:
-			nb.modulate.a = _chrome_alpha
-	_decor_btn.modulate.a = _chrome_alpha
-	_storage_btn.modulate.a = _chrome_alpha
-	if _room_light_btn != null:
-		_room_light_btn.modulate.a = _chrome_alpha
-	_exit_in_btn.modulate.a = _chrome_alpha
-	_recenter_btn.modulate.a = _chrome_alpha
-	if _settings_btn != null:
-		_settings_btn.modulate.a = _chrome_alpha
-	if _saves_btn != null:
-		_saves_btn.modulate.a = _chrome_alpha
-	if book_btn != null:
-		book_btn.modulate.a = _chrome_alpha
+	_miles_led_check_acc += delta
+	if _miles_led_check_acc >= 0.25:
+		_miles_led_check_acc = 0.0
+		_cached_miles_led = (nook_miles != null and nook_miles.count_claimable_total() > 0)
+	_phone_btn.led_active = _cached_miles_led
+	if not is_equal_approx(_chrome_alpha, _last_applied_chrome_alpha):
+		_last_applied_chrome_alpha = _chrome_alpha
+		_phone_btn.modulate.a = _chrome_alpha
+		_pockets_btn.modulate.a = _chrome_alpha
+		_tools_btn.modulate.a = _chrome_alpha
+		for nb in _nearby_btns:
+			if nb != null:
+				nb.modulate.a = _chrome_alpha
+		_decor_btn.modulate.a = _chrome_alpha
+		_storage_btn.modulate.a = _chrome_alpha
+		if _room_light_btn != null:
+			_room_light_btn.modulate.a = _chrome_alpha
+		_exit_in_btn.modulate.a = _chrome_alpha
+		_recenter_btn.modulate.a = _chrome_alpha
+		if _settings_btn != null:
+			_settings_btn.modulate.a = _chrome_alpha
+		if _saves_btn != null:
+			_saves_btn.modulate.a = _chrome_alpha
+		if book_btn != null:
+			book_btn.modulate.a = _chrome_alpha
 	var want_nearby_vis := (not _nearby_entries.is_empty()) and (not modal_blocking) and (not dialogue_open)
 	var cur_mm_drawn := _should_draw_minimap() and _minimap_rect.has_area()
 	var nearby_vis_changed := (_ctx_btn.visible != want_nearby_vis) or (cur_mm_drawn != _last_minimap_drawn)
@@ -886,7 +897,9 @@ func _input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_LEFT and _minimap_rect.size.x > 10.0 and _minimap_rect.has_point(mb.position):
 			if _should_draw_minimap():
 				map_pressed.emit()
-				get_viewport().set_input_as_handled()
+				var vp_in := get_viewport()
+				if vp_in != null:
+					vp_in.set_input_as_handled()
 
 
 func _should_draw_minimap() -> bool:

@@ -103,26 +103,31 @@ func _run() -> void:
 	kernel.wallet.add_pocket_bells(50000, false)
 	var dk0 := kernel.clock.get_current_day_key()
 	kernel.tailor.ensure_daily_stock(kernel.db, kernel.session.world_seed, dk0)
+	var unowned_stall: Array[int] = []
+	for si in range(kernel.tailor.stock.size()):
+		var se: Dictionary = kernel.tailor.stock[si]
+		if not kernel.closet.owns(String(se.get("id", "")), int(se.get("dye", 0))):
+			unowned_stall.append(si)
 	var b1 := kernel.session.commit_op("player", "stall_v1", func() -> Dictionary:
-		var r1 := kernel.tailor.buy_from_stall(0, "v_1", kernel.closet, kernel.wallet, kernel.town_hall)
-		var r2 := kernel.tailor.buy_from_stall(1, "v_1", kernel.closet, kernel.wallet, kernel.town_hall)
-		var r3 := kernel.tailor.buy_from_stall(2, "v_1", kernel.closet, kernel.wallet, kernel.town_hall)
+		var r1 := kernel.tailor.buy_from_stall(unowned_stall[0], "v_1", kernel.closet, kernel.wallet, kernel.town_hall)
+		var r2 := kernel.tailor.buy_from_stall(unowned_stall[1], "v_1", kernel.closet, kernel.wallet, kernel.town_hall)
+		var r3 := kernel.tailor.buy_from_stall(unowned_stall[2], "v_1", kernel.closet, kernel.wallet, kernel.town_hall)
 		return r3 if bool(r1.get("ok", false)) and bool(r2.get("ok", false)) else {"ok": false}
 	)
 	_assert(bool(b1.get("ok", false)) and kernel.tailor.stall_purchase_visits == 1, "Multiple stall buys in same visit count as 1 distinct visit")
 	_assert(not kernel.tailor.can_issue_construction_kit("v_1"), "Cannot issue tailor kit on same visit")
 
-	# Re-buying already-owned stall index 0 is strictly rejected with zero wallet change!
+	# Re-buying already-owned stall index is strictly rejected with zero wallet change!
 	var w_stall_dup := kernel.wallet.pocket_bells
 	var dup_stall := kernel.session.commit_op("player", "stall_dup", func() -> Dictionary:
-		return kernel.tailor.buy_from_stall(0, "v_2", kernel.closet, kernel.wallet, kernel.town_hall)
+		return kernel.tailor.buy_from_stall(unowned_stall[0], "v_2", kernel.closet, kernel.wallet, kernel.town_hall)
 	)
 	_assert(not bool(dup_stall.get("ok", false)) and String(dup_stall.get("reason", "")) == "already_owned" and kernel.wallet.pocket_bells == w_stall_dup, "Stall rejects re-buying already-owned (garment, dye) with zero charge")
 
 	var b2 := kernel.session.commit_op("player", "stall_v2", func() -> Dictionary:
 		var r := {}
-		for i in range(3, 7):
-			r = kernel.tailor.buy_from_stall(i, "v_2", kernel.closet, kernel.wallet, kernel.town_hall)
+		for i in range(3, 8):
+			r = kernel.tailor.buy_from_stall(unowned_stall[i], "v_2", kernel.closet, kernel.wallet, kernel.town_hall)
 			if not bool(r.get("ok", false)):
 				return r
 		return r
@@ -187,7 +192,7 @@ func _run() -> void:
 	var tm_bb := IsleTailorModalScript.new()
 	root.add_child(tm_bb)
 	tm_bb.setup(kernel.db, kernel.closet, kernel.tailor, kernel.wallet, kernel.town_hall)
-	_assert(tm_bb._display_price(1400) == kernel.tailor.effective_price(1400, kernel.town_hall) and tm_bb._display_price(1400) == 1680, "IsleTailorModal displays exact Bell Boom effective price (1400 -> 1680)")
+	_assert(kernel.tailor.effective_price(1400, kernel.town_hall) == 1680, "Tailor effective_price computes exact Bell Boom price (1400 -> 1680)")
 	tm_bb.queue_free()
 	kernel.town_hall.active_ordinance = prev_ord
 

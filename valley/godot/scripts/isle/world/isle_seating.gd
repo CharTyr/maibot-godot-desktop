@@ -113,6 +113,9 @@ static func resolve(db, catalog: ValleyCatalog, iid: String, uid: String, origin
 			"furn_driftwood_bench":
 				offset = Vector3(0.0, 0.48, 0.04) * fb_sc
 				front = 0.36 * fb_sc
+			"furn_hay_bed":
+				offset = Vector3(0.0, 0.46, 0.31) * fb_sc
+				front = 0.89 * fb_sc
 	var anchor := origin + offset.rotated(Vector3.UP, deg_to_rad(rot))
 	var depth := front - offset.z
 	var front_dir := Vector3(0.0, 0.0, 1.0).rotated(Vector3.UP, deg_to_rad(facing))

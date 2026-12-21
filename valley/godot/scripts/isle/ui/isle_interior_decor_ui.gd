@@ -64,6 +64,7 @@ var _has_rot_pivot: bool = false
 var _cand_check: Dictionary = {"ok": false, "reason": "", "label": ""}
 var _shake_t: float = 0.0
 var _undo_stack: Array[Dictionary] = []
+var _last_decor_draw_sig: int = 0
 
 # Press-hold-drag state (0.14s threshold) for tactile direct manipulation of placed furniture
 var _drag_pending: bool = false
@@ -260,8 +261,15 @@ func _process(delta: float) -> void:
 		_shake_t = maxf(0.0, _shake_t - delta)
 		queue_redraw()
 	elif _mode != "none":
-		# Keep projected 3D footprint locked when camera peeks smoothly!
-		queue_redraw()
+		# Redraw only when camera projection or candidate footprint actually changes!
+		var cam_h := 0
+		if game != null and game.get("pixel_cam") != null:
+			var pcam := game.get("pixel_cam") as Camera3D
+			cam_h = hash(pcam.global_transform) ^ int(roundf(pcam.size * 100.0))
+		var dsig := (cam_h * 31) ^ (_cand_x2 * 733) ^ (_cand_z2 * 1499) ^ (_cand_rot * 19) ^ _mode.hash() ^ (1 if bool(_cand_check.get("ok", false)) else 0)
+		if dsig != _last_decor_draw_sig:
+			_last_decor_draw_sig = dsig
+			queue_redraw()
 
 
 func _set_hidden_drag_node(uid: String) -> void:
@@ -644,11 +652,11 @@ func _commit_place_or_move() -> void:
 				})
 				break
 	elif _mode == "move":
-		# Save previous spot for undo
+		var prev_rec: Dictionary = {}
 		for it_v in stage.get_room_items():
 			var it := it_v as Dictionary
 			if String(it.get("uid", "")) == _active_move_uid:
-				_undo_stack.append({
+				prev_rec = {
 					"undo_kind": "move",
 					"kind": "move",
 					"room_id": stage.room_id,
@@ -656,16 +664,24 @@ func _commit_place_or_move() -> void:
 					"x2": int(it.get("x2", 0)),
 					"z2": int(it.get("z2", 0)),
 					"rot": int(it.get("rot", 0)),
-				})
+				}
 				break
+		var moved_uid := _active_move_uid
 		interior_op_requested.emit({
 			"kind": "move",
 			"room_id": stage.room_id,
-			"uid": _active_move_uid,
+			"uid": moved_uid,
 			"x2": _cand_x2,
 			"z2": _cand_z2,
 			"rot": _cand_rot,
 		})
+		if not prev_rec.is_empty():
+			for it_after_v in stage.get_room_items():
+				var it_after := it_after_v as Dictionary
+				if String(it_after.get("uid", "")) == moved_uid:
+					if int(it_after.get("x2", 0)) != int(prev_rec["x2"]) or int(it_after.get("z2", 0)) != int(prev_rec["z2"]) or int(it_after.get("rot", 0)) != int(prev_rec["rot"]):
+						_undo_stack.append(prev_rec)
+					break
 	if game != null:
 		ValleyToyboxSfxScript.play("furniture_pop", game)
 	ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -734,7 +750,36 @@ func _find_source_slot_for_undo(iid: String, var_s: String) -> Dictionary:
 	return {}
 
 
+func _remap_undo_uid(old_uid: String, new_uid: String) -> void:
+	if old_uid.is_empty() or new_uid.is_empty() or old_uid == new_uid:
+		return
+	for urec in _undo_stack:
+		if String(urec.get("uid", "")) == old_uid:
+			urec["uid"] = new_uid
+
+
+func _snapshot_room_uids() -> Dictionary:
+	var out: Dictionary = {}
+	if stage != null:
+		for it_v in stage.get_room_items():
+			var u := String((it_v as Dictionary).get("uid", ""))
+			if not u.is_empty():
+				out[u] = true
+	return out
+
+
+func _find_newly_placed_uid(before_uids: Dictionary) -> String:
+	if stage != null:
+		for it_v in stage.get_room_items():
+			var u := String((it_v as Dictionary).get("uid", ""))
+			if not u.is_empty() and not before_uids.has(u):
+				return u
+	return ""
+
+
 func _trigger_undo() -> void:
+	_reset_drag_state(true)
+	_cancel_selection()
 	if _undo_stack.is_empty():
 		return
 	var rec: Dictionary = _undo_stack.pop_back() as Dictionary
@@ -754,6 +799,7 @@ func _trigger_undo() -> void:
 			var main_it := rec.get("item", {}) as Dictionary
 			var src := _find_source_slot_for_undo(String(main_it.get("id", "")), String(main_it.get("variant", "")))
 			if not src.is_empty():
+				var before_main := _snapshot_room_uids()
 				interior_op_requested.emit({
 					"kind": "place",
 					"room_id": rid,
@@ -763,10 +809,13 @@ func _trigger_undo() -> void:
 					"z2": int(main_it.get("z2", 0)),
 					"rot": int(main_it.get("rot", 0)),
 				})
+				var restored_main_uid := _find_newly_placed_uid(before_main)
+				_remap_undo_uid(String(main_it.get("uid", "")), restored_main_uid)
 				for st_v in (rec.get("stacked", []) as Array):
 					var sj := st_v as Dictionary
 					var ssrc := _find_source_slot_for_undo(String(sj.get("id", "")), String(sj.get("variant", "")))
 					if not ssrc.is_empty():
+						var before_st := _snapshot_room_uids()
 						interior_op_requested.emit({
 							"kind": "place",
 							"room_id": rid,
@@ -776,6 +825,8 @@ func _trigger_undo() -> void:
 							"z2": int(sj.get("z2", 0)),
 							"rot": int(sj.get("rot", 0)),
 						})
+						var restored_st_uid := _find_newly_placed_uid(before_st)
+						_remap_undo_uid(String(sj.get("uid", "")), restored_st_uid)
 		"set_theme":
 			interior_op_requested.emit({"kind": "set_theme", "room_id": rid, "theme": String(rec.get("theme", "oak_warm"))})
 		"set_floor_pattern":

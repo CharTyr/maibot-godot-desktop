@@ -25,7 +25,7 @@ func _run() -> void:
 	_place("main", "furn_plush_sofa", 1, 2)
 	_place("main", "furn_bookshelf", 6, 2)
 	k.pockets.add_item("fruit_apple", 2)
-	k.wallet.credit_bells(3000)
+	k.wallet.credit_bells(3800)
 	k.teleport_player_to_cell(k._get_initial_spawn_cell())
 	# A detached player camera must not leave the resident looking into unloaded terrain.
 	k.camera_rig.set_follow_actor(false)

@@ -66,6 +66,7 @@ var _cand_ok: bool = false
 var _cand_reason: String = ""
 var _cand_label: String = ""
 var _shake_t: float = 0.0
+var _last_outdoor_draw_sig: int = 0
 
 # Bottom shelf & top-right light preview + undo state
 var _shelf_cat: String = "all"
@@ -387,8 +388,10 @@ func _process(delta: float) -> void:
 		_drag_press_sec += delta
 		if _drag_press_sec >= 0.14:
 			_activate_furniture_drag()
-	# Allow WASD / Arrow camera pan smoothly when browsing without an active ghost!
-	if _mode == "none" and player_controller != null:
+	# Allow WASD / Arrow camera pan smoothly when browsing without an active ghost (guarded against text input & double pan)!
+	var text_focused := player_controller != null and player_controller.has_method("_has_text_input_focus") and bool(player_controller.call("_has_text_input_focus"))
+	var pc_already_panning := player_controller != null and (not bool(player_controller.get("input_blocked")) or bool(player_controller.get("camera_framing_only")))
+	if _mode == "none" and player_controller != null and not text_focused and not pc_already_panning:
 		var crig: Variant = player_controller.get("camera_rig")
 		if crig != null:
 			var cam_pan := Vector2.ZERO
@@ -400,8 +403,16 @@ func _process(delta: float) -> void:
 				crig.call("pan_by_input", cam_pan, Input.is_key_pressed(KEY_SHIFT), delta)
 	if _shake_t > 0.0:
 		_shake_t = maxf(0.0, _shake_t - delta)
-	if _mode != "none" or not _hover_pid.is_empty() or _shake_t > 0.0:
 		queue_redraw()
+	elif _mode != "none" or not _hover_pid.is_empty():
+		var cam_h := 0
+		if game != null and game.get("pixel_cam") != null:
+			var pcam := game.get("pixel_cam") as Camera3D
+			cam_h = hash(pcam.global_transform) ^ int(roundf(pcam.size * 100.0))
+		var osig := (cam_h * 31) ^ (_cand_cell.x * 733) ^ (_cand_cell.y * 1499) ^ (_rot_deg * 19) ^ _hover_pid.hash() ^ _mode.hash() ^ (1 if _cand_ok else 0)
+		if osig != _last_outdoor_draw_sig:
+			_last_outdoor_draw_sig = osig
+			queue_redraw()
 
 
 func _classify_shelf_item(iid: String) -> String:

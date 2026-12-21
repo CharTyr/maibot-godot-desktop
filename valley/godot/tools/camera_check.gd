@@ -29,6 +29,7 @@ func tap(code: Key) -> void:
 
 func _run() -> void:
 	game = load("res://scenes/main.tscn").instantiate()
+	game.force_legacy_world = true
 	root.add_child(game)
 	game.autonomy_director.set_enabled(false)
 	for idx in range(11):

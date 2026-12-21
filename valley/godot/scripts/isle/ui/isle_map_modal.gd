@@ -197,11 +197,18 @@ func _compute_layout() -> void:
 	_legend_rect = Rect2(lx, body_y, lw, roundf(_mode_btn.position.y - body_y - 8.0))
 
 
+var _pulse_redraw_acc: float = 0.0
+
+
 func _process(delta: float) -> void:
 	if not is_open:
 		return
-	_pulse_t = fmod(_pulse_t + minf(delta, 0.1), 1024.0)
-	queue_redraw()
+	var dt := minf(delta, 0.1)
+	_pulse_t = fmod(_pulse_t + dt, 1024.0)
+	_pulse_redraw_acc += dt
+	if _pulse_redraw_acc >= 0.05:
+		_pulse_redraw_acc = 0.0
+		queue_redraw()
 
 
 func _gui_input(event: InputEvent) -> void:

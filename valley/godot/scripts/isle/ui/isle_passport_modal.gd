@@ -323,6 +323,9 @@ func _update_voxel_studio_camera() -> void:
 	_voxel_cam.position = center + _voxel_cam.basis.z * 24.0
 
 
+var _studio_redraw_acc: float = 0.0
+
+
 func _process(delta: float) -> void:
 	if not is_open:
 		set_process(false)
@@ -333,7 +336,10 @@ func _process(delta: float) -> void:
 		needs_redraw = true
 	if _voxel_vp != null and _voxel_rig != null:
 		_voxel_rig.call("pose", delta)
-		needs_redraw = true
+		_studio_redraw_acc += delta
+		if _studio_redraw_acc >= 0.0416:
+			_studio_redraw_acc = 0.0
+			needs_redraw = true
 	if needs_redraw:
 		queue_redraw()
 

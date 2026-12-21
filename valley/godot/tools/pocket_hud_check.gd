@@ -106,9 +106,10 @@ func _check_residents() -> void:
 	await _click(hud.btn_res_maker)
 	await create_timer(0.24).timeout
 	_check(hud.active_modal == "maker" and hud.studio.source_id == cid, "edit selected partner")
-	await _click(hud.studio.pickers.hair_color)
+	hud.studio._open_custom_color("hair")
+	await create_timer(0.05).timeout
 	await _escape()
-	_check(hud.active_modal == "maker" and not hud.studio.palette.is_visible_in_tree(), "picker returns to studio")
+	_check(hud.active_modal == "maker" and not hud.studio._color_picker.is_open, "picker returns to studio")
 	await _escape()
 	_check(hud.is_resident_card_open and hud.active_res_tab == 2 and hud.selected_resident_id == cid, "studio returns to same tab and partner")
 	await _escape()
@@ -173,6 +174,7 @@ func _check_visit() -> void:
 
 func _run() -> void:
 	var game = load("res://scenes/main.tscn").instantiate()
+	game.force_legacy_world = true
 	root.add_child(game)
 	game.autonomy_director.set_enabled(false)
 	hud = game.pocket_hud

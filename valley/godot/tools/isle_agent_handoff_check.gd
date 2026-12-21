@@ -132,6 +132,7 @@ func _handoff() -> void:
 			lamp_uid = item.uid
 	check(not lamp_uid.is_empty() and not cot_uid.is_empty(), "bed available and lamp stays off after re-entry")
 	check(not submit(hero, "start_activity", {"kind":"rest","uid":lamp_uid,"action_id":back.action_id}, "nonbed").ok and life.activity == "decorate", "reject unsuitable bed before ending decoration")
+	k.villagers.life.energy = 40.0
 	var nap := submit(hero, "start_activity", {"kind":"rest","uid":cot_uid,"action_id":back.action_id}, "nap")
 	_frames(360)
 	check(nap.ok and k._indoor_seated and k.villagers.life.mode == "rest" and k.villagers.life.bed.get("uid") == cot_uid and life.plan.is_empty(), "walk to cot and rest", [nap, life.status()])
@@ -146,10 +147,11 @@ func _handoff() -> void:
 	var home: Array = gw._handle_observe("clover").isle.scene.get("home", [])
 	check(home.any(func(item): return item.uid == cot_uid and item.room == "back") and home.any(func(item): return item.uid == lamp_uid and not item.is_on), "outdoor home includes bed and lamp in back room", home)
 	check(home.any(func(item): return item.id == "furn_potted_plant" and item.actions.is_empty()), "decorative objects stay visible outdoors", home)
+	k.villagers.life.energy = 5.0
 	var bedtime := submit(hero, "start_activity", {"kind":"sleep", "room":"back", "uid":cot_uid}, "sleep_in_back")
 	await physics_frame
 	await physics_frame
-	_frames(1800)
+	_frames(600)
 	check(bedtime.ok and k.villagers.life.mode == "sleep" and k.villagers.life.bed.get("uid") == cot_uid and k._indoor_seated, "return from outdoors to specific bedroom", life.status())
 	check(submit(hero, "set_rest", {"mode":"awake"}, "wake_sleep").ok and k.villagers.life.bed.is_empty(), "wake clears bed identity")
 	_frames(30)

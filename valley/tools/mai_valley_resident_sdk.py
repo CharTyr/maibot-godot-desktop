@@ -80,6 +80,18 @@ class MaiValleyResidentClient:
                     data = json.loads(p.read_text(encoding="utf-8"))
                     cand_p = int(data.get("port", 0))
                     ts = int(data.get("updated_unix", 0))
+                    pid = int(data.get("pid", 0))
+                    if pid > 0:
+                        try:
+                            os.kill(pid, 0)
+                        except ProcessLookupError:
+                            continue
+                        except PermissionError:
+                            pass
+                        except OSError as exc:
+                            import errno
+                            if getattr(exc, "errno", None) == errno.ESRCH:
+                                continue
                     if cand_p > 0 and ts >= best_ts:
                         best_ts = ts
                         best_port = cand_p
@@ -152,6 +164,10 @@ class MaiValleyResidentClient:
                 if not chunk:
                     raise ConnectionError("Resident Gateway closed the connection")
                 self._buf.extend(chunk)
+                if len(self._buf) > 8 * 1024 * 1024 and self._buf.find(b"\n") == -1:
+                    self._buf.clear()
+                    self.close()
+                    raise MaiValleyResidentError(-32700, "Resident RPC frame exceeded 8 MiB limit")
         except socket.timeout:
             return None
         finally:
@@ -181,7 +197,12 @@ class MaiValleyResidentClient:
                 raise TimeoutError(f"Timed out waiting for Resident RPC response to {method} (id={req_id})")
             if not line:
                 continue
-            msg = json.loads(line)
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise MaiValleyResidentError(-32700, f"Malformed JSON-RPC response from gateway: {exc}") from exc
+            if not isinstance(msg, dict):
+                continue
             if "id" not in msg or msg.get("id") is None:
                 self.pending_notifications.append(msg)
                 continue
@@ -206,8 +227,11 @@ class MaiValleyResidentClient:
                     break
                 if not line:
                     continue
-                msg = json.loads(line)
-                if "id" not in msg or msg.get("id") is None:
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(msg, dict) and ("id" not in msg or msg.get("id") is None):
                     self.pending_notifications.append(msg)
         out = list(self.pending_notifications)
         self.pending_notifications.clear()

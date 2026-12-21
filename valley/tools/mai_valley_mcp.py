@@ -310,6 +310,7 @@ def valid(schema, args):
 def main():
     resident = Resident()
     write_lock = threading.Lock()
+    waits_lock = threading.Lock()
     waits = {}
 
     def send(rid, **payload):
@@ -327,7 +328,8 @@ def main():
         try:
             result = resident.wait(args, cancel, initial, session, sl)
         finally:
-            waits.pop(rid, None)
+            with waits_lock:
+                waits.pop(rid, None)
         if not cancel.is_set():
             answer(rid, result)
 
@@ -346,7 +348,8 @@ def main():
                 if method == "notifications/cancelled" and isinstance(params, dict):
                     target = params.get("requestId")
                     if isinstance(target, (str, int)):
-                        pending = waits.get(target)
+                        with waits_lock:
+                            pending = waits.get(target)
                         if pending:
                             pending.set()
                 continue
@@ -366,16 +369,20 @@ def main():
                 if not isinstance(name, str) or name not in resident.tools or not valid(resident.tools[name]["inputSchema"], args):
                     send(rid, error={"code": -32602, "message": "Invalid tool or arguments"})
                 elif name == "wait_action":
-                    if waits:
+                    with waits_lock:
+                        busy_wait = bool(waits)
+                    if busy_wait:
                         answer(rid, error("wait_in_progress"))
                         continue
-                    sl = resident.slots["clover"]
+                    sl = resident.slot_for(args)
                     # Acquire in input order so a pending wait cannot reclaim a released lease.
                     with sl.lock:
                         initial = sl.call(name, args)
                         session = sl.client
-                    waits[rid] = threading.Event()
-                    t_args = (rid, args, waits[rid], initial, session, sl)
+                    cancel_ev = threading.Event()
+                    with waits_lock:
+                        waits[rid] = cancel_ev
+                    t_args = (rid, args, cancel_ev, initial, session, sl)
                     threading.Thread(target=wait_action, args=t_args, daemon=True).start()
                 else:
                     answer(rid, resident.call(name, args))
@@ -383,7 +390,9 @@ def main():
                 send(rid, error={"code": -32601, "message": "Method not found"})
     finally:
         resident.stop.set()
-        for cancel in list(waits.values()):
+        with waits_lock:
+            active_cancels = list(waits.values())
+        for cancel in active_cancels:
             cancel.set()
         resident.release_all()
         resident.worker.join()

@@ -256,7 +256,8 @@ vec4 sampleTreeChemistry(vec2 world_xz, float world_y, vec2 wp, out int dom_styl
 		root_soil = max(root_soil, r_s);
 
 		// 3. Lush root-rim grass band right where roots meet meadow turf
-		float rim_band = exp(-pow((d_root - 0.86 * r_sc) / max(0.32 * r_sc, 0.12), 2.0));
+		float rim_u = (d_root - 0.86 * r_sc) / max(0.32 * r_sc, 0.12);
+		float rim_band = exp(-(rim_u * rim_u));
 		rim_lush = max(rim_lush, rim_band);
 
 		// 4. Dappled under-canopy shade & winter tree-well snow shelter (skipped for bare stumps)
@@ -1072,7 +1073,8 @@ void fragment() {
 			if (ak == 0 && !onConstructed && !insideBldg && sandyBank < 0.35 && grass_density > 0.01 && d2 <= 0.42) {
 				float posAmp = max(ac.w, 0.0) * eGate;
 				cleftShade = max(cleftShade, exp(-d2 / 0.045) * posAmp);
-				float sideBand = exp(-pow((abs(dm.x) - 0.25) / 0.12, 2.0)) * exp(-(dm.y * dm.y) / 0.12);
+				float sb_u = (abs(dm.x) - 0.25) / 0.12;
+				float sideBand = exp(-(sb_u * sb_u)) * exp(-(dm.y * dm.y) / 0.12);
 				rimSheen = max(rimSheen, sideBand * posAmp);
 			}
 		}
@@ -1559,7 +1561,8 @@ void light() {
 		vec3 raw_e = LIGHT_COLOR * (s_att * 0.78 * gloss_boost);
 		DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.92);
 		if (wet_gloss > 0.02) {
-			float across = exp(-pow(LIGHT.x * 3.8, 2.0));
+			float ac_u = LIGHT.x * 3.8;
+			float across = exp(-(ac_u * ac_u));
 			float light_streak = wet_gloss * across * smoothstep(0.04, 0.62, LIGHT.z);
 			SPECULAR_LIGHT += min(vec3(0.52), LIGHT_COLOR * a * light_streak * 0.56);
 		}

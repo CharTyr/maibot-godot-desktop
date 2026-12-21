@@ -59,6 +59,7 @@ var flora_scatter = null
 
 var current_scene_idx: int = 0
 var startup_world_slot_override: String = ""
+var force_legacy_world: bool = false
 var command_resident_id: String = ""
 var isle_mode_active: bool = false
 var isle_kernel: Node = null
@@ -149,7 +150,7 @@ func _exit_tree() -> void:
 func _ready() -> void:
 	var u_args_init := OS.get_cmdline_user_args()
 	_detect_dev_mode_flags(u_args_init)
-	var wants_legacy := not startup_world_slot_override.is_empty()
+	var wants_legacy := force_legacy_world or not startup_world_slot_override.is_empty()
 	for ua in u_args_init:
 		if ua in ["--legacy-world", "--verify-pipeline", "--rpc-daemon-test"] \
 				or ua.begins_with("--dev-scene") or ua.begins_with("--verify-scene") \
@@ -1530,16 +1531,18 @@ func screen_to_sub_vp(screen_pos: Vector2) -> Vector2:
 
 
 func sub_vp_to_screen(vp_pt: Vector2) -> Vector2:
-	var win_sz: Vector2 = _get_active_window_size()
 	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
 	var adj_pt: Vector2 = vp_pt - (_subpixel_px_offset if pixelation_enabled else Vector2.ZERO)
 	var suv := Vector2(adj_pt.x / maxf(vp_sz.x, 1.0), adj_pt.y / maxf(vp_sz.y, 1.0))
-	if pixelation_enabled:
-		return Vector2(
-			((suv.x - active_trim_uv.x) / maxf(active_span_uv.x, 0.0001)) * win_sz.x,
-			((suv.y - active_trim_uv.y) / maxf(active_span_uv.y, 0.0001)) * win_sz.y
-		)
-	return Vector2(suv.x * win_sz.x, suv.y * win_sz.y)
+	var uv_win := Vector2(
+		(suv.x - active_trim_uv.x) / maxf(active_span_uv.x, 0.0001),
+		(suv.y - active_trim_uv.y) / maxf(active_span_uv.y, 0.0001)
+	) if pixelation_enabled else suv
+	if upscaler_rect != null and upscaler_rect.size.x > 1.0 and upscaler_rect.size.y > 1.0:
+		var gr: Rect2 = upscaler_rect.get_global_rect()
+		return gr.position + Vector2(uv_win.x * gr.size.x, uv_win.y * gr.size.y)
+	var win_sz: Vector2 = _get_active_window_size()
+	return Vector2(uv_win.x * win_sz.x, uv_win.y * win_sz.y)
 
 
 func effective_cam_distance() -> float:
@@ -2392,7 +2395,9 @@ func _process(delta: float) -> void:
 			_snap_camera_to_texel_grid()
 		return
 	var modal_blocking: bool = (pocket_hud != null and not pocket_hud.active_modal.is_empty())
-	if not modal_blocking and (workbench == null or workbench.search_input == null or not workbench.search_input.has_focus()):
+	var focus_ctrl := get_viewport().gui_get_focus_owner() if get_viewport() != null else null
+	var text_edit_focused: bool = (focus_ctrl is LineEdit or focus_ctrl is TextEdit) or (workbench != null and workbench.search_input != null and workbench.search_input.has_focus())
+	if not modal_blocking and not text_edit_focused:
 		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
 			move.x -= 1.0
 		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):

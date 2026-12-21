@@ -575,7 +575,9 @@ void fragment() {
 		}
 		for (int i = 0; i < lane_count; i++) {
 			vec4 lane = fish_lanes[i];
-			vec2 axis = normalize(lane.zw - lane.xy);
+			vec2 lane_span = lane.zw - lane.xy;
+			if (dot(lane_span, lane_span) < 0.000001) continue;
+			vec2 axis = normalize(lane_span);
 			vec2 side = vec2(axis.y, -axis.x);
 			float a = TIME * (0.66 + float(i) * 0.069) + float(i) * 2.31;
 			vec2 fish = mix(lane.xy, lane.zw, 0.5 - 0.51 * cos(a)) + side * 0.30 * sin(a);

@@ -52,6 +52,7 @@ func _pill_button_texts(wb: SummerhouseWorkbench) -> Array[String]:
 
 func _run() -> void:
 	var game = load("res://scenes/main.tscn").instantiate()
+	game.force_legacy_world = true
 	root.add_child(game)
 	game.autonomy_director.set_enabled(false)
 	await process_frame

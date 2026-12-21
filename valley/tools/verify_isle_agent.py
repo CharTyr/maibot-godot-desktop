@@ -4,6 +4,7 @@ import argparse
 import base64
 import json
 import os
+import shutil
 import select
 import subprocess
 import sys
@@ -176,6 +177,8 @@ def exercise(root, fixture, rendered, captures):
         assert "tool_flimsy_rod" not in hero("shop")["displays"]
         axe = {"item_id": "tool_flimsy_axe", "stock_id": stock["tool_flimsy_axe"]}
         assert hero("act", verb="buy_display", args=axe)["ok"]
+        shovel_offer = next(o for o in cabinet["offers"] if o["item_id"] in ("tool_flimsy_shovel", "tool_shovel"))
+        assert hero("act", verb="buy_display", args={"item_id": shovel_offer["item_id"], "stock_id": shovel_offer["stock_id"]})["ok"]
         visit = hero("act", verb="start_activity", args={"kind": "shop", "room": "clothes", "action_id": visit["action_id"]})
         wait(hero, visit, "shop")
         assert hero("observe")["room"] == "clothes"
@@ -325,7 +328,7 @@ def main():
             archive.extractall(root)
         ready = root / "ready.json"
         env = dict(os.environ, HOME=folder, MV_TEST_READY=str(ready), MV_TEST_PORT=str(_free_port()))
-        godot = os.environ.get("GODOT_BIN", "/Applications/Godot.app/Contents/MacOS/Godot")
+        godot = os.environ.get("GODOT_BIN") or shutil.which("godot") or "/Applications/Godot.app/Contents/MacOS/Godot"
         with (root / "game.log").open("w+") as log:
             display = [] if args.rendered else ["--headless"]
             proc = subprocess.Popen([godot, *display, "--max-fps", "45", "--audio-driver", "Dummy",

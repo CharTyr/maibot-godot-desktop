@@ -205,6 +205,18 @@ func _snapshot_resident_activity(cid_l: String) -> Dictionary:
 	return super._snapshot_resident_activity(cid_l)
 
 
+func stop_listening() -> void:
+	vision.clear("clover")
+	vision.clear("starter_uchi")
+	super.stop_listening()
+
+
+func reset_for_slot_change(new_slot: String = "") -> void:
+	vision.clear("clover")
+	vision.clear("starter_uchi")
+	super.reset_for_slot_change(new_slot)
+
+
 func _drop_lease(cid_l: String, reason: String) -> Dictionary:
 	vision.clear(cid_l)
 	var kept := super._drop_lease(cid_l, reason)

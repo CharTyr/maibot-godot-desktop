@@ -32,7 +32,7 @@ func _run() -> void:
 	var position := k.player_actor.current_anchor_pos
 	k.queue_free()
 	await process_frame
-	now += 60
+	now += 15
 	_open()
 	check(k.villagers.life.mode == "sleep" and k.villagers.life.bed == location and k.interior_stage.room_id == "back", "restore bedroom from disk", k.villagers.life.bed)
 	# Headless boot has no scene loader. Resolve again with the split cushion asset.
@@ -120,6 +120,7 @@ func _check_bedroom() -> void:
 		check(false, "second bed present")
 		return
 	var point: Vector3 = entry.world_pos + Vector3.RIGHT * 0.82
+	k.villagers.life.energy = 15.0
 	for action in k.resolve_world_actions({"ok": true, "pos": point, "indoor": true}):
 		if action.get("mode") == "sleep":
 			k._dispatch_rimworld_action(action)

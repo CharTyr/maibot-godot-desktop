@@ -4,9 +4,10 @@ const Seating = preload("res://scripts/isle/world/isle_seating.gd")
 const HEIGHTS := {
 	"furn_plush_sofa": 0.922, "furn_armchair_coral": 0.922, "furn_pumpkin_throne": 0.922,
 	"furn_piano_bench_velvet": 0.72, "camp_cot": 0.71, "furn_window_daybed_bench": 0.71,
+	"furn_garden_bench": 0.777,
 	"furn_wooden_chair": 0.838, "furn_harvest_chair": 0.838, "furn_camp_stool": 0.88,
 	"furn_stone_stool": 0.62, "furn_crescent_chair": 0.60, "furn_driftwood_bench": 0.48,
-	"furn_bed_wide": 0.994, "furn_mermaid_bed": 0.994, "furn_hay_bed": 0.994,
+	"furn_bed_wide": 0.994, "furn_mermaid_bed": 0.994, "furn_hay_bed": 0.46,
 }
 
 
@@ -74,8 +75,10 @@ func _run() -> void:
 			valid = valid and is_equal_approx(local.y, HEIGHTS[iid]) and is_equal_approx(seat.facing_deg, rot)
 			if iid in ["camp_cot", "furn_window_daybed_bench", "furn_plush_sofa"]:
 				valid = valid and local.x > 0.8
-			if iid in ["furn_bed_wide", "furn_mermaid_bed", "furn_hay_bed"]:
+			if iid in ["furn_bed_wide", "furn_mermaid_bed"]:
 				valid = valid and local.z > 1.3
+			if iid == "furn_hay_bed":
+				valid = valid and local.z > 0.25
 		check(valid, "surface and facing in eight rotations " + iid)
 	k.pockets.add_item("furn_plush_sofa", 1)
 	for i in k.pockets.capacity:

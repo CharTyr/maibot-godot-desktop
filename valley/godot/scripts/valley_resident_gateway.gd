@@ -212,8 +212,12 @@ func _clear_port_discovery(bound_port: int) -> void:
 		return
 	var raw := FileAccess.get_file_as_string(PORT_DISCOVERY_PATH)
 	var parsed: Variant = JSON.parse_string(raw)
-	if parsed is Dictionary and int((parsed as Dictionary).get("port", -1)) == bound_port:
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(PORT_DISCOVERY_PATH))
+	if parsed is Dictionary:
+		var pd := parsed as Dictionary
+		var same_port := int(pd.get("port", -1)) == bound_port
+		var same_pid := (not pd.has("pid")) or int(pd.get("pid", -1)) == OS.get_process_id()
+		if same_port and same_pid:
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(PORT_DISCOVERY_PATH))
 
 
 func start_listening(base_port: int = DEFAULT_PORT) -> bool:
@@ -1008,14 +1012,37 @@ func _flush_client_out_buf(cd: Dictionary) -> bool:
 	return true
 
 
+const MAX_TCP_CLIENTS: int = 32
+const UNAUTH_IDLE_TIMEOUT_MS: int = 15000
+
+
 func poll_once() -> void:
 	_poll_ws_relay()
 	if not is_listening or tcp_server == null:
 		return
 
+	var now_poll_ms := Time.get_ticks_msec()
 	while tcp_server.is_connection_available():
 		var peer: StreamPeerTCP = tcp_server.take_connection()
 		if peer != null:
+			var tcp_cnt := 0
+			var oldest_unauth_idx := -1
+			for ci in range(_clients.size()):
+				var c_existing: Dictionary = _clients[ci]
+				if c_existing.has("ws_stream_id"):
+					continue
+				tcp_cnt += 1
+				if oldest_unauth_idx < 0 and not bool(c_existing.get("authenticated", false)):
+					oldest_unauth_idx = ci
+			if tcp_cnt >= MAX_TCP_CLIENTS:
+				if oldest_unauth_idx >= 0:
+					var evict_peer: StreamPeerTCP = _clients[oldest_unauth_idx].get("peer", null)
+					if evict_peer != null:
+						evict_peer.disconnect_from_host()
+					_clients.remove_at(oldest_unauth_idx)
+				else:
+					peer.disconnect_from_host()
+					continue
 			peer.set_no_delay(true)
 			var cid_num: int = _next_client_id
 			_next_client_id += 1
@@ -1028,6 +1055,7 @@ func poll_once() -> void:
 				"char_id": "",
 				"lease_id": "",
 				"credential_gen": -1,
+				"connected_ms": now_poll_ms,
 			})
 
 	var idx := 0
@@ -1057,6 +1085,12 @@ func poll_once() -> void:
 			_clients.remove_at(idx)
 			continue
 		var avail: int = peer.get_available_bytes()
+		if avail <= 0 and not bool(cd.get("authenticated", false)):
+			var c_ms := int(cd.get("connected_ms", now_poll_ms))
+			if now_poll_ms - c_ms > UNAUTH_IDLE_TIMEOUT_MS:
+				peer.disconnect_from_host()
+				_clients.remove_at(idx)
+				continue
 		if avail > 0:
 			var read_cap: int = mini(avail, MAX_RPC_BUFFER_BYTES + 4096)
 			var chunk_res: Array = peer.get_partial_data(read_cap)

@@ -5,6 +5,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var game = load("res://scenes/main.tscn").instantiate()
+	game.force_legacy_world = true
 	root.add_child(game)
 	game.autonomy_director.set_enabled(false)
 	game.load_standalone_scene(0)
@@ -31,7 +32,8 @@ func _run() -> void:
 				actor._process(1.0/60.0)
 				var now: Transform3D = actor.sprite_mi.global_transform
 				max_drift = maxf(max_drift,(first*top).distance_to(now*top))
-				stable = stable and first.is_equal_approx(now) and actor.position.is_equal_approx(origin) and actor.prop_socket.global_transform.is_equal_approx(prop)
+				var prop_ok: bool = (prop.origin.distance_to(actor.prop_socket.global_position) < 0.05) if actor.voxel_rig != null else actor.prop_socket.global_transform.is_equal_approx(prop)
+				stable = stable and first.is_equal_approx(now) and actor.position.is_equal_approx(origin) and prop_ok
 				var face = actor.sprite_mat.get_shader_parameter("sprite_tex")
 				blink = blink or face == (actor.tex_sit_blink if sitting else actor.tex_front_blink)
 				open = open or face == (actor.tex_sit if sitting else actor.tex_front)

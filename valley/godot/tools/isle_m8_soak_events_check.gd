@@ -189,7 +189,9 @@ func _run() -> void:
 	# === 3. Full 365-Day Day-by-Day Rollover Soak (2026-01-01 -> 2027-01-01) + All 8 Seasonal Events ===
 	var kernel := IsleKernelScript.new()
 	root.add_child(kernel)
-	var bk := kernel.boot(null, PackedStringArray(["--isle", "--isle-slot=soak_365", "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
+	var boot_tz_off := int(Time.get_time_zone_from_system().get("bias", 0)) * 60
+	var boot_start_utc := _unix_for_local_ymd_hms(2026, 1, 1, 10, 0, 0, boot_tz_off)
+	var bk := kernel.boot(null, PackedStringArray(["--isle", "--isle-slot=soak_365", "--isle-skip-onboarding", "--no-resident-gateway", "--isle-sim-utc=%d" % boot_start_utc]), tmp_root)
 	_assert(bool(bk.get("ok", false)), "Soak island booted cleanly")
 	# Drop-pool isolation proof: M8 seasonal_event furniture excluded from ordinary furniture drop pool!
 	var drop_pool := kernel.db.get_furniture_drop_pool()
@@ -656,7 +658,7 @@ func _run() -> void:
 	# === 4. 20 Interleaved Disk Fault-Injection Stress Rounds + Hardened Corruption Validator Traps ===
 	var fi_k := IsleKernelScript.new()
 	root.add_child(fi_k)
-	fi_k.boot(null, PackedStringArray(["--isle", "--isle-slot=fault_stress", "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
+	fi_k.boot(null, PackedStringArray(["--isle", "--isle-slot=fault_stress", "--isle-skip-onboarding", "--no-resident-gateway", "--isle-sim-utc=%d" % _unix_for_local_ymd_hms(2026, 8, 2, 20, 30, 0, boot_tz_off)]), tmp_root)
 	var tz_fi: int = fi_k.clock.timezone_offset_sec
 	fi_k.clock.initialize_fresh("north", _unix_for_local_ymd_hms(2026, 8, 2, 20, 30, 0, tz_fi))
 	fi_k.wallet.add_pocket_bells(20000, false)
@@ -843,7 +845,7 @@ func _run() -> void:
 	# P1-4-A: Same-day post-completion recruitment (BOTH Spring Festival & Winter Gift Eve: direct + Mystery Island return settle + strict cold disk reload!)
 	var sd_k := IsleKernelScript.new()
 	root.add_child(sd_k)
-	sd_k.boot(null, PackedStringArray(["--isle", "--isle-slot=sameday_recruit", "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
+	sd_k.boot(null, PackedStringArray(["--isle", "--isle-slot=sameday_recruit", "--isle-skip-onboarding", "--no-resident-gateway", "--isle-sim-utc=%d" % _unix_for_local_ymd_hms(2026, 2, 16, 19, 30, 0, boot_tz_off)]), tmp_root)
 	var tz_sd: int = sd_k.clock.timezone_offset_sec
 	sd_k.clock.initialize_fresh("north", _unix_for_local_ymd_hms(2026, 2, 16, 19, 30, 0, tz_sd))
 	sd_k.wallet.add_pocket_bells(120000, false)
@@ -880,14 +882,14 @@ func _run() -> void:
 	sd_k.queue_free()
 	var sd_reload := IsleKernelScript.new()
 	root.add_child(sd_reload)
-	var sd_boot := sd_reload.boot(null, PackedStringArray(["--isle", "--isle-slot=sameday_recruit", "--no-resident-gateway"]), tmp_root)
+	var sd_boot := sd_reload.boot(null, PackedStringArray(["--isle", "--isle-slot=sameday_recruit", "--no-resident-gateway", "--isle-sim-utc=%d" % _unix_for_local_ymd_hms(2026, 2, 16, 19, 35, 0, boot_tz_off)]), tmp_root)
 	_assert(bool(sd_boot.get("ok", false)) and not sd_reload.session.read_only and sd_reload.villagers.roster.has(direct_vid) and sd_reload.villagers.roster.has(tour_vid) and sd_reload.seasonal_events.spring_completed_max_year == 2026 and sd_reload.seasonal_events.spring_completed_dk == sp_done_dk and sd_reload.seasonal_events.spring_completed_join_seq == sp_done_seq and sd_reload._validate_cross_module_consistency() == "", "P1-4-A (Spring): Cold disk reload boot() returns ok=true & preserves completion year/dk/join_seq + same-day recruits")
 	sd_reload.queue_free()
 
 	# P1-4-A (Winter Gift Eve Dec 24): Complete full-roster deliveries -> same-day direct + Mystery Tour recruit -> strict cold disk reload!
 	var w_k := IsleKernelScript.new()
 	root.add_child(w_k)
-	w_k.boot(null, PackedStringArray(["--isle", "--isle-slot=sameday_winter", "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
+	w_k.boot(null, PackedStringArray(["--isle", "--isle-slot=sameday_winter", "--isle-skip-onboarding", "--no-resident-gateway", "--isle-sim-utc=%d" % _unix_for_local_ymd_hms(2026, 12, 24, 18, 0, 0, boot_tz_off)]), tmp_root)
 	var tz_w: int = w_k.clock.timezone_offset_sec
 	w_k.clock.initialize_fresh("north", _unix_for_local_ymd_hms(2026, 12, 24, 18, 0, 0, tz_w))
 	w_k.wallet.add_pocket_bells(120000, false)
@@ -925,14 +927,14 @@ func _run() -> void:
 	w_k.queue_free()
 	var w_reload := IsleKernelScript.new()
 	root.add_child(w_reload)
-	var w_boot := w_reload.boot(null, PackedStringArray(["--isle", "--isle-slot=sameday_winter", "--no-resident-gateway"]), tmp_root)
+	var w_boot := w_reload.boot(null, PackedStringArray(["--isle", "--isle-slot=sameday_winter", "--no-resident-gateway", "--isle-sim-utc=%d" % _unix_for_local_ymd_hms(2026, 12, 24, 18, 5, 0, boot_tz_off)]), tmp_root)
 	_assert(bool(w_boot.get("ok", false)) and not w_reload.session.read_only and w_reload.villagers.roster.has(w_dir_vid) and w_reload.villagers.roster.has(w_tour_vid) and w_reload.seasonal_events.winter_completed_max_year == 2026 and w_reload.seasonal_events.winter_completed_dk == w_done_dk and w_reload.seasonal_events.winter_completed_join_seq == w_done_seq and w_reload._validate_cross_module_consistency() == "", "P1-4-A (Winter): Cold disk reload boot() returns ok=true & preserves Dec 24 completion year/dk/join_seq + same-day recruits")
 	w_reload.queue_free()
 
 	# P1-5: Harvest Feast 4th-course grand completion destination matrix (0, 1, 2 free slots) — verify actual item location + REAL emitted UI modal feedback!
 	var hf_k := IsleKernelScript.new()
 	root.add_child(hf_k)
-	hf_k.boot(null, PackedStringArray(["--isle", "--isle-slot=hf_split_matrix", "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
+	hf_k.boot(null, PackedStringArray(["--isle", "--isle-slot=hf_split_matrix", "--isle-skip-onboarding", "--no-resident-gateway", "--isle-sim-utc=%d" % _unix_for_local_ymd_hms(2026, 11, 26, 15, 0, 0, boot_tz_off)]), tmp_root)
 	var tz_hf: int = hf_k.clock.timezone_offset_sec
 	hf_k.clock.initialize_fresh("north", _unix_for_local_ymd_hms(2026, 11, 26, 15, 0, 0, tz_hf))
 	hf_k._mount_ui()
@@ -1380,7 +1382,9 @@ func _run() -> void:
 	_assert(atm_acts.size() == 1 and String(atm_acts[0].get("kind", "")) == "nook_stop" and atm_closed_before_walk and atm_walked_dist >= 6.0 and atm_actually_opened, "UX-1 & P2-4: Single-option ATM click starts closed, walks %.2fm via _process(), and opens NookStop on arrival" % atm_walked_dist)
 
 	# Multi-option 1: Diggable grass while carrying a shovel -> 2 options [walk, shovel_cell], left-click opens context menu!
+	ux_k.pockets.slots.fill({})
 	ux_k.pockets.add_item("tool_shovel", 1)
+	ux_k.pockets.equipped_slot = 0
 	var grass_c := Vector2i(-1, -1)
 	for gz_s in range(po_u.y + 4, po_u.y + 12):
 		for gx_s in range(po_u.x - 4, po_u.x + 12):

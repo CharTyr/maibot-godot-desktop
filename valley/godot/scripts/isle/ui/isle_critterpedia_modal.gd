@@ -132,6 +132,9 @@ func get_panel_rect() -> Rect2:
 	return _panel_rect
 
 
+var _idle_redraw_acc: float = 0.0
+
+
 func _process(delta: float) -> void:
 	if not is_open or not visible:
 		set_process(false)
@@ -139,7 +142,13 @@ func _process(delta: float) -> void:
 	_anim_t += delta
 	if _tab_anim_elapsed < IsleMotionScript.TAB_SWITCH_DUR_S:
 		_tab_anim_elapsed += delta
-	queue_redraw()
+		_idle_redraw_acc = 0.0
+		queue_redraw()
+		return
+	_idle_redraw_acc += delta
+	if _idle_redraw_acc >= 0.0416:
+		_idle_redraw_acc = 0.0
+		queue_redraw()
 
 
 func _current_list() -> Array:

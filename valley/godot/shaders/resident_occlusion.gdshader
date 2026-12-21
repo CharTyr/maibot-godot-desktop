@@ -38,8 +38,10 @@ void vertex() {
 			float bot_px = round(bc_px.y);
 			float target_px_x = left_px + sx * UV.x * quad_px_sz.x;
 			float target_px_y = bot_px + sy * (1.0 - UV.y) * quad_px_sz.y;
-			VERTEX.x = local_bc.x + (target_px_x - bc_px.x) / px_per_m_x;
-			VERTEX.y = local_bc.y + (target_px_y - bc_px.y) / px_per_m_y;
+			if (abs(px_per_m_x) > 0.0001 && abs(px_per_m_y) > 0.0001) {
+				VERTEX.x = local_bc.x + (target_px_x - bc_px.x) / px_per_m_x;
+				VERTEX.y = local_bc.y + (target_px_y - bc_px.y) / px_per_m_y;
+			}
 		}
 	}
 
@@ -68,7 +70,7 @@ void fragment() {
 	if (texture(sprite_tex, UV).a < 0.5) { discard; }
 	float depth = sample_depth_ndc(SCREEN_UV);
 	vec4 front = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
-	vec3 front_vs = front.xyz / front.w;
+	vec3 front_vs = front.xyz / max(front.w, 0.0001);
 	vec3 world_up_vs = (VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
 	float tan_pitch = max(0.0, world_up_vs.z) / max(world_up_vs.y, 0.25);
 	float upright_vz = VERTEX.z + clamp(v_upright_y, 0.0, 2.05) * tan_pitch;

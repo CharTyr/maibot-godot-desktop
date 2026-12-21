@@ -402,6 +402,12 @@ func _collect_hit_rects() -> Dictionary:
 	return hits
 
 
+func _consume_event() -> void:
+	var vp := get_viewport()
+	if vp != null:
+		vp.set_input_as_handled()
+
+
 func _input(event: InputEvent) -> void:
 	if not is_open:
 		return
@@ -409,7 +415,7 @@ func _input(event: InputEvent) -> void:
 		var kc := (event as InputEventKey).keycode
 		if kc == KEY_ESCAPE:
 			close_menu(true)
-			get_viewport().set_input_as_handled()
+			_consume_event()
 			return
 		if (kc == KEY_ENTER or kc == KEY_KP_ENTER) and not _ticket.is_empty():
 			if not _ticket_enabled():
@@ -418,7 +424,7 @@ func _input(event: InputEvent) -> void:
 				var chosen_k := _actions[0].duplicate(true)
 				close_menu(false)
 				action_selected.emit(chosen_k)
-			get_viewport().set_input_as_handled()
+			_consume_event()
 			return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseMotion:
@@ -443,34 +449,34 @@ func _input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if not _ticket.is_empty() and _ticket_close_rect.has_area() and _ticket_close_rect.has_point(mp):
 				close_menu(true)
-				get_viewport().set_input_as_handled()
+				_consume_event()
 				return
 			for i in range(_row_rects.size()):
 				if _row_rects[i].has_point(mp):
 					if not _ticket.is_empty() and not _ticket_enabled():
 						ValleyPocketUiTheme.play_sfx("deny", self)
-						get_viewport().set_input_as_handled()
+						_consume_event()
 						return
 					if _ticket.is_empty() and i < _actions.size() and bool(_actions[i].get("disabled", false)):
 						ValleyPocketUiTheme.play_sfx("deny", self)
-						get_viewport().set_input_as_handled()
+						_consume_event()
 						return
 					var chosen := _actions[i].duplicate(true)
 					if _ticket.is_empty():
 						ValleyPocketUiTheme.play_sfx("confirm", self)
 					close_menu(false)
 					action_selected.emit(chosen)
-					get_viewport().set_input_as_handled()
+					_consume_event()
 					return
 			if not _ticket.is_empty():
-				get_viewport().set_input_as_handled()
+				_consume_event()
 				if not _panel_rect.has_point(mp):
 					close_menu(false)
 					ticket_outside_clicked.emit(_ui_to_screen(mp))
 				return
 		close_menu(true)
 		if mb.button_index == MOUSE_BUTTON_LEFT:
-			get_viewport().set_input_as_handled()
+			_consume_event()
 
 
 static func _ease_out_back(t: float) -> float:

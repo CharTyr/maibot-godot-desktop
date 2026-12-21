@@ -2660,6 +2660,10 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			return _build_indoor_furniture_actions(fent, seat_hint)
 		if interior_stage.walk.is_point_walkable(wp.x, wp.z, 0.16):
 			actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": wp, "face_pos": wp})
+		elif player_actor != null and interior_stage.walk.bounds_rect().grow(0.75).has_point(Vector2(wp.x, wp.z)):
+			var cl_in: Vector3 = interior_stage.walk.clamp_to_nearest_walkable(wp, player_actor.current_anchor_pos)
+			if Vector2(cl_in.x - wp.x, cl_in.z - wp.z).length() <= 1.85:
+				actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": cl_in, "face_pos": wp})
 		return actions
 
 	# === B. Outdoor Island Click Resolution (strictly uses active outdoor map; disables home-island facilities on Mystery Island!) ===
@@ -2965,13 +2969,19 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 					tf_lbl = "填平水域" if amap.is_freshwater_cell(cell.x, cell.y) else "挖开水域"
 				actions.append({"kind": "terraform_cell", "cell": cell, "cliff_raise": true, "label": tf_lbl, "icon": tf_ic, "immediate": is_adj, "stand_pos": sp_tf, "face_pos": face_tf})
 			return actions
+	var active_nav: IsleTileNavScript = mystery_tour.tour_nav if (on_tour and mystery_tour != null and mystery_tour.tour_nav != null) else tile_nav
 	if amap.get_walkable_land(cell.x, cell.y):
 		var cpos := amap.cell_center_world(cell.x, cell.y)
-		actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": cpos, "face_pos": cpos})
+		var wpos := active_nav.clamp_subtile_safe(wp, cell) if active_nav != null else cpos
+		actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": wpos, "face_pos": wp})
 		if g in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.BEACH] and _is_tool_equipped("shovel"):
 			var adj_d := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 			if adj_d.x >= 0:
 				actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "铲地挖坑", "icon": "hammer", "stand_pos": amap.cell_center_world(adj_d.x, adj_d.y), "face_pos": cpos})
+	elif actions.is_empty() and active_nav != null and player_actor != null and player_controller != null and not (terraforming != null and terraforming.helmet_on):
+		var snap_out := active_nav.resolve_reachable_world_goal(player_actor.current_anchor_pos, wp, player_controller.allow_vault_nav, player_controller.allow_ladder_nav, 3.4)
+		if bool(snap_out.get("ok", false)):
+			actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": snap_out["pos"] as Vector3, "face_pos": wp})
 	return actions
 
 

@@ -1,8 +1,9 @@
 extends RefCounted
 class_name IsleMotor
 ## Direct kinematic player avatar motor for MaiValley ACNH baseline.
-## Moves at ACNH walk (4.4 m/s) / sprint (7.4 m/s) speeds, respects cliff drops,
-## river/sea edges, bridges, ramps, blocking placements, and ValleyPhysicsContract wall slide.
+## Moves at smooth walk (3.2 m/s) / sprint (5.4 m/s) speeds with organic angular turn smoothing,
+## arrival deceleration scaling, tangential 3D overhang sliding, solid character separation,
+## and strict cliff/water/ramp-cheek-wall invariants shared with IsleTileNav.
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 
@@ -10,6 +11,8 @@ const WALK_SPEED_MPS: float = 3.2
 const RUN_SPEED_MPS: float = 5.4
 const ACCEL_RATE: float = 28.0
 const DECEL_RATE: float = 34.0
+const TURN_RATE_RAD_S: float = 15.5
+const TURN_SNAP_PIVOT_RAD_S: float = 26.5
 const ACTOR_RADIUS_M: float = 0.40
 const INDOOR_ACTOR_RADIUS_M: float = 0.24
 const ACTOR_HEIGHT_M: float = 1.76
@@ -25,6 +28,24 @@ var facing_xz: Vector2 = Vector2(0.0, 1.0)
 
 func reset() -> void:
 	current_velocity_xz = Vector2.ZERO
+
+
+static func rotate_dir_smooth(cur_dir: Vector2, want_dir: Vector2, delta: float, base_rate: float = TURN_RATE_RAD_S) -> Vector2:
+	if want_dir.length_squared() < 0.0001:
+		return cur_dir
+	var wn := want_dir.normalized()
+	if cur_dir.length_squared() < 0.0001:
+		return wn
+	var cn := cur_dir.normalized()
+	var ang := cn.angle_to(wn)
+	var abs_a := absf(ang)
+	if abs_a <= 0.001:
+		return wn
+	var rate := TURN_SNAP_PIVOT_RAD_S if abs_a > 2.05 else base_rate
+	var max_step := rate * delta
+	if abs_a <= max_step:
+		return wn
+	return cn.rotated(signf(ang) * max_step).normalized()
 
 
 static func find_blocking_actor(
@@ -122,14 +143,26 @@ static func build_actor_slide_candidates(step_xz: Vector2, cur_pos: Vector3, blo
 	return out
 
 
-func step(actor: ValleyResidentActor, tile_map: IsleTileMapScript, input_xz: Vector2, is_running: bool, delta: float, other_actors: Array = []) -> Dictionary:
+func step(
+	actor: ValleyResidentActor,
+	tile_map: IsleTileMapScript,
+	input_xz: Vector2,
+	is_running: bool,
+	delta: float,
+	other_actors: Array = [],
+	speed_scale: float = 1.0
+) -> Dictionary:
 	if actor == null or tile_map == null or delta <= 0.0:
 		return {"moved_m": 0.0, "pos": Vector3.ZERO, "facing": facing_xz}
 
-	var max_spd := RUN_SPEED_MPS if is_running else WALK_SPEED_MPS
-	var target_vel := input_xz.normalized() * max_spd if input_xz.length_squared() > 0.001 else Vector2.ZERO
-	if target_vel.length_squared() > 0.001:
-		facing_xz = input_xz.normalized()
+	var eff_scale := clampf(speed_scale, 0.0, 1.25)
+	var max_spd := (RUN_SPEED_MPS if is_running else WALK_SPEED_MPS) * eff_scale
+	var has_input := input_xz.length_squared() > 0.001 and eff_scale > 0.005
+	var want_dir := input_xz.normalized() if input_xz.length_squared() > 0.001 else Vector2.ZERO
+	if want_dir.length_squared() > 0.001:
+		facing_xz = rotate_dir_smooth(facing_xz, want_dir, delta)
+	var target_vel := want_dir * max_spd if has_input else Vector2.ZERO
+	if has_input:
 		current_velocity_xz = current_velocity_xz.move_toward(target_vel, ACCEL_RATE * delta)
 	else:
 		current_velocity_xz = current_velocity_xz.move_toward(Vector2.ZERO, DECEL_RATE * delta)
@@ -148,18 +181,34 @@ func step(actor: ValleyResidentActor, tile_map: IsleTileMapScript, input_xz: Vec
 		if spd_now <= WALK_SPEED_MPS + 0.05
 		else lerpf(0.48, 1.0, clampf((spd_now - WALK_SPEED_MPS) / maxf(RUN_SPEED_MPS - WALK_SPEED_MPS, 0.1), 0.0, 1.0))
 	)
-	actor.apply_driven_motion(next_pos, facing_xz, moved_m, run_ratio)
+	var visual_facing := facing_xz
+	if moved_m > 0.002:
+		var actual_dir := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z) / moved_m
+		visual_facing = rotate_dir_smooth(facing_xz, actual_dir, delta * 0.65)
+	actor.apply_driven_motion(next_pos, visual_facing, moved_m, run_ratio)
 	return {"moved_m": moved_m, "pos": next_pos, "facing": facing_xz}
 
 
-func step_interior(actor: ValleyResidentActor, interior_walk: Variant, input_xz: Vector2, is_running: bool, delta: float, other_actors: Array = []) -> Dictionary:
+func step_interior(
+	actor: ValleyResidentActor,
+	interior_walk: Variant,
+	input_xz: Vector2,
+	is_running: bool,
+	delta: float,
+	other_actors: Array = [],
+	speed_scale: float = 1.0
+) -> Dictionary:
 	## Deterministic indoor kinematic movement along IsleInteriorWalk (0.5m cell grid, smooth wall & actor slide).
 	if actor == null or interior_walk == null or delta <= 0.0:
 		return {"moved_m": 0.0, "pos": Vector3.ZERO, "facing": facing_xz}
-	var max_spd := (RUN_SPEED_MPS * 0.78) if is_running else (WALK_SPEED_MPS * 0.85)
-	var target_vel := input_xz.normalized() * max_spd if input_xz.length_squared() > 0.001 else Vector2.ZERO
-	if target_vel.length_squared() > 0.001:
-		facing_xz = input_xz.normalized()
+	var eff_scale := clampf(speed_scale, 0.0, 1.25)
+	var max_spd := ((RUN_SPEED_MPS * 0.78) if is_running else (WALK_SPEED_MPS * 0.85)) * eff_scale
+	var has_input := input_xz.length_squared() > 0.001 and eff_scale > 0.005
+	var want_dir := input_xz.normalized() if input_xz.length_squared() > 0.001 else Vector2.ZERO
+	if want_dir.length_squared() > 0.001:
+		facing_xz = rotate_dir_smooth(facing_xz, want_dir, delta)
+	var target_vel := want_dir * max_spd if has_input else Vector2.ZERO
+	if has_input:
 		current_velocity_xz = current_velocity_xz.move_toward(target_vel, ACCEL_RATE * delta)
 	else:
 		current_velocity_xz = current_velocity_xz.move_toward(Vector2.ZERO, DECEL_RATE * delta)
@@ -178,6 +227,8 @@ func step_interior(actor: ValleyResidentActor, interior_walk: Variant, input_xz:
 			cands.append(sc)
 	cands.append(Vector2(step_xz.x, 0.0))
 	cands.append(Vector2(0.0, step_xz.y))
+	cands.append(step_xz.rotated(0.56) * 0.88)
+	cands.append(step_xz.rotated(-0.56) * 0.88)
 	for cand: Vector2 in cands:
 		if cand.length_squared() < 0.0000001:
 			continue
@@ -232,7 +283,6 @@ func resolve_overlap_outdoors(actor: ValleyResidentActor, tile_map: IsleTileMapS
 	var ov := find_overlapping_actor(actor, actor.current_anchor_pos, other_actors, ACTOR_SEP_OUTDOOR_M, ACTOR_SEP_OUTDOOR_SEATED_M)
 	if ov.is_empty():
 		return false
-	# Only displace the player when overlapping a seated/stationary actor (autonomous standing NPCs also depenetrate symmetrically!)
 	var step_len := minf(float(ov["pen"]) * 0.55 + 0.02, 2.0 * delta)
 	var away: Vector2 = ov["away_xz"] as Vector2
 	var cur_pos := actor.current_anchor_pos
@@ -261,7 +311,7 @@ func _is_solid_clear_at(w3d: World3D, foot_pos: Vector3, radius_m: float) -> boo
 
 
 func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_pos: Vector3, step_xz: Vector2, other_actors: Array = []) -> Vector3:
-	# Try full move, then smooth tangential actor-slide if blocked by a character, then axis wall slides
+	# Try full move, then smooth tangential actor-slide, then axis slides, then tangential 3D-overhang fan slides!
 	var cur_cell := IsleTileMapScript.world_to_cell(cur_pos.x, cur_pos.z)
 	var w3d := actor.get_world_3d() if actor.is_inside_tree() else null
 	var cur_solid_ok := _is_solid_clear_at(w3d, cur_pos, maxf(0.20, ACTOR_RADIUS_M - 0.04))
@@ -274,6 +324,11 @@ func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapSc
 				cands.append(sc)
 	cands.append(Vector2(step_xz.x, 0.0))
 	cands.append(Vector2(0.0, step_xz.y))
+	# Tangential fan probes glide cleanly around diagonal/round 3D furniture overhangs inside walkable tiles!
+	cands.append(step_xz.rotated(0.58) * 0.90)
+	cands.append(step_xz.rotated(-0.58) * 0.90)
+	cands.append(step_xz.rotated(1.08) * 0.78)
+	cands.append(step_xz.rotated(-1.08) * 0.78)
 	for cand_xz: Vector2 in cands:
 		if cand_xz.length_squared() < 0.0000001:
 			continue
@@ -293,7 +348,6 @@ func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapSc
 				if cur_solid_ok:
 					continue
 				if not _is_solid_clear_at(w3d, out_p, ACTOR_RADIUS_M * 0.55):
-					# If still deep inside solid from legacy save, allow stepping away onto walkable tile
 					pass
 		return out_p
 	return cur_pos

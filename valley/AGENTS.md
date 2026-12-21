@@ -32,4 +32,5 @@ Run `python3 valley/tools/lint_valley_contracts.py --with-godot` before finishin
 - Seating, beds, poses, handhelds, voxel actions: `godot/tools/isle_seating_check.gd`, `godot/tools/isle_home_routine_check.gd`, `godot/tools/isle_pickup_interaction_anim_check.gd`, `godot/tools/umbrella_check.gd`
 - Ambient soundscape, spatial biomes, cutaway window/hearth acoustics & background companion ducking: `godot/tools/isle_ambient_soundscape_check.gd`, `godot/tools/nature_check.gd` (`-- --dev-scene=0`)
 - Collision, passport, saves/backups/bundles: `godot/tools/isle_collision_overlap_check.gd`, `godot/tools/isle_passport_booklet_check.gd`, `godot/tools/isle_save_system_check.gd`
+- Nintendo pathfinding (semantic road/flower weights, multi-goal A*, outdoor/indoor any-angle string-pulling, Pure-Pursuit & narrow-bridge yielding): `godot/tools/isle_nintendo_pathfinding_check.gd`
 - Gameplay reference docs: [current design](docs/maivalley-gameplay.md) · [arrival](docs/acnh_phase_progress.md#双人居住地的第一天) · [daily life](docs/acnh_phase_progress.md#双人居住地的日常) · [hero routines](docs/acnh_phase_progress.md#主角的自主生活)

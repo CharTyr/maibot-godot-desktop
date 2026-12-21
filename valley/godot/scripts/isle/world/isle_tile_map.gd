@@ -61,7 +61,9 @@ var _ground_by_cell: Dictionary = {} # cell_idx -> non-blocking placement_id (gr
 var _bridge_cells: Dictionary = {} # cell_idx -> bridge_id
 var terrain_revision: int = 0
 var nav_revision: int = 0 # Bumped on BOTH terrain edits and blocking placement edits so IsleTileNav NEVER goes stale!
+var semantic_revision: int = 0 # Bumped on path_arr & non-blocking flora edits so IsleTileNav._cost_buf updates incrementally!
 var _acre_nav_revs: PackedInt32Array = PackedInt32Array()
+var _acre_sem_revs: PackedInt32Array = PackedInt32Array()
 var write_fence: bool = false # Opus Invariant #1: blocks ALL mutations to main island during Mystery Tours!
 
 const BUILDING_PLACEMENT_KINDS: Array[String] = [
@@ -105,8 +107,26 @@ func clear() -> void:
 	_building_apron_cells.clear()
 	terrain_revision = 0
 	nav_revision = 0
+	semantic_revision = 0
 	_acre_nav_revs.resize(ACRES_X * ACRES_Z)
 	_acre_nav_revs.fill(0)
+	_acre_sem_revs.resize(ACRES_X * ACRES_Z)
+	_acre_sem_revs.fill(0)
+
+
+func _mark_sem_dirty_rect(cx0: int, cz0: int, cx1: int, cz1: int) -> void:
+	semantic_revision += 1
+	if _acre_sem_revs.size() != ACRES_X * ACRES_Z:
+		_acre_sem_revs.resize(ACRES_X * ACRES_Z)
+		_acre_sem_revs.fill(semantic_revision)
+		return
+	var ax0 := clampi((cx0 - 1) / ACRE_SIZE, 0, ACRES_X - 1)
+	var az0 := clampi((cz0 - 1) / ACRE_SIZE, 0, ACRES_Z - 1)
+	var ax1 := clampi((cx1 + 1) / ACRE_SIZE, 0, ACRES_X - 1)
+	var az1 := clampi((cz1 + 1) / ACRE_SIZE, 0, ACRES_Z - 1)
+	for az in range(az0, az1 + 1):
+		for ax in range(ax0, ax1 + 1):
+			_acre_sem_revs[az * ACRES_X + ax] = semantic_revision
 
 
 func _mark_nav_dirty_rect(cx0: int, cz0: int, cx1: int, cz1: int) -> void:
@@ -126,9 +146,13 @@ func _mark_nav_dirty_rect(cx0: int, cz0: int, cx1: int, cz1: int) -> void:
 
 func _mark_all_nav_dirty() -> void:
 	nav_revision += 1
+	semantic_revision += 1
 	if _acre_nav_revs.size() != ACRES_X * ACRES_Z:
 		_acre_nav_revs.resize(ACRES_X * ACRES_Z)
 	_acre_nav_revs.fill(nav_revision)
+	if _acre_sem_revs.size() != ACRES_X * ACRES_Z:
+		_acre_sem_revs.resize(ACRES_X * ACRES_Z)
+	_acre_sem_revs.fill(semantic_revision)
 
 
 static func in_bounds(cx: int, cz: int) -> bool:
@@ -210,6 +234,7 @@ func set_path(cx: int, cz: int, p: int) -> void:
 	if path_arr[i] != v:
 		path_arr[i] = v
 		terrain_revision += 1
+		_mark_sem_dirty_rect(cx, cz, cx, cz)
 
 
 func get_chamfer(cx: int, cz: int) -> int:
@@ -514,6 +539,7 @@ func add_placement(entry: Dictionary) -> bool:
 		for dz in range(h):
 			for dx in range(w):
 				_ground_by_cell[idx(cx + dx, cz + dz)] = pid
+		_mark_sem_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
 	return true
 
 
@@ -556,6 +582,8 @@ func remove_placement(pid: String) -> Dictionary:
 					_ground_by_cell.erase(ci)
 	if bool(old.get("blocking", true)):
 		_mark_nav_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
+	else:
+		_mark_sem_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
 	return old
 
 

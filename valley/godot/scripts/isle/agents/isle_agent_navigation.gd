@@ -133,7 +133,7 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictio
 	if name == "fishing_spot":
 		for target in k.hero_life.fishing_spots(k):
 			var bank := Vector2i(target.stand_x, target.stand_z)
-			if k.tile_nav.find_path_cells(here, bank).ok:
+			if k.tile_nav.are_cells_connected(here, bank):
 				return {"ok": true, "cell": bank, "water": [target.x, target.z], "shadow": true}
 	if name in ["shore", "fishing_spot"]:
 		var coast := _shore(k, here)
@@ -149,8 +149,7 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictio
 			var space: PhysicsDirectSpaceState3D = null
 			if k.player_actor != null and k.player_actor.is_inside_tree() and k.player_actor.get_world_3d() != null:
 				space = k.player_actor.get_world_3d().direct_space_state
-			var best_score := 1 << 30
-			var best: Vector2i = pos
+			var manager_cands: Array = []
 			for dz in range(-2, 3):
 				for dx in range(-2, 3):
 					if dx == 0 and dz == 0:
@@ -158,22 +157,16 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictio
 					if Vector2(dx, dz).length() > 2.3:
 						continue
 					var cand := pos + Vector2i(dx, dz)
-					if not Map.in_bounds(cand.x, cand.y):
-						continue
-					if not k.tile_nav.is_walkable(cand.x, cand.y):
+					if not Map.in_bounds(cand.x, cand.y) or not k.tile_nav.is_walkable(cand.x, cand.y):
 						continue
 					if space != null and not ValleyPhysicsContract._is_capsule_free_at(space, k.tile_map.cell_center_world(cand.x, cand.y), 0.42, 1.76):
 						continue
-					var path: Dictionary = k.tile_nav.find_path_cells(here, cand)
-					if path.ok:
-						var ring := maxi(absi(dx), absi(dz))
-						var ring_pen := 0 if (absi(dx) + absi(dz) == 1) else (3 if ring == 1 else 6)
-						var sc := ring_pen + int(path.cells.size())
-						if sc < best_score:
-							best_score = sc
-							best = cand
-			if best_score < 1 << 30:
-				return {"ok": true, "cell": best, "face": pos}
+					var ring := maxi(absi(dx), absi(dz))
+					var ring_pen := 0.0 if (absi(dx) + absi(dz) == 1) else (3.0 if ring == 1 else 6.0)
+					manager_cands.append({"cell": cand, "bias": ring_pen})
+			var multi_res: Dictionary = k.tile_nav.find_path_to_any_cell(here, manager_cands)
+			if bool(multi_res.get("ok", false)):
+				return {"ok": true, "cell": multi_res["goal_cell"] as Vector2i, "face": pos}
 		return {"ok": false, "reason": "manager_not_nearby"}
 	if name in ["shop", "partner_cabin"] and bool(k.villagers.get("cabin_pending")):
 		return {"ok": false, "reason": "cabin_pending"}

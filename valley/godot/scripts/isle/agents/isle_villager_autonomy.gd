@@ -16,6 +16,7 @@ const Seating = preload("res://scripts/isle/world/isle_seating.gd")
 const IsleMotorScript = preload("res://scripts/isle/player/isle_motor.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleTileNavScript = preload("res://scripts/isle/world/isle_tile_nav.gd")
+const ResidentPassingScript = preload("res://scripts/resident_passing.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const Quirks = preload("res://scripts/isle/agents/isle_personality_quirks.gd")
 
@@ -88,6 +89,9 @@ var on_greet_player: Callable = Callable()
 var on_duo_game_player: Callable = Callable()
 var _cached_nav: IsleTileNavScript = null
 var _bound_nav: IsleTileNavScript = null
+var _npc_passing: Dictionary = {} # cid -> ResidentPassing
+var _npc_vel: Dictionary = {} # cid -> Vector2
+var _npc_facing: Dictionary = {} # cid -> Vector2
 var _bound_player: ValleyResidentActor = null
 var _bound_db: Variant = null
 var _bound_catalog: Variant = null
@@ -873,6 +877,57 @@ func _resolve_npc_actor_overlap(actor: ValleyResidentActor, tile_map: IsleTileMa
 			actor.apply_driven_motion(cand, d, step_len, 0.0)
 			return true
 	return false
+
+
+func _get_npc_passing(cid: String) -> ResidentPassingScript:
+	if not _npc_passing.has(cid):
+		_npc_passing[cid] = ResidentPassingScript.new()
+	return _npc_passing[cid] as ResidentPassingScript
+
+
+func _compute_npc_pursuit(cur_p: Vector3, wps: Array, pidx: int, lookahead_m: float, tile_map: IsleTileMapScript = null) -> Dictionary:
+	var n := wps.size()
+	if pidx >= n:
+		return {"target": cur_p, "rem_m": 0.0}
+	var p2 := Vector2(cur_p.x, cur_p.z)
+	var w0 := wps[pidx] as Vector3
+	var d0 := Vector2(w0.x, w0.z) - p2
+	var l0 := d0.length()
+	var rem_total := l0
+	for j in range(pidx + 1, n):
+		var a_j := wps[j - 1] as Vector3
+		var b_j := wps[j] as Vector3
+		rem_total += Vector2(b_j.x - a_j.x, b_j.z - a_j.z).length()
+	if pidx >= n - 1 or l0 >= lookahead_m:
+		return {"target": w0, "rem_m": rem_total}
+	var rem_l := lookahead_m - l0
+	var carrot := w0
+	var idx := pidx
+	while idx < n - 1 and rem_l > 0.001:
+		var va := wps[idx] as Vector3
+		var vb := wps[idx + 1] as Vector3
+		if absf(vb.y - va.y) > 0.35:
+			break
+		var seg := Vector2(vb.x - va.x, vb.z - va.z)
+		var sl := seg.length()
+		if sl <= 0.001:
+			idx += 1
+			continue
+		if rem_l <= sl:
+			var t := rem_l / sl
+			carrot = Vector3(lerpf(va.x, vb.x, t), lerpf(va.y, vb.y, t), lerpf(va.z, vb.z, t))
+			break
+		carrot = vb
+		rem_l -= sl
+		idx += 1
+	if tile_map != null:
+		var mid_x := (cur_p.x + carrot.x) * 0.5
+		var mid_z := (cur_p.z + carrot.z) * 0.5
+		var cc := IsleTileMapScript.world_to_cell(cur_p.x, cur_p.z)
+		var mc := IsleTileMapScript.world_to_cell(mid_x, mid_z)
+		if not tile_map.in_bounds(mc.x, mc.y) or not tile_map.get_walkable_land(mc.x, mc.y) or tile_map.is_water_cell(mc.x, mc.y) or tile_map.get_height(mc.x, mc.y) != tile_map.get_height(cc.x, cc.y):
+			return {"target": w0, "rem_m": rem_total}
+	return {"target": carrot, "rem_m": rem_total}
 
 
 func _step_actor_safely(
@@ -1673,10 +1728,12 @@ func tick(
 								plans[cid] = p
 								continue
 			if pidx < wps.size():
+				var my_prio := 20 if mode == "walk_to_cabin" else 10
+				actor.set_meta("isle_nav_prio", my_prio)
 				var wp_pos := wps[pidx] as Vector3
 				var d2 := Vector2(wp_pos.x - actor.current_anchor_pos.x, wp_pos.z - actor.current_anchor_pos.z)
 				var dist := d2.length()
-				var arrive_eps := 0.24 if (pidx < wps.size() - 1) else 0.42
+				var arrive_eps := 0.30 if (pidx < wps.size() - 1) else 0.36
 				if not other_actors.is_empty():
 					for oa_v in other_actors:
 						if not (oa_v is ValleyResidentActor):
@@ -1691,9 +1748,51 @@ func tick(
 						if Vector2(wp_pos.x - oap.x, wp_pos.z - oap.z).length() <= o_req + 0.18:
 							arrive_eps = maxf(arrive_eps, (o_req + 0.72) if (pidx < wps.size() - 1) else (o_req + 0.28))
 				if dist > arrive_eps:
-					var spd := 1.85 if mode == "walk_to_cabin" else 1.48
-					var step := minf(dist, spd * delta)
-					var next_p := _step_actor_safely(actor, tile_map, actor.current_anchor_pos, wp_pos, step, true, other_actors, cid)
+					var pur_npc := _compute_npc_pursuit(actor.current_anchor_pos, wps, pidx, 0.58, tile_map)
+					var carrot_p: Vector3 = pur_npc["target"] as Vector3
+					var rem_npc := float(pur_npc["rem_m"])
+					var raw_d2 := Vector2(carrot_p.x - actor.current_anchor_pos.x, carrot_p.z - actor.current_anchor_pos.z)
+					var raw_dir := raw_d2.normalized() if raw_d2.length_squared() > 0.0001 else d2.normalized()
+					var pass_inst := _get_npc_passing(cid)
+					var g_res := pass_inst.guide_isle_driven(actor, other_actors, tile_map, null, raw_dir, rem_npc, my_prio, delta)
+					if bool(g_res.get("yielding", false)):
+						p["_was_yielding"] = true
+					elif bool(p.get("_was_yielding", false)):
+						p["_was_yielding"] = false
+						p["path_dirty"] = true
+						plans[cid] = p
+						continue
+					if bool(g_res.get("yielding", false)) and bool(g_res.get("planted", false)):
+						p["_stall_s"] = 0.0
+						p["_walk_stall_s"] = 0.0
+						_npc_vel[cid] = Vector2.ZERO
+						var gz_act: ValleyResidentActor = g_res.get("gaze_actor") as ValleyResidentActor
+						var look_dir := raw_dir
+						if gz_act != null and is_instance_valid(gz_act):
+							var to_gz := Vector2(gz_act.current_anchor_pos.x - actor.current_anchor_pos.x, gz_act.current_anchor_pos.z - actor.current_anchor_pos.z)
+							if to_gz.length_squared() > 0.001:
+								look_dir = IsleMotorScript.rotate_dir_smooth(_npc_facing.get(cid, to_gz.normalized()) as Vector2, to_gz.normalized(), delta, 10.5)
+								_npc_facing[cid] = look_dir
+							actor.look_at_curiosity(gz_act.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 1.2, true)
+						actor.apply_driven_motion(actor.current_anchor_pos, look_dir, 0.0, 0.0)
+						plans[cid] = p
+						continue
+					var steer_dir: Vector2 = g_res["dir"] as Vector2
+					var base_spd := 1.85 if mode == "walk_to_cabin" else 1.48
+					var arrive_sc := clampf(sqrt(maxf(rem_npc, 0.0) / 0.62), 0.34, 1.0) if (rem_npc < 0.62 and not bool(g_res.get("yielding", false))) else 1.0
+					var eff_spd := base_spd * arrive_sc * float(g_res.get("speed_scale", 1.0))
+					var prev_v: Vector2 = _npc_vel.get(cid, Vector2.ZERO) as Vector2
+					var cur_v := prev_v.move_toward(steer_dir * eff_spd, 14.5 * delta)
+					_npc_vel[cid] = cur_v
+					if bool(g_res.get("yielding", false)):
+						p["_stall_s"] = 0.0
+						p["_walk_stall_s"] = 0.0
+						var gz_mov: ValleyResidentActor = g_res.get("gaze_actor") as ValleyResidentActor
+						if gz_mov != null and is_instance_valid(gz_mov):
+							actor.look_at_curiosity(gz_mov.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 1.4, true)
+					var step_target := actor.current_anchor_pos + Vector3(steer_dir.x * 1.2, 0.0, steer_dir.y * 1.2)
+					var step := minf(rem_npc + 0.35, cur_v.length() * delta)
+					var next_p := _step_actor_safely(actor, tile_map, actor.current_anchor_pos, step_target if bool(g_res.get("yielding", false)) else carrot_p, maxf(step, 0.008), true, other_actors, cid)
 					var stalled_step := is_inf(next_p.x)
 					if not stalled_step:
 						var prog_anchor: Variant = p.get("_walk_prog_pos", null)
@@ -1758,11 +1857,14 @@ func tick(
 						continue
 					var move_v := Vector2(next_p.x - actor.current_anchor_pos.x, next_p.z - actor.current_anchor_pos.z)
 					var move_len := move_v.length()
-					var move_dir := move_v / move_len if move_len > 0.0001 else d2.normalized()
+					var raw_m_dir := move_v / move_len if move_len > 0.0001 else d2.normalized()
+					var smooth_f := IsleMotorScript.rotate_dir_smooth(_npc_facing.get(cid, raw_m_dir) as Vector2, raw_m_dir, delta, 13.0)
+					_npc_facing[cid] = smooth_f
 					if move_len > 0.0005:
 						p["_blocked_repath"] = false
 						p["_blocked_count"] = 0
-					actor.apply_driven_motion(next_p, move_dir, move_len, 0.0)
+					var npc_rr := clampf(cur_v.length() / maxf(IsleMotorScript.WALK_SPEED_MPS, 0.1), 0.0, 1.0) * 0.44
+					actor.apply_driven_motion(next_p, smooth_f, move_len, npc_rr)
 					if mode != "walk_to_cabin":
 						active_social_actors.append({"cid": cid, "actor": actor, "p": p})
 					plans[cid] = p
@@ -1837,6 +1939,34 @@ func tick(
 						actor.show_pixel_bubble("star" if (clock_hour >= 19 or clock_hour < 6) else "sun", "", 2.4)
 			plans[cid] = p
 			continue
+
+		# Polite idle path-clearing etiquette: if Clover is actively walking straight through our spot (e.g. narrow bridgehead / doorway), step 0.65m aside & watch!
+		if p_actor != null and is_instance_valid(p_actor) and p_actor.visible and bool(p_actor.get("_driven_moving")):
+			var rel_id := Vector2(actor.current_anchor_pos.x - p_actor.current_anchor_pos.x, actor.current_anchor_pos.z - p_actor.current_anchor_pos.z)
+			var d_id := rel_id.length()
+			var pf_id: Vector2 = p_actor.get("_world_facing_xz") as Vector2
+			if d_id > 0.02 and d_id < 2.35 and pf_id.length_squared() > 0.01:
+				var pfn := pf_id.normalized()
+				var ahead_id := pfn.dot(rel_id)
+				var lat_id := Vector2(-pfn.y, pfn.x).dot(rel_id)
+				if ahead_id > -0.15 and absf(lat_id) < 0.92:
+					var perp_r := Vector2(-pfn.y, pfn.x)
+					var pref_s := 1.0 if lat_id >= 0.0 else -1.0
+					var yield_step := minf(0.95 - absf(lat_id), 1.95 * delta)
+					var moved_aside := false
+					for s_try: float in [pref_s, -pref_s, 0.0]:
+						var try_d := (perp_r * s_try + pfn * 0.28).normalized() if s_try != 0.0 else pfn
+						var cand_y := Vector3(actor.current_anchor_pos.x + try_d.x * yield_step, 0.0, actor.current_anchor_pos.z + try_d.y * yield_step)
+						cand_y.y = tile_map.world_surface_y(cand_y.x, cand_y.z)
+						if _can_npc_step_to(actor, tile_map, actor.current_anchor_pos, cand_y, other_actors):
+							var to_p := (-rel_id).normalized()
+							actor.apply_driven_motion(cand_y, to_p, yield_step, 0.0)
+							actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 1.5, true)
+							moved_aside = true
+							break
+					if moved_aside:
+						plans[cid] = p
+						continue
 
 		# Idle wait before picking next stroll / seat goal (with curiosity gaze & micro-choreo!)
 		active_social_actors.append({"cid": cid, "actor": actor, "p": p})

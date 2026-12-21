@@ -155,9 +155,10 @@ func advance(delta_xz: Vector2, yaw: float) -> void:
 	elif absf(view.x) < side_exit:
 		_side = 0
 	if has_dedicated_diag and _side == 0 and not _back:
-		if absf(view.x) > 0.30 and view.y >= -0.35:
+		var vy_gate: float = -0.43 if _diag != 0 else -0.29
+		if absf(view.x) > 0.30 and view.y >= vy_gate:
 			_diag = 1 if view.x > 0.0 else -1
-		elif absf(view.x) < 0.18:
+		elif absf(view.x) < 0.18 or view.y < -0.44:
 			_diag = 0
 	else:
 		_diag = 0

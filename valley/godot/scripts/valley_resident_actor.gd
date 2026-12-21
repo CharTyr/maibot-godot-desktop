@@ -2107,15 +2107,17 @@ func _update_standing_facing_from_world() -> void:
 	var vx: float = wn.dot(cam_right_xz)
 	var vz: float = wn.dot(cam_fwd_xz)
 
+	var front_back_vx_thr: float = 0.38 if (_standing_facing_mode == "front" or _standing_facing_mode == "back") else 0.28
+	var diag_vz_thr: float = 0.16 if _standing_facing_mode == "diag" else 0.27
 	if vz <= -0.72:
 		_standing_facing_mode = "back"
 		_standing_facing_dir = 0
-	elif absf(vx) < 0.33:
+	elif absf(vx) < front_back_vx_thr:
 		_standing_facing_mode = "front" if vz >= 0.0 else "back"
 		_standing_facing_dir = 0
 	else:
 		var sgn: int = 1 if vx > 0.0 else -1
-		if vz > 0.22 and has_dedicated_diag:
+		if vz > diag_vz_thr and has_dedicated_diag:
 			_standing_facing_mode = "diag"
 			_standing_facing_dir = sgn
 		elif has_dedicated_side:

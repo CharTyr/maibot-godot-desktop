@@ -1,5 +1,7 @@
 extends RefCounted
-## Short range steering only. No physics pushes or permanent edits to the walk grid.
+## Short range steering & Nintendo-style reciprocal passing etiquette.
+## Preserves 100% of State.WALKING `guide()` / `blocks_step()` AND provides `guide_isle_driven()`
+## for State.DRIVEN actors in Mai Valley Isle (canonical right-hand passing + narrow bridge step-aside & gaze!).
 const GAP := 0.74
 const LEVEL := 0.83
 const PASS := 1.86
@@ -15,6 +17,8 @@ var _side_peer: int = 0
 var _side: float = 0.0
 var _width: float = 0.0
 var _nearby: Array[Vector3] = []
+var _isle_choke_wait_s: float = 0.0
+var _isle_bend: float = 0.0
 
 
 func reset() -> void:
@@ -24,6 +28,8 @@ func reset() -> void:
 	_yield_to = 0
 	_side_peer = 0
 	_nearby.clear()
+	_isle_choke_wait_s = 0.0
+	_isle_bend = 0.0
 
 
 static func _xz(p: Vector3) -> Vector2:
@@ -191,8 +197,6 @@ func guide(a, direction: Vector2, remaining: float, last: bool, delta: float) ->
 				pace = 0.0
 			continue
 
-		# Intersecting routes: the resident already entering goes first.
-		# At a tie both actors use the same stable identifier to choose.
 		if moving and absf(alignment) < 0.74 and other_dir != Vector2.ZERO:
 			_nearby.append(q)
 			var denom = direction.cross(other_dir)
@@ -232,7 +236,6 @@ func guide(a, direction: Vector2, remaining: float, last: bool, delta: float) ->
 		var side: float = _side
 		if _side_peer != id:
 			if moving and alignment <= -0.20 and absf(lateral) < 0.42:
-				# Canonical world XZ normal ensures head-on walkers always pick opposite world sides.
 				var canon_seg: Vector2 = rel if a_prio else -rel
 				var canon_world_n: Vector2 = Vector2(-canon_seg.y, canon_seg.x).normalized()
 				var my_world_side: Vector2 = canon_world_n if a_prio else -canon_world_n
@@ -245,8 +248,6 @@ func guide(a, direction: Vector2, remaining: float, last: bool, delta: float) ->
 		else:
 			var lane = _lane(a, other, q.y, rel, ego_n * side, width, moving)
 			if lane == 0.0:
-				# Narrow bridge / corridor (< 0.22m lateral clearance on both sides):
-				# Higher-priority resident passes straight through while lower-priority resident yields/steps back.
 				if (moving and alignment <= -0.15) or other_yielding_to_me or _yield_to == id:
 					if a_prio:
 						keep_in_nearby = false
@@ -269,7 +270,6 @@ func guide(a, direction: Vector2, remaining: float, last: bool, delta: float) ->
 
 		if keep_in_nearby:
 			_nearby.append(q)
-		# Steer along the tangent of the passing circle, then ease back.
 		var turn = direction.angle_to(rel) + side * asin(minf(width / dist, 1.0))
 		if turn * side <= 0.0:
 			continue
@@ -279,7 +279,6 @@ func guide(a, direction: Vector2, remaining: float, last: bool, delta: float) ->
 		_width = width
 		passing = id
 
-	# Clamp immediate lateral sidestep bend before any adjacent wall or archway pier at actor's torso height (pos + UP * 0.5).
 	if absf(bend) > 0.02:
 		var ego_lat = Vector2(-direction.y, direction.x) * signf(bend)
 		var wall_clear: float = _raycast_lateral_wall_dist(a.get_world_3d(), p + Vector3.UP * 0.5, ego_lat, 0.85)
@@ -300,7 +299,6 @@ func guide(a, direction: Vector2, remaining: float, last: bool, delta: float) ->
 	return direction.rotated(_bend)
 
 
-# Recheck the actual physics result, including slides along furniture.
 func blocks_step(start: Vector3, end: Vector3) -> bool:
 	var step = _xz(end - start)
 	if step.is_zero_approx():
@@ -313,3 +311,160 @@ func blocks_step(start: Vector3, end: Vector3) -> bool:
 		if t > 0.0 and (r - step * t).length_squared() < eff_g2:
 			return true
 	return false
+
+
+# === Nintendo Isle State.DRIVEN Reciprocal Passing & Narrow-Bridge Etiquette ===
+
+static func _isle_world_to_cell(wx: float, wz: float) -> Vector2i:
+	var cx := clampi(int(floorf((wx + 112.0) * 0.5)), 0, 111)
+	var cz := clampi(int(floorf((wz + 96.0) * 0.5)), 0, 95)
+	return Vector2i(cx, cz)
+
+
+static func _is_isle_point_walkable(tile_map: Variant, interior_walk: Variant, ref_y: float, wx: float, wz: float) -> bool:
+	if interior_walk != null:
+		return bool(interior_walk.call("is_point_walkable", wx, wz, 0.24))
+	if tile_map == null:
+		return true
+	for off in [Vector2.ZERO, Vector2(0.38, 0.0), Vector2(-0.38, 0.0), Vector2(0.0, 0.38), Vector2(0.0, -0.38)]:
+		var c := _isle_world_to_cell(wx + off.x, wz + off.y)
+		if not bool(tile_map.call("get_walkable_land", c.x, c.y)):
+			return false
+		var sy := float(tile_map.call("world_surface_y", wx + off.x, wz + off.y))
+		if absf(sy - ref_y) > 0.65:
+			return false
+	return true
+
+
+static func _is_isle_choke_cell(tile_map: Variant, wx: float, wz: float) -> bool:
+	if tile_map == null:
+		return false
+	var c := _isle_world_to_cell(wx, wz)
+	if bool(tile_map.call("is_bridge_cell", c.x, c.y)):
+		return true
+	var r: Dictionary = tile_map.call("get_ramp_at", c.x, c.y) as Dictionary
+	return not r.is_empty()
+
+
+func guide_isle_driven(
+	actor: Variant,
+	other_actors: Array,
+	tile_map: Variant,
+	interior_walk: Variant,
+	desired_dir: Vector2,
+	remaining_m: float,
+	my_prio_rank: int,
+	delta: float
+) -> Dictionary:
+	## Reciprocal right-hand passing & Nintendo narrow-bridge step-aside + curiosity gaze for State.DRIVEN actors!
+	## Priority ranks: 30 = Player command, 25 = Agent command, 20 = Partner cabin duty, 10 = Autonomous stroll.
+	if actor == null or desired_dir.length_squared() < 0.0001 or other_actors.is_empty():
+		_isle_bend = move_toward(_isle_bend, 0.0, delta * 5.5)
+		_isle_choke_wait_s = 0.0
+		return {"dir": desired_dir.rotated(_isle_bend), "speed_scale": 1.0, "yielding": false, "gaze_actor": null}
+
+	var dir_n := desired_dir.normalized()
+	var p: Vector3 = actor.current_anchor_pos
+	var ego_right := Vector2(-dir_n.y, dir_n.x)
+	var target_bend := 0.0
+	var pace := 1.0
+	var yielding := false
+	var retreat_dir := Vector2.ZERO
+	var gaze_actor: Variant = null
+	var best_dist := 7.8
+	var self_on_choke := _is_isle_choke_cell(tile_map, p.x, p.z)
+	var ahead_on_choke := _is_isle_choke_cell(tile_map, p.x + dir_n.x * 1.6, p.z + dir_n.y * 1.6)
+
+	for o_v in other_actors:
+		if o_v == null or o_v == actor or not is_instance_valid(o_v) or not o_v.visible:
+			continue
+		if o_v.is_seated_or_seating() or o_v.is_getting_up():
+			continue
+		var q: Vector3 = o_v.current_anchor_pos
+		if absf(q.y - p.y) > LEVEL:
+			continue
+		var rel := Vector2(q.x - p.x, q.z - p.z)
+		var dist := rel.length()
+		if dist < 0.01 or dist > best_dist:
+			continue
+		var ahead := dir_n.dot(rel)
+		if ahead < -0.20:
+			continue
+		var lateral := ego_right.dot(rel)
+		if absf(lateral) > 1.65:
+			continue
+
+		var other_moving := bool(o_v.get("_driven_moving")) or int(o_v.state) == 4
+		var other_facing: Vector2 = o_v.get("_world_facing_xz") as Vector2
+		var head_on := other_moving and other_facing.length_squared() > 0.01 and dir_n.dot(other_facing.normalized()) < -0.25
+		var other_prio: int = int(o_v.get_meta("isle_nav_prio", 30 if String(o_v.char_id) == "clover" else 10))
+		var i_have_prio: bool = (my_prio_rank > other_prio) or (my_prio_rank == other_prio and _has_higher_priority(actor, o_v))
+
+		var other_on_choke := _is_isle_choke_cell(tile_map, q.x, q.z)
+		var mid := Vector3((p.x + q.x) * 0.5, (p.y + q.y) * 0.5, (p.z + q.z) * 0.5)
+		var mid_on_choke := _is_isle_choke_cell(tile_map, mid.x, mid.z)
+		var q25 := Vector3(lerpf(p.x, q.x, 0.25), mid.y, lerpf(p.z, q.z, 0.25))
+		var q75 := Vector3(lerpf(p.x, q.x, 0.75), mid.y, lerpf(p.z, q.z, 0.75))
+		var span_has_choke := self_on_choke or ahead_on_choke or other_on_choke or mid_on_choke or _is_isle_choke_cell(tile_map, q25.x, q25.z) or _is_isle_choke_cell(tile_map, q75.x, q75.z)
+		var right_ok := _is_isle_point_walkable(tile_map, interior_walk, mid.y, mid.x + ego_right.x * 0.56, mid.z + ego_right.y * 0.56)
+		var left_ok := _is_isle_point_walkable(tile_map, interior_walk, mid.y, mid.x - ego_right.x * 0.56, mid.z - ego_right.y * 0.56)
+		var in_narrow_choke := span_has_choke or (dist <= 3.6 and not right_ok and not left_ok)
+
+		if in_narrow_choke and (head_on or other_on_choke or self_on_choke):
+			if i_have_prio:
+				target_bend = 0.0
+				pace = minf(pace, 0.96)
+				best_dist = dist
+			elif _isle_choke_wait_s < 4.5:
+				best_dist = dist
+				gaze_actor = o_v
+				if self_on_choke:
+					var back_d := -dir_n
+					if _is_isle_point_walkable(tile_map, interior_walk, p.y, p.x + back_d.x * 0.45, p.z + back_d.y * 0.45):
+						retreat_dir = back_d
+						pace = 1.12
+						yielding = true
+						continue
+				# Step 0.94m clear of the oncoming walker's line at the bridgehead apron (> 0.72m solid radius), then plant feet & watch!
+				if absf(lateral) < 0.94:
+					var pref_sgn := -signf(lateral) if absf(lateral) > 0.05 else 1.0
+					for sgn: float in [pref_sgn, -pref_sgn]:
+						var side_v := ego_right * sgn
+						if _is_isle_point_walkable(tile_map, interior_walk, p.y, p.x + side_v.x * 0.52, p.z + side_v.y * 0.52):
+							retreat_dir = (side_v * 0.92 - dir_n * 0.25).normalized()
+							pace = 0.95
+							yielding = true
+							break
+				if retreat_dir == Vector2.ZERO:
+					pace = 0.0
+					yielding = true
+			continue
+		if dist > 3.6:
+			continue
+
+		# Open ground / paved road / spacious room: canonical right-hand arc passing!
+		if ahead > 0.05 and (dist < 2.8 or head_on) and remaining_m > 0.45:
+			var canon_seg := rel if i_have_prio else -rel
+			var canon_n := Vector2(-canon_seg.y, canon_seg.x).normalized()
+			var my_world_side := canon_n if i_have_prio else -canon_n
+			var pref_sign := 1.0 if ego_right.dot(my_world_side) >= 0.0 else -1.0
+			var chosen_sign := 0.0
+			for try_s: float in [pref_sign, -pref_sign]:
+				var probe := ego_right * (try_s * 0.52) + dir_n * 0.35
+				if _is_isle_point_walkable(tile_map, interior_walk, p.y, p.x + probe.x, p.z + probe.y):
+					chosen_sign = try_s
+					break
+			if chosen_sign != 0.0:
+				var urgency := clampf((3.0 - dist) / 2.1, 0.15, 1.0)
+				target_bend = clampf(chosen_sign * 0.62 * urgency, -0.78, 0.78)
+				best_dist = dist
+
+	if yielding:
+		_isle_choke_wait_s += delta
+		_isle_bend = 0.0
+		var out_d := retreat_dir if retreat_dir.length_squared() > 0.01 else dir_n
+		return {"dir": out_d, "speed_scale": pace, "yielding": true, "planted": pace <= 0.01, "gaze_actor": gaze_actor}
+
+	_isle_choke_wait_s = maxf(0.0, _isle_choke_wait_s - delta * 1.5)
+	_isle_bend = move_toward(_isle_bend, target_bend, delta * 5.2)
+	return {"dir": dir_n.rotated(_isle_bend), "speed_scale": pace, "yielding": false, "planted": false, "gaze_actor": null}

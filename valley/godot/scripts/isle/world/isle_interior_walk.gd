@@ -1,21 +1,50 @@
 extends RefCounted
 class_name IsleInteriorWalk
-## Pure deterministic indoor walk surface & half-cell A* pathfinder.
+## Pure deterministic indoor walk surface, 8-directional Octile A*, & capsule-swept Any-Angle String-Puller.
 ## Zero physics-space race conditions on first indoor frame or in headless tests!
+## Eliminates 4-dir Manhattan zig-zag staircases across spacious 16x11.6m rooms while strictly guarding furniture corners.
 
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 
 const SOLID_CLEARANCE_M: float = 0.14
+const STRING_PULL_RADIUS_M: float = 0.36
+const WALL_COMFORT_BIAS: float = 0.06
 
 var mask_info: Dictionary = {}
 var _grid: PackedByteArray = PackedByteArray()
+var _step_cost: PackedFloat32Array = PackedFloat32Array()
 var _w: int = 0
 var _h: int = 0
 var _ox: int = 0
 var _oz: int = 0
 var _solid_rects: Array[Rect2] = []
 var _safe_zones: Array[Rect2] = []
+
+# Zero-allocation flat A* buffers for indoor rooms (up to 64x48 = 3,072 cells)
+var _search_id: int = 0
+var _seen_stamp: PackedInt32Array = PackedInt32Array()
+var _closed_stamp: PackedInt32Array = PackedInt32Array()
+var _g_buf: PackedFloat32Array = PackedFloat32Array()
+var _parent_buf: PackedInt32Array = PackedInt32Array()
+var _heap_f: PackedFloat32Array = PackedFloat32Array()
+var _heap_cell: PackedInt32Array = PackedInt32Array()
+var _heap_size: int = 0
+
+
+func _ensure_buffers(n: int) -> void:
+	if _seen_stamp.size() < n:
+		_seen_stamp.resize(n)
+		_seen_stamp.fill(0)
+		_closed_stamp.resize(n)
+		_closed_stamp.fill(0)
+		_g_buf.resize(n)
+		_parent_buf.resize(n)
+		_search_id = 0
+	if _heap_f.size() < maxi(512, n * 2):
+		var cap := maxi(512, n * 2)
+		_heap_f.resize(cap)
+		_heap_cell.resize(cap)
 
 
 func rebuild(p_mask_info: Dictionary, room_items: Array, db: IsleContentDBScript, solid_rects: Array[Rect2] = []) -> void:
@@ -72,6 +101,24 @@ func rebuild(p_mask_info: Dictionary, room_items: Array, db: IsleContentDBScript
 				var wz := (float(cz2) + 0.5) * IsleRoomLayoutScript.CELL_M
 				if _is_solid_blocked(wx, wz, SOLID_CLEARANCE_M):
 					_grid[iz * _w + ix] = 0
+
+	# Precompute subtle hallway/furniture comfort bias (+0.06 near walls/furniture so paths center naturally!)
+	var n := _w * _h
+	_ensure_buffers(n)
+	_step_cost.resize(n)
+	for iz_c in range(_h):
+		var ro := iz_c * _w
+		for ix_c in range(_w):
+			var ci := ro + ix_c
+			if _grid[ci] == 0:
+				_step_cost[ci] = 99.0
+				continue
+			var near_wall := (
+				ix_c == 0 or ix_c + 1 == _w or iz_c == 0 or iz_c + 1 == _h
+				or _grid[ci - 1] == 0 or _grid[ci + 1] == 0
+				or _grid[ci - _w] == 0 or _grid[ci + _w] == 0
+			)
+			_step_cost[ci] = (1.0 + WALL_COMFORT_BIAS) if near_wall else 1.0
 
 
 func bounds_rect() -> Rect2:
@@ -147,7 +194,6 @@ func clamp_to_nearest_walkable(pos: Vector3, prefer_near: Vector3 = Vector3.INF)
 				elif sc < fallback_score:
 					fallback_score = sc
 					cell_fallback = Vector3(wx, 0.0, wz)
-		# Check one additional ring once we find a walkable cell so diagonal ring corners never beat a closer cardinal cell!
 		if found_in_ring and best_score < float(r) * IsleRoomLayoutScript.CELL_M:
 			break
 	if not is_inf(best_pt.x):
@@ -157,43 +203,195 @@ func clamp_to_nearest_walkable(pos: Vector3, prefer_near: Vector3 = Vector3.INF)
 	return mask_info.get("spawn_front", Vector3.ZERO) as Vector3
 
 
-func find_path_world(start_pos: Vector3, goal_pos: Vector3) -> Dictionary:
-	var s := IsleRoomLayoutScript.world_to_cell2(start_pos.x, start_pos.z)
-	var g := IsleRoomLayoutScript.world_to_cell2(goal_pos.x, goal_pos.z)
-	if not _is_cell_walkable(g.x, g.y) or not is_point_walkable(goal_pos.x, goal_pos.z):
-		var cl := clamp_to_nearest_walkable(goal_pos)
-		g = IsleRoomLayoutScript.world_to_cell2(cl.x, cl.z)
-	if not _is_cell_walkable(s.x, s.y):
-		var cls := clamp_to_nearest_walkable(start_pos)
-		s = IsleRoomLayoutScript.world_to_cell2(cls.x, cls.z)
-	if s == g:
-		var end_p := Vector3(goal_pos.x, 0.0, goal_pos.z) if is_point_walkable(goal_pos.x, goal_pos.z) else clamp_to_nearest_walkable(goal_pos)
-		return {"ok": true, "waypoints": [end_p]}
+func _heap_push(f_val: float, cell_idx: int) -> void:
+	var i := _heap_size
+	if i >= _heap_f.size():
+		var nc := _heap_f.size() * 2
+		_heap_f.resize(nc)
+		_heap_cell.resize(nc)
+	_heap_size = i + 1
+	while i > 0:
+		var p := (i - 1) >> 1
+		if f_val < _heap_f[p]:
+			_heap_f[i] = _heap_f[p]
+			_heap_cell[i] = _heap_cell[p]
+			i = p
+		else:
+			break
+	_heap_f[i] = f_val
+	_heap_cell[i] = cell_idx
 
-	# Lightweight BFS/A* over small indoor half-meter grid (<= 64x48 cells)
-	var came_from: Dictionary = {}
-	var open: Array[Vector2i] = [s]
-	came_from[s] = s
+
+func _heap_pop() -> int:
+	var top := _heap_cell[0]
+	_heap_size -= 1
+	var n := _heap_size
+	if n <= 0:
+		return top
+	var lf := _heap_f[n]
+	var lc := _heap_cell[n]
+	var i := 0
+	var half := n >> 1
+	while i < half:
+		var l := (i << 1) + 1
+		var r := l + 1
+		var best := l
+		var bf := _heap_f[l]
+		if r < n and _heap_f[r] < bf:
+			best = r
+			bf = _heap_f[r]
+		if bf < lf:
+			_heap_f[i] = bf
+			_heap_cell[i] = _heap_cell[best]
+			i = best
+		else:
+			break
+	_heap_f[i] = lf
+	_heap_cell[i] = lc
+	return top
+
+
+func _can_shortcut_indoor(p_a: Vector3, p_b: Vector3) -> bool:
+	var d := Vector2(p_b.x - p_a.x, p_b.z - p_a.z).length()
+	if d <= 0.04:
+		return true
+	var steps := maxi(2, int(ceilf(d / 0.12)))
+	for s_i in range(1, steps):
+		var t := float(s_i) / float(steps)
+		if not is_point_walkable(lerpf(p_a.x, p_b.x, t), lerpf(p_a.z, p_b.z, t), STRING_PULL_RADIUS_M):
+			return false
+	return true
+
+
+func _smooth_indoor_waypoints(raw: Array[Vector3]) -> Array[Vector3]:
+	var n := raw.size()
+	if n <= 2:
+		return raw
+	var out: Array[Vector3] = [raw[0]]
+	var cur := 0
+	while cur < n - 1:
+		var nxt := cur + 1
+		var try_j := n - 1
+		while try_j > cur + 1:
+			if _can_shortcut_indoor(raw[cur], raw[try_j]):
+				nxt = try_j
+				break
+			try_j -= 1
+		out.append(raw[nxt])
+		cur = nxt
+	return out
+
+
+func find_path_world(start_pos: Vector3, goal_pos: Vector3, smooth_path: bool = true) -> Dictionary:
+	if _w <= 0 or _h <= 0 or _grid.size() != _w * _h:
+		return {"ok": false, "waypoints": []}
+	var safe_start := Vector3(start_pos.x, 0.0, start_pos.z) if is_point_walkable(start_pos.x, start_pos.z) else clamp_to_nearest_walkable(start_pos)
+	var safe_goal := Vector3(goal_pos.x, 0.0, goal_pos.z) if is_point_walkable(goal_pos.x, goal_pos.z) else clamp_to_nearest_walkable(goal_pos)
+	var s := IsleRoomLayoutScript.world_to_cell2(safe_start.x, safe_start.z)
+	var g := IsleRoomLayoutScript.world_to_cell2(safe_goal.x, safe_goal.z)
+	if not _is_cell_walkable(s.x, s.y) or not _is_cell_walkable(g.x, g.y):
+		return {"ok": false, "waypoints": []}
+	if s == g:
+		return {"ok": true, "waypoints": [safe_goal]}
+	if smooth_path and _can_shortcut_indoor(safe_start, safe_goal):
+		return {"ok": true, "waypoints": [safe_start, safe_goal]}
+
+	var n := _w * _h
+	_ensure_buffers(n)
+	if _step_cost.size() != n:
+		_step_cost.resize(n)
+		_step_cost.fill(1.0)
+	_search_id += 1
+	if _search_id >= 2000000000:
+		_seen_stamp.fill(0)
+		_closed_stamp.fill(0)
+		_search_id = 1
+	var sid := _search_id
+
+	var s_ix := s.x - _ox
+	var s_iz := s.y - _oz
+	var g_ix := g.x - _ox
+	var g_iz := g.y - _oz
+	var s_idx := s_iz * _w + s_ix
+	var g_idx := g_iz * _w + g_ix
+
+	_heap_size = 0
+	_seen_stamp[s_idx] = sid
+	_g_buf[s_idx] = 0.0
+	_parent_buf[s_idx] = -1
+	_heap_push(0.0, s_idx)
+
 	var found := false
-	var head := 0
-	while head < open.size() and head < 2048:
-		var cur := open[head]
-		head += 1
-		if cur == g:
+	var expansions := 0
+	while _heap_size > 0 and expansions < 3072:
+		var cur_idx := _heap_pop()
+		if _closed_stamp[cur_idx] == sid:
+			continue
+		_closed_stamp[cur_idx] = sid
+		expansions += 1
+		if cur_idx == g_idx:
 			found = true
 			break
-		for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-			var nxt: Vector2i = cur + d
-			if not came_from.has(nxt) and _is_cell_walkable(nxt.x, nxt.y):
-				came_from[nxt] = cur
-				open.append(nxt)
+		var cz := cur_idx / _w
+		var cx := cur_idx - cz * _w
+		var cur_g := _g_buf[cur_idx]
+		var cw := _step_cost[cur_idx]
+
+		# 4 cardinal steps
+		for dir_i in 4:
+			var dx := 1 if dir_i == 0 else (-1 if dir_i == 1 else 0)
+			var dz := 1 if dir_i == 2 else (-1 if dir_i == 3 else 0)
+			var nx := cx + dx
+			var nz := cz + dz
+			if nx < 0 or nx >= _w or nz < 0 or nz >= _h:
+				continue
+			var ni := nz * _w + nx
+			if _grid[ni] == 0 or _closed_stamp[ni] == sid:
+				continue
+			var cand_g := cur_g + 0.5 * (cw + _step_cost[ni])
+			if _seen_stamp[ni] != sid or cand_g < _g_buf[ni]:
+				_seen_stamp[ni] = sid
+				_g_buf[ni] = cand_g
+				_parent_buf[ni] = cur_idx
+				var adx := absi(g_ix - nx)
+				var adz := absi(g_iz - nz)
+				var h_est := (float(adx if adx >= adz else adz) + 0.4142 * float(adz if adx >= adz else adx)) * 1.0004
+				_heap_push(cand_g + h_est, ni)
+
+		# 4 diagonal steps (both orthogonal flanks MUST be walkable so furniture corners are never clipped!)
+		for diag_i in 4:
+			var ddx := 1 if (diag_i == 0 or diag_i == 2) else -1
+			var ddz := 1 if (diag_i == 0 or diag_i == 1) else -1
+			var nx := cx + ddx
+			var nz := cz + ddz
+			if nx < 0 or nx >= _w or nz < 0 or nz >= _h:
+				continue
+			var ni := nz * _w + nx
+			if _grid[ni] == 0 or _closed_stamp[ni] == sid:
+				continue
+			if _grid[cz * _w + nx] == 0 or _grid[nz * _w + cx] == 0:
+				continue
+			var cand_g := cur_g + 1.4142135 * 0.5 * (cw + _step_cost[ni])
+			if _seen_stamp[ni] != sid or cand_g < _g_buf[ni]:
+				_seen_stamp[ni] = sid
+				_g_buf[ni] = cand_g
+				_parent_buf[ni] = cur_idx
+				var adx := absi(g_ix - nx)
+				var adz := absi(g_iz - nz)
+				var h_est := (float(adx if adx >= adz else adz) + 0.4142 * float(adz if adx >= adz else adx)) * 1.0004
+				_heap_push(cand_g + h_est, ni)
+
 	if not found:
 		return {"ok": false, "waypoints": []}
-	var rev: Array[Vector3] = []
-	var cur_b := g
-	while cur_b != s:
-		rev.append(Vector3((float(cur_b.x) + 0.5) * IsleRoomLayoutScript.CELL_M, 0.0, (float(cur_b.y) + 0.5) * IsleRoomLayoutScript.CELL_M))
-		cur_b = came_from[cur_b] as Vector2i
-	rev.append(Vector3(start_pos.x, 0.0, start_pos.z))
+
+	var rev: Array[Vector3] = [safe_goal]
+	var walk_idx := _parent_buf[g_idx]
+	while walk_idx >= 0 and walk_idx != s_idx:
+		var wz_i := walk_idx / _w
+		var wx_i := walk_idx - wz_i * _w
+		rev.append(Vector3((float(wx_i + _ox) + 0.5) * IsleRoomLayoutScript.CELL_M, 0.0, (float(wz_i + _oz) + 0.5) * IsleRoomLayoutScript.CELL_M))
+		walk_idx = _parent_buf[walk_idx]
+	rev.append(safe_start)
 	rev.reverse()
-	return {"ok": true, "waypoints": rev}
+	var wps := _smooth_indoor_waypoints(rev) if smooth_path else rev
+	return {"ok": true, "waypoints": wps}

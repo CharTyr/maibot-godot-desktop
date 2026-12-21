@@ -1094,7 +1094,7 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 				_add_box(sign_board, Vector3(side_x * 0.17, 0.12, 0.16), Vector3(0.24, 0.44, 0.07), Color("#548C58"), Vector3(0, 0, -side_x * 0.8))
 
 
-static func build_shop_fixture(kind: String, id: String) -> Node3D:
+static func build_shop_fixture(kind: String, id: String, display_dye: int = 0) -> Node3D:
 	var root := Node3D.new()
 	var oak := Color("#C78A57")
 	var trim := Color("#80513E")
@@ -1102,31 +1102,65 @@ static func build_shop_fixture(kind: String, id: String) -> Node3D:
 	var brass := Color("#F2BD58")
 	var sage := Color("#518977")
 	if kind == "mannequin":
-		# Use the unified voxel garment renderer so shop mannequins match the live 3D voxel wardrobe.
-		var VoxelBaker := preload("res://scripts/voxel_character/voxel_portrait_baker.gd")
-		var vox_im := VoxelBaker.render_garment_icon(id, Closet.slot_for_garment(id) if not Closet.slot_for_garment(id).is_empty() else "outfit", 0)
-		var garment: Texture2D = ImageTexture.create_from_image(vox_im) if (vox_im != null and not vox_im.is_empty()) else null
-		_add_cyl(root, Vector3(0, 0.06, 0), 0.52, 0.48, 0.12, trim)
-		_add_cyl(root, Vector3(0, 0.14, 0), 0.44, 0.44, 0.06, brass)
-		_add_cyl(root, Vector3(0, 0.7, 0), 0.055, 0.055, 1.1, oak)
-		_add_cyl(root, Vector3(0, 1.94, 0), 0.16, 0.13, 0.44, cream)
-		_add_sphere(root, Vector3(0, 2.55, 0), 0.48, Color("#EBC195"))
-		_add_cyl(root, Vector3(0, 2.1, 0), 0.21, 0.21, 0.08, brass)
-		if garment != null:
-			var cloth := StandardMaterial3D.new()
-			cloth.albedo_texture = garment
-			cloth.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-			cloth.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-			cloth.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			cloth.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-			var panel := QuadMesh.new()
-			panel.size = garment.get_size() * (1.94 / maxf(garment.get_width(), garment.get_height()))
-			panel.material = cloth
-			var shirt := MeshInstance3D.new()
-			shirt.name = "Garment"
-			shirt.mesh = panel
-			shirt.position = Vector3(0, 2.07 - panel.size.y * 0.5, 0.42)
-			root.add_child(shirt)
+		# True 3D faceless warm-birch VoxelActorRig boutique mannequin on a low wooden pedestal (zero 2D paper quads!).
+		var VoxelBridge := preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
+		var VoxelPatterns := preload("res://scripts/voxel_character/voxel_patterns.gd")
+		var VoxelRig := preload("res://scripts/voxel_character/voxel_actor_rig.gd")
+		var slot := Closet.slot_for_garment(id)
+		if slot.is_empty():
+			slot = "outfit"
+		_add_cyl(root, Vector3(0, 0.04, 0), 0.50, 0.46, 0.08, trim)
+		_add_cyl(root, Vector3(0, 0.09, 0), 0.42, 0.40, 0.04, oak)
+		_add_cyl(root, Vector3(0, 0.115, 0), 0.15, 0.15, 0.02, brass)
+		var tmp_cl := Closet.new()
+		tmp_cl.grant_garment(id, display_dye)
+		tmp_cl.equip_garment(slot, id, display_dye)
+		var book := VoxelBridge.book_from_recipe(tmp_cl.apply_to_recipe({}))
+		book.tone = Color("#DFC29E")
+		book.images["skin"] = VoxelPatterns.bare(book.tone)
+		book.images["face"] = VoxelPatterns.blank("face")
+		book.settings["bangs"] = (VoxelPatterns.OPTIONS["bangs"] as Array).size() - 1
+		book.settings["sides"] = (VoxelPatterns.OPTIONS["sides"] as Array).size() - 1
+		book.settings["rear"] = (VoxelPatterns.OPTIONS["rear"] as Array).size() - 1
+		book.settings["locks"] = 0
+		book.settings["ratio"] = 2
+		var mid := Closet.maker_id_for_garment(id)
+		var keep_sig_bottom := (slot == "outfit") and (VoxelBridge.OUTFIT_SIGNATURE_EXTRAS.get(mid, {}) as Dictionary).has("bottom")
+		if slot != "outfit":
+			book.settings["top"] = VoxelPatterns.Wardrobe.EMPTY["top"]
+			book.dyes.erase("top")
+		if slot != "bottom" and not keep_sig_bottom:
+			book.settings["bottom"] = VoxelPatterns.Wardrobe.EMPTY["bottom"]
+			book.dyes.erase("bottom")
+		if slot != "shoes":
+			book.settings["shoes"] = VoxelPatterns.Wardrobe.EMPTY["shoes"]
+			book.dyes.erase("shoes")
+		if slot != "hat":
+			book.settings["hat"] = VoxelPatterns.Wardrobe.EMPTY["hat"]
+			book.dyes.erase("hat")
+		if slot != "back":
+			book.settings["back"] = VoxelPatterns.Wardrobe.EMPTY["back"]
+			book.dyes.erase("back")
+		if slot == "glasses":
+			book.settings["pin"] = 2
+			book.clip_id = ""
+			book.clip_dye = ""
+		elif slot == "clip":
+			book.settings["pin"] = 1
+		else:
+			book.settings["pin"] = 0
+			book.clip_id = ""
+			book.clip_dye = ""
+		book.rebuild()
+		var rig := VoxelRig.new()
+		rig.name = "MannequinRig"
+		rig.position = Vector3(0.0, 0.11, 0.0)
+		rig.rotation_degrees.y = 148.0 if slot == "back" else (-16.0 if slot == "clip" else 14.0)
+		root.add_child(rig)
+		rig.setup(book)
+		rig.set_process(false)
+		root.set_meta("mannequin_garment_id", id)
+		root.set_meta("mannequin_slot", slot)
 		return root
 	if kind in ["tools", "garden", "crops"]:
 		sage = {"tools": Color("#577888"), "garden": Color("#568854"), "crops": Color("#BE674A")}[kind]

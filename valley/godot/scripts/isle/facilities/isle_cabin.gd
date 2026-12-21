@@ -2,6 +2,7 @@ extends RefCounted
 ## A shelf holds one real unit. A unit is either on display, in storage, or with its buyer.
 const Rng = preload("res://scripts/isle/core/isle_rng.gd")
 const Shop = preload("res://scripts/isle/facilities/isle_shop.gd")
+const Closet = preload("res://scripts/isle/player/isle_closet.gd")
 const SITE := "manager_cabin"
 const TITLES := {
 	"main": "一楼前厅",
@@ -194,7 +195,7 @@ func room_items(room: String) -> Array:
 			# Interactive boutique department fixtures (rack, vanity accessories, fitting booth, folded clothes, hats)
 			items.append({"id": "furn_tailor_rack", "uid": "rack", "department": "clothes", "x2": -18, "z2": -17})
 			items.append({"id": "furn_vanity_mirror_desk", "uid": "accessories", "department": "accessories", "x2": -3, "z2": -17})
-			items.append({"id": "furn_tailor_booth", "uid": "booth", "department": "clothes", "x2": 19, "z2": -17})
+			items.append({"id": "furn_tailor_booth", "uid": "booth", "fitting_room": true, "x2": 19, "z2": -17})
 			items.append({"id": "furn_wooden_table", "uid": "tailor", "fixture": "tailor", "department": "clothes", "x2": 5, "z2": 10})
 			items.append({"id": "furn_wooden_table", "uid": "hats", "fixture": "hats", "department": "accessories", "x2": 13, "z2": 10})
 			# Disciplined boutique framing decor (non-sale, zero window obstruction)
@@ -475,6 +476,143 @@ func buy(k: Node, id: String, uid: String, customer_order: bool = false, from_ca
 	k.villagers.life.record(k, "order" if customer_order else "buy", verb + k.db.get_item_name(id) + "  −%d G" % price,
 		{"item_id": id, "stock_id": uid, "cost": price})
 	return {"ok": true, "item_id": id, "stock_id": uid, "price": price, "ordered": customer_order}
+
+
+static func legal_dyes_for_item(db: Variant, id: String) -> Array[int]:
+	var out: Array[int] = []
+	if db != null and db.has_method("get_garment_def"):
+		var gdef: Dictionary = db.call("get_garment_def", id) as Dictionary
+		for dv in (gdef.get("dyes", []) as Array):
+			var di := clampi(int(dv), 0, Closet.Maker.DYES.size() - 1)
+			if not out.has(di):
+				out.append(di)
+	if out.is_empty():
+		out.append(0)
+	out.sort()
+	return out
+
+
+func buy_wearable_to_closet(
+	k: Node,
+	id: String,
+	uid: String,
+	dye_idx: int = 0,
+	wear_now: bool = false,
+	customer_order: bool = false,
+	from_catalog: bool = false
+) -> Dictionary:
+	var slot := Closet.slot_for_garment(id)
+	if slot.is_empty():
+		return buy(k, id, uid, customer_order, from_catalog)
+	var legal := legal_dyes_for_item(k.db, id)
+	var dv := clampi(dye_idx, 0, Closet.Maker.DYES.size() - 1)
+	if not legal.has(dv):
+		return {"ok": false, "reason": "illegal_dye"}
+	if customer_order:
+		return buy(k, id, uid, true, from_catalog)
+	var day := maxi(k.clock.high_water_day_key, k.clock.get_current_day_key())
+	var price := int(k.db.get_item(id).get("buy_price", 0))
+	if price <= 0:
+		return {"ok": false, "reason": "unknown_item"}
+	var stored: bool = from_catalog and known.has(id) and warehouse.get(uid) == id
+	if uid.is_empty() or (stock.get(id) != uid and not stored):
+		return {"ok": false, "reason": "sold"}
+	if k.closet.owns(id, dv):
+		return {"ok": false, "reason": "already_owned"}
+	if not k.wallet.spend_any(price):
+		return {"ok": false, "reason": "insufficient_funds"}
+	if stored:
+		warehouse.erase(uid)
+	else:
+		stock.erase(id)
+	if not known.has(id):
+		known.append(id)
+	if locally_managed(k) and catalog_uid(id).is_empty():
+		request_stock(id, day)
+	elif not stored and not pending_sales.has(id):
+		pending_sales.append(id)
+	k.closet.grant_garment(id, dv)
+	var did_wear := false
+	if wear_now and (k.swim_state == null or not k.swim_state.is_in_water()):
+		if not (k.closet.is_wearing_wetsuit() and id not in Closet.WETSUIT_IDS):
+			did_wear = bool(k.closet.equip_garment_smart(slot, id, dv).get("ok", false))
+	if k.nook_miles != null:
+		k.nook_miles.record_stat("bells_spent", price)
+	k.villagers.life.record(k, "buy", "买下" + k.db.get_item_name(id) + "  −%d G" % price,
+		{"item_id": id, "stock_id": uid, "dye": dv, "cost": price, "to_closet": true})
+	return {"ok": true, "item_id": id, "stock_id": uid, "dye": dv, "price": price, "wore": did_wear, "to_closet": true}
+
+
+func buy_fitting_room_cart(
+	k: Node,
+	cart: Array,
+	draft_eq: Dictionary,
+	draft_var: Dictionary,
+	wear_now: bool = true
+) -> Dictionary:
+	if k.swim_state != null and k.swim_state.is_in_water():
+		return {"ok": false, "reason": "swimming_forbidden"}
+	if k.closet.is_wearing_wetsuit():
+		return {"ok": false, "reason": "wetsuit_forbidden"}
+	if cart.is_empty():
+		return {"ok": false, "reason": "empty_cart"}
+	var day := maxi(k.clock.high_water_day_key, k.clock.get_current_day_key())
+	var validated: Array[Dictionary] = []
+	var seen_ids: Dictionary = {}
+	var total_cost := 0
+	for raw in cart:
+		if not (raw is Dictionary):
+			return {"ok": false, "reason": "invalid_cart_entry"}
+		var ed := raw as Dictionary
+		var gid := String(ed.get("id", "")).strip_edges()
+		var dv := clampi(int(ed.get("dye", 0)), 0, Closet.Maker.DYES.size() - 1)
+		var slot := Closet.slot_for_garment(gid)
+		if gid.is_empty() or slot.is_empty():
+			return {"ok": false, "reason": "unknown_garment"}
+		if seen_ids.has(gid):
+			continue
+		var uid := String(stock.get(gid, ""))
+		if uid.is_empty():
+			return {"ok": false, "reason": "sold", "garment_id": gid}
+		if not legal_dyes_for_item(k.db, gid).has(dv):
+			return {"ok": false, "reason": "illegal_dye", "garment_id": gid}
+		if k.closet.owns(gid, dv):
+			return {"ok": false, "reason": "already_owned", "garment_id": gid}
+		var price := int(k.db.get_item(gid).get("buy_price", 0))
+		if price <= 0:
+			return {"ok": false, "reason": "unknown_item", "garment_id": gid}
+		seen_ids[gid] = true
+		total_cost += price
+		validated.append({"id": gid, "uid": uid, "dye": dv, "slot": slot, "price": price})
+	if validated.is_empty():
+		return {"ok": false, "reason": "empty_cart"}
+	if not k.wallet.spend_any(total_cost):
+		return {"ok": false, "reason": "insufficient_funds", "required": total_cost}
+	for it in validated:
+		var gid := String(it["id"])
+		var uid := String(it["uid"])
+		var dv := int(it["dye"])
+		var pr := int(it["price"])
+		stock.erase(gid)
+		if not known.has(gid):
+			known.append(gid)
+		if locally_managed(k) and catalog_uid(gid).is_empty():
+			request_stock(gid, day)
+		elif not pending_sales.has(gid):
+			pending_sales.append(gid)
+		k.closet.grant_garment(gid, dv)
+		k.villagers.life.record(k, "buy", "试衣间买下" + k.db.get_item_name(gid) + "  −%d G" % pr,
+			{"item_id": gid, "stock_id": uid, "dye": dv, "cost": pr, "to_closet": true})
+	if wear_now:
+		for sk in Closet.VALID_SLOTS:
+			if draft_eq.has(sk):
+				var eg := String(draft_eq[sk])
+				var edv := int(draft_var.get(sk, 0))
+				if k.closet.owns(eg, edv):
+					k.closet.equip_garment(sk, eg, edv)
+	if k.nook_miles != null:
+		k.nook_miles.record_stat("bells_spent", total_cost)
+	return {"ok": true, "count": validated.size(), "total_cost": total_cost, "wear_now": wear_now}
 
 
 func deliver(day: int, mailbox, db) -> void:

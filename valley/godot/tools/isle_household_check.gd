@@ -112,8 +112,9 @@ func check_displays(expected: int) -> void:
 			check(false, "blocked display", item)
 			continue
 		if item.get("fixture") == "mannequin":
-			var shirt := stage.get_furniture_node(item.uid).get_node_or_null("Garment") as MeshInstance3D
-			check(shirt != null and shirt.mesh is QuadMesh and shirt.mesh.material.albedo_texture != null, "garment on display", item.id)
+			var fnode := stage.get_furniture_node(item.uid)
+			var rig := fnode.get_node_or_null("MannequinRig") if fnode != null else null
+			check(rig != null and fnode.get_node_or_null("Garment") == null and rig.get("surfaces") is Array and (rig.get("surfaces") as Array).size() > 0, "3D voxel mannequin rig on display", item.id)
 		if item.uid.begins_with("cabin_"):
 			if acts[0].kind == "cabin_buy" and acts[0].uid == item.uid:
 				reachable += 1
@@ -332,36 +333,61 @@ func _run() -> void:
 	menu._layout_ticket(Vector2(540, 360))
 	check(Rect2(0, 0, 540, 360).encloses(menu.get_popup_bounds()) and menu.ticket_action().uid == dress, "right-click fitting stays on compact screen")
 	menu.close_menu()
+	# Even when all 20 gathering pocket slots are completely full, buying clothes on a mannequin goes straight into IsleCloset!
+	var saved_clothes_pockets := k.pockets.slots.duplicate(true)
+	k.pockets.slots.fill({"id": "wood_normal", "qty": 30})
 	k._on_world_left_clicked(Vector2(440, 210), dress_hit)
+	check(menu.is_open and menu._ticket.status.is_empty() and (menu._ticket.get("dyes", []) as Array).size() >= 2, "full pockets never block wearable ticket and legal dyes are listed")
+	var dye_cb: Callable = menu._ticket.get("on_dye_select", Callable()) as Callable
+	if dye_cb.is_valid():
+		dye_cb.call(4)
+		check(int(menu._ticket.get("selected_dye", -1)) == 4 and int(menu.ticket_action().get("dye", -1)) == 4, "clicking dye bean updates live mannequin ticket dye")
+		dye_cb.call(0)
 	confirm_ticket()
-	check(k.player_actor.current_anchor_pos == fitting_origin and not k.player_controller.is_moving() and k.pockets.count_item("dress_whale") == 1, "buy on mannequin without visiting counter")
+	k.pockets.slots = saved_clothes_pockets
+	check(k.player_actor.current_anchor_pos == fitting_origin and not k.player_controller.is_moving() and k.closet.owns("dress_whale", 0) and k.closet.equipped.outfit == "dress_whale" and k.pockets.count_item("dress_whale") == 0, "buy on mannequin goes straight into closet & equips immediately without occupying pockets")
 	var before_preview := k.closet.to_dict().duplicate(true)
 	interact_at(stage.get_furniture_entry("tailor").world_pos)
 	var tray: IsleCabinShelfTray = k.ui_root.cabin_shelf_tray
 	check(tray != null and tray.is_open and tray.department == "clothes" and tray.entries.size() == 7 and tray.entries[0].has("preview") and tray.entries[0].get("views", []).size() == 3, "clothing counter")
-	check(tray.entries[3].sold and not k.villagers.cabin.stock.has("dress_whale") and stage.get_furniture_node(dress) == null and k.pockets.count_item("dress_whale") == 1, "shared mannequin stock")
+	check(tray.entries[3].sold and not k.villagers.cabin.stock.has("dress_whale") and stage.get_furniture_node(dress) == null, "shared mannequin stock")
 	tray.selected_index = 3
 	tray._trigger_buy_selected()
-	check(k.pockets.count_item("dress_whale") == 1, "sold out in cabinet")
+	check(k.pockets.count_item("dress_whale") == 0, "sold out in cabinet")
 	var dress_preview: Texture2D = tray.entries[3].preview
 	tray.close_tray()
 	var hat_ticket := CabinUi.ticket(k, {"id": "beret_clover", "uid": k.villagers.cabin.stock.beret_clover})
-	check(hat_ticket.get("views", []).size() == 3 and not hat_ticket.has("footprint"), "accessory ticket uses three fitting views")
+	check(hat_ticket.get("views", []).size() == 3 and not hat_ticket.has("footprint") and (hat_ticket.get("dyes", []) as Array).size() >= 2, "accessory ticket uses three fitting views + legal dye beans")
 	interact_at(stage.get_furniture_entry("hats").world_pos)
 	check(tray.is_open and tray.department == "accessories" and tray.entries.size() == 7 and tray.entries[0].id == "beret_clover" and tray.entries[0].get("views", []).size() == 3, "accessories display")
 	tray.close_tray()
 	check(k.closet.to_dict() == before_preview, "trying outfits and accessories leaves the wardrobe unchanged")
-	for i in k.pockets.capacity:
-		if k.pockets.get_slot(i).get("id") == "dress_whale":
-			k._on_pocket_action("wear_garment", i, {})
-			break
 	var worn := k.closet.apply_to_recipe(k._get_player_base_recipe(), k.designs)
 	var front := CabinUi.Closet.Maker.new().render(worn, 0)
-	check(k.closet.equipped.outfit == "dress_whale" and k.pockets.count_item("dress_whale") == 0, "wear the mannequin purchase")
 	check(dress_preview.get_image().get_data() == front.get_data(), "try-on matches the purchased outfit")
 	for i in 3:
 		var actual := CabinUi.Closet.Maker.new().render(worn, [0, 2, 3][i])
 		check(fitting[i].get_image().get_data() == actual.get_data(), "mannequin preview matches worn pose " + str(i))
+	# Red-curtain fitting room (booth): wetsuit block + walk-to-enter full-store multi-slot dye checkout!
+	k.closet.grant_garment("wetsuit_stripe", 0)
+	k.closet.equip_garment("outfit", "wetsuit_stripe", 0)
+	interact_at(stage.get_furniture_entry("booth").world_pos)
+	check(not k.ui_root.is_modal_open("tailor_modal"), "wetsuit blocks entering boutique fitting room")
+	k.closet.equip_garment("outfit", "dress_whale", 0)
+	interact_at(stage.get_furniture_entry("booth").world_pos)
+	var fit_modal: IsleTailorModal = k.ui_root.tailor_modal
+	check(fit_modal != null and fit_modal.is_open and fit_modal.mode == "boutique_fitting", "clicking red-curtain booth walks hero up and opens boutique_fitting modal")
+	var coat_uid_pre: String = String(k.villagers.cabin.stock.get("coat_check", ""))
+	var bells_fit_pre: int = k.wallet.pocket_bells
+	fit_modal.select_garment_in_draft("outfit", "coat_check", 4)
+	fit_modal.select_garment_in_draft("hat", "beret_clover", 3)
+	check(fit_modal.get_fitting_cart().size() == 2 and String(fit_modal._draft_eq.get("bottom", "")) != "", "fitting room builds multi-slot dyed cart and smart-restores bottom after full dress")
+	k.save_store._test_fail_before_rename = true
+	fit_modal._trigger_boutique_checkout(false)
+	k.save_store._test_fail_before_rename = false
+	check(k.wallet.pocket_bells == bells_fit_pre and k.villagers.cabin.stock.has("coat_check") and not k.closet.owns("coat_check", 4), "fault-injected boutique fitting checkout rolls back wallet, stock, and closet atomically")
+	fit_modal._trigger_boutique_checkout(false) # Store in closet without overwriting worn dress_whale
+	check(not fit_modal.is_open and not coat_uid_pre.is_empty() and not k.villagers.cabin.stock.has("coat_check") and k.closet.owns("coat_check", 4) and k.closet.owns("beret_clover", 3) and k.closet.equipped.outfit == "dress_whale" and k.wallet.pocket_bells < bells_fit_pre, "boutique fitting batch checkout stores dyed garments in closet and removes sold showroom mannequin")
 	var tee_uid: String = k.villagers.cabin.stock.canvas_tee
 	k._on_world_left_clicked(Vector2(350, 316), {"ok": true, "indoor": true, "pos": stage.get_furniture_entry(tee_uid).world_pos})
 	k.hero_life.tick(k, 1.1)

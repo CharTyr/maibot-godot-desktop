@@ -19,6 +19,7 @@ const Limbs = preload("res://scripts/valley_character_limbs.gd")
 const VoxelBridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 const VoxelBaker = preload("res://scripts/voxel_character/voxel_portrait_baker.gd")
 const VoxelPatterns = preload("res://scripts/voxel_character/voxel_patterns.gd")
+const FittingStage = preload("res://scripts/isle/ui/isle_voxel_fitting_stage.gd")
 
 signal design_saved(design_id: String, kind: String, design_name: String, pixels: PackedInt32Array)
 signal design_wear_requested(design_id: String)
@@ -135,6 +136,8 @@ var _mannequin_tex: ImageTexture = null
 var _mannequin_parts: Dictionary = {}
 var _mannequin_book: Variant = null
 var _mannequin_recipe: Dictionary = {}
+var _fitting_stage: FittingStage = null
+var _pending_stage_reaction: String = ""
 var _maker: Maker = Maker.new()
 var _kstate: M.KeycapState = M.KeycapState.new()
 var _name_edit: LineEdit = null
@@ -184,6 +187,13 @@ func _ready() -> void:
 		if _name_edit != null:
 			_name_edit.release_focus()
 	)
+	_fitting_stage = FittingStage.new(Color("#EFE8DA"))
+	_fitting_stage.visible = false
+	_fitting_stage.yaw_changed.connect(func(_deg: float) -> void:
+		if is_open:
+			queue_redraw()
+	)
+	add_child(_fitting_stage)
 	add_child(_name_edit)
 	_rebuild_garment_choices()
 
@@ -375,10 +385,15 @@ func open_modal(p_base_recipe: Dictionary = {}) -> void:
 	_walk_accum = 0.0
 	_canvas_dirty = true
 	_mannequin_dirty = true
+	_pending_stage_reaction = ""
 	_kstate.reset(self)
 	is_open = true
 	visible = true
-	set_process(true)
+	if _fitting_stage != null:
+		_fitting_stage.zoom_in = false
+		_fitting_stage.set_yaw_immediate(22.0)
+		_fitting_stage.set_focus_slot(get_wear_slot_id(), false)
+	set_process(false)
 	_compute_layout()
 	_rebuild_canvas_tex_if_needed()
 	_rebuild_mannequin_if_needed()
@@ -394,6 +409,8 @@ func close_modal() -> void:
 	_painting = false
 	_mannequin_dragging = false
 	_line_start_cell = Vector2i(-1, -1)
+	if _fitting_stage != null:
+		_fitting_stage.visible = false
 	if _name_edit != null:
 		_name_edit.release_focus()
 		_name_edit.visible = false
@@ -430,11 +447,11 @@ func get_layout_audit() -> Dictionary:
 	var vp := Rect2(Vector2.ZERO, size)
 	var rects: Array[Rect2] = [
 		_panel_rect, _close_rect, _body_rect, _canvas_rect,
-		_wear_rect, _clear_wear_rect, _ground_rect, _flag_rect, _save_rect,
+		_ground_rect, _flag_rect, _save_rect,
 	]
 	var interactive: Array[Rect2] = [
 		_close_rect, _canvas_rect,
-		_wear_rect, _clear_wear_rect, _ground_rect, _flag_rect, _save_rect,
+		_ground_rect, _flag_rect, _save_rect,
 	]
 	if _name_rect.has_area():
 		rects.append(_name_rect)
@@ -591,7 +608,8 @@ func _do_redo() -> void:
 
 
 func _rebuild_mannequin_if_needed() -> void:
-	if not _mannequin_dirty and _mannequin_tex != null:
+	var is_headless := (DisplayServer.get_name() == "headless")
+	if not _mannequin_dirty and ((not is_headless and _fitting_stage != null) or _mannequin_tex != null):
 		return
 	_mannequin_dirty = false
 	var dim := 32 if _active_kind == "p32" else 16
@@ -634,8 +652,13 @@ func _rebuild_mannequin_if_needed() -> void:
 	var pose_idx := clampi(_preview_pose, 0, 5)
 	_mannequin_parts.clear()
 	_mannequin_recipe = r
-	_mannequin_book = VoxelBridge.book_from_recipe(r)
-	_update_mannequin_frame(r, pose_idx)
+	var react := _pending_stage_reaction
+	_pending_stage_reaction = ""
+	if _fitting_stage != null:
+		_fitting_stage.apply_preview_recipe(r, react)
+	if is_headless or _fitting_stage == null:
+		_mannequin_book = VoxelBridge.book_from_recipe(r)
+		_update_mannequin_frame(r, pose_idx)
 
 
 func _update_mannequin_frame(fallback_recipe: Dictionary = {}, p_pose: int = -1) -> void:
@@ -795,27 +818,28 @@ func _compute_layout() -> void:
 		_mannequin_rect = Rect2(man_x, m_top, man_w, m_h)
 	else:
 		_mannequin_rect = Rect2()
+	if _fitting_stage != null:
+		_fitting_stage.visible = is_open and _mannequin_rect.has_area()
+		if _mannequin_rect.has_area():
+			_fitting_stage.position = _mannequin_rect.position
+			_fitting_stage.size = _mannequin_rect.size
 
-	# Bottom Footer: Wear on Selected Garment + Clear Worn + Ground + Flag + Status + Coral Save CTA
+	# Bottom Footer: Pure Pattern Studio Actions (铺地面 + 设旗帜 + 状态提示 + 保存图案)
 	var fy := py + ph - pad - foot_h
-	var ag := 4.0 if is_tiny else (8.0 if is_large else 5.0)
-	var wear_w := 74.0 if is_tiny else (118.0 if is_large else 88.0)
-	var clr_w := 52.0 if is_tiny else (84.0 if is_large else 62.0)
-	var gnd_w := 58.0 if is_tiny else (92.0 if is_large else 68.0)
-	var flg_w := 58.0 if is_tiny else (92.0 if is_large else 68.0)
-	_wear_rect = Rect2(px + pad, fy, wear_w, foot_h)
-	_clear_wear_rect = Rect2(_wear_rect.end.x + ag, fy, clr_w, foot_h)
-	_ground_rect = Rect2(_clear_wear_rect.end.x + ag, fy, gnd_w, foot_h)
+	var ag := 5.0 if is_tiny else (8.0 if is_large else 6.0)
+	var gnd_w := 68.0 if is_tiny else (96.0 if is_large else 76.0)
+	var flg_w := 68.0 if is_tiny else (96.0 if is_large else 76.0)
+	_wear_rect = Rect2()
+	_clear_wear_rect = Rect2()
+	_ground_rect = Rect2(px + pad, fy, gnd_w, foot_h)
 	_flag_rect = Rect2(_ground_rect.end.x + ag, fy, flg_w, foot_h)
-	var save_w := 84.0 if is_tiny else (138.0 if is_large else 104.0)
+	var save_w := 92.0 if is_tiny else (132.0 if is_large else 108.0)
 	_save_rect = Rect2(px + pw - pad - save_w, fy, save_w, foot_h)
 
 
 func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {
 		"close": _close_rect,
-		"wear": _wear_rect,
-		"clear_wear": _clear_wear_rect,
 		"ground": _ground_rect,
 		"flag": _flag_rect,
 		"save": _save_rect,
@@ -968,11 +992,14 @@ func _select_category_tab(ci: int) -> void:
 	_active_slot_tab_idx = clampi(ci, 0, SLOT_TABS.size() - 1)
 	var new_slot := get_wear_slot_id()
 	_rebuild_garment_choices()
-	# Thoughtful UX: switching to Back auto-turns mannequin to rear view; leaving Back turns back to 3/4 front!
+	# Thoughtful UX: switching to Back auto-turns 3D fitting stage to rear view; leaving Back turns back to front!
 	if new_slot == "back" and prev_slot != "back":
 		_preview_pose = 3
 	elif prev_slot == "back" and new_slot != "back" and _preview_pose == 3:
 		_preview_pose = 1
+	if _fitting_stage != null:
+		_fitting_stage.set_focus_slot(new_slot, true)
+	_pending_stage_reaction = new_slot
 	_mannequin_dirty = true
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
@@ -1099,11 +1126,13 @@ func _gui_input(event: InputEvent) -> void:
 		# Garment Picker < / >
 		if _garment_prev_rect.has_point(mp) and _garment_choices.size() > 1:
 			_garment_idx = posmod(_garment_idx - 1, _garment_choices.size())
+			_pending_stage_reaction = get_wear_slot_id()
 			_mannequin_dirty = true
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw(); accept_event(); return
 		if _garment_next_rect.has_point(mp) and _garment_choices.size() > 1:
 			_garment_idx = posmod(_garment_idx + 1, _garment_choices.size())
+			_pending_stage_reaction = get_wear_slot_id()
 			_mannequin_dirty = true
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw(); accept_event(); return
@@ -1186,21 +1215,9 @@ func _gui_input(event: InputEvent) -> void:
 		if _save_rect.has_point(mp):
 			_slot_tex_cache.clear()
 			ValleyPocketUiTheme.play_sfx("confirm", self)
+			if _fitting_stage != null:
+				_fitting_stage.trigger_reaction("confirm")
 			design_saved.emit(_current_slot_id(), _active_kind, _active_name, _active_pixels.duplicate())
-			accept_event(); return
-		if _wear_rect.has_point(mp):
-			_slot_tex_cache.clear()
-			ValleyPocketUiTheme.play_sfx("confirm", self)
-			design_saved.emit(_current_slot_id(), _active_kind, _active_name, _active_pixels.duplicate())
-			design_wear_requested.emit(_current_slot_id())
-			accept_event(); return
-		if _clear_wear_rect.has_point(mp):
-			var cur_slot := get_wear_slot_id()
-			if _slot_has_worn_design(cur_slot):
-				ValleyPocketUiTheme.play_sfx("tab", self)
-				design_clear_wear_requested.emit(cur_slot)
-				_mannequin_dirty = true
-				queue_redraw()
 			accept_event(); return
 		if _ground_rect.has_point(mp):
 			_slot_tex_cache.clear()
@@ -1378,17 +1395,12 @@ func _draw() -> void:
 		if has_worn:
 			draw_rect(Rect2(cf.end.x - 5.0, cf.position.y + 2.0, 3.0, 3.0), Color("#FFFBF0") if is_cur_t else Color("#42A868"), true)
 
-	# Live Interactive 360° 3D Voxel Mannequin Card
-	if _mannequin_rect.has_area():
-		var mh := _kstate.is_hovered("mannequin") or _mannequin_dragging
-		M.draw_cozy_card(self, _mannequin_rect, Color("#FAF6EB") if mh else M.COL_SHELL, M.COL_ON_SIDE if _mannequin_dragging else (M.COL_LINE if mh else M.COL_RULE), Color("#E4DDD0"), 3.0)
+	# Live Interactive 360-degree 3D Voxel Fitting Stage (headless fallback draws baked 2D portrait underneath)
+	if _mannequin_rect.has_area() and (DisplayServer.get_name() == "headless" or _fitting_stage == null):
+		M.draw_cozy_card(self, _mannequin_rect, M.COL_SHELL, M.COL_RULE, Color("#E4DDD0"), 3.0)
 		if _mannequin_tex != null:
-			var avail_r := Rect2(_mannequin_rect.position.x + 4.0, _mannequin_rect.position.y + 18.0, _mannequin_rect.size.x - 8.0, maxf(32.0, _mannequin_rect.size.y - 40.0))
+			var avail_r := Rect2(_mannequin_rect.position.x + 4.0, _mannequin_rect.position.y + 8.0, _mannequin_rect.size.x - 8.0, maxf(32.0, _mannequin_rect.size.y - 16.0))
 			M.draw_pixel_thumb(self, _mannequin_tex, avail_r)
-		var motion_badge := ("步态 · 拖转" if is_large else "步态") if _preview_walking else ("站姿 · 拖转" if is_large else "站姿")
-		M.draw_text(self, f, Vector2(_mannequin_rect.position.x + 4.0, _mannequin_rect.position.y + 14.0), motion_badge, HORIZONTAL_ALIGNMENT_CENTER, _mannequin_rect.size.x - 8.0, 12, M.COL_ACCENT_TEXT if _preview_walking else M.COL_SCREEN_DIM)
-		var ang_txt := "< %s >" % PREVIEW_ANGLE_LABELS[clampi(_preview_pose, 0, PREVIEW_ANGLE_LABELS.size() - 1)]
-		M.draw_text(self, f, Vector2(_mannequin_rect.position.x + 4.0, _mannequin_rect.end.y - 7.0), ang_txt, HORIZONTAL_ALIGNMENT_CENTER, _mannequin_rect.size.x - 8.0, 12, M.COL_SCREEN_INK)
 
 	# All-Owned Garment Selector Bar (< 衣物名 >)
 	var can_cycle_g := _garment_choices.size() > 1
@@ -1400,20 +1412,15 @@ func _draw() -> void:
 		g_lbl = "%s (%d/%d)" % [g_lbl, _garment_idx + 1, _garment_choices.size()]
 	M.draw_text(self, f, Vector2(_garment_label_rect.position.x + 3.0, M.text_baseline_y(_garment_label_rect.position.y, _garment_label_rect.size.y, 12)), M.fit_text_px(g_lbl, _garment_label_rect.size.x - 6.0, 12), HORIZONTAL_ALIGNMENT_CENTER, _garment_label_rect.size.x - 6.0, 12, M.COL_INK_DEEP)
 
-	# Bottom Footer: Wear on Selected Garment + Clear Worn + Ground + Flag + Status + Coral Save CTA
-	var cur_slot := get_wear_slot_id()
-	var can_clear_worn := _slot_has_worn_design(cur_slot)
-	var wear_lbl := "穿到所选" if is_large else "穿此衣"
-	M.draw_icon_keycap(self, _wear_rect, "shirt", wear_lbl, "mint", _kstate.is_pressed("wear"), _kstate.is_hovered("wear"))
-	M.draw_icon_keycap(self, _clear_wear_rect, "close", "卸图案" if is_large else "卸下", "normal" if can_clear_worn else "locked", can_clear_worn and _kstate.is_pressed("clear_wear"), can_clear_worn and _kstate.is_hovered("clear_wear"))
-	M.draw_icon_keycap(self, _ground_rect, "roller", "铺地面" if is_large else "铺地", "normal", _kstate.is_pressed("ground"), _kstate.is_hovered("ground"))
-	M.draw_icon_keycap(self, _flag_rect, "flag", "设旗帜" if is_large else "设旗", "normal", _kstate.is_pressed("flag"), _kstate.is_hovered("flag"))
+	# Bottom Footer: Ground + Flag + Status + Primary Coral Save CTA
+	M.draw_icon_keycap(self, _ground_rect, "roller", "铺地面" if not is_tiny else "铺地", "normal", _kstate.is_pressed("ground"), _kstate.is_hovered("ground"))
+	M.draw_icon_keycap(self, _flag_rect, "flag", "设旗帜" if not is_tiny else "设旗", "normal", _kstate.is_pressed("flag"), _kstate.is_hovered("flag"))
 	if not _status_msg.is_empty():
 		var sx := _flag_rect.end.x + 6.0
 		var sw_s := _save_rect.position.x - sx - 6.0
 		if sw_s > 30.0:
 			M.draw_text(self, f, Vector2(sx, M.text_baseline_y(_save_rect.position.y, _save_rect.size.y, 12)), M.fit_text_px(_status_msg, sw_s, 12), HORIZONTAL_ALIGNMENT_CENTER, sw_s, 12, M.COL_ACCENT_TEXT)
-	M.draw_icon_keycap(self, _save_rect, "check", "保存", "coral", _kstate.is_pressed("save"), _kstate.is_hovered("save"))
+	M.draw_icon_keycap(self, _save_rect, "check", "保存图案" if not is_tiny else "保存", "coral", _kstate.is_pressed("save"), _kstate.is_hovered("save"))
 
 
 func _draw_template_uv_guides() -> void:

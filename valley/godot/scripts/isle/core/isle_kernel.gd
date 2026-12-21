@@ -1405,6 +1405,7 @@ func _mount_ui() -> void:
 	ui_root.airport_depart_tour_requested.connect(func() -> void: depart_mystery_tour())
 	ui_root.airport_return_home_requested.connect(func() -> void: return_from_mystery_tour())
 	ui_root.wardrobe_apply_requested.connect(_on_wardrobe_apply)
+	ui_root.boutique_checkout_requested.connect(_on_boutique_checkout)
 	ui_root.design_saved.connect(_on_design_saved)
 	ui_root.design_wear_requested.connect(_on_design_wear)
 	ui_root.design_clear_wear_requested.connect(_on_design_clear_wear)
@@ -3118,6 +3119,9 @@ func _on_ticket_outside_clicked(screen_pos: Vector2) -> void:
 func _show_world_menu(screen_pos: Vector2, acts: Array[Dictionary]) -> void:
 	# Bake the fitting only on click. Hover queries run every frame.
 	var ticket := CabinUi.ticket(self, acts[0]) if acts[0].kind == "cabin_buy" else {}
+	if acts[0].kind == "cabin_buy" and acts[0].has("dye"):
+		for ai in range(1, acts.size()):
+			acts[ai]["dye"] = acts[0]["dye"]
 	ui_root.open_context_menu(screen_pos, acts, ticket)
 
 
@@ -3502,9 +3506,14 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 	if k in ["cabin_sell", "cabin_catalog"]:
 		CabinUi.list_items(self, k == "cabin_sell")
 		return
+	if k == "cabin_fitting_room":
+		if interior_stage.is_active and interior_stage.site_id == Cabin.SITE:
+			play_actor_interaction(player_actor, "interact_touch", act.get("face_pos", Vector3.ZERO) as Vector3)
+			CabinUi.open_fitting_room(self)
+		return
 	if k == "cabin_buy":
 		if interior_stage.is_active and interior_stage.site_id == Cabin.SITE:
-			CabinUi.trade(self, {"id": act.id, "uid": act.uid, "price": db.get_item(act.id).buy_price})
+			CabinUi.trade(self, {"id": act.id, "uid": act.uid, "dye": int(act.get("dye", 0)), "wear_now": bool(act.get("wear_now", true)), "price": db.get_item(act.id).buy_price})
 		return
 	if k == "shop" and villagers.manager_only:
 		CabinUi.open(self)
@@ -5081,7 +5090,7 @@ func _open_profiles() -> void:
 	ui_root.open_dialogue([{"speaker_id": "", "speaker_name": "角色", "text": "角色档案与外形", "choices": [
 		{"id": "clover", "label": "主角档案"},
 		{"id": "starter_uchi", "label": "搭档档案"},
-		{"id": "hero", "label": "主角 · 角色自定义"},
+		{"id": "hero", "label": "主角 · 梳妆造型"},
 		{"id": "manager", "label": "搭档 · 角色自定义"},
 	]}], func(cid: String) -> void:
 		if cid in ["hero", "manager"]:
@@ -10049,7 +10058,7 @@ func open_home_wardrobe() -> Dictionary:
 	return {"ok": true}
 
 
-func _on_wardrobe_apply(eq: Dictionary, ev: Dictionary) -> void:
+func _on_wardrobe_apply(eq: Dictionary, ev: Dictionary, wd: Dictionary = {}) -> void:
 	var res := session.commit_op("player", "wardrobe_equip", func() -> Dictionary:
 		var lm := _require_land_mode(true, true)
 		if not bool(lm.get("ok", false)):
@@ -10061,16 +10070,35 @@ func _on_wardrobe_apply(eq: Dictionary, ev: Dictionary) -> void:
 				var r := closet.equip_garment(sk, gid, dv)
 				if not bool(r.get("ok", false)):
 					return r
+		if not wd.is_empty():
+			for dsk in IsleClosetScript.DESIGNABLE_SLOTS:
+				if not wd.has(dsk):
+					continue
+				var did := String(wd[dsk]).strip_edges()
+				var eq_g := String(closet.equipped.get(dsk, ""))
+				if did.is_empty() or eq_g.is_empty() or eq_g in IsleClosetScript.WETSUIT_IDS:
+					closet.worn_design.erase(dsk)
+				elif designs != null and not designs.get_slot_by_id(did).is_empty():
+					closet.worn_design[dsk] = did
+				else:
+					return {"ok": false, "reason": "unknown_design"}
 		return {"ok": true}
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		_refresh_player_closet_appearance()
-		if player_actor != null and player_actor.equipped_prop_id == "star_wand":
-			player_actor.play_tool_action("star_wand")
+		if player_actor != null:
+			if player_actor.equipped_prop_id == "star_wand":
+				player_actor.play_tool_action("star_wand")
+			elif player_actor.get("voxel_rig") != null:
+				player_actor.voxel_rig.trigger_fitting_reaction("confirm")
 		if ui_root != null:
 			ui_root.tailor_modal.set_status("穿搭已保存")
 			ui_root.refresh_all_views()
+
+
+func _on_boutique_checkout(cart: Array, eq: Dictionary, ev: Dictionary, wear_now: bool) -> void:
+	CabinUi.checkout_fitting_room(self, cart, eq, ev, wear_now)
 
 
 func _do_talk_weaver() -> void:
@@ -10099,7 +10127,7 @@ func _on_design_saved(design_id: String, kind: String, design_name: String, pixe
 		if world_props != null:
 			world_props.sync_m5_world_effects(diving, designs)
 		if ui_root != null:
-			ui_root.design_modal.set_status("图案已保存！")
+			ui_root.design_modal.set_status("图案已保存")
 			ui_root.refresh_all_views()
 
 
@@ -12187,7 +12215,7 @@ func _on_studio_open_requested(from_source: String) -> void:
 			init_nm = "麦麦"
 		ui_root.open_character_studio(maker, init_r, init_nm, true, IsleClosetScript.starter_access(), from_source)
 		return
-	var current := closet.apply_to_recipe(_get_player_base_recipe()) if closet.bootstrapped else _get_player_base_recipe()
+	var current := closet.apply_to_recipe(_get_player_base_recipe(), designs) if closet.bootstrapped else _get_player_base_recipe()
 	ui_root.open_character_studio(maker, current, onboarding.player_name, false, closet.owned if closet.bootstrapped else IsleClosetScript.starter_access(), from_source)
 
 
@@ -12260,8 +12288,6 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 		_refresh_player_closet_appearance()
 		if ui_root != null:
 			ui_root.refresh_all_views()
-			if _studio_return_source == "tailor":
-				open_home_wardrobe()
 	else:
 		ui_root.show_toast("保存失败")
 

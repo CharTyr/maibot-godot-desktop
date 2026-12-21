@@ -30,6 +30,8 @@
     {"id": "diy_wooden_chair", "output": "furn_wooden_chair", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"wood_normal": 6}},
     {"id": "diy_wooden_table", "output": "furn_wooden_table", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"wood_normal": 15}},
     {"id": "diy_camp_stool", "output": "furn_camp_stool", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"wood_soft": 4}},
+    {"id": "diy_wardrobe", "output": "furn_wardrobe", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"wood_normal": 12}},
+    {"id": "diy_vanity_mirror_desk", "output": "furn_vanity_mirror_desk", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"wood_normal": 5, "wood_hard": 3, "iron_nugget": 1}},
     {"id": "diy_bookshelf", "output": "furn_bookshelf", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"wood_normal": 10, "wood_hard": 5}},
     {"id": "diy_stone_stool", "output": "furn_stone_stool", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"stone": 3}},
     {"id": "diy_stone_table", "output": "furn_stone_table", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"stone": 8}},

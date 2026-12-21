@@ -71,6 +71,9 @@ var _active_hair_batch: Variant = null
 var _active_hair_parent: Node3D = null
 var _active_solid_batch: Variant = null
 var _active_solid_parent: Node3D = null
+var _react_kind: String = ""
+var _react_t: float = 0.0
+var _react_dur: float = 0.0
 
 
 func _make_bone(parent: Node3D, title: String, pos: Vector3) -> Node3D:
@@ -953,6 +956,97 @@ func _apply_hair_avoidance(lift_r: float, lift_l: float) -> void:
 		obj.transform = Transform3D(swing * rest.basis, axis + swing * (rest.origin - axis))
 
 
+func trigger_fitting_reaction(kind: String) -> void:
+	var clean := kind.strip_edges()
+	if clean == "wetsuit":
+		clean = "outfit"
+	_react_kind = clean
+	_react_t = 0.0
+	match clean:
+		"outfit", "top":
+			_react_dur = 0.42
+		"bottom":
+			_react_dur = 0.44
+		"shoes":
+			_react_dur = 0.42
+		"hat", "clip", "glasses", "pin":
+			_react_dur = 0.40
+		"back":
+			_react_dur = 0.46
+		"confirm":
+			_react_dur = 0.55
+		_:
+			_react_kind = ""
+			_react_dur = 0.0
+
+
+func is_playing_fitting_reaction() -> bool:
+	return _react_dur > 0.0 and _react_t < _react_dur
+
+
+func _apply_fitting_reaction_overlay(dt: float, update_face: bool = true) -> void:
+	if _react_dur <= 0.0:
+		return
+	_react_t += maxf(dt, 0.0)
+	if _react_t >= _react_dur:
+		_react_kind = ""
+		_react_t = 0.0
+		_react_dur = 0.0
+		return
+	var u := clampf(_react_t / _react_dur, 0.0, 1.0)
+	var env := sin(u * PI)
+	var r_up: Node3D = joints.get("右臂", null) as Node3D
+	var l_up: Node3D = joints.get("左臂", null) as Node3D
+	var r_low: Node3D = joints.get("右手", null) as Node3D
+	var r_leg: Node3D = joints.get("右腿", null) as Node3D
+	var l_leg: Node3D = joints.get("左腿", null) as Node3D
+	match _react_kind:
+		"outfit", "top":
+			root_pelvis.position.y += absf(sin(u * PI * 2.0)) * 0.35 * U
+			if r_up != null:
+				r_up.rotation_degrees += Vector3(-18.0 * env, 0.0, -22.0 * env)
+			if l_up != null:
+				l_up.rotation_degrees += Vector3(-18.0 * env, 0.0, 22.0 * env)
+			head_pivot.rotation_degrees.x += 9.0 * env
+		"bottom":
+			var sway := sin(u * PI * 2.0) * env
+			torso_pivot.rotation_degrees.y += sway * 16.0
+			root_pelvis.rotation_degrees.y += -sway * 10.0
+			if r_up != null:
+				r_up.rotation_degrees.z += -14.0 * env
+			if l_up != null:
+				l_up.rotation_degrees.z += 14.0 * env
+		"shoes":
+			if u < 0.5 and r_leg != null:
+				r_leg.rotation_degrees.x += -26.0 * sin(u * 2.0 * PI)
+			elif u >= 0.5 and l_leg != null:
+				l_leg.rotation_degrees.x += -26.0 * sin((u - 0.5) * 2.0 * PI)
+			head_pivot.rotation_degrees.x += 7.0 * env
+		"hat", "clip", "glasses", "pin":
+			if r_up != null:
+				r_up.rotation_degrees += Vector3(-78.0, 18.0, -34.0) * env
+			if r_low != null:
+				r_low.rotation_degrees.z += -42.0 * env
+			head_pivot.rotation_degrees.z += -6.0 * env
+			if update_face and u >= 0.25 and u <= 0.65 and not closed:
+				closed = true
+				compose_face()
+		"back":
+			torso_pivot.rotation_degrees.y += 18.0 * env
+			head_pivot.rotation_degrees.y += 22.0 * env
+		"confirm":
+			var ease_u := u * u * (3.0 - 2.0 * u)
+			root_pelvis.rotation_degrees.y += ease_u * 360.0
+			root_pelvis.position.y += sin(u * PI) * 1.15 * U
+			if r_up != null:
+				r_up.rotation_degrees.z += -38.0 * env
+			if l_up != null:
+				l_up.rotation_degrees.z += 38.0 * env
+			if update_face and not closed:
+				closed = true
+				compose_face()
+
+
 func pose(dt: float) -> void:
 	if not _initialized:
 		return
@@ -967,7 +1061,9 @@ func pose(dt: float) -> void:
 	seat = move_toward(seat, float(mode == 4), rate)
 	var s := sin(clock * 7.4) * walk
 	var bounce := floorf(absf(s) * 1.45) * 0.5 if _pixel_perfect_enabled else (absf(s) * 0.24)
-	root_pelvis.position.y = (bounce - seat * float(metrics["seat_drop"])) * U
+	root_pelvis.position = Vector3(0.0, (bounce - seat * float(metrics["seat_drop"])) * U, 0.0)
+	root_pelvis.rotation_degrees = Vector3.ZERO
+	torso_pivot.rotation_degrees = Vector3.ZERO
 	for k in 2:
 		var target := float(mode == 3 or mode == (2 if k == 0 else 5))
 		lift[k] = move_toward(lift[k], target, rate)
@@ -995,6 +1091,7 @@ func pose(dt: float) -> void:
 			studio_prof_yaw = FRONT_HEAD_YAW_DEG * front_w
 	head_pivot.rotation_degrees = Vector3(-3.0 * both, one * 3.0 + studio_prof_yaw, 0.0 if _pixel_perfect_enabled else (-one * 3.5 + s * 1.6))
 	head_pivot.position = Vector3(0.0, float(metrics["body_h"]), 0.0) * U
+	_apply_fitting_reaction_overlay(dt, not editing_face)
 	_apply_hair_avoidance(lift[0], lift[1])
 	_sync_pixel_snap_origin()
 
@@ -1296,6 +1393,8 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 		lerpf(neck_u.y, body_h_u, _game_lie_blend),
 		lerpf(neck_u.z, 1.55, _game_lie_blend)
 	) * U
+	if rest_w < 0.4:
+		_apply_fitting_reaction_overlay(dt, true)
 	_apply_hair_avoidance(lift_vals[0], lift_vals[1])
 	_sync_pixel_snap_origin()
 	if _occlusion_enabled:

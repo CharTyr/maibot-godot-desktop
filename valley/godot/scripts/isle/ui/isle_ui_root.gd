@@ -128,7 +128,8 @@ signal event_claim_spring_envelope_requested()
 signal event_greet_spring_villager_requested(villager_id: String)
 signal event_draw_spring_fair_requested()
 signal airport_return_home_requested()
-signal wardrobe_apply_requested(equipped: Dictionary, equipped_variant: Dictionary)
+signal wardrobe_apply_requested(equipped: Dictionary, equipped_variant: Dictionary, worn_design: Dictionary)
+signal boutique_checkout_requested(cart: Array, equipped: Dictionary, equipped_variant: Dictionary, wear_now: bool)
 signal design_saved(design_id: String, kind: String, design_name: String, pixels: PackedInt32Array)
 signal design_wear_requested(design_id: String)
 signal design_clear_wear_requested(slot_id: String)
@@ -790,8 +791,8 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.return_home_requested.connect(func() -> void: airport_return_home_requested.emit())
 			m.closed.connect(_sync_hud_modal_flags)
 		"tailor_modal":
-			m.wardrobe_apply_requested.connect(func(eq: Dictionary, ev: Dictionary) -> void: wardrobe_apply_requested.emit(eq, ev))
-			m.open_studio_requested.connect(func() -> void: studio_open_requested.emit("tailor"))
+			m.wardrobe_apply_requested.connect(func(eq: Dictionary, ev: Dictionary, wd: Dictionary = {}) -> void: wardrobe_apply_requested.emit(eq, ev, wd))
+			m.boutique_checkout_requested.connect(func(cart: Array, eq: Dictionary, ev: Dictionary, wear_now: bool) -> void: boutique_checkout_requested.emit(cart, eq, ev, wear_now))
 			m.closed.connect(_sync_hud_modal_flags)
 		"design_modal":
 			m.design_saved.connect(func(did: String, k: String, nm: String, px: PackedInt32Array) -> void: design_saved.emit(did, k, nm, px))
@@ -982,7 +983,7 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.setup(_ctx.get("gateway"), _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"))
 		"tailor_modal":
 			if _ctx.has("tailor"):
-				m.setup(_ctx.get("db"), _ctx.get("closet"), _ctx.get("tailor"), _ctx.get("wallet"), _ctx.get("town_hall"))
+				m.setup(_ctx.get("db"), _ctx.get("closet"), _ctx.get("tailor"), _ctx.get("wallet"), _ctx.get("town_hall"), _ctx.get("designs"))
 			if _ctx.has("player_base_recipe") and m.has_method("set_player_base_recipe"):
 				m.call("set_player_base_recipe", _ctx.get("player_base_recipe"))
 		"design_modal":
@@ -1366,7 +1367,15 @@ func open_tailor(p_mode: String = "wardrobe", p_base_recipe: Dictionary = {}) ->
 	if p_mode == "shop":
 		return
 	close_all_modals(true)
+	_apply_modal_setup("tailor_modal", tailor_modal)
 	tailor_modal.open_modal("wardrobe", p_base_recipe)
+	_sync_hud_modal_flags()
+
+
+func open_boutique_fitting(p_base_recipe: Dictionary, p_stock_map: Dictionary, p_wallet_total: int = -1) -> void:
+	close_all_modals(true)
+	_apply_modal_setup("tailor_modal", tailor_modal)
+	tailor_modal.open_boutique_fitting(p_base_recipe, p_stock_map, p_wallet_total)
 	_sync_hud_modal_flags()
 
 

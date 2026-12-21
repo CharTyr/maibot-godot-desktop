@@ -10,6 +10,7 @@ class_name IsleContextMenu
 ## - Uses M.KeycapState + mouse_default_cursor_shape (zero cursor stomping by IsleUiRoot!).
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const Maker = preload("res://scripts/valley_character_maker.gd")
 
 signal action_selected(action: Dictionary)
 signal menu_closed()
@@ -26,6 +27,7 @@ var _flip_below: bool = false
 var _panel_rect: Rect2 = Rect2() # Bounding box of ticket or all bouncy pills
 var _row_rects: Array[Rect2] = [] # CTA rect for ticket, or per-pill rects for bouncy menu
 var _ticket_close_rect: Rect2 = Rect2()
+var _ticket_dye_rects: Array[Dictionary] = []
 var _hover_row: int = -1
 var _pop_elapsed: float = 0.0
 var _pop_animating: bool = false
@@ -154,6 +156,12 @@ func ticket_action() -> Dictionary:
 
 func update_quote(quote: Dictionary) -> void:
 	_ticket.merge(quote, true)
+	if quote.has("selected_dye"):
+		var nd := int(quote["selected_dye"])
+		for i in range(_actions.size()):
+			_actions[i]["dye"] = nd
+	if not _ticket.is_empty():
+		_layout_ticket(size if size.x >= 64.0 else Vector2(660.0, 414.0))
 	queue_redraw()
 
 
@@ -165,8 +173,10 @@ func _layout_ticket(vs: Vector2) -> void:
 	var tier := M.ui_tier(vs)
 	var is_tiny := (tier == M.TIER_TINY)
 	var fitting := _ticket.has("views")
-	var width := (304.0 if is_tiny else 312.0) if fitting else (270.0 if is_tiny else 286.0)
-	var height := (196.0 if is_tiny else 200.0) if fitting else (136.0 if is_tiny else 142.0)
+	var dyes_arr: Array = _ticket.get("dyes", []) as Array
+	var has_dyes := fitting and dyes_arr.size() > 0
+	var width := (308.0 if is_tiny else 320.0) if fitting else (270.0 if is_tiny else 286.0)
+	var height := ((216.0 if is_tiny else 220.0) if has_dyes else (196.0 if is_tiny else 200.0)) if fitting else (136.0 if is_tiny else 142.0)
 	width = minf(width, vs.x - 12.0)
 	height = minf(height, vs.y - 12.0)
 	# Keep neighboring displays clickable when comparing items along a showroom row.
@@ -184,9 +194,26 @@ func _layout_ticket(vs: Vector2) -> void:
 	var ry := roundf(clampf(y, 6.0, maxf(6.0, vs.y - height - 6.0)))
 	_panel_rect = Rect2(rx, ry, width, height)
 	_ticket_close_rect = Rect2(_panel_rect.end.x - 10.0 - 22.0, _panel_rect.position.y + 8.0, 22.0, 22.0)
-	var cta_w := 92.0 if is_tiny else 98.0
-	var cta_h := 30.0
-	_row_rects = [Rect2(_panel_rect.end.x - 10.0 - cta_w, _panel_rect.end.y - 10.0 - cta_h, cta_w, cta_h)]
+	var cta_h := 28.0 if fitting else 30.0
+	var cta_y := _panel_rect.end.y - 9.0 - cta_h
+	if fitting and _actions.size() >= 2:
+		var prim_w := 86.0 if is_tiny else 92.0
+		var sec_w := 56.0 if is_tiny else 66.0
+		var prim_r := Rect2(_panel_rect.end.x - 10.0 - prim_w, cta_y, prim_w, cta_h)
+		var sec_r := Rect2(prim_r.position.x - 5.0 - sec_w, cta_y, sec_w, cta_h)
+		_row_rects = [prim_r, sec_r]
+	else:
+		var cta_w := 92.0 if is_tiny else 98.0
+		_row_rects = [Rect2(_panel_rect.end.x - 10.0 - cta_w, cta_y, cta_w, cta_h)]
+	_ticket_dye_rects.clear()
+	if has_dyes:
+		var sw_sz := 16.0
+		var sw_gap := 5.0
+		var sw_y := cta_y - 6.0 - sw_sz
+		var tot_sw := float(dyes_arr.size()) * sw_sz + float(maxi(0, dyes_arr.size() - 1)) * sw_gap
+		var sx0 := roundf(_panel_rect.position.x + (_panel_rect.size.x - tot_sw) * 0.5)
+		for di in range(dyes_arr.size()):
+			_ticket_dye_rects.append({"dye": int(dyes_arr[di]), "rect": Rect2(sx0 + float(di) * (sw_sz + sw_gap), sw_y, sw_sz, sw_sz)})
 
 
 func _draw_ticket(f: Font) -> void:
@@ -225,7 +252,8 @@ func _draw_ticket(f: Font) -> void:
 	M.draw_text(self, f, Vector2(title_x, M.text_baseline_y(y + 8.0, 22.0, 12)), M.fit_text_px(clean_name, title_max_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
 
 	# Layer 2: Recessed Dot-Matrix LCD Display Well
-	var well := Rect2(x + 8.0, y + 35.0, r.size.x - 16.0, r.size.y - 83.0)
+	var well_bot_pad := 105.0 if not _ticket_dye_rects.is_empty() else 83.0
+	var well := Rect2(x + 8.0, y + 35.0, r.size.x - 16.0, r.size.y - well_bot_pad)
 	M.draw_lcd_screen(self, well, false, true)
 	if _ticket.has("views"):
 		var views_arr: Array = _ticket.get("views", []) as Array
@@ -263,19 +291,42 @@ func _draw_ticket(f: Font) -> void:
 		var sub_s := "已售罄 · 明日补货" if status == "已售罄" else "实物现购 · 即刻收入口袋"
 		M.draw_text(self, f, Vector2(info_x, well.position.y + 40.0), M.fit_text_px(sub_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_DANGER if status == "已售罄" else M.COL_SCREEN_DIM)
 
-	# Footer: High-Contrast Balance Pill + Tactile Coral 3D Buy Keycap
+	# Optional Dye Swatch Beans for Wearable Mannequins
+	if not _ticket_dye_rects.is_empty():
+		var sel_dye := int(_ticket.get("selected_dye", 0))
+		var owned_dyes: Array = _ticket.get("owned_dyes", []) as Array
+		for si in range(_ticket_dye_rects.size()):
+			var sd := _ticket_dye_rects[si]
+			var dv := int(sd["dye"])
+			var sr := sd["rect"] as Rect2
+			var dcol := Color(String(Maker.DYES[clampi(dv, 0, Maker.DYES.size() - 1)]["main"]))
+			var is_sel := (dv == sel_dye)
+			var is_hov := _kstate.is_hovered("tdye_%d" % si)
+			var rim := M.COL_HOT if is_sel else (M.COL_INK_DEEP if is_hov else M.COL_LINE)
+			M._draw_round_box(self, sr, dcol, rim, 2 if is_sel else 1, 5)
+			if owned_dyes.has(dv):
+				draw_rect(Rect2(sr.end.x - 5.0, sr.position.y + 2.0, 3.0, 3.0), Color("#FFFDF5"), true)
+
+	# Footer: High-Contrast Balance Pill + Optional Store-Only Keycap + Tactile Coral Buy Keycap
 	var button := _row_rects[0]
+	var left_btn := _row_rects[1] if _row_rects.size() >= 2 else button
 	var bal_raw := String(_ticket.get("balance", ""))
-	var bal_text := "展品已被买走" if status == "已售罄" else bal_raw
-	var bal_w := maxf(40.0, button.position.x - (x + 10.0) - 8.0)
+	var bal_text := "展品已被买走" if status == "已售罄" else ("已收入衣柜" if status == "已拥有" else bal_raw)
+	var bal_w := maxf(40.0, left_btn.position.x - (x + 10.0) - 6.0)
 	var bal_r := Rect2(x + 10.0, button.position.y + 2.0, bal_w, button.size.y - 4.0)
 	if enabled:
 		M.draw_badge_pill(self, bal_r, "coin", bal_text, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT, false)
 	else:
 		M.draw_badge_pill(self, bal_r, "alert", bal_text, Color("#FCECE8"), Color("#DDA092"), M.COL_DANGER, false)
+	if _row_rects.size() >= 2:
+		var sec_prs := enabled and _kstate.is_pressed("row_1")
+		var sec_hov := enabled and (_kstate.is_hovered("row_1") or _hover_row == 1)
+		var sec_lbl := "入柜" if left_btn.size.x < 62.0 else "收入衣柜"
+		M.draw_icon_keycap(self, left_btn, "", sec_lbl, "normal" if enabled else "locked", sec_prs, sec_hov)
 	var cta_pressed := enabled and _kstate.is_pressed("row_0")
 	var cta_hovered := enabled and (_kstate.is_hovered("row_0") or _hover_row == 0)
-	M.draw_icon_keycap(self, button, "bag" if enabled else "", "买下" if enabled else status, "coral" if enabled else "locked", cta_pressed, cta_hovered)
+	var prim_lbl := ("穿上买下" if _row_rects.size() >= 2 else "买下") if enabled else status
+	M.draw_icon_keycap(self, button, ("shirt" if _row_rects.size() >= 2 else "bag") if enabled else "", prim_lbl, "coral" if enabled else "locked", cta_pressed, cta_hovered)
 	draw_set_transform(Vector2.ZERO, 0.0)
 
 
@@ -369,6 +420,7 @@ func close_menu(play_sfx: bool = false) -> void:
 		_apply_cursor_shape(DisplayServer.CURSOR_ARROW)
 	_ticket = {}
 	_ticket_close_rect = Rect2()
+	_ticket_dye_rects.clear()
 	_actions.clear()
 	_row_rects.clear()
 	_hover_row = -1
@@ -393,8 +445,11 @@ func _collect_hit_rects() -> Dictionary:
 	if not _ticket.is_empty():
 		if _ticket_close_rect.has_area():
 			hits["close"] = _ticket_close_rect
-		if _ticket_enabled() and not _row_rects.is_empty():
-			hits["row_0"] = _row_rects[0]
+		for di in range(_ticket_dye_rects.size()):
+			hits["tdye_%d" % di] = _ticket_dye_rects[di]["rect"] as Rect2
+		if _ticket_enabled():
+			for ri in range(_row_rects.size()):
+				hits["row_%d" % ri] = _row_rects[ri]
 		return hits
 	for i in range(_row_rects.size()):
 		if i < _actions.size() and not bool(_actions[i].get("disabled", false)):
@@ -447,6 +502,16 @@ func _input(event: InputEvent) -> void:
 		var mb := event as InputEventMouseButton
 		var mp := mb.position
 		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if not _ticket.is_empty():
+				for di in range(_ticket_dye_rects.size()):
+					if (_ticket_dye_rects[di]["rect"] as Rect2).has_point(mp):
+						var picked_dye := int(_ticket_dye_rects[di]["dye"])
+						var cb: Variant = _ticket.get("on_dye_select", Callable())
+						if cb is Callable and (cb as Callable).is_valid():
+							(cb as Callable).call(picked_dye)
+						ValleyPocketUiTheme.play_sfx("press", self)
+						_consume_event()
+						return
 			if not _ticket.is_empty() and _ticket_close_rect.has_area() and _ticket_close_rect.has_point(mp):
 				close_menu(true)
 				_consume_event()

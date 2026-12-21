@@ -12,7 +12,19 @@ const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall
 
 const Bridge = Maker.VoxelBridge
 const WETSUIT_IDS: Array[String] = ["wetsuit_stripe", "wetsuit_leaf"]
+const FULL_DRESS_IDS: Array[String] = [
+	"canvas_dress", "dress_sundress", "dress_whale", "dress_starcat",
+	"dress_scholar", "dress_dragon", "dress_lady", "dress_maid",
+	"coat_clover", "dress_whale_maid", "dress_silver_rose",
+]
+const FALLBACK_BOTTOM_ORDER: Array[String] = [
+	"skirt_pleated", "pants_short", "pants_long", "skirt_midi", "pants_wide",
+]
 const VALID_SLOTS: Array[String] = ["outfit", "bottom", "shoes", "hat", "glasses", "clip", "back"]
+
+
+static func is_full_dress(garment_id: String) -> bool:
+	return garment_id in FULL_DRESS_IDS or garment_id in WETSUIT_IDS
 const DESIGNABLE_SLOTS: Array[String] = ["outfit", "bottom", "hat", "shoes", "back"]
 const CANVAS_GARMENTS: Array[String] = ["canvas_tee", "canvas_dress", "canvas_coat", "canvas_cap"]
 const GARMENT_TO_MAKER_ID: Dictionary = {
@@ -245,6 +257,36 @@ func is_wearing_wetsuit() -> bool:
 	return String(equipped.get("outfit", "")) in WETSUIT_IDS
 
 
+func default_fallback_bottom() -> Dictionary:
+	var cur_b := String(equipped.get("bottom", ""))
+	if not cur_b.is_empty() and owns(cur_b, int(equipped_variant.get("bottom", 0))):
+		return {"id": cur_b, "dye": int(equipped_variant.get("bottom", 0)), "design": String(worn_design.get("bottom", ""))}
+	for cand in FALLBACK_BOTTOM_ORDER:
+		if owns_any_variant(cand):
+			var arr: Array = owned.get(cand, [0]) as Array
+			return {"id": cand, "dye": int(arr[0]) if not arr.is_empty() else 0, "design": ""}
+	for gid_k in owned.keys():
+		var gid := String(gid_k)
+		if slot_for_garment(gid) == "bottom" and owns_any_variant(gid):
+			var arr2: Array = owned.get(gid, [0]) as Array
+			return {"id": gid, "dye": int(arr2[0]) if not arr2.is_empty() else 0, "design": ""}
+	return {"id": "", "dye": 0, "design": ""}
+
+
+func equip_garment_smart(slot: String, garment_id: String, dye_idx: int = 0) -> Dictionary:
+	var prev_out := String(equipped.get("outfit", ""))
+	var was_dress := is_full_dress(prev_out)
+	var res := equip_garment(slot, garment_id, dye_idx)
+	if not bool(res.get("ok", false)):
+		return res
+	if slot == "outfit" and was_dress and not is_full_dress(garment_id) and String(equipped.get("bottom", "")).is_empty():
+		var fb := default_fallback_bottom()
+		var fb_id := String(fb.get("id", ""))
+		if not fb_id.is_empty():
+			equip_garment("bottom", fb_id, int(fb.get("dye", 0)))
+	return res
+
+
 func owns(garment_id: String, dye_idx: int = 0) -> bool:
 	if garment_id.is_empty():
 		return true
@@ -296,9 +338,10 @@ func equip_garment(slot: String, garment_id: String, dye_idx: int = 0) -> Dictio
 	var prev_gid := String(equipped.get(slot, ""))
 	equipped[slot] = garment_id
 	equipped_variant[slot] = dv
-	if garment_id in ["canvas_dress", "dress_sundress", "dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid", "coat_clover", "dress_whale_maid", "dress_silver_rose"]:
+	if is_full_dress(garment_id):
 		equipped["bottom"] = ""
 		equipped_variant["bottom"] = 0
+		worn_design.erase("bottom")
 	if garment_id != prev_gid:
 		worn_design.erase(slot)
 	return {"ok": true, "slot": slot, "garment_id": garment_id, "dye": dv}

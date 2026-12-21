@@ -551,6 +551,8 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 				return out_c
 			"buy_display":
 				if args.get("item_id") is String and args.get("stock_id") is String:
+					if bool(args.get("to_closet", false)):
+						return k.villagers.cabin.buy_wearable_to_closet(k, args.item_id, args.stock_id, int(args.get("dye", 0)), bool(args.get("wear_now", false)))
 					return k.villagers.cabin.buy(k, args.item_id, args.stock_id)
 			"order_display":
 				var qty: Variant = args.get("quantity", 1)

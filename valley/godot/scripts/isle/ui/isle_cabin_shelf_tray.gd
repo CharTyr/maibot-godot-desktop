@@ -13,6 +13,7 @@ const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+const Maker = preload("res://scripts/valley_character_maker.gd")
 
 signal buy_entry_requested(entry: Dictionary)
 signal closed()
@@ -43,6 +44,8 @@ var _prev_rect: Rect2 = Rect2()
 var _next_rect: Rect2 = Rect2()
 var _shelf_rect: Rect2 = Rect2()
 var _cubby_rects: Array[Dictionary] = [] # [{idx, rect, entry}]
+var _dye_rects: Array[Dictionary] = [] # [{dye, rect}]
+var _store_cta_rect: Rect2 = Rect2()
 var _cta_rect: Rect2 = Rect2()
 
 
@@ -179,10 +182,28 @@ func _compute_layout() -> void:
 		py = roundf(vs.y - ph - 8.0)
 	_panel_rect = Rect2(px, py, pw, ph)
 
+	_dye_rects.clear()
 	if show_fit:
-		var fw := minf(pw, 196.0)
+		var sel_dyes: Array = _selected_entry().get("dyes", []) as Array
+		var extra_dw := 124.0 if sel_dyes.size() > 1 else 0.0
+		var fw := minf(pw, 196.0 + extra_dw)
 		var fy := maxf(6.0, py - fit_h - fit_gap)
 		_fitting_rect = Rect2(px, fy, fw, fit_h)
+		if sel_dyes.size() > 1:
+			var sw_x0 := _fitting_rect.position.x + 196.0
+			var sw_avail_w := _fitting_rect.end.x - sw_x0 - 8.0
+			var cols := mini(5, sel_dyes.size())
+			var sw_sz := 16.0
+			var sw_gap := 4.0
+			var rows := int(ceil(float(sel_dyes.size()) / float(maxi(1, cols))))
+			var grid_w := float(cols) * sw_sz + float(maxi(0, cols - 1)) * sw_gap
+			var grid_h := float(rows) * sw_sz + float(maxi(0, rows - 1)) * sw_gap
+			var gx0 := roundf(sw_x0 + maxf(0.0, (sw_avail_w - grid_w) * 0.5))
+			var gy0 := roundf(fy + (fit_h - grid_h) * 0.5)
+			for di in range(sel_dyes.size()):
+				var rc := di % cols
+				var rr := di / cols
+				_dye_rects.append({"dye": int(sel_dyes[di]), "rect": Rect2(gx0 + float(rc) * (sw_sz + sw_gap), gy0 + float(rr) * (sw_sz + sw_gap), sw_sz, sw_sz)})
 	else:
 		_fitting_rect = Rect2()
 
@@ -220,29 +241,44 @@ func _compute_layout() -> void:
 			"entry": entries[idx],
 		})
 
-	var cta_w := 88.0 if is_tiny else 98.0
+	var is_wearable_tray := department in ["clothes", "accessories"]
+	var cta_w := (84.0 if is_tiny else 92.0) if is_wearable_tray else (88.0 if is_tiny else 98.0)
 	var cta_h := 28.0
 	_cta_rect = Rect2(_panel_rect.end.x - tray_pad - cta_w, _panel_rect.end.y - 8.0 - cta_h, cta_w, cta_h)
+	if is_wearable_tray:
+		var st_w := 58.0 if is_tiny else 68.0
+		_store_cta_rect = Rect2(_cta_rect.position.x - 5.0 - st_w, _cta_rect.position.y, st_w, cta_h)
+	else:
+		_store_cta_rect = Rect2()
+
+
+func _is_selected_dye_owned() -> bool:
+	var sel := _selected_entry()
+	if sel.is_empty() or not bool(sel.get("wearable", false)):
+		return false
+	var cur_d := int(sel.get("dye", 0))
+	return (sel.get("owned_dyes", []) as Array).has(cur_d)
 
 
 func _can_buy_selected() -> bool:
 	var sel := _selected_entry()
 	if sel.is_empty():
 		return false
-	if bool(sel.get("sold", false)):
+	if bool(sel.get("sold", false)) or _is_selected_dye_owned():
 		return false
 	return wallet_total >= int(sel.get("price", 0))
 
 
-func _trigger_buy_selected() -> void:
+func _trigger_buy_selected(wear_now: bool = true) -> void:
 	var sel := _selected_entry()
-	if sel.is_empty() or bool(sel.get("sold", false)):
+	if sel.is_empty() or bool(sel.get("sold", false)) or _is_selected_dye_owned():
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
 	if wallet_total < int(sel.get("price", 0)):
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
 	var payload := sel.duplicate(true)
+	payload["wear_now"] = wear_now
 	if _on_buy_cb.is_valid():
 		_on_buy_cb.call(payload)
 	buy_entry_requested.emit(payload)
@@ -256,8 +292,13 @@ func _collect_hit_rects() -> Dictionary:
 		hits["next"] = _next_rect
 	for ci in range(_cubby_rects.size()):
 		hits["cubby_%d" % ci] = _cubby_rects[ci]["rect"] as Rect2
-	if _can_buy_selected() and _cta_rect.has_area():
-		hits["cta"] = _cta_rect
+	for di in range(_dye_rects.size()):
+		hits["sdye_%d" % di] = _dye_rects[di]["rect"] as Rect2
+	if _can_buy_selected():
+		if _store_cta_rect.has_area():
+			hits["store_cta"] = _store_cta_rect
+		if _cta_rect.has_area():
+			hits["cta"] = _cta_rect
 	return hits
 
 
@@ -359,8 +400,25 @@ func _gui_input(event: InputEvent) -> void:
 					queue_redraw()
 				accept_event()
 				return
+		for di in range(_dye_rects.size()):
+			if (_dye_rects[di]["rect"] as Rect2).has_point(mp):
+				var nd := int(_dye_rects[di]["dye"])
+				var sel := _selected_entry()
+				if not sel.is_empty():
+					sel["dye"] = nd
+					var rc_cb: Variant = sel.get("on_recolor", Callable())
+					if rc_cb is Callable and (rc_cb as Callable).is_valid():
+						(rc_cb as Callable).call(sel, nd)
+				ValleyPocketUiTheme.play_sfx("press", self)
+				queue_redraw()
+				accept_event()
+				return
+		if _store_cta_rect.has_area() and _store_cta_rect.has_point(mp):
+			_trigger_buy_selected(false)
+			accept_event()
+			return
 		if _cta_rect.has_point(mp):
-			_trigger_buy_selected()
+			_trigger_buy_selected(true)
 			accept_event()
 			return
 		accept_event()
@@ -374,12 +432,14 @@ func _draw() -> void:
 	if f == null:
 		return
 
-	# Optional Compact Floating 3-View Fitting Strip for Wearable Cabinets (docked right above tray!)
+	# Optional Compact Floating 3-View Fitting Strip + Dye Swatches for Wearable Cabinets
 	if _fitting_rect.has_area():
 		M.draw_chassis(self, _fitting_rect, false, M.COL_PANEL)
-		var flcd := Rect2(_fitting_rect.position.x + 6.0, _fitting_rect.position.y + 6.0, _fitting_rect.size.x - 12.0, _fitting_rect.size.y - 12.0)
+		var lcd_w := 184.0 if not _dye_rects.is_empty() else (_fitting_rect.size.x - 12.0)
+		var flcd := Rect2(_fitting_rect.position.x + 6.0, _fitting_rect.position.y + 6.0, lcd_w, _fitting_rect.size.y - 12.0)
 		M.draw_lcd_screen(self, flcd, false, true)
-		var sel_v: Array = _selected_entry().get("views", []) as Array
+		var sel_e := _selected_entry()
+		var sel_v: Array = sel_e.get("views", []) as Array
 		var col_w := floorf((flcd.size.x - 4.0) / 3.0)
 		for i in range(mini(3, sel_v.size())):
 			var cx := flcd.position.x + 2.0 + float(i) * col_w
@@ -391,6 +451,19 @@ func _draw() -> void:
 				draw_texture_rect(tex, Rect2(Vector2(roundf(cx + (col_w - dims.x) * 0.5), roundf(flcd.position.y + 2.0)), dims), false)
 			if i < POSE_TAGS.size():
 				M.draw_text(self, f, Vector2(cx, flcd.end.y - 3.0), POSE_TAGS[i], HORIZONTAL_ALIGNMENT_CENTER, col_w, 12, M.COL_SCREEN_DIM)
+		if not _dye_rects.is_empty():
+			var cur_d := int(sel_e.get("dye", 0))
+			var own_d: Array = sel_e.get("owned_dyes", []) as Array
+			for di in range(_dye_rects.size()):
+				var dd := _dye_rects[di]
+				var dv := int(dd["dye"])
+				var dr := dd["rect"] as Rect2
+				var dcol := Color(String(Maker.DYES[clampi(dv, 0, Maker.DYES.size() - 1)]["main"]))
+				var is_ds := (dv == cur_d)
+				var is_dh := _kstate.is_hovered("sdye_%d" % di)
+				M._draw_round_box(self, dr, dcol, M.COL_HOT if is_ds else (M.COL_INK_DEEP if is_dh else M.COL_LINE), 2 if is_ds else 1, 5)
+				if own_d.has(dv):
+					draw_rect(Rect2(dr.end.x - 5.0, dr.position.y + 2.0, 3.0, 3.0), Color("#FFFDF5"), true)
 
 	# Main Lightweight Single-Row Shelf Hardware Chassis
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
@@ -476,20 +549,26 @@ func _draw() -> void:
 		var s_name := db.get_item_name(s_id) if db != null else s_id
 		var s_price := int(sel.get("price", 0))
 		var s_sold := bool(sel.get("sold", false))
+		var s_owned := _is_selected_dye_owned()
 		var s_aff := wallet_total >= s_price
-		var can_buy := (not s_sold) and s_aff
+		var can_buy := (not s_sold) and (not s_owned) and s_aff
+		var is_wear_t := _store_cta_rect.has_area()
 
 		var foot_y := _cta_rect.position.y
 		var foot_h := _cta_rect.size.y
+		var left_cta_x := _store_cta_rect.position.x if is_wear_t else _cta_rect.position.x
 		var price_s := "%s G" % IsleWalletScript.format_number(s_price)
-		var price_w := clampf(M.measure_text_px(price_s, 12) + 34.0, 76.0, 124.0)
-		var price_r := Rect2(_cta_rect.position.x - price_w - 8.0, foot_y + 3.0, price_w, foot_h - 6.0)
+		var price_w := clampf(M.measure_text_px(price_s, 12) + 30.0, 72.0, 118.0)
+		var price_r := Rect2(left_cta_x - price_w - 6.0, foot_y + 3.0, price_w, foot_h - 6.0)
 		M.draw_price_tag(self, price_r, price_s, s_aff and not s_sold, true, true)
 
-		var nm_w := maxf(36.0, price_r.position.x - (px + pad) - 8.0)
-		var sub_tag := "已售罄" if s_sold else ("余额不足" if not s_aff else "")
+		var nm_w := maxf(36.0, price_r.position.x - (px + pad) - 6.0)
+		var sub_tag := "已售罄" if s_sold else ("已拥有" if s_owned else ("余额不足" if not s_aff else ""))
 		var full_lbl := ("%s · %s" % [s_name, sub_tag]) if not sub_tag.is_empty() else s_name
-		M.draw_text(self, f, Vector2(px + pad, M.text_baseline_y(foot_y, foot_h, 12)), M.fit_text_px(full_lbl, nm_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_DANGER if not sub_tag.is_empty() else M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(px + pad, M.text_baseline_y(foot_y, foot_h, 12)), M.fit_text_px(full_lbl, nm_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_DANGER if (s_sold or not s_aff) else M.COL_INK_DEEP)
 
-		var cta_lbl := "已售罄" if s_sold else ("余额不足" if not s_aff else "买下")
-		M.draw_icon_keycap(self, _cta_rect, "bag" if can_buy else "", cta_lbl, "coral" if can_buy else "locked", can_buy and _kstate.is_pressed("cta"), can_buy and _kstate.is_hovered("cta"))
+		if is_wear_t:
+			var st_lbl := "入柜" if _store_cta_rect.size.x < 64.0 else "收入衣柜"
+			M.draw_icon_keycap(self, _store_cta_rect, "", st_lbl, "normal" if can_buy else "locked", can_buy and _kstate.is_pressed("store_cta"), can_buy and _kstate.is_hovered("store_cta"))
+		var cta_lbl := "已售罄" if s_sold else ("已拥有" if s_owned else ("余额不足" if not s_aff else ("穿上买下" if is_wear_t else "买下")))
+		M.draw_icon_keycap(self, _cta_rect, ("shirt" if is_wear_t else "bag") if can_buy else "", cta_lbl, "coral" if can_buy else "locked", can_buy and _kstate.is_pressed("cta"), can_buy and _kstate.is_hovered("cta"))

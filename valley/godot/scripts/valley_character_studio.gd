@@ -60,6 +60,7 @@ const WARDROBE_SUBTABS: Array[Dictionary] = [
 const TOOL_IDS: Array[String] = ["brush", "erase", "fill", "pick"]
 const TOOL_LABELS: Array[String] = ["画笔", "橡皮", "填充", "取色"]
 const SIDE_SHORT: Array[String] = ["前", "背", "左", "右", "顶", "底"]
+const GROOMING_PAINT_LAYERS: Array[String] = ["face", "skin", "hair"]
 const SUGGESTIONS: Array[String] = ["小满", "知夏", "阿栗", "薄荷", "小麦", "青禾", "南星", "柚子", "小桔", "云朵"]
 
 var maker: Maker = null
@@ -1053,11 +1054,13 @@ class _StudioPaintPanel extends Control:
 		var lay: String = String(owner_studio.get("_layer"))
 		var bk: Book = owner_studio.get("book") as Book
 
-		# Row 1: 8 Layer Tabs
+		# Row 1: Layer Tabs (3 facial/hair grooming layers in hero vanity/profile mode, all 8 in full studio)
+		var grooming_only := owner_studio != null and owner_studio.has_method("_is_hero_grooming_only") and bool(owner_studio.call("_is_hero_grooming_only"))
+		var active_layers: Array = GROOMING_PAINT_LAYERS if grooming_only else Book.LAYERS
 		var l_gap := 2.0 if iw < 350.0 else 3.0
-		var l_w := floorf((iw - l_gap * float(Book.LAYERS.size() - 1)) / float(Book.LAYERS.size()))
-		for li in range(Book.LAYERS.size()):
-			var lk: String = Book.LAYERS[li]
+		var l_w := floorf((iw - l_gap * float(active_layers.size() - 1)) / float(active_layers.size()))
+		for li in range(active_layers.size()):
+			var lk: String = String(active_layers[li])
 			var lbl := String(P.TITLES[lk])
 			if l_w < 34.0:
 				lbl = lbl.left(1)
@@ -1309,20 +1312,24 @@ func _on_visibility_changed() -> void:
 		queue_redraw()
 
 
+func _is_hero_grooming_only() -> bool:
+	return _source_tag in ["vanity", "hero"]
+
+
 func _context_title() -> String:
 	match _source_tag:
 		"onboarding": return "角色自定义"
 		"vanity": return "梳妆台"
 		"tailor": return "造型工坊"
-		"hero": return "主角造型"
-		"manager": return "管家造型"
+		"hero": return "梳妆造型"
+		"manager": return "搭档造型"
 		_: return "角色工坊"
 
 
 func _context_hint() -> String:
 	match _source_tag:
 		"onboarding": return "入住后可随时在梳妆台修改"
-		"vanity": return "调整发型、妆容与已拥有穿搭"
+		"vanity", "hero": return "调整头身比、五官与发型妆容"
 		"manager": return "可自由搭配全套造型"
 		_: return ""
 
@@ -1838,7 +1845,16 @@ func _set_tab(ti: int) -> void:
 	if _color_picker != null and _color_picker.is_open:
 		_color_picker.close_confirm()
 	var prev := _tab_idx
-	_tab_idx = clampi(ti, 0, TOP_TABS.size() - 1)
+	var target_ti := clampi(ti, 0, TOP_TABS.size() - 1)
+	if _is_hero_grooming_only() and target_ti == 2:
+		target_ti = 0
+	_tab_idx = target_ti
+	if _is_hero_grooming_only() and _tab_idx == 3 and _layer not in GROOMING_PAINT_LAYERS:
+		_layer = "face"
+		_part = String((_focus["face"] as Array)[0])
+		_side = 0
+		_solo = false
+		_update_grid()
 	if _tab_idx < 3:
 		_last_style_tab = _tab_idx
 	_right_mode = 1 if _tab_idx == 3 else 0
@@ -2352,20 +2368,21 @@ func _randomize_look() -> void:
 	book.settings["locks"] = 0 if rng.randf() < 0.45 else rng.randi_range(1, maxi(1, locks_n - 1))
 	book.dye = Color(String(P.DYES[rng.randi_range(0, P.DYES.size() - 1)]))
 	book.settings["ratio"] = rng.randi_range(0, P.RATIOS.size() - 1)
-	# Randomize owned wardrobe pieces cleanly
-	for w_slot: String in ["top", "bottom", "shoes", "hat", "back"]:
-		var avail := _available_indices_for_slot(w_slot)
-		if avail.is_empty():
-			continue
-		if w_slot in ["hat", "back"] and rng.randf() < 0.50:
-			book.settings[w_slot] = 0
-		else:
-			var non_empty: Array[int] = []
-			for idx_a in avail:
-				if not Thumbs.is_empty_style(w_slot, idx_a):
-					non_empty.append(idx_a)
-			var pool := non_empty if (w_slot in ["top", "shoes"] and not non_empty.is_empty()) else avail
-			book.settings[w_slot] = pool[rng.randi_range(0, pool.size() - 1)]
+	# Randomize owned wardrobe pieces only in full studio / onboarding / partner modes (never overwrite hero closet at vanity!)
+	if not _is_hero_grooming_only():
+		for w_slot: String in ["top", "bottom", "shoes", "hat", "back"]:
+			var avail := _available_indices_for_slot(w_slot)
+			if avail.is_empty():
+				continue
+			if w_slot in ["hat", "back"] and rng.randf() < 0.50:
+				book.settings[w_slot] = 0
+			else:
+				var non_empty: Array[int] = []
+				for idx_a in avail:
+					if not Thumbs.is_empty_style(w_slot, idx_a):
+						non_empty.append(idx_a)
+				var pool := non_empty if (w_slot in ["top", "shoes"] and not non_empty.is_empty()) else avail
+				book.settings[w_slot] = pool[rng.randi_range(0, pool.size() - 1)]
 	book.rebuild()
 	book.edited = true
 	book.commit()
@@ -2431,6 +2448,8 @@ func _ensure_visible_selection() -> void:
 
 func _select_layer(k: String) -> void:
 	_end_input()
+	if _is_hero_grooming_only() and k not in GROOMING_PAINT_LAYERS:
+		return
 	if k in P.Wardrobe.EMPTY and int(book.settings[k]) == int(P.Wardrobe.EMPTY[k]):
 		_set_tab(2)
 		_select_wardrobe_subtab(k)
@@ -2602,7 +2621,10 @@ func _sync_all_ui() -> void:
 	if _btn_turn != null:
 		_btn_turn.display_label = HEADINGS[_nearest_yaw_step(_yaw)]
 		_btn_turn.queue_redraw()
+	var hide_ward_tab := _is_hero_grooming_only()
 	for ti in range(_tab_btns.size()):
+		if ti == 2:
+			_tab_btns[ti].visible = not hide_ward_tab
 		_tab_btns[ti].is_active_pressed = (_tab_idx == ti)
 		_tab_btns[ti].queue_redraw()
 	actor.isolated = _layer if (_solo and _right_mode == 1) else ""
@@ -2715,6 +2737,8 @@ func _on_stage_gui_input(ev: InputEvent) -> void:
 			# In Styling tabs (基础/发型/穿搭), dragging the 3D stage ALWAYS orbits smoothly — zero accidental painting!
 			var allow_paint := (_right_mode == 1) and _model_draw
 			var hit := _model_hit(mb.position) if (_right_mode == 1) else {}
+			if _is_hero_grooming_only() and not hit.is_empty() and String(hit.get("key", "")) not in GROOMING_PAINT_LAYERS:
+				hit = {}
 			var pick_now := (_right_mode == 1) and (mb.alt_pressed or _tool == "pick")
 			var spin_now := (_right_mode == 0) or mb.button_index == MOUSE_BUTTON_MIDDLE or Input.is_key_pressed(KEY_SPACE)
 			if spin_now or hit.is_empty() or (not allow_paint and not pick_now and mb.button_index == MOUSE_BUTTON_LEFT):
@@ -2751,7 +2775,8 @@ func _on_stage_gui_input(ev: InputEvent) -> void:
 			if _rotate_drag and mb.button_index == _drag_btn:
 				if _right_mode == 1 and not _drag_moved and mb.position.distance_to(_drag_begin) < 4.0:
 					var hit2 := _model_hit(mb.position)
-					if not String(hit2.get("key", "")).is_empty():
+					var hk2 := String(hit2.get("key", ""))
+					if not hk2.is_empty() and (not _is_hero_grooming_only() or hk2 in GROOMING_PAINT_LAYERS):
 						_focus_hit(hit2)
 				_end_input()
 			elif _drawing and _painting_model and mb.button_index == _press_btn:
@@ -2867,6 +2892,9 @@ func _on_files_dropped(paths: PackedStringArray) -> void:
 		var previous := book.snapshot()
 		var k := book.import_file(p)
 		if not k.is_empty():
+			if _is_hero_grooming_only() and k not in GROOMING_PAINT_LAYERS:
+				book.restore(previous)
+				continue
 			_keep_owned_layers(previous)
 			loaded = k
 	if loaded.is_empty():

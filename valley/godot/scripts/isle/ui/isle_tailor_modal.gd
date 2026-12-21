@@ -1,11 +1,11 @@
 extends Control
 class_name IsleTailorModal
-## Cozy Rounded MaiBot Millennium Home Wardrobe Modal (我的衣柜).
-## Pure wardrobe-only mode (legacy pure-UI tailor shop removed; clothing is bought physically in Management Cabin).
-## - Unified 3-tier pixel viewport layout (540x360 Tiny / 640x360 Wide-Short / 660x414+ Desktop)
-## - Strict exact 2x integer avatar preview (96x92 for 48x46 Maker render, zero stretching!)
-## - M.KeycapState hover/press feedback, mouse wheel pagination, dimmed/locked unowned dye swatches
-## - Studio shortcut pill & smooth IsleMotionScript open/close.
+## MaiValley 3D Voxel Wardrobe & Boutique Fitting Room Modal (我的衣柜 / 试衣间).
+## - Unified real-time 3D rotating VoxelActorRig fitting stage (drag-to-spin 360, 8-way step, wheel/double-click zoom)
+## - Slot-specific Nintendo micro-reactions on try-on & cheerful 360 turnaround on confirm
+## - Smart Dress <-> Top/Bottom memory (never leaves the resident bare-legged after trying on a full dress!)
+## - Direct Custom Pattern Decal application & removal in Wardrobe mode (replaces redundant studio jump button)
+## - Full-store multi-slot + full-dye mix-and-match shopping cart checkout in Boutique Fitting Room mode.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
@@ -14,12 +14,16 @@ const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
 const IsleTailorScript = preload("res://scripts/isle/facilities/isle_tailor.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const IsleDesignsScript = preload("res://scripts/isle/activities/isle_designs.gd")
+const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
+const FittingStage = preload("res://scripts/isle/ui/isle_voxel_fitting_stage.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
 const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
 const VoxelBaker = preload("res://scripts/voxel_character/voxel_portrait_baker.gd")
 
 signal shop_checkout_requested(cart: Array)
-signal wardrobe_apply_requested(equipped: Dictionary, equipped_variant: Dictionary)
+signal boutique_checkout_requested(cart: Array, equipped: Dictionary, equipped_variant: Dictionary, wear_now: bool)
+signal wardrobe_apply_requested(equipped: Dictionary, equipped_variant: Dictionary, worn_design: Dictionary)
 signal open_studio_requested()
 signal closed()
 
@@ -35,21 +39,20 @@ const CAT_TABS: Array[Dictionary] = [
 ]
 
 const OPTIONAL_SLOTS: Array[String] = ["bottom", "hat", "back", "glasses", "clip"]
-const PREVIEW_POSES: Array[String] = ["front", "diag", "side", "back", "side_left", "diag_left"]
 
 var db: IsleContentDBScript
 var closet: IsleClosetScript
 var tailor: IsleTailorScript
 var wallet: IsleWalletScript
 var town_hall: Variant = null
+var designs: IsleDesignsScript = null
 var base_recipe: Dictionary = {}
 
 var is_open: bool = false
-var mode: String = "wardrobe"
+var mode: String = "wardrobe" # "wardrobe" | "boutique_fitting"
 var _tab_id: String = "outfit"
 var _page: int = 0
 var _total_pages: int = 1
-var _pose_idx: int = 0
 var _active_dye: int = 0
 var _status_msg: String = ""
 var _ui_tier: int = M.TIER_DESKTOP
@@ -58,24 +61,46 @@ var _is_mid: bool = false
 
 var _draft_eq: Dictionary = {}
 var _draft_var: Dictionary = {}
+var _draft_design: Dictionary = {}
+var _stashed_bottom: Dictionary = {"id": "", "dye": 0, "design": ""}
+var _bottom_explicitly_cleared: bool = false
+
+# Boutique fitting room live stock: garment_id -> stock_uid
+var _boutique_stock: Dictionary = {}
+var _boutique_wallet_override: int = -1
+
+# Decal picker popover state (wardrobe mode)
+var _decal_popup_open: bool = false
+var _decal_page: int = 0
+var _decal_total_pages: int = 1
+var _decal_popup_rect: Rect2 = Rect2()
+var _decal_slot_rects: Array[Dictionary] = [] # [{id, name, rect}]
+var _decal_prev_rect: Rect2 = Rect2()
+var _decal_next_rect: Rect2 = Rect2()
+var _decal_tex_cache: Dictionary = {} # "did:px_hash" -> ImageTexture
+
+var _fitting_stage: FittingStage = null
 var _preview_tex: ImageTexture = null
 var _thumb_cache: Dictionary = {} # "gid:dye" -> ImageTexture
-var _maker: Maker = Maker.new()
 var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
 var _tab_rects: Array[Rect2] = []
 var _body_rect: Rect2 = Rect2()
+var _stage_rect: Rect2 = Rect2()
 var _rot_l_rect: Rect2 = Rect2()
+var _rot_mid_rect: Rect2 = Rect2()
 var _rot_r_rect: Rect2 = Rect2()
 var _dye_rects: Array[Rect2] = []
-var _studio_btn_rect: Rect2 = Rect2()
+var _decal_btn_rect: Rect2 = Rect2()
+var _decal_clear_rect: Rect2 = Rect2()
 var _card_rects: Array[Dictionary] = []
 var _pag_bar_rect: Rect2 = Rect2()
 var _page_prev_rect: Rect2 = Rect2()
 var _page_next_rect: Rect2 = Rect2()
 var _undo_rect: Rect2 = Rect2()
+var _secondary_cta_rect: Rect2 = Rect2()
 var _cta_rect: Rect2 = Rect2()
 
 
@@ -84,6 +109,13 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_fitting_stage = FittingStage.new(Color("#EDE5D5"))
+	_fitting_stage.visible = false
+	_fitting_stage.yaw_changed.connect(func(_deg: float) -> void:
+		if is_open:
+			queue_redraw()
+	)
+	add_child(_fitting_stage)
 	resized.connect(func() -> void:
 		if is_open:
 			_compute_layout()
@@ -91,18 +123,35 @@ func _ready() -> void:
 	)
 
 
-func setup(p_db: IsleContentDBScript, p_closet: IsleClosetScript, p_tailor: IsleTailorScript, p_wallet: IsleWalletScript, p_town_hall: Variant = null) -> void:
+func setup(
+	p_db: IsleContentDBScript,
+	p_closet: IsleClosetScript,
+	p_tailor: IsleTailorScript,
+	p_wallet: IsleWalletScript,
+	p_town_hall: Variant = null,
+	p_designs: IsleDesignsScript = null
+) -> void:
 	db = p_db
 	closet = p_closet
 	tailor = p_tailor
 	wallet = p_wallet
 	town_hall = p_town_hall
+	if p_designs != null:
+		designs = p_designs
+
+
+func set_designs(p_designs: IsleDesignsScript) -> void:
+	designs = p_designs
+	_decal_tex_cache.clear()
+	if is_open:
+		_rebuild_preview("")
+		queue_redraw()
 
 
 func set_player_base_recipe(r: Dictionary) -> void:
 	base_recipe = r.duplicate(true) if not r.is_empty() else IsleOnboardingScript.get_preset_base_recipe("clover")
 	if is_open:
-		_rebuild_preview()
+		_rebuild_preview("")
 		queue_redraw()
 
 
@@ -110,24 +159,54 @@ func clear_cart_after_checkout() -> void:
 	queue_redraw()
 
 
-func open_modal(_p_mode: String = "wardrobe", p_base_recipe: Dictionary = {}) -> void:
-	mode = "wardrobe"
+func open_modal(p_mode: String = "wardrobe", p_base_recipe: Dictionary = {}) -> void:
+	mode = "boutique_fitting" if p_mode in ["boutique_fitting", "shop"] else "wardrobe"
+	if mode == "wardrobe":
+		_boutique_stock.clear()
+		_boutique_wallet_override = -1
 	if not p_base_recipe.is_empty():
 		base_recipe = p_base_recipe.duplicate(true)
 	elif base_recipe.is_empty():
 		base_recipe = IsleOnboardingScript.get_preset_base_recipe("clover")
 	_tab_id = "outfit"
 	_page = 0
-	_pose_idx = 0
 	_status_msg = ""
+	_decal_popup_open = false
+	_decal_page = 0
+	_decal_tex_cache.clear()
 	_kstate.reset(self)
 	_reset_draft()
 	is_open = true
 	visible = true
+	if _fitting_stage != null:
+		_fitting_stage.set_bg_color(Color("#E8DAD2") if mode == "boutique_fitting" else Color("#EDE5D5"))
+		_fitting_stage.visible = true
+		_fitting_stage.zoom_in = false
+		_fitting_stage.set_yaw_immediate(14.0)
+		_fitting_stage.set_focus_slot("outfit", false)
 	_compute_layout()
-	_rebuild_preview()
+	_rebuild_preview("")
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
+	queue_redraw()
+
+
+func open_boutique_fitting(p_base_recipe: Dictionary, p_stock_map: Dictionary, p_wallet_total: int = -1) -> void:
+	_boutique_stock = p_stock_map.duplicate(true)
+	_boutique_wallet_override = p_wallet_total
+	open_modal("boutique_fitting", p_base_recipe)
+	# Auto-jump to first category tab that actually has boutique stock today!
+	for td in CAT_TABS:
+		var cand_tab := String(td["id"])
+		_tab_id = cand_tab
+		if not _real_garments_for_tab().is_empty():
+			break
+	if _real_garments_for_tab().is_empty():
+		_tab_id = "outfit"
+	_active_dye = clampi(int(_draft_var.get(_active_slot(), 0)), 0, Maker.DYES.size() - 1)
+	if _fitting_stage != null:
+		_fitting_stage.set_focus_slot(_active_slot(), true)
+	_compute_layout()
 	queue_redraw()
 
 
@@ -135,7 +214,10 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	_decal_popup_open = false
 	_kstate.reset(self)
+	if _fitting_stage != null:
+		_fitting_stage.visible = false
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
 	)
@@ -151,6 +233,79 @@ func get_panel_rect() -> Rect2:
 	return _panel_rect
 
 
+func _wallet_available() -> int:
+	if _boutique_wallet_override >= 0:
+		return _boutique_wallet_override
+	if wallet == null:
+		return 0
+	return wallet.pocket_bells + wallet.abd_bells
+
+
+func _garment_price(gid: String) -> int:
+	if db == null or gid.is_empty():
+		return 0
+	var p := int(db.get_item(gid).get("buy_price", 0))
+	if p <= 0:
+		p = int(db.get_garment_def(gid).get("price", 0))
+	if mode == "wardrobe" and tailor != null:
+		return tailor.effective_price(p, town_hall)
+	return maxi(0, p)
+
+
+func _valid_dyes_for_garment(gid: String) -> Array[int]:
+	var out: Array[int] = []
+	if gid.is_empty() or db == null:
+		return [0]
+	var gdef := db.get_garment_def(gid)
+	var raw_arr: Variant = gdef.get("dyes", [0])
+	if raw_arr is Array and not (raw_arr as Array).is_empty():
+		for dv in (raw_arr as Array):
+			var di := clampi(int(dv), 0, Maker.DYES.size() - 1)
+			if not out.has(di):
+				out.append(di)
+	if out.is_empty():
+		out.append(0)
+	return out
+
+
+func _can_use_dye_in_current_mode(gid: String, di: int) -> bool:
+	if gid.is_empty():
+		return di == 0
+	if mode == "boutique_fitting" and _boutique_stock.has(gid):
+		return di in _valid_dyes_for_garment(gid)
+	return _owns_garment_dye(gid, di)
+
+
+func get_fitting_cart() -> Array[Dictionary]:
+	var cart: Array[Dictionary] = []
+	if mode != "boutique_fitting":
+		return cart
+	var seen_gid: Dictionary = {}
+	for slot in IsleClosetScript.VALID_SLOTS:
+		var gid := String(_draft_eq.get(slot, ""))
+		if gid.is_empty() or not _boutique_stock.has(gid) or seen_gid.has(gid):
+			continue
+		var di := clampi(int(_draft_var.get(slot, 0)), 0, Maker.DYES.size() - 1)
+		if _owns_garment_dye(gid, di):
+			continue
+		seen_gid[gid] = true
+		cart.append({
+			"id": gid,
+			"uid": String(_boutique_stock.get(gid, "")),
+			"slot": slot,
+			"dye": di,
+			"price": _garment_price(gid),
+		})
+	return cart
+
+
+func get_fitting_cart_total() -> int:
+	var tot := 0
+	for it in get_fitting_cart():
+		tot += int(it.get("price", 0))
+	return tot
+
+
 static func _rects_overlap(a: Rect2, b: Rect2) -> bool:
 	if a.size.x <= 0.5 or a.size.y <= 0.5 or b.size.x <= 0.5 or b.size.y <= 0.5:
 		return false
@@ -160,8 +315,17 @@ static func _rects_overlap(a: Rect2, b: Rect2) -> bool:
 func get_layout_audit() -> Dictionary:
 	_compute_layout()
 	var vp := Rect2(Vector2.ZERO, size)
-	var rects: Array[Rect2] = [_panel_rect, _close_rect, _body_rect, _rot_l_rect, _rot_r_rect, _studio_btn_rect, _undo_rect, _cta_rect]
-	var interactive: Array[Rect2] = [_close_rect, _rot_l_rect, _rot_r_rect, _studio_btn_rect, _undo_rect, _cta_rect]
+	var rects: Array[Rect2] = [_panel_rect, _close_rect, _body_rect, _stage_rect, _rot_l_rect, _rot_mid_rect, _rot_r_rect, _undo_rect, _cta_rect]
+	var interactive: Array[Rect2] = [_close_rect, _stage_rect, _rot_l_rect, _rot_mid_rect, _rot_r_rect, _undo_rect, _cta_rect]
+	if _decal_btn_rect.has_area():
+		rects.append(_decal_btn_rect)
+		interactive.append(_decal_btn_rect)
+	if _decal_clear_rect.has_area():
+		rects.append(_decal_clear_rect)
+		interactive.append(_decal_clear_rect)
+	if _secondary_cta_rect.has_area():
+		rects.append(_secondary_cta_rect)
+		interactive.append(_secondary_cta_rect)
 	for tr in _tab_rects:
 		rects.append(tr)
 		interactive.append(tr)
@@ -187,12 +351,14 @@ func get_layout_audit() -> Dictionary:
 			if _rects_overlap(interactive[i], interactive[j]):
 				internal_overlaps += 1
 	return {
+		"mode": mode,
 		"compact": _is_compact,
 		"mid": _is_mid,
 		"overflow": overflow,
 		"internal_overlaps": internal_overlaps,
 		"panel_rect": _panel_rect,
-		"studio_btn_rect": _studio_btn_rect,
+		"stage_rect": _stage_rect,
+		"decal_btn_rect": _decal_btn_rect,
 		"card_count": _card_rects.size(),
 	}
 
@@ -200,6 +366,19 @@ func get_layout_audit() -> Dictionary:
 func _reset_draft() -> void:
 	_draft_eq = closet.equipped.duplicate(true) if closet != null else {"outfit": "base_daily", "bottom": "", "shoes": "shoes_boots", "hat": "", "glasses": "", "clip": "", "back": ""}
 	_draft_var = closet.equipped_variant.duplicate(true) if closet != null else {"outfit": 0, "bottom": 0, "shoes": 0, "hat": 0, "glasses": 0, "clip": 0, "back": 0}
+	_draft_design = closet.worn_design.duplicate(true) if closet != null else {}
+	_bottom_explicitly_cleared = false
+	var cur_bot := String(_draft_eq.get("bottom", ""))
+	if not cur_bot.is_empty():
+		_stashed_bottom = {
+			"id": cur_bot,
+			"dye": int(_draft_var.get("bottom", 0)),
+			"design": String(_draft_design.get("bottom", "")),
+		}
+	elif closet != null:
+		_stashed_bottom = closet.default_fallback_bottom()
+	else:
+		_stashed_bottom = {"id": "skirt_pleated", "dye": 0, "design": ""}
 	_active_dye = clampi(int(_draft_var.get(_active_slot(), 0)), 0, Maker.DYES.size() - 1)
 
 
@@ -227,10 +406,8 @@ func _owns_garment_dye(gid: String, di: int) -> bool:
 	return mid != gid and closet.owns(mid, di)
 
 
-func _items_for_tab() -> Array[Dictionary]:
+func _real_garments_for_tab() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
-	if OPTIONAL_SLOTS.has(_tab_id):
-		out.append({"id": "", "slot": _tab_id, "name": "摘下", "short": "摘下", "unequip": true})
 	if db == null:
 		return out
 	var garments: Array = db.clothing_m5.get("garments", []) as Array
@@ -247,28 +424,144 @@ func _items_for_tab() -> Array[Dictionary]:
 		else:
 			if is_ws or slot != _tab_id:
 				continue
-		if closet != null and not _owns_garment_any(gid):
-			continue
+		if mode == "boutique_fitting":
+			if not _boutique_stock.has(gid):
+				continue
+		else:
+			if closet != null and not _owns_garment_any(gid):
+				continue
 		out.append(gd)
 	return out
 
 
-func _rebuild_preview() -> void:
-	var r := base_recipe.duplicate(true) if not base_recipe.is_empty() else IsleOnboardingScript.get_preset_base_recipe("clover")
-	for slot in IsleClosetScript.VALID_SLOTS:
-		var gid := String(_draft_eq.get(slot, ""))
-		var dv := clampi(int(_draft_var.get(slot, 0)), 0, Maker.DYES.size() - 1)
-		var arr: Array = Wardrobe.SLOTS.get(slot, []) as Array
-		var lookup := "" if ((slot == "outfit" and gid == "base_daily") or (slot == "shoes" and gid == "shoes_boots")) else IsleClosetScript.maker_id_for_garment(gid)
-		var idx := arr.find(lookup)
-		if idx >= 0:
-			r[slot] = idx
-		var dk := IsleClosetScript._primary_dye_key(slot)
-		if not dk.is_empty():
-			r[dk] = dv
-	var im: Image = _maker.render(r, clampi(_pose_idx, 0, PREVIEW_POSES.size() - 1))
-	if im != null and not im.is_empty():
-		_preview_tex = ImageTexture.create_from_image(im)
+func _items_for_tab() -> Array[Dictionary]:
+	var real := _real_garments_for_tab()
+	var out: Array[Dictionary] = []
+	if OPTIONAL_SLOTS.has(_tab_id) and (mode == "wardrobe" or not real.is_empty()):
+		out.append({"id": "", "slot": _tab_id, "name": "摘下", "short": "摘下", "unequip": true})
+	out.append_array(real)
+	return out
+
+
+func _apply_smart_slot_draft(sl: String, gid: String, use_dye: int) -> void:
+	var prev_gid := String(_draft_eq.get(sl, ""))
+	if gid.is_empty():
+		if sl == "outfit":
+			gid = "base_daily"
+			use_dye = 0
+		elif sl == "shoes":
+			gid = "shoes_barefoot" if _owns_garment_dye("shoes_barefoot", 0) else "shoes_boots"
+			use_dye = 0
+		else:
+			if sl == "bottom":
+				_bottom_explicitly_cleared = true
+			_draft_eq[sl] = ""
+			_draft_var[sl] = 0
+			_draft_design.erase(sl)
+			_active_dye = 0
+			return
+	var was_full_dress := (sl == "outfit") and IsleClosetScript.is_full_dress(prev_gid)
+	var now_full_dress := (sl == "outfit") and IsleClosetScript.is_full_dress(gid)
+	if now_full_dress:
+		var cur_b := String(_draft_eq.get("bottom", ""))
+		if not cur_b.is_empty():
+			_stashed_bottom = {
+				"id": cur_b,
+				"dye": int(_draft_var.get("bottom", 0)),
+				"design": String(_draft_design.get("bottom", "")),
+			}
+		_draft_eq["bottom"] = ""
+		_draft_var["bottom"] = 0
+		_draft_design.erase("bottom")
+	_draft_eq[sl] = gid
+	_draft_var[sl] = use_dye
+	if gid != prev_gid:
+		_draft_design.erase(sl)
+	if sl == "bottom":
+		_bottom_explicitly_cleared = false
+		_stashed_bottom = {
+			"id": gid,
+			"dye": use_dye,
+			"design": String(_draft_design.get("bottom", "")),
+		}
+	elif sl == "outfit" and was_full_dress and not now_full_dress:
+		if String(_draft_eq.get("bottom", "")).is_empty() and not _bottom_explicitly_cleared:
+			var sb_id := String(_stashed_bottom.get("id", ""))
+			if not sb_id.is_empty():
+				_draft_eq["bottom"] = sb_id
+				_draft_var["bottom"] = int(_stashed_bottom.get("dye", 0))
+				var sb_des := String(_stashed_bottom.get("design", ""))
+				if not sb_des.is_empty() and designs != null and not designs.get_slot_by_id(sb_des).is_empty():
+					_draft_design["bottom"] = sb_des
+	_active_dye = use_dye
+
+
+func select_garment_in_draft(sl: String, gid: String, preferred_dye: int = -1) -> void:
+	## Programmatic & UI helper for selecting a garment with full smart top/bottom memory & 3D reaction.
+	if gid.is_empty():
+		_apply_smart_slot_draft(sl, "", 0)
+		_rebuild_preview(sl)
+		queue_redraw()
+		return
+	var use_dye := preferred_dye if preferred_dye >= 0 else _active_dye
+	var resolved_gid := gid
+	if mode == "boutique_fitting" and _boutique_stock.has(gid):
+		var v_dyes := _valid_dyes_for_garment(gid)
+		if not (use_dye in v_dyes):
+			use_dye = v_dyes[0]
+			for cand_d in v_dyes:
+				if not _owns_garment_dye(gid, cand_d):
+					use_dye = cand_d
+					break
+	elif closet != null:
+		if not closet.owns(resolved_gid, use_dye):
+			var alt_mid := IsleClosetScript.maker_id_for_garment(gid)
+			if alt_mid != gid and closet.owns_any_variant(alt_mid) and not closet.owns_any_variant(gid):
+				resolved_gid = alt_mid
+			if not closet.owns(resolved_gid, use_dye):
+				var owned_arr: Array = closet.owned.get(resolved_gid, [0]) as Array
+				use_dye = int(owned_arr[0]) if not owned_arr.is_empty() else 0
+	_apply_smart_slot_draft(sl, resolved_gid, use_dye)
+	_rebuild_preview(sl)
+	queue_redraw()
+
+
+func apply_decal_in_draft(sl: String, design_id: String) -> bool:
+	if sl not in IsleClosetScript.DESIGNABLE_SLOTS:
+		return false
+	var cur_g := String(_draft_eq.get(sl, ""))
+	if cur_g.is_empty() or cur_g in IsleClosetScript.WETSUIT_IDS:
+		return false
+	if design_id.is_empty():
+		_draft_design.erase(sl)
+	else:
+		if designs == null or designs.get_slot_by_id(design_id).is_empty():
+			return false
+		_draft_design[sl] = design_id
+	if sl == "bottom":
+		_stashed_bottom["design"] = String(_draft_design.get("bottom", ""))
+	_rebuild_preview(sl)
+	queue_redraw()
+	return true
+
+
+func _compose_draft_recipe() -> Dictionary:
+	var r0 := base_recipe.duplicate(true) if not base_recipe.is_empty() else IsleOnboardingScript.get_preset_base_recipe("clover")
+	var temp := IsleClosetScript.new()
+	temp.equipped = _draft_eq.duplicate(true)
+	temp.equipped_variant = _draft_var.duplicate(true)
+	temp.worn_design = _draft_design.duplicate(true)
+	return temp.apply_to_recipe(r0, designs)
+
+
+func _rebuild_preview(reaction_slot: String = "") -> void:
+	var composed := _compose_draft_recipe()
+	if _fitting_stage != null:
+		_fitting_stage.apply_preview_recipe(composed, reaction_slot)
+	if DisplayServer.get_name() == "headless":
+		var im := VoxelBaker.render_recipe_pose(composed, 0, false)
+		if im != null and not im.is_empty():
+			_preview_tex = ImageTexture.create_from_image(im)
 
 
 func _get_garment_thumb(slot: String, gid: String, dye: int) -> ImageTexture:
@@ -293,6 +586,52 @@ func _get_garment_thumb(slot: String, gid: String, dye: int) -> ImageTexture:
 	return null
 
 
+func _show_decal_controls() -> bool:
+	if mode != "wardrobe":
+		return false
+	var sl := _active_slot()
+	if sl not in IsleClosetScript.DESIGNABLE_SLOTS:
+		return false
+	var gid := String(_draft_eq.get(sl, ""))
+	return not gid.is_empty() and not (gid in IsleClosetScript.WETSUIT_IDS)
+
+
+func _get_decal_slot_thumb(dslot: Dictionary) -> ImageTexture:
+	var did := String(dslot.get("id", ""))
+	var px_s := String(dslot.get("px", ""))
+	if did.is_empty() or px_s.is_empty():
+		return null
+	var key := "%s:%d" % [did, px_s.hash()]
+	if _decal_tex_cache.has(key):
+		return _decal_tex_cache[key] as ImageTexture
+	var kind_s := String(dslot.get("kind", "s16"))
+	var dim := 32 if kind_s == "p32" else 16
+	if px_s.length() < dim * dim:
+		return null
+	var pal := IsleTownHallScript.FLAG_PALETTE_HEX
+	var im := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+	for y in range(dim):
+		for x in range(dim):
+			var ch := px_s.substr(y * dim + x, 1)
+			var ci := clampi(("0x" + ch).hex_to_int(), 0, pal.size() - 1)
+			im.set_pixel(x, y, Color(String(pal[ci])))
+	var tex := ImageTexture.create_from_image(im)
+	_decal_tex_cache[key] = tex
+	return tex
+
+
+func _available_design_entries() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if designs == null:
+		return out
+	for sv in designs.slots:
+		if sv is Dictionary:
+			var sd := sv as Dictionary
+			if not String(sd.get("px", "")).is_empty():
+				out.append(sd)
+	return out
+
+
 func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
@@ -300,8 +639,8 @@ func _compute_layout() -> void:
 	_ui_tier = M.ui_tier(vs)
 	_is_compact = (_ui_tier == M.TIER_TINY)
 	_is_mid = (_ui_tier == M.TIER_WIDE_SHORT)
-	var pw := 524.0 if _is_compact else (616.0 if _is_mid else 634.0)
-	var ph := 344.0 if (_is_compact or _is_mid) else 390.0
+	var pw := 524.0 if _is_compact else (616.0 if _is_mid else 652.0)
+	var ph := 346.0 if (_is_compact or _is_mid) else 402.0
 	pw = minf(pw, vs.x - 12.0)
 	ph = minf(ph, vs.y - 12.0)
 	var px := roundf((vs.x - pw) * 0.5)
@@ -325,26 +664,52 @@ func _compute_layout() -> void:
 	var body_h := (py + ph - pad - foot_h - 6.0) - body_y
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, body_h)
 
-	var left_w := 162.0 if _is_compact else 174.0
-	var rot_sz := 20.0
-	var prev_y := body_y + (8.0 if _ui_tier == M.TIER_DESKTOP else 6.0)
-	var prev_h := 100.0
-	_rot_l_rect = Rect2(_body_rect.position.x + 6.0, roundf(prev_y + (prev_h - rot_sz) * 0.5), rot_sz, rot_sz)
-	_rot_r_rect = Rect2(_body_rect.position.x + left_w - 6.0 - rot_sz, roundf(prev_y + (prev_h - rot_sz) * 0.5), rot_sz, rot_sz)
-
-	_dye_rects.clear()
+	var left_w := 162.0 if _is_compact else 182.0
+	var has_decal := _show_decal_controls()
+	var turn_h := 22.0
 	var d_sz := 13.0 if _is_compact else 14.0
 	var d_gap := 3.0 if _is_compact else 4.0
+	var decal_h := 24.0 if has_decal else 0.0
+	var bottom_controls_h := turn_h + 6.0 + 14.0 + d_sz + (decal_h + 6.0 if has_decal else 4.0)
+	var stage_top := body_y + 6.0
+	var stage_h := clampf(body_h - bottom_controls_h - 12.0, 96.0, 176.0)
+	var stage_w := left_w - 14.0
+	_stage_rect = Rect2(roundf(_body_rect.position.x + (left_w - stage_w) * 0.5), roundf(stage_top), roundf(stage_w), roundf(stage_h))
+	if _fitting_stage != null:
+		_fitting_stage.position = _stage_rect.position
+		_fitting_stage.size = _stage_rect.size
+
+	var turn_y := _stage_rect.end.y + 4.0
+	var rot_btn_w := 24.0
+	var mid_gap := 4.0
+	_rot_l_rect = Rect2(_stage_rect.position.x, turn_y, rot_btn_w, turn_h)
+	_rot_r_rect = Rect2(_stage_rect.end.x - rot_btn_w, turn_y, rot_btn_w, turn_h)
+	_rot_mid_rect = Rect2(_rot_l_rect.end.x + mid_gap, turn_y, maxf(36.0, _rot_r_rect.position.x - _rot_l_rect.end.x - mid_gap * 2.0), turn_h)
+
+	_dye_rects.clear()
 	var d_tot := float(Maker.DYES.size()) * d_sz + float(Maker.DYES.size() - 1) * d_gap
 	var dx0 := _body_rect.position.x + floorf((left_w - d_tot) * 0.5)
-	var dy0 := prev_y + prev_h + (20.0 if _ui_tier == M.TIER_DESKTOP else 18.0)
+	var dy0 := turn_y + turn_h + 16.0
 	for di in range(Maker.DYES.size()):
 		_dye_rects.append(Rect2(dx0 + float(di) * (d_sz + d_gap), dy0, d_sz, d_sz))
 
-	var st_w := 120.0 if _is_compact else 132.0
-	var st_h := 26.0
-	var st_y := minf(_body_rect.end.y - st_h - 8.0, dy0 + d_sz + (12.0 if _ui_tier == M.TIER_DESKTOP else 8.0))
-	_studio_btn_rect = Rect2(roundf(_body_rect.position.x + (left_w - st_w) * 0.5), roundf(st_y), st_w, st_h)
+	if has_decal:
+		var sl := _active_slot()
+		var cur_did := String(_draft_design.get(sl, ""))
+		var dec_y := minf(_body_rect.end.y - decal_h - 5.0, dy0 + d_sz + 6.0)
+		var dec_tot_w := stage_w
+		var dec_x := _stage_rect.position.x
+		if cur_did.is_empty():
+			_decal_btn_rect = Rect2(dec_x, roundf(dec_y), dec_tot_w, decal_h)
+			_decal_clear_rect = Rect2()
+		else:
+			var clr_w := 24.0
+			_decal_btn_rect = Rect2(dec_x, roundf(dec_y), dec_tot_w - clr_w - 4.0, decal_h)
+			_decal_clear_rect = Rect2(_decal_btn_rect.end.x + 4.0, roundf(dec_y), clr_w, decal_h)
+	else:
+		_decal_btn_rect = Rect2()
+		_decal_clear_rect = Rect2()
+		_decal_popup_open = false
 
 	var right_x := _body_rect.position.x + left_w + 8.0
 	var right_w := _body_rect.end.x - right_x - 8.0
@@ -385,25 +750,100 @@ func _compute_layout() -> void:
 		_page_next_rect = Rect2()
 
 	var foot_y := py + ph - pad - foot_h
-	var cta_w := 116.0 if _is_compact else 132.0
-	var undo_w := 68.0 if _is_compact else 82.0
-	_cta_rect = Rect2(px + pw - pad - cta_w, foot_y, cta_w, foot_h)
-	_undo_rect = Rect2(_cta_rect.position.x - undo_w - 6.0, foot_y, undo_w, foot_h)
+	if mode == "boutique_fitting":
+		var cta_w := 98.0 if _is_compact else 112.0
+		var sec_w := 88.0 if _is_compact else 102.0
+		var undo_w := 56.0 if _is_compact else 68.0
+		_cta_rect = Rect2(px + pw - pad - cta_w, foot_y, cta_w, foot_h)
+		_secondary_cta_rect = Rect2(_cta_rect.position.x - sec_w - 6.0, foot_y, sec_w, foot_h)
+		_undo_rect = Rect2(_secondary_cta_rect.position.x - undo_w - 6.0, foot_y, undo_w, foot_h)
+	else:
+		var cta_w := 116.0 if _is_compact else 132.0
+		var undo_w := 68.0 if _is_compact else 82.0
+		_cta_rect = Rect2(px + pw - pad - cta_w, foot_y, cta_w, foot_h)
+		_secondary_cta_rect = Rect2()
+		_undo_rect = Rect2(_cta_rect.position.x - undo_w - 6.0, foot_y, undo_w, foot_h)
+
+	if _decal_popup_open:
+		_layout_decal_popup(right_x, body_y + 4.0, right_w, body_h - 8.0)
+	else:
+		_decal_popup_rect = Rect2()
+		_decal_slot_rects.clear()
+		_decal_prev_rect = Rect2()
+		_decal_next_rect = Rect2()
+
+
+func _layout_decal_popup(rx: float, ry: float, rw: float, rh: float) -> void:
+	_decal_popup_rect = Rect2(rx, ry, rw, rh)
+	_decal_slot_rects.clear()
+	var list := _available_design_entries()
+	var cols := 4
+	var rows := 2
+	var per_p := cols * rows
+	_decal_total_pages = maxi(1, int(ceil(float(maxi(1, list.size())) / float(per_p))))
+	_decal_page = clampi(_decal_page, 0, _decal_total_pages - 1)
+	var pad_p := 10.0
+	var hdr_p := 24.0
+	var pg_p := 22.0 if _decal_total_pages > 1 else 0.0
+	var gx := rx + pad_p
+	var gy := ry + pad_p + hdr_p + 4.0
+	var gw := rw - pad_p * 2.0
+	var gh := rh - pad_p * 2.0 - hdr_p - 4.0 - (pg_p + 6.0 if pg_p > 0.0 else 0.0)
+	var gap := 6.0
+	var cw := floorf((gw - gap * float(cols - 1)) / float(cols))
+	var ch := floorf((gh - gap * float(rows - 1)) / float(rows))
+	for i in range(per_p):
+		var idx := _decal_page * per_p + i
+		if idx >= list.size():
+			break
+		var r_i := i / cols
+		var c_i := i % cols
+		var dslot := list[idx]
+		_decal_slot_rects.append({
+			"id": String(dslot.get("id", "")),
+			"name": String(dslot.get("name", "图案")),
+			"slot_data": dslot,
+			"rect": Rect2(gx + float(c_i) * (cw + gap), gy + float(r_i) * (ch + gap), cw, ch),
+		})
+	if _decal_total_pages > 1:
+		var py_b := ry + rh - pad_p - pg_p
+		var bw := 22.0
+		var mw := 46.0
+		var x0 := roundf(rx + (rw - (bw * 2.0 + mw + 8.0)) * 0.5)
+		_decal_prev_rect = Rect2(x0, py_b, bw, pg_p)
+		_decal_next_rect = Rect2(x0 + bw + 4.0 + mw + 4.0, py_b, bw, pg_p)
+	else:
+		_decal_prev_rect = Rect2()
+		_decal_next_rect = Rect2()
 
 
 func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {
 		"close": _close_rect,
 		"rot_l": _rot_l_rect,
+		"rot_mid": _rot_mid_rect,
 		"rot_r": _rot_r_rect,
-		"studio": _studio_btn_rect,
 		"undo": _undo_rect,
 		"cta": _cta_rect,
 	}
+	if _decal_btn_rect.has_area():
+		hits["decal_btn"] = _decal_btn_rect
+	if _decal_clear_rect.has_area():
+		hits["decal_clear"] = _decal_clear_rect
+	if _secondary_cta_rect.has_area():
+		hits["sec_cta"] = _secondary_cta_rect
 	for ti in range(_tab_rects.size()):
 		hits["tab_%d" % ti] = _tab_rects[ti]
 	for di in range(_dye_rects.size()):
 		hits["dye_%d" % di] = _dye_rects[di]
+	if _decal_popup_open:
+		for si in range(_decal_slot_rects.size()):
+			hits["decal_slot_%d" % si] = _decal_slot_rects[si]["rect"] as Rect2
+		if _decal_prev_rect.has_area():
+			hits["decal_prev"] = _decal_prev_rect
+		if _decal_next_rect.has_area():
+			hits["decal_next"] = _decal_next_rect
+		return hits
 	if _total_pages > 1:
 		if _page_prev_rect.has_area():
 			hits["pag_prev"] = _page_prev_rect
@@ -414,14 +854,52 @@ func _collect_hit_rects() -> Dictionary:
 	return hits
 
 
+func _trigger_boutique_checkout(wear_now: bool) -> void:
+	var cart := get_fitting_cart()
+	if cart.is_empty():
+		_status_msg = "请先挑选未拥有的服饰"
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		queue_redraw()
+		return
+	var total := get_fitting_cart_total()
+	if _wallet_available() < total:
+		_status_msg = "余额不足"
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		queue_redraw()
+		return
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	if _fitting_stage != null:
+		_fitting_stage.trigger_reaction("confirm")
+	boutique_checkout_requested.emit(cart, _draft_eq.duplicate(true), _draft_var.duplicate(true), wear_now)
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
 	_kstate.update(self, event, _collect_hit_rects())
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			if _decal_popup_open:
+				_decal_popup_open = false
+				ValleyPocketUiTheme.play_sfx("close", self)
+				_compute_layout()
+				queue_redraw()
+			else:
+				ValleyPocketUiTheme.play_sfx("close", self)
+				close_modal()
+			accept_event()
+			return
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
+		var mp := mb.position
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
-			if _page > 0:
+			if _decal_popup_open:
+				if _decal_page > 0:
+					_decal_page -= 1
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					_compute_layout()
+					queue_redraw()
+			elif _page > 0:
 				_page -= 1
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				_compute_layout()
@@ -429,7 +907,13 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			if _page + 1 < _total_pages:
+			if _decal_popup_open:
+				if _decal_page + 1 < _decal_total_pages:
+					_decal_page += 1
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					_compute_layout()
+					queue_redraw()
+			elif _page + 1 < _total_pages:
 				_page += 1
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				_compute_layout()
@@ -437,45 +921,106 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
-			ValleyPocketUiTheme.play_sfx("close", self)
-			close_modal()
+			if _decal_popup_open:
+				_decal_popup_open = false
+				ValleyPocketUiTheme.play_sfx("close", self)
+				_compute_layout()
+				queue_redraw()
+			else:
+				ValleyPocketUiTheme.play_sfx("close", self)
+				close_modal()
 			accept_event()
 			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
-		var mp := mb.position
 		if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
 			ValleyPocketUiTheme.play_sfx("close", self)
 			close_modal()
 			accept_event()
 			return
+		if _decal_popup_open:
+			if _decal_prev_rect.has_area() and _decal_prev_rect.has_point(mp):
+				if _decal_page > 0:
+					_decal_page -= 1
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					_compute_layout()
+					queue_redraw()
+				accept_event()
+				return
+			if _decal_next_rect.has_area() and _decal_next_rect.has_point(mp):
+				if _decal_page + 1 < _decal_total_pages:
+					_decal_page += 1
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					_compute_layout()
+					queue_redraw()
+				accept_event()
+				return
+			for ds in _decal_slot_rects:
+				if (ds["rect"] as Rect2).has_point(mp):
+					var did := String(ds["id"])
+					apply_decal_in_draft(_active_slot(), did)
+					_decal_popup_open = false
+					_status_msg = ""
+					ValleyPocketUiTheme.play_sfx("confirm", self)
+					_compute_layout()
+					queue_redraw()
+					accept_event()
+					return
+			if not _decal_popup_rect.has_point(mp) and not (_decal_btn_rect.has_area() and _decal_btn_rect.has_point(mp)):
+				_decal_popup_open = false
+				ValleyPocketUiTheme.play_sfx("close", self)
+				_compute_layout()
+				queue_redraw()
+				accept_event()
+				return
 		for ti in range(_tab_rects.size()):
 			if _tab_rects[ti].has_point(mp):
 				_tab_id = String(CAT_TABS[ti]["id"])
 				_page = 0
+				_decal_popup_open = false
 				_active_dye = clampi(int(_draft_var.get(_active_slot(), 0)), 0, Maker.DYES.size() - 1)
+				if _fitting_stage != null:
+					_fitting_stage.set_focus_slot(_active_slot(), true)
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				_compute_layout()
 				queue_redraw()
 				accept_event()
 				return
 		if _rot_l_rect.has_point(mp):
-			_pose_idx = posmod(_pose_idx - 1, PREVIEW_POSES.size())
+			if _fitting_stage != null:
+				_fitting_stage.step_yaw(-1)
 			ValleyPocketUiTheme.play_sfx("tab", self)
-			_rebuild_preview()
+			queue_redraw()
+			accept_event()
+			return
+		if _rot_mid_rect.has_point(mp):
+			if _fitting_stage != null:
+				_fitting_stage.reset_front()
+			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
 			accept_event()
 			return
 		if _rot_r_rect.has_point(mp):
-			_pose_idx = posmod(_pose_idx + 1, PREVIEW_POSES.size())
+			if _fitting_stage != null:
+				_fitting_stage.step_yaw(1)
 			ValleyPocketUiTheme.play_sfx("tab", self)
-			_rebuild_preview()
 			queue_redraw()
 			accept_event()
 			return
-		if _studio_btn_rect.has_point(mp):
-			ValleyPocketUiTheme.play_sfx("open", self)
-			open_studio_requested.emit()
+		if _decal_clear_rect.has_area() and _decal_clear_rect.has_point(mp):
+			apply_decal_in_draft(_active_slot(), "")
+			_decal_popup_open = false
+			_status_msg = "已取下印花"
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			_compute_layout()
+			queue_redraw()
+			accept_event()
+			return
+		if _decal_btn_rect.has_area() and _decal_btn_rect.has_point(mp):
+			_decal_popup_open = not _decal_popup_open
+			_decal_page = 0
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			_compute_layout()
 			queue_redraw()
 			accept_event()
 			return
@@ -483,16 +1028,21 @@ func _gui_input(event: InputEvent) -> void:
 			if _dye_rects[di].has_point(mp):
 				var sl := _active_slot()
 				var cur_g := String(_draft_eq.get(sl, ""))
-				if not cur_g.is_empty() and not _owns_garment_dye(cur_g, di):
-					_status_msg = "未拥有此配色"
+				if cur_g.is_empty():
+					accept_event()
+					return
+				if not _can_use_dye_in_current_mode(cur_g, di):
+					_status_msg = "此款式无该配色" if mode == "boutique_fitting" else "未拥有此配色"
 					ValleyPocketUiTheme.play_sfx("deny", self)
 					queue_redraw()
 					accept_event()
 					return
 				_active_dye = di
 				_draft_var[sl] = di
+				if sl == "bottom":
+					_stashed_bottom["dye"] = di
 				_status_msg = ""
-				_rebuild_preview()
+				_rebuild_preview(sl)
 				ValleyPocketUiTheme.play_sfx("press", self)
 				queue_redraw()
 				accept_event()
@@ -515,9 +1065,10 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if _undo_rect.has_point(mp):
 			_reset_draft()
-			_rebuild_preview()
+			_rebuild_preview("")
 			_status_msg = "已还原穿搭"
 			ValleyPocketUiTheme.play_sfx("tab", self)
+			_compute_layout()
 			queue_redraw()
 			accept_event()
 			return
@@ -527,37 +1078,47 @@ func _gui_input(event: InputEvent) -> void:
 				var gid := String(it.get("id", ""))
 				var sl := String(it.get("slot", "outfit"))
 				if bool(it.get("unequip", false)) or gid.is_empty():
-					_draft_eq[sl] = ""
-					_draft_var[sl] = 0
-					_active_dye = 0
+					select_garment_in_draft(sl, "", 0)
 					_status_msg = "已摘下"
-					_rebuild_preview()
 					ValleyPocketUiTheme.play_sfx("tab", self)
+					_compute_layout()
 					queue_redraw()
 					accept_event()
 					return
-				var use_dye := _active_dye
-				var resolved_gid := gid
-				if closet != null:
-					if not closet.owns(resolved_gid, use_dye):
-						var alt_mid := IsleClosetScript.maker_id_for_garment(gid)
-						if alt_mid != gid and closet.owns_any_variant(alt_mid) and not closet.owns_any_variant(gid):
-							resolved_gid = alt_mid
-						if not closet.owns(resolved_gid, use_dye):
-							var owned_arr: Array = closet.owned.get(resolved_gid, [0]) as Array
-							use_dye = int(owned_arr[0]) if not owned_arr.is_empty() else 0
-				_active_dye = use_dye
-				_draft_eq[sl] = resolved_gid
-				_draft_var[sl] = use_dye
+				# In boutique fitting mode, clicking the currently tried-on store item reverts that slot to pre-fitting!
+				if mode == "boutique_fitting" and String(_draft_eq.get(sl, "")) == gid and closet != null and String(closet.equipped.get(sl, "")) != gid:
+					var orig_g := String(closet.equipped.get(sl, ""))
+					var orig_d := int(closet.equipped_variant.get(sl, 0))
+					_apply_smart_slot_draft(sl, orig_g, orig_d)
+					_status_msg = ""
+					_rebuild_preview(sl)
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					_compute_layout()
+					queue_redraw()
+					accept_event()
+					return
+				select_garment_in_draft(sl, gid, _active_dye)
 				_status_msg = ""
-				_rebuild_preview()
 				ValleyPocketUiTheme.play_sfx("confirm", self)
+				_compute_layout()
 				queue_redraw()
 				accept_event()
 				return
+		if mode == "boutique_fitting" and _secondary_cta_rect.has_area() and _secondary_cta_rect.has_point(mp):
+			_trigger_boutique_checkout(false)
+			accept_event()
+			return
 		if _cta_rect.has_point(mp):
-			ValleyPocketUiTheme.play_sfx("confirm", self)
-			wardrobe_apply_requested.emit(_draft_eq.duplicate(true), _draft_var.duplicate(true))
+			if mode == "boutique_fitting":
+				_trigger_boutique_checkout(true)
+			else:
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				if _fitting_stage != null:
+					_fitting_stage.trigger_reaction("confirm")
+				var wd_out: Dictionary = {}
+				for dsk in IsleClosetScript.DESIGNABLE_SLOTS:
+					wd_out[dsk] = String(_draft_design.get(dsk, ""))
+				wardrobe_apply_requested.emit(_draft_eq.duplicate(true), _draft_var.duplicate(true), wd_out)
 			accept_event()
 			return
 
@@ -577,7 +1138,12 @@ func _draw() -> void:
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (hdr_h - 14.0) * 0.5)), 10.0)
-	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, hdr_h, 12)), "我的衣柜", HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP, true)
+	var hdr_title := "试衣间" if mode == "boutique_fitting" else "我的衣柜"
+	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, hdr_h, 12)), hdr_title, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP, true)
+	if mode == "boutique_fitting":
+		var w_txt := "余 %s G" % IsleWalletScript.format_number(_wallet_available())
+		var w_w := clampf(M.measure_text_px(w_txt, 12) + 38.0, 86.0, 168.0)
+		M.draw_badge_pill(self, Rect2(_close_rect.position.x - w_w - 8.0, py + pad + 2.0, w_w, hdr_h - 4.0), "coin", w_txt, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	for ti in range(_tab_rects.size()):
@@ -588,23 +1154,22 @@ func _draw() -> void:
 		M.draw_icon_keycap(self, _tab_rects[ti], String(t_def["icon"]), lbl, "mint" if active else "normal", _kstate.is_pressed(t_tag), _kstate.is_hovered(t_tag))
 
 	M.draw_lcd_screen(self, _body_rect, false, true)
-	var left_w := 162.0 if _is_compact else 174.0
+	var left_w := 162.0 if _is_compact else 182.0
 	var div_x := _body_rect.position.x + left_w
 	M.draw_hairline(self, div_x, _body_rect.position.y + 8.0, _body_rect.size.y - 16.0, true, M.COL_RULE)
 
-	# Left Column: Exact 2x Integer Avatar Preview (96x92!) + Rotate + Owned/Locked Dye Swatches + Studio Pill
-	var prev_w := 104.0
-	var prev_h := 100.0
-	var prev_y := _body_rect.position.y + (8.0 if _ui_tier == M.TIER_DESKTOP else 6.0)
-	var prev_r := Rect2(_body_rect.position.x + floorf((left_w - prev_w) * 0.5), prev_y, prev_w, prev_h)
-	M._draw_round_box(self, prev_r, M.COL_SHELL, M.COL_RULE, 1, 8)
-	if _preview_tex != null:
-		var dims := _preview_tex.get_size() * 2.0 # Strict 2x integer 96x92!
-		draw_texture_rect(_preview_tex, Rect2(Vector2(roundf(prev_r.position.x + (prev_r.size.x - dims.x) * 0.5), roundf(prev_r.position.y + (prev_r.size.y - dims.y) * 0.5)), dims), false)
+	# Left Column: Live 3D Fitting Turntable Controls + Dye Swatches + Wardrobe Decal Picker
+	if DisplayServer.get_name() == "headless" and _preview_tex != null:
+		M._draw_round_box(self, _stage_rect, Color("#EDE5D5"), M.COL_RULE, 1, 8)
+		var dims := _preview_tex.get_size() * 2.0
+		draw_texture_rect(_preview_tex, Rect2(Vector2(roundf(_stage_rect.position.x + (_stage_rect.size.x - dims.x) * 0.5), roundf(_stage_rect.position.y + (_stage_rect.size.y - dims.y) * 0.5)), dims), false)
+
+	var heading_lbl := _fitting_stage.get_heading_label() if _fitting_stage != null else "正面"
 	M.draw_icon_keycap(self, _rot_l_rect, "chevron_left", "", "normal", _kstate.is_pressed("rot_l"), _kstate.is_hovered("rot_l"))
+	M.draw_icon_keycap(self, _rot_mid_rect, "", heading_lbl, "normal", _kstate.is_pressed("rot_mid"), _kstate.is_hovered("rot_mid"))
 	M.draw_icon_keycap(self, _rot_r_rect, "chevron_right", "", "normal", _kstate.is_pressed("rot_r"), _kstate.is_hovered("rot_r"))
 
-	var dye_lbl_y := prev_r.end.y + (15.0 if _ui_tier == M.TIER_DESKTOP else 14.0)
+	var dye_lbl_y := _rot_mid_rect.end.y + 13.0
 	M.draw_text(self, f, Vector2(_body_rect.position.x + 6.0, dye_lbl_y), String(Maker.DYES[_active_dye]), HORIZONTAL_ALIGNMENT_CENTER, left_w - 12.0, 12, M.COL_SCREEN_DIM)
 	var cur_g := String(_draft_eq.get(_active_slot(), ""))
 	for di in range(_dye_rects.size()):
@@ -613,24 +1178,75 @@ func _draw() -> void:
 		if di > 0 and di < Maker.RAMPS.size() and not (Maker.RAMPS[di] as Array).is_empty():
 			var hex_i := int((Maker.RAMPS[di] as Array)[2])
 			sw_col = Color.hex((hex_i << 8) | 255)
-		var owned_d := cur_g.is_empty() or _owns_garment_dye(cur_g, di)
-		if not owned_d:
-			sw_col = sw_col.lerp(Color("#D4CEC0"), 0.65)
+		var avail_d := cur_g.is_empty() or _can_use_dye_in_current_mode(cur_g, di)
+		var owned_d := (not cur_g.is_empty()) and _owns_garment_dye(cur_g, di)
+		if not avail_d:
+			sw_col = sw_col.lerp(Color("#D4CEC0"), 0.68)
 		var is_sel_d := (di == _active_dye)
 		var is_hov_d := _kstate.is_hovered("dye_%d" % di)
-		var bd_c := M.COL_HOT if is_sel_d else (M.COL_INK if (is_hov_d and owned_d) else (M.COL_LINE if owned_d else Color("#B5AC9A")))
-		M._draw_round_box(self, dr, sw_col, bd_c, 2 if (is_sel_d or (is_hov_d and owned_d)) else 1, int(roundf(dr.size.x * 0.45)))
-		if not owned_d:
+		var bd_c := M.COL_HOT if is_sel_d else (M.COL_INK if (is_hov_d and avail_d) else (M.COL_LINE if avail_d else Color("#B5AC9A")))
+		M._draw_round_box(self, dr, sw_col, bd_c, 2 if (is_sel_d or (is_hov_d and avail_d)) else 1, int(roundf(dr.size.x * 0.45)))
+		if not avail_d:
 			var cx := roundf(dr.get_center().x)
 			var cy := roundf(dr.get_center().y)
 			draw_rect(Rect2(cx - 2.0, cy - 1.0, 5.0, 1.0), Color("#8B8376"), true)
+		elif mode == "boutique_fitting" and owned_d:
+			draw_rect(Rect2(dr.end.x - 4.0, dr.position.y + 1.0, 3.0, 3.0), Color("#3E9A64"), true)
 
-	M.draw_icon_keycap(self, _studio_btn_rect, "shirt_pen", "角色自定义", "normal", _kstate.is_pressed("studio"), _kstate.is_hovered("studio"))
+	if _decal_btn_rect.has_area():
+		var sl_d := _active_slot()
+		var cur_did := String(_draft_design.get(sl_d, ""))
+		var dec_lbl := "贴花"
+		if not cur_did.is_empty() and designs != null:
+			var dslot := designs.get_slot_by_id(cur_did)
+			dec_lbl = String(dslot.get("name", "已贴花"))
+		var dec_tone := "mint" if (_decal_popup_open or not cur_did.is_empty()) else "normal"
+		M.draw_icon_keycap(self, _decal_btn_rect, "shirt_pen", M.fit_text_px(dec_lbl, _decal_btn_rect.size.x - 24.0, 12), dec_tone, _kstate.is_pressed("decal_btn"), _kstate.is_hovered("decal_btn"))
+	if _decal_clear_rect.has_area():
+		M.draw_icon_keycap(self, _decal_clear_rect, "close", "", "normal", _kstate.is_pressed("decal_clear"), _kstate.is_hovered("decal_clear"))
 
-	# Right Column: Owned Garment Cards
-	var card_pad_x := 6.0
+	# Right Column: Decal Picker Overlay OR Garment Grid
+	if _decal_popup_open and _decal_popup_rect.has_area():
+		_draw_decal_popup(f)
+	else:
+		_draw_garment_grid(f, div_x)
+
+	# Footer
+	if mode == "boutique_fitting":
+		var cart := get_fitting_cart()
+		var cart_tot := get_fitting_cart_total()
+		var w_avail := _wallet_available()
+		var can_pay := (not cart.is_empty()) and (w_avail >= cart_tot)
+		var st_x := px + pad
+		var st_max_w := maxf(48.0, _undo_rect.position.x - st_x - 8.0)
+		var pill_r := Rect2(st_x, _cta_rect.position.y + 3.0, st_max_w, _cta_rect.size.y - 6.0)
+		if not _status_msg.is_empty():
+			M.draw_badge_pill(self, pill_r, "alert", _status_msg, Color("#FCECE8"), Color("#DDA092"), M.COL_DANGER, false)
+		elif cart.is_empty():
+			M.draw_badge_pill(self, pill_r, "shirt", "点选服饰混搭试穿", Color("#F3EFE4"), M.COL_RULE, M.COL_SCREEN_DIM, false)
+		elif w_avail < cart_tot:
+			var diff_s := "%d 件 · 差 %s G" % [cart.size(), IsleWalletScript.format_number(cart_tot - w_avail)]
+			M.draw_badge_pill(self, pill_r, "alert", diff_s, Color("#FCECE8"), Color("#DDA092"), M.COL_DANGER, false)
+		else:
+			var tot_s := "待购 %d 件 · %s G" % [cart.size(), IsleWalletScript.format_number(cart_tot)]
+			M.draw_badge_pill(self, pill_r, "bag", tot_s, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT, false)
+		M.draw_icon_keycap(self, _undo_rect, "undo", "还原", "normal", _kstate.is_pressed("undo"), _kstate.is_hovered("undo"))
+		M.draw_icon_keycap(self, _secondary_cta_rect, "package" if can_pay else "", "收入衣柜", "normal" if can_pay else "locked", can_pay and _kstate.is_pressed("sec_cta"), can_pay and _kstate.is_hovered("sec_cta"))
+		M.draw_icon_keycap(self, _cta_rect, "check" if can_pay else "", "换上走出", "coral" if can_pay else "locked", can_pay and _kstate.is_pressed("cta"), can_pay and _kstate.is_hovered("cta"))
+	else:
+		if not _status_msg.is_empty():
+			var st_w := maxf(48.0, _undo_rect.position.x - (px + pad) - 8.0)
+			M.draw_badge_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, st_w, _cta_rect.size.y - 6.0), "sparkle", _status_msg, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT, false)
+		M.draw_icon_keycap(self, _undo_rect, "undo", "还原", "normal", _kstate.is_pressed("undo"), _kstate.is_hovered("undo"))
+		M.draw_icon_keycap(self, _cta_rect, "check", "换上穿搭", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+
+
+func _draw_garment_grid(f: Font, div_x: float) -> void:
+	var card_pad_x := 5.0
 	if _card_rects.is_empty():
-		M.draw_empty_state(self, Rect2(div_x + 4.0, _body_rect.position.y + 4.0, _body_rect.end.x - div_x - 8.0, _body_rect.size.y - 8.0), "shirt", "暂无此分类服饰", "可前往搭档小屋服装间选购")
+		var empty_t := "今日暂无此分类现货" if mode == "boutique_fitting" else "暂无此分类服饰"
+		var empty_sub := "可切换其他分类试穿" if mode == "boutique_fitting" else "可前往搭档小屋服装区选购"
+		M.draw_empty_state(self, Rect2(div_x + 4.0, _body_rect.position.y + 4.0, _body_rect.end.x - div_x - 8.0, _body_rect.size.y - 8.0), "shirt", empty_t, empty_sub)
 	for ci in range(_card_rects.size()):
 		var c := _card_rects[ci]
 		var cr := c["rect"] as Rect2
@@ -647,27 +1263,64 @@ func _draw() -> void:
 			M.draw_led(self, Vector2(cf.end.x - 10.0, cf.position.y + 5.0), true)
 		var txt_x := cr.position.x + card_pad_x
 		var txt_w := maxf(16.0, cr.size.x - card_pad_x * 2.0)
-		var name_y := cf.end.y - 5.0
+		var has_price_row := (mode == "boutique_fitting" and not is_unequip)
+		var name_y := (cf.end.y - 18.0) if has_price_row else (cf.end.y - 5.0)
 		if is_unequip:
 			var ic_u := M.get_duotone_icon("close", 12, false)
 			if ic_u != null:
 				draw_texture(ic_u, Vector2(roundf(cf.position.x + (cf.size.x - 12.0) * 0.5), roundf(cf.position.y + (name_y - 14.0 - cf.position.y - 12.0) * 0.5)))
 			M.draw_text(self, f, Vector2(txt_x, name_y), "摘下", HORIZONTAL_ALIGNMENT_CENTER, txt_w, 12, M.COL_ON_INK if is_worn else M.COL_INK)
 			continue
-		var gtex := _get_garment_thumb(sl, gid, _active_dye)
+		var thumb_dye := _active_dye if _can_use_dye_in_current_mode(gid, _active_dye) else _valid_dyes_for_garment(gid)[0]
+		var gtex := _get_garment_thumb(sl, gid, thumb_dye)
 		if gtex != null:
-			var avail_r := Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(24.0, (name_y - 13.0) - (cf.position.y + 2.0)))
+			var avail_r := Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(20.0, (name_y - 13.0) - (cf.position.y + 2.0)))
 			M.draw_pixel_thumb(self, gtex, avail_r)
-		var raw_nm := String(it.get("short", it.get("name", gid))) if _is_compact else String(it.get("name", gid))
+		var raw_nm := String(it.get("short", it.get("name", gid))) if (_is_compact or has_price_row) else String(it.get("name", gid))
 		M.draw_text(self, f, Vector2(txt_x, name_y), M.fit_text_px(raw_nm, txt_w, 12), HORIZONTAL_ALIGNMENT_CENTER, txt_w, 12, M.COL_ON_INK if is_worn else M.COL_INK)
+		if has_price_row:
+			var p_box := Rect2(cf.position.x + 4.0, cf.end.y - 15.0, cf.size.x - 8.0, 13.0)
+			if _owns_garment_dye(gid, thumb_dye):
+				M._draw_round_box(self, p_box, Color("#DDEEE2"), Color("#9DC7AA"), 1, 3)
+				M.draw_text(self, f, Vector2(p_box.position.x, M.text_baseline_y(p_box.position.y, p_box.size.y, 12)), "已拥有", HORIZONTAL_ALIGNMENT_CENTER, p_box.size.x, 12, M.COL_ACCENT_TEXT)
+			else:
+				var pr := _garment_price(gid)
+				M.draw_price_tag(self, p_box, "%sG" % IsleWalletScript.format_number(pr), _wallet_available() >= pr, true, false)
 
 	var pg_res := M.draw_pagination_bar(self, _pag_bar_rect, _page, _total_pages, _is_compact, _kstate)
 	_page_prev_rect = pg_res.get("prev_rect", Rect2()) as Rect2
 	_page_next_rect = pg_res.get("next_rect", Rect2()) as Rect2
 
-	# Footer: Optional Status Feedback Pill + Undo + Coral Apply CTA
-	if not _status_msg.is_empty():
-		var st_w := maxf(48.0, _undo_rect.position.x - (px + pad) - 8.0)
-		M.draw_badge_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, st_w, _cta_rect.size.y - 6.0), "sparkle", _status_msg, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT, false)
-	M.draw_icon_keycap(self, _undo_rect, "undo", "还原", "normal", _kstate.is_pressed("undo"), _kstate.is_hovered("undo"))
-	M.draw_icon_keycap(self, _cta_rect, "check", "换上穿搭", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+
+func _draw_decal_popup(f: Font) -> void:
+	M._draw_round_box(self, _decal_popup_rect, Color("#F6F1E5"), M.COL_LINE, 1, 8)
+	var rx := _decal_popup_rect.position.x
+	var ry := _decal_popup_rect.position.y
+	var rw := _decal_popup_rect.size.x
+	M.draw_text(self, f, Vector2(rx + 10.0, M.text_baseline_y(ry + 8.0, 22.0, 12)), "选择自制印花", HORIZONTAL_ALIGNMENT_LEFT, rw - 20.0, 12, M.COL_INK_DEEP, true)
+	if _decal_slot_rects.is_empty():
+		M.draw_empty_state(self, Rect2(rx + 8.0, ry + 32.0, rw - 16.0, _decal_popup_rect.size.y - 40.0), "shirt_pen", "尚无自制图案", "可在手机设计应用中绘制")
+		return
+	var cur_did := String(_draft_design.get(_active_slot(), ""))
+	for si in range(_decal_slot_rects.size()):
+		var ds := _decal_slot_rects[si]
+		var sr := ds["rect"] as Rect2
+		var did := String(ds["id"])
+		var is_cur := (did == cur_did)
+		var tag := "decal_slot_%d" % si
+		var cf := M.draw_keycap(self, sr, "mint" if is_cur else "normal", _kstate.is_pressed(tag), _kstate.is_hovered(tag))
+		if is_cur:
+			M.draw_focus_brackets(self, sr, 0.0, M.COL_HOT)
+		var dtex := _get_decal_slot_thumb(ds["slot_data"] as Dictionary)
+		var name_y := cf.end.y - 5.0
+		if dtex != null:
+			var th_r := Rect2(cf.position.x + 4.0, cf.position.y + 4.0, cf.size.x - 8.0, maxf(18.0, (name_y - 13.0) - (cf.position.y + 4.0)))
+			M.draw_pixel_thumb(self, dtex, th_r)
+		var d_nm := String(ds["name"])
+		M.draw_text(self, f, Vector2(cf.position.x + 4.0, name_y), M.fit_text_px(d_nm, cf.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ON_INK if is_cur else M.COL_INK)
+	if _decal_total_pages > 1:
+		M.draw_icon_keycap(self, _decal_prev_rect, "chevron_left", "", "normal" if _decal_page > 0 else "locked", _kstate.is_pressed("decal_prev"), _kstate.is_hovered("decal_prev"))
+		var mid_r := Rect2(_decal_prev_rect.end.x + 4.0, _decal_prev_rect.position.y + 1.0, _decal_next_rect.position.x - _decal_prev_rect.end.x - 8.0, _decal_prev_rect.size.y - 2.0)
+		M.draw_lcd_screen(self, mid_r, false, false)
+		M.draw_text(self, f, Vector2(mid_r.position.x, M.text_baseline_y(mid_r.position.y, mid_r.size.y, 12)), "%d/%d" % [_decal_page + 1, _decal_total_pages], HORIZONTAL_ALIGNMENT_CENTER, mid_r.size.x, 12, M.COL_SCREEN_INK)
+		M.draw_icon_keycap(self, _decal_next_rect, "chevron_right", "", "normal" if _decal_page + 1 < _decal_total_pages else "locked", _kstate.is_pressed("decal_next"), _kstate.is_hovered("decal_next"))

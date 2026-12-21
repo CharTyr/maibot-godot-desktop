@@ -419,6 +419,22 @@ func _run() -> void:
 		if ydeg > 15.0 and ydeg < 165.0:
 			mid_yaw_seen = true
 	check(mid_yaw_seen and absf(angle_difference(rig_t.rotation.y, PI)) < 0.05, "3D voxel rig smoothly rotates through intermediate angles before settling to 180 deg")
+	# 5b. Fitting micro-reactions displace joints smoothly and return cleanly to rest
+	rig_t.pose(0.0)
+	var rest_pelvis_y: float = rig_t.root_pelvis.position.y
+	var rest_rarm_rot: Vector3 = (rig_t.joints["右臂"] as Node3D).rotation_degrees
+	for r_kind in ["outfit", "bottom", "shoes", "hat", "back", "confirm"]:
+		rig_t.trigger_fitting_reaction(r_kind)
+		rig_t.pose(0.20)
+		var moved_now: bool = rig_t.is_playing_fitting_reaction() and (
+			absf(rig_t.root_pelvis.position.y - rest_pelvis_y) > 0.001
+			or (rig_t.joints["右臂"] as Node3D).rotation_degrees.distance_to(rest_rarm_rot) > 0.5
+			or absf(rig_t.torso_pivot.rotation_degrees.y) > 0.5
+			or absf((rig_t.joints["右腿"] as Node3D).rotation_degrees.x) > 0.5
+		)
+		rig_t.pose(0.60)
+		var settled_now: bool = (not rig_t.is_playing_fitting_reaction()) and absf(rig_t.root_pelvis.rotation_degrees.y) < 0.01 and absf(rig_t.torso_pivot.rotation_degrees.y) < 0.01
+		check(moved_now and settled_now, "VoxelActorRig fitting micro-reaction '%s' animates and returns cleanly to rest" % r_kind)
 
 	# Bed lying centering (ratio 0 & ratio 5) + mattress y=0 + pillow lift
 	for r_idx in [0, 5]:

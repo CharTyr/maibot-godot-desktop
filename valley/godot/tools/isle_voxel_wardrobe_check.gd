@@ -106,6 +106,7 @@ func _run() -> void:
 	var preview := CabinUi._try_on(k, "beret_clover")
 	check(preview.has("voxel") and preview.has("_voxel_sync") and k.onboarding.player_recipe == old_copy and k.closet.to_dict() == saved, "legacy fitting stays read-only")
 	check(Maker.new().render(preview, 3).get_data() == Maker.VoxelBaker.render_recipe_pose(preview, 3).get_data(), "legacy fitting uses voxel renderer")
+	_check_nintendo_boutique_and_starter_recipes()
 	k.queue_free()
 	await process_frame
 	print("[SUMMARY] voxel wardrobe passed=%d failed=%d" % [passed, failed])
@@ -139,3 +140,104 @@ func _check_store_unlock() -> void:
 	st._apply_preset(1)
 	st._on_apply(false)
 	check(k.closet.equipped.outfit == "dress_starcat" and not k.closet.owns("back_cat_tail") and k.player_actor.voxel_book.settings.top == Bridge.OUTFIT_ID_TO_TOP.dress_starcat, "own dress without unlocking matching extras")
+
+
+func _check_nintendo_boutique_and_starter_recipes() -> void:
+	# A. Brand-new save owns starter DIY recipes for Wardrobe (furn_wardrobe) and Vanity (furn_vanity_mirror_desk)
+	var fresh_diy := preload("res://scripts/isle/activities/isle_diy.gd").new()
+	fresh_diy.setup(k.db)
+	fresh_diy.reset_fresh()
+	check(fresh_diy.is_learned("diy_wardrobe") and fresh_diy.is_learned("diy_vanity_mirror_desk"), "fresh save grants diy_wardrobe and diy_vanity_mirror_desk starter recipes")
+	check(k.diy.is_learned("diy_wardrobe") and k.diy.is_learned("diy_vanity_mirror_desk"), "migrated/loaded save auto-unlocks starter diy_wardrobe and diy_vanity_mirror_desk")
+	for si in k.pockets.capacity:
+		k.pockets.slots[si] = {}
+	k.pockets.add_item("wood_normal", 20)
+	k.pockets.add_item("wood_hard", 5)
+	k.pockets.add_item("iron_nugget", 2)
+	var cr_ward: Dictionary = k.diy.craft("diy_wardrobe", k.pockets)
+	var cr_van: Dictionary = k.diy.craft("diy_vanity_mirror_desk", k.pockets)
+	check(bool(cr_ward.get("ok", false)) and bool(cr_van.get("ok", false)) and k.pockets.count_item("furn_wardrobe") == 1 and k.pockets.count_item("furn_vanity_mirror_desk") == 1, "player can craft both furn_wardrobe and furn_vanity_mirror_desk at workbench from starter recipes")
+
+	# B. Vanity / Hero Profile hides Wardrobe tab & garment paint layers, skips wardrobe in randomize, and preserves decals!
+	var px16 := PackedInt32Array()
+	px16.resize(256)
+	px16.fill(5)
+	k.designs.save_slot("des_ward_test", "s16", "四叶印花", px16)
+	k.closet.grant_garment("tee_stripe", 0)
+	k.closet.grant_garment("pants_long", 0)
+	k.closet.grant_garment("dress_sundress", 0)
+	k.closet.equip_garment("outfit", "tee_stripe", 0)
+	k.closet.equip_garment("bottom", "pants_long", 0)
+	k.closet.worn_design["outfit"] = "des_ward_test"
+	k.closet.worn_design["bottom"] = "des_ward_test"
+
+	for groom_src in ["vanity", "hero"]:
+		k._on_studio_open_requested(groom_src)
+		var st = k.ui_root.character_studio
+		check(not st._tab_btns[2].visible, groom_src + " studio hides Wardrobe top tab")
+		st._set_tab(2)
+		check(st._tab_idx == 0, groom_src + " studio clamps tab 2 to 0")
+		st._set_tab(3)
+		st._paint_page._layout_all()
+		var hm: Dictionary = st._paint_page.hit_map as Dictionary
+		var has_face_lay: bool = hm.has("lay_face") and hm.has("lay_hair")
+		var has_cloth_lay: bool = hm.has("lay_top") or hm.has("lay_bottom")
+		check(has_face_lay and not has_cloth_lay, groom_src + " paint tab restricts layers to face/skin/hair")
+		var pre_top: int = int(st.book.settings.get("top", -1))
+		var pre_bot: int = int(st.book.settings.get("bottom", -1))
+		st._randomize_look()
+		check(int(st.book.settings.get("top", -1)) == pre_top and int(st.book.settings.get("bottom", -1)) == pre_bot, groom_src + " randomize keeps hero outfit & bottom untouched")
+		st._on_apply(false)
+		check(k.closet.equipped.outfit == "tee_stripe" and k.closet.equipped.bottom == "pants_long" and k.closet.worn_design.get("outfit", "") == "des_ward_test" and k.closet.worn_design.get("bottom", "") == "des_ward_test", groom_src + " save preserves equipped outfit and custom decals")
+
+	# Partner studio still retains full Wardrobe tab
+	k._on_studio_open_requested("manager")
+	check(k.ui_root.character_studio._tab_btns[2].visible, "partner studio keeps full Wardrobe tab")
+	k.ui_root.close_character_studio()
+
+	# C. Design Modal removes direct wear/clear buttons & uses 3D fitting stage with automatic back turn
+	k.ui_root.open_design_studio(k._get_player_base_recipe())
+	var dm = k.ui_root.design_modal
+	check(not dm._wear_rect.has_area() and not dm._clear_wear_rect.has_area() and dm._ground_rect.has_area() and dm._flag_rect.has_area() and dm._save_rect.has_area(), "design modal removes wear/clear buttons and keeps ground/flag/save")
+	dm._select_category_tab(4) # back slot
+	check(dm._fitting_stage != null and absf(dm._fitting_stage.yaw_deg - 148.0) < 1.0, "design modal 3D stage auto-turns to 148 deg on back slot")
+	dm._select_category_tab(0) # outfit slot
+	check(absf(dm._fitting_stage.yaw_deg) < 30.0, "design modal 3D stage returns to front view on outfit slot")
+	dm.close_modal()
+
+	# D. Wardrobe 3D stage micro-reactions, Smart Top/Bottom Memory & Direct Decal Apply/Clear!
+	k.open_home_wardrobe()
+	var tm = k.ui_root.tailor_modal
+	check(tm.is_open and tm.mode == "wardrobe" and tm._fitting_stage != null, "home wardrobe opens with 3D fitting stage")
+	# Dress -> stashes pants_long (+ decal) & clears bottom; Top -> restores pants_long (+ decal)!
+	tm.select_garment_in_draft("outfit", "dress_sundress", 0)
+	check(String(tm._draft_eq.get("bottom", "")) == "" and tm._fitting_stage.actor.is_playing_fitting_reaction(), "trying full dress clears bottom and triggers fitting micro-reaction")
+	tm.select_garment_in_draft("outfit", "hoodie_casual", 0)
+	check(String(tm._draft_eq.get("bottom", "")) == "pants_long" and String(tm._draft_design.get("bottom", "")) == "des_ward_test", "switching back to separate top auto-restores stashed bottom and its decal")
+	# Explicit unequip on bottom is respected across dress -> top!
+	tm.select_garment_in_draft("bottom", "", 0)
+	tm.select_garment_in_draft("outfit", "dress_sundress", 0)
+	tm.select_garment_in_draft("outfit", "tee_stripe", 0)
+	check(String(tm._draft_eq.get("bottom", "")) == "", "explicitly unequipped bottom stays unequipped after trying dress")
+	tm.select_garment_in_draft("bottom", "pants_long", 0)
+	# Auto-turn on back tab in wardrobe
+	tm._tab_id = "back"
+	tm._fitting_stage.set_focus_slot("back", true)
+	check(absf(tm._fitting_stage.yaw_deg - 148.0) < 1.0, "wardrobe 3D stage auto-turns to rear on back tab")
+	# Direct decal apply & clear in wardrobe
+	check(tm.apply_decal_in_draft("outfit", "des_ward_test") and String(tm._draft_design.get("outfit", "")) == "des_ward_test", "wardrobe applies custom decal directly in draft")
+	k._on_wardrobe_apply(tm._draft_eq, tm._draft_var, {"outfit": "des_ward_test", "bottom": "", "hat": "", "shoes": "", "back": ""})
+	check(k.closet.worn_design.get("outfit", "") == "des_ward_test" and not k.closet.worn_design.has("bottom"), "wardrobe atomic commit saves outfit decal and clears removed bottom decal")
+	check(tm.apply_decal_in_draft("outfit", "") and not tm._draft_design.has("outfit"), "wardrobe clears decal in draft")
+	k._on_wardrobe_apply(tm._draft_eq, tm._draft_var, {"outfit": "", "bottom": "", "hat": "", "shoes": "", "back": ""})
+	check(k.closet.worn_design.is_empty(), "wardrobe atomic commit clears all decals cleanly")
+
+	# E. 4-Resolution Layout Audit (1320x828, 800x500, 660x414, 540x360) including open decal popover!
+	for vp_sz in [Vector2(1320, 828), Vector2(800, 500), Vector2(660, 414), Vector2(540, 360)]:
+		tm.size = vp_sz
+		tm._tab_id = "outfit"
+		tm._decal_popup_open = true
+		var ta: Dictionary = tm.get_layout_audit()
+		check(int(ta.get("overflow", 1)) == 0 and int(ta.get("internal_overlaps", 1)) == 0, "wardrobe + decal popover zero overflow/overlap at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
+	tm._decal_popup_open = false
+	tm.close_modal()

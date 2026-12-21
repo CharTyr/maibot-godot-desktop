@@ -31,7 +31,27 @@ func _assert(cond: bool, label: String) -> void:
 		print("  [OK] ", label)
 
 
-func _init() -> void:
+func _push_ui_click(ui_root: Variant, local_pt: Vector2) -> void:
+	## Real pointer dispatch through the UI SubViewport so modal _gui_input / keycap state runs for real.
+	var vp: SubViewport = ui_root.ui_sub_viewport
+	var mm := InputEventMouseMotion.new()
+	mm.position = local_pt
+	mm.global_position = local_pt
+	vp.push_input(mm, true)
+	for down in [true, false]:
+		var mb := InputEventMouseButton.new()
+		mb.position = local_pt
+		mb.global_position = local_pt
+		mb.button_index = MOUSE_BUTTON_LEFT
+		mb.pressed = down
+		vp.push_input(mb, true)
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	print("=== Mai Valley 3D Voxel Woodcraft Studio E2E Verification ===")
 	var db := IsleContentDBScript.new()
 	db.load_all()
@@ -299,8 +319,18 @@ func _test_ui_resolutions_and_workbench_flow(
 	ui_root._ctx["ugc_registry"] = reg
 	ui_root._ctx["catalog"] = catalog
 
+	ui_root._sync_viewport_sizes()
 	ui_root.open_diy(true)
 	_assert(ui_root.is_modal_open("diy_modal"), "IsleUiRoot.open_diy opens recipe book")
+	# Regression: every workbench button must respond to real mouse input (KeycapState hover/press API).
+	_push_ui_click(ui_root, (ui_root.diy_modal._tab_rects[2] as Rect2).get_center())
+	_assert(String(ui_root.diy_modal._cat_filter) == "housewares", "Real mouse click on DIY category tab switches filter to housewares")
+	_push_ui_click(ui_root, ui_root.diy_modal._studio_btn_rect.get_center())
+	_assert(ui_root.is_modal_open("woodcraft_studio_modal") and not ui_root.is_modal_open("diy_modal"), "Real mouse click on [自由木雕] opens full-screen studio")
+	_push_ui_click(ui_root, (ui_root.woodcraft_studio_modal._tool_btn_rects[1]["rect"] as Rect2).get_center())
+	_assert(String(ui_root.woodcraft_studio_modal._tool_id) == "carve", "Real mouse click on studio tool button selects 削凿")
+	_push_ui_click(ui_root, ui_root.woodcraft_studio_modal._back_recipes_rect.get_center())
+	_assert(ui_root.is_modal_open("diy_modal") and not ui_root.is_modal_open("woodcraft_studio_modal"), "Real mouse click on [看配方] returns to recipe book")
 	ui_root.diy_modal.open_woodcraft_studio_requested.emit(true, "workbench")
 	_assert(ui_root.is_modal_open("woodcraft_studio_modal") and not ui_root.is_modal_open("diy_modal"), "Clicking [自由木雕] transitions smoothly into full-screen IsleWoodcraftStudioModal")
 	ui_root.woodcraft_studio_modal.back_to_recipes_requested.emit()

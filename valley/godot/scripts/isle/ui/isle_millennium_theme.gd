@@ -485,6 +485,20 @@ class KeycapState extends RefCounted:
 	func is_pressed(id: String) -> bool:
 		return (not id.is_empty()) and pressed_id == id
 
+	func set_hover(id: String, ctrl: Control = null) -> bool:
+		var changed := hover_id != id
+		hover_id = id
+		if ctrl != null and is_instance_valid(ctrl):
+			var want_cursor := Control.CURSOR_POINTING_HAND if not id.is_empty() else Control.CURSOR_ARROW
+			if ctrl.mouse_default_cursor_shape != want_cursor:
+				ctrl.mouse_default_cursor_shape = want_cursor
+		return changed
+
+	func set_pressed(id: String) -> bool:
+		var changed := pressed_id != id
+		pressed_id = id
+		return changed
+
 	func update(ctrl: Control, event: InputEvent, hit_rects: Dictionary) -> bool:
 		return IsleMillenniumTheme.update_pointer_state(ctrl, event, hit_rects, self)
 

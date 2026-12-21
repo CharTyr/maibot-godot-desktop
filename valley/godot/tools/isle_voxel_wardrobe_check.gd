@@ -232,12 +232,40 @@ func _check_nintendo_boutique_and_starter_recipes() -> void:
 	k._on_wardrobe_apply(tm._draft_eq, tm._draft_var, {"outfit": "", "bottom": "", "hat": "", "shoes": "", "back": ""})
 	check(k.closet.worn_design.is_empty(), "wardrobe atomic commit clears all decals cleanly")
 
-	# E. 4-Resolution Layout Audit (1320x828, 800x500, 660x414, 540x360) including open decal popover!
+	# E. True Top/Bottom Split (1:1 WYSIWYG) + Full-Body 3D Mirror Framing + 4-Resolution Layout Audit!
+	for split_pair in [
+		["dress_starcat", "skirt_starcat"],
+		["dress_scholar", "skirt_scholar"],
+		["dress_dragon", "skirt_dragon"],
+		["dress_lady", "skirt_lady"],
+		["dress_maid", "skirt_maid"],
+		["dress_whale", "skirt_whale_maid"],
+		["dress_silver_rose", "skirt_silver_rose"],
+	]:
+		var top_gid: String = split_pair[0]
+		var bot_gid: String = split_pair[1]
+		check(not Closet.is_full_dress(top_gid) and Closet.slot_for_garment(top_gid) == "outfit" and Closet.slot_for_garment(bot_gid) == "bottom" and k.db.has_item(bot_gid), "%s and %s split cleanly into independent outfit + bottom" % [top_gid, bot_gid])
 	for vp_sz in [Vector2(1320, 828), Vector2(800, 500), Vector2(660, 414), Vector2(540, 360)]:
 		tm.size = vp_sz
 		tm._tab_id = "outfit"
+		tm._decal_popup_open = false
+		var ta_norm: Dictionary = tm.get_layout_audit()
+		var fm: Dictionary = tm._fitting_stage.get_framing_metrics()
+		var st_r: Rect2 = ta_norm.get("stage_rect", Rect2()) as Rect2
+		var min_stage_h := 180.0 if vp_sz.y <= 370.0 else 220.0
+		check(
+			int(ta_norm.get("overflow", 1)) == 0
+			and int(ta_norm.get("internal_overlaps", 1)) == 0
+			and st_r.size.y >= min_stage_h
+			and not bool(fm.get("has_upscale_crop_shader", true))
+			and float(fm.get("visible_min_y_m", 0.0)) <= -0.15
+			and float(fm.get("visible_max_y_m", 0.0)) >= 2.55
+			and float(fm.get("visible_width_m", 0.0)) >= 2.05,
+			"full-body 3D stage head-to-toe framing & zero overlap at %dx%d" % [int(vp_sz.x), int(vp_sz.y)],
+			fm
+		)
 		tm._decal_popup_open = true
-		var ta: Dictionary = tm.get_layout_audit()
-		check(int(ta.get("overflow", 1)) == 0 and int(ta.get("internal_overlaps", 1)) == 0, "wardrobe + decal popover zero overflow/overlap at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
+		var ta_pop: Dictionary = tm.get_layout_audit()
+		check(int(ta_pop.get("overflow", 1)) == 0 and int(ta_pop.get("internal_overlaps", 1)) == 0, "wardrobe + decal popover zero overflow/overlap at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
 	tm._decal_popup_open = false
 	tm.close_modal()

@@ -1,10 +1,10 @@
 extends Control
 class_name IsleVoxelFittingStage
 ## Shared Embedded 3D Voxel Rotating Fitting Turntable for Wardrobe, Boutique Fitting Room & Pattern Studio.
-## - Pixel-locked 16.0 px/m orthographic framing via VoxelStudioStage (1:1 parity with world & character studio).
-## - Smooth 360-degree LMB drag-to-spin, 8-angle step buttons, wheel / double-click slot close-up zoom,
+## - Direct 1:1 logical pixel SubViewport sizing inside IsleUiRoot's ui_sub_viewport (immune to Retina/HiDPI window crop!).
+## - Full-body orthographic mirror framing (pedestal at y=-0.07m through tall wizard hats at y=2.55m clearly visible).
+## - Smooth 360-degree LMB drag-to-spin, 8-angle step buttons, wheel / double-click / button close-up zoom,
 ##   automatic rear turn on back accessories, and Nintendo-style slot micro-reactions.
-## - Zero-GPU headless fallback so automated SceneTree checks run instantaneously with zero black-pixel errors.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const Book = preload("res://scripts/voxel_character/voxel_paint_book.gd")
@@ -14,6 +14,13 @@ const StageCtrl = preload("res://scripts/voxel_character/voxel_studio_stage.gd")
 
 signal yaw_changed(new_yaw_deg: float)
 signal zoom_changed(is_zoomed: bool)
+
+const MIRROR_PITCH_DEG: float = -16.5
+const FULL_BODY_CENTER_Y: float = 1.14
+const FULL_BODY_MIN_HEIGHT_M: float = 3.04
+const FULL_BODY_MIN_WIDTH_M: float = 2.08
+const ZOOM_MIN_HEIGHT_M: float = 1.66
+const ZOOM_MIN_WIDTH_M: float = 1.32
 
 const YAW_STEPS: Array[float] = [0.0, 36.0, 68.0, 134.0, 180.0, -134.0, -68.0, -36.0]
 const HEADINGS: Array[String] = ["正面", "右前", "右侧", "右后", "背面", "左后", "左侧", "左前"]
@@ -41,6 +48,8 @@ var _drag_start_yaw: float = 0.0
 var _drag_moved: bool = false
 var _is_headless: bool = false
 var _bezel_radius: int = 8
+var _last_cam_size_m: float = FULL_BODY_MIN_HEIGHT_M
+var _last_center_y_m: float = FULL_BODY_CENTER_Y
 
 
 func _init(p_bg_color: Color = Color("#EDE5D5")) -> void:
@@ -72,6 +81,10 @@ func _ready() -> void:
 	add_child(display)
 
 	stage_ctrl.prepare(view, cam, display)
+	# CRITICAL: Modals live inside IsleUiRoot's 660x414 ui_sub_viewport (already integer-upscaled to window).
+	# Never attach subpixel_upscale.gdshader or get_window().size native_step cropping here!
+	display.material = null
+	cam.keep_aspect = Camera3D.KEEP_HEIGHT
 	_apply_stage_theme()
 	resized.connect(_on_resized)
 	visibility_changed.connect(_sync_viewport_update_mode)
@@ -87,8 +100,8 @@ func _build_wooden_pedestal() -> void:
 		return
 	var top_mi := MeshInstance3D.new()
 	var top_cyl := CylinderMesh.new()
-	top_cyl.top_radius = 0.56
-	top_cyl.bottom_radius = 0.58
+	top_cyl.top_radius = 0.54
+	top_cyl.bottom_radius = 0.56
 	top_cyl.height = 0.05
 	top_cyl.radial_segments = 24
 	var top_mat := StandardMaterial3D.new()
@@ -102,16 +115,16 @@ func _build_wooden_pedestal() -> void:
 
 	var rim_mi := MeshInstance3D.new()
 	var rim_cyl := CylinderMesh.new()
-	rim_cyl.top_radius = 0.60
-	rim_cyl.bottom_radius = 0.61
-	rim_cyl.height = 0.036
+	rim_cyl.top_radius = 0.58
+	rim_cyl.bottom_radius = 0.59
+	rim_cyl.height = 0.038
 	rim_cyl.radial_segments = 24
 	var rim_mat := StandardMaterial3D.new()
 	rim_mat.albedo_color = Color("#B5936F")
 	rim_mat.roughness = 0.85
 	rim_cyl.material = rim_mat
 	rim_mi.mesh = rim_cyl
-	rim_mi.position = Vector3(0.0, -0.046, 0.0)
+	rim_mi.position = Vector3(0.0, -0.048, 0.0)
 	rim_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	pedestal.add_child(rim_mi)
 
@@ -123,8 +136,8 @@ func _apply_stage_theme() -> void:
 		stage_ctrl.ground.visible = false
 	if cam != null and cam.environment != null:
 		cam.environment.background_color = bg_color
-		cam.environment.ambient_light_color = Color("#87828C")
-		cam.environment.ambient_light_energy = 0.62
+		cam.environment.ambient_light_color = Color("#8C8690")
+		cam.environment.ambient_light_energy = 0.64
 
 
 func set_bg_color(c: Color) -> void:
@@ -142,7 +155,7 @@ func _sync_viewport_update_mode() -> void:
 func _on_resized() -> void:
 	if display != null:
 		display.position = Vector2(2.0, 2.0)
-		display.size = Vector2(maxf(16.0, size.x - 4.0), maxf(16.0, size.y - 4.0))
+		display.size = Vector2(maxf(24.0, size.x - 4.0), maxf(24.0, size.y - 4.0))
 	_update_camera()
 	queue_redraw()
 
@@ -168,20 +181,20 @@ func trigger_reaction(reaction_kind: String) -> void:
 
 func set_focus_slot(slot: String, auto_turn: bool = true) -> void:
 	var clean := slot.strip_edges()
-	if clean == "wetsuit":
+	if clean in ["wetsuit", "all"]:
 		clean = "outfit"
 	focus_slot = clean
 	match clean:
 		"hat", "glasses", "clip":
-			_target_focus_y = 1.54
+			_target_focus_y = 1.58
 			if auto_turn and absf(yaw_deg) > 95.0:
 				_animate_yaw_to(-18.0 if clean == "clip" else 18.0)
 		"bottom":
-			_target_focus_y = 0.88
+			_target_focus_y = 0.78
 			if auto_turn and absf(yaw_deg) > 95.0:
 				_animate_yaw_to(-14.0)
 		"shoes":
-			_target_focus_y = 0.56
+			_target_focus_y = 0.38
 			if auto_turn and absf(yaw_deg) > 95.0:
 				_animate_yaw_to(22.0)
 		"back":
@@ -253,6 +266,25 @@ func get_heading_label() -> String:
 	return HEADINGS[get_nearest_heading_index()]
 
 
+func get_framing_metrics() -> Dictionary:
+	var disp_w := maxf(24.0, size.x - 4.0)
+	var disp_h := maxf(24.0, size.y - 4.0)
+	var aspect := disp_w / maxf(1.0, disp_h)
+	var vis_h := _last_cam_size_m
+	var vis_w := vis_h * aspect
+	var cos_p := cos(deg_to_rad(absf(MIRROR_PITCH_DEG)))
+	var world_half_y := (vis_h * 0.5) / maxf(0.2, cos_p)
+	return {
+		"viewport_px": Vector2i(int(roundf(disp_w)), int(roundf(disp_h))),
+		"cam_size_m": vis_h,
+		"visible_width_m": vis_w,
+		"center_y_m": _last_center_y_m,
+		"visible_min_y_m": _last_center_y_m - world_half_y,
+		"visible_max_y_m": _last_center_y_m + world_half_y,
+		"has_upscale_crop_shader": display != null and display.material != null,
+	}
+
+
 func _sync_actor_yaw() -> void:
 	if actor != null:
 		actor.rotation_degrees.y = yaw_deg
@@ -262,14 +294,35 @@ func _sync_actor_yaw() -> void:
 
 func _update_camera() -> void:
 	_sync_actor_yaw()
+	if display != null:
+		display.position = Vector2(2.0, 2.0)
+		display.size = Vector2(maxf(24.0, size.x - 4.0), maxf(24.0, size.y - 4.0))
+		display.material = null
+	var vp_w := maxi(24, int(roundf(display.size.x if display != null else maxf(24.0, size.x - 4.0))))
+	var vp_h := maxi(24, int(roundf(display.size.y if display != null else maxf(24.0, size.y - 4.0))))
+	var aspect := float(vp_w) / float(maxi(1, vp_h))
+
+	var head_top := actor.get_head_top_m() if (actor != null and actor.has_method("get_head_top_m")) else 2.06
+	var dyn_full_h := maxf(FULL_BODY_MIN_HEIGHT_M, head_top + 0.88)
+	var center_y := _focus_y if zoom_in else FULL_BODY_CENTER_Y
+	var ortho_h := maxf(ZOOM_MIN_HEIGHT_M, ZOOM_MIN_WIDTH_M / maxf(0.25, aspect)) if zoom_in else maxf(dyn_full_h, FULL_BODY_MIN_WIDTH_M / maxf(0.25, aspect))
+	_last_cam_size_m = ortho_h
+	_last_center_y_m = center_y
+
 	if _is_headless:
 		return
-	if display != null and (display.size.x < 8.0 or display.size.y < 8.0):
-		display.position = Vector2(2.0, 2.0)
-		display.size = Vector2(maxf(16.0, size.x - 4.0), maxf(16.0, size.y - 4.0))
-	var center_y := _focus_y if zoom_in else 1.16
-	stage_ctrl.detail = false
-	stage_ctrl.frame(StageCtrl.PITCH, zoom_in, Vector3(0.0, center_y, 0.0), 2.2)
+	if view.size != Vector2i(vp_w, vp_h):
+		view.size = Vector2i(vp_w, vp_h)
+	cam.keep_aspect = Camera3D.KEEP_HEIGHT
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	cam.size = ortho_h
+	cam.rotation_degrees = Vector3(MIRROR_PITCH_DEG, 0.0, 0.0)
+	var center := Vector3(0.0, center_y, 0.0)
+	var ppm := float(vp_h) / maxf(0.1, ortho_h)
+	var anchor := cam.basis.inverse() * center + Vector3(0.0, 0.0, 24.0)
+	anchor.x = roundf(anchor.x * ppm) / ppm
+	anchor.y = roundf(anchor.y * ppm) / ppm
+	cam.position = cam.basis * anchor
 	if stage_ctrl.ground != null:
 		stage_ctrl.ground.visible = false
 

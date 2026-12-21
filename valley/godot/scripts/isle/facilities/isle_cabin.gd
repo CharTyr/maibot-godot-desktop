@@ -31,11 +31,15 @@ const SHOWROOM := {
 const MANNEQUINS := [
 	Vector2i(-15, -7), Vector2i(-9, -7), Vector2i(-1, -6),
 	Vector2i(7, -7), Vector2i(13, -7),
-	Vector2i(-15, 10), Vector2i(-8, 10),
+	Vector2i(-15, 8), Vector2i(-9, 8),
+]
+const ACCESSORY_STANDS := [
+	Vector2i(1, 2), Vector2i(6, 2), Vector2i(11, 2), Vector2i(16, 2),
+	Vector2i(2, 10), Vector2i(8, 10), Vector2i(14, 10),
 ]
 var rooms := {
 	"furniture": SHOWROOM.keys(),
-	"clothes": ["canvas_tee", "canvas_dress", "coat_check", "dress_whale", "coat_post", "coat_school", "base_daily"],
+	"clothes": ["canvas_tee", "canvas_dress", "coat_check", "dress_whale", "coat_post", "coat_school", "skirt_whale_maid"],
 	"accessories": ["beret_clover", "band_lace", "glasses_round", "pin_daisy", "pin_bow", "pin_leaf", "pin_star"],
 	"tools": ["tool_flimsy_rod", "tool_flimsy_net", "tool_flimsy_axe", "tool_flimsy_shovel", "tool_flimsy_watering_can", "tool_shovel", "tool_rod", "tool_net"],
 	"garden": ["seed_rose_red", "seed_tulip_yellow", "seed_cosmos_white", "seed_lily_red", "seed_hyacinth_red", "seed_pansy_red", "seed_mum_red", "seed_windflower_red"],
@@ -66,7 +70,8 @@ const EXTRA_CLOTHES := [
 	"canvas_coat", "coat_clover", "coat_asya", "coat_marina",
 	"top_long_tee", "top_sailor", "top_puff_blouse", "top_trench", "top_halter",
 	"skirt_pleated", "pants_short", "pants_long", "skirt_midi",
-	"skirt_cake", "pants_wide", "skirt_floor", "skirt_whale_maid", "skirt_silver_rose",
+	"skirt_cake", "pants_wide", "skirt_floor", "base_daily", "skirt_silver_rose",
+	"skirt_starcat", "skirt_scholar", "skirt_dragon", "skirt_lady", "skirt_maid",
 ]
 const EXTRA_ACCESSORIES := [
 	"canvas_cap", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals",
@@ -186,25 +191,30 @@ func room_items(room: String) -> Array:
 					var cell: Vector2i = SHOWROOM[initial.furniture[i]]
 					items.append({"id": id, "uid": stock[id], "display": true, "x2": cell.x, "z2": cell.y})
 		"clothes":
-			# Curated boutique layout: unobstructed sunlit windows, clean central showcase, fitting alcove & counter pair.
+			# Nintendo Able-Sisters-style 100% physical 3D boutique:
+			# Zone A: 7 Wooden Couture Mannequins (Tops / Bottoms / Dresses)
 			for i in MANNEQUINS.size():
 				var id: String = rooms.clothes[i]
 				if stock.has(id):
 					var cell: Vector2i = MANNEQUINS[i]
 					items.append({"id": id, "uid": stock[id], "fixture": "mannequin", "x2": cell.x, "z2": cell.y})
-			# Interactive boutique department fixtures (rack, vanity accessories, fitting booth, folded clothes, hats)
-			items.append({"id": "furn_tailor_rack", "uid": "rack", "department": "clothes", "x2": -18, "z2": -17})
-			items.append({"id": "furn_vanity_mirror_desk", "uid": "accessories", "department": "accessories", "x2": -3, "z2": -17})
+			# Zone B: 7 Sculpted 3D Accessory Plinths (Hats / Shoes / Glasses / Hairpins / Backpacks)
+			for j in ACCESSORY_STANDS.size():
+				var aid: String = rooms.accessories[j]
+				if stock.has(aid):
+					var acell: Vector2i = ACCESSORY_STANDS[j]
+					items.append({"id": aid, "uid": stock[aid], "fixture": "accessory_stand", "x2": acell.x, "z2": acell.y})
+			# Zone C: Red-Curtain Full-Body Fitting Room Alcove
 			items.append({"id": "furn_tailor_booth", "uid": "booth", "fitting_room": true, "x2": 19, "z2": -17})
-			items.append({"id": "furn_wooden_table", "uid": "tailor", "fixture": "tailor", "department": "clothes", "x2": 5, "z2": 10})
-			items.append({"id": "furn_wooden_table", "uid": "hats", "fixture": "hats", "department": "accessories", "x2": 13, "z2": 10})
-			# Disciplined boutique framing decor (non-sale, zero window obstruction)
+			# Pure boutique atelier & lounge atmosphere props (zero redundant popup menus, zero window obstruction)
 			items.append({"id": "furn_tailor_sewing", "uid": "cl_sewing", "decor": true, "x2": -23, "z2": -17})
-			items.append({"id": "furn_piano_bench_velvet", "uid": "cl_bench", "decor": true, "x2": 18, "z2": -10})
-			items.append({"id": "furn_floor_lamp", "uid": "cl_lamp_r", "decor": true, "x2": 22, "z2": -16})
+			items.append({"id": "furn_tailor_rack", "uid": "cl_rack", "decor": true, "x2": -18, "z2": -17})
+			items.append({"id": "furn_folding_screen_3panel", "uid": "cl_screen", "decor": true, "x2": -3, "z2": -18})
+			items.append({"id": "furn_piano_bench_velvet", "uid": "cl_bench", "decor": true, "x2": 19, "z2": -10})
+			items.append({"id": "furn_floor_lamp", "uid": "cl_lamp_r", "decor": true, "x2": 23, "z2": -16})
 			items.append({"id": "furn_armchair_coral", "uid": "cl_lounge", "decor": true, "x2": -23, "z2": 10})
 			items.append({"id": "furn_potted_plant", "uid": "cl_plant_fl", "decor": true, "x2": -23, "z2": -11})
-			items.append({"id": "furn_potted_plant", "uid": "cl_plant_fr", "decor": true, "x2": 20, "z2": 10})
+			items.append({"id": "furn_potted_plant", "uid": "cl_plant_fr", "decor": true, "x2": 21, "z2": 10})
 		"right":
 			# Neat 3-bay village hardware, gardening & produce general store (Left: Tools, Center: Garden, Right: Crops).
 			var cab_xs := [-22, -3, 16]

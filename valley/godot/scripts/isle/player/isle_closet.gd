@@ -13,9 +13,7 @@ const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall
 const Bridge = Maker.VoxelBridge
 const WETSUIT_IDS: Array[String] = ["wetsuit_stripe", "wetsuit_leaf"]
 const FULL_DRESS_IDS: Array[String] = [
-	"canvas_dress", "dress_sundress", "dress_whale", "dress_starcat",
-	"dress_scholar", "dress_dragon", "dress_lady", "dress_maid",
-	"coat_clover", "dress_whale_maid", "dress_silver_rose",
+	"canvas_dress", "dress_sundress",
 ]
 const FALLBACK_BOTTOM_ORDER: Array[String] = [
 	"skirt_pleated", "pants_short", "pants_long", "skirt_midi", "pants_wide",
@@ -375,7 +373,7 @@ func set_worn_design(design_id: String, garment_id: String = "canvas_tee", expli
 			use_dye = int((owned[g] as Array)[0])
 		equipped[target_slot] = g
 		equipped_variant[target_slot] = use_dye
-	if g in ["canvas_dress", "dress_sundress", "dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid", "coat_clover", "dress_whale_maid", "dress_silver_rose"]:
+	if is_full_dress(g):
 		# Full-set dress clears separate bottom override so signature skirt/dress hem renders cleanly!
 		equipped["bottom"] = ""
 		equipped_variant["bottom"] = 0

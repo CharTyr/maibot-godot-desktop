@@ -111,10 +111,11 @@ func check_displays(expected: int) -> void:
 		if acts.is_empty() or not stage.walk.find_path_world(k.player_actor.current_anchor_pos, acts[0].stand_pos).ok:
 			check(false, "blocked display", item)
 			continue
-		if item.get("fixture") == "mannequin":
+		if item.get("fixture") in ["mannequin", "accessory_stand"]:
 			var fnode := stage.get_furniture_node(item.uid)
-			var rig := fnode.get_node_or_null("MannequinRig") if fnode != null else null
-			check(rig != null and fnode.get_node_or_null("Garment") == null and rig.get("surfaces") is Array and (rig.get("surfaces") as Array).size() > 0, "3D voxel mannequin rig on display", item.id)
+			var expect_rig_name := "MannequinRig" if item.get("fixture") == "mannequin" else "AccessoryRig"
+			var rig := fnode.get_node_or_null(expect_rig_name) if fnode != null else null
+			check(rig != null and fnode.get_node_or_null("Garment") == null and rig.get("surfaces") is Array and (rig.get("surfaces") as Array).size() > 0, "3D voxel " + String(item.get("fixture")) + " rig on display", item.id)
 		if item.uid.begins_with("cabin_"):
 			if acts[0].kind == "cabin_buy" and acts[0].uid == item.uid:
 				reachable += 1
@@ -315,14 +316,16 @@ func _run() -> void:
 	check(not k.villagers.cabin.buy(k, chair, uid).ok and k.wallet.pocket_bells == balance - 1440, "no double sale")
 	through("main")
 	through("clothes")
-	check_displays(7)
+	check_displays(14)
 	check(not k.switch_interior_room("right").ok, "no shortcut through wall")
+	var prev_bottom_before_top := String(k.closet.equipped.get("bottom", ""))
 	var dress: String = k.villagers.cabin.stock.dress_whale
-	check(stage.get_furniture_entry(dress).get("fixture") == "mannequin", "dress on mannequin")
+	var skirt_wm_uid: String = k.villagers.cabin.stock.skirt_whale_maid
+	check(stage.get_furniture_entry(dress).get("fixture") == "mannequin" and stage.get_furniture_entry(skirt_wm_uid).get("fixture") == "mannequin", "split top and matching skirt displayed as independent 3D mannequins")
 	var fitting_origin := k.player_actor.current_anchor_pos
 	var dress_hit := {"ok": true, "indoor": true, "pos": stage.get_furniture_entry(dress).world_pos}
 	k._on_world_left_clicked(Vector2(440, 210), dress_hit)
-	check(menu.is_open and not k.player_controller.is_moving(), "mannequin price ticket")
+	check(menu.is_open and not k.player_controller.is_moving() and String(menu._ticket.get("slot_badge", "")) == "上装", "mannequin price ticket shows honest 上装 slot badge")
 	menu._layout_ticket(Vector2(1320, 828))
 	check(not menu.get_popup_bounds().has_point(Vector2(440, 210)), "preview leaves the selected mannequin visible")
 	var fitting: Array = menu._ticket.views
@@ -338,33 +341,30 @@ func _run() -> void:
 	k.pockets.slots.fill({"id": "wood_normal", "qty": 30})
 	k._on_world_left_clicked(Vector2(440, 210), dress_hit)
 	check(menu.is_open and menu._ticket.status.is_empty() and (menu._ticket.get("dyes", []) as Array).size() >= 2, "full pockets never block wearable ticket and legal dyes are listed")
+	var dress_node := stage.get_furniture_node(dress)
 	var dye_cb: Callable = menu._ticket.get("on_dye_select", Callable()) as Callable
 	if dye_cb.is_valid():
 		dye_cb.call(4)
-		check(int(menu._ticket.get("selected_dye", -1)) == 4 and int(menu.ticket_action().get("dye", -1)) == 4, "clicking dye bean updates live mannequin ticket dye")
+		check(int(menu._ticket.get("selected_dye", -1)) == 4 and int(menu.ticket_action().get("dye", -1)) == 4 and int(dress_node.get_meta("shop_fixture_dye", -1)) == 4, "clicking dye bean live-recolors 3D showroom mannequin & ticket")
 		dye_cb.call(0)
 	confirm_ticket()
 	k.pockets.slots = saved_clothes_pockets
-	check(k.player_actor.current_anchor_pos == fitting_origin and not k.player_controller.is_moving() and k.closet.owns("dress_whale", 0) and k.closet.equipped.outfit == "dress_whale" and k.pockets.count_item("dress_whale") == 0, "buy on mannequin goes straight into closet & equips immediately without occupying pockets")
+	check(k.player_actor.current_anchor_pos == fitting_origin and not k.player_controller.is_moving() and k.closet.owns("dress_whale", 0) and k.closet.equipped.outfit == "dress_whale" and String(k.closet.equipped.get("bottom", "")) == prev_bottom_before_top and k.pockets.count_item("dress_whale") == 0, "buying split upper top keeps equipped bottom intact & goes straight into closet")
+	check(not k.villagers.cabin.stock.has("dress_whale") and stage.get_furniture_node(dress) == null, "purchased 3D mannequin clears from showroom floor")
 	var before_preview := k.closet.to_dict().duplicate(true)
-	interact_at(stage.get_furniture_entry("tailor").world_pos)
+	var beret_uid: String = k.villagers.cabin.stock.beret_clover
+	check(stage.get_furniture_entry(beret_uid).get("fixture") == "accessory_stand" and stage.get_furniture_node(beret_uid) != null, "accessories stand as physical 3D plinths in showroom")
+	var hat_hit := {"ok": true, "indoor": true, "pos": stage.get_furniture_entry(beret_uid).world_pos}
+	k._on_world_left_clicked(Vector2(360, 220), hat_hit)
+	check(menu.is_open and String(menu._ticket.get("slot_badge", "")) == "帽饰" and menu._ticket.get("views", []).size() == 3 and not menu._ticket.has("footprint") and (menu._ticket.get("dyes", []) as Array).size() >= 2, "3D accessory stand opens spot ticket with 帽饰 badge, 3 views & dye beans")
+	var hat_dye_cb: Callable = menu._ticket.get("on_dye_select", Callable()) as Callable
+	if hat_dye_cb.is_valid():
+		hat_dye_cb.call(3)
+		check(int(stage.get_furniture_node(beret_uid).get_meta("shop_fixture_dye", -1)) == 3, "clicking dye bean live-recolors 3D accessory stand in showroom")
+	menu.close_menu()
 	var tray: IsleCabinShelfTray = k.ui_root.cabin_shelf_tray
-	check(tray != null and tray.is_open and tray.department == "clothes" and tray.entries.size() == 7 and tray.entries[0].has("preview") and tray.entries[0].get("views", []).size() == 3, "clothing counter")
-	check(tray.entries[3].sold and not k.villagers.cabin.stock.has("dress_whale") and stage.get_furniture_node(dress) == null, "shared mannequin stock")
-	tray.selected_index = 3
-	tray._trigger_buy_selected()
-	check(k.pockets.count_item("dress_whale") == 0, "sold out in cabinet")
-	var dress_preview: Texture2D = tray.entries[3].preview
-	tray.close_tray()
-	var hat_ticket := CabinUi.ticket(k, {"id": "beret_clover", "uid": k.villagers.cabin.stock.beret_clover})
-	check(hat_ticket.get("views", []).size() == 3 and not hat_ticket.has("footprint") and (hat_ticket.get("dyes", []) as Array).size() >= 2, "accessory ticket uses three fitting views + legal dye beans")
-	interact_at(stage.get_furniture_entry("hats").world_pos)
-	check(tray.is_open and tray.department == "accessories" and tray.entries.size() == 7 and tray.entries[0].id == "beret_clover" and tray.entries[0].get("views", []).size() == 3, "accessories display")
-	tray.close_tray()
-	check(k.closet.to_dict() == before_preview, "trying outfits and accessories leaves the wardrobe unchanged")
+	check(k.closet.to_dict() == before_preview, "inspecting & recoloring 3D accessory stand leaves player closet unchanged")
 	var worn := k.closet.apply_to_recipe(k._get_player_base_recipe(), k.designs)
-	var front := CabinUi.Closet.Maker.new().render(worn, 0)
-	check(dress_preview.get_image().get_data() == front.get_data(), "try-on matches the purchased outfit")
 	for i in 3:
 		var actual := CabinUi.Closet.Maker.new().render(worn, [0, 2, 3][i])
 		check(fitting[i].get_image().get_data() == actual.get_data(), "mannequin preview matches worn pose " + str(i))
@@ -373,12 +373,13 @@ func _run() -> void:
 	k.closet.equip_garment("outfit", "wetsuit_stripe", 0)
 	interact_at(stage.get_furniture_entry("booth").world_pos)
 	check(not k.ui_root.is_modal_open("tailor_modal"), "wetsuit blocks entering boutique fitting room")
-	k.closet.equip_garment("outfit", "dress_whale", 0)
+	k.closet.equip_garment_smart("outfit", "dress_whale", 0)
 	interact_at(stage.get_furniture_entry("booth").world_pos)
 	var fit_modal: IsleTailorModal = k.ui_root.tailor_modal
-	check(fit_modal != null and fit_modal.is_open and fit_modal.mode == "boutique_fitting", "clicking red-curtain booth walks hero up and opens boutique_fitting modal")
+	check(fit_modal != null and fit_modal.is_open and fit_modal.mode == "boutique_fitting" and fit_modal._tab_id == "all" and fit_modal._items_for_tab().size() == 13, "clicking red-curtain booth opens boutique_fitting on 'all' tab showing all 13 remaining showroom items")
 	var coat_uid_pre: String = String(k.villagers.cabin.stock.get("coat_check", ""))
 	var bells_fit_pre: int = k.wallet.pocket_bells
+	fit_modal.select_garment_in_draft("outfit", "canvas_dress", 0)
 	fit_modal.select_garment_in_draft("outfit", "coat_check", 4)
 	fit_modal.select_garment_in_draft("hat", "beret_clover", 3)
 	check(fit_modal.get_fitting_cart().size() == 2 and String(fit_modal._draft_eq.get("bottom", "")) != "", "fitting room builds multi-slot dyed cart and smart-restores bottom after full dress")
@@ -552,7 +553,7 @@ func _check_watering() -> void:
 func _check_shop_days() -> void:
 	var shop := CabinUi.Cabin.new()
 	shop.open_for_business(100)
-	check(shop.supply.size() == 186 and shop.supply.keys().all(func(id): return k.db.has_item(id) and k.db.get_item(id).buy_price > 0), "all 186 suppliers have purchase prices", shop.supply.size())
+	check(shop.supply.size() == 191 and shop.supply.keys().all(func(id): return k.db.has_item(id) and k.db.get_item(id).buy_price > 0), "all 191 suppliers (incl. 5 split matching skirts) have purchase prices", shop.supply.size())
 	shop.manage(100, 42)
 	var first := shop.to_dict()
 	shop.manage(100, 777)
@@ -574,7 +575,7 @@ func _check_shop_days() -> void:
 			and shop.rooms.tools == shop.initial.tools)
 		for id in shop.stock:
 			reached[id] = true
-		for r_chk in ["main", "left"]:
+		for r_chk in ["main", "left", "clothes"]:
 			var occupied: Array[Rect2i] = []
 			for item in shop.room_items(r_chk):
 				var rect := Rect2i(Vector2i(item.x2, item.z2), CabinUi.Layout.get_item_footprint(item.id, k.db))

@@ -1372,10 +1372,10 @@ func open_tailor(p_mode: String = "wardrobe", p_base_recipe: Dictionary = {}) ->
 	_sync_hud_modal_flags()
 
 
-func open_boutique_fitting(p_base_recipe: Dictionary, p_stock_map: Dictionary, p_wallet_total: int = -1) -> void:
+func open_boutique_fitting(p_base_recipe: Dictionary, p_stock_map: Dictionary, p_wallet_total: int = -1, p_initial_garment: String = "", p_initial_dye: int = -1) -> void:
 	close_all_modals(true)
 	_apply_modal_setup("tailor_modal", tailor_modal)
-	tailor_modal.open_boutique_fitting(p_base_recipe, p_stock_map, p_wallet_total)
+	tailor_modal.open_boutique_fitting(p_base_recipe, p_stock_map, p_wallet_total, p_initial_garment, p_initial_dye)
 	_sync_hud_modal_flags()
 
 

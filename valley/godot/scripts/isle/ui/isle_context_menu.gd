@@ -27,6 +27,7 @@ var _flip_below: bool = false
 var _panel_rect: Rect2 = Rect2() # Bounding box of ticket or all bouncy pills
 var _row_rects: Array[Rect2] = [] # CTA rect for ticket, or per-pill rects for bouncy menu
 var _ticket_close_rect: Rect2 = Rect2()
+var _ticket_fit_rect: Rect2 = Rect2()
 var _ticket_dye_rects: Array[Dictionary] = []
 var _hover_row: int = -1
 var _pop_elapsed: float = 0.0
@@ -196,15 +197,19 @@ func _layout_ticket(vs: Vector2) -> void:
 	_ticket_close_rect = Rect2(_panel_rect.end.x - 10.0 - 22.0, _panel_rect.position.y + 8.0, 22.0, 22.0)
 	var cta_h := 28.0 if fitting else 30.0
 	var cta_y := _panel_rect.end.y - 9.0 - cta_h
+	var has_fit_jump := fitting and (_ticket.get("on_open_fitting", Callable()) is Callable) and (_ticket.get("on_open_fitting", Callable()) as Callable).is_valid()
 	if fitting and _actions.size() >= 2:
-		var prim_w := 86.0 if is_tiny else 92.0
-		var sec_w := 56.0 if is_tiny else 66.0
+		var prim_w := 82.0 if is_tiny else 88.0
+		var sec_w := 48.0 if is_tiny else 56.0
+		var fit_w := 44.0 if is_tiny else 48.0
 		var prim_r := Rect2(_panel_rect.end.x - 10.0 - prim_w, cta_y, prim_w, cta_h)
-		var sec_r := Rect2(prim_r.position.x - 5.0 - sec_w, cta_y, sec_w, cta_h)
+		var sec_r := Rect2(prim_r.position.x - 4.0 - sec_w, cta_y, sec_w, cta_h)
 		_row_rects = [prim_r, sec_r]
+		_ticket_fit_rect = Rect2(sec_r.position.x - 4.0 - fit_w, cta_y, fit_w, cta_h) if has_fit_jump else Rect2()
 	else:
 		var cta_w := 92.0 if is_tiny else 98.0
 		_row_rects = [Rect2(_panel_rect.end.x - 10.0 - cta_w, cta_y, cta_w, cta_h)]
+		_ticket_fit_rect = Rect2()
 	_ticket_dye_rects.clear()
 	if has_dyes:
 		var sw_sz := 16.0
@@ -244,10 +249,16 @@ func _draw_ticket(f: Font) -> void:
 
 	var title_x := x + 10.0
 	if is_new:
-		var nb_r := Rect2(title_x, y + 10.0, 32.0, 18.0)
+		var nb_r := Rect2(title_x, y + 10.0, 30.0, 18.0)
 		M._draw_round_box(self, nb_r, M.COL_ON, M.COL_ON_SIDE, 1, 4)
 		M.draw_text(self, f, Vector2(nb_r.position.x, M.text_baseline_y(nb_r.position.y, nb_r.size.y, 12)), "新到", HORIZONTAL_ALIGNMENT_CENTER, nb_r.size.x, 12, M.COL_ON_INK)
-		title_x = nb_r.end.x + 5.0
+		title_x = nb_r.end.x + 4.0
+	var slot_badge := String(_ticket.get("slot_badge", ""))
+	if not slot_badge.is_empty():
+		var sb_r := Rect2(title_x, y + 10.0, 32.0, 18.0)
+		M._draw_round_box(self, sb_r, Color("#EFE9DA"), Color("#C6BBA4"), 1, 4)
+		M.draw_text(self, f, Vector2(sb_r.position.x, M.text_baseline_y(sb_r.position.y, sb_r.size.y, 12)), slot_badge, HORIZONTAL_ALIGNMENT_CENTER, sb_r.size.x, 12, M.COL_SCREEN_DIM)
+		title_x = sb_r.end.x + 4.0
 	var title_max_w := maxf(32.0, price_r.position.x - title_x - 6.0)
 	M.draw_text(self, f, Vector2(title_x, M.text_baseline_y(y + 8.0, 22.0, 12)), M.fit_text_px(clean_name, title_max_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
 
@@ -297,19 +308,24 @@ func _draw_ticket(f: Font) -> void:
 		var owned_dyes: Array = _ticket.get("owned_dyes", []) as Array
 		for si in range(_ticket_dye_rects.size()):
 			var sd := _ticket_dye_rects[si]
-			var dv := int(sd["dye"])
+			var dv := clampi(int(sd["dye"]), 0, Maker.DYES.size() - 1)
 			var sr := sd["rect"] as Rect2
-			var dcol := Color(String(Maker.DYES[clampi(dv, 0, Maker.DYES.size() - 1)]["main"]))
+			var dcol := Color("#D8CEBE")
+			if dv > 0 and dv < Maker.RAMPS.size() and not (Maker.RAMPS[dv] as Array).is_empty():
+				var hex_i := int((Maker.RAMPS[dv] as Array)[2])
+				dcol = Color.hex((hex_i << 8) | 255)
 			var is_sel := (dv == sel_dye)
 			var is_hov := _kstate.is_hovered("tdye_%d" % si)
 			var rim := M.COL_HOT if is_sel else (M.COL_INK_DEEP if is_hov else M.COL_LINE)
 			M._draw_round_box(self, sr, dcol, rim, 2 if is_sel else 1, 5)
 			if owned_dyes.has(dv):
-				draw_rect(Rect2(sr.end.x - 5.0, sr.position.y + 2.0, 3.0, 3.0), Color("#FFFDF5"), true)
+				draw_rect(Rect2(sr.end.x - 5.0, sr.position.y + 2.0, 3.0, 3.0), Color("#3E9A64"), true)
 
 	# Footer: High-Contrast Balance Pill + Optional Store-Only Keycap + Tactile Coral Buy Keycap
 	var button := _row_rects[0]
-	var left_btn := _row_rects[1] if _row_rects.size() >= 2 else button
+	var left_btn := _ticket_fit_rect if _ticket_fit_rect.has_area() else (_row_rects[1] if _row_rects.size() >= 2 else button)
+	if _ticket_fit_rect.has_area():
+		M.draw_icon_keycap(self, _ticket_fit_rect, "", "混搭", "normal", _kstate.is_pressed("fit_jump"), _kstate.is_hovered("fit_jump"))
 	var bal_raw := String(_ticket.get("balance", ""))
 	var bal_text := "展品已被买走" if status == "已售罄" else ("已收入衣柜" if status == "已拥有" else bal_raw)
 	var bal_w := maxf(40.0, left_btn.position.x - (x + 10.0) - 6.0)
@@ -420,6 +436,7 @@ func close_menu(play_sfx: bool = false) -> void:
 		_apply_cursor_shape(DisplayServer.CURSOR_ARROW)
 	_ticket = {}
 	_ticket_close_rect = Rect2()
+	_ticket_fit_rect = Rect2()
 	_ticket_dye_rects.clear()
 	_actions.clear()
 	_row_rects.clear()
@@ -445,6 +462,8 @@ func _collect_hit_rects() -> Dictionary:
 	if not _ticket.is_empty():
 		if _ticket_close_rect.has_area():
 			hits["close"] = _ticket_close_rect
+		if _ticket_fit_rect.has_area():
+			hits["fit_jump"] = _ticket_fit_rect
 		for di in range(_ticket_dye_rects.size()):
 			hits["tdye_%d" % di] = _ticket_dye_rects[di]["rect"] as Rect2
 		if _ticket_enabled():
@@ -512,6 +531,14 @@ func _input(event: InputEvent) -> void:
 						ValleyPocketUiTheme.play_sfx("press", self)
 						_consume_event()
 						return
+			if not _ticket.is_empty() and _ticket_fit_rect.has_area() and _ticket_fit_rect.has_point(mp):
+				var fit_cb: Variant = _ticket.get("on_open_fitting", Callable())
+				var cur_d := int(_ticket.get("selected_dye", 0))
+				close_menu(false)
+				if fit_cb is Callable and (fit_cb as Callable).is_valid():
+					(fit_cb as Callable).call(cur_d)
+				_consume_event()
+				return
 			if not _ticket.is_empty() and _ticket_close_rect.has_area() and _ticket_close_rect.has_point(mp):
 				close_menu(true)
 				_consume_event()

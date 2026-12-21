@@ -1094,6 +1094,118 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 				_add_box(sign_board, Vector3(side_x * 0.17, 0.12, 0.16), Vector3(0.24, 0.44, 0.07), Color("#548C58"), Vector3(0, 0, -side_x * 0.8))
 
 
+
+static func _build_isolated_fixture_book(id: String, slot: String, display_dye: int) -> Variant:
+	var VoxelBridge := preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
+	var VoxelPatterns := preload("res://scripts/voxel_character/voxel_patterns.gd")
+	var tmp_cl := Closet.new()
+	tmp_cl.grant_garment(id, display_dye)
+	tmp_cl.equip_garment(slot, id, display_dye)
+	var book := VoxelBridge.book_from_recipe(tmp_cl.apply_to_recipe({}))
+	book.tone = Color("#DFC29E")
+	book.images["skin"] = VoxelPatterns.bare(book.tone)
+	book.images["face"] = VoxelPatterns.blank("face")
+	book.settings["bangs"] = (VoxelPatterns.OPTIONS["bangs"] as Array).size() - 1
+	book.settings["sides"] = (VoxelPatterns.OPTIONS["sides"] as Array).size() - 1
+	book.settings["rear"] = (VoxelPatterns.OPTIONS["rear"] as Array).size() - 1
+	book.settings["locks"] = 0
+	book.settings["ratio"] = 2
+	if slot != "outfit":
+		book.settings["top"] = VoxelPatterns.Wardrobe.EMPTY["top"]
+		book.dyes.erase("top")
+	if slot != "bottom":
+		book.settings["bottom"] = VoxelPatterns.Wardrobe.EMPTY["bottom"]
+		book.dyes.erase("bottom")
+	if slot != "shoes":
+		book.settings["shoes"] = VoxelPatterns.Wardrobe.EMPTY["shoes"]
+		book.dyes.erase("shoes")
+	if slot != "hat":
+		book.settings["hat"] = VoxelPatterns.Wardrobe.EMPTY["hat"]
+		book.dyes.erase("hat")
+	if slot != "back":
+		book.settings["back"] = VoxelPatterns.Wardrobe.EMPTY["back"]
+		book.dyes.erase("back")
+	if slot == "glasses":
+		book.settings["pin"] = 2
+		book.clip_id = ""
+		book.clip_dye = ""
+	elif slot == "clip":
+		book.settings["pin"] = 1
+	else:
+		book.settings["pin"] = 0
+		book.clip_id = ""
+		book.clip_dye = ""
+	book.rebuild()
+	return book
+
+
+static func _apply_accessory_rig_mask(arig: Node3D, slot: String) -> void:
+	if arig == null:
+		return
+	var torso := arig.get("torso_pivot") as Node3D
+	var head := arig.get("head_pivot") as Node3D
+	var jmap: Dictionary = arig.get("joints") as Dictionary if arig.get("joints") is Dictionary else {}
+	var r_leg := jmap.get("右腿", null) as Node3D
+	var l_leg := jmap.get("左腿", null) as Node3D
+	var r_arm := jmap.get("右臂", null) as Node3D
+	var l_arm := jmap.get("左臂", null) as Node3D
+	if slot in ["hat", "glasses", "clip"]:
+		if torso != null: torso.visible = false
+		if r_leg != null: r_leg.visible = false
+		if l_leg != null: l_leg.visible = false
+		if head != null: head.visible = true
+	elif slot == "shoes":
+		if head != null: head.visible = false
+		if torso != null: torso.visible = false
+		if r_leg != null: r_leg.visible = true
+		if l_leg != null: l_leg.visible = true
+	elif slot == "back":
+		if head != null: head.visible = false
+		if r_leg != null: r_leg.visible = false
+		if l_leg != null: l_leg.visible = false
+		if torso != null: torso.visible = true
+		if r_arm != null: r_arm.visible = false
+		if l_arm != null: l_arm.visible = false
+
+
+static func _configure_accessory_rig_pose(root: Node3D, arig: Node3D, slot: String, brass: Color, oak: Color) -> void:
+	_apply_accessory_rig_mask(arig, slot)
+	if slot in ["hat", "glasses", "clip"]:
+		_add_cyl(root, Vector3(0, 0.80, 0), 0.12, 0.14, 0.04, oak)
+		_add_cyl(root, Vector3(0, 0.88, 0), 0.045, 0.045, 0.14, brass)
+		arig.scale = Vector3.ONE * 0.74
+		arig.position = Vector3(0.0, 0.14, 0.0)
+		arig.rotation_degrees.y = -20.0 if slot == "clip" else (8.0 if slot == "glasses" else 16.0)
+	elif slot == "shoes":
+		_add_box(root, Vector3(0, 0.80, -0.02), Vector3(0.38, 0.05, 0.34), oak, Vector3(10.0, 0.0, 0.0))
+		arig.scale = Vector3.ONE * 0.92
+		arig.position = Vector3(0.0, 0.82, 0.02)
+		arig.rotation_degrees = Vector3(10.0, 26.0, 0.0)
+	else:
+		_add_cyl(root, Vector3(0, 0.84, 0), 0.045, 0.045, 0.16, brass)
+		arig.scale = Vector3.ONE * 0.84
+		arig.position = Vector3(0.0, 0.56, 0.0)
+		arig.rotation_degrees.y = 156.0
+
+
+static func recolor_shop_fixture(fnode: Node3D, id: String, display_dye: int) -> bool:
+	if fnode == null or not is_instance_valid(fnode):
+		return false
+	var slot := Closet.slot_for_garment(id)
+	if slot.is_empty():
+		return false
+	var mrig := fnode.get_node_or_null("MannequinRig") as Node3D
+	var arig := fnode.get_node_or_null("AccessoryRig") as Node3D
+	var target_rig := mrig if mrig != null else arig
+	if target_rig == null or not target_rig.has_method("apply_book"):
+		return false
+	var book: Variant = _build_isolated_fixture_book(id, slot, display_dye)
+	target_rig.call("apply_book", book)
+	if arig != null:
+		_apply_accessory_rig_mask(arig, slot)
+	fnode.set_meta("shop_fixture_dye", display_dye)
+	return true
+
 static func build_shop_fixture(kind: String, id: String, display_dye: int = 0) -> Node3D:
 	var root := Node3D.new()
 	var oak := Color("#C78A57")
@@ -1101,64 +1213,40 @@ static func build_shop_fixture(kind: String, id: String, display_dye: int = 0) -
 	var cream := Color("#FFF2C7")
 	var brass := Color("#F2BD58")
 	var sage := Color("#518977")
-	if kind == "mannequin":
-		# True 3D faceless warm-birch VoxelActorRig boutique mannequin on a low wooden pedestal (zero 2D paper quads!).
-		var VoxelBridge := preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
-		var VoxelPatterns := preload("res://scripts/voxel_character/voxel_patterns.gd")
-		var VoxelRig := preload("res://scripts/voxel_character/voxel_actor_rig.gd")
+	if kind in ["mannequin", "accessory_stand"]:
 		var slot := Closet.slot_for_garment(id)
 		if slot.is_empty():
 			slot = "outfit"
-		_add_cyl(root, Vector3(0, 0.04, 0), 0.50, 0.46, 0.08, trim)
-		_add_cyl(root, Vector3(0, 0.09, 0), 0.42, 0.40, 0.04, oak)
-		_add_cyl(root, Vector3(0, 0.115, 0), 0.15, 0.15, 0.02, brass)
-		var tmp_cl := Closet.new()
-		tmp_cl.grant_garment(id, display_dye)
-		tmp_cl.equip_garment(slot, id, display_dye)
-		var book := VoxelBridge.book_from_recipe(tmp_cl.apply_to_recipe({}))
-		book.tone = Color("#DFC29E")
-		book.images["skin"] = VoxelPatterns.bare(book.tone)
-		book.images["face"] = VoxelPatterns.blank("face")
-		book.settings["bangs"] = (VoxelPatterns.OPTIONS["bangs"] as Array).size() - 1
-		book.settings["sides"] = (VoxelPatterns.OPTIONS["sides"] as Array).size() - 1
-		book.settings["rear"] = (VoxelPatterns.OPTIONS["rear"] as Array).size() - 1
-		book.settings["locks"] = 0
-		book.settings["ratio"] = 2
-		var mid := Closet.maker_id_for_garment(id)
-		var keep_sig_bottom := (slot == "outfit") and (VoxelBridge.OUTFIT_SIGNATURE_EXTRAS.get(mid, {}) as Dictionary).has("bottom")
-		if slot != "outfit":
-			book.settings["top"] = VoxelPatterns.Wardrobe.EMPTY["top"]
-			book.dyes.erase("top")
-		if slot != "bottom" and not keep_sig_bottom:
-			book.settings["bottom"] = VoxelPatterns.Wardrobe.EMPTY["bottom"]
-			book.dyes.erase("bottom")
-		if slot != "shoes":
-			book.settings["shoes"] = VoxelPatterns.Wardrobe.EMPTY["shoes"]
-			book.dyes.erase("shoes")
-		if slot != "hat":
-			book.settings["hat"] = VoxelPatterns.Wardrobe.EMPTY["hat"]
-			book.dyes.erase("hat")
-		if slot != "back":
-			book.settings["back"] = VoxelPatterns.Wardrobe.EMPTY["back"]
-			book.dyes.erase("back")
-		if slot == "glasses":
-			book.settings["pin"] = 2
-			book.clip_id = ""
-			book.clip_dye = ""
-		elif slot == "clip":
-			book.settings["pin"] = 1
-		else:
-			book.settings["pin"] = 0
-			book.clip_id = ""
-			book.clip_dye = ""
-		book.rebuild()
-		var rig := VoxelRig.new()
-		rig.name = "MannequinRig"
-		rig.position = Vector3(0.0, 0.11, 0.0)
-		rig.rotation_degrees.y = 148.0 if slot == "back" else (-16.0 if slot == "clip" else 14.0)
-		root.add_child(rig)
-		rig.setup(book)
-		rig.set_process(false)
+		var VoxelRig := preload("res://scripts/voxel_character/voxel_actor_rig.gd")
+		var book: Variant = _build_isolated_fixture_book(id, slot, display_dye)
+		if kind == "mannequin":
+			# True 3D faceless warm-birch VoxelActorRig boutique mannequin on a low wooden pedestal (1:1 WYSIWYG!).
+			_add_cyl(root, Vector3(0, 0.04, 0), 0.50, 0.46, 0.08, trim)
+			_add_cyl(root, Vector3(0, 0.09, 0), 0.42, 0.40, 0.04, oak)
+			_add_cyl(root, Vector3(0, 0.115, 0), 0.15, 0.15, 0.02, brass)
+			var rig := VoxelRig.new()
+			rig.name = "MannequinRig"
+			rig.position = Vector3(0.0, 0.11, 0.0)
+			rig.rotation_degrees.y = 148.0 if slot == "back" else (-16.0 if slot == "clip" else 14.0)
+			root.add_child(rig)
+			rig.setup(book)
+			rig.set_process(false)
+			root.set_meta("shop_fixture_kind", "mannequin")
+			root.set_meta("mannequin_garment_id", id)
+			root.set_meta("mannequin_slot", slot)
+			return root
+		# Sculpted 3D Nintendo Able-Sisters-style Accessory Display Plinth (Hat/Glasses/Clip head-stand, Shoe riser, Back bust!)
+		_add_box(root, Vector3(0, 0.05, 0), Vector3(0.58, 0.10, 0.58), trim)
+		_add_box(root, Vector3(0, 0.39, 0), Vector3(0.42, 0.58, 0.42), oak)
+		_add_box(root, Vector3(0, 0.71, 0), Vector3(0.54, 0.07, 0.54), trim)
+		_add_box(root, Vector3(0, 0.76, 0), Vector3(0.46, 0.04, 0.46), cream)
+		var arig := VoxelRig.new()
+		arig.name = "AccessoryRig"
+		root.add_child(arig)
+		arig.setup(book)
+		arig.set_process(false)
+		_configure_accessory_rig_pose(root, arig, slot, brass, oak)
+		root.set_meta("shop_fixture_kind", "accessory_stand")
 		root.set_meta("mannequin_garment_id", id)
 		root.set_meta("mannequin_slot", slot)
 		return root

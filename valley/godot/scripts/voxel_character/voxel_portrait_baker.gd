@@ -235,11 +235,6 @@ static func render_garment_icon(garment_id: String, slot: String, dye_idx: int =
 			book.settings["top"] = int(Bridge.OUTFIT_ID_TO_TOP.get(garment_id, 1))
 			if not dye_hex.is_empty():
 				book.dyes["top"] = dye_hex
-			var ex: Dictionary = Bridge.OUTFIT_SIGNATURE_EXTRAS.get(garment_id, {})
-			if ex.has("bottom"):
-				book.settings["bottom"] = int(ex["bottom"])
-			if ex.has("back"):
-				book.settings["back"] = int(ex["back"])
 		"bottom":
 			book.settings["bottom"] = int(Bridge.BOTTOM_ID_TO_VOXEL.get(garment_id, 0))
 			if not dye_hex.is_empty():
@@ -290,9 +285,10 @@ static func _render_focused_garment(book: PaintBook, slot: String) -> Image:
 	var uh: float = float(metrics["upper_arm_h"])
 	var lh: float = float(metrics["lower_arm_h"])
 
+	var is_onepiece_top := int(book.settings.get("top", 0)) in P.FULL_DRESS_TOPS
 	var yaw_deg := 16.0
-	var zoom := 1.48
-	var focus_y := 5.4
+	var zoom := 1.38 if is_onepiece_top else 1.56
+	var focus_y := 5.0 if is_onepiece_top else 5.95
 	match slot:
 		"bottom":
 			yaw_deg = 16.0

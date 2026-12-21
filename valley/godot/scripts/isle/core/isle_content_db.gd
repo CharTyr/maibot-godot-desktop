@@ -299,6 +299,8 @@ func load_all() -> bool:
 					"coat_check": "#B78455", "dress_whale": "#708BCB",
 					"coat_post": "#B79050", "coat_school": "#CFAE84", "base_daily": "#FFF4DF",
 					"skirt_pleated": "#985469", "pants_short": "#59607A", "pants_long": "#59607A",
+					"skirt_starcat": "#525694", "skirt_scholar": "#D87A44", "skirt_dragon": "#D8D2EE", "skirt_lady": "#545A9A", "skirt_maid": "#4E506A",
+					"skirt_whale_maid": "#4F6EA8", "skirt_silver_rose": "#8C9ECE",
 					"shoes_boots": "#93572D", "shoes_canvas": "#5882B0", "shoes_maryjane": "#A23842",
 					"shoes_rain": "#F09B59", "shoes_sandals": "#C89B62",
 					"beret_clover": "#87574B", "band_lace": "#D6D2E5", "glasses_round": "#735541",

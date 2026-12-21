@@ -4,6 +4,35 @@ const Closet = preload("res://scripts/isle/player/isle_closet.gd")
 const Layout = preload("res://scripts/isle/world/isle_room_layout.gd")
 const Wallet = preload("res://scripts/isle/player/isle_wallet.gd")
 const Shop = preload("res://scripts/isle/facilities/isle_shop.gd")
+const Forge = preload("res://scripts/isle/world/isle_item_model_forge.gd")
+
+const SLOT_LABELS_ZH := {
+	"outfit": "上装",
+	"bottom": "下装",
+	"shoes": "鞋履",
+	"hat": "帽饰",
+	"back": "背饰",
+	"glasses": "镜饰",
+	"clip": "发饰",
+}
+
+
+static func _wearable_slot_badge(id: String) -> String:
+	if id in Closet.WETSUIT_IDS:
+		return "潜水"
+	if id in Closet.FULL_DRESS_IDS:
+		return "连衣"
+	var sl := Closet.slot_for_garment(id)
+	return String(SLOT_LABELS_ZH.get(sl, "服饰"))
+
+
+static func _recolor_live_display(k: Node, uid: String, iid: String, dye: int) -> void:
+	if k == null or k.interior_stage == null or not k.interior_stage.is_active or uid.is_empty():
+		return
+	if k.interior_stage.has_method("get_furniture_node"):
+		var fnode := k.interior_stage.call("get_furniture_node", uid) as Node3D
+		if fnode != null:
+			Forge.recolor_shop_fixture(fnode, iid, dye)
 
 static var _try_on_cache: Dictionary = {} # "sig|id|pose" -> ImageTexture
 static var _maker_instance: Variant = null
@@ -160,17 +189,21 @@ static func ticket(k: Node, act: Dictionary) -> Dictionary:
 		data.name = "新到 · " + data.name
 	if is_wearable:
 		var cur_dye := int(act.get("dye", 0))
+		var uid_s := String(act.get("uid", ""))
 		var legal := Cabin.legal_dyes_for_item(k.db, iid)
+		data.slot_badge = _wearable_slot_badge(iid)
 		data.dyes = legal
 		data.selected_dye = cur_dye
 		data.owned_dyes = (k.closet.owned.get(iid, []) as Array).duplicate()
 		data.views = []
 		for pose in [0, 2, 3]:
 			data.views.append(_cached_try_on_tex(k, iid, pose, cur_dye))
+		_recolor_live_display(k, uid_s, iid, cur_dye)
 		data.on_dye_select = func(new_dye: int) -> void:
 			if k == null or k.ui_root == null or k.ui_root.context_menu == null:
 				return
-			var probe := {"id": iid, "uid": act.get("uid", ""), "dye": new_dye}
+			_recolor_live_display(k, uid_s, iid, new_dye)
+			var probe := {"id": iid, "uid": uid_s, "dye": new_dye}
 			var q2 := _quote(k, probe)
 			q2["selected_dye"] = new_dye
 			q2["owned_dyes"] = (k.closet.owned.get(iid, []) as Array).duplicate()
@@ -180,6 +213,9 @@ static func ticket(k: Node, act: Dictionary) -> Dictionary:
 				_cached_try_on_tex(k, iid, 3, new_dye),
 			]
 			k.ui_root.context_menu.update_quote(q2)
+		data.on_open_fitting = func(picked_dye: int) -> void:
+			if k != null:
+				open_fitting_room(k, iid, picked_dye)
 	elif k.db.item_has_tag(act.id, "music_record"):
 		var sid := String(k.db.get_item(act.id).get("song_id", act.id.trim_prefix("music_")))
 		var sdef: Dictionary = k.db.get_song_def(sid) as Dictionary
@@ -467,7 +503,7 @@ static func trade(k: Node, entry: Dictionary) -> void:
 			k.ui_root.show_toast(err_s)
 
 
-static func open_fitting_room(k: Node) -> Dictionary:
+static func open_fitting_room(k: Node, initial_garment: String = "", initial_dye: int = -1) -> Dictionary:
 	if not k.interior_stage.is_active or k.interior_stage.site_id != Cabin.SITE:
 		return {"ok": false, "reason": "not_in_cabin"}
 	if k.closet.is_wearing_wetsuit():
@@ -483,7 +519,7 @@ static func open_fitting_room(k: Node) -> Dictionary:
 				stock_map[gid] = String(k.villagers.cabin.stock[gid])
 	var wallet_total: int = k.wallet.pocket_bells + k.wallet.abd_bells
 	if k.ui_root != null:
-		k.ui_root.open_boutique_fitting(k._get_player_base_recipe(), stock_map, wallet_total)
+		k.ui_root.open_boutique_fitting(k._get_player_base_recipe(), stock_map, wallet_total, initial_garment, initial_dye)
 	return {"ok": true, "available_styles": stock_map.size()}
 
 

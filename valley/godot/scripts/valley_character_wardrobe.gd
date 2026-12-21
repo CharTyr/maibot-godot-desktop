@@ -14,6 +14,7 @@ const SLOTS := {
 	"bottom": [
 		"", "skirt_pleated", "pants_short", "pants_long",
 		"skirt_midi", "skirt_cake", "pants_wide", "skirt_floor", "skirt_whale_maid", "skirt_silver_rose",
+		"skirt_starcat", "skirt_scholar", "skirt_dragon", "skirt_lady", "skirt_maid",
 	],
 	"shoes": [
 		"", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals", "shoes_barefoot",

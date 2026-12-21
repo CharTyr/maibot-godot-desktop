@@ -51,16 +51,6 @@ const OUTFIT_ID_TO_TOP: Dictionary = {
 
 # Full-set outfits that imply a signature skirt/bottom & shoes when unset (never overrides explicit empty back/bottom unequip!)
 const OUTFIT_SIGNATURE_EXTRAS: Dictionary = {
-	"coat_clover": {"bottom": 0, "shoes": 0},
-	"coat_school": {"bottom": 0},
-	"dress_starcat": {"bottom": 7, "back": 1, "shoes": 6},
-	"dress_scholar": {"bottom": 8, "shoes": 7},
-	"dress_dragon": {"bottom": 9, "back": 3, "shoes": 8},
-	"dress_lady": {"bottom": 10, "back": 5, "shoes": 3},
-	"dress_maid": {"bottom": 11, "back": 4, "shoes": 7},
-	"dress_whale": {"bottom": 12, "shoes": 9},
-	"dress_whale_maid": {"bottom": 12, "back": 8, "shoes": 9},
-	"dress_silver_rose": {"bottom": 13, "shoes": 11},
 	"wetsuit_stripe": {"bottom": 14},
 	"wetsuit_leaf": {"bottom": 14},
 }

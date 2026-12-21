@@ -1263,6 +1263,7 @@ func _mount_ui() -> void:
 	ui_root.name = "IsleUiRoot"
 	add_child(ui_root)
 	ui_root.setup_all(db, tile_map, clock, stamina, nook_miles, onboarding, pockets, wallet, session.world_seed, get_player_cell, thumb_baker)
+	ui_root._ctx["ugc_registry"] = ugc_registry
 	ui_root.setup_m2(db, pockets, clock, tool_ring, diy, critterpedia, museum, thumb_baker, cat)
 	ui_root.setup_m3(db, pockets, wallet, clock, onboarding, shop, nook_stop, home, turnips, mailbox, thumb_baker)
 	ui_root.set_pocket_allow_lock(villagers.manager_only)
@@ -1331,6 +1332,7 @@ func _mount_ui() -> void:
 	ui_root.tool_unequip_requested.connect(_on_tool_unequip)
 	ui_root.diy_craft_requested.connect(_on_diy_craft)
 	ui_root.diy_customize_requested.connect(_on_diy_customize)
+	ui_root.diy_custom_craft_requested.connect(_on_diy_custom_craft)
 	ui_root.museum_assess_requested.connect(_on_museum_assess)
 	ui_root.museum_donate_requested.connect(_on_museum_donate)
 	ui_root.stop_checkin_requested.connect(_on_stop_checkin)
@@ -6471,6 +6473,79 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 func _on_diy_customize(_pocket_slot: int, _variant_id: String) -> void:
 	if ui_root != null:
 		ui_root.show_toast("改色功能暂未开放")
+
+
+func _on_diy_custom_craft(payload: Dictionary) -> void:
+	var at_wb: bool = (ui_root != null and ui_root.has_modal_built("diy_modal") and bool(ui_root.diy_modal.at_workbench))
+	var st_mode: String = String(ui_root.diy_modal.station_mode) if (ui_root != null and ui_root.has_modal_built("diy_modal")) else "workbench"
+	if not at_wb or st_mode == "stove":
+		if ui_root != null:
+			ui_root.show_toast("需在木工工作台打造")
+		return
+	if ugc_registry == null or not bool(payload.get("ok", false)):
+		if ui_root != null:
+			ui_root.show_toast("定制造物参数无效")
+		return
+	if ugc_registry.catalog == null and ui_root != null and ui_root.has_modal_built("diy_modal") and ui_root.diy_modal.catalog != null:
+		ugc_registry.catalog = ui_root.diy_modal.catalog
+	var pre_iid := String(payload.get("item_id", ""))
+	var bp_hash := String(payload.get("bp_hash", ""))
+	var bp_dict: Dictionary = payload.get("bp", {}) as Dictionary
+	var cost_d: Dictionary = payload.get("cost", {}) as Dictionary
+	var disp_name := String(payload.get("name", "手作家具"))
+	if pre_iid.is_empty() or bp_hash.is_empty() or bp_dict.is_empty():
+		return
+	if not ugc_registry.defs.has(pre_iid):
+		var sf_res := ugc_registry.write_blueprint_side_file(bp_hash, bp_dict)
+		if not bool(sf_res.get("ok", false)):
+			if ui_root != null:
+				ui_root.show_toast("蓝图写入失败")
+			return
+	var res := session.commit_op("player", "craft_custom_ugc", func() -> Dictionary:
+		for mat_k in cost_d.keys():
+			if pockets.count_item(String(mat_k)) < int(cost_d[mat_k]):
+				return {"ok": false, "reason": "missing_materials"}
+		if not pockets.can_replace_items(cost_d, [{"id": "furn_wooden_chair", "qty": 1}]):
+			return {"ok": false, "reason": "pocket_full"}
+		var reg_r := ugc_registry.register_validated_creation(payload, "clover", clock.get_current_day_key(), true)
+		if not bool(reg_r.get("ok", false)):
+			return reg_r
+		var c_r := pockets.consume_items(cost_d)
+		if not bool(c_r.get("ok", false)):
+			return c_r
+		ugc_registry.publish_runtime_item(pre_iid)
+		var add_r := pockets.add_item(pre_iid, 1)
+		if not bool(add_r.get("ok", false)):
+			return add_r
+		if nook_miles != null:
+			nook_miles.record_stat("diy_crafted", 1)
+		if villagers != null and villagers.manager_only:
+			villagers.life.record(self, "ugc_create", "定制打造了「%s」" % disp_name, {"item_id": pre_iid})
+			villagers.life.effort(2)
+		return {"ok": true, "output": pre_iid, "name": disp_name}
+	)
+	if bool(res.get("ok", false)):
+		ugc_registry.publish_runtime_item(pre_iid)
+		ValleyPocketUiTheme.play_sfx("success", self)
+		play_actor_interaction(player_actor, "craft_work", Vector3.ZERO, pre_iid, "", "pickup")
+		if world_props != null and player_actor != null and (interior_stage == null or not interior_stage.is_active):
+			world_props.spawn_craft_puffs(player_actor.current_anchor_pos)
+		if player_actor != null:
+			player_actor.show_pixel_bubble("sparkle", "", 1.6)
+		if thumb_baker != null and thumb_baker.has_method("queue_bake_item"):
+			thumb_baker.call("queue_bake_item", pre_iid, "")
+		if ui_root != null:
+			ui_root.show_toast("打造完成：%s" % disp_name)
+			ui_root.refresh_all_views()
+	else:
+		var rsn := String(res.get("reason", ""))
+		if ui_root != null:
+			if rsn == "pocket_full":
+				ui_root.show_toast("口袋空间不足")
+			elif rsn == "island_ugc_cap_reached":
+				ui_root.show_toast("岛屿定制款式已达上限")
+			else:
+				ui_root.show_toast("所需材料不足")
 
 
 func _on_museum_assess() -> void:

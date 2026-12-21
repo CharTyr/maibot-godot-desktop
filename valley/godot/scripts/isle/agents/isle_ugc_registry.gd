@@ -86,7 +86,7 @@ func write_blueprint_side_file(bp_hash: String, bp_dict: Dictionary) -> Dictiona
 	return save_store.write_blob_atomic(slot_name, bp_hash, bp_dict)
 
 
-func register_validated_creation(val_res: Dictionary, creator_id: String, day_key: int) -> Dictionary:
+func register_validated_creation(val_res: Dictionary, creator_id: String, day_key: int, bypass_daily_quota: bool = false) -> Dictionary:
 	## Called INSIDE session.commit_op! Stages metadata only; runtime DB/Catalog publish happens via publish_runtime_item() AFTER commit succeeds (prevents rollback leaks!).
 	var iid := String(val_res.get("item_id", ""))
 	var bp_hash := String(val_res.get("bp_hash", ""))
@@ -97,7 +97,7 @@ func register_validated_creation(val_res: Dictionary, creator_id: String, day_ke
 	if db != null and db._static_item_ids.has(iid):
 		return {"ok": false, "reason": "static_item_id_collision"}
 	var used := _used_on_day(creator_id, day_key)
-	if used >= MAX_CREATIONS_PER_DAY:
+	if not bypass_daily_quota and used >= MAX_CREATIONS_PER_DAY:
 		return {"ok": false, "reason": "daily_ugc_quota_exceeded"}
 	var reused_def := false
 	if defs.has(iid):
@@ -114,10 +114,12 @@ func register_validated_creation(val_res: Dictionary, creator_id: String, day_ke
 			"id": iid,
 			"name": String(val_res.get("name", iid)),
 			"creator": creator_id,
+			"author_name": String(val_res.get("author_name", "")),
 			"created_day": day_key,
 			"place": String(val_res.get("place", "floor")),
 			"fp": (val_res.get("fp", [2, 2]) as Array).duplicate(true),
 			"tags": (val_res.get("tags", []) as Array).duplicate(true),
+			"surface_y": float(val_res.get("surface_y", 0.0)),
 			"color": String(val_res.get("color", "#C99862")),
 			"bp_hash": bp_hash,
 			"status": "ok",
@@ -185,7 +187,10 @@ func _sync_single_def_into_db_and_catalog(rec: Dictionary) -> bool:
 		"color": String(rec.get("color", "#C99862")),
 		"tags": tags_in.duplicate(true),
 		"ugc_creator": String(rec.get("creator", "")),
+		"ugc_author_name": String(rec.get("author_name", "")),
 	}
+	if float(rec.get("surface_y", 0.0)) > 0.15:
+		item_def["surface_y"] = float(rec.get("surface_y", 0.0))
 	if db != null:
 		if not db.register_runtime_item(iid, item_def):
 			return false

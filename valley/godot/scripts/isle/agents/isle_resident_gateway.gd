@@ -1175,8 +1175,11 @@ func _exec_create_ugc_item(cid: String, args: Dictionary) -> Dictionary:
 		var iid := String(reg_r["item_id"])
 		var delivered_to := "villager_inventory"
 		if is_hero_creator:
+			ugc.call("publish_runtime_item", iid)
 			if pock_u != null and int(pock_u.call("count_free_slots")) > 0:
-				pock_u.call("add_item", iid, 1)
+				var add_hr: Dictionary = pock_u.call("add_item", iid, 1) as Dictionary
+				if not bool(add_hr.get("ok", false)):
+					return add_hr
 				delivered_to = "pockets"
 			elif home_u != null:
 				(home_u.get("storage_items") as Array).append({"id": iid, "qty": 1})

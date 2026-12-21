@@ -717,11 +717,23 @@ func _draw() -> void:
 			elif bool(fi_b.get("is_live", false)):
 				fresh_s = " · 活体"
 			var lock_s := " · 已锁定" if (sd.get("meta") is Dictionary and bool((sd.get("meta") as Dictionary).get("locked", false))) else ""
+			var sign_s := ""
+			if db != null and focus_iid.begins_with("ugc_"):
+				var idef_u := db.get_item(focus_iid)
+				var auth_u := String(idef_u.get("ugc_author_name", "")).strip_edges()
+				if auth_u.is_empty():
+					var cr_u := String(idef_u.get("ugc_creator", "")).strip_edges()
+					if cr_u == "clover" or cr_u == "player":
+						auth_u = onboarding.player_name if onboarding != null else "麦麦"
+					elif not cr_u.is_empty():
+						auth_u = db.get_npc_name(cr_u)
+				if not auth_u.is_empty():
+					sign_s = " · %s 造" % auth_u
 			if _is_compact:
-				item_banner = ("%s ×%d%s%s" % [nm, q, fresh_s, lock_s]) if q > 1 else ("%s%s%s" % [nm, fresh_s, lock_s])
+				item_banner = ("%s ×%d%s%s%s" % [nm, q, sign_s, fresh_s, lock_s]) if q > 1 else ("%s%s%s%s" % [nm, sign_s, fresh_s, lock_s])
 			else:
 				var price_s := (" · %s G" % IsleWalletScript.format_number(sp)) if sp > 0 else ""
-				item_banner = ("%s ×%d%s%s%s" % [nm, q, fresh_s, price_s, lock_s]) if q > 1 else ("%s%s%s%s" % [nm, fresh_s, price_s, lock_s])
+				item_banner = ("%s ×%d%s%s%s%s" % [nm, q, sign_s, fresh_s, price_s, lock_s]) if q > 1 else ("%s%s%s%s%s" % [nm, sign_s, fresh_s, price_s, lock_s])
 
 	var bub_h := 24.0 if not is_large else 34.0
 	var right_lim := _sort_btn.position.x - (8.0 if not is_large else 46.0)

@@ -96,6 +96,7 @@ const LEAF_POST_ORDER: Array[String] = [
 	"res://scripts/isle/world/isle_tour_island_gen.gd",
 	"res://scripts/isle/facilities/isle_mystery_tour.gd",
 	"res://scripts/isle/activities/isle_customization.gd",
+	"res://scripts/isle/activities/isle_custom_woodcraft.gd",
 	"res://scripts/valley_private_chat_store.gd",
 	"res://scripts/isle/activities/isle_diy.gd",
 	"res://scripts/valley_resident_events.gd",

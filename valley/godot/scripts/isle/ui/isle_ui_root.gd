@@ -70,6 +70,7 @@ signal tool_ring_slot_chosen(ring_idx: int)
 signal tool_unequip_requested()
 signal diy_craft_requested(recipe_id: String, batch_qty: int)
 signal diy_customize_requested(pocket_slot: int, variant_id: String)
+signal diy_custom_craft_requested(payload: Dictionary)
 signal museum_assess_requested()
 signal museum_donate_requested(slot_indices: Array)
 signal stop_checkin_requested()
@@ -679,6 +680,7 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 		"diy_modal":
 			m.craft_requested.connect(func(rid: String, bq: int) -> void: diy_craft_requested.emit(rid, bq))
 			m.customize_requested.connect(func(s: int, v: String) -> void: diy_customize_requested.emit(s, v))
+			m.custom_craft_requested.connect(func(pl: Dictionary) -> void: diy_custom_craft_requested.emit(pl))
 			m.closed.connect(_sync_hud_modal_flags)
 		"critterpedia_modal":
 			m.closed.connect(_sync_hud_modal_flags)
@@ -920,6 +922,7 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 		"diy_modal":
 			if _ctx.has("diy"):
 				m.setup(_ctx.get("db"), _ctx.get("pockets"), _ctx.get("diy"), _ctx.get("thumb_baker"), _ctx.get("catalog"))
+			m.setup_custom_studio(_ctx.get("onboarding"), _ctx.get("ugc_registry"), _ctx.get("catalog"))
 		"critterpedia_modal":
 			if _ctx.has("critterpedia"):
 				m.setup(_ctx.get("db"), _ctx.get("critterpedia"), _ctx.get("clock"), _ctx.get("thumb_baker"))
@@ -1042,7 +1045,7 @@ func setup_m3(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, on
 	_ctx["home"] = home
 	_ctx["mailbox"] = mailbox
 	_ctx["thumb_baker"] = thumb_baker
-	_refresh_built_modal_setup(["cabin_shelf_tray", "cabin_ledger_modal", "nook_stop_modal", "home_modal", "mailbox_modal", "miles_modal"])
+	_refresh_built_modal_setup(["cabin_shelf_tray", "cabin_ledger_modal", "nook_stop_modal", "home_modal", "mailbox_modal", "miles_modal", "diy_modal"])
 
 
 func setup_m4(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, town_hall: Variant, construction: Variant, villagers: Variant, mystery_tour: Variant, autonomy: Variant, gateway: Variant, thumb_baker: Variant = null, catalog: ValleyCatalog = null) -> void:

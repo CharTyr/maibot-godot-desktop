@@ -71,6 +71,7 @@ signal tool_unequip_requested()
 signal diy_craft_requested(recipe_id: String, batch_qty: int)
 signal diy_customize_requested(pocket_slot: int, variant_id: String)
 signal diy_custom_craft_requested(payload: Dictionary)
+signal diy_open_design_requested()
 signal museum_assess_requested()
 signal museum_donate_requested(slot_indices: Array)
 signal stop_checkin_requested()
@@ -681,6 +682,7 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.craft_requested.connect(func(rid: String, bq: int) -> void: diy_craft_requested.emit(rid, bq))
 			m.customize_requested.connect(func(s: int, v: String) -> void: diy_customize_requested.emit(s, v))
 			m.custom_craft_requested.connect(func(pl: Dictionary) -> void: diy_custom_craft_requested.emit(pl))
+			m.open_design_requested.connect(func() -> void: diy_open_design_requested.emit())
 			m.closed.connect(_sync_hud_modal_flags)
 		"critterpedia_modal":
 			m.closed.connect(_sync_hud_modal_flags)
@@ -922,7 +924,7 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 		"diy_modal":
 			if _ctx.has("diy"):
 				m.setup(_ctx.get("db"), _ctx.get("pockets"), _ctx.get("diy"), _ctx.get("thumb_baker"), _ctx.get("catalog"))
-			m.setup_custom_studio(_ctx.get("onboarding"), _ctx.get("ugc_registry"), _ctx.get("catalog"))
+			m.setup_custom_studio(_ctx.get("onboarding"), _ctx.get("ugc_registry"), _ctx.get("catalog"), _ctx.get("designs"))
 		"critterpedia_modal":
 			if _ctx.has("critterpedia"):
 				m.setup(_ctx.get("db"), _ctx.get("critterpedia"), _ctx.get("clock"), _ctx.get("thumb_baker"))
@@ -1073,7 +1075,7 @@ func setup_m5(db: Variant, closet: Variant, tailor: Variant, designs: Variant, _
 	_ctx["wallet"] = wallet
 	if town_hall != null:
 		_ctx["town_hall"] = town_hall
-	_refresh_built_modal_setup(["tailor_modal", "design_modal", "passport_modal"])
+	_refresh_built_modal_setup(["tailor_modal", "design_modal", "passport_modal", "diy_modal"])
 
 
 func setup_m6(_db: Variant, island_eval: Variant, concert: Variant, home_eval: Variant, _pockets: Variant, diy: Variant = null) -> void:

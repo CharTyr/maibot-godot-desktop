@@ -1333,6 +1333,10 @@ func _mount_ui() -> void:
 	ui_root.diy_craft_requested.connect(_on_diy_craft)
 	ui_root.diy_customize_requested.connect(_on_diy_customize)
 	ui_root.diy_custom_craft_requested.connect(_on_diy_custom_craft)
+	ui_root.diy_open_design_requested.connect(func() -> void:
+		if ui_root != null:
+			ui_root.open_design_studio(_get_player_base_recipe())
+	)
 	ui_root.museum_assess_requested.connect(_on_museum_assess)
 	ui_root.museum_donate_requested.connect(_on_museum_donate)
 	ui_root.stop_checkin_requested.connect(_on_stop_checkin)

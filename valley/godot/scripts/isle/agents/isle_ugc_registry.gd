@@ -1,12 +1,13 @@
 extends RefCounted
 class_name IsleUgcRegistry
-## Persistent island-scoped registry of AI-agent procedural 3D items & furniture (module "ugc_registry").
+## Persistent island-scoped registry of AI-agent & player procedural 3D items & furniture (module "ugc_registry").
 ## Opus M4 Invariants:
 ##   - Registered FIRST in IsleSession before tile_map/pockets/home so UGC defs exist before items import (G4!)
-##   - Hard caps: 256 defs per island, 3 creations per creator per day
+##   - Hard caps: 256 defs per island, 3 creations per creator per day (player DIY bypasses daily quota)
 ##   - Blueprint bodies live in content-addressed side files `user://isles/<slot>/ugc/<bp_hash>.json` (volatile keeps in RAM)
 ##   - Never calls catalog.register_ugc_blueprint(..., persist_to_user=true) (prevents cross-slot bleed G6!)
 ##   - Missing/corrupt side files quarantine cleanly into a neutral crate stand-in via synthesize_guest_proxy_blueprint (ZERO item loss!)
+##   - Optional `sketches` array persists up to 24 compact RLE voxel blueprints for the player's 3D Woodcraft Sketchbook.
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
@@ -15,6 +16,7 @@ static func _home_pkg(): return load("res://scripts/valley_home_package.gd")
 
 const MAX_DEFS_PER_ISLAND: int = 256
 const MAX_CREATIONS_PER_DAY: int = 3
+const MAX_SKETCHES_PER_ISLAND: int = 24
 
 var db: IsleContentDBScript = null
 var catalog: ValleyCatalog = null
@@ -24,6 +26,7 @@ var is_volatile: bool = true
 
 var defs: Dictionary = {} # item_id -> {id, name, creator, created_day, place, fp, tags, color, bp_hash, status}
 var daily_counts: Dictionary = {} # creator_id -> {by_day: {str(day_key): count}, day_key: int, count: int}
+var sketches: Array[Dictionary] = [] # [{id, name, dim, mount_mode, rle, flower_id, updated_day}]
 var _mem_blobs: Dictionary = {} # bp_hash -> Dictionary (used in volatile mode & RAM cache)
 var _registered_in_catalog: Dictionary = {} # item_id -> true
 var _read_only_guard: bool = false
@@ -45,8 +48,62 @@ func reset_fresh(_seed: int = 0) -> void:
 	_revoke_stale_runtime_items({})
 	defs.clear()
 	daily_counts.clear()
+	sketches.clear()
 	_mem_blobs.clear()
 	_registered_in_catalog.clear()
+
+
+func list_woodcraft_sketches() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for sk in sketches:
+		out.append(sk.duplicate(true))
+	return out
+
+
+func save_woodcraft_sketch(entry: Dictionary) -> Dictionary:
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	var rle_s := String(entry.get("rle", "")).strip_edges()
+	if rle_s.is_empty() or rle_s.length() > 3600:
+		return {"ok": false, "reason": "invalid_sketch_rle"}
+	var dim_v := 12 if int(entry.get("dim", 8)) == 12 else 8
+	var mount_s := "wall" if String(entry.get("mount_mode", "ground")) == "wall" else "ground"
+	var nm_s := String(entry.get("name", "木工图纸")).strip_edges().substr(0, 16)
+	if nm_s.is_empty():
+		nm_s = "木工图纸"
+	var flw_s := String(entry.get("flower_id", "")).strip_edges().substr(0, 40)
+	var day_v := maxi(0, int(entry.get("updated_day", 0)))
+	var sid := String(entry.get("id", "")).strip_edges().substr(0, 32)
+	if sid.is_empty():
+		var h := IsleSaveScript.canonical_checksum({"n": nm_s, "r": rle_s, "t": Time.get_ticks_usec(), "c": sketches.size()})
+		sid = "sk_%s" % h.substr(0, 10)
+	var clean_rec := {
+		"id": sid,
+		"name": nm_s,
+		"dim": dim_v,
+		"mount_mode": mount_s,
+		"rle": rle_s,
+		"flower_id": flw_s,
+		"updated_day": day_v,
+	}
+	for i in range(sketches.size()):
+		if String(sketches[i].get("id", "")) == sid:
+			sketches[i] = clean_rec
+			return {"ok": true, "id": sid, "updated": true}
+	if sketches.size() >= MAX_SKETCHES_PER_ISLAND:
+		return {"ok": false, "reason": "sketchbook_full"}
+	sketches.insert(0, clean_rec)
+	return {"ok": true, "id": sid, "updated": false}
+
+
+func delete_woodcraft_sketch(sketch_id: String) -> bool:
+	if _read_only_guard or sketch_id.is_empty():
+		return false
+	for i in range(sketches.size()):
+		if String(sketches[i].get("id", "")) == sketch_id:
+			sketches.remove_at(i)
+			return true
+	return false
 
 
 func _used_on_day(creator_id: String, day_key: int) -> int:
@@ -243,16 +300,20 @@ func sync_all_to_runtime(allow_sweep: bool = false) -> void:
 
 
 func to_dict() -> Dictionary:
-	return {
+	var out := {
 		"_v": 1,
 		"defs": defs.duplicate(true),
 		"daily": daily_counts.duplicate(true),
 	}
+	if not sketches.is_empty():
+		out["sketches"] = sketches.duplicate(true)
+	return out
 
 
 func from_dict(d: Dictionary) -> void:
 	defs.clear()
 	daily_counts.clear()
+	sketches.clear()
 	var d_in: Variant = d.get("defs", {})
 	if d_in is Dictionary:
 		for k in (d_in as Dictionary).keys():
@@ -277,6 +338,28 @@ func from_dict(d: Dictionary) -> void:
 					by_d[str(dk_l)] = cnt_l
 				var min_d_l := int(vd.get("min_day", -1))
 				daily_counts[String(k)] = {"day_key": dk_l, "count": cnt_l, "min_day": min_d_l, "by_day": by_d}
+	var sk_in: Variant = d.get("sketches", [])
+	if sk_in is Array:
+		for sv in (sk_in as Array):
+			if sketches.size() >= MAX_SKETCHES_PER_ISLAND:
+				break
+			if sv is Dictionary:
+				var sd := sv as Dictionary
+				var rle_s := String(sd.get("rle", "")).strip_edges()
+				if rle_s.is_empty() or rle_s.length() > 3600:
+					continue
+				var sid := String(sd.get("id", "")).strip_edges().substr(0, 32)
+				if sid.is_empty():
+					sid = "sk_%d" % sketches.size()
+				sketches.append({
+					"id": sid,
+					"name": String(sd.get("name", "木工图纸")).strip_edges().substr(0, 16),
+					"dim": 12 if int(sd.get("dim", 8)) == 12 else 8,
+					"mount_mode": "wall" if String(sd.get("mount_mode", "ground")) == "wall" else "ground",
+					"rle": rle_s,
+					"flower_id": String(sd.get("flower_id", "")).strip_edges().substr(0, 40),
+					"updated_day": maxi(0, int(sd.get("updated_day", 0))),
+				})
 	_revoke_stale_runtime_items(defs)
 	if validate_state().is_empty():
 		for k in defs.keys():

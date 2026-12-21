@@ -6480,8 +6480,14 @@ func _on_diy_customize(_pocket_slot: int, _variant_id: String) -> void:
 
 
 func _on_diy_custom_craft(payload: Dictionary) -> void:
-	var at_wb: bool = (ui_root != null and ui_root.has_modal_built("diy_modal") and bool(ui_root.diy_modal.at_workbench))
-	var st_mode: String = String(ui_root.diy_modal.station_mode) if (ui_root != null and ui_root.has_modal_built("diy_modal")) else "workbench"
+	var at_wb := false
+	var st_mode := "workbench"
+	if ui_root != null and ui_root.has_modal_built("woodcraft_studio_modal") and bool(ui_root.woodcraft_studio_modal.is_open):
+		at_wb = bool(ui_root.woodcraft_studio_modal.at_workbench)
+		st_mode = String(ui_root.woodcraft_studio_modal.station_mode)
+	elif ui_root != null and ui_root.has_modal_built("diy_modal"):
+		at_wb = bool(ui_root.diy_modal.at_workbench)
+		st_mode = String(ui_root.diy_modal.station_mode)
 	if not at_wb or st_mode == "stove":
 		if ui_root != null:
 			ui_root.show_toast("需在木工工作台打造")
@@ -6490,8 +6496,11 @@ func _on_diy_custom_craft(payload: Dictionary) -> void:
 		if ui_root != null:
 			ui_root.show_toast("定制造物参数无效")
 		return
-	if ugc_registry.catalog == null and ui_root != null and ui_root.has_modal_built("diy_modal") and ui_root.diy_modal.catalog != null:
-		ugc_registry.catalog = ui_root.diy_modal.catalog
+	if ugc_registry.catalog == null and ui_root != null:
+		if ui_root.has_modal_built("woodcraft_studio_modal") and ui_root.woodcraft_studio_modal.catalog != null:
+			ugc_registry.catalog = ui_root.woodcraft_studio_modal.catalog
+		elif ui_root.has_modal_built("diy_modal") and ui_root.diy_modal.catalog != null:
+			ugc_registry.catalog = ui_root.diy_modal.catalog
 	var pre_iid := String(payload.get("item_id", ""))
 	var bp_hash := String(payload.get("bp_hash", ""))
 	var bp_dict: Dictionary = payload.get("bp", {}) as Dictionary

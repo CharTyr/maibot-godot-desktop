@@ -24,6 +24,7 @@ const MODAL_DEFS: Dictionary = {
 	"onboarding_ui": ["res://scripts/isle/ui/isle_onboarding_ui.gd", "IsleOnboardingUi"],
 	"tool_ring_ui": ["res://scripts/isle/ui/isle_tool_ring_ui.gd", "IsleToolRingUi"],
 	"diy_modal": ["res://scripts/isle/ui/isle_diy_modal.gd", "IsleDiyModal"],
+	"woodcraft_studio_modal": ["res://scripts/isle/ui/isle_woodcraft_studio_modal.gd", "IsleWoodcraftStudioModal"],
 	"critterpedia_modal": ["res://scripts/isle/ui/isle_critterpedia_modal.gd", "IsleCritterpediaModal"],
 	"museum_modal": ["res://scripts/isle/ui/isle_museum_modal.gd", "IsleMuseumModal"],
 	"nook_stop_modal": ["res://scripts/isle/ui/isle_nook_stop_modal.gd", "IsleNookStopModal"],
@@ -196,6 +197,8 @@ var tool_ring_ui:
 	get: return _ensure_modal("tool_ring_ui")
 var diy_modal:
 	get: return _ensure_modal("diy_modal")
+var woodcraft_studio_modal:
+	get: return _ensure_modal("woodcraft_studio_modal")
 var critterpedia_modal:
 	get: return _ensure_modal("critterpedia_modal")
 var museum_modal:
@@ -684,6 +687,11 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.custom_craft_requested.connect(func(pl: Dictionary) -> void: diy_custom_craft_requested.emit(pl))
 			m.open_design_requested.connect(func() -> void: diy_open_design_requested.emit())
 			m.closed.connect(_sync_hud_modal_flags)
+			m.open_woodcraft_studio_requested.connect(func(aw: bool, sm: String) -> void: open_woodcraft_studio(aw, sm))
+		"woodcraft_studio_modal":
+			m.custom_craft_requested.connect(func(pl: Dictionary) -> void: diy_custom_craft_requested.emit(pl))
+			m.back_to_recipes_requested.connect(func() -> void: open_diy(bool(m.at_workbench), "all", String(m.station_mode)))
+			m.closed.connect(_sync_hud_modal_flags)
 		"critterpedia_modal":
 			m.closed.connect(_sync_hud_modal_flags)
 		"museum_modal":
@@ -925,6 +933,9 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 			if _ctx.has("diy"):
 				m.setup(_ctx.get("db"), _ctx.get("pockets"), _ctx.get("diy"), _ctx.get("thumb_baker"), _ctx.get("catalog"))
 			m.setup_custom_studio(_ctx.get("onboarding"), _ctx.get("ugc_registry"), _ctx.get("catalog"), _ctx.get("designs"))
+		"woodcraft_studio_modal":
+			if _ctx.has("db"):
+				m.setup(_ctx.get("db"), _ctx.get("pockets"), _ctx.get("onboarding"), _ctx.get("ugc_registry"), _ctx.get("catalog"), _ctx.get("thumb_baker"), _ctx.get("clock"))
 		"critterpedia_modal":
 			if _ctx.has("critterpedia"):
 				m.setup(_ctx.get("db"), _ctx.get("critterpedia"), _ctx.get("clock"), _ctx.get("thumb_baker"))
@@ -1034,7 +1045,7 @@ func setup_m2(db: Variant, pockets: Variant, clock: Variant, tool_ring: Variant,
 	_ctx["thumb_baker"] = thumb_baker
 	if catalog != null:
 		_ctx["catalog"] = catalog
-	_refresh_built_modal_setup(["tool_ring_ui", "diy_modal", "critterpedia_modal", "museum_modal", "miles_modal"])
+	_refresh_built_modal_setup(["tool_ring_ui", "diy_modal", "woodcraft_studio_modal", "critterpedia_modal", "museum_modal", "miles_modal"])
 
 
 func setup_m3(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, onboarding: Variant, _shop: Variant, nook_stop: Variant, home: Variant, _turnips: Variant, mailbox: Variant, thumb_baker: Variant = null) -> void:
@@ -1047,7 +1058,7 @@ func setup_m3(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, on
 	_ctx["home"] = home
 	_ctx["mailbox"] = mailbox
 	_ctx["thumb_baker"] = thumb_baker
-	_refresh_built_modal_setup(["cabin_shelf_tray", "cabin_ledger_modal", "nook_stop_modal", "home_modal", "mailbox_modal", "miles_modal", "diy_modal"])
+	_refresh_built_modal_setup(["cabin_shelf_tray", "cabin_ledger_modal", "nook_stop_modal", "home_modal", "mailbox_modal", "miles_modal", "diy_modal", "woodcraft_studio_modal"])
 
 
 func setup_m4(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, town_hall: Variant, construction: Variant, villagers: Variant, mystery_tour: Variant, autonomy: Variant, gateway: Variant, thumb_baker: Variant = null, catalog: ValleyCatalog = null) -> void:
@@ -1075,7 +1086,7 @@ func setup_m5(db: Variant, closet: Variant, tailor: Variant, designs: Variant, _
 	_ctx["wallet"] = wallet
 	if town_hall != null:
 		_ctx["town_hall"] = town_hall
-	_refresh_built_modal_setup(["tailor_modal", "design_modal", "passport_modal", "diy_modal"])
+	_refresh_built_modal_setup(["tailor_modal", "design_modal", "passport_modal", "diy_modal", "woodcraft_studio_modal"])
 
 
 func setup_m6(_db: Variant, island_eval: Variant, concert: Variant, home_eval: Variant, _pockets: Variant, diy: Variant = null) -> void:
@@ -1476,9 +1487,20 @@ func toggle_tool_ring() -> void:
 
 
 func open_diy(at_workbench: bool = true, initial_tab: String = "", station_mode: String = "") -> void:
+	var eff_st := station_mode if not station_mode.is_empty() else ("workbench" if at_workbench else "book")
+	if initial_tab.strip_edges() in ["custom", "customize", "woodcraft"] and eff_st != "stove":
+		open_woodcraft_studio(at_workbench, eff_st)
+		return
 	close_all_modals(true)
 	diy_modal.open_modal(at_workbench, initial_tab, station_mode)
 	IsleMotionScript.animate_modal_open(diy_modal)
+	_sync_hud_modal_flags()
+
+
+func open_woodcraft_studio(at_workbench: bool = true, station_mode: String = "workbench") -> void:
+	close_all_modals(true)
+	_apply_modal_setup("woodcraft_studio_modal", woodcraft_studio_modal)
+	woodcraft_studio_modal.open_modal(at_workbench, station_mode)
 	_sync_hud_modal_flags()
 
 
@@ -1565,7 +1587,7 @@ func refresh_all_views() -> void:
 			if m.is_open:
 				m.rebuild_texture()
 				m.queue_redraw()
-		elif k in ["diy_modal", "renovation_modal", "decor_ui", "outdoor_decor_ui"]:
+		elif k in ["diy_modal", "woodcraft_studio_modal", "renovation_modal", "decor_ui", "outdoor_decor_ui"]:
 			if m.is_open:
 				m.refresh()
 		elif k == "photo_album_modal":

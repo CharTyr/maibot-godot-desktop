@@ -1,0 +1,161 @@
+{
+	"anchors": {
+		"hand_front_m": [
+			0.52,
+			0.78,
+			0.28
+		],
+		"hand_side_m": [
+			0.46,
+			0.78,
+			0.22
+		],
+		"hand_sit_m": [
+			0.48,
+			0.24,
+			0.56
+		],
+		"head_top_row": 0,
+		"sit_hip_from_bottom_px": 7.0
+	},
+	"anim": {
+		"blinkOffset": 2.65,
+		"blinkPeriod": 4.2,
+		"idlePhase": 2.75,
+		"tapPhase": 3.1
+	},
+	"appearance": {
+		"bangs": 17,
+		"brows": 1,
+		"dye": 0,
+		"ear_color": 0,
+		"ears": 0,
+		"eye_gap": 0,
+		"eye_level": 0,
+		"eye_shape": 6,
+		"eyes": "687ca6",
+		"face": 0,
+		"hair": 16,
+		"hair_color": "32364a",
+		"left_eye": 0,
+		"locks": 0,
+		"mouth": 0,
+		"pixels": {},
+		"right_eye": 0,
+		"skin": 0,
+		"swaps": {},
+		"tips": "526e9c",
+		"version": 2
+	},
+	"devPreset": true,
+	"gameplayHidden": true,
+	"hand_side": -1,
+	"hasTail": true,
+	"id": "glm",
+	"name": "GLM智谱娘",
+	"persona": {
+		"drink": "book",
+		"fav_roles": [
+			"study_craft",
+			"rest_seat",
+			"lighting_tender"
+		],
+		"habits": {
+			"fish": 0.5,
+			"forage": 0.55,
+			"gaze": 0.95,
+			"gift": 0.8,
+			"water": 0.6
+		}
+	},
+	"rig": {
+		"back": [
+			18,
+			25,
+			42
+		],
+		"diag": [
+			20,
+			24,
+			41
+		],
+		"diag_left": [
+			19,
+			23,
+			41
+		],
+		"front": [
+			18,
+			25,
+			41
+		],
+		"side": [
+			21,
+			24,
+			41
+		],
+		"side_left": [
+			19,
+			22,
+			41
+		]
+	},
+	"schema": "mai_valley_character_v2",
+	"shortLabel": "智谱娘",
+	"textures": {
+		"back": "glm_back.png",
+		"diag": "glm_diag.png",
+		"diag_blink": "glm_diag_blink.png",
+		"diag_left": "glm_diag_left.png",
+		"diag_left_blink": "glm_diag_left_blink.png",
+		"front": "glm_front.png",
+		"front_blink": "glm_front_blink.png",
+		"side": "glm_side.png",
+		"side_blink": "glm_side_blink.png",
+		"side_left": "glm_side_left.png",
+		"side_left_blink": "glm_side_left_blink.png",
+		"sit": "glm_sit.png",
+		"sit_blink": "glm_sit_blink.png"
+	},
+	"umbrella_ramp": "fabric_navy",
+	"vfx": {
+		"bubbleColors": [
+			"rgba(62, 88, 148, 1.0)",
+			"rgba(136, 196, 255, 1.0)"
+		],
+		"bubbleIcon": "star",
+		"emoteBurst": [
+			"#74b7ff",
+			"#eef4ff",
+			"#495d8c"
+		],
+		"greetBurst": [
+			"#80c0ff",
+			"#eef4ff",
+			"#5c79ab"
+		],
+		"ribbonCore": "rgba(245, 250, 255, 1.0)",
+		"ribbonPrimary": "rgba(96, 162, 240, 1.0)",
+		"ribbonSecondary": "rgba(72, 92, 138, 1.0)",
+		"slashBurst": [
+			"#6bb2ff",
+			"#b8dcff",
+			"#f5f8ff",
+			"#485c8a",
+			"#2d3552"
+		],
+		"wandTip": "rgba(124, 190, 255, 1.0)"
+	},
+	"wardrobe": {
+		"equipped": {
+			"hat": "hat_maid_mask",
+			"outfit": "dress_maid"
+		},
+		"styles": {
+			"shoes_boots": {
+				"boots": "303246"
+			}
+		},
+		"version": 1
+	}
+}

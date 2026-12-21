@@ -186,7 +186,7 @@ static func can_terraform_cell(
 	# Guard 1: Mystery Island write_fence & map border
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "write_fenced"}
-	if cx < BORDER_MARGIN or cx >= IsleTileMapScript.WIDTH - BORDER_MARGIN or cz < BORDER_MARGIN or cz >= IsleTileMapScript.HEIGHT - BORDER_MARGIN:
+	if tile_map.is_boundary_ridge(cx, cz) or cx < BORDER_MARGIN or cx >= IsleTileMapScript.WIDTH - BORDER_MARGIN or cz < BORDER_MARGIN or cz >= IsleTileMapScript.HEIGHT - BORDER_MARGIN:
 		return {"ok": false, "reason": "map_border_locked"}
 
 	var g := tile_map.get_ground(cx, cz)

@@ -108,6 +108,63 @@ func _rm_rf(dir_path: String) -> void:
 	DirAccess.remove_absolute(dir_path)
 
 
+func _check_step_bank(surface: String) -> void:
+	var bank: AudioStreamWAV = ValleyToyboxSfxScript.FOOTSTEP_BANKS[surface]
+	var valid := bank.format == AudioStreamWAV.FORMAT_16_BITS and not bank.stereo \
+		and bank.mix_rate == ValleyToyboxSfxScript.SAMPLE_RATE and bank.data.size() % 32 == 0
+	var takes := {}
+	var min_tail := 1.0
+	for i in 16:
+		var gait := "walk" if i < 8 else ("run" if i < 12 else "sneak")
+		ValleyToyboxSfxScript.play_footstep_at(
+			surface, Vector3.INF, null, i % 2 == 1, 0.48 if i < 8 else 1.0, i >= 12, false, false, false, true)
+		var event := ValleyToyboxSfxScript.get_last_footstep_event()
+		var wav: AudioStreamWAV = ValleyToyboxSfxScript._wav_cache[event.cache_key]
+		var pcm := wav.data
+		var take: int = event.take
+		valid = valid and event.gait == gait and take % 2 == i % 2
+		match gait:
+			"walk": valid = valid and take >= 0 and take < 8
+			"run": valid = valid and take >= 8 and take < 12
+			"sneak": valid = valid and take >= 12 and take < 16
+		takes[hash(pcm)] = true
+		var total := 0.0
+		var tail := 0.0
+		var peak := 0
+		var contact_end := roundi(wav.mix_rate * 0.040)
+		for frame in range(pcm.size() >> 1):
+			var sample := pcm.decode_s16(frame * 2)
+			peak = maxi(peak, absi(sample))
+			total += sample * sample
+			if frame >= contact_end:
+				tail += sample * sample
+		var rms := sqrt(total / maxf(1.0, pcm.size() * 0.5)) / 32768.0
+		valid = valid and rms > 0.03 and rms < 0.10 and peak < 26000
+		valid = valid and absi(pcm.decode_s16(0)) <= 1 and absi(pcm.decode_s16(pcm.size() - 2)) <= 1
+		if i < 8:
+			min_tail = minf(min_tail, tail / maxf(total, 1.0))
+	_assert(valid and takes.size() == 16,
+		"%s: 8 walk, 4 run, 4 sneak, distinct PCM, clean edges and headroom" % surface)
+	if surface in ["wood", "dock_wood"]:
+		_assert(min_tail >= 0.08, "%s: minimum walking energy after 40 ms = %.1f%%" % [surface, min_tail * 100.0])
+
+
+func _check_step_layers() -> void:
+	var valid := true
+	for layer in [ValleyToyboxSfxScript.WATER_FILM, ValleyToyboxSfxScript.FOLIAGE]:
+		valid = valid and layer.format == AudioStreamWAV.FORMAT_16_BITS and not layer.stereo \
+			and layer.mix_rate == ValleyToyboxSfxScript.SAMPLE_RATE and layer.data.size() % 16 == 0
+	var mixes := {}
+	for flags in 4:
+		for i in 8:
+			ValleyToyboxSfxScript.play_footstep_at(
+				"grass", Vector3.INF, null, i % 2 == 1, 0.45, false, flags & 1 != 0, flags & 2 != 0, false, true)
+			var event := ValleyToyboxSfxScript.get_last_footstep_event()
+			var wav: AudioStreamWAV = ValleyToyboxSfxScript._wav_cache[event.cache_key]
+			mixes[hash(wav.data)] = true
+	_assert(valid and mixes.size() == 32, "Grass has distinct dry, wet, foliage and combined recordings")
+
+
 func _decode_stream_metrics(stream: AudioStream, max_blocks: int = 80) -> Dictionary:
 	if stream == null:
 		return {"ok": false}
@@ -456,23 +513,28 @@ func _run() -> void:
 
 	var surf_metrics: Dictionary = {}
 	var all_surfs_ok := true
-	for s_name in ValleyToyboxSfxScript.VALID_FOOTSTEP_SURFACES:
-		var wav_s: AudioStreamWAV = ValleyToyboxSfxScript._build_footstep_wav(s_name, 0, false, false, false)
+	for s_name in ValleyToyboxSfxScript.FOOTSTEP_BANKS:
+		var wav_s: AudioStreamWAV = ValleyToyboxSfxScript._build_footstep_wav(s_name, 0, false, false)
 		var m_s := _decode_stream_metrics(wav_s, 4)
 		surf_metrics[s_name] = m_s
 		if not bool(m_s["ok"]) or float(m_s["peak"]) < 0.32 or float(m_s["rms"]) < 0.030 or float(m_s["brightness"]) > 0.25:
 			all_surfs_ok = false
 			printerr("Footstep surface envelope out of range: ", s_name, " -> ", m_s)
-	_assert(all_surfs_ok and surf_metrics.size() == 13, "8.2 All 13 surface materials synthesize audible, velvet ear-safe waveforms (bright <= 0.25)")
+	_assert(all_surfs_ok and surf_metrics.size() == 13, "8.2 All 13 footstep surfaces meet amplitude and brightness limits (bright <= 0.25)")
+	# The wooden board resonance has more low-frequency energy than the rug brush.
 	_assert(
-		float(surf_metrics["rug"]["brightness"]) < float(surf_metrics["wood"]["brightness"])
-		and float(surf_metrics["wood"]["brightness"]) < float(surf_metrics["brick"]["brightness"]),
-		"8.3 Material timbres separate cleanly (rug bright=%.3f < wood=%.3f < brick=%.3f)" % [
-			float(surf_metrics["rug"]["brightness"]),
+		float(surf_metrics["wood"]["brightness"]) < float(surf_metrics["rug"]["brightness"])
+		and float(surf_metrics["rug"]["brightness"]) < float(surf_metrics["brick"]["brightness"]),
+		"8.3 Material timbres separate cleanly (wood bright=%.3f < rug=%.3f < brick=%.3f)" % [
 			float(surf_metrics["wood"]["brightness"]),
+			float(surf_metrics["rug"]["brightness"]),
 			float(surf_metrics["brick"]["brightness"]),
 		]
 	)
+
+	for surface in ValleyToyboxSfxScript.FOOTSTEP_BANKS:
+		_check_step_bank(surface)
+	_check_step_layers()
 
 	# Restore Ocean Island topology (Section 4 switched tile_map to Lake District) & summer clear day
 	if kernel.interior_stage.is_active:
@@ -582,6 +644,24 @@ func _run() -> void:
 	# Ocean swimming -> 'swim' (never dry grass!)
 	var sea_ctx := pa.resolve_footstep_context_at(Vector3(-108.0, -0.22, -92.0))
 	_assert(String(sea_ctx.get("surface", "")) == "swim", "8.19 Open ocean water surface resolves to 'swim' strokes")
+
+	# Animation speed reaches 1.0 at both cruising speeds. Sound follows the actual stroke.
+	kernel.swim_state.begin_enter(Vector2i(2, 2))
+	kernel.swim_state.tick(1.0)
+	var stroke_gaits := []
+	var saved_pos := pa.current_anchor_pos
+	pa.current_anchor_pos = kernel.camera_rig.locked_target_pos
+	for stroke in 3:
+		kernel.swim_motor.is_fast_stroke = stroke == 1
+		if stroke == 2:
+			kernel.swim_state.begin_dive()
+		ValleyToyboxSfxScript._last_play_ms.clear()
+		pa._emit_surface_footstep(pa.resolve_footstep_context_at(grass_w), false, 1.0, false, false)
+		var ev := ValleyToyboxSfxScript.get_last_footstep_event()
+		stroke_gaits.append(ev.gait if ev.surface == "swim" else ev.surface)
+	pa.current_anchor_pos = saved_pos
+	kernel.swim_state.force_land()
+	_assert(stroke_gaits == ["walk", "run", "sneak"], "Swim, fast stroke and dive select different recordings")
 
 	# Cutaway Interiors: Camp Tent ('mat') -> Timber Floor ('wood') -> Woven Rug ('rug') -> Bakery Floor Zone ('tile')
 	var saved_stage := kernel.home.stage

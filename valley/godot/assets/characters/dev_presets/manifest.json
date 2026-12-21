@@ -1,0 +1,646 @@
+{
+  "version": 2,
+  "schema": "mai_valley_character_manifest_v2",
+  "strictHeightPx": 46,
+  "pixelsPerMeter": 16.0,
+  "gameplayHidden": true,
+  "description": "Development-only Nano Banana preset character packs (excluded from official shipped gameplay roster).",
+  "characters": [
+    {
+      "schema": "mai_valley_character_v2",
+      "version": 2,
+      "id": "jiqimao",
+      "name": "极其猫",
+      "shortLabel": "极其猫",
+      "tier": 1,
+      "gameplayHidden": true,
+      "hasTail": true,
+      "hand_side": 1,
+      "umbrella_ramp": "roof_lavender",
+      "anim": {
+        "idlePhase": 0.45,
+        "tapPhase": 0.9,
+        "blinkOffset": 0.75,
+        "blinkPeriod": 3.7
+      },
+      "rig": {
+        "front": [
+          12,
+          18,
+          41
+        ],
+        "back": [
+          11,
+          16,
+          41
+        ],
+        "side": [
+          17,
+          18,
+          41
+        ],
+        "side_left": [
+          9,
+          9,
+          41
+        ],
+        "diag": [
+          16,
+          22,
+          41
+        ],
+        "diag_left": [
+          10,
+          16,
+          41
+        ]
+      },
+      "anchors": {
+        "hand_front_m": [
+          0.52,
+          0.78,
+          0.28
+        ],
+        "hand_side_m": [
+          0.36,
+          0.78,
+          0.22
+        ],
+        "hand_sit_m": [
+          0.48,
+          0.24,
+          0.56
+        ],
+        "head_top_row": 0,
+        "sit_hip_from_bottom_px": 7.0
+      },
+      "persona": {
+        "fav_roles": [
+          "musical_stage",
+          "window_nature",
+          "rest_seat"
+        ],
+        "drink": "tea_cup",
+        "habits": {
+          "fish": 0.85,
+          "water": 0.55,
+          "forage": 0.75,
+          "gift": 0.9,
+          "gaze": 0.9
+        }
+      },
+      "vfx": {
+        "emoteBurst": [
+          "#8c74f2",
+          "#e482f5",
+          "#ffe275"
+        ],
+        "slashBurst": [
+          "#5f6ee8",
+          "#8c74f2",
+          "#d782f5",
+          "#ffe275",
+          "#fff6d6"
+        ],
+        "greetBurst": [
+          "#8c74f2",
+          "#ff94d8",
+          "#ffe275"
+        ],
+        "wandTip": "rgba(255, 226, 117, 1.0)",
+        "ribbonCore": "rgba(255, 248, 224, 1.0)",
+        "ribbonPrimary": "rgba(140, 116, 242, 1.0)",
+        "ribbonSecondary": "rgba(215, 130, 245, 1.0)",
+        "bubbleIcon": "star",
+        "bubbleColors": [
+          "rgba(95, 110, 232, 1.0)",
+          "rgba(215, 130, 245, 1.0)"
+        ]
+      },
+      "assets": {
+        "front": "jiqimao_front.png",
+        "frontBlink": "jiqimao_front_blink.png",
+        "back": "jiqimao_back.png",
+        "sit": "jiqimao_sit.png",
+        "sitBlink": "jiqimao_sit_blink.png",
+        "side": "jiqimao_side.png",
+        "sideBlink": "jiqimao_side_blink.png",
+        "sideLeft": "jiqimao_side_left.png",
+        "sideLeftBlink": "jiqimao_side_left_blink.png",
+        "diag": "jiqimao_diag.png",
+        "diagBlink": "jiqimao_diag_blink.png",
+        "diagLeft": "jiqimao_diag_left.png",
+        "diagLeftBlink": "jiqimao_diag_left_blink.png"
+      }
+    },
+    {
+      "schema": "mai_valley_character_v2",
+      "version": 2,
+      "id": "claude",
+      "name": "Claude",
+      "shortLabel": "Claude",
+      "tier": 1,
+      "gameplayHidden": true,
+      "hasTail": false,
+      "hand_side": -1,
+      "umbrella_ramp": "fabric_coral",
+      "anim": {
+        "idlePhase": 1.15,
+        "tapPhase": 1.6,
+        "blinkOffset": 1.55,
+        "blinkPeriod": 4.15
+      },
+      "rig": {
+        "front": [
+          15,
+          22,
+          41
+        ],
+        "back": [
+          12,
+          19,
+          41
+        ],
+        "side": [
+          17,
+          19,
+          41
+        ],
+        "side_left": [
+          9,
+          11,
+          41
+        ],
+        "diag": [
+          15,
+          23,
+          41
+        ],
+        "diag_left": [
+          11,
+          19,
+          41
+        ]
+      },
+      "anchors": {
+        "hand_front_m": [
+          0.52,
+          0.78,
+          0.28
+        ],
+        "hand_side_m": [
+          0.36,
+          0.78,
+          0.22
+        ],
+        "hand_sit_m": [
+          0.48,
+          0.24,
+          0.56
+        ],
+        "head_top_row": 0,
+        "sit_hip_from_bottom_px": 7.0
+      },
+      "persona": {
+        "fav_roles": [
+          "study_craft",
+          "culinary_tea",
+          "window_nature"
+        ],
+        "drink": "book",
+        "habits": {
+          "fish": 0.4,
+          "water": 0.8,
+          "forage": 0.65,
+          "gift": 0.85,
+          "gaze": 0.95
+        }
+      },
+      "vfx": {
+        "emoteBurst": [
+          "#e8783e",
+          "#f7efe4",
+          "#b85228"
+        ],
+        "slashBurst": [
+          "#e8783e",
+          "#ffb878",
+          "#f7efe4",
+          "#c45a2c",
+          "#8f3d22"
+        ],
+        "greetBurst": [
+          "#f4975c",
+          "#f7efe4",
+          "#d96b38"
+        ],
+        "wandTip": "rgba(232, 120, 62, 1.0)",
+        "ribbonCore": "rgba(255, 249, 238, 1.0)",
+        "ribbonPrimary": "rgba(217, 107, 56, 1.0)",
+        "ribbonSecondary": "rgba(158, 71, 42, 1.0)",
+        "bubbleIcon": "ribbon",
+        "bubbleColors": [
+          "rgba(217, 107, 56, 1.0)",
+          "rgba(142, 61, 36, 1.0)",
+          "rgba(247, 235, 216, 1.0)"
+        ]
+      },
+      "assets": {
+        "front": "claude_front.png",
+        "frontBlink": "claude_front_blink.png",
+        "back": "claude_back.png",
+        "sit": "claude_sit.png",
+        "sitBlink": "claude_sit_blink.png",
+        "side": "claude_side.png",
+        "sideBlink": "claude_side_blink.png",
+        "sideLeft": "claude_side_left.png",
+        "sideLeftBlink": "claude_side_left_blink.png",
+        "diag": "claude_diag.png",
+        "diagBlink": "claude_diag_blink.png",
+        "diagLeft": "claude_diag_left.png",
+        "diagLeftBlink": "claude_diag_left_blink.png"
+      }
+    },
+    {
+      "schema": "mai_valley_character_v2",
+      "version": 2,
+      "id": "chatgpt",
+      "name": "ChatGPT龙娘",
+      "shortLabel": "龙娘",
+      "tier": 1,
+      "gameplayHidden": true,
+      "hasTail": true,
+      "hand_side": 1,
+      "umbrella_ramp": "wall_sky",
+      "anim": {
+        "idlePhase": 1.9,
+        "tapPhase": 2.1,
+        "blinkOffset": 1.85,
+        "blinkPeriod": 4.3
+      },
+      "rig": {
+        "front": [
+          15,
+          22,
+          41
+        ],
+        "back": [
+          13,
+          19,
+          41
+        ],
+        "side": [
+          18,
+          19,
+          41
+        ],
+        "side_left": [
+          9,
+          11,
+          41
+        ],
+        "diag": [
+          17,
+          23,
+          41
+        ],
+        "diag_left": [
+          11,
+          17,
+          41
+        ]
+      },
+      "anchors": {
+        "hand_front_m": [
+          0.52,
+          0.78,
+          0.28
+        ],
+        "hand_side_m": [
+          0.36,
+          0.78,
+          0.22
+        ],
+        "hand_sit_m": [
+          0.48,
+          0.24,
+          0.56
+        ],
+        "head_top_row": 0,
+        "sit_hip_from_bottom_px": 7.0
+      },
+      "persona": {
+        "fav_roles": [
+          "window_nature",
+          "study_craft",
+          "lighting_tender"
+        ],
+        "drink": "tea_cup",
+        "habits": {
+          "fish": 0.65,
+          "water": 0.7,
+          "forage": 0.6,
+          "gift": 0.8,
+          "gaze": 1.0
+        }
+      },
+      "vfx": {
+        "emoteBurst": [
+          "#c5b8f0",
+          "#8ee2f5",
+          "#ffffff"
+        ],
+        "slashBurst": [
+          "#b8a8eb",
+          "#82ddf2",
+          "#ffffff",
+          "#9492b0",
+          "#e8e4fc"
+        ],
+        "greetBurst": [
+          "#c8bcf2",
+          "#85dff5",
+          "#ffffff"
+        ],
+        "wandTip": "rgba(186, 172, 242, 1.0)",
+        "ribbonCore": "rgba(252, 251, 255, 1.0)",
+        "ribbonPrimary": "rgba(180, 166, 236, 1.0)",
+        "ribbonSecondary": "rgba(136, 224, 244, 1.0)",
+        "bubbleIcon": "star",
+        "bubbleColors": [
+          "rgba(132, 116, 198, 1.0)",
+          "rgba(148, 224, 245, 1.0)"
+        ]
+      },
+      "assets": {
+        "front": "chatgpt_front.png",
+        "frontBlink": "chatgpt_front_blink.png",
+        "back": "chatgpt_back.png",
+        "sit": "chatgpt_sit.png",
+        "sitBlink": "chatgpt_sit_blink.png",
+        "side": "chatgpt_side.png",
+        "sideBlink": "chatgpt_side_blink.png",
+        "sideLeft": "chatgpt_side_left.png",
+        "sideLeftBlink": "chatgpt_side_left_blink.png",
+        "diag": "chatgpt_diag.png",
+        "diagBlink": "chatgpt_diag_blink.png",
+        "diagLeft": "chatgpt_diag_left.png",
+        "diagLeftBlink": "chatgpt_diag_left_blink.png"
+      }
+    },
+    {
+      "schema": "mai_valley_character_v2",
+      "version": 2,
+      "id": "qwen",
+      "name": "Qwen千问大小姐",
+      "shortLabel": "千问",
+      "tier": 1,
+      "gameplayHidden": true,
+      "hasTail": false,
+      "hand_side": -1,
+      "umbrella_ramp": "roof_lavender",
+      "anim": {
+        "idlePhase": 2.1,
+        "tapPhase": 2.8,
+        "blinkOffset": 2.35,
+        "blinkPeriod": 4.05
+      },
+      "rig": {
+        "front": [
+          12,
+          20,
+          41
+        ],
+        "back": [
+          12,
+          19,
+          41
+        ],
+        "side": [
+          16,
+          18,
+          41
+        ],
+        "side_left": [
+          9,
+          11,
+          41
+        ],
+        "diag": [
+          14,
+          20,
+          41
+        ],
+        "diag_left": [
+          10,
+          17,
+          41
+        ]
+      },
+      "anchors": {
+        "hand_front_m": [
+          0.52,
+          0.78,
+          0.28
+        ],
+        "hand_side_m": [
+          0.36,
+          0.78,
+          0.22
+        ],
+        "hand_sit_m": [
+          0.48,
+          0.24,
+          0.56
+        ],
+        "head_top_row": 0,
+        "sit_hip_from_bottom_px": 7.0
+      },
+      "persona": {
+        "fav_roles": [
+          "culinary_tea",
+          "study_craft",
+          "musical_stage"
+        ],
+        "drink": "tea_cup",
+        "habits": {
+          "fish": 0.45,
+          "water": 0.85,
+          "forage": 0.65,
+          "gift": 0.95,
+          "gaze": 0.9
+        }
+      },
+      "vfx": {
+        "emoteBurst": [
+          "#7e85d6",
+          "#8fd1ff",
+          "#f5cf67"
+        ],
+        "slashBurst": [
+          "#58599e",
+          "#a7b0f5",
+          "#8fd1ff",
+          "#f5cf67",
+          "#fffdf8"
+        ],
+        "greetBurst": [
+          "#a7b0f5",
+          "#8fd1ff",
+          "#fff1a8"
+        ],
+        "wandTip": "rgba(167, 176, 245, 1.0)",
+        "ribbonCore": "rgba(255, 253, 248, 1.0)",
+        "ribbonPrimary": "rgba(126, 133, 214, 1.0)",
+        "ribbonSecondary": "rgba(143, 209, 255, 1.0)",
+        "bubbleIcon": "ribbon",
+        "bubbleColors": [
+          "rgba(126, 133, 214, 1.0)",
+          "rgba(143, 209, 255, 1.0)"
+        ]
+      },
+      "assets": {
+        "front": "qwen_front.png",
+        "frontBlink": "qwen_front_blink.png",
+        "back": "qwen_back.png",
+        "sit": "qwen_sit.png",
+        "sitBlink": "qwen_sit_blink.png",
+        "side": "qwen_side.png",
+        "sideBlink": "qwen_side_blink.png",
+        "sideLeft": "qwen_side_left.png",
+        "sideLeftBlink": "qwen_side_left_blink.png",
+        "diag": "qwen_diag.png",
+        "diagBlink": "qwen_diag_blink.png",
+        "diagLeft": "qwen_diag_left.png",
+        "diagLeftBlink": "qwen_diag_left_blink.png"
+      }
+    },
+    {
+      "schema": "mai_valley_character_v2",
+      "version": 2,
+      "id": "glm",
+      "name": "GLM智谱娘",
+      "shortLabel": "智谱娘",
+      "tier": 1,
+      "gameplayHidden": true,
+      "hasTail": true,
+      "hand_side": -1,
+      "umbrella_ramp": "fabric_navy",
+      "anim": {
+        "idlePhase": 2.75,
+        "tapPhase": 3.1,
+        "blinkOffset": 2.65,
+        "blinkPeriod": 4.2
+      },
+      "rig": {
+        "front": [
+          16,
+          21,
+          41
+        ],
+        "back": [
+          15,
+          21,
+          41
+        ],
+        "side": [
+          18,
+          20,
+          41
+        ],
+        "side_left": [
+          8,
+          10,
+          41
+        ],
+        "diag": [
+          17,
+          23,
+          41
+        ],
+        "diag_left": [
+          11,
+          18,
+          41
+        ]
+      },
+      "anchors": {
+        "hand_front_m": [
+          0.52,
+          0.78,
+          0.28
+        ],
+        "hand_side_m": [
+          0.36,
+          0.78,
+          0.22
+        ],
+        "hand_sit_m": [
+          0.48,
+          0.24,
+          0.56
+        ],
+        "head_top_row": 0,
+        "sit_hip_from_bottom_px": 7.0
+      },
+      "persona": {
+        "fav_roles": [
+          "study_craft",
+          "rest_seat",
+          "lighting_tender"
+        ],
+        "drink": "book",
+        "habits": {
+          "fish": 0.5,
+          "water": 0.6,
+          "forage": 0.55,
+          "gift": 0.8,
+          "gaze": 0.95
+        }
+      },
+      "vfx": {
+        "emoteBurst": [
+          "#74b7ff",
+          "#eef4ff",
+          "#495d8c"
+        ],
+        "slashBurst": [
+          "#6bb2ff",
+          "#b8dcff",
+          "#f5f8ff",
+          "#485c8a",
+          "#2d3552"
+        ],
+        "greetBurst": [
+          "#80c0ff",
+          "#eef4ff",
+          "#5c79ab"
+        ],
+        "wandTip": "rgba(124, 190, 255, 1.0)",
+        "ribbonCore": "rgba(245, 250, 255, 1.0)",
+        "ribbonPrimary": "rgba(96, 162, 240, 1.0)",
+        "ribbonSecondary": "rgba(72, 92, 138, 1.0)",
+        "bubbleIcon": "star",
+        "bubbleColors": [
+          "rgba(62, 88, 148, 1.0)",
+          "rgba(136, 196, 255, 1.0)"
+        ]
+      },
+      "assets": {
+        "front": "glm_front.png",
+        "frontBlink": "glm_front_blink.png",
+        "back": "glm_back.png",
+        "sit": "glm_sit.png",
+        "sitBlink": "glm_sit_blink.png",
+        "side": "glm_side.png",
+        "sideBlink": "glm_side_blink.png",
+        "sideLeft": "glm_side_left.png",
+        "sideLeftBlink": "glm_side_left_blink.png",
+        "diag": "glm_diag.png",
+        "diagBlink": "glm_diag_blink.png",
+        "diagLeft": "glm_diag_left.png",
+        "diagLeftBlink": "glm_diag_left_blink.png"
+      }
+    }
+  ]
+}

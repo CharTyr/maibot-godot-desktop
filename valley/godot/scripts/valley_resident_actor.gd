@@ -2445,8 +2445,13 @@ func resolve_footstep_context_at(world_pos: Vector3) -> Dictionary:
 			return {"surface": surf, "wet": false, "foliage": false}
 
 		var swim_st: Variant = ik.get("swim_state")
-		if self == ik.get("player_actor") and swim_st != null and swim_st.has_method("is_swimming") and bool(swim_st.call("is_swimming")):
-			return {"surface": "swim", "wet": false, "foliage": false}
+		if self == ik.get("player_actor") and swim_st != null and swim_st.is_in_water():
+			var motor: Variant = ik.get("swim_motor")
+			return {
+				"surface": "swim", "wet": false, "foliage": false,
+				"fast_stroke": motor != null and motor.is_fast_stroke,
+				"diving": swim_st.is_diving(),
+			}
 
 		var tm: Variant = ik.get("tile_map")
 		if tm != null and tm.has_method("get_ground") and tm.has_method("get_path"):
@@ -2583,6 +2588,10 @@ func _emit_surface_footstep(ctx_d: Dictionary, is_right: bool, run_ratio: float,
 	var surf := String(ctx_d.get("surface", "grass"))
 	var is_wet := bool(ctx_d.get("wet", false))
 	var has_fol := bool(ctx_d.get("foliage", false))
+	# Swimming normalizes speed to each stroke's maximum, so even slow strokes can reach 1.0.
+	if ctx_d.has("fast_stroke"):
+		run_ratio = 1.0 if ctx_d.fast_stroke else 0.45
+		sneaking = sneaking or ctx_d.diving
 	last_footstep_surface = surf
 	last_footstep_wet = is_wet
 	last_footstep_foliage = has_fol

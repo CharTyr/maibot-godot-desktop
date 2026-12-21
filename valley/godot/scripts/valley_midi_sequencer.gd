@@ -10,10 +10,8 @@ class_name ValleyMidiSequencer
 ##   2. SoundBank Layer (5-Octave Multi-Zone Procedural SWAR Cache): Generates 5 pure-harmonic
 ##      octave root zones (C2..C6) per instrument once in memory (< 1.2 MB RAM, zero external .sf2)
 ##      with exact integer-period LOOP_FORWARD points for sustained bowed strings & woodwinds.
-##   3. Minecraft-Paced Sparse Ambient BGM Director: Waits 4–8 min after entering active island life
-##      before fading in a single playthrough, then leaves 11–20 min of natural ValleyNature silence
-##      between songs, auto-selecting orchestration by weather/hour (chamber_original / rainy_music_box /
-##      campfire_guitar) and smoothly fading out whenever diegetic concerts or vinyl jukeboxes play.
+##   3. Ambient music waits for a quiet moment, plays once, then leaves room for natural sound.
+##      A rotation covers the whole library. Weather and daylight guide the next track and arrangement.
 
 signal step_16_pulsed(step_idx: int, root_hz: float)
 signal note_triggered(channel: int, pitch: int, velocity: int, patch_id: String)
@@ -30,7 +28,6 @@ const BUILTIN_AMBIENT_MIDIS: Array[String] = [
 	"res://assets/music/sunlight_through_the_pines.mid",
 	"res://assets/music/harbor_morning_breeze.mid",
 	"res://assets/music/raindrops_on_the_eaves.mid",
-	"res://assets/music/starlight_over_quiet_water.mid",
 ]
 
 const VINYL_RECORDS_DIR: String = "res://assets/music/records"
@@ -39,13 +36,18 @@ const VINYL_RECORDS_DIR: String = "res://assets/music/records"
 static func get_vinyl_midi_path(song_id: String) -> String:
 	return "%s/%s.mid" % [VINYL_RECORDS_DIR, song_id.strip_edges()]
 
-# Minecraft MusicTracker-style sparse breathing intervals (never constant loop spam!)
-const AMBIENT_INITIAL_MIN_SEC: float = 240.0  # 4.0 min initial calm world immersion
-const AMBIENT_INITIAL_MAX_SEC: float = 480.0  # 8.0 min initial max delay
-const AMBIENT_COOLDOWN_MIN_SEC: float = 660.0 # 11.0 min post-song breathing silence
-const AMBIENT_COOLDOWN_MAX_SEC: float = 1200.0 # 20.0 min post-song max silence
-const AMBIENT_FADE_IN_SEC: float = 2.4
-const AMBIENT_FADE_OUT_SEC: float = 1.6
+# Active play time only. Concerts and the record player take priority over the score.
+const AMBIENT_INITIAL_MIN_SEC := 90.0
+const AMBIENT_INITIAL_MAX_SEC := 180.0
+const AMBIENT_COOLDOWN_MIN_SEC := 420.0
+const AMBIENT_COOLDOWN_MAX_SEC := 840.0
+const AMBIENT_SETTLE_SEC := 6.0
+const AMBIENT_EARLY_INTERRUPT_SEC := 45.0
+const AMBIENT_OPENING_CONTEXT_BIAS := 0.6
+const AMBIENT_AFTER_PERFORMANCE_SEC := 60.0
+const AMBIENT_FADE_IN_SEC := 6.0
+const AMBIENT_END_FADE_SEC := 4.0
+const AMBIENT_FADE_OUT_SEC := 1.6
 
 const ARRANGEMENT_MODES: Array[String] = [
 	"chamber_original",
@@ -69,9 +71,13 @@ var loaded_song: Dictionary = {}
 # Sparse Ambient Director state
 var ambient_director_enabled: bool = false
 var allow_headless_director: bool = false
-var ambient_countdown_sec: float = 320.0
+var ambient_countdown_sec: float = 0.0
 var last_ambient_track_path: String = ""
 
+var _played_this_round: Array[String] = []
+var _world_id := 0
+var _warm_task := -1
+var _staged_bank := {}
 var _game_host: Node = null
 var _rng := RandomNumberGenerator.new()
 var _fade_gain_lin: float = 1.0
@@ -102,7 +108,25 @@ func setup_ambient_director(game_host: Node, seed_override: int = 0) -> void:
 		_rng.randomize()
 	loop_enabled = false
 	ambient_director_enabled = true
-	ambient_countdown_sec = _rng.randf_range(AMBIENT_INITIAL_MIN_SEC, AMBIENT_INITIAL_MAX_SEC)
+	schedule_next_ambient_cooldown(true)
+	# Bake into a private dictionary. The worker never touches active voices or their shared cache.
+	if _warm_task == -1 and _swar_cache.is_empty() and (allow_headless_director or DisplayServer.get_name() != "headless"):
+		if OS.has_feature("web"):
+			ensure_soundbank_warm()
+		else:
+			_warm_task = WorkerThreadPool.add_task(_fill_soundbank.bind(_staged_bank))
+
+
+func _finish_warmup() -> void:
+	WorkerThreadPool.wait_for_task_completion(_warm_task)
+	_warm_task = -1
+	_swar_cache.merge(_staged_bank)
+	_staged_bank.clear()
+
+
+func _exit_tree() -> void:
+	if _warm_task != -1:
+		_finish_warmup()
 
 
 func schedule_next_ambient_cooldown(is_initial: bool = false) -> float:
@@ -141,6 +165,10 @@ static func set_music_indoor_muffle(is_outdoor_distant: bool) -> void:
 
 
 static func ensure_soundbank_warm() -> void:
+	_fill_soundbank(_swar_cache)
+
+
+static func _fill_soundbank(bank: Dictionary) -> void:
 	var patches: Array[String] = [
 		"felt_piano",
 		"spruce_guitar",
@@ -153,8 +181,8 @@ static func ensure_soundbank_warm() -> void:
 	for p in patches:
 		for zm in ZONE_ROOT_MIDIS:
 			var key := "%s:%d" % [p, zm]
-			if not _swar_cache.has(key):
-				_swar_cache[key] = _bake_swar_zone(p, zm)
+			if not bank.has(key):
+				bank[key] = _bake_swar_zone(p, zm)
 
 
 # ==============================================================================
@@ -184,109 +212,109 @@ static func discover_ambient_tracks() -> Array[String]:
 	return tracks
 
 
-func _is_diegetic_music_active() -> bool:
-	if _game_host == null:
+func _is_diegetic_music_active(kernel: Variant) -> bool:
+	if kernel == null:
 		return false
-	var kernel: Variant = _game_host.get("isle_kernel")
-	if kernel != null and is_instance_valid(kernel):
-		# 1. Saturday Plaza Live Acoustic Concert (`musician_xian`)
-		var live_steps: Variant = kernel.get("_live_song_steps_left")
-		if (live_steps is int or live_steps is float) and int(live_steps) > 0:
-			return true
-		# 2. Home Indoor Vinyl Record Player / Jukebox
-		var istage: Variant = kernel.get("interior_stage")
-		var conc: Variant = kernel.get("concert")
-		if istage != null and bool(istage.get("is_active")) and String(istage.get("site_id")) == "home:player":
-			if conc != null and not String(conc.get("active_indoor_song_id")).is_empty():
-				return true
-		# 3. Town Hall Island Tune audition preview
-		var ui_r: Variant = kernel.get("ui_root")
-		if ui_r != null:
-			var th_m: Variant = ui_r.get("town_hall_modal")
-			if th_m != null and is_instance_valid(th_m) and bool(th_m.get("visible")) and bool(th_m.get("_tune_playing")):
-				return true
+	if kernel.get("_live_song_steps_left") > 0:
+		return true
+	var stage: Variant = kernel.get("interior_stage")
+	var concert: Variant = kernel.get("concert")
+	if stage != null and stage.is_active and stage.site_id == "home:player" \
+			and concert != null and not concert.active_indoor_song_id.is_empty():
+		return true
+	# The modal getter creates the UI, so only access it during an actual visit.
+	var ui_root: Variant = kernel.get("ui_root")
+	if ui_root != null and ui_root.is_modal_open("town_hall_modal"):
+		return ui_root.town_hall_modal._tune_playing
 	return false
 
 
-func _is_world_ready_for_ambient_countdown() -> bool:
-	if not allow_headless_director and DisplayServer.get_name() == "headless":
+func _entrance_busy(kernel: Variant) -> bool:
+	if kernel == null:
 		return false
-	if UI.ambience_volume_level == "off":
-		return false
-	if _game_host != null:
-		var nat: Variant = _game_host.get("nature")
-		if nat != null and bool(nat.get("muted")):
-			return false
-		if bool(_game_host.get("isle_mode_active")):
-			var kernel: Variant = _game_host.get("isle_kernel")
-			if kernel == null or not is_instance_valid(kernel) or not bool(kernel.get("_is_booted")):
-				return false
-			var onb: Variant = kernel.get("onboarding")
-			if onb == null or String(onb.get("phase")) != "active":
-				return false
-	return not _is_diegetic_music_active()
+	var ui_root: Variant = kernel.get("ui_root")
+	if ui_root != null and (ui_root.is_input_blocked() or ui_root.get("_room_wipe_active")):
+		return true
+	var fishing: Variant = kernel.get("fishing")
+	return kernel.get("_fish_charge_active") == true or (fishing != null and fishing.cast_state in ["nibbling", "biting"])
 
 
-func resolve_contextual_arrangement() -> String:
+func _ambient_context() -> String:
 	if _game_host == null:
-		return "chamber_original"
-	var raining: bool = false
-	var eff_hour: float = 12.0
+		return "day"
+	var hour := 12.0
 	var kernel: Variant = _game_host.get("isle_kernel")
-	if kernel != null and is_instance_valid(kernel) and bool(kernel.get("_is_booted")):
-		if kernel.has_method("is_currently_raining"):
-			raining = bool(kernel.call("is_currently_raining"))
-		if kernel.has_method("_get_effective_isle_render_hour"):
-			eff_hour = float(kernel.call("_get_effective_isle_render_hour"))
+	if kernel != null and kernel.get("_is_booted"):
+		if kernel.is_currently_raining():
+			return "rain"
+		hour = kernel._get_effective_isle_render_hour()
 	else:
 		var nat: Variant = _game_host.get("nature")
-		if nat != null and (nat.get("rain") is float or nat.get("rain") is int):
-			raining = float(nat.get("rain")) > 0.35
+		if nat != null and float(nat.get("rain")) > 0.35:
+			return "rain"
 		if _game_host.has_method("get_effective_render_hour"):
-			eff_hour = float(_game_host.call("get_effective_render_hour"))
-	if raining:
-		return "rainy_music_box"
-	if eff_hour >= 19.5 or eff_hour < 5.2:
-		return "campfire_guitar"
-	return "chamber_original"
+			hour = _game_host.call("get_effective_render_hour")
+	if hour >= 19.5 or hour < 5.2:
+		return "night"
+	return "morning" if hour < 11.0 else "day"
+
+
+func _choose_ambient_track(tracks: Array[String], context: String) -> String:
+	var remaining: Array[String] = []
+	for path in tracks:
+		if not _played_this_round.has(path):
+			remaining.append(path)
+	if remaining.is_empty():
+		_played_this_round.clear()
+		remaining.assign(tracks)
+	if remaining.size() > 1:
+		remaining.erase(last_ambient_track_path)
+	var preferred: Array[String] = []
+	for path in remaining:
+		var name_lc := path.get_file().to_lower()
+		match context:
+			"morning":
+				if "morning" in name_lc or "breeze" in name_lc:
+					preferred.append(path)
+			"day":
+				if "sunlight" in name_lc or "pines" in name_lc:
+					preferred.append(path)
+			"night":
+				if "night" in name_lc or "starlight" in name_lc or "quiet_water" in name_lc:
+					preferred.append(path)
+			"rain":
+				if "rain" in name_lc or "eaves" in name_lc:
+					preferred.append(path)
+	# Leave some variety for short visits at the same hour. Later picks favor any unplayed match.
+	var use_context := not _played_this_round.is_empty() or _rng.randf() < AMBIENT_OPENING_CONTEXT_BIAS
+	var pool := preferred if use_context and not preferred.is_empty() else remaining
+	return pool[_rng.randi_range(0, pool.size() - 1)]
 
 
 func _trigger_next_ambient_track() -> bool:
 	var tracks := discover_ambient_tracks()
-	if tracks.is_empty():
-		schedule_next_ambient_cooldown(false)
-		return false
-	var mode := resolve_contextual_arrangement()
-	var pool: Array[String] = []
-	for tp in tracks:
-		if tracks.size() == 1 or tp != last_ambient_track_path:
-			pool.append(tp)
-	var preferred: Array[String] = []
-	for tp in pool:
-		var fn := tp.get_file().to_lower()
-		if mode == "rainy_music_box" and ("rain" in fn or "eaves" in fn):
-			preferred.append(tp)
-		elif mode == "campfire_guitar" and ("starlight" in fn or "night" in fn or "quiet_water" in fn):
-			preferred.append(tp)
-		elif mode == "chamber_original" and ("sunlight" in fn or "morning" in fn or "breeze" in fn):
-			preferred.append(tp)
-	var pick_from := preferred if (not preferred.is_empty() and _rng.randf() < 0.78) else pool
-	var chosen: String = pick_from[_rng.randi_range(0, pick_from.size() - 1)]
-	var parsed: Dictionary = {}
-	if _parsed_midi_cache.has(chosen):
-		parsed = _parsed_midi_cache[chosen] as Dictionary
-	else:
-		parsed = load_midi_file(chosen)
-		if bool(parsed.get("ok", false)):
+	var context := _ambient_context()
+	var mode := "chamber_original"
+	if context == "rain":
+		mode = "rainy_music_box"
+	elif context == "night":
+		mode = "campfire_guitar"
+	# A bad user MIDI should not spend an entire quiet interval or get stuck at the end of a round.
+	while not tracks.is_empty():
+		var chosen := _choose_ambient_track(tracks, context)
+		if not _parsed_midi_cache.has(chosen):
+			var parsed := load_midi_file(chosen)
+			if not parsed.get("ok", false) or int(parsed.get("note_count", 0)) == 0:
+				tracks.erase(chosen)
+				continue
 			_parsed_midi_cache[chosen] = parsed
-	if not bool(parsed.get("ok", false)):
-		schedule_next_ambient_cooldown(false)
-		return false
-	last_ambient_track_path = chosen
-	loop_enabled = false
-	start_loaded_song(parsed, mode, true)
-	ambient_track_started.emit(chosen, mode)
-	return true
+		_played_this_round.append(chosen)
+		last_ambient_track_path = chosen
+		loop_enabled = false
+		start_loaded_song(_parsed_midi_cache[chosen], mode, true)
+		ambient_track_started.emit(chosen, mode)
+		return true
+	return false
 
 
 func fade_out_playback(fade_sec: float = AMBIENT_FADE_OUT_SEC) -> void:
@@ -302,20 +330,50 @@ func fade_out_playback(fade_sec: float = AMBIENT_FADE_OUT_SEC) -> void:
 func _tick_ambient_director(dt: float) -> void:
 	if not ambient_director_enabled:
 		return
-	if is_playing:
-		# Smoothly duck & retire background music if diegetic world music or mute activates
-		if _is_diegetic_music_active() or UI.ambience_volume_level == "off":
-			if not _fading_out:
-				fade_out_playback(AMBIENT_FADE_OUT_SEC)
-				schedule_next_ambient_cooldown(false)
+	if _warm_task != -1 and WorkerThreadPool.is_task_completed(_warm_task):
+		_finish_warmup()
+	if not allow_headless_director and DisplayServer.get_name() == "headless":
 		return
 
-	if not _is_world_ready_for_ambient_countdown():
+	var kernel: Variant = _game_host.get("isle_kernel") if _game_host != null else null
+	if _game_host != null and _game_host.get("isle_mode_active"):
+		# The sequencer survives save selection and slot switches. The old island's song must not.
+		var current_id: int = kernel.get_instance_id() if is_instance_valid(kernel) else 0
+		if _world_id != 0 and _world_id != current_id:
+			stop_playback()
+			_played_this_round.clear()
+			last_ambient_track_path = ""
+			schedule_next_ambient_cooldown(true)
+		_world_id = current_id
+		if current_id == 0 or not kernel.get("_is_booted") or kernel.get("_startup_select_mode") \
+				or kernel.onboarding == null or kernel.onboarding.phase != "active":
+			if is_playing:
+				stop_playback()
+				schedule_next_ambient_cooldown(true)
+			return
+
+	var nat: Variant = _game_host.get("nature") if _game_host != null else null
+	if UI.ambience_volume_level == "off" or (nat != null and nat.get("muted")):
+		if is_playing:
+			stop_playback()
+			schedule_next_ambient_cooldown(true)
 		return
+	if _is_diegetic_music_active(kernel):
+		if is_playing and not _fading_out:
+			fade_out_playback()
+			schedule_next_ambient_cooldown(playhead_sec < AMBIENT_EARLY_INTERRUPT_SEC)
+		ambient_countdown_sec = maxf(ambient_countdown_sec, AMBIENT_AFTER_PERFORMANCE_SEC)
+		return
+	if is_playing:
+		return
+
+	# Keep elapsed quiet time during menus. Only gate the entrance, never cut a song for a menu.
 	ambient_countdown_sec -= dt
-	if ambient_countdown_sec <= 0.0:
-		if not _trigger_next_ambient_track():
-			schedule_next_ambient_cooldown(false)
+	if ambient_countdown_sec <= AMBIENT_SETTLE_SEC and _entrance_busy(kernel):
+		ambient_countdown_sec = AMBIENT_SETTLE_SEC
+		return
+	if ambient_countdown_sec <= 0.0 and _warm_task == -1 and not _trigger_next_ambient_track():
+		schedule_next_ambient_cooldown(true)
 
 
 # ==============================================================================
@@ -823,6 +881,10 @@ func advance_playback(raw_dt: float) -> void:
 
 	var dt: float = minf(raw_dt, 0.1) * maxf(0.25, tempo_scale)
 	playhead_sec += dt
+	var total_dur: float = float(loaded_song.get("duration_sec", 0.0))
+	if ambient_director_enabled and not loop_enabled:
+		var tail := smoothstep(0.0, AMBIENT_END_FADE_SEC, total_dur - playhead_sec)
+		_fade_gain_lin = minf(_fade_gain_lin, tail)
 
 	var bpm: float = maxf(40.0, float(loaded_song.get("bpm", 75.0)))
 	var step16_dur: float = 60.0 / bpm * 0.25
@@ -843,7 +905,6 @@ func advance_playback(raw_dt: float) -> void:
 
 	_tick_voice_envelopes(dt)
 
-	var total_dur: float = float(loaded_song.get("duration_sec", 0.0))
 	if _event_cursor >= n_ev and playhead_sec >= total_dur:
 		var title_s := String(loaded_song.get("title", ""))
 		if loop_enabled:

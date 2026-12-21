@@ -1,11 +1,5 @@
 extends SceneTree
-## End-to-End Headless Verification for ValleyMidiSequencer & Minecraft-Paced Sparse Ambient BGM Director:
-## 1. SMF .mid binary parser & 844x size efficiency (`sunlight_through_the_pines.mid` 4,429 B)
-## 2. "Music" AudioServer bus Fletcher-Munson comfort EQ6 & Ambience volume tier coupling
-## 3. Onboarding / Startup Save-Select silence gate (never ticks or plays before active island play!)
-## 4. Minecraft initial warmup silence (4-8 min) -> single non-looping playthrough -> 11-20 min breathing cooldown
-## 5. Dynamic Nintendo world-context re-orchestration (Daytime Felt Piano vs Rainy Music Box vs Night Campfire Guitar)
-## 6. Automatic 1.6s smooth fade-out & cooldown reset when diegetic Plaza Concerts or Home Vinyl Jukeboxes play.
+## Ambient music timing, track rotation, audio priority, and vinyl playback.
 
 const ValleyMidiSequencerScript = preload("res://scripts/valley_midi_sequencer.gd")
 const ValleyPocketUiThemeScript = preload("res://scripts/valley_pocket_ui_theme.gd")
@@ -27,7 +21,23 @@ class MockConcert extends RefCounted:
 	var active_indoor_song_id: String = ""
 
 
+class MockUi extends RefCounted:
+	var blocked := false
+	var _room_wipe_active := false
+	var town_hall_modal := {"_tune_playing": false}
+
+	func is_input_blocked() -> bool:
+		return blocked
+
+	func is_modal_open(key: String) -> bool:
+		return key == "town_hall_modal" and town_hall_modal._tune_playing
+
+
 class MockKernel extends Node:
+	var ui_root := MockUi.new()
+	var _startup_select_mode := false
+	var _fish_charge_active := false
+	var fishing := {"cast_state": "idle"}
 	var _is_booted: bool = true
 	var onboarding := MockOnboarding.new()
 	var interior_stage := MockInteriorStage.new()
@@ -62,6 +72,11 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 
+func _advance(bgm: ValleyMidiSequencerScript, seconds: float) -> void:
+	for _i in range(roundi(seconds * 10.0)):
+		bgm._process(0.1)
+
+
 func _run() -> void:
 	# 1. SMF .mid Binary Parse & Compression Gate
 	var mid_path := "res://assets/music/sunlight_through_the_pines.mid"
@@ -75,11 +90,12 @@ func _run() -> void:
 		]
 	)
 	var tracks := ValleyMidiSequencerScript.discover_ambient_tracks()
-	var all_midis_ok := tracks.size() >= 4
+	var retired_path := "res://assets/music/starlight_over_quiet_water.mid"
+	var all_midis_ok := tracks.size() == 3 and not tracks.has(retired_path)
 	for tp in ValleyMidiSequencerScript.BUILTIN_AMBIENT_MIDIS:
 		var p_each: Dictionary = ValleyMidiSequencerScript.load_midi_file(tp)
 		all_midis_ok = all_midis_ok and tracks.has(tp) and bool(p_each.get("ok", false)) and int(p_each.get("byte_size", 0)) < 8192 and int(p_each.get("note_count", 0)) > 350
-	_assert(all_midis_ok, "1.2 All 4 built-in ambient MIDI tracks (<8 KB, >350 notes) discovered in res://assets/music/ (count=%d)" % tracks.size())
+	_assert(all_midis_ok, "1.2 All 3 built-in ambient MIDI tracks (<8 KB, >350 notes) discovered in res://assets/music/; retired track absent (count=%d)" % tracks.size())
 
 	# 2. "Music" Mastering Bus & Ambience Volume Coupling
 	ValleyPocketUiThemeScript.ensure_audio_buses()
@@ -102,85 +118,116 @@ func _run() -> void:
 	host.add_child(bgm)
 	bgm.setup_ambient_director(host, 20261220)
 
-	var init_wait: float = bgm.ambient_countdown_sec
-	_assert(
-		init_wait >= ValleyMidiSequencerScript.AMBIENT_INITIAL_MIN_SEC
-		and init_wait <= ValleyMidiSequencerScript.AMBIENT_INITIAL_MAX_SEC,
-		"3.1 Initial world-entry warmup delay is 4–8 min (got %.1f s)" % init_wait
-	)
-
-	# While onboarding.phase == "checkin", advancing 600s MUST NOT decrement countdown or trigger BGM!
-	for _i in range(20):
-		bgm._process(0.25)
-	_assert(
-		not bgm.is_playing and is_equal_approx(bgm.ambient_countdown_sec, init_wait),
-		"3.2 Countdown stays paused during airport check-in / startup save-select"
-	)
-
-	# 4. Active Gameplay Sparse Trigger -> Single Non-Looping Playthrough -> 11–20 Min Breathing Cooldown
+	var init_wait := bgm.ambient_countdown_sec
+	_assert(init_wait >= 90.0 and init_wait <= 180.0, "3.1 First wait is 90–180 s (%.1f s)" % init_wait)
+	while bgm._warm_task != -1:
+		await process_frame
+	bgm.set_process(false)
+	_assert(ValleyMidiSequencerScript._swar_cache.size() == 35, "3.2 All instrument zones ready before first playback")
+	_advance(bgm, 200.0)
 	kernel.onboarding.phase = "active"
-	kernel.raining = false
-	kernel.render_hour = 10.5
+	kernel._startup_select_mode = true
+	_advance(bgm, 200.0)
+	kernel._startup_select_mode = false
+	ValleyPocketUiThemeScript.apply_bus_volume_levels("off", "medium")
+	_advance(bgm, 200.0)
+	ValleyPocketUiThemeScript.apply_bus_volume_levels("medium", "medium")
+	_assert(not bgm.is_playing and is_equal_approx(bgm.ambient_countdown_sec, init_wait),
+		"3.3 Check-in, save selection and disabled ambience do not consume the first wait")
 
-	# Simulate 180s (3 min < initial_wait): still pure natural ValleyNature silence!
-	for _i in range(720):
-		bgm._process(0.25)
-	_assert(not bgm.is_playing, "4.1 Still peacefully silent at 3.0 min into gameplay (remaining=%.1f s)" % bgm.ambient_countdown_sec)
-
-	# Advance past initial_wait: track fades in gently in daytime 'chamber_original' arrangement!
-	var max_steps := int((init_wait + 10.0) / 0.25)
-	for _i in range(max_steps):
-		bgm._process(0.25)
-		if bgm.is_playing:
-			break
-	_assert(
-		bgm.is_playing and bgm.arrangement_mode == "chamber_original" and not bgm.loop_enabled,
-		"4.2 Daytime trigger starts single non-looping playthrough in 'chamber_original' mode"
-	)
-
-	# Fast-forward through the 156.7s song until it finishes naturally
-	for _i in range(1800):
-		bgm._process(0.1)
-		if not bgm.is_playing:
-			break
-	_assert(
-		not bgm.is_playing
-		and bgm.ambient_countdown_sec >= ValleyMidiSequencerScript.AMBIENT_COOLDOWN_MIN_SEC
-		and bgm.ambient_countdown_sec <= ValleyMidiSequencerScript.AMBIENT_COOLDOWN_MAX_SEC,
-		"4.3 Track ends without looping and enters 11–20 min Minecraft breathing silence (next=%.1f s)" % bgm.ambient_countdown_sec
-	)
-
-	# 5. Dynamic Nintendo Weather & Nighttime Re-Orchestration
+	kernel.render_hour = 9.0
+	_advance(bgm, floorf(init_wait) - 1.0)
+	_assert(not bgm.is_playing and bgm.ambient_countdown_sec > 0.0, "4.1 Silence until scheduled entrance")
+	kernel.ui_root.blocked = true
+	_advance(bgm, 15.0)
+	kernel.ui_root.blocked = false
+	_advance(bgm, 4.0)
+	kernel.fishing.cast_state = "biting"
+	_advance(bgm, 5.0)
+	kernel.fishing.cast_state = "idle"
+	_advance(bgm, 5.9)
+	_assert(not bgm.is_playing and bgm.ambient_countdown_sec > 0.0, "4.2 Menus and fish bites postpone entry until six clear seconds")
+	_advance(bgm, 0.2)
+	_assert(bgm.is_playing and not bgm.loop_enabled and bgm.arrangement_mode == "chamber_original"
+		and bgm.last_ambient_track_path.ends_with("harbor_morning_breeze.mid") and bgm._fade_gain_lin < 0.2,
+		"4.3 Morning breeze starts quietly and plays once")
 	kernel.raining = true
-	kernel.render_hour = 14.0
-	bgm.ambient_countdown_sec = 0.2
-	bgm._process(0.25)
-	_assert(
-		bgm.is_playing and bgm.arrangement_mode == "rainy_music_box",
-		"5.1 Rainy weather automatically re-orchestrates the 4.3 KB MIDI into 'rainy_music_box'"
-	)
+	kernel.ui_root.blocked = true
+	_advance(bgm, 7.0)
+	_assert(bgm.is_playing and bgm.arrangement_mode == "chamber_original" and is_equal_approx(bgm._fade_gain_lin, 1.0),
+		"4.4 Weather changes and opening menus preserve the current performance")
+	kernel.ui_root.blocked = false
+	_advance(bgm, float(bgm.loaded_song.duration_sec) - bgm.playhead_sec - 2.0)
+	_assert(bgm.is_playing and absf(bgm._fade_gain_lin - 0.5) < 0.05, "4.5 The last four seconds taper smoothly")
+	_advance(bgm, 2.1)
+	_assert(not bgm.is_playing and bgm.ambient_countdown_sec >= 419.8 and bgm.ambient_countdown_sec <= 840.0,
+		"4.6 Natural ending schedules 7–14 quiet minutes (%.1f s)" % bgm.ambient_countdown_sec)
 
-	# 6. Diegetic World Music Ducking (Indoor Vinyl Jukebox / Saturday Plaza Concert)
+	bgm.ambient_countdown_sec = 0.0
+	bgm._process(0.1)
+	_assert(bgm.is_playing and bgm.arrangement_mode == "rainy_music_box"
+		and bgm.last_ambient_track_path.ends_with("raindrops_on_the_eaves.mid"), "5.1 Rain guides the next song and arrangement")
+	_advance(bgm, 8.0)
 	kernel.interior_stage.is_active = true
-	kernel.interior_stage.site_id = "home:player"
 	kernel.concert.active_indoor_song_id = "song_01"
-	for _i in range(25):
-		bgm._process(0.1)
-	_assert(
-		not bgm.is_playing and bgm.ambient_countdown_sec >= ValleyMidiSequencerScript.AMBIENT_COOLDOWN_MIN_SEC,
-		"6.1 Turning on home vinyl jukebox smoothly fades out ambient BGM within 1.6s and resets 11–20 min cooldown"
-	)
-
+	_advance(bgm, 0.8)
+	_assert(bgm.is_playing and is_equal_approx(bgm._fade_gain_lin, 0.5), "5.2 Vinyl takes over gradually")
+	_advance(bgm, 0.8)
+	_assert(not bgm.is_playing and bgm.ambient_countdown_sec >= 90.0 and bgm.ambient_countdown_sec <= 180.0,
+		"5.3 An early interruption gets a shorter retry")
+	bgm.ambient_countdown_sec = 0.0
+	_advance(bgm, 2.0)
+	_assert(not bgm.is_playing and bgm.ambient_countdown_sec >= 60.0, "5.4 A due entrance leaves space after a performance")
 	kernel.interior_stage.is_active = false
 	kernel.concert.active_indoor_song_id = ""
 	kernel.raining = false
 	kernel.render_hour = 21.5
-	bgm.ambient_countdown_sec = 0.2
-	bgm._process(0.25)
-	_assert(
-		bgm.is_playing and bgm.arrangement_mode == "campfire_guitar",
-		"6.2 Evening/night hours (21:30) automatically re-orchestrate into 'campfire_guitar'"
-	)
+	_advance(bgm, 60.2)
+	_assert(bgm.is_playing and bgm.arrangement_mode == "campfire_guitar"
+		and bgm.last_ambient_track_path.ends_with("sunlight_through_the_pines.mid"), "5.5 Night plays the guitar arrangement and finishes the rotation")
+	_advance(bgm, 46.0)
+	kernel._live_song_steps_left = 32
+	_advance(bgm, 1.7)
+	_assert(not bgm.is_playing and bgm.ambient_countdown_sec >= 420.0, "5.6 Late concert interruption gives a full cooldown")
+	kernel._live_song_steps_left = 0
+
+	var night_track := bgm.last_ambient_track_path
+	kernel.render_hour = 13.0
+	bgm.ambient_countdown_sec = 0.0
+	bgm._process(0.1)
+	_assert(bgm.is_playing and bgm.last_ambient_track_path != night_track
+		and not bgm.last_ambient_track_path.ends_with("starlight_over_quiet_water.mid"),
+		"6.1 A fresh round opens with a different song and never the retired track")
+	kernel.ui_root.town_hall_modal._tune_playing = true
+	_advance(bgm, 2.0)
+	_assert(not bgm.is_playing, "6.2 Island tune preview takes priority")
+	kernel.ui_root.town_hall_modal._tune_playing = false
+	var previous := bgm.last_ambient_track_path
+	bgm.ambient_countdown_sec = 0.0
+	bgm._process(0.1)
+	_assert(bgm.is_playing and bgm.last_ambient_track_path != previous, "6.3 No back-to-back repeat across rounds")
+	host.nature.muted = true
+	bgm._process(0.1)
+	_assert(not bgm.is_playing and bgm.ambient_countdown_sec >= 90.0, "6.4 Muting stops the song and rearms a quiet entrance")
+	host.nature.muted = false
+	bgm.ambient_countdown_sec = 0.0
+	bgm._process(0.1)
+	host.isle_kernel = MockKernel.new()
+	host.add_child(host.isle_kernel)
+	bgm._process(0.1)
+	_assert(not bgm.is_playing and bgm.ambient_countdown_sec >= 90.0 and bgm._played_this_round.is_empty()
+		and bgm.last_ambient_track_path.is_empty(),
+		"6.5 New save starts quiet with a fresh rotation")
+
+	# Many short sessions at the same hour should favor the local theme without locking it in.
+	var openers := {}
+	for session_seed in range(1, 101):
+		bgm.setup_ambient_director(host, session_seed)
+		var opener := bgm._choose_ambient_track(ValleyMidiSequencerScript.BUILTIN_AMBIENT_MIDIS, "day")
+		openers[opener] = openers.get(opener, 0) + 1
+	var sunny_count: int = openers.get(mid_path, 0)
+	_assert(openers.size() == 3 and sunny_count > 50 and sunny_count < 95,
+		"6.6 All three openers selected over 100 sunny visits (%d selected the afternoon theme)" % sunny_count)
 
 	# 7. All 12 Vinyl Record 4-Voice SMF .mid Assets & 16-Step Gyroid Pulse Contract
 	var all_vinyls_ok := true

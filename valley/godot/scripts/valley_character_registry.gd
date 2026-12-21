@@ -13,6 +13,8 @@ class_name ValleyCharacterRegistry
 
 const BUILTIN_DIR: String = "res://assets/characters"
 const BUILTIN_MANIFEST_PATH: String = "res://assets/characters/manifest.json"
+const DEV_PRESETS_DIR: String = "res://assets/characters/dev_presets"
+const DEV_PRESETS_MANIFEST_PATH: String = "res://assets/characters/dev_presets/manifest.json"
 const USER_CHARS_DIR: String = "user://characters"
 const MAX_GUEST_CHARACTERS: int = 12
 const ResidentStrideScript = preload("res://scripts/resident_stride.gd")
@@ -90,6 +92,29 @@ func _load_builtin_manifest() -> void:
 			var rec: Dictionary = _build_record_from_directory(cv as Dictionary, BUILTIN_DIR, "builtin", false)
 			if bool(rec.get("ok", false)):
 				_builtin_records[String(rec["id"])] = rec
+
+
+func load_dev_presets() -> int:
+	## 按需加载独立开发预设角色包（res://assets/characters/dev_presets/），默认正式游戏不自动注入。
+	if not FileAccess.file_exists(DEV_PRESETS_MANIFEST_PATH):
+		return 0
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(DEV_PRESETS_MANIFEST_PATH))
+	if not (parsed is Dictionary):
+		return 0
+	var loaded := 0
+	var chars_arr: Array = (parsed as Dictionary).get("characters", []) if (parsed as Dictionary).get("characters", null) is Array else []
+	for cv in chars_arr:
+		if cv is Dictionary:
+			var cid_s := ValleyCharacterValidator.sanitize_char_id(String((cv as Dictionary).get("id", "")))
+			if cid_s.is_empty():
+				continue
+			var sub_dir := DEV_PRESETS_DIR.path_join(cid_s)
+			var rec: Dictionary = _build_record_from_directory(cv as Dictionary, sub_dir, "dev_preset", false)
+			if bool(rec.get("ok", false)):
+				_guest_records[String(rec["id"])] = rec
+				loaded += 1
+	_sync_all_rigs_to_stride()
+	return loaded
 
 
 func scan_user_characters_dir() -> int:

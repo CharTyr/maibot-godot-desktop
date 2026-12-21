@@ -2,14 +2,14 @@
 
 > **当前玩法设计**见 [MaiValley 原创玩法决定](maivalley-gameplay.md)。[待讨论的玩法](maivalley-open-questions.md) 记录未拍板问题；[待办](TODO.md) 记录当前代码差异与清理项。
 >
-> **现行实现与详细规格**见 [acnh_phase_progress.md](acnh_phase_progress.md)（已同步至 `d9ea560`）。**外部 Agent 接入**见 [tools/resident_agent/README.md](../tools/resident_agent/README.md)。
+> **现行实现与详细规格**见 [acnh_phase_progress.md](acnh_phase_progress.md)（已同步至 `54aa2f3`）。**外部 Agent 接入**见 [tools/resident_agent/README.md](../tools/resident_agent/README.md)。
 
 ## 一、现行文档（`valley/docs/` 顶层仅保留 5 份）
 
 - [工程准则与门禁红线](../AGENTS.md) — 跨会话必须遵守的设计、交互、渲染、文案、存档与验证规范。
 - [MaiValley 原创玩法决定](maivalley-gameplay.md) — 双人常驻、「屏幕外的陪伴者」、海岛/湖区、住宅改建、搭档小屋、档案与成长规则。
 - [待讨论的玩法](maivalley-open-questions.md) — 两人相处、异地出行、公共广场（先做主角发言与 Agent 听见）与新手指南取舍。
-- [实现进度与规格账本](acnh_phase_progress.md) — 现行系统数值、新开局、双人日常、主角自主生活、世界操作与表现（含 `c65c4e6`–`d9ea560`）以及性能/M0–M9 摘要。
+- [实现进度与规格账本](acnh_phase_progress.md) — 现行系统数值、新开局、双人日常、主角自主生活、世界操作与表现（含 `c65c4e6`–`54aa2f3`）以及性能/M0–M9 摘要。
 - [待办](TODO.md) — 2026-12-21 审计发现的缺陷、接口差异与清理项。
 - [角色接入说明](../tools/resident_agent/README.md) · [MCP 配置示例](../tools/resident_agent/mcp.example.json) — 网关、SDK、MCP `1.4.0` 与 WebSocket 中继（被 `build_resident_agent.py` 直接打包）。
 
@@ -40,13 +40,14 @@ do
   /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s "tools/${t}.gd" -- --no-resident-gateway
 done
 
-# 3. 双人主线、3D 体素与专项回归（其余 19 套，合计 34 套 isle_*_check.gd）
+# 3. 双人主线、3D 体素、音景、寻路与专项回归（其余 20 套，合计 35 套 isle_*_check.gd）
 for t in \
   isle_household_check isle_daily_life_check isle_gathering_check isle_nintendo_autonomy_check \
+  isle_nintendo_pathfinding_check isle_ambient_soundscape_check \
   isle_seating_check isle_home_routine_check isle_resident_edges_check isle_agent_handoff_check \
   isle_voxel_wardrobe_check isle_save_system_check isle_collision_overlap_check \
   isle_pickup_interaction_anim_check isle_house_renovation_check isle_passport_booklet_check \
-  isle_ambient_soundscape_check isle_boundary_streaming_check isle_ecology_check isle_tree_grounding_check
+  isle_boundary_streaming_check isle_ecology_check isle_tree_grounding_check
 do
   /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s "tools/${t}.gd" -- --no-resident-gateway
 done

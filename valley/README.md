@@ -29,9 +29,10 @@
 ## 概览
 
 - **双地貌开局与 3D 体素角色**：支持海岛/湖区（各 4 种布局），3D 体素骨架 `VoxelActorRig` 与 4 页签「角色自定义」工坊（8 朝向 / 6 姿势 / 8 图层手绘 PNG 导入导出）。
-- **操作与镜头**：类 RimWorld 自由漫游镜头（`WASD`/方向键/中键平移、`Q`/`E`/`,`/`.`/右键 `±18°` 斜看、滚轮与触控板双指纵滑/捏合缩放、`Home` 回中）；左键 A* 寻路、单选项直触、多选项胶囊、3D 包围盒拾取，手机浏览器单指拖拽/双指捏合。
-- **核心生态与家园**：零耐久工具采集（气球/弹弓已下线）、垂钓/捕虫/潜水/农耕/花卉杂交/烹饪/四季庆典、可扩建 6 房间住宅与三面墙交互窗帘、五房间搭档小屋实体展柜交易、固定 3 槽 `.mvsave.json` 存档与合并写盘。具体房间尺寸、配表数量、刷新上限与提交记录统一维护在 [docs/acnh_phase_progress.md](docs/acnh_phase_progress.md)。
-- **AI-Native 双模共居**：默认回环 TCP `127.0.0.1:19780`（含 `user://resident_gateway_port.json` 自动发现）、`WebSocketPeer` 中继（`mai_valley_ws_relay.py`，默认 `19781`）与 stdio MCP（`1.4.0`，支持 `clover` / `starter_uchi` / `both`）；离线维持克制自治与 11 套体素微剧场动作。
+- **操作、寻路与镜头**：类 RimWorld 自由漫游镜头（`WASD`/方向键/中键平移、`Q`/`E`/`,`/`.`/右键 `±18°` 斜看、滚轮与触控板双指纵滑/捏合缩放、`Home` 回中）；五层语义寻路（路/花代价权重、多目标单遍 A*、任意角度拉绳平滑、Pure-Pursuit 与窄桥礼让）、角色碰撞、左键直触/多选项胶囊与 3D 包围盒拾取，手机浏览器单指拖拽/双指捏合。
+- **核心生态、家园与界面**：零耐久工具手持使用（气球/弹弓/工作台改色已下线，铲子可直接挖除岩石）、垂钓/捕虫/潜水/农耕/花卉杂交/烹饪/四季庆典、帐篷与可扩建 6 房间住宅（所有储物家具均可用，仓库与冰箱按占用格计数）、三面墙交互窗帘、五房间搭档小屋实体展柜交易、固定 3 槽 `.mvsave.json` 存档与合并写盘，以及 4px 间距系统 EPD 掌机 UI。
+- **音景与稀疏 BGM**：35 个互质周期零接缝 Ogg Vorbis 空间自然音景 + 13 种材质左右脚相位锁定脚步声（失焦自动压低 `SFX` 保留白噪音），以及 `ValleyMidiSequencer` 直读 `.mid`（`sunlight_through_the_pines.mid`，`4,429 B`）的稀疏 `SWAR` 音乐。
+- **AI-Native 双模共居**：默认回环 TCP `127.0.0.1:19780`（含 `user://resident_gateway_port.json` 自动发现）、`WebSocketPeer` 中继（`mai_valley_ws_relay.py`，默认 `19781`）与 stdio MCP（`1.4.0`，支持 `clover` / `starter_uchi` / `both`）；离线维持克制自治、只读气质衍生、11 套体素微剧场动作与双人小互动。具体数值与近期提交统一维护在 [docs/acnh_phase_progress.md](docs/acnh_phase_progress.md)。
 
 ## 快速验证
 
@@ -44,4 +45,4 @@ GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/veri
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_isle_m4_sdk.py
 ```
 
-完整 33 套 `isle_*_check.gd` 清单见 [docs/README.md](docs/README.md)。
+完整 35 套 `isle_*_check.gd` 清单见 [docs/README.md](docs/README.md)。

@@ -1,6 +1,6 @@
 # MaiValley 原创玩法决定
 
-2026-12-18 · 设计记录，2026-12-21 按 `d9ea560` 的实际行为复核。实现进度见[新开局](acnh_phase_progress.md#双人居住地的第一天)和[双人居住地的日常](acnh_phase_progress.md#双人居住地的日常)。[M0–M9 基线](archive/acnh_master_design.md)和[改动前实测](archive/2026-12-18-prototype-audit.md)保留供对照。与[早期设计](archive/gameplay-foundation.md)冲突的规则以本页为准。
+2026-12-18 · 设计记录，2026-12-21 按 `54aa2f3` 的实际行为复核。实现进度见[新开局](acnh_phase_progress.md#双人居住地的第一天)和[双人居住地的日常](acnh_phase_progress.md#双人居住地的日常)。[M0–M9 基线](archive/acnh_master_design.md)和[改动前实测](archive/2026-12-18-prototype-audit.md)保留供对照。与[早期设计](archive/gameplay-foundation.md)冲突的规则以本页为准。
 
 ## 1. 玩家陪伴的是谁
 

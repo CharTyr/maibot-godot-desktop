@@ -22,6 +22,10 @@ static func _rsb(): return load("res://scripts/room_shell_builder.gd")
 # =============================================================================
 # 1. Tunable Playtest Rules: Outdoor Footprint <-> Indoor Area & Structural Caps
 # =============================================================================
+const BLUEPRINT_VERSION: int = 2
+const TENT_WIDTH_M: float = 10.4
+const TENT_DEPTH_M: float = 8.0
+
 const FOOTPRINT_TIERS: Array[Dictionary] = [
 	{
 		"id": "fp_3x3",
@@ -36,13 +40,21 @@ const FOOTPRINT_TIERS: Array[Dictionary] = [
 		"max_2f_annexes": 0,
 		"allow_wings": ["none"],
 		"allow_porch": false,
-		"max_main_w": 14.0,
-		"max_main_d": 10.5,
-		"max_annex_w": 11.5,
-		"max_annex_d": 9.0,
-		"max_upper_w": 14.0,
-		"max_upper_d": 10.0,
-		"ground_area_cap_m2": 250.0,
+		"std_main_w": 13.2,
+		"std_main_d": 9.8,
+		"std_annex_w": 11.4,
+		"std_annex_d": 8.8,
+		"std_upper_w": 14.0,
+		"std_upper_d": 10.0,
+		"std_2f_annex_w": 11.0,
+		"std_2f_annex_d": 8.6,
+		"max_main_w": 15.2,
+		"max_main_d": 11.2,
+		"max_annex_w": 13.0,
+		"max_annex_d": 9.8,
+		"max_upper_w": 15.2,
+		"max_upper_d": 11.0,
+		"ground_area_cap_m2": 420.0,
 	},
 	{
 		"id": "fp_4x3",
@@ -57,13 +69,21 @@ const FOOTPRINT_TIERS: Array[Dictionary] = [
 		"max_2f_annexes": 1,
 		"allow_wings": ["none", "left_l", "right_l"],
 		"allow_porch": false,
-		"max_main_w": 16.5,
-		"max_main_d": 12.0,
-		"max_annex_w": 13.5,
-		"max_annex_d": 10.5,
-		"max_upper_w": 16.5,
-		"max_upper_d": 11.5,
-		"ground_area_cap_m2": 560.0,
+		"std_main_w": 16.0,
+		"std_main_d": 11.6,
+		"std_annex_w": 12.8,
+		"std_annex_d": 9.6,
+		"std_upper_w": 16.0,
+		"std_upper_d": 11.0,
+		"std_2f_annex_w": 11.8,
+		"std_2f_annex_d": 9.0,
+		"max_main_w": 17.6,
+		"max_main_d": 12.6,
+		"max_annex_w": 14.4,
+		"max_annex_d": 10.8,
+		"max_upper_w": 17.6,
+		"max_upper_d": 12.0,
+		"ground_area_cap_m2": 640.0,
 	},
 	{
 		"id": "fp_4x4",
@@ -78,13 +98,21 @@ const FOOTPRINT_TIERS: Array[Dictionary] = [
 		"max_2f_annexes": 2,
 		"allow_wings": ["none", "left_l", "right_l", "rear_t"],
 		"allow_porch": true,
-		"max_main_w": 18.0,
-		"max_main_d": 13.0,
-		"max_annex_w": 15.0,
-		"max_annex_d": 11.0,
-		"max_upper_w": 17.5,
-		"max_upper_d": 12.0,
-		"ground_area_cap_m2": 720.0,
+		"std_main_w": 18.4,
+		"std_main_d": 13.0,
+		"std_annex_w": 14.2,
+		"std_annex_d": 10.6,
+		"std_upper_w": 18.0,
+		"std_upper_d": 12.2,
+		"std_2f_annex_w": 12.8,
+		"std_2f_annex_d": 9.8,
+		"max_main_w": 19.8,
+		"max_main_d": 14.0,
+		"max_annex_w": 15.8,
+		"max_annex_d": 11.8,
+		"max_upper_w": 19.4,
+		"max_upper_d": 13.2,
+		"ground_area_cap_m2": 820.0,
 	},
 	{
 		"id": "fp_5x4",
@@ -99,13 +127,21 @@ const FOOTPRINT_TIERS: Array[Dictionary] = [
 		"max_2f_annexes": 2,
 		"allow_wings": ["none", "left_l", "right_l", "rear_t"],
 		"allow_porch": true,
-		"max_main_w": 20.0,
-		"max_main_d": 14.0,
-		"max_annex_w": 16.0,
-		"max_annex_d": 12.0,
-		"max_upper_w": 19.0,
-		"max_upper_d": 12.5,
-		"ground_area_cap_m2": 880.0,
+		"std_main_w": 21.0,
+		"std_main_d": 14.6,
+		"std_annex_w": 15.6,
+		"std_annex_d": 11.6,
+		"std_upper_w": 20.0,
+		"std_upper_d": 13.4,
+		"std_2f_annex_w": 13.8,
+		"std_2f_annex_d": 10.4,
+		"max_main_w": 22.0,
+		"max_main_d": 15.6,
+		"max_annex_w": 17.2,
+		"max_annex_d": 12.6,
+		"max_upper_w": 21.6,
+		"max_upper_d": 14.4,
+		"ground_area_cap_m2": 1040.0,
 	},
 ]
 
@@ -417,22 +453,16 @@ static func default_blueprint_for_stage(stage: int, roof_color: String = "terrac
 	if st >= 6: room_ids.append("upstairs")
 	if st >= 7: room_ids.append("basement")
 
+	var tier_st := get_footprint_tier(fw, fh)
 	var rooms_bp: Dictionary = {}
 	for rid in room_ids:
 		var rm := ROOM_META[rid] as Dictionary
-		var w_m := float(rm["def_w"])
-		var d_m := float(rm["def_d"])
-		if rid == "main":
-			if is_tent:
-				w_m = 10.4; d_m = 8.0
-			elif st >= 2:
-				w_m = 16.0; d_m = 11.5
-			else:
-				w_m = 13.0; d_m = 9.5
-		elif rid in ["back", "left", "right"]:
-			w_m = 12.5; d_m = 9.5
-		elif rid in ["upstairs", "basement"]:
-			w_m = 16.0; d_m = 11.0
+		var std_sz := get_tier_default_room_size(tier_st, rid, is_tent)
+		var w_m := std_sz.x
+		var d_m := std_sz.y
+		if rid == "main" and not is_tent and st == 2:
+			# Stage 2 legacy expansion on 3x3 plot scales main hall above starter 3x3
+			w_m = 15.2; d_m = 11.0
 		var prev_r: Dictionary = existing_rooms.get(rid, {}) as Dictionary if existing_rooms.get(rid) is Dictionary else {}
 		var th_id := String(prev_r.get("theme", rm["def_theme"]))
 		if not _rsb().has_theme_id(th_id):
@@ -444,7 +474,7 @@ static func default_blueprint_for_stage(stage: int, roof_color: String = "terrac
 			"floor": int(rm["floor"]),
 			"width_m": w_m,
 			"depth_m": d_m,
-			"wall_height_m": 5.0 if is_tent else (6.0 if (rid == "main" and st >= 2) else 5.6),
+			"wall_height_m": default_wall_height_for_width(w_m, is_tent),
 			"theme": th_id,
 			"floor_pattern": fp_i,
 			"finishes": {},
@@ -455,7 +485,7 @@ static func default_blueprint_for_stage(stage: int, roof_color: String = "terrac
 
 	var conns := build_default_connections(room_ids)
 	return {
-		"version": 1,
+		"version": BLUEPRINT_VERSION,
 		"is_tent": is_tent,
 		"footprint_w": fw,
 		"footprint_h": fh,
@@ -486,18 +516,169 @@ static func default_blueprint_for_stage(stage: int, roof_color: String = "terrac
 	}
 
 
+static func get_tier_default_room_size(tier: Dictionary, rid: String, is_tent: bool = false) -> Vector2:
+	if is_tent:
+		return Vector2(TENT_WIDTH_M, TENT_DEPTH_M)
+	if rid == "main":
+		return Vector2(float(tier.get("std_main_w", 13.2)), float(tier.get("std_main_d", 9.8)))
+	if rid in ["upstairs_left", "upstairs_right"]:
+		return Vector2(float(tier.get("std_2f_annex_w", 11.4)), float(tier.get("std_2f_annex_d", 8.8)))
+	if rid in ["upstairs", "basement"]:
+		return Vector2(float(tier.get("std_upper_w", 14.0)), float(tier.get("std_upper_d", 10.0)))
+	return Vector2(float(tier.get("std_annex_w", 11.4)), float(tier.get("std_annex_d", 8.8)))
+
+
+static func default_wall_height_for_width(width_m: float, is_tent: bool = false) -> float:
+	if is_tent:
+		return 5.0
+	if width_m >= 20.0:
+		return 6.3
+	if width_m >= 18.0:
+		return 6.1
+	if width_m >= 15.0:
+		return 5.9
+	return 5.6
+
+
+static func compute_total_indoor_area_m2(bp: Dictionary) -> float:
+	if bool(bp.get("is_tent", false)):
+		return TENT_WIDTH_M * TENT_DEPTH_M
+	var rms: Dictionary = bp.get("rooms", {}) as Dictionary if bp.get("rooms") is Dictionary else {}
+	var tot := 0.0
+	for rk in rms.keys():
+		if rms[rk] is Dictionary:
+			var rd := rms[rk] as Dictionary
+			tot += float(rd.get("width_m", 13.2)) * float(rd.get("depth_m", 9.8))
+	return tot if tot > 1.0 else (13.2 * 9.8)
+
+
 static func default_windows_for_room(rid: String, width_m: float, is_tent: bool = false) -> Array[Dictionary]:
 	if is_tent or rid == "basement":
 		return []
+	var wy := 2.95 if width_m >= 18.0 else 2.82
 	if rid == "back":
 		if width_m >= 14.0:
-			return [{"wall": "back", "offset": -3.2, "y": 2.82}, {"wall": "back", "offset": 3.2, "y": 2.82}]
-		return [{"wall": "back", "offset": 0.0, "y": 2.82}]
-	var off := clampf(width_m * 0.27, 2.2, 5.2)
+			var boff := snappedf(clampf(width_m * 0.26, 3.0, 4.4), 0.25)
+			return [{"wall": "back", "offset": -boff, "y": wy}, {"wall": "back", "offset": boff, "y": wy}]
+		return [{"wall": "back", "offset": 0.0, "y": wy}]
+	# Grand 4x4 & 5x4 halls (>= 18.0m) get 4 symmetric sunlit bays clear of center arch door & corner stairs!
+	if rid in ["main", "upstairs"] and width_m >= 18.0:
+		var inner_off := snappedf(clampf(width_m * 0.155, 2.75, 3.35), 0.25)
+		var outer_off := snappedf(clampf(width_m * 0.305, 5.4, 6.5), 0.25)
+		return [
+			{"wall": "back", "offset": -outer_off, "y": wy},
+			{"wall": "back", "offset": -inner_off, "y": wy},
+			{"wall": "back", "offset": inner_off, "y": wy},
+			{"wall": "back", "offset": outer_off, "y": wy},
+		]
+	var off := snappedf(clampf(width_m * 0.25, 2.2, 4.5), 0.25)
 	return [
-		{"wall": "back", "offset": -off, "y": 2.82},
-		{"wall": "back", "offset": off, "y": 2.82},
+		{"wall": "back", "offset": -off, "y": wy},
+		{"wall": "back", "offset": off, "y": wy},
 	]
+
+
+static func apply_interactive_footprint_selection(working_bp: Dictionary, new_fw: int, new_fh: int) -> Dictionary:
+	## Nintendo-style interactive footprint selector for Renovation Studio:
+	## Upgrading Tent -> 3x3 -> 4x3 -> 4x4 -> 5x4 (or previewing back down before committing)
+	## automatically scales non-custom rooms to the selected footprint tier's spacious standard size!
+	var out := working_bp.duplicate(true)
+	var was_tent := bool(out.get("is_tent", false))
+	var prev_fw := clampi(int(out.get("footprint_w", 3)), 3, 5)
+	var prev_fh := clampi(int(out.get("footprint_h", 3)), 3, 4)
+	var prev_tier := get_footprint_tier(prev_fw, prev_fh)
+	var next_tier := get_footprint_tier(new_fw, new_fh)
+	var next_fw := int(next_tier["w"])
+	var next_fh := int(next_tier["h"])
+	var growing := was_tent or (next_fw * next_fh >= prev_fw * prev_fh)
+
+	out["is_tent"] = false
+	out["footprint_w"] = next_fw
+	out["footprint_h"] = next_fh
+	var rms: Dictionary = (out.get("rooms", {}) as Dictionary).duplicate(true) if out.get("rooms") is Dictionary else {"main": {}}
+	if not rms.has("main"):
+		rms["main"] = {}
+
+	for rk in rms.keys():
+		var rid := String(rk)
+		if not ROOM_META.has(rid):
+			continue
+		var rd: Dictionary = (rms[rk] as Dictionary).duplicate(true) if rms[rk] is Dictionary else {}
+		var is_custom := bool(rd.get("custom_size", false))
+		var prev_std := get_tier_default_room_size(prev_tier, rid, was_tent)
+		var next_std := get_tier_default_room_size(next_tier, rid, false)
+		var cur_w := float(rd.get("width_m", prev_std.x))
+		var cur_d := float(rd.get("depth_m", prev_std.y))
+		var new_w := cur_w
+		var new_d := cur_d
+		if not is_custom:
+			if growing:
+				new_w = maxf(cur_w, next_std.x)
+				new_d = maxf(cur_d, next_std.y)
+			elif is_equal_approx(cur_w, prev_std.x) and is_equal_approx(cur_d, prev_std.y):
+				new_w = next_std.x
+				new_d = next_std.y
+		rd["width_m"] = new_w
+		rd["depth_m"] = new_d
+		rd["wall_height_m"] = default_wall_height_for_width(new_w, false)
+		if not bool(rd.get("windows_customized", false)):
+			rd["windows"] = default_windows_for_room(rid, new_w, false)
+		rms[rid] = rd
+
+	out["rooms"] = rms
+	return normalize_blueprint(out)
+
+
+static func apply_footprint_room_growth(cur_bp: Dictionary, target_raw: Dictionary) -> Dictionary:
+	## Ensures any blueprint (UI, AI Agent `propose_renovation`, or script) that upgrades Tent -> House
+	## or expands outdoor footprint tiles automatically expands untouched indoor rooms to match!
+	var cur := normalize_blueprint(cur_bp)
+	if bool(target_raw.get("is_tent", false)):
+		return normalize_blueprint(target_raw)
+	var was_tent := bool(cur.get("is_tent", false))
+	var cur_fw := int(cur["footprint_w"]); var cur_fh := int(cur["footprint_h"])
+	var tgt_tier := get_footprint_tier(clampi(int(target_raw.get("footprint_w", cur_fw)), 3, 5), clampi(int(target_raw.get("footprint_h", cur_fh)), 3, 4))
+	var tgt_fw := int(tgt_tier["w"]); var tgt_fh := int(tgt_tier["h"])
+	if not was_tent and (tgt_fw * tgt_fh) <= (cur_fw * cur_fh):
+		return normalize_blueprint(target_raw)
+
+	var patched := target_raw.duplicate(true)
+	var cur_rooms: Dictionary = cur.get("rooms", {}) as Dictionary
+	var raw_rooms: Dictionary = (patched.get("rooms", {}) as Dictionary).duplicate(true) if patched.get("rooms") is Dictionary else {}
+	if not raw_rooms.has("main"):
+		raw_rooms["main"] = {}
+
+	for rk in raw_rooms.keys():
+		var rid := String(rk)
+		if not ROOM_META.has(rid):
+			continue
+		var r_in: Dictionary = (raw_rooms[rk] as Dictionary).duplicate(true) if raw_rooms[rk] is Dictionary else {}
+		if bool(r_in.get("custom_size", false)):
+			continue
+		var std_sz := get_tier_default_room_size(tgt_tier, rid, false)
+		var cr: Dictionary = cur_rooms.get(rid, {}) as Dictionary if cur_rooms.get(rid) is Dictionary else {}
+		var cw := float(cr.get("width_m", TENT_WIDTH_M if was_tent else std_sz.x))
+		var cd := float(cr.get("depth_m", TENT_DEPTH_M if was_tent else std_sz.y))
+		var tw := float(r_in.get("width_m", std_sz.x))
+		var td := float(r_in.get("depth_m", std_sz.y))
+		var grew := false
+		if not r_in.has("width_m") or is_equal_approx(tw, cw) or (was_tent and tw <= TENT_WIDTH_M + 0.05):
+			if std_sz.x > tw + 0.05:
+				r_in["width_m"] = std_sz.x
+				grew = true
+		if not r_in.has("depth_m") or is_equal_approx(td, cd) or (was_tent and td <= TENT_DEPTH_M + 0.05):
+			if std_sz.y > td + 0.05:
+				r_in["depth_m"] = std_sz.y
+				grew = true
+		if grew or was_tent:
+			var final_w := float(r_in.get("width_m", std_sz.x))
+			r_in["wall_height_m"] = default_wall_height_for_width(final_w, false)
+			if not bool(r_in.get("windows_customized", false)):
+				r_in["windows"] = default_windows_for_room(rid, final_w, false)
+		raw_rooms[rid] = r_in
+
+	patched["rooms"] = raw_rooms
+	return normalize_blueprint(patched)
 
 
 static func build_default_connections(room_ids: Array) -> Array[Dictionary]:
@@ -534,6 +715,7 @@ static func normalize_blueprint(raw: Dictionary) -> Dictionary:
 		fw = 3; fh = 3
 		tier = FOOTPRINT_TIERS[0]
 
+	var is_legacy_v1_save := (not is_tent) and raw.has("version") and int(raw.get("version", BLUEPRINT_VERSION)) < BLUEPRINT_VERSION
 	var raw_rooms: Dictionary = raw.get("rooms", {}) as Dictionary if raw.get("rooms") is Dictionary else {}
 	var rooms_out: Dictionary = {}
 	var has_2f_room := false
@@ -547,11 +729,23 @@ static func normalize_blueprint(raw: Dictionary) -> Dictionary:
 		var fl := int(meta["floor"])
 		if fl == 2:
 			has_2f_room = true
+		var tier_std := get_tier_default_room_size(tier, rid, is_tent)
 		var max_w := float(tier["max_main_w"]) if rid == "main" else (float(tier["max_upper_w"]) if fl != 1 else float(tier["max_annex_w"]))
 		var max_d := float(tier["max_main_d"]) if rid == "main" else (float(tier["max_upper_d"]) if fl != 1 else float(tier["max_annex_d"]))
-		var w_m := 10.4 if is_tent else clampf(snappedf(float(r_in.get("width_m", meta["def_w"])), 0.2), float(meta["min_w"]), max_w)
-		var d_m := 8.0 if is_tent else clampf(snappedf(float(r_in.get("depth_m", meta["def_d"])), 0.2), float(meta["min_d"]), max_d)
-		var wh_m := 5.0 if is_tent else clampf(float(r_in.get("wall_height_m", 6.0 if w_m >= 15.0 else 5.6)), 5.0, 6.4)
+		var in_w := float(r_in.get("width_m", tier_std.x))
+		var in_d := float(r_in.get("depth_m", tier_std.y))
+		var legacy_grew_w := false
+		if is_legacy_v1_save and not bool(r_in.get("custom_size", false)):
+			if tier_std.x > in_w + 0.05:
+				in_w = tier_std.x
+				legacy_grew_w = true
+			if tier_std.y > in_d + 0.05:
+				in_d = tier_std.y
+		var w_m := TENT_WIDTH_M if is_tent else clampf(snappedf(in_w, 0.2), float(meta["min_w"]), max_w)
+		var d_m := TENT_DEPTH_M if is_tent else clampf(snappedf(in_d, 0.2), float(meta["min_d"]), max_d)
+		var def_wh := default_wall_height_for_width(w_m, is_tent)
+		var raw_wh := def_wh if legacy_grew_w else float(r_in.get("wall_height_m", def_wh))
+		var wh_m := 5.0 if is_tent else clampf(maxf(raw_wh, def_wh) if is_legacy_v1_save else raw_wh, 5.0, 6.6)
 		var th_id := String(r_in.get("theme", meta["def_theme"]))
 		if not _rsb().has_theme_id(th_id):
 			th_id = String(meta["def_theme"])
@@ -563,20 +757,25 @@ static func normalize_blueprint(raw: Dictionary) -> Dictionary:
 				fin_clean[fk] = String(fin_in[fk])
 		var wins_out: Array[Dictionary] = []
 		var raw_wins: Variant = r_in.get("windows", null)
-		if raw_wins is Array and not is_tent and rid != "basement":
-			for wv in (raw_wins as Array):
-				if wv is Dictionary and wins_out.size() < 4:
-					var wd := wv as Dictionary
-					var wall_s := String(wd.get("wall", "back")).strip_edges().to_lower()
-					if wall_s in ["back", "left", "right"]:
-						var max_off := (w_m * 0.5 - 1.5) if wall_s == "back" else (d_m * 0.5 - 1.5)
-						wins_out.append({
-							"wall": wall_s,
-							"offset": snappedf(clampf(float(wd.get("offset", 0.0)), -max_off, max_off), 0.25),
-							"y": clampf(float(wd.get("y", 2.82)), 2.2, 3.2),
-						})
-		else:
-			wins_out = default_windows_for_room(rid, w_m, is_tent)
+		var win_custom := bool(r_in.get("windows_customized", false))
+		var has_nonempty_wins := (raw_wins is Array) and not (raw_wins as Array).is_empty()
+		if not is_tent and rid != "basement":
+			if legacy_grew_w and not win_custom:
+				wins_out = default_windows_for_room(rid, w_m, false)
+			elif has_nonempty_wins or (raw_wins is Array and win_custom):
+				for wv in (raw_wins as Array):
+					if wv is Dictionary and wins_out.size() < 4:
+						var wd := wv as Dictionary
+						var wall_s := String(wd.get("wall", "back")).strip_edges().to_lower()
+						if wall_s in ["back", "left", "right"]:
+							var max_off := (w_m * 0.5 - 1.5) if wall_s == "back" else (d_m * 0.5 - 1.5)
+							wins_out.append({
+								"wall": wall_s,
+								"offset": snappedf(clampf(float(wd.get("offset", 0.0)), -max_off, max_off), 0.25),
+								"y": clampf(float(wd.get("y", 2.82)), 2.2, 3.2),
+							})
+			else:
+				wins_out = default_windows_for_room(rid, w_m, false)
 		var part_out: Dictionary = {}
 		var p_in: Variant = r_in.get("partition", null)
 		if p_in is Dictionary and bool((p_in as Dictionary).get("enabled", false)) and not is_tent:
@@ -588,7 +787,7 @@ static func normalize_blueprint(raw: Dictionary) -> Dictionary:
 				"return_m": snappedf(clampf(float(pd.get("return_m", 0.0)), -3.0, 3.0), 0.5),
 			}
 		var gdoor := (not is_tent) and (rid in ["back", "left", "right"]) and bool(r_in.get("garden_door", false))
-		rooms_out[rid] = {
+		var room_dict := {
 			"id": rid,
 			"floor": fl,
 			"width_m": w_m,
@@ -601,19 +800,25 @@ static func normalize_blueprint(raw: Dictionary) -> Dictionary:
 			"partition": part_out,
 			"garden_door": gdoor,
 		}
+		if bool(r_in.get("custom_size", false)):
+			room_dict["custom_size"] = true
+		if win_custom:
+			room_dict["windows_customized"] = true
+		rooms_out[rid] = room_dict
 
 	var floors := clampi(int(raw.get("floors", 2 if has_2f_room else 1)), 1, int(tier["max_floors"]))
 	if has_2f_room:
 		floors = maxi(floors, 2)
 		if not rooms_out.has("upstairs"):
 			var um := ROOM_META["upstairs"] as Dictionary
+			var up_std := get_tier_default_room_size(tier, "upstairs", false)
 			rooms_out["upstairs"] = {
 				"id": "upstairs", "floor": 2,
-				"width_m": minf(float(um["def_w"]), float(tier["max_upper_w"])),
-				"depth_m": minf(float(um["def_d"]), float(tier["max_upper_d"])),
-				"wall_height_m": 5.8, "theme": String(um["def_theme"]),
+				"width_m": minf(up_std.x, float(tier["max_upper_w"])),
+				"depth_m": minf(up_std.y, float(tier["max_upper_d"])),
+				"wall_height_m": default_wall_height_for_width(up_std.x, false), "theme": String(um["def_theme"]),
 				"floor_pattern": -1, "finishes": {},
-				"windows": default_windows_for_room("upstairs", float(um["def_w"]), false),
+				"windows": default_windows_for_room("upstairs", up_std.x, false),
 				"partition": {}, "garden_door": false,
 			}
 	if is_tent:
@@ -678,7 +883,7 @@ static func normalize_blueprint(raw: Dictionary) -> Dictionary:
 		stair_side = "right"
 
 	return {
-		"version": 1,
+		"version": BLUEPRINT_VERSION,
 		"is_tent": is_tent,
 		"footprint_w": fw,
 		"footprint_h": fh,
@@ -1469,7 +1674,7 @@ static func validate_and_quote(
 ) -> Dictionary:
 	## Complete validation + conflict analysis + suggested site adjustment + deterministic quote!
 	var cur := normalize_blueprint(current_bp_raw)
-	var tgt := normalize_blueprint(target_bp_raw)
+	var tgt := apply_footprint_room_growth(cur, target_bp_raw)
 	var errs: Array[String] = []
 	var suggestions: Array[Dictionary] = []
 
@@ -1630,7 +1835,18 @@ static func validate_and_quote(
 			add_mat.call("wood_normal", charged_rooms * 8)
 			add_mat.call("wood_soft", charged_rooms * 6)
 			add_mat.call("clay", charged_rooms * 4)
-		var area_steps := int(ceil(float(diff["area_delta_m2"]) / 5.0))
+		# Include baseline tier room growth already paid for by tent_to_house / footprint_tile_delta!
+		var included_fp_area := 0.0
+		if bool(diff["tent_to_house"]) or fp_d > 0:
+			var cur_tier_q := get_footprint_tier(int(cur["footprint_w"]), int(cur["footprint_h"]))
+			for r_inc_k in (cur["rooms"] as Dictionary).keys():
+				var rid_inc := String(r_inc_k)
+				if tgt_rooms.has(rid_inc):
+					var c_std := get_tier_default_room_size(cur_tier_q, rid_inc, bool(cur["is_tent"]))
+					var t_std := get_tier_default_room_size(tier, rid_inc, false)
+					included_fp_area += maxf(0.0, (t_std.x * t_std.y) - (c_std.x * c_std.y))
+		var billable_area_m2 := maxf(0.0, float(diff["area_delta_m2"]) - included_fp_area)
+		var area_steps := int(ceil(billable_area_m2 / 5.0))
 		if area_steps > 0:
 			fee_g += area_steps * COST_PER_5M2_AREA_G
 			dur_s += area_steps * DUR_PER_5M2_AREA_SEC

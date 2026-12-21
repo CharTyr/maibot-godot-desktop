@@ -736,30 +736,51 @@ func _cycle_str(arr: Array, cur_s: String, dir: int = 1) -> String:
 	return String(arr[posmod(idx + dir, arr.size())])
 
 
-func _compute_floorplan_room_rects(fr: Rect2) -> Dictionary:
+func _compute_floorplan_room_rects(fr: Rect2, bp_override: Dictionary = {}) -> Dictionary:
+	var pbp := bp_override if not bp_override.is_empty() else _get_preview_blueprint()
+	var rms: Dictionary = pbp.get("rooms", {}) as Dictionary if pbp.get("rooms") is Dictionary else {}
+	var is_t := bool(pbp.get("is_tent", false))
+	var mr: Dictionary = rms.get("main", {}) as Dictionary if rms.get("main") is Dictionary else {}
+	var mw_m := 10.4 if is_t else float(mr.get("width_m", 13.2))
+	var md_m := 8.0 if is_t else float(mr.get("depth_m", 9.8))
+	var tw := clampf((mw_m - 10.4) / 11.6, 0.0, 1.0)
+	var td := clampf((md_m - 8.0) / 7.6, 0.0, 1.0)
+
 	var compact_fp := fr.size.x < 210.0
-	var c1 := fr.position.x + fr.size.x * (0.43 if compact_fp else 0.45)
-	var cy1 := fr.position.y + fr.size.y * 0.47
+	var c1 := roundf(fr.position.x + fr.size.x * (0.43 if compact_fp else 0.44))
+	var cy1 := roundf(fr.position.y + fr.size.y * 0.50)
 	if compact_fp:
+		var m_w := roundf(lerpf(31.0, 44.0, tw))
+		var m_h := roundf(lerpf(18.0, 25.0, td))
+		var main_r := Rect2(roundf(c1 - m_w * 0.5), roundf(cy1 - m_h * 0.5), m_w, m_h)
+		var b_w := roundf(lerpf(28.0, 35.0, tw))
+		var s_w := roundf(lerpf(25.0, 29.0, tw))
+		var s_h := roundf(lerpf(17.0, 20.0, td))
 		return {
-			"main": Rect2(c1 - 19.0, cy1 - 10.0, 38.0, 22.0),
-			"back": Rect2(c1 - 16.0, cy1 - 32.0, 32.0, 18.0),
-			"left": Rect2(c1 - 53.0, cy1 - 9.0, 30.0, 20.0),
-			"right": Rect2(c1 + 23.0, cy1 - 9.0, 30.0, 20.0),
-			"upstairs": Rect2(fr.end.x - 36.0, fr.position.y + 8.0, 30.0, 16.0),
-			"upstairs_left": Rect2(fr.end.x - 36.0, fr.position.y + 27.0, 30.0, 15.0),
-			"upstairs_right": Rect2(fr.end.x - 36.0, fr.position.y + 45.0, 30.0, 15.0),
-			"basement": Rect2(fr.position.x + 6.0, fr.position.y + 8.0, 30.0, 16.0),
+			"main": main_r,
+			"back": Rect2(roundf(c1 - b_w * 0.5), main_r.position.y - 20.0, b_w, 17.0),
+			"left": Rect2(main_r.position.x - s_w - 3.0, roundf(cy1 - s_h * 0.5), s_w, s_h),
+			"right": Rect2(main_r.end.x + 3.0, roundf(cy1 - s_h * 0.5), s_w, s_h),
+			"upstairs": Rect2(fr.end.x - 35.0, fr.position.y + 8.0, 29.0, 16.0),
+			"upstairs_left": Rect2(fr.end.x - 35.0, fr.position.y + 27.0, 29.0, 15.0),
+			"upstairs_right": Rect2(fr.end.x - 35.0, fr.position.y + 45.0, 29.0, 15.0),
+			"basement": Rect2(fr.position.x + 6.0, fr.position.y + 8.0, 29.0, 16.0),
 		}
+	var m_w2 := roundf(lerpf(38.0, 56.0, tw))
+	var m_h2 := roundf(lerpf(20.0, 30.0, td))
+	var main_r2 := Rect2(roundf(c1 - m_w2 * 0.5), roundf(cy1 - m_h2 * 0.5), m_w2, m_h2)
+	var b_w2 := roundf(lerpf(34.0, 44.0, tw))
+	var s_w2 := roundf(lerpf(31.0, 36.0, tw))
+	var s_h2 := roundf(lerpf(19.0, 23.0, td))
 	return {
-		"main": Rect2(c1 - 23.0, cy1 - 11.0, 46.0, 24.0),
-		"back": Rect2(c1 - 19.0, cy1 - 36.0, 38.0, 20.0),
-		"left": Rect2(c1 - 63.0, cy1 - 10.0, 36.0, 22.0),
-		"right": Rect2(c1 + 27.0, cy1 - 10.0, 36.0, 22.0),
-		"upstairs": Rect2(fr.end.x - 42.0, fr.position.y + 10.0, 34.0, 18.0),
-		"upstairs_left": Rect2(fr.end.x - 42.0, fr.position.y + 32.0, 34.0, 16.0),
-		"upstairs_right": Rect2(fr.end.x - 42.0, fr.position.y + 52.0, 34.0, 16.0),
-		"basement": Rect2(fr.position.x + 8.0, fr.position.y + 10.0, 34.0, 18.0),
+		"main": main_r2,
+		"back": Rect2(roundf(c1 - b_w2 * 0.5), main_r2.position.y - 23.0, b_w2, 19.0),
+		"left": Rect2(main_r2.position.x - s_w2 - 4.0, roundf(cy1 - s_h2 * 0.5), s_w2, s_h2),
+		"right": Rect2(main_r2.end.x + 4.0, roundf(cy1 - s_h2 * 0.5), s_w2, s_h2),
+		"upstairs": Rect2(fr.end.x - 41.0, fr.position.y + 10.0, 33.0, 18.0),
+		"upstairs_left": Rect2(fr.end.x - 41.0, fr.position.y + 32.0, 33.0, 16.0),
+		"upstairs_right": Rect2(fr.end.x - 41.0, fr.position.y + 52.0, 33.0, 16.0),
+		"basement": Rect2(fr.position.x + 8.0, fr.position.y + 10.0, 33.0, 18.0),
 	}
 
 
@@ -1375,14 +1396,13 @@ func _handle_button(action: String, payload: Variant) -> void:
 			ValleyPocketUiTheme.play_sfx("tab", self)
 		"set_footprint":
 			var p_arr := payload as Array
-			_working_bp["is_tent"] = false
-			_working_bp["footprint_w"] = int(p_arr[0])
-			_working_bp["footprint_h"] = int(p_arr[1])
+			_working_bp = Blueprint.apply_interactive_footprint_selection(_working_bp, int(p_arr[0]), int(p_arr[1]))
 			_refresh_quote_and_preview(true)
 			ValleyPocketUiTheme.play_sfx("press", self)
 		"set_floors":
 			var fl := int(payload)
-			_working_bp["is_tent"] = false
+			if bool(_working_bp.get("is_tent", false)):
+				_working_bp = Blueprint.apply_interactive_footprint_selection(_working_bp, int(_working_bp.get("footprint_w", 3)), int(_working_bp.get("footprint_h", 3)))
 			_working_bp["floors"] = fl
 			var rms: Dictionary = (_working_bp["rooms"] as Dictionary).duplicate(true)
 			if fl >= 2 and not rms.has("upstairs"):
@@ -1391,11 +1411,13 @@ func _handle_button(action: String, payload: Variant) -> void:
 				rms.erase("upstairs"); rms.erase("upstairs_left"); rms.erase("upstairs_right")
 			_working_bp["rooms"] = rms
 			_working_bp["connections"] = Blueprint.build_default_connections(rms.keys())
+			_working_bp = Blueprint.normalize_blueprint(_working_bp)
 			_refresh_quote_and_preview(true)
 			ValleyPocketUiTheme.play_sfx("press", self)
 		"room_pill":
 			var rid := String(payload)
-			_working_bp["is_tent"] = false
+			if bool(_working_bp.get("is_tent", false)):
+				_working_bp = Blueprint.apply_interactive_footprint_selection(_working_bp, int(_working_bp.get("footprint_w", 3)), int(_working_bp.get("footprint_h", 3)))
 			var rms: Dictionary = (_working_bp["rooms"] as Dictionary).duplicate(true)
 			if not rms.has(rid):
 				rms[rid] = {}
@@ -1414,6 +1436,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_selected_room = rid
 			_working_bp["rooms"] = rms
 			_working_bp["connections"] = Blueprint.build_default_connections(rms.keys())
+			_working_bp = Blueprint.normalize_blueprint(_working_bp)
 			_refresh_quote_and_preview(true)
 			ValleyPocketUiTheme.play_sfx("press", self)
 		"remove_selected_room":
@@ -1432,15 +1455,21 @@ func _handle_button(action: String, payload: Variant) -> void:
 		"resize_room":
 			var pa := payload as Array
 			var axis := String(pa[0]); var delta_m := float(pa[1])
+			if bool(_working_bp.get("is_tent", false)):
+				_working_bp = Blueprint.apply_interactive_footprint_selection(_working_bp, int(_working_bp.get("footprint_w", 3)), int(_working_bp.get("footprint_h", 3)))
 			var rms: Dictionary = (_working_bp["rooms"] as Dictionary).duplicate(true)
 			if rms.has(_selected_room):
 				var rd: Dictionary = (rms[_selected_room] as Dictionary).duplicate(true)
 				if axis == "w":
-					rd["width_m"] = float(rd.get("width_m", 13.0)) + delta_m
+					rd["width_m"] = float(rd.get("width_m", 13.2)) + delta_m
 				else:
-					rd["depth_m"] = float(rd.get("depth_m", 9.6)) + delta_m
+					rd["depth_m"] = float(rd.get("depth_m", 9.8)) + delta_m
+				rd["custom_size"] = true
+				if not bool(rd.get("windows_customized", false)):
+					rd["windows"] = Blueprint.default_windows_for_room(_selected_room, float(rd.get("width_m", 13.2)), false)
 				rms[_selected_room] = rd
 				_working_bp["rooms"] = rms
+				_working_bp = Blueprint.normalize_blueprint(_working_bp)
 				_refresh_quote_and_preview(false)
 				ValleyPocketUiTheme.play_sfx("tab", self)
 		"toggle_partition":
@@ -1813,7 +1842,8 @@ func _draw() -> void:
 		if tex != null:
 			draw_texture_rect(tex, _preview_rect.grow(-3.0), false)
 	var pbp := _get_preview_blueprint()
-	var pv_badge := "帐篷" if bool(pbp.get("is_tent", false)) else ("%d×%d · %d层" % [int(pbp["footprint_w"]), int(pbp["footprint_h"]), int(pbp["floors"])])
+	var pv_area := int(roundf(Blueprint.compute_total_indoor_area_m2(pbp)))
+	var pv_badge := ("帐篷 · %dm²" % pv_area) if bool(pbp.get("is_tent", false)) else ("%d×%d · %d层 · %dm²" % [int(pbp["footprint_w"]), int(pbp["footprint_h"]), int(pbp["floors"]), pv_area])
 	var pv_bw := clampf(M.measure_text_px(pv_badge, 12) + 46.0, 74.0, _preview_rect.size.x - 38.0)
 	M.draw_badge_pill(self, Rect2(_preview_rect.position.x + 5.0, _preview_rect.position.y + 5.0, pv_bw, 19.0), "home", pv_badge)
 
@@ -1987,7 +2017,7 @@ func _draw_button_item(f: Font, b: Dictionary) -> void:
 
 func _draw_floorplan_schematic(f: Font, fr: Rect2, bp: Dictionary) -> void:
 	var rms: Dictionary = bp.get("rooms", {}) as Dictionary
-	var fp_rects := _compute_floorplan_room_rects(fr)
+	var fp_rects := _compute_floorplan_room_rects(fr, bp)
 
 	# Draw blueprint corridor connection strokes between linked rooms!
 	var conns: Array = bp.get("connections", []) as Array if bp.get("connections") is Array else []
@@ -2052,13 +2082,16 @@ func _draw_structure_info(f: Font, br: Rect2) -> void:
 	var rd: Dictionary = rms.get(_selected_room, {}) as Dictionary
 	var rmeta: Dictionary = Blueprint.ROOM_META.get(_selected_room, {"floor": 1}) as Dictionary
 	var fl_tag := "地下" if int(rmeta["floor"]) < 0 else ("%d层" % int(rmeta["floor"]))
-	var r_title := "%s · %s" % [String(ROOM_SHORT_ZH.get(_selected_room, "主厅")), fl_tag]
+	var rw_val := float(rd.get("width_m", 10.4 if bool(_working_bp.get("is_tent", false)) else 13.2))
+	var rd_val := float(rd.get("depth_m", 8.0 if bool(_working_bp.get("is_tent", false)) else 9.8))
+	var rm_area := int(roundf(rw_val * rd_val))
+	var r_title := "%s · %s · %dm²" % [String(ROOM_SHORT_ZH.get(_selected_room, "主厅")), fl_tag, rm_area]
 	var cx := ix + 8.0
 	var cw := iw - 16.0
 	var ic_r := M.get_duotone_icon("arch", 12, false)
 	if ic_r != null:
 		draw_texture(ic_r, Vector2(cx, card_y + 9.0))
-	M.draw_text(self, f, Vector2(cx + 16.0, card_y + 19.0), r_title, HORIZONTAL_ALIGNMENT_LEFT, 100.0, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(cx + 16.0, card_y + 19.0), M.fit_text_px(r_title, cw - 110.0, 12), HORIZONTAL_ALIGNMENT_LEFT, cw - 110.0, 12, M.COL_INK_DEEP, true)
 
 	# Room count chip (only when not overlapped by Remove button)
 	var tier := Blueprint.get_footprint_tier(int(_working_bp["footprint_w"]), int(_working_bp["footprint_h"]))
@@ -2067,15 +2100,15 @@ func _draw_structure_info(f: Font, br: Rect2) -> void:
 	var cap_x := cx + cw - (94.0 if _selected_room != "main" else 48.0)
 	M.draw_text(self, f, Vector2(cap_x, card_y + 19.0), cap_txt, HORIZONTAL_ALIGNMENT_RIGHT, 44.0, 12, M.COL_SCREEN_DIM)
 
-	# Width & Depth numeric readouts centered between [-] and [+]
+	# Width & Depth numeric readouts centered between [-] and [+] (1-decimal precision so tier upgrades are crisp!)
 	var st_y := card_y + (28.0 if _is_compact else 32.0)
 	var st_h := 20.0 if _is_compact else 22.0
 	var half_c := floorf((cw - 8.0) * 0.5)
 	M.draw_text(self, f, Vector2(cx, M.text_baseline_y(st_y, st_h, 12)), "宽", HORIZONTAL_ALIGNMENT_LEFT, 18.0, 12, M.COL_SCREEN_DIM)
-	M.draw_text(self, f, Vector2(cx + 42.0, M.text_baseline_y(st_y, st_h, 12)), "%.0fm" % float(rd.get("width_m", 13.0)), HORIZONTAL_ALIGNMENT_CENTER, half_c - 64.0, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(cx + 42.0, M.text_baseline_y(st_y, st_h, 12)), "%.1fm" % rw_val, HORIZONTAL_ALIGNMENT_CENTER, half_c - 64.0, 12, M.COL_INK_DEEP, true)
 	var rx2 := cx + half_c + 8.0
 	M.draw_text(self, f, Vector2(rx2, M.text_baseline_y(st_y, st_h, 12)), "深", HORIZONTAL_ALIGNMENT_LEFT, 18.0, 12, M.COL_SCREEN_DIM)
-	M.draw_text(self, f, Vector2(rx2 + 42.0, M.text_baseline_y(st_y, st_h, 12)), "%.0fm" % float(rd.get("depth_m", 9.6)), HORIZONTAL_ALIGNMENT_CENTER, half_c - 64.0, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(rx2 + 42.0, M.text_baseline_y(st_y, st_h, 12)), "%.1fm" % rd_val, HORIZONTAL_ALIGNMENT_CENTER, half_c - 64.0, 12, M.COL_INK_DEEP, true)
 
 	# Band 3: Visual Cost + 3D Baked Material Thumbnails Strip!
 	var qy := br.end.y - (50.0 if _is_compact else 56.0)

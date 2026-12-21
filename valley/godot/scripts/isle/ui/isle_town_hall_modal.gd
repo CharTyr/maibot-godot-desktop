@@ -15,7 +15,6 @@ const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall
 const IsleConstructionScript = preload("res://scripts/isle/facilities/isle_construction.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd")
-const IsleIslandEvalScript = preload("res://scripts/isle/meta/isle_island_eval.gd")
 
 signal save_tune_requested(notes: Array)
 signal save_flag_requested(pixels: PackedInt32Array)
@@ -25,8 +24,6 @@ signal start_incline_requested(style_id: String)
 signal donate_project_requested(amount: int)
 signal cancel_project_requested()
 signal buy_plot_requested()
-signal refresh_rating_requested()
-signal claim_golden_can_requested()
 signal closed()
 
 const TABS := [
@@ -34,7 +31,6 @@ const TABS := [
 	{"id": "flag", "label": "旗帜", "short": "旗帜", "icon": "flag"},
 	{"id": "ordinance", "label": "条例", "short": "条例", "icon": "star"},
 	{"id": "infra", "label": "基建", "short": "基建", "icon": "bridge"},
-	{"id": "rating", "label": "星级", "short": "星级", "icon": "star_rating"},
 ]
 const ORDINANCE_EFFECT_ZH: Dictionary = {
 	"beautiful": "花木繁茂 · 减少杂草与垃圾",
@@ -52,7 +48,6 @@ var town_hall: IsleTownHallScript
 var construction: IsleConstructionScript
 var wallet: IsleWalletScript
 var villagers: IsleVillagersScript
-var island_eval: IsleIslandEvalScript = null
 var concert: Variant = null
 var diy: Variant = null
 var thumb_baker: Variant = null
@@ -121,21 +116,15 @@ func setup(p_db: IsleContentDBScript, p_th: IsleTownHallScript, p_con: IsleConst
 	thumb_baker = p_baker
 
 
-func setup_m6(p_eval: IsleIslandEvalScript, p_concert: Variant = null, p_diy: Variant = null) -> void:
-	island_eval = p_eval
+func setup_m6(_p_eval: Variant = null, p_concert: Variant = null, p_diy: Variant = null) -> void:
 	concert = p_concert
 	diy = p_diy
-
-
-func trigger_star_stamp_anim() -> void:
-	_star_anim_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
-	queue_redraw()
 
 
 func open_modal(initial_tab: String = "tune") -> void:
 	is_open = true
 	visible = true
-	active_tab = initial_tab if initial_tab in ["tune", "flag", "ordinance", "infra", "rating"] else "tune"
+	active_tab = initial_tab if initial_tab in ["tune", "flag", "ordinance", "infra"] else ("ordinance" if initial_tab == "rating" else "tune")
 	_status_msg = ""
 	_tune_playing = false
 	_tune_play_step = -1
@@ -144,8 +133,6 @@ func open_modal(initial_tab: String = "tune") -> void:
 	_kstate.reset(self)
 	if villagers != null and villagers.manager_only and _infra_sub == "plot":
 		_infra_sub = "bridge"
-	if active_tab == "rating":
-		trigger_star_stamp_anim()
 	if town_hall != null:
 		_edit_tune = town_hall.tune.duplicate()
 		_edit_flag = town_hall.flag_pixels.duplicate()
@@ -196,9 +183,6 @@ func get_panel_rect() -> Rect2:
 func _process(delta: float) -> void:
 	if not is_open:
 		return
-	if active_tab == "rating" and _star_anim_t < 1.0:
-		_star_anim_t = minf(1.0, _star_anim_t + delta / 0.42)
-		queue_redraw()
 	if not _tune_playing:
 		return
 	_tune_play_acc += delta
@@ -306,8 +290,6 @@ func _gui_input(event: InputEvent) -> void:
 					active_tab = nid
 					_tune_playing = false
 					_status_msg = ""
-					if active_tab == "rating":
-						trigger_star_stamp_anim()
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw()
 				accept_event()
@@ -346,13 +328,6 @@ func _gui_input(event: InputEvent) -> void:
 					break
 
 
-func _is_golden_can_claimable_live() -> bool:
-	if island_eval == null or island_eval.golden_can_diy_granted:
-		return false
-	var rep := island_eval.compute_report(tile_map, db, villagers, town_hall, construction)
-	return int(rep.get("stars", island_eval.cached_stars)) >= 5
-
-
 func _trigger_primary_cta() -> void:
 	ValleyPocketUiTheme.play_sfx("confirm", self)
 	match active_tab:
@@ -371,12 +346,7 @@ func _trigger_primary_cta() -> void:
 				start_incline_requested.emit(_sel_infra_id)
 			elif _infra_sub == "plot":
 				buy_plot_requested.emit()
-		"rating":
-			if _is_golden_can_claimable_live():
-				claim_golden_can_requested.emit()
-			else:
-				trigger_star_stamp_anim()
-				refresh_rating_requested.emit()
+
 
 
 func _handle_hit(kind: String, val: Variant) -> void:
@@ -539,8 +509,6 @@ func _draw() -> void:
 		_draw_flag_tab(f)
 	elif active_tab == "ordinance":
 		_draw_ordinance_tab(f)
-	elif active_tab == "rating":
-		_draw_rating_tab(f)
 	else:
 		_draw_infra_tab(f)
 
@@ -574,11 +542,7 @@ func _draw() -> void:
 				cta_lbl = "购买宅地"
 			else:
 				cta_lbl = "启动工程"
-		"rating":
-			foot_icon = "star_rating"
-			var can_claim_gold := _is_golden_can_claimable_live()
-			cta_icon = "gift" if can_claim_gold else "sparkle"
-			cta_lbl = "领金水壶" if can_claim_gold else "刷新评级"
+
 	if not foot_txt.is_empty():
 		M.draw_badge_pill(self, Rect2(pill_x, foot_y, pill_w, foot_h), foot_icon, foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 	M.draw_icon_keycap(self, _cta_rect, cta_icon, cta_lbl, "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
@@ -867,105 +831,3 @@ func _draw_infra_tab(f: Font) -> void:
 		_hit_boxes.append({"rect": r, "kind": "infra_pick", "val": iid, "hit_key": ipk})
 
 
-func _draw_rating_tab(f: Font) -> void:
-	M.draw_lcd_screen(self, _body_rect, false, true)
-	var rep: Dictionary = {}
-	if island_eval != null:
-		# Pure read-only live report (ZERO state mutation inside _draw() & always up-to-date on tab switch!)
-		rep = island_eval.compute_report(tile_map, db, villagers, town_hall, construction)
-	var stars := int(rep.get("stars", island_eval.cached_stars if island_eval != null else 1))
-	var dev_pts := int(rep.get("dev_pts", island_eval.cached_dev_pts if island_eval != null else 0))
-	var scn_pts := int(rep.get("scenery_pts", island_eval.cached_scenery_pts if island_eval != null else 0))
-	var vil_cnt := int(rep.get("villager_count", villagers.get_villager_count() if villagers != null else 0))
-	var infra_cnt := int(rep.get("bridge_count", 0)) + int(rep.get("incline_count", 0))
-	var furn_cnt := int(rep.get("furniture_count", 0))
-	var flora_cnt := int(rep.get("adult_tree_count", 0)) + int(rep.get("flower_count", 0))
-	var diy_cnt := int(rep.get("diy_outdoor_count", 0))
-	var clutter_cnt := int(rep.get("clutter_count", 0))
-
-	var bx := _body_rect.position.x
-	var by := _body_rect.position.y
-	var bw := _body_rect.size.x
-	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 540.0)
-	var pad := 12.0 if not is_large else 20.0
-
-	# Region A: Centered 5-Star Stamp Display ($animate STAR_STAMP) with exact 24px integer icons
-	var slot_sz := 38.0 if _tier != M.TIER_DESKTOP else (58.0 if is_large else 44.0)
-	var slot_gap := 10.0 if not is_large else 14.0
-	var total_sw := 5.0 * slot_sz + 4.0 * slot_gap
-	var sx0 := roundf(bx + (bw - total_sw) * 0.5)
-	var sy0 := by + (10.0 if _tier != M.TIER_DESKTOP else (22.0 if is_large else 14.0))
-	var anim_sec := _star_anim_t * 0.42
-	var star_px := 24
-	for si in range(5):
-		var lit := (si < stars)
-		var sr := Rect2(sx0 + float(si) * (slot_sz + slot_gap), sy0, slot_sz, slot_sz)
-		if lit:
-			var u := clampf((anim_sec - float(si) * STAR_STAMP_STAGGER_S) / STAR_STAMP_DUR_S, 0.0, 1.0)
-			if DisplayServer.get_name() == "headless":
-				u = 1.0
-			var sc := lerpf(STAR_STAMP_START_SCALE, 1.0, IsleMotionScript.ease_out_gentle_back(u))
-			var al := clampf(u / 0.62, 0.0, 1.0)
-			var w_sc := roundf(slot_sz * sc)
-			var off := roundf((slot_sz - w_sc) * 0.5)
-			var ar := Rect2(sr.position.x + off, sr.position.y + off, w_sc, w_sc)
-			M._draw_chamfer_rect(self, ar.position.x, ar.position.y, ar.size.x, ar.size.y, 2.0, Color(0.875, 0.710, 0.325, al))
-			draw_rect(ar.grow(-2.0), Color(1.0, 0.957, 0.808, al), true)
-			draw_rect(Rect2(ar.position.x + 2.0, ar.position.y + 2.0, ar.size.x - 4.0, 2.0), Color(1.0, 0.992, 0.957, al), true)
-			var ic_s := M.get_duotone_icon("star_rating", star_px)
-			if ic_s != null:
-				draw_texture_rect(ic_s, Rect2(roundf(ar.position.x + (ar.size.x - float(star_px)) * 0.5), roundf(ar.position.y + (ar.size.y - float(star_px)) * 0.5), float(star_px), float(star_px)), false, Color(1.0, 1.0, 1.0, al))
-			if stars >= 5 and si == 4:
-				var fb := M.get_duotone_icon("flower_bell", 12)
-				if fb != null:
-					draw_texture_rect(fb, Rect2(ar.end.x - 13.0, ar.end.y - 13.0, 12.0, 12.0), false, Color(1.0, 1.0, 1.0, al))
-		else:
-			M._draw_chamfer_rect(self, sr.position.x, sr.position.y, sr.size.x, sr.size.y, 2.0, Color("#C8C0AE"))
-			draw_rect(sr.grow(-1.0), Color("#EAE4D3"), true)
-			var ic_dim := M.get_duotone_icon("star", star_px, false)
-			if ic_dim != null:
-				draw_texture_rect(ic_dim, Rect2(roundf(sr.position.x + (sr.size.x - float(star_px)) * 0.5), roundf(sr.position.y + (sr.size.y - float(star_px)) * 0.5), float(star_px), float(star_px)), false, Color("#ACA598"))
-
-	var hl1_y := sy0 + slot_sz + (10.0 if not is_large else 18.0)
-	M.draw_hairline(self, bx + pad, hl1_y, bw - pad * 2.0)
-
-	# Region B: Dual-Axis Development (Left) & Scenery (Right) Metrics
-	var mid_x := roundf(bx + bw * 0.5)
-	M.draw_hairline(self, mid_x, hl1_y + 10.0, _body_rect.end.y - hl1_y - 20.0, true)
-
-	var col_pad := 10.0 if not is_large else 20.0
-	var lx := bx + pad
-	var lw := mid_x - lx - col_pad
-	var rx := mid_x + col_pad
-	var rw := bx + bw - pad - rx
-	var by_m := hl1_y + (10.0 if not is_large else 18.0)
-
-	# Left: Development
-	var ic_dev := M.get_duotone_icon("hardhat", 12)
-	if ic_dev != null: draw_texture(ic_dev, Vector2(lx, by_m))
-	M.draw_text(self, f, Vector2(lx + 16.0, by_m + 10.0), "建设", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-	M.draw_text(self, f, Vector2(lx + lw - 100.0, by_m + 10.0), "%d / 665" % dev_pts, HORIZONTAL_ALIGNMENT_RIGHT, 100.0, 12, M.COL_ACCENT_TEXT)
-	M.draw_segmented_meter(self, Rect2(lx, by_m + 16.0, lw, 10.0 if not is_large else 14.0), clampf(float(dev_pts) / 665.0, 0.0, 1.0), 12, Color("#3FAE72"))
-
-	var p1_y := by_m + (34.0 if not is_large else 46.0)
-	var p_avail := _body_rect.end.y - 10.0 - p1_y
-	var p_gap := 6.0 if not is_large else 12.0
-	var p_h := clampf(floorf((p_avail - p_gap * 2.0) / 3.0), 22.0, 34.0)
-	var p2_y := p1_y + p_h + p_gap
-	var p3_y := p2_y + p_h + p_gap
-	var vil_ok := vil_cnt >= 8
-	M.draw_badge_pill(self, Rect2(lx, p1_y, lw, p_h), "users", "居民 %d/10" % vil_cnt, Color("#EDF6EE") if vil_ok else Color("#F3EFE2"), M.COL_METER if vil_ok else M.COL_RULE, M.COL_ACCENT_TEXT if vil_ok else M.COL_SCREEN_INK)
-	M.draw_badge_pill(self, Rect2(lx, p2_y, lw, p_h), "bridge", "桥坡 %d" % infra_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
-	M.draw_badge_pill(self, Rect2(lx, p3_y, lw, p_h), "sofa", "家具 %d" % furn_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
-
-	# Right: Scenery
-	var ic_scn := M.get_duotone_icon("flower_bell", 12)
-	if ic_scn != null: draw_texture(ic_scn, Vector2(rx, by_m))
-	M.draw_text(self, f, Vector2(rx + 16.0, by_m + 10.0), "自然", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-	M.draw_text(self, f, Vector2(rx + rw - 100.0, by_m + 10.0), "%d / 450" % scn_pts, HORIZONTAL_ALIGNMENT_RIGHT, 100.0, 12, M.COL_ACCENT_TEXT)
-	M.draw_segmented_meter(self, Rect2(rx, by_m + 16.0, rw, 10.0 if not is_large else 14.0), clampf(float(scn_pts) / 450.0, 0.0, 1.0), 12, Color("#6BC484"))
-
-	M.draw_badge_pill(self, Rect2(rx, p1_y, rw, p_h), "leaf", "花木 %d" % flora_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
-	M.draw_badge_pill(self, Rect2(rx, p2_y, rw, p_h), "hammer", "工作台 %d" % diy_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
-	var clut_bad := clutter_cnt > IsleIslandEvalScript.CLUTTER_LIMIT
-	M.draw_badge_pill(self, Rect2(rx, p3_y, rw, p_h), "trash", "杂物 %d" % clutter_cnt, Color("#FDF1EA") if clut_bad else Color("#EDF6EE"), Color("#E6B094") if clut_bad else Color("#A9D2B2"), M.COL_DANGER if clut_bad else M.COL_ACCENT_TEXT)

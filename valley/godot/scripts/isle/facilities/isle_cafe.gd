@@ -64,7 +64,7 @@ func reset_fresh() -> void:
 
 func try_open_seaside_cabin(
 	tile_map: IsleTileMapScript,
-	cached_stars: int,
+	eligible_level: int,
 	cur_dk: int,
 	mailbox: IsleMailboxScript = null,
 	player_cell: Vector2i = Vector2i(-1, -1),
@@ -73,7 +73,7 @@ func try_open_seaside_cabin(
 	bootstrapped = true
 	if is_open:
 		return {"ok": true, "opened_now": false, "cell": building_cell}
-	if cached_stars < 3:
+	if eligible_level < 3:
 		return {"ok": true, "opened_now": false}
 	if tile_map == null or tile_map.write_fence:
 		return {"ok": false, "reason": "map_unavailable"}

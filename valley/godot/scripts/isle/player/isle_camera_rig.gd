@@ -116,10 +116,11 @@ func _active_window_size() -> Vector2:
 
 func _min_pixel_scale() -> int:
 	if indoor_mode and indoor_fit_w_px > 1.0 and indoor_fit_h_px > 1.0:
-		# Largest integer pixel_scale that keeps the ENTIRE indoor room + comfortable breathing margin inside the window.
+		# Allow zooming out to frame the entire room panoramically, while NEVER forcing small rooms
+		# above _get_base_scale() (which previously cancelled out perceived room growth on screen!).
 		var win_sz := _active_window_size()
 		var fit_s := int(floorf(minf(win_sz.x / indoor_fit_w_px, win_sz.y / indoor_fit_h_px)))
-		return clampi(fit_s, 1, _max_pixel_scale())
+		return clampi(mini(fit_s, _get_base_scale()), 1, _max_pixel_scale())
 	return 1 if shop_framing else 2
 
 
@@ -428,6 +429,25 @@ func _target_for_actor() -> Vector3:
 			var weight := clampf(float(pixel_scale_step - default_s), 0.0, 1.0)
 			anchor.x *= lerpf(0.05, 1.0, weight)
 			anchor.z *= lerpf(0.09, 1.0, weight)
+			return _clamp_camera_target(anchor)
+		# Nintendo soft-framed indoor camera: calm subtle breathing when the room fits inside the viewport,
+		# and smooth proportional travel across the overflow span in spacious grand rooms or zoomed-in closeups!
+		if indoor_fit_w_px > 1.0 and indoor_fit_h_px > 1.0 and follow_bounds_rect.has_area():
+			var win_sz := _active_window_size()
+			var eff_px_per_m := float(maxi(1, pixel_scale_step)) * 16.0
+			var vis_w_m := win_sz.x / eff_px_per_m
+			var vis_h_m := win_sz.y / eff_px_per_m
+			var span_w_m := indoor_fit_w_px / 16.0
+			var span_h_m := indoor_fit_h_px / 16.0
+			var pitch_sin := maxf(0.38, sin(absf(deg_to_rad(pitch_override_deg))))
+			var need_x := maxf(0.0, (span_w_m - vis_w_m) * 0.5)
+			var need_z := maxf(0.0, ((span_h_m - vis_h_m) / pitch_sin) * 0.5)
+			var half_bw := maxf(1.0, follow_bounds_rect.size.x * 0.5)
+			var half_bz := maxf(1.0, follow_bounds_rect.size.y * 0.5)
+			var wx := 0.12 if need_x <= 0.08 else clampf((need_x + 0.55) / half_bw, 0.42, 1.0)
+			var wz := 0.12 if need_z <= 0.08 else clampf((need_z + 0.45) / half_bz, 0.38, 1.0)
+			anchor.x *= wx
+			anchor.z = (target_actor.current_anchor_pos.z * wz) + 0.15
 		return _clamp_camera_target(anchor)
 	return _clamp_camera_target(target_actor.current_anchor_pos + follow_offset)
 

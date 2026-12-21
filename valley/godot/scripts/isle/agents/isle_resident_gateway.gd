@@ -274,7 +274,6 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var th: Variant = isle_kernel.get("town_hall")
 	var iev: Variant = isle_kernel.get("island_eval")
 	var con: Variant = isle_kernel.get("concert")
-	var hev: Variant = isle_kernel.get("home_eval")
 	var tf_o: Variant = isle_kernel.get("terraforming")
 	var fg_o: Variant = isle_kernel.get("flora_genetics")
 	var fm_o: Variant = isle_kernel.get("farming")
@@ -322,10 +321,8 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	if not is_mgr_only:
 		isle_obs["shop_tier"] = int(shp.get("stage")) if shp != null else 0
 		isle_obs["tailor_open"] = t_open
-		isle_obs["island_stars"] = int(iev.get("cached_stars")) if iev != null else 1
 		isle_obs["concert_tonight"] = bool(con != null and con.has_method("is_concert_window_open") and bool(con.call("is_concert_window_open", dk, hw_dk, hr_o, rb_o)))
 		isle_obs["island_designer_unlocked"] = bool(iev != null and bool(iev.get("island_designer_unlocked")))
-		isle_obs["hha_last_rank"] = String(hev.get("last_rank")) if hev != null else ""
 		isle_obs["terraforming_unlocked"] = bool(iev != null and bool(iev.get("island_designer_unlocked")))
 		isle_obs["terraforming_active"] = bool(tf_o != null and bool(tf_o.get("helmet_on")))
 		isle_obs["cafe_open"] = cafe_open_o

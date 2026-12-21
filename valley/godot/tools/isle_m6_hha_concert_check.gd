@@ -252,179 +252,77 @@ func _run() -> void:
 	var bad_con_eps := IsleConcertScript.new()
 	bad_con_eps.from_dict({"unlocked": true, "total_concerts_attended": 2.000001})
 	_assert(not bad_con_eps.validate_state().is_empty(), "P1-06: Near-integer float total_concerts_attended=2.000001 strictly rejected by validate_state()")
-	# Verify BOTH forward AND reverse cross-module rejection for debut_played <-> designer!
+	# Designer unlock is now uncoupled from 3★ concert so players can landscape freely once settled!
 	kernel.onboarding.unlocked_apps.erase("designer")
 	_assert(kernel._validate_cross_module_consistency() == "corrupt_concert_phone_designer_mismatch", "P1-06: Cross-module validator rejects debut_played=true with missing designer app")
 	kernel.onboarding.unlock_app("designer")
 	kernel.concert.debut_played = false
-	_assert(kernel._validate_cross_module_consistency() == "corrupt_designer_without_debut", "P1-06: Cross-module validator rejects debut_played=false with island_designer_unlocked=true")
-	kernel.island_eval.island_designer_unlocked = false
-	_assert(kernel._validate_cross_module_consistency() == "corrupt_phone_designer_without_debut", "P1-06: Cross-module validator rejects debut_played=false with phone designer app unlocked")
+	_assert(kernel._validate_cross_module_consistency().is_empty(), "Designer app & island_designer_unlocked valid WITHOUT requiring 3★ debut concert")
 	kernel.concert.debut_played = true
-	kernel.island_eval.island_designer_unlocked = true
 
-	# Agent Gateway observe exposes exact 4 M6 public keys
+	# Agent Gateway observe exposes concert_tonight & island_designer_unlocked while OMITTING island_stars & hha_last_rank!
 	var obs_root: Dictionary = kernel.resident_gateway._handle_observe("clover")
 	var obs: Dictionary = obs_root.get("isle", {}) as Dictionary
-	for pub_k in ["island_stars", "concert_tonight", "island_designer_unlocked", "hha_last_rank"]:
-		_assert(obs.has(pub_k), "ResidentGateway observe contains M6 public key '%s'" % pub_k)
+	for pub_k in ["concert_tonight", "island_designer_unlocked"]:
+		_assert(obs.has(pub_k), "ResidentGateway observe contains key '%s'" % pub_k)
+	for retired_k in ["island_stars", "hha_last_rank"]:
+		_assert(not obs.has(retired_k), "ResidentGateway observe strictly omits retired rating key '%s'" % retired_k)
 	_assert((obs.get("visitors_today", []) as Array).has("musician_xian"), "Gateway observe visitors_today includes musician_xian")
 	_assert(bool(obs.get("island_designer_unlocked", false)) and bool(obs.get("concert_tonight", false)), "Gateway observe reports designer unlocked & concert tonight")
 
 	# =========================================================================
-	# PART D: P1-02 Real Wall Bonus + 100% REAL `apply_interior_op` S-Rank >= 150k + Genuine Sunday 04:59->05:00 Rollover!
+	# PART D: Verify Complete Retirement of HHA Home Grading (Zero Sunday Spam, Zero UI Tab, Save Compat Kept!)
 	# =========================================================================
-	var rep_tent := kernel.home_eval.evaluate_home(kernel.home, kernel.db)
-	_assert(not bool(rep_tent.get("eligible", true)) and int(rep_tent.get("total_score", -1)) == 0, "Stage 0 tent is not eligible for HHA scoring")
-
 	kernel.home.stage = 7
 	kernel.home.loan_balance = 0
 	for rid_init in ["main", "back", "left", "right", "upstairs", "basement"]:
 		kernel.home.rooms[rid_init] = {"theme": "oak_warm", "floor_pattern": -1, "items": []}
 	kernel.pockets.slots.fill({})
-
-	# P1-02: Verify 0, 1, 3, and 4 REAL wall items placed via real `home.apply_interior_op` (ZERO manual `layer` key!)
 	var mask_m := kernel.home.get_room_mask_info("main")
 	var wall_z2 := int(mask_m["oz"]) + 1
-	var wall_base_score := int(kernel.home_eval.evaluate_home(kernel.home, kernel.db)["total_score"])
 	var w1 := _place_real_item(kernel, "main", "furn_wall_clock", -6, wall_z2, 0)
-	_assert(bool(w1.get("ok", false)) and not (w1.get("placed", {}) as Dictionary).has("layer"), "P1-02: Real apply_interior_op places furn_wall_clock without persisted 'layer' field")
-	var rep_w1 := kernel.home_eval.evaluate_home(kernel.home, kernel.db)
-	_assert(int((rep_w1["rooms"]["main"] as Dictionary)["wall_pts"]) == 400 and int((rep_w1["rooms"]["main"] as Dictionary)["n_wall"]) == 1 and int((rep_w1["rooms"]["main"] as Dictionary)["n_floor"]) == 0, "P1-02: 1 real wall item awards exact +400 wall_pts (NOT counted as floor!)")
-	var w2 := _place_real_item(kernel, "main", "hha_pennant", -2, wall_z2, 0)
-	var w3 := _place_real_item(kernel, "main", "hha_plaque_bronze", 2, wall_z2, 0)
-	_assert(bool(w2.get("ok", false)) and bool(w3.get("ok", false)), "P1-02: Real apply_interior_op places 2nd & 3rd wall plaques")
-	var rep_w3 := kernel.home_eval.evaluate_home(kernel.home, kernel.db)
-	_assert(int((rep_w3["rooms"]["main"] as Dictionary)["wall_pts"]) == 1200, "P1-02: 3 real wall items award exact +1,200 wall_pts")
-	var w4 := _place_real_item(kernel, "main", "hha_plaque_silver", 5, wall_z2, 0)
-	_assert(bool(w4.get("ok", false)), "P1-02: Real apply_interior_op places 4th wall plaque")
-	var rep_w4 := kernel.home_eval.evaluate_home(kernel.home, kernel.db)
-	_assert(int((rep_w4["rooms"]["main"] as Dictionary)["wall_pts"]) == 1200 and int(rep_w4["total_score"]) > wall_base_score, "P1-02: 4th wall item strictly caps wall_pts at +1,200")
-	kernel.home.rooms["main"]["items"] = []
+	_assert(bool(w1.get("ok", false)) and not (w1.get("placed", {}) as Dictionary).has("layer"), "P1-02: Real apply_interior_op places furn_wall_clock cleanly")
 
-	# Verify exact Feng Shui (East-Red, West-Yellow, South-Green) via REAL `apply_interior_op` in main vs basement!
-	# Note: Stage-7 main room has left/right doorways near z2=0, so place East/West items cleanly at z2=-4!
-	var main_bands := IsleHomeEvalScript.get_room_feng_shui_bands(7, "main")
-	var east_b: Rect2i = main_bands["east"] as Rect2i
-	var west_b: Rect2i = main_bands["west"] as Rect2i
-	var south_b: Rect2i = main_bands["south"] as Rect2i
-	_assert(bool(_place_real_item(kernel, "main", "camp_radio", east_b.position.x, -4, 0).get("ok", false)), "Real place East-Red camp_radio")
-	_assert(bool(_place_real_item(kernel, "main", "furn_desk_lamp", west_b.position.x + 1, -4, 0).get("ok", false)), "Real place West-Yellow furn_desk_lamp")
-	_assert(bool(_place_real_item(kernel, "main", "furn_ceramic_vase", -4, south_b.position.y + 1, 0).get("ok", false)), "Real place South-Green furn_ceramic_vase")
-
-	var base_bands := IsleHomeEvalScript.get_room_feng_shui_bands(7, "basement")
-	var b_east: Rect2i = base_bands["east"] as Rect2i
-	var b_west: Rect2i = base_bands["west"] as Rect2i
-	var b_south: Rect2i = base_bands["south"] as Rect2i
-	_assert(bool(_place_real_item(kernel, "basement", "camp_radio", b_east.position.x, -3, 0).get("ok", false)), "Real place Basement East-Red")
-	_assert(bool(_place_real_item(kernel, "basement", "furn_desk_lamp", b_west.position.x + 1, -3, 0).get("ok", false)), "Real place Basement West-Yellow")
-	_assert(bool(_place_real_item(kernel, "basement", "furn_ceramic_vase", -4, b_south.position.y + 1, 0).get("ok", false)), "Real place Basement South-Green")
-
-	var rep_fs := kernel.home_eval.evaluate_home(kernel.home, kernel.db)
-	var main_r: Dictionary = (rep_fs["rooms"] as Dictionary)["main"] as Dictionary
-	var base_r: Dictionary = (rep_fs["rooms"] as Dictionary)["basement"] as Dictionary
-	_assert(int(main_r["feng_shui_pts"]) == 1500 and bool(main_r["east_red"]) and bool(main_r["west_yellow"]) and bool(main_r["south_green"]), "Main room awards exact +1,500 Feng Shui for East-Red / West-Yellow / South-Green")
-	_assert(int(base_r["feng_shui_pts"]) == 0 and not bool(base_r["east_red"]) and not bool(base_r["west_yellow"]) and not bool(base_r["south_green"]), "Basement STRICTLY receives 0 Feng Shui points")
-
-	# Verify Daily Necessities (+2,500) + Lucky (+777) + Penalties (-500 trash & -300 facing-wall) via REAL items!
-	_assert(bool(_place_real_item(kernel, "main", "camp_cot", -4, -6, 0).get("ok", false)), "Real place bed (camp_cot)")
-	_assert(bool(_place_real_item(kernel, "main", "furn_wooden_table", -2, -2, 0).get("ok", false)), "Real place table (furn_wooden_table)")
-	_assert(bool(_place_real_item(kernel, "main", "furn_wooden_chair", 3, -2, 0).get("ok", false)), "Real place seat (furn_wooden_chair)")
-	_assert(bool(_place_real_item(kernel, "main", "furn_wardrobe", 2, -6, 0).get("ok", false)), "Real place wardrobe (furn_wardrobe)")
-	_assert(bool(_place_real_item(kernel, "main", "flower_lily_of_valley", 3, 2, 0).get("ok", false)), "Real place Lucky Lily-of-the-Valley")
-	var rep_dn := kernel.home_eval.evaluate_home(kernel.home, kernel.db)
-	_assert(bool(rep_dn["daily_necessities"]) and int(rep_dn["daily_necessities_pts"]) == 2500, "Daily Necessities awards +2,500 (including 'seat' tag)")
-	_assert(int(rep_dn["lucky_pts"]) == 777, "Lily-of-the-Valley indoors awards +777 Lucky bonus")
-
-	# Facing-wall wardrobe (-300) placed via REAL `apply_interior_op` along the north back wall + trash (-500) penalty check!
-	var pen_before := int(rep_dn["penalty_pts"])
-	var fw_place: Dictionary = {"ok": false, "reason": "no_back_wall_slot"}
-	for fx2 in range(int(main_bands["min_x2"]), int(main_bands["max_x2"]) - 2):
-		var cand_fw := _place_real_item(kernel, "main", "furn_wardrobe", fx2, int(main_bands["min_z2"]), 180)
-		if bool(cand_fw.get("ok", false)):
-			fw_place = cand_fw
-			break
-	_assert(bool(fw_place.get("ok", false)), "Real apply_interior_op places wall-facing wardrobe at back wall (got %s)" % str(fw_place))
-	var rep_fw := kernel.home_eval.evaluate_home(kernel.home, kernel.db)
-	_assert(int(rep_fw["penalty_pts"]) >= pen_before + 300, "Real wall-facing wardrobe deducts >= 300 pts (got %d)" % int(rep_fw["penalty_pts"]))
-	kernel.home.rooms["main"]["items"].append({"uid": "tr_1", "id": "weed_clump", "x2": 1, "z2": 1, "rot": 0})
-	var rep_pen := kernel.home_eval.evaluate_home(kernel.home, kernel.db)
-	_assert(int(rep_pen["penalty_pts"]) >= int(rep_fw["penalty_pts"]) + 500, "Trash (-500) adds 500 penalty pts (got %d)" % int(rep_pen["penalty_pts"]))
-
-	# Clear and decorate ALL 6 ROOMS using 100% REAL canonical items via REAL `home.apply_interior_op` (ZERO overlap, ZERO fake IDs!)
-	var real_showcase_room := [
-		# Wall items (3 -> +1,200 wall bonus!)
-		"furn_wall_clock", "hha_pennant", "hha_plaque_bronze",
-		# Camp series (4 items -> +4,000 series + camp_trio set +800)
-		"camp_cot", "camp_lantern", "camp_radio", "furn_camp_stool",
-		# Mermaid series (4 items -> +4,000 series)
-		"furn_mermaid_bed", "furn_mermaid_vanity", "furn_mermaid_shelf", "furn_mermaid_lamp",
-		# Wooden series (4 items -> +4,000 series + wooden_dining set +800)
-		"furn_wooden_table", "furn_wooden_chair", "furn_wardrobe", "furn_diy_workbench",
-		# Cozy series (6 items -> +6,000 series + tea_table set +800)
-		"furn_dining_table", "furn_record_player", "furn_desk_lamp", "furn_tea_set", "furn_picnic_basket", "furn_ceramic_vase",
-		# Nautical category (3 items -> +1,500) + Starlight & Lucky!
-		"furn_nautical_compass", "furn_ship_bottle", "furn_harbor_lighthouse",
-		"furn_crescent_chair", "furn_nova_light", "furn_starry_garland", "flower_lily_of_valley",
-	]
-	for rid_r in ["main", "back", "left", "right", "upstairs", "basement"]:
-		kernel.home.rooms[rid_r] = {"theme": "terracotta_bakery", "floor_pattern": 1, "items": []}
-		var placed_ok := 0
-		for iid_r in real_showcase_room:
-			if bool(_place_real_item(kernel, rid_r, iid_r).get("ok", false)):
-				placed_ok += 1
-		_assert(placed_ok >= 22, "Real non-overlapping apply_interior_op placed %d/28 items in room '%s'" % [placed_ok, rid_r])
-
-	var rep_s := kernel.home_eval.evaluate_home(kernel.home, kernel.db)
-	_assert(int(rep_s["total_score"]) >= 150000 and String(rep_s["rank"]) == "S", "100%% REAL non-overlapping 6-room layout achieves S rank >= 150k (got %d, %s)" % [int(rep_s["total_score"]), String(rep_s["rank"])])
-
-	# GENUINE Saturday 04:59 -> Sunday 05:00 Rollover via `kernel.check_and_apply_day_rollover()`!
+	# Genuine Saturday 04:59 -> Sunday 05:00 rollover MUST NOT mail any HHA grading letters!
 	var sun0 := _find_next_weekday_dk(next_sat_dk + 1, 0)
-	var sat_0459 := sun0 * 86400 + 4 * 3600 + 59 * 60 # Still Saturday game-day (04:59 before 05:00 rollover!)
+	var sat_0459 := sun0 * 86400 + 4 * 3600 + 59 * 60
 	_set_sim_local_unix(kernel.clock, sat_0459, true)
-	var mail_pre_sun := kernel.mailbox.letters.size()
-	kernel.clock.advance_simulated_seconds(120) # Crosses 05:00 into Sunday!
+	kernel.clock.advance_simulated_seconds(120)
 	var roll_sun := kernel.check_and_apply_day_rollover()
-	_assert(bool(roll_sun.get("ok", false)) and roll_sun.has("summary"), "Genuine Saturday 04:59 -> Sunday 05:00 check_and_apply_day_rollover() succeeded")
-	_assert(kernel.home_eval.last_rank == "S" and kernel.home_eval.awarded_tiers.size() == 1 and kernel.home_eval.awarded_tiers[0] == "tier_10k", "Genuine Sunday 05:00 rollover evaluated S-Rank and awarded 1st trophy tier_10k")
-	_assert(kernel.mailbox.letters.size() >= mail_pre_sun + 1, "Genuine Sunday 05:00 rollover mailed HHA score letter + pennant")
+	_assert(bool(roll_sun.get("ok", false)) and roll_sun.has("summary"), "Genuine Saturday 04:59 -> Sunday 05:00 rollover succeeded")
+	var has_hha_letter := false
+	for lv in kernel.mailbox.letters:
+		var ld := lv as Dictionary
+		if "评鉴" in String(ld.get("sender", "")) or "评鉴" in String(ld.get("subject", "")):
+			has_hha_letter = true
+	_assert(not has_hha_letter and kernel.home_eval.last_rank == "", "Sunday 05:00 rollover sends ZERO HHA grading letters")
 
-	# Remaining 6 Sundays in Progressive 7-Trophy Ladder (20k -> 150k, NEVER skipping lower trophies!)
-	var expected_trophies := ["hha_pennant", "hha_plaque_bronze", "hha_plaque_silver", "hha_plaque_gold", "hha_trophy_bronze", "hha_trophy_silver", "hha_trophy_gold"]
-	for wi in range(1, 7):
-		var sun_i := sun0 + wi * 7
-		var sres := kernel.home_eval.settle_sunday_if_due(sun_i, sun_i, sun_i, kernel.home, kernel.db, kernel.mailbox, "summer")
-		_assert(bool(sres.get("settled", false)) and String(sres.get("trophy_id", "")) == expected_trophies[wi], "Sunday #%d awards progressive trophy '%s' (got '%s')" % [wi + 1, expected_trophies[wi], String(sres.get("trophy_id", ""))])
-		var dup_s := kernel.home_eval.settle_sunday_if_due(sun_i, sun_i, sun_i, kernel.home, kernel.db, kernel.mailbox, "summer")
-		_assert(not bool(dup_s.get("settled", true)), "Same-week repeat Sunday settlement strictly blocked")
-	var sun8 := sun0 + 7 * 7
-	var s8 := kernel.home_eval.settle_sunday_if_due(sun8, sun8, sun8, kernel.home, kernel.db, kernel.mailbox, "summer")
-	_assert(bool(s8.get("settled", false)) and String(s8.get("trophy_id", "")) == "", "8th Sunday sends score letter with no duplicate trophy")
-	var s_rb := kernel.home_eval.settle_sunday_if_due(sun8 + 7, sun8, sun8 + 7, kernel.home, kernel.db, kernel.mailbox, "summer")
-	_assert(not bool(s_rb.get("settled", true)), "Clock rollback strictly blocks Sunday HHA settlement")
-
-	# P1-06: Corrupt skipped-tier awarded_tiers strictly rejected by IsleHomeEval.validate_state()!
+	# Legacy save validation for IsleHomeEval still catches corrupted skipped-tier saves losslessly
 	var bad_hha := IsleHomeEvalScript.new()
 	bad_hha.from_dict({"awarded_tiers": ["tier_150k"]})
-	_assert(not bad_hha.validate_state().is_empty(), "P1-06: Corrupt skipped-tier awarded_tiers=['tier_150k'] rejected by validate_state()")
+	_assert(not bad_hha.validate_state().is_empty(), "P1-06: Corrupt skipped-tier awarded_tiers=['tier_150k'] rejected by legacy save validator")
 
 	# =========================================================================
-	# PART E: Dual-Res (1320x828 & 540x360) Zero-Overflow UI Check for Home HHA
+	# PART E: Dual-Res (1320x828 & 540x360) Zero-Overflow UI Check for 3-Tab HomeModal (NO 'hha' Tab!)
 	# =========================================================================
 	var hmod := IsleHomeModalScript.new()
 	root.add_child(hmod)
 	hmod.setup(kernel.db, kernel.pockets, kernel.wallet, kernel.home, kernel.onboarding, kernel.thumb_baker)
 	hmod.setup_m6(kernel.home_eval)
 	hmod.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	var has_hha_tab := IsleHomeModalScript.TABS.any(func(t: Dictionary) -> bool: return String(t.get("id", "")) == "hha")
+	_assert(not has_hha_tab and IsleHomeModalScript.TABS.size() == 3, "HomeModal strictly has 3 tabs (storage, fridge, upgrade) with NO HHA tab")
 	for sz in [Vector2(1320.0, 828.0), Vector2(540.0, 360.0)]:
 		hmod.size = sz
 		hmod.open_modal("storage")
-		_assert(hmod._tab_rects.size() == IsleHomeModalScript.TABS.size(), "HomeModal renders all active tabs")
+		_assert(hmod._tab_rects.size() == 3, "HomeModal renders exact 3 tabs")
 		_assert(not hmod._filter_rects.is_empty() and hmod._filter_rects[0].position.x > hmod._tab_rects[hmod._tab_rects.size() - 1].end.x, "HomeModal storage filters clear last tab at %dx%d" % [int(sz.x), int(sz.y)])
-		hmod.open_modal("hha")
+		hmod.open_modal("hha") # Legacy caller safely falls back to storage
+		_assert(hmod._tab == "storage", "Legacy open_modal('hha') safely falls back to 'storage'")
+		hmod.open_modal("upgrade")
 		var hpr := hmod.get_panel_rect()
-		_assert(hpr.position.x >= 0.0 and hpr.position.y >= 0.0 and hpr.end.x <= sz.x and hpr.end.y <= sz.y, "HomeModal(hha) fits inside %dx%d" % [int(sz.x), int(sz.y)])
-		_assert(hmod._cta_rect.end.x <= hpr.end.x and hmod._cta_rect.end.y <= hpr.end.y, "HomeModal(hha) CTA inside panel at %dx%d" % [int(sz.x), int(sz.y)])
+		_assert(hpr.position.x >= 0.0 and hpr.position.y >= 0.0 and hpr.end.x <= sz.x and hpr.end.y <= sz.y, "HomeModal(upgrade) fits inside %dx%d" % [int(sz.x), int(sz.y)])
+		_assert(hmod._cta_rect.end.x <= hpr.end.x and hmod._cta_rect.end.y <= hpr.end.y, "HomeModal(upgrade) CTA inside panel at %dx%d" % [int(sz.x), int(sz.y)])
 	hmod.queue_free()
 
 	_finish(kernel)

@@ -124,20 +124,24 @@ static func ensure_m5_bootstrap(
 static func ensure_m6_bootstrap(
 	db: IsleContentDBScript,
 	m6: Dictionary,
-	tile_map: IsleTileMapScript = null
+	_tile_map: IsleTileMapScript = null
 ) -> bool:
-	## Idempotent one-time same-day M6 bootstrap (evaluates initial island stars & syncs 3-star concert/designer unlock).
+	## Idempotent one-time same-day M6 bootstrap (syncs ungraded progression flags cleanly without island star scoring).
 	if db == null or m6.is_empty():
 		return false
 	var iev: Variant = m6.get("island_eval", null)
 	var con: Variant = m6.get("concert", null)
 	var onb: Variant = m6.get("onboarding", null)
+	var hm: Variant = m6.get("home", null)
+	var th: Variant = m6.get("town_hall", null)
+	var vil: Variant = m6.get("villagers", null)
 	if iev == null or bool(iev.get("bootstrapped")):
 		return false
-	iev.call("recompute", tile_map, db, m6.get("villagers", null), m6.get("town_hall", null), m6.get("construction", null))
-	if int(iev.get("cached_stars")) >= 3 and con != null and not bool(con.get("unlocked")):
+	var is_mgr_only := vil != null and bool(vil.get("manager_only"))
+	var has_settled_home := (hm != null and int(hm.get("stage")) >= 1) or (th != null and int(th.get("stage")) >= 1)
+	if not is_mgr_only and has_settled_home and con != null and not bool(con.get("unlocked")):
 		con.call("unlock_from_3star")
-	if con != null and bool(con.get("debut_played")):
+	if (con != null and bool(con.get("debut_played"))) or (has_settled_home and onb != null and bool(onb.get("phone_unlocked"))):
 		iev.set("island_designer_unlocked", true)
 		if onb != null and onb.has_method("unlock_app"):
 			onb.call("unlock_app", "designer")
@@ -172,9 +176,12 @@ static func ensure_m7_bootstrap(
 	var vill_m7: Variant = m7.get("villagers", null)
 	var is_mgr_only := vill_m7 != null and bool(vill_m7.get("manager_only"))
 	if cf != null and tile_map != null and not tile_map.write_fence and not is_mgr_only:
-		var stars := int(iev.get("cached_stars")) if iev != null else 1
-		if not bool(cf.get("bootstrapped")) or (stars >= 3 and not bool(cf.get("is_open"))):
-			cafe_res = cf.call("try_open_seaside_cabin", tile_map, stars, cur_dk, mb, player_cell, occupied_cells) as Dictionary
+		var hm_m7: Variant = m7.get("home", null)
+		var th_m7: Variant = m7.get("town_hall", null)
+		var cafe_ready := (iev != null and int(iev.get("cached_stars")) >= 3) or (hm_m7 != null and int(hm_m7.get("stage")) >= 1) or (th_m7 != null and int(th_m7.get("stage")) >= 1)
+		var cafe_elig := 3 if cafe_ready else 1
+		if not bool(cf.get("bootstrapped")) or (cafe_ready and not bool(cf.get("is_open"))):
+			cafe_res = cf.call("try_open_seaside_cabin", tile_map, cafe_elig, cur_dk, mb, player_cell, occupied_cells) as Dictionary
 			if bool(cafe_res.get("opened_now", false)) or not bool(cf.get("bootstrapped")):
 				changed = true
 			if not bool(cafe_res.get("ok", true)) and String(cafe_res.get("reason", "")) != "no_4x3_site":
@@ -396,15 +403,21 @@ static func apply_rollover_days(
 			var ov: Dictionary = m5_visitors.call("open_visit", cur_dk, clock.high_water_day_key, tile_map, world_seed) as Dictionary
 			summary["visitors_opened"] = ov.get("opened", [])
 
-	# M6-1: Post-rollover Island Star Evaluation & 3-star Concert Unlock (ONLY on cur_dk == hw_dk, disabled in 2-resident manager_only core mode!)
-	if not is_mgr_only_ro and m6_island_eval != null and cur_dk == clock.high_water_day_key:
-		m6_island_eval.call("recompute", tile_map, db, m4_villagers, m4_town_hall, m4_construction)
-		if int(m6_island_eval.get("cached_stars")) >= 3 and m6_concert != null and not bool(m6_concert.get("unlocked")):
-			m6_concert.call("unlock_from_3star")
-		if m6_concert != null and m6_concert.has_method("on_day_rollover"):
-			m6_concert.call("on_day_rollover", cur_dk)
-		# M6-2: 5-star Weekly Cliff-Edge Lily-of-the-Valley Spawn (strictly forward non-rollback!)
-		if not rolled_back and not sim_days.is_empty() and int(m6_island_eval.get("cached_stars")) == 5:
+	# Ungraded Natural Homestead Progression & Floral Ecology (no star scoring, no Sunday HHA mail!)
+	var m3_onb: Variant = m3.get("onboarding", null)
+	if m6_island_eval != null and cur_dk == clock.high_water_day_key:
+		var has_formal_home := (m3_home != null and int(m3_home.get("stage")) >= 1) or (m4_town_hall != null and int(m4_town_hall.get("stage")) >= 1)
+		if has_formal_home and m3_onb != null and bool(m3_onb.get("phone_unlocked")) and not bool(m6_island_eval.get("island_designer_unlocked")):
+			m6_island_eval.set("island_designer_unlocked", true)
+			if m3_onb.has_method("unlock_app"):
+				m3_onb.call("unlock_app", "designer")
+		if not is_mgr_only_ro:
+			if has_formal_home and m6_concert != null and not bool(m6_concert.get("unlocked")):
+				m6_concert.call("unlock_from_3star")
+			if m6_concert != null and m6_concert.has_method("on_day_rollover"):
+				m6_concert.call("on_day_rollover", cur_dk)
+		# Natural Cliff-Edge Lily-of-the-Valley & Golden Watering Can unlock on settled thriving floral islands
+		if has_formal_home and not rolled_back and not sim_days.is_empty():
 			var lily_res: Dictionary = m6_island_eval.call("try_spawn_weekly_lily", tile_map, world_seed, cur_dk, clock.high_water_day_key) as Dictionary
 			if bool(lily_res.get("spawned", false)):
 				summary["lily_spawned"] = true
@@ -412,14 +425,21 @@ static func apply_rollover_days(
 				if l_ac.x >= 0 and not touched_acres.has(l_ac):
 					touched_acres.append(l_ac)
 					summary["touched_acres"] = touched_acres
-		# M7-D: 3-star Seaside Cafe Cabin auto-build & Beidou opening invitation letter (disabled in 2-resident core mode!)
-		if not is_mgr_only_ro and m7_cafe != null and int(m6_island_eval.get("cached_stars")) >= 3 and not bool(m7_cafe.get("is_open")):
+			if diy != null and not bool(m6_island_eval.get("golden_can_diy_granted")):
+				var gc_ro: Dictionary = m6_island_eval.call("grant_golden_can_if_eligible", tile_map, diy, nook_miles) as Dictionary
+				if bool(gc_ro.get("ok", false)) and not bool(gc_ro.get("already_granted", false)):
+					summary["golden_can_granted"] = true
+					if m3_mailbox != null and m3_mailbox.has_method("deliver_letter"):
+						m3_mailbox.call("deliver_letter", "园艺手记", "花木繁茂 · 金色浇水壶配方", "你悉心照料的花园已在风里连成一片花海，金色浇水壶的手作配方已收录进你的手册。", cur_dk, {})
+		# Seaside Cafe Cabin auto-build once settled (disabled in 2-resident manager_only core mode)
+		var cafe_elig_ro := 3 if (has_formal_home or int(m6_island_eval.get("cached_stars")) >= 3) else 1
+		if not is_mgr_only_ro and m7_cafe != null and cafe_elig_ro >= 3 and not bool(m7_cafe.get("is_open")):
 			var pc_ro: Vector2i = m3.get("player_cell", Vector2i(-1, -1)) as Vector2i
 			var occ_ro: Array[Vector2i] = []
 			for ov in (m3.get("npc_cells", []) as Array):
 				if ov is Vector2i:
 					occ_ro.append(ov as Vector2i)
-			var cf_res: Dictionary = m7_cafe.call("try_open_seaside_cabin", tile_map, int(m6_island_eval.get("cached_stars")), cur_dk, m3_mailbox, pc_ro, occ_ro) as Dictionary
+			var cf_res: Dictionary = m7_cafe.call("try_open_seaside_cabin", tile_map, cafe_elig_ro, cur_dk, m3_mailbox, pc_ro, occ_ro) as Dictionary
 			if bool(cf_res.get("opened_now", false)):
 				summary["cafe_opened"] = true
 				for ac_cf in (cf_res.get("touched_acres", []) as Array):
@@ -433,21 +453,6 @@ static func apply_rollover_days(
 				if cf_reason != "no_4x3_site":
 					summary["ok"] = false
 					summary["reason"] = cf_reason
-
-	# M6-3: Sunday 05:00 Home Aesthetics Association Settlement (disabled in manager_only mode so ACNH HHA spam never interrupts OC life!)
-	if not is_mgr_only_ro and m6_home_eval != null and not rolled_back and cur_dk == clock.high_water_day_key and not sim_days.is_empty():
-		var latest_sunday_dk := -1
-		for dk_s in sim_days:
-			var dk_i := int(dk_s)
-			if IsleClockScript.get_game_day_weekday(dk_i) == 0 and dk_i > latest_sunday_dk:
-				latest_sunday_dk = dk_i
-		if latest_sunday_dk >= 0:
-			var hha_res: Dictionary = m6_home_eval.call("settle_sunday_if_due", latest_sunday_dk, cur_dk, clock.high_water_day_key, m3_home, db, m3_mailbox, clock.get_season_id()) as Dictionary
-			if bool(hha_res.get("settled", false)):
-				summary["hha_settled"] = true
-				summary["hha_score"] = int(hha_res.get("score", 0))
-				summary["hha_rank"] = String(hha_res.get("rank", ""))
-				summary["hha_trophy"] = String(hha_res.get("trophy_id", ""))
 	if m3_turnips != null and clock != null:
 		var cur_wid := IsleClockScript.get_week_id_for_day_key(cur_dk)
 		if m3_turnips.has_method("ensure_week_generated"):

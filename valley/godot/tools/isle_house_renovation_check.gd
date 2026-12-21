@@ -55,6 +55,7 @@ func _run() -> void:
 	_test_starter_site()
 	_test_legacy_save_migration()
 	_test_procedural_exterior_and_locks()
+	_test_nintendo_indoor_expansion_and_camera()
 	_test_end_to_end_renovation_lifecycle()
 
 	_remove_dir_recursive(_tmp_root)
@@ -240,6 +241,118 @@ func _teardown_kernel(k: Node) -> void:
 		if k.get_parent() != null:
 			k.get_parent().remove_child(k)
 		k.free()
+
+
+
+
+func _test_nintendo_indoor_expansion_and_camera() -> void:
+	print("[2b/9] Nintendo-Style Indoor Room Growth, Legacy v1 Upgrade & Constant-Scale Camera Framing")
+	const IsleCameraRigScript = preload("res://scripts/isle/player/isle_camera_rig.gd")
+	const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
+	var db := preload("res://scripts/isle/core/isle_content_db.gd").new()
+	db.load_all()
+
+	# 1. Tent -> 3x3 -> 4x3 -> 4x4 -> 5x4 progressive room area & window bay expansion via UI selection
+	var bp := BlueprintScript.default_blueprint_for_stage(0)
+	var a_tent := BlueprintScript.compute_total_indoor_area_m2(bp)
+	_assert(bool(bp["is_tent"]) and is_equal_approx(a_tent, 10.4 * 8.0), "Tent starts at cozy 10.4x8.0m (83.2 m²)")
+
+	var prev_area := a_tent
+	var tier_pairs := [[3, 3, 13.2, 9.8, 2], [4, 3, 16.0, 11.6, 2], [4, 4, 18.4, 13.0, 4], [5, 4, 21.0, 14.6, 4]]
+	for tp in tier_pairs:
+		bp = BlueprintScript.apply_interactive_footprint_selection(bp, int(tp[0]), int(tp[1]))
+		var mr := (bp["rooms"] as Dictionary)["main"] as Dictionary
+		var cur_a := BlueprintScript.compute_total_indoor_area_m2(bp)
+		var wins := mr.get("windows", []) as Array
+		_assert(
+			is_equal_approx(float(mr["width_m"]), float(tp[2])) and is_equal_approx(float(mr["depth_m"]), float(tp[3])) and cur_a > prev_area and wins.size() == int(tp[4]),
+			"Footprint %dx%d auto-expands main hall to %.1fx%.1fm (%.1f m², %d sunlit windows)" % [int(tp[0]), int(tp[1]), float(mr["width_m"]), float(mr["depth_m"]), cur_a, wins.size()]
+		)
+		prev_area = cur_a
+
+	# 2. Legacy v1 save stuck at 10.4x8.0m + empty windows=[] on a 5x4 house auto-heals & re-anchors wall decor!
+	var legacy_hm := IsleHomeScript.new()
+	legacy_hm.from_dict({
+		"_v": 2,
+		"stage": 1,
+		"roof_color": "slate_blue",
+		"rooms": {
+			"main": {
+				"theme": "oak_warm",
+				"items": [
+					{"uid": "wc_old", "id": "furn_wall_clock", "x2": -2, "z2": -8, "rot": 0, "variant": "", "meta": {}},
+					{"uid": "tb_old", "id": "furn_wooden_table", "x2": 0, "z2": 0, "rot": 0, "variant": "", "meta": {}},
+				],
+			},
+		},
+		"renovation": {
+			"blueprint_rev": 3,
+			"current_blueprint": {
+				"version": 1,
+				"is_tent": false,
+				"footprint_w": 5,
+				"footprint_h": 4,
+				"floors": 1,
+				"rooms": {
+					"main": {"id": "main", "floor": 1, "width_m": 10.4, "depth_m": 8.0, "windows": []},
+				},
+			},
+		},
+	})
+	var healed_spec := legacy_hm.get_room_spec("main")
+	var healed_mask := legacy_hm.get_room_mask_info("main")
+	var healed_items: Array = (legacy_hm.rooms["main"] as Dictionary)["items"] as Array
+	var clock_it: Dictionary = {}
+	for hit_v in healed_items:
+		if String((hit_v as Dictionary).get("uid", "")) == "wc_old":
+			clock_it = hit_v as Dictionary
+	var fp_clk := IsleRoomLayoutScript.get_item_footprint("furn_wall_clock", db, 0)
+	var clk_anchored := (not clock_it.is_empty()) and IsleRoomLayoutScript.is_wall_item_anchored(int(clock_it["x2"]), int(clock_it["z2"]), fp_clk, healed_mask)
+	_assert(
+		is_equal_approx(float(healed_spec["width_m"]), 21.0) and is_equal_approx(float(healed_spec["depth_m"]), 14.6) and (healed_spec["windows"] as Array).size() == 4 and healed_items.size() == 2 and clk_anchored,
+		"Legacy v1 5x4 save stuck at 10.4x8.0m auto-expands to 21.0x14.6m (4 windows) and re-anchors wall clock onto expanded back wall"
+	)
+
+	# 3. Nintendo Constant-Scale Camera Framing: pixel_scale_step NEVER shrinks Clover when room grows!
+	var mock_game_scr := GDScript.new()
+	mock_game_scr.source_code = "extends Node\nvar ws := Vector2(1920.0, 1080.0)\nfunc _get_active_window_size() -> Vector2: return ws\nfunc get_base_pixel_scale(_w := Vector2.ZERO) -> int:\n\tif ws.y <= 390.0: return 2\n\tif ws.y <= 620.0: return 3\n\tif ws.y <= 960.0: return 4\n\tif ws.y <= 1240.0: return 5\n\treturn 6\n"
+	mock_game_scr.reload()
+	var mock_game: Node = mock_game_scr.new()
+	var rig := IsleCameraRigScript.new()
+	rig.game = mock_game
+
+	for res_case in [[Vector2(1320.0, 828.0), 4], [Vector2(1920.0, 1080.0), 5], [Vector2(2560.0, 1440.0), 6]]:
+		mock_game.set("ws", res_case[0])
+		var expected_s := int(res_case[1])
+		var scales_ok := true
+		var prev_screen_px := 0.0
+		var monotonic_screen_growth := true
+		for st_bp in [
+			BlueprintScript.default_blueprint_for_stage(0),
+			BlueprintScript.apply_interactive_footprint_selection(BlueprintScript.default_blueprint_for_stage(0), 3, 3),
+			BlueprintScript.apply_interactive_footprint_selection(BlueprintScript.default_blueprint_for_stage(0), 4, 3),
+			BlueprintScript.apply_interactive_footprint_selection(BlueprintScript.default_blueprint_for_stage(0), 4, 4),
+			BlueprintScript.apply_interactive_footprint_selection(BlueprintScript.default_blueprint_for_stage(0), 5, 4),
+		]:
+			var sp := IsleInteriorSpecsScript.room_spec_from_blueprint(st_bp, "main")
+			var rw := float(sp["width_m"]); var rd := float(sp["depth_m"]); var wh := float(sp["wall_height_m"])
+			var pitch_d := -30.0 if bool(st_bp["is_tent"]) else -28.5
+			var prad := absf(deg_to_rad(pitch_d))
+			var fit_w := (rw + 2.2) * 16.0
+			var fit_h := ((rd + (0.0 if bool(st_bp["is_tent"]) else 1.4)) * sin(prad) + wh * cos(prad) + 1.8) * 16.0
+			rig.set_indoor_constraints(Rect2(-rw * 0.5, -rd * 0.5, rw, rd), 14.0, float(sp["camera_zoom"]), pitch_d, 1.4, false, 496.0, fit_w, fit_h)
+			if rig.pixel_scale_step != expected_s:
+				scales_ok = false
+			var on_screen_w_px := rw * 16.0 * float(rig.pixel_scale_step)
+			if on_screen_w_px <= prev_screen_px:
+				monotonic_screen_growth = false
+			prev_screen_px = on_screen_w_px
+		_assert(
+			scales_ok and monotonic_screen_growth,
+			"At %dx%d indoor pixel_scale stays locked at %dx from Tent to 5x4 Manor while on-screen room width grows monotonically (up to %.0fpx)" % [int((res_case[0] as Vector2).x), int((res_case[0] as Vector2).y), expected_s, prev_screen_px]
+		)
+	rig.free()
+	mock_game.free()
 
 
 func _test_end_to_end_renovation_lifecycle() -> void:

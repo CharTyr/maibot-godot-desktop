@@ -103,9 +103,11 @@ func _run() -> void:
 	var mig_boot := k_mig.boot(null, PackedStringArray(["--no-resident-gateway", "--isle-slot=real_v5_slot"]), tmp_root)
 	_assert(bool(mig_boot.get("ok", false)) and not k_mig.session.read_only, "Real full v5 save on disk boots & auto-migrates cleanly without read_only")
 	_assert(k_mig.island_eval.bootstrapped, "Migrated v5 save bootstraps island_eval automatically")
-	# Write a commit on migrated slot and reboot a 2nd time to prove v6 disk reload works cleanly!
-	var post_mig_ev := k_mig.evaluate_island_op(true)
-	_assert(bool(post_mig_ev.get("ok", false)), "Post-migration v6 commit succeeds on disk")
+	# Write a commit on migrated slot and reboot a 2nd time to prove post-migration disk reload works cleanly!
+	var post_mig_ev := k_mig.session.commit_op("player", "post_mig_verify", func() -> Dictionary:
+		return {"ok": true}
+	)
+	_assert(bool(post_mig_ev.get("ok", false)), "Post-migration disk commit succeeds cleanly")
 	k_mig.queue_free()
 	var k_mig2 := IsleKernelScript.new()
 	root.add_child(k_mig2)
@@ -168,181 +170,51 @@ func _run() -> void:
 	kernel.tile_map.ramps["51,40"] = {"dir": "north", "style": "stone_staircase"}
 	_assert(IsleIslandEvalScript.count_connected_inclines(kernel.tile_map) == 2, "2 pairs of 2-cell-wide ramps count strictly as 2 inclines")
 
-	# 4. Fresh starter island starts below 3 stars (few villagers) -> Kui asks for more residents
-	var rep0 := kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)
-	_assert(int(rep0["stars"]) < 3, "Fresh starter island with 2 residents is below 3 stars (got %d)" % int(rep0["stars"]))
-	_assert("常驻居民" in String(rep0["advice"]), "Kui advice identifies missing villagers as bottleneck")
-
-	# 5. Build up to 5★ cleanly across distinct 8x8 blocks (using 100% REAL villager plots/houses & canonical furniture IDs!)
-	kernel.wallet.add_pocket_bells(120000, false)
-	var v_pool := kernel.db.villagers_pool
-	for vd_v in v_pool:
-		if kernel.villagers.get_villager_count() >= 8:
-			break
-		var vid := String((vd_v as Dictionary).get("id", ""))
-		if not vid.is_empty() and not kernel.villagers.roster.has(vid):
-			var bp := kernel.villagers.buy_housing_plot(kernel.tile_map, kernel.wallet)
-			if bool(bp.get("ok", false)):
-				kernel.villagers.recruit_villager(vid, kernel.db, kernel.tile_map, kernel.clock.get_current_day_key(), true)
-	_assert(kernel.villagers.get_villager_count() >= 8, "Island populated with 8 residents for 5-star check")
-
-	kernel.town_hall.stage = 1
-	kernel.tile_map.add_placement({"id": "m6_shop_t2", "kind": "shop_t2", "cx": 24, "cz": 24, "w": 4, "h": 3, "blocking": true})
-	kernel.tile_map.add_placement({"id": "m6_tailor", "kind": "tailor_shop", "cx": 30, "cz": 24, "w": 4, "h": 3, "blocking": true})
-	for bi in range(8):
-		kernel.tile_map.bridges["m6_b_%d" % bi] = {"cx": 20 + bi * 5, "cz": 30, "dir": "east", "span": 3, "style": "stone_bridge"}
-	for ii in range(6):
-		kernel.tile_map.ramps["%d,34" % (20 + ii * 6)] = {"dir": "north", "style": "stone_staircase"}
-		kernel.tile_map.ramps["%d,34" % (21 + ii * 6)] = {"dir": "north", "style": "stone_staircase"}
-
-	var furn_ids := ["furn_plush_sofa", "furn_dining_table", "furn_wooden_chair", "furn_bookshelf", "furn_wardrobe", "furn_desk_lamp", "furn_diy_workbench", "furn_picnic_basket", "furn_tea_set", "furn_potted_plant", "furn_record_player", "furn_ceramic_vase"]
-	for blk_i in range(18):
-		var bx := 2 + (blk_i % 9)
-		var bz := 2 + (blk_i / 9)
-		for k in range(10):
-			var fx := bx * 8 + 1 + (k % 5)
-			var fz := bz * 8 + 1 + (k / 5) * 2
-			var fid: String = furn_ids[k % furn_ids.size()]
-			if kernel.tile_map.get_any_placement_at(fx, fz).is_empty():
-				kernel.tile_map.add_placement({"id": "m6_f_%d_%d" % [blk_i, k], "kind": "furniture", "item_id": fid, "cx": fx, "cz": fz, "w": 1, "h": 1, "blocking": true})
-	var placed_fl := 0
-	var placed_tr := 0
-	for cz in range(16, 78):
-		if placed_fl >= 235 and placed_tr >= 25:
-			break
-		for cx in range(14, 96):
-			if placed_fl >= 235 and placed_tr >= 25:
-				break
-			if kernel.tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.GRASS and kernel.tile_map.get_any_placement_at(cx, cz).is_empty():
-				if placed_fl < 235:
-					var red_cg := kernel.flora_genetics.get_seed_genes_u8("cosmos", "red", kernel.db)
-					kernel.tile_map.add_placement({"id": "m6_fl_%d" % placed_fl, "kind": "flower", "item_id": "flower_cosmos_red", "cx": cx, "cz": cz, "w": 1, "h": 1, "blocking": false, "meta": {"species": "cosmos", "color": "red", "genes": red_cg, "stage": 3, "waterers": [], "visitor_water_count": 0}})
-					placed_fl += 1
-				elif placed_tr < 25 and (cx % 2 == 0) and (cz % 2 == 0):
-					kernel.tile_map.add_placement({"id": "m6_tr_%d" % placed_tr, "kind": "hardwood_tree", "cx": cx, "cz": cz, "w": 1, "h": 1, "blocking": true, "player_planted": true})
-					placed_tr += 1
+	# 4. Ungraded Thriving Floral Ecology: no 1-5★ scoring! Cultivating >=110 blooming flowers on a tidy island
+	#    naturally unlocks Golden Watering Can & cliff-edge Lily-of-the-Valley (regardless of resident count or tree count!).
 	var to_rem: Array[String] = []
 	for pid_k in kernel.tile_map.placements.keys():
 		var pd := kernel.tile_map.placements[pid_k] as Dictionary
-		if String(pd.get("kind", "")) == "weed" or IsleIslandEvalScript.is_clutter_placement(pd):
+		var pk_k := String(pd.get("kind", ""))
+		if pk_k == "weed" or pk_k == "flower" or IsleIslandEvalScript.is_clutter_placement(pd):
 			to_rem.append(String(pid_k))
 	for rpid in to_rem:
 		kernel.tile_map.remove_placement(rpid)
 
-	var ev5 := kernel.evaluate_island_op(true)
-	_assert(bool(ev5.get("ok", false)), "evaluate_island_op succeeds")
-	_assert(int(ev5.get("stars", 0)) == 5, "Richly developed island reaches 5★ (got %d★, dev=%d, scn=%d)" % [int(ev5.get("stars", 0)), int(ev5.get("dev_pts", 0)), int(ev5.get("scenery_pts", 0))])
-	_assert(kernel.concert.unlocked and kernel.concert.debut_pending, "Reaching >= 3★ automatically unlocks concert with debut_pending")
+	var gc_before_flora := kernel.claim_golden_can_diy_op()
+	_assert(not bool(gc_before_flora.get("ok", false)), "Golden Watering Can requires thriving floral garden before first grant")
 
-	# 6. Clutter tests: natural branches exempt; player-dropped branches & DROPPED FENCES (P2-01) count strictly as clutter!
+	var placed_fl := 0
+	for cz in range(16, 78):
+		if placed_fl >= 120:
+			break
+		for cx in range(14, 96):
+			if placed_fl >= 120:
+				break
+			if kernel.tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.GRASS and kernel.tile_map.get_any_placement_at(cx, cz).is_empty():
+				var red_cg := kernel.flora_genetics.get_seed_genes_u8("cosmos", "red", kernel.db)
+				kernel.tile_map.add_placement({"id": "m6_fl_%d" % placed_fl, "kind": "flower", "item_id": "flower_cosmos_red", "cx": cx, "cz": cz, "w": 1, "h": 1, "blocking": false, "meta": {"species": "cosmos", "color": "red", "genes": red_cg, "stage": 3, "waterers": [], "visitor_water_count": 0}})
+				placed_fl += 1
+	_assert(placed_fl == 120 and kernel.island_eval.is_flora_thriving(kernel.tile_map), "120 bloomed flowers on tidy island reaches thriving floral state without star grading")
+
+	# Natural fallen branches are exempt from clutter; >15 player-dropped clutter pauses thriving state until tidied
 	for ni in range(18):
 		kernel.tile_map.add_placement({"id": "m6_nat_br_%d" % ni, "kind": "ground_item", "item_id": "tree_branch", "cx": 10 + ni, "cz": 14, "w": 1, "h": 1, "blocking": false, "player_dropped": false})
-	var ev_nat := kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)
-	_assert(int(ev_nat["stars"]) == 5 and int(ev_nat["clutter_count"]) == 0, "Natural fallen tree branches are exempt from clutter penalty")
+	_assert(kernel.island_eval.is_flora_thriving(kernel.tile_map), "Natural fallen tree branches never block floral thriving ecology")
 	for ni in range(18):
 		kernel.tile_map.remove_placement("m6_nat_br_%d" % ni)
 
-	# 16 player-dropped tree branches -> clutter penalty!
-	for pb in range(16):
-		kernel.tile_map.add_placement({"id": "m6_pbr_%d" % pb, "kind": "ground_item", "item_id": "tree_branch", "cx": 10 + pb, "cz": 14, "w": 1, "h": 1, "blocking": false, "player_dropped": true})
-	var ev_pbr := kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)
-	_assert(int(ev_pbr["stars"]) == 4 and bool(ev_pbr["penalty_clutter"]) and int(ev_pbr["clutter_count"]) == 16, "16 player-dropped tree branches trigger clutter penalty -> 4★")
-	for pb in range(16):
-		kernel.tile_map.remove_placement("m6_pbr_%d" % pb)
-
-	# P2-01: 16 dropped FENCES on the ground MUST count as clutter (0 dev/scenery pts, caps 5★ -> 4★)!
-	var dev_base_pts := int(ev_nat["dev_pts"])
 	for df in range(16):
 		kernel.tile_map.add_placement({"id": "m6_dfence_%d" % df, "kind": "ground_item", "item_id": "fence_simple_wood", "cx": 10 + df, "cz": 14, "w": 1, "h": 1, "blocking": false, "player_dropped": true})
-	var ev_df := kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)
-	_assert(int(ev_df["stars"]) == 4 and bool(ev_df["penalty_clutter"]) and int(ev_df["clutter_count"]) == 16 and int(ev_df["dev_pts"]) == dev_base_pts, "P2-01: 16 dropped fences strictly count as clutter and add 0 dev pts")
-	# First Golden Can claim while dropped to 4★ MUST BE REJECTED!
+	_assert(not kernel.island_eval.is_flora_thriving(kernel.tile_map), "16 player-dropped clutter items pause floral thriving check")
 	var gc_drop := kernel.claim_golden_can_diy_op()
-	_assert(not bool(gc_drop.get("ok", false)) and String(gc_drop.get("reason", "")) == "need_five_stars", "First Golden Can claim strictly rejected when stars drop 5★ -> 4★")
+	_assert(not bool(gc_drop.get("ok", false)), "First Golden Can grant paused while 16 clutter items litter ground")
 	for df in range(16):
 		kernel.tile_map.remove_placement("m6_dfence_%d" % df)
 
-	# 7. Exact Congestion Boundary: 44/64 PASS vs 45/64 PENALTY in clean block (1, 1) -> x in [8..15], z in [8..15]
-	var prev_in_b11: Array[String] = []
-	for pk_b in kernel.tile_map.placements.keys():
-		var pb_d := kernel.tile_map.placements[pk_b] as Dictionary
-		if int(pb_d.get("cx", 0)) >= 8 and int(pb_d.get("cx", 0)) < 16 and int(pb_d.get("cz", 0)) >= 8 and int(pb_d.get("cz", 0)) < 16:
-			prev_in_b11.append(String(pk_b))
-	for rpb in prev_in_b11:
-		kernel.tile_map.remove_placement(rpb)
-	var cong_ids: Array[String] = []
-	for idx_c in range(44):
-		var cx_c := 8 + (idx_c % 8)
-		var cz_c := 8 + (idx_c / 8)
-		var cid_c := "m6_cong_%d" % idx_c
-		kernel.tile_map.add_placement({"id": cid_c, "kind": "furniture", "item_id": "furn_desk_lamp", "cx": cx_c, "cz": cz_c, "w": 1, "h": 1, "blocking": true})
-		cong_ids.append(cid_c)
-	var ev_c44 := kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)
-	_assert(not bool(ev_c44["penalty_congestion"]) and int(ev_c44["stars"]) == 5, "Congestion boundary: 44/64 blocking tiles in 8x8 block does NOT penalize")
-	kernel.tile_map.add_placement({"id": "m6_cong_44", "kind": "furniture", "item_id": "furn_desk_lamp", "cx": 12, "cz": 13, "w": 1, "h": 1, "blocking": true})
-	cong_ids.append("m6_cong_44")
-	var ev_c45 := kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)
-	_assert(bool(ev_c45["penalty_congestion"]) and int(ev_c45["stars"]) == 4, "Congestion boundary: 45/64 blocking tiles triggers penalty_congestion -> 4★")
-	for cid_rm in cong_ids:
-		kernel.tile_map.remove_placement(cid_rm)
-
-	# 8. Exact Tree Boundary (220 PASS vs 221 PENALTY) & Exact Weed Boundary (100/+30, 101/+29, 130/0)!
-	var existing_trees := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction).get("adult_tree_count", 0))
-	var need_to_220 := maxi(0, 220 - existing_trees)
-	var extra_trees: Array[String] = []
-	var ti_placed := 0
-	for tz in range(8, 88, 2):
-		if ti_placed >= need_to_220 + 1:
-			break
-		for tx in range(8, 104, 2):
-			if ti_placed >= need_to_220 + 1:
-				break
-			if kernel.tile_map.get_any_placement_at(tx, tz).is_empty():
-				var tid_x := "m6_xt_%d" % ti_placed
-				kernel.tile_map.add_placement({"id": tid_x, "kind": "hardwood_tree", "cx": tx, "cz": tz, "w": 1, "h": 1, "blocking": true})
-				extra_trees.append(tid_x)
-				ti_placed += 1
-				if ti_placed == need_to_220:
-					var ev_t220 := kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)
-					_assert(int(ev_t220["adult_tree_count"]) == 220 and not bool(ev_t220["penalty_overgrown_trees"]), "Tree boundary: 220 adult trees has NO penalty")
-	var ev_t221 := kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)
-	_assert(int(ev_t221["adult_tree_count"]) == 221 and bool(ev_t221["penalty_overgrown_trees"]) and int(ev_t221["stars"]) == 4, "Tree boundary: 221 adult trees triggers penalty_overgrown_trees -> 4★")
-	for trm in extra_trees:
-		kernel.tile_map.remove_placement(trm)
-
-	# Weed boundary: 100 (+30), 101 (+29), 130 (0)
-	var base_scn := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)["scenery_pts"])
-	var extra_weeds: Array[String] = []
-	var pre_weeds := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)["weed_count"])
-	for wz in range(12, 86):
-		if pre_weeds + extra_weeds.size() >= 130:
-			break
-		for wx in range(12, 96):
-			if pre_weeds + extra_weeds.size() >= 130:
-				break
-			if not kernel.tile_map.get_any_placement_at(wx, wz).is_empty():
-				continue
-			var wid_x := "m6_xw_%d" % extra_weeds.size()
-			if kernel.tile_map.add_placement({"id": wid_x, "kind": "weed", "item_id": "weed_clump", "cx": wx, "cz": wz, "w": 1, "h": 1, "blocking": false}):
-				extra_weeds.append(wid_x)
-				var total_w := pre_weeds + extra_weeds.size()
-				if total_w == 100:
-					var s100 := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)["scenery_pts"])
-					_assert(s100 == base_scn, "Weed boundary: 100 weeds retains full +30 weed scenery bonus")
-				elif total_w == 101:
-					var s101 := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)["scenery_pts"])
-					_assert(s101 == base_scn - 1, "Weed boundary: 101 weeds drops scenery by exactly 1 pt (+29)")
-	var s130 := int(kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)["scenery_pts"])
-	_assert(s130 == base_scn - 30, "Weed boundary: 130 weeds reduces weed scenery bonus to 0 (base - 30)")
-	for wrm in extra_weeds:
-		kernel.tile_map.remove_placement(wrm)
-
-	kernel.evaluate_island_op(true)
-	_assert(kernel.island_eval.cached_stars == 5, "Restoring clean island restores 5★")
-
-	# 9. 5-Star Golden Watering Can DIY claim (now 5★ -> succeeds & second claim idempotent!)
+	# 9. Natural Golden Watering Can DIY unlock (thriving garden -> succeeds & second call idempotent!)
 	var gc1 := kernel.claim_golden_can_diy_op()
-	_assert(bool(gc1.get("ok", false)) and kernel.diy.is_learned("diy_golden_watering_can"), "5★ grants diy_golden_watering_can recipe")
+	_assert(bool(gc1.get("ok", false)) and kernel.diy.is_learned("diy_golden_watering_can"), "Thriving floral garden grants diy_golden_watering_can recipe")
 	_assert(kernel.island_eval.golden_can_diy_granted, "golden_can_diy_granted flag persisted")
 	var gc2 := kernel.claim_golden_can_diy_op()
 	_assert(bool(gc2.get("ok", false)) and bool(gc2.get("already_granted", false)), "Second claim is cleanly idempotent (already_granted=true)")
@@ -491,36 +363,25 @@ func _run() -> void:
 	var cs_b := IsleSaveScript.canonical_checksum(kernel.session.export_world_dict())
 	_assert(cs_a == cs_b and kernel.island_eval.golden_can_diy_granted and kernel.diy.is_learned("diy_golden_watering_can"), "Non-empty M6 rewards roundtrip with identical canonical_checksum")
 
-	# 13. P2-05 & Dual-Res (1320x828 & 540x360) Zero-Overflow UI Check for Town Hall 5th Tab ("rating")
+	# 13. Verify Island Star Rating Tab is completely retired from TownHallModal (clean 4-tab layout at 1320x828 & 540x360)
 	var thm := IsleTownHallModalScript.new()
 	root.add_child(thm)
 	thm.setup(kernel.db, kernel.town_hall, kernel.construction, kernel.wallet, kernel.villagers, kernel.thumb_baker)
 	thm.setup_m6(kernel.island_eval, kernel.concert, kernel.diy)
 	thm.tile_map = kernel.tile_map
 	thm.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	# Verify compute_report does NOT mutate cached_stars / last_report & CTA click matches live stars (P2-05)!
-	kernel.island_eval.cached_stars = 1
-	kernel.island_eval.last_report = {}
-	var pure_rep := kernel.island_eval.compute_report(kernel.tile_map, kernel.db, kernel.villagers, kernel.town_hall, kernel.construction)
-	_assert(int(pure_rep["stars"]) == 5 and kernel.island_eval.cached_stars == 1 and kernel.island_eval.last_report.is_empty(), "P2-05: compute_report() is strictly pure read-only (zero mutation of cached_stars/last_report)")
-	kernel.island_eval.golden_can_diy_granted = false
-	var cta_state := {"claimed": false, "refreshed": false}
-	thm.claim_golden_can_requested.connect(func() -> void: cta_state["claimed"] = true)
-	thm.refresh_rating_requested.connect(func() -> void: cta_state["refreshed"] = true)
-	thm.active_tab = "rating"
-	_assert(thm._is_golden_can_claimable_live(), "P2-05: Live claimable check returns true even when cached_stars is stale (1) on 5★ island")
-	thm._trigger_primary_cta()
-	_assert(bool(cta_state["claimed"]) and not bool(cta_state["refreshed"]), "P2-05: Clicking rating CTA emits claim_golden_can_requested matching live button label")
-	kernel.island_eval.golden_can_diy_granted = true
+	var has_rating_tab := IsleTownHallModalScript.TABS.any(func(t: Dictionary) -> bool: return String(t.get("id", "")) == "rating")
+	_assert(not has_rating_tab and IsleTownHallModalScript.TABS.size() == 4, "TownHallModal strictly has 4 tabs with NO island star rating tab")
 	for sz in [Vector2(1320.0, 828.0), Vector2(540.0, 360.0)]:
 		thm.size = sz
-		thm.open_modal("rating")
+		thm.open_modal("rating") # Legacy caller safely falls back to ordinance
+		_assert(thm.active_tab == "ordinance", "Legacy open_modal('rating') safely falls back to 'ordinance'")
 		var pr := thm.get_panel_rect()
-		_assert(pr.position.x >= 0.0 and pr.position.y >= 0.0 and pr.end.x <= sz.x and pr.end.y <= sz.y, "TownHall rating panel fits inside %dx%d" % [int(sz.x), int(sz.y)])
-		_assert(thm._tab_rects.size() == 5, "TownHall renders all 5 tabs")
-		var last_tab: Rect2 = thm._tab_rects[4]
-		_assert(last_tab.end.x <= pr.end.x - 8.0, "TownHall 5th tab fits cleanly inside panel at %dx%d" % [int(sz.x), int(sz.y)])
-		_assert(thm._cta_rect.end.x <= pr.end.x and thm._cta_rect.end.y <= pr.end.y, "TownHall rating CTA inside panel at %dx%d" % [int(sz.x), int(sz.y)])
+		_assert(pr.position.x >= 0.0 and pr.position.y >= 0.0 and pr.end.x <= sz.x and pr.end.y <= sz.y, "TownHall panel fits inside %dx%d" % [int(sz.x), int(sz.y)])
+		_assert(thm._tab_rects.size() == 4, "TownHall renders exact 4 tabs")
+		var last_tab: Rect2 = thm._tab_rects[3]
+		_assert(last_tab.end.x <= pr.end.x - 8.0, "TownHall 4th tab fits cleanly inside panel at %dx%d" % [int(sz.x), int(sz.y)])
+		_assert(thm._cta_rect.end.x <= pr.end.x and thm._cta_rect.end.y <= pr.end.y, "TownHall CTA inside panel at %dx%d" % [int(sz.x), int(sz.y)])
 	thm.queue_free()
 
 	_finish(kernel)

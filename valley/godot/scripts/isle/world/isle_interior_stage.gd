@@ -1507,7 +1507,8 @@ func _apply_indoor_camera_constraints(in_decor: bool) -> void:
 		var shop_span_m := room_w_m + (5.0 if room_id == "main" else 3.0)
 		camera_rig.call("set_indoor_constraints", brect, peek_lim, zoom_t, pitch_d, target_y, site_id == Cabin.SITE, shop_span_m * 16.0, fit_w_m * 16.0, fit_h_m * 16.0)
 	if player_actor != null and camera_rig.has_method("snap_immediate"):
-		var focus_p := Vector3(0.0, 0.0, 0.25) if (in_decor or is_tent) else Vector3(player_actor.current_anchor_pos.x * 0.45, 0.0, 0.15)
+		camera_rig.call("set_follow_actor", not in_decor)
+		var focus_p: Vector3 = Vector3(0.0, 0.0, 0.25) if in_decor else (camera_rig.call("_target_for_actor") as Vector3)
 		if site_id == Cabin.SITE:
 			focus_p = Vector3.ZERO
 			camera_rig.set_follow_actor(true)

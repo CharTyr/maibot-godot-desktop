@@ -546,7 +546,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 					return {"ok": true, "bootstrapped": booted6}
 				)
 			# Same-day v6 -> v7 save bootstrap (backfills Mendelian flower genes; Seaside Cafe skipped in 2-resident core mode!)
-			var want_cafe_boot := (not villagers.manager_only) and (not cafe.bootstrapped or (island_eval.cached_stars >= 3 and not cafe.is_open))
+			var want_cafe_boot := (not villagers.manager_only) and (not cafe.bootstrapped or ((home.stage >= 1 or town_hall.stage >= 1 or island_eval.cached_stars >= 3) and not cafe.is_open))
 			if not flora_genetics.bootstrapped or want_cafe_boot:
 				var boot7_res := session.commit_op("system", "m7_bootstrap", func() -> Dictionary:
 					return IsleDayRolloverScript.ensure_m7_bootstrap(clock, db, _m3_bundle(), tile_map, _get_initial_spawn_cell(), _collect_active_npc_cells())
@@ -563,6 +563,9 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			session.commit_op("system", "house_renovation_boot_deliver", func() -> Dictionary:
 				var d_res := home.renovation.check_and_deliver_construction(home, tile_map, onboarding, db, clock, mailbox)
 				if bool(d_res.get("delivered", false)):
+					if home.stage >= 1 and onboarding != null and onboarding.phone_unlocked and island_eval != null:
+						island_eval.island_designer_unlocked = true
+						onboarding.unlock_app("designer")
 					if nook_miles != null:
 						nook_miles.record_stat("homestead_projects_built", 1)
 					var ref_r := _reconcile_persisted_home_refs_after_delivery()
@@ -727,11 +730,6 @@ func _validate_cross_module_consistency() -> String:
 			return "corrupt_concert_designer_mismatch"
 		if onboarding != null and onboarding.phone_unlocked and not onboarding.is_app_unlocked("designer"):
 			return "corrupt_concert_phone_designer_mismatch"
-	elif concert != null and not concert.debut_played:
-		if island_eval != null and island_eval.island_designer_unlocked:
-			return "corrupt_designer_without_debut"
-		if onboarding != null and onboarding.is_app_unlocked("designer"):
-			return "corrupt_phone_designer_without_debut"
 	if island_eval != null and island_eval.golden_can_diy_granted and diy != null and not diy.is_learned("diy_golden_watering_can"):
 		return "corrupt_golden_can_diy_missing"
 	if concert != null and db != null:
@@ -1425,9 +1423,6 @@ func _mount_ui() -> void:
 	ui_root.design_clear_wear_requested.connect(_on_design_clear_wear)
 	ui_root.design_ground_requested.connect(_on_design_ground)
 	ui_root.design_flag_requested.connect(_on_design_flag)
-	ui_root.town_hall_refresh_rating_requested.connect(func() -> void: evaluate_island_op())
-	ui_root.town_hall_claim_golden_can_requested.connect(func() -> void: claim_golden_can_diy_op())
-	ui_root.home_simulate_hha_requested.connect(_on_home_simulate_hha)
 	ui_root.terraform_mode_selected.connect(_on_terraform_mode_selected)
 	ui_root.terraform_path_selected.connect(_on_terraform_path_selected)
 	ui_root.terraform_apply_requested.connect(func() -> void: terraform_apply_op())
@@ -1755,7 +1750,7 @@ func _is_action_in_interact_range(act: Dictionary) -> bool:
 			return true
 		return dist_stand <= (1.55 if in_in else 2.05)
 	# NPCs & counter services: converse from any side within natural chat distance (Partner behind Cabin counter is ~4.1m from counter front).
-	if k in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site", "cabin_sell", "cabin_catalog", "cabin_ledger", "cafe_cameo_chat", "recruit_villager", "town_hall_counter", "town_hall_rating", "museum_counter", "open_live_concert"]:
+	if k in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site", "cabin_sell", "cabin_catalog", "cabin_ledger", "cafe_cameo_chat", "recruit_villager", "town_hall_counter", "museum_counter", "open_live_concert"]:
 		if in_in and interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main" and k in ["partner_chat", "manager_services", "cabin_sell", "cabin_catalog", "cabin_ledger"]:
 			return dist_face <= 4.85 or dist_stand <= 2.65
 		return dist_face <= 3.15 or dist_stand <= 1.85
@@ -2373,7 +2368,6 @@ func _build_outdoor_npc_actions(npc: Dictionary, amap: IsleTileMapScript, on_tou
 				"face_pos": npos,
 			})
 		elif not on_tour and nid_s == "secretary_kui":
-			actions.append({"kind": "town_hall_rating", "label": "岛屿星级", "icon": "star_rating", "stand_pos": stand_n, "face_pos": npos})
 			actions.append({"kind": "town_hall_counter", "label": "岛务柜台", "icon": "flag", "stand_pos": stand_n, "face_pos": npos})
 			actions.append({"kind": "villager_roster", "label": "伙伴名录", "icon": "users", "immediate": true})
 		elif not on_tour and nid_s == "musician_xian" and not (villagers != null and villagers.manager_only):
@@ -2869,7 +2863,6 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 					actions.append({"kind": "home_hub", "label": "进入：露营帐篷" if home.stage <= 0 else "进入：我的家", "icon": "home", "stand_pos": door_w, "face_pos": face_h})
 					if home.stage >= 1:
 						actions.append({"kind": "open_home_storage", "label": "仓库", "icon": "package", "stand_pos": door_w, "face_pos": face_h})
-						actions.append({"kind": "open_home_hha", "label": "家装评鉴", "icon": "trophy", "stand_pos": door_w, "face_pos": face_h})
 						actions.append({"kind": "open_home_upgrade", "label": "改建", "icon": "roof", "stand_pos": door_w, "face_pos": face_h})
 						actions.append({"kind": "mailbox", "label": "信箱", "icon": "mail", "stand_pos": mb_stand, "face_pos": amap.cell_center_world(mb_c.x, mb_c.y)})
 				return actions
@@ -3580,15 +3573,8 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 	if k == "open_flag_editor":
 		ui_root.open_town_hall("flag")
 		return
-	if k == "town_hall_rating":
-		evaluate_island_op(true)
-		ui_root.open_town_hall("rating")
-		return
 	if k == "open_live_concert":
 		_open_musician_xian_interaction()
-		return
-	if k == "open_home_hha":
-		ui_root.open_home("hha")
 		return
 	if k == "airport_counter":
 		if bugs != null:
@@ -4117,7 +4103,6 @@ func _update_context_prompt(pc: Vector2i) -> void:
 						var h_acts: Array[Dictionary] = [{"kind": "home_hub", "label": "进入：露营帐篷" if home.stage <= 0 else "进入：我的家", "icon": "home", "stand_pos": door_w, "face_pos": face_h}]
 						if home.stage >= 1:
 							h_acts.append({"kind": "open_home_storage", "label": "仓库", "icon": "package", "stand_pos": door_w, "face_pos": face_h})
-							h_acts.append({"kind": "open_home_hha", "label": "家装评鉴", "icon": "trophy", "stand_pos": door_w, "face_pos": face_h})
 							h_acts.append({"kind": "open_home_upgrade", "label": "改建", "icon": "roof", "stand_pos": door_w, "face_pos": face_h})
 							h_acts.append({"kind": "mailbox", "label": "信箱", "icon": "mail", "stand_pos": mb_stand, "face_pos": mb_w})
 						entries.append(_make_nearby_entry("player_home", "我的家" if home.stage >= 1 else "露营帐篷", h_acts, d_hm, 18, "home", "进入：露营帐篷", {"kind": "home_hub"}))
@@ -5448,21 +5433,19 @@ func _talk_to_npc(npc_id: String) -> void:
 			var ev_klbl := "开启 12/25 冬夜壁挂长袜" if ev_keid == "winter_gift_eve" else ("进入迎春灯会" if ev_keid == "spring_festival" else ("进入跨年倒计时活动" if ev_keid == "nye_countdown" else "打开樱花祭手账"))
 			ui_root.open_dialogue([{
 				"speaker_id": "secretary_kui",
-				"text": "岛主你好呀！今天正好是岛上的节庆时光，需要我为你打开活动面板还是服务处评定呢？",
+				"text": "岛主你好呀！今天正好是岛上的节庆时光，需要我为你打开活动面板还是服务处柜台呢？",
 				"choices": [
 					{"id": "open_event", "label": ev_klbl},
-					{"id": "normal_kui", "label": "查看岛屿星级与条例"},
+					{"id": "normal_kui", "label": "查看海岛条例与岛旗"},
 				],
 			}], func(cid: String) -> void:
 				if cid == "open_event":
 					ui_root.open_event_modal(ev_keid)
 				else:
-					evaluate_island_op(true)
-					ui_root.open_town_hall("rating")
+					ui_root.open_town_hall("ordinance")
 			)
 			return
-		evaluate_island_op(true)
-		ui_root.open_town_hall("rating")
+		ui_root.open_town_hall("ordinance")
 		return
 	if npc_id == "musician_xian":
 		_open_musician_xian_interaction()
@@ -7953,6 +7936,9 @@ func check_and_deliver_house_renovation() -> Dictionary:
 	var res := session.commit_op("system", "house_renovation_deliver", func() -> Dictionary:
 		var d := home.renovation.check_and_deliver_construction(home, tile_map, onboarding, db, clock, mailbox)
 		if bool(d.get("delivered", false)):
+			if home.stage >= 1 and onboarding != null and onboarding.phone_unlocked and island_eval != null:
+				island_eval.island_designer_unlocked = true
+				onboarding.unlock_app("designer")
 			if nook_miles != null:
 				nook_miles.record_stat("homestead_projects_built", 1)
 			var ref_r := _reconcile_persisted_home_refs_after_delivery()
@@ -10679,68 +10665,17 @@ func _open_musician_xian_interaction() -> void:
 		ui_root.open_concert("live_concert")
 
 
-func evaluate_island_op(silent: bool = false) -> Dictionary:
-	if island_eval == null or session == null:
-		return {"ok": false, "reason": "missing_dep"}
-	var res := session.commit_op("player", "eval_island", func() -> Dictionary:
-		var rep := island_eval.recompute(tile_map, db, villagers, town_hall, construction)
-		var unlocked_now := false
-		var cafe_opened_now := false
-		var cafe_acres: Array = []
-		if int(rep.get("stars", 1)) >= 3 and concert != null and not concert.unlocked:
-			unlocked_now = concert.unlock_from_3star()
-		if not villagers.manager_only and int(rep.get("stars", 1)) >= 3 and cafe != null and not cafe.is_open:
-			var cf_r := cafe.try_open_seaside_cabin(tile_map, int(rep.get("stars", 1)), clock.get_current_day_key(), mailbox, get_player_cell(), _collect_active_npc_cells())
-			if bool(cf_r.get("opened_now", false)):
-				cafe_opened_now = true
-				cafe_acres = cf_r.get("touched_acres", []) as Array
-			elif not bool(cf_r.get("ok", true)) and String(cf_r.get("reason", "")) != "no_4x3_site":
-				return {"ok": false, "reason": String(cf_r.get("reason", "cafe_open_failed"))}
-		rep["ok"] = true
-		rep["concert_unlocked_now"] = unlocked_now
-		rep["cafe_opened_now"] = cafe_opened_now
-		rep["cafe_acres"] = cafe_acres
-		return rep
-	)
-	if bool(res.get("ok", false)):
-		if bool(res.get("concert_unlocked_now", false)):
-			_sync_main_island_npcs()
-		if bool(res.get("cafe_opened_now", false)):
-			_play_world_foley("cottage_fanfare")
-			var cac: Array = res.get("cafe_acres", []) as Array
-			if tile_nav != null:
-				if not cac.is_empty(): tile_nav.patch_acres(cac)
-				else: tile_nav.setup(tile_map)
-			if sea_field != null:
-				sea_field.rebuild(tile_map, tile_nav)
-			if world_props != null:
-				world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cafe.building_cell.x, cafe.building_cell.y), 1, true)
-				world_props.spawn_building_ceremony_fx(tile_map.cell_center_world(cafe.building_cell.x + 2, cafe.building_cell.y + 2))
-			_sync_world_visual_hooks()
-		if ui_root != null:
-			if not silent:
-				var st := int(res.get("stars", 1))
-				ui_root.town_hall_modal.set_status("评估完成：%d 星（发展 %d · 自然 %d）" % [st, int(res.get("dev_pts", 0)), int(res.get("scenery_pts", 0))])
-				ui_root.show_toast("当前家园评价：%d 星 · %s" % [st, String(res.get("star_title", ""))])
-			ui_root.refresh_all_views()
-	return res
-
-
 func claim_golden_can_diy_op() -> Dictionary:
 	if island_eval == null or session == null:
 		return {"ok": false, "reason": "missing_dep"}
 	var res := session.commit_op("player", "claim_golden_can_diy", func() -> Dictionary:
-		island_eval.recompute(tile_map, db, villagers, town_hall, construction)
-		return island_eval.grant_five_star_golden_can_if_eligible(diy, nook_miles)
+		return island_eval.grant_golden_can_if_eligible(tile_map, diy, nook_miles)
 	)
-	if bool(res.get("ok", false)):
+	if bool(res.get("ok", false)) and not bool(res.get("already_granted", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		if ui_root != null:
-			ui_root.town_hall_modal.set_status("已学会「金色浇水壶」DIY 配方！")
-			ui_root.show_toast("五星贺礼！已学会「金色浇水壶」DIY 配方！")
+			ui_root.show_toast("花木繁茂！已学会「金色浇水壶」手作配方")
 			ui_root.refresh_all_views()
-	elif ui_root != null:
-		ui_root.town_hall_modal.set_status("达到 5 星评价后即可领取金色浇水壶配方")
 	return res
 
 
@@ -10761,7 +10696,7 @@ func perform_concert_op(req_mode: String = "title", arg: String = "song_01", fin
 	if not bool(prep.get("ok", false)):
 		if ui_root != null:
 			var rr := String(prep.get("reason", ""))
-			var emsg := "18:00 后才能点歌演出哦" if rr == "concert_not_open" else ("回拨时钟期间暂无法点歌" if rr == "clock_rolled_back" else "需要满 3 星才能开启广场音乐会")
+			var emsg := "18:00 后才能点歌演出哦" if rr == "concert_not_open" else ("回拨时钟期间暂无法点歌" if rr == "clock_rolled_back" else "广场音乐会尚未筹备完成")
 			ui_root.show_toast(emsg)
 		return prep
 
@@ -10916,16 +10851,7 @@ func play_jukebox_song_op(song_id: String) -> Dictionary:
 	return res
 
 
-func _on_home_simulate_hha() -> void:
-	if home_eval == null or home == null or db == null:
-		return
-	var rep := home_eval.evaluate_home(home, db, clock.get_season_id() if clock != null else "summer")
-	if ui_root != null:
-		if bool(rep.get("eligible", false)):
-			ui_root.show_toast("美家模拟评鉴：%s 分（%s 级 · 风水 +%d）" % [IsleWalletScript.format_number(int(rep.get("total_score", 0))), String(rep.get("rank", "B")), int(rep.get("feng_shui_total", 0))])
-		else:
-			ui_root.show_toast(String(rep.get("tip", "建起小屋后即可参加家装评鉴")))
-		ui_root.refresh_all_views()
+
 
 
 # ==============================================================================

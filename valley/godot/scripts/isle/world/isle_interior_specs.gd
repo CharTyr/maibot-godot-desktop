@@ -55,7 +55,7 @@ static func room_spec_from_blueprint(
 			"exit_side": "front",
 			"theme": "oak_warm",
 			"camera_ortho_h": 12.2,
-			"camera_zoom": 0.85,
+			"camera_zoom": 1.0,
 			"camera_peek_limit": 12.0,
 			"editable": true,
 			"windows": [],
@@ -65,9 +65,10 @@ static func room_spec_from_blueprint(
 	var bp_rooms: Dictionary = bp_raw.get("rooms", {}) as Dictionary if bp_raw.get("rooms") is Dictionary else {}
 	var rid := room_id if bp_rooms.has(room_id) else "main"
 	var r_bp: Dictionary = bp_rooms.get(rid, {}) as Dictionary if bp_rooms.get(rid) is Dictionary else {}
-	var w_m := clampf(float(r_bp.get("width_m", 13.0)), 8.0, 22.0)
-	var d_m := clampf(float(r_bp.get("depth_m", 9.6)), 6.5, 16.0)
-	var wh_m := clampf(float(r_bp.get("wall_height_m", 6.0 if w_m >= 15.0 else 5.6)), 5.0, 6.4)
+	var w_m := clampf(float(r_bp.get("width_m", 13.2)), 8.0, 24.0)
+	var d_m := clampf(float(r_bp.get("depth_m", 9.8)), 6.5, 17.0)
+	var def_wh_s := 6.3 if w_m >= 20.0 else (6.1 if w_m >= 18.0 else (5.9 if w_m >= 15.0 else 5.6))
+	var wh_m := clampf(float(r_bp.get("wall_height_m", def_wh_s)), 5.0, 6.6)
 	var stair_side := String(bp_raw.get("stair_side", "right"))
 	if stair_side not in ["left", "right"]:
 		stair_side = "right"
@@ -271,7 +272,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			"front_exit": true,
 			"theme": "oak_warm",
 			"camera_ortho_h": 12.2,
-			"camera_zoom": 0.85,
+			"camera_zoom": 1.0,
 			"camera_peek_limit": 12.0,
 			"editable": true,
 			"windows": [],

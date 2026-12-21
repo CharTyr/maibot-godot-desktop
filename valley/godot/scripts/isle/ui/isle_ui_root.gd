@@ -59,6 +59,9 @@ signal reroll_plus_requested(slot_idx: int)
 signal miles_pin_offer_requested(offer_id: String)
 signal claim_milestone_requested(mid: String, tier_idx: int)
 signal claim_all_miles_requested()
+signal focus_start_requested(minutes: int)
+signal focus_cancel_requested()
+signal focus_preset_selected(minutes: int)
 signal title_changed(prefix: String, suffix: String)
 signal passport_profile_requested()
 signal checkin_completed(player_name: String, preset_id: String, hemisphere: String, layout_idx: int)
@@ -843,6 +846,12 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.claim_all_requested.connect(func() -> void: claim_all_miles_requested.emit())
 			m.redeem_miles_requested.connect(func(o: String) -> void: stop_redeem_miles_requested.emit(o))
 			m.pin_offer_requested.connect(func(o: String) -> void: miles_pin_offer_requested.emit(o))
+			if m.has_signal("focus_start_requested"):
+				m.focus_start_requested.connect(func(mins: int) -> void: focus_start_requested.emit(mins))
+			if m.has_signal("focus_cancel_requested"):
+				m.focus_cancel_requested.connect(func() -> void: focus_cancel_requested.emit())
+			if m.has_signal("focus_preset_selected"):
+				m.focus_preset_selected.connect(func(mins: int) -> void: focus_preset_selected.emit(mins))
 			m.closed.connect(_sync_hud_modal_flags)
 		"map_modal":
 			m.minimap_mode_changed.connect(func(mode_i: int) -> void:
@@ -910,7 +919,8 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 					_ctx.get("tile_map"),
 					_ctx.get("clock"),
 					_ctx.get("onboarding"),
-					_ctx.get("thumb_baker")
+					_ctx.get("thumb_baker"),
+					_ctx.get("villagers")
 				)
 			if _ctx.get("live_portrait_tex") != null and m.has_method("set_live_portrait_texture"):
 				m.call("set_live_portrait_texture", _ctx.get("live_portrait_tex"))
@@ -1076,7 +1086,7 @@ func setup_m4(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, to
 	_ctx["thumb_baker"] = thumb_baker
 	if catalog != null:
 		_ctx["catalog"] = catalog
-	_refresh_built_modal_setup(["town_hall_modal", "reactions_ui", "villager_modal", "gift_picker_modal", "airport_modal", "settings_modal", "passport_modal"])
+	_refresh_built_modal_setup(["town_hall_modal", "reactions_ui", "villager_modal", "gift_picker_modal", "airport_modal", "settings_modal", "passport_modal", "miles_modal"])
 
 
 func setup_m5(db: Variant, closet: Variant, tailor: Variant, designs: Variant, _visitors: Variant, _pockets: Variant, wallet: Variant, _clock: Variant, _thumb_baker: Variant = null, town_hall: Variant = null) -> void:
@@ -1550,9 +1560,9 @@ func toggle_phone() -> void:
 	_sync_hud_modal_flags()
 
 
-func open_miles() -> void:
+func open_miles(initial_tab: String = "") -> void:
 	close_all_modals(true)
-	miles_modal.open_modal()
+	miles_modal.open_modal(initial_tab)
 	IsleMotionScript.animate_modal_open(miles_modal)
 	_sync_hud_modal_flags()
 

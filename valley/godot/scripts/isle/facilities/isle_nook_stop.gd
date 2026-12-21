@@ -1,10 +1,9 @@
 extends RefCounted
 class_name IsleNookStop
-## ACNH Millennium Nook Stop Terminal (服务终端机):
-##   - 7-Day Login Streak Bonus (50->80->100->150->200->250->300 Miles, rollback-proof & cap-safe!)
-##   - ABD Deposit / Withdraw / Monthly 0.05% Interest (capped at 9,999 Bells via Mailbox, cap-safe!)
-##   - Nook Miles Redemption (Pocket 30/40, Pretty Good Tools DIY, NMT, Bell Voucher, Fences/DIYs)
-##   - Nook Shopping Catalog + Daily Specials (STRICT high-watermark 5 orders/day cap, next-day Mailbox delivery!)
+## MaiValley ABD Savings Service & Life Marks Redemption Catalog:
+##   - Pure ABD Deposit / Withdraw / Monthly 0.05% Interest (capped at 9,999 G via Mailbox, cap-safe; 7-day terminal check-in retired!)
+##   - Life Marks Redemption Catalog (14 curated lifestyle privileges/DIYs/tickets/permits/reactions, exclusively surfaced in Phone Passbook!)
+##   - Strict Dual-Currency Isolation: ZERO Bell Vouchers, ZERO redundant flimsy-tool bundle, bundled 4 Terraforming Permits, reachable 4 Daily Reactions.
 
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
@@ -14,34 +13,27 @@ const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd"
 const IsleMailboxScript = preload("res://scripts/isle/meta/isle_mailbox.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 
-const STREAK_REWARDS: Array[int] = [50, 80, 100, 150, 200, 250, 300]
 const MAX_DAILY_SHOPPING_ORDERS: int = 5
 const MAX_MONTHLY_INTEREST: int = 9999
 
 const MILES_CATALOG: Array[Dictionary] = [
-	{"id": "pocket_30", "name": "口袋整理术（扩至 30 格）", "cost": 5000, "once": true, "kind": "pocket_upgrade", "target_cap": 30},
-	{"id": "pocket_40", "name": "终极口袋收纳（扩至 40 格）", "cost": 8000, "once": true, "kind": "pocket_upgrade", "target_cap": 40, "requires": "pocket_30"},
-	{"id": "pretty_good_tools", "name": "好用工具配方集（全 5 套）", "cost": 3000, "once": true, "kind": "recipe_pack", "recipes": ["diy_rod", "diy_net", "diy_iron_axe", "diy_shovel", "diy_watering_can"]},
-	{"id": "nook_miles_ticket", "name": "远行券", "cost": 2000, "once": false, "kind": "item", "item_id": "nook_miles_ticket"},
-	{"id": "wetsuit_leaf", "name": "树叶潜水服", "cost": 800, "once": false, "kind": "item", "item_id": "wetsuit_leaf"},
-	{"id": "bell_voucher", "name": "金币兑换券（值 3,000 G）", "cost": 500, "once": false, "kind": "item", "item_id": "bell_voucher"},
-	{"id": "diy_stone_fence", "name": "矮石围栏 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_stone_fence"},
-	{"id": "diy_brick_oven", "name": "红砖烤炉 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_brick_oven"},
-	{"id": "diy_bookshelf", "name": "橡木书架 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_bookshelf"},
-	{"id": "be_a_chef_recipes", "name": "料理达人配方+（厨房烹饪解锁）", "cost": 3000, "once": true, "kind": "cooking_unlock"},
-	{"id": "permit_path_dirt", "name": "土路铺设许可证", "cost": 1500, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_dirt", "requires_designer": true},
-	{"id": "permit_path_dark_dirt", "name": "深土路铺设许可证", "cost": 2000, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_dark_dirt", "requires_designer": true},
-	{"id": "permit_path_sand", "name": "沙路铺设许可证", "cost": 2000, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_sand", "requires_designer": true},
-	{"id": "permit_path_arched_tile", "name": "拱砖路铺设许可证", "cost": 2000, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_arched_tile", "requires_designer": true},
-	{"id": "permit_path_brick", "name": "砖路铺设许可证", "cost": 2000, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_brick", "requires_designer": true},
-	{"id": "permit_path_wood", "name": "木板路铺设许可证", "cost": 2000, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_wood", "requires_designer": true},
-	{"id": "permit_path_terracotta", "name": "红陶路铺设许可证", "cost": 2000, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_terracotta", "requires_designer": true},
-	{"id": "permit_path_custom", "name": "自定义地砖铺设许可证", "cost": 2300, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_custom", "requires_designer": true},
-	{"id": "permit_waterscaping", "name": "河川水域施工许可证", "cost": 6000, "once": true, "kind": "terraform_permit", "permit_id": "permit_waterscaping", "requires_designer": true},
-	{"id": "permit_cliff", "name": "悬崖建造施工许可证", "cost": 6000, "once": true, "kind": "terraform_permit", "permit_id": "permit_cliff", "requires_designer": true},
+	{"id": "nook_miles_ticket", "name": "远行券（前往外围无人秘境）", "cost": 1200, "once": false, "kind": "item", "item_id": "nook_miles_ticket"},
+	{"id": "wetsuit_leaf", "name": "树叶潜水服（海滩下海潜游）", "cost": 800, "once": false, "kind": "item", "item_id": "wetsuit_leaf"},
+	{"id": "pocket_30", "name": "口袋整理术（扩至 30 格）", "cost": 3000, "once": true, "kind": "pocket_upgrade", "target_cap": 30},
+	{"id": "pocket_40", "name": "终极口袋收纳（扩至 40 格）", "cost": 5000, "once": true, "kind": "pocket_upgrade", "target_cap": 40, "requires": "pocket_30"},
+	{"id": "be_a_chef_recipes", "name": "料理达人配方册（解锁厨房烹饪）", "cost": 2000, "once": true, "kind": "cooking_unlock"},
+	{"id": "reaction_pack_daily", "name": "日常表情手帖（欢呼·歌唱·冷汗·灵感）", "cost": 1000, "once": true, "kind": "reaction_pack", "reactions": ["cheer", "sing", "sweat", "idea"]},
+	{"id": "diy_iron_axe", "name": "伐木铁斧 DIY 配方（可伐树取材）", "cost": 800, "once": true, "kind": "recipe", "recipe_id": "diy_iron_axe"},
+	{"id": "diy_stone_fence", "name": "矮石围栏 DIY 配方（庭院石砌围栏）", "cost": 800, "once": true, "kind": "recipe", "recipe_id": "diy_stone_fence"},
+	{"id": "diy_brick_oven", "name": "红砖烤炉 DIY 配方（暖火烘焙炉灶）", "cost": 800, "once": true, "kind": "recipe", "recipe_id": "diy_brick_oven"},
+	{"id": "diy_bookshelf", "name": "橡木书架 DIY 配方（满墙藏书木柜）", "cost": 800, "once": true, "kind": "recipe", "recipe_id": "diy_bookshelf"},
+	{"id": "permit_pack_natural_paths", "name": "自然步道施工许可（土路·深土·沙路）", "cost": 1500, "once": true, "kind": "terraform_permit_pack", "permits": ["permit_path_dirt", "permit_path_dark_dirt", "permit_path_sand"], "requires_designer": true},
+	{"id": "permit_pack_paved_paths", "name": "匠造与花砖铺装许可（砖石·木板·花砖）", "cost": 2500, "once": true, "kind": "terraform_permit_pack", "permits": ["permit_path_arched_tile", "permit_path_brick", "permit_path_wood", "permit_path_terracotta", "permit_path_custom"], "requires_designer": true},
+	{"id": "permit_waterscaping", "name": "河川水域施工许可（开凿溪流与池塘）", "cost": 2500, "once": true, "kind": "terraform_permit", "permit_id": "permit_waterscaping", "requires_designer": true},
+	{"id": "permit_cliff", "name": "悬崖高台施工许可（垒筑与削平崖壁）", "cost": 2500, "once": true, "kind": "terraform_permit", "permit_id": "permit_cliff", "requires_designer": true},
 ]
 
-var login_streak: int = 0
+var login_streak: int = 0 # Retained solely for lossless legacy save roundtrip
 var last_login_day_key: int = -1
 var last_interest_ym: String = "" # "YYYY-MM"
 var redeemed_once: Array[String] = []
@@ -68,22 +60,9 @@ func reset_fresh(_seed: int = 0) -> void:
 	pending_deliveries.clear()
 
 
-func claim_daily_login(cur_day_key: int, high_water_day_key: int, wallet: IsleWalletScript, nook_miles: IsleNookMilesScript = null) -> Dictionary:
-	## Strictly prevents same-day replay, backward clock rollback farming, AND consuming check-in if Miles cap reached!
-	if cur_day_key < high_water_day_key:
-		return {"ok": false, "reason": "rollback_blocked"}
-	if cur_day_key <= last_login_day_key:
-		return {"ok": false, "reason": "already_claimed_today", "streak": login_streak}
-	var next_streak := (login_streak + 1) if (last_login_day_key >= 0 and cur_day_key == last_login_day_key + 1) else 1
-	var reward := STREAK_REWARDS[mini(next_streak - 1, STREAK_REWARDS.size() - 1)]
-	if wallet != null:
-		if not wallet.add_miles(reward):
-			return {"ok": false, "reason": "miles_cap_exceeded"}
-	login_streak = next_streak
-	last_login_day_key = cur_day_key
-	if nook_miles != null:
-		nook_miles.record_stat("terminal_logins", 1)
-	return {"ok": true, "streak": login_streak, "reward": reward}
+func claim_daily_login(_cur_day_key: int, _high_water_day_key: int, _wallet: IsleWalletScript, _nook_miles: IsleNookMilesScript = null) -> Dictionary:
+	## Terminal 7-day login streak is retired so the Service Terminal operates purely as a calm ABD bank.
+	return {"ok": false, "reason": "checkin_retired"}
 
 
 func abd_deposit(amount: int, wallet: IsleWalletScript) -> Dictionary:
@@ -112,6 +91,47 @@ func abd_withdraw(amount: int, wallet: IsleWalletScript) -> Dictionary:
 	return {"ok": true, "withdrawn": amount, "pocket_bells": wallet.pocket_bells, "abd_bells": wallet.abd_bells}
 
 
+static func is_offer_satisfied(
+	offer: Dictionary,
+	redeemed_list: Array,
+	pockets: Variant = null,
+	diy: Variant = null,
+	terraforming: Variant = null,
+	villagers: Variant = null
+) -> bool:
+	if not bool(offer.get("once", false)):
+		return false
+	var oid := String(offer.get("id", ""))
+	if redeemed_list.has(oid):
+		return true
+	var kind := String(offer.get("kind", ""))
+	if kind == "pocket_upgrade" and pockets != null:
+		return int(pockets.get("capacity")) >= int(offer.get("target_cap", 30))
+	if kind == "cooking_unlock" and diy != null:
+		return bool(diy.get("cooking_unlocked"))
+	if kind == "recipe" and diy != null and diy.has_method("is_learned"):
+		return bool(diy.call("is_learned", String(offer.get("recipe_id", ""))))
+	if kind == "terraform_permit" and terraforming != null and terraforming.has_method("has_permit"):
+		return bool(terraforming.call("has_permit", String(offer.get("permit_id", oid))))
+	if kind == "terraform_permit_pack" and terraforming != null and terraforming.has_method("has_permit"):
+		var plist: Array = offer.get("permits", []) as Array
+		if plist.is_empty():
+			return false
+		for pv in plist:
+			if not bool(terraforming.call("has_permit", String(pv))):
+				return false
+		return true
+	if kind == "reaction_pack" and villagers != null:
+		var ur_v: Variant = villagers.get("unlocked_reactions")
+		var rlist: Array = offer.get("reactions", []) as Array
+		if ur_v is Array and not rlist.is_empty():
+			for rv in rlist:
+				if not (ur_v as Array).has(String(rv)):
+					return false
+			return true
+	return false
+
+
 func redeem_miles_offer(
 	offer_id: String,
 	wallet: IsleWalletScript,
@@ -121,7 +141,8 @@ func redeem_miles_offer(
 	terraforming: Variant = null,
 	island_eval: Variant = null,
 	db: IsleContentDBScript = null,
-	is_lake: bool = false
+	is_lake: bool = false,
+	villagers: Variant = null
 ) -> Dictionary:
 	var offer: Dictionary = {}
 	for o in MILES_CATALOG:
@@ -132,14 +153,20 @@ func redeem_miles_offer(
 		return {"ok": false, "reason": "unknown_offer"}
 	if is_lake and offer_id == "wetsuit_leaf":
 		return {"ok": false, "reason": "lake_no_wetsuit"}
-	if bool(offer.get("once", false)) and redeemed_once.has(offer_id):
+	if is_offer_satisfied(offer, redeemed_once, pockets, diy, terraforming, villagers):
+		if bool(offer.get("once", false)) and not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
 		return {"ok": false, "reason": "already_redeemed"}
 	if bool(offer.get("requires_designer", false)):
 		if island_eval == null or not bool(island_eval.get("island_designer_unlocked")):
 			return {"ok": false, "reason": "designer_not_unlocked"}
 	var req := String(offer.get("requires", ""))
-	if not req.is_empty() and not redeemed_once.has(req):
-		return {"ok": false, "reason": "prerequisite_missing"}
+	if not req.is_empty():
+		var req_ok := redeemed_once.has(req)
+		if not req_ok and req == "pocket_30" and pockets != null and pockets.capacity >= 30:
+			req_ok = true
+		if not req_ok:
+			return {"ok": false, "reason": "prerequisite_missing"}
 	var cost := int(offer.get("cost", 0))
 	if wallet == null or wallet.miles < cost:
 		return {"ok": false, "reason": "insufficient_miles"}
@@ -157,14 +184,16 @@ func redeem_miles_offer(
 			return {"ok": false, "reason": "already_upgraded"}
 		wallet.spend_miles(cost)
 		pockets.upgrade_capacity(tgt)
-		redeemed_once.append(offer_id)
+		if not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
 	elif kind == "recipe":
 		var rid := String(offer.get("recipe_id", ""))
 		if diy == null or diy.is_learned(rid):
 			return {"ok": false, "reason": "already_learned"}
 		wallet.spend_miles(cost)
 		diy.learn_recipe(rid, nook_miles)
-		redeemed_once.append(offer_id)
+		if not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
 	elif kind == "recipe_pack":
 		if diy == null:
 			return {"ok": false, "reason": "missing_diy"}
@@ -179,7 +208,8 @@ func redeem_miles_offer(
 		wallet.spend_miles(cost)
 		for rv in rlist:
 			diy.learn_recipe(String(rv), nook_miles)
-		redeemed_once.append(offer_id)
+		if not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
 	elif kind == "cooking_unlock":
 		if diy == null:
 			return {"ok": false, "reason": "missing_diy"}
@@ -187,7 +217,22 @@ func redeem_miles_offer(
 			return {"ok": false, "reason": "already_redeemed"}
 		wallet.spend_miles(cost)
 		diy.unlock_chef_recipes(db, nook_miles)
-		redeemed_once.append(offer_id)
+		if not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
+	elif kind == "reaction_pack":
+		if villagers == null or not villagers.has_method("unlock_reaction"):
+			return {"ok": false, "reason": "missing_villagers"}
+		var rx_list: Array = offer.get("reactions", []) as Array
+		var unlocked_now: Array[String] = []
+		for rx_v in rx_list:
+			var rx_id := String(rx_v)
+			if bool(villagers.call("unlock_reaction", rx_id)):
+				unlocked_now.append(rx_id)
+		if unlocked_now.is_empty():
+			return {"ok": false, "reason": "already_redeemed"}
+		wallet.spend_miles(cost)
+		if not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
 	elif kind == "terraform_permit":
 		var pid := String(offer.get("permit_id", offer_id))
 		if terraforming == null or not terraforming.has_method("unlock_permit"):
@@ -198,7 +243,28 @@ func redeem_miles_offer(
 		if not bool(u_res.get("ok", false)):
 			return u_res
 		wallet.spend_miles(cost)
-		redeemed_once.append(offer_id)
+		if not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
+	elif kind == "terraform_permit_pack":
+		if terraforming == null or not terraforming.has_method("unlock_permit"):
+			return {"ok": false, "reason": "missing_terraforming"}
+		var plist: Array = offer.get("permits", []) as Array
+		var any_locked := false
+		for pv in plist:
+			if not bool(terraforming.call("has_permit", String(pv))):
+				any_locked = true
+				break
+		if not any_locked:
+			return {"ok": false, "reason": "already_redeemed"}
+		for pv2 in plist:
+			var p_id := String(pv2)
+			if not bool(terraforming.call("has_permit", p_id)):
+				var up_r: Dictionary = terraforming.call("unlock_permit", p_id) as Dictionary
+				if not bool(up_r.get("ok", false)):
+					return up_r
+		wallet.spend_miles(cost)
+		if not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
 	else:
 		return {"ok": false, "reason": "unsupported_kind"}
 
@@ -213,7 +279,6 @@ func record_catalog_item(item_id: String) -> void:
 
 
 func get_orders_remaining_today(cur_day_key: int, world_high_water_dk: int = -1) -> int:
-	## Enforces strict monotonic world high-water mark so rolling clock back NEVER grants extra daily orders!
 	if world_high_water_dk >= 0 and cur_day_key < world_high_water_dk:
 		return 0
 	var hw := maxi(orders_day_key, orders_high_water_day_key)
@@ -264,7 +329,6 @@ func order_shopping_item(
 
 func on_day_rollover(db: IsleContentDBScript, wallet: IsleWalletScript, mailbox: IsleMailboxScript, world_seed: int, day_key: int, year_month: String) -> Dictionary:
 	var summary := {"delivered": 0, "interest": 0}
-	# Keep order high-water mark in sync with simulated days so skipping days without ordering still locks past days!
 	if day_key > orders_high_water_day_key:
 		orders_high_water_day_key = day_key
 		if day_key > orders_day_key:
@@ -281,7 +345,7 @@ func on_day_rollover(db: IsleContentDBScript, wallet: IsleWalletScript, mailbox:
 				mailbox.deliver_letter(
 					"日常网购",
 					"您订购的「%s」已送达" % nm,
-					"感谢使用服务终端机网购！您昨日下单的「%s」已经稳妥装袋寄达信箱，请查收附件。" % nm,
+					"感谢使用目录邮购服务！您昨日下单的「%s」已经稳妥装袋寄达信箱，请查收附件。" % nm,
 					day_key,
 					{"item_id": iid, "qty": 1}
 				)
@@ -290,7 +354,7 @@ func on_day_rollover(db: IsleContentDBScript, wallet: IsleWalletScript, mailbox:
 				remain.append(pd)
 		pending_deliveries = remain
 
-	# 2. Monthly 0.05% ABD Interest (capped at 9,999 Bells & ABD_CAP, strictly monotonic YYYY-MM!)
+	# 2. Monthly 0.05% ABD Interest (capped at 9,999 G & ABD_CAP, strictly monotonic YYYY-MM!)
 	if not year_month.is_empty() and (last_interest_ym.is_empty() or year_month > last_interest_ym):
 		if not last_interest_ym.is_empty() and wallet != null and wallet.abd_bells > 0:
 			var raw_interest := mini(MAX_MONTHLY_INTEREST, int(floor(float(wallet.abd_bells) * 0.0005)))

@@ -517,7 +517,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			if not bool(lake_upg_res.get("ok", false)):
 				push_warning("Lake v2 legacy terrain upgrade rolled back: %s" % str(lake_upg_res))
 		var was_ro := session.read_only
-		var roll_res := check_and_apply_day_rollover()
+		var roll_res := check_and_apply_day_rollover(true)
 		if not was_ro and not bool(roll_res.get("ok", false)):
 			return roll_res
 		if not session.read_only:
@@ -563,6 +563,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			session.commit_op("system", "house_renovation_boot_deliver", func() -> Dictionary:
 				var d_res := home.renovation.check_and_deliver_construction(home, tile_map, onboarding, db, clock, mailbox)
 				if bool(d_res.get("delivered", false)):
+					if nook_miles != null:
+						nook_miles.record_stat("homestead_projects_built", 1)
 					var ref_r := _reconcile_persisted_home_refs_after_delivery()
 					d_res["woke_bed"] = bool(ref_r.get("woke_bed", false))
 				return {"ok": bool(d_res.get("delivered", false)), "delivery": d_res}
@@ -859,7 +861,7 @@ func _guard_clock_before_economic_op() -> void:
 		)
 
 
-func check_and_apply_day_rollover() -> Dictionary:
+func check_and_apply_day_rollover(is_offline_boot: bool = false) -> Dictionary:
 	# Pause ordinary daily rollover during PHASE_CHECKIN OR active Mystery Island Tour (Opus Invariant #1)!
 	if onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
 		return {"ok": true, "rolled": false}
@@ -873,6 +875,8 @@ func check_and_apply_day_rollover() -> Dictionary:
 		var sum := IsleDayRolloverScript.apply_rollover_days(clock, tile_map, trees, nook_miles, db, session.world_seed, ev, rocks_dig, sky_gifts, diy, _m3_bundle())
 		if not bool(sum.get("ok", true)):
 			return {"ok": false, "reason": String(sum.get("reason", "day_rollover_failed")), "summary": sum}
+		if (not is_offline_boot) and int(sum.get("life_marks_archived_count", 0)) > 0 and villagers != null and villagers.manager_only:
+			villagers.life.record(self, "life_marks", "跨日自动归档了 %d 处生活印记（+%d 印记）" % [int(sum["life_marks_archived_count"]), int(sum.get("life_marks_archived_reward", 0))], {"count": int(sum["life_marks_archived_count"]), "reward": int(sum.get("life_marks_archived_reward", 0))})
 		var cabin_used_by_day: Dictionary = {}
 		if villagers.manager_only and villagers.cabin != null:
 			for cid_k in villagers.cabin.inbound.keys():
@@ -890,6 +894,8 @@ func check_and_apply_day_rollover() -> Dictionary:
 				sum["renovation_materials_delivered"] = boat_res.get("by_item", {})
 			var deliv_res := home.renovation.check_and_deliver_construction(home, tile_map, onboarding, db, clock, mailbox)
 			if bool(deliv_res.get("delivered", false)):
+				if nook_miles != null:
+					nook_miles.record_stat("homestead_projects_built", 1)
 				var ref_r := _reconcile_persisted_home_refs_after_delivery()
 				deliv_res["woke_bed"] = bool(ref_r.get("woke_bed", false))
 				sum["renovation_delivered"] = deliv_res
@@ -1304,6 +1310,8 @@ func _mount_ui() -> void:
 	ui_root.hud.cancel_building_place_requested.connect(func() -> void:
 		cancel_building_place_mode(false)
 	)
+	if ui_root.hud.has_signal("focus_pressed"):
+		ui_root.hud.focus_pressed.connect(_on_hud_focus_pressed)
 	ui_root.interact_requested.connect(_on_world_interact)
 	ui_root.nearby_entry_selected.connect(_on_nearby_entry_selected)
 	ui_root.world_context_action_selected.connect(_dispatch_rimworld_action)
@@ -1320,6 +1328,12 @@ func _mount_ui() -> void:
 	ui_root.miles_pin_offer_requested.connect(_on_pin_miles_offer)
 	ui_root.claim_milestone_requested.connect(_on_claim_milestone)
 	ui_root.claim_all_miles_requested.connect(_on_claim_all_miles)
+	if ui_root.has_signal("focus_start_requested"):
+		ui_root.focus_start_requested.connect(func(mins: int) -> void: start_focus_pomodoro_op(mins))
+	if ui_root.has_signal("focus_cancel_requested"):
+		ui_root.focus_cancel_requested.connect(func() -> void: cancel_focus_pomodoro_op())
+	if ui_root.has_signal("focus_preset_selected"):
+		ui_root.focus_preset_selected.connect(func(mins: int) -> void: select_focus_preset_op(mins))
 	ui_root.title_changed.connect(_on_title_changed)
 	ui_root.passport_profile_requested.connect(_on_passport_profile_requested)
 	ui_root.checkin_completed.connect(_on_checkin_completed)
@@ -1419,7 +1433,7 @@ func _mount_ui() -> void:
 	ui_root.terraform_apply_requested.connect(func() -> void: terraform_apply_op())
 	ui_root.terraform_exit_requested.connect(func() -> void: toggle_terraforming_helmet_op(0))
 	ui_root.terraform_permit_locked.connect(func(lbl: String) -> void:
-		ui_root.show_toast("「%s」需先在终端机兑换对应施工许可证" % lbl)
+		ui_root.show_toast("「%s」需先在掌机「生活印记」兑换对应施工许可" % lbl)
 	)
 	ui_root.event_start_derby_requested.connect(func(k: String) -> void: start_seasonal_derby_op(k))
 	ui_root.event_redeem_swag_requested.connect(func(k: String) -> void: redeem_seasonal_swag_op(k))
@@ -1890,6 +1904,7 @@ func _build_miles_context() -> Dictionary:
 	var has_crop_plots := (farming != null and farming.total_harvested > 0) or (tile_map != null and IsleFarmingScript.count_crops(tile_map) > 0)
 	return {
 		"is_lake": tile_map != null and tile_map.is_lake(),
+		"is_raining": is_currently_raining(),
 		"manager_only": villagers != null and villagers.manager_only,
 		"has_rod": _player_owns_tool_kind("rod"),
 		"has_net": _player_owns_tool_kind("net"),
@@ -1900,6 +1915,35 @@ func _build_miles_context() -> Dictionary:
 	}
 
 
+func sync_decor_placed_peak() -> int:
+	if nook_miles == null:
+		return 0
+	var total := 0
+	if home != null and home.has_method("count_total_placed_furniture"):
+		total += home.count_total_placed_furniture()
+	if trees != null and trees.has_method("count_outdoor_placed_decor"):
+		total += trees.count_outdoor_placed_decor(tile_map)
+	if total > 0:
+		nook_miles.set_stat_max("decor_placed_peak", total)
+	return total
+
+
+func auto_archive_life_marks_in_tx(source: String = "sleep") -> Dictionary:
+	if nook_miles == null or wallet == null or clock == null:
+		return {"ok": false, "archived_count": 0, "total_reward": 0}
+	var dt := clock.get_datetime()
+	var dshort := "%d/%d" % [int(dt.get("month", 1)), int(dt.get("day", 1))]
+	var ctx := _build_miles_context()
+	var arch := nook_miles.auto_archive_unclaimed(wallet, dshort, ctx)
+	_last_miles_claimable_n = nook_miles.count_claimable_total(ctx)
+	var cnt := int(arch.get("archived_count", 0))
+	var rew := int(arch.get("total_reward", 0))
+	if cnt > 0 and villagers != null and villagers.manager_only:
+		var prefix_s := "睡前顺手收好了" if source == "sleep" else "自动归档了"
+		villagers.life.record(self, "life_marks", "%s %d 处生活印记（+%d 印记）" % [prefix_s, cnt, rew], {"source": source, "count": cnt, "reward": rew})
+	return arch
+
+
 func _sync_nook_miles_context(allow_sanitize_commit: bool = false) -> void:
 	if nook_miles == null:
 		return
@@ -1907,8 +1951,11 @@ func _sync_nook_miles_context(allow_sanitize_commit: bool = false) -> void:
 	var ws := session.world_seed if session != null else 20260501
 	nook_miles.set_runtime_context(ctx, ws, false)
 	if allow_sanitize_commit and not _startup_select_mode and session != null and not session.volatile_mode and not session.read_only and not session.commit_unknown_locked and onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
-		if nook_miles.has_biome_illegal_active_card(ctx):
+		var cur_decor_total := (home.count_total_placed_furniture() if home != null else 0) + (trees.count_outdoor_placed_decor(tile_map) if trees != null else 0)
+		var need_peak_sync := cur_decor_total > nook_miles.get_stat("decor_placed_peak")
+		if nook_miles.has_biome_illegal_active_card(ctx) or need_peak_sync:
 			session.commit_op("system", "miles_biome_sanitize", func() -> Dictionary:
+				sync_decor_placed_peak()
 				var fixed := nook_miles.sanitize_active_cards_for_context(ws, ctx)
 				return {"ok": true, "fixed": fixed}
 			)
@@ -3694,6 +3741,7 @@ func _process(delta: float) -> void:
 		return
 	_live_time_s += delta
 	_tick_running_food_freshness(delta)
+	_tick_pomodoro_focus(delta)
 	ui_root.hud.book_enabled = villagers.manager_only and onboarding.phase == "active"
 	_manage_cabin()
 	hero_life.tick(self, delta)
@@ -5362,7 +5410,8 @@ func _talk_to_npc(npc_id: String) -> void:
 				if not resident_gateway.is_resident_ai_online("clover"):
 					player_actor.show_pixel_bubble("music", "", 1.8)
 	var gr := session.commit_op("player", "greet_npc", func() -> Dictionary:
-		nook_miles.record_stat("villagers_greeted", 1)
+		if not greeting:
+			nook_miles.record_stat("partner_chats", 1)
 		if greeting:
 			return villagers.talk_to_villager(npc_id, clock.get_current_day_key(), db, session.world_seed, nook_miles)
 		return {"ok": true}
@@ -5544,11 +5593,11 @@ func _talk_to_steward() -> void:
 		IsleOnboardingScript.PHASE_DAY1_SLEEP:
 			ui_root.open_dialogue([{"speaker_id": "steward_mai", "text": "新岛名听着真舒心！忙碌了一天，回你的露营帐篷好好睡一觉吧，明天一早有份大礼送你。"}])
 		_:
-			var debt_s := "移居套餐剩余 %s 里（或 %s G）" % [IsleWalletScript.format_number(onboarding.relocation_debt_miles), IsleWalletScript.format_number(onboarding.relocation_debt_bells)]
+			var debt_s := "移居套餐剩余 %s 印记（或 %s G）" % [IsleWalletScript.format_number(onboarding.relocation_debt_miles), IsleWalletScript.format_number(onboarding.relocation_debt_bells)]
 			if onboarding.relocation_paid:
 				debt_s = "当前房贷余额 %s G" % IsleWalletScript.format_number(home.loan_balance)
 			var choices: Array = [
-				{"id": "nook_stop", "label": "打开服务终端机 (ATM/兑换/网购)"},
+				{"id": "nook_stop", "label": "打开储蓄终端"},
 				{"id": "home", "label": "住宅扩建与仓库管理"},
 				{"id": "town_hall", "label": "岛歌 / 岛旗 / 条例与公共建设"},
 				{"id": "diy", "label": "使用 工作台"},
@@ -5558,7 +5607,7 @@ func _talk_to_steward() -> void:
 			var critter_slot := _find_first_donatable_critter_slot()
 			if MUSEUM_ENABLED and museum.stage == IsleMuseumScript.STAGE_NONE and critter_slot >= 0:
 				choices.append({"id": "donate_mai", "label": "交出生物筹建博物馆 (%d/5)" % museum.total_donations()})
-			choices.append({"id": "miles", "label": "查看家园里程"})
+			choices.append({"id": "miles", "label": "查看生活印记"})
 			ui_root.open_dialogue([{
 				"speaker_id": "steward_mai",
 				"text": "欢迎来到%s服务处！%s。广场两侧有终端机和 DIY 树桩随时使用。" % [onboarding.island_name, debt_s],
@@ -5918,8 +5967,8 @@ func _do_sleep_into_day2() -> void:
 	ui_root.refresh_all_views()
 	ui_root.open_dialogue([
 		{"speaker_id": "steward_mai", "text": "早安，%s！欢迎迎来「%s」崭新的清晨！" % [onboarding.player_name, onboarding.island_name]},
-		{"speaker_id": "steward_mai", "text": "这是专属岛民的「掌机」，地图、护照与里程+ 都已经装好，左上角随时能打开。"},
-		{"speaker_id": "steward_mai", "text": "另外，这次移居套餐的费用是 49,800 G——也可以用 5,000 里程里数轻松结清，慢慢享受海岛生活吧！"},
+		{"speaker_id": "steward_mai", "text": "这是专属岛民的「掌机」，地图、护照与生活印记都已经装好，左上角随时能打开。"},
+		{"speaker_id": "steward_mai", "text": "另外，这次移居套餐的费用是 49,800 G——也可以用 5,000 印记轻松结清，慢慢享受海岛生活吧！"},
 	])
 
 
@@ -6384,6 +6433,83 @@ func _on_claim_all_miles() -> void:
 		ui_root.refresh_all_views()
 
 
+func _on_hud_focus_pressed() -> void:
+	if nook_miles == null or _startup_select_mode or (onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN):
+		return
+	if not nook_miles.focus_active:
+		start_focus_pomodoro_op(nook_miles.preferred_focus_minutes)
+	else:
+		if ui_root != null:
+			ui_root.open_miles("today")
+
+
+func select_focus_preset_op(minutes: int) -> Dictionary:
+	if nook_miles == null or not IsleNookMilesScript.FOCUS_PRESETS.has(minutes):
+		return {"ok": false, "reason": "invalid_minutes"}
+	var res := session.commit_op("player", "select_focus_preset", func() -> Dictionary:
+		return {"ok": nook_miles.set_preferred_focus_minutes(minutes), "minutes": nook_miles.preferred_focus_minutes}
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ui_root.refresh_all_views()
+	return res
+
+
+func start_focus_pomodoro_op(minutes: int = -1) -> Dictionary:
+	if nook_miles == null or _startup_select_mode or session == null or session.read_only:
+		return {"ok": false, "reason": "unavailable"}
+	var res := session.commit_op("player", "start_focus_pomodoro", func() -> Dictionary:
+		return nook_miles.start_focus(minutes)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		var mins := int(res.get("minutes", 25))
+		var rew := int(res.get("reward", 300))
+		if ui_root != null:
+			ui_root.show_toast("已开启 %d 分钟专注，完成后自动入账 +%d 印记" % [mins, rew], 3.0)
+			ui_root.refresh_all_views()
+	return res
+
+
+func cancel_focus_pomodoro_op() -> Dictionary:
+	if nook_miles == null or not nook_miles.focus_active:
+		return {"ok": false, "reason": "not_active"}
+	var res := session.commit_op("player", "cancel_focus_pomodoro", func() -> Dictionary:
+		return nook_miles.cancel_focus()
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("close", self)
+		if ui_root != null:
+			ui_root.show_toast("已结束本次专注", 2.0)
+			ui_root.refresh_all_views()
+	return res
+
+
+func _tick_pomodoro_focus(delta: float) -> void:
+	if nook_miles == null or not nook_miles.focus_active:
+		return
+	if _startup_select_mode or session == null or session.read_only or session.commit_unknown_locked:
+		return
+	if onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
+		return
+	if not nook_miles.tick_focus(delta, true):
+		return
+	var cur_dk := clock.get_current_day_key() if clock != null else 0
+	var res := session.commit_op("system", "complete_focus_pomodoro", func() -> Dictionary:
+		var c_out := nook_miles.complete_focus(wallet, cur_dk)
+		if bool(c_out.get("ok", false)) and villagers != null and villagers.manager_only:
+			var cm := int(c_out.get("minutes", 25))
+			var cr := int(c_out.get("reward", 300))
+			villagers.life.record(self, "focus", "静静专注相伴了 %d 分钟（+%d 印记）" % [cm, cr], {"minutes": cm, "reward": cr})
+		return c_out
+	)
+	if bool(res.get("ok", false)):
+		_last_miles_claimable_n = nook_miles.count_claimable_total()
+		ValleyPocketUiTheme.play_sfx("fanfare", self)
+		if ui_root != null:
+			ui_root.show_toast("专注 %d 分钟完成！+%d 印记已入账" % [int(res.get("minutes", 25)), int(res.get("reward", 300))], 3.4)
+			ui_root.refresh_all_views()
+
+
 func _on_passport_profile_requested() -> void:
 	if ui_root != null:
 		ui_root.close_all_modals(true)
@@ -6541,6 +6667,7 @@ func _on_diy_custom_craft(payload: Dictionary) -> void:
 			return add_r
 		if nook_miles != null:
 			nook_miles.record_stat("diy_crafted", 1)
+			nook_miles.record_stat("ugc_crafted", 1)
 		if villagers != null and villagers.manager_only:
 			villagers.life.record(self, "ugc_create", "定制打造了「%s」" % disp_name, {"item_id": pre_iid})
 			villagers.life.effort(2)
@@ -7393,6 +7520,8 @@ func _on_interior_op(op: Dictionary) -> void:
 	var defer_in_io: bool = kind in ["place", "move", "stow", "set_theme", "set_floor_pattern"]
 	var res := session.commit_op("player", "interior_%s" % kind, func() -> Dictionary:
 		var r_in := home.apply_interior_op(op, pockets, db, pc2, tile_map, nook_miles)
+		if bool(r_in.get("ok", false)) and kind == "place":
+			sync_decor_placed_peak()
 		if bool(r_in.get("ok", false)) and kind == "stow" and concert != null and not concert.active_indoor_song_id.is_empty():
 			if not _house_has_any_jukebox():
 				concert.set_active_indoor_song("")
@@ -7534,21 +7663,12 @@ func _set_nook_stop_feedback(msg: String, is_err: bool = false) -> void:
 		if ns != null and bool(ns.get("is_open")) and ns.has_method("set_feedback"):
 			ns.call("set_feedback", msg, is_err)
 			shown_in_modal = true
-	if not shown_in_modal and is_err:
+	if not shown_in_modal:
 		ui_root.show_toast(msg, 2.6)
 
 
 func _on_stop_checkin() -> void:
-	_guard_clock_before_economic_op()
-	var res := session.commit_op("player", "stop_checkin", func() -> Dictionary:
-		return nook_stop.claim_daily_login(clock.get_current_day_key(), clock.high_water_day_key, wallet, nook_miles)
-	)
-	if bool(res.get("ok", false)):
-		ValleyPocketUiTheme.play_sfx("success", self)
-		_set_nook_stop_feedback("终端机连签第 %d 天！+%d 里数" % [int(res.get("streak", 1)), int(res.get("reward", 50))], false)
-		ui_root.refresh_all_views()
-	else:
-		_set_nook_stop_feedback("今日已完成终端签到", true)
+	_set_nook_stop_feedback("储蓄终端已升级为纯粹银行服务", true)
 
 
 func _on_stop_deposit(amount: int) -> void:
@@ -7610,22 +7730,20 @@ func _on_stop_pay_relocation(use_miles: bool) -> void:
 		_set_nook_stop_feedback("移居套餐已结清！可以建起你的第一座海岛小屋啦！", false)
 		ui_root.refresh_all_views()
 	else:
-		_set_nook_stop_feedback("里数或 G 不足以结清移居套餐", true)
+		_set_nook_stop_feedback("印记或 G 不足以结清移居套餐", true)
 
 
 func _on_stop_redeem_miles(offer_id: String) -> void:
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "redeem_miles", func() -> Dictionary:
-		return nook_stop.redeem_miles_offer(offer_id, wallet, pockets, diy, nook_miles, terraforming, island_eval, db, tile_map != null and tile_map.is_lake())
+		return nook_stop.redeem_miles_offer(offer_id, wallet, pockets, diy, nook_miles, terraforming, island_eval, db, tile_map != null and tile_map.is_lake(), villagers)
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
-		var msg := "里程兑换成功！"
-		if offer_id == "bell_voucher":
-			msg = "金币兑换券已放入口袋，点它可直接兑 3,000 G"
-		elif offer_id == "nook_miles_ticket":
+		var msg := "印记兑换成功！"
+		if offer_id == "nook_miles_ticket":
 			var is_lk_t := tile_map != null and tile_map.is_lake()
-			msg = "已兑换「远行券」并放入口袋！点击码头%s或在口袋直接使用即可出发" % ("渡船" if is_lk_t else "水上飞机")
+			msg = "已兑换「远行券」并放入口袋！前往码头%s即可出发" % ("渡船" if is_lk_t else "水上飞机")
 		else:
 			for o in IsleNookStopScript.MILES_CATALOG:
 				if String(o.get("id", "")) == offer_id:
@@ -7633,26 +7751,28 @@ func _on_stop_redeem_miles(offer_id: String) -> void:
 					if okind == "item":
 						msg = "已兑换「%s」并放入口袋！" % db.get_item_name(String(o.get("item_id", "")))
 					elif okind == "pocket_upgrade":
-						msg = "口袋已扩容至 %d 格！" % int(o.get("target_cap", 30))
+						msg = "随身口袋已扩容至 %d 格！" % int(o.get("target_cap", 30))
 					elif okind in ["recipe", "recipe_pack", "cooking_unlock"]:
 						msg = "已学会新配方！前往工作台或厨房即可制作"
-					elif okind == "terraform_permit":
+					elif okind == "reaction_pack":
+						msg = "已学会 4 个新日常表情！打开表情轮盘即可使用"
+					elif okind in ["terraform_permit", "terraform_permit_pack"]:
 						msg = "已解锁施工许可！打开掌机「施工」即可使用"
 					break
 		_set_nook_stop_feedback(msg, false)
 		ui_root.refresh_all_views()
 	else:
 		var r := String(res.get("reason", ""))
-		if r == "all_recipes_already_learned":
-			_set_nook_stop_feedback("该包内的工作台配方你已经全部学会啦", true)
+		if r == "all_recipes_already_learned" or r == "already_redeemed" or r == "already_learned":
+			_set_nook_stop_feedback("这项内容你已经拥有啦", true)
 		elif r == "designer_not_unlocked":
 			_set_nook_stop_feedback("需先解锁地形施工后再兑换此许可", true)
 		elif r == "pocket_full":
 			_set_nook_stop_feedback("随身口袋已满，请先腾出一个空位再兑换", true)
 		elif r == "insufficient_miles":
-			_set_nook_stop_feedback("里程里数不足，完成掌机「里程+」任务可获取更多里数", true)
+			_set_nook_stop_feedback("印记不足，在「生活印记」随手集章或开启专注均可积累印记", true)
 		else:
-			_set_nook_stop_feedback("里数不足、前置未解锁或口袋已满", true)
+			_set_nook_stop_feedback("印记不足、前置未解锁或口袋已满", true)
 
 
 func _on_stop_order_shopping(item_id: String) -> void:
@@ -7676,7 +7796,7 @@ func _on_stop_order_shopping(item_id: String) -> void:
 
 func _on_home_upgrade() -> void:
 	var res := session.commit_op("player", "upgrade_home", func() -> Dictionary:
-		return home.request_house_upgrade(onboarding, true, tile_map)
+		return home.request_house_upgrade(onboarding, true, tile_map, nook_miles)
 	)
 	if bool(res.get("ok", false)):
 		_play_world_foley("cottage_fanfare")
@@ -7833,6 +7953,8 @@ func check_and_deliver_house_renovation() -> Dictionary:
 	var res := session.commit_op("system", "house_renovation_deliver", func() -> Dictionary:
 		var d := home.renovation.check_and_deliver_construction(home, tile_map, onboarding, db, clock, mailbox)
 		if bool(d.get("delivered", false)):
+			if nook_miles != null:
+				nook_miles.record_stat("homestead_projects_built", 1)
 			var ref_r := _reconcile_persisted_home_refs_after_delivery()
 			d["woke_bed"] = bool(ref_r.get("woke_bed", false))
 		return {"ok": bool(d.get("delivered", false)), "delivery": d}
@@ -8890,7 +9012,10 @@ func _flush_deferred_autosave_on_transition() -> void:
 
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_tick_pomodoro_focus(0.0)
 	if what in [NOTIFICATION_WM_CLOSE_REQUEST, NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_FOCUS_OUT]:
+		_tick_pomodoro_focus(0.0)
 		if _is_booted and not _startup_select_mode and session != null and not session.read_only and not session.volatile_mode and not session.is_ephemeral_scene:
 			if what in [NOTIFICATION_WM_CLOSE_REQUEST, NOTIFICATION_APPLICATION_PAUSED] and villagers != null and villagers.manager_only:
 				hero_life.advance(self)
@@ -11609,11 +11734,11 @@ func claim_nye_midnight_toast_op() -> Dictionary:
 	if ui_root != null:
 		if bool(res.get("ok", false)):
 			var del := String(res.get("delivered_to", "pockets"))
-			_m8_feedback(true, "%d 新年快乐！+1,000 里数、干杯表情与金色拱门已入%s！" % [int(res.get("celebration_year", 2027)), "信箱" if del == "mailbox" else "口袋"], "furn_new_year_arch", del)
+			_m8_feedback(true, "%d 新年快乐！+1,000 印记、干杯表情与金色拱门已入%s！" % [int(res.get("celebration_year", 2027)), "信箱" if del == "mailbox" else "口袋"], "furn_new_year_arch", del)
 			ui_root.refresh_all_views()
 		else:
 			var rr := String(res.get("reason", ""))
-			var msg := "今年新年举杯礼已领取" if rr == "toast_already_claimed" else ("里数已达上限，请先消费部分里数" if rr == "miles_cap_reached" else "请待零点钟声敲响后再点击举杯哦")
+			var msg := "今年新年举杯礼已领取" if rr == "toast_already_claimed" else ("印记已达上限，请先兑换部分印记" if rr == "miles_cap_reached" else "请待零点钟声敲响后再点击举杯哦")
 			_m8_feedback(false, msg)
 	return res
 
@@ -11649,12 +11774,12 @@ func greet_spring_villager_op(vid: String) -> Dictionary:
 		if bool(res.get("ok", false)):
 			var riid := String(res.get("reward_item", ""))
 			var del := String(res.get("delivered_to", "pockets"))
-			var extra := " 全岛拜年圆满！解锁「新春迎福大牌楼」+1,000 里数与「拱手作揖」！" if not String(res.get("reaction_unlocked", "")).is_empty() else ""
+			var extra := " 全岛拜年圆满！解锁「新春迎福大牌楼」+1,000 印记与「拱手作揖」！" if not String(res.get("reaction_unlocked", "")).is_empty() else ""
 			_m8_feedback(true, "向 %s 拜年成功（%d/%d），获回礼「%s」（入%s）！%s" % [db.get_npc_name(vid), int(res.get("greeted_count", 0)), int(res.get("target_count", 1)), db.get_item_name(riid), "信箱" if del == "mailbox" else "口袋", extra], riid, del)
 			ui_root.refresh_all_views()
 		else:
 			var rr := String(res.get("reason", ""))
-			var msg := "今年已向这位伙伴拜过年啦" if rr == "already_greeted_villager" else ("里数已达上限，请先消费部分里数" if rr == "miles_cap_reached" else "当前不在迎春灯会拜年时段")
+			var msg := "今年已向这位伙伴拜过年啦" if rr == "already_greeted_villager" else ("印记已达上限，请先兑换部分印记" if rr == "miles_cap_reached" else "当前不在迎春灯会拜年时段")
 			_m8_feedback(false, msg)
 	return res
 
@@ -12380,7 +12505,10 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 		var lm := _require_land_mode(false, false)
 		if not bool(lm.get("ok", false)):
 			return lm
-		return trees.place_furniture_from_pocket(slot_idx, pc, Vector2i.ZERO, rot_deg, cell, npc_cells)
+		var pl_r := trees.place_furniture_from_pocket(slot_idx, pc, Vector2i.ZERO, rot_deg, cell, npc_cells)
+		if bool(pl_r.get("ok", false)):
+			sync_decor_placed_peak()
+		return pl_r
 	, "", {}, true)
 	if bool(res.get("ok", false)):
 		var op_wp := tile_map.cell_center_world(cell.x, cell.y) + Vector3(0.0, 0.16, 0.0)

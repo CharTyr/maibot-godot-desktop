@@ -1,23 +1,33 @@
 extends RefCounted
 class_name IsleNookMiles
-## MaiValley Life Marks & Excursion Stamp Passbook (生活印记 · 游园集章手帐):
+## MaiValley Life Marks & Pomodoro Focus Passbook (生活印记 · 游园集章与静心专注手帐):
 ## - Sequential Day-1 Arrival Excursion Guide (6 gentle homestead steps for two-resident mode)
-## - 5 daily excursion tickets w/ x5 / x2 bonus multipliers, biome/tool filtering, 1/day free swap & instant refill
-## - Multi-tier rubber-stamp milestones w/ smart claimable-first sorting & passport title unlocks
-## - Pinned wish reward tracking for direct 3rd-tab redemption.
+## - 3 daily seasonal/weather-weighted excursion notes (200 印记 each, claim-in-place without refill, +100 full-clear tail bonus)
+## - Quiet sleep & 05:00 day-rollover auto-archiving so unclaimed marks never nag or expire
+## - Zero-interaction 1-click Pomodoro Focus Companion (15 / 25 / 45 min, monotonic wall-clock safe)
+## - Multi-tier rubber-stamp milestones w/ smart claimable-first sorting & passport title unlocks.
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 
+const DAILY_PLUS_CARD_COUNT: int = 3
+const PLUS_FULL_CLEAR_BONUS: int = 100
 const MAX_DAILY_REROLLS: int = 1
+const FOCUS_PRESET_ORDER: Array[int] = [15, 25, 45]
+const FOCUS_PRESETS: Dictionary = {
+	15: 150,
+	25: 300,
+	45: 550,
+}
 
 var db: IsleContentDBScript
 var stats: Dictionary = {} # stat_key -> int lifetime count
 var claimed_tiers: Dictionary = {} # milestone_id -> Array[Dictionary {tier, date}]
-var active_plus_cards: Array = [] # 5 dicts: {slot, id, title, place, stat, start_val, target, reward, mult, icon, pip_icon, pips_max, ready_notified}
+var active_plus_cards: Array = [] # 3 dicts: {slot, id, title, place, stat, start_val, target, reward, mult, claimed, icon, pip_icon, pips_max, ready_notified}
 var plus_day_key: int = -1
 var plus_deal_seq: int = 0
+var plus_bonus_claimed: bool = false
 var unlocked_prefixes: Array[String] = []
 var unlocked_suffixes: Array[String] = []
 var equipped_prefix: String = "初来乍到的"
@@ -28,7 +38,19 @@ var reroll_day_key: int = -1
 var reroll_high_water_dk: int = -1
 var rerolls_used_today: int = 0
 var pinned_offer_id: String = "be_a_chef_recipes"
-var runtime_context: Dictionary = {} # Non-persisted live world context (is_lake, manager_only, tools, cooking, crops)
+
+# Pomodoro Focus Companion state (persisted inside nook_miles module, monotonic runtime tick)
+var preferred_focus_minutes: int = 25
+var focus_active: bool = false
+var focus_minutes: int = 25
+var focus_target_sec: int = 1500
+var focus_elapsed_sec: float = 0.0
+var focus_today_day_key: int = -1
+var focus_today_count: int = 0
+var focus_today_minutes: int = 0
+var _focus_last_tick_ms: int = 0
+
+var runtime_context: Dictionary = {} # Non-persisted live world context (is_lake, is_raining, manager_only, tools, cooking, crops)
 
 
 func setup(p_db: IsleContentDBScript) -> void:
@@ -64,8 +86,11 @@ func has_biome_illegal_active_card(ctx: Dictionary = {}) -> bool:
 			pool_by_id[String((tmpl_v as Dictionary).get("id", ""))] = tmpl_v
 	for cd_v in active_plus_cards:
 		if cd_v is Dictionary:
-			var cid := String((cd_v as Dictionary).get("id", ""))
-			var tmpl: Dictionary = pool_by_id.get(cid, cd_v) as Dictionary
+			var cd := cd_v as Dictionary
+			if bool(cd.get("claimed", false)):
+				continue
+			var cid := String(cd.get("id", ""))
+			var tmpl: Dictionary = pool_by_id.get(cid, cd) as Dictionary
 			if String(tmpl.get("biome", "any")) == "island":
 				return true
 	return false
@@ -79,7 +104,7 @@ func set_stat_max(stat_key: String, target_val: int) -> Array:
 
 
 func record_stat(stat_key: String, delta: int = 1) -> Array:
-	## Increments stat and returns any newly completed (unclaimed) ticket/arrival/milestone notifications.
+	## Increments stat and returns any newly completed (unclaimed) note/arrival/milestone notifications.
 	if delta <= 0 or stat_key.is_empty():
 		return []
 	var prev_forage := get_stat("arrival_foraged")
@@ -104,6 +129,8 @@ func record_stat(stat_key: String, delta: int = 1) -> Array:
 
 	for i in range(active_plus_cards.size()):
 		var card: Dictionary = active_plus_cards[i] as Dictionary
+		if bool(card.get("claimed", false)):
+			continue
 		if String(card.get("stat", "")) == stat_key:
 			var prog := cur - int(card.get("start_val", 0))
 			var tgt := int(card.get("target", 1))
@@ -208,7 +235,6 @@ func is_milestone_visible(md: Dictionary, ctx: Dictionary = {}) -> bool:
 	var eff: Dictionary = ctx if not ctx.is_empty() else runtime_context
 	var mid := String(md.get("id", ""))
 	if bool(md.get("legacy_only", false)) and bool(eff.get("manager_only", false)):
-		# Hide obsolete campfire-naming milestone in two-resident homesteads unless somehow claimed
 		if not claimed_tiers.has(mid):
 			return false
 	if String(md.get("biome", "any")) == "island" and bool(eff.get("is_lake", false)):
@@ -321,12 +347,11 @@ func claim_milestone_tier(mid: String, tier_idx: int, wallet: IsleWalletScript, 
 
 
 # =============================================================================
-# Daily Excursion Tickets (Miles+) w/ Biome/Tool Filtering & 1/Day Free Swap
+# 3 Daily Seasonal Excursion Notes (今日风物笺): Claim-in-Place + +100 Tail Bonus
 # =============================================================================
 func is_plus_template_eligible(tmpl: Dictionary, ctx: Dictionary = {}) -> bool:
 	var eff: Dictionary = ctx if not ctx.is_empty() else runtime_context
 	if eff.is_empty():
-		# Legacy / headless unit-test fallback when no live world context was provided
 		if bool(tmpl.get("requires_cooking", false)) or bool(tmpl.get("requires_crops", false)):
 			return false
 		return true
@@ -364,24 +389,61 @@ func _eligible_plus_pool(ctx: Dictionary = {}) -> Array[Dictionary]:
 	return out
 
 
+func _template_weather_weight(tmpl: Dictionary, is_raining: bool) -> int:
+	var pref := String(tmpl.get("weather_pref", "any"))
+	if is_raining:
+		if pref == "rain":
+			return 4
+		if pref == "any":
+			return 2
+		return 1
+	if pref == "clear":
+		return 3
+	if pref == "any":
+		return 2
+	return 1
+
+
+func _pick_weighted_unique_templates(pool: Array[Dictionary], count: int, rng: Variant, is_raining: bool) -> Array[Dictionary]:
+	var remaining: Array[Dictionary] = pool.duplicate()
+	var picked: Array[Dictionary] = []
+	while picked.size() < count and not remaining.is_empty():
+		var total_w := 0
+		for td in remaining:
+			total_w += _template_weather_weight(td, is_raining)
+		var roll := int(rng.call("randi_range", 0, maxi(0, total_w - 1)))
+		var acc := 0
+		var chosen_idx := 0
+		for i in range(remaining.size()):
+			acc += _template_weather_weight(remaining[i], is_raining)
+			if roll < acc:
+				chosen_idx = i
+				break
+		picked.append(remaining[chosen_idx])
+		remaining.remove_at(chosen_idx)
+	return picked
+
+
 func refresh_daily_plus_cards(day_key: int, world_seed: int, ctx: Dictionary = {}) -> void:
 	if db == null or db.miles_plus_pool.is_empty():
 		return
 	if not ctx.is_empty():
 		runtime_context = ctx.duplicate(true)
-	# Strictly monotonic forward-only refresh: backward clock rollback can NEVER re-deal x5/x2 bonuses!
-	if day_key <= plus_day_key and active_plus_cards.size() == 5:
+	# Strictly monotonic forward-only refresh: backward clock rollback can NEVER re-deal daily notes!
+	if day_key <= plus_day_key and active_plus_cards.size() == DAILY_PLUS_CARD_COUNT:
 		sanitize_active_cards_for_context(world_seed, runtime_context)
 		return
 	plus_day_key = day_key
+	plus_bonus_claimed = false
 	active_plus_cards.clear()
 	var rng := IsleRngScript.for_stream(world_seed, "miles_plus_daily", day_key)
-	var pool: Array = _eligible_plus_pool(runtime_context)
+	var pool := _eligible_plus_pool(runtime_context)
 	rng.shuffle(pool)
-	for slot in range(5):
-		var tmpl: Dictionary = pool[slot % pool.size()] as Dictionary
-		var mult := 5 if slot == 0 else (2 if slot <= 2 else 1)
-		active_plus_cards.append(_build_plus_card(slot, tmpl, mult))
+	var is_raining := bool(runtime_context.get("is_raining", false))
+	var chosen := _pick_weighted_unique_templates(pool, DAILY_PLUS_CARD_COUNT, rng, is_raining)
+	for slot in range(DAILY_PLUS_CARD_COUNT):
+		var tmpl: Dictionary = chosen[slot % maxi(1, chosen.size())] if not chosen.is_empty() else (pool[slot % pool.size()] as Dictionary)
+		active_plus_cards.append(_build_plus_card(slot, tmpl, false))
 
 
 func sanitize_active_cards_for_context(world_seed: int, ctx: Dictionary = {}) -> bool:
@@ -400,10 +462,10 @@ func sanitize_active_cards_for_context(world_seed: int, ctx: Dictionary = {}) ->
 	var elig_pool := _eligible_plus_pool(eff)
 	for slot in range(active_plus_cards.size()):
 		var cd := active_plus_cards[slot] as Dictionary
+		if bool(cd.get("claimed", false)):
+			continue
 		var cid := String(cd.get("id", ""))
 		var tmpl: Dictionary = pool_by_id.get(cid, cd) as Dictionary
-		# Never swap out an impossible-biome card like mp_shells_3 without replacing it;
-		# for tool-gated cards, only keep if already completed or eligible, swap if impossible biome!
 		var biome_illegal := (String(tmpl.get("biome", "any")) == "island" and bool(eff.get("is_lake", false)))
 		if not biome_illegal:
 			continue
@@ -418,12 +480,12 @@ func sanitize_active_cards_for_context(world_seed: int, ctx: Dictionary = {}) ->
 		var picked: Dictionary = candidates[rng.randi_range(0, candidates.size() - 1)]
 		used_ids.erase(cid)
 		used_ids[String(picked.get("id", ""))] = true
-		active_plus_cards[slot] = _build_plus_card(slot, picked, int(cd.get("mult", 1)))
+		active_plus_cards[slot] = _build_plus_card(slot, picked, false)
 		changed = true
 	return changed
 
 
-func _build_plus_card(slot: int, tmpl: Dictionary, mult: int) -> Dictionary:
+func _build_plus_card(slot: int, tmpl: Dictionary, is_claimed: bool = false) -> Dictionary:
 	var sk := String(tmpl.get("stat", ""))
 	var tgt := maxi(1, int(tmpl.get("target", 1)))
 	var ic := String(tmpl.get("icon", "nook_stamp"))
@@ -435,19 +497,40 @@ func _build_plus_card(slot: int, tmpl: Dictionary, mult: int) -> Dictionary:
 		"stat": sk,
 		"start_val": get_stat(sk),
 		"target": tgt,
-		"reward": maxi(50, int(tmpl.get("reward", 100))),
-		"mult": maxi(1, mult),
+		"reward": maxi(50, int(tmpl.get("reward", 200))),
+		"mult": 1,
+		"claimed": is_claimed,
 		"icon": ic,
 		"pip_icon": String(tmpl.get("pip_icon", ic)),
 		"pips_max": clampi(int(tmpl.get("pips_max", mini(5, tgt))), 1, 5),
-		"ready_notified": false,
+		"ready_notified": is_claimed,
 	}
+
+
+func is_plus_card_claimed(slot: int) -> bool:
+	if slot < 0 or slot >= active_plus_cards.size():
+		return false
+	return bool((active_plus_cards[slot] as Dictionary).get("claimed", false))
+
+
+func count_claimed_plus_cards() -> int:
+	var n := 0
+	for c_v in active_plus_cards:
+		if c_v is Dictionary and bool((c_v as Dictionary).get("claimed", false)):
+			n += 1
+	return n
+
+
+func is_all_plus_cards_claimed() -> bool:
+	return active_plus_cards.size() == DAILY_PLUS_CARD_COUNT and count_claimed_plus_cards() >= DAILY_PLUS_CARD_COUNT
 
 
 func get_plus_card_progress(slot: int) -> int:
 	if slot < 0 or slot >= active_plus_cards.size():
 		return 0
 	var c := active_plus_cards[slot] as Dictionary
+	if bool(c.get("claimed", false)):
+		return maxi(1, int(c.get("target", 1)))
 	return maxi(0, get_stat(String(c.get("stat", ""))) - int(c.get("start_val", 0)))
 
 
@@ -455,41 +538,42 @@ func can_claim_plus_card(slot: int) -> bool:
 	if slot < 0 or slot >= active_plus_cards.size():
 		return false
 	var c := active_plus_cards[slot] as Dictionary
+	if bool(c.get("claimed", false)):
+		return false
 	return get_plus_card_progress(slot) >= int(c.get("target", 1))
 
 
-func claim_plus_card(slot: int, wallet: IsleWalletScript, world_seed: int, ctx: Dictionary = {}) -> Dictionary:
+func claim_plus_card(slot: int, wallet: IsleWalletScript, _world_seed: int = 0, ctx: Dictionary = {}) -> Dictionary:
 	if not can_claim_plus_card(slot) or wallet == null or db == null:
 		return {"ok": false, "reason": "not_complete"}
 	if not ctx.is_empty():
 		runtime_context = ctx.duplicate(true)
-	var c := active_plus_cards[slot] as Dictionary
-	var total := int(c.get("reward", 100)) * int(c.get("mult", 1))
-	if not wallet.add_miles(total):
+	var c := (active_plus_cards[slot] as Dictionary).duplicate(true)
+	var card_reward := int(c.get("reward", 200))
+	if not wallet.add_miles(card_reward):
 		return {"ok": false, "reason": "miles_cap"}
-	# Deal fresh replacement ticket immediately!
-	plus_deal_seq += 1
-	var rng := IsleRngScript.for_stream(world_seed, "miles_plus_refill", plus_day_key, str(plus_deal_seq))
-	var used_ids: Dictionary = {}
-	for i in range(active_plus_cards.size()):
-		if i != slot:
-			used_ids[String((active_plus_cards[i] as Dictionary).get("id", ""))] = true
-	var elig_pool := _eligible_plus_pool(runtime_context)
-	var candidates: Array = []
-	for tmpl in elig_pool:
-		var tid := String(tmpl.get("id", ""))
-		if not used_ids.has(tid):
-			candidates.append(tmpl)
-	if candidates.is_empty():
-		for tmpl_all in db.miles_plus_pool:
-			var tid2 := String((tmpl_all as Dictionary).get("id", ""))
-			if not used_ids.has(tid2) and (not bool(runtime_context.get("is_lake", false)) or String((tmpl_all as Dictionary).get("biome", "any")) != "island"):
-				candidates.append(tmpl_all)
-	if candidates.is_empty():
-		candidates = elig_pool if not elig_pool.is_empty() else db.miles_plus_pool
-	var picked: Dictionary = candidates[rng.randi_range(0, candidates.size() - 1)] as Dictionary
-	active_plus_cards[slot] = _build_plus_card(slot, picked, 1)
-	return {"ok": true, "reward": total, "new_card": active_plus_cards[slot]}
+	c["claimed"] = true
+	c["mult"] = 1
+	c["ready_notified"] = true
+	active_plus_cards[slot] = c
+
+	var bonus_granted := 0
+	if is_all_plus_cards_claimed() and not plus_bonus_claimed:
+		var room := maxi(0, IsleWalletScript.MILES_CAP - wallet.miles)
+		var bonus_try := mini(PLUS_FULL_CLEAR_BONUS, room)
+		if bonus_try > 0 and wallet.add_miles(bonus_try):
+			bonus_granted = bonus_try
+		plus_bonus_claimed = true
+
+	return {
+		"ok": true,
+		"slot": slot,
+		"reward": card_reward + bonus_granted,
+		"card_reward": card_reward,
+		"bonus_reward": bonus_granted,
+		"all_cleared": is_all_plus_cards_claimed(),
+		"card": c,
+	}
 
 
 func get_rerolls_remaining(cur_day_key: int, high_water_dk: int = -1) -> int:
@@ -508,14 +592,14 @@ func get_rerolls_remaining(cur_day_key: int, high_water_dk: int = -1) -> int:
 func reroll_plus_card(slot: int, world_seed: int, cur_day_key: int, high_water_dk: int = -1, ctx: Dictionary = {}) -> Dictionary:
 	if db == null or slot < 0 or slot >= active_plus_cards.size():
 		return {"ok": false, "reason": "invalid_slot"}
+	if is_plus_card_claimed(slot):
+		return {"ok": false, "reason": "already_claimed"}
 	if can_claim_plus_card(slot):
 		return {"ok": false, "reason": "already_complete"}
 	if get_rerolls_remaining(cur_day_key, high_water_dk) <= 0:
 		return {"ok": false, "reason": "no_rerolls_left"}
 	if not ctx.is_empty():
 		runtime_context = ctx.duplicate(true)
-	var old_card := active_plus_cards[slot] as Dictionary
-	var keep_mult := maxi(1, int(old_card.get("mult", 1)))
 	var used_ids: Dictionary = {}
 	for i in range(active_plus_cards.size()):
 		used_ids[String((active_plus_cards[i] as Dictionary).get("id", ""))] = true
@@ -528,8 +612,10 @@ func reroll_plus_card(slot: int, world_seed: int, cur_day_key: int, high_water_d
 		return {"ok": false, "reason": "no_candidates"}
 	plus_deal_seq += 1
 	var rng := IsleRngScript.for_stream(world_seed, "miles_plus_reroll", cur_day_key, str(plus_deal_seq))
-	var picked: Dictionary = candidates[rng.randi_range(0, candidates.size() - 1)]
-	active_plus_cards[slot] = _build_plus_card(slot, picked, keep_mult)
+	var is_raining := bool(runtime_context.get("is_raining", false))
+	var picked_arr := _pick_weighted_unique_templates(candidates, 1, rng, is_raining)
+	var picked: Dictionary = picked_arr[0] if not picked_arr.is_empty() else candidates[rng.randi_range(0, candidates.size() - 1)]
+	active_plus_cards[slot] = _build_plus_card(slot, picked, false)
 	if cur_day_key > reroll_day_key:
 		rerolls_used_today = 1
 	else:
@@ -537,6 +623,265 @@ func reroll_plus_card(slot: int, world_seed: int, cur_day_key: int, high_water_d
 	reroll_day_key = cur_day_key
 	reroll_high_water_dk = maxi(reroll_high_water_dk, maxi(cur_day_key, high_water_dk))
 	return {"ok": true, "slot": slot, "new_card": active_plus_cards[slot], "remaining": get_rerolls_remaining(cur_day_key, high_water_dk)}
+
+
+# =============================================================================
+# Sleep & 05:00 Rollover Quiet Auto-Archive
+# =============================================================================
+func auto_archive_unclaimed(wallet: IsleWalletScript, date_short: String, ctx: Dictionary = {}) -> Dictionary:
+	## Quietly settles any completed-but-unclaimed arrival steps, daily notes (+100 bonus), and stamp tiers into wallet.miles.
+	if wallet == null or db == null:
+		return {"ok": false, "archived_count": 0, "total_reward": 0}
+	if not ctx.is_empty():
+		runtime_context = ctx.duplicate(true)
+	var eff: Dictionary = ctx if not ctx.is_empty() else runtime_context
+	var total_gain := 0
+	var arr_claimed := 0
+	var plus_claimed := 0
+	var bonus_gain := 0
+	var stamps_claimed := 0
+	var titles_unlocked: Array[String] = []
+
+	if is_arrival_guide_active(eff):
+		for ag_v in db.arrival_guide_steps:
+			if not (ag_v is Dictionary):
+				continue
+			var sid := String((ag_v as Dictionary).get("id", ""))
+			if can_claim_arrival_step(sid):
+				var ar := claim_arrival_step(sid, wallet)
+				if bool(ar.get("ok", false)):
+					total_gain += int(ar.get("reward", 0))
+					arr_claimed += 1
+
+	for i in range(active_plus_cards.size()):
+		if can_claim_plus_card(i):
+			var cr := claim_plus_card(i, wallet, 0, eff)
+			if bool(cr.get("ok", false)):
+				total_gain += int(cr.get("reward", 0))
+				bonus_gain += int(cr.get("bonus_reward", 0))
+				plus_claimed += 1
+
+	if is_all_plus_cards_claimed() and not plus_bonus_claimed:
+		var room_b := maxi(0, IsleWalletScript.MILES_CAP - wallet.miles)
+		var b_try := mini(PLUS_FULL_CLEAR_BONUS, room_b)
+		if b_try > 0 and wallet.add_miles(b_try):
+			total_gain += b_try
+			bonus_gain += b_try
+		plus_bonus_claimed = true
+
+	for m in db.milestones:
+		if not (m is Dictionary):
+			continue
+		var md := m as Dictionary
+		if not is_milestone_visible(md, eff):
+			continue
+		var mid := String(md.get("id", ""))
+		var tiers: Array = md.get("tiers", []) as Array
+		for ti in range(tiers.size()):
+			if can_claim_tier(mid, ti):
+				var mr := claim_milestone_tier(mid, ti, wallet, date_short)
+				if bool(mr.get("ok", false)):
+					total_gain += int(mr.get("reward", 0))
+					stamps_claimed += 1
+					var pf := String(mr.get("prefix", ""))
+					var sf := String(mr.get("suffix", ""))
+					if not pf.is_empty():
+						titles_unlocked.append(pf)
+					if not sf.is_empty():
+						titles_unlocked.append(sf)
+
+	var total_cnt := arr_claimed + plus_claimed + stamps_claimed
+	return {
+		"ok": true,
+		"archived_count": total_cnt,
+		"total_reward": total_gain,
+		"arrival_claimed": arr_claimed,
+		"plus_claimed": plus_claimed,
+		"bonus_reward": bonus_gain,
+		"stamps_claimed": stamps_claimed,
+		"titles_unlocked": titles_unlocked,
+	}
+
+
+# =============================================================================
+# 1-Click Pomodoro Focus Companion (番茄专注陪伴)
+# =============================================================================
+static func sanitize_focus_minutes(mins: int) -> int:
+	if FOCUS_PRESETS.has(mins):
+		return mins
+	if mins <= 18:
+		return 15
+	if mins >= 36:
+		return 45
+	return 25
+
+
+func get_focus_reward_for_minutes(mins: int) -> int:
+	var clean := sanitize_focus_minutes(mins)
+	return int(FOCUS_PRESETS.get(clean, 300))
+
+
+func set_preferred_focus_minutes(mins: int) -> bool:
+	if not FOCUS_PRESETS.has(mins):
+		return false
+	preferred_focus_minutes = mins
+	if not focus_active:
+		focus_minutes = mins
+		focus_target_sec = mins * 60
+	return true
+
+
+func start_focus(mins: int = -1) -> Dictionary:
+	if focus_active:
+		return {"ok": false, "reason": "already_active", "remaining_sec": get_focus_remaining_sec()}
+	var use_mins := sanitize_focus_minutes(preferred_focus_minutes if mins <= 0 else mins)
+	preferred_focus_minutes = use_mins
+	focus_minutes = use_mins
+	focus_target_sec = use_mins * 60
+	focus_elapsed_sec = 0.0
+	focus_active = true
+	_focus_last_tick_ms = Time.get_ticks_msec()
+	return {
+		"ok": true,
+		"minutes": focus_minutes,
+		"target_sec": focus_target_sec,
+		"reward": get_focus_reward_for_minutes(focus_minutes),
+	}
+
+
+func cancel_focus() -> Dictionary:
+	if not focus_active:
+		return {"ok": false, "reason": "not_active"}
+	var prev_m := focus_minutes
+	focus_active = false
+	focus_elapsed_sec = 0.0
+	_focus_last_tick_ms = 0
+	return {"ok": true, "cancelled_minutes": prev_m}
+
+
+func tick_focus(delta: float, allow_wall_catchup: bool = true) -> bool:
+	## Advances active Pomodoro countdown using monotonic engine uptime so unfocused/minimized background sessions
+	## progress accurately in real time while remaining 100% immune to system-date time-travel!
+	if not focus_active:
+		_focus_last_tick_ms = 0
+		return false
+	var step := maxf(0.0, delta)
+	if allow_wall_catchup:
+		var now_ms := Time.get_ticks_msec()
+		if _focus_last_tick_ms > 0 and now_ms > _focus_last_tick_ms:
+			var wall_s := float(now_ms - _focus_last_tick_ms) / 1000.0
+			step = maxf(step, minf(wall_s, float(focus_target_sec) + 5.0))
+		_focus_last_tick_ms = now_ms
+	focus_elapsed_sec = minf(float(focus_target_sec), focus_elapsed_sec + step)
+	return is_focus_ready_to_complete()
+
+
+func is_focus_ready_to_complete() -> bool:
+	return focus_active and focus_target_sec > 0 and (focus_elapsed_sec + 0.0005 >= float(focus_target_sec))
+
+
+func get_focus_remaining_sec() -> int:
+	if not focus_active or focus_target_sec <= 0:
+		return 0
+	return maxi(0, int(ceil(maxf(0.0, float(focus_target_sec) - focus_elapsed_sec))))
+
+
+func get_focus_progress_ratio() -> float:
+	if not focus_active or focus_target_sec <= 0:
+		return 0.0
+	return clampf(focus_elapsed_sec / float(focus_target_sec), 0.0, 1.0)
+
+
+func format_focus_mm_ss() -> String:
+	var rem := get_focus_remaining_sec()
+	return "%02d:%02d" % [rem / 60, rem % 60]
+
+
+func complete_focus(wallet: IsleWalletScript, cur_day_key: int = -1) -> Dictionary:
+	if not is_focus_ready_to_complete() or wallet == null:
+		return {"ok": false, "reason": "focus_not_complete"}
+	var mins := sanitize_focus_minutes(focus_minutes)
+	var base_rew := get_focus_reward_for_minutes(mins)
+	var room := maxi(0, IsleWalletScript.MILES_CAP - wallet.miles)
+	var actual_rew := mini(base_rew, room)
+	if actual_rew > 0:
+		wallet.add_miles(actual_rew)
+	focus_active = false
+	focus_elapsed_sec = 0.0
+	_focus_last_tick_ms = 0
+	if cur_day_key >= 0:
+		if cur_day_key != focus_today_day_key:
+			focus_today_day_key = cur_day_key
+			focus_today_count = 0
+			focus_today_minutes = 0
+		focus_today_count += 1
+		focus_today_minutes += mins
+	else:
+		focus_today_count += 1
+		focus_today_minutes += mins
+	record_stat("focus_sessions_completed", 1)
+	record_stat("focus_minutes_total", mins)
+	return {
+		"ok": true,
+		"minutes": mins,
+		"reward": actual_rew,
+		"base_reward": base_rew,
+		"sessions_today": focus_today_count,
+		"minutes_today": focus_today_minutes,
+		"sessions_total": get_stat("focus_sessions_completed"),
+		"minutes_total": get_stat("focus_minutes_total"),
+	}
+
+
+func get_focus_sessions_today(cur_day_key: int) -> int:
+	if cur_day_key >= 0 and cur_day_key != focus_today_day_key:
+		return 0
+	return maxi(0, focus_today_count)
+
+
+func get_focus_minutes_today(cur_day_key: int) -> int:
+	if cur_day_key >= 0 and cur_day_key != focus_today_day_key:
+		return 0
+	return maxi(0, focus_today_minutes)
+
+
+func build_public_observation(wallet: IsleWalletScript = null, cur_day_key: int = -1, ctx: Dictionary = {}) -> Dictionary:
+	var eff: Dictionary = ctx if not ctx.is_empty() else runtime_context
+	var notes_out: Array[Dictionary] = []
+	for i in range(active_plus_cards.size()):
+		var cd := active_plus_cards[i] as Dictionary
+		notes_out.append({
+			"slot": i,
+			"id": String(cd.get("id", "")),
+			"title": String(cd.get("title", "")),
+			"place": String(cd.get("place", "")),
+			"progress": mini(get_plus_card_progress(i), maxi(1, int(cd.get("target", 1)))),
+			"target": maxi(1, int(cd.get("target", 1))),
+			"reward": int(cd.get("reward", 200)),
+			"claimed": bool(cd.get("claimed", false)),
+			"claimable": can_claim_plus_card(i),
+		})
+	return {
+		"balance": wallet.miles if wallet != null else 0,
+		"title": get_full_title(),
+		"arrival_guide_active": is_arrival_guide_active(eff),
+		"daily_notes": notes_out,
+		"daily_claimed_count": count_claimed_plus_cards(),
+		"daily_bonus_claimed": plus_bonus_claimed,
+		"claimable_today": count_claimable_today(eff),
+		"claimable_stamps": count_claimable_stamps(eff),
+		"pinned_offer_id": pinned_offer_id,
+		"focus": {
+			"active": focus_active,
+			"minutes": focus_minutes,
+			"remaining_sec": get_focus_remaining_sec(),
+			"preferred_minutes": preferred_focus_minutes,
+			"sessions_today": get_focus_sessions_today(cur_day_key),
+			"minutes_today": get_focus_minutes_today(cur_day_key),
+			"sessions_total": get_stat("focus_sessions_completed"),
+			"minutes_total": get_stat("focus_minutes_total"),
+		},
+	}
 
 
 func count_claimable_today(ctx: Dictionary = {}) -> int:
@@ -598,6 +943,7 @@ func to_dict() -> Dictionary:
 		"active_plus_cards": active_plus_cards.duplicate(true),
 		"plus_day_key": plus_day_key,
 		"plus_deal_seq": plus_deal_seq,
+		"plus_bonus_claimed": plus_bonus_claimed,
 		"unlocked_prefixes": unlocked_prefixes.duplicate(),
 		"unlocked_suffixes": unlocked_suffixes.duplicate(),
 		"equipped_prefix": equipped_prefix,
@@ -607,6 +953,14 @@ func to_dict() -> Dictionary:
 		"reroll_high_water_dk": reroll_high_water_dk,
 		"rerolls_used_today": rerolls_used_today,
 		"pinned_offer_id": pinned_offer_id,
+		"preferred_focus_minutes": preferred_focus_minutes,
+		"focus_active": focus_active,
+		"focus_minutes": focus_minutes,
+		"focus_target_sec": focus_target_sec,
+		"focus_elapsed_sec": focus_elapsed_sec,
+		"focus_today_day_key": focus_today_day_key,
+		"focus_today_count": focus_today_count,
+		"focus_today_minutes": focus_today_minutes,
 	}
 
 
@@ -616,6 +970,18 @@ func from_dict(d: Dictionary) -> void:
 	if raw_stats is Dictionary:
 		for sk in (raw_stats as Dictionary).keys():
 			stats[String(sk)] = maxi(0, int((raw_stats as Dictionary)[sk]))
+
+	# Lossless stat migration from legacy save keys
+	if int(stats.get("partner_chats", 0)) <= 0:
+		var leg_talked := int(stats.get("villagers_talked", 0))
+		var leg_greeted := mini(120, int(stats.get("villagers_greeted", 0)))
+		var mig_chat := maxi(leg_talked, leg_greeted)
+		if mig_chat > 0:
+			stats["partner_chats"] = mig_chat
+	if int(stats.get("decor_placed_peak", 0)) <= 0 and int(stats.get("items_placed", 0)) > 0:
+		stats["decor_placed_peak"] = mini(50, int(stats.get("items_placed", 0)))
+	if int(stats.get("homestead_projects_built", 0)) <= 0 and int(stats.get("public_works_funded", 0)) > 0:
+		stats["homestead_projects_built"] = int(stats.get("public_works_funded", 0))
 
 	# Sanitize claimed_arrival_steps strictly against authoritative db.arrival_guide_steps
 	claimed_arrival_steps.clear()
@@ -639,7 +1005,28 @@ func from_dict(d: Dictionary) -> void:
 	reroll_high_water_dk = maxi(reroll_day_key, int(d.get("reroll_high_water_dk", -1)))
 	rerolls_used_today = clampi(int(d.get("rerolls_used_today", 0)), 0, MAX_DAILY_REROLLS)
 	var raw_pin := String(d.get("pinned_offer_id", "be_a_chef_recipes")).strip_edges()
-	pinned_offer_id = raw_pin if not raw_pin.is_empty() else "be_a_chef_recipes"
+	if raw_pin in ["", "bell_voucher", "pretty_good_tools"]:
+		raw_pin = "be_a_chef_recipes"
+	elif raw_pin in ["permit_path_dirt", "permit_path_dark_dirt", "permit_path_sand"]:
+		raw_pin = "permit_pack_natural_paths"
+	elif raw_pin in ["permit_path_arched_tile", "permit_path_brick", "permit_path_wood", "permit_path_terracotta", "permit_path_custom"]:
+		raw_pin = "permit_pack_paved_paths"
+	pinned_offer_id = raw_pin
+
+	# Restore Pomodoro Focus Companion state cleanly
+	preferred_focus_minutes = sanitize_focus_minutes(int(d.get("preferred_focus_minutes", 25)))
+	focus_active = bool(d.get("focus_active", false))
+	focus_minutes = sanitize_focus_minutes(int(d.get("focus_minutes", preferred_focus_minutes)))
+	focus_target_sec = focus_minutes * 60
+	var raw_el: Variant = d.get("focus_elapsed_sec", 0.0)
+	var el_f := float(raw_el) if (raw_el is float or raw_el is int) else 0.0
+	if not is_finite(el_f) or el_f < 0.0:
+		el_f = 0.0
+	focus_elapsed_sec = clampf(el_f, 0.0, float(focus_target_sec)) if focus_active else 0.0
+	focus_today_day_key = int(d.get("focus_today_day_key", -1))
+	focus_today_count = maxi(0, int(d.get("focus_today_count", 0)))
+	focus_today_minutes = maxi(0, int(d.get("focus_today_minutes", 0)))
+	_focus_last_tick_ms = 0
 
 	# Sanitize claimed_tiers strictly against authoritative db.milestones (canonical Array of {tier, date}!)
 	var ms_by_id: Dictionary = {}
@@ -693,7 +1080,7 @@ func from_dict(d: Dictionary) -> void:
 						if not tp.is_empty(): valid_prefixes[tp] = true
 						if not ts.is_empty(): valid_suffixes[ts] = true
 
-	# Re-bind active Miles+ cards strictly against authoritative db.miles_plus_pool (unique IDs + legal mults!)
+	# Re-bind active daily excursion notes strictly against authoritative db.miles_plus_pool (3 unique cards, mult=1!)
 	active_plus_cards.clear()
 	var pool_by_id: Dictionary = {}
 	var pool_ids: Array[String] = []
@@ -706,10 +1093,13 @@ func from_dict(d: Dictionary) -> void:
 					pool_ids.append(tid)
 	plus_day_key = int(d.get("plus_day_key", -1))
 	plus_deal_seq = maxi(0, int(d.get("plus_deal_seq", 0)))
+	plus_bonus_claimed = bool(d.get("plus_bonus_claimed", false))
 	var seen_ids: Dictionary = {}
 	var raw_cards: Variant = d.get("active_plus_cards", [])
 	if raw_cards is Array:
-		for i in range(mini(5, (raw_cards as Array).size())):
+		for i in range((raw_cards as Array).size()):
+			if active_plus_cards.size() >= DAILY_PLUS_CARD_COUNT:
+				break
 			var rc: Variant = (raw_cards as Array)[i]
 			if not (rc is Dictionary):
 				continue
@@ -720,14 +1110,9 @@ func from_dict(d: Dictionary) -> void:
 			seen_ids[cid] = true
 			var auth: Dictionary = pool_by_id[cid] as Dictionary
 			var slot_i := active_plus_cards.size()
-			var raw_m := int(rcd.get("mult", 1))
-			var safe_m := 1
-			if slot_i == 0 and raw_m == 5:
-				safe_m = 5
-			elif (slot_i == 1 or slot_i == 2) and raw_m == 2:
-				safe_m = 2
 			var tgt_a := maxi(1, int(auth.get("target", 1)))
 			var ic_a := String(auth.get("icon", "nook_stamp"))
+			var is_cl := bool(rcd.get("claimed", false))
 			active_plus_cards.append({
 				"slot": slot_i,
 				"id": cid,
@@ -736,17 +1121,18 @@ func from_dict(d: Dictionary) -> void:
 				"stat": String(auth.get("stat", "")),
 				"start_val": maxi(0, int(rcd.get("start_val", 0))),
 				"target": tgt_a,
-				"reward": maxi(50, int(auth.get("reward", 100))),
-				"mult": safe_m,
+				"reward": maxi(50, int(auth.get("reward", 200))),
+				"mult": 1,
+				"claimed": is_cl,
 				"icon": ic_a,
 				"pip_icon": String(auth.get("pip_icon", ic_a)),
 				"pips_max": clampi(int(auth.get("pips_max", mini(5, tgt_a))), 1, 5),
-				"ready_notified": bool(rcd.get("ready_notified", false)),
+				"ready_notified": is_cl or bool(rcd.get("ready_notified", false)),
 			})
-	# Backfill missing cards cleanly to 5 unique cards if daily deck was already dealt
-	if plus_day_key >= 0 and active_plus_cards.size() < 5 and not pool_ids.is_empty():
+	# Backfill missing cards cleanly to 3 unique cards if daily deck was already dealt
+	if plus_day_key >= 0 and active_plus_cards.size() < DAILY_PLUS_CARD_COUNT and not pool_ids.is_empty():
 		for pid in pool_ids:
-			if active_plus_cards.size() >= 5:
+			if active_plus_cards.size() >= DAILY_PLUS_CARD_COUNT:
 				break
 			if seen_ids.has(pid):
 				continue
@@ -754,14 +1140,17 @@ func from_dict(d: Dictionary) -> void:
 			if not is_plus_template_eligible(auth):
 				continue
 			seen_ids[pid] = true
-			active_plus_cards.append(_build_plus_card(active_plus_cards.size(), auth, 1))
+			active_plus_cards.append(_build_plus_card(active_plus_cards.size(), auth, false))
 		for pid2 in pool_ids:
-			if active_plus_cards.size() >= 5:
+			if active_plus_cards.size() >= DAILY_PLUS_CARD_COUNT:
 				break
 			if seen_ids.has(pid2):
 				continue
 			seen_ids[pid2] = true
-			active_plus_cards.append(_build_plus_card(active_plus_cards.size(), pool_by_id[pid2] as Dictionary, 1))
+			active_plus_cards.append(_build_plus_card(active_plus_cards.size(), pool_by_id[pid2] as Dictionary, false))
+
+	if plus_bonus_claimed and not is_all_plus_cards_claimed():
+		plus_bonus_claimed = false
 
 	if not runtime_context.is_empty():
 		sanitize_active_cards_for_context(0, runtime_context)
@@ -783,7 +1172,7 @@ func from_dict(d: Dictionary) -> void:
 
 func validate_state() -> Array[String]:
 	var errs: Array[String] = []
-	if plus_day_key >= 0 and active_plus_cards.size() != 5:
+	if plus_day_key >= 0 and active_plus_cards.size() != DAILY_PLUS_CARD_COUNT:
 		errs.append("invalid_plus_deck_size")
 	var seen: Dictionary = {}
 	var pool_ids: Dictionary = {}
@@ -802,11 +1191,13 @@ func validate_state() -> Array[String]:
 			errs.append("invalid_or_duplicate_plus_id")
 			break
 		seen[cid] = true
-		var mv := int(cd.get("mult", 1))
-		var ok_m := (mv == 1) or (i == 0 and mv == 5) or ((i == 1 or i == 2) and mv == 2)
-		if not ok_m:
+		if int(cd.get("mult", 1)) != 1:
 			errs.append("invalid_plus_slot_mult")
 			break
+	if not FOCUS_PRESETS.has(preferred_focus_minutes) or not FOCUS_PRESETS.has(focus_minutes):
+		errs.append("invalid_focus_preset")
+	if focus_elapsed_sec < 0.0 or focus_elapsed_sec > float(focus_target_sec) + 1.0:
+		errs.append("invalid_focus_elapsed")
 	if not unlocked_prefixes.has(equipped_prefix) or not unlocked_suffixes.has(equipped_suffix):
 		errs.append("unowned_equipped_title")
 	return errs

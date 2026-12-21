@@ -485,9 +485,20 @@ func place_furniture_from_pocket(
 		tile_map.remove_placement(pid)
 		return rm
 	if nook_miles != null:
-		nook_miles.record_stat("items_placed", 1)
+		nook_miles.set_stat_max("decor_placed_peak", count_outdoor_placed_decor(tile_map))
 	var touched_acres := _collect_touched_acres(target.x, target.y, w_t, h_t)
 	return {"ok": true, "entry": entry, "cell": target, "rot": norm_rot, "touched_acres": touched_acres}
+
+
+func count_outdoor_placed_decor(p_tile_map: IsleTileMapScript = null) -> int:
+	var tm := p_tile_map if p_tile_map != null else tile_map
+	if tm == null:
+		return 0
+	var n := 0
+	for pv in tm.placements.values():
+		if pv is Dictionary and String((pv as Dictionary).get("kind", "")) in ["furniture", "fence"]:
+			n += 1
+	return n
 
 
 func pickup_placed_furniture(

@@ -61,6 +61,15 @@ func change_rest(k: Node, next: String, at_home := false, bed_location := {}) ->
 		bed = bed_location.duplicate()
 	sleep_at = k.clock.get_effective_utc_sec() if mode == "sleep" else 0
 	record(k, mode, label)
+	if mode == "sleep" and k != null:
+		if k.has_method("auto_archive_life_marks_in_tx"):
+			k.call("auto_archive_life_marks_in_tx", "sleep")
+		elif k.get("nook_miles") != null and k.get("wallet") != null:
+			var dt_s: Dictionary = k.clock.get_datetime() if k.get("clock") != null else {"month": 1, "day": 1}
+			var dshort_s := "%d/%d" % [int(dt_s.get("month", 1)), int(dt_s.get("day", 1))]
+			var arch_s: Dictionary = k.nook_miles.auto_archive_unclaimed(k.wallet, dshort_s)
+			if int(arch_s.get("archived_count", 0)) > 0:
+				record(k, "life_marks", "睡前顺手收好了 %d 处生活印记（+%d 印记）" % [int(arch_s["archived_count"]), int(arch_s["total_reward"])], {"count": int(arch_s["archived_count"]), "reward": int(arch_s["total_reward"])})
 	return {"ok": true, "mode": mode}
 
 

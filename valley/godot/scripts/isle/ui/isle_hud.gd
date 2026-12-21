@@ -21,6 +21,7 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 
 signal phone_pressed()
 signal book_pressed()
+signal focus_pressed()
 signal pockets_pressed()
 signal tools_pressed()
 signal map_pressed()
@@ -82,6 +83,9 @@ var _settings_btn: MBtn
 var _saves_btn: MBtn
 var book_enabled := false
 var book_btn: MBtn
+var _focus_btn: MBtn
+var _cached_focus_active: bool = false
+var _cached_focus_rem_sec: int = 0
 var _wake_btn: MBtn
 var _place_cancel_btn: MBtn
 
@@ -155,7 +159,7 @@ func get_obstacle_rects() -> Array[Rect2]:
 	if modal_blocking:
 		return out
 	if _chrome_alpha > 0.15:
-		for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _wake_btn, _place_cancel_btn]:
+		for b in [_phone_btn, book_btn, _focus_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _wake_btn, _place_cancel_btn]:
 			if b != null and b.visible and b.size.x > 1.0 and b.size.y > 1.0:
 				out.append(Rect2(b.position, b.size))
 		for nb in _nearby_btns:
@@ -198,7 +202,7 @@ func get_top_left_layout_audit() -> Dictionary:
 	_layout_controls()
 	var vp := Rect2(Vector2.ZERO, size)
 	var rects: Array[Rect2] = []
-	for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn]:
+	for b in [_phone_btn, book_btn, _focus_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn]:
 		if b != null and b.visible:
 			rects.append(Rect2(b.position, b.size))
 	if not dialogue_open and stamina != null and stamina.current > 0:
@@ -222,7 +226,8 @@ func _ready() -> void:
 	theme = ValleyPocketUiTheme.get_root_theme()
 
 	_phone_btn = MBtn.new("phone", "掌机", "normal", Vector2(40, 40), true, "")
-	_phone_btn.show_led = true
+	_phone_btn.show_led = false
+	_phone_btn.led_active = false
 	_phone_btn.pressed.connect(func() -> void: phone_pressed.emit())
 	add_child(_phone_btn)
 
@@ -290,6 +295,11 @@ func _ready() -> void:
 	book_btn.hide()
 	book_btn.pressed.connect(func() -> void: book_pressed.emit())
 	add_child(book_btn)
+
+	_focus_btn = MBtn.new("clock", "番茄专注", "normal", Vector2(56, 34), false, "专注")
+	_focus_btn.hide()
+	_focus_btn.pressed.connect(func() -> void: focus_pressed.emit())
+	add_child(_focus_btn)
 
 	_wake_btn = MBtn.new("sun", "唤醒角色", "mint", Vector2(58, 24), false, "唤醒")
 	_wake_btn.hide()
@@ -524,6 +534,26 @@ func _layout_controls() -> void:
 		book_btn.position = Vector2(roundf(in_x), in_y)
 		in_x = book_btn.position.x + book_btn.size.x + gap_intra
 		has_sys_group = true
+	if _focus_btn != null:
+		var show_foc := phone_unlocked and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and not modal_blocking and not dialogue_open
+		_focus_btn.visible = show_foc
+		if show_foc:
+			var f_act := (nook_miles != null and nook_miles.focus_active)
+			_focus_btn.tone = "mint" if f_act else "normal"
+			if f_act:
+				_focus_btn.icon_only = false
+				_focus_btn.display_label = nook_miles.format_focus_mm_ss()
+				var fw_act := 66.0 if (px_desk or _is_compact) else 84.0
+				_focus_btn.set_key_size(Vector2(fw_act, in_h))
+			else:
+				var foc_icon_only := _is_compact and not px_desk
+				_focus_btn.icon_only = foc_icon_only
+				_focus_btn.display_label = "" if foc_icon_only else "专注"
+				var fw_idle := 56.0 if px_desk else (sq_w if _is_compact else 72.0)
+				_focus_btn.set_key_size(Vector2(fw_idle, in_h))
+			_focus_btn.position = Vector2(roundf(in_x), in_y)
+			in_x = _focus_btn.position.x + _focus_btn.size.x + gap_intra
+			has_sys_group = true
 	if has_sys_group:
 		in_x = in_x - gap_intra + gap_group
 
@@ -714,7 +744,7 @@ func _compute_top_banners() -> void:
 		var sp_h := 28.0 if _is_compact else 32.0
 		var sp_y := top_banner_base
 		var cand := Rect2(roundf((vs.x - sp_w) * 0.5), sp_y, sp_w, sp_h)
-		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn]:
+		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn, _focus_btn]:
 			if tb != null and tb.visible and cand.intersects(Rect2(tb.position, tb.size).grow(M.SP_4)):
 				cand.position.y = maxf(cand.position.y, roundf(tb.position.y + tb.size.y + M.SP_8))
 		if stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
@@ -742,7 +772,7 @@ func _compute_top_banners() -> void:
 		var pb_w := minf(vs.x - m * 2.0, roundf(M.measure_rich_tokens_px(pb_tokens, 12) + cb_w + 40.0))
 		var pb_h := 32.0
 		var cand_p := Rect2(roundf((vs.x - pb_w) * 0.5), top_banner_base, pb_w, pb_h)
-		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn]:
+		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn, _focus_btn]:
 			if tb != null and tb.visible and cand_p.intersects(Rect2(tb.position, tb.size).grow(M.SP_4)):
 				cand_p.position.y = maxf(cand_p.position.y, roundf(tb.position.y + tb.size.y + M.SP_8))
 		if stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
@@ -818,11 +848,19 @@ func _process(delta: float) -> void:
 	if _is_tiny_window and _is_compact and _idle_sec >= quiet_threshold and not modal_blocking and not dialogue_open:
 		target_a = 0.0
 	_chrome_alpha = move_toward(_chrome_alpha, target_a, delta * (4.0 if target_a > _chrome_alpha else 2.4))
-	_miles_led_check_acc += delta
-	if _miles_led_check_acc >= 0.25:
-		_miles_led_check_acc = 0.0
-		_cached_miles_led = (nook_miles != null and nook_miles.count_claimable_total() > 0)
-	_phone_btn.led_active = _cached_miles_led
+	_phone_btn.led_active = false
+	var cur_f_act := (nook_miles != null and nook_miles.focus_active)
+	var cur_f_rem := nook_miles.get_focus_remaining_sec() if cur_f_act else 0
+	var focus_state_changed := (cur_f_act != _cached_focus_active) or (cur_f_rem != _cached_focus_rem_sec)
+	if focus_state_changed:
+		var mode_flipped := (cur_f_act != _cached_focus_active)
+		_cached_focus_active = cur_f_act
+		_cached_focus_rem_sec = cur_f_rem
+		if mode_flipped:
+			_layout_controls()
+		elif _focus_btn != null and _focus_btn.visible and cur_f_act:
+			_focus_btn.display_label = nook_miles.format_focus_mm_ss()
+			_focus_btn.queue_redraw()
 	if not is_equal_approx(_chrome_alpha, _last_applied_chrome_alpha):
 		_last_applied_chrome_alpha = _chrome_alpha
 		_phone_btn.modulate.a = _chrome_alpha
@@ -843,6 +881,8 @@ func _process(delta: float) -> void:
 			_saves_btn.modulate.a = _chrome_alpha
 		if book_btn != null:
 			book_btn.modulate.a = _chrome_alpha
+		if _focus_btn != null:
+			_focus_btn.modulate.a = _chrome_alpha
 	var want_nearby_vis := (not _nearby_entries.is_empty()) and (not modal_blocking) and (not dialogue_open)
 	var cur_mm_drawn := _should_draw_minimap() and _minimap_rect.has_area()
 	var nearby_vis_changed := (_ctx_btn.visible != want_nearby_vis) or (cur_mm_drawn != _last_minimap_drawn)
@@ -851,6 +891,7 @@ func _process(delta: float) -> void:
 	var next_settings_vis := (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
 	var next_saves_vis := false
 	var next_book_vis := book_enabled and next_settings_vis
+	var next_focus_vis := next_phone_vis and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN)
 	var show_in := in_interior and not modal_blocking and not dialogue_open
 	var next_decor_vis := show_in and interior_editable
 	var next_storage_vis := show_in and interior_editable and home_stage >= 1
@@ -860,6 +901,7 @@ func _process(delta: float) -> void:
 		or _settings_btn.visible != next_settings_vis
 		or _saves_btn.visible != next_saves_vis
 		or book_btn.visible != next_book_vis
+		or (_focus_btn != null and _focus_btn.visible != next_focus_vis)
 		or _decor_btn.visible != next_decor_vis
 		or _storage_btn.visible != next_storage_vis
 		or _exit_in_btn.visible != show_in
@@ -869,6 +911,8 @@ func _process(delta: float) -> void:
 	_settings_btn.visible = next_settings_vis
 	_saves_btn.visible = next_saves_vis
 	book_btn.visible = next_book_vis
+	if _focus_btn != null:
+		_focus_btn.visible = next_focus_vis
 	_pockets_btn.visible = not modal_blocking and not dialogue_open
 	_pockets_btn.led_active = (onboarding != null and onboarding.tent_pending)
 	_tools_btn.visible = not modal_blocking and not dialogue_open

@@ -143,28 +143,28 @@ func _run_all() -> void:
 	shop.on_day_rollover(db, wallet, mbox, 20260501, 199)
 	_check(shop.hot_item_id == hot_before_rb, "m3_shop_rollback_cannot_reroll_stock")
 
-	# === 3. Nook Stop ATM (7-Day Streak, Rollback Guard, Pocket 20->30->40, 5/day Shopping -> Mailbox, 0.05% Monthly Interest!) ===
+	# === 3. Pure ABD Savings Terminal & Unified Life Marks Passbook Redemption (Strict Dual-Currency Isolation!) ===
 	var diy := IsleDiyScript.new(); diy.setup(db)
 	wallet.miles = 0
-	var st_ok := true
-	var exp_streak := [50, 80, 100, 150, 200, 250, 300]
-	for di in range(7):
-		var cr := nstop.claim_daily_login(200 + di, 200 + di, wallet, miles)
-		if not bool(cr.get("ok", false)) or int(cr.get("reward", 0)) != exp_streak[di]:
-			st_ok = false
-	var dup_c := nstop.claim_daily_login(206, 206, wallet, miles)
-	var rb_c := nstop.claim_daily_login(205, 206, wallet, miles)
-	_check(st_ok and not bool(dup_c.get("ok", true)) and not bool(rb_c.get("ok", true)), "m3_nook_stop_7day_streak_and_rollback_proof")
+	var retired_login := nstop.claim_daily_login(200, 200, wallet, miles)
+	var retired_voucher := nstop.redeem_miles_offer("bell_voucher", wallet, null, diy, miles)
+	var retired_pgt := nstop.redeem_miles_offer("pretty_good_tools", wallet, null, diy, miles)
+	var nmt_sell := IsleShopScript.quote_single_unit_sell({"id": "nook_miles_ticket", "qty": 1}, db, "fruit_peach")
+	var wet_sell := IsleShopScript.quote_single_unit_sell({"id": "wetsuit_leaf", "qty": 1}, db, "fruit_peach")
+	_check((not bool(retired_login.get("ok", true))) and String(retired_login.get("reason", "")) == "checkin_retired" and String(retired_voucher.get("reason", "")) == "unknown_offer" and String(retired_pgt.get("reason", "")) == "unknown_offer" and nmt_sell == 0 and wet_sell == 0, "m3_pure_abd_retired_checkin_and_strict_dual_currency_isolation")
 
-	# Redeem Pocket 30 -> 40 & Pretty Good Tools
+	# Redeem Pocket 30 (3,000) -> 40 (5,000), Standalone Iron Axe Recipe (800), and Daily Reaction Pack (1,000 -> cheer/sing/sweat/idea)
 	var np := IslePocketsScript.new(); np.setup(db, 20)
+	var vil_t := preload("res://scripts/isle/social/isle_villagers.gd").new()
 	wallet.miles = 20000
 	var p40_early := nstop.redeem_miles_offer("pocket_40", wallet, np, diy, miles)
 	_check(not bool(p40_early.get("ok", true)) and String(p40_early.get("reason", "")) == "prerequisite_missing", "m3_pocket_40_requires_pocket_30")
 	var p30 := nstop.redeem_miles_offer("pocket_30", wallet, np, diy, miles)
 	var p40 := nstop.redeem_miles_offer("pocket_40", wallet, np, diy, miles)
-	var pgt := nstop.redeem_miles_offer("pretty_good_tools", wallet, np, diy, miles)
-	_check(bool(p30.get("ok", false)) and bool(p40.get("ok", false)) and np.capacity == 40 and bool(pgt.get("ok", false)) and diy.is_learned("diy_rod") and diy.is_learned("diy_iron_axe"), "m3_miles_redeem_pockets_40_and_good_tools")
+	var axe_r := nstop.redeem_miles_offer("diy_iron_axe", wallet, np, diy, miles)
+	var reac_r := nstop.redeem_miles_offer("reaction_pack_daily", wallet, np, diy, miles, null, null, db, false, vil_t)
+	var reac_ok := bool(reac_r.get("ok", false)) and vil_t.unlocked_reactions.has("cheer") and vil_t.unlocked_reactions.has("sing") and vil_t.unlocked_reactions.has("sweat") and vil_t.unlocked_reactions.has("idea")
+	_check(bool(p30.get("ok", false)) and bool(p40.get("ok", false)) and np.capacity == 40 and bool(axe_r.get("ok", false)) and diy.is_learned("diy_iron_axe") and reac_ok and wallet.miles == 20000 - 3000 - 5000 - 800 - 1000, "m3_miles_redeem_pockets_40_iron_axe_and_reaction_pack")
 
 	# Nook Shopping strict 5 orders/day + rollback guard + Mailbox next-day atomic claim (no dup!)
 	nstop.on_day_rollover(db, wallet, mbox, 20260501, 210, "2026-06")
@@ -362,17 +362,19 @@ func _run_all() -> void:
 	var replay_220 := ns_rb.order_shopping_item(s_id0, 220, wl_lnd, db, miles) # return to 220!
 	_check(not bool(replay_220.get("ok", true)) and ns_rb.get_orders_remaining_today(220) == 0, "m3_nook_shopping_day_by_day_rollback_replay_blocked")
 
-	# 8.6 NookStop miles cap guard + duplicate recipe pack rejection + ABD deposit/withdraw roundtrip
+	# 8.6 Life Marks cap guard + already-learned recipe rejection + ABD deposit/withdraw roundtrip
 	var wl_cap := IsleWalletScript.new(); wl_cap.miles = IsleWalletScript.MILES_CAP; wl_cap.pocket_bells = 25000
-	var cap_chk := ns_rb.claim_daily_login(225, 225, wl_cap, miles)
+	miles.refresh_daily_plus_cards(225, 20260501)
+	var c_cap := miles.active_plus_cards[0] as Dictionary
+	miles.record_stat(String(c_cap["stat"]), int(c_cap["target"]))
+	var cap_chk := miles.claim_plus_card(0, wl_cap, 20260501)
 	var dep_a := ns_rb.abd_deposit(10000, wl_cap)
 	var wdr_a := ns_rb.abd_withdraw(4000, wl_cap)
 	var diy_full := IsleDiyScript.new(); diy_full.setup(db)
-	for rid_a in ["diy_rod", "diy_net", "diy_shovel", "diy_watering_can", "diy_stone_axe", "diy_iron_axe"]:
-		diy_full.learn_recipe(rid_a)
+	diy_full.learn_recipe("diy_iron_axe")
 	wl_cap.miles = 10000
-	var dup_pack := ns_rb.redeem_miles_offer("pretty_good_tools", wl_cap, pk_lnd, diy_full, miles)
-	_check(not bool(cap_chk.get("ok", true)) and bool(dep_a.get("ok", false)) and bool(wdr_a.get("ok", false)) and wl_cap.abd_bells == 6000 and not bool(dup_pack.get("ok", true)) and String(dup_pack.get("reason", "")) == "all_recipes_already_learned", "m3_nook_stop_miles_cap_abd_and_recipe_pack_guards")
+	var dup_rec := ns_rb.redeem_miles_offer("diy_iron_axe", wl_cap, pk_lnd, diy_full, miles)
+	_check(not bool(cap_chk.get("ok", true)) and String(cap_chk.get("reason", "")) == "miles_cap" and bool(dep_a.get("ok", false)) and bool(wdr_a.get("ok", false)) and wl_cap.abd_bells == 6000 and not bool(dup_rec.get("ok", true)) and String(dup_rec.get("reason", "")) == "already_redeemed", "m3_nook_stop_miles_cap_abd_and_recipe_guards")
 
 	# 8.7 Mailbox unread vs unclaimed, full-pocket/full-wallet pre-check, >80 trim preserving unclaimed!
 	var mb_t := IsleMailboxScript.new()
@@ -533,15 +535,40 @@ func _run_all() -> void:
 	_check(k.tile_map.placements.size() == out_pl_before and k.pockets.count_item("wood_normal") == w_cnt_before, "m3_indoor_pocket_actions_never_mutate_outdoor_map")
 	k.exit_interior()
 
-	# P1-D: NookStop page flip syncs active selection to visible page so hidden-page items CANNOT be bought!
-	k.ui_root.nook_stop_modal.size = Vector2(540.0, 360.0)
-	k.ui_root.open_nook_stop("miles")
-	var first_sel: String = String(k.ui_root.nook_stop_modal._selected_offer_id)
-	k.ui_root.nook_stop_modal._miles_page = 1
-	k.ui_root.nook_stop_modal._compute_layout()
-	var second_sel: String = String(k.ui_root.nook_stop_modal._selected_offer_id)
-	k.ui_root.nook_stop_modal.close_modal()
-	_check(not first_sel.is_empty() and not second_sel.is_empty() and second_sel != first_sel, "m3_nook_stop_page_flip_syncs_visible_selection", "p0=%s p1=%s" % [first_sel, second_sel])
+	# P1-D: Pure single-page ABD NookStopModal zero overlap across 1320x828 / 800x500 / 540x360 + Passbook redeem & anti-farm decor_placed_peak!
+	var abd_layout_ok := true
+	for sz_abd in [Vector2(1320.0, 828.0), Vector2(800.0, 500.0), Vector2(540.0, 360.0)]:
+		k.ui_root.nook_stop_modal.size = sz_abd
+		k.ui_root.open_nook_stop("abd")
+		var aud_abd: Dictionary = k.ui_root.nook_stop_modal.get_layout_audit()
+		if int(aud_abd.get("overlaps", 1)) != 0 or int(aud_abd.get("overflows", 1)) != 0:
+			abd_layout_ok = false
+		k.ui_root.nook_stop_modal.close_modal()
+	k.ui_root.miles_modal.size = Vector2(540.0, 360.0)
+	k.ui_root.miles_modal.open_modal("redeem")
+	var redeem_open_ok: bool = k.ui_root.miles_modal.is_open and k.ui_root.miles_modal.active_tab == "redeem" and not k.ui_root.miles_modal.selected_offer_id.is_empty()
+	k.ui_root.miles_modal.close_modal()
+	# Anti-farm decor_placed_peak: placing -> stowing -> re-placing the same item must NOT increase peak count!
+	k.sync_decor_placed_peak()
+	var peak_base := k.nook_miles.get_stat("decor_placed_peak")
+	k.enter_player_home("main")
+	k.pockets.add_item("furn_desk_lamp", 1)
+	var pk_lamp := -1
+	for si_pk in range(k.pockets.slots.size()):
+		if String(k.pockets.get_slot(si_pk).get("id", "")) == "furn_desk_lamp": pk_lamp = si_pk; break
+	var pl1 := k.home.apply_interior_op({"kind": "place", "room_id": "main", "source": "pocket", "source_idx": pk_lamp, "x2": 2, "z2": 2, "rot": 0}, k.pockets, k.db)
+	k.sync_decor_placed_peak()
+	var peak_after_1 := k.nook_miles.get_stat("decor_placed_peak")
+	var uid1 := String((pl1.get("placed", {}) as Dictionary).get("uid", ""))
+	k.home.apply_interior_op({"kind": "stow", "room_id": "main", "uid": uid1}, k.pockets, k.db)
+	k.sync_decor_placed_peak()
+	for si_pk2 in range(k.pockets.slots.size()):
+		if String(k.pockets.get_slot(si_pk2).get("id", "")) == "furn_desk_lamp": pk_lamp = si_pk2; break
+	k.home.apply_interior_op({"kind": "place", "room_id": "main", "source": "pocket", "source_idx": pk_lamp, "x2": 2, "z2": 2, "rot": 0}, k.pockets, k.db)
+	k.sync_decor_placed_peak()
+	var peak_after_replace := k.nook_miles.get_stat("decor_placed_peak")
+	k.exit_interior()
+	_check(abd_layout_ok and redeem_open_ok and peak_after_1 == peak_base + 1 and peak_after_replace == peak_after_1, "m3_pure_abd_triple_res_passbook_redeem_and_antifarm_decor_peak")
 
 	# P1-E: Legacy M2->M3 bootstrap on rolled-back day syncs orders_high_water_day_key to clock.high_water_day_key!
 	var clk_mig := IsleClockScript.new(); clk_mig.initialize_fresh("north")

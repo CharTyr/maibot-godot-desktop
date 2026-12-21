@@ -331,7 +331,7 @@ func pay_relocation_fee(onboarding: IsleOnboardingScript, wallet: IsleWalletScri
 	return {"ok": true, "relocation_paid": true}
 
 
-func request_house_upgrade(onboarding: IsleOnboardingScript, immediate: bool = false, tile_map: IsleTileMapScript = null) -> Dictionary:
+func request_house_upgrade(onboarding: IsleOnboardingScript, immediate: bool = false, tile_map: IsleTileMapScript = null, nook_miles: IsleNookMilesScript = null) -> Dictionary:
 	if onboarding != null and onboarding.tent_pending:
 		return {"ok": false, "reason": "home_site_missing"}
 	if onboarding == null or not onboarding.relocation_paid:
@@ -345,7 +345,7 @@ func request_house_upgrade(onboarding: IsleOnboardingScript, immediate: bool = f
 	var next_st := stage + 1
 	pending_upgrade_stage = next_st
 	if immediate:
-		return complete_pending_upgrade(tile_map)
+		return complete_pending_upgrade(tile_map, nook_miles)
 	return {"ok": true, "scheduled_stage": next_st, "next_loan": int(HOUSE_STAGES[next_st]["loan"])}
 
 
@@ -385,7 +385,7 @@ func _reanchor_room_wall_items(rid: String, out_items: Array, db_ref: IsleConten
 	return fixed
 
 
-func complete_pending_upgrade(tile_map: IsleTileMapScript = null) -> Dictionary:
+func complete_pending_upgrade(tile_map: IsleTileMapScript = null, nook_miles: IsleNookMilesScript = null) -> Dictionary:
 	if pending_upgrade_stage <= stage or pending_upgrade_stage > 7:
 		return {"ok": false, "reason": "no_pending_upgrade"}
 	stage = pending_upgrade_stage
@@ -416,6 +416,8 @@ func complete_pending_upgrade(tile_map: IsleTileMapScript = null) -> Dictionary:
 					p["blueprint"] = get_effective_blueprint()
 				tile_map.placements[pk] = p
 				break
+	if nook_miles != null:
+		nook_miles.record_stat("homestead_projects_built", 1)
 	return {"ok": true, "stage": stage, "loan_balance": loan_balance, "storage_capacity": get_storage_capacity()}
 
 
@@ -708,6 +710,14 @@ static func surface_indices(items: Array, index: int, db: IsleContentDBScript) -
 	return indices
 
 
+func count_total_placed_furniture() -> int:
+	var n := 0
+	for rv in rooms.values():
+		if rv is Dictionary:
+			n += ((rv as Dictionary).get("items", []) as Array).size()
+	return n
+
+
 func apply_interior_op(
 	op: Dictionary,
 	pockets: IslePocketsScript,
@@ -837,7 +847,12 @@ func apply_interior_op(
 		room_d["items"] = r_items
 		rooms[room_id] = room_d
 		if nook_miles != null:
-			nook_miles.record_stat("items_placed", 1)
+			var total_decor := count_total_placed_furniture()
+			if tile_map != null:
+				for pv_o in tile_map.placements.values():
+					if pv_o is Dictionary and String((pv_o as Dictionary).get("kind", "")) in ["furniture", "fence"]:
+						total_decor += 1
+			nook_miles.set_stat_max("decor_placed_peak", total_decor)
 		return {"ok": true, "placed": rec, "layer": check.get("layer", "floor"), "host_uid": check.get("host_uid", "")}
 
 	if kind == "move":

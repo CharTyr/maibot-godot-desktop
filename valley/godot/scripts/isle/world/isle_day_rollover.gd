@@ -244,6 +244,15 @@ static func apply_rollover_days(
 	var m8_seasonal: Variant = m3.get("seasonal_events", null)
 	var touched_acres: Array[Vector2i] = []
 
+	# Quietly auto-archive yesterday's completed-but-unclaimed notes & stamps before advancing days!
+	if nook_miles != null and m3_wallet != null and not rolled_back and (delta_days > 0 or not sim_days.is_empty()):
+		var dt_ar := clock.get_datetime()
+		var dshort_ar := "%d/%d" % [int(dt_ar.get("month", 1)), int(dt_ar.get("day", 1))]
+		var arch_ro := nook_miles.auto_archive_unclaimed(m3_wallet, dshort_ar, {"is_lake": tile_map != null and tile_map.is_lake(), "manager_only": is_mgr_only_loop})
+		if int(arch_ro.get("archived_count", 0)) > 0:
+			summary["life_marks_archived_count"] = int(arch_ro.get("archived_count", 0))
+			summary["life_marks_archived_reward"] = int(arch_ro.get("total_reward", 0))
+
 	for dk_v in sim_days:
 		var dk := int(dk_v)
 		if nook_miles != null:
@@ -269,7 +278,10 @@ static func apply_rollover_days(
 			var day_season := clock.get_season_id()
 			if m7_flora != null and m7_flora.has_method("on_day_rollover"):
 				var fg_sum: Dictionary = m7_flora.call("on_day_rollover", tile_map, db, world_seed, dk, is_fwd_hw, rained_yesterday, raining_today, is_beautiful, day_season) as Dictionary
-				summary["flowers_bred"] = int(summary.get("flowers_bred", 0)) + int(fg_sum.get("bred", 0))
+				var bred_now := int(fg_sum.get("bred", 0))
+				summary["flowers_bred"] = int(summary.get("flowers_bred", 0)) + bred_now
+				if bred_now > 0 and nook_miles != null:
+					nook_miles.record_stat("hybrid_flowers_grown", bred_now)
 				summary["flowers_grown"] = int(summary.get("flowers_grown", 0)) + int(fg_sum.get("grown", 0))
 				summary["wildflowers_clumped"] = int(summary.get("wildflowers_clumped", 0)) + int(fg_sum.get("wild_clumped", 0))
 				for ac_f in (fg_sum.get("touched_acres", []) as Array):
@@ -320,11 +332,13 @@ static func apply_rollover_days(
 			if sky_gifts != null and sky_gifts.has_method("spawn_daily_bottle"):
 				sky_gifts.call("spawn_daily_bottle", tile_map, diy, db, world_seed, dk, m8_seasonal, clock)
 		if m3_home != null and m3_home.has_method("complete_pending_upgrade"):
-			m3_home.call("complete_pending_upgrade", tile_map)
+			m3_home.call("complete_pending_upgrade", tile_map, nook_miles)
 		if m4_construction != null and m4_construction.has_method("complete_funded_project"):
 			var cr_c: Dictionary = m4_construction.call("complete_funded_project", tile_map)
 			if bool(cr_c.get("ok", false)):
 				summary["construction_completed"] = String(cr_c.get("completed_id", ""))
+				if nook_miles != null:
+					nook_miles.record_stat("homestead_projects_built", 1)
 				for ac_v in (cr_c.get("touched_acres", []) as Array):
 					var ac := ac_v as Vector2i
 					if not touched_acres.has(ac):
@@ -453,9 +467,14 @@ static func apply_rollover_days(
 		if bool(s8_res.get("sakura_picnic_granted", false)):
 			summary["sakura_picnic_granted"] = true
 
-	# Only refresh daily Miles+ cards on forward rollover or initial Day-1 bootstrap (NEVER on rollback!)
+	# Only refresh daily excursion notes on forward rollover or initial Day-1 bootstrap (NEVER on rollback!)
 	if nook_miles != null and not rolled_back and (delta_days > 0 or not sim_days.is_empty() or nook_miles.plus_day_key < 0):
-		nook_miles.refresh_daily_plus_cards(maxi(cur_dk, clock.high_water_day_key), world_seed, {"is_lake": tile_map != null and tile_map.is_lake()})
+		var deal_dk := maxi(cur_dk, clock.high_water_day_key)
+		nook_miles.refresh_daily_plus_cards(deal_dk, world_seed, {
+			"is_lake": tile_map != null and tile_map.is_lake(),
+			"is_raining": IsleWeatherScript.is_precipitating(world_seed, deal_dk, clock.hemisphere),
+			"manager_only": is_mgr_only_ro,
+		})
 	if trees != null and trees.daily_secret_day < 0:
 		trees.roll_daily_tree_secrets(cur_dk, world_seed)
 	return summary

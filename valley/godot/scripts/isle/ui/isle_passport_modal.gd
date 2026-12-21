@@ -1321,7 +1321,7 @@ func _draw_right_title_and_visas(f: Font, is_large: bool, ct: Dictionary) -> voi
 	var top_y := _hero_card_rect.position.y + (4.0 if not is_large else 6.0)
 	var top_h := maxf(16.0, _title_plaque_rect.position.y - top_y - 3.0)
 
-	var allow_s := "%s G·%s 里" % [bells_s, miles_s]
+	var allow_s := "%s G·%s 印记" % [bells_s, miles_s]
 	var allow_max_w := _hero_card_rect.size.x * 0.58
 	var clean_allow := M.fit_text_px(allow_s, allow_max_w, 12)
 	var allow_w := M.measure_text_px(clean_allow, 12) + 16.0

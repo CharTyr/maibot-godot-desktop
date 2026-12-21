@@ -598,7 +598,7 @@ func _draw() -> void:
 		var ic := M.get_duotone_icon(String(ad["icon"]), ic_px, not unlocked)
 		if ic != null:
 			draw_texture(ic, Vector2(floorf(face.position.x + (face.size.x - float(ic_px)) * 0.5), floorf(face.position.y + (face.size.y - float(ic_px)) * 0.5)))
-		if aid == "nook_miles" and unlocked and nook_miles != null and nook_miles.count_claimable_total() > 0:
+		if aid == "nook_miles" and unlocked and nook_miles != null and nook_miles.focus_active:
 			M.draw_led(self, Vector2(cr.end.x - 7.0, cr.position.y - 2.0), true)
 		var lbl := String(ad["short"])
 		var lw := M.measure_text_px(lbl, 12)
@@ -789,5 +789,5 @@ func _draw_top_screen_content(f: Font) -> void:
 		if mile_ic != null:
 			draw_texture(mile_ic, Vector2(mx_c, roundf(wal_y + (wal_h - 12.0) * 0.5)))
 			mx_c += 15.0
-		var m_s := "%s 里" % IsleWalletScript.format_number(miles_n)
+		var m_s := "%s 印记" % IsleWalletScript.format_number(miles_n)
 		M.draw_text(self, f, Vector2(mx_c, M.text_baseline_y(wal_y, wal_h, 12)), M.fit_text_px(m_s, wal_r.end.x - mx_c - 4.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)

@@ -379,6 +379,8 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			isle_obs["fishing_state"] = isle_kernel.fishing.cast_state
 			isle_obs["name"] = isle_kernel.onboarding.player_name
 			isle_obs["wallet"] = isle_kernel.wallet.to_dict()
+			if isle_kernel.get("nook_miles") != null:
+				isle_obs["life_marks"] = isle_kernel.nook_miles.build_public_observation(isle_kernel.wallet, dk)
 			isle_obs["inventory"] = isle_kernel.pockets.slots.duplicate(true)
 			isle_obs["ugc_crafted"] = (ugc.call("get_creator_items", cid) as Array) if (ugc != null and ugc.has_method("get_creator_items")) else []
 			isle_obs["targets"] = [] if isle_kernel.hero_life.busy(isle_kernel) else isle_kernel.hero_life.targets(isle_kernel)
@@ -1192,6 +1194,10 @@ func _exec_create_ugc_item(cid: String, args: Dictionary) -> Dictionary:
 			var inv_r: Dictionary = vil.call("add_item_to_villager_inventory", cid, iid, true) as Dictionary
 			if not bool(inv_r.get("ok", false)):
 				return inv_r
+		if not bool(reg_r.get("deduped", false)) and isle_kernel.get("nook_miles") != null:
+			isle_kernel.nook_miles.record_stat("ugc_crafted", 1)
+			if is_hero_creator:
+				isle_kernel.nook_miles.record_stat("diy_crafted", 1)
 		if vil != null and bool(vil.get("manager_only")):
 			vil.life.record(isle_kernel, "ugc_create", "亲手打造了「%s」" % String(val["name"]), {"item_id": iid, "delivered_to": delivered_to}, [cid])
 		return {"ok": true, "item_id": iid, "delivered_to": delivered_to, "deduped": bool(reg_r.get("deduped", false))}

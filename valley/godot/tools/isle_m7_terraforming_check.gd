@@ -84,15 +84,18 @@ func _run() -> void:
 	)
 	_assert(bool(unlock_r.get("ok", false)), "Commit 3★ designer unlock succeeds")
 
-	for pid in IsleTerraformingScript.VALID_PERMIT_IDS:
-		var r_p := kernel.session.commit_op("player", "redeem_" + pid, func() -> Dictionary:
-			return kernel.nook_stop.redeem_miles_offer(pid, kernel.wallet, kernel.pockets, kernel.diy, kernel.nook_miles, kernel.terraforming, kernel.island_eval, kernel.db)
+	for oid in ["permit_pack_natural_paths", "permit_pack_paved_paths", "permit_waterscaping", "permit_cliff"]:
+		var r_p := kernel.session.commit_op("player", "redeem_" + oid, func() -> Dictionary:
+			return kernel.nook_stop.redeem_miles_offer(oid, kernel.wallet, kernel.pockets, kernel.diy, kernel.nook_miles, kernel.terraforming, kernel.island_eval, kernel.db)
 		)
-		_assert(bool(r_p.get("ok", false)) and kernel.terraforming.has_permit(pid), "Nook Stop redeems permit '%s'" % pid)
+		_assert(bool(r_p.get("ok", false)), "Passbook redeems bundled terraforming offer '%s'" % oid)
+	for pid in IsleTerraformingScript.VALID_PERMIT_IDS:
+		_assert(kernel.terraforming.has_permit(pid), "All 10 atomic terraforming permits unlocked ('%s')" % pid)
 
-	# Duplicate permit redemption rejected!
+	# Duplicate permit & pack redemption rejected!
+	var dup_pack := kernel.nook_stop.redeem_miles_offer("permit_pack_natural_paths", kernel.wallet, kernel.pockets, kernel.diy, kernel.nook_miles, kernel.terraforming, kernel.island_eval, kernel.db)
 	var dup_p := kernel.nook_stop.redeem_miles_offer("permit_cliff", kernel.wallet, kernel.pockets, kernel.diy, kernel.nook_miles, kernel.terraforming, kernel.island_eval, kernel.db)
-	_assert(not bool(dup_p.get("ok", false)) and String(dup_p.get("reason", "")) == "already_redeemed", "Duplicate permit redemption rejected")
+	_assert((not bool(dup_pack.get("ok", false))) and (not bool(dup_p.get("ok", false))) and String(dup_p.get("reason", "")) == "already_redeemed", "Duplicate permit & pack redemption rejected")
 
 	# 3. Toggle helmet ON cleanly
 	var h_on := kernel.toggle_terraforming_helmet_op(1)

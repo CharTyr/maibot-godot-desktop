@@ -339,11 +339,18 @@ func talk_to_villager(vid: String, day_key: int, db: IsleContentDBScript, world_
 		return {"ok": false, "reason": "not_resident"}
 	var v := roster[vid] as Dictionary
 	var first_today := int(v.get("last_talk_day", -1)) != day_key
+	var t_cnt_today := int(v.get("talk_count_today", 0)) if int(v.get("talk_count_day", -1)) == day_key else 0
+	if t_cnt_today < 3:
+		v["talk_count_day"] = day_key
+		v["talk_count_today"] = t_cnt_today + 1
+		if nook_miles != null:
+			nook_miles.record_stat("partner_chats", 1)
 	if manager_only:
 		if first_today:
 			v["last_talk_day"] = day_key
 			if nook_miles != null:
 				nook_miles.record_stat("villagers_talked", 1)
+		roster[vid] = v
 		return {"ok": true, "vid": vid, "first_today": first_today, "can_gift": true}
 	var pts_added := 0
 	if first_today:
@@ -491,10 +498,14 @@ func give_gift(
 			return removed
 		if consume_paper:
 			pockets.consume_items({"wrapping_paper": 1})
+		var first_gift_today := int(v.get("last_gift_day", -1)) != day_key
 		for i in range(give_qty):
 			inv.append(gift.duplicate(true))
 		v["inventory"] = inv
 		v["last_gift_day"] = day_key
+		roster[vid] = v
+		if first_gift_today and nook_miles != null:
+			nook_miles.record_stat("gifts_given", 1)
 		return {"ok": true, "vid": vid, "item_id": iid, "qty": give_qty}
 	var unit_sell := IsleShopScript.quote_single_unit_sell(sd, db, native_fruit)
 	var total_sell_val := unit_sell * give_qty

@@ -1507,6 +1507,7 @@ FORBIDDEN_UI_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("explicit bracketed keycap", re.compile(r"\[(?:Space|Y|\\|~|M|U)\]", re.I)),
     ("numeric camera zoom multiplier", re.compile(r"\b(?:1\.0x|1\.4x|1\.9x)\b")),
     ("ACNH-exclusive currency term (use G)", re.compile("\\u94c3\\u94b1")),
+    ("legacy ACNH mileage currency term (use 印记)", re.compile(r"(?:里数|里程\+|里程兑换)")),
 )
 FORBIDDEN_CONSUMER_ONLY_UI_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("keycap hint suffix (· Esc/Tab/空格/滚轮)", re.compile(r"·\s*(?:Esc|Tab|空格|滚轮)")),

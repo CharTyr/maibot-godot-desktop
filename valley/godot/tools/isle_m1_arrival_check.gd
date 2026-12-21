@@ -200,19 +200,40 @@ func _test_nook_miles_and_plus() -> void:
 	var m := IsleNookMilesScript.new()
 	m.setup(db)
 	m.refresh_daily_plus_cards(200, 9999)
-	_check(m.active_plus_cards.size() == 5 and int((m.active_plus_cards[0] as Dictionary)["mult"]) == 5, "miles_plus_5_cards_with_x5_slot0")
-	# Complete slot 0 task and claim
+	_check(m.active_plus_cards.size() == 3 and int((m.active_plus_cards[0] as Dictionary)["mult"]) == 1, "miles_plus_3_cards_no_multiplier")
+	# Complete slot 0 task and claim in-place (no card refill!)
 	var c0 := m.active_plus_cards[0] as Dictionary
+	var c0_id := String(c0["id"])
 	m.record_stat(String(c0["stat"]), int(c0["target"]))
 	_check(m.can_claim_plus_card(0), "miles_plus_slot0_claimable")
 	var cl0 := m.claim_plus_card(0, w, 9999)
-	_check(bool(cl0["ok"]) and w.miles == int(c0["reward"]) * 5, "miles_plus_x5_reward_exact")
-	_check(int((m.active_plus_cards[0] as Dictionary)["mult"]) == 1, "miles_plus_deals_fresh_replacement")
+	_check(bool(cl0["ok"]) and w.miles == int(c0["reward"]) and int(cl0["bonus_reward"]) == 0, "miles_plus_flat_200_reward_exact")
+	_check(m.is_plus_card_claimed(0) and String((m.active_plus_cards[0] as Dictionary)["id"]) == c0_id and not m.can_claim_plus_card(0), "miles_plus_claims_in_place_without_refill")
+	# Complete remaining 2 cards -> triggers +100 full-clear tail bonus (3 * 200 + 100 = 700 印记)
+	for si in [1, 2]:
+		var ci := m.active_plus_cards[si] as Dictionary
+		m.record_stat(String(ci["stat"]), int(ci["target"]))
+		var cli := m.claim_plus_card(si, w, 9999)
+		if si == 2:
+			_check(bool(cli["ok"]) and int(cli["bonus_reward"]) == 100 and m.plus_bonus_claimed and w.miles == 700, "miles_plus_3_clear_grants_100_tail_bonus")
 	# Claim milestone tier & unlock passport title
 	m.record_stat("weeds_picked", 5)
 	_check(m.can_claim_tier("ms_weeds", 0), "milestone_tier0_claimable")
 	var cm := m.claim_milestone_tier("ms_weeds", 0, w, "6/10")
 	_check(bool(cm["ok"]) and m.unlocked_prefixes.has("爱整洁的"), "milestone_claim_unlocks_title_word")
+	# Auto-archive unclaimed notes + stamps on next day + Pomodoro 25m focus session (+300 印记 & ms_focus_companion)
+	m.refresh_daily_plus_cards(201, 9999)
+	for si2 in range(m.active_plus_cards.size()):
+		var ci2 := m.active_plus_cards[si2] as Dictionary
+		m.record_stat(String(ci2["stat"]), int(ci2["target"]))
+	var pre_arch := w.miles
+	var arch := m.auto_archive_unclaimed(w, "6/11")
+	_check(bool(arch.get("ok", false)) and int(arch.get("plus_claimed", 0)) == 3 and int(arch.get("bonus_reward", 0)) == 100 and w.miles >= pre_arch + 700, "miles_auto_archive_settles_daily_notes_and_bonus")
+	var st_f := m.start_focus(25)
+	_check(bool(st_f.get("ok", false)) and m.focus_active and m.focus_target_sec == 1500, "pomodoro_focus_25m_starts")
+	var rdy_f := m.tick_focus(1500.0, false)
+	var cmp_f := m.complete_focus(w, 201)
+	_check(rdy_f and bool(cmp_f.get("ok", false)) and not m.focus_active and int(cmp_f.get("reward", 0)) == 300 and m.get_stat("focus_sessions_completed") == 1 and m.get_stat("focus_minutes_total") == 25 and m.can_claim_tier("ms_focus_companion", 0), "pomodoro_focus_25m_completes_and_unlocks_stamp")
 
 
 func _test_onboarding_day1_to_day2() -> void:
@@ -544,13 +565,13 @@ func _test_astra_security_and_forge_regressions() -> void:
 	nm.record_stat(String(c1["stat"]), int(c1["target"]))
 	nm.claim_plus_card(0, w, 777)
 	nm.claim_plus_card(1, w, 777)
-	_check(int((nm.active_plus_cards[0] as Dictionary)["mult"]) == 1 and int((nm.active_plus_cards[1] as Dictionary)["mult"]) == 1, "astra_p1_plus_slot0_and_slot1_claimed_to_x1")
+	_check(nm.is_plus_card_claimed(0) and nm.is_plus_card_claimed(1), "astra_p1_plus_slot0_and_slot1_claimed_in_place")
 	clk.sim_now_utc_override = base_utc - 86400 * 2
 	IsleDayRolloverScript.apply_rollover_days(clk, tm, tr, nm, db, 777, clk.evaluate_rollover())
-	_check(int((nm.active_plus_cards[0] as Dictionary)["mult"]) == 1 and int((nm.active_plus_cards[1] as Dictionary)["mult"]) == 1, "astra_p1_rollback_does_not_reset_x5_or_x2")
+	_check(nm.is_plus_card_claimed(0) and nm.is_plus_card_claimed(1), "astra_p1_rollback_does_not_redeal_claimed_notes")
 	clk.sim_now_utc_override = base_utc # Restore back to original high-water day
 	IsleDayRolloverScript.apply_rollover_days(clk, tm, tr, nm, db, 777, clk.evaluate_rollover())
-	_check(int((nm.active_plus_cards[0] as Dictionary)["mult"]) == 1 and int((nm.active_plus_cards[1] as Dictionary)["mult"]) == 1, "astra_p1_restore_to_highwater_does_not_reset_multipliers")
+	_check(nm.is_plus_card_claimed(0) and nm.is_plus_card_claimed(1), "astra_p1_restore_to_highwater_preserves_claimed_notes")
 
 	# 5. P1-03: Dropping and re-picking weeds does NOT farm weeds_picked
 	p.add_item("weed_clump", 5)
@@ -673,7 +694,7 @@ func _test_astra_security_and_forge_regressions() -> void:
 		"equipped_prefix": "伪造称号",
 		"equipped_suffix": "作弊王",
 	})
-	_check(nm_t.active_plus_cards.size() == 5 and int((nm_t.active_plus_cards[0] as Dictionary)["mult"]) == 1 and int((nm_t.active_plus_cards[0] as Dictionary)["reward"]) < 1000 and nm_t.validate_state().is_empty(), "astra_p1_nook_miles_from_dict_authoritative_rebind")
+	_check(nm_t.active_plus_cards.size() == 3 and int((nm_t.active_plus_cards[0] as Dictionary)["mult"]) == 1 and int((nm_t.active_plus_cards[0] as Dictionary)["reward"]) == 200 and nm_t.validate_state().is_empty(), "astra_p1_nook_miles_from_dict_authoritative_rebind")
 
 	# 9. IsleItemModelForge builds valid 3D mesh for EVERY catalog item + DS handheld D-pad cursor works!
 	var built_ok := 0
@@ -811,7 +832,32 @@ func _test_manager_arrival() -> void:
 	if bool(boot.get("ok", false)):
 		var restored: Dictionary = k.villagers.roster["starter_uchi"]
 		_check(not restored.has("friendship") and restored.inventory.size() == 1 and restored.inventory[0].meta.get("protected", false), "manager_gift_persists_without_score")
-		var expanded := k.home.request_house_upgrade(k.onboarding, true, k.tile_map)
+		var expanded := k.home.request_house_upgrade(k.onboarding, true, k.tile_map, k.nook_miles)
 		_check(expanded.get("ok", false) and k.home.stage == 1, "manager_first_home_no_relocation_payment", str(expanded))
+		_check(k.nook_miles.get_stat("gifts_given") == 1 and k.nook_miles.get_stat("partner_chats") >= 1 and k.nook_miles.get_stat("homestead_projects_built") >= 1, "manager_life_marks_stats_recorded")
+		# Quiet HUD phone LED + top-left layout audit across 1320x828 & 540x360 + 1-click HUD Pomodoro Focus + Sleep auto-archive!
+		k.nook_miles.record_stat("weeds_picked", 5)
+		k.ui_root.hud.size = Vector2(1320.0, 828.0)
+		k.ui_root.hud._process(0.016)
+		var hud_aud_1320 := k.ui_root.hud.get_top_left_layout_audit()
+		k.ui_root.hud.size = Vector2(540.0, 360.0)
+		var hud_aud_540 := k.ui_root.hud.get_top_left_layout_audit()
+		_check((not k.ui_root.hud._phone_btn.show_led) and (not k.ui_root.hud._phone_btn.led_active) and int(hud_aud_1320.get("overlaps", 1)) == 0 and int(hud_aud_1320.get("overflows", 1)) == 0 and int(hud_aud_540.get("overlaps", 1)) == 0 and int(hud_aud_540.get("overflows", 1)) == 0, "quiet_hud_no_red_dot_and_focus_keycap_zero_overlap")
+		var miles_pre_focus := k.wallet.miles
+		k._on_hud_focus_pressed()
+		_check(k.nook_miles.focus_active and k.nook_miles.focus_minutes == 25 and not k.ui_root.miles_modal.is_open, "hud_one_click_starts_pomodoro_without_modal")
+		k._on_hud_focus_pressed()
+		_check(k.ui_root.miles_modal.is_open and k.ui_root.miles_modal.active_tab == "today", "hud_click_while_focusing_opens_passbook_today")
+		k.ui_root.miles_modal.close_modal()
+		k.nook_miles.tick_focus(1500.0, false)
+		k._tick_pomodoro_focus(0.1)
+		_check((not k.nook_miles.focus_active) and k.wallet.miles == miles_pre_focus + 300 and k.nook_miles.get_stat("focus_sessions_completed") == 1, "hud_pomodoro_focus_settles_300_marks")
+		# Protagonist entering sleep quietly auto-archives pending stamps (ms_weeds & ms_focus_companion)!
+		var miles_pre_sleep := k.wallet.miles
+		var slp_r := k.session.commit_op("player", "test_sleep_auto_archive", func() -> Dictionary:
+			return k.villagers.life.change_rest(k, "sleep", false)
+		)
+		var pub_obs := k.nook_miles.build_public_observation(k.wallet)
+		_check(bool(slp_r.get("ok", false)) and k.nook_miles.is_tier_claimed("ms_weeds", 0) and k.nook_miles.is_tier_claimed("ms_focus_companion", 0) and k.wallet.miles > miles_pre_sleep and int(pub_obs.get("claimable_today", 99)) == 0 and int(pub_obs.get("claimable_stamps", 99)) == 0 and int(pub_obs.get("balance", -1)) == k.wallet.miles, "sleep_auto_archives_unclaimed_marks_and_exposes_readonly_obs")
 	k.queue_free()
 	await process_frame

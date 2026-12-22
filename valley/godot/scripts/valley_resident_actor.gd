@@ -9,6 +9,7 @@ const VoxelBridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.g
 const VoxelPaintBook = preload("res://scripts/voxel_character/voxel_paint_book.gd")
 const IsleVoxelToolForgeScript = preload("res://scripts/isle/world/isle_voxel_tool_forge.gd")
 const IsleVoxelToolMotionScript = preload("res://scripts/isle/world/isle_voxel_tool_motion.gd")
+const PetStateScript = preload("res://scripts/valley_pet_state.gd")
 
 ## Mai Valley v3 (r32 Phase 1) · 二头身角色 1:1 像素微生命状态机、多航点 3D 寻路避让、单轨 UGC 角色规范驱动与手持挂点原语
 ## 核心能力:
@@ -180,6 +181,12 @@ var _forced_blink_timer: float = 0.0
 var _force_blink_override: bool = false
 var _greet_hop_timer: float = 0.0
 var _greet_hop_dur: float = 0.24
+
+# Desktop-companion presentation is an additive pose layer, independent of locomotion/activity state.
+var pet_presentation_state: int = PetStateScript.State.IDLE
+var pet_presentation_weight: float = 0.0
+var _pet_presentation_target: int = PetStateScript.State.IDLE
+var _pet_presentation_clock: float = 0.0
 
 var _hop_timer: float = 0.0
 var _hop_duration: float = 0.26
@@ -2792,8 +2799,41 @@ func _advance_fishing_timers(delta: float, is_driven: bool) -> void:
 		_fishing_phase_t = 0.0
 
 
+func set_pet_presentation(value: int) -> void:
+	var next := clampi(value, PetStateScript.State.IDLE, PetStateScript.State.CRYING)
+	if _pet_presentation_target == next:
+		return
+	_pet_presentation_target = next
+	if pet_presentation_state == PetStateScript.State.IDLE and next != PetStateScript.State.IDLE:
+		pet_presentation_state = next
+		pet_presentation_weight = 0.0
+		_pet_presentation_clock = 0.0
+
+
+func clear_pet_presentation() -> void:
+	pet_presentation_state = PetStateScript.State.IDLE
+	pet_presentation_weight = 0.0
+	_pet_presentation_target = PetStateScript.State.IDLE
+	_pet_presentation_clock = 0.0
+
+
+func _tick_pet_presentation(delta: float) -> void:
+	var step := maxf(delta, 0.0) / PetStateScript.STATE_TRANSITION_SEC
+	if pet_presentation_state != _pet_presentation_target:
+		pet_presentation_weight = move_toward(pet_presentation_weight, 0.0, step)
+		if pet_presentation_weight <= 0.0:
+			pet_presentation_state = _pet_presentation_target
+			_pet_presentation_clock = 0.0
+	else:
+		var target_weight := 0.0 if pet_presentation_state == PetStateScript.State.IDLE else 1.0
+		pet_presentation_weight = move_toward(pet_presentation_weight, target_weight, step)
+	if pet_presentation_state != PetStateScript.State.IDLE:
+		_pet_presentation_clock += maxf(delta, 0.0)
+
+
 func _process(delta: float) -> void:
 	_anim_time += delta
+	_tick_pet_presentation(delta)
 	if _forced_blink_timer > 0.0:
 		_forced_blink_timer = maxf(0.0, _forced_blink_timer - delta)
 	if state == State.STANDING and _standing_facing_ttl > 0.0:
@@ -3112,6 +3152,8 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 			blink_now = true
 		elif active_activity_posture == "sitting" and fposmod(_anim_time + blink_offset, 38.0) < 2.4:
 			blink_now = true
+	if pet_presentation_state == PetStateScript.State.CRYING and pet_presentation_weight > 0.35:
+		blink_now = true
 
 	var greet_w := 0.0
 	if _greet_hop_timer > 0.0 and _greet_hop_dur > 0.001:
@@ -3167,6 +3209,11 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 		"gaze_pitch_deg": gaze_pitch_d,
 		"instant": instant,
 	})
+	voxel_rig.apply_pet_presentation(
+		PetStateScript.state_name(pet_presentation_state),
+		pet_presentation_weight,
+		_pet_presentation_clock
+	)
 	if shadow_mi != null and voxel_rig.root_pelvis != null:
 		var pel_off: Vector3 = voxel_rig.transform.basis * Vector3(voxel_rig.root_pelvis.position.x, 0.0, 0.0)
 		shadow_mi.position.x = pel_off.x

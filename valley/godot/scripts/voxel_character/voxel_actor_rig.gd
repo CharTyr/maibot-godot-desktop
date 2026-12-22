@@ -74,6 +74,7 @@ var _active_solid_parent: Node3D = null
 var _react_kind: String = ""
 var _react_t: float = 0.0
 var _react_dur: float = 0.0
+var _pet_tears: Array[MeshInstance3D] = []
 
 
 func _make_bone(parent: Node3D, title: String, pos: Vector3) -> Node3D:
@@ -1396,6 +1397,86 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	if rest_w < 0.4:
 		_apply_fitting_reaction_overlay(dt, true)
 	_apply_hair_avoidance(lift_vals[0], lift_vals[1])
+	_sync_pixel_snap_origin()
+	if _occlusion_enabled:
+		_sync_occlusion_xform()
+
+
+func _ensure_pet_tears() -> void:
+	if not _pet_tears.is_empty() or head_pivot == null:
+		return
+	for side in [-1.0, 1.0]:
+		var tear := _add_solid_cuboid(
+			head_pivot,
+			"PetTearL" if side < 0.0 else "PetTearR",
+			Vector3(0.68, 1.65, 0.42),
+			"#5FC7EF",
+			Vector3(side * 2.25, 2.45, 5.15)
+		)
+		if tear != null:
+			tear.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			tear.visible = false
+			_pet_tears.append(tear)
+
+
+func apply_pet_presentation(state_name: String, weight: float, presentation_clock: float) -> void:
+	## Additive, interruptible companion motion. The base locomotion/tool pose is already final;
+	## these small joint offsets communicate chat state without replacing walking or sitting.
+	for tear in _pet_tears:
+		if is_instance_valid(tear):
+			tear.visible = false
+	if not _initialized:
+		return
+	var w := clampf(weight, 0.0, 1.0) * (1.0 - _game_lie_blend)
+	if w <= 0.0001:
+		return
+	var t := maxf(presentation_clock, 0.0)
+	var right_arm := joints["右臂"] as Node3D
+	var left_arm := joints["左臂"] as Node3D
+	var right_hand := joints["右手"] as Node3D
+	var left_hand := joints["左手"] as Node3D
+
+	match state_name:
+		"thinking":
+			var ponder := sin(t * 1.65)
+			torso_pivot.rotation_degrees += Vector3(4.0, -6.0, -3.5 + ponder * 1.2) * w
+			head_pivot.rotation_degrees += Vector3(6.0 + ponder * 1.8, -6.0, -8.5) * w
+			right_arm.rotation_degrees = right_arm.rotation_degrees.lerp(Vector3(-78.0, 18.0, 10.0), w)
+			right_hand.rotation_degrees = right_hand.rotation_degrees.lerp(Vector3(-56.0, 0.0, 0.0), w)
+			left_arm.rotation_degrees = left_arm.rotation_degrees.lerp(Vector3(-44.0, -24.0, 14.0), w)
+		"talking":
+			var nod := sin(t * 7.2)
+			var gesture := sin(t * 4.1)
+			root_pelvis.position.y += absf(nod) * 0.20 * U * w
+			torso_pivot.rotation_degrees += Vector3(1.5, gesture * 2.8, 0.0) * w
+			head_pivot.rotation_degrees += Vector3(nod * 4.2, gesture * 1.8, -gesture * 1.5) * w
+			right_arm.rotation_degrees += Vector3(-10.0, 0.0, -8.0 - gesture * 5.0) * w
+			left_arm.rotation_degrees += Vector3(-10.0, 0.0, 8.0 + gesture * 5.0) * w
+		"dragging":
+			var swing := sin(t * 8.0)
+			root_pelvis.position.y += (1.10 + absf(swing) * 0.20) * U * w
+			torso_pivot.rotation_degrees += Vector3(0.0, 0.0, swing * 9.0) * w
+			head_pivot.rotation_degrees += Vector3(-4.0, 0.0, -swing * 7.0) * w
+			right_arm.rotation_degrees += Vector3(-24.0, 0.0, -52.0) * w
+			left_arm.rotation_degrees += Vector3(-24.0, 0.0, 52.0) * w
+			(joints["右腿"] as Node3D).rotation_degrees += Vector3(swing * 13.0, 0.0, 0.0) * w
+			(joints["左腿"] as Node3D).rotation_degrees += Vector3(-swing * 13.0, 0.0, 0.0) * w
+		"crying":
+			var sob := sin(t * 5.4)
+			torso_pivot.rotation_degrees += Vector3(8.0 + sob * 1.2, 0.0, 0.0) * w
+			head_pivot.rotation_degrees += Vector3(13.0 + sob * 1.6, 0.0, sin(t * 1.8) * 2.0) * w
+			right_arm.rotation_degrees = right_arm.rotation_degrees.lerp(Vector3(-84.0, 20.0, 8.0), w)
+			left_arm.rotation_degrees = left_arm.rotation_degrees.lerp(Vector3(-84.0, -20.0, -8.0), w)
+			right_hand.rotation_degrees = right_hand.rotation_degrees.lerp(Vector3(-54.0, 0.0, 0.0), w)
+			left_hand.rotation_degrees = left_hand.rotation_degrees.lerp(Vector3(-54.0, 0.0, 0.0), w)
+			_ensure_pet_tears()
+			for i in range(_pet_tears.size()):
+				var tear := _pet_tears[i]
+				var side := -1.0 if i == 0 else 1.0
+				var fall := fposmod(t * 1.35 + float(i) * 0.43, 1.0)
+				tear.visible = w > 0.04
+				tear.position = Vector3(side * 2.25, 2.55 - fall * 1.55, 5.15) * U
+				tear.scale = Vector3(w, (0.72 + (1.0 - fall) * 0.28) * w, w)
 	_sync_pixel_snap_origin()
 	if _occlusion_enabled:
 		_sync_occlusion_xform()

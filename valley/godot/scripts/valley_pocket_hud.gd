@@ -20,6 +20,7 @@ const SettingsModal = preload("res://scripts/valley_settings_modal.gd")
 const MailboxModal = preload("res://scripts/valley_mailbox_modal.gd")
 const IslandLedgerModal = preload("res://scripts/valley_island_ledger_modal.gd")
 const OnboardingFlow = preload("res://scripts/valley_onboarding_flow.gd")
+const PetPresenter = preload("res://scripts/valley_pet_presenter.gd")
 const EDGE_MARGIN: float = 16.0
 const COMPACT_MAX_W: float = 760.0
 const COMPACT_MAX_H: float = 480.0
@@ -62,6 +63,7 @@ var _companion_outside_s: float = 0.0
 var _mouse_outside_window: bool = false
 var _last_mouse_pos: Vector2 = Vector2(-999.0, -999.0)
 var _companion_tw: Tween = null
+var pet_presenter = PetPresenter.new()
 
 # --- 同尺度高分世界气泡层 ---
 var world_bubble_overlay: Views.WorldBubbleOverlayControl
@@ -305,7 +307,12 @@ func _get_runtime() -> ValleyGameplayRuntime:
 	return game.get("gameplay_runtime") as ValleyGameplayRuntime
 
 
-func _on_runtime_private_chat_changed(_cid: String, _msg: Dictionary, _unread: int) -> void:
+func _on_runtime_private_chat_changed(cid: String, msg: Dictionary, _unread: int) -> void:
+	if String(msg.get("sender", "")) != "player":
+		var reply_actor := _find_live_resident_by_cid(cid)
+		if reply_actor != null:
+			pet_presenter.show_reply(reply_actor, String(msg.get("text", "")))
+			wake_companion_hud(false)
 	sync_top_bar()
 	if is_resident_card_open and active_res_tab == 1:
 		_refresh_resident_card_contents()
@@ -566,7 +573,13 @@ func _input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	pet_presenter.tick(delta)
 	advance_companion_idle(minf(delta, 0.1))
+
+
+func _exit_tree() -> void:
+	if pet_presenter != null:
+		pet_presenter.reset()
 
 
 func advance_companion_idle(dt: float) -> void:
@@ -1721,6 +1734,16 @@ func _resolve_active_resident() -> ValleyResidentActor:
 	return null
 
 
+func set_companion_dragging(active: bool) -> void:
+	var act := _resolve_active_resident()
+	pet_presenter.set_dragging(active, act if active else null)
+
+
+func set_companion_crying(active: bool) -> void:
+	var act := _resolve_active_resident()
+	pet_presenter.set_crying(active, act if active else null)
+
+
 func _refresh_resident_card_contents() -> void:
 	if scene_loader == null:
 		return
@@ -1886,6 +1909,10 @@ func _on_send_private_chat() -> void:
 	if bool(res.get("ok", false)):
 		res_chat_input.text = ""
 		UI.play_sfx("press", self)
+		if act != null and rt.is_agent_online(target_cid):
+			pet_presenter.wait_for_reply(act)
+		elif pet_presenter.actor == act:
+			pet_presenter.cancel_conversation()
 		_refresh_resident_card_contents()
 		sync_top_bar()
 

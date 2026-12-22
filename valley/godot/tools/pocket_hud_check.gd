@@ -1,6 +1,8 @@
 extends SceneTree
 ## Godot --headless --audio-driver Dummy --path valley/godot --script res://tools/pocket_hud_check.gd -- --volatile-world
 
+const PetState = preload("res://scripts/valley_pet_state.gd")
+
 var checks := 0
 var failures := 0
 var hud: ValleyPocketHud
@@ -112,6 +114,26 @@ func _check_residents() -> void:
 	_check(hud.active_modal == "maker" and not hud.studio._color_picker.is_open, "picker returns to studio")
 	await _escape()
 	_check(hud.is_resident_card_open and hud.active_res_tab == 2 and hud.selected_resident_id == cid, "studio returns to same tab and partner")
+	var pet_actor := hud._resolve_active_resident()
+	hud.pet_presenter.wait_for_reply(pet_actor)
+	_check(
+		hud.pet_presenter.machine.state == PetState.State.THINKING
+		and pet_actor.pet_presentation_state == PetState.State.THINKING,
+		"chat wait drives the selected resident's thinking presentation"
+	)
+	hud._on_runtime_private_chat_changed(cid, {"sender": "resident", "text": "动作测试"}, 0)
+	_check(
+		hud.pet_presenter.machine.state == PetState.State.TALKING
+		and String(pet_actor.active_bubble_info.get("full_text", "")) == "动作测试",
+		"resident chat signal drives talking motion and world dialogue"
+	)
+	hud.pet_presenter.tick(5.1)
+	await create_timer(0.30).timeout
+	_check(
+		hud.pet_presenter.machine.state == PetState.State.IDLE
+		and pet_actor.pet_presentation_state == PetState.State.IDLE,
+		"finished reply returns the resident to neutral presentation"
+	)
 	await _escape()
 	_check(not hud.is_resident_card_open and hud.btn_residents.tone == "normal", "close card")
 

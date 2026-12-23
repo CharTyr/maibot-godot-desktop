@@ -48,7 +48,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 | 工具 | 适用角色 | 说明 |
 | --- | --- | --- |
-| `observe` | 全部 | 连接角色并观察当前生活（MCP 将网关 `obs["isle"]` 常用字段拍平到顶层；`recap` 首连最多 8 条，`journal` 最多 32 条，`recent` 最多 5 条）。 |
+| `observe` | 全部 | 连接角色并观察当前生活（MCP 将网关 `obs["isle"]` 常用字段拍平到顶层；含 `life_marks` 印记摘要，已于 `0d65dda` 移除 `island_stars` / `hha_last_rank`；`recap` 首连最多 8 条，`journal` 最多 32 条，`recent` 最多 5 条）。 |
 | `look` | 全部 | 按需渲染 `576×360` PNG 与左上原点 `markers`（含人物、家具、鱼影或户外 `targets` 像素坐标；仅看游戏世界，不扰动玩家镜头）。冷却 `700ms`，ticket `4s` 过期；无图形设备返回 `render_unavailable`，搭档不在当前场景返回 `resident_not_in_scene`。 |
 | `shop` | 全部 | 聚合 `observe["isle"]` 返回真实库存、价格、在途商品与搭档可用展位（注：Python SDK 无 `shop()` 方法，直接读 `observe()["isle"]`）。 |
 | `act` | 全部 | 提交动词 `{"verb", "args", "request_id?"}`；`both` 模式支持可选 `resident` 参数。 |
@@ -66,7 +66,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 | --- | --- | --- |
 | `edit_document` | `{text, revision}` | 更新本人 Markdown 档案（≤8192 字）。`revision` 取自 `document.revision`；成功回执返回新 `document_revision`（不同于外层世界 `revision`）。 |
 | `talk` | `{text}` | 户外 `can_talk` 为真且距离 `<= 2.5` 格时当面发言（禁换行，≤100 字）。`conversation` 保留最近 6 次（`turn_id` 区分重复句）。离线主角仅回符号（`reply_emote`），离线搭档仅在业务/服务问题下附 `reply` 台词。 |
-| `create_ugc_item` | `{name, place, fp, tags, blueprint, dry_run?}` | 声明式程序化创造 3D 家具（经 S0–S7 校验；每岛上限 256 件，每人每日 3 件；`dry_run` 不占配额；`preview` 不写入幂等回执）。主角成品入袋或家庭仓库，搭档入个人背包（上限 8）。 |
+| `create_ugc_item` | `{name, place, fp, tags, blueprint, dry_run?}` | 声明式程序化创造 3D 家具（经 S0–S7 校验；与玩家 3D 体素木雕工坊共享 `IsleUgcRegistry`，每岛上限 256 件，Agent 每人每日 3 件；`dry_run` 不占配额；`preview` 不写入幂等回执）。主角成品入袋或家庭仓库，搭档入个人背包（上限 8）。 |
 | `react` | `{reaction}` | 触发气泡表情动作。 |
 | `post_letter` | `{body, title?}` | 投递信件（Isle 覆盖实现忽略 `item_id`，`body` ≤240 字，`title` ≤32 字）。 |
 | `celebrate_event` | `{style?}` | 参与当前节庆欢呼互动。 |
@@ -80,7 +80,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
   - `tend`: `{pid, task?}` — 摘果/农务/拾取可只传 `pid`；取木传 `task: "chop_tree"`（需非砍树斧头，每树每日 3 次），采矿传 `task: "hit_rock"`（仅铲子，10s 内最多 8 次，有碎石力气或钱石时跳过）。
 - **商店交易（须在对应展厅）**：
   - 搭档小屋房间：`main`（前厅收银台）、`left`（家具区）、`clothes`（服装与配饰区）、`right`（工具与花种/种苗区）、`upstairs`（二楼生活区）。
-  - `buy_display`: `{item_id, stock_id}` — 须在 `sales_rooms` 指示的展厅购买。
+  - `buy_display`: `{item_id, stock_id, to_closet?: bool, dye?: int, wear_now?: bool}` — 须在 `sales_rooms` 指示的展厅购买；穿戴品设 `to_closet: true` 时经 `buy_wearable_to_closet()` 直入 `IsleCloset`（不占背包，可选指定合法染色与立即穿戴）。
   - `sell_pocket`: `{slot, item}` — **仅限前厅 `main`**，整格卖出非锁定物品。
 - **生活、背包、仓储与邮箱**：
   - `eat_meal`: `{slot, item}` — 跳过 `locked`、`spoiled_food`、过期 `fresh_u`、已满饱腹（`>=100`）或不适用的物品。

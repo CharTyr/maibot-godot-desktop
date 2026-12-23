@@ -1,10 +1,10 @@
 # MaiValley · 实现进度与验收账本
 
-> 当前基线：`54aa2f3`（2026-12-21）。玩法规则见 [maivalley-gameplay.md](maivalley-gameplay.md)，待修与清理项见 [TODO.md](TODO.md)。
+> 当前基线：`bf8a557`（2026-12-22）。玩法规则见 [maivalley-gameplay.md](maivalley-gameplay.md)，待修与清理项见 [TODO.md](TODO.md)。
 
 ## 双人居住地的第一天
 
-2026-12-18 首批落地，经后续提交演进至 `54aa2f3`。新存档通过正常登记进入；已有存档保留原居民和开局进度。`--isle-skip-onboarding` 与 `--isle-layout=<n>` 仍创建旧版测试场景。
+2026-12-18 首批落地，经后续提交演进至 `bf8a557`。新存档通过正常登记进入；已有存档保留原居民和开局进度。`--isle-skip-onboarding` 与 `--isle-layout=<n>` 仍创建旧版测试场景。
 
 - **到达**：登记时选择海岛或湖区（各 4 种布局），填写家园名（≤12 字）、主角名（≤10 字）与搭档名（≤12 字，默认「搭档」），搭档外形支持 7 款预设或自定义。主角在码头见到搭档，对话结束一次性交付帐篷包、行军床、露营灯，以及尚未安放时的搭档小屋选址包（无移居费）。手机与地形规划当天开放。帐篷与搭档小屋均用鼠标直接选址（幽灵预览，左键放下、右键或「取消」退出，顶栏提示不可放原因），选址同时检查首间 3×3 住宅地基、邻屋间距及与广场外扩 10×9 范围的距离（沙滩不能作地基）。
 - **搭档小屋**：不预先生成。可放在广场中央 `2×2` 或平整草地 `3×3`，落成后可在「家园管理」迁移。落成前搭档在广场等候，存档一致性校验要求口袋恰好含 1 个选址包。
@@ -14,15 +14,15 @@
 
 ## 双人居住地的日常
 
-2026-12-18 落地，2026-12-21 按 `54aa2f3` 更新。
+2026-12-18 落地，2026-12-22 按 `bf8a557` 更新。
 
 - **地图与边界**：海岛沙滩东西约 8–10 格、南侧约 9–12 格，北侧有海湾。湖区南面临淡水湖，东/西/北三面山脊限制通行和改造，树木目标翻倍，湖岸钓淡水鱼、不生成海贝、不能潜海；湖区在商店轮换、兑换与穿戴入口全链路过滤潜水服。
 - **角色与档案**：点击搭档 →「角色与档案」修改两人名字、外形和 Markdown 档案（上限 `8,192` 字）。仅玩家与对应 Agent 可写（`document.revision` 并发校验）；本地模拟不改写主观内容。
-- **搭档小屋五室与库存**：前厅 `main`（`16×18m`，收银台）、家具区 `left`、服装区 `clothes`（动森针叶服饰店式全实体 3D 陈列：7 座浅桦木服装模特 `MannequinRig` + 7 座胡桃木配饰展座 `AccessoryRig` 共 14 件当日穿戴现货全部实体摆出、零重复 2D 货架弹窗；悬浮价签标明部位徽标、点色豆实时联动 3D 展台变色并支持一键带款进试衣间；红帘试衣间 `booth` 首屏默认展示「全部」当日现货与全高全身 3D 试衣镜，买服饰直入 `IsleCloset` 不占口袋）、工具与杂货区 `right`（侧厅各 `26×20m`）、二楼生活区 `upstairs`（`14×10m`）。收银账本分出售（可多选整摞结算，禁售帐篷包和选址包）、订购目录、只读进货簿三页。`191` 种货共用 `58` 个展位（家具/地毯/黑胶 20、服装 7、配饰 7、常驻工具 8、24 色基础花种轮换 8、作物/水果/树苗 8），新店备货 `9` 件，仓库 `160` 件（下单即预留），每日晨船共用 `24` 船位；每天最多轮换家具 6 / 服装 4 / 配饰 4 / 花种 3 / 果苗 2，首日补 5 款、日常补缺货外最多再抽 10 款，店内有人时暂缓轮换。旧版独立商店/访客/演出/咖啡角弹窗已于 `c65c4e6` 物理删除。
-- **衣柜、梳妆台与图案工坊三端分工**：开档初始自动习得 `diy_wardrobe`（原木衣柜，木材×12）与 `diy_vanity_mirror_desk`（三折镜面梳妆台，木材×5 + 硬木材×3 + 铁矿石×1）工作台配方。三端共享嵌入式 3D 旋转试衣台 `IsleVoxelFittingStage`（360° 拖拽旋转、8 向步进、部位推镜、背饰自动转至 `148°`）与 `VoxelActorRig.trigger_fitting_reaction` 部位专属微动作反馈：① 衣柜 `IsleTailorModal("wardrobe")` 负责日常换装、连衣裙与下装智能记忆及 5 部位自制印花直贴；② 梳妆台与主角档案 `ValleyCharacterStudio`（`vanity`/`hero`）隐藏穿搭页签并将手绘层收敛为 `face`/`skin`/`hair`，绝不改动当前衣柜穿搭与贴花（开局登记与搭档编辑仍开放完整 4 页签）；③ 图案工坊 `IsleDesignModal` 专注像素绘制、3D 衣服打样、铺地与设岛旗。
+- **搭档小屋五室与库存**：前厅 `main`（`16×18m`，收银台）、家具区 `left`、服装区 `clothes`（7 座浅桦木服装模特 `MannequinRig` + 7 座胡桃木配饰展座 `AccessoryRig`，共 `14` 件实体 3D 穿戴陈列，悬浮价签标明部位徽标并支持点色豆联动 3D 变色与一键带款进试衣间；红帘试衣间 `booth` 默认展示当日现货与全高全身 3D 试衣镜，买服饰直入 `IsleCloset` 不占口袋）、工具与杂货区 `right`（侧厅各 `26×20m`）、二楼生活区 `upstairs`（`14×10m`）。收银账本分出售（可多选整摞结算，禁售帐篷包和选址包）、订购目录、只读进货簿三页。`26a8252` 将总目录由 `84` 扩至 `186` SKU（补齐 32 件家具/地毯/12 张黑胶、51 件服饰配饰、24 色孟德尔基础花种与硬木/雪松树苗/椰子），`7e03f84` 拆出 5 条裙装后现为 **`191` 种 SKU**；共用 `40` 个实体陈列点（家具/地毯/黑胶 20、模特 7、配饰展座 7、右翼 6 个货架/展柜）承载 `58` 个目录展位（工具 8、花种轮换 8、作物/水果/树苗 8），新店备货 `9` 件，仓库 `160` 件（下单即预留），每日晨船共用 `24` 船位；每天最多轮换家具 6 / 服装 4 / 配饰 4 / 花种 3 / 果苗 2，首日补 5 款、日常补缺货外最多再抽 10 款，店内有人时暂缓轮换；黑胶价签显示 `genre · BPM [· 已收录]`，搭档新增「辨认化石」服务并支持全部 24 件化石 3D 摆放。旧版独立商店/访客/演出/咖啡角弹窗已于 `c65c4e6` 物理删除。
+- **衣柜、梳妆台、图案工坊与自由木雕工坊**：开档初始自动习得 `diy_wardrobe`（原木衣柜，木材×12）与 `diy_vanity_mirror_desk`（三折镜面梳妆台，木材×5 + 硬木材×3 + 铁矿石×1）工作台配方。三端共享嵌入式 3D 旋转试衣台 `IsleVoxelFittingStage`（360° 拖拽旋转、8 向步进、`MIRROR_PITCH_DEG = -16.5`、部位推镜、背饰自动转至 `148°`）与 `VoxelActorRig.trigger_fitting_reaction` 部位微动作反馈：① 衣柜 `IsleTailorModal("wardrobe")` 负责日常换装、连衣裙与下装智能记忆及 5 个 `DESIGNABLE_SLOTS`（`outfit`/`bottom`/`hat`/`shoes`/`back`）自制印花直贴；② 梳妆台与主角档案 `ValleyCharacterStudio`（`vanity`/`hero`）隐藏穿搭页签并将手绘层收敛为 `face`/`skin`/`hair`（开局登记与搭档编辑仍开放完整 4 页签）；③ 图案工坊 `IsleDesignModal` 专注像素绘制、3D 衣服打样、铺地与设岛旗；④ 全屏 3D 体素自由木雕工坊（`isle_custom_woodcraft.gd` + `isle_woodcraft_studio_modal.gd`，`f2b7208` 取代 `ef15570` 三工位草案，从 DIY 工作台顶栏 `[自由木雕]` 进入）支持 `8×8×8`（`0.14m`）/`12×12×12`（`0.15m`）落地与挂墙网格、5 种木工体素形状（`box`/`cyl`/`wedge`/`arch`/`niche`）、10 种结构材质 + 4 种功能魂核（坐/桌/灯/植）、6 种雕刻工具、Amanatides & Woo 3D DDA 拾取、3 种对称模式、32 步撤销、6 套起手蓝图、`72` 图元上限与按格数计材（`clampi(ceil(n/14),1,10)`），与 Agent 共享 `IsleUgcRegistry`（`256` 定义 / `24` 草图），玩家不占每日 `3/day` 配额。
 - **3 槽存档、迁移与合并写盘**：固定 `slot_1`–`slot_3`（`CURRENT_VERSION = 8`，40 持久化 + 3 临时模块）。启动进选档页，展示 3D 体素头像、地貌、季节、天数、资金与时间，背景码头实景随地貌切换。旧 `default` 槽自动迁入 `slot_1`，`homestead_*` 按最近活跃/时间顺序填入剩余空槽；3 槽已满时，备份恢复与 `.mvsave.json` 导入均直接返回 `slots_full`，不会写入不可见槽或覆盖既有档。支持热切槽、两步删档、手机「存档」手动保存、损坏只读打开与 `.bak` 恢复、导出/导入 SHA-256 校验（`isle_save_system_check.gd`）。高频低风险操作（采矿/挖铲/砍树/拾取/摇树/切工具/窗帘/顶灯/户外摆放）走 `committed_deferred`，每 `45s` 或关装修、切室内外、关窗/失焦/暂停/开存档管理时刷盘；「已自动保存」提示冷却 `25s`；外岛出游期间禁止保存。
-- **接入 Agent**：`clover` 与 `starter_uchi` 分别认证；`observe()["isle"]` 提供档案、陈列、价格与状态；`sell_pocket` 仅限前厅 `main`，`buy_display` 须在商品所在展厅；搭档可 `order_display` / `arrange_display` 及户外活动，双角色均可 `create_ugc_item`。详见 [角色接入说明](../tools/resident_agent/README.md)。
-- **验证**：`isle_household_check.gd`、`isle_save_system_check.gd`、`isle_voxel_wardrobe_check.gd`、`isle_agent_handoff_check.gd`。
+- **接入 Agent**：`clover` 与 `starter_uchi` 分别认证；`observe()["isle"]` 提供档案、陈列、价格、状态与 `life_marks`（`0d65dda` 已移除 `island_stars` / `hha_last_rank`）；`sell_pocket` 仅限前厅 `main`，`buy_display` 须在商品所在展厅并支持可选 `to_closet?: bool, dye?: int, wear_now?: bool`；搭档可 `order_display` / `arrange_display` 及户外活动，双角色均可 `create_ugc_item`（Agent 仍限 `3/day`）。详见 [角色接入说明](../tools/resident_agent/README.md)。
+- **验证**：`isle_household_check.gd`、`isle_save_system_check.gd`、`isle_voxel_wardrobe_check.gd`、`isle_woodcraft_studio_check.gd`、`isle_agent_handoff_check.gd`。
 
 ### 主角的自主生活
 
@@ -39,26 +39,28 @@
 
 ## 世界、操作与表现
 
-截至 `54aa2f3`：
+截至 `bf8a557`：
 
 - **树木、石头与手持工具规则**：树菜单含「取木」（每日 ≤3 份）与「砍断」（自动连挥间隔 `0.44s`，掉剩余木材与果子留树桩；树桩 3 天长回，斧砍 45% 出硬木，铲子永久铲除）；每树每日摇 3 次（掉物才计）。石头仅限手持铲子敲击（有体力一击碎石，否则 10s 最多 8 下），且 `break_rock`（`45bd2b7`）支持手持铲子在 0 体力或次数耗尽时直接挖除岩石（掉落 1 石头）。工具操作严格要求手持对应工具，且角色间已开启物理碰撞（`45bd2b7`）。开局广场周围散落树枝 6 / 石子 5 / 杂草 4 + 岩石旁石子 3；每日补石子到 6、树枝上限 15；广场周围 `18×16` 格不长树。
-- **已下线内容**：气球与弹弓已于 `1dfbb29` / `c65c4e6` 移除（旧档配方与放置物加载时过滤，商店弹弓位换为 `tool_shovel`；仅 `VOXEL_TOOL_IDS` 模型表尚留 2 条旧定义待清理，见 [TODO.md](TODO.md)）。**DIY 工作台改色页签**已于 `45bd2b7` 下线（`IsleDiyModal` 现为 6 页签：全部/工具/家具/小物/栅栏/料理），工作台 3D 模型已于 `7cbc0bf` 重建（木工台钳、洞洞板工具与蓝图）。
+- **已下线内容**：气球与弹弓已于 `1dfbb29` / `c65c4e6` 移除（旧档配方与放置物加载时过滤，商店弹弓位换为 `tool_shovel`；仅 `VOXEL_TOOL_IDS` 模型表尚留 2 条旧定义待清理，见 [TODO.md](TODO.md)）。**DIY 工作台改色页签**已于 `45bd2b7` 下线（`IsleDiyModal` 现为 6 页签：全部/工具/家具/小物/栅栏/料理，顶栏新增 `[自由木雕]` 入口），工作台 3D 模型已于 `7cbc0bf` 重建（木工台钳、洞洞板工具与蓝图）。**住宅评鉴（HHA）与家园星级（1–5★）**已于 `0d65dda` 下线（`home_eval`/`island_eval` 仅作 v6–v8 存档兼容容器，`HomeModal` 3 页签、`TownHallModal` 4 页签，设计师/演出/咖啡角改为 `home.stage >= 1 or town_hall.stage >= 1` 解锁，铃兰为 `90` 朵盛开花、金水壶为 `110` 朵或已有铃兰）。`1d1964c` 已提交 `isle_terraforming.gd` 山脊保护 `is_boundary_ridge` 及 5 个默认不自动加载的 `dev_presets/` 角色包。
 - **过河与崖跳**：手持撑杆可跨 1–4 格水面（`0.56s`），寻路自动走撑杆边；L1↔L2、L2↔L3 的 1 阶崖免工具直跳（上 `0.30s` / 下 `0.26s`），沙滩与 L1 为斜坡。
 - **钓鱼**：按住蓄力（`0.22–1.0`），抛距 `1.95–8.40m`。全图最多 4 条鱼影、每视野（12 格）最多 2 条、间距 ≥`6.5` 格；附近无鱼每 `2.5s` 补 1 条，否则 `6s`；自然日上限 20 条（外岛 10 条），钓起后 `8m` 内冷却 `28s`。
 - **休息限制**：休息/睡觉期间只能唤醒，其余点击、菜单、摆放、装修、工具轮盘、选址与出门均提示「需先起身」；蓄力、选址、施工帽、坐姿与崖跳时不能入睡。
 - **出行**：海岛乘机、湖区乘船（码头收窄至 3 格），每次 1 张远行券（`1,200` 印记，`sell_price = 0` 禁售换 `G`）。共 6 种外岛岛型（`coastal_reef_isle` 固定海岛、`pine_mist_lake_isle` 固定湖区，其余 4 种按种子各半随机），搭档同行。外岛不写主岛存档，不可保存或选址。
-- **口袋、生活印记与一键番茄专注**：口袋容量 `20/30/40`（`3,000 / 5,000` 印记），支持拖拽移位/合并/交换与数量拆分。广场终端机（`IsleNookStopModal`）剥离签到与兑换，纯作单页储蓄终端（ABD）；掌机「生活印记」统一承接初到随记（6 步共 `1,500` 印记）、每日 3 张应季风物笺（19 种天气/生态加权模板，每张 `200` 印记、领完即止不补牌、集齐自动加盖 `+100` 尾章，每日 `700` 印记封顶 + 免费换笺 1 次）、印章册（25 个防刷里程碑，含同时在场装饰峰值 `decor_placed_peak`、双人交谈/互赠、自由木雕/原创造物、孟德尔杂交花、改建基建与番茄专注）和兑换目录（`MILES_CATALOG` 14 项：移除金币券与冗余工具包，10 项地形许可合并为 4 项打包许可，新增 `reaction_pack_daily` 解锁 `cheer/sing/sweat/idea` 4 个进阶表情）。左上角关闭常驻红点，主角入睡或 `05:00` 跨日自动静默归档未盖印记并向 `observe.isle.life_marks` 只读暴露；顶栏新增零交互一键「专注」键帽（`15/25/45` 分钟 → `150/300/550` 印记，空闲 `0` 重绘）。
+- **口袋、生活印记与一键番茄专注**：口袋容量 `20/30/40`（`3,000 / 5,000` 印记），支持拖拽移位/合并/交换与数量拆分。广场终端机（`IsleNookStopModal`）剥离签到与兑换，纯作单页储蓄终端（ABD，`checkin_retired`，月息 `0.05%`）。掌机「生活印记」（`nook_miles.json` v3：`6/25/19`）统一承接初到随记（6 步共 `1,500` 印记）、每日 3 张应季风物笺（19 种天气/生态加权模板，每张 `200` 印记、领完即止不补牌、集齐加盖 `PLUS_FULL_CLEAR_BONUS = 100` 尾章，每日 `700` 印记封顶 + `MAX_DAILY_REROLLS = 1` 免费换笺）、印章册（25 个防刷里程碑）和兑换目录（`MILES_CATALOG` 14 项：移除金币券与冗余工具包，10 项地形许可合并为 4 项打包许可，新增 `reaction_pack_daily` 解锁 `cheer/sing/sweat/idea` 4 个进阶表情）。`lint_valley_contracts.py` 已新增禁用 `里数`/`里程+`/`里程兑换` 门禁。左上角关闭常驻红点，主角入睡或 `05:00` 跨日自动静默归档未盖印记并向 `observe.isle.life_marks` 只读暴露；顶栏新增零交互一键「专注」键帽（`15/25/45` 分钟 → `150/300/550` 印记，持久化于 `nook_miles` 且不干扰 `hero_life`）。
+- **屋顶镶边色、湖区漂流瓶与可滚动对话（`26a8252` / `fc14179`）**：住宅改建「外观」页新增「镶边」（`exterior.roof_alt_color`，主题默认 + 6 色共 7 色块），覆盖全部 7 种屋顶与侧翼屋脊。湖区 4 种布局补齐南岸 BFS 可达的每日配方漂流瓶回退；`IsleDialogueBox` 支持 `>=24px` 可滚动选项窗口（`540×360..1320×828`）。
+- **陪伴态聊天表现与桌面能力模块（`bf8a557`）**：新增 `ValleyPetState`（`IDLE`/`THINKING`/`TALKING`/`DRAGGING`/`CRYING`，`0.25s` 过渡）、`ValleyPetPresenter`、`ValleyResidentActor` 叠加姿态层及 `VoxelActorRig` 姿态/`#5FC7EF` 泪滴（已接入 `ValleyPocketHud`），另增 `ValleyDesktopCaps`（Windows 截图 ≤1920px / 16 MiB PNG 及跨平台 `read_running_applications()`，**尚未接入**网关与 HUD，见 [TODO.md](TODO.md)）。
 - **相册导出（`c65c4e6`）**：原生像素整帧保存，导出 2–4× 最近邻放大；桌面端优先系统另存对话框（回退 `图片/MaiValley`），Web 端通过 `OS.has_feature("web")` 走 `JavaScriptBridge.download_buffer` 下载 PNG。
 - **护照册（`591dc28`）**：双生态皮面 hardcover（湖区松林绿 `#2F5240` + 古铜金 / 海岛港湾深蓝 `#2A4A66` + 香槟贝金），内嵌独立正交 `SubViewport` 实时 3D 体素证件照（拖拽/点击 5 档角度旋转），金箔称号牌切换前缀×后缀双列直选并支持滚轮与触控板双指滑动。
 - **手势、4px 间距 UI 与 HUD 对齐（`aa4a081` / `d3ce23c` / `be29ebc` / `6a45263` / `54aa2f3`）**：相机、拍照与室内外装修支持触控板捏合缩放；相机与 6 个可滚动弹窗及 `SubViewport` 支持触控板双指纵向滑动（含捏合后 `150ms` 抑抖）；左上角 HUD 按钮与体力条高度统一为 `24px`（小窗）/ `30px`（紧凑）/ `36px`（桌面）。`IsleMillenniumTheme` 统一 4px 基准间距（`SP_4`–`SP_48`）、标准键帽高度（`24/28/36px`）与 `48px` 桌面 / `36px` 紧凑模块顶栏。`4831129` 新增自定义金额 ABD 存取款并缩短掌机提示；`54aa2f3` 延迟模拟触屏左键点击以区分轻点与平移/捏合（手势取消钓鱼蓄力）、跨双视口保护 `LineEdit`/`TextEdit` 焦点免误触 WASD、修复室外装修双倍平移、加固室内撤销栈并节流空闲重绘。
 - **任天堂级五层寻路与礼仪移动系统**：① 语义代价与多目标单遍 A*（`IsleTileNav._cost_buf`：铺装路 `1.00`、草地/土地 `1.20`、花丛 `2.95` + 边缘净空偏置 `0.08`，二进制 `_walkable_bits` 保持零变更；`find_path_to_any_cell` 将寻找移动角色周围站位从 16–24 次 A* 合并为单遍搜索）；② 室内外任意角度拉绳平滑与同连通分量投影（室外保留桥/坡/跳崖/撑杆与 `>=45%` 铺路轮廓锚点并自动对正桥头轴线，室内 `IsleInteriorWalk` 升级为零分配 8 向 Octile A* + `0.36m` 家具转角安全拉绳；点击水边/崖外地面通过 `resolve_reachable_world_goal` 投影至同连通岸边并面向落点）；③ Pure-Pursuit 连续前瞻（带 $O(1)$ 转角防切边守卫）、到点平滑减速、角速度转向（`15.5 / 26.5 rad/s`）、8 向扇区迟滞与 `0.24s` 3D 挑檐微重算；④ 双向窄桥礼让与错身礼仪（`ResidentPassing.guide_isle_driven`：平地靠右弧线错身，`7.8m` 内窄桥/坡道低优先级角色退至桥头侧移 `0.94m` 驻足并好奇注视高优先级角色通过，发呆挡路自动礼貌侧让）。验证：`isle_nintendo_pathfinding_check.gd`（`16/16`）。
 - **铺路无缝贴合（`d9ea560`）**：`op == "path"` 放宽广场护裙、机场/码头/海滩外围、河口岸边、桥头/坡道引道与南门前 2 格限制，仅保护建筑/设施本体；`meadow_grass.gdshader` 同高下铺路与石堤/广场/码头无缝相连不留草缝。
 - **空间环境音景与后台白噪音陪伴**：`valley/tools/bake_nature_audio.py` 基于圆周 FFT + C1 零交接缝生成 35 个 Ogg Vorbis 音景资产（11 条 `19s–47s` 互质长周期环境底噪 + 24 条虫鸣/鸟啭/蛙声/水滴/林鸮短句，全链路施加 `3.65 kHz` Fletcher-Munson 耳道舒适凹槽，高频 `>3.5 kHz` 底噪占比 `<1.2%`、接缝跳变 `<0.001`）。户外空间听点绑定自由镜头焦点（`camera_rig.locked_target_pos`），按真实海岸/湖岸边缘（8 邻域交界）与瀑布/溪流/树冠距离驱动独立立体声子总线（海岛 `ocean_surf.ogg` 47s 复节奏涌浪 vs 湖区 `lake_lap.ogg` 34s 雪松栈桥拍水、`brook.ogg` 37s、`waterfall_mist.ogg` 19s，耳麦安全声像 `±0.22..±0.28`）。室内剖面联动 `get_open_window_ratio()` 与 `has_lit_hearth()`：拉合窗帘低通 `2150 Hz`、拉开窗帘放宽至 `3450 Hz` 并透入微弱室外雨声/水声（帐篷帆布 `2750 Hz`），点亮壁炉/炉灶叠加 `26s` `hearth_ember.ogg` 暖炉底声。居民脚步声与 3D 体素步态相位（`_voxel_stride_phase`）1:1 锁定并严格左右脚交替，支持室内外 13 种材质音色（草地 `grass`、泥土路/自然缓坡 `dirt`、干沙滩 `sand`、海岸湿沙 `wet_sand`、青石路/石桥石阶 `stone`、广场红砖/红砖桥阶 `brick`、实木地板/庭院木道 `wood`、码头栈桥/原木吊桥 `dock_wood`、织物地毯 `rug`、露营帐篷蔺草席 `mat`、红陶/石板地砖 `tile`、冬日积雪 `snow`、海面游弋 `swim`）及雨天水膜层与花丛拂叶层叠加，按角色独立冷却（零疾跑漏步、零双人互吞）并按距镜头焦点 3D 距离平滑衰减与微立体声偏置（`SFXStepL`/`SFXStepR`）；窗口失焦挂在后台时自动将 `SFX` 总线压低 `-7.5 dB` 并施加 `2450 Hz` 柔化低通，`Ambience` 保持 100% 饱满自然白噪音。13 种材质使用 [208 个实录片段](../godot/assets/footsteps/README.md)，每种分为 8 个步行、4 个奔跑和 4 个轻步片段。水中按慢游、快划、潜水选片，水膜与拂叶各有 8 个独立叠加片段。验证：`isle_ambient_soundscape_check.gd`（`92/92`）、`nature_check.gd`（`127/127`）。
-- **稀疏环境 BGM 与 SMF `.mid` 音序器（`ValleyMidiSequencer`，`5c491d0` / `54aa2f3`）**：直读标准 MIDI（`assets/music/sunlight_through_the_pines.mid`，`4,429 B`）并在 `Music` 总线以 5 个八度（`C2..C6`）纯谐波 `SWAR` 波表合成（`felt_piano`、`warm_strings`、`celesta_box`、`spruce_guitar`、`woodwind_flute`、`kalimba_noteblock`、`acoustic_bass`）。选档和报到期间不计时。进入日常生活后等待 `90–180s`，曲间留出 `7–14 分钟` 环境声。遇到对话、菜单、进出房间或钓鱼蓄力与咬钩，等操作结束 `6s` 再起曲。3 首内置配乐和 `user://music` 中的有效 MIDI 每轮各播一次，跨轮避免连播同一首。首曲保留随机性，按清晨（`05:12–11:00`）、白天、夜间（`19:30–05:12`）和雨天选曲，雨天用八音盒、夜间用吉他，天气变化留到下一曲生效。音乐用 `6s` 渐入、末尾 `4s` 收声，遇到广场演出、唱片或岛歌试听时用 `1.6s` 淡出。开曲不足 `45s` 被打断则重用首曲等待，演出结束至少 `60s` 后才起曲。桌面端后台预热波表。
-- **资产与室内光照**：角色、28 项体素工具/节庆道具/雨伞定义、昆虫、海产与环境鸟/蝴蝶均为 3D；仅鱼类、战利品鱼与衣物图标保留 2D 面片（`54aa2f3` 在 3D `voxel_rig` 空闲时短路隐藏 2D 精灵刷新）。无未拉窗帘窗户的房间隔绝室外昼夜光（帐篷始终按无窗处理）；室内最远缩放适配整间房。帐篷花盆与信箱收束进 `3×3`（`±3.0m`）占地，并补齐 `furn_hay_bed` 坐卧高度与朝向。
+- **稀疏环境 BGM 与 SMF `.mid` 音序器（`ValleyMidiSequencer`，`5c491d0` / `54aa2f3` / `26a8252` / `1d1964c`）**：直读标准 MIDI 并在 `Music` 总线以 5 个八度（`C2..C6`）纯谐波 `SWAR` 波表合成（`felt_piano`、`warm_strings`、`celesta_box`、`spruce_guitar`、`woodwind_flute`、`kalimba_noteblock`、`acoustic_bass`）。`1d1964c` 已移除 `starlight_over_quiet_water.mid`，现留 **3** 首内置环境配乐（`harbor_morning_breeze.mid` 3,583 B、`raindrops_on_the_eaves.mid` 3,576 B、`sunlight_through_the_pines.mid` 4,429 B）及 `user://music` 有效 MIDI，每轮各播一次且跨轮避重；另有 **12** 首黑胶四声部 `.mid`（`records/song_01..12.mid`，合计 15 个 `.mid` / `48,004 B`），留声机经 `step_16_pulsed` 驱动室内陶俑 16 步伴奏，隔壁房间过门施加 `2800 Hz` LPF + `-8.0 dB` 闷音（未闷音 `7600 Hz`），收起最后一台留声机自动停播。选档和报到期间不计时，进入日常生活等待 `90–180s`，曲间留 `7–14 分钟` 环境声，交互结束后等 `6s` 起曲；首曲按清晨（`05:12–11:00`）/白天/夜间（`19:30–05:12`）/雨天选曲（雨天八音盒、夜间吉他）；`6s` 渐入、末尾 `4s` 收声、演出/唱片/岛歌打断 `1.6s` 淡出，开曲不足 `45s` 被打断重用首曲等待，演出后至少 `60s` 起曲，桌面端经 `WorkerThreadPool` 后台预热波表。
+- **资产与室内光照**：角色、28 项体素工具/节庆道具/雨伞定义、昆虫、海产与环境鸟/蝴蝶均为 3D；仅鱼类、战利品鱼与衣物图标保留 2D 面片（`54aa2f3` 在 3D `voxel_rig` 空闲时短路隐藏 2D 精灵刷新）。无未拉窗帘窗户的房间隔绝室外昼夜光（帐篷始终按无窗处理）；室内相机保持统一像素参考尺度（`camera_zoom: 1.0`），扩建时房间真实变宽变深。帐篷花盆与信箱收束进 `3×3`（`±3.0m`）占地，并补齐 `furn_hay_bed` 坐卧高度与朝向。
 - **着色器与跨端/网关加固（`54aa2f3`）**：`meadow_grass.gdshader` 移除有符号 `pow(x, 2.0)` 防止 WebGL2 NaN 黑点；`fireworks_sky.gdshader` 预计算 `TAIL_FALLOFF` 查找表消除每像素 88 次 `pow()`；`acnh_water` / `resident_occlusion` 补齐除零与零向量守卫；篝火火星共享网格材质并改为逆序就地回收。WS 中继加 `8 MiB` 分片帧上限、`2 MiB` / `1.5s` 慢 TCP 隔离与建流互斥锁；SDK 加 `8 MiB` 行上限、陈旧 PID 端口发现过滤与 `JSONDecodeError` 保护；MCP 加 `waits_lock` 线程安全；网关清理 `resident_gateway_port.json` 前校验 PID 归属、限制/逐出空闲未认证连接、重置/停止时释放 `IsleAgentVision` 视口并在 `APPLICATION_PAUSED` 推进 `hero_life`。
-- **住宅规格与核心配表**：玩家帐篷 `10.4×8.0m`（储物家具开 `40` 格）、S1 `13.0×9.6m`（80）、S2 `16.0×11.6m`（120）、S3–S5 侧室各 `12.6×9.4m`（240/320/400）、S6–S7 二楼/地下室各 `16.0×10.8m`（800/1,600，扩容至 `5,000`），冰箱 `40`（所有储物家具均开启储物，仓库与冰箱均按占用格数计算）。配表（`assets/isle_data/` 共 17 JSON）：`items_core` 172 项（19 件零耐久工具）、`recipes_diy` 55 条（含开档初始 `diy_wardrobe` 与 `diy_vanity_mirror_desk`）、`critters_fish` 36 种、`critters_bugs` 30 种、`critters_sea` 32 种、`fossils` 24 种、`clothing_m5` 89 件服饰（原双件套全部拆分为独立上装与配套下装裙，1:1 所见即所得）、`cooking_recipes` 22 道、`crops` 6 种、`flower_species` 8 种、`gyroids` 9 族、`seasonal_events` 9 项。另含 `assets/ambience/` 35 个 Ogg Vorbis 音景与 `assets/music/` 4 个环境 `.mid` + `assets/music/records/` 12 个黑胶四声部 `.mid`（留声机经 `ValleyMidiSequencer.step_16_pulsed` 驱动室内陶俑 16 步伴奏）。
-- **掌机与 UI 架构**：上下对称翻盖双屏掌机共 **15 个应用**（第 1 页 8 个、第 2 页 7 个；注：`guide` 当前处于未解锁态，见 [TODO.md](TODO.md)）。`MODAL_DEFS` 共 **33 项**按需懒加载（另含独立懒加载 `character_studio`）。
+- **住宅规格与核心配表**：玩家帐篷 `10.4×8.0m`（储物家具开 `40` 格）；蓝图 v2 任天堂尺度房间（`0d65dda`，全部 `camera_zoom: 1.0`，墙高 `5.6–6.3m`，夹紧 `w:[8,24] d:[6.5,17] wh:[5.0,6.6]`）：`fp_3x3` 主厅 `13.2×9.8`/侧室 `11.4×8.8`/2F&B `14.0×10.0`、`fp_4x3` 主厅 `16.0×11.6`/侧室 `12.8×9.6`/2F&B `16.0×11.0`/2F 侧室 `11.8×9.0`、`fp_4x4` 主厅 `18.4×13.0`/侧室 `14.2×10.6`/2F&B `18.0×12.2`、`fp_5x4` 主厅 `21.0×14.6`/侧室 `15.6×11.6`/2F&B `20.0×13.4`；旧版兼容 S1 `13.0×9.6m`（80）、S2 `16.0×11.6m`（120）、S3–S5 侧室各 `12.6×9.4m`（240/320/400）、S6–S7 二楼/地下室各 `16.0×10.8m`（800/1,600，扩容至 `5,000`），冰箱 `40`（所有储物家具均按占用格数计算）。配表（`assets/isle_data/` 共 17 JSON）：`items_core` 172 项（19 件零耐久工具）、`recipes_diy` 55 条（含开档初始 `diy_wardrobe` 与 `diy_vanity_mirror_desk`）、`critters_fish` 36 种、`critters_bugs` 30 种、`critters_sea` 32 种、`fossils` 24 种、`clothing_m5` 89 件服饰（`stall_daily_catalog` 63，原双件套全部拆分）、`cooking_recipes` 22 道、`crops` 6 种、`flower_species` 8 种、`gyroids` 9 族、`seasonal_events` 9 项、`nook_miles` v3（`6/25/19`）。音频与脚本规模：`assets/ambience/` 35 个 Ogg Vorbis 音景、`assets/footsteps/` 15 个 CC0 WAV（`4,382,436 B`）、`assets/music/` 3 个环境 `.mid` + `records/` 12 个黑胶 `.mid`（`48,004 B`）；`scripts/` 顶层 `103`、`scripts/isle/` `155`、`scripts/voxel_character/` `9`；`godot/tools/` `105` 个 `.gd`（含 `36` 套 `isle_*_check.gd`）。
+- **掌机与 UI 架构**：上下对称翻盖双屏掌机共 **15 个应用**（第 1 页 8 个、第 2 页 7 个；注：`guide` 当前处于未解锁态，见 [TODO.md](TODO.md)）。`MODAL_DEFS` 共 **34 项**按需懒加载（另含独立懒加载 `character_studio`）。
 
 ## 性能与跨端渲染基准摘要（2026-12-20 实测）
 
@@ -74,7 +76,7 @@
 | 主场景加载 / 稳态户外净静态内存 | `+180.9 MB` / `+292.2 MB` | `+16.5 MB`（11.0×）/ `+93.0 MB`（3.14×） |
 | 启动期离屏烘焙节点 / 预挂载模态树 | `4,427` / `34` | `0` / `0`（全按需懒加载） |
 
-## 近期关键提交（`c65c4e6`–`54aa2f3`）
+## 近期关键提交（`c65c4e6`–`bf8a557`）
 
 | 提交 | 变更摘要 |
 | --- | --- |
@@ -97,10 +99,18 @@
 | `9045cba` | 优化无 Agent 常驻自主生活、接地气日常目标与静候期微动作。 |
 | `0fa19df` | 五层语义寻路、室内外拉绳平滑、Pure-Pursuit 与窄桥礼让，新增 `isle_nintendo_pathfinding_check.gd`。 |
 | `54aa2f3` | 全栈无损修复与加固：WebGL2 着色器 NaN/LUT、触屏防误触、双视口焦点守卫、撤销栈、空闲重绘节流及 WS 中继/SDK/MCP/网关安全上限。 |
+| `26a8252` | 搭档小屋扩至 `186` SKU（`160` 仓容、`24` 色花种、12 张黑胶四声部 `.mid` 与 `step_16_pulsed`/2800Hz 过门低通）、湖区漂流瓶南岸回退、搭档辨认化石与 24 化石 3D 摆放、`IsleDialogueBox` 可滚动窗口。 |
+| `a8b650b`–`d991c74` | 自由木雕演进：`a8b650b` 参数化初版 → `ef15570` 三工位草案 → `f2b7208` 重建为全屏 3D 体素自由木雕工坊（5 种形状、3D DDA、4 种功能魂核、72 图元、`IsleUgcRegistry`）→ `d991c74` 修复 `KeycapState` 点击响应。 |
+| `a3c6bc1` / `7e03f84` | 穿搭三端分工（衣柜 `IsleTailorModal` + `IsleVoxelFittingStage`、梳妆台 `ValleyCharacterStudio`、图案工坊 `IsleDesignModal`），开档赠送衣柜/梳妆台配方（`recipes_diy` 55），拆分双件套裙装（`clothing_m5` 89/63，小屋 `191` SKU）并重建 `clothes` 区 14 实体 3D 展位。 |
+| `1ff0997` | 生活印记存折 v3（`6/25/19`、3 笺/日、+100 尾章、14 项专属兑换与 `里数`/`里程+`/`里程兑换` 禁用门禁）、纯单页 ABD 终端（`0.05%`）与 1 键番茄专注（`15/25/45`m）。 |
+| `fc14179` | 住宅改建「外观」页新增屋顶镶边色（`exterior.roof_alt_color`，7 色块），覆及全部 7 种屋顶与侧翼屋脊。 |
+| `1d1964c` | 环境 BGM 调度重做并移除 `starlight_over_quiet_water.mid`（留 3 首环境 `.mid`）、15 个 CC0 WAV 脚步/游泳音色库、字体与许可证更新、提交 `is_boundary_ridge` 与未自动加载的 `dev_presets/`。 |
+| `0d65dda` | 下线 HHA/1–5★ 评分（保留存档兼容壳与自然解锁条件），落地蓝图 v2 任天堂尺度房间（`fp_3x3`–`fp_5x4`，统一 `camera_zoom: 1.0`）。 |
+| `bf8a557` | 新增 `ValleyPetState`/`ValleyPetPresenter`/`ValleyResidentActor` 陪伴姿态与泪滴（已接 `ValleyPocketHud`）、`ValleyDesktopCaps`（待接线）及 `desktop_pet_check.gd`。 |
 
 ## M0–M9 基线阶段总表（2026-12-18 历史验收快照）
 
-> 下表保留 2026-12-18 收口时数字；其中 `lint 7/7` 与 `16 套` 为当时结果，`c65c4e6` 后现行门禁为 `6/6`、里程碑基线检查为 `15 套`（全部 `isle_*_check.gd` 共 `35 套`）。运行代码与配表中「晴风」旧名已清零。各阶段历史明细见合并归档 [acnh-m0-m9-baseline.md](archive/acnh-m0-m9-baseline.md)。
+> 下表保留 2026-12-18 收口时数字；其中 `lint 7/7` 与 `16 套` 为当时结果，`c65c4e6` 后现行门禁为 `6/6`、里程碑基线检查为 `15 套`（全部 `isle_*_check.gd` 共 `36 套`）。运行代码与配表中「晴风」旧名已清零。各阶段历史明细见合并归档 [acnh-m0-m9-baseline.md](archive/acnh-m0-m9-baseline.md)。
 
 | 阶段 | 核心范围 | 历史 Commit | 当时门禁 |
 | --- | --- | --- | --- |

@@ -386,7 +386,7 @@ func _process(delta: float) -> void:
 		_status_timer = maxf(0.0, _status_timer - delta)
 		if _status_timer <= 0.0:
 			_status_banner = ""
-		queue_redraw()
+			queue_redraw()
 		active_tick = true
 	if _craft_anim_t >= 0.0:
 		_craft_anim_t += delta

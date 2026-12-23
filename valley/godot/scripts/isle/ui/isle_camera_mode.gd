@@ -402,7 +402,7 @@ func _capture_polaroid_async() -> void:
 	if force_fail_for_test or DisplayServer.get_name() == "headless" or cap_vp == null or cap_vp.get_texture() == null:
 		capture_bubbles_suppressed.emit(false)
 		visible = true
-		if hud_ref != null:
+		if hud_ref != null and is_instance_valid(hud_ref):
 			hud_ref.visible = prev_hud_vis
 		_is_capturing = false
 		queue_redraw()
@@ -412,7 +412,7 @@ func _capture_polaroid_async() -> void:
 	await RenderingServer.frame_post_draw
 	if not is_open:
 		capture_bubbles_suppressed.emit(false)
-		if hud_ref != null:
+		if hud_ref != null and is_instance_valid(hud_ref):
 			hud_ref.visible = prev_hud_vis
 		_is_capturing = false
 		return

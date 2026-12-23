@@ -77,6 +77,7 @@ func _initialize() -> void:
 func _run_all() -> void:
 	var game_scn := load("res://scenes/main.tscn") as PackedScene
 	var game: Control = game_scn.instantiate() as Control
+	game.set("force_legacy_world", true)
 	root.add_child(game)
 	for _i in range(10):
 		await process_frame

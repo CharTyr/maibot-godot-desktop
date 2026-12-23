@@ -248,7 +248,8 @@ func redeem_miles_offer(
 	elif kind == "terraform_permit_pack":
 		if terraforming == null or not terraforming.has_method("unlock_permit"):
 			return {"ok": false, "reason": "missing_terraforming"}
-		var plist: Array = offer.get("permits", []) as Array
+		var plist_v: Variant = offer.get("permits", [])
+		var plist: Array = plist_v as Array if plist_v is Array else []
 		var any_locked := false
 		for pv in plist:
 			if not bool(terraforming.call("has_permit", String(pv))):
@@ -256,12 +257,18 @@ func redeem_miles_offer(
 				break
 		if not any_locked:
 			return {"ok": false, "reason": "already_redeemed"}
+		var newly_unlocked: Array[String] = []
 		for pv2 in plist:
 			var p_id := String(pv2)
 			if not bool(terraforming.call("has_permit", p_id)):
 				var up_r: Dictionary = terraforming.call("unlock_permit", p_id) as Dictionary
 				if not bool(up_r.get("ok", false)):
+					var up_arr_v: Variant = terraforming.get("unlocked_permits")
+					if up_arr_v is Array:
+						for rb_id in newly_unlocked:
+							(up_arr_v as Array).erase(rb_id)
 					return up_r
+				newly_unlocked.append(p_id)
 		wallet.spend_miles(cost)
 		if not redeemed_once.has(offer_id):
 			redeemed_once.append(offer_id)
@@ -410,14 +417,21 @@ func from_dict(d: Dictionary) -> void:
 	login_streak = maxi(0, int(d.get("login_streak", 0)))
 	last_login_day_key = int(d.get("last_login_day_key", -1))
 	last_interest_ym = String(d.get("last_interest_ym", ""))
-	for x in (d.get("redeemed_once", []) as Array): redeemed_once.append(String(x))
-	for x in (d.get("catalog_items", []) as Array): catalog_items.append(String(x))
+	var ro_v: Variant = d.get("redeemed_once", [])
+	if ro_v is Array:
+		for x in (ro_v as Array): redeemed_once.append(String(x))
+	var ci_v: Variant = d.get("catalog_items", [])
+	if ci_v is Array:
+		for x in (ci_v as Array): catalog_items.append(String(x))
 	daily_specials_day = int(d.get("daily_specials_day", -1))
-	for x in (d.get("daily_specials", []) as Array): daily_specials.append(String(x))
+	var ds_v: Variant = d.get("daily_specials", [])
+	if ds_v is Array:
+		for x in (ds_v as Array): daily_specials.append(String(x))
 	orders_day_key = int(d.get("orders_day_key", -1))
 	orders_high_water_day_key = maxi(orders_day_key, int(d.get("orders_high_water_day_key", orders_day_key)))
 	orders_today_count = clampi(int(d.get("orders_today_count", 0)), 0, MAX_DAILY_SHOPPING_ORDERS)
-	for pd in (d.get("pending_deliveries", []) as Array):
+	var pd_v: Variant = d.get("pending_deliveries", [])
+	for pd in (pd_v as Array if pd_v is Array else []):
 		if pd is Dictionary:
 			pending_deliveries.append((pd as Dictionary).duplicate(true))
 

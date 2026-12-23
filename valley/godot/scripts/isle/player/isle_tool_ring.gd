@@ -195,7 +195,8 @@ func to_dict() -> Dictionary:
 
 func from_dict(d: Dictionary) -> void:
 	reset_fresh(0)
-	var arr := d.get("ring_slots", []) as Array
+	var arr_v: Variant = d.get("ring_slots", [])
+	var arr: Array = arr_v as Array if arr_v is Array else []
 	for i in range(mini(RING_SIZE, arr.size())):
 		var rid := String(arr[i])
 		ring_slots[i] = "" if RETIRED_TOOL_IDS.has(rid) else rid

@@ -319,7 +319,7 @@ func is_onboarding_checkin_open() -> bool:
 
 func is_terraforming_bar_hit(screen_pos: Vector2) -> bool:
 	var tb = _peek_modal("terraforming_bar")
-	return tb != null and bool(tb.hit_test_point(screen_pos))
+	return tb != null and bool(tb.hit_test_point(screen_to_ui(screen_pos)))
 
 
 func get_initial_quality_mode() -> String:

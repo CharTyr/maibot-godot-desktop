@@ -156,7 +156,8 @@ func import_world_dict(world_d: Dictionary) -> void:
 	next_seq = maxi(1, int(world_d.get("next_seq", 1)))
 	_receipts = (world_d.get("receipts", {}) as Dictionary).duplicate(true) if (world_d.get("receipts") is Dictionary) else {}
 	_receipt_order.clear()
-	for r_id in (world_d.get("receipt_order", []) as Array):
+	var ro_v: Variant = world_d.get("receipt_order", [])
+	for r_id in (ro_v as Array if ro_v is Array else []):
 		_receipt_order.append(String(r_id))
 	var mods_d: Dictionary = world_d.get("modules", {}) as Dictionary if (world_d.get("modules") is Dictionary) else {}
 	for k in _module_order:

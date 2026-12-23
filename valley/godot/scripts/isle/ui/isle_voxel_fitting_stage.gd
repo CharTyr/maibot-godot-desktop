@@ -147,6 +147,10 @@ func set_bg_color(c: Color) -> void:
 
 
 func _sync_viewport_update_mode() -> void:
+	if not is_visible_in_tree():
+		_dragging = false
+		_drag_moved = false
+		_yaw_animating = false
 	if _is_headless or view == null:
 		return
 	view.render_target_update_mode = SubViewport.UPDATE_ALWAYS if is_visible_in_tree() else SubViewport.UPDATE_DISABLED

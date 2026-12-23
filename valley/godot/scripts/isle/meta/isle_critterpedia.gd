@@ -129,7 +129,8 @@ func from_dict(d: Dictionary) -> void:
 	entries.clear()
 	daily_fish_spawn_day_key = int(d.get("daily_fish_spawn_day_key", -1))
 	daily_fish_spawn_count = maxi(0, int(d.get("daily_fish_spawn_count", 0)))
-	var raw := d.get("entries", {}) as Dictionary
+	var raw_v: Variant = d.get("entries", {})
+	var raw: Dictionary = raw_v as Dictionary if raw_v is Dictionary else {}
 	for k in raw.keys():
 		if raw[k] is Dictionary:
 			entries[String(k)] = (raw[k] as Dictionary).duplicate(true)

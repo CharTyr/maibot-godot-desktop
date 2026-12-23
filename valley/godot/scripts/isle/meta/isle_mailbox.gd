@@ -103,14 +103,18 @@ func claim_attachment(mail_id: String, pockets: IslePocketsScript, wallet: IsleW
 	var l := letters[idx]
 	if bool(l.get("claimed", true)):
 		return {"ok": false, "reason": "already_claimed"}
-	var att := l.get("attachment", {}) as Dictionary
+	var att_v: Variant = l.get("attachment", {})
+	if not (att_v is Dictionary):
+		return {"ok": false, "reason": "corrupt_attachment"}
+	var att := att_v as Dictionary
 	var item_id := String(att.get("item_id", ""))
 	var qty := int(att.get("qty", 1)) if not item_id.is_empty() else 0
 	var bells := int(att.get("bells", 0))
 	if (not item_id.is_empty() and qty <= 0) or qty < 0 or bells < 0:
 		return {"ok": false, "reason": "corrupt_attachment"}
 	var var_s := String(att.get("variant", ""))
-	var meta_d := att.get("meta", {}) as Dictionary
+	var meta_v: Variant = att.get("meta", {})
+	var meta_d: Dictionary = meta_v as Dictionary if meta_v is Dictionary else {}
 
 	# Pre-check BOTH item space AND full Bell credit capacity BEFORE mutating anything!
 	if not item_id.is_empty():
@@ -158,14 +162,18 @@ func from_dict(d: Dictionary) -> void:
 		_import_corrupt_reasons.append("negative_mail_seq")
 	_mail_seq = maxi(0, raw_seq)
 	var seen_ids: Dictionary = {}
-	for lv in (d.get("letters", []) as Array):
+	var letters_v: Variant = d.get("letters", [])
+	for lv in (letters_v as Array if letters_v is Array else []):
 		if lv is Dictionary:
 			var ld := (lv as Dictionary).duplicate(true)
 			var lid := String(ld.get("id", ""))
 			if lid.is_empty() or seen_ids.has(lid):
 				_import_corrupt_reasons.append("invalid_or_duplicate_mail_id")
 			seen_ids[lid] = true
-			var att := ld.get("attachment", {}) as Dictionary
+			var att_lv: Variant = ld.get("attachment", {})
+			if not (att_lv is Dictionary):
+				_import_corrupt_reasons.append("corrupt_mail_attachment")
+			var att: Dictionary = att_lv as Dictionary if att_lv is Dictionary else {}
 			if not att.is_empty():
 				var aiid := String(att.get("item_id", ""))
 				if (not aiid.is_empty() and int(att.get("qty", 1)) <= 0) or int(att.get("qty", 0)) < 0 or int(att.get("bells", 0)) < 0:

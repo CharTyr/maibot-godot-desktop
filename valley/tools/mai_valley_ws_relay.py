@@ -50,36 +50,47 @@ async def _ws_handshake(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
     return True
 
 
-async def _ws_read_frame(reader: asyncio.StreamReader) -> Optional[tuple[int, bytes]]:
-    frag_opcode: Optional[int] = None
-    chunks = bytearray()
-    while True:
-        b2 = await reader.readexactly(2)
-        fin = (b2[0] & 0x80) != 0
-        opcode = b2[0] & 0x0F
-        masked = (b2[1] & 0x80) != 0
-        length = b2[1] & 0x7F
-        if length == 126:
-            length = struct.unpack("!H", await reader.readexactly(2))[0]
-        elif length == 127:
-            length = struct.unpack("!Q", await reader.readexactly(8))[0]
-        if length > 8 * 1024 * 1024:
-            return None
-        mask_key = await reader.readexactly(4) if masked else b""
-        payload = bytearray(await reader.readexactly(length)) if length > 0 else bytearray()
-        if masked and payload:
-            for i in range(len(payload)):
-                payload[i] ^= mask_key[i & 3]
-        if opcode in (0x8, 0x9, 0xA):
-            return (opcode, bytes(payload))
-        if opcode != 0x0:
-            frag_opcode = opcode
-            chunks.clear()
-        chunks.extend(payload)
-        if len(chunks) > 8 * 1024 * 1024:
-            return None
-        if fin:
-            return (frag_opcode or 0x1, bytes(chunks))
+class _WsFrameAssembler:
+    """Preserves RFC 6455 fragmented message state across interleaved Ping/Pong/Close control frames."""
+
+    def __init__(self) -> None:
+        self.frag_opcode: Optional[int] = None
+        self.chunks = bytearray()
+
+    async def read_frame(self, reader: asyncio.StreamReader) -> Optional[tuple[int, bytes]]:
+        while True:
+            b2 = await reader.readexactly(2)
+            fin = (b2[0] & 0x80) != 0
+            opcode = b2[0] & 0x0F
+            masked = (b2[1] & 0x80) != 0
+            length = b2[1] & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", await reader.readexactly(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", await reader.readexactly(8))[0]
+            if length > 8 * 1024 * 1024:
+                return None
+            mask_key = await reader.readexactly(4) if masked else b""
+            payload = bytearray(await reader.readexactly(length)) if length > 0 else bytearray()
+            if masked and payload:
+                for i in range(len(payload)):
+                    payload[i] ^= mask_key[i & 3]
+            if opcode in (0x8, 0x9, 0xA):
+                return (opcode, bytes(payload))
+            if opcode != 0x0:
+                self.frag_opcode = opcode
+                self.chunks.clear()
+            elif self.frag_opcode is None:
+                return None
+            self.chunks.extend(payload)
+            if len(self.chunks) > 8 * 1024 * 1024:
+                return None
+            if fin:
+                done_op = self.frag_opcode or 0x1
+                done_bytes = bytes(self.chunks)
+                self.frag_opcode = None
+                self.chunks.clear()
+                return (done_op, done_bytes)
 
 
 def _ws_encode_frame(opcode: int, payload: bytes) -> bytes:
@@ -166,19 +177,24 @@ class MaiValleyWsRelayHub:
             if self._opened_streams:
                 await writer.drain()
 
+        assembler = _WsFrameAssembler()
         try:
             while True:
-                frame = await _ws_read_frame(reader)
+                frame = await assembler.read_frame(reader)
                 if frame is None:
                     break
                 opcode, payload = frame
                 if opcode == 0x8:  # Close
-                    writer.write(_ws_encode_frame(0x8, b""))
-                    await writer.drain()
+                    async with self._game_lock:
+                        if not writer.is_closing():
+                            writer.write(_ws_encode_frame(0x8, b""))
+                            await writer.drain()
                     break
                 if opcode == 0x9:  # Ping -> Pong
-                    writer.write(_ws_encode_frame(0xA, payload))
-                    await writer.drain()
+                    async with self._game_lock:
+                        if not writer.is_closing():
+                            writer.write(_ws_encode_frame(0xA, payload))
+                            await writer.drain()
                     continue
                 if opcode != 0x1:
                     continue

@@ -202,6 +202,10 @@ static func play_footstep_at(
 	var now_ms: int = Time.get_ticks_msec()
 	if not ignore_cooldown and not is_landing and (now_ms - int(_last_play_ms.get(actor_key, -999)) < 90):
 		return
+	if _last_play_ms.size() > 64:
+		for k_old in _last_play_ms.keys():
+			if String(k_old).begins_with("__step_") and (now_ms - int(_last_play_ms[k_old]) > 5000):
+				_last_play_ms.erase(k_old)
 	_last_play_ms[actor_key] = now_ms
 
 	_footstep_variant_seq = (_footstep_variant_seq + 1) & 0x7FFFFFFF

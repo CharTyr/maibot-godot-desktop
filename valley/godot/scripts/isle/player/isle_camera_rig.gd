@@ -444,10 +444,11 @@ func _target_for_actor() -> Vector3:
 			var need_z := maxf(0.0, ((span_h_m - vis_h_m) / pitch_sin) * 0.5)
 			var half_bw := maxf(1.0, follow_bounds_rect.size.x * 0.5)
 			var half_bz := maxf(1.0, follow_bounds_rect.size.y * 0.5)
-			var wx := 0.12 if need_x <= 0.08 else clampf((need_x + 0.55) / half_bw, 0.42, 1.0)
-			var wz := 0.12 if need_z <= 0.08 else clampf((need_z + 0.45) / half_bz, 0.38, 1.0)
-			anchor.x *= wx
-			anchor.z = (target_actor.current_anchor_pos.z * wz) + 0.15
+			var room_c := follow_bounds_rect.get_center()
+			var wx := lerpf(0.12, clampf((need_x + 0.55) / half_bw, 0.42, 1.0), smoothstep(0.0, 0.25, need_x))
+			var wz := lerpf(0.12, clampf((need_z + 0.45) / half_bz, 0.38, 1.0), smoothstep(0.0, 0.25, need_z))
+			anchor.x = room_c.x + (target_actor.current_anchor_pos.x - room_c.x) * wx
+			anchor.z = room_c.y + (target_actor.current_anchor_pos.z - room_c.y) * wz + 0.15
 		return _clamp_camera_target(anchor)
 	return _clamp_camera_target(target_actor.current_anchor_pos + follow_offset)
 

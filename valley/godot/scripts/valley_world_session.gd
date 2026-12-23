@@ -1107,4 +1107,6 @@ func settle_asset(loader: ValleySceneLoader, hour: float, request_id: String, ui
 			bus.sync_all_scene_effectors(loader)
 			capture(loader, hour)
 			return {"ok": false, "reason": saved.reason}
+	while settlements.size() > 512:
+		settlements.erase(settlements.keys()[0])
 	return result

@@ -580,7 +580,8 @@ func from_dict(d: Dictionary) -> void:
 	var cap := int(d.get("capacity", 20))
 	capacity = cap if VALID_CAPACITIES.has(cap) else 20
 	slots.clear()
-	var src := d.get("slots", []) as Array
+	var src_v: Variant = d.get("slots", [])
+	var src: Array = src_v as Array if src_v is Array else []
 	for i in range(capacity):
 		if i < src.size() and src[i] is Dictionary and not (src[i] as Dictionary).is_empty():
 			var raw: Dictionary = src[i] as Dictionary

@@ -108,7 +108,48 @@ static func _read_process_rows() -> Dictionary:
 		return {"ok": false, "error": "当前桌面不支持读取运行中的应用"}
 	if OS.get_name() == "Windows":
 		return _read_windows_process_rows()
+	if OS.get_name() == "Linux":
+		var proc_res := _read_linux_proc_rows()
+		if bool(proc_res.get("ok", false)):
+			return proc_res
 	return _read_ps_process_rows()
+
+
+static func _read_linux_proc_rows() -> Dictionary:
+	var da := DirAccess.open("/proc")
+	if da == null:
+		return {"ok": false, "error": "无法访问 /proc"}
+	var rows: Array = []
+	da.list_dir_begin()
+	var entry := da.get_next()
+	while not entry.is_empty():
+		if da.current_is_dir() and entry.is_valid_int():
+			var proc_dir := "/proc/" + entry
+			var pname := ""
+			var exe_target := da.read_link(proc_dir + "/exe")
+			if not exe_target.is_empty():
+				if exe_target.ends_with(" (deleted)"):
+					exe_target = exe_target.substr(0, exe_target.length() - 10)
+				pname = exe_target.get_file().strip_edges()
+			if pname.is_empty():
+				var cmd_bytes := FileAccess.get_file_as_bytes(proc_dir + "/cmdline")
+				if not cmd_bytes.is_empty():
+					var nul_i := cmd_bytes.find(0)
+					var arg0_bytes := cmd_bytes.slice(0, nul_i) if nul_i >= 0 else cmd_bytes
+					var arg0 := arg0_bytes.get_string_from_utf8().strip_edges()
+					if not arg0.is_empty():
+						pname = arg0.split(" ", false, 1)[0].get_file().strip_edges()
+			if pname.is_empty():
+				pname = FileAccess.get_file_as_string(proc_dir + "/comm").strip_edges()
+			if not pname.is_empty():
+				rows.append({"process": pname, "title": ""})
+				if rows.size() > MAX_APPLICATIONS:
+					break
+		entry = da.get_next()
+	da.list_dir_end()
+	if rows.is_empty():
+		return {"ok": false, "error": "/proc 未返回任何运行中进程"}
+	return {"ok": true, "rows": rows}
 
 
 static func _read_ps_process_rows() -> Dictionary:
@@ -130,7 +171,7 @@ static func _read_ps_process_rows() -> Dictionary:
 static func _read_windows_process_rows() -> Dictionary:
 	var script: String = (
 		"[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
-		+ "Get-Process | ForEach-Object { $_.ProcessName + [char]9 + $_.MainWindowTitle }"
+		+ "Get-Process | ForEach-Object { $_.ProcessName + [char]9 + ($_.MainWindowTitle -replace '[\r\n\t]+', ' ') }"
 	)
 	var out: Array = []
 	var code: int = OS.execute("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], out)

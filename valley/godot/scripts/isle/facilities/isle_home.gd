@@ -396,13 +396,15 @@ func complete_pending_upgrade(tile_map: IsleTileMapScript = null, nook_miles: Is
 	for rid in get_unlocked_rooms():
 		if not rooms.has(rid):
 			rooms[rid] = _default_room_dict(rid)
-	# Re-anchor any wall decor onto the newly expanded main room walls (e.g. Tent -> S1 or S1 -> S2)!
-	if rooms.has("main"):
-		var main_d := rooms["main"] as Dictionary
-		var main_items: Array = main_d.get("items", []) as Array
-		if not main_items.is_empty():
-			main_d["items"] = _reanchor_room_wall_items("main", main_items)
-			rooms["main"] = main_d
+	# Re-anchor wall decor onto newly expanded room walls across all unlocked rooms!
+	for rid_re in get_unlocked_rooms():
+		if rooms.has(rid_re) and rooms[rid_re] is Dictionary:
+			var room_re := rooms[rid_re] as Dictionary
+			var items_v: Variant = room_re.get("items", [])
+			var room_items: Array = items_v as Array if items_v is Array else []
+			if not room_items.is_empty():
+				room_re["items"] = _reanchor_room_wall_items(rid_re, room_items)
+				rooms[rid_re] = room_re
 	if tile_map != null:
 		for pk in tile_map.placements.keys():
 			var p := tile_map.placements[pk] as Dictionary
@@ -714,7 +716,9 @@ func count_total_placed_furniture() -> int:
 	var n := 0
 	for rv in rooms.values():
 		if rv is Dictionary:
-			n += ((rv as Dictionary).get("items", []) as Array).size()
+			var it_v: Variant = (rv as Dictionary).get("items", [])
+			if it_v is Array:
+				n += (it_v as Array).size()
 	return n
 
 
@@ -724,7 +728,8 @@ func apply_interior_op(
 	db: IsleContentDBScript,
 	player_cell2: Vector2i = Vector2i(99999, 99999),
 	tile_map: IsleTileMapScript = null,
-	nook_miles: IsleNookMilesScript = null
+	nook_miles: IsleNookMilesScript = null,
+	catalog: Variant = null
 ) -> Dictionary:
 	## Unified atomic 3D room mutation engine (place / move / stow / set_theme / set_floor_pattern / set_roof_color).
 	## Validates every spatial invariant through IsleRoomLayout.can_place BEFORE mutating storage/pockets!
@@ -807,12 +812,13 @@ func apply_interior_op(
 		if not _is_decoratable_item(iid, db):
 			return {"ok": false, "reason": "not_decoratable"}
 
-		var check := IsleRoomLayoutScript.can_place(r_items, mask_info, iid, x2, z2, rot, db, "", player_cell2)
+		var check := IsleRoomLayoutScript.can_place(r_items, mask_info, iid, x2, z2, rot, db, "", player_cell2, catalog)
 		if not bool(check.get("ok", false)):
 			return check
 
 		var var_s := String(entry.get("variant", ""))
-		var meta_d := (entry.get("meta", {}) as Dictionary).duplicate(true)
+		var entry_meta_v: Variant = entry.get("meta", {})
+		var meta_d: Dictionary = (entry_meta_v as Dictionary).duplicate(true) if entry_meta_v is Dictionary else {}
 		var dur := int(entry.get("durability", 0))
 		# Deduct 1 from source AFTER full validation
 		if src == "storage":
@@ -868,7 +874,7 @@ func apply_interior_op(
 		var nx2 := int(op.get("x2", old_x2))
 		var nz2 := int(op.get("z2", old_z2))
 		var nrot := posmod(int(op.get("rot", old_rot)), 360)
-		var check := IsleRoomLayoutScript.can_place(r_items, mask_info, iid, nx2, nz2, nrot, db, uid, player_cell2)
+		var check := IsleRoomLayoutScript.can_place(r_items, mask_info, iid, nx2, nz2, nrot, db, uid, player_cell2, catalog)
 		if not bool(check.get("ok", false)):
 			return check
 
@@ -973,6 +979,8 @@ func apply_interior_op(
 		if need_count > 1 and (storage_free + pocket_free) < need_count:
 			return {"ok": false, "reason": "table_has_surface_items", "label": "请先收起桌面摆件"}
 
+		var saved_storage := storage_items.duplicate(true)
+		var saved_pocket_slots: Array = pockets.slots.duplicate(true) if pockets != null else []
 		var dest := ""
 		if not prefer_pocket and stage > 0 and can_store_item(iid, 1, var_s, meta_d, db):
 			_append_or_merge_storage(iid, 1, dur, var_s, meta_d, db)
@@ -1016,6 +1024,11 @@ func apply_interior_op(
 					"dest": sdest,
 				})
 		if stowed_surface.size() != stacked_indices.size():
+			storage_items = saved_storage
+			if pockets != null:
+				pockets.slots.clear()
+				for ps_v in saved_pocket_slots:
+					pockets.slots.append((ps_v as Dictionary).duplicate(true) if ps_v is Dictionary else {})
 			return {"ok": false, "reason": "table_has_surface_items", "label": "请先收起桌面摆件"}
 		remove_indices.sort()
 		for ri in range(remove_indices.size() - 1, -1, -1):
@@ -1154,28 +1167,34 @@ func from_dict(d: Dictionary) -> void:
 	else:
 		renovation.reset_fresh(stage, roof_color)
 	storage_items.clear()
-	for sv in (d.get("storage_items", []) as Array):
+	var st_arr_v: Variant = d.get("storage_items", [])
+	for sv in (st_arr_v as Array if st_arr_v is Array else []):
 		if sv is Dictionary:
 			var sv_id := String((sv as Dictionary).get("id", ""))
 			if sv_id in ["tool_slingshot", "tool_golden_slingshot"]:
 				continue
 			storage_items.append((sv as Dictionary).duplicate(true))
 	fridge_items.clear()
-	for fv in (d.get("fridge_items", []) as Array):
+	var fr_arr_v: Variant = d.get("fridge_items", [])
+	for fv in (fr_arr_v as Array if fr_arr_v is Array else []):
 		if fv is Dictionary:
 			fridge_items.append((fv as Dictionary).duplicate(true))
 	migration_overflow.clear()
-	for mv in (d.get("migration_overflow", []) as Array):
+	var mo_arr_v: Variant = d.get("migration_overflow", [])
+	for mv in (mo_arr_v as Array if mo_arr_v is Array else []):
 		if mv is Dictionary:
 			var mv_id := String((mv as Dictionary).get("id", ""))
 			if mv_id.is_empty() or mv_id in ["tool_slingshot", "tool_golden_slingshot"]:
 				continue
 			migration_overflow.append((mv as Dictionary).duplicate(true))
-	var rraw := d.get("rooms", {}) as Dictionary
+	var rraw_v: Variant = d.get("rooms", {})
+	var rraw: Dictionary = rraw_v as Dictionary if rraw_v is Dictionary else {}
 	var ver := int(d.get("_v", 1))
 	if not rraw.is_empty():
 		rooms = {}
 		for rid_k in rraw.keys():
+			if not (rraw[rid_k] is Dictionary):
+				continue
 			var rid := String(rid_k)
 			var rd_in := rraw[rid_k] as Dictionary
 			var rd_out := _default_room_dict(rid)
@@ -1205,7 +1224,8 @@ func from_dict(d: Dictionary) -> void:
 					hs_out[String(hk)] = bool((hs_in as Dictionary)[hk])
 			rd_out["hearth_states"] = hs_out
 			var out_items: Array = []
-			var in_items: Array = rd_in.get("items", []) as Array
+			var in_items_v: Variant = rd_in.get("items", [])
+			var in_items: Array = in_items_v as Array if in_items_v is Array else []
 			var mask_info: Dictionary = IsleInteriorSpecsScript.build_mask_info(get_room_spec(rid)) if ver < 2 else {}
 			var mig_db: IsleContentDBScript = _get_shared_layout_db() if not in_items.is_empty() else null
 			for it_v in in_items:

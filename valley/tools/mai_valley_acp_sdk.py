@@ -183,6 +183,10 @@ class MaiValleyClient:
                 if not chunk:
                     raise ConnectionError("Mai Valley RPC server closed the connection")
                 self._buf.extend(chunk)
+                if len(self._buf) > 8 * 1024 * 1024:
+                    self._buf.clear()
+                    self.close()
+                    raise MaiValleyRpcError(-32700, "Inbound RPC frame exceeded 8 MiB limit")
         except socket.timeout:
             return None
         finally:
@@ -213,7 +217,12 @@ class MaiValleyClient:
                 raise TimeoutError(f"Timed out waiting for RPC response to {method} (id={req_id})")
             if not raw_line:
                 continue
-            msg = json.loads(raw_line)
+            try:
+                msg = json.loads(raw_line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(msg, dict):
+                continue
             if "id" not in msg or msg.get("id") is None:
                 self.pending_events.append(msg)
                 continue
@@ -238,7 +247,12 @@ class MaiValleyClient:
                     break
                 if not raw_line:
                     continue
-                msg = json.loads(raw_line)
+                try:
+                    msg = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
                 if "id" not in msg or msg.get("id") is None:
                     self.pending_events.append(msg)
         out = list(self.pending_events)

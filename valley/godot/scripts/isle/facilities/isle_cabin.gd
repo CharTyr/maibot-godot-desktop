@@ -466,7 +466,8 @@ func buy(k: Node, id: String, uid: String, customer_order: bool = false, from_ca
 		orders.append({"id": id, "uid": uid, "due": day + 1})
 	else:
 		var added: Dictionary = k.pockets.add_item(id, 1, -1, "", {"stock_id": uid})
-		if not added.ok:
+		if not bool(added.get("ok", false)):
+			k.wallet.credit_bells(price, false)
 			return added
 		if stored:
 			warehouse.erase(uid)

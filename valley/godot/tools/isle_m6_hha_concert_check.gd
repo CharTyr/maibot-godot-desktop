@@ -323,13 +323,19 @@ func _run() -> void:
 		var hpr := hmod.get_panel_rect()
 		_assert(hpr.position.x >= 0.0 and hpr.position.y >= 0.0 and hpr.end.x <= sz.x and hpr.end.y <= sz.y, "HomeModal(upgrade) fits inside %dx%d" % [int(sz.x), int(sz.y)])
 		_assert(hmod._cta_rect.end.x <= hpr.end.x and hmod._cta_rect.end.y <= hpr.end.y, "HomeModal(upgrade) CTA inside panel at %dx%d" % [int(sz.x), int(sz.y)])
-	hmod.queue_free()
+	if hmod.get_parent() != null:
+		hmod.get_parent().remove_child(hmod)
+	hmod.free()
 
 	_finish(kernel)
 
 
 func _finish(kernel: Node) -> void:
 	if kernel != null and is_instance_valid(kernel):
-		kernel.queue_free()
+		if kernel.has_method("shutdown_kernel"):
+			kernel.call("shutdown_kernel")
+		if kernel.get_parent() != null:
+			kernel.get_parent().remove_child(kernel)
+		kernel.free()
 	print("M6_HHA_CONCERT_CHECK_RESULT pass=%d fail=%d" % [_pass, _fail])
 	quit(0 if _fail == 0 else 1)

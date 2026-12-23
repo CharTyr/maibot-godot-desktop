@@ -215,7 +215,8 @@ static func discover_ambient_tracks() -> Array[String]:
 func _is_diegetic_music_active(kernel: Variant) -> bool:
 	if kernel == null:
 		return false
-	if kernel.get("_live_song_steps_left") > 0:
+	var live_steps_v: Variant = kernel.get("_live_song_steps_left")
+	if live_steps_v != null and int(live_steps_v) > 0:
 		return true
 	var stage: Variant = kernel.get("interior_stage")
 	var concert: Variant = kernel.get("concert")
@@ -250,7 +251,8 @@ func _ambient_context() -> String:
 		hour = kernel._get_effective_isle_render_hour()
 	else:
 		var nat: Variant = _game_host.get("nature")
-		if nat != null and float(nat.get("rain")) > 0.35:
+		var rain_v: Variant = nat.get("rain") if nat != null else null
+		if rain_v != null and float(rain_v) > 0.35:
 			return "rain"
 		if _game_host.has_method("get_effective_render_hour"):
 			hour = _game_host.call("get_effective_render_hour")
@@ -807,6 +809,8 @@ func play_midi_file(path: String, mode: String = "chamber_original", soft_fade_i
 
 func start_loaded_song(song: Dictionary, mode: String = "chamber_original", soft_fade_in: bool = false) -> void:
 	ensure_music_bus()
+	if _warm_task != -1:
+		_finish_warmup()
 	ensure_soundbank_warm()
 	_ensure_voice_pool()
 	stop_playback()

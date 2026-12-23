@@ -161,6 +161,7 @@ func check_floors(game) -> void:
 
 func _run() -> void:
 	var game = load("res://scenes/main.tscn").instantiate()
+	game.set("force_legacy_world", true)
 	root.add_child(game)
 	game.autonomy_director.set_enabled(false)
 	var loader: ValleySceneLoader = game.scene_loader

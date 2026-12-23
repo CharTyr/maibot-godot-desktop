@@ -45,6 +45,8 @@ func wait_for_reply(target_actor: Variant) -> void:
 func show_reply(target_actor: Variant, text: String) -> void:
 	var clean := text.strip_edges()
 	if clean.is_empty():
+		if machine.state == PetState.State.THINKING and (target_actor == null or actor == null or target_actor == actor):
+			cancel_conversation()
 		return
 	bind_actor(target_actor)
 	_reply_text = clean
@@ -119,8 +121,20 @@ func _sync_actor_bubble() -> void:
 			_clear_owned_bubble()
 
 
+func _is_owned_bubble_active() -> bool:
+	if _bubble_emote.is_empty() or not _alive(actor):
+		return false
+	var info_v: Variant = actor.get("active_bubble_info")
+	if not (info_v is Dictionary) or (info_v as Dictionary).is_empty():
+		return false
+	var info := info_v as Dictionary
+	return String(info.get("emote", "")) == _bubble_emote and String(info.get("full_text", info.get("text", ""))) == _bubble_text
+
+
 func _show_owned_bubble(emote: String, text: String, duration: float) -> void:
-	_clear_owned_bubble()
+	if duration <= 0.0 and _bubble_emote == emote and _bubble_text == text and _is_owned_bubble_active():
+		return
+	_clear_owned_bubble(true)
 	if not _alive(actor):
 		return
 	if emote == "chat" and actor.has_method("show_dialogue_bubble"):
@@ -133,7 +147,7 @@ func _show_owned_bubble(emote: String, text: String, duration: float) -> void:
 	_bubble_text = text
 
 
-func _clear_owned_bubble() -> void:
+func _clear_owned_bubble(force_immediate: bool = false) -> void:
 	if _bubble_emote.is_empty():
 		return
 	if _alive(actor) and actor.has_method("clear_pixel_bubble"):
@@ -144,12 +158,20 @@ func _clear_owned_bubble() -> void:
 			var current_text := String(info.get("full_text", info.get("text", "")))
 			# Never erase a bubble subsequently produced by autonomy, fishing, or another game system.
 			if current_emote == _bubble_emote and current_text == _bubble_text:
-				actor.clear_pixel_bubble()
+				var still_paginating := false
+				if not force_immediate and _bubble_emote == "chat" and machine.state == PetState.State.IDLE:
+					var pages_v: Variant = actor.get("_bubble_pages")
+					var pidx_v: Variant = actor.get("_bubble_page_idx")
+					var timer_v: Variant = actor.get("_bubble_timer")
+					if pages_v is Array and (pages_v as Array).size() > 1 and pidx_v != null and timer_v != null:
+						still_paginating = int(pidx_v) < (pages_v as Array).size() - 1 and float(timer_v) > 0.0
+				if not still_paginating:
+					actor.clear_pixel_bubble()
 	_bubble_emote = ""
 	_bubble_text = ""
 
 
 func _clear_actor_presentation() -> void:
-	_clear_owned_bubble()
+	_clear_owned_bubble(true)
 	if _alive(actor) and actor.has_method("set_pet_presentation"):
 		actor.set_pet_presentation(PetState.State.IDLE)

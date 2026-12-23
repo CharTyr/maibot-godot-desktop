@@ -128,6 +128,7 @@ func _glass_emission(rec: Dictionary) -> float:
 func _run() -> void:
 	print("USER_DATA_DIR ", OS.get_user_data_dir())
 	var game = load("res://scenes/main.tscn").instantiate()
+	game.set("force_legacy_world", true)
 	root.add_child(game)
 	game.autonomy_director.set_enabled(false)
 	await _step(4)

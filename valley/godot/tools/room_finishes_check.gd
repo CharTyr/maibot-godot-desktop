@@ -41,6 +41,7 @@ func check_recipes() -> void:
 func _run() -> void:
 	check_recipes()
 	var game = load("res://scenes/main.tscn").instantiate()
+	game.set("force_legacy_world", true)
 	root.add_child(game)
 	game.autonomy_director.set_enabled(false)
 	game.load_standalone_scene(1)

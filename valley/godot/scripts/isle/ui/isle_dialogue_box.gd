@@ -41,6 +41,7 @@ var _pan_accum: float = 0.0
 var _is_compact: bool = false
 var _ui_tier: int = M.TIER_DESKTOP
 var _kstate: M.KeycapState = M.KeycapState.new()
+var _last_idle_bob_px: int = -999
 
 
 func _ready() -> void:
@@ -113,6 +114,7 @@ func _load_current_page() -> void:
 	_pan_accum = 0.0
 	_choice_pop_started = _text_done and not _choices.is_empty()
 	_choice_pop_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+	_last_idle_bob_px = -999
 	_kstate.reset(self)
 	queue_redraw()
 
@@ -148,21 +150,33 @@ func _process(delta: float) -> void:
 	if not is_open:
 		return
 	_bob_t += delta
+	var needs_draw := false
 	if not _text_done:
 		var prev_i := int(_shown_chars)
 		_shown_chars = minf(float(_tokens.size()), _shown_chars + delta * 34.0)
 		var cur_i := int(_shown_chars)
-		if cur_i > prev_i and (cur_i % 3 == 0):
-			ValleyPocketUiTheme.play_sfx("blip", self)
+		if cur_i > prev_i:
+			needs_draw = true
+			if cur_i % 3 == 0:
+				ValleyPocketUiTheme.play_sfx("blip", self)
 		if cur_i >= _tokens.size():
 			_text_done = true
+			needs_draw = true
 	if _text_done and not _choices.is_empty():
 		if not _choice_pop_started:
 			_choice_pop_started = true
 			_choice_pop_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+			needs_draw = true
 		elif _choice_pop_t < 1.0:
 			_choice_pop_t = minf(1.0, _choice_pop_t + delta / 0.150)
-	queue_redraw()
+			needs_draw = true
+	if _text_done and (_choices.is_empty() or _choice_pop_t >= 1.0):
+		var cur_bob_px := int(roundf(sin(_bob_t * TAU * 2.8) * 2.0)) if _choices.is_empty() else int(roundf(sin(_bob_t * TAU * 3.0) * 1.0))
+		if cur_bob_px != _last_idle_bob_px:
+			_last_idle_bob_px = cur_bob_px
+			needs_draw = true
+	if needs_draw:
+		queue_redraw()
 
 
 func compute_choice_layout() -> void:

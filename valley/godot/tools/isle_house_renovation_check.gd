@@ -222,6 +222,8 @@ func _roof_ramp_row_counts(node: Node) -> Dictionary:
 					out[r] = int(out.get(r, 0)) + 1
 		for c in n.get_children():
 			stack.append(c)
+	if node != null and is_instance_valid(node) and node.get_parent() == null:
+		node.free()
 	return out
 
 
@@ -238,6 +240,8 @@ func _boot_isolated_kernel(slot: String, now_utc: int, skip_onboarding: bool = f
 
 func _teardown_kernel(k: Node) -> void:
 	if k != null and is_instance_valid(k):
+		if k.has_method("shutdown_kernel"):
+			k.call("shutdown_kernel")
 		if k.get_parent() != null:
 			k.get_parent().remove_child(k)
 		k.free()

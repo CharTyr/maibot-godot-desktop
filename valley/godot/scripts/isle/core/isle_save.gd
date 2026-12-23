@@ -98,8 +98,10 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 			for k in ["closet", "tailor", "designs", "diving", "visitors", "starlight"]:
 				if not mods.has(k):
 					mods[k] = {}
-			var sh: Dictionary = (mods.get("shop", {}) as Dictionary).duplicate(true)
-			var hw := int((mods.get("clock", {}) as Dictionary).get("high_water_day_key", -1))
+			var sh_v: Variant = mods.get("shop", {})
+			var sh: Dictionary = (sh_v as Dictionary).duplicate(true) if sh_v is Dictionary else {}
+			var clk_v: Variant = mods.get("clock", {})
+			var hw := int((clk_v as Dictionary).get("high_water_day_key", -1)) if clk_v is Dictionary else -1
 			if not sh.has("t1_opened_day_key"):
 				sh["t1_opened_day_key"] = hw if int(sh.get("stage", 0)) >= 1 else -1
 			sh["t2_pending_day_key"] = int(sh.get("t2_pending_day_key", -1))
@@ -108,7 +110,8 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 			if ob_v is Dictionary:
 				var ob: Dictionary = (ob_v as Dictionary).duplicate(true)
 				if bool(ob.get("phone_unlocked", false)):
-					var apps: Array = (ob.get("unlocked_apps", []) as Array).duplicate()
+					var apps_v: Variant = ob.get("unlocked_apps", [])
+					var apps: Array = (apps_v as Array).duplicate() if apps_v is Array else []
 					if not apps.has("designs"):
 						apps.append("designs")
 						ob["unlocked_apps"] = apps

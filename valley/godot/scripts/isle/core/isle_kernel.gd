@@ -923,7 +923,7 @@ func check_and_apply_day_rollover(is_offline_boot: bool = false) -> Dictionary:
 			_sync_main_island_npcs()
 		if sum_d.get("renovation_delivered") is Dictionary:
 			_on_house_renovation_delivered_visual(sum_d["renovation_delivered"] as Dictionary)
-		event_bus.day_rolled_over.emit(clock.get_current_day_key(), int(ev.get("delta_days", 0)))
+		event_bus.day_rolled_over.emit(clock.get_current_day_key(), int(ev.get("delta_days", 0)), sum_d)
 		_apply_season_visuals()
 		_sync_almanac_context()
 		if world_props != null and player_actor != null:

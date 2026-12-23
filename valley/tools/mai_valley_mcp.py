@@ -54,12 +54,12 @@ def tools_for(cid: str):
     hero_desc = (
         "start_activity {kind: read/sit/rest/sleep/view/stroll/shop/decorate, uid?: 家具编号, room?: main前厅收银台/left家具厅/clothes服装间/right工具种子间/upstairs搭档二楼, action_id?: 替换活动或换房时传当前编号}。买完直接传当前 action_id 和 kind:decorate，角色会自己出店回家。"
         "finish_activity 自然收尾，cancel_activity 立即停止，均需 {action_id}。"
-        "walk 用 {destination: shore/fishing_spot/manager/home/shop/partner_cabin/plaza/dock}、{pid} 或 {cx,cz}。"
+        "walk 用 {destination: shore/fishing_spot/manager/home/shop/partner_cabin/partner_cabin_plaza/diy_workbench/plaza/dock}、{pid} 或 {cx,cz}。"
         "若 cabin_pending 为真，用 place_partner_cabin {prefer_plaza?:true, cx?, cz?} 安放搭档小屋。"
         "找不到鱼影时先到岸边。步行和 cast_line {cx,cz} 返回 action_id，用 wait_action 等结果。摘果、农务、拾取用 tend {pid}。取木和采矿先 walk {pid}，到达后 tend {pid,task}，task 取 targets 的 chop_tree 或 hit_rock。"
         "eat_meal / sell_pocket {slot,item} 传观察原值（跳过 locked 或变质食物）；manage_pocket {op:lock/unlock/split/move/sort, slot?, to_slot?, qty?} 管理口袋；"
         "在家中可用 store_item {mode:deposit/withdraw/fridge_deposit/fridge_withdraw, slot, qty?} 存取家庭仓库或冰箱；工作台/炉灶旁可用 craft_diy {recipe_id, qty?} 制作与下厨；claim_mail {mail_id?} 领取信箱包裹。"
-        "wear {slot,item} 穿上背包衣物，或 {part,garment_id,dye} 换装；wear_design {design_id,garment_id?,slot?} / clear_design {slot} 穿脱自制图案。"
+        "buy_display {item_id,stock_id,to_closet?,dye?,wear_now?} 购买店内展品（服饰可直入衣橱并试穿）；wear {slot,item} 穿上背包衣物，或 {part,garment_id,dye} 换装；wear_design {design_id,garment_id?,slot?} / clear_design {slot} 穿脱自制图案。"
         "decorate {room,kind:place,source:pocket/storage,slot,item,x2,z2,rot}，move 改传 uid 和坐标角度，stow 只需 room,kind,uid。"
         "住宅改建：preview_renovation 只读预览报价；propose_renovation 提交草案；contribute_renovation {bells?/coins?,item_id?,qty?} 筹备期投入。"
     )
@@ -188,11 +188,11 @@ class _SingleSlot:
             return {"ok": True, **{k: world[k] for k in ("displays", "prices", "inbound", "shop", "names", "sales_rooms") if k in world}}
         view = {"ok": True, "char_id": self.cid, **world["scene"]}
         for key in (
-            "name", "role", "region", "cabin_pending", "tent_pending", "in_cabin", "cell",
+            "name", "role", "region", "day_key", "cabin_pending", "tent_pending", "in_cabin", "cell",
             "inventory", "ugc_remaining_today", "ugc_crafted", "known_recipes",
             "cooking_unlocked", "mailbox", "unwatered_flowers_count", "unwatered_crops_count",
-            "nearest_unwatered_flora", "document", "wallet", "targets", "fishing_spots",
-            "fishing_state", "renovation",
+            "nearest_unwatered_flora", "document", "wallet", "life_marks", "targets", "fishing_spots",
+            "fishing_state", "renovation", "active_event", "visitors_today", "starry_night",
         ):
             if key in world and key not in view:
                 view[key] = world[key]

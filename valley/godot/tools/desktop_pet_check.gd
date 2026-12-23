@@ -227,6 +227,13 @@ func _run() -> void:
 		fake.presentation == PetStateScript.State.IDLE and other_fake.presentation == PetStateScript.State.THINKING,
 		"5.8 Switching actors releases the previous actor's presentation"
 	)
+	presenter.show_reply(other_fake, "   ")
+	_assert(
+		presenter.machine.state == PetStateScript.State.IDLE
+		and other_fake.presentation == PetStateScript.State.IDLE
+		and other_fake.active_bubble_info.is_empty(),
+		"5.9 Empty/whitespace reply cleanly cancels thinking state without freezing"
+	)
 	presenter.reset()
 
 	# 6. Actor-side 0.25s interruptible transitions

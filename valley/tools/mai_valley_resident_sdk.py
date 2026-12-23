@@ -731,11 +731,19 @@ class MaiValleyResidentClient:
 
     def buy_display(
         self, item_id: str, stock_id: str, *, request_id: str,
+        to_closet: bool = False, dye: int = 0, wear_now: bool = False,
         epoch: Optional[int] = None, lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Buy a specific physical display for the hero. Use isle.displays for its stock ID."""
+        args: Dict[str, Any] = {"item_id": item_id, "stock_id": stock_id}
+        if to_closet:
+            args["to_closet"] = True
+        if dye != 0:
+            args["dye"] = int(dye)
+        if wear_now:
+            args["wear_now"] = True
         return self.action_submit(
-            "buy_display", {"item_id": item_id, "stock_id": stock_id},
+            "buy_display", args,
             request_id=request_id, epoch=epoch, lease_id=lease_id,
         )
 

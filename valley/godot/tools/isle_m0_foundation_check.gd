@@ -232,14 +232,10 @@ func _run_all() -> void:
 	var game_scn := load("res://scenes/main.tscn") as PackedScene
 	var game: Control = game_scn.instantiate() as Control
 	root.add_child(game)
-	await _frames(6)
-	# Boot IsleKernel directly in volatile mode
-	game.set("isle_mode_active", true)
-	var kernel = load("res://scripts/isle/core/isle_kernel.gd").new()
-	kernel.name = "IsleKernelM0Test"
-	game.add_child(kernel)
-	game.set("isle_kernel", kernel)
-	var boot_r: Dictionary = kernel.boot(game, PackedStringArray(["--isle", "--volatile-world", "--isle-layout=0"]))
+	await _frames(4)
+	# Re-boot single clean IsleKernel directly in volatile mode (shuts down default startup kernel cleanly)
+	var boot_r: Dictionary = game.boot_isle_kernel(PackedStringArray(["--isle", "--volatile-world", "--isle-layout=0", "--no-resident-gateway"]))
+	var kernel = game.get("isle_kernel")
 	await _frames(6)
 	_check(bool(boot_r.get("ok", false)) and kernel.player_actor != null, "isle_kernel_live_boot_ok")
 	_check(kernel.player_actor.state == ValleyResidentActor.State.DRIVEN, "player_avatar_enters_driven_state")
@@ -274,6 +270,11 @@ func _run_all() -> void:
 	var p2: Vector3 = kernel.player_actor.current_anchor_pos
 	_check(cw_ok and p2.x < p1.x - 0.3, "click_to_walk_moves_player_west", "p1.x=%.2f p2.x=%.2f" % [p1.x, p2.x])
 
+	if is_instance_valid(game):
+		if kernel != null and is_instance_valid(kernel) and kernel.has_method("shutdown_kernel"):
+			kernel.shutdown_kernel()
+		root.remove_child(game)
+		game.free()
 	# Clean up temp dirs
 	OS.execute("rm", ["-rf", tmp_root, rec_root, tmp_root + "_fi", tmp_root + "_mig"])
 

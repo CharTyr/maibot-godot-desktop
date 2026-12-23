@@ -243,7 +243,6 @@ static func apply_rollover_days(
 	var m5_diving: Variant = m3.get("diving", null)
 	var m6_island_eval: Variant = m3.get("island_eval", null)
 	var m6_concert: Variant = m3.get("concert", null)
-	var m6_home_eval: Variant = m3.get("home_eval", null)
 	var m7_flora: Variant = m3.get("flora_genetics", null)
 	var m7_farming: Variant = m3.get("farming", null)
 	var m7_gyroids: Variant = m3.get("gyroids", null)
@@ -260,10 +259,10 @@ static func apply_rollover_days(
 			summary["life_marks_archived_count"] = int(arch_ro.get("archived_count", 0))
 			summary["life_marks_archived_reward"] = int(arch_ro.get("total_reward", 0))
 
+	if nook_miles != null and not sim_days.is_empty():
+		nook_miles.record_stat("days_visited", 1)
 	for dk_v in sim_days:
 		var dk := int(dk_v)
-		if nook_miles != null:
-			nook_miles.record_stat("days_visited", 1)
 		# Activate scheduled Town Hall upgrade & pending Island Ordinance FIRST so today's ecology obeys the new ordinance immediately!
 		if m4_town_hall != null and m4_town_hall.has_method("on_day_rollover"):
 			var v_cnt := int(m4_villagers.call("get_villager_count")) if (m4_villagers != null and m4_villagers.has_method("get_villager_count")) else 0
@@ -282,7 +281,7 @@ static func apply_rollover_days(
 		var raining_today := IsleWeatherScript.is_precipitating(world_seed, dk, clock.hemisphere)
 		if tile_map != null:
 			# M7-A: Mendelian Flower Genetics & breeding MUST run BEFORE resetting watered_today!
-			var day_season := clock.get_season_id()
+			var day_season := clock.get_season_id_for_day_key(dk)
 			if m7_flora != null and m7_flora.has_method("on_day_rollover"):
 				var fg_sum: Dictionary = m7_flora.call("on_day_rollover", tile_map, db, world_seed, dk, is_fwd_hw, rained_yesterday, raining_today, is_beautiful, day_season) as Dictionary
 				var bred_now := int(fg_sum.get("bred", 0))
@@ -331,7 +330,7 @@ static func apply_rollover_days(
 			summary["branches_added"] = int(summary["branches_added"]) + _replenish_branches(tile_map, trees, world_seed, dk)
 			summary["stones_added"] = int(summary.get("stones_added", 0)) + _replenish_stones(tile_map, trees, world_seed, dk)
 			summary["shells_added"] = int(summary["shells_added"]) + _replenish_shells(tile_map, trees, db, world_seed, dk)
-			summary["lake_forage_added"] = int(summary.get("lake_forage_added", 0)) + _replenish_lake_forage(tile_map, trees, db, world_seed, dk, rained_yesterday, clock.get_season_id())
+			summary["lake_forage_added"] = int(summary.get("lake_forage_added", 0)) + _replenish_lake_forage(tile_map, trees, db, world_seed, dk, rained_yesterday, day_season)
 			if rocks_dig != null and rocks_dig.has_method("on_day_rollover"):
 				var r_sum: Dictionary = rocks_dig.call("on_day_rollover", tile_map, world_seed, dk)
 				summary["fossils_added"] = int(summary.get("fossils_added", 0)) + int(r_sum.get("fossils_added", 0))
@@ -436,7 +435,8 @@ static func apply_rollover_days(
 		if not is_mgr_only_ro and m7_cafe != null and cafe_elig_ro >= 3 and not bool(m7_cafe.get("is_open")):
 			var pc_ro: Vector2i = m3.get("player_cell", Vector2i(-1, -1)) as Vector2i
 			var occ_ro: Array[Vector2i] = []
-			for ov in (m3.get("npc_cells", []) as Array):
+			var npc_cells_v: Variant = m3.get("npc_cells", [])
+			for ov in (npc_cells_v as Array if npc_cells_v is Array else []):
 				if ov is Vector2i:
 					occ_ro.append(ov as Vector2i)
 			var cf_res: Dictionary = m7_cafe.call("try_open_seaside_cabin", tile_map, cafe_elig_ro, cur_dk, m3_mailbox, pc_ro, occ_ro) as Dictionary

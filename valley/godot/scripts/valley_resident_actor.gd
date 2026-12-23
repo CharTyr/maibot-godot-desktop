@@ -56,8 +56,6 @@ const DIRECTIONAL_PROPS: Array[String] = [
 	"shovel",
 	"shovel_flimsy",
 	"shovel_golden",
-	"slingshot",
-	"slingshot_golden",
 	"vault_pole",
 	"ladder"
 ]
@@ -884,7 +882,7 @@ func get_fishing_motion_phase() -> String:
 
 func play_tool_action(action_kind: String, target_world_pos: Vector3 = Vector3.ZERO, extra: Dictionary = {}) -> bool:
 	## Trigger a full-body 3D voxel + handheld tool animation (net swoop, axe chop, shovel dig,
-	## rock whack, watering pour + droplets, slingshot sky shot + pellet, river vault arc,
+	## rock whack, watering pour + droplets, river vault arc,
 	## cliff ladder climb, star wand twirl + sparkles, pinwheel gust, uchiwa fan, lightstick wave,
 	## lantern salute, gift sack jingle).
 	var norm_k: String = IsleVoxelToolMotionScript.normalize_kind(action_kind)
@@ -1156,10 +1154,6 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 		if stage_multi > _tool_action_fx_stage and DisplayServer.get_name() != "headless":
 			_tool_action_fx_stage = stage_multi
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
-	elif _tool_action_kind == "shoot_slingshot":
-		if u >= 0.46 and _tool_action_fx_stage == 0:
-			_tool_action_fx_stage = 1
-			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "shoot_slingshot", _resolve_tool_fx_local_origin(), fwd_v, nf)
 	elif _tool_action_kind == "star_wand":
 		if u >= 0.18 and _tool_action_fx_stage == 0:
 			_tool_action_fx_stage = 1

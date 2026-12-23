@@ -188,7 +188,7 @@ static func get_item_footprint(item_id: String, db: IsleContentDBScript, rot_deg
 			d2 = clampi(int((fp as Array)[1]), 1, 10)
 		else:
 			var cat := String(def.get("category", ""))
-			if cat in ["fish", "bug", "fossil"]:
+			if cat in ["fish", "bug"]:
 				w2 = 2; d2 = 2
 	var norm_rot := posmod(rot_deg, 360)
 	if norm_rot == 90 or norm_rot == 270:

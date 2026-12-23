@@ -335,7 +335,7 @@ func _open_slot_popover(slot_idx: int) -> void:
 	var is_music_rec := db.item_has_tag(iid, "music_record")
 	if is_music_rec:
 		_popover_actions.append({"id": "register_record", "label": "收录曲目", "icon": "music", "primary": true})
-	if cat == "furniture" or cat == "fence" or (cat == "fossil" and iid != "fossil_unassessed"):
+	if cat == "furniture" or cat == "fence":
 		_popover_actions.append({"id": "place_3d", "label": "摆放", "icon": "sofa", "primary": not is_music_rec})
 	elif bool(IsleFoodEcologyScript.can_prep_live_critter(iid, db).get("ok", false)):
 		_popover_actions.append({"id": "prep_fresh", "label": "处理成生鲜"})

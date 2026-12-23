@@ -73,8 +73,6 @@ const BUILDING_PLACEMENT_KINDS: Array[String] = [
 	"villager_house",
 	"villager_plot",
 	"housing_plot",
-	"museum_tent",
-	"museum_building",
 	"shop_t1",
 	"shop_t2",
 	"tailor_site",

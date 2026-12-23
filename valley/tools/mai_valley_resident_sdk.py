@@ -686,13 +686,13 @@ class MaiValleyResidentClient:
         return self.action_submit("water_crop", args, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
 
     def start_activity(
-        self, kind: str, *, request_id: str, uid: str = "", action_id: str = "", room: str = "main",
+        self, kind: str, *, request_id: str, uid: str = "", action_id: str = "", room: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Start leisure or replace the observed action_id. A receipt acknowledges the route."""
-        return self.action_submit(
-            "start_activity", {"kind": kind, "uid": uid, "action_id": action_id, "room": room},
-            request_id=request_id,
-        )
+        args: Dict[str, Any] = {"kind": kind, "uid": uid, "action_id": action_id}
+        if room is not None and room != "":
+            args["room"] = room
+        return self.action_submit("start_activity", args, request_id=request_id)
 
     def finish_activity(self, action_id: str, *, request_id: str) -> Dict[str, Any]:
         """End a pause naturally, including returning any borrowed book."""

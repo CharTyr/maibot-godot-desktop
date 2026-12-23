@@ -25,7 +25,6 @@ const VOXEL_TOOL_IDS: PackedStringArray = [
 	"camp_axe_flimsy", "camp_axe_stone", "camp_axe_iron", "camp_axe_golden",
 	"shovel_flimsy", "shovel", "shovel_golden",
 	"watering_can_flimsy", "watering_can", "watering_can_golden",
-	"slingshot", "slingshot_golden",
 	"vault_pole", "ladder", "star_wand",
 	"spring_lantern_hand", "glow_lightstick", "pinwheel", "uchiwa_fan", "gift_sack",
 	"umbrella", "rain_umbrella",
@@ -254,8 +253,6 @@ static func get_hand_pose_spec(prop_id: String) -> Dictionary:
 		return {"mode": "carry", "rot_deg": Vector3(14.0, 58.0, 24.0), "grip_nudge_v": Vector3(0.2, 0.0, 0.2)}
 	if pid.begins_with("shovel"):
 		return {"mode": "carry", "rot_deg": Vector3(14.0, 26.0, 24.0), "grip_nudge_v": Vector3(0.2, 0.0, 0.2)}
-	if pid.begins_with("slingshot"):
-		return {"mode": "carry", "rot_deg": Vector3(16.0, -14.0, 22.0), "grip_nudge_v": Vector3(0.3, 0.0, 0.3)}
 	if pid == "vault_pole":
 		return {"mode": "carry", "rot_deg": Vector3(12.0, 18.0, 20.0), "grip_nudge_v": Vector3(0.3, 0.0, 0.2)}
 	if pid == "ladder":
@@ -326,8 +323,6 @@ static func build_voxel_tool(prop_id: String, paint_ramp: String = "", hand_side
 			_build_shovel(b, pid, paint_ramp)
 		"watering_can_flimsy", "watering_can", "watering_can_golden":
 			_build_watering_can(root, b, pid, paint_ramp)
-		"slingshot", "slingshot_golden":
-			_build_slingshot(root, b, pid, paint_ramp)
 		"vault_pole":
 			_build_vault_pole(b, paint_ramp)
 		"ladder":
@@ -669,45 +664,7 @@ static func _build_watering_can(root: Node3D, b: VoxelMeshBuilder, pid: String, 
 
 
 # ==============================================================================
-# 6. SLINGSHOTS (standard walnut Y-fork + coral elastic / golden winged fork + ruby)
-# ==============================================================================
-static func _build_slingshot(root: Node3D, b: VoxelMeshBuilder, pid: String, paint_ramp: String) -> void:
-	var is_golden := pid.ends_with("_golden")
-	var wood_hi := Color("#F9D86A") if is_golden else Color("#BE884C")
-	var wood_mid := Color("#DFA42B") if is_golden else Color("#925E36")
-	var wood_dk := Color("#A46E18") if is_golden else Color("#643E26")
-	var grip_triad := _paint_ramp_triad(
-		paint_ramp if pid == "slingshot" else "",
-		Color("#F28894") if is_golden else Color("#72CEA8"),
-		Color("#CE384E") if is_golden else Color("#429C80"),
-		Color("#8E2434") if is_golden else Color("#2A6856")
-	)
-	var band_c := Color("#ECC456") if is_golden else Color("#DF5648")
-	var pouch_c := Color("#7E3C30") if is_golden else Color("#643E2A")
-
-	b.box(Vector3(0.0, 0.4, 0.0), Vector3(1.9, 6.8, 1.9), wood_mid)
-	b.box(Vector3(0.0, -3.1, 0.0), Vector3(2.2, 1.3, 2.2), wood_dk)
-	b.box(Vector3(0.0, 0.0, 0.0), Vector3(2.2, 3.4, 2.2), grip_triad[1])
-	b.box(Vector3(0.0, 4.2, 0.0), Vector3(3.0, 1.7, 1.9), wood_mid)
-	if is_golden:
-		b.box(Vector3(0.0, 4.2, 0.95), Vector3(1.5, 1.5, 0.85), Color("#CE384E"))
-	for sx in [-1.0, 1.0]:
-		b.beam(Vector3(sx * 1.0, 4.4, 0.0), Vector3(sx * 4.0, 8.8, 0.2), Vector2(1.55, 1.55), wood_hi)
-		b.beam(Vector3(sx * 4.0, 8.8, 0.2), Vector3(sx * 4.4, 11.8, 0.2), Vector2(1.45, 1.45), wood_mid)
-		b.box(Vector3(sx * 4.4, 12.0, 0.2), Vector3(1.7, 1.2, 1.7), grip_triad[1])
-		if is_golden:
-			b.box(Vector3(sx * 5.4, 10.8, 0.2), Vector3(1.3, 2.2, 1.0), wood_hi)
-		b.beam(Vector3(sx * 4.2, 11.6, 0.0), Vector3(sx * 1.0, 8.8, -3.6), Vector2(0.85, 0.85), band_c)
-	b.box(Vector3(0.0, 8.6, -3.8), Vector3(2.6, 1.9, 1.2), pouch_c)
-
-	var fork_anchor := Node3D.new()
-	fork_anchor.name = "ForkTipAnchor"
-	fork_anchor.position = Vector3(0.0, 10.6, 0.4) * V
-	root.add_child(fork_anchor)
-
-
-# ==============================================================================
-# 7. VAULTING POLE
+# 6. VAULTING POLE
 # ==============================================================================
 static func _build_vault_pole(b: VoxelMeshBuilder, paint_ramp: String) -> void:
 	var bam_hi := Color("#DEC06E")
@@ -999,21 +956,20 @@ static func _build_umbrella(b: VoxelMeshBuilder, cloth_ramp: String, hand_side: 
 	b.beam(j2, j3, Vector2(1.78, 1.78), handle_hi)
 	b.beam(j3, j4, Vector2(1.88, 1.88), brass_hi)
 
-	# 2. Straight Solid Hardwood Shaft + Sliding Brass Runner (scaled cleanly to VoxelActorRig chibi proportions!)
-	var hub_y := 37.5
-	var r_sc := 0.76
-	b.box(Vector3(0.0, 20.1, 0.0), Vector3(1.44, 34.4, 1.44), shaft_mid)
-	b.box(Vector3(0.0, 20.1, 0.32), Vector3(0.88, 34.0, 0.88), shaft_hi)
-	b.box(Vector3(0.0, 28.8, 0.0), Vector3(2.15, 1.55, 2.15), brass_mid)
-	b.box(Vector3(0.0, 27.9, 0.0), Vector3(1.80, 0.60, 1.80), shaft_dk)
+	# 2. Straight Solid Hardwood Shaft + Sliding Brass Runner (full-scale classic canopy proportions)
+	var hub_y := 44.5
+	b.box(Vector3(0.0, 23.6, 0.0), Vector3(1.44, 41.4, 1.44), shaft_mid)
+	b.box(Vector3(0.0, 23.6, 0.32), Vector3(0.88, 41.0, 0.88), shaft_hi)
+	b.box(Vector3(0.0, 34.0, 0.0), Vector3(2.15, 1.55, 2.15), brass_mid)
+	b.box(Vector3(0.0, 33.1, 0.0), Vector3(1.80, 0.60, 1.80), shaft_dk)
 	b.box(Vector3(0.0, hub_y - 1.25, 0.0), Vector3(2.26, 1.30, 2.26), shaft_dk)
 
 	# 3. 16-Segment (8-Gore x 2 Sub-Facets) 5-Band Plump Bell Canopy Dome
 	var hub_v := Vector3(0.0, hub_y, 0.0)
 	var n_seg := 16
 	var ang_off := PI / 8.0
-	var base_r: Array[float] = [1.35, 5.25, 9.50, 13.15, 15.35, 16.40]
-	var base_dy: Array[float] = [0.25, -0.50, -1.85, -3.90, -6.15, -7.70]
+	var base_r: Array[float] = [1.65, 7.20, 13.05, 18.10, 21.15, 22.65]
+	var base_dy: Array[float] = [0.30, -0.60, -2.25, -4.75, -7.50, -9.45]
 
 	var outer_grid: Array = []
 	var inner_grid: Array = []
@@ -1027,14 +983,14 @@ static func _build_umbrella(b: VoxelMeshBuilder, cloth_ramp: String, hand_side: 
 			var rr := base_r[r_idx]
 			var yy := base_dy[r_idx]
 			if r_idx in [2, 3, 4]:
-				yy += 0.20 if is_rib else -0.12
+				yy += 0.24 if is_rib else -0.14
 			elif r_idx == 5:
-				# Scalloped valence border: dips at the 8 rib tips, arches +1.05V up at gore centers!
-				rr = 16.55 if is_rib else 15.85
-				yy = -7.90 if is_rib else -6.85
+				# Scalloped valence border: dips at the 8 rib tips, arches +1.30V up at gore centers!
+				rr = 22.85 if is_rib else 21.90
+				yy = -9.70 if is_rib else -8.40
 			var p_out := (hub_v + dir_xz * rr + Vector3(0.0, yy, 0.0)) * V
-			var r_in := maxf(1.20, rr - 0.62)
-			var y_in := yy - 0.74
+			var r_in := maxf(1.20, rr - 0.68)
+			var y_in := yy - 0.78
 			var p_in := (hub_v + dir_xz * r_in + Vector3(0.0, y_in, 0.0)) * V
 			row_out.append(p_out)
 			row_in.append(p_in)
@@ -1091,29 +1047,29 @@ static func _build_umbrella(b: VoxelMeshBuilder, cloth_ramp: String, hand_side: 
 		var dir_r := Vector3(cos(rib_ang), 0.0, sin(rib_ang))
 
 		# Diagonal stretcher strut from sliding brass runner out to mid-dome hinge
-		var st_p0 := dir_r * 0.90 + Vector3(0.0, 29.0, 0.0)
-		var st_p1 := dir_r * (13.0 * r_sc) + Vector3(0.0, hub_y - 3.70, 0.0)
-		b.beam(st_p0, st_p1, Vector2(0.72, 0.72), strut_c)
-		b.box(st_p1, Vector3(1.04, 0.98, 1.04), brass_dk)
+		var st_p0 := dir_r * 0.90 + Vector3(0.0, 34.2, 0.0)
+		var st_p1 := dir_r * 14.2 + Vector3(0.0, hub_y - 4.55, 0.0)
+		b.beam(st_p0, st_p1, Vector2(0.76, 0.76), strut_c)
+		b.box(st_p1, Vector3(1.08, 1.00, 1.08), brass_dk)
 
 		# Under-canopy wooden rib spine
-		var rb_mid := dir_r * (13.0 * r_sc) + Vector3(0.0, hub_y - 3.45, 0.0)
-		var rb_tip := dir_r * 16.48 + Vector3(0.0, hub_y - 8.15, 0.0)
-		b.beam(dir_r * 1.65 + Vector3(0.0, hub_y - 1.05, 0.0), rb_mid, Vector2(0.72, 0.72), shaft_mid)
-		b.beam(rb_mid, rb_tip, Vector2(0.68, 0.68), shaft_mid)
+		var rb_mid := dir_r * 14.2 + Vector3(0.0, hub_y - 4.25, 0.0)
+		var rb_tip := dir_r * 22.75 + Vector3(0.0, hub_y - 9.95, 0.0)
+		b.beam(dir_r * 1.85 + Vector3(0.0, hub_y - 1.15, 0.0), rb_mid, Vector2(0.74, 0.74), shaft_mid)
+		b.beam(rb_mid, rb_tip, Vector2(0.70, 0.70), shaft_mid)
 
 		# Crisp outer rib seam spine along the dome curve so all 8 gores read sharply at 16px/m!
-		var or1 := dir_r * 5.25 + Vector3(0.0, hub_y - 0.25, 0.0)
-		var or2 := dir_r * 9.50 + Vector3(0.0, hub_y - 1.55, 0.0)
-		var or3 := dir_r * 13.15 + Vector3(0.0, hub_y - 3.60, 0.0)
-		var or4 := dir_r * 16.55 + Vector3(0.0, hub_y - 7.75, 0.0)
-		b.beam(or1, or2, Vector2(0.52, 0.52), seam_ridge_c)
-		b.beam(or2, or3, Vector2(0.52, 0.52), seam_ridge_c)
-		b.beam(or3, or4, Vector2(0.50, 0.50), seam_ridge_c)
+		var or1 := dir_r * 7.20 + Vector3(0.0, hub_y - 0.30, 0.0)
+		var or2 := dir_r * 13.05 + Vector3(0.0, hub_y - 1.90, 0.0)
+		var or3 := dir_r * 18.10 + Vector3(0.0, hub_y - 4.40, 0.0)
+		var or4 := dir_r * 22.85 + Vector3(0.0, hub_y - 9.50, 0.0)
+		b.beam(or1, or2, Vector2(0.54, 0.54), seam_ridge_c)
+		b.beam(or2, or3, Vector2(0.54, 0.54), seam_ridge_c)
+		b.beam(or3, or4, Vector2(0.52, 0.52), seam_ridge_c)
 
 		# Turned walnut & brass ferrule bead at each of the 8 rib tips!
-		b.box(dir_r * 16.80 + Vector3(0.0, hub_y - 8.05, 0.0), Vector3(1.18, 1.18, 1.18), handle_dk)
-		b.box(dir_r * 17.22 + Vector3(0.0, hub_y - 8.22, 0.0), Vector3(0.82, 0.82, 0.82), brass_mid)
+		b.box(dir_r * 23.20 + Vector3(0.0, hub_y - 9.85, 0.0), Vector3(1.24, 1.24, 1.24), handle_dk)
+		b.box(dir_r * 23.75 + Vector3(0.0, hub_y - 10.05, 0.0), Vector3(0.86, 0.86, 0.86), brass_mid)
 
 	# 5. Top Leather/Walnut Rosette Cap & Turned Brass Spire Finial
 	b.voxel_oct_cyl(Vector3(0.0, hub_y + 0.40, 0.0), 2.05, 0.78, handle_dk)

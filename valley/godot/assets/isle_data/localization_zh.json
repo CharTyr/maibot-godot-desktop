@@ -37,15 +37,6 @@
       "voice_pitch": 1.12,
       "appearance_seed": "secretary_kui_sun"
     },
-    "curator_moyu": {
-      "id": "curator_moyu",
-      "name": "墨羽",
-      "role": "自然博物馆长",
-      "nameplate_bg": "#583733",
-      "nameplate_fg": "#FAF4E6",
-      "voice_pitch": 0.84,
-      "appearance_seed": "curator_moyu_owl"
-    },
     "stargazer_xinglan": {
       "id": "stargazer_xinglan",
       "name": "星澜",
@@ -99,15 +90,6 @@
       "nameplate_fg": "#FAF8F0",
       "voice_pitch": 1.04,
       "appearance_seed": "botanist_qinghe_mint"
-    },
-    "turnip_caiya": {
-      "id": "turnip_caiya",
-      "name": "菜芽",
-      "role": "周日大头菜小贩",
-      "nameplate_bg": "#6A8F44",
-      "nameplate_fg": "#FAF8F0",
-      "voice_pitch": 1.26,
-      "appearance_seed": "turnip_caiya_sprout"
     },
     "musician_xian": {
       "id": "musician_xian",

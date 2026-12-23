@@ -1,7 +1,7 @@
 extends RefCounted
 class_name IsleBuildingSites
 ## Shared authoritative 4x3 facility building site registry & validator (Opus M5 §1.1 & §5 #4, hardened M7 P1-01).
-## Prevents any building (Shop T1/T2, Tailor Site/Shop, Museum, Cafe, Houses) from blocking another storefront,
+## Prevents any building (Shop T1/T2, Tailor Site/Shop, Cafe, Houses) from blocking another storefront,
 ## bridge, ramp, player, NPC, OR deleting player-planted flowers/orchards/money trees!
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
@@ -12,8 +12,6 @@ const BUILDING_KINDS: Array[String] = [
 	"villager_tent",
 	"villager_house",
 	"villager_plot",
-	"museum_tent",
-	"museum_building",
 	"shop_t1",
 	"shop_t2",
 	"tailor_site",

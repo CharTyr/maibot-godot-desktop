@@ -36,7 +36,7 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 		var out := w.duplicate(true)
 		if out.get("modules") is Dictionary:
 			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
-			for k in ["tool_ring", "diy", "sky_gifts", "rocks_dig", "critterpedia", "museum"]:
+			for k in ["tool_ring", "diy", "sky_gifts", "rocks_dig", "critterpedia"]:
 				if not mods.has(k):
 					mods[k] = {}
 			# Normalize early-M1 v1 pre-checkin saves that recorded days_visited=1 / legacy default name before pre-checkin rollover pause.
@@ -63,7 +63,7 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 		var out := w.duplicate(true)
 		if out.get("modules") is Dictionary:
 			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
-			for k in ["mailbox", "home", "shop", "nook_stop", "turnips"]:
+			for k in ["mailbox", "home", "shop", "nook_stop"]:
 				if not mods.has(k):
 					mods[k] = {}
 			out["modules"] = mods

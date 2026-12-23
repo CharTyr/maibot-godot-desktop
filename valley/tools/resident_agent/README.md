@@ -41,7 +41,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 ```
 
    - **端口占用回退**：桌面端默认监听 `127.0.0.1:19780`，占用时顺序尝试 `+0..15` 并最终回退临时端口 `0`，同时写入 `user://resident_gateway_port.json`（停止时校验 PID 归属再清理；SDK 端口发现自动过滤已退出 PID）。可通过 `--resident-port=<port>` 或 `MAI_VALLEY_RESIDENT_PORT` 覆盖；网关限制并逐出空闲未认证连接。
-   - **Web / 远程 WebSocket 中继**：先运行 `python3 mai_valley_ws_relay.py --ws-port 19781 --tcp-port 19780`（默认均绑定 `127.0.0.1`）。游戏侧按 `--resident-ws=<ws://...>` → `MAI_VALLEY_RESIDENT_WS` → `user://audio_settings.json` 的 `resident_ws_url` 连接（仅 Isle 内核读取 `audio_settings.json`；切槽位时 `main_valley_v3.gd` 当前不透传 `--resident-ws=`）。走中继时桌面端须加 `--no-resident-gateway` 避免占端口。断线后 `2.5s` 自动重连；中继自身无鉴权、仅接受 1 条活跃游戏 WS，且 WS 断开会关闭全部本地 TCP 客户端；`54aa2f3` 起强制 `8 MiB` 分片帧与 SDK 单行上限、慢 TCP 隔离（`2 MiB` 缓冲 / `1.5s` 排空超时）、建流互斥锁及 MCP `waits_lock` 线程安全。
+   - **Web / 远程 WebSocket 中继**：先运行 `python3 mai_valley_ws_relay.py --ws-port 19781 --tcp-port 19780`（默认均绑定 `127.0.0.1`）。游戏侧按 `--resident-ws=<ws://...>` → `MAI_VALLEY_RESIDENT_WS` → `user://audio_settings.json` 的 `resident_ws_url` 连接（仅 Isle 内核读取 `audio_settings.json`；切槽位时 `main_valley_v3.gd` 会自动透传 `--resident-ws=`）。走中继时桌面端须加 `--no-resident-gateway` 避免占端口。断线后 `2.5s` 自动重连；中继自身无鉴权、仅接受 1 条活跃游戏 WS，且 WS 断开会关闭全部本地 TCP 客户端；`54aa2f3` 起强制 `8 MiB` 分片帧与 SDK 单行上限、慢 TCP 隔离（`2 MiB` 缓冲 / `1.5s` 排空超时）、建流互斥锁及 MCP `waits_lock` 线程安全。
 4. 启动服务并调用 `observe`。工具发现不占角色；首次调用自动连接，每 `4s` 心跳续租，默认租约 **`60s`**（范围 `400ms..180s`）。退出、`release` 或失效后由本地生活接续（搭档离场宽限 `30s`）。
 
 ## MCP 工具清单
@@ -53,8 +53,8 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 | `shop` | 全部 | 聚合 `observe["isle"]` 返回真实库存、价格、在途商品与搭档可用展位（注：Python SDK 无 `shop()` 方法，直接读 `observe()["isle"]`）。 |
 | `act` | 全部 | 提交动词 `{"verb", "args", "request_id?"}`；`both` 模式支持可选 `resident` 参数。 |
 | `release` | 全部 | 释放租约，交回本地自主生活。 |
-| `try_on` | `clover` | 在服装间传 `item_id` 与 `stock_id` 返回正/侧/背三视图，不扣款不改穿搭。**注意**：`both` 模式下 `try_on` 不接受 `resident` 参数，始终针对 `clover`。 |
-| `wait_action` | `clover` | 等到 `action_id` 结束或到达 `phase`（`seconds`: `0..60`，默认 `15`）。超时保留活动。**注意**：`both` 模式下不接受 `resident` 参数，始终针对 `clover`。 |
+| `try_on` | `clover` | 在服装间传 `item_id` 与 `stock_id` 返回正/侧/背三视图，不扣款不改穿搭。`both` 模式允许附带可选 `resident`（仅支持 `clover`，传 `starter_uchi` 返回 `wrong_role`）。 |
+| `wait_action` | `clover` | 等到 `action_id` 结束或到达 `phase`（`seconds`: `0..60`，默认 `15`）。超时保留活动。`both` 模式允许附带可选 `resident`（仅支持 `clover`，传 `starter_uchi` 返回 `wrong_role`）。 |
 
 > **观察字段位置提醒**：网关原始 SDK `client.observe()` 将海岛数据放在 `obs["isle"]` 下（例如 `obs["isle"]["scene"]["conversation"]`、`obs["isle"]["cabin_pending"]`、`obs["isle"]["journal"]`）；MCP 的 `observe` 工具会自动将其拍平到顶层便于调用。
 
@@ -93,7 +93,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
   - `wear`: `{slot, item}`（穿上背包衣物并收入衣橱）或 `{part, garment_id, dye}`（切换 `wardrobe.owned` 已有配色；空编号卸下配饰或回基础款）。
   - `wear_design`: `{design_id, garment_id?: "canvas_tee", slot?: ""}`（水中不可用）；`clear_design`: `{slot?: "outfit"}`。
 - **室内布置与活动编排**：
-  - `start_activity`: `{kind: "read"|"sit"|"rest"|"sleep"|"view"|"stroll"|"shop"|"decorate", room?, uid?, action_id?}`。**默认房间注意**：内核对 `shop` 缺省 `"left"`，而 Python SDK `start_activity()` 默认传 `room="main"`，建议显式传 `room`。替换活动、逛店跨厅或买完直接回家布置时，均需带上当前 `action_id`。
+  - `start_activity`: `{kind: "read"|"sit"|"rest"|"sleep"|"view"|"stroll"|"shop"|"decorate", room?, uid?, action_id?}`。不传 `room` 时由内核按活动选择默认房间（`shop` 默认 `"left"`，居家活动默认当前所在房间；Python SDK `start_activity()` 现已默认 `room=None` 透传内核默认值）。替换活动、逛店跨厅或买完直接回家布置时，均需带上当前 `action_id`。
   - `finish_activity` / `cancel_activity`: `{action_id}`（读书收尾请在 `read` 阶段调 `finish_activity` 让角色还书）。活动结果仅在本次运行内保留最近 12 条。
   - `decorate`: 需先进入 `decorate` 阶段并传当前 `room`：
     - `place`: `{room, kind: "place", source: "pocket"|"storage", slot, item, x2, z2, rot}`

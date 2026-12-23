@@ -31,13 +31,16 @@
 - **双地貌开局与分职穿搭体系**：支持海岛/湖区（各 4 种布局），3D 体素骨架 `VoxelActorRig`；日常换装与图案叠印走家用衣柜（`IsleTailorModal` + `IsleVoxelFittingStage`），容貌发型走梳妆台（`ValleyCharacterStudio` 精简模式），纹样绘制走图案工坊（`IsleDesignModal`）。
 - **全屏 3D 体素木雕工坊**：从 DIY 工作台进入（`IsleWoodcraftStudioModal`），提供 `8×8×8` / `12×12×12` 双体素网格、5 种木工造型、10 材质 + 4 功能体素（坐垫/台面/暖灯/花簇）与 3D DDA 雕刻工具，成品接入 `IsleUgcRegistry`。
 - **操作、寻路与镜头**：类 RimWorld 自由漫游镜头（`WASD`/方向键/中键平移、`Q`/`E`/`,`/`.`/右键 `±18°` 斜看、滚轮与触控板双指纵滑/捏合缩放、`Home` 回中）；五层语义寻路（路/花代价权重、多目标单遍 A*、任意角度拉绳平滑、Pure-Pursuit 与窄桥礼让）、角色碰撞、左键直触/多选项胶囊与 3D 包围盒拾取，手机浏览器单指拖拽/双指捏合。
-- **核心生态、家园与界面**：零耐久工具手持使用（气球/弹弓/工作台改色/星级与风水评分已下线，铲子可直接挖除岩石，化石可请搭档辨认并 3D 摆放）；蓝图 v2 任天堂尺度室内（支持屋顶镶边色与按占用格计费的储物/冰箱）、三面墙交互窗帘、五房间搭档小屋（`191` SKU / `160` 仓容、`clothes` 区 14 实体展位 + 步入式试衣间）、固定 3 槽 `.mvsave.json` 存档与合并写盘；`印记` 存折（含 1 键番茄钟专注）、纯 ABD 储蓄终端与 4px 间距 EPD 掌机 UI。
+- **核心生态、家园与界面**：零耐久工具手持使用（气球/弹弓/工作台改色/星级与风水评分/博物馆/大头菜/化石/掌机指南已移除，铲子可直接挖除岩石）；蓝图 v2 任天堂尺度室内（支持屋顶镶边色与按占用格计费的储物/冰箱）、三面墙交互窗帘、五房间搭档小屋（`191` SKU / `160` 仓容、`clothes` 区 14 实体展位 + 步入式试衣间）、固定 3 槽 `.mvsave.json` 存档与合并写盘；`印记` 存折（含 1 键番茄钟专注）、纯 ABD 储蓄终端与 4px 间距 EPD 掌机 UI。
 - **音景与 SMF `.mid` 音乐**：35 个互质周期零接缝 Ogg 自然音景 + 15 个 CC0 真实录音 WAV 脚步/划水银行（13 材质 + 水膜/拂叶，失焦自动压低 `SFX` 保留白噪音），以及 `ValleyMidiSequencer` 直读的 3 首环境 `.mid` 与 12 首四声部黑胶 `.mid` 留声机。
 - **AI-Native 双模共居**：默认回环 TCP `127.0.0.1:19780`（含 `user://resident_gateway_port.json` 自动发现）、`WebSocketPeer` 中继（`mai_valley_ws_relay.py`，默认 `19781`）与 stdio MCP（`1.4.0`，支持 `clover` / `starter_uchi` / `both`）；离线维持克制自治、只读气质衍生、11 套体素微剧场动作与双人小互动，并已合入陪伴聊天表现层（`ValleyPetPresenter` / `ValleyPetState`）与桌面能力助手（`ValleyDesktopCaps`，待接线）。具体数值与近期提交统一维护在 [docs/acnh_phase_progress.md](docs/acnh_phase_progress.md)。
 
 ## 快速验证
 
 ```sh
+# 一键契约门禁 + 核心回归 + 重新打包角色接入包（--full 可跑全量）
+GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot ./valley/tools/build_all.sh
+
 # 契约门禁（6 项：M1、M2、M4 含 M4b、M5、M6、M7）
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/lint_valley_contracts.py --with-godot
 

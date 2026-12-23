@@ -1,8 +1,8 @@
 extends RefCounted
 class_name IsleContentDB
-## Authoritative read-only content catalog for MaiValley ACNH Isle mode.
-## Loads localization, items_core, nook_miles, recipes_diy, critters_fish, critters_bugs, and fossils.
-## Auto-registers fish, bugs, and assessed fossils into `items` so pockets, sales, museum, and 3D thumb baker
+## Authoritative read-only content catalog for MaiValley dual-resident world.
+## Loads localization, items_core, nook_miles, recipes_diy, critters_fish, and critters_bugs.
+## Auto-registers fish and bugs into `items` so pockets, sales, and 3D thumb baker
 ## share ONE unified authoritative ID space.
 
 const PATH_L10N := "res://assets/isle_data/localization_zh.json"
@@ -11,7 +11,6 @@ const PATH_MILES := "res://assets/isle_data/nook_miles.json"
 const PATH_DIY := "res://assets/isle_data/recipes_diy.json"
 const PATH_FISH := "res://assets/isle_data/critters_fish.json"
 const PATH_BUGS := "res://assets/isle_data/critters_bugs.json"
-const PATH_FOSSILS := "res://assets/isle_data/fossils.json"
 const PATH_VILLAGERS := "res://assets/isle_data/villagers_pool.json"
 const PATH_TOWN_HALL := "res://assets/isle_data/town_hall.json"
 const PATH_CONSTRUCTION := "res://assets/isle_data/construction.json"
@@ -38,8 +37,6 @@ var fish: Array = []
 var fish_by_id: Dictionary = {}
 var bugs: Array = []
 var bugs_by_id: Dictionary = {}
-var fossils: Array = []
-var fossils_by_id: Dictionary = {}
 var villagers_pool: Array = []
 var villagers_by_id: Dictionary = {}
 var personalities: Dictionary = {}
@@ -81,7 +78,6 @@ func load_all() -> bool:
 	var diy_doc := _load_json(PATH_DIY)
 	var fish_doc := _load_json(PATH_FISH)
 	var bugs_doc := _load_json(PATH_BUGS)
-	var fossils_doc := _load_json(PATH_FOSSILS)
 	var vil_doc := _load_json(PATH_VILLAGERS)
 	var th_doc := _load_json(PATH_TOWN_HALL)
 	var con_doc := _load_json(PATH_CONSTRUCTION)
@@ -164,28 +160,6 @@ func load_all() -> bool:
 						"tags": ["critter", "bug", "donatable"],
 					}
 
-	fossils = fossils_doc.get("fossils", []) as Array
-	fossils_by_id.clear()
-	for fs in fossils:
-		if fs is Dictionary:
-			var fsd := fs as Dictionary
-			var fsid := String(fsd.get("id", ""))
-			if fsid != "":
-				fossils_by_id[fsid] = fsd
-				if not items.has(fsid):
-					items[fsid] = {
-						"name": String(fsd.get("name", fsid)),
-						"category": "fossil",
-						"stack_limit": 1,
-						"sell_price": int(fsd.get("price", 1500)),
-						"buy_price": 0,
-						"icon": "star",
-						"color": "#DFCBB0",
-						"fossil_set": String(fsd.get("set", "standalone")),
-						"blurb": String(fsd.get("blurb", "")),
-						"tags": ["fossil", "assessed", "donatable"],
-					}
-
 	# M4 Villagers Pool + auto-registered Framed Villager Photos!
 	personalities = (vil_doc.get("personalities", {}) as Dictionary).duplicate(true)
 	hobbies = (vil_doc.get("hobbies", {}) as Dictionary).duplicate(true)
@@ -256,7 +230,7 @@ func load_all() -> bool:
 	# M4 Mystery Island Archetypes
 	mystery_archetypes = (mys_doc.get("archetypes", []) as Array).duplicate(true)
 
-	# M5 Deep-Sea Creatures (32 species; NEVER marked donatable while MUSEUM_ENABLED=false!)
+	# M5 Deep-Sea Creatures (32 species; zero donatable tags — museum module removed)
 	sea_creatures = (sea_doc.get("sea_creatures", []) as Array).duplicate(true)
 	sea_by_id.clear()
 	for sc_v in sea_creatures:
@@ -617,10 +591,6 @@ func get_fish(fid: String) -> Dictionary:
 
 func get_bug(bid: String) -> Dictionary:
 	return bugs_by_id.get(bid, {}) as Dictionary
-
-
-func get_fossil(fid: String) -> Dictionary:
-	return fossils_by_id.get(fid, {}) as Dictionary
 
 
 func get_sea_creature(sid: String) -> Dictionary:

@@ -62,7 +62,7 @@ func _run() -> void:
 	_assert(all_prefixed, "All sea creature IDs are unique and start with 'sea_'")
 	_assert(seen_sizes.size() == 5, "All 5 shadow sizes (1..5) appear in sea creatures (got %d)" % seen_sizes.size())
 	_assert(seen_speeds.size() == 4, "All 4 speed tiers (0..3) appear in sea creatures (got %d)" % seen_speeds.size())
-	_assert(not IsleKernelScript.MUSEUM_ENABLED and not any_donatable, "MUSEUM_ENABLED=false and zero sea_ items carry donatable tag")
+	_assert(not any_donatable, "Zero sea_ items carry retired donatable tag")
 
 	# 2. Sea field & TileNav isolation (Opus §4 Invariant #4)
 	var nav_h0 := _nav_hash(kernel.tile_nav)

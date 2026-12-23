@@ -1,11 +1,9 @@
 extends SceneTree
 ## M3 Economy, Home Loans (6 rooms + 5000 storage), General Store T1, Nook Stop ATM,
-## Exact 4-Pattern Markov Turnip Market (100,000-sample statistical verification!),
 ## Rollback Exploitation Guards, Customization Kit Durability Reset & Dual-Res UI Bounds Check!
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
-const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleIslandGenScript = preload("res://scripts/isle/world/isle_island_gen.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
@@ -18,7 +16,6 @@ const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboard
 const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
 const IsleShopScript = preload("res://scripts/isle/facilities/isle_shop.gd")
 const IsleNookStopScript = preload("res://scripts/isle/facilities/isle_nook_stop.gd")
-const IsleTurnipMarketScript = preload("res://scripts/isle/facilities/isle_turnip_market.gd")
 const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 const IsleDayRolloverScript = preload("res://scripts/isle/world/isle_day_rollover.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
@@ -44,7 +41,7 @@ func _initialize() -> void:
 func _run_all() -> void:
 	var db := IsleContentDBScript.new()
 	_check(db.load_all(), "m3_content_db_loads")
-	_check(db.has_item("turnip") and db.has_item("customization_kit") and db.has_item("nook_miles_ticket") and db.has_item("furn_kitchen_stove"), "m3_new_economy_items_present")
+	_check(not db.has_item("turnip") and db.has_item("customization_kit") and db.has_item("nook_miles_ticket") and db.has_item("furn_kitchen_stove"), "m3_new_economy_items_present")
 
 	# === 1. Full 8-Stage House Loan Ladder + 6 Rooms + 5,000 Storage & Indoor Grid Decorator ===
 	var tm := IsleTileMapScript.new()
@@ -193,64 +190,7 @@ func _run_all() -> void:
 	var rb_int := nstop.on_day_rollover(db, wallet, mbox, 20260501, 209, "2026-06")
 	_check(int(rb_int.get("interest", 0)) == 0, "m3_monthly_interest_rollback_proof")
 
-	# === 4. Exact 4-Pattern Markov Turnip Market + 100,000-Sample Statistical Verification + Rollback Spoilage! ===
-	var tmkt := IsleTurnipMarketScript.new()
-	var tp := IslePocketsScript.new(); tp.setup(db, 20)
-	wallet.pocket_bells = 25000
-	# First week ever is guaranteed Small Spike (3)
-	tmkt.ensure_week_generated(700, 20260501)
-	_check(tmkt.current_pattern == IsleTurnipMarketScript.PATTERN_SMALL_SPIKE, "m3_turnip_first_week_guaranteed_small_spike")
-	# Buy 100 turnips on Sunday 09:00; reject Monday buy; reject Sunday sell!
-	var bt_mon := tmkt.buy_turnips(10, 700, 1, 9, 0, tp, wallet, 20260501)
-	var bt_sun := tmkt.buy_turnips(100, 700, 0, 9, 0, tp, wallet, 20260501)
-	var st_sun := tmkt.sell_all_turnips(0, 10, tp, wallet, miles)
-	_check(not bool(bt_mon.get("ok", true)) and bool(bt_sun.get("ok", false)) and tp.count_item("turnip") == 100 and not bool(st_sun.get("ok", true)), "m3_turnip_sunday_buy_and_no_sunday_sell")
-	# Selling on Mon AM pays exact qty * halfday_prices[0]
-	var sell_mon := tmkt.sell_all_turnips(1, 10, tp, wallet, miles)
-	_check(bool(sell_mon.get("ok", false)) and int(sell_mon.get("revenue", 0)) == 100 * tmkt.halfday_prices[0], "m3_turnip_mon_am_sell_exact")
-	# Clock rollback spoils BOTH pocket AND home-stored turnips IMMEDIATELY!
-	wallet.pocket_bells = 25000
-	tmkt.buy_turnips(100, 700, 0, 9, 0, tp, wallet, 20260501)
-	tmkt.buy_turnips(50, 700, 0, 9, 0, tp, wallet, 20260501)
-	home.deposit_from_pocket(1, tp, db) # 50 turnips stored in home storage!
-	var spoiled_rb := tmkt.check_and_spoil_turnips(700, 1, tp, home)
-	_check(spoiled_rb == 150 and tp.count_item("turnip") == 0 and tp.count_item("turnip_spoiled") == 1, "m3_turnip_rollback_spoils_pockets_and_storage_immediately", "spoiled=%d" % spoiled_rb)
-	# Next Sunday spoilage check
-	wallet.pocket_bells = 25000
-	tmkt.buy_turnips(40, 700, 0, 9, 1, tp, wallet, 20260501)
-	var spoiled_sun := tmkt.check_and_spoil_turnips(707, 1, tp, home)
-	_check(spoiled_sun == 40 and tp.count_item("turnip") == 0, "m3_turnip_next_sunday_spoils_all")
-
-	# 100,000-SAMPLE MARKOV STATISTICAL VERIFICATION against Ninji's exact transition matrix!
-	# Stationary distribution of ACNH Markov matrix is analytically:
-	#   P(0=Fluctuating) ≈ 0.3462, P(1=Large Spike) ≈ 0.2473, P(2=Decreasing) ≈ 0.1476, P(3=Small Spike) ≈ 0.2589
-	var rng_stat := IsleRngScript.for_stream(999111, "turnip_100k_stat", 0)
-	var counts := [0, 0, 0, 0]
-	var cur_pat := 3
-	for _step in range(100000):
-		cur_pat = IsleTurnipMarketScript.next_pattern_from_rng(cur_pat, rng_stat)
-		counts[cur_pat] += 1
-	var f0 := float(counts[0]) / 100000.0
-	var f1 := float(counts[1]) / 100000.0
-	var f2 := float(counts[2]) / 100000.0
-	var f3 := float(counts[3]) / 100000.0
-	var stat_ok := absf(f0 - 0.3462) < 0.012 and absf(f1 - 0.2473) < 0.012 and absf(f2 - 0.1476) < 0.012 and absf(f3 - 0.2589) < 0.012
-	_check(stat_ok, "m3_turnip_100k_markov_stationary_distribution_exact", "f=[%.4f, %.4f, %.4f, %.4f]" % [f0, f1, f2, f3])
-	# Verify Large Spike peaks between 200..660 Bells and Decreasing strictly declines!
-	var spike_ok := false
-	for s_i in range(40):
-		var pr := IsleTurnipMarketScript.generate_week_prices(100, IsleTurnipMarketScript.PATTERN_LARGE_SPIKE, rng_stat)
-		for v in pr:
-			if v >= 200 and v <= 660:
-				spike_ok = true; break
-	var dec_pr := IsleTurnipMarketScript.generate_week_prices(100, IsleTurnipMarketScript.PATTERN_DECREASING, rng_stat)
-	var dec_mono := true
-	for i in range(1, 12):
-		if dec_pr[i] > dec_pr[i - 1]:
-			dec_mono = false; break
-	_check(spike_ok and dec_mono, "m3_turnip_large_spike_peak_and_decreasing_monotonic")
-
-	# === 5. Customization Kit (Recolor Furniture + Paint Standard Tools; Tools Never Break!) ===
+	# === 4. Customization Kit (Recolor Furniture + Paint Standard Tools; Tools Never Break!) ===
 	var cp := IslePocketsScript.new(); cp.setup(db, 20)
 	cp.add_item("tool_rod", 1)
 	cp.add_item("tool_flimsy_rod", 1) # Flimsy cannot be customized!
@@ -265,7 +205,7 @@ func _run_all() -> void:
 	var v1_w := {"world_id": "v1_test", "world_seed": 7, "modules": {"tile_map": {}, "clock": {}, "wallet": {}, "stamina": {}, "pockets": {}, "trees": {}, "nook_miles": {}, "onboarding": {}}}
 	var m_out := mig_s.run_migrations(v1_w, 1)
 	var mm := (m_out.get("world", {}) as Dictionary).get("modules", {}) as Dictionary
-	_check(bool(m_out.get("ok", false)) and int(m_out.get("version", 0)) == IsleSaveScript.CURRENT_VERSION and mm.has("home") and mm.has("shop") and mm.has("nook_stop") and mm.has("turnips") and mm.has("mailbox"), "m3_save_v1_to_v3_chain_migration_ok")
+	_check(bool(m_out.get("ok", false)) and int(m_out.get("version", 0)) == IsleSaveScript.CURRENT_VERSION and mm.has("home") and mm.has("shop") and mm.has("nook_stop") and not mm.has("turnips") and mm.has("mailbox"), "m3_save_v1_to_v3_chain_migration_ok")
 
 	# === 7. Live Kernel Boot + Dual-Res M3 UI Zero-Overflow Bounds (1320x828 & 540x360) ===
 	var k := IsleKernelScript.new()
@@ -301,7 +241,7 @@ func _run_all() -> void:
 		pa.apply_driven_motion(start_pos + Vector3(0.26 * float(step_i + 1), 0.0, 0.0), Vector2(1.0, 0.0), 0.26, 1.0)
 	_check(pa._driven_moving and pa._last_applied_sprite_tex != tex_idle, "m3_driven_walk_animation_updates_sprite_frame")
 
-	# === 8. Astra 13 Audit Gaps: Overflow, UTC Same-Day Rollback, 4-Loc Spoil, Store Hours, Caps & Trim ===
+	# === 8. Astra Audit Gaps: Overflow, UTC Same-Day Rollback, Store Hours, Caps & Trim ===
 	# 8.1 Wallet Bell overflow spills atomically to ABD with zero loss!
 	var w_ov := IsleWalletScript.new()
 	w_ov.pocket_bells = 95000
@@ -309,7 +249,7 @@ func _run_all() -> void:
 	var cr_ov := w_ov.credit_bells(25000)
 	_check(bool(cr_ov.get("ok", false)) and w_ov.pocket_bells == 99999 and w_ov.abd_bells == 21001, "m3_wallet_overflow_spills_to_abd_zero_loss", "p=%d abd=%d" % [w_ov.pocket_bells, w_ov.abd_bells])
 
-	# 8.2 Same-day UTC rollback triggers rollback_event_id & spoils turnips across ALL 4 locations (pockets, storage, room, ground)!
+	# 8.2 Same-day UTC rollback triggers rollback_event_id!
 	var clk_rb := IsleClockScript.new()
 	clk_rb.initialize_fresh("north")
 	clk_rb.last_observed_utc_sec = int(Time.get_unix_time_from_system()) + 3600 # Simulate wall clock rolled back 1h within same day!
@@ -323,35 +263,15 @@ func _run_all() -> void:
 	var hm_sp := IsleHomeScript.new()
 	var onb_sp := IsleOnboardingScript.new(); onb_sp.relocation_paid = true
 	hm_sp.request_house_upgrade(onb_sp, true, tm_sp)
-	var pk_sp := IslePocketsScript.new(); pk_sp.setup(db, 20)
-	var wl_sp := IsleWalletScript.new(); wl_sp.pocket_bells = 50000
-	var mk_sp := IsleTurnipMarketScript.new()
-	mk_sp.buy_turnips(40, 700, 0, 9, 0, pk_sp, wl_sp, 20260501) # 40 in pocket slot 0
-	pk_sp.split_one(0) # slot 1 has 1 turnip w/ same week-700 meta
-	hm_sp.deposit_from_pocket(1, pk_sp, db) # 1 in storage
-	pk_sp.split_one(0)
-	var room_pl := hm_sp.apply_interior_op({"kind": "place", "room_id": "main", "source": "pocket", "source_idx": 1, "x2": -2, "z2": -2, "rot": 0}, pk_sp, db)
-	_check(bool(room_pl.get("ok", false)), "m3_turnip_placed_in_indoor_room")
-	tm_sp.add_placement({"id": "g_turnip_1", "kind": "ground_item", "item_id": "turnip", "qty": 10, "meta": {"turnip_week_id": 700, "turnip_rollback_id": 0}, "cx": 56, "cz": 62, "w": 1, "h": 1, "blocking": false})
-	var sp4 := mk_sp.check_and_spoil_turnips(700, 1, pk_sp, hm_sp, tm_sp)
-	var room_items_sp: Array = (hm_sp.rooms["main"] as Dictionary).get("items", []) as Array
-	var ground_sp: Dictionary = tm_sp.placements.get("g_turnip_1", {}) as Dictionary
-	_check(sp4 == 50 and pk_sp.count_item("turnip") == 0 and String((room_items_sp[0] as Dictionary).get("id", "")) == "turnip_spoiled" and String(ground_sp.get("item_id", "")) == "turnip_spoiled", "m3_turnip_4_locations_all_spoil_on_rollback", "sp4=%d" % sp4)
-
-	# 8.3 Sunday pre-rollover buy spoils old week-700 batch BEFORE adding fresh week-707 batch!
 	var pk_lnd := IslePocketsScript.new(); pk_lnd.setup(db, 20)
 	var wl_lnd := IsleWalletScript.new(); wl_lnd.pocket_bells = 50000
-	var mk_lnd := IsleTurnipMarketScript.new()
-	mk_lnd.buy_turnips(20, 700, 0, 9, 0, pk_lnd, wl_lnd, 20260501)
-	var b_next_wk := mk_lnd.buy_turnips(10, 707, 0, 9, 0, pk_lnd, wl_lnd, 20260501, null, null)
-	_check(bool(b_next_wk.get("ok", false)) and int(b_next_wk.get("pre_spoiled", 0)) == 20 and pk_lnd.count_item("turnip") == 10 and pk_lnd.count_item("turnip_spoiled") == 1, "m3_turnip_sunday_buy_spoils_prior_week_first")
 
 	# 8.4 Same-day v2->v3 idempotent M3 bootstrap
-	var sh_bt := IsleShopScript.new(); var ns_bt := IsleNookStopScript.new(); var tk_bt := IsleTurnipMarketScript.new(); var mb_bt := IsleMailboxScript.new()
+	var sh_bt := IsleShopScript.new(); var ns_bt := IsleNookStopScript.new(); var mb_bt := IsleMailboxScript.new()
 	var clk_bt := IsleClockScript.new(); clk_bt.initialize_fresh("north")
-	var b_first := IsleDayRolloverScript.ensure_m3_bootstrap(clk_bt, db, 20260501, {"shop": sh_bt, "nook_stop": ns_bt, "turnips": tk_bt, "mailbox": mb_bt, "wallet": w_ov, "pockets": pk_lnd, "home": hm_sp}, tm_sp)
-	var b_second := IsleDayRolloverScript.ensure_m3_bootstrap(clk_bt, db, 20260501, {"shop": sh_bt, "nook_stop": ns_bt, "turnips": tk_bt, "mailbox": mb_bt, "wallet": w_ov, "pockets": pk_lnd, "home": hm_sp}, tm_sp)
-	_check(b_first and not b_second and sh_bt.daily_limited.size() >= 3 and not ns_bt.daily_specials.is_empty() and tk_bt.week_id >= 0, "m3_same_day_bootstrap_idempotent")
+	var b_first := IsleDayRolloverScript.ensure_m3_bootstrap(clk_bt, db, 20260501, {"shop": sh_bt, "nook_stop": ns_bt, "mailbox": mb_bt, "wallet": w_ov, "pockets": pk_lnd, "home": hm_sp}, tm_sp)
+	var b_second := IsleDayRolloverScript.ensure_m3_bootstrap(clk_bt, db, 20260501, {"shop": sh_bt, "nook_stop": ns_bt, "mailbox": mb_bt, "wallet": w_ov, "pockets": pk_lnd, "home": hm_sp}, tm_sp)
+	_check(b_first and not b_second and sh_bt.daily_limited.size() >= 3 and not ns_bt.daily_specials.is_empty(), "m3_same_day_bootstrap_idempotent")
 
 	# 8.5 Day-by-day rollback shopping replay blocked by orders_high_water_day_key!
 	var ns_rb := IsleNookStopScript.new(); ns_rb.on_day_rollover(db, wl_lnd, mb_bt, 20260501, 220, "2026-08")
@@ -574,8 +494,8 @@ func _run_all() -> void:
 	var clk_mig := IsleClockScript.new(); clk_mig.initialize_fresh("north")
 	var cur_dk_m := clk_mig.get_current_day_key()
 	clk_mig.high_water_day_key = cur_dk_m + 5 # World previously reached day+5, then rolled back!
-	var ns_mig := IsleNookStopScript.new(); var sh_mig := IsleShopScript.new(); var mb_mig := IsleMailboxScript.new(); var tk_mig := IsleTurnipMarketScript.new()
-	IsleDayRolloverScript.ensure_m3_bootstrap(clk_mig, db, 20260501, {"shop": sh_mig, "nook_stop": ns_mig, "turnips": tk_mig, "mailbox": mb_mig, "wallet": wallet, "pockets": k.pockets, "home": k.home}, k.tile_map)
+	var ns_mig := IsleNookStopScript.new(); var sh_mig := IsleShopScript.new(); var mb_mig := IsleMailboxScript.new()
+	IsleDayRolloverScript.ensure_m3_bootstrap(clk_mig, db, 20260501, {"shop": sh_mig, "nook_stop": ns_mig, "mailbox": mb_mig, "wallet": wallet, "pockets": k.pockets, "home": k.home}, k.tile_map)
 	var ord_rb_mig := ns_mig.order_shopping_item(ns_mig.daily_specials[0], cur_dk_m, wallet, db, miles, clk_mig.high_water_day_key)
 	_check(ns_mig.orders_high_water_day_key == cur_dk_m + 5 and not bool(ord_rb_mig.get("ok", true)) and String(ord_rb_mig.get("reason", "")) == "rollback_blocked", "m3_legacy_migration_blocks_rolled_back_nook_shopping")
 

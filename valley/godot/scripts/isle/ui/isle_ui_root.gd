@@ -1,7 +1,7 @@
 extends CanvasLayer
 class_name IsleUiRoot
 ## Top-level UI coordinator for MaiValley Isle mode.
-## Mounts lightweight HUD overlays at boot and lazy-loads all 34 modal controllers on first access
+## Mounts lightweight HUD overlays at boot and lazy-loads all 33 modal controllers on first access
 ## with 100% signal/setup/layout parity.
 
 const IsleHudScript = preload("res://scripts/isle/ui/isle_hud.gd")
@@ -26,7 +26,6 @@ const MODAL_DEFS: Dictionary = {
 	"diy_modal": ["res://scripts/isle/ui/isle_diy_modal.gd", "IsleDiyModal"],
 	"woodcraft_studio_modal": ["res://scripts/isle/ui/isle_woodcraft_studio_modal.gd", "IsleWoodcraftStudioModal"],
 	"critterpedia_modal": ["res://scripts/isle/ui/isle_critterpedia_modal.gd", "IsleCritterpediaModal"],
-	"museum_modal": ["res://scripts/isle/ui/isle_museum_modal.gd", "IsleMuseumModal"],
 	"nook_stop_modal": ["res://scripts/isle/ui/isle_nook_stop_modal.gd", "IsleNookStopModal"],
 	"home_modal": ["res://scripts/isle/ui/isle_home_modal.gd", "IsleHomeModal"],
 	"renovation_modal": ["res://scripts/isle/ui/isle_house_renovation_modal.gd", "IsleHouseRenovationModal"],
@@ -76,8 +75,6 @@ signal diy_craft_requested(recipe_id: String, batch_qty: int)
 signal diy_customize_requested(pocket_slot: int, variant_id: String)
 signal diy_custom_craft_requested(payload: Dictionary)
 signal diy_open_design_requested()
-signal museum_assess_requested()
-signal museum_donate_requested(slot_indices: Array)
 signal stop_checkin_requested()
 signal stop_deposit_requested(amount: int)
 signal stop_withdraw_requested(amount: int)
@@ -202,8 +199,6 @@ var woodcraft_studio_modal:
 	get: return _ensure_modal("woodcraft_studio_modal")
 var critterpedia_modal:
 	get: return _ensure_modal("critterpedia_modal")
-var museum_modal:
-	get: return _ensure_modal("museum_modal")
 var nook_stop_modal:
 	get: return _ensure_modal("nook_stop_modal")
 var home_modal:
@@ -695,10 +690,6 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.closed.connect(_sync_hud_modal_flags)
 		"critterpedia_modal":
 			m.closed.connect(_sync_hud_modal_flags)
-		"museum_modal":
-			m.assess_requested.connect(func() -> void: museum_assess_requested.emit())
-			m.batch_donate_requested.connect(func(slots: Array) -> void: museum_donate_requested.emit(slots))
-			m.closed.connect(_sync_hud_modal_flags)
 		"cabin_shelf_tray", "cabin_ledger_modal", "renovation_modal":
 			m.closed.connect(_sync_hud_modal_flags)
 		"photo_album_modal":
@@ -944,9 +935,6 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 		"critterpedia_modal":
 			if _ctx.has("critterpedia"):
 				m.setup(_ctx.get("db"), _ctx.get("critterpedia"), _ctx.get("clock"), _ctx.get("thumb_baker"))
-		"museum_modal":
-			if _ctx.has("museum"):
-				m.setup(_ctx.get("db"), _ctx.get("pockets"), _ctx.get("museum"), _ctx.get("thumb_baker"))
 		"nook_stop_modal":
 			if _ctx.has("nook_stop"):
 				m.setup(_ctx.get("db"), _ctx.get("wallet"), _ctx.get("nook_stop"), _ctx.get("home"), _ctx.get("onboarding"), _ctx.get("clock"), _ctx.get("thumb_baker"))
@@ -1039,21 +1027,20 @@ func setup_all(db: Variant, tile_map: Variant, clock: Variant, stamina: Variant,
 	_sync_hud_modal_flags()
 
 
-func setup_m2(db: Variant, pockets: Variant, clock: Variant, tool_ring: Variant, diy: Variant, critterpedia: Variant, museum: Variant, thumb_baker: Variant = null, catalog: ValleyCatalog = null) -> void:
+func setup_m2(db: Variant, pockets: Variant, clock: Variant, tool_ring: Variant, diy: Variant, critterpedia: Variant, thumb_baker: Variant = null, catalog: ValleyCatalog = null) -> void:
 	_ctx["db"] = db
 	_ctx["pockets"] = pockets
 	_ctx["clock"] = clock
 	_ctx["tool_ring"] = tool_ring
 	_ctx["diy"] = diy
 	_ctx["critterpedia"] = critterpedia
-	_ctx["museum"] = museum
 	_ctx["thumb_baker"] = thumb_baker
 	if catalog != null:
 		_ctx["catalog"] = catalog
-	_refresh_built_modal_setup(["tool_ring_ui", "diy_modal", "woodcraft_studio_modal", "critterpedia_modal", "museum_modal", "miles_modal"])
+	_refresh_built_modal_setup(["tool_ring_ui", "diy_modal", "woodcraft_studio_modal", "critterpedia_modal", "miles_modal"])
 
 
-func setup_m3(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, onboarding: Variant, _shop: Variant, nook_stop: Variant, home: Variant, _turnips: Variant, mailbox: Variant, thumb_baker: Variant = null) -> void:
+func setup_m3(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, onboarding: Variant, _shop: Variant, nook_stop: Variant, home: Variant, mailbox: Variant, thumb_baker: Variant = null) -> void:
 	_ctx["db"] = db
 	_ctx["pockets"] = pockets
 	_ctx["wallet"] = wallet
@@ -1521,13 +1508,6 @@ func open_critterpedia(tab_id: String = "fish") -> void:
 	close_all_modals(true)
 	critterpedia_modal.open_modal(tab_id)
 	IsleMotionScript.animate_modal_open(critterpedia_modal)
-	_sync_hud_modal_flags()
-
-
-func open_museum(blurb: String = "") -> void:
-	close_all_modals(true)
-	museum_modal.open_modal(blurb)
-	IsleMotionScript.animate_modal_open(museum_modal)
 	_sync_hud_modal_flags()
 
 

@@ -1038,7 +1038,7 @@ func _is_decoratable_item(iid: String, db: IsleContentDBScript) -> bool:
 	if db.item_has_tag(iid, "unsellable"):
 		return false
 	var cat := db.get_item_category(iid)
-	return cat in ["furniture", "fish", "bug", "fossil", "turnip", "flower"]
+	return cat in ["furniture", "fish", "bug", "flower"]
 
 
 func _find_room_item_index(r_items: Array, uid: String) -> int:
@@ -1070,51 +1070,6 @@ func rotate_room_furniture(room_id: String, furn_uid: String, db: IsleContentDBS
 
 func stow_room_furniture(room_id: String, furn_uid: String, pockets: IslePocketsScript, db: IsleContentDBScript = null) -> Dictionary:
 	return apply_interior_op({"kind": "stow", "room_id": room_id, "uid": furn_uid}, pockets, db)
-
-
-func spoil_turnips_matching(cur_week_id: int, cur_rollback_id: int, fallback_week_id: int = -1, fallback_rollback_id: int = 0) -> int:
-	## Spoils matching turnip batches in BOTH Home Storage AND Indoor Rooms!
-	var spoiled := 0
-	for i in range(storage_items.size()):
-		var st := storage_items[i]
-		if String(st.get("id", "")) == "turnip":
-			if _is_turnip_meta_spoiled(st.get("meta", {}) as Dictionary, cur_week_id, cur_rollback_id, fallback_week_id, fallback_rollback_id):
-				spoiled += maxi(1, int(st.get("qty", 1)))
-				st["id"] = "turnip_spoiled"
-				st["qty"] = 1
-				st["meta"] = {}
-				storage_items[i] = st
-	for rid in rooms.keys():
-		var rd := rooms[rid] as Dictionary
-		var r_items: Array = rd.get("items", []) as Array
-		var changed := false
-		for j in range(r_items.size()):
-			var it := r_items[j] as Dictionary
-			if String(it.get("id", "")) == "turnip":
-				if _is_turnip_meta_spoiled(it.get("meta", {}) as Dictionary, cur_week_id, cur_rollback_id, fallback_week_id, fallback_rollback_id):
-					spoiled += 1
-					it["id"] = "turnip_spoiled"
-					it["meta"] = {}
-					r_items[j] = it
-					changed = true
-		if changed:
-			rd["items"] = r_items
-			rooms[rid] = rd
-	return spoiled
-
-
-func _is_turnip_meta_spoiled(meta: Dictionary, cur_week_id: int, cur_rollback_id: int, fallback_week_id: int, fallback_rollback_id: int) -> bool:
-	var b_wk := int(meta.get("turnip_week_id", fallback_week_id))
-	var b_rb := int(meta.get("turnip_rollback_id", fallback_rollback_id))
-	if cur_rollback_id > b_rb:
-		return true
-	if b_wk >= 0 and cur_week_id > b_wk:
-		return true
-	return false
-
-
-func spoil_stored_turnips() -> int:
-	return spoil_turnips_matching(999999999, 999999999, 0, 0)
 
 
 func to_dict() -> Dictionary:

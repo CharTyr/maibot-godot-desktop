@@ -210,7 +210,7 @@ static func generate_tour_island(
 	_place_trees(tm, archetype_id, is_lake_tour, tour_fruit, norm_native, tour_seq, reserved, rng)
 	_place_biome_shore_and_forage(tm, archetype_id, is_lake_tour, tour_seq, dock_c, reserved, rng)
 	_place_flowers_and_weeds(tm, flower_species, is_lake_tour, tour_seq, reserved, rng)
-	_place_bottle_and_fossils(tm, archetype_id, is_lake_tour, tour_seq, dock_c, reserved, rng)
+	_place_message_bottle(tm, is_lake_tour, tour_seq, dock_c, reserved, rng)
 
 	tm.landmarks = {
 		"region": biome,
@@ -936,9 +936,8 @@ static func _place_flowers_and_weeds(
 			w_placed += 1
 
 
-static func _place_bottle_and_fossils(
+static func _place_message_bottle(
 	tm: IsleTileMapScript,
-	archetype_id: String,
 	is_lake_tour: bool,
 	tour_seq: int,
 	dock_c: Vector2i,
@@ -986,28 +985,6 @@ static func _place_bottle_and_fossils(
 					break
 			if bottle_placed:
 				break
-
-	# 1–2 Star-Crack Fossils on dry grass
-	var fos_target := 2 if archetype_id == "tarantula_atoll" else 1
-	var fos_placed := 0
-	for _ft in range(120):
-		if fos_placed >= fos_target:
-			break
-		var fx := rng.randi_range(31, 81)
-		var fz := rng.randi_range(30, 62)
-		if reserved.has(Vector2i(fx, fz)):
-			continue
-		if tm.get_ground(fx, fz) == IsleTileMapScript.Ground.GRASS and tm.get_walkable_land(fx, fz) and tm.get_any_placement_at(fx, fz).is_empty():
-			if tm.add_placement({
-				"id": "tour_fossil_%d_%d" % [tour_seq, fos_placed],
-				"kind": "fossil_spot",
-				"cx": fx,
-				"cz": fz,
-				"w": 1,
-				"h": 1,
-				"blocking": false,
-			}):
-				fos_placed += 1
 
 
 static func _archetype_name(aid: String, is_lake_tour: bool = false) -> String:

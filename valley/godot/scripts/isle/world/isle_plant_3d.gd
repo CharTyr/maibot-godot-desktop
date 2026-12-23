@@ -914,7 +914,7 @@ static func _add_ribbed_pumpkin_sculpt(sctx: Sculpt.SculptCtx, base_pos: Vector3
 
 
 # ==============================================================================
-# 5. Harvested Crops & Turnips (Pocket Thumbnails & Ground Drops)
+# 5. Harvested Crops (Pocket Thumbnails & Ground Drops)
 # ==============================================================================
 
 static func build_harvested_crop(root: Node3D, item_id: String, catalog: ValleyCatalog = null) -> void:
@@ -965,20 +965,6 @@ static func build_harvested_crop(root: Node3D, item_id: String, catalog: ValleyC
 				elif item_id == "crop_pumpkin_green": pk_r = "foliage_pine"
 				_add_ribbed_pumpkin_sculpt(sctx, Vector3(0.0, 0.02, 0.0), 0.26, pk_r, "palette")
 	, "HarvestedCropMesh", "warm", true)
-	root.add_child(mi)
-
-
-static func build_turnip(root: Node3D, spoiled: bool, catalog: ValleyCatalog = null) -> void:
-	var mi := _get_or_build("turnip|%d" % (1 if spoiled else 0), catalog, func(sctx: Sculpt.SculptCtx) -> void:
-		var body_r := "wood_drift" if spoiled else "wall_cream"
-		var top_r := "wood_dark" if spoiled else "roof_lavender"
-		var leaf_r := "wood_dark" if spoiled else "foliage_meadow"
-		add_lathe(sctx, Vector3.ZERO, [
-			Vector2(0.015, 0.0), Vector2(0.095, 0.055), Vector2(0.24, 0.17), Vector2(0.26, 0.28), Vector2(0.19, 0.38), Vector2(0.05, 0.43), Vector2(0.002, 0.44)
-		], body_r, 12, Vector3.ZERO, 0, 0.0, "palette", true, true, top_r, 3)
-		for li in range(4):
-			add_curved_leaf(sctx, Vector3(0.0, 0.42, 0.0), 0.28, 0.13, 0.07, -0.05, Vector3(-48.0, float(li) * 90.0 + 20.0, 0.0), leaf_r, "palette", 4)
-	, "TurnipMesh", "warm", true)
 	root.add_child(mi)
 
 

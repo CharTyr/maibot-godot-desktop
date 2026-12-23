@@ -1,7 +1,7 @@
 extends RefCounted
 class_name IsleInteriorSpecs
 ## Pure static RoomShellBuilder specification & 0.5m-mask generator for MaiValley ACNH 3D interiors.
-## Scales cleanly across M3 (Tent + 6-Room House), M4 (10 Villager Houses), and M5 (Museum/Tailor/Store).
+## Scales cleanly across M3 (Tent + 6-Room House), M4 (10 Villager Houses), and M5 (Tailor/Store).
 
 const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")

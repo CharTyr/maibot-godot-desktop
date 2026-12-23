@@ -630,32 +630,7 @@ func _check_step1_pipelines() -> void:
 		var bcell: Vector2i = bres.get("cell", Vector2i(-1, -1))
 		var bpath := lnav.find_path_cells(lmap.get_plaza_origin() + Vector2i(2, 4), bcell)
 		check(bool(bres.get("ok", false)) and bpath.ok, "lake %d daily recipe bottle walkable" % li, bres)
-	# 2. Partner fossil assessment & 3D specimen placement in formal dual-resident save
-	if k.interior_stage.is_active:
-		k.exit_interior()
-	var add_f := k.pockets.add_item("fossil_unassessed", 1)
-	check(bool(add_f.get("ok", false)), "add unassessed fossil")
-	k._assess_fossils_with_partner("starter_uchi")
-	k.ui_root.close_all_modals()
-	check(k.pockets.count_item("fossil_unassessed") == 0, "partner assessed fossil")
-	var f_slot := -1
-	for si in k.pockets.capacity:
-		var sd := k.pockets.get_slot(si)
-		if not sd.is_empty() and k.db.get_item_category(String(sd.get("id", ""))) == "fossil":
-			f_slot = si
-			break
-	check(f_slot >= 0, "assessed fossil present in pockets")
-	if f_slot >= 0:
-		var pc_f := k.get_player_cell()
-		var placed_f := {}
-		for d_f in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN, Vector2i(-2, 0), Vector2i(2, 0)]:
-			placed_f = k.session.commit_op("player", "test_place_fossil", func() -> Dictionary:
-				return k.trees.place_furniture_from_pocket(f_slot, pc_f, Vector2i.ZERO, 0, pc_f + d_f, [])
-			)
-			if bool(placed_f.get("ok", false)):
-				break
-		check(bool(placed_f.get("ok", false)), "assessed fossil places as 3D outdoor specimen", placed_f)
-	# 3. Vinyl record registration & home jukebox track switching
+	# 2. Vinyl record registration & home jukebox track switching
 	var rec_add := k.pockets.add_item("music_song_01", 1)
 	var rec_slot := -1
 	for rsi in k.pockets.capacity:

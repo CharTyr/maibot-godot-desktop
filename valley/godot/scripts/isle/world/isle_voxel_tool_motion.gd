@@ -26,9 +26,6 @@ const ACTION_ALIASES: Dictionary = {
 	"water_can": "water_can",
 	"water_cell": "water_can",
 	"watering_can": "water_can",
-	"slingshot": "shoot_slingshot",
-	"shoot_slingshot": "shoot_slingshot",
-	"shoot_balloon": "shoot_slingshot",
 	"vault": "vault_river",
 	"vault_river": "vault_river",
 	"vault_pole": "vault_river",
@@ -148,7 +145,6 @@ const ACTION_DURATIONS: Dictionary = {
 	"dig_shovel": 0.52,
 	"hit_rock": 0.40,
 	"water_can": 0.74,
-	"shoot_slingshot": 0.50,
 	"vault_river": 0.56,
 	"climb_cliff": 0.58,
 	"star_wand": 0.68,
@@ -502,40 +498,6 @@ static func eval_rig_pose(
 			use_off_arm = true
 			off_arm = Vector3(14.0 * env, 0.0, -sx * 20.0)
 			off_elbow = Vector3(-12.0 * env, 0.0, 0.0)
-
-		"shoot_slingshot":
-			# Aim slingshot cleanly forward-up ahead of face + off-hand pulls pouch back -> snap release recoil!
-			if u < 0.46:
-				var w := _s01(u / 0.46)
-				torso_rot = Vector3(-10.0 * w, -sx * 10.0 * w, 0.0)
-				head_pitch = -18.0 * w
-				hold_arm = Vector3(lerpf(-34.0, -82.0, w), -sx * 10.0 * w, sx * 14.0)
-				hold_elbow = Vector3(lerpf(-18.0, -8.0, w), 0.0, 0.0)
-				hold_lift = 0.35 * w
-				use_off_arm = true
-				off_arm = Vector3(lerpf(0.0, -68.0, w), sx * 22.0 * w, -sx * 6.0)
-				off_elbow = Vector3(lerpf(0.0, -44.0, w), 0.0, 0.0)
-				off_lift = 0.25 * w
-			elif u < 0.66:
-				var w := _ease_out((u - 0.46) / 0.20)
-				var kick := sin(w * PI)
-				torso_rot = Vector3(-10.0 - kick * 6.0, -sx * 10.0, 0.0)
-				pelvis_y_v = kick * 0.45
-				head_pitch = -18.0
-				hold_arm = Vector3(-82.0 - kick * 14.0, -sx * 10.0, sx * 14.0)
-				hold_elbow = Vector3(-8.0, 0.0, 0.0)
-				hold_lift = 0.35
-				use_off_arm = true
-				off_arm = Vector3(lerpf(-68.0, -34.0, w), sx * 10.0, -sx * 24.0)
-				off_elbow = Vector3(lerpf(-44.0, -14.0, w), 0.0, 0.0)
-				off_lift = lerpf(0.25, 0.1, w)
-			else:
-				var w := _s01((u - 0.66) / 0.34)
-				torso_rot = Vector3(lerpf(-10.0, 0.0, w), lerpf(-sx * 10.0, 0.0, w), 0.0)
-				head_pitch = lerpf(-18.0, 0.0, w)
-				hold_arm = Vector3(lerpf(-82.0, -34.0, w), lerpf(-sx * 10.0, 0.0, w), sx * 18.0)
-				hold_elbow = Vector3(lerpf(-8.0, -18.0, w), 0.0, 0.0)
-				hold_lift = lerpf(0.35, 0.0, w)
 
 		"vault_river":
 			# Plant pole -> soaring tucked parabolic vault -> cushioned superhero landing!
@@ -1710,14 +1672,6 @@ static func eval_tool_pose(kind: String, u_raw: float, arm_x_sign: float) -> Dic
 			roll = 0.0
 			nudge_v = Vector3(0.0, 0.6 * env, 1.6 * env)
 
-		"shoot_slingshot":
-			var env := _s01(u / 0.24) if u < 0.24 else (1.0 - _s01((u - 0.72) / 0.28) if u > 0.72 else 1.0)
-			var recoil := sin(clampf((u - 0.46) / 0.20, 0.0, 1.0) * PI) * 18.0 if (u >= 0.46 and u <= 0.66) else 0.0
-			pitch = 26.0 * env - recoil
-			yaw = 0.0
-			roll = 0.0
-			nudge_v = Vector3(0.0, 1.2 * env, 4.4 * env)
-
 		"vault_river":
 			pitch = lerpf(132.0, 38.0, _s01(u))
 			yaw = 0.0
@@ -1864,35 +1818,6 @@ static func spawn_micro_fx(
 					"grav": -5.6,
 					"age": 0.0,
 					"life": 0.36 + float(i % 3) * 0.06,
-				})
-		"shoot_slingshot":
-			var mi := MeshInstance3D.new()
-			mi.mesh = _make_voxel_cube_mesh(2.4, Color("#FFC838"))
-			mi.material_override = mat
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			mi.position = origin_local
-			fx_root.add_child(mi)
-			fx_pool.append({
-				"node": mi,
-				"vel": f * 3.4 + Vector3(0.0, 6.2, 0.0),
-				"grav": -1.5,
-				"age": 0.0,
-				"life": 0.46,
-			})
-			for i in range(3):
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(0.9, Color("#FFF2A8"))
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = origin_local
-				fx_root.add_child(sp)
-				var ang := float(i) * TAU / 3.0
-				fx_pool.append({
-					"node": sp,
-					"vel": r * cos(ang) * 1.2 + Vector3(0.0, 1.4 + sin(ang) * 0.5, 0.0),
-					"grav": -1.5,
-					"age": 0.0,
-					"life": 0.22,
 				})
 		"star_wand":
 			var scols: Array[Color] = [Color("#FFF4A2"), Color("#F2C03E"), Color("#9AD6F5"), Color("#C8B4F2")]

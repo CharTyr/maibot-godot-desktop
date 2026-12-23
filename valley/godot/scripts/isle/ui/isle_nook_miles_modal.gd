@@ -3,7 +3,7 @@ class_name IsleNookMilesModal
 ## MaiValley Life Marks & Pomodoro Focus Passbook (生活印记 · 游园集章与静心专注手帐):
 ## - Open spiral-bound passbook chassis w/ 3 cartridge tabs (初到/随记 · 印章册 · 兑换)
 ## - 3 daily seasonal excursion notes (200 印记 each, claim-in-place wax seal, +100 full-clear tail bonus, 1/day free swap)
-## - Integrated zero-interaction Pomodoro Focus Companion (15 / 25 / 45 min presets + live oscilloscope countdown)
+## - Integrated zero-interaction Pomodoro Focus Companion (15 / 25 / 45 min presets + live MM:SS & 12-segment progress meter)
 ## - Circular recessed rubber-stamp ink wells w/ angled multi-color seals & right-page tier inspector
 ## - Toy-shop pegboard blister cards for unified Life Marks redemption (exclusive redemption hub!).
 

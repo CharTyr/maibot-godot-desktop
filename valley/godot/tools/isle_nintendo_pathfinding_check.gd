@@ -1,6 +1,6 @@
 extends SceneTree
 ## Nintendo-Grade 5-Layer Pathfinding & Social Etiquette Contract Gate (`isle_nintendo_pathfinding_check.gd`).
-## Run with: godot --headless --fixed-fps 60 --path godot -s res://tools/isle_nintendo_pathfinding_check.gd
+## Run with: godot --headless --path godot -s res://tools/isle_nintendo_pathfinding_check.gd (frame-rate independent; --fixed-fps 60 optional)
 
 const IsleKernelScript = preload("res://scripts/isle/core/isle_kernel.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
@@ -254,9 +254,11 @@ func _run_all() -> void:
 	var water_wp := k_tm.cell_center_world(bx0, bz0 - 3)
 	var walk_shore_ok := kernel.player_controller.walk_to_world_point(water_wp, false, true)
 	var guard_f := 0
-	while kernel.player_controller.is_moving() and guard_f < 220:
+	var sim_a := 0.0
+	while kernel.player_controller.is_moving() and sim_a < 4.5 and guard_f < 30000:
 		kernel.hero_life.interrupt(kernel, true)
 		await _frames(1)
+		sim_a += clampf(root.get_process_delta_time(), 0.00005, 0.05)
 		guard_f += 1
 	var end_c := kernel.get_player_cell()
 	var dist_to_water := Vector2(hero.current_anchor_pos.x - water_wp.x, hero.current_anchor_pos.z - water_wp.z).length()
@@ -295,9 +297,13 @@ func _run_all() -> void:
 		var min_sep := INF
 		var partner_gazed := false
 		var fell_in_river := false
-		for _f in range(640):
+		var sim_b := 0.0
+		var f_b := 0
+		while sim_b < 12.0 and f_b < 60000:
 			kernel.hero_life.interrupt(kernel, true)
 			await _frames(1)
+			sim_b += clampf(root.get_process_delta_time(), 0.00005, 0.05)
+			f_b += 1
 			var sep := Vector2(hero.current_anchor_pos.x - partner.current_anchor_pos.x, hero.current_anchor_pos.z - partner.current_anchor_pos.z).length()
 			min_sep = minf(min_sep, sep)
 			if partner.has_curiosity_gaze():
@@ -341,8 +347,12 @@ func _run_all() -> void:
 		var idle_go := kernel.player_controller.walk_to_world_point(east_goal_w, false, true)
 		var idle_gazed := false
 		var idle_min_sep := INF
-		for _fi in range(340):
+		var sim_c := 0.0
+		var f_c := 0
+		while sim_c < 6.5 and f_c < 40000:
 			await _frames(1)
+			sim_c += clampf(root.get_process_delta_time(), 0.00005, 0.05)
+			f_c += 1
 			var s_i := Vector2(hero.current_anchor_pos.x - partner.current_anchor_pos.x, hero.current_anchor_pos.z - partner.current_anchor_pos.z).length()
 			idle_min_sep = minf(idle_min_sep, s_i)
 			if partner.has_curiosity_gaze():

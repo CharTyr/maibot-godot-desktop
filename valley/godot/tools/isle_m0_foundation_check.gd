@@ -257,22 +257,32 @@ func _run_all() -> void:
 	kernel.terrain_chunks.set_active_window(Vector2i(3, 3), 1, true)
 	_check(kernel.terrain_chunks.get_active_acre_count() == 9, "active_streaming_window_exactly_3x3_acres", "active=%d" % kernel.terrain_chunks.get_active_acre_count())
 
-	# Scripted WASD movement moves player smoothly without getting stuck
+	# Scripted WASD movement moves player smoothly without getting stuck (frame-rate independent!)
 	var p0: Vector3 = kernel.player_actor.current_anchor_pos
 	kernel.player_controller.set_scripted_input(Vector2(1.0, 0.0), false)
-	await _frames(15)
+	var sim_wasd := 0.0
+	var f_wasd := 0
+	while sim_wasd < 0.30 and f_wasd < 12000:
+		await process_frame
+		sim_wasd += clampf(root.get_process_delta_time(), 0.00005, 0.05)
+		f_wasd += 1
 	kernel.player_controller.set_scripted_input(Vector2.ZERO, false)
 	await _frames(4)
 	var p1: Vector3 = kernel.player_actor.current_anchor_pos
 	var moved_dist := Vector2(p1.x - p0.x, p1.z - p0.z).length()
-	_check(moved_dist > 0.35, "wasd_direct_control_moves_player_avatar", "moved=%.3fm" % moved_dist)
+	_check(moved_dist > 0.35, "wasd_direct_control_moves_player_avatar", "moved=%.3fm sim=%.3fs" % [moved_dist, sim_wasd])
 
 	# Click-to-walk via IsleTileNav moves player cleanly toward target
 	var target_w := p1 + Vector3(-2.5, 0.0, 0.0)
 	var cw_ok: bool = kernel.player_controller.walk_to_world_point(target_w)
-	await _frames(20)
+	var sim_cw := 0.0
+	var f_cw := 0
+	while sim_cw < 0.40 and f_cw < 16000:
+		await process_frame
+		sim_cw += clampf(root.get_process_delta_time(), 0.00005, 0.05)
+		f_cw += 1
 	var p2: Vector3 = kernel.player_actor.current_anchor_pos
-	_check(cw_ok and p2.x < p1.x - 0.3, "click_to_walk_moves_player_west", "p1.x=%.2f p2.x=%.2f" % [p1.x, p2.x])
+	_check(cw_ok and p2.x < p1.x - 0.3, "click_to_walk_moves_player_west", "p1.x=%.2f p2.x=%.2f sim=%.3fs" % [p1.x, p2.x, sim_cw])
 
 	# Clean up temp dirs
 	OS.execute("rm", ["-rf", tmp_root, rec_root, tmp_root + "_fi", tmp_root + "_mig"])

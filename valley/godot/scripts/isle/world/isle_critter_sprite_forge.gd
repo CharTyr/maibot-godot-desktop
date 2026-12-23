@@ -1,13 +1,10 @@
 extends RefCounted
 class_name IsleCritterSpriteForge
-## Unified 2D Procedural Pixel-Art Critter Forge for MaiValley ACNH.
-## Renders crisp 32x32 pixel-art sprites for ALL fish (driven by ValleyFishGenerator morphology & 5 variants),
-## bugs (with 2-frame pixel wing-flap animation), and sea creatures — with warm #422A2D 1px pixel outline
-## and ZERO pure black pixels (RGB >= #201618).
-## Used identically by BOTH:
-##   1. IsleItemThumbBaker (crisp 2D pixel icons in Pockets, Derby Box, Critterpedia, Shop, Catch Card), AND
-##   2. Live 3D world & interior critters rendered via resident_sprite3d.gdshader (always 2D, always camera-facing,
-##      100% consistent with ValleyResidentActor!).
+## Unified 2D Procedural Pixel-Art Critter Forge for MaiValley.
+## Renders crisp 32x32 pixel-art sprites (warm #422A2D 1px outline, zero pure black RGB >= #201618):
+##   1. IsleItemThumbBaker (crisp 2D pixel icons for fish, bugs, sea creatures & garments across UI), AND
+##   2. Live 2D fish shadows/catches/trophies via resident_sprite3d.gdshader (live bugs, sea creatures,
+##      and ambient fauna now render as procedural 3D via IsleCritterBug3D / IsleCritterSea3D).
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const Px = preload("res://scripts/isle/world/isle_critter_pixel_canvas.gd")
@@ -378,8 +375,6 @@ static func build_critter_texture(
 				"tool_flimsy_watering_can": pid = "watering_can_flimsy"
 				"tool_watering_can": pid = "watering_can"
 				"tool_golden_watering_can": pid = "watering_can_golden"
-				"tool_slingshot": pid = "slingshot"
-				"tool_golden_slingshot": pid = "slingshot_golden"
 				"tool_vault_pole": pid = "vault_pole"
 				"tool_ladder": pid = "ladder"
 				"tool_star_wand": pid = "star_wand"

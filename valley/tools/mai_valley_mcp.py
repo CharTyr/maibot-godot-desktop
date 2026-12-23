@@ -89,11 +89,12 @@ def tools_for(cid: str):
         tool("release", "释放控制权。由本地生活继续当前活动。", dict(opt_res)),
     ]
     if cid in ("clover", "both"):
-        result.append(tool("try_on", "在服装间按 offers 试穿，返回三视图，不消费。",
-                           {"item_id": STRING, "stock_id": STRING}, ("item_id", "stock_id")))
-        result.append(tool("wait_action", "等到活动结束或进入指定阶段。超时返回当前进度，活动继续。",
+        result.append(tool("try_on", "仅主角 clover 可用：在服装间按 offers 试穿，返回三视图，不消费。",
+                           {"item_id": STRING, "stock_id": STRING, **opt_res}, ("item_id", "stock_id")))
+        result.append(tool("wait_action", "仅主角 clover 可用：等到活动结束或进入指定阶段。超时返回当前进度，活动继续。",
                            {"action_id": STRING, "phase": STRING,
-                            "seconds": {"type": "integer", "minimum": 0, "maximum": 60, "default": 15}},
+                            "seconds": {"type": "integer", "minimum": 0, "maximum": 60, "default": 15},
+                            **opt_res},
                            ("action_id",)))
     return {t["name"]: t for t in result}
 
@@ -205,6 +206,8 @@ class _SingleSlot:
     def call(self, name: str, args: dict):
         if name == "release":
             return self.release()
+        if name in ("try_on", "wait_action") and self.cid != "clover":
+            return error("wrong_role")
         request = args.get("request_id") or uuid.uuid4().hex
         with self.lock:
             # A lost acknowledgement may hide a completed purchase. Never retry a write here.

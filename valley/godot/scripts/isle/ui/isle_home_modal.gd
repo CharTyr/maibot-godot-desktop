@@ -157,9 +157,9 @@ func _item_matches_filter(iid: String) -> bool:
 		return true
 	var cat := db.get_item_category(iid)
 	if _storage_filter == "critter":
-		return cat in ["fish", "bug", "fossil"]
+		return cat in ["fish", "bug"]
 	if _storage_filter == "material":
-		return cat in ["material", "fruit", "seed", "turnip", "consumable"]
+		return cat in ["material", "fruit", "seed", "consumable"]
 	return cat == _storage_filter
 
 

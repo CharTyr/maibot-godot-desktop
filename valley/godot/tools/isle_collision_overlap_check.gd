@@ -203,7 +203,6 @@ func _run() -> void:
 		{"kind": "shop_t2", "w": 4, "h": 3},
 		{"kind": "tailor_shop", "w": 4, "h": 3},
 		{"kind": "cafe_cabin", "w": 4, "h": 3},
-		{"kind": "museum_tent", "w": 4, "h": 3},
 		{"kind": "campsite", "w": 4, "h": 4},
 	]
 	for hs_i in [1, 3, 5, 7]:

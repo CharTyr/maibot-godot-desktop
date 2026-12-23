@@ -1,16 +1,15 @@
 extends SceneTree
 ## M2 Headless Verification Gate:
-##   1. ContentDB (36 DIY, 32 Fish, 30 Bugs, 24 Fossils, hemisphere +6 shift, rain_only Coelacanth)
-##   2. IsleItemModelForge builds valid 3D models for ALL 150+ items + IsleBugGenerator all 8 archetypes
-##   3. Tool Ring 8-slot auto-fill, equip/unequip, effective durability decrement, break & unbreakable tools
+##   1. ContentDB (36 DIY, 32 Fish, 30 Bugs, hemisphere +6 shift, rain_only Coelacanth; fossils & slingshot removed)
+##   2. IsleItemModelForge builds valid 3D models for ALL 140+ items + IsleBugGenerator all 8 archetypes
+##   3. Tool Ring 8-slot auto-fill, equip/unequip, unbreakable tools policy
 ##   4. DIY atomic full-pocket crafting, batch x1..x5, learning recipe cards
 ##   5. 6 Rocks (exact 16,100 Bell Money Rock 8-hit sequence, 10s expiry, fruit smash + 1/day respawn),
-##      Glowing Spot + Money Tree exact formula (<=10k 100%, >10k ~30%/70%), 4 daily fossils,
+##      Glowing Spot + Money Tree exact formula (<=10k 100%, >10k ~30%/70%),
 ##      Stone vs Iron Axe chopping/stump, Vaulting Pole river jump, Ladder cliff climb
 ##   6. Seasonal Fishing (bait, cast->nibble->bite->reel, 0 durability on early pull) & Procedural 3D Bugs
 ##   7. Sky Gifts (daily beach message bottle -> DIY recipe card)
-##   8. Museum Tent unlock (5 critters to Mai), Moyu batch fossil assessment & 15-item Hall prerequisite
-##   9. Save v1 -> v2 schema migration + dual-resolution (1320x828 & 540x360) M2 UI bounds!
+##   8. Save v1 -> v2 schema migration (museum removed) + dual-resolution (1320x828 & 540x360) M2 UI bounds!
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
@@ -32,7 +31,6 @@ const IsleFishingScript = preload("res://scripts/isle/activities/isle_fishing.gd
 const IsleBugsScript = preload("res://scripts/isle/activities/isle_bugs.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const IsleCritterpediaScript = preload("res://scripts/isle/meta/isle_critterpedia.gd")
-const IsleMuseumScript = preload("res://scripts/isle/facilities/isle_museum.gd")
 const IsleKernelScript = preload("res://scripts/isle/core/isle_kernel.gd")
 
 var _passed: int = 0
@@ -59,8 +57,7 @@ func _run_all() -> void:
 	_check(db.recipes.size() >= 36, "m2_36_diy_recipes_loaded", str(db.recipes.size()))
 	_check(db.fish.size() >= 32, "m2_32_fish_loaded", str(db.fish.size()))
 	_check(db.bugs.size() == 30, "m2_30_bugs_loaded", str(db.bugs.size()))
-	_check(db.fossils.size() == 24, "m2_24_fossils_loaded", str(db.fossils.size()))
-	_check(db.has_item("fish_coelacanth") and db.has_item("bug_emperor_butterfly") and db.has_item("fossil_trex_skull"), "m2_critters_and_fossils_auto_registered_in_items")
+	_check(db.has_item("fish_coelacanth") and db.has_item("bug_emperor_butterfly") and not db.has_item("fossil_unassessed"), "m2_critters_auto_registered_and_fossils_removed")
 	_check(not db.has_item("tool_slingshot") and not db.has_item("tool_golden_slingshot") and db.get_recipe("diy_slingshot").is_empty(), "m2_retired_slingshot_removed_from_db")
 
 	var salmon := db.get_fish("fish_salmon") # Sept in North -> March in South!
@@ -131,7 +128,7 @@ func _run_all() -> void:
 	var lr_dup := diy.learn_recipe("diy_rod", miles)
 	_check(not bool(lr_dup.get("ok", true)) and String(lr_dup.get("reason", "")) == "already_learned", "m2_diy_duplicate_learn_rejected")
 
-	# === 4. Rocks (16,100 Bell Money Rock, Expiry, Fruit Smash + 1/day Respawn), Glowing Spot, Money Tree, Fossils, Axe & Traversal ===
+	# === 4. Rocks (16,100 Bell Money Rock, Expiry, Fruit Smash + 1/day Respawn), Glowing Spot, Money Tree, Axe & Traversal ===
 	var tm := IsleTileMapScript.new()
 	IsleIslandGenScript.generate_island(tm, 20260501, 0, "north", "测试岛")
 	var wallet := IsleWalletScript.new()
@@ -144,7 +141,6 @@ func _run_all() -> void:
 	var sky := IsleSkyGiftsScript.new()
 	var rsum := rd.on_day_rollover(tm, 20260501, 100)
 	_check(not rd.money_rock_id.is_empty(), "m2_money_rock_assigned_daily")
-	_check(int(rsum.get("fossils_added", 0)) == 4, "m2_4_daily_star_crack_fossils_spawned", str(rsum))
 	_check(bool(rsum.get("glow_spawned", false)), "m2_daily_glow_spot_spawned")
 
 	# Equip shovel & hit Money Rock 8 times inside 10s window -> EXACT 16,100 Bells!
@@ -231,15 +227,6 @@ func _run_all() -> void:
 		if IsleRocksAndDigScript.compute_money_tree_bag_value(99000, 777, s_i) == 99000:
 			big_hits += 1
 	_check(big_hits >= 250 and big_hits <= 350, "m2_money_tree_over10k_30pct_formula", "hits=%d/1000" % big_hits)
-
-	# Dig fossil spot
-	var f_cell := Vector2i(-1, -1)
-	for pv in tm.placements.values():
-		var pd := pv as Dictionary
-		if String(pd.get("kind", "")) == "fossil_spot":
-			f_cell = Vector2i(int(pd["cx"]), int(pd["cz"])); break
-	var df := rd.shovel_interact(f_cell, tm, rp, stam, wallet, db, miles)
-	_check(bool(df.get("ok", false)) and String(df.get("action", "")) == "dug_fossil" and rp.count_item("fossil_unassessed") >= 1, "m2_shovel_digs_star_crack_fossil")
 
 	# Stone Axe preserves tree on 3 chops; Iron Axe fells tree into stump!
 	var t_pid1 := ""
@@ -415,39 +402,12 @@ func _run_all() -> void:
 	var btl_pick := sky.pickup_bottle(String(btl["placement_id"]), tm, np)
 	_check(bool(btl_pick.get("ok", false)) and np.count_item("diy_recipe_card") == 1, "m2_bottle_gives_diy_recipe_card")
 
-	# === 7. Museum Tent (5 critters to Mai -> Curator Moyu batch assess & 15-item Hall prereq!) ===
-	var mus := IsleMuseumScript.new()
-	var mp := IslePocketsScript.new(); mp.setup(db, 40)
-	var starter_critters := ["fish_crucian_carp", "fish_dace", "fish_carp", "bug_common_butterfly", "bug_tiger_butterfly"]
-	var unlocked_on_5th := false
-	for ci in range(starter_critters.size()):
-		mp.add_item(starter_critters[ci], 1)
-		var slot_c := -1
-		for si in range(mp.slots.size()):
-			if String(mp.get_slot(si).get("id", "")) == starter_critters[ci]: slot_c = si; break
-		var mr_d := mus.donate_to_mai_for_unlock(slot_c, mp, tm, cp, db, miles)
-		if ci == 4:
-			unlocked_on_5th = bool(mr_d.get("unlocked_tent", false))
-	_check(unlocked_on_5th and mus.stage == IsleMuseumScript.STAGE_TENT and mus.tent_cell.x >= 0, "m2_5_critters_to_mai_unlocks_museum_tent")
-	# Batch assess 4 unassessed fossils
-	for _f in range(4): mp.add_item("fossil_unassessed", 1)
-	var as_r := mus.assess_all_fossils(mp, db, 20260501, miles)
-	_check(bool(as_r.get("ok", false)) and int(as_r.get("count", 0)) == 4 and mp.count_item("fossil_unassessed") == 0, "m2_moyu_batch_assesses_fossils")
-	# Add 10 more unique critters & batch donate -> hits 15 -> hall_ready!
-	var extra_ids := ["fish_koi", "fish_goldfish", "fish_black_bass", "fish_tuna", "fish_clownfish", "bug_ladybug", "bug_honeybee", "bug_mantis", "bug_firefly", "bug_tarantula"]
-	for eid in extra_ids: mp.add_item(eid, 1)
-	var all_slots: Array = []
-	for si in range(mp.slots.size()):
-		if not mp.get_slot(si).is_empty(): all_slots.append(si)
-	var bd_r := mus.batch_donate(all_slots, mp, cp, db, miles)
-	_check(bool(bd_r.get("ok", false)) and mus.total_donations() >= 15 and mus.stage == IsleMuseumScript.STAGE_HALL_READY, "m2_moyu_batch_donate_reaches_15_hall_ready", "total=%d stage=%s" % [mus.total_donations(), mus.stage])
-
-	# === 8. Save v1 -> v2 Schema Migration Integrity ===
+	# === 7. Save v1 -> v2 Schema Migration Integrity ===
 	var mig_store := IsleSaveScript.new("/tmp/maivalley_m2_mig_%d" % int(Time.get_unix_time_from_system()))
 	var v1_world := {"world_id": "legacy_m1", "world_seed": 42, "modules": {"tile_map": {}, "clock": {}, "wallet": {}, "stamina": {}, "pockets": {}, "trees": {}, "nook_miles": {}, "onboarding": {}}}
 	var mig_out := mig_store.run_migrations(v1_world, 1)
 	var m_mods := (mig_out.get("world", {}) as Dictionary).get("modules", {}) as Dictionary
-	_check(bool(mig_out.get("ok", false)) and int(mig_out.get("version", 0)) == IsleSaveScript.CURRENT_VERSION and m_mods.has("diy") and m_mods.has("museum") and m_mods.has("critterpedia"), "m2_save_v1_to_v2_migration_populates_m2_modules")
+	_check(bool(mig_out.get("ok", false)) and int(mig_out.get("version", 0)) == IsleSaveScript.CURRENT_VERSION and m_mods.has("diy") and m_mods.has("critterpedia") and not m_mods.has("museum"), "m2_save_v1_to_v2_migration_populates_m2_modules")
 
 	# === 9. Live Kernel Boot + Dual-Res M2 UI Zero-Overflow Checks + Astra P1/P2 Deep Regressions ===
 	# P1-C: Replanting a blocking tree on player's own tile is rejected; fruit_regrow_day preserved across uproot/replant!
@@ -528,9 +488,6 @@ func _run_all() -> void:
 		k.ui_root.critterpedia_modal.size = res_v; k.ui_root.critterpedia_modal.open_modal("fish")
 		var cp_r = k.ui_root.critterpedia_modal.get_panel_rect()
 		_check(cp_r.position.x >= 0.0 and cp_r.position.y >= 0.0 and cp_r.end.x <= res_v.x and cp_r.end.y <= res_v.y, "m2_critterpedia_fits_%s" % tag, str(cp_r))
-		k.ui_root.museum_modal.size = res_v; k.ui_root.museum_modal.open_modal()
-		var ms_r = k.ui_root.museum_modal.get_panel_rect()
-		_check(ms_r.position.x >= 0.0 and ms_r.position.y >= 0.0 and ms_r.end.x <= res_v.x and ms_r.end.y <= res_v.y, "m2_museum_modal_fits_%s" % tag, str(ms_r))
 	k.free()
 
 	print("[SUMMARY] isle_m2_activities_check: passed=%d failed=%d" % [_passed, _failed])

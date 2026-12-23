@@ -25,23 +25,20 @@ static func ensure_m3_bootstrap(
 	db: IsleContentDBScript,
 	world_seed: int,
 	m3: Dictionary,
-	tile_map: IsleTileMapScript = null
+	_tile_map: IsleTileMapScript = null
 ) -> bool:
 	## Idempotent same-day M3 bootstrap (e.g. after v2->v3 save migration when needs_commit==false).
-	## Populates empty Shop stock, Nook Shopping specials, and Turnip week WITHOUT re-granting daily rewards!
+	## Populates empty Shop stock and Nook Shopping specials WITHOUT re-granting daily rewards!
 	if clock == null or db == null or m3.is_empty():
 		return false
 	var changed := false
 	var cur_dk := clock.get_current_day_key()
 	var ym_s := IsleClockScript.get_game_day_ym(cur_dk)
-	var cur_wid := IsleClockScript.get_week_id_for_day_key(cur_dk)
 
 	var m3_shop: Variant = m3.get("shop", null)
 	var m3_stop: Variant = m3.get("nook_stop", null)
-	var m3_turnips: Variant = m3.get("turnips", null)
 	var m3_wallet: Variant = m3.get("wallet", null)
 	var m3_mailbox: Variant = m3.get("mailbox", null)
-	var m3_pockets: Variant = m3.get("pockets", null)
 	var m3_home: Variant = m3.get("home", null)
 
 	if m3_shop != null and int(m3_shop.get("stock_day_key")) < 0:
@@ -53,14 +50,6 @@ static func ensure_m3_bootstrap(
 		if int(m3_stop.get("orders_high_water_day_key")) < hw_stop:
 			m3_stop.set("orders_high_water_day_key", hw_stop)
 		changed = true
-	if m3_turnips != null:
-		if int(m3_turnips.get("week_id")) < 0:
-			m3_turnips.call("ensure_week_generated", cur_wid, world_seed)
-			changed = true
-		if m3_turnips.has_method("check_and_spoil_turnips"):
-			var sp := int(m3_turnips.call("check_and_spoil_turnips", cur_wid, clock.clock_rollback_event_id, m3_pockets, m3_home, tile_map))
-			if sp > 0:
-				changed = true
 	if m3_home != null and m3_mailbox != null:
 		var ov_arr: Variant = m3_home.get("migration_overflow")
 		if ov_arr is Array and not (ov_arr as Array).is_empty():
@@ -215,7 +204,7 @@ static func apply_rollover_days(
 
 	var rolled_back := bool(ev.get("rolled_back", false))
 	var delta_days := int(ev.get("delta_days", 0))
-	# Apply clock watermark atomically inside the caller's commit_op BEFORE turnip spoilage checks!
+	# Apply clock watermark atomically inside the caller's commit_op!
 	clock.apply_rollover_evaluation(ev)
 
 	if skipped_excess > 0 and tile_map != null:
@@ -225,10 +214,8 @@ static func apply_rollover_days(
 	var m3_home: Variant = m3.get("home", null)
 	var m3_shop: Variant = m3.get("shop", null)
 	var m3_stop: Variant = m3.get("nook_stop", null)
-	var m3_turnips: Variant = m3.get("turnips", null)
 	var m3_mailbox: Variant = m3.get("mailbox", null)
 	var m3_wallet: Variant = m3.get("wallet", null)
-	var m3_pockets: Variant = m3.get("pockets", null)
 	var m4_town_hall: Variant = m3.get("town_hall", null)
 	var m4_construction: Variant = m3.get("construction", null)
 	var m4_villagers: Variant = m3.get("villagers", null)
@@ -334,7 +321,6 @@ static func apply_rollover_days(
 			summary["lake_forage_added"] = int(summary.get("lake_forage_added", 0)) + _replenish_lake_forage(tile_map, trees, db, world_seed, dk, rained_yesterday, clock.get_season_id())
 			if rocks_dig != null and rocks_dig.has_method("on_day_rollover"):
 				var r_sum: Dictionary = rocks_dig.call("on_day_rollover", tile_map, world_seed, dk)
-				summary["fossils_added"] = int(summary.get("fossils_added", 0)) + int(r_sum.get("fossils_added", 0))
 				summary["rocks_respawned"] = int(summary.get("rocks_respawned", 0)) + int(r_sum.get("rocks_respawned", 0))
 			if sky_gifts != null and sky_gifts.has_method("spawn_daily_bottle"):
 				sky_gifts.call("spawn_daily_bottle", tile_map, diy, db, world_seed, dk, m8_seasonal, clock)
@@ -390,7 +376,6 @@ static func apply_rollover_days(
 			m3_stop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, dk, ym_s)
 	summary["touched_acres"] = touched_acres
 
-	# Turnip week generation + STRICT spoilage on new Sunday OR ANY backward clock rollback (using 05:00 game-day week_id!)
 	var cur_dk := clock.get_current_day_key()
 	var is_mgr_only_ro := m4_villagers != null and bool(m4_villagers.get("manager_only"))
 	# Opus §1.4 & §5 #5: Open visitor & bury castaway parts ONLY for today (`cur_dk == hw`), NEVER 30x across skipped days! (Disabled in 2-resident core mode.)
@@ -453,13 +438,6 @@ static func apply_rollover_days(
 				if cf_reason != "no_4x3_site":
 					summary["ok"] = false
 					summary["reason"] = cf_reason
-	if m3_turnips != null and clock != null:
-		var cur_wid := IsleClockScript.get_week_id_for_day_key(cur_dk)
-		if m3_turnips.has_method("ensure_week_generated"):
-			m3_turnips.call("ensure_week_generated", cur_wid, world_seed)
-		if m3_turnips.has_method("check_and_spoil_turnips"):
-			var spoiled_n: int = int(m3_turnips.call("check_and_spoil_turnips", cur_wid, clock.clock_rollback_event_id, m3_pockets, m3_home, tile_map))
-			summary["turnips_spoiled"] = spoiled_n
 	# Ensure shop & nook_stop initialized for Day 1 even if sim_days empty on first boot
 	if m3_shop != null and int(m3_shop.get("stock_day_key")) < 0:
 		m3_shop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, cur_dk)

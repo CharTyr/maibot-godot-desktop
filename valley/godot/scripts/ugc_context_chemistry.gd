@@ -219,7 +219,7 @@ func rebuild_for_isle_outdoor(tile_map: Variant, building_footprints: Array[Vect
 			var rot_deg := float(int(p.get("rot", 0)))
 			var wp: Vector3 = tile_map.call("cell_center_world", cx, cz) as Vector3
 
-			if pk in ["player_house", "villager_house", "shop", "tailor", "cafe", "museum"]:
+			if pk in ["player_house", "villager_house", "shop", "tailor", "cafe"]:
 				var fw := int(p.get("w", 3))
 				var fd := int(p.get("d", 3))
 				var front_cx := cx + fw / 2

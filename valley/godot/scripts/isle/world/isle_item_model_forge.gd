@@ -40,8 +40,6 @@ static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = 
 		"tool_flimsy_watering_can": return "watering_can_flimsy"
 		"tool_watering_can": return "watering_can"
 		"tool_golden_watering_can": return "watering_can_golden"
-		"tool_slingshot": return "slingshot"
-		"tool_golden_slingshot": return "slingshot_golden"
 		"tool_vault_pole": return "vault_pole"
 		"tool_ladder": return "ladder"
 		"tool_star_wand": return "star_wand"
@@ -508,9 +506,6 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		"fish_bait":
 			_build_fish_bait(root)
 			return root
-		"fossil_unassessed":
-			_build_unassessed_fossil(root)
-			return root
 		"diy_recipe_card":
 			_build_diy_recipe_card(root)
 			return root
@@ -549,9 +544,6 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			return root
 		"fence_stone":
 			_build_fence(root, true)
-			return root
-		"turnip", "turnip_spoiled":
-			_build_turnip(root, item_id == "turnip_spoiled", catalog)
 			return root
 		"customization_kit":
 			_build_custom_kit(root, catalog)
@@ -650,9 +642,6 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	if item_id.begins_with("bug_"):
 		var bnode := IsleBugGeneratorScript.build_bug_node(db.get_bug(item_id) if db != null else {"id": item_id}, true)
 		root.add_child(bnode)
-		return root
-	if item_id.begins_with("fossil_"):
-		_build_assessed_fossil(root, item_id, db.get_fossil(item_id) if db != null else {})
 		return root
 	if item_id.begins_with("music_song_"):
 		_build_music_record(root, item_id, db)
@@ -951,11 +940,6 @@ static func _build_tool(root: Node3D, item_id: String) -> void:
 		_add_box(root, Vector3(-0.04, 0.28, 0.0), Vector3(0.42, 0.38, 0.36), Color("#68A8B8") if not ("golden" in item_id) else accent_c)
 		_add_box(root, Vector3(0.28, 0.36, 0.0), Vector3(0.32, 0.10, 0.10), Color("#68A8B8") if not ("golden" in item_id) else accent_c, Vector3(0.0, 0.0, 0.45))
 		_add_box(root, Vector3(-0.28, 0.36, 0.0), Vector3(0.12, 0.28, 0.10), handle_c)
-	elif "slingshot" in item_id:
-		_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(0.12, 0.32, 0.12), handle_c)
-		_add_box(root, Vector3(-0.16, 0.46, 0.0), Vector3(0.10, 0.34, 0.10), handle_c, Vector3(0.0, 0.0, 0.35))
-		_add_box(root, Vector3(0.16, 0.46, 0.0), Vector3(0.10, 0.34, 0.10), handle_c, Vector3(0.0, 0.0, -0.35))
-		_add_box(root, Vector3(0.0, 0.56, 0.0), Vector3(0.36, 0.06, 0.06), Color("#E06452"))
 	elif "vault_pole" in item_id:
 		_add_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.10, 0.96, 0.10), handle_c, Vector3(0.0, 0.0, -0.45))
 		_add_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.13, 0.18, 0.13), Color("#E27A54"), Vector3(0.0, 0.0, -0.45))
@@ -1392,20 +1376,6 @@ static func _build_fish_bait(root: Node3D) -> void:
 	_add_sphere(root, Vector3(0.26, 0.05, 0.24), 0.052, Color("#D89E44"))
 
 
-static func _build_unassessed_fossil(root: Node3D) -> void:
-	# Sculpted sky-blue fossilized stone disc (minY == 0.0) with raised 8-chamber cream ammonite spiral!
-	_add_m7_cyl(root, Vector3(0.0, 0.035, 0.0), 0.24, 0.26, 0.07, Color("#457DA6"), Vector3.ZERO, 12)
-	_add_m7_cyl(root, Vector3(0.0, 0.30, 0.0), 0.30, 0.30, 0.20, Color("#5696C2"), Vector3(90.0, 0.0, 0.0), 14)
-	_add_m7_cyl(root, Vector3(0.0, 0.30, 0.0), 0.24, 0.24, 0.23, Color("#62A2CE"), Vector3(90.0, 0.0, 0.0), 14)
-	for si in range(9):
-		var t := float(si) / 8.0
-		var ang := 0.35 + t * TAU * 1.32
-		var rad := lerpf(0.025, 0.175, t)
-		var seg_r := lerpf(0.026, 0.056, t)
-		var pos_s := Vector3(cos(ang) * rad, 0.30 + sin(ang) * rad, 0.125)
-		_add_m7_cyl(root, pos_s, seg_r, seg_r * 1.06, 0.036, Color("#F0E6D0") if si % 2 == 0 else Color("#DFD2B8"), Vector3(90.0, 0.0, 0.0), 8)
-
-
 static func _build_diy_recipe_card(root: Node3D) -> void:
 	_add_box(root, Vector3(0.0, 0.28, 0.0), Vector3(0.62, 0.44, 0.10), Color("#F4E6C8"), Vector3(-0.18, 0.22, 0.0))
 	_add_box(root, Vector3(0.0, 0.38, 0.05), Vector3(0.56, 0.14, 0.05), Color("#E4CCA2"), Vector3(-0.18, 0.22, 0.0))
@@ -1608,41 +1578,6 @@ static func _build_fish(root: Node3D, item_id: String, fdef: Dictionary, variant
 	_add_sphere(root, Vector3(0.08 + len_x * 0.34, 0.33, 0.12 * body_sc), 0.036, Color("#2F2826"))
 	_add_sphere(root, Vector3(0.08 + len_x * 0.32, 0.33, -0.10 * body_sc), 0.062, Color("#F8F4EA"))
 	_add_sphere(root, Vector3(0.08 + len_x * 0.34, 0.33, -0.12 * body_sc), 0.036, Color("#2F2826"))
-
-
-static func _build_assessed_fossil(root: Node3D, item_id: String, fdef: Dictionary) -> void:
-	# Warm ivory bone sculpture mounted on museum walnut plinth
-	_add_box(root, Vector3(0.0, 0.06, 0.0), Vector3(0.68, 0.10, 0.50), Color("#6E4F38"))
-	var bone := Color("#F0E6D2")
-	var bone_sh := Color("#D6C6AA")
-	if item_id == "fossil_amber":
-		_add_sphere(root, Vector3(0.0, 0.30, 0.0), 0.24, Color("#E49E38"))
-		_add_box(root, Vector3(0.0, 0.30, 0.14), Vector3(0.10, 0.10, 0.06), Color("#5E3824"))
-	elif "skull" in item_id:
-		_add_box(root, Vector3(0.04, 0.34, 0.0), Vector3(0.54, 0.30, 0.34), bone)
-		_add_box(root, Vector3(0.22, 0.24, 0.0), Vector3(0.30, 0.14, 0.26), bone_sh)
-		_add_box(root, Vector3(0.04, 0.38, 0.17), Vector3(0.12, 0.10, 0.04), Color("#4A3A32"))
-		if "tricera" in item_id:
-			_add_box(root, Vector3(-0.22, 0.44, 0.0), Vector3(0.10, 0.36, 0.44), bone_sh, Vector3(0.0, 0.0, 0.25))
-		elif "mammoth" in item_id:
-			_add_box(root, Vector3(0.32, 0.28, 0.14), Vector3(0.34, 0.08, 0.08), bone, Vector3(0.0, 0.2, 0.45))
-			_add_box(root, Vector3(0.32, 0.28, -0.14), Vector3(0.34, 0.08, 0.08), bone, Vector3(0.0, -0.2, 0.45))
-	elif "tail" in item_id:
-		for i in range(4):
-			var s := 0.20 - float(i) * 0.03
-			_add_box(root, Vector3(-0.24 + float(i) * 0.16, 0.24 + float(i) * 0.03, 0.0), Vector3(0.14, s, s), bone)
-	elif "torso" in item_id or "chest" in item_id or "pelvis" in item_id:
-		_add_box(root, Vector3(0.0, 0.36, 0.0), Vector3(0.54, 0.12, 0.14), bone)
-		for rx in [-0.18, 0.0, 0.18]:
-			_add_box(root, Vector3(rx, 0.24, 0.0), Vector3(0.08, 0.28, 0.34), bone_sh)
-	else:
-		_add_sphere(root, Vector3(0.0, 0.28, 0.0), 0.24, bone_sh)
-		_add_box(root, Vector3(0.0, 0.30, 0.18), Vector3(0.24, 0.18, 0.10), bone, Vector3(0.0, 0.0, 0.4))
-	var _unused := fdef
-
-
-static func _build_turnip(root: Node3D, spoiled: bool, catalog: ValleyCatalog = null) -> void:
-	IslePlant3DScript.build_turnip(root, spoiled, catalog)
 
 
 static func _build_custom_kit(root: Node3D, catalog: ValleyCatalog = null) -> void:

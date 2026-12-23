@@ -1,10 +1,10 @@
 extends RefCounted
 class_name IsleRocksAndDig
-## Complete ACNH Ground, Rock, Fossil, Money Tree, Chopping & Traversal Activity Engine:
+## Complete Ground, Rock, Money Tree, Chopping & Traversal Activity Engine:
 ##   - 6 Island Rocks: 10-second 8-hit timed combo, daily Money Rock exact 16,100 Bells
 ##     (100, 200, 400, 800, 1000, 2000, 4000, 8000), fruit-stamina rock smash + 1/day respawn
 ##   - Daily Glowing Spot: dig 1,000 Bells -> bury Bells bag -> Money Tree (<=10k 100% 3x; >10k 30% 3x / 70% 3x10k)
-##   - Daily 4 Star-Crack Fossils + Beach Manila Clam water-spurts
+##   - Beach Manila Clam water-spurts
 ##   - Dig/Fill holes, dig up stumps/trees (w/ fruit stamina), 3-hit Wood Chopping (stone axe preserves / iron axe fells)
 ##   - Vaulting Pole river jump & Ladder cliff climb!
 
@@ -19,8 +19,6 @@ const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd"
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 
 const TARGET_ROCKS: int = 6
-const DAILY_FOSSILS: int = 4
-const MAX_FOSSILS: int = 6
 const DAILY_CLAMS: int = 4
 const STUMP_REGROW_DAYS: int = 3
 const ROCK_COMBO_WINDOW_MS: int = 10000
@@ -46,7 +44,7 @@ func reset_fresh(_seed: int = 0) -> void:
 
 
 func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int) -> Dictionary:
-	var summary := {"rocks_respawned": 0, "fossils_added": 0, "clams_added": 0, "glow_spawned": false, "money_trees_grown": 0, "trees_regrown": 0}
+	var summary := {"rocks_respawned": 0, "clams_added": 0, "glow_spawned": false, "money_trees_grown": 0, "trees_regrown": 0}
 	if tile_map == null:
 		return summary
 	daily_day_key = day_key
@@ -141,17 +139,7 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int)
 		glow_spot_day = day_key
 		summary["glow_spawned"] = true
 
-	# 5. Daily 4 Star-Crack Fossils (capped at MAX_FOSSILS = 6 across days)
-	var cur_fossils := _count_kind(tile_map, "fossil_spot")
-	var want_f := mini(DAILY_FOSSILS, maxi(0, MAX_FOSSILS - cur_fossils))
-	for fi in range(want_f):
-		var fspot := _find_clear_grass_spot(tile_map, world_seed, day_key * 13 + fi, "fossil_spot", false)
-		if fspot.x >= 0:
-			var fpid := "fossil_d%d_%d" % [day_key, fi]
-			if tile_map.add_placement({"id": fpid, "kind": "fossil_spot", "cx": fspot.x, "cz": fspot.y, "w": 1, "h": 1, "blocking": false}):
-				summary["fossils_added"] = int(summary["fossils_added"]) + 1
-
-	# 6. Beach Manila Clam water-spurts
+	# 5. Beach Manila Clam water-spurts
 	var cur_clams := _count_kind(tile_map, "clam_spurt")
 	var want_c := maxi(0, DAILY_CLAMS - cur_clams)
 	var rng_c := IsleRngScript.for_stream(world_seed, "clam_spurts", day_key)
@@ -461,20 +449,7 @@ func shovel_interact(
 			var dur_g := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
 			return {"ok": true, "action": "dug_glow_spot", "bells": 1000, "hole_id": pid, "tool_broke": bool(dur_g.get("broke", false))}
 
-		# 2. Dig Star-Crack Fossil -> unassessed fossil + hole!
-		if kind == "fossil_spot":
-			if not pockets.can_add("fossil_unassessed", 1):
-				return {"ok": false, "reason": "pocket_full"}
-			pockets.add_item("fossil_unassessed", 1)
-			ex_copy["kind"] = "hole"
-			if not tile_map.update_placement(pid, ex_copy):
-				return {"ok": false, "reason": "map_write_fenced"}
-			var dur_f := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
-			if nook_miles != null:
-				nook_miles.record_stat("fossils_dug", 1)
-			return {"ok": true, "action": "dug_fossil", "item_id": "fossil_unassessed", "tool_broke": bool(dur_f.get("broke", false))}
-
-		# 3. Dig Beach Manila Clam spurt -> manila_clam!
+		# 2. Dig Beach Manila Clam spurt -> manila_clam!
 		if kind == "clam_spurt":
 			if not pockets.can_add("manila_clam", 1):
 				return {"ok": false, "reason": "pocket_full"}

@@ -24,14 +24,17 @@
 
 ## 三、自动化验证矩阵
 
-> 备注：`character_validator.gd` 与旧 `M3` 契约门禁已于 `c65c4e6` 移除；`lint_valley_contracts.py` 当前共 **6 项**门禁（`M1`、`M2`、`M4` 含 `M4b`、`M5`、`M6`、`M7`）。`valley/tools/build_all.sh` 仍为旧版 `r32.0-p2` 流水线，不跑下方门禁与 Isle 检查。`isle_nintendo_pathfinding_check.gd` 与 `isle_m0_foundation_check.gd` 在 headless 下建议加 `--fixed-fps 60`。
+> 备注：`character_validator.gd` 与旧 `M3` 契约门禁已于 `c65c4e6` 移除；`lint_valley_contracts.py` 当前共 **6 项**门禁（`M1`、`M2`、`M4` 含 `M4b`、`M5`、`M6`、`M7`）。`valley/tools/build_all.sh` 已升级为现行一键验收与打包流水线（运行 `lint_valley_contracts.py --with-godot`、21 套核心 `isle_*_check.gd`、`umbrella_check.gd`、`desktop_pet_check.gd` 及 `build_resident_agent.py`，支持 `--full` 跑全量检查与 Agent 端到端）。`isle_nintendo_pathfinding_check.gd` 与 `isle_m0_foundation_check.gd` 已改为 `dt` 驱动，无需再强制加 `--fixed-fps 60`。
 
 ```sh
+# 0. 一键跑契约门禁 + 核心回归 + 重新打包角色接入包（可加 --full 跑全量检查）
+GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot ./valley/tools/build_all.sh
+
 # 1. 全仓库机械契约门禁（6/6：M1 纯黑底线、M2 像素视口与字体、M4/M4b 资产与 RPC/SDK/MCP 动词对齐、M5 UID/编译/模块/禁词、M6 UI 规范、M7 拓扑预算）
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/lint_valley_contracts.py --with-godot
 
 # 2. M0–M9 里程碑基线回归（共 15 套；已按 c65c4e6 与 0d65dda 对齐）
-/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --fixed-fps 60 --path valley/godot -s tools/isle_m0_foundation_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m0_foundation_check.gd -- --no-resident-gateway
 for t in \
   isle_m1_arrival_check isle_m2_activities_check isle_m3_economy_check \
   isle_m4_community_check isle_m5_couture_check isle_m5_ocean_check \
@@ -43,7 +46,7 @@ do
 done
 
 # 3. 双人主线、3D 体素、木雕工坊、音景、寻路与专项回归（其余 21 套，合计 36 套 isle_*_check.gd）
-/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --fixed-fps 60 --path valley/godot -s tools/isle_nintendo_pathfinding_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_nintendo_pathfinding_check.gd -- --no-resident-gateway
 for t in \
   isle_household_check isle_daily_life_check isle_gathering_check isle_nintendo_autonomy_check \
   isle_ambient_soundscape_check isle_woodcraft_studio_check \
@@ -65,7 +68,7 @@ done
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/midi_sequencer_check.gd
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/desktop_pet_check.gd
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/pocket_hud_check.gd -- --volatile-world
-/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/umbrella_check.gd   # 注：存在已知断言失败，见 TODO.md
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/umbrella_check.gd
 
 # 4. 外部 AI 居民网关（默认 19780 / WebSocket 中继 19781）与 MCP 端到端
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_isle_agent.py          # 可加 --rendered 检查离屏 look

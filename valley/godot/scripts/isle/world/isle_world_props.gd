@@ -2169,10 +2169,6 @@ func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, dis
 			recipe["hair"] = 9; recipe["bangs"] = 0; recipe["hair_color"] = 7; recipe["eyes"] = 3
 			recipe["outfit"] = 0; recipe["fabric"] = 6; recipe["trim"] = 3; recipe["clip"] = 4; recipe["clip_color"] = 3
 			recipe["mouth"] = 1; recipe["face"] = 1; recipe["skin"] = 4
-		"curator_moyu": # 馆长墨羽：藤紫优雅齐肩直发 + 圆框学者镜 + 学院套装
-			recipe["hair"] = 7; recipe["bangs"] = 4; recipe["hair_color"] = 5; recipe["eyes"] = 5
-			recipe["glasses"] = 1; recipe["outfit"] = 2; recipe["fabric"] = 1; recipe["trim"] = 2
-			recipe["mouth"] = 2; recipe["skin"] = 1
 		"secretary_kui": # 小葵：暖蜜金高马尾 + 向日葵发夹 + 鹅黄学院开衫
 			recipe["hair"] = 3; recipe["bangs"] = 1; recipe["hair_color"] = 3; recipe["eyes"] = 1
 			recipe["outfit"] = 2; recipe["fabric"] = 3; recipe["trim"] = 6; recipe["clip"] = 1; recipe["clip_color"] = 3
@@ -2332,7 +2328,7 @@ func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, dis
 	return reg.get_character_record("clover", true)
 
 
-func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, villagers: Variant = null, town_hall: Variant = null, tour_recruit_vid: String = "", is_tour_island: bool = false, visitors_today: Array = []) -> void:
+func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villagers: Variant = null, town_hall: Variant = null, tour_recruit_vid: String = "", is_tour_island: bool = false, visitors_today: Array = []) -> void:
 	if tile_map == null or db == null:
 		return
 	if villagers != null:
@@ -2419,10 +2415,6 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 					if onboarding.villager_tent_cells.has(sid):
 						var tc: Vector2i = onboarding.villager_tent_cells[sid] as Vector2i
 						layout_spots[sid] = Vector2i(tc.x + 1, tc.y + 4)
-		if museum != null and String(museum.get("stage")) != "none":
-			var mc: Vector2i = museum.get("tent_cell") as Vector2i
-			if mc.x >= 0:
-				layout_spots["curator_moyu"] = Vector2i(mc.x + 2, mc.y + 3)
 
 	var reg: ValleyCharacterRegistry = ValleyCharacterRegistry.get_shared(catalog)
 	# Remove stale NPCs not in layout_spots (e.g. switching into/out of Mystery Island!)
@@ -2453,7 +2445,7 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 				if not baked_upd.is_empty():
 					existing.apply_character_record(baked_upd, true)
 				existing.set_meta("manager_sig", partner_sig)
-			if tour_mode or tour_switched or (is_live_partner and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK) or nid in ["pilot_haiyan", "steward_mai", "twin_lizi", "twin_songguo", "secretary_kui", "curator_moyu"]:
+			if tour_mode or tour_switched or (is_live_partner and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK) or nid in ["pilot_haiyan", "steward_mai", "twin_lizi", "twin_songguo", "secretary_kui"]:
 				existing.end_driven_control()
 				if existing.is_seated_or_seating():
 					existing.stand_up_to(wp, true)
@@ -2798,7 +2790,7 @@ func _rebuild_building_footprint_cache() -> void:
 	for pv in tile_map.placements.values():
 		var p := pv as Dictionary
 		var k := String(p.get("kind", ""))
-		if k in ["player_tent", "villager_tent", "villager_house", "player_house", "shop_t1", "shop_t2", "tailor_site", "tailor_shop", "cafe_cabin", "museum_tent", "campsite"]:
+		if k in ["player_tent", "villager_tent", "villager_house", "player_house", "shop_t1", "shop_t2", "tailor_site", "tailor_shop", "cafe_cabin", "campsite"]:
 			var cx := int(p.get("cx", 0))
 			var cz := int(p.get("cz", 0))
 			var w := maxi(1, int(p.get("w", 3)))
@@ -4144,26 +4136,15 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			_add_solid_box_collider(cf_piv, "CafeBoardSolid", Vector3(0.56, 0.78, 0.34), Vector3(-1.72, 0.39, fz + 0.68))
 		return root
 
-	if kind == "museum_tent":
-		_build_tent_pavilion(root, 1.56, "default", true)
-		_add_catalog_piece(root, "wall_banner_tapestry", Vector3(0.0, 2.78, 2.58), 0.0, Vector3.ONE * 0.98, "coral_gold")
-		_add_catalog_piece(root, "lantern_pole_wood", Vector3(-3.35, 0.0, 2.25), 25.0, Vector3.ONE * 1.14)
-		_add_solid_box_collider(root, "MuseumLampSolid", Vector3(0.36, 2.05, 0.36), Vector3(-3.35, 1.02, 2.25))
-		var m_pots := _add_catalog_piece(root, "prop_flowerpots", Vector3(2.98, 0.0, 2.20), -20.0, Vector3.ONE * 1.10)
-		if m_pots != null:
-			_attach_model_solid_collider(root, m_pots, "MuseumPotsSolid", 0.05, 1.15)
-		return root
-
-	if kind == "fossil_spot" or kind == "gyroid_spot":
+	if kind == "gyroid_spot":
 		var bar1 := _make_box_mesh(Vector3(0.82, 0.05, 0.14), Color(0.32, 0.24, 0.18))
 		bar1.position = Vector3(0.0, 0.03, 0.0); bar1.rotation.y = 0.785
 		root.add_child(bar1)
 		var bar2 := _make_box_mesh(Vector3(0.82, 0.05, 0.14), Color(0.32, 0.24, 0.18))
 		bar2.position = Vector3(0.0, 0.03, 0.0); bar2.rotation.y = -0.785
 		root.add_child(bar2)
-		if kind == "gyroid_spot":
-			var clay_n := _make_box_mesh(Vector3(0.24, 0.07, 0.24), Color("#C88462"))
-			clay_n.position = Vector3(0.0, 0.045, 0.0); root.add_child(clay_n)
+		var clay_n := _make_box_mesh(Vector3(0.24, 0.07, 0.24), Color("#C88462"))
+		clay_n.position = Vector3(0.0, 0.045, 0.0); root.add_child(clay_n)
 		return root
 
 	if kind == "gyroid_buried_fragment":

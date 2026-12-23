@@ -1,8 +1,8 @@
 extends Node
 class_name IsleKernel
-## Composition root for MaiValley ACNH Baseline (formal default world from M1).
+## Composition root for MaiValley dual-resident world (formal default runtime).
 ## Orchestrates L1-L7 Isle services, atomic IsleSession persistence, procedural 3D landmarks/NPCs,
-## onboarding flow, and IsleUiRoot cleanly under 500 lines.
+## onboarding, autonomous living, external resident gateway, and IsleUiRoot.
 
 const Seating = preload("res://scripts/isle/world/isle_seating.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
@@ -35,11 +35,9 @@ const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd"
 const IsleCritterpediaScript = preload("res://scripts/isle/meta/isle_critterpedia.gd")
 const IsleMailboxScript = preload("res://scripts/isle/meta/isle_mailbox.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
-const IsleMuseumScript = preload("res://scripts/isle/facilities/isle_museum.gd")
 const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
 const IsleShopScript = preload("res://scripts/isle/facilities/isle_shop.gd")
 const IsleNookStopScript = preload("res://scripts/isle/facilities/isle_nook_stop.gd")
-const IsleTurnipMarketScript = preload("res://scripts/isle/facilities/isle_turnip_market.gd")
 const IsleCustomizationScript = preload("res://scripts/isle/activities/isle_customization.gd")
 const IsleItemThumbBakerScript = preload("res://scripts/isle/world/isle_item_thumb_baker.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
@@ -81,9 +79,6 @@ const ValleyCharacterMakerScript = preload("res://scripts/valley_character_maker
 const ValleyWeatherModelScript = preload("res://scripts/valley_weather_model.gd")
 const BubbleLayoutScript = preload("res://scripts/bubble_layout.gd")
 
-const MUSEUM_ENABLED: bool = false # Deferred per user scope ("大头菜和博物馆可以先不做")
-const TURNIPS_ENABLED: bool = false # Deferred per user scope ("大头菜和博物馆可以先不做")
-
 var game: Node = null
 var db: IsleContentDBScript
 var event_bus: IsleEventBusScript
@@ -108,11 +103,9 @@ var nook_miles: IsleNookMilesScript
 var critterpedia: IsleCritterpediaScript
 var mailbox: IsleMailboxScript
 var onboarding: IsleOnboardingScript
-var museum: IsleMuseumScript
 var home: IsleHomeScript
 var shop: IsleShopScript
 var nook_stop: IsleNookStopScript
-var turnips: IsleTurnipMarketScript
 var ugc_registry: IsleUgcRegistryScript
 var villagers: IsleVillagersScript
 var town_hall: IsleTownHallScript
@@ -338,11 +331,9 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	critterpedia = IsleCritterpediaScript.new()
 	mailbox = IsleMailboxScript.new()
 	onboarding = IsleOnboardingScript.new()
-	museum = IsleMuseumScript.new()
 	home = IsleHomeScript.new()
 	shop = IsleShopScript.new()
 	nook_stop = IsleNookStopScript.new()
-	turnips = IsleTurnipMarketScript.new()
 	fishing = IsleFishingScript.new()
 	bugs = IsleBugsScript.new()
 	villagers = IsleVillagersScript.new()
@@ -406,12 +397,10 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	session.register_module("sky_gifts", _wrap_module(sky_gifts))
 	session.register_module("rocks_dig", _wrap_module(rocks_dig))
 	session.register_module("critterpedia", _wrap_module(critterpedia))
-	session.register_module("museum", _wrap_module(museum))
 	session.register_module("mailbox", _wrap_module(mailbox))
 	session.register_module("home", _wrap_module(home))
 	session.register_module("shop", _wrap_module(shop))
 	session.register_module("nook_stop", _wrap_module(nook_stop))
-	session.register_module("turnips", _wrap_module(turnips))
 	session.register_module("villagers", _wrap_module(villagers, clock))
 	session.register_module("town_hall", _wrap_module(town_hall))
 	session.register_module("construction", _wrap_module(construction))
@@ -499,7 +488,6 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 					"onboarding": onboarding,
 					"villagers": villagers,
 					"shop": shop,
-					"museum": museum,
 					"tailor": tailor,
 					"cafe": cafe,
 				})
@@ -521,8 +509,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		if not was_ro and not bool(roll_res.get("ok", false)):
 			return roll_res
 		if not session.read_only:
-			# Same-day v2 -> v3 save bootstrap (populates store/turnips/nook_stop/mailbox cleanly without waiting for next 05:00!)
-			if shop.daily_limited.is_empty() or nook_stop.daily_specials.is_empty() or turnips.week_id < 0 or mailbox.letters.is_empty() or not home.migration_overflow.is_empty():
+			# Same-day v2 -> v3 save bootstrap (populates store/nook_stop/mailbox cleanly without waiting for next 05:00!)
+			if shop.daily_limited.is_empty() or nook_stop.daily_specials.is_empty() or mailbox.letters.is_empty() or not home.migration_overflow.is_empty():
 				session.commit_op("system", "m3_bootstrap", func() -> Dictionary:
 					var booted := IsleDayRolloverScript.ensure_m3_bootstrap(clock, db, session.world_seed, _m3_bundle(), tile_map)
 					return {"ok": true, "bootstrapped": booted}
@@ -852,10 +840,9 @@ func _guard_clock_before_economic_op() -> void:
 		return
 	if clock.observe_now():
 		var ev_rb := clock.evaluate_rollover()
-		session.commit_op("system", "utc_rollback_spoil", func() -> Dictionary:
+		session.commit_op("system", "utc_rollback_guard", func() -> Dictionary:
 			clock.apply_rollover_evaluation(ev_rb)
-			var sp := turnips.check_and_spoil_turnips(clock.get_current_week_id(), clock.clock_rollback_event_id, pockets, home, tile_map)
-			return {"ok": true, "spoiled": sp}
+			return {"ok": true}
 		)
 
 
@@ -1268,8 +1255,8 @@ func _mount_ui() -> void:
 	add_child(ui_root)
 	ui_root.setup_all(db, tile_map, clock, stamina, nook_miles, onboarding, pockets, wallet, session.world_seed, get_player_cell, thumb_baker)
 	ui_root._ctx["ugc_registry"] = ugc_registry
-	ui_root.setup_m2(db, pockets, clock, tool_ring, diy, critterpedia, museum, thumb_baker, cat)
-	ui_root.setup_m3(db, pockets, wallet, clock, onboarding, shop, nook_stop, home, turnips, mailbox, thumb_baker)
+	ui_root.setup_m2(db, pockets, clock, tool_ring, diy, critterpedia, thumb_baker, cat)
+	ui_root.setup_m3(db, pockets, wallet, clock, onboarding, shop, nook_stop, home, mailbox, thumb_baker)
 	ui_root.set_pocket_allow_lock(villagers.manager_only)
 	ui_root.set_nook_stop_residents(villagers)
 	ui_root.setup_m4(db, pockets, wallet, clock, town_hall, construction, villagers, mystery_tour, autonomy, resident_gateway, thumb_baker, cat)
@@ -1349,8 +1336,6 @@ func _mount_ui() -> void:
 		if ui_root != null:
 			ui_root.open_design_studio(_get_player_base_recipe())
 	)
-	ui_root.museum_assess_requested.connect(_on_museum_assess)
-	ui_root.museum_donate_requested.connect(_on_museum_donate)
 	ui_root.stop_checkin_requested.connect(_on_stop_checkin)
 	ui_root.stop_deposit_requested.connect(_on_stop_deposit)
 	ui_root.stop_withdraw_requested.connect(_on_stop_withdraw)
@@ -1750,7 +1735,7 @@ func _is_action_in_interact_range(act: Dictionary) -> bool:
 			return true
 		return dist_stand <= (1.55 if in_in else 2.05)
 	# NPCs & counter services: converse from any side within natural chat distance (Partner behind Cabin counter is ~4.1m from counter front).
-	if k in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site", "cabin_sell", "cabin_catalog", "cabin_ledger", "cafe_cameo_chat", "recruit_villager", "town_hall_counter", "museum_counter", "open_live_concert"]:
+	if k in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site", "cabin_sell", "cabin_catalog", "cabin_ledger", "cafe_cameo_chat", "recruit_villager", "town_hall_counter", "open_live_concert"]:
 		if in_in and interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main" and k in ["partner_chat", "manager_services", "cabin_sell", "cabin_catalog", "cabin_ledger"]:
 			return dist_face <= 4.85 or dist_stand <= 2.65
 		return dist_face <= 3.15 or dist_stand <= 1.85
@@ -2197,7 +2182,7 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 				elif pk in ["furniture", "fence", "construction_site"]:
 					var fh_m := 5.10 if String(p.get("item_id", "")) == "furn_island_flagpole" else (2.45 if String(p.get("item_id", "")) in ["furn_wood_streetlamp", "furn_nook_terminal"] else 1.85)
 					p_aabb = _building_world_aabb(amap, px, pz, pw, ph, fh_m, 0.10)
-				elif pk in ["ground_item", "shell", "star_shard", "weed", "flower", "crop", "gyroid_spot", "gyroid_buried_fragment", "message_bottle", "comm_part", "glow_hole", "fossil_spot", "glow_spot", "clam_spurt", "hole", "stump"]:
+				elif pk in ["ground_item", "shell", "star_shard", "weed", "flower", "crop", "gyroid_spot", "gyroid_buried_fragment", "message_bottle", "comm_part", "glow_hole", "glow_spot", "clam_spurt", "hole", "stump"]:
 					var gw := amap.cell_center_world(px, pz)
 					p_aabb = AABB(Vector3(gw.x - 0.85, gw.y, gw.z - 0.85), Vector3(1.70, 0.95, 1.70))
 				else:
@@ -2374,8 +2359,6 @@ func _build_outdoor_npc_actions(npc: Dictionary, amap: IsleTileMapScript, on_tou
 			actions.append({"kind": "open_live_concert", "label": "点歌音乐会", "icon": "guitar", "stand_pos": stand_n, "face_pos": npos})
 		elif nid_s == "pilot_haiyan":
 			actions.append({"kind": "airport_counter", "label": "离岛出行" if not on_tour else "返回本岛", "icon": "plane", "stand_pos": stand_n, "face_pos": npos})
-		elif not on_tour and nid_s == "curator_moyu" and MUSEUM_ENABLED and museum != null and museum.stage != "none":
-			actions.append({"kind": "museum_counter", "label": "捐赠鉴定", "icon": "owl", "stand_pos": stand_n, "face_pos": npos})
 		elif not on_tour and villagers != null and villagers.roster.has(nid_s):
 			actions.append({"kind": "gift_villager", "npc_id": nid_s, "label": "送礼物", "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
 			actions.append({"kind": "visit_villager_house", "npc_id": nid_s, "label": "参观家里", "icon": "home", "immediate": true})
@@ -2455,11 +2438,11 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 			actions.append({"kind": "bury_glow_hole", "pid": String(gp["id"]), "cell": cell, "label": "种摇钱树", "icon": "bell_bag", "stand_pos": sp_gh, "face_pos": gpos})
 		if _is_tool_equipped("shovel"):
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "填平坑", "icon": "hammer", "stand_pos": sp_gh, "face_pos": gpos})
-	elif gk in ["fossil_spot", "glow_spot", "clam_spurt", "hole"]:
+	elif gk in ["glow_spot", "clam_spurt", "hole"]:
 		if _is_tool_equipped("shovel"):
 			var adj_g := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 			var sp_g := amap.cell_center_world(adj_g.x, adj_g.y) if adj_g.x >= 0 else gpos
-			var lbl_g := "挖化石" if gk == "fossil_spot" else ("挖金光" if gk == "glow_spot" else ("挖蛤蜊" if gk == "clam_spurt" else "填平坑"))
+			var lbl_g := "挖金光" if gk == "glow_spot" else ("挖蛤蜊" if gk == "clam_spurt" else "填平坑")
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": lbl_g, "icon": "hammer", "stand_pos": sp_g, "face_pos": gpos})
 	_tag_actions_interact_rect(actions, grect)
 	return actions
@@ -2972,7 +2955,7 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 				actions.append({"kind": "scatter_bait", "water_cell": cell, "label": "撒鱼饵", "icon": "sparkle", "stand_pos": shore_w, "face_pos": water_w})
 		return actions
 
-	# 8. Ground placements (items, weeds, shells, message bottle, fossil/glow spots)
+	# 8. Ground placements (items, weeds, shells, message bottle, glow spots)
 	var gp := amap.get_ground_placement_at(cell.x, cell.y)
 	if not gp.is_empty():
 		var g_acts := _build_outdoor_ground_actions(amap, gp, cell)
@@ -3439,9 +3422,6 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 			return
 		if _temporary_tool_visible:
 			_sync_player_handheld_prop()
-	if k == "museum_counter":
-		ui_root.open_museum()
-		return
 	if k == "enter_tailor_shop":
 		enter_tailor_shop()
 		return
@@ -4308,7 +4288,7 @@ func _update_context_prompt(pc: Vector2i) -> void:
 				elif gk == "glow_hole":
 					g_name = "发光地洞"
 					g_prio = 35
-				elif gk in ["fossil_spot", "glow_spot", "clam_spurt", "hole", "gyroid_spot", "gyroid_buried_fragment"]:
+				elif gk in ["glow_spot", "clam_spurt", "hole", "gyroid_spot", "gyroid_buried_fragment"]:
 					g_name = "地面"
 					g_prio = 42
 				else:
@@ -5185,8 +5165,6 @@ func _open_partner_dialogue() -> void:
 		choices.append({"id": "sell_items", "label": "出售物品"})
 		choices.append({"id": "order_catalog", "label": "订购目录"})
 		choices.append({"id": "stock_ledger", "label": "进货簿"})
-	if pockets != null and pockets.count_item("fossil_unassessed") > 0:
-		choices.append({"id": "assess_fossils", "label": "辨认化石"})
 	choices.append({"id": "gift", "label": "送礼物"})
 	for ev in _seasonal_choices(vid):
 		choices.append({"id": "seasonal:" + String(ev.id), "label": String(ev.label)})
@@ -5209,8 +5187,6 @@ func _open_partner_dialogue() -> void:
 			CabinUi.list_items(self, false)
 		elif cid == "stock_ledger":
 			CabinUi.open_ledger(self)
-		elif cid == "assess_fossils":
-			_assess_fossils_with_partner(vid)
 		elif cid == "gift":
 			ui_root.open_gift_picker(vid, db.get_npc_name(vid))
 		elif cid == "starter_guide":
@@ -5222,33 +5198,6 @@ func _open_partner_dialogue() -> void:
 		elif cid == "greet":
 			_talk_to_npc(vid)
 	)
-
-
-func _assess_fossils_with_partner(vid: String) -> void:
-	if museum == null or pockets == null or db == null:
-		return
-	var res := session.commit_op("player", "assess_fossils", func() -> Dictionary:
-		return museum.assess_all_fossils(pockets, db, session.world_seed, nook_miles)
-	)
-	if not bool(res.get("ok", false)):
-		return
-	ValleyPocketUiTheme.play_sfx("success", self)
-	if ui_root != null:
-		ui_root.refresh_all_views()
-		var items_a: Array = res.get("assessed", []) as Array
-		var names: PackedStringArray = []
-		for entry in items_a:
-			if entry is Dictionary:
-				var nm := String((entry as Dictionary).get("name", ""))
-				if not nm.is_empty() and not names.has(nm):
-					names.append(nm)
-		var summary := "、".join(names)
-		var line := "清理好啦！这回辨认出了%s，摆在家里或院子里都挺好看。" % (summary if not summary.is_empty() else "古生物标本")
-		ui_root.open_dialogue([{
-			"speaker_id": vid,
-			"speaker_name": db.get_npc_name(vid),
-			"text": line,
-		}])
 
 
 func _open_starter_guide() -> void:
@@ -5453,9 +5402,6 @@ func _talk_to_npc(npc_id: String) -> void:
 	if npc_id == "pilot_haiyan":
 		ui_root.open_airport()
 		return
-	if npc_id == "curator_moyu":
-		ui_root.open_museum()
-		return
 	if npc_id in ["visitor_chanming", "visitor_langhua", "visitor_rongsha", "visitor_xingyu", "visitor_ouming", "tailor_fangsha", "tailor_zhijin"]:
 		var ev_npc := seasonal_events.evaluate_active_event(clock, db) if seasonal_events != null else {}
 		if bool(ev_npc.get("active", false)) and not bool(ev_npc.get("rolled_back", false)) and String(ev_npc.get("host_id", "")) == npc_id:
@@ -5587,9 +5533,6 @@ func _talk_to_steward() -> void:
 			]
 			if town_hall != null and town_hall.stage == 0 and villagers != null and villagers.get_villager_count() >= 3 and shop != null and shop.stage >= 1:
 				choices.push_front({"id": "upgrade_hall", "label": "升级为「居民服务处大楼」（小葵到任）"})
-			var critter_slot := _find_first_donatable_critter_slot()
-			if MUSEUM_ENABLED and museum.stage == IsleMuseumScript.STAGE_NONE and critter_slot >= 0:
-				choices.append({"id": "donate_mai", "label": "交出生物筹建博物馆 (%d/5)" % museum.total_donations()})
 			choices.append({"id": "miles", "label": "查看生活印记"})
 			ui_root.open_dialogue([{
 				"speaker_id": "steward_mai",
@@ -5604,7 +5547,6 @@ func _talk_to_steward() -> void:
 				elif cid == "home": ui_root.open_home("upgrade")
 				elif cid == "town_hall": ui_root.open_town_hall("tune")
 				elif cid == "upgrade_hall": _do_upgrade_town_hall()
-				elif cid == "donate_mai": _do_donate_to_mai()
 			)
 
 
@@ -6279,8 +6221,6 @@ func _on_phone_app(app_id: String) -> void:
 			open_save_manager()
 		"settings":
 			ui_root.open_settings()
-		"guide":
-			_open_starter_guide()
 		"designer":
 			toggle_terraforming_helmet_op(-1)
 		"camera":
@@ -6680,70 +6620,6 @@ func _on_diy_custom_craft(payload: Dictionary) -> void:
 				ui_root.show_toast("所需材料不足")
 
 
-func _on_museum_assess() -> void:
-	var res := session.commit_op("player", "assess_fossils", func() -> Dictionary:
-		return museum.assess_all_fossils(pockets, db, session.world_seed, nook_miles)
-	)
-	if bool(res.get("ok", false)):
-		ValleyPocketUiTheme.play_sfx("success", self)
-		var arr: Array = res.get("assessed", []) as Array
-		var first_d: Dictionary = arr[0] as Dictionary if not arr.is_empty() else {}
-		var blurb := "鉴定完成 %d 件！%s：%s" % [arr.size(), String(first_d.get("name", "")), String(first_d.get("blurb", ""))]
-		ui_root.museum_modal.set_status_blurb(blurb)
-		ui_root.show_toast("馆长墨羽已鉴定 %d 件化石！" % arr.size())
-		ui_root.refresh_all_views()
-
-
-func _on_museum_donate(slot_indices: Array) -> void:
-	var res := session.commit_op("player", "donate_museum", func() -> Dictionary:
-		return museum.batch_donate(slot_indices, pockets, critterpedia, db, nook_miles)
-	)
-	if bool(res.get("ok", false)):
-		play_actor_interaction(player_actor, "present_item")
-		ValleyPocketUiTheme.play_sfx("success", self)
-		var cnt := int(res.get("count", 0))
-		var msg := "呼呼～感谢你捐赠 %d 件珍贵藏品！" % cnt
-		if bool(res.get("hall_upgrade_ready", false)):
-			msg += " 馆藏已满 15 件，宏伟主馆即将动工！"
-		ui_root.museum_modal.set_status_blurb(msg)
-		ui_root.show_toast("成功捐赠 %d 件藏品给博物馆！" % cnt)
-		ui_root.refresh_all_views()
-
-
-func _find_first_donatable_critter_slot() -> int:
-	for i in range(pockets.slots.size()):
-		var sd := pockets.slots[i] as Dictionary
-		if sd.is_empty():
-			continue
-		var iid := String(sd.get("id", ""))
-		if db.get_item_category(iid) in ["fish", "bug", "sea"] and museum.can_donate_item(iid, db):
-			return i
-	return -1
-
-
-func _do_donate_to_mai() -> void:
-	var slot_i := _find_first_donatable_critter_slot()
-	if slot_i < 0:
-		return
-	var res := session.commit_op("player", "donate_to_mai", func() -> Dictionary:
-		return museum.donate_to_mai_for_unlock(slot_i, pockets, tile_map, critterpedia, db, nook_miles)
-	)
-	if bool(res.get("ok", false)):
-		ValleyPocketUiTheme.play_sfx("success", self)
-		if bool(res.get("unlocked_tent", false)):
-			var pc := get_player_cell()
-			tile_nav.setup(tile_map)
-			_sync_main_island_npcs()
-			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
-			ui_root.open_dialogue([
-				{"speaker_id": "steward_mai", "text": "集齐 5 种珍贵生物啦！我的老朋友馆长「墨羽」已经赶来搭起了博物帐篷！"},
-				{"speaker_id": "curator_moyu", "text": "呼呼～今后未鉴定的化石与新发现的鱼虫，都尽管交给我墨羽来保管吧！"},
-			])
-		else:
-			ui_root.show_toast("已交给麦叔记录！还差 %d 种解锁博物馆帐篷" % int(res.get("remaining_for_tent", 0)))
-		ui_root.refresh_all_views()
-
-
 func _queue_saved_variant_thumbs() -> void:
 	if thumb_baker == null or not thumb_baker.has_method("queue_bake_item"):
 		return
@@ -6784,7 +6660,6 @@ func _m3_bundle() -> Dictionary:
 		"home": home,
 		"shop": shop,
 		"nook_stop": nook_stop,
-		"turnips": turnips,
 		"mailbox": mailbox,
 		"wallet": wallet,
 		"pockets": pockets,
@@ -7602,39 +7477,6 @@ func _on_shop_sell_slots(slot_indices: Array, use_dropoff: bool) -> void:
 		ui_root.refresh_all_views()
 	elif String(res.get("reason", "")) in ["store_closed", "store_renovating"]:
 		ui_root.show_toast("已打烊")
-
-
-func _on_turnip_buy(qty: int) -> void:
-	_guard_clock_before_economic_op()
-	var dt := clock.get_datetime()
-	var wd := clock.get_current_game_weekday()
-	var wid := clock.get_current_week_id()
-	var res := session.commit_op("player", "buy_turnips", func() -> Dictionary:
-		return turnips.buy_turnips(qty, wid, wd, int(dt.get("hour", 9)), clock.clock_rollback_event_id, pockets, wallet, session.world_seed, home, tile_map)
-	)
-	if bool(res.get("ok", false)):
-		play_actor_interaction(player_actor, "pickup_surface", Vector3.ZERO, "turnip_white", "", "pickup")
-		ValleyPocketUiTheme.play_sfx("confirm", self)
-		ui_root.refresh_all_views()
-	else:
-		ui_root.show_toast("仅周日上午可购" if String(res.get("reason", "")) == "caiya_only_sunday_morning" else "余额或空间不足")
-
-
-func _on_turnip_sell() -> void:
-	_guard_clock_before_economic_op()
-	var dt := clock.get_datetime()
-	var wd := clock.get_current_game_weekday()
-	var wid := clock.get_current_week_id()
-	var res := session.commit_op("player", "sell_turnips", func() -> Dictionary:
-		return turnips.sell_all_turnips(wd, int(dt.get("hour", 10)), pockets, wallet, nook_miles, wid, clock.clock_rollback_event_id, home, tile_map)
-	)
-	if bool(res.get("ok", false)):
-		play_actor_interaction(player_actor, "present_item")
-		ValleyPocketUiTheme.play_sfx("success", self)
-		ui_root.refresh_all_views()
-	elif int(res.get("spoiled", 0)) > 0:
-		ui_root.show_toast("大头菜已变质")
-		ui_root.refresh_all_views()
 
 
 func _set_nook_stop_feedback(msg: String, is_err: bool = false) -> void:
@@ -9755,7 +9597,7 @@ func _sync_main_island_npcs() -> void:
 		return
 	var vis_now := _get_visitors_today_ids()
 	_last_visitors_today_sig = ",".join(vis_now)
-	world_props.sync_npcs(onboarding, museum, villagers, town_hall, "", false, vis_now)
+	world_props.sync_npcs(onboarding, null, villagers, town_hall, "", false, vis_now)
 	if villagers.manager_only:
 		var manager := world_props.get_npc_actor(IsleVillagersScript.MANAGER_ID)
 		if manager != null:

@@ -384,18 +384,18 @@ func _rebuild_shelf_entries() -> void:
 
 
 func _matches_shelf_filter(iid: String) -> bool:
-	if db == null or not db.has_item(iid) or db.item_has_tag(iid, "unsellable") or iid == "fossil_unassessed":
+	if db == null or not db.has_item(iid) or db.item_has_tag(iid, "unsellable"):
 		return false
 	var cat := db.get_item_category(iid)
-	if not (cat in ["furniture", "fish", "bug", "fossil", "flower"]):
+	if not (cat in ["furniture", "fish", "bug", "flower"]):
 		return false
 	if _shelf_cat == "all":
 		return true
 	if _shelf_cat == "critter":
-		return cat in ["fish", "bug", "fossil"]
+		return cat in ["fish", "bug"]
 	var layer := IsleRoomLayoutScript.get_item_place_layer(iid, db)
 	if _shelf_cat == "floor":
-		return (cat in ["furniture", "flower", "fossil"]) and (layer == "floor" or layer == "rug")
+		return (cat in ["furniture", "flower"]) and (layer == "floor" or layer == "rug")
 	if _shelf_cat == "surface":
 		return layer == "surface"
 	if _shelf_cat == "wall":

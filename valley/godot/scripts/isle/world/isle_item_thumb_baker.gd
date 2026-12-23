@@ -454,8 +454,6 @@ static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
 		model.rotation_degrees = Vector3(8.0, 44.0, -34.0)
 	elif item_id in ["tool_flimsy_watering_can", "tool_watering_can", "tool_golden_watering_can"]:
 		model.rotation_degrees = Vector3(6.0, -56.0, 0.0)
-	elif item_id in ["tool_slingshot", "tool_golden_slingshot"]:
-		model.rotation_degrees = Vector3(-8.0, 28.0, -22.0)
 	elif item_id == "tool_vault_pole":
 		model.rotation_degrees = Vector3(0.0, -18.0, -38.0)
 	elif item_id == "tool_ladder":

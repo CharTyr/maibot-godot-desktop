@@ -346,8 +346,6 @@ const SUPPORTED_PROPS: Array[String] = [
 	"shovel",
 	"shovel_flimsy",
 	"shovel_golden",
-	"slingshot",
-	"slingshot_golden",
 	"vault_pole",
 	"ladder",
 	"apple_fruit",
@@ -634,7 +632,7 @@ static func build_handheld_prop_node(
 	var clean_id: String = prop_id.strip_edges().to_lower()
 	if clean_id.is_empty() or clean_id == "none":
 		return null
-	# All 21 tools, 5 festival handhelds & rain umbrellas render as true 3D voxel models matching VoxelActorRig!
+	# All 26 voxel handhelds (19 tools, 5 festival handhelds & 2 rain umbrellas) render as true 3D voxel models matching VoxelActorRig!
 	if IsleVoxelToolForgeScript.has_voxel_tool(clean_id):
 		var eff_voxel_ramp: String = paint_ramp.strip_edges()
 		if (clean_id in ["umbrella", "rain_umbrella"]) and eff_voxel_ramp.is_empty():
@@ -829,18 +827,6 @@ static func build_handheld_prop_node(
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.28, 0.26, 0.062), Vector3(0.28, 0.28, 0.0), blade_r, 0.022, Vector3(0.0, 0.0, -45.0))
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.20, 0.20, 0.052), Vector3(0.41, 0.41, 0.0), blade_r, 0.016, Vector3(0.0, 0.0, 0.0))
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.06, 0.24, 0.072), Vector3(0.29, 0.29, 0.01), trim_r, 0.012, Vector3(0.0, 0.0, -45.0))
-
-		"slingshot", "slingshot_golden":
-			# 树杈弹弓（XY平面饱满对称Y叉 + 青绿缠把 + 紧绷珊瑚红双皮筋 + 皮革弹兜）
-			var fork_r: String = "brass_gold" if clean_id.ends_with("_golden") else "wood_cedar"
-			var sling_grip: String = p_ramp if (not p_ramp.is_empty() and clean_id == "slingshot") else "fabric_teal"
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.054, 0.048, Vector3(0.0, -0.08, 0.0), Vector3(0.0, 0.22, 0.0), fork_r, 8)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.12, 0.13, 0.12), Vector3(0.0, 0.06, 0.0), sling_grip, 0.018)
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.046, 0.038, Vector3(0.0, 0.20, 0.0), Vector3(-0.22, 0.54, 0.0), fork_r, 8)
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.046, 0.038, Vector3(0.0, 0.20, 0.0), Vector3(0.22, 0.54, 0.0), fork_r, 8)
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.022, 0.020, Vector3(-0.21, 0.50, 0.0), Vector3(-0.05, 0.48, -0.07), "fabric_coral", 6)
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.022, 0.020, Vector3(0.21, 0.50, 0.0), Vector3(0.05, 0.48, -0.07), "fabric_coral", 6)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.09, 0.065), Vector3(0.0, 0.48, -0.07), "wood_dark", 0.014)
 
 		"vault_pole":
 			# 跨河竹节撑杆（XY平面45°修长撑杆 + 3道竹节环 + 鲜明珊瑚红握把缠带 + 双端黄铜包头与圆头垫）

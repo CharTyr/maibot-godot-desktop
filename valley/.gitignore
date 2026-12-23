@@ -15,6 +15,7 @@ results-*/
 godot/export_presets.cfg
 builds/
 exports/
+/dist/
 
 # Python bytecode & virtual environments
 __pycache__/

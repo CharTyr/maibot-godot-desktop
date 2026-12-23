@@ -879,8 +879,6 @@ const _MIGRATE_BUILDING_KINDS := [
 	"campsite",
 	"shop_t1",
 	"shop_t2",
-	"museum_tent",
-	"museum_hall",
 	"tailor_site",
 	"tailor_shop",
 	"cafe_cabin",
@@ -896,7 +894,6 @@ const _MIGRATE_USER_ITEM_KINDS := [
 	"star_shard",
 	"gyroid_spot",
 	"gyroid_buried_fragment",
-	"fossil_spot",
 	"message_bottle",
 ]
 
@@ -1068,7 +1065,6 @@ static func migrate_legacy_lake_terrain(tile_map: IsleTileMapScript, world_seed:
 	var onboarding: Variant = refs.get("onboarding", null)
 	var villagers: Variant = refs.get("villagers", null)
 	var shop: Variant = refs.get("shop", null)
-	var museum: Variant = refs.get("museum", null)
 	var tailor: Variant = refs.get("tailor", null)
 	var cafe: Variant = refs.get("cafe", null)
 
@@ -1119,9 +1115,6 @@ static func migrate_legacy_lake_terrain(tile_map: IsleTileMapScript, world_seed:
 		elif (kind == "shop_t1" or kind == "shop_t2") and shop != null:
 			shop.building_cell = site
 			tile_map.landmarks["shop_cell"] = [site.x, site.y]
-		elif (kind == "museum_tent" or kind == "museum_hall") and museum != null:
-			museum.tent_cell = site
-			tile_map.landmarks["museum_cell"] = [site.x, site.y]
 		elif (kind == "tailor_site" or kind == "tailor_shop") and tailor != null:
 			tailor.site_cell = site
 			tile_map.landmarks["tailor_cell"] = [site.x, site.y]

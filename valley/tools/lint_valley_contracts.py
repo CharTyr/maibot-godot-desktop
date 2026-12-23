@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mai Valley v3 · Step 2 Unified Mechanical Contract Verifier (M1–M7).
+r"""Mai Valley v3 · Unified Mechanical Contract Verifier (6 active gates: M1, M2, M4, M5, M6, M7).
 
 Fast standalone Python 3 (< 1s static, < 5s with --with-godot) mechanical gate
 replacing unstructured prose rules with executable checks:
@@ -12,13 +12,14 @@ replacing unstructured prose rules with executable checks:
     builtin_ugc_blueprints.json, capability_defaults.json, palette_lookup.json
     (mount=="wall" -> rotatable==false, valid categories/ramps/capabilities), AND
     bidirectional AST/source parity between valley_agent_rpc_daemon.gd and
-    mai_valley_acp_sdk.py (ALL_METHODS, rpc.describe, dispatch arms, wire keys & kwargs).
+    mai_valley_acp_sdk.py (ALL_METHODS, rpc.describe, dispatch arms, wire keys & kwargs),
+    plus M4b resident gateway/SDK/MCP verb parity.
   - M5 (gdscript_compile_and_uid_gate): .gd.uid / .gdshader.uid sidecar presence &
     uniqueness, project.godot [debug] gdscript/warnings/* enforcement, and headless
     Godot --check-only compilation sweep.
   - M6 (consumer_ui_anti_slop_and_keycaps): User-facing UI literal scan across
-    all 14 consumer HUD, modal, owned-decor, command-input, studio, and workbench
-    UI scripts banning leaked #uid/inst_uid, user://, res://, mvpm, CAS, raw TCP
+    the 14 core consumer HUD/modal/workbench UI scripts plus all scripts/isle/ui/*.gd
+    banning leaked #uid/inst_uid, user://, res://, mvpm, CAS, raw TCP
     ports, #000000, [Space]/[Y]/[\]/[~]/[M]/[U], · Esc/Tab/空格/滚轮, Shift,
     1.0x/1.4x/1.9x, °, %dF, visible [Key] bracket prefixes, and verifying
     PocketKeyButton._get_minimum_size().
@@ -1577,7 +1578,7 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
         elif "custom_minimum_size" not in pkb_body:
             errors.append("valley_pocket_ui_theme.gd: PocketKeyButton._get_minimum_size() must preserve custom_minimum_size")
 
-    # 2. Scan user-facing UI literals across all 14 consumer HUD, modal & Workbench UI files
+    # 2. Scan user-facing UI literals across the 14 core consumer HUD/modal/Workbench UI scripts plus all scripts/isle/ui/*.gd
     ui_targets = [
         "valley_context_menu.gd",
         "valley_shop_modal.gd",

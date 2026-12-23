@@ -399,7 +399,7 @@ static func quote_single_unit_sell(sd: Dictionary, db: IsleContentDBScript, nati
 	if sd.is_empty() or db == null:
 		return 0
 	var iid := String(sd.get("id", ""))
-	if iid == "turnip" or db.item_has_tag(iid, "unsellable") or db.item_has_tag(iid, "ugc") or db.get_item_category(iid) == "bells_bag":
+	if db.item_has_tag(iid, "unsellable") or db.item_has_tag(iid, "ugc") or db.get_item_category(iid) == "bells_bag":
 		return 0
 	var unit := db.get_sell_price(iid, native_fruit)
 	if iid.begins_with("fish_") and unit > 0:

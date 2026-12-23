@@ -22,7 +22,7 @@ const FRIENDSHIP_MAX: int = 255
 const PHOTO_MIN_SELL_VALUE: int = 750
 const RETURN_GIFT_MIN_SELL_VALUE: int = 250
 
-const TRASH_ITEMS: PackedStringArray = ["weed_clump", "tree_branch", "turnip_spoiled", "wasp_nest"]
+const TRASH_ITEMS: PackedStringArray = ["weed_clump", "tree_branch", "wasp_nest"]
 
 # roster: vid -> {id, personality, hobby, plot_id, house_cell:[cx,cz], house_style_idx, friendship:0..255,
 #   last_talk_day, last_gift_day, photo_given, favor:{day_key,kind,target_item,status},

@@ -1,0 +1,22 @@
+{
+  "name": "maivalley-harbor-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Workers + SQLite Durable Objects multiplayer server for MaiValley Harbor",
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "dev:multi": "wrangler dev --local --var ALLOW_LOCAL_MULTI_CLIENT:1",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:e2e": "vitest run tests/e2e"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}

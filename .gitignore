@@ -10,4 +10,7 @@ obj/
 .idea/
 /dist/
 valley/dist/
+valley/harbor-worker/node_modules/
+valley/harbor-worker/.wrangler/
+valley/harbor-worker/dist/
 .DS_Store

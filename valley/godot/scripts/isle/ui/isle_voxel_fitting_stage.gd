@@ -10,7 +10,7 @@ const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const Book = preload("res://scripts/voxel_character/voxel_paint_book.gd")
 const Actor = preload("res://scripts/voxel_character/voxel_actor_rig.gd")
 const Bridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
-const StageCtrl = preload("res://scripts/voxel_character/voxel_studio_stage.gd")
+const OutlinePostShader = preload("res://shaders/outline_post.gdshader")
 
 signal yaw_changed(new_yaw_deg: float)
 signal zoom_changed(is_zoomed: bool)
@@ -24,13 +24,19 @@ const ZOOM_MIN_WIDTH_M: float = 1.32
 
 const YAW_STEPS: Array[float] = [0.0, 36.0, 68.0, 134.0, 180.0, -134.0, -68.0, -36.0]
 const HEADINGS: Array[String] = ["正面", "右前", "右侧", "右后", "背面", "左后", "左侧", "左前"]
+const SLOT_TO_BOOK_LAYER: Dictionary = {
+	"outfit": "top",
+	"bottom": "bottom",
+	"hat": "hat",
+	"shoes": "shoes",
+	"back": "back",
+}
 
-var view: SubViewport = SubViewport.new()
-var cam: Camera3D = Camera3D.new()
-var display: TextureRect = TextureRect.new()
-var stage_ctrl: StageCtrl = StageCtrl.new()
-var book: Book = Book.new()
-var actor: Actor = Actor.new()
+var view: SubViewport = null
+var cam: Camera3D = null
+var display: TextureRect = null
+var book: Book = null
+var actor: Actor = null
 var pedestal: Node3D = null
 
 var yaw_deg: float = 0.0
@@ -50,6 +56,10 @@ var _is_headless: bool = false
 var _bezel_radius: int = 8
 var _last_cam_size_m: float = FULL_BODY_MIN_HEIGHT_M
 var _last_center_y_m: float = FULL_BODY_CENTER_Y
+var _last_recipe: Dictionary = {}
+var _reaction_timer: float = 0.0
+var _idle_render_acc: float = 0.0
+var _needs_render: bool = false
 
 
 func _init(p_bg_color: Color = Color("#EDE5D5")) -> void:
@@ -61,35 +71,133 @@ func _init(p_bg_color: Color = Color("#EDE5D5")) -> void:
 
 
 func _ready() -> void:
+	set_process(false)
+	resized.connect(_on_resized)
+	visibility_changed.connect(_on_visibility_changed)
+	if is_visible_in_tree():
+		_ensure_scene()
+		_update_camera()
+		_request_render()
+		set_process(true)
+
+
+func _exit_tree() -> void:
+	_teardown_scene()
+
+
+func _ensure_scene() -> void:
+	if view != null and is_instance_valid(view):
+		return
+	if book == null:
+		book = Book.new()
+	view = SubViewport.new()
+	view.name = "FittingViewport"
 	view.own_world_3d = true
+	view.transparent_bg = false
+	view.msaa_3d = Viewport.MSAA_DISABLED
+	view.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	view.use_taa = false
+	view.use_debanding = false
 	view.positional_shadow_atlas_size = 0
+	view.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
 	view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(view)
+
+	cam = Camera3D.new()
+	cam.near = 0.5
+	cam.far = 120.0
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	cam.keep_aspect = Camera3D.KEEP_HEIGHT
 	view.add_child(cam)
+
+	if not _is_headless:
+		var env := Environment.new()
+		env.background_mode = Environment.BG_COLOR
+		env.background_color = bg_color
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_sky_contribution = 0.0
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+		env.ambient_light_color = Color("#8C8690")
+		env.ambient_light_energy = 0.64
+		env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+		env.glow_enabled = false
+		cam.environment = env
+
+		# Lightweight unshadowed directional key light (zero shadow atlas overhead in fitting turntable!)
+		var sun := DirectionalLight3D.new()
+		sun.rotation_degrees = Vector3(-48.0, -32.0, 0.0)
+		sun.light_color = Color("#FFF4EA")
+		sun.light_energy = 1.04
+		sun.shadow_enabled = false
+		view.add_child(sun)
+
+		var rm := RenderingServer.get_current_rendering_method()
+		if rm in ["forward_plus", "gl_compatibility", "mobile"]:
+			var post := MeshInstance3D.new()
+			var quad := QuadMesh.new()
+			quad.size = Vector2(2.0, 2.0)
+			post.mesh = quad
+			post.extra_cull_margin = 16384.0
+			post.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var ink := ShaderMaterial.new()
+			ink.shader = OutlinePostShader
+			ink.set_shader_parameter("xray_active", false)
+			ink.set_shader_parameter("xray_front_cutaway", false)
+			ink.set_shader_parameter("indoor_mix", 0.0)
+			ink.set_shader_parameter("rain_mix", 0.0)
+			ink.set_shader_parameter("mist_far_strength", 0.0)
+			ink.set_shader_parameter("mist_basin_strength", 0.0)
+			ink.set_shader_parameter("dusk_mix", 0.0)
+			ink.set_shader_parameter("night_mix", 0.0)
+			# Crisp swatch-accurate outline without 13-tap HD2D bloom/fog distortion!
+			ink.set_shader_parameter("hd2d_enabled", false)
+			ink.set_shader_parameter("turbo_mode", rm == "gl_compatibility")
+			post.material_override = ink
+			cam.add_child(post)
+
 	_build_wooden_pedestal()
+	actor = Actor.new()
 	view.add_child(actor)
 	actor.setup(book)
 	actor.set_expression(2)
 	actor.mode = 0
 
-	display.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	display.stretch_mode = TextureRect.STRETCH_SCALE
-	display.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	display.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if display == null or not is_instance_valid(display):
+		display = TextureRect.new()
+		display.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		display.stretch_mode = TextureRect.STRETCH_SCALE
+		display.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		display.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(display)
+	display.material = null
 	if not _is_headless:
 		display.texture = view.get_texture()
-	add_child(display)
 
-	stage_ctrl.prepare(view, cam, display)
-	# CRITICAL: Modals live inside IsleUiRoot's 660x414 ui_sub_viewport (already integer-upscaled to window).
-	# Never attach subpixel_upscale.gdshader or get_window().size native_step cropping here!
-	display.material = null
-	cam.keep_aspect = Camera3D.KEEP_HEIGHT
-	_apply_stage_theme()
-	resized.connect(_on_resized)
-	visibility_changed.connect(_sync_viewport_update_mode)
-	_sync_viewport_update_mode()
-	_update_camera()
+
+func _teardown_scene() -> void:
+	set_process(false)
+	_dragging = false
+	_yaw_animating = false
+	_reaction_timer = 0.0
+	_needs_render = false
+	if display != null and is_instance_valid(display):
+		display.texture = null
+	if view != null and is_instance_valid(view):
+		if view.get_parent() == self:
+			remove_child(view)
+		view.queue_free()
+	view = null
+	cam = null
+	actor = null
+	pedestal = null
+
+
+func _request_render() -> void:
+	if _is_headless or view == null or not is_instance_valid(view) or not is_visible_in_tree():
+		return
+	view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	view.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_needs_render = false
 
 
 func _build_wooden_pedestal() -> void:
@@ -132,8 +240,6 @@ func _build_wooden_pedestal() -> void:
 func _apply_stage_theme() -> void:
 	if _is_headless:
 		return
-	if stage_ctrl.ground != null:
-		stage_ctrl.ground.visible = false
 	if cam != null and cam.environment != null:
 		cam.environment.background_color = bg_color
 		cam.environment.ambient_light_color = Color("#8C8690")
@@ -143,40 +249,82 @@ func _apply_stage_theme() -> void:
 func set_bg_color(c: Color) -> void:
 	bg_color = c
 	_apply_stage_theme()
+	_request_render()
 	queue_redraw()
 
 
-func _sync_viewport_update_mode() -> void:
-	if _is_headless or view == null:
+func _on_visibility_changed() -> void:
+	var vis := is_visible_in_tree()
+	if not vis:
+		_teardown_scene()
 		return
-	view.render_target_update_mode = SubViewport.UPDATE_ALWAYS if is_visible_in_tree() else SubViewport.UPDATE_DISABLED
+	_ensure_scene()
+	if not _last_recipe.is_empty():
+		book = Bridge.book_from_recipe(_last_recipe, "clover")
+		if actor != null:
+			actor.apply_book(book)
+	_apply_stage_theme()
+	_update_camera()
+	_request_render()
+	set_process(not _is_headless)
 
 
 func _on_resized() -> void:
-	if display != null:
+	if display != null and is_instance_valid(display):
 		display.position = Vector2(2.0, 2.0)
 		display.size = Vector2(maxf(24.0, size.x - 4.0), maxf(24.0, size.y - 4.0))
 	_update_camera()
+	_request_render()
 	queue_redraw()
 
 
 func apply_preview_recipe(composed_recipe: Dictionary, reaction_kind: String = "") -> void:
+	_last_recipe = composed_recipe.duplicate(true)
 	book = Bridge.book_from_recipe(composed_recipe, "clover")
-	if actor != null:
+	if is_visible_in_tree():
+		_ensure_scene()
+	if actor != null and is_instance_valid(actor):
 		actor.apply_book(book)
 		if not reaction_kind.is_empty():
 			actor.trigger_fitting_reaction(reaction_kind)
+			_reaction_timer = 0.95
 			if _is_headless:
 				actor.pose(0.08)
 	_update_camera()
+	_request_render()
 	queue_redraw()
 
 
+func update_live_ugc_layer(slot_k: String, ugc_d: Dictionary, palette_hex: Array, split_full_dress: bool = false) -> bool:
+	## 60x fast-path for Pattern Studio painting: mutates ONLY the painted layer texture in-place
+	## with 0 PaintBook allocations and 0 VoxelActorRig mesh rebuilds!
+	if _is_headless or not is_visible_in_tree() or book == null or actor == null or not is_instance_valid(actor):
+		return false
+	var layer_k := String(SLOT_TO_BOOK_LAYER.get(slot_k, ""))
+	if layer_k.is_empty() or not actor.maps.has(layer_k):
+		return false
+	book.rebuild(layer_k)
+	if slot_k == "outfit" and split_full_dress:
+		book.apply_ugc_design(layer_k, ugc_d, palette_hex, 0.0, 0.56)
+	else:
+		book.apply_ugc_design(layer_k, ugc_d, palette_hex)
+	(actor.maps[layer_k] as ImageTexture).update(book.images[layer_k])
+	if slot_k == "outfit" and split_full_dress and actor.maps.has("bottom"):
+		book.rebuild("bottom")
+		book.apply_ugc_design("bottom", ugc_d, palette_hex, 0.50, 1.0)
+		(actor.maps["bottom"] as ImageTexture).update(book.images["bottom"])
+	_request_render()
+	return true
+
+
 func trigger_reaction(reaction_kind: String) -> void:
-	if actor != null and not reaction_kind.is_empty():
+	if actor != null and is_instance_valid(actor) and not reaction_kind.is_empty():
 		actor.trigger_fitting_reaction(reaction_kind)
+		_reaction_timer = 0.95
 		if _is_headless:
 			actor.pose(0.08)
+		else:
+			_request_render()
 
 
 func set_focus_slot(slot: String, auto_turn: bool = true) -> void:
@@ -231,6 +379,7 @@ func set_yaw_immediate(deg: float) -> void:
 	_yaw_animating = false
 	_sync_actor_yaw()
 	_update_camera()
+	_request_render()
 	yaw_changed.emit(yaw_deg)
 
 
@@ -247,6 +396,7 @@ func reset_front() -> void:
 func toggle_zoom() -> void:
 	zoom_in = not zoom_in
 	_update_camera()
+	_request_render()
 	zoom_changed.emit(zoom_in)
 	queue_redraw()
 
@@ -309,7 +459,7 @@ func _update_camera() -> void:
 	_last_cam_size_m = ortho_h
 	_last_center_y_m = center_y
 
-	if _is_headless:
+	if _is_headless or view == null or cam == null:
 		return
 	if view.size != Vector2i(vp_w, vp_h):
 		view.size = Vector2i(vp_w, vp_h)
@@ -323,12 +473,11 @@ func _update_camera() -> void:
 	anchor.x = roundf(anchor.x * ppm) / ppm
 	anchor.y = roundf(anchor.y * ppm) / ppm
 	cam.position = cam.basis * anchor
-	if stage_ctrl.ground != null:
-		stage_ctrl.ground.visible = false
 
 
 func _process(delta: float) -> void:
-	if not is_visible_in_tree():
+	if not is_visible_in_tree() or _is_headless:
+		set_process(false)
 		return
 	var cam_dirty := false
 	if _yaw_animating and not _dragging:
@@ -344,10 +493,24 @@ func _process(delta: float) -> void:
 	if absf(_focus_y - _target_focus_y) > 0.004:
 		_focus_y = lerpf(_focus_y, _target_focus_y, clampf(delta * 12.0, 0.0, 1.0))
 		cam_dirty = true
-	if actor != null:
-		actor.pose(delta)
+	var need_render := cam_dirty or _needs_render
+	if _reaction_timer > 0.0:
+		_reaction_timer = maxf(0.0, _reaction_timer - delta)
+		if actor != null and is_instance_valid(actor):
+			actor.pose(delta)
+		need_render = true
+	else:
+		# Throttled ~8 Hz gentle idle breathing/blink instead of 60 Hz continuous GPU passes!
+		_idle_render_acc += delta
+		if _idle_render_acc >= 0.125:
+			if actor != null and is_instance_valid(actor):
+				actor.pose(_idle_render_acc)
+			_idle_render_acc = 0.0
+			need_render = true
 	if cam_dirty:
 		_update_camera()
+	if need_render:
+		_request_render()
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -388,6 +551,10 @@ func _gui_input(event: InputEvent) -> void:
 				return
 	elif event is InputEventMouseMotion and _dragging:
 		var mm := event as InputEventMouseMotion
+		if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			_dragging = false
+			_drag_moved = false
+			return
 		var dx := mm.position.x - _drag_start_x
 		if absf(dx) > 2.0:
 			_drag_moved = true
@@ -395,6 +562,7 @@ func _gui_input(event: InputEvent) -> void:
 		_target_yaw_deg = yaw_deg
 		_sync_actor_yaw()
 		_update_camera()
+		_request_render()
 		yaw_changed.emit(yaw_deg)
 		accept_event()
 

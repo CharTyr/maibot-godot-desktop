@@ -84,11 +84,6 @@ const GARMENT_LABEL_OVERRIDES: Dictionary = {
 }
 
 const PREVIEW_ANGLE_LABELS: Array[String] = ["正面", "右前", "右侧", "背面", "左侧", "左前"]
-const FULL_SET_OUTFITS: Array[String] = [
-	"canvas_dress", "dress_sundress", "dress_starcat", "dress_scholar",
-	"dress_dragon", "dress_lady", "dress_maid", "coat_clover",
-	"dress_whale", "dress_whale_maid", "dress_silver_rose",
-]
 
 var designs: IsleDesignsScript
 var closet: Variant = null
@@ -97,6 +92,7 @@ var is_open: bool = false
 var _is_compact: bool = false
 var _tier: int = M.TIER_DESKTOP
 var _selected_slot_idx: int = 0
+var _selected_design_id: String = ""
 var _slot_page: int = 0
 var _active_kind: String = "s16"
 var _active_name: String = "自制图案"
@@ -129,9 +125,12 @@ var _mannequin_drag_start_pose: int = 0
 var _mannequin_drag_moved: bool = false
 
 var _canvas_dirty: bool = true
+var _canvas_img: Image = null
 var _canvas_tex: ImageTexture = null
 var _slot_tex_cache: Dictionary = {}
 var _mannequin_dirty: bool = true
+var _mannequin_live_layer_only: bool = false
+var _mannequin_loaded_key: String = ""
 var _mannequin_tex: ImageTexture = null
 var _mannequin_parts: Dictionary = {}
 var _mannequin_book: Variant = null
@@ -385,6 +384,8 @@ func open_modal(p_base_recipe: Dictionary = {}) -> void:
 	_walk_accum = 0.0
 	_canvas_dirty = true
 	_mannequin_dirty = true
+	_mannequin_live_layer_only = false
+	_mannequin_loaded_key = ""
 	_pending_stage_reaction = ""
 	_kstate.reset(self)
 	is_open = true
@@ -409,6 +410,8 @@ func close_modal() -> void:
 	_painting = false
 	_mannequin_dragging = false
 	_line_start_cell = Vector2i(-1, -1)
+	_slot_tex_cache.clear()
+	_mannequin_loaded_key = ""
 	if _fitting_stage != null:
 		_fitting_stage.visible = false
 	if _name_edit != null:
@@ -504,9 +507,22 @@ func get_layout_audit() -> Dictionary:
 
 
 func _current_slot_id() -> String:
+	if not _selected_design_id.is_empty():
+		return _selected_design_id
 	if designs != null and _selected_slot_idx < designs.slots.size():
 		return String(designs.slots[_selected_slot_idx].get("id", "des_slot_%d" % _selected_slot_idx))
 	return "des_custom_%d" % _selected_slot_idx
+
+
+func _sync_selected_slot_index_after_save(saved_id: String) -> void:
+	if designs == null or saved_id.is_empty():
+		return
+	for i in range(designs.slots.size()):
+		if String(designs.slots[i].get("id", "")) == saved_id:
+			_selected_slot_idx = i
+			_selected_design_id = saved_id
+			_slot_page = i / 8
+			return
 
 
 func _max_slot_count() -> int:
@@ -526,11 +542,13 @@ func _load_slot(idx: int) -> void:
 	_redo_stack.clear()
 	if designs != null and _selected_slot_idx < designs.slots.size():
 		var sl := designs.slots[_selected_slot_idx]
+		_selected_design_id = String(sl.get("id", "des_slot_%d" % _selected_slot_idx))
 		_active_kind = String(sl.get("kind", "s16"))
 		_active_name = String(sl.get("name", "自制图案"))
 		var dim := 32 if _active_kind == "p32" else 16
 		_active_pixels = IsleDesignsScript.hex_to_px_arr(String(sl.get("px", "")), dim)
 	else:
+		_selected_design_id = "des_custom_%d" % _selected_slot_idx
 		_active_kind = "s16"
 		_active_name = "新图案 %d" % (_selected_slot_idx + 1)
 		_active_pixels = PackedInt32Array()
@@ -540,6 +558,7 @@ func _load_slot(idx: int) -> void:
 		_name_edit.text = _active_name
 	_canvas_dirty = true
 	_mannequin_dirty = true
+	_mannequin_live_layer_only = true
 
 
 func _rebuild_canvas_tex_if_needed() -> void:
@@ -548,13 +567,18 @@ func _rebuild_canvas_tex_if_needed() -> void:
 	_canvas_dirty = false
 	var dim := 32 if _active_kind == "p32" else 16
 	var pal := IsleTownHallScript.FLAG_PALETTE_HEX
-	var img := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+	var need_new := (_canvas_img == null or _canvas_img.get_width() != dim or _canvas_img.get_height() != dim)
+	if need_new:
+		_canvas_img = Image.create(dim, dim, false, Image.FORMAT_RGBA8)
 	for y in range(dim):
 		for x in range(dim):
 			var ii := y * dim + x
 			var ci := clampi(int(_active_pixels[ii]) if ii < _active_pixels.size() else 0, 0, 15)
-			img.set_pixel(x, y, Color(pal[ci]))
-	_canvas_tex = ImageTexture.create_from_image(img)
+			_canvas_img.set_pixel(x, y, Color(pal[ci]))
+	if need_new or _canvas_tex == null:
+		_canvas_tex = ImageTexture.create_from_image(_canvas_img)
+	else:
+		_canvas_tex.update(_canvas_img)
 
 
 func _get_slot_thumb_tex(sl: Dictionary) -> ImageTexture:
@@ -590,6 +614,7 @@ func _do_undo() -> void:
 	_active_pixels = prev["pixels"] as PackedInt32Array
 	_canvas_dirty = true
 	_mannequin_dirty = true
+	_mannequin_live_layer_only = true
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
 
@@ -603,6 +628,7 @@ func _do_redo() -> void:
 	_active_pixels = nxt["pixels"] as PackedInt32Array
 	_canvas_dirty = true
 	_mannequin_dirty = true
+	_mannequin_live_layer_only = true
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
 
@@ -618,6 +644,16 @@ func _rebuild_mannequin_if_needed() -> void:
 	var hex_s := IsleDesignsScript._px_arr_to_hex(_active_pixels, dim)
 	var slot_k := get_wear_slot_id()
 	var gid := get_wear_garment_id()
+	var load_key := "%s|%s" % [slot_k, gid]
+
+	# 60x fast-path: update ONLY the single painted layer ImageTexture in-place (0 mesh rebuilds, 0 PaintBook allocs!)
+	if not is_headless and _fitting_stage != null and _mannequin_live_layer_only and _mannequin_loaded_key == load_key and _pending_stage_reaction.is_empty():
+		var is_split := (slot_k == "outfit") and IsleClosetScript.is_full_dress(gid)
+		if _fitting_stage.update_live_ugc_layer(slot_k, {"kind": _active_kind, "px": hex_s}, IsleTownHallScript.FLAG_PALETTE_HEX, is_split):
+			_mannequin_live_layer_only = false
+			return
+	_mannequin_live_layer_only = false
+
 	var mid := IsleClosetScript.maker_id_for_garment(gid)
 	var r: Dictionary
 	if closet != null and closet.has_method("apply_to_recipe"):
@@ -633,7 +669,7 @@ func _rebuild_mannequin_if_needed() -> void:
 	var w_idx := arr.find(lookup)
 	if w_idx >= 0:
 		r[slot_k] = w_idx
-	if slot_k == "outfit" and gid in FULL_SET_OUTFITS:
+	if slot_k == "outfit" and IsleClosetScript.is_full_dress(gid):
 		var b_arr: Array = Wardrobe.SLOTS.get("bottom", []) as Array
 		var empty_bi := b_arr.find("")
 		if empty_bi >= 0:
@@ -652,6 +688,7 @@ func _rebuild_mannequin_if_needed() -> void:
 	var pose_idx := clampi(_preview_pose, 0, 5)
 	_mannequin_parts.clear()
 	_mannequin_recipe = r
+	_mannequin_loaded_key = load_key
 	var react := _pending_stage_reaction
 	_pending_stage_reaction = ""
 	if _fitting_stage != null:
@@ -853,7 +890,8 @@ func _collect_hit_rects() -> Dictionary:
 	for tk in _tool_rects.keys():
 		hits["tool_%s" % String(tk)] = _tool_rects[tk] as Rect2
 	for si in range(_slot_rects.size()):
-		hits["slot_%d" % si] = _slot_rects[si]
+		if _slot_page * 8 + si < _max_slot_count():
+			hits["slot_%d" % si] = _slot_rects[si]
 	for ci in range(_cat_tab_rects.size()):
 		hits["cat_%d" % ci] = _cat_tab_rects[ci]
 	if _mannequin_rect.has_area():
@@ -871,18 +909,26 @@ func _point_to_cell(mp: Vector2) -> Vector2i:
 	return Vector2i(cx, cy)
 
 
-func _stamp_brush_cell(cx: int, cy: int) -> void:
+func _stamp_brush_cell(cx: int, cy: int) -> bool:
 	var dim := 32 if _active_kind == "p32" else 16
+	var changed := false
 	for oy in range(_brush_size):
 		for ox in range(_brush_size):
 			var px := cx + ox
 			var py := cy + oy
 			if px < 0 or py < 0 or px >= dim or py >= dim:
 				continue
-			_active_pixels[py * dim + px] = _active_color_idx
+			var ii := py * dim + px
+			if _active_pixels[ii] != _active_color_idx:
+				_active_pixels[ii] = _active_color_idx
+				changed = true
 			if _mirror_x:
 				var mx := dim - 1 - px
-				_active_pixels[py * dim + mx] = _active_color_idx
+				var mi := py * dim + mx
+				if _active_pixels[mi] != _active_color_idx:
+					_active_pixels[mi] = _active_color_idx
+					changed = true
+	return changed
 
 
 func _bresenham_cells(a: Vector2i, b: Vector2i) -> Array[Vector2i]:
@@ -956,19 +1002,29 @@ func _paint_at(mp: Vector2, is_eyedrop: bool = false, is_initial_press: bool = f
 		if is_initial_press:
 			_line_start_cell = cell
 			_line_end_cell = cell
-		else:
+		elif cell != _line_end_cell:
 			_line_end_cell = cell
+		else:
+			return
 		queue_redraw()
 		return
 	else:
+		# Early-exit on MouseMotion when pointer stays inside the same pixel cell!
+		if not is_initial_press and cell == _last_paint_cell:
+			return
+		var changed := false
 		if is_initial_press or _last_paint_cell.x < 0:
-			_stamp_brush_cell(cell.x, cell.y)
+			changed = _stamp_brush_cell(cell.x, cell.y)
 		else:
 			for pt in _bresenham_cells(_last_paint_cell, cell):
-				_stamp_brush_cell(pt.x, pt.y)
+				if _stamp_brush_cell(pt.x, pt.y):
+					changed = true
 		_last_paint_cell = cell
+		if not changed:
+			return
 	_canvas_dirty = true
 	_mannequin_dirty = true
+	_mannequin_live_layer_only = true
 	queue_redraw()
 
 
@@ -984,6 +1040,7 @@ func _commit_line_tool() -> void:
 	_line_end_cell = Vector2i(-1, -1)
 	_canvas_dirty = true
 	_mannequin_dirty = true
+	_mannequin_live_layer_only = true
 	queue_redraw()
 
 
@@ -1005,47 +1062,65 @@ func _select_category_tab(ci: int) -> void:
 	queue_redraw()
 
 
-func _gui_input(event: InputEvent) -> void:
+func _unhandled_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	var editing_name := _name_edit != null and _name_edit.has_focus()
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var ek := event as InputEventKey
+		var editing_name := _name_edit != null and _name_edit.has_focus()
 		if ek.keycode == KEY_ESCAPE:
 			if editing_name:
 				_name_edit.release_focus()
 			else:
 				close_modal()
-			accept_event(); return
-		if not editing_name:
-			var mod := ek.ctrl_pressed or ek.meta_pressed
-			if mod and ek.keycode == KEY_Z:
-				if ek.shift_pressed:
-					_do_redo()
-				else:
-					_do_undo()
-				accept_event(); return
-			elif mod and ek.keycode == KEY_Y:
-				_do_redo(); accept_event(); return
-			elif not mod:
-				match ek.keycode:
-					KEY_B:
-						_tool_mode = "brush"; _prev_draw_tool = "brush"; queue_redraw(); accept_event(); return
-					KEY_L:
-						_tool_mode = "line"; _prev_draw_tool = "line"; queue_redraw(); accept_event(); return
-					KEY_G:
-						_tool_mode = "fill"; _prev_draw_tool = "fill"; queue_redraw(); accept_event(); return
-					KEY_I:
-						_tool_mode = "eyedrop"; queue_redraw(); accept_event(); return
-					KEY_M:
-						_mirror_x = not _mirror_x; queue_redraw(); accept_event(); return
-					KEY_BRACKETLEFT:
-						_brush_size = 1; queue_redraw(); accept_event(); return
-					KEY_BRACKETRIGHT:
-						_brush_size = 2; queue_redraw(); accept_event(); return
+			get_viewport().set_input_as_handled()
+			return
+		if editing_name:
+			return
+		var mod := ek.ctrl_pressed or ek.meta_pressed
+		if mod and ek.keycode == KEY_Z:
+			if ek.shift_pressed:
+				_do_redo()
+			else:
+				_do_undo()
+			get_viewport().set_input_as_handled()
+			return
+		if mod and ek.keycode == KEY_Y:
+			_do_redo()
+			get_viewport().set_input_as_handled()
+			return
+		if not mod:
+			match ek.keycode:
+				KEY_B:
+					_tool_mode = "brush"; _prev_draw_tool = "brush"; queue_redraw(); get_viewport().set_input_as_handled(); return
+				KEY_L:
+					_tool_mode = "line"; _prev_draw_tool = "line"; queue_redraw(); get_viewport().set_input_as_handled(); return
+				KEY_G:
+					_tool_mode = "fill"; _prev_draw_tool = "fill"; queue_redraw(); get_viewport().set_input_as_handled(); return
+				KEY_I:
+					_tool_mode = "eyedrop"; queue_redraw(); get_viewport().set_input_as_handled(); return
+				KEY_M:
+					_mirror_x = not _mirror_x; queue_redraw(); get_viewport().set_input_as_handled(); return
+				KEY_BRACKETLEFT:
+					_brush_size = 1; queue_redraw(); get_viewport().set_input_as_handled(); return
+				KEY_BRACKETRIGHT:
+					_brush_size = 2; queue_redraw(); get_viewport().set_input_as_handled(); return
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not is_open:
+		return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
+		if (_painting or _mannequin_dragging) and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			if _painting and _tool_mode == "line" and _line_start_cell.x >= 0:
+				_commit_line_tool()
+			_painting = false
+			_last_paint_cell = Vector2i(-1, -1)
+			_mannequin_dragging = false
+			_mannequin_drag_moved = false
+			return
 		if _mannequin_dragging:
 			var dx := mm.position.x - _mannequin_drag_start_x
 			if absf(dx) >= 12.0:
@@ -1104,7 +1179,7 @@ func _gui_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if _canvas_rect.has_point(mp):
 				_paint_at(mp, true, true)
-			else:
+			elif not _panel_rect.has_point(mp):
 				close_modal()
 			accept_event(); return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
@@ -1187,6 +1262,7 @@ func _gui_input(event: InputEvent) -> void:
 			_active_pixels.fill(_active_color_idx)
 			_canvas_dirty = true
 			_mannequin_dirty = true
+			_mannequin_live_layer_only = true
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			set_status("已用当前色填充画布")
 			queue_redraw(); accept_event(); return
@@ -1214,22 +1290,43 @@ func _gui_input(event: InputEvent) -> void:
 		# Footer Actions
 		if _save_rect.has_point(mp):
 			_slot_tex_cache.clear()
-			ValleyPocketUiTheme.play_sfx("confirm", self)
-			if _fitting_stage != null:
-				_fitting_stage.trigger_reaction("confirm")
-			design_saved.emit(_current_slot_id(), _active_kind, _active_name, _active_pixels.duplicate())
+			var sid_s := _current_slot_id()
+			design_saved.emit(sid_s, _active_kind, _active_name, _active_pixels.duplicate())
+			var saved_ok := (designs == null) or not designs.get_slot_by_id(sid_s).is_empty()
+			if saved_ok:
+				_sync_selected_slot_index_after_save(sid_s)
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				if _fitting_stage != null:
+					_fitting_stage.trigger_reaction("confirm")
+			else:
+				ValleyPocketUiTheme.play_sfx("deny", self)
+			queue_redraw()
 			accept_event(); return
 		if _ground_rect.has_point(mp):
 			_slot_tex_cache.clear()
-			ValleyPocketUiTheme.play_sfx("confirm", self)
-			design_saved.emit(_current_slot_id(), _active_kind, _active_name, _active_pixels.duplicate())
-			design_ground_requested.emit(_current_slot_id())
+			var sid_g := _current_slot_id()
+			design_saved.emit(sid_g, _active_kind, _active_name, _active_pixels.duplicate())
+			var saved_g_ok := (designs == null) or not designs.get_slot_by_id(sid_g).is_empty()
+			if saved_g_ok:
+				_sync_selected_slot_index_after_save(sid_g)
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				design_ground_requested.emit(sid_g)
+			else:
+				ValleyPocketUiTheme.play_sfx("deny", self)
+			queue_redraw()
 			accept_event(); return
 		if _flag_rect.has_point(mp):
 			_slot_tex_cache.clear()
-			ValleyPocketUiTheme.play_sfx("confirm", self)
-			design_saved.emit(_current_slot_id(), _active_kind, _active_name, _active_pixels.duplicate())
-			design_flag_requested.emit(_current_slot_id())
+			var sid_f := _current_slot_id()
+			design_saved.emit(sid_f, _active_kind, _active_name, _active_pixels.duplicate())
+			var saved_f_ok := (designs == null) or not designs.get_slot_by_id(sid_f).is_empty()
+			if saved_f_ok:
+				_sync_selected_slot_index_after_save(sid_f)
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				design_flag_requested.emit(sid_f)
+			else:
+				ValleyPocketUiTheme.play_sfx("deny", self)
+			queue_redraw()
 			accept_event(); return
 
 
@@ -1349,6 +1446,8 @@ func _draw() -> void:
 	for si in range(_slot_rects.size()):
 		var sr := _slot_rects[si]
 		var global_si := _slot_page * 8 + si
+		if global_si >= _max_slot_count():
+			continue
 		var active_s := (global_si == _selected_slot_idx)
 		var sk := "slot_%d" % si
 		var sf := M.draw_keycap(self, sr, "mint" if active_s else "normal", _kstate.is_pressed(sk), _kstate.is_hovered(sk))
@@ -1439,7 +1538,7 @@ func _draw_template_uv_guides() -> void:
 		_draw_dashed_seg(Vector2(neck_l, c0.y + 2.0), Vector2(neck_l, neck_b), guide_col, hi_col)
 		_draw_dashed_seg(Vector2(neck_l, neck_b), Vector2(neck_r, neck_b), guide_col, hi_col)
 		_draw_dashed_seg(Vector2(neck_r, neck_b), Vector2(neck_r, c0.y + 2.0), guide_col, hi_col)
-		if gid in FULL_SET_OUTFITS:
+		if IsleClosetScript.is_full_dress(gid):
 			var waist_y := c0.y + ch * 0.52
 			_draw_dashed_seg(Vector2(c0.x + 2.0, waist_y), Vector2(c0.x + cw - 2.0, waist_y), guide_col, hi_col)
 		else:

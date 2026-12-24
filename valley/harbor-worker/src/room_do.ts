@@ -2,16 +2,23 @@ import { AUTH_CLOCK_SKEW_MS, verifyAuthHandshake } from "./crypto";
 import {
   DEFAULT_HARBOR_SPAWN,
   EARSHOT_RADIUS_SQ,
+  MAX_DROP_INTERACT_DIST_TILES,
+  checkDropTileAllowed,
   checkFurniturePlacementBounds,
   getFootprintTiles,
-  isBannedDropItem,
   isValidFishCastPos,
   isValidGridPos,
+  isWithinDropInteractDistance,
+  sanitizeDropItemPayload,
+  sanitizeDropMeta,
 } from "./harbor_map_bounds";
 import {
+  AUTH_HANDSHAKE_TIMEOUT_MS,
   type CompactProfileMap,
   DEFAULT_ACTIVE_WINDOW_MS,
   DEFAULT_GRACE_TTL_MS,
+  DEFAULT_LOBBY_ACTIVE_THROTTLE_MS,
+  DEFAULT_LOBBY_HEARTBEAT_MS,
   DEFAULT_MAX_CONNS_PER_IP,
   type DropItemPayload,
   type Env,
@@ -34,14 +41,15 @@ import {
   SHA256_HEX_RE,
   type WsAttachment,
   attachmentToPeerWire,
+  extractClientIp,
   jsonResponse,
   parseRoomId,
+  safeDecodeURIComponent,
 } from "./protocol";
 
 const LOBBY_SINGLETON_NAME = "global-lobby";
 const MAX_WS_FRAME_BYTES = 32_768;
 const MAX_WAYPOINTS = 32;
-const MAX_NONCE_CACHE_SIZE = 2048;
 
 const SAY_BUCKET_CAPACITY = 4;
 const SAY_BUCKET_REFILL_PER_SEC = 0.5; // 1 msg / 2.0s
@@ -51,6 +59,8 @@ const ACTION_BUCKET_REFILL_PER_SEC = 8; // <= 8 events/sec
 
 const WORLD_BUCKET_CAPACITY = 6;
 const WORLD_BUCKET_REFILL_PER_SEC = 2;
+
+const ROOM_FULL_REPORT_THROTTLE_MS = 10_000;
 
 const FISH_PHASES = new Set(["cast", "hook", "catch", "cancel"]);
 
@@ -106,6 +116,9 @@ export interface RoomDOOptions {
   nowFn?: () => number;
   createWebSocketPair?: () => [WebSocket, WebSocket];
   createUpgradeResponse?: (client: WebSocket) => Response;
+  verifyAuthFn?: typeof verifyAuthHandshake;
+  lobbyHeartbeatIntervalMs?: number;
+  lobbyActiveThrottleMs?: number;
 }
 
 function roundCoord(v: number): number {
@@ -231,25 +244,6 @@ function parseEnvInt(raw: string | undefined, fallback: number, min: number, max
   return Math.max(min, Math.min(max, parsed));
 }
 
-function extractClientIp(request: Request): string {
-  const cfIp = request.headers.get("CF-Connecting-IP")?.trim();
-  if (cfIp) {
-    return cfIp.slice(0, 45);
-  }
-  const xff = request.headers.get("X-Forwarded-For");
-  if (xff) {
-    const first = xff.split(",")[0]?.trim();
-    if (first) {
-      return first.slice(0, 45);
-    }
-  }
-  const realIp = request.headers.get("X-Real-IP")?.trim();
-  if (realIp) {
-    return realIp.slice(0, 45);
-  }
-  return "127.0.0.1";
-}
-
 function isLoopbackIp(ip: string): boolean {
   return ip === "127.0.0.1" || ip === "::1" || ip === "localhost" || ip === "::ffff:127.0.0.1";
 }
@@ -271,20 +265,36 @@ function rowToFurniture(row: FurnRow): PlacedFurniture {
   };
 }
 
-function rowToDrop(row: DropRow): GroundDrop {
-  let item: DropItemPayload;
-  try {
-    item = JSON.parse(row.item_json) as DropItemPayload;
-  } catch {
-    item = { id: "unknown" };
+function buildWhitelistedDropItem(parsed: Partial<DropItemPayload>, meta?: Record<string, unknown>): DropItemPayload {
+  const base: DropItemPayload = {
+    id: typeof parsed.id === "string" ? parsed.id : "unknown",
+    qty: typeof parsed.qty === "number" && Number.isInteger(parsed.qty) && parsed.qty >= 1 ? parsed.qty : 1,
+    ...(typeof parsed.name === "string" && parsed.name.length > 0 ? { name: parsed.name } : {}),
+    ...(typeof parsed.category === "string" && parsed.category.length > 0 ? { category: parsed.category } : {}),
+    ...(typeof parsed.bp_hash === "string" && parsed.bp_hash.length > 0 ? { bp_hash: parsed.bp_hash } : {}),
+    ...(typeof parsed.variant === "string" && parsed.variant.length > 0 ? { variant: parsed.variant } : {}),
+  };
+  if (meta && Object.keys(meta).length > 0) {
+    base.meta = meta;
   }
+  return base;
+}
+
+function rowToDrop(row: DropRow): GroundDrop {
+  let parsed: Partial<DropItemPayload>;
+  try {
+    parsed = JSON.parse(row.item_json) as Partial<DropItemPayload>;
+  } catch {
+    parsed = { id: "unknown", qty: 1 };
+  }
+  const cleanMeta = parsed.meta ? sanitizeDropMeta(parsed.meta) : undefined;
   return {
     drop_uid: row.drop_uid,
     client_drop_id: row.client_drop_id,
     owner_fp: row.owner_fp,
     owner_name: row.owner_name,
     owner_home: row.owner_home,
-    item,
+    item: buildWhitelistedDropItem(parsed, cleanMeta),
     gx: Number(row.gx),
     gz: Number(row.gz),
     dropped_ms: Number(row.dropped_ms),
@@ -340,16 +350,27 @@ export class RoomDO implements DurableObject {
   private readonly nowFn: () => number;
   private readonly createWebSocketPair: () => [WebSocket, WebSocket];
   private readonly createUpgradeResponse: (client: WebSocket) => Response;
+  private readonly verifyAuthFn: typeof verifyAuthHandshake;
+  private readonly lobbyHeartbeatIntervalMs: number;
+  private readonly lobbyActiveThrottleMs: number;
 
   // Pure in-memory state (zero SQLite write cost, rebuilt cleanly after hibernation)
   private cachedRoomMeta: ParsedRoomMeta | null = null;
   private readonly sayBuckets = new Map<string, TokenBucket>();
   private readonly actionBuckets = new Map<string, TokenBucket>();
   private readonly worldBuckets = new Map<string, TokenBucket>();
-  private readonly usedNonces = new Map<string, number>();
   private readonly closedSockets = new WeakSet<WebSocket>();
+  private readonly pendingAuthSockets = new WeakSet<WebSocket>();
   private readonly unauthStrikes = new WeakMap<WebSocket, number>();
   private msgSeq = 0;
+
+  // Coalesced serialized LobbyDO reporter (eliminates out-of-order upsert/remove races)
+  private lobbyReportChain: Promise<void> = Promise.resolve();
+  private pendingReportDirty = false;
+  private readonly pendingGraceUpserts = new Map<string, number>();
+  private readonly pendingGraceRemovals = new Set<string>();
+  private reportFlushScheduled = false;
+  private lastLobbyReportMs = 0;
 
   constructor(ctx: DurableObjectState, env: Env, options?: RoomDOOptions) {
     this.ctx = ctx;
@@ -364,6 +385,11 @@ export class RoomDO implements DurableObject {
     this.createUpgradeResponse =
       options?.createUpgradeResponse ??
       ((client: WebSocket) => new Response(null, { status: 101, webSocket: client }));
+    this.verifyAuthFn = options?.verifyAuthFn ?? verifyAuthHandshake;
+    this.lobbyHeartbeatIntervalMs =
+      options?.lobbyHeartbeatIntervalMs ?? DEFAULT_LOBBY_HEARTBEAT_MS;
+    this.lobbyActiveThrottleMs =
+      options?.lobbyActiveThrottleMs ?? DEFAULT_LOBBY_ACTIVE_THROTTLE_MS;
 
     this.initSchema();
 
@@ -397,6 +423,11 @@ export class RoomDO implements DurableObject {
         grace_until_ms INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_grace_sessions_until ON grace_sessions(grace_until_ms);
+      CREATE TABLE IF NOT EXISTS used_nonces (
+        nonce TEXT PRIMARY KEY,
+        expires_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_used_nonces_exp ON used_nonces(expires_ms);
       CREATE TABLE IF NOT EXISTS placed_furniture (
         uid TEXT PRIMARY KEY,
         owner_fp TEXT NOT NULL,
@@ -497,9 +528,13 @@ export class RoomDO implements DurableObject {
     }
   }
 
+  private getOpenWebSockets(): WebSocket[] {
+    return this.ctx.getWebSockets().filter((sock) => !this.closedSockets.has(sock));
+  }
+
   private broadcastAuthenticated(payload: unknown, excludeWs?: WebSocket): void {
     const encoded = JSON.stringify(payload);
-    for (const sock of this.ctx.getWebSockets()) {
+    for (const sock of this.getOpenWebSockets()) {
       if (sock === excludeWs) {
         continue;
       }
@@ -517,7 +552,7 @@ export class RoomDO implements DurableObject {
 
   private getAuthenticatedSockets(): Array<{ ws: WebSocket; att: WsAttachment }> {
     const out: Array<{ ws: WebSocket; att: WsAttachment }> = [];
-    for (const sock of this.ctx.getWebSockets()) {
+    for (const sock of this.getOpenWebSockets()) {
       const att = this.readAttachment(sock);
       if (att && att.fp) {
         out.push({ ws: sock, att });
@@ -560,14 +595,99 @@ export class RoomDO implements DurableObject {
     };
   }
 
-  private scheduleReportToLobby(
-    graceUpdates?: LobbyReportBody["grace_updates"],
-  ): void {
-    const promise = this.reportToLobby(graceUpdates).catch(() => {});
-    this.ctx.waitUntil(promise);
+  private clearRateBucketsForFp(fpId: string): void {
+    this.sayBuckets.delete(fpId);
+    this.actionBuckets.delete(fpId);
+    this.worldBuckets.delete(fpId);
   }
 
-  private async reportToLobby(
+  /**
+   * Sweeps zombie unauthenticated sockets whose 10s handshake window has elapsed.
+   */
+  private sweepExpiredUnauthSockets(now: number): number {
+    let closedCount = 0;
+    for (const sock of this.getOpenWebSockets()) {
+      const att = this.readAttachment(sock);
+      if (att && !att.fp && now - att.act_ms >= AUTH_HANDSHAKE_TIMEOUT_MS) {
+        this.closedSockets.add(sock);
+        try {
+          sock.close(4002, "auth_timeout");
+        } catch {
+          // Ignore close error
+        }
+        closedCount += 1;
+      }
+    }
+    return closedCount;
+  }
+
+  /**
+   * Coalesced, strictly serialized reporting queue to LobbyDO.
+   * Always computes fresh room counts right before sending so older upserts
+   * can never arrive after newer removals.
+   */
+  private scheduleReportToLobby(
+    graceUpdates?: LobbyReportBody["grace_updates"],
+  ): Promise<void> {
+    if (!this.env.LOBBY) {
+      return Promise.resolve();
+    }
+
+    if (graceUpdates?.upsert) {
+      for (const entry of graceUpdates.upsert) {
+        this.pendingGraceRemovals.delete(entry.fp_id);
+        this.pendingGraceUpserts.set(entry.fp_id, entry.grace_until_ms);
+      }
+    }
+    if (graceUpdates?.remove) {
+      for (const fpId of graceUpdates.remove) {
+        this.pendingGraceUpserts.delete(fpId);
+        this.pendingGraceRemovals.add(fpId);
+      }
+    }
+
+    this.pendingReportDirty = true;
+    if (!this.reportFlushScheduled) {
+      this.reportFlushScheduled = true;
+      this.lobbyReportChain = this.lobbyReportChain
+        .then(() => this.drainLobbyReports())
+        .catch(() => {});
+    }
+    this.ctx.waitUntil(this.lobbyReportChain);
+    return this.lobbyReportChain;
+  }
+
+  private async drainLobbyReports(): Promise<void> {
+    try {
+      while (this.pendingReportDirty) {
+        this.pendingReportDirty = false;
+
+        const upserts = Array.from(this.pendingGraceUpserts.entries()).map(
+          ([fp_id, grace_until_ms]) => ({ fp_id, grace_until_ms }),
+        );
+        const removals = Array.from(this.pendingGraceRemovals.values());
+        this.pendingGraceUpserts.clear();
+        this.pendingGraceRemovals.clear();
+
+        const graceUpdates: LobbyReportBody["grace_updates"] =
+          upserts.length > 0 || removals.length > 0
+            ? {
+                ...(upserts.length > 0 ? { upsert: upserts } : {}),
+                ...(removals.length > 0 ? { remove: removals } : {}),
+              }
+            : undefined;
+
+        await this.sendLobbyReportSnapshot(graceUpdates);
+      }
+    } finally {
+      this.reportFlushScheduled = false;
+      if (this.pendingReportDirty) {
+        this.scheduleReportToLobby();
+      }
+    }
+  }
+
+  private async sendLobbyReportSnapshot(
     graceUpdates?: LobbyReportBody["grace_updates"],
   ): Promise<void> {
     if (!this.env.LOBBY) {
@@ -576,6 +696,7 @@ export class RoomDO implements DurableObject {
     const meta = this.ensureRoomMeta();
     const now = this.nowFn();
     const { count, activeCount } = this.computeRoomCounts(now);
+    this.lastLobbyReportMs = now;
 
     const payload: LobbyReportBody = {
       room_id: meta.room_id,
@@ -595,13 +716,59 @@ export class RoomDO implements DurableObject {
     });
   }
 
-  private async syncNextGraceAlarm(): Promise<void> {
-    const rows = this.ctx.storage.sql
+  private maybeScheduleThrottledLobbyReport(
+    now: number,
+    minIntervalMs: number = this.lobbyActiveThrottleMs,
+  ): void {
+    if (this.lastLobbyReportMs === 0 || now - this.lastLobbyReportMs >= minIntervalMs) {
+      this.scheduleReportToLobby();
+    }
+  }
+
+  /**
+   * Unified DO alarm scheduler:
+   *  - Earliest grace_sessions expiry
+   *  - Earliest unauthenticated socket 10s handshake timeout
+   *  - 5-minute LobbyDO keepalive heartbeat ONLY while occupied (count > 0)
+   * Calls deleteAlarm() when completely empty/idle to preserve zero wakeups.
+   */
+  private async syncNextAlarm(): Promise<void> {
+    const now = this.nowFn();
+    let earliest: number | null = null;
+    const consider = (ts: number) => {
+      if (!Number.isFinite(ts)) {
+        return;
+      }
+      if (earliest === null || ts < earliest) {
+        earliest = ts;
+      }
+    };
+
+    const graceRows = this.ctx.storage.sql
       .exec("SELECT MIN(grace_until_ms) AS next_ms FROM grace_sessions")
       .toArray() as unknown as Array<{ next_ms: number | null }>;
-    const nextMs = rows[0]?.next_ms;
-    if (typeof nextMs === "number" && Number.isFinite(nextMs)) {
-      await this.ctx.storage.setAlarm(nextMs);
+    const nextGrace = graceRows[0]?.next_ms;
+    if (typeof nextGrace === "number" && Number.isFinite(nextGrace)) {
+      consider(nextGrace);
+    }
+
+    for (const sock of this.getOpenWebSockets()) {
+      const att = this.readAttachment(sock);
+      if (att && !att.fp) {
+        consider(att.act_ms + AUTH_HANDSHAKE_TIMEOUT_MS);
+      }
+    }
+
+    const { count } = this.computeRoomCounts(now);
+    if (count > 0) {
+      const base = this.lastLobbyReportMs > 0 ? this.lastLobbyReportMs : now;
+      consider(Math.max(now + 1000, base + this.lobbyHeartbeatIntervalMs));
+    }
+
+    if (earliest !== null) {
+      await this.ctx.storage.setAlarm(earliest);
+    } else {
+      await this.ctx.storage.deleteAlarm();
     }
   }
 
@@ -612,7 +779,11 @@ export class RoomDO implements DurableObject {
     for (const { ws, att } of this.getAuthenticatedSockets()) {
       if (att.st && furnUids.some((uid) => seatMatchesFurniture(att.st, uid))) {
         att.st = "";
-        serializeAttachmentChecked(ws, att);
+        try {
+          serializeAttachmentChecked(ws, att);
+        } catch {
+          // Socket may be closing
+        }
         this.sendJson(ws, {
           t: "state_ack",
           seat_uid: "",
@@ -678,28 +849,6 @@ export class RoomDO implements DurableObject {
     return { removedFurnUids, removedDropUids, returnedDropIds };
   }
 
-  private pruneExpiredNonces(now: number): void {
-    if (this.usedNonces.size === 0) {
-      return;
-    }
-    for (const [k, exp] of this.usedNonces) {
-      if (exp <= now) {
-        this.usedNonces.delete(k);
-      }
-    }
-    if (this.usedNonces.size > MAX_NONCE_CACHE_SIZE) {
-      const overflow = this.usedNonces.size - MAX_NONCE_CACHE_SIZE;
-      let removed = 0;
-      for (const k of this.usedNonces.keys()) {
-        this.usedNonces.delete(k);
-        removed++;
-        if (removed >= overflow) {
-          break;
-        }
-      }
-    }
-  }
-
   async fetch(request: Request): Promise<Response> {
     const upgradeHeader = request.headers.get("Upgrade");
     if (!upgradeHeader || upgradeHeader.toLowerCase() !== "websocket") {
@@ -710,7 +859,11 @@ export class RoomDO implements DurableObject {
     const headerRoomId = request.headers.get("x-harbor-room-id");
     let roomIdHint = headerRoomId ?? undefined;
     if (!roomIdHint && url.pathname.startsWith("/ws/")) {
-      roomIdHint = decodeURIComponent(url.pathname.slice("/ws/".length));
+      const decoded = safeDecodeURIComponent(url.pathname.slice("/ws/".length));
+      if (decoded === null) {
+        return jsonResponse({ ok: false, error: "invalid_room_id" }, 400);
+      }
+      roomIdHint = decoded;
     }
     if (roomIdHint && !parseRoomId(roomIdHint)) {
       return jsonResponse({ ok: false, error: "invalid_room_id" }, 400);
@@ -718,11 +871,15 @@ export class RoomDO implements DurableObject {
 
     this.ensureRoomMeta(roomIdHint);
 
+    const now = this.nowFn();
+    // Sweep expired zombie unauthenticated sockets BEFORE enforcing per-IP & raw socket caps
+    this.sweepExpiredUnauthSockets(now);
+
     const clientIp = extractClientIp(request);
     const maxPerIp = this.getMaxConnsPerIp();
     const bypassIpCap = isLoopbackIp(clientIp) && this.isLocalMultiClientEnabled();
 
-    const allSockets = this.ctx.getWebSockets();
+    const allSockets = this.getOpenWebSockets();
     if (!bypassIpCap) {
       let sameIpCount = 0;
       for (const sock of allSockets) {
@@ -747,7 +904,6 @@ export class RoomDO implements DurableObject {
     const [client, server] = this.createWebSocketPair();
     this.ctx.acceptWebSocket(server);
 
-    const now = this.nowFn();
     const initialAtt: WsAttachment = {
       fp: "",
       nm: "",
@@ -767,6 +923,7 @@ export class RoomDO implements DurableObject {
       act_ms: now,
     };
     serializeAttachmentChecked(server, initialAtt);
+    await this.syncNextAlarm();
 
     return this.createUpgradeResponse(client);
   }
@@ -814,15 +971,29 @@ export class RoomDO implements DurableObject {
     }
 
     if (!att.fp) {
+      // Prevent pipelined duplicate hello or pre-auth actions while verifyAuthHandshake is in flight
+      if (this.pendingAuthSockets.has(ws)) {
+        const strikes = (this.unauthStrikes.get(ws) ?? 0) + 1;
+        this.unauthStrikes.set(ws, strikes);
+        this.sendJson(ws, { t: "error", code: "auth_in_progress" });
+        if (strikes >= 5) {
+          this.closedSockets.add(ws);
+          ws.close(4003, "auth_in_progress");
+        }
+        return;
+      }
+
       if (msgType !== "hello") {
         const strikes = (this.unauthStrikes.get(ws) ?? 0) + 1;
         this.unauthStrikes.set(ws, strikes);
         this.sendJson(ws, { t: "error", code: "auth_required" });
         if (strikes >= 5) {
+          this.closedSockets.add(ws);
           ws.close(4003, "auth_required");
         }
         return;
       }
+
       await this.handleHello(ws, att, msg);
       return;
     }
@@ -856,7 +1027,7 @@ export class RoomDO implements DurableObject {
         this.handleItemClaim(ws, att, msg);
         return;
       case "bye":
-        this.handleBye(ws, att);
+        await this.handleBye(ws, att);
         return;
       default:
         this.sendJson(ws, { t: "error", code: "unknown_message_type", type: msgType });
@@ -868,91 +1039,133 @@ export class RoomDO implements DurableObject {
     att: WsAttachment,
     msg: Record<string, unknown>,
   ): Promise<void> {
-    const now = this.nowFn();
-    const meta = this.ensureRoomMeta();
+    this.pendingAuthSockets.add(ws);
+    try {
+      const startNow = this.nowFn();
+      const meta = this.ensureRoomMeta();
 
-    if (msg.room_code !== undefined && msg.room_code !== meta.room_id) {
-      this.sendJson(ws, { t: "error", code: "room_mismatch" });
-      ws.close(4003, "room_mismatch");
-      return;
-    }
-
-    const auth = await verifyAuthHandshake(
-      {
-        fp_id: msg.fp_id,
-        pub_spki_b64: msg.pub_spki_b64,
-        room_code: meta.room_id,
-        ts_ms: msg.ts_ms,
-        nonce: msg.nonce,
-        sig_b64: msg.sig_b64,
-      },
-      now,
-    );
-
-    if (!auth.ok) {
-      this.sendJson(ws, { t: "error", code: auth.code, message: auth.message });
-      ws.close(4003, auth.code);
-      return;
-    }
-
-    this.pruneExpiredNonces(now);
-    const nonceKey = `${auth.fp_id}:${String(msg.nonce)}`;
-    if (this.usedNonces.has(nonceKey)) {
-      this.sendJson(ws, { t: "error", code: "nonce_replayed" });
-      ws.close(4003, "nonce_replayed");
-      return;
-    }
-    this.usedNonces.set(nonceKey, now + AUTH_CLOCK_SKEW_MS);
-
-    const fpId = auth.fp_id;
-    const rawProfileObj =
-      msg.profile && typeof msg.profile === "object" && !Array.isArray(msg.profile)
-        ? (msg.profile as Record<string, unknown>)
-        : {};
-
-    const nm = sanitizeLabel(msg.name ?? msg.nm ?? rawProfileObj.name ?? rawProfileObj.nm, 24, "旅人");
-    const hm = sanitizeLabel(msg.home ?? msg.hm ?? rawProfileObj.home ?? rawProfileObj.hm, 24, "麦谷");
-    const tl = sanitizeLabel(msg.title ?? msg.tl ?? rawProfileObj.title ?? rawProfileObj.tl, 32, "");
-    const lk = Boolean(msg.is_lake ?? msg.lk ?? rawProfileObj.is_lake ?? rawProfileObj.lk ?? false);
-    const rawAh = msg.appearance_hash ?? msg.ah ?? rawProfileObj.appearance_hash ?? rawProfileObj.ah;
-    const ah = typeof rawAh === "string" && SHA256_HEX_RE.test(rawAh) ? rawAh : "";
-    const pf = sanitizeCompactProfile(msg.profile ?? msg.pf);
-
-    // Check if an existing live socket belongs to the same fp_id (seamless takeover)
-    let replacedAtt: WsAttachment | null = null;
-    for (const sock of this.ctx.getWebSockets()) {
-      if (sock === ws) {
-        continue;
+      if (msg.room_code !== undefined && msg.room_code !== meta.room_id) {
+        this.sendJson(ws, { t: "error", code: "room_mismatch" });
+        this.closedSockets.add(ws);
+        ws.close(4003, "room_mismatch");
+        return;
       }
-      const otherAtt = this.readAttachment(sock);
-      if (otherAtt && otherAtt.fp === fpId) {
-        replacedAtt = { ...otherAtt };
-        otherAtt.fp = "";
-        serializeAttachmentChecked(sock, otherAtt);
-        this.closedSockets.add(sock);
-        try {
-          sock.close(4001, "replaced_by_new_session");
-        } catch {
-          // Ignore close error
+
+      const auth = await this.verifyAuthFn(
+        {
+          fp_id: msg.fp_id,
+          pub_spki_b64: msg.pub_spki_b64,
+          room_code: meta.room_id,
+          ts_ms: msg.ts_ms,
+          nonce: msg.nonce,
+          sig_b64: msg.sig_b64,
+        },
+        startNow,
+      );
+
+      // Re-check socket liveness & auth state after async WebCrypto verification!
+      if (this.closedSockets.has(ws)) {
+        return;
+      }
+      const postAuthAtt = this.readAttachment(ws);
+      if (!postAuthAtt || postAuthAtt.fp) {
+        return;
+      }
+
+      if (!auth.ok) {
+        this.sendJson(ws, { t: "error", code: auth.code, message: auth.message });
+        this.closedSockets.add(ws);
+        ws.close(4003, auth.code);
+        return;
+      }
+
+      const now = this.nowFn();
+      const fpId = auth.fp_id;
+      const nonceKey = `${fpId}:${String(msg.nonce)}`;
+
+      // Hibernation-safe SQLite nonce replay check
+      const existingNonce = this.ctx.storage.sql
+        .exec("SELECT expires_ms FROM used_nonces WHERE nonce = ? AND expires_ms > ?", nonceKey, now)
+        .toArray();
+      if (existingNonce.length > 0) {
+        this.sendJson(ws, { t: "error", code: "nonce_replayed" });
+        this.closedSockets.add(ws);
+        ws.close(4003, "nonce_replayed");
+        return;
+      }
+
+      const rawProfileObj =
+        msg.profile && typeof msg.profile === "object" && !Array.isArray(msg.profile)
+          ? (msg.profile as Record<string, unknown>)
+          : {};
+
+      const nm = sanitizeLabel(
+        msg.name ?? msg.nm ?? rawProfileObj.name ?? rawProfileObj.nm,
+        24,
+        "旅人",
+      );
+      const hm = sanitizeLabel(
+        msg.home ?? msg.hm ?? rawProfileObj.home ?? rawProfileObj.hm,
+        24,
+        "麦谷",
+      );
+      const tl = sanitizeLabel(
+        msg.title ?? msg.tl ?? rawProfileObj.title ?? rawProfileObj.tl,
+        32,
+        "",
+      );
+      const lk = Boolean(
+        msg.is_lake ?? msg.lk ?? rawProfileObj.is_lake ?? rawProfileObj.lk ?? false,
+      );
+      const rawAh =
+        msg.appearance_hash ?? msg.ah ?? rawProfileObj.appearance_hash ?? rawProfileObj.ah;
+      const ah = typeof rawAh === "string" && SHA256_HEX_RE.test(rawAh) ? rawAh : "";
+      const pf = sanitizeCompactProfile(msg.profile ?? msg.pf);
+
+      // Check grace_sessions for this fp_id
+      const graceRows = this.ctx.storage.sql
+        .exec("SELECT * FROM grace_sessions WHERE fp_id = ?", fpId)
+        .toArray() as unknown as GraceSessionRow[];
+      let graceRow: GraceSessionRow | null = graceRows[0] ?? null;
+
+      // P1-3: If grace already expired before alarm() ran, purge FIRST so player falls through
+      // to fresh-join branch and strictly obeys HARBOR_HARD_CAP = 24!
+      if (graceRow && Number(graceRow.grace_until_ms) <= now) {
+        this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id = ?", fpId);
+        const purged = this.purgeOwnerAssets(fpId);
+        this.clearRateBucketsForFp(fpId);
+        this.broadcastAuthenticated({
+          t: "peer_left",
+          fp_id: fpId,
+          removed_furn_uids: purged.removedFurnUids,
+          removed_drop_uids: purged.removedDropUids,
+        });
+        this.scheduleReportToLobby({ remove: [fpId] });
+        graceRow = null;
+      }
+
+      // Inspect existing live sockets for same fp_id (do NOT close them until admission succeeds)
+      const takeoverSockets: Array<{ sock: WebSocket; att: WsAttachment }> = [];
+      for (const sock of this.getOpenWebSockets()) {
+        if (sock === ws) {
+          continue;
+        }
+        const otherAtt = this.readAttachment(sock);
+        if (otherAtt && otherAtt.fp === fpId) {
+          takeoverSockets.push({ sock, att: otherAtt });
         }
       }
-    }
+      const replacedAtt: WsAttachment | null =
+        takeoverSockets.length > 0 ? { ...takeoverSockets[0]!.att } : null;
 
-    // Check grace_sessions for this fp_id
-    const graceRows = this.ctx.storage.sql
-      .exec("SELECT * FROM grace_sessions WHERE fp_id = ?", fpId)
-      .toArray() as unknown as GraceSessionRow[];
-    const graceRow = graceRows[0] ?? null;
+      let resumed = false;
+      let cx: number = DEFAULT_HARBOR_SPAWN.cx;
+      let cz: number = DEFAULT_HARBOR_SPAWN.cz;
+      let st = "";
+      let um = "";
+      let tlId = "";
 
-    let resumed = false;
-    let cx: number = DEFAULT_HARBOR_SPAWN.cx;
-    let cz: number = DEFAULT_HARBOR_SPAWN.cz;
-    let st = "";
-    let um = "";
-    let tlId = "";
-
-    if (graceRow) {
-      if (Number(graceRow.grace_until_ms) > now) {
+      if (graceRow) {
         resumed = true;
         cx = roundCoord(Number(graceRow.cx));
         cz = roundCoord(Number(graceRow.cz));
@@ -960,118 +1173,153 @@ export class RoomDO implements DurableObject {
         um = graceRow.umbrella_id;
         tlId = graceRow.held_tool;
         this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id = ?", fpId);
-        await this.syncNextGraceAlarm();
+      } else if (replacedAtt) {
+        resumed = true;
+        cx = replacedAtt.cx;
+        cz = replacedAtt.cz;
+        st = replacedAtt.st;
+        um = replacedAtt.um;
+        tlId = replacedAtt.tl_id;
       } else {
-        // Grace already expired before alarm fired: clean up now and treat as fresh join
-        this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id = ?", fpId);
-        const purged = this.purgeOwnerAssets(fpId);
-        this.broadcastAuthenticated({
-          t: "peer_left",
-          fp_id: fpId,
-          removed_furn_uids: purged.removedFurnUids,
-          removed_drop_uids: purged.removedDropUids,
-        });
+        // Fresh join: strictly enforce 24-player hard cap (connected + valid grace sessions)
+        const { count } = this.computeRoomCounts(now);
+        if (count >= HARBOR_HARD_CAP) {
+          // Refresh LobbyDO so a previously expired full shard never becomes a match black hole
+          this.maybeScheduleThrottledLobbyReport(
+            now,
+            Math.min(this.lobbyActiveThrottleMs, ROOM_FULL_REPORT_THROTTLE_MS),
+          );
+          this.sendJson(ws, {
+            t: "error",
+            code: "room_full",
+            cap: HARBOR_HARD_CAP,
+            message: "Room is at maximum capacity (24)",
+          });
+          this.closedSockets.add(ws);
+          ws.close(4008, "room_full");
+          await this.syncNextAlarm();
+          return;
+        }
+
+        if (
+          typeof msg.cx === "number" &&
+          typeof msg.cz === "number" &&
+          isValidGridPos(msg.cx, msg.cz)
+        ) {
+          cx = roundCoord(msg.cx);
+          cz = roundCoord(msg.cz);
+        }
       }
-    } else if (replacedAtt) {
-      resumed = true;
-      cx = replacedAtt.cx;
-      cz = replacedAtt.cz;
-      st = replacedAtt.st;
-      um = replacedAtt.um;
-      tlId = replacedAtt.tl_id;
-    } else {
-      // Fresh join: enforce 24-player hard cap (connected + active grace sessions)
-      const { count } = this.computeRoomCounts(now);
-      if (count >= HARBOR_HARD_CAP) {
-        this.sendJson(ws, {
-          t: "error",
-          code: "room_full",
-          cap: HARBOR_HARD_CAP,
-          message: "Room is at maximum capacity (24)",
-        });
-        ws.close(4008, "room_full");
+
+      // Persist nonce atomically in SQLite with future-skew-safe expiry
+      const nonceExpiresMs = Math.max(now, Number(msg.ts_ms)) + AUTH_CLOCK_SKEW_MS;
+      this.ctx.storage.sql.exec("DELETE FROM used_nonces WHERE expires_ms <= ?", now);
+      try {
+        this.ctx.storage.sql.exec(
+          "INSERT INTO used_nonces (nonce, expires_ms) VALUES (?, ?)",
+          nonceKey,
+          nonceExpiresMs,
+        );
+      } catch {
+        this.sendJson(ws, { t: "error", code: "nonce_replayed" });
+        this.closedSockets.add(ws);
+        ws.close(4003, "nonce_replayed");
         return;
       }
 
-      if (typeof msg.cx === "number" && typeof msg.cz === "number" && isValidGridPos(msg.cx, msg.cz)) {
-        cx = roundCoord(msg.cx);
-        cz = roundCoord(msg.cz);
+      // Admission confirmed: now cleanly take over any previous live sockets for same fp_id
+      for (const { sock, att: otherAtt } of takeoverSockets) {
+        otherAtt.fp = "";
+        try {
+          serializeAttachmentChecked(sock, otherAtt);
+        } catch {
+          // Half-closed socket may throw on serializeAttachment; never abort takeover
+        }
+        this.closedSockets.add(sock);
+        try {
+          sock.close(4001, "replaced_by_new_session");
+        } catch {
+          // Ignore close error
+        }
       }
-    }
 
-    const nextAtt: WsAttachment = {
-      fp: fpId,
-      nm,
-      hm,
-      tl,
-      lk,
-      ah,
-      pf,
-      cx,
-      cz,
-      tx: cx,
-      tz: cz,
-      st,
-      um,
-      tl_id: tlId,
-      ip: att.ip,
-      act_ms: now,
-    };
-    serializeAttachmentChecked(ws, nextAtt);
+      const nextAtt: WsAttachment = {
+        fp: fpId,
+        nm,
+        hm,
+        tl,
+        lk,
+        ah,
+        pf,
+        cx,
+        cz,
+        tx: cx,
+        tz: cz,
+        st,
+        um,
+        tl_id: tlId,
+        ip: postAuthAtt.ip || att.ip,
+        act_ms: now,
+      };
+      serializeAttachmentChecked(ws, nextAtt);
 
-    const selfState = attachmentToPeerWire(nextAtt);
-    const peers: PeerWireState[] = [];
-    const seenFps = new Set<string>([fpId]);
+      const selfState = attachmentToPeerWire(nextAtt);
+      const peers: PeerWireState[] = [];
+      const seenFps = new Set<string>([fpId]);
 
-    for (const { ws: otherWs, att: otherAtt } of this.getAuthenticatedSockets()) {
-      if (otherWs === ws || seenFps.has(otherAtt.fp)) {
-        continue;
+      for (const { ws: otherWs, att: otherAtt } of this.getAuthenticatedSockets()) {
+        if (otherWs === ws || seenFps.has(otherAtt.fp)) {
+          continue;
+        }
+        seenFps.add(otherAtt.fp);
+        peers.push(attachmentToPeerWire(otherAtt));
       }
-      seenFps.add(otherAtt.fp);
-      peers.push(attachmentToPeerWire(otherAtt));
-    }
 
-    for (const gRow of this.getValidGraceRows(now)) {
-      if (!seenFps.has(gRow.fp_id)) {
-        seenFps.add(gRow.fp_id);
-        peers.push(graceRowToPeer(gRow));
+      for (const gRow of this.getValidGraceRows(now)) {
+        if (!seenFps.has(gRow.fp_id)) {
+          seenFps.add(gRow.fp_id);
+          peers.push(graceRowToPeer(gRow));
+        }
       }
+
+      const placedFurniture = (
+        this.ctx.storage.sql
+          .exec("SELECT * FROM placed_furniture ORDER BY placed_ms ASC")
+          .toArray() as unknown as FurnRow[]
+      ).map(rowToFurniture);
+
+      const groundDrops = (
+        this.ctx.storage.sql
+          .exec("SELECT * FROM ground_drops ORDER BY dropped_ms ASC")
+          .toArray() as unknown as DropRow[]
+      ).map(rowToDrop);
+
+      this.sendJson(ws, {
+        t: "welcome",
+        room_id: meta.room_id,
+        display_label: meta.display_label,
+        is_private: meta.is_private,
+        server_utc_ms: now,
+        utc_offset_sec: HARBOR_UTC_OFFSET_SEC,
+        weather_seed: HARBOR_WEATHER_SEED,
+        resumed,
+        self_state: selfState,
+        peers,
+        placed_furniture: placedFurniture,
+        ground_drops: groundDrops,
+      });
+
+      if (resumed) {
+        this.broadcastAuthenticated({ t: "peer_resumed", peer: selfState }, ws);
+      } else {
+        this.broadcastAuthenticated({ t: "peer_joined", peer: selfState }, ws);
+      }
+
+      this.scheduleReportToLobby(resumed ? { remove: [fpId] } : undefined);
+      await this.syncNextAlarm();
+    } finally {
+      this.pendingAuthSockets.delete(ws);
     }
-
-    const placedFurniture = (
-      this.ctx.storage.sql
-        .exec("SELECT * FROM placed_furniture ORDER BY placed_ms ASC")
-        .toArray() as unknown as FurnRow[]
-    ).map(rowToFurniture);
-
-    const groundDrops = (
-      this.ctx.storage.sql
-        .exec("SELECT * FROM ground_drops ORDER BY dropped_ms ASC")
-        .toArray() as unknown as DropRow[]
-    ).map(rowToDrop);
-
-    this.sendJson(ws, {
-      t: "welcome",
-      room_id: meta.room_id,
-      display_label: meta.display_label,
-      is_private: meta.is_private,
-      server_utc_ms: now,
-      utc_offset_sec: HARBOR_UTC_OFFSET_SEC,
-      weather_seed: HARBOR_WEATHER_SEED,
-      resumed,
-      self_state: selfState,
-      peers,
-      placed_furniture: placedFurniture,
-      ground_drops: groundDrops,
-    });
-
-    if (resumed) {
-      this.broadcastAuthenticated({ t: "peer_resumed", peer: selfState }, ws);
-    } else {
-      this.broadcastAuthenticated({ t: "peer_joined", peer: selfState }, ws);
-    }
-
-    this.scheduleReportToLobby(resumed ? { remove: [fpId] } : undefined);
   }
 
   private handleMove(ws: WebSocket, att: WsAttachment, msg: Record<string, unknown>): void {
@@ -1110,7 +1358,12 @@ export class RoomDO implements DurableObject {
         const wp = msg.waypoints[i];
         let wx: number | null = null;
         let wz: number | null = null;
-        if (Array.isArray(wp) && wp.length >= 2 && typeof wp[0] === "number" && typeof wp[1] === "number") {
+        if (
+          Array.isArray(wp) &&
+          wp.length >= 2 &&
+          typeof wp[0] === "number" &&
+          typeof wp[1] === "number"
+        ) {
           wx = wp[0];
           wz = wp[1];
         } else if (wp && typeof wp === "object") {
@@ -1159,6 +1412,7 @@ export class RoomDO implements DurableObject {
       },
       ws,
     );
+    this.maybeScheduleThrottledLobbyReport(now);
   }
 
   private isSeatOccupiedByOther(seatUid: string, selfFp: string, now: number): boolean {
@@ -1260,6 +1514,7 @@ export class RoomDO implements DurableObject {
       appearance_hash: att.ah,
     });
     this.broadcastAuthenticated(statePayload, ws);
+    this.maybeScheduleThrottledLobbyReport(now);
   }
 
   private handleFish(ws: WebSocket, att: WsAttachment, msg: Record<string, unknown>): void {
@@ -1295,7 +1550,8 @@ export class RoomDO implements DurableObject {
     }
 
     const fishId = sanitizeIdToken(msg.fish_id, 48);
-    const rawSize = typeof msg.size_cm === "number" && Number.isFinite(msg.size_cm) ? msg.size_cm : 0;
+    const rawSize =
+      typeof msg.size_cm === "number" && Number.isFinite(msg.size_cm) ? msg.size_cm : 0;
     const sizeCm = Math.max(0, Math.min(5000, roundCoord(rawSize)));
 
     att.act_ms = now;
@@ -1313,6 +1569,7 @@ export class RoomDO implements DurableObject {
       },
       ws,
     );
+    this.maybeScheduleThrottledLobbyReport(now);
   }
 
   private handleSay(ws: WebSocket, att: WsAttachment, msg: Record<string, unknown>): void {
@@ -1401,6 +1658,7 @@ export class RoomDO implements DurableObject {
         // Ignore broken sockets
       }
     }
+    this.maybeScheduleThrottledLobbyReport(now);
   }
 
   private handleFurnPlace(ws: WebSocket, att: WsAttachment, msg: Record<string, unknown>): void {
@@ -1537,6 +1795,7 @@ export class RoomDO implements DurableObject {
     };
 
     this.broadcastAuthenticated({ t: "furn_placed", furn });
+    this.maybeScheduleThrottledLobbyReport(now);
   }
 
   private handleFurnStow(ws: WebSocket, att: WsAttachment, msg: Record<string, unknown>): void {
@@ -1584,6 +1843,7 @@ export class RoomDO implements DurableObject {
     serializeAttachmentChecked(ws, att);
 
     this.broadcastAuthenticated({ t: "furn_stowed", uid, owner_fp: att.fp });
+    this.maybeScheduleThrottledLobbyReport(now);
   }
 
   private handleItemDrop(ws: WebSocket, att: WsAttachment, msg: Record<string, unknown>): void {
@@ -1605,35 +1865,38 @@ export class RoomDO implements DurableObject {
       return;
     }
 
-    const rawItem = msg.item;
-    if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) {
-      this.sendJson(ws, { t: "error", code: "invalid_item" });
-      return;
-    }
-    const item = rawItem as DropItemPayload;
-    if (typeof item.id !== "string" || isBannedDropItem(item)) {
+    const sanitized = sanitizeDropItemPayload(msg.item);
+    if (!sanitized.ok) {
       this.sendJson(ws, {
         t: "error",
-        code: "banned_drop_item",
-        item_id: typeof item.id === "string" ? item.id : "",
+        code: sanitized.code,
+        ...(sanitized.item_id !== undefined ? { item_id: sanitized.item_id } : {}),
       });
       return;
     }
 
     const gx = typeof msg.gx === "number" ? msg.gx : att.cx;
     const gz = typeof msg.gz === "number" ? msg.gz : att.cz;
-    if (!isValidGridPos(gx, gz)) {
-      this.sendJson(ws, { t: "error", code: "invalid_coords" });
+    const tileCheck = checkDropTileAllowed(gx, gz);
+    if (!tileCheck.ok) {
+      this.sendJson(ws, {
+        t: "error",
+        code: tileCheck.code,
+        ...(tileCheck.zone ? { zone: tileCheck.zone } : {}),
+      });
       return;
     }
 
-    let itemJson: string;
-    try {
-      itemJson = JSON.stringify(item);
-    } catch {
-      this.sendJson(ws, { t: "error", code: "invalid_item" });
+    if (!isWithinDropInteractDistance(att.cx, att.cz, gx, gz)) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "too_far",
+        max_dist: MAX_DROP_INTERACT_DIST_TILES,
+      });
       return;
     }
+
+    const itemJson = JSON.stringify(sanitized.item);
     if (new TextEncoder().encode(itemJson).byteLength > MAX_ITEM_JSON_BYTES) {
       this.sendJson(ws, { t: "error", code: "item_too_large", max_bytes: MAX_ITEM_JSON_BYTES });
       return;
@@ -1681,13 +1944,14 @@ export class RoomDO implements DurableObject {
       owner_fp: att.fp,
       owner_name: att.nm,
       owner_home: att.hm,
-      item: JSON.parse(itemJson) as DropItemPayload,
+      item: sanitized.item,
       gx: rGx,
       gz: rGz,
       dropped_ms: now,
     };
 
     this.broadcastAuthenticated({ t: "drop_spawned", drop });
+    this.maybeScheduleThrottledLobbyReport(now);
   }
 
   private handleItemClaim(ws: WebSocket, att: WsAttachment, msg: Record<string, unknown>): void {
@@ -1715,7 +1979,26 @@ export class RoomDO implements DurableObject {
       return;
     }
 
-    // Atomic single-statement delete-and-return inside single-threaded DO SQLite!
+    // Synchronous proximity check BEFORE atomic delete so out-of-range snipers cannot delete drops
+    const peekRows = this.ctx.storage.sql
+      .exec("SELECT gx, gz FROM ground_drops WHERE drop_uid = ?", dropUid)
+      .toArray() as unknown as Array<{ gx: number; gz: number }>;
+    const peek = peekRows[0];
+    if (!peek) {
+      this.sendJson(ws, { t: "error", code: "already_claimed", drop_uid: dropUid });
+      return;
+    }
+    if (!isWithinDropInteractDistance(att.cx, att.cz, Number(peek.gx), Number(peek.gz))) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "too_far",
+        drop_uid: dropUid,
+        max_dist: MAX_DROP_INTERACT_DIST_TILES,
+      });
+      return;
+    }
+
+    // Atomic single-statement delete-and-return inside single-threaded DO SQLite (zero awaits!)
     const deleted = this.ctx.storage.sql
       .exec("DELETE FROM ground_drops WHERE drop_uid = ? RETURNING *", dropUid)
       .toArray() as unknown as DropRow[];
@@ -1726,29 +2009,21 @@ export class RoomDO implements DurableObject {
       return;
     }
 
-    const origItem = JSON.parse(row.item_json) as DropItemPayload;
+    const parsedItem = JSON.parse(row.item_json) as Partial<DropItemPayload>;
+    const cleanMeta = sanitizeDropMeta(parsedItem.meta);
     const reclaimed = row.owner_fp === att.fp;
-    let grantedItem: DropItemPayload;
 
-    if (reclaimed) {
-      grantedItem = origItem;
-    } else {
-      const origMeta =
-        origItem.meta && typeof origItem.meta === "object" && !Array.isArray(origItem.meta)
-          ? origItem.meta
-          : {};
-      grantedItem = {
-        ...origItem,
-        meta: {
-          ...origMeta,
+    // Never spread ...parsedItem: rebuild strictly from whitelisted fields!
+    const grantedItem: DropItemPayload = reclaimed
+      ? buildWhitelistedDropItem(parsedItem, Object.keys(cleanMeta).length > 0 ? cleanMeta : undefined)
+      : buildWhitelistedDropItem(parsedItem, {
+          ...cleanMeta,
           harbor_gift: true,
           gift_from_fp: row.owner_fp,
           gift_from_name: row.owner_name,
           gift_from_home: row.owner_home,
           sell_price_override: 0,
-        },
-      };
-    }
+        });
 
     att.act_ms = now;
     serializeAttachmentChecked(ws, att);
@@ -1762,18 +2037,24 @@ export class RoomDO implements DurableObject {
       reclaimed,
       granted_item: grantedItem,
     });
+    this.maybeScheduleThrottledLobbyReport(now);
   }
 
-  private handleBye(ws: WebSocket, att: WsAttachment): void {
+  private async handleBye(ws: WebSocket, att: WsAttachment): Promise<void> {
     const fpId = att.fp;
     this.closedSockets.add(ws);
 
     // Clear attachment fp before closing so webSocketClose does NOT create a grace session
     att.fp = "";
-    serializeAttachmentChecked(ws, att);
+    try {
+      serializeAttachmentChecked(ws, att);
+    } catch {
+      // Ignore if socket already closing
+    }
 
     this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id = ?", fpId);
     const purged = this.purgeOwnerAssets(fpId);
+    this.clearRateBucketsForFp(fpId);
 
     this.sendJson(ws, {
       t: "bye_ack",
@@ -1799,6 +2080,7 @@ export class RoomDO implements DurableObject {
     );
 
     this.scheduleReportToLobby({ remove: [fpId] });
+    await this.syncNextAlarm();
   }
 
   private async handleUnexpectedDisconnect(ws: WebSocket): Promise<void> {
@@ -1809,6 +2091,7 @@ export class RoomDO implements DurableObject {
 
     const att = this.readAttachment(ws);
     if (!att || !att.fp) {
+      await this.syncNextAlarm();
       return;
     }
 
@@ -1821,10 +2104,9 @@ export class RoomDO implements DurableObject {
     }
 
     // If another active socket already took over this fp_id, skip grace
-    for (const { ws: otherWs, att: otherAtt } of this.getAuthenticatedSockets()) {
-      if (otherWs !== ws && otherAtt.fp === fpId) {
-        return;
-      }
+    if (this.getAuthenticatedSockets().some((s) => s.ws !== ws && s.att.fp === fpId)) {
+      await this.syncNextAlarm();
+      return;
     }
 
     const now = this.nowFn();
@@ -1862,7 +2144,18 @@ export class RoomDO implements DurableObject {
       graceUntil,
     );
 
-    await this.syncNextGraceAlarm();
+    await this.syncNextAlarm();
+
+    // Re-check after await: if fpId already reconnected during setAlarm(), abort stale grace broadcast!
+    if (this.getAuthenticatedSockets().some((s) => s.ws !== ws && s.att.fp === fpId)) {
+      return;
+    }
+    const stillInGrace = this.ctx.storage.sql
+      .exec("SELECT fp_id FROM grace_sessions WHERE fp_id = ?", fpId)
+      .toArray();
+    if (stillInGrace.length === 0) {
+      return;
+    }
 
     this.broadcastAuthenticated(
       {
@@ -1878,7 +2171,12 @@ export class RoomDO implements DurableObject {
     });
   }
 
-  async webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): Promise<void> {
+  async webSocketClose(
+    ws: WebSocket,
+    _code: number,
+    _reason: string,
+    _wasClean: boolean,
+  ): Promise<void> {
     await this.handleUnexpectedDisconnect(ws);
   }
 
@@ -1888,6 +2186,14 @@ export class RoomDO implements DurableObject {
 
   async alarm(): Promise<void> {
     const now = this.nowFn();
+
+    // 1. Sweep expired zombie unauthenticated sockets
+    this.sweepExpiredUnauthSockets(now);
+
+    // 2. Clean expired SQLite used_nonces
+    this.ctx.storage.sql.exec("DELETE FROM used_nonces WHERE expires_ms <= ?", now);
+
+    // 3. Expire overdue grace sessions
     const expiredRows = this.ctx.storage.sql
       .exec("SELECT fp_id FROM grace_sessions WHERE grace_until_ms <= ?", now)
       .toArray() as unknown as Array<{ fp_id: string }>;
@@ -1906,6 +2212,7 @@ export class RoomDO implements DurableObject {
 
       expiredFpIds.push(fpId);
       const purged = this.purgeOwnerAssets(fpId);
+      this.clearRateBucketsForFp(fpId);
       this.broadcastAuthenticated({
         t: "peer_left",
         fp_id: fpId,
@@ -1914,10 +2221,20 @@ export class RoomDO implements DurableObject {
       });
     }
 
-    await this.syncNextGraceAlarm();
+    // 4. Refresh LobbyDO on grace expiry OR periodic 5-min occupied room keepalive heartbeat
+    const { count } = this.computeRoomCounts(now);
+    const heartbeatDue =
+      count > 0 &&
+      (this.lastLobbyReportMs === 0 ||
+        now - this.lastLobbyReportMs >= this.lobbyHeartbeatIntervalMs - 1000);
 
-    if (expiredFpIds.length > 0) {
-      await this.reportToLobby({ remove: expiredFpIds }).catch(() => {});
+    if (expiredFpIds.length > 0 || heartbeatDue) {
+      await this.scheduleReportToLobby(
+        expiredFpIds.length > 0 ? { remove: expiredFpIds } : undefined,
+      ).catch(() => {});
     }
+
+    // 5. Reschedule next earliest alarm (or deleteAlarm() when completely idle!)
+    await this.syncNextAlarm();
   }
 }

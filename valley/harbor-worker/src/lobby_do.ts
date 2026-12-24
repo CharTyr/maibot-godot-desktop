@@ -8,23 +8,36 @@ import {
   HARBOR_MIN_CHANNEL_ID,
   type LobbyReportBody,
   MAX_BLOB_BYTES,
+  MAX_MATCH_BODY_BYTES,
   type MatchRequestBody,
   type MatchResponseBody,
   PASSCODE_RE,
   SHA256_HEX_RE,
   jsonResponse,
   parseRoomId,
+  readBodyWithLimit,
 } from "./protocol";
 
 const DEFAULT_STALE_SHARD_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const DEFAULT_MAX_BLOBS = 2000;
 const DEFAULT_MAX_BLOB_TOTAL_BYTES = 32 * 1024 * 1024; // 32 MB
+const DEFAULT_BLOB_WRITE_CAPACITY = 48;
+const LOCAL_MULTI_BLOB_WRITE_CAPACITY = 256;
+const DEFAULT_BLOB_WRITE_REFILL_PER_SEC = 24 / 60; // 24 new blobs / minute
+const BLOB_ACCESS_TOUCH_INTERVAL_MS = 10 * 60 * 1000; // 10 min lazy LRU touch
+
+interface TokenBucket {
+  tokens: number;
+  lastRefillMs: number;
+}
 
 export interface LobbyOptions {
   nowFn?: () => number;
   staleShardTtlMs?: number;
   maxBlobs?: number;
   maxBlobTotalBytes?: number;
+  blobWriteCapacity?: number;
+  blobWriteRefillPerSec?: number;
 }
 
 interface ShardRow {
@@ -45,17 +58,27 @@ interface GraceIndexRow {
 
 export class LobbyDO implements DurableObject {
   private readonly ctx: DurableObjectState;
+  private readonly env: Env;
   private readonly nowFn: () => number;
   private readonly staleShardTtlMs: number;
   private readonly maxBlobs: number;
   private readonly maxBlobTotalBytes: number;
+  private readonly blobWriteCapacityOverride?: number;
+  private readonly blobWriteRefillPerSec: number;
 
-  constructor(ctx: DurableObjectState, _env: Env, options?: LobbyOptions) {
+  // Per-IP in-memory token bucket for NEW blob writes (0 SQLite write cost)
+  private readonly blobWriteBuckets = new Map<string, TokenBucket>();
+
+  constructor(ctx: DurableObjectState, env: Env, options?: LobbyOptions) {
     this.ctx = ctx;
+    this.env = env;
     this.nowFn = options?.nowFn ?? (() => Date.now());
     this.staleShardTtlMs = options?.staleShardTtlMs ?? DEFAULT_STALE_SHARD_TTL_MS;
     this.maxBlobs = options?.maxBlobs ?? DEFAULT_MAX_BLOBS;
     this.maxBlobTotalBytes = options?.maxBlobTotalBytes ?? DEFAULT_MAX_BLOB_TOTAL_BYTES;
+    this.blobWriteCapacityOverride = options?.blobWriteCapacity;
+    this.blobWriteRefillPerSec =
+      options?.blobWriteRefillPerSec ?? DEFAULT_BLOB_WRITE_REFILL_PER_SEC;
     this.initSchema();
   }
 
@@ -81,10 +104,61 @@ export class LobbyDO implements DurableObject {
         hash TEXT PRIMARY KEY,
         body TEXT NOT NULL,
         byte_len INTEGER NOT NULL,
-        created_ms INTEGER NOT NULL
+        created_ms INTEGER NOT NULL,
+        last_access_ms INTEGER NOT NULL DEFAULT 0
       );
-      CREATE INDEX IF NOT EXISTS idx_blobs_created ON blobs(created_ms);
     `);
+
+    // Backfill column for any pre-existing local dev SQLite DB created before last_access_ms
+    try {
+      sql.exec("ALTER TABLE blobs ADD COLUMN last_access_ms INTEGER NOT NULL DEFAULT 0");
+    } catch {
+      // Column already exists
+    }
+    sql.exec("CREATE INDEX IF NOT EXISTS idx_blobs_lru ON blobs(last_access_ms, created_ms)");
+  }
+
+  private getBlobWriteCapacity(): number {
+    if (this.blobWriteCapacityOverride !== undefined) {
+      return this.blobWriteCapacityOverride;
+    }
+    const localMulti =
+      this.env?.ALLOW_LOCAL_MULTI_CLIENT === "1" ||
+      this.env?.ALLOW_LOCAL_MULTI_CLIENT === "true";
+    return localMulti ? LOCAL_MULTI_BLOB_WRITE_CAPACITY : DEFAULT_BLOB_WRITE_CAPACITY;
+  }
+
+  private consumeBlobWriteQuota(
+    clientIp: string,
+    now: number,
+  ): { allowed: true } | { allowed: false; retryAfterMs: number } {
+    const capacity = this.getBlobWriteCapacity();
+    const refillPerSec = this.blobWriteRefillPerSec;
+    let bucket = this.blobWriteBuckets.get(clientIp);
+    if (!bucket) {
+      // Bound map growth under distributed scans
+      if (this.blobWriteBuckets.size >= 4096) {
+        const firstKey = this.blobWriteBuckets.keys().next().value;
+        if (firstKey !== undefined) {
+          this.blobWriteBuckets.delete(firstKey);
+        }
+      }
+      bucket = { tokens: capacity, lastRefillMs: now };
+      this.blobWriteBuckets.set(clientIp, bucket);
+    } else {
+      const elapsedSec = Math.max(0, (now - bucket.lastRefillMs) / 1000);
+      bucket.tokens = Math.min(capacity, bucket.tokens + elapsedSec * refillPerSec);
+      bucket.lastRefillMs = now;
+    }
+
+    if (bucket.tokens >= 1) {
+      bucket.tokens -= 1;
+      return { allowed: true };
+    }
+
+    const deficit = 1 - bucket.tokens;
+    const retryAfterMs = Math.max(200, Math.ceil((deficit / refillPerSec) * 1000));
+    return { allowed: false, retryAfterMs };
   }
 
   private pruneStale(now: number): void {
@@ -96,14 +170,21 @@ export class LobbyDO implements DurableObject {
 
   private getShard(roomId: string): ShardRow | null {
     const rows = this.ctx.storage.sql
-      .exec("SELECT room_id, channel_id, is_private, display_label, count, active_count, updated_ms FROM shards WHERE room_id = ?", roomId)
+      .exec(
+        "SELECT room_id, channel_id, is_private, display_label, count, active_count, updated_ms FROM shards WHERE room_id = ?",
+        roomId,
+      )
       .toArray() as unknown as ShardRow[];
     return rows[0] ?? null;
   }
 
   private getActiveGraceForFp(fpId: string, now: number): GraceIndexRow | null {
     const rows = this.ctx.storage.sql
-      .exec("SELECT fp_id, room_id, grace_until_ms FROM grace_index WHERE fp_id = ? AND grace_until_ms > ?", fpId, now)
+      .exec(
+        "SELECT fp_id, room_id, grace_until_ms FROM grace_index WHERE fp_id = ? AND grace_until_ms > ?",
+        fpId,
+        now,
+      )
       .toArray() as unknown as GraceIndexRow[];
     return rows[0] ?? null;
   }
@@ -138,23 +219,38 @@ export class LobbyDO implements DurableObject {
   }
 
   private async handleMatch(request: Request): Promise<Response> {
-    const now = this.nowFn();
-    this.pruneStale(now);
+    const readRes = await readBodyWithLimit(request, MAX_MATCH_BODY_BYTES);
+    if (!readRes.ok) {
+      return jsonResponse(
+        { ok: false, error: "payload_too_large", max_bytes: MAX_MATCH_BODY_BYTES },
+        413,
+      );
+    }
 
     let body: MatchRequestBody = {};
-    const rawText = await request.text();
-    if (rawText.trim().length > 0) {
+    if (readRes.bytes.byteLength > 0) {
+      let rawText: string;
       try {
-        const parsed = JSON.parse(rawText);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          body = parsed as MatchRequestBody;
-        } else {
-          return jsonResponse({ ok: false, error: "invalid_json" }, 400);
-        }
+        rawText = new TextDecoder("utf-8", { fatal: true }).decode(readRes.bytes);
       } catch {
         return jsonResponse({ ok: false, error: "invalid_json" }, 400);
       }
+      if (rawText.trim().length > 0) {
+        try {
+          const parsed = JSON.parse(rawText);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            body = parsed as MatchRequestBody;
+          } else {
+            return jsonResponse({ ok: false, error: "invalid_json" }, 400);
+          }
+        } catch {
+          return jsonResponse({ ok: false, error: "invalid_json" }, 400);
+        }
+      }
     }
+
+    const now = this.nowFn();
+    this.pruneStale(now);
 
     const mode = body.mode ?? "auto";
     const fpId = typeof body.fp_id === "string" && FP_ID_RE.test(body.fp_id) ? body.fp_id : null;
@@ -267,7 +363,7 @@ export class LobbyDO implements DurableObject {
       return jsonResponse({ ok: false, error: "invalid_mode" }, 400);
     }
 
-    // 1. If fp_id already holds a grace-period seat in an existing shard, route right back!
+    // 1. If fp_id already holds a grace-period seat in an existing public shard, route right back!
     if (fpId) {
       const grace = this.getActiveGraceForFp(fpId, now);
       if (grace) {
@@ -356,7 +452,9 @@ export class LobbyDO implements DurableObject {
     // 4. All 99 channels are >= 18; fallback to least-full channel under HARD_CAP.
     const underHardCap = publicShards.filter((s) => s.count < HARBOR_HARD_CAP);
     if (underHardCap.length > 0) {
-      underHardCap.sort((a, b) => a.count - b.count || (a.channel_id ?? 999) - (b.channel_id ?? 999));
+      underHardCap.sort(
+        (a, b) => a.count - b.count || (a.channel_id ?? 999) - (b.channel_id ?? 999),
+      );
       const chosen = underHardCap[0] as ShardRow;
       const chId = chosen.channel_id as number;
       const resp: MatchResponseBody = {
@@ -377,13 +475,18 @@ export class LobbyDO implements DurableObject {
     return jsonResponse({ ok: false, error: "all_rooms_full", cap: HARBOR_HARD_CAP }, 503);
   }
 
+  /**
+   * Pure read-only channel list (0 SQLite writes on high-frequency GETs).
+   * Stale rows are filtered out in SQL and lazily deleted during /match and /internal/report.
+   */
   private handleChannels(): Response {
     const now = this.nowFn();
-    this.pruneStale(now);
+    const cutoff = now - this.staleShardTtlMs;
 
     const rows = this.ctx.storage.sql
       .exec(
-        "SELECT room_id, channel_id, display_label, count, active_count FROM shards WHERE is_private = 0 AND channel_id IS NOT NULL AND count > 0 ORDER BY channel_id ASC",
+        "SELECT room_id, channel_id, display_label, count, active_count FROM shards WHERE is_private = 0 AND channel_id IS NOT NULL AND count > 0 AND updated_ms >= ? ORDER BY channel_id ASC",
+        cutoff,
       )
       .toArray() as unknown as Array<{
       room_id: string;
@@ -467,7 +570,11 @@ export class LobbyDO implements DurableObject {
     if (body.grace_updates?.remove) {
       for (const fpId of body.grace_updates.remove) {
         if (FP_ID_RE.test(fpId)) {
-          sql.exec("DELETE FROM grace_index WHERE fp_id = ? AND room_id = ?", fpId, parsed.room_id);
+          sql.exec(
+            "DELETE FROM grace_index WHERE fp_id = ? AND room_id = ?",
+            fpId,
+            parsed.room_id,
+          );
         }
       }
     }
@@ -484,18 +591,32 @@ export class LobbyDO implements DurableObject {
     }
 
     const sql = this.ctx.storage.sql;
-    // Zero SQLite write cost on duplicate upload of immutable content-addressed blob
+    // Deduplication hit: 0 quota consumed and 0 SQLite writes!
     const existing = sql.exec("SELECT byte_len FROM blobs WHERE hash = ?", hash).toArray();
     if (existing.length > 0) {
       return jsonResponse({ ok: true, hash, bytes: byteLen, existed: true }, 200);
     }
 
     const now = this.nowFn();
+    const clientIp = request.headers.get("x-harbor-client-ip")?.trim().slice(0, 45) || "127.0.0.1";
+    const quota = this.consumeBlobWriteQuota(clientIp, now);
+    if (!quota.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: "blob_rate_limited",
+          retry_after_ms: quota.retryAfterMs,
+        },
+        429,
+      );
+    }
+
     sql.exec(
-      "INSERT OR IGNORE INTO blobs (hash, body, byte_len, created_ms) VALUES (?, ?, ?, ?)",
+      "INSERT OR IGNORE INTO blobs (hash, body, byte_len, created_ms, last_access_ms) VALUES (?, ?, ?, ?, ?)",
       hash,
       bodyText,
       byteLen,
+      now,
       now,
     );
 
@@ -504,13 +625,21 @@ export class LobbyDO implements DurableObject {
   }
 
   private handleGetBlob(hash: string): Response {
-    const rows = this.ctx.storage.sql
-      .exec("SELECT body FROM blobs WHERE hash = ?", hash)
-      .toArray() as unknown as Array<{ body: string }>;
+    const sql = this.ctx.storage.sql;
+    const rows = sql
+      .exec("SELECT body, last_access_ms FROM blobs WHERE hash = ?", hash)
+      .toArray() as unknown as Array<{ body: string; last_access_ms: number }>;
     const row = rows[0];
     if (!row) {
       return jsonResponse({ ok: false, error: "blob_not_found" }, 404);
     }
+
+    // Lazily refresh last_access_ms only if older than 10 min (avoids SQLite write on every GET)
+    const now = this.nowFn();
+    if (now - Number(row.last_access_ms) > BLOB_ACCESS_TOUCH_INTERVAL_MS) {
+      sql.exec("UPDATE blobs SET last_access_ms = ? WHERE hash = ?", now, hash);
+    }
+
     return new Response(row.body, {
       status: 200,
       headers: { "Content-Type": "application/json; charset=utf-8" },
@@ -534,7 +663,7 @@ export class LobbyDO implements DurableObject {
     }
 
     const excessRows = sql
-      .exec("SELECT hash, byte_len FROM blobs ORDER BY created_ms ASC LIMIT 64")
+      .exec("SELECT hash, byte_len FROM blobs ORDER BY last_access_ms ASC, created_ms ASC LIMIT 64")
       .toArray() as unknown as Array<{ hash: string; byte_len: number }>;
 
     for (const row of excessRows) {

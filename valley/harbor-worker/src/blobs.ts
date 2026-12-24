@@ -4,7 +4,9 @@ import {
   type Env,
   MAX_BLOB_BYTES,
   SHA256_HEX_RE,
+  extractClientIp,
   jsonResponse,
+  readBodyWithLimit,
 } from "./protocol";
 
 const BLOB_CACHE_CONTROL = "public, max-age=604800, immutable";
@@ -19,8 +21,9 @@ function getDefaultCache(): Cache | null {
   }
 }
 
-function makeBlobCacheKey(hash: string): Request {
-  return new Request(`https://harbor-blob-cache.internal/blob/${hash}`, {
+function makeBlobCacheKey(hash: string, requestUrl: string): Request {
+  const url = new URL(`/blob/${hash}`, requestUrl);
+  return new Request(url.toString(), {
     method: "GET",
   });
 }
@@ -48,28 +51,17 @@ export async function handleBlobPut(
     return jsonResponse({ ok: false, error: "invalid_hash" }, 400);
   }
 
-  const contentLengthHeader = request.headers.get("Content-Length");
-  if (contentLengthHeader) {
-    const declaredLen = Number.parseInt(contentLengthHeader, 10);
-    if (Number.isFinite(declaredLen) && declaredLen > MAX_BLOB_BYTES) {
-      return jsonResponse(
-        { ok: false, error: "blob_too_large", max_bytes: MAX_BLOB_BYTES },
-        413,
-      );
-    }
-  }
-
-  const rawBuf = await request.arrayBuffer();
-  const bytes = new Uint8Array(rawBuf);
-
-  if (bytes.byteLength === 0) {
-    return jsonResponse({ ok: false, error: "empty_body" }, 400);
-  }
-  if (bytes.byteLength > MAX_BLOB_BYTES) {
+  const readRes = await readBodyWithLimit(request, MAX_BLOB_BYTES);
+  if (!readRes.ok) {
     return jsonResponse(
       { ok: false, error: "blob_too_large", max_bytes: MAX_BLOB_BYTES },
       413,
     );
+  }
+  const bytes = readRes.bytes;
+
+  if (bytes.byteLength === 0) {
+    return jsonResponse({ ok: false, error: "empty_body" }, 400);
   }
 
   const computed = await sha256Hex(bytes);
@@ -80,21 +72,43 @@ export async function handleBlobPut(
     );
   }
 
+  // ignoreBOM: true prevents a UTF-8 BOM from being silently stripped while passing SHA-256,
+  // ensuring JSON.parse rejects BOM-prefixed inputs and stored/returned bytes 100% match :hash.
   let bodyText: string;
   try {
-    bodyText = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    bodyText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     JSON.parse(bodyText);
   } catch {
     return jsonResponse({ ok: false, error: "invalid_json" }, 400);
   }
 
+  // Final guard guaranteeing exact UTF-8 byte round-trip identity with :hash
+  const reEncoded = new TextEncoder().encode(bodyText);
+  if (reEncoded.byteLength !== bytes.byteLength) {
+    return jsonResponse({ ok: false, error: "invalid_utf8_roundtrip" }, 400);
+  }
+
+  const clientIp = extractClientIp(request);
   const lobby = getLobbyStub(env);
   const storeResp = await lobby.fetch(`https://lobby.internal/internal/blobs/${hash}`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json; charset=utf-8" },
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "x-harbor-client-ip": clientIp,
+    },
     body: bodyText,
   });
 
+  if (storeResp.status === 429) {
+    const rateBody = await storeResp.text();
+    return new Response(rateBody, {
+      status: 429,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        ...CORS_HEADERS,
+      },
+    });
+  }
   if (!storeResp.ok) {
     return jsonResponse({ ok: false, error: "blob_store_failed" }, 500);
   }
@@ -110,7 +124,7 @@ export async function handleBlobPut(
         ...CORS_HEADERS,
       },
     });
-    const putPromise = cache.put(makeBlobCacheKey(hash), cacheResp).catch(() => {});
+    const putPromise = cache.put(makeBlobCacheKey(hash, request.url), cacheResp).catch(() => {});
     if (ctx) {
       ctx.waitUntil(putPromise);
     } else {
@@ -139,7 +153,7 @@ export async function handleBlobGet(
   }
 
   const cache = getDefaultCache();
-  const cacheKey = makeBlobCacheKey(hash);
+  const cacheKey = makeBlobCacheKey(hash, request.url);
 
   if (cache) {
     try {

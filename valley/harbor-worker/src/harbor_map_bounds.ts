@@ -10,7 +10,14 @@ export const DEFAULT_HARBOR_SPAWN = { cx: 56, cz: 70 } as const;
 export const EARSHOT_RADIUS_TILES = 14.0;
 export const EARSHOT_RADIUS_SQ = EARSHOT_RADIUS_TILES * EARSHOT_RADIUS_TILES; // 196.0
 
+export const MAX_DROP_INTERACT_DIST_TILES = 5.0;
+export const MAX_DROP_INTERACT_DIST_SQ =
+  MAX_DROP_INTERACT_DIST_TILES * MAX_DROP_INTERACT_DIST_TILES; // 25.0
+
 export const MAX_FURN_FOOTPRINT_DIM = 4;
+export const DROP_ITEM_ID_RE = /^[a-z0-9_:-]{1,64}$/;
+export const DROP_CATEGORY_RE = /^[a-z0-9_-]{1,32}$/;
+export const MAX_DROP_ITEM_QTY = 99;
 
 export interface HarborNoPlaceZone {
   readonly name: string;
@@ -211,20 +218,98 @@ export const BANNED_DROP_CATEGORIES: ReadonlySet<string> = new Set([
   "currency",
   "voucher",
   "pass",
+  "ticket",
+  "kit",
 ]);
 
+const FORBIDDEN_META_KEYS = new Set([
+  "sell_price",
+  "bells_value",
+  "sell_price_override",
+  "harbor_gift",
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+function isForbiddenMetaKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return FORBIDDEN_META_KEYS.has(lower) || lower.startsWith("gift_from_");
+}
+
+function sanitizeMetaValue(value: unknown, depth: number): unknown {
+  if (value === null || typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (typeof value === "string") {
+    return value.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 128);
+  }
+  if (depth >= 3) {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    const cap = Math.min(value.length, 16);
+    for (let i = 0; i < cap; i++) {
+      const cleaned = sanitizeMetaValue(value[i], depth + 1);
+      if (cleaned !== undefined) {
+        out.push(cleaned);
+      }
+    }
+    return out;
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (count >= 24) {
+        break;
+      }
+      if (k.length === 0 || k.length > 48 || /[\x00-\x1f\x7f]/.test(k) || isForbiddenMetaKey(k)) {
+        continue;
+      }
+      const cleaned = sanitizeMetaValue(v, depth + 1);
+      if (cleaned !== undefined) {
+        out[k] = cleaned;
+        count++;
+      }
+    }
+    return out;
+  }
+  return undefined;
+}
+
+export function sanitizeDropMeta(rawMeta: unknown): Record<string, unknown> {
+  if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) {
+    return {};
+  }
+  const cleaned = sanitizeMetaValue(rawMeta, 0);
+  if (cleaned && typeof cleaned === "object" && !Array.isArray(cleaned)) {
+    return cleaned as Record<string, unknown>;
+  }
+  return {};
+}
+
+/**
+ * Checks whether a raw item ID is invalid or banned.
+ * Never strips control characters or whitespace before validating syntax,
+ * preventing smuggling such as "\x00bells_bag".
+ */
 export function isBannedDropItemId(itemId: string): boolean {
   if (typeof itemId !== "string") {
     return true;
   }
-  const norm = itemId.trim().toLowerCase();
-  if (norm.length === 0 || norm.length > 64) {
+  const lower = itemId.toLowerCase();
+  if (!DROP_ITEM_ID_RE.test(lower)) {
     return true;
   }
-  if (BANNED_DROP_EXACT_IDS.has(norm)) {
+  if (BANNED_DROP_EXACT_IDS.has(lower)) {
     return true;
   }
-  if (norm.startsWith("bell_") || norm.startsWith("bells_")) {
+  if (lower.startsWith("bell_") || lower.startsWith("bells_")) {
     return true;
   }
   return false;
@@ -237,8 +322,157 @@ export function isBannedDropItem(item: DropItemPayload): boolean {
   if (isBannedDropItemId(item.id)) {
     return true;
   }
-  if (typeof item.category === "string" && BANNED_DROP_CATEGORIES.has(item.category.trim().toLowerCase())) {
-    return true;
+  if (typeof item.category === "string") {
+    const lowerCat = item.category.toLowerCase();
+    if (!DROP_CATEGORY_RE.test(lowerCat) || BANNED_DROP_CATEGORIES.has(lowerCat)) {
+      return true;
+    }
   }
   return false;
+}
+
+export type SanitizeDropItemResult =
+  | { ok: true; item: DropItemPayload }
+  | {
+      ok: false;
+      code:
+        | "invalid_item"
+        | "banned_drop_item"
+        | "invalid_item_qty"
+        | "invalid_bp_hash"
+        | "invalid_item_meta";
+      item_id?: string;
+    };
+
+const SHA256_LOWER_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * Strictly validates and constructs a whitelisted DropItemPayload.
+ * Drops any attacker-forged top-level fields (sell_price, bells_value, sell_price_override, etc.)
+ * and strips forbidden keys from meta.
+ */
+export function sanitizeDropItemPayload(raw: unknown): SanitizeDropItemResult {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, code: "invalid_item" };
+  }
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.id !== "string") {
+    return { ok: false, code: "invalid_item" };
+  }
+
+  // Strictly match BEFORE lowercasing/banned check — never strip control chars!
+  const rawLowerId = rec.id.toLowerCase();
+  if (!DROP_ITEM_ID_RE.test(rawLowerId)) {
+    return { ok: false, code: "invalid_item" };
+  }
+  if (isBannedDropItemId(rawLowerId)) {
+    return { ok: false, code: "banned_drop_item", item_id: rawLowerId };
+  }
+
+  let qty = 1;
+  if (rec.qty !== undefined) {
+    if (
+      typeof rec.qty !== "number" ||
+      !Number.isInteger(rec.qty) ||
+      rec.qty < 1 ||
+      rec.qty > MAX_DROP_ITEM_QTY
+    ) {
+      return { ok: false, code: "invalid_item_qty" };
+    }
+    qty = rec.qty;
+  }
+
+  let category: string | undefined;
+  if (rec.category !== undefined && rec.category !== "") {
+    if (typeof rec.category !== "string") {
+      return { ok: false, code: "invalid_item" };
+    }
+    const lowerCat = rec.category.toLowerCase();
+    if (!DROP_CATEGORY_RE.test(lowerCat)) {
+      return { ok: false, code: "invalid_item" };
+    }
+    if (BANNED_DROP_CATEGORIES.has(lowerCat)) {
+      return { ok: false, code: "banned_drop_item", item_id: rawLowerId };
+    }
+    category = lowerCat;
+  }
+
+  let bpHash: string | undefined;
+  if (rec.bp_hash !== undefined && rec.bp_hash !== "") {
+    if (typeof rec.bp_hash !== "string" || !SHA256_LOWER_RE.test(rec.bp_hash)) {
+      return { ok: false, code: "invalid_bp_hash" };
+    }
+    bpHash = rec.bp_hash;
+  }
+
+  let name: string | undefined;
+  if (rec.name !== undefined && rec.name !== "") {
+    if (typeof rec.name !== "string") {
+      return { ok: false, code: "invalid_item" };
+    }
+    const cleanName = rec.name.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 48);
+    if (cleanName.length > 0) {
+      name = cleanName;
+    }
+  }
+
+  let variant: string | undefined;
+  if (rec.variant !== undefined && rec.variant !== "") {
+    if (typeof rec.variant !== "string") {
+      return { ok: false, code: "invalid_item" };
+    }
+    const cleanVar = rec.variant.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 32);
+    if (cleanVar.length > 0) {
+      variant = cleanVar;
+    }
+  }
+
+  let meta: Record<string, unknown> | undefined;
+  if (rec.meta !== undefined) {
+    if (!rec.meta || typeof rec.meta !== "object" || Array.isArray(rec.meta)) {
+      return { ok: false, code: "invalid_item_meta" };
+    }
+    const cleanedMeta = sanitizeDropMeta(rec.meta);
+    if (Object.keys(cleanedMeta).length > 0) {
+      meta = cleanedMeta;
+    }
+  }
+
+  const sanitized: DropItemPayload = {
+    id: rawLowerId,
+    qty,
+    ...(name !== undefined ? { name } : {}),
+    ...(category !== undefined ? { category } : {}),
+    ...(bpHash !== undefined ? { bp_hash: bpHash } : {}),
+    ...(variant !== undefined ? { variant } : {}),
+    ...(meta !== undefined ? { meta } : {}),
+  };
+
+  return { ok: true, item: sanitized };
+}
+
+export function isWithinDropInteractDistance(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): boolean {
+  const dx = ax - bx;
+  const dz = az - bz;
+  return dx * dx + dz * dz <= MAX_DROP_INTERACT_DIST_SQ + 1e-6;
+}
+
+export function checkDropTileAllowed(
+  gx: number,
+  gz: number,
+  zones: readonly HarborNoPlaceZone[] = HARBOR_NO_PLACE_ZONES,
+): { ok: true } | { ok: false; code: "invalid_coords" | "no_place_zone"; zone?: string } {
+  if (!isValidGridPos(gx, gz)) {
+    return { ok: false, code: "invalid_coords" };
+  }
+  const blocked = findBlockingNoPlaceZone(Math.floor(gx), Math.floor(gz), zones);
+  if (blocked) {
+    return { ok: false, code: "no_place_zone", zone: blocked.name };
+  }
+  return { ok: true };
 }

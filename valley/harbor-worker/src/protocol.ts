@@ -25,6 +25,10 @@ export const MAX_FURN_PER_PLAYER = 2;
 export const MAX_DROPS_PER_PLAYER = 5;
 export const MAX_ITEM_JSON_BYTES = 4096;
 export const MAX_BLOB_BYTES = 24_576; // 24 KB
+export const MAX_MATCH_BODY_BYTES = 4096;
+export const AUTH_HANDSHAKE_TIMEOUT_MS = 10_000;
+export const DEFAULT_LOBBY_HEARTBEAT_MS = 5 * 60 * 1000; // 5 minutes
+export const DEFAULT_LOBBY_ACTIVE_THROTTLE_MS = 3 * 60 * 1000; // 3 minutes
 
 export const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 export const FP_ID_RE = /^hb_[0-9a-f]{16}$/;
@@ -133,12 +137,83 @@ export interface PlacedFurniture {
   placed_ms: number;
 }
 
+export function safeDecodeURIComponent(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Only trust Cloudflare's authoritative CF-Connecting-IP header.
+ * Never trust spoofable X-Forwarded-For / X-Real-IP headers.
+ */
+export function extractClientIp(request: Request): string {
+  const cfIp = request.headers.get("CF-Connecting-IP")?.trim();
+  if (cfIp) {
+    return cfIp.slice(0, 45);
+  }
+  return "127.0.0.1";
+}
+
+export async function readBodyWithLimit(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; code: "too_large" }> {
+  const contentLengthHeader = request.headers.get("Content-Length");
+  if (contentLengthHeader) {
+    const declaredLen = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+      return { ok: false, code: "too_large" };
+    }
+  }
+
+  if (!request.body) {
+    return { ok: true, bytes: new Uint8Array(0) };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (!value || value.byteLength === 0) {
+        continue;
+      }
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, code: "too_large" };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes: out };
+}
+
 export interface DropItemPayload {
   id: string;
-  qty?: number;
+  qty: number;
+  name?: string;
   category?: string;
+  bp_hash?: string;
+  variant?: string;
   meta?: Record<string, unknown>;
-  [key: string]: unknown;
 }
 
 export interface GroundDrop {

@@ -56,6 +56,7 @@ export class FakeWebSocket {
   private attachmentJson: string | null = null;
   maxAttachmentBytes = 0;
   peer: FakeWebSocket | null = null;
+  throwOnSerialize = false;
 
   send(data: string | ArrayBuffer | ArrayBufferView): void {
     if (this.closed) {
@@ -84,6 +85,9 @@ export class FakeWebSocket {
   }
 
   serializeAttachment(value: unknown): void {
+    if (this.throwOnSerialize) {
+      throw new Error("Socket is half-closed");
+    }
     const encoded = JSON.stringify(value);
     const bytes = new TextEncoder().encode(encoded).byteLength;
     if (bytes > 2048) {
@@ -129,11 +133,16 @@ export class FakeDurableObjectState {
   readonly pendingWaitUntils: Promise<unknown>[] = [];
   alarmAtMs: number | null = null;
   autoResponsePair: { request: string; response: string } | null = null;
+  onSetAlarm: ((ts: number) => Promise<void> | void) | null = null;
 
   readonly storage = {
     sql: this.sql,
     setAlarm: async (ts: number | Date): Promise<void> => {
-      this.alarmAtMs = typeof ts === "number" ? ts : ts.getTime();
+      const ms = typeof ts === "number" ? ts : ts.getTime();
+      this.alarmAtMs = ms;
+      if (this.onSetAlarm) {
+        await this.onSetAlarm(ms);
+      }
     },
     getAlarm: async (): Promise<number | null> => this.alarmAtMs,
     deleteAlarm: async (): Promise<void> => {

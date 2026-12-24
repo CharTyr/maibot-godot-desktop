@@ -5,8 +5,11 @@ import {
   type Env,
   HARBOR_UTC_OFFSET_SEC,
   HARBOR_WEATHER_SEED,
+  MAX_MATCH_BODY_BYTES,
   jsonResponse,
   parseRoomId,
+  readBodyWithLimit,
+  safeDecodeURIComponent,
 } from "./protocol";
 import { RoomDO } from "./room_do";
 
@@ -34,11 +37,18 @@ export default {
     }
 
     if (request.method === "POST" && path === "/match") {
+      const readRes = await readBodyWithLimit(request, MAX_MATCH_BODY_BYTES);
+      if (!readRes.ok) {
+        return jsonResponse(
+          { ok: false, error: "payload_too_large", max_bytes: MAX_MATCH_BODY_BYTES },
+          413,
+        );
+      }
       const lobby = env.LOBBY.get(env.LOBBY.idFromName(LOBBY_SINGLETON_NAME));
       return lobby.fetch("https://lobby.internal/match", {
         method: "POST",
         headers: { "Content-Type": request.headers.get("Content-Type") ?? "application/json" },
-        body: request.body,
+        body: readRes.bytes.byteLength > 0 ? readRes.bytes : null,
       });
     }
 
@@ -61,7 +71,10 @@ export default {
     }
 
     if (path.startsWith("/ws/")) {
-      const rawRoomId = decodeURIComponent(path.slice("/ws/".length));
+      const rawRoomId = safeDecodeURIComponent(path.slice("/ws/".length));
+      if (rawRoomId === null) {
+        return jsonResponse({ ok: false, error: "invalid_room_id" }, 400);
+      }
       const parsed = parseRoomId(rawRoomId);
       if (!parsed) {
         return jsonResponse({ ok: false, error: "invalid_room_id" }, 400);

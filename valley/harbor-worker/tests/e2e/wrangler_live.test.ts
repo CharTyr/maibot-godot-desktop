@@ -246,6 +246,31 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
     });
     expect(bigPut.status).toBe(413);
 
+    // P2-1: Reject UTF-8 BOM-prefixed blob (never strip BOM and corrupt content hash)
+    const bomInner = new TextEncoder().encode('{"bom":true}');
+    const bomBytes = new Uint8Array(3 + bomInner.byteLength);
+    bomBytes.set([0xef, 0xbb, 0xbf], 0);
+    bomBytes.set(bomInner, 3);
+    const bomHash = await sha256Hex(bomBytes);
+    const bomPut = await fetch(`${baseUrl}/blob/${bomHash}`, {
+      method: "PUT",
+      body: bomBytes,
+    });
+    expect(bomPut.status).toBe(400);
+
+    // P3-1: Malformed URI encoding on /ws/* returns 400 invalid_room_id (not 500)
+    const badUri = await fetch(`${baseUrl}/ws/%E0%A4%A`);
+    expect(badUri.status).toBe(400);
+    expect(((await badUri.json()) as Record<string, unknown>).error).toBe("invalid_room_id");
+
+    // P3-3: Oversized POST /match (> 4096 bytes) returns 413
+    const bigMatch = await fetch(`${baseUrl}/match`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "auto", pad: "x".repeat(4200) }),
+    });
+    expect(bigMatch.status).toBe(413);
+
     // 3. Matchmaking (auto + passcode)
     const matchRes = await fetch(`${baseUrl}/match`, {
       method: "POST",
@@ -374,15 +399,26 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
       const carolStowErr = (await carol.waitFor((m) => m.t === "error", "carol not_owner")).json;
       expect(carolStowErr.code).toBe("not_owner");
 
-      // 9. Ground drop banned check + concurrent item_claim atomicity
+      // 9. Ground drop banned/smuggling/qty checks, remote >5-tile snipe guard, price stripping & concurrent atomic item_claim
       alice.send({ t: "item_drop", item: { id: "nook_miles_ticket", qty: 1 }, gx: 40, gz: 40 });
       const bannedErr = (await alice.waitFor((m) => m.t === "error", "banned_drop_item")).json;
       expect(bannedErr.code).toBe("banned_drop_item");
 
+      alice.send({ t: "item_drop", item: { id: "\x00bells_bag", qty: 1 }, gx: 40, gz: 40 });
+      expect((await alice.waitFor((m) => m.t === "error", "control char smuggle")).json.code).toBe("invalid_item");
+
+      alice.send({ t: "item_drop", item: { id: "peach", qty: -5 }, gx: 40, gz: 40 });
+      expect((await alice.waitFor((m) => m.t === "error", "negative qty")).json.code).toBe("invalid_item_qty");
+
       alice.send({
         t: "item_drop",
         client_drop_id: "live_drop_1",
-        item: { id: "horse_mackerel", qty: 1, meta: { size_cm: 36.2 } },
+        item: {
+          id: "horse_mackerel",
+          qty: 1,
+          sell_price: 999999,
+          meta: { size_cm: 36.2, sell_price_override: 88888 },
+        },
         gx: 41,
         gz: 40,
       });
@@ -391,13 +427,23 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
       await bob.waitFor((m) => m.t === "drop_spawned", "bob drop_spawned");
       await carol.waitFor((m) => m.t === "drop_spawned", "carol drop_spawned");
 
+      // Carol at (72, 40) is 31 tiles away -> remote claim blocked with too_far without deleting drop!
+      carol.send({ t: "item_claim", drop_uid: dropUid });
+      expect((await carol.waitFor((m) => m.t === "error", "carol too_far")).json.code).toBe("too_far");
+
+      // Carol moves within 5.0 tiles (42, 40) so Bob (46, 40 -> 5.0 tiles) and Carol (42, 40 -> 1.0 tile) race!
+      carol.send({ t: "move", cx: 42, cz: 40, tx: 42, tz: 40 });
+      await bob.waitFor((m) => m.t === "peer_move" && m.fp_id === idCarol.fp_id, "bob sees carol approach");
+
       bob.send({ t: "item_claim", drop_uid: dropUid });
       carol.send({ t: "item_claim", drop_uid: dropUid });
 
       const claimedEvent = (await alice.waitFor((m) => m.t === "drop_claimed", "alice drop_claimed")).json;
       expect(claimedEvent.drop_uid).toBe(dropUid);
       expect(claimedEvent.reclaimed).toBe(false);
-      const grantedMeta = (claimedEvent.granted_item as Record<string, unknown>).meta as Record<string, unknown>;
+      const grantedItem = claimedEvent.granted_item as Record<string, unknown>;
+      expect("sell_price" in grantedItem).toBe(false);
+      const grantedMeta = grantedItem.meta as Record<string, unknown>;
       expect(grantedMeta.harbor_gift).toBe(true);
       expect(grantedMeta.sell_price_override).toBe(0);
       expect(grantedMeta.gift_from_fp).toBe(idAlice.fp_id);
@@ -409,19 +455,29 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
       const loserErr = (await loserClient.waitFor((m) => m.t === "error" && m.code === "already_claimed", "loser already_claimed")).json;
       expect(loserErr.code).toBe("already_claimed");
 
-      // 10. Abrupt disconnect -> grace period -> reconnect in-place (resumed: true) -> explicit bye
+      // 10. Abrupt disconnect -> grace period -> reconnect in-place (resumed: true) + nonce replay blocked -> explicit bye
       alice.close();
       const peerGrace = (await bob.waitFor((m) => m.t === "peer_grace" && m.fp_id === idAlice.fp_id, "bob peer_grace")).json;
       expect(typeof peerGrace.grace_until_ms).toBe("number");
 
       const alice2 = await LiveWsClient.connect(`${wsBaseUrl}/ws/pub-1`);
       try {
-        alice2.send(await buildHelloMessage(idAlice, "pub-1", { name: "麦麦", home: "青草岛", cx: 10, cz: 10 }));
+        const alice2Hello = await buildHelloMessage(idAlice, "pub-1", { name: "麦麦", home: "青草岛", cx: 10, cz: 10 });
+        alice2.send(alice2Hello);
         const resumedWelcome = (await alice2.waitFor((m) => m.t === "welcome", "alice2 resumed welcome")).json;
         expect(resumedWelcome.resumed).toBe(true);
         expect((resumedWelcome.self_state as Record<string, unknown>).cx).toBe(40);
         expect((resumedWelcome.placed_furniture as Array<Record<string, unknown>>).some((f) => f.uid === furnUid)).toBe(true);
         await bob.waitFor((m) => m.t === "peer_resumed" && (m.peer as Record<string, unknown>)?.fp_id === idAlice.fp_id, "bob peer_resumed");
+
+        // Replaying alice2Hello's exact signed nonce on a fresh socket is rejected by SQLite used_nonces!
+        const replaySock = await LiveWsClient.connect(`${wsBaseUrl}/ws/pub-1`);
+        try {
+          replaySock.send(alice2Hello);
+          expect((await replaySock.waitFor((m) => m.t === "error", "replay err")).json.code).toBe("nonce_replayed");
+        } finally {
+          replaySock.close();
+        }
 
         // Drop an unclaimed apple then send explicit bye -> returned_drop_ids + immediate peer_left
         alice2.send({ t: "item_drop", client_drop_id: "escrow_live_apple", item: { id: "apple", qty: 1 }, gx: 40, gz: 40 });

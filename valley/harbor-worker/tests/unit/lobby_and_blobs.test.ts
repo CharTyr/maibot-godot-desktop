@@ -10,14 +10,18 @@ function makeLobbyHarness(opts?: {
   staleShardTtlMs?: number;
   maxBlobs?: number;
   maxBlobTotalBytes?: number;
+  blobWriteCapacity?: number;
+  envOverrides?: Partial<Env>;
 }) {
   let now = 1_766_600_000_000;
   const state = new FakeDurableObjectState();
-  const lobby = new LobbyDO(state.asDurableObjectState(), {} as Env, {
+  const baseEnv: Partial<Env> = { ...opts?.envOverrides };
+  const lobby = new LobbyDO(state.asDurableObjectState(), baseEnv as Env, {
     nowFn: opts?.nowFn ?? (() => now),
     staleShardTtlMs: opts?.staleShardTtlMs,
     maxBlobs: opts?.maxBlobs,
     maxBlobTotalBytes: opts?.maxBlobTotalBytes,
+    blobWriteCapacity: opts?.blobWriteCapacity,
   });
 
   const env: Env = {
@@ -25,6 +29,7 @@ function makeLobbyHarness(opts?: {
     ROOM: createFakeNamespace(() => {
       throw new Error("ROOM unused in lobby test");
     }),
+    ...opts?.envOverrides,
   };
 
   async function report(payload: Record<string, unknown>) {
@@ -184,11 +189,25 @@ describe("LobbyDO sharding, matchmaking, grace routing & stale cleanup", () => {
     expect((await h.channels()).data.channels).toEqual([]);
     expect((await h.match({ mode: "auto" })).data.room_id).toBe("pub-1");
 
-    // Stale shard cleanup after TTL
+    // Stale shard cleanup after TTL (and GET /channels performs 0 SQLite writes!)
     await h.report({ room_id: "pub-4", channel_id: 4, is_private: false, display_label: "公共 4 线", count: 3, active_count: 3 });
+    const writesBeforeChannels = h.state.sql.writeStatements;
     expect((await h.channels()).data.channels).toHaveLength(1);
+    expect(h.state.sql.writeStatements).toBe(writesBeforeChannels);
     h.advanceMs(61_000);
     expect((await h.channels()).data.channels).toEqual([]);
+    expect(h.state.sql.writeStatements).toBe(writesBeforeChannels);
+
+    // P3-3: POST /match rejects payloads > 4096 bytes with 413
+    const oversizedMatch = await h.lobby.fetch(
+      new Request("https://lobby.internal/match", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "auto", pad: "x".repeat(4200) }),
+      }),
+    );
+    expect(oversizedMatch.status).toBe(413);
+    expect(((await oversizedMatch.json()) as Record<string, unknown>).error).toBe("payload_too_large");
   });
 });
 
@@ -282,5 +301,89 @@ describe("Content-addressed /blob/:hash cache & SQLite backing store", () => {
     expect(evicted.status).toBe(404);
     const kept = await handleBlobGet(h3, new Request(`https://harbor.test/blob/${h3}`), h.env);
     expect(kept.status).toBe(200);
+  });
+
+  it("rejects UTF-8 BOM blobs, enforces streaming size cap, applies per-IP new-blob rate limit (0 cost on dedup), and refreshes last_access_ms lazily", async () => {
+    const h = makeLobbyHarness({ maxBlobs: 2, blobWriteCapacity: 2 });
+
+    // 1. UTF-8 BOM prefixed JSON: must NOT silently strip BOM and store hash-mismatched bytes!
+    const rawJson = new TextEncoder().encode('{"ok":true}');
+    const bomBytes = new Uint8Array(3 + rawJson.byteLength);
+    bomBytes.set([0xef, 0xbb, 0xbf], 0);
+    bomBytes.set(rawJson, 3);
+    const bomHash = await sha256Hex(bomBytes);
+    const bomRes = await handleBlobPut(
+      bomHash,
+      new Request(`https://harbor.test/blob/${bomHash}`, {
+        method: "PUT",
+        body: bomBytes,
+      }),
+      h.env,
+    );
+    expect(bomRes.status).toBe(400);
+    expect(((await bomRes.json()) as Record<string, unknown>).error).toBe("invalid_json");
+
+    // 2. Streaming oversize body (no Content-Length header) aborted at > 24,576 bytes -> 413
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(16_000).fill(0x61));
+        controller.enqueue(new Uint8Array(10_000).fill(0x62));
+        controller.close();
+      },
+    });
+    const streamHash = "a".repeat(64);
+    const streamReq = new Request(`https://harbor.test/blob/${streamHash}`, {
+      method: "PUT",
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    const streamRes = await handleBlobPut(streamHash, streamReq, h.env);
+    expect(streamRes.status).toBe(413);
+
+    // 3. Per-IP new-blob rate limit (capacity=2), while duplicate PUT consumes 0 quota & 0 SQLite writes
+    const p1 = new TextEncoder().encode(JSON.stringify({ slot: 1 }));
+    const h1 = await sha256Hex(p1);
+    const p2 = new TextEncoder().encode(JSON.stringify({ slot: 2 }));
+    const h2 = await sha256Hex(p2);
+    const p3 = new TextEncoder().encode(JSON.stringify({ slot: 3 }));
+    const h3 = await sha256Hex(p3);
+
+    const putBlob = (hash: string, body: Uint8Array, ip: string) =>
+      handleBlobPut(
+        hash,
+        new Request(`https://harbor.test/blob/${hash}`, {
+          method: "PUT",
+          headers: { "CF-Connecting-IP": ip },
+          body,
+        }),
+        h.env,
+      );
+
+    expect((await putBlob(h1, p1, "198.51.100.1")).status).toBe(200);
+    h.advanceMs(1000);
+    expect((await putBlob(h2, p2, "198.51.100.1")).status).toBe(200);
+
+    // Duplicate upload of h1 costs 0 quota & 0 SQLite writes even though bucket is empty!
+    const writesBeforeDedup = h.state.sql.writeStatements;
+    expect((await putBlob(h1, p1, "198.51.100.1")).status).toBe(200);
+    expect(h.state.sql.writeStatements).toBe(writesBeforeDedup);
+
+    // 3rd NEW blob from same IP is rate limited with 429
+    const limited = await putBlob(h3, p3, "198.51.100.1");
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as Record<string, unknown>).error).toBe("blob_rate_limited");
+
+    // 4. Lazy last_access_ms refresh (>10 min): accessing h1 keeps h1 alive over h2 when h3 arrives from another IP
+    h.advanceMs(11 * 60 * 1000);
+    expect((await handleBlobGet(h1, new Request(`https://harbor.test/blob/${h1}`), h.env)).status).toBe(200);
+    // Repeated GET within 10 min performs 0 SQLite writes!
+    const writesAfterTouch = h.state.sql.writeStatements;
+    expect((await handleBlobGet(h1, new Request(`https://harbor.test/blob/${h1}`), h.env)).status).toBe(200);
+    expect(h.state.sql.writeStatements).toBe(writesAfterTouch);
+
+    // Inserting h3 from another IP evicts h2 (oldest last_access_ms), preserving recently accessed h1!
+    expect((await putBlob(h3, p3, "198.51.100.2")).status).toBe(200);
+    expect((await handleBlobGet(h1, new Request(`https://harbor.test/blob/${h1}`), h.env)).status).toBe(200);
+    expect((await handleBlobGet(h2, new Request(`https://harbor.test/blob/${h2}`), h.env)).status).toBe(404);
   });
 });

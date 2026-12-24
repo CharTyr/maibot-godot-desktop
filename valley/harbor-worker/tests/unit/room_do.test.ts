@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { verifyAuthHandshake } from "../../src/crypto";
+import workerEntry from "../../src/index";
 import { LobbyDO } from "../../src/lobby_do";
 import {
   type Env,
@@ -7,7 +9,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   type WsAttachment,
 } from "../../src/protocol";
-import { RoomDO, serializeAttachmentChecked } from "../../src/room_do";
+import { RoomDO, type RoomDOOptions, serializeAttachmentChecked } from "../../src/room_do";
 import {
   type TestIdentity,
   buildHelloMessage,
@@ -30,19 +32,23 @@ interface ConnectedPeer {
 function createRoomHarness(opts?: {
   roomId?: string;
   envOverrides?: Partial<Env>;
+  roomOptions?: Partial<RoomDOOptions>;
+  staleShardTtlMs?: number;
 }) {
   let now = 1_766_600_000_000;
   const roomId = opts?.roomId ?? "pub-1";
 
   const lobbyState = new FakeDurableObjectState();
-  const lobby = new LobbyDO(lobbyState.asDurableObjectState(), {} as Env, {
+  const lobby = new LobbyDO(lobbyState.asDurableObjectState(), (opts?.envOverrides ?? {}) as Env, {
     nowFn: () => now,
+    staleShardTtlMs: opts?.staleShardTtlMs,
   });
 
   const roomState = new FakeDurableObjectState();
+  let activeRoom!: RoomDO;
   const env: Env = {
     LOBBY: createFakeNamespace(() => lobby),
-    ROOM: createFakeNamespace(() => room),
+    ROOM: createFakeNamespace(() => activeRoom),
     MAX_CONNS_PER_IP: "4",
     ...opts?.envOverrides,
   };
@@ -50,18 +56,23 @@ function createRoomHarness(opts?: {
   let lastClientWs: FakeWebSocket | null = null;
   let lastServerWs: FakeWebSocket | null = null;
 
-  const room = new RoomDO(roomState.asDurableObjectState(), env, {
-    nowFn: () => now,
-    createWebSocketPair: () => {
-      const [c, s] = createFakeWebSocketPair();
-      lastClientWs = c;
-      lastServerWs = s;
-      return [c as unknown as WebSocket, s as unknown as WebSocket];
-    },
-    createUpgradeResponse: () => new Response("upgraded", { status: 200 }),
-  });
+  const makeRoom = (overrideOpts?: Partial<RoomDOOptions>) =>
+    new RoomDO(roomState.asDurableObjectState(), env, {
+      nowFn: () => now,
+      createWebSocketPair: () => {
+        const [c, s] = createFakeWebSocketPair();
+        lastClientWs = c;
+        lastServerWs = s;
+        return [c as unknown as WebSocket, s as unknown as WebSocket];
+      },
+      createUpgradeResponse: () => new Response("upgraded", { status: 200 }),
+      ...opts?.roomOptions,
+      ...overrideOpts,
+    });
 
-  async function openSocket(ip = "127.0.0.1") {
+  activeRoom = makeRoom();
+
+  async function openSocket(ip = "127.0.0.1", extraHeaders?: Record<string, string>) {
     lastClientWs = null;
     lastServerWs = null;
     const req = new Request(`https://harbor.test/ws/${roomId}`, {
@@ -69,9 +80,10 @@ function createRoomHarness(opts?: {
         Upgrade: "websocket",
         "CF-Connecting-IP": ip,
         "x-harbor-room-id": roomId,
+        ...(extraHeaders ?? {}),
       },
     });
-    const res = await room.fetch(req);
+    const res = await activeRoom.fetch(req);
     return {
       status: res.status,
       res,
@@ -81,7 +93,7 @@ function createRoomHarness(opts?: {
   }
 
   async function sendFrom(server: FakeWebSocket, payload: Record<string, unknown>) {
-    await room.webSocketMessage(server as unknown as WebSocket, JSON.stringify(payload));
+    await activeRoom.webSocketMessage(server as unknown as WebSocket, JSON.stringify(payload));
   }
 
   async function connectPeer(
@@ -124,13 +136,21 @@ function createRoomHarness(opts?: {
 
   return {
     roomId,
-    room,
+    get room() {
+      return activeRoom;
+    },
+    env,
     roomState,
     lobby,
     lobbyState,
     openSocket,
     sendFrom,
     connectPeer,
+    /** Simulates Cloudflare DO Hibernation eviction + fresh instance wakeup over the same SQLite + sockets! */
+    simulateHibernationWakeup(overrideOpts?: Partial<RoomDOOptions>) {
+      activeRoom = makeRoom(overrideOpts);
+      return activeRoom;
+    },
     advanceMs(ms: number) {
       now += ms;
     },
@@ -323,7 +343,7 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
     const seatUid = `furn:${furnUid}:0`;
 
     await h.sendFrom(alice.server, { t: "state", seat_uid: seatUid, umbrella_id: "leaf_umbrella" });
-    await h.sendFrom(alice.server, { t: "item_drop", client_drop_id: "drop_peach_1", item: { id: "peach", qty: 1 }, gx: 35, gz: 50 });
+    await h.sendFrom(alice.server, { t: "item_drop", client_drop_id: "drop_peach_1", item: { id: "peach", qty: 1 }, gx: 40, gz: 42 });
     const dropMsg = alice.client.drainJson().find((m) => m.t === "drop_spawned")!;
     const dropUid = (dropMsg.drop as Record<string, unknown>).drop_uid as string;
     bob.client.drainJson();
@@ -380,7 +400,7 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
 
     await h.sendFrom(aliceFresh.server, { t: "furn_place", item_id: "camp_stool", gx: 28, gz: 50 });
     const furn2Uid = ((aliceFresh.client.drainJson().find((m) => m.t === "furn_placed")!.furn) as Record<string, unknown>).uid as string;
-    await h.sendFrom(aliceFresh.server, { t: "item_drop", client_drop_id: "escrow_apple_9", item: { id: "apple", qty: 1 }, gx: 29, gz: 50 });
+    await h.sendFrom(aliceFresh.server, { t: "item_drop", client_drop_id: "escrow_apple_9", item: { id: "apple", qty: 1 }, gx: 41, gz: 41 });
     const drop2Uid = ((aliceFresh.client.drainJson().find((m) => m.t === "drop_spawned")!.drop) as Record<string, unknown>).drop_uid as string;
     bob.client.drainJson();
 
@@ -557,8 +577,346 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
       expect(alice.client.drainJson().find((m) => m.t === "drop_spawned")).toBeDefined();
     }
     h.advanceMs(1000);
-    await h.sendFrom(alice.server, { t: "item_drop", item: { id: "shell_6", qty: 1 }, gx: 36, gz: 45 });
+    await h.sendFrom(alice.server, { t: "item_drop", item: { id: "shell_6", qty: 1 }, gx: 35, gz: 45 });
     expect(alice.client.drainJson()[0]?.code).toBe("drop_limit_reached");
+  });
+
+  it("enforces P1-4 strict drop payload whitelist, control-char/qty/category rejection, price stripping & 5-tile proximity guard", async () => {
+    const h = createRoomHarness({ envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1" } });
+    const [idA, idB] = await Promise.all([generateTestIdentity(), generateTestIdentity()]);
+
+    const alice = await h.connectPeer(idA, { name: "麦麦", home: "青草岛", cx: 30, cz: 45 });
+    const bob = await h.connectPeer(idB, { name: "阿树", home: "松岚湖", cx: 40, cz: 45 }); // 10 tiles away (> 5.0)
+    alice.client.drainJson();
+    bob.client.drainJson();
+
+    // Control-char smuggling "\x00bells_bag" & whitespace rejected (never stripped!)
+    for (const smuggledId of ["\x00bells_bag", "bells_bag\n", " apple", "bad item!"]) {
+      h.advanceMs(1000);
+      await h.sendFrom(alice.server, { t: "item_drop", item: { id: smuggledId, qty: 1 }, gx: 30, gz: 45 });
+      expect(alice.client.drainJson()[0]?.code).toBe("invalid_item");
+    }
+
+    // Banned categories "ticket" & "kit" rejected
+    for (const bannedCat of ["ticket", "kit", "currency"]) {
+      h.advanceMs(1000);
+      await h.sendFrom(alice.server, { t: "item_drop", item: { id: "harbor_item", category: bannedCat, qty: 1 }, gx: 30, gz: 45 });
+      expect(alice.client.drainJson()[0]?.code).toBe("banned_drop_item");
+    }
+
+    // Invalid quantities (0, negative, float, > 99) rejected
+    for (const badQty of [0, -3, 1.5, 100]) {
+      h.advanceMs(1000);
+      await h.sendFrom(alice.server, { t: "item_drop", item: { id: "peach", qty: badQty }, gx: 30, gz: 45 });
+      expect(alice.client.drainJson()[0]?.code).toBe("invalid_item_qty");
+    }
+
+    // Invalid bp_hash rejected
+    h.advanceMs(1000);
+    await h.sendFrom(alice.server, { t: "item_drop", item: { id: "diy_stool", bp_hash: "not-a-sha256" }, gx: 30, gz: 45 });
+    expect(alice.client.drainJson()[0]?.code).toBe("invalid_bp_hash");
+
+    // Drop > 5.0 tiles away rejected with too_far; drop inside main road rejected with no_place_zone
+    h.advanceMs(1000);
+    await h.sendFrom(alice.server, { t: "item_drop", item: { id: "peach", qty: 1 }, gx: 36, gz: 45 });
+    expect(alice.client.drainJson()[0]?.code).toBe("too_far");
+
+    // Move Alice next to main_plaza_arterial_ns (x=53..58, z=46..77) and try dropping onto road
+    await h.sendFrom(alice.server, { t: "move", cx: 52, cz: 50, tx: 52, tz: 50 });
+    h.advanceMs(1000);
+    await h.sendFrom(alice.server, { t: "item_drop", item: { id: "peach", qty: 1 }, gx: 54, gz: 50 });
+    expect(alice.client.drainJson()[0]?.code).toBe("no_place_zone");
+
+    // Move Alice back to (30, 45) and drop item with attacker-forged top-level & meta price/gift fields
+    await h.sendFrom(alice.server, { t: "move", cx: 30, cz: 45, tx: 30, tz: 45 });
+    h.advanceMs(1000);
+    bob.client.drainJson();
+    await h.sendFrom(alice.server, {
+      t: "item_drop",
+      client_drop_id: "forged_drop_1",
+      item: {
+        id: "Sea_Bass",
+        qty: 2,
+        sell_price: 999_999,
+        bells_value: 500_000,
+        sell_price_override: 88_888,
+        meta: {
+          size_cm: 95,
+          sell_price: 999_999,
+          sell_price_override: 77_777,
+          harbor_gift: false,
+          gift_from_name: "spoofed",
+        },
+      },
+      gx: 31,
+      gz: 45,
+    });
+
+    const spawned = alice.client.drainJson().find((m) => m.t === "drop_spawned")!;
+    const dropObj = spawned.drop as Record<string, unknown>;
+    const dropUid = dropObj.drop_uid as string;
+    const spawnedItem = dropObj.item as Record<string, unknown>;
+    expect(spawnedItem.id).toBe("sea_bass");
+    expect(spawnedItem.qty).toBe(2);
+    expect("sell_price" in spawnedItem).toBe(false);
+    expect("bells_value" in spawnedItem).toBe(false);
+    expect("sell_price_override" in spawnedItem).toBe(false);
+    expect(spawnedItem.meta).toEqual({ size_cm: 95 });
+
+    // Bob at (40, 45) is 9 tiles from (31, 45) -> remote claim REJECTED without deleting drop!
+    bob.client.drainJson();
+    await h.sendFrom(bob.server, { t: "item_claim", drop_uid: dropUid });
+    expect(bob.client.drainJson()[0]?.code).toBe("too_far");
+
+    // Bob walks to (34, 45) (3 tiles <= 5.0) and claims successfully with authoritative 0 G gift meta
+    await h.sendFrom(bob.server, { t: "move", cx: 34, cz: 45, tx: 34, tz: 45 });
+    h.advanceMs(1000);
+    await h.sendFrom(bob.server, { t: "item_claim", drop_uid: dropUid });
+    const claimed = bob.client.drainJson().find((m) => m.t === "drop_claimed")!;
+    const granted = claimed.granted_item as Record<string, unknown>;
+    expect("sell_price" in granted).toBe(false);
+    expect("bells_value" in granted).toBe(false);
+    expect(granted.meta).toEqual({
+      size_cm: 95,
+      harbor_gift: true,
+      gift_from_fp: idA.fp_id,
+      gift_from_name: "麦麦",
+      gift_from_home: "青草岛",
+      sell_price_override: 0,
+    });
+  });
+
+  it("handles P1-2 concurrent hello races (double hello pipeline, disconnect mid-verify, disconnect vs reconnect alarm race) and P3-4 half-closed takeover", async () => {
+    let releaseVerify!: () => void;
+    let verifyEntered!: () => void;
+    const gateEntered = new Promise<void>((r) => {
+      verifyEntered = r;
+    });
+    const gateRelease = new Promise<void>((r) => {
+      releaseVerify = r;
+    });
+
+    let gateEnabled = false;
+    const h = createRoomHarness({
+      envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1" },
+      roomOptions: {
+        verifyAuthFn: async (input, nowMs) => {
+          if (gateEnabled) {
+            verifyEntered();
+            await gateRelease;
+          }
+          return verifyAuthHandshake(input, nowMs);
+        },
+      },
+    });
+    const [idA, idB] = await Promise.all([generateTestIdentity(), generateTestIdentity()]);
+
+    // Connect Alice online first
+    const aliceOnline = await h.connectPeer(idA, { name: "麦麦", cx: 40, cz: 40 });
+    const bob = await h.connectPeer(idB, { name: "阿树", cx: 42, cz: 40 });
+    aliceOnline.client.drainJson();
+    bob.client.drainJson();
+
+    // 1. Pipelined double hello on same socket while verifyAuthHandshake is suspended
+    gateEnabled = true;
+    const sDup = await h.openSocket("127.0.0.1");
+    const hello1 = await buildHelloMessage(idA, h.roomId, { ts_ms: h.getNow(), nonce: "pipe_nonce_1111" });
+    const hello2 = await buildHelloMessage(idA, h.roomId, { ts_ms: h.getNow(), nonce: "pipe_nonce_2222" });
+
+    // Disconnect during verifyAuthHandshake: must NOT kick aliceOnline or broadcast peer_joined!
+    const p1 = h.sendFrom(sDup.server!, hello1);
+    await gateEntered;
+    // Send 2nd hello while 1st is in-flight -> immediately rejected with auth_in_progress!
+    await h.sendFrom(sDup.server!, hello2);
+    expect(sDup.client!.drainJson()[0]?.code).toBe("auth_in_progress");
+
+    // Now close sDup mid-handshake BEFORE verifyAuthHandshake finishes
+    sDup.server!.close(1006, "abort_mid_auth");
+    await h.room.webSocketClose(sDup.server! as unknown as WebSocket, 1006, "abort_mid_auth", false);
+    releaseVerify();
+    await p1;
+
+    // Online Alice was NEVER kicked and Bob got ZERO phantom peer_joined/peer_resumed!
+    expect(aliceOnline.client.closed).toBe(false);
+    expect(bob.client.drainJson()).toEqual([]);
+
+    // 2. P3-4: Takeover survives half-closed old socket throwing on serializeAttachment
+    gateEnabled = false;
+    aliceOnline.server.throwOnSerialize = true;
+    const aliceTakeover = await h.connectPeer(idA, { name: "麦麦", cx: 40, cz: 40 });
+    expect(aliceTakeover.welcome.resumed).toBe(true);
+    expect(aliceOnline.client.closed).toBe(true);
+    expect(aliceOnline.client.closeCode).toBe(4001);
+
+    // 3. Disconnect vs rapid reconnect during await setAlarm(): must NOT emit stale peer_grace!
+    bob.client.drainJson();
+    let reconnectedDuringAlarm = false;
+    h.roomState.onSetAlarm = async () => {
+      if (!reconnectedDuringAlarm) {
+        reconnectedDuringAlarm = true;
+        h.roomState.onSetAlarm = null;
+        await h.connectPeer(idA, { name: "麦麦", cx: 40, cz: 40 });
+      }
+    };
+    aliceTakeover.server.close(1006, "flake");
+    await h.room.webSocketClose(aliceTakeover.server as unknown as WebSocket, 1006, "flake", false);
+    await h.roomState.flushWaitUntil();
+
+    const bobMsgs = bob.client.drainJson();
+    expect(bobMsgs.some((m) => m.t === "peer_grace")).toBe(false);
+    expect(bobMsgs.some((m) => m.t === "peer_resumed")).toBe(true);
+  });
+
+  it("enforces P1-1 15-min Lobby keepalive heartbeat + deleteAlarm on empty, P2-2 hibernation-safe SQLite nonces & future skew, P2-3 10s unauth sweep & CF-Connecting-IP only, and P3-1 malformed URI 400", async () => {
+    const h = createRoomHarness({
+      envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "0" },
+      staleShardTtlMs: 15 * 60 * 1000,
+    });
+    const [idA, idB] = await Promise.all([generateTestIdentity(), generateTestIdentity()]);
+
+    // P3-1: Malformed URI encoding returns 400 invalid_room_id (never 500 URIError)
+    const badUriWorker = await workerEntry.fetch(
+      new Request("https://harbor.test/ws/%E0%A4%A", { headers: { Upgrade: "websocket" } }),
+      h.env,
+      { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext,
+    );
+    expect(badUriWorker.status).toBe(400);
+    expect(((await badUriWorker.json()) as Record<string, unknown>).error).toBe("invalid_room_id");
+
+    const badUriDo = await h.room.fetch(
+      new Request("https://harbor.test/ws/%E0%A4%A", { headers: { Upgrade: "websocket" } }),
+    );
+    expect(badUriDo.status).toBe(400);
+
+    // P2-3: X-Forwarded-For / X-Real-IP spoofing does NOT bypass per-IP cap of 4!
+    const zombieSockets: FakeWebSocket[] = [];
+    for (let i = 0; i < 4; i++) {
+      const r = await h.openSocket("198.51.100.7", {
+        "X-Forwarded-For": `10.0.0.${i + 1}`,
+        "X-Real-IP": `10.0.1.${i + 1}`,
+      });
+      expect(r.status).toBe(200);
+      zombieSockets.push(r.server!);
+    }
+    expect(
+      (await h.openSocket("198.51.100.7", { "X-Forwarded-For": "127.0.0.1" })).status,
+    ).toBe(429);
+
+    // P2-3: After 10s, unauthenticated zombie sockets are automatically swept on next fetch()/alarm()
+    expect(h.roomState.alarmAtMs).toBe(h.getNow() + 10_000);
+    h.advanceMs(10_000);
+    const freshAfterSweep = await h.openSocket("198.51.100.7");
+    expect(freshAfterSweep.status).toBe(200);
+    for (const z of zombieSockets) {
+      expect(z.closed).toBe(true);
+      expect(z.closeCode).toBe(4002);
+    }
+
+    // Authenticate with a future-skewed timestamp (+290s)
+    const futureTs = h.getNow() + 290_000;
+    const futureNonce = "future_skew_nonce_01";
+    const futureHello = await buildHelloMessage(idA, h.roomId, {
+      ts_ms: futureTs,
+      nonce: futureNonce,
+      name: "麦麦",
+    });
+    await h.sendFrom(freshAfterSweep.server!, futureHello);
+    await h.roomState.flushWaitUntil();
+    expect(freshAfterSweep.client!.drainJson().find((m) => m.t === "welcome")).toBeDefined();
+
+    // P2-2: Simulate DO Hibernation wakeup + advance clock +310s (still inside futureTs ±300s window!)
+    // SQLite used_nonces MUST still block replay after hibernation!
+    h.simulateHibernationWakeup();
+    h.advanceMs(310_000); // now = start + 310s, |now - futureTs| = 20s <= 300s
+    const replayOpen = await h.openSocket("198.51.100.8");
+    expect(replayOpen.status).toBe(200);
+    await h.sendFrom(replayOpen.server!, futureHello);
+    expect(replayOpen.client!.drainJson()[0]?.code).toBe("nonce_replayed");
+    expect(replayOpen.client!.closed).toBe(true);
+
+    // P1-1: Stay idle for 20 minutes across 5-minute alarm heartbeats (> 15-min LobbyDO stale TTL)
+    // LobbyDO MUST keep pub-1 alive and accurately drop active_count to 0 after 5 min idle!
+    for (let step = 0; step < 4; step++) {
+      h.advanceMs(5 * 60 * 1000);
+      await h.room.alarm();
+      await h.roomState.flushWaitUntil();
+    }
+    const chRes = await h.lobby.fetch(new Request("https://lobby.internal/channels"));
+    const chData = (await chRes.json()) as { channels: Array<Record<string, unknown>> };
+    expect(chData.channels).toEqual([
+      {
+        channel_id: 1,
+        room_id: "pub-1",
+        display_label: "公共 1 线",
+        count: 1,
+        active_count: 0,
+        cap: 24,
+      },
+    ]);
+    expect(h.roomState.alarmAtMs).not.toBeNull();
+
+    // When the last player leaves via bye, deleteAlarm() clears alarm completely (0 idle wakeups!)
+    await h.sendFrom(freshAfterSweep.server!, { t: "bye" });
+    await h.roomState.flushWaitUntil();
+    expect(h.roomState.alarmAtMs).toBeNull();
+
+    const chEmpty = (await (await h.lobby.fetch(new Request("https://lobby.internal/channels"))).json()) as {
+      channels: unknown[];
+    };
+    expect(chEmpty.channels).toEqual([]);
+
+    // Connect & clean up idB so linter knows idB was exercised cleanly
+    const bob = await h.connectPeer(idB, { ip: "198.51.100.9" });
+    await h.sendFrom(bob.server, { t: "bye" });
+    await h.roomState.flushWaitUntil();
+    expect(h.roomState.alarmAtMs).toBeNull();
+  });
+
+  it("enforces P1-3 expired grace reconnect before alarm() still obeys 24-player hard cap", async () => {
+    const h = createRoomHarness({ envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1" } });
+    const ids = await Promise.all(Array.from({ length: 25 }, () => generateTestIdentity()));
+
+    const peers: ConnectedPeer[] = [];
+    for (let i = 0; i < 24; i++) {
+      peers.push(await h.connectPeer(ids[i]!, { name: `旅人${i}` }));
+    }
+
+    // Peer 0 enters grace (50s TTL)
+    peers[0]!.server.close(1006, "drop");
+    await h.room.webSocketClose(peers[0]!.server as unknown as WebSocket, 1006, "drop", false);
+    await h.roomState.flushWaitUntil();
+
+    // Advance past 50s grace WITHOUT firing alarm()!
+    h.advanceMs(51_000);
+
+    // Peer 24 joins as the 24th occupant (valid because Peer 0's grace expired)
+    const peer24 = await h.connectPeer(ids[24]!, { name: "旅人24" });
+    expect(peer24.welcome.resumed).toBe(false);
+
+    // Now Peer 0 reconnects BEFORE alarm() runs: expired grace MUST be purged and Peer 0 rejected with 4008 room_full!
+    // Also wipe LobbyDO shards to simulate a vanished shard and verify room_full self-heals LobbyDO so /match opens pub-2!
+    h.lobbyState.sql.exec("DELETE FROM shards");
+    h.advanceMs(15_000);
+    const lateOpen = await h.openSocket("127.0.0.1");
+    expect(lateOpen.status).toBe(200);
+    const lateHello = await buildHelloMessage(ids[0]!, h.roomId, { ts_ms: h.getNow(), name: "旅人0" });
+    await h.sendFrom(lateOpen.server!, lateHello);
+    await h.roomState.flushWaitUntil();
+    const lateMsgs = lateOpen.client!.drainJson();
+    expect(lateMsgs[0]?.code).toBe("room_full");
+    expect(lateOpen.client!.closed).toBe(true);
+    expect(lateOpen.client!.closeCode).toBe(4008);
+
+    const matchAfterFull = (await (
+      await h.lobby.fetch(
+        new Request("https://lobby.internal/match", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "auto" }),
+        }),
+      )
+    ).json()) as Record<string, unknown>;
+    expect(matchAfterFull.room_id).toBe("pub-2");
   });
 
   it("enforces 24-player hard cap (including grace seats) and rejects nonce replay", async () => {

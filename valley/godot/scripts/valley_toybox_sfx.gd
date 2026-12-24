@@ -46,6 +46,22 @@ const PENTATONIC_HZ: Array[float] = [
 
 const MELODY_PHRASES: Array[int] = [0, 2, 3, 4, 5, 4, 3, 2, 1, 2, 4, 3, 0, 1, 2, 0]
 
+const _POOL_SIZE_SFX: int = 14
+const _POOL_SIZE_FOOTSTEP: int = 12
+const _GUITAR_ROOT_BASS_HZ: float = 164.81 # E3 canonical root
+const _GUITAR_ROOT_MELODY_HZ: float = 329.63 # E4 canonical root
+const _GYROID_ROOT_HZ := {
+	"bubble_pop": 330.0,
+	"woodblock": 440.0,
+	"marimba": 330.0,
+	"shaker": 440.0,
+	"bass_drum": 110.0,
+	"ocarina_hoot": 392.0,
+	"brass_bell": 440.0,
+	"spring_boing": 261.63,
+	"siphon_coo": 330.0,
+}
+
 static var _wav_cache: Dictionary = {}
 static var _players: Array[AudioStreamPlayer] = []
 static var _footstep_players: Array[AudioStreamPlayer] = []
@@ -54,34 +70,62 @@ static var _footstep_ring_idx: int = 0
 static var _footstep_variant_seq: int = 0
 static var _melody_step: int = 0
 static var _last_play_ms: Dictionary = {}
+static var _step_cooldown_epoch: int = 1
+static var _last_chirp_ms_by_id: Dictionary = {}
+static var _cached_host_ref: WeakRef = null
 static var _last_footstep_event: Dictionary = {}
+
+
+static func _resolve_host_node(ctx: Node) -> Node:
+	if _cached_host_ref != null:
+		var cached: Variant = _cached_host_ref.get_ref()
+		if cached is Node and is_instance_valid(cached) and (cached as Node).is_inside_tree():
+			return cached as Node
+	if ctx == null or not ctx.is_inside_tree():
+		return null
+	var root_vp: Window = ctx.get_tree().root
+	if root_vp == null:
+		return null
+	for ch in root_vp.get_children():
+		if ch.get("isle_kernel") != null or ch.get("cam_target_pos") is Vector3 or ch.get("world_session") != null:
+			_cached_host_ref = weakref(ch)
+			return ch
+	return null
+
+
+static func _is_explicitly_muted(ctx: Node) -> bool:
+	if UI.sfx_muted:
+		return true
+	var host := _resolve_host_node(ctx)
+	if host != null:
+		var ws: Variant = host.get("world_session")
+		if ws != null and ws.get("settings") is Dictionary and bool((ws.get("settings") as Dictionary).get("sfx_muted", false)):
+			return true
+	return false
 
 
 static func resolve_listener_world_pos(ctx: Node) -> Vector3:
 	## Resolves the active companion camera focus position so off-screen autonomous foley
 	## attenuates naturally with distance instead of playing unattenuated in the user's ear.
-	if ctx == null or not ctx.is_inside_tree():
+	var ch := _resolve_host_node(ctx)
+	if ch == null:
 		return Vector3.INF
-	var root_vp: Window = ctx.get_tree().root
-	if root_vp == null:
-		return Vector3.INF
-	for ch in root_vp.get_children():
-		var ik: Variant = ch.get("isle_kernel")
-		if ik != null and is_instance_valid(ik) and bool(ch.get("isle_mode_active")):
-			var in_st: Variant = ik.get("interior_stage")
-			if in_st != null and is_instance_valid(in_st) and bool(in_st.get("is_active")):
-				var pa_in: Variant = ik.get("player_actor")
-				if pa_in != null and is_instance_valid(pa_in):
-					return pa_in.get("current_anchor_pos") as Vector3
-				return Vector3.ZERO
-			var cr: Variant = ik.get("camera_rig")
-			if cr != null and is_instance_valid(cr) and cr.get("locked_target_pos") is Vector3:
-				return cr.get("locked_target_pos") as Vector3
-			var pa: Variant = ik.get("player_actor")
-			if pa != null and is_instance_valid(pa) and pa.get("current_anchor_pos") is Vector3:
-				return pa.get("current_anchor_pos") as Vector3
-		if ch.get("cam_target_pos") is Vector3:
-			return ch.get("cam_target_pos") as Vector3
+	var ik: Variant = ch.get("isle_kernel")
+	if ik != null and is_instance_valid(ik) and bool(ch.get("isle_mode_active")):
+		var in_st: Variant = ik.get("interior_stage")
+		if in_st != null and is_instance_valid(in_st) and bool(in_st.get("is_active")):
+			var pa_in: Variant = ik.get("player_actor")
+			if pa_in != null and is_instance_valid(pa_in) and pa_in.get("current_anchor_pos") is Vector3:
+				return pa_in.get("current_anchor_pos") as Vector3
+			return Vector3.ZERO
+		var cr: Variant = ik.get("camera_rig")
+		if cr != null and is_instance_valid(cr) and cr.get("locked_target_pos") is Vector3:
+			return cr.get("locked_target_pos") as Vector3
+		var pa: Variant = ik.get("player_actor")
+		if pa != null and is_instance_valid(pa) and pa.get("current_anchor_pos") is Vector3:
+			return pa.get("current_anchor_pos") as Vector3
+	if ch.get("cam_target_pos") is Vector3:
+		return ch.get("cam_target_pos") as Vector3
 	return Vector3.INF
 
 
@@ -111,8 +155,14 @@ static func play(
 	pitch_scale_override: float = -1.0,
 	world_pos: Vector3 = Vector3.INF
 ) -> void:
-	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
+	if ctx == null or not ctx.is_inside_tree() or _is_explicitly_muted(ctx) or not UI._is_audio_enabled(ctx):
 		return
+	var wav: AudioStreamWAV = _wav_cache.get(kind, null) as AudioStreamWAV
+	if wav == null:
+		wav = _build_toybox_wav(kind)
+		if wav == null:
+			return
+		_wav_cache[kind] = wav
 	var spatial_db := compute_spatial_atten_db(world_pos, ctx)
 	if spatial_db <= -900.0:
 		return
@@ -124,14 +174,11 @@ static func play(
 	_last_play_ms[kind] = now_ms
 
 	UI.ensure_audio_buses()
-	if not _wav_cache.has(kind):
-		_wav_cache[kind] = _build_toybox_wav(kind)
-
 	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
 	if pl == null:
 		return
 	pl.bus = "SFX"
-	pl.stream = _wav_cache[kind]
+	pl.stream = wav
 	if pitch_scale_override > 0.05:
 		pl.pitch_scale = clampf(pitch_scale_override, 0.5, 2.2)
 	elif pitch_jitter > 0.001:
@@ -155,18 +202,16 @@ static func resolve_camera_lateral_offset(world_pos: Vector3, ctx: Node) -> floa
 	if not listener.is_finite():
 		return 0.0
 	var yaw_deg := 0.0
-	var root_vp: Window = ctx.get_tree().root
-	if root_vp != null:
-		for ch in root_vp.get_children():
-			if ch.get("cam_yaw_deg") is float:
-				yaw_deg = float(ch.get("cam_yaw_deg"))
-				break
+	var ch := _resolve_host_node(ctx)
+	if ch != null:
+		if ch.get("cam_yaw_deg") is float:
+			yaw_deg = float(ch.get("cam_yaw_deg"))
+		else:
 			var ik: Variant = ch.get("isle_kernel")
 			if ik != null and is_instance_valid(ik) and ik.get("camera_rig") != null:
 				var cr: Variant = ik.get("camera_rig")
 				if cr.get("current_yaw_offset_deg") is float:
 					yaw_deg = float(cr.get("current_yaw_offset_deg"))
-				break
 	var yaw_r := deg_to_rad(yaw_deg)
 	var right_xz := Vector2(cos(yaw_r), -sin(yaw_r))
 	return Vector2(world_pos.x - listener.x, world_pos.z - listener.z).dot(right_xz)
@@ -174,6 +219,25 @@ static func resolve_camera_lateral_offset(world_pos: Vector3, ctx: Node) -> floa
 
 static func play_footstep(surface: String, ctx: Node) -> void:
 	play_footstep_at(surface, Vector3.INF, ctx)
+
+
+static func _get_or_build_base_footstep_wav(surface: String, take: int) -> AudioStreamWAV:
+	var base_key := "fstep:%s:%d" % [surface, take]
+	var wav := _wav_cache.get(base_key, null) as AudioStreamWAV
+	if wav == null:
+		wav = _pcm_stream(_take_pcm(FOOTSTEP_BANKS[surface], SURFACE_TAKES, take))
+		_wav_cache[base_key] = wav
+	return wav
+
+
+static func _get_or_build_overlay_wav(overlay_id: String, bank: AudioStreamWAV, take: int) -> AudioStreamWAV:
+	var ov_take := take % OVERLAY_TAKES
+	var ov_key := "fstep_ov:%s:%d" % [overlay_id, ov_take]
+	var wav := _wav_cache.get(ov_key, null) as AudioStreamWAV
+	if wav == null:
+		wav = _pcm_stream(_take_pcm(bank, OVERLAY_TAKES, ov_take))
+		_wav_cache[ov_key] = wav
+	return wav
 
 
 static func play_footstep_at(
@@ -188,6 +252,9 @@ static func play_footstep_at(
 	is_landing: bool = false,
 	ignore_cooldown: bool = false
 ) -> void:
+	# Short-circuit immediately when SFX is explicitly muted (zero spatial work or WAV caching).
+	if ctx != null and _is_explicitly_muted(ctx):
+		return
 	var clean_surf := surface if FOOTSTEP_BANKS.has(surface) else "grass"
 	if clean_surf == "swim":
 		is_wet = false
@@ -197,12 +264,19 @@ static func play_footstep_at(
 	var spatial_db := compute_spatial_atten_db(world_pos, ctx, 4.2, far_r) if (ctx != null and ctx.is_inside_tree()) else 0.0
 	if spatial_db <= -900.0:
 		return
-	# Per-actor anti-double-trigger guard (90 ms easily passes 187 ms sprint cadence & never collides across residents!)
-	var actor_key := "__step_%d__" % (ctx.get_instance_id() if ctx != null else 0)
+	# Actor-scoped cooldown metadata (no unbounded per-actor keys in _last_play_ms);
+	# a single sentinel key honors _last_play_ms.clear() resets in headless checks.
+	if not _last_play_ms.has("__step_epoch__"):
+		_step_cooldown_epoch += 1
+		_last_play_ms["__step_epoch__"] = _step_cooldown_epoch
 	var now_ms: int = Time.get_ticks_msec()
-	if not ignore_cooldown and not is_landing and (now_ms - int(_last_play_ms.get(actor_key, -999)) < 90):
-		return
-	_last_play_ms[actor_key] = now_ms
+	if ctx != null:
+		var prev_ep: int = int(ctx.get_meta("_mv_last_step_epoch", -1))
+		var prev_ms: int = int(ctx.get_meta("_mv_last_step_ms", -999)) if prev_ep == _step_cooldown_epoch else -999
+		if not ignore_cooldown and not is_landing and (now_ms - prev_ms < 90):
+			return
+		ctx.set_meta("_mv_last_step_epoch", _step_cooldown_epoch)
+		ctx.set_meta("_mv_last_step_ms", now_ms)
 
 	_footstep_variant_seq = (_footstep_variant_seq + 1) & 0x7FFFFFFF
 	var gait := "walk"
@@ -220,8 +294,6 @@ static func play_footstep_at(
 	_next_step_pair[cursor_key] = (pair + 1) % (4 if gait == "walk" else 2)
 	var take := int(GAIT_START[gait]) + pair * 2 + side
 	var cache_key := "fstep:%s:%d:%d:%d" % [clean_surf, take, int(is_wet), int(has_foliage)]
-	if not _wav_cache.has(cache_key):
-		_wav_cache[cache_key] = _build_footstep_wav(clean_surf, take, is_wet, has_foliage)
 
 	# Dynamics: sneaking is extra hushed (-5.5 dB), walking is warm ASMR (-13.2 dB), running adds brisk presence (+2.2 dB), landing (+2.6 dB)
 	var gait_db := 0.0
@@ -265,17 +337,44 @@ static func play_footstep_at(
 		"cache_key": cache_key,
 	}
 
-	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
+	if ctx == null:
+		# Headless bank/layer inspection fallback when invoked without a live SceneTree node.
+		if not _wav_cache.has(cache_key):
+			_wav_cache[cache_key] = _build_footstep_wav(clean_surf, take, is_wet, has_foliage)
 		return
+	if not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
+		return
+
+	# Live playback uses dry base takes + paired secondary AudioStreamPlayer overlays for wet/foliage,
+	# eliminating 10.6+ MB of pre-mixed PCM permutations and CPU mixing overhead.
 	UI.ensure_audio_buses()
-	var pl: AudioStreamPlayer = _acquire_footstep_player(ctx.get_tree().root)
+	var root_vp: Window = ctx.get_tree().root
+	var eff_bus := target_bus if AudioServer.get_bus_index(target_bus) >= 0 else "SFX"
+	var pl: AudioStreamPlayer = _acquire_footstep_player(root_vp)
 	if pl == null:
 		return
-	pl.bus = target_bus if AudioServer.get_bus_index(target_bus) >= 0 else "SFX"
-	pl.stream = _wav_cache[cache_key]
+	pl.bus = eff_bus
+	pl.stream = _get_or_build_base_footstep_wav(clean_surf, take)
 	pl.pitch_scale = final_pitch
 	pl.volume_db = final_db
 	pl.play()
+
+	if is_wet:
+		var pl_wet: AudioStreamPlayer = _acquire_footstep_player(root_vp)
+		if pl_wet != null:
+			pl_wet.bus = eff_bus
+			pl_wet.stream = _get_or_build_overlay_wav("wet", WATER_FILM, take)
+			pl_wet.pitch_scale = final_pitch
+			pl_wet.volume_db = final_db
+			pl_wet.play()
+	if has_foliage:
+		var pl_fol: AudioStreamPlayer = _acquire_footstep_player(root_vp)
+		if pl_fol != null:
+			pl_fol.bus = eff_bus
+			pl_fol.stream = _get_or_build_overlay_wav("fol", FOLIAGE, take)
+			pl_fol.pitch_scale = final_pitch
+			pl_fol.volume_db = final_db
+			pl_fol.play()
 
 
 static func play_instrument_note(
@@ -284,16 +383,17 @@ static func play_instrument_note(
 	world_pos: Vector3 = Vector3.INF,
 	vol_offset_db: float = 0.0
 ) -> void:
-	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
+	if ctx == null or not ctx.is_inside_tree() or _is_explicitly_muted(ctx) or not UI._is_audio_enabled(ctx):
 		return
 	var spatial_db := compute_spatial_atten_db(world_pos, ctx, 4.5, 21.0)
 	if spatial_db <= -900.0:
 		return
 	var total_offset_db := vol_offset_db + spatial_db
 	var now_ms: int = Time.get_ticks_msec()
-	if now_ms - int(_last_play_ms.get("__inst__", -999)) < 145:
+	var prev_inst_ms: int = int(ctx.get_meta("_mv_last_inst_ms", -999))
+	if now_ms - prev_inst_ms < 145:
 		return
-	_last_play_ms["__inst__"] = now_ms
+	ctx.set_meta("_mv_last_inst_ms", now_ms)
 
 	UI.ensure_audio_buses()
 	var note_idx: int = MELODY_PHRASES[_melody_step % MELODY_PHRASES.size()]
@@ -303,13 +403,13 @@ static func play_instrument_note(
 		play_acoustic_guitar_note(PENTATONIC_HZ[note_idx], 0.48, note_idx <= 1, ctx, total_offset_db)
 		return
 	if "marimba" in bid or "xylophone" in bid or "kalimba" in bid:
-		play_gyroid_percussion("marimba", PENTATONIC_HZ[note_idx], ctx, total_offset_db)
+		play_gyroid_percussion("marimba", PENTATONIC_HZ[note_idx], ctx, total_offset_db, "SFX")
 		return
 	if "drum" in bid or "bongo" in bid or "taiko" in bid:
-		play_gyroid_percussion("bass_drum" if (note_idx % 2 == 0) else "woodblock", PENTATONIC_HZ[note_idx] * 0.55, ctx, total_offset_db)
+		play_gyroid_percussion("bass_drum" if (note_idx % 2 == 0) else "woodblock", PENTATONIC_HZ[note_idx] * 0.55, ctx, total_offset_db, "SFX")
 		return
 	if "flute" in bid or "ocarina" in bid or "panpipe" in bid:
-		play_gyroid_percussion("ocarina_hoot", PENTATONIC_HZ[note_idx], ctx, total_offset_db)
+		play_gyroid_percussion("ocarina_hoot", PENTATONIC_HZ[note_idx], ctx, total_offset_db, "SFX")
 		return
 	var timbre: String = "piano"
 	if "gramophone" in bid:
@@ -329,16 +429,27 @@ static func play_instrument_note(
 	pl.play()
 
 
-static func play_resident_chirp(char_id: String, ctx: Node) -> void:
-	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
+static func play_resident_chirp(char_id: String, ctx: Node, world_pos: Vector3 = Vector3.INF) -> void:
+	if ctx == null or not ctx.is_inside_tree() or _is_explicitly_muted(ctx) or not UI._is_audio_enabled(ctx):
+		return
+	var spatial_db := compute_spatial_atten_db(world_pos, ctx, 4.5, 22.0)
+	if spatial_db <= -900.0:
 		return
 	var now_ms: int = Time.get_ticks_msec()
-	if now_ms - int(_last_play_ms.get("__chirp__", -999)) < 260:
-		return
-	_last_play_ms["__chirp__"] = now_ms
+	var cid_l := char_id.strip_edges().to_lower()
+	if ctx is Node3D and ctx.get("char_id") != null:
+		if now_ms - int(ctx.get_meta("_mv_last_chirp_ms", -999)) < 260:
+			return
+		ctx.set_meta("_mv_last_chirp_ms", now_ms)
+	else:
+		if now_ms - int(_last_chirp_ms_by_id.get(cid_l, -999)) < 260:
+			return
+		if _last_chirp_ms_by_id.size() >= 32 and not _last_chirp_ms_by_id.has(cid_l):
+			_last_chirp_ms_by_id.clear()
+		_last_chirp_ms_by_id[cid_l] = now_ms
 
 	UI.ensure_audio_buses()
-	var h: int = absi(char_id.to_lower().hash()) % PENTATONIC_HZ.size()
+	var h: int = absi(cid_l.hash()) % PENTATONIC_HZ.size()
 	var cache_key: String = "chirp:%d" % h
 	if not _wav_cache.has(cache_key):
 		_wav_cache[cache_key] = _build_chirp_wav(PENTATONIC_HZ[h])
@@ -348,7 +459,7 @@ static func play_resident_chirp(char_id: String, ctx: Node) -> void:
 	pl.bus = "SFX"
 	pl.stream = _wav_cache[cache_key]
 	pl.pitch_scale = 1.0
-	pl.volume_db = -12.5
+	pl.volume_db = -12.5 + spatial_db
 	pl.play()
 
 
@@ -372,46 +483,54 @@ static func play_asset_interaction_sfx(block_id: String, tags: Array, new_state:
 	play("furniture_pop", ctx, 0.05)
 
 
-static func _acquire_player(root_vp: Window) -> AudioStreamPlayer:
+static func _acquire_from_pool(
+	pool: Array[AudioStreamPlayer],
+	root_vp: Window,
+	target_size: int,
+	name_prefix: String,
+	default_db: float,
+	is_footstep: bool
+) -> AudioStreamPlayer:
 	if root_vp == null:
 		return null
-	var valid: Array[AudioStreamPlayer] = []
-	for p in _players:
-		if is_instance_valid(p) and p.is_inside_tree():
-			valid.append(p)
-	_players = valid
-	if _players.is_empty():
-		for idx in range(6):
-			var pl := AudioStreamPlayer.new()
-			pl.name = "ValleyToyboxSfx_%d" % idx
-			pl.bus = "SFX"
-			pl.volume_db = -11.5
-			root_vp.add_child(pl)
-			_players.append(pl)
-	var chosen: AudioStreamPlayer = _players[_ring_idx % _players.size()]
-	_ring_idx += 1
-	return chosen
+	var i := pool.size() - 1
+	while i >= 0:
+		var p := pool[i]
+		if not is_instance_valid(p) or not p.is_inside_tree():
+			pool.remove_at(i)
+		i -= 1
+	while pool.size() < target_size:
+		var pl := AudioStreamPlayer.new()
+		pl.name = "%s_%d" % [name_prefix, pool.size()]
+		pl.bus = "SFX"
+		pl.volume_db = default_db
+		root_vp.add_child(pl)
+		pool.append(pl)
+	var n := pool.size()
+	var start_i: int = (_footstep_ring_idx if is_footstep else _ring_idx) % n
+	for off in range(n):
+		var idx := (start_i + off) % n
+		var cand := pool[idx]
+		if not cand.playing:
+			if is_footstep:
+				_footstep_ring_idx = (idx + 1) % n
+			else:
+				_ring_idx = (idx + 1) % n
+			return cand
+	var stolen := pool[start_i]
+	if is_footstep:
+		_footstep_ring_idx = (start_i + 1) % n
+	else:
+		_ring_idx = (start_i + 1) % n
+	return stolen
+
+
+static func _acquire_player(root_vp: Window) -> AudioStreamPlayer:
+	return _acquire_from_pool(_players, root_vp, _POOL_SIZE_SFX, "ValleyToyboxSfx", -11.5, false)
 
 
 static func _acquire_footstep_player(root_vp: Window) -> AudioStreamPlayer:
-	if root_vp == null:
-		return null
-	var valid: Array[AudioStreamPlayer] = []
-	for p in _footstep_players:
-		if is_instance_valid(p) and p.is_inside_tree():
-			valid.append(p)
-	_footstep_players = valid
-	if _footstep_players.is_empty():
-		for idx in range(6):
-			var pl := AudioStreamPlayer.new()
-			pl.name = "ValleyFootstepSfx_%d" % idx
-			pl.bus = "SFX"
-			pl.volume_db = -13.2
-			root_vp.add_child(pl)
-			_footstep_players.append(pl)
-	var chosen: AudioStreamPlayer = _footstep_players[_footstep_ring_idx % _footstep_players.size()]
-	_footstep_ring_idx += 1
-	return chosen
+	return _acquire_from_pool(_footstep_players, root_vp, _POOL_SIZE_FOOTSTEP, "ValleyFootstepSfx", -13.2, true)
 
 
 static func _take_pcm(bank: AudioStreamWAV, count: int, take: int) -> PackedByteArray:
@@ -570,6 +689,12 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 			dur = 0.092
 		"door_step":
 			dur = 0.088
+		"cursor":
+			dur = 0.026
+		"error":
+			dur = 0.112
+		_:
+			return null
 	var n: int = int(float(SAMPLE_RATE) * dur)
 	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
 	var buf := PackedFloat32Array()
@@ -756,123 +881,160 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 				var f_dv: float = lerpf(350.0, 112.0, minf(1.0, t / 0.14))
 				ph += TAU * f_dv * inv_sr
 				s = (sin(ph) * exp(-t * 14.0) * 0.40 + lp2 * sin(clampf(t / dur, 0.0, 1.0) * PI) * 2.25 * 0.33)
+			"cursor":
+				var f_cu: float = lerpf(560.0, 440.0, clampf(t / dur, 0.0, 1.0))
+				ph += TAU * f_cu * inv_sr
+				s = sin(ph) * exp(-t * 140.0) * 0.22
+			"error":
+				if t < 0.044:
+					var e_er1: float = minf(1.0, t / 0.0035) * exp(-t * 62.0)
+					s = (sin(TAU * 220.0 * t) * 0.85 + sin(TAU * 330.0 * t) * 0.12) * e_er1 * 0.26
+				elif t >= 0.056:
+					var t_er2: float = t - 0.056
+					var e_er2: float = minf(1.0, t_er2 / 0.0035) * exp(-t_er2 * 58.0)
+					s = (sin(TAU * 185.0 * t_er2) * 0.86 + sin(TAU * 277.5 * t_er2) * 0.10) * e_er2 * 0.25
 		buf[i] = clampf(s * atk * rel, -0.9, 0.9)
 	return _pack_pcm(buf)
 
 
+static func _get_or_build_guitar_root_wav(is_bass_thumb: bool) -> AudioStreamWAV:
+	var cache_key := "guitar_root:b" if is_bass_thumb else "guitar_root:m"
+	var existing := _wav_cache.get(cache_key, null) as AudioStreamWAV
+	if existing != null:
+		return existing
+	var root_hz: float = _GUITAR_ROOT_BASS_HZ if is_bass_thumb else _GUITAR_ROOT_MELODY_HZ
+	var dur: float = 0.72 if is_bass_thumb else 0.62
+	var n := int(float(SAMPLE_RATE) * dur)
+	var inv_sr := 1.0 / float(SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var ph := 0.0
+	var decay := 4.4 if is_bass_thumb else 5.8
+	for i in range(n):
+		var t := float(i) * inv_sr
+		var atk := minf(1.0, t / 0.0055)
+		var rel := clampf((dur - t) / 0.028, 0.0, 1.0)
+		var env := exp(-t * decay)
+		var bright_env := exp(-t * 16.0)
+		ph += TAU * root_hz * inv_sr
+		var body := sin(ph) * 0.74 + sin(ph * 2.0) * (0.19 if is_bass_thumb else 0.25) * exp(-t * 2.4)
+		var pluck := (sin(ph * 3.0) * 0.09 + sin(ph * 4.0) * 0.04) * bright_env
+		var amp := 0.23 if is_bass_thumb else 0.26
+		buf[i] = clampf((body + pluck) * env * atk * rel * amp, -0.88, 0.88)
+	var wav := _pack_pcm(buf)
+	_wav_cache[cache_key] = wav
+	return wav
+
+
 static func play_acoustic_guitar_note(
 	freq_hz: float,
-	dur_sec: float,
+	_dur_sec: float,
 	is_bass_thumb: bool,
 	ctx: Node,
 	vol_offset_db: float = 0.0
 ) -> void:
 	## Procedural warm spruce-body acoustic guitar pluck for Saturday evening plaza concerts & indoor record players!
-	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
+	if ctx == null or not ctx.is_inside_tree() or _is_explicitly_muted(ctx) or not UI._is_audio_enabled(ctx):
 		return
 	var f_clamped := clampf(freq_hz, 82.0, 1320.0)
-	var d_clamped := clampf(dur_sec, 0.14, 1.15)
-	var cache_key := "guitar_%d_%d_%s" % [int(roundf(f_clamped)), int(roundf(d_clamped * 100.0)), "b" if is_bass_thumb else "m"]
+	var root_hz := _GUITAR_ROOT_BASS_HZ if is_bass_thumb else _GUITAR_ROOT_MELODY_HZ
 	UI.ensure_audio_buses()
-	if not _wav_cache.has(cache_key):
-		var n := int(float(SAMPLE_RATE) * d_clamped)
-		var inv_sr := 1.0 / float(SAMPLE_RATE)
-		var buf := PackedFloat32Array()
-		buf.resize(n)
-		var ph := 0.0
-		var decay := 4.4 if is_bass_thumb else 5.8
-		for i in range(n):
-			var t := float(i) * inv_sr
-			var atk := minf(1.0, t / 0.0055)
-			var rel := clampf((d_clamped - t) / 0.028, 0.0, 1.0)
-			var env := exp(-t * decay)
-			var bright_env := exp(-t * 16.0)
-			ph += TAU * f_clamped * inv_sr
-			var body := sin(ph) * 0.74 + sin(ph * 2.0) * (0.19 if is_bass_thumb else 0.25) * exp(-t * 2.4)
-			var pluck := (sin(ph * 3.0) * 0.09 + sin(ph * 4.0) * 0.04) * bright_env
-			var amp := 0.23 if is_bass_thumb else 0.26
-			buf[i] = clampf((body + pluck) * env * atk * rel * amp, -0.88, 0.88)
-		_wav_cache[cache_key] = _pack_pcm(buf)
 	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
 	if pl == null:
 		return
 	pl.bus = "SFX"
-	pl.stream = _wav_cache[cache_key]
-	pl.pitch_scale = 1.0
+	pl.stream = _get_or_build_guitar_root_wav(is_bass_thumb)
+	pl.pitch_scale = clampf(f_clamped / root_hz, 0.25, 4.0)
 	pl.volume_db = (-8.0 if is_bass_thumb else -6.5) + vol_offset_db
 	pl.play()
 
 
-static func play_gyroid_percussion(timbre: String, hz: float, ctx: Node, vol_offset_db: float = 0.0) -> void:
+static func _get_or_build_gyroid_root_wav(canonical_timbre: String, root_hz: float) -> AudioStreamWAV:
+	var key := "gyr_root:%s" % canonical_timbre
+	var existing := _wav_cache.get(key, null) as AudioStreamWAV
+	if existing != null:
+		return existing
+	var dur := 0.16
+	match canonical_timbre:
+		"bass_drum": dur = 0.22
+		"brass_bell": dur = 0.34
+		"ocarina_hoot", "siphon_coo": dur = 0.26
+		"spring_boing": dur = 0.28
+		"shaker": dur = 0.09
+		"woodblock": dur = 0.11
+		"marimba": dur = 0.22
+	var n := int(float(SAMPLE_RATE) * dur)
+	var inv_sr := 1.0 / float(SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var ph := 0.0
+	var lp := 0.0
+	for i in range(n):
+		var t := float(i) * inv_sr
+		var wn := _noise_at(i + int(root_hz))
+		var atk := minf(1.0, t / 0.005)
+		var rel := clampf((dur - t) / 0.016, 0.0, 1.0)
+		var s := 0.0
+		match canonical_timbre:
+			"bubble_pop":
+				var fb := lerpf(root_hz * 0.72, root_hz * 1.44, clampf(t / 0.095, 0.0, 1.0))
+				ph += TAU * fb * inv_sr
+				s = sin(ph) * exp(-t * 24.0) * 0.34
+			"woodblock":
+				s = (sin(TAU * root_hz * t) * 0.72 + sin(TAU * root_hz * 2.42 * t) * 0.24) * exp(-t * 48.0) * 0.35
+			"marimba":
+				s = (sin(TAU * root_hz * t) * 0.82 + sin(TAU * root_hz * 4.0 * t) * 0.13 * exp(-t * 18.0)) * exp(-t * 14.0) * 0.32
+			"shaker":
+				lp = lp + 0.28 * (wn - lp)
+				s = (wn - lp) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.28
+			"bass_drum":
+				var fd := lerpf(root_hz * 1.50, root_hz * 0.58, clampf(t / 0.12, 0.0, 1.0))
+				ph += TAU * fd * inv_sr
+				s = sin(ph) * exp(-t * 14.5) * 0.42
+			"ocarina_hoot":
+				var vib := 1.0 + sin(TAU * 5.6 * t) * 0.016
+				ph += TAU * root_hz * vib * inv_sr
+				s = (sin(ph) * 0.84 + sin(ph * 2.0) * 0.09) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.28
+			"brass_bell":
+				s = (sin(TAU * root_hz * t) * 0.68 + sin(TAU * root_hz * 2.756 * t) * 0.22 + sin(TAU * root_hz * 5.4 * t) * 0.07) * exp(-t * 8.8) * 0.24
+			"spring_boing":
+				var fs := root_hz * (1.0 + 0.32 * sin(TAU * 17.5 * t) * exp(-t * 6.2))
+				ph += TAU * fs * inv_sr
+				s = (sin(ph) * 0.80 + sin(ph * 2.0) * 0.15) * exp(-t * 8.2) * 0.32
+			"siphon_coo":
+				var fc := lerpf(root_hz * 0.92, root_hz * 1.06, sin(clampf(t / dur, 0.0, 1.0) * PI))
+				ph += TAU * fc * inv_sr
+				lp = lp + 0.12 * (wn - lp)
+				s = (sin(ph) * 0.74 + lp * 0.26) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.28
+			_:
+				s = sin(TAU * root_hz * t) * exp(-t * 20.0) * 0.28
+		buf[i] = clampf(s * atk * rel, -0.88, 0.88)
+	var wav := _pack_pcm(buf)
+	_wav_cache[key] = wav
+	return wav
+
+
+static func play_gyroid_percussion(
+	timbre: String,
+	hz: float,
+	ctx: Node,
+	vol_offset_db: float = 0.0,
+	bus_name: String = "Music"
+) -> void:
 	## M7 Procedural Musical Gyroid Ensemble Synthesizer (9 distinct warm pixel timbres).
-	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
+	if ctx == null or not ctx.is_inside_tree() or _is_explicitly_muted(ctx) or not UI._is_audio_enabled(ctx):
 		return
 	var clean_t := timbre.strip_edges().to_lower()
+	var canonical_t := clean_t if _GYROID_ROOT_HZ.has(clean_t) else "_default"
+	var root_hz: float = float(_GYROID_ROOT_HZ.get(canonical_t, 330.0))
 	var f0 := clampf(hz, 70.0, 1800.0)
-	var key := "gyr_%s_%d" % [clean_t, int(roundf(f0))]
 	UI.ensure_audio_buses()
-	if not _wav_cache.has(key):
-		var dur := 0.16
-		match clean_t:
-			"bass_drum": dur = 0.22
-			"brass_bell": dur = 0.34
-			"ocarina_hoot", "siphon_coo": dur = 0.26
-			"spring_boing": dur = 0.28
-			"shaker": dur = 0.09
-			"woodblock": dur = 0.11
-			"marimba": dur = 0.22
-		var n := int(float(SAMPLE_RATE) * dur)
-		var inv_sr := 1.0 / float(SAMPLE_RATE)
-		var buf := PackedFloat32Array()
-		buf.resize(n)
-		var ph := 0.0
-		var lp := 0.0
-		for i in range(n):
-			var t := float(i) * inv_sr
-			var wn := _noise_at(i + int(f0))
-			var atk := minf(1.0, t / 0.005)
-			var rel := clampf((dur - t) / 0.016, 0.0, 1.0)
-			var s := 0.0
-			match clean_t:
-				"bubble_pop":
-					var fb := lerpf(f0 * 0.72, f0 * 1.44, clampf(t / 0.095, 0.0, 1.0))
-					ph += TAU * fb * inv_sr
-					s = sin(ph) * exp(-t * 24.0) * 0.34
-				"woodblock":
-					s = (sin(TAU * f0 * t) * 0.72 + sin(TAU * f0 * 2.42 * t) * 0.24) * exp(-t * 48.0) * 0.35
-				"marimba":
-					s = (sin(TAU * f0 * t) * 0.82 + sin(TAU * f0 * 4.0 * t) * 0.13 * exp(-t * 18.0)) * exp(-t * 14.0) * 0.32
-				"shaker":
-					lp = lp + 0.28 * (wn - lp)
-					s = (wn - lp) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.28
-				"bass_drum":
-					var fd := lerpf(f0 * 1.50, f0 * 0.58, clampf(t / 0.12, 0.0, 1.0))
-					ph += TAU * fd * inv_sr
-					s = sin(ph) * exp(-t * 14.5) * 0.42
-				"ocarina_hoot":
-					var vib := 1.0 + sin(TAU * 5.6 * t) * 0.016
-					ph += TAU * f0 * vib * inv_sr
-					s = (sin(ph) * 0.84 + sin(ph * 2.0) * 0.09) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.28
-				"brass_bell":
-					s = (sin(TAU * f0 * t) * 0.68 + sin(TAU * f0 * 2.756 * t) * 0.22 + sin(TAU * f0 * 5.4 * t) * 0.07) * exp(-t * 8.8) * 0.24
-				"spring_boing":
-					var fs := f0 * (1.0 + 0.32 * sin(TAU * 17.5 * t) * exp(-t * 6.2))
-					ph += TAU * fs * inv_sr
-					s = (sin(ph) * 0.80 + sin(ph * 2.0) * 0.15) * exp(-t * 8.2) * 0.32
-				"siphon_coo":
-					var fc := lerpf(f0 * 0.92, f0 * 1.06, sin(clampf(t / dur, 0.0, 1.0) * PI))
-					ph += TAU * fc * inv_sr
-					lp = lp + 0.12 * (wn - lp)
-					s = (sin(ph) * 0.74 + lp * 0.26) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.28
-				_:
-					s = sin(TAU * f0 * t) * exp(-t * 20.0) * 0.28
-			buf[i] = clampf(s * atk * rel, -0.88, 0.88)
-		_wav_cache[key] = _pack_pcm(buf)
 	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
 	if pl == null:
 		return
-	pl.bus = "SFX"
-	pl.stream = _wav_cache[key]
-	pl.pitch_scale = 1.0
+	var target_bus := bus_name if (not bus_name.is_empty() and AudioServer.get_bus_index(bus_name) >= 0) else "SFX"
+	pl.bus = target_bus
+	pl.stream = _get_or_build_gyroid_root_wav(canonical_t, root_hz)
+	pl.pitch_scale = clampf(f0 / root_hz, 0.75, 1.35) if canonical_t == "shaker" else clampf(f0 / root_hz, 0.25, 4.0)
 	pl.volume_db = -9.0 + vol_offset_db
 	pl.play()

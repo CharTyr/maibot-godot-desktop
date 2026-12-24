@@ -190,7 +190,15 @@ func donate_build_materials(pockets: IslePocketsScript, tile_map: IsleTileMapScr
 			return {"ok": false, "reason": "no_valid_store_site", "progress": build_progress.duplicate()}
 		built = true
 
-	pockets.consume_items(to_consume)
+	var cons_r := pockets.consume_items(to_consume)
+	if not bool(cons_r.get("ok", false)):
+		if built and tile_map != null:
+			tile_map.remove_placement("shop_t1")
+			tile_map.landmarks.erase("shop_cell")
+			stage = STAGE_TENT_COUNTER
+			building_cell = Vector2i(-1, -1)
+			t1_opened_day_key = -1
+		return cons_r
 	build_progress = sim_progress
 	return {"ok": true, "built_t1": built, "donated": to_consume, "progress": build_progress.duplicate()}
 
@@ -200,7 +208,7 @@ func open_t1_store(tile_map: IsleTileMapScript, player_cell: Vector2i = Vector2i
 		if t1_opened_day_key < 0 and cur_dk >= 0:
 			t1_opened_day_key = cur_dk
 		return true
-	if tile_map == null:
+	if tile_map == null or tile_map.write_fence:
 		return false
 	var offsets: Array[Vector2i] = [Vector2i(-8, 2), Vector2i(10, 2), Vector2i(-8, -5), Vector2i(10, -5), Vector2i(-10, 4), Vector2i(12, 4)]
 	var spot := IsleBuildingSitesScript.find_site_4x3(tile_map, offsets, player_cell)
@@ -232,11 +240,11 @@ func maybe_advance_t2(dk: int, visitors: Variant, tile_map: IsleTileMapScript) -
 	## Conditions: stage == T1, dk - t1_opened_day_key >= 30, lifetime_volume_bells >= 200,000, ever_visited["tailor_fangsha"].
 	## Day N meeting conditions sets `t2_pending_day_key = dk` (closed for renovation); Day N+1 swaps in-place to `shop_t2` (same 4x3 footprint!).
 	if stage == STAGE_T1 and t2_pending_day_key >= 0 and dk > t2_pending_day_key:
-		stage = STAGE_T2
-		t2_pending_day_key = -1
 		if tile_map != null and building_cell.x >= 0:
-			tile_map.remove_placement("shop_t1")
-			tile_map.add_placement({
+			if tile_map.write_fence:
+				return {"upgraded_t2": false, "pending_t2": false, "reason": "map_write_fenced"}
+			var old_t1 := tile_map.remove_placement("shop_t1")
+			var ok_t2 := tile_map.add_placement({
 				"id": "shop_t2",
 				"kind": "shop_t2",
 				"interior_site": "shop_t2",
@@ -246,7 +254,13 @@ func maybe_advance_t2(dk: int, visitors: Variant, tile_map: IsleTileMapScript) -
 				"h": 3,
 				"blocking": true,
 			})
+			if not ok_t2:
+				if not old_t1.is_empty():
+					tile_map.add_placement(old_t1)
+				return {"upgraded_t2": false, "pending_t2": false, "reason": "placement_failed"}
 			tile_map.landmarks["shop_cell"] = [building_cell.x, building_cell.y]
+		stage = STAGE_T2
+		t2_pending_day_key = -1
 		return {"upgraded_t2": true, "pending_t2": false}
 	if stage == STAGE_T1 and t2_pending_day_key < 0 and t1_opened_day_key >= 0:
 		var days_open := dk - t1_opened_day_key
@@ -370,9 +384,14 @@ func buy_cabinet(item_id: String, qty: int, pockets: IslePocketsScript, wallet: 
 		return {"ok": false, "reason": "store_renovating"}
 	if cur_hour >= 0 and stage >= STAGE_T1 and not is_store_open_now(cur_hour):
 		return {"ok": false, "reason": "store_closed"}
-	var allowed := get_cabinet_items().has(item_id) or extra_allowed.has(item_id) or M7_CROP_STARTS.has(item_id)
-	if not allowed and world_seed >= 0 and cur_dk >= 0:
-		allowed = get_m7_garden_cabinet(world_seed, cur_dk, native_flower, db).has(item_id)
+	var m7_active := world_seed >= 0 and cur_dk >= 0
+	var allowed := false
+	if m7_active and item_id.begins_with("seed_"):
+		allowed = extra_allowed.has(item_id) or get_m7_garden_cabinet(world_seed, cur_dk, native_flower, db).has(item_id)
+	else:
+		allowed = get_cabinet_items().has(item_id) or extra_allowed.has(item_id) or M7_CROP_STARTS.has(item_id)
+		if not allowed and m7_active:
+			allowed = get_m7_garden_cabinet(world_seed, cur_dk, native_flower, db).has(item_id)
 	if not allowed or qty < 1 or qty > 5:
 		return {"ok": false, "reason": "invalid_item"}
 	var base_unit := int(db.get_item(item_id).get("buy_price", 0)) if db != null else 0
@@ -419,7 +438,7 @@ static func quote_single_unit_sell(sd: Dictionary, db: IsleContentDBScript, nati
 	return maxi(0, unit)
 
 
-func quote_slot_sell(sd: Dictionary, db: IsleContentDBScript, native_fruit: String, use_dropoff: bool = false) -> int:
+func quote_slot_sell(sd: Dictionary, db: IsleContentDBScript, native_fruit: String, use_dropoff: bool = false, town_hall: Variant = null) -> int:
 	## Opus Invariant #4 pure integer Bell Boom math:
 	##   base -> hot item x2 -> Bell Boom unit*6/5 (floor) -> *qty -> dropoff gross*4/5 (floor). UGC sells for 0.
 	var unit := quote_single_unit_sell(sd, db, native_fruit)
@@ -428,8 +447,9 @@ func quote_slot_sell(sd: Dictionary, db: IsleContentDBScript, native_fruit: Stri
 	var iid := String(sd.get("id", ""))
 	if iid == hot_item_id:
 		unit *= 2
-	if town_hall_ref != null and town_hall_ref.has_method("apply_sell_unit_price"):
-		unit = int(town_hall_ref.call("apply_sell_unit_price", unit))
+	var th: Variant = town_hall if town_hall != null else town_hall_ref
+	if th != null and th.has_method("apply_sell_unit_price"):
+		unit = int(th.call("apply_sell_unit_price", unit))
 	var gross := unit * maxi(1, int(sd.get("qty", 1)))
 	if use_dropoff:
 		return int((gross * 4) / 5)
@@ -450,9 +470,10 @@ func sell_slots(
 ) -> Dictionary:
 	if pockets == null or wallet == null or db == null:
 		return {"ok": false, "reason": "missing_dep"}
+	var th: Variant = town_hall if town_hall != null else town_hall_ref
 	if not use_dropoff and is_renovating_on_day(cur_dk):
 		return {"ok": false, "reason": "store_renovating"}
-	if cur_hour >= 0 and stage >= STAGE_T1 and not use_dropoff and not is_store_open(cur_hour, town_hall):
+	if cur_hour >= 0 and stage >= STAGE_T1 and not use_dropoff and not is_store_open(cur_hour, th):
 		return {"ok": false, "reason": "store_closed"}
 	var seen: Dictionary = {}
 	var valid_slots: Array[int] = []
@@ -464,7 +485,7 @@ func sell_slots(
 			continue
 		seen[idx] = true
 		var sd := pockets.get_slot(idx)
-		var val := quote_slot_sell(sd, db, native_fruit, use_dropoff)
+		var val := quote_slot_sell(sd, db, native_fruit, use_dropoff, th)
 		if val > 0:
 			valid_slots.append(idx)
 			total_payout += val
@@ -530,34 +551,69 @@ func to_dict() -> Dictionary:
 	}
 
 
+static func _is_strict_int_val(raw: Variant) -> bool:
+	if raw is int:
+		return true
+	if raw is float:
+		var fv := float(raw)
+		return (not is_nan(fv)) and (not is_inf(fv)) and absf(fv) <= 9007199254740991.0 and fv == floor(fv)
+	return false
+
+
+func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
+	if not d.has(key):
+		return default_val
+	var raw: Variant = d[key]
+	if _is_strict_int_val(raw):
+		return int(raw)
+	_import_corrupt_reasons.append(err_tag)
+	return default_val
+
+
 func from_dict(d: Dictionary) -> void:
 	reset_fresh(0)
-	var raw_st := int(d.get("stage", 0))
+	var raw_st := _read_strict_int(d, "stage", 0, "invalid_shop_stage_type")
 	if raw_st < 0 or raw_st > 2:
 		_import_corrupt_reasons.append("invalid_shop_stage")
 	stage = clampi(raw_st, 0, 2)
-	var bc := d.get("building_cell", [-1, -1]) as Array
-	if bc.size() >= 2:
-		building_cell = Vector2i(int(bc[0]), int(bc[1]))
-	t1_opened_day_key = int(d.get("t1_opened_day_key", -1))
-	t2_pending_day_key = int(d.get("t2_pending_day_key", -1))
-	var bp := d.get("build_progress", {}) as Dictionary
-	for k in BUILD_REQUIREMENTS.keys():
-		var rv := int(bp.get(k, 0))
-		if rv < 0:
-			_import_corrupt_reasons.append("negative_build_progress")
-		build_progress[k] = clampi(rv, 0, int(BUILD_REQUIREMENTS[k]))
-	stock_day_key = int(d.get("stock_day_key", -1))
-	for dl in (d.get("daily_limited", []) as Array):
-		if dl is Dictionary:
-			var dld := (dl as Dictionary).duplicate(true)
-			var pr := int(dld.get("price", 0))
-			if pr <= 0 or String(dld.get("id", "")).is_empty():
-				_import_corrupt_reasons.append("invalid_daily_limited_entry")
-			daily_limited.append(dld)
+	if d.has("building_cell"):
+		var bc_v: Variant = d.get("building_cell")
+		if bc_v is Array and (bc_v as Array).size() >= 2 and _is_strict_int_val((bc_v as Array)[0]) and _is_strict_int_val((bc_v as Array)[1]):
+			var bc := bc_v as Array
+			building_cell = Vector2i(int(bc[0]), int(bc[1]))
+		else:
+			_import_corrupt_reasons.append("invalid_building_cell_type")
+	t1_opened_day_key = _read_strict_int(d, "t1_opened_day_key", -1, "invalid_t1_opened_day_key")
+	t2_pending_day_key = _read_strict_int(d, "t2_pending_day_key", -1, "invalid_t2_pending_day_key")
+	if d.has("build_progress"):
+		var bp_v: Variant = d.get("build_progress")
+		if bp_v is Dictionary:
+			var bp := bp_v as Dictionary
+			for k in BUILD_REQUIREMENTS.keys():
+				var rv := _read_strict_int(bp, String(k), 0, "invalid_build_progress_type")
+				if rv < 0:
+					_import_corrupt_reasons.append("negative_build_progress")
+				build_progress[k] = clampi(rv, 0, int(BUILD_REQUIREMENTS[k]))
+		else:
+			_import_corrupt_reasons.append("invalid_build_progress_type")
+	stock_day_key = _read_strict_int(d, "stock_day_key", -1, "invalid_stock_day_key")
+	if d.has("daily_limited"):
+		var dl_v: Variant = d.get("daily_limited")
+		if dl_v is Array:
+			for dl in (dl_v as Array):
+				if dl is Dictionary:
+					var dld := (dl as Dictionary).duplicate(true)
+					var pr := _read_strict_int(dld, "price", 0, "invalid_daily_limited_entry")
+					if pr <= 0 or String(dld.get("id", "")).is_empty():
+						_import_corrupt_reasons.append("invalid_daily_limited_entry")
+					daily_limited.append(dld)
+				else:
+					_import_corrupt_reasons.append("invalid_daily_limited_entry")
+		else:
+			_import_corrupt_reasons.append("invalid_daily_limited_type")
 	hot_item_id = String(d.get("hot_item_id", ""))
-	var raw_drop := int(d.get("pending_dropoff_bells", 0))
-	var raw_vol := int(d.get("lifetime_volume_bells", 0))
+	var raw_drop := _read_strict_int(d, "pending_dropoff_bells", 0, "invalid_pending_dropoff_bells")
+	var raw_vol := _read_strict_int(d, "lifetime_volume_bells", 0, "invalid_lifetime_volume_bells")
 	if raw_drop < 0 or raw_vol < 0:
 		_import_corrupt_reasons.append("negative_shop_bells")
 	pending_dropoff_bells = maxi(0, raw_drop)
@@ -568,8 +624,11 @@ func validate_state() -> Array[String]:
 	var errs: Array[String] = _import_corrupt_reasons.duplicate()
 	if stage < 0 or stage > 2:
 		errs.append("invalid_shop_stage")
-	if stage >= STAGE_T1 and (building_cell.x < 0 or building_cell.y < 0):
-		errs.append("shop_t1_missing_building_cell")
+	if stage >= STAGE_T1:
+		if building_cell.x < 0 or building_cell.y < 0:
+			errs.append("shop_t1_missing_building_cell")
+		elif building_cell.x > IsleTileMapScript.WIDTH - 4 or building_cell.y > IsleTileMapScript.HEIGHT - 3:
+			errs.append("shop_t1_oob_building_cell")
 	if pending_dropoff_bells < 0 or lifetime_volume_bells < 0:
 		errs.append("negative_shop_bells")
 	for dl in daily_limited:

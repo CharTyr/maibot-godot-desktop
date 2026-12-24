@@ -44,6 +44,7 @@ var orders_day_key: int = -1
 var orders_high_water_day_key: int = -1 # Strictly prevents day-by-day rollback replay!
 var orders_today_count: int = 0
 var pending_deliveries: Array[Dictionary] = [] # [{item_id, order_day}]
+var _import_errors: Array[String] = []
 
 
 func reset_fresh(_seed: int = 0) -> void:
@@ -58,6 +59,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	orders_high_water_day_key = -1
 	orders_today_count = 0
 	pending_deliveries.clear()
+	_import_errors.clear()
 
 
 func claim_daily_login(_cur_day_key: int, _high_water_day_key: int, _wallet: IsleWalletScript, _nook_miles: IsleNookMilesScript = null) -> Dictionary:
@@ -73,7 +75,8 @@ func abd_deposit(amount: int, wallet: IsleWalletScript) -> Dictionary:
 	var room := IsleWalletScript.ABD_CAP - wallet.abd_bells
 	if room < amount:
 		return {"ok": false, "reason": "abd_cap_exceeded"}
-	wallet.spend_pocket_bells(amount)
+	if not wallet.spend_pocket_bells(amount):
+		return {"ok": false, "reason": "payment_failed"}
 	wallet.abd_bells += amount
 	return {"ok": true, "deposited": amount, "pocket_bells": wallet.pocket_bells, "abd_bells": wallet.abd_bells}
 
@@ -176,13 +179,18 @@ func redeem_miles_offer(
 		var iid := String(offer.get("item_id", ""))
 		if pockets == null or not pockets.can_add(iid, 1):
 			return {"ok": false, "reason": "pocket_full"}
-		wallet.spend_miles(cost)
-		pockets.add_item(iid, 1)
+		if not wallet.spend_miles(cost):
+			return {"ok": false, "reason": "insufficient_miles"}
+		var add_r := pockets.add_item(iid, 1)
+		if not bool(add_r.get("ok", false)):
+			wallet.add_miles(cost)
+			return add_r
 	elif kind == "pocket_upgrade":
 		var tgt := int(offer.get("target_cap", 30))
 		if pockets == null or pockets.capacity >= tgt:
 			return {"ok": false, "reason": "already_upgraded"}
-		wallet.spend_miles(cost)
+		if not wallet.spend_miles(cost):
+			return {"ok": false, "reason": "insufficient_miles"}
 		pockets.upgrade_capacity(tgt)
 		if not redeemed_once.has(offer_id):
 			redeemed_once.append(offer_id)
@@ -190,8 +198,12 @@ func redeem_miles_offer(
 		var rid := String(offer.get("recipe_id", ""))
 		if diy == null or diy.is_learned(rid):
 			return {"ok": false, "reason": "already_learned"}
-		wallet.spend_miles(cost)
-		diy.learn_recipe(rid, nook_miles)
+		if not wallet.spend_miles(cost):
+			return {"ok": false, "reason": "insufficient_miles"}
+		var lr := diy.learn_recipe(rid, nook_miles)
+		if not bool(lr.get("ok", false)) and not diy.is_learned(rid):
+			wallet.add_miles(cost)
+			return lr
 		if not redeemed_once.has(offer_id):
 			redeemed_once.append(offer_id)
 	elif kind == "recipe_pack":
@@ -205,7 +217,8 @@ func redeem_miles_offer(
 				break
 		if not any_unlearned:
 			return {"ok": false, "reason": "all_recipes_already_learned"}
-		wallet.spend_miles(cost)
+		if not wallet.spend_miles(cost):
+			return {"ok": false, "reason": "insufficient_miles"}
 		for rv in rlist:
 			diy.learn_recipe(String(rv), nook_miles)
 		if not redeemed_once.has(offer_id):
@@ -215,7 +228,8 @@ func redeem_miles_offer(
 			return {"ok": false, "reason": "missing_diy"}
 		if bool(diy.get("cooking_unlocked")):
 			return {"ok": false, "reason": "already_redeemed"}
-		wallet.spend_miles(cost)
+		if not wallet.spend_miles(cost):
+			return {"ok": false, "reason": "insufficient_miles"}
 		diy.unlock_chef_recipes(db, nook_miles)
 		if not redeemed_once.has(offer_id):
 			redeemed_once.append(offer_id)
@@ -230,7 +244,8 @@ func redeem_miles_offer(
 				unlocked_now.append(rx_id)
 		if unlocked_now.is_empty():
 			return {"ok": false, "reason": "already_redeemed"}
-		wallet.spend_miles(cost)
+		if not wallet.spend_miles(cost):
+			return {"ok": false, "reason": "insufficient_miles"}
 		if not redeemed_once.has(offer_id):
 			redeemed_once.append(offer_id)
 	elif kind == "terraform_permit":
@@ -242,27 +257,44 @@ func redeem_miles_offer(
 		var u_res: Dictionary = terraforming.call("unlock_permit", pid) as Dictionary
 		if not bool(u_res.get("ok", false)):
 			return u_res
-		wallet.spend_miles(cost)
+		if not wallet.spend_miles(cost):
+			return {"ok": false, "reason": "insufficient_miles"}
 		if not redeemed_once.has(offer_id):
 			redeemed_once.append(offer_id)
 	elif kind == "terraform_permit_pack":
 		if terraforming == null or not terraforming.has_method("unlock_permit"):
 			return {"ok": false, "reason": "missing_terraforming"}
 		var plist: Array = offer.get("permits", []) as Array
-		var any_locked := false
+		var to_unlock: Array[String] = []
 		for pv in plist:
-			if not bool(terraforming.call("has_permit", String(pv))):
-				any_locked = true
-				break
-		if not any_locked:
+			var p_id0 := String(pv)
+			if not bool(terraforming.call("has_permit", p_id0)):
+				to_unlock.append(p_id0)
+		if to_unlock.is_empty():
 			return {"ok": false, "reason": "already_redeemed"}
-		for pv2 in plist:
-			var p_id := String(pv2)
-			if not bool(terraforming.call("has_permit", p_id)):
-				var up_r: Dictionary = terraforming.call("unlock_permit", p_id) as Dictionary
-				if not bool(up_r.get("ok", false)):
-					return up_r
-		wallet.spend_miles(cost)
+		# Pre-validate permit IDs if terraforming exposes VALID_PERMITS before mutating anything!
+		var vp_v: Variant = terraforming.get("VALID_PERMITS")
+		if vp_v is Array:
+			for chk_p in to_unlock:
+				if not (vp_v as Array).has(chk_p):
+					return {"ok": false, "reason": "invalid_permit"}
+		var unlocked_p: Array[String] = []
+		for p_id in to_unlock:
+			var up_r: Dictionary = terraforming.call("unlock_permit", p_id) as Dictionary
+			if not bool(up_r.get("ok", false)):
+				# Roll back any partially unlocked permits in this pack
+				var up_arr: Variant = terraforming.get("unlocked_permits")
+				if up_arr is Array:
+					for undo_p in unlocked_p:
+						(up_arr as Array).erase(undo_p)
+				return up_r
+			unlocked_p.append(p_id)
+		if not wallet.spend_miles(cost):
+			var up_arr2: Variant = terraforming.get("unlocked_permits")
+			if up_arr2 is Array:
+				for undo_p2 in unlocked_p:
+					(up_arr2 as Array).erase(undo_p2)
+			return {"ok": false, "reason": "insufficient_miles"}
 		if not redeemed_once.has(offer_id):
 			redeemed_once.append(offer_id)
 	else:
@@ -317,8 +349,8 @@ func order_shopping_item(
 		return {"ok": false, "reason": "not_orderable"}
 	if wallet.pocket_bells < price:
 		return {"ok": false, "reason": "insufficient_bells"}
-
-	wallet.spend_pocket_bells(price)
+	if not wallet.spend_pocket_bells(price):
+		return {"ok": false, "reason": "payment_failed"}
 	orders_today_count += 1
 	pending_deliveries.append({"item_id": item_id, "order_day": cur_day_key})
 	record_catalog_item(item_id)
@@ -405,25 +437,78 @@ func to_dict() -> Dictionary:
 	}
 
 
+static func _is_strict_int_val(raw: Variant) -> bool:
+	if raw is int:
+		return true
+	if raw is float:
+		var fv := float(raw)
+		return (not is_nan(fv)) and (not is_inf(fv)) and absf(fv) <= 9007199254740991.0 and fv == floor(fv)
+	return false
+
+
+func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
+	if not d.has(key):
+		return default_val
+	var raw: Variant = d[key]
+	if _is_strict_int_val(raw):
+		return int(raw)
+	_import_errors.append(err_tag)
+	return default_val
+
+
 func from_dict(d: Dictionary) -> void:
 	reset_fresh(0)
-	login_streak = maxi(0, int(d.get("login_streak", 0)))
-	last_login_day_key = int(d.get("last_login_day_key", -1))
+	var raw_ls := _read_strict_int(d, "login_streak", 0, "invalid_login_streak")
+	if raw_ls < 0:
+		_import_errors.append("negative_login_streak")
+	login_streak = maxi(0, raw_ls)
+	last_login_day_key = _read_strict_int(d, "last_login_day_key", -1, "invalid_last_login_day_key")
 	last_interest_ym = String(d.get("last_interest_ym", ""))
-	for x in (d.get("redeemed_once", []) as Array): redeemed_once.append(String(x))
-	for x in (d.get("catalog_items", []) as Array): catalog_items.append(String(x))
-	daily_specials_day = int(d.get("daily_specials_day", -1))
-	for x in (d.get("daily_specials", []) as Array): daily_specials.append(String(x))
-	orders_day_key = int(d.get("orders_day_key", -1))
-	orders_high_water_day_key = maxi(orders_day_key, int(d.get("orders_high_water_day_key", orders_day_key)))
-	orders_today_count = clampi(int(d.get("orders_today_count", 0)), 0, MAX_DAILY_SHOPPING_ORDERS)
-	for pd in (d.get("pending_deliveries", []) as Array):
-		if pd is Dictionary:
-			pending_deliveries.append((pd as Dictionary).duplicate(true))
+	if d.has("redeemed_once"):
+		var ro_v: Variant = d.get("redeemed_once")
+		if ro_v is Array:
+			for x in (ro_v as Array):
+				redeemed_once.append(String(x))
+		else:
+			_import_errors.append("invalid_redeemed_once_type")
+	if d.has("catalog_items"):
+		var ci_v: Variant = d.get("catalog_items")
+		if ci_v is Array:
+			for x in (ci_v as Array):
+				catalog_items.append(String(x))
+		else:
+			_import_errors.append("invalid_catalog_items_type")
+	daily_specials_day = _read_strict_int(d, "daily_specials_day", -1, "invalid_daily_specials_day")
+	if d.has("daily_specials"):
+		var ds_v: Variant = d.get("daily_specials")
+		if ds_v is Array:
+			for x in (ds_v as Array):
+				daily_specials.append(String(x))
+		else:
+			_import_errors.append("invalid_daily_specials_type")
+	orders_day_key = _read_strict_int(d, "orders_day_key", -1, "invalid_orders_day_key")
+	orders_high_water_day_key = maxi(orders_day_key, _read_strict_int(d, "orders_high_water_day_key", orders_day_key, "invalid_orders_high_water_day_key"))
+	var raw_oc := _read_strict_int(d, "orders_today_count", 0, "invalid_daily_order_count_type")
+	if raw_oc < 0 or raw_oc > MAX_DAILY_SHOPPING_ORDERS:
+		_import_errors.append("invalid_daily_order_count")
+	orders_today_count = clampi(raw_oc, 0, MAX_DAILY_SHOPPING_ORDERS)
+	if d.has("pending_deliveries"):
+		var pd_v: Variant = d.get("pending_deliveries")
+		if pd_v is Array:
+			for pd in (pd_v as Array):
+				if pd is Dictionary:
+					var pdd := (pd as Dictionary).duplicate(true)
+					if String(pdd.get("item_id", "")).is_empty() or not _is_strict_int_val(pdd.get("order_day", 0)):
+						_import_errors.append("invalid_pending_delivery_entry")
+					pending_deliveries.append(pdd)
+				else:
+					_import_errors.append("invalid_pending_delivery_entry")
+		else:
+			_import_errors.append("invalid_pending_deliveries_type")
 
 
 func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+	var errs: Array[String] = _import_errors.duplicate()
 	if orders_today_count < 0 or orders_today_count > MAX_DAILY_SHOPPING_ORDERS:
 		errs.append("invalid_daily_order_count")
 	return errs

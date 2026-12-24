@@ -39,6 +39,7 @@ var stock: Array[Dictionary] = [] # [{id, slot, dye, price, name}]
 var weaver_talk_count: int = 0
 var weaver_last_talk_dk: int = -1
 var fabric_unlocked: bool = false
+var _import_errors: Array[String] = []
 
 
 func reset_fresh() -> void:
@@ -53,6 +54,7 @@ func reset_fresh() -> void:
 	weaver_talk_count = 0
 	weaver_last_talk_dk = -1
 	fabric_unlocked = false
+	_import_errors.clear()
 
 
 static func get_open_hours(town_hall: Variant = null) -> Vector2i:
@@ -186,6 +188,8 @@ func place_tailor_site(
 		return {"ok": false, "reason": "wrong_stage"}
 	if pockets == null or tile_map == null:
 		return {"ok": false, "reason": "missing_dep"}
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "map_write_fenced"}
 	if pockets.count_item("tailor_kit") < 1:
 		return {"ok": false, "reason": "need_tailor_kit"}
 	var target := Vector2i(-1, -1)
@@ -207,7 +211,8 @@ func place_tailor_site(
 	})
 	if not placed:
 		return {"ok": false, "reason": "placement_failed"}
-	if not pockets.consume_items({"tailor_kit": 1}):
+	var cons_r := pockets.consume_items({"tailor_kit": 1})
+	if not bool(cons_r.get("ok", false)):
 		tile_map.remove_placement("tailor_site")
 		return {"ok": false, "reason": "consume_failed"}
 	IsleBuildingSitesScript.clear_front_porch_foliage(tile_map, target.x, target.y)
@@ -221,21 +226,30 @@ func place_tailor_site(
 func on_day_rollover(dk: int, tile_map: IsleTileMapScript, db: IsleContentDBScript, world_seed: int) -> Dictionary:
 	var out := {"ok": true, "opened_shop": false}
 	if stage == STAGE_SITE and site_cell.x >= 0 and dk > site_dk and tile_map != null:
-		tile_map.remove_placement("tailor_site")
-		var ok_p := tile_map.add_placement({
-			"id": "tailor_shop",
-			"kind": "tailor_shop",
-			"interior_site": "tailor_shop",
-			"cx": site_cell.x,
-			"cz": site_cell.y,
-			"w": 4,
-			"h": 3,
-			"blocking": true,
-		})
-		if ok_p:
-			stage = STAGE_OPEN
-			tile_map.landmarks["tailor_cell"] = [site_cell.x, site_cell.y]
-			out["opened_shop"] = true
+		if tile_map.write_fence:
+			out["ok"] = false
+			out["reason"] = "map_write_fenced"
+		else:
+			var old_site := tile_map.remove_placement("tailor_site")
+			var ok_p := tile_map.add_placement({
+				"id": "tailor_shop",
+				"kind": "tailor_shop",
+				"interior_site": "tailor_shop",
+				"cx": site_cell.x,
+				"cz": site_cell.y,
+				"w": 4,
+				"h": 3,
+				"blocking": true,
+			})
+			if ok_p:
+				stage = STAGE_OPEN
+				tile_map.landmarks["tailor_cell"] = [site_cell.x, site_cell.y]
+				out["opened_shop"] = true
+			else:
+				if not old_site.is_empty():
+					tile_map.add_placement(old_site)
+				out["ok"] = false
+				out["reason"] = "placement_failed"
 	ensure_daily_stock(db, world_seed, dk)
 	return out
 
@@ -278,27 +292,50 @@ func buy_fitting_room_batch(
 			return {"ok": false, "reason": "unknown_garment"}
 		var slot := String(gdef.get("slot", ""))
 		var dye := clampi(int(cd.get("dye", 0)), 0, Maker.DYES.size() - 1)
+		var legal_dyes_v: Variant = gdef.get("dyes", [])
+		if legal_dyes_v is Array and not (legal_dyes_v as Array).is_empty():
+			var dye_ok := false
+			for ldv in (legal_dyes_v as Array):
+				if clampi(int(ldv), 0, Maker.DYES.size() - 1) == dye:
+					dye_ok = true
+					break
+			if not dye_ok:
+				return {"ok": false, "reason": "illegal_dye", "item_id": gid, "dye": dye}
 		var pair_k := "%s:%d" % [gid, dye]
 		if seen_pairs.has(pair_k):
 			return {"ok": false, "reason": "duplicate_cart_item", "item_id": gid, "dye": dye}
 		seen_pairs[pair_k] = true
 		if closet.owns(gid, dye):
 			return {"ok": false, "reason": "already_owned", "item_id": gid, "dye": dye}
-		var base_p := maxi(100, int(gdef.get("price", 1000)))
-		var eff_p := effective_price(base_p, town_hall)
+		var raw_price := int(gdef.get("price", int(db.get_item(gid).get("buy_price", 0))))
+		if raw_price <= 0:
+			return {"ok": false, "reason": "not_for_sale", "item_id": gid}
+		var eff_p := effective_price(raw_price, town_hall)
 		total_cost += eff_p
 		validated.append({"id": gid, "slot": slot, "dye": dye, "price": eff_p})
 	if wallet.pocket_bells < total_cost:
 		return {"ok": false, "reason": "insufficient_bells", "total": total_cost}
 	if not wallet.spend_pocket_bells(total_cost):
 		return {"ok": false, "reason": "payment_failed"}
+	var wear_by_slot: Dictionary = {}
 	for v_it in validated:
 		var gid2 := String(v_it["id"])
 		var slot2 := String(v_it["slot"])
 		var dye2 := int(v_it["dye"])
 		closet.grant_garment(gid2, dye2)
 		if wear_now and not (gid2 in IsleClosetScript.WETSUIT_IDS):
-			closet.equip_garment(slot2, gid2, dye2)
+			wear_by_slot[slot2] = {"id": gid2, "dye": dye2}
+	if wear_now and not wear_by_slot.is_empty():
+		var next_out_id := String((wear_by_slot.get("outfit", {}) as Dictionary).get("id", closet.equipped.get("outfit", "")))
+		var next_is_dress := IsleClosetScript.is_full_dress(next_out_id)
+		const WEAR_ORDER: Array[String] = ["bottom", "outfit", "shoes", "hat", "glasses", "clip", "back"]
+		for sk in WEAR_ORDER:
+			if not wear_by_slot.has(sk):
+				continue
+			if sk == "bottom" and next_is_dress:
+				continue
+			var wd := wear_by_slot[sk] as Dictionary
+			closet.equip_garment_smart(sk, String(wd["id"]), int(wd["dye"]))
 	return {"ok": true, "count": validated.size(), "total_cost": total_cost, "worn": wear_now}
 
 
@@ -322,11 +359,16 @@ func talk_to_weaver(gate_dk: int) -> Dictionary:
 
 
 func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+	var errs: Array[String] = _import_errors.duplicate()
 	if stage < STAGE_NONE or stage > STAGE_OPEN:
 		errs.append("bad_tailor_stage")
 	if stall_spent_bells < 0 or stall_purchase_visits < 0 or weaver_talk_count < 0:
 		errs.append("negative_counter")
+	if stage >= STAGE_SITE:
+		if site_cell.x < 0 or site_cell.y < 0 or site_cell.x > IsleTileMapScript.WIDTH - 4 or site_cell.y > IsleTileMapScript.HEIGHT - 3:
+			errs.append("invalid_tailor_site_cell")
+	elif site_cell.x >= 0 or site_cell.y >= 0:
+		errs.append("unexpected_tailor_site_cell")
 	return errs
 
 
@@ -349,24 +391,59 @@ func to_dict() -> Dictionary:
 	}
 
 
+static func _is_strict_int_val(raw: Variant) -> bool:
+	if raw is int:
+		return true
+	if raw is float:
+		var fv := float(raw)
+		return (not is_nan(fv)) and (not is_inf(fv)) and absf(fv) <= 9007199254740991.0 and fv == floor(fv)
+	return false
+
+
+func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
+	if not d.has(key):
+		return default_val
+	var raw: Variant = d[key]
+	if _is_strict_int_val(raw):
+		return int(raw)
+	_import_errors.append(err_tag)
+	return default_val
+
+
 func from_dict(d: Dictionary) -> void:
 	reset_fresh()
 	if d.is_empty():
 		return
-	stage = clampi(int(d.get("stage", STAGE_NONE)), STAGE_NONE, STAGE_OPEN)
-	stall_spent_bells = maxi(0, int(d.get("stall_spent_bells", 0)))
-	stall_purchase_visits = maxi(0, int(d.get("stall_purchase_visits", 0)))
+	var raw_stage := _read_strict_int(d, "stage", STAGE_NONE, "bad_tailor_stage_type")
+	if raw_stage < STAGE_NONE or raw_stage > STAGE_OPEN:
+		_import_errors.append("bad_tailor_stage")
+	stage = clampi(raw_stage, STAGE_NONE, STAGE_OPEN)
+	var raw_spent := _read_strict_int(d, "stall_spent_bells", 0, "invalid_stall_spent_bells")
+	var raw_visits := _read_strict_int(d, "stall_purchase_visits", 0, "invalid_stall_purchase_visits")
+	var raw_weaver := _read_strict_int(d, "weaver_talk_count", 0, "invalid_weaver_talk_count")
+	if raw_spent < 0 or raw_visits < 0 or raw_weaver < 0:
+		_import_errors.append("negative_counter")
+	stall_spent_bells = maxi(0, raw_spent)
+	stall_purchase_visits = maxi(0, raw_visits)
 	last_counted_visit_id = String(d.get("last_counted_visit_id", ""))
-	var sc_v: Variant = d.get("site_cell", [-1, -1])
-	if sc_v is Array and (sc_v as Array).size() >= 2:
-		site_cell = Vector2i(int((sc_v as Array)[0]), int((sc_v as Array)[1]))
-	site_dk = int(d.get("site_dk", -1))
-	stock_day_key = int(d.get("stock_day_key", -1))
-	var st_v: Variant = d.get("stock", [])
-	if st_v is Array:
-		for item_v in (st_v as Array):
-			if item_v is Dictionary:
-				stock.append((item_v as Dictionary).duplicate(true))
-	weaver_talk_count = maxi(0, int(d.get("weaver_talk_count", 0)))
-	weaver_last_talk_dk = int(d.get("weaver_last_talk_dk", -1))
+	if d.has("site_cell"):
+		var sc_v: Variant = d.get("site_cell")
+		if sc_v is Array and (sc_v as Array).size() >= 2 and _is_strict_int_val((sc_v as Array)[0]) and _is_strict_int_val((sc_v as Array)[1]):
+			site_cell = Vector2i(int((sc_v as Array)[0]), int((sc_v as Array)[1]))
+		else:
+			_import_errors.append("invalid_tailor_site_cell")
+	site_dk = _read_strict_int(d, "site_dk", -1, "invalid_site_dk")
+	stock_day_key = _read_strict_int(d, "stock_day_key", -1, "invalid_stock_day_key")
+	if d.has("stock"):
+		var st_v: Variant = d.get("stock")
+		if st_v is Array:
+			for item_v in (st_v as Array):
+				if item_v is Dictionary:
+					stock.append((item_v as Dictionary).duplicate(true))
+				else:
+					_import_errors.append("invalid_stock_entry")
+		else:
+			_import_errors.append("invalid_stock_type")
+	weaver_talk_count = maxi(0, raw_weaver)
+	weaver_last_talk_dk = _read_strict_int(d, "weaver_last_talk_dk", -1, "invalid_weaver_last_talk_dk")
 	fabric_unlocked = bool(d.get("fabric_unlocked", weaver_talk_count >= WEAVER_UNLOCK_DAYS))

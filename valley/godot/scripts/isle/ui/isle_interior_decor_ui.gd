@@ -21,6 +21,8 @@ const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 
 signal interior_op_requested(op: Dictionary)
 signal room_switch_requested(room_id: String)
+signal room_draft_apply_requested(draft_id: String, draft: Dictionary)
+signal room_draft_discard_requested(draft_id: String)
 signal closed()
 
 const MAX_UNDO: int = 64
@@ -96,6 +98,18 @@ var _ghost_local_aabb: AABB = AABB()
 var _has_ghost_aabb: bool = false
 var _ghost_dragging: bool = false
 
+# G11 zero-mutation room_drafts preview state (never mutates home.rooms until player applies!)
+var _available_room_drafts: Array[Dictionary] = []
+var _injected_room_drafts: Array[Dictionary] = []
+var _preview_draft_id: String = ""
+var _preview_draft: Dictionary = {}
+var _preview_draft_idx: int = -1
+var _draft_ghost_root: Node3D = null
+var _draft_ghost_mats: Array[ShaderMaterial] = []
+var _draft_ghost_std_mats: Array[StandardMaterial3D] = []
+var _draft_ghost_sprites: Array[Sprite3D] = []
+var _draft_hidden_live_uids: Array[String] = []
+
 # Layout hitboxes
 var _tl_rect: Rect2 = Rect2()
 var _room_prev_r: Rect2 = Rect2()
@@ -112,11 +126,15 @@ var _shelf_rect: Rect2 = Rect2()
 var _shelf_tab_rects: Array[Rect2] = []
 var _shelf_card_rects: Array[Dictionary] = []
 var _shelf_pag_rects: Dictionary = {}
+var _draft_toggle_r: Rect2 = Rect2()
 
 var _capsule_rect: Rect2 = Rect2()
 var _cap_place_r: Rect2 = Rect2()
 var _cap_rot_r: Rect2 = Rect2()
 var _cap_stow_r: Rect2 = Rect2()
+var _draft_apply_r: Rect2 = Rect2()
+var _draft_cycle_r: Rect2 = Rect2()
+var _draft_discard_r: Rect2 = Rect2()
 var _kstate: M.KeycapState = M.KeycapState.new()
 
 
@@ -132,6 +150,7 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	_reset_drag_state(true)
+	clear_room_draft_preview()
 	_clear_ghost()
 	_undo_stack.clear()
 	_pending_op_ctx.clear()
@@ -210,8 +229,10 @@ func open_mode() -> void:
 	_undo_stack.clear()
 	_undo_room_id = stage.room_id
 	_kstate.reset(self)
+	clear_room_draft_preview()
 	stage.set_decor_camera_mode(true)
 	_rebuild_shelf_entries()
+	_rebuild_room_drafts()
 	_clear_ghost()
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -222,6 +243,7 @@ func close_mode() -> void:
 	if not is_open:
 		return
 	_reset_drag_state(true)
+	clear_room_draft_preview()
 	is_open = false
 	visible = false
 	set_process(false)
@@ -248,7 +270,9 @@ func refresh() -> void:
 	if stage != null and stage.room_id != _undo_room_id:
 		_undo_stack.clear()
 		_undo_room_id = stage.room_id
+		clear_room_draft_preview()
 	_rebuild_shelf_entries()
+	_rebuild_room_drafts()
 	if _mode == "move":
 		var still_exists := false
 		if stage != null:
@@ -529,15 +553,15 @@ func _rebuild_shelf_entries() -> void:
 
 
 func _matches_shelf_filter(iid: String) -> bool:
-	if db == null or not db.has_item(iid) or db.item_has_tag(iid, "unsellable"):
+	if db == null or not db.has_item(iid) or IsleHomeScript._is_key_item(iid, db):
 		return false
 	var cat := db.get_item_category(iid)
-	if not (cat in ["furniture", "fish", "bug", "flower"]):
+	if not (cat in ["furniture", "fish", "bug", "sea", "flower"]):
 		return false
 	if _shelf_cat == "all":
 		return true
 	if _shelf_cat == "critter":
-		return cat in ["fish", "bug"]
+		return cat in ["fish", "bug", "sea"]
 	var layer := IsleRoomLayoutScript.get_item_place_layer(iid, db)
 	if _shelf_cat == "floor":
 		return (cat in ["furniture", "flower"]) and (layer == "floor" or layer == "rug")
@@ -548,6 +572,253 @@ func _matches_shelf_filter(iid: String) -> bool:
 	return true
 
 
+func set_room_drafts_override(drafts_list: Array) -> void:
+	_injected_room_drafts.clear()
+	for dv in drafts_list:
+		if dv is Dictionary:
+			_injected_room_drafts.append((dv as Dictionary).duplicate(true))
+	if is_open:
+		_rebuild_room_drafts()
+		_compute_layout()
+		queue_redraw()
+
+
+func get_available_room_drafts(rid: String = "") -> Array[Dictionary]:
+	## Reads zero-mutation room_drafts for `rid` from IsleHouseRenovation (or injected override).
+	var target_rid := rid if not rid.is_empty() else (stage.room_id if stage != null else "main")
+	var raw_list: Array = []
+	if not _injected_room_drafts.is_empty():
+		raw_list = _injected_room_drafts
+	elif home != null and home.renovation != null:
+		var ren: Variant = home.renovation
+		if ren.has_method("get_room_drafts"):
+			var got_v: Variant = ren.call("get_room_drafts", target_rid)
+			if got_v is Array:
+				raw_list = got_v as Array
+		else:
+			var rd_v: Variant = ren.get("room_drafts")
+			if rd_v is Array:
+				raw_list = rd_v as Array
+			elif rd_v is Dictionary:
+				var by_r: Variant = (rd_v as Dictionary).get(target_rid, [])
+				if by_r is Array:
+					raw_list = by_r as Array
+				else:
+					for vv in (rd_v as Dictionary).values():
+						if vv is Dictionary:
+							raw_list.append(vv)
+	var out: Array[Dictionary] = []
+	for dv in raw_list:
+		if not (dv is Dictionary):
+			continue
+		var d := dv as Dictionary
+		var st := String(d.get("status", "draft")).strip_edges().to_lower()
+		if st in ["discarded", "rejected", "applied"]:
+			continue
+		var drid := String(d.get("room_id", d.get("room", target_rid))).strip_edges()
+		if not drid.is_empty() and drid != target_rid:
+			continue
+		out.append(d.duplicate(true))
+	return out
+
+
+func _rebuild_room_drafts() -> void:
+	_available_room_drafts = get_available_room_drafts()
+	if not _preview_draft_id.is_empty():
+		var found_idx := -1
+		for i in range(_available_room_drafts.size()):
+			if String(_available_room_drafts[i].get("id", "")) == _preview_draft_id:
+				found_idx = i
+				break
+		if found_idx < 0:
+			clear_room_draft_preview()
+		else:
+			_preview_draft_idx = found_idx
+
+
+func is_previewing_room_draft() -> bool:
+	return not _preview_draft_id.is_empty()
+
+
+func get_previewed_room_draft() -> Dictionary:
+	return _preview_draft.duplicate(true)
+
+
+func preview_room_draft(draft_or_id: Variant) -> bool:
+	## Enters zero-mutation 3D ghost preview for a room layout draft (never mutates home.rooms!).
+	if stage == null:
+		return false
+	_rebuild_room_drafts()
+	var chosen: Dictionary = {}
+	var chosen_idx := -1
+	if draft_or_id is Dictionary:
+		chosen = (draft_or_id as Dictionary).duplicate(true)
+		var cid := String(chosen.get("id", ""))
+		for i in range(_available_room_drafts.size()):
+			if String(_available_room_drafts[i].get("id", "")) == cid:
+				chosen_idx = i
+				break
+	else:
+		var want_id := String(draft_or_id).strip_edges()
+		for i in range(_available_room_drafts.size()):
+			var d := _available_room_drafts[i]
+			if want_id.is_empty() or String(d.get("id", "")) == want_id:
+				chosen = d.duplicate(true)
+				chosen_idx = i
+				break
+	if chosen.is_empty():
+		return false
+	_cancel_selection()
+	_clear_draft_ghosts()
+	_preview_draft = chosen
+	_preview_draft_id = String(chosen.get("id", "room_draft_%d" % maxi(0, chosen_idx)))
+	_preview_draft_idx = chosen_idx
+	_spawn_draft_ghosts(chosen)
+	_compute_layout()
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	queue_redraw()
+	return true
+
+
+func cycle_room_draft_preview(step: int = 1) -> bool:
+	_rebuild_room_drafts()
+	if _available_room_drafts.is_empty():
+		clear_room_draft_preview()
+		return false
+	if _preview_draft_id.is_empty():
+		return preview_room_draft(_available_room_drafts[0])
+	if _available_room_drafts.size() <= 1:
+		clear_room_draft_preview()
+		_compute_layout()
+		queue_redraw()
+		return false
+	var nxt := posmod(_preview_draft_idx + step, _available_room_drafts.size())
+	return preview_room_draft(_available_room_drafts[nxt])
+
+
+func clear_room_draft_preview() -> void:
+	_clear_draft_ghosts()
+	_preview_draft_id = ""
+	_preview_draft = {}
+	_preview_draft_idx = -1
+
+
+func apply_previewed_room_draft() -> bool:
+	if _preview_draft_id.is_empty():
+		return false
+	var did := _preview_draft_id
+	var dcopy := _preview_draft.duplicate(true)
+	clear_room_draft_preview()
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	room_draft_apply_requested.emit(did, dcopy)
+	_rebuild_room_drafts()
+	_compute_layout()
+	queue_redraw()
+	return true
+
+
+func discard_previewed_room_draft() -> bool:
+	if _preview_draft_id.is_empty():
+		return false
+	var did := _preview_draft_id
+	clear_room_draft_preview()
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	room_draft_discard_requested.emit(did)
+	_rebuild_room_drafts()
+	_compute_layout()
+	queue_redraw()
+	return true
+
+
+func _clear_draft_ghosts() -> void:
+	if stage != null:
+		for uid in _draft_hidden_live_uids:
+			var ln := stage.get_furniture_node(uid)
+			if ln != null and is_instance_valid(ln):
+				ln.visible = true
+	_draft_hidden_live_uids.clear()
+	_draft_ghost_mats.clear()
+	_draft_ghost_std_mats.clear()
+	_draft_ghost_sprites.clear()
+	if _draft_ghost_root != null and is_instance_valid(_draft_ghost_root):
+		if _draft_ghost_root.get_parent() != null:
+			_draft_ghost_root.get_parent().remove_child(_draft_ghost_root)
+		_draft_ghost_root.queue_free()
+	_draft_ghost_root = null
+
+
+func _spawn_draft_ghosts(draft: Dictionary) -> void:
+	if stage == null or catalog == null or db == null:
+		return
+	var items_v: Variant = draft.get("items", [])
+	if not (items_v is Array):
+		return
+	# Temporarily hide live room furniture visuals (ZERO data mutation) so draft 3D ghosts read cleanly!
+	for live_v in stage.get_room_items():
+		if live_v is Dictionary:
+			var luid := String((live_v as Dictionary).get("uid", ""))
+			if not luid.is_empty():
+				var ln := stage.get_furniture_node(luid)
+				if ln != null and is_instance_valid(ln) and ln.visible:
+					ln.visible = false
+					_draft_hidden_live_uids.append(luid)
+
+	_draft_ghost_root = Node3D.new()
+	_draft_ghost_root.name = "RoomDraftPreviewGhosts"
+	stage.add_child(_draft_ghost_root)
+
+	var is_cabin := (stage.site_id == IsleInteriorStageScript.Cabin.SITE)
+	var draft_items: Array = []
+	for di in range((items_v as Array).size()):
+		var dv_i: Variant = (items_v as Array)[di]
+		if dv_i is Dictionary:
+			var dc := (dv_i as Dictionary).duplicate(true)
+			if String(dc.get("uid", "")).is_empty():
+				dc["uid"] = "_draft_%d" % di
+			draft_items.append(dc)
+	for iv in draft_items:
+		var it := iv as Dictionary
+		var iid := String(it.get("id", "")).strip_edges()
+		if iid.is_empty() or not db.has_item(iid):
+			continue
+		var var_s := String(it.get("variant", ""))
+		var x2 := int(it.get("x2", 0))
+		var z2 := int(it.get("z2", 0))
+		var rot := posmod(int(it.get("rot", 0)), 360)
+		var gnode: Node3D = IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s)
+		if gnode == null:
+			continue
+		_apply_preview_alpha_into(gnode, _draft_ghost_mats, _draft_ghost_std_mats, _draft_ghost_sprites)
+		_draft_ghost_root.add_child(gnode)
+		var fp := IsleRoomLayoutScript.get_item_footprint(iid, db, rot)
+		var layer := IsleRoomLayoutScript.get_item_place_layer(iid, db)
+		var pos := IsleRoomLayoutScript.cell_to_world_center(x2, z2, fp)
+		if layer == "wall":
+			pos = IsleRoomLayoutScript.compute_wall_world_pos(x2, z2, fp, stage.current_spec, rot)
+		elif layer == "rug":
+			pos.y = 0.025
+		else:
+			var chk_d := IsleRoomLayoutScript.can_place(draft_items, stage.current_mask_info, iid, x2, z2, rot, db, String(it.get("uid", "")), Vector2i(99999, 99999), catalog)
+			var sy := float(chk_d.get("surface_y", 0.0))
+			if sy > 0.01 and not is_cabin:
+				sy *= IsleInteriorStageScript.INDOOR_FURN_SCALE
+			pos.y = sy + 0.01
+		gnode.position = pos
+		gnode.rotation_degrees.y = float(rot)
+		var scale_in := (not is_cabin) and (layer != "rug") and (layer != "wall")
+		gnode.scale = (Vector3.ONE * IsleInteriorStageScript.INDOOR_FURN_SCALE) if (scale_in and not gnode.has_meta("critter_2d_billboard")) else Vector3.ONE
+
+	var mint_tint := Color(0.72, 0.96, 0.82)
+	for sm in _draft_ghost_mats:
+		if is_instance_valid(sm):
+			sm.set_shader_parameter("ghost_tint", mint_tint)
+			sm.set_shader_parameter("ghost_mix", 0.22)
+			sm.set_shader_parameter("alpha_dither", 0.88)
+	for sp in _draft_ghost_sprites:
+		if is_instance_valid(sp):
+			sp.modulate = Color(0.86, 1.0, 0.92, 0.84)
+
+
 func _find_matching_shelf_entry(iid: String, var_s: String) -> Dictionary:
 	for e in _shelf_entries:
 		if String(e["id"]) == iid and String(e["variant"]) == var_s:
@@ -556,6 +827,7 @@ func _find_matching_shelf_entry(iid: String, var_s: String) -> Dictionary:
 
 
 func _begin_place_from_entry(entry: Dictionary) -> void:
+	clear_room_draft_preview()
 	_set_hidden_drag_node("")
 	_mode = "new"
 	_active_item_id = String(entry["id"])
@@ -582,6 +854,7 @@ func _begin_place_from_entry(entry: Dictionary) -> void:
 func _begin_move_existing(uid: String) -> void:
 	if stage == null:
 		return
+	clear_room_draft_preview()
 	for it_v in stage.get_room_items():
 		var it := it_v as Dictionary
 		if String(it.get("uid", "")) == uid:
@@ -757,44 +1030,48 @@ func _sync_ghost_transform() -> void:
 		_ghost_node.scale = Vector3.ONE
 
 
-func _make_ghost_material(src_mat: Material) -> Material:
+func _make_ghost_material(src_mat: Material, sm_out: Array[ShaderMaterial], std_out: Array[StandardMaterial3D]) -> Material:
 	if src_mat is ShaderMaterial:
 		var dup_sm := (src_mat as ShaderMaterial).duplicate() as ShaderMaterial
 		if catalog != null and catalog.toon_shader != null and dup_sm.shader != null and dup_sm.shader != catalog.toon_shader:
 			if "opaque" in String(dup_sm.shader.resource_path):
 				dup_sm.shader = catalog.toon_shader
 		dup_sm.set_shader_parameter("alpha_dither", 0.88)
-		_ghost_mats.append(dup_sm)
+		sm_out.append(dup_sm)
 		return dup_sm
 	if src_mat is StandardMaterial3D:
 		var dup_std := (src_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
 		dup_std.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		dup_std.albedo_color.a = minf(dup_std.albedo_color.a, 0.84)
-		_ghost_std_mats.append(dup_std)
+		std_out.append(dup_std)
 		return dup_std
 	return src_mat
 
 
-func _apply_preview_alpha_088(node: Node) -> void:
-	## Authentic MaiValley toon_palette alpha_dither=0.88 ghost preview (swaps opaque variant to dither-capable shader!)
+func _apply_preview_alpha_into(node: Node, sm_out: Array[ShaderMaterial], std_out: Array[StandardMaterial3D], sp_out: Array[Sprite3D]) -> void:
 	if node is Sprite3D:
 		var sp := node as Sprite3D
 		sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_ghost_sprites.append(sp)
+		sp_out.append(sp)
 	elif node is MeshInstance3D:
 		var mi := node as MeshInstance3D
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if mi.material_override != null:
-			mi.material_override = _make_ghost_material(mi.material_override)
+			mi.material_override = _make_ghost_material(mi.material_override, sm_out, std_out)
 		elif mi.mesh != null:
 			for si in range(mi.mesh.get_surface_count()):
 				var sm := mi.get_surface_override_material(si)
 				if sm == null:
 					sm = mi.mesh.surface_get_material(si)
 				if sm != null:
-					mi.set_surface_override_material(si, _make_ghost_material(sm))
+					mi.set_surface_override_material(si, _make_ghost_material(sm, sm_out, std_out))
 	for c in node.get_children():
-		_apply_preview_alpha_088(c)
+		_apply_preview_alpha_into(c, sm_out, std_out, sp_out)
+
+
+func _apply_preview_alpha_088(node: Node) -> void:
+	## Authentic MaiValley toon_palette alpha_dither=0.88 ghost preview (swaps opaque variant to dither-capable shader!)
+	_apply_preview_alpha_into(node, _ghost_mats, _ghost_std_mats, _ghost_sprites)
 
 
 func _sync_ghost_tint_state(valid: bool) -> void:
@@ -1161,8 +1438,21 @@ func _compute_layout() -> void:
 	var pag_r := Rect2(_shelf_rect.end.x - (104.0 if not is_large else 128.0), _shelf_rect.position.y + 6.0, 96.0 if not is_large else 120.0, 20.0 if not is_large else 24.0)
 	_shelf_pag_rects = _calc_pag_rects(pag_r, total_pages, not is_large)
 
-	# 4. Steady Docked 3-Key Action Tray: [放这] / [旋转] / [收回|取消] centered above shelf
+	# Optional G11 room_drafts toggle pill inside the existing shelf top row (only shown when drafts exist)
+	_draft_toggle_r = Rect2()
+	if not _available_room_drafts.is_empty() and not _shelf_tab_rects.is_empty():
+		var dt_x0 := _shelf_tab_rects[_shelf_tab_rects.size() - 1].end.x + 6.0
+		var dt_x1 := (pag_r.position.x - 6.0) if total_pages > 1 else (_shelf_rect.end.x - 8.0)
+		var avail_w := dt_x1 - dt_x0
+		if avail_w >= 44.0:
+			var want_w := minf(avail_w, 64.0 if _is_compact else (76.0 if not is_large else 88.0))
+			_draft_toggle_r = Rect2(roundf(dt_x0), sty, roundf(want_w), sth)
+
+	# 4. Steady Docked 3-Key Action Tray: [放这] / [旋转] / [收回|取消] OR G11 Room Draft Preview [应用] / [换案|退出] / [舍弃]
 	_capsule_rect = Rect2()
+	_draft_apply_r = Rect2()
+	_draft_cycle_r = Rect2()
+	_draft_discard_r = Rect2()
 	if _mode != "none" and stage != null and not _active_item_id.is_empty():
 		var tray_pad := 5.0 if _is_compact else 7.0
 		var btn_gap := 5.0 if _is_compact else 6.0
@@ -1179,6 +1469,22 @@ func _compute_layout() -> void:
 		_cap_place_r = Rect2(cap_x + tray_pad, by, w_place, bh)
 		_cap_rot_r = Rect2(_cap_place_r.end.x + btn_gap, by, w_rot, bh)
 		_cap_stow_r = Rect2(_cap_rot_r.end.x + btn_gap, by, w_stow, bh)
+	elif not _preview_draft_id.is_empty() and stage != null:
+		var tray_pad_d := 5.0 if _is_compact else 7.0
+		var btn_gap_d := 5.0 if _is_compact else 6.0
+		var w_app := 62.0 if _is_compact else 74.0
+		var w_cyc := 62.0 if _is_compact else 74.0
+		var w_dis := 62.0 if _is_compact else 74.0
+		var bh_d := 26.0 if _is_compact else 30.0
+		var cap_w_d := tray_pad_d * 2.0 + w_app + btn_gap_d + w_cyc + btn_gap_d + w_dis
+		var cap_h_d := bh_d + tray_pad_d * 2.0
+		var cap_x_d := clampf(roundf((vs.x - cap_w_d) * 0.5), m, vs.x - m - cap_w_d)
+		var cap_y_d := clampf(roundf(_shelf_rect.position.y - cap_h_d - (6.0 if _is_compact else 8.0)), _tl_rect.end.y + 8.0, _shelf_rect.position.y - cap_h_d - 4.0)
+		_capsule_rect = Rect2(cap_x_d, cap_y_d, cap_w_d, cap_h_d)
+		var by_d := cap_y_d + tray_pad_d
+		_draft_apply_r = Rect2(cap_x_d + tray_pad_d, by_d, w_app, bh_d)
+		_draft_cycle_r = Rect2(_draft_apply_r.end.x + btn_gap_d, by_d, w_cyc, bh_d)
+		_draft_discard_r = Rect2(_draft_cycle_r.end.x + btn_gap_d, by_d, w_dis, bh_d)
 
 
 func _calc_pag_rects(r: Rect2, total_pages: int, compact: bool) -> Dictionary:
@@ -1269,10 +1575,17 @@ func _collect_hit_rects() -> Dictionary:
 		hits["pag_prev"] = pr
 	if nr.has_area():
 		hits["pag_next"] = nr
+	if _draft_toggle_r.has_area():
+		hits["draft_toggle"] = _draft_toggle_r
 	if _capsule_rect.has_area():
-		hits["cap_place"] = _cap_place_r
-		hits["cap_rot"] = _cap_rot_r
-		hits["cap_stow"] = _cap_stow_r
+		if _mode != "none":
+			hits["cap_place"] = _cap_place_r
+			hits["cap_rot"] = _cap_rot_r
+			hits["cap_stow"] = _cap_stow_r
+		elif not _preview_draft_id.is_empty():
+			hits["draft_apply"] = _draft_apply_r
+			hits["draft_cycle"] = _draft_cycle_r
+			hits["draft_discard"] = _draft_discard_r
 	return hits
 
 
@@ -1393,6 +1706,7 @@ func _gui_input(event: InputEvent) -> void:
 					var step := -1 if _room_prev_r.has_point(mp) else 1
 					var nxt := unlocked[posmod(ci + step, unlocked.size())]
 					_cancel_selection()
+					clear_room_draft_preview()
 					_undo_stack.clear()
 					_undo_room_id = nxt
 					room_switch_requested.emit(nxt)
@@ -1413,17 +1727,34 @@ func _gui_input(event: InputEvent) -> void:
 			interior_op_requested.emit({"kind": "set_floor_pattern", "room_id": stage.room_id, "floor_pattern": next_fp})
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			accept_event(); return
-		# 3. Floating Action Capsule
+		# 3. Floating Action Capsule (item edit OR G11 room draft preview)
 		if _capsule_rect.has_area() and _capsule_rect.has_point(mp):
-			if _cap_place_r.has_point(mp):
-				_commit_place_or_move()
-			elif _cap_rot_r.has_point(mp):
-				_rotate_candidate(90 if mb.shift_pressed else 45)
-			elif _cap_stow_r.has_point(mp):
-				_commit_stow()
+			if _mode != "none":
+				if _cap_place_r.has_point(mp):
+					_commit_place_or_move()
+				elif _cap_rot_r.has_point(mp):
+					_rotate_candidate(90 if mb.shift_pressed else 45)
+				elif _cap_stow_r.has_point(mp):
+					_commit_stow()
+			elif not _preview_draft_id.is_empty():
+				if _draft_apply_r.has_point(mp):
+					apply_previewed_room_draft()
+				elif _draft_cycle_r.has_point(mp):
+					cycle_room_draft_preview(1)
+				elif _draft_discard_r.has_point(mp):
+					discard_previewed_room_draft()
 			accept_event(); return
-		# 4. Shelf Tabs, Pagination & Item Cards
+		# 4. Shelf Tabs, G11 Room Draft Toggle, Pagination & Item Cards
 		if _shelf_rect.has_point(mp):
+			if _draft_toggle_r.has_area() and _draft_toggle_r.has_point(mp):
+				if _preview_draft_id.is_empty():
+					cycle_room_draft_preview(1)
+				else:
+					clear_room_draft_preview()
+					_compute_layout()
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					queue_redraw()
+				accept_event(); return
 			for ti in range(_shelf_tab_rects.size()):
 				if _shelf_tab_rects[ti].has_point(mp):
 					_shelf_cat = String(SHELF_TABS[ti]["id"])
@@ -1512,6 +1843,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ESCAPE, KEY_H:
 				if _mode != "none":
 					_cancel_selection(); queue_redraw()
+				elif not _preview_draft_id.is_empty():
+					clear_room_draft_preview(); _compute_layout(); queue_redraw()
 				else:
 					close_mode()
 				get_viewport().set_input_as_handled()
@@ -1599,13 +1932,29 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _undo_btn_r, "undo", "", "normal" if can_undo else "locked", can_undo and _kstate.is_pressed("undo"), can_undo and _kstate.is_hovered("undo"))
 	M.draw_icon_keycap(self, _done_btn_r, "check", "" if _is_compact else "完成", "mint", _kstate.is_pressed("done"), _kstate.is_hovered("done"))
 
-	# 4. Floating 3-Key Action Tray (ONLY Coral CTA = [check 放这]!)
+	# 4. Floating 3-Key Action Tray (ONLY Coral CTA = [check 放这] OR [check 应用]!)
 	if _capsule_rect.has_area():
 		M.draw_chassis(self, _capsule_rect, true, M.COL_PANEL)
-		var valid_ok := bool(_cand_check.get("ok", false))
-		M.draw_icon_keycap(self, _cap_place_r, "check", "放这", "coral" if valid_ok else "locked", valid_ok and _kstate.is_pressed("cap_place"), valid_ok and _kstate.is_hovered("cap_place"))
-		M.draw_icon_keycap(self, _cap_rot_r, "rotate_45", "旋转", "normal", _kstate.is_pressed("cap_rot"), _kstate.is_hovered("cap_rot"))
-		M.draw_icon_keycap(self, _cap_stow_r, "package" if _mode == "move" else "close", "收回" if _mode == "move" else "取消", "normal", _kstate.is_pressed("cap_stow"), _kstate.is_hovered("cap_stow"))
+		if _mode != "none":
+			var valid_ok := bool(_cand_check.get("ok", false))
+			M.draw_icon_keycap(self, _cap_place_r, "check", "放这", "coral" if valid_ok else "locked", valid_ok and _kstate.is_pressed("cap_place"), valid_ok and _kstate.is_hovered("cap_place"))
+			M.draw_icon_keycap(self, _cap_rot_r, "rotate_45", "旋转", "normal", _kstate.is_pressed("cap_rot"), _kstate.is_hovered("cap_rot"))
+			M.draw_icon_keycap(self, _cap_stow_r, "package" if _mode == "move" else "close", "收回" if _mode == "move" else "取消", "normal", _kstate.is_pressed("cap_stow"), _kstate.is_hovered("cap_stow"))
+		elif not _preview_draft_id.is_empty():
+			var d_title := String(_preview_draft.get("title", "布置草案")).strip_edges()
+			if d_title.is_empty():
+				d_title = "布置草案"
+			var d_cnt := (_preview_draft.get("items", []) as Array).size() if (_preview_draft.get("items") is Array) else 0
+			var d_pill := "%s（%d 件预览）" % [d_title, d_cnt]
+			var d_pw := clampf(roundf(M.measure_text_px(d_pill, 12) + 28.0), 84.0, size.x - 20.0)
+			var d_pr := Rect2(roundf((size.x - d_pw) * 0.5), roundf(_capsule_rect.position.y - 30.0), d_pw, 24.0)
+			M._draw_round_box(self, d_pr, M.COL_SCREEN, M.COL_LINE, 2, 10, M.COL_FLOAT_SHADOW, Vector2(0.0, 2.0), 4)
+			M.draw_text(self, f, Vector2(d_pr.position.x + 14.0, M.text_baseline_y(d_pr.position.y, d_pr.size.y, 12)), M.fit_text_px(d_pill, d_pw - 28.0, 12), HORIZONTAL_ALIGNMENT_CENTER, d_pw - 28.0, 12, M.COL_INK_DEEP)
+			M.draw_icon_keycap(self, _draft_apply_r, "check", "应用", "coral", _kstate.is_pressed("draft_apply"), _kstate.is_hovered("draft_apply"))
+			var cyc_lbl := "换案" if _available_room_drafts.size() > 1 else "退出"
+			var cyc_ic := "chevron_right" if _available_room_drafts.size() > 1 else "close"
+			M.draw_icon_keycap(self, _draft_cycle_r, cyc_ic, cyc_lbl, "normal", _kstate.is_pressed("draft_cycle"), _kstate.is_hovered("draft_cycle"))
+			M.draw_icon_keycap(self, _draft_discard_r, "trash", "舍弃", "danger", _kstate.is_pressed("draft_discard"), _kstate.is_hovered("draft_discard"))
 
 	# 5. Centered Bottom Merged Storage + Pocket 3D-Thumb Drawer (Icon-First Tabs + Clean Cards!)
 	M.draw_chassis(self, _shelf_rect, true, M.COL_PANEL)
@@ -1613,6 +1962,9 @@ func _draw() -> void:
 		var act := (String(SHELF_TABS[ti]["id"]) == _shelf_cat)
 		var stk := "stab_%d" % ti
 		M.draw_icon_keycap(self, _shelf_tab_rects[ti], String(SHELF_TABS[ti]["icon"]), "" if _is_compact else String(SHELF_TABS[ti]["label"]), "mint" if act else "normal", _kstate.is_pressed(stk), _kstate.is_hovered(stk))
+	if _draft_toggle_r.has_area():
+		var dt_lbl := "草案" if _is_compact else ("草案 %d" % _available_room_drafts.size())
+		M.draw_icon_keycap(self, _draft_toggle_r, "house_edit", dt_lbl, "mint" if not _preview_draft_id.is_empty() else "normal", _kstate.is_pressed("draft_toggle"), _kstate.is_hovered("draft_toggle"))
 	var per_page := 8 if _is_compact else 10
 	var total_pages := maxi(1, int(ceil(float(_shelf_entries.size()) / float(per_page))))
 	var is_large_p := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 520.0)

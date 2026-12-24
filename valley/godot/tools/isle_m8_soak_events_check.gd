@@ -257,6 +257,7 @@ func _run() -> void:
 			tested_spring = true
 			var prev_u_sp := kernel.clock.sim_now_utc_override
 			_set_clock_local(kernel, 2026, 2, 16, 20, 0, 0, false)
+			kernel.pockets.unequip()
 			kernel.pockets.slots.fill({})
 			# Wallet+ABD full guard: red envelope MUST refuse without consuming yearly claim!
 			var sp_old_p := kernel.wallet.pocket_bells
@@ -307,6 +308,7 @@ func _run() -> void:
 			var rb_pet := kernel.seasonal_events.try_catch_petal_with_net(ppos_c, Vector2(0.0, 1.0), kernel.clock, kernel.pockets, kernel.nook_miles)
 			_assert(not bool(rb_pet.get("ok", false)) and String(rb_pet.get("reason", "")) == "clock_rolled_back", "Clock rollback strictly blocks Cherry Blossom petal catching")
 			var rb_diy_hits := 0
+			kernel.pockets.unequip()
 			for _bi_rb in range(12):
 				kernel.pockets.slots[0] = {"id": "balloon_present", "qty": 1, "variant": "", "meta": {"color": "red", "loot_seed": 700 + _bi_rb * 19}}
 				var b_rew := kernel.sky_gifts.open_present(0, kernel.pockets, kernel.wallet, kernel.diy, kernel.db, kernel.session.world_seed + _bi_rb * 19, kernel.seasonal_events, kernel.clock)
@@ -333,6 +335,7 @@ func _run() -> void:
 			kernel.mystery_tour.is_active = false
 			kernel.seasonal_events.active_petals.clear()
 			# Craft all 6 Cherry Blossom DIYs!
+			kernel.pockets.unequip()
 			kernel.pockets.slots.fill({})
 			kernel.pockets.add_item("cherry_blossom_petal", 40)
 			kernel.pockets.add_item("wood_hard", 10)
@@ -350,6 +353,7 @@ func _run() -> void:
 		# Exercise Event 2: Fishing Tourney (Apr 11 2nd Sat, 10:00) — REAL reel_fish path, 40/40 box-full, wallet-full sell reject, claim & rollback!
 		if not tested_fish and gm == 4 and gd == 11:
 			tested_fish = true
+			kernel.pockets.unequip()
 			kernel.pockets.slots.fill({})
 			var add_rod1 := kernel.pockets.add_item("tool_rod", 1)
 			_assert(bool(add_rod1.get("ok", false)) and kernel.pockets.count_item("tool_rod") == 1, "Equipped valid catalog fishing rod 'tool_rod' for Fishing Tourney derby 1")
@@ -386,6 +390,7 @@ func _run() -> void:
 			_assert(bool(set1.get("ok", false)) and int(set1.get("points_earned", 0)) == 5 and int(set1.get("bonus", 0)) == 2, "3 real reel_fish catches awards exactly 5 pts (3 + 2 bonus)")
 
 			# 2nd derby charges 500 Bells + 40/40 BOX-FULL REAL CATCH CONSERVATION TEST!
+			kernel.pockets.unequip()
 			kernel.pockets.slots.fill({})
 			var add_rod2 := kernel.pockets.add_item("tool_rod", 1)
 			_assert(bool(add_rod2.get("ok", false)) and kernel.pockets.count_item("tool_rod") == 1, "Equipped valid catalog fishing rod 'tool_rod' for Fishing Tourney derby 2")
@@ -428,6 +433,7 @@ func _run() -> void:
 			_assert(bool(sell_b.get("ok", false)) and int(sell_b.get("bells", 0)) == 24000 and kernel.seasonal_events.fish_derby_box.is_empty(), "Fishing Tourney 40-fish box sells at exact 1.5x (24,000 Bells)")
 
 			# Push to 305 pts with FULL 20/20 pockets -> Bronze/Silver/Gold trophies auto-mailed + 8 unique swag items!
+			kernel.pockets.unequip()
 			for pi in range(kernel.pockets.capacity):
 				kernel.pockets.slots[pi] = {"id": "stone", "qty": 30, "variant": "", "meta": {}}
 			kernel.seasonal_events.fish_pts_balance = 295
@@ -437,8 +443,8 @@ func _run() -> void:
 				kernel.seasonal_events.record_derby_catch("fish", "fish_sea_bass", 400, {}, "normal", kernel.db)
 			var set_tr := kernel.settle_seasonal_derby_op()
 			var ntr: Array = set_tr.get("new_trophies", []) as Array
-			_assert(ntr.size() == 3 and kernel.seasonal_events.fish_trophies_awarded == ["bronze", "silver", "gold"], "Crossing 100/200/300 awards Bronze/Silver/Gold Fishing Trophies")
-			_assert(String((ntr[0] as Dictionary).get("delivered_to", "")) == "mailbox", "Full-pocket Fishing Trophy safely delivered to IsleMailbox")
+			_assert(ntr.size() == 3 and kernel.seasonal_events.fish_trophies_awarded == ["bronze", "silver", "gold"], "Crossing 100/200/300 awards Bronze/Silver/Gold Fishing Trophies (got ntr=%d ok=%s reason=%s)" % [ntr.size(), str(set_tr.get("ok", false)), String(set_tr.get("reason", ""))])
+			_assert(not ntr.is_empty() and String((ntr[0] as Dictionary).get("delivered_to", "")) == "mailbox", "Full-pocket Fishing Trophy safely delivered to IsleMailbox")
 			var swag_seen: Dictionary = {}
 			for _swi in range(8):
 				var swr := kernel.redeem_seasonal_swag_op("fish")
@@ -446,11 +452,13 @@ func _run() -> void:
 					swag_seen[String(swr.get("item_id", ""))] = true
 			_assert(swag_seen.size() == 8, "80 Fishing Tourney pts redeem 8 unique swag items with zero duplicates (got %d)" % swag_seen.size())
 			kernel.empty_seasonal_derby_box_op("fish", "sell_premium")
+			kernel.pockets.unequip()
 			kernel.pockets.slots.fill({})
 
 		# Exercise Event 3: Bug-Off (Jun 27 4th Sat, 10:00) — REAL swing_net derby path!
 		if not tested_bug and gm == 6 and gd == 27:
 			tested_bug = true
+			kernel.pockets.unequip()
 			kernel.pockets.slots.fill({})
 			kernel.pockets.add_item("tool_net", 1)
 			kernel.pockets.equipped_slot = 0
@@ -505,21 +513,23 @@ func _run() -> void:
 			kernel.tile_map.set_path(test_c.x, test_c.y, IsleTileMapScript.PathKind.CUSTOM)
 			var del_r := kernel.delete_design_slot_op(del_id)
 			_assert(bool(del_r.get("ok", false)) and kernel.seasonal_events.validate_state(kernel.designs, kernel.db).is_empty() and kernel.seasonal_events.firework_queue.size() == 8 and kernel.tile_map.get_path(test_c.x, test_c.y) == IsleTileMapScript.PathKind.NONE, "Deleting design slot cascades firework_queue AND clears painted CUSTOM tiles on tile_map")
-			# Prove WorldProps rebuild_landmarks resets _m8_festival_sig so returning from Mystery Island rebuilds the stage!
+			# Prove WorldProps rebuild_landmarks hides festival stage on Mystery Island and restores it on return!
 			var wp_test := kernel.world_props
 			var ev_fw_live := kernel.seasonal_events.evaluate_active_event(kernel.clock, kernel.db)
 			wp_test.sync_m8_festival_props(ev_fw_live, kernel.seasonal_events, kernel.designs, kernel.clock.get_season_id())
-			var had_stage_1 := wp_test._m8_festival_root != null
+			var had_stage_1 := wp_test._m8_festival_root != null and is_instance_valid(wp_test._m8_festival_root) and (wp_test._events_root == null or wp_test._events_root.visible)
+			wp_test.rebuild_landmarks(kernel.onboarding, kernel.town_hall, kernel.villagers, true)
+			var hidden_on_tour := wp_test._events_root != null and not wp_test._events_root.visible
 			wp_test.rebuild_landmarks(kernel.onboarding, kernel.town_hall, kernel.villagers, false)
-			var sig_cleared := wp_test._m8_festival_sig.is_empty()
 			wp_test.sync_m8_festival_props(ev_fw_live, kernel.seasonal_events, kernel.designs, kernel.clock.get_season_id())
-			var had_stage_2 := wp_test._m8_festival_root != null
-			_assert(had_stage_1 and sig_cleared and had_stage_2, "WorldProps.rebuild_landmarks resets _m8_festival_sig so festival stage cleanly rebuilds after Mystery Island return")
+			var had_stage_2 := wp_test._m8_festival_root != null and is_instance_valid(wp_test._m8_festival_root) and (wp_test._events_root == null or wp_test._events_root.visible)
+			_assert(had_stage_1 and hidden_on_tour and had_stage_2, "WorldProps.rebuild_landmarks hides festival stage on Mystery Island and cleanly restores it on return")
 			kernel.clock.sim_now_utc_override = prev_u_fw
 
 		# Exercise Event 5a: October Daily Candy Limit (Oct 15)
 		if not tested_oct_candy and gm == 10 and gd == 15:
 			tested_oct_candy = true
+			kernel.pockets.unequip()
 			kernel.pockets.slots.fill({})
 			var c1 := kernel.buy_october_candy_op()
 			var c2 := kernel.buy_october_candy_op()
@@ -544,6 +554,7 @@ func _run() -> void:
 		# Exercise Event 6: Harvest Feast (Nov 26 4th Thu, 12:00) — ALL 4 DIYs + Full-Pocket Barter Conservation!
 		if not tested_harvest and gm == 11 and gd == 26:
 			tested_harvest = true
+			kernel.pockets.unequip()
 			kernel.pockets.slots.fill({})
 			kernel.pockets.add_item("manila_clam", 2)
 			kernel.pockets.add_item("crop_potato", 2)
@@ -578,6 +589,7 @@ func _run() -> void:
 			var all_4_diys := kernel.diy.is_learned("diy_harvest_chair") and kernel.diy.is_learned("diy_harvest_table_setting") and kernel.diy.is_learned("diy_harvest_hearth") and kernel.diy.is_learned("diy_harvest_platter")
 			_assert(all_4_diys and _has_item_in_pockets_or_mailbox(kernel, "furn_harvest_feast_table"), "Harvest Feast grand completion teaches ALL 4 Harvest DIYs & delivers furn_harvest_feast_table")
 			# Full-pocket barter on qty==2 slot MUST fail cleanly with zero lost apples!
+			kernel.pockets.unequip()
 			for pi_b in range(kernel.pockets.capacity):
 				kernel.pockets.slots[pi_b] = {"id": "stone", "qty": 30, "variant": "", "meta": {}}
 			kernel.pockets.slots[0] = {"id": "fruit_apple", "qty": 2, "variant": "", "meta": {}}
@@ -592,6 +604,7 @@ func _run() -> void:
 		if not tested_winter and gm == 12 and gd == 24:
 			tested_winter = true
 			# Fill 20/20 pockets -> sack mailed to mailbox -> 2nd claim MUST be blocked by winter_sack_claimed_year!
+			kernel.pockets.unequip()
 			for pi_w in range(kernel.pockets.capacity):
 				kernel.pockets.slots[pi_w] = {"id": "stone", "qty": 30, "variant": "", "meta": {}}
 			var sk_1 := kernel.claim_winter_gift_sack_op()
@@ -603,6 +616,7 @@ func _run() -> void:
 			var no_sack_d := kernel.deliver_winter_gift_op(first_vid)
 			_assert(not bool(no_sack_d.get("ok", true)) and String(no_sack_d.get("reason", "")) == "missing_gift_sack", "Winter delivery rejected when player is not carrying magic gift sack")
 			# Put sack into clean pockets, reject fake villager ID, then deliver to actual roster!
+			kernel.pockets.unequip()
 			kernel.pockets.slots.fill({})
 			kernel.pockets.add_item("item_magic_gift_sack", 1)
 			var fake_v := kernel.deliver_winter_gift_op("nonexistent_villager_99")
@@ -957,6 +971,7 @@ func _run() -> void:
 		hf_k.seasonal_events.harvest_max_year_done = -1
 		hf_k.seasonal_events.harvest_courses_done.assign(["course_clam_chowder", "course_herb_gratin", "course_grand_meuniere"])
 		hf_k.mailbox.letters.clear()
+		hf_k.pockets.unequip()
 		hf_k.pockets.slots.fill({})
 		# Put qty=2 of each stackable crop for course_pumpkin_pie (crop_wheat:1, crop_pumpkin_orange:1, crop_pumpkin_yellow:1) so consuming 1 leaves qty=1 -> exact free_n slots!
 		hf_k.pockets.slots[0] = {"id": "crop_wheat", "qty": 2, "variant": "", "meta": {}}
@@ -1399,6 +1414,7 @@ func _run() -> void:
 	_assert(atm_acts.size() == 1 and String(atm_acts[0].get("kind", "")) == "nook_stop" and atm_closed_before_walk and atm_walked_dist >= 6.0 and atm_actually_opened, "UX-1 & P2-4: Single-option ATM click starts closed, walks %.2fm via _process(), and opens NookStop on arrival" % atm_walked_dist)
 
 	# Multi-option 1: Diggable grass while carrying a shovel -> 2 options [walk, shovel_cell], left-click opens context menu!
+	ux_k.pockets.unequip()
 	ux_k.pockets.slots.fill({})
 	ux_k.pockets.add_item("tool_shovel", 1)
 	ux_k.pockets.equipped_slot = 0

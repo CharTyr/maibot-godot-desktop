@@ -511,6 +511,7 @@ func _run() -> void:
 	dm._rebuild_mannequin_if_needed()
 	var dm_px5: PackedByteArray = dm._mannequin_tex.get_image().get_data() if dm._mannequin_tex != null else PackedByteArray()
 	check(dm_2d_cnt == 0 and not dm_px0.is_empty() and dm_px0 != dm_px5, "IsleDesignModal uses 3D voxel preview and respects head-to-body ratio")
+	dm.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	dm.size = Vector2(660.0, 414.0)
 	var dm_aud: Dictionary = dm.get_layout_audit()
 	check(dm._mannequin_rect.has_area() and int(dm_aud.get("overflow", 1)) == 0 and int(dm_aud.get("internal_overlaps", 1)) == 0, "IsleDesignModal shows 3D mannequin cleanly at 660x414 with zero overflow/overlap")

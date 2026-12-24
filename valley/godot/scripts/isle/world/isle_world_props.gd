@@ -6309,7 +6309,8 @@ func sync_m8_festival_props(ev_info: Dictionary, sev: Variant, designs: Variant 
 	var cd_txt := String(ev_info.get("countdown_text", "00:00:12"))
 	var is_celeb := (String(ev_info.get("phase", "")) == "celebration")
 	var sig := "%s|%d" % [booth, courses_done]
-	if sig != _m8_festival_sig:
+	var missing_live_stage := (booth != "none" and (_m8_festival_root == null or not is_instance_valid(_m8_festival_root)))
+	if sig != _m8_festival_sig or missing_live_stage:
 		_m8_festival_sig = sig
 		if _m8_festival_root != null and is_instance_valid(_m8_festival_root):
 			_m8_festival_root.queue_free()

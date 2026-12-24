@@ -281,7 +281,7 @@ static func find_prioritized_showcase_target(k: Node) -> Dictionary:
 			var uid := String(it.get("uid", ""))
 			var md: Dictionary = (it.get("meta", {}) as Dictionary) if (it.get("meta") is Dictionary) else {}
 			var is_ks := bool(md.get("keepsake", false))
-			var is_ugc := iid.begins_with("ugc_") or (db != null and db.has_method("item_has_tag") and bool(db.call("item_has_tag", iid, "ugc")))
+			var is_ugc: bool = bool(iid.begins_with("ugc_") or (db != null and db.has_method("item_has_tag") and bool(db.call("item_has_tag", iid, "ugc"))))
 			if not is_ks and not is_ugc:
 				continue
 			var ent: Dictionary = k.interior_stage.call("get_furniture_entry", uid) as Dictionary
@@ -307,7 +307,7 @@ static func find_prioritized_showcase_target(k: Node) -> Dictionary:
 		var iid := String(pd.get("item_id", ""))
 		var md: Dictionary = (pd.get("meta", {}) as Dictionary) if (pd.get("meta") is Dictionary) else {}
 		var is_ks := bool(md.get("keepsake", false))
-		var is_ugc := iid.begins_with("ugc_") or (db != null and db.has_method("item_has_tag") and bool(db.call("item_has_tag", iid, "ugc")))
+		var is_ugc: bool = bool(iid.begins_with("ugc_") or (db != null and db.has_method("item_has_tag") and bool(db.call("item_has_tag", iid, "ugc"))))
 		if not is_ks and not is_ugc:
 			continue
 		var wp: Vector3 = k.tile_map.cell_center_world(int(pd.get("cx", 0)), int(pd.get("cz", 0)))
@@ -528,8 +528,8 @@ func _play_duo_beat(_k: Node, actors: Dictionary, ev: Dictionary) -> void:
 	var eid := String(ev.get("event_id", ""))
 	var meta: Dictionary = ev.get("meta", {}) as Dictionary
 	var beat_i := int(ev.get("beat_idx", 0))
-	var hero_seated := hero.has_method("is_seated_or_seating") and bool(hero.call("is_seated_or_seating"))
-	var partner_seated := partner.has_method("is_seated_or_seating") and bool(partner.call("is_seated_or_seating"))
+	var hero_seated: bool = bool(hero.has_method("is_seated_or_seating") and bool(hero.call("is_seated_or_seating")))
+	var partner_seated: bool = bool(partner.has_method("is_seated_or_seating") and bool(partner.call("is_seated_or_seating")))
 
 	match eid:
 		EVENT_E1_RAIN_EAVES:

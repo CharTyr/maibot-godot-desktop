@@ -1811,6 +1811,9 @@ func _find_best_outdoor_placement_stand(amap: IsleTileMapScript, bp: Dictionary,
 	var on_tour_now := (mystery_tour != null and mystery_tour.is_active)
 	var nav_now: IsleTileNavScript = mystery_tour.tour_nav if (on_tour_now and mystery_tour.tour_nav != null) else tile_nav
 	var start_c := IsleTileMapScript.world_to_cell(from_pos.x, from_pos.z)
+	var allow_v: bool = player_controller != null and player_controller.allow_vault_nav
+	var allow_l: bool = player_controller != null and player_controller.allow_ladder_nav
+	var start_walkable: bool = nav_now != null and nav_now.is_walkable(start_c.x, start_c.y)
 	var has_seat_dir := not is_nan(seat_facing_deg)
 	var front_v := Vector2(sin(deg_to_rad(seat_facing_deg)), cos(deg_to_rad(seat_facing_deg))) if has_seat_dir else Vector2.ZERO
 
@@ -1830,16 +1833,15 @@ func _find_best_outdoor_placement_stand(amap: IsleTileMapScript, bp: Dictionary,
 				continue
 			if nav_now != null and not nav_now.is_walkable(c.x, c.y):
 				continue
+			# O(1) connected-component reachability check preserving vault/ladder nav!
+			if nav_now != null and start_walkable and start_c != c:
+				if not nav_now.are_cells_connected(start_c, c, allow_v, allow_l):
+					continue
 			var wp := amap.cell_center_world(c.x, c.y)
 			var is_corner := (tx < cx or tx >= cx + w) and (tz < cz or tz >= cz + h)
 			var dist_from_player := Vector2(wp.x - from_pos.x, wp.z - from_pos.z).length()
 			var dist_to_center := Vector2(wp.x - center.x, wp.z - center.z).length()
 			var score := dist_from_player + dist_to_center * 0.25 + (0.35 if is_corner else 0.0)
-			# Verify actual reachability if nav is available (skip isolated pockets)
-			if nav_now != null and start_c != c:
-				var pr := nav_now.find_path_cells(start_c, c)
-				if not bool(pr.get("ok", false)):
-					continue
 			if has_seat_dir:
 				var rel := Vector2(wp.x - center.x, wp.z - center.z)
 				var dot_f := rel.normalized().dot(front_v) if rel.length_squared() > 0.01 else 1.0
@@ -2280,22 +2282,29 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 	var fname := db.get_item_name(fiid)
 	var fpos: Vector3 = fent.get("world_pos", seat_hint) as Vector3
 	var frect := _indoor_furniture_rect(fent)
-	var stand_i := player_actor.current_anchor_pos if fast_nearby else _indoor_furniture_approach(fent, player_actor.current_anchor_pos)
-	if interior_stage.site_id == Cabin.SITE and interior_stage.room_id != "upstairs":
-		var cab_acts := CabinUi.actions(interior_stage.room_id, fent, "%s · %d G" % [fname, db.get_item(fiid).get("buy_price", 0)], stand_i, fpos)
-		_tag_actions_interact_rect(cab_acts, frect)
-		return cab_acts
 	if interior_stage.site_id == "cafe_shop" or interior_stage.site_id == "shop_t2":
 		return actions
+	if interior_stage.site_id == Cabin.SITE and interior_stage.room_id != "upstairs":
+		var stand_cab := player_actor.current_anchor_pos if fast_nearby else _indoor_furniture_approach(fent, player_actor.current_anchor_pos)
+		var cab_acts := CabinUi.actions(interior_stage.room_id, fent, "%s · %d G" % [fname, db.get_item(fiid).get("buy_price", 0)], stand_cab, fpos)
+		_tag_actions_interact_rect(cab_acts, frect)
+		return cab_acts
 	if interior_stage.site_id == "tailor_shop":
 		if fiid == "furn_tailor_sewing":
-			actions.append({"kind": "talk_weaver", "label": "和织锦聊织布", "icon": "scissors", "stand_pos": stand_i, "face_pos": fpos})
+			var stand_tl := player_actor.current_anchor_pos if fast_nearby else _indoor_furniture_approach(fent, player_actor.current_anchor_pos)
+			actions.append({"kind": "talk_weaver", "label": "和织锦聊织布", "icon": "scissors", "stand_pos": stand_tl, "face_pos": fpos})
 		_tag_actions_interact_rect(actions, frect)
 		return actions
+	var is_seat_or_bed: bool = db.item_has_tag(fiid, "seat") or db.item_has_tag(fiid, "bed")
+	var stand_i: Vector3
+	if fast_nearby:
+		stand_i = player_actor.current_anchor_pos
+	elif is_seat_or_bed:
+		stand_i = _seat_approach(fent, seat_hint)
+	else:
+		stand_i = _indoor_furniture_approach(fent, player_actor.current_anchor_pos)
 	if fiid == "furn_bookshelf" and villagers.manager_only and interior_stage.site_id == "home:player":
 		actions.append({"kind": "indoor_furniture", "sub": "read", "uid": f_uid, "item_id": fiid, "label": "读书", "icon": "book", "stand_pos": stand_i, "face_pos": fpos})
-	if not fast_nearby and (db.item_has_tag(fiid, "seat") or db.item_has_tag(fiid, "bed")):
-		stand_i = _seat_approach(fent, seat_hint)
 	if db.item_has_tag(fiid, "seat"):
 		actions.append({"kind": "indoor_furniture", "sub": "sit", "uid": f_uid, "seat_hint": seat_hint, "item_id": fiid, "label": "坐下", "icon": "chair", "stand_pos": stand_i, "face_pos": fpos})
 	if db.gyroids_by_id.has(fiid):
@@ -2514,7 +2523,15 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 	var brect := _outdoor_placement_rect(amap, bp)
 	if bk in ["furniture", "fence", "construction_site"]:
 		bpos = _placement_center_world(amap, bp)
-	var sp_b := player_actor.current_anchor_pos if fast_nearby else (_find_best_outdoor_placement_stand(amap, bp, player_actor.current_anchor_pos) if bk in ["furniture", "fence", "construction_site"] else Vector3.INF)
+	var seat_rot_f := NAN
+	if not fast_nearby and bk in ["furniture", "fence"]:
+		var biid_pre := String(bp.get("item_id", ""))
+		if db != null and db.item_has_tag(biid_pre, "seat"):
+			seat_rot_f = float(bp.get("rot", 0))
+			var seat_out := Seating.outdoor(db, world_props.catalog if world_props != null else null, amap, bp, seat_hint)
+			if seat_out.has("facing_deg"):
+				seat_rot_f = float(seat_out.get("facing_deg", seat_rot_f))
+	var sp_b := player_actor.current_anchor_pos if fast_nearby else (_find_best_outdoor_placement_stand(amap, bp, player_actor.current_anchor_pos, seat_rot_f) if bk in ["furniture", "fence", "construction_site"] else Vector3.INF)
 	if not sp_b.is_finite():
 		var adj_b2 := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 		if adj_b2.x >= 0:
@@ -2558,14 +2575,7 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 		elif db != null and (db.item_has_tag(biid, "vanity") or db.item_has_tag(biid, "mirror") or biid.find("vanity") >= 0 or biid.find("mirror") >= 0):
 			actions.append({"kind": "open_character_studio", "label": "角色自定义", "icon": "sparkle", "stand_pos": sp_b, "face_pos": bpos})
 		elif db != null and db.item_has_tag(biid, "seat"):
-			var sp_seat := sp_b
-			if not fast_nearby:
-				var seat_rot_f := float(bp.get("rot", 0))
-				var seat_out := Seating.outdoor(db, world_props.catalog if world_props != null else null, amap, bp, seat_hint)
-				if seat_out.has("facing_deg"):
-					seat_rot_f = float(seat_out.get("facing_deg", seat_rot_f))
-				sp_seat = _find_best_outdoor_placement_stand(amap, bp, player_actor.current_anchor_pos, seat_rot_f)
-			actions.append({"kind": "outdoor_sit", "seat_hint": seat_hint, "pid": bpid, "item_id": biid, "rot": int(bp.get("rot", 0)), "label": "坐下", "icon": "chair", "stand_pos": sp_seat if sp_seat.is_finite() else sp_b, "face_pos": bpos})
+			actions.append({"kind": "outdoor_sit", "seat_hint": seat_hint, "pid": bpid, "item_id": biid, "rot": int(bp.get("rot", 0)), "label": "坐下", "icon": "chair", "stand_pos": sp_b, "face_pos": bpos})
 		if db != null and db.item_has_tag(biid, "light"):
 			var l_off := _outdoor_light_off_pids.has(bpid)
 			actions.append({"kind": "outdoor_toggle_light", "pid": bpid, "item_id": biid, "label": "开灯" if l_off else "关灯", "icon": "sun", "stand_pos": sp_b, "face_pos": bpos})
@@ -2655,7 +2665,7 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 	return actions
 
 
-func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
+func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Dictionary]:
 	## RimWorld target resolver: uses exact 3D ray-vs-AABB volume picking when ray_origin/ray_dir are present,
 	## falling back cleanly to ground-cell resolution, and returning prioritized actionable commands.
 	var actions: Array[Dictionary] = []
@@ -2735,7 +2745,7 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 		if not f_uid.is_empty():
 			var fent := interior_stage.get_furniture_entry(f_uid)
 			var seat_hint := ro + rd * float(furn_hit.t) if furn_hit.has("t") else wp
-			return _build_indoor_furniture_actions(fent, seat_hint)
+			return _build_indoor_furniture_actions(fent, seat_hint, for_hover)
 		if interior_stage.walk.is_point_walkable(wp.x, wp.z, 0.16):
 			actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": wp, "face_pos": wp})
 		elif player_actor != null and interior_stage.walk.bounds_rect().grow(0.75).has_point(Vector2(wp.x, wp.z)):
@@ -3009,7 +3019,7 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 	# 9. Blocking world props (villager houses ALWAYS approach SOUTH front door; trees, rocks, stumps, money trees, outdoor workbench)
 	var bp := amap.get_placement_at(cell.x, cell.y)
 	if not bp.is_empty():
-		var p_acts := _build_outdoor_placement_actions(amap, bp, cell, on_tour, vol_hit.get("pos", _placement_center_world(amap, bp)))
+		var p_acts := _build_outdoor_placement_actions(amap, bp, cell, on_tour, vol_hit.get("pos", _placement_center_world(amap, bp)), for_hover)
 		if not p_acts.is_empty():
 			return p_acts
 
@@ -3055,7 +3065,7 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			var adj_d := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 			if adj_d.x >= 0:
 				actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "铲地挖坑", "icon": "hammer", "stand_pos": amap.cell_center_world(adj_d.x, adj_d.y), "face_pos": cpos})
-	elif actions.is_empty() and active_nav != null and player_actor != null and player_controller != null and not (terraforming != null and terraforming.helmet_on):
+	elif not for_hover and actions.is_empty() and active_nav != null and player_actor != null and player_controller != null and not (terraforming != null and terraforming.helmet_on):
 		var snap_out := active_nav.resolve_reachable_world_goal(player_actor.current_anchor_pos, wp, player_controller.allow_vault_nav, player_controller.allow_ladder_nav, 3.4)
 		if bool(snap_out.get("ok", false)):
 			actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": snap_out["pos"] as Vector3, "face_pos": wp})
@@ -3089,7 +3099,7 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 		if ui_root != null:
 			ui_root.set_world_hover(screen_pos, "", "")
 		return
-	var acts := resolve_world_actions(hit)
+	var acts := resolve_world_actions(hit, true)
 	if acts.is_empty() or String(acts[0].get("kind", "")) == "walk":
 		if _can_hold_charge_fishing_rod() and bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
 			var hc_f := hit["cell"] as Vector2i
@@ -5622,25 +5632,28 @@ func _find_partner_cabin_site_near_player(is_relocate: bool = false, search_radi
 		return preferred
 	var fdir := _get_facing_cell_dir()
 	var focus_site := pc + fdir * 2 - Vector2i(1, 1)
+	var allow_v: bool = player_controller != null and player_controller.allow_vault_nav
+	var allow_l: bool = player_controller != null and player_controller.allow_ladder_nav
+	var pc_walkable: bool = tile_nav != null and tile_nav.is_walkable(pc.x, pc.y)
 	var best_site := Vector2i(-1, -1)
 	var best_score := INF
 	for dz in range(-search_radius, search_radius + 1):
 		for dx in range(-search_radius, search_radius + 1):
 			var cand := Vector2i(pc.x - 1 + dx, pc.y - 1 + dz)
+			var score := Vector2(cand - focus_site).length() * 0.65 + Vector2(cand - preferred).length() * 0.35
+			if score >= best_score:
+				continue
 			if IsleVillagersScript.is_plaza_cabin_spot(tile_map, cand.x, cand.y):
 				continue
 			var chk := IsleVillagersScript.can_place_partner_cabin_at(tile_map, cand.x, cand.y, ignore_pid)
 			if not bool(chk.get("ok", false)):
 				continue
 			var door := cand + Vector2i(1, int(chk.get("h", 3)))
-			if tile_nav != null:
-				var p_res := tile_nav.find_path_cells(pc, door)
-				if not bool(p_res.get("ok", false)):
+			if tile_nav != null and pc_walkable and pc != door:
+				if not tile_nav.are_cells_connected(pc, door, allow_v, allow_l):
 					continue
-			var score := Vector2(cand - focus_site).length() * 0.65 + Vector2(cand - preferred).length() * 0.35
-			if score < best_score:
-				best_score = score
-				best_site = cand
+			best_score = score
+			best_site = cand
 	return best_site
 
 
@@ -5853,24 +5866,27 @@ func _find_pitch_tent_site_near_player() -> Vector2i:
 		return preferred
 	var fdir := _get_facing_cell_dir()
 	var focus_site := pc + fdir * 2 - Vector2i(1, 1)
+	var allow_v: bool = player_controller != null and player_controller.allow_vault_nav
+	var allow_l: bool = player_controller != null and player_controller.allow_ladder_nav
+	var pc_walkable: bool = tile_nav != null and tile_nav.is_walkable(pc.x, pc.y)
 	var best_site := Vector2i(-1, -1)
 	var best_score := INF
 	for dz in range(-4, 3):
 		for dx in range(-3, 4):
 			var cand := Vector2i(pc.x - 1 + dx, pc.y - 1 + dz)
-			if not IsleOnboardingScript.can_pitch_tent_at(tile_map, cand.x, cand.y):
-				continue
-			var door := cand + Vector2i(1, 3)
-			if tile_nav != null:
-				var p_res := tile_nav.find_path_cells(pc, door)
-				if not bool(p_res.get("ok", false)):
-					continue
 			var d_focus := Vector2(cand - focus_site).length()
 			var d_pref := Vector2(cand - preferred).length()
 			var score := d_focus * 0.65 + d_pref * 0.35
-			if score < best_score:
-				best_score = score
-				best_site = cand
+			if score >= best_score:
+				continue
+			if not IsleOnboardingScript.can_pitch_tent_at(tile_map, cand.x, cand.y):
+				continue
+			var door := cand + Vector2i(1, 3)
+			if tile_nav != null and pc_walkable and pc != door:
+				if not tile_nav.are_cells_connected(pc, door, allow_v, allow_l):
+					continue
+			best_score = score
+			best_site = cand
 	return best_site
 
 
@@ -5886,7 +5902,13 @@ func _do_pitch_tent(tc: Vector2i) -> bool:
 			ui_root.show_toast("这里放不下")
 		return false
 	ValleyPocketUiTheme.play_sfx("success", self)
-	tile_nav.patch_acre(IsleTileMapScript.cell_to_acre(tc.x, tc.y).x, IsleTileMapScript.cell_to_acre(tc.x, tc.y).y)
+	var tent_acres: Array = []
+	for dz_a in range(4):
+		for dx_a in range(3):
+			var ac := IsleTileMapScript.cell_to_acre(tc.x + dx_a, tc.y + dz_a)
+			if not tent_acres.has(ac):
+				tent_acres.append(ac)
+	tile_nav.patch_acres(tent_acres)
 	world_props.hide_tent_ghost()
 	world_props.sync_active_props(IsleTileMapScript.cell_to_acre(tc.x, tc.y), 1, true)
 	ui_root.refresh_all_views()

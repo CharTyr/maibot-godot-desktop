@@ -765,7 +765,7 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
                 'const MILES_CATALOG: Array[Dictionary] = [\n\t{"id": "t", "item_id": "nook_miles_ticket"},\n]\n',
                 encoding="utf-8",
             )
-            modal_lines = [f'\t"m{i}": ["res://scripts/isle/ui/missing_{i}.gd", "M{i}"],' for i in range(34)]
+            modal_lines = [f'\t"m{i}": ["res://scripts/isle/ui/missing_{i}.gd", "M{i}"],' for i in range(35)]
             (gdir / "scripts/isle/ui/isle_ui_root.gd").write_text(
                 "const MODAL_DEFS: Dictionary = {\n" + "\n".join(modal_lines) + "\n}\n",
                 encoding="utf-8",
@@ -782,7 +782,7 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
                 "tool_slingshot",
                 "nonexistent_out",
                 "nonexistent_ing",
-                "exceeds cap 33",
+                "exceeds cap 34",
                 "exceeds cap 16",
             ):
                 self.assertTrue(

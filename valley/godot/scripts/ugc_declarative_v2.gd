@@ -2407,8 +2407,7 @@ static func rasterize_32x32_preview(
 								zbuf[b_idx] = z_val
 								raw_img.set_pixel(px, py, tri_col)
 
-	var baker_sc: Variant = load("res://scripts/ugc_thumbnail_baker.gd")
-	var final_img: Image = baker_sc.call("_finalize_32x32_icon", raw_img) as Image
+	var final_img: Image = _finalize_32x32_icon(raw_img)
 	var png_bytes: PackedByteArray = final_img.save_png_to_buffer()
 	var b64_png: String = Marshalls.raw_to_base64(png_bytes)
 
@@ -2459,6 +2458,47 @@ static func rasterize_32x32_preview(
 		"aabb": aabb_d,
 		"ascii_16x16": ascii_rows
 	}
+
+
+const _PREVIEW_OUTLINE_INK: Color = Color("#422A2D")
+
+
+static func _finalize_32x32_icon(raw_tile: Image) -> Image:
+	const TILE_PX: int = 32
+	var out: Image = Image.create(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8)
+	var solid: PackedByteArray = PackedByteArray()
+	solid.resize(TILE_PX * TILE_PX)
+
+	for y in range(TILE_PX):
+		for x in range(TILE_PX):
+			if x == 0 or x == TILE_PX - 1 or y == 0 or y == TILE_PX - 1:
+				solid[y * TILE_PX + x] = 0
+			else:
+				solid[y * TILE_PX + x] = 1 if raw_tile.get_pixel(x, y).a >= 0.42 else 0
+
+	for y in range(TILE_PX):
+		for x in range(TILE_PX):
+			var idx: int = y * TILE_PX + x
+			if solid[idx] == 1:
+				var c: Color = raw_tile.get_pixel(x, y)
+				out.set_pixel(x, y, Color(
+					maxf(c.r, 0.045),
+					maxf(c.g, 0.035),
+					maxf(c.b, 0.032),
+					1.0
+				))
+			else:
+				var has_solid_nb: bool = (
+					(x > 0 and solid[idx - 1] == 1)
+					or (x + 1 < TILE_PX and solid[idx + 1] == 1)
+					or (y > 0 and solid[idx - TILE_PX] == 1)
+					or (y + 1 < TILE_PX and solid[idx + TILE_PX] == 1)
+				)
+				if has_solid_nb:
+					out.set_pixel(x, y, _PREVIEW_OUTLINE_INK)
+				else:
+					out.set_pixel(x, y, Color(0.0, 0.0, 0.0, 0.0))
+	return out
 
 
 static func _sample_palette_color(

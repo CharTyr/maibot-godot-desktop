@@ -14,7 +14,7 @@ extends Node
 ##     `session.release` requires a valid active `lease_id` owned by the calling connection.
 ##   - Per-resident isolated `request_id` replay receipts (cap 256 per resident) bound to `world_session.world_epoch`,
 ##     persisted via `export_state()`/`import_state()`, and wiped cleanly on `reset_for_slot_change()`.
-##   - All item mutations & `offer.respond` enforce `ValleyItemPolicy` and run inside `world_session.commit_item_op()`.
+##   - Item & journal mutations are delegated cleanly to mode-specific subclasses (e.g. `IsleResidentGateway`).
 
 signal lease_acquired(char_id: String, lease_id: String)
 signal lease_released(char_id: String, lease_id: String, reason: String)
@@ -72,7 +72,7 @@ const ALLOWED_VERBS: PackedStringArray = [
 ]
 
 var main_ctrl: Control = null
-var scene_loader: ValleySceneLoader = null
+var scene_loader: Variant = null
 var autonomy_director: Node = null
 var world_session = null
 var action_scheduler = null
@@ -80,12 +80,6 @@ var resident_needs = null
 
 var private_chat = PrivateChatStore.new()
 var resident_events = ResidentEvents.new()
-var _item_policy = null
-var item_policy:
-	get:
-		if _item_policy == null:
-			_item_policy = (load("res://scripts/valley_item_policy.gd")).new()
-		return _item_policy
 
 var tcp_server: TCPServer = null
 var active_port: int = 0
@@ -135,7 +129,7 @@ var _crypto: Crypto = Crypto.new()
 
 func setup(
 	p_main: Control = null,
-	p_loader: ValleySceneLoader = null,
+	p_loader: Variant = null,
 	p_autonomy: Node = null,
 	preferred_port: int = DEFAULT_PORT,
 	enable_tcp: bool = false
@@ -328,8 +322,6 @@ func reset_for_slot_change(new_slot: String = "") -> void:
 	_agent_queue_paused.clear()
 	_player_priority_holds.clear()
 	_pending_offers.clear()
-	if _item_policy != null:
-		_item_policy.pending_offers.clear()
 	_heard_speech.clear()
 	_wake_push_counts.clear()
 	_offline_wake_blocked_counts.clear()
@@ -663,12 +655,6 @@ func _build_offline_summary(cid_l: String) -> Dictionary:
 	var missed_ev_res: Dictionary = resident_events.read_since(cid_l, since_cursor, 32)
 	var missed_events: Array = missed_ev_res.get("events", [])
 	var recent_journal: Array[Dictionary] = []
-	var ws = _get_ws()
-	if ws != null and ws.get("journal_ledger") != null:
-		var all_j: Array[Dictionary] = ws.journal_ledger.query_entries(cid_l, 12, "")
-		for je in all_j:
-			if since_unix <= 0 or int(je.get("timestamp_unix", 0)) >= since_unix:
-				recent_journal.append(je)
 	var cur_act := _snapshot_resident_activity(cid_l)
 	return {
 		"since_cursor": since_cursor,
@@ -823,16 +809,8 @@ func create_pending_offer(
 		return {"ok": false, "reason": "owner_offline"}
 
 	var clean_iid := item_id.strip_edges()
-	var ws = _get_ws()
-	var policy_offer: Dictionary = {}
-	if not clean_iid.is_empty() and mode_l in ["give", "borrow", "show"] and ws != null and ws.get("item_ledger") != null:
-		var po_res: Dictionary = item_policy.offer_item(ws.item_ledger, from_l, to_l, clean_iid, mode_l, note.strip_edges())
-		if not bool(po_res.get("ok", false)):
-			return po_res
-		policy_offer = (po_res["offer"] as Dictionary).duplicate(true)
-
 	_offer_seq += 1
-	var oid := String(policy_offer.get("offer_id", "offer_%d_%d" % [int(Time.get_unix_time_from_system()), _offer_seq]))
+	var oid := "offer_%d_%d" % [int(Time.get_unix_time_from_system()), _offer_seq]
 	var offer := {
 		"offer_id": oid,
 		"from_id": from_l,
@@ -841,7 +819,7 @@ func create_pending_offer(
 		"item_id": clean_iid,
 		"note": note.strip_edges(),
 		"status": "pending",
-		"has_policy_offer": not policy_offer.is_empty(),
+		"has_policy_offer": false,
 		"created_unix": int(Time.get_unix_time_from_system()),
 	}
 	_pending_offers[oid] = offer
@@ -1719,6 +1697,14 @@ func _item_world_distance(my_pos: Vector3, loc: Dictionary) -> float:
 	return 0.0
 
 
+static func _scene_display_name(sc_path: String) -> String:
+	var p := sc_path.strip_edges()
+	if p.is_empty():
+		return "小岛"
+	var base := p.get_file().get_basename()
+	return base if not base.is_empty() else p
+
+
 func _handle_observe(bound_cid: String) -> Dictionary:
 	var ws = _get_ws()
 	var act := _find_actor(bound_cid)
@@ -1729,7 +1715,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			if _norm_cid(String(rk)) == bound_cid and res_map[rk] is Dictionary:
 				sc_path = String((res_map[rk] as Dictionary).get("scene_path", sc_path))
 				break
-	var place_name: String = String((load("res://scripts/valley_journal_ledger.gd")).call("scene_display_name", sc_path))
+	var place_name: String = _scene_display_name(sc_path)
 	var my_pos := act.current_anchor_pos if act != null else Vector3.ZERO
 	var in_live_scene := (act != null and scene_loader != null and sc_path == scene_loader.current_scene_path)
 
@@ -1759,57 +1745,9 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 				"activity_kind": String(other_act.get("kind", "")),
 			})
 
-	# 2. Reachable items (<=4.5m) & Visible room/yard items (<=12.5m, carrying food aroma/temperature)
+	# 2. Reachable items & Visible room/yard items (populated by mode subclass when needed)
 	var reachable_items: Array[Dictionary] = []
 	var visible_items: Array[Dictionary] = []
-	if ws != null and ws.get("item_ledger") != null:
-		var ledger = ws.item_ledger
-		var all_items: Array[Dictionary] = ledger.list_items({})
-		for it in all_items:
-			var loc: Dictionary = it.get("location", {})
-			var lkind := String(loc.get("kind", ""))
-			var include_reach := false
-			var include_vis := false
-			var item_dist := 0.0
-			if lkind in ["held", "backpack"] and _norm_cid(String(loc.get("holder_id", ""))) == bound_cid:
-				include_reach = true
-				include_vis = true
-			elif lkind in ["world_surface", "world_ground"] and String(loc.get("scene_path", "")) == sc_path:
-				if in_live_scene:
-					item_dist = _item_world_distance(my_pos, loc)
-					include_reach = (item_dist <= MAX_REACH_DIST_M)
-					include_vis = (item_dist <= 12.5)
-				else:
-					include_reach = true
-					include_vis = true
-			if not include_reach and not include_vis:
-				continue
-			var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
-			var entry := {
-				"item_id": String(it.get("item_id", "")),
-				"kind": String(it.get("kind", "")),
-				"title": String(it.get("title", "")),
-				"location_kind": lkind,
-				"host_uid": String(loc.get("host_uid", "")),
-				"owner_scope": String(it.get("owner_scope", "private")),
-				"owner_id": _norm_cid(String(it.get("owner_id", ""))),
-				"distance_m": snappedf(item_dist, 0.1),
-			}
-			if st.has("reading_progress"):
-				entry["reading_progress"] = snappedf(float(st.get("reading_progress", 0.0)), 0.0001)
-				entry["pages_read"] = int(st.get("pages_read", 0))
-				entry["total_pages"] = int(st.get("total_pages", 120))
-			if st.has("temp_label") or st.has("temp_c"):
-				var tc := float(st.get("temp_c", 22.0))
-				entry["temp_label"] = String(st.get("temp_label", "热气腾腾" if tc >= 55.0 else ("温热" if tc >= 40.0 else "放凉了")))
-			if st.has("servings_left") or st.has("servings_remaining"):
-				entry["servings_left"] = int(st.get("servings_left", st.get("servings_remaining", 1)))
-			if st.has("flavor_zh") and not String(st.get("flavor_zh", "")).is_empty():
-				entry["flavor_zh"] = String(st.get("flavor_zh", ""))
-			if include_reach:
-				reachable_items.append(entry)
-			if include_vis:
-				visible_items.append(entry)
 
 	# 3. Local activities & open slots (seats & affordances in current scene)
 	var activities_and_slots: Array[Dictionary] = []
@@ -1833,7 +1771,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 				var st_d: Dictionary = (rec.get("capabilities", {}) as Dictionary).get("state", {})
 				exits.append({
 					"portal_uid": String(rdata.get("inst_uid", "")),
-					"label": String((load("res://scripts/valley_journal_ledger.gd")).call("scene_display_name", p_to)),
+					"label": _scene_display_name(p_to),
 					"target_scene": p_to,
 					"locked": bool(st_d.get("locked", false)),
 				})
@@ -1842,7 +1780,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			if not ex_to.is_empty():
 				exits.append({
 					"portal_uid": "room_exit_door",
-					"label": String((load("res://scripts/valley_journal_ledger.gd")).call("scene_display_name", ex_to)),
+					"label": _scene_display_name(ex_to),
 					"target_scene": ex_to,
 					"locked": false,
 				})
@@ -1923,15 +1861,6 @@ func _handle_activity(bound_cid: String) -> Dictionary:
 	var progress := float(act_rec.get("current_progress", act_rec.get("progress", 0.0)))
 	var item_id := String(act_rec.get("item_id", ""))
 	var item_title := String(act_rec.get("item_title", ""))
-	var ws = _get_ws()
-	if not item_id.is_empty() and ws != null and ws.get("item_ledger") != null:
-		var it: Dictionary = ws.item_ledger.get_item(item_id)
-		if not it.is_empty():
-			var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
-			if st.has("reading_progress"):
-				progress = float(st["reading_progress"])
-			if item_title.is_empty():
-				item_title = String(it.get("title", ""))
 	var queued: Array[Dictionary] = []
 	for qv in _agent_queues.get(bound_cid, []):
 		if qv is Dictionary:
@@ -2055,33 +1984,11 @@ func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary
 	return exec_res
 
 
-func _policy_check_item(ws, bound_cid: String, item_id: String, verb: String) -> Dictionary:
-	var it: Dictionary = ws.item_ledger.get_item(item_id)
-	if it.is_empty():
-		return {"ok": false, "allowed": false, "reason": "item_not_found"}
-	var owner_l := _norm_cid(String(it.get("owner_id", "")))
-	var owner_online := true
-	if not owner_l.is_empty() and owner_l != bound_cid:
-		owner_online = is_agent_online(owner_l)
-	var ctx := {}
-	if ws.get("household") is Dictionary:
-		var hh: Dictionary = ws.get("household")
-		if hh.get("residents_on_island", null) is Array:
-			ctx["household_members"] = hh["residents_on_island"]
-	return item_policy.can_use(ws.item_ledger, bound_cid, item_id, verb, owner_online, ctx)
-
-
 func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -> Dictionary:
-	var ws = _get_ws()
 	var act := _find_actor(bound_cid)
-	var solar_hr := float(main_ctrl.get("solar_hour")) if main_ctrl != null else 10.5
 	match verb:
 		"read", "continue_reading":
 			var req_iid := String(args.get("item_id", "")).strip_edges()
-			if not req_iid.is_empty() and ws != null and ws.get("item_ledger") != null:
-				var p_read := _policy_check_item(ws, bound_cid, req_iid, "read")
-				if not bool(p_read.get("allowed", false)):
-					return {"ok": false, "reason": String(p_read.get("reason", "permission_denied"))}
 			var cur_act := _snapshot_resident_activity(bound_cid)
 			if String(cur_act.get("kind", "")) == "reading":
 				var cur_iid := String(cur_act.get("item_id", ""))
@@ -2158,53 +2065,8 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 				record_heard_speech(bound_cid, tx, act.current_anchor_pos, hear_r, String(args.get("directed_to", "")))
 			return {"ok": true, "emote": em, "text": tx}
 
-		"pickup_item":
-			if ws == null or ws.get("item_ledger") == null:
-				return {"ok": false, "reason": "session_not_ready"}
-			var pk_iid := String(args.get("item_id", "")).strip_edges()
-			var p_pk := _policy_check_item(ws, bound_cid, pk_iid, "pickup")
-			if not bool(p_pk.get("allowed", false)):
-				return {"ok": false, "reason": String(p_pk.get("reason", "permission_denied"))}
-			var it_pk: Dictionary = ws.item_ledger.get_item(pk_iid)
-			if act != null:
-				var loc_pk: Dictionary = it_pk.get("location", {})
-				if String(loc_pk.get("kind", "")) in ["world_surface", "world_ground"]:
-					var dist_pk := _item_world_distance(act.current_anchor_pos, loc_pk)
-					if dist_pk > MAX_REACH_DIST_M:
-						return {"ok": false, "reason": "target_out_of_reach", "distance_m": snappedf(dist_pk, 0.1)}
-			var to_hand := bool(args.get("to_hand", true))
-			return ws.commit_item_op(scene_loader, solar_hr, func() -> Dictionary:
-				return ws.item_ledger.pickup_item(scene_loader, bound_cid, pk_iid, to_hand)
-			)
-
-		"stow_item":
-			if ws == null or ws.get("item_ledger") == null:
-				return {"ok": false, "reason": "session_not_ready"}
-			var st_iid := String(args.get("item_id", "")).strip_edges()
-			if not st_iid.is_empty():
-				var p_st := _policy_check_item(ws, bound_cid, st_iid, "stow")
-				if not bool(p_st.get("allowed", false)):
-					return {"ok": false, "reason": String(p_st.get("reason", "permission_denied"))}
-			return ws.commit_item_op(scene_loader, solar_hr, func() -> Dictionary:
-				return ws.item_ledger.stow_held_item(scene_loader, bound_cid, st_iid)
-			)
-
-		"place_item":
-			if ws == null or ws.get("item_ledger") == null:
-				return {"ok": false, "reason": "session_not_ready"}
-			var pl_iid := String(args.get("item_id", "")).strip_edges()
-			var p_pl := _policy_check_item(ws, bound_cid, pl_iid, "move_local")
-			if not bool(p_pl.get("allowed", false)):
-				return {"ok": false, "reason": String(p_pl.get("reason", "permission_denied"))}
-			var target_spec := {
-				"host_uid": String(args.get("host_uid", "")),
-				"local_x": float(args.get("local_x", 0.0)),
-				"local_z": float(args.get("local_z", 0.0)),
-				"rot_y_rel": float(args.get("rot_y_rel", 0.0)),
-			}
-			return ws.commit_item_op(scene_loader, solar_hr, func() -> Dictionary:
-				return ws.item_ledger.place_item_on_surface(scene_loader, bound_cid, pl_iid, target_spec)
-			)
+		"pickup_item", "stow_item", "place_item":
+			return {"ok": false, "reason": "session_not_ready"}
 
 		"interact":
 			if act == null or scene_loader == null or scene_loader.capability_bus == null:
@@ -2283,11 +2145,7 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			return autonomy_director.navigation_service.request_navigate(act, Vector3.ZERO, dest_sc, {"portal_uid": p_uid, "auto_switch_scene": false, "owner": "agent"}, autonomy_director.nav_graph, scene_loader)
 
 		"annotate_journal":
-			if ws == null or ws.get("journal_ledger") == null:
-				return {"ok": false, "reason": "journal_unavailable"}
-			var eid_a := String(args.get("entry_id", "")).strip_edges()
-			var note_a := String(args.get("note", args.get("text", ""))).strip_edges()
-			return ws.journal_ledger.annotate_entry(eid_a, bound_cid, note_a)
+			return {"ok": false, "reason": "journal_unavailable"}
 
 		"post_letter":
 			if main_ctrl == null or main_ctrl.get("gameplay_runtime") == null:
@@ -2443,32 +2301,6 @@ func _handle_offer_respond(cd: Dictionary, bound_cid: String, params: Dictionary
 		return {"ok": false, "reason": "offer_already_resolved", "status": String(offer.get("status", ""))}
 
 	var transfer_done := false
-	var ws = _get_ws()
-	var iid := String(offer.get("item_id", ""))
-	var mode_s := String(offer.get("mode", ""))
-	var solar_hr := float(main_ctrl.get("solar_hour")) if main_ctrl != null else 10.5
-	var wt := _resolve_world_time_dict()
-	var day_ser := int(wt.get("day_serial", 1))
-
-	if not iid.is_empty() and mode_s in ["give", "borrow", "show"] and ws != null and ws.get("item_ledger") != null:
-		var policy_offer: Dictionary = item_policy.pending_offers.get(oid, offer).duplicate(true)
-		var commit_res: Dictionary = ws.commit_item_op(scene_loader, solar_hr, func() -> Dictionary:
-			return item_policy.resolve_offer(
-				ws.item_ledger,
-				policy_offer,
-				accept,
-				bound_cid,
-				{
-					"recipient_online": true,
-					"allow_storage_fallback": false,
-					"day_serial": day_ser,
-				}
-			)
-		)
-		if not bool(commit_res.get("ok", false)):
-			return commit_res
-		transfer_done = accept and (mode_s in ["give", "borrow"])
-
 	offer["status"] = "accepted" if accept else "declined"
 	offer["resolved_unix"] = int(Time.get_unix_time_from_system())
 	_pending_offers[oid] = offer
@@ -2491,7 +2323,7 @@ func _handle_offer_respond(cd: Dictionary, bound_cid: String, params: Dictionary
 	return out
 
 
-func _handle_journal_personal(bound_cid: String, params: Dictionary) -> Dictionary:
+func _handle_journal_personal(_bound_cid: String, params: Dictionary) -> Dictionary:
 	if params.has("limit") and params["limit"] != null and not _is_int_like(params["limit"]):
 		return _param_error("limit", "int")
 	if params.has("kind") and params["kind"] != null and typeof(params["kind"]) != TYPE_STRING:
@@ -2500,24 +2332,4 @@ func _handle_journal_personal(bound_cid: String, params: Dictionary) -> Dictiona
 		return _param_error("min_day", "int")
 	if params.has("max_day") and params["max_day"] != null and not _is_int_like(params["max_day"]):
 		return _param_error("max_day", "int")
-	var ws = _get_ws()
-	if ws == null or ws.get("journal_ledger") == null:
-		return {"ok": false, "reason": "session_not_ready"}
-	var jl = ws.journal_ledger
-	var limit := int(params.get("limit", 24))
-	var kind := String(params.get("kind", "")).strip_edges()
-	var entries: Array[Dictionary] = []
-	if params.has("min_day") or params.has("max_day"):
-		var min_d := int(params.get("min_day", 1))
-		var max_d := int(params.get("max_day", min_d))
-		entries = jl.query_by_day_range(min_d, max_d, bound_cid, kind)
-		if limit > 0 and entries.size() > limit:
-			entries = entries.slice(entries.size() - limit)
-	else:
-		entries = jl.query_entries(bound_cid, limit, kind)
-	return {
-		"ok": true,
-		"char_id": bound_cid,
-		"count": entries.size(),
-		"entries": entries,
-	}
+	return {"ok": false, "reason": "session_not_ready"}

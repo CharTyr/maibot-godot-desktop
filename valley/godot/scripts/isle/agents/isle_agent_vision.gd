@@ -6,6 +6,15 @@ var _requests := {}
 var _last_ms := {}
 
 
+func check_and_mark_cooldown(cid: String, now_ms: int = -1) -> Dictionary:
+	var now := now_ms if now_ms >= 0 else Time.get_ticks_msec()
+	var elapsed := now - int(_last_ms.get(cid, -1000))
+	if elapsed < 700:
+		return {"ok": false, "reason": "camera_cooling", "retry_ms": 700 - elapsed}
+	_last_ms[cid] = now
+	return {"ok": true}
+
+
 func clear(cid: String) -> void:
 	var job: Dictionary = _requests.get(cid, {})
 	if is_instance_valid(job.get("viewport")):

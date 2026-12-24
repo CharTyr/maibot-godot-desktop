@@ -87,11 +87,23 @@ static func _reaction(text: String) -> String:
 	return "happy"
 
 
+static func _has_forbidden_control_chars(text: String) -> bool:
+	for i in range(text.length()):
+		var cp := text.unicode_at(i)
+		if cp < 0x20 or cp == 0x7F:
+			return true
+		if cp == 0x061C or cp == 0x200E or cp == 0x200F or cp == 0xFEFF:
+			return true
+		if (cp >= 0x202A and cp <= 0x202E) or (cp >= 0x2066 and cp <= 0x2069):
+			return true
+	return false
+
+
 static func talk(k: Node, cid: String, args: Dictionary) -> Dictionary:
 	if not args.get("text") is String:
 		return {"ok": false, "reason": "invalid_params"}
 	var text: String = args.text.strip_edges()
-	if text.is_empty() or text.length() > 100 or "\n" in text or "\r" in text:
+	if text.is_empty() or text.length() > 100 or _has_forbidden_control_chars(text):
 		return {"ok": false, "reason": "invalid_text"}
 	if not can_talk(k):
 		return {"ok": false, "reason": "not_in_earshot"}

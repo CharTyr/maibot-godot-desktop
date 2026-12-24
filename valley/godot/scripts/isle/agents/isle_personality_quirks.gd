@@ -158,3 +158,60 @@ static func pick_signature_idle_quirk(temperament: String, is_chilly_or_wet: boo
 			if rng_roll < 0.48:
 				return {"action": "hum_sway", "emote": "music"}
 			return {"action": "stretch_yawn", "emote": ""}
+
+
+static func pick_co_focus_style(temperament: String = "dreamy") -> Dictionary:
+	## Maps read-only temperament archetype onto a serene Pomodoro Co-Focus ambient style (G2).
+	match temperament.strip_edges().to_lower():
+		"thinker":
+			return {
+				"style_id": "book_desk",
+				"temperament": "thinker",
+				"preferred_vignettes": ["bookshelf_browse", "read", "workbench", "window_peek"],
+				"preferred_furniture_tags": ["desk", "bookshelf", "seat"],
+				"prop": "book",
+				"action": "turn_page",
+				"posture": "reading",
+				"emote": "book",
+				"outdoor_context": "bench",
+			}
+		"lively":
+			return {
+				"style_id": "easel_sketch",
+				"temperament": "lively",
+				"preferred_vignettes": ["easel", "workbench", "floor_sit", "window_peek"],
+				"preferred_furniture_tags": ["easel", "workbench", "seat"],
+				"prop": "paintbrush",
+				"action": "sketch_paint",
+				"posture": "",
+				"emote": "star",
+				"outdoor_context": "flower",
+			}
+		"cool":
+			return {
+				"style_id": "coffee_fireside",
+				"temperament": "cool",
+				"preferred_vignettes": ["hearth", "sit", "window_peek", "floor_sit"],
+				"preferred_furniture_tags": ["hearth", "seat"],
+				"prop": "coffee_cup",
+				"action": "sip_drink",
+				"posture": "",
+				"emote": "coffee",
+				"outdoor_context": "campfire",
+			}
+		_:
+			return {
+				"style_id": "window_tea",
+				"temperament": "dreamy",
+				"preferred_vignettes": ["window_peek", "sit", "floor_sit", "bookshelf_browse"],
+				"preferred_furniture_tags": ["window", "seat"],
+				"prop": "tea_cup",
+				"action": "window_peek",
+				"posture": "",
+				"emote": "tea",
+				"outdoor_context": "bench",
+			}
+
+
+static func pick_co_focus_style_for(villagers: Variant, cid: String = "clover") -> Dictionary:
+	return pick_co_focus_style(resolve_temperament(villagers, cid))

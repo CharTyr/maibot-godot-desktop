@@ -57,6 +57,8 @@ var _res_prev_rect: Rect2 = Rect2()
 var _res_next_rect: Rect2 = Rect2()
 var _issue_rect: Rect2 = Rect2()
 var _revoke_rect: Rect2 = Rect2()
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 
 
 func _ready() -> void:
@@ -177,13 +179,19 @@ func _load_saved_settings(apply_buses: bool = true) -> void:
 
 
 func _save_settings() -> void:
-	var payload := {
-		"ambience_volume": ambience_level,
-		"sfx_volume": sfx_level,
-		"ambience_muted": ambience_level == "off",
-		"sfx_muted": sfx_level == "off",
-		"quality_mode": quality_mode,
-	}
+	# Read-merge-write so unrelated keys (e.g. resident_ws_url) in audio_settings.json are never wiped.
+	var payload: Dictionary = {}
+	if FileAccess.file_exists(SETTINGS_FILE_PATH):
+		var existing_raw := FileAccess.get_file_as_string(SETTINGS_FILE_PATH)
+		if not existing_raw.is_empty():
+			var existing_parsed: Variant = JSON.parse_string(existing_raw)
+			if existing_parsed is Dictionary:
+				payload = (existing_parsed as Dictionary).duplicate(true)
+	payload["ambience_volume"] = ambience_level
+	payload["sfx_volume"] = sfx_level
+	payload["ambience_muted"] = ambience_level == "off"
+	payload["sfx_muted"] = sfx_level == "off"
+	payload["quality_mode"] = quality_mode
 	var fa := FileAccess.open(SETTINGS_FILE_PATH, FileAccess.WRITE)
 	if fa != null:
 		fa.store_string(JSON.stringify(payload, "\t"))
@@ -352,11 +360,12 @@ func _issue_token_for_selected() -> void:
 					resident_gateway.call("start_listening")
 		var tok := String(res.get("token", ""))
 		var copied := false
+		var is_web := OS.has_feature("web")
 		if not tok.is_empty() and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
 			DisplayServer.clipboard_set(tok)
-			copied = DisplayServer.get_name() != "headless"
+			copied = is_web or DisplayServer.get_name() != "headless"
 		if copied:
-			_feedback_text = "已复制"
+			_feedback_text = "已请求复制" if is_web else "已复制"
 		elif not tok.is_empty() and resident_gateway.has_method("save_local_token_fallback") and bool(resident_gateway.call("save_local_token_fallback", rid, tok)):
 			_feedback_text = "已存本地目录"
 		elif not tok.is_empty():
@@ -412,6 +421,8 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
+	_layout_dirty = false
+	_layout_vp_size = vs
 	_tier = M.ui_tier(vs)
 	_is_compact = (_tier != M.TIER_DESKTOP)
 	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 760.0 and vs.y >= 480.0)
@@ -494,9 +505,6 @@ func _compute_layout() -> void:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
-		if (event as InputEventKey).keycode == KEY_ESCAPE:
-			close_modal(); accept_event(); return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -553,7 +561,8 @@ func _gui_input(event: InputEvent) -> void:
 func _draw() -> void:
 	if not is_open:
 		return
-	_compute_layout()
+	if _layout_dirty or _layout_vp_size != size:
+		_compute_layout()
 	var f := M.get_body_font()
 	if f == null:
 		return

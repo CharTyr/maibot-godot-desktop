@@ -64,6 +64,11 @@ var _claim_all_rect: Rect2 = Rect2()
 var _goto_inbox_rect: Rect2 = Rect2()
 var _can_click_claim: bool = false
 var _can_click_claim_all: bool = false
+var _total_pages: int = 1
+var _wrapped_cache_key: String = ""
+var _wrapped_cache_lines: PackedStringArray = PackedStringArray()
+var _almanac_cache_key: String = ""
+var _almanac_cache: Dictionary = {}
 
 
 func _ready() -> void:
@@ -102,6 +107,7 @@ func set_almanac_context(ctx: Dictionary) -> void:
 		world_seed = int(ctx["world_seed"])
 	if ctx.has("thumb_baker") and ctx["thumb_baker"] != null:
 		thumb_baker = ctx["thumb_baker"]
+	_almanac_cache_key = ""
 	if is_open:
 		queue_redraw()
 
@@ -117,6 +123,8 @@ func open_modal(initial_tab: int = 0) -> void:
 	_page = 0
 	_body_scroll_line = 0
 	_tab_anim_elapsed = 0.0
+	_wrapped_cache_key = ""
+	_almanac_cache_key = ""
 	_kstate.reset(self)
 	if mailbox != null and not mailbox.letters.is_empty():
 		_selected_id = String(mailbox.letters[0]["id"])
@@ -136,6 +144,15 @@ func close_modal() -> void:
 		return
 	is_open = false
 	set_process(false)
+	_row_rects.clear()
+	_pag_rects.clear()
+	_claim_rect = Rect2()
+	_claim_all_rect = Rect2()
+	_goto_inbox_rect = Rect2()
+	_can_click_claim = false
+	_can_click_claim_all = false
+	_wrapped_cache_key = ""
+	_almanac_cache_key = ""
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -164,6 +181,12 @@ func _switch_tab(tab_idx: int) -> void:
 		return
 	_active_tab = next_t
 	_tab_anim_elapsed = 0.0
+	_row_rects.clear()
+	_pag_rects.clear()
+	_goto_inbox_rect = Rect2()
+	_can_click_claim = false
+	_can_click_claim_all = false
+	_almanac_cache_key = ""
 	_kstate.reset(self)
 	if _active_tab == 0 and mailbox != null and not _selected_id.is_empty():
 		for l in mailbox.letters:
@@ -175,6 +198,98 @@ func _switch_tab(tab_idx: int) -> void:
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	_compute_layout()
 	queue_redraw()
+
+
+static func _calc_pag_rects(r: Rect2, total_pages: int, compact: bool) -> Dictionary:
+	if total_pages <= 1:
+		return {"prev_rect": Rect2(), "mid_rect": Rect2(), "next_rect": Rect2()}
+	var btn_w := 22.0 if compact else 28.0
+	var mid_w := 48.0 if compact else 58.0
+	var total_w := btn_w * 2.0 + mid_w + 8.0
+	var x0 := roundf(r.position.x + (r.size.x - total_w) * 0.5)
+	var y0 := roundf(r.position.y)
+	var h := roundf(r.size.y)
+	return {
+		"prev_rect": Rect2(x0, y0, btn_w, h),
+		"mid_rect": Rect2(x0 + btn_w + 4.0, y0, mid_w, h),
+		"next_rect": Rect2(x0 + btn_w + 4.0 + mid_w + 4.0, y0, btn_w, h),
+	}
+
+
+func _find_selected_letter() -> Dictionary:
+	if mailbox == null or _selected_id.is_empty():
+		return {}
+	for l_all in mailbox.letters:
+		if String(l_all.get("id", "")) == _selected_id:
+			return l_all as Dictionary
+	return {}
+
+
+func _get_wrapped_body(mail_id: String, body_txt: String, wrap_w: float) -> PackedStringArray:
+	var key := "%s|%d|%d" % [mail_id, int(roundf(wrap_w)), body_txt.hash()]
+	if key != _wrapped_cache_key:
+		_wrapped_cache_key = key
+		_wrapped_cache_lines = M.wrap_text_px(body_txt, wrap_w, 12)
+	return _wrapped_cache_lines
+
+
+func _get_almanac_snapshot() -> Dictionary:
+	var cur_dk := 0
+	var hw_dk := 0
+	var hemi := "north"
+	var season_id := "spring"
+	var dt := {"year": 2026, "month": 6, "day": 15, "weekday": 1}
+	if clock != null:
+		cur_dk = int(clock.call("get_current_day_key")) if clock.has_method("get_current_day_key") else 0
+		hw_dk = int(clock.get("high_water_day_key")) if clock.get("high_water_day_key") != null else cur_dk
+		hemi = String(clock.get("hemisphere")) if clock.get("hemisphere") != null else "north"
+		season_id = String(clock.call("get_season_id")) if clock.has_method("get_season_id") else "spring"
+		if clock.has_method("get_datetime"):
+			dt = clock.call("get_datetime") as Dictionary
+		if cur_dk > 0:
+			var gdt := IsleClockScript.get_game_day_datetime(cur_dk)
+			dt["month"] = int(gdt.get("month", dt.get("month", 6)))
+			dt["day"] = int(gdt.get("day", dt.get("day", 15)))
+			dt["weekday"] = IsleClockScript.get_game_day_weekday(cur_dk)
+	var iname := String(onboarding.get("island_name")) if (onboarding != null and onboarding.get("island_name") != null and not String(onboarding.get("island_name")).is_empty()) else "MaiValley"
+	var key := "%d|%d|%s|%s|%d|%s" % [cur_dk, hw_dk, hemi, season_id, world_seed, iname]
+	if key == _almanac_cache_key and not _almanac_cache.is_empty():
+		return _almanac_cache
+	var w_today := IsleWeatherScript.day(world_seed, cur_dk, hemi)
+	var w_tomorrow := IsleWeatherScript.day(world_seed, cur_dk + 1, hemi)
+	var ev_name := ""
+	if seasonal_events != null and clock != null and seasonal_events.has_method("build_public_observation"):
+		var ev_obs: Dictionary = seasonal_events.call("build_public_observation", clock, db) as Dictionary
+		if bool(ev_obs.get("active", false)):
+			ev_name = String(ev_obs.get("name", ""))
+	var feat_id := ""
+	var feat_price := 0
+	var hot_id := ""
+	if shop != null:
+		var dl_arr: Variant = shop.get("daily_limited")
+		if dl_arr is Array and not (dl_arr as Array).is_empty():
+			var d0 := (dl_arr as Array)[0] as Dictionary
+			feat_id = String(d0.get("id", ""))
+			feat_price = int(d0.get("price", 0))
+		hot_id = String(shop.get("hot_item_id")) if shop.get("hot_item_id") != null else ""
+	if feat_id.is_empty():
+		feat_id = hot_id if not hot_id.is_empty() else "camp_lantern"
+	if feat_price <= 0 and db != null:
+		feat_price = int(db.get_item(feat_id).get("buy_price", 0))
+	_almanac_cache_key = key
+	_almanac_cache = {
+		"dt": dt,
+		"iname": iname,
+		"w_today": w_today,
+		"wt_meta": _weather_meta(w_today),
+		"wtm_meta": _weather_meta(w_tomorrow),
+		"sea_meta": _season_meta(season_id),
+		"ev_name": ev_name,
+		"feat_id": feat_id,
+		"feat_price": feat_price,
+		"hot_id": hot_id,
+	}
+	return _almanac_cache
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -247,16 +362,55 @@ func _compute_layout() -> void:
 	var btn_y := roundf(sheet_end_y - footer_h + (footer_h - cl_h) * 0.5)
 	_claim_rect = Rect2(sheet_end_x - rpad - cl_w, btn_y, cl_w, cl_h)
 	var all_w := 66.0 if _tier != M.TIER_DESKTOP else 76.0
-	_claim_all_rect = Rect2(_claim_rect.position.x - all_w - 5.0, btn_y, all_w, cl_h)
-	_goto_inbox_rect = Rect2()
+	var sel_l := _find_selected_letter() if _active_tab == 0 else {}
+	var sel_att := sel_l.get("attachment", {}) as Dictionary
+	var can_cl := _active_tab == 0 and (not sel_att.is_empty()) and (not bool(sel_l.get("claimed", true)))
+	var uncl_n := mailbox.unclaimed_count() if mailbox != null else 0
+	_can_click_claim = can_cl
+	_can_click_claim_all = (_active_tab == 0 and not sel_l.is_empty() and uncl_n >= 2)
+	if can_cl:
+		_claim_all_rect = Rect2(_claim_rect.position.x - all_w - 5.0, btn_y, all_w, cl_h)
+	else:
+		_claim_all_rect = Rect2(sheet_end_x - rpad - all_w, btn_y, all_w, cl_h)
+
+	if _active_tab == 1:
+		var area_r := Rect2(px + pad, body_y, pw - pad * 2.0, body_h)
+		var sp := 6.0 if _is_compact else 10.0
+		var sheet := Rect2(area_r.position.x + sp, area_r.position.y + sp, area_r.size.x - sp * 2.0, area_r.size.y - sp * 2.0)
+		var in_pad := 10.0 if _is_compact else 16.0
+		var ix := sheet.position.x + in_pad
+		var iy := sheet.position.y + (8.0 if _is_compact else 12.0)
+		var iw := sheet.size.x - in_pad * 2.0
+		var mast_h := 24.0 if _tier != M.TIER_DESKTOP else 26.0
+		var rule_y := iy + mast_h + (10.0 if _is_compact else 11.0)
+		var col_y := rule_y + 3.0 + (11.0 if _is_compact else 13.0)
+		var col_h := sheet.end.y - (8.0 if _is_compact else 12.0) - col_y
+		var col_gap := 8.0 if _is_compact else 14.0
+		var card_gap := 8.0 if _is_compact else 12.0
+		var alm_left_w := roundf((iw - col_gap) * 0.54)
+		var alm_right_x := ix + alm_left_w + col_gap
+		var alm_right_w := iw - alm_left_w - col_gap
+		var foot_strip_h := 36.0 if _tier != M.TIER_DESKTOP else 40.0
+		var c3_h := col_h - foot_strip_h - card_gap
+		var c4_y := col_y + c3_h + card_gap
+		var c4_r := Rect2(alm_right_x, c4_y, alm_right_w, col_y + col_h - c4_y)
+		var c4_pad_x := 8.0 if _is_compact else 12.0
+		var go_w := 80.0 if _is_compact else 86.0
+		var go_h := 24.0 if _is_compact else 28.0
+		_goto_inbox_rect = Rect2(c4_r.end.x - c4_pad_x - go_w, roundf(c4_r.position.y + (c4_r.size.y - go_h) * 0.5), go_w, go_h)
+	else:
+		_goto_inbox_rect = Rect2()
 
 	_row_rects.clear()
-	if mailbox != null:
+	_pag_rects.clear()
+	_total_pages = 1
+	if _active_tab == 0 and mailbox != null:
 		var rh := 40.0 if _tier != M.TIER_DESKTOP else 44.0
-		var pag_reserve := 26.0
+		var pag_h := 20.0 if _tier != M.TIER_DESKTOP else 22.0
+		var pag_reserve := pag_h + 6.0
 		var max_r := maxi(1, int(floor((body_h - 14.0 - pag_reserve) / (rh + 4.0))))
-		var total_p := maxi(1, int(ceil(float(mailbox.letters.size()) / float(max_r))))
-		_page = clampi(_page, 0, total_p - 1)
+		_total_pages = maxi(1, int(ceil(float(mailbox.letters.size()) / float(max_r))))
+		_page = clampi(_page, 0, _total_pages - 1)
 		var s0 := _page * max_r
 		for k in range(mini(max_r, mailbox.letters.size() - s0)):
 			var l := mailbox.letters[s0 + k]
@@ -265,6 +419,8 @@ func _compute_layout() -> void:
 				"letter": l,
 				"rect": Rect2(px + pad + 7.0, body_y + 7.0 + float(k) * (rh + 4.0), left_w - 14.0, rh),
 			})
+		var pag_r := Rect2(_left_rect.position.x + 6.0, _left_rect.end.y - pag_h - 4.0, _left_rect.size.x - 12.0, pag_h)
+		_pag_rects = _calc_pag_rects(pag_r, _total_pages, is_tiny)
 
 
 func _trigger_claim_all() -> void:
@@ -296,9 +452,6 @@ func _trigger_claim_all() -> void:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
-		if (event as InputEventKey).keycode == KEY_ESCAPE:
-			close_modal(); accept_event(); return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -307,21 +460,24 @@ func _gui_input(event: InputEvent) -> void:
 			if _active_tab == 0:
 				if _right_rect.has_point(mp) and _body_max_scroll > 0:
 					_body_scroll_line = maxi(0, _body_scroll_line - 1)
-				else:
-					if _page > 0:
-						_page -= 1
-						ValleyPocketUiTheme.play_sfx("tab", self)
-				queue_redraw()
+					queue_redraw()
+				elif _page > 0:
+					_page -= 1
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					_compute_layout()
+					queue_redraw()
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if _active_tab == 0:
 				if _right_rect.has_point(mp) and _body_max_scroll > 0:
 					_body_scroll_line = mini(_body_max_scroll, _body_scroll_line + 1)
-				else:
+					queue_redraw()
+				elif _page + 1 < _total_pages:
 					_page += 1
 					ValleyPocketUiTheme.play_sfx("tab", self)
-				queue_redraw()
+					_compute_layout()
+					queue_redraw()
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
@@ -352,13 +508,16 @@ func _gui_input(event: InputEvent) -> void:
 			if _page > 0:
 				_page -= 1
 				ValleyPocketUiTheme.play_sfx("tab", self)
-			queue_redraw()
+				_compute_layout()
+				queue_redraw()
 			accept_event()
 			return
 		if nr.has_area() and nr.has_point(mp):
-			_page += 1
-			ValleyPocketUiTheme.play_sfx("tab", self)
-			queue_redraw()
+			if _page + 1 < _total_pages:
+				_page += 1
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				_compute_layout()
+				queue_redraw()
 			accept_event()
 			return
 		for rr in _row_rects:
@@ -368,6 +527,7 @@ func _gui_input(event: InputEvent) -> void:
 					_selected_id = next_id
 					_body_scroll_line = 0
 					ValleyPocketUiTheme.play_sfx("tab", self)
+					_compute_layout()
 				if not bool((rr["letter"] as Dictionary).get("read", false)):
 					mark_read_requested.emit(_selected_id)
 				queue_redraw()
@@ -440,18 +600,14 @@ func _draw() -> void:
 
 	var tab_dy := IsleMotionScript.calc_tab_switch_offset_y(_tab_anim_elapsed)
 	if _active_tab == 1:
-		_can_click_claim = false
-		_can_click_claim_all = false
 		var body_y := hdr_y + hdr_h + 8.0
 		var body_h := _panel_rect.end.y - pad - body_y
-		_draw_almanac_tab(f, Rect2(px + pad, body_y + tab_dy, pw - pad * 2.0, body_h))
+		_draw_almanac_tab(f, Rect2(px + pad, body_y + tab_dy, pw - pad * 2.0, body_h), uncl, unrd)
 	else:
-		_draw_inbox_tab(f, tab_dy)
+		_draw_inbox_tab(f, tab_dy, uncl)
 
 
-func _draw_inbox_tab(f: Font, tab_dy: float) -> void:
-	_can_click_claim = false
-	_can_click_claim_all = false
+func _draw_inbox_tab(f: Font, tab_dy: float, uncl_total: int) -> void:
 	if mailbox == null:
 		return
 	var lr := Rect2(_left_rect.position + Vector2(0.0, tab_dy), _left_rect.size)
@@ -459,11 +615,7 @@ func _draw_inbox_tab(f: Font, tab_dy: float) -> void:
 	M.draw_lcd_screen(self, lr, false, true)
 	M.draw_lcd_screen(self, rr, false, false)
 
-	var sel_letter: Dictionary = {}
-	for l_all in mailbox.letters:
-		if String(l_all.get("id", "")) == _selected_id:
-			sel_letter = l_all
-			break
+	var sel_letter := _find_selected_letter()
 
 	# Left Letter List: Icon-First Status + interactive hover/press
 	for idx_r in range(_row_rects.size()):
@@ -488,19 +640,16 @@ func _draw_inbox_tab(f: Font, tab_dy: float) -> void:
 		M.draw_text(self, f, Vector2(tx_l, M.text_baseline_y(cf.position.y + 1.0, half_h, 12)), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 		M.draw_text(self, f, Vector2(tx_l, M.text_baseline_y(cf.position.y + half_h - 1.0, half_h, 12)), snd_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_SCREEN_DIM)
 
-	var rh := 40.0 if _tier != M.TIER_DESKTOP else 44.0
 	var pag_h := 20.0 if _tier != M.TIER_DESKTOP else 22.0
-	var max_r := maxi(1, int(floor((_left_rect.size.y - 14.0 - (pag_h + 6.0)) / (rh + 4.0))))
-	_pag_rects = M.draw_pagination_bar(
+	M.draw_pagination_bar(
 		self,
 		Rect2(lr.position.x + 6.0, lr.end.y - pag_h - 4.0, lr.size.x - 12.0, pag_h),
 		_page,
-		maxi(1, int(ceil(float(mailbox.letters.size()) / float(max_r)))),
+		_total_pages,
 		_tier == M.TIER_TINY,
 		_kstate
 	)
 
-	var uncl_total := mailbox.unclaimed_count()
 	if sel_letter.is_empty():
 		M.draw_empty_state(self, lr, "envelope_open", "暂无来信")
 		M.draw_empty_state(self, rr, "mail", "信箱空空的", "家园寄来的信件与包裹会出现在这里")
@@ -546,7 +695,7 @@ func _draw_inbox_tab(f: Font, tab_dy: float) -> void:
 	var line_h := 18.0 if _tier != M.TIER_DESKTOP else 20.0
 	var avail_h := maxf(line_h, footer_top - body_top_y - 4.0)
 	var vis_lines := maxi(1, int(floor(avail_h / line_h)))
-	var wrapped := M.wrap_text_px(String(sel_letter.get("body", "")), text_w - 10.0, 12)
+	var wrapped := _get_wrapped_body(_selected_id, String(sel_letter.get("body", "")), text_w - 10.0)
 	_body_max_scroll = maxi(0, wrapped.size() - vis_lines)
 	_body_scroll_line = clampi(_body_scroll_line, 0, _body_max_scroll)
 
@@ -644,7 +793,7 @@ func _weather_meta(w_info: Dictionary) -> Dictionary:
 	return {"icon": "sun", "label": "晴朗", "wet": false}
 
 
-func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
+func _draw_almanac_tab(f: Font, area_r: Rect2, uncl_n: int, unrd_n: int) -> void:
 	M.draw_lcd_screen(self, area_r, false, false)
 	var sp := 6.0 if _is_compact else 10.0
 	var sheet := Rect2(area_r.position.x + sp, area_r.position.y + sp, area_r.size.x - sp * 2.0, area_r.size.y - sp * 2.0)
@@ -655,34 +804,13 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	var iy := sheet.position.y + (8.0 if _is_compact else 12.0)
 	var iw := sheet.size.x - in_pad * 2.0
 
-	# Gather live clock, weather, visitor, festival & shop data gracefully
-	var cur_dk := 0
-	var hw_dk := 0
-	var hour := 10
-	var hemi := "north"
-	var season_id := "spring"
-	var dt := {"year": 2026, "month": 6, "day": 15, "weekday": 1}
-	if clock != null:
-		cur_dk = int(clock.call("get_current_day_key")) if clock.has_method("get_current_day_key") else 0
-		hw_dk = int(clock.get("high_water_day_key")) if clock.get("high_water_day_key") != null else cur_dk
-		hemi = String(clock.get("hemisphere")) if clock.get("hemisphere") != null else "north"
-		season_id = String(clock.call("get_season_id")) if clock.has_method("get_season_id") else "spring"
-		if clock.has_method("get_datetime"):
-			dt = clock.call("get_datetime") as Dictionary
-			hour = int(dt.get("hour", 10))
-		if cur_dk > 0:
-			var gdt := IsleClockScript.get_game_day_datetime(cur_dk)
-			dt["month"] = int(gdt.get("month", dt.get("month", 6)))
-			dt["day"] = int(gdt.get("day", dt.get("day", 15)))
-			dt["weekday"] = IsleClockScript.get_game_day_weekday(cur_dk)
-
-	var w_today := IsleWeatherScript.day(world_seed, cur_dk, hemi)
-	var w_tomorrow := IsleWeatherScript.day(world_seed, cur_dk + 1, hemi)
-	var wt_meta := _weather_meta(w_today)
-	var wtm_meta := _weather_meta(w_tomorrow)
-	var sea_meta := _season_meta(season_id)
-
-	var iname := String(onboarding.get("island_name")) if (onboarding != null and onboarding.get("island_name") != null and not String(onboarding.get("island_name")).is_empty()) else "MaiValley"
+	var snap := _get_almanac_snapshot()
+	var dt := snap["dt"] as Dictionary
+	var w_today := snap["w_today"] as Dictionary
+	var wt_meta := snap["wt_meta"] as Dictionary
+	var wtm_meta := snap["wtm_meta"] as Dictionary
+	var sea_meta := snap["sea_meta"] as Dictionary
+	var iname := String(snap["iname"])
 	var wd_s := WEEKDAY_ZH[clampi(int(dt.get("weekday", 1)), 0, 6)]
 	var date_s := "%d月%d日 · 周%s · %s" % [int(dt.get("month", 6)), int(dt.get("day", 15)), wd_s, String(sea_meta["label"])]
 
@@ -764,11 +892,7 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	var c2_div_y := c2_hdr_y + chdr_h + div_above
 	M.draw_hairline(self, c2_r.position.x + cp, c2_div_y, c2_r.size.x - cp * 2.0)
 
-	var ev_name := ""
-	if seasonal_events != null and clock != null and seasonal_events.has_method("build_public_observation"):
-		var ev_obs: Dictionary = seasonal_events.call("build_public_observation", clock, db) as Dictionary
-		if bool(ev_obs.get("active", false)):
-			ev_name = String(ev_obs.get("name", ""))
+	var ev_name := String(snap["ev_name"])
 
 	var v_row_top := c2_div_y + 1.0 + div_below
 	if not ev_name.is_empty():
@@ -789,20 +913,9 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	var c3_div_y := c3_hdr_y + chdr_h + div_above
 	M.draw_hairline(self, c3_r.position.x + cp, c3_div_y, c3_r.size.x - cp * 2.0)
 
-	var feat_id := ""
-	var feat_price := 0
-	var hot_id := ""
-	if shop != null:
-		var dl_arr: Variant = shop.get("daily_limited")
-		if dl_arr is Array and not (dl_arr as Array).is_empty():
-			var d0 := (dl_arr as Array)[0] as Dictionary
-			feat_id = String(d0.get("id", ""))
-			feat_price = int(d0.get("price", 0))
-		hot_id = String(shop.get("hot_item_id")) if shop.get("hot_item_id") != null else ""
-	if feat_id.is_empty():
-		feat_id = hot_id if not hot_id.is_empty() else "camp_lantern"
-	if feat_price <= 0 and db != null:
-		feat_price = int(db.get_item(feat_id).get("buy_price", 0))
+	var feat_id := String(snap["feat_id"])
+	var feat_price := int(snap["feat_price"])
+	var hot_id := String(snap["hot_id"])
 
 	var box_y := c3_div_y + 1.0 + (8.0 if _is_compact else 12.0)
 	var tsz := 38.0 if _is_compact else 48.0
@@ -837,12 +950,10 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	var c4_y := c3_r.end.y + card_gap
 	var c4_r := Rect2(right_x, c4_y, right_w, col_y + col_h - c4_y)
 	M.draw_cozy_card(self, c4_r, Color("#F6EFE0"), Color("#DFD4BC"), Color(0, 0, 0, 0), 3.0)
-	var uncl_n := mailbox.unclaimed_count() if mailbox != null else 0
-	var unrd_n := mailbox.unread_count() if mailbox != null else 0
 	var sum_txt := "%d 待领 · %d 未读" % [uncl_n, unrd_n] if (uncl_n > 0 and unrd_n > 0) else (("%d 待领" % uncl_n) if uncl_n > 0 else (("%d 未读" % unrd_n) if unrd_n > 0 else "0 未读"))
 	var c4_pad_x := 8.0 if _is_compact else 12.0
 	var go_w := 80.0 if _is_compact else 86.0
 	var go_h := 24.0 if _is_compact else 28.0
-	_goto_inbox_rect = Rect2(c4_r.end.x - c4_pad_x - go_w, roundf(c4_r.position.y + (c4_r.size.y - go_h) * 0.5), go_w, go_h)
-	M.draw_text(self, f, Vector2(c4_r.position.x + c4_pad_x, M.text_baseline_y(c4_r.position.y, c4_r.size.y, 12)), M.fit_text_px(sum_txt, _goto_inbox_rect.position.x - c4_r.position.x - c4_pad_x - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-	M.draw_icon_keycap(self, _goto_inbox_rect, "mail", "收件箱", "mint" if (uncl_n > 0 or unrd_n > 0) else "normal", _kstate.is_pressed("goto_inbox"), _kstate.is_hovered("goto_inbox"))
+	var go_draw_r := Rect2(c4_r.end.x - c4_pad_x - go_w, roundf(c4_r.position.y + (c4_r.size.y - go_h) * 0.5), go_w, go_h)
+	M.draw_text(self, f, Vector2(c4_r.position.x + c4_pad_x, M.text_baseline_y(c4_r.position.y, c4_r.size.y, 12)), M.fit_text_px(sum_txt, go_draw_r.position.x - c4_r.position.x - c4_pad_x - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+	M.draw_icon_keycap(self, go_draw_r, "mail", "收件箱", "mint" if (uncl_n > 0 or unrd_n > 0) else "normal", _kstate.is_pressed("goto_inbox"), _kstate.is_hovered("goto_inbox"))

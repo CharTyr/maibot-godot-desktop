@@ -92,6 +92,14 @@ var _bump_t: float = 0.0
 var _fx_stars: Array[Dictionary] = [] # {from, to, t}
 var _last_click_pos: Vector2 = Vector2.ZERO
 var _last_focus_rem_drawn: int = -1
+var _last_bob_y: float = 0.0
+var _pending_claim_pos: Vector2 = Vector2.ZERO
+var _pending_claim_miles_before: int = -1
+var _cached_claimable_today: int = 0
+var _cached_claimable_stamps: int = 0
+var _cached_claimable_total: int = 0
+var _cached_total_claimed_stamps: int = 0
+var _cached_visible_milestones: Array = []
 
 
 func _ready() -> void:
@@ -100,6 +108,7 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
+	set_process(false)
 
 	_left_clip = Control.new()
 	_left_clip.name = "PassbookLeftClip"
@@ -117,8 +126,7 @@ func _ready() -> void:
 	_claim_all_btn.visible = false
 	_claim_all_btn.pressed.connect(func() -> void:
 		_last_click_pos = _claim_all_btn.position + _claim_all_btn.size * 0.5
-		_trigger_celebration("收好啦", _last_click_pos)
-		ValleyPocketUiTheme.play_sfx("fanfare", self)
+		_arm_pending_claim(_last_click_pos)
 		claim_all_requested.emit()
 	)
 	add_child(_claim_all_btn)
@@ -180,14 +188,19 @@ func open_modal(initial_tab: String = "") -> void:
 	_scroll_y = 0.0
 	_fx_stars.clear()
 	_bump_t = 0.0
+	_pending_claim_miles_before = -1
+	_left_hit_items.clear()
+	_right_hit_items.clear()
 	_last_focus_rem_drawn = nook_miles.get_focus_remaining_sec() if nook_miles != null else 0
 	if wallet != null:
 		_display_miles = float(wallet.miles)
 	if nook_miles != null and not nook_miles.pinned_offer_id.is_empty():
 		selected_offer_id = nook_miles.pinned_offer_id
+	_refresh_milestone_cache()
 	_ensure_valid_selections()
 	_kstate.reset(self)
 	_compute_layout()
+	_sync_process_state()
 	_redraw_all()
 
 
@@ -195,16 +208,98 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	set_process(false)
+	_pending_claim_miles_before = -1
+	_left_hit_items.clear()
+	_right_hit_items.clear()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
 	)
 
 
+func _arm_pending_claim(click_pt: Vector2) -> void:
+	_pending_claim_pos = click_pt
+	_pending_claim_miles_before = wallet.miles if wallet != null else 0
+
+
+func notify_claim_succeeded(_kind: String = "") -> void:
+	var pt := _pending_claim_pos if _pending_claim_pos != Vector2.ZERO else (_last_click_pos if _last_click_pos != Vector2.ZERO else (_odometer_rect.position + _odometer_rect.size * 0.5))
+	_pending_claim_miles_before = -1
+	_trigger_celebration("收好啦", pt)
+	ValleyPocketUiTheme.play_sfx("fanfare", self)
+	if is_open:
+		_refresh_milestone_cache()
+		_sync_process_state()
+		_redraw_all()
+
+
+func _refresh_milestone_cache() -> void:
+	_cached_claimable_today = 0
+	_cached_claimable_stamps = 0
+	_cached_claimable_total = 0
+	_cached_total_claimed_stamps = 0
+	_cached_visible_milestones.clear()
+	if nook_miles == null:
+		return
+	_cached_claimable_today = nook_miles.count_claimable_today()
+	var vis := nook_miles.get_sorted_visible_milestones()
+	_cached_visible_milestones = vis
+	for md in vis:
+		var mid := String(md.get("id", ""))
+		var tiers: Array = md.get("tiers", []) as Array
+		for ti in range(tiers.size()):
+			if nook_miles.is_tier_claimed(mid, ti):
+				_cached_total_claimed_stamps += 1
+			elif nook_miles.can_claim_tier(mid, ti):
+				_cached_claimable_stamps += 1
+	_cached_claimable_total = _cached_claimable_today + _cached_claimable_stamps
+
+
+func _needs_active_process() -> bool:
+	if not is_open or DisplayServer.get_name() == "headless":
+		return false
+	var target_m := float(wallet.miles if wallet != null else 0)
+	if not is_equal_approx(_display_miles, target_m):
+		return true
+	if _odo_pop_t > 0.0 or _bump_t > 0.0 or not _fx_stars.is_empty():
+		return true
+	if active_tab == "stamps" and _cached_claimable_stamps > 0:
+		return true
+	if active_tab == "today" and nook_miles != null and nook_miles.focus_active:
+		return true
+	return false
+
+
+func _sync_process_state() -> void:
+	set_process(_needs_active_process())
+
+
+func _switch_tab(next_tab: String) -> void:
+	if active_tab == next_tab:
+		return
+	active_tab = next_tab
+	_scroll_y = 0.0
+	_left_hit_items.clear()
+	_right_hit_items.clear()
+	_kstate.reset(self)
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	_refresh_milestone_cache()
+	_compute_layout()
+	_sync_process_state()
+	_redraw_all()
+
+
 func refresh() -> void:
 	if is_open:
+		if _pending_claim_miles_before >= 0 and wallet != null and wallet.miles > _pending_claim_miles_before:
+			notify_claim_succeeded("commit")
+		else:
+			_pending_claim_miles_before = -1
+		_refresh_milestone_cache()
 		_ensure_valid_selections()
 		_compute_layout()
+		_sync_process_state()
 		_redraw_all()
 
 
@@ -216,6 +311,7 @@ func _redraw_all() -> void:
 
 func _process(delta: float) -> void:
 	if not is_open:
+		set_process(false)
 		return
 	var dirty := false
 	var target_m := float(wallet.miles if wallet != null else 0)
@@ -245,10 +341,13 @@ func _process(delta: float) -> void:
 			idx -= 1
 		dirty = true
 
-	if active_tab == "stamps" and nook_miles != null and nook_miles.count_claimable_stamps() > 0:
-		dirty = true
+	if active_tab == "stamps" and _cached_claimable_stamps > 0:
+		var bob_y := roundf(sin(float(Time.get_ticks_msec()) * 0.006) * 1.5)
+		if bob_y != _last_bob_y:
+			_last_bob_y = bob_y
+			dirty = true
 
-	if active_tab == "today" and nook_miles != null:
+	if active_tab == "today" and nook_miles != null and nook_miles.focus_active:
 		var cur_rem := nook_miles.get_focus_remaining_sec()
 		if cur_rem != _last_focus_rem_drawn:
 			_last_focus_rem_drawn = cur_rem
@@ -256,6 +355,8 @@ func _process(delta: float) -> void:
 
 	if dirty:
 		_redraw_all()
+	if not _needs_active_process():
+		set_process(false)
 
 
 func _trigger_celebration(_msg: String, from_global_pt: Vector2) -> void:
@@ -367,7 +468,7 @@ func _resolve_pinned_offer(offers: Array[Dictionary]) -> Dictionary:
 		return {}
 	var pin_id := nook_miles.pinned_offer_id if nook_miles != null else selected_offer_id
 	for o in offers:
-		if String(o.get("id", "")) == pin_id:
+		if String(o.get("id", "")) == pin_id and not _is_offer_redeemed(o):
 			return o
 	for o2 in offers:
 		if not _is_offer_redeemed(o2):
@@ -377,7 +478,7 @@ func _resolve_pinned_offer(offers: Array[Dictionary]) -> Dictionary:
 
 func _ensure_valid_selections() -> void:
 	if nook_miles != null:
-		var vis_ms := nook_miles.get_sorted_visible_milestones()
+		var vis_ms := _cached_visible_milestones if not _cached_visible_milestones.is_empty() else nook_miles.get_sorted_visible_milestones()
 		if not vis_ms.is_empty():
 			var found_ms := false
 			for md in vis_ms:
@@ -415,7 +516,7 @@ func _compute_layout() -> void:
 
 	var pad := M.SP_8 if tight_head else M.SP_12
 	var top_h := 36.0 if tight_head else 40.0
-	var total_ready := nook_miles.count_claimable_total() if nook_miles != null else 0
+	var total_ready := _cached_claimable_total
 	var show_claim_all := total_ready > 0 and active_tab != "redeem"
 	_claim_all_btn.visible = show_claim_all
 
@@ -457,8 +558,8 @@ func _compute_layout() -> void:
 	var tab_h := btn_h
 	var is_arr := nook_miles != null and nook_miles.is_arrival_guide_active()
 	var tab_defs: Array[Dictionary] = [
-		{"id": "today", "label": "初到" if is_arr else "随记", "led": nook_miles != null and nook_miles.count_claimable_today() > 0},
-		{"id": "stamps", "label": "印章" if use_narrow_head else "印章册", "led": nook_miles != null and nook_miles.count_claimable_stamps() > 0},
+		{"id": "today", "label": "初到" if is_arr else "随记", "led": _cached_claimable_today > 0},
+		{"id": "stamps", "label": "印章" if use_narrow_head else "印章册", "led": _cached_claimable_stamps > 0},
 		{"id": "redeem", "label": "兑换", "led": false},
 	]
 	for td in tab_defs:
@@ -501,12 +602,15 @@ func _collect_hit_rects() -> Dictionary:
 		hits["tab_%s" % tab_ids[i]] = _tab_rects[i]
 	if _left_clip != null:
 		var clip_global := Rect2(_left_clip.position, _left_clip.size)
-		for item in _left_hit_items:
+		var li := _left_hit_items.size() - 1
+		while li >= 0:
+			var item: Dictionary = _left_hit_items[li]
 			var lr: Rect2 = item["rect_local"] as Rect2
 			var gr := Rect2(lr.position + _left_clip.position, lr.size)
 			var clipped := gr.intersection(clip_global)
 			if clipped.size.x >= 4.0 and clipped.size.y >= 4.0:
 				hits[String(item["id"])] = clipped
+			li -= 1
 	for ritem in _right_hit_items:
 		hits[String(ritem["id"])] = ritem["rect_global"] as Rect2
 	return hits
@@ -546,12 +650,7 @@ func _gui_input(event: InputEvent) -> void:
 			var tab_ids: Array[String] = ["today", "stamps", "redeem"]
 			for ti in range(mini(3, _tab_rects.size())):
 				if _tab_rects[ti].has_point(mb.position):
-					if active_tab != tab_ids[ti]:
-						active_tab = tab_ids[ti]
-						_scroll_y = 0.0
-						ValleyPocketUiTheme.play_sfx("tab", self)
-						_compute_layout()
-						_redraw_all()
+					_switch_tab(tab_ids[ti])
 					accept_event()
 					return
 
@@ -584,17 +683,12 @@ func _dispatch_hit_action(item: Dictionary, click_pt: Vector2) -> void:
 	if kind == "claim_arrival":
 		var sid := String(item.get("step_id", ""))
 		if nook_miles != null and nook_miles.can_claim_arrival_step(sid):
-			var sd := db.get_arrival_step(sid) if db != null else {}
-			_trigger_celebration("+%d" % int(sd.get("reward", 200)), click_pt)
-			ValleyPocketUiTheme.play_sfx("fanfare", self)
+			_arm_pending_claim(click_pt)
 			claim_arrival_requested.emit(sid)
 	elif kind == "claim_plus":
 		var slot_i := int(item.get("slot", -1))
 		if nook_miles != null and nook_miles.can_claim_plus_card(slot_i):
-			var cd: Dictionary = nook_miles.active_plus_cards[slot_i] as Dictionary
-			var rew := int(cd.get("reward", 200))
-			_trigger_celebration("+%d" % rew, click_pt)
-			ValleyPocketUiTheme.play_sfx("fanfare", self)
+			_arm_pending_claim(click_pt)
 			claim_plus_requested.emit(slot_i)
 	elif kind == "reroll_plus":
 		var rslot := int(item.get("slot", -1))
@@ -609,14 +703,12 @@ func _dispatch_hit_action(item: Dictionary, click_pt: Vector2) -> void:
 		var ti := int(item.get("tier", 0))
 		selected_stamp_id = mid
 		if nook_miles != null and nook_miles.can_claim_tier(mid, ti):
-			_trigger_celebration("印章!", click_pt)
-			ValleyPocketUiTheme.play_sfx("fanfare", self)
+			_arm_pending_claim(click_pt)
 			claim_milestone_requested.emit(mid, ti)
 	elif kind == "select_offer":
 		var oid := String(item.get("offer_id", ""))
 		selected_offer_id = oid
 		ValleyPocketUiTheme.play_sfx("select", self)
-		pin_offer_requested.emit(oid)
 		_redraw_all()
 	elif kind == "pin_offer":
 		var poid := String(item.get("offer_id", ""))
@@ -625,14 +717,11 @@ func _dispatch_hit_action(item: Dictionary, click_pt: Vector2) -> void:
 		pin_offer_requested.emit(poid)
 		_redraw_all()
 	elif kind == "goto_tab":
-		active_tab = String(item.get("tab", "redeem"))
-		_scroll_y = 0.0
-		ValleyPocketUiTheme.play_sfx("tab", self)
-		_compute_layout()
-		_redraw_all()
+		_switch_tab(String(item.get("tab", "redeem")))
 	elif kind == "redeem_offer":
 		var roid := String(item.get("offer_id", ""))
 		_bump_t = 1.0
+		_sync_process_state()
 		redeem_miles_requested.emit(roid)
 	elif kind == "focus_preset":
 		var mins := int(item.get("minutes", 25))
@@ -650,6 +739,7 @@ func _dispatch_hit_action(item: Dictionary, click_pt: Vector2) -> void:
 	elif kind == "focus_start":
 		var s_mins := int(item.get("minutes", nook_miles.preferred_focus_minutes if nook_miles != null else 25))
 		_bump_t = 1.0
+		_sync_process_state()
 		focus_start_requested.emit(s_mins)
 	elif kind == "focus_cancel":
 		focus_cancel_requested.emit()
@@ -681,8 +771,8 @@ func _draw() -> void:
 	# 3 Cartridge Bookmark Tabs
 	var is_arr := nook_miles != null and nook_miles.is_arrival_guide_active()
 	var tab_meta: Array[Dictionary] = [
-		{"id": "today", "label": "初到" if is_arr else "随记", "icon": "tent" if is_arr else "sun", "led": nook_miles != null and nook_miles.count_claimable_today() > 0},
-		{"id": "stamps", "label": "印章" if use_narrow_head else "印章册", "icon": "wax_seal", "led": nook_miles != null and nook_miles.count_claimable_stamps() > 0},
+		{"id": "today", "label": "初到" if is_arr else "随记", "icon": "tent" if is_arr else "sun", "led": _cached_claimable_today > 0},
+		{"id": "stamps", "label": "印章" if use_narrow_head else "印章册", "icon": "wax_seal", "led": _cached_claimable_stamps > 0},
 		{"id": "redeem", "label": "兑换", "icon": "bag", "led": false},
 	]
 	for ti in range(mini(3, _tab_rects.size())):
@@ -806,16 +896,7 @@ func _draw_left_page_header(f: Font) -> void:
 
 
 func _count_total_claimed_stamps() -> int:
-	if nook_miles == null:
-		return 0
-	var total := 0
-	for md in nook_miles.get_sorted_visible_milestones():
-		var mid := String(md.get("id", ""))
-		var tiers: Array = md.get("tiers", []) as Array
-		for ti in range(tiers.size()):
-			if nook_miles.is_tier_claimed(mid, ti):
-				total += 1
-	return total
+	return _cached_total_claimed_stamps
 
 
 func _short_claim_date(raw_date: String) -> String:
@@ -1018,7 +1099,7 @@ func _draw_today_tickets_clipped(f: Font, w: float, h: float) -> void:
 
 
 func _draw_stamp_rally_clipped(f: Font, w: float, h: float) -> void:
-	var stamps := nook_miles.get_sorted_visible_milestones()
+	var stamps := _cached_visible_milestones if not _cached_visible_milestones.is_empty() else nook_miles.get_sorted_visible_milestones()
 	var cols := 2 if w >= 320.0 else 1
 	var gap := 6.0
 	var cw := floorf((w - float(cols - 1) * gap) / float(cols))
@@ -1027,7 +1108,8 @@ func _draw_stamp_rally_clipped(f: Font, w: float, h: float) -> void:
 	var content_h := float(rows) * ch + float(maxi(0, rows - 1)) * gap + 4.0
 	_max_scroll = maxf(0.0, content_h - h)
 	_scroll_y = clampf(_scroll_y, 0.0, _max_scroll)
-	var bob_y := roundf(sin(float(Time.get_ticks_msec()) * 0.006) * 1.5)
+	var bob_y := roundf(sin(float(Time.get_ticks_msec()) * 0.006) * 1.5) if _cached_claimable_stamps > 0 else 0.0
+	_last_bob_y = bob_y
 
 	for idx in range(stamps.size()):
 		var md: Dictionary = stamps[idx]
@@ -1374,7 +1456,7 @@ func _draw_right_stamp_inspector(f: Font, inner: Rect2) -> void:
 		return
 	var md := db.get_milestone(selected_stamp_id)
 	if md.is_empty():
-		var vis := nook_miles.get_sorted_visible_milestones()
+		var vis := _cached_visible_milestones if not _cached_visible_milestones.is_empty() else nook_miles.get_sorted_visible_milestones()
 		if vis.is_empty():
 			return
 		md = vis[0]

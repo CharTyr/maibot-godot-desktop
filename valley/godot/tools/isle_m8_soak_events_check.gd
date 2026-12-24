@@ -119,6 +119,16 @@ func _setup_catchable_bug(k: Node, bug_id: String, uid: String) -> void:
 	}
 
 
+func _dispose_kernel(k: Node) -> void:
+	if k == null or not is_instance_valid(k):
+		return
+	if k.has_method("shutdown_kernel"):
+		k.call("shutdown_kernel")
+	if k.get_parent() != null:
+		k.get_parent().remove_child(k)
+	k.free()
+
+
 func _initialize() -> void:
 	call_deferred("_run")
 
@@ -127,11 +137,13 @@ func _run() -> void:
 	print("=== MaiValley ACNH M8 Seasonal Events, 365-Day Soak, Fault-Injection & Tri-Res Check ===")
 	var tmp_root := "user://tmp_m8_soak_%d" % Time.get_ticks_usec()
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(tmp_root))
+	var boot_tz_off := int(Time.get_time_zone_from_system().get("bias", 0)) * 60
+	var boot_start_utc := _unix_for_local_ymd_hms(2026, 1, 1, 10, 0, 0, boot_tz_off)
 
 	# === 1. Real Disk v7 -> v8 Save Migration Proof ===
 	var k_seed := IsleKernelScript.new()
 	root.add_child(k_seed)
-	var b_seed := k_seed.boot(null, PackedStringArray(["--isle", "--isle-slot=mig_v7", "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
+	var b_seed := k_seed.boot(null, PackedStringArray(["--isle", "--isle-slot=mig_v7", "--isle-seed=20260808", "--isle-sim-utc=%d" % boot_start_utc, "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
 	_assert(bool(b_seed.get("ok", false)), "M8 seed island boots cleanly")
 	var snap_v8: Dictionary = k_seed.session.export_world_dict()
 	var mods_v7: Dictionary = (snap_v8["modules"] as Dictionary).duplicate(true)
@@ -146,15 +158,15 @@ func _run() -> void:
 	var bak_p := v7_dir.path_join("isle.json.bak")
 	if FileAccess.file_exists(bak_p):
 		DirAccess.remove_absolute(bak_p)
-	k_seed.queue_free()
+	_dispose_kernel(k_seed)
 
 	var k_mig := IsleKernelScript.new()
 	root.add_child(k_mig)
-	var b_mig := k_mig.boot(null, PackedStringArray(["--isle", "--isle-slot=mig_v7", "--no-resident-gateway"]), tmp_root)
+	var b_mig := k_mig.boot(null, PackedStringArray(["--isle", "--isle-slot=mig_v7", "--isle-sim-utc=%d" % boot_start_utc, "--no-resident-gateway"]), tmp_root)
 	_assert(bool(b_mig.get("ok", false)) and not k_mig.session.read_only, "Real disk v7 save migrates cleanly to v8 read-write")
 	_assert(int(b_mig.get("migrated_from", 0)) == 7 and IsleSaveScript.CURRENT_VERSION == 8, "Migration reports migrated_from=7 -> CURRENT_VERSION=8")
 	_assert(k_mig._validate_cross_module_consistency() == "", "Migrated v7 -> v8 save passes cross-module consistency")
-	k_mig.queue_free()
+	_dispose_kernel(k_mig)
 
 	# === 2. Calendar Math, Leap Year (2026 & 2028) & Midnight Countdown Boundary Proofs ===
 	_assert(not IsleSeasonalEventsScript.is_leap_year(2026) and IsleSeasonalEventsScript.is_leap_year(2028), "Leap-year math: 2026 common, 2028 leap")
@@ -189,9 +201,7 @@ func _run() -> void:
 	# === 3. Full 365-Day Day-by-Day Rollover Soak (2026-01-01 -> 2027-01-01) + All 8 Seasonal Events ===
 	var kernel := IsleKernelScript.new()
 	root.add_child(kernel)
-	var boot_tz_off := int(Time.get_time_zone_from_system().get("bias", 0)) * 60
-	var boot_start_utc := _unix_for_local_ymd_hms(2026, 1, 1, 10, 0, 0, boot_tz_off)
-	var bk := kernel.boot(null, PackedStringArray(["--isle", "--isle-slot=soak_365", "--isle-skip-onboarding", "--no-resident-gateway", "--isle-sim-utc=%d" % boot_start_utc]), tmp_root)
+	var bk := kernel.boot(null, PackedStringArray(["--isle", "--isle-slot=soak_365", "--isle-seed=20260808", "--isle-skip-onboarding", "--no-resident-gateway", "--isle-sim-utc=%d" % boot_start_utc]), tmp_root)
 	_assert(bool(bk.get("ok", false)), "Soak island booted cleanly")
 	# Drop-pool isolation proof: M8 seasonal_event furniture excluded from ordinary furniture drop pool!
 	var drop_pool := kernel.db.get_furniture_drop_pool()
@@ -341,7 +351,8 @@ func _run() -> void:
 		if not tested_fish and gm == 4 and gd == 11:
 			tested_fish = true
 			kernel.pockets.slots.fill({})
-			kernel.pockets.add_item("tool_fishing_rod", 1)
+			var add_rod1 := kernel.pockets.add_item("tool_rod", 1)
+			_assert(bool(add_rod1.get("ok", false)) and kernel.pockets.count_item("tool_rod") == 1, "Equipped valid catalog fishing rod 'tool_rod' for Fishing Tourney derby 1")
 			kernel.pockets.equipped_slot = 0
 			var b_before := kernel.wallet.pocket_bells
 			var st1 := kernel.start_seasonal_derby_op("fish")
@@ -376,7 +387,8 @@ func _run() -> void:
 
 			# 2nd derby charges 500 Bells + 40/40 BOX-FULL REAL CATCH CONSERVATION TEST!
 			kernel.pockets.slots.fill({})
-			kernel.pockets.add_item("tool_fishing_rod", 1)
+			var add_rod2 := kernel.pockets.add_item("tool_rod", 1)
+			_assert(bool(add_rod2.get("ok", false)) and kernel.pockets.count_item("tool_rod") == 1, "Equipped valid catalog fishing rod 'tool_rod' for Fishing Tourney derby 2")
 			kernel.pockets.equipped_slot = 0
 			var st2 := kernel.start_seasonal_derby_op("fish")
 			_assert(bool(st2.get("ok", false)) and int(st2.get("fee", 0)) == 500 and kernel.wallet.pocket_bells == b_before - 500, "Fishing Tourney 2nd entry charges 500 Bells")
@@ -651,6 +663,7 @@ func _run() -> void:
 				soak_consist_ok = false
 
 	_assert(soak_consist_ok, "365-day continuous rollover soak maintained 100% cross-module consistency")
+	_assert(tested_spring and tested_cherry and tested_fish and tested_bug and tested_fireworks and tested_oct_candy and tested_pumpkin and tested_harvest and tested_winter and tested_dec25 and tested_nye, "All 11 seasonal event verification blocks executed during 365-day soak (no silent skips)")
 	_assert(max_weeds <= 150 and max_flowers <= 300 and max_gyroids <= 4 and max_letters <= 80, "365-day soak respected ALL bounded caps (weeds=%d/150, flowers=%d/300, gyroids=%d/4, letters=%d/80)" % [max_weeds, max_flowers, max_gyroids, max_letters])
 	for req_ev in ["spring_festival", "cherry_blossom", "fishing_tourney", "bug_off", "fireworks_show", "pumpkin_night", "harvest_feast", "winter_gift_eve", "nye_countdown"]:
 		_assert(seen_events.has(req_ev), "365-day calendar fired seasonal event '%s'" % req_ev)
@@ -719,8 +732,8 @@ func _run() -> void:
 	bad5c.from_dict({"fish_derby_box": [{"id": "fish_sea_bass", "variant": "normal", "sell_price": 400, "meta": {"forged_key": 1}}]})
 	_assert(not bad5c.validate_state(fi_k.designs, fi_k.db).is_empty(), "Validator rejects arbitrary untrusted meta key in fish_derby_box")
 	var bad6 := IsleSeasonalEventsScript.new()
-	bad6.from_dict({"raffle_cycle_rem": ["toy_sparkler_red", "toy_sparkler_red"]})
-	_assert(not bad6.validate_state(fi_k.designs, fi_k.db).is_empty(), "Validator rejects duplicate entries in raffle_cycle_rem")
+	bad6.from_dict({"raffle_cycle_rem": ["toy_red_sparkler", "toy_red_sparkler"]})
+	_assert(bad6.validate_state(fi_k.designs, fi_k.db).has("invalid_raffle_cycle_rem"), "Validator rejects duplicate valid raffle item ['toy_red_sparkler', 'toy_red_sparkler'] in raffle_cycle_rem")
 	var bad6b := IsleSeasonalEventsScript.new()
 	bad6b.from_dict({"fish_swag_cycle_rem": ["forged_swag_item"]})
 	_assert(not bad6b.validate_state(fi_k.designs, fi_k.db).is_empty(), "Validator rejects unknown membership in fish_swag_cycle_rem")
@@ -879,12 +892,12 @@ func _run() -> void:
 		)
 	var sd_ret := sd_k.return_from_mystery_tour()
 	_assert(bool(sd_plot2.get("ok", false)) and bool(sd_dep.get("ok", false)) and bool(sd_rec2.get("ok", false)) and bool(sd_ret.get("ok", false)) and sd_k.villagers.roster.has(tour_vid) and sd_k._validate_cross_module_consistency() == "", "P1-4-A (Spring): Same-day Mystery Tour recruitment + return settle succeeds with 100% consistency")
-	sd_k.queue_free()
+	_dispose_kernel(sd_k)
 	var sd_reload := IsleKernelScript.new()
 	root.add_child(sd_reload)
 	var sd_boot := sd_reload.boot(null, PackedStringArray(["--isle", "--isle-slot=sameday_recruit", "--no-resident-gateway", "--isle-sim-utc=%d" % _unix_for_local_ymd_hms(2026, 2, 16, 19, 35, 0, boot_tz_off)]), tmp_root)
 	_assert(bool(sd_boot.get("ok", false)) and not sd_reload.session.read_only and sd_reload.villagers.roster.has(direct_vid) and sd_reload.villagers.roster.has(tour_vid) and sd_reload.seasonal_events.spring_completed_max_year == 2026 and sd_reload.seasonal_events.spring_completed_dk == sp_done_dk and sd_reload.seasonal_events.spring_completed_join_seq == sp_done_seq and sd_reload._validate_cross_module_consistency() == "", "P1-4-A (Spring): Cold disk reload boot() returns ok=true & preserves completion year/dk/join_seq + same-day recruits")
-	sd_reload.queue_free()
+	_dispose_kernel(sd_reload)
 
 	# P1-4-A (Winter Gift Eve Dec 24): Complete full-roster deliveries -> same-day direct + Mystery Tour recruit -> strict cold disk reload!
 	var w_k := IsleKernelScript.new()
@@ -924,20 +937,20 @@ func _run() -> void:
 		)
 	var w_ret := w_k.return_from_mystery_tour()
 	_assert(bool(w_plot1.get("ok", false)) and bool(w_rec1.get("ok", false)) and bool(w_plot2.get("ok", false)) and bool(w_dep.get("ok", false)) and bool(w_rec2.get("ok", false)) and bool(w_ret.get("ok", false)) and w_k.villagers.roster.has(w_dir_vid) and w_k.villagers.roster.has(w_tour_vid) and w_k._validate_cross_module_consistency() == "", "P1-4-A (Winter): Same-day direct + Mystery Tour recruitment succeeds without validation rollback")
-	w_k.queue_free()
+	_dispose_kernel(w_k)
 	var w_reload := IsleKernelScript.new()
 	root.add_child(w_reload)
 	var w_boot := w_reload.boot(null, PackedStringArray(["--isle", "--isle-slot=sameday_winter", "--no-resident-gateway", "--isle-sim-utc=%d" % _unix_for_local_ymd_hms(2026, 12, 24, 18, 5, 0, boot_tz_off)]), tmp_root)
 	_assert(bool(w_boot.get("ok", false)) and not w_reload.session.read_only and w_reload.villagers.roster.has(w_dir_vid) and w_reload.villagers.roster.has(w_tour_vid) and w_reload.seasonal_events.winter_completed_max_year == 2026 and w_reload.seasonal_events.winter_completed_dk == w_done_dk and w_reload.seasonal_events.winter_completed_join_seq == w_done_seq and w_reload._validate_cross_module_consistency() == "", "P1-4-A (Winter): Cold disk reload boot() returns ok=true & preserves Dec 24 completion year/dk/join_seq + same-day recruits")
-	w_reload.queue_free()
+	_dispose_kernel(w_reload)
 
 	# P1-5: Harvest Feast 4th-course grand completion destination matrix (0, 1, 2 free slots) — verify actual item location + REAL emitted UI modal feedback!
 	var hf_k := IsleKernelScript.new()
 	root.add_child(hf_k)
-	hf_k.boot(null, PackedStringArray(["--isle", "--isle-slot=hf_split_matrix", "--isle-skip-onboarding", "--no-resident-gateway", "--isle-sim-utc=%d" % _unix_for_local_ymd_hms(2026, 11, 26, 15, 0, 0, boot_tz_off)]), tmp_root)
+	var hf_boot := hf_k.boot(null, PackedStringArray(["--isle", "--isle-slot=hf_split_matrix", "--isle-skip-onboarding", "--no-resident-gateway", "--isle-sim-utc=%d" % _unix_for_local_ymd_hms(2026, 11, 26, 15, 0, 0, boot_tz_off)]), tmp_root)
+	_assert(bool(hf_boot.get("ok", false)) and hf_k.ui_root != null, "P1-5 setup: hf_k booted cleanly with single mounted ui_root")
 	var tz_hf: int = hf_k.clock.timezone_offset_sec
 	hf_k.clock.initialize_fresh("north", _unix_for_local_ymd_hms(2026, 11, 26, 15, 0, 0, tz_hf))
-	hf_k._mount_ui()
 	hf_k.ui_root.open_event_modal("harvest_feast", 0)
 	for free_n in [0, 1, 2]:
 		hf_k.seasonal_events.harvest_year = 2026
@@ -972,8 +985,8 @@ func _run() -> void:
 			_assert(r_del == "pockets" and g_del == "mailbox" and in_pock_r and not in_pock_g and not in_mail_r and in_mail_g and ("「丰收铜锅暖汤」已入口袋，「丰收感恩长宴桌」已入信箱" in actual_fb), "P1-5 (1 free slot): split destination (course->pockets, feast_table->mailbox) verified in storage & real UI feedback (got: %s)" % actual_fb)
 		else:
 			_assert(r_del == "pockets" and g_del == "pockets" and in_pock_r and in_pock_g and not in_mail_r and not in_mail_g and ("均已入口袋" in actual_fb), "P1-5 (2 free slots): both Harvest grand rewards land in pockets & real UI feedback says 均已入口袋 (got: %s)" % actual_fb)
-	hf_k.queue_free()
-	fi_k.queue_free()
+	_dispose_kernel(hf_k)
+	_dispose_kernel(fi_k)
 
 	# === 4b. P1-1 Spring Fair Bell-Sink, P1-2 Glowing Handheld Props, P1-3 Reactions Wheel Pagination & Cross-Year Reset ===
 	var sf_def: Dictionary = kernel.db.get_seasonal_event("spring_festival")
@@ -1104,6 +1117,7 @@ func _run() -> void:
 	var triggered_rids: Array[String] = []
 	rw_ui.reaction_triggered.connect(func(r_id: String) -> void: triggered_rids.append(r_id))
 	var bow_i := p2_list.find("bow_new_year")
+	_assert(bow_i >= 0, "P1-3 setup: 'bow_new_year' found on reactions wheel page 2")
 	if bow_i >= 0:
 		rw_ui._selected_idx = bow_i
 		var mb_ev := InputEventMouseButton.new()
@@ -1112,7 +1126,8 @@ func _run() -> void:
 		mb_ev.position = rw_ui.get_button_rect("cta").get_center()
 		rw_ui._gui_input(mb_ev)
 	_assert(rw_pages >= 2 and p2_list.has("cheers") and p2_list.has("bow_new_year") and triggered_rids.has("bow_new_year"), "P1-3: Reactions Wheel paginates to unlocked seasonal reactions & triggers 'bow_new_year'")
-	rw_ui.queue_free()
+	root.remove_child(rw_ui)
+	rw_ui.free()
 
 	# === 5. Tri-Resolution (1320x828, 800x500, 540x360) Zero-Overflow & Zero-Internal-Overlap Audit (w/ 10 Villagers, 40/40 Box & 12 Designs!) ===
 	var ev_m := IsleEventModalScript.new()
@@ -1222,7 +1237,8 @@ func _run() -> void:
 	var act_full_fb := String(ev_m._fb_text)
 	kernel.seasonal_events.fish_derby_box = saved_box_act
 	_assert(act_full_sigs == 0 and not act_full_fb.is_empty(), "P2-4: Active Fishing Tourney w/ 40/40 full box emits 0 start_derby_requested signals & displays box-full explanation (sigs=%d fb=%s)" % [act_full_sigs, act_full_fb])
-	ev_m.queue_free()
+	root.remove_child(ev_m)
+	ev_m.free()
 
 	# Real HUD Derby Pill vs Catch Card disjointness & zero-overflow proof across all 3 resolutions!
 	var hud_t := IsleHudScript.new()
@@ -1249,12 +1265,13 @@ func _run() -> void:
 			hud_tri_ok = false
 			printerr("  [HUD_OVERLAP] at %dx%d: derby=%s catch=%s" % [int(vp_h.x), int(vp_h.y), str(dp_r), str(cc_r)])
 	_assert(hud_tri_ok, "IsleHud real Derby Pill & Catch Card rects are zero-overflow and strictly disjoint across 1320x828 / 800x500 / 540x360")
-	hud_t.queue_free()
+	root.remove_child(hud_t)
+	hud_t.free()
 
 	# === 6. Live UX Regressions: Single-Click Direct Dispatch, Multi-Option & Trade Guard, 3D Ray Picking (2F Roof + Cafe Counter), Front-Door Pathing & Legacy Wall-Decor Migration ===
 	var ux_k := IsleKernelScript.new()
 	root.add_child(ux_k)
-	ux_k.boot(null, PackedStringArray(["--isle", "--isle-slot=ux_verify", "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
+	ux_k.boot(null, PackedStringArray(["--isle", "--isle-slot=ux_verify", "--isle-seed=20260808", "--isle-sim-utc=%d" % boot_start_utc, "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
 	# 6a. Spacious tent & house dimensions + P2-2 Legacy Tent wall-clock migration & unified wall-band snap!
 	ux_k.home.stage = 0
 	var sp_tent := ux_k.home.get_room_spec("main")
@@ -1393,6 +1410,7 @@ func _run() -> void:
 				break
 		if grass_c.x >= 0:
 			break
+	_assert(grass_c.x >= 0, "P1-3 setup: located diggable grass cell near plaza")
 	var grass_hit := {"ok": true, "indoor": false, "pos": ux_k.tile_map.cell_center_world(grass_c.x, grass_c.y), "cell": grass_c}
 	var grass_acts := ux_k.resolve_world_actions(grass_hit)
 	ux_k._on_world_left_clicked(Vector2(220, 220), grass_hit)
@@ -1409,6 +1427,7 @@ func _run() -> void:
 				break
 		if sea_c.x >= 0:
 			break
+	_assert(sea_c.x >= 0, "P1-3 setup: located swimmable sea cell for ocean action menu check")
 	ux_k.swim_state.begin_enter(sea_c)
 	ux_k.swim_state.tick(1.0)
 	ux_k.player_actor.current_anchor_pos = ux_k.tile_map.cell_center_world(sea_c.x, sea_c.y)
@@ -1435,9 +1454,9 @@ func _run() -> void:
 	ux_k._dispatch_rimworld_action(otter_acts[0])
 	var scallops_after_confirm := ux_k.pockets.count_item("sea_scallop")
 	_assert(otter_menu_opened and scallops_after_click == scallops_before and scallops_after_confirm == scallops_before - 1, "P1-3: Left-click near Langzhe pops explicit menu WITHOUT consuming scallop (before=%d after_click=%d after_confirm=%d)" % [scallops_before, scallops_after_click, scallops_after_confirm])
-	ux_k.queue_free()
+	_dispose_kernel(ux_k)
 
-	kernel.queue_free()
+	_dispose_kernel(kernel)
 	_cleanup_dir(ProjectSettings.globalize_path(tmp_root))
 	print("M8_SOAK_EVENTS_CHECK_RESULT pass=%d fail=%d" % [_pass, _fail])
 	quit(0 if _fail == 0 else 1)

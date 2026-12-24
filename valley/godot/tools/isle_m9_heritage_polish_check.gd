@@ -107,12 +107,6 @@ class HeritageGameHost extends Control:
 		weather_system.setup()
 		sub_viewport.add_child(weather_system)
 
-		terrain_grid = ValleyTerrainGrid.new()
-		terrain_grid.name = "HeritageTerrainGrid"
-		terrain_grid.setup(catalog, null)
-		terrain_grid.is_active = false
-		sub_viewport.add_child(terrain_grid)
-
 		nature = ValleyNatureScript.new()
 		nature.name = "HeritageNature"
 		sub_viewport.add_child(nature)
@@ -168,10 +162,13 @@ class HeritageGameHost extends Control:
 	func cleanup_host() -> void:
 		if scene_loader != null and is_instance_valid(scene_loader):
 			if scene_loader.has_method("_cancel_and_drain_hydration_tasks"):
-				scene_loader._cancel_and_drain_hydration_tasks()
-			if RenderingServer.frame_pre_draw.is_connected(scene_loader._layout_bubbles):
-				RenderingServer.frame_pre_draw.disconnect(scene_loader._layout_bubbles)
-			scene_loader.clear_multimesh_batches(false)
+				scene_loader.call("_cancel_and_drain_hydration_tasks")
+			if scene_loader.has_method("_layout_bubbles"):
+				var lb := Callable(scene_loader, "_layout_bubbles")
+				if RenderingServer.frame_pre_draw.is_connected(lb):
+					RenderingServer.frame_pre_draw.disconnect(lb)
+			if scene_loader.has_method("clear_multimesh_batches"):
+				scene_loader.call("clear_multimesh_batches", false)
 
 
 func _assert(cond: bool, msg: String) -> void:
@@ -876,6 +873,88 @@ func _test_section_4_atmosphere_shaders_fauna_water_audio_rugs(host: HeritageGam
 # ==============================================================================
 # 5. Interactive Indoor Curtains, .glb/UGC Models, Outdoor 3D Decor & Villagers
 # ==============================================================================
+func _seat_villager_via_real_autonomy(kernel: Node, host: HeritageGameHost, test_vid: String, placed_pid: String) -> bool:
+	## Drives real IsleVillagerAutonomy.tick() seating (walk_to_seat -> sit_at_socket -> seated)
+	## without writing _occupied_seats / _villager_seat directly.
+	var placed_ent: Dictionary = kernel.tile_map.placements.get(placed_pid, {}) as Dictionary
+	if placed_ent.is_empty():
+		return false
+	var v_actor: ValleyResidentActor = kernel.world_props.get_npc_actor(test_vid) as ValleyResidentActor
+	if v_actor == null or not is_instance_valid(v_actor):
+		return false
+	var scx := int(placed_ent.get("cx", 0))
+	var scz := int(placed_ent.get("cz", 0))
+	var seat_center: Vector3 = kernel.tile_map.cell_center_world(scx, scz)
+	var seat_info: Dictionary = kernel.autonomy.resolve_free_outdoor_seat(kernel.db, host.catalog, kernel.tile_map, placed_ent, seat_center, test_vid)
+	if seat_info.is_empty():
+		return false
+	var stand_pos: Vector3 = seat_info.get("stand_front_pos", seat_center) as Vector3
+	var stand_c := IsleTileMapScript.world_to_cell(stand_pos.x, stand_pos.z)
+	if not kernel.tile_nav.is_walkable(stand_c.x, stand_c.y):
+		for off in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 2), Vector2i(2, 0)]:
+			var cand := Vector2i(scx + off.x, scz + off.y)
+			if kernel.tile_nav.is_walkable(cand.x, cand.y):
+				stand_c = cand
+				break
+	var start_wp: Vector3 = kernel.tile_map.cell_center_world(stand_c.x, stand_c.y)
+	# Keep player clear of the villager during autonomous seating so greeting social mode doesn't interrupt.
+	var saved_player_pos: Vector3 = kernel.player_actor.current_anchor_pos
+	var po_s: Vector2i = kernel.tile_map.get_plaza_origin()
+	var away_c := Vector2i(po_s.x + 10, po_s.y + 10)
+	if not kernel.tile_nav.is_walkable(away_c.x, away_c.y) or away_c.distance_to(stand_c) < 6.0:
+		away_c = Vector2i(po_s.x - 8, po_s.y - 6)
+	if kernel.tile_nav.is_walkable(away_c.x, away_c.y):
+		kernel.teleport_player_to_cell(away_c)
+	kernel.autonomy.sync_weather_and_time_props(false, 11.5, host.catalog, kernel.world_props, kernel.villagers)
+	kernel.autonomy.defer_cabin_duty(test_vid, 180.0)
+	if kernel.autonomy.is_partner_in_cabin(test_vid):
+		kernel.autonomy.emerge_partner_from_cabin(test_vid, kernel.world_props, 180.0)
+	v_actor.end_driven_control()
+	v_actor.current_anchor_pos = start_wp
+	v_actor.position = start_wp
+	var dt_now: Dictionary = kernel.clock.get_datetime()
+	var hr_now := int(dt_now.get("hour", 11))
+	var dk_now: int = kernel.clock.get_current_day_key()
+	# Trigger clean public replan at start_wp so path_wps starts from start_wp (not stale pre-move plaza/cabin path).
+	var cl_r: Dictionary = kernel.autonomy.claim(test_vid, "player") as Dictionary
+	if bool(cl_r.get("ok", false)):
+		kernel.autonomy.release(test_vid, "player", int(cl_r.get("gen", 0)), hr_now, dk_now, kernel.session.world_seed, kernel.tile_map)
+	var seated_ok := false
+	for _step in range(8000):
+		var cur_p: Dictionary = kernel.autonomy.plans.get(test_vid, {}) as Dictionary
+		var cur_mode := String(cur_p.get("mode", ""))
+		var cur_spid := String(cur_p.get("seat_pid", ""))
+		if cur_mode == "seated" and cur_spid == placed_pid and kernel.autonomy.is_furniture_occupied(placed_pid) and v_actor.is_seated_or_seating():
+			seated_ok = true
+			break
+		if cur_mode == "in_cabin":
+			kernel.autonomy.emerge_partner_from_cabin(test_vid, kernel.world_props, 180.0)
+			v_actor.end_driven_control()
+			v_actor.current_anchor_pos = start_wp
+			v_actor.position = start_wp
+			continue
+		if cur_mode in ["seated", "walk_to_seat"] and not cur_spid.is_empty() and cur_spid != placed_pid:
+			kernel.autonomy.evict_seat(cur_spid, kernel.world_props, kernel.tile_map)
+			v_actor.end_driven_control()
+			v_actor.current_anchor_pos = start_wp
+			v_actor.position = start_wp
+			continue
+		if cur_mode == "idle":
+			v_actor.end_driven_control()
+			v_actor.current_anchor_pos = start_wp
+			v_actor.position = start_wp
+			kernel.autonomy.tick(1.0, kernel.villagers, kernel.world_props, kernel.tile_map, hr_now, dk_now, kernel.session.world_seed, kernel.tile_nav, kernel.player_actor, kernel.db, host.catalog)
+		elif cur_mode == "social":
+			kernel.autonomy.tick(1.0, kernel.villagers, kernel.world_props, kernel.tile_map, hr_now, dk_now, kernel.session.world_seed, kernel.tile_nav, kernel.player_actor, kernel.db, host.catalog)
+		elif cur_mode == "walk_to_seat":
+			kernel.autonomy.tick(0.08, kernel.villagers, kernel.world_props, kernel.tile_map, hr_now, dk_now, kernel.session.world_seed, kernel.tile_nav, kernel.player_actor, kernel.db, host.catalog)
+		else:
+			kernel.autonomy.tick(0.20, kernel.villagers, kernel.world_props, kernel.tile_map, hr_now, dk_now, kernel.session.world_seed, kernel.tile_nav, kernel.player_actor, kernel.db, host.catalog)
+	kernel.player_actor.current_anchor_pos = saved_player_pos
+	kernel.player_actor.position = saved_player_pos
+	return seated_ok
+
+
 func _test_section_5_curtains_models_outdoor_decor_villagers(host: HeritageGameHost, kernel: Node) -> void:
 	print("-- [5/6] Indoor Curtains, .glb/UGC Models, Outdoor 3D Decor & Living Villagers --")
 	# Upgrade player home to stage >= 1 cleanly through session.commit_op
@@ -1056,37 +1135,27 @@ func _test_section_5_curtains_models_outdoor_decor_villagers(host: HeritageGameH
 	_assert(not test_vid.is_empty(), "5.25 Located active outdoor villager '%s' for seat-eviction & weather prop tests" % test_vid)
 
 	if not test_vid.is_empty():
-		# Book villager as seated on placed_pid
-		kernel.autonomy._occupied_seats[placed_pid] = test_vid
-		kernel.autonomy._villager_seat[test_vid] = placed_pid
-		var vp_d: Dictionary = (kernel.autonomy.plans.get(test_vid, {}) as Dictionary).duplicate(true)
-		vp_d["mode"] = "seated"
-		vp_d["seat_pid"] = placed_pid
-		vp_d["seat_stand_pos"] = kernel.tile_map.cell_center_world(place_cell.x, place_cell.y + 2)
-		kernel.autonomy.plans[test_vid] = vp_d
-		_assert(kernel.autonomy.is_furniture_occupied(placed_pid) == true, "5.26 Villager '%s' seated on outdoor seat '%s'" % [test_vid, placed_pid])
+		var v_actor: ValleyResidentActor = kernel.world_props.get_npc_actor(test_vid) as ValleyResidentActor
+		# Drive real autonomous seating flow (walk_to_seat -> sit_at_socket -> seated) without mutating _occupied_seats!
+		var seated_1 := _seat_villager_via_real_autonomy(kernel, host, test_vid, placed_pid)
+		_assert(seated_1 and kernel.autonomy.is_furniture_occupied(placed_pid) and v_actor.is_seated_or_seating(), "5.26 Villager '%s' seated on outdoor seat '%s' via real autonomy flow" % [test_vid, placed_pid])
 
 		var move_cell := Vector2i(place_cell.x + 1, place_cell.y)
 		kernel.ui_root.outdoor_move_requested.emit(placed_pid, move_cell, 0)
-		_assert(not kernel.autonomy.is_furniture_occupied(placed_pid), "5.27 outdoor_move_requested cleanly evicted seated villager")
+		_assert(not kernel.autonomy.is_furniture_occupied(placed_pid) and not v_actor.is_seated_or_seating(), "5.27 outdoor_move_requested cleanly evicted seated villager")
 		var moved_out := kernel.tile_map.placements.get(placed_pid, {}) as Dictionary
 		_assert(int(moved_out.get("cx", -1)) == move_cell.x and int(moved_out.get("rot", -1)) == 0 and int(moved_out.get("w", -1)) == 2 and int(moved_out.get("h", -1)) == 1, "5.28 Outdoor move updated cell, rot=0 & swapped footprint back to 2x1")
 
-		# Re-seat villager & test outdoor stow -> evicts villager & returns item to pockets!
-		kernel.autonomy._occupied_seats[placed_pid] = test_vid
-		kernel.autonomy._villager_seat[test_vid] = placed_pid
-		vp_d = (kernel.autonomy.plans.get(test_vid, {}) as Dictionary).duplicate(true)
-		vp_d["mode"] = "seated"
-		vp_d["seat_pid"] = placed_pid
-		kernel.autonomy.plans[test_vid] = vp_d
+		# Re-seat villager via real autonomy flow & test outdoor stow -> evicts villager & returns item to pockets!
+		var seated_2 := _seat_villager_via_real_autonomy(kernel, host, test_vid, placed_pid)
+		_assert(seated_2 and kernel.autonomy.is_furniture_occupied(placed_pid) and v_actor.is_seated_or_seating(), "5.28b Villager '%s' re-seated on moved seat '%s' via real autonomy flow" % [test_vid, placed_pid])
 		var cnt_before_stow: int = kernel.pockets.count_item(seat_item)
 		kernel.ui_root.outdoor_stow_requested.emit(placed_pid)
-		_assert(not kernel.autonomy.is_furniture_occupied(placed_pid), "5.29 outdoor_stow_requested cleanly evicted seated villager")
+		_assert(not kernel.autonomy.is_furniture_occupied(placed_pid) and not v_actor.is_seated_or_seating(), "5.29 outdoor_stow_requested cleanly evicted seated villager")
 		_assert(not kernel.tile_map.placements.has(placed_pid), "5.30 outdoor_stow_requested removed placement from tile_map")
 		_assert(kernel.pockets.count_item(seat_item) == cnt_before_stow + 1, "5.31 outdoor_stow_requested returned '%s' to pockets" % seat_item)
 
 		# Living Villagers: Rain umbrella & night hand lantern props
-		var v_actor: ValleyResidentActor = kernel.world_props.get_npc_actor(test_vid) as ValleyResidentActor
 		kernel.autonomy.sync_weather_and_time_props(true, 14.0, host.catalog, kernel.world_props, kernel.villagers)
 		_assert(v_actor.equipped_prop_id == "umbrella", "5.32 sync_weather_and_time_props(rain=true, 14.0) equipped rain umbrella (got '%s')" % v_actor.equipped_prop_id)
 		kernel.autonomy.sync_weather_and_time_props(false, 20.5, host.catalog, kernel.world_props, kernel.villagers)
@@ -1257,6 +1326,7 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 		set_m.close_modal()
 
 		var sv_m = kernel.ui_root.save_manager_modal
+		_assert(sv_m != null, "6.23b setup: save_manager_modal is mounted on ui_root")
 		if sv_m != null:
 			_set_ctrl_res(sv_m, res)
 			sv_m.setup(kernel.save_store)
@@ -1269,12 +1339,13 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 	var npc_cells: Array[Vector2i] = kernel.world_props.get_occupied_npc_cells()
 	_assert(not npc_cells.is_empty(), "6.24 world_props.get_occupied_npc_cells() reports live NPC tile positions")
 	if not npc_cells.is_empty():
-		kernel.pockets.add_item("camp_cot", 1)
+		var add_cot_r: Dictionary = kernel.pockets.add_item("camp_cot", 1) as Dictionary
 		var cot_slot := -1
 		for si_c in range(kernel.pockets.slots.size()):
 			if String((kernel.pockets.slots[si_c] as Dictionary).get("id", "")) == "camp_cot":
 				cot_slot = si_c
 				break
+		_assert(bool(add_cot_r.get("ok", false)) and cot_slot >= 0, "6.24b Added camp_cot into pockets for outdoor NPC overlap check (slot=%d res=%s)" % [cot_slot, str(add_cot_r)])
 		if cot_slot >= 0:
 			var grass_npc_c := Vector2i(-1, -1)
 			var pc_now: Vector2i = kernel.get_player_cell()

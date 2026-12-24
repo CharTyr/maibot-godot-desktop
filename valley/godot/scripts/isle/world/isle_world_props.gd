@@ -9,16 +9,17 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
-const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
-static func _critter_sprite_forge(): return load("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+const CritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
 const IsleCritter3DSculpt = preload("res://scripts/isle/world/isle_critter_3d_sculpt.gd")
+const IsleCritterSea3DScript = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
 const IslePlant3D = preload("res://scripts/isle/world/isle_plant_3d.gd")
 const IsleTree3D = preload("res://scripts/isle/world/isle_tree_3d.gd")
 const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
+const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
 const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
-static func _chem_script(): return load("res://scripts/ugc_context_chemistry.gd")
+const ContextChemistryScript = preload("res://scripts/ugc_context_chemistry.gd")
 
 ## Unified 1A world proportion constants (read by IsleWorldProps, placement ghosts & peer occlusion/camera queries).
 const WORLD_TREE_SCALE_BASE: float = 1.40
@@ -144,6 +145,45 @@ var _ember_shared_mesh: BoxMesh = null
 var _ember_mat_hi: StandardMaterial3D = null
 var _ember_mat_lo: StandardMaterial3D = null
 
+# Compact hot-path sublists & shared primitive/mesh/material caches (eliminating per-frame scans & allocs)
+var _animated_sea_props: Dictionary = {} # placement_id -> Node3D (live_sea_3d inner node)
+var _animated_bug_props: Dictionary = {} # placement_id -> Dictionary {node, is_fly}
+var _billboard_props: Dictionary = {} # placement_id -> Node3D
+var _billboard_bugs: Dictionary = {} # bug_uid -> Node3D
+var _tree_spots_by_acre: Dictionary = {} # Vector2i -> Array[Vector4]
+var _tree_spots_cache_sig: String = ""
+var _last_chemistry_sig: String = ""
+var _cached_rod_tip_actor: WeakRef = null
+var _cached_rod_tip_node: WeakRef = null
+var _fish_shadow_mesh_cache: Dictionary = {} # sh_sz -> {body, pfin_l, pfin_r, tail, dorsal}
+var _fish_sh_mat_body: StandardMaterial3D = null
+var _fish_sh_mat_fin: StandardMaterial3D = null
+var _fish_sh_mat_dorsal: StandardMaterial3D = null
+var _bug_shadow_plane_norm: PlaneMesh = null
+var _bug_shadow_plane_swarm: PlaneMesh = null
+var _shared_box_meshes: Dictionary = {} # "w|h|d" -> BoxMesh
+var _shared_box_mats: Dictionary = {} # "rgba|em" -> StandardMaterial3D
+var _shared_merged_std_mats: Dictionary = {} # "em" -> StandardMaterial3D (vertex-colored)
+var _chimney_smoke_mat: ShaderMaterial = null
+var _chimney_smoke_quads: Dictionary = {} # "%.2f" -> QuadMesh
+var _tf_mat_line: StandardMaterial3D = null
+var _tf_mat_corner: StandardMaterial3D = null
+var _tf_mat_fill: StandardMaterial3D = null
+var _m8_led_img: Image = null
+var _m8_fw_quad: QuadMesh = null
+var _m8_fw_design_tex_cache: Dictionary = {} # "did|rev" -> {tex, dim}
+var _design_plane_mesh: PlaneMesh = null
+var _design_mat_cache: Dictionary = {} # "did|rev" -> StandardMaterial3D
+var _design_mm_nodes: Dictionary = {} # "did|rev" -> MultiMeshInstance3D
+var _design_ground_sig: String = ""
+
+const _M8_FW_PAL_PAIRS := [
+	[Color("#FF6848"), Color("#FFD24C")],
+	[Color("#4CE09B"), Color("#FFE066")],
+	[Color("#5CB8FF"), Color("#FFD85C")],
+	[Color("#FF6FA8"), Color("#FFE678")],
+]
+
 
 func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleContentDBScript) -> void:
 	tile_map = p_tile_map
@@ -187,22 +227,34 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleCo
 func sync_npcs_to_camera(pitch_deg: float, yaw_deg: float) -> void:
 	_last_cam_pitch = pitch_deg
 	_last_cam_yaw = yaw_deg
-	for nid in _npc_actors.keys():
-		var a: ValleyResidentActor = _npc_actors[nid] as ValleyResidentActor
+	for a_v in _npc_actors.values():
+		var a: ValleyResidentActor = a_v as ValleyResidentActor
 		if a != null and is_instance_valid(a):
 			a.sync_to_camera(pitch_deg, yaw_deg)
-	for bid_k in _bug_nodes.keys():
-		var bn: Node3D = _bug_nodes[bid_k] as Node3D
-		if bn != null and is_instance_valid(bn) and bn.has_meta("critter_2d_billboard"):
-			_critter_sprite_forge().sync_billboard_to_camera(bn, pitch_deg, yaw_deg)
-	for pid_k in _prop_nodes.keys():
-		var pn: Node3D = _prop_nodes[pid_k] as Node3D
-		if pn != null and is_instance_valid(pn) and pn.has_meta("critter_2d_billboard"):
-			_critter_sprite_forge().sync_billboard_to_camera(pn, pitch_deg, yaw_deg)
+	if not _billboard_bugs.is_empty():
+		var stale_bb: Array = []
+		for bid_k in _billboard_bugs:
+			var bn: Node3D = _billboard_bugs[bid_k] as Node3D
+			if bn != null and is_instance_valid(bn):
+				CritterSpriteForgeScript.sync_billboard_to_camera(bn, pitch_deg, yaw_deg)
+			else:
+				stale_bb.append(bid_k)
+		for sk in stale_bb:
+			_billboard_bugs.erase(sk)
+	if not _billboard_props.is_empty():
+		var stale_bp: Array = []
+		for pid_k in _billboard_props:
+			var pn: Node3D = _billboard_props[pid_k] as Node3D
+			if pn != null and is_instance_valid(pn):
+				CritterSpriteForgeScript.sync_billboard_to_camera(pn, pitch_deg, yaw_deg)
+			else:
+				stale_bp.append(pid_k)
+		for sk in stale_bp:
+			_billboard_props.erase(sk)
 	for arc in _drop_arcs:
 		var an := arc.get("node", null) as Node3D
 		if an != null and is_instance_valid(an) and an.has_meta("critter_2d_billboard"):
-			_critter_sprite_forge().sync_billboard_to_camera(an, pitch_deg, yaw_deg)
+			CritterSpriteForgeScript.sync_billboard_to_camera(an, pitch_deg, yaw_deg)
 	if _context_chemistry != null and is_instance_valid(_context_chemistry) and _context_chemistry.has_method("sync_to_camera"):
 		_context_chemistry.sync_to_camera(pitch_deg, yaw_deg)
 
@@ -317,7 +369,7 @@ func spawn_drop_arc(start_world: Vector3, end_world: Vector3, item_id: String) -
 	node.position = start_world
 	_fx_root.add_child(node)
 	if node.has_meta("critter_2d_billboard"):
-		_critter_sprite_forge().sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
+		CritterSpriteForgeScript.sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
 	_drop_arcs.append({
 		"node": node,
 		"start": start_world,
@@ -414,20 +466,25 @@ func _attach_chimney_smoke(parent: Node3D, chimney_pos: Vector3, scale_f: float 
 		_chimney_smoke_shader = load("res://shaders/coffee_steam.gdshader") as Shader
 	if _chimney_smoke_shader == null:
 		return
-	var mat := ShaderMaterial.new()
-	mat.shader = _chimney_smoke_shader
-	mat.set_shader_parameter("steam_core", Color("#FAF5EC"))
-	mat.set_shader_parameter("steam_soft", Color("#E4DDD2"))
-	mat.set_shader_parameter("steam_intensity", 0.58)
+	if _chimney_smoke_mat == null:
+		_chimney_smoke_mat = ShaderMaterial.new()
+		_chimney_smoke_mat.shader = _chimney_smoke_shader
+		_chimney_smoke_mat.set_shader_parameter("steam_core", Color("#FAF5EC"))
+		_chimney_smoke_mat.set_shader_parameter("steam_soft", Color("#E4DDD2"))
+		_chimney_smoke_mat.set_shader_parameter("steam_intensity", 0.58)
 	var smoke_root := Node3D.new()
 	smoke_root.name = "ChimneySmokeWisps"
 	smoke_root.position = chimney_pos + Vector3(0.0, 2.34 * scale_f + 0.88 * scale_f, 0.0)
-	var qm := QuadMesh.new()
-	qm.size = Vector2(0.92 * scale_f, 1.85 * scale_f)
+	var q_key := "%.2f" % scale_f
+	var qm: QuadMesh = _chimney_smoke_quads.get(q_key, null) as QuadMesh
+	if qm == null:
+		qm = QuadMesh.new()
+		qm.size = Vector2(0.92 * scale_f, 1.85 * scale_f)
+		_chimney_smoke_quads[q_key] = qm
 	for deg in [0.0, 62.0]:
 		var mi := MeshInstance3D.new()
 		mi.mesh = qm
-		mi.material_override = mat
+		mi.material_override = _chimney_smoke_mat
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mi.rotation_degrees.y = deg
 		smoke_root.add_child(mi)
@@ -527,31 +584,48 @@ func _tree_ground_bounce_color(is_beach: bool) -> Color:
 	return Color(0.42, 0.58, 0.30, 0.62)
 
 
+func _apply_tree_ground_bounce_mi(mi: MeshInstance3D, bounce_col: Color, recede: float = 0.0) -> void:
+	if mi == null or catalog == null:
+		return
+	if mi.material_override is ShaderMaterial:
+		mi.material_override = catalog.get_tree_variant_material(mi.material_override as ShaderMaterial, bounce_col, recede)
+	elif mi.mesh != null:
+		for si in mi.mesh.get_surface_count():
+			var sm := mi.get_surface_override_material(si)
+			if sm == null:
+				sm = mi.mesh.surface_get_material(si)
+			if sm is ShaderMaterial:
+				mi.set_surface_override_material(si, catalog.get_tree_variant_material(sm as ShaderMaterial, bounce_col, recede))
+
+
 func _apply_tree_ground_bounce(node: Node3D, bounce_col: Color, recede: float = 0.0) -> void:
 	if node == null or catalog == null:
 		return
+	if node is MeshInstance3D:
+		_apply_tree_ground_bounce_mi(node as MeshInstance3D, bounce_col, recede)
+		return
 	for ch in node.find_children("*", "MeshInstance3D", true, false):
 		var mi := ch as MeshInstance3D
-		if mi == null:
-			continue
-		if mi.material_override is ShaderMaterial:
-			mi.material_override = catalog.get_tree_variant_material(mi.material_override as ShaderMaterial, bounce_col, recede)
-		elif mi.mesh != null:
-			for si in mi.mesh.get_surface_count():
-				var sm := mi.get_surface_override_material(si)
-				if sm == null:
-					sm = mi.mesh.surface_get_material(si)
-				if sm is ShaderMaterial:
-					mi.set_surface_override_material(si, catalog.get_tree_variant_material(sm as ShaderMaterial, bounce_col, recede))
+		if mi != null:
+			_apply_tree_ground_bounce_mi(mi, bounce_col, recede)
 
 
-func _sync_ground_tree_bases(mat_ground: ShaderMaterial, focus_pos: Vector3) -> void:
-	if mat_ground == null or tile_map == null:
+func _ensure_tree_spots_cache() -> void:
+	if tile_map == null:
 		return
+	var sig := "%d|%d|%d|%d|%d|%s" % [
+		tile_map.get_instance_id(),
+		tile_map.terrain_revision,
+		tile_map.nav_revision,
+		tile_map.semantic_revision,
+		tile_map.placements.size(),
+		_current_season_id,
+	]
+	if sig == _tree_spots_cache_sig:
+		return
+	_tree_spots_cache_sig = sig
+	_tree_spots_by_acre.clear()
 	var is_lake_m: bool = tile_map.is_lake()
-	var cands: Array[Dictionary] = []
-	var max_d2: float = 36.0 * 36.0
-
 	for pv in tile_map.placements.values():
 		if not (pv is Dictionary):
 			continue
@@ -562,11 +636,6 @@ func _sync_ground_tree_bases(mat_ground: ShaderMaterial, focus_pos: Vector3) -> 
 		var cx: int = int(p.get("cx", 0))
 		var cz: int = int(p.get("cz", 0))
 		var wp: Vector3 = tile_map.cell_center_world(cx, cz)
-		var dx: float = wp.x - focus_pos.x
-		var dz: float = wp.z - focus_pos.z
-		var d2: float = dx * dx + dz * dz
-		if d2 > max_d2:
-			continue
 		var style_i: int = 4
 		var sc_eq: float = 1.12
 		if pk != "stump":
@@ -576,26 +645,69 @@ func _sync_ground_tree_bases(mat_ground: ShaderMaterial, focus_pos: Vector3) -> 
 			var t_sc: float = 0.94 + float((seed_h >> 5) % 15) * 0.01
 			sc_eq = t_sc * WORLD_TREE_SCALE_BASE
 		var enc_w: float = float(style_i) + clampf(sc_eq * 0.5, 0.05, 0.95)
-		cands.append({"d2": d2, "v": Vector4(wp.x, wp.z, wp.y, enc_w)})
+		var acre_k := IsleTileMapScript.cell_to_acre(cx, cz)
+		if not _tree_spots_by_acre.has(acre_k):
+			_tree_spots_by_acre[acre_k] = [] as Array[Vector4]
+		(_tree_spots_by_acre[acre_k] as Array[Vector4]).append(Vector4(wp.x, wp.z, wp.y, enc_w))
+
+
+func _sync_ground_tree_bases(mat_ground: ShaderMaterial, focus_pos: Vector3) -> void:
+	if mat_ground == null or tile_map == null:
+		return
+	_ensure_tree_spots_cache()
+	var max_d2: float = 36.0 * 36.0
+	var top_d2 := PackedFloat32Array()
+	var top_v: Array[Vector4] = []
+	top_d2.resize(48)
+	top_v.resize(48)
+	var top_cnt: int = 0
+
+	var f_cell := IsleTileMapScript.world_to_cell(focus_pos.x, focus_pos.z)
+	var min_ax := clampi((f_cell.x - 19) / IsleTileMapScript.ACRE_SIZE, 0, IsleTileMapScript.ACRES_X - 1)
+	var max_ax := clampi((f_cell.x + 19) / IsleTileMapScript.ACRE_SIZE, 0, IsleTileMapScript.ACRES_X - 1)
+	var min_az := clampi((f_cell.y - 19) / IsleTileMapScript.ACRE_SIZE, 0, IsleTileMapScript.ACRES_Z - 1)
+	var max_az := clampi((f_cell.y + 19) / IsleTileMapScript.ACRE_SIZE, 0, IsleTileMapScript.ACRES_Z - 1)
+	for az in range(min_az, max_az + 1):
+		for ax in range(min_ax, max_ax + 1):
+			var bucket: Variant = _tree_spots_by_acre.get(Vector2i(ax, az), null)
+			if bucket == null:
+				continue
+			for sp: Vector4 in (bucket as Array[Vector4]):
+				var dx: float = sp.x - focus_pos.x
+				var dz: float = sp.y - focus_pos.z
+				var d2: float = dx * dx + dz * dz
+				if d2 > max_d2 or (top_cnt == 48 and d2 >= top_d2[47]):
+					continue
+				var pos_i: int = top_cnt if top_cnt < 48 else 47
+				if top_cnt < 48:
+					top_cnt += 1
+				while pos_i > 0 and d2 < top_d2[pos_i - 1]:
+					top_d2[pos_i] = top_d2[pos_i - 1]
+					top_v[pos_i] = top_v[pos_i - 1]
+					pos_i -= 1
+				top_d2[pos_i] = d2
+				top_v[pos_i] = sp
 
 	for bspot: Vector4 in _boundary_tree_spots:
 		var dx_b: float = bspot.x - focus_pos.x
 		var dz_b: float = bspot.y - focus_pos.z
 		var d2_b: float = dx_b * dx_b + dz_b * dz_b
-		if d2_b <= max_d2:
-			cands.append({"d2": d2_b, "v": bspot})
+		if d2_b > max_d2 or (top_cnt == 48 and d2_b >= top_d2[47]):
+			continue
+		var pos_b: int = top_cnt if top_cnt < 48 else 47
+		if top_cnt < 48:
+			top_cnt += 1
+		while pos_b > 0 and d2_b < top_d2[pos_b - 1]:
+			top_d2[pos_b] = top_d2[pos_b - 1]
+			top_v[pos_b] = top_v[pos_b - 1]
+			pos_b -= 1
+		top_d2[pos_b] = d2_b
+		top_v[pos_b] = bspot
 
-	cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return float(a["d2"]) < float(b["d2"])
-	)
-	var t_arr: Array[Vector4] = []
-	var lim_t: int = mini(48, cands.size())
-	for i in range(lim_t):
-		t_arr.append(cands[i]["v"] as Vector4)
-	while t_arr.size() < 48:
-		t_arr.append(Vector4(9999.0, 9999.0, -99.0, 0.5))
-	mat_ground.set_shader_parameter("tree_base_count", lim_t)
-	mat_ground.set_shader_parameter("tree_bases", t_arr)
+	for i in range(top_cnt, 48):
+		top_v[i] = Vector4(9999.0, 9999.0, -99.0, 0.5)
+	mat_ground.set_shader_parameter("tree_base_count", top_cnt)
+	mat_ground.set_shader_parameter("tree_bases", top_v)
 
 
 func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = null, villagers: Variant = null, is_tour_island: bool = false, home_is_lake_override: int = -1) -> void:
@@ -639,8 +751,58 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 	_rebuild_building_footprint_cache()
 
 
+func _bind_multimesh_surfaces(base_mesh: ArrayMesh, bounce_col: Color, recede: float) -> ArrayMesh:
+	if base_mesh == null or catalog == null:
+		return base_mesh
+	var mm_mesh := base_mesh.duplicate(false) as ArrayMesh
+	for si in range(mm_mesh.get_surface_count()):
+		var sname := mm_mesh.surface_get_name(si)
+		var slot_kind := "foliage" if ("foliage" in sname) else ("glass" if ("glass" in sname) else "palette")
+		var base_mat := catalog.get_surface_material(slot_kind, "warm", {}, false)
+		if base_mat is ShaderMaterial and (bounce_col.a > 0.001 or recede > 0.005):
+			base_mat = catalog.get_tree_variant_material(base_mat as ShaderMaterial, bounce_col, recede)
+		mm_mesh.surface_set_material(si, base_mat)
+	return mm_mesh
+
+
+func _build_palette_composite_mesh(parts: Array[Dictionary]) -> ArrayMesh:
+	## Builds a single indexed ArrayMesh for MultiMesh instancing of repeated multi-box buoys/markers.
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var use_pal := (_mat_palette != null and catalog != null)
+	for pd in parts:
+		var sz: Vector3 = pd["sz"] as Vector3
+		var pos: Vector3 = pd["pos"] as Vector3
+		var ramp_name := String(pd["ramp"])
+		var uv := catalog.get_ramp_uv(ramp_name) if use_pal else Vector2.ZERO
+		var col := Color.WHITE if use_pal else Color("#B89872")
+		var hx := sz.x * 0.5; var hy := sz.y * 0.5; var hz := sz.z * 0.5
+		var v000 := pos + Vector3(-hx, -hy, -hz); var v100 := pos + Vector3(hx, -hy, -hz)
+		var v110 := pos + Vector3(hx, hy, -hz); var v010 := pos + Vector3(-hx, hy, -hz)
+		var v001 := pos + Vector3(-hx, -hy, hz); var v101 := pos + Vector3(hx, -hy, hz)
+		var v111 := pos + Vector3(hx, hy, hz); var v011 := pos + Vector3(-hx, hy, hz)
+		var faces := [
+			[v010, v110, v111, v011, Vector3.UP],
+			[v001, v101, v100, v000, Vector3.DOWN],
+			[v011, v111, v101, v001, Vector3(0, 0, 1)],
+			[v110, v010, v000, v100, Vector3(0, 0, -1)],
+			[v111, v110, v100, v101, Vector3(1, 0, 0)],
+			[v010, v011, v001, v000, Vector3(-1, 0, 0)],
+		]
+		for fc in faces:
+			st.set_color(col); st.set_normal(fc[4] as Vector3); st.set_uv(uv)
+			st.add_vertex(fc[0] as Vector3); st.add_vertex(fc[1] as Vector3); st.add_vertex(fc[2] as Vector3)
+			st.add_vertex(fc[0] as Vector3); st.add_vertex(fc[2] as Vector3); st.add_vertex(fc[3] as Vector3)
+	st.index()
+	var am := st.commit()
+	if am != null and use_pal:
+		am.surface_set_material(0, _mat_palette)
+	return am
+
+
 func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
-	## Organic natural framing at and beyond map boundaries so boundaries feel enveloping & handcrafted:
+	## Organic natural framing at and beyond map boundaries batched into MultiMeshInstance3D
+	## (~14-26 DCs instead of 2,800-4,800 DCs; WebGL2-safe INSTANCE_CUSTOM, instance uniform = 0!):
 	## - Lake District: dense layered biome-authentic alpine spruce/fir/scots-pine/birch/maple curtain
 	##   with real cast shadows, root collars & meadow_grass shader tree-wells on the visible L3 ridge!
 	## - Ocean Island: cozy ACNH swim-zone cork buoys along the outer sea line + misty coastal black-pine sea stacks.
@@ -664,22 +826,52 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 	var is_winter := (_current_season_id == "winter")
 	var bounce_col: Color = _tree_ground_bounce_color(false)
 
-	var spawn_horizon_tree := func(pos: Vector3, arch: String, sc: float, yaw_deg: float, var_i: int, grounded_near: bool, recede: float = 0.0) -> void:
-		var holder := Node3D.new()
-		holder.position = pos
-		var trunk_w := Node3D.new()
-		trunk_w.rotation_degrees.y = yaw_deg
-		trunk_w.scale = Vector3.ONE * sc
-		var t_mi := IsleTree3D.build_tree(trunk_w, arch, _current_season_id, _m8_sakura_tinted, var_i, catalog, grounded_near)
-		if t_mi != null and (grounded_near or recede > 0.005):
-			_apply_tree_ground_bounce(trunk_w, bounce_col if grounded_near else Color(0, 0, 0, 0), recede)
-		holder.add_child(trunk_w)
+	# Bucket horizon trees & embraces into MultiMesh batches (quantized to 3 recede tiers -> <=6 tree materials total!)
+	var tree_buckets: Dictionary = {} # key -> {arch, var_i, grounded, tier_rec, tier_bounce, xfs: Array[Transform3D], custom: Array[Color]}
+	var embrace_buckets: Dictionary = {} # "sp|v" -> {species, var_i, xfs: Array[Transform3D]}
+
+	var queue_horizon_tree := func(pos: Vector3, arch: String, sc: float, yaw_deg: float, var_i: int, grounded_near: bool, recede: float = 0.0) -> void:
+		var use_var: int = (absi(var_i) % 2) if grounded_near else 0
+		var tier_idx: int = 0
+		var tier_rec: float = 0.0
+		var tier_bounce: Color = Color(0.0, 0.0, 0.0, 0.0)
 		if grounded_near:
-			IslePlant3D.build_tree_grounding_embrace(holder, IsleTree3D.get_embrace_species(arch), _current_season_id, is_lake_b, var_i, catalog, true)
+			tier_bounce = bounce_col
+			if recede < 0.25:
+				tier_idx = 0; tier_rec = 0.0
+			else:
+				tier_idx = 1; tier_rec = 0.45
+		elif recede > 0.005:
+			tier_idx = 2; tier_rec = 0.80
+		else:
+			tier_idx = 3; tier_rec = 0.0
+		var bkey := "%s|%d|%d|%d" % [arch, use_var, 1 if grounded_near else 0, tier_idx]
+		if not tree_buckets.has(bkey):
+			tree_buckets[bkey] = {
+				"arch": arch,
+				"var_i": use_var,
+				"grounded": grounded_near,
+				"tier_idx": tier_idx,
+				"tier_rec": tier_rec,
+				"tier_bounce": tier_bounce,
+				"xfs": [] as Array[Transform3D],
+				"custom": [] as Array[Color],
+			}
+		var bkt: Dictionary = tree_buckets[bkey] as Dictionary
+		var xf := Transform3D(Basis.from_euler(Vector3(0.0, deg_to_rad(yaw_deg), 0.0)).scaled(Vector3.ONE * sc), pos)
+		(bkt["xfs"] as Array[Transform3D]).append(xf)
+		var inst_b := bounce_col if grounded_near else Color(0.0, 0.0, 0.0, 0.0)
+		(bkt["custom"] as Array[Color]).append(Color(inst_b.r, inst_b.g, inst_b.b, clampf(recede, 0.0, 1.0)))
+		if grounded_near:
+			var esp := IsleTree3D.get_embrace_species(arch)
+			var ev := absi(var_i) % 2
+			var ekey := "%s|%d" % [esp, ev]
+			if not embrace_buckets.has(ekey):
+				embrace_buckets[ekey] = {"species": esp, "var_i": ev, "xfs": [] as Array[Transform3D]}
+			(embrace_buckets[ekey]["xfs"] as Array[Transform3D]).append(Transform3D(Basis.IDENTITY, pos))
 			var st_code: int = IsleTree3D.get_ground_shader_style(arch)
 			var enc_w: float = float(st_code) + clampf((sc * WORLD_TREE_SCALE_BASE) * 0.5, 0.05, 0.95)
 			_boundary_tree_spots.append(Vector4(pos.x, pos.z, pos.y, enc_w))
-		root.add_child(holder)
 
 	if has_north_ridge:
 		var y3 := IsleTileMapScript.tier_y(3)
@@ -722,7 +914,7 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 				var sc := 0.96 + float((h >> 14) % 7) * 0.036
 				# Whole-tree calm tonal recession: innermost playable-rim trees (edge_d>=5) stay 100% vivid; deeper rim steps quietly back!
 				var rec_in := clampf(float(5 - edge_d) * 0.125, 0.0, 0.62)
-				spawn_horizon_tree.call(Vector3(wp.x + jx, y3, wp.z + jz), arch_r, sc, float(((h >> 2) % 60) - 30), (h >> 1) % 3, true, rec_in)
+				queue_horizon_tree.call(Vector3(wp.x + jx, y3, wp.z + jz), arch_r, sc, float(((h >> 2) % 60) - 30), (h >> 1) % 3, true, rec_in)
 				if edge_d >= 4 and (((h >> 8) % 7) == 0):
 					_add_catalog_piece(root, "env_mossy_boulders", Vector3(wp.x + jx * 0.6 + 1.1, y3, wp.z + jz * 0.6 + 0.9), float((h * 13) % 360), Vector3.ONE * 1.18)
 
@@ -742,7 +934,7 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 				var sp_n := (h_n >> 1) % 10
 				var arch_n: String = "lake_spruce" if sp_n < 4 else ("lake_fir" if sp_n < 7 else ("lake_scots_pine" if sp_n < 9 else "lake_birch"))
 				var rec_n := clampf(0.68 + float(row_i) * 0.085, 0.0, 0.98)
-				spawn_horizon_tree.call(Vector3(wx, wy, wz), arch_n, sc_n, float((h_n % 60) - 30), h_n % 3, false, rec_n)
+				queue_horizon_tree.call(Vector3(wx, wy, wz), arch_n, sc_n, float((h_n % 60) - 30), h_n % 3, false, rec_n)
 
 		var wz_row := IsleTileMapScript.HEIGHT - 14
 		for cz_s in range(40, IsleTileMapScript.HEIGHT):
@@ -763,7 +955,7 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 				var sp_w := (h_w >> 1) % 10
 				var arch_w: String = "lake_spruce" if sp_w < 4 else ("lake_fir" if sp_w < 7 else ("lake_scots_pine" if sp_w < 9 else "lake_birch"))
 				var rec_w := clampf(0.68 + float(col_i) * 0.085, 0.0, 0.98)
-				spawn_horizon_tree.call(Vector3(wx_w, y3, wz_w), arch_w, sc_w, float((h_w % 60) - 30), h_w % 3, false, rec_w)
+				queue_horizon_tree.call(Vector3(wx_w, y3, wz_w), arch_w, sc_w, float((h_w % 60) - 30), h_w % 3, false, rec_w)
 
 				var h_e := absi(((iz + 43) * 67867967) ^ ((col_i + 11) * 32452843))
 				var jx_e := (float((h_e >> 3) % 15) - 7.0) * 0.20
@@ -772,38 +964,50 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 				var wx_e := map_x1 + 1.2 + float(col_i) * 3.6 + jx_e
 				var sp_e := (h_e >> 1) % 10
 				var arch_e: String = "lake_spruce" if sp_e < 4 else ("lake_fir" if sp_e < 7 else ("lake_scots_pine" if sp_e < 9 else "lake_birch"))
-				spawn_horizon_tree.call(Vector3(wx_e, y3, wz_e), arch_e, sc_w, float((h_e % 60) - 30), h_e % 3, false, rec_w)
+				queue_horizon_tree.call(Vector3(wx_e, y3, wz_e), arch_e, sc_w, float((h_e % 60) - 30), h_e % 3, false, rec_w)
 
-		# 3. Subtle timber channel markers floating gently near the southern lake horizon (keeps boathouse lane open!)
+		# 3. Subtle timber channel markers batched into 1 MultiMeshInstance3D along the southern lake horizon!
 		var wy_lk := IsleTileMapScript.tier_y(0) - 0.22
+		var marker_xfs: Array[Transform3D] = []
 		for bx in range(10, IsleTileMapScript.WIDTH - 8, 16):
 			if absi(bx - 55) <= 10:
 				continue
 			if tile_map.is_water_cell(bx, IsleTileMapScript.HEIGHT - 4):
 				var bp := tile_map.cell_center_world(bx, IsleTileMapScript.HEIGHT - 4)
-				var post := _make_palette_box(Vector3(0.32, 0.78, 0.32), "wood_cedar")
-				post.position = Vector3(bp.x, wy_lk + 0.24, bp.z); root.add_child(post)
-				var cap := _make_palette_box(Vector3(0.38, 0.14, 0.38), "wall_cream" if is_winter else "roof_moss_green")
-				cap.position = Vector3(bp.x, wy_lk + 0.66, bp.z); root.add_child(cap)
+				marker_xfs.append(Transform3D(Basis.IDENTITY, Vector3(bp.x, wy_lk, bp.z)))
+		if not marker_xfs.is_empty():
+			var marker_mesh := _build_palette_composite_mesh([
+				{"sz": Vector3(0.32, 0.78, 0.32), "pos": Vector3(0.0, 0.24, 0.0), "ramp": "wood_cedar"},
+				{"sz": Vector3(0.38, 0.14, 0.38), "pos": Vector3(0.0, 0.66, 0.0), "ramp": "wall_cream" if is_winter else "roof_moss_green"},
+			])
+			if marker_mesh != null:
+				var mm_m := MultiMesh.new()
+				mm_m.transform_format = MultiMesh.TRANSFORM_3D
+				mm_m.mesh = marker_mesh
+				mm_m.instance_count = marker_xfs.size()
+				for mi_i in range(marker_xfs.size()):
+					mm_m.set_instance_transform(mi_i, marker_xfs[mi_i])
+				var mmi_m := MultiMeshInstance3D.new()
+				mmi_m.name = "HorizonLakeMarkersMM"
+				mmi_m.multimesh = mm_m
+				mmi_m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				root.add_child(mmi_m)
 	else:
-		# Ocean Island & Mystery Tour Islets: ACNH-style floating perimeter cork buoys + misty coastal black-pine sea stacks!
+		# Ocean Island & Mystery Tour Islets: ACNH-style floating perimeter cork buoys batched into 2 MultiMeshInstance3Ds!
 		var wy_sea := IsleTileMapScript.tier_y(0) - 0.22
 		if not is_tour_island:
 			var dock_c := tile_map.get_airport_tile()
+			var main_buoy_xfs: Array[Transform3D] = []
+			var mini_buoy_xfs: Array[Transform3D] = []
 			var add_buoy := func(cx_b: int, cz_b: int, mini_float: bool = false) -> void:
 				if not tile_map.in_bounds(cx_b, cz_b) or tile_map.get_ground(cx_b, cz_b) != IsleTileMapScript.Ground.SEA:
 					return
 				var wp_b := tile_map.cell_center_world(cx_b, cz_b)
+				var b_xf := Transform3D(Basis.IDENTITY, Vector3(wp_b.x, wy_sea, wp_b.z))
 				if mini_float:
-					var mf := _make_palette_box(Vector3(0.32, 0.22, 0.32), "wood_oak")
-					mf.position = Vector3(wp_b.x, wy_sea + 0.09, wp_b.z); root.add_child(mf)
-					var mc := _make_palette_box(Vector3(0.24, 0.10, 0.24), "wall_cream")
-					mc.position = Vector3(wp_b.x, wy_sea + 0.22, wp_b.z); root.add_child(mc)
-					return
-				var b_base := _make_palette_box(Vector3(0.46, 0.22, 0.46), "roof_terracotta")
-				b_base.position = Vector3(wp_b.x, wy_sea + 0.08, wp_b.z); root.add_child(b_base)
-				var b_top := _make_palette_box(Vector3(0.30, 0.20, 0.30), "wall_cream")
-				b_top.position = Vector3(wp_b.x, wy_sea + 0.26, wp_b.z); root.add_child(b_top)
+					mini_buoy_xfs.append(b_xf)
+				else:
+					main_buoy_xfs.append(b_xf)
 			for cx_b in range(4, IsleTileMapScript.WIDTH - 3, 5):
 				var is_mid := ((cx_b - 4) % 10 != 0)
 				add_buoy.call(cx_b, 2, is_mid)
@@ -813,6 +1017,40 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 				var is_mid_z := ((cz_b - 8) % 10 != 0)
 				add_buoy.call(2, cz_b, is_mid_z)
 				add_buoy.call(IsleTileMapScript.WIDTH - 3, cz_b, is_mid_z)
+			if not main_buoy_xfs.is_empty():
+				var mb_mesh := _build_palette_composite_mesh([
+					{"sz": Vector3(0.46, 0.22, 0.46), "pos": Vector3(0.0, 0.08, 0.0), "ramp": "roof_terracotta"},
+					{"sz": Vector3(0.30, 0.20, 0.30), "pos": Vector3(0.0, 0.26, 0.0), "ramp": "wall_cream"},
+				])
+				if mb_mesh != null:
+					var mm_b := MultiMesh.new()
+					mm_b.transform_format = MultiMesh.TRANSFORM_3D
+					mm_b.mesh = mb_mesh
+					mm_b.instance_count = main_buoy_xfs.size()
+					for bi in range(main_buoy_xfs.size()):
+						mm_b.set_instance_transform(bi, main_buoy_xfs[bi])
+					var mmi_b := MultiMeshInstance3D.new()
+					mmi_b.name = "HorizonOceanBuoysMM"
+					mmi_b.multimesh = mm_b
+					mmi_b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					root.add_child(mmi_b)
+			if not mini_buoy_xfs.is_empty():
+				var mf_mesh := _build_palette_composite_mesh([
+					{"sz": Vector3(0.32, 0.22, 0.32), "pos": Vector3(0.0, 0.09, 0.0), "ramp": "wood_oak"},
+					{"sz": Vector3(0.24, 0.10, 0.24), "pos": Vector3(0.0, 0.22, 0.0), "ramp": "wall_cream"},
+				])
+				if mf_mesh != null:
+					var mm_f := MultiMesh.new()
+					mm_f.transform_format = MultiMesh.TRANSFORM_3D
+					mm_f.mesh = mf_mesh
+					mm_f.instance_count = mini_buoy_xfs.size()
+					for fi in range(mini_buoy_xfs.size()):
+						mm_f.set_instance_transform(fi, mini_buoy_xfs[fi])
+					var mmi_f := MultiMeshInstance3D.new()
+					mmi_f.name = "HorizonOceanFloatsMM"
+					mmi_f.multimesh = mm_f
+					mmi_f.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					root.add_child(mmi_f)
 
 		var sea_stacks: Array[Array] = [
 			[map_x0 - 28.0, -44.0, 1.05],
@@ -827,9 +1065,57 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 			var sx: float = float(stk[0])
 			var sz: float = float(stk[1])
 			var sh: float = float(stk[2])
-			spawn_horizon_tree.call(Vector3(sx - 2.2, sh, sz - 0.8), "island_black_pine", 0.98, float(((si * 67) % 50) - 25), si % 2, false)
-			spawn_horizon_tree.call(Vector3(sx + 2.4, sh, sz + 1.0), "island_oak" if (si % 2 == 0) else "island_cedar", 0.90, float(((si * 113 + 35) % 50) - 25), (si + 1) % 2, false)
+			queue_horizon_tree.call(Vector3(sx - 2.2, sh, sz - 0.8), "island_black_pine", 0.98, float(((si * 67) % 50) - 25), si % 2, false)
+			queue_horizon_tree.call(Vector3(sx + 2.4, sh, sz + 1.0), "island_oak" if (si % 2 == 0) else "island_cedar", 0.90, float(((si * 113 + 35) % 50) - 25), (si + 1) % 2, false)
 			_add_catalog_piece(root, "env_mossy_boulders", Vector3(sx, sh, sz + 2.2), float((si * 41) % 360), Vector3.ONE * 1.25)
+
+	# Commit all horizon tree MultiMeshInstance3D batches (INSTANCE_CUSTOM carries bounce + recede; instance uniform = 0!)
+	for bkey in tree_buckets.keys():
+		var bkt: Dictionary = tree_buckets[bkey] as Dictionary
+		var xfs: Array[Transform3D] = bkt["xfs"] as Array[Transform3D]
+		var cust: Array[Color] = bkt["custom"] as Array[Color]
+		if xfs.is_empty():
+			continue
+		var arch_k := String(bkt["arch"])
+		var var_k := int(bkt["var_i"])
+		var grounded_k := bool(bkt["grounded"])
+		var base_tmesh := IsleTree3D.get_tree_mesh(arch_k, _current_season_id, _m8_sakura_tinted, var_k, catalog)
+		if base_tmesh == null:
+			continue
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_custom_data = true
+		mm.mesh = _bind_multimesh_surfaces(base_tmesh, bkt["tier_bounce"] as Color, float(bkt["tier_rec"]))
+		mm.instance_count = xfs.size()
+		for i in range(xfs.size()):
+			mm.set_instance_transform(i, xfs[i])
+			mm.set_instance_custom_data(i, cust[i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "HorizonTrees_%s_v%d_t%d" % [arch_k, var_k, int(bkt["tier_idx"])]
+		mmi.multimesh = mm
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if grounded_k else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(mmi)
+
+	# Commit inner-ridge grounding embraces into MultiMeshInstance3D batches (shadow OFF)
+	for ekey in embrace_buckets.keys():
+		var eb: Dictionary = embrace_buckets[ekey] as Dictionary
+		var exfs: Array[Transform3D] = eb["xfs"] as Array[Transform3D]
+		if exfs.is_empty():
+			continue
+		var base_emesh := IslePlant3D.get_tree_grounding_embrace_mesh(String(eb["species"]), _current_season_id, is_lake_b, int(eb["var_i"]), catalog, true)
+		if base_emesh == null:
+			continue
+		var emm := MultiMesh.new()
+		emm.transform_format = MultiMesh.TRANSFORM_3D
+		emm.mesh = _bind_multimesh_surfaces(base_emesh, Color(0.0, 0.0, 0.0, 0.0), 0.0)
+		emm.instance_count = exfs.size()
+		for ei in range(exfs.size()):
+			emm.set_instance_transform(ei, exfs[ei])
+		var emmi := MultiMeshInstance3D.new()
+		emmi.name = "HorizonEmbrace_%s_v%d" % [String(eb["species"]), int(eb["var_i"])]
+		emmi.multimesh = emm
+		emmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(emmi)
 
 
 func _build_tour_island_dock_and_camp(home_is_lake: bool = false) -> void:
@@ -931,6 +1217,7 @@ func _build_tour_island_dock_and_camp(home_is_lake: bool = false) -> void:
 	root.add_child(pier_lt)
 
 	# 2. Unified Home-Matched Travel Craft moored cleanly beside the Mystery Island pier!
+	var tour_craft: Node3D = null
 	if home_is_lake:
 		var gangplank := _make_palette_box(Vector3(1.62, 0.09, 1.12), "wood_cedar")
 		gangplank.position = Vector3(2.94, 0.05, 4.55)
@@ -939,6 +1226,7 @@ func _build_tour_island_dock_and_camp(home_is_lake: bool = false) -> void:
 		ferry.position = Vector3(4.95, -0.12, 4.65)
 		ferry.rotation.y = 0.08
 		root.add_child(ferry)
+		tour_craft = ferry
 	else:
 		var step_dock := _make_palette_box(Vector3(1.85, 0.10, 1.05), "wood_oak")
 		step_dock.position = Vector3(-0.65, -0.04, 7.15)
@@ -950,6 +1238,8 @@ func _build_tour_island_dock_and_camp(home_is_lake: bool = false) -> void:
 		seaplane.position = Vector3(-0.85, -0.14, 8.95)
 		seaplane.rotation.y = 0.44
 		root.add_child(seaplane)
+		tour_craft = seaplane
+	_merge_static_landmark_meshes(root, "TourDockStatic", [tour_craft] if tour_craft != null else [])
 
 	# 3. Cozy Traveler Campfire clearing (real interactive DIY workbench is placed on tile_map beside it!)
 	var po := tile_map.get_plaza_origin()
@@ -1220,6 +1510,7 @@ func _build_dressed_bulletin_board(parent: Node3D, board_pos: Vector3) -> void:
 	fl.position = Vector3(0.0, 2.04, 0.16)
 	holder.add_child(fl)
 	_add_solid_box_collider(holder, "BulletinBoardSolid", Vector3(1.66, 1.90, 0.48), Vector3(0.0, 0.95, 0.0))
+	_merge_static_landmark_meshes(holder, "BulletinBoardStatic")
 
 
 func _build_tent_pavilion(parent: Node3D, scale_f: float, variant: String = "default", add_collider: bool = true) -> void:
@@ -1330,6 +1621,7 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 	var atm_canopy := _make_box_mesh(Vector3(0.90, 0.16, 0.78), Color(0.38, 0.66, 0.50))
 	atm_canopy.position = Vector3(atm_x, 1.74, -0.56); root.add_child(atm_canopy)
 	_add_solid_box_collider(root, "PlazaAtmSolid", Vector3(0.94, 1.82, 0.80), Vector3(atm_x, 0.91, -0.56))
+	_merge_static_landmark_meshes(root, "PlazaTentStatic", [_island_flag_pivot] if _island_flag_pivot != null else [])
 
 	# Warm Plaza Campfire: in partner mode place on southwest plaza corner so the center doorway stays 100% open!
 	var fire_root := Node3D.new()
@@ -1676,6 +1968,14 @@ func _build_airport_dock_and_seaplane() -> void:
 		b_tower.position = Vector3(0.0, 0.80, 0.0); buoy.add_child(b_tower)
 		var b_lamp := _make_box_mesh(Vector3(0.22, 0.22, 0.22), Color("#FFE49C"), true)
 		b_lamp.position = Vector3(0.0, 1.24, 0.0); buoy.add_child(b_lamp)
+		_merge_static_landmark_meshes(buoy, "HarborBuoyStatic")
+	if _harbor_windsock_pivot != null:
+		_merge_static_landmark_meshes(_harbor_windsock_pivot, "WindsockStatic")
+	var excl_ap: Array[Node] = []
+	if _harbor_windsock_pivot != null: excl_ap.append(_harbor_windsock_pivot)
+	if _harbor_buoy_node != null: excl_ap.append(_harbor_buoy_node)
+	if plane != null: excl_ap.append(plane)
+	_merge_static_landmark_meshes(root, "AirportDockStatic", excl_ap)
 
 
 func _build_lakeside_boathouse_and_ferry() -> void:
@@ -1776,6 +2076,7 @@ func _build_lakeside_boathouse_and_ferry() -> void:
 	boat.position = Vector3(4.95, -0.12, 4.65)
 	boat.rotation.y = 0.08
 	root.add_child(boat)
+	_merge_static_landmark_meshes(root, "LakeDockStatic", [boat])
 
 	# 4. Scenic Eastern & Western Lake Shoreline Framing (reeds, mossy boulders, pines, stone lanterns)
 	if catalog != null and tile_map != null:
@@ -1824,6 +2125,7 @@ func _build_lakeside_boathouse_and_ferry() -> void:
 			_add_catalog_piece(jetty, "prop_low_lantern_wood", Vector3(-0.82, 0.10, 4.55), 14.0, Vector3.ONE * 1.05, "stone_garden")
 			if catalog.has_block("prop_fish_creel"):
 				_add_catalog_piece(jetty, "prop_fish_creel", Vector3(0.74, 0.10, 3.85), -18.0, Vector3.ONE * 1.02)
+		_merge_static_landmark_meshes(jetty, "LakeJettyStatic")
 
 
 func _build_seaplane_craft_node(node_name: String = "MaiSeaplane") -> Node3D:
@@ -1887,6 +2189,8 @@ func _build_seaplane_craft_node(node_name: String = "MaiSeaplane") -> Node3D:
 	_seaplane_propeller.add_child(blade_a)
 	var blade_b := _make_palette_box(Vector3(0.13, 1.36, 0.06), "wood_oak")
 	_seaplane_propeller.add_child(blade_b)
+	_merge_static_landmark_meshes(_seaplane_propeller, "SeaplanePropStatic")
+	_merge_static_landmark_meshes(plane, "SeaplaneBodyStatic", [_seaplane_propeller])
 	return plane
 
 
@@ -2134,6 +2438,9 @@ func _build_lake_ferry_craft_node(node_name: String = "LakeFerryBoat") -> Node3D
 	outboard_band.position = Vector3(0.0, 0.78, -2.36); boat.add_child(outboard_band)
 	var tiller := _make_palette_cyl(0.028, 0.032, 0.56, "brass_gold", 6)
 	tiller.position = Vector3(0.0, 0.76, -2.02); tiller.rotation.x = 1.48; boat.add_child(tiller)
+	if _lake_boat_flag_pivot != null:
+		_merge_static_landmark_meshes(_lake_boat_flag_pivot, "FerryFlagStatic")
+	_merge_static_landmark_meshes(boat, "LakeFerryStatic", [_lake_boat_flag_pivot] if _lake_boat_flag_pivot != null else [])
 	return boat
 
 
@@ -2441,7 +2748,7 @@ func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villag
 		if _npc_actors.has(nid) and is_instance_valid(_npc_actors[nid]):
 			var existing: ValleyResidentActor = _npc_actors[nid] as ValleyResidentActor
 			if is_live_partner and String(existing.get_meta("manager_sig", "")) != partner_sig:
-				var baked_upd := preload("res://scripts/isle/player/isle_closet.gd").bake_live_player_record(_villagers_ref.manager_recipe, null, null, reg, disp, "isle_manager_live")
+				var baked_upd := IsleClosetScript.bake_live_player_record(_villagers_ref.manager_recipe, null, null, reg, disp, "isle_manager_live")
 				if not baked_upd.is_empty():
 					existing.apply_character_record(baked_upd, true)
 				existing.set_meta("manager_sig", partner_sig)
@@ -2460,7 +2767,7 @@ func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villag
 		_npcs_root.add_child(actor)
 		var rec: Dictionary
 		if is_live_partner:
-			rec = preload("res://scripts/isle/player/isle_closet.gd").bake_live_player_record(_villagers_ref.manager_recipe, null, null, reg, disp, "isle_manager_live")
+			rec = IsleClosetScript.bake_live_player_record(_villagers_ref.manager_recipe, null, null, reg, disp, "isle_manager_live")
 			actor.set_meta("manager_sig", partner_sig)
 		else:
 			rec = _ensure_unique_npc_record(reg, String(nid), disp)
@@ -2676,6 +2983,7 @@ func _build_3d_bridge_node(b: Dictionary) -> Node3D:
 				for sz_r in [-hw + 0.16, hw - 0.16]:
 					var globe := _make_palette_box(Vector3(0.24, 0.24, 0.24), "brass_gold")
 					globe.position = Vector3(ex, 0.96, sz_r); root.add_child(globe)
+		_merge_static_landmark_meshes(root, "BridgeAccStatic")
 		return root
 
 	if style == "log_bridge":
@@ -2768,6 +3076,7 @@ func _build_3d_bridge_node(b: Dictionary) -> Node3D:
 					globe.position = Vector3(ex, 0.92, sz_r); root.add_child(globe)
 				else:
 					_add_catalog_piece(root, "prop_low_lantern_wood", Vector3(ex, 0.80, sz_r), 0.0, Vector3.ONE * 0.65, "stone_garden")
+	_merge_static_landmark_meshes(root, "BridgeFallbackStatic")
 	return root
 
 
@@ -2891,6 +3200,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 					cur_n.get_parent().remove_child(cur_n)
 				cur_n.queue_free()
 				_prop_nodes.erase(pid)
+				_unregister_prop_hotlists(pid)
 				need_spawn = true
 		if need_spawn:
 			var node := _spawn_prop_node(p)
@@ -2905,6 +3215,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 					node.visible = false
 				_props_root.add_child(node)
 				_prop_nodes[pid] = node
+				_register_prop_hotlists(pid, node)
 		else:
 			var keep_n: Node3D = _prop_nodes[pid] as Node3D
 			if not hidden_edit_pid.is_empty() and pid == hidden_edit_pid:
@@ -2923,16 +3234,51 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		if n != null and is_instance_valid(n):
 			n.queue_free()
 		_prop_nodes.erase(pid_old)
+		_unregister_prop_hotlists(String(pid_old))
 	_sync_acre_ambient_flora(eff_acre, eff_radius)
 	_rebuild_building_footprint_cache()
 	if _mat_ground_ref != null:
 		_sync_ground_tree_bases(_mat_ground_ref, _last_ground_sync_pos)
 	if (_context_chemistry == null or not is_instance_valid(_context_chemistry)) and not tile_map.placements.is_empty():
-		_context_chemistry = _chem_script().new()
+		_context_chemistry = ContextChemistryScript.new()
 		_context_chemistry.name = "IsleContextChemistry"
 		add_child(_context_chemistry)
+		_last_chemistry_sig = ""
 	if _context_chemistry != null and is_instance_valid(_context_chemistry):
-		_context_chemistry.rebuild_for_isle_outdoor(tile_map, _building_footprints, catalog, db, eff_acre, eff_radius, false)
+		var chem_sig := "%d|%d|%d|%d|%d|%d|%d" % [
+			tile_map.get_instance_id(),
+			eff_acre.x,
+			eff_acre.y,
+			eff_radius,
+			tile_map.terrain_revision,
+			tile_map.nav_revision,
+			tile_map.placements.size(),
+		]
+		if chem_sig != _last_chemistry_sig:
+			_last_chemistry_sig = chem_sig
+			_context_chemistry.rebuild_for_isle_outdoor(tile_map, _building_footprints, catalog, db, eff_acre, eff_radius, false)
+
+
+func _register_prop_hotlists(pid: String, node: Node3D) -> void:
+	if node == null:
+		return
+	if node.has_meta("critter_2d_billboard"):
+		_billboard_props[pid] = node
+	if node.has_meta("live_sea_3d"):
+		var ls := node.get_meta("live_sea_3d") as Node3D
+		if ls != null:
+			_animated_sea_props[pid] = ls
+	if node.has_meta("live_bug_3d"):
+		var lb := node.get_meta("live_bug_3d") as Node3D
+		if lb != null:
+			var b_kind := String(lb.get_meta("critter_kind", "beetle"))
+			_animated_bug_props[pid] = {"node": lb, "is_fly": b_kind in ["butterfly", "dragonfly", "bee", "firefly"]}
+
+
+func _unregister_prop_hotlists(pid: String) -> void:
+	_billboard_props.erase(pid)
+	_animated_sea_props.erase(pid)
+	_animated_bug_props.erase(pid)
 
 
 func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
@@ -3072,14 +3418,14 @@ func show_tent_ghost(cell: Vector2i, is_valid: bool) -> void:
 		_ghost_node = Node3D.new()
 		_ghost_node.name = "TentGhost"
 		add_child(_ghost_node)
-		var footprint := _make_box_mesh(Vector3(5.85, 0.08, 5.85), Color(0.46, 0.88, 0.58, 0.72), true)
+		var footprint := _make_box_mesh(Vector3(5.85, 0.08, 5.85), Color(0.46, 0.88, 0.58, 0.72), true, true)
 		footprint.name = "Footprint"
 		footprint.position = Vector3(0.0, 0.14, 0.0)
 		if footprint.material_override is StandardMaterial3D:
 			(footprint.material_override as StandardMaterial3D).transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			(footprint.material_override as StandardMaterial3D).render_priority = 2
 		_ghost_node.add_child(footprint)
-		var door_mat := _make_box_mesh(Vector3(1.75, 0.08, 1.45), Color(0.96, 0.88, 0.52, 0.82), true)
+		var door_mat := _make_box_mesh(Vector3(1.75, 0.08, 1.45), Color(0.96, 0.88, 0.52, 0.82), true, true)
 		door_mat.name = "DoorMarker"
 		door_mat.position = Vector3(0.0, 0.16, 3.65)
 		if door_mat.material_override is StandardMaterial3D:
@@ -3182,14 +3528,14 @@ func show_partner_cabin_ghost(cell: Vector2i, on_plaza: bool, is_valid: bool, st
 		_cabin_ghost_node = Node3D.new()
 		_cabin_ghost_node.name = "PartnerCabinGhost"
 		add_child(_cabin_ghost_node)
-		var footprint := _make_box_mesh(Vector3(5.3, 0.08, 4.4), Color(0.46, 0.88, 0.58, 0.72), true)
+		var footprint := _make_box_mesh(Vector3(5.3, 0.08, 4.4), Color(0.46, 0.88, 0.58, 0.72), true, true)
 		footprint.name = "Footprint"
 		footprint.position = Vector3(0.0, 0.14, 0.0)
 		if footprint.material_override is StandardMaterial3D:
 			(footprint.material_override as StandardMaterial3D).transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			(footprint.material_override as StandardMaterial3D).render_priority = 2
 		_cabin_ghost_node.add_child(footprint)
-		var door_mat := _make_box_mesh(Vector3(1.85, 0.08, 1.35), Color(0.96, 0.88, 0.52, 0.82), true)
+		var door_mat := _make_box_mesh(Vector3(1.85, 0.08, 1.35), Color(0.96, 0.88, 0.52, 0.82), true, true)
 		door_mat.name = "DoorMarker"
 		door_mat.position = Vector3(0.0, 0.16, 2.55)
 		if door_mat.material_override is StandardMaterial3D:
@@ -3247,6 +3593,8 @@ func hide_partner_cabin_ghost() -> void:
 
 
 func _process(delta: float) -> void:
+	if not is_visible_in_tree():
+		return
 	_time_acc += delta
 	if _seaplane_node != null and is_instance_valid(_seaplane_node):
 		_seaplane_node.position.y = -0.14 + sin(_time_acc * 1.9) * 0.055
@@ -3435,20 +3783,31 @@ func _process(delta: float) -> void:
 				wn.position = ctr + Vector3(cos(ang) * rad, u * 0.84, sin(ang) * rad)
 				wn.scale = Vector3.ONE * (1.0 - u * 0.75)
 				ws["t"] = wt
-	if not _prop_nodes.is_empty():
-		var p_idx := 0
-		for pid_k in _prop_nodes.keys():
-			var pn := _prop_nodes[pid_k] as Node3D
-			if pn == null or not is_instance_valid(pn):
-				continue
-			if pn.has_meta("live_sea_3d"):
-				(load("res://scripts/isle/world/isle_critter_sea_3d.gd")).animate_sea_3d(pn.get_meta("live_sea_3d") as Node3D, _time_acc, float(p_idx) * 1.37)
-			elif pn.has_meta("live_bug_3d"):
-				var lb := pn.get_meta("live_bug_3d") as Node3D
-				var b_kind := String(lb.get_meta("critter_kind", "beetle")) if (lb != null and is_instance_valid(lb)) else "beetle"
-				var b_fly := (b_kind in ["butterfly", "dragonfly", "bee", "firefly"])
-				IsleCritterBug3D.animate_bug_3d(lb, _time_acc, float(p_idx) * 1.37, NAN, b_fly, false, "idle")
-			p_idx += 1
+	if not _animated_sea_props.is_empty():
+		var s_idx := 0
+		var stale_sea: Array = []
+		for pid_s in _animated_sea_props:
+			var ls := _animated_sea_props[pid_s] as Node3D
+			if ls != null and is_instance_valid(ls):
+				IsleCritterSea3DScript.animate_sea_3d(ls, _time_acc, float(s_idx) * 1.37)
+			else:
+				stale_sea.append(pid_s)
+			s_idx += 1
+		for sk in stale_sea:
+			_animated_sea_props.erase(sk)
+	if not _animated_bug_props.is_empty():
+		var b_idx := 0
+		var stale_bug: Array = []
+		for pid_b in _animated_bug_props:
+			var bd: Dictionary = _animated_bug_props[pid_b] as Dictionary
+			var lb := bd.get("node", null) as Node3D
+			if lb != null and is_instance_valid(lb):
+				IsleCritterBug3D.animate_bug_3d(lb, _time_acc, float(b_idx) * 1.37, NAN, bool(bd.get("is_fly", false)), false, "idle")
+			else:
+				stale_bug.append(pid_b)
+			b_idx += 1
+		for sk in stale_bug:
+			_animated_bug_props.erase(sk)
 	if not _shake_anims.is_empty():
 		var done: Array = []
 		for pid in _shake_anims.keys():
@@ -3464,8 +3823,8 @@ func _process(delta: float) -> void:
 		for d_pid in done:
 			_shake_anims.erase(d_pid)
 	if not _tree_fall_anims.is_empty():
-		var keep_tf: Array[Dictionary] = []
-		for tf in _tree_fall_anims:
+		for tfi in range(_tree_fall_anims.size() - 1, -1, -1):
+			var tf: Dictionary = _tree_fall_anims[tfi]
 			var ypiv: Node3D = tf["yaw_piv"] as Node3D
 			var tpiv: Node3D = tf["tilt_piv"] as Node3D
 			var t := float(tf["t"]) + delta
@@ -3473,6 +3832,7 @@ func _process(delta: float) -> void:
 			if t >= dur or ypiv == null or not is_instance_valid(ypiv) or tpiv == null or not is_instance_valid(tpiv):
 				if ypiv != null and is_instance_valid(ypiv):
 					ypiv.queue_free()
+				_tree_fall_anims.remove_at(tfi)
 				continue
 			var fall_t := 0.56
 			var bounce_t := 0.72
@@ -3499,17 +3859,16 @@ func _process(delta: float) -> void:
 					var sc := maxf(0.02, 1.0 - fu * fu)
 					ypiv.scale = Vector3.ONE * sc
 			tf["t"] = t
-			keep_tf.append(tf)
-		_tree_fall_anims = keep_tf
 	if not _drop_arcs.is_empty():
-		var keep_a: Array[Dictionary] = []
-		for arc in _drop_arcs:
+		for ai in range(_drop_arcs.size() - 1, -1, -1):
+			var arc: Dictionary = _drop_arcs[ai]
 			var nd: Node3D = arc["node"] as Node3D
 			var t := float(arc["t"]) + delta
 			var dur := float(arc["dur"])
 			if t >= dur or nd == null or not is_instance_valid(nd):
 				if nd != null and is_instance_valid(nd):
 					nd.queue_free()
+				_drop_arcs.remove_at(ai)
 			else:
 				var f := t / dur
 				var p0 := arc["start"] as Vector3
@@ -3536,47 +3895,43 @@ func _process(delta: float) -> void:
 				if not nd.has_meta("critter_2d_billboard"):
 					nd.rotation.y += delta * 5.2
 				arc["t"] = t
-				keep_a.append(arc)
-		_drop_arcs = keep_a
 	if not _craft_puffs.is_empty():
-		var keep_p: Array[Dictionary] = []
-		for pf in _craft_puffs:
+		for pfi in range(_craft_puffs.size() - 1, -1, -1):
+			var pf: Dictionary = _craft_puffs[pfi]
 			var nd: Node3D = pf["node"] as Node3D
 			var t := float(pf["t"]) + delta
 			var dur := float(pf["dur"])
 			if t >= dur or nd == null or not is_instance_valid(nd):
 				if nd != null and is_instance_valid(nd):
 					nd.queue_free()
+				_craft_puffs.remove_at(pfi)
 			else:
 				var f := t / dur
 				nd.position += (pf["vel"] as Vector3) * delta
 				nd.scale = Vector3.ONE * (1.0 + f * 0.75) * (1.0 - f * 0.65)
 				pf["t"] = t
-				keep_p.append(pf)
-		_craft_puffs = keep_p
 	if not _ceremony_puffs.is_empty():
-		var keep_cp: Array[Dictionary] = []
-		for cp in _ceremony_puffs:
+		for cpi in range(_ceremony_puffs.size() - 1, -1, -1):
+			var cp: Dictionary = _ceremony_puffs[cpi]
 			var cn: Node3D = cp.get("node", null) as Node3D
 			if cn == null or not is_instance_valid(cn):
+				_ceremony_puffs.remove_at(cpi)
 				continue
 			var nt := float(cp["t"]) + delta
 			cp["t"] = nt
 			var cdur := maxf(0.1, float(cp["dur"]))
 			if nt < 0.0:
 				cn.visible = false
-				keep_cp.append(cp)
 				continue
 			cn.visible = true
 			if nt >= cdur:
 				cn.queue_free()
+				_ceremony_puffs.remove_at(cpi)
 				continue
 			var u := nt / cdur
 			var vel_c := cp["vel"] as Vector3
 			cn.position += vel_c * delta * (1.0 - u * 0.45)
 			cn.scale = Vector3.ONE * maxf(0.08, sin(u * PI) * float(cp.get("base_scale", 1.0)))
-			keep_cp.append(cp)
-		_ceremony_puffs = keep_cp
 
 
 func _mount_mailbox_with_flag(parent: Node3D, pos: Vector3, rot_y: float) -> void:
@@ -3685,6 +4040,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		_add_catalog_piece(root, "prop_picnic_basket", Vector3(-1.90, 0.38, 1.42), 18.0, Vector3.ONE * 0.92)
 		_add_catalog_piece(root, "lantern_pole_wood", Vector3(-2.55, 0.0, 2.05), 24.0, Vector3.ONE * 0.96)
 		_add_solid_box_collider(root, "CampsiteLampSolid", Vector3(0.36, 2.00, 0.36), Vector3(-2.55, 1.00, 2.05))
+		_merge_static_landmark_meshes(root, "CampsiteDeckStatic")
 		return root
 
 	if kind == "housing_plot":
@@ -3704,6 +4060,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		var sign_b := _make_palette_box(Vector3(0.95, 0.58, 0.10), "wall_cream")
 		sign_b.position = Vector3(-1.35, 1.02, 2.48); root.add_child(sign_b)
 		_add_solid_box_collider(root, "HousingPlotSolid", Vector3(5.36, 1.10, 5.36), Vector3(0.0, 0.55, 0.0))
+		_merge_static_landmark_meshes(root, "HousingPlotStatic")
 		return root
 
 	if kind == "construction_site":
@@ -3725,6 +4082,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		var slot_b := _make_palette_box(Vector3(0.26, 0.09, 0.08), "brass_gold")
 		slot_b.position = Vector3(0.0, 0.72, 0.23); root.add_child(slot_b)
 		_add_solid_box_collider(root, "ConstructionSiteSolid", Vector3(1.52, 1.15, 1.52), Vector3(0.0, 0.58, 0.0))
+		_merge_static_landmark_meshes(root, "ConstructionSiteStatic")
 		return root
 
 	if kind == "player_house":
@@ -4022,11 +4380,13 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			for spk in [0.0, PI * 0.25, PI * 0.5, PI * 0.75]:
 				var s_bar := _make_palette_box(Vector3(0.66, 0.045, 0.045), "wood_cedar")
 				s_bar.rotation.z = spk; wpiv.add_child(s_bar)
+			_merge_static_landmark_meshes(wpiv, "WheelSpokesStatic")
 			sw_rig.add_child(wpiv)
 			_spinning_wheel_pivot = wpiv
 			var yarn := _make_palette_box(Vector3(0.16, 0.14, 0.14), "fabric_cream")
 			yarn.position = Vector3(0.24, 0.54, 0.0); sw_rig.add_child(yarn)
 			_add_solid_box_collider(sw_rig, "SpinningWheelSolid", Vector3(0.84, 1.15, 0.46), Vector3(0.0, 0.58, 0.0))
+			_merge_static_landmark_meshes(sw_rig, "SpinWheelFrameStatic", [wpiv])
 			ts_piv.add_child(sw_rig)
 			# Outdoor 3-Color Fabric Bolt Rack (`FabricBoltRack`)
 			var fb_rig := Node3D.new()
@@ -4043,7 +4403,9 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				var core := _make_palette_box(Vector3(0.12, 0.94, 0.12), "fabric_cream")
 				core.position = Vector3(bx, 0.48, 0.04); core.rotation_degrees.x = -12.0; fb_rig.add_child(core)
 			_add_solid_box_collider(fb_rig, "FabricRackSolid", Vector3(1.00, 1.15, 0.54), Vector3(0.0, 0.58, 0.0))
+			_merge_static_landmark_meshes(fb_rig, "FabricRackStatic")
 			ts_piv.add_child(fb_rig)
+			_merge_static_landmark_meshes(ts_piv, "TailorShopStatic", [sw_rig, fb_rig])
 		return root
 
 	if kind == "cafe_cabin":
@@ -4099,6 +4461,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			h_cup.position = Vector3(0.0, -0.22, 0.0); piv_c.add_child(h_cup)
 			var h_st := _make_palette_box(Vector3(0.07, 0.15, 0.07), "brass_gold")
 			h_st.position = Vector3(0.0, -0.05, 0.0); piv_c.add_child(h_st)
+			_merge_static_landmark_meshes(piv_c, "CafeCupSignStatic")
 			cf_piv.add_child(piv_c)
 			_cafe_sign_pivot = piv_c
 			_add_catalog_piece(cf_piv, "window_bay_oriel", Vector3(2.24, 2.34, fz), 0.0, Vector3(0.78, 0.96, 0.96), "moss_roof")
@@ -4134,6 +4497,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			var ab_b := _make_palette_box(Vector3(0.44, 0.58, 0.10), "roof_moss_green")
 			ab_b.position = Vector3(-1.72, 0.36, fz + 0.68); ab_b.rotation_degrees = Vector3(-12.0, 16.0, 0.0); cf_piv.add_child(ab_b)
 			_add_solid_box_collider(cf_piv, "CafeBoardSolid", Vector3(0.56, 0.78, 0.34), Vector3(-1.72, 0.39, fz + 0.68))
+			_merge_static_landmark_meshes(cf_piv, "CafeCabinStatic", [piv_c])
 		return root
 
 	if kind == "gyroid_spot":
@@ -4221,8 +4585,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		trunk_mt.rotation_degrees.y = float(((seed_mt >> 4) % 32) - 16)
 		trunk_mt.scale = Vector3.ONE * 1.04
 		var var_mt: int = (seed_mt >> 2) % 2
-		IsleTree3D.build_tree(trunk_mt, arch_mt, _current_season_id, _m8_sakura_tinted, var_mt, catalog, true)
-		_apply_tree_ground_bounce(trunk_mt, _tree_ground_bounce_color(false))
+		var t_mi_mt := IsleTree3D.build_tree(trunk_mt, arch_mt, _current_season_id, _m8_sakura_tinted, var_mt, catalog, true)
+		_apply_tree_ground_bounce(t_mi_mt if t_mi_mt != null else trunk_mt, _tree_ground_bounce_color(false))
 		root.add_child(trunk_mt)
 		IslePlant3D.build_tree_grounding_embrace(root, IsleTree3D.get_embrace_species(arch_mt), _current_season_id, is_lk_mt, (seed_mt >> 7) % 3, catalog, false)
 		for off: Vector3 in IsleTree3D.get_fruit_offsets(arch_mt, var_mt):
@@ -4291,8 +4655,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		trunk_w.rotation_degrees.y = float(((seed_h >> 4) % 36) - 18)
 		trunk_w.scale = Vector3.ONE * t_sc
 		var var_t: int = (seed_h >> 2) % 2
-		IsleTree3D.build_tree(trunk_w, arch, _current_season_id, _m8_sakura_tinted, var_t, catalog, true)
-		_apply_tree_ground_bounce(trunk_w, _tree_ground_bounce_color(is_palm))
+		var t_mi := IsleTree3D.build_tree(trunk_w, arch, _current_season_id, _m8_sakura_tinted, var_t, catalog, true)
+		_apply_tree_ground_bounce(t_mi if t_mi != null else trunk_w, _tree_ground_bounce_color(is_palm))
 		root.add_child(trunk_w)
 		# Camera-facing (+Z) foreground grass/moss/fallen-leaf/snow embrace mounted on unrotated root!
 		IslePlant3D.build_tree_grounding_embrace(root, IsleTree3D.get_embrace_species(arch), _current_season_id, is_lk_t, (seed_h >> 7) % 3, catalog, false)
@@ -4348,9 +4712,6 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			stem_w.scale = Vector3.ONE * float(scales_f[si])
 			IsleItemModelForgeScript._build_mendelian_flower(stem_w, fiid if not fiid.is_empty() else String(p.get("seed_id", "flower_rose_red")), fmd, true, catalog)
 			root.add_child(stem_w)
-			var spiv := stem_w.get_node_or_null("StemPivot") as Node3D
-			if spiv != null:
-				_lily_pivots.append({"node": spiv, "phase": float((cx * 13 + cz * 29 + si * 7) % 62) * 0.1})
 		var f_col := String(fmd.get("color", ""))
 		var f_sp := String(fmd.get("species", ""))
 		if f_sp == "rose" and (f_col == "gold" or f_col == "blue"):
@@ -4396,9 +4757,13 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		if not model.has_meta("critter_2d_billboard"):
 			model.scale = Vector3.ONE * (1.14 if (kind == "shell" or kind == "lake_forage") else 1.02)
 		root.add_child(model)
+		if model.has_meta("live_sea_3d"):
+			root.set_meta("live_sea_3d", model.get_meta("live_sea_3d"))
+		if model.has_meta("live_bug_3d"):
+			root.set_meta("live_bug_3d", model.get_meta("live_bug_3d"))
 		if model.has_meta("critter_2d_billboard"):
 			root.set_meta("critter_2d_billboard", true)
-			_critter_sprite_forge().sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
+			CritterSpriteForgeScript.sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
 		return root
 
 	if kind == "furniture":
@@ -4442,9 +4807,13 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 					pw.scale = Vector3.ONE * (1.38 if iid == "furn_garden_planter_box" else 1.28)
 					IsleItemModelForgeScript._build_mendelian_flower(pw, pl_iid, pl_meta, true, catalog)
 					root.add_child(pw)
+		if model.has_meta("live_sea_3d"):
+			root.set_meta("live_sea_3d", model.get_meta("live_sea_3d"))
+		if model.has_meta("live_bug_3d"):
+			root.set_meta("live_bug_3d", model.get_meta("live_bug_3d"))
 		if model.has_meta("critter_2d_billboard"):
 			root.set_meta("critter_2d_billboard", true)
-			_critter_sprite_forge().sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
+			CritterSpriteForgeScript.sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
 		return root
 
 	return root
@@ -4496,7 +4865,9 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 			node_f.rotation.y = f_ang
 			node_f.scale = Vector3.ONE
 			# Articulated swishing tail fin (faster when cruising/approaching/nibbling/biting!)
-			var tail_piv := node_f.get_node_or_null("TailPivot") as Node3D
+			var tail_piv := node_f.get_meta("_tail_piv", null) as Node3D
+			if tail_piv == null:
+				tail_piv = node_f.get_node_or_null("TailPivot") as Node3D
 			if tail_piv != null:
 				var is_cr_f := bool(s.get("is_cruising", false))
 				var swish_spd := 18.0 if ai_s in ["approaching", "nibbling", "biting"] else (11.5 if is_cr_f else 6.2)
@@ -4522,7 +4893,9 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 				node_ff.rotation.y = float(fs.get("facing", 0.0))
 				var fade_s := clampf(float(fs.get("ttl", 0.0)) / 0.35, 0.08, 1.0)
 				node_ff.scale = Vector3.ONE * fade_s
-				var tp_ff := node_ff.get_node_or_null("TailPivot") as Node3D
+				var tp_ff := node_ff.get_meta("_tail_piv", null) as Node3D
+				if tp_ff == null:
+					tp_ff = node_ff.get_node_or_null("TailPivot") as Node3D
 				if tp_ff != null:
 					tp_ff.rotation.y = sin(_time_acc * 26.0 + float(sh_sz_hash(fuid))) * 0.56
 
@@ -4590,10 +4963,18 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 				_splash_ring_b.position = Vector3(bpos.x, bpos.y + 0.11, bpos.z)
 				_splash_ring_b.scale = Vector3.ONE * (0.75 + p2 * 2.35)
 
-			# Crisp 3D fishing line from player's RodTipAnchor to bobber
+			# Crisp 3D fishing line from player's cached RodTipAnchor to bobber
 			var tip_pos := b_live + Vector3(0.0, 1.8, 1.2)
 			if player_actor != null and is_instance_valid(player_actor):
-				var tip_node := player_actor.find_child("RodTipAnchor", true, false) as Node3D
+				var tip_node: Node3D = null
+				var cached_act: Variant = _cached_rod_tip_actor.get_ref() if _cached_rod_tip_actor != null else null
+				var cached_tip: Variant = _cached_rod_tip_node.get_ref() if _cached_rod_tip_node != null else null
+				if cached_act == player_actor and cached_tip is Node3D and is_instance_valid(cached_tip) and (cached_tip as Node3D).is_inside_tree():
+					tip_node = cached_tip as Node3D
+				else:
+					tip_node = player_actor.find_child("RodTipAnchor", true, false) as Node3D
+					_cached_rod_tip_actor = weakref(player_actor)
+					_cached_rod_tip_node = weakref(tip_node) if tip_node != null else null
 				if tip_node != null and tip_node.is_inside_tree():
 					tip_pos = tip_node.global_position
 				else:
@@ -4651,14 +5032,24 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 					sh_mat.set_shader_parameter("opacity_scale", 0.68)
 					var sh_mi := MeshInstance3D.new()
 					sh_mi.name = "BugShadowDisc"
-					var sh_pm := PlaneMesh.new()
-					sh_pm.size = Vector2(0.86, 0.48) if is_sw else Vector2(0.56, 0.34)
-					sh_mi.mesh = sh_pm
+					if is_sw:
+						if _bug_shadow_plane_swarm == null:
+							_bug_shadow_plane_swarm = PlaneMesh.new()
+							_bug_shadow_plane_swarm.size = Vector2(0.86, 0.48)
+						sh_mi.mesh = _bug_shadow_plane_swarm
+					else:
+						if _bug_shadow_plane_norm == null:
+							_bug_shadow_plane_norm = PlaneMesh.new()
+							_bug_shadow_plane_norm.size = Vector2(0.56, 0.34)
+						sh_mi.mesh = _bug_shadow_plane_norm
 					sh_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 					sh_mi.material_override = sh_mat
 					bn.add_child(sh_mi)
+					bn.set_meta("_bug_shadow", sh_mi)
 				_critters_root.add_child(bn)
 				_bug_nodes[uid] = bn
+				if bn.has_meta("critter_2d_billboard"):
+					_billboard_bugs[uid] = bn
 			var node_b := _bug_nodes[uid] as Node3D
 			var prev_p := node_b.position
 			var b_pos: Vector3 = b["world_pos"] as Vector3
@@ -4688,8 +5079,8 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 				var is_fly := ((hab_b in ["flying", "water_surface"]) or (kind_b in ["butterfly", "dragonfly", "bee", "firefly"])) and (ai_b != "perch_flower")
 				node_b.scale = Vector3.ONE
 				IsleCritterBug3D.animate_bug_3d(node_b, _time_acc, float(b.get("phase", 0.0)), h_yaw, is_fly, is_mv, ai_b)
-			var b_shadow := node_b.get_node_or_null("BugShadowDisc") as MeshInstance3D
-			if b_shadow != null:
+			var b_shadow := node_b.get_meta("_bug_shadow", null) as MeshInstance3D
+			if b_shadow != null and is_instance_valid(b_shadow):
 				var gy_bug := tile_map.world_surface_y(node_b.position.x, node_b.position.z)
 				var h_above := maxf(0.0, node_b.position.y - gy_bug)
 				b_shadow.position = Vector3(0.0, (gy_bug + 0.022) - node_b.position.y, 0.02)
@@ -4710,6 +5101,8 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 					var fbn := IsleCritterBug3D.build_bug_node(fbid, db.get_bug(fbid), catalog, false)
 					_critters_root.add_child(fbn)
 					_bug_nodes[fuid] = fbn
+					if fbn.has_meta("critter_2d_billboard"):
+						_billboard_bugs[fuid] = fbn
 				var node_fb := _bug_nodes[fuid] as Node3D
 				var fpos: Vector3 = fb.get("world_pos", Vector3.ZERO) as Vector3
 				node_fb.position = fpos
@@ -4720,8 +5113,8 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 				var fade_b := clampf(float(fb.get("ttl", 0.0)) / 0.35, 0.08, 1.0)
 				node_fb.scale = Vector3.ONE * fade_b
 				IsleCritterBug3D.animate_bug_3d(node_fb, _time_acc, float(fb.get("phase", 0.0)), hy_f, f_fly, true, "fleeing")
-				var f_sh := node_fb.get_node_or_null("BugShadowDisc") as MeshInstance3D
-				if f_sh != null:
+				var f_sh := node_fb.get_meta("_bug_shadow", null) as MeshInstance3D
+				if f_sh != null and is_instance_valid(f_sh):
 					var gy_fb := tile_map.world_surface_y(fpos.x, fpos.z)
 					f_sh.position = Vector3(0.0, (gy_fb + 0.022) - fpos.y, 0.02)
 					if f_sh.material_override is ShaderMaterial:
@@ -4730,6 +5123,7 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 		if not want_bugs.has(old_b):
 			if is_instance_valid(_bug_nodes[old_b]): (_bug_nodes[old_b] as Node3D).queue_free()
 			_bug_nodes.erase(old_b)
+			_billboard_bugs.erase(old_b)
 
 	# 3. Sky balloons retired — ensure any stale balloon nodes stay hidden.
 	if _balloon_node != null and is_instance_valid(_balloon_node):
@@ -4738,8 +5132,7 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 		_balloon_shadow.visible = false
 
 
-func _make_flat_shadow_poly_mesh(pts_xz: Array, col: Color, y_thick: float = 0.04) -> MeshInstance3D:
-	## Smooth organic horizontal silhouette mesh for underwater fish shadows (zero boxy rectangles!).
+func _build_flat_shadow_poly_array_mesh(pts_xz: Array, y_thick: float = 0.04) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var n := pts_xz.size()
@@ -4755,19 +5148,89 @@ func _make_flat_shadow_poly_mesh(pts_xz: Array, col: Color, y_thick: float = 0.0
 			st.add_vertex(Vector3(ctr.x, y_thick, ctr.y))
 			st.add_vertex(Vector3(b.x, y_thick, b.y))
 			st.add_vertex(Vector3(a.x, y_thick, a.y))
-	var mi := MeshInstance3D.new()
-	mi.mesh = st.commit()
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.roughness = 0.95
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	m.render_priority = 2
-	if col.a < 0.99:
-		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mi.material_override = m
-	return mi
+	st.index()
+	return st.commit()
+
+
+func _ensure_fish_shadow_cache(sh_sz: int) -> Dictionary:
+	if _fish_sh_mat_body == null:
+		_fish_sh_mat_body = StandardMaterial3D.new()
+		_fish_sh_mat_body.albedo_color = Color(0.04, 0.11, 0.17, 0.38)
+		_fish_sh_mat_body.roughness = 0.95
+		_fish_sh_mat_body.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_fish_sh_mat_body.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_fish_sh_mat_body.render_priority = 2
+		_fish_sh_mat_body.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_fish_sh_mat_fin = StandardMaterial3D.new()
+		_fish_sh_mat_fin.albedo_color = Color(0.06, 0.14, 0.21, 0.26)
+		_fish_sh_mat_fin.roughness = 0.95
+		_fish_sh_mat_fin.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_fish_sh_mat_fin.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_fish_sh_mat_fin.render_priority = 2
+		_fish_sh_mat_fin.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_fish_sh_mat_dorsal = StandardMaterial3D.new()
+		_fish_sh_mat_dorsal.albedo_color = Color(0.24, 0.30, 0.38)
+		_fish_sh_mat_dorsal.roughness = 0.85
+		_fish_sh_mat_dorsal.cull_mode = BaseMaterial3D.CULL_DISABLED
+	if _fish_shadow_mesh_cache.has(sh_sz):
+		return _fish_shadow_mesh_cache[sh_sz] as Dictionary
+	var sc := 0.88 + float(sh_sz - 1) * 0.18
+	var body_pts := [
+		Vector2(0.0, 0.56 * sc),
+		Vector2(0.13 * sc, 0.46 * sc),
+		Vector2(0.20 * sc, 0.24 * sc),
+		Vector2(0.17 * sc, -0.04 * sc),
+		Vector2(0.08 * sc, -0.32 * sc),
+		Vector2(0.0, -0.36 * sc),
+		Vector2(-0.08 * sc, -0.32 * sc),
+		Vector2(-0.17 * sc, -0.04 * sc),
+		Vector2(-0.20 * sc, 0.24 * sc),
+		Vector2(-0.13 * sc, 0.46 * sc),
+	]
+	var entry: Dictionary = {
+		"sc": sc,
+		"body": _build_flat_shadow_poly_array_mesh(body_pts, 0.03),
+		"pfin_l": null,
+		"pfin_r": null,
+		"tail": _build_flat_shadow_poly_array_mesh([
+			Vector2(0.0, 0.02 * sc),
+			Vector2(0.07 * sc, -0.06 * sc),
+			Vector2(0.22 * sc, -0.34 * sc),
+			Vector2(0.0, -0.20 * sc),
+			Vector2(-0.22 * sc, -0.34 * sc),
+			Vector2(-0.07 * sc, -0.06 * sc),
+		], 0.028),
+		"dorsal": null,
+	}
+	if sh_sz >= 4:
+		entry["pfin_l"] = _build_flat_shadow_poly_array_mesh([
+			Vector2(-0.14 * sc, 0.20 * sc),
+			Vector2(-0.36 * sc, 0.04 * sc),
+			Vector2(-0.30 * sc, -0.06 * sc),
+			Vector2(-0.14 * sc, 0.06 * sc),
+		], 0.025)
+		entry["pfin_r"] = _build_flat_shadow_poly_array_mesh([
+			Vector2(0.14 * sc, 0.20 * sc),
+			Vector2(0.36 * sc, 0.04 * sc),
+			Vector2(0.30 * sc, -0.06 * sc),
+			Vector2(0.14 * sc, 0.06 * sc),
+		], 0.025)
+	if sh_sz == 7:
+		var st_d := SurfaceTool.new()
+		st_d.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var v0 := Vector3(0.0, 0.02, 0.24 * sc)
+		var v1 := Vector3(0.0, 0.44, -0.04 * sc)
+		var v2 := Vector3(0.0, 0.02, -0.14 * sc)
+		var v3 := Vector3(0.0, 0.22, -0.06 * sc)
+		for side_x in [-0.028, 0.028]:
+			var off := Vector3(side_x, 0.0, 0.0)
+			st_d.set_normal(Vector3(signf(side_x), 0.1, 0.0).normalized())
+			st_d.add_vertex(v0 + off); st_d.add_vertex(v1 + off); st_d.add_vertex(v3 + off)
+			st_d.add_vertex(v0 + off); st_d.add_vertex(v3 + off); st_d.add_vertex(v2 + off)
+		st_d.index()
+		entry["dorsal"] = st_d.commit()
+	_fish_shadow_mesh_cache[sh_sz] = entry
+	return entry
 
 
 func sync_fishing_charge_preview(active: bool, tip_pos: Vector3, target_pos: Vector3, valid_water: bool, charge_ratio: float) -> void:
@@ -4828,75 +5291,44 @@ func sync_fishing_charge_preview(active: bool, tip_pos: Vector3, target_pos: Vec
 
 
 func _build_articulated_fish_shadow(sh_sz: int) -> Node3D:
-	## Authentic smooth streamline underwater fish shadow: organic teardrop body (+Z nose),
-	## graceful swept pectoral fins (sizes 4..7), articulated crescent caudal tail on TailPivot (-Z),
-	## and curved protruding dorsal fin breaking the water surface for Shadow Size 7 (Sharks)!
+	## Cached smooth streamline underwater fish shadow (0 SurfaceTool/material allocs after warm-up).
+	var entry := _ensure_fish_shadow_cache(sh_sz)
+	var sc := float(entry["sc"])
 	var fn := Node3D.new()
-	var sc := 0.88 + float(sh_sz - 1) * 0.18
-	var col_sh := Color(0.04, 0.11, 0.17, 0.38)
-	var col_fin := Color(0.06, 0.14, 0.21, 0.26)
 
-	# Smooth organic tapered teardrop fish body (+Z = rounded snout, -Z = narrow tail stalk)
-	var body_pts := [
-		Vector2(0.0, 0.56 * sc),
-		Vector2(0.13 * sc, 0.46 * sc),
-		Vector2(0.20 * sc, 0.24 * sc),
-		Vector2(0.17 * sc, -0.04 * sc),
-		Vector2(0.08 * sc, -0.32 * sc),
-		Vector2(0.0, -0.36 * sc),
-		Vector2(-0.08 * sc, -0.32 * sc),
-		Vector2(-0.17 * sc, -0.04 * sc),
-		Vector2(-0.20 * sc, 0.24 * sc),
-		Vector2(-0.13 * sc, 0.46 * sc),
-	]
-	fn.add_child(_make_flat_shadow_poly_mesh(body_pts, col_sh, 0.03))
+	var body_mi := MeshInstance3D.new()
+	body_mi.mesh = entry["body"] as ArrayMesh
+	body_mi.material_override = _fish_sh_mat_body
+	body_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	fn.add_child(body_mi)
 
-	# Swept curved pectoral side fins for medium/large shadows (4..7)
-	if sh_sz >= 4:
-		for sx in [-1.0, 1.0]:
-			var pfin_pts := [
-				Vector2(sx * 0.14 * sc, 0.20 * sc),
-				Vector2(sx * 0.36 * sc, 0.04 * sc),
-				Vector2(sx * 0.30 * sc, -0.06 * sc),
-				Vector2(sx * 0.14 * sc, 0.06 * sc),
-			]
-			fn.add_child(_make_flat_shadow_poly_mesh(pfin_pts, col_fin, 0.025))
+	if entry["pfin_l"] != null:
+		var fl := MeshInstance3D.new()
+		fl.mesh = entry["pfin_l"] as ArrayMesh
+		fl.material_override = _fish_sh_mat_fin
+		fl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fn.add_child(fl)
+		var fr := MeshInstance3D.new()
+		fr.mesh = entry["pfin_r"] as ArrayMesh
+		fr.material_override = _fish_sh_mat_fin
+		fr.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fn.add_child(fr)
 
-	# Articulated TailPivot + graceful crescent forked caudal fin (-Z)
 	var tpiv := Node3D.new()
 	tpiv.name = "TailPivot"
 	tpiv.position = Vector3(0.0, 0.0, -0.30 * sc)
 	fn.add_child(tpiv)
-	var tail_pts := [
-		Vector2(0.0, 0.02 * sc),
-		Vector2(0.07 * sc, -0.06 * sc),
-		Vector2(0.22 * sc, -0.34 * sc),
-		Vector2(0.0, -0.20 * sc),
-		Vector2(-0.22 * sc, -0.34 * sc),
-		Vector2(-0.07 * sc, -0.06 * sc),
-	]
-	tpiv.add_child(_make_flat_shadow_poly_mesh(tail_pts, col_fin, 0.028))
+	var tail_mi := MeshInstance3D.new()
+	tail_mi.mesh = entry["tail"] as ArrayMesh
+	tail_mi.material_override = _fish_sh_mat_fin
+	tail_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tpiv.add_child(tail_mi)
+	fn.set_meta("_tail_piv", tpiv)
 
-	# Swept triangular shark dorsal fin breaking the water surface for Shadow Size 7!
-	if sh_sz == 7:
-		var st_d := SurfaceTool.new()
-		st_d.begin(Mesh.PRIMITIVE_TRIANGLES)
-		var v0 := Vector3(0.0, 0.02, 0.24 * sc)
-		var v1 := Vector3(0.0, 0.44, -0.04 * sc)
-		var v2 := Vector3(0.0, 0.02, -0.14 * sc)
-		var v3 := Vector3(0.0, 0.22, -0.06 * sc)
-		for side_x in [-0.028, 0.028]:
-			var off := Vector3(side_x, 0.0, 0.0)
-			st_d.set_normal(Vector3(signf(side_x), 0.1, 0.0).normalized())
-			st_d.add_vertex(v0 + off); st_d.add_vertex(v1 + off); st_d.add_vertex(v3 + off)
-			st_d.add_vertex(v0 + off); st_d.add_vertex(v3 + off); st_d.add_vertex(v2 + off)
+	if entry["dorsal"] != null:
 		var fin_mi := MeshInstance3D.new()
-		fin_mi.mesh = st_d.commit()
-		var fm := StandardMaterial3D.new()
-		fm.albedo_color = Color(0.24, 0.30, 0.38)
-		fm.roughness = 0.85
-		fm.cull_mode = BaseMaterial3D.CULL_DISABLED
-		fin_mi.material_override = fm
+		fin_mi.mesh = entry["dorsal"] as ArrayMesh
+		fin_mi.material_override = _fish_sh_mat_dorsal
 		fn.add_child(fin_mi)
 	return fn
 
@@ -4910,7 +5342,7 @@ func play_fish_catch_arc(fish_id: String, start_pos: Vector3, player_pos: Vector
 	node.scale = Vector3.ONE * 1.15
 	_critters_root.add_child(node)
 	if node.has_meta("critter_2d_billboard"):
-		_critter_sprite_forge().sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
+		CritterSpriteForgeScript.sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
 	_drop_arcs.append({
 		"node": node,
 		"start": start_pos,
@@ -4941,7 +5373,7 @@ func play_bug_catch_arc(bug_id: String, start_pos: Vector3, player_pos: Vector3)
 	node.scale = Vector3.ONE * 1.1
 	_critters_root.add_child(node)
 	if node.has_meta("critter_2d_billboard"):
-		_critter_sprite_forge().sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
+		CritterSpriteForgeScript.sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
 	_drop_arcs.append({
 		"node": node,
 		"start": start_pos,
@@ -4968,6 +5400,7 @@ func _make_ring_mesh(radius: float, thickness: float) -> MeshInstance3D:
 		st.set_normal(Vector3.UP)
 		st.add_vertex(p0); st.add_vertex(p2); st.add_vertex(p1)
 		st.add_vertex(p0); st.add_vertex(p3); st.add_vertex(p2)
+	st.index()
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	return mi
@@ -4977,8 +5410,166 @@ func sh_sz_hash(s: String) -> int:
 	return s.hash() & 255
 
 
+func _get_shared_merged_std_mat(emissive: bool) -> StandardMaterial3D:
+	var key := "1" if emissive else "0"
+	if _shared_merged_std_mats.has(key):
+		return _shared_merged_std_mats[key] as StandardMaterial3D
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 0.92
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED if emissive else BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	_shared_merged_std_mats[key] = mat
+	return mat
+
+
+func _merge_static_landmark_meshes(root: Node3D, name_prefix: String = "MergedStatic", exclude_nodes: Array = []) -> void:
+	## PaletteMeshBatcher for procedural landmarks/buildings: merges static `_mv_prim` MeshInstance3D
+	## subtrees into 1-3 indexed ArrayMesh buckets (palette shader vs opaque std vs unshaded std)
+	## while leaving catalog GLB/UGC pieces, OutdoorBuildingBuilder walls, colliders & animated pivots intact.
+	if root == null:
+		return
+	var excl_set: Dictionary = {}
+	for en in exclude_nodes:
+		if en != null:
+			excl_set[en] = true
+	var pal_buckets: Dictionary = {} # cast_shadow_int -> SurfaceTool
+	var std_buckets: Dictionary = {} # "em|cast" -> {st, em, cast}
+	var to_remove: Array[MeshInstance3D] = []
+	var queue: Array[Dictionary] = []
+	for ch in root.get_children():
+		queue.append({"node": ch, "xf": Transform3D.IDENTITY})
+	while not queue.is_empty():
+		var item: Dictionary = queue.pop_front()
+		var n := item["node"] as Node
+		if excl_set.has(n):
+			continue
+		var parent_xf := item["xf"] as Transform3D
+		if n is MeshInstance3D and n.has_meta("_mv_prim"):
+			var mi := n as MeshInstance3D
+			if mi.mesh == null or mi.get_child_count() > 0 or mi.mesh.get_surface_count() != 1:
+				continue
+			var arrays := mi.mesh.surface_get_arrays(0)
+			if arrays.is_empty():
+				continue
+			var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+			if verts.is_empty() or norms.size() != verts.size():
+				continue
+			var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+			var xf := parent_xf * mi.transform
+			var det := xf.basis.determinant()
+			if absf(det) < 1e-8:
+				continue
+			var n_basis := xf.basis.inverse().transposed()
+			var flip_w := det < 0.0
+			var c_mode := int(mi.cast_shadow)
+			if _mat_palette != null and mi.material_override == _mat_palette:
+				var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+				if uvs.size() != verts.size():
+					continue
+				if not pal_buckets.has(c_mode):
+					var st_p := SurfaceTool.new()
+					st_p.begin(Mesh.PRIMITIVE_TRIANGLES)
+					pal_buckets[c_mode] = st_p
+				var st := pal_buckets[c_mode] as SurfaceTool
+				if indices.size() > 0:
+					var ti := 0
+					while ti + 2 < indices.size():
+						var i0 := indices[ti]
+						var i1 := indices[ti + (2 if flip_w else 1)]
+						var i2 := indices[ti + (1 if flip_w else 2)]
+						st.set_color(Color.WHITE); st.set_uv(uvs[i0]); st.set_normal((n_basis * norms[i0]).normalized()); st.add_vertex(xf * verts[i0])
+						st.set_color(Color.WHITE); st.set_uv(uvs[i1]); st.set_normal((n_basis * norms[i1]).normalized()); st.add_vertex(xf * verts[i1])
+						st.set_color(Color.WHITE); st.set_uv(uvs[i2]); st.set_normal((n_basis * norms[i2]).normalized()); st.add_vertex(xf * verts[i2])
+						ti += 3
+				else:
+					var vi := 0
+					while vi + 2 < verts.size():
+						var v0 := vi
+						var v1 := vi + (2 if flip_w else 1)
+						var v2 := vi + (1 if flip_w else 2)
+						st.set_color(Color.WHITE); st.set_uv(uvs[v0]); st.set_normal((n_basis * norms[v0]).normalized()); st.add_vertex(xf * verts[v0])
+						st.set_color(Color.WHITE); st.set_uv(uvs[v1]); st.set_normal((n_basis * norms[v1]).normalized()); st.add_vertex(xf * verts[v1])
+						st.set_color(Color.WHITE); st.set_uv(uvs[v2]); st.set_normal((n_basis * norms[v2]).normalized()); st.add_vertex(xf * verts[v2])
+						vi += 3
+				to_remove.append(mi)
+			elif mi.material_override is StandardMaterial3D:
+				var smat := mi.material_override as StandardMaterial3D
+				if smat.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED or smat.albedo_texture != null or smat.cull_mode != BaseMaterial3D.CULL_BACK:
+					continue
+				var is_em := (smat.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED)
+				var skey := "%d|%d" % [1 if is_em else 0, c_mode]
+				if not std_buckets.has(skey):
+					var st_s := SurfaceTool.new()
+					st_s.begin(Mesh.PRIMITIVE_TRIANGLES)
+					std_buckets[skey] = {"st": st_s, "em": is_em, "cast": c_mode}
+				var st_b := std_buckets[skey]["st"] as SurfaceTool
+				var col := smat.albedo_color
+				if indices.size() > 0:
+					var ti2 := 0
+					while ti2 + 2 < indices.size():
+						var i0 := indices[ti2]
+						var i1 := indices[ti2 + (2 if flip_w else 1)]
+						var i2 := indices[ti2 + (1 if flip_w else 2)]
+						st_b.set_color(col); st_b.set_normal((n_basis * norms[i0]).normalized()); st_b.add_vertex(xf * verts[i0])
+						st_b.set_color(col); st_b.set_normal((n_basis * norms[i1]).normalized()); st_b.add_vertex(xf * verts[i1])
+						st_b.set_color(col); st_b.set_normal((n_basis * norms[i2]).normalized()); st_b.add_vertex(xf * verts[i2])
+						ti2 += 3
+				else:
+					var vi2 := 0
+					while vi2 + 2 < verts.size():
+						var v0 := vi2
+						var v1 := vi2 + (2 if flip_w else 1)
+						var v2 := vi2 + (1 if flip_w else 2)
+						st_b.set_color(col); st_b.set_normal((n_basis * norms[v0]).normalized()); st_b.add_vertex(xf * verts[v0])
+						st_b.set_color(col); st_b.set_normal((n_basis * norms[v1]).normalized()); st_b.add_vertex(xf * verts[v1])
+						st_b.set_color(col); st_b.set_normal((n_basis * norms[v2]).normalized()); st_b.add_vertex(xf * verts[v2])
+						vi2 += 3
+				to_remove.append(mi)
+		elif n is Node3D and not (n is StaticBody3D) and not (n is OmniLight3D) and not (n is MeshInstance3D) and not (n is MultiMeshInstance3D):
+			var n3 := n as Node3D
+			var sub_xf := parent_xf * n3.transform
+			for gch in n3.get_children():
+				queue.append({"node": gch, "xf": sub_xf})
+	if to_remove.size() <= 1:
+		return
+	for mi_old in to_remove:
+		var p_old := mi_old.get_parent()
+		if p_old != null:
+			p_old.remove_child(mi_old)
+		mi_old.free()
+	var idx_out := 0
+	for c_key in pal_buckets.keys():
+		var st_p2 := pal_buckets[c_key] as SurfaceTool
+		st_p2.index()
+		var am_p := st_p2.commit()
+		if am_p == null:
+			continue
+		var mi_p := MeshInstance3D.new()
+		mi_p.name = "%s_Pal%d" % [name_prefix, idx_out]
+		mi_p.mesh = am_p
+		mi_p.material_override = _mat_palette
+		mi_p.cast_shadow = int(c_key) as GeometryInstance3D.ShadowCastingSetting
+		root.add_child(mi_p)
+		idx_out += 1
+	for s_key in std_buckets.keys():
+		var sb: Dictionary = std_buckets[s_key] as Dictionary
+		var st_s2 := sb["st"] as SurfaceTool
+		st_s2.index()
+		var am_s := st_s2.commit()
+		if am_s == null:
+			continue
+		var mi_s := MeshInstance3D.new()
+		mi_s.name = "%s_Std%d" % [name_prefix, idx_out]
+		mi_s.mesh = am_s
+		mi_s.material_override = _get_shared_merged_std_mat(bool(sb["em"]))
+		mi_s.cast_shadow = int(sb["cast"]) as GeometryInstance3D.ShadowCastingSetting
+		root.add_child(mi_s)
+		idx_out += 1
+
+
 func _make_palette_box(sz: Vector3, ramp_name: String) -> MeshInstance3D:
-	## 100% MaiValley toon_palette.gdshader procedural mesh box (ZERO flat StandardMaterial3D greybox!)
+	## 100% MaiValley toon_palette.gdshader indexed procedural mesh box (ZERO flat StandardMaterial3D greybox!)
 	if _mat_palette == null or catalog == null:
 		return _make_box_mesh(sz, Color("#B89872"))
 	var uv := catalog.get_ramp_uv(ramp_name)
@@ -5001,14 +5592,16 @@ func _make_palette_box(sz: Vector3, ramp_name: String) -> MeshInstance3D:
 		st.set_color(Color.WHITE); st.set_normal(fc[4] as Vector3); st.set_uv(uv)
 		st.add_vertex(fc[0] as Vector3); st.add_vertex(fc[1] as Vector3); st.add_vertex(fc[2] as Vector3)
 		st.add_vertex(fc[0] as Vector3); st.add_vertex(fc[2] as Vector3); st.add_vertex(fc[3] as Vector3)
+	st.index()
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.material_override = _mat_palette
+	mi.set_meta("_mv_prim", true)
 	return mi
 
 
 func _make_palette_cyl(radius_top: float, radius_bot: float, height: float, ramp_name: String, radial_seg: int = 8) -> MeshInstance3D:
-	## Palette-shaded tapered cylinder mesh for masts, fenders, bowsprit, helm & brass railings (zero pure black!).
+	## Palette-shaded indexed tapered cylinder mesh for masts, fenders, bowsprit, helm & brass railings (zero pure black!).
 	var segs := maxi(5, radial_seg)
 	if _mat_palette == null or catalog == null:
 		var mi_fb := MeshInstance3D.new()
@@ -5022,6 +5615,7 @@ func _make_palette_cyl(radius_top: float, radius_bot: float, height: float, ramp
 		m_fb.albedo_color = Color("#B89872")
 		m_fb.roughness = 0.92
 		mi_fb.material_override = m_fb
+		mi_fb.set_meta("_mv_prim", true)
 		return mi_fb
 	var uv := catalog.get_ramp_uv(ramp_name)
 	var hy := height * 0.5
@@ -5054,9 +5648,11 @@ func _make_palette_cyl(radius_top: float, radius_bot: float, height: float, ramp
 		if radius_bot > 0.001:
 			st.set_normal(Vector3.DOWN)
 			st.add_vertex(Vector3(0.0, -hy, 0.0)); st.add_vertex(b0); st.add_vertex(b1)
+	st.index()
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.material_override = _mat_palette
+	mi.set_meta("_mv_prim", true)
 	return mi
 
 
@@ -5082,19 +5678,39 @@ func _make_shared_campfire_ember(is_gold: bool) -> MeshInstance3D:
 	return mi
 
 
-func _make_box_mesh(sz: Vector3, col: Color, emissive: bool = false) -> MeshInstance3D:
+func _make_box_mesh(sz: Vector3, col: Color, emissive: bool = false, unique_mat: bool = false) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = sz
+	var mkey := "%.3f|%.3f|%.3f" % [sz.x, sz.y, sz.z]
+	var bm: BoxMesh = _shared_box_meshes.get(mkey, null) as BoxMesh
+	if bm == null:
+		bm = BoxMesh.new()
+		bm.size = sz
+		if _shared_box_meshes.size() < 256:
+			_shared_box_meshes[mkey] = bm
 	mi.mesh = bm
-	var m := StandardMaterial3D.new()
 	var safe_c := Color(maxf(col.r, 0.14), maxf(col.g, 0.10), maxf(col.b, 0.10), col.a)
-	m.albedo_color = safe_c
-	m.roughness = 0.92
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED if emissive else BaseMaterial3D.SHADING_MODE_PER_PIXEL
-	if col.a < 0.99:
-		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mi.material_override = m
+	if unique_mat:
+		var m_u := StandardMaterial3D.new()
+		m_u.albedo_color = safe_c
+		m_u.roughness = 0.92
+		m_u.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED if emissive else BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		if col.a < 0.99:
+			m_u.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mi.material_override = m_u
+	else:
+		var ckey := "%s|%d" % [safe_c.to_html(true), 1 if emissive else 0]
+		var m_s: StandardMaterial3D = _shared_box_mats.get(ckey, null) as StandardMaterial3D
+		if m_s == null:
+			m_s = StandardMaterial3D.new()
+			m_s.albedo_color = safe_c
+			m_s.roughness = 0.92
+			m_s.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED if emissive else BaseMaterial3D.SHADING_MODE_PER_PIXEL
+			if col.a < 0.99:
+				m_s.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			if _shared_box_mats.size() < 256:
+				_shared_box_mats[ckey] = m_s
+		mi.material_override = m_s
+	mi.set_meta("_mv_prim", true)
 	return mi
 
 
@@ -5113,49 +5729,88 @@ func sync_m5_world_effects(diving: Variant, designs: Variant) -> void:
 	if _otter_node != null and is_instance_valid(_otter_node):
 		_otter_node.visible = false
 
-	# Custom design ground mats (nearest-filtered 1.92x1.92m decals lying cleanly on grass/beach)
+	# Custom design ground mats batched per (design_id, rev) into MultiMeshInstance3D (100x DC/VRAM cut + synced Y!)
 	if designs != null and _props_root != null:
+		if _last_is_tour_island:
+			_clear_design_ground_batches()
+			return
 		var gr: Dictionary = designs.get("ground") as Dictionary
-		var keep_keys: Dictionary = {}
+		var grouped: Dictionary = {} # "did|rev" -> {did, rev, xfs: Array[Transform3D]}
+		var sig_parts := PackedStringArray([str(tile_map.get_instance_id()), str(tile_map.terrain_revision), str(gr.size())])
 		for gk in gr.keys():
 			var did := String(gr[gk])
 			var sl: Dictionary = designs.call("get_slot_by_id", did) as Dictionary
 			if sl.is_empty():
 				continue
-			keep_keys[String(gk)] = true
 			var rev := int(sl.get("rev", 1))
-			var need := not _design_ground_nodes.has(String(gk))
-			if not need:
-				var cur_e := _design_ground_nodes[String(gk)] as Dictionary
-				if String(cur_e.get("design_id", "")) != did or int(cur_e.get("rev", -1)) != rev or not is_instance_valid(cur_e.get("node")):
-					if is_instance_valid(cur_e.get("node")):
-						(cur_e["node"] as Node).queue_free()
-					need = true
-			if need:
-				var parts := String(gk).split(",")
-				if parts.size() == 2:
-					var dcx := int(parts[0]); var dcz := int(parts[1])
-					var img: Image = designs.call("build_texture_image", did) as Image
-					if img != null:
-						var mi := MeshInstance3D.new()
-						var pm := PlaneMesh.new()
-						pm.size = Vector2(1.92, 1.92)
-						mi.mesh = pm
-						var mat := StandardMaterial3D.new()
-						mat.albedo_texture = ImageTexture.create_from_image(img)
-						mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-						mat.roughness = 0.94
-						mi.material_override = mat
-						var wp := tile_map.cell_center_world(dcx, dcz)
-						mi.position = Vector3(wp.x, wp.y + 0.035, wp.z)
-						_props_root.add_child(mi)
-						_design_ground_nodes[String(gk)] = {"node": mi, "design_id": did, "rev": rev}
-		for old_k in _design_ground_nodes.keys():
-			if not keep_keys.has(String(old_k)):
-				var oe := _design_ground_nodes[old_k] as Dictionary
-				if is_instance_valid(oe.get("node")):
-					(oe["node"] as Node).queue_free()
-				_design_ground_nodes.erase(old_k)
+			var parts := String(gk).split(",")
+			if parts.size() != 2:
+				continue
+			var dcx := int(parts[0]); var dcz := int(parts[1])
+			var dkey := "%s|%d" % [did, rev]
+			sig_parts.append("%s:%s" % [String(gk), dkey])
+			if not grouped.has(dkey):
+				grouped[dkey] = {"did": did, "rev": rev, "xfs": [] as Array[Transform3D]}
+			var wp := tile_map.cell_center_world(dcx, dcz)
+			(grouped[dkey]["xfs"] as Array[Transform3D]).append(Transform3D(Basis.IDENTITY, Vector3(wp.x, wp.y + 0.035, wp.z)))
+		var new_sig := ";".join(sig_parts)
+		if new_sig == _design_ground_sig and not _design_mm_nodes.is_empty() == not grouped.is_empty():
+			return
+		_design_ground_sig = new_sig
+		if _design_plane_mesh == null:
+			_design_plane_mesh = PlaneMesh.new()
+			_design_plane_mesh.size = Vector2(1.92, 1.92)
+		for dkey_k in grouped.keys():
+			var grp: Dictionary = grouped[dkey_k] as Dictionary
+			var xfs: Array[Transform3D] = grp["xfs"] as Array[Transform3D]
+			var mat: StandardMaterial3D = _design_mat_cache.get(dkey_k, null) as StandardMaterial3D
+			if mat == null:
+				var img: Image = designs.call("build_texture_image", String(grp["did"])) as Image
+				if img == null:
+					continue
+				mat = StandardMaterial3D.new()
+				mat.albedo_texture = ImageTexture.create_from_image(img)
+				mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+				mat.roughness = 0.94
+				if _design_mat_cache.size() >= 64:
+					_design_mat_cache.erase(_design_mat_cache.keys()[0])
+				_design_mat_cache[dkey_k] = mat
+			var mmi: MultiMeshInstance3D = _design_mm_nodes.get(dkey_k, null) as MultiMeshInstance3D
+			if mmi == null or not is_instance_valid(mmi):
+				mmi = MultiMeshInstance3D.new()
+				mmi.name = "GroundDesignMM_%s" % String(grp["did"])
+				mmi.material_override = mat
+				mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				var mm := MultiMesh.new()
+				mm.transform_format = MultiMesh.TRANSFORM_3D
+				mm.mesh = _design_plane_mesh
+				mmi.multimesh = mm
+				_props_root.add_child(mmi)
+				_design_mm_nodes[dkey_k] = mmi
+			var mm_cur := mmi.multimesh
+			mm_cur.instance_count = xfs.size()
+			for i in range(xfs.size()):
+				mm_cur.set_instance_transform(i, xfs[i])
+		for old_dk in _design_mm_nodes.keys():
+			if not grouped.has(old_dk):
+				var old_mmi := _design_mm_nodes[old_dk] as MultiMeshInstance3D
+				if old_mmi != null and is_instance_valid(old_mmi):
+					old_mmi.queue_free()
+				_design_mm_nodes.erase(old_dk)
+
+
+func _clear_design_ground_batches() -> void:
+	for dk in _design_mm_nodes.keys():
+		var mmi := _design_mm_nodes[dk] as MultiMeshInstance3D
+		if mmi != null and is_instance_valid(mmi):
+			mmi.queue_free()
+	_design_mm_nodes.clear()
+	for ok in _design_ground_nodes.keys():
+		var oe := _design_ground_nodes[ok] as Dictionary
+		if is_instance_valid(oe.get("node")):
+			(oe["node"] as Node).queue_free()
+	_design_ground_nodes.clear()
+	_design_ground_sig = ""
 
 
 func _build_sea_otter_node() -> Node3D:
@@ -5326,6 +5981,8 @@ func sync_m6_concert_stage(concert_active: bool, is_playing: bool, villagers: Va
 					var cleg := _make_palette_box(Vector3(0.05, 0.38, 0.05), "wood_cedar")
 					cleg.position = Vector3(clx, 0.19, clz); ch_node.add_child(cleg)
 			st.add_child(ch_node)
+		# Batch static stage rug, stool, guitar case, stand, Edison arch & 4 chairs into ~2 indexed DCs before adding animated bokeh!
+		_merge_static_landmark_meshes(st, "ConcertStageStatic")
 
 		# 8 Warm Night Bokeh Motes
 		_concert_bokeh.clear()
@@ -5382,20 +6039,57 @@ func _spawn_concert_music_note(origin_w: Vector3) -> void:
 	_concert_notes.append({"node": note, "base": bpos, "t": 0.0, "dur": 2.20, "phase": randf_range(0.0, TAU)})
 
 
-func update_terraform_cursor(vis: bool, cell: Vector2i, state_kind: String, cmask: int = 0) -> void:
-	## Carbon M7 §1.3B: 12-segment 3D dashed ground frame for Island Designer Terraforming!
+func update_terraform_cursor(vis: bool, cell: Vector2i, state_kind: String, _cmask: int = 0) -> void:
+	## Carbon M7 §1.3B: 12-segment 3D dashed ground frame for Island Designer Terraforming (built once, color-swapped!).
 	if _fx_root == null or tile_map == null:
 		return
 	if not vis or not tile_map.in_bounds(cell.x, cell.y):
 		if _terraform_cursor != null and is_instance_valid(_terraform_cursor):
 			_terraform_cursor.visible = false
 		return
-	var need_rebuild := (_terraform_cursor == null or not is_instance_valid(_terraform_cursor) or state_kind != _terraform_cursor_state or cmask != _terraform_cursor_cmask)
-	if need_rebuild:
-		if _terraform_cursor != null and is_instance_valid(_terraform_cursor):
-			_terraform_cursor.queue_free()
+	var was_visible := (_terraform_cursor != null and is_instance_valid(_terraform_cursor) and _terraform_cursor.visible)
+	if _terraform_cursor == null or not is_instance_valid(_terraform_cursor):
 		_terraform_cursor = Node3D.new()
 		_terraform_cursor.name = "TerraformCursor3D"
+		_tf_mat_line = StandardMaterial3D.new()
+		_tf_mat_line.roughness = 0.92
+		_tf_mat_line.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_tf_mat_corner = StandardMaterial3D.new()
+		_tf_mat_corner.roughness = 0.92
+		_tf_mat_corner.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_tf_mat_fill = StandardMaterial3D.new()
+		_tf_mat_fill.roughness = 0.92
+		_tf_mat_fill.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_tf_mat_fill.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		var fill_q := _make_box_mesh(Vector3(1.84, 0.014, 1.84), Color("#8FD6A0", 0.13), true)
+		fill_q.material_override = _tf_mat_fill
+		fill_q.position = Vector3(0.0, 0.01, 0.0)
+		_terraform_cursor.add_child(fill_q)
+		var h_off := 0.94
+		for cx_s in [-1.0, 1.0]:
+			for cz_s in [-1.0, 1.0]:
+				var w1 := _make_box_mesh(Vector3(0.28, 0.042, 0.078), Color("#CFF8DA"), true)
+				w1.material_override = _tf_mat_corner
+				w1.position = Vector3(cx_s * (h_off - 0.14), 0.025, cz_s * h_off)
+				_terraform_cursor.add_child(w1)
+				var w2 := _make_box_mesh(Vector3(0.078, 0.042, 0.28), Color("#CFF8DA"), true)
+				w2.material_override = _tf_mat_corner
+				w2.position = Vector3(cx_s * h_off, 0.025, cz_s * (h_off - 0.14))
+				_terraform_cursor.add_child(w2)
+		for side_s in [-1.0, 1.0]:
+			for d_off in [-0.28, 0.28]:
+				var dh := _make_box_mesh(Vector3(0.36, 0.038, 0.068), Color("#98E4AE"), true)
+				dh.material_override = _tf_mat_line
+				dh.position = Vector3(d_off, 0.025, side_s * h_off)
+				_terraform_cursor.add_child(dh)
+				var dv := _make_box_mesh(Vector3(0.068, 0.038, 0.36), Color("#98E4AE"), true)
+				dv.material_override = _tf_mat_line
+				dv.position = Vector3(side_s * h_off, 0.025, d_off)
+				_terraform_cursor.add_child(dv)
+		_fx_root.add_child(_terraform_cursor)
+		_terraform_cursor_state = ""
+	if state_kind != _terraform_cursor_state:
+		_terraform_cursor_state = state_kind
 		var line_c := Color("#98E4AE")
 		var corner_c := Color("#CFF8DA")
 		var fill_c := Color("#8FD6A0", 0.13)
@@ -5403,36 +6097,15 @@ func update_terraform_cursor(vis: bool, cell: Vector2i, state_kind: String, cmas
 			line_c = Color("#F49D72"); corner_c = Color("#FFE0C8"); fill_c = Color("#F08A5D", 0.14)
 		elif state_kind == "blocked":
 			line_c = Color("#D96552"); corner_c = Color("#F4A496"); fill_c = Color("#C2452F", 0.16)
-		var fill_q := _make_box_mesh(Vector3(1.84, 0.014, 1.84), fill_c, true)
-		fill_q.position = Vector3(0.0, 0.01, 0.0)
-		_terraform_cursor.add_child(fill_q)
-		var h_off := 0.94
-		for cx_s in [-1.0, 1.0]:
-			for cz_s in [-1.0, 1.0]:
-				var w1 := _make_box_mesh(Vector3(0.28, 0.042, 0.078), corner_c, true)
-				w1.position = Vector3(cx_s * (h_off - 0.14), 0.025, cz_s * h_off)
-				_terraform_cursor.add_child(w1)
-				var w2 := _make_box_mesh(Vector3(0.078, 0.042, 0.28), corner_c, true)
-				w2.position = Vector3(cx_s * h_off, 0.025, cz_s * (h_off - 0.14))
-				_terraform_cursor.add_child(w2)
-		for side_s in [-1.0, 1.0]:
-			for d_off in [-0.28, 0.28]:
-				var dh := _make_box_mesh(Vector3(0.36, 0.038, 0.068), line_c, true)
-				dh.position = Vector3(d_off, 0.025, side_s * h_off)
-				_terraform_cursor.add_child(dh)
-				var dv := _make_box_mesh(Vector3(0.068, 0.038, 0.36), line_c, true)
-				dv.position = Vector3(side_s * h_off, 0.025, d_off)
-				_terraform_cursor.add_child(dv)
-		_fx_root.add_child(_terraform_cursor)
-		_terraform_cursor_state = state_kind
-		_terraform_cursor_cmask = cmask
-		var init_w := tile_map.cell_center_world(cell.x, cell.y)
-		var iy := (IsleTileMapScript.tier_y(tile_map.get_height(cell.x, cell.y)) - 0.19) if tile_map.is_water_cell(cell.x, cell.y) else (IsleTileMapScript.tier_y(tile_map.get_height(cell.x, cell.y)) + 0.036)
-		_terraform_cursor.position = Vector3(init_w.x, iy, init_w.z)
-	_terraform_cursor.visible = true
+		if _tf_mat_line != null: _tf_mat_line.albedo_color = line_c
+		if _tf_mat_corner != null: _tf_mat_corner.albedo_color = corner_c
+		if _tf_mat_fill != null: _tf_mat_fill.albedo_color = fill_c
 	var tgt_w := tile_map.cell_center_world(cell.x, cell.y)
 	var ty := (IsleTileMapScript.tier_y(tile_map.get_height(cell.x, cell.y)) - 0.19) if tile_map.is_water_cell(cell.x, cell.y) else (IsleTileMapScript.tier_y(tile_map.get_height(cell.x, cell.y)) + 0.036)
 	_terraform_cursor_target = Vector3(tgt_w.x, ty, tgt_w.z)
+	if not was_visible:
+		_terraform_cursor.position = _terraform_cursor_target
+	_terraform_cursor.visible = true
 
 
 func trigger_terraform_blocked_shake() -> void:
@@ -5511,7 +6184,9 @@ func sync_m8_festival_props(ev_info: Dictionary, sev: Variant, designs: Variant 
 			_build_m8_plaza_booth(_m8_festival_root, booth, courses_done)
 	if booth == "countdown_board" and _m8_led_tex != null and cd_txt != _m8_led_last_txt:
 		_m8_led_last_txt = cd_txt
-		_paint_led_countdown_texture(_m8_led_tex, cd_txt, is_celeb)
+		if _m8_led_img == null:
+			_m8_led_img = Image.create(96, 32, false, Image.FORMAT_RGBA8)
+		_paint_led_countdown_texture(_m8_led_tex, cd_txt, is_celeb, _m8_led_img)
 
 	# Sakura pink canopy & autumn gold tint reusing native catalog variants (strictly hemisphere-aware via IsleClock.get_season_id()!)
 	var want_sakura := bool(ev_info.get("cherry_blossom_visual", ev_info.get("cherry_blossom_active", false)))
@@ -5691,9 +6366,9 @@ func _build_m8_plaza_booth(root: Node3D, booth: String, courses_done: int) -> vo
 			board_piv.add_child(frame)
 			var top_trim := _make_box_mesh(Vector3(3.38, 0.18, 0.32), Color("#F8D466"), true)
 			top_trim.position = Vector3(0.0, 0.86, 0.0); board_piv.add_child(top_trim)
-			var img := Image.create(96, 32, false, Image.FORMAT_RGBA8)
-			_m8_led_tex = ImageTexture.create_from_image(img)
-			_paint_led_countdown_texture(_m8_led_tex, "00:00:12", false)
+			if _m8_led_img == null:
+				_m8_led_img = Image.create(96, 32, false, Image.FORMAT_RGBA8)
+			_m8_led_tex = ImageTexture.create_from_image(_m8_led_img)
 			var screen := MeshInstance3D.new()
 			var qm := QuadMesh.new()
 			qm.size = Vector2(2.96, 1.24)
@@ -5764,11 +6439,12 @@ func _build_m8_plaza_booth(root: Node3D, booth: String, courses_done: int) -> vo
 			var ol := OmniLight3D.new()
 			ol.position = spos + Vector3(0.0, 2.35, 0.95)
 			ol.light_color = Color("#FFAE5C"); ol.light_energy = 0.88; ol.omni_range = 8.2; root.add_child(ol)
+	_merge_static_landmark_meshes(root, "M8BoothStatic_%s" % booth)
 
 
-static func _paint_led_countdown_texture(tex: ImageTexture, txt: String, is_celeb: bool) -> void:
-	## Renders crisp 96x32 pixel-matrix LED digits onto Countdown Board (strictly zero pure black, bg #2B2623!).
-	var img := Image.create(96, 32, false, Image.FORMAT_RGBA8)
+static func _paint_led_countdown_texture(tex: ImageTexture, txt: String, is_celeb: bool, img_buf: Image = null) -> void:
+	## Renders crisp 96x32 pixel-matrix LED digits onto Countdown Board (reuses persistent img_buf, zero pure black #2B2623!).
+	var img := img_buf if img_buf != null else Image.create(96, 32, false, Image.FORMAT_RGBA8)
 	var bg := Color("#2B2623")
 	var border := Color("#F8D466") if is_celeb else Color("#6C9D78")
 	var fg := Color("#F8D466") if is_celeb else Color("#8FD6A0")
@@ -5847,12 +6523,6 @@ func tick_m8_festival_fx(_delta: float, sev: Variant, designs: Variant = null) -
 	if _m8_fw_shader == null and ResourceLoader.exists("res://shaders/fireworks_sky.gdshader"):
 		_m8_fw_shader = load("res://shaders/fireworks_sky.gdshader") as Shader
 	var wanted_b: Dictionary = {}
-	var pal_pairs := [
-		[Color("#FF6848"), Color("#FFD24C")],
-		[Color("#4CE09B"), Color("#FFE066")],
-		[Color("#5CB8FF"), Color("#FFD85C")],
-		[Color("#FF6FA8"), Color("#FFE678")],
-	]
 	for bv in bursts:
 		var bd := bv as Dictionary
 		var buid := String(bd.get("uid", ""))
@@ -5862,9 +6532,10 @@ func tick_m8_festival_fx(_delta: float, sev: Variant, designs: Variant = null) -
 		var bn: MeshInstance3D = _m8_firework_nodes.get(buid, null) as MeshInstance3D
 		if bn == null or not is_instance_valid(bn):
 			bn = MeshInstance3D.new()
-			var qm := QuadMesh.new()
-			qm.size = Vector2(7.0, 7.0)
-			bn.mesh = qm
+			if _m8_fw_quad == null:
+				_m8_fw_quad = QuadMesh.new()
+				_m8_fw_quad.size = Vector2(7.0, 7.0)
+			bn.mesh = _m8_fw_quad
 			bn.rotation_degrees.x = -38.0
 			bn.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			if _m8_fw_shader != null:
@@ -5876,13 +6547,21 @@ func tick_m8_festival_fx(_delta: float, sev: Variant, designs: Variant = null) -
 				if bmode == 1 and designs != null and designs.get("slots") is Array and sidx < (designs.get("slots") as Array).size():
 					var sd := (designs.get("slots") as Array)[sidx] as Dictionary
 					var did := String(sd.get("id", ""))
-					if designs.has_method("build_texture_image"):
+					var drev := int(sd.get("rev", 1))
+					var fw_ckey := "%s|%d" % [did, drev]
+					var cached_fw: Variant = _m8_fw_design_tex_cache.get(fw_ckey, null)
+					if cached_fw == null and designs.has_method("build_texture_image"):
 						var dimg: Image = designs.call("build_texture_image", did) as Image
 						if dimg != null:
-							sm.set_shader_parameter("design_tex", ImageTexture.create_from_image(dimg))
-							sm.set_shader_parameter("design_dim", float(dimg.get_width()))
-							sm.set_shader_parameter("burst_mode", 1)
-				var pair: Array = pal_pairs[int(bd.get("color_idx", 0)) % pal_pairs.size()]
+							if _m8_fw_design_tex_cache.size() >= 32:
+								_m8_fw_design_tex_cache.erase(_m8_fw_design_tex_cache.keys()[0])
+							cached_fw = {"tex": ImageTexture.create_from_image(dimg), "dim": float(dimg.get_width())}
+							_m8_fw_design_tex_cache[fw_ckey] = cached_fw
+					if cached_fw is Dictionary:
+						sm.set_shader_parameter("design_tex", (cached_fw as Dictionary)["tex"])
+						sm.set_shader_parameter("design_dim", float((cached_fw as Dictionary)["dim"]))
+						sm.set_shader_parameter("burst_mode", 1)
+				var pair: Array = _M8_FW_PAL_PAIRS[int(bd.get("color_idx", 0)) % _M8_FW_PAL_PAIRS.size()]
 				sm.set_shader_parameter("col_primary", pair[0])
 				sm.set_shader_parameter("col_accent", pair[1])
 				sm.set_shader_parameter("burst_seed", float(absi(buid.hash()) % 97) + 1.0)

@@ -63,7 +63,14 @@ func _run() -> void:
 	_assert(skirt_isl != null and skirt_isl.get_node_or_null("HorizonWater") != null and skirt_isl.get_node_or_null("HorizonGround") != null, "Ocean Island builds seamless HorizonSkirt water & sea-stack meshes")
 	props.rebuild_landmarks(kernel.onboarding, kernel.town_hall, kernel.villagers, false)
 	var frm_isl: Node3D = props._landmarks_root.get_node_or_null("BoundaryHorizonFraming") as Node3D
-	_assert(frm_isl != null and frm_isl.get_child_count() >= 40, "Ocean Island spawns perimeter swim buoys & distant sea-stack framing (%d)" % (frm_isl.get_child_count() if frm_isl != null else 0))
+	var isl_frame_cnt := 0
+	if frm_isl != null:
+		for ch_isl in frm_isl.get_children():
+			if ch_isl is MultiMeshInstance3D and (ch_isl as MultiMeshInstance3D).multimesh != null:
+				isl_frame_cnt += (ch_isl as MultiMeshInstance3D).multimesh.instance_count
+			else:
+				isl_frame_cnt += 1
+	_assert(frm_isl != null and isl_frame_cnt >= 40, "Ocean Island spawns perimeter swim buoys & distant sea-stack framing (%d)" % isl_frame_cnt)
 	_assert(tm.placements.size() == p_cnt_before, "Boundary framing never mutates tile_map.placements")
 
 	# 2. Lake District horizon skirt + conifer forest curtain + zero dry L3 ridge reeds
@@ -79,7 +86,14 @@ func _run() -> void:
 	props.clear_dynamic_props()
 	props.rebuild_landmarks(kernel.onboarding, kernel.town_hall, kernel.villagers, false)
 	var frm_lk: Node3D = props._landmarks_root.get_node_or_null("BoundaryHorizonFraming") as Node3D
-	_assert(frm_lk != null and frm_lk.get_child_count() >= 120, "Lake District builds lush perimeter conifer forest curtain & far-shore silhouettes (%d)" % (frm_lk.get_child_count() if frm_lk != null else 0))
+	var lk_frame_cnt := 0
+	if frm_lk != null:
+		for ch_lk in frm_lk.get_children():
+			if ch_lk is MultiMeshInstance3D and (ch_lk as MultiMeshInstance3D).multimesh != null:
+				lk_frame_cnt += (ch_lk as MultiMeshInstance3D).multimesh.instance_count
+			else:
+				lk_frame_cnt += 1
+	_assert(frm_lk != null and lk_frame_cnt >= 120, "Lake District builds lush perimeter conifer forest curtain & far-shore silhouettes (%d)" % lk_frame_cnt)
 
 	# Verify neighbor height helper prevents false vertical cliff drops on outer L3 ridge
 	_assert(int(chunks.call("_neighbor_height_for_mesh", -1, 20, 3)) == 3, "Out-of-bounds west neighbor preserves L3 ridge height (no void cliff)")

@@ -130,6 +130,10 @@ func _init() -> void:
 			stock[id] = _issue()
 
 
+func _is_allowed_supply(id: String) -> bool:
+	return supply.has(id) and not (is_lake and id == "wetsuit_stripe")
+
+
 func choices(department: String, index: int) -> Array:
 	var base: String = initial[department][index]
 	match department:
@@ -138,7 +142,10 @@ func choices(department: String, index: int) -> Array:
 				if base in group:
 					return group
 		"clothes":
-			return initial.clothes + EXTRA_CLOTHES
+			var all_c: Array = initial.clothes + EXTRA_CLOTHES
+			if is_lake:
+				return all_c.filter(func(cid: Variant) -> bool: return String(cid) != "wetsuit_stripe")
+			return all_c
 		"accessories":
 			return initial.accessories + EXTRA_ACCESSORIES
 		"garden":
@@ -281,7 +288,7 @@ func catalog_uid(id: String) -> String:
 
 
 func request_stock(id: String, day: int, qty := 1) -> Dictionary:
-	if not supply.has(id) or qty < 1 or qty > BOAT_CAPACITY:
+	if not _is_allowed_supply(id) or qty < 1 or qty > BOAT_CAPACITY:
 		return {"ok": false, "reason": "invalid_supply"}
 	if inbound.has(id):
 		return {"ok": false, "reason": "already_ordered"}
@@ -483,7 +490,7 @@ func buy(k: Node, id: String, uid: String, customer_order: bool = false, from_ca
 		if not customer_order and (k.db.get_item_category(id) == "tool" or id.begins_with("tool_")):
 			k.nook_miles.record_stat("tools_acquired", 1)
 	var verb := "订购" if customer_order else "买下"
-	k.villagers.life.record(k, "order" if customer_order else "buy", verb + k.db.get_item_name(id) + "  −%d G" % price,
+	k.villagers.life.record(k, "order" if customer_order else "buy", verb + k.db.get_item_name(id) + "  -%d G" % price,
 		{"item_id": id, "stock_id": uid, "cost": price})
 	return {"ok": true, "item_id": id, "stock_id": uid, "price": price, "ordered": customer_order}
 
@@ -514,21 +521,41 @@ func buy_wearable_to_closet(
 	var slot := Closet.slot_for_garment(id)
 	if slot.is_empty():
 		return buy(k, id, uid, customer_order, from_catalog)
+	if is_lake and id == "wetsuit_stripe":
+		return {"ok": false, "reason": "invalid_supply"}
 	var legal := legal_dyes_for_item(k.db, id)
 	var dv := clampi(dye_idx, 0, Closet.Maker.DYES.size() - 1)
 	if not legal.has(dv):
 		return {"ok": false, "reason": "illegal_dye"}
-	if customer_order:
-		return buy(k, id, uid, true, from_catalog)
+	# Catalog entries without an explicit dye picker pass dye_idx=0; auto-advance to first unowned legal dye instead of deadlocking.
+	if from_catalog and dye_idx == 0 and k.closet.owns(id, dv):
+		for cand_d in legal:
+			if not k.closet.owns(id, cand_d):
+				dv = cand_d
+				break
+	if k.closet.owns(id, dv):
+		return {"ok": false, "reason": "already_owned"}
 	var day := maxi(k.clock.high_water_day_key, k.clock.get_current_day_key())
 	var price := int(k.db.get_item(id).get("buy_price", 0))
 	if price <= 0:
 		return {"ok": false, "reason": "unknown_item"}
+	if customer_order:
+		if not known.has(id) or not catalog_uid(id).is_empty():
+			return {"ok": false, "reason": "catalog_changed"}
+		if boat_free() <= 0:
+			return {"ok": false, "reason": "boat_full"}
+		if not k.wallet.spend_any(price):
+			return {"ok": false, "reason": "insufficient_funds"}
+		var order_uid := _issue()
+		orders.append({"id": id, "uid": order_uid, "due": day + 1, "dye": dv})
+		if k.nook_miles != null:
+			k.nook_miles.record_stat("bells_spent", price)
+		k.villagers.life.record(k, "order", "订购" + k.db.get_item_name(id) + "  -%d G" % price,
+			{"item_id": id, "stock_id": order_uid, "dye": dv, "cost": price, "to_closet": true})
+		return {"ok": true, "item_id": id, "stock_id": order_uid, "dye": dv, "price": price, "ordered": true, "to_closet": true}
 	var stored: bool = from_catalog and known.has(id) and warehouse.get(uid) == id
 	if uid.is_empty() or (stock.get(id) != uid and not stored):
 		return {"ok": false, "reason": "sold"}
-	if k.closet.owns(id, dv):
-		return {"ok": false, "reason": "already_owned"}
 	if not k.wallet.spend_any(price):
 		return {"ok": false, "reason": "insufficient_funds"}
 	if stored:
@@ -548,7 +575,7 @@ func buy_wearable_to_closet(
 			did_wear = bool(k.closet.equip_garment_smart(slot, id, dv).get("ok", false))
 	if k.nook_miles != null:
 		k.nook_miles.record_stat("bells_spent", price)
-	k.villagers.life.record(k, "buy", "买下" + k.db.get_item_name(id) + "  −%d G" % price,
+	k.villagers.life.record(k, "buy", "买下" + k.db.get_item_name(id) + "  -%d G" % price,
 		{"item_id": id, "stock_id": uid, "dye": dv, "cost": price, "to_closet": true})
 	return {"ok": true, "item_id": id, "stock_id": uid, "dye": dv, "price": price, "wore": did_wear, "to_closet": true}
 
@@ -579,6 +606,8 @@ func buy_fitting_room_cart(
 		var slot := Closet.slot_for_garment(gid)
 		if gid.is_empty() or slot.is_empty():
 			return {"ok": false, "reason": "unknown_garment"}
+		if is_lake and gid == "wetsuit_stripe":
+			return {"ok": false, "reason": "invalid_supply", "garment_id": gid}
 		if seen_ids.has(gid):
 			continue
 		var uid := String(stock.get(gid, ""))
@@ -611,15 +640,27 @@ func buy_fitting_room_cart(
 		elif not pending_sales.has(gid):
 			pending_sales.append(gid)
 		k.closet.grant_garment(gid, dv)
-		k.villagers.life.record(k, "buy", "试衣间买下" + k.db.get_item_name(gid) + "  −%d G" % pr,
+		k.villagers.life.record(k, "buy", "试衣间买下" + k.db.get_item_name(gid) + "  -%d G" % pr,
 			{"item_id": gid, "stock_id": uid, "dye": dv, "cost": pr, "to_closet": true})
 	if wear_now:
-		for sk in Closet.VALID_SLOTS:
-			if draft_eq.has(sk):
-				var eg := String(draft_eq[sk])
-				var edv := int(draft_var.get(sk, 0))
-				if k.closet.owns(eg, edv):
-					k.closet.equip_garment(sk, eg, edv)
+		# Equip "bottom" BEFORE "outfit" via equip_garment_smart, skip bottom when wearing a full dress,
+		# and forbid equipping wetsuits inside the fitting room.
+		var raw_outfit := String(draft_eq.get("outfit", ""))
+		var next_is_wetsuit := raw_outfit in Closet.WETSUIT_IDS
+		var eff_outfit := String(k.closet.equipped.get("outfit", "")) if (raw_outfit.is_empty() or next_is_wetsuit) else raw_outfit
+		var next_is_dress := Closet.is_full_dress(eff_outfit)
+		const WEAR_ORDER: Array[String] = ["bottom", "outfit", "shoes", "hat", "glasses", "clip", "back"]
+		for sk in WEAR_ORDER:
+			if not draft_eq.has(sk):
+				continue
+			if sk == "bottom" and next_is_dress:
+				continue
+			var eg := String(draft_eq[sk])
+			var edv := int(draft_var.get(sk, 0))
+			if sk == "outfit" and eg in Closet.WETSUIT_IDS:
+				continue
+			if k.closet.owns(eg, edv):
+				k.closet.equip_garment_smart(sk, eg, edv)
 	if k.nook_miles != null:
 		k.nook_miles.record_stat("bells_spent", total_cost)
 	return {"ok": true, "count": validated.size(), "total_cost": total_cost, "wear_now": wear_now}
@@ -636,15 +677,39 @@ func deliver(day: int, mailbox, db) -> void:
 			quantities.erase(id)
 	for order in orders.duplicate():
 		if day >= int(order.due):
+			var att_meta: Dictionary = {"stock_id": order.uid}
+			if order.has("dye"):
+				att_meta["dye"] = int(order["dye"])
 			mailbox.deliver_letter("搭档小屋", "订购到货", db.get_item_name(order.id), day,
-				{"item_id": order.id, "qty": 1, "meta": {"stock_id": order.uid}})
+				{"item_id": order.id, "qty": 1, "meta": att_meta})
 			orders.erase(order)
 
 
+static func _normalize_json_value(v: Variant) -> Variant:
+	if v is int or v is float:
+		return float(v)
+	if v is Dictionary:
+		var out_d: Dictionary = {}
+		var src_d := v as Dictionary
+		for k in src_d.keys():
+			out_d[String(k)] = _normalize_json_value(src_d[k])
+		return out_d
+	if v is Array:
+		var out_a: Array = []
+		var src_a := v as Array
+		out_a.resize(src_a.size())
+		for i in range(src_a.size()):
+			out_a[i] = _normalize_json_value(src_a[i])
+		return out_a
+	return v
+
+
 static func _normalize_sell_snapshot(d: Dictionary) -> Dictionary:
-	var out: Dictionary = JSON.parse_string(JSON.stringify(d)) if not d.is_empty() else {}
+	if d.is_empty():
+		return {}
+	var out: Dictionary = _normalize_json_value(d) as Dictionary
 	if out.get("meta") is Dictionary:
-		var m := (out["meta"] as Dictionary).duplicate(true)
+		var m := out["meta"] as Dictionary
 		# Running 15s food freshness ticks decrement `fresh_u` continuously while browsing the sell drawer;
 		# still strictly compare `fresh_state` (e.g. fresh -> spoiled), `id`, `qty`, `variant`, `durability` & all other meta!
 		m.erase("fresh_u")
@@ -690,6 +755,7 @@ func to_dict() -> Dictionary:
 
 func from_dict(d: Dictionary) -> void:
 	serial = -1
+	is_lake = false
 	if not (_positive_int(d.get("serial")) and _positive_int(d.get("layout_version", 1))
 			and d.get("stock") is Dictionary and d.get("orders") is Array
 			and d.get("known") is Array and d.get("inbound") is Dictionary):
@@ -754,14 +820,33 @@ func _migrate_retired_items() -> void:
 		var idx := t_arr.find(OLD_ID)
 		if idx >= 0:
 			if t_arr.has(NEW_ID):
-				t_arr.remove_at(idx)
+				var replacement := ""
+				var default_tools: Array = initial["tools"] as Array
+				if idx < default_tools.size() and not t_arr.has(default_tools[idx]):
+					replacement = String(default_tools[idx])
+				else:
+					for dt_v in default_tools:
+						var dt_s := String(dt_v)
+						if not t_arr.has(dt_s):
+							replacement = dt_s
+							break
+				t_arr[idx] = replacement if not replacement.is_empty() else NEW_ID
 			else:
 				t_arr[idx] = NEW_ID
+		# Ensure each tool slot matches its fixed initial tool slot when a duplicate migration occurred.
+		var def_t: Array = initial["tools"] as Array
+		if t_arr.size() == def_t.size() and t_arr.has(NEW_ID):
+			for ti in range(t_arr.size()):
+				var cur_t := String(t_arr[ti])
+				if cur_t != String(def_t[ti]) and cur_t == NEW_ID and String(def_t[ti]) not in t_arr:
+					t_arr[ti] = def_t[ti]
 	if stock.has(OLD_ID):
 		var uid_old: Variant = stock[OLD_ID]
 		stock.erase(OLD_ID)
 		if not stock.has(NEW_ID):
 			stock[NEW_ID] = uid_old
+		elif storage_free() > 0:
+			warehouse[String(uid_old)] = NEW_ID
 	for w_uid in warehouse.keys():
 		if String(warehouse[w_uid]) == OLD_ID:
 			warehouse[w_uid] = NEW_ID
@@ -776,15 +861,22 @@ func _migrate_retired_items() -> void:
 		if not pending_sales.has(NEW_ID):
 			pending_sales.append(NEW_ID)
 	if inbound.has(OLD_ID):
-		var in_due: Variant = inbound[OLD_ID]
+		var in_due := int(inbound[OLD_ID])
 		inbound.erase(OLD_ID)
 		if not inbound.has(NEW_ID):
 			inbound[NEW_ID] = in_due
+		else:
+			inbound[NEW_ID] = mini(int(inbound[NEW_ID]), in_due)
 	if quantities.has(OLD_ID):
-		var q_old: Variant = quantities[OLD_ID]
+		var q_old := int(quantities[OLD_ID])
 		quantities.erase(OLD_ID)
-		if inbound.has(NEW_ID) and not quantities.has(NEW_ID):
-			quantities[NEW_ID] = q_old
+		if inbound.has(NEW_ID):
+			if not quantities.has(NEW_ID):
+				quantities[NEW_ID] = clampi(q_old, 1, BOAT_CAPACITY)
+			else:
+				var cur_q := int(quantities[NEW_ID])
+				var max_add := mini(BOAT_CAPACITY - cur_q, mini(boat_free(), storage_free()))
+				quantities[NEW_ID] = cur_q + maxi(0, mini(q_old, max_add))
 	if last_shown.has(OLD_ID):
 		var ls_old: Variant = last_shown[OLD_ID]
 		last_shown.erase(OLD_ID)
@@ -834,6 +926,8 @@ func valid() -> bool:
 			return false
 	for order in orders:
 		if not order is Dictionary or not known.has(order.get("id")) or not _positive_int(order.get("due")) or not _valid_uid(order.get("uid"), uids):
+			return false
+		if order.has("dye") and (not _nonnegative_int(order.get("dye")) or int(order.get("dye")) >= Closet.Maker.DYES.size()):
 			return false
 	return true
 

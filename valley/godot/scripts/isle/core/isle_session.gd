@@ -46,7 +46,12 @@ var _tx_depth: int = 0
 var _tx_rollback_only: bool = false
 var _tx_root_snapshot: Dictionary = {}
 var _tx_ephemeral_snapshot: Dictionary = {}
+var _tx_scoped_all: bool = true
+var _tx_scoped_modules: Dictionary = {}
 var _tx_pending_receipts: Array[Dictionary] = []
+var _tx_receipts_backup: Dictionary = {}
+var _tx_receipt_order_backup: Array[String] = []
+var _tx_receipts_mutated: bool = false
 var _ephemeral_modules: Dictionary = {} # key -> {export: Callable, import: Callable} (in-memory rollback only!)
 
 
@@ -181,11 +186,12 @@ func _init_fresh_world(p_seed: int) -> void:
 
 
 func export_world_dict() -> Dictionary:
+	## S1-P0-11: Every registered module's export_state() already returns an owned snapshot; skip redundant outer .duplicate(true).
 	var mods_d: Dictionary = {}
 	for k in _module_order:
 		var m: Object = _modules[k]
 		if m != null and m.has_method("export_state"):
-			mods_d[k] = (m.call("export_state") as Dictionary).duplicate(true)
+			mods_d[k] = m.call("export_state") as Dictionary
 	return {
 		"world_schema": IsleSaveScript.SCHEMA,
 		"world_id": world_id,
@@ -198,26 +204,68 @@ func export_world_dict() -> Dictionary:
 	}
 
 
-func _import_world_dict_internal(world_d: Dictionary, emit_imported: bool = true) -> void:
+func _snapshot_tx_state(module_keys: Array[String]) -> Dictionary:
+	## Lightweight pre-transaction snapshot: exports only the requested module slice and skips cloning _receipts
+	## (receipts are buffered in _tx_pending_receipts and never mutated during fn execution).
+	var mods_d: Dictionary = {}
+	for k in module_keys:
+		var m: Object = _modules.get(k, null) as Object
+		if m != null and m.has_method("export_state"):
+			mods_d[k] = m.call("export_state") as Dictionary
+	return {
+		"world_id": world_id,
+		"world_seed": world_seed,
+		"world_revision": world_revision,
+		"next_seq": next_seq,
+		"modules": mods_d,
+	}
+
+
+func _expand_tx_snapshot(touched_modules: PackedStringArray) -> void:
+	if _tx_scoped_all:
+		return
+	var mods_d: Dictionary = _tx_root_snapshot.get("modules", {}) as Dictionary
+	if touched_modules.is_empty():
+		for k in _module_order:
+			if not _tx_scoped_modules.has(k):
+				var m: Object = _modules[k]
+				if m != null and m.has_method("export_state"):
+					mods_d[k] = m.call("export_state") as Dictionary
+				_tx_scoped_modules[k] = true
+		_tx_scoped_all = true
+	else:
+		for k in touched_modules:
+			if _modules.has(k) and not _tx_scoped_modules.has(k):
+				var m: Object = _modules[k]
+				if m != null and m.has_method("export_state"):
+					mods_d[k] = m.call("export_state") as Dictionary
+				_tx_scoped_modules[k] = true
+	_tx_root_snapshot["modules"] = mods_d
+
+
+func _import_world_dict_internal(world_d: Dictionary, emit_imported: bool = true, skip_dup: bool = false, scoped_keys: Array[String] = []) -> void:
 	world_id = String(world_d.get("world_id", "isle_%s" % slot_name))
 	world_seed = int(world_d.get("world_seed", 20260501))
 	world_revision = int(world_d.get("world_revision", 0))
 	next_seq = maxi(1, int(world_d.get("next_seq", 1)))
-	var rc_v: Variant = world_d.get("receipts", {})
-	_receipts = (rc_v as Dictionary).duplicate(true) if (rc_v is Dictionary) else {}
-	_receipt_order.clear()
-	var ro_v: Variant = world_d.get("receipt_order", [])
-	if ro_v is Array:
-		for r_id in (ro_v as Array):
-			_receipt_order.append(String(r_id))
+	if world_d.has("receipts"):
+		var rc_v: Variant = world_d.get("receipts", {})
+		_receipts = (rc_v as Dictionary).duplicate(true) if (rc_v is Dictionary) else {}
+	if world_d.has("receipt_order"):
+		_receipt_order.clear()
+		var ro_v: Variant = world_d.get("receipt_order", [])
+		if ro_v is Array:
+			for r_id in (ro_v as Array):
+				_receipt_order.append(String(r_id))
 	var mods_v: Variant = world_d.get("modules", {})
 	var mods_d: Dictionary = mods_v as Dictionary if (mods_v is Dictionary) else {}
-	for k in _module_order:
-		var m: Object = _modules[k]
+	var target_keys: Array[String] = _module_order if scoped_keys.is_empty() else scoped_keys
+	for k in target_keys:
+		var m: Object = _modules.get(k, null) as Object
 		if m != null and m.has_method("import_state"):
 			var sub_v: Variant = mods_d.get(k, {})
 			var sub: Dictionary = sub_v as Dictionary if (sub_v is Dictionary) else {}
-			m.call("import_state", sub.duplicate(true))
+			m.call("import_state", sub if skip_dup else sub.duplicate(true))
 	if emit_imported:
 		world_imported.emit()
 
@@ -385,20 +433,37 @@ func flush_pending_save(force: bool = false, reason: String = "autosave_flush") 
 	return {"ok": true, "flushed": true, "generation": save_generation}
 
 
-func _rollback_root_tx() -> void:
-	## S1-P0-04: Restore persisted & ephemeral modules AND clear all _tx_* state BEFORE emitting world_rolled_back!
-	var snap := _tx_root_snapshot
-	var eph := _tx_ephemeral_snapshot
+func _clear_tx_state() -> void:
 	_tx_root_snapshot = {}
 	_tx_ephemeral_snapshot = {}
+	_tx_scoped_all = true
+	_tx_scoped_modules.clear()
 	_tx_pending_receipts.clear()
+	_tx_receipts_backup = {}
+	_tx_receipt_order_backup.clear()
+	_tx_receipts_mutated = false
 	_tx_rollback_only = false
-	_import_world_dict_internal(snap, false)
+
+
+func _rollback_root_tx() -> void:
+	## S1-P0-04 & S1-P0-11: Restore persisted (scoped or full, without redundant dup) & ephemeral modules
+	## AND clear all _tx_* state BEFORE emitting world_rolled_back!
+	var snap := _tx_root_snapshot
+	var eph := _tx_ephemeral_snapshot
+	var restore_keys: Array[String] = []
+	if not _tx_scoped_all:
+		for sk in _tx_scoped_modules.keys():
+			restore_keys.append(String(sk))
+	if _tx_receipts_mutated:
+		_receipts = _tx_receipts_backup
+		_receipt_order = _tx_receipt_order_backup
+	_clear_tx_state()
+	_import_world_dict_internal(snap, false, true, restore_keys)
 	_restore_ephemeral_modules(eph)
 	world_rolled_back.emit()
 
 
-func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: String = "", request_args: Dictionary = {}, defer_disk_write: bool = false) -> Dictionary:
+func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: String = "", request_args: Dictionary = {}, defer_disk_write: bool = false, touched_modules: PackedStringArray = PackedStringArray()) -> Dictionary:
 	if commit_unknown_locked:
 		return {"ok": false, "status": "commit_unknown", "reason": "commit_unknown_write_locked"}
 	if read_only:
@@ -419,10 +484,26 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 
 	var is_root := (_tx_depth == 0)
 	if is_root:
-		_tx_root_snapshot = export_world_dict()
-		_tx_ephemeral_snapshot = _snapshot_ephemeral_modules()
 		_tx_pending_receipts.clear()
+		_tx_receipts_backup = {}
+		_tx_receipt_order_backup.clear()
+		_tx_receipts_mutated = false
 		_tx_rollback_only = false
+		_tx_scoped_modules.clear()
+		if touched_modules.is_empty():
+			_tx_scoped_all = true
+			_tx_root_snapshot = _snapshot_tx_state(_module_order)
+		else:
+			_tx_scoped_all = false
+			var slice_keys: Array[String] = []
+			for tk in touched_modules:
+				if _modules.has(tk) and not _tx_scoped_modules.has(tk):
+					_tx_scoped_modules[tk] = true
+					slice_keys.append(tk)
+			_tx_root_snapshot = _snapshot_tx_state(slice_keys)
+		_tx_ephemeral_snapshot = _snapshot_ephemeral_modules()
+	else:
+		_expand_tx_snapshot(touched_modules)
 
 	_tx_depth += 1
 	var raw_res: Variant = fn.call()
@@ -466,12 +547,16 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 	res["revision"] = world_revision
 	res["status"] = "committed"
 	var has_nested_receipts := not _tx_pending_receipts.is_empty()
-	for pr in _tx_pending_receipts:
-		var pr_res: Dictionary = (pr["result"] as Dictionary).duplicate(true)
-		pr_res["revision"] = world_revision
-		pr_res["status"] = "committed"
-		_record_receipt(String(pr["request_id"]), String(pr["args_hash"]), pr_res)
-	_record_receipt(request_id, args_hash, res)
+	if has_nested_receipts or not request_id.is_empty():
+		_tx_receipts_backup = _receipts.duplicate(true)
+		_tx_receipt_order_backup = _receipt_order.duplicate()
+		_tx_receipts_mutated = true
+		for pr in _tx_pending_receipts:
+			var pr_res: Dictionary = (pr["result"] as Dictionary).duplicate(true)
+			pr_res["revision"] = world_revision
+			pr_res["status"] = "committed"
+			_record_receipt(String(pr["request_id"]), String(pr["args_hash"]), pr_res)
+		_record_receipt(request_id, args_hash, res)
 
 	var now_u := int(Time.get_unix_time_from_system())
 	var defer_window_expired := dirty_unflushed and first_dirty_unix > 0 and (now_u - first_dirty_unix) >= MAX_DEFERRED_WINDOW_SEC
@@ -483,10 +568,7 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 		last_dirty_unix = now_u
 		res["status"] = "committed_deferred"
 		res["persisted_to_disk"] = false
-		_tx_root_snapshot = {}
-		_tx_ephemeral_snapshot = {}
-		_tx_pending_receipts.clear()
-		_tx_rollback_only = false
+		_clear_tx_state()
 		if event_bus != null:
 			event_bus.transaction_applied.emit(op_name, world_revision, false)
 		return res
@@ -497,10 +579,7 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 		if st != "commit_unknown":
 			_rollback_root_tx()
 		else:
-			_tx_root_snapshot = {}
-			_tx_ephemeral_snapshot = {}
-			_tx_pending_receipts.clear()
-			_tx_rollback_only = false
+			_clear_tx_state()
 		return {
 			"ok": false,
 			"status": st,
@@ -511,10 +590,7 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 	first_dirty_unix = 0
 	last_dirty_unix = 0
 	res["persisted_to_disk"] = true
-	_tx_root_snapshot = {}
-	_tx_ephemeral_snapshot = {}
-	_tx_pending_receipts.clear()
-	_tx_rollback_only = false
+	_clear_tx_state()
 	if event_bus != null:
 		event_bus.transaction_committed.emit(op_name, world_revision)
 		event_bus.transaction_applied.emit(op_name, world_revision, true)

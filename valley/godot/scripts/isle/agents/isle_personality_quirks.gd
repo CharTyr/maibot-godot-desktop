@@ -16,22 +16,50 @@ const ARCHETYPES: Array[String] = ["lively", "dreamy", "thinker", "cool"]
 
 const KEYWORDS: Dictionary = {
 	"lively": [
-		"元气", "活泼", "开朗", "热闹", "热情", "冒险", "运动", "阳光", "欢快", "蹦", "跳",
+		"元气", "活泼", "开朗", "热闹", "热情", "冒险", "运动", "阳光", "欢快", "蹦跳",
 		"爱笑", "话痨", "偶像", "跳舞", "energetic", "lively", "outgoing", "cheerful", "playful",
 	],
 	"dreamy": [
-		"温柔", "悠闲", "慢热", "发呆", "害羞", "缅甸", "腼腆", "柔软", "治愈", "嗜睡", "爱睡",
-		"茶", "甜点", "花", "云", "梦", "猫", "宅", "安静", "cozy", "gentle", "shy", "dreamy", "soft",
+		"温柔", "悠闲", "慢热", "发呆", "害羞", "腼腆", "柔软", "治愈", "嗜睡", "爱睡",
+		"喝茶", "品茶", "甜点", "赏花", "看花", "云朵", "做梦", "猫咪", "宅家", "安静",
+		"cozy", "gentle", "shy", "dreamy", "soft",
 	],
 	"thinker": [
-		"读书", "思考", "沉思", "研究", "好奇", "观察", "学者", "文艺", "诗", "画", "音乐",
+		"读书", "思考", "沉思", "研究", "好奇", "观察", "学者", "文艺", "写诗", "画画", "音乐",
 		"哲学", "理性", "独立", "灵感", "笔记", "think", "book", "curious", "artist", "scholar",
 	],
 	"cool": [
-		"可靠", "自信", "酷", "飒", "干练", "稳重", "守护", "直率", "潇洒", "敏锐", "傲娇",
+		"可靠", "自信", "酷飒", "帅酷", "干练", "稳重", "守护", "直率", "潇洒", "敏锐", "傲娇",
 		"店长", "领航", "cool", "confident", "calm", "reliable", "sharp",
 	],
 }
+
+
+static func _extract_personality_section(raw_text: String) -> String:
+	var marker := "## 性格与喜好"
+	var idx := raw_text.find(marker)
+	if idx >= 0:
+		var rest := raw_text.substr(idx + marker.length())
+		var next_h := rest.find("\n## ")
+		if next_h >= 0:
+			rest = rest.substr(0, next_h)
+		return rest.strip_edges().to_lower()
+	# If other section headings exist without "## 性格与喜好", do not scrape transient status/relation sections.
+	if raw_text.find("## ") >= 0:
+		return ""
+	return raw_text.strip_edges().to_lower()
+
+
+static func _has_positive_keyword(body: String, kw: String) -> bool:
+	var pos := body.find(kw)
+	while pos >= 0:
+		var lookback_start := maxi(0, pos - 4)
+		var ctx := body.substr(lookback_start, pos - lookback_start)
+		var negated := ("不" in ctx) or ("没" in ctx) or ("非" in ctx) or ("讨厌" in ctx) or ("not " in ctx) or ("no " in ctx)
+		if not negated:
+			return true
+		pos = body.find(kw, pos + kw.length())
+	return false
 
 
 static func resolve_temperament(villagers: Variant, cid: String) -> String:
@@ -47,8 +75,8 @@ static func resolve_temperament(villagers: Variant, cid: String) -> String:
 		if p_v is String:
 			preset = String(p_v).strip_edges().to_lower()
 
-	# Strip stock empty headings so blank templates fall back cleanly to natural character defaults.
-	var body := raw_text.replace("## 性格与喜好", "").replace("## 近况", "").replace("## 关系与打算", "").strip_edges().to_lower()
+	# Scope strictly to "## 性格与喜好" so "## 近况" / "## 关系与打算" never pollute temperament.
+	var body := _extract_personality_section(raw_text)
 	if not body.is_empty():
 		var best_arch := ""
 		var best_score := 0
@@ -56,7 +84,7 @@ static func resolve_temperament(villagers: Variant, cid: String) -> String:
 			var sc := 0
 			for kw_v in KEYWORDS[arch]:
 				var kw := String(kw_v)
-				if body.find(kw) >= 0:
+				if _has_positive_keyword(body, kw):
 					sc += 2 if kw.length() >= 2 else 1
 			if sc > best_score:
 				best_score = sc
@@ -67,10 +95,11 @@ static func resolve_temperament(villagers: Variant, cid: String) -> String:
 	if clean_id == "clover":
 		return "dreamy"
 	if clean_id == "starter_uchi":
-		if preset.find("whale") >= 0:
+		if preset in ["scholar", "whale_maid"] or preset.find("whale") >= 0:
 			return "thinker"
-		if preset.find("marina") >= 0:
+		if preset in ["starcat", "star_orchid"] or preset.find("marina") >= 0:
 			return "lively"
+		# dragon, night_wolf, silver_rose and default
 		return "cool"
 	var h := absi(clean_id.hash()) % ARCHETYPES.size()
 	return ARCHETYPES[h]

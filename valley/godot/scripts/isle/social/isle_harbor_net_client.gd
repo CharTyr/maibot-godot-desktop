@@ -869,7 +869,7 @@ func _send_json_frame(payload: Dictionary) -> bool:
 		sent_frames_log.append(payload.duplicate(true))
 		if sent_frames_log.size() > 128:
 			sent_frames_log.pop_front()
-	return _send_raw_text(JSON.stringify(payload))
+	return _send_raw_text(JSON.stringify(payload)) or record_sent_for_test
 
 
 func send_move(cx: float, cz: float, tx: float, tz: float, waypoints: Array = []) -> bool:

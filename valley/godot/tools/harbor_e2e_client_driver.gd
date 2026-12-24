@@ -4,7 +4,7 @@ extends SceneTree
 ## with the Python test orchestrator via atomic JSON files in `--cmd-dir=<dir>` (cmd_<seq>.json -> ack_<seq>.json).
 ## NEVER touches real host saves, real credentials, or external networks.
 
-const MainScript = preload("res://scripts/main_valley_v3.gd")
+const MAIN_SCRIPT_PATH: String = "res://scripts/main_valley_v3.gd"
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleMysteryTourScript = preload("res://scripts/isle/facilities/isle_mystery_tour.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
@@ -142,7 +142,12 @@ func _run() -> void:
 	DirAccess.make_dir_recursive_absolute(_save_dir)
 	DirAccess.make_dir_recursive_absolute(_cmd_dir)
 
-	var game: Control = MainScript.new()
+	var main_scr: Variant = load(MAIN_SCRIPT_PATH)
+	if not (main_scr is GDScript) or not (main_scr as GDScript).can_instantiate():
+		_write_json_atomic(_cmd_dir.path_join("ready.json"), {"ok": false, "role": _role, "error": "main_script_compile_failed"})
+		quit(1)
+		return
+	var game: Control = (main_scr as GDScript).new()
 	game.name = "MainValleyV3"
 	root.add_child(game)
 	await process_frame

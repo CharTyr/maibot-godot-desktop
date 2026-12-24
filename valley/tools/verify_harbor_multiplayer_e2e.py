@@ -7,11 +7,12 @@ Spins up an isolated temporary copy of `valley/harbor-worker/` (keeping the git 
 processes (each with its own isolated HOME/XDG/save_dir & fresh RSA-2048 identity) to
 verify all Harbor Phase 1–4 gameplay, networking, agent preemption, shared furniture,
 concurrent atomic ground gift claiming, 0 G anti-laundering, crash-reboot escrow safety,
-and the 147-assertion Wave 2-B live-Wrangler regression suite.
+and the 151-assertion Wave 2-B live-Wrangler regression suite.
 """
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -55,13 +56,84 @@ def _find_godot_bin() -> str:
     raise FileNotFoundError("Could not locate Godot binary (set GODOT_BIN)")
 
 
-def _worker_env(base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    env = dict(base_env if base_env is not None else os.environ)
+def _worker_env(tmp_root: Optional[Path] = None, for_npm_ci: bool = False) -> Dict[str, str]:
+    env = dict(os.environ)
     path_parts = env.get("PATH", "").split(os.pathsep)
     if "/opt/zerobrew/bin" not in path_parts:
         env["PATH"] = "/opt/zerobrew/bin" + os.pathsep + env.get("PATH", "")
     env["CI"] = "1"
+    env["WRANGLER_SEND_METRICS"] = "false"
+    if tmp_root is not None:
+        host_npm_cache = env.get("npm_config_cache") or str(Path(env.get("HOME", "")).expanduser() / ".npm")
+        w_home = tmp_root / "worker_home"
+        w_xdg_cfg = tmp_root / "worker_xdg_config"
+        w_xdg_data = tmp_root / "worker_xdg_data"
+        w_xdg_cache = tmp_root / "worker_xdg_cache"
+        w_logs = tmp_root / "wrangler_logs"
+        for d in (w_home, w_xdg_cfg, w_xdg_data, w_xdg_cache, w_logs):
+            d.mkdir(parents=True, exist_ok=True)
+        env["HOME"] = str(w_home)
+        env["XDG_CONFIG_HOME"] = str(w_xdg_cfg)
+        env["XDG_DATA_HOME"] = str(w_xdg_data)
+        env["XDG_CACHE_HOME"] = str(w_xdg_cache)
+        env["WRANGLER_LOG_PATH"] = str(w_logs)
+        if for_npm_ci and Path(host_npm_cache).is_dir():
+            env["npm_config_cache"] = host_npm_cache
     return env
+
+
+def _kill_proc_group(proc: Optional[subprocess.Popen[str]], term_timeout_s: float = 5.0, kill_timeout_s: float = 3.0) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        pgid = os.getpgid(proc.pid)
+        os.killpg(pgid, signal.SIGTERM)
+    except Exception:
+        proc.terminate()
+    try:
+        proc.wait(timeout=term_timeout_s)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        pgid = os.getpgid(proc.pid)
+        os.killpg(pgid, signal.SIGKILL)
+    except Exception:
+        proc.kill()
+    try:
+        proc.wait(timeout=kill_timeout_s)
+    except Exception:
+        pass
+
+
+def _ensure_godot_class_cache(godot_bin: str) -> None:
+    cache_cfg = GODOT_PROJECT / ".godot" / "global_script_class_cache.cfg"
+    if cache_cfg.is_file():
+        return
+    print("  [Warmup] Populating Godot .godot/global_script_class_cache.cfg via single-process --import ...")
+    iso_dir = Path(tempfile.mkdtemp(prefix="maivalley_godot_import_"))
+    try:
+        env = _isolated_godot_env(iso_dir)
+        res = subprocess.run(
+            [
+                godot_bin,
+                "--headless",
+                "--audio-driver",
+                "Dummy",
+                "--path",
+                str(GODOT_PROJECT),
+                "--import",
+                "--quit",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        if res.returncode != 0 and not cache_cfg.is_file():
+            raise RuntimeError(f"Godot --import failed ({res.returncode}):\n{res.stdout}\n{res.stderr}")
+    finally:
+        shutil.rmtree(iso_dir, ignore_errors=True)
 
 
 def _isolated_godot_env(root_dir: Path) -> Dict[str, str]:
@@ -100,15 +172,15 @@ class TempWranglerServer:
             self.worker_dir,
             ignore=shutil.ignore_patterns("node_modules", ".wrangler", "dist"),
         )
-        env = _worker_env()
-        npm_bin = shutil.which("npm", path=env["PATH"])
+        npm_env = _worker_env(self.tmp_root, for_npm_ci=True)
+        npm_bin = shutil.which("npm", path=npm_env["PATH"])
         if not npm_bin:
             raise RuntimeError("npm not found even with /opt/zerobrew/bin in PATH")
 
         inst = subprocess.run(
             [npm_bin, "ci", "--prefer-offline", "--no-audit", "--no-fund"],
             cwd=str(self.worker_dir),
-            env=env,
+            env=npm_env,
             capture_output=True,
             text=True,
             timeout=120,
@@ -116,6 +188,7 @@ class TempWranglerServer:
         if inst.returncode != 0:
             raise RuntimeError(f"npm ci failed ({inst.returncode}):\n{inst.stdout}\n{inst.stderr}")
 
+        run_env = _worker_env(self.tmp_root, for_npm_ci=False)
         wrangler_bin = self.worker_dir / "node_modules" / ".bin" / "wrangler"
         cmd = [
             str(wrangler_bin),
@@ -134,11 +207,12 @@ class TempWranglerServer:
         self.proc = subprocess.Popen(
             cmd,
             cwd=str(self.worker_dir),
-            env=env,
+            env=run_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            start_new_session=True,
         )
         self._log_thread = threading.Thread(target=self._drain_logs, daemon=True)
         self._log_thread.start()
@@ -162,13 +236,7 @@ class TempWranglerServer:
             self.logs.append(ln)
 
     def stop(self) -> None:
-        if self.proc is not None and self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait(timeout=3.0)
+        _kill_proc_group(self.proc, term_timeout_s=5.0, kill_timeout_s=3.0)
         shutil.rmtree(self.tmp_root, ignore_errors=True)
 
 
@@ -250,6 +318,7 @@ class GodotHarborClient:
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            start_new_session=True,
         )
         self._log_thread = threading.Thread(target=self._drain_logs, daemon=True)
         self._log_thread.start()
@@ -295,7 +364,10 @@ class GodotHarborClient:
     def kill_abruptly(self) -> None:
         """Simulates a real hard crash (SIGKILL) with zero shutdown hooks!"""
         if self.proc is not None and self.proc.poll() is None:
-            self.proc.kill()
+            try:
+                os.killpg(os.getpgid(self.proc.pid), signal.SIGKILL)
+            except Exception:
+                self.proc.kill()
             self.proc.wait(timeout=5.0)
 
     def stop(self, cleanup_files: bool = True) -> None:
@@ -304,21 +376,9 @@ class GodotHarborClient:
                 self.call("quit", timeout_s=6.0)
                 self.proc.wait(timeout=6.0)
             except Exception:
-                self.proc.terminate()
-                try:
-                    self.proc.wait(timeout=4.0)
-                except subprocess.TimeoutExpired:
-                    self.proc.kill()
-                    self.proc.wait(timeout=3.0)
+                _kill_proc_group(self.proc, term_timeout_s=4.0, kill_timeout_s=3.0)
         if cleanup_files and self.owns_root:
             shutil.rmtree(self.root_dir, ignore_errors=True)
-
-
-def _find_seed_for_roll(want_hit: bool, base_prob: float = 0.38) -> int:
-    # Matches Godot RandomNumberGenerator? No — Python's RNG differs from Godot's PCG32!
-    # Wait: Godot uses PCG32; we can test a known seed that matches Godot's PCG32,
-    # OR let's find seeds verified directly via Godot's RNG in wave2a_check!
-    return 2 if want_hit else 1
 
 
 def _pocket_count(pockets: List[Dict[str, Any]], item_id: str, gift_only: Optional[bool] = None) -> int:
@@ -347,7 +407,7 @@ def _check(cond: bool, label: str, counters: Dict[str, int], detail: Any = None)
 
 
 def _run_wave2b_live_suite(godot_bin: str, harbor_url: str, counters: Dict[str, int]) -> None:
-    print(f"-- 6. Running Wave 2-B 147-Assertion Live-Wrangler Suite against {harbor_url} --")
+    print(f"-- 6. Running Wave 2-B 151-Assertion Live-Wrangler Suite against {harbor_url} --")
     iso_dir = Path(tempfile.mkdtemp(prefix="maivalley_w2b_live_"))
     try:
         env = _isolated_godot_env(iso_dir)
@@ -387,9 +447,19 @@ def main() -> int:
     print("=== MaiValley Public Harbor Wave 3: Multi-Godot × Live Wrangler E2E Verifier ===")
     counters = {"pass": 0, "fail": 0}
     godot_bin = _find_godot_bin()
+    _ensure_godot_class_cache(godot_bin)
     wrangler = TempWranglerServer()
     clients: List[GodotHarborClient] = []
     client_c_reboot: Optional[GodotHarborClient] = None
+
+    def _cleanup_all() -> None:
+        if client_c_reboot is not None:
+            client_c_reboot.stop(cleanup_files=False)
+        for cl in clients:
+            cl.stop(cleanup_files=True)
+        wrangler.stop()
+
+    atexit.register(_cleanup_all)
 
     def _sig_handler(_signum: int, _frame: Any) -> None:
         raise KeyboardInterrupt()
@@ -1017,16 +1087,12 @@ def main() -> int:
         )
 
         # =====================================================================
-        # 6. Full 147-Assertion Wave 2-B Live Wrangler Suite
+        # 6. Full 151-Assertion Wave 2-B Live Wrangler Suite
         # =====================================================================
         _run_wave2b_live_suite(godot_bin, wrangler.base_url, counters)
 
     finally:
-        if client_c_reboot is not None:
-            client_c_reboot.stop(cleanup_files=False)
-        for cl in clients:
-            cl.stop(cleanup_files=True)
-        wrangler.stop()
+        _cleanup_all()
 
     print(f"VERIFY_HARBOR_MULTIPLAYER_E2E pass={counters['pass']} fail={counters['fail']}")
     return 0 if counters["fail"] == 0 else 1

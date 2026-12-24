@@ -12513,6 +12513,10 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 	if not is_on_harbor():
 		return
 	var resumed := bool(msg.get("resumed", false))
+	_harbor_seat_pending_ack = false
+	if not resumed and _outdoor_seated and not _harbor_active_seat_uid.is_empty():
+		_harbor_active_seat_uid = ""
+		_stand_up_if_seated(false)
 	var peers_arr: Array = msg.get("peers", []) as Array if (msg.get("peers") is Array) else []
 	var furn_arr: Array = msg.get("placed_furniture", []) as Array if (msg.get("placed_furniture") is Array) else []
 	var drops_arr: Array = msg.get("ground_drops", []) as Array if (msg.get("ground_drops") is Array) else []
@@ -15904,15 +15908,16 @@ func _handle_outdoor_furniture_interact(act: Dictionary) -> void:
 		if harbor_sit_sync:
 			_harbor_suppress_held_sync = false
 			_harbor_active_seat_uid = harbor_wire_seat_uid
-			_harbor_seat_pending_ack = true
 			var prop_now := String(player_actor.equipped_prop_id)
 			var umb_now := "umbrella" if prop_now == "umbrella" else ""
 			var tool_now := "" if prop_now == "umbrella" else prop_now
 			_harbor_last_sync_umbrella = umb_now
 			_harbor_last_sync_tool = tool_now
 			_sync_harbor_local_move(free_seat.get("anchor_pos", player_actor.current_anchor_pos) as Vector3, false)
+			var sent_seat := false
 			if harbor_net != null:
-				harbor_net.send_state({"seat_uid": _harbor_active_seat_uid, "umbrella_id": umb_now, "held_tool": tool_now})
+				sent_seat = harbor_net.send_state({"seat_uid": _harbor_active_seat_uid, "umbrella_id": umb_now, "held_tool": tool_now})
+			_harbor_seat_pending_ack = sent_seat
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		player_actor.show_pixel_bubble("tea", "", 2.4)
 		if not is_on_harbor() and autonomy != null and autonomy.has_co_sitter_on_furniture(pid, "clover"):

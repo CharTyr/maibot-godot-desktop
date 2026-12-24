@@ -446,10 +446,14 @@ func apply_peer_move(msg: Dictionary) -> void:
 	pd["tz"] = tz
 	pd["in_grace"] = false
 
-	# Leaving a seat automatically clears seated posture
+	# Leaving a seat or active fishing spot automatically clears seated posture / stale fishing line
+	var dst_wp_chk := grid_to_world(amap, tx, tz)
+	var move_dist_m := Vector2(dst_wp_chk.x - cur_wp.x, dst_wp_chk.z - cur_wp.z).length()
+	if move_dist_m > 0.65 and String(pd.get("fish_phase", "idle")) not in ["", "idle"]:
+		_clear_peer_fishing_visuals(pd)
+		pd["fish_phase"] = "idle"
 	if not String(pd.get("seat_uid", "")).is_empty():
-		var dst_wp_chk := grid_to_world(amap, tx, tz)
-		if Vector2(dst_wp_chk.x - cur_wp.x, dst_wp_chk.z - cur_wp.z).length() > 0.65:
+		if move_dist_m > 0.65:
 			pd["seat_uid"] = ""
 			var act_s := _safe_actor(pd.get("actor", null))
 			if act_s != null and act_s.is_seated_or_seating():
@@ -458,11 +462,13 @@ func apply_peer_move(msg: Dictionary) -> void:
 				act_s.begin_driven_control()
 
 	# Build smooth walkable waypoint path via Harbor navmesh (or snap cleanly on large direct teleports >12 tiles w/ no waypoints!)
-	var target_wp := grid_to_world(amap, tx, tz)
+	var target_wp := dst_wp_chk
 	var wire_wps_v: Variant = msg.get("waypoints", [])
 	var has_wire_wps := (wire_wps_v is Array) and not (wire_wps_v as Array).is_empty()
-	var jump_dist_m := Vector2(target_wp.x - cur_wp.x, target_wp.z - cur_wp.z).length()
+	var jump_dist_m := move_dist_m
 	if not has_wire_wps and jump_dist_m > 24.0:
+		pd["cx"] = tx
+		pd["cz"] = tz
 		pd["world_pos"] = target_wp
 		pd["waypoints"] = [] as Array[Vector3]
 		pd["wp_idx"] = 0
@@ -499,10 +505,16 @@ func apply_peer_state(msg: Dictionary) -> void:
 	var pd := _peers[fp] as Dictionary
 	if msg.has("seat_uid"):
 		pd["seat_uid"] = String(msg.get("seat_uid", ""))
+		if not String(pd["seat_uid"]).is_empty() and String(pd.get("fish_phase", "idle")) not in ["", "idle"]:
+			_clear_peer_fishing_visuals(pd)
+			pd["fish_phase"] = "idle"
 	if msg.has("umbrella_id"):
 		pd["umbrella_id"] = String(msg.get("umbrella_id", ""))
 	if msg.has("held_tool"):
 		pd["held_tool"] = String(msg.get("held_tool", ""))
+		if not String(pd["held_tool"]).contains("rod") and String(pd.get("fish_phase", "idle")) in ["cast", "hook"]:
+			_clear_peer_fishing_visuals(pd)
+			pd["fish_phase"] = "idle"
 	if msg.has("appearance_hash"):
 		var next_ah := String(msg.get("appearance_hash", "")).strip_edges().to_lower()
 		if next_ah != String(pd.get("appearance_hash", "")):
@@ -933,6 +945,11 @@ func update_visibility_sleep(cam_override: Camera3D = null) -> void:
 					act.sync_to_camera(_cam_pitch_deg, _cam_yaw_deg)
 					if not act.is_seated_or_seating():
 						act.apply_driven_motion(wp, pd["facing_xz"] as Vector2, 0.0, 0.0)
+					var bub_v: Variant = act.get("active_bubble_info")
+					if bub_v is Dictionary and not (bub_v as Dictionary).is_empty() and kernel != null and kernel.get("ui_root") != null:
+						var wbo: Variant = kernel.get("ui_root").get("world_bubble_overlay")
+						if wbo != null and wbo.has_method("notify_actors_changed"):
+							wbo.call("notify_actors_changed")
 		var bob := _safe_node3d(pd.get("bobber_node", null))
 		if bob != null:
 			bob.visible = not want_sleep

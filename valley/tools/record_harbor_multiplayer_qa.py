@@ -11,9 +11,11 @@ and encodes `/tmp/harbor_multiplayer_qa.mp4` (H.264 yuv420p 30fps) via ffmpeg.
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -31,8 +33,10 @@ sys.path.insert(0, str(TOOLS_DIR))
 from verify_harbor_multiplayer_e2e import (  # noqa: E402
     GodotHarborClient,
     TempWranglerServer,
+    _ensure_godot_class_cache,
     _find_godot_bin,
     _isolated_godot_env,
+    _kill_proc_group,
 )
 
 
@@ -101,14 +105,15 @@ def _find_ffmpeg_bin() -> str:
     env_ff = os.environ.get("FFMPEG_BIN", "").strip()
     if env_ff and Path(env_ff).is_file():
         return env_ff
-    for cand in (
-        shutil.which("ffmpeg"),
-        "/Users/char/.hermes/tools/ffmpeg-9.0.1-darwin-arm64/ffmpeg",
-        "/opt/homebrew/bin/ffmpeg",
-        "/usr/local/bin/ffmpeg",
-    ):
-        if cand and Path(cand).is_file():
-            return str(cand)
+    path_with_tools = os.environ.get("PATH", "") + os.pathsep + "/opt/homebrew/bin" + os.pathsep + "/usr/local/bin"
+    found = shutil.which("ffmpeg", path=path_with_tools)
+    if found and Path(found).is_file():
+        return str(found)
+    home_hermes = Path.home() / ".hermes" / "tools"
+    if home_hermes.is_dir():
+        for cand in sorted(home_hermes.glob("ffmpeg-*/ffmpeg"), reverse=True):
+            if cand.is_file():
+                return str(cand)
     raise FileNotFoundError("Could not locate ffmpeg binary (set FFMPEG_BIN)")
 
 
@@ -124,6 +129,7 @@ def main() -> int:
     args = parser.parse_args()
 
     godot_bin = _find_godot_bin()
+    _ensure_godot_class_cache(godot_bin)
     ffmpeg_bin = _find_ffmpeg_bin()
     wrangler = TempWranglerServer()
     tmp_qa = Path(tempfile.mkdtemp(prefix="maivalley_harbor_qa_"))
@@ -136,6 +142,21 @@ def main() -> int:
 
     peers: List[GodotHarborClient] = []
     fg_proc: Optional[subprocess.Popen[str]] = None
+
+    def _cleanup_qa() -> None:
+        _kill_proc_group(fg_proc, term_timeout_s=5.0, kill_timeout_s=3.0)
+        for p in peers:
+            p.stop(cleanup_files=True)
+        wrangler.stop()
+        shutil.rmtree(tmp_qa, ignore_errors=True)
+
+    atexit.register(_cleanup_qa)
+
+    def _sig_handler(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt()
+
+    signal.signal(signal.SIGTERM, _sig_handler)
+    signal.signal(signal.SIGINT, _sig_handler)
 
     try:
         print(f"=== Booting local Wrangler ({wrangler.base_url}) + 2 real Godot peers ===")
@@ -196,7 +217,7 @@ def main() -> int:
                     f"--save-dir={cl.save_dir}",
                     f"--cmd-dir={cl.cmd_dir}",
                 ]
-                cl.proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                cl.proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
                 cl._log_thread = threading.Thread(target=cl._drain_logs, daemon=True)
                 cl._log_thread.start()
                 ready_p = cl.cmd_dir / "ready.json"
@@ -254,7 +275,7 @@ def main() -> int:
             f"--peer1-fp={fp1}",
             f"--peer2-fp={fp2}",
         ]
-        fg_proc = subprocess.Popen(fg_cmd, env=fg_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        fg_proc = subprocess.Popen(fg_cmd, env=fg_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
         fg_logs: List[str] = []
 
         def _drain_fg() -> None:
@@ -349,16 +370,7 @@ def main() -> int:
         print(f"HARBOR_MULTIPLAYER_QA_VIDEO_OK path={out_mp4} frames={len(frame_files)} duration={len(frame_files)/30.0:.2f}s size={out_mp4.stat().st_size}B PURE_BLACK_PX=0")
         return 0
     finally:
-        if fg_proc is not None and fg_proc.poll() is None:
-            fg_proc.terminate()
-            try:
-                fg_proc.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                fg_proc.kill()
-        for p in peers:
-            p.stop(cleanup_files=True)
-        wrangler.stop()
-        shutil.rmtree(tmp_qa, ignore_errors=True)
+        _cleanup_qa()
 
 
 if __name__ == "__main__":

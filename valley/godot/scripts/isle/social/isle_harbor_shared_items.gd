@@ -1433,11 +1433,12 @@ func on_server_error(msg: Dictionary) -> void:
 				kernel.get("ui_root").call("show_toast", "请走近一点再拾取海港礼物")
 		return
 
-	# P1-4: Seat rejection -> stand up local hero cleanly from optimistic sit!
-	if code == "seat_occupied":
+	# P1-4: Seat rejection or rate-limited state while seat ack pending -> stand up local hero cleanly from optimistic sit!
+	if code == "seat_occupied" or (code == "rate_limited" and action == "state"):
 		if kernel != null and kernel.has_method("_on_harbor_seat_rejected"):
-			kernel.call("_on_harbor_seat_rejected")
-		if kernel != null and kernel.get("ui_root") != null:
+			if code == "seat_occupied" or bool(kernel.get("_harbor_seat_pending_ack")):
+				kernel.call("_on_harbor_seat_rejected")
+		if code == "seat_occupied" and kernel != null and kernel.get("ui_root") != null:
 			kernel.get("ui_root").call("show_toast", "这个座位已经有人坐着啦")
 		return
 

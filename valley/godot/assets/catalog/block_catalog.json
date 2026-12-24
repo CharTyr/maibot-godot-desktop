@@ -3936,51 +3936,6 @@
         }
       }
     },
-    "room_shell_parlor_13x8m": {
-      "id": "room_shell_parlor_13x8m",
-      "label": "预设壳·客厅13x8",
-      "category": "outdoor_arch",
-      "source": "builtin_kit",
-      "mount": "ground",
-      "rotatable": true,
-      "glass_mode": "warm",
-      "is_wall_host": false,
-      "is_surface_host": false,
-      "is_flat_floor": false,
-      "brushable": false,
-      "hidden_in_drawer": true,
-      "aabb": {
-        "min": [
-          -6.9,
-          -0.44,
-          -4.49
-        ],
-        "max": [
-          6.9,
-          4.76,
-          5.075
-        ],
-        "size": [
-          13.8,
-          5.2,
-          9.565
-        ],
-        "top_y": 4.76
-      },
-      "used_ramps": [
-        "wood_dark",
-        "wood_oak",
-        "wood_cedar",
-        "wall_cream",
-        "fabric_ochre",
-        "fabric_coral"
-      ],
-      "lights": [],
-      "sockets": [],
-      "variants": {
-        "default": {}
-      }
-    },
     "room_shell_study_11x7m": {
       "id": "room_shell_study_11x7m",
       "label": "预设壳·书房11x7",
@@ -5072,57 +5027,6 @@
         }
       }
     },
-    "wall_timber_solid_4m": {
-      "id": "wall_timber_solid_4m",
-      "label": "半木筋主体墙",
-      "category": "outdoor_arch",
-      "source": "builtin_kit",
-      "mount": "ground",
-      "rotatable": true,
-      "glass_mode": "warm",
-      "is_wall_host": true,
-      "is_surface_host": false,
-      "is_flat_floor": false,
-      "brushable": false,
-      "hidden_in_drawer": false,
-      "aabb": {
-        "min": [
-          -2.07,
-          0.0,
-          -1.58
-        ],
-        "max": [
-          2.07,
-          3.56,
-          1.58
-        ],
-        "size": [
-          4.14,
-          3.56,
-          3.16
-        ],
-        "top_y": 3.56
-      },
-      "used_ramps": [
-        "wall_cream",
-        "wood_dark",
-        "wood_oak"
-      ],
-      "lights": [],
-      "sockets": [],
-      "variants": {
-        "default": {},
-        "sage": {
-          "wall_cream": "wall_sage"
-        },
-        "butter": {
-          "wall_cream": "wall_butter"
-        },
-        "blush": {
-          "wall_cream": "wall_blush"
-        }
-      }
-    },
     "wall_wisteria_vine": {
       "id": "wall_wisteria_vine",
       "label": "爬墙紫藤花瀑",
@@ -5594,6 +5498,7 @@
       "label": "户外园艺种植床",
       "category": "nature_yard",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "ground",
       "rotatable": true,
@@ -5873,6 +5778,7 @@
       "label": "原木茶饮料理台",
       "category": "kitchen_study",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "ground",
       "rotatable": true,
@@ -6185,6 +6091,7 @@
       "label": "池畔低木灯笼",
       "category": "nature_yard",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "ground",
       "rotatable": true,
@@ -6399,6 +6306,7 @@
       "label": "编织溪鱼篓",
       "category": "nature_yard",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "ground",
       "rotatable": true,
@@ -6551,6 +6459,7 @@
       "label": "手捏暖陶马克杯",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -6679,6 +6588,7 @@
       "label": "燕麦编织床边毯",
       "category": "indoor_furniture",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "ground",
       "rotatable": true,
@@ -6796,6 +6706,7 @@
       "label": "入户麻绳编织垫",
       "category": "indoor_furniture",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "ground",
       "rotatable": true,
@@ -6894,6 +6805,7 @@
       "label": "轻木溪畔鱼竿",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -7038,6 +6950,7 @@
       "label": "红铜细嘴洒水壶",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -7184,6 +7097,7 @@
       "label": "园艺种子纸包",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -7321,6 +7235,7 @@
       "label": "清香绿茶罐",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -7440,6 +7355,7 @@
       "label": "石磨小麦粉袋",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -7554,6 +7470,7 @@
       "label": "橡木茶点托盘",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -7680,6 +7597,7 @@
       "label": "藤编野餐篮",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -7793,6 +7711,7 @@
       "label": "晴溪鲫鱼",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -7997,6 +7916,7 @@
       "label": "月光鲈鱼",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -8201,6 +8121,7 @@
       "label": "金斑鲤鱼",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -8405,6 +8326,7 @@
       "label": "苔岩鲇鱼",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -8641,6 +8563,7 @@
       "label": "雾港鲑",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -8845,6 +8768,7 @@
       "label": "樱瓣香鱼",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -9049,6 +8973,7 @@
       "label": "翡翠鳉",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -9253,6 +9178,7 @@
       "label": "银线梭子鱼",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -9457,6 +9383,7 @@
       "label": "琥珀锦鲤",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -9661,6 +9588,7 @@
       "label": "星尾斗鱼",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -9865,6 +9793,7 @@
       "label": "霜溪红点鲑",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -10069,6 +9998,7 @@
       "label": "蜜纹泥鳅",
       "category": "wall_surface_prop",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -10273,6 +10203,7 @@
       "label": "红苹果",
       "category": "terrain_flora",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -10378,942 +10309,12 @@
         }
       ]
     },
-    "prop_fruit_tomato": {
-      "id": "prop_fruit_tomato",
-      "label": "樱桃番茄",
-      "category": "terrain_flora",
-      "source": "ugc_procedural",
-      "archetype": "ugc_primitive_assembly",
-      "mount": "surface",
-      "rotatable": true,
-      "glass_mode": "warm",
-      "is_wall_host": false,
-      "is_surface_host": false,
-      "is_flat_floor": false,
-      "brushable": false,
-      "hidden_in_drawer": true,
-      "bake_thumbnail": true,
-      "default_seed": 101,
-      "aabb": {
-        "min": [
-          -0.22,
-          0.0,
-          -0.18
-        ],
-        "max": [
-          0.23,
-          0.29,
-          0.18
-        ],
-        "size": [
-          0.45,
-          0.29,
-          0.36
-        ],
-        "top_y": 0.29
-      },
-      "used_ramps": [
-        "fabric_coral",
-        "roof_berry_red",
-        "foliage_meadow"
-      ],
-      "lights": [],
-      "sockets": [],
-      "variants": {
-        "default": {}
-      },
-      "primitives": [
-        {
-          "kind": "lathe",
-          "pos": [
-            -0.08,
-            0.0,
-            0.04
-          ],
-          "profile": [
-            [
-              0.06,
-              0.0
-            ],
-            [
-              0.14,
-              0.08
-            ],
-            [
-              0.13,
-              0.18
-            ],
-            [
-              0.05,
-              0.22
-            ]
-          ],
-          "sides": 10,
-          "ramp": "fabric_coral"
-        },
-        {
-          "kind": "lathe",
-          "pos": [
-            0.11,
-            0.0,
-            -0.05
-          ],
-          "profile": [
-            [
-              0.05,
-              0.0
-            ],
-            [
-              0.12,
-              0.07
-            ],
-            [
-              0.11,
-              0.16
-            ],
-            [
-              0.04,
-              0.2
-            ]
-          ],
-          "sides": 10,
-          "ramp": "roof_berry_red"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.14,
-            0.06,
-            0.12
-          ],
-          "pos": [
-            0.01,
-            0.23,
-            0.0
-          ],
-          "ramp": "foliage_meadow",
-          "slot": "foliage"
-        }
-      ]
-    },
-    "prop_fruit_strawberry": {
-      "id": "prop_fruit_strawberry",
-      "label": "奶油草莓",
-      "category": "terrain_flora",
-      "source": "ugc_procedural",
-      "archetype": "ugc_primitive_assembly",
-      "mount": "surface",
-      "rotatable": true,
-      "glass_mode": "warm",
-      "is_wall_host": false,
-      "is_surface_host": false,
-      "is_flat_floor": false,
-      "brushable": false,
-      "hidden_in_drawer": true,
-      "bake_thumbnail": true,
-      "default_seed": 101,
-      "aabb": {
-        "min": [
-          -0.18,
-          0.0,
-          -0.18
-        ],
-        "max": [
-          0.18,
-          0.39,
-          0.18
-        ],
-        "size": [
-          0.36,
-          0.39,
-          0.36
-        ],
-        "top_y": 0.39
-      },
-      "used_ramps": [
-        "roof_berry_red",
-        "foliage_meadow"
-      ],
-      "lights": [],
-      "sockets": [],
-      "variants": {
-        "default": {}
-      },
-      "primitives": [
-        {
-          "kind": "lathe",
-          "pos": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "profile": [
-            [
-              0.04,
-              0.0
-            ],
-            [
-              0.14,
-              0.1
-            ],
-            [
-              0.18,
-              0.22
-            ],
-            [
-              0.12,
-              0.3
-            ],
-            [
-              0.05,
-              0.31
-            ]
-          ],
-          "sides": 10,
-          "ramp": "roof_berry_red"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.14,
-            0.07,
-            0.14
-          ],
-          "pos": [
-            0.0,
-            0.32,
-            0.0
-          ],
-          "ramp": "foliage_meadow",
-          "slot": "foliage"
-        }
-      ]
-    },
-    "prop_herb_mint": {
-      "id": "prop_herb_mint",
-      "label": "清露薄荷叶",
-      "category": "terrain_flora",
-      "source": "ugc_procedural",
-      "archetype": "ugc_primitive_assembly",
-      "mount": "surface",
-      "rotatable": true,
-      "glass_mode": "warm",
-      "is_wall_host": false,
-      "is_surface_host": false,
-      "is_flat_floor": false,
-      "brushable": false,
-      "hidden_in_drawer": true,
-      "bake_thumbnail": true,
-      "default_seed": 101,
-      "aabb": {
-        "min": [
-          -0.24,
-          0.0,
-          -0.2
-        ],
-        "max": [
-          0.24,
-          0.46,
-          0.2
-        ],
-        "size": [
-          0.48,
-          0.46,
-          0.4
-        ],
-        "top_y": 0.46
-      },
-      "used_ramps": [
-        "foliage_pine",
-        "roof_honey_thatch",
-        "foliage_meadow",
-        "wall_sage"
-      ],
-      "lights": [],
-      "sockets": [],
-      "variants": {
-        "default": {}
-      },
-      "primitives": [
-        {
-          "kind": "limb",
-          "p0": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "p1": [
-            0.0,
-            0.22,
-            0.0
-          ],
-          "r_bot": 0.045,
-          "r_top": 0.05,
-          "ramp": "foliage_pine"
-        },
-        {
-          "kind": "chamfer_box",
-          "size": [
-            0.12,
-            0.07,
-            0.12
-          ],
-          "pos": [
-            0.0,
-            0.1,
-            0.0
-          ],
-          "ramp": "roof_honey_thatch",
-          "bevel": 0.01
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.16,
-            0.12,
-            0.16
-          ],
-          "pos": [
-            -0.08,
-            0.28,
-            0.04
-          ],
-          "ramp": "foliage_meadow",
-          "slot": "foliage"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.15,
-            0.12,
-            0.15
-          ],
-          "pos": [
-            0.09,
-            0.3,
-            -0.04
-          ],
-          "ramp": "foliage_meadow",
-          "slot": "foliage"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.12,
-            0.1,
-            0.12
-          ],
-          "pos": [
-            0.0,
-            0.36,
-            0.0
-          ],
-          "ramp": "wall_sage",
-          "slot": "foliage"
-        }
-      ]
-    },
-    "prop_crop_carrot": {
-      "id": "prop_crop_carrot",
-      "label": "蜜甜胡萝卜",
-      "category": "terrain_flora",
-      "source": "ugc_procedural",
-      "archetype": "ugc_primitive_assembly",
-      "mount": "surface",
-      "rotatable": true,
-      "glass_mode": "warm",
-      "is_wall_host": false,
-      "is_surface_host": false,
-      "is_flat_floor": false,
-      "brushable": false,
-      "hidden_in_drawer": true,
-      "bake_thumbnail": true,
-      "default_seed": 101,
-      "aabb": {
-        "min": [
-          -0.28,
-          0.04,
-          -0.14
-        ],
-        "max": [
-          0.42,
-          0.42,
-          0.14
-        ],
-        "size": [
-          0.7,
-          0.38,
-          0.28
-        ],
-        "top_y": 0.42
-      },
-      "used_ramps": [
-        "roof_terracotta",
-        "foliage_meadow"
-      ],
-      "lights": [],
-      "sockets": [],
-      "variants": {
-        "default": {}
-      },
-      "primitives": [
-        {
-          "kind": "limb",
-          "p0": [
-            -0.24,
-            0.08,
-            0.0
-          ],
-          "p1": [
-            0.18,
-            0.26,
-            0.0
-          ],
-          "r_bot": 0.035,
-          "r_top": 0.11,
-          "ramp": "roof_terracotta"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.14,
-            0.11,
-            0.12
-          ],
-          "pos": [
-            0.28,
-            0.3,
-            0.0
-          ],
-          "ramp": "foliage_meadow",
-          "slot": "foliage"
-        }
-      ]
-    },
-    "prop_crop_radish": {
-      "id": "prop_crop_radish",
-      "label": "樱桃水萝卜",
-      "category": "terrain_flora",
-      "source": "ugc_procedural",
-      "archetype": "ugc_primitive_assembly",
-      "mount": "surface",
-      "rotatable": true,
-      "glass_mode": "warm",
-      "is_wall_host": false,
-      "is_surface_host": false,
-      "is_flat_floor": false,
-      "brushable": false,
-      "hidden_in_drawer": true,
-      "bake_thumbnail": true,
-      "default_seed": 101,
-      "aabb": {
-        "min": [
-          -0.18,
-          0.04,
-          -0.18
-        ],
-        "max": [
-          0.18,
-          0.47,
-          0.18
-        ],
-        "size": [
-          0.36,
-          0.43,
-          0.36
-        ],
-        "top_y": 0.47
-      },
-      "used_ramps": [
-        "wall_blush",
-        "foliage_meadow"
-      ],
-      "lights": [],
-      "sockets": [],
-      "variants": {
-        "default": {}
-      },
-      "primitives": [
-        {
-          "kind": "lathe",
-          "pos": [
-            0.0,
-            0.04,
-            0.0
-          ],
-          "profile": [
-            [
-              0.03,
-              0.0
-            ],
-            [
-              0.16,
-              0.1
-            ],
-            [
-              0.17,
-              0.2
-            ],
-            [
-              0.08,
-              0.26
-            ]
-          ],
-          "sides": 10,
-          "ramp": "wall_blush"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.14,
-            0.12,
-            0.14
-          ],
-          "pos": [
-            0.0,
-            0.35,
-            0.0
-          ],
-          "ramp": "foliage_meadow",
-          "slot": "foliage"
-        }
-      ]
-    },
-    "prop_flower_daisy": {
-      "id": "prop_flower_daisy",
-      "label": "晨光雏菊",
-      "category": "terrain_flora",
-      "source": "ugc_procedural",
-      "archetype": "ugc_primitive_assembly",
-      "mount": "surface",
-      "rotatable": true,
-      "glass_mode": "warm",
-      "is_wall_host": false,
-      "is_surface_host": false,
-      "is_flat_floor": false,
-      "brushable": false,
-      "hidden_in_drawer": true,
-      "bake_thumbnail": true,
-      "default_seed": 101,
-      "aabb": {
-        "min": [
-          -0.2,
-          0.0,
-          -0.2
-        ],
-        "max": [
-          0.2,
-          0.46,
-          0.2
-        ],
-        "size": [
-          0.4,
-          0.46,
-          0.4
-        ],
-        "top_y": 0.46
-      },
-      "used_ramps": [
-        "foliage_meadow",
-        "wall_cream",
-        "brass_gold"
-      ],
-      "lights": [],
-      "sockets": [],
-      "variants": {
-        "default": {},
-        "butter": {
-          "wall_cream": "wall_butter"
-        },
-        "blush": {
-          "wall_cream": "wall_blush"
-        },
-        "sky": {
-          "wall_cream": "wall_sky"
-        },
-        "coral": {
-          "wall_cream": "fabric_coral"
-        },
-        "lavender": {
-          "wall_cream": "roof_lavender"
-        }
-      },
-      "primitives": [
-        {
-          "kind": "limb",
-          "p0": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "p1": [
-            0.0,
-            0.34,
-            0.0
-          ],
-          "r_bot": 0.032,
-          "r_top": 0.032,
-          "ramp": "foliage_meadow"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.1,
-            0.06,
-            0.07
-          ],
-          "pos": [
-            -0.08,
-            0.16,
-            0.0
-          ],
-          "ramp": "foliage_meadow",
-          "slot": "foliage"
-        },
-        {
-          "kind": "lathe",
-          "pos": [
-            0.0,
-            0.32,
-            0.0
-          ],
-          "profile": [
-            [
-              0.18,
-              0.0
-            ],
-            [
-              0.2,
-              0.06
-            ],
-            [
-              0.08,
-              0.08
-            ]
-          ],
-          "sides": 10,
-          "ramp": "wall_cream"
-        },
-        {
-          "kind": "lathe",
-          "pos": [
-            0.0,
-            0.38,
-            0.0
-          ],
-          "profile": [
-            [
-              0.08,
-              0.0
-            ],
-            [
-              0.09,
-              0.05
-            ],
-            [
-              0.04,
-              0.07
-            ]
-          ],
-          "sides": 8,
-          "ramp": "brass_gold"
-        }
-      ]
-    },
-    "prop_flower_lavender": {
-      "id": "prop_flower_lavender",
-      "label": "海风薰衣草",
-      "category": "terrain_flora",
-      "source": "ugc_procedural",
-      "archetype": "ugc_primitive_assembly",
-      "mount": "surface",
-      "rotatable": true,
-      "glass_mode": "warm",
-      "is_wall_host": false,
-      "is_surface_host": false,
-      "is_flat_floor": false,
-      "brushable": false,
-      "hidden_in_drawer": true,
-      "bake_thumbnail": true,
-      "default_seed": 101,
-      "aabb": {
-        "min": [
-          -0.18,
-          0.0,
-          -0.14
-        ],
-        "max": [
-          0.18,
-          0.6,
-          0.14
-        ],
-        "size": [
-          0.36,
-          0.6,
-          0.28
-        ],
-        "top_y": 0.6
-      },
-      "used_ramps": [
-        "foliage_pine",
-        "fabric_cream",
-        "roof_lavender",
-        "wall_lavender"
-      ],
-      "lights": [],
-      "sockets": [],
-      "variants": {
-        "default": {},
-        "sky": {
-          "roof_lavender": "wall_sky"
-        },
-        "blush": {
-          "roof_lavender": "wall_blush"
-        },
-        "teal": {
-          "roof_lavender": "fabric_teal"
-        },
-        "berry": {
-          "roof_lavender": "roof_berry_red"
-        }
-      },
-      "primitives": [
-        {
-          "kind": "limb",
-          "p0": [
-            -0.05,
-            0.0,
-            0.0
-          ],
-          "p1": [
-            -0.08,
-            0.34,
-            0.02
-          ],
-          "r_bot": 0.032,
-          "r_top": 0.032,
-          "ramp": "foliage_pine"
-        },
-        {
-          "kind": "limb",
-          "p0": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "p1": [
-            0.0,
-            0.38,
-            0.0
-          ],
-          "r_bot": 0.032,
-          "r_top": 0.032,
-          "ramp": "foliage_pine"
-        },
-        {
-          "kind": "limb",
-          "p0": [
-            0.05,
-            0.0,
-            0.0
-          ],
-          "p1": [
-            0.08,
-            0.33,
-            -0.02
-          ],
-          "r_bot": 0.032,
-          "r_top": 0.032,
-          "ramp": "foliage_pine"
-        },
-        {
-          "kind": "chamfer_box",
-          "size": [
-            0.14,
-            0.07,
-            0.1
-          ],
-          "pos": [
-            0.0,
-            0.14,
-            0.0
-          ],
-          "ramp": "fabric_cream",
-          "bevel": 0.01
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.08,
-            0.14,
-            0.08
-          ],
-          "pos": [
-            -0.09,
-            0.4,
-            0.02
-          ],
-          "ramp": "roof_lavender",
-          "slot": "foliage"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.09,
-            0.16,
-            0.09
-          ],
-          "pos": [
-            0.0,
-            0.44,
-            0.0
-          ],
-          "ramp": "roof_lavender",
-          "slot": "foliage"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.08,
-            0.14,
-            0.08
-          ],
-          "pos": [
-            0.09,
-            0.39,
-            -0.02
-          ],
-          "ramp": "wall_lavender",
-          "slot": "foliage"
-        }
-      ]
-    },
-    "prop_flower_tulip": {
-      "id": "prop_flower_tulip",
-      "label": "暖阳郁金香",
-      "category": "terrain_flora",
-      "source": "ugc_procedural",
-      "archetype": "ugc_primitive_assembly",
-      "mount": "surface",
-      "rotatable": true,
-      "glass_mode": "warm",
-      "is_wall_host": false,
-      "is_surface_host": false,
-      "is_flat_floor": false,
-      "brushable": false,
-      "hidden_in_drawer": true,
-      "bake_thumbnail": true,
-      "default_seed": 101,
-      "aabb": {
-        "min": [
-          -0.16,
-          0.0,
-          -0.16
-        ],
-        "max": [
-          0.16,
-          0.52,
-          0.16
-        ],
-        "size": [
-          0.32,
-          0.52,
-          0.32
-        ],
-        "top_y": 0.52
-      },
-      "used_ramps": [
-        "foliage_meadow",
-        "fabric_coral",
-        "wall_butter"
-      ],
-      "lights": [],
-      "sockets": [],
-      "variants": {
-        "default": {},
-        "butter": {
-          "fabric_coral": "wall_butter"
-        },
-        "berry": {
-          "fabric_coral": "roof_berry_red"
-        },
-        "cream": {
-          "fabric_coral": "wall_cream"
-        },
-        "lavender": {
-          "fabric_coral": "roof_lavender"
-        }
-      },
-      "primitives": [
-        {
-          "kind": "limb",
-          "p0": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "p1": [
-            0.0,
-            0.3,
-            0.0
-          ],
-          "r_bot": 0.034,
-          "r_top": 0.032,
-          "ramp": "foliage_meadow"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.08,
-            0.14,
-            0.06
-          ],
-          "pos": [
-            -0.08,
-            0.16,
-            0.0
-          ],
-          "ramp": "foliage_meadow",
-          "slot": "foliage"
-        },
-        {
-          "kind": "lathe",
-          "pos": [
-            0.0,
-            0.28,
-            0.0
-          ],
-          "profile": [
-            [
-              0.06,
-              0.0
-            ],
-            [
-              0.14,
-              0.08
-            ],
-            [
-              0.13,
-              0.2
-            ],
-            [
-              0.1,
-              0.24
-            ]
-          ],
-          "sides": 10,
-          "wall_t": 0.04,
-          "open_top": true,
-          "ramp": "fabric_coral",
-          "inner_ramp": "wall_butter"
-        }
-      ]
-    },
     "prop_dish_apple_tart": {
       "id": "prop_dish_apple_tart",
       "label": "暖香苹果派",
       "category": "kitchen_study",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -11464,6 +10465,7 @@
       "label": "清露薄荷茶",
       "category": "kitchen_study",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -11596,6 +10598,7 @@
       "label": "香草炉烤鱼",
       "category": "kitchen_study",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -11725,6 +10728,7 @@
       "label": "奶油草莓吐司",
       "category": "kitchen_study",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -11866,6 +10870,7 @@
       "label": "暖甜胡萝卜浓汤",
       "category": "kitchen_study",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -11974,132 +10979,12 @@
         }
       ]
     },
-    "prop_dish_wildflower_salad": {
-      "id": "prop_dish_wildflower_salad",
-      "label": "春风花叶沙拉",
-      "category": "kitchen_study",
-      "source": "ugc_procedural",
-      "archetype": "ugc_primitive_assembly",
-      "mount": "surface",
-      "rotatable": true,
-      "glass_mode": "warm",
-      "is_wall_host": false,
-      "is_surface_host": false,
-      "is_flat_floor": false,
-      "brushable": false,
-      "hidden_in_drawer": true,
-      "bake_thumbnail": true,
-      "default_seed": 101,
-      "aabb": {
-        "min": [
-          -0.26,
-          0.0,
-          -0.26
-        ],
-        "max": [
-          0.26,
-          0.36,
-          0.26
-        ],
-        "size": [
-          0.52,
-          0.36,
-          0.52
-        ],
-        "top_y": 0.36
-      },
-      "used_ramps": [
-        "wood_oak",
-        "wood_cedar",
-        "foliage_meadow",
-        "fabric_coral",
-        "wall_butter"
-      ],
-      "lights": [],
-      "sockets": [],
-      "variants": {
-        "default": {}
-      },
-      "primitives": [
-        {
-          "kind": "lathe",
-          "pos": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "profile": [
-            [
-              0.16,
-              0.0
-            ],
-            [
-              0.25,
-              0.1
-            ],
-            [
-              0.26,
-              0.18
-            ]
-          ],
-          "sides": 12,
-          "wall_t": 0.045,
-          "open_top": true,
-          "ramp": "wood_oak",
-          "inner_ramp": "wood_cedar"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.2,
-            0.11,
-            0.2
-          ],
-          "pos": [
-            0.0,
-            0.21,
-            0.0
-          ],
-          "ramp": "foliage_meadow",
-          "slot": "foliage"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.08,
-            0.07,
-            0.08
-          ],
-          "pos": [
-            -0.08,
-            0.29,
-            0.04
-          ],
-          "ramp": "fabric_coral",
-          "slot": "foliage"
-        },
-        {
-          "kind": "foliage_puff",
-          "radii": [
-            0.08,
-            0.07,
-            0.08
-          ],
-          "pos": [
-            0.08,
-            0.28,
-            -0.05
-          ],
-          "ramp": "wall_butter",
-          "slot": "foliage"
-        }
-      ]
-    },
     "prop_dish_harvest_stew": {
       "id": "prop_dish_harvest_stew",
       "label": "小岛丰收暖锅",
       "category": "kitchen_study",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "surface",
       "rotatable": true,
@@ -12273,6 +11158,7 @@
       "label": "露营帐篷",
       "category": "nature_yard",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "ground",
       "rotatable": true,
@@ -12778,6 +11664,7 @@
       "label": "暖石露营篝火",
       "category": "nature_yard",
       "source": "ugc_procedural",
+      "_bp_rev": 1,
       "archetype": "ugc_primitive_assembly",
       "mount": "ground",
       "rotatable": true,

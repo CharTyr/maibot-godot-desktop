@@ -2661,7 +2661,7 @@ func resolve_footstep_context_at(world_pos: Vector3) -> Dictionary:
 		var tm: Variant = ik.call("_active_outdoor_map") if ik.has_method("_active_outdoor_map") else ik.get("tile_map")
 		if tm != null and tm.has_method("get_ground") and tm.has_method("get_path"):
 			var clk: Variant = ik.get("clock")
-			var season_s: String = String(clk.call("get_season_id")) if (clk != null and clk.has_method("get_season_id")) else "summer"
+			var season_s: String = String(ik.call("get_visual_season_id")) if ik.has_method("get_visual_season_id") else (String(clk.call("get_season_id")) if (clk != null and clk.has_method("get_season_id")) else "summer")
 			var tc: Variant = ik.get("terrain_chunks")
 			var snow_shader: bool = false
 			if tc != null and tc.get("mat_ground") != null:

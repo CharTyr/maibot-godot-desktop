@@ -425,6 +425,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var clk: Variant = isle_kernel.get("clock")
 	var ugc: Variant = isle_kernel.get("ugc_registry")
 	var tour: Variant = isle_kernel.get("mystery_tour")
+	var harbor: Variant = isle_kernel.get("harbor_excursion")
 	var vis: Variant = isle_kernel.get("visitors")
 	var shp: Variant = isle_kernel.get("shop")
 	var tlr: Variant = isle_kernel.get("tailor")
@@ -488,7 +489,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var is_mgr_only := (vil != null and bool(vil.get("manager_only")))
 	var isle_obs := {
 		"day_key": dk,
-		"player_away": bool(tour != null and bool(tour.get("is_active"))),
+		"player_away": bool(tour != null and bool(tour.get("is_active"))) or bool(harbor != null and bool(harbor.get("is_active"))),
 		"ugc_remaining_today": int(ugc.call("get_remaining_quota", cid, dk)) if ugc != null else 0,
 		"visitors_today": vis_today,
 		"starry_night": int(winfo_o.get("meteor", 0)) > 0,
@@ -686,7 +687,7 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 			or (k.hero_life.activity == "decorate" and verb in ["decorate", "wear", "set_light"])
 		if not browsing_h and verb not in ["edit_document", "preview_renovation", "propose_renovation"]:
 			return {"ok": false, "reason": "activity_in_progress"}
-	if verb == "propose_renovation" and k.mystery_tour.is_active:
+	if verb == "propose_renovation" and (k.mystery_tour.is_active or (k.harbor_excursion != null and k.harbor_excursion.is_active)):
 		return {"ok": false, "reason": "player_priority_active"}
 	if verb not in ["edit_document", "propose_renovation"]:
 		if verb != "talk" and (verb in ["order_display", "arrange_display"]) != (cid == "starter_uchi"):
@@ -703,7 +704,7 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 		if verb in ["set_rest", "eat_meal"]:
 			var waking: bool = verb == "set_rest" and args.get("mode") == "awake" and k.villagers.life.mode != "awake"
 			busy = k.hero_life.blocked(k, waking) or k.fishing.cast_state != "idle" or (k.interior_stage.is_active and k.interior_stage.site_id != "home:player")
-		if k.mystery_tour.is_active or (cid == "clover" and (busy or k.player_controller.is_moving())):
+		if k.mystery_tour.is_active or (k.harbor_excursion != null and k.harbor_excursion.is_active) or (cid == "clover" and (busy or k.player_controller.is_moving())):
 			return {"ok": false, "reason": "player_priority_active"}
 		if verb in ["buy_display", "sell_pocket"]:
 			var required: String = "main"
@@ -888,7 +889,8 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 	var cid := bound_cid.strip_edges().to_lower()
 	var aut: Variant = isle_kernel.get("autonomy")
 	var tour: Variant = isle_kernel.get("mystery_tour")
-	var player_away: bool = (tour != null and bool(tour.get("is_active")))
+	var harbor: Variant = isle_kernel.get("harbor_excursion")
+	var player_away: bool = (tour != null and bool(tour.get("is_active"))) or (harbor != null and bool(harbor.get("is_active")))
 	var route_command := verb in ["start_activity", "cancel_activity", "finish_activity"]
 	var hero_direct_verbs := [
 		"talk", "wear", "decorate", "set_light", "edit_document",
@@ -1575,7 +1577,8 @@ func _exec_place_item(cid: String, args: Dictionary) -> Dictionary:
 			var p_act: Variant = isle_kernel.get("player_actor")
 			var istg: Variant = isle_kernel.get("interior_stage")
 			var mtour: Variant = isle_kernel.get("mystery_tour")
-			var player_on_main := (p_act != null) and (istg == null or not bool(istg.get("is_active"))) and (mtour == null or not bool(mtour.get("is_active")))
+			var h_exc: Variant = isle_kernel.get("harbor_excursion")
+			var player_on_main := (p_act != null) and (istg == null or not bool(istg.get("is_active"))) and (mtour == null or not bool(mtour.get("is_active"))) and (h_exc == null or not bool(h_exc.get("is_active")))
 			if player_on_main:
 				var pc_p: Vector2i = isle_kernel.call("get_player_cell") as Vector2i
 				if fp_rect.has_point(pc_p):
@@ -1681,7 +1684,7 @@ func _require_hero_ready(cid: String, allow_indoor: bool = true) -> Dictionary:
 		return {"ok": false, "reason": "not_resident"}
 	if cid != "clover":
 		return {"ok": false, "reason": "wrong_role"}
-	if k.mystery_tour.is_active or k.hero_life.blocked(k) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake" or k.player_controller.is_moving():
+	if k.mystery_tour.is_active or (k.harbor_excursion != null and k.harbor_excursion.is_active) or k.hero_life.blocked(k) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake" or k.player_controller.is_moving():
 		return {"ok": false, "reason": "player_priority_active"}
 	if not allow_indoor and k.interior_stage.is_active:
 		return {"ok": false, "reason": "must_be_outdoors"}

@@ -10,6 +10,7 @@ class_name IsleNookMiles
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+const IsleHarborIdentityScript = preload("res://scripts/isle/social/isle_harbor_identity.gd")
 
 const DAILY_PLUS_CARD_COUNT: int = 3
 const PLUS_FULL_CLEAR_BONUS: int = 100
@@ -59,6 +60,7 @@ var focus_dirty_callback: Callable = Callable()
 var _bound_session = null
 
 var runtime_context: Dictionary = {} # Non-persisted live world context (is_lake, is_raining, manager_only, tools, cooking, crops)
+var harbor_identity: IsleHarborIdentityScript = IsleHarborIdentityScript.new()
 var _miles_plus_by_id: Dictionary = {} # Cached template lookup by id
 var _import_errors: Array[String] = []
 
@@ -109,6 +111,9 @@ func reset_fresh(_seed: int = 0) -> void:
 	_focus_last_dirty_sec = 0.0
 	focus_progress_dirty = false
 	runtime_context.clear()
+	if harbor_identity == null:
+		harbor_identity = IsleHarborIdentityScript.new()
+	harbor_identity.reset_fresh()
 	_import_errors.clear()
 	setup(db)
 
@@ -1102,7 +1107,7 @@ func get_full_title() -> String:
 
 
 func to_dict() -> Dictionary:
-	return {
+	var out := {
 		"stats": stats.duplicate(true),
 		"claimed_tiers": claimed_tiers.duplicate(true),
 		"active_plus_cards": active_plus_cards.duplicate(true),
@@ -1128,6 +1133,9 @@ func to_dict() -> Dictionary:
 		"focus_today_count": focus_today_count,
 		"focus_today_minutes": focus_today_minutes,
 	}
+	if harbor_identity != null and not harbor_identity.is_empty_state():
+		out["harbor_identity"] = harbor_identity.export_state()
+	return out
 
 
 func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
@@ -1390,11 +1398,24 @@ func from_dict(d: Dictionary) -> void:
 	equipped_prefix = req_pref if unlocked_prefixes.has(req_pref) else unlocked_prefixes[0]
 	equipped_suffix = req_suff if unlocked_suffixes.has(req_suff) else unlocked_suffixes[0]
 
+	if harbor_identity == null:
+		harbor_identity = IsleHarborIdentityScript.new()
+	harbor_identity.reset_fresh()
+	if d.has("harbor_identity"):
+		var raw_hi: Variant = d.get("harbor_identity")
+		if raw_hi is Dictionary:
+			harbor_identity.import_state(raw_hi as Dictionary)
+		else:
+			_import_errors.append("invalid_harbor_identity_type")
+
 
 func validate_state() -> Array[String]:
 	var errs: Array[String] = []
 	for ie in _import_errors:
 		errs.append(ie)
+	if harbor_identity != null:
+		for hi_e in harbor_identity.validate_state():
+			errs.append("harbor_identity:%s" % hi_e)
 	if plus_day_key >= 0 and active_plus_cards.size() != DAILY_PLUS_CARD_COUNT:
 		errs.append("invalid_plus_deck_size")
 	var seen: Dictionary = {}

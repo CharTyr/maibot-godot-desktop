@@ -414,6 +414,9 @@ func _offer_icon_and_thumb(offer: Dictionary) -> Dictionary:
 	if kind == "item":
 		preview_iid = String(offer.get("item_id", ""))
 		ic_name = "snorkel" if oid == "wetsuit_leaf" else "passport"
+	elif kind == "harbor_pass":
+		preview_iid = String(offer.get("item_id", "harbor_pass"))
+		ic_name = "passport"
 	elif kind == "pocket_upgrade":
 		ic_name = "bag"
 	elif kind == "cooking_unlock":
@@ -1528,6 +1531,8 @@ func _draw_right_stamp_inspector(f: Font, inner: Rect2) -> void:
 func _offer_unlocked_next_step(o: Dictionary) -> String:
 	var kind := String(o.get("kind", ""))
 	match kind:
+		"harbor_pass":
+			return "在码头水上航站出发"
 		"cooking_unlock":
 			return "在料理灶台制作"
 		"pocket_upgrade":

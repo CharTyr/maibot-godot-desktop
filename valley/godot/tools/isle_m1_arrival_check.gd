@@ -229,11 +229,14 @@ func _test_nook_miles_and_plus() -> void:
 	var pre_arch := w.miles
 	var arch := m.auto_archive_unclaimed(w, "6/11")
 	_check(bool(arch.get("ok", false)) and int(arch.get("plus_claimed", 0)) == 3 and int(arch.get("bonus_reward", 0)) == 100 and w.miles >= pre_arch + 700, "miles_auto_archive_settles_daily_notes_and_bonus")
-	var st_f := m.start_focus(25)
-	_check(bool(st_f.get("ok", false)) and m.focus_active and m.focus_target_sec == 1500, "pomodoro_focus_25m_starts")
-	var rdy_f := m.tick_focus(1500.0, false)
-	var cmp_f := m.complete_focus(w, 201)
-	_check(rdy_f and bool(cmp_f.get("ok", false)) and not m.focus_active and int(cmp_f.get("reward", 0)) == 300 and m.get_stat("focus_sessions_completed") == 1 and m.get_stat("focus_minutes_total") == 25 and m.can_claim_tier("ms_focus_companion", 0), "pomodoro_focus_25m_completes_and_unlocks_stamp")
+	var m_f := IsleNookMilesScript.new()
+	m_f.setup(db)
+	var w_f := IsleWalletScript.new()
+	var st_f := m_f.start_focus(25)
+	_check(bool(st_f.get("ok", false)) and m_f.focus_active and m_f.focus_target_sec == 1500, "pomodoro_focus_25m_starts")
+	var rdy_f := m_f.tick_focus(1500.0, false)
+	var cmp_f := m_f.complete_focus(w_f, 201)
+	_check(rdy_f and bool(cmp_f.get("ok", false)) and not m_f.focus_active and int(cmp_f.get("reward", 0)) == 300 and m_f.get_stat("focus_sessions_completed") == 1 and m_f.get_stat("focus_minutes_total") == 25 and m_f.can_claim_tier("ms_focus_companion", 0), "pomodoro_focus_25m_completes_and_unlocks_stamp")
 
 
 func _test_onboarding_day1_to_day2() -> void:

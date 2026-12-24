@@ -17,6 +17,7 @@ const MAX_DAILY_SHOPPING_ORDERS: int = 5
 const MAX_MONTHLY_INTEREST: int = 9999
 
 const MILES_CATALOG: Array[Dictionary] = [
+	{"id": "harbor_pass", "name": "海港航线通行证（永久免费往返公共海港）", "cost": 1500, "once": true, "kind": "harbor_pass", "item_id": "harbor_pass"},
 	{"id": "nook_miles_ticket", "name": "远行券（前往外围无人秘境）", "cost": 1200, "once": false, "kind": "item", "item_id": "nook_miles_ticket"},
 	{"id": "wetsuit_leaf", "name": "树叶潜水服（海滩下海潜游）", "cost": 800, "once": false, "kind": "item", "item_id": "wetsuit_leaf"},
 	{"id": "pocket_30", "name": "口袋整理术（扩至 30 格）", "cost": 3000, "once": true, "kind": "pocket_upgrade", "target_cap": 30},
@@ -104,6 +105,20 @@ func has_woodcraft_glaze_pack() -> bool:
 	return woodcraft_glaze_unlocked or redeemed_once.has("woodcraft_glaze_pack")
 
 
+func has_harbor_pass(pockets: Variant = null, home: Variant = null) -> bool:
+	if redeemed_once.has("harbor_pass"):
+		return true
+	if pockets != null and pockets.has_method("count_item") and int(pockets.call("count_item", "harbor_pass")) > 0:
+		return true
+	if home != null:
+		var st_v: Variant = home.get("storage_items")
+		if st_v is Array:
+			for sv in (st_v as Array):
+				if sv is Dictionary and String((sv as Dictionary).get("id", "")) == "harbor_pass":
+					return true
+	return false
+
+
 func sync_atelier_unlocks(ugc_registry: Variant = null, designs: Variant = null) -> void:
 	## Idempotently applies redeemed G11 atelier capacity unlocks onto live registry/designs instances.
 	if redeemed_once.has("woodcraft_glaze_pack"):
@@ -162,6 +177,10 @@ static func is_offer_satisfied(
 		return int(designs.get("max_p32_slots")) >= int(offer.get("target_p32_cap", 20))
 	if kind == "gallery_plinth_unlock" and diy != null and diy.has_method("is_learned"):
 		return bool(diy.call("is_learned", oid))
+	if kind == "harbor_pass":
+		if pockets != null and pockets.has_method("count_item") and int(pockets.call("count_item", String(offer.get("item_id", "harbor_pass")))) > 0:
+			return true
+		return false
 	return false
 
 
@@ -221,6 +240,21 @@ func redeem_miles_offer(
 		if not bool(add_r.get("ok", false)):
 			wallet.add_miles(cost)
 			return add_r
+	elif kind == "harbor_pass":
+		var hp_iid := String(offer.get("item_id", "harbor_pass"))
+		if db != null and db.has_item(hp_iid):
+			if int(db.get_item(hp_iid).get("sell_price", 0)) != 0:
+				return {"ok": false, "reason": "nonzero_sell_price_blocked"}
+		if pockets == null or not pockets.can_add(hp_iid, 1):
+			return {"ok": false, "reason": "pocket_full"}
+		if not wallet.spend_miles(cost):
+			return {"ok": false, "reason": "insufficient_miles"}
+		var hp_add := pockets.add_item(hp_iid, 1)
+		if not bool(hp_add.get("ok", false)):
+			wallet.add_miles(cost)
+			return hp_add
+		if not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
 	elif kind == "pocket_upgrade":
 		var tgt := int(offer.get("target_cap", 30))
 		if pockets == null or pockets.capacity >= tgt:

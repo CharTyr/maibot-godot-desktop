@@ -54,6 +54,9 @@ const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_village
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 const IsleConstructionScript = preload("res://scripts/isle/facilities/isle_construction.gd")
 const IsleMysteryTourScript = preload("res://scripts/isle/facilities/isle_mystery_tour.gd")
+const IsleHarborGenScript = preload("res://scripts/isle/world/isle_harbor_gen.gd")
+const IsleHarborIdentityScript = preload("res://scripts/isle/social/isle_harbor_identity.gd")
+const IsleHarborExcursionScript = preload("res://scripts/isle/facilities/isle_harbor_excursion.gd")
 const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
 const IsleSeaFieldScript = preload("res://scripts/isle/world/isle_sea_field.gd")
 const IsleSwimStateScript = preload("res://scripts/isle/player/isle_swim_state.gd")
@@ -118,6 +121,8 @@ var villagers: IsleVillagersScript
 var town_hall: IsleTownHallScript
 var construction: IsleConstructionScript
 var mystery_tour: IsleMysteryTourScript
+var harbor_excursion: IsleHarborExcursionScript
+var harbor_identity: IsleHarborIdentityScript = null # Alias to nook_miles.harbor_identity (zero new save module!)
 var closet: IsleClosetScript
 var tailor: IsleTailorScript
 var designs: IsleDesignsScript
@@ -447,6 +452,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	shop.town_hall_ref = town_hall
 	construction = IsleConstructionScript.new()
 	mystery_tour = IsleMysteryTourScript.new()
+	harbor_excursion = IsleHarborExcursionScript.new()
+	harbor_identity = nook_miles.harbor_identity
 	closet = IsleClosetScript.new()
 	tailor = IsleTailorScript.new()
 	designs = IsleDesignsScript.new()
@@ -532,8 +539,9 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	session.register_module("cafe", _wrap_module(cafe, tile_map))
 	session.register_module("seasonal_events", _wrap_module(seasonal_events, designs, db, villagers, clock))
 	session.register_module("resident_gateway", resident_gateway)
-	# P0-New: Register Mystery Island tour_map, Diving runtime & Seasonal Events runtime as in-memory transactional rollback participants (NEVER persisted to isle.json!)
+	# P0-New: Register Mystery Island tour_map, Harbor excursion map, Diving runtime & Seasonal Events runtime as in-memory transactional rollback participants (NEVER persisted to isle.json!)
 	session.register_ephemeral_module("mystery_tour_map", mystery_tour.export_tour_ephemeral, mystery_tour.import_tour_ephemeral)
+	session.register_ephemeral_module("harbor_excursion_map", harbor_excursion.export_harbor_ephemeral, harbor_excursion.import_harbor_ephemeral)
 	session.register_ephemeral_module("swim_tour_state", swim_state.export_tour_ephemeral, swim_state.import_tour_ephemeral)
 	session.register_ephemeral_module("diving_runtime", diving.export_runtime_ephemeral, diving.import_runtime_ephemeral)
 	session.register_ephemeral_module("seasonal_events_rt", seasonal_events.export_ephemeral, seasonal_events.import_ephemeral)
@@ -904,6 +912,8 @@ var _fishing_quota_world_id: String = ""
 
 func _on_session_world_imported() -> void:
 	_cancel_fell_tree_sequence()
+	if nook_miles != null:
+		harbor_identity = nook_miles.harbor_identity
 	if sky_gifts != null:
 		sky_gifts.balloon_active = false
 	if fishing != null and session != null:
@@ -1031,7 +1041,7 @@ func _guard_clock_before_economic_op() -> void:
 	if _in_clock_guard or clock == null or session == null or session.read_only or session.commit_unknown_locked:
 		return
 	_in_clock_guard = true
-	var can_rollover := (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and (mystery_tour == null or not mystery_tour.is_active)
+	var can_rollover := (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and not is_away_from_main_island()
 	if clock.observe_now():
 		if can_rollover:
 			check_and_apply_day_rollover()
@@ -1047,11 +1057,17 @@ func _guard_clock_before_economic_op() -> void:
 
 
 func check_and_apply_day_rollover(is_offline_boot: bool = false) -> Dictionary:
-	# Pause ordinary daily rollover during PHASE_CHECKIN OR active Mystery Island Tour (Opus Invariant #1)!
+	# Pause ordinary daily rollover during PHASE_CHECKIN, Mystery Island Tour, or Harbor Excursion (Opus Invariant #1)!
 	if onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
 		return {"ok": true, "rolled": false}
 	if mystery_tour != null and mystery_tour.is_active:
 		return {"ok": true, "rolled": false, "deferred_on_tour": true}
+	if is_on_harbor():
+		if clock != null:
+			var ev_hb := clock.evaluate_rollover()
+			if bool(ev_hb.get("needs_commit", false)) or int(ev_hb.get("delta_days", 0)) > 0:
+				harbor_excursion.deferred_rollover_pending = true
+		return {"ok": true, "rolled": false, "deferred_on_harbor": true}
 	if clock == null or session == null or session.read_only or session.commit_unknown_locked:
 		return {"ok": true, "rolled": false}
 	clock.observe_now()
@@ -1358,7 +1374,25 @@ func _sync_exhibition_season_runtime() -> void:
 	ugc_registry.call("sync_exhibition_season", sk, s_id)
 
 
+func is_on_harbor() -> bool:
+	return harbor_excursion != null and harbor_excursion.is_active
+
+
+func is_away_from_main_island() -> bool:
+	return (mystery_tour != null and mystery_tour.is_active) or is_on_harbor()
+
+
+func get_display_clock_snapshot() -> Dictionary:
+	if is_on_harbor():
+		return harbor_excursion.get_display_clock_snapshot()
+	return {}
+
+
 func get_live_weather_sample() -> Dictionary:
+	if is_on_harbor():
+		var h_sample := harbor_excursion.sample_harbor_weather()
+		_last_weather_sample = h_sample
+		return h_sample
 	if clock == null or session == null:
 		return _last_weather_sample.duplicate(true)
 	var amap := _active_outdoor_map()
@@ -1402,7 +1436,7 @@ func get_low_tide_rock_pool_cells() -> Array[Vector2i]:
 
 
 func _resolve_live_weather_id(s_id: String = "") -> String:
-	var eff_s := s_id if not s_id.is_empty() else (clock.get_season_id() if clock != null else "summer")
+	var eff_s := s_id if not s_id.is_empty() else (harbor_excursion.get_harbor_season_id() if is_on_harbor() else (clock.get_season_id() if clock != null else "summer"))
 	if clock != null and session != null:
 		var sample := get_live_weather_sample()
 		if bool(sample.get("is_raining_liquid", false)):
@@ -1420,7 +1454,7 @@ func _resolve_live_weather_id(s_id: String = "") -> String:
 func _apply_season_visuals() -> void:
 	if terrain_chunks == null:
 		return
-	var s_id := clock.get_season_id() if clock != null else "summer"
+	var s_id := harbor_excursion.get_harbor_season_id() if is_on_harbor() else (clock.get_season_id() if clock != null else "summer")
 	var snow := 0.85 if s_id == "winter" else 0.0
 	terrain_chunks.apply_season_state(s_id, snow)
 	if world_props != null:
@@ -1547,6 +1581,7 @@ func _mount_ui() -> void:
 	ui_root.set_pocket_allow_lock(villagers.manager_only)
 	ui_root.set_nook_stop_residents(villagers)
 	ui_root.setup_m4(db, pockets, wallet, clock, town_hall, construction, villagers, mystery_tour, autonomy, resident_gateway, thumb_baker, cat)
+	ui_root.set_harbor_excursion(harbor_excursion)
 	ui_root.setup_m5(db, closet, tailor, designs, visitors, pockets, wallet, clock, thumb_baker, town_hall)
 	ui_root.setup_m6(db, island_eval, concert, home_eval, pockets, diy)
 	ui_root.setup_m7(db, terraforming, cafe, wallet, pockets, thumb_baker, island_eval, session.world_seed, _get_native_flower_species(), designs)
@@ -1738,7 +1773,13 @@ func _mount_ui() -> void:
 	ui_root.villager_recruit_requested.connect(_on_recruit_villager)
 	ui_root.airport_depart_tour_requested.connect(func() -> void: depart_mystery_tour())
 	ui_root.airport_depart_route_requested.connect(func(rt: Dictionary) -> void: depart_mystery_tour_route(rt))
-	ui_root.airport_return_home_requested.connect(func() -> void: return_from_mystery_tour())
+	ui_root.airport_depart_harbor_requested.connect(func() -> void: depart_to_harbor(true))
+	ui_root.airport_return_home_requested.connect(func() -> void:
+		if is_on_harbor():
+			return_from_harbor()
+		else:
+			return_from_mystery_tour()
+	)
 	ui_root.wardrobe_apply_requested.connect(_on_wardrobe_apply)
 	ui_root.boutique_checkout_requested.connect(_on_boutique_checkout)
 	ui_root.design_saved.connect(_on_design_saved)
@@ -1938,9 +1979,11 @@ func _trigger_critter_refresh(force: bool = false) -> void:
 	if not force and (_live_time_s - _last_acre_critter_refresh_s) < min_interval:
 		return
 	_last_acre_critter_refresh_s = _live_time_s
-	var dt_live := clock.get_datetime()
+	var on_harbor_r := is_on_harbor()
+	var dt_live := harbor_excursion.get_harbor_datetime() if on_harbor_r else clock.get_datetime()
 	var m_now := int(dt_live.get("month", 6))
 	var h_now := int(dt_live.get("hour", 10))
+	var hemi_r := IsleHarborExcursionScript.HARBOR_HEMISPHERE if on_harbor_r else clock.hemisphere
 	var dk_now := clock.get_current_day_key()
 	var raining_now := is_currently_raining_liquid()
 	var w_sample_cr := get_live_weather_sample()
@@ -1955,24 +1998,33 @@ func _trigger_critter_refresh(force: bool = false) -> void:
 				fishing.set_bite_bonus_sec(b_sec)
 		if not on_tour_r and critterpedia != null:
 			fishing.sync_daily_quota(dk_now, critterpedia.daily_fish_spawn_day_key, critterpedia.daily_fish_spawn_count)
-		fishing.refresh_nearby_shadows(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live, dk_now, on_tour_r, w_sample_cr)
+		fishing.refresh_nearby_shadows(pc, amap_live, db, hemi_r, m_now, h_now, raining_now, session.world_seed, cam_c_live, dk_now, on_tour_r, w_sample_cr)
 		if not on_tour_r and critterpedia != null:
 			critterpedia.daily_fish_spawn_day_key = fishing.daily_spawn_day_key
 			critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 	if bugs != null:
-		bugs.set_environment_modifiers(w_sample_cr)
-		bugs.refresh_nearby_bugs(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live, bool(w_sample_cr.get("is_full_moon", false)))
+		if on_harbor_r:
+			# Harbor Phase 1: fishing only (no catchable bug spawns; ambient fauna stays decorative).
+			bugs.active_bugs.clear()
+			bugs.clear_hostile_pursuits()
+		else:
+			bugs.set_environment_modifiers(w_sample_cr)
+			bugs.refresh_nearby_bugs(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live, bool(w_sample_cr.get("is_full_moon", false)))
 	if world_props != null:
 		world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 
 
 func _active_outdoor_map() -> IsleTileMapScript:
+	if is_on_harbor() and harbor_excursion.harbor_map != null:
+		return harbor_excursion.harbor_map
 	if mystery_tour != null and mystery_tour.is_active and mystery_tour.tour_map != null:
 		return mystery_tour.tour_map
 	return tile_map
 
 
 func _active_outdoor_nav() -> IsleTileNavScript:
+	if is_on_harbor() and harbor_excursion.harbor_nav != null:
+		return harbor_excursion.harbor_nav
 	if mystery_tour != null and mystery_tour.is_active and mystery_tour.tour_nav != null:
 		return mystery_tour.tour_nav
 	return tile_nav
@@ -2139,8 +2191,7 @@ func _find_best_outdoor_placement_stand(amap: IsleTileMapScript, bp: Dictionary,
 	var frect := Rect2i(cx, cz, w, h)
 	var center := _placement_center_world(amap, bp)
 	var base_h := amap.get_height(cx, cz)
-	var on_tour_now := (mystery_tour != null and mystery_tour.is_active)
-	var nav_now: IsleTileNavScript = mystery_tour.tour_nav if (on_tour_now and mystery_tour.tour_nav != null) else tile_nav
+	var nav_now: IsleTileNavScript = _active_outdoor_nav()
 	var start_c := IsleTileMapScript.world_to_cell(from_pos.x, from_pos.z)
 	var allow_v: bool = player_controller != null and player_controller.allow_vault_nav
 	var allow_l: bool = player_controller != null and player_controller.allow_ladder_nav
@@ -2399,8 +2450,7 @@ func _find_outdoor_talk_stand_pos(amap: IsleTileMapScript, npc_pos: Vector3, npc
 	## Accounts for ~1.45m chibi voxel head width under the -28.5 deg camera so neither head/hat nor body overlaps.
 	if amap == null:
 		return from_pos
-	var on_tour_now := (mystery_tour != null and mystery_tour.is_active)
-	var nav_now: IsleTileNavScript = mystery_tour.tour_nav if (on_tour_now and mystery_tour.tour_nav != null) else tile_nav
+	var nav_now: IsleTileNavScript = _active_outdoor_nav()
 	var npc_cell := IsleTileMapScript.world_to_cell(npc_pos.x, npc_pos.z)
 	var npc_h := amap.get_height(npc_cell.x, npc_cell.y) if amap.in_bounds(npc_cell.x, npc_cell.y) else 1
 	var start_c := IsleTileMapScript.world_to_cell(from_pos.x, from_pos.z)
@@ -2564,7 +2614,9 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 				best = {"type": "bug", "bd": bd}
 
 	# 4. Home-Island Facilities & Buildings (exact visual 3D boxes!)
-	if not on_tour:
+	var on_harbor_v := is_on_harbor()
+	var away_v := on_tour or on_harbor_v
+	if not away_v:
 		var po := amap.get_plaza_origin()
 		var plaza_cx := (float(po.x) + 3.0) * IsleTileMapScript.TILE_SIZE_M + IsleTileMapScript.ORIGIN_X
 		var plaza_nz := (float(po.y) + 1.0) * IsleTileMapScript.TILE_SIZE_M + IsleTileMapScript.ORIGIN_Z
@@ -2656,8 +2708,8 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 				best_t = tcf
 				best = {"type": "cafe"}
 
-	# 4b. Waterfront Travel Craft (Island Seaplane / Lake Ferry Boat — home & mystery tour!)
-	if world_props != null and (on_tour or (onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE)):
+	# 4b. Waterfront Travel Craft & Harbor Pier Return Bollard (home, mystery tour & twin-berth Harbor!)
+	if world_props != null and (away_v or (onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE)):
 		var sp_node: Node3D = world_props.get("_seaplane_node") as Node3D
 		var lb_node: Node3D = world_props.get("_lake_boat_node") as Node3D
 		if sp_node != null and is_instance_valid(sp_node):
@@ -2666,12 +2718,19 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 			if tsp >= 0.0 and tsp < best_t:
 				best_t = tsp
 				best = {"type": "airport_craft", "pos": sp_w}
-		elif lb_node != null and is_instance_valid(lb_node):
+		if lb_node != null and is_instance_valid(lb_node):
 			var lb_w := lb_node.global_position
 			var tlb := _ray_aabb_t(ro, rd, AABB(Vector3(lb_w.x - 2.65, lb_w.y - 0.30, lb_w.z - 3.30), Vector3(5.30, 3.65, 6.80)))
 			if tlb >= 0.0 and tlb < best_t:
 				best_t = tlb
 				best = {"type": "airport_craft", "pos": lb_w}
+		if on_harbor_v and world_props.has_method("get_harbor_return_bollard_world_pos"):
+			var bol_w: Vector3 = world_props.call("get_harbor_return_bollard_world_pos") as Vector3
+			if bol_w.is_finite():
+				var tbol := _ray_aabb_t(ro, rd, AABB(Vector3(bol_w.x - 0.85, bol_w.y - 0.15, bol_w.z - 0.85), Vector3(1.70, 1.85, 1.70)))
+				if tbol >= 0.0 and tbol < best_t:
+					best_t = tbol
+					best = {"type": "harbor_return_bollard", "pos": bol_w}
 
 	# 5. Nearby Blocking & Ground Placements (scan [-4..+4, -2..+7] around ground_cell to catch foreground canopies/roofs!)
 	var seen_pids: Dictionary = {}
@@ -2934,6 +2993,10 @@ func _build_outdoor_npc_actions(npc: Dictionary, amap: IsleTileMapScript, on_tou
 	var npc_act: ValleyResidentActor = world_props.get_npc_actor(nid_s) if world_props != null else null
 	var npos: Vector3 = npc_act.current_anchor_pos if (npc_act != null and is_instance_valid(npc_act)) else (npc["pos"] as Vector3)
 	var stand_n := _find_outdoor_talk_stand_pos(amap, npos, npc_act, player_actor.current_anchor_pos)
+	if is_on_harbor() and nid_s == "pilot_haiyan":
+		actions.append({"kind": "return_from_harbor", "label": "返航回家", "icon": "home", "stand_pos": stand_n, "face_pos": npos, "confirm_menu": true})
+		actions.append({"kind": "npc", "npc_id": nid_s, "label": "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
+		return actions
 	if on_tour and nid_s == IsleVillagersScript.MANAGER_ID:
 		actions.append({"kind": "npc", "npc_id": nid_s, "label": "交谈", "icon": "chat", "stand_pos": stand_n, "face_pos": npos})
 		return actions
@@ -3440,9 +3503,11 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 				actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": cl_in, "face_pos": wp})
 		return actions
 
-	# === B. Outdoor Island Click Resolution (strictly uses active outdoor map; disables home-island facilities on Mystery Island!) ===
+	# === B. Outdoor Island Click Resolution (strictly uses active outdoor map; disables home-island facilities on Mystery Island / Harbor!) ===
 	var amap := _active_outdoor_map()
 	var on_tour := (mystery_tour != null and mystery_tour.is_active)
+	var on_harbor := is_on_harbor()
+	var away_from_home := on_tour or on_harbor
 	var cell: Vector2i = hit.get("cell", IsleTileMapScript.world_to_cell(wp.x, wp.z)) as Vector2i
 	if amap == null or not amap.in_bounds(cell.x, cell.y):
 		return actions
@@ -3478,7 +3543,7 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 		return actions
 
 	# 1. Pitching tent during onboarding
-	if not on_tour and onboarding.phase == IsleOnboardingScript.PHASE_PITCH_TENT:
+	if not away_from_home and onboarding.phase == IsleOnboardingScript.PHASE_PITCH_TENT:
 		if amap.get_walkable_land(cell.x, cell.y):
 			actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": amap.cell_center_world(cell.x, cell.y), "face_pos": wp})
 		return actions
@@ -3497,8 +3562,8 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 			var ov_seat: Dictionary = vol_hit.get("overlap_seat", {}) as Dictionary if vol_type == "npc" else {}
 			return _build_outdoor_npc_actions(npc, amap, on_tour, ov_seat)
 
-	# 3-5b. Home-Island Facilities ONLY (strictly disabled on Mystery Island tours!)
-	if not on_tour:
+	# 3-5b. Home-Island Facilities ONLY (strictly disabled on Mystery Island tours & Harbor!)
+	if not away_from_home:
 		# 3. Plaza Facilities (Nook Stop Terminal, DIY Stump)
 		var po := amap.get_plaza_origin()
 		var atm_c := Vector2i(po.x + 1, po.y + 1)
@@ -3627,7 +3692,12 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 				actions.append({"kind": "enter_tailor_shop", "label": "进入：云锦衣坊" if open_t else "衣坊已打烊", "icon": "scissors", "disabled": not open_t, "stand_pos": stand_t, "face_pos": face_t})
 				return actions
 
-	# 5c. Waterfront Travel Craft (Island Seaplane / Lake Ferry Boat -> Depart to Material Island / future social travel!)
+	# 5c. Waterfront Travel Craft & Harbor Return Bollard
+	if on_harbor and (vol_type == "airport_craft" or vol_type == "harbor_return_bollard"):
+		var ret_face: Vector3 = vol_hit.get("pos", amap.cell_center_world(amap.get_airport_tile().x, amap.get_airport_tile().y)) as Vector3
+		var ret_stand := _find_dock_stand_pos(amap, false)
+		actions.append({"kind": "return_from_harbor", "label": "返航回家", "icon": "home", "stand_pos": ret_stand, "face_pos": ret_face, "confirm_menu": true})
+		return actions
 	if vol_type == "airport_craft" and (on_tour or onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE):
 		var craft_pos: Vector3 = vol_hit.get("pos", amap.cell_center_world(amap.get_airport_tile().x, amap.get_airport_tile().y)) as Vector3
 		var stand_craft := _find_dock_stand_pos(amap, on_tour)
@@ -3685,7 +3755,7 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 
 	# 7. Water / Fish Shadow / Ocean Swimming (River, Sea, Pond) — Waterscaping helmet takes priority on freshwater!
 	var g := amap.get_ground(cell.x, cell.y)
-	if not on_tour and terraforming != null and terraforming.helmet_on and terraforming.active_mode == "water" and amap.is_freshwater_cell(cell.x, cell.y):
+	if not away_from_home and terraforming != null and terraforming.helmet_on and terraforming.active_mode == "water" and amap.is_freshwater_cell(cell.x, cell.y):
 		var pc_wf := get_player_cell()
 		var dist_wf := Vector2(float(cell.x - pc_wf.x), float(cell.y - pc_wf.y)).length()
 		var adj_wf := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
@@ -3714,7 +3784,7 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 				})
 		var allow_tour_swim: bool = on_tour and mystery_tour != null and mystery_tour.allow_current_tour_swim()
 		var wearing_ws: bool = swim_state != null and swim_state.is_wearing_effective_wetsuit(closet != null and closet.is_wearing_wetsuit(), on_tour, allow_tour_swim, amap)
-		if (not on_tour or allow_tour_swim) and g == IsleTileMapScript.Ground.SEA and wearing_ws and sea_field != null and sea_field.is_swimmable(cell.x, cell.y):
+		if (not away_from_home or allow_tour_swim) and g == IsleTileMapScript.Ground.SEA and wearing_ws and sea_field != null and sea_field.is_swimmable(cell.x, cell.y):
 			var entry_c := sea_field.find_nearest_entry_cell(cell, 6)
 			if entry_c.x >= 0:
 				var adj_sea_c := sea_field.get_entry_sea_cell(entry_c)
@@ -3739,12 +3809,12 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 	# 9. Blocking world props (villager houses ALWAYS approach SOUTH front door; trees, rocks, stumps, money trees, outdoor workbench)
 	var bp := amap.get_placement_at(cell.x, cell.y)
 	if not bp.is_empty():
-		var p_acts := _build_outdoor_placement_actions(amap, bp, cell, on_tour, vol_hit.get("pos", _placement_center_world(amap, bp)), for_hover)
+		var p_acts := _build_outdoor_placement_actions(amap, bp, cell, away_from_home, vol_hit.get("pos", _placement_center_world(amap, bp)), for_hover)
 		if not p_acts.is_empty():
 			return p_acts
 
 	# 10. Active Island Designer Terraforming Mode (mouse-driven 1-click painting/sculpting on ANY reachable tile!)
-	if not on_tour and terraforming != null and terraforming.helmet_on:
+	if not away_from_home and terraforming != null and terraforming.helmet_on:
 		var pc_tf := get_player_cell()
 		var dist_tf := Vector2(float(cell.x - pc_tf.x), float(cell.y - pc_tf.y)).length()
 		var adj_tf := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
@@ -3776,7 +3846,7 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 					tf_lbl = "填平水域" if amap.is_freshwater_cell(cell.x, cell.y) else "挖开水域"
 				actions.append({"kind": "terraform_cell", "cell": cell, "cliff_raise": true, "label": tf_lbl, "icon": tf_ic, "immediate": is_adj, "stand_pos": sp_tf, "face_pos": face_tf})
 			return actions
-	var active_nav: IsleTileNavScript = mystery_tour.tour_nav if (on_tour and mystery_tour != null and mystery_tour.tour_nav != null) else tile_nav
+	var active_nav: IsleTileNavScript = _active_outdoor_nav()
 	if amap.get_walkable_land(cell.x, cell.y):
 		var cpos := amap.cell_center_world(cell.x, cell.y)
 		var wpos := active_nav.clamp_subtile_safe(wp, cell) if active_nav != null else cpos
@@ -3968,7 +4038,7 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 				# Pause any indoor visiting stroll so the partner doesn't drift into Clover during approach.
 				live_npc_act.set_meta("_visit_walk_wps", [])
 				live_npc_act.set_meta("_visit_walk_idx", 0)
-		elif world_props != null and (mystery_tour == null or not mystery_tour.is_active):
+		elif world_props != null and not is_away_from_main_island():
 			live_npc_act = world_props.get_npc_actor(target_nid)
 			if live_npc_act != null and is_instance_valid(live_npc_act) and autonomy != null and player_actor != null:
 				autonomy.pause_for_conversation(target_nid, live_npc_act, player_actor)
@@ -4000,7 +4070,9 @@ func _find_dock_stand_pos(amap: IsleTileMapScript, on_tour: bool = false) -> Vec
 	var at := amap.get_airport_tile()
 	var cands: Array[Vector2i] = []
 	var craft_is_lake := (tile_map != null and tile_map.is_lake()) if on_tour else amap.is_lake()
-	if craft_is_lake:
+	if amap.is_harbor_bay():
+		cands = [at + Vector2i(0, 2), at + Vector2i(0, 1), at + Vector2i(-1, 2), at + Vector2i(1, 2), at]
+	elif craft_is_lake:
 		cands = [at + Vector2i(1, 2), at + Vector2i(0, 2), at + Vector2i(1, 1), at + Vector2i(0, 1), at]
 	else:
 		cands = [at + Vector2i(0, 2), at + Vector2i(0, 1), at, at + Vector2i(1, 2), at + Vector2i(-1, 2)]
@@ -4190,10 +4262,12 @@ func _on_rod_charge_released(_screen_pos: Vector2, hit: Dictionary) -> void:
 	var wc := IsleTileMapScript.world_to_cell(target_w.x, target_w.z)
 	var pc := get_player_cell()
 	var fdir := _get_facing_cell_dir()
-	var dt := clock.get_datetime()
+	var on_harbor_cast := is_on_harbor()
+	var dt := harbor_excursion.get_harbor_datetime() if on_harbor_cast else clock.get_datetime()
+	var hemi_cast := IsleHarborExcursionScript.HARBOR_HEMISPHERE if on_harbor_cast else clock.hemisphere
 	var tip_w := _get_rod_tip_world_pos()
 	_play_world_foley("tool_whoosh")
-	var cr := fishing.cast_rod(pc, fdir, amap, pockets, db, clock.hemisphere, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc, target_w, tip_w, true)
+	var cr := fishing.cast_rod(pc, fdir, amap, pockets, db, hemi_cast, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc, target_w, tip_w, true)
 	if bool(cr.get("ok", false)):
 		player_actor.set_fishing_motion_phase("casting", target_w)
 	else:
@@ -4406,6 +4480,11 @@ func _execute_world_action(act: Dictionary) -> void:
 			bugs.clear_hostile_pursuits()
 		_try_open_airport()
 		return
+	if k == "return_from_harbor":
+		if bugs != null:
+			bugs.clear_hostile_pursuits()
+		return_from_harbor()
+		return
 	if k == "villager_roster":
 		ui_root.open_villagers(String(act.get("npc_id", "")))
 		return
@@ -4434,10 +4513,12 @@ func _execute_world_action(act: Dictionary) -> void:
 		var dir_b := Vector2i(clampi(wc_b.x - pc_b.x, -1, 1), clampi(wc_b.y - pc_b.y, -1, 1))
 		if dir_b == Vector2i.ZERO:
 			dir_b = _get_facing_cell_dir()
-		var dt_b := clock.get_datetime()
+		var on_harbor_b := is_on_harbor()
+		var dt_b := harbor_excursion.get_harbor_datetime() if on_harbor_b else clock.get_datetime()
+		var hemi_b := IsleHarborExcursionScript.HARBOR_HEMISPHERE if on_harbor_b else clock.hemisphere
 		var amap_b := _active_outdoor_map()
 		var bres := session.commit_op("player", "scatter_bait", func() -> Dictionary:
-			return fishing.scatter_bait(pc_b, dir_b, amap_b, pockets, db, clock.hemisphere, int(dt_b.get("month", 6)), int(dt_b.get("hour", 10)), is_currently_raining(), session.world_seed, wc_b)
+			return fishing.scatter_bait(pc_b, dir_b, amap_b, pockets, db, hemi_b, int(dt_b.get("month", 6)), int(dt_b.get("hour", 10)), is_currently_raining(), session.world_seed, wc_b)
 		)
 		if bool(bres.get("ok", false)):
 			var bait_wp := amap_b.cell_center_world(wc_b.x, wc_b.y) if amap_b.in_bounds(wc_b.x, wc_b.y) else Vector3.ZERO
@@ -4504,7 +4585,7 @@ func _execute_world_action(act: Dictionary) -> void:
 		_on_studio_open_requested("vanity")
 		return
 	if k == "outdoor_decor_edit":
-		if ui_root != null and not (mystery_tour != null and mystery_tour.is_active):
+		if ui_root != null and not is_away_from_main_island():
 			ui_root.open_outdoor_decor_edit(String(act.get("pid", "")))
 		return
 	if k == "outdoor_pickup_furniture":
@@ -4645,7 +4726,7 @@ func _process(delta: float) -> void:
 						critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 					player_actor.set_fishing_motion_phase("escaped", fishing.cast_bobber_pos)
 					_play_world_foley("water_plop")
-			if bugs != null and not blocked:
+			if bugs != null and not blocked and not is_on_harbor():
 				var eq_net := (eq_frame_kind == "net")
 				var b_tick := bugs.tick_bugs(
 					_live_time_s,
@@ -4672,7 +4753,7 @@ func _process(delta: float) -> void:
 				var poll_cells: Array = b_tick.get("pollinated_cells", []) as Array
 				if not poll_cells.is_empty():
 					_apply_bug_pollination_cells(poll_cells, mystery_tour != null and mystery_tour.is_active)
-			var on_tour_live := (mystery_tour != null and mystery_tour.is_active)
+			var on_tour_live := is_away_from_main_island()
 			var amap_live := _active_outdoor_map()
 			_tick_m5_outdoor_runtime(delta, pc, dt_live, on_tour_live)
 			_tick_m6_outdoor_runtime(delta, pc, on_tour_live)
@@ -4689,7 +4770,7 @@ func _process(delta: float) -> void:
 				_trigger_critter_refresh(true)
 			if world_props != null:
 				world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
-			if autonomy != null and (mystery_tour == null or not mystery_tour.is_active) and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
+			if autonomy != null and not is_away_from_main_island() and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
 				if not autonomy.on_greet_player.is_valid():
 					autonomy.on_greet_player = func(_cid: String, partner_pos: Vector3) -> void:
 						if hero_life != null:
@@ -4840,7 +4921,7 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 	var w_rev := int(session.world_revision) if session != null else 0
 	var eq_slot := int(pockets.equipped_slot) if pockets != null else -1
 	var stam_c := int(stamina.current) if stamina != null else 0
-	var on_tour_k := 1 if (mystery_tour != null and mystery_tour.is_active) else 0
+	var on_tour_k := 1 if (mystery_tour != null and mystery_tour.is_active) else (2 if is_on_harbor() else 0)
 	var tf_on := 1 if (terraforming != null and terraforming.helmet_on) else 0
 	var dlg_on := 1 if (ui_root != null and ui_root.dialogue != null and ui_root.dialogue.is_open) else 0
 	var ctx_sig := "%d:%d|%d:%d|%d|%d|%s|%d|%d|%d|%s|%s|%d|%d|%d" % [
@@ -4901,24 +4982,26 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 
 	var amap := _active_outdoor_map()
 	var on_tour := (mystery_tour != null and mystery_tour.is_active)
+	var on_harbor := is_on_harbor()
+	var away_ctx := on_tour or on_harbor
 	var eq := eq_cached if not eq_cached.is_empty() else IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	var eq_kind := String(eq.get("tool_kind", ""))
 	var fdir := _get_facing_cell_dir()
 	var p_h := amap.get_height(pc.x, pc.y) if (amap != null and amap.in_bounds(pc.x, pc.y)) else 0
 
 	# 0a. Active shooting star in clear night sky while bare-handed -> instant Wish!
-	if _active_meteor_idx >= 0 and eq.is_empty() and not on_tour:
+	if _active_meteor_idx >= 0 and eq.is_empty() and not away_ctx:
 		var w_act := {"kind": "wish_meteor", "label": "空手许愿", "icon": "meteor", "direct_context": true}
 		entries.append(_make_nearby_entry("meteor", "许愿", [w_act], 0.0, 4, "meteor", "空手许愿", {"kind": "wish_meteor"}))
-	if companion_moment != null and companion_moment.is_moment_active():
+	if companion_moment != null and companion_moment.is_moment_active() and not on_harbor:
 		var m_pills := IsleContextMenuScript.build_show_and_tell_pills(companion_moment.get_active_moment())
 		var ent_m := _make_nearby_entry("companion_moment", "展示小物", m_pills, 0.0, 6, "sparkle")
 		if not ent_m.is_empty():
 			entries.append(ent_m)
 
 	# 0b. MV-05: Pending Day-1 placement kits in pockets -> direct one-click primary prompt
-	var pending_cabin_kit := (not on_tour) and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and villagers != null and villagers.manager_only and villagers.cabin_pending and pockets != null and pockets.count_item("partner_cabin_kit") > 0
-	var pending_tent_kit := (not on_tour) and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and onboarding.tent_pending and pockets != null and pockets.count_item("camp_tent_kit") > 0
+	var pending_cabin_kit := (not away_ctx) and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and villagers != null and villagers.manager_only and villagers.cabin_pending and pockets != null and pockets.count_item("partner_cabin_kit") > 0
+	var pending_tent_kit := (not away_ctx) and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and onboarding.tent_pending and pockets != null and pockets.count_item("camp_tent_kit") > 0
 	if pending_cabin_kit:
 		var cab_kit_a := {"kind": "use_pocket_kit", "item_id": "partner_cabin_kit", "label": "安放搭档小屋", "icon": "home", "immediate": true}
 		entries.append(_make_nearby_entry("kit_partner_cabin", "安放搭档小屋", [cab_kit_a], 0.0, 6, "home", "安放搭档小屋", cab_kit_a))
@@ -4940,7 +5023,7 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 
 	# 2. Buildings, Facilities & Dock Travel Craft within reach
 	if amap != null:
-		if not on_tour:
+		if not away_ctx:
 			# Partner Cabin doorway
 			if villagers != null and villagers.manager_only and not villagers.cabin_pending:
 				var pcab_rec := amap.placements.get("vhouse_%s" % IsleVillagersScript.MANAGER_ID, {}) as Dictionary
@@ -5044,7 +5127,7 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 					entries.append(_make_nearby_entry("tailor_shop", "云锦衣坊", [tl_a], d_tl, 20, "scissors", String(tl_a["label"]), {"kind": "enter_tailor_shop"}, true))
 
 		# G10 Plaza Easel nearby entry
-		if not on_tour and world_props != null and world_props.has_method("get_plaza_easel_info"):
+		if not away_ctx and world_props != null and world_props.has_method("get_plaza_easel_info"):
 			var pe_inf: Dictionary = world_props.call("get_plaza_easel_info") as Dictionary
 			if not pe_inf.is_empty() and (pe_inf.get("world_pos") is Vector3):
 				var pe_wp: Vector3 = pe_inf["world_pos"] as Vector3
@@ -5079,9 +5162,17 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 						cr_acts.append({"kind": "tour_crate_withdraw", "label": "从木箱取出", "icon": "package", "stand_pos": p, "face_pos": cr_wp})
 					entries.append(_make_nearby_entry("tour_crate", "远行木箱", cr_acts, d_cr2, 22, "package"))
 
-		# Waterfront Travel Craft (Seaplane / Lake Ferry Boat — suppressed as auto-prompt while Day-1 kits are pending; clicking boat directly still works)
-		var setup_pending := (not on_tour) and ((villagers != null and villagers.manager_only and villagers.cabin_pending) or (onboarding != null and onboarding.tent_pending))
-		if world_props != null and (on_tour or (onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and not setup_pending)):
+		# Waterfront Travel Craft / Harbor Twin-Berth Pier Return Pill
+		var setup_pending := (not away_ctx) and ((villagers != null and villagers.manager_only and villagers.cabin_pending) or (onboarding != null and onboarding.tent_pending))
+		if on_harbor and world_props != null:
+			var dock_sp_h := _find_dock_stand_pos(amap, false)
+			var bol_wp_h: Vector3 = world_props.call("get_harbor_return_bollard_world_pos") as Vector3 if world_props.has_method("get_harbor_return_bollard_world_pos") else dock_sp_h
+			var face_h_ret: Vector3 = bol_wp_h if bol_wp_h.is_finite() else dock_sp_h
+			var d_hb := minf(Vector2(p.x - dock_sp_h.x, p.z - dock_sp_h.z).length(), Vector2(p.x - face_h_ret.x, p.z - face_h_ret.z).length())
+			if d_hb <= 4.2:
+				var hr_a := {"kind": "return_from_harbor", "label": "返航回家", "icon": "home", "stand_pos": dock_sp_h, "face_pos": face_h_ret, "confirm_menu": true}
+				entries.append(_make_nearby_entry("harbor_return", "返航回家", [hr_a], maxf(0.0, d_hb), 16, "home", "返航回家", hr_a))
+		elif world_props != null and (on_tour or (onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and not setup_pending)):
 			var sp_n: Node3D = world_props.get("_seaplane_node") as Node3D
 			var lb_n: Node3D = world_props.get("_lake_boat_node") as Node3D
 			var craft_node: Node3D = sp_n if (sp_n != null and is_instance_valid(sp_n)) else (lb_n if (lb_n != null and is_instance_valid(lb_n)) else null)
@@ -5138,7 +5229,7 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 				if not is_furn and (absi(dx) > 1 or absi(dz) > 1):
 					continue
 				var bpos := _placement_center_world(amap, bp) if is_furn else amap.cell_center_world(cc.x, cc.y)
-				var p_acts := _build_outdoor_placement_actions(amap, bp, cc, on_tour, bpos, true)
+				var p_acts := _build_outdoor_placement_actions(amap, bp, cc, away_ctx, bpos, true)
 				if p_acts.is_empty():
 					continue
 				var obj_nm := ""
@@ -5433,22 +5524,29 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		var end := player_actor.current_anchor_pos
 		player_actor.play_tool_action(k, end, {"start_pos": start, "end_pos": end})
 	elif k == "cast_rod":
-		var dt := clock.get_datetime()
+		var on_harbor_c := is_on_harbor()
+		var dt := harbor_excursion.get_harbor_datetime() if on_harbor_c else clock.get_datetime()
+		var hemi_c := IsleHarborExcursionScript.HARBOR_HEMISPHERE if on_harbor_c else clock.hemisphere
 		var wc_opt: Vector2i = _last_context_target.get("water_cell", Vector2i(-1, -1)) as Vector2i
 		_play_world_foley("tool_whoosh")
-		var cr := fishing.cast_rod(pc, fdir, _active_outdoor_map(), pockets, db, clock.hemisphere, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc_opt, Vector3.INF, Vector3.INF, true)
+		var cr := fishing.cast_rod(pc, fdir, _active_outdoor_map(), pockets, db, hemi_c, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc_opt, Vector3.INF, Vector3.INF, true)
 		if bool(cr.get("ok", false)):
 			player_actor.set_fishing_motion_phase("casting", fishing.cast_bobber_pos)
 			_play_world_foley("water_plop")
 			if terrain_chunks != null:
 				terrain_chunks.push_water_ripple(Vector2(fishing.cast_bobber_pos.x, fishing.cast_bobber_pos.z), 1.35)
 	elif k == "reel_fish":
+		var on_harbor_rf := is_on_harbor()
 		var r_res := session.commit_op("player", "reel_fish", func() -> Dictionary:
 			var main_outdoor := _is_main_island_outdoor()
 			var can_box := main_outdoor and seasonal_events != null and seasonal_events.can_box_derby_catch("fish")
 			var f_out := fishing.reel_in(pockets, db, critterpedia, nook_miles, clock.get_date_key_string(), session.world_seed, can_box)
+			if not (mystery_tour != null and mystery_tour.is_active) and critterpedia != null and fishing.daily_spawn_day_key >= 0:
+				critterpedia.daily_fish_spawn_day_key = fishing.daily_spawn_day_key
+				critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 			# MV-16: First-time Critterpedia discovery is a memorable experience -> Life Diary (inside the tx!).
-			_record_first_catch_in_tx("fish", "首次钓到", f_out)
+			if not on_harbor_rf:
+				_record_first_catch_in_tx("fish", "首次钓到", f_out)
 			if main_outdoor and bool(f_out.get("ok", false)) and seasonal_events != null and seasonal_events.is_derby_running_for("fish"):
 				var f_iid := String(f_out.get("fish_id", ""))
 				var f_var := String(f_out.get("variant", "normal"))
@@ -5464,7 +5562,9 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 					# Derby box is already 40/40: catch stayed safely in pockets (or full_pocket=true), still count round points!
 					seasonal_events.record_derby_overflow_catch("fish")
 					f_out["derby_box_full_overflow"] = true
-			if f_out.ok and villagers.manager_only:
+			if f_out.ok and on_harbor_rf and harbor_excursion != null:
+				harbor_excursion.record_harbor_catch(String(f_out.get("fish_id", "")), String(f_out.get("name", "")), float(f_out.get("cm", 0.0)))
+			elif f_out.ok and villagers.manager_only:
 				hero_life.record_fish(self, f_out)
 			return f_out
 		)
@@ -6176,9 +6276,29 @@ func _record_tour_life_event(summary: String, details: Dictionary, participants:
 		session.dirty_unflushed = true
 
 
+func _record_harbor_life_event(summary: String, details: Dictionary) -> void:
+	## Harbor Phase 1: Records ONE concise objective fact entry into IsleDailyLife on returning home.
+	## NEVER mutates villagers.documents!
+	if villagers == null or villagers.life == null or clock == null:
+		return
+	if session != null and (session.read_only or session.is_ephemeral_scene):
+		return
+	if summary.strip_edges().is_empty():
+		return
+	if session != null and not session.commit_unknown_locked:
+		session.commit_op("player", "harbor_return_summary", func() -> Dictionary:
+			villagers.life.record(self, "harbor", summary, details, ["clover"])
+			return {"ok": true}
+		)
+	else:
+		villagers.life.record(self, "harbor", summary, details, ["clover"])
+		if session != null:
+			session.dirty_unflushed = true
+
+
 func _try_open_airport() -> bool:
-	var on_tour := (mystery_tour != null and mystery_tour.is_active)
-	if not on_tour:
+	var on_away := is_away_from_main_island()
+	if not on_away:
 		var need_cabin := villagers != null and villagers.manager_only and villagers.cabin_pending
 		var need_tent := onboarding != null and onboarding.tent_pending
 		if need_cabin or need_tent:
@@ -6242,7 +6362,7 @@ func _find_partner_sit_together_action() -> Dictionary:
 		var seat_a: Vector3 = free_in.get("anchor_pos", player_actor.current_anchor_pos) as Vector3
 		var fpos: Vector3 = fent.get("world_pos", seat_a) as Vector3
 		return {"kind": "indoor_furniture", "sub": "sit", "uid": fuid, "seat_hint": seat_a, "item_id": fiid, "label": "一起坐下", "icon": "chair", "stand_pos": _seat_approach(fent, seat_a), "face_pos": fpos}
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		return {}
 	var amap := _active_outdoor_map()
 	if world_props == null or amap == null:
@@ -6480,6 +6600,35 @@ func _handle_seasonal_choice(npc_id: String, cid: String) -> void:
 func _talk_to_npc(npc_id: String) -> void:
 	if bugs != null:
 		bugs.clear_hostile_pursuits()
+	if is_on_harbor() and npc_id == "pilot_haiyan":
+		if game != null and game.is_inside_tree():
+			ValleyToyboxSfxScript.play_resident_chirp(npc_id, game)
+		elif is_inside_tree():
+			ValleyToyboxSfxScript.play_resident_chirp(npc_id, self)
+		var nact_h: ValleyResidentActor = world_props.get_npc_actor(npc_id) if world_props != null else null
+		if nact_h != null and is_instance_valid(nact_h) and player_actor != null:
+			var to_p_h := Vector2(player_actor.current_anchor_pos.x - nact_h.current_anchor_pos.x, player_actor.current_anchor_pos.z - nact_h.current_anchor_pos.z)
+			if to_p_h.length_squared() > 0.01:
+				nact_h.face_towards_world_pos(player_actor.current_anchor_pos)
+			nact_h.trigger_greet_hop()
+			nact_h.show_pixel_bubble("happy", "", 1.8)
+		var home_is_lake_h := tile_map != null and tile_map.is_lake()
+		var line_h := "双泊位栈桥都稳着呢，%s随时可以起航送你回湖畔家园。要现在返航，还是再吹会儿海风？" % ("湖湾渡船" if home_is_lake_h else "水上飞机")
+		ui_root.open_dialogue([{
+			"speaker_id": npc_id,
+			"speaker_name": db.get_npc_name(npc_id),
+			"text": line_h,
+			"choices": [
+				{"id": "return_home", "label": "返航回家"},
+				{"id": "stay_awhile", "label": "再待一会儿"},
+			],
+		}], func(cid: String) -> void:
+			if cid == "return_home":
+				return_from_harbor()
+			elif cid == "stay_awhile" and nact_h != null and is_instance_valid(nact_h):
+				nact_h.show_pixel_bubble("sparkle", "", 1.6)
+		)
+		return
 	var on_tour := (mystery_tour != null and mystery_tour.is_active)
 	if on_tour and npc_id == IsleVillagersScript.MANAGER_ID:
 		if game != null and game.is_inside_tree():
@@ -6964,7 +7113,7 @@ func _update_building_place_hover(cell: Vector2i) -> void:
 func _begin_building_place_mode(kind: String, is_relocate: bool = false, prefer_plaza: bool = false, slot_idx: int = -1) -> void:
 	if tile_map == null or world_props == null:
 		return
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		ui_root.show_toast("回家后再进行建筑选址")
 		return
 	if _is_player_resting() or _is_player_seated():
@@ -7285,7 +7434,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		_begin_building_place_mode("player_tent", false, false, slot_idx)
 		return
 	if action == "place_3d":
-		if mystery_tour != null and mystery_tour.is_active:
+		if is_away_from_main_island():
 			action = "place"
 		else:
 			var p3_sd := pockets.get_slot(slot_idx)
@@ -7338,7 +7487,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			"place":
 				var pl_sd := pockets.get_slot(slot_idx)
 				if String(pl_sd.get("id", "")) == IsleFishingScript.LAKE_CREEL_ITEM_ID:
-					if mystery_tour != null and mystery_tour.is_active:
+					if is_away_from_main_island():
 						return {"ok": false, "reason": "on_mystery_tour"}
 					var cr_cell := pc + fdir
 					var cr_r := IsleFishingScript.place_lake_creel(cr_cell, tile_map, clock.get_current_day_key())
@@ -7364,8 +7513,10 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			"open_present":
 				return sky_gifts.open_present(slot_idx, pockets, wallet, diy, db, session.world_seed, seasonal_events, clock)
 			"scatter_bait":
-				var dt_b := clock.get_datetime()
-				return fishing.scatter_bait(pc, fdir, _active_outdoor_map(), pockets, db, clock.hemisphere, int(dt_b.get("month", 6)), int(dt_b.get("hour", 10)), is_currently_raining(), session.world_seed)
+				var on_harbor_sb := is_on_harbor()
+				var dt_b := harbor_excursion.get_harbor_datetime() if on_harbor_sb else clock.get_datetime()
+				var hemi_sb := IsleHarborExcursionScript.HARBOR_HEMISPHERE if on_harbor_sb else clock.hemisphere
+				return fishing.scatter_bait(pc, fdir, _active_outdoor_map(), pockets, db, hemi_sb, int(dt_b.get("month", 6)), int(dt_b.get("hour", 10)), is_currently_raining(), session.world_seed)
 			"prep_fresh":
 				var dt_pf: Dictionary = clock.get_datetime() if clock != null else {"month": 6}
 				var amap_pf := _active_outdoor_map()
@@ -7429,7 +7580,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			"wear_garment":
 				return wear_pocket_garment(slot_idx)
 			"place_tailor_kit":
-				if mystery_tour != null and mystery_tour.is_active:
+				if is_away_from_main_island():
 					return {"ok": false, "reason": "on_mystery_tour"}
 				return tailor.place_tailor_site(pockets, tile_map, clock.get_current_day_key(), pc)
 			_:
@@ -7499,11 +7650,11 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			play_actor_interaction(player_actor, "place_item", plc_wp, act_iid, act_var, "place")
 			_play_world_foley("furniture_pop")
 			var p_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(pc.x, pc.y)]) as Array
-			var on_tour_p := (mystery_tour != null and mystery_tour.is_active)
-			var nav_p: IsleTileNavScript = mystery_tour.tour_nav if (on_tour_p and mystery_tour.tour_nav != null) else tile_nav
+			var away_p := is_away_from_main_island()
+			var nav_p: IsleTileNavScript = _active_outdoor_nav()
 			if nav_p != null:
 				nav_p.patch_acres(p_acres)
-			if not on_tour_p and sea_field != null:
+			if not away_p and sea_field != null:
 				sea_field.rebuild(tile_map, tile_nav)
 		elif action == "wear_garment":
 			ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -7587,7 +7738,10 @@ func _on_phone_app(app_id: String) -> void:
 			_stand_up_if_seated(true)
 			if swim_state != null and swim_state.is_in_water():
 				force_land_from_swim()
-			if mystery_tour != null and mystery_tour.is_active and mystery_tour.tour_map != null:
+			if is_on_harbor() and harbor_excursion.harbor_map != null:
+				var hsp: Vector2i = harbor_excursion.harbor_info.get("spawn_cell", IsleHarborGenScript.SPAWN_CELL) as Vector2i
+				teleport_player_to_cell(hsp)
+			elif mystery_tour != null and mystery_tour.is_active and mystery_tour.tour_map != null:
 				var tsp: Vector2i = mystery_tour.tour_info.get("spawn_cell", Vector2i(56, 68)) as Vector2i
 				teleport_player_to_cell(tsp)
 			else:
@@ -7914,7 +8068,7 @@ func _is_player_near_craft_station(station_kind: String) -> bool:
 				if Vector2(p.x - bwp.x, p.z - bwp.z).length() <= 4.5:
 					return true
 	# Legacy fixed Plaza DIY stump (or steward_mai on main island)
-	if want_tag == "workbench" and (mystery_tour == null or not mystery_tour.is_active):
+	if want_tag == "workbench" and not is_away_from_main_island():
 		if not bool(amap.landmarks.get("plaza_props_movable", false)):
 			var po := amap.get_plaza_origin()
 			var diy_w := amap.cell_center_world(po.x + 4, po.y + 1)
@@ -9077,6 +9231,9 @@ func _on_stop_redeem_miles(offer_id: String) -> void:
 		if offer_id == "nook_miles_ticket":
 			var is_lk_t := tile_map != null and tile_map.is_lake()
 			msg = "已兑换「远行券」并放入口袋！前往码头%s即可出发" % ("渡船" if is_lk_t else "水上飞机")
+		elif offer_id == "harbor_pass":
+			var is_lk_hp := tile_map != null and tile_map.is_lake()
+			msg = "已获得「海港航线通行证」！前往码头%s即可永久免费往返公共海港" % ("渡船" if is_lk_hp else "水上飞机")
 		elif offer_id == "sketchbook_expand":
 			msg = "木工手绘本已扩容至 48 格！"
 		elif offer_id == "woodcraft_glaze_pack":
@@ -10540,7 +10697,9 @@ func _faint_player_home(toast_msg: String) -> void:
 	if fishing != null:
 		fishing.cancel_cast()
 	var dst := Vector2i(56, 68)
-	if mystery_tour != null and mystery_tour.is_active and mystery_tour.tour_map != null:
+	if is_on_harbor() and harbor_excursion.harbor_map != null:
+		dst = harbor_excursion.harbor_info.get("spawn_cell", IsleHarborGenScript.SPAWN_CELL) as Vector2i
+	elif mystery_tour != null and mystery_tour.is_active and mystery_tour.tour_map != null:
 		dst = mystery_tour.tour_info.get("spawn_cell", Vector2i(56, 68)) as Vector2i
 	else:
 		dst = _get_initial_spawn_cell()
@@ -11299,10 +11458,10 @@ func release_villager_for_player(vid: String, gen: int = -1) -> String:
 
 
 func _on_gift_picker_opened(vid: String) -> void:
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		if ui_root != null:
 			ui_root.gift_picker_modal.close_modal()
-			ui_root.show_toast("离岛探险中暂不可向主岛伙伴赠礼，返航后再送吧")
+			ui_root.show_toast("外出途中暂不可向主岛伙伴赠礼，返航后再送吧")
 		return
 	if not _gift_picker_vid.is_empty():
 		release_villager_for_player(_gift_picker_vid, _gift_picker_gen)
@@ -11319,9 +11478,9 @@ func _on_gift_picker_closed(vid: String) -> void:
 
 
 func _on_villager_gift(vid: String, pocket_slot: int, auto_wrap: bool) -> void:
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		if ui_root != null:
-			ui_root.show_toast("离岛探险中暂不可向主岛伙伴赠礼，返航后再送吧")
+			ui_root.show_toast("外出途中暂不可向主岛伙伴赠礼，返航后再送吧")
 		return
 	var held_by_picker := (_gift_picker_vid == vid and _gift_picker_gen >= 0)
 	var p_gen := _gift_picker_gen if held_by_picker else claim_villager_for_player(vid)
@@ -11375,9 +11534,9 @@ func _on_visit_villager_house(vid: String) -> void:
 		if ui_root != null:
 			ui_root.show_toast("请先登上沙滩再登门拜访伙伴哦")
 		return
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		if ui_root != null:
-			ui_root.show_toast("离岛探险中暂不可登门拜访主岛居民，返航后再去吧")
+			ui_root.show_toast("外出途中暂不可登门拜访主岛居民，返航后再去吧")
 		return
 	if interior_stage == null or villagers == null or not villagers.roster.has(vid):
 		return
@@ -11629,6 +11788,205 @@ func return_from_mystery_tour() -> Dictionary:
 	return ret
 
 
+func _sync_fishing_quota_to_critterpedia() -> void:
+	if fishing == null or critterpedia == null or fishing.daily_spawn_day_key < 0:
+		return
+	if critterpedia.daily_fish_spawn_day_key == fishing.daily_spawn_day_key:
+		critterpedia.daily_fish_spawn_count = maxi(critterpedia.daily_fish_spawn_count, fishing.daily_spawn_count)
+		fishing.daily_spawn_count = critterpedia.daily_fish_spawn_count
+	elif fishing.daily_spawn_day_key > critterpedia.daily_fish_spawn_day_key:
+		critterpedia.daily_fish_spawn_day_key = fishing.daily_spawn_day_key
+		critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
+
+
+func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
+	## Public Harbor ("海港") Solo Excursion Departure (Phase 1).
+	## Strict Agency Guard: ONLY manual player UI interaction can depart (`manual_player_ui == true`)!
+	if not manual_player_ui:
+		return {"ok": false, "reason": "manual_player_ui_only"}
+	if swim_state != null and swim_state.is_in_water():
+		return {"ok": false, "reason": "player_swimming"}
+	if mystery_tour != null and mystery_tour.is_active:
+		return {"ok": false, "reason": "on_mystery_tour"}
+	if is_on_harbor():
+		return {"ok": false, "reason": "already_at_harbor"}
+	if onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE:
+		return {"ok": false, "reason": "onboarding_incomplete"}
+	if (villagers != null and villagers.manager_only and villagers.cabin_pending) or (onboarding != null and onboarding.tent_pending):
+		if ui_root != null:
+			ui_root.show_toast("先安顿好营地再前往海港吧")
+		return {"ok": false, "reason": "day1_setup_pending"}
+	if not IsleHarborExcursionScript.is_harbor_pass_unlocked(nook_stop, pockets, home):
+		if ui_root != null:
+			ui_root.show_toast("需在印记目录兑换海港航线通行证")
+		return {"ok": false, "reason": "harbor_pass_required"}
+	if interior_stage != null and interior_stage.is_active:
+		exit_interior()
+	# Lazily generate & persist save-bound RSA-2048 Harbor identity (inside existing v8 nook_miles module)
+	# and turn off terraforming helmet BEFORE fencing main_tile_map!
+	var need_id_commit := harbor_identity != null and not harbor_identity.has_identity()
+	var need_helmet_off := terraforming != null and terraforming.helmet_on
+	if (need_id_commit or need_helmet_off) and session != null and not session.read_only and not session.commit_unknown_locked:
+		session.commit_op("player", "harbor_prepare_depart", func() -> Dictionary:
+			if need_id_commit:
+				var id_res := harbor_identity.ensure_identity()
+				if not bool(id_res.get("ok", false)):
+					return id_res
+			if need_helmet_off:
+				terraforming.force_helmet_off()
+			return {"ok": true}
+		)
+	elif need_id_commit:
+		harbor_identity.ensure_identity()
+	_deactivate_terraforming_helmet()
+	_stand_up_if_seated(true)
+	if hero_life != null:
+		hero_life.interrupt(self, false)
+	if player_controller != null:
+		player_controller.abort_cliff_hop()
+		player_controller.cancel_click_walk(true)
+	if ui_root != null:
+		ui_root.close_all_modals()
+	_sync_fishing_quota_to_critterpedia()
+
+	var res := harbor_excursion.depart(tile_map, db, nook_stop, pockets, home, manual_player_ui)
+	if not bool(res.get("ok", false)):
+		return res
+
+	_clear_outdoor_critter_runtime()
+	if fishing != null and critterpedia != null and clock != null:
+		fishing.sync_daily_quota(clock.get_current_day_key(), critterpedia.daily_fish_spawn_day_key, critterpedia.daily_fish_spawn_count)
+	_cancel_live_concert_runtime()
+	_last_concert_stage_sig = ""
+
+	var hmap: IsleTileMapScript = harbor_excursion.harbor_map
+	var hnav: IsleTileNavScript = harbor_excursion.harbor_nav
+	if swim_state != null:
+		swim_state.set_active_outdoor_map(hmap)
+		swim_state.clear_tour_loaner_wetsuit()
+	var raw_spawn: Vector2i = res.get("spawn_cell", IsleHarborGenScript.SPAWN_CELL) as Vector2i
+	var spawn_c := _find_nearest_walkable_dry_cell(hmap, raw_spawn)
+	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
+	var rad_hb := _get_stream_radius()
+	if terrain_chunks != null:
+		terrain_chunks.tile_map = hmap
+		terrain_chunks.sync_grid_data_texture()
+		terrain_chunks.clear_all_chunks()
+		terrain_chunks.set_active_window(acre, rad_hb, true)
+	if world_props != null:
+		world_props.tile_map = hmap
+		world_props.clear_dynamic_props()
+		world_props.sync_m6_concert_stage(false, false, null)
+		# Harbor spawns ONLY pilot_haiyan on the twin-berth pier (starter_uchi stays home!)
+		world_props.rebuild_landmarks(onboarding, null, null, false, -1)
+		world_props.sync_npcs(onboarding, null, null, null, "", false, [])
+		world_props.set_camera_view_acre(acre, rad_hb, true)
+	if ui_root != null:
+		ui_root.set_active_world_map(hmap, true, String(res.get("island_name", IsleHarborGenScript.HARBOR_DISPLAY_NAME)))
+	if player_controller != null:
+		player_controller.tile_map = hmap
+		player_controller.tile_nav = hnav
+	if trees != null:
+		trees.tile_map = hmap
+	if sea_field != null:
+		sea_field.rebuild(hmap, hnav)
+	if player_actor != null:
+		var wp := hmap.cell_center_world(spawn_c.x, spawn_c.y)
+		player_actor.current_anchor_pos = wp
+		player_actor.position = wp
+		player_actor.apply_driven_motion(wp, Vector2(0.0, -1.0), 0.0, 0.0)
+		if camera_rig != null:
+			camera_rig.set_outdoor_bounds(Rect2(-64.0, -54.0, 128.0, 114.0))
+			camera_rig.snap_immediate(wp)
+	_apply_season_visuals()
+	_sync_world_visual_hooks()
+	_trigger_critter_refresh(true)
+	_critter_refresh_acc = 0.0
+	if world_props != null:
+		world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
+	if ui_root != null:
+		ui_root.refresh_all_views()
+		ui_root.show_toast("已抵达%s" % String(res.get("island_name", IsleHarborGenScript.HARBOR_DISPLAY_NAME)), 2.4)
+	res["fp_id"] = harbor_identity.fp_id if harbor_identity != null else ""
+	return res
+
+
+func return_from_harbor() -> Dictionary:
+	if not is_on_harbor():
+		return {"ok": false, "reason": "not_at_harbor"}
+	if ui_root != null:
+		ui_root.close_all_modals()
+	if swim_state != null:
+		if swim_state.is_in_water():
+			if player_controller != null:
+				player_controller.set_swim_context(null, null, null)
+			_sync_m5_shaders(false)
+		swim_state.reset_on_tour_return()
+		swim_state.set_active_outdoor_map(tile_map)
+	_stand_up_if_seated(true)
+	if player_controller != null:
+		player_controller.abort_cliff_hop()
+		player_controller.cancel_click_walk(true)
+	_sync_fishing_quota_to_critterpedia()
+	_clear_outdoor_critter_runtime()
+
+	var ret := harbor_excursion.return_to_main_island()
+	if bool(ret.get("ok", false)):
+		var lsum: Dictionary = ret.get("life_summary", {}) as Dictionary
+		_record_harbor_life_event(
+			String(lsum.get("summary", "去海港逛了一圈平安返航")),
+			lsum.get("details", {}) as Dictionary
+		)
+	if fishing != null and critterpedia != null and clock != null:
+		fishing.sync_daily_quota(clock.get_current_day_key(), critterpedia.daily_fish_spawn_day_key, critterpedia.daily_fish_spawn_count)
+
+	var at := tile_map.get_airport_tile()
+	var spawn_c := _find_nearest_walkable_dry_cell(tile_map, Vector2i(at.x, at.y - 3))
+	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
+	var rad_rt := _get_stream_radius()
+	if terrain_chunks != null:
+		terrain_chunks.tile_map = tile_map
+		terrain_chunks.sync_grid_data_texture()
+		terrain_chunks.clear_all_chunks()
+		terrain_chunks.set_active_window(acre, rad_rt, true)
+	if world_props != null:
+		world_props.tile_map = tile_map
+		world_props.clear_dynamic_props()
+		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false, 1 if tile_map.is_lake() else 0)
+		_last_concert_stage_sig = ""
+		_sync_main_island_npcs()
+		_sync_m6_concert_stage(true)
+		world_props.set_camera_view_acre(acre, rad_rt, true)
+		world_props.sync_m5_world_effects(diving, designs)
+		if world_props.has_method("sync_plaza_easel"):
+			world_props.call("sync_plaza_easel", ugc_registry, designs)
+		if seasonal_events != null and clock != null:
+			world_props.sync_m8_festival_props(seasonal_events.evaluate_active_event(clock, db), seasonal_events, designs, clock.get_season_id())
+	if ui_root != null:
+		ui_root.set_active_world_map(tile_map, false, "")
+	if player_controller != null:
+		player_controller.tile_map = tile_map
+		player_controller.tile_nav = tile_nav
+	if trees != null:
+		trees.tile_map = tile_map
+	if sea_field != null:
+		sea_field.rebuild(tile_map, tile_nav)
+	if camera_rig != null:
+		camera_rig.clear_outdoor_bounds()
+	teleport_player_to_cell(spawn_c)
+	_apply_season_visuals()
+	_sync_world_visual_hooks()
+	_critter_refresh_acc = 16.5
+	if world_props != null:
+		world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
+	var ro_res := check_and_apply_day_rollover()
+	ret["day_rollover"] = ro_res
+	if ui_root != null:
+		ui_root.refresh_all_views()
+		ui_root.show_toast("已平安返航回家", 2.2)
+	return ret
+
+
 # ==============================================================================
 # M5: Mode Guards, Ocean Swimming/Diving, Starlight Wishing, Tailor, Designs & Visitors
 # ==============================================================================
@@ -11638,6 +11996,8 @@ func get_player_mode() -> String:
 		return "interior"
 	if swim_state != null and swim_state.is_in_water():
 		return "swimming"
+	if is_on_harbor():
+		return "harbor"
 	if mystery_tour != null and mystery_tour.is_active:
 		return "tour"
 	return "land"
@@ -11648,6 +12008,8 @@ func _require_land_mode(allow_interior: bool = false, allow_tour: bool = true) -
 		return {"ok": false, "reason": "player_swimming"}
 	if not allow_interior and interior_stage != null and interior_stage.is_active:
 		return {"ok": false, "reason": "outdoor_only_action"}
+	if not allow_tour and is_on_harbor():
+		return {"ok": false, "reason": "on_harbor"}
 	if not allow_tour and mystery_tour != null and mystery_tour.is_active:
 		return {"ok": false, "reason": "on_mystery_tour"}
 	return {"ok": true}
@@ -11825,8 +12187,8 @@ func _tick_m5_outdoor_runtime(delta: float, pc: Vector2i, dt_live: Dictionary, o
 func _sync_m5_shaders(starry_now: bool) -> void:
 	var in_water := swim_state != null and swim_state.is_in_water()
 	var sub_mix := swim_state.submerge_blend if in_water else 0.0
-	var on_tour_now := mystery_tour != null and mystery_tour.is_active
-	var can_dive_sh := (not on_tour_now) or (mystery_tour != null and mystery_tour.allow_current_tour_swim())
+	var on_tour_now := is_away_from_main_island()
+	var can_dive_sh := (not on_tour_now) or (mystery_tour != null and mystery_tour.is_active and mystery_tour.allow_current_tour_swim())
 	if terrain_chunks != null and terrain_chunks.mat_water != null:
 		terrain_chunks.mat_water.set_shader_parameter("dive_submerge_mix", sub_mix)
 		terrain_chunks.mat_water.set_shader_parameter("meteor_mix", 1.0 if starry_now else 0.0)
@@ -11870,8 +12232,8 @@ func enter_water(sea_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 	var pc := get_player_cell()
 	var on_entry := sea_field.is_entry_cell(pc) and anav.is_walkable(pc.x, pc.y)
 	var in_int := interior_stage != null and interior_stage.is_active
-	var on_t := mystery_tour != null and mystery_tour.is_active
-	var allow_tour_swim := on_t and mystery_tour != null and mystery_tour.allow_current_tour_swim()
+	var on_t := is_away_from_main_island()
+	var allow_tour_swim := (mystery_tour != null and mystery_tour.is_active and mystery_tour.allow_current_tour_swim())
 	var ui_blk := ui_root != null and ui_root.is_any_modal_open()
 	var chk := swim_state.can_enter(closet != null and closet.is_wearing_wetsuit(), on_entry, in_int, on_t, ui_blk, allow_tour_swim)
 	if not bool(chk.get("ok", false)):
@@ -12396,7 +12758,7 @@ func _on_visitor_buy_stall_item(stock_idx: int) -> void:
 func _sync_m6_concert_stage(force: bool = false) -> void:
 	if world_props == null or clock == null or concert == null:
 		return
-	var on_tour := (mystery_tour != null and mystery_tour.is_active)
+	var on_tour := is_away_from_main_island()
 	var cur_dk := clock.get_current_day_key()
 	var hw_dk := clock.high_water_day_key
 	var hr := int(clock.get_datetime().get("hour", 10))
@@ -12967,7 +13329,7 @@ func toggle_terraforming_helmet_op(force_state: int = -1) -> Dictionary:
 		if ui_root != null:
 			ui_root.show_toast("需先起身")
 		return {"ok": false, "reason": "player_resting"}
-	var on_t := (mystery_tour != null and mystery_tour.is_active)
+	var on_t := is_away_from_main_island()
 	var in_i := (interior_stage != null and interior_stage.is_active)
 	var sw_n := (swim_state != null and swim_state.is_in_water())
 	var res := session.commit_op("player", "toggle_terraform_helmet", func() -> Dictionary:
@@ -13270,7 +13632,7 @@ func _sync_cafe_cameo_npc() -> void:
 
 
 func cafe_order_dine_in_op(brew_id: String = "cafe_blend_tide", cool_choice: String = "hot") -> Dictionary:
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		return {"ok": false, "reason": "not_in_cafe"}
 	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "cafe_shop":
 		return {"ok": false, "reason": "not_in_cafe"}
@@ -13307,7 +13669,7 @@ func cafe_order_dine_in_op(brew_id: String = "cafe_blend_tide", cool_choice: Str
 
 
 func cafe_order_takeout_op(brew_id: String = "cafe_blend_tide") -> Dictionary:
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		return {"ok": false, "reason": "not_in_cafe"}
 	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "cafe_shop":
 		return {"ok": false, "reason": "not_in_cafe"}
@@ -13408,9 +13770,9 @@ func _tick_m8_seasonal_runtime(delta: float, on_tour_live: bool) -> void:
 
 
 func _is_main_island_outdoor() -> bool:
-	var on_tour := (mystery_tour != null and mystery_tour.is_active)
+	var away := is_away_from_main_island()
 	var indoor := (interior_stage != null and interior_stage.is_active)
-	return (not on_tour) and (not indoor)
+	return (not away) and (not indoor)
 
 
 func _m8_feedback(ok: bool, text: String, item_id: String = "", delivered_to: String = "") -> void:
@@ -13441,7 +13803,7 @@ func start_seasonal_derby_op(kind: String) -> Dictionary:
 
 
 func settle_seasonal_derby_op() -> Dictionary:
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		return {"ok": false, "reason": "must_be_main_island"}
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "m8_settle_derby", func() -> Dictionary:
@@ -13516,7 +13878,7 @@ func draw_firework_raffle_op() -> Dictionary:
 
 
 func set_firework_queue_op(slot_indices: Array) -> Dictionary:
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		_m8_feedback(false, "请回到主岛后再调整烟花队列")
 		return {"ok": false, "reason": "must_be_main_island"}
 	var res := session.commit_op("player", "m8_set_firework_queue", func() -> Dictionary:
@@ -13532,7 +13894,7 @@ func set_firework_queue_op(slot_indices: Array) -> Dictionary:
 
 
 func buy_october_candy_op() -> Dictionary:
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		return {"ok": false, "reason": "must_be_main_island"}
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "m8_buy_candy", func() -> Dictionary:
@@ -13678,7 +14040,7 @@ func deliver_winter_gift_op(vid: String) -> Dictionary:
 
 
 func claim_dec25_stocking_op() -> Dictionary:
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		_m8_feedback(false, "请回到主岛再开启壁挂长袜")
 		return {"ok": false, "reason": "must_be_main_island"}
 	_guard_clock_before_economic_op()
@@ -13862,6 +14224,8 @@ func get_visual_season_id() -> String:
 		else:
 			m = clampi(int(Time.get_datetime_dict_from_system().get("month", 6)), 1, 12)
 		return ValleyWeatherModelScript.season_for_month(m, ob.chosen_hemisphere)
+	if is_on_harbor():
+		return harbor_excursion.get_harbor_season_id()
 	return clock.get_season_id() if clock != null else "summer"
 
 
@@ -14004,7 +14368,7 @@ func _restore_from_checkin_vista() -> void:
 func _get_effective_isle_render_hour() -> float:
 	if _is_checkin_vista_open():
 		return 10.35
-	var base_h := clock.get_hour_float() if clock != null else 11.5
+	var base_h := harbor_excursion.get_harbor_hour_float() if is_on_harbor() else (clock.get_hour_float() if clock != null else 11.5)
 	if lighting_preview != null and lighting_preview.has_method("effective_render_hour"):
 		return float(lighting_preview.call("effective_render_hour", base_h))
 	return base_h
@@ -14047,7 +14411,7 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 	var eff_h := _get_effective_isle_render_hour()
 	var is_in := interior_stage != null and interior_stage.is_active
 	var checkin_open := _is_checkin_vista_open() and not is_in
-	var s_id := clock.get_season_id()
+	var s_id := harbor_excursion.get_harbor_season_id() if is_on_harbor() else clock.get_season_id()
 	var w_sample := get_live_weather_sample()
 	var w_id := _resolve_live_weather_id(s_id)
 	if checkin_open:
@@ -14518,7 +14882,7 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 		if ui_root != null:
 			ui_root.show_toast("需先起身")
 		return
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		return
 	var pc := get_player_cell()
 	var pre_op_sd := pockets.get_slot(slot_idx)
@@ -14576,7 +14940,7 @@ func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> vo
 			world_props.set_hidden_edit_prop("")
 		ui_root.show_toast("需先起身")
 		return
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		if world_props != null:
 			world_props.set_hidden_edit_prop("")
 		return
@@ -14644,7 +15008,7 @@ func _on_outdoor_stow_committed(pid: String) -> void:
 			world_props.set_hidden_edit_prop("")
 		ui_root.show_toast("需先起身")
 		return
-	if mystery_tour != null and mystery_tour.is_active:
+	if is_away_from_main_island():
 		if world_props != null:
 			world_props.set_hidden_edit_prop("")
 		return
@@ -14933,7 +15297,7 @@ func _on_companion_moment_action_requested(action_id: String, payload: Dictionar
 		var iid := String(payload.get("item_id", ""))
 		if site_s == "home:player" and interior_stage != null and interior_stage.is_active:
 			ui_root.open_decor_mode()
-		elif s_idx >= 0 and not iid.is_empty() and (interior_stage == null or not interior_stage.is_active) and (mystery_tour == null or not mystery_tour.is_active):
+		elif s_idx >= 0 and not iid.is_empty() and (interior_stage == null or not interior_stage.is_active) and not is_away_from_main_island():
 			var sd: Dictionary = pockets.get_slot(s_idx) if pockets != null else {}
 			ui_root.open_outdoor_decor_place(s_idx, iid, String(sd.get("variant", "")))
 
@@ -15327,7 +15691,7 @@ func _on_pentatonic_note_played(_hz: float, actor_pos: Vector3) -> void:
 
 func _build_camera_capture_context() -> Dictionary:
 	var is_in := interior_stage != null and interior_stage.is_active
-	var site_s := interior_stage.site_id if is_in else ("tour" if (mystery_tour != null and mystery_tour.is_active) else "outdoors")
+	var site_s := interior_stage.site_id if is_in else ("harbor" if is_on_harbor() else ("tour" if (mystery_tour != null and mystery_tour.is_active) else "outdoors"))
 	var room_s := interior_stage.room_id if is_in else ""
 	var w_s := _resolve_live_weather_id()
 	return {

@@ -215,7 +215,7 @@ func rebuild_texture() -> void:
 		tile_map.nav_revision,
 		tile_map.semantic_revision,
 		tile_map.placements.size(),
-		"L" if tile_map.is_lake() else "I",
+		"B" if tile_map.is_harbor_bay() else ("L" if tile_map.is_lake() else "I"),
 	]
 	if rev_key == _cached_map_rev and _map_tex != null:
 		return
@@ -325,12 +325,13 @@ func _draw() -> void:
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
 	var is_desk := (_ui_tier == M.TIER_DESKTOP)
+	var is_hb := tile_map != null and tile_map.is_harbor_bay()
 	var is_lk := tile_map != null and tile_map.is_lake()
 	var pad := 10.0 if not is_desk else 14.0
 	var hdr_h := 36.0 if not is_desk else 40.0
 	var iname := custom_island_name
 	if iname.is_empty():
-		if is_tour_map and tile_map != null and not tile_map.island_name.is_empty():
+		if (is_tour_map or is_hb) and tile_map != null and not tile_map.island_name.is_empty():
 			iname = tile_map.island_name
 		elif onboarding != null and not onboarding.island_name.is_empty():
 			iname = onboarding.island_name
@@ -340,11 +341,11 @@ func _draw() -> void:
 			iname = "MaiValley"
 
 	# Biome tag pill right of title
-	var bio_txt := ("素材离岛" if is_tour_map else ("湖区地貌" if is_lk else "海岛地貌"))
+	var bio_txt := ("海湾海港" if is_hb else ("素材离岛" if is_tour_map else ("湖区地貌" if is_lk else "海岛地貌")))
 	var bio_w := roundf(M.measure_text_px(bio_txt, 12) + 46.0)
 	var bio_h := 20.0 if not is_desk else 22.0
 	var bio_r := Rect2(roundf(_close_btn.position.x - 8.0 - bio_w), roundf(_panel_rect.position.y + (hdr_h - bio_h) * 0.5), bio_w, bio_h)
-	M.draw_badge_pill(self, bio_r, "plane" if is_tour_map else ("water" if is_lk else "sun"), bio_txt, Color("#EBF5F2") if (is_lk or is_tour_map) else Color("#FDF5DF"), Color("#7DB5A8") if (is_lk or is_tour_map) else Color("#DEC27A"), Color("#2E645A") if (is_lk or is_tour_map) else Color("#7A591E"))
+	M.draw_badge_pill(self, bio_r, "passport" if is_hb else ("plane" if is_tour_map else ("water" if is_lk else "sun")), bio_txt, Color("#EAF4FA") if is_hb else (Color("#EBF5F2") if (is_lk or is_tour_map) else Color("#FDF5DF")), Color("#7EB0CE") if is_hb else (Color("#7DB5A8") if (is_lk or is_tour_map) else Color("#DEC27A")), Color("#285A7A") if is_hb else (Color("#2E645A") if (is_lk or is_tour_map) else Color("#7A591E")))
 
 	# Header left: Rainbow emblem + title + groove
 	var hx := roundf(_panel_rect.position.x + pad)
@@ -380,7 +381,16 @@ func _draw() -> void:
 	# Right Recessed Dot-Matrix LCD Legend Panel
 	M.draw_lcd_screen(self, _legend_rect, false, true)
 	var entries: Array[Dictionary] = []
-	if is_tour_map:
+	if is_hb:
+		entries = [
+			{"c": M.COL_HOT, "t": "当前位置"},
+			{"c": Color("#D8A886"), "t": "海港广场"},
+			{"c": Color("#B89268"), "t": "双泊位栈桥"},
+			{"c": Color("#E8D8A8"), "t": "潮汐沙滩"},
+			{"c": Color("#7BBFD6"), "t": "山涧溪潭"},
+			{"c": Color("#567465"), "t": "北西松林山"},
+		]
+	elif is_tour_map:
 		entries = [
 			{"c": M.COL_HOT, "t": "当前位置"},
 			{"c": Color("#9E7B56") if is_lk else Color("#B89268"), "t": "返航渡口" if is_lk else "停靠码头"},

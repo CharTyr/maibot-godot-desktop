@@ -160,6 +160,7 @@ func sync_grid_data_texture() -> void:
 		grid_data_tex.update(img)
 	_sync_water_depth_texture()
 	var is_lake_map := tile_map.is_lake()
+	var is_bay_map := tile_map.is_harbor_bay()
 	if mat_water != null:
 		mat_water.set_shader_parameter("land_cells", grid_data_tex)
 		mat_water.set_shader_parameter("water_depth_tex", water_depth_tex)
@@ -176,7 +177,7 @@ func sync_grid_data_texture() -> void:
 		mat_ground.set_shader_parameter("grid_origin", Vector2(IsleTileMapScript.ORIGIN_X, IsleTileMapScript.ORIGIN_Z))
 		mat_ground.set_shader_parameter("grid_dims", Vector2(float(w), float(h)))
 		mat_ground.set_shader_parameter("grid_cell_size", IsleTileMapScript.TILE_SIZE_M)
-		mat_ground.set_shader_parameter("lake_forest_tint", 1.0 if is_lake_map else 0.0)
+		mat_ground.set_shader_parameter("lake_forest_tint", 1.0 if is_lake_map else (0.42 if is_bay_map else 0.0))
 	rebuild_horizon_skirt()
 
 
@@ -331,6 +332,7 @@ func apply_time_of_day(
 	moon_glow_mix: float = 0.0
 ) -> void:
 	var is_lake_now := tile_map != null and tile_map.is_lake()
+	var is_bay_now := tile_map != null and tile_map.is_harbor_bay()
 	var eff_rainbow := clampf(rainbow_amt, 0.0, 1.0)
 	var eff_tide := 0.0 if is_lake_now else clampf(tide_level, -1.0, 1.0)
 	var eff_moon := clampf(moon_glow_mix, 0.0, 1.0)
@@ -348,7 +350,7 @@ func apply_time_of_day(
 		mat_water.set_shader_parameter("lake_mode", is_lake_now)
 		mat_water.set_shader_parameter("lake_lily_enabled", is_lake_now and current_season_id != "winter")
 	if mat_ground != null:
-		mat_ground.set_shader_parameter("lake_forest_tint", 1.0 if is_lake_now else 0.0)
+		mat_ground.set_shader_parameter("lake_forest_tint", 1.0 if is_lake_now else (0.42 if is_bay_now else 0.0))
 	if mat_mist != null:
 		var eff_dim := clampf(maxf(night_dim, (time_shade_bias - 0.45) * 1.6), 0.0, 1.0)
 		mat_mist.set_shader_parameter("night_dim", eff_dim)
@@ -645,7 +647,132 @@ func rebuild_horizon_skirt() -> void:
 		_q(st_cliff, Vector3(xa, by0, za), Vector3(xb, by0, za), Vector3(xb, by0, zb), Vector3(xa, by0, zb), Vector3.UP, uv_stone_b)
 
 	var has_north_ridge := tile_map.is_lake() and not tile_map.is_water_cell(IsleTileMapScript.WIDTH / 2, 0)
-	if has_north_ridge:
+	var is_harbor_bay := tile_map.is_harbor_bay()
+	if is_harbor_bay:
+		# Harbor Bay ("bay" archetype):
+		#   - North & West: alpine pine mountain backdrop welding seamlessly to cz=0 & cx=0 border elevations
+		#   - South & East: open tidal ocean bay water apron + distant scenic eastern sea-stacks
+		var wz_bay := IsleTileMapScript.HEIGHT - 16
+		for cz_b in range(32, IsleTileMapScript.HEIGHT):
+			if tile_map.is_water_cell(0, cz_b):
+				wz_bay = cz_b
+				break
+		var nx_bay := IsleTileMapScript.WIDTH - 16
+		for cx_b in range(32, IsleTileMapScript.WIDTH):
+			if tile_map.is_water_cell(cx_b, 0):
+				nx_bay = cx_b
+				break
+		var z_w_bay := map_z0 + float(wz_bay) * cs
+		var x_n_bay := map_x0 + float(nx_bay) * cs
+
+		# Seamless tidal ocean bay apron wrapping South & East (plus SW and NE open bay flanks)
+		emit_water_rect.call(map_x0 - ext, map_x1 + ext, map_z1, map_z1 + ext)
+		emit_water_rect.call(map_x0 - ext, map_x0, z_w_bay, map_z1)
+		emit_water_rect.call(map_x1, map_x1 + ext, map_z0 - ext, map_z1)
+		emit_water_rect.call(x_n_bay, map_x1, map_z0 - ext, map_z0)
+
+		var y3_b := IsleTileMapScript.tier_y(3)
+		var y4_b := y3_b + IsleTileMapScript.LAYER_HEIGHT_M
+		var g_col_b := Color(1.0, 1.0, 1.0, 1.0)
+		var rock_col_b := _tile_surface_color(IsleTileMapScript.Ground.ROCK_SHORE, IsleTileMapScript.PathKind.NONE)
+		var uv_summit_b := _ramp_uv("wall_cream" if is_winter else "stone_warm")
+
+		# NW corner solid alpine massif
+		_emit_grass_quad(st_grass, map_x0 - ext, map_x0, map_z0 - ext, map_z0, y3_b, g_col_b)
+
+		# Weld every North border column (cx = 0 .. nx_bay-1) smoothly north into the alpine backdrop
+		for cx_n in range(0, nx_bay):
+			var n_xa := map_x0 + float(cx_n) * cs
+			var n_xb := n_xa + cs
+			var n_lv := tile_map.get_height(cx_n, 0)
+			var n_y := IsleTileMapScript.tier_y(n_lv)
+			var n_col := rock_col_b if tile_map.get_ground(cx_n, 0) == IsleTileMapScript.Ground.ROCK_SHORE else g_col_b
+			_emit_grass_quad(st_grass, n_xa, n_xb, map_z0 - ext, map_z0, n_y, n_col)
+			var nxt_lv_n := tile_map.get_height(cx_n + 1, 0) if cx_n + 1 < IsleTileMapScript.WIDTH else 0
+			if nxt_lv_n < n_lv:
+				var ny_ne := IsleTileMapScript.tier_y(nxt_lv_n) if (cx_n + 1 < IsleTileMapScript.WIDTH and not tile_map.is_water_cell(cx_n + 1, 0)) else by0
+				_emit_cliff_span(st_cliff, Vector3(n_xb, 0.0, map_z0 - 52.0), Vector3(n_xb, 0.0, map_z0), n_y, ny_ne, Vector3(1, 0, 0), uv_lip, uv_earth, uv_earth_deep)
+			elif cx_n + 1 < IsleTileMapScript.WIDTH and tile_map.is_water_cell(cx_n + 1, 0):
+				_emit_bank_span(st_cliff, Vector3(n_xb, 0.0, map_z0 - 52.0), Vector3(n_xb, 0.0, map_z0), n_y, by0, Vector3(1, 0, 0), uv_stone_a)
+
+		# Weld every West border row (cz = 0 .. wz_bay-1) smoothly west into the alpine backdrop
+		for cz_w in range(0, wz_bay):
+			var r_za := map_z0 + float(cz_w) * cs
+			var r_zb := r_za + cs
+			var r_lv := tile_map.get_height(0, cz_w)
+			var r_y := IsleTileMapScript.tier_y(r_lv)
+			var r_col := rock_col_b if tile_map.get_ground(0, cz_w) == IsleTileMapScript.Ground.ROCK_SHORE else g_col_b
+			_emit_grass_quad(st_grass, map_x0 - ext, map_x0, r_za, r_zb, r_y, r_col)
+			var next_lv := tile_map.get_height(0, cz_w + 1) if cz_w + 1 < IsleTileMapScript.HEIGHT else 0
+			if next_lv < r_lv:
+				var ny_w := IsleTileMapScript.tier_y(next_lv) if (cz_w + 1 < IsleTileMapScript.HEIGHT and not tile_map.is_water_cell(0, cz_w + 1)) else by0
+				_emit_cliff_span(st_cliff, Vector3(map_x0, 0.0, r_zb), Vector3(map_x0 - 52.0, 0.0, r_zb), r_y, ny_w, Vector3(0, 0, 1), uv_lip, uv_earth, uv_earth_deep)
+			elif cz_w + 1 < IsleTileMapScript.HEIGHT and tile_map.is_water_cell(0, cz_w + 1):
+				_emit_bank_span(st_cliff, Vector3(map_x0, 0.0, r_zb), Vector3(map_x0 - 52.0, 0.0, r_zb), r_y, by0, Vector3(0, 0, 1), uv_stone_a)
+
+		# Organic L4 northern alpine step beyond N ridge (stopping cleanly west of eastern sea headland!)
+		var n_step_end_x := minf(x_n_bay - 14.0, map_x1 - 24.0)
+		if n_step_end_x > map_x0 - 30.0:
+			_emit_grass_quad(st_grass, map_x0 - ext, n_step_end_x, map_z0 - ext, map_z0 - 15.0, y4_b, g_col_b)
+			var bx_s := map_x0 - 44.0
+			while bx_s < n_step_end_x:
+				var bx_s1 := minf(bx_s + 14.0, n_step_end_x)
+				var b_jog := float(posmod(int(absf(bx_s * 11.0)), 3)) * 1.35
+				var z_lip_b := map_z0 - 15.0 + b_jog
+				if b_jog > 0.1:
+					_emit_grass_quad(st_grass, bx_s, bx_s1, map_z0 - 15.0, z_lip_b, y4_b, g_col_b)
+				_emit_cliff_span(st_cliff, Vector3(bx_s1, 0.0, z_lip_b), Vector3(bx_s, 0.0, z_lip_b), y4_b, y3_b, Vector3(0, 0, 1), uv_lip, uv_earth, uv_earth_deep)
+				bx_s = bx_s1
+			_emit_cliff_span(st_cliff, Vector3(n_step_end_x, 0.0, map_z0 - ext * 0.5), Vector3(n_step_end_x, 0.0, map_z0 - 15.0), y4_b, y3_b, Vector3(1, 0, 0), uv_lip, uv_earth, uv_earth_deep)
+
+		# Sculpted alpine peaks framing ONLY North & West (leaving East & South open ocean bay!)
+		var emit_bay_peak := func(pcx: float, pcz: float, base_rx: float, base_rz: float, base_y: float, total_h: float, tiers: int) -> void:
+			var prev_y := base_y
+			for ti in range(tiers):
+				var frac0 := float(ti) / float(tiers)
+				var frac1 := float(ti + 1) / float(tiers)
+				var shrink := lerpf(1.0, 0.30, pow(frac0, 0.85))
+				var rx_t := maxf(4.0, base_rx * shrink)
+				var rz_t := maxf(4.0, base_rz * shrink)
+				var top_y := base_y + total_h * frac1
+				var is_summit := (ti >= tiers - 1)
+				var tier_lip := uv_summit_b if (is_summit or (is_winter and ti >= tiers - 2)) else uv_lip
+				var tier_wall := uv_stone_a if (ti >= 1) else uv_earth
+				var tier_top_col := rock_col_b if (is_summit and not is_winter) else g_col_b
+				_emit_grass_quad(st_grass, pcx - rx_t, pcx + rx_t, pcz - rz_t, pcz + rz_t, top_y, tier_top_col)
+				_emit_cliff_span(st_cliff, Vector3(pcx - rx_t, 0.0, pcz - rz_t), Vector3(pcx + rx_t, 0.0, pcz - rz_t), top_y, prev_y, Vector3(0, 0, -1), tier_lip, tier_wall, uv_earth_deep, uv_stone_b, Vector2(-1.0, -1.0), true, true)
+				_emit_cliff_span(st_cliff, Vector3(pcx + rx_t, 0.0, pcz + rz_t), Vector3(pcx - rx_t, 0.0, pcz + rz_t), top_y, prev_y, Vector3(0, 0, 1), tier_lip, tier_wall, uv_earth_deep, uv_stone_b, Vector2(-1.0, -1.0), true, true)
+				_emit_cliff_span(st_cliff, Vector3(pcx - rx_t, 0.0, pcz + rz_t), Vector3(pcx - rx_t, 0.0, pcz - rz_t), top_y, prev_y, Vector3(-1, 0, 0), tier_lip, tier_wall, uv_earth_deep, uv_stone_b, Vector2(-1.0, -1.0), true, true)
+				_emit_cliff_span(st_cliff, Vector3(pcx + rx_t, 0.0, pcz - rz_t), Vector3(pcx + rx_t, 0.0, pcz + rz_t), top_y, prev_y, Vector3(1, 0, 0), tier_lip, tier_wall, uv_earth_deep, uv_stone_b, Vector2(-1.0, -1.0), true, true)
+				prev_y = top_y
+
+		# West alpine mountain sierra behind the western pine rows
+		emit_bay_peak.call(map_x0 - 38.0, -56.0, 16.0, 18.0, y3_b, 22.0, 4)
+		emit_bay_peak.call(map_x0 - 35.0, -20.0, 15.0, 17.0, y3_b, 26.0, 5)
+		emit_bay_peak.call(map_x0 - 40.0,  16.0, 17.0, 18.0, y3_b, 24.0, 4)
+		emit_bay_peak.call(map_x0 - 36.0,  42.0, 14.0, 14.0, y3_b, 17.0, 4)
+		# North alpine mountain range behind the northern pine forest (tapering down toward East bay)
+		emit_bay_peak.call(-76.0, map_z0 - 34.0, 24.0, 14.0, y4_b, 22.0, 5)
+		emit_bay_peak.call(-20.0, map_z0 - 36.0, 26.0, 14.0, y4_b, 25.0, 5)
+		emit_bay_peak.call( 34.0, map_z0 - 34.0, 22.0, 13.0, y4_b, 18.0, 4)
+
+		# Distant picturesque sea-stacks far out in the East ocean bay (South stays 100% open!)
+		var bay_stacks: Array[Array] = [
+			[map_x1 + 32.0, -28.0, 10.5, 8.0, 1.25],
+			[map_x1 + 28.0,  34.0,  9.5, 7.2, 1.10],
+		]
+		for bstk in bay_stacks:
+			var sx_b := float(bstk[0])
+			var sz_b := float(bstk[1])
+			var srx_b := float(bstk[2])
+			var srz_b := float(bstk[3])
+			var sh_b := float(bstk[4])
+			_emit_grass_quad(st_grass, sx_b - srx_b, sx_b + srx_b, sz_b - srz_b, sz_b + srz_b, sh_b, g_col_b)
+			_emit_cliff_span(st_cliff, Vector3(sx_b - srx_b, 0.0, sz_b - srz_b), Vector3(sx_b + srx_b, 0.0, sz_b - srz_b), sh_b, by0, Vector3(0, 0, -1), uv_lip, uv_stone_a, uv_earth_deep)
+			_emit_cliff_span(st_cliff, Vector3(sx_b + srx_b, 0.0, sz_b + srz_b), Vector3(sx_b - srx_b, 0.0, sz_b + srz_b), sh_b, by0, Vector3(0, 0, 1), uv_lip, uv_stone_a, uv_earth_deep)
+			_emit_cliff_span(st_cliff, Vector3(sx_b - srx_b, 0.0, sz_b + srz_b), Vector3(sx_b - srx_b, 0.0, sz_b - srz_b), sh_b, by0, Vector3(-1, 0, 0), uv_lip, uv_stone_a, uv_earth_deep)
+			_emit_cliff_span(st_cliff, Vector3(sx_b + srx_b, 0.0, sz_b - srz_b), Vector3(sx_b + srx_b, 0.0, sz_b + srz_b), sh_b, by0, Vector3(1, 0, 0), uv_lip, uv_stone_a, uv_earth_deep)
+	elif has_north_ridge:
 		# Find exact west & east shore rows where the border transitions from mountain ridge into southern lake
 		var wz_row := IsleTileMapScript.HEIGHT - 12
 		for cz in range(40, IsleTileMapScript.HEIGHT):

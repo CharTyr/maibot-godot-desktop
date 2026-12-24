@@ -207,7 +207,9 @@
           "id": "course_clam_chowder",
           "name": "海风奶油浓汤",
           "ingredients": {"manila_clam": 2, "crop_potato": 1},
+          "lake_ingredients": {"forage_chanterelle": 2, "crop_potato": 1},
           "secret_item": "sea_scallop",
+          "lake_secret_item": "forage_pine_mushroom",
           "reward_item": "rug_harvest_hearth"
         },
         {
@@ -224,6 +226,7 @@
           "ingredients": {"crop_potato": 1, "crop_carrot": 1},
           "any_category": "fish",
           "secret_item": "fish_red_snapper",
+          "lake_secret_item": "fish_black_bass",
           "reward_item": "furn_harvest_wheat_decor"
         },
         {
@@ -232,6 +235,7 @@
           "ingredients": {"crop_tomato": 1, "crop_wheat": 1},
           "any_fish_min_price": 400,
           "secret_item": "fish_olive_flounder",
+          "lake_secret_item": "fish_lake_trout",
           "reward_item": "furn_harvest_cornucopia",
           "grand_bonus_item": "furn_harvest_feast_table",
           "unlock_recipes": [
@@ -318,7 +322,7 @@
     {"id": "diy_cherry_blossom_branches", "name": "陶瓶樱枝花艺", "output": "furn_cherry_blossom_branches", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 8, "tree_branch": 4, "clay": 5}},
     {"id": "diy_cherry_blossom_pond_stone", "name": "落樱庭院石池", "output": "furn_cherry_blossom_pond_stone", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 3, "stone": 10}},
     {"id": "diy_sakura_petal_pile", "name": "纷飞樱瓣花毯", "output": "furn_sakura_petal_pile", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 5}},
-    {"id": "diy_harvest_chair", "name": "丰收橡木餐椅", "output": "furn_harvest_chair", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"wood_regular": 4, "crop_wheat": 2}},
+    {"id": "diy_harvest_chair", "name": "丰收橡木餐椅", "output": "furn_harvest_chair", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"wood_normal": 4, "crop_wheat": 2}},
     {"id": "diy_harvest_table_setting", "name": "丰收餐桌摆饰", "output": "furn_harvest_table_setting", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"clay": 3, "crop_pumpkin_orange": 1}},
     {"id": "diy_harvest_hearth", "name": "秋韵砖石壁炉", "output": "furn_harvest_hearth", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"stone": 8, "clay": 6, "wood_hard": 4}},
     {"id": "diy_harvest_platter", "name": "丰收满载果盘", "output": "furn_harvest_platter", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"wood_soft": 3, "crop_tomato": 1, "crop_carrot": 1}},

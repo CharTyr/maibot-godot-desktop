@@ -408,7 +408,7 @@
     {"id": "mp_gift_1", "title": "给伙伴带份顺手小礼", "place": "心意", "stat": "gifts_given", "target": 1, "reward": 200, "icon": "heart", "pip_icon": "heart", "pips_max": 1, "biome": "any", "weather_pref": "any"},
     {"id": "mp_sell_500", "title": "带点山货去小屋换零花", "place": "小屋", "stat": "bells_earned", "target": 100, "reward": 200, "icon": "bell_bag", "pip_icon": "coin", "pips_max": 1, "biome": "any", "weather_pref": "any"},
     {"id": "mp_photo_1", "title": "用拍立得留张今日风景", "place": "留影", "stat": "photos_taken", "target": 1, "reward": 200, "icon": "camera", "pip_icon": "camera", "pips_max": 1, "biome": "any", "weather_pref": "clear"},
-    {"id": "mp_place_1", "title": "给屋里或院子新添件摆设", "place": "小窝", "stat": "decor_placed_peak", "target": 1, "reward": 200, "icon": "lamp", "pip_icon": "lamp", "pips_max": 1, "biome": "any", "weather_pref": "rain"},
+    {"id": "mp_place_1", "title": "给屋里或院子新添件摆设", "place": "小窝", "stat": "decor_placed_actions", "target": 1, "reward": 200, "icon": "lamp", "pip_icon": "lamp", "pips_max": 1, "biome": "any", "weather_pref": "rain"},
     {"id": "mp_diy_1", "title": "在工作台敲打一件小手作", "place": "手作", "stat": "diy_crafted", "target": 1, "reward": 200, "icon": "diy_card", "pip_icon": "diy_card", "pips_max": 1, "biome": "any", "weather_pref": "rain"},
     {"id": "mp_fish_3", "title": "去水边抛竿钓会儿鱼", "place": "水岸", "stat": "fish_caught", "target": 1, "reward": 200, "icon": "fish", "pip_icon": "fish", "pips_max": 1, "biome": "any", "requires_tool": "rod", "weather_pref": "rain"},
     {"id": "mp_bug_3", "title": "追着花间小虫挥一网", "place": "花丛", "stat": "bugs_caught", "target": 1, "reward": 200, "icon": "butterfly", "pip_icon": "butterfly", "pips_max": 1, "biome": "any", "requires_tool": "net", "weather_pref": "clear"},

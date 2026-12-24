@@ -54,6 +54,8 @@ var _sv_cached_hue: float = -1.0
 var _hue_tex: ImageTexture = null
 var _hex_input: LineEdit = null
 var _hex_syncing: bool = false
+var _layout_dirty: bool = true
+var _last_layout_key: String = ""
 
 
 func _init() -> void:
@@ -63,7 +65,12 @@ func _init() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	_build_textures()
 	_build_hex_input()
-	resized.connect(_recompute_layout)
+	resized.connect(func() -> void:
+		_layout_dirty = true
+		if is_open:
+			_recompute_layout()
+			queue_redraw()
+	)
 
 
 func _build_textures() -> void:
@@ -124,6 +131,8 @@ func open_picker(p_slot_kind: String, p_title: String, p_color: Color, p_anchor_
 	_rebuild_sv_texture()
 	_sync_hex_input()
 	_dragging = ""
+	_kstate.reset(self)
+	_layout_dirty = true
 	is_open = true
 	visible = true
 	_recompute_layout()
@@ -143,6 +152,7 @@ func close_confirm() -> void:
 	is_open = false
 	visible = false
 	_dragging = ""
+	_kstate.reset(self)
 	if _hex_input != null and _hex_input.has_focus():
 		_hex_input.release_focus()
 	color_confirmed.emit(chosen)
@@ -155,6 +165,7 @@ func close_cancel() -> void:
 	is_open = false
 	visible = false
 	_dragging = ""
+	_kstate.reset(self)
 	if _hex_input != null and _hex_input.has_focus():
 		_hex_input.release_focus()
 	color_canceled.emit(orig)
@@ -297,14 +308,24 @@ func _recompute_layout() -> void:
 	_hit_map["old_chip"] = _old_chip_rect
 	for qd in _quick_rects:
 		_hit_map[String(qd["id"])] = qd["rect"]
+	_layout_dirty = false
+	_last_layout_key = "%d|%d|%s|%d|%d|%d|%d" % [
+		int(size.x), int(size.y), slot_kind,
+		int(anchor_r.position.x), int(anchor_r.position.y), int(anchor_r.size.x), int(anchor_r.size.y)
+	]
 
 
 func _draw() -> void:
 	if not is_open:
 		return
-	_recompute_layout()
-	# Subtle veil aligned pixel-accurately over the right customization column only (left 3D stage stays crystal bright!)
 	var anchor_r := _resolved_anchor_rect()
+	var lk := "%d|%d|%s|%d|%d|%d|%d" % [
+		int(size.x), int(size.y), slot_kind,
+		int(anchor_r.position.x), int(anchor_r.position.y), int(anchor_r.size.x), int(anchor_r.size.y)
+	]
+	if _layout_dirty or lk != _last_layout_key or not _card_rect.has_area():
+		_recompute_layout()
+	# Subtle veil aligned pixel-accurately over the right customization column only (left 3D stage stays crystal bright!)
 	var veil_r := anchor_r if anchor_r.has_area() else Rect2(Vector2.ZERO, size)
 	M._draw_round_box(self, veil_r, Color(0.18, 0.14, 0.12, 0.22), Color(0, 0, 0, 0), 0, 6)
 
@@ -385,6 +406,8 @@ func _gui_input(ev: InputEvent) -> void:
 		return
 	if ev is InputEventMouseMotion:
 		var mm := ev as InputEventMouseMotion
+		if not _dragging.is_empty() and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			_dragging = ""
 		if _dragging == "sv":
 			_update_sv_from_pos(mm.position)
 			accept_event()

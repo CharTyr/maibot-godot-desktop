@@ -1199,9 +1199,7 @@ func _mount_scene_objects() -> void:
 	world_props.setup(tile_map, cat, db)
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	_sync_main_island_npcs()
-	world_props.sync_m5_world_effects(diving, designs)
-	if world_props.has_method("sync_plaza_easel"):
-		world_props.call("sync_plaza_easel", ugc_registry, designs)
+	world_props.sync_m5_world_effects(diving, designs, ugc_registry)
 
 	var spawn_c := _get_initial_spawn_cell()
 	var spawn_acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
@@ -5639,7 +5637,7 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	_sync_main_island_npcs()
 	world_props.set_camera_view_acre(acre, rad_r, true)
-	world_props.sync_m5_world_effects(diving, designs)
+	world_props.sync_m5_world_effects(diving, designs, ugc_registry)
 	# Apply the player's newly selected appearance preset immediately!
 	_apply_player_preset(onboarding.player_preset, tile_map.cell_center_world(spawn_c.x, spawn_c.y))
 	if player_actor != null:
@@ -8916,7 +8914,7 @@ func _tick_running_food_freshness(delta: float) -> void:
 	if not _has_any_perishable_food():
 		return
 	var chilled := home != null and home.has_placed_fridge(db, tile_map)
-	var max_slots: int = int(home.storage_cap) if home != null else 40
+	var max_slots: int = home.get_storage_capacity() if home != null else IsleHomeScript.TENT_CHEST_STORAGE_CAPACITY
 	var fr_box := {"spoiled_count": 0, "state_changed": false}
 	var tx := session.commit_op("system", "tick_food_freshness", func() -> Dictionary:
 		var fr := food_ecology.advance_running_freshness(step_s, pockets, home, db, chilled, max_slots, tile_map)

@@ -167,6 +167,9 @@ var _rock_pool_sig: String = ""
 var _plaza_easel_node: Node3D = null
 var _plaza_easel_info: Dictionary = {}
 var _plaza_easel_sig: String = ""
+var _plaza_easel_blocked_map: IsleTileMapScript = null
+var _ugc_registry_ref: Variant = null
+var _designs_ref: Variant = null
 var _tour_crate_node: Node3D = null
 var _tour_crate_world_pos: Vector3 = Vector3.INF
 var _tour_crate_last_sig: String = ""
@@ -260,7 +263,14 @@ func _exit_tree() -> void:
 	_billboard_bugs.clear()
 	_rock_pool_nodes.clear()
 	_rock_pool_cells.clear()
+	if _plaza_easel_blocked_map != null and _plaza_easel_blocked_map.has_method("clear_runtime_blocked_cell"):
+		_plaza_easel_blocked_map.clear_runtime_blocked_cell("plaza_easel")
+	_plaza_easel_blocked_map = null
+	_plaza_easel_node = null
+	_plaza_easel_sig = ""
 	_plaza_easel_info.clear()
+	_ugc_registry_ref = null
+	_designs_ref = null
 	_island_flag_rigs.clear()
 	_tree_spots_by_acre.clear()
 	_fish_shadow_mesh_cache.clear()
@@ -799,6 +809,7 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 	_tour_crate_node = null
 	_tour_crate_world_pos = Vector3.INF
 	_tour_crate_last_sig = ""
+	_clear_plaza_easel()
 	if tile_map == null:
 		return
 	var home_is_lake: bool = (home_is_lake_override == 1) if home_is_lake_override >= 0 else tile_map.is_lake()
@@ -810,6 +821,8 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 		else:
 			_build_resident_services_tent(onboarding)
 		_build_airport_dock_and_seaplane()
+		if _ugc_registry_ref != null:
+			sync_plaza_easel(_ugc_registry_ref, _designs_ref)
 	_register_subtree_outdoor_lights(_landmarks_root, "")
 	sync_bridges()
 	_build_boundary_horizon_framing(is_tour_island)
@@ -5987,8 +6000,12 @@ func sync_m5_world_effects(diving: Variant, designs: Variant, ugc_registry: Vari
 	## Syncs floating 3D sea otter `otter_langzhe`, custom design 1.92x1.92m ground mats, and optional G10 plaza easel!
 	if _critters_root == null or tile_map == null:
 		return
+	if designs != null:
+		_designs_ref = designs
 	if ugc_registry != null:
-		sync_plaza_easel(ugc_registry, designs)
+		_ugc_registry_ref = ugc_registry
+	if _ugc_registry_ref != null:
+		sync_plaza_easel(_ugc_registry_ref, _designs_ref if _designs_ref != null else designs)
 	# Sea otter visual spawning deferred; keep custom ground design mats active.
 	if _otter_node != null and is_instance_valid(_otter_node):
 		_otter_node.visible = false
@@ -7837,32 +7854,63 @@ static func _sanitize_easel_image(src: Image) -> Image:
 	return Image.create_from_data(img.get_width(), img.get_height(), false, Image.FORMAT_RGBA8, raw)
 
 
+func _clear_plaza_easel() -> void:
+	if _plaza_easel_blocked_map != null and _plaza_easel_blocked_map.has_method("clear_runtime_blocked_cell"):
+		_plaza_easel_blocked_map.clear_runtime_blocked_cell("plaza_easel")
+	_plaza_easel_blocked_map = null
+	if _plaza_easel_node != null and is_instance_valid(_plaza_easel_node):
+		if _plaza_easel_node.get_parent() != null:
+			_plaza_easel_node.get_parent().remove_child(_plaza_easel_node)
+		_plaza_easel_node.queue_free()
+	_plaza_easel_node = null
+	_plaza_easel_sig = ""
+	_plaza_easel_info = {"active": false, "slot_id": "plaza_easel"}
+
+
 func _resolve_plaza_easel_cell() -> Vector2i:
-	if tile_map == null:
+	if tile_map == null or not tile_map.landmarks.has("plaza_origin"):
 		return Vector2i(-1, -1)
 	var po := tile_map.get_plaza_origin()
+	# Flank the west/east sides of the 6x5 plaza; NEVER occupy the south center gateway (po.x+2..3, po.y+4) or cabin apron!
 	var cands: Array[Vector2i] = [
 		Vector2i(po.x - 1, po.y + 2),
 		Vector2i(po.x - 1, po.y + 3),
 		Vector2i(po.x + 6, po.y + 2),
-		Vector2i(po.x + 2, po.y + 4),
+		Vector2i(po.x + 6, po.y + 3),
+		Vector2i(po.x - 1, po.y + 1),
+		Vector2i(po.x + 6, po.y + 1),
 	]
+	var fallback_non_blocking := Vector2i(-1, -1)
 	for cand in cands:
 		if not tile_map.in_bounds(cand.x, cand.y):
 			continue
-		if tile_map.is_water_cell(cand.x, cand.y):
+		if tile_map.is_water_cell(cand.x, cand.y) or tile_map.is_bridge_cell(cand.x, cand.y):
+			continue
+		if tile_map.is_boundary_ridge(cand.x, cand.y) or tile_map.is_gatehouse_cell(cand.x, cand.y):
+			continue
+		if tile_map.is_plaza_landmark_cell(cand.x, cand.y) or tile_map.is_plaza_curb_clearance_cell(cand.x, cand.y):
+			continue
+		if tile_map.is_building_doorway_or_apron_cell(cand.x, cand.y):
+			continue
+		if not tile_map.get_ramp_at(cand.x, cand.y).is_empty():
+			continue
+		if not tile_map.get_placement_at(cand.x, cand.y).is_empty():
 			continue
 		if tile_map.get_any_placement_at(cand.x, cand.y).is_empty():
 			return cand
-	return cands[0]
+		if fallback_non_blocking.x < 0:
+			fallback_non_blocking = cand
+	return fallback_non_blocking
 
 
 func sync_plaza_easel(ugc_registry: Variant, designs: Variant) -> Dictionary:
 	## G10 Outdoor Community Plaza Easel: displays ugc_registry.get_exhibition_slot("plaza_easel") pattern via IsleDesigns.
+	if ugc_registry != null:
+		_ugc_registry_ref = ugc_registry
+	if designs != null:
+		_designs_ref = designs
 	if tile_map == null or _last_is_tour_island:
-		if _plaza_easel_node != null and is_instance_valid(_plaza_easel_node):
-			_plaza_easel_node.visible = false
-		_plaza_easel_info = {"active": false, "slot_id": "plaza_easel"}
+		_clear_plaza_easel()
 		return _plaza_easel_info
 
 	var slot_d: Dictionary = {}
@@ -7888,16 +7936,25 @@ func sync_plaza_easel(ugc_registry: Variant, designs: Variant) -> Dictionary:
 
 	var cell := _resolve_plaza_easel_cell()
 	if cell.x < 0 or not tile_map.in_bounds(cell.x, cell.y):
-		return {"active": false, "slot_id": "plaza_easel"}
+		_clear_plaza_easel()
+		return _plaza_easel_info
 	var wp := tile_map.cell_center_world(cell.x, cell.y)
 	var wy := tile_map.world_surface_y(wp.x, wp.z)
 	var world_pos := Vector3(wp.x, wy, wp.z)
 
-	var new_sig := "%d|%d,%d|%s|%d|%s" % [tile_map.get_instance_id(), cell.x, cell.y, design_id, design_rev, placard_title]
+	var new_sig := "%d|%d|%d,%d|%s|%d|%s" % [tile_map.get_instance_id(), tile_map.reset_epoch, cell.x, cell.y, design_id, design_rev, placard_title]
 	if new_sig == _plaza_easel_sig and _plaza_easel_node != null and is_instance_valid(_plaza_easel_node):
+		if _plaza_easel_blocked_map != tile_map and _plaza_easel_blocked_map != null and _plaza_easel_blocked_map.has_method("clear_runtime_blocked_cell"):
+			_plaza_easel_blocked_map.clear_runtime_blocked_cell("plaza_easel")
+		tile_map.set_runtime_blocked_cell("plaza_easel", cell)
+		_plaza_easel_blocked_map = tile_map
 		_plaza_easel_node.visible = true
 		return _plaza_easel_info
 
+	if _plaza_easel_blocked_map != tile_map and _plaza_easel_blocked_map != null and _plaza_easel_blocked_map.has_method("clear_runtime_blocked_cell"):
+		_plaza_easel_blocked_map.clear_runtime_blocked_cell("plaza_easel")
+	tile_map.set_runtime_blocked_cell("plaza_easel", cell)
+	_plaza_easel_blocked_map = tile_map
 	_plaza_easel_sig = new_sig
 	if _plaza_easel_node != null and is_instance_valid(_plaza_easel_node):
 		if _plaza_easel_node.get_parent() != null:

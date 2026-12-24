@@ -58,6 +58,7 @@ var last_lake_shadow_vec: Vector4 = Vector4(0.0, 1.0, 0.0, 0.0)
 var indoor_lighting_override: bool = false
 var indoor_has_open_window: bool = true
 var indoor_ceiling_light_on: bool = true
+var _last_indoor_sun_vis: float = -2.0
 
 
 func set_indoor_lighting_override(active: bool, has_open_window: bool = true, ceiling_light_on: bool = true) -> void:
@@ -176,18 +177,47 @@ func _extract_reusable_isle_args(u_args: PackedStringArray) -> PackedStringArray
 	return out
 
 
+func _reset_host_state_for_isle_boot() -> void:
+	indoor_lighting_override = false
+	indoor_has_open_window = true
+	indoor_ceiling_light_on = true
+	_last_indoor_sun_vis = -2.0
+	lake_mountain_shadow_active = false
+	last_lake_shadow_vec = Vector4(0.0, 1.0, 0.0, 0.0)
+	RenderingServer.global_shader_parameter_set("mv_lake_shadow", last_lake_shadow_vec)
+	pixel_scale_override = 0
+	cam_zoom_scale = 1.0
+	_free_cam_zoom_factor = 1.0
+	is_mouse_peeking = false
+	mouse_peek_button = 0
+	cam_latched_yaw_offset_deg = 0.0
+	cam_drag_yaw_offset_deg = 0.0
+	cam_current_yaw_offset_deg = 0.0
+	cam_yaw_deg = cam_base_yaw_deg
+	if scene_loader != null:
+		scene_loader.reset_mirror_state()
+	if catalog != null:
+		catalog.clear_indoor_daylight_field()
+		if catalog.has_method("set_indoor_room_lighting_state"):
+			catalog.call("set_indoor_room_lighting_state", false, true, true)
+		if catalog.has_method("set_indoor_sun_vis"):
+			catalog.call("set_indoor_sun_vis", -1.0)
+
+
 func boot_isle_kernel(p_args: PackedStringArray, p_custom_save_root: String = "") -> Dictionary:
 	if not p_custom_save_root.is_empty():
 		_isle_custom_save_root = p_custom_save_root
 	if isle_kernel != null and is_instance_valid(isle_kernel):
 		var old_k := isle_kernel
 		isle_kernel = null
-		if old_k.has_method("shutdown_kernel"):
-			old_k.call("shutdown_kernel")
 		if old_k.get_parent() == self:
+			# Removing from tree triggers _exit_tree() -> idempotent shutdown_kernel() once.
 			remove_child(old_k)
+		elif old_k.has_method("shutdown_kernel"):
+			old_k.call("shutdown_kernel")
 		old_k.name = "IsleKernelClosing"
 		old_k.queue_free()
+	_reset_host_state_for_isle_boot()
 	var _leaf_pins: Array = (load("res://scripts/isle/core/isle_boot_warmup.gd")).prewarm_leaf_first()
 	var kernel_sc := load("res://scripts/isle/core/isle_kernel.gd")
 	_leaf_pins.clear()
@@ -332,66 +362,127 @@ func _build_environment_and_lights() -> void:
 
 static var _cached_meadow_noise_lut: ImageTexture = null
 
-static func _lut_hash(ix: int, iy: int, seed_off: int) -> float:
-	var x: int = (ix & 255) + seed_off * 131
-	var y: int = (iy & 255) + seed_off * 977
-	var n: int = (x * 374761393 + y * 668265263) & 0x7FFFFFFF
-	n = ((n ^ (n >> 13)) * 1274126177) & 0x7FFFFFFF
-	return float((n ^ (n >> 16)) & 0xFFFF) / 65535.0
-
-
-static func _lut_tile_vnoise(px: float, py: float, period: int, seed_off: int) -> float:
-	var ix: int = int(floorf(px))
-	var iy: int = int(floorf(py))
-	var fx: float = px - float(ix)
-	var fy: float = py - float(iy)
-	fx = fx * fx * (3.0 - 2.0 * fx)
-	fy = fy * fy * (3.0 - 2.0 * fy)
-	var x0: int = posmod(ix, period)
-	var y0: int = posmod(iy, period)
-	var x1: int = (x0 + 1) % period
-	var y1: int = (y0 + 1) % period
-	var a: float = _lut_hash(x0, y0, seed_off)
-	var b: float = _lut_hash(x1, y0, seed_off)
-	var c: float = _lut_hash(x0, y1, seed_off)
-	var d: float = _lut_hash(x1, y1, seed_off)
-	return lerpf(lerpf(a, b, fx), lerpf(c, d, fx), fy)
+static func _lut_build_grid(period: int, seed_off: int) -> PackedFloat32Array:
+	var grid := PackedFloat32Array()
+	grid.resize(period * period)
+	var idx: int = 0
+	for iy in range(period):
+		var y_base: int = ((iy & 255) + seed_off * 977) * 668265263
+		for ix in range(period):
+			var x_base: int = ((ix & 255) + seed_off * 131) * 374761393
+			var n: int = (x_base + y_base) & 0x7FFFFFFF
+			n = ((n ^ (n >> 13)) * 1274126177) & 0x7FFFFFFF
+			grid[idx] = float((n ^ (n >> 16)) & 0xFFFF) / 65535.0
+			idx += 1
+	return grid
 
 
 static func _build_meadow_noise_lut() -> ImageTexture:
 	if _cached_meadow_noise_lut != null:
 		return _cached_meadow_noise_lut
-	var sz: int = 256
-	var expected_len: int = sz * sz * 4
-	var cache_path := "user://meadow_noise_lut_v1.bin"
-	if FileAccess.file_exists(cache_path):
-		var cached_bytes := FileAccess.get_file_as_bytes(cache_path)
-		if cached_bytes.size() == expected_len:
-			var c_img := Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, cached_bytes)
-			_cached_meadow_noise_lut = ImageTexture.create_from_image(c_img)
-			return _cached_meadow_noise_lut
-	var inv_sz: float = 1.0 / float(sz)
+	# Fast periodic LUT (~2ms, zero disk I/O): evaluate all 5 periodic value-noise octaves
+	# on a 66x66 wrapped grid (Nyquist 32 > max period 22) using precomputed flat hash tables,
+	# then upscale 4x in C++ via cubic interpolation and crop the seamless 256x256 interior.
+	var g5: PackedFloat32Array = _lut_build_grid(5, 1)
+	var g10: PackedFloat32Array = _lut_build_grid(10, 2)
+	var g22: PackedFloat32Array = _lut_build_grid(22, 3)
+	var g9: PackedFloat32Array = _lut_build_grid(9, 4)
+	var g18: PackedFloat32Array = _lut_build_grid(18, 5)
+
+	const BASE_SZ: int = 64
+	const PAD_SZ: int = 66
+	var inv_base: float = 1.0 / float(BASE_SZ)
 	var bytes := PackedByteArray()
-	bytes.resize(expected_len)
+	bytes.resize(PAD_SZ * PAD_SZ * 4)
 	var idx: int = 0
-	for y in range(sz):
-		var uy: float = float(y) * inv_sz
-		for x in range(sz):
-			var ux: float = float(x) * inv_sz
-			var macro_n: float = 0.67 * _lut_tile_vnoise(ux * 5.0, uy * 5.0, 5, 1) + 0.33 * _lut_tile_vnoise(ux * 10.0, uy * 10.0, 10, 2)
-			var mid_n: float = _lut_tile_vnoise(ux * 22.0, uy * 22.0, 22, 3)
-			var clump_n: float = 0.67 * _lut_tile_vnoise(ux * 9.0, uy * 9.0, 9, 4) + 0.33 * _lut_tile_vnoise(ux * 18.0, uy * 18.0, 18, 5)
-			var grain_n: float = _lut_hash(x, y, 7)
-			bytes[idx] = clampi(int(roundf(macro_n * 255.0)), 0, 255)
-			bytes[idx + 1] = clampi(int(roundf(mid_n * 255.0)), 0, 255)
-			bytes[idx + 2] = clampi(int(roundf(clump_n * 255.0)), 0, 255)
-			bytes[idx + 3] = clampi(int(roundf(grain_n * 255.0)), 0, 255)
+	for py_i in range(-1, BASE_SZ + 1):
+		var uy: float = fposmod(float(py_i) * inv_base, 1.0)
+		var y5_f: float = uy * 5.0
+		var y5_0: int = int(y5_f) % 5
+		var y5_1: int = (y5_0 + 1) % 5
+		var fy5: float = y5_f - floorf(y5_f)
+		fy5 = fy5 * fy5 * (3.0 - 2.0 * fy5)
+		var r5_0: int = y5_0 * 5
+		var r5_1: int = y5_1 * 5
+
+		var y10_f: float = uy * 10.0
+		var y10_0: int = int(y10_f) % 10
+		var y10_1: int = (y10_0 + 1) % 10
+		var fy10: float = y10_f - floorf(y10_f)
+		fy10 = fy10 * fy10 * (3.0 - 2.0 * fy10)
+		var r10_0: int = y10_0 * 10
+		var r10_1: int = y10_1 * 10
+
+		var y22_f: float = uy * 22.0
+		var y22_0: int = int(y22_f) % 22
+		var y22_1: int = (y22_0 + 1) % 22
+		var fy22: float = y22_f - floorf(y22_f)
+		fy22 = fy22 * fy22 * (3.0 - 2.0 * fy22)
+		var r22_0: int = y22_0 * 22
+		var r22_1: int = y22_1 * 22
+
+		var y9_f: float = uy * 9.0
+		var y9_0: int = int(y9_f) % 9
+		var y9_1: int = (y9_0 + 1) % 9
+		var fy9: float = y9_f - floorf(y9_f)
+		fy9 = fy9 * fy9 * (3.0 - 2.0 * fy9)
+		var r9_0: int = y9_0 * 9
+		var r9_1: int = y9_1 * 9
+
+		var y18_f: float = uy * 18.0
+		var y18_0: int = int(y18_f) % 18
+		var y18_1: int = (y18_0 + 1) % 18
+		var fy18: float = y18_f - floorf(y18_f)
+		fy18 = fy18 * fy18 * (3.0 - 2.0 * fy18)
+		var r18_0: int = y18_0 * 18
+		var r18_1: int = y18_1 * 18
+
+		for px_i in range(-1, BASE_SZ + 1):
+			var ux: float = fposmod(float(px_i) * inv_base, 1.0)
+			var x5_f: float = ux * 5.0
+			var x5_0: int = int(x5_f) % 5
+			var x5_1: int = (x5_0 + 1) % 5
+			var fx5: float = x5_f - floorf(x5_f)
+			fx5 = fx5 * fx5 * (3.0 - 2.0 * fx5)
+			var v5: float = lerpf(lerpf(g5[r5_0 + x5_0], g5[r5_0 + x5_1], fx5), lerpf(g5[r5_1 + x5_0], g5[r5_1 + x5_1], fx5), fy5)
+
+			var x10_f: float = ux * 10.0
+			var x10_0: int = int(x10_f) % 10
+			var x10_1: int = (x10_0 + 1) % 10
+			var fx10: float = x10_f - floorf(x10_f)
+			fx10 = fx10 * fx10 * (3.0 - 2.0 * fx10)
+			var v10: float = lerpf(lerpf(g10[r10_0 + x10_0], g10[r10_0 + x10_1], fx10), lerpf(g10[r10_1 + x10_0], g10[r10_1 + x10_1], fx10), fy10)
+
+			var x22_f: float = ux * 22.0
+			var x22_0: int = int(x22_f) % 22
+			var x22_1: int = (x22_0 + 1) % 22
+			var fx22: float = x22_f - floorf(x22_f)
+			fx22 = fx22 * fx22 * (3.0 - 2.0 * fx22)
+			var v22: float = lerpf(lerpf(g22[r22_0 + x22_0], g22[r22_0 + x22_1], fx22), lerpf(g22[r22_1 + x22_0], g22[r22_1 + x22_1], fx22), fy22)
+
+			var x9_f: float = ux * 9.0
+			var x9_0: int = int(x9_f) % 9
+			var x9_1: int = (x9_0 + 1) % 9
+			var fx9: float = x9_f - floorf(x9_f)
+			fx9 = fx9 * fx9 * (3.0 - 2.0 * fx9)
+			var v9: float = lerpf(lerpf(g9[r9_0 + x9_0], g9[r9_0 + x9_1], fx9), lerpf(g9[r9_1 + x9_0], g9[r9_1 + x9_1], fx9), fy9)
+
+			var x18_f: float = ux * 18.0
+			var x18_0: int = int(x18_f) % 18
+			var x18_1: int = (x18_0 + 1) % 18
+			var fx18: float = x18_f - floorf(x18_f)
+			fx18 = fx18 * fx18 * (3.0 - 2.0 * fx18)
+			var v18: float = lerpf(lerpf(g18[r18_0 + x18_0], g18[r18_0 + x18_1], fx18), lerpf(g18[r18_1 + x18_0], g18[r18_1 + x18_1], fx18), fy18)
+
+			bytes[idx] = clampi(int(roundf((0.67 * v5 + 0.33 * v10) * 255.0)), 0, 255)
+			bytes[idx + 1] = clampi(int(roundf(v22 * 255.0)), 0, 255)
+			bytes[idx + 2] = clampi(int(roundf((0.67 * v9 + 0.33 * v18) * 255.0)), 0, 255)
+			bytes[idx + 3] = 255
 			idx += 4
-	var f_out := FileAccess.open(cache_path, FileAccess.WRITE)
-	if f_out != null:
-		f_out.store_buffer(bytes)
-		f_out.close()
-	var img: Image = Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, bytes)
+
+	var pad_img: Image = Image.create_from_data(PAD_SZ, PAD_SZ, false, Image.FORMAT_RGBA8, bytes)
+	pad_img.resize(PAD_SZ * 4, PAD_SZ * 4, Image.INTERPOLATE_CUBIC)
+	var img: Image = pad_img.get_region(Rect2i(4, 4, 256, 256))
 	_cached_meadow_noise_lut = ImageTexture.create_from_image(img)
 	return _cached_meadow_noise_lut
 
@@ -564,7 +655,17 @@ func _get_root_int_scale() -> int:
 	if get_tree() != null and get_tree().root != null:
 		var rs: Vector2i = get_tree().root.size
 		if rs.x > 64 and rs.y > 64:
-			return maxi(1, mini(rs.x / 1320, rs.y / 828))
+			var dpr: float = 1.0
+			if OS.has_feature("web"):
+				var js_dpr: Variant = JavaScriptBridge.eval("window.devicePixelRatio || 1", true)
+				if js_dpr is float or js_dpr is int:
+					dpr = float(js_dpr)
+			elif DisplayServer.get_name() != "headless":
+				var scr: int = DisplayServer.window_get_current_screen()
+				dpr = DisplayServer.screen_get_scale(scr)
+			var dpr_int: int = maxi(1, int(roundf(clampf(dpr, 1.0, 4.0))))
+			var max_fit: int = maxi(1, mini(rs.x / 540, rs.y / 360))
+			return clampi(mini(dpr_int, max_fit), 1, 4)
 	return 1
 
 
@@ -643,7 +744,7 @@ func set_performance_tier(tier: String) -> void:
 	if upscaler_mat != null:
 		upscaler_mat.set_shader_parameter("hd2d_enabled", not is_turbo)
 	if world_env != null and world_env.environment != null:
-		world_env.environment.glow_enabled = not is_turbo
+		world_env.environment.glow_enabled = (not is_turbo) and uses_forward_plus()
 	if sun_light != null:
 		sun_light.shadow_enabled = not is_turbo
 	if sub_viewport != null:
@@ -658,6 +759,9 @@ func _compute_turbo_scene_sig() -> int:
 	h = h ^ (int(roundf(cam_yaw_deg * 20.0)) * 131) ^ (int(roundf(cam_zoom_scale * 200.0)) * 997)
 	h = h ^ (int(roundf(get_effective_render_hour() * 60.0)) * 8191)
 	if isle_mode_active and isle_kernel != null and is_instance_valid(isle_kernel):
+		if isle_kernel.has_method("get_turbo_frame_sig"):
+			h = (h * 33) ^ int(isle_kernel.call("get_turbo_frame_sig"))
+			return h
 		var p_act: Variant = isle_kernel.get("player_actor")
 		if is_instance_valid(p_act):
 			var pap: Vector3 = p_act.global_position
@@ -1176,6 +1280,24 @@ func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 		catalog.outline_post_mat.set_shader_parameter("dusk_mix", eff_post_dusk)
 		catalog.outline_post_mat.set_shader_parameter("night_mix", eff_post_night)
 
+	var indoor_sun_vis: float = -1.0
+	if is_in:
+		if indoor_lighting_override and not indoor_has_open_window:
+			indoor_sun_vis = 0.0
+		else:
+			indoor_sun_vis = clampf(1.0 - night_w * 1.15, 0.0, 1.0) * (1.0 - live_rain * 0.45)
+	if catalog != null and absf(indoor_sun_vis - _last_indoor_sun_vis) > 0.002:
+		_last_indoor_sun_vis = indoor_sun_vis
+		if catalog.has_method("set_indoor_sun_vis"):
+			catalog.call("set_indoor_sun_vis", indoor_sun_vis)
+		else:
+			if catalog.indoor_floor_mat != null:
+				catalog.indoor_floor_mat.set_shader_parameter("indoor_sun_vis", indoor_sun_vis)
+			for info in catalog._mat_entries:
+				var sm: ShaderMaterial = info.get("mat", null) as ShaderMaterial
+				if sm != null:
+					sm.set_shader_parameter("indoor_sun_vis", indoor_sun_vis)
+
 	var out_mat: ShaderMaterial = outline_quad.material_override as ShaderMaterial if outline_quad != null else null
 	if is_in:
 		last_mist_far = 0.0
@@ -1252,23 +1374,28 @@ func _process(delta: float) -> void:
 		var cur_sig: int = _compute_turbo_scene_sig()
 		var has_live_fx: bool = is_mouse_peeking
 		if not has_live_fx and isle_mode_active and isle_kernel != null and is_instance_valid(isle_kernel):
-			var iu: Variant = isle_kernel.get("ui_root")
-			if iu != null:
-				var du: Variant = iu.call("peek_modal", "decor_ui") if iu.has_method("peek_modal") else (iu.get("decor_ui") if iu.has_method("has_modal_built") and bool(iu.call("has_modal_built", "decor_ui")) else null)
-				var odu: Variant = iu.call("peek_modal", "outdoor_decor_ui") if iu.has_method("peek_modal") else (iu.get("outdoor_decor_ui") if iu.has_method("has_modal_built") and bool(iu.call("has_modal_built", "outdoor_decor_ui")) else null)
-				if (du != null and bool(du.get("is_open"))) or (odu != null and bool(odu.get("is_open"))):
+			if isle_kernel.has_method("has_live_turbo_fx"):
+				has_live_fx = bool(isle_kernel.call("has_live_turbo_fx"))
+			else:
+				var iu: Variant = isle_kernel.get("ui_root")
+				if iu != null:
+					var du: Variant = iu.call("peek_modal", "decor_ui") if iu.has_method("peek_modal") else (iu.get("decor_ui") if iu.has_method("has_modal_built") and bool(iu.call("has_modal_built", "decor_ui")) else null)
+					var odu: Variant = iu.call("peek_modal", "outdoor_decor_ui") if iu.has_method("peek_modal") else (iu.get("outdoor_decor_ui") if iu.has_method("has_modal_built") and bool(iu.call("has_modal_built", "outdoor_decor_ui")) else null)
+					if (du != null and bool(du.get("is_open"))) or (odu != null and bool(odu.get("is_open"))):
+						has_live_fx = true
+				var pc_i: Variant = isle_kernel.get("player_controller")
+				if not has_live_fx and pc_i != null and pc_i.has_method("is_moving") and bool(pc_i.call("is_moving")):
 					has_live_fx = true
-			var pc_i: Variant = isle_kernel.get("player_controller")
-			if not has_live_fx and pc_i != null and pc_i.has_method("is_moving") and bool(pc_i.call("is_moving")):
-				has_live_fx = true
-			var wp_fx: Variant = isle_kernel.get("world_props")
-			if not has_live_fx and wp_fx != null:
-				if (wp_fx.get("_drop_arcs") is Array and not (wp_fx.get("_drop_arcs") as Array).is_empty()) or (wp_fx.get("_action_puffs") is Array and not (wp_fx.get("_action_puffs") as Array).is_empty()):
-					has_live_fx = true
-				elif wp_fx.get("_m8_fireworks_root") != null:
-					has_live_fx = true
-		var awaiting_draw: bool = not RenderingServer.frame_post_draw.get_connections().is_empty()
-		if awaiting_draw or _turbo_force_frames > 0 or has_live_fx or cur_sig != _turbo_last_sig or _turbo_ambient_accum >= 0.16:
+				var wp_fx: Variant = isle_kernel.get("world_props")
+				if not has_live_fx and wp_fx != null:
+					if (wp_fx.get("_drop_arcs") is Array and not (wp_fx.get("_drop_arcs") as Array).is_empty()) or (wp_fx.get("_action_puffs") is Array and not (wp_fx.get("_action_puffs") as Array).is_empty()):
+						has_live_fx = true
+					elif wp_fx.get("_m8_fireworks_root") != null:
+						has_live_fx = true
+		var need_draw: bool = _turbo_force_frames > 0 or has_live_fx or cur_sig != _turbo_last_sig or _turbo_ambient_accum >= 0.16
+		if not need_draw:
+			need_draw = not RenderingServer.frame_post_draw.get_connections().is_empty()
+		if need_draw:
 			if _turbo_force_frames > 0:
 				_turbo_force_frames -= 1
 			_turbo_last_sig = cur_sig

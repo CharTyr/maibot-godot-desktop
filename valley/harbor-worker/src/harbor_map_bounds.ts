@@ -5,7 +5,8 @@ export const GRID_MAX_X = 111;
 export const GRID_MIN_Z = 0;
 export const GRID_MAX_Z = 95;
 
-export const DEFAULT_HARBOR_SPAWN = { cx: 56, cz: 70 } as const;
+// 1:1 aligned with Godot IsleHarborGen.SPAWN_CELL = Vector2i(56, 73)
+export const DEFAULT_HARBOR_SPAWN = { cx: 56, cz: 73 } as const;
 
 export const EARSHOT_RADIUS_TILES = 14.0;
 export const EARSHOT_RADIUS_SQ = EARSHOT_RADIUS_TILES * EARSHOT_RADIUS_TILES; // 196.0
@@ -14,7 +15,8 @@ export const MAX_DROP_INTERACT_DIST_TILES = 5.0;
 export const MAX_DROP_INTERACT_DIST_SQ =
   MAX_DROP_INTERACT_DIST_TILES * MAX_DROP_INTERACT_DIST_TILES; // 25.0
 
-export const MAX_FURN_FOOTPRINT_DIM = 4;
+// Supports large furnishings such as camp_cot (5x2)
+export const MAX_FURN_FOOTPRINT_DIM = 6;
 export const DROP_ITEM_ID_RE = /^[a-z0-9_:-]{1,64}$/;
 export const DROP_CATEGORY_RE = /^[a-z0-9_-]{1,32}$/;
 export const MAX_DROP_ITEM_QTY = 99;
@@ -29,84 +31,147 @@ export interface HarborNoPlaceZone {
 }
 
 /**
- * Harbor no-place zones (inclusive tile bounds on the 112x96 Harbor map).
- * Protects twin pier berths, disembark concourse, main plaza arterial roads,
- * and coastal/mountain edges from door-blocking or out-of-bounds placement.
+ * Harbor no-place zones (inclusive tile bounds on the 112x96 Harbor map),
+ * 1:1 aligned with Godot IsleHarborGen.NO_PLACE_RECTS + ramp & outer ridge margins.
  */
 export const HARBOR_NO_PLACE_ZONES: readonly HarborNoPlaceZone[] = [
   {
-    name: "west_pier_berth",
-    min_x: 44,
-    max_x: 52,
-    min_z: 78,
-    max_z: 95,
-    reason: "pier_berth",
-  },
-  {
-    name: "east_pier_berth",
-    min_x: 59,
-    max_x: 67,
-    min_z: 78,
-    max_z: 95,
-    reason: "pier_berth",
-  },
-  {
-    name: "pier_concourse",
-    min_x: 42,
-    max_x: 69,
+    name: "pier_berths",
+    min_x: 48,
+    max_x: 64,
     min_z: 74,
-    max_z: 81,
+    max_z: 82,
+    reason: "pier_berth",
+  },
+  {
+    name: "arrival_promenade",
+    min_x: 53,
+    max_x: 59,
+    min_z: 65,
+    max_z: 74,
     reason: "pier_concourse",
   },
   {
-    name: "main_plaza_arterial_ns",
-    min_x: 53,
+    name: "plaza_ns_artery",
+    min_x: 54,
     max_x: 58,
-    min_z: 46,
-    max_z: 77,
+    min_z: 56,
+    max_z: 64,
     reason: "main_road",
   },
   {
-    name: "main_plaza_arterial_ew",
-    min_x: 34,
-    max_x: 77,
-    min_z: 58,
-    max_z: 63,
+    name: "plaza_ew_artery",
+    min_x: 51,
+    max_x: 61,
+    min_z: 59,
+    max_z: 62,
     reason: "main_road",
   },
   {
-    name: "south_sea_margin",
-    min_x: 0,
-    max_x: 111,
-    min_z: 88,
-    max_z: 95,
-    reason: "coast_margin",
+    name: "arterial_west",
+    min_x: 37,
+    max_x: 50,
+    min_z: 59,
+    max_z: 62,
+    reason: "main_road",
   },
   {
-    name: "north_cliff_margin",
+    name: "arterial_east",
+    min_x: 62,
+    max_x: 72,
+    min_z: 59,
+    max_z: 62,
+    reason: "main_road",
+  },
+  {
+    name: "arterial_nw_bridge",
+    min_x: 45,
+    max_x: 49,
+    min_z: 40,
+    max_z: 57,
+    reason: "bridge_artery",
+  },
+  {
+    name: "arterial_ne_bridge",
+    min_x: 63,
+    max_x: 68,
+    min_z: 38,
+    max_z: 57,
+    reason: "bridge_artery",
+  },
+  {
+    name: "ne_stone_ramp",
+    min_x: 66,
+    max_x: 68,
+    min_z: 37,
+    max_z: 40,
+    reason: "ramp",
+  },
+  {
+    name: "north_ridge_margin",
     min_x: 0,
     max_x: 111,
     min_z: 0,
-    max_z: 5,
+    max_z: 6,
     reason: "cliff_margin",
   },
   {
-    name: "west_border_margin",
+    name: "west_ridge_margin",
     min_x: 0,
-    max_x: 5,
-    min_z: 0,
-    max_z: 95,
-    reason: "edge_margin",
-  },
-  {
-    name: "east_border_margin",
-    min_x: 106,
-    max_x: 111,
+    max_x: 6,
     min_z: 0,
     max_z: 95,
     reason: "edge_margin",
   },
 ];
+
+/**
+ * Deterministic eastern tidal coastline X coordinate, matching IsleHarborGen._east_coast_x(cz).
+ */
+export function harborEastCoastX(cz: number): number {
+  if (cz <= 8) {
+    const t = Math.max(0, Math.min(1, cz / 8.0));
+    return Math.round(86 + (84 - 86) * t);
+  }
+  const headland = Math.exp(-Math.pow((cz - 58.0) / 7.5, 2)) * 3.8;
+  const seCove = -Math.exp(-Math.pow((cz - 69.0) / 5.5, 2)) * 2.4;
+  const neBay = -Math.exp(-Math.pow((cz - 22.0) / 8.0, 2)) * 2.5;
+  const wave = Math.sin(cz * 0.14 + 0.5) * 1.4;
+  return Math.max(76, Math.min(87, Math.round(81.5 + headland + seCove + neBay + wave)));
+}
+
+/**
+ * Deterministic southern tidal coastline Z coordinate, matching IsleHarborGen._south_coast_z(cx).
+ */
+export function harborSouthCoastZ(cx: number): number {
+  if (cx <= 8) {
+    const t = Math.max(0, Math.min(1, cx / 8.0));
+    return Math.round(76 + (75 - 76) * t);
+  }
+  const rawZ =
+    74.5 +
+    Math.sin(cx * 0.13 + 0.8) * 1.3 -
+    Math.exp(-Math.pow((cx - 38.0) / 9.0, 2)) * 1.2 +
+    Math.exp(-Math.pow((cx - 73.0) / 7.5, 2)) * 1.2;
+  const pierBlend = Math.exp(-Math.pow((cx - 56.0) / 7.5, 2));
+  const lerped = rawZ + (75.0 - rawZ) * (pierBlend * 0.92);
+  return Math.max(71, Math.min(77, Math.round(lerped)));
+}
+
+/**
+ * Returns true when (gx, gz) lies on the east/south ocean bay water surface.
+ */
+export function isHarborOceanTile(gx: number, gz: number): boolean {
+  const ex = harborEastCoastX(gz);
+  const sz = harborSouthCoastZ(gx);
+  const seDx = Math.max(0, gx - (ex - 7));
+  const seDz = Math.max(0, gz - (sz - 7));
+  return (
+    gx >= ex ||
+    gz >= sz ||
+    (seDx * seDx + seDz * seDz > 62.0 && gx > ex - 7 && gz > sz - 7)
+  );
+}
 
 export function isValidGridPos(cx: number, cz: number): boolean {
   return (
@@ -149,6 +214,15 @@ export function getFootprintTiles(
   return tiles;
 }
 
+const OCEAN_BAY_ZONE: HarborNoPlaceZone = {
+  name: "ocean_bay",
+  min_x: 0,
+  max_x: 111,
+  min_z: 0,
+  max_z: 95,
+  reason: "ocean_bay",
+};
+
 export function findBlockingNoPlaceZone(
   gx: number,
   gz: number,
@@ -158,6 +232,9 @@ export function findBlockingNoPlaceZone(
     if (gx >= zone.min_x && gx <= zone.max_x && gz >= zone.min_z && gz <= zone.max_z) {
       return zone;
     }
+  }
+  if (isHarborOceanTile(gx, gz)) {
+    return OCEAN_BAY_ZONE;
   }
   return null;
 }
@@ -210,6 +287,7 @@ export const BANNED_DROP_EXACT_IDS: ReadonlySet<string> = new Set([
   "harbor_pass",
   "camp_tent_kit",
   "partner_cabin_kit",
+  "tailor_kit",
 ]);
 
 export const BANNED_DROP_CATEGORIES: ReadonlySet<string> = new Set([

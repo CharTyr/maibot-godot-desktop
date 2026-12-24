@@ -60,6 +60,17 @@ const ACTION_BUCKET_REFILL_PER_SEC = 8; // <= 8 events/sec
 const WORLD_BUCKET_CAPACITY = 6;
 const WORLD_BUCKET_REFILL_PER_SEC = 2;
 
+const DEFAULT_HELLO_IP_BUCKET_CAPACITY = 12;
+const LOCAL_MULTI_HELLO_IP_BUCKET_CAPACITY = 256;
+const DEFAULT_HELLO_IP_REFILL_PER_SEC = 12 / 60; // 12 handshakes / minute
+
+const DEFAULT_HELLO_FP_BUCKET_CAPACITY = 6;
+const DEFAULT_HELLO_FP_REFILL_PER_SEC = 6 / 60; // 6 handshakes / minute per fp_id
+
+const DEFAULT_MAX_USED_NONCES = 4096;
+const NONCE_EXPIRY_SAFETY_MARGIN_MS = 10_000;
+const MAX_HELLO_BUCKET_ENTRIES = 4096;
+
 const ROOM_FULL_REPORT_THROTTLE_MS = 10_000;
 
 const FISH_PHASES = new Set(["cast", "hook", "catch", "cancel"]);
@@ -119,6 +130,9 @@ export interface RoomDOOptions {
   verifyAuthFn?: typeof verifyAuthHandshake;
   lobbyHeartbeatIntervalMs?: number;
   lobbyActiveThrottleMs?: number;
+  helloIpBucketCapacity?: number;
+  helloFpBucketCapacity?: number;
+  maxUsedNonces?: number;
 }
 
 function roundCoord(v: number): number {
@@ -212,9 +226,16 @@ function consumeBucket(
   capacity: number,
   refillPerSec: number,
   now: number,
+  maxEntries?: number,
 ): { allowed: true } | { allowed: false; retryAfterMs: number } {
   let bucket = map.get(key);
   if (!bucket) {
+    if (maxEntries !== undefined && map.size >= maxEntries) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey !== undefined) {
+        map.delete(oldestKey);
+      }
+    }
     bucket = { tokens: capacity, lastRefillMs: now };
     map.set(key, bucket);
   } else {
@@ -353,12 +374,17 @@ export class RoomDO implements DurableObject {
   private readonly verifyAuthFn: typeof verifyAuthHandshake;
   private readonly lobbyHeartbeatIntervalMs: number;
   private readonly lobbyActiveThrottleMs: number;
+  private readonly helloIpBucketCapacityOverride?: number;
+  private readonly helloFpBucketCapacity: number;
+  private readonly maxUsedNonces: number;
 
   // Pure in-memory state (zero SQLite write cost, rebuilt cleanly after hibernation)
   private cachedRoomMeta: ParsedRoomMeta | null = null;
   private readonly sayBuckets = new Map<string, TokenBucket>();
   private readonly actionBuckets = new Map<string, TokenBucket>();
   private readonly worldBuckets = new Map<string, TokenBucket>();
+  private readonly helloIpBuckets = new Map<string, TokenBucket>();
+  private readonly helloFpBuckets = new Map<string, TokenBucket>();
   private readonly closedSockets = new WeakSet<WebSocket>();
   private readonly pendingAuthSockets = new WeakSet<WebSocket>();
   private readonly unauthStrikes = new WeakMap<WebSocket, number>();
@@ -390,6 +416,10 @@ export class RoomDO implements DurableObject {
       options?.lobbyHeartbeatIntervalMs ?? DEFAULT_LOBBY_HEARTBEAT_MS;
     this.lobbyActiveThrottleMs =
       options?.lobbyActiveThrottleMs ?? DEFAULT_LOBBY_ACTIVE_THROTTLE_MS;
+    this.helloIpBucketCapacityOverride = options?.helloIpBucketCapacity;
+    this.helloFpBucketCapacity =
+      options?.helloFpBucketCapacity ?? DEFAULT_HELLO_FP_BUCKET_CAPACITY;
+    this.maxUsedNonces = options?.maxUsedNonces ?? DEFAULT_MAX_USED_NONCES;
 
     this.initSchema();
 
@@ -593,6 +623,34 @@ export class RoomDO implements DurableObject {
       count: connectedFps.size + graceOnlyCount,
       activeCount,
     };
+  }
+
+  private getHelloIpBucketCapacity(clientIp: string): number {
+    if (this.helloIpBucketCapacityOverride !== undefined) {
+      return this.helloIpBucketCapacityOverride;
+    }
+    if (isLoopbackIp(clientIp) && this.isLocalMultiClientEnabled()) {
+      return LOCAL_MULTI_HELLO_IP_BUCKET_CAPACITY;
+    }
+    return DEFAULT_HELLO_IP_BUCKET_CAPACITY;
+  }
+
+  private async rejectAndCloseUnauth(
+    ws: WebSocket,
+    closeCode: number,
+    closeReason: string,
+    errorPayload?: Record<string, unknown>,
+  ): Promise<void> {
+    if (errorPayload) {
+      this.sendJson(ws, errorPayload);
+    }
+    this.closedSockets.add(ws);
+    try {
+      ws.close(closeCode, closeReason);
+    } catch {
+      // Ignore close error
+    }
+    await this.syncNextAlarm();
   }
 
   private clearRateBucketsForFp(fpId: string): void {
@@ -975,10 +1033,13 @@ export class RoomDO implements DurableObject {
       if (this.pendingAuthSockets.has(ws)) {
         const strikes = (this.unauthStrikes.get(ws) ?? 0) + 1;
         this.unauthStrikes.set(ws, strikes);
-        this.sendJson(ws, { t: "error", code: "auth_in_progress" });
         if (strikes >= 5) {
-          this.closedSockets.add(ws);
-          ws.close(4003, "auth_in_progress");
+          await this.rejectAndCloseUnauth(ws, 4003, "auth_in_progress", {
+            t: "error",
+            code: "auth_in_progress",
+          });
+        } else {
+          this.sendJson(ws, { t: "error", code: "auth_in_progress" });
         }
         return;
       }
@@ -986,10 +1047,13 @@ export class RoomDO implements DurableObject {
       if (msgType !== "hello") {
         const strikes = (this.unauthStrikes.get(ws) ?? 0) + 1;
         this.unauthStrikes.set(ws, strikes);
-        this.sendJson(ws, { t: "error", code: "auth_required" });
         if (strikes >= 5) {
-          this.closedSockets.add(ws);
-          ws.close(4003, "auth_required");
+          await this.rejectAndCloseUnauth(ws, 4003, "auth_required", {
+            t: "error",
+            code: "auth_required",
+          });
+        } else {
+          this.sendJson(ws, { t: "error", code: "auth_required" });
         }
         return;
       }
@@ -1045,9 +1109,30 @@ export class RoomDO implements DurableObject {
       const meta = this.ensureRoomMeta();
 
       if (msg.room_code !== undefined && msg.room_code !== meta.room_id) {
-        this.sendJson(ws, { t: "error", code: "room_mismatch" });
-        this.closedSockets.add(ws);
-        ws.close(4003, "room_mismatch");
+        await this.rejectAndCloseUnauth(ws, 4003, "room_mismatch", {
+          t: "error",
+          code: "room_mismatch",
+        });
+        return;
+      }
+
+      // P2-1: Per-IP handshake token bucket BEFORE RSA signature verification (protects CPU & SQLite)
+      const clientIp = att.ip || "127.0.0.1";
+      const ipHelloLimit = consumeBucket(
+        this.helloIpBuckets,
+        clientIp,
+        this.getHelloIpBucketCapacity(clientIp),
+        DEFAULT_HELLO_IP_REFILL_PER_SEC,
+        startNow,
+        MAX_HELLO_BUCKET_ENTRIES,
+      );
+      if (!ipHelloLimit.allowed) {
+        await this.rejectAndCloseUnauth(ws, 4003, "rate_limited", {
+          t: "error",
+          code: "rate_limited",
+          action: "hello",
+          retry_after_ms: ipHelloLimit.retryAfterMs,
+        });
         return;
       }
 
@@ -1065,6 +1150,7 @@ export class RoomDO implements DurableObject {
 
       // Re-check socket liveness & auth state after async WebCrypto verification!
       if (this.closedSockets.has(ws)) {
+        await this.syncNextAlarm();
         return;
       }
       const postAuthAtt = this.readAttachment(ws);
@@ -1073,9 +1159,11 @@ export class RoomDO implements DurableObject {
       }
 
       if (!auth.ok) {
-        this.sendJson(ws, { t: "error", code: auth.code, message: auth.message });
-        this.closedSockets.add(ws);
-        ws.close(4003, auth.code);
+        await this.rejectAndCloseUnauth(ws, 4003, auth.code, {
+          t: "error",
+          code: auth.code,
+          message: auth.message,
+        });
         return;
       }
 
@@ -1083,14 +1171,38 @@ export class RoomDO implements DurableObject {
       const fpId = auth.fp_id;
       const nonceKey = `${fpId}:${String(msg.nonce)}`;
 
-      // Hibernation-safe SQLite nonce replay check
+      // P2-2 + P3-1: Hibernation-safe SQLite nonce replay check aligned to startNow
       const existingNonce = this.ctx.storage.sql
-        .exec("SELECT expires_ms FROM used_nonces WHERE nonce = ? AND expires_ms > ?", nonceKey, now)
+        .exec(
+          "SELECT expires_ms FROM used_nonces WHERE nonce = ? AND expires_ms >= ?",
+          nonceKey,
+          startNow,
+        )
         .toArray();
       if (existingNonce.length > 0) {
-        this.sendJson(ws, { t: "error", code: "nonce_replayed" });
-        this.closedSockets.add(ws);
-        ws.close(4003, "nonce_replayed");
+        await this.rejectAndCloseUnauth(ws, 4003, "nonce_replayed", {
+          t: "error",
+          code: "nonce_replayed",
+        });
+        return;
+      }
+
+      // P2-1: Per-fp_id handshake token bucket AFTER auth (blocks single-key self-takeover nonce spam)
+      const fpHelloLimit = consumeBucket(
+        this.helloFpBuckets,
+        fpId,
+        this.helloFpBucketCapacity,
+        DEFAULT_HELLO_FP_REFILL_PER_SEC,
+        now,
+        MAX_HELLO_BUCKET_ENTRIES,
+      );
+      if (!fpHelloLimit.allowed) {
+        await this.rejectAndCloseUnauth(ws, 4003, "rate_limited", {
+          t: "error",
+          code: "rate_limited",
+          action: "hello",
+          retry_after_ms: fpHelloLimit.retryAfterMs,
+        });
         return;
       }
 
@@ -1189,15 +1301,12 @@ export class RoomDO implements DurableObject {
             now,
             Math.min(this.lobbyActiveThrottleMs, ROOM_FULL_REPORT_THROTTLE_MS),
           );
-          this.sendJson(ws, {
+          await this.rejectAndCloseUnauth(ws, 4008, "room_full", {
             t: "error",
             code: "room_full",
             cap: HARBOR_HARD_CAP,
             message: "Room is at maximum capacity (24)",
           });
-          this.closedSockets.add(ws);
-          ws.close(4008, "room_full");
-          await this.syncNextAlarm();
           return;
         }
 
@@ -1211,9 +1320,25 @@ export class RoomDO implements DurableObject {
         }
       }
 
-      // Persist nonce atomically in SQLite with future-skew-safe expiry
-      const nonceExpiresMs = Math.max(now, Number(msg.ts_ms)) + AUTH_CLOCK_SKEW_MS;
-      this.ctx.storage.sql.exec("DELETE FROM used_nonces WHERE expires_ms <= ?", now);
+      // P2-1 + P3-1: Prune expired nonces aligned to startNow, enforce hard MAX_USED_NONCES cap
+      // without evicting anyone else's unexpired nonce, and add +10s safety cushion to expiry!
+      this.ctx.storage.sql.exec("DELETE FROM used_nonces WHERE expires_ms < ?", startNow);
+      const nonceCountRows = this.ctx.storage.sql
+        .exec("SELECT COUNT(*) AS cnt FROM used_nonces")
+        .toArray() as unknown as Array<{ cnt: number }>;
+      if (Number(nonceCountRows[0]?.cnt ?? 0) >= this.maxUsedNonces) {
+        await this.rejectAndCloseUnauth(ws, 4003, "room_busy", {
+          t: "error",
+          code: "room_busy",
+          action: "hello",
+        });
+        return;
+      }
+
+      const nonceExpiresMs =
+        Math.max(now, startNow, Number(msg.ts_ms)) +
+        AUTH_CLOCK_SKEW_MS +
+        NONCE_EXPIRY_SAFETY_MARGIN_MS;
       try {
         this.ctx.storage.sql.exec(
           "INSERT INTO used_nonces (nonce, expires_ms) VALUES (?, ?)",
@@ -1221,9 +1346,10 @@ export class RoomDO implements DurableObject {
           nonceExpiresMs,
         );
       } catch {
-        this.sendJson(ws, { t: "error", code: "nonce_replayed" });
-        this.closedSockets.add(ws);
-        ws.close(4003, "nonce_replayed");
+        await this.rejectAndCloseUnauth(ws, 4003, "nonce_replayed", {
+          t: "error",
+          code: "nonce_replayed",
+        });
         return;
       }
 
@@ -2144,19 +2270,8 @@ export class RoomDO implements DurableObject {
       graceUntil,
     );
 
-    await this.syncNextAlarm();
-
-    // Re-check after await: if fpId already reconnected during setAlarm(), abort stale grace broadcast!
-    if (this.getAuthenticatedSockets().some((s) => s.ws !== ws && s.att.fp === fpId)) {
-      return;
-    }
-    const stillInGrace = this.ctx.storage.sql
-      .exec("SELECT fp_id FROM grace_sessions WHERE fp_id = ?", fpId)
-      .toArray();
-    if (stillInGrace.length === 0) {
-      return;
-    }
-
+    // P3-3: Broadcast peer_grace & enqueue LobbyDO report synchronously BEFORE awaiting syncNextAlarm()
+    // so there is zero await race window between DB write, broadcast, and coalesced lobby state.
     this.broadcastAuthenticated(
       {
         t: "peer_grace",
@@ -2169,6 +2284,8 @@ export class RoomDO implements DurableObject {
     this.scheduleReportToLobby({
       upsert: [{ fp_id: fpId, grace_until_ms: graceUntil }],
     });
+
+    await this.syncNextAlarm();
   }
 
   async webSocketClose(
@@ -2191,7 +2308,7 @@ export class RoomDO implements DurableObject {
     this.sweepExpiredUnauthSockets(now);
 
     // 2. Clean expired SQLite used_nonces
-    this.ctx.storage.sql.exec("DELETE FROM used_nonces WHERE expires_ms <= ?", now);
+    this.ctx.storage.sql.exec("DELETE FROM used_nonces WHERE expires_ms < ?", now);
 
     // 3. Expire overdue grace sessions
     const expiredRows = this.ctx.storage.sql

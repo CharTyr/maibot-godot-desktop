@@ -380,11 +380,27 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
       const bobFish = (await bob.waitFor((m) => m.t === "peer_fish", "bob peer_fish")).json;
       expect(bobFish.phase).toBe("cast");
 
-      // 8. Furniture place + co-sit + seat collision + owner-only stow
-      alice.send({ t: "furn_place", item_id: "diy_bench", bp_hash: paintHash, fp_w: 2, fp_d: 1, gx: 26, gz: 46, rot: 0 });
+      // 8. Furniture place (5x2 camp_cot + quiet corner + pier/ocean no-place) + co-sit + seat collision + owner-only stow
+      bob.send({ t: "furn_place", item_id: "pier_chair", gx: 56, gz: 76 });
+      expect((await bob.waitFor((m) => m.t === "error", "pier no_place_zone")).json).toMatchObject({
+        code: "no_place_zone",
+        zone: "pier_berths",
+      });
+
+      bob.send({ t: "furn_place", item_id: "sea_chair", gx: 92, gz: 60 });
+      expect((await bob.waitFor((m) => m.t === "error", "ocean no_place_zone")).json).toMatchObject({
+        code: "no_place_zone",
+        zone: "ocean_bay",
+      });
+
+      alice.send({ t: "furn_place", item_id: "camp_cot", bp_hash: paintHash, fp_w: 5, fp_d: 2, gx: 26, gz: 46, rot: 0 });
       const furnPlaced = (await alice.waitFor((m) => m.t === "furn_placed", "alice furn_placed")).json;
       const furnUid = (furnPlaced.furn as Record<string, unknown>).uid as string;
       await bob.waitFor((m) => m.t === "furn_placed", "bob furn_placed");
+
+      // Quiet corner [75, 60] accepts placement cleanly
+      carol.send({ t: "furn_place", item_id: "campfire_stool", gx: 75, gz: 60 });
+      await carol.waitFor((m) => m.t === "furn_placed", "carol quiet corner furn_placed");
 
       const seatUid = `furn:${furnUid}:0`;
       bob.send({ t: "state", seat_uid: seatUid });
@@ -403,6 +419,9 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
       alice.send({ t: "item_drop", item: { id: "nook_miles_ticket", qty: 1 }, gx: 40, gz: 40 });
       const bannedErr = (await alice.waitFor((m) => m.t === "error", "banned_drop_item")).json;
       expect(bannedErr.code).toBe("banned_drop_item");
+
+      bob.send({ t: "item_drop", item: { id: "tailor_kit", qty: 1 }, gx: 46, gz: 40 });
+      expect((await bob.waitFor((m) => m.t === "error", "tailor_kit banned")).json.code).toBe("banned_drop_item");
 
       alice.send({ t: "item_drop", item: { id: "\x00bells_bag", qty: 1 }, gx: 40, gz: 40 });
       expect((await alice.waitFor((m) => m.t === "error", "control char smuggle")).json.code).toBe("invalid_item");
@@ -496,7 +515,12 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
 
       // 11. Real DO alarm expiry: Bob places a stool and disconnects abruptly; ~1.4s later alarm() cleans up!
       bob.send({ t: "furn_place", item_id: "camp_stool", gx: 22, gz: 46 });
-      const bobFurn = (await bob.waitFor((m) => m.t === "furn_placed", "bob furn_placed")).json;
+      const bobFurn = (
+        await bob.waitFor(
+          (m) => m.t === "furn_placed" && (m.furn as Record<string, unknown>)?.owner_fp === idBob.fp_id,
+          "bob furn_placed",
+        )
+      ).json;
       const bobFurnUid = (bobFurn.furn as Record<string, unknown>).uid as string;
       bob.close();
 

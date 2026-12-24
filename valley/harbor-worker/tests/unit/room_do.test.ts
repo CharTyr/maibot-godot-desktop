@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { verifyAuthHandshake } from "../../src/crypto";
+import {
+  DEFAULT_HARBOR_SPAWN,
+  checkDropTileAllowed,
+  checkFurniturePlacementBounds,
+  isHarborOceanTile,
+} from "../../src/harbor_map_bounds";
 import workerEntry from "../../src/index";
 import { LobbyDO } from "../../src/lobby_do";
 import {
@@ -621,11 +627,16 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
     await h.sendFrom(alice.server, { t: "item_drop", item: { id: "peach", qty: 1 }, gx: 36, gz: 45 });
     expect(alice.client.drainJson()[0]?.code).toBe("too_far");
 
-    // Move Alice next to main_plaza_arterial_ns (x=53..58, z=46..77) and try dropping onto road
-    await h.sendFrom(alice.server, { t: "move", cx: 52, cz: 50, tx: 52, tz: 50 });
+    // Move Alice next to plaza_ns_artery (x=54..58, z=56..64) and try dropping onto road
+    await h.sendFrom(alice.server, { t: "move", cx: 52, cz: 58, tx: 52, tz: 58 });
     h.advanceMs(1000);
-    await h.sendFrom(alice.server, { t: "item_drop", item: { id: "peach", qty: 1 }, gx: 54, gz: 50 });
+    await h.sendFrom(alice.server, { t: "item_drop", item: { id: "peach", qty: 1 }, gx: 55, gz: 58 });
     expect(alice.client.drainJson()[0]?.code).toBe("no_place_zone");
+
+    // Banned tailor_kit drop rejected
+    h.advanceMs(1000);
+    await h.sendFrom(alice.server, { t: "item_drop", item: { id: "tailor_kit", qty: 1 }, gx: 51, gz: 58 });
+    expect(alice.client.drainJson()[0]?.code).toBe("banned_drop_item");
 
     // Move Alice back to (30, 45) and drop item with attacker-forged top-level & meta price/gift fields
     await h.sendFrom(alice.server, { t: "move", cx: 30, cz: 45, tx: 30, tz: 45 });
@@ -748,7 +759,9 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
     expect(aliceOnline.client.closed).toBe(true);
     expect(aliceOnline.client.closeCode).toBe(4001);
 
-    // 3. Disconnect vs rapid reconnect during await setAlarm(): must NOT emit stale peer_grace!
+    // 3. P3-3: peer_grace & lobby upsert happen synchronously BEFORE await setAlarm() (zero race window!)
+    // When Alice reconnects during setAlarm(), peer_grace is strictly ordered BEFORE peer_resumed
+    // and coalesced LobbyDO report clears her grace_index entry!
     bob.client.drainJson();
     let reconnectedDuringAlarm = false;
     h.roomState.onSetAlarm = async () => {
@@ -763,8 +776,14 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
     await h.roomState.flushWaitUntil();
 
     const bobMsgs = bob.client.drainJson();
-    expect(bobMsgs.some((m) => m.t === "peer_grace")).toBe(false);
-    expect(bobMsgs.some((m) => m.t === "peer_resumed")).toBe(true);
+    const graceIdx = bobMsgs.findIndex((m) => m.t === "peer_grace");
+    const resumedIdx = bobMsgs.findIndex((m) => m.t === "peer_resumed");
+    expect(graceIdx).toBeGreaterThanOrEqual(0);
+    expect(resumedIdx).toBeGreaterThan(graceIdx);
+    const graceRowsInLobby = h.lobbyState.sql
+      .exec("SELECT * FROM grace_index WHERE fp_id = ?", idA.fp_id)
+      .toArray();
+    expect(graceRowsInLobby).toEqual([]);
   });
 
   it("enforces P1-1 15-min Lobby keepalive heartbeat + deleteAlarm on empty, P2-2 hibernation-safe SQLite nonces & future skew, P2-3 10s unauth sweep & CF-Connecting-IP only, and P3-1 malformed URI 400", async () => {
@@ -962,5 +981,194 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
     await h.sendFrom(s2.server!, replayHello);
     expect(s2.client!.drainJson()[0]?.code).toBe("nonce_replayed");
     expect(s2.client!.closed).toBe(true);
+  });
+
+  it("enforces P2-1 hello IP/fp_id rate limits & MAX_USED_NONCES cap, P3-1 +10s nonce cushion, and P3-2 empty-room alarm cleanup on bad handshake", async () => {
+    let verifyCalls = 0;
+    const h = createRoomHarness({
+      envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "0" },
+      roomOptions: {
+        helloIpBucketCapacity: 3,
+        helloFpBucketCapacity: 2,
+        maxUsedNonces: 3,
+        verifyAuthFn: async (input, nowMs) => {
+          verifyCalls += 1;
+          return verifyAuthHandshake(input, nowMs);
+        },
+      },
+    });
+    const [idA, idB, idC, idD] = await Promise.all([
+      generateTestIdentity(),
+      generateTestIdentity(),
+      generateTestIdentity(),
+      generateTestIdentity(),
+    ]);
+
+    // P3-2: Failed handshake on empty room immediately clears the 10s unauth alarm (0 orphan wakeups!)
+    const badSock = await h.openSocket("198.51.100.1");
+    expect(h.roomState.alarmAtMs).not.toBeNull();
+    await h.sendFrom(badSock.server!, {
+      t: "hello",
+      room_code: "pub-99",
+      fp_id: idA.fp_id,
+      pub_spki_b64: idA.pub_spki_b64,
+      ts_ms: h.getNow(),
+      nonce: "bad_room_nonce_01",
+      sig_b64: "AAAA",
+    });
+    expect(badSock.client!.drainJson()[0]?.code).toBe("room_mismatch");
+    expect(badSock.client!.closed).toBe(true);
+    expect(h.roomState.alarmAtMs).toBeNull();
+
+    // P3-2: 5-strike unauthenticated kick on empty room also clears 10s alarm
+    const strikeSock = await h.openSocket("198.51.100.1");
+    expect(h.roomState.alarmAtMs).not.toBeNull();
+    for (let i = 0; i < 5; i++) {
+      await h.sendFrom(strikeSock.server!, { t: "move", cx: 40, cz: 40 });
+    }
+    expect(strikeSock.client!.closed).toBe(true);
+    expect(h.roomState.alarmAtMs).toBeNull();
+
+    // P2-1: Per-IP hello bucket (capacity = 3) rejects 4th handshake BEFORE calling verifyAuthFn (RSA CPU DoS guard!)
+    verifyCalls = 0;
+    for (let i = 0; i < 3; i++) {
+      const s = await h.openSocket("198.51.100.2");
+      await h.sendFrom(s.server!, {
+        t: "hello",
+        fp_id: idA.fp_id,
+        pub_spki_b64: idA.pub_spki_b64,
+        ts_ms: h.getNow(),
+        nonce: `bad_sig_nonce_${i}_00`,
+        sig_b64: "AAAA",
+      });
+      expect(s.client!.closed).toBe(true);
+    }
+    expect(verifyCalls).toBe(3);
+    expect(h.roomState.alarmAtMs).toBeNull();
+
+    const sRateIp = await h.openSocket("198.51.100.2");
+    await h.sendFrom(sRateIp.server!, await buildHelloMessage(idA, h.roomId, { ts_ms: h.getNow() }));
+    expect(verifyCalls).toBe(3); // Rejected BEFORE RSA verify!
+    expect(sRateIp.client!.drainJson()[0]).toMatchObject({ t: "error", code: "rate_limited", action: "hello" });
+    expect(sRateIp.client!.closed).toBe(true);
+    expect(h.roomState.alarmAtMs).toBeNull();
+
+    // P2-1: Per-fp_id hello bucket (capacity = 2) blocks single-key takeover loop even across fresh IPs!
+    const a1 = await h.connectPeer(idA, { ip: "198.51.100.10" });
+    const a2 = await h.connectPeer(idA, { ip: "198.51.100.11" });
+    expect(a1.client.closed).toBe(true);
+    expect(a2.welcome.resumed).toBe(true);
+
+    const a3Open = await h.openSocket("198.51.100.12");
+    await h.sendFrom(a3Open.server!, await buildHelloMessage(idA, h.roomId, { ts_ms: h.getNow() }));
+    expect(a3Open.client!.drainJson()[0]).toMatchObject({ t: "error", code: "rate_limited", action: "hello" });
+    expect(a3Open.client!.closed).toBe(true);
+
+    // P2-1: MAX_USED_NONCES = 3 hard cap (idA already wrote 2 nonces; idB writes 3rd; idC rejected with room_busy without evicting!)
+    const b1 = await h.connectPeer(idB, { ip: "198.51.100.13" });
+    expect(b1.welcome.room_id).toBe("pub-1");
+
+    const cOpen = await h.openSocket("198.51.100.14");
+    await h.sendFrom(cOpen.server!, await buildHelloMessage(idC, h.roomId, { ts_ms: h.getNow() }));
+    expect(cOpen.client!.drainJson()[0]).toMatchObject({ t: "error", code: "room_busy", action: "hello" });
+    expect(cOpen.client!.closed).toBe(true);
+
+    // P3-1: Verify stored used_nonces have +10s safety cushion (>= now + 310_000) and are NOT prematurely evicted!
+    const nonceRows = h.roomState.sql
+      .exec("SELECT nonce, expires_ms FROM used_nonces")
+      .toArray() as Array<{ nonce: string; expires_ms: number }>;
+    expect(nonceRows).toHaveLength(3);
+    for (const row of nonceRows) {
+      expect(Number(row.expires_ms)).toBeGreaterThanOrEqual(h.getNow() + 310_000);
+    }
+
+    // After nonces expire (> 310s), idD can connect cleanly once expired rows are pruned
+    h.advanceMs(315_000);
+    const d1 = await h.connectPeer(idD, { ip: "198.51.100.15" });
+    expect(d1.welcome.room_id).toBe("pub-1");
+  });
+
+  it("aligns 1:1 with Godot IsleHarborGen spawn (56,73), 5 quiet corners, plaza grass, 5x2 camp_cot, pier/artery no-place rects & ocean bay coastline", async () => {
+    // 1. Default spawn matches IsleHarborGen.SPAWN_CELL = (56, 73)
+    expect(DEFAULT_HARBOR_SPAWN).toEqual({ cx: 56, cz: 73 });
+
+    const h = createRoomHarness({ envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1" } });
+    const idA = await generateTestIdentity();
+    const alice = await h.connectPeer(idA, { name: "麦麦" });
+    expect((alice.welcome.self_state as Record<string, unknown>).cx).toBe(56);
+    expect((alice.welcome.self_state as Record<string, unknown>).cz).toBe(73);
+    alice.client.drainJson();
+
+    // 2. All 5 quiet corners + plaza-adjacent open grass allow both furniture placement and item drops
+    const allowedSpots: Array<[number, number]> = [
+      [75, 60], // SE headland quiet corner
+      [32, 62], // West grove quiet corner
+      [31, 36], // NW pine creek quiet corner
+      [70, 34], // NE highland quiet corner
+      [73, 70], // SE beach cove quiet corner
+      [51, 54], // Plaza NW open grass (east of arterial_nw_bridge)
+      [63, 66], // Plaza SE open grass
+      [48, 66], // Plaza SW open grass
+    ];
+    for (const [gx, gz] of allowedSpots) {
+      expect(checkFurniturePlacementBounds(gx, gz, 1, 1, 0).ok, `furn (${gx},${gz})`).toBe(true);
+      expect(checkDropTileAllowed(gx, gz).ok, `drop (${gx},${gz})`).toBe(true);
+      expect(isHarborOceanTile(gx, gz), `land (${gx},${gz})`).toBe(false);
+    }
+
+    // 3. Pier berths, arrival promenade, plaza/bridge arteries, NE stone ramp, N/W ridges & ocean bay are blocked!
+    const blockedCases: Array<[number, number, string]> = [
+      [56, 76, "pier_berths"],
+      [56, 70, "arrival_promenade"],
+      [56, 60, "plaza_ns_artery"],
+      [52, 60, "plaza_ew_artery"],
+      [42, 60, "arterial_west"],
+      [66, 60, "arterial_east"],
+      [48, 54, "arterial_nw_bridge"],
+      [65, 50, "arterial_ne_bridge"],
+      [67, 37, "ne_stone_ramp"],
+      [40, 4, "north_ridge_margin"],
+      [4, 40, "west_ridge_margin"],
+      [90, 50, "ocean_bay"],
+      [56, 86, "ocean_bay"],
+      [84, 68, "ocean_bay"],
+      [78, 73, "ocean_bay"],
+    ];
+    for (const [gx, gz, expectedZone] of blockedCases) {
+      const fCheck = checkFurniturePlacementBounds(gx, gz, 1, 1, 0);
+      expect(fCheck.ok, `furn blocked (${gx},${gz})`).toBe(false);
+      if (!fCheck.ok) {
+        expect(fCheck.zone).toBe(expectedZone);
+      }
+      const dCheck = checkDropTileAllowed(gx, gz);
+      expect(dCheck.ok, `drop blocked (${gx},${gz})`).toBe(false);
+      if (!dCheck.ok) {
+        expect(dCheck.zone).toBe(expectedZone);
+      }
+    }
+
+    // 4. camp_cot 5x2 placement (MAX_FURN_FOOTPRINT_DIM = 6) succeeds on open grass, blocked on ocean bay
+    await h.sendFrom(alice.server, {
+      t: "furn_place",
+      item_id: "camp_cot",
+      fp_w: 5,
+      fp_d: 2,
+      gx: 24,
+      gz: 46,
+      rot: 0,
+    });
+    expect(alice.client.drainJson()[0]?.t).toBe("furn_placed");
+
+    await h.sendFrom(alice.server, {
+      t: "furn_place",
+      item_id: "camp_stool",
+      gx: 92,
+      gz: 60,
+    });
+    expect(alice.client.drainJson()[0]).toMatchObject({
+      t: "error",
+      code: "no_place_zone",
+      zone: "ocean_bay",
+    });
   });
 });

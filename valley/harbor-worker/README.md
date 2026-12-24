@@ -4,16 +4,17 @@ Cloudflare Workers + SQLite Durable Objects (`LobbyDO`, `RoomDO`) multiplayer ba
 
 ## Features
 
-- **RSA-2048 SPKI Identity (`src/crypto.ts`)**: Godot 4.x `Crypto` / `CryptoKey.save_to_string(true)` interoperable handshake (`maivalley-harbor-v1|<fp_id>|<room_code>|<ts_ms>|<nonce>`), derived `hb_<16hex>` fingerprint, ±5 min clock-skew guard, and in-memory nonce replay cache.
-- **Matchmaking & Sharding (`src/lobby_do.ts`)**: `HARD_CAP = 24`, `AUTO_SOFT_CAP = 18`, `active_count` descending priority, grace-seat return routing, manual channel joins `1..99` up to 24, private passcode rooms (`code-<PASSCODE>`), and stale shard cleanup.
-- **Content-Addressed Blob Cache (`src/blobs.ts`)**: `PUT/GET /blob/:hash` (`<= 24 KB`, strict SHA-256 + JSON verification, immutable `Cache-Control`, Cloudflare Cache API + LRU-pruned SQLite backing store).
-- **24-Player Hibernating Room (`src/room_do.ts`)**:
-  - WebSocket Hibernation API + zero-wakeup `{"t":"ping"}` → `{"t":"pong"}` auto-response + `< 1800`-byte attachments.
-  - Pure in-memory per-IP connection cap (`MAX_CONNS_PER_IP = 4`, loopback bypass only when `ALLOW_LOCAL_MULTI_CLIENT=1`) and token-bucket rate limiters (`say`, `move`/`state`/`fish`, world edits).
+- **RSA-2048 SPKI Identity (`src/crypto.ts`, `src/room_do.ts`)**: Godot 4.x `Crypto` / `CryptoKey.save_to_string(true)` interoperable handshake (`maivalley-harbor-v1|<fp_id>|<room_code>|<ts_ms>|<nonce>`), derived `hb_<16hex>` fingerprint, ±5 min clock-skew guard, hibernation-safe SQLite-persisted `used_nonces` (capped at `MAX_USED_NONCES = 4096` with `+10s` expiry cushion), and per-IP + per-`fp_id` handshake rate limiting.
+- **Matchmaking & Sharding (`src/lobby_do.ts`)**: `HARD_CAP = 24`, `AUTO_SOFT_CAP = 18`, `active_count` descending priority, grace-seat return routing, manual channel joins `1..99` up to 24, private passcode rooms (`code-<PASSCODE>`), pure read-only `GET /channels`, `<= 4 KB` `POST /match`, and stale shard cleanup paired with coalesced 5-minute occupied-room heartbeats.
+- **Content-Addressed Blob Cache (`src/blobs.ts`)**: `PUT/GET /blob/:hash` (streaming `<= 24 KB` cutoff, strict SHA-256 + BOM-safe UTF-8 JSON verification, same-origin Cloudflare Cache API + per-IP write-throttled SQLite LRU backing store).
+- **24-Player Hibernating Room (`src/room_do.ts`, `src/harbor_map_bounds.ts`)**:
+  - WebSocket Hibernation API + zero-wakeup `{"t":"ping"}` → `{"t":"pong"}` auto-response + `< 1800`-byte attachments + unified `alarm()` scheduler (`deleteAlarm()` when idle).
+  - Pure in-memory per-IP connection cap (`CF-Connecting-IP` only, `MAX_CONNS_PER_IP = 4`, loopback bypass only when `ALLOW_LOCAL_MULTI_CLIENT=1`), 10-second unauthenticated zombie socket sweep, and token-bucket rate limiters (`hello`, `say`, `move`/`state`/`fish`, world edits).
   - Deterministic `UTC+8` (`utc_offset_sec: 28800`) and `weather_seed: 20261225` handshake.
   - `50s` in-place grace reconnect (`GRACE_TTL_MS`) with DO `alarm()` cleanup and immediate explicit `bye` return.
   - Server-side `14.0`-tile spatial earshot chat culling (`chat` inside radius, zero-text `murmur` outside).
-  - Shared placed furniture (`<= 2`/player, pier & arterial road no-place zones, co-sitting, owner-only stow) and atomic single-statement SQLite `item_claim` (`0 G` signed keepsake gift metadata, banned currency/voucher/pass/kit drop enforcement).
+  - 1:1 Godot `IsleHarborGen` spawn (`(56, 73)`), 11 no-place zones (pier berths, promenade, plaza/bridge arteries, NE stone ramp, N/W ridges), and deterministic east/south tidal ocean bay filter.
+  - Shared placed furniture (`<= 2`/player, up to `6×6` footprints incl. `5×2` `camp_cot`, co-sitting, owner-only stow) and atomic single-statement SQLite `item_claim` (`<= 5.0`-tile interaction radius, strict whitelisted payload, `0 G` signed keepsake gift metadata, banned currency/voucher/pass/ticket/kit enforcement incl. `tailor_kit`).
 
 ## Commands
 

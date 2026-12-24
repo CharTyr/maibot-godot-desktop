@@ -6,6 +6,16 @@ class_name IsleSeasonalModelForge
 ## Zero pure black (all colors enforced through M1 warm-ink luminance floor).
 
 
+static var _seasonal_cache: Dictionary = {}
+static var _merged_mat_cache: Dictionary = {}
+const MAX_SEASONAL_CACHE := 128
+
+
+static func clear_cache() -> void:
+	_seasonal_cache.clear()
+	_merged_mat_cache.clear()
+
+
 static func _safe_col(c: Color) -> Color:
 	var lum := 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
 	if lum < 0.10:
@@ -97,79 +107,207 @@ static func _add_jack_o_lantern(parent: Node3D, center: Vector3, r: float, body_
 	_box(parent, Vector3(center.x, center.y - r * 0.20, fz), Vector3(r * 0.72, r * 0.20, r * 0.12), em_c, Vector3.ZERO, em_c, em_e)
 
 
-static func _merge_seasonal_primitives(root: Node3D) -> void:
-	## Merges primitive MeshInstance3D children into at most 2 unified ArrayMesh nodes (matte + emissive)
-	## using vertex colors, cutting 58+ separate MeshInstance3D/StandardMaterial3D draw calls down to 2!
-	var st_lit := SurfaceTool.new()
-	var st_em := SurfaceTool.new()
-	st_lit.begin(Mesh.PRIMITIVE_TRIANGLES)
-	st_em.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var has_lit := false
-	var has_em := false
-	var em_color := Color("#FFD858")
+static func _get_shared_merged_material(is_em: bool, q_met: int, q_rough: int, em_col: Color, q_em_e: int) -> StandardMaterial3D:
+	var em_hex := em_col.to_html(false) if is_em else ""
+	var mkey := "%d|%d|%d|%s|%d" % [1 if is_em else 0, q_met, q_rough, em_hex, q_em_e]
+	if _merged_mat_cache.has(mkey):
+		return _merged_mat_cache[mkey] as StandardMaterial3D
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.metallic = float(q_met) * 0.1
+	mat.roughness = float(q_rough) * 0.1
+	if is_em:
+		mat.emission_enabled = true
+		mat.emission = em_col
+		mat.emission_energy_multiplier = float(q_em_e) * 0.05
+	_merged_mat_cache[mkey] = mat
+	return mat
+
+
+static func merge_static_primitives(root: Node3D, name_prefix: String = "MergedStatic", recursive_anonymous: bool = false) -> void:
+	## PaletteMeshBatcher: merges direct opaque untextured StandardMaterial3D primitive MeshInstance3D
+	## children into indexed ArrayMesh buckets keyed by quantized (is_emissive, metallic, roughness,
+	## em_color, em_energy), preserving vertex-color albedos, PBR metallic/roughness, and distinct
+	## multi-color emissions while cutting 22-252 separate draw calls down to 1-4 indexed DCs.
+	if root == null:
+		return
+	var buckets: Dictionary = {} # mkey -> {st, is_em, q_met, q_rough, em_col, q_em_e}
 	var to_remove: Array[MeshInstance3D] = []
+	var queue: Array[Dictionary] = []
 	for ch in root.get_children():
-		var mi := ch as MeshInstance3D
-		if mi == null or mi.mesh == null:
-			continue
-		var smat := mi.material_override as StandardMaterial3D
-		if smat != null and smat.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
-			continue
-		var is_em := smat != null and smat.emission_enabled
-		var col := smat.albedo_color if smat != null else Color.WHITE
-		if is_em and smat != null:
-			em_color = smat.emission
-		var arrays := mi.mesh.surface_get_arrays(0)
-		if arrays.is_empty():
-			continue
-		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-		var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
-		var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
-		var xf := mi.transform
-		var n_basis := xf.basis.inverse().transposed()
-		var st := st_em if is_em else st_lit
-		if is_em:
-			has_em = true
-		else:
-			has_lit = true
-		if indices.size() > 0:
-			for idx in indices:
-				st.set_color(col)
-				st.set_normal((n_basis * norms[idx]).normalized())
-				st.add_vertex(xf * verts[idx])
-		else:
-			for vi in range(verts.size()):
-				st.set_color(col)
-				st.set_normal((n_basis * norms[vi]).normalized())
-				st.add_vertex(xf * verts[vi])
-		to_remove.append(mi)
+		queue.append({"node": ch, "xf": Transform3D.IDENTITY})
+	while not queue.is_empty():
+		var item: Dictionary = queue.pop_front()
+		var n := item["node"] as Node
+		var parent_xf := item["xf"] as Transform3D
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			if mi.mesh == null or mi.get_child_count() > 0:
+				continue
+			var smat := mi.material_override as StandardMaterial3D
+			if smat == null:
+				continue
+			if smat.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED or smat.albedo_texture != null:
+				continue
+			if smat.shading_mode != BaseMaterial3D.SHADING_MODE_PER_PIXEL or smat.cull_mode != BaseMaterial3D.CULL_BACK:
+				continue
+			if mi.mesh.get_surface_count() != 1:
+				continue
+			var arrays := mi.mesh.surface_get_arrays(0)
+			if arrays.is_empty():
+				continue
+			var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+			if verts.is_empty() or norms.size() != verts.size():
+				continue
+			var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+			var is_em := smat.emission_enabled and smat.emission_energy_multiplier > 0.01
+			var q_met := clampi(int(round(smat.metallic * 10.0)), 0, 10)
+			var q_rough := clampi(int(round(smat.roughness * 10.0)), 0, 10)
+			var em_col := _safe_col(smat.emission) if is_em else Color(0, 0, 0, 0)
+			var q_em_e := clampi(int(round(smat.emission_energy_multiplier * 20.0)), 0, 100) if is_em else 0
+			var mkey := "%d|%d|%d|%s|%d" % [1 if is_em else 0, q_met, q_rough, em_col.to_html(false) if is_em else "", q_em_e]
+			if not buckets.has(mkey):
+				var st_new := SurfaceTool.new()
+				st_new.begin(Mesh.PRIMITIVE_TRIANGLES)
+				buckets[mkey] = {
+					"st": st_new,
+					"is_em": is_em,
+					"q_met": q_met,
+					"q_rough": q_rough,
+					"em_col": em_col,
+					"q_em_e": q_em_e,
+				}
+			var st := buckets[mkey]["st"] as SurfaceTool
+			var col := smat.albedo_color
+			var xf := parent_xf * mi.transform
+			var det := xf.basis.determinant()
+			if absf(det) < 1e-8:
+				continue
+			var n_basis := xf.basis.inverse().transposed()
+			var flip_wind := det < 0.0
+			if indices.size() > 0:
+				var ic := indices.size()
+				var ti := 0
+				while ti + 2 < ic:
+					var i0 := indices[ti]
+					var i1 := indices[ti + (2 if flip_wind else 1)]
+					var i2 := indices[ti + (1 if flip_wind else 2)]
+					st.set_color(col)
+					st.set_normal((n_basis * norms[i0]).normalized())
+					st.add_vertex(xf * verts[i0])
+					st.set_color(col)
+					st.set_normal((n_basis * norms[i1]).normalized())
+					st.add_vertex(xf * verts[i1])
+					st.set_color(col)
+					st.set_normal((n_basis * norms[i2]).normalized())
+					st.add_vertex(xf * verts[i2])
+					ti += 3
+			else:
+				var vc := verts.size()
+				var vi := 0
+				while vi + 2 < vc:
+					var v0 := vi
+					var v1 := vi + (2 if flip_wind else 1)
+					var v2 := vi + (1 if flip_wind else 2)
+					st.set_color(col)
+					st.set_normal((n_basis * norms[v0]).normalized())
+					st.add_vertex(xf * verts[v0])
+					st.set_color(col)
+					st.set_normal((n_basis * norms[v1]).normalized())
+					st.add_vertex(xf * verts[v1])
+					st.set_color(col)
+					st.set_normal((n_basis * norms[v2]).normalized())
+					st.add_vertex(xf * verts[v2])
+					vi += 3
+			to_remove.append(mi)
+		elif recursive_anonymous and n is Node3D:
+			var n3 := n as Node3D
+			# Never collapse across named interactive/animated pivot nodes or rigs
+			if n3.name in ["HearthFlame", "BodyPivot", "HeadCrownPivot", "LeftArmPivot", "RightArmPivot", "MannequinRig", "AccessoryRig"]:
+				continue
+			var sub_xf := parent_xf * n3.transform
+			for gch in n3.get_children():
+				queue.append({"node": gch, "xf": sub_xf})
+	if to_remove.is_empty():
+		return
 	for mi_old in to_remove:
-		root.remove_child(mi_old)
+		var p_old := mi_old.get_parent()
+		if p_old != null:
+			p_old.remove_child(mi_old)
 		mi_old.free()
-	if has_lit:
-		var mi_lit := MeshInstance3D.new()
-		mi_lit.name = "MergedSeasonalBody"
-		mi_lit.mesh = st_lit.commit()
-		var m_lit := StandardMaterial3D.new()
-		m_lit.vertex_color_use_as_albedo = true
-		m_lit.roughness = 0.78
-		mi_lit.material_override = m_lit
-		root.add_child(mi_lit)
-	if has_em:
-		var mi_em := MeshInstance3D.new()
-		mi_em.name = "MergedSeasonalGlow"
-		mi_em.mesh = st_em.commit()
-		var m_em := StandardMaterial3D.new()
-		m_em.vertex_color_use_as_albedo = true
-		m_em.roughness = 0.45
-		m_em.emission_enabled = true
-		m_em.emission = em_color
-		m_em.emission_energy_multiplier = 1.05
-		mi_em.material_override = m_em
-		root.add_child(mi_em)
+	var b_idx := 0
+	for mkey_k in buckets.keys():
+		var b: Dictionary = buckets[mkey_k] as Dictionary
+		var st_b := b["st"] as SurfaceTool
+		st_b.index()
+		var am := st_b.commit()
+		if am == null:
+			continue
+		var mi_out := MeshInstance3D.new()
+		mi_out.name = "%s_%d" % [name_prefix, b_idx]
+		mi_out.mesh = am
+		mi_out.material_override = _get_shared_merged_material(
+			bool(b["is_em"]),
+			int(b["q_met"]),
+			int(b["q_rough"]),
+			b["em_col"] as Color,
+			int(b["q_em_e"])
+		)
+		root.add_child(mi_out)
+		b_idx += 1
+
+
+static func _merge_seasonal_primitives(root: Node3D) -> void:
+	merge_static_primitives(root, "MergedSeasonal", false)
+
+
+static func _instantiate_cached_seasonal(root: Node3D, entry: Dictionary) -> void:
+	var parts: Array = entry.get("parts", []) as Array
+	for pv in parts:
+		var pd := pv as Dictionary
+		var mi := MeshInstance3D.new()
+		mi.name = String(pd.get("name", "SeasonalPart"))
+		mi.mesh = pd.get("mesh", null) as Mesh
+		mi.material_override = pd.get("mat", null) as Material
+		mi.transform = pd.get("xf", Transform3D.IDENTITY) as Transform3D
+		root.add_child(mi)
+	if bool(entry.get("emissive_glow", false)):
+		root.set_meta("emissive_glow", true)
 
 
 static func try_build_item(root: Node3D, item_id: String) -> bool:
+	if _seasonal_cache.has(item_id):
+		_instantiate_cached_seasonal(root, _seasonal_cache[item_id] as Dictionary)
+		return true
+	var tmp := Node3D.new()
+	if not _build_seasonal_raw(tmp, item_id):
+		tmp.free()
+		return false
+	_merge_seasonal_primitives(tmp)
+	var parts: Array[Dictionary] = []
+	for ch in tmp.get_children():
+		var mi := ch as MeshInstance3D
+		if mi != null and mi.mesh != null:
+			parts.append({
+				"name": String(mi.name),
+				"mesh": mi.mesh,
+				"mat": mi.material_override,
+				"xf": mi.transform,
+			})
+	var entry := {
+		"parts": parts,
+		"emissive_glow": tmp.has_meta("emissive_glow"),
+	}
+	tmp.free()
+	if _seasonal_cache.size() >= MAX_SEASONAL_CACHE:
+		_seasonal_cache.erase(_seasonal_cache.keys()[0])
+	_seasonal_cache[item_id] = entry
+	_instantiate_cached_seasonal(root, entry)
+	return true
+
+
+static func _build_seasonal_raw(root: Node3D, item_id: String) -> bool:
 	match item_id:
 		# ======================================================================
 		# 1. BUG-OFF (盛夏捕虫大会)
@@ -197,6 +335,7 @@ static func try_build_item(root: Node3D, item_id: String) -> bool:
 			_cyl(root, Vector3(0.0, 0.18, 0.0), 0.025, 0.032, 0.34, Color("#6C4A30"), Vector3(0.0, 0.0, 56.0), 6)
 			_sph(root, Vector3(-0.10, 0.22, 0.02), 0.08, Vector3(1.3, 0.45, 0.9), Color("#5DA650"), Vector3(0.0, 18.0, 16.0))
 			_sph(root, Vector3(0.08, 0.26, 0.02), 0.068, Vector3(1.15, 0.85, 0.9), Color("#F6DA5E"), Vector3.ZERO, Color("#FFE878"), 0.85)
+			root.set_meta("emissive_glow", true)
 			return true
 
 		"furn_termite_mound":
@@ -392,7 +531,6 @@ static func try_build_item(root: Node3D, item_id: String) -> bool:
 			_add_jack_o_lantern(root, Vector3(-0.44, 1.48, 0.05), 0.17, Color("#F2A236"), true)
 			_add_jack_o_lantern(root, Vector3( 0.44, 1.48, 0.05), 0.17, Color("#F2A236"), true)
 			_add_jack_o_lantern(root, Vector3(0.0, 1.72, 0.04), 0.23, Color("#EE7828"), true)
-			_merge_seasonal_primitives(root)
 			root.set_meta("emissive_glow", true)
 			return true
 
@@ -444,6 +582,7 @@ static func try_build_item(root: Node3D, item_id: String) -> bool:
 			_box(root, Vector3(0.0, 1.335, 0.0), Vector3(1.88, 0.025, 0.08), Color("#F2C44E"))
 			# Cute carved glowing mini pumpkin centerpiece on table
 			_add_jack_o_lantern(root, Vector3(0.0, 1.48, 0.0), 0.17, Color("#F29636"), true)
+			root.set_meta("emissive_glow", true)
 			return true
 
 		"furn_spooky_candy_set":
@@ -462,6 +601,7 @@ static func try_build_item(root: Node3D, item_id: String) -> bool:
 			_add_jack_o_lantern(root, Vector3(-0.04, 0.48, 0.02), 0.105, Color("#EE8230"), true)
 			_cyl(root, Vector3(0.11, 0.47, -0.02), 0.014, 0.014, 0.16, Color("#FAF4E6"), Vector3(0.0, 0.0, -18.0), 6)
 			_cyl(root, Vector3(0.14, 0.56, -0.02), 0.068, 0.068, 0.034, Color("#F6C84C"), Vector3(90.0, 0.0, -18.0), 10)
+			root.set_meta("emissive_glow", true)
 			return true
 
 		"furn_spooky_carriage":
@@ -632,7 +772,14 @@ static func try_build_item(root: Node3D, item_id: String) -> bool:
 			_cyl(root, Vector3(0.0, 0.36, 0.0), 0.02, 0.13, 0.24, Color("#3E8854"), Vector3.ZERO, 10)
 			_sph(root, Vector3(0.0, 0.49, 0.0), 0.048, Vector3.ONE, Color("#FFE066"), Vector3.ZERO, Color("#FFD858"), 0.90)
 			# Luminous translucent ice-blue snow-globe crystal dome (alpha=0.60 clears 115/255 medoid threshold so full round glass silhouette outlines cleanly!)
-			var globe := _sph(root, Vector3(0.0, 0.40, 0.0), 0.255, Vector3(1.0, 1.0, 1.0), Color("#B8E6FA"))
+			var globe := MeshInstance3D.new()
+			var gsm := SphereMesh.new()
+			gsm.radius = 0.255
+			gsm.height = 0.510
+			gsm.radial_segments = 12
+			gsm.rings = 8
+			globe.mesh = gsm
+			globe.position = Vector3(0.0, 0.40, 0.0)
 			var gmat := StandardMaterial3D.new()
 			gmat.albedo_color = Color(0.74, 0.92, 1.0, 0.60)
 			gmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -641,10 +788,12 @@ static func try_build_item(root: Node3D, item_id: String) -> bool:
 			gmat.emission = Color("#A8E0F8")
 			gmat.emission_energy_multiplier = 0.30
 			globe.material_override = gmat
+			root.add_child(globe)
 			# Crisp white glass specular highlight & drifting snow flecks on globe surface
 			_sph(root, Vector3(-0.11, 0.51, 0.18), 0.042, Vector3(1.25, 0.75, 0.5), Color("#FAF8F2"), Vector3(0.0, 0.0, 28.0))
 			for sf in [Vector3(0.14, 0.45, 0.17), Vector3(-0.14, 0.38, 0.17), Vector3(0.05, 0.56, 0.16)]:
 				_sph(root, sf, 0.024, Vector3.ONE, Color("#FAF8F2"))
+			root.set_meta("emissive_glow", true)
 			return true
 
 		# ======================================================================

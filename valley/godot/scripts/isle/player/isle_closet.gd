@@ -78,6 +78,8 @@ func bootstrap_from_recipe(base_recipe: Dictionary) -> void:
 		return
 	for gid in STARTER_GARMENTS:
 		grant_garment(gid, 0)
+	for cgid in CANVAS_GARMENTS:
+		grant_garment(cgid, 0)
 	if not base_recipe.is_empty():
 		for slot in VALID_SLOTS:
 			var gid := garment_from_recipe(base_recipe, slot)
@@ -469,6 +471,8 @@ func set_worn_design(design_id: String, garment_id: String = "canvas_tee", expli
 		return {"ok": false, "reason": "cannot_design_wetsuit"}
 	if target_slot == "bottom" and is_full_dress(String(equipped.get("outfit", ""))):
 		return {"ok": false, "reason": "full_dress_active"}
+	if g in CANVAS_GARMENTS and not owns_any_variant(g):
+		grant_garment(g, 0)
 	if not owns_any_variant(g):
 		return {"ok": false, "reason": "not_owned"}
 	if String(equipped.get(target_slot, "")) != g:
@@ -532,7 +536,9 @@ func apply_to_recipe(base_recipe: Dictionary, designs_mod: Variant = null, inclu
 				var st: Dictionary = (styles.get(item_id, {}) as Dictionary).duplicate(true)
 				st["ugc"] = ugc_payload
 				if include_legacy_pixels and ugc_slot in ["outfit", "hat"]:
-					var baked_px = _clothes().bake_ugc_pixel_map(r, ugc_slot, ugc_payload, Maker._palette(r))
+					var r_legacy := r.duplicate(false)
+					r_legacy.erase("voxel")
+					var baked_px = _clothes().bake_ugc_pixel_map(r_legacy, ugc_slot, ugc_payload, Maker._palette(r))
 					if not baked_px.is_empty():
 						st["pixels"] = baked_px
 				styles[item_id] = st
@@ -596,7 +602,7 @@ func validate_state() -> Array[String]:
 				errs.append("equipped_slot_mismatch_%s_%s" % [sk, egid])
 			elif bootstrapped and not owns(egid, edye):
 				errs.append("equipped_not_owned_%s_%s_%d" % [sk, egid, edye])
-			elif not bootstrapped and (not owned.is_empty() or not (egid in STARTER_GARMENTS) or edye != 0):
+			elif not bootstrapped and (not owned.is_empty() or not (egid in STARTER_GARMENTS or egid in CANVAS_GARMENTS) or edye != 0):
 				if not owns(egid, edye):
 					errs.append("equipped_not_owned_%s_%s_%d" % [sk, egid, edye])
 	for wk_k in worn_design.keys():
@@ -705,6 +711,9 @@ func from_dict(d: Dictionary) -> void:
 		for sg in ["shoes_boots", "shoes_canvas", "shoes_barefoot", "back_bow", "back_cape", "back_backpack"]:
 			if not owns_any_variant(sg):
 				grant_garment(sg, 0)
+		for cgid in CANVAS_GARMENTS:
+			if not owns_any_variant(cgid):
+				grant_garment(cgid, 0)
 		if String(equipped.get("shoes", "")).is_empty():
 			equipped["shoes"] = "shoes_boots"
 			equipped_variant["shoes"] = 0

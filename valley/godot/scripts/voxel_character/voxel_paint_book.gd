@@ -4,6 +4,9 @@ const P = preload("res://scripts/voxel_character/voxel_patterns.gd")
 const Atlas = preload("res://scripts/voxel_character/voxel_clover_atlas.gd")
 
 const MAX_HISTORY := 90
+const MAX_INACTIVE := 16
+const MAX_INACTIVE_ENTRY_LEN := 65536
+const MAX_VOXEL_TOTAL_BYTES := 524288
 const LAYERS := ["face", "skin", "hair", "top", "bottom", "shoes", "hat", "back"]
 const V2_LAYERS := ["face", "skin", "hair", "top", "bottom", "shoes", "hat"]
 const OLD_LAYERS := ["skin", "hair", "top", "bottom", "shoes"]
@@ -138,13 +141,73 @@ func undo(redo := false) -> bool:
 	return true
 
 
+static func is_valid_inactive_key(key: String) -> bool:
+	var sep := key.find(":")
+	if sep <= 0 or key.find(":", sep + 1) != -1:
+		return false
+	var slot := key.substr(0, sep)
+	if slot not in CACHED or not P.OPTIONS.has(slot):
+		return false
+	var idx_s := key.substr(sep + 1)
+	if not idx_s.is_valid_int():
+		return false
+	var idx := int(idx_s)
+	if str(idx) != idx_s or idx < 0 or idx >= (P.OPTIONS[slot] as Array).size():
+		return false
+	return true
+
+
+static func inactive_key_layer(key: String) -> String:
+	var sep := key.find(":")
+	if sep <= 0:
+		return ""
+	var slot := key.substr(0, sep)
+	return "hair" if slot in P.HAIR_SLOTS else slot
+
+
+static func is_valid_png_b64(b64: String, expected_size: Vector2i = Vector2i.ZERO) -> bool:
+	if b64.is_empty() or b64.length() > MAX_INACTIVE_ENTRY_LEN:
+		return false
+	var raw := Marshalls.base64_to_raw(b64)
+	if raw.size() < 33 or raw.size() > MAX_VOXEL_TOTAL_BYTES:
+		return false
+	if (
+		raw[0] != 137 or raw[1] != 80 or raw[2] != 78 or raw[3] != 71
+		or raw[4] != 13 or raw[5] != 10 or raw[6] != 26 or raw[7] != 10
+	):
+		return false
+	if raw[8] != 0 or raw[9] != 0 or raw[10] != 0 or raw[11] != 13:
+		return false
+	if raw[12] != 73 or raw[13] != 72 or raw[14] != 68 or raw[15] != 82:
+		return false
+	var w: int = (int(raw[16]) << 24) | (int(raw[17]) << 16) | (int(raw[18]) << 8) | int(raw[19])
+	var h: int = (int(raw[20]) << 24) | (int(raw[21]) << 16) | (int(raw[22]) << 8) | int(raw[23])
+	if w <= 0 or h <= 0 or w > 512 or h > 512:
+		return false
+	if expected_size != Vector2i.ZERO and Vector2i(w, h) != expected_size:
+		return false
+	return decode(raw) != null
+
+
 func stash(key: String) -> void:
 	if key not in CACHED:
 		return
 	var layer: String = "hair" if key in P.HAIR_SLOTS else key
-	var slot_name := key + str(int(settings.get(key, 0)))
-	var ov_img: Image = overlays[layer]
-	inactive[slot_name] = Marshalls.raw_to_base64(ov_img.save_png_to_buffer())
+	var idx_i := int(settings.get(key, 0))
+	var slot_name := "%s:%d" % [key, idx_i]
+	var legacy_name := key + str(idx_i)
+	var ov_img: Image = overlays.get(layer) as Image
+	if ov_img == null or ov_img.is_invisible():
+		inactive.erase(slot_name)
+		inactive.erase(legacy_name)
+		return
+	var b64 := Marshalls.raw_to_base64(ov_img.save_png_to_buffer())
+	if b64.length() > MAX_INACTIVE_ENTRY_LEN:
+		return
+	inactive.erase(legacy_name)
+	inactive[slot_name] = b64
+	while inactive.size() > MAX_INACTIVE:
+		inactive.erase(inactive.keys()[0])
 
 
 func style(key: String, idx: int) -> void:
@@ -155,11 +218,15 @@ func style(key: String, idx: int) -> void:
 	settings[key] = idx
 	if dyes.has(key):
 		dyes.erase(key)
-	var slot_name := key + str(idx)
+	var slot_name := "%s:%d" % [key, idx]
+	var legacy_name := key + str(idx)
 	var stored: Image = null
-	if inactive.has(slot_name):
-		stored = decode(Marshalls.base64_to_raw(String(inactive[slot_name])))
-		inactive.erase(slot_name)
+	var hit_key := slot_name if inactive.has(slot_name) else (legacy_name if inactive.has(legacy_name) else "")
+	if not hit_key.is_empty():
+		var b64_s := String(inactive[hit_key])
+		if b64_s.length() <= MAX_INACTIVE_ENTRY_LEN:
+			stored = decode(Marshalls.base64_to_raw(b64_s))
+		inactive.erase(hit_key)
 	if key in CACHED:
 		var k: String = "hair" if key in P.HAIR_SLOTS else key
 		var restored := P.blank(k)
@@ -704,10 +771,13 @@ func to_voxel_dict(include_inactive := false) -> Dictionary:
 	return out
 
 
-func from_voxel_dict(d: Dictionary) -> bool:
+func from_voxel_dict(d: Dictionary, rebuild_now: bool = true) -> bool:
 	if d.is_empty():
 		return false
-	var ver := int(d.get("v", 0))
+	var ver_raw: Variant = d.get("v", 0)
+	if not (typeof(ver_raw) in [TYPE_INT, TYPE_FLOAT]) or not is_finite(float(ver_raw)) or float(ver_raw) != float(int(ver_raw)):
+		return false
+	var ver := int(ver_raw)
 	if ver < 1 or ver > VERSION:
 		return false
 	var backup := snapshot()
@@ -717,8 +787,10 @@ func from_voxel_dict(d: Dictionary) -> bool:
 		for k_v in (s_raw as Dictionary).keys():
 			var k := String(k_v)
 			if P.OPTIONS.has(k):
-				var lim: int = (P.OPTIONS[k] as Array).size()
-				settings[k] = clampi(_map_legacy_slot(k, int((s_raw as Dictionary)[k_v]), ver), 0, lim - 1)
+				var sv: Variant = (s_raw as Dictionary)[k_v]
+				if typeof(sv) in [TYPE_INT, TYPE_FLOAT] and is_finite(float(sv)):
+					var lim: int = (P.OPTIONS[k] as Array).size()
+					settings[k] = clampi(_map_legacy_slot(k, int(sv), ver), 0, lim - 1)
 	var t_hex := String(d.get("tone", P.TONES[0])).strip_edges().trim_prefix("#")
 	if t_hex.length() == 6 and t_hex.is_valid_hex_number(false):
 		tone = Atlas.sanitize_non_black(Color(t_hex))
@@ -747,15 +819,26 @@ func from_voxel_dict(d: Dictionary) -> bool:
 	clip_dye = cd_hex if (cd_hex.length() == 6 and cd_hex.is_valid_hex_number(false)) else ""
 	images["skin"] = P.bare(tone)
 	images["face"] = P.faces()
+	var total_bytes := 0
 	if d.get("face") is String and not String(d["face"]).is_empty():
-		var f_im := decode(Marshalls.base64_to_raw(String(d["face"])))
+		var f_b64 := String(d["face"])
+		total_bytes += f_b64.length()
+		if f_b64.length() > MAX_INACTIVE_ENTRY_LEN or total_bytes > MAX_VOXEL_TOTAL_BYTES:
+			restore(backup)
+			return false
+		var f_im := decode(Marshalls.base64_to_raw(f_b64))
 		if f_im != null and f_im.get_size() == P.SIZES["face"]:
 			images["face"] = f_im
 		else:
 			restore(backup)
 			return false
 	if d.get("skin") is String and not String(d["skin"]).is_empty():
-		var sk_im := decode(Marshalls.base64_to_raw(String(d["skin"])))
+		var sk_b64 := String(d["skin"])
+		total_bytes += sk_b64.length()
+		if sk_b64.length() > MAX_INACTIVE_ENTRY_LEN or total_bytes > MAX_VOXEL_TOTAL_BYTES:
+			restore(backup)
+			return false
+		var sk_im := decode(Marshalls.base64_to_raw(sk_b64))
 		if sk_im != null and sk_im.get_size() == P.SIZES["skin"]:
 			images["skin"] = sk_im
 		else:
@@ -768,15 +851,39 @@ func from_voxel_dict(d: Dictionary) -> bool:
 		for k: String in P.MATERIALS:
 			var b64_v: Variant = (ov_raw as Dictionary).get(k, "")
 			if b64_v is String and not String(b64_v).is_empty():
-				var o_im := decode(Marshalls.base64_to_raw(String(b64_v)))
+				var ov_b64 := String(b64_v)
+				total_bytes += ov_b64.length()
+				if ov_b64.length() > MAX_INACTIVE_ENTRY_LEN or total_bytes > MAX_VOXEL_TOTAL_BYTES:
+					restore(backup)
+					return false
+				var o_im := decode(Marshalls.base64_to_raw(ov_b64))
 				if o_im != null and o_im.get_size() == P.SIZES[k]:
 					overlays[k] = masked(k, o_im)
+				else:
+					restore(backup)
+					return false
 	inactive = {}
 	var inact_raw: Variant = d.get("inactive", {})
 	if inact_raw is Dictionary:
 		for ik_v in (inact_raw as Dictionary).keys():
+			if inactive.size() >= MAX_INACTIVE:
+				break
+			var ik := String(ik_v)
+			if not is_valid_inactive_key(ik):
+				continue
 			var iv: Variant = (inact_raw as Dictionary)[ik_v]
-			if iv is String and String(iv).length() <= 65536:
-				inactive[String(ik_v)] = String(iv)
-	rebuild()
+			if not (iv is String):
+				continue
+			var iv_s := String(iv)
+			if iv_s.is_empty() or iv_s.length() > MAX_INACTIVE_ENTRY_LEN:
+				continue
+			if total_bytes + iv_s.length() > MAX_VOXEL_TOTAL_BYTES:
+				break
+			var exp_layer := inactive_key_layer(ik)
+			if not P.SIZES.has(exp_layer) or not is_valid_png_b64(iv_s, P.SIZES[exp_layer]):
+				continue
+			total_bytes += iv_s.length()
+			inactive[ik] = iv_s
+	if rebuild_now:
+		rebuild()
 	return true

@@ -655,9 +655,67 @@ static func is_valid_voxel_dict(v: Variant) -> bool:
 	if not (v is Dictionary):
 		return false
 	var d := v as Dictionary
-	var ver := int(d.get("v", 0))
+	var ver_raw: Variant = d.get("v", 0)
+	if not (typeof(ver_raw) in [TYPE_INT, TYPE_FLOAT]) or not is_finite(float(ver_raw)) or float(ver_raw) != float(int(ver_raw)):
+		return false
+	var ver := int(ver_raw)
 	if ver < 1 or ver > PaintBook.VERSION:
 		return false
 	if d.has("settings") and not (d["settings"] is Dictionary):
 		return false
+	if d.has("dyes") and not (d["dyes"] is Dictionary):
+		return false
+	var total_bytes := 0
+	for base_k: String in ["face", "skin"]:
+		if d.has(base_k):
+			var bv: Variant = d[base_k]
+			if not (bv is String):
+				return false
+			var bs := String(bv)
+			if not bs.is_empty():
+				total_bytes += bs.length()
+				if total_bytes > PaintBook.MAX_VOXEL_TOTAL_BYTES or not PaintBook.is_valid_png_b64(bs, P.SIZES[base_k]):
+					return false
+	if d.has("overlays"):
+		if not (d["overlays"] is Dictionary):
+			return false
+		var ov_d := d["overlays"] as Dictionary
+		for ok_v in ov_d.keys():
+			if not (ok_v is String):
+				return false
+			var ok := String(ok_v)
+			if ok not in P.MATERIALS:
+				return false
+			var ov_val: Variant = ov_d[ok_v]
+			if not (ov_val is String):
+				return false
+			var ov_s := String(ov_val)
+			if not ov_s.is_empty():
+				total_bytes += ov_s.length()
+				if total_bytes > PaintBook.MAX_VOXEL_TOTAL_BYTES or not PaintBook.is_valid_png_b64(ov_s, P.SIZES[ok]):
+					return false
+	if d.has("inactive"):
+		if not (d["inactive"] is Dictionary):
+			return false
+		var in_d := d["inactive"] as Dictionary
+		if in_d.size() > PaintBook.MAX_INACTIVE:
+			return false
+		for ik_v in in_d.keys():
+			if not (ik_v is String):
+				return false
+			var ik := String(ik_v)
+			if not PaintBook.is_valid_inactive_key(ik):
+				return false
+			var iv: Variant = in_d[ik_v]
+			if not (iv is String):
+				return false
+			var iv_s := String(iv)
+			if iv_s.is_empty() or iv_s.length() > PaintBook.MAX_INACTIVE_ENTRY_LEN:
+				return false
+			total_bytes += iv_s.length()
+			if total_bytes > PaintBook.MAX_VOXEL_TOTAL_BYTES:
+				return false
+			var exp_layer := PaintBook.inactive_key_layer(ik)
+			if not P.SIZES.has(exp_layer) or not PaintBook.is_valid_png_b64(iv_s, P.SIZES[exp_layer]):
+				return false
 	return true

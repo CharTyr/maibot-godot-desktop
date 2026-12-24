@@ -102,10 +102,40 @@ static func _draw_songbird(c: Px, aid: String, frame1: bool) -> void:
 		c.put_px(15.6, 21.8, foot_r["mid"] as Color, 4, foot_r)
 
 
+static func _draw_calico_cat(c: Px, frame1: bool) -> void:
+	## Cozy curled sleeping/napping calico cat (scales cleanly to any px_size).
+	var cream_r := Px.make_ramp_hex("#FAF4E6")
+	var ginger_r := Px.make_ramp_hex("#DF8648")
+	var ink_r := Px.make_ramp_hex("#544244")
+	var ear_pink := Color("#F0A4AA")
+	var nose_pink := Color("#E68E96")
+	var by := -0.8 if frame1 else 0.0
+
+	c.fill_ellipse_rot(14.5, 19.0 + by, 8.2, 5.4, 0.0, 2, cream_r, {})
+	c.paint_spot_ramp_masked(11.5, 16.5 + by, 4.0, 3.0, ginger_r, 2)
+	c.paint_spot_ramp_masked(16.5, 16.0 + by, 3.2, 2.5, ink_r, 2)
+	c.fill_ellipse_rot(13.0, 23.5, 6.2, 2.0, 0.0, 3, cream_r, {})
+	c.fill_ellipse_rot(8.5 - (1.0 if frame1 else 0.0), 22.8, 2.6, 1.8, -0.1, 4, ginger_r, {})
+	c.fill_ellipse_rot(20.8, 18.2, 4.6, 4.0, 0.0, 5, cream_r, {})
+	c.fill_poly([Vector2(17.0, 15.8), Vector2(18.0, 12.6), Vector2(20.0, 15.2)], 6, ginger_r, {})
+	c.put_px_if_part(18.2, 14.2, ear_pink, 6)
+	c.fill_poly([Vector2(21.8, 15.2), Vector2(23.6, 12.6), Vector2(24.8, 15.8)], 6, ink_r, {})
+	c.put_px_if_part(23.4, 14.2, ear_pink, 6)
+	c.paint_spot_ramp_masked(22.2, 16.0, 2.0, 1.4, ink_r, 5)
+	c.fill_ellipse_rot(19.2, 22.2, 2.2, 1.4, 0.0, 7, cream_r, {})
+	c.fill_ellipse_rot(23.2, 22.2, 2.0, 1.4, 0.0, 7, cream_r, {})
+	c.draw_eye(19.5, 18.0, "sleep", Color("#FFFDF6"))
+	c.draw_eye(22.5, 18.0, "sleep", Color("#FFFDF6"))
+	c.put_px_if_part(21.0, 20.0, nose_pink, 5)
+
+
 static func render(ambient_id: String, flap_frame: int = 0, px_size: int = 32) -> Image:
 	var aid := ambient_id.strip_edges().to_lower()
 	var frame1 := (flap_frame % 2 == 1)
 	var use_px := px_size if px_size > 0 else 32
 	var c := Px.new(use_px, use_px, 32.0, 32.0)
-	_draw_songbird(c, aid, frame1)
+	if aid == "ambient_calico_cat":
+		_draw_calico_cat(c, frame1)
+	else:
+		_draw_songbird(c, aid, frame1)
 	return c.finalize({"crease_parts": true})

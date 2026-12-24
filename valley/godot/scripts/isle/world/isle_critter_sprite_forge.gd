@@ -8,11 +8,11 @@ class_name IsleCritterSpriteForge
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const Px = preload("res://scripts/isle/world/isle_critter_pixel_canvas.gd")
-static func _fish_art(): return load("res://scripts/isle/world/isle_critter_fish_art.gd")
-static func _bug_art(): return load("res://scripts/isle/world/isle_critter_bug_art.gd")
-static func _sea_art(): return load("res://scripts/isle/world/isle_critter_sea_art.gd")
-static func _fauna_art(): return load("res://scripts/isle/world/isle_critter_fauna_art.gd")
-static func _tool_atlas(): return load("res://scripts/isle/world/isle_tool_sprite_atlas.gd")
+const FishArtScript = preload("res://scripts/isle/world/isle_critter_fish_art.gd")
+const BugArtScript = preload("res://scripts/isle/world/isle_critter_bug_art.gd")
+const SeaArtScript = preload("res://scripts/isle/world/isle_critter_sea_art.gd")
+const FaunaArtScript = preload("res://scripts/isle/world/isle_critter_fauna_art.gd")
+const ToolAtlasScript = preload("res://scripts/isle/world/isle_tool_sprite_atlas.gd")
 const RESIDENT_SPRITE_SHADER_PATH := "res://shaders/resident_sprite3d.gdshader"
 
 const SPRITE_PX: int = 32
@@ -20,9 +20,58 @@ const OUTLINE_INK: Color = Color("#422A2D")
 const EYE_DARK: Color = Color("#2C1E22")
 const EYE_SHINE: Color = Color("#FFFDF6")
 const PIXELS_PER_METER: float = 16.0
+const MAX_MORPH_TEX_CACHE: int = 64
 
-static var _tex_cache: Dictionary = {} # cache_key -> ImageTexture
+static var _tex_cache: Dictionary = {} # static base species / wearables / tools
+static var _morph_tex_cache: Dictionary = {} # bounded 64-entry LRU for dynamic fish morphology
+static var _morph_lru: Array[String] = []
+static var _quad_cache: Dictionary = {} # "w|h" -> QuadMesh
 static var _shader_cache: Shader = null
+
+
+static func clear_caches() -> void:
+	_tex_cache.clear()
+	_morph_tex_cache.clear()
+	_morph_lru.clear()
+	_quad_cache.clear()
+	Px.clear_cache()
+
+
+static func _get_cached_tex(key: String, is_morph: bool) -> ImageTexture:
+	if is_morph:
+		if _morph_tex_cache.has(key):
+			var idx := _morph_lru.find(key)
+			if idx >= 0:
+				_morph_lru.remove_at(idx)
+			_morph_lru.append(key)
+			return _morph_tex_cache[key] as ImageTexture
+		return null
+	return _tex_cache.get(key, null) as ImageTexture
+
+
+static func _put_cached_tex(key: String, tex: ImageTexture, is_morph: bool) -> void:
+	if is_morph:
+		var idx := _morph_lru.find(key)
+		if idx >= 0:
+			_morph_lru.remove_at(idx)
+		_morph_lru.append(key)
+		_morph_tex_cache[key] = tex
+		while _morph_lru.size() > MAX_MORPH_TEX_CACHE:
+			var old_k: String = _morph_lru.pop_front()
+			_morph_tex_cache.erase(old_k)
+	else:
+		_tex_cache[key] = tex
+
+
+static func _get_shared_quad(tw: float, th: float) -> QuadMesh:
+	var qk := "%d|%d" % [int(round(tw)), int(round(th))]
+	if _quad_cache.has(qk):
+		return _quad_cache[qk] as QuadMesh
+	var qm := QuadMesh.new()
+	qm.size = Vector2(tw / PIXELS_PER_METER, th / PIXELS_PER_METER)
+	qm.center_offset = Vector3(0.0, th / (PIXELS_PER_METER * 2.0), 0.0)
+	_quad_cache[qk] = qm
+	return qm
 
 
 static func _safe_col(c: Color) -> Color:
@@ -116,7 +165,7 @@ static func get_preferred_canvas_px(item_id: String, db: IsleContentDBScript = n
 	var cat := db.get_item_category(item_id) if db != null else ""
 	if item_id != "fish_bait" and (cat == "fish" or item_id.begins_with("fish_")):
 		var fdef := db.get_fish(item_id) if db != null else {}
-		var base_px = _fish_art().preferred_canvas_px(item_id, fdef)
+		var base_px: int = FishArtScript.preferred_canvas_px(item_id, fdef)
 		if for_world and base_px == 32:
 			var sh := int(fdef.get("shadow", 2))
 			if sh <= 1:
@@ -125,59 +174,29 @@ static func get_preferred_canvas_px(item_id: String, db: IsleContentDBScript = n
 				return 28
 		return base_px
 	if cat == "bug" or item_id.begins_with("bug_"):
-		return _bug_art().preferred_canvas_px(item_id, for_world)
+		return BugArtScript.preferred_canvas_px(item_id, for_world)
 	if cat == "sea" or item_id.begins_with("sea_"):
 		var sdef := db.get_sea_creature(item_id) if db != null else {}
-		return _sea_art().preferred_canvas_px(item_id, sdef)
+		return SeaArtScript.preferred_canvas_px(item_id, sdef)
 	if item_id.begins_with("ambient_songbird"):
 		return 22 if for_world else 32
 	return SPRITE_PX
 
 
 static func render_fish_image(fish_id: String, fdef: Dictionary, variant_override: String = "", item_meta: Dictionary = {}, px_size: int = 0) -> Image:
-	return _fish_art().render(fish_id, fdef, variant_override, item_meta, px_size)
+	return FishArtScript.render(fish_id, fdef, variant_override, item_meta, px_size)
 
 
 static func render_bug_image(bug_id: String, bdef: Dictionary, flap_frame: int = 0, px_size: int = 0) -> Image:
-	return _bug_art().render(bug_id, bdef, flap_frame, px_size)
+	return BugArtScript.render(bug_id, bdef, flap_frame, px_size)
 
 
 static func render_sea_image(sea_id: String, sdef: Dictionary, px_size: int = 0) -> Image:
-	return _sea_art().render(sea_id, sdef, px_size)
+	return SeaArtScript.render(sea_id, sdef, px_size)
 
 
 static func render_ambient_fauna_image(ambient_id: String, flap_frame: int = 0, px_size: int = 32) -> Image:
-	var aid := ambient_id.strip_edges().to_lower()
-	if aid == "ambient_calico_cat":
-		var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
-		img.fill(Color(0.0, 0.0, 0.0, 0.0))
-		var frame1 := (flap_frame % 2 == 1)
-		var by := -1 if frame1 else 0
-		var cream := Color("#FAF4E6")
-		var cream_hi := Color("#FFFDF8")
-		var cream_sh := Color("#E6DCC6")
-		var ginger := Color("#DF8648")
-		var ginger_hi := Color("#F0A468")
-		var ink_fur := Color("#544244")
-		var ink_hi := Color("#6E595C")
-		var ear_pink := Color("#F0A4AA")
-		var nose_pink := Color("#E68E96")
-		_fill_ellipse(img, 14.5, 19.0 + float(by), 8.2, 5.4, cream, cream_hi, cream_sh)
-		_fill_ellipse(img, 11.5, 16.5 + float(by), 4.0, 3.0, ginger, ginger_hi, ginger)
-		_fill_ellipse(img, 16.5, 16.0 + float(by), 3.2, 2.5, ink_fur, ink_hi, ink_fur)
-		_fill_ellipse(img, 13.0, 23.5, 6.2, 2.0, cream, cream_hi, cream_sh)
-		_fill_ellipse(img, 8.5 - (1.0 if frame1 else 0.0), 22.8, 2.6, 1.8, ginger, ginger_hi, ink_fur)
-		_fill_ellipse(img, 20.8, 18.2, 4.6, 4.0, cream, cream_hi, cream_sh)
-		_fill_rect_px(img, 17, 13, 3, 3, ginger); _put_px(img, 18, 14, ear_pink)
-		_fill_rect_px(img, 22, 13, 3, 3, ink_fur); _put_px(img, 23, 14, ear_pink)
-		_fill_rect_px(img, 21, 15, 3, 2, ink_fur)
-		_fill_ellipse(img, 19.2, 22.2, 2.2, 1.4, cream_hi, cream_hi, cream_sh)
-		_fill_ellipse(img, 23.2, 22.2, 2.0, 1.4, cream_hi, cream_hi, cream_sh)
-		_draw_line_px(img, 19, 18, 20, 19, EYE_DARK)
-		_draw_line_px(img, 22, 18, 23, 19, EYE_DARK)
-		_put_px(img, 21, 20, nose_pink)
-		return _apply_warm_outline(img)
-	return _fauna_art().render(ambient_id, flap_frame, px_size)
+	return FaunaArtScript.render(ambient_id, flap_frame, px_size)
 
 
 static func is_critter_item(item_id: String, db: IsleContentDBScript) -> bool:
@@ -240,8 +259,8 @@ static func render_handheld_tool_image(prop_id: String, paint_ramp: String = "")
 		return render_fish_image("fish_red_snapper", {"color": "#E56B58", "accent": "#FAF0DC"}, "normal", {}, 32)
 	if pid == "caught_fish_teal":
 		return render_fish_image("fish_bluegill", {"color": "#5EA6B6", "accent": "#9ED4DC"}, "normal", {}, 32)
-	if _tool_atlas().has_tool(pid):
-		return _tool_atlas().render_tool_32(pid, paint_ramp)
+	if ToolAtlasScript.has_tool(pid):
+		return ToolAtlasScript.render_tool_32(pid, paint_ramp)
 	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.2, 0.2, 0.2, 0.0))
 	return img
@@ -250,10 +269,12 @@ static func render_handheld_tool_image(prop_id: String, paint_ramp: String = "")
 static func render_wearable_image(item_id: String, idef: Dictionary, variant_override: String = "") -> Image:
 	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.0, 0.0, 0.0, 0.0))
-	var main_c := _safe_col(Color.html(String(idef.get("color", "#E5816E"))))
+	var col_s := String(idef.get("color", "#E5816E"))
+	var main_c := _safe_col(Color.html(col_s) if Color.html_is_valid(col_s) else Color("#E5816E"))
 	var v_col := _paint_color_for_variant(variant_override, main_c)
 	var hi_c := _safe_col(v_col.lightened(0.24))
 	var dark_c := _safe_col(v_col.darkened(0.22))
+	var wslot := String(idef.get("wearable_slot", idef.get("slot", ""))).strip_edges().to_lower()
 
 	if item_id == "hat_lion_dance_hood":
 		_fill_ellipse(img, 16.0, 16.5, 9.2, 7.8, Color("#DE483E"), Color("#F46E62"), Color("#FAF0DC"))
@@ -270,7 +291,6 @@ static func render_wearable_image(item_id: String, idef: Dictionary, variant_ove
 		_fill_rect_px(img, 15, 11, 2, 2, Color("#FFF4B8"))
 	elif item_id == "hat_bopper_star" or item_id == "hat_bopper_heart":
 		var glow_c := Color("#F8D466") if item_id == "hat_bopper_star" else Color("#F48AA8")
-		# Curved headband arc
 		for bx in range(8, 25):
 			var by := 19 + int(round(pow(float(bx - 16) / 8.0, 2.0) * 5.0))
 			_fill_rect_px(img, bx, by, 1, 2, Color("#5E4438"))
@@ -289,7 +309,85 @@ static func render_wearable_image(item_id: String, idef: Dictionary, variant_ove
 		else:
 			for sy in [10, 14, 18]:
 				_fill_rect_px(img, 10, sy, 12, 2, Color("#FAF4E6"))
-	elif item_id.begins_with("shoes_") or String(idef.get("wearable_slot", idef.get("slot", ""))) == "shoes":
+	elif wslot == "glasses" or item_id.begins_with("glasses_"):
+		# Sculpted round spectacles with warm brass frames & luminous sky-glass lenses
+		var frame_c := Color("#D8A648") if v_col == main_c else v_col
+		_fill_ellipse(img, 10.5, 16.5, 4.8, 4.4, frame_c, Color("#F6DC84"), Color("#8E6428"))
+		_fill_ellipse(img, 21.5, 16.5, 4.8, 4.4, frame_c, Color("#F6DC84"), Color("#8E6428"))
+		_fill_ellipse(img, 10.5, 16.5, 3.2, 2.8, Color("#B8E6FA"), Color("#EFFBFF"), Color("#82C2E4"))
+		_fill_ellipse(img, 21.5, 16.5, 3.2, 2.8, Color("#B8E6FA"), Color("#EFFBFF"), Color("#82C2E4"))
+		_fill_rect_px(img, 14, 15, 4, 2, frame_c)
+		_fill_rect_px(img, 5, 15, 2, 2, frame_c)
+		_fill_rect_px(img, 25, 15, 2, 2, frame_c)
+		_put_px(img, 9, 15, EYE_SHINE); _put_px(img, 20, 15, EYE_SHINE)
+	elif wslot == "clip" or item_id.begins_with("pin_"):
+		# Cute sculpted hair clip / pin badge (daisy, bow, leaf, star, clover) on a golden hairpin bar
+		_fill_rect_px(img, 7, 17, 18, 2, Color("#E8BC52"))
+		if "daisy" in item_id:
+			for po in [Vector2(0, -4), Vector2(0, 4), Vector2(-4, 0), Vector2(4, 0), Vector2(-3, -3), Vector2(3, -3), Vector2(-3, 3), Vector2(3, 3)]:
+				_fill_ellipse(img, 16.0 + po.x, 14.5 + po.y, 2.4, 2.4, Color("#FAF4E6"), EYE_SHINE, Color("#DFD6C4"))
+			_fill_ellipse(img, 16.0, 14.5, 2.6, 2.6, Color("#F4C444"), Color("#FFF094"), Color("#C88E28"))
+		elif "bow" in item_id:
+			_fill_ellipse(img, 11.5, 14.5, 4.2, 3.2, Color("#EA6C7A"), Color("#FAA0AA"), Color("#B64250"))
+			_fill_ellipse(img, 20.5, 14.5, 4.2, 3.2, Color("#EA6C7A"), Color("#FAA0AA"), Color("#B64250"))
+			_fill_ellipse(img, 16.0, 14.5, 2.4, 2.4, Color("#F8B4BC"), EYE_SHINE, Color("#C65260"))
+		elif "leaf" in item_id or "clover" in item_id:
+			var lc := Color("#62B45E")
+			var lhi := Color("#9AE288")
+			var lsh := Color("#3E8040")
+			if "clover" in item_id:
+				for co in [Vector2(-2.6, -2.4), Vector2(2.6, -2.4), Vector2(-2.6, 2.2), Vector2(2.6, 2.2)]:
+					_fill_ellipse(img, 16.0 + co.x, 14.5 + co.y, 2.8, 2.6, lc, lhi, lsh)
+			else:
+				_fill_ellipse(img, 16.0, 14.2, 6.2, 3.6, lc, lhi, lsh)
+				_draw_line_px(img, 11, 14, 21, 14, lhi)
+		else:
+			# Star clip
+			_fill_ellipse(img, 16.0, 14.5, 5.2, 5.2, Color("#F6CC4E"), Color("#FFF6B4"), Color("#C89028"))
+			_fill_rect_px(img, 15, 8, 2, 13, Color("#FFF4A8"))
+			_fill_rect_px(img, 10, 13, 12, 2, Color("#FFF4A8"))
+	elif wslot == "back" or item_id.begins_with("back_"):
+		# Distinct silhouettes for backpacks, capes, bows, dragon wings & animal tails
+		if "backpack" in item_id:
+			_fill_rect_px(img, 9, 9, 14, 16, Color("#B87E4E"))
+			_fill_rect_px(img, 10, 9, 12, 5, Color("#D49E68"))
+			_fill_rect_px(img, 11, 17, 10, 6, Color("#9C643C"))
+			_fill_rect_px(img, 14, 13, 4, 3, Color("#EAC465"))
+			_fill_rect_px(img, 12, 7, 8, 2, Color("#7A4C2C"))
+		elif "cape" in item_id:
+			_fill_rect_px(img, 11, 8, 10, 3, Color("#EAC465"))
+			_fill_rect_px(img, 9, 11, 14, 7, Color("#C64E54"))
+			_fill_rect_px(img, 7, 18, 18, 7, Color("#A83E46"))
+			_fill_rect_px(img, 12, 11, 8, 14, Color("#DC646A"))
+		elif "bow" in item_id:
+			_fill_ellipse(img, 10.5, 13.0, 4.8, 3.8, Color("#EC7C8E"), Color("#FAB4C0"), Color("#B84C60"))
+			_fill_ellipse(img, 21.5, 13.0, 4.8, 3.8, Color("#EC7C8E"), Color("#FAB4C0"), Color("#B84C60"))
+			_fill_rect_px(img, 11, 16, 4, 8, Color("#D66478"))
+			_fill_rect_px(img, 17, 16, 4, 8, Color("#D66478"))
+			_fill_ellipse(img, 16.0, 13.0, 2.8, 2.8, Color("#FAF0DC"), EYE_SHINE, Color("#D8C2B2"))
+		elif "dragon" in item_id:
+			var wc := Color("#54A28A")
+			var whi := Color("#88D4B8")
+			var wsh := Color("#366E60")
+			_fill_ellipse(img, 9.5, 14.5, 5.2, 6.4, wc, whi, wsh)
+			_fill_ellipse(img, 22.5, 14.5, 5.2, 6.4, wc, whi, wsh)
+			_fill_rect_px(img, 14, 13, 4, 6, Color("#EAC465"))
+			if "set" in item_id:
+				_fill_rect_px(img, 14, 19, 4, 6, wc)
+		else:
+			# Animal tails (cat / wolf / whale)
+			var tc := Color("#E2985A") if "cat" in item_id else (Color("#5288B8") if "whale" in item_id else Color("#9C9690"))
+			var thi := tc.lightened(0.24)
+			var tsh := tc.darkened(0.22)
+			if "whale" in item_id:
+				_fill_rect_px(img, 14, 14, 4, 10, tc)
+				_fill_ellipse(img, 10.5, 12.5, 5.0, 3.2, tc, thi, tsh)
+				_fill_ellipse(img, 21.5, 12.5, 5.0, 3.2, tc, thi, tsh)
+			else:
+				_fill_ellipse(img, 16.0, 19.5, 5.8, 3.6, tc, thi, tsh)
+				_fill_ellipse(img, 18.5, 13.5, 3.6, 5.4, tc, thi, tsh)
+				_fill_ellipse(img, 20.0, 10.2, 2.8, 2.4, Color("#FAF4E6"), EYE_SHINE, Color("#DFD4BE"))
+	elif item_id.begins_with("shoes_") or wslot == "shoes":
 		# 32x32 暖调双只鞋靴立绘（左后右前微错位陈列）
 		var sole_c := Color("#FAF4E6") if item_id == "shoes_canvas" else dark_c
 		_fill_rect_px(img, 6, 13, 8, 8, dark_c)
@@ -299,7 +397,7 @@ static func render_wearable_image(item_id: String, idef: Dictionary, variant_ove
 		_fill_rect_px(img, 15, 13, 6, 2, Color("#FAF4E6"))
 		_fill_rect_px(img, 14, 19, 12, 4, hi_c)
 		_fill_rect_px(img, 14, 23, 12, 2, sole_c)
-	elif String(idef.get("wearable_slot", idef.get("slot", ""))) == "bottom" or item_id.begins_with("skirt_") or item_id.begins_with("pants_"):
+	elif wslot == "bottom" or item_id.begins_with("skirt_") or item_id.begins_with("pants_"):
 		if item_id.begins_with("skirt_"):
 			_fill_rect_px(img, 10, 10, 12, 3, dark_c)
 			_fill_rect_px(img, 8, 13, 16, 8, v_col)
@@ -310,13 +408,13 @@ static func render_wearable_image(item_id: String, idef: Dictionary, variant_ove
 			_fill_rect_px(img, 9, 10, 14, 4, dark_c)
 			_fill_rect_px(img, 9, 14, 6, leg_h, v_col)
 			_fill_rect_px(img, 17, 14, 6, leg_h, v_col)
-	elif item_id.begins_with("hat_") or String(idef.get("wearable_slot", idef.get("slot", ""))) == "hat":
+	elif item_id.begins_with("hat_") or wslot == "hat":
 		_fill_ellipse(img, 16.0, 15.0, 7.5, 6.2, v_col, hi_c, dark_c)
 		_fill_rect_px(img, 6, 19, 20, 3, dark_c)
 		_fill_rect_px(img, 9, 17, 14, 2, Color("#FAF0DC"))
 	else:
 		# Cozy 2D pixel top / dress / jacket!
-		var is_dress := (String(idef.get("slot", "")) == "dress" or "dress" in item_id or "robe" in item_id)
+		var is_dress := (wslot == "dress" or "dress" in item_id or "robe" in item_id)
 		var h_body := 17 if is_dress else 13
 		_fill_rect_px(img, 9, 8, 14, h_body, v_col)
 		_fill_rect_px(img, 5, 9, 5, 6, v_col); _fill_rect_px(img, 22, 9, 5, 6, v_col)
@@ -339,11 +437,13 @@ static func build_critter_texture(
 	if v_norm.is_empty() or v_norm == "default":
 		v_norm = String(item_meta.get("pattern_variant", "normal")).strip_edges().to_lower()
 	var cs_i := int(round(float(item_meta.get("color_shift", 0.0)) * 10000.0))
-	var bs_i := int(round(clampf(float(item_meta.get("body_scale_ratio", 1.0)), 0.86, 1.14) * 10000.0))
-	var fs_i := int(round(clampf(float(item_meta.get("fin_scale_ratio", 1.0)), 0.86, 1.18) * 10000.0))
+	var bs_i := int(round(clampf(float(item_meta.get("body_scale_ratio", 1.0)), 0.84, 1.18) * 10000.0))
+	var fs_i := int(round(clampf(float(item_meta.get("fin_scale_ratio", 1.0)), 0.84, 1.24) * 10000.0))
+	var is_morph := (cs_i != 0 or bs_i != 10000 or fs_i != 10000)
 	var key := "%s|%s|%d|%d|%d|%d" % [item_id, v_norm, cs_i, bs_i, fs_i, flap_frame]
-	if _tex_cache.has(key):
-		return _tex_cache[key] as ImageTexture
+	var hit := _get_cached_tex(key, is_morph)
+	if hit != null:
+		return hit
 	var cat := db.get_item_category(item_id) if db != null else ""
 	var idef := db.get_item(item_id) if (db != null and db.has_item(item_id)) else {}
 	var img: Image
@@ -353,7 +453,7 @@ static func build_critter_texture(
 		img = render_bug_image(item_id, db.get_bug(item_id) if db != null else {}, flap_frame)
 	elif cat == "sea" or item_id.begins_with("sea_"):
 		img = render_sea_image(item_id, db.get_sea_creature(item_id) if db != null else {})
-	elif item_id.begins_with("ambient_songbird") or item_id == "ambient_calico_cat" or item_id == "ambient_sea_otter":
+	elif item_id.begins_with("ambient_songbird") or item_id == "ambient_calico_cat":
 		img = render_ambient_fauna_image(item_id, flap_frame, 32)
 	elif cat == "tool" or item_id.begins_with("tool_") or item_id in ["item_spring_lantern_hand", "item_glow_lightstick", "toy_pinwheel", "toy_uchiwa_fan", "item_magic_gift_sack"]:
 		var pid := String(idef.get("prop_id", "")).strip_edges().to_lower()
@@ -387,7 +487,7 @@ static func build_critter_texture(
 	else:
 		img = render_wearable_image(item_id, idef, variant_override)
 	var tex := ImageTexture.create_from_image(img)
-	_tex_cache[key] = tex
+	_put_cached_tex(key, tex, is_morph)
 	return tex
 
 
@@ -417,10 +517,8 @@ static func build_2d_handheld_node(prop_id: String, paint_ramp: String = "", han
 		mat.set_shader_parameter("sprite_tex", tex)
 		var is_glow := clean_id in ["spring_lantern_hand", "glow_lightstick", "star_wand"]
 		mat.set_shader_parameter("night_ambient_floor", Color(1.25, 1.15, 1.0) if is_glow else Color(0.96, 0.96, 0.98))
-	# Exact 2.0m x 2.0m QuadMesh (32px / 16px_per_m) at 1:1 scale so resident_sprite3d.gdshader integer pixel snap has ZERO mixels!
-	var qm := QuadMesh.new()
-	qm.size = Vector2(float(SPRITE_PX) / PIXELS_PER_METER, float(SPRITE_PX) / PIXELS_PER_METER)
-	qm.center_offset = Vector3(0.0, float(SPRITE_PX) / (PIXELS_PER_METER * 2.0), 0.0)
+	# Exact 2.0m x 2.0m shared QuadMesh (32px / 16px_per_m) at 1:1 scale so resident_sprite3d.gdshader integer pixel snap has ZERO mixels!
+	var qm := _get_shared_quad(float(SPRITE_PX), float(SPRITE_PX))
 	var mi := MeshInstance3D.new()
 	mi.name = "PropSpriteMesh"
 	mi.mesh = qm
@@ -519,24 +617,21 @@ static func build_world_billboard_node(
 	if v_norm.is_empty() or v_norm == "default":
 		v_norm = String(item_meta.get("pattern_variant", "normal")).strip_edges().to_lower()
 	var cs_i := int(round(float(item_meta.get("color_shift", 0.0)) * 10000.0))
-	var bs_i := int(round(clampf(float(item_meta.get("body_scale_ratio", 1.0)), 0.86, 1.14) * 10000.0))
-	var fs_i := int(round(clampf(float(item_meta.get("fin_scale_ratio", 1.0)), 0.86, 1.18) * 10000.0))
+	var bs_i := int(round(clampf(float(item_meta.get("body_scale_ratio", 1.0)), 0.84, 1.18) * 10000.0))
+	var fs_i := int(round(clampf(float(item_meta.get("fin_scale_ratio", 1.0)), 0.84, 1.24) * 10000.0))
+	var is_morph := (cs_i != 0 or bs_i != 10000 or fs_i != 10000)
 	var wkey0 := "wbb0|%s|%s|%d|%d|%d" % [item_id, v_norm, cs_i, bs_i, fs_i]
 	var wkey1 := "wbb1|%s|%s|%d|%d|%d" % [item_id, v_norm, cs_i, bs_i, fs_i]
 
-	var tex0: ImageTexture
-	var tex1: ImageTexture = null
-	if _tex_cache.has(wkey0) and (not is_anim or _tex_cache.has(wkey1)):
-		tex0 = _tex_cache[wkey0] as ImageTexture
-		if is_anim:
-			tex1 = _tex_cache[wkey1] as ImageTexture
-	else:
+	var tex0: ImageTexture = _get_cached_tex(wkey0, is_morph)
+	var tex1: ImageTexture = _get_cached_tex(wkey1, is_morph) if is_anim else null
+	if tex0 == null or (is_anim and tex1 == null):
 		var imgs := _build_world_critter_images(item_id, db, variant_override, item_meta, is_anim)
 		tex0 = ImageTexture.create_from_image(imgs[0])
-		_tex_cache[wkey0] = tex0
+		_put_cached_tex(wkey0, tex0, is_morph)
 		if is_anim and imgs.size() >= 2:
 			tex1 = ImageTexture.create_from_image(imgs[1])
-			_tex_cache[wkey1] = tex1
+			_put_cached_tex(wkey1, tex1, is_morph)
 
 	var sh := _get_sprite_shader()
 	var mat := ShaderMaterial.new()
@@ -546,9 +641,7 @@ static func build_world_billboard_node(
 		mat.set_shader_parameter("night_ambient_floor", Color(0.96, 0.96, 0.98))
 	var tw := float(tex0.get_width())
 	var th := float(tex0.get_height())
-	var qm := QuadMesh.new()
-	qm.size = Vector2(tw / PIXELS_PER_METER, th / PIXELS_PER_METER)
-	qm.center_offset = Vector3(0.0, th / (PIXELS_PER_METER * 2.0), 0.0)
+	var qm := _get_shared_quad(tw, th)
 	var mi := MeshInstance3D.new()
 	mi.name = "CritterSpriteMesh"
 	mi.mesh = qm

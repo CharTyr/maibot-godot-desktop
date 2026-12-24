@@ -13,6 +13,7 @@ const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_crit
 const IsleVoxelToolForgeScript = preload("res://scripts/isle/world/isle_voxel_tool_forge.gd")
 
 signal thumbnails_ready()
+signal bake_idle()
 
 const RENDER_PX: int = 128
 const TILE_PX: int = 32
@@ -24,7 +25,10 @@ const CELL_SPAN: float = 5.2
 const FIT_HALF: float = 1.44
 const OUTLINE_INK: Color = Color("#422A2D")
 const DISK_CACHE_PATH: String = "user://isle_thumb_cache_v2.bin"
-const DISK_CACHE_VER: int = 3
+const DISK_CACHE_VER: int = 4
+const DISK_FLUSH_DEBOUNCE_SEC: float = 5.0
+const STUDIO_IDLE_TEARDOWN_SEC: float = 10.0
+const MAX_MEM_TEXTURES: int = 320
 
 var db: IsleContentDBScript
 var catalog: ValleyCatalog
@@ -38,9 +42,12 @@ var _cam_basis: Basis
 var _baking: bool = false
 var _bake_queue: Array[Dictionary] = [] # FIFO queue [{id, variant}]
 var _queued_keys: Dictionary = {}
+var _tex_lru: Array[String] = []
 var _disk_loaded: bool = false
-var _disk_tiles: Dictionary = {} # key -> PackedByteArray (4096 RGBA8 bytes)
+var _disk_tiles: Dictionary = {} # key -> PackedByteArray (PNG bytes)
 var _disk_dirty: bool = false
+var _disk_flush_scheduled: bool = false
+var _studio_teardown_token: int = 0
 var _persist_enabled: bool = true
 
 
@@ -55,7 +62,7 @@ func setup(p_db: IsleContentDBScript, p_catalog: ValleyCatalog) -> void:
 	# Classic 2:1 pixel-art isometric yaw (45 deg) so rectangular furniture edges form clean pixel staircases!
 	_cam_basis = Basis.from_euler(Vector3(deg_to_rad(-30.0), deg_to_rad(45.0), 0.0))
 	var u_args := OS.get_cmdline_user_args()
-	_persist_enabled = (DisplayServer.get_name() != "headless") and not ("--volatile-world" in u_args)
+	_persist_enabled = (DisplayServer.get_name() != "headless") and not OS.has_feature("web") and not ("--volatile-world" in u_args)
 
 
 func mark_ready_lazy() -> void:
@@ -76,8 +83,37 @@ func _ensure_disk_cache_loaded() -> void:
 	var payload: Variant = f.get_var(false)
 	if payload is Dictionary:
 		var pd := payload as Dictionary
-		if int(pd.get("ver", 0)) == DISK_CACHE_VER and pd.get("tiles") is Dictionary:
+		var ver := int(pd.get("ver", 0))
+		if (ver == DISK_CACHE_VER or ver == 3) and pd.get("tiles") is Dictionary:
 			_disk_tiles = (pd["tiles"] as Dictionary).duplicate()
+
+
+func _schedule_disk_flush() -> void:
+	if not _disk_dirty or not _persist_enabled or _disk_flush_scheduled or not is_inside_tree():
+		return
+	_disk_flush_scheduled = true
+	var tree := get_tree()
+	if tree == null:
+		_disk_flush_scheduled = false
+		return
+	tree.create_timer(DISK_FLUSH_DEBOUNCE_SEC).timeout.connect(func() -> void:
+		_disk_flush_scheduled = false
+		_flush_disk_cache()
+	, CONNECT_ONE_SHOT)
+
+
+func _schedule_studio_idle_teardown() -> void:
+	if _vp == null or not is_inside_tree():
+		return
+	_studio_teardown_token += 1
+	var tok := _studio_teardown_token
+	var tree := get_tree()
+	if tree == null:
+		return
+	tree.create_timer(STUDIO_IDLE_TEARDOWN_SEC).timeout.connect(func() -> void:
+		if tok == _studio_teardown_token and not _baking and _bake_queue.is_empty():
+			_teardown_studio()
+	, CONNECT_ONE_SHOT)
 
 
 func _flush_disk_cache() -> void:
@@ -91,30 +127,56 @@ func _flush_disk_cache() -> void:
 	f.store_var({"ver": DISK_CACHE_VER, "tiles": _disk_tiles}, false)
 
 
+func _put_mem_texture(key: String, tex: ImageTexture) -> void:
+	textures[key] = tex
+	var idx := _tex_lru.find(key)
+	if idx >= 0:
+		_tex_lru.remove_at(idx)
+	_tex_lru.append(key)
+	while _tex_lru.size() > MAX_MEM_TEXTURES:
+		var old_k: String = _tex_lru.pop_front()
+		if _disk_tiles.has(old_k):
+			textures.erase(old_k)
+
+
 func _restore_from_disk_cache(key: String) -> Texture2D:
 	_ensure_disk_cache_loaded()
 	if not _disk_tiles.has(key):
 		return null
 	var raw_v: Variant = _disk_tiles.get(key)
-	if not (raw_v is PackedByteArray) or (raw_v as PackedByteArray).size() != TILE_BYTES:
+	if not (raw_v is PackedByteArray):
 		_disk_tiles.erase(key)
 		return null
-	var img := Image.create_from_data(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8, raw_v as PackedByteArray)
+	var bytes := raw_v as PackedByteArray
+	var img: Image = null
+	if bytes.size() == TILE_BYTES:
+		img = Image.create_from_data(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8, bytes)
+		# Upgrade legacy raw tile to compact PNG in-place on next debounced flush
+		var png_up := img.save_png_to_buffer()
+		if not png_up.is_empty():
+			_disk_tiles[key] = png_up
+			_disk_dirty = true
+	else:
+		img = Image.new()
+		if img.load_png_from_buffer(bytes) != OK or img.is_empty():
+			_disk_tiles.erase(key)
+			return null
 	var tex := ImageTexture.create_from_image(img)
-	textures[key] = tex
+	_put_mem_texture(key, tex)
 	return tex
 
 
 func _store_baked_tile(key: String, outlined: Image) -> void:
 	if outlined == null or outlined.is_empty():
 		return
-	textures[key] = ImageTexture.create_from_image(outlined)
+	_put_mem_texture(key, ImageTexture.create_from_image(outlined))
 	if _persist_enabled:
 		_ensure_disk_cache_loaded()
-		var raw := outlined.get_data()
-		if raw.size() == TILE_BYTES:
-			_disk_tiles[key] = raw
+		var png_bytes := outlined.save_png_to_buffer()
+		if not png_bytes.is_empty():
+			_disk_tiles[key] = png_bytes
 			_disk_dirty = true
+			_schedule_disk_flush()
 
 
 func get_thumb(item_id: String, variant: String = "") -> Texture2D:
@@ -177,6 +239,7 @@ func _drain_bake_queue_async() -> void:
 		_queued_keys.clear()
 		return
 	_baking = true
+	_studio_teardown_token += 1
 	while not _bake_queue.is_empty() and is_inside_tree():
 		var batch: Array[Dictionary] = []
 		while batch.size() < MICRO_MAX_BATCH and not _bake_queue.is_empty():
@@ -187,11 +250,16 @@ func _drain_bake_queue_async() -> void:
 				if _restore_from_disk_cache(rk) == null:
 					batch.append(req)
 		if not batch.is_empty():
-			await _bake_micro_batch_internal(batch)
-			thumbnails_ready.emit()
-	_flush_disk_cache()
-	_teardown_studio()
+			var cols := 4 if batch.size() >= 5 else (2 if batch.size() >= 2 else 1)
+			await _bake_grid_internal(batch, cols)
+			if is_inside_tree() and not _bake_queue.is_empty():
+				thumbnails_ready.emit()
 	_baking = false
+	_schedule_disk_flush()
+	_schedule_studio_idle_teardown()
+	if is_inside_tree():
+		thumbnails_ready.emit()
+		bake_idle.emit()
 
 
 func bake_variant_async(item_id: String, variant: String) -> void:
@@ -203,27 +271,27 @@ func bake_variant_async(item_id: String, variant: String) -> void:
 		return
 	if _baking:
 		queue_bake_item(item_id, clean_v)
+		while _baking and is_inside_tree():
+			await bake_idle
 		return
 	_baking = true
-	await _bake_micro_batch_internal([{"id": item_id, "variant": clean_v, "key": vk}])
-	_flush_disk_cache()
-	if _bake_queue.is_empty():
-		_teardown_studio()
+	_studio_teardown_token += 1
+	await _bake_grid_internal([{"id": item_id, "variant": clean_v, "key": vk}], 1)
 	_baking = false
-	thumbnails_ready.emit()
+	_schedule_disk_flush()
+	if _bake_queue.is_empty():
+		_schedule_studio_idle_teardown()
+	if is_inside_tree():
+		thumbnails_ready.emit()
+		bake_idle.emit()
 	if not _bake_queue.is_empty():
 		_drain_bake_queue_async()
 
 
-func _bake_micro_batch_internal(batch: Array[Dictionary]) -> void:
+func _bake_grid_internal(batch: Array[Dictionary], cols: int) -> void:
 	if batch.is_empty() or not is_inside_tree():
 		return
 	var cnt := batch.size()
-	var cols := 1
-	if cnt >= 5:
-		cols = 4
-	elif cnt >= 2:
-		cols = 2
 	var rows := maxi(1, int(ceil(float(cnt) / float(cols))))
 
 	_ensure_studio()
@@ -244,7 +312,7 @@ func _bake_micro_batch_internal(batch: Array[Dictionary]) -> void:
 		var cy := ((float(rows) - 1.0) * 0.5 - float(row)) * CELL_SPAN
 		var anchor := _cam_basis.x * cx + _cam_basis.y * cy
 
-		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s)
+		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s, {}, false)
 		_apply_thumb_showcase_pose(model, iid)
 		var aabb := _compute_aabb(model)
 		var center := aabb.position + aabb.size * 0.5
@@ -258,8 +326,7 @@ func _bake_micro_batch_internal(batch: Array[Dictionary]) -> void:
 		holder.add_child(model)
 		_stage.add_child(holder)
 
-	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	await RenderingServer.frame_post_draw
+	_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	await RenderingServer.frame_post_draw
 	if _vp == null or not is_inside_tree():
 		return
@@ -304,9 +371,12 @@ func bake_all_async() -> void:
 			ids.append(extra_cafe_id)
 	if DisplayServer.get_name() == "headless":
 		is_ready = true
-		thumbnails_ready.emit()
+		if is_inside_tree():
+			thumbnails_ready.emit()
+			bake_idle.emit()
 		return
 	_baking = true
+	_studio_teardown_token += 1
 	ids.sort()
 	var chunk_sz := FULL_BATCH_COLS * FULL_BATCH_ROWS
 	var offset := 0
@@ -317,60 +387,16 @@ func bake_all_async() -> void:
 			var iid := ids[i]
 			batch.append({"id": iid, "variant": "", "key": iid})
 		offset = end_i
-		await _bake_chunk_grid(batch, FULL_BATCH_COLS)
-	_flush_disk_cache()
-	_teardown_studio()
+		await _bake_grid_internal(batch, FULL_BATCH_COLS)
 	_baking = false
 	is_ready = true
-	thumbnails_ready.emit()
+	_schedule_disk_flush()
+	_schedule_studio_idle_teardown()
+	if is_inside_tree():
+		thumbnails_ready.emit()
+		bake_idle.emit()
 	if not _bake_queue.is_empty():
 		_drain_bake_queue_async()
-
-
-func _bake_chunk_grid(batch: Array[Dictionary], cols: int) -> void:
-	if batch.is_empty() or not is_inside_tree():
-		return
-	var rows := maxi(1, int(ceil(float(batch.size()) / float(cols))))
-	_ensure_studio()
-	_vp.size = Vector2i(cols * RENDER_PX, rows * RENDER_PX)
-	_cam.size = float(rows) * CELL_SPAN
-	_cam.global_transform = Transform3D(_cam_basis, _cam_basis.z * 42.0)
-	for ch in _stage.get_children():
-		ch.free()
-	for idx in range(batch.size()):
-		var iid := String(batch[idx].get("id", ""))
-		var col := idx % cols
-		var row := idx / cols
-		var cx := (float(col) - (float(cols) - 1.0) * 0.5) * CELL_SPAN
-		var cy := ((float(rows) - 1.0) * 0.5 - float(row)) * CELL_SPAN
-		var anchor := _cam_basis.x * cx + _cam_basis.y * cy
-		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog)
-		_apply_thumb_showcase_pose(model, iid)
-		var aabb := _compute_aabb(model)
-		var center := aabb.position + aabb.size * 0.5
-		var half_m := _compute_ortho_half_extent(aabb)
-		var holder := Node3D.new()
-		holder.position = anchor
-		holder.scale = Vector3.ONE * (FIT_HALF / half_m)
-		model.position = -center
-		holder.add_child(model)
-		_stage.add_child(holder)
-	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	await RenderingServer.frame_post_draw
-	await RenderingServer.frame_post_draw
-	if _vp == null or not is_inside_tree():
-		return
-	var atlas: Image = _vp.get_texture().get_image() if _vp.get_texture() != null else null
-	if atlas != null and not atlas.is_empty():
-		for idx in range(batch.size()):
-			var rk := String(batch[idx].get("key", ""))
-			var col := idx % cols
-			var row := idx / cols
-			var tile := atlas.get_region(Rect2i(col * RENDER_PX, row * RENDER_PX, RENDER_PX, RENDER_PX))
-			_store_baked_tile(rk, _finalize_pixel_outline(tile))
-	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	for ch in _stage.get_children():
-		ch.free()
 
 
 func _ensure_studio() -> void:
@@ -417,8 +443,6 @@ func _ensure_studio() -> void:
 
 
 func _teardown_studio() -> void:
-	if catalog != null and catalog.has_method("prune_unused_glb_cache"):
-		catalog.call("prune_unused_glb_cache")
 	if _vp != null and is_instance_valid(_vp):
 		if _vp.get_parent() == self:
 			remove_child(_vp)
@@ -432,8 +456,8 @@ func ensure_baked() -> void:
 	if not _baking:
 		await bake_all_async()
 		return
-	while _baking:
-		await thumbnails_ready
+	while _baking and is_inside_tree():
+		await bake_idle
 
 
 static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
@@ -578,9 +602,13 @@ static func _finalize_pixel_outline(src: Image) -> Image:
 	var solid := PackedByteArray()
 	solid.resize(TILE_PX * TILE_PX)
 	solid.fill(0)
+	var max_cell_px := maxi(64, int(ceil(float(crop_w) / float(dw) + 2.0)) * int(ceil(float(crop_h) / float(dh) + 2.0)))
 	var occ_r := PackedInt32Array()
 	var occ_g := PackedInt32Array()
 	var occ_b := PackedInt32Array()
+	occ_r.resize(max_cell_px)
+	occ_g.resize(max_cell_px)
+	occ_b.resize(max_cell_px)
 
 	for dy in range(dh):
 		var sy0 := min_y + int(floor(float(dy) * float(crop_h) / float(dh)))
@@ -594,13 +622,15 @@ static func _finalize_pixel_outline(src: Image) -> Image:
 			var tx := ox + dx
 			if tx < 1 or tx >= TILE_PX - 1:
 				continue
-			occ_r.clear()
-			occ_g.clear()
-			occ_b.clear()
+			var occ := 0
 			var sum_r := 0
 			var sum_g := 0
 			var sum_b := 0
 			var tot := (sy1 - sy0) * (sx1 - sx0)
+			if tot > occ_r.size():
+				occ_r.resize(tot)
+				occ_g.resize(tot)
+				occ_b.resize(tot)
 			for sy in range(sy0, sy1):
 				var ro := sy * sw * 4
 				for sx in range(sx0, sx1):
@@ -609,13 +639,13 @@ static func _finalize_pixel_outline(src: Image) -> Image:
 						var pr := int(raw[p])
 						var pg := int(raw[p + 1])
 						var pb := int(raw[p + 2])
-						occ_r.append(pr)
-						occ_g.append(pg)
-						occ_b.append(pb)
+						occ_r[occ] = pr
+						occ_g[occ] = pg
+						occ_b[occ] = pb
+						occ += 1
 						sum_r += pr
 						sum_g += pg
 						sum_b += pb
-			var occ := occ_r.size()
 			if occ > 0 and occ * 4 >= tot:
 				var mr := float(sum_r) / float(occ)
 				var mg := float(sum_g) / float(occ)

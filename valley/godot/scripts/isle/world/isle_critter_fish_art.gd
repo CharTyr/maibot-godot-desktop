@@ -415,11 +415,12 @@ static func _draw_standard_fish(
 
 	# Apply morphological scaling (body_scale_ratio & fin_scale_ratio)
 	var sp := _scale_spine(spine_raw, 18.0, 16.2, body_sx, body_sy)
+	var is_nat := (v_key == "normal" or v_key == "spotted")
 	var fin_tail_r := fin_r
-	if fish_id == "fish_dorado" and v_key == "normal":
+	if fish_id == "fish_dorado" and is_nat:
 		fin_tail_r = Px.make_ramp_hex("#E65C42", true)
 	var fin_low_r := fin_r
-	if fish_id == "fish_yellow_perch" and v_key == "normal":
+	if fish_id == "fish_yellow_perch" and is_nat:
 		fin_low_r = Px.make_ramp_hex("#E87444", true)
 
 	# 1. Back fins (Tail, Dorsal, Anal, Pelvic)
@@ -448,12 +449,12 @@ static func _draw_standard_fish(
 	match fish_id:
 		"fish_clownfish":
 			var white_r := Px.make_ramp_hex("#FFF8EE")
-			var trim_c := Color("#422826")
+			var trim_r := Px.make_ramp_hex("#422826")
 			for bx in [11.6, 17.6, 22.8]:
-				c.paint_vertical_band_masked(bx, 1.48, Px.make_ramp(trim_c), 3, 10.0, 22.0, -0.6)
+				c.paint_vertical_band_masked(bx, 1.48, trim_r, 3, 10.0, 22.0, -0.6)
 				c.paint_vertical_band_masked(bx, 0.92, white_r, 3, 10.0, 22.0, -0.6)
 		"fish_yellow_perch":
-			var bar_r := Px.make_ramp_hex("#4E462A") if v_key == "normal" else acc_r
+			var bar_r := Px.make_ramp_hex("#4E462A") if is_nat else acc_r
 			for bx in [12.4, 15.2, 18.0, 20.8]:
 				c.paint_vertical_band_masked(bx, 0.45, bar_r, 3, 10.4, 17.4, 0.35)
 		"fish_black_bass":
@@ -466,7 +467,7 @@ static func _draw_standard_fish(
 			# Signature golden oval patch behind the gill!
 			c.paint_spot_masked(21.2, 15.6, 1.6, 1.3, Color("#F6D458"), 3)
 		"fish_cherry_salmon":
-			var blush_r := Px.make_ramp_hex("#F08A98") if v_key == "normal" else acc_r
+			var blush_r := Px.make_ramp_hex("#F08A98") if is_nat else acc_r
 			c.paint_spot_ramp_masked(17.5, 16.0, 6.5, 1.5, blush_r, 3)
 			for px_s in [12.4, 15.2, 18.0, 20.6]:
 				c.paint_spot_masked(px_s, 15.2, 0.9, 1.4, body_r["sh"] as Color, 3)
@@ -479,13 +480,13 @@ static func _draw_standard_fish(
 			c.put_px_if_part(18.0, 22.0, Color("#FAF4E6"), 2)
 			c.put_px_if_part(13.4, 21.8, Color("#FAF4E6"), 2)
 		"fish_golden_trout":
-			var sunset_r := Px.make_ramp_hex("#EC705A") if v_key == "normal" else acc_r
+			var sunset_r := Px.make_ramp_hex("#EC705A") if is_nat else acc_r
 			c.paint_spot_ramp_masked(17.8, 16.2, 6.8, 1.3, sunset_r, 3)
 			for px_g in [12.6, 15.4, 18.4, 21.0]:
 				c.paint_spot_masked(px_g, 14.2, 0.8, 1.1, body_r["deep"] as Color, 3)
 		"fish_salmon":
 			# Teal-silver spawning head contrast + dark dorsal speckles!
-			if v_key == "normal":
+			if is_nat:
 				var head_r := Px.make_ramp_hex("#6E9496")
 				c.paint_spot_ramp_masked(25.2, 16.0, 3.6, 3.4, head_r, 3)
 			for sx_s in [12.0, 14.6, 17.4, 20.0]:
@@ -497,7 +498,7 @@ static func _draw_standard_fish(
 				c.put_px_if_part(sx_st + 1.2, 15.6, body_r["deep"] as Color, 3)
 		"fish_arapaima":
 			# Glowing scarlet-crimson rear scale transition & olive-green armored head!
-			if v_key == "normal":
+			if is_nat:
 				var olive_r := Px.make_ramp_hex("#688058")
 				var red_r := Px.make_ramp_hex("#DC4C42")
 				c.paint_spot_ramp_masked(22.6, 16.2, 6.6, 4.2, olive_r, 3)
@@ -520,9 +521,10 @@ static func _draw_standard_fish(
 		"fish_tuna":
 			# Signature bright yellow finlets behind 2nd dorsal & anal fins + yellow-tinted dorsal!
 			var yel := Color("#F6D658")
+			var yel_r := Px.make_ramp_hex("#F6D658", true)
 			for fx_t in [9.8, 11.2, 12.6]:
-				c.put_px(fx_t, 12.8 + (12.6 - fx_t) * 0.35, yel, 2, Px.make_ramp(yel, true))
-				c.put_px(fx_t, 19.6 - (12.6 - fx_t) * 0.35, yel, 2, Px.make_ramp(yel, true))
+				c.put_px(fx_t, 12.8 + (12.6 - fx_t) * 0.35, yel, 2, yel_r)
+				c.put_px(fx_t, 19.6 - (12.6 - fx_t) * 0.35, yel, 2, yel_r)
 			c.put_px_if_part(15.0, 9.2, yel, 2)
 			c.put_px_if_part(14.8, 22.8, yel, 2)
 		"fish_dorado":
@@ -540,12 +542,6 @@ static func _draw_standard_fish(
 			for mx in [9.5, 11.0, 12.5, 14.0]:
 				c.put_px_if_part(mx, 16.2, Color("#F2FAFC"), 3)
 
-	# Spotted rare variant overlay (works harmoniously on EVERY species!)
-	if v_key == "spotted":
-		var sp_col := Color("#F47858")
-		for sp_v in [[12.6, 15.0], [15.4, 14.2], [18.0, 15.6], [14.6, 17.2], [20.0, 14.6]]:
-			c.paint_spot_masked(float(sp_v[0]), float(sp_v[1]), 0.9, 0.8, sp_col, 3)
-
 	# 4. Gill operculum curve + mouth + foreground pectoral fin + expressive eye
 	c.paint_line_masked(Vector2(gill_x + 0.5, gill_y0), Vector2(gill_x - 0.6, (gill_y0 + gill_y1) * 0.5), body_r["deep"] as Color, 3, 0.4)
 	c.paint_line_masked(Vector2(gill_x - 0.6, (gill_y0 + gill_y1) * 0.5), Vector2(gill_x + 0.4, gill_y1), body_r["deep"] as Color, 3, 0.4)
@@ -559,12 +555,20 @@ static func _draw_standard_fish(
 	c.draw_eye(eye_pos.x, eye_pos.y, eye_style, final_eye_ring)
 
 
-static func _draw_koi(c: Px, base_r: Dictionary, v_key: String, bs: float, fs: float) -> void:
+static func _shift_ramp_hex(hex_s: String, color_shift: float, delicate: bool = false) -> Dictionary:
+	if absf(color_shift) <= 0.0005:
+		return Px.make_ramp_hex(hex_s, delicate)
+	var col := Color.html(hex_s) if Color.html_is_valid(hex_s) else Color("#7CA4B4")
+	var shifted := Px.safe_col(Color.from_hsv(fposmod(col.h + color_shift, 1.0), clampf(col.s, 0.08, 0.90), clampf(col.v, 0.24, 0.96)))
+	return Px.make_ramp(shifted, delicate)
+
+
+static func _draw_koi(c: Px, base_r: Dictionary, v_key: String, bs: float, fs: float, color_shift: float = 0.0) -> void:
 	## Regal S-curved Japanese Koi with billowing silk veil tail, Hi vermilion saddles & Sumi ink marks!
 	var keep_porcelain := (v_key == "normal" or v_key == "spotted")
-	var body_r := Px.make_ramp_hex("#FAF2E4") if keep_porcelain else base_r
+	var body_r := _shift_ramp_hex("#FAF2E4", color_shift * 0.25) if keep_porcelain else base_r
 	var belly_r := Px.make_ramp_hex("#EFE3CE") if keep_porcelain else Px.make_ramp(base_r["lt"] as Color)
-	var hi_r := Px.make_ramp_hex("#EE5A36") if keep_porcelain else (Px.make_ramp_hex("#F0B83E") if v_key == "gold" else Px.make_ramp_hex("#D97468"))
+	var hi_r := _shift_ramp_hex("#EE5A36", color_shift) if keep_porcelain else (Px.make_ramp_hex("#F0B83E") if v_key == "gold" else Px.make_ramp_hex("#D97468"))
 	var sumi_r := Px.make_ramp_hex("#4A3E42") if keep_porcelain else Px.make_ramp(base_r["sh"] as Color)
 	var fin_r := Px.make_ramp_hex("#FBF6EC", true) if keep_porcelain else Px.make_ramp(base_r["lt"] as Color, true)
 
@@ -618,8 +622,9 @@ static func _draw_goldfish(c: Px, base_r: Dictionary, belly_r: Dictionary, fin_r
 	## Chubby Ryukin goldfish with round glossy belly, big bright eye & dramatic double silk veil tail!
 	var b_s := clampf(lerpf(1.0, bs, 0.65), 0.88, 1.12)
 	var f_s := clampf(lerpf(1.0, fs, 0.78), 0.86, 1.16)
-	var veil_r := Px.make_ramp_hex("#FFF0DC", true) if v_key == "normal" else fin_r
-	var tip_r := Px.make_ramp_hex("#F48862", true) if v_key == "normal" else base_r
+	var is_nat := (v_key == "normal" or v_key == "spotted")
+	var veil_r := Px.make_ramp_hex("#FFF0DC", true) if is_nat else fin_r
+	var tip_r := Px.make_ramp_hex("#F48862", true) if is_nat else base_r
 
 	# Billowing upper & lower double veil tails!
 	var up_tail := _scale_poly([
@@ -660,7 +665,8 @@ static func _draw_shark(c: Px, base_r: Dictionary, belly_r: Dictionary, fin_r: D
 	## Iconic Great White Shark: conical snout, toothy jaw, tall swept triangular dorsal, 5 gills & crescent tail!
 	var b_s := clampf(lerpf(1.0, bs, 0.55), 0.90, 1.10)
 	var f_s := clampf(lerpf(1.0, fs, 0.72), 0.88, 1.15)
-	var white_r := Px.make_ramp_hex("#EFF4F7") if v_key == "normal" else belly_r
+	var is_nat := (v_key == "normal" or v_key == "spotted")
+	var white_r := Px.make_ramp_hex("#EFF4F7") if is_nat else belly_r
 
 	# Powerful asymmetric heterocercal shark crescent tail!
 	c.fill_poly(_scale_poly([
@@ -710,8 +716,9 @@ static func _draw_billfish(c: Px, base_r: Dictionary, belly_r: Dictionary, fin_r
 	## Blue Marlin: needle-sharp extended sword bill, dramatic towering sail dorsal & cobalt flank stripes!
 	var b_s := clampf(lerpf(1.0, bs, 0.55), 0.90, 1.10)
 	var f_s := clampf(lerpf(1.0, fs, 0.72), 0.88, 1.15)
-	var sail_r := Px.make_ramp_hex("#3868A8", true) if v_key == "normal" else fin_r
-	var stripe_c := Color("#8CE0FA") if v_key == "normal" else (base_r["hi"] as Color)
+	var is_nat := (v_key == "normal" or v_key == "spotted")
+	var sail_r := Px.make_ramp_hex("#3868A8", true) if is_nat else fin_r
+	var stripe_c := Color("#8CE0FA") if is_nat else (base_r["hi"] as Color)
 
 	# Deep sickle crescent tail
 	c.fill_poly(_scale_poly([
@@ -748,10 +755,11 @@ static func _draw_billfish(c: Px, base_r: Dictionary, belly_r: Dictionary, fin_r
 	c.draw_eye(22.8, 16.4, "ringed", Color("#E8F6FF"))
 
 
-static func _draw_oarfish(c: Px, base_r: Dictionary, v_key: String, bs: float, fs: float) -> void:
+static func _draw_oarfish(c: Px, base_r: Dictionary, v_key: String, bs: float, fs: float, color_shift: float = 0.0) -> void:
 	## Legendary undulating silver-ribbon Oarfish with blazing vermilion continuous crest & crown plumes!
-	var sil_r := Px.make_ramp_hex("#DCE6F0") if v_key == "normal" else base_r
-	var crest_r := Px.make_ramp_hex("#EA4A3E", true) if v_key == "normal" else Px.make_ramp_hex("#F0B83E", true)
+	var is_nat := (v_key == "normal" or v_key == "spotted")
+	var sil_r := _shift_ramp_hex("#DCE6F0", color_shift) if is_nat else base_r
+	var crest_r := _shift_ramp_hex("#EA4A3E", color_shift, true) if is_nat else Px.make_ramp_hex("#F0B83E", true)
 	var b_s := clampf(lerpf(1.0, bs, 0.55), 0.90, 1.10)
 	var f_s := clampf(lerpf(1.0, fs, 0.72), 0.88, 1.15)
 
@@ -861,7 +869,8 @@ static func _draw_squid(c: Px, base_r: Dictionary, fin_r: Dictionary, v_key: Str
 	## Sleek pelagic Squid: diamond spear-fins on left, conical pearlescent mantle, big eye & flowing tentacle plume!
 	var b_s := clampf(lerpf(1.0, bs, 0.55), 0.90, 1.10)
 	var f_s := clampf(lerpf(1.0, fs, 0.65), 0.88, 1.14)
-	var tent_r := Px.make_ramp_hex("#E8C4BE", true) if v_key == "normal" else fin_r
+	var is_nat := (v_key == "normal" or v_key == "spotted")
+	var tent_r := Px.make_ramp_hex("#E8C4BE", true) if is_nat else fin_r
 
 	# Spear-shaped diamond tail fins on left tip
 	c.fill_poly(_scale_poly([
@@ -901,11 +910,12 @@ static func _draw_squid(c: Px, base_r: Dictionary, fin_r: Dictionary, v_key: Str
 	c.draw_eye(20.4, 15.2, "ringed", Color("#FFFDF8"))
 
 
-static func _draw_sea_butterfly(c: Px, base_r: Dictionary, v_key: String, bs: float, fs: float) -> void:
+static func _draw_sea_butterfly(c: Px, base_r: Dictionary, v_key: String, bs: float, fs: float, color_shift: float = 0.0) -> void:
 	## Ethereal translucent Sea Angel (Clione): luminous ice-aqua body, twin tiny horn-ears, glowing coral heart & fairy wings!
-	var glow_r := Px.make_ramp_hex("#AEE4FC", true) if v_key == "normal" else Px.make_ramp(base_r["lt"] as Color, true)
-	var wing_r := Px.make_ramp_hex("#D2F2FF", true) if v_key == "normal" else Px.make_ramp(base_r["hi"] as Color, true)
-	var heart_r := Px.make_ramp_hex("#F47488", true) if v_key == "normal" else Px.make_ramp_hex("#F6B458", true)
+	var is_nat := (v_key == "normal" or v_key == "spotted")
+	var glow_r := _shift_ramp_hex("#AEE4FC", color_shift, true) if is_nat else Px.make_ramp(base_r["lt"] as Color, true)
+	var wing_r := _shift_ramp_hex("#D2F2FF", color_shift, true) if is_nat else Px.make_ramp(base_r["hi"] as Color, true)
+	var heart_r := _shift_ramp_hex("#F47488", color_shift, true) if is_nat else Px.make_ramp_hex("#F6B458", true)
 	var f_s := clampf(lerpf(1.0, fs, 0.65), 0.88, 1.14)
 
 	# Graceful upward-swept angelic parapodia wings (left & right)!
@@ -937,15 +947,17 @@ static func _draw_sea_butterfly(c: Px, base_r: Dictionary, v_key: String, bs: fl
 	c.put_px_if_part(16.0, 25.0, Color("#FFF4F6"), 3)
 
 
-static func _draw_frog(c: Px, base_r: Dictionary, belly_r: Dictionary, v_key: String, bs: float) -> void:
+static func _draw_frog(c: Px, base_r: Dictionary, belly_r: Dictionary, v_key: String, bs: float, fs: float = 1.0) -> void:
 	## Charming crouched 3/4 Pond Frog: rounded speckled back, cream throat, golden bulging eyes & folded leaping hind legs!
-	var cream_r := Px.make_ramp_hex("#F0E8C2") if v_key == "normal" else belly_r
+	var is_nat := (v_key == "normal" or v_key == "spotted")
+	var cream_r := Px.make_ramp_hex("#F0E8C2") if is_nat else belly_r
 	var leg_r := Px.make_ramp(base_r["sh"] as Color)
 	var b_s := clampf(lerpf(1.0, bs, 0.55), 0.90, 1.10)
+	var f_s := clampf(lerpf(1.0, fs, 0.50), 0.90, 1.12)
 
 	# Far foreleg & webbed foot
-	c.draw_limb(Vector2(21.4, 19.6), Vector2(24.4, 24.4), 1.4, 1.0, 1, leg_r, {})
-	c.draw_limb(Vector2(24.4, 24.4), Vector2(26.6, 25.0), 0.9, 0.5, 1, leg_r, {})
+	c.draw_limb(Vector2(21.4, 19.6), Vector2(24.4, 24.4), 1.4 * f_s, 1.0 * f_s, 1, leg_r, {})
+	c.draw_limb(Vector2(24.4, 24.4), Vector2(24.4 + 2.2 * f_s, 25.0), 0.9 * f_s, 0.5, 1, leg_r, {})
 
 	# Plump sloped frog back & warm cream throat/belly
 	c.fill_ellipse_rot(15.6, 18.2, 8.4 * b_s, 6.0 * b_s, -0.32, 3, base_r, {
@@ -987,7 +999,8 @@ static func _draw_crawfish(c: Px, base_r: Dictionary, fin_r: Dictionary, v_key: 
 	var f_s := clampf(lerpf(1.0, fs, 0.65), 0.88, 1.14)
 	var claw_r := Px.make_ramp(base_r["lt"] as Color)
 	var far_r := Px.make_ramp(base_r["sh"] as Color)
-	var belly_r := Px.make_ramp_hex("#EAB68E") if v_key == "normal" else fin_r
+	var is_nat := (v_key == "normal" or v_key == "spotted")
+	var belly_r := Px.make_ramp_hex("#EAB68E") if is_nat else fin_r
 
 	# Long sweeping sensory whiskers arcing high & forward-right!
 	c.draw_polyline([Vector2(21.2, 13.8), Vector2(18.0, 8.6), Vector2(11.6, 7.0)], 0.45, 0.30, 1, fin_r, {"flat_tone": 2})
@@ -1037,13 +1050,14 @@ static func _draw_crawfish(c: Px, base_r: Dictionary, fin_r: Dictionary, v_key: 
 	c.draw_eye(22.2, 14.8, "ringed", Color("#FFE8DC"))
 
 
-static func _draw_lake_eel(c: Px, base_r: Dictionary, belly_r: Dictionary, fin_r: Dictionary, v_key: String, bs: float, fs: float) -> void:
+static func _draw_lake_eel(c: Px, base_r: Dictionary, belly_r: Dictionary, fin_r: Dictionary, v_key: String, bs: float, fs: float, color_shift: float = 0.0) -> void:
 	## Sleek sinuous deep-jade freshwater Lake Eel (静湖青鳗) with continuous ribbon dorsal/caudal fin & golden-ringed eye!
 	var b_s := clampf(lerpf(1.0, bs, 0.55), 0.90, 1.10)
 	var f_s := clampf(lerpf(1.0, fs, 0.70), 0.88, 1.14)
-	var eel_r := Px.make_ramp_hex("#466B62") if v_key == "normal" else base_r
-	var ribbon_r := Px.make_ramp_hex("#6FA092", true) if v_key == "normal" else fin_r
-	var pale_r := Px.make_ramp_hex("#CBE0D4") if v_key == "normal" else belly_r
+	var is_nat := (v_key == "normal" or v_key == "spotted")
+	var eel_r := _shift_ramp_hex("#466B62", color_shift) if is_nat else base_r
+	var ribbon_r := _shift_ramp_hex("#6FA092", color_shift, true) if is_nat else fin_r
+	var pale_r := Px.make_ramp_hex("#CBE0D4") if is_nat else belly_r
 
 	# Continuous sinuous dorsal/caudal/anal eel ribbon crest!
 	var crest: Array = []
@@ -1075,11 +1089,12 @@ static func _draw_lake_eel(c: Px, base_r: Dictionary, belly_r: Dictionary, fin_r
 	c.draw_eye(26.4, 15.8, "ringed", Color("#F0D98A"))
 
 
-static func _draw_lotus_carp(c: Px, base_r: Dictionary, v_key: String, bs: float, fs: float) -> void:
+static func _draw_lotus_carp(c: Px, base_r: Dictionary, v_key: String, bs: float, fs: float, color_shift: float = 0.0) -> void:
 	## Elegant Jade-Brocade Lotus Carp (青岚锦鲤) with silky ivory veil fins, jade-emerald & soft lotus-gold dorsal marbling!
-	var jade_r := Px.make_ramp_hex("#5BA896") if v_key == "normal" else base_r
+	var is_nat := (v_key == "normal" or v_key == "spotted")
+	var jade_r := _shift_ramp_hex("#5BA896", color_shift) if is_nat else base_r
 	var ivory_r := Px.make_ramp_hex("#F4F6EE")
-	var gold_r := Px.make_ramp_hex("#EED484", true)
+	var gold_r := _shift_ramp_hex("#EED484", color_shift, true)
 	var fin_r := Px.make_ramp_hex("#DDF0E8", true)
 	var bs_y := clampf(lerpf(1.0, bs, 0.65), 0.88, 1.12)
 	var fin_s := clampf(lerpf(1.0, fs, 0.75), 0.86, 1.16)
@@ -1098,7 +1113,7 @@ static func _draw_lotus_carp(c: Px, base_r: Dictionary, v_key: String, bs: float
 		Vector4(23.8, 16.2, 4.2, 3.8),
 		Vector4(27.8, 17.8, 1.6, 1.4),
 	], 18.0, 16.4, 1.0, bs_y)
-	c.draw_spine(sp, 3, ivory_r if v_key == "normal" else jade_r, {"belly_ramp": ivory_r, "belly_cut": 0.44, "texture": "shimmer"})
+	c.draw_spine(sp, 3, ivory_r if is_nat else jade_r, {"belly_ramp": ivory_r, "belly_cut": 0.44, "texture": "shimmer"})
 	c.paint_spot_ramp_masked(22.4, 14.2, 3.0, 2.4, jade_r, 3, 0.2)
 	c.paint_spot_ramp_masked(15.2, 14.4, 4.0, 2.8, jade_r, 3, -0.15)
 	c.paint_spot_ramp_masked(18.6, 15.2, 2.2, 1.8, gold_r, 3)
@@ -1109,18 +1124,39 @@ static func _draw_lotus_carp(c: Px, base_r: Dictionary, v_key: String, bs: float
 	c.draw_eye(24.4, 15.4, "cute_2x2", Color("#FFFDF5"))
 
 
+static func _apply_spotted_overlay(c: Px, fish_id: String, body_r: Dictionary) -> void:
+	## Centralized rare "spotted" dappled markings masked onto body (part_id = 3) for ALL standard & bespoke species.
+	var spot_col := Color("#F47858")
+	if fish_id in ["fish_goldfish", "fish_koi", "fish_crawfish"]:
+		spot_col = Color("#FFF4DE")
+	elif fish_id in ["fish_sea_butterfly", "fish_squid", "fish_oarfish"]:
+		spot_col = Color("#FF92A8")
+	elif fish_id in ["fish_great_white_shark", "fish_blue_marlin", "fish_lake_eel"]:
+		spot_col = Color("#E8F4FA")
+	var spots: Array = [
+		[12.2, 15.0], [15.4, 14.2], [18.2, 15.6], [14.6, 17.4], [20.4, 14.6], [16.8, 17.0]
+	]
+	if fish_id == "fish_sea_butterfly":
+		spots = [[15.2, 12.6], [16.8, 13.8], [15.4, 18.8], [16.6, 21.2], [15.6, 16.0]]
+	elif fish_id == "fish_oarfish" or fish_id == "fish_lake_eel":
+		spots = [[8.6, 16.5], [12.4, 19.6], [16.4, 16.0], [20.2, 13.8], [23.6, 16.8]]
+	elif fish_id == "fish_frog":
+		spots = [[12.6, 17.0], [15.6, 15.4], [18.4, 16.8], [14.2, 19.6], [20.8, 15.0]]
+	for sp_v in spots:
+		c.paint_spot_masked(float(sp_v[0]), float(sp_v[1]), 0.95, 0.85, spot_col, 3)
+
+
 static func render(fish_id: String, fdef: Dictionary, variant_override: String = "", item_meta: Dictionary = {}, px_size: int = 0) -> Image:
 	var use_px := px_size if px_size > 0 else preferred_canvas_px(fish_id, fdef)
 	var c := Px.new(use_px, use_px, 32.0, 32.0)
-	var base_c := Px.safe_col(Color.html(String(fdef.get("color", "#7CA4B4"))))
+	var col_hex := String(fdef.get("color", "#7CA4B4"))
+	var base_c := Px.safe_col(Color.html(col_hex) if Color.html_is_valid(col_hex) else Color("#7CA4B4"))
 	var v_key := variant_override.strip_edges().to_lower()
 	if v_key.is_empty() or v_key == "default":
 		v_key = String(item_meta.get("pattern_variant", "normal")).strip_edges().to_lower()
 	var color_shift := float(item_meta.get("color_shift", 0.0))
-	if absf(color_shift) > 0.0005:
-		base_c = Px.safe_col(Color.from_hsv(fposmod(base_c.h + color_shift, 1.0), clampf(base_c.s, 0.14, 0.88), clampf(base_c.v, 0.28, 0.94)))
 
-	# Authentic ValleyFishGenerator 5-variant palette remaps
+	# Authentic ValleyFishGenerator 5-variant palette remaps first, then apply per-specimen color_shift!
 	match v_key:
 		"albino":
 			base_c = Color("#F5ECE0")
@@ -1128,6 +1164,10 @@ static func render(fish_id: String, fdef: Dictionary, variant_override: String =
 			base_c = Color("#464D62")
 		"gold":
 			base_c = Color("#F2C446")
+
+	if absf(color_shift) > 0.0005:
+		var sat_floor := 0.08 if v_key == "albino" else 0.14
+		base_c = Px.safe_col(Color.from_hsv(fposmod(base_c.h + color_shift, 1.0), clampf(base_c.s, sat_floor, 0.88), clampf(base_c.v, 0.28, 0.95)))
 
 	var body_r := Px.make_ramp(base_c)
 	var belly_col := Color("#FCF3E8") if v_key == "albino" else (
@@ -1147,11 +1187,11 @@ static func render(fish_id: String, fdef: Dictionary, variant_override: String =
 
 	match fish_id:
 		"fish_koi":
-			_draw_koi(c, body_r, v_key, bs, fs)
+			_draw_koi(c, body_r, v_key, bs, fs, color_shift)
 		"fish_lotus_carp":
-			_draw_lotus_carp(c, body_r, v_key, bs, fs)
+			_draw_lotus_carp(c, body_r, v_key, bs, fs, color_shift)
 		"fish_lake_eel":
-			_draw_lake_eel(c, body_r, belly_r, fin_r, v_key, bs, fs)
+			_draw_lake_eel(c, body_r, belly_r, fin_r, v_key, bs, fs, color_shift)
 		"fish_goldfish":
 			_draw_goldfish(c, body_r, belly_r, fin_r, v_key, bs, fs)
 		"fish_great_white_shark":
@@ -1159,7 +1199,7 @@ static func render(fish_id: String, fdef: Dictionary, variant_override: String =
 		"fish_blue_marlin":
 			_draw_billfish(c, body_r, belly_r, fin_r, v_key, bs, fs)
 		"fish_oarfish":
-			_draw_oarfish(c, body_r, v_key, bs, fs)
+			_draw_oarfish(c, body_r, v_key, bs, fs, color_shift)
 		"fish_loach":
 			_draw_loach(c, body_r, belly_r, fin_r, v_key, bs, fs)
 		"fish_olive_flounder":
@@ -1167,18 +1207,21 @@ static func render(fish_id: String, fdef: Dictionary, variant_override: String =
 		"fish_squid":
 			_draw_squid(c, body_r, fin_r, v_key, bs, fs)
 		"fish_sea_butterfly":
-			_draw_sea_butterfly(c, body_r, v_key, bs, fs)
+			_draw_sea_butterfly(c, body_r, v_key, bs, fs, color_shift)
 		"fish_frog":
-			_draw_frog(c, body_r, belly_r, v_key, bs)
+			_draw_frog(c, body_r, belly_r, v_key, bs, fs)
 		"fish_crawfish":
 			_draw_crawfish(c, body_r, fin_r, v_key, bs, fs)
 		_:
 			_draw_standard_fish(c, fish_id, body_r, belly_r, fin_r, acc_r, v_key, bs, fs)
 
+	if v_key == "spotted":
+		_apply_spotted_overlay(c, fish_id, body_r)
+
 	var out := c.finalize({"crease_parts": true})
 
 	# Guarantee P2-3 0.001-precision specimen uniqueness on subtle scale sheen without visual noise
-	var morph_sig := int(round(bs * 10000.0)) * 31 + int(round(fs * 10000.0)) * 17
+	var morph_sig := int(round(bs * 1000.0)) * 31 + int(round(fs * 1000.0)) * 17
 	if absf(bs - 1.0) > 0.0001 or absf(fs - 1.0) > 0.0001:
 		var ow := out.get_width()
 		var oh := out.get_height()

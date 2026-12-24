@@ -729,13 +729,17 @@ static func _draw_garden_eel(c: Px, main_r: Dictionary, acc_r: Dictionary) -> vo
 
 
 static func render(sea_id: String, sdef: Dictionary, px_size: int = 0) -> Image:
-	var use_px := px_size if px_size > 0 else preferred_canvas_px(sea_id, sdef)
+	var sid := sea_id.strip_edges().to_lower()
+	var use_px := px_size if px_size > 0 else preferred_canvas_px(sid, sdef)
 	var c := Px.new(use_px, use_px, 32.0, 32.0)
-	var main_r := Px.make_ramp(Color.html(String(sdef.get("color", "#6CA6CD"))))
-	var acc_r := Px.make_ramp(Color.html(String(sdef.get("accent", "#FAF0E4"))))
-	var kind := String(sdef.get("mesh_kind", "bivalve_fan"))
+	var main_hex := String(sdef.get("color", "#6CA6CD"))
+	var acc_hex := String(sdef.get("accent", "#FAF0E4"))
+	var main_r := Px.make_ramp(Color.html(main_hex) if Color.html_is_valid(main_hex) else Color("#6CA6CD"))
+	var acc_r := Px.make_ramp(Color.html(acc_hex) if Color.html_is_valid(acc_hex) else Color("#FAF0E4"))
+	var kind := String(sdef.get("mesh_kind", "")).strip_edges().to_lower()
 
-	match sea_id:
+	# Direct exact-ID dispatch across all 32 sea species (prevents empty sdef misrouting to sea_gigantic_clam!)
+	match sid:
 		"sea_wakame_kelp":
 			_draw_wakame_kelp(c, main_r, acc_r)
 		"sea_grapes":
@@ -754,23 +758,25 @@ static func render(sea_id: String, sdef: Dictionary, px_size: int = 0) -> Image:
 			_draw_moon_jellyfish(c, main_r, acc_r)
 		"sea_spotted_garden_eel":
 			_draw_garden_eel(c, main_r, acc_r)
+		"sea_mussel", "sea_pearl_oyster", "sea_scallop", "sea_venus_clam", "sea_gigantic_clam":
+			_draw_bivalve(c, sid, main_r, acc_r)
+		"sea_whelk", "sea_abalone", "sea_chambered_nautilus":
+			_draw_spiral_mollusk(c, sid, main_r, acc_r)
+		"sea_octopus", "sea_umbrella_octopus", "sea_firefly_squid", "sea_vampire_squid":
+			_draw_cephalopod(c, sid, main_r, acc_r)
+		"sea_gazami_crab", "sea_dungeness_crab", "sea_snow_crab", "sea_red_king_crab", "sea_spider_crab", "sea_horseshoe_crab":
+			_draw_crab_or_horseshoe(c, sid, main_r, acc_r)
+		"sea_sweet_shrimp", "sea_tiger_prawn", "sea_spiny_lobster", "sea_mantis_shrimp", "sea_giant_isopod":
+			_draw_shrimp_or_isopod(c, sid, main_r, acc_r)
 		_:
 			match kind:
-				"bivalve_fan":
-					_draw_bivalve(c, sea_id, main_r, acc_r)
-				"nautilus_spiral":
-					_draw_spiral_mollusk(c, sea_id, main_r, acc_r)
-				"cephalopod":
-					_draw_cephalopod(c, sea_id, main_r, acc_r)
-				"crustacean_crab":
-					_draw_crab_or_horseshoe(c, sea_id, main_r, acc_r)
-				"shrimp_isopod":
-					_draw_shrimp_or_isopod(c, sea_id, main_r, acc_r)
-				"flora_grape_kelp":
-					_draw_wakame_kelp(c, main_r, acc_r)
-				"star_echino":
-					_draw_starfish(c, main_r, acc_r)
-				_:
-					_draw_moon_jellyfish(c, main_r, acc_r)
+				"bivalve_fan": _draw_bivalve(c, sid, main_r, acc_r)
+				"nautilus_spiral": _draw_spiral_mollusk(c, sid, main_r, acc_r)
+				"cephalopod": _draw_cephalopod(c, sid, main_r, acc_r)
+				"crustacean_crab": _draw_crab_or_horseshoe(c, sid, main_r, acc_r)
+				"shrimp_isopod": _draw_shrimp_or_isopod(c, sid, main_r, acc_r)
+				"flora_grape_kelp": _draw_wakame_kelp(c, main_r, acc_r)
+				"star_echino": _draw_starfish(c, main_r, acc_r)
+				_: _draw_moon_jellyfish(c, main_r, acc_r)
 
 	return c.finalize({"crease_parts": true})

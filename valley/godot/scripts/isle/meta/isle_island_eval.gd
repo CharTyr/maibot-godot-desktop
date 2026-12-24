@@ -32,7 +32,7 @@ var last_report: Dictionary = {}
 var _import_errors: Array[String] = []
 
 
-func reset_fresh() -> void:
+func reset_fresh(_seed: int = 0) -> void:
 	bootstrapped = false
 	cached_stars = 1
 	peak_stars = 1
@@ -121,20 +121,18 @@ static func summarize_flora_ecology(tile_map: IsleTileMapScript) -> Dictionary:
 		"weed_count": weed_count,
 		"clutter_count": clutter_count,
 		"flora_thriving": tidy and bloomed_count >= THRIVING_FLOWER_MIN,
-		"golden_can_ready": (tidy and bloomed_count >= GOLDEN_CAN_FLOWER_MIN) or lily_count >= 1,
+		"golden_can_ready": tidy and bloomed_count >= GOLDEN_CAN_FLOWER_MIN,
 	}
 
 
 func is_flora_thriving(tile_map: IsleTileMapScript) -> bool:
-	if cached_stars >= 5:
-		return true
+	if tile_map == null:
+		return false
 	var eco := summarize_flora_ecology(tile_map)
 	return bool(eco.get("flora_thriving", false))
 
 
 func is_golden_can_eligible(tile_map: IsleTileMapScript = null) -> bool:
-	if cached_stars >= 5:
-		return true
 	if tile_map == null:
 		return false
 	var eco := summarize_flora_ecology(tile_map)
@@ -171,8 +169,10 @@ static func count_lilies_on_island(tile_map: IsleTileMapScript) -> int:
 	return n
 
 
-static func is_valid_cliff_edge_for_lily(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+static func is_valid_cliff_edge_for_lily(tile_map: IsleTileMapScript, cx: int, cz: int, ramp_cell_set: Dictionary = {}) -> bool:
 	if tile_map == null or not tile_map.in_bounds(cx, cz):
+		return false
+	if tile_map.is_boundary_ridge(cx, cz):
 		return false
 	var h := tile_map.get_height(cx, cz)
 	if h < 2:
@@ -183,7 +183,10 @@ static func is_valid_cliff_edge_for_lily(tile_map: IsleTileMapScript, cx: int, c
 		return false
 	if not tile_map.get_any_placement_at(cx, cz).is_empty():
 		return false
-	if not tile_map.get_ramp_at(cx, cz).is_empty():
+	if not ramp_cell_set.is_empty():
+		if ramp_cell_set.has(cz * IsleTileMapScript.WIDTH + cx):
+			return false
+	elif not tile_map.ramps.is_empty() and not tile_map.get_ramp_at(cx, cz).is_empty():
 		return false
 	for d: Vector2i in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1)]:
 		var nx := cx + d.x
@@ -195,24 +198,29 @@ static func is_valid_cliff_edge_for_lily(tile_map: IsleTileMapScript, cx: int, c
 
 func try_spawn_weekly_lily(tile_map: IsleTileMapScript, world_seed: int, cur_dk: int, hw_dk: int) -> Dictionary:
 	## Spawns at most 1 cliff-edge `flower_lily_of_valley` per 7 forward days when island flora thrives (cap 15, rollback-immune!).
-	if tile_map == null or cur_dk < hw_dk or not is_flora_thriving(tile_map):
+	if tile_map == null or cur_dk < hw_dk:
 		return {"ok": true, "spawned": false}
 	if last_lily_spawn_day_key >= 0 and (cur_dk - last_lily_spawn_day_key) < LILY_SPAWN_INTERVAL_DAYS:
 		return {"ok": true, "spawned": false, "reason": "cooldown"}
-	if count_lilies_on_island(tile_map) >= MAX_LILY_OF_VALLEY_ON_ISLAND:
+	var eco := summarize_flora_ecology(tile_map)
+	if not bool(eco.get("flora_thriving", false)):
+		return {"ok": true, "spawned": false}
+	if int(eco.get("lily_count", 0)) >= MAX_LILY_OF_VALLEY_ON_ISLAND:
 		return {"ok": true, "spawned": false, "reason": "cap_reached"}
-	var total_fl := 0
-	for pv in tile_map.placements.values():
-		if pv is Dictionary and String((pv as Dictionary).get("kind", "")) == "flower":
-			total_fl += 1
-	if total_fl >= 300:
+	if int(eco.get("flower_count", 0)) >= 300:
 		return {"ok": true, "spawned": false, "reason": "flower_cap_reached"}
+
+	var ramp_cells: Dictionary = {}
+	for rv in tile_map.ramps.values():
+		if rv is Dictionary:
+			var rd := rv as Dictionary
+			ramp_cells[int(rd.get("cz", -1)) * IsleTileMapScript.WIDTH + int(rd.get("cx", -1))] = true
 
 	var south_edge: Array[Vector2i] = []
 	var any_edge: Array[Vector2i] = []
 	for cz in range(4, IsleTileMapScript.HEIGHT - 4):
 		for cx in range(4, IsleTileMapScript.WIDTH - 4):
-			if is_valid_cliff_edge_for_lily(tile_map, cx, cz):
+			if is_valid_cliff_edge_for_lily(tile_map, cx, cz, ramp_cells):
 				var h := tile_map.get_height(cx, cz)
 				if tile_map.in_bounds(cx, cz + 1) and tile_map.get_height(cx, cz + 1) < h:
 					south_edge.append(Vector2i(cx, cz))
@@ -291,6 +299,8 @@ func validate_state() -> Array[String]:
 		errs.append("invalid_peak_stars_%d" % peak_stars)
 	if cached_dev_pts < 0 or cached_scenery_pts < 0:
 		errs.append("negative_eval_pts")
+	if last_lily_spawn_day_key < -1:
+		errs.append("invalid_last_lily_spawn_day_key")
 	return errs
 
 
@@ -305,6 +315,16 @@ func to_dict() -> Dictionary:
 		"island_designer_unlocked": island_designer_unlocked,
 		"last_lily_spawn_day_key": last_lily_spawn_day_key,
 	}
+
+
+func _read_strict_bool(d: Dictionary, key: String, default_val: bool) -> bool:
+	if not d.has(key):
+		return default_val
+	var raw: Variant = d[key]
+	if raw is bool:
+		return bool(raw)
+	_import_errors.append("invalid_bool_%s" % key)
+	return default_val
 
 
 func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
@@ -324,14 +344,14 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
 
 
 func from_dict(d: Dictionary) -> void:
-	reset_fresh()
+	reset_fresh(0)
 	if d.is_empty():
 		return
-	bootstrapped = bool(d.get("bootstrapped", false))
+	bootstrapped = _read_strict_bool(d, "bootstrapped", false)
 	cached_stars = _read_strict_int(d, "cached_stars", 1)
 	peak_stars = _read_strict_int(d, "peak_stars", cached_stars)
 	cached_dev_pts = _read_strict_int(d, "cached_dev_pts", 0)
 	cached_scenery_pts = _read_strict_int(d, "cached_scenery_pts", 0)
-	golden_can_diy_granted = bool(d.get("golden_can_diy_granted", false))
-	island_designer_unlocked = bool(d.get("island_designer_unlocked", false))
+	golden_can_diy_granted = _read_strict_bool(d, "golden_can_diy_granted", false)
+	island_designer_unlocked = _read_strict_bool(d, "island_designer_unlocked", false)
 	last_lily_spawn_day_key = _read_strict_int(d, "last_lily_spawn_day_key", -1)

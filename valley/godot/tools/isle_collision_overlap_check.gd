@@ -35,6 +35,25 @@ func _check(cond: bool, msg: String) -> void:
 		printerr("[FAIL] %s" % msg)
 
 
+static func _rm_tree(abs_dir: String) -> void:
+	if abs_dir.is_empty() or not DirAccess.dir_exists_absolute(abs_dir):
+		return
+	var d := DirAccess.open(abs_dir)
+	if d != null:
+		d.list_dir_begin()
+		var fn := d.get_next()
+		while not fn.is_empty():
+			if fn != "." and fn != "..":
+				var child := abs_dir.path_join(fn)
+				if d.current_is_dir():
+					_rm_tree(child)
+				else:
+					DirAccess.remove_absolute(child)
+			fn = d.get_next()
+		d.list_dir_end()
+	DirAccess.remove_absolute(abs_dir)
+
+
 func _collect_ground_xz_aabb(root_space: Node3D, node: Node, rel_xf: Transform3D, out_st: Dictionary) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
@@ -65,10 +84,21 @@ func _collect_ground_xz_aabb(root_space: Node3D, node: Node, rel_xf: Transform3D
 
 
 func _run() -> void:
+	var tmp_root := OS.get_user_data_dir().path_join("tmp_collision_overlap_%d_%d" % [int(Time.get_unix_time_from_system()), Time.get_ticks_usec()])
+	DirAccess.make_dir_recursive_absolute(tmp_root)
+
 	var packed := load("res://scenes/main.tscn") as PackedScene
 	var game := packed.instantiate()
+	game.set("_isle_custom_save_root", tmp_root)
 	root.add_child(game)
-	await _wait_frames(12)
+	await _wait_frames(4)
+	var boot_res: Dictionary = game.call(
+		"boot_isle_kernel",
+		PackedStringArray(["--volatile-world", "--isle-seed=20260501", "--isle-layout=0", "--isle-sim-utc=1781488800", "--no-resident-gateway"]),
+		tmp_root
+	)
+	_check(bool(boot_res.get("ok", false)), "isolated_isle_kernel_booted: %s" % str(boot_res))
+	await _wait_frames(8)
 
 	var k: Node = game.get("isle_kernel")
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog
@@ -126,6 +156,8 @@ func _run() -> void:
 	k.terrain_chunks.set_active_window(cam_ac, 2, true)
 	wp.call("set_camera_view_acre", cam_ac, 2, true)
 	await _wait_frames(5)
+	var active_static_bodies := wp.find_children("*", "StaticBody3D", true, false)
+	_check(active_static_bodies.size() > 0, "live_3d_static_body_colliders_mounted (%d)" % active_static_bodies.size())
 	var tent_center_w := tm.cell_center_world(po.x + 3, po.y + 1)
 	var start_south := tm.cell_center_world(po.x + 3, po.y + 3)
 	act.current_anchor_pos = start_south
@@ -156,6 +188,7 @@ func _run() -> void:
 			if String(k.pockets.get_slot(si).get("id", "")) == "furn_wooden_table":
 				slot_i = si
 				break
+		_check(slot_i >= 0, "found_outdoor_wooden_table_slot")
 		var pr: Dictionary = k.trees.place_furniture_from_pocket(slot_i, Vector2i(furn_cell.x, furn_cell.y + 3), Vector2i(0, -1), 0, furn_cell, [])
 		_check(bool(pr.get("ok", false)), "placed_outdoor_wooden_table")
 		# WITHOUT manually calling nav.rebuild_all(), nav.is_walkable MUST immediately reflect the new obstacle!
@@ -174,6 +207,8 @@ func _run() -> void:
 			if frect.has_point(cc):
 				clipped_furn = true
 		_check(not clipped_furn, "motor_blocked_by_outdoor_furniture")
+	else:
+		_check(false, "skipped_outdoor_furniture_collision_checks")
 
 	# 4. House-furniture doorway/apron & plaza-curb clearance parity
 	var sample_house_p := {}
@@ -194,6 +229,8 @@ func _run() -> void:
 			_check(tm.can_place_footprint(po.x + 2, po.y + 3, 1, 1, true, false, "", true), "can_place_furniture_on_movable_plaza")
 		else:
 			_check(not tm.can_place_footprint(po.x + 2, po.y - 1, 1, 1, true, false), "cannot_place_furniture_on_plaza_north_curb")
+	else:
+		_check(false, "skipped_building_apron_and_curb_checks")
 
 	# 5. All outdoor building types' ground-level visual geometry fits inside logical tile bounds (<= 0.12m)
 	var bldg_specs: Array[Dictionary] = [
@@ -259,9 +296,11 @@ func _run() -> void:
 	# 7. NPC autonomy NEVER straight-line clips when A* fails and stops if furniture blocks its route
 	var aut: Object = k.get("autonomy")
 	var ros: Dictionary = k.get("villagers").get("roster") as Dictionary
+	_check(aut != null and not ros.is_empty(), "autonomy_and_villager_roster_present")
 	if aut != null and not ros.is_empty():
 		var vid := String(ros.keys()[0])
 		var vact: ValleyResidentActor = wp.call("get_npc_actor", vid) as ValleyResidentActor
+		_check(vact != null and not sample_house_p.is_empty(), "villager_actor_and_house_ready_for_clip_check")
 		if vact != null and not sample_house_p.is_empty():
 			aut.call("tick", 0.05, k.get("villagers"), wp, tm, 10, 1, 2026, nav, act, db, cat)
 			var hcx := int(sample_house_p.get("cx", 0))
@@ -284,6 +323,10 @@ func _run() -> void:
 				if hrect.has_point(vc):
 					npc_clipped = true
 			_check(not npc_clipped, "npc_autonomy_never_clips_house_on_failed_path")
+		else:
+			_check(false, "skipped_npc_house_clip_check_missing_actor_or_house")
+	else:
+		_check(false, "skipped_npc_house_clip_check_missing_autonomy_or_roster")
 
 	# 8. Indoor collision blocks floor AND floor-placed surface items + oversized facility fixtures
 	var istage: Node = k.get("interior_stage")
@@ -303,12 +346,15 @@ func _run() -> void:
 		var fnodes: Dictionary = istage.get("_furniture_nodes")
 		var counter_blocked := false
 		var fn: Node3D = fnodes.get("cf_counter", null) as Node3D
+		_check(fn != null, "cafe_curved_counter_node_present")
 		if fn != null:
 			# Check center & wing of curved counter (5.04m wide!)
 			counter_blocked = not bool(iwalk.call("is_point_walkable", fn.position.x, fn.position.z, 0.24)) and not bool(iwalk.call("is_point_walkable", fn.position.x + 1.6, fn.position.z, 0.24))
 		_check(counter_blocked, "indoor_cafe_curved_counter_full_width_blocked")
 		istage.call("exit")
 		await _wait_frames(3)
+	else:
+		_check(false, "skipped_indoor_cafe_curved_counter_check")
 
 	var r_room := {
 		"width_m": 10.0,
@@ -320,6 +366,7 @@ func _run() -> void:
 	}
 	var m_res: Dictionary = istage.call("enter_custom_room", "test:surface_block", "表面件测试", r_room, false)
 	await _wait_frames(4)
+	_check(bool(m_res.get("ok", false)), "entered_surface_block_test_interior: %s" % str(m_res))
 	if bool(m_res.get("ok", false)):
 		var iwalk2: Object = istage.get("walk")
 		var p_lamp := IsleRoomLayoutScript.cell_to_world_center(0, -2, IsleRoomLayoutScript.get_item_footprint("camp_lantern", db, 0))
@@ -328,6 +375,16 @@ func _run() -> void:
 		_check(not bool(iwalk2.call("is_point_walkable", p_mlamp.x, p_mlamp.z, 0.24)), "indoor_floor_placed_mermaid_lamp_blocked")
 		istage.call("exit")
 		await _wait_frames(2)
+	else:
+		_check(false, "skipped_indoor_surface_block_checks")
+
+	if game != null and is_instance_valid(game):
+		var gk: Variant = game.get("isle_kernel")
+		if gk != null and is_instance_valid(gk) and gk.has_method("shutdown_kernel"):
+			gk.call("shutdown_kernel")
+		root.remove_child(game)
+		game.free()
+	_rm_tree(tmp_root)
 
 	print("=== ISLE_COLLISION_OVERLAP_CHECK passed=%d failed=%d ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)

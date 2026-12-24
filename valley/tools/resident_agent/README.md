@@ -125,6 +125,16 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 - `donate_project`（每日预算上限 `2000`）、`say`（Isle 覆盖为 60 字截断、气泡显前 18 字停留 3s、不写入 `conversation` 与听觉记录，不同于 `talk`）、`emote`、`offer_item`（转发到 `gift_player`）以及基类兼容动词（`move_to`、`idle`、`stop`、`wait`、`stand` 等）。
 
+## 公共海港（海港）联机与发言节流
+
+- **严格仅限玩家手动出发**：前往公共海港必须由玩家在码头「水上航站」手动点击出发（`depart_to_harbor(true)`），外部 Agent、MaiBot 伴随与本地自主模拟均不得自行联网出海。主角独行在海港期间，搭档（`starter_uchi`）留守家园继续日常与经营。
+- **耳畔上下文（`observe.isle.harbor`）**：主角在海港时，`observe` 在 `isle.harbor` 下暴露当前房间状态 `status`（分线/人数/在线态）、当前发言代次 `speech_gen`、严格位于主角 `14.0` 格听觉圈内的最近发言 `earshot_recent` 与已遇见/搭话的旅人摘要 `acquaintances`（已拉黑对象、圈外无字 `murmur` 均不进入上下文；角色本地 Markdown 档案绝不外传）。
+- **MaiBot 风格唤醒节流（`IsleHarborWakeThrottler`）**：
+  - 通用外部 Agent 持有 `clover` 租约时，身边普通闲聊经自适应 `2.5–6.0s` 防抖合批（整批硬上限 `10.0s`），到期后执行查看频率抽签（基础概率 `0.38 × 0.45^talk_debt`，未抽中静默留存缓存、零唤醒零 Token，命中则推送单条合并 `harbor_earshot_batch` 事件），发言后进入 `8.0s` 冷却且 `talk_debt` 每 `45s` 自然衰减 1 档。
+  - 他人指向本人的 `target_fp` 或含 `@主角名` 的定向搭话缩短至 `1.2s` 并绕过抽签优先唤醒（15s 内连续 3 次回复触发 `6.0s` 防刷冷却）。
+  - 原生 `maibot_companion` 会话走直通事件（`harbor_earshot_chat`），不做二次重复防抖。
+- **玩家打字/发言 `speech_gen` 代际抢占**：玩家在海港输入栏打字或亲口发言时，网关立即递增 `speech_gen`、清空待唤醒批次并推送 `harbor_player_spoke` 事件。Agent 调用 `action.submit("say", {text, target_fp?, speech_gen})` 或海港通道 `chat.send` 时，若处于玩家打字保护期或所传 `speech_gen` 落后于当前代次，将直接返回 `preempted_by_player` 丢弃过时回复（负值 `speech_gen` 返回 `invalid_params`）。
+
 ## 状态与重试规范
 
 - 遇到 `activity_changed`、`item_changed` 或 `sold` 时先重新调用 `observe`。

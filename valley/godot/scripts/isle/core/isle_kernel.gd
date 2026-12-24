@@ -132,6 +132,8 @@ var harbor_shared_items: IsleHarborSharedItemsScript = null
 var _harbor_boot_args: PackedStringArray = PackedStringArray()
 var _harbor_speech_gen: int = 0
 var _harbor_active_seat_uid: String = ""
+var _harbor_seat_pending_ack: bool = false
+var _harbor_suppress_held_sync: bool = false
 var _harbor_last_sync_umbrella: String = ""
 var _harbor_last_sync_tool: String = ""
 var _harbor_was_moving: bool = false
@@ -10958,6 +10960,7 @@ func _stand_up_if_seated(instant := true) -> void:
 	_indoor_seat_uid = ""
 	_outdoor_seated = false
 	_harbor_active_seat_uid = ""
+	_harbor_seat_pending_ack = false
 	if was_harbor_seat and is_on_harbor() and harbor_net != null:
 		_sync_harbor_local_move(floor_pos, false)
 		harbor_net.send_state({"seat_uid": ""})
@@ -12341,7 +12344,9 @@ func _build_harbor_self_profile() -> Dictionary:
 	var p_nm := onboarding.player_name.strip_edges() if (onboarding != null and not onboarding.player_name.strip_edges().is_empty()) else "麦麦"
 	var h_nm := onboarding.island_name.strip_edges() if (onboarding != null and not onboarding.island_name.strip_edges().is_empty()) else "麦谷"
 	var title_s := ""
-	if onboarding != null and onboarding.has_method("get_full_title"):
+	if nook_miles != null and nook_miles.has_method("get_full_title"):
+		title_s = String(nook_miles.call("get_full_title"))
+	elif onboarding != null and onboarding.has_method("get_full_title"):
 		title_s = String(onboarding.call("get_full_title"))
 	var is_lk := tile_map != null and tile_map.is_lake()
 	var pb_dict: Dictionary = {}
@@ -12361,6 +12366,7 @@ func _build_harbor_self_profile() -> Dictionary:
 
 
 func _reset_gateway_harbor_session() -> void:
+	_harbor_speech_gen = 0
 	if resident_gateway != null and resident_gateway.has_method("reset_harbor_session"):
 		resident_gateway.call("reset_harbor_session")
 
@@ -12408,6 +12414,8 @@ func _start_harbor_multiplayer_session() -> void:
 		harbor_shared_items.ensure_drops_root(world_props)
 		harbor_shared_items.clear_runtime_scene(true)
 	_harbor_active_seat_uid = ""
+	_harbor_seat_pending_ack = false
+	_harbor_suppress_held_sync = false
 	_harbor_last_sync_umbrella = ""
 	_harbor_last_sync_tool = ""
 	_harbor_was_moving = false
@@ -12424,6 +12432,8 @@ func _start_harbor_multiplayer_session() -> void:
 
 func _stop_harbor_multiplayer_session() -> void:
 	_harbor_active_seat_uid = ""
+	_harbor_seat_pending_ack = false
+	_harbor_suppress_held_sync = false
 	_harbor_last_sync_umbrella = ""
 	_harbor_last_sync_tool = ""
 	_harbor_was_moving = false
@@ -12477,6 +12487,7 @@ func _on_harbor_net_state_changed(new_state: String, _label: String) -> void:
 	if is_on_harbor() and new_state == IsleHarborNetClientScript.STATE_OFFLINE and prev_state != IsleHarborNetClientScript.STATE_OFFLINE:
 		if _outdoor_seated and not _harbor_active_seat_uid.is_empty():
 			_harbor_active_seat_uid = ""
+			_harbor_seat_pending_ack = false
 			_stand_up_if_seated(false)
 		if harbor_peers != null:
 			harbor_peers.clear_all_peers()
@@ -12524,13 +12535,16 @@ func _on_harbor_state_ack(msg: Dictionary) -> void:
 		return
 	if _outdoor_seated and not _harbor_active_seat_uid.is_empty() and msg.has("seat_uid"):
 		var ack_seat := String(msg.get("seat_uid", ""))
-		if ack_seat != _harbor_active_seat_uid:
+		if ack_seat == _harbor_active_seat_uid:
+			_harbor_seat_pending_ack = false
+		elif not _harbor_seat_pending_ack:
 			_harbor_active_seat_uid = ""
 			_stand_up_if_seated(false)
 
 
 func _on_harbor_seat_rejected() -> void:
 	## P1-4: Server rejected optimistic seat claim (`seat_occupied`) -> stand local hero up smoothly.
+	_harbor_seat_pending_ack = false
 	if _outdoor_seated and not _harbor_active_seat_uid.is_empty():
 		_harbor_active_seat_uid = ""
 		_stand_up_if_seated(false)
@@ -12539,13 +12553,14 @@ func _on_harbor_seat_rejected() -> void:
 func _on_harbor_furniture_removed(furn_uid: String) -> void:
 	if _outdoor_seated and _harbor_active_seat_uid.begins_with("furn:%s:" % furn_uid):
 		_harbor_active_seat_uid = ""
+		_harbor_seat_pending_ack = false
 		_stand_up_if_seated(false)
 	if harbor_peers != null:
 		harbor_peers.stand_up_peers_on_furniture(furn_uid)
 
 
 func _sync_harbor_held_state() -> void:
-	if not is_on_harbor() or harbor_net == null or player_actor == null:
+	if _harbor_suppress_held_sync or not is_on_harbor() or harbor_net == null or player_actor == null:
 		return
 	var prop_now := String(player_actor.equipped_prop_id)
 	var umb := "umbrella" if prop_now == "umbrella" else ""
@@ -12611,13 +12626,16 @@ func harbor_player_say(text: String, target_fp: String = "") -> Dictionary:
 		return {"ok": false, "reason": "empty_text"}
 	var tgt := target_fp.strip_edges().to_lower()
 	var speech_gen := _harbor_speech_gen + 1
+	var gw_synced := false
 	if resident_gateway != null and resident_gateway.has_method("notify_harbor_player_spoke"):
 		var gw_res: Variant = resident_gateway.call("notify_harbor_player_spoke", clean, tgt)
 		if gw_res is int:
 			speech_gen = int(gw_res)
+			gw_synced = true
 		elif gw_res is Dictionary and (gw_res as Dictionary).has("speech_gen"):
 			speech_gen = int((gw_res as Dictionary)["speech_gen"])
-	_harbor_speech_gen = maxi(_harbor_speech_gen + 1, speech_gen)
+			gw_synced = true
+	_harbor_speech_gen = speech_gen if gw_synced else maxi(_harbor_speech_gen + 1, speech_gen)
 	var sent := false
 	if harbor_net != null:
 		sent = harbor_net.send_say(clean, tgt, _harbor_speech_gen)
@@ -15879,12 +15897,22 @@ func _handle_outdoor_furniture_interact(act: Dictionary) -> void:
 			if ui_root != null:
 				ui_root.show_toast("已有伙伴坐着")
 			return
+		var harbor_sit_sync := is_on_harbor() and not harbor_wire_seat_uid.is_empty()
+		if harbor_sit_sync:
+			_harbor_suppress_held_sync = true
 		_take_seat(free_seat, false)
-		if is_on_harbor() and not harbor_wire_seat_uid.is_empty():
+		if harbor_sit_sync:
+			_harbor_suppress_held_sync = false
 			_harbor_active_seat_uid = harbor_wire_seat_uid
+			_harbor_seat_pending_ack = true
+			var prop_now := String(player_actor.equipped_prop_id)
+			var umb_now := "umbrella" if prop_now == "umbrella" else ""
+			var tool_now := "" if prop_now == "umbrella" else prop_now
+			_harbor_last_sync_umbrella = umb_now
+			_harbor_last_sync_tool = tool_now
 			_sync_harbor_local_move(free_seat.get("anchor_pos", player_actor.current_anchor_pos) as Vector3, false)
 			if harbor_net != null:
-				harbor_net.send_state({"seat_uid": _harbor_active_seat_uid})
+				harbor_net.send_state({"seat_uid": _harbor_active_seat_uid, "umbrella_id": umb_now, "held_tool": tool_now})
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		player_actor.show_pixel_bubble("tea", "", 2.4)
 		if not is_on_harbor() and autonomy != null and autonomy.has_co_sitter_on_furniture(pid, "clover"):

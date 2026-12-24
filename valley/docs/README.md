@@ -2,15 +2,16 @@
 
 > **当前玩法设计**见 [MaiValley 原创玩法决定](maivalley-gameplay.md)。[待讨论的玩法](maivalley-open-questions.md) 记录未拍板问题；[待办](TODO.md) 记录当前代码差异与清理项。
 >
-> **现行实现与详细规格**见 [acnh_phase_progress.md](acnh_phase_progress.md)（已同步至 PR #3 `874c616` + 桌宠/MaiBot 伴随/r33 17 项修复含 `MV-03`）。**外部 Agent 接入**见 [tools/resident_agent/README.md](../tools/resident_agent/README.md)；**MaiBot 伴随插件**见 [tools/maibot_plugin/maivalley_companion/README.md](../tools/maibot_plugin/maivalley_companion/README.md)。
+> **现行实现与详细规格**见 [acnh_phase_progress.md](acnh_phase_progress.md)（已同步至 PR #3 `874c616` + 桌宠/MaiBot 伴随/r33 17 项修复含 `MV-03` + 公共海港 Phase 1–4 全量落地）。**外部 Agent 接入**见 [tools/resident_agent/README.md](../tools/resident_agent/README.md)；**MaiBot 伴随插件**见 [tools/maibot_plugin/maivalley_companion/README.md](../tools/maibot_plugin/maivalley_companion/README.md)；**海港房间服**见 [harbor-worker/README.md](../harbor-worker/README.md)。
 
 ## 一、现行文档（`valley/docs/` 顶层仅保留 5 份）
 
 - [工程准则与门禁红线](../AGENTS.md) — 跨会话必须遵守的设计、交互、渲染、文案、存档与验证规范。
 - [MaiValley 原创玩法决定](maivalley-gameplay.md) — 双人常驻、「屏幕外的陪伴者」、海岛/湖区、住宅改建、搭档小屋、档案与成长规则。
-- [待讨论的玩法](maivalley-open-questions.md) — 两人相处、异地出行、海港（首版公共多人场景规则与四阶段规划）与新手指南取舍。
-- [实现进度与规格账本](acnh_phase_progress.md) — 现行系统数值、新开局、双人日常、主角自主生活、世界操作与表现（含 `c65c4e6`–`bf8a557`）以及性能/M0–M9 摘要。
+- [待讨论的玩法](maivalley-open-questions.md) — 两人相处、异地出行、公共海港（Phase 1–4 已全量落地验收）与新手指南取舍。
+- [实现进度与规格账本](acnh_phase_progress.md) — 现行系统数值、新开局、双人日常、主角自主生活、公共海港 Phase 1–4、世界操作与表现以及性能/M0–M9 摘要。
 - [待办](TODO.md) — 审计发现的缺陷、接口差异与清理项。
+- [海港房间服说明](../harbor-worker/README.md) — Cloudflare Workers + SQLite Durable Objects（`LobbyDO`/`RoomDO`/休眠 WS/`/blob/:hash`）多人房间后端。
 - [角色接入说明](../tools/resident_agent/README.md) · [MCP 配置示例](../tools/resident_agent/mcp.example.json) — 网关、SDK、MCP `1.4.0`（含 `MAIVALLEY_COMPANION_MODE=1`）与 WebSocket 中继（被 `build_resident_agent.py` 直接打包）。
 - [MaiBot 1.x 伴随插件说明](../tools/maibot_plugin/maivalley_companion/README.md) — 通过只读观察与受控短租约将 MaiBot 接入岛上实况与行动。
 - [脚步与划水录音说明](../godot/assets/footsteps/README.md) — 15 个 CC0 1.0 WAV 银行（13 材质 + 水膜/拂叶）的切片规范与 27 份 Freesound 来源。
@@ -38,19 +39,22 @@ GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/lint
 python3 -m unittest valley/tools/test_ws_relay_and_sdk.py
 python3 -m unittest discover -s valley/tools/maibot_plugin/maivalley_companion/tests -v
 
-# 3. 桌宠模式、MaiBot 伴随、MV-03 相机跟随与 P0/性能专项检查（合计 42 套 isle_*_check.gd）
+# 3. 桌宠模式、MaiBot 伴随、MV-03 相机跟随、公共海港 Phase 1–4 与 P0/性能专项检查（合计 51 套 isle_*_check.gd）
 for t in \
   desktop_pet_check isle_desktop_pet_mode_check isle_maibot_companion_check \
   isle_mv03_camera_follow_check isle_m9_heritage_polish_check \
+  isle_harbor_phase1_check isle_harbor_wave2a_social_econ_check isle_harbor_wave2b_multiplayer_check \
   isle_p0_save_corruption_check isle_p0_security_and_ugc_check \
   isle_perf_smoke_check isle_agent_handoff_check
 do
   /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s "tools/${t}.gd" -- --no-resident-gateway
 done
 
-# 4. 外部 AI 居民网关（默认 19780 / WebSocket 中继 19781）、MCP 与 MaiBot 伴随端到端
+# 4. 外部 AI 居民网关（默认 19780 / WebSocket 中继 19781）、MCP、MaiBot 伴随与公共海港多进程端到端
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_isle_agent.py          # 可加 --rendered 检查离屏 look
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_maibot_companion_e2e.py
+GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_harbor_multiplayer_e2e.py   # 3 并发 Godot × 临时 Wrangler + Wave 2B 实时套件
+GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/record_harbor_multiplayer_qa.py    # 实机 Metal Forward+ 1320x828 多人视频 QA
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_isle_m4_sdk.py
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_agent_overhaul_e2e.py
 ```

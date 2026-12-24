@@ -24,9 +24,14 @@
 
 ## 3. 海港（公共多人场景）
 
-2026-12-25 · 玩家之间的交流先从公共多人场景**「海港」**做起，好友家园参观、留言板和实时串门往后放。此前原型的摆摊交易、布展、持久留言板等也不进第一版。
+2026-12-25 · **已全量落地验收（Phase 1–4 完结）** · 公共多人场景**「海港」**四阶段服务端与客户端闭环均已实现并通过真实多 Godot 进程 × 本地 Cloudflare Wrangler 端到端及 Metal `Forward+` 实机视频核验，正式玩法已同步写入 [maivalley-gameplay.md](maivalley-gameplay.md#公共海港多人联机场景) 与 [acnh_phase_progress.md](acnh_phase_progress.md#世界操作与表现)。好友家园参观、持久留言板和实时串门仍按原计划留待后续版本。
 
-### 已确认玩法规则
+- **已落地核心模块**：
+  - 服务端：`valley/harbor-worker/`（`LobbyDO`、`RoomDO`、`blobs.ts`、`crypto.ts`、`harbor_map_bounds.ts`、`protocol.ts`）。
+  - 客户端：`IsleHarborGen`（固定海湾+松瀑溪潭地图与禁摆规则）、`IsleHarborIdentity`（v8 `nook_miles` 惰性 RSA-2048 身份与黑名单）、`IsleHarborExcursion`（独行出航、`write_fence`、延迟跨日与 `UTC+8` 统一天时）、`IsleHarborNetClient`（HTTP/WS + `/blob/:hash` + 50s 重连 + 单人漫步降级）、`IsleHarborPeers`（23 人分帧水合、屏外休眠、`IsleWorldBubbleOverlay` 统一气泡、并排钓鱼与共坐）、`IsleHarborSharedItems`（崩溃安全 `harbor_escrow`、限摆 2 件共享家具与原子 `0 G` 署名赠礼）、`IsleHarborOverlay`（非模态顶栏胶囊与底部听觉聊天条，保持 `MODAL_DEFS = 34`）、`IslePassportModal`（海岛/湖区双皮面公开名片与一键屏蔽）及 `IsleHarborWakeThrottler`（MaiBot 式防抖抽签节流与 `speech_gen` 玩家抢占）。
+- **验收入口**：`isle_harbor_phase1_check.gd`、`isle_harbor_wave2a_social_econ_check.gd`、`isle_harbor_wave2b_multiplayer_check.gd`、`valley/harbor-worker`（`npm run typecheck && npm test`）、`python3 valley/tools/verify_harbor_multiplayer_e2e.py` 与 `python3 valley/tools/record_harbor_multiplayer_qa.py`。
+
+### 已确认玩法规则（均已实装）
 
 - **场地与天时**：定名**「海港」**（避免与家里的「家园广场」混淆）。采用**两面环松林高山（含淡水溪潭）、两面环潮汐海岸与双泊位栈桥**的海湾地貌，同时具备海岛与湖区生态；下船即为核心集散小广场，外围散开 4～5 个长椅、篝火、草坪等清静角落，兼顾人少时不冷清、人多时可分流。全房间共用统一的现实时钟（锚定 `UTC+8`）与确定性纯函数天气/潮汐（复用 `ValleyWeatherModel`，进房握手仅下发固定天气种子与服务端校准时间戳，客户端本地零流量同步推演晴雨与涨退潮）。
 - **出行与通行证**：仅玩家在码头「水上航站」主动点出发才能前往，Agent 和本地模拟不能自行联网出海。每次仅主角独自前往（真正离开家园，搭档留守家园继续日常与经营；外出期间主岛挂 `write_fence`，跨日 `05:00` 结算延后至返航时执行）。在印记兑换目录**一次性兑换永久航线通行证**（`0 G` 不可出售），解锁后无限次免费往返，不消耗单次远行券。

@@ -1061,6 +1061,11 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 	sh.on_furn_placed({"uid": "f_sit_rej", "owner_fp": "hb_2222222222222222", "owner_name": "云朵", "item_id": "furn_camp_stool", "gx": 52, "gz": 56, "fp_w": 1, "fp_d": 1, "rot": 0})
 	k._handle_outdoor_furniture_interact({"kind": "outdoor_sit", "pid": "hb_sh_f_sit_rej", "item_id": "furn_camp_stool", "seat_hint": k.player_actor.current_anchor_pos})
 	_assert(k._outdoor_seated and k._harbor_active_seat_uid == "furn:f_sit_rej:0", "5.21a P1-4 local hero optimistically seated on Harbor shared furniture")
+	# Wave 3 regression: stale pre-sit state_ack (e.g. from held_tool/lantern before sit) MUST NOT knock hero off pending seat, while post-confirm eviction DOES!
+	k._on_harbor_state_ack({"t": "state_ack", "seat_uid": "", "held_tool": ""})
+	_assert(k._outdoor_seated and k._harbor_active_seat_uid == "furn:f_sit_rej:0", "5.21a2 Wave 3: stale pre-sit state_ack does not unseat pending sit")
+	k._on_harbor_state_ack({"t": "state_ack", "seat_uid": "furn:f_sit_rej:0", "held_tool": ""})
+	_assert(not k._harbor_seat_pending_ack and k._outdoor_seated, "5.21a3 Wave 3: matching state_ack confirms seat")
 	sh.on_server_error({"t": "error", "code": "seat_occupied"})
 	_assert(not k._outdoor_seated and k._harbor_active_seat_uid.is_empty(), "5.21b P1-4 server error seat_occupied stands local hero back up")
 
@@ -1119,6 +1124,13 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 	switch_net._drain_ws_packets()
 	_assert(switch_net._pending_switch.is_empty() and switch_net._bye_flush_timer == 0.0, "5.27 Sign-off: bye_ack switch resets _bye_flush_timer & _drain_ws_packets tolerates null/replaced _ws")
 	switch_net.queue_free()
+
+	# Wave 3 regressions: Harbor profile title from nook_miles.get_full_title() & _reset_gateway_harbor_session zeroes _harbor_speech_gen
+	var prof_w3: Dictionary = k._build_harbor_self_profile()
+	_assert(not String(prof_w3.get("title", "")).is_empty(), "5.28 Wave 3: _build_harbor_self_profile populates equipped title from nook_miles", prof_w3.get("title", ""))
+	k._harbor_speech_gen = 7
+	k._reset_gateway_harbor_session()
+	_assert(k._harbor_speech_gen == 0, "5.29 Wave 3: _reset_gateway_harbor_session resets _harbor_speech_gen to 0", k._harbor_speech_gen)
 
 	# Restore original gateway & verify shutdown_kernel cleans cleanly
 	k.resident_gateway = orig_gw

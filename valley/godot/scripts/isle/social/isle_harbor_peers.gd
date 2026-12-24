@@ -378,7 +378,12 @@ func _spawn_peer_actor(fp_id: String, world_pos: Vector3) -> ValleyResidentActor
 	var act: ValleyResidentActor = ValleyResidentActorScript.new()
 	act.name = "HarborPeer_%s" % fp_id
 	act.char_id = fp_id
-	act.hud_bubble_delegate = false # Native 3D pixel speech bubbles render crisply right over each peer!
+	var use_hud_bubbles := false
+	if kernel != null and is_instance_valid(kernel):
+		var uir: Variant = kernel.get("ui_root")
+		if uir != null and is_instance_valid(uir) and uir.get("world_bubble_overlay") != null:
+			use_hud_bubbles = true
+	act.hud_bubble_delegate = use_hud_bubbles
 	var parent_r: Node = peers_root if (peers_root != null and is_instance_valid(peers_root)) else self
 	parent_r.add_child(act)
 	act._ensure_scene_nodes_built()
@@ -389,6 +394,11 @@ func _spawn_peer_actor(fp_id: String, world_pos: Vector3) -> ValleyResidentActor
 	act._finalize_initial_pose(world_pos, {}, _cam_pitch_deg, _cam_yaw_deg, false)
 	act.begin_driven_control()
 	act.apply_driven_motion(world_pos, Vector2(0.0, 1.0), 0.0, 0.0)
+	if use_hud_bubbles:
+		var uir2: Variant = kernel.get("ui_root")
+		var wbo: Variant = uir2.get("world_bubble_overlay") if uir2 != null else null
+		if wbo != null and wbo.has_method("notify_actors_changed"):
+			wbo.call("notify_actors_changed")
 	return act
 
 
@@ -447,8 +457,22 @@ func apply_peer_move(msg: Dictionary) -> void:
 				act_s.stand_up_to(cur_wp, true)
 				act_s.begin_driven_control()
 
-	# Build smooth walkable waypoint path via Harbor navmesh (fallback to wire waypoints)
+	# Build smooth walkable waypoint path via Harbor navmesh (or snap cleanly on large direct teleports >12 tiles w/ no waypoints!)
 	var target_wp := grid_to_world(amap, tx, tz)
+	var wire_wps_v: Variant = msg.get("waypoints", [])
+	var has_wire_wps := (wire_wps_v is Array) and not (wire_wps_v as Array).is_empty()
+	var jump_dist_m := Vector2(target_wp.x - cur_wp.x, target_wp.z - cur_wp.z).length()
+	if not has_wire_wps and jump_dist_m > 24.0:
+		pd["world_pos"] = target_wp
+		pd["waypoints"] = [] as Array[Vector3]
+		pd["wp_idx"] = 0
+		var act_snap := _safe_actor(pd.get("actor", null))
+		if act_snap != null:
+			act_snap.current_anchor_pos = target_wp
+			act_snap.position = target_wp
+			if not act_snap.is_seated_or_seating():
+				act_snap.apply_driven_motion(target_wp, pd["facing_xz"] as Vector2, 0.0, 0.0)
+		return
 	var path_wps: Array[Vector3] = []
 	if hnav != null and hnav.has_method("find_path_world"):
 		var nav_r: Dictionary = hnav.call("find_path_world", cur_wp, target_wp, false, true) as Dictionary
@@ -458,9 +482,8 @@ func apply_peer_move(msg: Dictionary) -> void:
 				if wv is Vector3:
 					path_wps.append(wv as Vector3)
 	if path_wps.is_empty():
-		var wire_wps: Variant = msg.get("waypoints", [])
-		if wire_wps is Array and not (wire_wps as Array).is_empty():
-			for item in (wire_wps as Array):
+		if has_wire_wps:
+			for item in (wire_wps_v as Array):
 				if item is Array and (item as Array).size() >= 2:
 					path_wps.append(grid_to_world(amap, float((item as Array)[0]), float((item as Array)[1])))
 		if path_wps.is_empty():
@@ -577,12 +600,19 @@ func apply_peer_fish(msg: Dictionary) -> void:
 	var wx := float(msg.get("wx", pd["cx"]))
 	var wz := float(msg.get("wz", pd["cz"]))
 	var water_wp := grid_to_world(amap, wx, wz)
-	water_wp.y = IsleTileMapScript.WATER_SURFACE_Y
+	if amap == null:
+		water_wp.y = IsleTileMapScript.WATER_SURFACE_Y
 	pd["fish_water_pos"] = water_wp
 	var fish_id := String(msg.get("fish_id", "")).strip_edges()
 	var size_cm := float(msg.get("size_cm", 0.0))
 
 	if phase == "cast":
+		var peer_wp: Vector3 = pd["world_pos"] as Vector3
+		var to_w := Vector2(water_wp.x - peer_wp.x, water_wp.z - peer_wp.z)
+		if to_w.length_squared() > 0.01:
+			pd["facing_xz"] = to_w.normalized()
+			if not act.is_seated_or_seating():
+				act.apply_driven_motion(peer_wp, pd["facing_xz"] as Vector2, 0.0, 0.0)
 		if catalog != null and act.equipped_prop_id != "fishing_rod":
 			act.equip_handheld_prop(catalog, "fishing_rod")
 		act.set_fishing_motion_phase("casting", water_wp)
@@ -630,8 +660,37 @@ func _ensure_peer_bobber_visual(pd: Dictionary, water_wp: Vector3) -> void:
 		var parent_r: Node = peers_root if (peers_root != null and is_instance_valid(peers_root)) else self
 		parent_r.add_child(bob)
 		pd["bobber_node"] = bob
-	bob.position = Vector3(water_wp.x, IsleTileMapScript.WATER_SURFACE_Y + 0.04, water_wp.z)
+	bob.position = Vector3(water_wp.x, water_wp.y + 0.08, water_wp.z)
 	bob.visible = not bool(pd.get("sleeping", false))
+	# Crisp slender warm-ivory fishing line from peer's rod tip to bobber
+	var fl := _safe_mesh_inst(pd.get("fish_line_mi", null))
+	if fl == null:
+		fl = MeshInstance3D.new()
+		fl.name = "PeerFishLine_%s" % String(pd["fp_id"])
+		var lmat := StandardMaterial3D.new()
+		lmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		lmat.albedo_color = Color("#F5EFE0")
+		fl.material_override = lmat
+		var parent_l: Node = peers_root if (peers_root != null and is_instance_valid(peers_root)) else self
+		parent_l.add_child(fl)
+		pd["fish_line_mi"] = fl
+	var peer_wp: Vector3 = pd["world_pos"] as Vector3
+	var fxz: Vector2 = pd["facing_xz"] as Vector2
+	var tip_p := peer_wp + Vector3(fxz.x * 1.15, 1.55, fxz.y * 1.15)
+	var bob_p := bob.position + Vector3(0.0, 0.08, 0.0)
+	var im := ImmediateMesh.new()
+	im.surface_begin(Mesh.PRIMITIVE_LINES)
+	var segs := 6
+	for i in range(segs):
+		var u0 := float(i) / float(segs)
+		var u1 := float(i + 1) / float(segs)
+		var p0 := tip_p.lerp(bob_p, u0) - Vector3(0.0, sin(u0 * PI) * 0.22, 0.0)
+		var p1 := tip_p.lerp(bob_p, u1) - Vector3(0.0, sin(u1 * PI) * 0.22, 0.0)
+		im.surface_add_vertex(p0)
+		im.surface_add_vertex(p1)
+	im.surface_end()
+	fl.mesh = im
+	fl.visible = bob.visible
 
 
 func _clear_peer_fishing_visuals(pd: Dictionary) -> void:
@@ -877,6 +936,9 @@ func update_visibility_sleep(cam_override: Camera3D = null) -> void:
 		var bob := _safe_node3d(pd.get("bobber_node", null))
 		if bob != null:
 			bob.visible = not want_sleep
+		var fl := _safe_mesh_inst(pd.get("fish_line_mi", null))
+		if fl != null:
+			fl.visible = not want_sleep
 
 
 func tick_peers(delta: float, cam_override: Camera3D = null) -> void:

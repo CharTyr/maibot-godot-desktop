@@ -122,6 +122,12 @@ func _hook_actor_containers() -> void:
 		var in_holder: Node = istage.get("_indoor_npcs_holder") as Node
 		if in_holder != null and is_instance_valid(in_holder):
 			_hook_container(in_holder)
+	var hpeers_v: Variant = kernel.get("harbor_peers")
+	if is_instance_valid(hpeers_v) and hpeers_v is Node:
+		var hpeers := hpeers_v as Node
+		var proot_v: Variant = hpeers.get("peers_root")
+		if is_instance_valid(proot_v) and proot_v is Node:
+			_hook_container(proot_v as Node)
 
 
 func _bind_actor(act: ValleyResidentActor) -> void:
@@ -145,7 +151,7 @@ func _on_container_child_entered(node: Node) -> void:
 		set_process(true)
 		return
 	var nm := String(node.name)
-	if nm == "InteriorNpcs" or nm == "NpcsRoot" or nm.find("Npc") >= 0:
+	if nm == "InteriorNpcs" or nm == "NpcsRoot" or nm == "HarborPeersRoot" or nm.find("Npc") >= 0:
 		_hook_container(node)
 		for ch in node.get_children():
 			if ch is ValleyResidentActor:
@@ -185,6 +191,15 @@ func _collect_live_actors() -> Array[ValleyResidentActor]:
 					var act := act_v as ValleyResidentActor
 					if act != null and is_instance_valid(act):
 						out.append(act)
+		var hpeers_v: Variant = kernel.get("harbor_peers")
+		if is_instance_valid(hpeers_v) and hpeers_v is Node and (hpeers_v as Node).has_method("get_all_peer_actors"):
+			var p_acts: Variant = (hpeers_v as Node).call("get_all_peer_actors")
+			if p_acts is Array:
+				for pact_v in (p_acts as Array):
+					if is_instance_valid(pact_v) and pact_v is ValleyResidentActor:
+						var pact := pact_v as ValleyResidentActor
+						if not bool(pact.get_meta("harbor_sleeping", false)):
+							out.append(pact)
 	return out
 
 
@@ -342,6 +357,14 @@ func _collect_open_ui_obstacles(win_sz: Vector2) -> Array[Rect2]:
 		for rv in h_rects:
 			if rv is Rect2 and (rv as Rect2).has_area():
 				obstacles.append((rv as Rect2).grow(4.0))
+	var hb_ov_v: Variant = ui_root.get("harbor_overlay")
+	if is_instance_valid(hb_ov_v) and hb_ov_v is Control:
+		var hb_ov := hb_ov_v as Control
+		if hb_ov.visible and hb_ov.has_method("get_obstacle_rects"):
+			var hb_rects: Array = hb_ov.call("get_obstacle_rects") as Array
+			for hrv in hb_rects:
+				if hrv is Rect2 and (hrv as Rect2).has_area():
+					obstacles.append((hrv as Rect2).grow(4.0))
 	var ctx_m: Control = ui_root.get("context_menu") as Control
 	if ctx_m != null and is_instance_valid(ctx_m) and ctx_m.visible:
 		var menu_r: Variant = ctx_m.get("_panel_rect")

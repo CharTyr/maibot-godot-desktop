@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any, Optional
 
 ROOT = Path(__file__).resolve().parents[2]
 VALLEY_DIR = ROOT / "valley"
@@ -31,6 +32,8 @@ sys.path.insert(0, str(VALLEY_DIR / "tools"))
 
 from mai_valley_resident_sdk import MaiValleyResidentClient  # noqa: E402
 
+GODOT_ERROR_MARKERS = ("SCRIPT ERROR", "Parse Error", "ERROR:")
+
 
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -38,16 +41,73 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _wait_ready_json(ready_file: Path, timeout_s: float = 25.0) -> dict:
-    t0 = time.time()
-    while time.time() - t0 < timeout_s:
+def _isolated_godot_env(tmp_dir: Path, extra: Optional[dict[str, str]] = None) -> dict[str, str]:
+    home_dir = tmp_dir / "home"
+    xdg_data = tmp_dir / "xdg_data"
+    xdg_config = tmp_dir / "xdg_config"
+    xdg_cache = tmp_dir / "xdg_cache"
+    appdata = tmp_dir / "appdata"
+    localappdata = tmp_dir / "localappdata"
+    for d in (home_dir, xdg_data, xdg_config, xdg_cache, appdata, localappdata):
+        d.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env["HOME"] = str(home_dir)
+    env["XDG_DATA_HOME"] = str(xdg_data)
+    env["XDG_CONFIG_HOME"] = str(xdg_config)
+    env["XDG_CACHE_HOME"] = str(xdg_cache)
+    env["APPDATA"] = str(appdata)
+    env["LOCALAPPDATA"] = str(localappdata)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _read_log_tail(log_path: Path, max_chars: int = 4000) -> str:
+    if not log_path.is_file():
+        return ""
+    return log_path.read_text(encoding="utf-8", errors="replace")[-max_chars:]
+
+
+def _assert_clean_godot_log(label: str, rc: int, log_path: Path) -> None:
+    text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+    hits = [m for m in GODOT_ERROR_MARKERS if m in text]
+    if rc != 0 or hits:
+        raise RuntimeError(
+            f"{label} failed (rc={rc}, error_markers={hits}):\n--- GODOT LOG TAIL ({log_path.name}) ---\n{text[-4000:]}"
+        )
+
+
+def _terminate_proc(proc: Optional[subprocess.Popen[Any]], wait_s: float = 5.0) -> None:
+    if proc is None:
+        return
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=wait_s)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5.0)
+
+
+def _wait_ready_json(
+    ready_file: Path,
+    timeout_s: float = 25.0,
+    proc: Optional[subprocess.Popen[Any]] = None,
+    log_path: Optional[Path] = None,
+) -> dict:
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout_s:
         if ready_file.is_file():
             try:
                 return json.loads(ready_file.read_text(encoding="utf-8"))
             except Exception:
                 pass
+        if proc is not None and proc.poll() is not None:
+            tail = _read_log_tail(log_path) if log_path is not None else ""
+            raise RuntimeError(f"Godot exited early (rc={proc.returncode}) before {ready_file.name}:\n{tail}")
         time.sleep(0.15)
-    raise RuntimeError(f"Timed out waiting for Godot harness ready file: {ready_file}")
+    tail = _read_log_tail(log_path) if log_path is not None else ""
+    raise RuntimeError(f"Timed out waiting for Godot harness ready file: {ready_file}\n{tail}")
 
 
 def main() -> int:
@@ -55,11 +115,14 @@ def main() -> int:
     tmp_dir = Path(tempfile.mkdtemp(prefix="maivalley_m4_sdk_"))
     save_dir = tmp_dir / "saves"
     save_dir.mkdir(parents=True, exist_ok=True)
+    godot_env = _isolated_godot_env(tmp_dir)
     harness_gd = tmp_dir / "sdk_harness.gd"
     ready1 = tmp_dir / "ready1.json"
     ready2 = tmp_dir / "ready2.json"
     stop1 = tmp_dir / "stop1.flag"
     stop2 = tmp_dir / "stop2.flag"
+    log1_path = tmp_dir / "godot_phase1.log"
+    log2_path = tmp_dir / "godot_phase2.log"
 
     harness_src = """extends SceneTree
 const IsleKernelScript = preload("res://scripts/isle/core/isle_kernel.gd")
@@ -81,7 +144,7 @@ func _boot() -> void:
 \tcat.load_all()
 \tk = IsleKernelScript.new()
 \troot.add_child(k)
-\tvar br: Dictionary = k.call("boot", null, PackedStringArray(["--isle-slot=sdk_e2e", "--isle-seed=20260404", "--isle-skip-onboarding", "--resident-port=%d" % port]), save_root)
+\tvar br: Dictionary = k.call("boot", null, PackedStringArray(["--isle-slot=sdk_e2e", "--isle-seed=20260404", "--isle-sim-utc=1781494200", "--isle-skip-onboarding", "--resident-port=%d" % port]), save_root)
 \tk.ugc_registry.catalog = cat
 \tk.resident_gateway.issue_credential("starter_uchi", token)
 \t# Seed 1 flower & 2 crops on open grass in Phase 1 (before first reload) for real TCP M7 watering E2E!
@@ -132,19 +195,23 @@ func _process(_delta: float) -> bool:
 
     p1 = None
     p2 = None
+    log1_f = None
+    log2_f = None
+    open_clients: list[MaiValleyResidentClient] = []
     passed_checks = 0
     try:
         port1 = _free_port()
         cmd1 = [
-            godot_bin, "--headless", "--path", str(GODOT_DIR),
+            godot_bin, "--headless", "--audio-driver", "Dummy", "--path", str(GODOT_DIR),
             "-s", str(harness_gd), "--",
             f"--save-root={save_dir}",
             f"--ready-file={ready1}",
             f"--stop-file={stop1}",
             f"--port={port1}",
         ]
-        p1 = subprocess.Popen(cmd1, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        info1 = _wait_ready_json(ready1)
+        log1_f = log1_path.open("w+", encoding="utf-8", errors="replace")
+        p1 = subprocess.Popen(cmd1, env=godot_env, stdout=log1_f, stderr=subprocess.STDOUT)
+        info1 = _wait_ready_json(ready1, proc=p1, log_path=log1_path)
         assert info1["boot_ok"] and not info1["read_only"], f"Phase 1 boot failed: {info1}"
         live_port = int(info1["port"])
         token = str(info1["token"])
@@ -153,6 +220,7 @@ func _process(_delta: float) -> bool:
 
         client = MaiValleyResidentClient(host="127.0.0.1", port=live_port, timeout=10.0)
         client.connect()
+        open_clients.append(client)
         auth_r = client.authenticate(token, char_id="starter_uchi", lease_ttl_ms=60000)
         assert auth_r.get("ok"), f"authenticate failed: {auth_r}"
         lease_id = str(auth_r["lease_id"])
@@ -270,8 +338,12 @@ func _process(_delta: float) -> bool:
 
         client.close()
         stop1.write_text("stop", encoding="utf-8")
-        p1.wait(timeout=15)
+        rc1 = p1.wait(timeout=15)
         p1 = None
+        log1_f.flush()
+        log1_f.close()
+        log1_f = None
+        _assert_clean_godot_log("Phase 1 Godot", rc1, log1_path)
 
         # Phase 2: Restart Godot on the SAME save slot & verify:
         #   (a) UGC item survived in pockets & registry
@@ -279,20 +351,22 @@ func _process(_delta: float) -> bool:
         #   (c) DIFFERENT-args retry of gift request_id is rejected with request_id_conflict!
         port2 = _free_port()
         cmd2 = [
-            godot_bin, "--headless", "--path", str(GODOT_DIR),
+            godot_bin, "--headless", "--audio-driver", "Dummy", "--path", str(GODOT_DIR),
             "-s", str(harness_gd), "--",
             f"--save-root={save_dir}",
             f"--ready-file={ready2}",
             f"--stop-file={stop2}",
             f"--port={port2}",
         ]
-        p2 = subprocess.Popen(cmd2, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        info2 = _wait_ready_json(ready2)
+        log2_f = log2_path.open("w+", encoding="utf-8", errors="replace")
+        p2 = subprocess.Popen(cmd2, env=godot_env, stdout=log2_f, stderr=subprocess.STDOUT)
+        info2 = _wait_ready_json(ready2, proc=p2, log_path=log2_path)
         assert info2["boot_ok"] and not info2["read_only"], f"Phase 2 boot failed: {info2}"
         assert item_id in info2["ugc_defs"], f"UGC missing from registry after reload: {info2}"
         assert info2["pocket_ids"].count(item_id) == 1, f"UGC count mismatch in pockets after reload: {info2}"
         c2 = MaiValleyResidentClient(host="127.0.0.1", port=int(info2["port"]), timeout=10.0)
         c2.connect()
+        open_clients.append(c2)
         a2 = c2.authenticate(str(info2["token"]), char_id="starter_uchi", lease_ttl_ms=30000)
         assert a2.get("ok"), f"Phase 2 auth failed: {a2}"
         lid2 = str(a2["lease_id"])
@@ -317,15 +391,33 @@ func _process(_delta: float) -> bool:
         print(f"[PASS] sdk_phase2_reload_survived_and_receipt_conflict_enforced item_id={item_id}")
 
         stop2.write_text("stop", encoding="utf-8")
-        p2.wait(timeout=15)
+        rc2 = p2.wait(timeout=15)
         p2 = None
+        log2_f.flush()
+        log2_f.close()
+        log2_f = None
+        _assert_clean_godot_log("Phase 2 Godot", rc2, log2_path)
 
         print(f"\n=== VERIFY ISLE M4 SDK E2E: {passed_checks}/{passed_checks} PASS ===")
         return 0
     finally:
-        for p in (p1, p2):
-            if p is not None and p.poll() is None:
-                p.kill()
+        for cli in open_clients:
+            try:
+                cli.close()
+            except Exception:
+                pass
+        for p, lf, lp in ((p1, log1_f, log1_path), (p2, log2_f, log2_path)):
+            _terminate_proc(p)
+            if lf is not None:
+                try:
+                    lf.flush()
+                    lf.close()
+                except Exception:
+                    pass
+            if p is not None and lp.is_file():
+                tail = _read_log_tail(lp, 4000)
+                if any(m in tail for m in GODOT_ERROR_MARKERS):
+                    print(f"GODOT LOG TAIL ({lp.name}):\n{tail}")
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 

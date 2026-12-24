@@ -43,6 +43,12 @@ const MAX_RECEIPTS_PER_RESIDENT: int = 256
 const MAX_AGENT_QUEUE_LEN: int = 8
 const MAX_WAKES_PER_WINDOW: int = 6
 const WAKE_WINDOW_MS: int = 5000
+const MAX_TCP_CLIENTS: int = 32
+const MAX_WS_CLIENTS: int = 32
+const MAX_LINES_PER_TICK: int = 64
+const MAX_WS_OUTBOUND_QUEUE: int = 256
+const MAX_PENDING_OFFERS: int = 64
+const UNAUTH_IDLE_TIMEOUT_MS: int = 15000
 
 const ALLOWED_VERBS: PackedStringArray = [
 	"read",
@@ -91,12 +97,17 @@ var ws_peer: WebSocketPeer = null
 var ws_relay_url: String = ""
 var ws_connected: bool = false
 var _ws_reconnect_after_ms: int = 0
+var _ws_out_queue: Array[String] = []
+var _ws_out_queue_bytes: int = 0
 
 var _world_epoch: int = 1
-var _clients: Array[Dictionary] = []
+var _clients_by_id: Dictionary = {} # client_id: int -> Dictionary
+var _ws_clients_by_sid: Dictionary = {} # stream_id: String -> client_id: int
 var _next_client_id: int = 1
 var _lease_seq: int = 0
 var _offer_seq: int = 0
+var _active_req_id: String = ""
+var _active_req_epoch: int = 1
 
 # Credentials (SHA-256 hashes ONLY — plaintext tokens are NEVER stored!)
 var _token_hash_to_cid: Dictionary = {}
@@ -143,27 +154,35 @@ func setup(
 
 	var should_listen: bool = enable_tcp
 	var req_port: int = preferred_port
-	var env_p: String = OS.get_environment("MAI_VALLEY_RESIDENT_PORT").strip_edges()
-	if not env_p.is_empty():
-		should_listen = true
-		if env_p.is_valid_int():
-			req_port = int(env_p)
-	for arg in OS.get_cmdline_user_args():
-		if arg.begins_with("--resident-port="):
+	var all_args: PackedStringArray = OS.get_cmdline_args()
+	all_args.append_array(OS.get_cmdline_user_args())
+	for flag_arg in all_args:
+		if flag_arg == "--no-resident-gateway":
+			tcp_disabled_by_flag = true
+			should_listen = false
+			ws_relay_url = ""
+			break
+	if not tcp_disabled_by_flag:
+		var env_p: String = OS.get_environment("MAI_VALLEY_RESIDENT_PORT").strip_edges()
+		if not env_p.is_empty():
 			should_listen = true
-			var p_str: String = arg.substr("--resident-port=".length())
-			if p_str.is_valid_int():
-				req_port = int(p_str)
-		elif arg == "--resident-gateway":
-			should_listen = true
-		elif arg.begins_with("--resident-ws="):
-			ws_relay_url = arg.substr("--resident-ws=".length()).strip_edges()
-
-	if ws_relay_url.is_empty():
-		ws_relay_url = OS.get_environment("MAI_VALLEY_RESIDENT_WS").strip_edges()
-	if should_listen:
+			if env_p.is_valid_int():
+				req_port = int(env_p)
+		for arg in OS.get_cmdline_user_args():
+			if arg.begins_with("--resident-port="):
+				should_listen = true
+				var p_str: String = arg.substr("--resident-port=".length())
+				if p_str.is_valid_int():
+					req_port = int(p_str)
+			elif arg == "--resident-gateway":
+				should_listen = true
+			elif arg.begins_with("--resident-ws="):
+				ws_relay_url = arg.substr("--resident-ws=".length()).strip_edges()
+		if ws_relay_url.is_empty():
+			ws_relay_url = OS.get_environment("MAI_VALLEY_RESIDENT_WS").strip_edges()
+	if should_listen and not tcp_disabled_by_flag:
 		start_listening(req_port)
-	if not ws_relay_url.is_empty():
+	if not ws_relay_url.is_empty() and not tcp_disabled_by_flag:
 		connect_ws_relay(ws_relay_url)
 
 
@@ -216,7 +235,7 @@ func _clear_port_discovery(bound_port: int) -> void:
 
 func start_listening(base_port: int = DEFAULT_PORT) -> bool:
 	configured_port = base_port if base_port > 0 else DEFAULT_PORT
-	if OS.has_feature("web"):
+	if tcp_disabled_by_flag or OS.has_feature("web"):
 		is_listening = false
 		active_port = 0
 		return false
@@ -244,6 +263,9 @@ func start_listening(base_port: int = DEFAULT_PORT) -> bool:
 
 
 func connect_ws_relay(url: String) -> bool:
+	if tcp_disabled_by_flag:
+		disconnect_ws_relay()
+		return false
 	var clean_url := url.strip_edges()
 	if clean_url.is_empty():
 		disconnect_ws_relay()
@@ -257,6 +279,8 @@ func connect_ws_relay(url: String) -> bool:
 	ws_peer = WebSocketPeer.new()
 	ws_peer.inbound_buffer_size = MAX_RPC_BUFFER_BYTES + 65536
 	ws_peer.outbound_buffer_size = MAX_OUTBOUND_BUFFER_BYTES
+	_ws_out_queue.clear()
+	_ws_out_queue_bytes = 0
 	var err := ws_peer.connect_to_url(clean_url)
 	ws_connected = false
 	_ws_reconnect_after_ms = 0
@@ -267,36 +291,81 @@ func disconnect_ws_relay() -> void:
 	ws_relay_url = ""
 	ws_connected = false
 	_ws_reconnect_after_ms = 0
+	_ws_out_queue.clear()
+	_ws_out_queue_bytes = 0
 	_drop_ws_clients("ws_disconnected")
 	if ws_peer != null:
 		ws_peer.close()
 		ws_peer = null
 
 
+func _queue_ws_text(txt: String) -> void:
+	if txt.is_empty():
+		return
+	var txt_bytes := txt.to_utf8_buffer().size()
+	if txt_bytes > MAX_OUTBOUND_BUFFER_BYTES:
+		return
+	if ws_peer != null and ws_peer.get_ready_state() == WebSocketPeer.STATE_OPEN and _ws_out_queue.is_empty():
+		if ws_peer.send_text(txt) == OK:
+			return
+	while _ws_out_queue.size() >= MAX_WS_OUTBOUND_QUEUE or (_ws_out_queue_bytes + txt_bytes > MAX_OUTBOUND_BUFFER_BYTES and not _ws_out_queue.is_empty()):
+		var dropped: String = _ws_out_queue.pop_front()
+		_ws_out_queue_bytes = maxi(0, _ws_out_queue_bytes - dropped.to_utf8_buffer().size())
+	_ws_out_queue.append(txt)
+	_ws_out_queue_bytes += txt_bytes
+
+
+func _flush_ws_out_queue() -> void:
+	if ws_peer == null or ws_peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		return
+	while not _ws_out_queue.is_empty():
+		var head: String = _ws_out_queue[0]
+		if ws_peer.send_text(head) != OK:
+			break
+		_ws_out_queue.pop_front()
+		_ws_out_queue_bytes = maxi(0, _ws_out_queue_bytes - head.to_utf8_buffer().size())
+
+
+func _close_client(cd: Dictionary, reason: String = "peer_disconnected", notify_ws_mux: bool = true, drop_owned_lease: bool = true) -> void:
+	if cd.is_empty():
+		return
+	var cid_num := int(cd.get("id", -1))
+	var cid_l := String(cd.get("char_id", ""))
+	_clients_by_id.erase(cid_num)
+	if cd.has("ws_stream_id"):
+		var sid := String(cd.get("ws_stream_id", ""))
+		if not sid.is_empty() and int(_ws_clients_by_sid.get(sid, -2)) == cid_num:
+			_ws_clients_by_sid.erase(sid)
+		if notify_ws_mux and not sid.is_empty() and sid != "__direct__" and ws_peer != null and ws_peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
+			_queue_ws_text(JSON.stringify({"_ws_mux": "close", "stream_id": sid}))
+	_clear_client_auth(cd)
+	var peer: StreamPeerTCP = cd.get("peer", null)
+	if peer != null:
+		peer.disconnect_from_host()
+	if drop_owned_lease and not cid_l.is_empty() and _leases.has(cid_l):
+		if int((_leases[cid_l] as Dictionary).get("client_id", -1)) == cid_num:
+			_drop_lease(cid_l, reason)
+
+
 func _drop_ws_clients(reason: String) -> void:
-	for i in range(_clients.size() - 1, -1, -1):
-		var cd: Dictionary = _clients[i]
+	for cid_k in _clients_by_id.keys():
+		if not _clients_by_id.has(cid_k):
+			continue
+		var cd: Dictionary = _clients_by_id[cid_k]
 		if not cd.has("ws_stream_id"):
 			continue
-		var cid_l := String(cd.get("char_id", ""))
-		if not cid_l.is_empty() and _leases.has(cid_l):
-			if int((_leases[cid_l] as Dictionary).get("client_id", -1)) == int(cd.get("id", -2)):
-				_drop_lease(cid_l, reason)
-		_clients.remove_at(i)
+		_close_client(cd, reason, false, true)
 
 
 func stop_listening() -> void:
 	var prev_port := active_port
 	disconnect_ws_relay()
-	for cd in _clients:
-		var cid_l := String(cd.get("char_id", ""))
-		if not cid_l.is_empty() and _leases.has(cid_l):
-			if int((_leases[cid_l] as Dictionary).get("client_id", -1)) == int(cd.get("id", -2)):
-				_drop_lease(cid_l, "gateway_stopped")
-		var peer: StreamPeerTCP = cd.get("peer", null)
-		if peer != null:
-			peer.disconnect_from_host()
-	_clients.clear()
+	for cid_k in _clients_by_id.keys():
+		if not _clients_by_id.has(cid_k):
+			continue
+		_close_client(_clients_by_id[cid_k] as Dictionary, "gateway_stopped", false, true)
+	_clients_by_id.clear()
+	_ws_clients_by_sid.clear()
 	if tcp_server != null and tcp_server.is_listening():
 		tcp_server.stop()
 	is_listening = false
@@ -306,12 +375,14 @@ func stop_listening() -> void:
 
 func reset_for_slot_change(new_slot: String = "") -> void:
 	## Disconnect all active resident connections and wipe all runtime/cached state on world slot change.
-	for cd in _clients:
-		_clear_client_auth(cd)
-		var peer: StreamPeerTCP = cd.get("peer", null)
-		if peer != null:
-			peer.disconnect_from_host()
-	_clients.clear()
+	for cid_k in _clients_by_id.keys():
+		if not _clients_by_id.has(cid_k):
+			continue
+		_close_client(_clients_by_id[cid_k] as Dictionary, "slot_changed", true, false)
+	_clients_by_id.clear()
+	_ws_clients_by_sid.clear()
+	for known_cid in _cid_to_token_hash.keys():
+		_delete_local_token_fallback(String(known_cid))
 	_token_hash_to_cid.clear()
 	_cid_to_token_hash.clear()
 	_credential_gen.clear()
@@ -396,8 +467,7 @@ func import_state(data: Dictionary) -> void:
 			stale_lease_cids.append(lcid)
 	for scid in stale_lease_cids:
 		_leases.erase(scid)
-	if not _cid_to_token_hash.is_empty() and not is_listening and DisplayServer.get_name() != "headless":
-		start_listening(DEFAULT_PORT)
+		_disconnect_clients_for(scid)
 
 
 func _exit_tree() -> void:
@@ -407,6 +477,7 @@ func _exit_tree() -> void:
 func _process(_delta: float) -> void:
 	poll_once()
 	tick_leases()
+	_tick_agent_queues()
 
 
 static func _norm_cid(cid: String) -> String:
@@ -459,6 +530,17 @@ func save_local_token_fallback(char_id: String, token: String) -> bool:
 	return true
 
 
+func _delete_local_token_fallback(char_id: String) -> void:
+	if OS.has_feature("web"):
+		return
+	var cid_s := PrivateChatStore.sanitize_resident_key(_norm_cid(char_id))
+	if cid_s.is_empty():
+		return
+	var path := "user://issued_token_%s.txt" % cid_s
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
 func _clear_client_auth(cd: Dictionary) -> void:
 	cd["authenticated"] = false
 	cd["char_id"] = ""
@@ -468,20 +550,14 @@ func _clear_client_auth(cd: Dictionary) -> void:
 
 func _disconnect_clients_for(cid_l: String, except_client_id: int = -1) -> int:
 	var kicked := 0
-	for i in range(_clients.size() - 1, -1, -1):
-		var cd: Dictionary = _clients[i]
+	for cid_k in _clients_by_id.keys():
+		if not _clients_by_id.has(cid_k):
+			continue
+		var cd: Dictionary = _clients_by_id[cid_k]
 		if int(cd.get("id", -1)) == except_client_id:
 			continue
 		if String(cd.get("char_id", "")) == cid_l:
-			_clear_client_auth(cd)
-			var peer: StreamPeerTCP = cd.get("peer", null)
-			if peer != null:
-				peer.disconnect_from_host()
-			elif cd.has("ws_stream_id") and ws_peer != null and ws_peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
-				var sid_k := String(cd.get("ws_stream_id", ""))
-				if sid_k != "__direct__":
-					ws_peer.send_text(JSON.stringify({"_ws_mux": "close", "stream_id": sid_k}))
-			_clients.remove_at(i)
+			_close_client(cd, "credential_revoked", true, false)
 			kicked += 1
 	return kicked
 
@@ -508,6 +584,7 @@ func issue_credential(char_id: String, custom_token: String = "") -> Dictionary:
 		var prev_h := String(_cid_to_token_hash[cid_l])
 		_token_hash_to_cid.erase(prev_h)
 		_cid_to_token_hash.erase(cid_l)
+		_delete_local_token_fallback(cid_l)
 	var next_gen := int(_credential_gen.get(cid_l, 0)) + 1
 	_credential_gen[cid_l] = next_gen
 	if _leases.has(cid_l):
@@ -532,6 +609,7 @@ func revoke_resident(char_id: String, reason: String = "credential_revoked") -> 
 		var old_h := String(_cid_to_token_hash[cid_l])
 		_token_hash_to_cid.erase(old_h)
 		_cid_to_token_hash.erase(cid_l)
+	_delete_local_token_fallback(cid_l)
 	var next_gen := int(_credential_gen.get(cid_l, 0)) + 1
 	_credential_gen[cid_l] = next_gen
 	if _leases.has(cid_l):
@@ -619,7 +697,8 @@ func _drop_lease(cid_l: String, reason: String) -> Dictionary:
 		"last_reason": reason,
 		"last_activity": kept_act.duplicate(true),
 	}
-	for cd in _clients:
+	for cd_v in _clients_by_id.values():
+		var cd: Dictionary = cd_v as Dictionary
 		if String(cd.get("char_id", "")) == cid_l and String(cd.get("lease_id", "")) == lease_id:
 			cd["lease_id"] = ""
 	# Hand back to local simulation WITHOUT snapping or cancelling the resident's current activity!
@@ -762,10 +841,10 @@ func _push_wake_to_online_client(cid_l: String, ev: Dictionary) -> void:
 			"event": ev.duplicate(true),
 		},
 	}
-	for cd in _clients:
-		if int(cd.get("id", -1)) == target_client_id and String(cd.get("char_id", "")) == cid_l:
+	if _clients_by_id.has(target_client_id):
+		var cd: Dictionary = _clients_by_id[target_client_id]
+		if String(cd.get("char_id", "")) == cid_l:
 			_send_json_to_client(cd, notif)
-			break
 
 
 func push_player_private_chat(char_id: String, text: String, meta: Dictionary = {}, now_ms: int = -1) -> Dictionary:
@@ -848,12 +927,12 @@ func record_heard_speech(
 		var lid := _norm_cid(act.char_id)
 		if lid == spk_l:
 			continue
-		var dist := act.current_anchor_pos.distance_to(speaker_pos)
+		var dist: float = (act.current_anchor_pos as Vector3).distance_to(speaker_pos)
 		if dist > effective_dist:
 			continue
 		if scene_loader.get_world_3d() != null and dist > 0.65:
 			var eye_from := speaker_pos + Vector3(0.0, 1.05, 0.0)
-			var eye_to := act.current_anchor_pos + Vector3(0.0, 1.05, 0.0)
+			var eye_to: Vector3 = (act.current_anchor_pos as Vector3) + Vector3(0.0, 1.05, 0.0)
 			var los := ValleyPhysicsContract.raycast_los(scene_loader.get_world_3d(), eye_from, eye_to, true)
 			if not bool(los.get("clear", true)):
 				continue
@@ -889,9 +968,31 @@ func record_heard_speech(
 # TCP NDJSON + Cross-Platform WebSocket Relay Transport Loop
 # =============================================================================
 func _ensure_ws_client(stream_id: String) -> Dictionary:
-	for cd in _clients:
-		if String(cd.get("ws_stream_id", "")) == stream_id:
-			return cd
+	if _ws_clients_by_sid.has(stream_id):
+		var existing_id := int(_ws_clients_by_sid[stream_id])
+		if _clients_by_id.has(existing_id):
+			return _clients_by_id[existing_id] as Dictionary
+		_ws_clients_by_sid.erase(stream_id)
+	var ws_cnt := _ws_clients_by_sid.size()
+	if ws_cnt >= MAX_WS_CLIENTS:
+		var oldest_unauth_id := -1
+		var oldest_unauth_ms := 1 << 62
+		for ws_id_v in _ws_clients_by_sid.values():
+			var wid := int(ws_id_v)
+			if not _clients_by_id.has(wid):
+				continue
+			var wc: Dictionary = _clients_by_id[wid]
+			if not bool(wc.get("authenticated", false)):
+				var cms := int(wc.get("connected_ms", 0))
+				if cms < oldest_unauth_ms:
+					oldest_unauth_ms = cms
+					oldest_unauth_id = wid
+		if oldest_unauth_id >= 0:
+			_close_client(_clients_by_id[oldest_unauth_id] as Dictionary, "ws_limit_evicted", true, true)
+		else:
+			if stream_id != "__direct__":
+				_queue_ws_text(JSON.stringify({"_ws_mux": "close", "stream_id": stream_id}))
+			return {}
 	var cid_num: int = _next_client_id
 	_next_client_id += 1
 	var ws_cd := {
@@ -904,13 +1005,15 @@ func _ensure_ws_client(stream_id: String) -> Dictionary:
 		"char_id": "",
 		"lease_id": "",
 		"credential_gen": -1,
+		"connected_ms": Time.get_ticks_msec(),
 	}
-	_clients.append(ws_cd)
+	_clients_by_id[cid_num] = ws_cd
+	_ws_clients_by_sid[stream_id] = cid_num
 	return ws_cd
 
 
 func _poll_ws_relay() -> void:
-	if ws_relay_url.is_empty():
+	if ws_relay_url.is_empty() or tcp_disabled_by_flag:
 		return
 	var now_ms := Time.get_ticks_msec()
 	if ws_peer == null:
@@ -921,9 +1024,21 @@ func _poll_ws_relay() -> void:
 	var state := ws_peer.get_ready_state()
 	if state == WebSocketPeer.STATE_OPEN:
 		ws_connected = true
-		while ws_peer.get_available_packet_count() > 0:
+		_flush_ws_out_queue()
+		var pkt_processed := 0
+		while ws_peer.get_available_packet_count() > 0 and pkt_processed < MAX_LINES_PER_TICK:
+			pkt_processed += 1
 			var pkt := ws_peer.get_packet()
 			if pkt.size() > MAX_RPC_BUFFER_BYTES:
+				_queue_ws_text(JSON.stringify({
+					"jsonrpc": "2.0",
+					"id": null,
+					"error": {
+						"code": -32600,
+						"message": "Resident WS packet exceeded 1MB limit",
+						"data": {"reason": "rpc_buffer_overflow"},
+					},
+				}))
 				continue
 			var txt := pkt.get_string_from_utf8().strip_edges()
 			if txt.is_empty():
@@ -938,16 +1053,16 @@ func _poll_ws_relay() -> void:
 				if op == "open":
 					_ensure_ws_client(sid)
 				elif op == "close":
-					for i in range(_clients.size() - 1, -1, -1):
-						var cd_i: Dictionary = _clients[i]
-						if String(cd_i.get("ws_stream_id", "")) == sid:
-							var dead_cid := String(cd_i.get("char_id", ""))
-							if not dead_cid.is_empty() and _leases.has(dead_cid):
-								if int((_leases[dead_cid] as Dictionary).get("client_id", -1)) == int(cd_i.get("id", -2)):
-									_drop_lease(dead_cid, "peer_disconnected")
-							_clients.remove_at(i)
+					if _ws_clients_by_sid.has(sid):
+						var dead_id := int(_ws_clients_by_sid[sid])
+						if _clients_by_id.has(dead_id):
+							_close_client(_clients_by_id[dead_id] as Dictionary, "peer_disconnected", false, true)
+						else:
+							_ws_clients_by_sid.erase(sid)
 				elif op == "rpc":
 					var ws_cd := _ensure_ws_client(sid)
+					if ws_cd.is_empty():
+						continue
 					var inner: Variant = mux.get("payload", null)
 					if inner is Dictionary:
 						var resp := _dispatch_single_rpc(ws_cd, inner as Dictionary)
@@ -955,11 +1070,21 @@ func _poll_ws_relay() -> void:
 							_send_json_to_client(ws_cd, resp)
 					elif inner is String:
 						_handle_client_json_line(ws_cd, String(inner))
+					else:
+						_send_json_to_client(ws_cd, {
+							"jsonrpc": "2.0",
+							"id": null,
+							"error": {"code": -32600, "message": "Invalid WS mux payload", "data": {"reason": "invalid_params"}},
+						})
 			else:
 				var direct_cd := _ensure_ws_client("__direct__")
-				_handle_client_json_line(direct_cd, txt)
+				if not direct_cd.is_empty():
+					_handle_client_json_line(direct_cd, txt)
+		_flush_ws_out_queue()
 	elif state == WebSocketPeer.STATE_CLOSED:
 		ws_connected = false
+		_ws_out_queue.clear()
+		_ws_out_queue_bytes = 0
 		_drop_ws_clients("peer_disconnected")
 		ws_peer = null
 		_ws_reconnect_after_ms = now_ms + WS_RECONNECT_BACKOFF_MS
@@ -983,48 +1108,60 @@ func _flush_client_out_buf(cd: Dictionary) -> bool:
 	var err := int(res[0])
 	var sent := int(res[1]) if res.size() > 1 else 0
 	if sent > 0:
-		out_buf = out_buf.slice(sent)
+		out_buf = out_buf.slice(sent) if sent < out_buf.size() else PackedByteArray()
 		cd["out_buf"] = out_buf
 	if err != OK and err != ERR_BUSY:
 		return false
 	return true
 
 
-const MAX_TCP_CLIENTS: int = 32
-const UNAUTH_IDLE_TIMEOUT_MS: int = 15000
-
-
 func poll_once() -> void:
 	_poll_ws_relay()
+	var now_poll_ms := Time.get_ticks_msec()
+
+	# Evict idle unauthenticated WS clients even when TCP listening is disabled.
+	for ws_sid_k in _ws_clients_by_sid.keys():
+		if not _ws_clients_by_sid.has(ws_sid_k):
+			continue
+		var ws_cid_num := int(_ws_clients_by_sid[ws_sid_k])
+		if not _clients_by_id.has(ws_cid_num):
+			_ws_clients_by_sid.erase(ws_sid_k)
+			continue
+		var ws_cd: Dictionary = _clients_by_id[ws_cid_num]
+		if not bool(ws_cd.get("authenticated", false)):
+			var wc_ms := int(ws_cd.get("connected_ms", now_poll_ms))
+			if now_poll_ms - wc_ms > UNAUTH_IDLE_TIMEOUT_MS:
+				_close_client(ws_cd, "unauth_timeout", true, true)
+
 	if not is_listening or tcp_server == null:
 		return
 
-	var now_poll_ms := Time.get_ticks_msec()
 	while tcp_server.is_connection_available():
 		var peer: StreamPeerTCP = tcp_server.take_connection()
 		if peer != null:
 			var tcp_cnt := 0
-			var oldest_unauth_idx := -1
-			for ci in range(_clients.size()):
-				var c_existing: Dictionary = _clients[ci]
+			var oldest_unauth_id := -1
+			var oldest_unauth_ms := 1 << 62
+			for cid_k in _clients_by_id.keys():
+				var c_existing: Dictionary = _clients_by_id[cid_k]
 				if c_existing.has("ws_stream_id"):
 					continue
 				tcp_cnt += 1
-				if oldest_unauth_idx < 0 and not bool(c_existing.get("authenticated", false)):
-					oldest_unauth_idx = ci
+				if not bool(c_existing.get("authenticated", false)):
+					var ems := int(c_existing.get("connected_ms", 0))
+					if ems < oldest_unauth_ms:
+						oldest_unauth_ms = ems
+						oldest_unauth_id = int(cid_k)
 			if tcp_cnt >= MAX_TCP_CLIENTS:
-				if oldest_unauth_idx >= 0:
-					var evict_peer: StreamPeerTCP = _clients[oldest_unauth_idx].get("peer", null)
-					if evict_peer != null:
-						evict_peer.disconnect_from_host()
-					_clients.remove_at(oldest_unauth_idx)
+				if oldest_unauth_id >= 0:
+					_close_client(_clients_by_id[oldest_unauth_id] as Dictionary, "tcp_limit_evicted", false, true)
 				else:
 					peer.disconnect_from_host()
 					continue
 			peer.set_no_delay(true)
 			var cid_num: int = _next_client_id
 			_next_client_id += 1
-			_clients.append({
+			_clients_by_id[cid_num] = {
 				"id": cid_num,
 				"peer": peer,
 				"buf": PackedByteArray(),
@@ -1034,99 +1171,95 @@ func poll_once() -> void:
 				"lease_id": "",
 				"credential_gen": -1,
 				"connected_ms": now_poll_ms,
-			})
+			}
 
-	var idx := 0
-	while idx < _clients.size():
-		var cd: Dictionary = _clients[idx]
-		if cd.has("ws_stream_id"):
-			idx += 1
+	for cid_k in _clients_by_id.keys():
+		if not _clients_by_id.has(cid_k):
 			continue
-		var peer: StreamPeerTCP = cd["peer"]
+		var cid_num := int(cid_k)
+		var cd: Dictionary = _clients_by_id[cid_num]
+		if cd.has("ws_stream_id"):
+			continue
+		var peer: StreamPeerTCP = cd.get("peer", null)
+		if peer == null:
+			_close_client(cd, "peer_disconnected", false, true)
+			continue
 		peer.poll()
 		var st: int = peer.get_status()
 		if st == StreamPeerTCP.STATUS_NONE or st == StreamPeerTCP.STATUS_ERROR:
-			var dead_cid := String(cd.get("char_id", ""))
-			if not dead_cid.is_empty() and _leases.has(dead_cid):
-				if int((_leases[dead_cid] as Dictionary).get("client_id", -1)) == int(cd.get("id", -2)):
-					_drop_lease(dead_cid, "peer_disconnected")
-			_clients.remove_at(idx)
+			_close_client(cd, "peer_disconnected", false, true)
 			continue
 		if st != StreamPeerTCP.STATUS_CONNECTED:
-			idx += 1
 			continue
 		if not _flush_client_out_buf(cd):
-			var drop_cid := String(cd.get("char_id", ""))
-			if not drop_cid.is_empty() and _leases.has(drop_cid):
-				if int((_leases[drop_cid] as Dictionary).get("client_id", -1)) == int(cd.get("id", -2)):
-					_drop_lease(drop_cid, "peer_disconnected")
-			_clients.remove_at(idx)
+			_close_client(cd, "peer_disconnected", false, true)
 			continue
 		var avail: int = peer.get_available_bytes()
-		if avail <= 0 and not bool(cd.get("authenticated", false)):
+		var cur_buf: PackedByteArray = cd["buf"]
+		if avail <= 0 and cur_buf.is_empty() and not bool(cd.get("authenticated", false)):
 			var c_ms := int(cd.get("connected_ms", now_poll_ms))
 			if now_poll_ms - c_ms > UNAUTH_IDLE_TIMEOUT_MS:
-				peer.disconnect_from_host()
-				_clients.remove_at(idx)
+				_close_client(cd, "unauth_timeout", false, true)
 				continue
 		if avail > 0:
 			var read_cap: int = mini(avail, MAX_RPC_BUFFER_BYTES + 4096)
 			var chunk_res: Array = peer.get_partial_data(read_cap)
 			if int(chunk_res[0]) == OK:
 				var incoming: PackedByteArray = chunk_res[1]
-				var cur_buf: PackedByteArray = cd["buf"]
 				cur_buf.append_array(incoming)
-				var overflowed := false
-				while true:
-					var nl_idx: int = cur_buf.find(10)
-					if nl_idx < 0:
-						if cur_buf.size() > MAX_RPC_BUFFER_BYTES:
-							overflowed = true
-						break
-					if nl_idx > MAX_RPC_BUFFER_BYTES:
+		if not cur_buf.is_empty():
+			var offset := 0
+			var lines_processed := 0
+			var overflowed := false
+			var client_closed := false
+			while lines_processed < MAX_LINES_PER_TICK:
+				var nl_idx: int = cur_buf.find(10, offset)
+				if nl_idx < 0:
+					if cur_buf.size() - offset > MAX_RPC_BUFFER_BYTES:
 						overflowed = true
+					break
+				if nl_idx - offset > MAX_RPC_BUFFER_BYTES:
+					overflowed = true
+					break
+				var line_bytes: PackedByteArray = cur_buf.slice(offset, nl_idx)
+				offset = nl_idx + 1
+				lines_processed += 1
+				var line_str: String = line_bytes.get_string_from_utf8().strip_edges()
+				if not line_str.is_empty():
+					_handle_client_json_line(cd, line_str)
+					if not _clients_by_id.has(cid_num):
+						client_closed = true
 						break
-					var line_bytes: PackedByteArray = cur_buf.slice(0, nl_idx)
-					cur_buf = cur_buf.slice(nl_idx + 1)
-					var line_str: String = line_bytes.get_string_from_utf8().strip_edges()
-					if not line_str.is_empty():
-						_handle_client_json_line(cd, line_str)
-						if not _clients.has(cd):
-							break
-				if not _clients.has(cd):
-					continue
-				if overflowed:
-					_send_json_to_client(cd, {
-						"jsonrpc": "2.0",
-						"id": null,
-						"error": {
-							"code": -32600,
-							"message": "Resident RPC stream buffer exceeded 1MB limit",
-							"data": {"reason": "rpc_buffer_overflow"},
-						},
-					})
-					cur_buf.clear()
-					cd["buf"] = cur_buf
-					peer.disconnect_from_host()
-					var ov_cid := String(cd.get("char_id", ""))
-					if not ov_cid.is_empty() and _leases.has(ov_cid):
-						if int((_leases[ov_cid] as Dictionary).get("client_id", -1)) == int(cd.get("id", -2)):
-							_drop_lease(ov_cid, "peer_disconnected")
-					_clients.remove_at(idx)
-					continue
+			if client_closed or not _clients_by_id.has(cid_num):
+				continue
+			if offset > 0:
+				cur_buf = cur_buf.slice(offset) if offset < cur_buf.size() else PackedByteArray()
+			if overflowed:
+				_send_json_to_client(cd, {
+					"jsonrpc": "2.0",
+					"id": null,
+					"error": {
+						"code": -32600,
+						"message": "Resident RPC stream buffer exceeded 1MB limit",
+						"data": {"reason": "rpc_buffer_overflow"},
+					},
+				})
+				cur_buf.clear()
 				cd["buf"] = cur_buf
-				_flush_client_out_buf(cd)
-		idx += 1
+				_close_client(cd, "rpc_buffer_overflow", false, true)
+				continue
+			cd["buf"] = cur_buf
+			if not _flush_client_out_buf(cd):
+				_close_client(cd, "peer_disconnected", false, true)
 
 
 func _send_json_to_client(cd: Dictionary, payload: Variant) -> void:
 	if cd.has("ws_stream_id"):
-		if ws_peer != null and ws_peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
-			var sid := String(cd.get("ws_stream_id", ""))
-			if sid == "__direct__":
-				ws_peer.send_text(JSON.stringify(payload))
-			else:
-				ws_peer.send_text(JSON.stringify({"_ws_mux": "rpc", "stream_id": sid, "payload": payload}))
+		var sid := String(cd.get("ws_stream_id", ""))
+		if sid == "__direct__":
+			_queue_ws_text(JSON.stringify(payload))
+		else:
+			_queue_ws_text(JSON.stringify({"_ws_mux": "rpc", "stream_id": sid, "payload": payload}))
 		return
 	if not cd.has("peer") or cd["peer"] == null:
 		return
@@ -1136,7 +1269,8 @@ func _send_json_to_client(cd: Dictionary, payload: Variant) -> void:
 		var out_buf: PackedByteArray = cd.get("out_buf", PackedByteArray())
 		out_buf.append_array(raw)
 		cd["out_buf"] = out_buf
-		_flush_client_out_buf(cd)
+		if not _flush_client_out_buf(cd):
+			_close_client(cd, "peer_disconnected", false, true)
 
 
 func _handle_client_json_line(cd: Dictionary, line_str: String) -> void:
@@ -1364,10 +1498,7 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary, now_ms:
 	var cur_gen := int(_credential_gen.get(bound_cid, -2))
 	var conn_gen := int(cd.get("credential_gen", -1))
 	if not _cid_to_token_hash.has(bound_cid) or conn_gen != cur_gen:
-		_clear_client_auth(cd)
-		var peer_rev: StreamPeerTCP = cd.get("peer", null)
-		if peer_rev != null:
-			peer_rev.disconnect_from_host()
+		_close_client(cd, "credential_revoked", true, true)
 		return {"_rpc_error": {"code": -32001, "message": "Credentials revoked or superseded", "data": {"reason": "credential_revoked"}}}
 
 	var cross_chk := _check_cross_resident_param(bound_cid, params)
@@ -1589,39 +1720,7 @@ func _build_resident_env_info(act: ValleyResidentActor) -> Dictionary:
 
 
 func _build_physical_feelings(bound_cid: String, act: ValleyResidentActor) -> Dictionary:
-	var is_in_b: bool = scene_loader.is_indoor_scene if scene_loader != null else true
-	var w_str: String = String(scene_loader.scene_weather) if scene_loader != null else "clear_pollen"
-	var rt_pf = main_ctrl.get("gameplay_runtime") if main_ctrl != null else null
-	if rt_pf != null and rt_pf.get("last_weather_sample") is Dictionary and not (rt_pf.get("last_weather_sample") as Dictionary).is_empty():
-		w_str = String((rt_pf.get("last_weather_sample") as Dictionary).get("weather", w_str))
-	var season_s: String = String(main_ctrl.get("current_season")) if (main_ctrl != null and main_ctrl.get("current_season") != null) else ""
-	if season_s.is_empty() and rt_pf != null and rt_pf.get("last_weather_sample") is Dictionary:
-		season_s = String((rt_pf.get("last_weather_sample") as Dictionary).get("season", ""))
-	var near_hearth_b := false
-	var near_lamp_b := false
-	if act != null and scene_loader != null:
-		for rec_h in scene_loader.spawned_records:
-			var rn_h: Variant = rec_h.get("node", null)
-			if not (rn_h is Node3D) or not is_instance_valid(rn_h):
-				continue
-			var bid_h := String((rec_h.get("data", {}) as Dictionary).get("id", "")).to_lower()
-			var d_h := act.current_anchor_pos.distance_to((rn_h as Node3D).global_position)
-			if d_h <= 3.8 and ("hearth" in bid_h or "campfire" in bid_h or "stove" in bid_h):
-				near_hearth_b = true
-			elif d_h <= 3.2 and ("lamp" in bid_h or "lantern" in bid_h or "sconce" in bid_h):
-				near_lamp_b = true
-	var env_info := {
-		"indoor": is_in_b,
-		"is_indoor": is_in_b,
-		"weather": w_str,
-		"is_raining": "rain" in w_str.to_lower() or "storm" in w_str.to_lower(),
-		"is_snowing": "snow" in w_str.to_lower(),
-		"season": season_s,
-		"near_hearth": near_hearth_b,
-		"near_lamp": near_lamp_b,
-		"solar_hour": float(main_ctrl.get("solar_hour")) if main_ctrl != null else 10.5,
-		"seated": act.is_seated_or_seating() if act != null else false,
-	}
+	var env_info := _build_resident_env_info(act)
 	if resident_needs != null and resident_needs.has_method("get_feelings_for_agent"):
 		var raw_f: Variant = resident_needs.call("get_feelings_for_agent", bound_cid, env_info)
 		if raw_f is Dictionary:
@@ -1633,7 +1732,7 @@ func _build_physical_feelings(bound_cid: String, act: ValleyResidentActor) -> Di
 		body_txt = "坐着很安稳，呼吸平稳放松"
 	var env_txt := "室内安静温和"
 	if scene_loader != null and not scene_loader.is_indoor_scene:
-		var w := scene_loader.scene_weather
+		var w: String = String(scene_loader.scene_weather)
 		if "rain" in w:
 			env_txt = "外头正落着细雨，空气里带点潮润的草木味"
 		else:
@@ -1708,7 +1807,7 @@ static func _scene_display_name(sc_path: String) -> String:
 func _handle_observe(bound_cid: String) -> Dictionary:
 	var ws = _get_ws()
 	var act := _find_actor(bound_cid)
-	var sc_path := scene_loader.current_scene_path if scene_loader != null else ""
+	var sc_path: String = String(scene_loader.current_scene_path) if scene_loader != null else ""
 	if act == null and ws != null and ws.get("residents") is Dictionary:
 		var res_map: Dictionary = ws.get("residents")
 		for rk in res_map.keys():
@@ -1717,7 +1816,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 				break
 	var place_name: String = _scene_display_name(sc_path)
 	var my_pos := act.current_anchor_pos if act != null else Vector3.ZERO
-	var in_live_scene := (act != null and scene_loader != null and sc_path == scene_loader.current_scene_path)
+	var in_live_scene: bool = (act != null and scene_loader != null and sc_path == String(scene_loader.current_scene_path))
 
 	# 1. Local visible residents (same scene ONLY; no private chats, no raw scores)
 	var visible_residents: Array[Dictionary] = []
@@ -1728,7 +1827,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			var oid := _norm_cid(other.char_id)
 			if oid == bound_cid:
 				continue
-			var dist := other.current_anchor_pos.distance_to(my_pos)
+			var dist: float = (other.current_anchor_pos as Vector3).distance_to(my_pos)
 			if dist > 14.0:
 				continue
 			var other_act := _snapshot_resident_activity(oid)
@@ -1887,6 +1986,68 @@ func _is_verb_allowed(verb: String) -> bool:
 	return verb in ALLOWED_VERBS
 
 
+func _validate_action_submit_args(_bound_cid: String, _verb: String, _args: Dictionary) -> Dictionary:
+	return {"ok": true}
+
+
+func _is_resident_busy_for_queue(cid_l: String) -> bool:
+	var act_q := _find_actor(cid_l)
+	var is_walking_now: bool = (act_q != null and act_q.state == ValleyResidentActor.State.WALKING)
+	return is_walking_now or not _snapshot_resident_activity(cid_l).is_empty()
+
+
+func _dispatch_verb_with_ctx(bound_cid: String, verb: String, args: Dictionary, req_id: String, req_epoch: int) -> Dictionary:
+	var prev_id := _active_req_id
+	var prev_ep := _active_req_epoch
+	_active_req_id = req_id
+	_active_req_epoch = req_epoch
+	var exec_res := _execute_resident_verb(bound_cid, verb, args)
+	_active_req_id = prev_id
+	_active_req_epoch = prev_ep
+	return exec_res
+
+
+func _tick_agent_queues(now_ms: int = -1) -> void:
+	if _agent_queues.is_empty():
+		return
+	var t_ms := now_ms if now_ms >= 0 else Time.get_ticks_msec()
+	var cur_epoch := get_world_epoch()
+	for cid_k in _agent_queues.keys():
+		var cid_l := String(cid_k)
+		var q_arr: Array = _agent_queues.get(cid_l, [])
+		if q_arr.is_empty():
+			continue
+		if bool(_agent_queue_paused.get(cid_l, false)):
+			continue
+		if not is_agent_online(cid_l, t_ms) or _has_player_priority(cid_l):
+			continue
+		if _is_resident_busy_for_queue(cid_l):
+			continue
+		while not q_arr.is_empty():
+			var next_step: Dictionary = q_arr.pop_front()
+			var step_epoch := int(next_step.get("epoch", cur_epoch))
+			if step_epoch != cur_epoch:
+				continue
+			var step_verb := String(next_step.get("verb", ""))
+			var step_args: Dictionary = next_step.get("args", {}) if next_step.get("args", null) is Dictionary else {}
+			var step_req_id := String(next_step.get("request_id", ""))
+			var exec_res := _dispatch_verb_with_ctx(cid_l, step_verb, step_args, step_req_id, step_epoch)
+			exec_res["char_id"] = cid_l
+			exec_res["request_id"] = step_req_id
+			exec_res["epoch"] = step_epoch
+			exec_res["verb"] = step_verb
+			resident_action_dispatched.emit(cid_l, step_verb, step_args, exec_res.duplicate(true))
+			if not bool(exec_res.get("ok", false)):
+				_agent_queue_paused[cid_l] = true
+				notify_resident_event(cid_l, "action_failed", {
+					"request_id": step_req_id,
+					"verb": step_verb,
+					"reason": String(exec_res.get("reason", "action_failed")),
+				}, "high", t_ms)
+			break
+		_agent_queues[cid_l] = q_arr
+
+
 func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary, now_ms: int) -> Dictionary:
 	var lease_chk := _validate_active_lease(cd, bound_cid, params, now_ms, false)
 	if not bool(lease_chk.get("ok", false)):
@@ -1933,13 +2094,20 @@ func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary
 	if verb.is_empty() or ("." in verb) or not _is_verb_allowed(verb):
 		return {"ok": false, "reason": "forbidden_verb", "verb": verb}
 
+	# Mode-specific argument validation strictly AFTER lease, request_id, epoch, args-type, receipt, and verb checks (and BEFORE append queue entry)
+	var arg_chk := _validate_action_submit_args(bound_cid, verb, args)
+	if not bool(arg_chk.get("ok", false)):
+		arg_chk["char_id"] = bound_cid
+		arg_chk["request_id"] = req_id
+		arg_chk["epoch"] = req_epoch
+		arg_chk["verb"] = verb
+		return arg_chk
+
 	# Priority hierarchy: Player explicit command > Agent
 	if _has_player_priority(bound_cid):
 		return {"ok": false, "reason": "preempted_by_player", "char_id": bound_cid}
 
-	var act_q := _find_actor(bound_cid)
-	var is_walking_now: bool = (act_q != null and act_q.state == ValleyResidentActor.State.WALKING)
-	if queue_mode == "append" and (bool(_agent_queue_paused.get(bound_cid, false)) or is_walking_now or not _snapshot_resident_activity(bound_cid).is_empty() or not (_agent_queues.get(bound_cid, []) as Array).is_empty()):
+	if queue_mode == "append" and (bool(_agent_queue_paused.get(bound_cid, false)) or _is_resident_busy_for_queue(bound_cid) or not (_agent_queues.get(bound_cid, []) as Array).is_empty()):
 		var q_arr: Array = _agent_queues.get(bound_cid, [])
 		if q_arr.size() >= MAX_AGENT_QUEUE_LEN:
 			return {"ok": false, "reason": "queue_full", "max_queue_len": MAX_AGENT_QUEUE_LEN}
@@ -1962,7 +2130,7 @@ func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary
 		_agent_queues[bound_cid] = []
 		_agent_queue_paused[bound_cid] = false
 
-	var exec_res := _execute_resident_verb(bound_cid, verb, args)
+	var exec_res := _dispatch_verb_with_ctx(bound_cid, verb, args, req_id, req_epoch)
 	exec_res["char_id"] = bound_cid
 	exec_res["request_id"] = req_id
 	exec_res["epoch"] = req_epoch
@@ -2229,10 +2397,12 @@ func _handle_action_resume(cd: Dictionary, bound_cid: String, params: Dictionary
 		if step_epoch != cur_epoch:
 			dropped_stale += 1
 			continue
-		dispatched = _execute_resident_verb(
+		dispatched = _dispatch_verb_with_ctx(
 			bound_cid,
 			String(next_step.get("verb", "")),
-			next_step.get("args", {}) if next_step.get("args", null) is Dictionary else {}
+			next_step.get("args", {}) if next_step.get("args", null) is Dictionary else {},
+			String(next_step.get("request_id", "")),
+			step_epoch
 		)
 		break
 	_agent_queues[bound_cid] = q_arr
@@ -2304,6 +2474,16 @@ func _handle_offer_respond(cd: Dictionary, bound_cid: String, params: Dictionary
 	offer["status"] = "accepted" if accept else "declined"
 	offer["resolved_unix"] = int(Time.get_unix_time_from_system())
 	_pending_offers[oid] = offer
+	if _pending_offers.size() > MAX_PENDING_OFFERS:
+		var resolved_ids: Array[String] = []
+		for pk_o in _pending_offers.keys():
+			var po_d: Dictionary = _pending_offers[pk_o]
+			if String(po_d.get("status", "")) != "pending" and String(pk_o) != oid:
+				resolved_ids.append(String(pk_o))
+		for rid_o in resolved_ids:
+			_pending_offers.erase(rid_o)
+			if _pending_offers.size() <= MAX_PENDING_OFFERS:
+				break
 
 	var out := {
 		"ok": true,

@@ -206,10 +206,13 @@ static func _tint_face_irises(face_img: Image, right_hex: String, left_hex: Stri
 			var c := face_img.get_pixel(x, y)
 			if c.a < 0.5:
 				continue
-			# Detect the default jewel-blue iris pixels (strong blue dominance, not white catchlight or dark lash)
-			if c.b > c.r + 0.14 and c.b > 0.35:
+			# Re-derive from canonical 2x2 iris template coordinates so 2nd+ eye color changes always succeed,
+			# while still preserving blue-iris detection for custom-positioned blue iris pixels!
+			var is_template_iris := ((x >= 4 and x <= 5) or (x >= 10 and x <= 11)) and (y >= 10 and y <= 13)
+			var is_blue_iris := (c.b > c.r + 0.14 and c.b > 0.35)
+			if is_template_iris or is_blue_iris:
 				var target := r_col if x < 8 else l_col
-				var lum := clampf(c.get_luminance(), 0.22, 0.96)
+				var lum := (0.29 if y < 12 else 0.73) if is_template_iris else clampf(c.get_luminance(), 0.22, 0.96)
 				var shaded := target.darkened(clampf(0.55 - lum * 0.65, 0.0, 0.45)) if lum < 0.52 else target.lightened(clampf((lum - 0.52) * 0.72, 0.0, 0.45))
 				face_img.set_pixel(x, y, Atlas.sanitize_non_black(shaded))
 
@@ -239,6 +242,10 @@ static func _apply_recipe_garments_to_book(book: PaintBook, recipe: Dictionary, 
 
 	if apply_all or "outfit" in force_slots:
 		book.settings["top"] = int(OUTFIT_ID_TO_TOP.get(outfit_id, 1))
+		if not outfit_id.is_empty() and outfit_id != Wardrobe.BASE:
+			book.garment_ids["outfit"] = outfit_id
+		else:
+			book.garment_ids.erase("outfit")
 		var top_dye := _color_hex_from_maker(recipe.get("fabric", 0), false)
 		if top_dye.is_empty():
 			book.dyes.erase("top")
@@ -249,17 +256,23 @@ static func _apply_recipe_garments_to_book(book: PaintBook, recipe: Dictionary, 
 	if apply_all or "bottom" in force_slots or ("outfit" in force_slots and bottom_id.is_empty() and extras.has("bottom")):
 		if not bottom_id.is_empty() and BOTTOM_ID_TO_VOXEL.has(bottom_id):
 			book.settings["bottom"] = int(BOTTOM_ID_TO_VOXEL[bottom_id])
+			book.garment_ids["bottom"] = bottom_id
 		elif "bottom" in force_slots and bottom_id.is_empty():
 			# Explicit unequip in closet/wardrobe MUST clear bottom even if outfit has signature extras!
 			book.settings["bottom"] = empty_bot
+			book.garment_ids.erase("bottom")
 		elif extras.has("bottom"):
 			book.settings["bottom"] = int(extras["bottom"])
+			book.garment_ids.erase("bottom")
 		elif int(book.settings["top"]) in P.FULL_DRESS_TOPS or int(book.settings["top"]) in [16, 17]:
 			book.settings["bottom"] = empty_bot
+			book.garment_ids.erase("bottom")
 		elif apply_all:
 			book.settings["bottom"] = 0 if outfit_id in ["coat_clover", "coat_school", "coat_check"] else empty_bot
+			book.garment_ids.erase("bottom")
 		else:
 			book.settings["bottom"] = empty_bot
+			book.garment_ids.erase("bottom")
 		var bot_dye := _color_hex_from_maker(recipe.get("bottom_color", 0), false)
 		if bot_dye.is_empty():
 			book.dyes.erase("bottom")
@@ -269,8 +282,13 @@ static func _apply_recipe_garments_to_book(book: PaintBook, recipe: Dictionary, 
 	if apply_all or "shoes" in force_slots:
 		if shoes_id == Wardrobe.BASE_SHOES and extras.has("shoes") and int(recipe.get("shoes", 0)) == 0:
 			book.settings["shoes"] = int(extras["shoes"])
+			book.garment_ids.erase("shoes")
 		else:
 			book.settings["shoes"] = int(SHOES_ID_TO_VOXEL.get(shoes_id, 0))
+			if not shoes_id.is_empty() and shoes_id != Wardrobe.BASE_SHOES:
+				book.garment_ids["shoes"] = shoes_id
+			else:
+				book.garment_ids.erase("shoes")
 		var sh_dye := _color_hex_from_maker(recipe.get("boots", 0), false)
 		if sh_dye.is_empty():
 			book.dyes.erase("shoes")
@@ -284,6 +302,10 @@ static func _apply_recipe_garments_to_book(book: PaintBook, recipe: Dictionary, 
 		elif hat_idx == 0 and int(recipe.get("ears", 0)) == 3:
 			hat_idx = 10
 		book.settings["hat"] = hat_idx
+		if not hat_id.is_empty():
+			book.garment_ids["hat"] = hat_id
+		else:
+			book.garment_ids.erase("hat")
 		var hat_dye := _color_hex_from_maker(recipe.get("hat_color", 0), false)
 		if hat_dye.is_empty():
 			book.dyes.erase("hat")
@@ -293,11 +315,14 @@ static func _apply_recipe_garments_to_book(book: PaintBook, recipe: Dictionary, 
 	if apply_all or "back" in force_slots:
 		if not back_id.is_empty() and BACK_ID_TO_VOXEL.has(back_id):
 			book.settings["back"] = int(BACK_ID_TO_VOXEL[back_id])
+			book.garment_ids["back"] = back_id
 		elif not recipe.has("back") and extras.has("back"):
 			book.settings["back"] = int(extras["back"])
+			book.garment_ids.erase("back")
 		else:
 			# Explicit empty back slot (including on full-set outfits with signature back extras) MUST clear!
 			book.settings["back"] = 0
+			book.garment_ids.erase("back")
 
 	if apply_all or "glasses" in force_slots or "clip" in force_slots:
 		var has_gl := int(recipe.get("glasses", 0)) > 0
@@ -359,27 +384,33 @@ static func _apply_ugc_designs_to_book(book: PaintBook, recipe: Dictionary) -> v
 
 
 static func book_from_recipe(recipe: Dictionary, char_id: String = "") -> PaintBook:
-	var book := PaintBook.new()
 	if recipe.is_empty():
 		return book_for_builtin(char_id)
+	var book := PaintBook.new(false)
 
 	var vox_raw: Variant = recipe.get("voxel", null)
 	if vox_raw is Dictionary and not (vox_raw as Dictionary).is_empty():
-		if book.from_voxel_dict(vox_raw as Dictionary):
+		if book.from_voxel_dict(vox_raw as Dictionary, false):
 			# Detect if IsleCloset or external wardrobe code modified top-level slots/dyes after voxel snapshot!
+			var slot_changed: Array[String] = []
 			var changed_slots: Array[String] = []
 			var synced: Dictionary = recipe.get("_voxel_sync", {}) as Dictionary if recipe.get("_voxel_sync") is Dictionary else {}
 			for sk: String in ["outfit", "bottom", "shoes", "hat", "back", "glasses", "clip"]:
 				var cur_id := _slot_id_from_recipe(recipe, sk) if Wardrobe.SLOTS.has(sk) else ""
 				if not synced.is_empty():
 					if String(synced.get(sk, "")) != cur_id:
+						slot_changed.append(sk)
 						changed_slots.append(sk)
 				else:
 					var bk_id := ""
 					match sk:
 						"outfit":
 							var ti := clampi(int(book.settings.get("top", 0)), 0, TOP_TO_OUTFIT_ID.size() - 1)
-							bk_id = Wardrobe.BASE if TOP_TO_OUTFIT_ID[ti].is_empty() else TOP_TO_OUTFIT_ID[ti]
+							var exp_o := String(book.garment_ids.get("outfit", ""))
+							if not exp_o.is_empty() and int(OUTFIT_ID_TO_TOP.get(exp_o, -1)) == ti:
+								bk_id = exp_o
+							else:
+								bk_id = Wardrobe.BASE if TOP_TO_OUTFIT_ID[ti].is_empty() else TOP_TO_OUTFIT_ID[ti]
 						"bottom":
 							var bi := clampi(int(book.settings.get("bottom", 0)), 0, BOTTOM_TO_ID.size() - 1)
 							bk_id = BOTTOM_TO_ID[bi] if BOTTOM_TO_ID[bi] in Wardrobe.SLOTS["bottom"] else ""
@@ -388,7 +419,11 @@ static func book_from_recipe(recipe: Dictionary, char_id: String = "") -> PaintB
 							bk_id = SHOES_TO_ID[si]
 						"hat":
 							var hi2 := clampi(int(book.settings.get("hat", 0)), 0, HAT_TO_ID.size() - 1)
-							bk_id = HAT_TO_ID[hi2]
+							var exp_h := String(book.garment_ids.get("hat", ""))
+							if not exp_h.is_empty() and int(HAT_ID_TO_VOXEL.get(exp_h, -1)) == hi2:
+								bk_id = exp_h
+							else:
+								bk_id = HAT_TO_ID[hi2]
 						"back":
 							var bki := clampi(int(book.settings.get("back", 0)), 0, BACK_TO_ID.size() - 1)
 							bk_id = BACK_TO_ID[bki]
@@ -397,6 +432,7 @@ static func book_from_recipe(recipe: Dictionary, char_id: String = "") -> PaintB
 						"clip":
 							bk_id = book.clip_id if (int(book.settings.get("pin", 0)) % 2) == 1 else ""
 					if bk_id != cur_id:
+						slot_changed.append(sk)
 						changed_slots.append(sk)
 			for dk_pair in [["outfit", "fabric"], ["bottom", "bottom_color"], ["shoes", "boots"], ["hat", "hat_color"], ["clip", "clip_color"]]:
 				var sl_k: String = dk_pair[0]
@@ -429,13 +465,18 @@ static func book_from_recipe(recipe: Dictionary, char_id: String = "") -> PaintB
 					var el := _color_hex_from_maker(recipe.get("left_eye", 0), false)
 					_tint_face_irises(book.images["face"] as Image, er if not er.is_empty() else em, el if not el.is_empty() else em)
 			if not changed_slots.is_empty():
-				for cs in changed_slots:
+				# Clear hand-painted overlays only when the garment slot itself changed (preserve overlays on dye-only edits!)
+				for cs in slot_changed:
 					var layer_k := "top" if cs == "outfit" else cs
 					if book.overlays.has(layer_k):
 						book.overlays[layer_k] = P.blank(layer_k)
 				_apply_recipe_garments_to_book(book, recipe, changed_slots)
 			else:
-				# Still project any active UGC design overlays across all 5 garment layers
+				# Preserve explicit garment IDs from recipe & project any active UGC design overlays across all 5 garment layers
+				for sk_p: String in ["outfit", "bottom", "shoes", "hat", "back"]:
+					var g_cur := _slot_id_from_recipe(recipe, sk_p) if Wardrobe.SLOTS.has(sk_p) else ""
+					if not g_cur.is_empty() and g_cur != Wardrobe.BASE and g_cur != Wardrobe.BASE_SHOES:
+						book.garment_ids[sk_p] = g_cur
 				_apply_ugc_designs_to_book(book, recipe)
 			book.rebuild()
 			return book
@@ -578,6 +619,31 @@ static func book_from_record(rec: Dictionary) -> PaintBook:
 	return book_for_builtin(String(rec.get("id", "clover")))
 
 
+static func _maker_dye_from_hex(hex_str: String) -> Variant:
+	var clean := hex_str.strip_edges().trim_prefix("#").to_lower()
+	if clean.is_empty():
+		return 0
+	var idx := MAKER_DYE_HEX.find(clean)
+	if idx > 0:
+		return idx
+	if clean.length() == 6 and clean.is_valid_hex_number(false):
+		return clean
+	return 0
+
+
+static func _preserve_explicit_garment_id(default_id: String, book: PaintBook, base_recipe: Dictionary, slot: String, voxel_idx: int, id_to_voxel: Dictionary) -> String:
+	var bk_gid := String(book.garment_ids.get(slot, ""))
+	if not bk_gid.is_empty() and id_to_voxel.has(bk_gid) and int(id_to_voxel[bk_gid]) == voxel_idx:
+		return bk_gid
+	if not base_recipe.is_empty() and Wardrobe.SLOTS.has(slot):
+		var base_gid := _slot_id_from_recipe(base_recipe, slot)
+		if base_gid == Wardrobe.BASE or base_gid == Wardrobe.BASE_SHOES:
+			base_gid = ""
+		if not base_gid.is_empty() and id_to_voxel.has(base_gid) and int(id_to_voxel[base_gid]) == voxel_idx:
+			return base_gid
+	return default_id
+
+
 static func recipe_from_book(book: PaintBook, base_recipe: Dictionary = {}) -> Dictionary:
 	var r: Dictionary = _new_compat_recipe()
 	if not base_recipe.is_empty():
@@ -594,11 +660,11 @@ static func recipe_from_book(book: PaintBook, base_recipe: Dictionary = {}) -> D
 	var back_i := clampi(int(book.settings.get("back", 0)), 0, BACK_TO_ID.size() - 1)
 	var pin_i := clampi(int(book.settings.get("pin", 0)), 0, 3)
 
-	var oid := TOP_TO_OUTFIT_ID[top_i]
-	var bid := BOTTOM_TO_ID[bot_i]
-	var sid := SHOES_TO_ID[sh_i]
-	var hid := HAT_TO_ID[hat_i]
-	var bkid := BACK_TO_ID[back_i]
+	var oid := _preserve_explicit_garment_id(TOP_TO_OUTFIT_ID[top_i], book, base_recipe, "outfit", top_i, OUTFIT_ID_TO_TOP)
+	var bid := _preserve_explicit_garment_id(BOTTOM_TO_ID[bot_i], book, base_recipe, "bottom", bot_i, BOTTOM_ID_TO_VOXEL)
+	var sid := _preserve_explicit_garment_id(SHOES_TO_ID[sh_i], book, base_recipe, "shoes", sh_i, SHOES_ID_TO_VOXEL)
+	var hid := _preserve_explicit_garment_id(HAT_TO_ID[hat_i], book, base_recipe, "hat", hat_i, HAT_ID_TO_VOXEL)
+	var bkid := _preserve_explicit_garment_id(BACK_TO_ID[back_i], book, base_recipe, "back", back_i, BACK_ID_TO_VOXEL)
 
 	var out_arr: Array = Wardrobe.SLOTS["outfit"]
 	var bot_arr: Array = Wardrobe.SLOTS["bottom"]
@@ -617,6 +683,11 @@ static func recipe_from_book(book: PaintBook, base_recipe: Dictionary = {}) -> D
 	var clip_arr: Array = Wardrobe.SLOTS.get("clip", []) as Array
 	var clip_idx := clip_arr.find(book.clip_id) if ((pin_i % 2) == 1 and clip_arr.has(book.clip_id)) else (5 if (pin_i % 2) == 1 else 0)
 	r["clip"] = clip_idx
+	r["fabric"] = _maker_dye_from_hex(String(book.dyes.get("top", "")))
+	r["bottom_color"] = _maker_dye_from_hex(String(book.dyes.get("bottom", "")))
+	r["boots"] = _maker_dye_from_hex(String(book.dyes.get("shoes", "")))
+	r["hat_color"] = _maker_dye_from_hex(String(book.dyes.get("hat", "")))
+	r["clip_color"] = _maker_dye_from_hex(String(book.clip_dye)) if (pin_i % 2) == 1 else 0
 	r["hair_color"] = book.dye.to_html(false)
 	r["skin"] = book.tone.to_html(false)
 	r["ratio"] = clampi(int(book.settings.get("ratio", 0)), 0, P.RATIOS.size() - 1)

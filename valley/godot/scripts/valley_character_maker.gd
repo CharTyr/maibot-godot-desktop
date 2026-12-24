@@ -639,7 +639,7 @@ func generate(recipe: Dictionary, char_id: String, display_name: String) -> Dict
 			var feet: Vector3i = _clothes().RIG[i]
 			rig[slot] = [feet.x, feet.y, feet.z]
 	var spec := Wardrobe.split(clean)
-	var has_tail_v: bool = (int(voxel_book.settings.get("back", 0)) in [1, 3, 4]) if use_voxel else (clean.outfit in [3, 10, 12, 14, 20])
+	var has_tail_v: bool = (int(voxel_book.settings.get("back", 0)) in [1, 3, 4, 8]) if use_voxel else ((clean.outfit in [3, 10, 12, 14, 20]) or (int(clean.get("back", 0)) in [1, 3, 4, 8]))
 	var umb_ramp_gen: String = umbrella_ramp_for_dye(int(clean.get("fabric", 0)))
 	spec.merge({"id": char_id, "name": display_name, "shortLabel": display_name.left(6),
 		"rig": rig, "hasTail": has_tail_v, "hand_side": 1, "umbrella_ramp": umb_ramp_gen,

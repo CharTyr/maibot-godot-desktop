@@ -24,6 +24,7 @@ var overlays: Dictionary = {}
 var inactive: Dictionary = {}
 var settings: Dictionary = {}
 var dyes: Dictionary = {}
+var garment_ids: Dictionary = {}
 var clip_id := "pin_clover"
 var clip_dye := ""
 var tone := Color(P.TONES[0])
@@ -37,16 +38,18 @@ var origin := Vector2i(-1, -1)
 var home := ""
 
 
-func _init() -> void:
+func _init(rebuild_now: bool = true) -> void:
 	settings = P.DEFAULT.duplicate()
 	dyes = {}
+	garment_ids = {}
 	clip_id = "pin_clover"
 	clip_dye = ""
 	images["skin"] = P.bare(tone)
 	images["face"] = P.faces()
 	for k: String in P.MATERIALS:
 		overlays[k] = P.blank(k)
-	rebuild()
+	if rebuild_now:
+		rebuild()
 
 
 func template(k: String, legacy := false) -> Image:
@@ -81,6 +84,7 @@ func snapshot() -> Dictionary:
 		"inactive": inactive.duplicate(),
 		"settings": settings.duplicate(),
 		"dyes": dyes.duplicate(),
+		"garment_ids": garment_ids.duplicate(),
 		"clip_id": clip_id,
 		"clip_dye": clip_dye,
 		"tone": tone,
@@ -95,6 +99,7 @@ func restore(d: Dictionary) -> void:
 	inactive = (d["inactive"] as Dictionary).duplicate()
 	settings = (d["settings"] as Dictionary).duplicate()
 	dyes = (d.get("dyes", {}) as Dictionary).duplicate()
+	garment_ids = (d.get("garment_ids", {}) as Dictionary).duplicate()
 	clip_id = String(d.get("clip_id", "pin_clover"))
 	clip_dye = String(d.get("clip_dye", ""))
 	tone = d["tone"]
@@ -218,6 +223,8 @@ func style(key: String, idx: int) -> void:
 	settings[key] = idx
 	if dyes.has(key):
 		dyes.erase(key)
+	var gid_slot := "outfit" if key == "top" else key
+	garment_ids.erase(gid_slot)
 	var slot_name := "%s:%d" % [key, idx]
 	var legacy_name := key + str(idx)
 	var stored: Image = null
@@ -270,6 +277,7 @@ func apply_preset(idx: int) -> void:
 		settings[k] = int(p_settings[k])
 	dye = Color(String(preset["dye"]))
 	dyes.clear()
+	garment_ids.clear()
 	for k: String in P.MATERIALS:
 		overlays[k] = P.blank(k)
 	rebuild()
@@ -345,22 +353,41 @@ func clear_region(k: String, r: Rect2i) -> void:
 
 
 func flood(layer: String, box_r: Rect2i, seed_pt: Vector2i, dest: Color) -> void:
-	if not editable(layer, seed_pt):
+	if not editable(layer, seed_pt) or not box_r.has_point(seed_pt):
 		return
 	var img: Image = images[layer]
 	if dest.a >= 0.5:
 		dest = Atlas.sanitize_non_black(dest)
 	dest = Color.hex(dest.to_rgba32())
-	var target := img.get_pixelv(seed_pt).to_rgba32()
+	var target_c := img.get_pixelv(seed_pt)
+	var target := target_c.to_rgba32()
 	if target == dest.to_rgba32():
 		return
+	if dest.a < 0.5 and target_c.a < 0.5:
+		return
+	var bw := box_r.size.x
+	var bh := box_r.size.y
+	if bw <= 0 or bh <= 0:
+		return
+	var visited := PackedByteArray()
+	visited.resize(bw * bh)
+	visited[(seed_pt.y - box_r.position.y) * bw + (seed_pt.x - box_r.position.x)] = 1
 	var stack: Array[Vector2i] = [seed_pt]
 	while not stack.is_empty():
 		var p: Vector2i = stack.pop_back()
-		if not box_r.has_point(p) or img.get_pixelv(p).to_rgba32() != target:
+		if img.get_pixelv(p).to_rgba32() != target:
 			continue
 		put(layer, p, dest)
-		stack.append_array([p + Vector2i.LEFT, p + Vector2i.UP, p + Vector2i.RIGHT, p + Vector2i.DOWN])
+		for dir_v: Vector2i in [Vector2i.LEFT, Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN]:
+			var np: Vector2i = p + dir_v
+			if not box_r.has_point(np):
+				continue
+			var vi: int = (np.y - box_r.position.y) * bw + (np.x - box_r.position.x)
+			if visited[vi] != 0:
+				continue
+			visited[vi] = 1
+			if img.get_pixelv(np).to_rgba32() == target:
+				stack.append(np)
 
 
 func stroke(layer: String, box_r: Rect2i, pt: Vector2i, tool: String, color: Color, mirror: bool, radius: int) -> void:
@@ -705,16 +732,17 @@ func load_layer(raw: Image, record := true) -> String:
 			settings["sides"] = sides_i
 			settings["locks"] = locks_i
 			dye = Atlas.sanitize_non_black(pigment) if pigment.a > 0.5 else Color(P.DYES[0])
+			if old:
+				for part: String in ["前发", "侧发", "后发", "头顶"]:
+					var slot := P.hair_slot(part)
+					if not P.enabled(part, int(settings[slot])) and not im.get_region(P.rect("hair", part)).is_invisible():
+						settings[slot] = 0
 		else:
 			settings[layer] = slot_i
+			if not strokes:
+				dyes.erase(layer)
+			garment_ids.erase("outfit" if layer == "top" else layer)
 		var original_im: Image = null if strokes else template(layer, old)
-		if old and layer == "hair":
-			if dye.to_html(false) == "f9a263":
-				dye = Color(P.DYES[0])
-			for part: String in ["前发", "侧发", "后发", "头顶"]:
-				var slot := P.hair_slot(part)
-				if not P.enabled(part, int(settings[slot])) and not im.get_region(P.rect("hair", part)).is_invisible():
-					settings[slot] = 0
 		overlays[layer] = masked(layer, im, original_im)
 		rebuild(layer)
 	if record:
@@ -766,6 +794,8 @@ func to_voxel_dict(include_inactive := false) -> Dictionary:
 		"skin": Marshalls.raw_to_base64((images["skin"] as Image).save_png_to_buffer()),
 		"overlays": ov_b64,
 	}
+	if not garment_ids.is_empty():
+		out["garment_ids"] = garment_ids.duplicate()
 	if include_inactive and not inactive.is_empty():
 		out["inactive"] = inactive.duplicate()
 	return out
@@ -812,6 +842,15 @@ func from_voxel_dict(d: Dictionary, rebuild_now: bool = true) -> bool:
 			var dv := String((dyes_raw as Dictionary)[dk_v]).strip_edges().trim_prefix("#").to_lower()
 			if dk in P.MATERIALS and dv.length() == 6 and dv.is_valid_hex_number(false):
 				dyes[dk] = dv
+	garment_ids = {}
+	var gids_raw: Variant = d.get("garment_ids", {})
+	if gids_raw is Dictionary:
+		for gk_v in (gids_raw as Dictionary).keys():
+			var gk := String(gk_v)
+			if gk in ["outfit", "bottom", "shoes", "hat", "back"]:
+				var gv := String((gids_raw as Dictionary)[gk_v]).strip_edges()
+				if not gv.is_empty() and gv.length() <= 48:
+					garment_ids[gk] = gv
 	clip_id = String(d.get("clip_id", "pin_clover")).strip_edges()
 	if clip_id.is_empty():
 		clip_id = "pin_clover"

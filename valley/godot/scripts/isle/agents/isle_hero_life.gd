@@ -13,6 +13,7 @@ const Seating = preload("res://scripts/isle/world/isle_seating.gd")
 const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const Quirks = preload("res://scripts/isle/agents/isle_personality_quirks.gd")
 const RoomLayout = preload("res://scripts/isle/world/isle_room_layout.gd")
+const FoodEcology = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 const IDLE_SECONDS := 45.0
 const CAN := "tool_flimsy_watering_can"
 var idle := 0.0
@@ -66,6 +67,7 @@ var _pending_rps_won := false
 var _outdoor_roam_cd := 26.0
 var _cast_restore_slot: int = -2
 var _cast_borrowed_rod := false
+var _crypto := Crypto.new()
 
 
 func status() -> Dictionary:
@@ -148,7 +150,10 @@ func direct(k: Node, verb: String, args: Dictionary) -> Dictionary:
 	leave_home = false
 	if not start(k, option):
 		return {"ok": false, "reason": "unreachable"}
-	return {"ok": true, "action_id": plan.action_id, "kind": kind}
+	var out_id := String(plan.get("action_id", ""))
+	if out_id.is_empty() and not outcomes.is_empty():
+		out_id = String(outcomes.front().get("action_id", ""))
+	return {"ok": true, "action_id": out_id, "kind": kind}
 
 
 func local(k: Node) -> bool:
@@ -326,7 +331,7 @@ func tick(k: Node, delta: float) -> void:
 		elif remaining <= 0 or life.fullness <= Life.HUNGRY or life.energy <= Life.TIRED:
 			_finish_activity(k)
 		return
-	if (leave_home or (resume_after_rest and local(k))) and not blocked(k):
+	if (leave_home or (resume_after_rest and local(k))) and not blocked(k) and not walking_to_bed and not indoors and activity != "vignette":
 		# A rested resident can stay in for the rest of the night.
 		if local(k) and k.interior_stage.is_active and k.interior_stage.site_id == "home:player" and k.clock.get_datetime().hour < 6:
 			if life.fullness > Life.HUNGRY or _meal(k):
@@ -456,7 +461,7 @@ func walk_to(k: Node, target: Dictionary) -> Dictionary:
 		face = k.tile_map.cell_center_world(target.face.x, target.face.y)
 	if target.has("water"):
 		face = k.tile_map.cell_center_world(target.water[0], target.water[1])
-	var id := Crypto.new().generate_random_bytes(12).hex_encode()
+	var id := _crypto.generate_random_bytes(12).hex_encode()
 	generation += 1
 	travel_phase = "walking"
 	plan = {"kind": "walk", "state": "running", "action_id": id, "destination_cell": [cell.x, cell.y]}
@@ -485,13 +490,18 @@ func start(k: Node, option: Dictionary) -> bool:
 	routine.seed_for_today(k)
 	generation += 1
 	travel_phase = "walking"
-	plan = {"action_id": Crypto.new().generate_random_bytes(12).hex_encode(), "kind": option.kind, "state": "running"}
+	var launched_id := _crypto.generate_random_bytes(12).hex_encode()
+	plan = {"action_id": launched_id, "kind": option.kind, "state": "running"}
 	if k.player_actor.is_getting_up():
 		pending = option
 		return true
 	if not _launch(k, option):
-		_end_plan("failed", "unreachable")
-	return not plan.is_empty()
+		if not plan.is_empty():
+			_end_plan("failed", "unreachable")
+		elif not outcomes.is_empty() and outcomes.front().get("action_id") == launched_id and outcomes.front().get("state") == "done":
+			return true
+		return false
+	return not plan.is_empty() or (not outcomes.is_empty() and outcomes.front().get("action_id") == launched_id and outcomes.front().get("state") == "done")
 
 
 func _launch(k: Node, option: Dictionary) -> bool:
@@ -553,7 +563,7 @@ func _outdoors(k: Node, kind: String) -> bool:
 		for i in 8:
 			var dir := Vector2.RIGHT.rotated((first + i) * PI / 4.0)
 			var dest := here + Vector2i((dir * (r + 4 if kind == "stroll" else r)).round())
-			if not k.tile_nav.is_walkable(dest.x, dest.y):
+			if not k.tile_nav.is_walkable(dest.x, dest.y) or not k.tile_nav.are_cells_connected(here, dest):
 				continue
 			var point: Vector3 = k.tile_map.cell_center_world(dest.x, dest.y)
 			if kind == "stroll":
@@ -1227,14 +1237,17 @@ func work(k: Node, pid: String, automatic: bool, task := "") -> Dictionary:
 	var kept := qty
 	if automatic:
 		# Keep food and crafting reserves. Never sell more than the new yield.
+		# Strip transient freshness metadata (fresh_u / fresh_state) so normal harvested produce stays sellable!
 		var reserve := House.reserve(k, id)
 		var plain := 0
 		for item in k.pockets.slots:
-			if item.get("id") == id and item.get("meta", {}).is_empty() and item.get("variant", "") == "":
+			var item_meta: Dictionary = item.get("meta", {}) if item.get("meta") is Dictionary else {}
+			if item.get("id") == id and FoodEcology.strip_freshness_meta(item_meta).is_empty() and item.get("variant", "") == "":
 				plain += int(item.qty)
 		for i in k.pockets.capacity:
 			var item: Dictionary = k.pockets.get_slot(i)
-			if i == k.pockets.equipped_slot or item.get("id") != id or not item.get("meta", {}).is_empty() or item.get("variant", "") != "":
+			var item_meta: Dictionary = item.get("meta", {}) if item.get("meta") is Dictionary else {}
+			if i == k.pockets.equipped_slot or item.get("id") != id or not FoodEcology.strip_freshness_meta(item_meta).is_empty() or item.get("variant", "") != "":
 				continue
 			for j in mini(item.qty, mini(kept, maxi(0, plain - reserve))):
 				var sale := Cabin.sell(k, i, k.pockets.get_slot(i), true, true)
@@ -2003,7 +2016,7 @@ func _try_start_room_vignette(k: Node, current_room_only: bool) -> bool:
 		else:
 			_vignette_done_this_visit = true
 			_browse(k, opt)
-			if indoors or walking:
+			if indoors or walking or not activity.is_empty():
 				return true
 	return false
 
@@ -2250,12 +2263,12 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 			})
 		var mgr: ValleyResidentActor = k.world_props.get_npc_actor(Living.MANAGER)
 		if mgr != null and is_instance_valid(mgr) and mgr.visible and not mgr.is_seated_or_seating():
-			var dm := origin.distance_to(mgr.current_anchor_pos)
-			if dm >= 3.4 and dm <= 22.0:
+			var dm_sq := origin.distance_squared_to(mgr.current_anchor_pos)
+			if dm_sq >= 3.4 * 3.4 and dm_sq <= 22.0 * 22.0:
 				var mc := TileMapData.world_to_cell(mgr.current_anchor_pos.x, mgr.current_anchor_pos.z)
 				for moff in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1)]:
 					var adj_m: Vector2i = mc + moff
-					if k.tile_nav.is_walkable(adj_m.x, adj_m.y):
+					if k.tile_nav.is_walkable(adj_m.x, adj_m.y) and k.tile_nav.are_cells_connected(here_c, adj_m):
 						var mw: Vector3 = k.tile_map.cell_center_world(adj_m.x, adj_m.y)
 						if bool(k.tile_nav.find_path_world(origin, mw, false, false).get("ok", false)):
 							cands.append({"context": "partner_visit", "stand": mw, "face": mgr.current_anchor_pos, "weight": 4})
@@ -2271,12 +2284,13 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 			if bool(bd.get("is_swarm", false)) or not bd.has("world_pos"):
 				continue
 			var bp: Vector3 = bd["world_pos"] as Vector3
-			if origin.distance_to(bp) > 14.5 or origin.distance_to(bp) < 1.8:
+			var bp_d2 := origin.distance_squared_to(bp)
+			if bp_d2 > 14.5 * 14.5 or bp_d2 < 1.8 * 1.8:
 				continue
 			var bc := TileMapData.world_to_cell(bp.x, bp.z)
 			for boff in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1)]:
 				var b_adj: Vector2i = bc + boff
-				if k.tile_nav.is_walkable(b_adj.x, b_adj.y) and k.tile_map.get_height(b_adj.x, b_adj.y) == k.tile_map.get_height(bc.x, bc.y):
+				if k.tile_nav.is_walkable(b_adj.x, b_adj.y) and k.tile_map.get_height(b_adj.x, b_adj.y) == k.tile_map.get_height(bc.x, bc.y) and k.tile_nav.are_cells_connected(here_c, b_adj):
 					var b_sw: Vector3 = k.tile_map.cell_center_world(b_adj.x, b_adj.y)
 					if bool(k.tile_nav.find_path_world(origin, b_sw, false, false).get("ok", false)):
 						cands.append({"context": "bug_watch", "stand": b_sw, "face": bp, "weight": 3})
@@ -2287,8 +2301,12 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 	# 3. Live fish shadow shoreline watching
 	if k.fishing != null:
 		for fspot in fishing_spots(k).slice(0, 3):
-			var f_sw: Vector3 = k.tile_map.cell_center_world(int(fspot.stand_x), int(fspot.stand_z))
-			if origin.distance_to(f_sw) <= 16.5 and origin.distance_to(f_sw) >= 2.0:
+			var fc_s := Vector2i(int(fspot.stand_x), int(fspot.stand_z))
+			if not k.tile_nav.are_cells_connected(here_c, fc_s):
+				continue
+			var f_sw: Vector3 = k.tile_map.cell_center_world(fc_s.x, fc_s.y)
+			var f_d2 := origin.distance_squared_to(f_sw)
+			if f_d2 <= 16.5 * 16.5 and f_d2 >= 2.0 * 2.0:
 				if bool(k.tile_nav.find_path_world(origin, f_sw, false, false).get("ok", false)):
 					var f_fw: Vector3 = k.tile_map.cell_center_world(int(fspot.x), int(fspot.z))
 					cands.append({"context": "fish_watch", "stand": f_sw, "face": f_fw, "weight": 2})
@@ -2300,6 +2318,8 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 	var found_mus := false
 	var found_fl := false
 	for pv in k.tile_map.placements.values():
+		if found_wb and found_bb and found_mus and (found_fl or rain_now):
+			break
 		var pd := pv as Dictionary
 		var pk := String(pd.get("kind", ""))
 		var piid := String(pd.get("item_id", ""))
@@ -2337,9 +2357,9 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 			Vector2i(pcx, pcz - 1),
 		]
 		for sc_p in stand_candidates:
-			if k.tile_nav.is_walkable(sc_p.x, sc_p.y) and k.tile_map.get_height(sc_p.x, sc_p.y) == k.tile_map.get_height(pcx, pcz):
+			if k.tile_nav.is_walkable(sc_p.x, sc_p.y) and k.tile_map.get_height(sc_p.x, sc_p.y) == k.tile_map.get_height(pcx, pcz) and k.tile_nav.are_cells_connected(here_c, sc_p):
 				var sw_p: Vector3 = k.tile_map.cell_center_world(sc_p.x, sc_p.y)
-				if origin.distance_to(sw_p) >= 1.6 and bool(k.tile_nav.find_path_world(origin, sw_p, false, false).get("ok", false)):
+				if origin.distance_squared_to(sw_p) >= 1.6 * 1.6 and bool(k.tile_nav.find_path_world(origin, sw_p, false, false).get("ok", false)):
 					cands.append({"context": ctx_tag, "stand": sw_p, "face": face_p, "weight": wt_p})
 					if ctx_tag == "workbench": found_wb = true
 					elif ctx_tag == "bulletin": found_bb = true
@@ -2350,11 +2370,11 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 	# 5. Evening campfire warmth or solo bench breather
 	if not rain_now and (hr_now >= 17 or hr_now < 7):
 		var fire_w := _nearest_outdoor_campfire_pos(k, 18.0)
-		if fire_w.is_finite() and origin.distance_to(fire_w) >= 2.2:
+		if fire_w.is_finite() and origin.distance_squared_to(fire_w) >= 2.2 * 2.2:
 			var fc_m := TileMapData.world_to_cell(fire_w.x, fire_w.z)
 			for foff in [Vector2i(0, 2), Vector2i(-2, 0), Vector2i(2, 0), Vector2i(-1, 2), Vector2i(1, 2)]:
 				var sc_f: Vector2i = fc_m + foff
-				if k.tile_nav.is_walkable(sc_f.x, sc_f.y):
+				if k.tile_nav.is_walkable(sc_f.x, sc_f.y) and k.tile_nav.are_cells_connected(here_c, sc_f):
 					var sw_f: Vector3 = k.tile_map.cell_center_world(sc_f.x, sc_f.y)
 					if bool(k.tile_nav.find_path_world(origin, sw_f, false, false).get("ok", false)):
 						cands.append({"context": "campfire", "stand": sw_f, "face": fire_w, "weight": 3})

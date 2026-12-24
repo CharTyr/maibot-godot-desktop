@@ -81,9 +81,19 @@ static func _code_to_mount(code: int) -> String:
 
 
 static func _clamp_finite(v: float, def_v: float, lo: float, hi: float) -> float:
-	if is_nan(v) or is_inf(v):
+	if not is_finite(v):
 		return def_v
 	return clampf(v, lo, hi)
+
+
+static func _parse_vec3_safe(val: Variant, def_v: Vector3) -> Vector3:
+	if val is Vector3:
+		return val as Vector3
+	if val is Array:
+		var a: Array = val as Array
+		if a.size() >= 3 and (a[0] is int or a[0] is float) and (a[1] is int or a[1] is float) and (a[2] is int or a[2] is float):
+			return Vector3(float(a[0]), float(a[1]), float(a[2]))
+	return def_v
 
 
 static func _quantize_u16(val: float, min_v: float, span: float) -> int:
@@ -206,16 +216,8 @@ static func encode_from_triangles(
 
 	for ci in range(col_cnt):
 		var cd: Dictionary = cols_in[ci] if cols_in[ci] is Dictionary else {}
-		var c_sz: Vector3 = cd.get("size", span_v) if cd.get("size", null) is Vector3 else Vector3(
-			float((cd.get("size", [span_v.x, span_v.y, span_v.z]) as Array)[0]),
-			float((cd.get("size", [span_v.x, span_v.y, span_v.z]) as Array)[1]),
-			float((cd.get("size", [span_v.x, span_v.y, span_v.z]) as Array)[2])
-		)
-		var c_ct: Vector3 = cd.get("center", min_v + span_v * 0.5) if cd.get("center", null) is Vector3 else Vector3(
-			float((cd.get("center", [0.0, span_v.y * 0.5, 0.0]) as Array)[0]),
-			float((cd.get("center", [0.0, span_v.y * 0.5, 0.0]) as Array)[1]),
-			float((cd.get("center", [0.0, span_v.y * 0.5, 0.0]) as Array)[2])
-		)
+		var c_sz: Vector3 = _parse_vec3_safe(cd.get("size", null), span_v)
+		var c_ct: Vector3 = _parse_vec3_safe(cd.get("center", null), min_v + span_v * 0.5)
 		buf.put_float(_clamp_finite(c_sz.x, 0.2, 0.02, 16.0))
 		buf.put_float(_clamp_finite(c_sz.y, 0.2, 0.02, 16.0))
 		buf.put_float(_clamp_finite(c_sz.z, 0.2, 0.02, 16.0))
@@ -267,7 +269,10 @@ static func encode_from_mesh_instances(mesh_entries: Array, meta: Dictionary = {
 		if mesh == null:
 			continue
 
-		var flip_winding: bool = xf.basis.determinant() < 0.0
+		var basis_det: float = xf.basis.determinant()
+		var flip_winding: bool = basis_det < 0.0
+		var has_normal_basis: bool = is_finite(basis_det) and absf(basis_det) > 1e-8
+		var normal_basis: Basis = xf.basis.inverse().transposed() if has_normal_basis else Basis.IDENTITY
 
 		for s_idx in range(mesh.get_surface_count()):
 			if tris.size() >= MAX_TRIS:
@@ -312,7 +317,7 @@ static func encode_from_mesh_instances(mesh_entries: Array, meta: Dictionary = {
 				for pt in [v0, v1, v2]:
 					min_v = min_v.min(pt)
 					max_v = max_v.max(pt)
-				var raw_n: Vector3 = (xf.basis * norms[i0]) if norms.size() > i0 else (v2 - v0).cross(v1 - v0)
+				var raw_n: Vector3 = (normal_basis * norms[i0]) if (has_normal_basis and norms.size() > i0) else (v2 - v0).cross(v1 - v0)
 				var n: Vector3 = raw_n.normalized() if (raw_n.is_finite() and raw_n.length_squared() > 1e-8) else (v2 - v0).cross(v1 - v0).normalized()
 				var uv0: Vector2 = uvs[i0] if uvs.size() > i0 else Vector2(2.5 / 8.0, 2.5 / 64.0)
 				var ramp_row: int = clampi(int(floorf(uv0.y * 64.0)), MIN_RAMP_ROW, MAX_RAMP_ROW)
@@ -340,23 +345,19 @@ static func encode_from_godot_mesh(mesh: Mesh, meta: Dictionary = {}) -> PackedB
 
 static func decode_surface_arrays(raw_mvpm: PackedByteArray, ramp_row_to_name: Dictionary = {}) -> Dictionary:
 	## 100% 线程安全纯数据解码器 (可安全运行于 WorkerThreadPool 后台线程，零 SceneTree/GPU 资源写操作)
+	## 预计数各材质槽三角面并预分配唯一引用本地 Packed*Array，消除 CowData O(N^2) 复制 (~103 MiB -> ~144 KiB)。
 	if raw_mvpm.size() < HEADER_BYTES:
 		return {"ok": false, "reason": "mvpm_too_short"}
 	if raw_mvpm[0] != 0x4D or raw_mvpm[1] != 0x56 or raw_mvpm[2] != 0x50 or raw_mvpm[3] != 0x4D:
 		return {"ok": false, "reason": "mvpm_bad_magic"}
 
-	var buf: StreamPeerBuffer = StreamPeerBuffer.new()
-	buf.big_endian = false
-	buf.data_array = raw_mvpm
-	buf.seek(4)
-
-	var ver: int = buf.get_u16()
+	var ver: int = raw_mvpm.decode_u16(4)
 	if ver != VERSION:
 		return {"ok": false, "reason": "mvpm_unsupported_version"}
-	var flags: int = buf.get_u16()
-	var tri_count: int = buf.get_u16()
-	var col_cnt: int = buf.get_u8()
-	var plane_cnt: int = buf.get_u8()
+	var flags: int = raw_mvpm.decode_u16(6)
+	var tri_count: int = raw_mvpm.decode_u16(8)
+	var col_cnt: int = raw_mvpm.decode_u8(10)
+	var plane_cnt: int = raw_mvpm.decode_u8(11)
 
 	if tri_count <= 0 or tri_count > MAX_TRIS:
 		return {"ok": false, "reason": "mvpm_tri_count_out_of_budget"}
@@ -367,14 +368,14 @@ static func decode_surface_arrays(raw_mvpm: PackedByteArray, ramp_row_to_name: D
 	if raw_mvpm.size() != expected_bytes:
 		return {"ok": false, "reason": "mvpm_length_mismatch"}
 
-	var min_x: float = buf.get_float()
-	var min_y: float = buf.get_float()
-	var min_z: float = buf.get_float()
-	var span_x: float = buf.get_float()
-	var span_y: float = buf.get_float()
-	var span_z: float = buf.get_float()
+	var min_x: float = raw_mvpm.decode_float(12)
+	var min_y: float = raw_mvpm.decode_float(16)
+	var min_z: float = raw_mvpm.decode_float(20)
+	var span_x: float = raw_mvpm.decode_float(24)
+	var span_y: float = raw_mvpm.decode_float(28)
+	var span_z: float = raw_mvpm.decode_float(32)
 
-	if is_nan(min_x) or is_nan(min_y) or is_nan(min_z) or is_nan(span_x) or is_nan(span_y) or is_nan(span_z):
+	if not is_finite(min_x) or not is_finite(min_y) or not is_finite(min_z) or not is_finite(span_x) or not is_finite(span_y) or not is_finite(span_z):
 		return {"ok": false, "reason": "mvpm_nan_header"}
 	if span_x <= 0.0005 or span_y <= 0.0005 or span_z <= 0.0005 or span_x > 24.0 or span_y > 24.0 or span_z > 24.0:
 		return {"ok": false, "reason": "mvpm_invalid_aabb_span"}
@@ -383,53 +384,91 @@ static func decode_surface_arrays(raw_mvpm: PackedByteArray, ramp_row_to_name: D
 	var span_v: Vector3 = Vector3(span_x, span_y, span_z)
 	var max_v: Vector3 = min_v + span_v
 
-	var slot_verts: Dictionary = {
-		"palette": PackedVector3Array(),
-		"glass": PackedVector3Array(),
-		"foliage": PackedVector3Array()
-	}
-	var slot_norms: Dictionary = {
-		"palette": PackedVector3Array(),
-		"glass": PackedVector3Array(),
-		"foliage": PackedVector3Array()
-	}
-	var slot_uvs: Dictionary = {
-		"palette": PackedVector2Array(),
-		"glass": PackedVector2Array(),
-		"foliage": PackedVector2Array()
-	}
+	# Pass 1: 统计各槽三角面数，用于一次性预分配唯一引用 Packed*Array (零 Dictionary 别名 CoW)
+	var c0: int = 0
+	var c1: int = 0
+	var c2: int = 0
+	var count_off: int = HEADER_BYTES + 22
+	for _ci_tri in range(tri_count):
+		var s_slot: int = clampi((raw_mvpm.decode_u8(count_off) >> 4) & 0x03, 0, 2)
+		if s_slot == 0:
+			c0 += 1
+		elif s_slot == 1:
+			c1 += 1
+		else:
+			c2 += 1
+		count_off += TRI_BYTES
+
+	var p_verts := PackedVector3Array()
+	var p_norms := PackedVector3Array()
+	var p_uvs := PackedVector2Array()
+	if c0 > 0:
+		p_verts.resize(c0 * 3)
+		p_norms.resize(c0 * 3)
+		p_uvs.resize(c0 * 3)
+
+	var g_verts := PackedVector3Array()
+	var g_norms := PackedVector3Array()
+	var g_uvs := PackedVector2Array()
+	if c1 > 0:
+		g_verts.resize(c1 * 3)
+		g_norms.resize(c1 * 3)
+		g_uvs.resize(c1 * 3)
+
+	var f_verts := PackedVector3Array()
+	var f_norms := PackedVector3Array()
+	var f_uvs := PackedVector2Array()
+	if c2 > 0:
+		f_verts.resize(c2 * 3)
+		f_norms.resize(c2 * 3)
+		f_uvs.resize(c2 * 3)
+
+	var w0: int = 0
+	var w1: int = 0
+	var w2: int = 0
 	var used_rows: Dictionary = {}
 	var accepted_tris: int = 0
 
+	var inv_u16: float = 1.0 / 65535.0
+	var sx: float = span_v.x * inv_u16
+	var sy: float = span_v.y * inv_u16
+	var sz: float = span_v.z * inv_u16
+	var mx: float = min_v.x
+	var my: float = min_v.y
+	var mz: float = min_v.z
+
+	# Pass 2: 直接解码写入局部唯一引用数组
+	var off: int = HEADER_BYTES
 	for _ti in range(tri_count):
-		var q0x: float = float(buf.get_u16()) / 65535.0
-		var q0y: float = float(buf.get_u16()) / 65535.0
-		var q0z: float = float(buf.get_u16()) / 65535.0
-		var q1x: float = float(buf.get_u16()) / 65535.0
-		var q1y: float = float(buf.get_u16()) / 65535.0
-		var q1z: float = float(buf.get_u16()) / 65535.0
-		var q2x: float = float(buf.get_u16()) / 65535.0
-		var q2y: float = float(buf.get_u16()) / 65535.0
-		var q2z: float = float(buf.get_u16()) / 65535.0
+		var v0 := Vector3(
+			mx + float(raw_mvpm.decode_u16(off)) * sx,
+			my + float(raw_mvpm.decode_u16(off + 2)) * sy,
+			mz + float(raw_mvpm.decode_u16(off + 4)) * sz
+		)
+		var v1 := Vector3(
+			mx + float(raw_mvpm.decode_u16(off + 6)) * sx,
+			my + float(raw_mvpm.decode_u16(off + 8)) * sy,
+			mz + float(raw_mvpm.decode_u16(off + 10)) * sz
+		)
+		var v2 := Vector3(
+			mx + float(raw_mvpm.decode_u16(off + 12)) * sx,
+			my + float(raw_mvpm.decode_u16(off + 14)) * sy,
+			mz + float(raw_mvpm.decode_u16(off + 16)) * sz
+		)
 
-		var nx_raw: int = buf.get_8()
-		var ny_raw: int = buf.get_8()
-		var nz_raw: int = buf.get_8()
-		var ramp_row: int = clampi(buf.get_u8(), MIN_RAMP_ROW, MAX_RAMP_ROW)
-		var slot_step: int = buf.get_u8()
-		var slot_idx: int = clampi((slot_step >> 4) & 0x03, 0, 2)
-		var step_col: int = clampi(slot_step & 0x07, 0, 4)
-
-		var v0: Vector3 = min_v + Vector3(q0x * span_v.x, q0y * span_v.y, q0z * span_v.z)
-		var v1: Vector3 = min_v + Vector3(q1x * span_v.x, q1y * span_v.y, q1z * span_v.z)
-		var v2: Vector3 = min_v + Vector3(q2x * span_v.x, q2y * span_v.y, q2z * span_v.z)
+		var nx_raw: int = raw_mvpm.decode_s8(off + 18)
+		var ny_raw: int = raw_mvpm.decode_s8(off + 19)
+		var nz_raw: int = raw_mvpm.decode_s8(off + 20)
+		var ramp_row: int = clampi(raw_mvpm.decode_u8(off + 21), MIN_RAMP_ROW, MAX_RAMP_ROW)
+		var slot_step: int = raw_mvpm.decode_u8(off + 22)
+		off += TRI_BYTES
 
 		var face_cross: Vector3 = (v2 - v0).cross(v1 - v0)
 		var area2: float = face_cross.length()
-		if area2 <= 1e-6 or is_nan(area2) or is_inf(area2):
+		if area2 <= 1e-6 or not is_finite(area2):
 			continue
 
-		var n_vec: Vector3 = Vector3(float(nx_raw), float(ny_raw), float(nz_raw))
+		var n_vec := Vector3(float(nx_raw), float(ny_raw), float(nz_raw))
 		if n_vec.length_squared() < 1e-4:
 			n_vec = face_cross / area2
 		else:
@@ -439,26 +478,43 @@ static func decode_surface_arrays(raw_mvpm: PackedByteArray, ramp_row_to_name: D
 				v1 = v2
 				v2 = tmp_pt
 
-		var slot_k: String = SLOT_NAMES[slot_idx]
-		var uv_pt: Vector2 = Vector2((float(step_col) + 0.5) / 8.0, (float(ramp_row) + 0.5) / 64.0)
+		var slot_idx: int = clampi((slot_step >> 4) & 0x03, 0, 2)
+		var step_col: int = clampi(slot_step & 0x07, 0, 4)
+		var uv_pt := Vector2((float(step_col) + 0.5) / 8.0, (float(ramp_row) + 0.5) / 64.0)
 
-		var pv: PackedVector3Array = slot_verts[slot_k]
-		pv.append(v0)
-		pv.append(v1)
-		pv.append(v2)
-		slot_verts[slot_k] = pv
-
-		var pn: PackedVector3Array = slot_norms[slot_k]
-		pn.append(n_vec)
-		pn.append(n_vec)
-		pn.append(n_vec)
-		slot_norms[slot_k] = pn
-
-		var puv: PackedVector2Array = slot_uvs[slot_k]
-		puv.append(uv_pt)
-		puv.append(uv_pt)
-		puv.append(uv_pt)
-		slot_uvs[slot_k] = puv
+		if slot_idx == 0:
+			p_verts[w0] = v0
+			p_verts[w0 + 1] = v1
+			p_verts[w0 + 2] = v2
+			p_norms[w0] = n_vec
+			p_norms[w0 + 1] = n_vec
+			p_norms[w0 + 2] = n_vec
+			p_uvs[w0] = uv_pt
+			p_uvs[w0 + 1] = uv_pt
+			p_uvs[w0 + 2] = uv_pt
+			w0 += 3
+		elif slot_idx == 1:
+			g_verts[w1] = v0
+			g_verts[w1 + 1] = v1
+			g_verts[w1 + 2] = v2
+			g_norms[w1] = n_vec
+			g_norms[w1 + 1] = n_vec
+			g_norms[w1 + 2] = n_vec
+			g_uvs[w1] = uv_pt
+			g_uvs[w1 + 1] = uv_pt
+			g_uvs[w1 + 2] = uv_pt
+			w1 += 3
+		else:
+			f_verts[w2] = v0
+			f_verts[w2 + 1] = v1
+			f_verts[w2 + 2] = v2
+			f_norms[w2] = n_vec
+			f_norms[w2 + 1] = n_vec
+			f_norms[w2 + 2] = n_vec
+			f_uvs[w2] = uv_pt
+			f_uvs[w2 + 1] = uv_pt
+			f_uvs[w2 + 2] = uv_pt
+			w2 += 3
 
 		used_rows[ramp_row] = true
 		accepted_tris += 1
@@ -466,14 +522,28 @@ static func decode_surface_arrays(raw_mvpm: PackedByteArray, ramp_row_to_name: D
 	if accepted_tris == 0:
 		return {"ok": false, "reason": "mvpm_all_triangles_degenerate"}
 
+	if w0 < p_verts.size():
+		p_verts.resize(w0)
+		p_norms.resize(w0)
+		p_uvs.resize(w0)
+	if w1 < g_verts.size():
+		g_verts.resize(w1)
+		g_norms.resize(w1)
+		g_uvs.resize(w1)
+	if w2 < f_verts.size():
+		f_verts.resize(w2)
+		f_norms.resize(w2)
+		f_uvs.resize(w2)
+
 	var colliders: Array[Dictionary] = []
 	for _ci in range(col_cnt):
-		var csx: float = _clamp_finite(buf.get_float(), span_v.x, 0.02, 16.0)
-		var csy: float = _clamp_finite(buf.get_float(), span_v.y, 0.02, 16.0)
-		var csz: float = _clamp_finite(buf.get_float(), span_v.z, 0.02, 16.0)
-		var ccx: float = _clamp_finite(buf.get_float(), 0.0, -16.0, 16.0)
-		var ccy: float = _clamp_finite(buf.get_float(), span_v.y * 0.5, -8.0, 16.0)
-		var ccz: float = _clamp_finite(buf.get_float(), 0.0, -16.0, 16.0)
+		var csx: float = _clamp_finite(raw_mvpm.decode_float(off), span_v.x, 0.02, 16.0)
+		var csy: float = _clamp_finite(raw_mvpm.decode_float(off + 4), span_v.y, 0.02, 16.0)
+		var csz: float = _clamp_finite(raw_mvpm.decode_float(off + 8), span_v.z, 0.02, 16.0)
+		var ccx: float = _clamp_finite(raw_mvpm.decode_float(off + 12), 0.0, -16.0, 16.0)
+		var ccy: float = _clamp_finite(raw_mvpm.decode_float(off + 16), span_v.y * 0.5, -8.0, 16.0)
+		var ccz: float = _clamp_finite(raw_mvpm.decode_float(off + 20), 0.0, -16.0, 16.0)
+		off += COLLIDER_BYTES
 		colliders.append({
 			"size": Vector3(csx, csy, csz),
 			"center": Vector3(ccx, ccy, ccz),
@@ -483,11 +553,12 @@ static func decode_surface_arrays(raw_mvpm: PackedByteArray, ramp_row_to_name: D
 
 	var planes: Array[Dictionary] = []
 	for pi in range(plane_cnt):
-		var py: float = snappedf(_clamp_finite(buf.get_float(), max_v.y, -4.0, 16.0), 0.001)
-		var p_min_x: float = snappedf(_clamp_finite(buf.get_float(), min_v.x, -16.0, 16.0), 0.005)
-		var p_max_x: float = snappedf(_clamp_finite(buf.get_float(), max_v.x, p_min_x + 0.02, 16.0), 0.005)
-		var p_min_z: float = snappedf(_clamp_finite(buf.get_float(), min_v.z, -16.0, 16.0), 0.005)
-		var p_max_z: float = snappedf(_clamp_finite(buf.get_float(), max_v.z, p_min_z + 0.02, 16.0), 0.005)
+		var py: float = snappedf(_clamp_finite(raw_mvpm.decode_float(off), max_v.y, -4.0, 16.0), 0.001)
+		var p_min_x: float = snappedf(_clamp_finite(raw_mvpm.decode_float(off + 4), min_v.x, -16.0, 16.0), 0.005)
+		var p_max_x: float = snappedf(_clamp_finite(raw_mvpm.decode_float(off + 8), max_v.x, p_min_x + 0.02, 16.0), 0.005)
+		var p_min_z: float = snappedf(_clamp_finite(raw_mvpm.decode_float(off + 12), min_v.z, -16.0, 16.0), 0.005)
+		var p_max_z: float = snappedf(_clamp_finite(raw_mvpm.decode_float(off + 16), max_v.z, p_min_z + 0.02, 16.0), 0.005)
+		off += PLANE_BYTES
 		planes.append({
 			"id": "top" if pi == 0 else ("plane_%d" % pi),
 			"y": py,
@@ -509,15 +580,27 @@ static func decode_surface_arrays(raw_mvpm: PackedByteArray, ramp_row_to_name: D
 		})
 
 	var surfaces_out: Dictionary = {}
-	for sk in SLOT_NAMES:
-		var v_arr: PackedVector3Array = slot_verts[sk]
-		if not v_arr.is_empty():
-			var mesh_arr: Array = []
-			mesh_arr.resize(Mesh.ARRAY_MAX)
-			mesh_arr[Mesh.ARRAY_VERTEX] = v_arr
-			mesh_arr[Mesh.ARRAY_NORMAL] = slot_norms[sk]
-			mesh_arr[Mesh.ARRAY_TEX_UV] = slot_uvs[sk]
-			surfaces_out[sk] = mesh_arr
+	if w0 > 0:
+		var mesh_arr0: Array = []
+		mesh_arr0.resize(Mesh.ARRAY_MAX)
+		mesh_arr0[Mesh.ARRAY_VERTEX] = p_verts
+		mesh_arr0[Mesh.ARRAY_NORMAL] = p_norms
+		mesh_arr0[Mesh.ARRAY_TEX_UV] = p_uvs
+		surfaces_out["palette"] = mesh_arr0
+	if w1 > 0:
+		var mesh_arr1: Array = []
+		mesh_arr1.resize(Mesh.ARRAY_MAX)
+		mesh_arr1[Mesh.ARRAY_VERTEX] = g_verts
+		mesh_arr1[Mesh.ARRAY_NORMAL] = g_norms
+		mesh_arr1[Mesh.ARRAY_TEX_UV] = g_uvs
+		surfaces_out["glass"] = mesh_arr1
+	if w2 > 0:
+		var mesh_arr2: Array = []
+		mesh_arr2.resize(Mesh.ARRAY_MAX)
+		mesh_arr2[Mesh.ARRAY_VERTEX] = f_verts
+		mesh_arr2[Mesh.ARRAY_NORMAL] = f_norms
+		mesh_arr2[Mesh.ARRAY_TEX_UV] = f_uvs
+		surfaces_out["foliage"] = mesh_arr2
 
 	var used_ramps: Array[String] = []
 	var sorted_rows: Array = used_rows.keys()

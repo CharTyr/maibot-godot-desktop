@@ -20,6 +20,8 @@ const FIXED_SLOT_IDS: Array[String] = ["slot_1", "slot_2", "slot_3"]
 var root_dir: String = DEFAULT_ROOT_DIR
 var recovery_dir: String = DEFAULT_RECOVERY_DIR
 var migrations: Dictionary = {} # int from_ver -> Callable(world: Dictionary) -> Dictionary
+var _slot_primary_cache: Dictionary = {} # sanitized_slot -> {gen: int, size: int, raw_sha256: String}
+static var _canon_float_rx: RegEx = null
 
 ## Fault-injection hooks strictly for automated verification tests (all false in production)
 var _test_fail_before_rename: bool = false
@@ -31,11 +33,11 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 		root_dir = p_root_dir.trim_suffix("/")
 	if not p_recovery_dir.is_empty():
 		recovery_dir = p_recovery_dir.trim_suffix("/")
-	# Built-in v1 (M1) -> v2 (M2) migration
+	# Built-in v1 (M1) -> v2 (M2) migration (run_migrations clones world_dict once up front)
 	register_migration(1, func(w: Dictionary) -> Dictionary:
-		var out := w.duplicate(true)
+		var out := w
 		if out.get("modules") is Dictionary:
-			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			var mods: Dictionary = out["modules"] as Dictionary
 			for k in ["tool_ring", "diy", "sky_gifts", "rocks_dig", "critterpedia"]:
 				if not mods.has(k):
 					mods[k] = {}
@@ -60,9 +62,9 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 	)
 	# Built-in v2 (M2) -> v3 (M3) migration
 	register_migration(2, func(w: Dictionary) -> Dictionary:
-		var out := w.duplicate(true)
+		var out := w
 		if out.get("modules") is Dictionary:
-			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			var mods: Dictionary = out["modules"] as Dictionary
 			for k in ["mailbox", "home", "shop", "nook_stop"]:
 				if not mods.has(k):
 					mods[k] = {}
@@ -71,9 +73,9 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 	)
 	# Built-in v3 (M3) -> v4 (M4) migration: AI-native UGC, Villagers, Town Hall, Construction, Mystery Tours, Gateway!
 	register_migration(3, func(w: Dictionary) -> Dictionary:
-		var out := w.duplicate(true)
+		var out := w
 		if out.get("modules") is Dictionary:
-			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			var mods: Dictionary = out["modules"] as Dictionary
 			for k in ["ugc_registry", "villagers", "town_hall", "construction", "mystery_tour", "resident_gateway"]:
 				if not mods.has(k):
 					mods[k] = {}
@@ -92,23 +94,26 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 	)
 	# Built-in v4 (M4) -> v5 (M5) migration: Closet, Tailor, Designs, Diving, Weekly Visitors, Starlight & Shop T2 backfill!
 	register_migration(4, func(w: Dictionary) -> Dictionary:
-		var out := w.duplicate(true)
+		var out := w
 		if out.get("modules") is Dictionary:
-			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			var mods: Dictionary = out["modules"] as Dictionary
 			for k in ["closet", "tailor", "designs", "diving", "visitors", "starlight"]:
 				if not mods.has(k):
 					mods[k] = {}
-			var sh: Dictionary = (mods.get("shop", {}) as Dictionary).duplicate(true)
-			var hw := int((mods.get("clock", {}) as Dictionary).get("high_water_day_key", -1))
+			var sh_raw: Variant = mods.get("shop", {})
+			var sh: Dictionary = (sh_raw as Dictionary) if (sh_raw is Dictionary) else {}
+			var ck_raw: Variant = mods.get("clock", {})
+			var hw := int((ck_raw as Dictionary).get("high_water_day_key", -1)) if (ck_raw is Dictionary) else -1
 			if not sh.has("t1_opened_day_key"):
 				sh["t1_opened_day_key"] = hw if int(sh.get("stage", 0)) >= 1 else -1
 			sh["t2_pending_day_key"] = int(sh.get("t2_pending_day_key", -1))
 			mods["shop"] = sh
 			var ob_v: Variant = mods.get("onboarding", null)
 			if ob_v is Dictionary:
-				var ob: Dictionary = (ob_v as Dictionary).duplicate(true)
+				var ob: Dictionary = ob_v as Dictionary
 				if bool(ob.get("phone_unlocked", false)):
-					var apps: Array = (ob.get("unlocked_apps", []) as Array).duplicate()
+					var apps_raw: Variant = ob.get("unlocked_apps", [])
+					var apps: Array = (apps_raw as Array) if (apps_raw is Array) else []
 					if not apps.has("designs"):
 						apps.append("designs")
 						ob["unlocked_apps"] = apps
@@ -118,9 +123,9 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 	)
 	# Built-in v5 (M5) -> v6 (M6) migration: 1-5 Star Island Eval, Plaza Acoustic Concert & Home Aesthetics Assoc!
 	register_migration(5, func(w: Dictionary) -> Dictionary:
-		var out := w.duplicate(true)
+		var out := w
 		if out.get("modules") is Dictionary:
-			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			var mods: Dictionary = out["modules"] as Dictionary
 			for k in ["island_eval", "concert", "home_eval"]:
 				if not mods.has(k):
 					mods[k] = {}
@@ -129,9 +134,9 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 	)
 	# Built-in v6 (M6) -> v7 (M7) migration: Terraforming, Mendelian Flora, 2.0 Farming, Musical Gyroids & Seaside Cafe!
 	register_migration(6, func(w: Dictionary) -> Dictionary:
-		var out := w.duplicate(true)
+		var out := w
 		if out.get("modules") is Dictionary:
-			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			var mods: Dictionary = out["modules"] as Dictionary
 			for k in ["terraforming", "flora_genetics", "farming", "gyroids", "cafe"]:
 				if not mods.has(k):
 					mods[k] = {}
@@ -140,9 +145,9 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 	)
 	# Built-in v7 (M7) -> v8 (M8) migration: Year-Round 8 Seasonal Events Calendar, Derbies, Fireworks, Feasts & Countdown!
 	register_migration(7, func(w: Dictionary) -> Dictionary:
-		var out := w.duplicate(true)
+		var out := w
 		if out.get("modules") is Dictionary:
-			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			var mods: Dictionary = out["modules"] as Dictionary
 			for k in ["seasonal_events"]:
 				if not mods.has(k):
 					mods[k] = {}
@@ -177,19 +182,42 @@ func ugc_dir(slot_name: String) -> String:
 
 func ugc_blob_path(slot_name: String, bp_hash: String) -> String:
 	var clean_h := bp_hash.strip_edges().to_lower()
+	if not _is_sha256_hex(clean_h):
+		return ""
 	return "%s/%s.json" % [ugc_dir(slot_name), clean_h]
+
+
+static func _atomic_replace_file(abs_src: String, abs_dst: String) -> Error:
+	## Crash-safe file replacement: prefers single atomic rename; if platform refuses overwrite,
+	## stages existing dst to .prev and restores it if moving src into place fails.
+	var err := DirAccess.rename_absolute(abs_src, abs_dst)
+	if err == OK:
+		return OK
+	if FileAccess.file_exists(abs_dst):
+		var abs_prev := "%s.prev" % abs_dst
+		if FileAccess.file_exists(abs_prev):
+			DirAccess.remove_absolute(abs_prev)
+		if DirAccess.rename_absolute(abs_dst, abs_prev) == OK:
+			err = DirAccess.rename_absolute(abs_src, abs_dst)
+			if err == OK:
+				DirAccess.remove_absolute(abs_prev)
+				return OK
+			DirAccess.rename_absolute(abs_prev, abs_dst)
+	return err
 
 
 func write_blob_atomic(slot_name: String, bp_hash: String, payload: Dictionary) -> Dictionary:
 	## Content-addressed write-once side file for AI-crafted UGC blueprints (keeps isle.json small & .bak safe!).
 	var clean_h := bp_hash.strip_edges().to_lower()
-	if clean_h.length() < 16:
+	if not _is_sha256_hex(clean_h):
 		return {"ok": false, "reason": "bad_hash"}
 	var dir_p := ugc_dir(slot_name)
 	var mk_err := DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir_p))
 	if mk_err != OK:
 		return {"ok": false, "reason": "mkdir_failed"}
 	var dst := ugc_blob_path(slot_name, clean_h)
+	if dst.is_empty():
+		return {"ok": false, "reason": "bad_hash"}
 	if FileAccess.file_exists(dst):
 		var ex := read_blob_verified(slot_name, clean_h)
 		if bool(ex.get("ok", false)):
@@ -197,32 +225,43 @@ func write_blob_atomic(slot_name: String, bp_hash: String, payload: Dictionary) 
 	var canonical := _canonical_str(payload)
 	if canonical.sha256_text() != clean_h:
 		return {"ok": false, "reason": "hash_mismatch"}
+	var expected_bytes := canonical.to_utf8_buffer()
 	var tmp := "%s.tmp" % dst
+	var abs_tmp := ProjectSettings.globalize_path(tmp)
+	var abs_dst := ProjectSettings.globalize_path(dst)
 	var f := FileAccess.open(tmp, FileAccess.WRITE)
 	if f == null:
 		return {"ok": false, "reason": "open_failed"}
-	f.store_string(canonical)
+	f.store_buffer(expected_bytes)
+	var w_err := f.get_error()
 	f.flush()
 	f.close()
-	var ren := DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(dst))
+	if w_err != OK or FileAccess.get_file_as_bytes(tmp) != expected_bytes:
+		DirAccess.remove_absolute(abs_tmp)
+		return {"ok": false, "reason": "tmp_verify_failed"}
+	var ren := _atomic_replace_file(abs_tmp, abs_dst)
 	if ren != OK:
+		DirAccess.remove_absolute(abs_tmp)
 		return {"ok": false, "reason": "rename_failed"}
-	var chk := read_blob_verified(slot_name, clean_h)
-	if not bool(chk.get("ok", false)):
+	if FileAccess.get_file_as_bytes(dst) != expected_bytes:
 		return {"ok": false, "reason": "readback_failed"}
 	return {"ok": true, "path": dst}
 
 
 func read_blob_verified(slot_name: String, bp_hash: String) -> Dictionary:
 	var clean_h := bp_hash.strip_edges().to_lower()
+	if not _is_sha256_hex(clean_h):
+		return {"ok": false, "reason": "bad_hash"}
 	var p := ugc_blob_path(slot_name, clean_h)
-	if not FileAccess.file_exists(p):
+	if p.is_empty() or not FileAccess.file_exists(p):
 		return {"ok": false, "reason": "missing"}
 	var raw := FileAccess.get_file_as_string(p)
-	var parsed: Variant = JSON.parse_string(raw)
-	if not (parsed is Dictionary):
+	var parser := JSON.new()
+	var perr := parser.parse(raw)
+	if perr != OK or not (parser.data is Dictionary):
+		push_error("IsleSave: corrupt UGC blob JSON %s (line %d): %s" % [p, parser.get_error_line(), parser.get_error_message()])
 		return {"ok": false, "reason": "corrupt_json"}
-	var d := parsed as Dictionary
+	var d := parser.data as Dictionary
 	if _canonical_str(d).sha256_text() != clean_h:
 		return {"ok": false, "reason": "hash_mismatch"}
 	return {"ok": true, "data": d}
@@ -296,8 +335,25 @@ static func _sanitize_slot(slot_name: String) -> String:
 	return out if not out.is_empty() else "default"
 
 
+static func _sha256_bytes(buf: PackedByteArray) -> String:
+	var hc := HashingContext.new()
+	hc.start(HashingContext.HASH_SHA256)
+	if not buf.is_empty():
+		hc.update(buf)
+	return hc.finish().hex_encode()
+
+
+static func _fmt_canon_float(fv: float) -> String:
+	if is_nan(fv) or is_inf(fv):
+		return "0"
+	if absf(fv - roundf(fv)) < 0.000001 and absf(fv) < 9007199254740992.0:
+		return str(int(round(fv)))
+	return "%.6f" % fv
+
+
 static func _canonical_str(v: Variant) -> String:
-	match typeof(v):
+	var t := typeof(v)
+	match t:
 		TYPE_NIL:
 			return "null"
 		TYPE_BOOL:
@@ -305,27 +361,60 @@ static func _canonical_str(v: Variant) -> String:
 		TYPE_INT:
 			return str(int(v))
 		TYPE_FLOAT:
-			var fv: float = float(v)
-			if is_nan(fv) or is_inf(fv):
-				return "0"
-			if absf(fv - roundf(fv)) < 0.000001 and absf(fv) < 9007199254740992.0:
-				return str(int(round(fv)))
-			return "%.6f" % fv
+			return _fmt_canon_float(float(v))
 		TYPE_STRING:
 			return JSON.stringify(String(v))
-		TYPE_ARRAY:
-			var parts: PackedStringArray = PackedStringArray()
-			for item in (v as Array):
-				parts.append(_canonical_str(item))
-			return "[" + ",".join(parts) + "]"
-		TYPE_DICTIONARY:
-			var d: Dictionary = v as Dictionary
-			var keys: Array = d.keys()
-			keys.sort_custom(func(a: Variant, b: Variant) -> bool: return String(a) < String(b))
-			var kparts: PackedStringArray = PackedStringArray()
-			for k in keys:
-				kparts.append("%s:%s" % [JSON.stringify(String(k)), _canonical_str(d[k])])
-			return "{" + ",".join(kparts) + "}"
+		TYPE_ARRAY, TYPE_DICTIONARY:
+			## S1-P0-11: Use C++ JSON.stringify(..., "", true) for deterministic sorted-key serialization,
+			## then normalize only out-of-string JSON floats for bit-exact parity across JSON int/float round-trips.
+			var raw := JSON.stringify(v, "", true)
+			if _canon_float_rx == null:
+				var rx := RegEx.new()
+				rx.compile("(?:(?<=[\\[:,])|^)(-?\\d+(?:\\.\\d+(?:[eE][+-]?\\d+)?|[eE][+-]?\\d+))(?=[,\\]\\}]|$)")
+				_canon_float_rx = rx
+			var matches := _canon_float_rx.search_all(raw)
+			if matches.is_empty():
+				return raw
+			var has_double_bs := raw.find("\\\\") != -1
+			var parts := PackedStringArray()
+			var cursor := 0
+			var in_str := false
+			var scan_pos := 0
+			for m in matches:
+				var num_start := m.get_start(1)
+				var num_end := m.get_end(1)
+				if not has_double_bs:
+					if num_start > scan_pos:
+						var q_cnt := raw.count("\"", scan_pos, num_start) - raw.count("\\\"", scan_pos, num_start)
+						if (q_cnt & 1) == 1:
+							in_str = not in_str
+					scan_pos = num_end
+				else:
+					while scan_pos < num_start:
+						var q := raw.find("\"", scan_pos)
+						if q == -1 or q >= num_start:
+							scan_pos = num_start
+							break
+						var bs := 0
+						var bi := q - 1
+						while bi >= 0 and raw.unicode_at(bi) == 92:
+							bs += 1
+							bi -= 1
+						if (bs & 1) == 0:
+							in_str = not in_str
+						scan_pos = q + 1
+					scan_pos = num_end
+				if not in_str:
+					var num_s := raw.substr(num_start, num_end - num_start)
+					var repl := _fmt_canon_float(num_s.to_float())
+					if repl != num_s:
+						parts.append(raw.substr(cursor, num_start - cursor))
+						parts.append(repl)
+						cursor = num_end
+			if parts.is_empty():
+				return raw
+			parts.append(raw.substr(cursor))
+			return "".join(parts)
 		_:
 			return JSON.stringify(str(v))
 
@@ -381,20 +470,27 @@ func parse_and_validate_envelope(env: Dictionary) -> Dictionary:
 	}
 
 
-func parse_and_validate_file(path: String) -> Dictionary:
-	if not FileAccess.file_exists(path):
-		return {"ok": false, "reason": "missing"}
-	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
-	if f == null:
-		return {"ok": false, "reason": "open_failed"}
-	var raw_txt: String = f.get_as_text()
-	f.close()
+func _parse_and_validate_bytes(raw_bytes: PackedByteArray) -> Dictionary:
+	if raw_bytes.is_empty():
+		return {"ok": false, "reason": "empty_file"}
+	var raw_txt: String = raw_bytes.get_string_from_utf8()
 	if raw_txt.strip_edges().is_empty():
 		return {"ok": false, "reason": "empty_file"}
 	var parser := JSON.new()
 	if parser.parse(raw_txt) != OK or not (parser.data is Dictionary):
 		return {"ok": false, "reason": "corrupt_json"}
 	return parse_and_validate_envelope(parser.data as Dictionary)
+
+
+func parse_and_validate_file(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {"ok": false, "reason": "missing"}
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return {"ok": false, "reason": "open_failed"}
+	var raw_bytes: PackedByteArray = f.get_buffer(f.get_length())
+	f.close()
+	return _parse_and_validate_bytes(raw_bytes)
 
 
 func run_migrations(world_dict: Dictionary, from_version: int) -> Dictionary:
@@ -407,7 +503,7 @@ func run_migrations(world_dict: Dictionary, from_version: int) -> Dictionary:
 		var next_v: Variant = fn.call(cur_world)
 		if not (next_v is Dictionary):
 			return {"ok": false, "reason": "migration_failed", "from_version": cur_ver}
-		cur_world = (next_v as Dictionary).duplicate(true)
+		cur_world = next_v as Dictionary
 		cur_ver += 1
 	return {"ok": true, "version": cur_ver, "world": cur_world}
 
@@ -418,16 +514,24 @@ func open_slot(slot_name: String) -> Dictionary:
 	##   - Primary corrupt/missing & backup valid -> read-only recovery (NEVER overwrites corrupt primary!)
 	##   - Both corrupt / future version / foreign schema -> refuse load & lock writes
 	##   - Both missing -> ok=true, is_new=true
+	var slot_key := _sanitize_slot(slot_name)
 	var p_path := primary_path(slot_name)
 	var b_path := backup_path(slot_name)
 	var p_exists := FileAccess.file_exists(p_path)
 	var b_exists := FileAccess.file_exists(b_path)
 
 	if not p_exists and not b_exists:
+		_slot_primary_cache.erase(slot_key)
 		return {"ok": true, "is_new": true, "read_only": false, "generation": 0, "world": {}}
 
-	var p_res: Dictionary = parse_and_validate_file(p_path) if p_exists else {"ok": false, "reason": "missing"}
+	var p_bytes := FileAccess.get_file_as_bytes(p_path) if p_exists else PackedByteArray()
+	var p_res: Dictionary = _parse_and_validate_bytes(p_bytes) if p_exists else {"ok": false, "reason": "missing"}
 	if bool(p_res.get("ok", false)):
+		_slot_primary_cache[slot_key] = {
+			"gen": int(p_res["generation"]),
+			"size": p_bytes.size(),
+			"raw_sha256": _sha256_bytes(p_bytes),
+		}
 		var mig: Dictionary = run_migrations(p_res["world"] as Dictionary, int(p_res["version"]))
 		if not bool(mig.get("ok", false)):
 			return {"ok": false, "read_only": true, "reason": String(mig.get("reason", "migration_failed"))}
@@ -441,6 +545,7 @@ func open_slot(slot_name: String) -> Dictionary:
 			"saved_at_unix": int(p_res.get("saved_at_unix", 0)),
 			"world": mig["world"],
 		}
+	_slot_primary_cache.erase(slot_key)
 
 	var p_reason: String = String(p_res.get("reason", "corrupt"))
 	if p_reason in ["future_version", "foreign_schema", "unsupported_version"]:
@@ -477,67 +582,117 @@ func save_slot_atomic(slot_name: String, world_dict: Dictionary, next_generation
 	if mk_err != OK:
 		return {"ok": false, "status": "rolled_back", "reason": "mkdir_failed"}
 
+	var slot_key := _sanitize_slot(slot_name)
 	var p_path := primary_path(slot_name)
 	var b_path := backup_path(slot_name)
 	var t_path := temp_path(slot_name)
 
 	# P0-02 Runtime primary protection: NEVER overwrite a missing/corrupted/diverged primary on disk!
+	# S1-P0-11: Cache (slot -> {gen, size, raw_sha256}) so steady-state commits skip redundant disk reads & JSON re-parses.
 	var p_exists := FileAccess.file_exists(p_path)
+	var old_bytes := PackedByteArray()
 	if expected_prev_generation > 0 and not p_exists:
+		_slot_primary_cache.erase(slot_key)
 		return {"ok": false, "status": "rolled_back", "reason": "primary_missing_on_disk_refuse_overwrite"}
 	if p_exists:
 		if expected_prev_generation == 0:
 			return {"ok": false, "status": "rolled_back", "reason": "unexpected_existing_primary_on_new_slot"}
-		var old_chk: Dictionary = parse_and_validate_file(p_path)
-		if not bool(old_chk.get("ok", false)):
-			return {"ok": false, "status": "rolled_back", "reason": "primary_corrupted_on_disk_refuse_overwrite", "primary_error": String(old_chk.get("reason", "corrupt"))}
-		if expected_prev_generation > 0 and int(old_chk.get("generation", -1)) != expected_prev_generation:
-			return {"ok": false, "status": "rolled_back", "reason": "primary_generation_mismatch_on_disk"}
-		# Backup existing valid primary & verify exact byte identity before touching primary!
-		var old_bytes: PackedByteArray = FileAccess.get_file_as_bytes(p_path)
-		if old_bytes.is_empty():
-			return {"ok": false, "status": "rolled_back", "reason": "backup_read_failed"}
-		var bf: FileAccess = FileAccess.open(b_path, FileAccess.WRITE)
-		if bf == null:
-			return {"ok": false, "status": "rolled_back", "reason": "backup_open_failed"}
-		bf.store_buffer(old_bytes)
-		bf.flush()
-		bf.close()
-		var bak_bytes: PackedByteArray = FileAccess.get_file_as_bytes(b_path)
-		var bak_chk: Dictionary = parse_and_validate_file(b_path)
-		if bak_bytes != old_bytes or not bool(bak_chk.get("ok", false)):
-			return {"ok": false, "status": "rolled_back", "reason": "backup_verify_failed"}
+		old_bytes = FileAccess.get_file_as_bytes(p_path)
+		var old_sha := _sha256_bytes(old_bytes)
+		var cached_v: Variant = _slot_primary_cache.get(slot_key, null)
+		var cache_hit := (
+			cached_v is Dictionary
+			and not old_bytes.is_empty()
+			and int((cached_v as Dictionary).get("size", -1)) == old_bytes.size()
+			and String((cached_v as Dictionary).get("raw_sha256", "")) == old_sha
+		)
+		if cache_hit:
+			var cached_gen := int((cached_v as Dictionary).get("gen", -1))
+			if expected_prev_generation > 0 and cached_gen != expected_prev_generation:
+				return {"ok": false, "status": "rolled_back", "reason": "primary_generation_mismatch_on_disk"}
+		else:
+			var old_chk: Dictionary = _parse_and_validate_bytes(old_bytes)
+			if not bool(old_chk.get("ok", false)):
+				_slot_primary_cache.erase(slot_key)
+				return {"ok": false, "status": "rolled_back", "reason": "primary_corrupted_on_disk_refuse_overwrite", "primary_error": String(old_chk.get("reason", "corrupt"))}
+			var actual_gen := int(old_chk.get("generation", -1))
+			_slot_primary_cache[slot_key] = {"gen": actual_gen, "size": old_bytes.size(), "raw_sha256": old_sha}
+			if expected_prev_generation > 0 and actual_gen != expected_prev_generation:
+				return {"ok": false, "status": "rolled_back", "reason": "primary_generation_mismatch_on_disk"}
+			if old_bytes.is_empty():
+				return {"ok": false, "status": "rolled_back", "reason": "backup_read_failed"}
 
-	var env: Dictionary = build_envelope(world_dict, next_generation, CURRENT_VERSION)
-	var expected_cs: String = String(env.get("payload_checksum", ""))
-	var encoded: String = JSON.stringify(env, "", true)
+	# S1-P0-02 & S1-P0-11: Serialize canonical world once, embed directly in envelope JSON, and verify .tmp by exact bytes BEFORE touching .bak!
+	var saved_at := int(Time.get_unix_time_from_system())
+	var world_canonical := _canonical_str(world_dict)
+	var expected_cs := world_canonical.sha256_text()
+	var encoded := "{\"generation\":%d,\"payload_checksum\":\"%s\",\"saved_at_unix\":%d,\"schema\":\"%s\",\"version\":%d,\"world\":%s}" % [
+		next_generation,
+		expected_cs,
+		saved_at,
+		SCHEMA,
+		CURRENT_VERSION,
+		world_canonical,
+	]
+	var expected_bytes: PackedByteArray = encoded.to_utf8_buffer()
+	var abs_t := ProjectSettings.globalize_path(t_path)
+	var abs_p := ProjectSettings.globalize_path(p_path)
 
 	var tf: FileAccess = FileAccess.open(t_path, FileAccess.WRITE)
 	if tf == null:
 		return {"ok": false, "status": "rolled_back", "reason": "tmp_open_failed"}
-	tf.store_string(encoded)
+	tf.store_buffer(expected_bytes)
+	var tf_err := tf.get_error()
 	tf.flush()
 	tf.close()
 
-	# Pre-rename verification of .tmp file (generation + payload_checksum exact match!)
-	var tmp_check: Dictionary = parse_and_validate_file(t_path)
-	var tmp_env: Dictionary = tmp_check.get("envelope", {}) as Dictionary
-	if _test_fail_before_rename or not bool(tmp_check.get("ok", false)) or int(tmp_check.get("generation", -1)) != next_generation or String(tmp_env.get("payload_checksum", "")) != expected_cs:
+	# Pre-rename verification of .tmp file via exact byte equality (0 JSON re-parse!)
+	var tmp_bytes: PackedByteArray = FileAccess.get_file_as_bytes(t_path)
+	if _test_fail_before_rename or tf_err != OK or tmp_bytes != expected_bytes:
+		DirAccess.remove_absolute(abs_t)
 		return {"ok": false, "status": "rolled_back", "reason": "tmp_verify_failed"}
 
-	var abs_t := ProjectSettings.globalize_path(t_path)
-	var abs_p := ProjectSettings.globalize_path(p_path)
-	var ren_err := DirAccess.rename_absolute(abs_t, abs_p)
+	# S1-P0-02: Atomically rotate backup via .bak.tmp -> flush -> byte-verify -> rename (.bak is never truncated in-place!)
+	if p_exists:
+		var b_tmp_path := "%s.tmp" % b_path
+		var abs_b_tmp := ProjectSettings.globalize_path(b_tmp_path)
+		var abs_b := ProjectSettings.globalize_path(b_path)
+		var btf: FileAccess = FileAccess.open(b_tmp_path, FileAccess.WRITE)
+		if btf == null:
+			DirAccess.remove_absolute(abs_t)
+			return {"ok": false, "status": "rolled_back", "reason": "backup_open_failed"}
+		btf.store_buffer(old_bytes)
+		var btf_err := btf.get_error()
+		btf.flush()
+		btf.close()
+		var bak_tmp_bytes: PackedByteArray = FileAccess.get_file_as_bytes(b_tmp_path)
+		if btf_err != OK or bak_tmp_bytes != old_bytes:
+			DirAccess.remove_absolute(abs_b_tmp)
+			DirAccess.remove_absolute(abs_t)
+			return {"ok": false, "status": "rolled_back", "reason": "backup_verify_failed"}
+		var ren_bak := _atomic_replace_file(abs_b_tmp, abs_b)
+		if ren_bak != OK:
+			DirAccess.remove_absolute(abs_b_tmp)
+			DirAccess.remove_absolute(abs_t)
+			return {"ok": false, "status": "rolled_back", "reason": "backup_rename_failed", "err": ren_bak}
+
+	var ren_err := _atomic_replace_file(abs_t, abs_p)
 	if ren_err != OK:
+		DirAccess.remove_absolute(abs_t)
 		return {"ok": false, "status": "rolled_back", "reason": "rename_failed", "err": ren_err}
 
-	# Post-rename readback confirmation (generation + payload_checksum exact match -> else commit_unknown!)
-	var rb_check: Dictionary = parse_and_validate_file(p_path)
-	var rb_env: Dictionary = rb_check.get("envelope", {}) as Dictionary
-	if _test_fail_after_rename_readback or not bool(rb_check.get("ok", false)) or int(rb_check.get("generation", -1)) != next_generation or String(rb_env.get("payload_checksum", "")) != expected_cs:
+	# Post-rename readback confirmation via exact byte equality (0 JSON re-parse -> else commit_unknown!)
+	var rb_bytes: PackedByteArray = FileAccess.get_file_as_bytes(p_path)
+	if _test_fail_after_rename_readback or rb_bytes != expected_bytes:
+		_slot_primary_cache.erase(slot_key)
 		return {"ok": false, "status": "commit_unknown", "reason": "readback_failed_after_replace"}
 
-	return {"ok": true, "status": "committed", "generation": next_generation, "saved_at_unix": int(env.get("saved_at_unix", 0)), "path": p_path}
+	_slot_primary_cache[slot_key] = {
+		"gen": next_generation,
+		"size": expected_bytes.size(),
+		"raw_sha256": _sha256_bytes(expected_bytes),
+	}
+	return {"ok": true, "status": "committed", "generation": next_generation, "saved_at_unix": saved_at, "path": p_path}
 
 
 func create_recovery_copy(source_slot: String, world_dict: Dictionary, recovery_id: String = "") -> Dictionary:
@@ -563,10 +718,12 @@ func read_index() -> Dictionary:
 	var raw := FileAccess.get_file_as_string(p)
 	if raw.strip_edges().is_empty():
 		return {"last_active_slot": "", "slot_order": []}
-	var parsed: Variant = JSON.parse_string(raw)
-	if not (parsed is Dictionary):
+	var parser := JSON.new()
+	var perr := parser.parse(raw)
+	if perr != OK or not (parser.data is Dictionary):
+		push_error("IsleSave: corrupt save index JSON %s (line %d): %s" % [p, parser.get_error_line(), parser.get_error_message()])
 		return {"last_active_slot": "", "slot_order": []}
-	var d := parsed as Dictionary
+	var d := parser.data as Dictionary
 	var last_s := String(d.get("last_active_slot", "")).strip_edges().to_lower()
 	if not last_s.is_empty() and _sanitize_slot(last_s) != last_s:
 		last_s = ""
@@ -591,13 +748,24 @@ func write_index(data: Dictionary) -> bool:
 		"slot_order": data.get("slot_order", []),
 		"updated_at_unix": int(Time.get_unix_time_from_system()),
 	}
+	var expected_bytes := JSON.stringify(payload, "\t", true).to_utf8_buffer()
+	var abs_tmp := ProjectSettings.globalize_path(tmp)
+	var abs_p := ProjectSettings.globalize_path(p)
 	var f := FileAccess.open(tmp, FileAccess.WRITE)
 	if f == null:
 		return false
-	f.store_string(JSON.stringify(payload, "\t", true))
+	f.store_buffer(expected_bytes)
+	var w_err := f.get_error()
 	f.flush()
 	f.close()
-	return DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(p)) == OK
+	if w_err != OK or FileAccess.get_file_as_bytes(tmp) != expected_bytes:
+		DirAccess.remove_absolute(abs_tmp)
+		return false
+	var rn_err := _atomic_replace_file(abs_tmp, abs_p)
+	if rn_err != OK:
+		DirAccess.remove_absolute(abs_tmp)
+		return false
+	return true
 
 
 func get_last_active_slot() -> String:
@@ -935,6 +1103,31 @@ func _migrate_legacy_slots() -> void:
 			fi += 1
 
 
+static func _remove_dir_recursive_within(target_abs: String, root_abs: String) -> Error:
+	var clean_target := target_abs.trim_suffix("/")
+	var clean_root := root_abs.trim_suffix("/")
+	if clean_target.is_empty() or not clean_target.begins_with(clean_root + "/"):
+		return ERR_UNAUTHORIZED
+	if not DirAccess.dir_exists_absolute(clean_target):
+		return OK
+	var d := DirAccess.open(clean_target)
+	if d != null:
+		d.include_hidden = true
+		d.include_navigational = false
+		d.list_dir_begin()
+		var fn := d.get_next()
+		while not fn.is_empty():
+			if fn != "." and fn != "..":
+				var child_abs := "%s/%s" % [clean_target, fn]
+				if d.current_is_dir():
+					_remove_dir_recursive_within(child_abs, clean_root)
+				else:
+					DirAccess.remove_absolute(child_abs)
+			fn = d.get_next()
+		d.list_dir_end()
+	return DirAccess.remove_absolute(clean_target)
+
+
 func delete_slot(slot_name: String) -> Dictionary:
 	var raw_clean := slot_name.strip_edges().to_lower()
 	if raw_clean.is_empty() or _sanitize_slot(raw_clean) != raw_clean:
@@ -946,39 +1139,23 @@ func delete_slot(slot_name: String) -> Dictionary:
 	if not DirAccess.dir_exists_absolute(dir_abs):
 		return {"ok": false, "reason": "missing_slot"}
 
-	var ugc_abs := ProjectSettings.globalize_path(ugc_dir(raw_clean))
-	var ud := DirAccess.open(ugc_abs)
-	if ud != null:
-		ud.list_dir_begin()
-		var ufn := ud.get_next()
-		while not ufn.is_empty():
-			if not ud.current_is_dir() and not ufn.begins_with("."):
-				ud.remove(ufn)
-			ufn = ud.get_next()
-		ud.list_dir_end()
-		DirAccess.remove_absolute(ugc_abs)
+	var rm_err := _remove_dir_recursive_within(dir_abs, root_abs)
+	var still_exists := DirAccess.dir_exists_absolute(dir_abs)
+	_slot_primary_cache.erase(raw_clean)
 
-	var sd := DirAccess.open(dir_abs)
-	if sd != null:
-		sd.list_dir_begin()
-		var sfn := sd.get_next()
-		while not sfn.is_empty():
-			if not sd.current_is_dir() and sfn != "." and sfn != "..":
-				sd.remove(sfn)
-			sfn = sd.get_next()
-		sd.list_dir_end()
-	var rm_err := DirAccess.remove_absolute(dir_abs)
-	if rm_err != OK and DirAccess.dir_exists_absolute(dir_abs):
+	# Keep _save_index.json consistent whenever saves are gone (even if a locked OS file prevented rmdir)
+	if not still_exists or not slot_exists(raw_clean):
+		var idx := read_index()
+		var ord: Array = (idx.get("slot_order", []) as Array).duplicate()
+		ord.erase(raw_clean)
+		idx["slot_order"] = ord
+		if String(idx.get("last_active_slot", "")) == raw_clean:
+			var remain := list_slots()
+			idx["last_active_slot"] = String(remain[0].get("slot_id", "")) if not remain.is_empty() else ""
+		write_index(idx)
+
+	if rm_err != OK and still_exists:
 		return {"ok": false, "reason": "rmdir_failed", "err": rm_err}
-
-	var idx := read_index()
-	var ord: Array = (idx.get("slot_order", []) as Array).duplicate()
-	ord.erase(raw_clean)
-	idx["slot_order"] = ord
-	if String(idx.get("last_active_slot", "")) == raw_clean:
-		var remain := list_slots()
-		idx["last_active_slot"] = String(remain[0].get("slot_id", "")) if not remain.is_empty() else ""
-	write_index(idx)
 	return {"ok": true, "deleted_slot": raw_clean}
 
 
@@ -1020,19 +1197,29 @@ func recover_slot_from_backup(slot_name: String, target_slot: String = "") -> Di
 		return {"ok": false, "reason": "slots_full"}
 
 	var ugc_hashes := _extract_world_ugc_hashes(world_d)
+	var copied_blobs: Dictionary = {}
+	var missing_ugc_hashes: Array[String] = []
 	for h in ugc_hashes:
 		var blob_r := read_blob_verified(src, h)
 		if not bool(blob_r.get("ok", false)):
-			delete_slot(dst)
-			return {"ok": false, "reason": "missing_ugc_blob_in_backup", "hash": h}
-		var wb_r := write_blob_atomic(dst, h, blob_r["data"] as Dictionary)
+			push_warning("IsleSave.recover_slot_from_backup: missing/corrupt non-critical UGC blob %s in %s (%s); continuing recovery" % [h, src, String(blob_r.get("reason", ""))])
+			missing_ugc_hashes.append(h)
+			continue
+		var blob_data: Dictionary = blob_r["data"] as Dictionary
+		var wb_r := write_blob_atomic(dst, h, blob_data)
 		if not bool(wb_r.get("ok", false)):
 			delete_slot(dst)
 			return {"ok": false, "reason": "ugc_copy_failed", "hash": h}
+		copied_blobs[h] = blob_data
 
-	# Also persist an immutable forensic archive copy under recovery_dir
-	create_recovery_copy(src, world_d)
+	# Also persist an immutable forensic archive copy under recovery_dir (including available UGC blobs)
+	var rec_id := "%s_%d" % [_sanitize_slot(src), int(Time.get_unix_time_from_system())]
+	var rec_store: Variant = get_script().new(recovery_dir, recovery_dir)
+	for rec_h in copied_blobs.keys():
+		rec_store.write_blob_atomic(rec_id, String(rec_h), copied_blobs[rec_h] as Dictionary)
+	rec_store.save_slot_atomic(rec_id, world_d, 1)
 
+	world_d["world_id"] = "isle_%s_%d" % [dst, int(world_d.get("world_seed", 20260501))]
 	var s_res := save_slot_atomic(dst, world_d, 1, 0)
 	if not bool(s_res.get("ok", false)):
 		delete_slot(dst)
@@ -1043,7 +1230,8 @@ func recover_slot_from_backup(slot_name: String, target_slot: String = "") -> Di
 		"source_slot": src,
 		"restored_slot": dst,
 		"generation": 1,
-		"ugc_count": ugc_hashes.size(),
+		"ugc_count": copied_blobs.size(),
+		"missing_ugc_hashes": missing_ugc_hashes,
 		"summary": inspect_slot_summary(dst),
 	}
 
@@ -1065,10 +1253,13 @@ func export_slot_bundle(slot_name: String, dest_path: String = "", live_world_ov
 
 	var ugc_hashes := _extract_world_ugc_hashes(world_d)
 	var ugc_blobs: Dictionary = {}
+	var missing_ugc_hashes: Array[String] = []
 	for h in ugc_hashes:
 		var blob_r := read_blob_verified(src, h)
 		if not bool(blob_r.get("ok", false)):
-			return {"ok": false, "reason": "missing_ugc_blob", "hash": h}
+			push_warning("IsleSave.export_slot_bundle: missing/corrupt non-critical UGC blob %s in %s (%s); continuing export" % [h, src, String(blob_r.get("reason", ""))])
+			missing_ugc_hashes.append(h)
+			continue
 		ugc_blobs[h] = blob_r["data"] as Dictionary
 
 	var env := build_envelope(world_d, gen_v, CURRENT_VERSION)
@@ -1078,6 +1269,8 @@ func export_slot_bundle(slot_name: String, dest_path: String = "", live_world_ov
 		"envelope": env,
 		"ugc_blobs": ugc_blobs,
 	}
+	if not missing_ugc_hashes.is_empty():
+		payload["missing_ugc_hashes"] = missing_ugc_hashes
 	var bundle_cs := canonical_checksum(payload)
 	var bundle := {
 		"schema": BUNDLE_SCHEMA,
@@ -1102,24 +1295,23 @@ func export_slot_bundle(slot_name: String, dest_path: String = "", live_world_ov
 	if mk_err != OK:
 		return {"ok": false, "reason": "export_mkdir_failed", "err": mk_err}
 
+	var expected_bytes := JSON.stringify(bundle, "\t", true).to_utf8_buffer()
 	var abs_tmp := "%s.tmp" % abs_out
 	var f := FileAccess.open(abs_tmp, FileAccess.WRITE)
 	if f == null:
 		return {"ok": false, "reason": "export_open_failed"}
-	f.store_string(JSON.stringify(bundle, "\t", true))
+	f.store_buffer(expected_bytes)
+	var w_err := f.get_error()
 	f.flush()
 	f.close()
 
-	# Verify written temporary bundle before atomic rename
-	var verify_raw := FileAccess.get_file_as_string(abs_tmp)
-	var verify_parsed: Variant = JSON.parse_string(verify_raw)
-	if not (verify_parsed is Dictionary) or String((verify_parsed as Dictionary).get("bundle_checksum", "")) != bundle_cs:
+	# Verify written temporary bundle byte-for-byte before atomic replacement
+	if w_err != OK or FileAccess.get_file_as_bytes(abs_tmp) != expected_bytes:
 		DirAccess.remove_absolute(abs_tmp)
 		return {"ok": false, "reason": "export_verify_failed"}
 
-	if FileAccess.file_exists(abs_out):
-		DirAccess.remove_absolute(abs_out)
-	var ren_err := DirAccess.rename_absolute(abs_tmp, abs_out)
+	# S1-P0-02: NEVER pre-delete abs_out before atomic replacement!
+	var ren_err := _atomic_replace_file(abs_tmp, abs_out)
 	if ren_err != OK:
 		DirAccess.remove_absolute(abs_tmp)
 		return {"ok": false, "reason": "export_rename_failed", "err": ren_err}
@@ -1130,6 +1322,7 @@ func export_slot_bundle(slot_name: String, dest_path: String = "", live_world_ov
 		"abs_path": abs_out,
 		"filename": abs_out.get_file(),
 		"ugc_count": ugc_blobs.size(),
+		"missing_ugc_hashes": missing_ugc_hashes,
 		"bundle_checksum": bundle_cs,
 	}
 
@@ -1184,9 +1377,14 @@ func inspect_bundle_file(src_path: String) -> Dictionary:
 		if _canonical_str(blobs[hk] as Dictionary).sha256_text() != ch:
 			return {"ok": false, "reason": "ugc_blob_hash_mismatch", "hash": ch}
 	var req_hashes := _extract_world_ugc_hashes(world_d)
+	var missing_declared: Array = payload.get("missing_ugc_hashes", []) as Array if (payload.get("missing_ugc_hashes") is Array) else []
+	var missing_ugc_hashes: Array[String] = []
 	for rh in req_hashes:
 		if not blobs.has(rh):
-			return {"ok": false, "reason": "missing_referenced_ugc_blob", "hash": rh}
+			if missing_declared.has(rh):
+				missing_ugc_hashes.append(rh)
+			else:
+				return {"ok": false, "reason": "missing_referenced_ugc_blob", "hash": rh}
 	var exp_ts := int(bundle.get("exported_at_unix", int(env_chk.get("saved_at_unix", 0))))
 	var summary := summarize_world_dict(world_d, exp_ts)
 	return {
@@ -1198,6 +1396,7 @@ func inspect_bundle_file(src_path: String) -> Dictionary:
 		"source_slot": String(payload.get("source_slot", "imported")),
 		"world": world_d,
 		"ugc_blobs": blobs,
+		"missing_ugc_hashes": missing_ugc_hashes,
 		"summary": summary,
 	}
 
@@ -1234,6 +1433,7 @@ func import_slot_bundle(src_path: String, target_slot: String = "") -> Dictionar
 		"ok": true,
 		"slot_id": dst,
 		"ugc_count": blobs.size(),
+		"missing_ugc_hashes": chk.get("missing_ugc_hashes", []),
 		"summary": inspect_slot_summary(dst),
 	}
 

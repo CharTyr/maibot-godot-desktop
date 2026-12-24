@@ -48,6 +48,8 @@ static func resolve_block(catalog: ValleyCatalog, bid: String, uid: String, orig
 		offset = pos
 		facing = rot + float(socket.get("facing_deg", 0))
 		index = i
+		if socket.get("type") == "sleep":
+			offset.z = front - 0.58 * scale
 		if i == preferred_slot:
 			break
 	var anchor := origin + offset.rotated(Vector3.UP, deg_to_rad(rot))
@@ -56,7 +58,7 @@ static func resolve_block(catalog: ValleyCatalog, bid: String, uid: String, orig
 	return {
 		"slot": index, "anchor_pos": anchor, "socket_uid": "%s:%d" % [uid, index], "facing_deg": facing,
 		"origin": origin, "front_reach": maxf(0.45, front + 0.55),
-		"stand_front_pos": Vector3(anchor.x, 0.0, anchor.z) + front_dir * maxf(0.55, depth + 0.55),
+		"stand_front_pos": Vector3(anchor.x, origin.y, anchor.z) + front_dir * maxf(0.55, depth + 0.55),
 		"torso_z_bias": clampf(depth * 0.38, 0.08, 0.24),
 		"leg_z_advance": depth + 0.24,
 	}
@@ -98,7 +100,7 @@ static func resolve(db, catalog: ValleyCatalog, iid: String, uid: String, origin
 		index = i
 		# The sleep socket marks the mattress centre. Sit on the foot end.
 		if socket.type == "sleep":
-			offset.z = front - 0.58
+			offset.z = front - 0.58 * scale
 		if i == preferred_slot:
 			break
 	if nearest == INF:
@@ -122,7 +124,7 @@ static func resolve(db, catalog: ValleyCatalog, iid: String, uid: String, origin
 	return {
 		"slot": index, "anchor_pos": anchor, "socket_uid": "%s:%d" % [uid, index], "facing_deg": facing,
 		"origin": origin, "front_reach": maxf(0.45, front + 0.55),
-		"stand_front_pos": Vector3(anchor.x, 0.0, anchor.z) + front_dir * maxf(0.55, depth + 0.55),
+		"stand_front_pos": Vector3(anchor.x, origin.y, anchor.z) + front_dir * maxf(0.55, depth + 0.55),
 		"torso_z_bias": clampf(depth * 0.38, 0.08, 0.24),
 		"leg_z_advance": depth + 0.24,
 	}
@@ -132,6 +134,7 @@ static func approach_candidates(seat: Dictionary) -> Array[Dictionary]:
 	## Generates ordered approach spots along the seat's OPEN front & side arc (never preferring behind the backrest!),
 	## working cleanly for cardinal AND 45-degree diagonally rotated chairs/sofas/benches.
 	var anchor: Vector3 = seat.get("anchor_pos", seat.get("origin", Vector3.ZERO)) as Vector3
+	var origin_y: float = (seat.get("origin", anchor) as Vector3).y
 	var fdeg: float = float(seat.get("facing_deg", 0.0))
 	var base_r: float = maxf(0.68, float(seat.get("front_reach", 0.92)))
 	var out: Array[Dictionary] = []
@@ -149,7 +152,7 @@ static func approach_candidates(seat: Dictionary) -> Array[Dictionary]:
 			var ang_deg := fdeg + float(aspec[0])
 			var dir := Vector3(sin(deg_to_rad(ang_deg)), 0.0, cos(deg_to_rad(ang_deg)))
 			out.append({
-				"pos": Vector3(anchor.x + dir.x * dist, 0.0, anchor.z + dir.z * dist),
+				"pos": Vector3(anchor.x + dir.x * dist, origin_y, anchor.z + dir.z * dist),
 				"penalty": float(aspec[1]) + rad_add * 0.35,
 				"is_back": absf(float(aspec[0])) > 110.0,
 			})

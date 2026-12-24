@@ -67,6 +67,7 @@ var _flag_color_idx: int = 2
 var _flag_tool: String = "pen" # "pen" | "fill"
 var _flag_mirror_x: bool = false
 var _flag_tex_dirty: bool = true
+var _flag_img: Image = null
 var _flag_tex: ImageTexture = null
 var _flag_preset_cursor: int = 0
 var _flag_dragging: bool = false
@@ -74,6 +75,8 @@ var _tune_dragging: bool = false
 var _tune_playing: bool = false
 var _tune_play_step: int = -1
 var _tune_play_acc: float = 0.0
+var _tune_player: AudioStreamPlayer = null
+var _tune_base_wav: AudioStreamWAV = null
 var _sel_tune_col: int = 0
 var _sel_ordinance: String = "beautiful"
 var _infra_sub: String = "bridge" # "bridge" | "incline" | "plot"
@@ -98,6 +101,7 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	resized.connect(_on_resized)
 
 
@@ -128,8 +132,12 @@ func open_modal(initial_tab: String = "tune") -> void:
 	_status_msg = ""
 	_tune_playing = false
 	_tune_play_step = -1
+	_stop_tune_audio()
+	set_process(false)
 	_flag_undo.clear()
 	_flag_tex_dirty = true
+	_hit_boxes.clear()
+	_tune_col_rects.clear()
 	_kstate.reset(self)
 	if villagers != null and villagers.manager_only and _infra_sub == "plot":
 		_infra_sub = "bridge"
@@ -152,22 +160,89 @@ func close_modal() -> void:
 		return
 	is_open = false
 	_tune_playing = false
+	_flag_dragging = false
+	_tune_dragging = false
+	_stop_tune_audio()
+	set_process(false)
+	_hit_boxes.clear()
+	_tune_col_rects.clear()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
 	)
 
 
+func _ensure_tune_audio() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	if _tune_base_wav == null:
+		var sr := 22050
+		var dur := 0.55
+		var samples := int(float(sr) * dur)
+		var pcm := PackedByteArray()
+		pcm.resize(samples * 2)
+		var base_hz := 440.0
+		for s in range(samples):
+			var t := float(s) / float(sr)
+			var env := minf(1.0, t / 0.012) * exp(-t * 6.5)
+			var wave := (sin(TAU * base_hz * t) * 0.72 + sin(TAU * base_hz * 2.0 * t) * 0.20 + sin(TAU * base_hz * 3.0 * t) * 0.06) * env * 0.32
+			var iv := clampi(int(round(wave * 32767.0)), -32768, 32767)
+			pcm[s * 2] = iv & 0xFF
+			pcm[s * 2 + 1] = (iv >> 8) & 0xFF
+		_tune_base_wav = AudioStreamWAV.new()
+		_tune_base_wav.format = AudioStreamWAV.FORMAT_16_BITS
+		_tune_base_wav.mix_rate = sr
+		_tune_base_wav.stereo = false
+		_tune_base_wav.data = pcm
+	if _tune_player == null:
+		_tune_player = AudioStreamPlayer.new()
+		_tune_player.bus = "SFX"
+		_tune_player.stream = _tune_base_wav
+		_tune_player.volume_db = -9.5
+		add_child(_tune_player)
+
+
+func _play_preview_note(note_idx: int) -> void:
+	if not is_inside_tree() or DisplayServer.get_name() == "headless":
+		return
+	var hz := IsleTownHallScript.get_note_freq_hz(note_idx)
+	if hz <= 0.0:
+		return
+	_ensure_tune_audio()
+	if _tune_player == null:
+		return
+	_tune_player.stop()
+	_tune_player.pitch_scale = clampf(hz / 440.0, 0.25, 4.0)
+	_tune_player.play()
+
+
+func _stop_tune_audio() -> void:
+	if is_instance_valid(_tune_player):
+		_tune_player.stop()
+
+
+func _infra_defs(sub: String) -> Array:
+	if db == null:
+		return []
+	var key := "bridges" if sub == "bridge" else "inclines"
+	var raw: Variant = db.construction_data.get(key, [])
+	return raw as Array if raw is Array else []
+
+
 func _rebuild_flag_tex_if_needed() -> void:
 	if not _flag_tex_dirty and _flag_tex != null:
 		return
 	_flag_tex_dirty = false
-	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	if _flag_img == null:
+		_flag_img = Image.create(16, 16, false, Image.FORMAT_RGBA8)
 	for y in range(16):
 		for x in range(16):
 			var cidx := clampi(_edit_flag[y * 16 + x] if y * 16 + x < _edit_flag.size() else 0, 0, 15)
-			img.set_pixel(x, y, Color.html(IsleTownHallScript.FLAG_PALETTE_HEX[cidx]))
-	_flag_tex = ImageTexture.create_from_image(img)
+			_flag_img.set_pixel(x, y, Color.html(IsleTownHallScript.FLAG_PALETTE_HEX[cidx]))
+	if _flag_tex == null:
+		_flag_tex = ImageTexture.create_from_image(_flag_img)
+	else:
+		_flag_tex.update(_flag_img)
 
 
 func set_status(msg: String) -> void:
@@ -181,9 +256,8 @@ func get_panel_rect() -> Rect2:
 
 
 func _process(delta: float) -> void:
-	if not is_open:
-		return
-	if not _tune_playing:
+	if not is_open or not _tune_playing:
+		set_process(false)
 		return
 	_tune_play_acc += delta
 	if _tune_play_acc >= 0.18:
@@ -192,15 +266,12 @@ func _process(delta: float) -> void:
 		if _tune_play_step >= 16:
 			_tune_playing = false
 			_tune_play_step = -1
+			_stop_tune_audio()
+			set_process(false)
 		else:
 			var nv := _edit_tune[_tune_play_step] if _tune_play_step < _edit_tune.size() else 14
 			if nv != 13 and nv != 14:
-				var hold_beats := 1
-				var k := _tune_play_step + 1
-				while k < _edit_tune.size() and int(_edit_tune[k]) == 13:
-					hold_beats += 1
-					k += 1
-				IsleTownHallScript.play_pitched_note(self, nv, 0.18 * float(hold_beats) + 0.06)
+				_play_preview_note(nv)
 		queue_redraw()
 
 
@@ -256,10 +327,6 @@ func _collect_hit_rects() -> Dictionary:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
-		if (event as InputEventKey).keycode == KEY_ESCAPE:
-			ValleyPocketUiTheme.play_sfx("close", self)
-			close_modal(); accept_event(); return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -289,7 +356,12 @@ func _gui_input(event: InputEvent) -> void:
 				if nid != active_tab:
 					active_tab = nid
 					_tune_playing = false
+					_tune_play_step = -1
+					_stop_tune_audio()
+					set_process(false)
 					_status_msg = ""
+					_hit_boxes.clear()
+					_tune_col_rects.clear()
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw()
 				accept_event()
@@ -318,7 +390,12 @@ func _gui_input(event: InputEvent) -> void:
 				accept_event()
 				return
 	elif event is InputEventMouseMotion:
-		var mp2 := (event as InputEventMouseMotion).position
+		var mm := event as InputEventMouseMotion
+		if (_flag_dragging or _tune_dragging) and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			_flag_dragging = false
+			_tune_dragging = false
+			return
+		var mp2 := mm.position
 		if _flag_dragging and active_tab == "flag" and _flag_canvas_rect.has_point(mp2):
 			_apply_flag_at(mp2)
 		elif _tune_dragging and active_tab == "tune":
@@ -329,23 +406,32 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _trigger_primary_cta() -> void:
-	ValleyPocketUiTheme.play_sfx("confirm", self)
 	match active_tab:
 		"tune":
+			ValleyPocketUiTheme.play_sfx("confirm", self)
 			save_tune_requested.emit(_edit_tune.duplicate())
 		"flag":
+			ValleyPocketUiTheme.play_sfx("confirm", self)
 			save_flag_requested.emit(_edit_flag.duplicate())
 		"ordinance":
+			ValleyPocketUiTheme.play_sfx("confirm", self)
 			enact_ordinance_requested.emit(_sel_ordinance)
 		"infra":
-			if construction != null and not construction.active_project.is_empty():
+			if _infra_sub == "plot":
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				buy_plot_requested.emit()
+			elif construction != null and not construction.active_project.is_empty():
+				var rem := maxi(0, int(construction.active_project.get("cost", 0)) - int(construction.active_project.get("donated", 0)))
+				if rem <= 0:
+					return
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 				donate_project_requested.emit(10000)
 			elif _infra_sub == "bridge":
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 				start_bridge_requested.emit(_sel_infra_id)
 			elif _infra_sub == "incline":
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 				start_incline_requested.emit(_sel_infra_id)
-			elif _infra_sub == "plot":
-				buy_plot_requested.emit()
 
 
 
@@ -356,6 +442,9 @@ func _handle_hit(kind: String, val: Variant) -> void:
 			_tune_playing = not _tune_playing
 			_tune_play_step = -1
 			_tune_play_acc = 0.18
+			if not _tune_playing:
+				_stop_tune_audio()
+			set_process(_tune_playing and is_open)
 			queue_redraw()
 		"tune_preset":
 			var p_arr: Array = val as Array
@@ -387,10 +476,11 @@ func _handle_hit(kind: String, val: Variant) -> void:
 			queue_redraw()
 		"infra_sub":
 			_infra_sub = String(val)
-			if _infra_sub == "bridge" and db != null and not db.bridges.is_empty():
-				_sel_infra_id = String((db.bridges[0] as Dictionary).get("id", "log_bridge"))
-			elif _infra_sub == "incline" and db != null and not db.inclines.is_empty():
-				_sel_infra_id = String((db.inclines[0] as Dictionary).get("id", "natural_ramp"))
+			_hit_boxes.clear()
+			if _infra_sub == "bridge" or _infra_sub == "incline":
+				var defs := _infra_defs(_infra_sub)
+				if not defs.is_empty():
+					_sel_infra_id = String((defs[0] as Dictionary).get("id", "log_bridge" if _infra_sub == "bridge" else "natural_ramp"))
 			queue_redraw()
 		"infra_pick":
 			_sel_infra_id = String(val)
@@ -465,7 +555,7 @@ func _set_tune_at(col: int, my: float) -> void:
 	if _edit_tune[col] != nv:
 		_edit_tune[col] = nv
 		if nv != 13 and nv != 14:
-			IsleTownHallScript.play_pitched_note(self, nv, 0.16)
+			_play_preview_note(nv)
 		else:
 			ValleyPocketUiTheme.play_sfx("press", self)
 		queue_redraw()
@@ -521,6 +611,7 @@ func _draw() -> void:
 	var foot_txt := _status_msg
 	var cta_icon := "check"
 	var cta_lbl := "保存旋律"
+	var cta_style := "coral"
 	match active_tab:
 		"tune":
 			cta_lbl = "保存旋律"
@@ -532,20 +623,22 @@ func _draw() -> void:
 			cta_lbl = "颁布条例"
 		"infra":
 			foot_icon = "hardhat"
-			if construction != null and not construction.active_project.is_empty():
+			if _infra_sub == "plot":
+				if foot_txt.is_empty(): foot_txt = "10,000 G"
+				cta_lbl = "购买宅地"
+			elif construction != null and not construction.active_project.is_empty():
 				var rem := maxi(0, int(construction.active_project.get("cost", 0)) - int(construction.active_project.get("donated", 0)))
 				if foot_txt.is_empty(): foot_txt = "差 %s G" % IsleWalletScript.format_number(rem)
 				cta_icon = "coin"
 				cta_lbl = "捐助 10,000 G" if rem > 0 else "已满额"
-			elif _infra_sub == "plot":
-				if foot_txt.is_empty(): foot_txt = "10,000 G"
-				cta_lbl = "购买宅地"
+				if rem <= 0:
+					cta_style = "locked"
 			else:
 				cta_lbl = "启动工程"
 
 	if not foot_txt.is_empty():
 		M.draw_badge_pill(self, Rect2(pill_x, foot_y, pill_w, foot_h), foot_icon, foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
-	M.draw_icon_keycap(self, _cta_rect, cta_icon, cta_lbl, "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+	M.draw_icon_keycap(self, _cta_rect, cta_icon, cta_lbl, cta_style, _kstate.is_pressed("cta") and cta_style != "locked", _kstate.is_hovered("cta") and cta_style != "locked")
 
 
 func _draw_tune_tab(f: Font) -> void:
@@ -799,7 +892,7 @@ func _draw_infra_tab(f: Font) -> void:
 		return
 
 	# 3 columns x 2 rows (5 Bridges or 4 Inclines fit on 1 screen, ZERO scrollbars!)
-	var list: Array = (db.construction_data.get("bridges", []) if _infra_sub == "bridge" else db.construction_data.get("inclines", [])) as Array if db != null else []
+	var list: Array = _infra_defs(_infra_sub)
 	var gap := 6.0 if _is_compact else 10.0
 	var cw := floorf((_body_rect.size.x - pad * 2.0 - gap * 2.0) / 3.0)
 	var ch := floorf((_body_rect.end.y - gy0 - pad - gap) * 0.5)

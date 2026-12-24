@@ -14,18 +14,21 @@ const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd"
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 
 const MAX_WISHES_PER_NIGHT: int = 20
+const MAX_SHARD_MAIL_STACK: int = 10
 
 var night_dk: int = -1
 var wished: Array[int] = [] # unique meteor indices wished on `night_dk`
 var epoch_at_first_wish: int = -1
 var paid_night_dk: int = -1
+var _import_errors: Array[String] = []
 
 
-func reset_fresh() -> void:
+func reset_fresh(_seed: int = 0) -> void:
 	night_dk = -1
 	wished.clear()
 	epoch_at_first_wish = -1
 	paid_night_dk = -1
+	_import_errors.clear()
 
 
 func make_wish(
@@ -52,10 +55,12 @@ func make_wish(
 	if sec_from_1900 < t0 or sec_from_1900 > t0 + IsleWeatherScript.DEFAULT_WISH_WINDOW_SEC:
 		return {"ok": false, "reason": "outside_meteor_window"}
 
-	# Reset for a fresh meteor night if previous night was already paid or older
+	# Reset for a fresh meteor night ONLY if no unsettled previous night has pending wishes!
 	if night_dk != cur_dk:
 		if cur_dk <= paid_night_dk:
 			return {"ok": false, "reason": "night_already_settled"}
+		if night_dk >= 0 and night_dk > paid_night_dk and not wished.is_empty():
+			return {"ok": false, "reason": "previous_night_unsettled"}
 		night_dk = cur_dk
 		wished.clear()
 		epoch_at_first_wish = rollback_epoch
@@ -95,16 +100,24 @@ func payout_if_due(
 	var total_n := mini(MAX_WISHES_PER_NIGHT, wished.size())
 	var rng := IsleRngScript.for_stream(world_seed, "star_shards", night_dk)
 
-	# Collect empty BEACH cells (NEVER placed as "shell"!)
-	var beach_cells: Array[Vector2i] = []
+	# Collect empty shore washup cells (BEACH on islands, ROCK_SHORE on lakes; NEVER placed as "shell"!)
+	var shore_cells: Array[Vector2i] = []
 	if tile_map != null:
-		for cz in range(10, IsleTileMapScript.HEIGHT - 6):
-			for cx in range(8, IsleTileMapScript.WIDTH - 8):
-				if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.BEACH and tile_map.get_any_placement_at(cx, cz).is_empty():
-					beach_cells.append(Vector2i(cx, cz))
-	rng.shuffle(beach_cells)
+		var want_ground: int = IsleTileMapScript.Ground.ROCK_SHORE if tile_map.is_lake() else IsleTileMapScript.Ground.BEACH
+		for cz in range(4, IsleTileMapScript.HEIGHT - 4):
+			for cx in range(4, IsleTileMapScript.WIDTH - 4):
+				if tile_map.get_ground(cx, cz) != want_ground:
+					continue
+				if tile_map.is_boundary_ridge(cx, cz) or tile_map.is_bridge_cell(cx, cz) or tile_map.is_gatehouse_cell(cx, cz):
+					continue
+				if not tile_map.get_ramp_at(cx, cz).is_empty():
+					continue
+				if tile_map.get_any_placement_at(cx, cz).is_empty():
+					shore_cells.append(Vector2i(cx, cz))
+	rng.shuffle(shore_cells)
 
 	var overflow_counts: Dictionary = {} # item_id -> qty
+	var placed_pids: Array[String] = []
 	var beach_placed := 0
 	var mailed := 0
 	for i in range(total_n):
@@ -114,8 +127,8 @@ func payout_if_due(
 			shard_id = "large_star_fragment"
 		elif roll >= 85:
 			shard_id = "zodiac_star_fragment"
-		if tile_map != null and i < beach_cells.size():
-			var c := beach_cells[i]
+		if tile_map != null and i < shore_cells.size():
+			var c := shore_cells[i]
 			var pid := "star_shard_%d_%d_%d" % [night_dk, c.x, c.y]
 			if tile_map.add_placement({
 				"id": pid,
@@ -128,22 +141,43 @@ func payout_if_due(
 				"h": 1,
 				"blocking": false,
 			}):
+				placed_pids.append(pid)
 				beach_placed += 1
 				continue
 		overflow_counts[shard_id] = int(overflow_counts.get(shard_id, 0)) + 1
 
-	# Mail any shards that couldn't fit on a full beach (exact conservation!)
+	# Fail closed before clearing wishes if overflow shards have no mailbox sink!
+	if not overflow_counts.is_empty() and mailbox == null:
+		if tile_map != null:
+			for pid in placed_pids:
+				tile_map.remove_placement(pid)
+		return {
+			"ok": false,
+			"reason": "mailbox_required_for_overflow",
+			"settled": false,
+			"total": 0,
+			"beach_placed": 0,
+			"mailed": 0,
+		}
+
+	# Mail any shards that couldn't fit on a full shore, chunked by stack_limit=10 (exact conservation!)
 	if mailbox != null and not overflow_counts.is_empty():
-		for sid in overflow_counts.keys():
-			var q := int(overflow_counts[sid])
-			mailbox.deliver_letter(
-				"海风邮差",
-				"沙滩落星碎片代收通知",
-				"昨夜许愿化作的星辰碎片太丰盛啦，沙滩放不下的部分已为你小心收好寄到信箱！",
-				dk,
-				{"item_id": String(sid), "qty": q}
-			)
-			mailed += q
+		var sorted_sids := overflow_counts.keys()
+		sorted_sids.sort()
+		for sid_v in sorted_sids:
+			var sid := String(sid_v)
+			var rem := int(overflow_counts[sid_v])
+			while rem > 0:
+				var chunk := mini(rem, MAX_SHARD_MAIL_STACK)
+				mailbox.deliver_letter(
+					"海风邮差",
+					"岸畔落星碎片代收通知",
+					"昨夜许愿化作的星辰碎片太丰盛啦，岸边放不下的部分已为你小心收好寄到信箱！",
+					dk,
+					{"item_id": sid, "qty": chunk}
+				)
+				mailed += chunk
+				rem -= chunk
 
 	paid_night_dk = night_dk
 	wished.clear()
@@ -155,10 +189,32 @@ func payout_if_due(
 	return out
 
 
+func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
+	if not d.has(key):
+		return default_val
+	var raw: Variant = d[key]
+	if raw is int:
+		return int(raw)
+	if raw is float:
+		var fv := float(raw)
+		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+			_import_errors.append("non_integer_%s" % key)
+			return default_val
+		return int(fv)
+	_import_errors.append("invalid_type_%s" % key)
+	return default_val
+
+
 func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+	var errs: Array[String] = _import_errors.duplicate()
 	if wished.size() > MAX_WISHES_PER_NIGHT:
 		errs.append("wished_cap_exceeded")
+	if night_dk < -1 or night_dk > 55000:
+		errs.append("invalid_night_dk")
+	if paid_night_dk < -1 or paid_night_dk > 55000:
+		errs.append("invalid_paid_night_dk")
+	if not wished.is_empty() and (night_dk < 0 or night_dk <= paid_night_dk):
+		errs.append("wished_inconsistent_with_night_dk")
 	return errs
 
 
@@ -172,15 +228,35 @@ func to_dict() -> Dictionary:
 
 
 func from_dict(d: Dictionary) -> void:
-	reset_fresh()
+	reset_fresh(0)
 	if d.is_empty():
 		return
-	night_dk = int(d.get("night_dk", -1))
-	var w_v: Variant = d.get("wished", [])
-	if w_v is Array:
-		for mv in (w_v as Array):
-			var mi := int(mv)
-			if mi >= 0 and not wished.has(mi) and wished.size() < MAX_WISHES_PER_NIGHT:
-				wished.append(mi)
-	epoch_at_first_wish = int(d.get("epoch_at_first_wish", -1))
-	paid_night_dk = int(d.get("paid_night_dk", -1))
+	night_dk = _read_strict_int(d, "night_dk", -1)
+	epoch_at_first_wish = _read_strict_int(d, "epoch_at_first_wish", -1)
+	paid_night_dk = _read_strict_int(d, "paid_night_dk", -1)
+	if d.has("wished"):
+		var w_v: Variant = d["wished"]
+		if not (w_v is Array):
+			_import_errors.append("invalid_wished_type")
+		else:
+			var arr := w_v as Array
+			if arr.size() > MAX_WISHES_PER_NIGHT:
+				_import_errors.append("wished_cap_exceeded")
+			for mv in arr:
+				var mi := -1
+				if mv is int:
+					mi = int(mv)
+				elif mv is float:
+					var fv := float(mv)
+					if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+						_import_errors.append("invalid_wished_entry")
+						continue
+					mi = int(fv)
+				else:
+					_import_errors.append("invalid_wished_entry")
+					continue
+				if mi < 0 or wished.has(mi):
+					_import_errors.append("invalid_or_duplicate_wished_idx")
+					continue
+				if wished.size() < MAX_WISHES_PER_NIGHT:
+					wished.append(mi)

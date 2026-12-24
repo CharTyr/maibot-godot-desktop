@@ -14,7 +14,7 @@ from mai_valley_resident_sdk import MaiValleyResidentClient, MaiValleyResidentEr
 
 LEASE_TTL_MS = 60000
 SHARED_VERBS = (
-    "edit_document", "talk", "create_ugc_item", "react", "post_letter", "celebrate_event",
+    "edit_document", "talk", "create_ugc_item", "react", "post_letter",
 )
 HERO = (
     "wear", "wear_design", "clear_design", "decorate", "set_light",
@@ -25,7 +25,7 @@ HERO = (
 )
 MANAGER = (
     "order_display", "arrange_display", "walk", "fish", "water_flower",
-    "water_crop", "shake_tree", "place_item", "gift_player",
+    "water_crop", "shake_tree", "place_item", "gift_player", "celebrate_event",
 )
 STRING = {"type": "string", "minLength": 1}
 RESIDENT_ENUM = {"type": "string", "enum": ["clover", "starter_uchi"]}
@@ -66,11 +66,11 @@ def tools_for(cid: str):
     mgr_desc = (
         "order_display {item_id,quantity} 预订次日晨船补货，arrange_display {department,slot,expected_uid,stock_id} 调整店内陈列；"
         "户外生活：walk {cx,cz} 可达格步行，fish {} 垂钓，water_flower / water_crop {cx?,cz?} 浇花浇菜，shake_tree {cx?,cz?} 摇树（每棵每日上限3次），"
-        "place_item {item_id,cx,cz} 在户外空地摆放家具，gift_player {item_id,note?} 送礼给主角。"
+        "place_item {item_id,cx,cz} 在户外空地摆放家具，gift_player {item_id,note?} 送礼给主角，celebrate_event {style?} 节庆欢呼。"
     )
     shared_desc = (
         "create_ugc_item {name,place,fp,tags,blueprint,dry_run?} 程序化创造 3D 家具（每日配额3件）；"
-        "react {reaction} 气泡表情，post_letter {body,title?} 投递信件，celebrate_event {style?} 节庆欢呼；"
+        "react {reaction} 气泡表情，post_letter {body,title?} 投递信件；"
         "当 can_talk 为真，talk {text} 和身边的另一位常住角色当面说话（最多100字）；edit_document {text,revision} 更新自己的角色文档。重试同一请求沿用 request_id。"
     )
     if cid == "clover":
@@ -116,7 +116,9 @@ def _resolve_token_for(cid: str, single_mode: bool) -> str:
     if single_mode:
         path = os.environ.get("MAIVALLEY_TOKEN_FILE")
         if path:
-            return Path(path).expanduser().read_text(encoding="utf-8").strip()
+            p = Path(path).expanduser()
+            if p.is_file():
+                return p.read_text(encoding="utf-8").strip()
         return os.environ.get("MAIVALLEY_TOKEN", "").strip()
     default_f = Path.home() / ".config" / "maivalley" / f"{cid}.token"
     if default_f.is_file():
@@ -153,7 +155,10 @@ class _SingleSlot:
         if not token:
             return error("missing_token", char_id=self.cid)
         raw_port = os.environ.get("MAIVALLEY_PORT", "").strip()
-        port = int(raw_port) if raw_port.isdigit() else MaiValleyResidentClient.discover_local_port(19780)
+        if raw_port.isascii() and raw_port.isdigit() and 1 <= int(raw_port) <= 65535:
+            port = int(raw_port)
+        else:
+            port = MaiValleyResidentClient.discover_local_port(19780)
         client = MaiValleyResidentClient(port=port, timeout=6)
         try:
             auth = client.authenticate(token, char_id=self.cid, lease_ttl_ms=LEASE_TTL_MS)
@@ -186,7 +191,7 @@ class _SingleSlot:
         if "scene" not in world:
             return error("isle_not_ready")
         if name == "shop":
-            return {"ok": True, **{k: world[k] for k in ("displays", "prices", "inbound", "shop", "names", "sales_rooms") if k in world}}
+            return {"ok": True, **{k: world[k] for k in ("displays", "prices", "inbound", "catalog", "shop", "names", "sales_rooms") if k in world}}
         view = {"ok": True, "char_id": self.cid, **world["scene"]}
         for key in (
             "name", "role", "region", "cabin_pending", "tent_pending", "in_cabin", "cell",
@@ -194,13 +199,22 @@ class _SingleSlot:
             "cooking_unlocked", "mailbox", "unwatered_flowers_count", "unwatered_crops_count",
             "nearest_unwatered_flora", "document", "wallet", "targets", "fishing_spots",
             "fishing_state", "renovation",
+            "life_marks", "active_event", "day_key", "visitors_today", "starry_night", "player_away",
         ):
             if key in world and key not in view:
                 view[key] = world[key]
         if self.recap is not None:
             view["recap"] = self.recap
             self.recap = None
-        view["recent"] = [{k: f[k] for k in ("id", "stamp", "kind", "summary")} for f in world["journal"][:5]]
+        journal_raw = world.get("journal")
+        if isinstance(journal_raw, list):
+            view["recent"] = [
+                {k: f.get(k) for k in ("id", "stamp", "kind", "summary")}
+                for f in journal_raw[:5]
+                if isinstance(f, dict)
+            ]
+        else:
+            view["recent"] = []
         return view
 
     def call(self, name: str, args: dict):
@@ -346,19 +360,23 @@ def main():
             if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
                 send(None, error={"code": -32600, "message": "Invalid Request"})
                 continue
-            method, params = msg["method"], msg.get("params", {})
+            raw_params = msg.get("params")
+            params = {} if raw_params is None else raw_params
+            method = msg["method"]
             if "id" not in msg:
                 if method == "notifications/cancelled" and isinstance(params, dict):
                     target = params.get("requestId")
-                    if isinstance(target, (str, int)):
+                    if isinstance(target, (str, int)) and not isinstance(target, bool):
                         with waits_lock:
                             pending = waits.get(target)
                         if pending:
                             pending.set()
                 continue
             rid = msg["id"]
-            if not isinstance(rid, (str, int)) or not isinstance(params, dict):
+            if not isinstance(rid, (str, int)) or isinstance(rid, bool):
                 send(None, error={"code": -32600, "message": "Invalid Request"})
+            elif not isinstance(params, dict):
+                send(rid, error={"code": -32602, "message": "Invalid params"})
             elif method == "initialize":
                 version = params.get("protocolVersion")
                 send(rid, result={"protocolVersion": version if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25") else "2025-11-25",
@@ -368,7 +386,9 @@ def main():
             elif method == "tools/list":
                 send(rid, result={"tools": list(resident.tools.values())})
             elif method == "tools/call":
-                name, args = params.get("name"), params.get("arguments", {})
+                name = params.get("name")
+                raw_args = params.get("arguments")
+                args = {} if raw_args is None else raw_args
                 if not isinstance(name, str) or name not in resident.tools or not valid(resident.tools[name]["inputSchema"], args):
                     send(rid, error={"code": -32602, "message": "Invalid tool or arguments"})
                 elif name == "wait_action":

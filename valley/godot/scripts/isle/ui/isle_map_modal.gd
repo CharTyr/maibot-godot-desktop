@@ -21,12 +21,18 @@ var minimap_mode: int = 0
 var is_open: bool = false
 
 var _map_tex: ImageTexture = null
+var _map_img: Image = null
+var _map_bytes: PackedByteArray = PackedByteArray()
+var _cached_map_rev: String = ""
 var _panel_rect: Rect2 = Rect2()
 var _map_rect: Rect2 = Rect2()
 var _legend_rect: Rect2 = Rect2()
 var _ui_tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
 var _pulse_t: float = 0.0
+var _last_pulse_on: bool = true
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 var _close_btn: MBtn
 var _mode_btn: MBtn
 var _kstate: M.KeycapState = M.KeycapState.new()
@@ -38,6 +44,7 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
+	set_process(false)
 
 	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(28, 26), true, "")
 	_close_btn.pressed.connect(func() -> void: close_modal())
@@ -51,7 +58,12 @@ func _ready() -> void:
 		minimap_mode_changed.emit(minimap_mode)
 	)
 	add_child(_mode_btn)
-	resized.connect(_compute_layout)
+	resized.connect(func() -> void:
+		_layout_dirty = true
+		if is_open:
+			_compute_layout()
+			queue_redraw()
+	)
 
 
 func setup(p_map: IsleTileMapScript, p_onb: IsleOnboardingScript) -> void:
@@ -73,9 +85,12 @@ func open_modal(p_cell: Vector2i) -> void:
 	is_open = true
 	visible = true
 	_pulse_t = 0.0
+	_last_pulse_on = true
 	_kstate.reset(self)
 	rebuild_texture()
+	_layout_dirty = true
 	_compute_layout()
+	set_process(DisplayServer.get_name() != "headless")
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
@@ -84,22 +99,20 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	set_process(false)
 	_kstate.reset(self)
+	ValleyPocketUiTheme.play_sfx("close", self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
 	)
 
 
-func rebuild_texture() -> void:
-	if tile_map == null:
-		return
-	_map_tex = render_tile_map_texture(tile_map)
-
-
-static func render_tile_map_texture(tm: IsleTileMapScript) -> ImageTexture:
+static func _pack_tile_map_rgba(tm: IsleTileMapScript, buf: PackedByteArray) -> PackedByteArray:
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var want_len := w * h * 4
+	if buf.size() != want_len:
+		buf.resize(want_len)
 	var is_lk := tm.is_lake()
 	var col_sea := Color("#54968E") if is_lk else Color("#6CA8C8")
 	var col_river := Color("#6CB4A8") if is_lk else Color("#7BBFD6")
@@ -111,6 +124,9 @@ static func render_tile_map_texture(tm: IsleTileMapScript) -> ImageTexture:
 	var col_plaza := Color("#C9A688") if is_lk else Color("#D8A886")
 	var col_dock := Color("#9E7B56") if is_lk else Color("#B89268")
 	var col_path := Color("#D6C6A4") if is_lk else Color("#DFC9A0")
+	var col_ridge3 := Color("#567465")
+	var col_ridge2 := Color("#6B8976")
+	var off := 0
 	for z in range(h):
 		for x in range(w):
 			var g := tm.get_ground(x, z)
@@ -128,8 +144,13 @@ static func render_tile_map_texture(tm: IsleTileMapScript) -> ImageTexture:
 					if tm.get_path(x, z) != IsleTileMapScript.PathKind.NONE:
 						c = col_path
 			if tm.is_boundary_ridge(x, z):
-				c = Color("#567465") if lv >= 3 else Color("#6B8976")
-			img.set_pixel(x, z, c)
+				c = col_ridge3 if lv >= 3 else col_ridge2
+			buf[off] = c.r8
+			buf[off + 1] = c.g8
+			buf[off + 2] = c.b8
+			buf[off + 3] = 255
+			off += 4
+	var col_tree := Color("#548865")
 	for p_v in tm.placements.values():
 		var p := p_v as Dictionary
 		var k := String(p.get("kind", ""))
@@ -137,16 +158,73 @@ static func render_tile_map_texture(tm: IsleTileMapScript) -> ImageTexture:
 			var tx_i := int(p.get("cx", 0))
 			var tz_i := int(p.get("cz", 0))
 			if tm.in_bounds(tx_i, tz_i):
-				img.set_pixel(tx_i, tz_i, Color("#548865"))
-		if k in ["player_tent", "player_house", "villager_tent", "villager_house", "shop_t1", "cabin"]:
+				var toff := (tz_i * w + tx_i) * 4
+				buf[toff] = col_tree.r8
+				buf[toff + 1] = col_tree.g8
+				buf[toff + 2] = col_tree.b8
+				buf[toff + 3] = 255
+		if k in ["player_tent", "player_house", "villager_tent", "villager_house", "shop_t1", "shop_t2", "cabin", "tailor_shop", "cafe_cabin", "campsite"]:
 			var px := int(p.get("cx", 0))
 			var pz := int(p.get("cz", 0))
-			var span := 4 if k in ["player_house", "shop_t1", "cabin"] else 3
-			var tc := Color("#F08A5D") if (k == "player_tent" or k == "player_house") else (Color("#5F8EA8") if (k == "shop_t1" or k == "cabin") else Color("#E4A876"))
-			for dz in range(span):
-				for dx in range(span):
-					if tm.in_bounds(px + dx, pz + dz):
-						img.set_pixel(px + dx, pz + dz, tc)
+			var def_span := 4 if k in ["player_house", "shop_t1", "shop_t2", "cabin", "tailor_shop", "cafe_cabin"] else 3
+			var bw := maxi(1, int(p.get("w", def_span)))
+			var bh := maxi(1, int(p.get("h", def_span)))
+			var tc := Color("#E4A876")
+			if k == "player_tent" or k == "player_house":
+				tc = Color("#F08A5D")
+			elif k in ["shop_t1", "shop_t2", "cabin"] or (is_lk and k in ["villager_house", "villager_tent"]):
+				tc = Color("#5F8EA8")
+			elif k == "tailor_shop":
+				tc = Color("#6E9B87")
+			elif k == "cafe_cabin":
+				tc = Color("#9E7652")
+			elif k == "campsite":
+				tc = Color("#D8A866")
+			for dz in range(bh):
+				for dx in range(bw):
+					var bx := px + dx
+					var bz := pz + dz
+					if tm.in_bounds(bx, bz):
+						var boff := (bz * w + bx) * 4
+						buf[boff] = tc.r8
+						buf[boff + 1] = tc.g8
+						buf[boff + 2] = tc.b8
+						buf[boff + 3] = 255
+	return buf
+
+
+func rebuild_texture() -> void:
+	if tile_map == null:
+		return
+	var rev_key := "%d|%d|%d|%d|%d|%s" % [
+		tile_map.get_instance_id(),
+		tile_map.terrain_revision,
+		tile_map.nav_revision,
+		tile_map.semantic_revision,
+		tile_map.placements.size(),
+		"L" if tile_map.is_lake() else "I",
+	]
+	if rev_key == _cached_map_rev and _map_tex != null:
+		return
+	_cached_map_rev = rev_key
+	var w := IsleTileMapScript.WIDTH
+	var h := IsleTileMapScript.HEIGHT
+	_map_bytes = _pack_tile_map_rgba(tile_map, _map_bytes)
+	if _map_img == null:
+		_map_img = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, _map_bytes)
+	else:
+		_map_img.set_data(w, h, false, Image.FORMAT_RGBA8, _map_bytes)
+	if _map_tex == null:
+		_map_tex = ImageTexture.create_from_image(_map_img)
+	else:
+		_map_tex.update(_map_img)
+
+
+static func render_tile_map_texture(tm: IsleTileMapScript) -> ImageTexture:
+	var w := IsleTileMapScript.WIDTH
+	var h := IsleTileMapScript.HEIGHT
+	var bytes := _pack_tile_map_rgba(tm, PackedByteArray())
+	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, bytes)
 	return ImageTexture.create_from_image(img)
 
 
@@ -195,26 +273,25 @@ func _compute_layout() -> void:
 	_mode_btn.set_key_size(Vector2(lw, btn_h))
 	_mode_btn.position = Vector2(lx, roundf(py + ph - pad - btn_h))
 	_legend_rect = Rect2(lx, body_y, lw, roundf(_mode_btn.position.y - body_y - 8.0))
-
-
-var _pulse_redraw_acc: float = 0.0
+	_layout_dirty = false
+	_layout_vp_size = vs
 
 
 func _process(delta: float) -> void:
 	if not is_open:
+		set_process(false)
 		return
 	var dt := minf(delta, 0.1)
 	_pulse_t = fmod(_pulse_t + dt, 1024.0)
-	_pulse_redraw_acc += dt
-	if _pulse_redraw_acc >= 0.05:
-		_pulse_redraw_acc = 0.0
+	var pulse_on := (int(floor(_pulse_t * 2.4)) % 2) == 0
+	if pulse_on != _last_pulse_on:
+		_last_pulse_on = pulse_on
 		queue_redraw()
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	_kstate.update(self, event, {"map": _map_rect})
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT or (mb.button_index == MOUSE_BUTTON_LEFT and not _panel_rect.has_point(mb.position)):
@@ -225,7 +302,8 @@ func _gui_input(event: InputEvent) -> void:
 func _draw() -> void:
 	if not is_open:
 		return
-	_compute_layout()
+	if _layout_dirty or _layout_vp_size != size:
+		_compute_layout()
 	var f := M.get_body_font()
 	if f == null:
 		return

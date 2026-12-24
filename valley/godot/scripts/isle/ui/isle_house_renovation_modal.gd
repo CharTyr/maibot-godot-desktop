@@ -54,7 +54,6 @@ const ROOF_TYPE_ZH := {
 	"gambrel": "谷仓顶",
 	"shed": "单坡顶",
 	"flat_parapet": "平顶",
-	"dome_kasbah": "圆顶",
 }
 
 const ROOF_SWATCH_COLORS := {
@@ -84,8 +83,8 @@ const EXT_THEME_SWATCH := {
 const STYLE_SWATCH := {
 	"cottage": [Color("#D16D4A"), Color("#F4EBD7")],
 	"bakery": [Color("#D9A84E"), Color("#F5DF9E")],
-	"coastal": [Color("#5B7894"), Color("#C2D9EA")],
-	"forest": [Color("#639463"), Color("#BDD1B4")],
+	"harbor": [Color("#5B7894"), Color("#C2D9EA")],
+	"botanical": [Color("#639463"), Color("#BDD1B4")],
 	"townhouse": [Color("#9A6E86"), Color("#F2CFCB")],
 	"guild": [Color("#B85058"), Color("#C87259")],
 }
@@ -94,6 +93,7 @@ const WING_ZH := {
 	"none": "无侧翼",
 	"left_l": "左L翼",
 	"right_l": "右L翼",
+	"rear_t": "后T翼",
 }
 
 const MAT_SHORT_ZH := {
@@ -130,11 +130,14 @@ var _reconfirm_hash: String = ""
 var _reconfirm_quote: Dictionary = {}
 var _status_banner: String = ""
 var _status_banner_t: float = 0.0
-var _tab_anim_t: float = 1.0
 
 var _dragging_orbit: bool = false
 var _drag_last_x: float = 0.0
 var _kstate: M.KeycapState = M.KeycapState.new()
+var _layout_dirty: bool = true
+var _orbit_cam_dirty: bool = false
+var _cached_preview_bp: Dictionary = {}
+var _cached_deliver_pre: Dictionary = {}
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
@@ -156,7 +159,8 @@ var _preview_turf_mat: StandardMaterial3D = null
 var _preview_rim_mat: StandardMaterial3D = null
 var _preview_stone_mat: StandardMaterial3D = null
 var _preview_mat_pool: Dictionary = {} # key: "%d|%d" -> isolated ShaderMaterial
-var _last_preview_sig: String = ""
+var _last_preview_bp_sig: String = ""
+var _last_preview_light_dusk: int = -1
 var _timer_acc: float = 0.0
 
 
@@ -165,6 +169,16 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
+	resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	_layout_dirty = true
+	if is_open:
+		_compute_layout_and_buttons()
+		_sync_preview_vp_size()
+		queue_redraw()
 
 
 func _exit_tree() -> void:
@@ -409,13 +423,23 @@ func _isolate_and_light_preview_node(root_node: Node) -> void:
 		var cur: Node = stack.pop_back()
 		if cur is MeshInstance3D:
 			var mi: MeshInstance3D = cur as MeshInstance3D
-			if mi.material_override is ShaderMaterial:
-				mi.material_override = _clone_mat.call(mi.material_override) as Material
+			var src_ov: Variant = mi.get_meta("_preview_src_mat_override", null)
+			if src_ov == null and mi.material_override is ShaderMaterial:
+				src_ov = mi.material_override
+				mi.set_meta("_preview_src_mat_override", src_ov)
+			if src_ov is ShaderMaterial:
+				mi.material_override = _clone_mat.call(src_ov as Material) as Material
 			if mi.mesh != null:
+				var src_surfs: Dictionary = mi.get_meta("_preview_src_surf_mats", {}) as Dictionary
+				var recorded_surfs := not src_surfs.is_empty()
 				for si in range(mi.mesh.get_surface_count()):
-					var ov: Material = mi.get_surface_override_material(si)
-					if ov is ShaderMaterial:
-						mi.set_surface_override_material(si, _clone_mat.call(ov) as Material)
+					var src_sm: Variant = src_surfs.get(si, null) if recorded_surfs else mi.get_surface_override_material(si)
+					if not recorded_surfs and src_sm is ShaderMaterial:
+						src_surfs[si] = src_sm
+					if src_sm is ShaderMaterial:
+						mi.set_surface_override_material(si, _clone_mat.call(src_sm as Material) as Material)
+				if not recorded_surfs and not src_surfs.is_empty():
+					mi.set_meta("_preview_src_surf_mats", src_surfs)
 		for ch in cur.get_children():
 			stack.append(ch)
 
@@ -449,7 +473,8 @@ func open_modal(initial_tab: String = "structure") -> void:
 	_use_loan = false
 	_loan_project_id = String((ren.active_project as Dictionary).get("id", "")) if (ren != null and bool(ren.call("is_preparing"))) else ""
 	_dragging_orbit = false
-	_tab_anim_t = 0.0
+	_orbit_cam_dirty = false
+	_layout_dirty = true
 	_kstate.reset(self)
 	if _tab == "drafts" and ren != null and not (ren.drafts as Array).is_empty():
 		_selected_draft_id = String(((ren.drafts as Array)[0] as Dictionary).get("id", ""))
@@ -457,8 +482,11 @@ func open_modal(initial_tab: String = "structure") -> void:
 		_selected_draft_id = ""
 	is_open = true
 	visible = true
+	set_process(true)
 	if DisplayServer.get_name() != "headless":
 		_ensure_preview_viewport()
+	_compute_layout_and_buttons()
+	_sync_preview_vp_size()
 	_refresh_quote_and_preview(true)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
@@ -469,6 +497,8 @@ func close_modal() -> void:
 		return
 	is_open = false
 	_dragging_orbit = false
+	_orbit_cam_dirty = false
+	set_process(false)
 	_kstate.reset(self)
 	if _preview_vp != null:
 		_preview_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -480,10 +510,10 @@ func close_modal() -> void:
 
 
 func _teardown_preview_viewport() -> void:
-	if _preview_vp != null and is_instance_valid(_preview_vp):
+	if is_instance_valid(_preview_vp):
 		if _preview_vp.get_parent() == self:
 			remove_child(_preview_vp)
-		_preview_vp.free()
+		_preview_vp.queue_free()
 	_preview_vp = null
 	_preview_world_root = null
 	_preview_model_holder = null
@@ -496,22 +526,26 @@ func _teardown_preview_viewport() -> void:
 	_preview_rim_mat = null
 	_preview_stone_mat = null
 	_preview_mat_pool.clear()
-	_last_preview_sig = ""
+	_last_preview_bp_sig = ""
+	_last_preview_light_dusk = -1
 
 
 func refresh() -> void:
 	if not is_open:
 		return
+	_layout_dirty = true
 	_refresh_quote_and_preview(false)
 	queue_redraw()
 
 
 func _process(delta: float) -> void:
 	if not is_open or kernel == null:
+		set_process(false)
 		return
 	var need_draw := false
-	if _tab_anim_t < IsleMotionScript.TAB_SWITCH_DUR_S:
-		_tab_anim_t += delta
+	if _orbit_cam_dirty:
+		_orbit_cam_dirty = false
+		_update_preview_camera()
 		need_draw = true
 	if _status_banner_t > 0.0:
 		_status_banner_t -= delta
@@ -523,6 +557,8 @@ func _process(delta: float) -> void:
 		_timer_acc += delta
 		if _timer_acc >= 1.0:
 			_timer_acc = 0.0
+			_refresh_deliver_pre_cache()
+			_layout_dirty = true
 			need_draw = true
 	if need_draw:
 		queue_redraw()
@@ -543,7 +579,7 @@ func _get_selected_draft() -> Dictionary:
 	return {}
 
 
-func _get_preview_blueprint() -> Dictionary:
+func _compute_preview_blueprint() -> Dictionary:
 	if _tab == "drafts":
 		var dd := _get_selected_draft()
 		if not dd.is_empty():
@@ -552,6 +588,33 @@ func _get_preview_blueprint() -> Dictionary:
 		var ap: Dictionary = kernel.home.renovation.active_project as Dictionary
 		return Blueprint.normalize_blueprint(ap.get("blueprint", {}) as Dictionary)
 	return Blueprint.normalize_blueprint(_working_bp)
+
+
+func _get_preview_blueprint() -> Dictionary:
+	if _cached_preview_bp.is_empty():
+		_cached_preview_bp = _compute_preview_blueprint()
+	return _cached_preview_bp
+
+
+func _refresh_deliver_pre_cache() -> void:
+	_cached_deliver_pre = {}
+	if kernel == null or kernel.home == null or kernel.home.renovation == null:
+		return
+	var ren: Variant = kernel.home.renovation
+	if ren.is_under_construction():
+		_cached_deliver_pre = ren.can_deliver_construction_now(kernel.home, kernel.tile_map, kernel.onboarding, kernel.clock)
+
+
+func _sync_preview_vp_size() -> void:
+	if _preview_vp == null or not _preview_rect.has_area():
+		return
+	var inner_sz := _preview_rect.grow(-3.0).size
+	var target_sz := Vector2i(clampi(int(roundf(inner_sz.x)), 120, 480), clampi(int(roundf(inner_sz.y)), 96, 360))
+	if _preview_vp.size != target_sz:
+		_preview_vp.size = target_sz
+		if DisplayServer.get_name() != "headless":
+			_preview_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+			_preview_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 func _get_preview_origin() -> Vector2i:
@@ -581,11 +644,14 @@ func _refresh_quote_and_preview(force_3d: bool = false) -> void:
 	var rms: Dictionary = _working_bp.get("rooms", {}) as Dictionary
 	if not rms.has(_selected_room):
 		_selected_room = "main"
-	var pbp := _get_preview_blueprint()
+	_cached_preview_bp = _compute_preview_blueprint()
+	_refresh_deliver_pre_cache()
+	var pbp := _cached_preview_bp
 	var porigin := _get_preview_origin()
 	_quote_cache = kernel.call("renovation_quote", pbp, porigin) as Dictionary
 	_sync_loan_toggle_for_active_project()
-	_rebuild_3d_preview(force_3d)
+	_layout_dirty = true
+	_rebuild_preview_geometry(force_3d)
 
 
 func _sync_loan_toggle_for_active_project() -> void:
@@ -652,25 +718,44 @@ func get_start_settlement_preview() -> Dictionary:
 	}
 
 
-func _rebuild_3d_preview(force: bool = false) -> void:
+func _rebuild_preview_geometry(force: bool = false) -> void:
 	if _preview_vp == null or _preview_model_holder == null or _preview_cam == null:
 		return
 	var pbp := _get_preview_blueprint()
-	var sig := "%s|%.1f|%s" % [JSON.stringify(pbp), _orbit_yaw_deg, "dusk" if _preview_dusk else "day"]
-	if not force and sig == _last_preview_sig:
+	var bp_sig := JSON.stringify(pbp)
+	var geom_changed := (bp_sig != _last_preview_bp_sig) or (force and _preview_model_holder.get_child_count() == 0)
+	if geom_changed:
+		_last_preview_bp_sig = bp_sig
+		for c in _preview_model_holder.get_children():
+			_preview_model_holder.remove_child(c)
+			c.queue_free()
+		if catalog != null and DisplayServer.get_name() != "headless":
+			var m := Blueprint.build_exterior_preview_node(pbp, catalog)
+			_preview_model_holder.add_child(m)
+		_last_preview_light_dusk = -1
+	_apply_preview_lighting_and_materials(geom_changed)
+	_update_preview_camera(pbp)
+
+
+func _apply_preview_lighting_and_materials(force_mats: bool = false) -> void:
+	if _preview_vp == null or _preview_model_holder == null:
 		return
-	_last_preview_sig = sig
+	var dusk_tag := 1 if _preview_dusk else 0
+	if not force_mats and dusk_tag == _last_preview_light_dusk:
+		return
+	_last_preview_light_dusk = dusk_tag
 	_apply_preview_lighting()
+	if DisplayServer.get_name() != "headless":
+		for ch in _preview_model_holder.get_children():
+			_isolate_and_light_preview_node(ch)
+		_preview_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		_preview_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
-	for c in _preview_model_holder.get_children():
-		_preview_model_holder.remove_child(c)
-		c.queue_free()
 
-	if catalog != null and DisplayServer.get_name() != "headless":
-		var m := Blueprint.build_exterior_preview_node(pbp, catalog)
-		_isolate_and_light_preview_node(m)
-		_preview_model_holder.add_child(m)
-
+func _update_preview_camera(pbp_in: Dictionary = {}) -> void:
+	if _preview_vp == null or _preview_cam == null:
+		return
+	var pbp := pbp_in if not pbp_in.is_empty() else _get_preview_blueprint()
 	var fw := int(pbp.get("footprint_w", 3))
 	var floors := int(pbp.get("floors", 1))
 	var is_t := bool(pbp.get("is_tent", false))
@@ -689,6 +774,10 @@ func _rebuild_3d_preview(force: bool = false) -> void:
 	if DisplayServer.get_name() != "headless":
 		_preview_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		_preview_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
+func _rebuild_3d_preview(force: bool = false) -> void:
+	_rebuild_preview_geometry(force)
 
 
 func _get_item_thumb(item_id: String) -> Texture2D:
@@ -802,6 +891,7 @@ func _add_btn(rect: Rect2, action: String, payload: Variant, style: String = "no
 
 
 func _compute_layout_and_buttons() -> void:
+	_layout_dirty = false
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
@@ -883,7 +973,7 @@ func _compute_layout_and_buttons() -> void:
 		_add_btn(Rect2(right_x, fy, reset_w, foot_h), "reset_bp", null, "normal", false, "undo", "")
 		_add_btn(Rect2(right_x + reset_w + 4.0, fy, draft_w, foot_h), "save_draft", null, "mint", false, "copy", "存草案")
 		var cta := _primary_cta_info()
-		_add_btn(Rect2(right_x + reset_w + draft_w + 8.0, fy, cta_w, foot_h), String(cta["action"]), null, String(cta["style"]), false, String(cta["icon"]), String(cta["label"]))
+		_add_btn(Rect2(right_x + reset_w + draft_w + 8.0, fy, cta_w, foot_h), String(cta["action"]), cta.get("payload", null), String(cta["style"]), false, String(cta["icon"]), String(cta["label"]))
 
 
 func _primary_cta_info() -> Dictionary:
@@ -973,18 +1063,25 @@ func _layout_structure_tab(br: Rect2) -> void:
 	var gdoor_on := bool(rd.get("garden_door", false))
 	var st_side := String(_working_bp.get("stair_side", "right"))
 	var tw3 := floorf((cw - 8.0) / 3.0)
-	_add_btn(Rect2(cx, tg_y, tw3, tg_h), "toggle_partition", null, "mint" if part_on else "normal", part_on, "", "隔断")
-	_add_btn(Rect2(cx + tw3 + 4.0, tg_y, tw3, tg_h), "toggle_garden_door", null, "mint" if gdoor_on else ("normal" if _selected_room in ["left", "right"] else "locked"), gdoor_on, "", "院门")
-	_add_btn(Rect2(cx + (tw3 + 4.0) * 2.0, tg_y, tw3, tg_h), "toggle_stairs", null, "normal", false, "", "梯·右" if st_side == "right" else "梯·左")
+	var part_sty := "locked" if is_tent_w else ("mint" if part_on else "normal")
+	_add_btn(Rect2(cx, tg_y, tw3, tg_h), "toggle_partition", null, part_sty, part_on and not is_tent_w, "", "隔断")
+	_add_btn(Rect2(cx + tw3 + 4.0, tg_y, tw3, tg_h), "toggle_garden_door", null, "mint" if gdoor_on else ("normal" if (not is_tent_w and _selected_room in ["left", "right"]) else "locked"), gdoor_on, "", "院门")
+	_add_btn(Rect2(cx + (tw3 + 4.0) * 2.0, tg_y, tw3, tg_h), "toggle_stairs", null, "locked" if is_tent_w else "normal", false, "", "梯·右" if st_side == "right" else "梯·左")
 
 	# Band 2b: Exterior Massing Pills (侧翼 & 门廊) cleanly below room card
+	var tier := Blueprint.get_footprint_tier(int(_working_bp.get("footprint_w", 3)), int(_working_bp.get("footprint_h", 3)))
+	var allow_wings: Array = tier.get("allow_wings", ["none"]) as Array
+	var can_wing := (not is_tent_w) and allow_wings.size() > 1
+	var can_porch := (not is_tent_w) and bool(tier.get("allow_porch", false))
 	var ext_d: Dictionary = _working_bp.get("exterior", {}) as Dictionary
 	var wing_m := String(ext_d.get("wing_mode", "none"))
 	var porch_on := bool(ext_d.get("recessed_porch", false))
 	var my_row := card_y + card_h + (6.0 if _is_compact else 8.0)
 	var mw2 := floorf((iw - 6.0) * 0.5)
-	_add_btn(Rect2(ix, my_row, mw2, tg_h), "cycle_wing", null, "mint" if wing_m != "none" else "normal", wing_m != "none", "home", String(WING_ZH.get(wing_m, "无侧翼")))
-	_add_btn(Rect2(ix + mw2 + 6.0, my_row, mw2, tg_h), "toggle_porch", null, "mint" if porch_on else "normal", porch_on, "arch", "凹门廊" if porch_on else "无门廊")
+	var wing_sty := "locked" if not can_wing else ("mint" if wing_m != "none" else "normal")
+	var porch_sty := "locked" if not can_porch else ("mint" if porch_on else "normal")
+	_add_btn(Rect2(ix, my_row, mw2, tg_h), "cycle_wing", null, wing_sty, can_wing and wing_m != "none", "home", String(WING_ZH.get(wing_m, "无侧翼")))
+	_add_btn(Rect2(ix + mw2 + 6.0, my_row, mw2, tg_h), "toggle_porch", null, porch_sty, can_porch and porch_on, "arch", "凹门廊" if porch_on else "无门廊")
 
 
 func _ext_sf_h() -> float:
@@ -1087,7 +1184,7 @@ func _layout_exterior_tab(br: Rect2) -> void:
 		{"k": "door_style", "ic": "arch", "lbl": _opt_label(Blueprint.DOOR_OPTIONS, String(ext_d.get("door_style", "oak_classic")))},
 		{"k": "window_style", "ic": "window", "lbl": _opt_label(Blueprint.WINDOW_OPTIONS, String(ext_d.get("window_style", "shutter_blue")))},
 		{"k": "awning_style", "ic": "curtain", "lbl": _opt_label(Blueprint.AWNING_OPTIONS, String(ext_d.get("awning_style", "porch_default")))},
-		{"k": "crown_style", "ic": "fire", "lbl": _opt_label(Blueprint.CROWN_OPTIONS, "spire_teal" if (String(ext_d.get("roof_type", "gable")) in ["shed", "flat_parapet", "hip_pavilion", "dome_kasbah"] and String(ext_d.get("crown_style", "")).begins_with("dormer_")) else String(ext_d.get("crown_style", "chimney_brick")))},
+		{"k": "crown_style", "ic": "fire", "lbl": _opt_label(Blueprint.CROWN_OPTIONS, "spire_teal" if (String(ext_d.get("roof_type", "gable")) in ["shed", "flat_parapet", "hip_pavilion"] and String(ext_d.get("crown_style", "")).begins_with("dormer_")) else String(ext_d.get("crown_style", "chimney_brick")))},
 		{"k": "lantern_style", "ic": "lamp", "lbl": _opt_label(Blueprint.LANTERN_OPTIONS, String(ext_d.get("lantern_style", "wall_iron")))},
 		{"k": "yard_decor", "ic": "flower_bell", "lbl": _opt_label(Blueprint.YARD_DECOR_OPTIONS, String(ext_d.get("yard_decor", "flowerpots")))},
 		{"k": "flowerboxes", "ic": "sakura", "lbl": "花箱·开" if bool(ext_d.get("flowerboxes", true)) else "花箱·关"},
@@ -1227,8 +1324,9 @@ func _layout_project_tab(br: Rect2) -> void:
 		_add_btn(Rect2(ix + lw + cw + 8.0, ay, sw, 23.0), "start_construction", null, "coral", false, "hardhat", start_lbl)
 
 	elif ren.is_under_construction():
-		var pre_d: Dictionary = ren.can_deliver_construction_now(kernel.home, kernel.tile_map, kernel.onboarding, kernel.clock)
-		if String(pre_d.get("reason", "")) == "delivery_site_blocked":
+		if _cached_deliver_pre.is_empty():
+			_refresh_deliver_pre_cache()
+		if String(_cached_deliver_pre.get("reason", "")) == "delivery_site_blocked":
 			_add_btn(Rect2(ix, body_top + 78.0, iw, 26.0), "retry_delivery", null, "coral", false, "hardhat", "障碍已清 · 重验交付")
 	else:
 		# Idle state quick action to go design
@@ -1274,25 +1372,23 @@ func _collect_hit_rects() -> Dictionary:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if event is InputEventKey and event.pressed and not event.echo:
-		if (event as InputEventKey).keycode == KEY_ESCAPE:
-			close_modal()
-			accept_event()
-			return
 
-	# Live drag-to-orbit on 3D Diorama Preview!
+	# Live drag-to-orbit on 3D Diorama Preview (0 geometry rebuilds, frame-coalesced camera update!)
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		if _dragging_orbit:
+			if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+				_dragging_orbit = false
+				return
 			var dx := mm.position.x - _drag_last_x
 			_drag_last_x = mm.position.x
 			if absf(dx) > 0.2:
 				_orbit_yaw_deg = wrapf(_orbit_yaw_deg + dx * 0.65, -180.0, 180.0)
-				_rebuild_3d_preview(true)
-				queue_redraw()
+				_orbit_cam_dirty = true
 			accept_event()
 			return
-		_compute_layout_and_buttons()
+		if _layout_dirty:
+			_compute_layout_and_buttons()
 		_kstate.update(self, event, _collect_hit_rects())
 		if _preview_rect.has_point(mm.position) and _kstate.hover_id.is_empty():
 			mouse_default_cursor_shape = Control.CURSOR_DRAG
@@ -1319,7 +1415,8 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 			var mp := mb.position
-			_compute_layout_and_buttons()
+			if _layout_dirty:
+				_compute_layout_and_buttons()
 			_kstate.update(self, event, _collect_hit_rects())
 			if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
 				close_modal()
@@ -1330,14 +1427,13 @@ func _gui_input(event: InputEvent) -> void:
 					var next_t := String(TABS[ti]["id"])
 					if next_t != _tab:
 						_tab = next_t
-						_tab_anim_t = 0.0
 					_pending_procure = {}
 					_set_banner("")
 					if _tab == "drafts" and kernel != null and _get_selected_draft().is_empty() and not (kernel.home.renovation.drafts as Array).is_empty():
 						_selected_draft_id = String(((kernel.home.renovation.drafts as Array)[0] as Dictionary).get("id", ""))
 					if _tab == "project" and kernel != null:
 						_project_subtab = "build" if kernel.home.renovation.has_active_project() else "assets"
-					_refresh_quote_and_preview(true)
+					_refresh_quote_and_preview(false)
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw()
 					accept_event()
@@ -1345,7 +1441,8 @@ func _gui_input(event: InputEvent) -> void:
 			# Check buttons BEFORE diorama drag so corner orbit/sun buttons always click cleanly!
 			for b in _buttons:
 				if (b["rect"] as Rect2).has_point(mp):
-					_handle_button(String(b["action"]), b["payload"])
+					if String(b.get("style", "")) != "locked":
+						_handle_button(String(b["action"]), b["payload"])
 					accept_event()
 					return
 			if _preview_rect.has_point(mp):
@@ -1365,39 +1462,42 @@ func _handle_button(action: String, payload: Variant) -> void:
 	match action:
 		"orbit":
 			_orbit_yaw_deg = wrapf(_orbit_yaw_deg + float(payload), -180.0, 180.0)
-			_rebuild_3d_preview(true)
+			_update_preview_camera()
 			ValleyPocketUiTheme.play_sfx("tab", self)
 		"toggle_dusk":
 			_preview_dusk = not _preview_dusk
-			_rebuild_3d_preview(true)
+			_apply_preview_lighting_and_materials(true)
+			_layout_dirty = true
 			ValleyPocketUiTheme.play_sfx("tab", self)
 		"project_subtab":
 			_project_subtab = String(payload)
 			_pending_procure = {}
-			_tab_anim_t = 0.0
+			_layout_dirty = true
 			ValleyPocketUiTheme.play_sfx("tab", self)
 		"goto_structure":
 			_tab = "structure"
-			_tab_anim_t = 0.0
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 			ValleyPocketUiTheme.play_sfx("tab", self)
 		"apply_suggested_origin":
+			if not (payload is Array) or (payload as Array).size() < 2:
+				return
 			var arr := payload as Array
-			if arr.size() >= 2:
-				_preferred_origin = Vector2i(int(arr[0]), int(arr[1]))
-				_set_banner("已避开障碍")
-				_refresh_quote_and_preview(false)
-				ValleyPocketUiTheme.play_sfx("confirm", self)
+			_preferred_origin = Vector2i(int(arr[0]), int(arr[1]))
+			_set_banner("已避开障碍")
+			_refresh_quote_and_preview(false)
+			ValleyPocketUiTheme.play_sfx("confirm", self)
 		"reset_bp":
 			_working_bp = (home.call("get_effective_blueprint") as Dictionary).duplicate(true)
 			_preferred_origin = Vector2i(-999, -999)
 			_selected_room = "main"
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 			ValleyPocketUiTheme.play_sfx("tab", self)
 		"set_footprint":
+			if not (payload is Array) or (payload as Array).size() < 2:
+				return
 			var p_arr := payload as Array
 			_working_bp = Blueprint.apply_interactive_footprint_selection(_working_bp, int(p_arr[0]), int(p_arr[1]))
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 			ValleyPocketUiTheme.play_sfx("press", self)
 		"set_floors":
 			var fl := int(payload)
@@ -1453,6 +1553,8 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_refresh_quote_and_preview(true)
 				ValleyPocketUiTheme.play_sfx("cancel", self)
 		"resize_room":
+			if not (payload is Array) or (payload as Array).size() < 2:
+				return
 			var pa := payload as Array
 			var axis := String(pa[0]); var delta_m := float(pa[1])
 			if bool(_working_bp.get("is_tent", false)):
@@ -1473,6 +1575,8 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_refresh_quote_and_preview(false)
 				ValleyPocketUiTheme.play_sfx("tab", self)
 		"toggle_partition":
+			if bool(_working_bp.get("is_tent", false)):
+				return
 			var rms: Dictionary = (_working_bp["rooms"] as Dictionary).duplicate(true)
 			if rms.has(_selected_room):
 				var rd: Dictionary = (rms[_selected_room] as Dictionary).duplicate(true)
@@ -1483,7 +1587,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_refresh_quote_and_preview(false)
 				ValleyPocketUiTheme.play_sfx("press", self)
 		"toggle_garden_door":
-			if _selected_room in ["left", "right"]:
+			if not bool(_working_bp.get("is_tent", false)) and _selected_room in ["left", "right"]:
 				var rms: Dictionary = (_working_bp["rooms"] as Dictionary).duplicate(true)
 				if rms.has(_selected_room):
 					var rd: Dictionary = (rms[_selected_room] as Dictionary).duplicate(true)
@@ -1493,20 +1597,33 @@ func _handle_button(action: String, payload: Variant) -> void:
 					_refresh_quote_and_preview(false)
 					ValleyPocketUiTheme.play_sfx("press", self)
 		"toggle_stairs":
+			if bool(_working_bp.get("is_tent", false)):
+				return
 			_working_bp["stair_side"] = "left" if String(_working_bp.get("stair_side", "right")) == "right" else "right"
 			_refresh_quote_and_preview(false)
 			ValleyPocketUiTheme.play_sfx("press", self)
 		"cycle_wing":
+			if bool(_working_bp.get("is_tent", false)):
+				return
+			var tier_w := Blueprint.get_footprint_tier(int(_working_bp.get("footprint_w", 3)), int(_working_bp.get("footprint_h", 3)))
+			var allow_w: Array = tier_w.get("allow_wings", ["none"]) as Array
+			if allow_w.size() <= 1:
+				return
 			var ext := (_working_bp["exterior"] as Dictionary).duplicate(true)
-			ext["wing_mode"] = _cycle_str(["none", "left_l", "right_l"], String(ext.get("wing_mode", "none")))
+			ext["wing_mode"] = _cycle_str(allow_w, String(ext.get("wing_mode", "none")))
 			_working_bp["exterior"] = ext
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 			ValleyPocketUiTheme.play_sfx("press", self)
 		"toggle_porch":
+			if bool(_working_bp.get("is_tent", false)):
+				return
+			var tier_p := Blueprint.get_footprint_tier(int(_working_bp.get("footprint_w", 3)), int(_working_bp.get("footprint_h", 3)))
+			if not bool(tier_p.get("allow_porch", false)):
+				return
 			var ext := (_working_bp["exterior"] as Dictionary).duplicate(true)
 			ext["recessed_porch"] = not bool(ext.get("recessed_porch", false))
 			_working_bp["exterior"] = ext
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 			ValleyPocketUiTheme.play_sfx("press", self)
 		"apply_style_family":
 			var fid := String(payload)
@@ -1542,6 +1659,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 		"toggle_lock":
 			var lk := String(payload)
 			_locks[lk] = not bool(_locks.get(lk, false))
+			_layout_dirty = true
 			ValleyPocketUiTheme.play_sfx("tab", self)
 		"cycle_ext_slot":
 			var sk := String(payload)
@@ -1557,7 +1675,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 				"awning_style": ext["awning_style"] = _cycle_opt(Blueprint.AWNING_OPTIONS, String(ext["awning_style"]))
 				"crown_style":
 					var next_crn := _cycle_opt(Blueprint.CROWN_OPTIONS, String(ext["crown_style"]))
-					if String(ext.get("roof_type", "gable")) in ["shed", "flat_parapet", "hip_pavilion", "dome_kasbah"]:
+					if String(ext.get("roof_type", "gable")) in ["shed", "flat_parapet", "hip_pavilion"]:
 						for _ci in range(Blueprint.CROWN_OPTIONS.size()):
 							if not next_crn.begins_with("dormer_"):
 								break
@@ -1567,20 +1685,21 @@ func _handle_button(action: String, payload: Variant) -> void:
 				"yard_decor": ext["yard_decor"] = _cycle_opt(Blueprint.YARD_DECOR_OPTIONS, String(ext["yard_decor"]))
 				"flowerboxes": ext["flowerboxes"] = not bool(ext.get("flowerboxes", true))
 			_working_bp["exterior"] = ext
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 			ValleyPocketUiTheme.play_sfx("press", self)
 		"save_draft":
 			var res: Dictionary = kernel.call("renovation_save_draft_op", "", "玩家改建草案", "", _working_bp, _preferred_origin)
-			_set_banner("已存草案" if bool(res.get("ok", false)) else "保存失败")
+			_set_banner("已存草案" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 			if bool(res.get("ok", false)):
 				_selected_draft_id = String((res.get("draft", {}) as Dictionary).get("id", ""))
+				_layout_dirty = true
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"apply_cosmetic":
 			var res: Dictionary = kernel.call("renovation_apply_cosmetic_op", _working_bp)
 			_set_banner("外观已焕新" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 			if bool(res.get("ok", false)):
 				ValleyPocketUiTheme.play_sfx("confirm", self)
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 		"create_project":
 			var res: Dictionary = kernel.call("renovation_create_project_op", "住宅改建工程", _working_bp, _preferred_origin)
 			if bool(res.get("ok", false)):
@@ -1590,12 +1709,11 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_loan_project_id = String((res.get("project", {}) as Dictionary).get("id", ""))
 				_tab = "project"
 				_project_subtab = "build"
-				_tab_anim_t = 0.0
 				_set_banner("已立项筹备")
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 			else:
 				_set_banner(_reason_zh(String(res.get("reason", ""))))
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 		"revise_project":
 			var res: Dictionary = kernel.call("renovation_revise_project_op", _working_bp, _preferred_origin)
 			if bool(res.get("ok", false)):
@@ -1603,15 +1721,14 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_reconfirm_quote = {}
 				_tab = "project"
 				_project_subtab = "build"
-				_tab_anim_t = 0.0
 				_set_banner("方案已改定")
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 			else:
 				_set_banner(_reason_zh(String(res.get("reason", ""))))
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 		"select_draft":
 			_selected_draft_id = String(payload)
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 			ValleyPocketUiTheme.play_sfx("press", self)
 		"draft_page":
 			var d_arr_p: Array = ren.drafts as Array
@@ -1619,7 +1736,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 			_draft_page = clampi(_draft_page + int(payload), 0, pages_p - 1)
 			if _draft_page * 4 < d_arr_p.size():
 				_selected_draft_id = String((d_arr_p[_draft_page * 4] as Dictionary).get("id", ""))
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 			ValleyPocketUiTheme.play_sfx("tab", self)
 		"draft_load":
 			var did := String(payload)
@@ -1629,8 +1746,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 					var po_a: Array = (d as Dictionary).get("preferred_origin", []) as Array if (d as Dictionary).get("preferred_origin") is Array else []
 					_preferred_origin = Vector2i(int(po_a[0]), int(po_a[1])) if po_a.size() >= 2 else Vector2i(-999, -999)
 					_tab = "structure"
-					_tab_anim_t = 0.0
-					_refresh_quote_and_preview(true)
+					_refresh_quote_and_preview(false)
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					break
 		"draft_approve":
@@ -1642,16 +1758,18 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_loan_project_id = String((res.get("project", {}) as Dictionary).get("id", ""))
 				_tab = "project"
 				_project_subtab = "build"
-				_tab_anim_t = 0.0
 				_set_banner("草案已立项")
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 			else:
 				_set_banner(_reason_zh(String(res.get("reason", ""))))
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 		"draft_review":
+			if not (payload is Array) or (payload as Array).size() < 2:
+				return
 			var pa := payload as Array
 			var res: Dictionary = kernel.call("renovation_review_draft_op", String(pa[0]), String(pa[1]), "")
 			_set_banner("已更新状态" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
+			_layout_dirty = true
 			ValleyPocketUiTheme.play_sfx("press", self)
 		"draft_delete":
 			var res: Dictionary = kernel.call("renovation_delete_draft_op", String(payload))
@@ -1659,11 +1777,12 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_selected_draft_id = ""
 				_set_banner("已删除草案")
 				ValleyPocketUiTheme.play_sfx("cancel", self)
-				_refresh_quote_and_preview(true)
+				_refresh_quote_and_preview(false)
 		"deposit_g":
 			var res: Dictionary = kernel.call("renovation_deposit_funds_op", int(payload))
 			_set_banner("已存专款" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 			if bool(res.get("ok", false)):
+				_layout_dirty = true
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"deposit_g_all":
 			if ren.is_preparing():
@@ -1672,14 +1791,20 @@ func _handle_button(action: String, payload: Variant) -> void:
 					var res: Dictionary = kernel.call("renovation_deposit_funds_op", rem_b)
 					_set_banner("专款已存足" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 					if bool(res.get("ok", false)):
+						_layout_dirty = true
 						ValleyPocketUiTheme.play_sfx("confirm", self)
 		"supply_mat":
+			if not (payload is Array) or (payload as Array).size() < 2:
+				return
 			var pa := payload as Array
 			var res: Dictionary = kernel.call("renovation_deposit_materials_op", String(pa[0]), int(pa[1]))
 			_set_banner("已自备 %d 份" % int(res.get("deposited", 0)) if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 			if bool(res.get("ok", false)):
+				_layout_dirty = true
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"procure_begin":
+			if not (payload is Array) or (payload as Array).size() < 2:
+				return
 			var pa := payload as Array
 			var mid_p := String(pa[0])
 			var max_q := int(pa[1])
@@ -1690,6 +1815,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 					"max_qty": max_q,
 					"unit_price": int(Blueprint.MATERIAL_UNIT_PRICE_G[mid_p]),
 				}
+				_layout_dirty = true
 				ValleyPocketUiTheme.play_sfx("press", self)
 		"procure_qty":
 			if not _pending_procure.is_empty():
@@ -1697,6 +1823,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 				ValleyPocketUiTheme.play_sfx("tab", self)
 		"procure_cancel":
 			_pending_procure = {}
+			_layout_dirty = true
 			ValleyPocketUiTheme.play_sfx("cancel", self)
 		"procure_confirm":
 			if not _pending_procure.is_empty():
@@ -1704,6 +1831,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 				var qty_c := int(_pending_procure["qty"])
 				var res: Dictionary = kernel.call("renovation_commission_procurement_op", mid_c, qty_c)
 				_pending_procure = {}
+				_layout_dirty = true
 				_set_banner("已代购 %s×%d · %sG" % [String(MAT_SHORT_ZH.get(mid_c, mid_c)), qty_c, IsleWalletScript.format_number(int(res.get("cost", 0)))] if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 				if bool(res.get("ok", false)):
 					ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -1716,11 +1844,12 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_set_banner("占地仍有障碍")
 			else:
 				_set_banner(_reason_zh(String(rd_res.get("reason", ""))))
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 		"toggle_loan":
 			_sync_loan_toggle_for_active_project()
 			if int(home.loan_balance) == 0:
 				_use_loan = not _use_loan
+				_layout_dirty = true
 				ValleyPocketUiTheme.play_sfx("press", self)
 		"cancel_project":
 			var res: Dictionary = kernel.call("renovation_cancel_project_op")
@@ -1731,7 +1860,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_reconfirm_quote = {}
 				ValleyPocketUiTheme.play_sfx("cancel", self)
 			_set_banner("已撤案 · 退 %sG" % IsleWalletScript.format_number(int(res.get("refunded_total_bells", 0))) if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 		"start_construction":
 			_sync_loan_toggle_for_active_project()
 			var use_hash := _reconfirm_hash if not _reconfirm_hash.is_empty() else String(ren.active_project.get("quote_hash", ""))
@@ -1750,65 +1879,108 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_set_banner("报价更新 · 请再次确认")
 			else:
 				_set_banner(_reason_zh(String(res.get("reason", ""))))
-			_refresh_quote_and_preview(true)
+			_refresh_quote_and_preview(false)
 		"pay_loan":
-			var amt := int(payload)
-			var res_p: Dictionary = kernel.session.commit_op("player", "pay_loan_renovation", func() -> Dictionary:
-				var p1: Dictionary = home.pay_loan(amt, kernel.wallet, false, kernel.nook_miles)
-				if not bool(p1.get("ok", false)):
-					return home.pay_loan(amt, kernel.wallet, true, kernel.nook_miles)
-				return p1
-			)
+			var res_p := _execute_pay_loan(int(payload), "pay_loan_renovation")
 			_set_banner("已还 %sG" % IsleWalletScript.format_number(int(res_p.get("paid", 0))) if bool(res_p.get("ok", false)) else _reason_zh(String(res_p.get("reason", ""))))
 			if bool(res_p.get("ok", false)):
+				_layout_dirty = true
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"pay_loan_all":
 			var bal := int(home.loan_balance)
 			if bal > 0:
-				var res_a: Dictionary = kernel.session.commit_op("player", "pay_loan_all_renovation", func() -> Dictionary:
-					var pocket_part := mini(bal, kernel.wallet.pocket_bells)
-					if pocket_part > 0:
-						home.pay_loan(pocket_part, kernel.wallet, false, kernel.nook_miles)
-					if home.loan_balance > 0:
-						return home.pay_loan(home.loan_balance, kernel.wallet, true, kernel.nook_miles)
-					return {"ok": true, "paid": pocket_part}
-				)
+				var res_a := _execute_pay_loan(bal, "pay_loan_all_renovation")
 				_set_banner("房贷已结清" if bool(res_a.get("ok", false)) else _reason_zh(String(res_a.get("reason", ""))))
 				if bool(res_a.get("ok", false)):
+					_layout_dirty = true
 					ValleyPocketUiTheme.play_sfx("confirm", self)
 		"upgrade_storage":
 			var res_s: Dictionary = kernel.call("renovation_upgrade_storage_op")
 			_set_banner("扩至 %d 格" % home.get_storage_capacity() if bool(res_s.get("ok", false)) else _reason_zh(String(res_s.get("reason", ""))))
 			if bool(res_s.get("ok", false)):
+				_layout_dirty = true
+				var ur_s: Variant = kernel.get("ui_root")
+				if ur_s != null and ur_s.has_method("refresh_all_views"):
+					ur_s.call("refresh_all_views")
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"withdraw_escrow":
 			var res_e: Dictionary = kernel.call("renovation_withdraw_escrow_op", 0, true)
 			_set_banner("已取回 1 件" if bool(res_e.get("ok", false)) else _reason_zh(String(res_e.get("reason", ""))))
 			if bool(res_e.get("ok", false)):
+				_layout_dirty = true
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 	queue_redraw()
 
 
+func _execute_pay_loan(amount: int, op_name: String) -> Dictionary:
+	if kernel == null or kernel.home == null:
+		return {"ok": false, "reason": "invalid_state"}
+	if kernel.has_method("renovation_pay_loan_op"):
+		return kernel.call("renovation_pay_loan_op", amount) as Dictionary
+	if kernel.has_method("_guard_clock_before_economic_op"):
+		var cg: Dictionary = kernel.call("_guard_clock_before_economic_op") as Dictionary
+		if not bool(cg.get("ok", true)):
+			return cg
+	var home: Variant = kernel.home
+	var res: Dictionary = kernel.session.commit_op("player", op_name, func() -> Dictionary:
+		if home.has_method("pay_loan_any"):
+			return home.call("pay_loan_any", amount, kernel.wallet, kernel.nook_miles) as Dictionary
+		var pay := mini(amount, int(home.loan_balance))
+		if pay <= 0:
+			return {"ok": false, "reason": "no_loan"}
+		if int(kernel.wallet.pocket_bells) + int(kernel.wallet.abd_bells) < pay:
+			return {"ok": false, "reason": "insufficient_bells"}
+		var p_part := mini(pay, int(kernel.wallet.pocket_bells))
+		var a_part := pay - p_part
+		if p_part > 0:
+			var r1: Dictionary = home.pay_loan(p_part, kernel.wallet, false, kernel.nook_miles)
+			if not bool(r1.get("ok", false)):
+				return r1
+		if a_part > 0:
+			var r2: Dictionary = home.pay_loan(a_part, kernel.wallet, true, kernel.nook_miles)
+			if not bool(r2.get("ok", false)):
+				return r2
+		return {"ok": true, "paid": pay, "remaining": int(home.loan_balance), "paid_off": int(home.loan_balance) == 0}
+	)
+	if bool(res.get("ok", false)):
+		var ur: Variant = kernel.get("ui_root")
+		if ur != null and ur.has_method("refresh_all_views"):
+			ur.call("refresh_all_views")
+	return res
+
+
 static func _reason_zh(r: String) -> String:
 	match r:
-		"insufficient_bells": return "余额不足"
+		"insufficient_bells", "not_enough_bells", "insufficient_abd", "insufficient_pocket": return "余额不足"
 		"insufficient_down_payment": return "首付不足三成"
 		"existing_loan_unpaid": return "已有未还房贷"
+		"no_loan", "loan_already_paid": return "当前无房贷"
 		"materials_incomplete": return "建材未齐"
-		"project_already_active": return "已有工程"
+		"project_already_active", "already_under_construction": return "已有工程"
+		"no_active_project", "not_preparing": return "无筹备中工程"
 		"insufficient_unprotected_materials": return "无可用未锁材料"
 		"storage_and_pocket_full": return "仓库与口袋已满"
+		"storage_max_tier", "max_storage": return "仓储已达上限"
+		"requires_house": return "需先建正式屋"
+		"escrow_empty": return "暂存区为空"
+		"site_conflict": return "占地有冲突"
+		"draft_not_found": return "草案不存在"
 		"reconfirmation_required": return "报价已变 · 请确认"
 		"wallet_and_abd_full": return "钱包与存款已满"
 		"delivery_site_blocked": return "占地有障碍"
 		"clock_rolled_back": return "时间异常"
+		"read_only", "commit_unknown_locked": return "存档只读受限"
 		_: return "暂不可用"
 
 
 func _draw() -> void:
 	if not is_open or kernel == null:
 		return
-	_compute_layout_and_buttons()
+	if _orbit_cam_dirty:
+		_orbit_cam_dirty = false
+		_update_preview_camera()
+	if _layout_dirty:
+		_compute_layout_and_buttons()
 	var f := M.get_body_font()
 	if f == null:
 		return
@@ -1902,8 +2074,7 @@ func _draw_button_item(f: Font, b: Dictionary) -> void:
 		"fp_room":
 			# Interactive floorplan room tile drawn on top of blueprint corridors!
 			var rid := String(b.get("rid", ""))
-			var pbp := _get_preview_blueprint()
-			var on_r := (pbp.get("rooms", {}) as Dictionary).has(rid)
+			var on_r := act_b
 			var sel := (rid == _selected_room and _tab == "structure")
 			if on_r or sel:
 				var tone := "coral" if sel else "mint"
@@ -2334,8 +2505,9 @@ func _draw_project_info(f: Font, br: Rect2) -> void:
 		var rem_s := int(ren.call("get_remaining_construction_sec", kernel.clock))
 		var tot_s := maxi(1, int(ap2.get("duration_sec", 1)))
 		var pct := clampf(1.0 - float(rem_s) / float(tot_s), 0.0, 1.0)
-		var pre_d: Dictionary = ren.can_deliver_construction_now(kernel.home, kernel.tile_map, kernel.onboarding, kernel.clock)
-		var blocked_d := (String(pre_d.get("reason", "")) == "delivery_site_blocked")
+		if _cached_deliver_pre.is_empty():
+			_refresh_deliver_pre_cache()
+		var blocked_d := (String(_cached_deliver_pre.get("reason", "")) == "delivery_site_blocked")
 		M.draw_cozy_card(self, Rect2(ix, body_top, iw, 70.0), Color("#FDF1EA") if blocked_d else Color("#F6F1E4"), M.COL_DANGER if blocked_d else Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
 		M.draw_text(self, f, Vector2(ix + 10.0, body_top + 20.0), ("占地受阻 · %s" if blocked_d else "施工中 · %s") % String(ap2.get("title", "住宅改建")), HORIZONTAL_ALIGNMENT_LEFT, iw - 20.0, 12, M.COL_DANGER if blocked_d else M.COL_INK_DEEP, true)
 		M.draw_segmented_meter(self, Rect2(ix + 10.0, body_top + 30.0, iw - 20.0, 14.0), pct, 14, M.COL_DANGER if blocked_d else M.COL_METER)

@@ -834,57 +834,53 @@ static func _draw_tarantula(c: Px, main_r: Dictionary, acc_r: Dictionary, flap: 
 
 
 static func render(bug_id: String, bdef: Dictionary, flap_frame: int = 0, px_size: int = 0) -> Image:
-	var use_px := px_size if px_size > 0 else preferred_canvas_px(bug_id, false)
+	var bid := bug_id.strip_edges().to_lower()
+	var use_px := px_size if px_size > 0 else preferred_canvas_px(bid, false)
 	var c := Px.new(use_px, use_px, 32.0, 32.0)
-	var main_c := Px.safe_col(Color.html(String(bdef.get("color", "#7EB884"))))
-	var acc_c := Px.safe_col(Color.html(String(bdef.get("accent", "#422A2D"))))
+	var main_hex := String(bdef.get("color", "#7EB884"))
+	var acc_hex := String(bdef.get("accent", "#422A2D"))
+	var main_c := Px.safe_col(Color.html(main_hex) if Color.html_is_valid(main_hex) else Color("#7EB884"))
+	var acc_c := Px.safe_col(Color.html(acc_hex) if Color.html_is_valid(acc_hex) else Color("#422A2D"))
 	var main_r := Px.make_ramp(main_c)
 	var acc_r := Px.make_ramp(acc_c)
 	var flap := (flap_frame % 2 == 1)
 
-	var kind := String(bdef.get("mesh_kind", ""))
-	if kind.is_empty():
-		var lid := bug_id.to_lower()
-		if "butterfly" in lid or "moth" in lid or "alexandra" in lid or "kite" in lid:
-			kind = "butterfly"
-		elif "dragonfly" in lid or "skimmer" in lid:
-			kind = "dragonfly"
-		elif "bee" in lid or "wasp" in lid:
-			kind = "bee"
-		elif "firefly" in lid:
-			kind = "firefly"
-		elif "cicada" in lid:
-			kind = "cicada"
-		elif "mantis" in lid:
-			kind = "mantis"
-		elif "tarantula" in lid or "spider" in lid:
-			kind = "spider"
-		else:
-			kind = "beetle"
-
-	if kind == "butterfly":
-		_draw_butterfly_or_moth(c, bug_id, main_r, acc_r, flap)
-	elif kind == "bee":
-		_draw_bee_or_wasp(c, bug_id, main_r, acc_r, flap)
-	elif kind == "dragonfly":
-		_draw_dragonfly(c, bug_id, main_r, acc_r, flap)
-	elif kind == "firefly":
-		_draw_firefly(c, main_r, acc_r, flap)
-	elif kind == "cicada":
-		_draw_cicada(c, bug_id, main_r, acc_r, flap)
-	elif kind == "mantis":
-		_draw_mantis(c, bug_id == "bug_orchid_mantis", main_r, acc_r, flap)
-	elif kind == "spider":
-		_draw_tarantula(c, main_r, acc_r, flap)
-	elif bug_id == "bug_ladybug":
-		_draw_ladybug(c, main_r, acc_r, flap)
-	elif bug_id in ["bug_cricket", "bug_bell_cricket"]:
-		_draw_cricket(c, bug_id == "bug_bell_cricket", main_r, acc_r, flap)
-	elif bug_id == "bug_snail":
-		_draw_snail(c, main_r, acc_r, flap)
-	elif bug_id == "bug_pill_bug":
-		_draw_pill_bug(c, main_r, acc_r, flap)
-	else:
-		_draw_beetle(c, bug_id, main_r, acc_r, flap)
+	# Direct exact-ID routing across all 30 insect species (fixes "bee" in "bug_jewel_beetle" misroute!)
+	match bid:
+		"bug_common_butterfly", "bug_yellow_butterfly", "bug_tiger_butterfly", "bug_peacock_butterfly", "bug_emperor_butterfly", "bug_monarch_butterfly", "bug_paper_kite", "bug_queen_alexandra", "bug_atlas_moth":
+			_draw_butterfly_or_moth(c, bid, main_r, acc_r, flap)
+		"bug_honeybee", "bug_wasp":
+			_draw_bee_or_wasp(c, bid, main_r, acc_r, flap)
+		"bug_darner_dragonfly", "bug_red_dragonfly", "bug_banded_dragonfly":
+			_draw_dragonfly(c, bid, main_r, acc_r, flap)
+		"bug_firefly":
+			_draw_firefly(c, main_r, acc_r, flap)
+		"bug_brown_cicada", "bug_evening_cicada":
+			_draw_cicada(c, bid, main_r, acc_r, flap)
+		"bug_mantis", "bug_orchid_mantis":
+			_draw_mantis(c, bid == "bug_orchid_mantis", main_r, acc_r, flap)
+		"bug_tarantula":
+			_draw_tarantula(c, main_r, acc_r, flap)
+		"bug_ladybug":
+			_draw_ladybug(c, main_r, acc_r, flap)
+		"bug_cricket", "bug_bell_cricket":
+			_draw_cricket(c, bid == "bug_bell_cricket", main_r, acc_r, flap)
+		"bug_snail":
+			_draw_snail(c, main_r, acc_r, flap)
+		"bug_pill_bug":
+			_draw_pill_bug(c, main_r, acc_r, flap)
+		"bug_citrus_longhorned", "bug_jewel_beetle", "bug_horned_dynastid", "bug_rainbow_stag", "bug_golden_stag":
+			_draw_beetle(c, bid, main_r, acc_r, flap)
+		_:
+			var kind := String(bdef.get("mesh_kind", "")).strip_edges().to_lower()
+			match kind:
+				"butterfly": _draw_butterfly_or_moth(c, bid, main_r, acc_r, flap)
+				"bee": _draw_bee_or_wasp(c, bid, main_r, acc_r, flap)
+				"dragonfly": _draw_dragonfly(c, bid, main_r, acc_r, flap)
+				"firefly": _draw_firefly(c, main_r, acc_r, flap)
+				"cicada": _draw_cicada(c, bid, main_r, acc_r, flap)
+				"mantis": _draw_mantis(c, "orchid" in bid, main_r, acc_r, flap)
+				"spider": _draw_tarantula(c, main_r, acc_r, flap)
+				_: _draw_beetle(c, bid, main_r, acc_r, flap)
 
 	return c.finalize({"crease_parts": true})

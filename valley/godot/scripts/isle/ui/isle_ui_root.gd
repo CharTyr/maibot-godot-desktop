@@ -75,6 +75,8 @@ signal diy_craft_requested(recipe_id: String, batch_qty: int)
 signal diy_customize_requested(pocket_slot: int, variant_id: String)
 signal diy_custom_craft_requested(payload: Dictionary)
 signal diy_open_design_requested()
+signal woodcraft_sketch_save_requested(entry: Dictionary)
+signal woodcraft_sketch_delete_requested(sketch_id: String)
 signal stop_checkin_requested()
 signal stop_deposit_requested(amount: int)
 signal stop_withdraw_requested(amount: int)
@@ -169,6 +171,8 @@ var dialogue: IsleDialogueBoxScript
 var room_wipe_rect: ColorRect
 var _room_wipe_tw: Tween = null
 var _room_wipe_active: bool = false
+var _room_wipe_swapped: bool = false
+var _pending_room_swap_cb: Callable = Callable()
 
 var _modals: Dictionary = {}
 var _ctx: Dictionary = {}
@@ -290,6 +294,11 @@ func has_modal_built(key: String) -> bool:
 	return _modals.has(key) and is_instance_valid(_modals[key])
 
 
+func peek_modal(key: String) -> Variant:
+	## Non-materializing modal lookup (locked cross-module contract): returns an already-instantiated modal or null.
+	return _peek_modal(key)
+
+
 func _peek_modal(key: String) -> Variant:
 	if _modals.has(key) and is_instance_valid(_modals[key]):
 		return _modals[key]
@@ -314,7 +323,12 @@ func is_onboarding_checkin_open() -> bool:
 
 func is_terraforming_bar_hit(screen_pos: Vector2) -> bool:
 	var tb = _peek_modal("terraforming_bar")
-	return tb != null and bool(tb.hit_test_point(screen_pos))
+	return tb != null and bool(tb.hit_test_point(screen_to_ui(screen_pos)))
+
+
+func handle_terraforming_bar_click(screen_pos: Vector2) -> bool:
+	var tb = _peek_modal("terraforming_bar")
+	return tb != null and bool(tb.handle_click(screen_to_ui(screen_pos)))
 
 
 func get_initial_quality_mode() -> String:
@@ -587,12 +601,12 @@ func _ensure_built() -> void:
 	hud = IsleHudScript.new()
 	hud.name = "IsleHud"
 	ui_sub_viewport.add_child(hud)
+	_bind_idle_process_gate(hud)
 
 	context_menu = IsleContextMenuScript.new()
 	context_menu.name = "IsleContextMenu"
 	context_menu.action_selected.connect(func(act: Dictionary) -> void: world_context_action_selected.emit(act))
 	ui_sub_viewport.add_child(context_menu)
-	_bind_idle_process_gate(context_menu)
 
 	dialogue = IsleDialogueBoxScript.new()
 	dialogue.name = "IsleDialogueBox"
@@ -608,6 +622,7 @@ func _ensure_built() -> void:
 	room_wipe_rect.visible = false
 	ui_sub_viewport.add_child(room_wipe_rect)
 	_bind_idle_process_gate(room_wipe_rect)
+	_reorder_ui_layers()
 
 	_sync_viewport_sizes()
 	if get_viewport() != null:
@@ -628,6 +643,38 @@ func _ensure_built() -> void:
 	hud.saves_pressed.connect(func() -> void: save_open_requested.emit())
 
 
+func _reorder_ui_layers() -> void:
+	## Deterministic Z-order inside ui_sub_viewport so lazy modals never occlude dialogue or context_menu:
+	## world_bubble_overlay < hud < terraforming_bar < modals < character_studio < dialogue < context_menu < room_wipe_rect
+	if ui_sub_viewport == null:
+		return
+	var ordered: Array[Node] = []
+	if world_bubble_overlay != null and world_bubble_overlay.get_parent() == ui_sub_viewport:
+		ordered.append(world_bubble_overlay)
+	if hud != null and hud.get_parent() == ui_sub_viewport:
+		ordered.append(hud)
+	var tb = _peek_modal("terraforming_bar")
+	if tb != null and tb.get_parent() == ui_sub_viewport:
+		ordered.append(tb)
+	for k in _modals.keys():
+		if k == "terraforming_bar":
+			continue
+		var m = _modals[k]
+		if is_instance_valid(m) and m.get_parent() == ui_sub_viewport:
+			ordered.append(m)
+	if _character_studio != null and is_instance_valid(_character_studio) and _character_studio.get_parent() == ui_sub_viewport:
+		ordered.append(_character_studio)
+	if dialogue != null and dialogue.get_parent() == ui_sub_viewport:
+		ordered.append(dialogue)
+	if context_menu != null and context_menu.get_parent() == ui_sub_viewport:
+		ordered.append(context_menu)
+	if room_wipe_rect != null and room_wipe_rect.get_parent() == ui_sub_viewport:
+		ordered.append(room_wipe_rect)
+	for idx in range(ordered.size()):
+		if ordered[idx].get_index() != idx:
+			ui_sub_viewport.move_child(ordered[idx], idx)
+
+
 func _ensure_modal(key: String) -> Variant:
 	_ensure_built()
 	if _modals.has(key) and is_instance_valid(_modals[key]):
@@ -645,8 +692,7 @@ func _ensure_modal(key: String) -> Variant:
 	_modals[key] = m
 	if ui_sub_viewport != null:
 		ui_sub_viewport.add_child(m)
-		if room_wipe_rect != null and room_wipe_rect.get_parent() == ui_sub_viewport:
-			ui_sub_viewport.move_child(room_wipe_rect, ui_sub_viewport.get_child_count() - 1)
+		_reorder_ui_layers()
 	if m is CanvasItem:
 		_bind_idle_process_gate(m as CanvasItem)
 	_apply_ctrl_rect(m, ui_viewport_size)
@@ -687,6 +733,10 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 		"woodcraft_studio_modal":
 			m.custom_craft_requested.connect(func(pl: Dictionary) -> void: diy_custom_craft_requested.emit(pl))
 			m.back_to_recipes_requested.connect(func() -> void: open_diy(bool(m.at_workbench), "all", String(m.station_mode)))
+			if m.has_signal("sketch_save_requested"):
+				m.connect("sketch_save_requested", func(entry: Dictionary) -> void: woodcraft_sketch_save_requested.emit(entry))
+			if m.has_signal("sketch_delete_requested"):
+				m.connect("sketch_delete_requested", func(sid: String) -> void: woodcraft_sketch_delete_requested.emit(sid))
 			m.closed.connect(_sync_hud_modal_flags)
 		"critterpedia_modal":
 			m.closed.connect(_sync_hud_modal_flags)
@@ -1183,7 +1233,7 @@ func is_any_modal_open() -> bool:
 
 
 func is_input_blocked() -> bool:
-	return is_any_modal_open() or (dialogue != null and dialogue.is_open) or (context_menu != null and context_menu.is_open)
+	return _room_wipe_active or is_any_modal_open() or (dialogue != null and dialogue.is_open) or (context_menu != null and context_menu.is_open)
 
 
 func open_context_menu(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary = {}) -> void:
@@ -1211,12 +1261,15 @@ func close_all_modals(immediate: bool = false) -> void:
 	if context_menu != null:
 		context_menu.close_menu()
 		context_menu.clear_hover_hint()
+	if dialogue != null and dialogue.is_open:
+		dialogue.close_dialogue("")
 	for k in _modals.keys():
 		var m = _modals[k]
 		if not is_instance_valid(m) or k in ["terraforming_bar", "onboarding_ui"]:
 			continue
 		if k in ["daily_book", "profile_editor"]:
 			if m.visible:
+				IsleMotionScript.cancel_motion(m)
 				m.hide()
 		elif k == "cabin_shelf_tray":
 			if m.is_open:
@@ -1245,6 +1298,16 @@ func close_all_modals(immediate: bool = false) -> void:
 	_sync_hud_modal_flags()
 
 
+func _animate_modal_open_if_idle(ctrl: Control, duration_s: float = IsleMotionScript.MODAL_OPEN_DUR_S) -> void:
+	if ctrl == null or not is_instance_valid(ctrl):
+		return
+	if ctrl.has_meta("_isle_motion_tw"):
+		var tw_v: Variant = ctrl.get_meta("_isle_motion_tw")
+		if tw_v is Tween and (tw_v as Tween).is_valid():
+			return
+	IsleMotionScript.animate_modal_open(ctrl, duration_s)
+
+
 func open_cabin_shelf_tray(p_title: String, p_department: String, p_entries: Array[Dictionary], p_anchor_ui: Vector2, p_wallet_total: int, p_on_buy: Callable = Callable()) -> void:
 	close_all_modals(true)
 	cabin_shelf_tray.open_tray(p_title, p_department, p_entries, p_anchor_ui, p_wallet_total, p_on_buy)
@@ -1266,14 +1329,14 @@ func open_photo_album() -> void:
 func open_almanac() -> void:
 	close_all_modals(true)
 	mailbox_modal.open_almanac()
-	IsleMotionScript.animate_modal_open(mailbox_modal)
+	_animate_modal_open_if_idle(mailbox_modal)
 	_sync_hud_modal_flags()
 
 
 func open_settings() -> void:
 	close_all_modals(true)
 	settings_modal.open_modal()
-	IsleMotionScript.animate_modal_open(settings_modal, 0.165)
+	_animate_modal_open_if_idle(settings_modal, 0.165)
 	_sync_hud_modal_flags()
 
 
@@ -1346,8 +1409,8 @@ func open_cafe(_initial_mode: String = "dine_in") -> void:
 func sync_terraforming_bar(active: bool, target_ok: bool = true) -> void:
 	if not active and not has_modal_built("terraforming_bar"):
 		return
-	terraforming_bar.target_valid = target_ok
-	terraforming_bar.set_bar_active(active and not is_any_modal_open() and not dialogue.is_open)
+	var want_active := active and not is_any_modal_open() and (dialogue == null or not dialogue.is_open)
+	terraforming_bar.set_bar_state(want_active, target_ok)
 
 
 func open_concert(_p_mode: String = "live_concert") -> void:
@@ -1383,7 +1446,7 @@ func open_visitor(_p_visitor_id: String, _p_native_fruit: String = "fruit_apple"
 func open_town_hall(tab: String = "tune") -> void:
 	close_all_modals(true)
 	town_hall_modal.open_modal(tab)
-	IsleMotionScript.animate_modal_open(town_hall_modal, 0.185)
+	_animate_modal_open_if_idle(town_hall_modal, 0.185)
 	_sync_hud_modal_flags()
 
 
@@ -1404,7 +1467,7 @@ func toggle_reactions() -> void:
 func open_villagers(focus_vid: String = "") -> void:
 	close_all_modals(true)
 	villager_modal.open_modal(focus_vid)
-	IsleMotionScript.animate_modal_open(villager_modal, 0.185)
+	_animate_modal_open_if_idle(villager_modal, 0.185)
 	_sync_hud_modal_flags()
 
 
@@ -1413,14 +1476,14 @@ func open_gift_picker(vid: String, disp_name: String) -> void:
 	gift_picker_modal.open_for_villager(vid, disp_name)
 	gift_picker_opened.emit(vid)
 	if gift_picker_modal.is_open:
-		IsleMotionScript.animate_modal_open(gift_picker_modal, 0.165)
+		_animate_modal_open_if_idle(gift_picker_modal, 0.165)
 	_sync_hud_modal_flags()
 
 
 func open_airport() -> void:
 	close_all_modals(true)
 	airport_modal.open_modal()
-	IsleMotionScript.animate_modal_open(airport_modal, 0.185)
+	_animate_modal_open_if_idle(airport_modal, 0.185)
 	_sync_hud_modal_flags()
 
 
@@ -1446,28 +1509,28 @@ func open_shop(_tab: String = "buy", _dropoff: bool = false, _nat_fruit: String 
 func open_nook_stop(tab: String = "abd") -> void:
 	close_all_modals(true)
 	nook_stop_modal.open_modal(tab)
-	IsleMotionScript.animate_modal_open(nook_stop_modal)
+	_animate_modal_open_if_idle(nook_stop_modal)
 	_sync_hud_modal_flags()
 
 
 func open_home(tab: String = "storage") -> void:
 	close_all_modals(true)
 	home_modal.open_modal(tab)
-	IsleMotionScript.animate_modal_open(home_modal)
+	_animate_modal_open_if_idle(home_modal)
 	_sync_hud_modal_flags()
 
 
 func open_renovation(tab: String = "structure") -> void:
 	close_all_modals(true)
 	renovation_modal.open_modal(tab)
-	IsleMotionScript.animate_modal_open(renovation_modal)
+	_animate_modal_open_if_idle(renovation_modal)
 	_sync_hud_modal_flags()
 
 
 func open_mailbox() -> void:
 	close_all_modals(true)
 	mailbox_modal.open_modal()
-	IsleMotionScript.animate_modal_open(mailbox_modal)
+	_animate_modal_open_if_idle(mailbox_modal)
 	_sync_hud_modal_flags()
 
 
@@ -1482,7 +1545,7 @@ func toggle_tool_ring() -> void:
 	else:
 		close_all_modals(true)
 		tool_ring_ui.open_ring()
-		IsleMotionScript.animate_modal_open(tool_ring_ui, 0.15)
+		_animate_modal_open_if_idle(tool_ring_ui, 0.15)
 	_sync_hud_modal_flags()
 
 
@@ -1493,7 +1556,7 @@ func open_diy(at_workbench: bool = true, initial_tab: String = "", station_mode:
 		return
 	close_all_modals(true)
 	diy_modal.open_modal(at_workbench, initial_tab, station_mode)
-	IsleMotionScript.animate_modal_open(diy_modal)
+	_animate_modal_open_if_idle(diy_modal)
 	_sync_hud_modal_flags()
 
 
@@ -1507,7 +1570,7 @@ func open_woodcraft_studio(at_workbench: bool = true, station_mode: String = "wo
 func open_critterpedia(tab_id: String = "fish") -> void:
 	close_all_modals(true)
 	critterpedia_modal.open_modal(tab_id)
-	IsleMotionScript.animate_modal_open(critterpedia_modal)
+	_animate_modal_open_if_idle(critterpedia_modal)
 	_sync_hud_modal_flags()
 
 
@@ -1519,7 +1582,7 @@ func toggle_pockets() -> void:
 	else:
 		close_all_modals(true)
 		pocket_modal.open_modal()
-		IsleMotionScript.animate_modal_open(pocket_modal, 0.165)
+		_animate_modal_open_if_idle(pocket_modal, 0.165)
 	_sync_hud_modal_flags()
 
 
@@ -1537,7 +1600,7 @@ func toggle_phone() -> void:
 func open_miles(initial_tab: String = "") -> void:
 	close_all_modals(true)
 	miles_modal.open_modal(initial_tab)
-	IsleMotionScript.animate_modal_open(miles_modal)
+	_animate_modal_open_if_idle(miles_modal)
 	_sync_hud_modal_flags()
 
 
@@ -1545,7 +1608,7 @@ func open_map() -> void:
 	close_all_modals(true)
 	var pc: Vector2i = _player_cell_getter.call() if _player_cell_getter.is_valid() else Vector2i(56, 60)
 	map_modal.open_modal(pc)
-	IsleMotionScript.animate_modal_open(map_modal)
+	_animate_modal_open_if_idle(map_modal)
 	_sync_hud_modal_flags()
 
 
@@ -1553,7 +1616,7 @@ func open_passport() -> void:
 	close_all_modals(true)
 	_apply_modal_setup("passport_modal", passport_modal)
 	passport_modal.open_modal()
-	IsleMotionScript.animate_modal_open(passport_modal)
+	_animate_modal_open_if_idle(passport_modal)
 	_sync_hud_modal_flags()
 
 
@@ -1604,24 +1667,34 @@ func run_room_transition(swap_cb: Callable) -> void:
 	if room_wipe_rect == null or DisplayServer.get_name() == "headless" or not is_inside_tree():
 		swap_cb.call()
 		return
-	if _room_wipe_active:
-		swap_cb.call()
+	if _room_wipe_active and not _room_wipe_swapped:
+		# Replace queued swap cleanly instead of running out-of-order synchronously before midpoint!
+		_pending_room_swap_cb = swap_cb
 		return
 	_room_wipe_active = true
+	_room_wipe_swapped = false
+	_pending_room_swap_cb = swap_cb
 	if is_instance_valid(_room_wipe_tw):
 		_room_wipe_tw.kill()
 	room_wipe_rect.visible = true
-	room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.0)
+	room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_STOP
+	if room_wipe_rect.color.a <= 0.01:
+		room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.0)
 	_room_wipe_tw = create_tween()
 	_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.90, 0.09).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	_room_wipe_tw.tween_callback(func() -> void:
-		if swap_cb.is_valid():
-			swap_cb.call()
+		_room_wipe_swapped = true
+		var cb := _pending_room_swap_cb
+		_pending_room_swap_cb = Callable()
+		if cb.is_valid():
+			cb.call()
 	)
 	_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.0, 0.15).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
 	_room_wipe_tw.tween_callback(func() -> void:
 		room_wipe_rect.visible = false
+		room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_room_wipe_active = false
+		_room_wipe_swapped = false
 	)
 
 
@@ -1631,6 +1704,7 @@ func pulse_room_reveal() -> void:
 	if is_instance_valid(_room_wipe_tw):
 		_room_wipe_tw.kill()
 	room_wipe_rect.visible = true
+	room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.88)
 	_room_wipe_tw = create_tween()
 	_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.0, 0.17).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
@@ -1656,6 +1730,10 @@ func _play_close_sfx() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _room_wipe_active:
+		if get_viewport() != null:
+			get_viewport().set_input_as_handled()
+		return
 	if not (event is InputEventKey):
 		return
 	var ke := event as InputEventKey
@@ -1663,13 +1741,18 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if is_modal_open("daily_book"):
 		if ke.keycode == KEY_ESCAPE:
+			IsleMotionScript.cancel_motion(daily_book)
 			daily_book.hide()
 			get_viewport().set_input_as_handled()
 		return
 	if is_modal_open("profile_editor"):
 		if ke.keycode == KEY_ESCAPE:
-			profile_editor.hide()
-			_play_close_sfx()
+			if profile_editor.has_method("close_editor"):
+				profile_editor.call("close_editor")
+			else:
+				IsleMotionScript.cancel_motion(profile_editor)
+				profile_editor.hide()
+				_play_close_sfx()
 			get_viewport().set_input_as_handled()
 		return
 	var ui_vp := get_ui_viewport()
@@ -1692,8 +1775,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	match ke.keycode:
 		KEY_ESCAPE:
 			if any_modal:
+				var modal_plays_close := is_modal_open("settings_modal")
 				close_all_modals()
-				_play_close_sfx()
+				if not modal_plays_close:
+					_play_close_sfx()
 				get_viewport().set_input_as_handled()
 			elif hud != null and hud.has_method("is_building_place_active") and bool(hud.call("is_building_place_active")):
 				hud.cancel_building_place_requested.emit()
@@ -1751,8 +1836,7 @@ func _ensure_character_studio() -> Control:
 	_character_studio.name = "IsleCharacterStudio"
 	if ui_sub_viewport != null:
 		ui_sub_viewport.add_child(_character_studio)
-		if room_wipe_rect != null and room_wipe_rect.get_parent() == ui_sub_viewport:
-			ui_sub_viewport.move_child(room_wipe_rect, ui_sub_viewport.get_child_count() - 1)
+		_reorder_ui_layers()
 	_bind_idle_process_gate(_character_studio)
 	_character_studio.canceled.connect(func() -> void: close_character_studio())
 	_character_studio.applied.connect(func(rec_d: Dictionary, disp_nm: String, _mk_copy: bool) -> void:

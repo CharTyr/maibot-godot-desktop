@@ -70,6 +70,8 @@ var _pill_miles_rect: Rect2 = Rect2()
 var _pill_mute_rect: Rect2 = Rect2()
 var _pill_close_rect: Rect2 = Rect2()
 var _mini_map_tex: ImageTexture = null
+var _mini_map_sig: String = ""
+var _last_audible_sfx_level: String = "medium"
 
 var _focus_idx: int = 1
 var _hover_idx: int = -1
@@ -101,9 +103,25 @@ func setup(p_clock: IsleClockScript, p_miles: IsleNookMilesScript, p_onb: IsleOn
 	nook_miles = p_miles
 	onboarding = p_onb
 	wallet = p_wallet
-	tile_map = p_tile_map
-	if tile_map != null:
+	if tile_map != p_tile_map:
+		tile_map = p_tile_map
+		_mini_map_sig = ""
+		_mini_map_tex = null
+
+
+func _ensure_mini_map_tex() -> ImageTexture:
+	if tile_map == null:
+		return null
+	var sig := "%d|%d|%d|%d" % [
+		tile_map.get_instance_id(),
+		int(tile_map.get("terrain_revision")) if tile_map.get("terrain_revision") != null else 0,
+		int(tile_map.get("nav_revision")) if tile_map.get("nav_revision") != null else 0,
+		tile_map.placements.size(),
+	]
+	if _mini_map_tex == null or sig != _mini_map_sig:
+		_mini_map_sig = sig
 		_mini_map_tex = IsleMapModalScript.render_tile_map_texture(tile_map)
+	return _mini_map_tex
 
 
 func set_live_portrait(tex: Texture2D) -> void:
@@ -113,6 +131,12 @@ func set_live_portrait(tex: Texture2D) -> void:
 
 
 func open_phone() -> void:
+	# Kill any in-flight close tween & restore input/visuals before reopening (prevents S1-P0-33 invisible deadlock!)
+	IsleMotionScript.cancel_motion(self, true)
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	modulate.a = 1.0
+	scale = Vector2.ONE
+	position.y = 0.0
 	is_open = true
 	visible = true
 	_hover_idx = -1
@@ -121,9 +145,8 @@ func open_phone() -> void:
 	_kstate.reset(self)
 	_open_anim_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
 	_animating_open = (DisplayServer.get_name() != "headless")
+	set_process(_animating_open)
 	ValleyPocketUiTheme.play_sfx("drawer", self)
-	if tile_map != null:
-		_mini_map_tex = IsleMapModalScript.render_tile_map_texture(tile_map)
 	_compute_layout()
 	queue_redraw()
 
@@ -139,6 +162,8 @@ func _set_page(new_page: int) -> void:
 	_page_slide_dir = 1.0 if (np > _page or (_page == _page_count() - 1 and np == 0)) else -1.0
 	_page = np
 	_page_slide_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+	if _page_slide_t < 1.0:
+		set_process(true)
 	_hover_idx = -1
 	var p_start := _page * APPS_PER_PAGE
 	var p_end := mini(APPS.size() - 1, p_start + APPS_PER_PAGE - 1)
@@ -153,11 +178,13 @@ func finish_open_animation_immediately() -> void:
 	_open_anim_t = 1.0
 	_animating_open = false
 	_page_slide_t = 1.0
+	set_process(false)
 	queue_redraw()
 
 
 func _process(delta: float) -> void:
 	if not is_open:
+		set_process(false)
 		return
 	var dirty := false
 	if _animating_open:
@@ -171,6 +198,8 @@ func _process(delta: float) -> void:
 		dirty = true
 	if dirty:
 		queue_redraw()
+	else:
+		set_process(false)
 
 
 func close_phone() -> void:
@@ -178,6 +207,7 @@ func close_phone() -> void:
 		return
 	is_open = false
 	_animating_open = false
+	set_process(false)
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -206,7 +236,11 @@ func _launch_idx(idx: int) -> void:
 	var aid := String((APPS[idx] as Dictionary)["id"])
 	if _is_app_unlocked(aid):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
+		# Synchronous close before launching target app prevents 115ms fade-over & reopen races!
+		var prev_imm := IsleMotionScript.force_immediate_close
+		IsleMotionScript.force_immediate_close = true
 		close_phone()
+		IsleMotionScript.force_immediate_close = prev_imm
 		app_selected.emit(aid)
 		app_launched.emit(aid)
 	else:
@@ -234,6 +268,8 @@ func _move_cursor(dx: int, dy: int) -> void:
 		_page_slide_dir = 1.0 if dx > 0 else -1.0
 		_page = next_page
 		_page_slide_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+		if _page_slide_t < 1.0:
+			set_process(true)
 		ValleyPocketUiTheme.play_sfx("tab", self)
 	else:
 		ValleyPocketUiTheme.play_sfx("select", self)
@@ -435,9 +471,13 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if _pill_mute_rect.has_point(mb.position):
+			if ValleyPocketUiTheme.sfx_volume_level in ["soft", "medium", "full"]:
+				_last_audible_sfx_level = ValleyPocketUiTheme.sfx_volume_level
 			ValleyPocketUiTheme.sfx_muted = not ValleyPocketUiTheme.sfx_muted
-			var restore_sfx := ValleyPocketUiTheme.sfx_volume_level if (not ValleyPocketUiTheme.sfx_volume_level.is_empty() and ValleyPocketUiTheme.sfx_volume_level != "off") else "soft"
-			ValleyPocketUiTheme.apply_bus_volume_levels(ValleyPocketUiTheme.ambience_volume_level, "off" if ValleyPocketUiTheme.sfx_muted else restore_sfx)
+			var keep_sfx := ValleyPocketUiTheme.sfx_volume_level
+			if not ValleyPocketUiTheme.sfx_muted and keep_sfx == "off":
+				keep_sfx = _last_audible_sfx_level
+			ValleyPocketUiTheme.apply_bus_volume_levels(ValleyPocketUiTheme.ambience_volume_level, keep_sfx)
 			if not ValleyPocketUiTheme.sfx_muted:
 				ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
@@ -698,7 +738,7 @@ func _draw_top_screen_content(f: Font) -> void:
 	var tx := roundf(preview_box.end.x + (11.0 if _is_compact else 14.0))
 	var max_rw := maxf(48.0, body.end.x - tx - 2.0)
 
-	if aid == "map" and _mini_map_tex != null:
+	if aid == "map" and _ensure_mini_map_tex() != null:
 		M._draw_round_box(self, preview_box, Color("#607E8E"), Color("#686054"), 1, 7)
 		var map_pad := 3.0
 		var map_h := minf(preview_box.size.y - map_pad * 2.0, (preview_box.size.x - map_pad * 2.0) * 96.0 / 112.0)
@@ -771,7 +811,7 @@ func _draw_top_screen_content(f: Font) -> void:
 		var dl_sp := 16.0
 		var dl_y0 := roundf(div_y + 5.0 + maxf(0.0, (mid_h - float(mini(max_dl, desc_lines.size())) * dl_sp) * 0.5))
 		for li in range(mini(max_dl, desc_lines.size())):
-			var ln := desc_lines[li] if li < max_dl - 1 or desc_lines.size() <= max_dl else M.fit_text_px(app_desc, max_rw, 12)
+			var ln := desc_lines[li] if (li < max_dl - 1 or desc_lines.size() <= max_dl) else M.fit_text_px(desc_lines[li] + "..", max_rw, 12)
 			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(dl_y0 + float(li) * dl_sp, dl_sp, 12)), ln, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	# Bottom Crisp Framed Dual Wallet Strip (G + 印记)

@@ -1,14 +1,12 @@
 extends SceneTree
-## M6 Headless Verification Part 2 (Hardened v2):
-## - P1-04 Non-Saturday (Wednesday) 3★ Debut Full Live Lifecycle (64-step playback keeps Xian & stage alive, settles atomically ONLY at end!)
+## M6 Headless Verification Part 2 (Hardened v3):
+## - P1-04 Non-Saturday (Wednesday) Debut Full Live Lifecycle (64-step playback keeps Xian & stage alive, settles atomically ONLY at end!)
 ## - P1-05 Same-Day Clock Rollback Guard (Sat 22:00 observed -> rolled back to Sat 19:00 STILL rejected everywhere including Gateway!)
 ## - P2-03 Mystery Island Departure stops live concert & Return in same window rebuilds stage cleanly
 ## - P2-04 Selected Vinyl Priority Registration, Duplicate Rejection, Unknown Song Rejection & Home-Only Jukebox Playback
-## - P1-02 Real Wall-Item HHA Bonus (0/1/3/4 wall items via real `home.apply_interior_op`, NO manual `layer` injection!)
-## - 100% REAL Canonical Non-Overlapping Furniture via `home.apply_interior_op` achieving S-Rank >= 150,000
-## - Genuine Saturday 04:59 -> Sunday 05:00 `check_and_apply_day_rollover()` HHA Sunday Evaluation & 7-Trophy Ladder
+## - Complete Retirement of HHA Home Grading (zero Sunday spam, zero 'hha' UI tab, backward-compat save shell validation kept)
 ## - P1-06 Corrupt Jukebox / Skipped-Tier Trophy / Designer-App-Mismatch Validation Rejection
-## - Dual-Res (1320x828 & 540x360) Zero-Overflow UI Gate for `IsleConcertModal` & `IsleHomeModal` 3rd Tab ("hha").
+## - Dual-Res (1320x828 & 540x360) Zero-Overflow UI Gate for 3-Tab `IsleHomeModal` (NO 'hha' tab).
 
 const IsleKernelScript = preload("res://scripts/isle/core/isle_kernel.gd")
 const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
@@ -20,6 +18,26 @@ const IsleHomeModalScript = preload("res://scripts/isle/ui/isle_home_modal.gd")
 
 var _pass: int = 0
 var _fail: int = 0
+var _tmp_root: String = ""
+
+
+static func _rm_tree(abs_dir: String) -> void:
+	if abs_dir.is_empty() or not DirAccess.dir_exists_absolute(abs_dir):
+		return
+	var d := DirAccess.open(abs_dir)
+	if d != null:
+		d.list_dir_begin()
+		var fn := d.get_next()
+		while not fn.is_empty():
+			if fn != "." and fn != "..":
+				var child := abs_dir.path_join(fn)
+				if d.current_is_dir():
+					_rm_tree(child)
+				else:
+					DirAccess.remove_absolute(child)
+			fn = d.get_next()
+		d.list_dir_end()
+	DirAccess.remove_absolute(abs_dir)
 
 
 func _assert(cond: bool, msg: String) -> void:
@@ -99,11 +117,12 @@ func _place_real_item(kernel: Node, room_id: String, item_id: String, pref_x2: i
 
 
 func _run() -> void:
-	print("=== MaiValley ACNH M6 Concert, Jukebox, HHA Feng Shui & 7-Trophy Check (v2) ===")
-	var tmp_root := "user://isle_m6_hha_test_%d_%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id()]
+	print("=== MaiValley ACNH M6 Concert, Jukebox & Retired-HHA Compat Check (v3) ===")
+	_tmp_root = OS.get_user_data_dir().path_join("isle_m6_hha_test_%d_%d" % [int(Time.get_unix_time_from_system()), Time.get_ticks_usec()])
+	DirAccess.make_dir_recursive_absolute(_tmp_root)
 	var kernel := IsleKernelScript.new()
 	root.add_child(kernel)
-	var bres := kernel.boot(null, PackedStringArray(["--isle-skip-onboarding", "--no-resident-gateway", "--isle-slot=m6_h1", "--isle-seed=20260602"]), tmp_root)
+	var bres := kernel.boot(null, PackedStringArray(["--isle-skip-onboarding", "--no-resident-gateway", "--isle-slot=m6_h1", "--isle-seed=20260602", "--isle-sim-utc=1781488800"]), _tmp_root)
 	_assert(bool(bres.get("ok", false)), "Kernel boots cleanly for M6 HHA & concert check")
 	if not bool(bres.get("ok", false)):
 		_finish(kernel)
@@ -232,6 +251,7 @@ func _run() -> void:
 	# P2-04: Jukebox audio stays SILENT when interior_stage.site_id != "home:player" (e.g. tailor_shop / shop_t2)!
 	kernel._indoor_jukebox_step = 0
 	kernel._indoor_jukebox_acc = 0.0
+	_assert(kernel.interior_stage != null, "P2-04: interior_stage present for jukebox site-isolation check")
 	if kernel.interior_stage != null:
 		kernel.interior_stage.is_active = true
 		kernel.interior_stage.site_id = "tailor_shop"
@@ -241,6 +261,9 @@ func _run() -> void:
 		kernel._tick_indoor_jukebox_audio(1.0)
 		_assert(kernel._indoor_jukebox_step > 0, "P2-04: Jukebox advances cleanly inside home:player")
 		kernel.interior_stage.is_active = false
+		kernel._stop_indoor_jukebox_midi()
+	else:
+		_assert(false, "P2-04: skipped jukebox site-isolation checks because interior_stage was null")
 
 	# P1-06: Unknown song ID & invalid collected_songs (`{"song_99": false}`) rejected by IsleConcert.validate_state()!
 	var bad_con := IsleConcertScript.new()
@@ -323,13 +346,19 @@ func _run() -> void:
 		var hpr := hmod.get_panel_rect()
 		_assert(hpr.position.x >= 0.0 and hpr.position.y >= 0.0 and hpr.end.x <= sz.x and hpr.end.y <= sz.y, "HomeModal(upgrade) fits inside %dx%d" % [int(sz.x), int(sz.y)])
 		_assert(hmod._cta_rect.end.x <= hpr.end.x and hmod._cta_rect.end.y <= hpr.end.y, "HomeModal(upgrade) CTA inside panel at %dx%d" % [int(sz.x), int(sz.y)])
-	hmod.queue_free()
+	root.remove_child(hmod)
+	hmod.free()
 
 	_finish(kernel)
 
 
 func _finish(kernel: Node) -> void:
 	if kernel != null and is_instance_valid(kernel):
-		kernel.queue_free()
+		if kernel.has_method("shutdown_kernel"):
+			kernel.call("shutdown_kernel")
+		if kernel.get_parent() != null:
+			kernel.get_parent().remove_child(kernel)
+		kernel.free()
+	_rm_tree(_tmp_root)
 	print("M6_HHA_CONCERT_CHECK_RESULT pass=%d fail=%d" % [_pass, _fail])
 	quit(0 if _fail == 0 else 1)

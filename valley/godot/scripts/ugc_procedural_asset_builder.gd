@@ -13,15 +13,85 @@ static func _decl_v2(): return load("res://scripts/ugc_declarative_v2.gd")
 const MAX_PRIMITIVES_PER_BLUEPRINT: int = 384
 const MAX_PACKAGE_CACHE_ENTRIES: int = 512
 
+const BUILTIN_ARCHETYPES: PackedStringArray = [
+	"ugc_bookshelf",
+	"ugc_market_stall",
+	"ugc_shopfront_bay",
+	"ugc_balcony_railing",
+	"ugc_cushioned_bench",
+	"ugc_planter_trellis",
+	"ugc_pergola_walk",
+	"ugc_long_table",
+	"ugc_arch_double_doors",
+	"ugc_tactical_crate_stack",
+	"ugc_bombsite_pad_marker",
+	"ugc_sandbag_barricade",
+	"ugc_shipping_container",
+	"ugc_compound_wall_segment",
+	"ugc_desert_palm_tree",
+	"ugc_desert_barrel_cluster",
+	"ugc_interior_partition",
+	"ugc_indoor_daylight_window",
+	"ugc_diy_workbench",
+]
+
 static var _pkg_cache: Dictionary = {}
+static var _pkg_cache_order: Array[String] = []
 static var cache_hits: int = 0
 static var cache_misses: int = 0
 
 
 static func clear_package_cache() -> void:
 	_pkg_cache.clear()
+	_pkg_cache_order.clear()
 	cache_hits = 0
 	cache_misses = 0
+
+
+static func evict_block(bid: String) -> void:
+	if bid.is_empty() or _pkg_cache.is_empty():
+		return
+	var prefix := bid + "|"
+	var to_del: Array[String] = []
+	for k in _pkg_cache.keys():
+		if String(k).begins_with(prefix):
+			to_del.append(String(k))
+	for dk in to_del:
+		_pkg_cache.erase(dk)
+		_pkg_cache_order.erase(dk)
+
+
+static func _clone_pkg_wrapper(pkg: Dictionary) -> Dictionary:
+	return {
+		"mesh": pkg.get("mesh", null),
+		"aabb": (pkg.get("aabb", {}) as Dictionary).duplicate(true),
+		"sockets": (pkg.get("sockets", []) as Array).duplicate(true),
+		"lights": (pkg.get("lights", []) as Array).duplicate(true),
+		"used_ramps": (pkg.get("used_ramps", []) as Array).duplicate(true),
+		"collider_boxes": (pkg.get("collider_boxes", []) as Array).duplicate(true),
+		"surface_planes": (pkg.get("surface_planes", []) as Array).duplicate(true),
+		"effective_params": (pkg.get("effective_params", {}) as Dictionary).duplicate(true),
+	}
+
+
+static func _compute_bp_content_hash(b_meta: Dictionary) -> String:
+	var explicit_h := String(b_meta.get("bp_hash", "")).strip_edges()
+	if not explicit_h.is_empty():
+		return explicit_h.substr(0, 16)
+	var fp_payload := [
+		String(b_meta.get("archetype", "ugc_primitive_assembly")),
+		String(b_meta.get("mount", "ground")),
+		String(b_meta.get("glass_mode", "warm")),
+		bool(b_meta.get("is_surface_host", false)),
+		bool(b_meta.get("pixel_guard", true)),
+		b_meta.get("params", {}),
+		b_meta.get("primitives", []),
+		b_meta.get("declarative_sockets", b_meta.get("sockets", [])),
+		b_meta.get("declarative_lights", b_meta.get("lights", [])),
+		b_meta.get("declarative_surface_planes", b_meta.get("surface_planes", [])),
+		b_meta.get("collider_boxes", []),
+	]
+	return JSON.stringify(fp_payload, "", true, true).sha256_text().substr(0, 16)
 
 
 static func get_cache_stats() -> Dictionary:
@@ -460,19 +530,22 @@ static func build_ugc_package(
 ) -> Dictionary:
 	var bid_key: String = String(b_meta.get("id", ""))
 	var rev_tag: int = int(b_meta.get("_bp_rev", 0))
+	var can_cache: bool = not bid_key.is_empty() and (rev_tag > 0 or not String(b_meta.get("bp_hash", "")).is_empty())
 	var cache_key: String = ""
-	if override_params.is_empty():
-		cache_key = "%s|%d|%d" % [bid_key, rev_tag, ugc_seed]
-	else:
-		var ov_keys: Array = override_params.keys()
-		ov_keys.sort()
-		var ov_parts: PackedStringArray = PackedStringArray()
-		for ok in ov_keys:
-			ov_parts.append("%s=%s" % [String(ok), str(override_params[ok])])
-		cache_key = "%s|%d|%d|%s" % [bid_key, rev_tag, ugc_seed, "&".join(ov_parts)]
-	if not bid_key.is_empty() and rev_tag > 0 and _pkg_cache.has(cache_key):
-		cache_hits += 1
-		return _pkg_cache[cache_key]
+	if can_cache:
+		var bp_fp: String = _compute_bp_content_hash(b_meta)
+		var ov_json: String = ""
+		if not override_params.is_empty():
+			var ov_keys: Array = override_params.keys()
+			ov_keys.sort()
+			var ov_pairs: Array = []
+			for ok in ov_keys:
+				ov_pairs.append([String(ok), override_params[ok]])
+			ov_json = JSON.stringify(ov_pairs, "", true, true)
+		cache_key = "%s|%d|%s|%d|%s" % [bid_key, rev_tag, bp_fp, ugc_seed, ov_json]
+		if _pkg_cache.has(cache_key):
+			cache_hits += 1
+			return _clone_pkg_wrapper(_pkg_cache[cache_key] as Dictionary)
 
 	var p: Dictionary = _decl_v2().resolve_effective_params(b_meta, override_params)
 	cache_misses += 1
@@ -547,6 +620,7 @@ static func build_ugc_package(
 	for slot_k in ["palette", "glass", "foliage"]:
 		if int(ctx.counts[slot_k]) > 0:
 			var st: SurfaceTool = ctx.sts[slot_k]
+			st.index()
 			var surf_idx: int = mesh.get_surface_count()
 			st.commit(mesh)
 			var tag_mat: StandardMaterial3D = StandardMaterial3D.new()
@@ -570,10 +644,19 @@ static func build_ugc_package(
 		"surface_planes": ctx.surface_planes,
 		"effective_params": p
 	}
-	if not bid_key.is_empty() and rev_tag > 0:
+	if can_cache:
 		if _pkg_cache.size() >= MAX_PACKAGE_CACHE_ENTRIES:
-			_pkg_cache.clear()
+			var evict_n: int = maxi(1, MAX_PACKAGE_CACHE_ENTRIES / 4)
+			while evict_n > 0 and not _pkg_cache_order.is_empty():
+				var old_k: String = _pkg_cache_order.pop_front()
+				_pkg_cache.erase(old_k)
+				evict_n -= 1
+			if _pkg_cache.size() >= MAX_PACKAGE_CACHE_ENTRIES:
+				_pkg_cache.clear()
+				_pkg_cache_order.clear()
 		_pkg_cache[cache_key] = built_pkg
+		_pkg_cache_order.append(cache_key)
+		return _clone_pkg_wrapper(built_pkg)
 	return built_pkg
 
 

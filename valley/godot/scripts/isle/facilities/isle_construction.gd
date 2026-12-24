@@ -24,6 +24,7 @@ var active_project: Dictionary = {}
 var built_bridges: Array[Dictionary] = [] # [{id, style, cx, cz, dir, span}]
 var built_inclines: Array[Dictionary] = [] # [{id, style, cx, cz, dir, cells:[[x,z]...]}]
 var _proj_seq: int = 0
+var _import_errors: Array[String] = []
 
 
 func reset_fresh(_seed: int = 0) -> void:
@@ -31,6 +32,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	built_bridges.clear()
 	built_inclines.clear()
 	_proj_seq = 0
+	_import_errors.clear()
 
 
 static func canonical_bridge_dir(dir: String) -> String:
@@ -78,6 +80,8 @@ static func validate_bridge_site(tile_map: IsleTileMapScript, cx: int, cz: int, 
 			var g := tile_map.get_ground(bx, bz)
 			if g != IsleTileMapScript.Ground.RIVER and g != IsleTileMapScript.Ground.POND:
 				return {"ok": false, "reason": "span_must_be_water"}
+			if tile_map.get_height(bx, bz) != anchor_lv:
+				return {"ok": false, "reason": "span_height_mismatch"}
 			if tile_map.is_bridge_cell(bx, bz) or not tile_map.get_any_placement_at(bx, bz).is_empty():
 				return {"ok": false, "reason": "span_occupied"}
 			span_cells.append(Vector2i(bx, bz))
@@ -267,12 +271,14 @@ func start_incline_project(style_id: String, cx: int, cz: int, dir: String, tile
 func donate_to_project(amount: int, wallet: IsleWalletScript, nook_miles: IsleNookMilesScript = null) -> Dictionary:
 	if active_project.is_empty() or wallet == null:
 		return {"ok": false, "reason": "no_active_project"}
+	if amount <= 0:
+		return {"ok": false, "reason": "invalid_amount"}
 	var cost := int(active_project.get("cost", 98000))
 	var don := int(active_project.get("donated", 0))
 	var remain := maxi(0, cost - don)
 	if remain <= 0:
 		return {"ok": false, "reason": "already_funded"}
-	var pay := mini(maxi(1, amount), remain)
+	var pay := mini(amount, remain)
 	if not wallet.spend_any(pay):
 		return {"ok": false, "reason": "insufficient_bells"}
 	active_project["donated"] = don + pay
@@ -286,7 +292,8 @@ func _remove_project_site_markers(tile_map: IsleTileMapScript, proj: Dictionary)
 	var removed: Array[Dictionary] = []
 	if tile_map == null:
 		return removed
-	var pids: Array = proj.get("site_pids", []) as Array
+	var pids_v: Variant = proj.get("site_pids", [])
+	var pids: Array = (pids_v as Array) if (pids_v is Array) else []
 	if pids.is_empty():
 		var spid := String(proj.get("site_pid", ""))
 		if not spid.is_empty():
@@ -303,11 +310,14 @@ func _remove_project_site_markers(tile_map: IsleTileMapScript, proj: Dictionary)
 func cancel_active_project(tile_map: IsleTileMapScript) -> Dictionary:
 	if active_project.is_empty():
 		return {"ok": false, "reason": "no_active_project"}
+	if int(active_project.get("donated", 0)) >= int(active_project.get("cost", 1)):
+		return {"ok": false, "reason": "already_funded"}
 	if tile_map == null:
 		return {"ok": false, "reason": "missing_tile_map"}
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
-	var expected_pids: Array = active_project.get("site_pids", []) as Array
+	var expected_v: Variant = active_project.get("site_pids", [])
+	var expected_pids: Array = (expected_v as Array) if (expected_v is Array) else []
 	if expected_pids.is_empty():
 		var sp0 := String(active_project.get("site_pid", ""))
 		if not sp0.is_empty():
@@ -327,6 +337,8 @@ func complete_funded_project(tile_map: IsleTileMapScript) -> Dictionary:
 	## Restores all site markers if validation fails so funded projects NEVER silently lose their sign!
 	if active_project.is_empty() or tile_map == null:
 		return {"ok": false, "reason": "none"}
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "map_write_fenced"}
 	if int(active_project.get("donated", 0)) < int(active_project.get("cost", 1)):
 		return {"ok": false, "reason": "not_funded"}
 	var proj := active_project.duplicate(true)
@@ -338,6 +350,8 @@ func complete_funded_project(tile_map: IsleTileMapScript) -> Dictionary:
 	var dir := String(proj.get("dir", "east"))
 	var style := String(proj.get("style", "log_bridge"))
 	var touched: Dictionary = {}
+	for rm in removed_markers:
+		touched[IsleTileMapScript.cell_to_acre(int(rm.get("cx", cx)), int(rm.get("cz", cz)))] = true
 
 	if kind == "bridge":
 		var span := int(proj.get("span", 3))
@@ -362,11 +376,22 @@ func complete_funded_project(tile_map: IsleTileMapScript) -> Dictionary:
 				tile_map.add_placement(rm)
 			return chk
 		var cells_arr: Array = []
+		var placed_ramps: Array[Vector2i] = []
 		for c_v in (chk["cells"] as Array):
 			var c: Vector2i = c_v as Vector2i
 			tile_map.set_ramp(c.x, c.y, dir, style)
+			if tile_map.get_ramp_at(c.x, c.y).is_empty():
+				for pr in placed_ramps:
+					tile_map.clear_ramp(pr.x, pr.y)
+				for rm in removed_markers:
+					tile_map.add_placement(rm)
+				return {"ok": false, "reason": "set_ramp_failed"}
+			placed_ramps.append(c)
 			cells_arr.append([c.x, c.y])
 			touched[IsleTileMapScript.cell_to_acre(c.x, c.y)] = true
+		for lc_v in (chk.get("landing_cells", []) as Array):
+			var lc: Vector2i = lc_v as Vector2i
+			touched[IsleTileMapScript.cell_to_acre(lc.x, lc.y)] = true
 		built_inclines.append({"id": String(proj["id"]), "style": style, "cx": cx, "cz": cz, "dir": dir, "cells": cells_arr})
 
 	active_project = {}
@@ -374,7 +399,7 @@ func complete_funded_project(tile_map: IsleTileMapScript) -> Dictionary:
 
 
 static func auto_find_bridge_site(tile_map: IsleTileMapScript) -> Dictionary:
-	## Scans island rivers for a valid 2..4 tile bridge crossing (preferring near Plaza!)
+	## Scans island freshwater (rivers & ponds) for a valid 2..5 tile bridge crossing (preferring near Plaza!)
 	if tile_map == null:
 		return {"ok": false}
 	var po := tile_map.get_plaza_origin()
@@ -382,10 +407,17 @@ static func auto_find_bridge_site(tile_map: IsleTileMapScript) -> Dictionary:
 	var best_d := 1e9
 	for cz in range(14, IsleTileMapScript.HEIGHT - 14):
 		for cx in range(12, IsleTileMapScript.WIDTH - 12):
-			if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.RIVER:
+			var g := tile_map.get_ground(cx, cz)
+			if g != IsleTileMapScript.Ground.RIVER and g != IsleTileMapScript.Ground.POND:
 				continue
 			for dir in ["east", "south"]:
-				for sp in [2, 3, 4]:
+				var dx := 1 if dir == "east" else 0
+				var dz := 1 if dir == "south" else 0
+				if not tile_map.get_walkable_land(cx - dx, cz - dz):
+					continue
+				for sp in [2, 3, 4, 5]:
+					if not tile_map.get_walkable_land(cx + dx * sp, cz + dz * sp):
+						continue
 					var chk := validate_bridge_site(tile_map, cx, cz, dir, sp)
 					if bool(chk.get("ok", false)):
 						var d := Vector2(float(cx - po.x), float(cz - po.y)).length()
@@ -396,17 +428,24 @@ static func auto_find_bridge_site(tile_map: IsleTileMapScript) -> Dictionary:
 
 
 static func auto_find_incline_site(tile_map: IsleTileMapScript) -> Dictionary:
-	## Scans cliff edges for a valid 2-wide incline transition connecting L1 -> L2!
+	## Scans cliff edges for a valid 2-wide incline transition connecting L1 -> L2 or L2 -> L3!
 	if tile_map == null:
 		return {"ok": false}
 	var po := tile_map.get_plaza_origin()
 	var best: Dictionary = {}
 	var best_d := 1e9
+	const DIRS: Array[String] = ["north", "south", "east", "west"]
+	const STEPS: Array[Vector2i] = [Vector2i(0, -1), Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0)]
 	for cz in range(12, IsleTileMapScript.HEIGHT - 12):
 		for cx in range(12, IsleTileMapScript.WIDTH - 12):
-			if tile_map.get_height(cx, cz) != 1:
+			var h := tile_map.get_height(cx, cz)
+			if h != 1 and h != 2:
 				continue
-			for dir in ["north", "south", "east", "west"]:
+			for di in range(4):
+				var step := STEPS[di]
+				if tile_map.get_height(cx + step.x, cz + step.y) != h + 1:
+					continue
+				var dir := DIRS[di]
 				var chk := validate_incline_site(tile_map, cx, cz, dir)
 				if bool(chk.get("ok", false)):
 					var d := Vector2(float(cx - po.x), float(cz - po.y)).length()
@@ -414,6 +453,22 @@ static func auto_find_incline_site(tile_map: IsleTileMapScript) -> Dictionary:
 						best_d = d
 						best = {"ok": true, "cx": cx, "cz": cz, "dir": dir}
 	return best if not best.is_empty() else {"ok": false}
+
+
+func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
+	if not d.has(key):
+		return default_val
+	var v: Variant = d[key]
+	if v is int:
+		return int(v)
+	if v is float:
+		var fv := float(v)
+		if is_nan(fv) or is_inf(fv) or absf(fv) > 9007199254740991.0 or fv != floor(fv):
+			_import_errors.append(err_tag)
+			return default_val
+		return int(fv)
+	_import_errors.append(err_tag)
+	return default_val
 
 
 func to_dict() -> Dictionary:
@@ -428,21 +483,63 @@ func to_dict() -> Dictionary:
 
 func from_dict(d: Dictionary) -> void:
 	reset_fresh(0)
-	_proj_seq = maxi(0, int(d.get("proj_seq", 0)))
-	if d.get("active_project") is Dictionary:
-		active_project = (d["active_project"] as Dictionary).duplicate(true)
-	for bv in (d.get("built_bridges", []) as Array):
-		if bv is Dictionary:
-			built_bridges.append((bv as Dictionary).duplicate(true))
-	for iv in (d.get("built_inclines", []) as Array):
-		if iv is Dictionary:
-			built_inclines.append((iv as Dictionary).duplicate(true))
+	var raw_seq := _read_strict_int(d, "proj_seq", 0, "invalid_proj_seq")
+	if raw_seq < 0:
+		_import_errors.append("negative_proj_seq")
+	_proj_seq = maxi(0, raw_seq)
+	if d.has("active_project"):
+		var ap_v: Variant = d.get("active_project")
+		if ap_v is Dictionary:
+			active_project = (ap_v as Dictionary).duplicate(true)
+			if not active_project.is_empty():
+				var ak := String(active_project.get("kind", ""))
+				if not (ak in ["bridge", "incline"]):
+					_import_errors.append("invalid_active_project_kind")
+				var ac := _read_strict_int(active_project, "cost", -1, "invalid_active_project_cost")
+				var ad := _read_strict_int(active_project, "donated", -1, "invalid_active_project_donated")
+				if ac <= 0 or ad < 0 or ad > ac:
+					_import_errors.append("invalid_active_project_amounts")
+				var sp_v: Variant = active_project.get("site_pids", [])
+				if active_project.has("site_pids") and not (sp_v is Array):
+					_import_errors.append("invalid_active_project_site_pids")
+		else:
+			_import_errors.append("invalid_active_project_type")
+	if d.has("built_bridges"):
+		var bb_v: Variant = d.get("built_bridges")
+		if bb_v is Array:
+			for bv in (bb_v as Array):
+				if bv is Dictionary:
+					built_bridges.append((bv as Dictionary).duplicate(true))
+				else:
+					_import_errors.append("invalid_built_bridge_entry")
+		else:
+			_import_errors.append("invalid_built_bridges_type")
+	if d.has("built_inclines"):
+		var bi_v: Variant = d.get("built_inclines")
+		if bi_v is Array:
+			for iv in (bi_v as Array):
+				if iv is Dictionary:
+					built_inclines.append((iv as Dictionary).duplicate(true))
+				else:
+					_import_errors.append("invalid_built_incline_entry")
+		else:
+			_import_errors.append("invalid_built_inclines_type")
 
 
 func validate_state() -> Array[String]:
 	var errs: Array[String] = []
+	for ie in _import_errors:
+		errs.append(ie)
 	if built_bridges.size() > MAX_BRIDGES:
 		errs.append("bridges_exceed_cap")
 	if built_inclines.size() > MAX_INCLINES:
 		errs.append("inclines_exceed_cap")
+	if not active_project.is_empty():
+		var ak := String(active_project.get("kind", ""))
+		if not (ak in ["bridge", "incline"]):
+			errs.append("invalid_active_project_kind")
+		var ac := int(active_project.get("cost", 0))
+		var ad := int(active_project.get("donated", -1))
+		if ac <= 0 or ad < 0 or ad > ac:
+			errs.append("invalid_active_project_amounts")
 	return errs

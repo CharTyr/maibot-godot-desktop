@@ -1425,6 +1425,8 @@ static func project_ugc_surface(
 static func bake_ugc_pixel_map(r: Dictionary, part: String, ugc_d: Dictionary, colors: Dictionary) -> Dictionary:
 	## 将 7 个朝向的 360° 柱面 UV 投影结果同步导出为标准 Ink `styles[id].pixels` 字典 ({ pose: { str(x + y*48): rrggbb } })，
 	## 既兼容旧版静态造型码与手绘叠涂检视，又保留完整的衣褶光影与暖色轮廓保护!
+	if r.has("voxel") and r["voxel"] is Dictionary and not (r["voxel"] as Dictionary).is_empty():
+		return {}
 	var pose_names := ["front", "diag", "side", "back", "side_left", "diag_left", "sit"]
 	var item_id := ""
 	if part == "outfit":

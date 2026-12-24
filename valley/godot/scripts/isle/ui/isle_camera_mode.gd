@@ -50,6 +50,7 @@ var is_open: bool = false
 var _is_compact: bool = false
 var _tier: int = M.TIER_DESKTOP
 var _is_capturing: bool = false
+var _capture_token: int = 0
 var _zoom_idx: int = 0
 var _pre_open_zoom: float = -1.0
 var _light_slot: int = 0
@@ -99,8 +100,48 @@ func _get_native_pixel_subviewport() -> SubViewport:
 	return null
 
 
+func _zoom_preset_steps() -> Array[int]:
+	var min_s := 2
+	var max_s := 8
+	if camera_rig != null:
+		if camera_rig.has_method("_min_pixel_scale"):
+			min_s = maxi(1, int(camera_rig.call("_min_pixel_scale")))
+		if camera_rig.has_method("_max_pixel_scale"):
+			max_s = maxi(min_s, int(camera_rig.call("_max_pixel_scale")))
+	var out: Array[int] = []
+	var span := maxi(0, max_s - min_s)
+	for i in range(ZOOM_LABELS.size()):
+		var t := float(i) / float(maxi(1, ZOOM_LABELS.size() - 1))
+		var s := mini(max_s, min_s + int(roundf(t * float(span))))
+		if i > 0 and s <= out[i - 1] and out[i - 1] < max_s:
+			s = out[i - 1] + 1
+		out.append(s)
+	return out
+
+
+func _zoom_factor_for_idx(idx: int) -> float:
+	var ci := clampi(idx, 0, ZOOM_LABELS.size() - 1)
+	if camera_rig != null and camera_rig.has_method("_get_base_scale"):
+		var base_s := float(maxi(1, int(camera_rig.call("_get_base_scale"))))
+		var steps := _zoom_preset_steps()
+		return base_s / float(maxi(1, steps[ci]))
+	return ZOOM_FACTORS[ci]
+
+
 func _sync_zoom_idx_from_rig() -> void:
 	if camera_rig == null:
+		return
+	if camera_rig.get("pixel_scale_step") != null:
+		var cur_s := int(camera_rig.get("pixel_scale_step"))
+		var steps := _zoom_preset_steps()
+		var best_si := 0
+		var best_sd := 999
+		for i in range(steps.size()):
+			var d := absi(cur_s - steps[i])
+			if d < best_sd:
+				best_sd = d
+				best_si = i
+		_zoom_idx = best_si
 		return
 	var cur_z: float = float(camera_rig.get("zoom_scale")) if camera_rig.get("zoom_scale") != null else 4.0
 	var best_i := 0
@@ -126,6 +167,7 @@ func _ready() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_PASS
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	resized.connect(_on_resized)
 
 
@@ -145,6 +187,7 @@ func setup(p_cam_rig: Variant, p_onboarding: Variant, p_clock: Variant, p_hud: C
 func open_mode() -> void:
 	if is_open:
 		return
+	_capture_token += 1
 	is_open = true
 	visible = true
 	_is_capturing = false
@@ -154,14 +197,16 @@ func open_mode() -> void:
 	_flash_alpha = 0.0
 	_pose_flash_t = 0.0
 	_polaroid_visible = false
+	_polaroid_tex = null
 	_polaroid_elapsed = 0.0
 	_hover_tag = ""
 	_pressed_tag = ""
+	set_process(false)
 	ValleyPocketUiTheme.play_sfx("drawer", self)
 	_pre_open_zoom = float(camera_rig.get("zoom_scale")) if (camera_rig != null and camera_rig.get("zoom_scale") != null) else -1.0
 	# Preserve the player's current zoom (defaulting to farthest view) instead of snapping zoomed-in!
 	if _pre_open_zoom <= 0.0 and camera_rig != null and camera_rig.has_method("set_zoom_target"):
-		camera_rig.call("set_zoom_target", ZOOM_FACTORS[0], false)
+		camera_rig.call("set_zoom_target", _zoom_factor_for_idx(0), false)
 	_sync_zoom_idx_from_rig()
 	_compute_layout()
 	queue_redraw()
@@ -174,18 +219,29 @@ func close_camera() -> void:
 func close_mode() -> void:
 	if not is_open:
 		return
+	_capture_token += 1
+	var was_capturing := _is_capturing
 	is_open = false
 	visible = false
 	_is_capturing = false
 	_polaroid_visible = false
+	_polaroid_tex = null
 	_flash_alpha = 0.0
 	_pose_flash_t = 0.0
 	_light_slot = 0
 	_hover_tag = ""
 	_pressed_tag = ""
-	if camera_rig != null and camera_rig.has_method("set_zoom_target"):
-		var restore_z: float = _pre_open_zoom if _pre_open_zoom > 0.0 else (float(camera_rig.call("default_outdoor_zoom")) if camera_rig.has_method("default_outdoor_zoom") else 4.0)
-		camera_rig.call("set_zoom_target", restore_z, false)
+	set_process(false)
+	if was_capturing:
+		capture_bubbles_suppressed.emit(false)
+	if camera_rig != null:
+		if camera_rig.has_method("end_mouse_peek"):
+			camera_rig.call("end_mouse_peek", false)
+		if camera_rig.has_method("end_mouse_pan"):
+			camera_rig.call("end_mouse_pan")
+		if camera_rig.has_method("set_zoom_target"):
+			var restore_z: float = _pre_open_zoom if _pre_open_zoom > 0.0 else (float(camera_rig.call("default_outdoor_zoom")) if camera_rig.has_method("default_outdoor_zoom") else 4.0)
+			camera_rig.call("set_zoom_target", restore_z, false)
 	_pre_open_zoom = -1.0
 	# Always restore real island solar lighting on camera close!
 	lighting_preview_requested.emit(-1)
@@ -245,14 +301,14 @@ func step_zoom(dir_step: int, wrap: bool = true) -> void:
 		return
 	var nxt := _zoom_idx + dir_step
 	if wrap:
-		nxt = posmod(nxt, ZOOM_FACTORS.size())
+		nxt = posmod(nxt, ZOOM_LABELS.size())
 	else:
-		nxt = clampi(nxt, 0, ZOOM_FACTORS.size() - 1)
+		nxt = clampi(nxt, 0, ZOOM_LABELS.size() - 1)
 	if nxt != _zoom_idx:
 		_zoom_idx = nxt
 		ValleyPocketUiTheme.play_sfx("tab", self)
 		if camera_rig != null and camera_rig.has_method("set_zoom_target"):
-			camera_rig.call("set_zoom_target", ZOOM_FACTORS[_zoom_idx], false)
+			camera_rig.call("set_zoom_target", _zoom_factor_for_idx(_zoom_idx), false)
 		queue_redraw()
 
 
@@ -273,6 +329,7 @@ func trigger_pose() -> void:
 	if not is_open or _is_capturing:
 		return
 	_pose_flash_t = 0.72
+	set_process(true)
 	ValleyPocketUiTheme.play_sfx("confirm", self)
 	pose_requested.emit()
 	queue_redraw()
@@ -282,6 +339,29 @@ func trigger_shutter() -> void:
 	if not is_open or _is_capturing:
 		return
 	call_deferred("_capture_polaroid_async")
+
+
+static func _sanitize_near_black_rgba8(img: Image) -> Image:
+	var iw := img.get_width()
+	var ih := img.get_height()
+	var raw := img.get_data()
+	var total := iw * ih * 4
+	var bi := 0
+	var changed := false
+	while bi < total:
+		var r8 := raw[bi]
+		var g8 := raw[bi + 1]
+		var b8 := raw[bi + 2]
+		if r8 < 38 and g8 < 28 and b8 < 26:
+			# Matches Color("#3A2E2A").lerp(c, 0.35) -> (58*0.65 + r*0.35, 46*0.65 + g*0.35, 42*0.65 + b*0.35)
+			raw[bi] = int(37.7 + float(r8) * 0.35)
+			raw[bi + 1] = int(29.9 + float(g8) * 0.35)
+			raw[bi + 2] = int(27.3 + float(b8) * 0.35)
+			changed = true
+		bi += 4
+	if changed:
+		return Image.create_from_data(iw, ih, false, Image.FORMAT_RGBA8, raw)
+	return img
 
 
 static func auto_crop_non_void_room_image(raw_img: Image, out_w: int = 280, out_h: int = 176) -> Image:
@@ -296,13 +376,9 @@ static func auto_crop_non_void_room_image(raw_img: Image, out_w: int = 280, out_
 	var sh := src.get_height()
 	if sw < 16 or sh < 16:
 		src.resize(out_w, out_h, Image.INTERPOLATE_NEAREST)
-		for py0 in range(out_h):
-			for px0 in range(out_w):
-				var c0 := src.get_pixel(px0, py0)
-				if c0.r8 < 38 and c0.g8 < 28 and c0.b8 < 26:
-					src.set_pixel(px0, py0, Color("#3A2E2A").lerp(c0, 0.35))
-		return src
+		return _sanitize_near_black_rgba8(src)
 
+	var raw_src := src.get_data()
 	var corners: Array[Color] = [
 		src.get_pixel(2, 2),
 		src.get_pixel(sw - 3, 2),
@@ -323,9 +399,9 @@ static func auto_crop_non_void_room_image(raw_img: Image, out_w: int = 280, out_
 	var crop_rect := Rect2i(0, 0, sw, sh)
 	if dark_corners >= 3:
 		var inv_dc := 1.0 / float(dark_corners)
-		var ref_r := bg_r * inv_dc
-		var ref_g := bg_g * inv_dc
-		var ref_b := bg_b * inv_dc
+		var ref_r8 := int(roundf(bg_r * inv_dc * 255.0))
+		var ref_g8 := int(roundf(bg_g * inv_dc * 255.0))
+		var ref_b8 := int(roundf(bg_b * inv_dc * 255.0))
 		var min_x := sw
 		var min_y := sh
 		var max_x := -1
@@ -335,11 +411,15 @@ static func auto_crop_non_void_room_image(raw_img: Image, out_w: int = 280, out_
 		var hit_cnt := 0
 		var step := 2 if sw <= 600 else 4
 		for py in range(0, sh, step):
+			var row_off := py * sw * 4
 			for px in range(0, sw, step):
-				var c := src.get_pixel(px, py)
-				var lum_max := maxi(c.r8, maxi(c.g8, c.b8))
-				var diff := absf(c.r - ref_r) + absf(c.g - ref_g) + absf(c.b - ref_b)
-				if lum_max > 60 or diff > 0.14:
+				var bi := row_off + px * 4
+				var r8 := raw_src[bi]
+				var g8 := raw_src[bi + 1]
+				var b8 := raw_src[bi + 2]
+				var lum_max := maxi(r8, maxi(g8, b8))
+				var diff8 := absi(r8 - ref_r8) + absi(g8 - ref_g8) + absi(b8 - ref_b8)
+				if lum_max > 60 or diff8 > 36:
 					if px < min_x:
 						min_x = px
 					if px > max_x:
@@ -378,22 +458,20 @@ static func auto_crop_non_void_room_image(raw_img: Image, out_w: int = 280, out_
 	var cropped := src.get_region(crop_rect)
 	var interp := Image.INTERPOLATE_LANCZOS if (cropped.get_width() > out_w or cropped.get_height() > out_h) else Image.INTERPOLATE_NEAREST
 	cropped.resize(out_w, out_h, interp)
-	for py2 in range(out_h):
-		for px2 in range(out_w):
-			var c2 := cropped.get_pixel(px2, py2)
-			if c2.r8 < 38 and c2.g8 < 28 and c2.b8 < 26:
-				cropped.set_pixel(px2, py2, Color("#3A2E2A").lerp(c2, 0.35))
-	return cropped
+	return _sanitize_near_black_rgba8(cropped)
 
 
 func _capture_polaroid_async() -> void:
 	if not is_open or _is_capturing:
 		return
+	var tree := get_tree()
+	if tree == null:
+		return
+	_capture_token += 1
+	var tok := _capture_token
 	_is_capturing = true
 	ValleyPocketUiTheme.play_sfx("shutter", self)
-	var prev_hud_vis := hud_ref.visible if hud_ref != null else true
-	if hud_ref != null:
-		hud_ref.visible = false
+	# HUD visibility is owned exclusively by IsleUiRoot._sync_hud_modal_flags() (never clobbered from stale snapshots).
 	capture_bubbles_suppressed.emit(true)
 	visible = false
 
@@ -402,19 +480,15 @@ func _capture_polaroid_async() -> void:
 	if force_fail_for_test or DisplayServer.get_name() == "headless" or cap_vp == null or cap_vp.get_texture() == null:
 		capture_bubbles_suppressed.emit(false)
 		visible = true
-		if hud_ref != null:
-			hud_ref.visible = prev_hud_vis
 		_is_capturing = false
 		queue_redraw()
 		return
 
-	await get_tree().process_frame
+	await tree.process_frame
+	if not is_instance_valid(self) or not is_inside_tree() or tok != _capture_token or not is_open:
+		return
 	await RenderingServer.frame_post_draw
-	if not is_open:
-		capture_bubbles_suppressed.emit(false)
-		if hud_ref != null:
-			hud_ref.visible = prev_hud_vis
-		_is_capturing = false
+	if not is_instance_valid(self) or not is_inside_tree() or tok != _capture_token or not is_open:
 		return
 
 	var native_svp := _get_native_pixel_subviewport()
@@ -442,7 +516,7 @@ func _capture_polaroid_async() -> void:
 	var hm_str := String(clock.call("get_time_hm_string")) if (clock != null and clock.has_method("get_time_hm_string")) else ("%02d:%02d" % [hr, mn])
 	var island_nm := String(onboarding.island_name) if (onboarding != null and not String(onboarding.island_name).is_empty()) else "MaiValley"
 	if img != null and not img.is_empty():
-		# Bake active film tone filter into saved postcard pixels (keeping pure_black_px == 0!)
+		# Bake active film tone filter using 256-entry RGB LUTs (zero per-pixel float math, pure_black_px == 0!)
 		var f_tint: Color = FILTER_PRESETS[_filter_idx]["tint"] as Color
 		if f_tint.a > 0.01:
 			var tinted := img.duplicate() as Image
@@ -450,23 +524,30 @@ func _capture_polaroid_async() -> void:
 			var iw := tinted.get_width()
 			var ih := tinted.get_height()
 			var ta := clampf(f_tint.a * 1.15, 0.0, 0.35)
-			var raw := tinted.get_data()
-			var tr_f := f_tint.r * ta
-			var tg_f := f_tint.g * ta
-			var tb_f := f_tint.b * ta
 			var inv := 1.0 - ta
+			var lut_r := PackedByteArray()
+			var lut_g := PackedByteArray()
+			var lut_b := PackedByteArray()
+			lut_r.resize(256)
+			lut_g.resize(256)
+			lut_b.resize(256)
+			var tr255 := f_tint.r * ta * 255.0
+			var tg255 := f_tint.g * ta * 255.0
+			var tb255 := f_tint.b * ta * 255.0
+			for v in range(256):
+				var fv := float(v) * inv
+				lut_r[v] = clampi(int(fv + tr255), 35, 255)
+				lut_g[v] = clampi(int(fv + tg255), 25, 255)
+				lut_b[v] = clampi(int(fv + tb255), 24, 255)
+			var raw := tinted.get_data()
 			var total_bytes := iw * ih * 4
 			var bi := 0
 			while bi < total_bytes:
-				var r := clampi(int(float(raw[bi]) * inv + tr_f * 255.0), 35, 255)
-				var g := clampi(int(float(raw[bi + 1]) * inv + tg_f * 255.0), 25, 255)
-				var b := clampi(int(float(raw[bi + 2]) * inv + tb_f * 255.0), 24, 255)
-				raw[bi] = r
-				raw[bi + 1] = g
-				raw[bi + 2] = b
+				raw[bi] = lut_r[raw[bi]]
+				raw[bi + 1] = lut_g[raw[bi + 1]]
+				raw[bi + 2] = lut_b[raw[bi + 2]]
 				bi += 4
-			tinted = Image.create_from_data(iw, ih, false, Image.FORMAT_RGBA8, raw)
-			img = tinted
+			img = Image.create_from_data(iw, ih, false, Image.FORMAT_RGBA8, raw)
 		var pdir := ProjectSettings.globalize_path("user://isles/photos")
 		if DirAccess.make_dir_recursive_absolute(pdir) == OK:
 			var unix_ts := int(Time.get_unix_time_from_system())
@@ -498,8 +579,6 @@ func _capture_polaroid_async() -> void:
 
 	capture_bubbles_suppressed.emit(false)
 	visible = true
-	if hud_ref != null:
-		hud_ref.visible = prev_hud_vis
 	_is_capturing = false
 
 	if not saved_ok:
@@ -516,12 +595,14 @@ func _capture_polaroid_async() -> void:
 	_polaroid_visible = true
 	_polaroid_elapsed = 0.0
 	_flash_alpha = 0.72
+	set_process(true)
 	photo_saved.emit(photo_path)
 	queue_redraw()
 
 
 func _process(delta: float) -> void:
 	if not is_open:
+		set_process(false)
 		return
 	var dirty := false
 	if _flash_alpha > 0.005:
@@ -535,8 +616,11 @@ func _process(delta: float) -> void:
 		dirty = true
 		if _polaroid_elapsed >= POLAROID_TOTAL_DUR:
 			_polaroid_visible = false
+			_polaroid_tex = null
 	if dirty:
 		queue_redraw()
+	else:
+		set_process(false)
 
 
 func _compute_layout() -> void:
@@ -596,11 +680,22 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
+		if camera_rig != null and bool(camera_rig.get("is_mouse_panning")):
+			if (mm.button_mask & MOUSE_BUTTON_MASK_MIDDLE) == 0:
+				if camera_rig.has_method("end_mouse_pan"):
+					camera_rig.call("end_mouse_pan")
+			else:
+				camera_rig.call("update_mouse_pan", mm.relative * _get_ui_pixel_scale())
+				accept_event()
+				return
 		if camera_rig != null and bool(camera_rig.get("is_mouse_peeking")):
-			camera_rig.call("update_mouse_peek_dx", mm.relative.x * _get_ui_pixel_scale())
-			queue_redraw()
-			accept_event()
-			return
+			if (mm.button_mask & MOUSE_BUTTON_MASK_RIGHT) == 0:
+				camera_rig.call("end_mouse_peek", false)
+			else:
+				camera_rig.call("update_mouse_peek_dx", mm.relative.x * _get_ui_pixel_scale())
+				queue_redraw()
+				accept_event()
+				return
 		var nt := _hit_test_tag(mm.position)
 		var dirty_m := false
 		if not _pressed_tag.is_empty() and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
@@ -628,8 +723,11 @@ func _gui_input(event: InputEvent) -> void:
 			if not _pressed_tag.is_empty():
 				_pressed_tag = ""
 				queue_redraw()
-			if (mb.button_index == MOUSE_BUTTON_RIGHT or mb.button_index == MOUSE_BUTTON_MIDDLE) and camera_rig != null:
+			if mb.button_index == MOUSE_BUTTON_RIGHT and camera_rig != null:
 				camera_rig.call("end_mouse_peek", mb.shift_pressed)
+				accept_event()
+			elif mb.button_index == MOUSE_BUTTON_MIDDLE and camera_rig != null and camera_rig.has_method("end_mouse_pan"):
+				camera_rig.call("end_mouse_pan")
 				accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -640,8 +738,12 @@ func _gui_input(event: InputEvent) -> void:
 			step_zoom(-1, false)
 			accept_event()
 			return
-		if (mb.button_index == MOUSE_BUTTON_RIGHT or mb.button_index == MOUSE_BUTTON_MIDDLE) and camera_rig != null:
+		if mb.button_index == MOUSE_BUTTON_RIGHT and camera_rig != null:
 			camera_rig.call("begin_mouse_peek", mb.button_index)
+			accept_event()
+			return
+		if mb.button_index == MOUSE_BUTTON_MIDDLE and camera_rig != null and camera_rig.has_method("begin_mouse_pan"):
+			camera_rig.call("begin_mouse_pan")
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_LEFT:
@@ -668,7 +770,6 @@ func _gui_input(event: InputEvent) -> void:
 			if _btn_shutter_rect.has_point(p):
 				trigger_shutter(); accept_event(); return
 			if _btn_album_rect.has_point(p):
-				ValleyPocketUiTheme.play_sfx("open", self)
 				open_album_requested.emit()
 				queue_redraw(); accept_event(); return
 			if _btn_close_rect.has_point(p):

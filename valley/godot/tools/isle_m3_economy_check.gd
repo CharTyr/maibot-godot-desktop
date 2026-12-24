@@ -236,10 +236,21 @@ func _run_all() -> void:
 	_check(yaw_l < -1.0 and yaw_r > 1.0 and absf(k.camera_rig.latched_yaw_offset_deg) < 0.01, "m3_camera_oblique_left_right_yaw_peek_works", "l=%.1f r=%.1f" % [yaw_l, yaw_r])
 	var pa := k.player_actor
 	var tex_idle := pa._last_applied_sprite_tex
+	var phase_idle: float = pa._voxel_stride_phase
+	var leg_rot_idle: Vector3 = (pa.voxel_rig.joints["右腿"] as Node3D).rotation if (pa.voxel_rig != null and pa.voxel_rig.joints.has("右腿")) else Vector3.ZERO
 	var start_pos := pa.current_anchor_pos
 	for step_i in range(6):
 		pa.apply_driven_motion(start_pos + Vector3(0.26 * float(step_i + 1), 0.0, 0.0), Vector2(1.0, 0.0), 0.26, 1.0)
-	_check(pa._driven_moving and pa._last_applied_sprite_tex != tex_idle, "m3_driven_walk_animation_updates_sprite_frame")
+	pa._process(0.15)
+	if pa.voxel_rig != null and pa._is_2d_sprite_hidden():
+		var leg_rot_walk: Vector3 = (pa.voxel_rig.joints["右腿"] as Node3D).rotation if pa.voxel_rig.joints.has("右腿") else Vector3.ZERO
+		_check(
+			pa._driven_moving and pa._voxel_moving_now and not is_equal_approx(pa._voxel_stride_phase, phase_idle) and pa.voxel_rig._game_walk_blend > 0.35 and not leg_rot_walk.is_equal_approx(leg_rot_idle),
+			"m3_driven_walk_animation_updates_sprite_frame",
+			"phase=%.2f blend=%.2f leg=%s" % [pa._voxel_stride_phase, pa.voxel_rig._game_walk_blend, str(leg_rot_walk)]
+		)
+	else:
+		_check(pa._driven_moving and pa._last_applied_sprite_tex != tex_idle, "m3_driven_walk_animation_updates_sprite_frame")
 
 	# === 8. Astra Audit Gaps: Overflow, UTC Same-Day Rollback, Store Hours, Caps & Trim ===
 	# 8.1 Wallet Bell overflow spills atomically to ABD with zero loss!

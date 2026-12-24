@@ -222,7 +222,14 @@ static func hair_slot(part: String) -> String:
 
 
 static func enabled(part: String, style: int) -> bool:
-	return style > 0 if part == "发束" else style < OPTIONS[hair_slot(part)].size() - 1
+	if style < 0:
+		return false
+	if part == "发束":
+		return style > 0 and style < (OPTIONS["locks"] as Array).size()
+	var slot := hair_slot(part)
+	if slot.is_empty() or not OPTIONS.has(slot):
+		return false
+	return style < (OPTIONS[slot] as Array).size() - 1
 
 
 static func rect(layer: String, part: String, side: int = 0) -> Rect2i:
@@ -231,18 +238,16 @@ static func rect(layer: String, part: String, side: int = 0) -> Rect2i:
 	var y: int = p[1]
 	var w: int = p[2]
 	var h: int = p[3]
-	if layer in ["face", "hair"]:
+	if layer == "face" or layer == "hair":
 		return Rect2i(x, y, w, h)
 	var d: int = p[4]
-	var rects: Array[Rect2i] = [
-		Rect2i(x + d, y + d, w, h),
-		Rect2i(x + 2 * d + w, y + d, w, h),
-		Rect2i(x + d + w, y + d, d, h),
-		Rect2i(x, y + d, d, h),
-		Rect2i(x + d, y, w, d),
-		Rect2i(x + d + w, y, w, d)
-	]
-	return rects[side]
+	match side:
+		0: return Rect2i(x + d, y + d, w, h)
+		1: return Rect2i(x + 2 * d + w, y + d, w, h)
+		2: return Rect2i(x + d + w, y + d, d, h)
+		3: return Rect2i(x, y + d, d, h)
+		4: return Rect2i(x + d, y, w, d)
+		_: return Rect2i(x + d + w, y, w, d)
 
 
 static func blank(layer: String) -> Image:
@@ -261,21 +266,22 @@ static func sample(img: Image, r: Rect2i, id: String, s: int, clip: Rect2i = Rec
 
 
 static func bare(tone: Color) -> Image:
+	var safe_tone := Atlas.sanitize_non_black(tone)
 	var img := blank("skin")
 	for part: String in BODY:
 		for s in 6:
-			img.fill_rect(rect("skin", part, s), tone)
+			img.fill_rect(rect("skin", part, s), safe_tone)
 	return img
 
 
 static func faces(eye_hex: String = "2b58b6", eye_hi_hex: String = "66c8ff", blush_hex: String = "f9b5a0") -> Image:
 	var img := blank("face")
-	var lash := Color("422932")
+	var lash := Atlas.sanitize_non_black(Color("422932"))
 	var white := Color("ffffff")
 	var sclera_low := Color("f4f2f8")
-	var iris_top := Color(eye_hex)
-	var iris_bot := Color(eye_hi_hex)
-	var blush := Color(blush_hex)
+	var iris_top := Atlas.sanitize_non_black(Color(eye_hex))
+	var iris_bot := Atlas.sanitize_non_black(Color(eye_hi_hex))
+	var blush := Atlas.sanitize_non_black(Color(blush_hex))
 	img.fill_rect(Rect2i(2, 8, 4, 2), lash)
 	img.fill_rect(Rect2i(10, 8, 4, 2), lash)
 	img.fill_rect(Rect2i(2, 10, 2, 2), white)
@@ -304,10 +310,10 @@ static func swatch(s: int, tint: Color) -> Color:
 			return Color("ffe09c")
 		return Color("f9a263")
 	if s == 1:
-		return Color.hex(tint.darkened(0.24).to_rgba32())
+		return Atlas.sanitize_non_black(Color.hex(tint.darkened(0.24).to_rgba32()))
 	if s == 4:
-		return Color.hex(tint.lightened(0.18).to_rgba32())
-	return tint
+		return Atlas.sanitize_non_black(Color.hex(tint.lightened(0.18).to_rgba32()))
+	return Atlas.sanitize_non_black(tint)
 
 
 static func _strand_groove(mid: Color, tip: Color) -> Color:
@@ -377,10 +383,10 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 		img.fill_rect(Rect2i(48, 20, 16, 2), tip)
 		return
 	if part == "头顶":
-		var soft_dark := Color.hex(mid.darkened(0.10).to_rgba32())
-		var soft_edge := Color.hex(mid.darkened(0.05).to_rgba32())
-		var sheen := Color.hex(mid.lightened(0.12).to_rgba32())
-		var speck := Color.hex(mid.lightened(0.18).to_rgba32())
+		var soft_dark := Atlas.sanitize_non_black(Color.hex(mid.darkened(0.10).to_rgba32()))
+		var soft_edge := Atlas.sanitize_non_black(Color.hex(mid.darkened(0.05).to_rgba32()))
+		var sheen := Atlas.sanitize_non_black(Color.hex(mid.lightened(0.12).to_rgba32()))
+		var speck := Atlas.sanitize_non_black(Color.hex(mid.lightened(0.18).to_rgba32()))
 		img.fill_rect(r, mid)
 		for x in 16:
 			var col_shade: Color = soft_edge if (x % 2 == 0) else mid
@@ -624,14 +630,12 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 				for gy in range(4, rows - 2):
 					img.set_pixel(16 + gx, gy, soft_s if gy < 15 else cool_s)
 			return
+		var tip_rows := 4 if style == 0 else 3
+		var mid_rows := maxi(6, rows - tip_rows)
 		img.fill_rect(Rect2i(16, 0, 16, 6), mid)
-		img.fill_rect(Rect2i(16, 6, 10, 10), tip)
-		img.fill_rect(Rect2i(26, 0, 4, 12), mid)
-		img.fill_rect(Rect2i(26, 12, 4, 4), tip)
-		if rows > 16:
-			img.fill_rect(Rect2i(16, 16, 14, rows - 16), tip)
-			img.fill_rect(Rect2i(16, 16, 14, mini(3, rows - 16)), mid)
-		_paint_strand_detail(img, Rect2i(16, 0, 14, rows), mid, tip, hi, [3, 7, 11], 2, 3)
+		img.fill_rect(Rect2i(16, 6, 14, rows - 6), tip)
+		img.fill_rect(Rect2i(16, 6, 14, maxi(0, mid_rows - 6)), mid)
+		_paint_strand_detail(img, Rect2i(16, 0, 14, rows), mid, tip, hi, [3, 7, 11], 2, tip_rows)
 		return
 	if part == "后发":
 		var rows := hair_rows_rear(style)
@@ -2520,7 +2524,40 @@ static func _paint_back_style(img: Image, style: int, regions: Dictionary) -> vo
 					img.fill_rect(Rect2i(f2.position.x, f2.position.y, f2.size.x, 1), fluke_hi)
 
 
-static func _paint_hat_style(img: Image, style: int, regions: Dictionary) -> void:
+static func _clean_dye_hex(dye_hex: String) -> String:
+	var clean := dye_hex.strip_edges().trim_prefix("#").to_lower()
+	if clean.length() == 6 and clean.is_valid_hex_number(false):
+		return clean
+	return ""
+
+
+static func _hat_dye_parts(style: int) -> Array[String]:
+	match style:
+		3:
+			return ["帽身", "帽檐", "帽带", "饰件"]
+		7, 15, 16:
+			return ["帽身", "帽檐", "帽顶", "眼罩"]
+		_:
+			return ["帽身", "帽檐", "帽顶", "猫耳", "眼罩", "饰件", "角饰", "帽带"]
+
+
+static func _non_dyeable_rects(layer: String, style: int) -> Array[Rect2i]:
+	var out: Array[Rect2i] = []
+	if layer == "top" and style == 0:
+		# Preserve neckline & midriff skin-peek rectangles on Maimai/school open jacket!
+		var tf := rect("top", "衣身", 0)
+		out.append(Rect2i(tf.position.x + 3, tf.position.y, 6, 1))
+		out.append(Rect2i(tf.position.x + 3, tf.position.y + 6, 6, 4))
+	elif layer == "shoes" and style in [0, 6, 9]:
+		# Preserve crisp white socks while dyeing boots/maryjanes cleanly!
+		for sock_p: String in ["右袜", "左袜"]:
+			for s in 6:
+				out.append(rect("shoes", sock_p, s))
+	return out
+
+
+static func _paint_hat_style(img: Image, style: int, regions: Dictionary, dye_hex: String = "") -> void:
+	var is_dyed := not dye_hex.is_empty()
 	match style:
 		2: # 鸭舌帽 (cap_casual): front embroidered cream patch, panel seams & cream visor piping
 			if regions.has("帽身"):
@@ -2542,12 +2579,13 @@ static func _paint_hat_style(img: Image, style: int, regions: Dictionary) -> voi
 				img.fill_rect(Rect2i(bf.position.x, bf.end.y - 1, bf.size.x, 1), Color("efe5d1"))
 				var bt := rect("hat", "帽檐", 4)
 				img.fill_rect(Rect2i(bt.position.x, bt.end.y - 2, bt.size.x, 1), Atlas.sanitize_non_black(base_b.darkened(0.18)))
-		3: # 草帽 (hat_straw): golden woven crosshatch straw texture & shaded ribbon bow band
-			var st_hi := Color("fae4b0")
-			var st_dk := Color("c29356")
+		3: # 草帽 (hat_straw): woven crosshatch straw texture & shaded ribbon bow band derived from base color
 			for part_n: String in ["帽身", "帽檐"]:
 				if not regions.has(part_n):
 					continue
+				var b_st := img.get_pixelv(rect("hat", part_n, 0).position)
+				var st_hi := Atlas.sanitize_non_black(b_st.lightened(0.14)) if is_dyed else Color("fae4b0")
+				var st_dk := Atlas.sanitize_non_black(b_st.darkened(0.18)) if is_dyed else Color("c29356")
 				for s in 5:
 					var sr := rect("hat", part_n, s)
 					for y in range(sr.size.y):
@@ -2557,18 +2595,28 @@ static func _paint_hat_style(img: Image, style: int, regions: Dictionary) -> voi
 							elif (x + y) % 3 == 1 and s == 4:
 								img.set_pixel(sr.position.x + x, sr.position.y + y, st_hi)
 			if regions.has("帽带"):
+				var b_band := img.get_pixelv(rect("hat", "帽带", 0).position)
+				var band_trim := Atlas.sanitize_non_black(b_band.lightened(0.28)) if is_dyed else Color("f5ead6")
 				for s in 4:
 					var br := rect("hat", "帽带", s)
-					img.fill_rect(Rect2i(br.position.x, br.end.y - 1, br.size.x, 1), Color("f5ead6"))
+					if is_dyed:
+						img.fill_rect(br, Atlas.sanitize_non_black(b_band.darkened(0.24)))
+					img.fill_rect(Rect2i(br.position.x, br.end.y - 1, br.size.x, 1), band_trim)
 			if regions.has("饰件"):
 				var bow_r := rect("hat", "饰件", 2)
-				img.fill_rect(Rect2i(bow_r.position.x, bow_r.position.y + 1, bow_r.size.x, 1), Color("f5ead6"))
+				var b_bow := img.get_pixelv(bow_r.position)
+				var bow_trim := Atlas.sanitize_non_black(b_bow.lightened(0.28)) if is_dyed else Color("f5ead6")
+				if is_dyed:
+					img.fill_rect(bow_r, Atlas.sanitize_non_black(b_bow.darkened(0.24)))
+				img.fill_rect(Rect2i(bow_r.position.x, bow_r.position.y + 1, bow_r.size.x, 1), bow_trim)
 		5: # 蝴蝶结发箍 (band_lace): velvet band with ivory lace scallop dots & shaded satin rose bow + pearl knot
 			if regions.has("角饰"):
+				var b_h5 := img.get_pixelv(rect("hat", "角饰", 0).position)
+				var dot_c5 := Atlas.sanitize_non_black(b_h5.lightened(0.32)) if is_dyed else Color("f8f2e8")
 				for s in 4:
 					var hr := rect("hat", "角饰", s)
 					for hx in range(0, hr.size.x, 2):
-						img.set_pixel(hr.position.x + hx, hr.position.y, Color("f8f2e8"))
+						img.set_pixel(hr.position.x + hx, hr.position.y, dot_c5)
 			if regions.has("眼罩"):
 				var bf5 := rect("hat", "眼罩", 0)
 				var bc5 := img.get_pixelv(bf5.position)
@@ -2576,11 +2624,13 @@ static func _paint_hat_style(img: Image, style: int, regions: Dictionary) -> voi
 				img.fill_rect(Rect2i(bf5.position.x, bf5.end.y - 1, bf5.size.x, 1), Atlas.sanitize_non_black(bc5.darkened(0.22)))
 			if regions.has("饰件"):
 				var kf5 := rect("hat", "饰件", 0)
-				img.fill_rect(Rect2i(kf5.position.x + 1, kf5.position.y + 1, 2, 2), Color("fffaf0"))
+				var k_b5 := img.get_pixelv(kf5.position)
+				img.fill_rect(Rect2i(kf5.position.x + 1, kf5.position.y + 1, 2, 2), Atlas.sanitize_non_black(k_b5.lightened(0.32)) if is_dyed else Color("fffaf0"))
 		6: # 针织毛线帽 (hat_beanie): cozy vertical cable-knit ribs, folded striped cuff & fluffy cream pom-pom
+			var c6 := Color("c75b58")
 			if regions.has("帽身"):
 				var cf6 := rect("hat", "帽身", 0)
-				var c6 := img.get_pixelv(cf6.position)
+				c6 = img.get_pixelv(cf6.position)
 				var c6_hi := Atlas.sanitize_non_black(c6.lightened(0.16))
 				var c6_dk := Atlas.sanitize_non_black(c6.darkened(0.20))
 				for s in 4:
@@ -2590,45 +2640,48 @@ static func _paint_hat_style(img: Image, style: int, regions: Dictionary) -> voi
 					for kx2 in range(1, cr6.size.x, 4):
 						img.fill_rect(Rect2i(cr6.position.x + kx2, cr6.position.y, 1, cr6.size.y), c6_hi)
 			if regions.has("帽檐"):
+				var cuff_bg := Atlas.sanitize_non_black(c6.lightened(0.30)) if is_dyed else Color("f0e5d3")
+				var cuff_rib := Atlas.sanitize_non_black(c6.darkened(0.08)) if is_dyed else Color("c75b58")
+				var cuff_bot := Atlas.sanitize_non_black(c6.lightened(0.14)) if is_dyed else Color("d4c4ac")
 				for s in 4:
 					var br6 := rect("hat", "帽檐", s)
-					img.fill_rect(br6, Color("f0e5d3"))
+					img.fill_rect(br6, cuff_bg)
 					for kx in range(0, br6.size.x, 2):
-						img.set_pixel(br6.position.x + kx, br6.position.y, Color("c75b58"))
-						img.set_pixel(br6.position.x + kx, br6.end.y - 1, Color("d4c4ac"))
+						img.set_pixel(br6.position.x + kx, br6.position.y, cuff_rib)
+						img.set_pixel(br6.position.x + kx, br6.end.y - 1, cuff_bot)
 		17:
-			# Scalloped lace ruffles on headband & crown puffs + subtle whale-fin ventral grooves + sky-blue bow highlight
-			var lace_sh := Color("ccd7ec")
-			var fin_hi := Color("4966a6")
-			var fin_rib := Color("b0c4e2")
-			var bow_hi := Color("9ae0ff")
+			# Scalloped lace ruffles on headband & crown puffs + subtle whale-fin ventral grooves + bow highlight
 			for part_n: String in ["帽带", "角饰"]:
 				if regions.has(part_n):
+					var base_l17 := img.get_pixelv(rect("hat", part_n, 0).position)
+					var lace_sh := Atlas.sanitize_non_black(base_l17.darkened(0.18)) if is_dyed else Color("ccd7ec")
 					for s in 4:
 						var hr := rect("hat", part_n, s)
 						for hx in range(0, hr.size.x, 2):
 							img.set_pixel(hr.position.x + hx, hr.end.y - 1, lace_sh)
 			if regions.has("猫耳"):
+				var base_m17 := img.get_pixelv(rect("hat", "猫耳", 0).position)
+				var fin_hi := Atlas.sanitize_non_black(base_m17.lightened(0.18)) if is_dyed else Color("4966a6")
 				for s in [0, 1, 4]:
 					var mr := rect("hat", "猫耳", s)
 					img.fill_rect(Rect2i(mr.position.x, mr.position.y, mr.size.x, 1), fin_hi)
 			if regions.has("内耳"):
+				var fin_rib := Color("b0c4e2")
 				for s in [0, 1, 5]:
 					var ir := rect("hat", "内耳", s)
 					for ix in range(0, ir.size.x, 2):
 						img.set_pixel(ir.position.x + ix, ir.end.y - 1, fin_rib)
 			if regions.has("饰件"):
 				var br := rect("hat", "饰件", 0)
+				var base_b17 := img.get_pixelv(br.position)
+				var bow_hi := Atlas.sanitize_non_black(base_b17.lightened(0.24)) if is_dyed else Color("9ae0ff")
 				img.fill_rect(Rect2i(br.position.x, br.position.y, br.size.x, 1), bow_hi)
 		18:
-			# Layered periwinkle-blue rose petals, soft pink blossom core, charcoal ribbon sheen, and alternating pearl beads!
-			var rose_dk := Color("5369b0")
-			var rose_hi := Color("c6d4fa")
-			var pink_dk := Color("d47f9e")
-			var pink_hi := Color("fde6f0")
-			var rib_hi := Color("4b526e")
-			var pearl_sh := Color("9aa6c8")
+			# Layered rose petals, blossom core, ribbon sheen, and alternating pearl beads derived from base color when dyed!
 			if regions.has("饰件"):
+				var base_r18 := img.get_pixelv(rect("hat", "饰件", 0).position)
+				var rose_dk := Atlas.sanitize_non_black(base_r18.darkened(0.24)) if is_dyed else Color("5369b0")
+				var rose_hi := Atlas.sanitize_non_black(base_r18.lightened(0.24)) if is_dyed else Color("c6d4fa")
 				for s in [0, 1, 4]:
 					var rr := rect("hat", "饰件", s)
 					img.fill_rect(Rect2i(rr.position.x, rr.position.y, rr.size.x, 1), rose_hi)
@@ -2639,16 +2692,23 @@ static func _paint_hat_style(img: Image, style: int, regions: Dictionary) -> voi
 						img.set_pixel(rr.position.x + 1, rr.position.y + 2, rose_hi)
 						img.set_pixel(rr.position.x + 2, rr.position.y + 2, rose_dk)
 			if regions.has("眼罩"):
+				var base_p18 := img.get_pixelv(rect("hat", "眼罩", 0).position)
+				var pink_dk := Atlas.sanitize_non_black(base_p18.darkened(0.22)) if is_dyed else Color("d47f9e")
+				var pink_hi := Atlas.sanitize_non_black(base_p18.lightened(0.26)) if is_dyed else Color("fde6f0")
 				for s in [0, 1, 4]:
 					var pr := rect("hat", "眼罩", s)
 					img.fill_rect(Rect2i(pr.position.x, pr.position.y, pr.size.x, 1), pink_hi)
 					if pr.size.x >= 4 and pr.size.y >= 3:
 						img.fill_rect(Rect2i(pr.position.x + 2, pr.position.y + 1, 2, 2), pink_dk)
 			if regions.has("角饰"):
+				var base_t18 := img.get_pixelv(rect("hat", "角饰", 0).position)
+				var rib_hi := Atlas.sanitize_non_black(base_t18.lightened(0.20)) if is_dyed else Color("4b526e")
 				for s in [0, 1]:
 					var tr := rect("hat", "角饰", s)
 					img.fill_rect(Rect2i(tr.position.x + 1, tr.position.y, 1, tr.size.y), rib_hi)
 			if regions.has("帽带"):
+				var base_d18 := img.get_pixelv(rect("hat", "帽带", 0).position)
+				var pearl_sh := Atlas.sanitize_non_black(base_d18.darkened(0.22)) if is_dyed else Color("9aa6c8")
 				for s in 4:
 					var dr := rect("hat", "帽带", s)
 					for py in range(dr.size.y):
@@ -2663,38 +2723,52 @@ static func garment(layer: String, style: int, dye_hex: String = "") -> Image:
 		regions[item[1]] = true
 	if regions.is_empty():
 		return img
+	var valid_dye := _clean_dye_hex(dye_hex)
 	match layer:
 		"hat":
-			if style < HATS.size():
+			if style >= 0 and style < HATS.size():
+				var dye_parts := _hat_dye_parts(style)
 				for part: String in regions:
 					if HATS[style].has(part):
-						var use_hex: String = dye_hex if (not dye_hex.is_empty() and part in ["帽身", "帽檐", "帽顶", "猫耳", "眼罩"]) else String(HATS[style][part])
+						var use_hex: String = valid_dye if (not valid_dye.is_empty() and part in dye_parts) else String(HATS[style][part])
 						_fill_part(img, "hat", part, use_hex, true)
-				_paint_hat_style(img, style, regions)
+				_paint_hat_style(img, style, regions, valid_dye)
 		"top":
 			_paint_top_style(img, style, regions)
-			if not dye_hex.is_empty() and style not in [0, 11, 12, 13, 14, 15, 18, 21]:
-				_tint_garment(img, dye_hex)
+			if not valid_dye.is_empty():
+				_tint_garment(img, valid_dye, _non_dyeable_rects("top", style))
 		"bottom":
 			_paint_bottom_style(img, style, regions)
-			if not dye_hex.is_empty() and style not in [0, 7, 8, 9, 10, 11, 12, 13]:
-				_tint_garment(img, dye_hex)
+			if not valid_dye.is_empty():
+				_tint_garment(img, valid_dye, _non_dyeable_rects("bottom", style))
 		"shoes":
 			_paint_shoes_style(img, style, regions)
-			if not dye_hex.is_empty() and style not in [0, 6, 9, 11]:
-				_tint_garment(img, dye_hex)
+			if not valid_dye.is_empty():
+				_tint_garment(img, valid_dye, _non_dyeable_rects("shoes", style))
 		"back":
 			_paint_back_style(img, style, regions)
 	return img
 
 
-static func _tint_garment(img: Image, hex_str: String) -> void:
-	var target := Color(hex_str)
+static func _tint_garment(img: Image, hex_str: String, exclude_rects: Array[Rect2i] = []) -> void:
+	var clean_hex := _clean_dye_hex(hex_str)
+	if clean_hex.is_empty():
+		return
+	var target := Color(clean_hex)
+	var has_excl := not exclude_rects.is_empty()
 	for y in img.get_height():
 		for x in img.get_width():
 			var c := img.get_pixel(x, y)
 			if c.a < 0.5:
 				continue
+			if has_excl:
+				var skip := false
+				for er in exclude_rects:
+					if er.has_point(Vector2i(x, y)):
+						skip = true
+						break
+				if skip:
+					continue
 			var lum := clampf(c.get_luminance(), 0.25, 1.0)
 			var blended := c.lerp(Color(target.r * (0.55 + 0.55 * lum), target.g * (0.55 + 0.55 * lum), target.b * (0.55 + 0.55 * lum), 1.0), 0.72)
 			img.set_pixel(x, y, Atlas.sanitize_non_black(blended))

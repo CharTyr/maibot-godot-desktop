@@ -1310,6 +1310,18 @@ func _on_visibility_changed() -> void:
 		if _board != null:
 			_board.recalc_bounds(_uv)
 		queue_redraw()
+	else:
+		_end_input()
+		dismiss_picker()
+		_cp_target = ""
+		_cp_start_snap = {}
+		_cp_dirty = false
+		if _focus_tween != null:
+			_focus_tween.kill()
+			_focus_tween = null
+		if _turn_tween != null:
+			_turn_tween.kill()
+			_turn_tween = null
 
 
 func _is_hero_grooming_only() -> bool:
@@ -1697,6 +1709,11 @@ func dismiss_picker() -> bool:
 
 
 func begin(reg: ValleyCharacterRegistry, cid: String, scene_path: String = "") -> void:
+	_end_input()
+	dismiss_picker()
+	_cp_target = ""
+	_cp_start_snap = {}
+	_cp_dirty = false
 	_source_tag = ""
 	maker = reg.character_maker() if reg != null else Maker.new()
 	source_id = cid
@@ -1737,6 +1754,11 @@ func begin_isle_player(
 	p_unlocked_ids: Dictionary = {},
 	source_tag: String = ""
 ) -> void:
+	_end_input()
+	dismiss_picker()
+	_cp_target = ""
+	_cp_start_snap = {}
+	_cp_dirty = false
 	_source_tag = source_tag
 	maker = p_maker if p_maker != null else Maker.new()
 	source_id = "isle_player_live"
@@ -2367,6 +2389,7 @@ func _randomize_look() -> void:
 	var locks_n := (P.OPTIONS["locks"] as Array).size()
 	book.settings["locks"] = 0 if rng.randf() < 0.45 else rng.randi_range(1, maxi(1, locks_n - 1))
 	book.dye = Color(String(P.DYES[rng.randi_range(0, P.DYES.size() - 1)]))
+	book.overlays["hair"] = P.blank("hair")
 	book.settings["ratio"] = rng.randi_range(0, P.RATIOS.size() - 1)
 	# Randomize owned wardrobe pieces only in full studio / onboarding / partner modes (never overwrite hero closet at vanity!)
 	if not _is_hero_grooming_only():
@@ -2383,11 +2406,17 @@ func _randomize_look() -> void:
 						non_empty.append(idx_a)
 				var pool := non_empty if (w_slot in ["top", "shoes"] and not non_empty.is_empty()) else avail
 				book.settings[w_slot] = pool[rng.randi_range(0, pool.size() - 1)]
+			book.dyes.erase(w_slot)
+			if book.overlays.has(w_slot):
+				book.overlays[w_slot] = P.blank(w_slot)
 	book.rebuild()
+	# Also randomize eye color cleanly inside the same single undo transaction
+	var ei := rng.randi_range(0, Thumbs.EYE_PRESETS.size() - 1)
+	var eye_top := Color(String(Thumbs.EYE_PRESETS[ei]["top"]))
+	var eye_bot := Color(String(Thumbs.EYE_PRESETS[ei]["bot"]))
+	Thumbs.apply_custom_eye_color(book, eye_top.lerp(eye_bot, 0.48), false)
 	book.edited = true
 	book.commit()
-	# Also randomize eye color cleanly inside the same user action
-	Thumbs.apply_eye_preset_to_book(book, rng.randi_range(0, Thumbs.EYE_PRESETS.size() - 1))
 	_sync_recipe_from_book()
 	actor.refresh()
 	actor.repaint("face", _part)
@@ -2428,10 +2457,11 @@ func _visible_parts() -> Array:
 		var mi := node_v as MeshInstance3D
 		if mi != null and mi.has_meta("faces"):
 			var f_arr: Array = mi.get_meta("faces")
-			if not f_arr.is_empty():
-				var title := String((f_arr[0] as Array)[4])
-				if title not in names:
-					names.append(title)
+			for fi in range(0, f_arr.size(), 6):
+				if f_arr[fi] is Array and (f_arr[fi] as Array).size() > 4:
+					var title := String((f_arr[fi] as Array)[4])
+					if title not in names:
+						names.append(title)
 	return names
 
 
@@ -2889,13 +2919,23 @@ func _on_files_dropped(paths: PackedStringArray) -> void:
 	_end_input()
 	var loaded := ""
 	for p in paths:
+		var f := FileAccess.open(p, FileAccess.READ)
+		if f == null or f.get_length() > 524288:
+			continue
+		var decoded := Book.decode(f.get_buffer(f.get_length()))
+		if decoded == null:
+			continue
 		var previous := book.snapshot()
-		var k := book.import_file(p)
+		var k := book.load_layer(decoded, false)
 		if not k.is_empty():
 			if _is_hero_grooming_only() and k not in GROOMING_PAINT_LAYERS:
 				book.restore(previous)
 				continue
 			_keep_owned_layers(previous)
+			book.past.append(previous)
+			if book.past.size() > Book.MAX_HISTORY:
+				book.past.pop_front()
+			book.future.clear()
 			loaded = k
 	if loaded.is_empty():
 		if message != null:
@@ -2938,8 +2978,20 @@ func _apply_reset_choice(which: int) -> void:
 	match which:
 		1:
 			var previous := book.snapshot()
-			book.restore(Book.new().snapshot())
-			_keep_owned_layers(previous)
+			if _is_hero_grooming_only():
+				var def_b := Book.new()
+				book.tone = def_b.tone
+				book.dye = def_b.dye
+				book.images["face"] = (def_b.images["face"] as Image).duplicate()
+				book.images["skin"] = (def_b.images["skin"] as Image).duplicate()
+				book.settings["ratio"] = int(def_b.settings["ratio"])
+				for sk: String in P.HAIR_SLOTS:
+					book.settings[sk] = int(def_b.settings[sk])
+				book.overlays["hair"] = P.blank("hair")
+				book.rebuild("hair")
+			else:
+				book.restore(Book.new().snapshot())
+				_keep_owned_layers(previous)
 			_layer = "face"
 			_part = "睁眼"
 			actor.set_expression(2)

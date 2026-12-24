@@ -52,28 +52,59 @@ static func calc_tab_switch_alpha(elapsed_s: float, duration_s: float = TAB_SWIT
 	return lerpf(0.35, 1.0, k)
 
 
-static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR_S) -> void:
-	## Pixel-locked Nintendo modal entrance: zero fractional scale blur!
-	## Crisp 8px upward spring-settle (+8 -> -1 -> 0px) + snappy fade-in (100% pixel-grid aligned on every frame).
-	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree():
+static func _flush_pending_close_cb(ctrl: Control) -> void:
+	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.has_meta("_isle_motion_close_cb"):
 		return
-	if DisplayServer.get_name() == "headless":
-		ctrl.scale = Vector2.ONE
-		ctrl.modulate.a = 1.0
+	var pending_v: Variant = ctrl.get_meta("_isle_motion_close_cb")
+	ctrl.remove_meta("_isle_motion_close_cb")
+	if pending_v is Callable and (pending_v as Callable).is_valid():
+		(pending_v as Callable).call()
+
+
+static func cancel_motion(ctrl: Control, reset_visuals: bool = true) -> void:
+	## Cleanly cancels any active open/close motion tween, flushes pending close callbacks,
+	## restores mouse_filter, and cleans up transient motion metadata.
+	if ctrl == null or not is_instance_valid(ctrl):
 		return
 	if ctrl.has_meta("_isle_motion_tw"):
 		var old_tw: Variant = ctrl.get_meta("_isle_motion_tw")
+		ctrl.remove_meta("_isle_motion_tw")
 		if old_tw is Tween and (old_tw as Tween).is_valid():
 			(old_tw as Tween).kill()
 	if ctrl.has_meta("_isle_motion_prev_mf"):
 		ctrl.mouse_filter = int(ctrl.get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
 		ctrl.remove_meta("_isle_motion_prev_mf")
+	var has_base := ctrl.has_meta("_isle_motion_base_y")
+	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if has_base else ctrl.position.y
+	if has_base:
+		ctrl.remove_meta("_isle_motion_base_y")
+	if reset_visuals:
+		ctrl.scale = Vector2.ONE
+		ctrl.modulate.a = 1.0
+		if has_base:
+			ctrl.position.y = base_y
+	_flush_pending_close_cb(ctrl)
+
+
+static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR_S) -> void:
+	## Pixel-locked Nintendo modal entrance: zero fractional scale blur!
+	## Crisp 8px upward spring-settle (+8 -> -1 -> 0px) + snappy fade-in (100% pixel-grid aligned on every frame).
+	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree():
+		return
+	var has_base := ctrl.has_meta("_isle_motion_base_y")
+	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if has_base else ctrl.position.y
+	cancel_motion(ctrl, false)
+	if DisplayServer.get_name() == "headless":
+		ctrl.scale = Vector2.ONE
+		ctrl.modulate.a = 1.0
+		ctrl.position.y = base_y
+		return
 	var sz := ctrl.size
 	if sz.x < 16.0 or sz.y < 16.0:
 		ctrl.scale = Vector2.ONE
 		ctrl.modulate.a = 1.0
+		ctrl.position.y = base_y
 		return
-	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if ctrl.has_meta("_isle_motion_base_y") else ctrl.position.y
 	ctrl.set_meta("_isle_motion_base_y", base_y)
 	ctrl.scale = Vector2.ONE
 	ctrl.modulate.a = 0.0
@@ -95,6 +126,10 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 	, base_y - 1.0, base_y, t_settle)
 	tw.finished.connect(func() -> void:
 		if is_instance_valid(ctrl):
+			if ctrl.has_meta("_isle_motion_tw") and ctrl.get_meta("_isle_motion_tw") == tw:
+				ctrl.remove_meta("_isle_motion_tw")
+			if ctrl.has_meta("_isle_motion_base_y"):
+				ctrl.remove_meta("_isle_motion_base_y")
 			ctrl.position.y = base_y
 			ctrl.scale = Vector2.ONE
 			ctrl.modulate.a = 1.0
@@ -109,18 +144,10 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 		if on_done.is_valid():
 			on_done.call()
 		return
-	if ctrl.has_meta("_isle_motion_tw"):
-		var old_tw: Variant = ctrl.get_meta("_isle_motion_tw")
-		if old_tw is Tween and (old_tw as Tween).is_valid():
-			(old_tw as Tween).kill()
-	if ctrl.has_meta("_isle_motion_prev_mf"):
-		ctrl.mouse_filter = int(ctrl.get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
-		ctrl.remove_meta("_isle_motion_prev_mf")
-	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if ctrl.has_meta("_isle_motion_base_y") else ctrl.position.y
+	var has_base := ctrl.has_meta("_isle_motion_base_y")
+	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if has_base else ctrl.position.y
+	cancel_motion(ctrl, false)
 	if force_immediate_close or DisplayServer.get_name() == "headless" or not ctrl.is_inside_tree() or ctrl.size.x < 16.0:
-		if ctrl.has_meta("_isle_motion_prev_mf"):
-			ctrl.mouse_filter = int(ctrl.get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
-			ctrl.remove_meta("_isle_motion_prev_mf")
 		ctrl.visible = false
 		ctrl.scale = Vector2.ONE
 		ctrl.modulate.a = 1.0
@@ -128,8 +155,10 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 		if on_done.is_valid():
 			on_done.call()
 		return
-	if not ctrl.has_meta("_isle_motion_prev_mf"):
-		ctrl.set_meta("_isle_motion_prev_mf", int(ctrl.mouse_filter))
+	ctrl.set_meta("_isle_motion_base_y", base_y)
+	ctrl.set_meta("_isle_motion_prev_mf", int(ctrl.mouse_filter))
+	if on_done.is_valid():
+		ctrl.set_meta("_isle_motion_close_cb", on_done)
 	ctrl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ctrl.scale = Vector2.ONE
 	var tw := ctrl.create_tween()
@@ -143,6 +172,10 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 	tw.tween_property(ctrl, "modulate:a", 0.0, duration_s)
 	tw.finished.connect(func() -> void:
 		if is_instance_valid(ctrl):
+			if ctrl.has_meta("_isle_motion_tw") and ctrl.get_meta("_isle_motion_tw") == tw:
+				ctrl.remove_meta("_isle_motion_tw")
+			if ctrl.has_meta("_isle_motion_base_y"):
+				ctrl.remove_meta("_isle_motion_base_y")
 			if ctrl.has_meta("_isle_motion_prev_mf"):
 				ctrl.mouse_filter = int(ctrl.get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
 				ctrl.remove_meta("_isle_motion_prev_mf")
@@ -150,7 +183,8 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 			ctrl.scale = Vector2.ONE
 			ctrl.modulate.a = 1.0
 			ctrl.position.y = base_y
-		if on_done.is_valid():
+			_flush_pending_close_cb(ctrl)
+		elif on_done.is_valid():
 			on_done.call()
 	)
 	ctrl.set_meta("_isle_motion_tw", tw)

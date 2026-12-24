@@ -131,7 +131,7 @@ func try_open_seaside_cabin(
 		mailbox.deliver_letter(
 			"焙豆",
 			"「潮音咖啡角」海滨开业邀请",
-			"听说MaiValley已迈入三星海岛，我在海风最温和的草坪边支起了暖木吧台与黄铜虹吸壶。无论清晨还是深夜，200 G 就能来喝一杯刚磨好的热咖啡，常来坐坐呀。",
+			"听说MaiValley已经越来越热闹宜居，我在海风最温和的草坪边支起了暖木吧台与黄铜虹吸壶。无论清晨还是深夜，200 G 就能来喝一杯刚磨好的热咖啡，常来坐坐呀。",
 			cur_dk
 		)
 	var touched: Array[Vector2i] = []
@@ -180,7 +180,7 @@ func order_dine_in_coffee(
 		last_coffee_day_key = cur_dk
 		patron_days += 1
 		patron_incremented = true
-		granted_milestones = _check_and_grant_milestones(pockets, diy, mailbox, cur_dk)
+		granted_milestones = _check_and_grant_milestones(pockets, diy, mailbox, cur_dk, nook_miles)
 
 	return {
 		"ok": true,
@@ -198,7 +198,8 @@ func _check_and_grant_milestones(
 	pockets: IslePocketsScript,
 	diy: Variant,
 	mailbox: IsleMailboxScript,
-	cur_dk: int
+	cur_dk: int,
+	nook_miles: Variant = null
 ) -> Array[Dictionary]:
 	var granted: Array[Dictionary] = []
 	for ms in MILESTONES:
@@ -213,8 +214,19 @@ func _check_and_grant_milestones(
 			entry["delivered_to"] = "feature"
 		elif kind == "recipe":
 			var rid := String(ms["recipe_id"])
-			if diy != null and diy.has_method("learn_recipe"):
-				diy.call("learn_recipe", rid, null)
+			if diy == null or not diy.has_method("learn_recipe"):
+				continue
+			var lr: Variant = diy.call("learn_recipe", rid, nook_miles)
+			var learned_ok := false
+			if lr is bool:
+				learned_ok = bool(lr)
+			elif lr is Dictionary:
+				var lrd := lr as Dictionary
+				learned_ok = bool(lrd.get("ok", false)) or String(lrd.get("reason", "")) == "already_learned"
+			if not learned_ok and diy.has_method("is_learned"):
+				learned_ok = bool(diy.call("is_learned", rid))
+			if not learned_ok:
+				continue
 			entry["recipe_id"] = rid
 			entry["delivered_to"] = "diy"
 		elif kind == "item":
@@ -315,6 +327,15 @@ func get_cameo_villager_id(villagers: Variant, autonomy: Variant, world_seed: in
 	return cands[rng.randi_range(0, cands.size() - 1)]
 
 
+static func _is_strict_int_val(raw: Variant) -> bool:
+	if raw is int:
+		return true
+	if raw is float:
+		var fv := float(raw)
+		return (not is_nan(fv)) and (not is_inf(fv)) and absf(fv) <= 9007199254740991.0 and fv == floor(fv)
+	return false
+
+
 func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
 	if not d.has(key):
 		return default_val
@@ -323,7 +344,7 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
 		return int(raw)
 	if raw is float:
 		var fv := float(raw)
-		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+		if is_nan(fv) or is_inf(fv) or absf(fv) > 9007199254740991.0 or fv != floor(fv):
 			_import_errors.append("non_integer_%s" % key)
 			return default_val
 		return int(fv)
@@ -337,6 +358,9 @@ func validate_state(tile_map: IsleTileMapScript = null) -> Array[String]:
 		errs.append("negative_cafe_counters")
 	if total_cups_served < patron_days:
 		errs.append("cafe_cups_below_patron_days")
+	if not is_open:
+		if patron_days > 0 or total_cups_served > 0 or takeout_unlocked or not claimed_milestones.is_empty() or opened_day_key >= 0 or high_water_coffee_day_key >= 0 or last_coffee_day_key >= 0 or takeout_day_key >= 0 or takeout_count_today > 0:
+			errs.append("closed_cafe_has_active_progress")
 	if patron_days > 0:
 		if high_water_coffee_day_key < 0 or last_coffee_day_key < 0:
 			errs.append("patron_days_missing_coffee_day_keys")
@@ -347,8 +371,11 @@ func validate_state(tile_map: IsleTileMapScript = null) -> Array[String]:
 			errs.append("zero_patron_days_unexpected_coffee_day_keys")
 	if takeout_count_today < 0 or takeout_count_today > MAX_TAKEOUT_PER_DAY:
 		errs.append("invalid_takeout_count_%d" % takeout_count_today)
-	if is_open and (building_cell.x < 0 or building_cell.y < 0):
-		errs.append("open_cafe_missing_building_cell")
+	if is_open:
+		if building_cell.x < 0 or building_cell.y < 0:
+			errs.append("open_cafe_missing_building_cell")
+		elif building_cell.x > IsleTileMapScript.WIDTH - 4 or building_cell.y > IsleTileMapScript.HEIGHT - 3:
+			errs.append("open_cafe_oob_building_cell")
 	if not is_open and (building_cell.x >= 0 or building_cell.y >= 0):
 		errs.append("closed_cafe_unexpected_building_cell")
 	if tile_map != null:
@@ -417,7 +444,7 @@ func from_dict(d: Dictionary) -> void:
 	bootstrapped = bool(d.get("bootstrapped", false))
 	is_open = bool(d.get("is_open", false))
 	var bc_v: Variant = d.get("building_cell", [-1, -1])
-	if bc_v is Array and (bc_v as Array).size() == 2:
+	if bc_v is Array and (bc_v as Array).size() == 2 and _is_strict_int_val((bc_v as Array)[0]) and _is_strict_int_val((bc_v as Array)[1]):
 		building_cell = Vector2i(int((bc_v as Array)[0]), int((bc_v as Array)[1]))
 	else:
 		_import_errors.append("invalid_building_cell")

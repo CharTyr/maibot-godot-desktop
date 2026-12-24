@@ -29,6 +29,7 @@ var daily_counts: Dictionary = {} # creator_id -> {by_day: {str(day_key): count}
 var sketches: Array[Dictionary] = [] # [{id, name, dim, mount_mode, rle, flower_id, updated_day}]
 var _mem_blobs: Dictionary = {} # bp_hash -> Dictionary (used in volatile mode & RAM cache)
 var _registered_in_catalog: Dictionary = {} # item_id -> true
+var _registered_bp_hashes: Dictionary = {} # item_id -> bp_hash (or "__quarantined__")
 var _read_only_guard: bool = false
 
 
@@ -51,6 +52,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	sketches.clear()
 	_mem_blobs.clear()
 	_registered_in_catalog.clear()
+	_registered_bp_hashes.clear()
 
 
 func list_woodcraft_sketches() -> Array[Dictionary]:
@@ -104,6 +106,35 @@ func delete_woodcraft_sketch(sketch_id: String) -> bool:
 			sketches.remove_at(i)
 			return true
 	return false
+
+
+func commit_sketch_save(session: Variant, entry: Dictionary, defer_disk_write: bool = true) -> Dictionary:
+	## Transaction-safe sketchbook save wrapper (allocates deterministic ID via session.alloc_id and commits via session.commit_op).
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	var prepared := entry.duplicate(true)
+	if session == null or not session.has_method("commit_op"):
+		return save_woodcraft_sketch(prepared)
+	return session.call("commit_op", "player", "woodcraft_sketch_save", func() -> Dictionary:
+		if String(prepared.get("id", "")).strip_edges().is_empty() and session.has_method("alloc_id"):
+			prepared["id"] = String(session.call("alloc_id", "sk"))
+		return save_woodcraft_sketch(prepared)
+	, "", {}, defer_disk_write) as Dictionary
+
+
+func commit_sketch_delete(session: Variant, sketch_id: String, defer_disk_write: bool = true) -> Dictionary:
+	## Transaction-safe sketchbook delete wrapper via session.commit_op.
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	if sketch_id.is_empty():
+		return {"ok": false, "reason": "invalid_sketch_id"}
+	if session == null or not session.has_method("commit_op"):
+		var ok_d := delete_woodcraft_sketch(sketch_id)
+		return {"ok": ok_d, "id": sketch_id} if ok_d else {"ok": false, "reason": "sketch_not_found"}
+	return session.call("commit_op", "player", "woodcraft_sketch_delete", func() -> Dictionary:
+		var ok_d := delete_woodcraft_sketch(sketch_id)
+		return {"ok": ok_d, "id": sketch_id} if ok_d else {"ok": false, "reason": "sketch_not_found"}
+	, "", {}, defer_disk_write) as Dictionary
 
 
 func _used_on_day(creator_id: String, day_key: int) -> int:
@@ -182,27 +213,28 @@ func register_validated_creation(val_res: Dictionary, creator_id: String, day_ke
 			"status": "ok",
 		}
 		defs[iid] = meta_rec
-	var dc := (daily_counts.get(creator_id, {}) as Dictionary).duplicate(true)
-	var min_d := int(dc.get("min_day", -1))
-	var by_d: Dictionary = (dc.get("by_day", {}) as Dictionary).duplicate(true)
-	if by_d.is_empty() and int(dc.get("day_key", -1)) >= 0 and int(dc.get("count", 0)) > 0:
-		by_d[str(int(dc["day_key"]))] = int(dc["count"])
-	by_d[str(day_key)] = used + 1
-	if by_d.size() > 64:
-		var ks := by_d.keys()
-		ks.sort_custom(func(a, b) -> bool: return int(a) < int(b))
-		while by_d.size() > 64 and not ks.is_empty():
-			var dropped_u := int(ks.pop_front())
-			by_d.erase(str(dropped_u))
-			min_d = maxi(min_d, dropped_u + 1)
-	daily_counts[creator_id] = {"day_key": day_key, "count": used + 1, "min_day": min_d, "by_day": by_d}
+	if not bypass_daily_quota:
+		var dc := (daily_counts.get(creator_id, {}) as Dictionary).duplicate(true)
+		var min_d := int(dc.get("min_day", -1))
+		var by_d: Dictionary = (dc.get("by_day", {}) as Dictionary).duplicate(true)
+		if by_d.is_empty() and int(dc.get("day_key", -1)) >= 0 and int(dc.get("count", 0)) > 0:
+			by_d[str(int(dc["day_key"]))] = int(dc["count"])
+		by_d[str(day_key)] = used + 1
+		if by_d.size() > 64:
+			var ks := by_d.keys()
+			ks.sort_custom(func(a, b) -> bool: return int(a) < int(b))
+			while by_d.size() > 64 and not ks.is_empty():
+				var dropped_u := int(ks.pop_front())
+				by_d.erase(str(dropped_u))
+				min_d = maxi(min_d, dropped_u + 1)
+		daily_counts[creator_id] = {"day_key": day_key, "count": used + 1, "min_day": min_d, "by_day": by_d}
 	return {"ok": true, "item_id": iid, "deduped": reused_def}
 
 
 func publish_runtime_item(iid: String) -> bool:
 	if not defs.has(iid):
 		return false
-	return _sync_single_def_into_db_and_catalog(defs[iid] as Dictionary)
+	return _sync_single_def_into_db_and_catalog(defs[iid] as Dictionary, false)
 
 
 func _revoke_stale_runtime_items(valid_defs: Dictionary) -> void:
@@ -216,15 +248,22 @@ func _revoke_stale_runtime_items(valid_defs: Dictionary) -> void:
 			var s_id := String(ik)
 			if s_id.begins_with("ugc_") and not valid_defs.has(s_id) and not to_drop.has(s_id):
 				to_drop.append(s_id)
+	if catalog != null:
+		for bk in catalog.blocks.keys():
+			var b_id := String(bk)
+			if b_id.begins_with("ugc_") and not catalog.is_builtin_block(b_id) and not valid_defs.has(b_id) and not to_drop.has(b_id):
+				to_drop.append(b_id)
 	for drop_id in to_drop:
 		if db != null and db.has_method("unregister_runtime_item"):
 			db.unregister_runtime_item(drop_id)
 		if catalog != null and catalog.blocks.has(drop_id):
 			catalog.blocks.erase(drop_id)
+		UgcProceduralAssetBuilder.evict_block(drop_id)
 		_registered_in_catalog.erase(drop_id)
+		_registered_bp_hashes.erase(drop_id)
 
 
-func _sync_single_def_into_db_and_catalog(rec: Dictionary) -> bool:
+func _sync_single_def_into_db_and_catalog(rec: Dictionary, force_rebuild: bool = false) -> bool:
 	var iid := String(rec.get("id", ""))
 	if iid.is_empty() or not iid.begins_with("ugc_"):
 		return false
@@ -253,6 +292,11 @@ func _sync_single_def_into_db_and_catalog(rec: Dictionary) -> bool:
 			return false
 
 	var bp_hash := String(rec.get("bp_hash", ""))
+	var disk_blob_present := is_volatile or save_store == null or FileAccess.file_exists(save_store.ugc_blob_path(slot_name, bp_hash))
+	if not force_rebuild and disk_blob_present and catalog != null and catalog.blocks.has(iid) and not bp_hash.is_empty() and String(_registered_bp_hashes.get(iid, "")) == bp_hash:
+		rec["status"] = "ok"
+		return true
+
 	var bp_loaded: Dictionary = {}
 	if _mem_blobs.has(bp_hash):
 		bp_loaded = (_mem_blobs[bp_hash] as Dictionary).duplicate(true)
@@ -280,16 +324,19 @@ func _sync_single_def_into_db_and_catalog(rec: Dictionary) -> bool:
 		}
 		bp_loaded = _home_pkg().synthesize_guest_proxy_blueprint(iid, hint, {}, catalog)
 	bp_loaded["id"] = iid
+	bp_loaded["bp_hash"] = bp_hash if rec["status"] == "ok" else "__quarantined__"
 	# Opus G6: NEVER pass persist_to_user=true so UGC stays strictly scoped to this save slot!
+	UgcProceduralAssetBuilder.evict_block(iid)
 	catalog.register_ugc_blueprint(bp_loaded, false)
 	_registered_in_catalog[iid] = true
+	_registered_bp_hashes[iid] = bp_hash if rec["status"] == "ok" else "__quarantined__"
 	return true
 
 
 func sync_all_to_runtime(allow_sweep: bool = false) -> void:
 	_revoke_stale_runtime_items(defs)
 	for k in defs.keys():
-		_sync_single_def_into_db_and_catalog(defs[k] as Dictionary)
+		_sync_single_def_into_db_and_catalog(defs[k] as Dictionary, false)
 	if allow_sweep and not _read_only_guard and not is_volatile and save_store != null:
 		var keep: Dictionary = {}
 		for k in defs.keys():
@@ -360,10 +407,21 @@ func from_dict(d: Dictionary) -> void:
 					"flower_id": String(sd.get("flower_id", "")).strip_edges().substr(0, 40),
 					"updated_day": maxi(0, int(sd.get("updated_day", 0))),
 				})
+	if not is_volatile:
+		_mem_blobs.clear()
+	else:
+		var keep_hashes: Dictionary = {}
+		for k in defs.keys():
+			var h_keep := String((defs[k] as Dictionary).get("bp_hash", ""))
+			if not h_keep.is_empty():
+				keep_hashes[h_keep] = true
+		for hk in _mem_blobs.keys():
+			if not keep_hashes.has(hk):
+				_mem_blobs.erase(hk)
 	_revoke_stale_runtime_items(defs)
 	if validate_state().is_empty():
 		for k in defs.keys():
-			_sync_single_def_into_db_and_catalog(defs[k] as Dictionary)
+			_sync_single_def_into_db_and_catalog(defs[k] as Dictionary, false)
 
 
 func validate_state() -> Array[String]:

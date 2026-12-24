@@ -129,6 +129,18 @@ func _collect_hit_rects() -> Dictionary:
 	return hits
 
 
+func _peek_pocket_slot(slot_idx: int) -> Dictionary:
+	if pockets == null or slot_idx < 0:
+		return {}
+	if pockets.has_method("peek_slot"):
+		return pockets.call("peek_slot", slot_idx) as Dictionary
+	return pockets.get_slot(slot_idx)
+
+
+func _is_ring_slot_occupied(ring_idx: int) -> bool:
+	return tool_ring != null and pockets != null and tool_ring.resolve_pocket_slot_for_ring(ring_idx, pockets) >= 0
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
@@ -158,9 +170,12 @@ func _gui_input(event: InputEvent) -> void:
 		var mp := mb.position
 		for i in range(_slot_rects.size()):
 			if _slot_rects[i].has_point(mp):
-				ValleyPocketUiTheme.play_sfx("confirm", self)
-				ring_slot_chosen.emit(i)
-				close_ring()
+				if _is_ring_slot_occupied(i):
+					ValleyPocketUiTheme.play_sfx("confirm", self)
+					ring_slot_chosen.emit(i)
+					close_ring()
+				else:
+					ValleyPocketUiTheme.play_sfx("deny", self)
 				accept_event()
 				return
 		if _hub_rect.has_point(mp):
@@ -181,20 +196,23 @@ func _unhandled_input(event: InputEvent) -> void:
 		var kc := (event as InputEventKey).keycode
 		if kc >= KEY_1 and kc <= KEY_8:
 			var idx := kc - KEY_1
-			ValleyPocketUiTheme.play_sfx("confirm", self)
-			ring_slot_chosen.emit(idx)
-			close_ring()
+			if _is_ring_slot_occupied(idx):
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				ring_slot_chosen.emit(idx)
+				close_ring()
+			else:
+				ValleyPocketUiTheme.play_sfx("deny", self)
 			get_viewport().set_input_as_handled()
 			return
 		if kc == KEY_RIGHT or kc == KEY_D or kc == KEY_DOWN or kc == KEY_S:
-			_focus_idx = posmod(_focus_idx + 1, IsleToolRingScript.RING_SIZE)
+			_focus_idx = 0 if _focus_idx < 0 else posmod(_focus_idx + 1, IsleToolRingScript.RING_SIZE)
 			_hover_idx = _focus_idx
 			ValleyPocketUiTheme.play_sfx("select", self)
 			queue_redraw()
 			get_viewport().set_input_as_handled()
 			return
 		if kc == KEY_LEFT or kc == KEY_A or kc == KEY_UP or kc == KEY_W:
-			_focus_idx = posmod(_focus_idx - 1, IsleToolRingScript.RING_SIZE)
+			_focus_idx = (IsleToolRingScript.RING_SIZE - 1) if _focus_idx < 0 else posmod(_focus_idx - 1, IsleToolRingScript.RING_SIZE)
 			_hover_idx = _focus_idx
 			ValleyPocketUiTheme.play_sfx("select", self)
 			queue_redraw()
@@ -202,11 +220,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if kc == KEY_ENTER or kc == KEY_KP_ENTER or kc == KEY_SPACE:
 			if _focus_idx >= 0 and _focus_idx < IsleToolRingScript.RING_SIZE:
-				ValleyPocketUiTheme.play_sfx("confirm", self)
-				ring_slot_chosen.emit(_focus_idx)
+				if _is_ring_slot_occupied(_focus_idx):
+					ValleyPocketUiTheme.play_sfx("confirm", self)
+					ring_slot_chosen.emit(_focus_idx)
+					close_ring()
+				else:
+					ValleyPocketUiTheme.play_sfx("deny", self)
 			else:
 				unequip_requested.emit()
-			close_ring()
+				close_ring()
 			get_viewport().set_input_as_handled()
 			return
 
@@ -258,7 +280,7 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y + 2.0, r1_h, 12)), nm, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_SCREEN_INK)
 		var tier_s := String(db.get_item(preview_id).get("tier", "standard"))
 		var sub := "当前手持" if (preview_slot == pockets.equipped_slot) else ("金色工坊" if tier_s == "golden" else ("轻巧工具" if tier_s == "flimsy" else "常用工具"))
-		var sdata := pockets.get_slot(preview_slot) if preview_slot >= 0 else {}
+		var sdata := _peek_pocket_slot(preview_slot) if preview_slot >= 0 else {}
 		var dur_i := int(sdata.get("durability", -1))
 		var max_d := int(db.get_item(preview_id).get("durability", 0))
 		if dur_i >= 0 and max_d > 0:
@@ -291,7 +313,7 @@ func _draw() -> void:
 			if is_eq:
 				M.draw_led(self, Vector2(face.end.x - 8.0, face.position.y + 2.0), true)
 
-			var sdict := pockets.get_slot(pslot)
+			var sdict := _peek_pocket_slot(pslot)
 			var dur := int(sdict.get("durability", -1))
 			var max_dur := int(db.get_item(iid).get("durability", 0))
 			var has_dur := (dur >= 0 and max_dur > 0)

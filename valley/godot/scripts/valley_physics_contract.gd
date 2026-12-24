@@ -104,7 +104,7 @@ static func query_sphere_entities(
 	max_results: int = 32
 ) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
-	if world_3d == null:
+	if world_3d == null or max_results <= 0:
 		return out
 	var space: PhysicsDirectSpaceState3D = world_3d.direct_space_state
 	var sph: SphereShape3D = SphereShape3D.new()
@@ -112,8 +112,20 @@ static func query_sphere_entities(
 	var qp: PhysicsShapeQueryParameters3D = PhysicsShapeQueryParameters3D.new()
 	qp.shape = sph
 	qp.transform = Transform3D(Basis.IDENTITY, center)
-	qp.collision_mask = collision_mask
-	var hits: Array[Dictionary] = space.intersect_shape(qp, max_results)
+	var dyn_mask: int = collision_mask & (~LAYER_WORLD_SOLID)
+	var solid_part: int = collision_mask & LAYER_WORLD_SOLID
+	var hits: Array[Dictionary] = []
+	if dyn_mask != 0 and solid_part != 0:
+		# Prioritize dynamic entities so compound terrain solid bodies cannot crowd out residents/devices.
+		qp.collision_mask = dyn_mask
+		hits.append_array(space.intersect_shape(qp, max_results))
+		var rem: int = max_results - hits.size()
+		if rem > 0:
+			qp.collision_mask = solid_part
+			hits.append_array(space.intersect_shape(qp, rem))
+	else:
+		qp.collision_mask = collision_mask
+		hits = space.intersect_shape(qp, max_results)
 	var seen: Dictionary = {}
 	for hd in hits:
 		var col: Object = hd.get("collider", null)
@@ -170,8 +182,20 @@ static func query_walkable_height(
 	var cur_top: float = ref_y + max_climb
 	var bot_y: float = ref_y - max_drop
 
+	var on_main: bool = (OS.get_thread_caller_id() == OS.get_main_thread_id())
+	var q: PhysicsRayQueryParameters3D
+	if on_main:
+		if _main_height_rq == null:
+			_main_height_rq = PhysicsRayQueryParameters3D.new()
+			_main_height_rq.collision_mask = MASK_WALKABLE_GROUND
+		q = _main_height_rq
+	else:
+		q = PhysicsRayQueryParameters3D.new()
+		q.collision_mask = MASK_WALKABLE_GROUND
+
 	for _try_i in range(3):
-		var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(Vector3(wx, cur_top, wz), Vector3(wx, bot_y, wz), MASK_WALKABLE_GROUND)
+		q.from = Vector3(wx, cur_top, wz)
+		q.to = Vector3(wx, bot_y, wz)
 		q.exclude = excluded
 		var hit: Dictionary = space.intersect_ray(q)
 		if hit.is_empty():
@@ -180,9 +204,14 @@ static func query_walkable_height(
 		var hp: Vector3 = hit.get("position", Vector3(wx, 0.0, wz))
 		if col is CollisionObject3D:
 			excluded.append((col as CollisionObject3D).get_rid())
-		if col is Node and (col as Node).name == "RoofSurface" and hp.y > ref_y + 1.15:
-			cur_top = hp.y - 0.08
-			continue
+		if col is Node:
+			var cn_chk: Node = col as Node
+			if bool(cn_chk.get_meta("non_walkable_surface_host", false)):
+				cur_top = hp.y - 0.08
+				continue
+			if (cn_chk.name == "RoofSurface" or cn_chk.name == "WingRoofSurface") and hp.y > ref_y + 1.15:
+				cur_top = hp.y - 0.08
+				continue
 		var is_w: bool = false
 		var surf_k: String = "walkable"
 		if col is Node:
@@ -203,13 +232,26 @@ static func query_walkable_height(
 	return {"valid": allow_flat_fallback, "y": 0.0, "is_water": false, "surface": "flat_ground"}
 
 
+const MAX_POOLED_CAPSULES: int = 16
 static var _pooled_capsules: Dictionary = {}
 static var _main_shape_qp: PhysicsShapeQueryParameters3D = null
+static var _main_height_rq: PhysicsRayQueryParameters3D = null
+static var _main_step_rq: PhysicsRayQueryParameters3D = null
+
+
+static func clear_pools() -> void:
+	_pooled_capsules.clear()
+	_main_shape_qp = null
+	_main_height_rq = null
+	_main_step_rq = null
+
 
 static func _get_pooled_capsule(radius: float, body_h: float) -> CylinderShape3D:
 	var key := Vector2i(int(round(radius * 1000.0)), int(round(body_h * 1000.0)))
 	if _pooled_capsules.has(key):
 		return _pooled_capsules[key]
+	if _pooled_capsules.size() >= MAX_POOLED_CAPSULES:
+		_pooled_capsules.clear()
 	var cap := CylinderShape3D.new()
 	cap.radius = radius
 	cap.height = body_h
@@ -235,31 +277,46 @@ static func _is_capsule_free_at(space: PhysicsDirectSpaceState3D, foot_pos: Vect
 	qp.shape = cap
 	qp.transform = Transform3D(Basis.IDENTITY, foot_pos + Vector3(0.0, 0.38 + body_h * 0.5, 0.0))
 	qp.collision_mask = MASK_MOVEMENT_OBSTACLES
-	var hits: Array[Dictionary] = space.intersect_shape(qp, 2)
+	var hits: Array[Dictionary] = space.intersect_shape(qp, 1)
 	return hits.is_empty()
 
 
-static func sweep_actor_step_move(
+static func _is_waist_segment_clear(space: PhysicsDirectSpaceState3D, from_foot: Vector3, to_foot: Vector3) -> bool:
+	var waist_y: float = maxf(from_foot.y, to_foot.y) + 0.85
+	var p0 := Vector3(from_foot.x, waist_y, from_foot.z)
+	var p1 := Vector3(to_foot.x, waist_y, to_foot.z)
+	if p0.distance_squared_to(p1) < 1e-6:
+		return true
+	var on_main: bool = (OS.get_thread_caller_id() == OS.get_main_thread_id())
+	var rq: PhysicsRayQueryParameters3D
+	if on_main:
+		if _main_step_rq == null:
+			_main_step_rq = PhysicsRayQueryParameters3D.new()
+			_main_step_rq.collision_mask = MASK_MOVEMENT_OBSTACLES
+			_main_step_rq.hit_from_inside = true
+		rq = _main_step_rq
+	else:
+		rq = PhysicsRayQueryParameters3D.new()
+		rq.collision_mask = MASK_MOVEMENT_OBSTACLES
+		rq.hit_from_inside = true
+	rq.from = p0
+	rq.to = p1
+	return space.intersect_ray(rq).is_empty()
+
+
+static func _sweep_actor_single_step(
 	world_3d: World3D,
+	space: PhysicsDirectSpaceState3D,
 	from_pos: Vector3,
 	delta_xz: Vector2,
-	actor_radius: float = 0.25,
-	actor_height: float = 1.76,
-	max_step_up: float = 0.72,
-	max_drop_down: float = 0.96,
-	planned_y: float = INF
+	actor_radius: float,
+	actor_height: float,
+	max_step_up: float,
+	max_drop_down: float,
+	planned_y: float
 ) -> Dictionary:
-	if world_3d == null or delta_xz.length_squared() < 0.000001:
-		return {"pos": from_pos, "blocked": false, "stepped_up": false}
-	var space: PhysicsDirectSpaceState3D = world_3d.direct_space_state
-
-	var candidates: Array[Vector2] = [
-		delta_xz,
-		Vector2(delta_xz.x, 0.0),
-		Vector2(0.0, delta_xz.y)
-	]
-	for cand_i in range(candidates.size()):
-		var dv: Vector2 = candidates[cand_i]
+	for cand_i in range(3):
+		var dv: Vector2 = delta_xz if cand_i == 0 else (Vector2(delta_xz.x, 0.0) if cand_i == 1 else Vector2(0.0, delta_xz.y))
 		if dv.length_squared() < 0.000001:
 			continue
 		var try_x: float = from_pos.x + dv.x
@@ -274,7 +331,8 @@ static func sweep_actor_step_move(
 		# Sliding along an edge must not silently change floors.
 		var leaves_level := absf(dy) > 0.24 and absf(planned_y - from_pos.y) < 0.16 and absf(planned_y - target_y) > 0.22
 		var cand_foot: Vector3 = Vector3(try_x, target_y, try_z)
-		if leaves_level or not _is_capsule_free_at(space, cand_foot, actor_radius, actor_height):
+		var seg_ok: bool = _is_waist_segment_clear(space, from_pos, cand_foot)
+		if leaves_level or not seg_ok or not _is_capsule_free_at(space, cand_foot, actor_radius, actor_height):
 			# At a solid step the cylinder touches the riser before its centre
 			# reaches the tread. Require actual toe/heel support at the planned
 			# height, and recheck the full body there. Never climb a plain wall.
@@ -292,7 +350,7 @@ static func sweep_actor_step_move(
 			if absf(top - (planned_y if stepping_up else from_pos.y)) > 0.10:
 				continue
 			cand_foot.y = top
-			if not _is_capsule_free_at(space, cand_foot, actor_radius, actor_height):
+			if not _is_waist_segment_clear(space, from_pos, cand_foot) or not _is_capsule_free_at(space, cand_foot, actor_radius, actor_height):
 				continue
 			dy = top - from_pos.y
 		return {
@@ -302,3 +360,40 @@ static func sweep_actor_step_move(
 		}
 
 	return {"pos": from_pos, "blocked": true, "stepped_up": false}
+
+
+static func sweep_actor_step_move(
+	world_3d: World3D,
+	from_pos: Vector3,
+	delta_xz: Vector2,
+	actor_radius: float = 0.25,
+	actor_height: float = 1.76,
+	max_step_up: float = 0.72,
+	max_drop_down: float = 0.96,
+	planned_y: float = INF
+) -> Dictionary:
+	if world_3d == null or delta_xz.length_squared() < 0.000001:
+		return {"pos": from_pos, "blocked": false, "stepped_up": false}
+	var space: PhysicsDirectSpaceState3D = world_3d.direct_space_state
+	var dist: float = delta_xz.length()
+	var step_lim: float = maxf(actor_radius * 0.85, 0.15)
+	if dist <= step_lim:
+		return _sweep_actor_single_step(world_3d, space, from_pos, delta_xz, actor_radius, actor_height, max_step_up, max_drop_down, planned_y)
+
+	var sub_steps: int = clampi(int(ceilf(dist / step_lim)), 2, 8)
+	var sub_delta: Vector2 = delta_xz / float(sub_steps)
+	var cur_pos: Vector3 = from_pos
+	var any_blocked: bool = false
+	var any_stepped_up: bool = false
+	for _si in range(sub_steps):
+		var sr: Dictionary = _sweep_actor_single_step(world_3d, space, cur_pos, sub_delta, actor_radius, actor_height, max_step_up, max_drop_down, planned_y)
+		var next_p: Vector3 = sr["pos"] as Vector3
+		if bool(sr.get("stepped_up", false)):
+			any_stepped_up = true
+		if bool(sr.get("blocked", false)):
+			any_blocked = true
+		if next_p.distance_squared_to(cur_pos) < 1e-8:
+			any_blocked = true
+			break
+		cur_pos = next_p
+	return {"pos": cur_pos, "blocked": any_blocked, "stepped_up": any_stepped_up}

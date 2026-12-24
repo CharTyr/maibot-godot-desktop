@@ -57,9 +57,11 @@ var _left_w: float = 176.0
 var _cta_rect: Rect2 = Rect2()
 var _tile_hits: Array[Dictionary] = []
 var _kstate: M.KeycapState = M.KeycapState.new()
-var _maker: Maker = Maker.new()
+var _maker: Maker = null
 var _manager_tex_key: String = ""
 var _manager_body_tex: ImageTexture = null
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 
 
 func _ready() -> void:
@@ -67,7 +69,13 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	resized.connect(_compute_layout)
+	set_process(false)
+	resized.connect(func() -> void:
+		_layout_dirty = true
+		if is_open:
+			_compute_layout()
+			queue_redraw()
+	)
 
 
 func setup(p_db: IsleContentDBScript, p_vil: IsleVillagersScript, p_clock: IsleClockScript, p_auto: Variant, p_gw: Variant, p_baker: Variant = null, p_cat: ValleyCatalog = null) -> void:
@@ -92,16 +100,32 @@ func open_modal(focus_vid: String = "") -> void:
 	else:
 		_selected_vid = ""
 	_selected_ugc_slot = 0
+	_layout_dirty = true
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
 
-func close_modal() -> void:
+func close_modal(immediate: bool = false) -> void:
 	if not is_open:
 		return
 	is_open = false
+	_tile_hits.clear()
+	_ugc_hits.clear()
 	_kstate.reset(self)
+	if immediate:
+		if has_meta("_isle_motion_tw"):
+			var tw: Variant = get_meta("_isle_motion_tw")
+			if tw is Tween and (tw as Tween).is_valid():
+				(tw as Tween).kill()
+		if has_meta("_isle_motion_prev_mf"):
+			mouse_filter = int(get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
+			remove_meta("_isle_motion_prev_mf")
+		visible = false
+		scale = Vector2.ONE
+		modulate.a = 1.0
+		closed.emit()
+		return
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
 	)
@@ -137,21 +161,23 @@ func _is_ai_online(vid: String) -> bool:
 
 
 func _get_full_body_tex(reg: ValleyCharacterRegistry, vid: String) -> Texture2D:
-	if _is_dual_resident_mode() and villagers != null and not villagers.manager_recipe.is_empty():
-		var rk := JSON.stringify(villagers.manager_recipe)
-		if rk != _manager_tex_key or _manager_body_tex == null:
-			_manager_tex_key = rk
-			var im: Image = _maker.render(villagers.manager_recipe, 0)
-			if im != null and not im.is_empty():
-				_manager_body_tex = ImageTexture.create_from_image(im)
-		if _manager_body_tex != null:
-			return _manager_body_tex
 	if reg != null:
 		var cid := "isle_manager_live" if (_is_dual_resident_mode() and villagers != null and not villagers.manager_recipe.is_empty()) else ("isle_npc_%s" % vid)
 		var rec: Dictionary = reg.get_character_record(cid, true)
 		var texs: Variant = rec.get("textures", null)
 		if texs is Dictionary and (texs as Dictionary).get("front", null) is Texture2D:
 			return (texs as Dictionary)["front"] as Texture2D
+	if _is_dual_resident_mode() and villagers != null and not villagers.manager_recipe.is_empty():
+		var rk := str(villagers.manager_recipe.hash())
+		if rk != _manager_tex_key or _manager_body_tex == null:
+			_manager_tex_key = rk
+			if _maker == null:
+				_maker = Maker.new()
+			var im: Image = _maker.render(villagers.manager_recipe, 0)
+			if im != null and not im.is_empty():
+				_manager_body_tex = ImageTexture.create_from_image(im)
+		if _manager_body_tex != null:
+			return _manager_body_tex
 	return ValleyPocketUiTheme.get_character_face_icon(reg, "isle_npc_%s" % vid)
 
 
@@ -196,6 +222,8 @@ func _compute_layout() -> void:
 	var by := _lcd_rect.end.y - btn_h - (10.0 if not is_desk else 12.0)
 	var cta_w := minf(124.0 if is_desk else 108.0, rw)
 	_cta_rect = Rect2(roundf(rx0 + rw - cta_w), roundf(by), cta_w, btn_h)
+	_layout_dirty = false
+	_layout_vp_size = vs
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -249,10 +277,10 @@ func _gui_input(event: InputEvent) -> void:
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				var cv := _selected_vid
 				if is_camper:
-					close_modal()
+					close_modal(true)
 					recruit_camper_requested.emit(cv)
 				else:
-					close_modal()
+					close_modal(true)
 					gift_villager_requested.emit(cv)
 				accept_event()
 				return
@@ -261,7 +289,8 @@ func _gui_input(event: InputEvent) -> void:
 func _draw() -> void:
 	if not is_open:
 		return
-	_compute_layout()
+	if _layout_dirty or _layout_vp_size != size:
+		_compute_layout()
 	_tile_hits.clear()
 	_ugc_hits.clear()
 	var f := M.get_body_font()
@@ -393,7 +422,7 @@ func _draw_legacy_roster_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 	var vdef := db.get_villager_def(_selected_vid) if db != null else {}
 	var is_camper_sel := (villagers != null and not villagers.roster.has(_selected_vid))
 	var vrec: Dictionary = villagers.roster.get(_selected_vid, {}) as Dictionary if villagers != null else {}
-	var disp_name := String(vdef.get("name", _selected_vid))
+	var disp_name := db.get_npc_name(_selected_vid) if db != null else String(vdef.get("name", _selected_vid))
 	var p_zh := String(PERSONALITY_ZH.get(String(vdef.get("personality", "normal")), "友善"))
 	var h_zh := String(HOBBY_ZH.get(String(vdef.get("hobby", "nature")), "自然派"))
 	var bday := String(vdef.get("birthday", "5月12日"))

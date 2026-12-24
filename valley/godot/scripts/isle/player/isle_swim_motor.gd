@@ -13,6 +13,14 @@ const DIVE_SWIM_SPEED: float = 2.15
 const SWIM_RADIUS_M: float = 0.34
 const ACCEL_RATE: float = 10.5
 const DECEL_RATE: float = 8.0
+const MAX_STEP_DELTA_S: float = 0.05
+const MAX_SWIM_SUBSTEP_M: float = 0.35
+const SWIM_PROBE_OFFSETS: Array[Vector2] = [
+	Vector2(SWIM_RADIUS_M, 0.0),
+	Vector2(-SWIM_RADIUS_M, 0.0),
+	Vector2(0.0, SWIM_RADIUS_M),
+	Vector2(0.0, -SWIM_RADIUS_M),
+]
 
 var vel_xz: Vector2 = Vector2.ZERO
 var facing_xz: Vector2 = Vector2(0.0, 1.0)
@@ -34,8 +42,9 @@ func trigger_stroke_pulse() -> void:
 
 
 func step_swim(actor: ValleyResidentActor, sea_field: IsleSeaFieldScript, swim_state: IsleSwimStateScript, move_dir_xz: Vector2, fast: bool, delta: float) -> void:
-	if actor == null or sea_field == null or swim_state == null or not is_instance_valid(actor):
+	if actor == null or sea_field == null or swim_state == null or not is_instance_valid(actor) or delta <= 0.0:
 		return
+	delta = minf(delta, MAX_STEP_DELTA_S)
 	bob_phase += delta * 2.2
 	stroke_pulse = maxf(0.0, stroke_pulse - delta)
 	is_fast_stroke = fast and move_dir_xz.length_squared() > 0.01 and not swim_state.is_diving()
@@ -53,17 +62,26 @@ func step_swim(actor: ValleyResidentActor, sea_field: IsleSeaFieldScript, swim_s
 
 	var prev_pos := actor.current_anchor_pos
 	var pos := prev_pos
-	var nx := pos.x + vel_xz.x * delta
-	var nz := pos.z + vel_xz.y * delta
-
-	if _can_occupy_sea(sea_field, nx, pos.z):
-		pos.x = nx
-	else:
-		vel_xz.x = 0.0
-	if _can_occupy_sea(sea_field, pos.x, nz):
-		pos.z = nz
-	else:
-		vel_xz.y = 0.0
+	var step_xz := vel_xz * delta
+	var step_len := step_xz.length()
+	var n_sub := maxi(1, int(ceilf(step_len / MAX_SWIM_SUBSTEP_M)))
+	var sub_dt := delta / float(n_sub)
+	for _si in range(n_sub):
+		var nx := pos.x + vel_xz.x * sub_dt
+		var nz := pos.z + vel_xz.y * sub_dt
+		var moved_sub := false
+		if _can_occupy_sea(sea_field, nx, pos.z):
+			pos.x = nx
+			moved_sub = true
+		else:
+			vel_xz.x = 0.0
+		if _can_occupy_sea(sea_field, pos.x, nz):
+			pos.z = nz
+			moved_sub = true
+		else:
+			vel_xz.y = 0.0
+		if not moved_sub:
+			break
 
 	# Anchor Y stays strictly fixed at WATER_SURFACE_Y so camera stays completely stable during dive!
 	# Only visual sprite Y offset dips gently underwater (Opus §2 invariant).
@@ -78,12 +96,7 @@ func step_swim(actor: ValleyResidentActor, sea_field: IsleSeaFieldScript, swim_s
 static func _can_occupy_sea(sea_field: IsleSeaFieldScript, wx: float, wz: float) -> bool:
 	if not sea_field.is_swimmable_world(wx, wz):
 		return false
-	for off in [
-		Vector2(SWIM_RADIUS_M, 0.0),
-		Vector2(-SWIM_RADIUS_M, 0.0),
-		Vector2(0.0, SWIM_RADIUS_M),
-		Vector2(0.0, -SWIM_RADIUS_M),
-	]:
+	for off: Vector2 in SWIM_PROBE_OFFSETS:
 		if not sea_field.is_swimmable_world(wx + off.x, wz + off.y):
 			return false
 	return true

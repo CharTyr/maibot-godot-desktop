@@ -22,6 +22,31 @@ const PATH_M6 := "res://assets/isle_data/m6_eval_concert.json"
 const PATH_M7 := "res://assets/isle_data/m7_flora_farm_cafe.json"
 const PATH_M8 := "res://assets/isle_data/m8_seasonal_events.json"
 
+const GARMENT_COLORS := {
+	"canvas_tee": "#74ADA4", "canvas_dress": "#CE868C", "canvas_coat": "#D8C2AE", "canvas_cap": "#E8DEC8",
+	"dress_starcat": "#525694", "dress_scholar": "#D87A44", "dress_dragon": "#E4E0F4", "dress_lady": "#545A9A", "dress_maid": "#4E506A",
+	"hat_starcat": "#6C8CE0", "hat_sunflower_bow": "#EE9638", "hat_dragon_horns": "#D8CECE", "hat_lady_bonnet": "#585EA2", "hat_maid_mask": "#525470",
+	"coat_check": "#B78455", "dress_whale": "#708BCB",
+	"coat_post": "#B79050", "coat_school": "#CFAE84", "base_daily": "#FFF4DF",
+	"skirt_pleated": "#985469", "pants_short": "#59607A", "pants_long": "#59607A",
+	"skirt_starcat": "#525694", "skirt_scholar": "#D87A44", "skirt_dragon": "#D8D2EE", "skirt_lady": "#545A9A", "skirt_maid": "#4E506A",
+	"skirt_whale_maid": "#4F6EA8", "skirt_silver_rose": "#8C9ECE",
+	"shoes_boots": "#93572D", "shoes_canvas": "#5882B0", "shoes_maryjane": "#A23842",
+	"shoes_rain": "#F09B59", "shoes_sandals": "#C89B62",
+	"beret_clover": "#87574B", "band_lace": "#D6D2E5", "glasses_round": "#735541",
+	"pin_daisy": "#E4BC5C", "pin_bow": "#CA4A67", "pin_leaf": "#6DA44D", "pin_star": "#FFB846",
+}
+
+static var _static_cache: Dictionary = {}
+static var _shared_instance: IsleContentDB = null
+
+var load_errors: Array[String] = []
+var _cached_furniture_drop_pool: Array[String] = []
+var _cached_shell_pool: Array[String] = []
+var _cached_lake_forage_pool: Array[String] = []
+var _cached_native_fruit_candidates: Array[String] = []
+var _cached_starter_recipe_ids: Array[String] = []
+
 var l10n: Dictionary = {}
 var npcs: Dictionary = {}
 var items: Dictionary = {}
@@ -69,62 +94,83 @@ var seasonal_events_by_id: Dictionary = {}
 var loaded: bool = false
 
 
-func load_all() -> bool:
-	if loaded:
-		return true
-	l10n = _load_json(PATH_L10N)
-	var items_doc := _load_json(PATH_ITEMS)
-	var miles_doc := _load_json(PATH_MILES)
-	var diy_doc := _load_json(PATH_DIY)
-	var fish_doc := _load_json(PATH_FISH)
-	var bugs_doc := _load_json(PATH_BUGS)
-	var vil_doc := _load_json(PATH_VILLAGERS)
-	var th_doc := _load_json(PATH_TOWN_HALL)
-	var con_doc := _load_json(PATH_CONSTRUCTION)
-	var mys_doc := _load_json(PATH_MYSTERY)
-	var sea_doc := _load_json(PATH_SEA)
-	var clo_doc := _load_json(PATH_CLOTHING_M5)
-	var vis_doc := _load_json(PATH_VISITORS)
-	var m6_doc := _load_json(PATH_M6)
-	var m7_doc := _load_json(PATH_M7)
-	var m8_doc := _load_json(PATH_M8)
+static func get_shared() -> IsleContentDB:
+	if _shared_instance == null:
+		_shared_instance = IsleContentDB.new()
+		_shared_instance.load_all()
+	return _shared_instance
 
-	npcs = (l10n.get("npcs", {}) as Dictionary).duplicate(true)
-	items = (items_doc.get("items", {}) as Dictionary).duplicate(true)
-	milestones = miles_doc.get("milestones", []) as Array
-	milestones_by_id.clear()
-	for m in milestones:
+
+static func clear_static_cache() -> void:
+	_static_cache.clear()
+	_shared_instance = null
+
+
+static func _build_static_cache(out_errors: Array[String]) -> Dictionary:
+	## Parses all 16 authoritative JSON tables ONCE without redundant .duplicate(true) copies.
+	var c_l10n := _load_json_checked(PATH_L10N, out_errors)
+	var items_doc := _load_json_checked(PATH_ITEMS, out_errors)
+	var miles_doc := _load_json_checked(PATH_MILES, out_errors)
+	var diy_doc := _load_json_checked(PATH_DIY, out_errors)
+	var fish_doc := _load_json_checked(PATH_FISH, out_errors)
+	var bugs_doc := _load_json_checked(PATH_BUGS, out_errors)
+	var vil_doc := _load_json_checked(PATH_VILLAGERS, out_errors)
+	var th_doc := _load_json_checked(PATH_TOWN_HALL, out_errors)
+	var con_doc := _load_json_checked(PATH_CONSTRUCTION, out_errors)
+	var mys_doc := _load_json_checked(PATH_MYSTERY, out_errors)
+	var sea_doc := _load_json_checked(PATH_SEA, out_errors)
+	var clo_doc := _load_json_checked(PATH_CLOTHING_M5, out_errors)
+	var vis_doc := _load_json_checked(PATH_VISITORS, out_errors)
+	var m6_doc := _load_json_checked(PATH_M6, out_errors)
+	var m7_doc := _load_json_checked(PATH_M7, out_errors)
+	var m8_doc := _load_json_checked(PATH_M8, out_errors)
+
+	if not out_errors.is_empty():
+		return {}
+
+	var c_npcs: Dictionary = c_l10n.get("npcs", {}) as Dictionary if (c_l10n.get("npcs") is Dictionary) else {}
+	var c_items: Dictionary = items_doc.get("items", {}) as Dictionary if (items_doc.get("items") is Dictionary) else {}
+	# Normalize wearable_slot on clothing items (e.g. wetsuits declaring "slot" in items_core.json)
+	for ik in c_items.keys():
+		if c_items[ik] is Dictionary:
+			var id_d: Dictionary = c_items[ik] as Dictionary
+			if String(id_d.get("category", "")) == "clothing" and not id_d.has("wearable_slot") and id_d.has("slot"):
+				id_d["wearable_slot"] = String(id_d.get("slot", "outfit"))
+
+	var c_milestones: Array = miles_doc.get("milestones", []) as Array if (miles_doc.get("milestones") is Array) else []
+	var c_milestones_by_id: Dictionary = {}
+	for m in c_milestones:
 		if m is Dictionary:
 			var mid := String((m as Dictionary).get("id", ""))
 			if mid != "":
-				milestones_by_id[mid] = m
-	miles_plus_pool = miles_doc.get("miles_plus_pool", []) as Array
-	arrival_guide_steps = miles_doc.get("arrival_guide_steps", []) as Array
-	arrival_steps_by_id.clear()
-	for ag in arrival_guide_steps:
+				c_milestones_by_id[mid] = m
+	var c_miles_plus_pool: Array = miles_doc.get("miles_plus_pool", []) as Array if (miles_doc.get("miles_plus_pool") is Array) else []
+	var c_arrival_guide_steps: Array = miles_doc.get("arrival_guide_steps", []) as Array if (miles_doc.get("arrival_guide_steps") is Array) else []
+	var c_arrival_steps_by_id: Dictionary = {}
+	for ag in c_arrival_guide_steps:
 		if ag is Dictionary:
 			var ag_id := String((ag as Dictionary).get("id", ""))
 			if ag_id != "":
-				arrival_steps_by_id[ag_id] = ag
+				c_arrival_steps_by_id[ag_id] = ag
 
-	recipes = diy_doc.get("recipes", []) as Array
-	recipes_by_id.clear()
-	for r in recipes:
+	var c_recipes: Array = diy_doc.get("recipes", []) as Array if (diy_doc.get("recipes") is Array) else []
+	var c_recipes_by_id: Dictionary = {}
+	for r in c_recipes:
 		if r is Dictionary:
 			var rid := String((r as Dictionary).get("id", ""))
 			if rid != "":
-				recipes_by_id[rid] = r
+				c_recipes_by_id[rid] = r
 
-	fish = fish_doc.get("fish", []) as Array
-	fish_by_id.clear()
-	for f in fish:
+	var c_fish: Array = fish_doc.get("fish", []) as Array if (fish_doc.get("fish") is Array) else []
+	var c_fish_by_id: Dictionary = {}
+	for f in c_fish:
 		if f is Dictionary:
 			var fd := f as Dictionary
 			var fid := String(fd.get("id", ""))
 			if fid != "":
-				fish_by_id[fid] = fd
-				if not items.has(fid):
-					items[fid] = {
+				c_fish_by_id[fid] = fd
+				if not c_items.has(fid):
+					c_items[fid] = {
 						"name": String(fd.get("name", fid)),
 						"category": "fish",
 						"stack_limit": 1,
@@ -137,16 +183,16 @@ func load_all() -> bool:
 						"tags": ["critter", "fish", "donatable"],
 					}
 
-	bugs = bugs_doc.get("bugs", []) as Array
-	bugs_by_id.clear()
-	for b in bugs:
+	var c_bugs: Array = bugs_doc.get("bugs", []) as Array if (bugs_doc.get("bugs") is Array) else []
+	var c_bugs_by_id: Dictionary = {}
+	for b in c_bugs:
 		if b is Dictionary:
 			var bd := b as Dictionary
 			var bid := String(bd.get("id", ""))
 			if bid != "":
-				bugs_by_id[bid] = bd
-				if not items.has(bid):
-					items[bid] = {
+				c_bugs_by_id[bid] = bd
+				if not c_items.has(bid):
+					c_items[bid] = {
 						"name": String(bd.get("name", bid)),
 						"category": "bug",
 						"stack_limit": 1,
@@ -161,18 +207,18 @@ func load_all() -> bool:
 					}
 
 	# M4 Villagers Pool + auto-registered Framed Villager Photos!
-	personalities = (vil_doc.get("personalities", {}) as Dictionary).duplicate(true)
-	hobbies = (vil_doc.get("hobbies", {}) as Dictionary).duplicate(true)
-	villagers_pool = (vil_doc.get("villagers", []) as Array).duplicate(true)
-	villagers_by_id.clear()
-	for v_it in villagers_pool:
+	var c_personalities: Dictionary = vil_doc.get("personalities", {}) as Dictionary if (vil_doc.get("personalities") is Dictionary) else {}
+	var c_hobbies: Dictionary = vil_doc.get("hobbies", {}) as Dictionary if (vil_doc.get("hobbies") is Dictionary) else {}
+	var c_villagers_pool: Array = vil_doc.get("villagers", []) as Array if (vil_doc.get("villagers") is Array) else []
+	var c_villagers_by_id: Dictionary = {}
+	for v_it in c_villagers_pool:
 		if v_it is Dictionary:
 			var vd := v_it as Dictionary
 			var vid := String(vd.get("id", ""))
 			if vid != "":
-				villagers_by_id[vid] = vd
-				if not npcs.has(vid):
-					npcs[vid] = {
+				c_villagers_by_id[vid] = vd
+				if not c_npcs.has(vid):
+					c_npcs[vid] = {
 						"id": vid,
 						"name": String(vd.get("name", vid)),
 						"role": "海岛居民",
@@ -184,8 +230,8 @@ func load_all() -> bool:
 						"appearance_seed": String(vd.get("sprite_id", "clover")),
 					}
 				var photo_id := "photo_%s" % vid
-				if not items.has(photo_id):
-					items[photo_id] = {
+				if not c_items.has(photo_id):
+					c_items[photo_id] = {
 						"name": "%s的相框照片" % String(vd.get("name", vid)),
 						"category": "furniture",
 						"stack_limit": 1,
@@ -200,47 +246,45 @@ func load_all() -> bool:
 					}
 
 	# M4 Town Hall (Ordinances, Tunes, Reactions)
-	town_hall_data = th_doc.duplicate(true)
-	reactions = (th_doc.get("reactions", []) as Array).duplicate(true)
-	reactions_by_id.clear()
-	for r_it in reactions:
+	var c_reactions: Array = th_doc.get("reactions", []) as Array if (th_doc.get("reactions") is Array) else []
+	var c_reactions_by_id: Dictionary = {}
+	for r_it in c_reactions:
 		if r_it is Dictionary:
 			var rcd := r_it as Dictionary
 			var rcid := String(rcd.get("id", ""))
 			if rcid != "":
-				reactions_by_id[rcid] = rcd
+				c_reactions_by_id[rcid] = rcd
 
 	# M4 Construction (5 Bridges & 4 Inclines)
-	construction_data = con_doc.duplicate(true)
-	bridges_by_id.clear()
-	for br in (con_doc.get("bridges", []) as Array):
+	var c_bridges_by_id: Dictionary = {}
+	for br in (con_doc.get("bridges", []) as Array if (con_doc.get("bridges") is Array) else []):
 		if br is Dictionary:
 			var brd := br as Dictionary
 			var brid := String(brd.get("id", ""))
 			if brid != "":
-				bridges_by_id[brid] = brd
-	inclines_by_id.clear()
-	for inc in (con_doc.get("inclines", []) as Array):
+				c_bridges_by_id[brid] = brd
+	var c_inclines_by_id: Dictionary = {}
+	for inc in (con_doc.get("inclines", []) as Array if (con_doc.get("inclines") is Array) else []):
 		if inc is Dictionary:
 			var incd := inc as Dictionary
 			var incid := String(incd.get("id", ""))
 			if incid != "":
-				inclines_by_id[incid] = incd
+				c_inclines_by_id[incid] = incd
 
 	# M4 Mystery Island Archetypes
-	mystery_archetypes = (mys_doc.get("archetypes", []) as Array).duplicate(true)
+	var c_mystery_archetypes: Array = mys_doc.get("archetypes", []) as Array if (mys_doc.get("archetypes") is Array) else []
 
 	# M5 Deep-Sea Creatures (32 species; zero donatable tags — museum module removed)
-	sea_creatures = (sea_doc.get("sea_creatures", []) as Array).duplicate(true)
-	sea_by_id.clear()
-	for sc_v in sea_creatures:
+	var c_sea_creatures: Array = sea_doc.get("sea_creatures", []) as Array if (sea_doc.get("sea_creatures") is Array) else []
+	var c_sea_by_id: Dictionary = {}
+	for sc_v in c_sea_creatures:
 		if sc_v is Dictionary:
 			var scd := sc_v as Dictionary
 			var scid := String(scd.get("id", ""))
 			if scid != "":
-				sea_by_id[scid] = scd
-				if not items.has(scid):
-					items[scid] = {
+				c_sea_by_id[scid] = scd
+				if not c_items.has(scid):
+					c_items[scid] = {
 						"name": String(scd.get("name", scid)),
 						"category": "sea",
 						"stack_limit": 1,
@@ -258,46 +302,41 @@ func load_all() -> bool:
 					}
 
 	# M5 Tailor Clothing & Wetsuit Catalog + Visitor Data
-	clothing_m5 = clo_doc.duplicate(true)
-	garments_by_id.clear()
-	for gv in (clo_doc.get("garments", []) as Array):
+	# S1-P1-15: Skip synthesizing items for `seasonal_event: true` garments so M8 registers their full metadata (sell_price, place, fp, tags)!
+	var c_garments_by_id: Dictionary = {}
+	for gv in (clo_doc.get("garments", []) as Array if (clo_doc.get("garments") is Array) else []):
 		if gv is Dictionary:
 			var gd := gv as Dictionary
 			var gid := String(gd.get("id", ""))
 			if gid != "":
-				garments_by_id[gid] = gd
-				var colors := {
-					"canvas_tee": "#74ADA4", "canvas_dress": "#CE868C", "canvas_coat": "#D8C2AE", "canvas_cap": "#E8DEC8",
-					"dress_starcat": "#525694", "dress_scholar": "#D87A44", "dress_dragon": "#E4E0F4", "dress_lady": "#545A9A", "dress_maid": "#4E506A",
-					"hat_starcat": "#6C8CE0", "hat_sunflower_bow": "#EE9638", "hat_dragon_horns": "#D8CECE", "hat_lady_bonnet": "#585EA2", "hat_maid_mask": "#525470",
-					"coat_check": "#B78455", "dress_whale": "#708BCB",
-					"coat_post": "#B79050", "coat_school": "#CFAE84", "base_daily": "#FFF4DF",
-					"skirt_pleated": "#985469", "pants_short": "#59607A", "pants_long": "#59607A",
-					"skirt_starcat": "#525694", "skirt_scholar": "#D87A44", "skirt_dragon": "#D8D2EE", "skirt_lady": "#545A9A", "skirt_maid": "#4E506A",
-					"skirt_whale_maid": "#4F6EA8", "skirt_silver_rose": "#8C9ECE",
-					"shoes_boots": "#93572D", "shoes_canvas": "#5882B0", "shoes_maryjane": "#A23842",
-					"shoes_rain": "#F09B59", "shoes_sandals": "#C89B62",
-					"beret_clover": "#87574B", "band_lace": "#D6D2E5", "glasses_round": "#735541",
-					"pin_daisy": "#E4BC5C", "pin_bow": "#CA4A67", "pin_leaf": "#6DA44D", "pin_star": "#FFB846",
-				}
-				if not items.has(gid):
+				c_garments_by_id[gid] = gd
+				if not c_items.has(gid) and not bool(gd.get("seasonal_event", false)):
 					var slot_s := String(gd.get("slot", "outfit"))
 					var ic_s := "shoes" if slot_s == "shoes" else ("hat" if slot_s == "hat" else ("pants" if slot_s == "bottom" else "shirt"))
-					items[gid] = {"name": gd.name, "category": "clothing", "stack_limit": 1, "buy_price": gd.price,
-						"sell_price": int(gd.price / 4), "wearable_slot": slot_s, "garment_id": gid, "icon": ic_s, "color": colors.get(gid, "#927568")}
-	visitors_data = vis_doc.duplicate(true)
+					var g_price := int(gd.get("price", 0))
+					c_items[gid] = {
+						"name": String(gd.get("name", gid)),
+						"category": "clothing",
+						"stack_limit": 1,
+						"buy_price": g_price,
+						"sell_price": int(g_price / 4),
+						"wearable_slot": slot_s,
+						"garment_id": gid,
+						"icon": ic_s,
+						"color": GARMENT_COLORS.get(gid, "#927568"),
+					}
 
 	# M5 Auto-registered 3D Specimen Trophy Furniture for Visitor Bug/Fish Commissions!
-	for f_v in fish:
+	for f_v in c_fish:
 		if f_v is Dictionary:
 			var fd2 := f_v as Dictionary
 			var fid2 := String(fd2.get("id", ""))
 			var mfid := "model_%s" % fid2
-			if not fid2.is_empty() and not items.has(mfid):
+			if not fid2.is_empty() and not c_items.has(mfid):
 				var sh_m: int = int(fd2.get("shadow", 2))
 				var fp_m: Array = [4, 2] if sh_m >= 2 else [2, 2]
 				var pl_m: String = "floor" if sh_m >= 5 else "surface"
-				items[mfid] = {
+				c_items[mfid] = {
 					"name": "%s标本模型" % String(fd2.get("name", fid2)),
 					"category": "furniture",
 					"stack_limit": 1,
@@ -311,13 +350,13 @@ func load_all() -> bool:
 					"specimen_kind": "fish",
 					"tags": ["furniture", "specimen_model"],
 				}
-	for b_v in bugs:
+	for b_v in c_bugs:
 		if b_v is Dictionary:
 			var bd2 := b_v as Dictionary
 			var bid2 := String(bd2.get("id", ""))
 			var mbid := "model_%s" % bid2
-			if not bid2.is_empty() and not items.has(mbid):
-				items[mbid] = {
+			if not bid2.is_empty() and not c_items.has(mbid):
+				c_items[mbid] = {
 					"name": "%s标本模型" % String(bd2.get("name", bid2)),
 					"category": "furniture",
 					"stack_limit": 1,
@@ -334,95 +373,247 @@ func load_all() -> bool:
 				}
 
 	# M6: 12 Acoustic Songs, Vinyl Records, 7 Home Aesthetics Awards, Cliff Lily-of-the-Valley & Scoring Metadata!
-	m6_data = m6_doc.duplicate(true)
-	songs_m6 = m6_doc.get("songs", []) as Array
-	songs_by_id.clear()
-	for s_v in songs_m6:
+	var c_songs_m6: Array = m6_doc.get("songs", []) as Array if (m6_doc.get("songs") is Array) else []
+	var c_songs_by_id: Dictionary = {}
+	for s_v in c_songs_m6:
 		if s_v is Dictionary:
 			var sid_m6 := String((s_v as Dictionary).get("id", ""))
 			if not sid_m6.is_empty():
-				songs_by_id[sid_m6] = s_v
-	hha_overrides = (m6_doc.get("hha_overrides", {}) as Dictionary).duplicate(true)
-	var m6_items: Array = m6_doc.get("items", []) as Array
+				c_songs_by_id[sid_m6] = s_v
+	var c_hha_overrides: Dictionary = m6_doc.get("hha_overrides", {}) as Dictionary if (m6_doc.get("hha_overrides") is Dictionary) else {}
+	var m6_items: Array = m6_doc.get("items", []) as Array if (m6_doc.get("items") is Array) else []
 	for mi_v in m6_items:
 		if mi_v is Dictionary:
-			var mid_d := (mi_v as Dictionary).duplicate(true)
+			var mid_d := mi_v as Dictionary
 			var mid_k := String(mid_d.get("id", ""))
-			if not mid_k.is_empty() and not items.has(mid_k):
-				items[mid_k] = mid_d
+			if not mid_k.is_empty() and not c_items.has(mid_k):
+				c_items[mid_k] = mid_d
 
 	# M7: Terraforming Permits, 8-Species Mendelian Flowers, 6 Crops & 16 Cooking Recipes, 9 Musical Gyroids & Seaside Cafe!
-	m7_data = m7_doc.duplicate(true)
-	permits_by_id.clear()
-	for pm_v in (m7_doc.get("terraforming_permits", []) as Array):
+	var c_permits_by_id: Dictionary = {}
+	for pm_v in (m7_doc.get("terraforming_permits", []) as Array if (m7_doc.get("terraforming_permits") is Array) else []):
 		if pm_v is Dictionary:
 			var pmd := pm_v as Dictionary
 			var pid_m7 := String(pmd.get("id", ""))
 			if not pid_m7.is_empty():
-				permits_by_id[pid_m7] = pmd
-	flower_species = (m7_doc.get("flower_species", {}) as Dictionary).duplicate(true)
-	crops_by_id = (m7_doc.get("crops", {}) as Dictionary).duplicate(true)
-	gyroids_by_id.clear()
-	var gyr_d: Dictionary = m7_doc.get("gyroids", {}) as Dictionary
-	for gf_v in (gyr_d.get("families", []) as Array):
+				c_permits_by_id[pid_m7] = pmd
+	var c_flower_species: Dictionary = m7_doc.get("flower_species", {}) as Dictionary if (m7_doc.get("flower_species") is Dictionary) else {}
+	var c_crops_by_id: Dictionary = m7_doc.get("crops", {}) as Dictionary if (m7_doc.get("crops") is Dictionary) else {}
+	var c_gyroids_by_id: Dictionary = {}
+	var gyr_d: Dictionary = m7_doc.get("gyroids", {}) as Dictionary if (m7_doc.get("gyroids") is Dictionary) else {}
+	for gf_v in (gyr_d.get("families", []) as Array if (gyr_d.get("families") is Array) else []):
 		if gf_v is Dictionary:
 			var gfd := gf_v as Dictionary
 			var gfid := String(gfd.get("id", ""))
 			if not gfid.is_empty():
-				gyroids_by_id[gfid] = gfd
-	cafe_brews = (m7_doc.get("cafe_brews", []) as Array).duplicate(true)
-	cafe_milestones = (m7_doc.get("cafe_milestones", []) as Array).duplicate(true)
-	for cr_v in (m7_doc.get("cooking_recipes", []) as Array):
+				c_gyroids_by_id[gfid] = gfd
+	var c_cafe_brews: Array = m7_doc.get("cafe_brews", []) as Array if (m7_doc.get("cafe_brews") is Array) else []
+	var c_cafe_milestones: Array = m7_doc.get("cafe_milestones", []) as Array if (m7_doc.get("cafe_milestones") is Array) else []
+	for cr_v in (m7_doc.get("cooking_recipes", []) as Array if (m7_doc.get("cooking_recipes") is Array) else []):
 		if cr_v is Dictionary:
-			var crd := (cr_v as Dictionary).duplicate(true)
+			var crd := cr_v as Dictionary
 			var crid := String(crd.get("id", ""))
-			if not crid.is_empty() and not recipes_by_id.has(crid):
-				recipes.append(crd)
-				recipes_by_id[crid] = crd
-	var m7_items: Dictionary = m7_doc.get("items", {}) as Dictionary
+			if not crid.is_empty() and not c_recipes_by_id.has(crid):
+				c_recipes.append(crd)
+				c_recipes_by_id[crid] = crd
+	var m7_items: Dictionary = m7_doc.get("items", {}) as Dictionary if (m7_doc.get("items") is Dictionary) else {}
 	for m7k in m7_items.keys():
 		var k_s := String(m7k)
-		if not items.has(k_s) and m7_items[m7k] is Dictionary:
-			items[k_s] = (m7_items[m7k] as Dictionary).duplicate(true)
+		if m7_items[m7k] is Dictionary:
+			var m7_d := m7_items[m7k] as Dictionary
+			if not c_items.has(k_s):
+				c_items[k_s] = m7_d
+			else:
+				# S1-P1-15: Preserve M7 flower seed `species`/`flower_color` metadata on the 8 seeds shadowed by items_core.json!
+				var ex_d := c_items[k_s] as Dictionary
+				for mk_sub in m7_d.keys():
+					if mk_sub == "species" or mk_sub == "flower_color" or not ex_d.has(mk_sub):
+						ex_d[mk_sub] = m7_d[mk_sub]
 
 	# M8: Year-Round 8 Seasonal Events, 4 Festival Hosts, 3 Reactions, 11 Seasonal DIYs & ~62 Items!
-	m8_data = m8_doc.duplicate(true)
-	seasonal_events_by_id.clear()
-	for ev_v in (m8_doc.get("events", []) as Array):
+	var c_seasonal_events_by_id: Dictionary = {}
+	for ev_v in (m8_doc.get("events", []) as Array if (m8_doc.get("events") is Array) else []):
 		if ev_v is Dictionary:
-			var evd := (ev_v as Dictionary).duplicate(true)
+			var evd := ev_v as Dictionary
 			var evid := String(evd.get("id", ""))
 			if not evid.is_empty():
-				seasonal_events_by_id[evid] = evd
-	var m8_npcs: Dictionary = m8_doc.get("npcs", {}) as Dictionary
+				c_seasonal_events_by_id[evid] = evd
+	var m8_npcs: Dictionary = m8_doc.get("npcs", {}) as Dictionary if (m8_doc.get("npcs") is Dictionary) else {}
 	for nk in m8_npcs.keys():
 		var nks := String(nk)
-		if not npcs.has(nks) and m8_npcs[nk] is Dictionary:
-			npcs[nks] = (m8_npcs[nk] as Dictionary).duplicate(true)
-	for rx_v in (m8_doc.get("reactions", []) as Array):
+		if not c_npcs.has(nks) and m8_npcs[nk] is Dictionary:
+			c_npcs[nks] = m8_npcs[nk] as Dictionary
+	for rx_v in (m8_doc.get("reactions", []) as Array if (m8_doc.get("reactions") is Array) else []):
 		if rx_v is Dictionary:
-			var rxd := (rx_v as Dictionary).duplicate(true)
+			var rxd := rx_v as Dictionary
 			var rxid := String(rxd.get("id", ""))
-			if not rxid.is_empty() and not reactions_by_id.has(rxid):
-				reactions.append(rxd)
-				reactions_by_id[rxid] = rxd
-	for m8r_v in (m8_doc.get("diy_recipes", []) as Array):
+			if not rxid.is_empty() and not c_reactions_by_id.has(rxid):
+				c_reactions.append(rxd)
+				c_reactions_by_id[rxid] = rxd
+	for m8r_v in (m8_doc.get("diy_recipes", []) as Array if (m8_doc.get("diy_recipes") is Array) else []):
 		if m8r_v is Dictionary:
-			var m8rd := (m8r_v as Dictionary).duplicate(true)
+			var m8rd := m8r_v as Dictionary
 			var m8rid := String(m8rd.get("id", ""))
-			if not m8rid.is_empty() and not recipes_by_id.has(m8rid):
-				recipes.append(m8rd)
-				recipes_by_id[m8rid] = m8rd
-	var m8_items: Dictionary = m8_doc.get("items", {}) as Dictionary
+			if not m8rid.is_empty() and not c_recipes_by_id.has(m8rid):
+				c_recipes.append(m8rd)
+				c_recipes_by_id[m8rid] = m8rd
+	var m8_items: Dictionary = m8_doc.get("items", {}) as Dictionary if (m8_doc.get("items") is Dictionary) else {}
 	for m8k in m8_items.keys():
 		var m8ks := String(m8k)
-		if not items.has(m8ks) and m8_items[m8k] is Dictionary:
-			items[m8ks] = (m8_items[m8k] as Dictionary).duplicate(true)
+		if not c_items.has(m8ks) and m8_items[m8k] is Dictionary:
+			c_items[m8ks] = m8_items[m8k] as Dictionary
 
-	# Snapshot immutable static IDs so runtime AI UGC can NEVER overwrite a static item!
-	_static_item_ids.clear()
-	for sk in items.keys():
-		_static_item_ids[String(sk)] = true
+	# Snapshot immutable static IDs + precompute sorted pools once!
+	var c_static_item_ids: Dictionary = {}
+	var c_furn_pool: Array[String] = []
+	var c_shell_pool: Array[String] = []
+	var c_forage_pool: Array[String] = []
+	var c_native_fruits: Array[String] = []
+	for sk in c_items.keys():
+		var k_id := String(sk)
+		c_static_item_ids[k_id] = true
+		if c_items[sk] is Dictionary:
+			var d: Dictionary = c_items[sk] as Dictionary
+			var cat := String(d.get("category", ""))
+			var tags: Array = d.get("tags", []) as Array if (d.get("tags") is Array) else []
+			if cat == "furniture":
+				# S1-P1-15: Exclude unsellable plaza fixtures + AI UGC + M5-M8 exclusives from ordinary furniture drop pool!
+				if not (tags.has("unsellable") or tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy") or tags.has("dish") or tags.has("gyroid") or tags.has("cafe_reward") or tags.has("seasonal_event")):
+					c_furn_pool.append(k_id)
+			elif cat == "shell":
+				c_shell_pool.append(k_id)
+			elif cat == "forage":
+				c_forage_pool.append(k_id)
+			if tags.has("native_candidate"):
+				c_native_fruits.append(k_id)
+	c_furn_pool.sort()
+	c_shell_pool.sort()
+	c_forage_pool.sort()
+	c_native_fruits.sort()
+
+	var c_starter_recipes: Array[String] = []
+	for r_st in c_recipes:
+		if r_st is Dictionary and bool((r_st as Dictionary).get("starter", false)):
+			c_starter_recipes.append(String((r_st as Dictionary).get("id", "")))
+
+	return {
+		"l10n": c_l10n,
+		"npcs": c_npcs,
+		"items": c_items,
+		"static_item_ids": c_static_item_ids,
+		"milestones": c_milestones,
+		"milestones_by_id": c_milestones_by_id,
+		"miles_plus_pool": c_miles_plus_pool,
+		"arrival_guide_steps": c_arrival_guide_steps,
+		"arrival_steps_by_id": c_arrival_steps_by_id,
+		"recipes": c_recipes,
+		"recipes_by_id": c_recipes_by_id,
+		"fish": c_fish,
+		"fish_by_id": c_fish_by_id,
+		"bugs": c_bugs,
+		"bugs_by_id": c_bugs_by_id,
+		"villagers_pool": c_villagers_pool,
+		"villagers_by_id": c_villagers_by_id,
+		"personalities": c_personalities,
+		"hobbies": c_hobbies,
+		"town_hall_data": th_doc,
+		"reactions": c_reactions,
+		"reactions_by_id": c_reactions_by_id,
+		"construction_data": con_doc,
+		"bridges_by_id": c_bridges_by_id,
+		"inclines_by_id": c_inclines_by_id,
+		"mystery_archetypes": c_mystery_archetypes,
+		"sea_creatures": c_sea_creatures,
+		"sea_by_id": c_sea_by_id,
+		"clothing_m5": clo_doc,
+		"garments_by_id": c_garments_by_id,
+		"visitors_data": vis_doc,
+		"m6_data": m6_doc,
+		"songs_m6": c_songs_m6,
+		"songs_by_id": c_songs_by_id,
+		"hha_overrides": c_hha_overrides,
+		"m7_data": m7_doc,
+		"permits_by_id": c_permits_by_id,
+		"flower_species": c_flower_species,
+		"crops_by_id": c_crops_by_id,
+		"gyroids_by_id": c_gyroids_by_id,
+		"cafe_brews": c_cafe_brews,
+		"cafe_milestones": c_cafe_milestones,
+		"m8_data": m8_doc,
+		"seasonal_events_by_id": c_seasonal_events_by_id,
+		"furniture_drop_pool": c_furn_pool,
+		"shell_pool": c_shell_pool,
+		"lake_forage_pool": c_forage_pool,
+		"native_fruit_candidates": c_native_fruits,
+		"starter_recipe_ids": c_starter_recipes,
+	}
+
+
+func load_all() -> bool:
+	if loaded:
+		return true
+	load_errors.clear()
+	if _static_cache.is_empty():
+		var built := _build_static_cache(load_errors)
+		if not load_errors.is_empty() or built.is_empty():
+			loaded = false
+			return false
+		_static_cache = built
+
+	l10n = _static_cache["l10n"] as Dictionary
+	# Per-instance shallow copies for mutable top-level `items` (runtime ugc_*) and `npcs` (custom manager_name)
+	items = (_static_cache["items"] as Dictionary).duplicate(false)
+	var base_npcs: Dictionary = _static_cache["npcs"] as Dictionary
+	npcs = {}
+	for nk in base_npcs.keys():
+		var nv: Variant = base_npcs[nk]
+		npcs[nk] = (nv as Dictionary).duplicate(false) if (nv is Dictionary) else nv
+	_static_item_ids = _static_cache["static_item_ids"] as Dictionary
+	milestones = _static_cache["milestones"] as Array
+	milestones_by_id = _static_cache["milestones_by_id"] as Dictionary
+	miles_plus_pool = _static_cache["miles_plus_pool"] as Array
+	arrival_guide_steps = _static_cache["arrival_guide_steps"] as Array
+	arrival_steps_by_id = _static_cache["arrival_steps_by_id"] as Dictionary
+	recipes = _static_cache["recipes"] as Array
+	recipes_by_id = _static_cache["recipes_by_id"] as Dictionary
+	fish = _static_cache["fish"] as Array
+	fish_by_id = _static_cache["fish_by_id"] as Dictionary
+	bugs = _static_cache["bugs"] as Array
+	bugs_by_id = _static_cache["bugs_by_id"] as Dictionary
+	villagers_pool = _static_cache["villagers_pool"] as Array
+	villagers_by_id = _static_cache["villagers_by_id"] as Dictionary
+	personalities = _static_cache["personalities"] as Dictionary
+	hobbies = _static_cache["hobbies"] as Dictionary
+	town_hall_data = _static_cache["town_hall_data"] as Dictionary
+	reactions = _static_cache["reactions"] as Array
+	reactions_by_id = _static_cache["reactions_by_id"] as Dictionary
+	construction_data = _static_cache["construction_data"] as Dictionary
+	bridges_by_id = _static_cache["bridges_by_id"] as Dictionary
+	inclines_by_id = _static_cache["inclines_by_id"] as Dictionary
+	mystery_archetypes = _static_cache["mystery_archetypes"] as Array
+	sea_creatures = _static_cache["sea_creatures"] as Array
+	sea_by_id = _static_cache["sea_by_id"] as Dictionary
+	clothing_m5 = _static_cache["clothing_m5"] as Dictionary
+	garments_by_id = _static_cache["garments_by_id"] as Dictionary
+	visitors_data = _static_cache["visitors_data"] as Dictionary
+	m6_data = _static_cache["m6_data"] as Dictionary
+	songs_m6 = _static_cache["songs_m6"] as Array
+	songs_by_id = _static_cache["songs_by_id"] as Dictionary
+	hha_overrides = _static_cache["hha_overrides"] as Dictionary
+	m7_data = _static_cache["m7_data"] as Dictionary
+	permits_by_id = _static_cache["permits_by_id"] as Dictionary
+	flower_species = _static_cache["flower_species"] as Dictionary
+	crops_by_id = _static_cache["crops_by_id"] as Dictionary
+	gyroids_by_id = _static_cache["gyroids_by_id"] as Dictionary
+	cafe_brews = _static_cache["cafe_brews"] as Array
+	cafe_milestones = _static_cache["cafe_milestones"] as Array
+	m8_data = _static_cache["m8_data"] as Dictionary
+	seasonal_events_by_id = _static_cache["seasonal_events_by_id"] as Dictionary
+	_cached_furniture_drop_pool = _static_cache["furniture_drop_pool"] as Array[String]
+	_cached_shell_pool = _static_cache["shell_pool"] as Array[String]
+	_cached_lake_forage_pool = _static_cache["lake_forage_pool"] as Array[String]
+	_cached_native_fruit_candidates = _static_cache["native_fruit_candidates"] as Array[String]
+	_cached_starter_recipe_ids = _static_cache["starter_recipe_ids"] as Array[String]
 
 	loaded = not items.is_empty() and not npcs.is_empty()
 	return loaded
@@ -486,14 +677,30 @@ func get_reaction_def(rid: String) -> Dictionary:
 	return {"id": rid, "name": rid, "icon": "sparkle", "bubble": "sparkle"}
 
 
-func _load_json(path: String) -> Dictionary:
+static func _load_json_checked(path: String, out_errors: Array[String]) -> Dictionary:
 	if not FileAccess.file_exists(path):
+		var m_miss := "IsleContentDB: missing JSON asset: %s" % path
+		push_error(m_miss)
+		out_errors.append(m_miss)
 		return {}
 	var txt := FileAccess.get_file_as_string(path)
-	var parsed: Variant = JSON.parse_string(txt)
-	if parsed is Dictionary:
-		return parsed as Dictionary
-	return {}
+	var parser := JSON.new()
+	var perr := parser.parse(txt)
+	if perr != OK:
+		var m_corrupt := "IsleContentDB: corrupt JSON in %s (line %d): %s" % [path, parser.get_error_line(), parser.get_error_message()]
+		push_error(m_corrupt)
+		out_errors.append(m_corrupt)
+		return {}
+	if not (parser.data is Dictionary):
+		var m_root := "IsleContentDB: expected JSON Object root in %s" % path
+		push_error(m_root)
+		out_errors.append(m_root)
+		return {}
+	return parser.data as Dictionary
+
+
+func _load_json(path: String) -> Dictionary:
+	return _load_json_checked(path, load_errors)
 
 
 func has_item(item_id: String) -> bool:
@@ -577,6 +784,8 @@ func get_recipe(rid: String) -> Dictionary:
 
 
 func get_starter_recipe_ids() -> Array[String]:
+	if not _cached_starter_recipe_ids.is_empty():
+		return _cached_starter_recipe_ids.duplicate()
 	var out: Array[String] = []
 	for r in recipes:
 		var rd := r as Dictionary
@@ -637,8 +846,17 @@ static func is_critter_active(def: Dictionary, hemisphere: String, month: int, h
 		return false
 	if bool(def.get("no_rain", false)) and is_raining:
 		return false
-	var ms := effective_months(def, hemisphere)
-	if not ms.has(month):
+	var raw_v: Variant = def.get("months_n", [])
+	if not (raw_v is Array):
+		return false
+	var shift := 6 if hemisphere == "south" else 0
+	var target_n := posmod(month - 1 - shift, 12) + 1
+	var month_ok := false
+	for mv in (raw_v as Array):
+		if int(mv) == target_n:
+			month_ok = true
+			break
+	if not month_ok:
 		return false
 	return is_hour_in_window(hour, def.get("hours", [0, 24]) as Array)
 
@@ -656,13 +874,15 @@ func get_weekday_zh(weekday_idx: int) -> String:
 
 
 func get_furniture_drop_pool() -> Array[String]:
+	if not _cached_furniture_drop_pool.is_empty():
+		return _cached_furniture_drop_pool.duplicate()
 	var out: Array[String] = []
 	for k in items.keys():
 		var d: Dictionary = items[k] as Dictionary
 		if String(d.get("category", "")) == "furniture":
 			var tags: Array = d.get("tags", []) as Array
-			# Opus G5: exclude AI UGC, Villager Photos, M5/M6 exclusives, M7 dishes/gyroids/cafe rewards & M8 seasonal events so M1-M7 drop pools stay bit-exact!
-			if tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy") or tags.has("dish") or tags.has("gyroid") or tags.has("cafe_reward") or tags.has("seasonal_event"):
+			# Opus G5 + S1-P1-15: exclude unsellable plaza fixtures, AI UGC, Villager Photos, M5/M6 exclusives, M7 dishes/gyroids/cafe rewards & M8 seasonal events!
+			if tags.has("unsellable") or tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy") or tags.has("dish") or tags.has("gyroid") or tags.has("cafe_reward") or tags.has("seasonal_event"):
 				continue
 			out.append(String(k))
 	out.sort()
@@ -730,6 +950,8 @@ func get_hha_meta(item_id: String, variant: String = "") -> Dictionary:
 
 
 func get_shell_pool() -> Array[String]:
+	if not _cached_shell_pool.is_empty():
+		return _cached_shell_pool.duplicate()
 	var out: Array[String] = []
 	for k in items.keys():
 		var d: Dictionary = items[k] as Dictionary
@@ -740,6 +962,8 @@ func get_shell_pool() -> Array[String]:
 
 
 func get_lake_forage_pool() -> Array[String]:
+	if not _cached_lake_forage_pool.is_empty():
+		return _cached_lake_forage_pool.duplicate()
 	var out: Array[String] = []
 	for k in items.keys():
 		var d: Dictionary = items[k] as Dictionary
@@ -750,6 +974,8 @@ func get_lake_forage_pool() -> Array[String]:
 
 
 func get_native_fruit_candidates() -> Array[String]:
+	if not _cached_native_fruit_candidates.is_empty():
+		return _cached_native_fruit_candidates.duplicate()
 	var out: Array[String] = []
 	for k in items.keys():
 		if item_has_tag(String(k), "native_candidate"):

@@ -68,6 +68,7 @@ var relocation_debt_bells: int = RELOCATION_FEE_BELLS
 var relocation_paid: bool = false
 var _invalid_saved_birth_date: bool = false
 var _invalid_saved_player_recipe: bool = false
+var _import_errors: Array[String] = []
 
 
 static func days_in_birth_month(m: int) -> int:
@@ -171,6 +172,7 @@ func complete_checkin(p_name: String, _p_preset: String, p_hemisphere: String, p
 	player_recipe = clean_rec
 	_invalid_saved_birth_date = false
 	_invalid_saved_player_recipe = false
+	_import_errors.clear()
 	phase = PHASE_LANDED_DOCK
 	return {"ok": true, "phase": phase}
 
@@ -243,16 +245,20 @@ func _place_starter_villager_tents(tile_map: IsleTileMapScript) -> void:
 
 
 static func find_starter_site(tile_map: IsleTileMapScript) -> Vector2i:
+	if tile_map == null:
+		return Vector2i(-1, -1)
 	# Legacy quick starts prefer the original four sites, then look beyond neighbouring tents.
 	var po := tile_map.get_plaza_origin()
 	for off in [Vector2i(-5, 4), Vector2i(8, 4), Vector2i(-5, -3), Vector2i(8, -3)]:
-		if can_pitch_tent_at(tile_map, po.x + off.x, po.y + off.y):
-			return po + off
+		var cand: Vector2i = po + off
+		if tile_map.in_bounds(cand.x, cand.y) and can_pitch_tent_at(tile_map, cand.x, cand.y):
+			return cand
 	for r in range(1, maxi(IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)):
 		for i in range(-r, r):
 			for off in [Vector2i(i, -r), Vector2i(r, i), Vector2i(-i, r), Vector2i(-r, -i)]:
-				if can_pitch_tent_at(tile_map, po.x + off.x, po.y + off.y):
-					return po + off
+				var cand2: Vector2i = po + off
+				if tile_map.in_bounds(cand2.x, cand2.y) and can_pitch_tent_at(tile_map, cand2.x, cand2.y):
+					return cand2
 	return Vector2i(-1, -1)
 
 
@@ -296,6 +302,12 @@ static func _tent_fits(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
 func pitch_player_tent(tile_map: IsleTileMapScript, pockets: IslePocketsScript, nook_miles: IsleNookMilesScript, cx: int, cz: int) -> Dictionary:
 	if not (phase == PHASE_PITCH_TENT or (phase == PHASE_ACTIVE and tent_pending)):
 		return {"ok": false, "reason": "wrong_phase"}
+	if tile_map == null:
+		return {"ok": false, "reason": "no_map"}
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "map_write_fenced"}
+	if tile_map.placements.has("player_tent"):
+		return {"ok": false, "reason": "tent_placement_failed"}
 	if not can_pitch_tent_at(tile_map, cx, cz):
 		return {"ok": false, "reason": "invalid_tent_spot"}
 	if tent_pending and pockets == null:
@@ -305,14 +317,7 @@ func pitch_player_tent(tile_map: IsleTileMapScript, pockets: IslePocketsScript, 
 			return {"ok": false, "reason": "missing_tent_kit"}
 		if not tent_pending and not pockets.can_replace_items({"camp_tent_kit": 1}, [{"id": "camp_cot", "qty": 1}, {"id": "camp_lantern", "qty": 1}]):
 			return {"ok": false, "reason": "pocket_full_for_gifts"}
-		var cr := pockets.consume_items({"camp_tent_kit": 1})
-		if not bool(cr.get("ok", false)):
-			return cr
-		if not tent_pending:
-			var g1 := pockets.add_item("camp_cot", 1)
-			var g2 := pockets.add_item("camp_lantern", 1)
-			if not bool(g1.get("ok", false)) or not bool(g2.get("ok", false)):
-				return {"ok": false, "reason": "gift_add_failed"}
+	# Add map placement FIRST so a map failure NEVER destroys the unbuyable tent kit!
 	if not tile_map.add_placement({
 		"id": "player_tent",
 		"kind": "player_tent",
@@ -323,6 +328,23 @@ func pitch_player_tent(tile_map: IsleTileMapScript, pockets: IslePocketsScript, 
 		"blocking": true,
 	}):
 		return {"ok": false, "reason": "tent_placement_failed"}
+	if pockets != null:
+		var cr := pockets.consume_items({"camp_tent_kit": 1})
+		if not bool(cr.get("ok", false)):
+			tile_map.remove_placement("player_tent")
+			return cr
+		if not tent_pending:
+			var g1 := pockets.add_item("camp_cot", 1)
+			if not bool(g1.get("ok", false)):
+				pockets.add_item("camp_tent_kit", 1)
+				tile_map.remove_placement("player_tent")
+				return {"ok": false, "reason": "gift_add_failed"}
+			var g2 := pockets.add_item("camp_lantern", 1)
+			if not bool(g2.get("ok", false)):
+				pockets.consume_items({"camp_cot": 1})
+				pockets.add_item("camp_tent_kit", 1)
+				tile_map.remove_placement("player_tent")
+				return {"ok": false, "reason": "gift_add_failed"}
 	player_tent_cell = Vector2i(cx, cz)
 	if nook_miles != null:
 		nook_miles.record_stat("tent_pitched", 1)
@@ -449,9 +471,35 @@ func to_dict() -> Dictionary:
 	}
 
 
+func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
+	if not d.has(key):
+		return default_val
+	var v: Variant = d[key]
+	if v is int:
+		return int(v)
+	if v is float:
+		var fv := float(v)
+		if is_nan(fv) or is_inf(fv) or absf(fv) > 9007199254740991.0 or fv != floor(fv):
+			_import_errors.append(err_tag)
+			return default_val
+		return int(fv)
+	_import_errors.append(err_tag)
+	return default_val
+
+
+static func _is_strict_int_val(v: Variant) -> bool:
+	if v is int:
+		return true
+	if v is float:
+		var fv := float(v)
+		return (not is_nan(fv)) and (not is_inf(fv)) and absf(fv) <= 9007199254740991.0 and fv == floor(fv)
+	return false
+
+
 func from_dict(d: Dictionary) -> void:
 	_invalid_saved_birth_date = false
 	_invalid_saved_player_recipe = false
+	_import_errors.clear()
 	phase = String(d.get("phase", PHASE_CHECKIN))
 	player_name = String(d.get("player_name", "麦麦"))
 	player_preset = "clover"
@@ -476,45 +524,80 @@ func from_dict(d: Dictionary) -> void:
 		player_recipe = {}
 	var raw_bm: Variant = d.get("birth_month", 5)
 	var raw_bd: Variant = d.get("birth_day", 1)
-	if not (raw_bm is int or raw_bm is float) or not (raw_bd is int or raw_bd is float):
+	if not _is_strict_int_val(raw_bm) or not _is_strict_int_val(raw_bd):
 		_invalid_saved_birth_date = true
 		birth_month = 5
 		birth_day = 1
 	else:
 		var bm_i := int(raw_bm)
 		var bd_i := int(raw_bd)
-		if float(raw_bm) != floorf(float(raw_bm)) or float(raw_bd) != floorf(float(raw_bd)) or bm_i < 1 or bm_i > 12 or bd_i < 1 or bd_i > days_in_birth_month(bm_i):
+		if bm_i < 1 or bm_i > 12 or bd_i < 1 or bd_i > days_in_birth_month(bm_i):
 			_invalid_saved_birth_date = true
 		birth_month = clampi(bm_i, 1, 12)
 		birth_day = clampi(bd_i, 1, days_in_birth_month(birth_month))
 	island_name = String(d.get("island_name", "MaiValley"))
-	hemisphere = "south" if String(d.get("hemisphere", "north")) == "south" else "north"
-	layout_index = clampi(int(d.get("layout_index", 0)), 0, 3)
+	if d.has("hemisphere"):
+		var raw_hemi: Variant = d.get("hemisphere")
+		if raw_hemi is String and (raw_hemi as String) in ["north", "south"]:
+			hemisphere = raw_hemi as String
+		else:
+			_import_errors.append("invalid_onboarding_hemisphere")
+			hemisphere = "north"
+	else:
+		hemisphere = "north"
+	var raw_layout := _read_strict_int(d, "layout_index", 0, "invalid_onboarding_layout_index")
+	if raw_layout < 0 or raw_layout > 3:
+		_import_errors.append("invalid_onboarding_layout_index")
+	layout_index = clampi(raw_layout, 0, 3)
 	arrival_date = String(d.get("arrival_date", "2026-12-17"))
 	native_fruit = String(d.get("native_fruit", "fruit_apple"))
 	phone_unlocked = bool(d.get("phone_unlocked", false))
 	unlocked_apps.clear()
-	for a in (d.get("unlocked_apps", []) as Array):
-		unlocked_apps.append(String(a))
+	if d.has("unlocked_apps"):
+		var ua_v: Variant = d.get("unlocked_apps")
+		if ua_v is Array:
+			for a in (ua_v as Array):
+				unlocked_apps.append(String(a))
+		else:
+			_import_errors.append("invalid_unlocked_apps_type")
 	tent_pending = bool(d.get("tent_pending", false))
-	var pt := d.get("player_tent_cell", [-1, -1]) as Array
-	if pt.size() >= 2:
-		player_tent_cell = Vector2i(int(pt[0]), int(pt[1]))
-	else:
-		player_tent_cell = Vector2i(-1, -1)
+	player_tent_cell = Vector2i(-1, -1)
+	if d.has("player_tent_cell"):
+		var pt_v: Variant = d.get("player_tent_cell")
+		if pt_v is Array and (pt_v as Array).size() >= 2 and _is_strict_int_val((pt_v as Array)[0]) and _is_strict_int_val((pt_v as Array)[1]):
+			var pt := pt_v as Array
+			player_tent_cell = Vector2i(int(pt[0]), int(pt[1]))
+		else:
+			_import_errors.append("invalid_player_tent_cell_type")
 	villager_tent_cells.clear()
-	var vt := d.get("villager_tent_cells", {}) as Dictionary
-	for k in vt.keys():
-		var arr := vt[k] as Array
-		if arr.size() >= 2:
-			villager_tent_cells[String(k)] = Vector2i(int(arr[0]), int(arr[1]))
-	relocation_debt_miles = maxi(0, int(d.get("relocation_debt_miles", RELOCATION_FEE_MILES)))
-	relocation_debt_bells = maxi(0, int(d.get("relocation_debt_bells", RELOCATION_FEE_BELLS)))
+	if d.has("villager_tent_cells"):
+		var vt_v: Variant = d.get("villager_tent_cells")
+		if vt_v is Dictionary:
+			var vt := vt_v as Dictionary
+			for k in vt.keys():
+				var arr_v: Variant = vt[k]
+				if arr_v is Array and (arr_v as Array).size() >= 2 and _is_strict_int_val((arr_v as Array)[0]) and _is_strict_int_val((arr_v as Array)[1]):
+					var arr := arr_v as Array
+					villager_tent_cells[String(k)] = Vector2i(int(arr[0]), int(arr[1]))
+				else:
+					_import_errors.append("invalid_villager_tent_cell")
+		else:
+			_import_errors.append("invalid_villager_tent_cells_type")
+	var raw_dm := _read_strict_int(d, "relocation_debt_miles", RELOCATION_FEE_MILES, "invalid_relocation_debt_miles")
+	if raw_dm < 0:
+		_import_errors.append("invalid_relocation_debt_miles")
+	relocation_debt_miles = maxi(0, raw_dm)
+	var raw_db := _read_strict_int(d, "relocation_debt_bells", RELOCATION_FEE_BELLS, "invalid_relocation_debt_bells")
+	if raw_db < 0:
+		_import_errors.append("invalid_relocation_debt_bells")
+	relocation_debt_bells = maxi(0, raw_db)
 	relocation_paid = bool(d.get("relocation_paid", false))
 
 
 func validate_state() -> Array[String]:
 	var errs: Array[String] = []
+	for ie in _import_errors:
+		errs.append(ie)
 	var valid_phases := [PHASE_CHECKIN, PHASE_LANDED_DOCK, PHASE_PITCH_TENT, PHASE_GATHER_CAMPFIRE, PHASE_NAMING_CEREMONY, PHASE_DAY1_SLEEP, PHASE_ACTIVE]
 	if not (phase in valid_phases):
 		errs.append("invalid_onboarding_phase")

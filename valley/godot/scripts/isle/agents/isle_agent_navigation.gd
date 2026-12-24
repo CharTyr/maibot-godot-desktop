@@ -89,22 +89,46 @@ static func describe(k: Node, here: Vector2i) -> Dictionary:
 
 
 static func _shore(k: Node, here: Vector2i) -> Dictionary:
-	# Breadth first over traversable edges, so cliffs and walls cannot hide a shorter usable bank.
-	var queue: Array[Vector2i] = [here]
-	var seen := {here: true}
-	var index := 0
-	while index < queue.size():
-		var stand := queue[index]
-		index += 1
+	# Breadth first over traversable edges using flat typed arrays (zero Dict/Vector2i churn).
+	if not Map.in_bounds(here.x, here.y):
+		return {"ok": false, "reason": "no_reachable_shore"}
+	var w := Map.WIDTH
+	var h := Map.HEIGHT
+	var seen := PackedByteArray()
+	seen.resize(w * h)
+	var queue := PackedInt32Array()
+	queue.resize(w * h)
+	var q_head := 0
+	var q_tail := 0
+	var start_idx := here.y * w + here.x
+	seen[start_idx] = 1
+	queue[q_tail] = start_idx
+	q_tail += 1
+	while q_head < q_tail:
+		var cur_idx := queue[q_head]
+		q_head += 1
+		var sx := cur_idx % w
+		var sz := cur_idx / w
+		var stand := Vector2i(sx, sz)
+		var stand_h: int = int(k.tile_map.get_height(sx, sz))
 		for side in Nav.DIRS_4:
-			var next: Vector2i = stand + side
-			if not Map.in_bounds(next.x, next.y) or seen.has(next):
+			var nx: int = sx + int(side.x)
+			var nz: int = sz + int(side.y)
+			if nx < 0 or nx >= w or nz < 0 or nz >= h:
 				continue
-			if k.tile_map.get_ground(next.x, next.y) == Map.Ground.SEA and not k.tile_map.is_boundary_ridge(next.x, next.y):
-				return {"ok": true, "cell": stand, "water": [next.x, next.y]}
-			if k.tile_nav.is_walkable(next.x, next.y) and not Nav.can_step_between_cells(k.tile_map, stand, next).is_empty():
-				queue.append(next)
-				seen[next] = true
+			var n_idx: int = nz * w + nx
+			if seen[n_idx] != 0:
+				continue
+			if k.tile_map.get_ground(nx, nz) == Map.Ground.SEA and not k.tile_map.is_boundary_ridge(nx, nz):
+				var water_h: int = int(k.tile_map.get_height(nx, nz))
+				if stand_h <= 1 and absi(stand_h - water_h) <= 1:
+					return {"ok": true, "cell": stand, "water": [nx, nz]}
+				continue
+			var next := Vector2i(nx, nz)
+			if k.tile_nav.is_walkable(nx, nz) and not Nav.can_step_between_cells(k.tile_map, stand, next).is_empty():
+				seen[n_idx] = 1
+				queue[q_tail] = n_idx
+				q_tail += 1
 	return {"ok": false, "reason": "no_reachable_shore"}
 
 
@@ -137,15 +161,24 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictio
 				return {"ok": true, "cell": bank, "water": [target.x, target.z], "shadow": true}
 	if name in ["shore", "fishing_spot"]:
 		var coast := _shore(k, here)
-		coast.shadow = false
+		if bool(coast.get("ok", false)):
+			coast.shadow = false
 		return coast
 	if name == "manager":
 		var actor = k.world_props.get_npc_actor("starter_uchi") if k.world_props != null else null
-		if (actor == null or not actor.is_visible_in_tree()) and k.autonomy != null and k.autonomy.is_partner_in_cabin("starter_uchi") and not k.mystery_tour.is_active and _has_placed_partner_cabin(k):
-			k.autonomy.emerge_partner_from_cabin("starter_uchi", k.world_props, 45.0)
-			actor = k.world_props.get_npc_actor("starter_uchi") if k.world_props != null else null
-		if actor != null and actor.is_visible_in_tree():
-			var pos := Map.world_to_cell(actor.position.x, actor.position.z)
+		var actor_visible: bool = is_instance_valid(actor) and bool(actor.is_visible_in_tree())
+		var need_emerge := false
+		var target_pos := Vector2i(-1, -1)
+		if actor_visible:
+			target_pos = Map.world_to_cell(actor.position.x, actor.position.z)
+		elif k.autonomy != null and k.autonomy.is_partner_in_cabin("starter_uchi") and k.autonomy.get_partner_cabin_room("starter_uchi") == "main" and not k.mystery_tour.is_active and _has_placed_partner_cabin(k):
+			# Only emerge partner during daytime main-room duty, and ONLY after verifying porch reachability!
+			var porch_c: Vector2i = k.autonomy.resolve_cabin_porch_cell(k.villagers, k.tile_map, k.tile_nav, "starter_uchi")
+			if porch_c.x >= 0:
+				target_pos = porch_c
+				need_emerge = true
+		if target_pos.x >= 0 and Map.in_bounds(target_pos.x, target_pos.y):
+			var target_h: int = int(k.tile_map.get_height(target_pos.x, target_pos.y))
 			var space: PhysicsDirectSpaceState3D = null
 			if k.player_actor != null and k.player_actor.is_inside_tree() and k.player_actor.get_world_3d() != null:
 				space = k.player_actor.get_world_3d().direct_space_state
@@ -154,10 +187,12 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictio
 				for dx in range(-2, 3):
 					if dx == 0 and dz == 0:
 						continue
-					if Vector2(dx, dz).length() > 2.3:
+					if float(dx * dx + dz * dz) > 5.29: # 2.3^2
 						continue
-					var cand := pos + Vector2i(dx, dz)
+					var cand := target_pos + Vector2i(dx, dz)
 					if not Map.in_bounds(cand.x, cand.y) or not k.tile_nav.is_walkable(cand.x, cand.y):
+						continue
+					if k.tile_map.get_height(cand.x, cand.y) != target_h:
 						continue
 					if space != null and not ValleyPhysicsContract._is_capsule_free_at(space, k.tile_map.cell_center_world(cand.x, cand.y), 0.42, 1.76):
 						continue
@@ -166,7 +201,9 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictio
 					manager_cands.append({"cell": cand, "bias": ring_pen})
 			var multi_res: Dictionary = k.tile_nav.find_path_to_any_cell(here, manager_cands)
 			if bool(multi_res.get("ok", false)):
-				return {"ok": true, "cell": multi_res["goal_cell"] as Vector2i, "face": pos}
+				if need_emerge:
+					k.autonomy.emerge_partner_from_cabin("starter_uchi", k.world_props, 45.0)
+				return {"ok": true, "cell": multi_res["goal_cell"] as Vector2i, "face": target_pos}
 		return {"ok": false, "reason": "manager_not_nearby"}
 	if name in ["shop", "partner_cabin"] and bool(k.villagers.get("cabin_pending")):
 		return {"ok": false, "reason": "cabin_pending"}

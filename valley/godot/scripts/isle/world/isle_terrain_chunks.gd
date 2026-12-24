@@ -27,11 +27,21 @@ var current_snow_cover: float = 0.0
 
 var _chunks: Dictionary = {} # Vector2i(ax, az) -> Dictionary {root, grass_mi, cliff_mi, water_mi, land_body, water_body, cliff_body}
 var _horizon_skirt_root: Node3D = null
+var _horizon_water_mi: MeshInstance3D = null
+var _horizon_ground_mi: MeshInstance3D = null
+var _horizon_cliff_mi: MeshInstance3D = null
 var _active_center_acre: Vector2i = Vector2i(-99, -99)
 var _active_radius: int = 1
 var last_acre_rebuild_ms: float = 0.0
 var _grid_data_img: Image = null
+var _grid_data_bytes: PackedByteArray = PackedByteArray()
 var _water_depth_img: Image = null
+var _water_depth_dist: PackedFloat32Array = PackedFloat32Array()
+var _water_depth_bytes: PackedByteArray = PackedByteArray()
+var _acre_has_grass: bool = false
+var _acre_has_cliff: bool = false
+var _acre_has_water: bool = false
+var _acre_has_mist: bool = false
 
 const WATER_RIPPLE_SLOTS: int = 4
 const WATER_RIPPLE_DURATION_S: float = 1.15
@@ -66,10 +76,14 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_mat_ground
 	sync_grid_data_texture()
 
 
-func _compute_grid_cell_color(cx: int, cz: int) -> Color:
-	var lv := clampi(maxi(1, tile_map.get_height(cx, cz)), 1, 4)
-	var g := tile_map.get_ground(cx, cz)
-	var pk := tile_map.get_path(cx, cz)
+func _compute_grid_cell_bytes(cx: int, cz: int, g_arr: PackedByteArray, h_arr: PackedByteArray, p_arr: PackedByteArray, br_cells: Dictionary, ramp_by_idx: Dictionary) -> Vector4i:
+	var w := IsleTileMapScript.WIDTH
+	var h := IsleTileMapScript.HEIGHT
+	var ci := cz * w + cx
+	var raw_h := h_arr[ci]
+	var lv := clampi(maxi(1, raw_h), 1, 4)
+	var g := g_arr[ci]
+	var pk := p_arr[ci]
 	var surf := 0
 	if pk == IsleTileMapScript.PathKind.CUSTOM:
 		surf = 8
@@ -87,16 +101,21 @@ func _compute_grid_cell_color(cx: int, cz: int) -> Color:
 		surf = 2
 	elif pk == IsleTileMapScript.PathKind.STONE or g == IsleTileMapScript.Ground.ROCK_SHORE:
 		surf = 1
-	var wat := 1 if tile_map.is_water_cell(cx, cz) else 0
-	var has_ramp_or_bridge := (not tile_map.get_ramp_at(cx, cz).is_empty()) or tile_map.is_bridge_cell(cx, cz)
-	var has_higher_nb := (
-		tile_map.get_height(cx, cz - 1) > lv
-		or tile_map.get_height(cx, cz + 1) > lv
-		or tile_map.get_height(cx - 1, cz) > lv
-		or tile_map.get_height(cx + 1, cz) > lv
-	)
-	var flag_f := 1.0 if has_ramp_or_bridge else (0.5 if has_higher_nb else 0.0)
-	return Color(float(surf * 28) / 255.0, float(wat), float(lv * 50) / 255.0, flag_f)
+	var wat_b := 255 if (g == 0 or g == 4 or g == 5 or g == 6) else 0
+	var has_rb := ramp_by_idx.has(ci) or br_cells.has(ci)
+	var flag_b := 0
+	if has_rb:
+		flag_b = 255
+	else:
+		var has_higher := (
+			(cz > 0 and h_arr[ci - w] > lv)
+			or (cz + 1 < h and h_arr[ci + w] > lv)
+			or (cx > 0 and h_arr[ci - 1] > lv)
+			or (cx + 1 < w and h_arr[ci + 1] > lv)
+		)
+		if has_higher:
+			flag_b = 128
+	return Vector4i(surf * 28, wat_b, lv * 50, flag_b)
 
 
 func sync_grid_data_texture() -> void:
@@ -104,10 +123,28 @@ func sync_grid_data_texture() -> void:
 		return
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var byte_n := w * h * 4
+	if _grid_data_bytes.size() != byte_n:
+		_grid_data_bytes.resize(byte_n)
+	if not tile_map.ramps.is_empty() and tile_map._ramp_by_idx.size() != tile_map.ramps.size():
+		tile_map._rebuild_ramp_index()
+	var g_arr := tile_map.ground_arr
+	var h_arr := tile_map.height_arr
+	var p_arr := tile_map.path_arr
+	var br_cells := tile_map._bridge_cells
+	var ramp_by_idx := tile_map._ramp_by_idx
+	var out_b := _grid_data_bytes
 	for cz in range(h):
+		var row_off := cz * w
 		for cx in range(w):
-			img.set_pixel(cx, cz, _compute_grid_cell_color(cx, cz))
+			var rgba := _compute_grid_cell_bytes(cx, cz, g_arr, h_arr, p_arr, br_cells, ramp_by_idx)
+			var bi := (row_off + cx) * 4
+			out_b[bi] = rgba.x
+			out_b[bi + 1] = rgba.y
+			out_b[bi + 2] = rgba.z
+			out_b[bi + 3] = rgba.w
+	_grid_data_bytes = out_b
+	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, out_b)
 	_grid_data_img = img
 	if grid_data_tex == null or grid_data_tex.get_width() != w or grid_data_tex.get_height() != h:
 		grid_data_tex = ImageTexture.create_from_image(img)
@@ -136,18 +173,22 @@ func sync_grid_data_texture() -> void:
 
 
 func _sync_water_depth_texture() -> void:
-	## Computes true multi-tile Euclidean/Chamfer bathymetry (0..10 tiles = 0..20m) + waterfall plunge-pool basins into a tiny 112x96 R8 texture.
+	## Computes true multi-tile Euclidean/Chamfer shore-distance SDF (0..10 tiles = 0..20m) + waterfall plunge-pool basins into a 112x96 R8 texture.
 	if tile_map == null:
 		return
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
 	var n := w * h
-	var dist := PackedFloat32Array()
-	dist.resize(n)
-	for cz in range(h):
-		var row := cz * w
-		for cx in range(w):
-			dist[row + cx] = 16.0 if tile_map.is_water_cell(cx, cz) else 0.0
+	if _water_depth_dist.size() != n:
+		_water_depth_dist.resize(n)
+	if _water_depth_bytes.size() != n:
+		_water_depth_bytes.resize(n)
+	var g_arr := tile_map.ground_arr
+	var h_arr := tile_map.height_arr
+	var dist := _water_depth_dist
+	for ci in range(n):
+		var g := g_arr[ci]
+		dist[ci] = 16.0 if (g == 0 or g == 4 or g == 5 or g == 6) else 0.0
 	# Pass 1: top-left -> bottom-right Chamfer (1.0, 1.414)
 	for cz in range(h):
 		var row := cz * w
@@ -191,26 +232,36 @@ func _sync_water_depth_texture() -> void:
 					if ddl < d: d = ddl
 			dist[row + cx] = d
 	# Deepen natural waterfall plunge pools & cliff-side coves slightly so cascades drop into rich deep basins
-	var bytes := PackedByteArray()
-	bytes.resize(n)
+	var bytes := _water_depth_bytes
 	for cz in range(h):
 		var row := cz * w
 		for cx in range(w):
-			var d := dist[row + cx]
+			var ci := row + cx
+			var d := dist[ci]
 			if d > 0.001:
-				var lv := tile_map.get_height(cx, cz)
+				var lv := h_arr[ci]
 				var is_plunge := false
-				if cz > 0 and tile_map.is_water_cell(cx, cz - 1) and tile_map.get_height(cx, cz - 1) > lv:
-					is_plunge = true
-				elif cz + 1 < h and tile_map.is_water_cell(cx, cz + 1) and tile_map.get_height(cx, cz + 1) > lv:
-					is_plunge = true
-				elif cx > 0 and tile_map.is_water_cell(cx - 1, cz) and tile_map.get_height(cx - 1, cz) > lv:
-					is_plunge = true
-				elif cx + 1 < w and tile_map.is_water_cell(cx + 1, cz) and tile_map.get_height(cx + 1, cz) > lv:
-					is_plunge = true
+				if cz > 0:
+					var gi_n := g_arr[ci - w]
+					if (gi_n == 0 or gi_n == 4 or gi_n == 5 or gi_n == 6) and h_arr[ci - w] > lv:
+						is_plunge = true
+				if not is_plunge and cz + 1 < h:
+					var gi_s := g_arr[ci + w]
+					if (gi_s == 0 or gi_s == 4 or gi_s == 5 or gi_s == 6) and h_arr[ci + w] > lv:
+						is_plunge = true
+				if not is_plunge and cx > 0:
+					var gi_w := g_arr[ci - 1]
+					if (gi_w == 0 or gi_w == 4 or gi_w == 5 or gi_w == 6) and h_arr[ci - 1] > lv:
+						is_plunge = true
+				if not is_plunge and cx + 1 < w:
+					var gi_e := g_arr[ci + 1]
+					if (gi_e == 0 or gi_e == 4 or gi_e == 5 or gi_e == 6) and h_arr[ci + 1] > lv:
+						is_plunge = true
 				if is_plunge:
 					d += 2.2
-			bytes[row + cx] = clampi(int(roundf(clampf(d / 10.0, 0.0, 1.0) * 255.0)), 0, 255)
+			bytes[ci] = clampi(int(roundf(clampf(d / 10.0, 0.0, 1.0) * 255.0)), 0, 255)
+	_water_depth_dist = dist
+	_water_depth_bytes = bytes
 	var d_img := Image.create_from_data(w, h, false, Image.FORMAT_R8, bytes)
 	_water_depth_img = d_img
 	if water_depth_tex == null or water_depth_tex.get_width() != w or water_depth_tex.get_height() != h:
@@ -227,21 +278,36 @@ func patch_grid_data_halo(cx: int, cz: int, radius: int = 2) -> void:
 		return
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
-	if _grid_data_img == null or grid_data_tex == null or _grid_data_img.get_width() != w or _grid_data_img.get_height() != h:
+	if _grid_data_img == null or grid_data_tex == null or _grid_data_bytes.size() != w * h * 4 or _grid_data_img.get_width() != w or _grid_data_img.get_height() != h:
 		sync_grid_data_texture()
 		return
+	if not tile_map.ramps.is_empty() and tile_map._ramp_by_idx.size() != tile_map.ramps.size():
+		tile_map._rebuild_ramp_index()
+	var g_arr := tile_map.ground_arr
+	var h_arr := tile_map.height_arr
+	var p_arr := tile_map.path_arr
+	var br_cells := tile_map._bridge_cells
+	var ramp_by_idx := tile_map._ramp_by_idx
 	var x0 := maxi(0, cx - radius)
 	var x1 := mini(w - 1, cx + radius)
 	var z0 := maxi(0, cz - radius)
 	var z1 := mini(h - 1, cz + radius)
 	var water_topology_changed := false
 	for zz in range(z0, z1 + 1):
+		var row_off := zz * w
 		for xx in range(x0, x1 + 1):
-			var prev_w := _grid_data_img.get_pixel(xx, zz).g > 0.5
-			var next_col := _compute_grid_cell_color(xx, zz)
-			if (next_col.g > 0.5) != prev_w:
+			var bi := (row_off + xx) * 4
+			var prev_w := _grid_data_bytes[bi + 1] > 127
+			var prev_lv := _grid_data_bytes[bi + 2]
+			var rgba := _compute_grid_cell_bytes(xx, zz, g_arr, h_arr, p_arr, br_cells, ramp_by_idx)
+			var next_w := rgba.y > 127
+			if next_w != prev_w or ((prev_w or next_w) and rgba.z != prev_lv):
 				water_topology_changed = true
-			_grid_data_img.set_pixel(xx, zz, next_col)
+			_grid_data_bytes[bi] = rgba.x
+			_grid_data_bytes[bi + 1] = rgba.y
+			_grid_data_bytes[bi + 2] = rgba.z
+			_grid_data_bytes[bi + 3] = rgba.w
+	_grid_data_img = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, _grid_data_bytes)
 	grid_data_tex.update(_grid_data_img)
 	if water_topology_changed:
 		_sync_water_depth_texture()
@@ -361,17 +427,28 @@ func sync_water_anchors(crowns: Array, fish_lanes: Array) -> void:
 	mat_water.set_shader_parameter("fish_lanes", l_arr)
 
 
+func _mesh_season_bucket() -> String:
+	if current_snow_cover >= 0.45 or current_season_id == "winter":
+		return "winter"
+	if current_season_id == "autumn":
+		return "autumn"
+	return "green"
+
+
 func apply_season_state(season_id: String, snow_cover: float) -> void:
 	var clean_s := season_id.strip_edges().to_lower()
 	if clean_s.is_empty():
 		clean_s = "summer"
 	var clamped_snow := clampf(snow_cover, 0.0, 1.0)
-	var need_rebake := (clean_s != current_season_id) or (absf(clamped_snow - current_snow_cover) >= 0.35)
+	var prev_bucket := _mesh_season_bucket()
 	current_season_id = clean_s
 	current_snow_cover = clamped_snow
+	var next_bucket := _mesh_season_bucket()
+	var is_lake_now := tile_map != null and tile_map.is_lake()
 	if mat_water != null:
 		mat_water.set_shader_parameter("autumn_pond", current_season_id == "autumn")
-	if need_rebake:
+		mat_water.set_shader_parameter("lake_lily_enabled", is_lake_now and current_season_id != "winter")
+	if next_bucket != prev_bucket:
 		for ak in _chunks.keys():
 			var a := ak as Vector2i
 			if bool((_chunks[a] as Dictionary).get("visible", false)):
@@ -397,16 +474,30 @@ func _neighbor_is_water_for_mesh(nx: int, nz: int) -> bool:
 
 func rebuild_horizon_skirt() -> void:
 	## Builds a seamless 120m outer ocean / deep-lake / alpine mountain skirt surrounding the 112x96
-	## playable tile grid so NO skybox void, NO abrupt rectangular cliff drop-off, and NO seabed slab
-	## bar is ever visible at any camera pan, zoom, or ±18° oblique peek!
-	if _horizon_skirt_root != null and is_instance_valid(_horizon_skirt_root):
-		_horizon_skirt_root.queue_free()
-		_horizon_skirt_root = null
+	## playable tile grid, reusing one persistent HorizonSkirt node & child MeshInstance3Ds in place
+	## (ZERO same-frame name collisions or double-rendering!).
 	if tile_map == null:
+		if _horizon_skirt_root != null and is_instance_valid(_horizon_skirt_root):
+			_horizon_skirt_root.visible = false
 		return
-	_horizon_skirt_root = Node3D.new()
-	_horizon_skirt_root.name = "HorizonSkirt"
-	add_child(_horizon_skirt_root)
+	if _horizon_skirt_root == null or not is_instance_valid(_horizon_skirt_root):
+		_horizon_skirt_root = Node3D.new()
+		_horizon_skirt_root.name = "HorizonSkirt"
+		add_child(_horizon_skirt_root)
+		_horizon_water_mi = MeshInstance3D.new()
+		_horizon_water_mi.name = "HorizonWater"
+		_horizon_water_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_horizon_skirt_root.add_child(_horizon_water_mi)
+		_horizon_ground_mi = MeshInstance3D.new()
+		_horizon_ground_mi.name = "HorizonGround"
+		_horizon_ground_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_horizon_skirt_root.add_child(_horizon_ground_mi)
+		_horizon_cliff_mi = MeshInstance3D.new()
+		_horizon_cliff_mi.name = "HorizonCliffs"
+		_horizon_cliff_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_horizon_skirt_root.add_child(_horizon_cliff_mi)
+	_horizon_skirt_root.visible = true
+	move_child(_horizon_skirt_root, get_child_count() - 1)
 
 	var is_winter := (current_snow_cover >= 0.45 or current_season_id == "winter")
 	var uv_lip := _ramp_uv("wall_cream" if is_winter else ("fabric_ochre" if current_season_id == "autumn" else "foliage_meadow"))
@@ -586,26 +677,17 @@ func rebuild_horizon_skirt() -> void:
 			_emit_cliff_span(st_cliff, Vector3(sx - srx, 0.0, sz + srz), Vector3(sx - srx, 0.0, sz - srz), sh, by0, Vector3(-1, 0, 0), uv_lip, uv_stone_a, uv_earth_deep)
 			_emit_cliff_span(st_cliff, Vector3(sx + srx, 0.0, sz - srz), Vector3(sx + srx, 0.0, sz + srz), sh, by0, Vector3(1, 0, 0), uv_lip, uv_stone_a, uv_earth_deep)
 
-	var w_mi := MeshInstance3D.new()
-	w_mi.name = "HorizonWater"
-	w_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	w_mi.material_override = mat_water
-	w_mi.mesh = st_water.commit()
-	_horizon_skirt_root.add_child(w_mi)
+	st_water.index()
+	_horizon_water_mi.material_override = mat_water
+	_horizon_water_mi.mesh = st_water.commit()
 
-	var g_mi := MeshInstance3D.new()
-	g_mi.name = "HorizonGround"
-	g_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	g_mi.material_override = mat_ground
-	g_mi.mesh = st_grass.commit()
-	_horizon_skirt_root.add_child(g_mi)
+	st_grass.index()
+	_horizon_ground_mi.material_override = mat_ground
+	_horizon_ground_mi.mesh = st_grass.commit()
 
-	var c_mi := MeshInstance3D.new()
-	c_mi.name = "HorizonCliffs"
-	c_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	c_mi.material_override = mat_cliff
-	c_mi.mesh = st_cliff.commit()
-	_horizon_skirt_root.add_child(c_mi)
+	st_cliff.index()
+	_horizon_cliff_mi.material_override = mat_cliff
+	_horizon_cliff_mi.mesh = st_cliff.commit()
 
 
 func clear_all_chunks() -> void:
@@ -619,7 +701,7 @@ func clear_all_chunks() -> void:
 
 
 func _current_season_sig() -> String:
-	return "%s|%.1f" % [current_season_id, current_snow_cover]
+	return _mesh_season_bucket()
 
 
 func set_active_window(center_acre: Vector2i, radius: int = 1, force: bool = false) -> int:
@@ -663,18 +745,24 @@ func set_active_window(center_acre: Vector2i, radius: int = 1, force: bool = fal
 
 func ensure_route_ground(waypoints: Array[Vector3]) -> void:
 	# Physics remains active off camera. Long walks must not stop at the last visible acre.
+	if tile_map == null:
+		return
 	for point in waypoints:
 		var cell := IsleTileMapScript.world_to_cell(point.x, point.z)
 		var acre := IsleTileMapScript.cell_to_acre(cell.x, cell.y)
 		if not _chunks.has(acre) and tile_map.in_bounds(cell.x, cell.y):
 			rebuild_acre(acre.x, acre.y)
-			_chunks[acre].root.visible = false
-			_chunks[acre].visible = false
+			if _chunks.has(acre):
+				_chunks[acre].root.visible = false
+				_chunks[acre].visible = false
 
 
 func show_capture_ground(focus: Vector3) -> void:
 	# Physics on the route can be ready while the player's camera streams a different acre.
 	# Borrow only the tiles visible around the second camera, without moving the main window.
+	if tile_map == null:
+		return
+	var cur_sig := _current_season_sig()
 	var first := IsleTileMapScript.world_to_cell(focus.x - 18, focus.z - 18)
 	var last := IsleTileMapScript.world_to_cell(focus.x + 18, focus.z + 18)
 	var restored := []
@@ -683,8 +771,10 @@ func show_capture_ground(focus: Vector3) -> void:
 	for z in range(low.y, high.y + 1):
 		for x in range(low.x, high.x + 1):
 			var acre := Vector2i(x, z)
-			if not _chunks.has(acre):
+			if not _chunks.has(acre) or String((_chunks[acre] as Dictionary).get("season_sig", "")) != cur_sig:
 				rebuild_acre(x, z)
+			if not _chunks.has(acre):
+				continue
 			var chunk: Dictionary = _chunks[acre]
 			if not chunk.root.visible:
 				chunk.root.visible = true
@@ -715,6 +805,8 @@ func rebuild_acre(ax: int, az: int) -> float:
 		var r := Node3D.new()
 		r.name = "Acre_%d_%d" % [ax, az]
 		add_child(r)
+		if _horizon_skirt_root != null and is_instance_valid(_horizon_skirt_root):
+			move_child(_horizon_skirt_root, get_child_count() - 1)
 
 		var g_mi := MeshInstance3D.new()
 		g_mi.name = "Grass"
@@ -780,6 +872,10 @@ func rebuild_acre(ax: int, az: int) -> float:
 	st_water.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var st_mist := SurfaceTool.new()
 	st_mist.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_acre_has_grass = false
+	_acre_has_cliff = false
+	_acre_has_water = false
+	_acre_has_mist = false
 
 	var lb_n: StaticBody3D = cd["land_body"] as StaticBody3D
 	var wb_n: StaticBody3D = cd["water_body"] as StaticBody3D
@@ -844,6 +940,18 @@ func rebuild_acre(ax: int, az: int) -> float:
 				var g11 := _corner_l1_grass_weight(cx + 1, cz + 1)
 				if w00 > 0.001 or w10 > 0.001 or w01 > 0.001 or w11 > 0.001 or g00 > 0.001 or g10 > 0.001 or g01 > 0.001 or g11 > 0.001:
 					_emit_sloped_beach_foreshore(st_grass, x0, x1, z0, z1, y_top, w00, w10, w01, w11, Color(surf_col.r, surf_col.g, 0.0, surf_col.a), g00, g10, g01, g11)
+					# Single non-overlapping swash underlay water quad for wet coastal sand cells (eliminates 3x coplanar Z-fighting!)
+					if w00 > 0.5 or w10 > 0.5 or w01 > 0.5 or w11 > 0.5:
+						var wy_sw := y_top - WATER_DROP
+						_acre_has_water = true
+						st_water.set_color(Color(0.0, 0.25, 0.0, 1.0))
+						st_water.set_normal(Vector3.UP)
+						st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(x0, wy_sw, z0))
+						st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(x1, wy_sw, z0))
+						st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(x1, wy_sw, z1))
+						st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(x0, wy_sw, z0))
+						st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(x1, wy_sw, z1))
+						st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(x0, wy_sw, z1))
 					continue
 
 			var is_arch := _is_architectural_cell(cx, cz)
@@ -1016,12 +1124,28 @@ func rebuild_acre(ax: int, az: int) -> float:
 				else:
 					_emit_cliff_span(st_cliff, Vector3(x1, 0, z0 + c_ne), Vector3(x1, 0, z1 - c_se), y_top, ey, Vector3(1, 0, 0), eff_lip_uv, uv_earth, uv_earth_deep, uv_stone_a, uv_moss, pin_e0 or is_arch, pin_e1 or is_arch)
 
-	(cd["grass_mi"] as MeshInstance3D).mesh = st_grass.commit()
-	(cd["cliff_mi"] as MeshInstance3D).mesh = st_cliff.commit()
-	(cd["water_mi"] as MeshInstance3D).mesh = st_water.commit()
+	if _acre_has_grass:
+		st_grass.index()
+		(cd["grass_mi"] as MeshInstance3D).mesh = st_grass.commit()
+	else:
+		(cd["grass_mi"] as MeshInstance3D).mesh = null
+	if _acre_has_cliff:
+		st_cliff.index()
+		(cd["cliff_mi"] as MeshInstance3D).mesh = st_cliff.commit()
+	else:
+		(cd["cliff_mi"] as MeshInstance3D).mesh = null
+	if _acre_has_water:
+		st_water.index()
+		(cd["water_mi"] as MeshInstance3D).mesh = st_water.commit()
+	else:
+		(cd["water_mi"] as MeshInstance3D).mesh = null
 	var m_mi_c: MeshInstance3D = cd.get("mist_mi", null) as MeshInstance3D
 	if m_mi_c != null:
-		m_mi_c.mesh = st_mist.commit()
+		if _acre_has_mist:
+			st_mist.index()
+			m_mi_c.mesh = st_mist.commit()
+		else:
+			m_mi_c.mesh = null
 	cd["season_sig"] = _current_season_sig()
 
 	last_acre_rebuild_ms = float(Time.get_ticks_usec() - t0_us) / 1000.0
@@ -1031,22 +1155,25 @@ func rebuild_acre(ax: int, az: int) -> float:
 func _build_row_colliders(lb: StaticBody3D, wb: StaticBody3D, cb: StaticBody3D, x0_i: int, x1_i: int, cz: int) -> void:
 	var cs := IsleTileMapScript.TILE_SIZE_M
 	var zc := IsleTileMapScript.ORIGIN_Z + (float(cz) + 0.5) * cs
+	var ramp_hyp := sqrt(cs * cs + IsleTileMapScript.LAYER_HEIGHT_M * IsleTileMapScript.LAYER_HEIGHT_M)
 	var cx := x0_i
 	while cx < x1_i:
 		var is_w := tile_map.is_water_cell(cx, cz) and not tile_map.is_bridge_cell(cx, cz)
 		var lv := tile_map.get_height(cx, cz)
 		var ramp := tile_map.get_ramp_at(cx, cz)
 		if not ramp.is_empty():
-			# Individual sloped box for ramp
+			# Individual sloped box for ramp: orient exact hypotenuse along the ramp's travel axis (no E/W axis swap!)
 			var sh := CollisionShape3D.new()
 			var bx := BoxShape3D.new()
-			bx.size = Vector3(cs, 0.30, cs * 1.15)
+			var r_dir := String(ramp.get("dir", "north"))
+			var is_ew := (r_dir == "east" or r_dir == "west")
+			bx.size = Vector3(ramp_hyp, 0.30, cs) if is_ew else Vector3(cs, 0.30, ramp_hyp)
 			sh.shape = bx
 			var xc := IsleTileMapScript.ORIGIN_X + (float(cx) + 0.5) * cs
 			var mid_y := IsleTileMapScript.tier_y(lv) + IsleTileMapScript.LAYER_HEIGHT_M * 0.5 - 0.14
 			sh.position = Vector3(xc, mid_y, zc)
 			var slope_rad := atan2(IsleTileMapScript.LAYER_HEIGHT_M, cs)
-			match String(ramp.get("dir", "north")):
+			match r_dir:
 				"north": sh.rotation = Vector3(slope_rad, 0.0, 0.0)
 				"south": sh.rotation = Vector3(-slope_rad, 0.0, 0.0)
 				"east": sh.rotation = Vector3(0.0, 0.0, slope_rad)
@@ -1078,11 +1205,12 @@ func _build_row_colliders(lb: StaticBody3D, wb: StaticBody3D, cb: StaticBody3D, 
 		else:
 			lb.add_child(sh2)
 			if lv >= 2:
+				var cliff_h := float(lv - 1) * IsleTileMapScript.LAYER_HEIGHT_M
 				var csh := CollisionShape3D.new()
 				var cbx := BoxShape3D.new()
-				cbx.size = Vector3(run_w, IsleTileMapScript.LAYER_HEIGHT_M, cs)
+				cbx.size = Vector3(run_w, cliff_h, cs)
 				csh.shape = cbx
-				csh.position = Vector3(run_xc, top_y - IsleTileMapScript.LAYER_HEIGHT_M * 0.5 - 0.04, zc)
+				csh.position = Vector3(run_xc, top_y - cliff_h * 0.5 - 0.04, zc)
 				cb.add_child(csh)
 		cx = run_end
 
@@ -1207,6 +1335,7 @@ func _emit_chamfered_grass_poly(st: SurfaceTool, x0: float, x1: float, z0: float
 		pts.append(Vector3(x0, y, z1))
 
 	var center := Vector3((x0 + x1) * 0.5, y, (z0 + z1) * 0.5)
+	_acre_has_grass = true
 	st.set_color(col)
 	st.set_normal(Vector3.UP)
 	for i in range(pts.size()):
@@ -1224,6 +1353,8 @@ func _emit_corner_under_fill(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_wa
 	var low_lv := mini(tile_map.get_height(na_x, na_z), tile_map.get_height(nb_x, nb_z))
 	var arc := _bezier_corner_arc(p_a, p_b, p_corner, 0.54, 0.0)
 	if is_wat:
+		_acre_has_water = true
+		_acre_has_cliff = true
 		var wy := IsleTileMapScript.tier_y(mini(lv, low_lv)) - WATER_DROP
 		var by := IsleTileMapScript.tier_y(mini(lv, low_lv)) - RIVERBED_DROP
 		st_water.set_color(Color(0.0, 0.65, 0.0, 1.0))
@@ -1257,6 +1388,7 @@ func _emit_corner_under_fill(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_wa
 			else:
 				_emit_bank_span(st_cliff, sa, sb, y_top, by, seg_out, uv_bank if uv_bank.x >= 0.0 else uv_earth, uv_stone, true, true)
 	elif low_lv < lv:
+		_acre_has_grass = true
 		var ly := IsleTileMapScript.tier_y(low_lv)
 		var lcol_raw := _tile_surface_color(tile_map.get_ground(na_x, na_z), tile_map.get_path(na_x, na_z))
 		var lcol := Color(lcol_raw.r, lcol_raw.g, 0.0, lcol_raw.a)
@@ -1364,6 +1496,7 @@ func _corner_l1_grass_weight(gx: int, gz: int) -> float:
 
 func _emit_sloped_beach_foreshore(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y_top: float, w00: float, w10: float, w01: float, w11: float, col: Color, g00: float = 0.0, g10: float = 0.0, g01: float = 0.0, g11: float = 0.0) -> void:
 	const SUB: int = 4
+	_acre_has_grass = true
 	var y_l1 := IsleTileMapScript.tier_y(1)
 	var has_grass_weld := (g00 > 0.001 or g10 > 0.001 or g01 > 0.001 or g11 > 0.001)
 	st.set_color(col)
@@ -1414,6 +1547,7 @@ func _emit_sloped_beach_foreshore(st: SurfaceTool, x0: float, x1: float, z0: flo
 
 func _emit_submerged_sand_skirt(st_grass: SurfaceTool, pa: Vector3, pb: Vector3, into_water_dir: Vector3, y_top: float, by: float, wa: float, wb: float) -> void:
 	const SUB: int = 4
+	_acre_has_grass = true
 	var beach_col := _tile_surface_color(IsleTileMapScript.Ground.BEACH, IsleTileMapScript.PathKind.NONE)
 	st_grass.set_color(Color(beach_col.r, beach_col.g, 0.0, beach_col.a))
 	var reach := 1.35
@@ -1726,6 +1860,7 @@ func _emit_oriented_box(st: SurfaceTool, center: Vector3, fwd_ax: Vector3, sz: V
 
 
 func _emit_grass_quad(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y: float, col: Color) -> void:
+	_acre_has_grass = true
 	st.set_color(col)
 	st.set_normal(Vector3.UP)
 	st.set_uv(Vector2(x0, z0))
@@ -1764,6 +1899,7 @@ func _emit_water_cell(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: Su
 	var cut_sw := WATER_CORNER_CUT if (dry_s and dry_w) else 0.0
 	var fillet_col := Color(1.0, 1.0, 1.0, 1.0)
 	var emit_curved_fillet := func(p_c: Vector3, p_a: Vector3, p_b: Vector3) -> void:
+		_acre_has_grass = true
 		var arc := _bezier_corner_arc(p_a, p_b, p_c, 0.58, y_top)
 		st_grass.set_color(fillet_col)
 		st_grass.set_normal(Vector3.UP)
@@ -1798,49 +1934,35 @@ func _emit_water_cell(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: Su
 	if sand_e:
 		_emit_submerged_sand_skirt(st_grass, Vector3(x1, 0, z0), Vector3(x1, 0, z1), Vector3(-1, 0, 0), y_top, by, _corner_sea_weight(cx + 1, cz), _corner_sea_weight(cx + 1, cz + 1))
 
-	# Water surface quad (extends inward across sloped sandy beaches & diagonal beach corners so surf laps seamlessly!)
+	# Water surface quad (exact tile footprint; coastal sand swash underlay is emitted once per wet beach cell to prevent 3x Z-fighting!)
 	var shore_f := 0.25 if g == IsleTileMapScript.Ground.SEA else 0.55
 	var col_w := Color(0.0, shore_f, 0.0, 1.0)
-	var wx0 := x0 - (1.42 if sand_w else 0.0)
-	var wx1 := x1 + (1.42 if sand_e else 0.0)
-	var wz0 := z0 - (1.42 if sand_n else 0.0)
-	var wz1 := z1 + (1.42 if sand_s else 0.0)
+	_acre_has_water = true
 	st_water.set_color(col_w)
 	st_water.set_normal(Vector3.UP)
-	st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(wx0, wy, wz0))
-	st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(wx1, wy, wz0))
-	st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(wx1, wy, wz1))
-	st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(wx0, wy, wz0))
-	st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(wx1, wy, wz1))
-	st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(wx0, wy, wz1))
-	# Cover diagonal sloped coastal beach corners so stepped sand corners never clip water on straight grid lines!
-	var diag_ext := 1.42
-	for dc in [[-1, -1, x0 - diag_ext, x0, z0 - diag_ext, z0], [1, -1, x1, x1 + diag_ext, z0 - diag_ext, z0], [1, 1, x1, x1 + diag_ext, z1, z1 + diag_ext], [-1, 1, x0 - diag_ext, x0, z1, z1 + diag_ext]]:
-		var dcx: int = cx + int(dc[0])
-		var dcz: int = cz + int(dc[1])
-		if _is_coastal_sand_cell(dcx, dcz):
-			var dx0: float = float(dc[2]); var dx1: float = float(dc[3])
-			var dz0: float = float(dc[4]); var dz1: float = float(dc[5])
-			st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(dx0, wy, dz0))
-			st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(dx1, wy, dz0))
-			st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(dx1, wy, dz1))
-			st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(dx0, wy, dz0))
-			st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(dx1, wy, dz1))
-			st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(dx0, wy, dz1))
+	st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(x0, wy, z0))
+	st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(x1, wy, z0))
+	st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(x1, wy, z1))
+	st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(x0, wy, z0))
+	st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(x1, wy, z1))
+	st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(x0, wy, z1))
 
 	# M7 4-Direction Sculpted Waterfall Curtain + Plunge Foam Apron + Dual-Crossed Mist Quads!
+	# Use _neighbor_height_for_mesh (avoiding OOB drops) & require lv >= 2 or water neighbor (avoiding dry L0 beach waterfalls!)
 	for nb in [[0, 1, Vector3(0, 0, 1)], [1, 0, Vector3(1, 0, 0)], [-1, 0, Vector3(-1, 0, 0)], [0, -1, Vector3(0, 0, -1)]]:
 		var ndx := int(nb[0])
 		var ndz := int(nb[1])
-		var nlv := tile_map.get_height(cx + ndx, cz + ndz)
-		if nlv < lv:
+		var nbx := cx + ndx
+		var nbz := cz + ndz
+		var nlv := _neighbor_height_for_mesh(nbx, nbz, lv)
+		if nlv < lv and (lv >= 2 or tile_map.is_water_cell(nbx, nbz)):
 			var ny := IsleTileMapScript.tier_y(nlv) - WATER_DROP
 			var nrm: Vector3 = nb[2] as Vector3
 			var right_ax := Vector3.UP.cross(nrm).normalized()
 			var rx_i := int(round(right_ax.x))
 			var rz_i := int(round(right_ax.z))
-			var join_l := (tile_map.is_water_cell(cx - rx_i, cz - rz_i) and tile_map.get_height(cx - rx_i, cz - rz_i) == lv and tile_map.get_height(cx - rx_i + ndx, cz - rz_i + ndz) < lv)
-			var join_r := (tile_map.is_water_cell(cx + rx_i, cz + rz_i) and tile_map.get_height(cx + rx_i, cz + rz_i) == lv and tile_map.get_height(cx + rx_i + ndx, cz + rz_i + ndz) < lv)
+			var join_l := (tile_map.is_water_cell(cx - rx_i, cz - rz_i) and tile_map.get_height(cx - rx_i, cz - rz_i) == lv and _neighbor_height_for_mesh(cx - rx_i + ndx, cz - rz_i + ndz, lv) < lv)
+			var join_r := (tile_map.is_water_cell(cx + rx_i, cz + rz_i) and tile_map.get_height(cx + rx_i, cz + rz_i) == lv and _neighbor_height_for_mesh(cx + rx_i + ndx, cz + rz_i + ndz, lv) < lv)
 			_emit_waterfall_curtain(st_water, st_mist, Vector3((x0 + x1) * 0.5, 0.0, (z0 + z1) * 0.5), nrm, right_ax, (x1 - x0) * 0.5, wy, ny, join_l, join_r)
 	# Cohesive sloped earthen/pebble bank rim (NEVER trim CHAMFER_CUT off square architectural docks/piers!)
 	if dry_n:
@@ -1894,6 +2016,8 @@ func _emit_waterfall_curtain(
 	join_r: bool
 ) -> void:
 	## Carbon §1.2A: 3-segment curved waterfall lip clearing 0.10m cliff overhang + plunge foam apron + dual-crossed mist quads!
+	_acre_has_water = true
+	_acre_has_mist = true
 	var edge_c := cell_mid + nrm * half_s
 	var span_l := half_s - (0.0 if join_l else 0.08)
 	var span_r := half_s - (0.0 if join_r else 0.08)
@@ -2108,6 +2232,7 @@ func _emit_box(st: SurfaceTool, center: Vector3, sz: Vector3, uv: Vector2) -> vo
 
 
 func _q(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3, uv: Vector2) -> void:
+	_acre_has_cliff = true
 	st.set_color(Color.WHITE)
 	st.set_normal(n)
 	st.set_uv(uv)

@@ -176,14 +176,20 @@ func _test_procedural_exterior_and_locks() -> void:
 	var ra_bp := BlueprintScript.default_blueprint_for_stage(1, "moss_green")
 	var ra_ext: Dictionary = ra_bp["exterior"] as Dictionary
 	ra_ext["theme"] = "butter_bakery"
-	var ra_def_rows := _roof_ramp_row_counts(BlueprintScript.build_exterior_preview_node(ra_bp, cat_ra))
+	var ra_def_node: Node3D = BlueprintScript.build_exterior_preview_node(ra_bp, cat_ra)
+	var ra_def_rows := _roof_ramp_row_counts(ra_def_node)
+	if ra_def_node != null:
+		ra_def_node.free()
 	_assert(String((ra_bp["exterior"] as Dictionary).get("roof_alt_color", "")) == "" and int(ra_def_rows.get(row_honey, 0)) > 0, "theme-default roof edge keeps the theme's built-in accent (existing look unchanged)")
 	var ra_custom_ok := true
 	var ra_roof_types: Array = ["gable", "gable_wide", "gambrel", "mansard", "hip_pavilion", "shed", "flat_parapet"]
 	for rt in ra_roof_types:
 		ra_bp["exterior"]["roof_type"] = rt
 		ra_bp["exterior"]["roof_alt_color"] = "slate_blue"
-		var ra_rows := _roof_ramp_row_counts(BlueprintScript.build_exterior_preview_node(ra_bp, cat_ra))
+		var ra_rt_node: Node3D = BlueprintScript.build_exterior_preview_node(ra_bp, cat_ra)
+		var ra_rows := _roof_ramp_row_counts(ra_rt_node)
+		if ra_rt_node != null:
+			ra_rt_node.free()
 		if int(ra_rows.get(row_honey, 0)) != 0 or int(ra_rows.get(row_slate, 0)) <= 0:
 			ra_custom_ok = false
 			print("    roof_type=%s rows=%s" % [String(rt), str(ra_rows)])
@@ -191,7 +197,10 @@ func _test_procedural_exterior_and_locks() -> void:
 	# Winged stage-4 house (butter_bakery + left_l wing ridge) must honour it too
 	var ra_wing_bp := BlueprintScript.default_blueprint_for_stage(4, "moss_green")
 	ra_wing_bp["exterior"]["roof_alt_color"] = "slate_blue"
-	var ra_wing_rows := _roof_ramp_row_counts(BlueprintScript.build_exterior_preview_node(ra_wing_bp, cat_ra))
+	var ra_wing_node: Node3D = BlueprintScript.build_exterior_preview_node(ra_wing_bp, cat_ra)
+	var ra_wing_rows := _roof_ramp_row_counts(ra_wing_node)
+	if ra_wing_node != null:
+		ra_wing_node.free()
 	_assert(int(ra_wing_rows.get(row_honey, 0)) == 0 and int(ra_wing_rows.get(row_slate, 0)) > 0, "wing ridge cap also recolours to 镶边色")
 	# Normalization keeps unknown values out & equality with the roof color is legal
 	var ra_norm := BlueprintScript.normalize_blueprint(ra_bp)
@@ -238,6 +247,8 @@ func _boot_isolated_kernel(slot: String, now_utc: int, skip_onboarding: bool = f
 
 func _teardown_kernel(k: Node) -> void:
 	if k != null and is_instance_valid(k):
+		if k.has_method("shutdown_kernel"):
+			k.call("shutdown_kernel")
 		if k.get_parent() != null:
 			k.get_parent().remove_child(k)
 		k.free()
@@ -585,9 +596,15 @@ func _test_end_to_end_renovation_lifecycle() -> void:
 	boat_test_bp["rooms"]["upstairs"] = {}
 	boat_test_bp["rooms"]["back"] = {}
 	boat_test_bp["connections"] = BlueprintScript.build_default_connections(boat_test_bp["rooms"].keys())
-	var q_bt: Dictionary = k.renovation_quote(boat_test_bp, sug_v)
+	var bt_orig_v := sug_v
+	var q_bt: Dictionary = k.renovation_quote(boat_test_bp, bt_orig_v)
+	if not bool(q_bt.get("ok", false)) and (q_bt.get("suggested_origin", []) as Array).size() == 2:
+		var sa_bt: Array = q_bt["suggested_origin"] as Array
+		bt_orig_v = Vector2i(int(sa_bt[0]), int(sa_bt[1]))
+		q_bt = k.renovation_quote(boat_test_bp, bt_orig_v)
+	_assert(bool(q_bt.get("ok", false)), "Quoted 5x4 shared 24-slot boat test blueprint cleanly: %s" % str(q_bt.get("errors", [])))
 	if bool(q_bt.get("ok", false)):
-		var b_p: Dictionary = k.renovation_create_project_op("船位共享测试", boat_test_bp, sug_v)
+		var b_p: Dictionary = k.renovation_create_project_op("船位共享测试", boat_test_bp, bt_orig_v)
 		_assert(bool(b_p.get("ok", false)), "Created project for shared 24-slot boat & multi-day catchup test")
 		var d_now := k.clock.high_water_day_key
 		k.villagers.cabin.warehouse.clear()
@@ -609,6 +626,8 @@ func _test_end_to_end_renovation_lifecycle() -> void:
 		k.villagers.cabin.quantities.clear()
 		k.home.renovation.owned_building_materials.erase("wood_normal")
 		k.home.renovation.last_boat_settled_day = -1
+	else:
+		_assert(false, "Skipped shared 24-slot boat & multi-day catch-up assertions because q_bt failed")
 
 	# [7/9] Optional >=30% No-Interest Loan + Stale-Quote Reconfirmation + Active Construction Locks
 	print("[7/9] Optional 30%+ No-Interest Loan & Stale-Quote Reconfirmation")
@@ -693,6 +712,7 @@ func _test_end_to_end_renovation_lifecycle() -> void:
 		var sa: Array = q_blk["suggested_origin"] as Array
 		blk_orig_v = Vector2i(int(sa[0]), int(sa[1]))
 		q_blk = k3.renovation_quote(blk_bp, blk_orig_v)
+	_assert(bool(q_blk.get("ok", false)), "Quoted 5x4 delivery obstruction guard blueprint cleanly: %s" % str(q_blk.get("errors", [])))
 	if bool(q_blk.get("ok", false)):
 		var blk_orig: Array = q_blk["target_origin"] as Array
 		var b_ox := int(blk_orig[0]); var b_oz := int(blk_orig[1])
@@ -736,6 +756,10 @@ func _test_end_to_end_renovation_lifecycle() -> void:
 				_assert(bool(deliv_clr.get("delivered", false)) and int(k3.home.get_effective_blueprint()["footprint_w"]) == 5, "Clearing obstacle allows approved 5x4 delivery cleanly")
 			else:
 				k3.renovation_cancel_project_op()
+		else:
+			_assert(false, "Skipped 5x4 delivery obstruction guard assertions because cp_blk failed")
+	else:
+		_assert(false, "Skipped 5x4 delivery obstruction guard assertions because q_blk failed")
 
 	# Test UI modal: 6-draft pagination + selected draft quote parity + 2-step procurement confirmation!
 	k3.ui_root.setup_renovation(k3, null)
@@ -765,6 +789,7 @@ func _test_end_to_end_renovation_lifecycle() -> void:
 	p_ui_bp["rooms"]["back"] = {"width_m": 12.0, "depth_m": 9.0}
 	p_ui_bp["connections"] = BlueprintScript.build_default_connections((p_ui_bp["rooms"] as Dictionary).keys())
 	var cp_ui: Dictionary = k3.renovation_create_project_op("代购确认UI测试", p_ui_bp)
+	_assert(bool(cp_ui.get("ok", false)), "Created project for 2-step UI procurement confirmation test: %s" % str(cp_ui.get("reason", "ok")))
 	if bool(cp_ui.get("ok", false)):
 		modal.open_modal("project")
 		modal.size = Vector2(660, 414)
@@ -799,6 +824,8 @@ func _test_end_to_end_renovation_lifecycle() -> void:
 		_assert(bool(cp_ui2.get("ok", false)) and not bool(modal._use_loan) and not bool(sp_new.get("use_loan", true)), "New project never inherits previous project's loan toggle")
 		k3.renovation_cancel_project_op()
 		k3.home.loan_balance = saved_loan_ui
+	else:
+		_assert(false, "Skipped 2-step UI procurement & loan settlement assertions because cp_ui failed")
 
 	# Roof edge accent (镶边色) swatch row on the exterior tab: theme default + 6 independent colors
 	modal.open_modal("exterior")
@@ -920,6 +947,7 @@ func _test_end_to_end_renovation_lifecycle() -> void:
 	add_back_bp["rooms"]["back"] = {"width_m": 12.0, "depth_m": 9.0}
 	add_back_bp["connections"] = BlueprintScript.build_default_connections((add_back_bp["rooms"] as Dictionary).keys())
 	var cp4: Dictionary = k3.renovation_create_project_op("保留主厅床铺加后室", add_back_bp)
+	_assert(bool(cp4.get("ok", false)), "Created project for unaffected-bed preservation check: %s" % str(cp4.get("reason", "ok")))
 	if bool(cp4.get("ok", false)):
 		var q4 := k3.home.renovation.active_project
 		k3.session.commit_op("system", "seed_cp4_mats", func() -> Dictionary:
@@ -930,6 +958,7 @@ func _test_end_to_end_renovation_lifecycle() -> void:
 		for mk4 in (q4["required_materials"] as Dictionary).keys():
 			k3.renovation_deposit_materials_op(String(mk4), int((q4["required_materials"] as Dictionary)[mk4]))
 		var st4: Dictionary = k3.renovation_start_construction_op(String(q4["quote_hash"]), false)
+		_assert(bool(st4.get("ok", false)), "Started project for unaffected-bed preservation check: %s" % str(st4.get("reason", "ok")))
 		if bool(st4.get("ok", false)):
 			k3.clock.sim_now_utc_override = int(k3.home.renovation.active_project["finish_utc"]) + 10
 			var d4: Dictionary = k3.check_and_deliver_house_renovation()
@@ -940,6 +969,10 @@ func _test_end_to_end_renovation_lifecycle() -> void:
 				k3._indoor_seated = false; k3._indoor_seat_room = ""; k3._indoor_seat_uid = ""
 				return {"ok": true}
 			)
+		else:
+			_assert(false, "Skipped unaffected-bed preservation delivery assertion because st4 failed")
+	else:
+		_assert(false, "Skipped unaffected-bed preservation assertions because cp4 failed")
 
 	# [9/9] Gateway Verbs (preview_renovation / propose_renovation + request_id replay / observe)
 	print("[9/9] Gateway Verbs, Replay Idempotency & Observe Snapshot")

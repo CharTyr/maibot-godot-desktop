@@ -18,6 +18,8 @@ const UgcBuilder = preload("res://scripts/ugc_procedural_asset_builder.gd")
 const OutlinePostShader = preload("res://shaders/outline_post.gdshader")
 
 signal custom_craft_requested(payload: Dictionary)
+signal sketch_save_requested(entry: Dictionary)
+signal sketch_delete_requested(sketch_id: String)
 signal back_to_recipes_requested()
 signal closed()
 
@@ -114,11 +116,19 @@ var _sketchbook_open: bool = false
 var _sketch_tab: String = "starter" # "starter" | "saved"
 var _sketch_page: int = 0
 var _selected_saved_sketch_id: String = ""
+var _cached_saved_sketches: Array[Dictionary] = []
+var _saved_sketches_dirty: bool = true
 var _status_banner: String = ""
 var _status_timer: float = 0.0
 
 # Compiled Preview & Craft Payload State
 var _stage_preview: Dictionary = {}
+var _draft_cost: Dictionary = {}
+var _draft_fp: Array[int] = [2, 2]
+var _draft_place: String = "floor"
+var _draft_filled: int = 0
+var _draft_ok: bool = false
+var _stage_mesh_dirty: bool = false
 var _active_payload: Dictionary = {}
 var _payload_dirty: bool = true
 var _craft_anim_t: float = -1.0
@@ -233,7 +243,6 @@ func _build_name_edit() -> void:
 			return
 		_custom_name_text = new_t
 		_payload_dirty = true
-		_rebuild_compiled_payload_if_needed()
 		queue_redraw()
 	)
 	_name_edit.text_submitted.connect(func(_t: String) -> void:
@@ -321,10 +330,15 @@ func open_modal(p_at_workbench: bool = true, p_station_mode: String = "workbench
 	is_open = true
 	visible = true
 	_craft_anim_t = -1.0
+	_pending_payload.clear()
 	_left_sculpting = false
+	_beam_start_cell = Vector3i(-1, -1, -1)
+	_beam_end_cell = Vector3i(-1, -1, -1)
 	_right_pressing = false
 	_orbit_dragging = false
 	_sketchbook_open = false
+	_saved_sketches_dirty = true
+	_stage_mesh_dirty = false
 	_kstate.reset(self)
 	_validate_flower_choice()
 	_compute_layout()
@@ -340,15 +354,22 @@ func close_modal() -> void:
 		return
 	is_open = false
 	_craft_anim_t = -1.0
+	_pending_payload.clear()
 	_left_sculpting = false
+	_beam_start_cell = Vector3i(-1, -1, -1)
+	_beam_end_cell = Vector3i(-1, -1, -1)
 	_right_pressing = false
 	_orbit_dragging = false
 	_sketchbook_open = false
+	_stage_mesh_dirty = false
+	set_process(false)
 	_kstate.reset(self)
 	_sync_name_edit_rect()
 	if _studio_vp != null:
 		_studio_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	IsleMotionScript.animate_modal_close(self, func() -> void:
+		if not is_open:
+			_teardown_studio_viewport()
 		closed.emit()
 	)
 
@@ -356,10 +377,13 @@ func close_modal() -> void:
 func refresh() -> void:
 	if not is_open:
 		return
+	var prev_flw := _flower_id
 	_validate_flower_choice()
+	_saved_sketches_dirty = true
 	_compute_layout()
 	_sync_name_edit_rect()
-	_refresh_stage_and_payload(false)
+	if _flower_id != prev_flw:
+		_refresh_stage_and_payload(false)
 	queue_redraw()
 
 
@@ -372,6 +396,11 @@ func _on_resized() -> void:
 	if is_open:
 		_compute_layout()
 		_sync_name_edit_rect()
+		if _studio_vp != null and _stage_rect.has_area():
+			var vp_w := maxi(160, int(round(_stage_rect.size.x)))
+			var vp_h := maxi(120, int(round(_stage_rect.size.y)))
+			if _studio_vp.size != Vector2i(vp_w, vp_h):
+				_studio_vp.size = Vector2i(vp_w, vp_h)
 		_update_camera_transform()
 		_request_vp_render()
 		queue_redraw()
@@ -382,12 +411,17 @@ func _process(delta: float) -> void:
 		set_process(false)
 		return
 	var active_tick := false
+	if _stage_mesh_dirty:
+		_stage_mesh_dirty = false
+		_refresh_stage_and_payload(false)
+		queue_redraw()
 	if _status_timer > 0.0:
 		_status_timer = maxf(0.0, _status_timer - delta)
 		if _status_timer <= 0.0:
 			_status_banner = ""
-		queue_redraw()
-		active_tick = true
+			queue_redraw()
+		else:
+			active_tick = true
 	if _craft_anim_t >= 0.0:
 		_craft_anim_t += delta
 		active_tick = true
@@ -440,8 +474,14 @@ func _do_redo() -> void:
 
 
 func _restore_snapshot(snap: Dictionary) -> void:
+	_left_sculpting = false
+	_beam_start_cell = Vector3i(-1, -1, -1)
+	_beam_end_cell = Vector3i(-1, -1, -1)
+	_pending_payload.clear()
 	_dim = int(snap.get("dim", _dim))
 	_mount_mode = String(snap.get("mount_mode", _mount_mode))
+	if _mount_mode == "wall" and _sym_mode == 2:
+		_sym_mode = 1
 	_grid = (snap.get("grid", _grid) as PackedInt32Array).duplicate()
 	_flower_id = String(snap.get("flower_id", _flower_id))
 	_last_board_sig = ""
@@ -456,8 +496,11 @@ func _apply_starter_blueprint(preset_id: String, record_undo: bool = true) -> vo
 	var spec := IsleCustomWoodcraftScript.make_starter_blueprint(preset_id)
 	_dim = int(spec.get("dim", 8))
 	_mount_mode = String(spec.get("mount_mode", "ground"))
+	if _mount_mode == "wall" and _sym_mode == 2:
+		_sym_mode = 1
 	_grid = (spec.get("grid", PackedInt32Array()) as PackedInt32Array).duplicate()
 	_active_sketch_id = ""
+	_selected_saved_sketch_id = ""
 	_set_name_programmatic(String(spec.get("name", "手作木雕")))
 	if _mount_mode == "wall":
 		_cam_yaw_deg = -16.0
@@ -496,8 +539,7 @@ func _load_saved_sketch(sk: Dictionary) -> void:
 
 
 func _save_to_sketchbook(overwrite_active: bool) -> void:
-	if ugc_registry_ref == null or not ugc_registry_ref.has_method("save_woodcraft_sketch"):
-		_flash_status("当前会话无法保存图纸")
+	if overwrite_active and _selected_saved_sketch_id.is_empty():
 		return
 	if IsleCustomWoodcraftScript.count_filled_cells(_grid) <= 0:
 		_flash_status("格盘为空，请先放置积木")
@@ -513,7 +555,18 @@ func _save_to_sketchbook(overwrite_active: bool) -> void:
 	}
 	if overwrite_active and not _selected_saved_sketch_id.is_empty():
 		entry["id"] = _selected_saved_sketch_id
+	if not sketch_save_requested.get_connections().is_empty():
+		sketch_save_requested.emit(entry)
+		return
+	if ugc_registry_ref == null or not ugc_registry_ref.has_method("save_woodcraft_sketch"):
+		_flash_status("当前会话无法保存图纸")
+		return
 	var res: Dictionary = ugc_registry_ref.call("save_woodcraft_sketch", entry) as Dictionary
+	notify_sketch_save_result(res)
+
+
+func notify_sketch_save_result(res: Dictionary) -> void:
+	_saved_sketches_dirty = true
 	if bool(res.get("ok", false)):
 		_active_sketch_id = String(res.get("id", ""))
 		_selected_saved_sketch_id = _active_sketch_id
@@ -524,26 +577,45 @@ func _save_to_sketchbook(overwrite_active: bool) -> void:
 		var rsn := String(res.get("reason", ""))
 		_flash_status("图纸册已满" if rsn == "sketchbook_full" else "保存图纸失败")
 		ValleyPocketUiTheme.play_sfx("deny", self)
-	queue_redraw()
+	if is_open:
+		_compute_layout()
+		queue_redraw()
 
 
 func _delete_saved_sketch(sid: String) -> void:
+	if sid.is_empty():
+		return
+	if not sketch_delete_requested.get_connections().is_empty():
+		sketch_delete_requested.emit(sid)
+		return
 	if ugc_registry_ref == null or not ugc_registry_ref.has_method("delete_woodcraft_sketch"):
 		return
-	if bool(ugc_registry_ref.call("delete_woodcraft_sketch", sid)):
+	var ok := bool(ugc_registry_ref.call("delete_woodcraft_sketch", sid))
+	notify_sketch_delete_result(sid, ok)
+
+
+func notify_sketch_delete_result(sid: String, ok: bool) -> void:
+	_saved_sketches_dirty = true
+	if ok:
 		if _selected_saved_sketch_id == sid:
 			_selected_saved_sketch_id = ""
 		if _active_sketch_id == sid:
 			_active_sketch_id = ""
 		_flash_status("已移除图纸")
 		ValleyPocketUiTheme.play_sfx("close", self)
+	if is_open:
+		_compute_layout()
 		queue_redraw()
 
 
 func _get_saved_sketches() -> Array[Dictionary]:
-	if ugc_registry_ref != null and ugc_registry_ref.has_method("list_woodcraft_sketches"):
-		return ugc_registry_ref.call("list_woodcraft_sketches") as Array[Dictionary]
-	return []
+	if _saved_sketches_dirty:
+		_saved_sketches_dirty = false
+		if ugc_registry_ref != null and ugc_registry_ref.has_method("list_woodcraft_sketches"):
+			_cached_saved_sketches = ugc_registry_ref.call("list_woodcraft_sketches") as Array[Dictionary]
+		else:
+			_cached_saved_sketches = []
+	return _cached_saved_sketches
 
 
 func _validate_flower_choice() -> void:
@@ -931,22 +1003,25 @@ func project_world_to_stage(world_pt: Vector3) -> Vector2:
 
 
 func _refresh_stage_and_payload(force_vp: bool = false) -> void:
+	## Lightweight live preview: builds ONLY the stage preview mesh + fast draft cost/footprint!
+	## Full S0-S7 validation & 32x32 PNG bake (`compile_voxel_studio`) run strictly on craft commit.
 	_ensure_catalog()
 	_stage_preview = IsleCustomWoodcraftScript.build_studio_stage_preview(_grid, _dim, _mount_mode, _flower_id, db)
 	_payload_dirty = true
-	_rebuild_compiled_payload_if_needed()
+	_draft_ok = bool(_stage_preview.get("ok", false))
+	_draft_filled = int(_stage_preview.get("filled_count", IsleCustomWoodcraftScript.count_filled_cells(_grid)))
+	if _draft_ok:
+		_draft_cost = _stage_preview.get("cost", {}) as Dictionary
+		_draft_place = String(_stage_preview.get("place", "floor"))
+		var ext: Vector3 = _stage_preview.get("extents", Vector3.ONE) as Vector3
+		_draft_fp = IsleCustomWoodcraftScript.compute_half_cell_footprint({"size": [ext.x, ext.y, ext.z]}, _draft_place)
+	else:
+		_draft_cost = {}
+		_draft_place = "wall" if _mount_mode == "wall" else "floor"
+		_draft_fp = [2, 2]
 
 	if DisplayServer.get_name() == "headless":
-		if catalog != null and bool(_active_payload.get("ok", false)):
-			var bp_h: Dictionary = _active_payload.get("bp", {}) as Dictionary
-			var prev_d: Dictionary = UgcBuilder.rasterize_32x32_preview(catalog, bp_h, 101, {}, {}, _cam_yaw_deg)
-			var b64 := String(prev_d.get("png_base64", ""))
-			if not b64.is_empty():
-				var img := Image.new()
-				if img.load_png_from_buffer(Marshalls.base64_to_raw(b64)) == OK:
-					_cpu_preview_tex = ImageTexture.create_from_image(img)
-		else:
-			_cpu_preview_tex = null
+		_cpu_preview_tex = null
 		return
 
 	_ensure_studio_viewport()
@@ -964,7 +1039,7 @@ func _refresh_stage_and_payload(force_vp: bool = false) -> void:
 		_model_holder.remove_child(ch)
 		ch.queue_free()
 
-	if catalog != null and bool(_stage_preview.get("ok", false)):
+	if catalog != null and _draft_ok:
 		var bp_stage: Dictionary = _stage_preview.get("bp", {}) as Dictionary
 		var pkg: Dictionary = UgcBuilder.instantiate_ugc_node(catalog, bp_stage, 101, {}, {}, false)
 		var inst: Node3D = pkg.get("node", null) as Node3D
@@ -974,6 +1049,12 @@ func _refresh_stage_and_payload(force_vp: bool = false) -> void:
 
 	_rebuild_ghost_meshes(force_vp)
 	_request_vp_render()
+
+
+func _mark_stage_mesh_dirty() -> void:
+	_stage_mesh_dirty = true
+	_payload_dirty = true
+	set_process(true)
 
 
 func _rebuild_compiled_payload_if_needed() -> void:
@@ -1211,11 +1292,22 @@ func _begin_stage_left_action(ui_pos: Vector2) -> void:
 		_drag_plane_normal = fn
 		_drag_plane_coord = pc.y if fn.y != 0 else (pc.z if fn.z != 0 else pc.x)
 		_last_drag_cell = pc
-		if IsleCustomWoodcraftScript.apply_line_stroke(_grid, _dim, _mount_mode, pc, pc, _mat_id, _shape_id, _rot_q, _sym_mode) > 0:
+		# Match drag loop & ghost preview: only place into empty cells (never overwrite occupied symmetry mirrors!)
+		var pls_a := IsleCustomWoodcraftScript.resolve_symmetry_Placements(pc, _mat_id, _shape_id, _rot_q, _dim, _sym_mode, _mount_mode)
+		var placed_n := 0
+		for pl_a in pls_a:
+			var cc_a: Vector3i = pl_a["cell"] as Vector3i
+			var idx_a := IsleCustomWoodcraftScript.vox_idx_dim(cc_a.x, cc_a.y, cc_a.z, _dim)
+			if _grid[idx_a] == 0:
+				_grid[idx_a] = int(pl_a["packed"])
+				placed_n += 1
+		if placed_n > 0:
 			ValleyPocketUiTheme.play_sfx("cursor", self)
 			_refresh_stage_and_payload()
 			_update_stage_hover(ui_pos)
 			queue_redraw()
+		else:
+			_undo_stack.pop_back()
 		return
 
 	if _tool_id == "beam":
@@ -1304,14 +1396,12 @@ func _continue_stage_left_drag(ui_pos: Vector2) -> void:
 					changed += 1
 		_last_drag_cell = target_c
 		if changed > 0:
-			_refresh_stage_and_payload()
-			queue_redraw()
+			_mark_stage_mesh_dirty()
 	elif _tool_id == "carve":
 		var chg := IsleCustomWoodcraftScript.apply_line_stroke(_grid, _dim, _mount_mode, _last_drag_cell, target_c, 0, 0, 0, _sym_mode)
 		_last_drag_cell = target_c
 		if chg > 0:
-			_refresh_stage_and_payload()
-			queue_redraw()
+			_mark_stage_mesh_dirty()
 
 
 func _finish_stage_left_action(ui_pos: Vector2) -> void:
@@ -1724,7 +1814,7 @@ func _hit_keycap_key(pt: Vector2) -> String:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not is_open:
+	if not is_open or _craft_anim_t >= 0.0:
 		return
 	if event is InputEventKey:
 		var ke := event as InputEventKey
@@ -1761,6 +1851,12 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
+		if (_orbit_dragging or _right_pressing) and (mm.button_mask & (MOUSE_BUTTON_MASK_RIGHT | MOUSE_BUTTON_MASK_MIDDLE)) == 0:
+			_orbit_dragging = false
+			_right_pressing = false
+		if _left_sculpting and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			_finish_stage_left_action(mm.position)
+			return
 		if _orbit_dragging or (_right_pressing and mm.position.distance_to(_orbit_press_pos) >= 5.0):
 			_orbit_dragging = true
 			var dpos := mm.position - _orbit_last_pos
@@ -1886,6 +1982,8 @@ func _handle_button_click(hk: String) -> void:
 		"mount":
 			_push_undo()
 			_mount_mode = "wall" if _mount_mode == "ground" else "ground"
+			if _mount_mode == "wall" and _sym_mode == 2:
+				_sym_mode = 1
 			_grid = IsleCustomWoodcraftScript.clamp_grid_to_mount(_grid, _dim, _mount_mode)
 			if _mount_mode == "wall":
 				_cam_yaw_deg = -16.0
@@ -1929,6 +2027,7 @@ func _handle_button_click(hk: String) -> void:
 						cur_fi = fi
 						break
 				var next_flw := flws[(cur_fi + 1) % flws.size()]
+				_push_undo()
 				_flower_id = String(next_flw["id"])
 				_mat_id = IsleCustomWoodcraftScript.MAT_FUNC_PLANT
 				_refresh_stage_and_payload(true)
@@ -1944,6 +2043,9 @@ func _handle_button_click(hk: String) -> void:
 				set_process(true)
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 			else:
+				var rsn_c := String(chk.get("reason", ""))
+				if not rsn_c.is_empty():
+					_flash_status("无法打造：%s" % rsn_c)
 				ValleyPocketUiTheme.play_sfx("deny", self)
 			return
 		"drw_close":
@@ -1958,6 +2060,7 @@ func _handle_button_click(hk: String) -> void:
 			return
 		"drw_tab_saved":
 			_sketch_tab = "saved"
+			_saved_sketches_dirty = true
 			_compute_layout()
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			return
@@ -1966,18 +2069,23 @@ func _handle_button_click(hk: String) -> void:
 			_compute_layout()
 			return
 		"drw_overwrite":
+			if _selected_saved_sketch_id.is_empty():
+				return
 			_save_to_sketchbook(true)
 			_compute_layout()
 			return
 		"drw_prev":
-			_sketch_page = maxi(0, _sketch_page - 1)
-			_compute_layout()
-			ValleyPocketUiTheme.play_sfx("cursor", self)
+			if _sketch_page > 0:
+				_sketch_page -= 1
+				_compute_layout()
+				ValleyPocketUiTheme.play_sfx("cursor", self)
 			return
 		"drw_next":
-			_sketch_page += 1
-			_compute_layout()
-			ValleyPocketUiTheme.play_sfx("cursor", self)
+			var tot_sk_p := maxi(1, int(ceil(float(_get_saved_sketches().size()) / 4.0)))
+			if _sketch_page + 1 < tot_sk_p:
+				_sketch_page += 1
+				_compute_layout()
+				ValleyPocketUiTheme.play_sfx("cursor", self)
 			return
 
 	if hk.begins_with("drw_item_"):
@@ -2018,7 +2126,10 @@ func _handle_button_click(hk: String) -> void:
 		return
 
 	if hk.begins_with("sym_"):
-		_sym_mode = int(hk.trim_prefix("sym_"))
+		var target_sym := int(hk.trim_prefix("sym_"))
+		if target_sym == 2 and _mount_mode == "wall":
+			return
+		_sym_mode = target_sym
 		_last_board_sig = ""
 		_rebuild_grid_board_if_needed()
 		_rebuild_ghost_meshes(true)
@@ -2223,8 +2334,8 @@ func _draw_center_3d_stage(f: Font, is_tiny: bool) -> void:
 	var tags_a: Array = _stage_preview.get("tags", []) as Array if _stage_preview.has("tags") else []
 	var seats_a: Array = _stage_preview.get("sockets", []) as Array if _stage_preview.has("sockets") else []
 	var surfs_a: Array = _stage_preview.get("surface_planes", []) as Array if _stage_preview.has("surface_planes") else []
-	var filled_c := IsleCustomWoodcraftScript.count_filled_cells(_grid)
-	var fp_arr: Array = _active_payload.get("fp", [2, 2]) as Array if bool(_active_payload.get("ok", false)) else [2, 2]
+	var filled_c := _draft_filled
+	var fp_arr: Array[int] = _draft_fp if _draft_fp.size() >= 2 else [2, 2]
 
 	var badges: Array[String] = []
 	if tags_a.has("seat"):
@@ -2236,7 +2347,7 @@ func _draw_center_3d_stage(f: Font, is_tiny: bool) -> void:
 	if tags_a.has("plant"):
 		badges.append("花叶")
 	if badges.is_empty():
-		badges.append(IsleCustomWoodcraftScript.place_label_zh(String(_active_payload.get("place", "floor"))))
+		badges.append(IsleCustomWoodcraftScript.place_label_zh(_draft_place))
 
 	var left_summary := "%s · %d格 · 占%d×%d" % [" ".join(badges), filled_c, int(fp_arr[0]), int(fp_arr[1])]
 	M.draw_text(self, f, Vector2(bx + 2.0, M.text_baseline_y(bar_y, bar_h, 12)), M.fit_text_px(left_summary, bw_tot - 4.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if not tags_a.is_empty() else M.COL_INK_DEEP)
@@ -2288,8 +2399,8 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 	var cost_top := _name_rect.end.y + (3.0 if _is_compact else 6.0)
 	var cost_bot := _craft_btn_rect.position.y - (3.0 if _is_compact else 6.0)
 	var cost_h := cost_bot - cost_top
-	if cost_h >= 16.0 and bool(_active_payload.get("ok", false)) and db != null and pockets != null:
-		var cost_d: Dictionary = _active_payload.get("cost", {}) as Dictionary
+	if cost_h >= 16.0 and _draft_ok and db != null and pockets != null:
+		var cost_d: Dictionary = _draft_cost
 		var ckeys := cost_d.keys()
 		var n_show := mini(4, ckeys.size())
 		var c_cols := 2 if n_show >= 2 else 1
@@ -2314,7 +2425,13 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 		var frac := clampf(_craft_anim_t / 0.50, 0.0, 1.0)
 		M.draw_segmented_meter(self, _craft_btn_rect, frac, 10)
 	else:
-		var chk := IsleCustomWoodcraftScript.can_craft_custom(_active_payload, pockets, ugc_registry_ref, at_workbench, station_mode)
+		var draft_pl := {
+			"ok": _draft_ok,
+			"reason": String(_stage_preview.get("reason", "voxel_empty")),
+			"cost": _draft_cost,
+			"item_id": "",
+		}
+		var chk := IsleCustomWoodcraftScript.can_craft_custom(draft_pl, pockets, ugc_registry_ref, at_workbench, station_mode)
 		var can_mk := bool(chk.get("ok", false))
 		var cta_lbl := "打造 · %s造" % _resolve_author_name().substr(0, 3)
 		if is_tiny:

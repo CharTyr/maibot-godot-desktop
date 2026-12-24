@@ -36,6 +36,7 @@ var flag_pixels: PackedInt32Array = PackedInt32Array() # length 256 (16x16), val
 var active_ordinance: String = ""
 var pending_ordinance: String = "__none__" # "__none__" = no pending change; "" = repeal
 var ordinance_effective_day: int = -1
+var _import_errors: Array[String] = []
 
 
 func _init() -> void:
@@ -50,6 +51,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	active_ordinance = ""
 	pending_ordinance = "__none__"
 	ordinance_effective_day = -1
+	_import_errors.clear()
 
 
 static func build_preset_flag(preset_idx: int) -> PackedInt32Array:
@@ -157,6 +159,11 @@ func enact_ordinance(ord_id: String, cur_day_key: int, wallet: IsleWalletScript,
 		return {"ok": false, "reason": "already_active"}
 	if ord_id == pending_ordinance:
 		return {"ok": false, "reason": "already_pending"}
+	# Re-selecting the currently active ordinance while another change is pending cancels the pending switch for free.
+	if ord_id == active_ordinance and pending_ordinance != "__none__":
+		pending_ordinance = "__none__"
+		ordinance_effective_day = -1
+		return {"ok": true, "active": active_ordinance, "pending": pending_ordinance, "effective_day": -1, "cancelled_pending": true}
 	if wallet == null:
 		return {"ok": false, "reason": "missing_wallet"}
 	if not ord_id.is_empty():
@@ -252,37 +259,117 @@ func to_dict() -> Dictionary:
 	}
 
 
+func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
+	if not d.has(key):
+		return default_val
+	var v: Variant = d[key]
+	if v is int:
+		return int(v)
+	if v is float:
+		var fv := float(v)
+		if is_nan(fv) or is_inf(fv) or absf(fv) > 9007199254740991.0 or fv != floor(fv):
+			_import_errors.append(err_tag)
+			return default_val
+		return int(fv)
+	_import_errors.append(err_tag)
+	return default_val
+
+
 func from_dict(d: Dictionary) -> void:
 	reset_fresh(0)
-	stage = clampi(int(d.get("stage", 0)), 0, 1)
-	upgrade_pending_day = int(d.get("upgrade_pending_day", -1))
-	var t_in: Variant = d.get("tune", [])
-	if t_in is Array and (t_in as Array).size() == 16:
-		tune.clear()
-		for nv in (t_in as Array):
-			tune.append(clampi(int(nv), 0, 15))
-	var fh := String(d.get("flag_hex", ""))
-	if fh.length() == 256:
-		flag_pixels = decode_flag_hex(fh)
-	var ao := String(d.get("active_ordinance", ""))
-	if ao in VALID_ORDINANCES:
-		active_ordinance = ao
-	var po := String(d.get("pending_ordinance", "__none__"))
-	if po == "__none__" or (po in VALID_ORDINANCES):
-		pending_ordinance = po
-	ordinance_effective_day = int(d.get("ordinance_effective_day", -1))
+	var raw_stage := _read_strict_int(d, "stage", 0, "invalid_town_hall_stage_type")
+	if raw_stage < 0 or raw_stage > 1:
+		_import_errors.append("invalid_town_hall_stage")
+	stage = clampi(raw_stage, 0, 1)
+	upgrade_pending_day = _read_strict_int(d, "upgrade_pending_day", -1, "invalid_upgrade_pending_day")
+	if upgrade_pending_day < -1:
+		_import_errors.append("invalid_upgrade_pending_day")
+	if d.has("tune"):
+		var t_in: Variant = d.get("tune")
+		if t_in is Array and (t_in as Array).size() == 16:
+			tune.clear()
+			for nv_v in (t_in as Array):
+				var nv := 0
+				if nv_v is int:
+					nv = int(nv_v)
+				elif nv_v is float and not is_nan(float(nv_v)) and not is_inf(float(nv_v)) and float(nv_v) == floor(float(nv_v)):
+					nv = int(nv_v)
+				else:
+					_import_errors.append("invalid_island_tune_note")
+				if nv < 0 or nv > 15:
+					_import_errors.append("invalid_island_tune_note")
+				tune.append(clampi(nv, 0, 15))
+		else:
+			_import_errors.append("invalid_island_tune_length")
+	if d.has("flag_hex"):
+		var fh_v: Variant = d.get("flag_hex")
+		if fh_v is String and (fh_v as String).length() == 256:
+			var fh := fh_v as String
+			var hex_ok := true
+			for ci in range(256):
+				if "0123456789abcdef".find(fh.substr(ci, 1).to_lower()) < 0:
+					hex_ok = false
+					break
+			if not hex_ok:
+				_import_errors.append("invalid_island_flag_hex")
+			flag_pixels = decode_flag_hex(fh)
+		else:
+			_import_errors.append("invalid_island_flag_size")
+	if d.has("active_ordinance"):
+		var ao_v: Variant = d.get("active_ordinance")
+		if ao_v is String and (ao_v as String) in VALID_ORDINANCES:
+			active_ordinance = ao_v as String
+		else:
+			_import_errors.append("invalid_ordinance")
+	if d.has("pending_ordinance"):
+		var po_v: Variant = d.get("pending_ordinance")
+		if po_v is String and ((po_v as String) == "__none__" or ((po_v as String) in VALID_ORDINANCES)):
+			pending_ordinance = po_v as String
+		else:
+			_import_errors.append("invalid_pending_ordinance")
+	ordinance_effective_day = _read_strict_int(d, "ordinance_effective_day", -1, "invalid_ordinance_effective_day")
+	if ordinance_effective_day < -1:
+		_import_errors.append("invalid_ordinance_effective_day")
 
 
 const NOTE_FREQS_HZ: PackedFloat32Array = [
 	196.00, 220.00, 246.94, 261.63, 293.66, 329.63, 349.23,
 	392.00, 440.00, 493.88, 523.25, 587.33, 659.25,
 ]
+const _NOTE_POOL_VOICES: int = 6
+const _NOTE_POOL_META_KEY: StringName = &"_mv_town_hall_note_pool"
+const _NOTE_CURSOR_META_KEY: StringName = &"_mv_town_hall_note_cursor"
+static var _cached_note_wav_440: AudioStreamWAV = null
 
 
-static func get_note_freq_hz(note_idx: int) -> float:
+static func _get_cached_note_wav_440() -> AudioStreamWAV:
+	if _cached_note_wav_440 != null:
+		return _cached_note_wav_440
+	const SR: int = 22050
+	const SAMPLES: int = 22050 # 1.0s @ 22.05 kHz (~44 KB), synthesized once and pitch-shifted via pitch_scale
+	const BASE_HZ: float = 440.0
+	var pcm := PackedByteArray()
+	pcm.resize(SAMPLES * 2)
+	for s in range(SAMPLES):
+		var t := float(s) / float(SR)
+		var env := minf(1.0, t / 0.012) * exp(-t * 2.6)
+		var wave := (sin(TAU * BASE_HZ * t) * 0.72 + sin(TAU * BASE_HZ * 2.0 * t) * 0.20 + sin(TAU * BASE_HZ * 3.0 * t) * 0.06) * env * 0.32
+		var iv := clampi(int(round(wave * 32767.0)), -32768, 32767)
+		pcm[s * 2] = iv & 0xFF
+		pcm[s * 2 + 1] = (iv >> 8) & 0xFF
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = SR
+	wav.stereo = false
+	wav.data = pcm
+	_cached_note_wav_440 = wav
+	return wav
+
+
+static func get_note_freq_hz(note_idx: int, step_salt: int = 0) -> float:
 	## Exact pitched frequency in Hz for Island Tune steps 0..12 (G3..E5 diatonic); returns 0.0 for sustain (13) / rest (14).
 	if note_idx == 15:
-		return NOTE_FREQS_HZ[posmod(Time.get_ticks_msec() / 17, NOTE_FREQS_HZ.size())]
+		return NOTE_FREQS_HZ[posmod(int(Time.get_ticks_msec() / 17) + step_salt * 5, NOTE_FREQS_HZ.size())]
 	if note_idx >= 0 and note_idx < NOTE_FREQS_HZ.size():
 		return NOTE_FREQS_HZ[note_idx]
 	return 0.0
@@ -303,46 +390,59 @@ static func build_tune_playback_events(notes: Array, beat_sec: float = 0.18) -> 
 		while j < n and int(notes[j]) == 13:
 			dur += beat_sec
 			j += 1
-		out.append({"step": i, "note_idx": nv, "hz": get_note_freq_hz(nv), "duration_sec": dur})
+		out.append({"step": i, "note_idx": nv, "hz": get_note_freq_hz(nv, i), "duration_sec": dur})
 		i = j
 	return out
 
 
 static func play_pitched_note(host: Node, note_idx: int, duration_sec: float = 0.22) -> void:
-	## Synthesizes a warm wooden-celesta pitched tone at the exact diatonic Hz frequency (zero external audio files needed!).
+	## Plays a cached 440 Hz wooden-celesta AudioStreamWAV pitch-shifted via pitch_scale on a bounded 6-voice ring buffer.
 	if host == null or not host.is_inside_tree() or DisplayServer.get_name() == "headless":
 		return
 	var hz := get_note_freq_hz(note_idx)
 	if hz <= 0.0:
 		return
-	var sr := 22050
+	var wav := _get_cached_note_wav_440()
 	var dur := clampf(duration_sec, 0.12, 3.6)
-	var samples := int(float(sr) * dur)
-	var pcm := PackedByteArray()
-	pcm.resize(samples * 2)
-	for s in range(samples):
-		var t := float(s) / float(sr)
-		var env := minf(1.0, t / 0.012) * exp(-t * (4.2 / maxf(0.18, dur)))
-		var wave := (sin(TAU * hz * t) * 0.72 + sin(TAU * hz * 2.0 * t) * 0.20 + sin(TAU * hz * 3.0 * t) * 0.06) * env * 0.32
-		var iv := clampi(int(round(wave * 32767.0)), -32768, 32767)
-		pcm[s * 2] = iv & 0xFF
-		pcm[s * 2 + 1] = (iv >> 8) & 0xFF
-	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = sr
-	wav.stereo = false
-	wav.data = pcm
-	var p := AudioStreamPlayer.new()
-	p.bus = "SFX"
-	p.stream = wav
-	p.volume_db = -9.5
-	host.add_child(p)
-	p.finished.connect(p.queue_free)
-	p.play()
+	var raw_pool: Variant = host.get_meta(_NOTE_POOL_META_KEY, [])
+	var pool: Array = []
+	if raw_pool is Array:
+		for pv in (raw_pool as Array):
+			if pv is AudioStreamPlayer and is_instance_valid(pv) and (pv as Node).get_parent() == host:
+				pool.append(pv)
+	var player: AudioStreamPlayer = null
+	if pool.size() < _NOTE_POOL_VOICES:
+		player = AudioStreamPlayer.new()
+		player.bus = "SFX"
+		player.stream = wav
+		host.add_child(player)
+		pool.append(player)
+		host.set_meta(_NOTE_POOL_META_KEY, pool)
+		host.set_meta(_NOTE_CURSOR_META_KEY, pool.size() % _NOTE_POOL_VOICES)
+	else:
+		var cursor := posmod(int(host.get_meta(_NOTE_CURSOR_META_KEY, 0)), pool.size())
+		player = pool[cursor] as AudioStreamPlayer
+		host.set_meta(_NOTE_CURSOR_META_KEY, (cursor + 1) % pool.size())
+	var prev_tw: Variant = player.get_meta(&"_fade_tw", null)
+	if prev_tw is Tween and (prev_tw as Tween).is_valid():
+		(prev_tw as Tween).kill()
+	player.stop()
+	player.stream = wav
+	player.pitch_scale = clampf(hz / 440.0, 0.25, 4.0)
+	player.volume_db = -9.5
+	player.play()
+	var hold_s := maxf(0.06, dur - 0.05)
+	var tw := player.create_tween()
+	tw.tween_interval(hold_s)
+	tw.tween_property(player, "volume_db", -48.0, 0.05)
+	tw.tween_callback(player.stop)
+	player.set_meta(&"_fade_tw", tw)
 
 
 func validate_state() -> Array[String]:
 	var errs: Array[String] = []
+	for ie in _import_errors:
+		errs.append(ie)
 	if stage < 0 or stage > 1:
 		errs.append("invalid_town_hall_stage")
 	if tune.size() != 16:
@@ -351,4 +451,6 @@ func validate_state() -> Array[String]:
 		errs.append("invalid_island_flag_size")
 	if not (active_ordinance in VALID_ORDINANCES):
 		errs.append("invalid_ordinance")
+	if pending_ordinance != "__none__" and not (pending_ordinance in VALID_ORDINANCES):
+		errs.append("invalid_pending_ordinance")
 	return errs

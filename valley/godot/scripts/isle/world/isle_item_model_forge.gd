@@ -7,15 +7,34 @@ class_name IsleItemModelForge
 
 const Closet = preload("res://scripts/isle/player/isle_closet.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
-const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
 const IsleCritter3DSculptScript = preload("res://scripts/isle/world/isle_critter_3d_sculpt.gd")
 const IslePlant3DScript = preload("res://scripts/isle/world/isle_plant_3d.gd")
 const IsleVoxelToolForgeScript = preload("res://scripts/isle/world/isle_voxel_tool_forge.gd")
-static func _prop_forge(): return load("res://scripts/valley_prop_forge.gd")
-static func _critter_sprite_forge(): return load("res://scripts/isle/world/isle_critter_sprite_forge.gd")
-static func _bug_3d(): return load("res://scripts/isle/world/isle_critter_bug_3d.gd")
-static func _sea_3d(): return load("res://scripts/isle/world/isle_critter_sea_3d.gd")
-static func _seasonal_forge(): return load("res://scripts/isle/world/isle_seasonal_model_forge.gd")
+const PropForgeScript = preload("res://scripts/valley_prop_forge.gd")
+const CritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+const Bug3DScript = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
+const Sea3DScript = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
+const SeasonalForgeScript = preload("res://scripts/isle/world/isle_seasonal_model_forge.gd")
+
+static var _procedural_mesh_cache: Dictionary = {}
+static var _steam_mat: ShaderMaterial = null
+static var _steam_quad: QuadMesh = null
+static var _song_cover_mat_cache: Dictionary = {}
+static var _song_cover_quad: QuadMesh = null
+static var _bare_skin_img: Image = null
+static var _blank_face_img: Image = null
+const MAX_PROCEDURAL_CACHE := 256
+
+
+static func clear_cache() -> void:
+	_procedural_mesh_cache.clear()
+	_song_cover_mat_cache.clear()
+	_steam_mat = null
+	_steam_quad = null
+	_song_cover_quad = null
+	_bare_skin_img = null
+	_blank_face_img = null
+	SeasonalForgeScript.clear_cache()
 
 
 static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = null) -> String:
@@ -85,19 +104,14 @@ const HOT_STEAM_DISH_IDS: Array[String] = [
 	"dish_pine_mushroom_potage",
 	"dish_grilled_lake_trout",
 	"dish_acorn_herb_tea",
+	"dish_seafood_chowder",
+	"dish_pan_seared_fillet",
 	"furn_harvest_casserole",
 	"furn_nye_noodles",
 	"furn_spring_dumpling_platter",
 ]
 
 const CURATED_CATALOG_UPGRADES := {
-	# Rugs (replaces broken in_rug_woven & flat BoxMesh rugs with real woven .glb rugs!)
-	"rug_amber_check": {"bid": "in_rug_parlor_large", "var": "ochre_gold"},
-	"rug_garden_botanical": {"bid": "in_rug_sage_large", "var": "lavender"},
-	"rug_harbor_mosaic": {"bid": "in_rug_parlor_large", "var": "ocean_navy"},
-	"rug_welcome_stripe": {"bid": "in_doormat_woven", "var": "teal_stripe"},
-	"rug_woven_kilim": {"bid": "in_rug_oatmeal_bed", "var": "terracotta_trim"},
-
 	# Cooked dishes & ingredients (.glb dish plates + flour sacks; hot dishes also receive steam wisps!)
 	"dish_carrot_potage": {"bid": "prop_dish_carrot_soup", "var": "default", "steam_y": 0.34},
 	"dish_fruit_tart": {"bid": "prop_dish_apple_tart", "var": "default"},
@@ -132,7 +146,8 @@ static func instantiate_catalog_block(
 	catalog: ValleyCatalog,
 	bid: String,
 	variant_override: String = "default",
-	extra_remap: Dictionary = {}
+	extra_remap: Dictionary = {},
+	spawn_lights: bool = true
 ) -> Node3D:
 	if bid.is_empty():
 		return null
@@ -163,30 +178,37 @@ static func instantiate_catalog_block(
 		var pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, remap, false)
 		inst = pkg.get("node", null) as Node3D
 		if inst != null:
-			# P2-04: Instantiate validated declarative_lights / lights metadata into live OmniLight3D nodes!
-			var l_arr: Array = pkg.get("lights", []) as Array
-			if l_arr.is_empty():
-				l_arr = blk.get("declarative_lights", blk.get("lights", [])) as Array
-			var has_existing_light := false
-			for ch in inst.get_children():
-				if ch is OmniLight3D:
-					has_existing_light = true; break
-			if not has_existing_light:
-				for lv in l_arr:
-					if lv is Dictionary:
-						var ld := lv as Dictionary
-						var ol := OmniLight3D.new()
-						var lp: Array = ld.get("offset", ld.get("pos", [0.0, 0.9, 0.0])) as Array
-						ol.position = Vector3(float(lp[0]) if lp.size() >= 1 else 0.0, float(lp[1]) if lp.size() >= 2 else 0.9, float(lp[2]) if lp.size() >= 3 else 0.0)
-						var hex_s := String(ld.get("color", "#FFB866"))
-						ol.light_color = Color.html(hex_s) if Color.html_is_valid(hex_s) else Color("#FFB866")
-						ol.light_energy = clampf(float(ld.get("energy", 0.55)), 0.15, 1.8)
-						ol.omni_range = clampf(float(ld.get("range", 3.4)), 1.2, 6.0)
-						ol.omni_attenuation = 1.6
-						ol.set_meta("ugc_light", true)
-						inst.add_child(ol)
+			inst.set_meta("_mv_glass_mode", glass_mode)
+			inst.set_meta("_mv_remap", remap.duplicate(true))
+			if spawn_lights:
+				# P2-04: Instantiate validated declarative_lights / lights metadata into live OmniLight3D nodes!
+				var l_arr: Array = pkg.get("lights", []) as Array
+				if l_arr.is_empty():
+					l_arr = blk.get("declarative_lights", blk.get("lights", [])) as Array
+				var has_existing_light := not inst.find_children("*", "OmniLight3D", true, false).is_empty()
+				if not has_existing_light:
+					for lv in l_arr:
+						if lv is Dictionary:
+							var ld := lv as Dictionary
+							var ol := OmniLight3D.new()
+							var lp: Array = ld.get("offset", ld.get("pos", [0.0, 0.9, 0.0])) as Array
+							ol.position = Vector3(float(lp[0]) if lp.size() >= 1 else 0.0, float(lp[1]) if lp.size() >= 2 else 0.9, float(lp[2]) if lp.size() >= 3 else 0.0)
+							var hex_s := String(ld.get("color", "#FFB866"))
+							ol.light_color = Color.html(hex_s) if Color.html_is_valid(hex_s) else Color("#FFB866")
+							ol.light_energy = clampf(float(ld.get("energy", 0.55)), 0.15, 1.8)
+							ol.omni_range = clampf(float(ld.get("range", 3.4)), 1.2, 6.0)
+							ol.omni_attenuation = 1.6
+							ol.set_meta("ugc_light", true)
+							inst.add_child(ol)
+			else:
+				for lch in inst.find_children("*", "OmniLight3D", true, false):
+					if lch is Node:
+						var p_l := (lch as Node).get_parent()
+						if p_l != null:
+							p_l.remove_child(lch as Node)
+						(lch as Node).free()
 	elif catalog.has_method("is_palette_mesh") and catalog.is_palette_mesh(bid):
-		var pm: Mesh = catalog.call("get_cached_palette_mesh", bid) as Mesh if catalog.has_method("get_cached_palette_mesh") else null
+		var pm: Mesh = catalog.get_palette_array_mesh(bid)
 		if pm != null:
 			inst = Node3D.new()
 			inst.name = bid
@@ -199,60 +221,25 @@ static func instantiate_catalog_block(
 		if packed != null:
 			inst = packed.instantiate() as Node3D
 	if inst != null and not is_ugc:
-		ValleySceneLoader.bind_block_materials_with_catalog(catalog, inst, glass_mode, remap, false, false)
+		IsleCritter3DSculptScript.bind_catalog_materials(catalog, inst, glass_mode, remap)
 		inst.set_meta("_mv_glass_mode", glass_mode)
 		inst.set_meta("_mv_remap", remap.duplicate(true))
+		if not spawn_lights:
+			for lch2 in inst.find_children("*", "OmniLight3D", true, false):
+				if lch2 is Node:
+					var p_l2 := (lch2 as Node).get_parent()
+					if p_l2 != null:
+						p_l2.remove_child(lch2 as Node)
+					(lch2 as Node).free()
 	return inst
-
-
-static func _resolve_fish_trophy_glb(fish_key: String) -> String:
-	const FISH_GLB_POOL: Array[String] = [
-		"fish_amber_koi",
-		"fish_frost_char",
-		"fish_goldspot_carp",
-		"fish_honey_loach",
-		"fish_jade_medaka",
-		"fish_mist_salmon",
-		"fish_moonlight_bass",
-		"fish_mossrock_catfish",
-		"fish_sakura_ayu",
-		"fish_silverline_pike",
-		"fish_startail_betta",
-		"fish_sunny_crucian",
-	]
-	var k := fish_key.strip_edges().to_lower()
-	if k.find("koi") >= 0 or k.find("goldfish") >= 0:
-		return "fish_amber_koi"
-	if k.find("char") >= 0 or k.find("trout") >= 0:
-		return "fish_frost_char"
-	if k.find("carp") >= 0 and k.find("crucian") < 0:
-		return "fish_goldspot_carp"
-	if k.find("crucian") >= 0 or k.find("dace") >= 0 or k.find("perch") >= 0:
-		return "fish_sunny_crucian"
-	if k.find("loach") >= 0 or k.find("oarfish") >= 0:
-		return "fish_honey_loach"
-	if k.find("killifish") >= 0 or k.find("medaka") >= 0:
-		return "fish_jade_medaka"
-	if k.find("salmon") >= 0 or k.find("stringfish") >= 0:
-		return "fish_mist_salmon"
-	if k.find("bass") >= 0 or k.find("snapper") >= 0 or k.find("tuna") >= 0 or k.find("coelacanth") >= 0:
-		return "fish_moonlight_bass"
-	if k.find("catfish") >= 0 or k.find("flounder") >= 0 or k.find("sturgeon") >= 0:
-		return "fish_mossrock_catfish"
-	if k.find("sweetfish") >= 0 or k.find("ayu") >= 0 or k.find("clownfish") >= 0:
-		return "fish_sakura_ayu"
-	if k.find("pike") >= 0 or k.find("marlin") >= 0 or k.find("shark") >= 0 or k.find("arapaima") >= 0:
-		return "fish_silverline_pike"
-	if k.find("betta") >= 0 or k.find("dorado") >= 0 or k.find("butterfly") >= 0:
-		return "fish_startail_betta"
-	return FISH_GLB_POOL[absi(k.hash()) % FISH_GLB_POOL.size()]
 
 
 static func _try_build_curated_catalog_upgrade(
 	root: Node3D,
 	item_id: String,
 	catalog: ValleyCatalog,
-	variant_override: String
+	variant_override: String,
+	spawn_lights: bool = true
 ) -> bool:
 	if catalog == null:
 		return false
@@ -285,8 +272,9 @@ static func _try_build_curated_catalog_upgrade(
 			_add_m7_cyl(root, Vector3(rx, 0.94, 0.07), 0.005, 0.005, 0.22, Color("#E6EEF2"), Vector3.ZERO, 6)
 			_add_m7_sphere_scaled(root, Vector3(rx, 0.82, 0.07), 0.038, Vector3(1.0, 1.05, 1.0), bob_c)
 			_add_m7_sphere_scaled(root, Vector3(rx, 0.80, 0.07), 0.032, Vector3(1.02, 0.55, 1.02), Color("#FAF6EC"))
+		SeasonalForgeScript.merge_static_primitives(root, "MergedRodStand", false)
 		if catalog.has_block("prop_fish_creel"):
-			var creel := instantiate_catalog_block(catalog, "prop_fish_creel", "default")
+			var creel := instantiate_catalog_block(catalog, "prop_fish_creel", "default", {}, spawn_lights)
 			if creel != null:
 				creel.position = Vector3(0.42, 0.0, 0.14)
 				creel.scale = Vector3.ONE * 0.52
@@ -299,12 +287,13 @@ static func _try_build_curated_catalog_upgrade(
 			_add_m7_cyl(root, Vector3(sx, 0.56, 0.0), 0.062, 0.068, 1.12, Color("#967452"))
 			_add_m7_petal_box(root, Vector3(sx, 0.04, 0.0), Vector3(0.14, 0.08, 0.44), Color("#7D5D40"))
 		_add_m7_cyl(root, Vector3(0.0, 1.04, 0.0), 0.055, 0.055, 1.08, Color("#B48D64"), Vector3(0.0, 0.0, 90.0))
+		SeasonalForgeScript.merge_static_primitives(root, "MergedDryRack", false)
 		var hang_ids: Array[String] = ["fish_silverline_pike", "fish_sunny_crucian", "fish_amber_koi"]
 		for hi in range(3):
 			var fb: String = hang_ids[hi]
 			if not catalog.has_block(fb):
 				continue
-			var fnode := instantiate_catalog_block(catalog, fb, "default")
+			var fnode := instantiate_catalog_block(catalog, fb, "default", {}, spawn_lights)
 			if fnode != null:
 				fnode.position = Vector3(-0.28 + float(hi) * 0.28, 0.72, 0.0)
 				fnode.rotation_degrees = Vector3(0.0, 12.0 * float(hi - 1), -86.0)
@@ -313,16 +302,16 @@ static func _try_build_curated_catalog_upgrade(
 		return true
 
 	if item_id == "furn_outdoor_picnic_set" and catalog.has_block("prop_picnic_basket") and catalog.has_block("in_rug_sage_large"):
-		var mat_rug := instantiate_catalog_block(catalog, "in_rug_sage_large", "coral_warm", {"fabric_sage": "fabric_coral"})
+		var mat_rug := instantiate_catalog_block(catalog, "in_rug_sage_large", "coral_warm", {"fabric_sage": "fabric_coral"}, spawn_lights)
 		if mat_rug != null:
 			mat_rug.scale = Vector3(0.66, 1.0, 0.66)
 			root.add_child(mat_rug)
-		var bsk := instantiate_catalog_block(catalog, "prop_picnic_basket", variant_override)
+		var bsk := instantiate_catalog_block(catalog, "prop_picnic_basket", variant_override, {}, spawn_lights)
 		if bsk != null:
 			bsk.position = Vector3(-0.34, 0.03, -0.18)
 			root.add_child(bsk)
 		if catalog.has_block("prop_teapot_cups"):
-			var tea := instantiate_catalog_block(catalog, "prop_teapot_cups", "default")
+			var tea := instantiate_catalog_block(catalog, "prop_teapot_cups", "default", {}, spawn_lights)
 			if tea != null:
 				tea.position = Vector3(0.28, 0.03, 0.14)
 				root.add_child(tea)
@@ -338,7 +327,7 @@ static func _try_build_curated_catalog_upgrade(
 	if use_var.is_empty() or use_var == "default":
 		use_var = String(spec.get("var", "default"))
 	var extra_remap: Dictionary = spec.get("remap", {}) as Dictionary
-	var inst := instantiate_catalog_block(catalog, bid, use_var, extra_remap)
+	var inst := instantiate_catalog_block(catalog, bid, use_var, extra_remap, spawn_lights)
 	if inst == null:
 		return false
 	var sc := float(spec.get("scale", 1.0))
@@ -351,7 +340,50 @@ static func _try_build_curated_catalog_upgrade(
 	return true
 
 
-static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: ValleyCatalog = null, variant_override: String = "", item_meta: Dictionary = {}) -> Node3D:
+static func _instantiate_cached_procedural(root: Node3D, entry: Dictionary) -> void:
+	var parts: Array = entry.get("parts", []) as Array
+	for pv in parts:
+		var pd := pv as Dictionary
+		var mi := MeshInstance3D.new()
+		mi.name = String(pd.get("name", "ProcPart"))
+		mi.mesh = pd.get("mesh", null) as Mesh
+		mi.material_override = pd.get("mat", null) as Material
+		mi.transform = pd.get("xf", Transform3D.IDENTITY) as Transform3D
+		if bool(pd.get("no_shadow", false)):
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(mi)
+	if bool(entry.get("emissive_glow", false)):
+		root.set_meta("emissive_glow", true)
+
+
+static func _capture_static_procedural_to_cache(cache_key: String, root: Node3D) -> void:
+	SeasonalForgeScript.merge_static_primitives(root, "MergedProc", true)
+	# Only cache pure-static MeshInstance3D trees (no nested lights, pivots, or sub-Node3D hierarchies).
+	var parts: Array[Dictionary] = []
+	for ch in root.get_children():
+		if not (ch is MeshInstance3D):
+			return
+		var mi := ch as MeshInstance3D
+		if mi.mesh == null or mi.get_child_count() > 0:
+			return
+		parts.append({
+			"name": String(mi.name),
+			"mesh": mi.mesh,
+			"mat": mi.material_override,
+			"xf": mi.transform,
+			"no_shadow": mi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+		})
+	if parts.is_empty():
+		return
+	if _procedural_mesh_cache.size() >= MAX_PROCEDURAL_CACHE:
+		_procedural_mesh_cache.erase(_procedural_mesh_cache.keys()[0])
+	_procedural_mesh_cache[cache_key] = {
+		"parts": parts,
+		"emissive_glow": root.has_meta("emissive_glow"),
+	}
+
+
+static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: ValleyCatalog = null, variant_override: String = "", item_meta: Dictionary = {}, spawn_lights: bool = true) -> Node3D:
 	var root := Node3D.new()
 	root.name = "Model_%s" % item_id
 	if catalog != null:
@@ -360,18 +392,18 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 
 	# 0. Character-adjacent assets (ALL critters: fish/bugs/sea, ALL handheld tools & festival hand props,
 	#    and ALL character wearables/hats/clothing/wetsuits) render as crisp 2D always-camera-facing pixel art!
-	if _critter_sprite_forge().is_2d_character_asset(item_id, db):
+	if CritterSpriteForgeScript.is_2d_character_asset(item_id, db):
 		var hpid := resolve_handheld_prop_id(item_id, db)
-		if not hpid.is_empty() and _critter_sprite_forge().is_2d_handheld_prop(hpid):
+		if not hpid.is_empty() and CritterSpriteForgeScript.is_2d_handheld_prop(hpid):
 			var paint_r := tool_paint_ramp_for_variant(variant_override)
-			var p2d = _critter_sprite_forge().build_2d_handheld_node(hpid, paint_r, 1)
+			var p2d = CritterSpriteForgeScript.build_2d_handheld_node(hpid, paint_r, 1)
 			if p2d != null:
 				root.add_child(p2d)
 				root.set_meta("critter_2d_billboard", true)
 				if p2d.has_meta("emissive_glow"):
 					root.set_meta("emissive_glow", true)
 				return root
-		var bn2d = _critter_sprite_forge().build_world_billboard_node(item_id, db, variant_override, item_meta, 1.12)
+		var bn2d = CritterSpriteForgeScript.build_world_billboard_node(item_id, db, variant_override, item_meta, 1.12)
 		root.add_child(bn2d)
 		root.set_meta("critter_2d_billboard", true)
 		return root
@@ -380,7 +412,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	var vox_hpid := resolve_handheld_prop_id(item_id, db)
 	if not vox_hpid.is_empty() and IsleVoxelToolForgeScript.has_voxel_tool(vox_hpid):
 		var paint_r := tool_paint_ramp_for_variant(variant_override)
-		var vtool := IsleVoxelToolForgeScript.build_voxel_tool(vox_hpid, paint_r)
+		var vtool := IsleVoxelToolForgeScript.build_voxel_tool(vox_hpid, paint_r, 1, spawn_lights, true)
 		if vtool != null:
 			# Lift above y=0 so ground-dropped or shelf-placed tools sit cleanly on surfaces without clipping!
 			var min_y := 0.0
@@ -408,14 +440,14 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	var cat_s := db.get_item_category(item_id) if db != null else ""
 	if cat_s == "bug" or item_id.begins_with("bug_"):
 		var bdef := db.get_bug(item_id) if db != null else {}
-		var b3d = _bug_3d().build_bug_node(item_id, bdef, catalog, true)
+		var b3d = Bug3DScript.build_bug_node(item_id, bdef, catalog, true, spawn_lights)
 		root.add_child(b3d)
 		root.set_meta("critter_3d", true)
 		root.set_meta("live_bug_3d", b3d)
 		return root
 	if cat_s == "sea" or item_id.begins_with("sea_"):
 		var sdef := db.get_sea_creature(item_id) if db != null else {}
-		var s3d = _sea_3d().build_sea_node(item_id, sdef, catalog, true)
+		var s3d = Sea3DScript.build_sea_node(item_id, sdef, catalog, true, spawn_lights)
 		root.add_child(s3d)
 		root.set_meta("critter_3d", true)
 		root.set_meta("live_sea_3d", s3d)
@@ -426,14 +458,14 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		var hpid := resolve_handheld_prop_id(item_id, db)
 		if not hpid.is_empty():
 			var paint_r := tool_paint_ramp_for_variant(variant_override)
-			var prop_n = _prop_forge().build_handheld_prop_node(catalog, hpid, "fabric_coral", 1, paint_r)
+			var prop_n = PropForgeScript.build_handheld_prop_node(catalog, hpid, "fabric_coral", 1, paint_r)
 			if prop_n != null:
 				prop_n.scale = Vector3.ONE
 				root.add_child(prop_n)
 				return root
 
 	# 1.8 Bespoke sculpted overrides that take priority over legacy generic block_id mappings
-	if item_id == "rug_clover_round" and _seasonal_forge().try_build_item(root, item_id):
+	if item_id == "rug_clover_round" and SeasonalForgeScript.try_build_item(root, item_id):
 		return root
 
 	# 2. REAL handcrafted palette-ramped .glb / UGC assets from block_catalog.json FIRST!
@@ -443,7 +475,9 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			var use_var := variant_override.strip_edges()
 			if use_var.is_empty():
 				use_var = String(idef.get("default_variant", "default")).strip_edges()
-			var inst := instantiate_catalog_block(catalog, bid, use_var)
+			if item_id == "rug_garden_botanical" and (use_var.is_empty() or use_var == "default"):
+				use_var = "lavender"
+			var inst := instantiate_catalog_block(catalog, bid, use_var, {}, spawn_lights)
 			if inst != null:
 				if item_id == "furn_hydrangea_bush":
 					inst.scale = Vector3.ONE * 0.86
@@ -453,10 +487,10 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 				return root
 
 	# 2.5 Curated .glb & 31 builtin_ugc_blueprints upgrades for rugs, cooked dishes, seasonal & heritage furniture!
-	if catalog != null and _try_build_curated_catalog_upgrade(root, item_id, catalog, variant_override):
+	if catalog != null and _try_build_curated_catalog_upgrade(root, item_id, catalog, variant_override, spawn_lights):
 		return root
 
-	# 3. Sculpted procedural 3D models ONLY for items without a dedicated block_catalog .glb!
+	# 2.8 IslePlant3D & catalog-sensitive procedural builders (already cached internally as indexed ArrayMeshes)
 	match item_id:
 		"fruit_apple", "fruit_pear", "fruit_peach", "fruit_cherry", "fruit_orange", "fruit_coconut":
 			_build_fruit(root, item_id, catalog)
@@ -467,191 +501,27 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		"weed_clump":
 			_build_weed(root, catalog)
 			return root
-		"wood_soft", "wood_normal", "wood_hard":
-			_build_wood_bundle(root, item_id)
-			return root
-		"stone", "clay", "iron_nugget", "gold_nugget":
-			_build_mineral(root, item_id)
-			return root
-		"wasp_nest":
-			_build_wasp_nest(root)
-			return root
-		"medicine":
-			_build_medicine_bag(root)
-			return root
-		"shell_sand_dollar", "shell_coral", "shell_venus_comb", "shell_conch", "shell_cowrie", "shell_giant_clam":
-			_build_shell(root, item_id)
-			return root
 		"forage_pine_mushroom", "forage_chanterelle", "forage_moss_cap", "forage_pinecone", "forage_acorn", "forage_river_pebble", "forage_driftwood", "forage_wild_berry":
 			_build_lake_forage(root, item_id, catalog)
-			return root
-		"bells_bag_1000", "bells_bag_10000", "bells_bag_99000":
-			_build_bells_bag(root, item_id)
-			return root
-		"camp_tent_kit", "partner_cabin_kit":
-			_build_tent_kit(root)
-			return root
-		"camp_cot":
-			_build_camp_cot(root)
-			return root
-		"camp_lantern":
-			_build_camp_lantern(root)
-			return root
-		"camp_radio":
-			_build_camp_radio(root)
-			return root
-		"manila_clam":
-			_build_manila_clam(root)
-			return root
-		"fish_bait":
-			_build_fish_bait(root)
-			return root
-		"diy_recipe_card":
-			_build_diy_recipe_card(root)
-			return root
-		"balloon_present":
-			_build_balloon_present(root)
-			return root
-		"furn_campfire":
-			_build_campfire(root)
-			return root
-		"furn_diy_workbench":
-			_build_diy_workbench(root)
-			return root
-		"furn_nook_terminal":
-			_build_nook_terminal(root)
-			return root
-		"furn_bulletin_board":
-			_build_bulletin_board(root)
-			return root
-		"furn_island_flagpole":
-			_build_island_flagpole_thumb(root)
-			return root
-		"furn_stone_stool":
-			_build_stone_piece(root, false)
-			return root
-		"furn_stone_table":
-			_build_stone_piece(root, true)
-			return root
-		"furn_hay_bed":
-			_build_hay_bed(root)
-			return root
-		"furn_brick_oven":
-			_build_brick_oven(root)
-			return root
-		"fence_simple_wood":
-			_build_fence(root, false)
-			return root
-		"fence_stone":
-			_build_fence(root, true)
-			return root
-		"customization_kit":
-			_build_custom_kit(root, catalog)
-			return root
-		"nook_miles_ticket", "bell_voucher":
-			_build_ticket(root, item_id == "bell_voucher")
-			return root
-		"wrapping_paper":
-			_build_wrapping_paper(root)
-			return root
-		"tailor_kit":
-			_build_tailor_kit(root)
-			return root
-		"wetsuit_stripe", "wetsuit_leaf":
-			_build_wetsuit_item(root, item_id == "wetsuit_leaf")
-			return root
-		"natural_pearl":
-			_build_pearl(root)
-			return root
-		"star_fragment":
-			_build_star_fragment(root, "normal")
-			return root
-		"large_star_fragment":
-			_build_star_fragment(root, "large")
-			return root
-		"zodiac_star_fragment":
-			_build_star_fragment(root, "zodiac")
 			return root
 		"flower_lily_of_valley":
 			_build_lily_of_valley(root, false, catalog)
 			return root
-		"hha_pennant", "hha_plaque_bronze", "hha_plaque_silver", "hha_plaque_gold", "hha_trophy_bronze", "hha_trophy_silver", "hha_trophy_gold":
-			_build_hha_award(root, item_id)
-			return root
-		"communicator_part", "rusty_part":
-			_build_comm_part(root, item_id == "rusty_part")
-			return root
-		"tool_star_wand":
-			_build_star_wand(root)
-			return root
-		"furn_crescent_chair", "furn_nova_light", "furn_starry_garland":
-			_build_starlight_furniture(root, item_id)
-			return root
-		"furn_mermaid_bed", "furn_mermaid_vanity", "furn_mermaid_shelf":
-			_build_mermaid_furniture(root, item_id)
-			return root
-		"furn_mermaid_lamp":
-			_seasonal_forge().try_build_item(root, item_id)
-			return root
-		"furn_nautical_compass", "furn_harbor_lighthouse", "furn_ship_bottle":
-			_build_nautical_furniture(root, item_id)
-			return root
-		"furn_mushroom_lamp", "furn_pinecone_lantern", "furn_moss_stepping_stones", "furn_driftwood_bench", "furn_lakeside_creel", "furn_firewood_rack":
-			_build_lake_furniture(root, item_id, catalog)
-			return root
-		"ing_fresh_fish_fillet", "ing_fresh_seafood_meat", "spoiled_food", "compost_mulch", "furn_retro_fridge", "furn_garden_planter_box", "furn_terracotta_flowerpot":
-			_build_ecology_item(root, item_id, catalog)
-			return root
-		"furn_tailor_sewing_table", "furn_tailor_garment_rack", "furn_tailor_fitting_curtain", "furn_tailor_sewing", "furn_tailor_rack", "furn_tailor_mannequin", "furn_tailor_booth":
-			_build_tailor_prop(root, item_id)
-			return root
 		"seed_rose_red", "seed_tulip_yellow", "seed_cosmos_white", "sapling_hardwood", "sapling_cedar", "potted_tree":
 			_build_seed_or_sapling(root, item_id, item_meta, catalog)
 			return root
-		"furn_kitchen_stove":
-			_build_kitchen_stove(root)
+		"furn_potted_plant":
+			_build_potted_plant(root, catalog)
 			return root
-		"furn_plush_sofa":
-			_build_sofa(root)
+		"furn_coffee_plant":
+			IslePlant3DScript.build_botanical_furniture(root, "furn_coffee_plant", catalog)
 			return root
-		"furn_wardrobe":
-			_build_wardrobe(root)
+		"furn_garden_planter_box", "furn_terracotta_flowerpot":
+			IslePlant3DScript.build_botanical_furniture(root, item_id, catalog)
 			return root
-		"furn_record_player":
-			_build_record_player(root)
-			return root
-		"furn_rug_woven":
-			_build_rug(root)
-			return root
-		"furn_wall_clock":
-			_build_wall_clock(root)
-			return root
-		"furn_ceramic_vase":
-			_build_vase(root, catalog)
-			return root
-		"furn_dining_table":
-			_build_table_or_basket(root, false)
-			return root
-
-	if item_id.begins_with("tool_"):
-		_build_tool(root, item_id)
-		return root
-	if item_id.begins_with("fish_"):
-		_build_fish(root, item_id, db.get_fish(item_id) if db != null else {}, variant_override, item_meta)
-		return root
-	if item_id.begins_with("bug_"):
-		var bnode := IsleBugGeneratorScript.build_bug_node(db.get_bug(item_id) if db != null else {"id": item_id}, true)
-		root.add_child(bnode)
-		return root
-	if item_id.begins_with("music_song_"):
-		_build_music_record(root, item_id, db)
-		return root
-	if item_id.begins_with("sea_"):
-		_build_sea_creature(root, item_id, idef)
-		return root
-	if item_id.begins_with("model_"):
-		_build_specimen_trophy(root, item_id, idef, db, catalog)
-		return root
+		"furn_cherry_blossom_bonsai", "furn_cherry_blossom_branches", "furn_cherry_blossom_pond_stone", "furn_harvest_wheat_decor":
+			if IslePlant3DScript.build_botanical_furniture(root, item_id, catalog):
+				return root
 	if item_id.begins_with("flower_"):
 		_build_mendelian_flower(root, item_id, item_meta, false, catalog)
 		return root
@@ -661,48 +531,168 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	if item_id.begins_with("crop_"):
 		_build_harvested_crop(root, item_id, catalog)
 		return root
-	if item_id.begins_with("food_"):
-		_build_food_prep_bag(root, item_id)
+	if item_id.begins_with("music_song_"):
+		_build_music_record(root, item_id, db)
 		return root
-	if _seasonal_forge().try_build_item(root, item_id):
+	if item_id.begins_with("model_"):
+		_build_specimen_trophy(root, item_id, idef, db, catalog)
+		return root
+	if item_id.begins_with("gyroid_") and item_id != "gyroid_fragment":
+		_build_gyroid_sculpture(root, item_id, variant_override)
+		return root
+	if SeasonalForgeScript.try_build_item(root, item_id):
 		if HOT_STEAM_DISH_IDS.has(item_id):
 			_attach_coffee_steam_quads(root, Vector3(0.0, 0.36, 0.0), 0.85)
 		return root
-	if _try_build_m8_seasonal_item(root, item_id, idef, catalog):
-		return root
-	if item_id.begins_with("rug_"):
-		_build_rug(root)
-		return root
-	if item_id.begins_with("dish_"):
-		_build_cooked_dish(root, item_id)
-		return root
-	if item_id == "gyroid_fragment":
-		_build_gyroid_fragment(root)
-		return root
-	if item_id.begins_with("gyroid_"):
-		_build_gyroid_sculpture(root, item_id, variant_override)
-		return root
-	if item_id.begins_with("cafe_") or item_id in ["furn_coffee_beans", "furn_bone_china_cup", "furn_coffee_plant", "furn_siphon_brewer", "furn_cafe_curved_counter", "furn_cafe_siphon_rig", "furn_cafe_vintage_grinder", "furn_cafe_barstool", "furn_cafe_back_shelf", "furn_cafe_pendant_trio"]:
-		_build_cafe_item_or_prop(root, item_id, catalog)
+	if item_id == "furn_cafe_pendant_trio":
+		_build_cafe_item_or_prop(root, item_id, catalog, spawn_lights)
 		return root
 
-	# 4. Headless-safe fallback for any remaining furniture IDs
+	# 2.9 Static (item_id, variant) cache for all pure-static procedural builders!
+	var has_cat_tag := 1 if (catalog != null and item_id in ["customization_kit", "furn_ceramic_vase", "furn_mushroom_lamp", "furn_moss_stepping_stones"]) else 0
+	var pcache_key := "%s|%s|%d" % [item_id, variant_override.strip_edges().to_lower(), has_cat_tag]
+	if _procedural_mesh_cache.has(pcache_key):
+		_instantiate_cached_procedural(root, _procedural_mesh_cache[pcache_key] as Dictionary)
+		return root
+
+	# 3. Sculpted procedural 3D models ONLY for items without a dedicated block_catalog .glb!
+	var built_proc := true
 	match item_id:
+		"wood_soft", "wood_normal", "wood_hard":
+			_build_wood_bundle(root, item_id)
+		"stone", "clay", "iron_nugget", "gold_nugget":
+			_build_mineral(root, item_id)
+		"wasp_nest":
+			_build_wasp_nest(root)
+		"medicine":
+			_build_medicine_bag(root)
+		"shell_sand_dollar", "shell_coral", "shell_venus_comb", "shell_conch", "shell_cowrie", "shell_giant_clam":
+			_build_shell(root, item_id)
+		"bells_bag_1000", "bells_bag_10000", "bells_bag_99000":
+			_build_bells_bag(root, item_id)
+		"camp_tent_kit", "partner_cabin_kit":
+			_build_tent_kit(root)
+		"camp_cot":
+			_build_camp_cot(root)
+		"camp_lantern":
+			_build_camp_lantern(root)
+		"camp_radio":
+			_build_camp_radio(root)
+		"manila_clam":
+			_build_manila_clam(root)
+		"fish_bait":
+			_build_fish_bait(root)
+		"diy_recipe_card":
+			_build_diy_recipe_card(root)
+		"furn_campfire":
+			_build_campfire(root)
+		"furn_diy_workbench":
+			_build_diy_workbench(root)
+		"furn_nook_terminal":
+			_build_nook_terminal(root)
+		"furn_bulletin_board":
+			_build_bulletin_board(root)
+		"furn_island_flagpole":
+			_build_island_flagpole_thumb(root)
+		"furn_stone_stool":
+			_build_stone_piece(root, false)
+		"furn_stone_table":
+			_build_stone_piece(root, true)
+		"furn_hay_bed":
+			_build_hay_bed(root)
+		"furn_brick_oven":
+			_build_brick_oven(root)
+		"fence_simple_wood":
+			_build_fence(root, false)
+		"fence_stone":
+			_build_fence(root, true)
+		"customization_kit":
+			_build_custom_kit(root, catalog)
+		"nook_miles_ticket", "bell_voucher":
+			_build_ticket(root, item_id == "bell_voucher")
+		"wrapping_paper":
+			_build_wrapping_paper(root)
+		"tailor_kit":
+			_build_tailor_kit(root)
+		"natural_pearl":
+			_build_pearl(root)
+		"star_fragment":
+			_build_star_fragment(root, "normal")
+		"large_star_fragment":
+			_build_star_fragment(root, "large")
+		"zodiac_star_fragment":
+			_build_star_fragment(root, "zodiac")
+		"hha_pennant", "hha_plaque_bronze", "hha_plaque_silver", "hha_plaque_gold", "hha_trophy_bronze", "hha_trophy_silver", "hha_trophy_gold":
+			_build_hha_award(root, item_id)
+		"communicator_part", "rusty_part":
+			_build_comm_part(root, item_id == "rusty_part")
+		"furn_crescent_chair", "furn_nova_light", "furn_starry_garland":
+			_build_starlight_furniture(root, item_id)
+		"furn_mermaid_bed", "furn_mermaid_vanity", "furn_mermaid_shelf":
+			_build_mermaid_furniture(root, item_id)
+		"furn_nautical_compass", "furn_harbor_lighthouse", "furn_ship_bottle":
+			_build_nautical_furniture(root, item_id)
+		"furn_mushroom_lamp", "furn_pinecone_lantern", "furn_moss_stepping_stones", "furn_driftwood_bench", "furn_lakeside_creel", "furn_firewood_rack":
+			_build_lake_furniture(root, item_id, catalog)
+		"ing_fresh_fish_fillet", "ing_fresh_seafood_meat", "spoiled_food", "compost_mulch", "furn_retro_fridge":
+			_build_ecology_item(root, item_id, catalog)
+		"furn_tailor_sewing_table", "furn_tailor_garment_rack", "furn_tailor_fitting_curtain", "furn_tailor_sewing", "furn_tailor_rack", "furn_tailor_mannequin", "furn_tailor_booth":
+			_build_tailor_prop(root, item_id)
+		"furn_kitchen_stove":
+			_build_kitchen_stove(root)
+		"furn_plush_sofa":
+			_build_sofa(root)
+		"furn_wardrobe":
+			_build_wardrobe(root)
+		"furn_record_player":
+			_build_record_player(root)
+		"furn_rug_woven":
+			_build_rug(root)
+		"furn_wall_clock":
+			_build_wall_clock(root)
+		"furn_ceramic_vase":
+			_build_vase(root, catalog)
+		"furn_dining_table":
+			_build_table_or_basket(root, false)
+		"gyroid_fragment":
+			_build_gyroid_fragment(root)
 		"furn_wooden_chair", "furn_camp_stool":
 			_build_chair(root, Color("#C6945A") if item_id == "furn_wooden_chair" else Color("#D8BF92"))
 		"furn_wooden_table", "furn_picnic_basket":
 			_build_table_or_basket(root, item_id == "furn_picnic_basket")
 		"furn_desk_lamp":
 			_build_camp_lantern(root)
-		"furn_potted_plant":
-			_build_potted_plant(root, catalog)
 		"furn_tea_set":
 			_build_tea_set(root)
 		"furn_bookshelf":
 			_build_bookshelf(root)
 		_:
-			var col := Color.html(String(idef.get("color", "#D4A876"))) if not idef.is_empty() else Color("#D4A876")
+			built_proc = false
+
+	if not built_proc:
+		if item_id.begins_with("food_"):
+			_build_food_prep_bag(root, item_id)
+		elif _try_build_m8_seasonal_item(root, item_id, idef, catalog):
+			pass
+		elif item_id.begins_with("rug_"):
+			_build_rug(root)
+		elif item_id.begins_with("dish_"):
+			_build_cooked_dish(root, item_id)
+		elif item_id.begins_with("cafe_") or item_id in ["furn_coffee_beans", "furn_bone_china_cup", "furn_siphon_brewer", "furn_cafe_curved_counter", "furn_cafe_siphon_rig", "furn_cafe_vintage_grinder", "furn_cafe_barstool", "furn_cafe_back_shelf"]:
+			_build_cafe_item_or_prop(root, item_id, catalog, spawn_lights)
+		else:
+			var col_s := String(idef.get("color", "#D4A876")) if not idef.is_empty() else "#D4A876"
+			var col := Color.html(col_s) if Color.html_is_valid(col_s) else Color("#D4A876")
 			_add_box(root, Vector3(0.0, 0.25, 0.0), Vector3(0.50, 0.50, 0.50), col)
+
+	if item_id == "furn_harvest_hearth":
+		SeasonalForgeScript.merge_static_primitives(root, "MergedHearth", false)
+		var hf := root.get_node_or_null("HearthFlame") as Node3D
+		if hf != null:
+			SeasonalForgeScript.merge_static_primitives(hf, "MergedHearthFlame", false)
+		return root
+
+	_capture_static_procedural_to_cache(pcache_key, root)
 	return root
 
 
@@ -904,52 +894,6 @@ static func _build_camp_radio(root: Node3D) -> void:
 	_add_box(root, Vector3(0.20, 0.56, 0.0), Vector3(0.055, 0.34, 0.055), Color("#8C8880"), Vector3(0.0, 0.0, -0.25))
 
 
-static func _build_tool(root: Node3D, item_id: String) -> void:
-	var handle_c := Color("#B88450")
-	var accent_c := Color("#6E7B88")
-	if "golden" in item_id:
-		handle_c = Color("#E6B846")
-		accent_c = Color("#FFF094")
-	elif "flimsy" in item_id:
-		handle_c = Color("#CCA26C")
-		accent_c = Color("#A89882")
-
-	if "rod" in item_id:
-		_add_box(root, Vector3(-0.08, 0.40, 0.0), Vector3(0.09, 0.86, 0.09), handle_c, Vector3(0.0, 0.0, -0.45))
-		_add_box(root, Vector3(0.26, 0.48, 0.0), Vector3(0.04, 0.40, 0.04), Color("#EFECE4"))
-		_add_sphere(root, Vector3(0.26, 0.24, 0.0), 0.11, Color("#E4564A"))
-	elif "net" in item_id:
-		# Sculpted angled bamboo handle + open circular green rim hoop + tapered white woven mesh net bag!
-		_add_box(root, Vector3(-0.24, 0.24, 0.0), Vector3(0.08, 0.64, 0.08), handle_c, Vector3(0.0, 0.0, -0.78))
-		var rim_c := Color("#5CA868") if not ("golden" in item_id) else accent_c
-		for seg_i in range(8):
-			var ang := float(seg_i) * TAU / 8.0
-			var rx := 0.14 + cos(ang) * 0.22
-			var rz := sin(ang) * 0.22
-			_add_box(root, Vector3(rx, 0.52, rz), Vector3(0.18, 0.07, 0.07), rim_c, Vector3(0.0, -ang + PI * 0.5, 0.0))
-		_add_sphere(root, Vector3(0.16, 0.36, -0.04), 0.19, Color("#F6F2E6"))
-		_add_sphere(root, Vector3(0.22, 0.22, -0.06), 0.12, Color("#EAE4D4"))
-	elif "axe" in item_id:
-		_add_box(root, Vector3(-0.06, 0.36, 0.0), Vector3(0.10, 0.78, 0.10), handle_c, Vector3(0.0, 0.0, -0.35))
-		_add_box(root, Vector3(0.18, 0.58, 0.0), Vector3(0.32, 0.26, 0.12), accent_c)
-	elif "shovel" in item_id:
-		_add_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.09, 0.62, 0.09), handle_c, Vector3(0.0, 0.0, -0.25))
-		_add_box(root, Vector3(-0.12, 0.18, 0.0), Vector3(0.28, 0.30, 0.10), accent_c, Vector3(0.0, 0.0, -0.25))
-		_add_box(root, Vector3(0.10, 0.76, 0.0), Vector3(0.22, 0.10, 0.09), handle_c)
-	elif "watering_can" in item_id:
-		_add_box(root, Vector3(-0.04, 0.28, 0.0), Vector3(0.42, 0.38, 0.36), Color("#68A8B8") if not ("golden" in item_id) else accent_c)
-		_add_box(root, Vector3(0.28, 0.36, 0.0), Vector3(0.32, 0.10, 0.10), Color("#68A8B8") if not ("golden" in item_id) else accent_c, Vector3(0.0, 0.0, 0.45))
-		_add_box(root, Vector3(-0.28, 0.36, 0.0), Vector3(0.12, 0.28, 0.10), handle_c)
-	elif "vault_pole" in item_id:
-		_add_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.10, 0.96, 0.10), handle_c, Vector3(0.0, 0.0, -0.45))
-		_add_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.13, 0.18, 0.13), Color("#E27A54"), Vector3(0.0, 0.0, -0.45))
-	elif "ladder" in item_id:
-		_add_box(root, Vector3(-0.18, 0.42, 0.0), Vector3(0.08, 0.84, 0.08), handle_c)
-		_add_box(root, Vector3(0.18, 0.42, 0.0), Vector3(0.08, 0.84, 0.08), handle_c)
-		for ry in [0.16, 0.34, 0.52, 0.70]:
-			_add_box(root, Vector3(0.0, ry, 0.0), Vector3(0.38, 0.07, 0.07), Color("#D2A470"))
-
-
 static func _build_chair(root: Node3D, col: Color) -> void:
 	_add_box(root, Vector3(0.0, 0.28, 0.0), Vector3(0.46, 0.09, 0.46), col)
 	_add_box(root, Vector3(0.0, 0.54, -0.18), Vector3(0.46, 0.46, 0.09), col)
@@ -966,15 +910,19 @@ static func add_retail_plinth(node: Node3D, fp: Vector2i, row: int) -> void:
 	var width := fp.x * 0.5 + 0.42
 	var depth := fp.y * 0.5 + 0.44
 	var fabric := Color("#CB7954") if row < -8 else (Color("#508C85") if row < 0 else Color("#D59853"))
-	_add_box(node, Vector3(0, 0.12, 0), Vector3(width, 0.24, depth), Color("#875238"))
-	_add_box(node, Vector3(0, 0.245, 0), Vector3(width + 0.05, 0.07, depth + 0.05), Color("#F7D595"))
-	_add_box(node, Vector3(0, 0.29, 0), Vector3(width - 0.12, 0.04, depth - 0.12), fabric)
+	var plinth := Node3D.new()
+	plinth.name = "RetailPlinth"
+	_add_box(plinth, Vector3(0, 0.12, 0), Vector3(width, 0.24, depth), Color("#875238"))
+	_add_box(plinth, Vector3(0, 0.245, 0), Vector3(width + 0.05, 0.07, depth + 0.05), Color("#F7D595"))
+	_add_box(plinth, Vector3(0, 0.29, 0), Vector3(width - 0.12, 0.04, depth - 0.12), fabric)
 	# Price ticket and brass clip belong to the picked item and leave with it.
 	var edge := depth * 0.5 + 0.08
-	_add_box(node, Vector3(0, 0.24, edge), Vector3(0.88, 0.42, 0.1), Color("#843E33"))
-	_add_box(node, Vector3(0, 0.24, edge + 0.06), Vector3(0.78, 0.32, 0.05), Color("#FFF1C6"))
-	_add_box(node, Vector3(-0.25, 0.24, edge + 0.1), Vector3(0.16, 0.18, 0.03), Color("#D44838"))
-	_add_box(node, Vector3(0.11, 0.24, edge + 0.1), Vector3(0.34, 0.07, 0.03), Color("#97654E"))
+	_add_box(plinth, Vector3(0, 0.24, edge), Vector3(0.88, 0.42, 0.1), Color("#843E33"))
+	_add_box(plinth, Vector3(0, 0.24, edge + 0.06), Vector3(0.78, 0.32, 0.05), Color("#FFF1C6"))
+	_add_box(plinth, Vector3(-0.25, 0.24, edge + 0.1), Vector3(0.16, 0.18, 0.03), Color("#D44838"))
+	_add_box(plinth, Vector3(0.11, 0.24, edge + 0.1), Vector3(0.34, 0.07, 0.03), Color("#97654E"))
+	SeasonalForgeScript.merge_static_primitives(plinth, "MergedPlinth", false)
+	node.add_child(plinth)
 
 
 static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
@@ -984,10 +932,14 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 	var rid := String(spec.get("room_id", "main"))
 	var ivory := Color("#FFEDC8")
 	var wood := Color("#995F43")
+	var decor := Node3D.new()
+	decor.name = "ShowroomDecor_%s" % rid
+	shell.add_child(decor)
 	if rid == "upstairs":
 		# Cozy private living area rug instead of retail canopy & signage.
-		_add_box(shell, Vector3(-1.2, 0.018, 1.4), Vector3(6.6, 0.03, 4.0), Color("#D9A87E"))
-		_add_box(shell, Vector3(-1.2, 0.028, 1.4), Vector3(5.9, 0.02, 3.3), Color("#F4E1C1"))
+		_add_box(decor, Vector3(-1.2, 0.018, 1.4), Vector3(6.6, 0.03, 4.0), Color("#D9A87E"))
+		_add_box(decor, Vector3(-1.2, 0.028, 1.4), Vector3(5.9, 0.02, 3.3), Color("#F4E1C1"))
+		SeasonalForgeScript.merge_static_primitives(decor, "ShowroomDecorMesh", false)
 		return
 	var main: bool = rid == "main"
 	var tones := {
@@ -1002,34 +954,35 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 	for i in int(width):
 		var x := i - (width - 1.0) * 0.5
 		var col := tone if i % 2 == 0 else ivory
-		_add_box(shell, Vector3(x, rail_y, wall_z + 0.38), Vector3(1.0, 0.14, 1.43), col, Vector3(0.34, 0, 0))
-		_add_box(shell, Vector3(x, rail_y - 0.43, wall_z + 1.02), Vector3(1.0, 0.46, 0.14), col)
-		_add_box(shell, Vector3(x, rail_y - 0.69, wall_z + 1.02), Vector3(0.77, 0.10, 0.14), col)
-	_add_box(shell, Vector3(0, rail_y + 0.26, wall_z), Vector3(width, 0.16, 0.42), wood)
+		_add_box(decor, Vector3(x, rail_y, wall_z + 0.38), Vector3(1.0, 0.14, 1.43), col, Vector3(0.34, 0, 0))
+		_add_box(decor, Vector3(x, rail_y - 0.43, wall_z + 1.02), Vector3(1.0, 0.46, 0.14), col)
+		_add_box(decor, Vector3(x, rail_y - 0.69, wall_z + 1.02), Vector3(0.77, 0.10, 0.14), col)
+	_add_box(decor, Vector3(0, rail_y + 0.26, wall_z), Vector3(width, 0.16, 0.42), wood)
 	if not main:
-		_add_box(shell, Vector3(0, 0.016, 1.11), Vector3(width, 0.03, 2.30), tone)
+		_add_box(decor, Vector3(0, 0.016, 1.11), Vector3(width, 0.03, 2.30), tone)
 		for z in [0.14, 2.08]:
-			_add_box(shell, Vector3(0, 0.04, z), Vector3(width, 0.02, 0.086), Color("#F7CB80"))
+			_add_box(decor, Vector3(0, 0.04, z), Vector3(width, 0.02, 0.086), Color("#F7CB80"))
 		if rid == "clothes":
 			# One unified boutique showcase carpet under the upper 5-mannequin runway + one calm fitting mat.
-			_add_box(shell, Vector3(-0.5, 0.018, -3.2), Vector3(16.6, 0.024, 3.8), Color("#D8A49B"))
-			_add_box(shell, Vector3(-0.5, 0.028, -3.2), Vector3(15.8, 0.02, 3.0), Color("#FAF0DA"))
-			_add_box(shell, Vector3(9.8, 0.018, -5.8), Vector3(4.0, 0.024, 4.2), Color("#C9838B"))
-			_add_box(shell, Vector3(9.8, 0.028, -5.8), Vector3(3.3, 0.02, 3.5), Color("#F8E9D0"))
+			_add_box(decor, Vector3(-0.5, 0.018, -3.2), Vector3(16.6, 0.024, 3.8), Color("#D8A49B"))
+			_add_box(decor, Vector3(-0.5, 0.028, -3.2), Vector3(15.8, 0.02, 3.0), Color("#FAF0DA"))
+			_add_box(decor, Vector3(9.8, 0.018, -5.8), Vector3(4.0, 0.024, 4.2), Color("#C9838B"))
+			_add_box(decor, Vector3(9.8, 0.028, -5.8), Vector3(3.3, 0.02, 3.5), Color("#F8E9D0"))
 			for x in [-7.8, 0.0, 7.8]:
-				_add_cyl(shell, Vector3(x, 5.56, wall_z + 1.55), 0.04, 0.04, 1.05, wood)
-				_add_cyl(shell, Vector3(x, 5.04, wall_z + 1.55), 0.46, 0.22, 0.36, Color("#EAB054"))
-				_add_sphere(shell, Vector3(x, 4.86, wall_z + 1.55), 0.18, ivory)
+				_add_cyl(decor, Vector3(x, 5.56, wall_z + 1.55), 0.04, 0.04, 1.05, wood)
+				_add_cyl(decor, Vector3(x, 5.04, wall_z + 1.55), 0.46, 0.22, 0.36, Color("#EAB054"))
+				_add_sphere(decor, Vector3(x, 4.86, wall_z + 1.55), 0.18, ivory)
 		elif rid == "right":
 			# Symmetrical long display mats framing the upper & front general store bays cleanly.
-			_add_box(shell, Vector3(0.0, 0.018, -2.5), Vector3(21.6, 0.024, 3.2), Color("#92A578"))
-			_add_box(shell, Vector3(0.0, 0.028, -2.5), Vector3(20.8, 0.02, 2.5), Color("#ECE3C8"))
-			_add_box(shell, Vector3(0.0, 0.018, 5.6), Vector3(21.6, 0.024, 3.2), Color("#92A578"))
-			_add_box(shell, Vector3(0.0, 0.028, 5.6), Vector3(20.8, 0.02, 2.5), Color("#ECE3C8"))
+			_add_box(decor, Vector3(0.0, 0.018, -2.5), Vector3(21.6, 0.024, 3.2), Color("#92A578"))
+			_add_box(decor, Vector3(0.0, 0.028, -2.5), Vector3(20.8, 0.02, 2.5), Color("#ECE3C8"))
+			_add_box(decor, Vector3(0.0, 0.018, 5.6), Vector3(21.6, 0.024, 3.2), Color("#92A578"))
+			_add_box(decor, Vector3(0.0, 0.028, 5.6), Vector3(20.8, 0.02, 2.5), Color("#ECE3C8"))
 			for x in [-8.2, 0.0, 8.2]:
-				_add_cyl(shell, Vector3(x, 5.56, wall_z + 1.55), 0.04, 0.04, 1.05, wood)
-				_add_cyl(shell, Vector3(x, 5.04, wall_z + 1.55), 0.46, 0.22, 0.36, Color("#EAB054"))
-				_add_sphere(shell, Vector3(x, 4.86, wall_z + 1.55), 0.18, ivory)
+				_add_cyl(decor, Vector3(x, 5.56, wall_z + 1.55), 0.04, 0.04, 1.05, wood)
+				_add_cyl(decor, Vector3(x, 5.04, wall_z + 1.55), 0.46, 0.22, 0.36, Color("#EAB054"))
+				_add_sphere(decor, Vector3(x, 4.86, wall_z + 1.55), 0.18, ivory)
+		SeasonalForgeScript.merge_static_primitives(decor, "ShowroomDecorMesh", false)
 		return
 	var runner := Color("#AD5441")
 	var hx := width * 0.5
@@ -1037,9 +990,9 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 	# Entry carpet leading straight from the south doorway to the front reception counter.
 	var entry_len := maxf(4.8, hz - 0.6)
 	var entry_cz := hz - entry_len * 0.5
-	_add_box(shell, Vector3(0, 0.024, entry_cz), Vector3(3.10, 0.034, entry_len), runner)
+	_add_box(decor, Vector3(0, 0.024, entry_cz), Vector3(3.10, 0.034, entry_len), runner)
 	for x in [-1.35, 1.35]:
-		_add_box(shell, Vector3(x, 0.052, entry_cz), Vector3(0.09, 0.02, entry_len - 0.2), ivory)
+		_add_box(decor, Vector3(x, 0.052, entry_cz), Vector3(0.09, 0.02, entry_len - 0.2), ivory)
 	# Branch carpets flush with every side wing entrance, staying clear of counter & corner lamps.
 	for door in RoomShellBuilder.doors(spec):
 		var d_target := String(door.get("target", ""))
@@ -1048,17 +1001,17 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 		var b_col := Color("#C2764B") if d_target == "left" else (Color("#B65769") if d_target == "clothes" else Color("#6D974B"))
 		var b_len := (hx - 2.6) if d_target != "clothes" else (hx - 1.55)
 		var b_cx := (-hx + b_len * 0.5) if is_l else (hx - b_len * 0.5)
-		_add_box(shell, Vector3(b_cx, 0.016, foot.z), Vector3(b_len, 0.03, 1.95), b_col)
+		_add_box(decor, Vector3(b_cx, 0.016, foot.z), Vector3(b_len, 0.03, 1.95), b_col)
 	for x in [-5.4, 0.0, 5.4]:
-		_add_cyl(shell, Vector3(x, 5.42, wall_z + 1.55), 0.04, 0.04, 1.05, wood)
-		_add_cyl(shell, Vector3(x, 4.90, wall_z + 1.55), 0.48, 0.23, 0.36, Color("#EAB054"))
-		_add_sphere(shell, Vector3(x, 4.72, wall_z + 1.55), 0.19, ivory)
+		_add_cyl(decor, Vector3(x, 5.42, wall_z + 1.55), 0.04, 0.04, 1.05, wood)
+		_add_cyl(decor, Vector3(x, 4.90, wall_z + 1.55), 0.48, 0.23, 0.36, Color("#EAB054"))
+		_add_sphere(decor, Vector3(x, 4.72, wall_z + 1.55), 0.19, ivory)
 	# Wooden department signboards mounted above every wing entrance in the front lobby.
 	for door in RoomShellBuilder.doors(spec):
 		var d_target := String(door.get("target", ""))
 		var sign_board := Node3D.new()
-		shell.add_child(sign_board)
-		sign_board.position = (load("res://scripts/room_shell_builder.gd")).room_door_center_for(spec, door) + Vector3(0, 3.44, 0.54)
+		decor.add_child(sign_board)
+		sign_board.position = RoomShellBuilder.room_door_center_for(spec, door) + Vector3(0, 3.44, 0.54)
 		_add_box(sign_board, Vector3.ZERO, Vector3(1.22, 1.03, 0.16), Color("#80543E"))
 		_add_box(sign_board, Vector3(0, 0, 0.09), Vector3(1.07, 0.89, 0.06), Color("#FFF2C7"))
 		if d_target == "left":
@@ -1076,7 +1029,28 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 			_add_box(sign_board, Vector3(0, -0.13, 0.16), Vector3(0.09, 0.4, 0.06), Color("#457458"))
 			for side_x in [-1, 1]:
 				_add_box(sign_board, Vector3(side_x * 0.17, 0.12, 0.16), Vector3(0.24, 0.44, 0.07), Color("#548C58"), Vector3(0, 0, -side_x * 0.8))
+	SeasonalForgeScript.merge_static_primitives(decor, "ShowroomDecorMesh", true)
 
+
+static func _disable_rig_pixel_snap(rig: Node3D) -> void:
+	if rig == null:
+		return
+	var solid_m := rig.get("solid") as ShaderMaterial
+	if solid_m != null:
+		solid_m.set_shader_parameter("snap_to_pixel_grid", false)
+	var solid_occ_m := rig.get("solid_occ") as ShaderMaterial
+	if solid_occ_m != null:
+		solid_occ_m.set_shader_parameter("snap_to_pixel_grid", false)
+	var mats_d: Variant = rig.get("mats")
+	if mats_d is Dictionary:
+		for mv in (mats_d as Dictionary).values():
+			if mv is ShaderMaterial:
+				(mv as ShaderMaterial).set_shader_parameter("snap_to_pixel_grid", false)
+	var occ_d: Variant = rig.get("occ_mats")
+	if occ_d is Dictionary:
+		for ov in (occ_d as Dictionary).values():
+			if ov is ShaderMaterial:
+				(ov as ShaderMaterial).set_shader_parameter("snap_to_pixel_grid", false)
 
 
 static func _build_isolated_fixture_book(id: String, slot: String, display_dye: int) -> Variant:
@@ -1087,8 +1061,12 @@ static func _build_isolated_fixture_book(id: String, slot: String, display_dye: 
 	tmp_cl.equip_garment(slot, id, display_dye)
 	var book := VoxelBridge.book_from_recipe(tmp_cl.apply_to_recipe({}))
 	book.tone = Color("#DFC29E")
-	book.images["skin"] = VoxelPatterns.bare(book.tone)
-	book.images["face"] = VoxelPatterns.blank("face")
+	if _bare_skin_img == null:
+		_bare_skin_img = VoxelPatterns.bare(book.tone)
+	if _blank_face_img == null:
+		_blank_face_img = VoxelPatterns.blank("face")
+	book.images["skin"] = _bare_skin_img
+	book.images["face"] = _blank_face_img
 	book.settings["bangs"] = (VoxelPatterns.OPTIONS["bangs"] as Array).size() - 1
 	book.settings["sides"] = (VoxelPatterns.OPTIONS["sides"] as Array).size() - 1
 	book.settings["rear"] = (VoxelPatterns.OPTIONS["rear"] as Array).size() - 1
@@ -1161,7 +1139,7 @@ static func _configure_accessory_rig_pose(root: Node3D, arig: Node3D, slot: Stri
 		arig.position = Vector3(0.0, 0.14, 0.0)
 		arig.rotation_degrees.y = -20.0 if slot == "clip" else (8.0 if slot == "glasses" else 16.0)
 	elif slot == "shoes":
-		_add_box(root, Vector3(0, 0.80, -0.02), Vector3(0.38, 0.05, 0.34), oak, Vector3(10.0, 0.0, 0.0))
+		_add_box(root, Vector3(0, 0.80, -0.02), Vector3(0.38, 0.05, 0.34), oak, Vector3(deg_to_rad(10.0), 0.0, 0.0))
 		arig.scale = Vector3.ONE * 0.92
 		arig.position = Vector3(0.0, 0.82, 0.02)
 		arig.rotation_degrees = Vector3(10.0, 26.0, 0.0)
@@ -1175,6 +1153,8 @@ static func _configure_accessory_rig_pose(root: Node3D, arig: Node3D, slot: Stri
 static func recolor_shop_fixture(fnode: Node3D, id: String, display_dye: int) -> bool:
 	if fnode == null or not is_instance_valid(fnode):
 		return false
+	if int(fnode.get_meta("shop_fixture_dye", -1)) == display_dye and String(fnode.get_meta("mannequin_garment_id", "")) == id:
+		return true
 	var slot := Closet.slot_for_garment(id)
 	if slot.is_empty():
 		return false
@@ -1185,9 +1165,11 @@ static func recolor_shop_fixture(fnode: Node3D, id: String, display_dye: int) ->
 		return false
 	var book: Variant = _build_isolated_fixture_book(id, slot, display_dye)
 	target_rig.call("apply_book", book)
+	_disable_rig_pixel_snap(target_rig)
 	if arig != null:
 		_apply_accessory_rig_mask(arig, slot)
 	fnode.set_meta("shop_fixture_dye", display_dye)
+	fnode.set_meta("mannequin_garment_id", id)
 	return true
 
 static func build_shop_fixture(kind: String, id: String, display_dye: int = 0) -> Node3D:
@@ -1208,16 +1190,19 @@ static func build_shop_fixture(kind: String, id: String, display_dye: int = 0) -
 			_add_cyl(root, Vector3(0, 0.04, 0), 0.50, 0.46, 0.08, trim)
 			_add_cyl(root, Vector3(0, 0.09, 0), 0.42, 0.40, 0.04, oak)
 			_add_cyl(root, Vector3(0, 0.115, 0), 0.15, 0.15, 0.02, brass)
+			SeasonalForgeScript.merge_static_primitives(root, "MannequinStand", false)
 			var rig := VoxelRig.new()
 			rig.name = "MannequinRig"
 			rig.position = Vector3(0.0, 0.11, 0.0)
 			rig.rotation_degrees.y = 148.0 if slot == "back" else (-16.0 if slot == "clip" else 14.0)
 			root.add_child(rig)
 			rig.setup(book)
+			_disable_rig_pixel_snap(rig)
 			rig.set_process(false)
 			root.set_meta("shop_fixture_kind", "mannequin")
 			root.set_meta("mannequin_garment_id", id)
 			root.set_meta("mannequin_slot", slot)
+			root.set_meta("shop_fixture_dye", display_dye)
 			return root
 		# Sculpted 3D Nintendo Able-Sisters-style Accessory Display Plinth (Hat/Glasses/Clip head-stand, Shoe riser, Back bust!)
 		_add_box(root, Vector3(0, 0.05, 0), Vector3(0.58, 0.10, 0.58), trim)
@@ -1228,11 +1213,14 @@ static func build_shop_fixture(kind: String, id: String, display_dye: int = 0) -
 		arig.name = "AccessoryRig"
 		root.add_child(arig)
 		arig.setup(book)
+		_disable_rig_pixel_snap(arig)
 		arig.set_process(false)
 		_configure_accessory_rig_pose(root, arig, slot, brass, oak)
+		SeasonalForgeScript.merge_static_primitives(root, "AccessoryStand", false)
 		root.set_meta("shop_fixture_kind", "accessory_stand")
 		root.set_meta("mannequin_garment_id", id)
 		root.set_meta("mannequin_slot", slot)
+		root.set_meta("shop_fixture_dye", display_dye)
 		return root
 	if kind in ["tools", "garden", "crops"]:
 		sage = {"tools": Color("#577888"), "garden": Color("#568854"), "crops": Color("#BE674A")}[kind]
@@ -1243,12 +1231,12 @@ static func build_shop_fixture(kind: String, id: String, display_dye: int = 0) -
 			_add_sphere(root, Vector3(side * 0.19, 0.58, 0.51), 0.08, brass)
 		for h in [0.08, 0.94, 1.94, 2.96]:
 			_add_box(root, Vector3(0, h, 0), Vector3(3.1, 0.14, 1.04), oak)
-		for i in range(5):
-			var x := (i - 2) * 0.52
-			if kind == "tools":
-				# Display real 3D voxel tools on the wooden shop tool rack (WYSIWYG with held tools!)
-				var rack_pids := ["fishing_rod", "bug_net", "camp_axe_iron", "shovel", "watering_can"]
-				var v_shelf := IsleVoxelToolForgeScript.build_voxel_tool(rack_pids[i], "")
+		if kind == "tools":
+			SeasonalForgeScript.merge_static_primitives(root, "ToolShelfFrame", false)
+			var rack_pids := ["fishing_rod", "bug_net", "camp_axe_iron", "shovel", "watering_can"]
+			for i in range(5):
+				var x := (i - 2) * 0.52
+				var v_shelf := IsleVoxelToolForgeScript.build_voxel_tool(rack_pids[i], "", 1, false, true)
 				if v_shelf != null:
 					var sc := 0.44 if i == 0 else (0.52 if i in [1, 3] else 0.58)
 					v_shelf.scale = Vector3.ONE * sc
@@ -1262,12 +1250,15 @@ static func build_shop_fixture(kind: String, id: String, display_dye: int = 0) -
 						v_shelf.position = Vector3(x, 2.24, 0.16)
 						v_shelf.rotation_degrees = Vector3(-8.0, -34.0, -18.0)
 					root.add_child(v_shelf)
-				continue
+			return root
+		for i in range(5):
+			var x := (i - 2) * 0.52
 			_add_box(root, Vector3(x, 1.31, 0.13), Vector3(0.43, 0.58, 0.38), cream)
 			_add_box(root, Vector3(x, 1.45, 0.34), Vector3(0.42, 0.17, 0.04), sage if i % 2 else brass)
 			_add_sphere(root, Vector3(x, 1.2, 0.34), 0.075, Color("#BD5746"))
 			_add_cyl(root, Vector3(x, 2.24, 0.04), 0.15, 0.22, 0.44, Color("#C26949"))
 			_add_sphere(root, Vector3(x, 2.52, 0.04), 0.22, Color("#8AB05A") if i % 2 else sage)
+		SeasonalForgeScript.merge_static_primitives(root, "ShopShelf", false)
 		return root
 	var tailor := kind == "tailor"
 	_add_box(root, Vector3(0, 0.52, 0), Vector3(1.94, 1.04, 1.14), trim)
@@ -1309,6 +1300,7 @@ static func build_shop_fixture(kind: String, id: String, display_dye: int = 0) -
 		_add_box(root, Vector3(-0.36, 1.58, -0.18), Vector3(0.73, 0.32, 0.31), trim)
 		_add_box(root, Vector3(-0.36, 1.58, 0), Vector3(0.55, 0.19, 0.07), sage)
 		_add_sphere(root, Vector3(0.56, 1.19, 0), 0.21, brass)
+	SeasonalForgeScript.merge_static_primitives(root, "ShopCounter", false)
 	return root
 
 
@@ -1380,13 +1372,6 @@ static func _build_diy_recipe_card(root: Node3D) -> void:
 	_add_box(root, Vector3(0.0, 0.28, 0.0), Vector3(0.62, 0.44, 0.10), Color("#F4E6C8"), Vector3(-0.18, 0.22, 0.0))
 	_add_box(root, Vector3(0.0, 0.38, 0.05), Vector3(0.56, 0.14, 0.05), Color("#E4CCA2"), Vector3(-0.18, 0.22, 0.0))
 	_add_sphere(root, Vector3(0.0, 0.28, 0.09), 0.11, Color("#E67A52"))
-
-
-static func _build_balloon_present(root: Node3D) -> void:
-	_add_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.52, 0.48, 0.52), Color("#E26B5C"))
-	_add_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.56, 0.50, 0.12), Color("#F4D668"))
-	_add_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.12, 0.50, 0.56), Color("#F4D668"))
-	_add_sphere(root, Vector3(0.0, 0.54, 0.0), 0.12, Color("#F4D668"))
 
 
 static func _build_campfire(root: Node3D) -> void:
@@ -1496,88 +1481,6 @@ static func _build_fence(root: Node3D, is_stone: bool) -> void:
 			_add_box(root, Vector3(sx, 0.32, 0.0), Vector3(0.12, 0.60, 0.10), Color("#B88652"))
 		_add_box(root, Vector3(0.0, 0.42, 0.0), Vector3(0.76, 0.09, 0.08), Color("#CCA06C"))
 		_add_box(root, Vector3(0.0, 0.20, 0.0), Vector3(0.76, 0.09, 0.08), Color("#CCA06C"))
-
-
-static func _build_fish(root: Node3D, item_id: String, fdef: Dictionary, variant_override: String = "", item_meta: Dictionary = {}) -> void:
-	var c := Color.html(String(fdef.get("color", "#7CA4B4")))
-	var v_key := variant_override.strip_edges().to_lower()
-	if v_key.is_empty():
-		v_key = String(item_meta.get("pattern_variant", "normal")).strip_edges().to_lower()
-	var color_shift := float(item_meta.get("color_shift", 0.0))
-	if absf(color_shift) > 0.001:
-		c = Color.from_hsv(fposmod(c.h + color_shift, 1.0), clampf(c.s, 0.15, 0.85), clampf(c.v, 0.25, 0.94))
-	# Apply ValleyFishGenerator 5-variant palette remaps (albino/melanistic/gold/spotted) visibly in 3D!
-	match v_key:
-		"albino":
-			c = Color("#F2ECE2")
-		"melanistic":
-			c = Color("#3D4250")
-		"gold":
-			c = Color("#EAC24E")
-	var belly := Color("#F9E0DA") if v_key == "albino" else (Color("#667084") if v_key == "melanistic" else (Color("#FBF0C4") if v_key == "gold" else c.lightened(0.32)))
-	var fin := Color("#E48E82") if v_key == "albino" else (Color("#525A6B") if v_key == "melanistic" else (Color("#D68E32") if v_key == "gold" else c.darkened(0.18)))
-	var body_sc := clampf(float(item_meta.get("body_scale_ratio", 1.0)), 0.84, 1.18)
-	var fin_sc := clampf(float(item_meta.get("fin_scale_ratio", 1.0)), 0.84, 1.24)
-	var shadow := int(fdef.get("shadow", 2))
-	if item_id == "fish_frog":
-		_add_sphere(root, Vector3(0.0, 0.20, 0.0), 0.24 * body_sc, c)
-		_add_sphere(root, Vector3(-0.12, 0.38, 0.14), 0.08, Color("#EAE6D4"))
-		_add_sphere(root, Vector3(0.12, 0.38, 0.14), 0.08, Color("#EAE6D4"))
-		_add_box(root, Vector3(-0.22, 0.10, -0.10), Vector3(0.18, 0.10, 0.22) * fin_sc, fin)
-		_add_box(root, Vector3(0.22, 0.10, -0.10), Vector3(0.18, 0.10, 0.22) * fin_sc, fin)
-		return
-	if item_id == "fish_crawfish":
-		_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(0.56, 0.16, 0.22) * body_sc, c)
-		_add_box(root, Vector3(0.34, 0.18, 0.14), Vector3(0.22, 0.10, 0.12) * fin_sc, fin, Vector3(0.0, -0.3, 0.0))
-		_add_box(root, Vector3(0.34, 0.18, -0.14), Vector3(0.22, 0.10, 0.12) * fin_sc, fin, Vector3(0.0, 0.3, 0.0))
-		return
-	var len_x := (0.54 if shadow <= 2 else (0.68 if shadow <= 4 else 0.84)) * body_sc
-	var h_y := (0.28 if shadow <= 3 else 0.34) * body_sc
-	if item_id == "fish_oarfish":
-		len_x = 0.92 * body_sc; h_y = 0.16 * body_sc
-	# Graceful sculpted 3D fish: tapered oval torso + bright belly + forked V-tail + dorsal/pectoral fins + white-ring eye!
-	var torso := MeshInstance3D.new()
-	var sm := SphereMesh.new(); sm.radius = 0.24; sm.height = 0.48; sm.radial_segments = 12; sm.rings = 8
-	torso.mesh = sm
-	torso.position = Vector3(0.08, 0.28, 0.0)
-	torso.scale = Vector3(len_x / 0.46, h_y / 0.44, 0.46 * body_sc)
-	var mt := StandardMaterial3D.new()
-	mt.albedo_color = Color(maxf(c.r, 0.16), maxf(c.g, 0.12), maxf(c.b, 0.12))
-	mt.roughness = 0.72 if v_key == "gold" else 0.80
-	torso.material_override = mt
-	root.add_child(torso)
-	# Lighter curved belly stripe
-	var b_mi := MeshInstance3D.new()
-	b_mi.mesh = sm
-	b_mi.position = Vector3(0.08, 0.22, 0.0)
-	b_mi.scale = Vector3(len_x / 0.56, h_y / 0.72, 0.48 * body_sc)
-	var mb := StandardMaterial3D.new()
-	mb.albedo_color = Color(maxf(belly.r, 0.18), maxf(belly.g, 0.14), maxf(belly.b, 0.14))
-	mb.roughness = 0.84
-	b_mi.material_override = mb
-	root.add_child(b_mi)
-	# Spotted variant dorsal dappled stars!
-	if v_key == "spotted":
-		var spot_c := Color("#FAF2DA")
-		for sx in [-0.08, 0.06, 0.18]:
-			_add_sphere(root, Vector3(sx, 0.34, 0.095 * body_sc), 0.038, spot_c)
-			_add_sphere(root, Vector3(sx, 0.34, -0.095 * body_sc), 0.038, spot_c)
-	# Forked upper & lower tail lobes (scaled by procedural fin_scale_ratio!)
-	var tail_x := 0.08 - len_x * 0.56
-	_add_box(root, Vector3(tail_x, 0.36, 0.0), Vector3(0.24 * fin_sc, 0.14 * fin_sc, 0.06), fin, Vector3(0.0, 0.0, 0.48))
-	_add_box(root, Vector3(tail_x, 0.20, 0.0), Vector3(0.24 * fin_sc, 0.14 * fin_sc, 0.06), fin, Vector3(0.0, 0.0, -0.48))
-	# Side pectoral fins
-	_add_box(root, Vector3(0.10, 0.24, 0.14 * body_sc), Vector3(0.18 * fin_sc, 0.10 * fin_sc, 0.05), fin, Vector3(0.35, -0.45, 0.0))
-	_add_box(root, Vector3(0.10, 0.24, -0.14 * body_sc), Vector3(0.18 * fin_sc, 0.10 * fin_sc, 0.05), fin, Vector3(-0.35, 0.45, 0.0))
-	if shadow == 7 or item_id == "fish_great_white_shark":
-		_add_box(root, Vector3(0.04, 0.48, 0.0), Vector3(0.20 * fin_sc, 0.26 * fin_sc, 0.06), fin, Vector3(0.0, 0.0, 0.28))
-	else:
-		_add_box(root, Vector3(0.02, 0.43, 0.0), Vector3(len_x * 0.40, 0.14 * fin_sc, 0.06), fin, Vector3(0.0, 0.0, 0.15))
-	# Bright white-ringed pixel eyes on both sides
-	_add_sphere(root, Vector3(0.08 + len_x * 0.32, 0.33, 0.10 * body_sc), 0.062, Color("#F8F4EA"))
-	_add_sphere(root, Vector3(0.08 + len_x * 0.34, 0.33, 0.12 * body_sc), 0.036, Color("#2F2826"))
-	_add_sphere(root, Vector3(0.08 + len_x * 0.32, 0.33, -0.10 * body_sc), 0.062, Color("#F8F4EA"))
-	_add_sphere(root, Vector3(0.08 + len_x * 0.34, 0.33, -0.12 * body_sc), 0.036, Color("#2F2826"))
 
 
 static func _build_custom_kit(root: Node3D, catalog: ValleyCatalog = null) -> void:
@@ -1749,21 +1652,6 @@ static func _build_tailor_kit(root: Node3D) -> void:
 	_add_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.42, 0.06, 0.08), Color("#EAC465"), Vector3(0.0, -0.48, 0.0))
 
 
-static func _build_wetsuit_item(root: Node3D, is_leaf: bool) -> void:
-	var main_c := Color("#5E9D89") if is_leaf else Color("#4879A6")
-	var acc_c := Color("#A8E098") if is_leaf else Color("#FAF6EE")
-	_add_box(root, Vector3(0.0, 0.46, 0.0), Vector3(0.42, 0.48, 0.14), main_c)
-	_add_box(root, Vector3(-0.28, 0.56, 0.0), Vector3(0.18, 0.22, 0.12), main_c, Vector3(0.0, 0.0, 0.32))
-	_add_box(root, Vector3(0.28, 0.56, 0.0), Vector3(0.18, 0.22, 0.12), main_c, Vector3(0.0, 0.0, -0.32))
-	_add_box(root, Vector3(-0.11, 0.14, 0.0), Vector3(0.16, 0.24, 0.12), main_c)
-	_add_box(root, Vector3(0.11, 0.14, 0.0), Vector3(0.16, 0.24, 0.12), main_c)
-	if is_leaf:
-		_add_sphere(root, Vector3(0.0, 0.48, 0.08), 0.11, acc_c)
-	else:
-		for sy in [0.34, 0.46, 0.58]:
-			_add_box(root, Vector3(0.0, sy, 0.0), Vector3(0.44, 0.05, 0.15), acc_c)
-
-
 static func _build_pearl(root: Node3D) -> void:
 	_add_cyl(root, Vector3(0.0, 0.06, 0.0), 0.28, 0.22, 0.08, Color("#8EB8C8"))
 	_add_sphere(root, Vector3(0.0, 0.26, 0.0), 0.20, Color("#FAF6EE"))
@@ -1812,15 +1700,6 @@ static func _build_comm_part(root: Node3D, is_rusty: bool) -> void:
 		var a := float(i) * TAU / 6.0
 		_add_box(root, Vector3(cos(a) * 0.24, 0.12, sin(a) * 0.24), Vector3(0.10, 0.10, 0.08), acc, Vector3(0.0, -a, 0.0))
 	_add_cyl(root, Vector3(0.0, 0.24, 0.0), 0.06, 0.06, 0.16, acc)
-
-
-static func _build_star_wand(root: Node3D) -> void:
-	_add_cyl(root, Vector3(0.0, 0.34, 0.0), 0.038, 0.032, 0.62, Color("#8E6444"))
-	var star_top := Node3D.new()
-	star_top.position = Vector3(0.0, 0.50, 0.0)
-	star_top.scale = Vector3.ONE * 0.72
-	_build_star_fragment(star_top, "normal")
-	root.add_child(star_top)
 
 
 static func _build_starlight_furniture(root: Node3D, item_id: String) -> void:
@@ -1917,102 +1796,15 @@ static func _build_tailor_prop(root: Node3D, item_id: String) -> void:
 			_add_box(root, Vector3(0.0, 0.04, 0.0), Vector3(1.36, 0.05, 1.24), Color("#E2AE62"))
 
 
-static func _build_sea_creature(root: Node3D, item_id: String, idef: Dictionary) -> void:
-	var mk := String(idef.get("mesh_kind", "bivalve_fan"))
-	var c1 := Color(String(idef.get("color", "#68B4C4")))
-	var c2 := Color(String(idef.get("accent", "#FAF4E6")))
-	match mk:
-		"bivalve_fan":
-			_add_cyl(root, Vector3(0.0, 0.18, 0.0), 0.34, 0.30, 0.16, c1)
-			for rib in range(-2, 3):
-				_add_box(root, Vector3(float(rib) * 0.10, 0.25, 0.04), Vector3(0.05, 0.08, 0.50), c2, Vector3(0.0, float(rib) * 0.18, 0.0))
-			_add_box(root, Vector3(0.0, 0.14, -0.28), Vector3(0.32, 0.12, 0.12), c1)
-			if item_id == "sea_pearl_oyster":
-				_add_sphere(root, Vector3(0.0, 0.26, 0.08), 0.11, Color("#FAF6EE"))
-		"star_echino":
-			if item_id in ["sea_sea_urchin", "sea_slate_pencil_urchin"]:
-				_add_sphere(root, Vector3(0.0, 0.24, 0.0), 0.20, c1)
-				var sp_n := 10 if item_id == "sea_slate_pencil_urchin" else 14
-				for si in range(sp_n):
-					var sa := float(si) * TAU / float(sp_n)
-					var sy := 0.24 + (0.12 if si % 2 == 0 else -0.02)
-					_add_box(root, Vector3(cos(sa) * 0.24, sy, sin(sa) * 0.24), Vector3(0.24, 0.055 if item_id == "sea_slate_pencil_urchin" else 0.035, 0.055 if item_id == "sea_slate_pencil_urchin" else 0.035), c2, Vector3(0.0, -sa, 0.32))
-			elif item_id == "sea_sand_dollar_live":
-				_add_cyl(root, Vector3(0.0, 0.10, 0.0), 0.34, 0.32, 0.09, c1)
-				for pi in range(5):
-					var pa := float(pi) * TAU / 5.0
-					_add_box(root, Vector3(cos(pa) * 0.14, 0.15, sin(pa) * 0.14), Vector3(0.16, 0.03, 0.06), c2, Vector3(0.0, -pa, 0.0))
-			else:
-				_add_sphere(root, Vector3(0.0, 0.16, 0.0), 0.14, c1)
-				for ai in range(5):
-					var aa := float(ai) * TAU / 5.0
-					_add_box(root, Vector3(cos(aa) * 0.22, 0.14, sin(aa) * 0.22), Vector3(0.32, 0.09, 0.12), c1, Vector3(0.0, -aa, 0.0))
-					_add_sphere(root, Vector3(cos(aa) * 0.18, 0.20, sin(aa) * 0.18), 0.04, c2)
-		"cephalopod":
-			_add_sphere(root, Vector3(0.0, 0.42, 0.0), 0.24, c1)
-			_add_sphere(root, Vector3(-0.10, 0.38, 0.20), 0.055, Color("#FAF4E6"))
-			_add_sphere(root, Vector3(0.10, 0.38, 0.20), 0.055, Color("#FAF4E6"))
-			_add_sphere(root, Vector3(-0.10, 0.38, 0.24), 0.028, Color("#352826"))
-			_add_sphere(root, Vector3(0.10, 0.38, 0.24), 0.028, Color("#352826"))
-			for ti in range(8):
-				var ta := float(ti) * TAU / 8.0
-				_add_box(root, Vector3(cos(ta) * 0.24, 0.14, sin(ta) * 0.24), Vector3(0.24, 0.08, 0.08), c1 if ti % 2 == 0 else c2, Vector3(0.0, -ta, -0.35))
-		"crustacean_crab":
-			var leg_scale := 1.45 if item_id == "sea_spider_crab" else 1.0
-			_add_box(root, Vector3(0.0, 0.26 * leg_scale, 0.0), Vector3(0.42, 0.18, 0.32), c1)
-			_add_box(root, Vector3(-0.26, 0.28 * leg_scale, 0.24), Vector3(0.16, 0.12, 0.18), c2)
-			_add_box(root, Vector3(0.26, 0.28 * leg_scale, 0.24), Vector3(0.16, 0.12, 0.18), c2)
-			for side in [-1.0, 1.0]:
-				for li in range(4):
-					var lz := -0.14 + float(li) * 0.10
-					_add_box(root, Vector3(side * 0.34 * leg_scale, 0.16 * leg_scale, lz), Vector3(0.32 * leg_scale, 0.055, 0.055), c1, Vector3(0.0, 0.0, -side * 0.45))
-		"shrimp_isopod":
-			for seg in range(5):
-				var sz_f := 1.0 - float(seg) * 0.11
-				_add_box(root, Vector3(0.0, 0.22 - float(seg) * 0.015, -0.24 + float(seg) * 0.13), Vector3(0.30 * sz_f, 0.16 * sz_f, 0.12), c1 if seg % 2 == 0 else c2)
-			_add_box(root, Vector3(-0.10, 0.24, 0.40), Vector3(0.03, 0.03, 0.28), c2, Vector3(0.0, -0.25, 0.0))
-			_add_box(root, Vector3(0.10, 0.24, 0.40), Vector3(0.03, 0.03, 0.28), c2, Vector3(0.0, 0.25, 0.0))
-		"nautilus_spiral":
-			_add_cyl(root, Vector3(0.0, 0.28, 0.0), 0.28, 0.26, 0.20, c1)
-			for st in range(5):
-				var sa := float(st) * TAU / 5.0
-				_add_box(root, Vector3(cos(sa) * 0.14, 0.38, sin(sa) * 0.14), Vector3(0.22, 0.04, 0.06), c2, Vector3(0.0, -sa, 0.0))
-		"flora_grape_kelp":
-			if item_id == "sea_grapes":
-				for gx in [-0.10, 0.10]:
-					_add_cyl(root, Vector3(gx, 0.28, 0.0), 0.03, 0.025, 0.48, c1)
-					for gi in range(6):
-						var ga := float(gi) * 1.15
-						_add_sphere(root, Vector3(gx + cos(ga) * 0.08, 0.14 + float(gi) * 0.07, sin(ga) * 0.08), 0.055, c2 if gi % 2 == 0 else c1)
-			elif item_id == "sea_anemone":
-				_add_cyl(root, Vector3(0.0, 0.18, 0.0), 0.22, 0.26, 0.28, c1)
-				for ti in range(8):
-					var ta := float(ti) * TAU / 8.0
-					_add_box(root, Vector3(cos(ta) * 0.18, 0.38, sin(ta) * 0.18), Vector3(0.06, 0.22, 0.06), c2, Vector3(sin(ta) * 0.38, 0.0, -cos(ta) * 0.38))
-			else:
-				_add_box(root, Vector3(-0.08, 0.32, 0.0), Vector3(0.20, 0.56, 0.06), c1, Vector3(0.0, 0.18, 0.14))
-				_add_box(root, Vector3(0.10, 0.30, 0.04), Vector3(0.18, 0.50, 0.06), c2, Vector3(0.0, -0.22, -0.16))
-		_:
-			if item_id == "sea_spotted_garden_eel":
-				_add_cyl(root, Vector3(0.0, 0.26, 0.0), 0.075, 0.065, 0.48, c1)
-				_add_sphere(root, Vector3(0.06, 0.50, 0.04), 0.085, c1)
-				for dy in [0.16, 0.28, 0.40]:
-					_add_sphere(root, Vector3(0.0, dy, 0.06), 0.032, c2)
-			else:
-				_add_sphere(root, Vector3(0.0, 0.42, 0.0), 0.24, c1)
-				_add_cyl(root, Vector3(0.0, 0.42, 0.0), 0.14, 0.14, 0.08, c2)
-				for ti in range(4):
-					var ta := float(ti) * TAU / 4.0
-					_add_box(root, Vector3(cos(ta) * 0.12, 0.18, sin(ta) * 0.12), Vector3(0.035, 0.28, 0.035), c2)
-
-
 static func _build_specimen_trophy(root: Node3D, item_id: String, idef: Dictionary, db: IsleContentDBScript, catalog: ValleyCatalog = null) -> void:
 	# Stepped walnut trophy plinth + golden brass nameplate + species-exact specimen:
-	# Fish trophies mount crisp 2D pixel fish; Bug trophies mount real sculpted 3D procedural bugs!
+	# Fish trophies mount crisp 2D pixel fish fitted to plinth width; Bug trophies mount real sculpted 3D procedural bugs!
 	_add_box(root, Vector3(0.0, 0.05, 0.0), Vector3(0.62, 0.10, 0.46), Color("#5E3E2E"))
 	_add_box(root, Vector3(0.0, 0.13, 0.0), Vector3(0.52, 0.08, 0.38), Color("#7D543D"))
 	_add_box(root, Vector3(0.0, 0.08, 0.235), Vector3(0.26, 0.065, 0.03), Color("#EAC465"))
 	_add_cyl(root, Vector3(0.0, 0.24, 0.0), 0.024, 0.030, 0.16, Color("#D8B058"))
+	SeasonalForgeScript.merge_static_primitives(root, "TrophyPlinth", false)
+	root.set_meta("is_specimen_trophy", true)
 	var c_id := String(idef.get("specimen_critter_id", ""))
 	if c_id.is_empty():
 		if item_id.begins_with("model_fish_"):
@@ -2021,19 +1813,28 @@ static func _build_specimen_trophy(root: Node3D, item_id: String, idef: Dictiona
 			c_id = item_id.substr("model_".length())
 	if not c_id.is_empty() and db != null and db.has_item(c_id):
 		if c_id.begins_with("bug_") or db.get_item_category(c_id) == "bug":
-			var sub3d = _bug_3d().build_bug_node(c_id, db.get_bug(c_id), catalog, true)
+			var sub3d = Bug3DScript.build_bug_node(c_id, db.get_bug(c_id), catalog, true, false)
 			sub3d.position = Vector3(0.0, 0.28, 0.0)
 			sub3d.scale = Vector3.ONE * 1.15
 			root.add_child(sub3d)
 			root.set_meta("critter_3d", true)
-			root.set_meta("is_specimen_trophy", true)
 		else:
-			var sub = _critter_sprite_forge().build_world_billboard_node(c_id, db)
+			var sub = CritterSpriteForgeScript.build_world_billboard_node(c_id, db)
+			# Fit fish billboard cleanly atop the 0.62m walnut plinth (prevents 3.5m oarfish overhang)
+			var max_w := 0.0
+			for ch_m in sub.find_children("*", "MeshInstance3D", true, false):
+				var mi_b := ch_m as MeshInstance3D
+				if mi_b != null and mi_b.mesh != null:
+					var bb := mi_b.mesh.get_aabb()
+					max_w = maxf(max_w, bb.size.x * absf(mi_b.scale.x))
+			if max_w > 0.72:
+				sub.scale = Vector3.ONE * (0.72 / max_w)
 			sub.position = Vector3(0.0, 0.24, 0.0)
+			sub.set_meta("critter_2d_billboard", true)
 			root.add_child(sub)
-			root.set_meta("critter_2d_billboard", true)
 	else:
-		_add_sphere(root, Vector3(0.0, 0.34, 0.0), 0.20, Color(String(idef.get("color", "#EAC465"))))
+		var col_s := String(idef.get("color", "#EAC465"))
+		_add_sphere(root, Vector3(0.0, 0.34, 0.0), 0.20, Color.html(col_s) if Color.html_is_valid(col_s) else Color("#EAC465"))
 
 
 static func _build_lily_of_valley(root: Node3D, is_planted_outdoor: bool = false, catalog: ValleyCatalog = null) -> void:
@@ -2097,21 +1898,39 @@ static func _build_hha_award(root: Node3D, item_id: String) -> void:
 		_add_box(root, Vector3(0.14 * t_sc, 0.22 * t_sc, 0.14 * t_sc), Vector3(0.05, 0.18, 0.02) * t_sc, Color("#E5816E"), Vector3(0.0, 0.0, -0.24))
 
 
+static func _parse_hex_col(hex_s: String, fallback: Color) -> Color:
+	return Color.html(hex_s) if Color.html_is_valid(hex_s) else fallback
+
+
 static func build_song_cover_image(song_def: Dictionary) -> Image:
 	## Procedural 16x16 pastel geometric vinyl sleeve artwork (shared by 3D vinyl models & IsleConcertModal!).
 	## Strictly zero #000000 pixels!
 	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
 	var cov: Dictionary = song_def.get("cover", {}) as Dictionary
-	var bg := Color.html(String(cov.get("bg", "#EAF3F8")))
-	var ca := Color.html(String(cov.get("a", "#68AEA8")))
-	var cb := Color.html(String(cov.get("b", "#F08A5D")))
+	var bg := _parse_hex_col(String(cov.get("bg", "#EAF3F8")), Color("#EAF3F8"))
+	var ca := _parse_hex_col(String(cov.get("a", "#68AEA8")), Color("#68AEA8"))
+	var cb := _parse_hex_col(String(cov.get("b", "#F08A5D")), Color("#F08A5D"))
 	var bd := Color("#422A2D")
 	var motif := String(cov.get("motif", "wave_sun"))
 	img.fill(bg)
+	var rb_cols: Array[Color] = [Color("#E45B49"), Color("#F2A846"), Color("#F5DC62"), Color("#6BC484"), Color("#66A8D8")]
 	for y in range(16):
 		for x in range(16):
 			if x == 0 or y == 0 or x == 15 or y == 15:
 				img.set_pixel(x, y, bd)
+				continue
+			if motif == "rainbow_guitar":
+				# Diagonal rainbow arc bands behind a warm acoustic guitar silhouette
+				var diag := x + y
+				if diag >= 5 and diag <= 14:
+					var bi := clampi((diag - 5) / 2, 0, rb_cols.size() - 1)
+					img.set_pixel(x, y, rb_cols[bi])
+				var gx := x - 6
+				var gy := y - 10
+				if gx * gx + gy * gy <= 7:
+					img.set_pixel(x, y, Color("#D89A58") if (gx * gx + gy * gy > 1) else Color("#422A2D"))
+				elif abs((x - 6) + (y - 10)) <= 0 and x >= 8 and x <= 13 and y >= 3 and y <= 8:
+					img.set_pixel(x, y, Color("#7A4E34"))
 				continue
 			var draw_a := false
 			var draw_b := false
@@ -2164,65 +1983,38 @@ static func _build_music_record(root: Node3D, item_id: String, db: IsleContentDB
 	## Carbon M6 §2.4: Vintage 16x16 pastel geometric record sleeve + warm plum charcoal #2F282A vinyl disc (ZERO pure black!).
 	var song_id := item_id.trim_prefix("music_")
 	var sdef: Dictionary = db.get_song_def(song_id) if (db != null and db.has_method("get_song_def")) else {}
-	var cov_img := build_song_cover_image(sdef)
-	var cov_tex := ImageTexture.create_from_image(cov_img)
-	# Oak tabletop display easel bar
+	var smat: StandardMaterial3D = _song_cover_mat_cache.get(song_id, null) as StandardMaterial3D
+	if smat == null:
+		var cov_img := build_song_cover_image(sdef)
+		var cov_tex := ImageTexture.create_from_image(cov_img)
+		smat = StandardMaterial3D.new()
+		smat.albedo_texture = cov_tex
+		smat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+		smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		smat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_song_cover_mat_cache[song_id] = smat
+	if _song_cover_quad == null:
+		_song_cover_quad = QuadMesh.new()
+		_song_cover_quad.size = Vector2(0.49, 0.49)
+	# Oak tabletop display easel bar + square vintage paper sleeve + protruding vinyl disc
 	_add_box(root, Vector3(0.0, 0.025, 0.0), Vector3(0.56, 0.05, 0.14), Color("#C99862"))
-	# Square vintage paper sleeve body + crisp UNSHADED front/back 16x16 pixel artwork quads (zero light washout!)
 	_add_box(root, Vector3(-0.06, 0.29, 0.0), Vector3(0.50, 0.50, 0.036), Color("#E8DFC8"))
-	var smat := StandardMaterial3D.new()
-	smat.albedo_texture = cov_tex
-	smat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	smat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	var qm := QuadMesh.new()
-	qm.size = Vector2(0.49, 0.49)
+	_add_m7_cyl(root, Vector3(0.14, 0.29, -0.004), 0.22, 0.22, 0.018, Color("#2F282A"), Vector3(90.0, 0.0, 0.0), 16)
+	_add_m7_cyl(root, Vector3(0.14, 0.29, -0.004), 0.16, 0.16, 0.020, Color("#463D40"), Vector3(90.0, 0.0, 0.0), 16)
+	var lbl_col := _parse_hex_col(String((sdef.get("cover", {}) as Dictionary).get("b", "#F08A5D")), Color("#F08A5D"))
+	_add_m7_cyl(root, Vector3(0.14, 0.29, -0.004), 0.075, 0.075, 0.024, lbl_col, Vector3(90.0, 0.0, 0.0), 12)
+	SeasonalForgeScript.merge_static_primitives(root, "VinylDiscBody", false)
 	var front_art := MeshInstance3D.new()
-	front_art.mesh = qm
+	front_art.mesh = _song_cover_quad
 	front_art.position = Vector3(-0.06, 0.29, 0.020)
 	front_art.material_override = smat
 	root.add_child(front_art)
 	var back_art := MeshInstance3D.new()
-	back_art.mesh = qm
+	back_art.mesh = _song_cover_quad
 	back_art.position = Vector3(-0.06, 0.29, -0.020)
 	back_art.rotation_degrees = Vector3(0.0, 180.0, 0.0)
 	back_art.material_override = smat
 	root.add_child(back_art)
-	# Protruding warm plum charcoal vinyl disc (#2F282A) + groove highlight (#463D40) + accent center label!
-	var disc := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.22; cm.bottom_radius = 0.22; cm.height = 0.018; cm.radial_segments = 16
-	disc.mesh = cm
-	disc.position = Vector3(0.14, 0.29, -0.004)
-	disc.rotation_degrees = Vector3(90.0, 0.0, 0.0)
-	var dmat := StandardMaterial3D.new()
-	dmat.albedo_color = Color("#2F282A")
-	dmat.roughness = 0.52
-	disc.material_override = dmat
-	root.add_child(disc)
-	var sheen := MeshInstance3D.new()
-	var sm2 := CylinderMesh.new()
-	sm2.top_radius = 0.16; sm2.bottom_radius = 0.16; sm2.height = 0.020; sm2.radial_segments = 16
-	sheen.mesh = sm2
-	sheen.position = Vector3(0.14, 0.29, -0.004)
-	sheen.rotation_degrees = Vector3(90.0, 0.0, 0.0)
-	var shmat := StandardMaterial3D.new()
-	shmat.albedo_color = Color("#463D40")
-	shmat.roughness = 0.45
-	sheen.material_override = shmat
-	root.add_child(sheen)
-	var lbl_col := Color.html(String((sdef.get("cover", {}) as Dictionary).get("b", "#F08A5D")))
-	var lbl := MeshInstance3D.new()
-	var lm := CylinderMesh.new()
-	lm.top_radius = 0.075; lm.bottom_radius = 0.075; lm.height = 0.024; lm.radial_segments = 12
-	lbl.mesh = lm
-	lbl.position = Vector3(0.14, 0.29, -0.004)
-	lbl.rotation_degrees = Vector3(90.0, 0.0, 0.0)
-	var lmat := StandardMaterial3D.new()
-	lmat.albedo_color = lbl_col
-	lmat.roughness = 0.72
-	lbl.material_override = lmat
-	root.add_child(lbl)
 
 
 # ==============================================================================
@@ -2232,22 +2024,6 @@ static func _build_music_record(root: Node3D, item_id: String, db: IsleContentDB
 
 static func _m7_safe_col(c: Color) -> Color:
 	return Color(maxf(c.r, 0.16), maxf(c.g, 0.12), maxf(c.b, 0.12), c.a)
-
-
-static func _m7_flower_palette(color_key: String) -> Array[Color]:
-	## Returns [c_main, c_hi, c_shade] — ZERO pure black (velvet dark plum #46282E for black flowers!).
-	match color_key:
-		"red": return [Color("#D8524B"), Color("#EE786E"), Color("#9E3436")]
-		"yellow": return [Color("#ECC448"), Color("#FCE078"), Color("#C29232")]
-		"white": return [Color("#FAF4E6"), Color("#FFFDF8"), Color("#DDD4C2")]
-		"orange": return [Color("#EE8A3A"), Color("#F8B264"), Color("#B85A2A")]
-		"pink": return [Color("#F094A8"), Color("#FAC0CE"), Color("#C4647C")]
-		"purple": return [Color("#9674B8"), Color("#BC9EE0"), Color("#664A88")]
-		"blue": return [Color("#4C82C8"), Color("#7EB0EE"), Color("#34568C")]
-		"black": return [Color("#46282E"), Color("#683A42"), Color("#331E23")]
-		"green": return [Color("#7EC26E"), Color("#A6E08E"), Color("#528C4A")]
-		"gold": return [Color("#EAC465"), Color("#FFF3B8"), Color("#B88834")]
-	return [Color("#D8524B"), Color("#EE786E"), Color("#9E3436")]
 
 
 static func _add_m7_petal_box(parent: Node3D, pos: Vector3, sz: Vector3, col: Color, rot_deg: Vector3 = Vector3.ZERO, emissive_col: Color = Color(0, 0, 0, 0), emissive_e: float = 0.0, metallic: float = 0.0) -> MeshInstance3D:
@@ -2263,7 +2039,7 @@ static func _add_m7_petal_box(parent: Node3D, pos: Vector3, sz: Vector3, col: Co
 	mat.metallic = metallic
 	if emissive_e > 0.01:
 		mat.emission_enabled = true
-		mat.emission = emissive_col
+		mat.emission = _m7_safe_col(emissive_col if emissive_col.a > 0.01 else col)
 		mat.emission_energy_multiplier = emissive_e
 	mi.material_override = mat
 	parent.add_child(mi)
@@ -2304,7 +2080,7 @@ static func _add_m7_sphere_scaled(parent: Node3D, pos: Vector3, r: float, sc: Ve
 	mat.metallic = metallic
 	if emissive_e > 0.01:
 		mat.emission_enabled = true
-		mat.emission = emissive_col
+		mat.emission = _m7_safe_col(emissive_col if emissive_col.a > 0.01 else col)
 		mat.emission_energy_multiplier = emissive_e
 	mi.material_override = mat
 	parent.add_child(mi)
@@ -2323,12 +2099,6 @@ static func _build_m7_seed_or_start(root: Node3D, item_id: String, idef: Diction
 static func build_planted_crop_node(crop_type: String, stage: int, yield_count: int, is_watered: bool, produce_id: String = "", is_wilted: bool = false, is_lush: bool = false, catalog: ValleyCatalog = null) -> Node3D:
 	## 6 sculpted crops across 4 growth stages + dry/wet/wilted/lush soil & wind-sway foliage + exact 1/2/3 yields!
 	return IslePlant3DScript.build_planted_crop(crop_type, stage, yield_count, is_watered, produce_id, is_wilted, is_lush, catalog)
-
-
-static func _build_ribbed_pumpkin(root: Node3D, pos: Vector3, rad: float, col: Color) -> void:
-	for i in range(3):
-		_add_m7_sphere_scaled(root, pos, rad, Vector3(1.08, 0.82, 0.76), col, Vector3(0.0, float(i) * 60.0, 0.0))
-	_add_m7_cyl(root, pos + Vector3(0.0, rad * 0.85, 0.0), 0.025, 0.042, rad * 0.45, Color("#6E5238"), Vector3(12.0, 0.0, 8.0))
 
 
 static func _build_harvested_crop(root: Node3D, item_id: String, catalog: ValleyCatalog = null) -> void:
@@ -2354,6 +2124,8 @@ static func _build_cooked_dish(root: Node3D, item_id: String) -> void:
 		_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.16, 0.15, 0.32, fill_c, Vector3.ZERO, 12)
 		_add_m7_cyl(root, Vector3(0.0, 0.36, 0.0), 0.17, 0.17, 0.06, Color("#EAC465"), Vector3.ZERO, 12)
 		_add_m7_petal_box(root, Vector3(0.0, 0.18, 0.155), Vector3(0.14, 0.10, 0.02), Color("#FAF4E6"))
+		if HOT_STEAM_DISH_IDS.has(item_id):
+			_attach_coffee_steam_quads(root, Vector3(0.0, 0.42, 0.0), 0.80)
 		return
 	if is_pot:
 		var pot_c := Color("#3E424E") if item_id == "dish_seafood_ajillo" else (Color("#B8644A") if item_id == "dish_carrot_potage" else Color("#FAF6EE"))
@@ -2442,6 +2214,40 @@ static func _build_gyroid_fragment(root: Node3D) -> void:
 	_add_m7_petal_box(root, Vector3(0.06, 0.17, 0.12), Vector3(0.045, 0.045, 0.04), Color("#332425"))
 
 
+const GYROID_VARIANT_COLORS := {
+	"sky": Color("#7EB8D4"),
+	"mint": Color("#88C4A8"),
+	"cream": Color("#EFE6D2"),
+	"terracotta": Color("#C87454"),
+	"moss": Color("#689862"),
+	"oak": Color("#C49460"),
+	"walnut": Color("#7A5238"),
+	"ochre": Color("#E0B24C"),
+	"rose": Color("#D48A9E"),
+	"amber": Color("#DF9C48"),
+	"ivory": Color("#F4ECE0"),
+	"sage": Color("#8EB89A"),
+	"olive": Color("#8C9A52"),
+	"slate": Color("#6E7E90"),
+	"clay": Color("#B87654"),
+	"rust": Color("#B4543E"),
+	"bronze": Color("#9E7246"),
+	"celadon": Color("#8EC4B4"),
+	"cobalt": Color("#547EB8"),
+	"pearl": Color("#EAE6EC"),
+	"apricot": Color("#F0A878"),
+	"brass": Color("#D8B454"),
+	"copper": Color("#C87852"),
+	"verdigris": Color("#5CA898"),
+	"gold": Color("#F0C84C"),
+	"lemon": Color("#F2DA64"),
+	"teal": Color("#4E9CA4"),
+	"berry": Color("#B85878"),
+	"coral": Color("#D87872"),
+	"espresso": Color("#78503C"),
+}
+
+
 static func _build_gyroid_sculpture(root: Node3D, item_id: String, variant_override: String = "") -> void:
 	## Carbon §2.3: 9 musical gyroids with standard 4-pivot rig (`BodyPivot`, `HeadCrownPivot`, `LeftArmPivot`, `RightArmPivot`) & #332425 face!
 	var main_c := Color("#DFB48C")
@@ -2450,20 +2256,20 @@ static func _build_gyroid_sculpture(root: Node3D, item_id: String, variant_overr
 	match item_id:
 		"gyroid_bubbloid": main_c = Color("#7EB8D4"); hi_c = Color("#CBE8F6"); crown_c = Color("#FAF6EE")
 		"gyroid_woodtok": main_c = Color("#689862"); hi_c = Color("#98C882"); crown_c = Color("#F29AB0")
-		"gyroid_marimba": main_c = Color("#E6BE5A"); hi_c = Color("#FCE494"); crown_c = Color("#C87454")
+		"gyroid_marimba": main_c = Color("#C89EB8"); hi_c = Color("#EED8E6"); crown_c = Color("#EAC465")
 		"gyroid_shaker": main_c = Color("#E6BE5A"); hi_c = Color("#FCE494"); crown_c = Color("#6EAE5A")
 		"gyroid_bassboom": main_c = Color("#C87454"); hi_c = Color("#E6A27C"); crown_c = Color("#F6EFE0")
 		"gyroid_ocarina": main_c = Color("#8EB89A"); hi_c = Color("#C4E0C8"); crown_c = Color("#5B886C")
 		"gyroid_chimebell": main_c = Color("#DFB48C"); hi_c = Color("#FAF0DC"); crown_c = Color("#EAC465")
-		"gyroid_springboing": main_c = Color("#C89EB8"); hi_c = Color("#EED8E6"); crown_c = Color("#FFF0B8")
+		"gyroid_springboing": main_c = Color("#F0A858"); hi_c = Color("#FCE0A8"); crown_c = Color("#FFF0B8")
 		"gyroid_beidou": main_c = Color("#78503C"); hi_c = Color("#38645E"); crown_c = Color("#EAC465")
-	if not variant_override.is_empty():
-		match variant_override.to_lower():
-			"mint", "sage", "celadon": main_c = Color("#88B89A")
-			"cream", "ivory", "pearl": main_c = Color("#EAE0CC")
-			"sky", "cobalt", "teal": main_c = Color("#6CA2C8")
-			"coral", "berry", "rose": main_c = Color("#D87872")
-			"walnut", "bronze", "rust": main_c = Color("#8C5840")
+	var vkey := variant_override.strip_edges().to_lower()
+	if not vkey.is_empty() and GYROID_VARIANT_COLORS.has(vkey):
+		main_c = GYROID_VARIANT_COLORS[vkey] as Color
+		if not (item_id == "gyroid_beidou" and vkey == "espresso"):
+			hi_c = main_c.lightened(0.28)
+		if vkey in ["brass", "copper", "verdigris", "gold", "bronze"]:
+			crown_c = main_c.lightened(0.18)
 
 	_add_m7_cyl(root, Vector3(0.0, 0.02, 0.0), 0.18, 0.19, 0.04, Color("#9E7458"), Vector3.ZERO, 12)
 	var body := Node3D.new()
@@ -2505,27 +2311,32 @@ static func _build_gyroid_sculpture(root: Node3D, item_id: String, variant_overr
 		arm.position = Vector3(float(side_i) * (body_r + 0.03), 0.28, 0.02)
 		body.add_child(arm)
 		_add_m7_cyl(arm, Vector3(float(side_i) * 0.05, 0.0, 0.0), 0.035, 0.04, 0.14, main_c, Vector3(0, 0, float(side_i) * 52.0))
+	SeasonalForgeScript.merge_static_primitives(body, "GyroidBodyMesh", false)
+	SeasonalForgeScript.merge_static_primitives(crown, "GyroidCrownMesh", false)
 
 
 static func _attach_coffee_steam_quads(parent: Node3D, pos: Vector3, sc: float = 1.0) -> void:
-	var sh := load("res://shaders/coffee_steam.gdshader") as Shader
-	if sh == null:
-		return
-	var mat := ShaderMaterial.new()
-	mat.shader = sh
-	var qm := QuadMesh.new()
-	qm.size = Vector2(0.24 * sc, 0.40 * sc)
+	if _steam_mat == null:
+		var sh := load("res://shaders/coffee_steam.gdshader") as Shader
+		if sh == null:
+			return
+		_steam_mat = ShaderMaterial.new()
+		_steam_mat.shader = sh
+	if _steam_quad == null:
+		_steam_quad = QuadMesh.new()
+		_steam_quad.size = Vector2(0.24, 0.40)
 	for i in range(2):
 		var mi := MeshInstance3D.new()
-		mi.mesh = qm
+		mi.mesh = _steam_quad
 		mi.position = pos
+		mi.scale = Vector3(sc, sc, 1.0)
 		mi.rotation_degrees.y = 45.0 if i == 0 else -45.0
-		mi.material_override = mat
+		mi.material_override = _steam_mat
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		parent.add_child(mi)
 
 
-static func _build_cafe_item_or_prop(root: Node3D, item_id: String, catalog: ValleyCatalog = null) -> void:
+static func _build_cafe_item_or_prop(root: Node3D, item_id: String, catalog: ValleyCatalog = null, spawn_lights: bool = true) -> void:
 	## Carbon §3.2 & §3.5: Cafe brews, takeout cup, 4 patron reward furniture, and 6 interior bar sculptures!
 	match item_id:
 		"cafe_takeout_coffee", "cafe_takeout_tide":
@@ -2650,11 +2461,13 @@ static func _build_cafe_item_or_prop(root: Node3D, item_id: String, catalog: Val
 					_add_m7_cyl(root, Vector3(mx, sy + 0.13, 0.06), 0.09, 0.08, 0.18, mug_cols[(mi + row_i) % mug_cols.size()])
 		"furn_cafe_pendant_trio":
 			for px in [-1.52, 1.52]:
-				_add_m7_cyl(root, Vector3(px, 3.65, -0.18), 0.018, 0.018, 0.9, Color("#EAC465"), Vector3.ZERO, 8, 0.42)
-				_add_m7_cyl(root, Vector3(px, 3.22, -0.18), 0.08, 0.24, 0.18, Color("#FFCA68"), Vector3.ZERO, 12)
+				_add_m7_cyl(root, Vector3(px, 3.35, -0.18), 0.018, 0.018, 0.72, Color("#EAC465"), Vector3.ZERO, 8, 0.42)
+				_add_m7_cyl(root, Vector3(px, 2.94, -0.18), 0.08, 0.24, 0.18, Color("#FFCA68"), Vector3.ZERO, 12, 0.0, Color("#FFD478"), 0.48)
+			SeasonalForgeScript.merge_static_primitives(root, "CafePendantMesh", false)
+			if spawn_lights:
 				var pl := OmniLight3D.new()
-				pl.position = Vector3(px, 2.95, -0.10)
-				pl.light_color = Color("#FFB454"); pl.light_energy = 0.52; pl.omni_range = 4.2; pl.omni_attenuation = 1.7
+				pl.position = Vector3(0.0, 2.72, -0.10)
+				pl.light_color = Color("#FFB454"); pl.light_energy = 0.62; pl.omni_range = 5.4; pl.omni_attenuation = 1.6
 				root.add_child(pl)
 
 
@@ -2676,12 +2489,7 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 			_add_m7_petal_box(root, Vector3(-0.17, 0.11, 0.0), Vector3(0.10, 0.12, 0.08), Color("#F8D466"))
 			_add_m7_petal_box(root, Vector3(0.17, 0.11, 0.0), Vector3(0.10, 0.12, 0.08), Color("#F8D466"))
 		return true
-	if item_id == "item_magic_gift_sack":
-		_add_m7_cyl(root, Vector3(0.0, 0.22, 0.0), 0.20, 0.26, 0.42, Color("#D85858"))
-		_add_m7_cyl(root, Vector3(0.0, 0.42, 0.0), 0.14, 0.14, 0.06, Color("#F8D466"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.50, 0.0), Vector3(0.26, 0.12, 0.22), Color("#FAF4E6"))
-		return true
-	if item_id in ["item_glow_lightstick", "toy_red_sparkler", "toy_blue_sparkler", "toy_fountain_firework", "toy_bubble_blower", "toy_pinwheel", "toy_uchiwa_fan"]:
+	if item_id in ["toy_red_sparkler", "toy_blue_sparkler", "toy_fountain_firework", "toy_bubble_blower"]:
 		if item_id == "toy_fountain_firework":
 			# Striped cylindrical firework mortar fountain + golden fuse spark
 			_add_m7_cyl(root, Vector3(0.0, 0.14, 0.0), 0.14, 0.17, 0.28, Color("#E55A4E"))
@@ -2701,22 +2509,10 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 			_add_m7_petal_box(root, Vector3(0.075, 0.44, 0.0), Vector3(0.035, 0.14, 0.035), Color("#F08A5D"))
 			return true
 		_add_m7_cyl(root, Vector3(0.0, 0.16, 0.0), 0.035, 0.035, 0.30, Color("#5E4438"))
-		if item_id == "toy_pinwheel":
-			_add_m7_petal_box(root, Vector3(0.0, 0.36, 0.04), Vector3(0.32, 0.09, 0.04), Color("#F08A5D"), Vector3(0.0, 0.0, 35.0))
-			_add_m7_petal_box(root, Vector3(0.0, 0.36, 0.04), Vector3(0.09, 0.32, 0.04), Color("#8FD6A0"), Vector3(0.0, 0.0, 35.0))
-		elif item_id == "toy_uchiwa_fan":
-			_add_m7_cyl(root, Vector3(0.0, 0.36, 0.0), 0.19, 0.19, 0.04, Color("#8FD6A0"), Vector3(90.0, 0.0, 0.0))
-			_add_m7_cyl(root, Vector3(0.0, 0.36, 0.01), 0.11, 0.11, 0.05, Color("#FAF4E6"), Vector3(90.0, 0.0, 0.0))
-		elif item_id == "item_glow_lightstick":
-			# Sleek glowing concert/NYE neon baton with distinct guard ring & emissive glow!
-			_add_m7_cyl(root, Vector3(0.0, 0.28, 0.0), 0.065, 0.065, 0.04, Color("#F8D466"), Vector3.ZERO, 10, 0.45)
-			_add_m7_cyl(root, Vector3(0.0, 0.44, 0.0), 0.055, 0.055, 0.28, Color("#8FD6A0"), Vector3.ZERO, 10, 0.0, Color("#98F0B4"), 0.88)
-			_add_m7_cyl(root, Vector3(0.0, 0.59, 0.0), 0.050, 0.030, 0.05, Color("#FAF4E6"), Vector3.ZERO, 10, 0.0, Color("#F8F4D8"), 0.55)
-		else:
-			# Handheld sparkler wand with glowing star burst tip
-			_add_m7_cyl(root, Vector3(0.0, 0.34, 0.0), 0.022, 0.022, 0.22, Color("#A8A39A"))
-			_add_m7_petal_box(root, Vector3(0.0, 0.48, 0.0), Vector3(0.24, 0.06, 0.06), main_c, Vector3(0.0, 0.0, 25.0))
-			_add_m7_petal_box(root, Vector3(0.0, 0.48, 0.0), Vector3(0.06, 0.24, 0.06), Color("#FFE278"), Vector3(0.0, 0.0, 25.0))
+		# Handheld sparkler wand with glowing star burst tip
+		_add_m7_cyl(root, Vector3(0.0, 0.34, 0.0), 0.022, 0.022, 0.22, Color("#A8A39A"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.48, 0.0), Vector3(0.24, 0.06, 0.06), main_c, Vector3(0.0, 0.0, 25.0))
+		_add_m7_petal_box(root, Vector3(0.0, 0.48, 0.0), Vector3(0.06, 0.24, 0.06), Color("#FFE278"), Vector3(0.0, 0.0, 25.0))
 		return true
 	if item_id == "item_sparkling_cider":
 		_add_m7_cyl(root, Vector3(0.0, 0.04, 0.0), 0.10, 0.10, 0.04, Color("#DFB553"))
@@ -2762,14 +2558,6 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 		_add_m7_petal_box(root, Vector3(0.0, 0.28, 0.045), Vector3(0.11, 0.11, 0.025), Color("#F8D466"), Vector3(0.0, 0.0, 45.0))
 		_add_m7_petal_box(root, Vector3(0.0, 0.06, 0.035), Vector3(0.24, 0.03, 0.02), Color("#F2C44E"))
 		return true
-	if item_id == "item_spring_lantern_hand":
-		# Wooden carrying handle + hanging emissive crimson palace lantern + gold endcaps & golden tassel!
-		_add_m7_cyl(root, Vector3(-0.14, 0.34, 0.0), 0.022, 0.022, 0.48, Color("#7A5236"), Vector3(0.0, 0.0, -35.0))
-		_add_m7_cyl(root, Vector3(0.08, 0.32, 0.0), 0.14, 0.14, 0.22, Color("#E54D42"), Vector3.ZERO, 12, 0.0, Color("#FF7448"), 0.85)
-		_add_m7_cyl(root, Vector3(0.08, 0.44, 0.0), 0.09, 0.09, 0.04, Color("#F8D466"), Vector3.ZERO, 10, 0.55)
-		_add_m7_cyl(root, Vector3(0.08, 0.20, 0.0), 0.09, 0.09, 0.04, Color("#F8D466"), Vector3.ZERO, 10, 0.55)
-		_add_m7_cyl(root, Vector3(0.08, 0.10, 0.0), 0.025, 0.045, 0.14, Color("#F2C44E"))
-		return true
 	if item_id == "furn_spring_kumquat_tree":
 		# Lucky New Year kumquat bonsai in crimson glazed pot dotted with bright golden kumquats!
 		_add_m7_cyl(root, Vector3(0.0, 0.14, 0.0), 0.24, 0.17, 0.26, Color("#C9423B"), Vector3.ZERO, 14)
@@ -2803,17 +2591,6 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 		_add_m7_petal_box(root, Vector3(0.0, 0.54, 0.055), Vector3(0.18, 0.18, 0.02), Color("#D6443C"), Vector3(0.0, 0.0, 45.0))
 		_add_m7_petal_box(root, Vector3(0.0, 0.54, 0.070), Vector3(0.09, 0.09, 0.02), Color("#F8D466"), Vector3(0.0, 0.0, 45.0))
 		return true
-	if item_id == "hat_lion_dance_hood":
-		# Sculpted auspicious lion-dance hood: crimson crown, fluffy cream mane, big gold eyes, horn & pom-pom!
-		_add_m7_petal_box(root, Vector3(0.0, 0.22, 0.0), Vector3(0.42, 0.36, 0.38), Color("#DE4B40"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.06, 0.0), Vector3(0.46, 0.10, 0.42), Color("#FAF4E6"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.39, 0.04), Vector3(0.24, 0.10, 0.22), Color("#F8D466"))
-		for sx in [-0.12, 0.12]:
-			_add_m7_cyl(root, Vector3(sx, 0.26, 0.19), 0.065, 0.065, 0.05, Color("#FAF4E6"), Vector3(90.0, 0.0, 0.0))
-			_add_m7_cyl(root, Vector3(sx, 0.26, 0.215), 0.035, 0.035, 0.04, Color("#2F2B25"), Vector3(90.0, 0.0, 0.0))
-			_add_m7_petal_box(root, Vector3(sx * 1.5, 0.42, -0.02), Vector3(0.10, 0.10, 0.06), Color("#F2C44E"))
-		_add_m7_cyl(root, Vector3(0.0, 0.16, 0.21), 0.06, 0.06, 0.06, Color("#8FD6A0"))
-		return true
 	if item_id == "furn_spring_lion_arch":
 		# Grand crimson & gold Chinese ceremonial archway with upturned eaves, Fu medallion & twin lanterns!
 		for sx in [-0.78, 0.78]:
@@ -2833,93 +2610,47 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 		_add_m7_petal_box(root, Vector3(0.09, 0.23, 0.05), Vector3(0.11, 0.07, 0.11), Color("#F4B852"))
 		_add_m7_petal_box(root, Vector3(0.0, 0.23, -0.09), Vector3(0.12, 0.07, 0.10), Color("#E66E5A"))
 		return true
-	if item_id in ["furn_spooky_arch", "furn_new_year_arch"]:
-		var pillar_c := Color("#F8D466") if item_id == "furn_new_year_arch" else Color("#E88A3E")
-		var trim_c := Color("#F08A5D") if item_id == "furn_new_year_arch" else Color("#5E4438")
-		_add_m7_petal_box(root, Vector3(-0.78, 0.72, 0.0), Vector3(0.28, 1.44, 0.28), pillar_c)
-		_add_m7_petal_box(root, Vector3(0.78, 0.72, 0.0), Vector3(0.28, 1.44, 0.28), pillar_c)
-		_add_m7_petal_box(root, Vector3(0.0, 1.48, 0.0), Vector3(1.94, 0.30, 0.32), pillar_c)
-		_add_m7_petal_box(root, Vector3(0.0, 1.68, 0.0), Vector3(0.56, 0.22, 0.36), trim_c)
-		return true
 	if item_id == "rug_fish_medallion":
-		# Genuine CIRCULAR braided ocean-tide medallion rug with raised cream-gold swimming fish emblem!
-		_add_m7_cyl(root, Vector3(0.0, 0.018, 0.0), 1.04, 1.06, 0.036, Color("#2E5C8A"), Vector3.ZERO, 20)
-		_add_m7_cyl(root, Vector3(0.0, 0.025, 0.0), 0.88, 0.88, 0.038, Color("#F6EFE0"), Vector3.ZERO, 20)
-		_add_m7_cyl(root, Vector3(0.0, 0.031, 0.0), 0.74, 0.74, 0.038, Color("#56A6C8"), Vector3.ZERO, 20)
+		# Genuine CIRCULAR braided ocean-tide medallion rug sized to fp=[2,2] (0.94m dia; zero indoor wall clip!)
+		var rs := 0.44
+		_add_m7_cyl(root, Vector3(0.0, 0.018, 0.0), 1.04 * rs, 1.06 * rs, 0.036, Color("#2E5C8A"), Vector3.ZERO, 20)
+		_add_m7_cyl(root, Vector3(0.0, 0.025, 0.0), 0.88 * rs, 0.88 * rs, 0.038, Color("#F6EFE0"), Vector3.ZERO, 20)
+		_add_m7_cyl(root, Vector3(0.0, 0.031, 0.0), 0.74 * rs, 0.74 * rs, 0.038, Color("#56A6C8"), Vector3.ZERO, 20)
 		# Crisp sculpted swimming fish motif across the round medallion center
-		_add_m7_sphere_scaled(root, Vector3(0.08, 0.056, 0.0), 0.28, Vector3(1.55, 0.12, 0.86), Color("#FAF2DC"))
-		_add_m7_petal_box(root, Vector3(-0.36, 0.056, -0.10), Vector3(0.28, 0.032, 0.13), Color("#F0B850"), Vector3(0.0, 28.0, 0.0))
-		_add_m7_petal_box(root, Vector3(-0.36, 0.056, 0.10), Vector3(0.28, 0.032, 0.13), Color("#F0B850"), Vector3(0.0, -28.0, 0.0))
-		_add_m7_petal_box(root, Vector3(0.04, 0.056, -0.26), Vector3(0.30, 0.028, 0.10), Color("#F0B850"), Vector3(0.0, -10.0, 0.0))
-		_add_m7_petal_box(root, Vector3(0.06, 0.056, 0.24), Vector3(0.22, 0.028, 0.09), Color("#F0B850"), Vector3(0.0, 12.0, 0.0))
+		_add_m7_sphere_scaled(root, Vector3(0.08 * rs, 0.056, 0.0), 0.28 * rs, Vector3(1.55, 0.12 / rs, 0.86), Color("#FAF2DC"))
+		_add_m7_petal_box(root, Vector3(-0.36 * rs, 0.056, -0.10 * rs), Vector3(0.28 * rs, 0.032, 0.13 * rs), Color("#F0B850"), Vector3(0.0, 28.0, 0.0))
+		_add_m7_petal_box(root, Vector3(-0.36 * rs, 0.056, 0.10 * rs), Vector3(0.28 * rs, 0.032, 0.13 * rs), Color("#F0B850"), Vector3(0.0, -28.0, 0.0))
+		_add_m7_petal_box(root, Vector3(0.04 * rs, 0.056, -0.26 * rs), Vector3(0.30 * rs, 0.028, 0.10 * rs), Color("#F0B850"), Vector3(0.0, -10.0, 0.0))
+		_add_m7_petal_box(root, Vector3(0.06 * rs, 0.056, 0.24 * rs), Vector3(0.22 * rs, 0.028, 0.09 * rs), Color("#F0B850"), Vector3(0.0, 12.0, 0.0))
 		# Dark navy eye dot + gentle wave accent bars
-		_add_m7_cyl(root, Vector3(0.28, 0.064, -0.05), 0.055, 0.055, 0.028, Color("#2A425E"), Vector3.ZERO, 10)
-		_add_m7_petal_box(root, Vector3(0.0, 0.053, 0.48), Vector3(0.56, 0.022, 0.065), Color("#B8E4F0"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.053, -0.48), Vector3(0.56, 0.022, 0.065), Color("#B8E4F0"))
+		_add_m7_cyl(root, Vector3(0.28 * rs, 0.064, -0.05 * rs), 0.055 * rs, 0.055 * rs, 0.028, Color("#2A425E"), Vector3.ZERO, 10)
+		_add_m7_petal_box(root, Vector3(0.0, 0.053, 0.48 * rs), Vector3(0.56 * rs, 0.022, 0.065 * rs), Color("#B8E4F0"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.053, -0.48 * rs), Vector3(0.56 * rs, 0.022, 0.065 * rs), Color("#B8E4F0"))
 		return true
 	if item_id == "rug_harvest_hearth":
-		# Warm autumn woven plaid hearth rug (terracotta, harvest ochre & cream tartan + cream fringes!)
-		_add_m7_petal_box(root, Vector3(0.0, 0.020, 0.0), Vector3(1.96, 0.040, 1.44), Color("#B65238"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.026, 0.0), Vector3(1.74, 0.038, 1.24), Color("#CC6642"))
+		# Warm autumn woven plaid hearth rug sized cleanly to fp=[2,2] (0.94m x 0.64m w/ fringes; zero indoor wall clip!)
+		var rh := 0.42
+		_add_m7_petal_box(root, Vector3(0.0, 0.020, 0.0), Vector3(1.96 * rh, 0.040, 1.44 * rh), Color("#B65238"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.026, 0.0), Vector3(1.74 * rh, 0.038, 1.24 * rh), Color("#CC6642"))
 		# Woven plaid grid bands (explicit "织格" tartan weave readable at 32x32!)
 		for pz in [-0.36, 0.0, 0.36]:
-			_add_m7_petal_box(root, Vector3(0.0, 0.042, pz), Vector3(1.76, 0.020, 0.13), Color("#EAB64E"))
+			_add_m7_petal_box(root, Vector3(0.0, 0.042, pz * rh), Vector3(1.76 * rh, 0.020, 0.13 * rh), Color("#EAB64E"))
 		for px in [-0.52, 0.0, 0.52]:
-			_add_m7_petal_box(root, Vector3(px, 0.046, 0.0), Vector3(0.14, 0.020, 1.26), Color("#F6EAD2"))
+			_add_m7_petal_box(root, Vector3(px * rh, 0.046, 0.0), Vector3(0.14 * rh, 0.020, 1.26 * rh), Color("#F6EAD2"))
 		# Dark cinnamon intersection weave accents
 		for px in [-0.52, 0.0, 0.52]:
 			for pz in [-0.36, 0.0, 0.36]:
-				_add_m7_petal_box(root, Vector3(px, 0.052, pz), Vector3(0.14, 0.016, 0.13), Color("#863E2A"))
+				_add_m7_petal_box(root, Vector3(px * rh, 0.052, pz * rh), Vector3(0.14 * rh, 0.016, 0.13 * rh), Color("#863E2A"))
 		# Cream woven end-fringe tassels along left (-X) and right (+X) edges
 		for side_x in [-1.03, 1.03]:
 			for fi in range(-4, 5):
-				_add_m7_petal_box(root, Vector3(side_x, 0.016, float(fi) * 0.155), Vector3(0.16, 0.020, 0.065), Color("#F2E4C8"))
+				_add_m7_petal_box(root, Vector3(side_x * rh, 0.016, float(fi) * 0.155 * rh), Vector3(0.16 * rh, 0.020, 0.065 * rh), Color("#F2E4C8"))
 		return true
-	if item_id in ["furn_outdoor_picnic_set", "furn_sakura_petal_pile", "rug_ladybug_meadow"]:
+	if item_id == "furn_outdoor_picnic_set":
 		_add_m7_petal_box(root, Vector3(0.0, 0.025, 0.0), Vector3(1.36, 0.05, 1.36), main_c)
 		_add_m7_petal_box(root, Vector3(0.0, 0.045, 0.0), Vector3(1.06, 0.03, 1.06), Color("#FAF4E6"))
-		if item_id == "furn_outdoor_picnic_set":
-			_add_m7_petal_box(root, Vector3(-0.28, 0.18, -0.18), Vector3(0.36, 0.24, 0.28), Color("#C4976B"))
-			_add_m7_cyl(root, Vector3(0.24, 0.14, 0.16), 0.12, 0.12, 0.14, Color("#F9BFD0"))
-		return true
-	if item_id in ["furn_cherry_blossom_bonsai", "furn_cherry_blossom_branches", "furn_cherry_blossom_pond_stone"]:
-		if IslePlant3DScript.build_botanical_furniture(root, item_id, catalog):
-			return true
-	if item_id == "furn_blossom_viewing_lantern":
-		_add_m7_petal_box(root, Vector3(0.0, 0.12, 0.0), Vector3(0.46, 0.24, 0.46), Color("#A8A39A"))
-		_add_m7_cyl(root, Vector3(0.0, 0.42, 0.0), 0.10, 0.14, 0.38, Color("#7A5944"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.68, 0.0), Vector3(0.52, 0.30, 0.52), Color("#F7C4D4"))
-		_add_m7_petal_box(root, Vector3(0.14, 0.78, -0.08), Vector3(0.32, 0.22, 0.32), Color("#FCE4EC"))
-		return true
-	if item_id in ["furn_spooky_carriage", "furn_festive_sleigh"]:
-		_add_m7_petal_box(root, Vector3(0.0, 0.24, 0.0), Vector3(1.26, 0.34, 0.76), main_c)
-		_add_m7_petal_box(root, Vector3(-0.36, 0.52, 0.0), Vector3(0.44, 0.38, 0.68), Color("#F8D466"))
-		_add_m7_petal_box(root, Vector3(0.26, 0.48, 0.0), Vector3(0.40, 0.30, 0.44), Color("#FAF4E6"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.06, -0.34), Vector3(1.38, 0.08, 0.08), Color("#5E4438"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.06, 0.34), Vector3(1.38, 0.08, 0.08), Color("#5E4438"))
-		return true
-	if item_id == "hat_nye_silk_top":
-		# Classic tall NYE Silk Top Hat: wide flat brim + tall royal navy silk crown + gold band!
-		_add_m7_cyl(root, Vector3(0.0, 0.05, 0.0), 0.30, 0.30, 0.05, Color("#3E497A"))
-		_add_m7_cyl(root, Vector3(0.0, 0.11, 0.0), 0.19, 0.19, 0.07, Color("#F8D466"))
-		_add_m7_cyl(root, Vector3(0.0, 0.28, 0.0), 0.18, 0.17, 0.30, Color("#526099"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.11, 0.19), Vector3(0.09, 0.07, 0.04), Color("#FAF4E6"))
-		return true
-	if item_id in ["hat_bopper_star", "hat_bopper_heart"]:
-		# Curved headband arch + dual spring antennae + glowing Star or Heart bobbers!
-		var bob_c := Color("#F8D466") if item_id == "hat_bopper_star" else Color("#F48AA8")
-		_add_m7_petal_box(root, Vector3(-0.18, 0.10, 0.0), Vector3(0.06, 0.20, 0.06), Color("#4E3C32"), Vector3(0.0, 0.0, -16.0))
-		_add_m7_petal_box(root, Vector3(0.18, 0.10, 0.0), Vector3(0.06, 0.20, 0.06), Color("#4E3C32"), Vector3(0.0, 0.0, 16.0))
-		_add_m7_petal_box(root, Vector3(0.0, 0.22, 0.0), Vector3(0.32, 0.06, 0.06), Color("#4E3C32"))
-		for sx in [-0.12, 0.12]:
-			_add_m7_cyl(root, Vector3(sx, 0.33, 0.0), 0.018, 0.018, 0.20, Color("#D8CFC2"))
-			if item_id == "hat_bopper_star":
-				_add_m7_petal_box(root, Vector3(sx, 0.46, 0.0), Vector3(0.14, 0.05, 0.05), bob_c)
-				_add_m7_petal_box(root, Vector3(sx, 0.46, 0.0), Vector3(0.05, 0.14, 0.05), bob_c)
-			else:
-				_add_m7_petal_box(root, Vector3(sx - 0.03, 0.48, 0.0), Vector3(0.07, 0.07, 0.05), bob_c)
-				_add_m7_petal_box(root, Vector3(sx + 0.03, 0.48, 0.0), Vector3(0.07, 0.07, 0.05), bob_c)
-				_add_m7_petal_box(root, Vector3(sx, 0.43, 0.0), Vector3(0.07, 0.07, 0.05), bob_c, Vector3(0.0, 0.0, 45.0))
+		_add_m7_petal_box(root, Vector3(-0.28, 0.18, -0.18), Vector3(0.36, 0.24, 0.28), Color("#C4976B"))
+		_add_m7_cyl(root, Vector3(0.24, 0.14, 0.16), 0.12, 0.12, 0.14, Color("#F9BFD0"))
 		return true
 	if item_id == "furn_harvest_casserole":
 		# Gleaming hammered copper cauldron brimming with creamy golden autumn soup, brass handles & propped copper lid!
@@ -3173,37 +2904,10 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 		for rx in [-0.14, 0.14]:
 			_add_m7_cyl(root, Vector3(rx, 0.56, 0.04), 0.02, 0.025, 0.96, Color("#C69B66"), Vector3(6.0, 0.0, 0.0))
 		return true
-	if item_id in ["furn_spooky_lantern_set", "furn_spooky_tower"]:
-		_add_m7_cyl(root, Vector3(0.0, 0.10, 0.0), 0.16, 0.20, 0.18, Color("#5E4438"))
-		_add_m7_cyl(root, Vector3(0.0, 0.32, 0.0), 0.05, 0.06, 0.28, Color("#D8B058"))
-		_add_m7_cyl(root, Vector3(0.0, 0.52, 0.0), 0.14, 0.24, 0.22, main_c, Vector3.ZERO, 12, 0.0, Color("#FFBF74"), 0.55)
-		return true
-	if item_id in ["furn_butterfly_wall_art", "furn_spider_doorplate", "furn_festive_stocking", "furn_festive_wreath", "photo_xueling"]:
-		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.62, 0.46, 0.06), Color("#6E462B"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.035), Vector3(0.50, 0.34, 0.03), Color("#FAF4E6"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.055), Vector3(0.28, 0.16, 0.02), main_c)
-		return true
-	if item_id == "furn_nye_noodles":
-		_add_m7_cyl(root, Vector3(0.0, 0.12, 0.0), 0.24, 0.16, 0.20, Color("#3E383C"))
-		_add_m7_cyl(root, Vector3(0.0, 0.21, 0.0), 0.21, 0.21, 0.03, Color("#D8A658"))
-		_add_m7_petal_box(root, Vector3(0.04, 0.23, 0.0), Vector3(0.18, 0.03, 0.06), Color("#6E9E56"))
-		_attach_coffee_steam_quads(root, Vector3(0.0, 0.36, 0.0), 0.88)
-		return true
-	if item_id.begins_with("furn_spooky_") or item_id == "furn_pumpkin_throne":
-		if item_id == "furn_spooky_table":
-			_add_m7_cyl(root, Vector3(0.0, 0.36, 0.0), 0.48, 0.48, 0.08, Color("#6E442C"))
-			_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.12, 0.18, 0.34, Color("#4E3226"))
-		elif item_id == "furn_pumpkin_throne":
-			_add_m7_petal_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.54, 0.12, 0.48), Color("#5E3A28"))
-			_add_m7_petal_box(root, Vector3(0.0, 0.56, -0.20), Vector3(0.52, 0.54, 0.10), main_c)
-			_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.44, 0.06, 0.40), Color("#F8D466"))
-		else:
-			_build_ribbed_pumpkin(root, Vector3(0.0, 0.22, 0.0), 0.24, main_c)
-		return true
-	if item_id.begins_with("furn_artisanal_") or item_id.begins_with("furn_termite_") or item_id.begins_with("furn_toy_") or item_id.begins_with("furn_ladybug_") or item_id in ["furn_gift_pile", "toy_winter_music_box"]:
-		_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.24, 0.22, 0.32, main_c)
-		_add_m7_cyl(root, Vector3(0.0, 0.36, 0.0), 0.26, 0.26, 0.05, Color("#FAF4E6"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.42, 0.0), Vector3(0.18, 0.08, 0.18), Color("#F8D466"))
+	if item_id == "furn_pumpkin_throne":
+		_add_m7_petal_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.54, 0.12, 0.48), Color("#5E3A28"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.56, -0.20), Vector3(0.52, 0.54, 0.10), main_c)
+		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.44, 0.06, 0.40), Color("#F8D466"))
 		return true
 	return false
 

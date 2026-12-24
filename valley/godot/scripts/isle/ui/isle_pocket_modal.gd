@@ -64,6 +64,12 @@ var _kstate: M.KeycapState = M.KeycapState.new()
 var _pop_elapsed: float = 1.0
 var _pop_animating: bool = false
 var _pop_anchor: Vector2 = Vector2.ZERO
+var _pockets_has_peek: int = -1
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
+var _layout_cap: int = -1
+var _hit_rects_cache: Dictionary = {}
+var _hit_rects_dirty: bool = true
 
 
 func _ready() -> void:
@@ -89,6 +95,9 @@ func _ready() -> void:
 
 func _on_resized() -> void:
 	if is_open:
+		if _popover_open or _bells_pop_open or _split_pop_open:
+			_close_popovers()
+		_layout_dirty = true
 		_compute_layout()
 		queue_redraw()
 
@@ -96,9 +105,20 @@ func _on_resized() -> void:
 func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_wallet: IsleWalletScript, p_onb: IsleOnboardingScript, p_baker: Variant = null) -> void:
 	db = p_db
 	pockets = p_pockets
+	_pockets_has_peek = -1
 	wallet = p_wallet
 	onboarding = p_onb
 	thumb_baker = p_baker
+
+
+func _peek_slot(idx: int) -> Dictionary:
+	if pockets == null:
+		return {}
+	if _pockets_has_peek < 0:
+		_pockets_has_peek = 1 if pockets.has_method("peek_slot") else 0
+	if _pockets_has_peek == 1:
+		return pockets.call("peek_slot", idx) as Dictionary
+	return pockets.get_slot(idx)
 
 
 func open_modal() -> void:
@@ -108,6 +128,7 @@ func open_modal() -> void:
 	_reset_drag()
 	_kstate.reset(self)
 	_close_popovers()
+	_layout_dirty = true
 	_compute_layout()
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -128,6 +149,18 @@ func close_modal() -> void:
 
 func refresh() -> void:
 	if is_open:
+		if _split_pop_open:
+			var sp_sd := _peek_slot(_split_slot)
+			var sp_q := int(sp_sd.get("qty", 1))
+			if sp_sd.is_empty() or sp_q <= 1:
+				_close_popovers()
+			else:
+				_split_max = sp_q - 1
+				_split_qty = clampi(_split_qty, 1, _split_max)
+		elif _popover_open:
+			if _selected_slot < 0 or _peek_slot(_selected_slot).is_empty():
+				_close_popovers()
+		_layout_dirty = true
 		_compute_layout()
 		queue_redraw()
 
@@ -141,10 +174,13 @@ func _reset_drag() -> void:
 func _close_popovers() -> void:
 	_popover_open = false
 	_popover_actions.clear()
+	_popover_btn_rects.clear()
 	_bells_pop_open = false
+	_bells_btn_rects.clear()
 	_split_pop_open = false
 	_split_slot = -1
 	_split_btn_rects.clear()
+	_hit_rects_dirty = true
 	_pop_animating = false
 	set_process(false)
 
@@ -265,6 +301,10 @@ func _compute_layout() -> void:
 	# Align Bells purse module strictly to the exact left edge of the recessed LCD tray!
 	var footer_h := bot_h - M.SP_4
 	_bells_bar_rect = Rect2(tray_left, roundf(py + ph - pad - footer_h), 172.0 if _is_compact else (204.0 if not is_large else 236.0), footer_h)
+	_layout_dirty = false
+	_layout_vp_size = vs
+	_layout_cap = cap
+	_hit_rects_dirty = true
 
 
 func _open_slot_popover(slot_idx: int) -> void:
@@ -274,7 +314,7 @@ func _open_slot_popover(slot_idx: int) -> void:
 		_compute_layout()
 	if _slot_rects.size() <= slot_idx:
 		return
-	var sd := pockets.get_slot(slot_idx)
+	var sd := _peek_slot(slot_idx)
 	if sd.is_empty():
 		_close_popovers()
 		return
@@ -363,6 +403,7 @@ func _open_slot_popover(slot_idx: int) -> void:
 	for i in range(_popover_actions.size()):
 		_popover_btn_rects.append(Rect2(_popover_rect.position.x, _popover_rect.position.y + float(i) * (pill_h + pill_gap), pop_w, pill_h))
 	_popover_open = true
+	_hit_rects_dirty = true
 	_start_popover_pop(sr.get_center())
 	queue_redraw()
 
@@ -370,7 +411,7 @@ func _open_slot_popover(slot_idx: int) -> void:
 func _open_split_popover(slot_idx: int) -> void:
 	if pockets == null or slot_idx < 0 or slot_idx >= _slot_rects.size():
 		return
-	var sd := pockets.get_slot(slot_idx)
+	var sd := _peek_slot(slot_idx)
 	var qty := int(sd.get("qty", 1))
 	if sd.is_empty() or qty <= 1:
 		_close_popovers()
@@ -417,6 +458,7 @@ func _open_split_popover(slot_idx: int) -> void:
 	var y3 := y2 + chip_h + rgap
 	_split_btn_rects["confirm"] = Rect2(ix, y3, iw, foot_h)
 
+	_hit_rects_dirty = true
 	_start_popover_pop(sr.get_center())
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
@@ -443,7 +485,7 @@ func _slot_at_point(mp: Vector2) -> int:
 func _drag_drop_mode(from_idx: int, to_idx: int) -> String:
 	if pockets == null or from_idx < 0 or to_idx < 0 or from_idx == to_idx:
 		return ""
-	var td := pockets.get_slot(to_idx)
+	var td := _peek_slot(to_idx)
 	if td.is_empty():
 		return "move"
 	if pockets.can_merge_slots(from_idx, to_idx):
@@ -474,57 +516,90 @@ func _open_bells_popover() -> void:
 			"label": opts[i]["label"],
 			"rect": Rect2(_bells_pop_rect.position.x, _bells_pop_rect.position.y + float(i) * (pill_h + pill_gap), pop_w, pill_h),
 		})
+	_hit_rects_dirty = true
 	_start_popover_pop(_bells_bar_rect.get_center())
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
 
 
 func _collect_hit_rects() -> Dictionary:
-	var hits: Dictionary = {}
+	if not _hit_rects_dirty:
+		return _hit_rects_cache
+	_hit_rects_cache.clear()
 	if _split_pop_open:
 		for k in _split_btn_rects.keys():
-			hits["sp_%s" % String(k)] = _split_btn_rects[k] as Rect2
-		return hits
-	if _popover_open:
+			_hit_rects_cache["sp_%s" % String(k)] = _split_btn_rects[k] as Rect2
+	elif _popover_open:
 		for i in range(_popover_btn_rects.size()):
-			hits["pop_%d" % i] = _popover_btn_rects[i]
-		return hits
-	if _bells_pop_open:
+			_hit_rects_cache["pop_%d" % i] = _popover_btn_rects[i]
+	elif _bells_pop_open:
 		for i in range(_bells_btn_rects.size()):
-			hits["bell_%d" % i] = _bells_btn_rects[i]["rect"] as Rect2
-		return hits
-	hits["bells_bar"] = _bells_bar_rect
-	for i in range(_slot_rects.size()):
-		hits["slot_%d" % i] = _slot_rects[i]
-	return hits
+			_hit_rects_cache["bell_%d" % i] = _bells_btn_rects[i]["rect"] as Rect2
+	else:
+		_hit_rects_cache["bells_bar"] = _bells_bar_rect
+		for i in range(_slot_rects.size()):
+			_hit_rects_cache["slot_%d" % i] = _slot_rects[i]
+	_hit_rects_dirty = false
+	return _hit_rects_cache
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_open or not visible:
+		return
+	if event is InputEventKey and (event as InputEventKey).pressed:
+		var vp := get_viewport()
+		if vp != null:
+			var fo := vp.gui_get_focus_owner()
+			if fo is LineEdit or fo is TextEdit:
+				return
+		var ek := event as InputEventKey
+		if ek.keycode == KEY_ESCAPE and not ek.echo:
+			if _drag_active or _drag_press_slot >= 0:
+				_reset_drag()
+				queue_redraw()
+			elif _split_pop_open or _popover_open or _bells_pop_open:
+				_close_popovers()
+				queue_redraw()
+			else:
+				close_modal()
+			if vp != null:
+				vp.set_input_as_handled()
+			return
+		if _split_pop_open:
+			if ek.keycode in [KEY_LEFT, KEY_MINUS, KEY_KP_SUBTRACT]:
+				_split_qty = maxi(1, _split_qty - 1)
+				ValleyPocketUiTheme.play_sfx("press", self)
+				queue_redraw()
+				if vp != null:
+					vp.set_input_as_handled()
+				return
+			elif ek.keycode in [KEY_RIGHT, KEY_EQUAL, KEY_PLUS, KEY_KP_ADD]:
+				_split_qty = mini(_split_max, _split_qty + 1)
+				ValleyPocketUiTheme.play_sfx("press", self)
+				queue_redraw()
+				if vp != null:
+					vp.set_input_as_handled()
+				return
+			elif ek.keycode in [KEY_ENTER, KEY_KP_ENTER] and not ek.echo:
+				_confirm_split_popover()
+				if vp != null:
+					vp.set_input_as_handled()
+				return
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if event is InputEventKey and (event as InputEventKey).pressed:
-		var ek := event as InputEventKey
-		if ek.keycode == KEY_ESCAPE and not ek.echo:
-			if _drag_active or _drag_press_slot >= 0:
-				_reset_drag(); queue_redraw()
-			elif _split_pop_open or _popover_open or _bells_pop_open:
-				_close_popovers(); queue_redraw()
-			else:
-				close_modal()
-			accept_event(); return
-		if _split_pop_open:
-			if ek.keycode in [KEY_LEFT, KEY_MINUS, KEY_KP_SUBTRACT]:
-				_split_qty = maxi(1, _split_qty - 1)
-				ValleyPocketUiTheme.play_sfx("press", self); queue_redraw(); accept_event(); return
-			elif ek.keycode in [KEY_RIGHT, KEY_EQUAL, KEY_PLUS, KEY_KP_ADD]:
-				_split_qty = mini(_split_max, _split_qty + 1)
-				ValleyPocketUiTheme.play_sfx("press", self); queue_redraw(); accept_event(); return
-			elif ek.keycode in [KEY_ENTER, KEY_KP_ENTER] and not ek.echo:
-				_confirm_split_popover(); accept_event(); return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseMotion:
-		var mp: Vector2 = (event as InputEventMouseMotion).position
+		var mm := event as InputEventMouseMotion
+		var mp: Vector2 = mm.position
 		if _drag_press_slot >= 0:
+			if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+				_reset_drag()
+				queue_redraw()
+				accept_event()
+				return
 			_drag_pos = mp
 			if not _drag_active and _drag_pos.distance_to(_drag_press_pos) >= DRAG_THRESHOLD_PX:
 				_drag_active = true
@@ -566,7 +641,7 @@ func _gui_input(event: InputEvent) -> void:
 						action_requested.emit("move_slot", src_s, {"target_slot": dst_s})
 				else:
 					ValleyPocketUiTheme.play_sfx("press", self)
-					var sd_rel := pockets.get_slot(src_s) if pockets != null else {}
+					var sd_rel := _peek_slot(src_s)
 					if not sd_rel.is_empty():
 						_open_slot_popover(src_s)
 					else:
@@ -632,6 +707,10 @@ func _gui_input(event: InputEvent) -> void:
 			for b in _bells_btn_rects:
 				if (b["rect"] as Rect2).has_point(mb.position):
 					var amt := int(b["amount"])
+					if wallet == null or wallet.pocket_bells < amt:
+						ValleyPocketUiTheme.play_sfx("deny", self)
+						accept_event()
+						return
 					_close_popovers()
 					action_requested.emit("split_bells", -1, {"amount": amt})
 					queue_redraw()
@@ -647,7 +726,7 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		var hit_i := _slot_at_point(mb.position)
 		if hit_i >= 0:
-			var sd := pockets.get_slot(hit_i) if pockets != null else {}
+			var sd := _peek_slot(hit_i)
 			if not sd.is_empty():
 				_drag_press_slot = hit_i
 				_drag_press_pos = mb.position
@@ -678,7 +757,9 @@ func _get_item_thumb(iid: String, var_s: String = "") -> Texture2D:
 func _draw() -> void:
 	if not is_open:
 		return
-	_compute_layout()
+	var cur_cap := pockets.capacity if pockets != null else 20
+	if _layout_dirty or _layout_vp_size != size or _layout_cap != cur_cap:
+		_compute_layout()
 	var f := ValleyPocketUiTheme.get_pixel_font()
 	if f == null:
 		return
@@ -702,7 +783,7 @@ func _draw() -> void:
 	var focus_var := ""
 	var item_banner := ""
 	if pockets != null and focus_idx >= 0:
-		var sd := pockets.get_slot(focus_idx)
+		var sd := _peek_slot(focus_idx)
 		if not sd.is_empty():
 			focus_iid = String(sd.get("id", ""))
 			focus_var = String(sd.get("variant", ""))
@@ -775,7 +856,7 @@ func _draw() -> void:
 	var drag_mode := _drag_drop_mode(_drag_press_slot, _drag_target_slot) if _drag_active else ""
 	for i in range(_slot_rects.size()):
 		var sr := _slot_rects[i]
-		var sd := pockets.get_slot(i) if pockets != null else {}
+		var sd := _peek_slot(i)
 		var occupied := not sd.is_empty()
 		var is_eq := pockets != null and pockets.equipped_slot == i
 		var is_sel := (i == _selected_slot and (_popover_open or _split_pop_open))
@@ -920,7 +1001,7 @@ func _draw() -> void:
 
 	# Multi-quantity Split Popover Card
 	if _split_pop_open and _split_slot >= 0 and pockets != null:
-		var sp_sd := pockets.get_slot(_split_slot)
+		var sp_sd := _peek_slot(_split_slot)
 		var sp_tot := int(sp_sd.get("qty", 1))
 		var sp_nm := db.get_item_name(String(sp_sd.get("id", ""))) if db != null else ""
 		M._draw_round_box(self, Rect2(_split_pop_rect.position + Vector2(2.0, 4.0), _split_pop_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
@@ -963,7 +1044,7 @@ func _draw() -> void:
 
 	# Floating Lifted Item Ghost Following Cursor While Dragging!
 	if _drag_active and _drag_press_slot >= 0 and pockets != null:
-		var dsd := pockets.get_slot(_drag_press_slot)
+		var dsd := _peek_slot(_drag_press_slot)
 		if not dsd.is_empty():
 			var d_iid := String(dsd.get("id", ""))
 			var d_var := String(dsd.get("variant", ""))

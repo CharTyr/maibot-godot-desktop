@@ -90,13 +90,21 @@ func learn_recipe(recipe_id: String, nook_miles: IsleNookMilesScript = null) -> 
 	return {"ok": true, "recipe_id": recipe_id}
 
 
+static func _read_slot_ro(pockets: IslePocketsScript, idx: int) -> Dictionary:
+	if pockets == null:
+		return {}
+	if pockets.has_method("peek_slot"):
+		return pockets.call("peek_slot", idx) as Dictionary
+	return pockets.get_slot(idx)
+
+
 func learn_card_from_pocket(pockets: IslePocketsScript, slot_idx: int, nook_miles: IsleNookMilesScript = null) -> Dictionary:
 	if pockets == null:
 		return {"ok": false, "reason": "no_pockets"}
-	var sd := pockets.get_slot(slot_idx)
+	var sd := _read_slot_ro(pockets, slot_idx)
 	if sd.is_empty() or String(sd.get("id", "")) != "diy_recipe_card":
 		return {"ok": false, "reason": "not_recipe_card"}
-	var meta := sd.get("meta", {}) as Dictionary
+	var meta: Dictionary = (sd.get("meta", {}) as Dictionary) if (sd.get("meta") is Dictionary) else {}
 	var rid := String(meta.get("recipe_id", ""))
 	if PROGRESSION_LOCKED_RECIPES.has(rid):
 		return {"ok": false, "reason": "progression_locked_recipe"}
@@ -176,8 +184,31 @@ func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: S
 	if not learned_recipes.has(recipe_id):
 		return {"ok": false, "reason": "not_learned"}
 	var req := _scaled_ingredients(recipe, batch_qty)
-	if not pockets.has_items(req):
-		return {"ok": false, "reason": "insufficient_materials"}
+	var has_excluded := not excluded.is_empty()
+	var counts: Dictionary = {}
+	var free_slots := 0
+	var slot_n := pockets.slots.size()
+	for i in range(slot_n):
+		var sd := _read_slot_ro(pockets, i)
+		if sd.is_empty():
+			free_slots += 1
+			continue
+		if has_excluded and excluded.has(i):
+			continue
+		var sid := String(sd.get("id", ""))
+		if req.has(sid):
+			counts[sid] = int(counts.get(sid, 0)) + int(sd.get("qty", 0))
+	for k in req.keys():
+		var need := int(req[k])
+		if need > 0 and int(counts.get(String(k), 0)) < need:
+			return {"ok": false, "reason": "insufficient_materials"}
+	# Fast O(1) short-circuit avoiding full IslePockets clone when empty slots already cover all outputs!
+	var out_id := String(recipe.get("output", ""))
+	var out_qty := maxi(1, int(recipe.get("qty", 1))) * batch_qty
+	var lim := maxi(1, db.get_stack_limit(out_id)) if db != null else 1
+	var needed_slots := out_qty if lim <= 1 else int(ceil(float(out_qty) / float(lim)))
+	if free_slots >= needed_slots:
+		return {"ok": true, "station_kind": req_station}
 	var outs := _build_outputs(recipe, batch_qty)
 	if not pockets.can_replace_items(req, outs, excluded):
 		return {"ok": false, "reason": "pocket_full"}
@@ -242,18 +273,28 @@ func from_dict(d: Dictionary) -> void:
 		if not rs.is_empty() and not RETIRED_RECIPES.has(rs) and not learned_recipes.has(rs):
 			learned_recipes.append(rs)
 	var raw_cc: Variant = d.get("crafted_count", 0)
-	if (raw_cc is float and raw_cc != floor(raw_cc)) or int(raw_cc) < 0:
+	if (raw_cc is float and (not is_finite(float(raw_cc)) or float(raw_cc) != floor(float(raw_cc)))) or (not (raw_cc is int) and not (raw_cc is float)) or int(raw_cc) < 0:
 		_import_errors.append("invalid_crafted_count")
-	crafted_count = maxi(0, int(raw_cc))
+	crafted_count = maxi(0, int(raw_cc)) if (raw_cc is int or (raw_cc is float and is_finite(float(raw_cc)))) else 0
 	var raw_cook: Variant = d.get("cooked_count", 0)
-	if (raw_cook is float and raw_cook != floor(raw_cook)) or int(raw_cook) < 0:
+	if (raw_cook is float and (not is_finite(float(raw_cook)) or float(raw_cook) != floor(float(raw_cook)))) or (not (raw_cook is int) and not (raw_cook is float)) or int(raw_cook) < 0:
 		_import_errors.append("invalid_cooked_count")
-	cooked_count = maxi(0, int(raw_cook))
+	cooked_count = maxi(0, int(raw_cook)) if (raw_cook is int or (raw_cook is float and is_finite(float(raw_cook)))) else 0
 	cooking_unlocked = bool(d.get("cooking_unlocked", false))
 	crafted_by_recipe = {}
-	var cbr := d.get("crafted_by_recipe", {}) as Dictionary
-	for k in cbr.keys():
-		crafted_by_recipe[String(k)] = maxi(0, int(cbr[k]))
+	var cbr_v: Variant = d.get("crafted_by_recipe", {})
+	if cbr_v is Dictionary:
+		var cbr := cbr_v as Dictionary
+		for k in cbr.keys():
+			var rv: Variant = cbr[k]
+			if rv is int and int(rv) >= 0:
+				crafted_by_recipe[String(k)] = int(rv)
+			elif rv is float and is_finite(float(rv)) and float(rv) == floor(float(rv)) and int(rv) >= 0:
+				crafted_by_recipe[String(k)] = int(rv)
+			else:
+				_import_errors.append("invalid_crafted_by_recipe_%s" % String(k))
+	else:
+		_import_errors.append("invalid_crafted_by_recipe_type")
 	ensure_starter_recipes()
 
 

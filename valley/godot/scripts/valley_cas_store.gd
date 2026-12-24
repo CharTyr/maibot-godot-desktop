@@ -8,9 +8,19 @@ class_name ValleyCasStore
 
 const CACHE_ROOT_DIR: String = "user://cache/cas"
 const MAX_DISK_BYTES: int = 134217728           # 128 MB
+const MAX_MEM_UNPACKED_BYTES: int = 33554432    # 32 MB
+const MAX_MEM_ENVELOPE_BYTES: int = 16777216    # 16 MB
 const MAX_SINGLE_COMPRESSED_BYTES: int = 131072 # 128 KB
 const MAX_SINGLE_UNCOMPRESSED_BYTES: int = 524288 # 512 KB
 const MAX_BUNDLE_TOTAL_BLOB_BYTES: int = 2097152  # 2 MB
+const CANONICAL_ENVELOPE_KEYS: PackedStringArray = [
+	"cas_hash",
+	"kind",
+	"encoding",
+	"raw_size",
+	"compressed_size",
+	"data",
+]
 
 const BLUEPRINT_STRIP_KEYS: Dictionary = {
 	"id": true,
@@ -37,8 +47,14 @@ static var _shared_instance: ValleyCasStore = null
 
 var root_dir: String = CACHE_ROOT_DIR
 var max_disk_bytes: int = MAX_DISK_BYTES
+var max_mem_unpacked_bytes: int = MAX_MEM_UNPACKED_BYTES
+var max_mem_envelope_bytes: int = MAX_MEM_ENVELOPE_BYTES
 var _mem_envelopes: Dictionary = {}
 var _mem_unpacked: Dictionary = {}
+var _mem_envelope_meta: Dictionary = {} # norm_hash -> {"bytes": int, "seq": int}
+var _mem_unpacked_meta: Dictionary = {} # norm_hash -> {"bytes": int, "seq": int}
+var _mem_envelope_bytes: int = 0
+var _mem_unpacked_bytes: int = 0
 var _disk_index: Dictionary = {} # hex64 -> {"size": int, "seq": int, "kind": String}
 var _access_seq: int = 0
 var _disk_total_bytes: int = 0
@@ -121,9 +137,9 @@ static func canonicalize_variant(v: Variant, strip_keys: Dictionary = {}) -> Str
 		if is_nan(fv) or is_inf(fv):
 			fv = 0.0
 		var snapped: float = snappedf(fv, 0.0001)
-		if is_zero_approx(snapped):
+		if absf(snapped) < 1e-9:
 			snapped = 0.0
-		if is_equal_approx(snapped, roundf(snapped)):
+		if absf(snapped - roundf(snapped)) < 1e-9:
 			return str(int(roundf(snapped)))
 		return String.num(snapped, 4)
 	elif v is String or v is StringName:
@@ -243,13 +259,33 @@ static func pack_character_envelope(char_bundle: Dictionary) -> Dictionary:
 	}
 
 
+static func _sanitize_envelope(norm_hash: String, envelope: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for k in CANONICAL_ENVELOPE_KEYS:
+		if envelope.has(k):
+			var v: Variant = envelope[k]
+			if v is Dictionary:
+				out[k] = (v as Dictionary).duplicate(true)
+			elif v is Array:
+				out[k] = (v as Array).duplicate(true)
+			else:
+				out[k] = v
+	out["cas_hash"] = norm_hash
+	return out
+
+
 static func _estimate_envelope_wire_bytes(envelope: Dictionary) -> int:
+	var total: int = 0
 	var d_v: Variant = envelope.get("data", "")
 	if d_v is String:
-		return int(((d_v as String).length() * 3) / 4)
+		total = int(((d_v as String).length() * 3) / 4)
 	elif d_v is Dictionary:
-		return JSON.stringify(d_v).to_utf8_buffer().size()
-	return 0
+		total = JSON.stringify(d_v).to_utf8_buffer().size()
+	# Account for smuggled extra keys so raw wire budget cannot be bypassed
+	for k in envelope.keys():
+		if not CANONICAL_ENVELOPE_KEYS.has(String(k)):
+			total += JSON.stringify(envelope[k]).to_utf8_buffer().size() + String(k).length() + 4
+	return total
 
 
 static func _decompress_safe(b64_str: String, raw_size: int, mode: int) -> Dictionary:
@@ -273,22 +309,23 @@ static func unpack_and_verify_envelope(expected_cas_hash: String, envelope: Dict
 	var norm_hash: String = expected_cas_hash.strip_edges().to_lower()
 	if not is_valid_cas_hash(norm_hash):
 		return {"ok": false, "reason": "invalid_cas_hash_format"}
-	var kind: String = String(envelope.get("kind", ""))
-	var encoding: String = String(envelope.get("encoding", ""))
-	var raw_size: int = int(envelope.get("raw_size", 0))
+	var clean_env: Dictionary = _sanitize_envelope(norm_hash, envelope)
+	var kind: String = String(clean_env.get("kind", ""))
+	var encoding: String = String(clean_env.get("encoding", ""))
+	var raw_size: int = int(clean_env.get("raw_size", 0))
 
 	if kind == "ugc_blueprint":
 		var bp_dict: Dictionary = {}
 		var comp_sz: int = 0
-		if encoding == "json" and envelope.get("data", null) is Dictionary:
-			var raw_s: String = JSON.stringify(envelope["data"])
+		if encoding == "json" and clean_env.get("data", null) is Dictionary:
+			var raw_s: String = JSON.stringify(clean_env["data"])
 			if raw_s.to_utf8_buffer().size() > MAX_SINGLE_UNCOMPRESSED_BYTES:
 				return {"ok": false, "reason": "uncompressed_size_out_of_bounds"}
-			bp_dict = sanitize_blueprint_for_cas(envelope["data"] as Dictionary)
+			bp_dict = sanitize_blueprint_for_cas(clean_env["data"] as Dictionary)
 			comp_sz = raw_s.to_utf8_buffer().size()
 		elif encoding in ["json_zstd_b64", "json_deflate_b64"]:
 			var mode_b: int = FileAccess.COMPRESSION_ZSTD if encoding == "json_zstd_b64" else FileAccess.COMPRESSION_DEFLATE
-			var dec_b: Dictionary = _decompress_safe(String(envelope.get("data", "")), raw_size, mode_b)
+			var dec_b: Dictionary = _decompress_safe(String(clean_env.get("data", "")), raw_size, mode_b)
 			if not bool(dec_b.get("ok", false)):
 				return dec_b
 			var parsed_b: Variant = JSON.parse_string((dec_b["bytes"] as PackedByteArray).get_string_from_utf8())
@@ -302,20 +339,20 @@ static func unpack_and_verify_envelope(expected_cas_hash: String, envelope: Dict
 		var actual_bp_hash: String = compute_blueprint_cas_hash(bp_dict)
 		if actual_bp_hash != norm_hash:
 			return {"ok": false, "reason": "cas_hash_mismatch", "expected": norm_hash, "actual": actual_bp_hash}
-		return {"ok": true, "kind": kind, "cas_hash": norm_hash, "blueprint": bp_dict, "wire_bytes": comp_sz}
+		return {"ok": true, "kind": kind, "cas_hash": norm_hash, "blueprint": bp_dict, "wire_bytes": comp_sz, "raw_bytes": maxi(raw_size, comp_sz)}
 
 	elif kind == "palette_mesh":
 		var mvpm_bytes: PackedByteArray = PackedByteArray()
 		var comp_sz_m: int = 0
 		if encoding in ["mvpm_zstd_b64", "mvpm_deflate_b64"]:
 			var mode_m: int = FileAccess.COMPRESSION_ZSTD if encoding == "mvpm_zstd_b64" else FileAccess.COMPRESSION_DEFLATE
-			var dec_m: Dictionary = _decompress_safe(String(envelope.get("data", "")), raw_size, mode_m)
+			var dec_m: Dictionary = _decompress_safe(String(clean_env.get("data", "")), raw_size, mode_m)
 			if not bool(dec_m.get("ok", false)):
 				return dec_m
 			mvpm_bytes = dec_m["bytes"]
 			comp_sz_m = int(dec_m["compressed_size"])
 		elif encoding == "mvpm_raw_b64":
-			var b64_m: String = String(envelope.get("data", ""))
+			var b64_m: String = String(clean_env.get("data", ""))
 			if int((b64_m.length() * 3) / 4) > MAX_SINGLE_COMPRESSED_BYTES:
 				return {"ok": false, "reason": "compressed_size_exceeded"}
 			mvpm_bytes = Marshalls.base64_to_raw(b64_m)
@@ -328,20 +365,20 @@ static func unpack_and_verify_envelope(expected_cas_hash: String, envelope: Dict
 		var actual_pm_hash: String = compute_palette_mesh_cas_hash(mvpm_bytes)
 		if actual_pm_hash != norm_hash:
 			return {"ok": false, "reason": "cas_hash_mismatch", "expected": norm_hash, "actual": actual_pm_hash}
-		return {"ok": true, "kind": kind, "cas_hash": norm_hash, "mvpm_bytes": mvpm_bytes, "wire_bytes": comp_sz_m}
+		return {"ok": true, "kind": kind, "cas_hash": norm_hash, "mvpm_bytes": mvpm_bytes, "wire_bytes": comp_sz_m, "raw_bytes": mvpm_bytes.size()}
 
 	elif kind == "character_v2":
 		var char_dict: Dictionary = {}
 		var comp_sz_c: int = 0
-		if encoding == "json" and envelope.get("data", null) is Dictionary:
-			var raw_cs: String = JSON.stringify(envelope["data"])
+		if encoding == "json" and clean_env.get("data", null) is Dictionary:
+			var raw_cs: String = JSON.stringify(clean_env["data"])
 			if raw_cs.to_utf8_buffer().size() > MAX_SINGLE_UNCOMPRESSED_BYTES:
 				return {"ok": false, "reason": "uncompressed_size_out_of_bounds"}
-			char_dict = sanitize_character_for_cas(envelope["data"] as Dictionary)
+			char_dict = sanitize_character_for_cas(clean_env["data"] as Dictionary)
 			comp_sz_c = raw_cs.to_utf8_buffer().size()
 		elif encoding in ["char_zstd_b64", "char_deflate_b64"]:
 			var mode_c: int = FileAccess.COMPRESSION_ZSTD if encoding == "char_zstd_b64" else FileAccess.COMPRESSION_DEFLATE
-			var dec_c: Dictionary = _decompress_safe(String(envelope.get("data", "")), raw_size, mode_c)
+			var dec_c: Dictionary = _decompress_safe(String(clean_env.get("data", "")), raw_size, mode_c)
 			if not bool(dec_c.get("ok", false)):
 				return dec_c
 			var parsed_c: Variant = JSON.parse_string((dec_c["bytes"] as PackedByteArray).get_string_from_utf8())
@@ -355,7 +392,7 @@ static func unpack_and_verify_envelope(expected_cas_hash: String, envelope: Dict
 		var actual_char_hash: String = compute_character_cas_hash(char_dict)
 		if actual_char_hash != norm_hash:
 			return {"ok": false, "reason": "cas_hash_mismatch", "expected": norm_hash, "actual": actual_char_hash}
-		return {"ok": true, "kind": kind, "cas_hash": norm_hash, "character": char_dict, "wire_bytes": comp_sz_c}
+		return {"ok": true, "kind": kind, "cas_hash": norm_hash, "character": char_dict, "wire_bytes": comp_sz_c, "raw_bytes": maxi(raw_size, comp_sz_c)}
 
 	return {"ok": false, "reason": "unknown_cas_kind"}
 
@@ -375,10 +412,13 @@ func _load_disk_index() -> void:
 	var idx_p: String = _index_disk_path()
 	if not FileAccess.file_exists(idx_p):
 		return
-	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(idx_p))
-	if not (parsed is Dictionary):
+	var raw_txt: String = FileAccess.get_file_as_string(idx_p)
+	var jp := JSON.new()
+	if jp.parse(raw_txt) != OK or not (jp.data is Dictionary):
+		push_error("[ValleyCasStore] Corrupt CAS index at %s: %s" % [idx_p, jp.get_error_message()])
 		return
-	var entries: Dictionary = (parsed as Dictionary).get("entries", {}) if (parsed as Dictionary).get("entries", null) is Dictionary else {}
+	var parsed: Dictionary = jp.data as Dictionary
+	var entries: Dictionary = parsed.get("entries", {}) if parsed.get("entries", null) is Dictionary else {}
 	for hx_v in entries.keys():
 		var hx: String = String(hx_v).to_lower()
 		if hx.length() != 64 or not (entries[hx_v] is Dictionary):
@@ -407,9 +447,71 @@ func _save_disk_index_if_dirty() -> void:
 
 func _touch_seq(hx: String) -> void:
 	_access_seq += 1
+	var norm: String = "sha256:" + hx
+	if _mem_envelope_meta.has(norm):
+		(_mem_envelope_meta[norm] as Dictionary)["seq"] = _access_seq
+	if _mem_unpacked_meta.has(norm):
+		(_mem_unpacked_meta[norm] as Dictionary)["seq"] = _access_seq
 	if _disk_index.has(hx):
 		(_disk_index[hx] as Dictionary)["seq"] = _access_seq
 		_index_dirty = true
+
+
+func _erase_mem_envelope(norm: String) -> void:
+	if _mem_envelope_meta.has(norm):
+		_mem_envelope_bytes = maxi(0, _mem_envelope_bytes - int((_mem_envelope_meta[norm] as Dictionary).get("bytes", 0)))
+		_mem_envelope_meta.erase(norm)
+	_mem_envelopes.erase(norm)
+
+
+func _erase_mem_unpacked(norm: String) -> void:
+	if _mem_unpacked_meta.has(norm):
+		_mem_unpacked_bytes = maxi(0, _mem_unpacked_bytes - int((_mem_unpacked_meta[norm] as Dictionary).get("bytes", 0)))
+		_mem_unpacked_meta.erase(norm)
+	_mem_unpacked.erase(norm)
+
+
+func _store_mem_envelope(norm: String, clean_env: Dictionary, byte_est: int = -1) -> void:
+	_erase_mem_envelope(norm)
+	var b_sz: int = byte_est if byte_est > 0 else maxi(128, _estimate_envelope_wire_bytes(clean_env) + 256)
+	_access_seq += 1
+	_mem_envelopes[norm] = clean_env
+	_mem_envelope_meta[norm] = {"bytes": b_sz, "seq": _access_seq}
+	_mem_envelope_bytes += b_sz
+	_evict_mem_lru_if_needed()
+
+
+func _store_mem_unpacked(norm: String, unpacked: Dictionary, byte_est: int = -1) -> void:
+	_erase_mem_unpacked(norm)
+	var b_sz: int = byte_est if byte_est > 0 else maxi(256, int(unpacked.get("raw_bytes", unpacked.get("wire_bytes", 1024))))
+	_access_seq += 1
+	_mem_unpacked[norm] = unpacked
+	_mem_unpacked_meta[norm] = {"bytes": b_sz, "seq": _access_seq}
+	_mem_unpacked_bytes += b_sz
+	_evict_mem_lru_if_needed()
+
+
+func _evict_mem_lru_if_needed() -> void:
+	if _mem_envelope_bytes > max_mem_envelope_bytes:
+		var epairs: Array = []
+		for nk in _mem_envelope_meta.keys():
+			var info: Dictionary = _mem_envelope_meta[nk]
+			epairs.append([int(info.get("seq", 0)), String(nk)])
+		epairs.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
+		for ep in epairs:
+			if _mem_envelope_bytes <= max_mem_envelope_bytes:
+				break
+			_erase_mem_envelope(String(ep[1]))
+	if _mem_unpacked_bytes > max_mem_unpacked_bytes:
+		var upairs: Array = []
+		for nk2 in _mem_unpacked_meta.keys():
+			var info2: Dictionary = _mem_unpacked_meta[nk2]
+			upairs.append([int(info2.get("seq", 0)), String(nk2)])
+		upairs.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
+		for up in upairs:
+			if _mem_unpacked_bytes <= max_mem_unpacked_bytes:
+				break
+			_erase_mem_unpacked(String(up[1]))
 
 
 func _evict_lru_if_needed() -> void:
@@ -429,11 +531,25 @@ func _evict_lru_if_needed() -> void:
 		if FileAccess.file_exists(p_ev):
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(p_ev))
 		_disk_index.erase(hx_ev)
-		_mem_envelopes.erase("sha256:" + hx_ev)
-		_mem_unpacked.erase("sha256:" + hx_ev)
+		_erase_mem_envelope("sha256:" + hx_ev)
+		_erase_mem_unpacked("sha256:" + hx_ev)
 		_disk_total_bytes = maxi(0, _disk_total_bytes - sz_ev)
 		evicted_blobs += 1
 		_index_dirty = true
+
+
+func _purge_corrupt_disk_blob(hx: String) -> void:
+	var norm: String = "sha256:" + hx
+	_erase_mem_envelope(norm)
+	_erase_mem_unpacked(norm)
+	var p: String = _blob_disk_path(hx)
+	if FileAccess.file_exists(p):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(p))
+	if _disk_index.has(hx):
+		_disk_total_bytes = maxi(0, _disk_total_bytes - int((_disk_index[hx] as Dictionary).get("size", 0)))
+		_disk_index.erase(hx)
+		_index_dirty = true
+		_save_disk_index_if_dirty()
 
 
 func has_blob(cas_hash: String, record_stat: bool = false) -> bool:
@@ -499,22 +615,16 @@ func get_unpacked(cas_hash: String, record_stat: bool = true) -> Dictionary:
 	var unpacked: Dictionary = unpack_and_verify_envelope(norm, env)
 	if not bool(unpacked.get("ok", false)):
 		# 磁盘缓存若被外部篡改则自动剔除
-		if FileAccess.file_exists(_blob_disk_path(hx)):
-			DirAccess.remove_absolute(ProjectSettings.globalize_path(_blob_disk_path(hx)))
-		if _disk_index.has(hx):
-			_disk_total_bytes = maxi(0, _disk_total_bytes - int((_disk_index[hx] as Dictionary).get("size", 0)))
-			_disk_index.erase(hx)
-			_index_dirty = true
-			_save_disk_index_if_dirty()
+		_purge_corrupt_disk_blob(hx)
 		rejected_blobs += 1
 		if record_stat:
 			misses += 1
 		return {}
 
-	_mem_envelopes[norm] = env
-	_mem_unpacked[norm] = unpacked
+	var clean_env: Dictionary = _sanitize_envelope(norm, env)
+	_store_mem_envelope(norm, clean_env)
+	_store_mem_unpacked(norm, unpacked)
 	_touch_seq(hx)
-	_save_disk_index_if_dirty()
 	if record_stat:
 		hits += 1
 	return unpacked
@@ -526,17 +636,28 @@ func get_blob_envelope(cas_hash: String) -> Dictionary:
 		return {}
 	var norm: String = "sha256:" + hx
 	if _mem_envelopes.has(norm):
+		_touch_seq(hx)
 		return (_mem_envelopes[norm] as Dictionary).duplicate(true)
 	var p: String = _blob_disk_path(hx)
 	if FileAccess.file_exists(p):
 		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(p))
 		if parsed is Dictionary:
-			_mem_envelopes[norm] = parsed
-			return (parsed as Dictionary).duplicate(true)
+			var verified: Dictionary = unpack_and_verify_envelope(norm, parsed as Dictionary)
+			if not bool(verified.get("ok", false)):
+				_purge_corrupt_disk_blob(hx)
+				rejected_blobs += 1
+				return {}
+			var clean_env: Dictionary = _sanitize_envelope(norm, parsed as Dictionary)
+			_store_mem_envelope(norm, clean_env)
+			_store_mem_unpacked(norm, verified)
+			_touch_seq(hx)
+			return clean_env.duplicate(true)
+		_purge_corrupt_disk_blob(hx)
+		rejected_blobs += 1
 	return {}
 
 
-func put_blob(cas_hash: String, envelope: Dictionary, persist_disk: bool = true) -> Dictionary:
+func put_blob(cas_hash: String, envelope: Dictionary, persist_disk: bool = true, flush_index: bool = true) -> Dictionary:
 	var norm: String = cas_hash.strip_edges().to_lower()
 	var unpacked: Dictionary = unpack_and_verify_envelope(norm, envelope)
 	if not bool(unpacked.get("ok", false)):
@@ -544,14 +665,13 @@ func put_blob(cas_hash: String, envelope: Dictionary, persist_disk: bool = true)
 		return unpacked
 
 	var hx: String = norm.substr(7)
-	var clean_env: Dictionary = envelope.duplicate(false)
-	clean_env["cas_hash"] = norm
-	_mem_envelopes[norm] = clean_env
-	_mem_unpacked[norm] = unpacked
+	var clean_env: Dictionary = _sanitize_envelope(norm, envelope)
+	var env_txt: String = JSON.stringify(clean_env) + "\n"
+	var byte_len: int = env_txt.to_utf8_buffer().size()
+	_store_mem_envelope(norm, clean_env, byte_len)
+	_store_mem_unpacked(norm, unpacked)
 
 	if persist_disk:
-		var env_txt: String = JSON.stringify(clean_env) + "\n"
-		var byte_len: int = env_txt.to_utf8_buffer().size()
 		if byte_len <= max_disk_bytes:
 			var sub_dir: String = root_dir.path_join(hx.substr(0, 2))
 			DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(sub_dir))
@@ -571,7 +691,8 @@ func put_blob(cas_hash: String, envelope: Dictionary, persist_disk: bool = true)
 				_disk_total_bytes += byte_len
 				_index_dirty = true
 				_evict_lru_if_needed()
-				_save_disk_index_if_dirty()
+				if flush_index:
+					_save_disk_index_if_dirty()
 
 	return {
 		"ok": true,
@@ -604,16 +725,19 @@ func put_blobs_batch(blobs_dict: Dictionary, persist_disk: bool = true) -> Dicti
 			rejected[h_str] = "invalid_envelope_dict"
 			rejected_blobs += 1
 			continue
-		if has_blob(h_str, false):
-			# 本地已校验持有该内容指纹，直接跳过重复解包落盘
+		if _mem_unpacked.has(h_str) or not get_unpacked(h_str, false).is_empty():
+			# 本地已校验持有完整无篡改的该内容指纹，直接跳过重复解包落盘
 			accepted.append(h_str)
 			continue
-		var res: Dictionary = put_blob(h_str, blobs_dict[k] as Dictionary, persist_disk)
+		var res: Dictionary = put_blob(h_str, blobs_dict[k] as Dictionary, persist_disk, false)
 		if bool(res.get("ok", false)):
 			accepted.append(h_str)
 			bytes_stored += int(res.get("wire_bytes", 0))
 		else:
 			rejected[h_str] = String(res.get("reason", "put_failed"))
+
+	if persist_disk:
+		_save_disk_index_if_dirty()
 
 	return {
 		"ok": rejected.is_empty(),
@@ -626,6 +750,10 @@ func put_blobs_batch(blobs_dict: Dictionary, persist_disk: bool = true) -> Dicti
 func clear_all(remove_disk: bool = false) -> void:
 	_mem_envelopes.clear()
 	_mem_unpacked.clear()
+	_mem_envelope_meta.clear()
+	_mem_unpacked_meta.clear()
+	_mem_envelope_bytes = 0
+	_mem_unpacked_bytes = 0
 	if remove_disk:
 		for hx in _disk_index.keys():
 			var p: String = _blob_disk_path(String(hx))
@@ -642,6 +770,8 @@ func get_stats() -> Dictionary:
 	return {
 		"root_dir": root_dir,
 		"mem_entries": _mem_unpacked.size(),
+		"mem_unpacked_bytes": _mem_unpacked_bytes,
+		"mem_envelope_bytes": _mem_envelope_bytes,
 		"disk_entries": _disk_index.size(),
 		"disk_bytes": _disk_total_bytes,
 		"max_disk_bytes": max_disk_bytes,

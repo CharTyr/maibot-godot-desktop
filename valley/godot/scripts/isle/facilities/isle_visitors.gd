@@ -22,6 +22,10 @@ const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 
 const MAX_RUG_TICKETS: int = 999
 const GULL_PARTS_NEEDED: int = 5
+const MAX_LEDGER_ENTRIES: int = 32
+const GULL_SOUVENIR_IDS: Array[String] = [
+	"furn_nautical_compass", "furn_harbor_lighthouse", "furn_ship_bottle",
+]
 
 var plan_week_id: int = -1
 var plan: Dictionary = {} # {week_id, plaza:{wd:vid}, plaza_weekdays:{vid:wd}, plaza_list:[], beach_weekday:int, star_night_dk:int}
@@ -34,9 +38,11 @@ var active_plaza: Dictionary = {} # {visit_id, vid, dk, commissioned:bool}
 var active_beach: Dictionary = {} # {visit_id, vid, dk}
 var ever_visited: Dictionary = {} # vid -> true
 var rug_tickets: int = 0
+var rug_redeem_count: int = 0
 var ledger: Array[Dictionary] = [] # [{due_dk, sender, subject, body, item_id, qty, ref}]
 var gull: Dictionary = {"visit_id": "", "buried": [], "returned": false, "done": false}
 var star_gift_dk: int = -1
+var _import_errors: Array[String] = []
 
 
 func reset_fresh() -> void:
@@ -50,28 +56,87 @@ func reset_fresh() -> void:
 	active_beach.clear()
 	ever_visited.clear()
 	rug_tickets = 0
+	rug_redeem_count = 0
 	ledger.clear()
 	gull = {"visit_id": "", "buried": [], "returned": false, "done": false}
 	star_gift_dk = -1
+	_import_errors.clear()
+
+
+func _is_plaza_visitor_active(vid: String, cur_dk: int, hw_dk: int, clock_rolled_back: bool) -> bool:
+	if clock_rolled_back or cur_dk < hw_dk or active_plaza.is_empty():
+		return false
+	return int(active_plaza.get("dk", -1)) == cur_dk and String(active_plaza.get("vid", "")) == vid
+
+
+func _is_beach_visitor_active(cur_dk: int, hw_dk: int, clock_rolled_back: bool) -> bool:
+	if clock_rolled_back or cur_dk < hw_dk or active_beach.is_empty():
+		return false
+	return int(active_beach.get("dk", -1)) == cur_dk and String(active_beach.get("vid", "")) == IsleVisitorSchedulerScript.BEACH_VISITOR_ID
+
+
+static func _is_valid_model_id(iid: String) -> bool:
+	if not iid.begins_with("model_") or iid.length() <= 6 or iid.length() > 80:
+		return false
+	for i in range(iid.length()):
+		var c := iid.unicode_at(i)
+		var ok := (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95
+		if not ok:
+			return false
+	return true
+
+
+static func _is_allowed_ledger_entry(entry: Dictionary) -> bool:
+	var due_v: Variant = entry.get("due_dk", null)
+	if not _is_strict_int_val(due_v) or int(due_v) < 0:
+		return false
+	var qty_v: Variant = entry.get("qty", null)
+	if not _is_strict_int_val(qty_v) or int(qty_v) != 1:
+		return false
+	var ref_v: Variant = entry.get("ref", "")
+	if not (ref_v is String):
+		return false
+	var ref_s := String(ref_v)
+	var iid_v: Variant = entry.get("item_id", "")
+	if not (iid_v is String):
+		return false
+	var iid := String(iid_v)
+	if ref_s.begins_with("gull:") and ref_s.length() > 5:
+		return GULL_SOUVENIR_IDS.has(iid)
+	if ref_s.begins_with("comm:") and ref_s.length() > 5:
+		return _is_valid_model_id(iid)
+	return false
+
+
+static func _is_strict_int_val(v: Variant) -> bool:
+	if v is int:
+		return true
+	if v is float:
+		var fv := float(v)
+		return (not is_nan(fv)) and (not is_inf(fv)) and absf(fv) <= 9007199254740991.0 and fv == floor(fv)
+	return false
 
 
 func close_visit(dk: int, tile_map: IsleTileMapScript) -> Dictionary:
-	## Ends previous day's visit; converts any un-dug communicator parts on beach into `rusty_part`!
+	## Ends previous day's visit; converts any un-dug communicator parts from an earlier day into `rusty_part`!
 	var rusty_converted := 0
-	if tile_map != null and not String(gull.get("visit_id", "")).is_empty():
-		var buried_arr: Array = (gull.get("buried", []) as Array).duplicate()
-		for pid_v in buried_arr:
-			var pid := String(pid_v)
-			if tile_map.placements.has(pid):
-				var pd := (tile_map.placements[pid] as Dictionary).duplicate(true)
-				if String(pd.get("kind", "")) == "comm_part":
-					pd["kind"] = "ground_item"
-					pd["item_id"] = "rusty_part"
-					pd["qty"] = 1
-					pd.erase("visit_id")
-					tile_map.update_placement(pid, pd)
-					rusty_converted += 1
-		gull["buried"] = []
+	var beach_expired := active_beach.is_empty() or int(active_beach.get("dk", -1)) < dk
+	if beach_expired and not String(gull.get("visit_id", "")).is_empty():
+		if tile_map != null and not tile_map.write_fence:
+			var buried_v: Variant = gull.get("buried", [])
+			var buried_arr: Array = (buried_v as Array).duplicate() if (buried_v is Array) else []
+			for pid_v in buried_arr:
+				var pid := String(pid_v)
+				if tile_map.placements.has(pid):
+					var pd := (tile_map.placements[pid] as Dictionary).duplicate(true)
+					if String(pd.get("kind", "")) == "comm_part":
+						pd["kind"] = "ground_item"
+						pd["item_id"] = "rusty_part"
+						pd["qty"] = 1
+						pd.erase("visit_id")
+						tile_map.update_placement(pid, pd)
+						rusty_converted += 1
+		gull = {"visit_id": "", "buried": [], "returned": false, "done": false}
 	if int(active_plaza.get("dk", -1)) < dk:
 		active_plaza.clear()
 	if int(active_beach.get("dk", -1)) < dk:
@@ -109,11 +174,11 @@ func flush_ledger(dk: int, mailbox: IsleMailboxScript) -> int:
 	var remaining: Array[Dictionary] = []
 	var sent := 0
 	for entry in ledger:
+		if not _is_allowed_ledger_entry(entry):
+			continue
 		if int(entry.get("due_dk", 0)) <= dk:
-			var att := {}
 			var iid := String(entry.get("item_id", ""))
-			if not iid.is_empty():
-				att = {"item_id": iid, "qty": maxi(1, int(entry.get("qty", 1)))}
+			var att := {"item_id": iid, "qty": 1}
 			mailbox.deliver_letter(
 				String(entry.get("sender", "海岛访客")),
 				String(entry.get("subject", "来自远方的包裹")),
@@ -128,9 +193,9 @@ func flush_ledger(dk: int, mailbox: IsleMailboxScript) -> int:
 	return sent
 
 
-func open_visit(cur_dk: int, hw_dk: int, tile_map: IsleTileMapScript, world_seed: int) -> Dictionary:
-	## Called ONLY for `dk == cur_dk` AND `cur_dk == hw_dk` (never spawns visitors on rolled-back clock or skipped days!).
-	if cur_dk < hw_dk or plan.is_empty():
+func open_visit(cur_dk: int, hw_dk: int, tile_map: IsleTileMapScript, world_seed: int, clock_rolled_back: bool = false) -> Dictionary:
+	## Called ONLY for `dk == cur_dk` AND non-rolled-back clock (never spawns visitors on rolled-back clock or skipped days!).
+	if clock_rolled_back or cur_dk < hw_dk or plan.is_empty():
 		active_plaza.clear()
 		active_beach.clear()
 		return {"opened": []}
@@ -160,9 +225,9 @@ func open_visit(cur_dk: int, hw_dk: int, tile_map: IsleTileMapScript, world_seed
 	return {"opened": opened}
 
 
-func is_star_visitor_present(cur_dk: int, hw_dk: int, hour: int) -> bool:
+func is_star_visitor_present(cur_dk: int, hw_dk: int, hour: int, clock_rolled_back: bool = false) -> bool:
 	## Starlight scholar `visitor_xingyu` appears ONLY on scheduled meteor night after 19:00 (or 00:00-04:59 same game day)!
-	if cur_dk < hw_dk or plan.is_empty():
+	if clock_rolled_back or cur_dk < hw_dk or plan.is_empty():
 		return false
 	if int(plan.get("star_night_dk", -1)) != cur_dk:
 		return false
@@ -170,29 +235,48 @@ func is_star_visitor_present(cur_dk: int, hw_dk: int, hour: int) -> bool:
 	return h >= 19 or h < 5
 
 
-func get_visitors_today(cur_dk: int, hw_dk: int, hour: int) -> Array[String]:
+func get_visitors_today(cur_dk: int, hw_dk: int, hour: int, clock_rolled_back: bool = false) -> Array[String]:
 	## Safe read-only list for UI & Gateway `base["isle"]["visitors_today"]` (always empty when rolled back!).
 	var out: Array[String] = []
-	if cur_dk < hw_dk:
+	if clock_rolled_back or cur_dk < hw_dk:
 		return out
 	if not active_plaza.is_empty() and int(active_plaza.get("dk", -1)) == cur_dk:
 		out.append(String(active_plaza.get("vid", "")))
 	if not active_beach.is_empty() and int(active_beach.get("dk", -1)) == cur_dk:
 		out.append(String(active_beach.get("vid", "")))
-	if is_star_visitor_present(cur_dk, hw_dk, hour):
+	if is_star_visitor_present(cur_dk, hw_dk, hour, clock_rolled_back):
 		out.append(IsleVisitorSchedulerScript.STAR_VISITOR_ID)
 	return out
 
 
 func _bury_gull_parts(visit_id: String, tile_map: IsleTileMapScript, world_seed: int, dk: int) -> Array[String]:
 	var placed_ids: Array[String] = []
-	if tile_map == null:
+	if tile_map == null or tile_map.write_fence:
 		return placed_ids
 	var beach_cells: Array[Vector2i] = []
-	for cz in range(10, IsleTileMapScript.HEIGHT - 6):
-		for cx in range(8, IsleTileMapScript.WIDTH - 8):
-			if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.BEACH and tile_map.get_any_placement_at(cx, cz).is_empty():
-				beach_cells.append(Vector2i(cx, cz))
+	var lake_mode := tile_map.is_lake()
+	if not lake_mode:
+		for cz in range(10, IsleTileMapScript.HEIGHT - 6):
+			for cx in range(8, IsleTileMapScript.WIDTH - 8):
+				if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.BEACH and tile_map.get_any_placement_at(cx, cz).is_empty():
+					beach_cells.append(Vector2i(cx, cz))
+	if beach_cells.size() < GULL_PARTS_NEEDED:
+		# Safe Lake District (and eroded beach) fallback: walkable ROCK_SHORE cells!
+		for cz in range(10, IsleTileMapScript.HEIGHT - 6):
+			for cx in range(8, IsleTileMapScript.WIDTH - 8):
+				if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.ROCK_SHORE and tile_map.get_walkable_land(cx, cz) and tile_map.get_any_placement_at(cx, cz).is_empty():
+					var rc := Vector2i(cx, cz)
+					if not beach_cells.has(rc):
+						beach_cells.append(rc)
+	if lake_mode and beach_cells.size() < GULL_PARTS_NEEDED:
+		# Secondary fallback on Lake District: tier-1 lakeside GRASS bordering water
+		for cz in range(12, IsleTileMapScript.HEIGHT - 8):
+			for cx in range(10, IsleTileMapScript.WIDTH - 10):
+				if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.GRASS and tile_map.get_height(cx, cz) == 1 and tile_map.get_any_placement_at(cx, cz).is_empty():
+					if tile_map.is_water_cell(cx + 1, cz) or tile_map.is_water_cell(cx - 1, cz) or tile_map.is_water_cell(cx, cz + 1) or tile_map.is_water_cell(cx, cz - 1):
+						var gc := Vector2i(cx, cz)
+						if not beach_cells.has(gc):
+							beach_cells.append(gc)
 	var rng := IsleRngScript.for_stream(world_seed, "gull_parts", dk)
 	rng.shuffle(beach_cells)
 	for c: Vector2i in beach_cells:
@@ -214,13 +298,15 @@ func _bury_gull_parts(visit_id: String, tile_map: IsleTileMapScript, world_seed:
 	return placed_ids
 
 
-func dig_gull_part(pid: String, cur_dk: int, hw_dk: int, tile_map: IsleTileMapScript, pockets: IslePocketsScript) -> Dictionary:
-	if cur_dk < hw_dk:
+func dig_gull_part(pid: String, cur_dk: int, hw_dk: int, tile_map: IsleTileMapScript, pockets: IslePocketsScript, clock_rolled_back: bool = false) -> Dictionary:
+	if clock_rolled_back or cur_dk < hw_dk:
 		return {"ok": false, "reason": "clock_rolled_back"}
-	if active_beach.is_empty() or int(active_beach.get("dk", -1)) != cur_dk or String(active_beach.get("vid", "")) != IsleVisitorSchedulerScript.BEACH_VISITOR_ID:
+	if not _is_beach_visitor_active(cur_dk, hw_dk, clock_rolled_back):
 		return {"ok": false, "reason": "visitor_not_present"}
 	if tile_map == null or pockets == null:
 		return {"ok": false, "reason": "missing_dep"}
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "map_write_fenced"}
 	if not tile_map.placements.has(pid):
 		return {"ok": false, "reason": "not_found"}
 	var pd := tile_map.placements[pid] as Dictionary
@@ -258,12 +344,18 @@ func count_valid_gull_parts(pockets: IslePocketsScript) -> int:
 	return total
 
 
-func turn_in_gull_parts(cur_dk: int, hw_dk: int, world_seed: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
-	if cur_dk < hw_dk or active_beach.is_empty():
+func turn_in_gull_parts(cur_dk: int, hw_dk: int, world_seed: int, pockets: IslePocketsScript, db: IsleContentDBScript, clock_rolled_back: bool = false) -> Dictionary:
+	if clock_rolled_back or cur_dk < hw_dk:
+		return {"ok": false, "reason": "clock_rolled_back"}
+	if not _is_beach_visitor_active(cur_dk, hw_dk, clock_rolled_back):
 		return {"ok": false, "reason": "visitor_not_present"}
 	if bool(gull.get("done", false)):
 		return {"ok": false, "reason": "already_completed"}
+	if ledger.size() >= MAX_LEDGER_ENTRIES:
+		return {"ok": false, "reason": "ledger_full"}
 	var active_vid := String(gull.get("visit_id", ""))
+	if active_vid.is_empty() or active_vid != String(active_beach.get("visit_id", "")):
+		return {"ok": false, "reason": "visitor_not_present"}
 	if count_valid_gull_parts(pockets) < GULL_PARTS_NEEDED:
 		return {"ok": false, "reason": "need_5_parts"}
 	# Consume exactly 5 parts matching active_vid
@@ -280,9 +372,16 @@ func turn_in_gull_parts(cur_dk: int, hw_dk: int, world_seed: int, pockets: IsleP
 				rem -= take
 	gull["returned"] = true
 	gull["done"] = true
-	var souv_pool: Array = db.visitors_data.get("gull_souvenirs", ["furn_nautical_compass"]) as Array if db != null else ["furn_nautical_compass"]
+	var raw_pool: Array = db.visitors_data.get("gull_souvenirs", GULL_SOUVENIR_IDS) as Array if db != null else GULL_SOUVENIR_IDS
+	var souv_pool: Array[String] = []
+	for sv in raw_pool:
+		var sid := String(sv)
+		if GULL_SOUVENIR_IDS.has(sid):
+			souv_pool.append(sid)
+	if souv_pool.is_empty():
+		souv_pool = GULL_SOUVENIR_IDS.duplicate()
 	var rng := IsleRngScript.for_stream(world_seed, "gull_souvenir", maxi(cur_dk, hw_dk))
-	var souv := String(souv_pool[rng.randi_range(0, souv_pool.size() - 1)])
+	var souv := souv_pool[rng.randi_range(0, souv_pool.size() - 1)]
 	ledger.append({
 		"due_dk": maxi(cur_dk, hw_dk) + 1,
 		"sender": "鸥鸣船长",
@@ -316,10 +415,13 @@ func sell_critters_premium(
 	pockets: IslePocketsScript,
 	wallet: IsleWalletScript,
 	db: IsleContentDBScript,
-	native_fruit: String
+	native_fruit: String,
+	clock_rolled_back: bool = false
 ) -> Dictionary:
 	## Sells bugs (visitor_chanming) or fish (visitor_langhua) at 1.5x floor. Strictly NEVER increments shop.lifetime_volume_bells!
-	if cur_dk < hw_dk or String(active_plaza.get("vid", "")) != visitor_id:
+	if clock_rolled_back or cur_dk < hw_dk:
+		return {"ok": false, "reason": "clock_rolled_back"}
+	if not _is_plaza_visitor_active(visitor_id, cur_dk, hw_dk, clock_rolled_back):
 		return {"ok": false, "reason": "visitor_not_present"}
 	var req_cat := "bug" if visitor_id == "visitor_chanming" else ("fish" if visitor_id == "visitor_langhua" else "")
 	if req_cat.is_empty() or pockets == null or wallet == null or db == null:
@@ -354,24 +456,30 @@ func commission_specimen(
 	cur_dk: int,
 	hw_dk: int,
 	pockets: IslePocketsScript,
-	db: IsleContentDBScript
+	db: IsleContentDBScript,
+	clock_rolled_back: bool = false
 ) -> Dictionary:
 	## 1 specimen commission per visit (3 identical bugs or fish -> next-day mailbox 3D trophy model!).
-	if cur_dk < hw_dk or String(active_plaza.get("vid", "")) != visitor_id:
+	if clock_rolled_back or cur_dk < hw_dk:
+		return {"ok": false, "reason": "clock_rolled_back"}
+	if not _is_plaza_visitor_active(visitor_id, cur_dk, hw_dk, clock_rolled_back):
 		return {"ok": false, "reason": "visitor_not_present"}
 	if bool(active_plaza.get("commissioned", false)):
 		return {"ok": false, "reason": "already_commissioned_this_visit"}
+	if ledger.size() >= MAX_LEDGER_ENTRIES:
+		return {"ok": false, "reason": "ledger_full"}
 	var req_cat := "bug" if visitor_id == "visitor_chanming" else ("fish" if visitor_id == "visitor_langhua" else "")
 	if req_cat.is_empty() or pockets == null or db == null:
 		return {"ok": false, "reason": "invalid_visitor"}
 	if db.get_item_category(critter_id) != req_cat:
 		return {"ok": false, "reason": "wrong_critter_category"}
 	var model_id := "model_%s" % critter_id
-	if not db.has_item(model_id):
+	if not db.has_item(model_id) or not _is_valid_model_id(model_id):
 		return {"ok": false, "reason": "model_unavailable"}
 	if pockets.count_item(critter_id) < 3:
 		return {"ok": false, "reason": "need_three_specimens"}
-	if not pockets.consume_items({critter_id: 3}):
+	var cons_r := pockets.consume_items({critter_id: 3})
+	if not bool(cons_r.get("ok", false)):
 		return {"ok": false, "reason": "consume_failed"}
 	active_plaza["commissioned"] = true
 	var gate_dk := maxi(cur_dk, hw_dk)
@@ -388,9 +496,11 @@ func commission_specimen(
 	return {"ok": true, "model_id": model_id, "due_dk": gate_dk + 1}
 
 
-func buy_rug(size_key: String, cur_dk: int, hw_dk: int, world_seed: int, pockets: IslePocketsScript, wallet: IsleWalletScript, db: IsleContentDBScript) -> Dictionary:
+func buy_rug(size_key: String, cur_dk: int, hw_dk: int, world_seed: int, pockets: IslePocketsScript, wallet: IsleWalletScript, db: IsleContentDBScript, clock_rolled_back: bool = false) -> Dictionary:
 	## 绒砂 (`visitor_rongsha`) S/M/L rug purchase: 1000/1500/2000 Bells -> +1/+2/+3 tickets (cap 999).
-	if cur_dk < hw_dk or String(active_plaza.get("vid", "")) != "visitor_rongsha":
+	if clock_rolled_back or cur_dk < hw_dk:
+		return {"ok": false, "reason": "clock_rolled_back"}
+	if not _is_plaza_visitor_active("visitor_rongsha", cur_dk, hw_dk, clock_rolled_back):
 		return {"ok": false, "reason": "visitor_not_present"}
 	if pockets == null or wallet == null or db == null:
 		return {"ok": false, "reason": "missing_dep"}
@@ -412,13 +522,18 @@ func buy_rug(size_key: String, cur_dk: int, hw_dk: int, world_seed: int, pockets
 		return {"ok": false, "reason": "pocket_full"}
 	if not wallet.spend_pocket_bells(price):
 		return {"ok": false, "reason": "payment_failed"}
-	pockets.add_item(rug_id, 1)
+	var add_r := pockets.add_item(rug_id, 1)
+	if not bool(add_r.get("ok", false)):
+		wallet.add_pocket_bells(price, false)
+		return add_r
 	rug_tickets = mini(MAX_RUG_TICKETS, rug_tickets + tix)
 	return {"ok": true, "item_id": rug_id, "price": price, "tickets_earned": tix, "rug_tickets": rug_tickets}
 
 
-func redeem_rug_tickets(cur_dk: int, hw_dk: int, world_seed: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
-	if cur_dk < hw_dk or String(active_plaza.get("vid", "")) != "visitor_rongsha":
+func redeem_rug_tickets(cur_dk: int, hw_dk: int, world_seed: int, pockets: IslePocketsScript, db: IsleContentDBScript, clock_rolled_back: bool = false) -> Dictionary:
+	if clock_rolled_back or cur_dk < hw_dk:
+		return {"ok": false, "reason": "clock_rolled_back"}
+	if not _is_plaza_visitor_active("visitor_rongsha", cur_dk, hw_dk, clock_rolled_back):
 		return {"ok": false, "reason": "visitor_not_present"}
 	if rug_tickets < 5:
 		return {"ok": false, "reason": "need_5_tickets"}
@@ -427,18 +542,21 @@ func redeem_rug_tickets(cur_dk: int, hw_dk: int, world_seed: int, pockets: IsleP
 	var pool: Array = db.visitors_data.get("mystery_wall_floor", []) as Array
 	if pool.is_empty():
 		return {"ok": false, "reason": "empty_pool"}
-	var rng := IsleRngScript.for_stream(world_seed, "rug_redeem", maxi(cur_dk, hw_dk) * 17 + rug_tickets)
+	var rng := IsleRngScript.for_stream(world_seed, "rug_redeem_%d" % rug_redeem_count, maxi(cur_dk, hw_dk) * 17 + rug_tickets)
 	var item_id := String(pool[rng.randi_range(0, pool.size() - 1)])
 	if not pockets.can_add(item_id, 1):
 		return {"ok": false, "reason": "pocket_full"}
+	var add_r := pockets.add_item(item_id, 1)
+	if not bool(add_r.get("ok", false)):
+		return add_r
 	rug_tickets -= 5
-	pockets.add_item(item_id, 1)
+	rug_redeem_count += 1
 	return {"ok": true, "item_id": item_id, "rug_tickets": rug_tickets}
 
 
-func claim_star_diy(cur_dk: int, hw_dk: int, hour: int, world_seed: int, diy: IsleDiyScript, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
+func claim_star_diy(cur_dk: int, hw_dk: int, hour: int, world_seed: int, diy: IsleDiyScript, pockets: IslePocketsScript, db: IsleContentDBScript, clock_rolled_back: bool = false) -> Dictionary:
 	## Starlight scholar `visitor_xingyu` gifts 1 unlearned Starlight DIY (or 5 `star_fragment` if all learned) per starry visit!
-	if not is_star_visitor_present(cur_dk, hw_dk, hour):
+	if not is_star_visitor_present(cur_dk, hw_dk, hour, clock_rolled_back):
 		return {"ok": false, "reason": "visitor_not_present"}
 	var gate_dk := maxi(cur_dk, hw_dk)
 	if star_gift_dk >= gate_dk:
@@ -454,20 +572,32 @@ func claim_star_diy(cur_dk: int, hw_dk: int, hour: int, world_seed: int, diy: Is
 	if not unlearned.is_empty():
 		# First visit always prioritizes Star Wand if unlearned!
 		var chosen := "diy_star_wand" if unlearned.has("diy_star_wand") else unlearned[IsleRngScript.for_stream(world_seed, "star_diy", gate_dk).randi_range(0, unlearned.size() - 1)]
-		diy.learn_recipe(chosen)
+		var lr := diy.learn_recipe(chosen)
+		if not bool(lr.get("ok", false)) and not diy.is_learned(chosen):
+			return lr
 		star_gift_dk = gate_dk
 		return {"ok": true, "reward_kind": "diy", "recipe_id": chosen}
 	if not pockets.can_add("star_fragment", 5):
 		return {"ok": false, "reason": "pocket_full"}
-	pockets.add_item("star_fragment", 5)
+	var add_r := pockets.add_item("star_fragment", 5)
+	if not bool(add_r.get("ok", false)):
+		return add_r
 	star_gift_dk = gate_dk
 	return {"ok": true, "reward_kind": "shards", "item_id": "star_fragment", "qty": 5}
 
 
 func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+	var errs: Array[String] = _import_errors.duplicate()
 	if rug_tickets < 0 or rug_tickets > MAX_RUG_TICKETS:
 		errs.append("bad_rug_tickets")
+	if rug_redeem_count < 0:
+		errs.append("negative_rug_redeem_count")
+	if ledger.size() > MAX_LEDGER_ENTRIES:
+		errs.append("ledger_exceeds_max")
+	for entry in ledger:
+		if not _is_allowed_ledger_entry(entry):
+			errs.append("invalid_ledger_entry")
+			break
 	return errs
 
 
@@ -486,47 +616,97 @@ func to_dict() -> Dictionary:
 		"active_beach": active_beach.duplicate(true),
 		"ever_visited": ever_visited.duplicate(true),
 		"rug_tickets": rug_tickets,
+		"rug_redeem_count": rug_redeem_count,
 		"ledger": led_out,
 		"gull": gull.duplicate(true),
 		"star_gift_dk": star_gift_dk,
 	}
 
 
+func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
+	if not d.has(key):
+		return default_val
+	var raw: Variant = d[key]
+	if _is_strict_int_val(raw):
+		return int(raw)
+	_import_errors.append(err_tag)
+	return default_val
+
+
 func from_dict(d: Dictionary) -> void:
 	reset_fresh()
 	if d.is_empty():
 		return
-	plan_week_id = int(d.get("plan_week_id", -1))
-	var pl_v: Variant = d.get("plan", {})
-	if pl_v is Dictionary:
-		plan = (pl_v as Dictionary).duplicate(true)
-	var pp_v: Variant = d.get("prev_plaza", [])
-	if pp_v is Array:
-		for v in (pp_v as Array):
-			prev_plaza.append(String(v))
-	var ppw_v: Variant = d.get("prev_plaza_weekdays", {})
-	if ppw_v is Dictionary:
-		prev_plaza_weekdays = (ppw_v as Dictionary).duplicate(true)
+	plan_week_id = _read_strict_int(d, "plan_week_id", -1, "invalid_plan_week_id")
+	if d.has("plan"):
+		var pl_v: Variant = d.get("plan")
+		if pl_v is Dictionary:
+			plan = (pl_v as Dictionary).duplicate(true)
+		else:
+			_import_errors.append("invalid_plan_type")
+	if d.has("prev_plaza"):
+		var pp_v: Variant = d.get("prev_plaza")
+		if pp_v is Array:
+			for v in (pp_v as Array):
+				prev_plaza.append(String(v))
+		else:
+			_import_errors.append("invalid_prev_plaza_type")
+	if d.has("prev_plaza_weekdays"):
+		var ppw_v: Variant = d.get("prev_plaza_weekdays")
+		if ppw_v is Dictionary:
+			prev_plaza_weekdays = (ppw_v as Dictionary).duplicate(true)
+		else:
+			_import_errors.append("invalid_prev_plaza_weekdays_type")
 	prev_beach = bool(d.get("prev_beach", false))
-	prev_beach_weekday = int(d.get("prev_beach_weekday", -1))
-	var ap_v: Variant = d.get("active_plaza", {})
-	if ap_v is Dictionary:
-		active_plaza = (ap_v as Dictionary).duplicate(true)
-	var ab_v: Variant = d.get("active_beach", {})
-	if ab_v is Dictionary:
-		active_beach = (ab_v as Dictionary).duplicate(true)
-	var ev_v: Variant = d.get("ever_visited", {})
-	if ev_v is Dictionary:
-		for ek in (ev_v as Dictionary).keys():
-			if bool((ev_v as Dictionary)[ek]):
-				ever_visited[String(ek)] = true
-	rug_tickets = clampi(int(d.get("rug_tickets", 0)), 0, MAX_RUG_TICKETS)
-	var ld_v: Variant = d.get("ledger", [])
-	if ld_v is Array:
-		for lv in (ld_v as Array):
-			if lv is Dictionary:
-				ledger.append((lv as Dictionary).duplicate(true))
-	var g_v: Variant = d.get("gull", {})
-	if g_v is Dictionary:
-		gull = (g_v as Dictionary).duplicate(true)
-	star_gift_dk = int(d.get("star_gift_dk", -1))
+	prev_beach_weekday = _read_strict_int(d, "prev_beach_weekday", -1, "invalid_prev_beach_weekday")
+	if d.has("active_plaza"):
+		var ap_v: Variant = d.get("active_plaza")
+		if ap_v is Dictionary:
+			active_plaza = (ap_v as Dictionary).duplicate(true)
+		else:
+			_import_errors.append("invalid_active_plaza_type")
+	if d.has("active_beach"):
+		var ab_v: Variant = d.get("active_beach")
+		if ab_v is Dictionary:
+			active_beach = (ab_v as Dictionary).duplicate(true)
+		else:
+			_import_errors.append("invalid_active_beach_type")
+	if d.has("ever_visited"):
+		var ev_v: Variant = d.get("ever_visited")
+		if ev_v is Dictionary:
+			for ek in (ev_v as Dictionary).keys():
+				if bool((ev_v as Dictionary)[ek]):
+					ever_visited[String(ek)] = true
+		else:
+			_import_errors.append("invalid_ever_visited_type")
+	var raw_tix := _read_strict_int(d, "rug_tickets", 0, "invalid_rug_tickets_type")
+	if raw_tix < 0 or raw_tix > MAX_RUG_TICKETS:
+		_import_errors.append("bad_rug_tickets")
+	rug_tickets = clampi(raw_tix, 0, MAX_RUG_TICKETS)
+	var raw_rc := _read_strict_int(d, "rug_redeem_count", 0, "invalid_rug_redeem_count")
+	if raw_rc < 0:
+		_import_errors.append("negative_rug_redeem_count")
+	rug_redeem_count = maxi(0, raw_rc)
+	if d.has("ledger"):
+		var ld_v: Variant = d.get("ledger")
+		if ld_v is Array:
+			var ld_arr := ld_v as Array
+			if ld_arr.size() > MAX_LEDGER_ENTRIES:
+				_import_errors.append("ledger_exceeds_max")
+			for lv in ld_arr:
+				if lv is Dictionary:
+					var ldict := (lv as Dictionary).duplicate(true)
+					if not _is_allowed_ledger_entry(ldict):
+						_import_errors.append("invalid_ledger_entry")
+					ledger.append(ldict)
+				else:
+					_import_errors.append("invalid_ledger_entry_type")
+		else:
+			_import_errors.append("invalid_ledger_type")
+	if d.has("gull"):
+		var g_v: Variant = d.get("gull")
+		if g_v is Dictionary:
+			gull = (g_v as Dictionary).duplicate(true)
+		else:
+			_import_errors.append("invalid_gull_type")
+	star_gift_dk = _read_strict_int(d, "star_gift_dk", -1, "invalid_star_gift_dk")

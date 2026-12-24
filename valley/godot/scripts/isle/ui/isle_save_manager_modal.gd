@@ -69,6 +69,8 @@ var _is_compact: bool = false
 var _kstate: M.KeycapState = M.KeycapState.new()
 var _maker: Maker = null
 var _portrait_cache: Dictionary = {} # cache_key -> ImageTexture
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
@@ -97,17 +99,44 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	resized.connect(_on_resized)
+
+
+func _exit_tree() -> void:
+	_cleanup_web_import()
+	_portrait_cache.clear()
+
+
+func _cleanup_web_import() -> void:
+	_web_upload_cb = null
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win != null:
+			win._mvSaveImportCb = null
+	var tmp_path := "user://web_upload_bundle.mvsave.json"
+	if FileAccess.file_exists(tmp_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_path))
 
 
 func _on_resized() -> void:
 	if is_open:
+		_layout_dirty = true
 		_compute_layout()
 		queue_redraw()
 
 
 func setup(p_store: IsleSaveScript) -> void:
 	save_store = p_store if p_store != null else IsleSaveScript.new()
+
+
+func _has_free_slot() -> bool:
+	if slots.size() < CARDS_PER_PAGE:
+		return true
+	for s in slots:
+		if not bool(s.get("exists", false)):
+			return true
+	return false
 
 
 func open_startup(focus_slot_id: String = "") -> void:
@@ -128,7 +157,9 @@ func open_startup(focus_slot_id: String = "") -> void:
 	visible = true
 	_kstate.reset(self)
 	refresh_slots(focus_slot_id)
+	_layout_dirty = true
 	_compute_layout()
+	set_process(DisplayServer.get_name() != "headless")
 	IsleMotionScript.animate_modal_open(self, 0.185)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	_emit_selected_biome_preview()
@@ -157,7 +188,9 @@ func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_b
 	visible = true
 	_kstate.reset(self)
 	refresh_slots(p_active_slot)
+	_layout_dirty = true
 	_compute_layout()
+	set_process(DisplayServer.get_name() != "headless")
 	IsleMotionScript.animate_modal_open(self, 0.175)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
@@ -169,7 +202,10 @@ func close_modal() -> void:
 	if mode == "startup":
 		return
 	is_open = false
+	set_process(false)
 	_confirm_delete_slot = ""
+	_cleanup_web_import()
+	_portrait_cache.clear()
 	_kstate.reset(self)
 	ValleyPocketUiTheme.play_sfx("close", self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
@@ -288,6 +324,7 @@ func _emit_selected_biome_preview() -> void:
 
 func _process(delta: float) -> void:
 	if not is_open:
+		set_process(false)
 		return
 	var dirty := false
 	if _tab_anim_s < IsleMotionScript.TAB_SWITCH_DUR_S:
@@ -306,21 +343,23 @@ func _process(delta: float) -> void:
 func _get_slot_portrait(slot_info: Dictionary) -> ImageTexture:
 	var sid := String(slot_info.get("slot_id", "default"))
 	var gen := int(slot_info.get("generation", 0))
+	var ts_u := int(slot_info.get("saved_at_unix", 0))
 	var st := String(slot_info.get("status", "ok"))
 	var p_name := String(slot_info.get("player_name", "麦麦"))
-	var c_key := "%s::%d::%s::%s" % [sid, gen, st, p_name]
+	var raw_rec_v: Variant = slot_info.get("player_recipe", {})
+	var cl_v: Variant = slot_info.get("closet", {})
+	var ds_v: Variant = slot_info.get("designs", {})
+	var look_sig := (JSON.stringify(raw_rec_v) + "|" + JSON.stringify(cl_v) + "|" + JSON.stringify(ds_v)).hash()
+	var c_key := "%s::%d::%d::%s::%s::%d" % [sid, gen, ts_u, st, p_name, look_sig]
 	if _portrait_cache.has(c_key):
 		return _portrait_cache[c_key] as ImageTexture
 	if _maker == null:
 		_maker = Maker.new()
 	var base_rec: Dictionary = {}
-	var raw_rec_v: Variant = slot_info.get("player_recipe", {})
 	if raw_rec_v is Dictionary and not (raw_rec_v as Dictionary).is_empty():
 		base_rec = Maker.read_recipe(raw_rec_v as Dictionary)
 	if base_rec.is_empty():
 		base_rec = IsleOnboardingScript.get_preset_base_recipe(String(slot_info.get("player_preset", "clover")))
-	var cl_v: Variant = slot_info.get("closet", {})
-	var ds_v: Variant = slot_info.get("designs", {})
 	var look: Dictionary = IsleClosetScript.render_recipe(base_rec)
 	if cl_v is Dictionary and not (cl_v as Dictionary).is_empty():
 		var cl_inst := IsleClosetScript.new()
@@ -433,6 +472,8 @@ func _compute_layout() -> void:
 		_layout_slots_subview(footer_y, footer_h, pad)
 	else:
 		_layout_import_subview(footer_y, footer_h, pad)
+	_layout_dirty = false
+	_layout_vp_size = vp
 
 
 func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void:
@@ -577,7 +618,8 @@ func _primary_cta_spec(sel: Dictionary) -> Dictionary:
 	if sel.is_empty():
 		return {"label": "进入家园", "icon": "check", "tone": "locked", "enabled": false, "action": "none"}
 	if not bool(sel.get("exists", false)):
-		return {"label": "新建家园", "icon": "plus", "tone": "coral", "enabled": mode == "startup", "action": "create_slot"}
+		var can_new := (mode == "startup")
+		return {"label": "新建家园", "icon": "sparkle", "tone": "coral" if can_new else "locked", "enabled": can_new, "action": "create_slot"}
 	var st := String(sel.get("status", "ok"))
 	var sid := String(sel.get("slot_id", ""))
 	if st == "backup_recoverable":
@@ -587,31 +629,33 @@ func _primary_cta_spec(sel: Dictionary) -> Dictionary:
 	if mode == "startup":
 		var lbl_s := "继续登记" if String(sel.get("phase", "")) == "checkin" else "进入家园"
 		return {"label": lbl_s, "icon": "plane" if lbl_s == "继续登记" else "home", "tone": "coral", "enabled": true, "action": "enter"}
-	if sid == active_slot_id:
+	if sid == active_slot_id and not active_volatile:
 		if active_recovered_backup:
 			return {"label": "另存可写档", "icon": "lifebuoy", "tone": "coral", "enabled": true, "action": "recover"}
-		if active_read_only or active_volatile:
+		if active_read_only:
 			return {"label": "只读模式", "icon": "save_card", "tone": "locked", "enabled": false, "action": "none"}
 		return {"label": "立即保存", "icon": "save_card", "tone": "mint", "enabled": true, "action": "save"}
 	return {"label": "切换至此档", "icon": "home", "tone": "coral", "enabled": true, "action": "switch"}
 
 
 func _can_delete_slot(sel: Dictionary) -> bool:
-	if sel.is_empty():
+	if sel.is_empty() or not bool(sel.get("exists", false)):
 		return false
 	var sid := String(sel.get("slot_id", ""))
-	if mode == "ingame" and sid == active_slot_id:
+	if mode == "ingame" and not active_volatile and sid == active_slot_id:
 		return false
 	return not sid.is_empty()
 
 
 func _can_export_slot(sel: Dictionary) -> bool:
-	if sel.is_empty():
+	if sel.is_empty() or not bool(sel.get("exists", false)):
 		return false
 	return String(sel.get("status", "corrupt")) in ["ok", "backup_recoverable"]
 
 
 func trigger_export_selected(dest_path: String = "") -> Dictionary:
+	if save_store == null:
+		save_store = IsleSaveScript.new()
 	var sel := get_selected_slot()
 	if not _can_export_slot(sel):
 		set_feedback("损坏且无可用备份的存档无法导出", true)
@@ -651,6 +695,7 @@ func trigger_import_path(src_path: String) -> Dictionary:
 	var res := save_store.import_slot_bundle(src_path)
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("slot_id", ""))
+		_portrait_cache.clear()
 		ValleyPocketUiTheme.play_sfx("success", self)
 		_sub_mode = "slots"
 		_tab_anim_s = 0.0
@@ -667,6 +712,8 @@ func trigger_import_path(src_path: String) -> Dictionary:
 
 
 func trigger_recover_selected() -> Dictionary:
+	if save_store == null:
+		save_store = IsleSaveScript.new()
 	var sel := get_selected_slot()
 	if sel.is_empty():
 		return {"ok": false, "reason": "no_selection"}
@@ -674,6 +721,7 @@ func trigger_recover_selected() -> Dictionary:
 	var res := save_store.recover_slot_from_backup(sid)
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("restored_slot", ""))
+		_portrait_cache.clear()
 		ValleyPocketUiTheme.play_sfx("success", self)
 		refresh_slots(new_id)
 		set_feedback("已从备份恢复为可写新档（原异常档已保留未覆盖）", false)
@@ -689,7 +737,7 @@ func trigger_recover_selected() -> Dictionary:
 func request_delete_selected() -> bool:
 	var sel := get_selected_slot()
 	if not _can_delete_slot(sel):
-		if mode == "ingame" and String(sel.get("slot_id", "")) == active_slot_id:
+		if mode == "ingame" and not active_volatile and String(sel.get("slot_id", "")) == active_slot_id:
 			set_feedback("正在游玩的当前家园不可直接删除，请先切换或返回选档页", true)
 		return false
 	_confirm_delete_slot = String(sel.get("slot_id", ""))
@@ -707,6 +755,8 @@ func cancel_delete_confirm() -> void:
 
 
 func confirm_delete_selected() -> Dictionary:
+	if save_store == null:
+		save_store = IsleSaveScript.new()
 	var sel := get_selected_slot()
 	var sid := String(sel.get("slot_id", ""))
 	if sid.is_empty() or _confirm_delete_slot != sid or not _can_delete_slot(sel):
@@ -718,6 +768,7 @@ func confirm_delete_selected() -> Dictionary:
 	var res := save_store.delete_slot(sid)
 	_confirm_delete_slot = ""
 	if bool(res.get("ok", false)):
+		_portrait_cache.clear()
 		ValleyPocketUiTheme.play_sfx("close", self)
 		refresh_slots()
 		set_feedback("已删除存档「%s」" % isl_nm, false)
@@ -743,11 +794,15 @@ func _on_web_bundle_uploaded(args: Array) -> void:
 	wf.store_string(raw_json)
 	wf.close()
 	trigger_import_path(tmp_path)
+	if FileAccess.file_exists(tmp_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_path))
 
 
 func _open_native_import_dialog() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
+	if save_store == null:
+		save_store = IsleSaveScript.new()
 	if OS.has_feature("web"):
 		_web_upload_cb = JavaScriptBridge.create_callback(_on_web_bundle_uploaded)
 		var win := JavaScriptBridge.get_interface("window")
@@ -896,8 +951,12 @@ func _activate_hit(hit_id: String) -> void:
 					_compute_layout()
 					queue_redraw()
 		"new_slot":
-			ValleyPocketUiTheme.play_sfx("confirm", self)
-			create_new_slot_requested.emit()
+			if not _has_free_slot():
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				set_feedback("3 个存档槽已满，请先删除一个空位再新建", true)
+			else:
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				create_new_slot_requested.emit()
 		"open_import":
 			_sub_mode = "import"
 			_confirm_delete_slot = ""
@@ -1041,8 +1100,13 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not is_open or not (event is InputEventKey):
+	if not is_open or not visible or not (event is InputEventKey):
 		return
+	var vp := get_viewport()
+	if vp != null:
+		var fo := vp.gui_get_focus_owner()
+		if fo is LineEdit or fo is TextEdit:
+			return
 	var ke := event as InputEventKey
 	if not ke.pressed or ke.echo:
 		return
@@ -1110,7 +1174,8 @@ func _unhandled_input(event: InputEvent) -> void:
 func _draw() -> void:
 	if not is_open:
 		return
-	_compute_layout()
+	if _layout_dirty or _layout_vp_size != size:
+		_compute_layout()
 	var f := M.get_body_font()
 	if f == null:
 		return
@@ -1141,7 +1206,7 @@ func _draw() -> void:
 			saved_count += 1 if bool(slot_info.get("exists", false)) else 0
 		var cnt_txt := "暂无存档" if saved_count == 0 else ("已保存 %d / 3" % saved_count)
 		var pw_c := roundf(M.measure_text_px(cnt_txt, 12) + 42.0)
-		var header_h := 38.0 if _is_compact else 46.0
+		var header_h := 36.0 if _is_compact else 44.0
 		var pill_r := Rect2(roundf(_panel_rect.end.x - 14.0 - pw_c), roundf(_panel_rect.position.y + (header_h - 22.0) * 0.5), pw_c, 22.0)
 		M.draw_badge_pill(self, pill_r, "save_card", cnt_txt, Color("#EFE8D6"), Color("#CFC5AE"), M.COL_INK_DEEP)
 	else:
@@ -1226,7 +1291,7 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 		var is_hov := _kstate.is_hovered(hit_id)
 		var sid := String(s.get("slot_id", ""))
 		var st := String(s.get("status", "ok"))
-		var is_active_live := (mode == "ingame" and sid == active_slot_id)
+		var is_active_live := (mode == "ingame" and not active_volatile and sid == active_slot_id)
 		if not bool(s.get("exists", false)):
 			var empty_fill := Color("#F7F2E8") if not is_sel else Color("#FFFDF7")
 			var empty_bd := M.COL_HOT if is_sel else Color("#D6CCB8")
@@ -1437,15 +1502,16 @@ func _draw_slots_footer(f: Font) -> void:
 		)
 		return
 
-	var empty_highlight := slots.is_empty()
+	var can_new := _has_free_slot()
+	var empty_highlight := can_new and slots.all(func(s: Dictionary) -> bool: return not bool(s.get("exists", false)))
 	M.draw_icon_keycap(
 		self,
 		_btn_new_rect,
 		"sparkle",
 		"新建家园",
-		"coral" if empty_highlight else "mint",
-		_kstate.is_pressed("new_slot"),
-		_kstate.is_hovered("new_slot")
+		("coral" if empty_highlight else "mint") if can_new else "locked",
+		can_new and _kstate.is_pressed("new_slot"),
+		can_new and _kstate.is_hovered("new_slot")
 	)
 	M.draw_icon_keycap(
 		self,
@@ -1513,7 +1579,7 @@ func _draw_import_lcd(f: Font, y_off: float) -> void:
 			emp_r,
 			"folder",
 			"备份目录中暂无 .mvsave.json 存档包",
-			"可点击下方「浏览本地文件」从电脑任意位置选择存档包导入"
+			"可点击下方「选择文件」从电脑任意位置选择存档包导入"
 		)
 		return
 

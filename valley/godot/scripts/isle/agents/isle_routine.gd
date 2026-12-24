@@ -18,14 +18,37 @@ var last_attempt := {}
 var rng: RandomNumberGenerator
 
 
+static var _neg_regex_cache: Dictionary = {} # kind -> RegEx
+static var _pos_regex_cache: Dictionary = {} # kind -> RegEx
+
+
+static func _compile_kind_regex(kind: String, is_neg: bool) -> RegEx:
+	var cache: Dictionary = _neg_regex_cache if is_neg else _pos_regex_cache
+	if cache.has(kind):
+		return cache[kind] as RegEx
+	var words: Array = WORDS.get(kind, [])
+	if words.is_empty():
+		return null
+	var alt := "|".join(words)
+	var pat := "(?:不[太怎么很算]*喜欢|不[太怎么很算]*爱|不[太怎么很算]*想|讨厌|反感|很少|不再)(?:%s)" % alt if is_neg \
+		else "(?<![不没梦幻理猜回可])(?:喜欢|爱好|热衷于?|偏爱|享受|爱|想)(?:%s)" % alt
+	var rx := RegEx.new()
+	rx.compile(pat)
+	cache[kind] = rx
+	return rx
+
+
 static func preference(text: String, kind: String) -> int:
-	for word in WORDS.get(kind, []):
-		for prefix in ["不喜欢", "讨厌", "不爱", "不想", "很少"]:
-			if text.contains(prefix + word):
-				return -45
-		for prefix in ["喜欢", "爱好", "爱", "热衷", "想", "偏爱", "享受"]:
-			if text.contains(prefix + word):
-				return 23
+	if text.is_empty() or not WORDS.has(kind):
+		return 0
+	# Pass 1: check ALL negations across ALL synonyms for this kind first (adverbial-tolerant).
+	var neg_rx := _compile_kind_regex(kind, true)
+	if neg_rx != null and neg_rx.search(text) != null:
+		return -45
+	# Pass 2: only after zero negations, check positive preferences (excluding compound nouns like 梦想看海).
+	var pos_rx := _compile_kind_regex(kind, false)
+	if pos_rx != null and pos_rx.search(text) != null:
+		return 23
 	return 0
 
 
@@ -124,7 +147,10 @@ func options(k: Node, targets: Array) -> Array:
 	choices.append({"kind": "stroll", "value": 34 - (16 if rain else 0)})
 	var last := last_attempt.duplicate()
 	for fact in k.villagers.life.recent("clover", 48):
-		last[fact.kind] = maxi(last.get(fact.kind, 0), fact.time)
+		var fk := String(fact.kind)
+		if fk == "cooking":
+			fk = "cook"
+		last[fk] = maxi(last.get(fk, 0), fact.time)
 	var profile: String = k.villagers.document("clover").text
 	var result := []
 	for option in choices:

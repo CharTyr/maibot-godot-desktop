@@ -13,6 +13,17 @@ var miles: int = 0
 var total_bells_earned: int = 0
 var total_miles_earned: int = 0
 var total_miles_spent: int = 0
+var _import_errors: Array[String] = []
+
+
+func reset_fresh(_seed: int = 0) -> void:
+	pocket_bells = 0
+	abd_bells = 0
+	miles = 0
+	total_bells_earned = 0
+	total_miles_earned = 0
+	total_miles_spent = 0
+	_import_errors.clear()
 
 
 func can_credit_bells(amount: int) -> bool:
@@ -142,10 +153,56 @@ func to_dict() -> Dictionary:
 	}
 
 
+func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
+	if not d.has(key):
+		return default_val
+	var raw: Variant = d[key]
+	if raw is int:
+		return int(raw)
+	if raw is float:
+		var fv := float(raw)
+		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+			_import_errors.append("non_integer_%s" % key)
+			return default_val
+		return int(fv)
+	_import_errors.append("invalid_type_%s" % key)
+	return default_val
+
+
 func from_dict(d: Dictionary) -> void:
-	pocket_bells = clampi(int(d.get("pocket_bells", 0)), 0, POCKET_BELLS_CAP)
-	abd_bells = clampi(int(d.get("abd_bells", 0)), 0, ABD_CAP)
-	miles = clampi(int(d.get("miles", 0)), 0, MILES_CAP)
-	total_bells_earned = maxi(0, int(d.get("total_bells_earned", 0)))
-	total_miles_earned = maxi(0, int(d.get("total_miles_earned", 0)))
-	total_miles_spent = maxi(0, int(d.get("total_miles_spent", 0)))
+	reset_fresh(0)
+	if d.is_empty():
+		return
+	var raw_pb := _read_strict_int(d, "pocket_bells", 0)
+	var raw_ab := _read_strict_int(d, "abd_bells", 0)
+	var raw_mi := _read_strict_int(d, "miles", 0)
+	var raw_tbe := _read_strict_int(d, "total_bells_earned", 0)
+	var raw_tme := _read_strict_int(d, "total_miles_earned", 0)
+	var raw_tms := _read_strict_int(d, "total_miles_spent", 0)
+	if raw_pb < 0 or raw_pb > POCKET_BELLS_CAP:
+		_import_errors.append("invalid_pocket_bells")
+	if raw_ab < 0 or raw_ab > ABD_CAP:
+		_import_errors.append("invalid_abd_bells")
+	if raw_mi < 0 or raw_mi > MILES_CAP:
+		_import_errors.append("invalid_miles")
+	if raw_tbe < 0 or raw_tme < 0 or raw_tms < 0:
+		_import_errors.append("negative_wallet_totals")
+	pocket_bells = clampi(raw_pb, 0, POCKET_BELLS_CAP)
+	abd_bells = clampi(raw_ab, 0, ABD_CAP)
+	miles = clampi(raw_mi, 0, MILES_CAP)
+	total_bells_earned = maxi(0, raw_tbe)
+	total_miles_earned = maxi(0, raw_tme)
+	total_miles_spent = maxi(0, raw_tms)
+
+
+func validate_state() -> Array[String]:
+	var errs: Array[String] = _import_errors.duplicate()
+	if pocket_bells < 0 or pocket_bells > POCKET_BELLS_CAP:
+		errs.append("invalid_pocket_bells")
+	if abd_bells < 0 or abd_bells > ABD_CAP:
+		errs.append("invalid_abd_bells")
+	if miles < 0 or miles > MILES_CAP:
+		errs.append("invalid_miles")
+	if total_bells_earned < 0 or total_miles_earned < 0 or total_miles_spent < 0:
+		errs.append("negative_wallet_totals")
+	return errs

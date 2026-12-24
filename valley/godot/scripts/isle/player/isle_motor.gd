@@ -6,6 +6,7 @@ class_name IsleMotor
 ## and strict cliff/water/ramp-cheek-wall invariants shared with IsleTileNav.
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleTileNavScript = preload("res://scripts/isle/world/isle_tile_nav.gd")
 
 const WALK_SPEED_MPS: float = 3.2
 const RUN_SPEED_MPS: float = 5.4
@@ -16,6 +17,17 @@ const TURN_SNAP_PIVOT_RAD_S: float = 26.5
 const ACTOR_RADIUS_M: float = 0.40
 const INDOOR_ACTOR_RADIUS_M: float = 0.24
 const ACTOR_HEIGHT_M: float = 1.76
+const MAX_STEP_DELTA_S: float = 0.05
+const MAX_OUTDOOR_SUBSTEP_M: float = 0.35
+const MAX_INDOOR_SUBSTEP_M: float = 0.20
+const PROBE_OFFSETS: Array[Vector2] = [
+	Vector2.ZERO,
+	Vector2(ACTOR_RADIUS_M, 0.0),
+	Vector2(-ACTOR_RADIUS_M, 0.0),
+	Vector2(0.0, ACTOR_RADIUS_M),
+	Vector2(0.0, -ACTOR_RADIUS_M),
+]
+const SOLID_CLEAR_PROBES: Array[float] = [0.36, 0.30, 0.24, 0.18, 0.12, 0.06]
 const ACTOR_SEP_OUTDOOR_M: float = 0.72
 const ACTOR_SEP_OUTDOOR_SEATED_M: float = 0.54
 const ACTOR_SEP_INDOOR_M: float = 0.56
@@ -61,7 +73,7 @@ static func find_blocking_actor(
 	if other_actors.is_empty():
 		return null
 	var nearest: ValleyResidentActor = null
-	var nearest_d := INF
+	var nearest_d_sq := INF
 	for o_v in other_actors:
 		if not (o_v is ValleyResidentActor):
 			continue
@@ -72,14 +84,19 @@ static func find_blocking_actor(
 		if absf(op.y - next_pos.y) > ACTOR_SEP_MAX_DY_M:
 			continue
 		var req_d := seated_min_dist if (other.is_seated_or_seating() or other.is_getting_up()) else min_dist
-		var next_d := Vector2(next_pos.x - op.x, next_pos.z - op.z).length()
-		if next_d >= req_d:
+		var req_sq := req_d * req_d
+		var ndx := next_pos.x - op.x
+		var ndz := next_pos.z - op.z
+		var next_d_sq := ndx * ndx + ndz * ndz
+		if next_d_sq >= req_sq:
 			continue
-		var cur_d := Vector2(cur_pos.x - op.x, cur_pos.z - op.z).length()
-		if cur_d < req_d and next_d > cur_d + 0.002:
+		var cdx := cur_pos.x - op.x
+		var cdz := cur_pos.z - op.z
+		var cur_d_sq := cdx * cdx + cdz * cdz
+		if cur_d_sq < req_sq and sqrt(next_d_sq) > sqrt(cur_d_sq) + 0.002:
 			continue
-		if next_d < nearest_d:
-			nearest_d = next_d
+		if next_d_sq < nearest_d_sq:
+			nearest_d_sq = next_d_sq
 			nearest = other
 	return nearest
 
@@ -104,12 +121,17 @@ static func find_overlapping_actor(
 		if absf(op.y - cur_pos.y) > ACTOR_SEP_MAX_DY_M:
 			continue
 		var req_d := seated_min_dist if (other.is_seated_or_seating() or other.is_getting_up()) else min_dist
-		var diff := Vector2(cur_pos.x - op.x, cur_pos.z - op.z)
-		var d := diff.length()
+		var dx := cur_pos.x - op.x
+		var dz := cur_pos.z - op.z
+		var d_sq := dx * dx + dz * dz
+		var thresh := req_d - 0.02
+		if d_sq >= thresh * thresh:
+			continue
+		var d := sqrt(d_sq)
 		var pen := req_d - d
 		if pen > 0.02 and pen > best_pen:
 			best_pen = pen
-			var away := (diff / d) if d > 0.005 else Vector2(1.0, 0.0)
+			var away := Vector2(dx / d, dz / d) if d > 0.005 else Vector2(1.0, 0.0)
 			best = {"actor": other, "dist": d, "req_d": req_d, "pen": pen, "away_xz": away}
 	return best
 
@@ -154,6 +176,7 @@ func step(
 ) -> Dictionary:
 	if actor == null or tile_map == null or delta <= 0.0:
 		return {"moved_m": 0.0, "pos": Vector3.ZERO, "facing": facing_xz}
+	delta = minf(delta, MAX_STEP_DELTA_S)
 
 	var eff_scale := clampf(speed_scale, 0.0, 1.25)
 	var max_spd := (RUN_SPEED_MPS if is_running else WALK_SPEED_MPS) * eff_scale
@@ -168,13 +191,29 @@ func step(
 		current_velocity_xz = current_velocity_xz.move_toward(Vector2.ZERO, DECEL_RATE * delta)
 
 	var step_xz := current_velocity_xz * delta
-	if step_xz.length_squared() < 0.00000025:
+	var step_len_sq := step_xz.length_squared()
+	if step_len_sq < 0.00000025:
 		actor.apply_driven_motion(actor.current_anchor_pos, facing_xz, 0.0, 0.0)
 		return {"moved_m": 0.0, "pos": actor.current_anchor_pos, "facing": facing_xz}
 
 	var cur_pos := actor.current_anchor_pos
-	var next_pos := _resolve_tile_safe_move(actor, tile_map, cur_pos, step_xz, other_actors)
-	var moved_m := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z).length()
+	var next_pos := cur_pos
+	var step_len := sqrt(step_len_sq)
+	var n_sub := maxi(1, int(ceilf(step_len / MAX_OUTDOOR_SUBSTEP_M)))
+	var sub_step := step_xz / float(n_sub)
+	for _si in range(n_sub):
+		var sub_next := _resolve_tile_safe_move(actor, tile_map, next_pos, sub_step, other_actors)
+		var sub_dx := sub_next.x - next_pos.x
+		var sub_dz := sub_next.z - next_pos.z
+		next_pos = sub_next
+		if sub_dx * sub_dx + sub_dz * sub_dz < 0.00000001:
+			break
+	var disp_xz := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z)
+	var moved_m := disp_xz.length()
+	if moved_m < 0.0005:
+		current_velocity_xz = Vector2.ZERO
+	elif moved_m < step_len * 0.85:
+		current_velocity_xz = (disp_xz / moved_m) * (moved_m / maxf(delta, 0.001))
 	var spd_now := current_velocity_xz.length()
 	var run_ratio := (
 		clampf(spd_now / maxf(WALK_SPEED_MPS, 0.1), 0.0, 1.0) * 0.48
@@ -183,10 +222,42 @@ func step(
 	)
 	var visual_facing := facing_xz
 	if moved_m > 0.002:
-		var actual_dir := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z) / moved_m
+		var actual_dir := disp_xz / moved_m
 		visual_facing = rotate_dir_smooth(facing_xz, actual_dir, delta * 0.65)
 	actor.apply_driven_motion(next_pos, visual_facing, moved_m, run_ratio)
 	return {"moved_m": moved_m, "pos": next_pos, "facing": facing_xz}
+
+
+func _resolve_interior_substep(actor: ValleyResidentActor, interior_walk: Variant, cur_pos: Vector3, step_xz: Vector2, other_actors: Array) -> Vector3:
+	var cur_ok := bool(interior_walk.call("is_point_walkable", cur_pos.x, cur_pos.z, INDOOR_ACTOR_RADIUS_M))
+	var full_p := Vector3(cur_pos.x + step_xz.x, 0.0, cur_pos.z + step_xz.y)
+	var blk := find_blocking_actor(actor, cur_pos, full_p, other_actors, ACTOR_SEP_INDOOR_M, ACTOR_SEP_INDOOR_SEATED_M) if not other_actors.is_empty() else null
+	if blk == null:
+		if bool(interior_walk.call("is_point_walkable", full_p.x, full_p.z, INDOOR_ACTOR_RADIUS_M)):
+			return full_p
+		if not cur_ok and bool(interior_walk.call("is_point_walkable", full_p.x, full_p.z, 0.12)):
+			return full_p
+	var cands: Array[Vector2] = []
+	if blk != null:
+		for sc in build_actor_slide_candidates(step_xz, cur_pos, blk.current_anchor_pos, 1.0):
+			cands.append(sc)
+	cands.append(Vector2(step_xz.x, 0.0))
+	cands.append(Vector2(0.0, step_xz.y))
+	cands.append(step_xz.rotated(0.56) * 0.88)
+	cands.append(step_xz.rotated(-0.56) * 0.88)
+	for cand: Vector2 in cands:
+		if cand.length_squared() < 0.0000001:
+			continue
+		var tx := cur_pos.x + cand.x
+		var tz := cur_pos.z + cand.y
+		var cand_p := Vector3(tx, 0.0, tz)
+		if not other_actors.is_empty() and find_blocking_actor(actor, cur_pos, cand_p, other_actors, ACTOR_SEP_INDOOR_M, ACTOR_SEP_INDOOR_SEATED_M) != null:
+			continue
+		if bool(interior_walk.call("is_point_walkable", tx, tz, INDOOR_ACTOR_RADIUS_M)):
+			return cand_p
+		if not cur_ok and bool(interior_walk.call("is_point_walkable", tx, tz, 0.12)):
+			return cand_p
+	return cur_pos
 
 
 func step_interior(
@@ -201,6 +272,7 @@ func step_interior(
 	## Deterministic indoor kinematic movement along IsleInteriorWalk (0.5m cell grid, smooth wall & actor slide).
 	if actor == null or interior_walk == null or delta <= 0.0:
 		return {"moved_m": 0.0, "pos": Vector3.ZERO, "facing": facing_xz}
+	delta = minf(delta, MAX_STEP_DELTA_S)
 	var eff_scale := clampf(speed_scale, 0.0, 1.25)
 	var max_spd := ((RUN_SPEED_MPS * 0.78) if is_running else (WALK_SPEED_MPS * 0.85)) * eff_scale
 	var has_input := input_xz.length_squared() > 0.001 and eff_scale > 0.005
@@ -213,37 +285,28 @@ func step_interior(
 	else:
 		current_velocity_xz = current_velocity_xz.move_toward(Vector2.ZERO, DECEL_RATE * delta)
 	var step_xz := current_velocity_xz * delta
-	if step_xz.length_squared() < 0.00000025:
+	var step_len_sq := step_xz.length_squared()
+	if step_len_sq < 0.00000025:
 		actor.apply_driven_motion(actor.current_anchor_pos, facing_xz, 0.0, 0.0)
 		return {"moved_m": 0.0, "pos": actor.current_anchor_pos, "facing": facing_xz}
 	var cur_pos := actor.current_anchor_pos
 	var next_pos := cur_pos
-	var cur_ok := bool(interior_walk.call("is_point_walkable", cur_pos.x, cur_pos.z, INDOOR_ACTOR_RADIUS_M))
-	var cands: Array[Vector2] = [step_xz]
-	var full_p := Vector3(cur_pos.x + step_xz.x, 0.0, cur_pos.z + step_xz.y)
-	var blk := find_blocking_actor(actor, cur_pos, full_p, other_actors, ACTOR_SEP_INDOOR_M, ACTOR_SEP_INDOOR_SEATED_M)
-	if blk != null:
-		for sc in build_actor_slide_candidates(step_xz, cur_pos, blk.current_anchor_pos, 1.0):
-			cands.append(sc)
-	cands.append(Vector2(step_xz.x, 0.0))
-	cands.append(Vector2(0.0, step_xz.y))
-	cands.append(step_xz.rotated(0.56) * 0.88)
-	cands.append(step_xz.rotated(-0.56) * 0.88)
-	for cand: Vector2 in cands:
-		if cand.length_squared() < 0.0000001:
-			continue
-		var tx := cur_pos.x + cand.x
-		var tz := cur_pos.z + cand.y
-		var cand_p := Vector3(tx, 0.0, tz)
-		if find_blocking_actor(actor, cur_pos, cand_p, other_actors, ACTOR_SEP_INDOOR_M, ACTOR_SEP_INDOOR_SEATED_M) != null:
-			continue
-		if bool(interior_walk.call("is_point_walkable", tx, tz, INDOOR_ACTOR_RADIUS_M)):
-			next_pos = cand_p
+	var step_len := sqrt(step_len_sq)
+	var n_sub := maxi(1, int(ceilf(step_len / MAX_INDOOR_SUBSTEP_M)))
+	var sub_step := step_xz / float(n_sub)
+	for _si in range(n_sub):
+		var sub_next := _resolve_interior_substep(actor, interior_walk, next_pos, sub_step, other_actors)
+		var sub_dx := sub_next.x - next_pos.x
+		var sub_dz := sub_next.z - next_pos.z
+		next_pos = sub_next
+		if sub_dx * sub_dx + sub_dz * sub_dz < 0.00000001:
 			break
-		if not cur_ok and bool(interior_walk.call("is_point_walkable", tx, tz, 0.12)):
-			next_pos = cand_p
-			break
-	var moved_m := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z).length()
+	var disp_xz := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z)
+	var moved_m := disp_xz.length()
+	if moved_m < 0.0005:
+		current_velocity_xz = Vector2.ZERO
+	elif moved_m < step_len * 0.85:
+		current_velocity_xz = (disp_xz / moved_m) * (moved_m / maxf(delta, 0.001))
 	var in_walk_spd := maxf(WALK_SPEED_MPS * 0.85, 0.1)
 	var in_run_spd := maxf(RUN_SPEED_MPS * 0.78, in_walk_spd + 0.1)
 	var spd_in := current_velocity_xz.length()
@@ -310,18 +373,70 @@ func _is_solid_clear_at(w3d: World3D, foot_pos: Vector3, radius_m: float) -> boo
 	return ValleyPhysicsContract._is_capsule_free_at(w3d.direct_space_state, foot_pos, radius_m, ACTOR_HEIGHT_M)
 
 
+func _solid_rest_info(w3d: World3D, foot_pos: Vector3, radius_m: float) -> Dictionary:
+	if w3d == null or w3d.direct_space_state == null:
+		return {}
+	var body_h := maxf(ACTOR_HEIGHT_M - 0.44, 0.65)
+	var cap: CylinderShape3D = ValleyPhysicsContract._get_pooled_capsule(radius_m, body_h)
+	var qp := PhysicsShapeQueryParameters3D.new()
+	qp.shape = cap
+	qp.transform = Transform3D(Basis.IDENTITY, foot_pos + Vector3(0.0, 0.38 + body_h * 0.5, 0.0))
+	qp.collision_mask = ValleyPhysicsContract.MASK_MOVEMENT_OBSTACLES
+	return w3d.direct_space_state.get_rest_info(qp)
+
+
+func _clear_solid_radius(w3d: World3D, foot_pos: Vector3) -> float:
+	if w3d == null or w3d.direct_space_state == null:
+		return ACTOR_RADIUS_M
+	for r_probe: float in SOLID_CLEAR_PROBES:
+		if _is_solid_clear_at(w3d, foot_pos, r_probe):
+			return r_probe
+	return 0.0
+
+
+func _accept_solid_move(w3d: World3D, cur_solid_ok: bool, cur_clear_r: float, out_normal_xz: Vector2, cand_xz: Vector2, out_p: Vector3) -> bool:
+	if w3d == null:
+		return true
+	if _is_solid_clear_at(w3d, out_p, ACTOR_RADIUS_M):
+		return true
+	if cur_solid_ok:
+		return false
+	# Embedded recovery: ONLY allow moving strictly outward from the solid collider (NEVER deeper inside!).
+	if out_normal_xz.length_squared() > 0.0001 and cand_xz.dot(out_normal_xz) > 0.001:
+		return true
+	return _clear_solid_radius(w3d, out_p) > cur_clear_r + 0.01
+
+
 func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_pos: Vector3, step_xz: Vector2, other_actors: Array = []) -> Vector3:
-	# Try full move, then smooth tangential actor-slide, then axis slides, then tangential 3D-overhang fan slides!
+	# Fast-path direct move before allocating slide/overhang fallback candidates!
 	var cur_cell := IsleTileMapScript.world_to_cell(cur_pos.x, cur_pos.z)
 	var w3d := actor.get_world_3d() if actor.is_inside_tree() else null
-	var cur_solid_ok := _is_solid_clear_at(w3d, cur_pos, maxf(0.20, ACTOR_RADIUS_M - 0.04))
-	var cands: Array[Vector2] = [step_xz]
+	var cur_solid_ok := _is_solid_clear_at(w3d, cur_pos, ACTOR_RADIUS_M)
+	var cur_clear_r := ACTOR_RADIUS_M if cur_solid_ok else _clear_solid_radius(w3d, cur_pos)
+	var out_normal_xz := Vector2.ZERO
+	if not cur_solid_ok and w3d != null:
+		var ri := _solid_rest_info(w3d, cur_pos, ACTOR_RADIUS_M)
+		if not ri.is_empty():
+			var n3: Vector3 = ri.get("normal", Vector3.ZERO) as Vector3
+			out_normal_xz = Vector2(n3.x, n3.z)
+			if out_normal_xz.length_squared() > 0.0001:
+				out_normal_xz = out_normal_xz.normalized()
+
+	var full_x := cur_pos.x + step_xz.x
+	var full_z := cur_pos.z + step_xz.y
+	var full_y := tile_map.world_surface_y(full_x, full_z)
+	var full_p := Vector3(full_x, full_y, full_z)
+	var blk: ValleyResidentActor = null
 	if not other_actors.is_empty():
-		var full_y := tile_map.world_surface_y(cur_pos.x + step_xz.x, cur_pos.z + step_xz.y)
-		var blk := find_blocking_actor(actor, cur_pos, Vector3(cur_pos.x + step_xz.x, full_y, cur_pos.z + step_xz.y), other_actors, ACTOR_SEP_OUTDOOR_M, ACTOR_SEP_OUTDOOR_SEATED_M)
-		if blk != null:
-			for sc in build_actor_slide_candidates(step_xz, cur_pos, blk.current_anchor_pos, 1.0):
-				cands.append(sc)
+		blk = find_blocking_actor(actor, cur_pos, full_p, other_actors, ACTOR_SEP_OUTDOOR_M, ACTOR_SEP_OUTDOOR_SEATED_M)
+	if blk == null and _is_point_walkable_from(tile_map, cur_cell, full_x, full_z):
+		if _accept_solid_move(w3d, cur_solid_ok, cur_clear_r, out_normal_xz, step_xz, full_p):
+			return full_p
+
+	var cands: Array[Vector2] = []
+	if blk != null:
+		for sc in build_actor_slide_candidates(step_xz, cur_pos, blk.current_anchor_pos, 1.0):
+			cands.append(sc)
 	cands.append(Vector2(step_xz.x, 0.0))
 	cands.append(Vector2(0.0, step_xz.y))
 	# Tangential fan probes glide cleanly around diagonal/round 3D furniture overhangs inside walkable tiles!
@@ -329,6 +444,8 @@ func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapSc
 	cands.append(step_xz.rotated(-0.58) * 0.90)
 	cands.append(step_xz.rotated(1.08) * 0.78)
 	cands.append(step_xz.rotated(-1.08) * 0.78)
+	if not cur_solid_ok and out_normal_xz.length_squared() > 0.0001:
+		cands.append(out_normal_xz * minf(maxf(step_xz.length(), 0.08), 0.24))
 	for cand_xz: Vector2 in cands:
 		if cand_xz.length_squared() < 0.0000001:
 			continue
@@ -340,15 +457,8 @@ func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapSc
 		var out_p := Vector3(test_x, target_y, test_z)
 		if not other_actors.is_empty() and find_blocking_actor(actor, cur_pos, out_p, other_actors, ACTOR_SEP_OUTDOOR_M, ACTOR_SEP_OUTDOOR_SEATED_M) != null:
 			continue
-		# Strictly honor live 3D static solid colliders (buildings, tents, plaza props, outdoor furniture)
-		# without conflating unbaked terrain chunks as obstacles; allow unstuck exit if spawned overlapping!
-		if w3d != null:
-			var next_solid_ok := _is_solid_clear_at(w3d, out_p, ACTOR_RADIUS_M)
-			if not next_solid_ok:
-				if cur_solid_ok:
-					continue
-				if not _is_solid_clear_at(w3d, out_p, ACTOR_RADIUS_M * 0.55):
-					pass
+		if not _accept_solid_move(w3d, cur_solid_ok, cur_clear_r, out_normal_xz, cand_xz, out_p):
+			continue
 		return out_p
 	return cur_pos
 
@@ -361,22 +471,23 @@ func _is_point_walkable_from(tile_map: IsleTileMapScript, from_cell: Vector2i, w
 	if wx < min_x or wx > max_x or wz < min_z or wz > max_z:
 		return false
 	# Check center + actor radius margin against non-walkable tiles, cliffs, AND ramp cheek walls (shared w/ IsleTileNav!)
-	var nav_cls = preload("res://scripts/isle/world/isle_tile_nav.gd")
-	for off in [Vector2.ZERO, Vector2(ACTOR_RADIUS_M, 0), Vector2(-ACTOR_RADIUS_M, 0), Vector2(0, ACTOR_RADIUS_M), Vector2(0, -ACTOR_RADIUS_M)]:
+	for off: Vector2 in PROBE_OFFSETS:
 		var c := IsleTileMapScript.world_to_cell(wx + off.x, wz + off.y)
 		if not tile_map.get_walkable_land(c.x, c.y):
 			return false
 		if c != from_cell:
 			var step_v := c - from_cell
-			if absi(step_v.x) <= 1 and absi(step_v.y) <= 1 and (step_v.x == 0 or step_v.y == 0):
-				if String(nav_cls.can_step_between_cells(tile_map, from_cell, c, false)).is_empty():
+			if absi(step_v.x) > 1 or absi(step_v.y) > 1:
+				return false
+			if step_v.x == 0 or step_v.y == 0:
+				if String(IsleTileNavScript.can_step_between_cells(tile_map, from_cell, c, false)).is_empty():
 					return false
 			else:
 				# Diagonal corner: both orthogonal intermediate steps must respect cheek walls & cliff steps
 				var mid_x := Vector2i(c.x, from_cell.y)
 				var mid_z := Vector2i(from_cell.x, c.y)
-				var ok_a := tile_map.get_walkable_land(mid_x.x, mid_x.y) and not String(nav_cls.can_step_between_cells(tile_map, from_cell, mid_x, false)).is_empty() and not String(nav_cls.can_step_between_cells(tile_map, mid_x, c, false)).is_empty()
-				var ok_b := tile_map.get_walkable_land(mid_z.x, mid_z.y) and not String(nav_cls.can_step_between_cells(tile_map, from_cell, mid_z, false)).is_empty() and not String(nav_cls.can_step_between_cells(tile_map, mid_z, c, false)).is_empty()
+				var ok_a := tile_map.get_walkable_land(mid_x.x, mid_x.y) and not String(IsleTileNavScript.can_step_between_cells(tile_map, from_cell, mid_x, false)).is_empty() and not String(IsleTileNavScript.can_step_between_cells(tile_map, mid_x, c, false)).is_empty()
+				var ok_b := tile_map.get_walkable_land(mid_z.x, mid_z.y) and not String(IsleTileNavScript.can_step_between_cells(tile_map, from_cell, mid_z, false)).is_empty() and not String(IsleTileNavScript.can_step_between_cells(tile_map, mid_z, c, false)).is_empty()
 				if not ok_a and not ok_b:
 					return false
 	return true

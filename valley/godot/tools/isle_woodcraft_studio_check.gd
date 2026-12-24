@@ -133,6 +133,8 @@ func _test_starter_blueprints_and_functional_voxels(
 		var omnis: Array[Node] = bench_node.find_children("*", "OmniLight3D", true, false)
 		_assert(omnis.size() >= 1, "Forged bench_pergola spawns %d OmniLight3D night light node(s)" % omnis.size())
 		bench_node.free()
+	else:
+		_assert(false, "Skipped bench_pergola OmniLight3D assertion because bench_node was null")
 
 	# Register shelf_arch & wall_curio and verify indoor IsleRoomLayout table-host & wall mounting contracts!
 	var shelf_id := String(shelf_r["item_id"])
@@ -162,9 +164,12 @@ func _test_starter_blueprints_and_functional_voxels(
 		if String(idef.get("place", "")) == "surface" and int(fp_c[0]) <= 2 and int(fp_c[1]) <= 2:
 			cup_id = String(cand_k)
 			break
+	_assert(not cup_id.is_empty(), "ContentDB has a <=2x2 indoor surface item for custom shelf hosting check")
 	if not cup_id.is_empty():
 		var chk_cup: Dictionary = IsleRoomLayoutScript.can_place(placed, mask_info, cup_id, -2, -2, 0, db)
 		_assert(bool(chk_cup.get("ok", false)), "Custom 台面格 shelf physically hosts indoor surface item (%s) in IsleRoomLayout" % cup_id)
+	else:
+		_assert(false, "Skipped indoor surface-hosting assertion because no <=2x2 surface item was found")
 
 	var min_wz := int(mask_info.get("oz", -6))
 	var wall_spot: Dictionary = IsleRoomLayoutScript.find_spiral_free_spot(placed, mask_info, wall_id, -3, min_wz + 1, 0, db)
@@ -284,7 +289,9 @@ func _test_ui_resolutions_and_workbench_flow(
 		)
 		studio._sketchbook_open = true
 		var audit_open := studio.get_layout_audit()
-		_assert(int(audit_open["overflow"]) == 0, "IsleWoodcraftStudioModal %dx%d with Sketchbook drawer open zero overflow" % [int(vp_sz.x), int(vp_sz.y)])
+		var vp_rect := Rect2(Vector2.ZERO, vp_sz)
+		var dr_ok := studio._drawer_rect.has_area() and vp_rect.grow(0.5).encloses(studio._drawer_rect)
+		_assert(int(audit_open["overflow"]) == 0 and dr_ok, "IsleWoodcraftStudioModal %dx%d with Sketchbook drawer open zero overflow and drawer fits viewport" % [int(vp_sz.x), int(vp_sz.y)])
 	studio._sketchbook_open = false
 
 	# Test analytical stage ray projection hitting the loaded starter chair in headless mode!

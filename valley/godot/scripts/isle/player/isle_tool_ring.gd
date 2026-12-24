@@ -17,6 +17,7 @@ const DEFAULT_KIND_ORDER: Array[String] = [
 	"watering_can",
 	"vault_pole",
 	"ladder",
+	"wand",
 ]
 
 const RETIRED_TOOL_IDS: Array[String] = [
@@ -25,6 +26,7 @@ const RETIRED_TOOL_IDS: Array[String] = [
 ]
 
 var ring_slots: Array[String] = [] # 8 entries: item_id or ""
+var _import_errors: Array[String] = []
 
 
 func _init() -> void:
@@ -35,28 +37,70 @@ func reset_fresh(_seed: int = 0) -> void:
 	ring_slots.clear()
 	for _i in range(RING_SIZE):
 		ring_slots.append("")
+	_import_errors.clear()
+
+
+static func _tool_tier_rank(def: Dictionary) -> int:
+	var tier := String(def.get("tier", "flimsy"))
+	match tier:
+		"golden": return 4
+		"iron": return 3
+		"standard", "stone": return 2
+		_: return 1
 
 
 func auto_fill_from_pockets(pockets: IslePocketsScript, db: IsleContentDBScript) -> void:
-	## Populates empty ring slots with the best owned tool of each canonical ACNH kind.
+	## Populates ring slots with the best owned tool of each canonical ACNH kind,
+	## automatically upgrading existing slots when a strictly higher tier is obtained!
 	if pockets == null or db == null:
 		return
 	var present_kinds: Dictionary = {}
-	for iid in ring_slots:
-		if not iid.is_empty() and pockets.count_item(iid) > 0:
-			var k := String(db.get_item(iid).get("tool_kind", ""))
-			if not k.is_empty():
-				present_kinds[k] = true
+	var bound_ids: Dictionary = {}
+	# 1. Upgrade already-bound owned tools in-place when pockets contain a strictly higher-rank tier of the same kind.
+	for i in range(RING_SIZE):
+		var iid := ring_slots[i]
+		if iid.is_empty() or pockets.count_item(iid) <= 0:
+			continue
+		var def := db.get_item(iid)
+		var k := String(def.get("tool_kind", ""))
+		if not k.is_empty():
+			var best_id := _find_best_owned_id_for_kind(pockets, db, k)
+			if not best_id.is_empty() and best_id != iid and not bound_ids.has(best_id):
+				var cur_rank := _tool_tier_rank(def)
+				var best_rank := _tool_tier_rank(db.get_item(best_id))
+				if best_rank > cur_rank:
+					ring_slots[i] = best_id
+					iid = best_id
+			present_kinds[k] = true
+		bound_ids[iid] = true
+	# 2. Fill missing canonical tool kinds (including wand).
 	for want_k in DEFAULT_KIND_ORDER:
 		if present_kinds.has(want_k):
 			continue
 		var best_id := _find_best_owned_id_for_kind(pockets, db, want_k)
-		if best_id.is_empty():
+		if best_id.is_empty() or bound_ids.has(best_id):
 			continue
 		var empty_i := _find_empty_or_missing_ring_slot(pockets)
 		if empty_i >= 0:
 			ring_slots[empty_i] = best_id
 			present_kinds[want_k] = true
+			bound_ids[best_id] = true
+	# 3. Fill any remaining free ring slots with other owned tools (e.g. seasonal tools).
+	for s in pockets.slots:
+		var sd := s as Dictionary
+		if sd.is_empty():
+			continue
+		var iid := String(sd.get("id", ""))
+		if iid.is_empty() or bound_ids.has(iid) or RETIRED_TOOL_IDS.has(iid):
+			continue
+		var def := db.get_item(iid)
+		if String(def.get("category", "")) != "tool":
+			continue
+		var empty_i := _find_empty_or_missing_ring_slot(pockets)
+		if empty_i < 0:
+			break
+		ring_slots[empty_i] = iid
+		bound_ids[iid] = true
 
 
 func _find_best_owned_id_for_kind(pockets: IslePocketsScript, db: IsleContentDBScript, kind: String) -> String:
@@ -70,8 +114,7 @@ func _find_best_owned_id_for_kind(pockets: IslePocketsScript, db: IsleContentDBS
 		var def := db.get_item(iid)
 		if String(def.get("tool_kind", "")) != kind:
 			continue
-		var tier := String(def.get("tier", "flimsy"))
-		var rank := 3 if tier == "golden" else (2 if tier in ["standard", "iron", "stone"] else 1)
+		var rank := _tool_tier_rank(def)
 		if rank > best_rank:
 			best_rank = rank
 			best_id = iid
@@ -195,14 +238,29 @@ func to_dict() -> Dictionary:
 
 func from_dict(d: Dictionary) -> void:
 	reset_fresh(0)
-	var arr := d.get("ring_slots", []) as Array
+	if d.is_empty():
+		return
+	if not d.has("ring_slots"):
+		return
+	var arr_v: Variant = d["ring_slots"]
+	if not (arr_v is Array):
+		_import_errors.append("invalid_tool_ring_type")
+		return
+	var arr := arr_v as Array
+	if arr.size() > RING_SIZE:
+		_import_errors.append("invalid_tool_ring_size")
 	for i in range(mini(RING_SIZE, arr.size())):
-		var rid := String(arr[i])
+		var rv: Variant = arr[i]
+		if not (rv is String):
+			_import_errors.append("invalid_tool_ring_entry_%d" % i)
+			ring_slots[i] = ""
+			continue
+		var rid := String(rv)
 		ring_slots[i] = "" if RETIRED_TOOL_IDS.has(rid) else rid
 
 
 func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+	var errs: Array[String] = _import_errors.duplicate()
 	if ring_slots.size() != RING_SIZE:
 		errs.append("invalid_tool_ring_size")
 	return errs

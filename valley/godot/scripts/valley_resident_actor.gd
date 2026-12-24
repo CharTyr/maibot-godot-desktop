@@ -115,6 +115,34 @@ var _voxel_run_ratio: float = 0.5
 var _voxel_moving_now: bool = false
 var _voxel_seat_weight: float = 0.0
 var _voxel_occlusion_enabled: bool = false
+var _last_voxel_occ_floor_y: float = -99999.0
+var _rig_pose_buf: Dictionary = {}
+var _rig_px_mode_applied: bool = false
+var _rig_px_pitch_applied: float = -999.0
+var _rig_base_scale: Vector3 = Vector3.ONE
+var _voxel_squash_scale: Vector3 = Vector3.ONE
+var _rig_pet_active: bool = false
+var _rig_dirty: bool = true
+var _rig_pose_synced_once: bool = false
+var _rig_had_tool_action: bool = false
+var _rig_had_greet: bool = false
+var _rig_last_blink: bool = false
+var _rig_last_hold_m: int = -1
+var _rig_last_umb: bool = false
+var _rig_last_umb_open: float = -1.0
+var _rig_last_hand_side: int = 0
+var _rig_last_reading: bool = false
+var _rig_last_seat_z_bias: float = -999.0
+var _rig_last_squash_y: float = 1.0
+var _rig_last_world_orig: Vector3 = Vector3(INF, INF, INF)
+var _last_process_frame: int = -1
+var _last_driven_frame: int = -1
+var _driven_after_process: bool = false
+var _driven_pending_dt: float = 0.0
+var _driven_needs_sync: bool = false
+const _EMPTY_TOOL_ACTION: Dictionary = {}
+static var _trophy_sparkle_mesh: BoxMesh = null
+static var _trophy_sparkle_mat: StandardMaterial3D = null
 var shadow_mi: MeshInstance3D
 var selection_ring_mi: MeshInstance3D
 var is_player_selected: bool = false
@@ -326,9 +354,10 @@ func apply_character_record(rec: Dictionary, refresh_visuals_now: bool = true) -
 	_stride.has_dedicated_side = has_dedicated_side
 	_stride.has_dedicated_diag = has_dedicated_diag
 	_stride.clear_cache()
-	_stride.set_local_rig(rec.get("rig_vecs", {}) as Dictionary if rec.get("rig_vecs") is Dictionary else {})
-	_stride.set_parts(rec.get("parts", {}) as Dictionary if rec.get("parts") is Dictionary else {})
-	_stride.set_part_recipe(rec.get("part_recipe", {}) as Dictionary if rec.get("part_recipe") is Dictionary else {})
+	if not _is_2d_sprite_hidden():
+		_stride.set_local_rig(rec.get("rig_vecs", {}) as Dictionary if rec.get("rig_vecs") is Dictionary else {})
+		_stride.set_parts(rec.get("parts", {}) as Dictionary if rec.get("parts") is Dictionary else {})
+		_stride.set_part_recipe(rec.get("part_recipe", {}) as Dictionary if rec.get("part_recipe") is Dictionary else {})
 	_sit_meshes_cache.clear()
 
 	walk_strips = (rec.get("strips", {}) as Dictionary).duplicate(true)
@@ -341,15 +370,18 @@ func apply_character_record(rec: Dictionary, refresh_visuals_now: bool = true) -
 	anchor_sit_hip_m = float(anc.get("sit_hip_from_bottom_px", 7.0)) / PIXELS_PER_METER
 
 	_rebuild_stand_mesh_for(tex_front)
-	if _sit_mesh != null or state == State.SITTING:
+	if not _is_2d_sprite_hidden() and (_sit_mesh != null or state == State.SITTING):
 		_rebuild_sit_mesh()
 
 	voxel_book = VoxelBridge.book_from_record(rec)
 	if voxel_rig != null:
 		voxel_rig.apply_book(voxel_book)
+	_rig_dirty = true
+	_rig_pose_synced_once = false
 
 	if refresh_visuals_now and sprite_mi != null:
-		sprite_mi.mesh = _sit_mesh if state == State.SITTING else _stand_mesh
+		if not _is_2d_sprite_hidden():
+			sprite_mi.mesh = _sit_mesh if state == State.SITTING else _stand_mesh
 		_sync_attachments_transform(0.0)
 		_refresh_sprite_texture()
 		_sync_voxel_rig(0.0, true)
@@ -439,12 +471,18 @@ func _ensure_scene_nodes_built() -> void:
 	add_child(pick_body)
 
 
+func _is_2d_sprite_hidden() -> bool:
+	return voxel_rig != null and voxel_rig.visible and sprite_mi != null and sprite_mi.layers == 0
+
+
 func _rebuild_stand_mesh_for(ref_tex: Texture2D) -> void:
 	if ref_tex == null:
 		return
 	var w_px: int = ref_tex.get_width()
 	var h_px: int = ref_tex.get_height()
 	_stand_h_m = float(h_px) / PIXELS_PER_METER
+	if _is_2d_sprite_hidden():
+		return
 	var key := Vector2i(w_px, h_px)
 	if not _stand_meshes_by_w_px.has(key):
 		var qm := QuadMesh.new()
@@ -498,13 +536,15 @@ static func _load_tex_or_fallback(primary_path: String, fallback_path: String) -
 
 
 func _rebuild_sit_mesh() -> void:
-	if tex_sit == null:
+	if tex_sit == null or _is_2d_sprite_hidden():
 		return
 	_sit_meshes_cache.clear()
 	_sit_mesh = _get_or_build_sit_mesh_for(tex_sit, 0.0)
 
 
 func _get_or_build_sit_mesh_for(ref_tex: Texture2D, rel_yaw_deg: float) -> ArrayMesh:
+	if _is_2d_sprite_hidden():
+		return null
 	var use_tex: Texture2D = ref_tex if ref_tex != null else tex_sit
 	if use_tex == null:
 		return null
@@ -542,6 +582,8 @@ func _get_or_build_sit_mesh_for(ref_tex: Texture2D, rel_yaw_deg: float) -> Array
 	]
 	if _sit_meshes_cache.has(cache_key):
 		return _sit_meshes_cache[cache_key]
+	if _sit_meshes_cache.size() >= 16:
+		_sit_meshes_cache.clear()
 	var built: ArrayMesh = build_sitting_resident_mesh(
 		float(w_px) / PIXELS_PER_METER,
 		float(h_px) / PIXELS_PER_METER,
@@ -642,6 +684,8 @@ func get_state_name() -> String:
 			return "hopping_to_stand"
 		State.WALKING:
 			return "walking"
+		State.DRIVEN:
+			return "driven"
 	return "unknown"
 
 
@@ -807,7 +851,7 @@ func set_activity_posture(
 
 func clear_activity_posture() -> void:
 	active_activity_posture = ""
-	set_fishing_motion_phase("")
+	set_fishing_motion_phase("ended")
 	if state == State.STANDING and sprite_mi != null:
 		sprite_mi.position = Vector3.ZERO
 	if bool(get_meta("auto_activity_prop", false)) and held_item_id.is_empty():
@@ -837,18 +881,20 @@ func _spawn_fishing_trophy(extra: Dictionary) -> void:
 	var built: Node3D = _prop_forge().build_handheld_prop_node(cat, trophy_prop, "fabric_coral", prop_hand_side)
 	if built != null:
 		built.name = "FishingCatchTrophy3D"
-		# Attach 3 sparkling golden pixel motes around the caught fish
-		var sp_mat := StandardMaterial3D.new()
-		sp_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		sp_mat.albedo_color = Color("#FFF4B8")
+		# Attach 3 sparkling golden pixel motes around the caught fish (cached shared mesh/material)
+		if _trophy_sparkle_mat == null:
+			_trophy_sparkle_mat = StandardMaterial3D.new()
+			_trophy_sparkle_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			_trophy_sparkle_mat.albedo_color = Color("#FFF4B8")
+		if _trophy_sparkle_mesh == null:
+			_trophy_sparkle_mesh = BoxMesh.new()
+			_trophy_sparkle_mesh.size = Vector3(0.09, 0.09, 0.09)
 		for si in range(3):
 			var sp_mi := MeshInstance3D.new()
 			sp_mi.name = "TrophySparkle_%d" % si
-			var sp_bm := BoxMesh.new()
-			sp_bm.size = Vector3(0.09, 0.09, 0.09)
-			sp_mi.mesh = sp_bm
+			sp_mi.mesh = _trophy_sparkle_mesh
 			sp_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			sp_mi.material_override = sp_mat
+			sp_mi.material_override = _trophy_sparkle_mat
 			var ang: float = float(si) * TAU / 3.0
 			sp_mi.position = Vector3(cos(ang) * 0.34, 0.16 + sin(ang) * 0.18, 0.14)
 			built.add_child(sp_mi)
@@ -858,7 +904,7 @@ func _spawn_fishing_trophy(extra: Dictionary) -> void:
 
 
 func _face_fishing_water_stance(water_pos: Vector3, hold_sec: float = 14.0) -> void:
-	if state != State.STANDING or water_pos == Vector3.ZERO:
+	if (state != State.STANDING and not (state == State.DRIVEN and not _driven_moving)) or water_pos == Vector3.ZERO:
 		return
 	var rel_xz: Vector2 = Vector2(water_pos.x - current_anchor_pos.x, water_pos.z - current_anchor_pos.z)
 	if rel_xz.length_squared() < 0.0004:
@@ -872,8 +918,11 @@ func _face_fishing_water_stance(water_pos: Vector3, hold_sec: float = 14.0) -> v
 	_has_world_facing = true
 	_standing_facing_ttl = maxf(0.0, hold_sec)
 	_update_standing_facing_from_world()
+	_rig_dirty = true
 	_sync_attachments_transform(0.0)
 	_refresh_sprite_texture()
+	if voxel_rig != null:
+		_sync_voxel_rig(0.0, false)
 
 
 func get_fishing_motion_phase() -> String:
@@ -1085,18 +1134,22 @@ func _tick_item_transfer_arcs(delta: float, fwd_v: Vector3) -> void:
 			var en_w: Vector3 = arc.get("end_world", base_p) as Vector3
 			var st_loc := fx_r.to_local(st_w) if fx_r.is_inside_tree() else (st_w - base_p)
 			var en_loc := fx_r.to_local(en_w) if fx_r.is_inside_tree() else (en_w - base_p)
-			if mode_a == "eat":
+			if age < delay_s:
+				var pre_u := age / maxf(delay_s, 0.001)
+				if mode_a == "eat":
+					nd.position = mouth_local
+					nd.scale = Vector3.ONE * lerpf(base_sc * 0.35, base_sc, pre_u)
+				else:
+					var jig := Vector3.ZERO
+					if bool(arc.get("pluck_jiggle", false)) and pre_u > 0.38:
+						jig = Vector3(sin(age * 54.0) * 0.035, pre_u * 0.06, cos(age * 48.0) * 0.035)
+					nd.position = (chest_local if mode_a in ["drop", "place"] else st_loc) + jig
+			elif mode_a == "eat":
 				var f_e := clampf((age - delay_s) / dur_s, 0.0, 1.0)
 				var nib := absf(sin(f_e * PI * 3.0)) * 0.05
 				nd.position = mouth_local + Vector3(0.0, nib, 0.0)
 				var sc_e := base_sc * (1.0 - clampf((f_e - 0.55) / 0.45, 0.0, 1.0) * 0.88)
 				nd.scale = Vector3.ONE * maxf(sc_e, 0.05)
-			elif age < delay_s:
-				var pre_u := age / maxf(delay_s, 0.001)
-				var jig := Vector3.ZERO
-				if bool(arc.get("pluck_jiggle", false)) and pre_u > 0.38:
-					jig = Vector3(sin(age * 54.0) * 0.035, pre_u * 0.06, cos(age * 48.0) * 0.035)
-				nd.position = (chest_local if mode_a in ["drop", "place"] else st_loc) + jig
 			else:
 				var f := clampf((age - delay_s) / dur_s, 0.0, 1.0)
 				var sm := f * f * (3.0 - 2.0 * f)
@@ -1140,32 +1193,33 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 	var nf: Color = voxel_rig.get_night_ambient_floor() if voxel_rig != null else Color(0.95, 0.95, 0.98, 1.0)
 
 	# Timed crisp 3D voxel micro-VFX bursts synced to exact swing/pour/scoop/tap frames!
+	var allow_vfx := DisplayServer.get_name() != "headless"
 	if _tool_action_kind == "water_can":
 		var stage_want := 0
 		if u >= 0.22 and u <= 0.78:
 			stage_want = 1 + int(floor((u - 0.22) / 0.14))
-		if stage_want > _tool_action_fx_stage:
+		if stage_want > _tool_action_fx_stage and allow_vfx:
 			_tool_action_fx_stage = stage_want
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "water_can", _resolve_tool_fx_local_origin(), fwd_v, nf)
 	elif _tool_action_kind in ["shake_tree", "craft_work", "cook_stir", "eat_item", "sip_drink", "hum_sway", "warm_hands", "play_instrument", "sketch_paint", "floor_roll", "food_bliss_spin", "sync_happy_dance"]:
 		var stage_multi := 0
 		if u >= 0.18 and u <= 0.80:
 			stage_multi = 1 + int(floor((u - 0.18) / 0.21))
-		if stage_multi > _tool_action_fx_stage and DisplayServer.get_name() != "headless":
+		if stage_multi > _tool_action_fx_stage and allow_vfx:
 			_tool_action_fx_stage = stage_multi
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
 	elif _tool_action_kind == "star_wand":
-		if u >= 0.18 and _tool_action_fx_stage == 0:
+		if u >= 0.18 and _tool_action_fx_stage == 0 and allow_vfx:
 			_tool_action_fx_stage = 1
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "star_wand", _resolve_tool_fx_local_origin(), fwd_v, nf)
 	elif _tool_action_kind in ["swing_net", "chop_axe", "hit_rock", "dig_shovel", "uchiwa_fan", "gift_sack"]:
 		var trigger_u := 0.36 if _tool_action_kind in ["swing_net", "uchiwa_fan", "gift_sack"] else 0.44
-		if u >= trigger_u and _tool_action_fx_stage == 0:
+		if u >= trigger_u and _tool_action_fx_stage == 0 and allow_vfx:
 			_tool_action_fx_stage = 1
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
 	elif _tool_action_kind in ["pickup_ground", "pluck_harvest", "pickup_surface", "place_item", "drop_item", "interact_touch", "present_item", "stretch_yawn", "admire_mirror", "sky_gaze_wish", "fourth_wall_wave", "camera_shy_blush", "chin_think_eureka", "cute_sneeze_hiccup", "window_peek", "rps_win"]:
 		var trig_b := 0.60 if _tool_action_kind == "chin_think_eureka" else (0.50 if _tool_action_kind == "cute_sneeze_hiccup" else (0.45 if _tool_action_kind == "pluck_harvest" else (0.42 if _tool_action_kind in ["place_item", "drop_item"] else 0.28)))
-		if u >= trig_b and _tool_action_fx_stage == 0 and DisplayServer.get_name() != "headless":
+		if u >= trig_b and _tool_action_fx_stage == 0 and allow_vfx:
 			_tool_action_fx_stage = 1
 			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
 
@@ -1215,9 +1269,13 @@ func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.
 			var il_idle: Node3D = equipped_prop_node.get_node_or_null("IdleLure") as Node3D
 			if il_idle != null:
 				il_idle.visible = true
+		_rig_dirty = true
 		_sync_attachments_transform(0.0)
+		if voxel_rig != null:
+			_sync_voxel_rig(0.0, false)
 		return
 
+	var can_face_stance: bool = (state == State.STANDING) or (state == State.DRIVEN and not _driven_moving)
 	if ph == "charging":
 		_tool_action_kind = ""
 		_tool_action_t = 0.0
@@ -1227,10 +1285,13 @@ func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.
 		if _fishing_phase != "charging":
 			_fishing_phase = "charging"
 			_fishing_phase_t = 0.0
-		if _fishing_water_pos != Vector3.ZERO and state in [State.STANDING, State.DRIVEN]:
+		if _fishing_water_pos != Vector3.ZERO and can_face_stance:
 			_face_fishing_water_stance(_fishing_water_pos, 18.0)
+		_rig_dirty = true
 		_sync_attachments_transform(0.0)
 		_refresh_sprite_texture()
+		if voxel_rig != null:
+			_sync_voxel_rig(0.0, false)
 		return
 
 	if ph == "nibble_pulse":
@@ -1241,9 +1302,12 @@ func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.
 			_fishing_phase = "nibbling"
 			_fishing_phase_t = 0.0
 		_fishing_pulse_timer = 0.38
-		if _fishing_water_pos != Vector3.ZERO and state == State.STANDING:
+		if _fishing_water_pos != Vector3.ZERO and can_face_stance:
 			_face_fishing_water_stance(_fishing_water_pos, 14.0)
+		_rig_dirty = true
 		_sync_attachments_transform(0.0)
+		if voxel_rig != null:
+			_sync_voxel_rig(0.0, false)
 		return
 
 	# Let an active 0.60s casting backswing + whip finish smoothly before entering "waiting".
@@ -1280,7 +1344,7 @@ func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.
 		"landed":
 			_fishing_celebrate_timer = 0.56
 			_spawn_fishing_trophy(extra)
-			if state == State.STANDING:
+			if can_face_stance:
 				var yaw_r: float = deg_to_rad(cam_yaw_deg)
 				_world_facing_xz = Vector2(sin(yaw_r), cos(yaw_r))
 				_has_world_facing = true
@@ -1288,12 +1352,15 @@ func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.
 		"escaped":
 			_clear_fishing_trophy()
 
-	if ph != "landed" and _fishing_water_pos != Vector3.ZERO and state == State.STANDING and _fishing_trophy_timer <= 0.0:
+	if ph != "landed" and _fishing_water_pos != Vector3.ZERO and can_face_stance and _fishing_trophy_timer <= 0.0:
 		_face_fishing_water_stance(_fishing_water_pos, 16.0)
 	if bool(extra.get("show_bubble", false)):
 		play_fishing_cue(ph)
+	_rig_dirty = true
 	_sync_attachments_transform(0.0)
 	_refresh_sprite_texture()
+	if voxel_rig != null:
+		_sync_voxel_rig(0.0, false)
 
 
 func play_fishing_cue(phase: String) -> void:
@@ -1356,33 +1423,104 @@ static func _split_speech_pages(raw_text: String, max_chars: int = 12) -> Array[
 	return pages
 
 
-func _apply_bubble_page(emote_id: String, page_text: String, full_text: String, page_dur: float, style_tone: String) -> Dictionary:
-	var built: Dictionary = _prop_forge().build_bubble_texture(emote_id, page_text, style_tone)
-	var tex: Texture2D = built["texture"]
-	var w_m: float = float(built["width_px"]) / PIXELS_PER_METER
-	var h_m: float = float(built["height_px"]) / PIXELS_PER_METER
-	var qm: QuadMesh = QuadMesh.new()
-	qm.size = Vector2(w_m, h_m)
-	qm.center_offset = Vector3(0.0, h_m * 0.5, 0.0)
-	bubble_mi.mesh = qm
-	bubble_mat.set_shader_parameter("bubble_tex", tex)
-	bubble_mat.set_shader_parameter("opacity", 0.0 if hud_bubble_delegate else 1.0)
-	bubble_mi.scale = Vector3.ONE
-	bubble_mi.visible = true
+func _build_bubble_meta_lightweight(emote_id: String, text_str: String, style_tone: String) -> Dictionary:
+	var pf: Variant = _prop_forge()
+	var raw_emote: String = emote_id.strip_edges().to_lower()
+	var is_wish: bool = raw_emote.begins_with("wish:")
+	var clean_emote: String = raw_emote.substr(5).strip_edges() if is_wish else raw_emote
+	if clean_emote in ["sparkle", "joy"]:
+		clean_emote = "star" if is_wish else "happy"
+	elif clean_emote in ["tea", "cup"]:
+		clean_emote = "coffee"
+	elif clean_emote in ["water", "garden"]:
+		clean_emote = "flower"
+	elif clean_emote == "star" and not is_wish and not pf.EMOTE_ICONS_11X11.has("star"):
+		clean_emote = "happy"
+	var has_icon: bool = pf.EMOTE_ICONS_11X11.has(clean_emote)
+	var clean_text: String = text_str.strip_edges()
+	if clean_text.length() > 12:
+		clean_text = clean_text.substr(0, 12)
+	if not has_icon and clean_text.is_empty():
+		clean_emote = "star" if is_wish else "happy"
+		has_icon = true
+	var chosen_style: String = String(pf.infer_style_for_emote(clean_emote, style_tone))
+	var stored_em: String = raw_emote if is_wish else clean_emote
+	var approx_w: int = (11 if has_icon else 0) + (clean_text.length() * 8) + (14 if is_wish else 10)
+	return {
+		"emote": stored_em,
+		"kind": "wish" if is_wish else "speech",
+		"text": "" if is_wish else clean_text,
+		"style": chosen_style,
+		"width_px": maxi(21, approx_w),
+		"height_px": 21,
+	}
+
+
+func _apply_bubble_visual_and_info(emote_id: String, page_text: String, full_text: String, page_dur: float, style_tone: String) -> Dictionary:
+	var raw_em_l: String = emote_id.strip_edges().to_lower()
+	var is_wish_em: bool = raw_em_l.begins_with("wish:")
+	var stored_em: String
+	var shown_text: String
+	var chosen_style: String
+	var width_px: int
+	var height_px: int
+
+	if hud_bubble_delegate:
+		var meta: Dictionary = _build_bubble_meta_lightweight(emote_id, page_text, style_tone)
+		stored_em = String(meta["emote"])
+		shown_text = String(meta["text"])
+		chosen_style = String(meta["style"])
+		width_px = int(meta["width_px"])
+		height_px = int(meta["height_px"])
+		if bubble_mi != null:
+			bubble_mi.mesh = null
+			bubble_mi.scale = Vector3.ONE
+			bubble_mi.visible = true
+		if bubble_mat != null:
+			bubble_mat.set_shader_parameter("bubble_tex", null)
+			bubble_mat.set_shader_parameter("opacity", 0.0)
+	else:
+		var built: Dictionary = _prop_forge().build_bubble_texture(emote_id, page_text, style_tone)
+		var tex: Texture2D = built["texture"]
+		width_px = int(built["width_px"])
+		height_px = int(built["height_px"])
+		stored_em = raw_em_l if is_wish_em else String(built["emote"])
+		shown_text = "" if is_wish_em else String(built["text"])
+		chosen_style = String(built["style"])
+		if bubble_mi != null:
+			var w_m: float = float(width_px) / PIXELS_PER_METER
+			var h_m: float = float(height_px) / PIXELS_PER_METER
+			var qm: QuadMesh = bubble_mi.mesh as QuadMesh
+			if qm == null:
+				qm = QuadMesh.new()
+				bubble_mi.mesh = qm
+			qm.size = Vector2(w_m, h_m)
+			qm.center_offset = Vector3(0.0, h_m * 0.5, 0.0)
+			bubble_mi.scale = Vector3.ONE
+			bubble_mi.visible = true
+		if bubble_mat != null:
+			bubble_mat.set_shader_parameter("bubble_tex", tex)
+			bubble_mat.set_shader_parameter("opacity", 1.0)
+
 	_bubble_ttl = maxf(page_dur, 0.0)
 	active_bubble_info = {
-		"emote": String(built["emote"]),
-		"text": String(built["text"]),
-		"full_text": full_text,
+		"emote": stored_em,
+		"kind": "wish" if is_wish_em else "speech",
+		"text": shown_text,
+		"full_text": "" if is_wish_em else full_text,
 		"page_index": _bubble_page_idx,
 		"page_count": maxi(1, _bubble_pages.size()),
-		"style": String(built["style"]),
-		"width_px": int(built["width_px"]),
-		"height_px": int(built["height_px"])
+		"style": chosen_style,
+		"width_px": width_px,
+		"height_px": height_px,
 	}
 	_sync_attachments_transform(0.0)
-	emit_signal("bubble_changed", char_id, String(built["emote"]), String(built["text"]), true)
+	emit_signal("bubble_changed", char_id, stored_em, shown_text, true)
 	return active_bubble_info.duplicate(true)
+
+
+func _apply_bubble_page(emote_id: String, page_text: String, full_text: String, page_dur: float, style_tone: String) -> Dictionary:
+	return _apply_bubble_visual_and_info(emote_id, page_text, full_text, page_dur, style_tone)
 
 
 func show_pixel_bubble(emote_id: String, text_str: String = "", duration_s: float = 5.5, style_tone: String = "") -> Dictionary:
@@ -1400,48 +1538,24 @@ func _display_bubble(emote_id: String, text_str: String, duration_s: float, styl
 	_bubble_permanent = (duration_s <= 0.0)
 	if _bubble_pages.size() > 1 and not _bubble_permanent:
 		_bubble_page_dur = clampf(duration_s / float(_bubble_pages.size()), 2.1, 3.2)
-		return _apply_bubble_page(emote_id, _bubble_pages[0], clean_full, _bubble_page_dur, style_tone)
+		return _apply_bubble_visual_and_info(emote_id, _bubble_pages[0], clean_full, _bubble_page_dur, style_tone)
 	_bubble_pages.clear()
-	var built: Dictionary = _prop_forge().build_bubble_texture(emote_id, text_str, style_tone)
-	var tex: Texture2D = built["texture"]
-	var w_m: float = float(built["width_px"]) / PIXELS_PER_METER
-	var h_m: float = float(built["height_px"]) / PIXELS_PER_METER
-
-	var qm: QuadMesh = QuadMesh.new()
-	qm.size = Vector2(w_m, h_m)
-	qm.center_offset = Vector3(0.0, h_m * 0.5, 0.0)
-	bubble_mi.mesh = qm
-	bubble_mat.set_shader_parameter("bubble_tex", tex)
-	bubble_mat.set_shader_parameter("opacity", 0.0 if hud_bubble_delegate else 1.0)
-	bubble_mi.scale = Vector3.ONE
-	bubble_mi.visible = true
-
-	_bubble_permanent = (duration_s <= 0.0)
-	_bubble_ttl = maxf(duration_s, 0.0)
-	var raw_em_l: String = emote_id.strip_edges().to_lower()
-	var is_wish_em: bool = raw_em_l.begins_with("wish:")
-	var stored_em: String = raw_em_l if is_wish_em else String(built["emote"])
-	active_bubble_info = {
-		"emote": stored_em,
-		"kind": "wish" if is_wish_em else "speech",
-		"text": "" if is_wish_em else String(built["text"]),
-		"full_text": "" if is_wish_em else text_str.strip_edges(),
-		"style": String(built["style"]),
-		"width_px": int(built["width_px"]),
-		"height_px": int(built["height_px"])
-	}
-	_sync_attachments_transform(0.0)
-	emit_signal("bubble_changed", char_id, stored_em, String(active_bubble_info["text"]), true)
-	return active_bubble_info.duplicate(true)
+	return _apply_bubble_visual_and_info(emote_id, text_str, clean_full, duration_s, style_tone)
 
 
 func clear_pixel_bubble() -> void:
+	var was_active: bool = not active_bubble_info.is_empty() or (bubble_mi != null and bubble_mi.visible)
 	if bubble_mi != null:
 		bubble_mi.visible = false
+		bubble_mi.mesh = null
+	if bubble_mat != null:
+		bubble_mat.set_shader_parameter("bubble_tex", null)
 	_bubble_ttl = 0.0
 	_bubble_permanent = false
 	_bubble_pages.clear()
 	_bubble_page_idx = 0
+	if not was_active:
+		return
 	var prev_e: String = String(active_bubble_info.get("emote", ""))
 	var prev_t: String = String(active_bubble_info.get("text", ""))
 	active_bubble_info.clear()
@@ -1454,8 +1568,32 @@ func set_bubble_ambient_tint(tint: Color) -> void:
 
 
 func set_hud_bubble_delegate(enabled: bool) -> void:
+	var changed: bool = (hud_bubble_delegate != enabled)
 	hud_bubble_delegate = enabled
 	refresh_bubble_delegate_opacity()
+	if not changed:
+		return
+	if enabled:
+		if bubble_mi != null:
+			bubble_mi.mesh = null
+		if bubble_mat != null:
+			bubble_mat.set_shader_parameter("bubble_tex", null)
+	elif bubble_mi != null and bubble_mi.visible and bubble_mi.mesh == null and not active_bubble_info.is_empty():
+		var built: Dictionary = _prop_forge().build_bubble_texture(
+			String(active_bubble_info.get("emote", "")),
+			String(active_bubble_info.get("text", "")),
+			String(active_bubble_info.get("style", ""))
+		)
+		var w_px: int = int(built["width_px"])
+		var h_px: int = int(built["height_px"])
+		var qm := QuadMesh.new()
+		qm.size = Vector2(float(w_px) / PIXELS_PER_METER, float(h_px) / PIXELS_PER_METER)
+		qm.center_offset = Vector3(0.0, qm.size.y * 0.5, 0.0)
+		bubble_mi.mesh = qm
+		active_bubble_info["width_px"] = w_px
+		active_bubble_info["height_px"] = h_px
+		if bubble_mat != null:
+			bubble_mat.set_shader_parameter("bubble_tex", built["texture"])
 
 
 func refresh_bubble_delegate_opacity() -> void:
@@ -1500,7 +1638,9 @@ func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_over
 	equipped_prop_node = built_node
 	set_meta("auto_rain_umbrella", false)
 	set_meta("auto_activity_prop", false)
-	prop_socket.add_child(equipped_prop_node)
+	if prop_socket != null:
+		prop_socket.add_child(equipped_prop_node)
+	_rig_dirty = true
 	if voxel_rig != null:
 		_sync_voxel_rig(0.0, true)
 	_sync_attachments_transform(0.0)
@@ -1527,6 +1667,7 @@ func unequip_handheld_prop(emit_ev: bool = true) -> void:
 	set_meta("auto_activity_prop", false)
 	if is_instance_valid(prop_socket):
 		prop_socket.transform = Transform3D.IDENTITY
+	_rig_dirty = true
 	if emit_ev and voxel_rig != null:
 		_sync_voxel_rig(0.0, true)
 	if emit_ev and had_prop:
@@ -1626,7 +1767,7 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 			if voxel_rig != null and voxel_rig.book != null:
 				umb_finial_y = maxf(umb_finial_y, voxel_rig.get_head_top_m() + 0.72 - (0.32 if state == State.SITTING else 0.0))
 			_bubble_base_y = snappedf(umb_finial_y + 0.125, 0.0625)
-		elif equipped_prop_id.begins_with("fishing_rod") or equipped_prop_id in ["broom", "lantern", "hand_lantern"] and state != State.SITTING:
+		elif (equipped_prop_id.begins_with("fishing_rod") or equipped_prop_id in ["broom", "lantern", "hand_lantern"]) and state != State.SITTING:
 			_bubble_base_y += 0.3125
 		bubble_mi.position = Vector3(sprite_mi.position.x, _bubble_base_y, sprite_mi.position.z + 0.08)
 		bubble_mi.rotation_degrees = Vector3(cam_pitch_deg, cam_yaw_deg, 0.0)
@@ -1652,7 +1793,7 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 		var side_f: float = float(prop_hand_side)
 		var is_dir_prop: bool = equipped_prop_id in DIRECTIONAL_PROPS
 		if equipped_prop_node.has_meta("voxel_tool_3d") and voxel_rig != null:
-			_sync_voxel_tool_attachment(stride_bob)
+			pass # Synced once after VoxelActorRig updates its fist bone inside _sync_voxel_rig().
 		elif equipped_prop_id in ["umbrella", "rain_umbrella"]:
 			var roll := sprite_mi.rotation.z * 0.45
 			var umbrella_basis := Basis.from_euler(Vector3(deg_to_rad(cam_pitch_deg), yaw_rad, roll))
@@ -1682,8 +1823,6 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 				var relative := deg_to_rad(seat_facing_deg - cam_yaw_deg)
 				var book_pos := Vector3(0.86 * sin(relative), 0.20, (_sit_leg_adv + 0.08) * cos(relative) + 0.32 * absf(sin(relative)))
 				prop_socket.transform = Transform3D(lap, sprite_mi.position + lap * book_pos)
-		elif equipped_prop_node.has_meta("voxel_tool_3d") and voxel_rig != null:
-			_sync_voxel_tool_attachment(stride_bob)
 		elif equipped_prop_node.has_meta("prop_2d_billboard"):
 			# Always-2D, always-camera-facing pixel-art handheld tool / festival lantern / lightstick!
 			var p2d_walk: bool = (state == State.WALKING) or (state == State.DRIVEN and _driven_moving)
@@ -1858,7 +1997,7 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 18.0 * side_f + flip_y_f, 0.0)
 
 
-func _enter_standing_immediate(pos: Vector3) -> void:
+func _enter_standing_immediate(pos: Vector3, preserve_facing: Vector2 = Vector2.ZERO) -> void:
 	_stride.reset()
 	_footstep_phase_rad = PI * 0.56
 	_footstep_idle_s = 0.0
@@ -1866,16 +2005,23 @@ func _enter_standing_immediate(pos: Vector3) -> void:
 	_standing_facing_mode = "front"
 	_standing_facing_dir = 0
 	_standing_facing_ttl = 0.0
-	var yaw_rad: float = deg_to_rad(cam_yaw_deg)
-	_world_facing_xz = Vector2(sin(yaw_rad), cos(yaw_rad))
-	_has_world_facing = true
+	if preserve_facing.length_squared() > 0.0004:
+		_world_facing_xz = preserve_facing.normalized()
+		_has_world_facing = true
+		_update_standing_facing_from_world()
+	else:
+		var yaw_rad: float = deg_to_rad(cam_yaw_deg)
+		_world_facing_xz = Vector2(sin(yaw_rad), cos(yaw_rad))
+		_has_world_facing = true
 	seat_facing_deg = cam_yaw_deg
 	shadow_mi.position.y = 0.022
 	state = State.STANDING
 	current_anchor_pos = pos
 	position = pos
+	_voxel_squash_scale = Vector3.ONE
 	_rebuild_stand_mesh_for(tex_front)
-	sprite_mi.mesh = _stand_mesh
+	if not _is_2d_sprite_hidden():
+		sprite_mi.mesh = _stand_mesh
 	sprite_mi.position = Vector3.ZERO
 	sprite_mi.scale = Vector3.ONE
 	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -1883,6 +2029,7 @@ func _enter_standing_immediate(pos: Vector3) -> void:
 		voxel_rig.set_cast_shadow_enabled(true)
 	_voxel_seat_weight = 0.0
 	_voxel_moving_now = false
+	_rig_dirty = true
 	shadow_mi.visible = true
 	shadow_mat.set_shader_parameter("opacity_scale", 1.0)
 	_sync_selection_ring_position(0.0)
@@ -1897,9 +2044,11 @@ func _enter_sitting_immediate(anchor_pos: Vector3) -> void:
 	state = State.SITTING
 	current_anchor_pos = anchor_pos
 	position = anchor_pos
-	if _sit_mesh == null:
-		_rebuild_sit_mesh()
-	sprite_mi.mesh = _sit_mesh
+	_voxel_squash_scale = Vector3.ONE
+	if not _is_2d_sprite_hidden():
+		if _sit_mesh == null:
+			_rebuild_sit_mesh()
+		sprite_mi.mesh = _sit_mesh
 	sprite_mi.position = Vector3.ZERO
 	sprite_mi.scale = Vector3.ONE
 	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -1907,6 +2056,7 @@ func _enter_sitting_immediate(anchor_pos: Vector3) -> void:
 		voxel_rig.set_cast_shadow_enabled(false)
 	_voxel_seat_weight = 1.0
 	_voxel_moving_now = false
+	_rig_dirty = true
 	shadow_mi.visible = false
 	_sync_selection_ring_position(0.0)
 	pick_body.position = Vector3(0.0, 0.92, 0.38)
@@ -1954,12 +2104,7 @@ func stand_up_to(target_floor_pos: Vector3, instant: bool = false) -> void:
 	var stand_face_rad: float = deg_to_rad(seat_facing_deg)
 	var stand_world_face: Vector2 = Vector2(sin(stand_face_rad), cos(stand_face_rad))
 	if instant:
-		_enter_standing_immediate(target_floor_pos)
-		_world_facing_xz = stand_world_face
-		_has_world_facing = true
-		_update_standing_facing_from_world()
-		_sync_attachments_transform(0.0)
-		_refresh_sprite_texture()
+		_enter_standing_immediate(target_floor_pos, stand_world_face)
 		return
 
 	state = State.HOPPING_TO_STAND
@@ -1983,10 +2128,14 @@ func stand_up_to(target_floor_pos: Vector3, instant: bool = false) -> void:
 func _seat_claim_error() -> String:
 	if _seat_time_left <= 0.0:
 		return "reservation_timeout"
-	var seat := instance_from_id(int(active_nav_meta.target_iid)) as Node3D
+	var seat_iid: int = int(active_nav_meta.get("target_iid", 0))
+	if seat_iid == 0:
+		return "target_removed"
+	var seat := instance_from_id(seat_iid) as Node3D
 	if not is_instance_valid(seat) or not seat.is_inside_tree() or seat.is_queued_for_deletion():
 		return "target_removed"
-	if seat.global_transform != active_nav_meta.target_transform:
+	var target_xf: Variant = active_nav_meta.get("target_transform", null)
+	if not (target_xf is Transform3D) or seat.global_transform != (target_xf as Transform3D):
 		return "target_moved"
 	return ""
 
@@ -2158,6 +2307,7 @@ func trigger_greet_hop() -> void:
 
 func set_force_blink_preview(enabled: bool) -> void:
 	_force_blink_override = enabled
+	_rig_dirty = true
 	_refresh_sprite_texture()
 	_sync_voxel_rig(0.0, true)
 
@@ -2214,19 +2364,27 @@ func _sync_occlusion_material(active_tex: Texture2D) -> void:
 
 
 func set_occlusion_hint(enabled: bool) -> void:
+	var floor_y: float = _compute_occlusion_floor_y()
+	var changed: bool = (_voxel_occlusion_enabled != enabled)
 	_voxel_occlusion_enabled = enabled
-	if enabled and _occlusion_mat == null:
-		_occlusion_mat = ShaderMaterial.new()
-		_occlusion_mat.shader = preload("res://shaders/resident_occlusion.gdshader")
-		_occlusion_mat.render_priority = 2
-	var wanted: ShaderMaterial = _occlusion_mat if enabled else null
-	if sprite_mi.material_overlay != wanted:
-		if enabled:
-			var cur_tex: Texture2D = _last_applied_sprite_tex if _last_applied_sprite_tex != null else (sprite_mat.get_shader_parameter("sprite_tex") as Texture2D if sprite_mat != null else null)
-			_sync_occlusion_material(cur_tex)
-		sprite_mi.material_overlay = wanted
+	if not _is_2d_sprite_hidden():
+		if enabled and _occlusion_mat == null and ResourceLoader.exists("res://shaders/resident_occlusion.gdshader"):
+			var occ_sh: Shader = load("res://shaders/resident_occlusion.gdshader") as Shader
+			if occ_sh != null:
+				_occlusion_mat = ShaderMaterial.new()
+				_occlusion_mat.shader = occ_sh
+				_occlusion_mat.render_priority = 2
+		var wanted: ShaderMaterial = _occlusion_mat if enabled else null
+		if sprite_mi.material_overlay != wanted:
+			if enabled and _occlusion_mat != null:
+				var cur_tex: Texture2D = _last_applied_sprite_tex if _last_applied_sprite_tex != null else (sprite_mat.get_shader_parameter("sprite_tex") as Texture2D if sprite_mat != null else null)
+				_sync_occlusion_material(cur_tex)
+			sprite_mi.material_overlay = wanted
 	if voxel_rig != null:
-		voxel_rig.set_occlusion_overlay(enabled, _compute_occlusion_floor_y())
+		if changed or (enabled and not is_equal_approx(floor_y, _last_voxel_occ_floor_y)):
+			_last_voxel_occ_floor_y = floor_y if enabled else -99999.0
+			voxel_rig.set_occlusion_overlay(enabled, floor_y)
+			_rig_dirty = true
 
 
 func begin_driven_control() -> void:
@@ -2340,13 +2498,23 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 	shadow_mi.position.y = 0.022
 	if shadow_mat != null:
 		shadow_mat.set_shader_parameter("opacity_scale", 1.0)
-	if voxel_rig != null:
-		voxel_rig.scale = Vector3.ONE
+	_voxel_squash_scale = Vector3.ONE
 	_sync_selection_ring_position(0.0)
+	var cur_f: int = Engine.get_process_frames()
+	_last_driven_frame = cur_f
+	if is_inside_tree() and is_processing() and _last_process_frame != cur_f:
+		_driven_needs_sync = true
+		return
+	var dt_use: float = 0.0
+	if _last_process_frame == cur_f:
+		_driven_after_process = true
+		dt_use = _driven_pending_dt
+		_driven_pending_dt = 0.0
+	_driven_needs_sync = false
 	_apply_camera_orientation(0.0)
 	_sync_attachments_transform()
 	_refresh_sprite_texture()
-	_sync_voxel_rig(0.0, false)
+	_sync_voxel_rig(dt_use, false)
 
 
 func apply_cliff_hop_pose(world_pos: Vector3, facing_xz: Vector2, u: float, is_up: bool, ground_y_below: float) -> void:
@@ -2370,21 +2538,31 @@ func apply_cliff_hop_pose(world_pos: Vector3, facing_xz: Vector2, u: float, is_u
 	shadow_mi.position.y = clampf(ground_y_below - world_pos.y, -4.2, 0.0) + 0.022
 	if shadow_mat != null:
 		shadow_mat.set_shader_parameter("opacity_scale", clampf(1.0 - minf(h_above * 0.24, 0.56), 0.36, 1.0))
-	if voxel_rig != null:
-		if t >= 0.999:
-			voxel_rig.scale = Vector3.ONE
-		else:
-			var stretch_y := 1.0 + air_k * (0.10 if is_up else 0.07)
-			if t > 0.84:
-				var land_k := sin(((t - 0.84) / 0.16) * PI)
-				stretch_y = 1.0 - land_k * 0.09
-			var squash_xz := 1.0 / sqrt(maxf(stretch_y, 0.75))
-			voxel_rig.scale = Vector3(squash_xz, stretch_y, squash_xz)
+	if t >= 0.999:
+		_voxel_squash_scale = Vector3.ONE
+	else:
+		var stretch_y := 1.0 + air_k * (0.10 if is_up else 0.07)
+		if t > 0.84:
+			var land_k := sin(((t - 0.84) / 0.16) * PI)
+			stretch_y = 1.0 - land_k * 0.09
+		var squash_xz := 1.0 / sqrt(maxf(stretch_y, 0.75))
+		_voxel_squash_scale = Vector3(squash_xz, stretch_y, squash_xz)
 	_sync_selection_ring_position(h_above)
-	_apply_camera_orientation(0.0)
-	_sync_attachments_transform()
-	_refresh_sprite_texture()
-	_sync_voxel_rig(0.0, false)
+	var cur_f: int = Engine.get_process_frames()
+	_last_driven_frame = cur_f
+	if not (is_inside_tree() and is_processing() and _last_process_frame != cur_f):
+		var dt_use: float = 0.0
+		if _last_process_frame == cur_f:
+			_driven_after_process = true
+			dt_use = _driven_pending_dt
+			_driven_pending_dt = 0.0
+		_driven_needs_sync = false
+		_apply_camera_orientation(0.0)
+		_sync_attachments_transform()
+		_refresh_sprite_texture()
+		_sync_voxel_rig(dt_use, false)
+	else:
+		_driven_needs_sync = true
 	if t < 0.20:
 		_cliff_hop_landed_sfx = false
 	elif t >= 0.96 and not _cliff_hop_landed_sfx:
@@ -2413,6 +2591,8 @@ func _resolve_isle_kernel() -> Variant:
 
 static func _is_near_waterline_swash(tm: Variant, cx: int, cz: int, wx: float, wz: float) -> bool:
 	## True when standing on the sloped wet-sand swash band bordering ocean, lake, or river-mouth water.
+	var has_c2w: bool = tm.has_method("cell_center_xz")
+	var cell_ctr: Vector2 = tm.call("cell_center_xz", cx, cz) if has_c2w else Vector2(-111.0 + float(cx) * 2.0, -95.0 + float(cz) * 2.0)
 	for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 		var nx: int = cx + d.x
 		var nz: int = cz + d.y
@@ -2420,8 +2600,8 @@ static func _is_near_waterline_swash(tm: Variant, cx: int, cz: int, wx: float, w
 			continue
 		var ng: int = int(tm.call("get_ground", nx, nz))
 		if ng == 0 or ng == 4 or ng == 5: # SEA / RIVER / POND
-			var edge_x: float = -112.0 + float(cx + (1 if d.x > 0 else 0)) * 2.0
-			var edge_z: float = -96.0 + float(cz + (1 if d.y > 0 else 0)) * 2.0
+			var edge_x: float = cell_ctr.x + (1.0 if d.x > 0 else -1.0)
+			var edge_z: float = cell_ctr.y + (1.0 if d.y > 0 else -1.0)
 			var dist_edge: float = absf(wx - edge_x) if d.x != 0 else absf(wz - edge_z)
 			if dist_edge <= 1.65:
 				return true
@@ -2454,7 +2634,7 @@ func resolve_footstep_context_at(world_pos: Vector3) -> Dictionary:
 				"diving": swim_st.is_diving(),
 			}
 
-		var tm: Variant = ik.get("tile_map")
+		var tm: Variant = ik.call("_active_outdoor_map") if ik.has_method("_active_outdoor_map") else ik.get("tile_map")
 		if tm != null and tm.has_method("get_ground") and tm.has_method("get_path"):
 			var clk: Variant = ik.get("clock")
 			var season_s: String = String(clk.call("get_season_id")) if (clk != null and clk.has_method("get_season_id")) else "summer"
@@ -2492,7 +2672,8 @@ func resolve_footstep_context_at(world_pos: Vector3) -> Dictionary:
 			if on_bridge:
 				var b_cells: Dictionary = tm.get("_bridge_cells") as Dictionary if tm.get("_bridge_cells") is Dictionary else {}
 				var bridges_d: Dictionary = tm.get("bridges") as Dictionary if tm.get("bridges") is Dictionary else {}
-				var bid: String = String(b_cells.get(cz * 112 + cx, ""))
+				var b_idx: int = int(tm.call("idx", cx, cz)) if tm.has_method("idx") else (cz * 112 + cx)
+				var bid: String = String(b_cells.get(b_idx, ""))
 				var bd: Dictionary = bridges_d.get(bid, {}) as Dictionary
 				var b_style: String = String(bd.get("style", "log_bridge")).to_lower()
 				if "brick" in b_style:
@@ -2501,43 +2682,44 @@ func resolve_footstep_context_at(world_pos: Vector3) -> Dictionary:
 					surf = "stone"
 				else:
 					surf = "dock_wood"
-			# 3. Inclines & staircases
-			elif tm.has_method("get_ramp_at") and not (tm.call("get_ramp_at", cx, cz) as Dictionary).is_empty():
-				var rd: Dictionary = tm.call("get_ramp_at", cx, cz) as Dictionary
-				var r_style: String = String(rd.get("style", "stone")).to_lower()
-				if "brick" in r_style:
-					surf = "brick"
-				elif "log" in r_style or "wood" in r_style:
-					surf = "dock_wood"
-				elif "natural" in r_style:
-					surf = "snow" if snow_active else "dirt"
-				else:
-					surf = "stone"
-			# 4. Harbor Pier / Airport timber deck
-			elif g_id == 8: # AIRPORT_DOCK
-				surf = "dock_wood"
-			# 5. Constructed Paths (DIRT/DARK_DIRT/SAND/STONE/BRICK/WOOD/TERRACOTTA/CUSTOM)
-			elif p_id != 0:
-				match p_id:
-					1, 2: surf = "dirt" # DIRT, DARK_DIRT
-					3: surf = "wet_sand" if is_raining else "sand" # SAND
-					4: surf = "stone" # STONE
-					5, 7: surf = "brick" # BRICK, TERRACOTTA
-					6: surf = "wood" # WOOD
-					8: surf = "tile" # CUSTOM
-					_: surf = "grass"
-			# 6. Natural Terrain
 			else:
-				match g_id:
-					7: surf = "brick" # PLAZA herringbone brick paving
-					2: surf = "stone" # ROCK_SHORE coastal rock
-					1: # BEACH (wet swash shoreline vs dry inland beach sand)
-						if is_raining or _is_near_waterline_swash(tm, cx, cz, world_pos.x, world_pos.z):
-							surf = "wet_sand"
-						else:
-							surf = "sand"
-					_:
-						surf = "snow" if snow_active else "grass"
+				var rd: Dictionary = (tm.call("get_ramp_at", cx, cz) as Dictionary) if tm.has_method("get_ramp_at") else {}
+				# 3. Inclines & staircases
+				if not rd.is_empty():
+					var r_style: String = String(rd.get("style", "stone")).to_lower()
+					if "brick" in r_style:
+						surf = "brick"
+					elif "log" in r_style or "wood" in r_style:
+						surf = "dock_wood"
+					elif "natural" in r_style:
+						surf = "snow" if snow_active else "dirt"
+					else:
+						surf = "stone"
+				# 4. Harbor Pier / Airport timber deck
+				elif g_id == 8: # AIRPORT_DOCK
+					surf = "dock_wood"
+				# 5. Constructed Paths (DIRT/DARK_DIRT/SAND/STONE/BRICK/WOOD/TERRACOTTA/CUSTOM)
+				elif p_id != 0:
+					match p_id:
+						1, 2: surf = "dirt" # DIRT, DARK_DIRT
+						3: surf = "wet_sand" if is_raining else "sand" # SAND
+						4: surf = "stone" # STONE
+						5, 7: surf = "brick" # BRICK, TERRACOTTA
+						6: surf = "wood" # WOOD
+						8: surf = "tile" # CUSTOM
+						_: surf = "grass"
+				# 6. Natural Terrain
+				else:
+					match g_id:
+						7: surf = "brick" # PLAZA herringbone brick paving
+						2: surf = "stone" # ROCK_SHORE coastal rock
+						1: # BEACH (wet swash shoreline vs dry inland beach sand)
+							if is_raining or _is_near_waterline_swash(tm, cx, cz, world_pos.x, world_pos.z):
+								surf = "wet_sand"
+							else:
+								surf = "sand"
+						_:
+							surf = "snow" if snow_active else "grass"
 
 			is_wet = is_raining and not (surf in ["snow", "swim", "wet_sand"])
 			return {"surface": surf, "wet": is_wet, "foliage": has_foliage}
@@ -2567,14 +2749,26 @@ func resolve_footstep_context_at(world_pos: Vector3) -> Dictionary:
 	return {"surface": surf, "wet": is_wet, "foliage": has_foliage}
 
 
+func _is_in_swim_water_fast() -> bool:
+	var ik: Variant = _resolve_isle_kernel()
+	if ik != null and self == ik.get("player_actor"):
+		var swim_st: Variant = ik.get("swim_state")
+		if swim_st != null and swim_st.is_in_water():
+			return true
+	return current_anchor_pos.y <= -0.10 and last_footstep_surface == "swim"
+
+
 func _advance_footstep_cadence(disp_len: float, run_ratio: float) -> void:
-	var ctx_d := resolve_footstep_context_at(current_anchor_pos)
-	var surf := String(ctx_d.get("surface", "grass"))
-	var phase_rate: float = 2.15 if surf == "swim" else 3.1
+	var phase_rate: float = 2.15 if _is_in_swim_water_fast() else 3.1
 	_footstep_phase_rad += disp_len * phase_rate
+	if _footstep_phase_rad < PI:
+		return
+	var ctx_d: Dictionary = {}
 	while _footstep_phase_rad >= PI:
 		_footstep_phase_rad -= PI
 		_footstep_next_right = not _footstep_next_right
+		if ctx_d.is_empty():
+			ctx_d = resolve_footstep_context_at(current_anchor_pos)
 		_emit_surface_footstep(ctx_d, _footstep_next_right, run_ratio, _locomotion_sneaking, false)
 
 
@@ -2620,22 +2814,14 @@ func _emit_soft_footstep() -> void:
 var _last_sprite_sig: int = 0
 
 func _refresh_sprite_texture() -> void:
-	if sprite_mat == null:
+	if sprite_mat == null or _is_2d_sprite_hidden():
 		return
 	var blink: bool = _is_blinking_now()
-	var is_walking_fast_chk: bool = (state == State.WALKING) or (state == State.DRIVEN and _driven_moving)
-	if voxel_rig != null and voxel_rig.visible and sprite_mi != null and sprite_mi.layers == 0 and not is_walking_fast_chk:
-		var sig: int = (int(state) << 20) ^ (1 << 19 if blink else 0) ^ (int(roundf(seat_facing_deg - cam_yaw_deg)) & 0x3FF) ^ (active_activity_posture.hash() << 4) ^ _standing_facing_mode.hash() ^ (_standing_facing_dir + 2)
-		if sig == _last_sprite_sig and _last_applied_sprite_tex != null:
-			return
-		_last_sprite_sig = sig
-	else:
-		_last_sprite_sig = 0
+	var is_walking_pose: bool = (state == State.WALKING) or (state == State.DRIVEN and _driven_moving)
 	var chosen: Texture2D = tex_front
 	var using_side_profile: bool = false
 	var using_diag_profile: bool = false
 	var strip_key: String = ""
-	var is_walking_pose: bool = (state == State.WALKING) or (state == State.DRIVEN and _driven_moving)
 
 	var seated := _uses_sitting_pose()
 	if seated:
@@ -2733,13 +2919,7 @@ func _finish_active_navigation(arrived_ok: bool, failure_reason: String = "") ->
 	active_nav_waypoints.clear()
 	active_nav_meta.clear()
 	_nav_wp_idx = 0
-	_enter_standing_immediate(current_anchor_pos)
-	if keep_facing:
-		_world_facing_xz = preserved_facing
-		_has_world_facing = true
-		_update_standing_facing_from_world()
-		_sync_attachments_transform(0.0)
-		_refresh_sprite_texture()
+	_enter_standing_immediate(current_anchor_pos, preserved_facing if keep_facing else Vector2.ZERO)
 	last_stand_pos = current_anchor_pos
 	emit_signal("move_finished", char_id, current_anchor_pos, arrived_ok)
 	emit_signal("navigation_completed", char_id, current_anchor_pos, arrived_ok, done_meta)
@@ -2785,12 +2965,14 @@ func _advance_fishing_timers(delta: float, is_driven: bool) -> void:
 	if _fishing_phase == "casting" and _fishing_phase_t >= 0.60:
 		_fishing_phase = "waiting"
 		_fishing_phase_t = 0.0
-	elif is_driven and _fishing_phase == "escaped" and _fishing_phase_t >= 0.72:
+	elif _fishing_phase == "escaped" and _fishing_phase_t >= 0.72:
 		_fishing_phase = ""
 		_fishing_phase_t = 0.0
-	elif is_driven and _fishing_phase == "landed" and _fishing_phase_t >= 1.25 and _fishing_trophy_timer <= 0.0:
+		_rig_dirty = true
+	elif _fishing_phase == "landed" and _fishing_phase_t >= 1.25 and _fishing_trophy_timer <= 0.0:
 		_fishing_phase = ""
 		_fishing_phase_t = 0.0
+		_rig_dirty = true
 
 
 func set_pet_presentation(value: int) -> void:
@@ -2859,14 +3041,25 @@ func _process(delta: float) -> void:
 			_footstep_phase_rad = PI * 0.56
 
 	if state == State.DRIVEN:
+		var cur_f: int = Engine.get_process_frames()
 		if _greet_hop_timer > 0.0:
 			_greet_hop_timer = maxf(0.0, _greet_hop_timer - delta)
 		_advance_fishing_timers(delta, true)
 		_tick_tool_action_and_fx(delta)
+		if _driven_after_process and _last_driven_frame == cur_f - 1 and cur_f > 0 and _last_process_frame != cur_f:
+			_last_process_frame = cur_f
+			_driven_pending_dt += delta
+			return
+		_last_process_frame = cur_f
+		if _driven_after_process and _last_driven_frame < cur_f - 1:
+			_driven_after_process = false
+		var dt_driven: float = delta + _driven_pending_dt
+		_driven_pending_dt = 0.0
+		_driven_needs_sync = false
 		_apply_camera_orientation(0.0)
 		_sync_attachments_transform()
 		_refresh_sprite_texture()
-		_sync_voxel_rig(delta, false)
+		_sync_voxel_rig(dt_driven, false)
 		return
 	_tick_tool_action_and_fx(delta)
 
@@ -2975,14 +3168,8 @@ func _process(delta: float) -> void:
 			var stand_face := _world_facing_xz
 			var keep_stand_face := _has_world_facing and stand_face.length_squared() > 0.25
 			_forced_blink_timer = 0.13
-			_enter_standing_immediate(_hop_to)
+			_enter_standing_immediate(_hop_to, stand_face if keep_stand_face else Vector2.ZERO)
 			emit_landing_footstep()
-			if keep_stand_face:
-				_world_facing_xz = stand_face
-				_has_world_facing = true
-				_update_standing_facing_from_world()
-				_sync_attachments_transform(0.0)
-				_refresh_sprite_texture()
 		return
 
 	_advance_fishing_timers(delta, false)
@@ -3062,13 +3249,23 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	if voxel_book == null:
 		voxel_book = VoxelBridge.book_for_builtin(char_id)
 		voxel_rig.setup(voxel_book)
+		_rig_dirty = true
+		_rig_pose_synced_once = false
+	var tool_active: bool = is_tool_action_active()
 	if sprite_mi != null:
-		voxel_rig.visible = sprite_mi.visible
+		if voxel_rig.visible != sprite_mi.visible:
+			voxel_rig.visible = sprite_mi.visible
+			_rig_dirty = true
+		if not voxel_rig.visible and not instant:
+			return
 		var act_travel_off := Vector3.ZERO
-		if is_tool_action_active() and _tool_action_kind in ["vault_river", "climb_cliff"]:
+		if tool_active and _tool_action_kind in ["vault_river", "climb_cliff"]:
 			var u_tr := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
 			act_travel_off = IsleVoxelToolMotionScript.eval_vault_or_climb_offset(_tool_action_kind, u_tr, _tool_action_delta_world)
-		voxel_rig.position = Vector3(sprite_mi.position.x, 0.0, sprite_mi.position.z) + act_travel_off
+		var want_rig_pos := Vector3(sprite_mi.position.x, 0.0, sprite_mi.position.z) + act_travel_off
+		if not voxel_rig.position.is_equal_approx(want_rig_pos):
+			voxel_rig.position = want_rig_pos
+			_rig_dirty = true
 	var in_water := false
 	if sprite_mat != null:
 		var nf: Variant = sprite_mat.get_shader_parameter("night_ambient_floor")
@@ -3138,7 +3335,19 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 			profile_head_yaw = VoxelRigScript.FRONT_HEAD_YAW_DEG
 	yaw_rad = deg_to_rad(cam_yaw_deg + rel_yaw_deg)
 
-	voxel_rig.set_pixel_perfect_mode(true, cam_pitch_deg)
+	# Dirty-guard set_pixel_perfect_mode() so idle actors do not upload 31+ uniforms every frame,
+	# and compose cliff-hop squash/stretch on top of the pixel-perfect pitch-compensated base scale!
+	var px_mode_dirty := (not _rig_px_mode_applied) or not is_equal_approx(_rig_px_pitch_applied, cam_pitch_deg)
+	if px_mode_dirty:
+		voxel_rig.set_pixel_perfect_mode(true, cam_pitch_deg)
+		_rig_px_mode_applied = true
+		_rig_px_pitch_applied = cam_pitch_deg
+		_rig_base_scale = voxel_rig.scale
+		_rig_dirty = true
+	var want_rig_scale: Vector3 = _rig_base_scale * _voxel_squash_scale
+	if not voxel_rig.scale.is_equal_approx(want_rig_scale):
+		voxel_rig.scale = want_rig_scale
+		_rig_dirty = true
 
 	var blink_now := _is_blinking_now()
 	if seated or napping_ground or resting_on_bed:
@@ -3158,6 +3367,11 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	var hold_k_now := 0 if prop_hand_side >= 0 else 1
 	var has_handheld_prop := not equipped_prop_id.is_empty() and equipped_prop_node != null and is_instance_valid(equipped_prop_node)
 	var is_holding_umb := equipped_prop_id in ["umbrella", "rain_umbrella"]
+	var umb_side_open := (
+		sin(clampf((rel_yaw_deg * float(prop_hand_side) - 8.0) / 72.0, 0.0, 1.0) * PI)
+		if is_holding_umb else 0.0
+	)
+	var seat_z_bias_eff := _sit_torso_bias if (seated and not resting_on_bed) else 0.0
 	var gaze_yaw_d := 0.0
 	var gaze_pitch_d := 0.0
 	if _gaze_ttl > 0.0 and _gaze_target_world.is_finite() and not resting_on_bed and not moving_flag and _fishing_phase.is_empty():
@@ -3172,53 +3386,112 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 				gaze_pitch_d = clampf(-rad_to_deg(atan2(to_g.y, maxf(0.45, dist_g_xz))) * 0.52, -18.0, 15.0)
 				if _gaze_happy_squint and fposmod(_anim_time + blink_offset, 2.8) < 0.75:
 					blink_now = true
-	var tool_act_rig: Dictionary = {}
-	if is_tool_action_active():
+
+	var pet_is_active: bool = (pet_presentation_state != PetStateScript.State.IDLE) or (pet_presentation_weight > 0.0001)
+	var rig_world_orig: Vector3 = voxel_rig.global_position if voxel_rig.is_inside_tree() else (position + voxel_rig.position)
+	var occ_floor_y: float = _compute_occlusion_floor_y() if _voxel_occlusion_enabled else -99999.0
+	var occ_floor_dirty: bool = _voxel_occlusion_enabled and not is_equal_approx(occ_floor_y, _last_voxel_occ_floor_y)
+
+	var can_skip_idle: bool = (
+		not instant
+		and _rig_pose_synced_once
+		and not _rig_dirty
+		and not moving_flag
+		and not in_water
+		and lying_w <= 0.001
+		and _fishing_phase.is_empty()
+		and not tool_active
+		and not _rig_had_tool_action
+		and greet_w <= 0.0001
+		and not _rig_had_greet
+		and not pet_is_active
+		and not _rig_pet_active
+		and not occ_floor_dirty
+		and blink_now == _rig_last_blink
+		and hold_m == _rig_last_hold_m
+		and is_holding_umb == _rig_last_umb
+		and is_equal_approx(umb_side_open, _rig_last_umb_open)
+		and prop_hand_side == _rig_last_hand_side
+		and reading_book == _rig_last_reading
+		and is_equal_approx(seat_z_bias_eff, _rig_last_seat_z_bias)
+		and is_equal_approx(_voxel_squash_scale.y, _rig_last_squash_y)
+		and rig_world_orig.is_equal_approx(_rig_last_world_orig)
+		and voxel_rig._game_yaw_initialized
+		and absf(angle_difference(voxel_rig._game_yaw_rad, yaw_rad)) <= 0.0005
+		and absf(voxel_rig._game_prof_head_yaw - profile_head_yaw) <= 0.05
+		and absf(voxel_rig._game_gaze_yaw - gaze_yaw_d) <= 0.05
+		and absf(voxel_rig._game_gaze_pitch - gaze_pitch_d) <= 0.05
+		and voxel_rig._game_walk_blend <= 0.001
+		and absf(voxel_rig._game_seat_blend - seat_w) <= 0.001
+		and absf(voxel_rig._game_lie_blend - lying_w) <= 0.001
+		and voxel_rig._game_swim_blend <= 0.001
+	)
+	if can_skip_idle:
+		if has_handheld_prop and equipped_prop_node.has_meta("voxel_tool_3d"):
+			if is_holding_umb or equipped_prop_id in ["spring_lantern_hand", "lantern", "hand_lantern"]:
+				_sync_voxel_tool_attachment(0.0)
+		return
+
+	var tool_act_rig: Dictionary = _EMPTY_TOOL_ACTION
+	if tool_active:
 		var u_act := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
 		tool_act_rig = IsleVoxelToolMotionScript.eval_rig_pose(_tool_action_kind, u_act, hold_k_now, has_handheld_prop, is_holding_umb)
-	voxel_rig.apply_game_pose(dt, {
-		"moving": moving_flag,
-		"stride_phase": _voxel_stride_phase,
-		"run_ratio": _voxel_run_ratio,
-		"seat_weight": seat_w,
-		"seat_z_bias": _sit_torso_bias if (seated and not resting_on_bed) else 0.0,
-		"lying_weight": lying_w,
-		"reading": reading_book,
-		"swim_active": in_water,
-		"blinking": blink_now,
-		"arm_hold_mode": hold_m,
-		"holding_umbrella": equipped_prop_id in ["umbrella", "rain_umbrella"],
-		"umbrella_side_open": (
-			sin(clampf((rel_yaw_deg * float(prop_hand_side) - 8.0) / 72.0, 0.0, 1.0) * PI)
-			if (equipped_prop_id in ["umbrella", "rain_umbrella"]) else 0.0
-		),
-		"hand_side": prop_hand_side,
-		"fishing_phase": _fishing_phase,
-		"fishing_phase_t": _fishing_phase_t,
-		"tool_action": tool_act_rig,
-		"greet_weight": greet_w,
-		"yaw_rad": yaw_rad,
-		"profile_head_yaw_deg": profile_head_yaw,
-		"gaze_yaw_deg": gaze_yaw_d,
-		"gaze_pitch_deg": gaze_pitch_d,
-		"instant": instant,
-	})
-	voxel_rig.apply_pet_presentation(
-		PetStateScript.state_name(pet_presentation_state),
-		pet_presentation_weight,
-		_pet_presentation_clock
-	)
+	_rig_pose_buf["moving"] = moving_flag
+	_rig_pose_buf["stride_phase"] = _voxel_stride_phase
+	_rig_pose_buf["run_ratio"] = _voxel_run_ratio
+	_rig_pose_buf["seat_weight"] = seat_w
+	_rig_pose_buf["seat_z_bias"] = seat_z_bias_eff
+	_rig_pose_buf["lying_weight"] = lying_w
+	_rig_pose_buf["reading"] = reading_book
+	_rig_pose_buf["swim_active"] = in_water
+	_rig_pose_buf["blinking"] = blink_now
+	_rig_pose_buf["arm_hold_mode"] = hold_m
+	_rig_pose_buf["holding_umbrella"] = is_holding_umb
+	_rig_pose_buf["umbrella_side_open"] = umb_side_open
+	_rig_pose_buf["hand_side"] = prop_hand_side
+	_rig_pose_buf["fishing_phase"] = _fishing_phase
+	_rig_pose_buf["fishing_phase_t"] = _fishing_phase_t
+	_rig_pose_buf["tool_action"] = tool_act_rig
+	_rig_pose_buf["greet_weight"] = greet_w
+	_rig_pose_buf["yaw_rad"] = yaw_rad
+	_rig_pose_buf["profile_head_yaw_deg"] = profile_head_yaw
+	_rig_pose_buf["gaze_yaw_deg"] = gaze_yaw_d
+	_rig_pose_buf["gaze_pitch_deg"] = gaze_pitch_d
+	_rig_pose_buf["instant"] = instant
+	voxel_rig.apply_game_pose(dt, _rig_pose_buf)
+	if pet_is_active or _rig_pet_active:
+		voxel_rig.apply_pet_presentation(
+			PetStateScript.state_name(pet_presentation_state),
+			pet_presentation_weight,
+			_pet_presentation_clock
+		)
+		_rig_pet_active = pet_is_active
 	if shadow_mi != null and voxel_rig.root_pelvis != null:
 		var pel_off: Vector3 = voxel_rig.transform.basis * Vector3(voxel_rig.root_pelvis.position.x, 0.0, 0.0)
 		shadow_mi.position.x = pel_off.x
 		shadow_mi.position.z = 0.04 + pel_off.z
-	if _voxel_occlusion_enabled:
-		voxel_rig.set_occlusion_overlay(true, _compute_occlusion_floor_y())
-	if equipped_prop_node != null and is_instance_valid(equipped_prop_node):
+	if occ_floor_dirty:
+		_last_voxel_occ_floor_y = occ_floor_y
+		voxel_rig.set_occlusion_overlay(true, occ_floor_y)
+	if has_handheld_prop:
 		if equipped_prop_node.has_meta("voxel_tool_3d"):
 			_sync_voxel_tool_attachment(0.0)
-		elif reading_book or (is_tool_action_active() and _tool_action_kind == "sip_drink"):
+		elif reading_book or (tool_active and _tool_action_kind == "sip_drink"):
 			_sync_attachments_transform(0.0)
+
+	_rig_dirty = false
+	_rig_pose_synced_once = true
+	_rig_had_tool_action = tool_active
+	_rig_had_greet = (greet_w > 0.0001)
+	_rig_last_blink = blink_now
+	_rig_last_hold_m = hold_m
+	_rig_last_umb = is_holding_umb
+	_rig_last_umb_open = umb_side_open
+	_rig_last_hand_side = prop_hand_side
+	_rig_last_reading = reading_book
+	_rig_last_seat_z_bias = seat_z_bias_eff
+	_rig_last_squash_y = _voxel_squash_scale.y
+	_rig_last_world_orig = rig_world_orig
 
 
 func _sync_voxel_tool_attachment(stride_bob: float = 0.0) -> void:

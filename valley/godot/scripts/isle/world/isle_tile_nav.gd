@@ -33,6 +33,7 @@ const SUBTILE_SAFE_MARGIN_M: float = 0.43
 
 var tile_map: IsleTileMapScript
 var _walkable_bits: PackedByteArray = PackedByteArray()
+var _bridge_bits: PackedByteArray = PackedByteArray()
 var _ramp_bits: PackedByteArray = PackedByteArray()
 var _cost_buf: PackedFloat32Array = PackedFloat32Array()
 var _road_bits: PackedByteArray = PackedByteArray()
@@ -42,9 +43,15 @@ var last_patch_ms: float = 0.0
 var built_revision: int = -1
 var _built_nav_revision: int = -1
 var _built_sem_revision: int = -1
+var _built_ramp_revision: int = -1
+var _built_reset_epoch: int = -1
 var _synced_acre_revs: PackedInt32Array = PackedInt32Array()
 var _synced_acre_sem_revs: PackedInt32Array = PackedInt32Array()
 var _dirty_acres: Dictionary = {} # Vector2i -> true
+var _goal_xs_buf: PackedInt32Array = PackedInt32Array()
+var _goal_zs_buf: PackedInt32Array = PackedInt32Array()
+var _goal_biases_buf: PackedFloat32Array = PackedFloat32Array()
+var _goal_idx_buf: PackedInt32Array = PackedInt32Array()
 
 # Ephemeral 3D collider overhang penalty overlay (cell_idx -> {extra: float, expire_ms: int})
 var _temp_cell_penalties: Dictionary = {}
@@ -87,6 +94,9 @@ func _ensure_astar_buffers() -> void:
 		_heap_seq.resize(16384)
 		_heap_cell.resize(16384)
 		_search_id = 0
+	if _bridge_bits.size() != n:
+		_bridge_bits.resize(n)
+		_bridge_bits.fill(0)
 	if _cost_buf.size() != n:
 		_cost_buf.resize(n)
 		_cost_buf.fill(COST_DEFAULT_LAND)
@@ -105,6 +115,22 @@ static func _encode_ramp_dir(d: String) -> int:
 		"east": return RAMP_EAST
 		"west": return RAMP_WEST
 	return RAMP_NONE
+
+
+static func _ramp_ascent_dx(rcode: int) -> int:
+	if rcode == RAMP_EAST:
+		return 1
+	if rcode == RAMP_WEST:
+		return -1
+	return 0
+
+
+static func _ramp_ascent_dz(rcode: int) -> int:
+	if rcode == RAMP_NORTH:
+		return -1
+	if rcode == RAMP_SOUTH:
+		return 1
+	return 0
 
 
 static func _code_matches_ramp_axis(dx: int, dz: int, rcode: int) -> bool:
@@ -176,6 +202,19 @@ func clear_temp_penalties() -> void:
 	_temp_cell_penalties.clear()
 
 
+func _prune_expired_temp_penalties(now_ms: int) -> bool:
+	if _temp_cell_penalties.is_empty():
+		return false
+	var expired: Array = []
+	for ci_k in _temp_cell_penalties.keys():
+		var rec: Dictionary = _temp_cell_penalties[ci_k] as Dictionary
+		if now_ms >= int(rec.get("expire_ms", 0)):
+			expired.append(ci_k)
+	for ek in expired:
+		_temp_cell_penalties.erase(ek)
+	return not _temp_cell_penalties.is_empty()
+
+
 func _active_temp_penalty(cell_idx: int, now_ms: int) -> float:
 	if _temp_cell_penalties.is_empty() or not _temp_cell_penalties.has(cell_idx):
 		return 0.0
@@ -188,11 +227,13 @@ func _active_temp_penalty(cell_idx: int, now_ms: int) -> float:
 
 func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 	var w: int = 112
+	var rect_area: int = (x1 - x0) * (z1 - z0)
 	var is_lk := tile_map.is_lake()
 	var has_ln := tile_map.landmarks.has("layout_name")
 	var has_po := has_ln and tile_map.landmarks.has("plaza_origin")
 	var g_arr := tile_map.ground_arr
 	var w_bits := _walkable_bits
+	var br_bits := _bridge_bits
 
 	# 1. Tight array-only ground pass (SEA=0, RIVER=4, POND=5, WATERFALL=6 -> 0; land -> 1)
 	for cz in range(z0, z1):
@@ -201,27 +242,46 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 		while ci < ci_end:
 			var g: int = g_arr[ci]
 			w_bits[ci] = 1 if ((g >= 1 and g <= 3) or g >= 7) else 0
+			br_bits[ci] = 0
 			ci += 1
 
-	# 2. Sparse occupied cells stamp (zero per-tile hash lookups!)
+	# 2. Sparse occupied cells stamp (direct rect scan for local patches, dict scan for full map!)
 	var occ_cells := tile_map._occ_by_cell
 	if not occ_cells.is_empty():
-		for ci_v in occ_cells:
-			var oci: int = int(ci_v)
-			var ocz: int = oci / w
-			var ocx: int = oci - ocz * w
-			if ocx >= x0 and ocx < x1 and ocz >= z0 and ocz < z1:
-				w_bits[oci] = 0
+		if rect_area < occ_cells.size():
+			for cz in range(z0, z1):
+				var row_off: int = cz * w
+				for cx in range(x0, x1):
+					var oci: int = row_off + cx
+					if occ_cells.has(oci):
+						w_bits[oci] = 0
+		else:
+			for ci_v in occ_cells:
+				var oci: int = int(ci_v)
+				var ocz: int = oci / w
+				var ocx: int = oci - ocz * w
+				if ocx >= x0 and ocx < x1 and ocz >= z0 and ocz < z1:
+					w_bits[oci] = 0
 
-	# 3. Sparse bridge deck overrides
+	# 3. Sparse bridge deck overrides (also syncs _bridge_bits for symmetric vault & string-pull rail checks!)
 	var br_cells := tile_map._bridge_cells
 	if not br_cells.is_empty():
-		for ci_v in br_cells:
-			var bci: int = int(ci_v)
-			var bcz: int = bci / w
-			var bcx: int = bci - bcz * w
-			if bcx >= x0 and bcx < x1 and bcz >= z0 and bcz < z1:
-				w_bits[bci] = 1
+		if rect_area < br_cells.size():
+			for cz in range(z0, z1):
+				var row_off: int = cz * w
+				for cx in range(x0, x1):
+					var bci: int = row_off + cx
+					if br_cells.has(bci):
+						w_bits[bci] = 1
+						br_bits[bci] = 1
+		else:
+			for ci_v in br_cells:
+				var bci: int = int(ci_v)
+				var bcz: int = bci / w
+				var bcx: int = bci - bcz * w
+				if bcx >= x0 and bcx < x1 and bcz >= z0 and bcz < z1:
+					w_bits[bci] = 1
+					br_bits[bci] = 1
 
 	# 4. Landmark & lake-ridge border exclusions (exact precedence match)
 	if has_po and not bool(tile_map.landmarks.get("plaza_props_movable", false)):
@@ -245,6 +305,7 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 			for lcx in range(maxi(x0, w - 6), x1):
 				w_bits[rb + lcx] = 0
 	_walkable_bits = w_bits
+	_bridge_bits = br_bits
 
 
 func _fill_cost_rect(x0: int, z0: int, x1: int, z1: int) -> void:
@@ -253,6 +314,7 @@ func _fill_cost_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 		return
 	var w: int = IsleTileMapScript.WIDTH
 	var h: int = IsleTileMapScript.HEIGHT
+	var rect_area: int = (x1 - x0) * (z1 - z0)
 	_ensure_astar_buffers()
 	var g_arr := tile_map.ground_arr
 	var h_arr := tile_map.height_arr
@@ -268,32 +330,33 @@ func _fill_cost_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 		for cx in range(x0, x1):
 			var ci: int = row_off + cx
 			fl_bits[ci] = 0
-			var is_road: bool = (p_arr[ci] != IsleTileMapScript.PathKind.NONE or g_arr[ci] == IsleTileMapScript.Ground.PLAZA or g_arr[ci] == IsleTileMapScript.Ground.AIRPORT_DOCK)
+			var is_road: bool = (p_arr[ci] != IsleTileMapScript.PathKind.NONE or g_arr[ci] == IsleTileMapScript.Ground.PLAZA or g_arr[ci] == IsleTileMapScript.Ground.AIRPORT_DOCK or _bridge_bits[ci] == 1)
 			rd_bits[ci] = 1 if is_road else 0
 			c_buf[ci] = COST_PAVED_ROAD if is_road else COST_DEFAULT_LAND
-
-	var br_cells := tile_map._bridge_cells
-	if not br_cells.is_empty():
-		for ci_v in br_cells:
-			var bci: int = int(ci_v)
-			var bcz: int = bci / w
-			var bcx: int = bci - bcz * w
-			if bcx >= x0 and bcx < x1 and bcz >= z0 and bcz < z1:
-				rd_bits[bci] = 1
-				c_buf[bci] = COST_PAVED_ROAD
 
 	var gnd_cells := tile_map._ground_by_cell
 	if not gnd_cells.is_empty():
 		var pl_dict := tile_map.placements
-		for ci_v in gnd_cells.keys():
-			var gci: int = int(ci_v)
-			var gcz: int = gci / w
-			var gcx: int = gci - gcz * w
-			if gcx >= x0 and gcx < x1 and gcz >= z0 and gcz < z1:
-				var pid := String(gnd_cells[ci_v])
-				if pl_dict.has(pid) and _is_delicate_flora_entry(pl_dict[pid] as Dictionary):
-					fl_bits[gci] = 1
-					c_buf[gci] = COST_FLOWER_BED
+		if rect_area < gnd_cells.size():
+			for cz in range(z0, z1):
+				var row_off: int = cz * w
+				for cx in range(x0, x1):
+					var gci: int = row_off + cx
+					if gnd_cells.has(gci):
+						var pid := String(gnd_cells[gci])
+						if pl_dict.has(pid) and _is_delicate_flora_entry(pl_dict[pid] as Dictionary):
+							fl_bits[gci] = 1
+							c_buf[gci] = COST_FLOWER_BED
+		else:
+			for ci_v in gnd_cells.keys():
+				var gci: int = int(ci_v)
+				var gcz: int = gci / w
+				var gcx: int = gci - gcz * w
+				if gcx >= x0 and gcx < x1 and gcz >= z0 and gcz < z1:
+					var pid := String(gnd_cells[ci_v])
+					if pl_dict.has(pid) and _is_delicate_flora_entry(pl_dict[pid] as Dictionary):
+						fl_bits[gci] = 1
+						c_buf[gci] = COST_FLOWER_BED
 
 	# Subtle wall / cliff / shoreline clearance bias on raw grass/sand so residents don't scrape cliff walls
 	for cz in range(z0, z1):
@@ -334,6 +397,7 @@ func rebuild_all() -> float:
 	_walkable_bits.resize(IsleTileMapScript.CELL_COUNT)
 	if tile_map == null or tile_map.ground_arr.size() != IsleTileMapScript.CELL_COUNT:
 		_walkable_bits.fill(0)
+		_bridge_bits.fill(0)
 		_cost_buf.fill(COST_DEFAULT_LAND)
 		_road_bits.fill(0)
 		_flower_bits.fill(0)
@@ -344,6 +408,8 @@ func rebuild_all() -> float:
 	_fill_cost_rect(0, 0, IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)
 	_comp_valid = [false, false, false, false]
 	_dirty_acres.clear()
+	_built_reset_epoch = tile_map.reset_epoch
+	_built_ramp_revision = tile_map.ramp_revision
 	built_revision = tile_map.terrain_revision
 	_built_nav_revision = tile_map.nav_revision
 	_built_sem_revision = tile_map.semantic_revision
@@ -353,16 +419,43 @@ func rebuild_all() -> float:
 	return last_patch_ms
 
 
-func _ensure_synced() -> void:
-	## Auto-syncs dirty acres whenever blocking placements, terrain, paths, or flowerbeds mutated on tile_map.
+static func _all_acres_synced(synced: PackedInt32Array, target: PackedInt32Array) -> bool:
+	var n := target.size()
+	if synced.size() != n:
+		return false
+	for i in range(n):
+		if synced[i] != target[i]:
+			return false
+	return true
+
+
+func _try_advance_global_revisions() -> void:
 	if tile_map == null:
 		return
-	if _walkable_bits.size() != IsleTileMapScript.CELL_COUNT or _cost_buf.size() != IsleTileMapScript.CELL_COUNT:
+	var nav_all_ok := (_built_ramp_revision == tile_map.ramp_revision and _all_acres_synced(_synced_acre_revs, tile_map._acre_nav_revs))
+	var sem_all_ok := _all_acres_synced(_synced_acre_sem_revs, tile_map._acre_sem_revs)
+	if nav_all_ok:
+		_built_nav_revision = tile_map.nav_revision
+	if sem_all_ok:
+		_built_sem_revision = tile_map.semantic_revision
+	if nav_all_ok and sem_all_ok:
+		built_revision = tile_map.terrain_revision
+
+
+func _ensure_synced() -> void:
+	## Auto-syncs dirty acres whenever blocking placements, terrain, paths, ramps, or flowerbeds mutated on tile_map.
+	if tile_map == null:
+		return
+	if _walkable_bits.size() != IsleTileMapScript.CELL_COUNT or _cost_buf.size() != IsleTileMapScript.CELL_COUNT or _bridge_bits.size() != IsleTileMapScript.CELL_COUNT:
 		rebuild_all()
 		return
-	var nav_clean := (_built_nav_revision == tile_map.nav_revision and built_revision == tile_map.terrain_revision)
+	if _built_reset_epoch != tile_map.reset_epoch:
+		rebuild_all()
+		return
+	var nav_clean := (_built_nav_revision == tile_map.nav_revision and _built_ramp_revision == tile_map.ramp_revision)
 	var sem_clean := (_built_sem_revision == tile_map.semantic_revision)
 	if nav_clean and sem_clean:
+		built_revision = tile_map.terrain_revision
 		return
 
 	var total_acres := IsleTileMapScript.ACRES_X * IsleTileMapScript.ACRES_Z
@@ -373,28 +466,23 @@ func _ensure_synced() -> void:
 			return
 		var dirty_count := 0
 		for i in range(total_acres):
-			if map_revs[i] > _synced_acre_revs[i]:
+			if map_revs[i] != _synced_acre_revs[i]:
 				dirty_count += 1
-		if dirty_count == 0:
-			if built_revision != tile_map.terrain_revision:
-				rebuild_all()
-				return
-			_built_nav_revision = tile_map.nav_revision
-		elif dirty_count > 10:
+		if dirty_count > 10:
 			rebuild_all()
 			return
-		else:
-			if built_revision != tile_map.terrain_revision:
-				_rebuild_ramp_bits()
+		if _built_ramp_revision != tile_map.ramp_revision:
+			_rebuild_ramp_bits()
+			_built_ramp_revision = tile_map.ramp_revision
+			_comp_valid = [false, false, false, false]
+		if dirty_count > 0:
 			for az in range(IsleTileMapScript.ACRES_Z):
 				for ax in range(IsleTileMapScript.ACRES_X):
 					var idx_a := az * IsleTileMapScript.ACRES_X + ax
-					if map_revs[idx_a] > _synced_acre_revs[idx_a]:
+					if map_revs[idx_a] != _synced_acre_revs[idx_a]:
 						patch_acre(ax, az, false)
-						_synced_acre_revs[idx_a] = map_revs[idx_a]
 			_comp_valid = [false, false, false, false]
-			built_revision = tile_map.terrain_revision
-			_built_nav_revision = tile_map.nav_revision
+		_built_nav_revision = tile_map.nav_revision
 
 	if _built_sem_revision != tile_map.semantic_revision:
 		var sem_revs := tile_map._acre_sem_revs
@@ -405,7 +493,7 @@ func _ensure_synced() -> void:
 			for az_s in range(IsleTileMapScript.ACRES_Z):
 				for ax_s in range(IsleTileMapScript.ACRES_X):
 					var idx_s := az_s * IsleTileMapScript.ACRES_X + ax_s
-					if sem_revs[idx_s] > _synced_acre_sem_revs[idx_s]:
+					if sem_revs[idx_s] != _synced_acre_sem_revs[idx_s]:
 						var sx0 := maxi(0, ax_s * IsleTileMapScript.ACRE_SIZE - 1)
 						var sz0 := maxi(0, az_s * IsleTileMapScript.ACRE_SIZE - 1)
 						var sx1 := mini(IsleTileMapScript.WIDTH, (ax_s + 1) * IsleTileMapScript.ACRE_SIZE + 1)
@@ -413,10 +501,16 @@ func _ensure_synced() -> void:
 						_fill_cost_rect(sx0, sz0, sx1, sz1)
 						_synced_acre_sem_revs[idx_s] = sem_revs[idx_s]
 		_built_sem_revision = tile_map.semantic_revision
+	built_revision = tile_map.terrain_revision
 
 
 func patch_acre(ax: int, az: int, advance_revision: bool = true) -> float:
 	if tile_map == null:
+		return 0.0
+	var total_acres := IsleTileMapScript.ACRES_X * IsleTileMapScript.ACRES_Z
+	if _built_reset_epoch != tile_map.reset_epoch or _walkable_bits.size() != IsleTileMapScript.CELL_COUNT or _bridge_bits.size() != IsleTileMapScript.CELL_COUNT or _synced_acre_revs.size() != total_acres or _synced_acre_sem_revs.size() != total_acres:
+		return rebuild_all()
+	if ax < 0 or ax >= IsleTileMapScript.ACRES_X or az < 0 or az >= IsleTileMapScript.ACRES_Z:
 		return 0.0
 	var t0 := Time.get_ticks_usec()
 	var x0 := maxi(0, ax * IsleTileMapScript.ACRE_SIZE - 1)
@@ -424,47 +518,43 @@ func patch_acre(ax: int, az: int, advance_revision: bool = true) -> float:
 	var x1 := mini(IsleTileMapScript.WIDTH, (ax + 1) * IsleTileMapScript.ACRE_SIZE + 1)
 	var z1 := mini(IsleTileMapScript.HEIGHT, (az + 1) * IsleTileMapScript.ACRE_SIZE + 1)
 	_fill_walkable_rect(x0, z0, x1, z1)
-	if advance_revision:
+	if advance_revision and _built_ramp_revision != tile_map.ramp_revision:
 		_rebuild_ramp_bits()
+		_built_ramp_revision = tile_map.ramp_revision
 	_fill_cost_rect(x0, z0, x1, z1)
 	_comp_valid = [false, false, false, false]
 	_dirty_acres.erase(Vector2i(ax, az))
+	var idx_a := az * IsleTileMapScript.ACRES_X + ax
+	if tile_map._acre_nav_revs.size() == total_acres:
+		_synced_acre_revs[idx_a] = tile_map._acre_nav_revs[idx_a]
+	if tile_map._acre_sem_revs.size() == total_acres:
+		_synced_acre_sem_revs[idx_a] = tile_map._acre_sem_revs[idx_a]
 	if advance_revision and _dirty_acres.is_empty():
-		built_revision = tile_map.terrain_revision
-		_built_nav_revision = tile_map.nav_revision
-		_built_sem_revision = tile_map.semantic_revision
-		if tile_map._acre_nav_revs.size() == IsleTileMapScript.ACRES_X * IsleTileMapScript.ACRES_Z:
-			if _synced_acre_revs.size() != tile_map._acre_nav_revs.size():
-				_synced_acre_revs = tile_map._acre_nav_revs.duplicate()
-			else:
-				var idx_a := az * IsleTileMapScript.ACRES_X + ax
-				if idx_a >= 0 and idx_a < _synced_acre_revs.size():
-					_synced_acre_revs[idx_a] = tile_map._acre_nav_revs[idx_a]
-		if tile_map._acre_sem_revs.size() == IsleTileMapScript.ACRES_X * IsleTileMapScript.ACRES_Z:
-			if _synced_acre_sem_revs.size() != tile_map._acre_sem_revs.size():
-				_synced_acre_sem_revs = tile_map._acre_sem_revs.duplicate()
-			else:
-				var idx_s := az * IsleTileMapScript.ACRES_X + ax
-				if idx_s >= 0 and idx_s < _synced_acre_sem_revs.size():
-					_synced_acre_sem_revs[idx_s] = tile_map._acre_sem_revs[idx_s]
+		_try_advance_global_revisions()
 	last_patch_ms = float(Time.get_ticks_usec() - t0) / 1000.0
 	return last_patch_ms
 
 
 func patch_acres(acres: Array) -> float:
+	if tile_map == null:
+		return 0.0
+	var total_acres := IsleTileMapScript.ACRES_X * IsleTileMapScript.ACRES_Z
+	if _built_reset_epoch != tile_map.reset_epoch or _walkable_bits.size() != IsleTileMapScript.CELL_COUNT or _bridge_bits.size() != IsleTileMapScript.CELL_COUNT or _synced_acre_revs.size() != total_acres or _synced_acre_sem_revs.size() != total_acres:
+		return rebuild_all()
 	var total_ms := 0.0
-	mark_acres_dirty(acres)
-	_rebuild_ramp_bits()
+	if _built_ramp_revision != tile_map.ramp_revision:
+		_rebuild_ramp_bits()
+		_built_ramp_revision = tile_map.ramp_revision
+	var seen_ac: Dictionary = {}
 	for a in acres:
 		if a is Vector2i:
 			var av := a as Vector2i
+			if seen_ac.has(av):
+				continue
+			seen_ac[av] = true
 			total_ms += patch_acre(av.x, av.y, false)
-	if tile_map != null and _dirty_acres.is_empty():
-		built_revision = tile_map.terrain_revision
-		_built_nav_revision = tile_map.nav_revision
-		_built_sem_revision = tile_map.semantic_revision
-		_synced_acre_revs = tile_map._acre_nav_revs.duplicate()
-		_synced_acre_sem_revs = tile_map._acre_sem_revs.duplicate()
+	if _dirty_acres.is_empty():
+		_try_advance_global_revisions()
 	last_patch_ms = total_ms
 	return total_ms
 
@@ -492,40 +582,58 @@ static func _step_matches_ramp_axis(step: Vector2i, ramp_dir: String) -> bool:
 	return false
 
 
+static func _can_step_ramp_codes(dx: int, dz: int, h0: int, h1: int, r0: int, r1: int) -> int:
+	## Signed ramp-climb & cheek-wall rule: strictly symmetric, prevents vertical cliff teleports off ramp bases!
+	if r0 != RAMP_NONE and r1 == RAMP_NONE:
+		var ax0 := _ramp_ascent_dx(r0)
+		var az0 := _ramp_ascent_dz(r0)
+		if dx == ax0 and dz == az0:
+			return EDGE_WALK if h1 == h0 + 1 else -1
+		if dx == -ax0 and dz == -az0:
+			return EDGE_WALK if (h1 == h0 or (h0 == 1 and h1 == 0) or (h0 == 0 and h1 == 1)) else -1
+		return -1
+	if r0 == RAMP_NONE and r1 != RAMP_NONE:
+		var ax1 := _ramp_ascent_dx(r1)
+		var az1 := _ramp_ascent_dz(r1)
+		if dx == ax1 and dz == az1:
+			return EDGE_WALK if (h0 == h1 or (h0 == 0 and h1 == 1) or (h0 == 1 and h1 == 0)) else -1
+		if dx == -ax1 and dz == -az1:
+			return EDGE_WALK if h0 == h1 + 1 else -1
+		return -1
+	# Both cells are ramps: allow lateral step along same staircase at same tier, or axial stacked climb/descent
+	if r0 != r1:
+		return -1
+	var ax2 := _ramp_ascent_dx(r0)
+	var az2 := _ramp_ascent_dz(r0)
+	if dx * ax2 + dz * az2 == 0:
+		return EDGE_WALK if h0 == h1 else -1
+	if dx == ax2 and dz == az2:
+		return EDGE_WALK if h1 == h0 + 1 else -1
+	if dx == -ax2 and dz == -az2:
+		return EDGE_WALK if h0 == h1 + 1 else -1
+	return -1
+
+
 static func can_step_between_cells(tm: IsleTileMapScript, from_c: Vector2i, to_c: Vector2i, allow_ladder: bool = false) -> String:
 	## Single authoritative transition rule shared by BOTH A* (IsleTileNav) AND direct movement (IsleMotor)!
-	## Enforces ramp cheek walls at ALL heights (blocks side-entry & side-exit, while permitting lateral steps
-	## between two side-by-side tiles of the SAME 2-wide staircase!).
+	## Requires cardinal adjacency (abs(dx) + abs(dz) == 1) and enforces signed ramp climb vectors & cheek walls.
 	if tm == null:
 		return ""
 	if from_c == to_c:
 		return "walk"
+	var step := to_c - from_c
+	if absi(step.x) + absi(step.y) != 1:
+		return ""
 	var h0 := tm.get_height(from_c.x, from_c.y)
 	var h1 := tm.get_height(to_c.x, to_c.y)
-	var dh := absi(h1 - h0)
 	if not tm.ramps.is_empty():
-		var step := to_c - from_c
-		var r0 := tm.get_ramp_at(from_c.x, from_c.y)
-		var r1 := tm.get_ramp_at(to_c.x, to_c.y)
-		if not r0.is_empty() and r1.is_empty():
-			if not _step_matches_ramp_axis(step, String(r0.get("dir", ""))):
-				return ""
-		elif not r1.is_empty() and r0.is_empty():
-			if not _step_matches_ramp_axis(step, String(r1.get("dir", ""))):
-				return ""
-		elif not r0.is_empty() and not r1.is_empty():
-			if String(r0.get("dir", "")) != String(r1.get("dir", "")) or dh != 0:
-				return ""
-		if dh == 0 or (h0 == 0 and h1 == 1) or (h0 == 1 and h1 == 0):
-			return "walk"
-		if dh == 1:
-			if not r0.is_empty() and _step_matches_ramp_axis(step, String(r0.get("dir", ""))):
-				return "walk"
-			if not r1.is_empty() and _step_matches_ramp_axis(step, String(r1.get("dir", ""))):
-				return "walk"
-			if allow_ladder:
-				return "ladder"
-		return ""
+		var r0_d := tm.get_ramp_at(from_c.x, from_c.y)
+		var r1_d := tm.get_ramp_at(to_c.x, to_c.y)
+		var r0 := _encode_ramp_dir(String(r0_d.get("dir", ""))) if not r0_d.is_empty() else RAMP_NONE
+		var r1 := _encode_ramp_dir(String(r1_d.get("dir", ""))) if not r1_d.is_empty() else RAMP_NONE
+		if r0 != RAMP_NONE or r1 != RAMP_NONE:
+			return "walk" if _can_step_ramp_codes(step.x, step.y, h0, h1, r0, r1) == EDGE_WALK else ""
+	var dh := absi(h1 - h0)
 	if dh == 0 or (h0 == 0 and h1 == 1) or (h0 == 1 and h1 == 0):
 		return "walk"
 	if dh == 1 and allow_ladder:
@@ -537,29 +645,12 @@ func _can_step_fast_idx(from_idx: int, to_idx: int, dx: int, dz: int, h_arr: Pac
 	## Returns -1 (blocked), EDGE_WALK (0), or EDGE_LADDER (1). Exact integer mirror of can_step_between_cells.
 	var h0 := h_arr[from_idx]
 	var h1 := h_arr[to_idx]
-	var dh := absi(h1 - h0)
 	if _has_any_ramps:
 		var r0 := _ramp_bits[from_idx]
 		var r1 := _ramp_bits[to_idx]
-		if r0 != RAMP_NONE and r1 == RAMP_NONE:
-			if not _code_matches_ramp_axis(dx, dz, r0):
-				return -1
-		elif r1 != RAMP_NONE and r0 == RAMP_NONE:
-			if not _code_matches_ramp_axis(dx, dz, r1):
-				return -1
-		elif r0 != RAMP_NONE and r1 != RAMP_NONE:
-			if r0 != r1 or dh != 0:
-				return -1
-		if dh == 0 or (h0 == 0 and h1 == 1) or (h0 == 1 and h1 == 0):
-			return EDGE_WALK
-		if dh == 1:
-			if r0 != RAMP_NONE and _code_matches_ramp_axis(dx, dz, r0):
-				return EDGE_WALK
-			if r1 != RAMP_NONE and _code_matches_ramp_axis(dx, dz, r1):
-				return EDGE_WALK
-			if allow_ladder:
-				return EDGE_LADDER
-		return -1
+		if r0 != RAMP_NONE or r1 != RAMP_NONE:
+			return _can_step_ramp_codes(dx, dz, h0, h1, r0, r1)
+	var dh := absi(h1 - h0)
 	if dh == 0 or (h0 == 0 and h1 == 1) or (h0 == 1 and h1 == 0):
 		return EDGE_WALK
 	if dh == 1 and allow_ladder:
@@ -677,25 +768,28 @@ func _ensure_comp_table(allow_vault: bool, allow_ladder: bool) -> PackedInt32Arr
 						_bfs_queue[q_tail] = n_idx
 						q_tail += 1
 				elif allow_vault:
-					var ng: int = g_arr[n_idx]
-					if ng >= 4 and ng <= 6:
-						var cur_h: int = h_arr[cur_idx]
-						for span: int in [2, 3, 4, 5]:
-							var lx: int = cx + dx * span
-							var lz: int = cz + dz * span
-							if lx < 0 or lx >= w or lz < 0 or lz >= h:
+					if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE:
+						var ng: int = g_arr[n_idx]
+						if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND:
+							var cur_h: int = h_arr[cur_idx]
+							for span: int in [2, 3, 4, 5]:
+								var lx: int = cx + dx * span
+								var lz: int = cz + dz * span
+								if lx < 0 or lx >= w or lz < 0 or lz >= h:
+									break
+								var l_idx: int = lz * w + lx
+								if w_bits[l_idx] == 0:
+									var lg: int = g_arr[l_idx]
+									if lg == IsleTileMapScript.Ground.RIVER or lg == IsleTileMapScript.Ground.POND:
+										continue
+									break
+								var lh: int = h_arr[l_idx]
+								if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and (lh == cur_h or (cur_h <= 1 and lh <= 1)):
+									if comp[l_idx] == 0:
+										comp[l_idx] = cid
+										_bfs_queue[q_tail] = l_idx
+										q_tail += 1
 								break
-							var l_idx: int = lz * w + lx
-							var lg: int = g_arr[l_idx]
-							if lg >= 4 and lg <= 6:
-								continue
-							var lh: int = h_arr[l_idx]
-							if w_bits[l_idx] == 1 and (lh == cur_h or (cur_h <= 1 and lh <= 1)):
-								if comp[l_idx] == 0:
-									comp[l_idx] = cid
-									_bfs_queue[q_tail] = l_idx
-									q_tail += 1
-							break
 	_comp_tables[mode_idx] = comp
 	_comp_valid[mode_idx] = true
 	return comp
@@ -760,8 +854,8 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 	var h_arr := tile_map.height_arr
 	var g_arr := tile_map.ground_arr
 	var c_buf := _cost_buf
-	var has_temp := not _temp_cell_penalties.is_empty()
-	var now_ms := Time.get_ticks_msec() if has_temp else 0
+	var now_ms := Time.get_ticks_msec() if not _temp_cell_penalties.is_empty() else 0
+	var has_temp := _prune_expired_temp_penalties(now_ms)
 	var gx := goal_c.x
 	var gz := goal_c.y
 
@@ -821,33 +915,36 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 						_heap_push(cand_g + h_est, push_seq, n_idx)
 						push_seq += 1
 			elif allow_vault:
-				var ng := g_arr[n_idx]
-				if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND or ng == IsleTileMapScript.Ground.WATERFALL:
-					var cur_h := h_arr[cur_idx]
-					for span: int in [2, 3, 4, 5]:
-						var lx: int = cx + dx * span
-						var lz: int = cz + dz * span
-						if lx < 0 or lx >= w or lz < 0 or lz >= h:
+				if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE:
+					var ng := g_arr[n_idx]
+					if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND:
+						var cur_h := h_arr[cur_idx]
+						for span: int in [2, 3, 4, 5]:
+							var lx: int = cx + dx * span
+							var lz: int = cz + dz * span
+							if lx < 0 or lx >= w or lz < 0 or lz >= h:
+								break
+							var l_idx: int = lz * w + lx
+							if _walkable_bits[l_idx] == 0:
+								var lg := g_arr[l_idx]
+								if lg == IsleTileMapScript.Ground.RIVER or lg == IsleTileMapScript.Ground.POND:
+									continue
+								break
+							var lh := h_arr[l_idx]
+							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and (lh == cur_h or (cur_h <= 1 and lh <= 1)):
+								if _closed_stamp[l_idx] != sid:
+									var cand_g := cur_g + float(span) + 1.8
+									if _seen_stamp[l_idx] != sid or cand_g < _g_buf[l_idx]:
+										_seen_stamp[l_idx] = sid
+										_g_buf[l_idx] = cand_g
+										_parent_buf[l_idx] = cur_idx
+										_edge_buf[l_idx] = EDGE_VAULT
+										var adx: int = absi(gx - lx)
+										var adz: int = absi(gz - lz)
+										var h_est: float = (float(adx if adx >= adz else adz) + 0.414 * float(adz if adx >= adz else adx)) * HEURISTIC_MIN_STEP
+										_heap_push(cand_g + h_est, push_seq, l_idx)
+										push_seq += 1
 							break
-						var l_idx: int = lz * w + lx
-						var lg := g_arr[l_idx]
-						if lg == IsleTileMapScript.Ground.RIVER or lg == IsleTileMapScript.Ground.POND or lg == IsleTileMapScript.Ground.WATERFALL:
-							continue
-						var lh := h_arr[l_idx]
-						if _walkable_bits[l_idx] == 1 and (lh == cur_h or (cur_h <= 1 and lh <= 1)):
-							if _closed_stamp[l_idx] != sid:
-								var cand_g := cur_g + float(span) + 1.8
-								if _seen_stamp[l_idx] != sid or cand_g < _g_buf[l_idx]:
-									_seen_stamp[l_idx] = sid
-									_g_buf[l_idx] = cand_g
-									_parent_buf[l_idx] = cur_idx
-									_edge_buf[l_idx] = EDGE_VAULT
-									var adx: int = absi(gx - lx)
-									var adz: int = absi(gz - lz)
-									var h_est: float = (float(adx if adx >= adz else adz) + 0.414 * float(adz if adx >= adz else adx)) * HEURISTIC_MIN_STEP
-									_heap_push(cand_g + h_est, push_seq, l_idx)
-									push_seq += 1
-						break
 
 		# Safe diagonal steps: (+1,+1), (-1,+1), (+1,-1), (-1,-1)
 		for diag_i in 4:
@@ -865,9 +962,11 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 			if _walkable_bits[fla_idx] != 1 or _walkable_bits[flb_idx] != 1:
 				continue
 			if not (no_ramps and cur_h_c == h_arr[n_idx] and cur_h_c == h_arr[fla_idx] and cur_h_c == h_arr[flb_idx]):
-				if _can_step_fast_idx(cur_idx, n_idx, ddx, ddz, h_arr, false) != EDGE_WALK:
+				if not no_ramps and (_ramp_bits[cur_idx] != RAMP_NONE or _ramp_bits[n_idx] != RAMP_NONE or _ramp_bits[fla_idx] != RAMP_NONE or _ramp_bits[flb_idx] != RAMP_NONE):
 					continue
 				if _can_step_fast_idx(cur_idx, fla_idx, ddx, 0, h_arr, false) != EDGE_WALK or _can_step_fast_idx(cur_idx, flb_idx, 0, ddz, h_arr, false) != EDGE_WALK:
+					continue
+				if _can_step_fast_idx(fla_idx, n_idx, 0, ddz, h_arr, false) != EDGE_WALK or _can_step_fast_idx(flb_idx, n_idx, ddx, 0, h_arr, false) != EDGE_WALK:
 					continue
 			var diag_step: float = 1.4142135 * 0.5 * (cur_w_cost + c_buf[n_idx])
 			if has_temp:
@@ -912,9 +1011,7 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 		_search_id = 1
 	var sid := _search_id
 
-	var goal_xs := PackedInt32Array()
-	var goal_zs := PackedInt32Array()
-	var goal_biases := PackedFloat32Array()
+	_goal_idx_buf.clear()
 	for item in candidates:
 		var gc := Vector2i(-1, -1)
 		var bias := 0.0
@@ -936,21 +1033,32 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 			continue
 		_goal_stamp[gi] = sid
 		_goal_bias_buf[gi] = bias
-		goal_xs.append(gc.x)
-		goal_zs.append(gc.y)
-		goal_biases.append(bias)
+		_goal_idx_buf.append(gi)
 
-	var goal_n := goal_xs.size()
+	var goal_n := _goal_idx_buf.size()
 	if goal_n == 0:
 		return {"ok": false, "cells": [], "edges": []}
 	if _goal_stamp[start_idx] == sid and _goal_bias_buf[start_idx] <= 0.001:
 		return {"ok": true, "goal_cell": start_c, "cells": [start_c], "edges": [], "cost": 0.0}
 
+	_goal_xs_buf.resize(goal_n)
+	_goal_zs_buf.resize(goal_n)
+	_goal_biases_buf.resize(goal_n)
+	for gk in goal_n:
+		var g_idx_k := _goal_idx_buf[gk]
+		var gz_k: int = g_idx_k / w
+		_goal_xs_buf[gk] = g_idx_k - gz_k * w
+		_goal_zs_buf[gk] = gz_k
+		_goal_biases_buf[gk] = _goal_bias_buf[g_idx_k]
+	var goal_xs := _goal_xs_buf
+	var goal_zs := _goal_zs_buf
+	var goal_biases := _goal_biases_buf
+
 	var h_arr := tile_map.height_arr
 	var g_arr := tile_map.ground_arr
 	var c_buf := _cost_buf
-	var has_temp := not _temp_cell_penalties.is_empty()
-	var now_ms := Time.get_ticks_msec() if has_temp else 0
+	var now_ms := Time.get_ticks_msec() if not _temp_cell_penalties.is_empty() else 0
+	var has_temp := _prune_expired_temp_penalties(now_ms)
 
 	_heap_size = 0
 	var push_seq := 0
@@ -1014,41 +1122,48 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 						_edge_buf[n_idx] = ek_code
 						var min_h := INF
 						for gi_k in goal_n:
-							var h_k := _octile_h(absi(goal_xs[gi_k] - nx), absi(goal_zs[gi_k] - nz)) + goal_biases[gi_k]
+							var adx_k: int = absi(goal_xs[gi_k] - nx)
+							var adz_k: int = absi(goal_zs[gi_k] - nz)
+							var h_k: float = (float(adx_k if adx_k >= adz_k else adz_k) + 0.414 * float(adz_k if adx_k >= adz_k else adx_k)) * HEURISTIC_MIN_STEP + goal_biases[gi_k]
 							if h_k < min_h:
 								min_h = h_k
 						_heap_push(cand_g + min_h, push_seq, n_idx)
 						push_seq += 1
 			elif allow_vault:
-				var ng := g_arr[n_idx]
-				if ng >= 4 and ng <= 6:
-					var cur_h := h_arr[cur_idx]
-					for span: int in [2, 3, 4, 5]:
-						var lx: int = cx + dx * span
-						var lz: int = cz + dz * span
-						if lx < 0 or lx >= w or lz < 0 or lz >= h:
+				if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE:
+					var ng := g_arr[n_idx]
+					if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND:
+						var cur_h := h_arr[cur_idx]
+						for span: int in [2, 3, 4, 5]:
+							var lx: int = cx + dx * span
+							var lz: int = cz + dz * span
+							if lx < 0 or lx >= w or lz < 0 or lz >= h:
+								break
+							var l_idx: int = lz * w + lx
+							if _walkable_bits[l_idx] == 0:
+								var lg := g_arr[l_idx]
+								if lg == IsleTileMapScript.Ground.RIVER or lg == IsleTileMapScript.Ground.POND:
+									continue
+								break
+							var lh := h_arr[l_idx]
+							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and (lh == cur_h or (cur_h <= 1 and lh <= 1)):
+								if _closed_stamp[l_idx] != sid:
+									var cand_g := cur_g + float(span) + 1.8
+									if _seen_stamp[l_idx] != sid or cand_g < _g_buf[l_idx]:
+										_seen_stamp[l_idx] = sid
+										_g_buf[l_idx] = cand_g
+										_parent_buf[l_idx] = cur_idx
+										_edge_buf[l_idx] = EDGE_VAULT
+										var min_hv := INF
+										for gi_v in goal_n:
+											var adx_v: int = absi(goal_xs[gi_v] - lx)
+											var adz_v: int = absi(goal_zs[gi_v] - lz)
+											var h_v: float = (float(adx_v if adx_v >= adz_v else adz_v) + 0.414 * float(adz_v if adx_v >= adz_v else adx_v)) * HEURISTIC_MIN_STEP + goal_biases[gi_v]
+											if h_v < min_hv:
+												min_hv = h_v
+										_heap_push(cand_g + min_hv, push_seq, l_idx)
+										push_seq += 1
 							break
-						var l_idx: int = lz * w + lx
-						var lg := g_arr[l_idx]
-						if lg >= 4 and lg <= 6:
-							continue
-						var lh := h_arr[l_idx]
-						if _walkable_bits[l_idx] == 1 and (lh == cur_h or (cur_h <= 1 and lh <= 1)):
-							if _closed_stamp[l_idx] != sid:
-								var cand_g := cur_g + float(span) + 1.8
-								if _seen_stamp[l_idx] != sid or cand_g < _g_buf[l_idx]:
-									_seen_stamp[l_idx] = sid
-									_g_buf[l_idx] = cand_g
-									_parent_buf[l_idx] = cur_idx
-									_edge_buf[l_idx] = EDGE_VAULT
-									var min_hv := INF
-									for gi_v in goal_n:
-										var h_v := _octile_h(absi(goal_xs[gi_v] - lx), absi(goal_zs[gi_v] - lz)) + goal_biases[gi_v]
-										if h_v < min_hv:
-											min_hv = h_v
-									_heap_push(cand_g + min_hv, push_seq, l_idx)
-									push_seq += 1
-						break
 
 		for diag_i in 4:
 			var ddx := 1 if (diag_i == 0 or diag_i == 2) else -1
@@ -1065,9 +1180,11 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 			if _walkable_bits[fla_idx] != 1 or _walkable_bits[flb_idx] != 1:
 				continue
 			if not (no_ramps and cur_h_c == h_arr[n_idx] and cur_h_c == h_arr[fla_idx] and cur_h_c == h_arr[flb_idx]):
-				if _can_step_fast_idx(cur_idx, n_idx, ddx, ddz, h_arr, false) != EDGE_WALK:
+				if not no_ramps and (_ramp_bits[cur_idx] != RAMP_NONE or _ramp_bits[n_idx] != RAMP_NONE or _ramp_bits[fla_idx] != RAMP_NONE or _ramp_bits[flb_idx] != RAMP_NONE):
 					continue
 				if _can_step_fast_idx(cur_idx, fla_idx, ddx, 0, h_arr, false) != EDGE_WALK or _can_step_fast_idx(cur_idx, flb_idx, 0, ddz, h_arr, false) != EDGE_WALK:
+					continue
+				if _can_step_fast_idx(fla_idx, n_idx, 0, ddz, h_arr, false) != EDGE_WALK or _can_step_fast_idx(flb_idx, n_idx, ddx, 0, h_arr, false) != EDGE_WALK:
 					continue
 			var diag_step: float = 1.4142135 * 0.5 * (cur_w_cost + c_buf[n_idx])
 			if has_temp:
@@ -1080,7 +1197,9 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 				_edge_buf[n_idx] = EDGE_WALK
 				var min_hd := INF
 				for gi_d in goal_n:
-					var h_d := _octile_h(absi(goal_xs[gi_d] - nx), absi(goal_zs[gi_d] - nz)) + goal_biases[gi_d]
+					var adx_d: int = absi(goal_xs[gi_d] - nx)
+					var adz_d: int = absi(goal_zs[gi_d] - nz)
+					var h_d: float = (float(adx_d if adx_d >= adz_d else adz_d) + 0.414 * float(adz_d if adx_d >= adz_d else adx_d)) * HEURISTIC_MIN_STEP + goal_biases[gi_d]
 					if h_d < min_hd:
 						min_hd = h_d
 				_heap_push(cand_g + min_hd, push_seq, n_idx)
@@ -1124,12 +1243,23 @@ func clamp_subtile_safe(world_pt: Vector3, cell: Vector2i, margin_m: float = SUB
 	var cx_w := (IsleTileMapScript.ORIGIN_X + (float(cell.x) + 0.5) * ts) if x_min > x_max else clampf(world_pt.x, x_min, x_max)
 	var cz_w := (IsleTileMapScript.ORIGIN_Z + (float(cell.y) + 0.5) * ts) if z_min > z_max else clampf(world_pt.z, z_min, z_max)
 
-	# Also protect convex inner corners where two orthogonal neighbors are walkable, yet the diagonal corner is water/blocked!
+	# Also protect convex inner corners where two orthogonal neighbors are walkable, yet the diagonal corner is water/blocked/cliff/ramp!
+	var ch_here := h_arr[ci]
+	var cur_is_ramp := _has_any_ramps and _ramp_bits[ci] != RAMP_NONE
 	for diag_v in DIRS_DIAG:
 		var dv: Vector2i = diag_v as Vector2i
 		var dx_c := cell.x + dv.x
 		var dz_c := cell.y + dv.y
-		if dx_c < 0 or dx_c >= w or dz_c < 0 or dz_c >= h or _walkable_bits[dz_c * w + dx_c] != 1:
+		var diag_blocked := (dx_c < 0 or dx_c >= w or dz_c < 0 or dz_c >= h)
+		if not diag_blocked:
+			var di := dz_c * w + dx_c
+			if _walkable_bits[di] != 1 or cur_is_ramp or (_has_any_ramps and _ramp_bits[di] != RAMP_NONE):
+				diag_blocked = true
+			else:
+				var dh_d := absi(h_arr[di] - ch_here)
+				if dh_d >= 2 or (dh_d == 1 and not ((ch_here == 0 and h_arr[di] == 1) or (ch_here == 1 and h_arr[di] == 0))):
+					diag_blocked = true
+		if diag_blocked:
 			var corner_x := IsleTileMapScript.ORIGIN_X + float(cell.x + (1 if dv.x > 0 else 0)) * ts
 			var corner_z := IsleTileMapScript.ORIGIN_Z + float(cell.y + (1 if dv.y > 0 else 0)) * ts
 			var away := Vector2(cx_w - corner_x, cz_w - corner_z)
@@ -1219,14 +1349,18 @@ func _probe_outdoor_corridor_pt(
 	base_height: int,
 	must_stay_on_road: bool,
 	forbid_flowers: bool,
-	h_arr: PackedByteArray
+	h_arr: PackedByteArray,
+	has_temp: bool,
+	now_ms: int
 ) -> bool:
 	var cx := int(floorf((sx - IsleTileMapScript.ORIGIN_X) / IsleTileMapScript.TILE_SIZE_M))
 	var cz := int(floorf((sz - IsleTileMapScript.ORIGIN_Z) / IsleTileMapScript.TILE_SIZE_M))
 	if cx < 0 or cx >= w or cz < 0 or cz >= h:
 		return false
 	var c_idx := cz * w + cx
-	if _walkable_bits[c_idx] != 1 or h_arr[c_idx] != base_height or _ramp_bits[c_idx] != RAMP_NONE:
+	if _walkable_bits[c_idx] != 1 or h_arr[c_idx] != base_height or _ramp_bits[c_idx] != RAMP_NONE or _bridge_bits[c_idx] != 0:
+		return false
+	if has_temp and _active_temp_penalty(c_idx, now_ms) > 0.0:
 		return false
 	if forbid_flowers and _flower_bits[c_idx] == 1:
 		return false
@@ -1237,14 +1371,18 @@ func _probe_outdoor_corridor_pt(
 	if lx < 0 or lx >= w or lz < 0 or lz >= h:
 		return false
 	var l_idx := lz * w + lx
-	if _walkable_bits[l_idx] != 1 or h_arr[l_idx] != base_height or _ramp_bits[l_idx] != RAMP_NONE:
+	if _walkable_bits[l_idx] != 1 or h_arr[l_idx] != base_height or _ramp_bits[l_idx] != RAMP_NONE or _bridge_bits[l_idx] != 0:
+		return false
+	if has_temp and _active_temp_penalty(l_idx, now_ms) > 0.0:
 		return false
 	var rx := int(floorf((sx - perp_x - IsleTileMapScript.ORIGIN_X) / IsleTileMapScript.TILE_SIZE_M))
 	var rz := int(floorf((sz - perp_z - IsleTileMapScript.ORIGIN_Z) / IsleTileMapScript.TILE_SIZE_M))
 	if rx < 0 or rx >= w or rz < 0 or rz >= h:
 		return false
 	var r_idx := rz * w + rx
-	if _walkable_bits[r_idx] != 1 or h_arr[r_idx] != base_height or _ramp_bits[r_idx] != RAMP_NONE:
+	if _walkable_bits[r_idx] != 1 or h_arr[r_idx] != base_height or _ramp_bits[r_idx] != RAMP_NONE or _bridge_bits[r_idx] != 0:
+		return false
+	if has_temp and _active_temp_penalty(r_idx, now_ms) > 0.0:
 		return false
 	return true
 
@@ -1254,7 +1392,9 @@ func _can_shortcut_outdoor_segment(
 	p_b: Vector3,
 	base_height: int,
 	must_stay_on_road: bool,
-	forbid_flowers: bool
+	forbid_flowers: bool,
+	has_temp: bool,
+	now_ms: int
 ) -> bool:
 	var dx := p_b.x - p_a.x
 	var dz := p_b.z - p_a.z
@@ -1268,17 +1408,17 @@ func _can_shortcut_outdoor_segment(
 	var h := IsleTileMapScript.HEIGHT
 	var h_arr := tile_map.height_arr
 	# Midpoint & quarter-point fast reject eliminates 95% of blocked chords in 1-3 array reads!
-	if not _probe_outdoor_corridor_pt(p_a.x + dx * 0.5, p_a.z + dz * 0.5, perp_x, perp_z, w, h, base_height, must_stay_on_road, forbid_flowers, h_arr):
+	if not _probe_outdoor_corridor_pt(p_a.x + dx * 0.5, p_a.z + dz * 0.5, perp_x, perp_z, w, h, base_height, must_stay_on_road, forbid_flowers, h_arr, has_temp, now_ms):
 		return false
 	if seg_len > 3.2:
-		if not _probe_outdoor_corridor_pt(p_a.x + dx * 0.25, p_a.z + dz * 0.25, perp_x, perp_z, w, h, base_height, must_stay_on_road, forbid_flowers, h_arr):
+		if not _probe_outdoor_corridor_pt(p_a.x + dx * 0.25, p_a.z + dz * 0.25, perp_x, perp_z, w, h, base_height, must_stay_on_road, forbid_flowers, h_arr, has_temp, now_ms):
 			return false
-		if not _probe_outdoor_corridor_pt(p_a.x + dx * 0.75, p_a.z + dz * 0.75, perp_x, perp_z, w, h, base_height, must_stay_on_road, forbid_flowers, h_arr):
+		if not _probe_outdoor_corridor_pt(p_a.x + dx * 0.75, p_a.z + dz * 0.75, perp_x, perp_z, w, h, base_height, must_stay_on_road, forbid_flowers, h_arr, has_temp, now_ms):
 			return false
 	var steps := maxi(2, int(ceilf(seg_len / 0.56)))
 	for s_i in range(1, steps):
 		var t := float(s_i) / float(steps)
-		if not _probe_outdoor_corridor_pt(p_a.x + dx * t, p_a.z + dz * t, perp_x, perp_z, w, h, base_height, must_stay_on_road, forbid_flowers, h_arr):
+		if not _probe_outdoor_corridor_pt(p_a.x + dx * t, p_a.z + dz * t, perp_x, perp_z, w, h, base_height, must_stay_on_road, forbid_flowers, h_arr, has_temp, now_ms):
 			return false
 	return true
 
@@ -1291,6 +1431,8 @@ func _smooth_outdoor_subchain(raw_pts: Array[Vector3], raw_cells: Array[Vector2i
 			pair.append(raw_pts[end_i])
 		return pair
 	var w := IsleTileMapScript.WIDTH
+	var now_ms := Time.get_ticks_msec() if not _temp_cell_penalties.is_empty() else 0
+	var has_temp := _prune_expired_temp_penalties(now_ms)
 	var sub_len := end_i - start_i + 1
 	var pref_road := PackedInt32Array()
 	var pref_flower := PackedInt32Array()
@@ -1316,7 +1458,7 @@ func _smooth_outdoor_subchain(raw_pts: Array[Vector3], raw_cells: Array[Vector2i
 			var fl_cnt := pref_flower[try_j - start_i + 1] - pref_flower[cur - start_i]
 			# If >= 45% of this A* sub-span intentionally walked along a paved road (>= 3 road tiles), keep road contour!
 			var keep_road := (road_cnt >= 3 and road_cnt * 20 >= span_n * 9)
-			if _can_shortcut_outdoor_segment(raw_pts[cur], raw_pts[try_j], base_h, keep_road, fl_cnt == 0):
+			if _can_shortcut_outdoor_segment(raw_pts[cur], raw_pts[try_j], base_h, keep_road, fl_cnt == 0, has_temp, now_ms):
 				best_next = try_j
 				break
 			try_j -= 1
@@ -1341,6 +1483,17 @@ func find_path_world(from_world: Vector3, to_world: Vector3, allow_vault: bool =
 	if n_cells == 1:
 		return {"ok": true, "waypoints": [safe_goal], "cells": cells, "edges": []}
 
+	if not smooth_path or n_cells <= 2:
+		var leg_wps: Array[Vector3] = []
+		var last_is_jump := (n_cells >= 2 and raw_edges.size() >= n_cells - 1 and String(raw_edges[n_cells - 2]) != "walk")
+		for i_l in range(n_cells):
+			var cl: Vector2i = cells[i_l] as Vector2i
+			if i_l == n_cells - 1 and not last_is_jump:
+				leg_wps.append(safe_goal)
+			else:
+				leg_wps.append(tile_map.cell_center_world(cl.x, cl.y))
+		return {"ok": true, "waypoints": leg_wps, "cells": cells, "edges": raw_edges}
+
 	var raw_wps: Array[Vector3] = []
 	for i in range(n_cells):
 		var c: Vector2i = cells[i] as Vector2i
@@ -1350,16 +1503,6 @@ func find_path_world(from_world: Vector3, to_world: Vector3, allow_vault: bool =
 			raw_wps.append(safe_goal)
 		else:
 			raw_wps.append(tile_map.cell_center_world(c.x, c.y))
-
-	if not smooth_path or n_cells <= 2:
-		var leg_wps: Array[Vector3] = []
-		for i_l in range(n_cells):
-			if i_l == n_cells - 1:
-				leg_wps.append(safe_goal)
-			else:
-				var cl: Vector2i = cells[i_l] as Vector2i
-				leg_wps.append(tile_map.cell_center_world(cl.x, cl.y))
-		return {"ok": true, "waypoints": leg_wps, "cells": cells, "edges": raw_edges}
 
 	# Mark hard anchors that string-pulling MUST preserve verbatim:
 	# vault/ladder endpoints, ramp cells, bridge transitions, and any height transition (beach<->L1, cliffs).

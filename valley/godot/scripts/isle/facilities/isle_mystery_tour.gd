@@ -18,10 +18,16 @@ const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const IsleTourIslandGenScript = preload("res://scripts/isle/world/isle_tour_island_gen.gd")
 
+const VALID_ARCHETYPES: Array[String] = [
+	"sister_fruit", "bamboo_grove", "money_rock_isle", "tarantula_atoll",
+	"coastal_reef_isle", "pine_mist_lake_isle",
+]
+
 # Persisted state (tiny!)
 var tours_taken: int = 0
 var last_tour_day: int = -1
 var last_archetype: String = ""
+var _import_errors: Array[String] = []
 
 # Ephemeral runtime excursion state (NEVER saved — crash returns safely to Airport!)
 var is_active: bool = false
@@ -31,12 +37,14 @@ var tour_info: Dictionary = {}
 var _departure_checksum: String = ""
 var _departure_snapshot: Dictionary = {}
 var _main_tile_map: IsleTileMapScript = null
+var _tour_base_terrain_rev: int = -1
 
 
 func reset_fresh(_seed: int = 0) -> void:
 	tours_taken = 0
 	last_tour_day = -1
 	last_archetype = ""
+	_import_errors.clear()
 	_clear_runtime()
 
 
@@ -50,6 +58,81 @@ func _clear_runtime() -> void:
 	_departure_checksum = ""
 	_departure_snapshot = {}
 	_main_tile_map = null
+	_tour_base_terrain_rev = -1
+
+
+static func _fast_tile_map_digest(tm: IsleTileMapScript) -> String:
+	var hc := HashingContext.new()
+	hc.start(HashingContext.HASH_SHA256)
+	hc.update(tm.ground_arr)
+	hc.update(tm.height_arr)
+	hc.update(tm.path_arr)
+	hc.update(tm.chamfer_arr)
+	var meta_cs := IsleSaveScript.canonical_checksum({
+		"layout_id": tm.layout_id,
+		"island_name": tm.island_name,
+		"hemisphere": tm.hemisphere,
+		"native_fruit": tm.native_fruit,
+		"native_flower": tm.native_flower,
+		"terrain_revision": tm.terrain_revision,
+		"ramps": tm.ramps,
+		"bridges": tm.bridges,
+		"placements": tm.placements,
+		"landmarks": tm.landmarks,
+	})
+	hc.update(meta_cs.to_utf8_buffer())
+	return hc.finish().hex_encode()
+
+
+static func _capture_main_snapshot(tm: IsleTileMapScript) -> Dictionary:
+	return {
+		"layout_id": tm.layout_id,
+		"island_name": tm.island_name,
+		"hemisphere": tm.hemisphere,
+		"native_fruit": tm.native_fruit,
+		"native_flower": tm.native_flower,
+		"terrain_revision": tm.terrain_revision,
+		"ground_arr": tm.ground_arr.duplicate(),
+		"height_arr": tm.height_arr.duplicate(),
+		"path_arr": tm.path_arr.duplicate(),
+		"chamfer_arr": tm.chamfer_arr.duplicate(),
+		"ramps": tm.ramps.duplicate(true),
+		"bridges": tm.bridges.duplicate(true),
+		"placements": tm.placements.duplicate(true),
+		"landmarks": tm.landmarks.duplicate(true),
+	}
+
+
+static func _restore_main_snapshot(tm: IsleTileMapScript, snap: Dictionary) -> void:
+	if tm == null or snap.is_empty():
+		return
+	tm.layout_id = int(snap.get("layout_id", 0))
+	tm.island_name = String(snap.get("island_name", "MaiValley"))
+	tm.hemisphere = String(snap.get("hemisphere", "north"))
+	tm.native_fruit = String(snap.get("native_fruit", "apple"))
+	tm.native_flower = String(snap.get("native_flower", "cosmos"))
+	tm.terrain_revision = int(snap.get("terrain_revision", 0))
+	tm.ground_arr = (snap["ground_arr"] as PackedByteArray).duplicate()
+	tm.height_arr = (snap["height_arr"] as PackedByteArray).duplicate()
+	tm.path_arr = (snap["path_arr"] as PackedByteArray).duplicate()
+	tm.chamfer_arr = (snap["chamfer_arr"] as PackedByteArray).duplicate()
+	tm.ramps = (snap["ramps"] as Dictionary).duplicate(true)
+	tm.bridges = (snap["bridges"] as Dictionary).duplicate(true)
+	tm.placements = (snap["placements"] as Dictionary).duplicate(true)
+	tm.landmarks = (snap["landmarks"] as Dictionary).duplicate(true)
+	tm._rebuild_bridge_index()
+	tm.rebuild_placement_indices()
+	tm._mark_all_nav_dirty()
+
+
+static func _is_valid_archetype_id(aid: String, db: IsleContentDBScript = null) -> bool:
+	if VALID_ARCHETYPES.has(aid):
+		return true
+	if db != null:
+		for av in db.mystery_archetypes:
+			if av is Dictionary and String((av as Dictionary).get("id", "")) == aid:
+				return true
+	return false
 
 
 func depart_with_ticket(
@@ -73,14 +156,18 @@ func depart_with_ticket(
 	if pockets.count_item("nook_miles_ticket") < 1:
 		return {"ok": false, "reason": "need_nook_miles_ticket"}
 
-	pockets.consume_items({"nook_miles_ticket": 1})
+	var cons_r := pockets.consume_items({"nook_miles_ticket": 1})
+	if not bool(cons_r.get("ok", false)):
+		return cons_r
 	tours_taken += 1
 	last_tour_day = day_key
 	if nook_miles != null:
 		nook_miles.record_stat("mystery_tours_taken", 1)
 
-	# Pick archetype deterministically from weighted table
-	var aid := force_archetype
+	# Pick archetype deterministically from weighted table (normalize unknown force_archetype to default "sister_fruit")
+	var aid := ""
+	if not force_archetype.is_empty():
+		aid = force_archetype if _is_valid_archetype_id(force_archetype, db) else "sister_fruit"
 	if aid.is_empty():
 		var pool := db.mystery_archetypes
 		var from_lake := main_tile_map.is_lake()
@@ -140,20 +227,24 @@ func depart_with_ticket(
 
 
 func activate_tour_runtime(main_tile_map: IsleTileMapScript, plan: Dictionary) -> Dictionary:
+	if is_active:
+		return {"ok": false, "reason": "already_on_tour"}
 	if main_tile_map == null or not bool(plan.get("ok", false)):
 		return {"ok": false, "reason": "invalid_tour_plan"}
-	var aid := String(plan.get("archetype_id", "sister_fruit"))
+	var raw_aid := String(plan.get("archetype_id", "sister_fruit"))
+	var aid := raw_aid if _is_valid_archetype_id(raw_aid) else "sister_fruit"
 	var fb := String(plan.get("force_biome", ""))
 	var recruit_vid := String(plan.get("recruit_vid", ""))
 	var t_seed := int(plan.get("tour_seed", 101))
 	var n_fruit := String(plan.get("native_fruit", "fruit_apple"))
 	_main_tile_map = main_tile_map
-	_departure_snapshot = main_tile_map.export_state()
-	_departure_checksum = IsleSaveScript.canonical_checksum(_departure_snapshot)
+	_departure_snapshot = _capture_main_snapshot(main_tile_map)
+	_departure_checksum = _fast_tile_map_digest(main_tile_map)
 	main_tile_map.write_fence = true
 
 	tour_info = IsleTourIslandGenScript.generate_tour_island(aid, t_seed, n_fruit, recruit_vid, maxi(1, tours_taken), fb)
 	tour_map = tour_info["tile_map"] as IsleTileMapScript
+	_tour_base_terrain_rev = tour_map.terrain_revision
 	tour_nav = IsleTileNavScript.new()
 	tour_nav.setup(tour_map)
 	is_active = true
@@ -171,17 +262,39 @@ func activate_tour_runtime(main_tile_map: IsleTileMapScript, plan: Dictionary) -
 
 
 func export_tour_ephemeral() -> Dictionary:
-	## In-memory transactional snapshot for Mystery Island tour_map rollback (NEVER written to isle.json!).
+	## Fast in-memory transactional snapshot for Mystery Island tour_map rollback (NEVER written to isle.json!).
+	## Snapshots ONLY mutable placements + nav_rev when immutable static terrain_revision is unchanged (0 Base64 churn).
 	if not is_active or tour_map == null:
 		return {"active": false}
-	return {"active": true, "tour_map": tour_map.export_state()}
+	if tour_map.terrain_revision == _tour_base_terrain_rev:
+		return {
+			"active": true,
+			"fast": true,
+			"terrain_rev": tour_map.terrain_revision,
+			"nav_rev": tour_nav.built_revision if tour_nav != null else -1,
+			"placements": tour_map.placements.duplicate(true),
+		}
+	return {"active": true, "fast": false, "tour_map": tour_map.export_state()}
 
 
 func import_tour_ephemeral(snap: Dictionary) -> void:
 	if not bool(snap.get("active", false)):
 		return
-	if is_active and tour_map != null and snap.get("tour_map") is Dictionary:
+	if not is_active or tour_map == null:
+		return
+	if bool(snap.get("fast", false)) and tour_map.terrain_revision == int(snap.get("terrain_rev", -1)) and snap.get("placements") is Dictionary:
+		var snap_pl := snap["placements"] as Dictionary
+		var changed := (tour_map.placements != snap_pl)
+		if changed:
+			tour_map.placements = snap_pl.duplicate(true)
+			tour_map.rebuild_placement_indices()
+			tour_map._mark_all_nav_dirty()
+		if tour_nav != null and (changed or tour_nav.built_revision != int(snap.get("nav_rev", -1))):
+			tour_nav.setup(tour_map)
+		return
+	if snap.get("tour_map") is Dictionary:
 		tour_map.import_state(snap["tour_map"] as Dictionary)
+		_tour_base_terrain_rev = tour_map.terrain_revision
 		if tour_nav != null:
 			tour_nav.setup(tour_map)
 
@@ -195,10 +308,10 @@ func return_to_main_island() -> Dictionary:
 	_clear_runtime()
 	var intact := true
 	if main_tm != null:
-		var cur_cs := IsleSaveScript.canonical_checksum(main_tm.export_state())
+		var cur_cs := _fast_tile_map_digest(main_tm)
 		if cur_cs != exp_cs:
 			# Defensive restore: main island is GUARANTEED bit-identical to departure!
-			main_tm.import_state(snap)
+			_restore_main_snapshot(main_tm, snap)
 			intact = false
 	return {"ok": true, "main_island_intact": intact, "checksum": exp_cs}
 
@@ -212,14 +325,48 @@ func to_dict() -> Dictionary:
 	}
 
 
+func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
+	if not d.has(key):
+		return default_val
+	var raw: Variant = d[key]
+	if raw is int:
+		return int(raw)
+	if raw is float:
+		var fv := float(raw)
+		if is_nan(fv) or is_inf(fv) or absf(fv) > 9007199254740991.0 or fv != floor(fv):
+			_import_errors.append(err_tag)
+			return default_val
+		return int(fv)
+	_import_errors.append(err_tag)
+	return default_val
+
+
 func from_dict(d: Dictionary) -> void:
-	tours_taken = maxi(0, int(d.get("tours_taken", 0)))
-	last_tour_day = int(d.get("last_tour_day", -1))
-	last_archetype = String(d.get("last_archetype", ""))
+	_import_errors.clear()
+	var raw_tt := _read_strict_int(d, "tours_taken", 0, "invalid_tours_taken_type")
+	if raw_tt < 0:
+		_import_errors.append("negative_tours_taken")
+	tours_taken = maxi(0, raw_tt)
+	last_tour_day = _read_strict_int(d, "last_tour_day", -1, "invalid_last_tour_day")
+	if last_tour_day < -1:
+		_import_errors.append("invalid_last_tour_day")
+	if d.has("last_archetype"):
+		var la_v: Variant = d.get("last_archetype")
+		if la_v is String:
+			last_archetype = la_v as String
+			if not last_archetype.is_empty() and not VALID_ARCHETYPES.has(last_archetype):
+				_import_errors.append("invalid_last_archetype")
+		else:
+			_import_errors.append("invalid_last_archetype_type")
+			last_archetype = ""
+	else:
+		last_archetype = ""
 
 
 func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+	var errs: Array[String] = _import_errors.duplicate()
 	if tours_taken < 0:
 		errs.append("negative_tours_taken")
+	if not last_archetype.is_empty() and not VALID_ARCHETYPES.has(last_archetype):
+		errs.append("invalid_last_archetype")
 	return errs

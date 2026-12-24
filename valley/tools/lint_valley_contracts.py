@@ -1,39 +1,39 @@
 #!/usr/bin/env python3
-r"""Mai Valley v3 · Unified Mechanical Contract Verifier (6 active gates: M1, M2, M4, M5, M6, M7).
+r"""Mai Valley v3 · Unified Mechanical Contract Verifier (7 active gates: M1, M2, M4, M5, M6, M7, M8).
 
 Fast standalone Python 3 (< 1s static, < 5s with --with-godot) mechanical gate
 replacing unstructured prose rules with executable checks:
-  - M1 (pure_black_floor): Zero opaque #000000 across palette JSONs, asset PNGs,
-    shaders (.gdshader / .gdshaderinc), and GDScript Color/#000000 literals.
+  - M1 (pure_black_floor): Zero opaque #000000 / #000 / zero-value HSV/OKHSL across
+    palette JSONs, assets/isle_data/*.json, asset PNGs (Pillow C ImageChops + cache),
+    shaders (.gdshader / .gdshaderinc), and GDScript Color literals.
   - M2 (pixel_viewport_and_font_contract): 1320x828 3x viewport, 442x278 SubViewport
-    (440x276 active), 16.0 px/m (17.375m ortho), forward_plus, nearest filter,
-    MSAA/SSAA disabled, and binary non-AA pixel font import & FontFile settings.
-  - M4 (catalog_capability_rpc_sdk_parity): 4-way cross-check across block_catalog.json,
-    builtin_ugc_blueprints.json, capability_defaults.json, palette_lookup.json
-    (mount=="wall" -> rotatable==false, valid categories/ramps/capabilities), AND
-    bidirectional AST/source parity between valley_agent_rpc_daemon.gd and
-    mai_valley_acp_sdk.py (ALL_METHODS, rpc.describe, dispatch arms, wire keys & kwargs),
-    plus M4b resident gateway/SDK/MCP verb parity.
+    (440x276 active), 16.0 px/m (17.375m ortho), forward_plus + Web gl_compatibility,
+    nearest filter, MSAA/SSAA disabled, binary non-AA pixel font import & FontFile
+    settings, plus WebGL2 shader safety (instance uniform == 0, no signed pow()).
+  - M4 (catalog_capability_rpc_sdk_parity): Cross-check across block_catalog.json,
+    builtin_ugc_blueprints.json (including recursive primitives & aux *_ramp keys),
+    palette_lookup.json, optional legacy capability_defaults.json / ACP RPC daemon,
+    plus mandatory M4b resident gateway / SDK / MCP 3-way verb parity.
   - M5 (gdscript_compile_and_uid_gate): .gd.uid / .gdshader.uid sidecar presence &
-    uniqueness, project.godot [debug] gdscript/warnings/* enforcement, and headless
-    Godot --check-only compilation sweep.
+    uniqueness, project.godot [debug] gdscript/warnings/* enforcement, 1-shot synthetic
+    preload() Godot --check-only sweep compiling 100% live scripts + tools, Gate A
+    save migration coverage & contiguity, and Gate B full scripts/isle + isle_data scan.
   - M6 (consumer_ui_anti_slop_and_keycaps): User-facing UI literal scan across
-    the 14 core consumer HUD/modal/workbench UI scripts plus all scripts/isle/ui/*.gd
-    banning leaked #uid/inst_uid, user://, res://, mvpm, CAS, raw TCP
-    ports, #000000, [Space]/[Y]/[\]/[~]/[M]/[U], · Esc/Tab/空格/滚轮, Shift,
-    1.0x/1.4x/1.9x, °, %dF, visible [Key] bracket prefixes, and verifying
-    PocketKeyButton._get_minimum_size().
-  - M7 (scene_topology_and_budgets): Validation of all 11 scenes_data/*.json,
-    builtin_ugc_prefabs.json, and valley_world_topology.gd (valid block IDs, unique
-    inst_uids, acyclic valid surface_binding DAG, <=16 windows, <=64 lights, non-void
-    bounds, and existing res:// / interior:// portal targets).
+    scripts/isle/ui/*.gd (blocking identifier bypasses on user://, inst_uid, mvpm,
+    19770, 1.0x/1.4x/1.9x) plus active shared/legacy UI scripts, Millennium draw_*
+    helpers, .text=/+= assignments, and PocketKeyButton._get_minimum_size().
+  - M7 (scene_topology_and_budgets): Legacy scenes_data/*.json & prefabs validation
+    (auto-skips cleanly once legacy scenes are purged).
+  - M8 (isle_data_and_modal_registry_contract): Validates all assets/isle_data/*.json
+    ID uniqueness, recipe FK integrity, tool durability_max == 0, MILES_CATALOG
+    sell_price == 0, zero retired items (tool_slingshot/turnip), MODAL_DEFS <= 33
+    with valid paths, and APPS <= 16.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
-from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -50,13 +50,20 @@ import zlib
 
 try:
     from PIL import Image as _PILImage  # type: ignore
+    from PIL import ImageChops as _PILImageChops  # type: ignore
 except ImportError:
     _PILImage = None
+    _PILImageChops = None
 
 try:
     import numpy as _np  # type: ignore
 except ImportError:
     _np = None
+
+_M1_ZERO_LUT: List[int] = [255] + [0] * 255
+_M1_POS_LUT: List[int] = [0] + [255] * 255
+_M1_PNG_CACHE_PATH = Path(tempfile.gettempdir()) / "mai_valley_lint_m1_png_cache_v1.json"
+_M1_PNG_MEM_CACHE: Dict[str, Tuple[int, int, int]] = {}
 
 
 # =============================================================================
@@ -196,12 +203,87 @@ def count_opaque_pure_black(buf: RgbaBuffer) -> int:
     if buf.arr is not None:
         a = buf.arr
         return int(_np.sum((a[:, :, 0] == 0) & (a[:, :, 1] == 0) & (a[:, :, 2] == 0) & (a[:, :, 3] > 0)))
+    if _PILImage is not None and _PILImageChops is not None:
+        im = _PILImage.frombytes("RGBA", (buf.width, buf.height), buf.raw)
+        r, g, b, a = im.split()
+        max_rgb = _PILImageChops.lighter(_PILImageChops.lighter(r, g), b)
+        mask = _PILImageChops.darker(max_rgb.point(_M1_ZERO_LUT), a.point(_M1_POS_LUT))
+        if mask.getbbox() is None:
+            return 0
+        return int(mask.histogram()[255])
     raw = buf.raw
     cnt = 0
     for i in range(0, len(raw), 4):
         if raw[i + 3] > 0 and raw[i] == 0 and raw[i + 1] == 0 and raw[i + 2] == 0:
             cnt += 1
     return cnt
+
+
+def _load_m1_png_disk_cache() -> Dict[str, Tuple[int, int, int]]:
+    if not _M1_PNG_CACHE_PATH.is_file():
+        return {}
+    try:
+        raw = json.loads(_M1_PNG_CACHE_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        out: Dict[str, Tuple[int, int, int]] = {}
+        for k, v in raw.items():
+            if isinstance(k, str) and isinstance(v, list) and len(v) == 3:
+                out[k] = (int(v[0]), int(v[1]), int(v[2]))
+        return out
+    except Exception:
+        return {}
+
+
+def _save_m1_png_disk_cache(cache: Dict[str, Tuple[int, int, int]]) -> None:
+    try:
+        payload = {k: [v[0], v[1], v[2]] for k, v in cache.items()}
+        fd, tmp_name = tempfile.mkstemp(dir=str(_M1_PNG_CACHE_PATH.parent), prefix="mv_m1_", suffix=".tmp")
+        os.close(fd)
+        tmp_p = Path(tmp_name)
+        tmp_p.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(tmp_p, _M1_PNG_CACHE_PATH)
+    except Exception:
+        pass
+
+
+def count_opaque_pure_black_file(
+    path: Path,
+    disk_cache: Optional[Dict[str, Tuple[int, int, int]]] = None,
+) -> tuple[int, bool]:
+    """Count opaque (0,0,0,a>0) pixels via Pillow C ImageChops + (mtime_ns, size) cache.
+
+    Returns (pixel_count, cache_dirty).
+    """
+    st = path.stat()
+    key = str(path.resolve())
+    sig = (st.st_mtime_ns, st.st_size)
+
+    mem_hit = _M1_PNG_MEM_CACHE.get(key)
+    if mem_hit is not None and mem_hit[0] == sig[0] and mem_hit[1] == sig[1]:
+        return mem_hit[2], False
+
+    if disk_cache is not None:
+        disk_hit = disk_cache.get(key)
+        if disk_hit is not None and disk_hit[0] == sig[0] and disk_hit[1] == sig[1]:
+            _M1_PNG_MEM_CACHE[key] = disk_hit
+            return disk_hit[2], False
+
+    if _PILImage is not None and _PILImageChops is not None:
+        with _PILImage.open(path) as im:
+            rgba = im.convert("RGBA")
+            r, g, b, a = rgba.split()
+            max_rgb = _PILImageChops.lighter(_PILImageChops.lighter(r, g), b)
+            mask = _PILImageChops.darker(max_rgb.point(_M1_ZERO_LUT), a.point(_M1_POS_LUT))
+            cnt = 0 if mask.getbbox() is None else int(mask.histogram()[255])
+    else:
+        cnt = count_opaque_pure_black(load_rgba_png(path))
+
+    entry = (sig[0], sig[1], cnt)
+    _M1_PNG_MEM_CACHE[key] = entry
+    if disk_cache is not None:
+        disk_cache[key] = entry
+    return cnt, True
 
 
 # =============================================================================
@@ -228,7 +310,7 @@ def strip_gdscript_comment(line: str) -> str:
 
 
 def strip_c_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
     text = re.sub(r"//[^\n]*", "", text)
     return text
 
@@ -236,8 +318,17 @@ def strip_c_comments(text: str) -> str:
 def parse_godot_ini(path: Path) -> Dict[str, Dict[str, str]]:
     sections: Dict[str, Dict[str, str]] = {"": {}}
     cur_sec = ""
+    cur_key: Optional[str] = None
+    brace_depth = 0
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
+        if brace_depth > 0 and cur_key is not None:
+            sections[cur_sec][cur_key] += "\n" + line
+            brace_depth += line.count("{") - line.count("}")
+            if brace_depth <= 0:
+                brace_depth = 0
+                cur_key = None
+            continue
         if not line or line.startswith(";"):
             continue
         if line.startswith("[") and line.endswith("]"):
@@ -246,7 +337,12 @@ def parse_godot_ini(path: Path) -> Dict[str, Dict[str, str]]:
             continue
         if "=" in line:
             k, v = line.split("=", 1)
-            sections.setdefault(cur_sec, {})[k.strip()] = v.strip()
+            k_s, v_s = k.strip(), v.strip()
+            sections.setdefault(cur_sec, {})[k_s] = v_s
+            bd = v_s.count("{") - v_s.count("}")
+            if bd > 0:
+                brace_depth = bd
+                cur_key = k_s
     return sections
 
 
@@ -415,18 +511,30 @@ def check_m1_pure_black_floor(valley_root: Path) -> List[str]:
         pdata = json.loads(pf.read_text(encoding="utf-8"))
         _scan_json_colors(pdata, str(pf.relative_to(valley_root)))
 
-    # 2. All PNGs under valley/godot/assets/
+    # 1b. All Isle data JSONs under valley/godot/assets/isle_data/*.json
+    isle_data_dir = godot_dir / "assets/isle_data"
+    if isle_data_dir.is_dir():
+        for jf in sorted(isle_data_dir.glob("*.json")):
+            jdata = json.loads(jf.read_text(encoding="utf-8"))
+            _scan_json_colors(jdata, str(jf.relative_to(valley_root)))
+
+    # 2. All PNGs under valley/godot/assets/ (Pillow C ImageChops + (mtime_ns, size) cache)
     assets_dir = godot_dir / "assets"
     png_files = sorted(assets_dir.rglob("*.png"))
     if not png_files:
         errors.append("No PNG files found under valley/godot/assets/")
+    disk_cache = _load_m1_png_disk_cache()
+    cache_dirty = False
     for png in png_files:
-        buf = load_rgba_png(png)
-        pblack = count_opaque_pure_black(buf)
+        pblack, dirty = count_opaque_pure_black_file(png, disk_cache)
+        if dirty:
+            cache_dirty = True
         if pblack > 0:
             errors.append(
                 f"{png.relative_to(valley_root)}: contains {pblack} opaque pure-black (0,0,0,a>0) pixels"
             )
+    if cache_dirty:
+        _save_m1_png_disk_cache(disk_cache)
 
     # 3. Shaders (.gdshader & .gdshaderinc)
     shaders_dir = godot_dir / "shaders"
@@ -488,8 +596,9 @@ def check_m1_pure_black_floor(valley_root: Path) -> List[str]:
                 )
 
     # 4. GDScript files in valley/godot/scripts/*.gd
-    hex_black_lit_re = re.compile(r"""["']#?000000([0-9a-fA-F]{2})?["']""")
+    hex_black_lit_re = re.compile(r"""["'](?:#?000000([0-9a-fA-F]{2})?|#000([0-9a-fA-F])?)["']""")
     color_ctor_re = re.compile(r"\b(Color8?)\s*\(([^()]*)\)")
+    hsv_hsl_re = re.compile(r"\bColor\.(from_hsv|from_ok_hsl)\s*\(([^()]*)\)")
 
     for gd in sorted((godot_dir / "scripts").rglob("*.gd")):
         rel_gd = str(gd.relative_to(valley_root))
@@ -501,10 +610,35 @@ def check_m1_pure_black_floor(valley_root: Path) -> List[str]:
             if re.search(r"\bColor\.BLACK\b", code):
                 errors.append(f"{rel_gd}:{lno}: forbidden Color.BLACK")
             for hm in hex_black_lit_re.finditer(code):
-                alpha_hex = hm.group(1)
-                if alpha_hex is not None and int(alpha_hex, 16) == 0:
+                alpha_hex_2 = hm.group(1)
+                alpha_hex_1 = hm.group(2)
+                if alpha_hex_2 is not None and int(alpha_hex_2, 16) == 0:
+                    continue
+                if alpha_hex_1 is not None and int(alpha_hex_1, 16) == 0:
                     continue
                 errors.append(f"{rel_gd}:{lno}: forbidden opaque pure-black hex literal {hm.group(0)}")
+            for hsm in hsv_hsl_re.finditer(code):
+                fn_nm = hsm.group(1)
+                hargs = [a.strip() for a in hsm.group(2).split(",") if a.strip()]
+                if len(hargs) in (3, 4):
+                    if len(hargs) == 4:
+                        try:
+                            if float(hargs[3]) == 0.0:
+                                continue  # Allow transparent alpha 0
+                        except ValueError:
+                            pass
+                    try:
+                        val_v = float(hargs[2])
+                    except ValueError:
+                        val_v = None
+                    try:
+                        sat_v = float(hargs[1])
+                    except ValueError:
+                        sat_v = None
+                    if val_v is not None and (val_v == 0.0 or (sat_v is not None and sat_v == 0.0 and val_v <= 0.05)):
+                        errors.append(
+                            f"{rel_gd}:{lno}: forbidden pure-black / zero-value Color.{fn_nm}({hsm.group(2)})"
+                        )
             for cm in color_ctor_re.finditer(code):
                 ctor_name = cm.group(1)
                 cargs = [a.strip() for a in cm.group(2).split(",") if a.strip()]
@@ -556,6 +690,10 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
         errors.append(f"project.godot viewport_height={disp.get('window/size/viewport_height')} (expected 828)")
     if rend.get("renderer/rendering_method") != '"forward_plus"':
         errors.append(f"project.godot rendering_method={rend.get('renderer/rendering_method')} (expected \"forward_plus\")")
+    if rend.get("renderer/rendering_method.web") != '"gl_compatibility"':
+        errors.append(
+            f"project.godot rendering_method.web={rend.get('renderer/rendering_method.web')} (expected \"gl_compatibility\")"
+        )
     if rend.get("textures/canvas_textures/default_texture_filter") != "0":
         errors.append(
             f"project.godot default_texture_filter={rend.get('textures/canvas_textures/default_texture_filter')} (expected 0)"
@@ -643,6 +781,65 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
                     errors.append(f"{rel_gd}: loads .ttf / FontFile without setting {req_setting}")
     if font_loader_count == 0:
         errors.append("No FontFile / .ttf loader scripts found in valley/godot/scripts/")
+
+    # WebGL2 / gl_compatibility shader safety contract:
+    # 1. instance uniform == 0 across ALL .gdshader / .gdshaderinc (prevents WebGL2 UBO overflow)
+    # 2. Zero potentially signed pow(base, exp) calls (undefined / NaN black pixels in WebGL2 / GLES3)
+    shaders_dir = godot_dir / "shaders"
+    shader_files = sorted(list(shaders_dir.glob("*.gdshader")) + list(shaders_dir.glob("*.gdshaderinc")))
+    safe_pow_wrapper_re = re.compile(
+        r"^(?:max|clamp|abs|smoothstep|mix|fract|length|step|distance|saturate|exp|sqrt)\s*\("
+    )
+    signed_fn_re = re.compile(r"^(?:sin|cos|tan|dot)\s*\(")
+
+    def _strip_outer_parens(expr: str) -> str:
+        s = expr.strip()
+        while s.startswith("(") and s.endswith(")"):
+            depth = 0
+            balanced_wrap = True
+            for idx_c, ch in enumerate(s):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0 and idx_c < len(s) - 1:
+                        balanced_wrap = False
+                        break
+            if not balanced_wrap:
+                break
+            s = s[1:-1].strip()
+        return s
+
+    def _has_top_level_subtraction(expr: str) -> bool:
+        depth = 0
+        for idx_c, ch in enumerate(expr):
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+            elif ch == "-" and depth == 0:
+                prev_ch = expr[:idx_c].rstrip()[-1:] if expr[:idx_c].rstrip() else ""
+                if prev_ch and prev_ch not in "+-*/,(eE":
+                    return True
+        return False
+
+    for sh in shader_files:
+        rel_sh = str(sh.relative_to(valley_root))
+        clean_sh = strip_c_comments(sh.read_text(encoding="utf-8"))
+        for lno, raw_ln in enumerate(clean_sh.splitlines(), 1):
+            if re.search(r"\binstance\s+uniform\b", raw_ln):
+                errors.append(f"{rel_sh}:{lno}: forbidden 'instance uniform' breaks WebGL2 gl_compatibility UBO budget")
+        for _cname, lno, arg_str in extract_balanced_calls(clean_sh, ("pow",)):
+            pargs = split_top_level_args(arg_str)
+            if len(pargs) < 2:
+                continue
+            base = _strip_outer_parens(pargs[0])
+            if not base or safe_pow_wrapper_re.match(base):
+                continue
+            if base.startswith("-") or signed_fn_re.match(base) or _has_top_level_subtraction(base):
+                errors.append(
+                    f"{rel_sh}:{lno}: potentially signed pow({pargs[0].strip()}, {pargs[1].strip()}) — wrap base with max(0.0, ...) / clamp(...) for WebGL2"
+                )
 
     return errors
 
@@ -837,14 +1034,14 @@ def check_m4_catalog_capability_rpc_sdk_parity(valley_root: Path) -> List[str]:
     pal_p = godot_dir / "assets/palette/palette_lookup.json"
     bp_p = godot_dir / "assets/ugc_blueprints/builtin_ugc_blueprints.json"
 
-    for p in (cat_p, cap_p, pal_p, bp_p):
+    for p in (cat_p, pal_p, bp_p):
         if not p.is_file():
             errors.append(f"Missing required catalog/schema file: {p.relative_to(valley_root)}")
     if errors:
         return errors
 
     cat = json.loads(cat_p.read_text(encoding="utf-8"))
-    cap = json.loads(cap_p.read_text(encoding="utf-8"))
+    cap = json.loads(cap_p.read_text(encoding="utf-8")) if cap_p.is_file() else None
     pal = json.loads(pal_p.read_text(encoding="utf-8"))
     bp = json.loads(bp_p.read_text(encoding="utf-8"))
 
@@ -899,11 +1096,23 @@ def check_m4_catalog_capability_rpc_sdk_parity(valley_root: Path) -> List[str]:
                 if (pk.endswith("_ramp") or pk in ("stripe_a", "stripe_b")) and isinstance(pv, str):
                     if pv not in valid_ramps:
                         errors.append(f"{origin} '{bid}' params.{pk}: unknown palette ramp '{pv}'")
-        for pi, part in enumerate(meta.get("parts", [])):
-            if isinstance(part, dict) and isinstance(part.get("ramp"), str):
-                pr = part["ramp"]
-                if not pr.startswith("$") and pr not in valid_ramps:
-                    errors.append(f"{origin} '{bid}' parts[{pi}]: unknown palette ramp '{pr}'")
+        def _audit_primitives(prims: Any, ctx_prefix: str) -> None:
+            if not isinstance(prims, list):
+                return
+            for pi, prim in enumerate(prims):
+                if not isinstance(prim, dict):
+                    continue
+                for pk, pv in prim.items():
+                    if (pk == "ramp" or pk.endswith("_ramp")) and isinstance(pv, str):
+                        if not pv.startswith("$") and pv not in valid_ramps:
+                            errors.append(
+                                f"{origin} '{bid}' {ctx_prefix}[{pi}].{pk}: unknown palette ramp '{pv}'"
+                            )
+                _audit_primitives(prim.get("children"), f"{ctx_prefix}[{pi}].children")
+                _audit_primitives(prim.get("items"), f"{ctx_prefix}[{pi}].items")
+
+        _audit_primitives(meta.get("primitives"), "primitives")
+        _audit_primitives(meta.get("parts"), "parts")
         if "capabilities" in meta:
             _validate_capability_profile(meta["capabilities"], f"{origin} '{bid}'.capabilities", errors)
 
@@ -931,214 +1140,202 @@ def check_m4_catalog_capability_rpc_sdk_parity(valley_root: Path) -> List[str]:
         if not m_rot or "is_wall_mounted" not in m_rot.group(0):
             errors.append("scripts/valley_catalog.gd: is_rotatable_block must enforce is_wall_mounted -> false")
 
-    # Validate capability_defaults.json
-    _validate_capability_profile(cap.get("fallback_rule"), "capability_defaults.json:fallback_rule", errors)
-    rules = cap.get("archetype_rules", [])
-    if not isinstance(rules, list) or not rules:
-        errors.append("capability_defaults.json: missing archetype_rules list")
-    else:
-        seen_match_ids: Set[str] = set()
-        for ri, rule in enumerate(rules):
-            _validate_capability_profile(rule, f"capability_defaults.json:archetype_rules[{ri}]", errors)
-            mids = rule.get("match_ids", []) if isinstance(rule, dict) else []
-            if not isinstance(mids, list) or not mids:
-                errors.append(f"capability_defaults.json:archetype_rules[{ri}] has empty match_ids")
-            for mid in mids:
-                if mid not in all_items:
-                    errors.append(
-                        f"capability_defaults.json:archetype_rules[{ri}] references unknown block id '{mid}'"
-                    )
-                if mid in seen_match_ids:
-                    errors.append(f"capability_defaults.json: duplicate match_id '{mid}' across rules")
-                seen_match_ids.add(mid)
+    # Validate optional legacy capability_defaults.json when present
+    if cap is not None:
+        _validate_capability_profile(cap.get("fallback_rule"), "capability_defaults.json:fallback_rule", errors)
+        rules = cap.get("archetype_rules", [])
+        if not isinstance(rules, list) or not rules:
+            errors.append("capability_defaults.json: missing archetype_rules list")
+        else:
+            seen_match_ids: Set[str] = set()
+            for ri, rule in enumerate(rules):
+                _validate_capability_profile(rule, f"capability_defaults.json:archetype_rules[{ri}]", errors)
+                mids = rule.get("match_ids", []) if isinstance(rule, dict) else []
+                if not isinstance(mids, list) or not mids:
+                    errors.append(f"capability_defaults.json:archetype_rules[{ri}] has empty match_ids")
+                for mid in mids:
+                    if mid not in all_items:
+                        errors.append(
+                            f"capability_defaults.json:archetype_rules[{ri}] references unknown block id '{mid}'"
+                        )
+                    if mid in seen_match_ids:
+                        errors.append(f"capability_defaults.json: duplicate match_id '{mid}' across rules")
+                    seen_match_ids.add(mid)
 
-    # Parse valley_agent_rpc_daemon.gd <-> mai_valley_acp_sdk.py
+    # Parse legacy valley_agent_rpc_daemon.gd <-> mai_valley_acp_sdk.py when daemon is present
     daemon_p = godot_dir / "scripts/valley_agent_rpc_daemon.gd"
     sdk_p = valley_root / "tools/mai_valley_acp_sdk.py"
-    if not daemon_p.is_file() or not sdk_p.is_file():
-        errors.append("Missing valley_agent_rpc_daemon.gd or mai_valley_acp_sdk.py")
-        return errors
-
-    daemon_txt = "\n".join(
-        strip_gdscript_comment(ln) for ln in daemon_p.read_text(encoding="utf-8").splitlines()
-    )
-    m_exec = re.search(r"func _execute_method\([^\)]*\).*?(?=\nfunc |\Z)", daemon_txt, re.S)
-    if not m_exec:
-        errors.append("valley_agent_rpc_daemon.gd: could not locate func _execute_method")
-        return errors
-    exec_body = m_exec.group(0)
-
-    arm_matches = list(
-        re.finditer(
-            r'^\t\t"([a-z0-9_]+\.[a-z0-9_]+)"\s*:\s*\n(.*?)(?=^\t\t"[a-z0-9_]+\.[a-z0-9_]+"|\n\treturn \{"_rpc_error"|\Z)',
-            exec_body,
-            re.M | re.S,
+    if daemon_p.is_file() and sdk_p.is_file():
+        daemon_txt = "\n".join(
+            strip_gdscript_comment(ln) for ln in daemon_p.read_text(encoding="utf-8").splitlines()
         )
-    )
-    dispatch_arms: Dict[str, str] = {}
-    for am in arm_matches:
-        mname = am.group(1)
-        if mname in dispatch_arms:
-            errors.append(f"valley_agent_rpc_daemon.gd: duplicate match arm '{mname}'")
-        dispatch_arms[mname] = am.group(2)
-
-    if "rpc.describe" not in dispatch_arms:
-        errors.append("valley_agent_rpc_daemon.gd: missing 'rpc.describe' match arm")
-        return errors
-
-    m_methods_arr = re.search(r'"methods"\s*:\s*\[(.*?)\]', dispatch_arms["rpc.describe"], re.S)
-    if not m_methods_arr:
-        errors.append("valley_agent_rpc_daemon.gd: rpc.describe missing 'methods' array")
-        return errors
-    describe_methods = re.findall(r'"([a-z0-9_]+\.[a-z0-9_]+)"', m_methods_arr.group(1))
-    if len(describe_methods) != len(set(describe_methods)):
-        errors.append("valley_agent_rpc_daemon.gd: duplicate method name in rpc.describe")
-
-    desc_set = set(describe_methods)
-    disp_set = set(dispatch_arms.keys())
-    if desc_set != disp_set:
-        errors.append(
-            f"Daemon rpc.describe vs _execute_method mismatch: only_describe={sorted(desc_set - disp_set)}, "
-            f"only_dispatch={sorted(disp_set - desc_set)}"
-        )
-
-    # Read delegated helpers for params pass-through arms
-    delegated_bodies: Dict[str, str] = {}
-    for rpc_m, rel_file, fn_name in (
-        ("asset.patch_capabilities", "scripts/valley_capability_bus.gd", "apply_agent_functional_patch"),
-        ("nature.set_mode", "scripts/valley_nature.gd", "apply_rpc_mode"),
-        ("asset.spawn", "scripts/valley_scene_loader.gd", "spawn_block_from_entry"),
-    ):
-        hp = godot_dir / rel_file
-        if hp.is_file():
-            htxt = "\n".join(strip_gdscript_comment(ln) for ln in hp.read_text(encoding="utf-8").splitlines())
-            hm = re.search(rf"func {fn_name}\([^\)]*\).*?(?=\nfunc |\Z)", htxt, re.S)
-            if hm:
-                delegated_bodies[rpc_m] = hm.group(0)
-
-    # Parse MaiValleyClient AST
-    sdk_tree = ast.parse(sdk_p.read_text(encoding="utf-8"), filename=str(sdk_p))
-    client_cls = next(
-        (n for n in sdk_tree.body if isinstance(n, ast.ClassDef) and n.name == "MaiValleyClient"),
-        None,
-    )
-    if client_cls is None:
-        errors.append("mai_valley_acp_sdk.py: missing class MaiValleyClient")
-        return errors
-
-    all_methods_list: Optional[List[str]] = None
-    sdk_funcs: Dict[str, ast.FunctionDef] = {}
-    for item in client_cls.body:
-        if isinstance(item, ast.FunctionDef):
-            sdk_funcs[item.name] = item
-        elif isinstance(item, (ast.Assign, ast.AnnAssign)):
-            t = item.targets[0] if isinstance(item, ast.Assign) else item.target
-            val = item.value
-            if isinstance(t, ast.Name) and t.id == "ALL_METHODS" and isinstance(val, (ast.Tuple, ast.List)):
-                all_methods_list = [
-                    elt.value for elt in val.elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
-                ]
-
-    if not all_methods_list:
-        errors.append("mai_valley_acp_sdk.py: missing MaiValleyClient.ALL_METHODS tuple")
-        return errors
-    if len(all_methods_list) != len(set(all_methods_list)):
-        errors.append("mai_valley_acp_sdk.py: duplicate entries in MaiValleyClient.ALL_METHODS")
-
-    sdk_set = set(all_methods_list)
-    if sdk_set != desc_set:
-        errors.append(
-            f"RPC method set mismatch (Daemon={len(desc_set)}, SDK={len(sdk_set)}): "
-            f"daemon_only={sorted(desc_set - sdk_set)}, sdk_only={sorted(sdk_set - desc_set)}"
-        )
-
-    dict_builtin_attrs = {"get", "has", "duplicate", "is_empty", "keys", "values", "size", "erase", "merged"}
-
-    for mname in sorted(desc_set & sdk_set):
-        wrapper_name = (
-            "ping" if mname == "rpc.ping" else ("describe" if mname == "rpc.describe" else mname.replace(".", "_"))
-        )
-        fn_node = sdk_funcs.get(wrapper_name)
-        if fn_node is None:
-            errors.append(f"mai_valley_acp_sdk.py: missing wrapper method '{wrapper_name}' for RPC '{mname}'")
-            continue
-
-        # Verify wrapper calls self.call("<mname>", ...)
-        called_rpc_names: Set[str] = set()
-        for node in ast.walk(fn_node):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "call"
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
-            ):
-                called_rpc_names.add(node.args[0].value)
-        if mname not in called_rpc_names:
-            errors.append(
-                f"mai_valley_acp_sdk.py:{wrapper_name}: does not invoke self.call({mname!r}, ...) (found {sorted(called_rpc_names)})"
-            )
-
-        # Extract daemon accepted parameter keys
-        dbody = dispatch_arms[mname] + "\n" + delegated_bodies.get(mname, "")
-        daemon_keys: Set[str] = set(re.findall(r'\b(?:params|patch|entry|spawn_entry)\.(?:get|has)\(\s*"([^"]+)"', dbody))
-        daemon_keys |= set(re.findall(r'\b(?:params|patch|entry|spawn_entry)\[\s*"([^"]+)"\s*\]', dbody))
-        daemon_keys |= (
-            set(re.findall(r"\bparams\.([A-Za-z_][A-Za-z0-9_]*)\b", dbody)) - dict_builtin_attrs
-        )
-        if mname == "asset.spawn":
-            daemon_keys.discard("surface_binding")  # Explicitly erased in daemon line 850
-
-        wire_keys, merges_arbitrary_dict = _extract_top_level_wire_keys(fn_node)
-        sdk_kwargs = [a.arg for a in fn_node.args.args if a.arg != "self"] + [
-            a.arg for a in fn_node.args.kwonlyargs
-        ]
-        if fn_node.args.vararg is not None or fn_node.args.kwarg is not None:
-            errors.append(f"mai_valley_acp_sdk.py:{wrapper_name}: untyped *args/**kwargs forbidden in RPC wrapper")
-
-        # 1. Every wire key sent by SDK must be read by daemon
-        unknown_wire = wire_keys - daemon_keys
-        if unknown_wire:
-            errors.append(
-                f"RPC parity '{mname}' ({wrapper_name}): SDK sends wire keys {sorted(unknown_wire)} not read by daemon (daemon reads {sorted(daemon_keys)})"
-            )
-
-        # 2. Every primary daemon key must be sendable by SDK
-        if not merges_arbitrary_dict:
-            opt_aliases = DAEMON_OPTIONAL_WIRE_ALIASES.get(mname, {})
-            missing_in_sdk: List[str] = []
-            for dk in sorted(daemon_keys):
-                if dk in wire_keys:
-                    continue
-                canonical = opt_aliases.get(dk)
-                if canonical and canonical in wire_keys:
-                    continue
-                missing_in_sdk.append(dk)
-            if missing_in_sdk:
-                errors.append(
-                    f"RPC parity '{mname}' ({wrapper_name}): daemon reads keys {missing_in_sdk} not exposed in SDK wire payload"
+        m_exec = re.search(r"func _execute_method\([^\)]*\).*?(?=\nfunc |\Z)", daemon_txt, re.S)
+        if not m_exec:
+            errors.append("valley_agent_rpc_daemon.gd: could not locate func _execute_method")
+        else:
+            exec_body = m_exec.group(0)
+            arm_matches = list(
+                re.finditer(
+                    r'^\t\t"([a-z0-9_]+\.[a-z0-9_]+)"\s*:\s*\n(.*?)(?=^\t\t"[a-z0-9_]+\.[a-z0-9_]+"|\n\treturn \{"_rpc_error"|\Z)',
+                    exec_body,
+                    re.M | re.S,
                 )
-
-        # 3. Every SDK method kwarg must match a daemon key or an audited alias for this method, AND be used in body
-        body_loaded_names = {
-            n.id
-            for stmt in fn_node.body
-            for n in ast.walk(stmt)
-            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
-        }
-        method_aliases = SDK_KWARG_TO_DAEMON_KEY_ALIASES.get(mname, {})
-        for kw in sdk_kwargs:
-            if kw not in body_loaded_names:
-                errors.append(f"RPC parity '{mname}' ({wrapper_name}): SDK parameter '{kw}' is unused in method body")
-            if kw in daemon_keys:
-                continue
-            mapped_dkeys = method_aliases.get(kw)
-            if mapped_dkeys and (mapped_dkeys <= daemon_keys):
-                continue
-            errors.append(
-                f"RPC parity '{mname}' ({wrapper_name}): SDK kwarg '{kw}' mismatches daemon params {sorted(daemon_keys)}"
             )
+            dispatch_arms: Dict[str, str] = {}
+            for am in arm_matches:
+                mname = am.group(1)
+                if mname in dispatch_arms:
+                    errors.append(f"valley_agent_rpc_daemon.gd: duplicate match arm '{mname}'")
+                dispatch_arms[mname] = am.group(2)
+
+            if "rpc.describe" not in dispatch_arms:
+                errors.append("valley_agent_rpc_daemon.gd: missing 'rpc.describe' match arm")
+            else:
+                m_methods_arr = re.search(r'"methods"\s*:\s*\[(.*?)\]', dispatch_arms["rpc.describe"], re.S)
+                if not m_methods_arr:
+                    errors.append("valley_agent_rpc_daemon.gd: rpc.describe missing 'methods' array")
+                else:
+                    describe_methods = re.findall(r'"([a-z0-9_]+\.[a-z0-9_]+)"', m_methods_arr.group(1))
+                    if len(describe_methods) != len(set(describe_methods)):
+                        errors.append("valley_agent_rpc_daemon.gd: duplicate method name in rpc.describe")
+
+                    desc_set = set(describe_methods)
+                    disp_set = set(dispatch_arms.keys())
+                    if desc_set != disp_set:
+                        errors.append(
+                            f"Daemon rpc.describe vs _execute_method mismatch: only_describe={sorted(desc_set - disp_set)}, "
+                            f"only_dispatch={sorted(disp_set - desc_set)}"
+                        )
+
+                    delegated_bodies: Dict[str, str] = {}
+                    for rpc_m, rel_file, fn_name in (
+                        ("asset.patch_capabilities", "scripts/valley_capability_bus.gd", "apply_agent_functional_patch"),
+                        ("nature.set_mode", "scripts/valley_nature.gd", "apply_rpc_mode"),
+                        ("asset.spawn", "scripts/valley_scene_loader.gd", "spawn_block_from_entry"),
+                    ):
+                        hp = godot_dir / rel_file
+                        if hp.is_file():
+                            htxt = "\n".join(strip_gdscript_comment(ln) for ln in hp.read_text(encoding="utf-8").splitlines())
+                            hm = re.search(rf"func {fn_name}\([^\)]*\).*?(?=\nfunc |\Z)", htxt, re.S)
+                            if hm:
+                                delegated_bodies[rpc_m] = hm.group(0)
+
+                    sdk_tree = ast.parse(sdk_p.read_text(encoding="utf-8"), filename=str(sdk_p))
+                    client_cls = next(
+                        (n for n in sdk_tree.body if isinstance(n, ast.ClassDef) and n.name == "MaiValleyClient"),
+                        None,
+                    )
+                    if client_cls is None:
+                        errors.append("mai_valley_acp_sdk.py: missing class MaiValleyClient")
+                    else:
+                        all_methods_list: Optional[List[str]] = None
+                        sdk_funcs: Dict[str, ast.FunctionDef] = {}
+                        for item in client_cls.body:
+                            if isinstance(item, ast.FunctionDef):
+                                sdk_funcs[item.name] = item
+                            elif isinstance(item, (ast.Assign, ast.AnnAssign)):
+                                t = item.targets[0] if isinstance(item, ast.Assign) else item.target
+                                val = item.value
+                                if isinstance(t, ast.Name) and t.id == "ALL_METHODS" and isinstance(val, (ast.Tuple, ast.List)):
+                                    all_methods_list = [
+                                        elt.value for elt in val.elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                                    ]
+
+                        if not all_methods_list:
+                            errors.append("mai_valley_acp_sdk.py: missing MaiValleyClient.ALL_METHODS tuple")
+                        else:
+                            if len(all_methods_list) != len(set(all_methods_list)):
+                                errors.append("mai_valley_acp_sdk.py: duplicate entries in MaiValleyClient.ALL_METHODS")
+
+                            sdk_set = set(all_methods_list)
+                            if sdk_set != desc_set:
+                                errors.append(
+                                    f"RPC method set mismatch (Daemon={len(desc_set)}, SDK={len(sdk_set)}): "
+                                    f"daemon_only={sorted(desc_set - sdk_set)}, sdk_only={sorted(sdk_set - desc_set)}"
+                                )
+
+                            dict_builtin_attrs = {"get", "has", "duplicate", "is_empty", "keys", "values", "size", "erase", "merged"}
+
+                            for mname in sorted(desc_set & sdk_set):
+                                wrapper_name = (
+                                    "ping" if mname == "rpc.ping" else ("describe" if mname == "rpc.describe" else mname.replace(".", "_"))
+                                )
+                                fn_node = sdk_funcs.get(wrapper_name)
+                                if fn_node is None:
+                                    errors.append(f"mai_valley_acp_sdk.py: missing wrapper method '{wrapper_name}' for RPC '{mname}'")
+                                    continue
+
+                                called_rpc_names: Set[str] = set()
+                                for node in ast.walk(fn_node):
+                                    if (
+                                        isinstance(node, ast.Call)
+                                        and isinstance(node.func, ast.Attribute)
+                                        and node.func.attr == "call"
+                                        and node.args
+                                        and isinstance(node.args[0], ast.Constant)
+                                        and isinstance(node.args[0].value, str)
+                                    ):
+                                        called_rpc_names.add(node.args[0].value)
+                                if mname not in called_rpc_names:
+                                    errors.append(
+                                        f"mai_valley_acp_sdk.py:{wrapper_name}: does not invoke self.call({mname!r}, ...) (found {sorted(called_rpc_names)})"
+                                    )
+
+                                dbody = dispatch_arms[mname] + "\n" + delegated_bodies.get(mname, "")
+                                daemon_keys: Set[str] = set(re.findall(r'\b(?:params|patch|entry|spawn_entry)\.(?:get|has)\(\s*"([^"]+)"', dbody))
+                                daemon_keys |= set(re.findall(r'\b(?:params|patch|entry|spawn_entry)\[\s*"([^"]+)"\s*\]', dbody))
+                                daemon_keys |= (
+                                    set(re.findall(r"\bparams\.([A-Za-z_][A-Za-z0-9_]*)\b", dbody)) - dict_builtin_attrs
+                                )
+                                if mname == "asset.spawn":
+                                    daemon_keys.discard("surface_binding")
+
+                                wire_keys, merges_arbitrary_dict = _extract_top_level_wire_keys(fn_node)
+                                sdk_kwargs = [a.arg for a in fn_node.args.args if a.arg != "self"] + [
+                                    a.arg for a in fn_node.args.kwonlyargs
+                                ]
+                                if fn_node.args.vararg is not None or fn_node.args.kwarg is not None:
+                                    errors.append(f"mai_valley_acp_sdk.py:{wrapper_name}: untyped *args/**kwargs forbidden in RPC wrapper")
+
+                                unknown_wire = wire_keys - daemon_keys
+                                if unknown_wire:
+                                    errors.append(
+                                        f"RPC parity '{mname}' ({wrapper_name}): SDK sends wire keys {sorted(unknown_wire)} not read by daemon (daemon reads {sorted(daemon_keys)})"
+                                    )
+
+                                if not merges_arbitrary_dict:
+                                    opt_aliases = DAEMON_OPTIONAL_WIRE_ALIASES.get(mname, {})
+                                    missing_in_sdk: List[str] = []
+                                    for dk in sorted(daemon_keys):
+                                        if dk in wire_keys:
+                                            continue
+                                        canonical = opt_aliases.get(dk)
+                                        if canonical and canonical in wire_keys:
+                                            continue
+                                        missing_in_sdk.append(dk)
+                                    if missing_in_sdk:
+                                        errors.append(
+                                            f"RPC parity '{mname}' ({wrapper_name}): daemon reads keys {missing_in_sdk} not exposed in SDK wire payload"
+                                        )
+
+                                body_loaded_names = {
+                                    n.id
+                                    for stmt in fn_node.body
+                                    for n in ast.walk(stmt)
+                                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+                                }
+                                method_aliases = SDK_KWARG_TO_DAEMON_KEY_ALIASES.get(mname, {})
+                                for kw in sdk_kwargs:
+                                    if kw not in body_loaded_names:
+                                        errors.append(f"RPC parity '{mname}' ({wrapper_name}): SDK parameter '{kw}' is unused in method body")
+                                    if kw in daemon_keys:
+                                        continue
+                                    mapped_dkeys = method_aliases.get(kw)
+                                    if mapped_dkeys and (mapped_dkeys <= daemon_keys):
+                                        continue
+                                    errors.append(
+                                        f"RPC parity '{mname}' ({wrapper_name}): SDK kwarg '{kw}' mismatches daemon params {sorted(daemon_keys)}"
+                                    )
 
     # M4b: Resident Gateway + Isle Verb & UGC Ramp Whitelist Parity (Opus M4 gate!)
     rgw_base_p = godot_dir / "scripts/valley_resident_gateway.gd"
@@ -1314,41 +1511,31 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
         if raw_v is None or not raw_v.isdigit() or int(raw_v) < min_lvl:
             errors.append(f"project.godot [debug]: {wk}={raw_v!r} (expected >= {min_lvl})")
 
-    # 3. Optional / default headless Godot --check-only compilation sweep
+    # 3. Optional / default 1-shot headless Godot --check-only compilation sweep
+    # Dynamically discovers 100% live scripts/ + tools/ and compiles ALL of them in ONE Godot
+    # invocation via a temporary synthetic preload() sentinel (eliminates blind spots & .godot/ races).
     if run_godot:
+        mac_godot = "/Applications/Godot.app/Contents/MacOS/Godot"
         godot_bin = (
             os.environ.get("GODOT_BIN")
             or shutil.which("godot")
             or shutil.which("godot4")
+            or (mac_godot if os.path.isfile(mac_godot) and os.access(mac_godot, os.X_OK) else None)
         )
         if not godot_bin:
             errors.append("--with-godot requested, but 'godot' binary was not found in PATH or GODOT_BIN")
             return errors
 
-        entry_scripts: List[str] = [
-            "res://scripts/main_valley_v3.gd",
-            "res://tools/audit_r21_meshes.gd",
-            "res://tools/bubble_probe.gd",
-        ]
-        # Also include any modified/untracked .gd scripts under valley/godot/
-        try:
-            gs = subprocess.run(
-                ["git", "status", "--porcelain", "--", str(godot_dir)],
-                cwd=str(valley_root.parent),
-                capture_output=True,
-                text=True,
-                timeout=3,
-            )
-            if gs.returncode == 0:
-                for ln in gs.stdout.splitlines():
-                    cand = ln[3:].strip().split(" -> ")[-1].strip('"')
-                    if cand.endswith(".gd") and "valley/godot/" in cand:
-                        sub_rel = cand.split("valley/godot/", 1)[1]
-                        res_p = "res://" + sub_rel
-                        if (godot_dir / sub_rel).is_file() and res_p not in entry_scripts:
-                            entry_scripts.append(res_p)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        all_res_scripts: List[str] = []
+        for sub in ("scripts", "tools"):
+            sub_dir = godot_dir / sub
+            if not sub_dir.is_dir():
+                continue
+            for gd_p in sorted(sub_dir.rglob("*.gd")):
+                if gd_p.name.startswith("_tmp_"):
+                    continue
+                rel_p = gd_p.relative_to(godot_dir).as_posix()
+                all_res_scripts.append(f"res://{rel_p}")
 
         bad_markers = (
             "Parse Error:",
@@ -1367,7 +1554,39 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
             env["XDG_CONFIG_HOME"] = os.path.join(tmp_home, "cfg")
             env["XDG_CACHE_HOME"] = os.path.join(tmp_home, "cache")
 
-            def _compile_one(res_script: str) -> Optional[str]:
+            class_cache = godot_dir / ".godot" / "global_script_class_cache.cfg"
+            imp_failed = False
+            if not class_cache.is_file():
+                imp_proc = subprocess.run(
+                    [
+                        godot_bin,
+                        "--headless",
+                        "--audio-driver",
+                        "Dummy",
+                        "--path",
+                        str(godot_dir),
+                        "--import",
+                    ],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                if imp_proc.returncode != 0 and not class_cache.is_file():
+                    imp_combined = (imp_proc.stdout + "\n" + imp_proc.stderr).strip()
+                    errors.append(
+                        f"Godot cold-cache --import failed (rc={imp_proc.returncode}): {imp_combined[-400:]}"
+                    )
+                    imp_failed = True
+
+            if not imp_failed:
+                sentinel_lines = ["extends SceneTree", ""]
+                for idx_s, res_p in enumerate(all_res_scripts):
+                    sentinel_lines.append(f'const _S_{idx_s} = preload("{res_p}")')
+                sentinel_lines.extend(["", "func _init() -> void:", "\tquit(0)", ""])
+                sentinel_path = Path(tmp_home) / "lint_compile_all_sentinel.gd"
+                sentinel_path.write_text("\n".join(sentinel_lines), encoding="utf-8")
+
                 proc = subprocess.run(
                     [
                         godot_bin,
@@ -1378,27 +1597,22 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
                         str(godot_dir),
                         "--check-only",
                         "-s",
-                        res_script,
+                        str(sentinel_path),
                     ],
                     env=env,
                     capture_output=True,
                     text=True,
-                    timeout=45,
+                    timeout=90,
                 )
                 combined = (proc.stdout + "\n" + proc.stderr).strip()
                 matched_err = [ln.strip() for ln in combined.splitlines() if any(m in ln for m in bad_markers)]
                 if proc.returncode != 0 or matched_err:
-                    detail = "; ".join(matched_err[:4]) if matched_err else combined[-300:]
-                    return f"Godot --check-only failed on {res_script} (rc={proc.returncode}): {detail}"
-                return None
+                    detail = "; ".join(matched_err[:8]) if matched_err else combined[-400:]
+                    errors.append(
+                        f"Godot 1-shot --check-only failed across {len(all_res_scripts)} scripts (rc={proc.returncode}): {detail}"
+                    )
 
-            workers = min(4, max(1, (os.cpu_count() or 2) // 2), len(entry_scripts))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                for res_err in pool.map(_compile_one, entry_scripts):
-                    if res_err:
-                        errors.append(res_err)
-
-    # 3. Opus M5 Gate A: Every IsleKernel registered module MUST be covered by v1 baseline or registered IsleSave migrations!
+    # 4. Opus M5 Gate A: Every IsleKernel registered module MUST be covered by v1 baseline or registered IsleSave migrations!
     kernel_p = godot_dir / "scripts/isle/core/isle_kernel.gd"
     save_p = godot_dir / "scripts/isle/core/isle_save.gd"
     if kernel_p.is_file() and save_p.is_file():
@@ -1407,8 +1621,10 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
         reg_mods = set(re.findall(r'session\.register_module\s*\(\s*"([a-z0-9_]+)"', k_txt))
         v1_mods = {"tile_map", "clock", "wallet", "stamina", "pockets", "trees", "nook_miles", "onboarding"}
         mig_mods: Set[str] = set()
+        mig_versions: Set[int] = set()
         # Strictly scope module discovery inside actual `register_migration(N, func(...) -> Dictionary: ...)` blocks!
-        for m_blk in re.finditer(r"register_migration\s*\(\s*\d+\s*,\s*func\b.*?(?=\n\tregister_migration\s*\(|\nfunc\s+|\Z)", s_txt, re.S):
+        for m_blk in re.finditer(r"register_migration\s*\(\s*(\d+)\s*,\s*func\b.*?(?=\n\tregister_migration\s*\(|\nfunc\s+|\Z)", s_txt, re.S):
+            mig_versions.add(int(m_blk.group(1)))
             blk_lines = [ln for ln in m_blk.group(0).splitlines() if not ln.lstrip().startswith("#")]
             blk_code = "\n".join(blk_lines)
             if "mods[" not in blk_code and "out[\"modules\"]" not in blk_code:
@@ -1418,68 +1634,44 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
                     mig_mods.add(lit)
             for m_dir in re.finditer(r'mods\s*\[\s*"([a-z0-9_]+)"\s*\]\s*=', blk_code):
                 mig_mods.add(m_dir.group(1))
+        m_cur_v = re.search(r"\bconst\s+CURRENT_VERSION\s*(?::\s*int)?\s*:?=\s*(\d+)\b", s_txt)
+        if m_cur_v:
+            cur_v = int(m_cur_v.group(1))
+            missing_vers = sorted(set(range(1, cur_v)) - mig_versions)
+            if missing_vers:
+                errors.append(
+                    f"isle_save.gd: CURRENT_VERSION={cur_v} has non-contiguous register_migration() chain (missing {missing_vers})"
+                )
         uncovered = sorted(reg_mods - (v1_mods | mig_mods))
         if uncovered:
             errors.append(
                 f"isle_save.gd: IsleKernel registers module(s) {uncovered} missing from v1 baseline & register_migration() chain (would lock legacy saves read-only!)"
             )
 
-    # 4. Opus M5 Gate B: Zero-Nintendo-Naming scan on M5+ new scripts & data JSONs (token-boundary aware across underscores)!
+    # 5. Opus M5 Gate B: Zero-Nintendo-Naming scan across ALL scripts/isle/**/*.gd & assets/isle_data/*.json!
+    # Exempt documented English compound words (jack-o'-lantern, jingle bells, built-in jingle) that are not ACNH NPC names.
     nintendo_ban_re = re.compile(
-        r"(?<![a-z0-9])(mabel|sable|labelle|saharah|flick|gulliver|celeste|pascal|able_sisters|kicks|leif|redd|brewster|blathers|isabelle|timmy|tommy|orville|wilbur|tom_nook|kk_slider|jack|franklin|jingle|zipper|pave)(?![a-z0-9])",
+        r"(?<![a-z0-9])(mabel|sable|labelle|saharah|flick|gulliver|celeste|pascal|able_sisters|kicks|leif|redd|brewster|blathers|isabelle|timmy|tommy|orville|wilbur|tom_nook|kk_slider|jack(?![-_]o[-'_]{1,2}lantern)|franklin|jingle(?![ _]bells)|zipper|pave)(?![a-z0-9])",
         re.I,
     )
-    m5_plus_paths = [
-        "scripts/isle/world/isle_weather.gd",
-        "scripts/isle/world/isle_sea_field.gd",
-        "scripts/isle/player/isle_swim_state.gd",
-        "scripts/isle/player/isle_swim_motor.gd",
-        "scripts/isle/player/isle_closet.gd",
-        "scripts/isle/facilities/isle_building_sites.gd",
-        "scripts/isle/facilities/isle_tailor.gd",
-        "scripts/isle/activities/isle_designs.gd",
-        "scripts/isle/activities/isle_diving.gd",
-        "scripts/isle/facilities/isle_visitor_scheduler.gd",
-        "scripts/isle/facilities/isle_visitors.gd",
-        "scripts/isle/meta/isle_starlight.gd",
-        "scripts/isle/ui/isle_tailor_modal.gd",
-        "scripts/isle/ui/isle_design_modal.gd",
-        "assets/isle_data/critters_sea.json",
-        "assets/isle_data/clothing_m5.json",
-        "assets/isle_data/visitors.json",
-        "scripts/isle/meta/isle_island_eval.gd",
-        "scripts/isle/facilities/isle_concert.gd",
-        "scripts/isle/meta/isle_home_eval.gd",
-        "assets/isle_data/m6_eval_concert.json",
-        "scripts/isle/activities/isle_terraforming.gd",
-        "scripts/isle/activities/isle_flower_genetics.gd",
-        "scripts/isle/activities/isle_farming.gd",
-        "scripts/isle/activities/isle_gyroids.gd",
-        "scripts/isle/facilities/isle_cafe.gd",
-        "scripts/isle/ui/isle_terraforming_bar.gd",
-        "assets/isle_data/m7_flora_farm_cafe.json",
-        "scripts/isle/facilities/isle_seasonal_events.gd",
-        "scripts/isle/ui/isle_event_modal.gd",
-        "scripts/isle/world/isle_critter_sprite_forge.gd",
-        "assets/isle_data/m8_seasonal_events.json",
-        "shaders/fireworks_sky.gdshader",
-        "tools/isle_m8_soak_events_check.gd",
-        "tools/isle_m8_render_showcase.gd",
-        "scripts/isle/ui/isle_outdoor_decor_ui.gd",
-        "scripts/isle/ui/isle_photo_album_modal.gd",
-        "scripts/isle/ui/isle_settings_modal.gd",
-        "tools/isle_m9_heritage_polish_check.gd",
-        "tools/isle_m9_render_showcase.gd",
-    ]
-    for rel_m5 in m5_plus_paths:
-        fp_m5 = godot_dir / rel_m5
-        if not fp_m5.is_file():
-            errors.append(f"godot/{rel_m5}: M5+ Gate B managed file is missing!")
-            continue
+    gate_b_files: List[Path] = []
+    for scan_sub in ("scripts/isle", "assets/isle_data"):
+        scan_root = godot_dir / scan_sub
+        if scan_root.is_dir():
+            for p_cand in sorted(scan_root.rglob("*")):
+                if p_cand.is_file() and p_cand.suffix in (".gd", ".json"):
+                    gate_b_files.append(p_cand)
+    fw_shader = godot_dir / "shaders/fireworks_sky.gdshader"
+    if fw_shader.is_file():
+        gate_b_files.append(fw_shader)
+    for fp_m5 in gate_b_files:
+        rel_m5 = fp_m5.relative_to(godot_dir).as_posix()
         for lno, raw_ln in enumerate(fp_m5.read_text(encoding="utf-8").splitlines(), 1):
+            if "built-in jingle" in raw_ln.lower():
+                continue
             m_nin = nintendo_ban_re.search(raw_ln)
             if m_nin:
-                errors.append(f"godot/{rel_m5}:{lno}: forbidden Nintendo name '{m_nin.group(0)}' in M5+ original asset/code")
+                errors.append(f"godot/{rel_m5}:{lno}: forbidden Nintendo name '{m_nin.group(0)}' in Isle asset/code")
 
     # 5. Zero ACNH-exclusive currency term ("\u94c3\u94b1" -> "G") across ALL isle scripts & isle_data JSONs!
     acnh_currency_term = "\u94c3\u94b1"
@@ -1578,8 +1770,8 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
         elif "custom_minimum_size" not in pkb_body:
             errors.append("valley_pocket_ui_theme.gd: PocketKeyButton._get_minimum_size() must preserve custom_minimum_size")
 
-    # 2. Scan user-facing UI literals across the 14 core consumer HUD/modal/Workbench UI scripts plus all scripts/isle/ui/*.gd
-    ui_targets = [
+    # 2. Scan user-facing UI literals across active shared/legacy UI scripts (when present) plus ALL scripts/isle/ui/*.gd
+    optional_legacy_ui_targets = [
         "valley_context_menu.gd",
         "valley_shop_modal.gd",
         "valley_encyclopedia_modal.gd",
@@ -1591,12 +1783,19 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
         "valley_pocket_hud.gd",
         "valley_pocket_hud_views.gd",
         "valley_pocket_ui_theme.gd",
+        "valley_lighting_preview.gd",
+        "valley_cooking_modal.gd",
+        "valley_island_ledger_modal.gd",
+        "valley_mailbox_modal.gd",
         "workbench_ui_base.gd",
         "workbench_history_controller.gd",
         "workbench_indoor_decor_controller.gd",
     ]
+    ui_targets: List[str] = [fn for fn in optional_legacy_ui_targets if (scripts_dir / fn).is_file()]
     isle_ui_dir = scripts_dir / "isle" / "ui"
-    if isle_ui_dir.is_dir():
+    if not isle_ui_dir.is_dir():
+        errors.append("Missing scripts/isle/ui directory")
+    else:
         for igd in sorted(isle_ui_dir.rglob("*.gd")):
             ui_targets.append(str(igd.relative_to(scripts_dir)))
 
@@ -1631,11 +1830,21 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                 "M.draw_badge_pill",
                 "M.draw_icon_keycap",
                 "M.draw_module_header",
+                "M.draw_stat_tile",
+                "M.draw_price_tag",
+                "M.draw_empty_state",
+                "M.draw_rich_text_line",
             ),
         )
         # Also audit ALL player-visible string literals inside isle/ui/*.gd (including const/var tables!) with full _audit_ui_string rules!
         if fn.startswith("isle/ui/"):
-            banned_rx = re.compile(r"(\b(?:19780|127\.0\.0\.1|localhost|Lloid|Nook|JSON-RPC|TODO|FIXME)\b|#000000|\bsha256:)", re.I)
+            banned_rx = re.compile(
+                r"(\b(?:19770|19780|127\.0\.0\.1|localhost|Lloid|Nook|JSON-RPC|TODO|FIXME|inst_uid|mvpm(?:_v\d+)?)\b|#000000\b|#000\b|\bsha256:|\b(?:1\.0x|1\.4x|1\.9x)\b)",
+                re.I,
+            )
+            internal_user_path_line_re = re.compile(
+                r"(?:\bconst\s+[A-Z0-9_]*(?:PATH|DIR)\b|\btmp_path\s*:?=|\b(?:FileAccess|DirAccess)\.|ProjectSettings\.globalize_path\s*\()"
+            )
             for l_idx, raw_ln in enumerate(lines, 1):
                 code_ln = strip_gdscript_comment(raw_ln)
                 if re.match(r"^\s*(class_name|extends|signal)\b", code_ln) or "preload(" in code_ln:
@@ -1645,9 +1854,16 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                         continue
                     if lit in ("nook_miles_ticket", "nook_stop", "nook_miles"):
                         continue
+                    # Block leaked user:// BEFORE identifier regex skip, allowing only internal FileAccess/const path lines.
+                    if "user://" in lit and not internal_user_path_line_re.search(code_ln):
+                        errors.append(
+                            f"{rel_f}:{l_idx}: Forbidden leaked engine path 'user://' in UI literal {lit!r}"
+                        )
                     m_ban = banned_rx.search(lit)
                     if m_ban:
-                        errors.append(f"{rel_f}:{l_idx}: Forbidden UI/dev/brand token '{m_ban.group(0)}' in string literal {lit!r}")
+                        errors.append(
+                            f"{rel_f}:{l_idx}: Forbidden UI/dev/brand token '{m_ban.group(0)}' in string literal {lit!r}"
+                        )
                     # Apply full consumer-UI keycap/jargon audit to ALL non-identifier literals (including const tables)!
                     if not re.match(r"^[a-z0-9_:/.-]+$", lit) and not re.match(r"^#[0-9a-fA-F]{6,8}$", lit):
                         _audit_ui_string(lit, rel_f, l_idx, "ui_string_literal", True, errors, strict_consumer=True)
@@ -1684,26 +1900,32 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                     # Exclude hex color argument args[1]; only inspect args[0] text expression
                     for lit in extract_string_literals(args[0]):
                         _audit_ui_string(lit, rel_f, lno, cname, True, errors, strict_consumer=strict_c)
-            elif cname in ("M.draw_text", "M.draw_badge_pill", "M.draw_icon_keycap"):
-                # Signature: (ci, font/rect, pos/icon, text/label, ...) -> actual visible string is args[3]!
+            elif cname in ("M.draw_text", "M.draw_badge_pill", "M.draw_icon_keycap", "M.draw_rich_text_line"):
+                # Signature: (ci, font/rect, pos/icon, text/label/tokens, ...) -> visible string is args[3]!
                 if len(args) >= 4:
                     for lit in extract_string_literals(args[3]):
                         _audit_ui_string(lit, rel_f, lno, cname, True, errors, strict_consumer=strict_c)
-            elif cname == "M.draw_module_header":
-                # Signature: (ci, panel_r, title, font, ...) -> actual visible title is args[2]!
+            elif cname in ("M.draw_module_header", "M.draw_price_tag"):
+                # Signature: (ci, rect, title/price_text, ...) -> visible string is args[2]!
                 if len(args) >= 3:
                     for lit in extract_string_literals(args[2]):
                         _audit_ui_string(lit, rel_f, lno, cname, True, errors, strict_consumer=strict_c)
+            elif cname in ("M.draw_stat_tile", "M.draw_empty_state"):
+                # Signature: (ci, rect, icon_name, label/title, value_text/subtitle, ...) -> args[3] & args[4]!
+                for arg_i in (3, 4):
+                    if len(args) > arg_i:
+                        for lit in extract_string_literals(args[arg_i]):
+                            _audit_ui_string(lit, rel_f, lno, cname, True, errors, strict_consumer=strict_c)
             else:
                 if args:
                     for lit in extract_string_literals(args[0]):
                         _audit_ui_string(lit, rel_f, lno, cname, True, errors, strict_consumer=strict_c)
 
-        # Also scan direct property assignments (.display_label =, .tooltip_text =, .text =, .placeholder_text =)
+        # Also scan direct property assignments (.display_label =/+=, .tooltip_text =/+=, .text =/+=, .placeholder_text =/+=)
         for lno, raw_line in enumerate(lines, 1):
             code = strip_gdscript_comment(raw_line)
             m_prop = re.search(
-                r"(?:\.(text|tooltip_text|display_label|placeholder_text)|\b(display_label|tooltip_text))\s*(?<![=!<>])=(?!=)\s*(.+)$",
+                r"(?:\.(text|tooltip_text|display_label|placeholder_text)|\b(display_label|tooltip_text))\s*(?<![=!<>])\+?=(?!=)\s*(.+)$",
                 code,
             )
             if m_prop:
@@ -1763,19 +1985,23 @@ def check_m7_scene_topology_and_budgets(valley_root: Path) -> List[str]:
     errors: List[str] = []
     godot_dir = valley_root / "godot"
 
+    # Legacy Valley v2 scenes_data / prefabs / topology may be purged once Isle-only cutover completes.
+    scenes_dir = godot_dir / "scenes_data"
+    pf_p = godot_dir / "assets/ugc_prefabs/builtin_ugc_prefabs.json"
+    topo_p = godot_dir / "scripts/valley_world_topology.gd"
+    room_gen_p = godot_dir / "scripts/valley_room_generator.gd"
+    if not scenes_dir.is_dir() or not list(scenes_dir.glob("*.json")):
+        return []
+    if not topo_p.is_file() or not room_gen_p.is_file() or not pf_p.is_file():
+        return []
+
     cat = json.loads((godot_dir / "assets/catalog/block_catalog.json").read_text(encoding="utf-8"))
     bp = json.loads((godot_dir / "assets/ugc_blueprints/builtin_ugc_blueprints.json").read_text(encoding="utf-8"))
-    pf = json.loads((godot_dir / "assets/ugc_prefabs/builtin_ugc_prefabs.json").read_text(encoding="utf-8"))
+    pf = json.loads(pf_p.read_text(encoding="utf-8"))
 
     all_blocks: Dict[str, Dict[str, Any]] = dict(cat.get("blocks", {}))
     for bitem in bp.get("blueprints", []):
         all_blocks[str(bitem.get("id", ""))] = bitem
-
-    # Parse valley_world_topology.gd & valley_room_generator.gd
-    topo_p = godot_dir / "scripts/valley_world_topology.gd"
-    room_gen_p = godot_dir / "scripts/valley_room_generator.gd"
-    if not topo_p.is_file() or not room_gen_p.is_file():
-        return ["Missing valley_world_topology.gd or valley_room_generator.gd"]
 
     topo_txt = topo_p.read_text(encoding="utf-8")
     rg_txt = room_gen_p.read_text(encoding="utf-8")
@@ -2067,6 +2293,291 @@ def check_m7_scene_topology_and_budgets(valley_root: Path) -> List[str]:
 
 
 # =============================================================================
+# M8: isle_data_and_modal_registry_contract
+# =============================================================================
+M8_MAX_MODAL_DEFS = 33
+M8_MAX_PHONE_APPS = 16
+M8_RETIRED_IDS: Set[str] = {"tool_slingshot", "turnip", "turnips"}
+# Known legacy cross-file ID overlaps pending Batch 2 IsleContentDB deduplication (`V-P1-09`):
+M8_LEGACY_CROSS_FILE_OVERLAPS: Set[str] = {
+    "hat_bopper_heart",
+    "hat_bopper_star",
+    "hat_lion_dance_hood",
+    "hat_nye_silk_top",
+    "wetsuit_leaf",
+    "wetsuit_stripe",
+    "seed_cosmos_white",
+    "seed_hyacinth_red",
+    "seed_lily_red",
+    "seed_mum_red",
+    "seed_pansy_red",
+    "seed_rose_red",
+    "seed_tulip_yellow",
+    "seed_windflower_red",
+}
+
+
+def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[str]:
+    errors: List[str] = []
+    godot_dir = valley_root / "godot"
+    data_dir = godot_dir / "assets/isle_data"
+    if not data_dir.is_dir():
+        return ["Missing valley/godot/assets/isle_data directory"]
+
+    json_docs: Dict[str, Any] = {}
+    for jf in sorted(data_dir.glob("*.json")):
+        try:
+            doc = json.loads(jf.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            errors.append(f"assets/isle_data/{jf.name}: invalid JSON ({exc})")
+            continue
+        if not isinstance(doc, dict):
+            errors.append(f"assets/isle_data/{jf.name}: root must be a JSON object")
+            continue
+        json_docs[jf.name] = doc
+
+    required_files = (
+        "items_core.json",
+        "recipes_diy.json",
+        "nook_miles.json",
+        "critters_fish.json",
+        "critters_bugs.json",
+        "critters_sea.json",
+        "clothing_m5.json",
+        "m6_eval_concert.json",
+        "m7_flora_farm_cafe.json",
+        "m8_seasonal_events.json",
+        "villagers_pool.json",
+    )
+    for req_fn in required_files:
+        if req_fn not in json_docs:
+            errors.append(f"assets/isle_data/{req_fn}: missing required Isle data file")
+    if errors:
+        return errors
+
+    # 1. Within-file ID uniqueness across ID-keyed collections (excluding dye-variant lists like stall_daily_catalog)
+    unique_list_keys: Dict[str, Tuple[str, ...]] = {
+        "clothing_m5.json": ("garments",),
+        "construction.json": ("bridges", "inclines"),
+        "critters_bugs.json": ("bugs",),
+        "critters_fish.json": ("fish",),
+        "critters_sea.json": ("sea_creatures",),
+        "m6_eval_concert.json": ("songs", "items"),
+        "m7_flora_farm_cafe.json": ("terraforming_permits", "cooking_recipes"),
+        "m8_seasonal_events.json": ("events", "diy_recipes", "reactions"),
+        "mystery_islands.json": ("archetypes",),
+        "nook_miles.json": ("arrival_guide_steps", "milestones", "miles_plus_pool"),
+        "recipes_diy.json": ("recipes",),
+        "town_hall.json": ("ordinances", "reactions"),
+        "villagers_pool.json": ("villagers",),
+    }
+    for fname, keys in unique_list_keys.items():
+        doc = json_docs.get(fname)
+        if not isinstance(doc, dict):
+            continue
+        for list_k in keys:
+            arr = doc.get(list_k)
+            if not isinstance(arr, list):
+                continue
+            seen_ids: Set[str] = set()
+            for idx_e, entry in enumerate(arr):
+                if not isinstance(entry, dict):
+                    continue
+                eid = str(entry.get("id", "")).strip()
+                if not eid:
+                    errors.append(f"assets/isle_data/{fname}:{list_k}[{idx_e}] missing id")
+                elif eid in seen_ids:
+                    errors.append(f"assets/isle_data/{fname}:{list_k} duplicate id '{eid}'")
+                else:
+                    seen_ids.add(eid)
+
+    # 2. Build unified IsleContentDB item namespace + check cross-file collisions, tool durability_max == 0, & retired IDs
+    all_item_ids: Set[str] = set()
+    item_sources: Dict[str, List[str]] = {}
+    items_core_map: Dict[str, Dict[str, Any]] = {}
+
+    def _register_item(iid: str, meta: Any, src: str) -> None:
+        if not iid:
+            return
+        all_item_ids.add(iid)
+        item_sources.setdefault(iid, []).append(src)
+        if iid in M8_RETIRED_IDS:
+            errors.append(f"assets/isle_data/{src}: forbidden retired item id '{iid}'")
+        if isinstance(meta, dict):
+            if meta.get("category") == "tool" or "durability_max" in meta:
+                dmax = meta.get("durability_max", 0)
+                if dmax != 0:
+                    errors.append(
+                        f"assets/isle_data/{src}: tool '{iid}' has durability_max={dmax} (must be 0 / unbreakable)"
+                    )
+
+    for iid, meta in json_docs["items_core.json"].get("items", {}).items():
+        if isinstance(meta, dict):
+            items_core_map[str(iid)] = meta
+        _register_item(str(iid), meta, "items_core.json")
+
+    for cf_name, cf_key, model_prefix in (
+        ("critters_fish.json", "fish", "model_"),
+        ("critters_bugs.json", "bugs", "model_"),
+        ("critters_sea.json", "sea_creatures", ""),
+    ):
+        for entry in json_docs[cf_name].get(cf_key, []):
+            if isinstance(entry, dict) and entry.get("id"):
+                cid = str(entry["id"])
+                _register_item(cid, entry, cf_name)
+                if model_prefix:
+                    all_item_ids.add(f"{model_prefix}{cid}")
+
+    for v_entry in json_docs["villagers_pool.json"].get("villagers", []):
+        if isinstance(v_entry, dict) and v_entry.get("id"):
+            all_item_ids.add(f"photo_{v_entry['id']}")
+
+    for g_entry in json_docs["clothing_m5.json"].get("garments", []):
+        if isinstance(g_entry, dict) and g_entry.get("id"):
+            _register_item(str(g_entry["id"]), g_entry, "clothing_m5.json")
+
+    for m6_item in json_docs["m6_eval_concert.json"].get("items", []):
+        if isinstance(m6_item, dict) and m6_item.get("id"):
+            _register_item(str(m6_item["id"]), m6_item, "m6_eval_concert.json")
+
+    for m7_k, m7_v in json_docs["m7_flora_farm_cafe.json"].get("items", {}).items():
+        _register_item(str(m7_k), m7_v, "m7_flora_farm_cafe.json")
+
+    for m8_k, m8_v in json_docs["m8_seasonal_events.json"].get("items", {}).items():
+        _register_item(str(m8_k), m8_v, "m8_seasonal_events.json")
+
+    for iid, srcs in sorted(item_sources.items()):
+        if len(srcs) > 1 and iid not in M8_LEGACY_CROSS_FILE_OVERLAPS:
+            errors.append(f"assets/isle_data: duplicate item id '{iid}' across {srcs}")
+
+    # 3. Validate all recipe outputs & ingredient FKs across DIY + cooking + M8 seasonal recipes
+    recipe_sources = (
+        ("recipes_diy.json", "recipes"),
+        ("m7_flora_farm_cafe.json", "cooking_recipes"),
+        ("m8_seasonal_events.json", "diy_recipes"),
+    )
+    seen_recipe_ids: Set[str] = set()
+    for r_fname, r_key in recipe_sources:
+        for r_entry in json_docs[r_fname].get(r_key, []):
+            if not isinstance(r_entry, dict):
+                continue
+            rid = str(r_entry.get("id", "")).strip()
+            if not rid:
+                continue
+            if rid in M8_RETIRED_IDS:
+                errors.append(f"assets/isle_data/{r_fname}: forbidden retired recipe id '{rid}'")
+            if rid in seen_recipe_ids:
+                errors.append(f"assets/isle_data/{r_fname}: duplicate recipe id '{rid}' across data files")
+            seen_recipe_ids.add(rid)
+
+            out_id = str(r_entry.get("output_id", r_entry.get("result_id", r_entry.get("item_id", "")))).strip()
+            if out_id and out_id not in all_item_ids:
+                errors.append(f"assets/isle_data/{r_fname}: recipe '{rid}' references unknown output item '{out_id}'")
+
+            ings = r_entry.get("ingredients", {})
+            if isinstance(ings, dict):
+                ing_pairs = list(ings.items())
+            elif isinstance(ings, list):
+                ing_pairs = [
+                    (str(x.get("id", x.get("item_id", ""))), x.get("qty", 1))
+                    for x in ings
+                    if isinstance(x, dict)
+                ]
+            else:
+                ing_pairs = []
+            for ing_id, qty in ing_pairs:
+                ing_s = str(ing_id).strip()
+                if not ing_s:
+                    continue
+                if isinstance(qty, (int, float)) and qty <= 0:
+                    errors.append(f"assets/isle_data/{r_fname}: recipe '{rid}' ingredient '{ing_s}' has non-positive qty={qty}")
+                if ing_s not in all_item_ids:
+                    errors.append(
+                        f"assets/isle_data/{r_fname}: recipe '{rid}' references unknown ingredient '{ing_s}'"
+                    )
+
+    # Check retired IDs in raw JSON keys/values of miles & shops
+    for fname in ("nook_miles.json", "items_core.json", "recipes_diy.json"):
+        raw_txt = (data_dir / fname).read_text(encoding="utf-8")
+        for r_id in sorted(M8_RETIRED_IDS):
+            if re.search(rf'"{re.escape(r_id)}"', raw_txt):
+                errors.append(f"assets/isle_data/{fname}: forbidden retired item reference '{r_id}'")
+
+    # 4. MILES_CATALOG items in isle_nook_stop.gd must exist and have sell_price == 0
+    nook_stop_p = godot_dir / "scripts/isle/facilities/isle_nook_stop.gd"
+    if not nook_stop_p.is_file():
+        errors.append("Missing scripts/isle/facilities/isle_nook_stop.gd")
+    else:
+        ns_txt = nook_stop_p.read_text(encoding="utf-8")
+        m_mc = re.search(r"const\s+MILES_CATALOG\b.*?=\s*\[(.*?)\n\]", ns_txt, re.S)
+        if not m_mc:
+            errors.append("isle_nook_stop.gd: could not locate const MILES_CATALOG")
+        else:
+            mc_body = m_mc.group(1)
+            for m_item in re.finditer(r'"item_id"\s*:\s*"([^"]+)"', mc_body):
+                mc_iid = m_item.group(1)
+                if mc_iid not in items_core_map:
+                    errors.append(f"isle_nook_stop.gd: MILES_CATALOG item_id '{mc_iid}' missing from items_core.json")
+                else:
+                    sp = int(items_core_map[mc_iid].get("sell_price", 0))
+                    if sp != 0:
+                        errors.append(
+                            f"isle_nook_stop.gd: MILES_CATALOG item '{mc_iid}' has sell_price={sp} (must be 0 to prevent infinite Bells loop)"
+                        )
+            for m_rec in re.finditer(r'"recipe_id"\s*:\s*"([^"]+)"', mc_body):
+                mc_rid = m_rec.group(1)
+                if mc_rid not in seen_recipe_ids:
+                    errors.append(f"isle_nook_stop.gd: MILES_CATALOG recipe_id '{mc_rid}' missing from DIY recipes")
+
+    # 5. MODAL_DEFS <= 33 and every script path exists in isle_ui_root.gd
+    ui_root_p = godot_dir / "scripts/isle/ui/isle_ui_root.gd"
+    if not ui_root_p.is_file():
+        errors.append("Missing scripts/isle/ui/isle_ui_root.gd")
+    else:
+        ur_txt = ui_root_p.read_text(encoding="utf-8")
+        m_md = re.search(r"const\s+MODAL_DEFS\s*:\s*Dictionary\s*=\s*\{(.*?)\n\}", ur_txt, re.S)
+        if not m_md:
+            errors.append("isle_ui_root.gd: could not locate const MODAL_DEFS")
+        else:
+            md_entries = re.findall(
+                r'"([a-z0-9_]+)"\s*:\s*\[\s*"(res://[^"]+)"\s*,\s*"([^"]+)"\s*\]',
+                m_md.group(1),
+            )
+            if len(md_entries) > M8_MAX_MODAL_DEFS:
+                errors.append(
+                    f"isle_ui_root.gd: MODAL_DEFS has {len(md_entries)} entries (exceeds cap {M8_MAX_MODAL_DEFS})"
+                )
+            seen_mkeys: Set[str] = set()
+            for mkey, res_path, _cls_name in md_entries:
+                if mkey in seen_mkeys:
+                    errors.append(f"isle_ui_root.gd: duplicate MODAL_DEFS key '{mkey}'")
+                seen_mkeys.add(mkey)
+                disk_p = godot_dir / res_path[len("res://") :]
+                if not disk_p.is_file():
+                    errors.append(f"isle_ui_root.gd: MODAL_DEFS['{mkey}'] script '{res_path}' does not exist on disk")
+
+    # 6. APPS <= 16 and unique app IDs in isle_nook_phone.gd
+    phone_p = godot_dir / "scripts/isle/ui/isle_nook_phone.gd"
+    if not phone_p.is_file():
+        errors.append("Missing scripts/isle/ui/isle_nook_phone.gd")
+    else:
+        ph_txt = phone_p.read_text(encoding="utf-8")
+        m_apps = re.search(r"const\s+APPS\s*:?=\s*\[(.*?)\n\]", ph_txt, re.S)
+        if not m_apps:
+            errors.append("isle_nook_phone.gd: could not locate const APPS")
+        else:
+            app_ids = re.findall(r'"id"\s*:\s*"([^"]+)"', m_apps.group(1))
+            if len(app_ids) > M8_MAX_PHONE_APPS:
+                errors.append(
+                    f"isle_nook_phone.gd: APPS has {len(app_ids)} entries (exceeds cap {M8_MAX_PHONE_APPS})"
+                )
+            if len(app_ids) != len(set(app_ids)):
+                errors.append("isle_nook_phone.gd: duplicate app id in APPS")
+
+    return errors
+
+
+# =============================================================================
 # Public Runner & CLI Entrypoint
 # =============================================================================
 def resolve_valley_root(repo_or_valley: Optional[Path] = None) -> Path:
@@ -2092,8 +2603,12 @@ def run_all_checks(
     t0 = time.perf_counter()
     valley_root = resolve_valley_root(repo_root)
     if with_godot is None:
+        mac_godot = "/Applications/Godot.app/Contents/MacOS/Godot"
         godot_available = bool(
-            os.environ.get("GODOT_BIN") or shutil.which("godot") or shutil.which("godot4")
+            os.environ.get("GODOT_BIN")
+            or shutil.which("godot")
+            or shutil.which("godot4")
+            or (os.path.isfile(mac_godot) and os.access(mac_godot, os.X_OK))
         )
         run_godot = godot_available
     else:
@@ -2106,6 +2621,7 @@ def run_all_checks(
         ("M5", "gdscript_compile_and_uid_gate", lambda: check_m5_gdscript_compile_and_uid_gate(valley_root, run_godot)),
         ("M6", "consumer_ui_anti_slop_and_keycaps", lambda: check_m6_consumer_ui_anti_slop_and_keycaps(valley_root)),
         ("M7", "scene_topology_and_budgets", lambda: check_m7_scene_topology_and_budgets(valley_root)),
+        ("M8", "isle_data_and_modal_registry_contract", lambda: check_m8_isle_data_and_modal_registry_contract(valley_root)),
     ]
 
     results: Dict[str, Dict[str, Any]] = {}
@@ -2132,6 +2648,7 @@ def run_all_checks(
         "valley_root": str(valley_root),
         "with_godot": run_godot,
         "pil_fast_path": _PILImage is not None,
+        "numpy_fast_path": _np is not None,
         "total_errors": total_errors,
         "elapsed_s": elapsed_s,
         "checks": results,
@@ -2139,7 +2656,7 @@ def run_all_checks(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Verify Mai Valley v3 mechanical contracts (M1–M7).")
+    parser = argparse.ArgumentParser(description="Verify Mai Valley v3 mechanical contracts (M1–M8).")
     parser.add_argument("--repo-root", type=Path, default=None, help="Repository or valley/ directory path.")
     godot_grp = parser.add_mutually_exclusive_group()
     godot_grp.add_argument(
@@ -2152,7 +2669,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         action="store_true",
         help="Skip Godot subprocess invocation and run pure static Python checks only.",
     )
-    parser.add_argument("--only", nargs="*", default=None, help="Run only specific check IDs (e.g. M1 M4 M7).")
+    parser.add_argument("--only", nargs="*", default=None, help="Run only specific check IDs (e.g. M1 M4 M8).")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
     args = parser.parse_args(argv)
 
@@ -2169,7 +2686,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         mode_tag = "static+godot" if report["with_godot"] else "static-only"
-        img_tag = "pillow+numpy" if report["pil_fast_path"] else "stdlib-png"
+        if report["pil_fast_path"] and report.get("numpy_fast_path"):
+            img_tag = "pillow+numpy"
+        elif report["pil_fast_path"]:
+            img_tag = "pillow-c"
+        else:
+            img_tag = "stdlib-png"
         print(f"=== Mai Valley Mechanical Contract Gate ({mode_tag}, {img_tag}) ===")
         for cid, cinfo in report["checks"].items():
             status = "PASS" if cinfo["ok"] else "FAIL"

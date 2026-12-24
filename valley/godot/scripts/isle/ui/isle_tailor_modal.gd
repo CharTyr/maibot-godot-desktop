@@ -103,7 +103,16 @@ var _decal_tex_cache: Dictionary = {}
 var _fitting_stage: FittingStage = null
 var _preview_tex: ImageTexture = null
 var _thumb_cache: Dictionary = {}
+var _thumb_lru: Array[String] = []
+var _thumb_bake_queue: Array[Dictionary] = []
+var _thumb_queued_keys: Dictionary = {}
+var _temp_closet: IsleClosetScript = null
+var _tab_items_cache: Array[Dictionary] = []
+var _tab_items_dirty: bool = true
+var _tab_stock_counts: Dictionary = {}
+var _tab_stock_dirty: bool = true
 var _kstate: M.KeycapState = M.KeycapState.new()
+const MAX_THUMB_CACHE: int = 64
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
@@ -133,6 +142,7 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	_fitting_stage = FittingStage.new(Color("#EDE5D5"))
 	_fitting_stage.visible = false
 	_fitting_stage.yaw_changed.connect(func(_deg: float) -> void:
@@ -149,6 +159,26 @@ func _ready() -> void:
 			_compute_layout()
 			queue_redraw()
 	)
+
+
+func _process(_delta: float) -> void:
+	if not is_open or _thumb_bake_queue.is_empty():
+		set_process(false)
+		return
+	# Time-slice cold garment icon baking to max 2/frame so tab/page switches stay 60fps!
+	var baked := 0
+	while not _thumb_bake_queue.is_empty() and baked < 2:
+		var req: Dictionary = _thumb_bake_queue.pop_front() as Dictionary
+		var key := String(req["key"])
+		_thumb_queued_keys.erase(key)
+		if _thumb_cache.has(key):
+			continue
+		_bake_garment_thumb_now(String(req["slot"]), String(req["gid"]), int(req["dye"]), key)
+		baked += 1
+	if baked > 0:
+		queue_redraw()
+	if _thumb_bake_queue.is_empty():
+		set_process(false)
 
 
 func setup(
@@ -184,6 +214,8 @@ func set_player_base_recipe(r: Dictionary) -> void:
 
 
 func clear_cart_after_checkout() -> void:
+	_tab_items_dirty = true
+	_tab_stock_dirty = true
 	queue_redraw()
 
 
@@ -215,6 +247,8 @@ func open_modal(p_mode: String = "wardrobe", p_base_recipe: Dictionary = {}) -> 
 	_decal_popup_open = false
 	_decal_page = 0
 	_decal_tex_cache.clear()
+	_tab_items_dirty = true
+	_tab_stock_dirty = true
 	_kstate.reset(self)
 	_reset_draft()
 	is_open = true
@@ -237,6 +271,8 @@ func open_boutique_fitting(p_base_recipe: Dictionary, p_stock_map: Dictionary, p
 	_boutique_wallet_override = p_wallet_total
 	open_modal("boutique_fitting", p_base_recipe)
 	_tab_id = "all"
+	_tab_items_dirty = true
+	_tab_stock_dirty = true
 	if not p_initial_garment.is_empty() and _boutique_stock.has(p_initial_garment):
 		var init_sl := IsleClosetScript.slot_for_garment(p_initial_garment)
 		if not init_sl.is_empty():
@@ -253,6 +289,14 @@ func close_modal() -> void:
 		return
 	is_open = false
 	_decal_popup_open = false
+	set_process(false)
+	_thumb_bake_queue.clear()
+	_thumb_queued_keys.clear()
+	_thumb_cache.clear()
+	_thumb_lru.clear()
+	_decal_tex_cache.clear()
+	_card_rects.clear()
+	_decal_slot_rects.clear()
 	_kstate.reset(self)
 	if _fitting_stage != null:
 		_fitting_stage.visible = false
@@ -285,7 +329,8 @@ func _garment_price(gid: String) -> int:
 	var p := int(db.get_item(gid).get("buy_price", 0))
 	if p <= 0:
 		p = int(db.get_garment_def(gid).get("price", 0))
-	if mode == "wardrobe" and tailor != null:
+	# Bell Boom applies strictly in Boutique Fitting purchasing mode (NOT free wardrobe preview)!
+	if mode == "boutique_fitting" and tailor != null:
 		return tailor.effective_price(p, town_hall)
 	return maxi(0, p)
 
@@ -462,20 +507,17 @@ func _owns_garment_dye(gid: String, di: int) -> bool:
 func _count_stock_for_tab(check_tab: String) -> int:
 	if mode != "boutique_fitting" or db == null:
 		return 0
-	if check_tab == "all":
-		return _boutique_stock.size()
-	var cnt := 0
-	for gid_k in _boutique_stock.keys():
-		var gid := String(gid_k)
-		var gdef := db.get_garment_def(gid)
-		var is_ws := bool(gdef.get("wetsuit", false))
-		var sl := String(gdef.get("slot", IsleClosetScript.slot_for_garment(gid)))
-		if check_tab == "wetsuit":
-			if is_ws:
-				cnt += 1
-		elif not is_ws and sl == check_tab:
-			cnt += 1
-	return cnt
+	if _tab_stock_dirty:
+		_tab_stock_dirty = false
+		_tab_stock_counts.clear()
+		_tab_stock_counts["all"] = _boutique_stock.size()
+		for gid_k in _boutique_stock.keys():
+			var gid := String(gid_k)
+			var gdef := db.get_garment_def(gid)
+			var is_ws := bool(gdef.get("wetsuit", false))
+			var k := "wetsuit" if is_ws else String(gdef.get("slot", IsleClosetScript.slot_for_garment(gid)))
+			_tab_stock_counts[k] = int(_tab_stock_counts.get(k, 0)) + 1
+	return int(_tab_stock_counts.get(check_tab, 0))
 
 
 func _real_garments_for_tab() -> Array[Dictionary]:
@@ -512,12 +554,15 @@ func _real_garments_for_tab() -> Array[Dictionary]:
 
 
 func _items_for_tab() -> Array[Dictionary]:
+	if not _tab_items_dirty:
+		return _tab_items_cache
+	_tab_items_dirty = false
 	var real := _real_garments_for_tab()
-	var out: Array[Dictionary] = []
+	_tab_items_cache.clear()
 	if _tab_id != "all" and OPTIONAL_SLOTS.has(_tab_id) and (mode == "wardrobe" or not real.is_empty()):
-		out.append({"id": "", "slot": _tab_id, "name": "摘下", "short": "摘下", "unequip": true})
-	out.append_array(real)
-	return out
+		_tab_items_cache.append({"id": "", "slot": _tab_id, "name": "摘下", "short": "摘下", "unequip": true})
+	_tab_items_cache.append_array(real)
+	return _tab_items_cache
 
 
 func _apply_smart_slot_draft(sl: String, gid: String, use_dye: int) -> void:
@@ -551,6 +596,11 @@ func _apply_smart_slot_draft(sl: String, gid: String, use_dye: int) -> void:
 		_draft_eq["bottom"] = ""
 		_draft_var["bottom"] = 0
 		_draft_design.erase("bottom")
+	# Picking a bottom while wearing a full dress swaps the full dress to a separate top so the bottom is visible & valid!
+	if sl == "bottom" and IsleClosetScript.is_full_dress(String(_draft_eq.get("outfit", ""))):
+		_draft_eq["outfit"] = "base_daily"
+		_draft_var["outfit"] = 0
+		_draft_design.erase("outfit")
 	_draft_eq[sl] = gid
 	_draft_var[sl] = use_dye
 	if gid != prev_gid:
@@ -630,12 +680,13 @@ func apply_decal_in_draft(sl: String, design_id: String) -> bool:
 
 
 func _compose_draft_recipe() -> Dictionary:
-	var r0 := base_recipe.duplicate(true) if not base_recipe.is_empty() else IsleOnboardingScript.get_preset_base_recipe("clover")
-	var temp := IsleClosetScript.new()
-	temp.equipped = _draft_eq.duplicate(true)
-	temp.equipped_variant = _draft_var.duplicate(true)
-	temp.worn_design = _draft_design.duplicate(true)
-	return temp.apply_to_recipe(r0, designs)
+	var r0 := base_recipe if not base_recipe.is_empty() else IsleOnboardingScript.get_preset_base_recipe("clover")
+	if _temp_closet == null:
+		_temp_closet = IsleClosetScript.new()
+	_temp_closet.equipped = _draft_eq
+	_temp_closet.equipped_variant = _draft_var
+	_temp_closet.worn_design = _draft_design
+	return _temp_closet.apply_to_recipe(r0, designs)
 
 
 func _rebuild_preview(reaction_slot: String = "") -> void:
@@ -648,12 +699,7 @@ func _rebuild_preview(reaction_slot: String = "") -> void:
 			_preview_tex = ImageTexture.create_from_image(im)
 
 
-func _get_garment_thumb(slot: String, gid: String, dye: int) -> ImageTexture:
-	if gid.is_empty():
-		return null
-	var key := "%s:%d" % [gid, dye]
-	if _thumb_cache.has(key):
-		return _thumb_cache[key] as ImageTexture
+func _bake_garment_thumb_now(slot: String, gid: String, dye: int, key: String) -> ImageTexture:
 	var vox_im := VoxelBaker.render_garment_icon(gid, slot, dye)
 	if vox_im != null and not vox_im.is_empty():
 		var used := vox_im.get_used_rect()
@@ -666,7 +712,26 @@ func _get_garment_thumb(slot: String, gid: String, dye: int) -> ImageTexture:
 			sq.blit_rect(vox_im, used, Vector2i(ox, oy))
 			var tex_sq := ImageTexture.create_from_image(sq)
 			_thumb_cache[key] = tex_sq
+			_thumb_lru.append(key)
+			while _thumb_lru.size() > MAX_THUMB_CACHE:
+				var evict_k: String = _thumb_lru.pop_front()
+				_thumb_cache.erase(evict_k)
 			return tex_sq
+	return null
+
+
+func _get_garment_thumb(slot: String, gid: String, dye: int) -> ImageTexture:
+	if gid.is_empty():
+		return null
+	var key := "%s:%d" % [gid, dye]
+	if _thumb_cache.has(key):
+		return _thumb_cache[key] as ImageTexture
+	if DisplayServer.get_name() == "headless":
+		return _bake_garment_thumb_now(slot, gid, dye, key)
+	if not _thumb_queued_keys.has(key):
+		_thumb_queued_keys[key] = true
+		_thumb_bake_queue.append({"slot": slot, "gid": gid, "dye": dye, "key": key})
+		set_process(true)
 	return null
 
 
@@ -841,8 +906,9 @@ func _compute_layout() -> void:
 		})
 	_pag_bar_rect = Rect2(right_x, pg_y, right_w, pg_h)
 	if _total_pages > 1:
-		var p_btn_w := 22.0
-		var p_mid_w := 48.0
+		# Exact width match to M.draw_pagination_bar(_pag_bar_rect, _page, _total_pages, _is_compact)!
+		var p_btn_w := 22.0 if _is_compact else 28.0
+		var p_mid_w := 48.0 if _is_compact else 58.0
 		var p_tot := p_btn_w * 2.0 + p_mid_w + 8.0
 		var p_x0 := roundf(right_x + (right_w - p_tot) * 0.5)
 		_page_prev_rect = Rect2(p_x0, roundf(pg_y), p_btn_w, roundf(pg_h))
@@ -976,22 +1042,22 @@ func _trigger_boutique_checkout(wear_now: bool) -> void:
 	boutique_checkout_requested.emit(cart, _draft_eq.duplicate(true), _draft_var.duplicate(true), wear_now)
 
 
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_open or not _decal_popup_open:
+		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			_decal_popup_open = false
+			ValleyPocketUiTheme.play_sfx("close", self)
+			_compute_layout()
+			queue_redraw()
+			get_viewport().set_input_as_handled()
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
 	_kstate.update(self, event, _collect_hit_rects())
-	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
-		if (event as InputEventKey).keycode == KEY_ESCAPE:
-			if _decal_popup_open:
-				_decal_popup_open = false
-				ValleyPocketUiTheme.play_sfx("close", self)
-				_compute_layout()
-				queue_redraw()
-			else:
-				ValleyPocketUiTheme.play_sfx("close", self)
-				close_modal()
-			accept_event()
-			return
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		var mp := mb.position
@@ -1082,7 +1148,9 @@ func _gui_input(event: InputEvent) -> void:
 				if _tab_id != "all":
 					_focus_edit_slot = "outfit" if _tab_id == "wetsuit" else _tab_id
 				_page = 0
+				_tab_items_dirty = true
 				_decal_popup_open = false
+				_card_rects.clear()
 				_active_dye = clampi(int(_draft_var.get(_active_slot(), 0)), 0, Maker.DYES.size() - 1)
 				if _fitting_stage != null:
 					_fitting_stage.set_focus_slot(_active_slot(), true)
@@ -1197,11 +1265,16 @@ func _gui_input(event: InputEvent) -> void:
 					queue_redraw()
 					accept_event()
 					return
-				# In boutique fitting mode, clicking the currently tried-on store item reverts that slot to pre-fitting!
+				# In boutique fitting mode, clicking the currently tried-on store item reverts that slot (including worn_design) to pre-fitting!
 				if mode == "boutique_fitting" and String(_draft_eq.get(sl, "")) == gid and closet != null and String(closet.equipped.get(sl, "")) != gid:
 					var orig_g := String(closet.equipped.get(sl, ""))
 					var orig_d := int(closet.equipped_variant.get(sl, 0))
+					var orig_des := String(closet.worn_design.get(sl, ""))
 					_apply_smart_slot_draft(sl, orig_g, orig_d)
+					if not orig_des.is_empty():
+						_draft_design[sl] = orig_des
+					else:
+						_draft_design.erase(sl)
 					_status_msg = ""
 					_rebuild_preview(sl)
 					ValleyPocketUiTheme.play_sfx("tab", self)
@@ -1425,9 +1498,7 @@ func _draw_garment_grid(f: Font, div_x: float) -> void:
 				var pr := _garment_price(gid)
 				M.draw_price_tag(self, p_box, "%sG" % IsleWalletScript.format_number(pr), _wallet_available() >= pr, true, false)
 
-	var pg_res := M.draw_pagination_bar(self, _pag_bar_rect, _page, _total_pages, _is_compact, _kstate)
-	_page_prev_rect = pg_res.get("prev_rect", Rect2()) as Rect2
-	_page_next_rect = pg_res.get("next_rect", Rect2()) as Rect2
+	M.draw_pagination_bar(self, _pag_bar_rect, _page, _total_pages, _is_compact, _kstate)
 
 
 func _draw_decal_popup(f: Font) -> void:

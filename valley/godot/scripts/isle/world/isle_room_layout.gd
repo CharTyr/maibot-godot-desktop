@@ -391,21 +391,25 @@ static func can_place(
 		if elayer == "wall":
 			continue
 		if layer == "surface" and elayer == "floor" and item_is_table_host(eid, db):
+			if not ex_rect.encloses(cand_rect):
+				return {"ok": false, "reason": "overlap", "label": "桌面放不下"}
 			mounted_on_host_uid = euid
 			surface_y = get_table_surface_y(eid, db, catalog)
 			continue
 		if layer == "floor" and elayer == "surface" and item_is_table_host(item_id, db):
+			if not cand_rect.encloses(ex_rect):
+				return {"ok": false, "reason": "overlap", "label": "桌面放不下"}
 			continue
 		return {"ok": false, "reason": "overlap", "label": "此处已有家具"}
 
-	# 3. Actor capsule check (floor blocking items shouldn't drop directly onto the player!)
-	if layer == "floor" and mounted_on_host_uid.is_empty():
+	# 3. Actor capsule check (floor blocking items, including floor-placed surface items, shouldn't drop onto the player!)
+	if (layer == "floor" or layer == "surface") and mounted_on_host_uid.is_empty():
 		var pr := Rect2i(player_cell2.x, player_cell2.y, 1, 1)
 		if cand_rect.intersects(pr):
 			return {"ok": false, "reason": "overlaps_player", "label": "不能压在角色位置"}
 
 	# 4. Flood-fill connectivity check: ensure front exit stays reachable from every room link!
-	if layer == "floor" and not _check_door_connectivity(layout, mask_info, cand_rect, ignore_uid, db):
+	if (layer == "floor" or (layer == "surface" and mounted_on_host_uid.is_empty())) and not _check_door_connectivity(layout, mask_info, cand_rect, ignore_uid, db):
 		return {"ok": false, "reason": "blocks_passage", "label": "挡住了通道"}
 
 	return {
@@ -434,17 +438,38 @@ static func _check_door_connectivity(
 	var walk_mask: PackedByteArray = mask_info.get("walkable_mask", PackedByteArray()) as PackedByteArray
 	var grid := walk_mask.duplicate()
 
-	# Stamp existing floor items + candidate rect as blocked
+	# Collect table host rects so we can distinguish tabletop-mounted vs floor-placed "surface" items.
+	var table_rects: Array[Rect2i] = []
 	for ex_v in layout:
 		var ex := ex_v as Dictionary
 		if not ignore_uid.is_empty() and String(ex.get("uid", "")) == ignore_uid:
 			continue
 		var eid := String(ex.get("id", ""))
-		if get_item_place_layer(eid, db) != "floor":
+		if get_item_place_layer(eid, db) == "floor" and item_is_table_host(eid, db):
+			var tfp := get_item_footprint(eid, db, int(ex.get("rot", 0)))
+			table_rects.append(Rect2i(int(ex.get("x2", 0)), int(ex.get("z2", 0)), tfp.x, tfp.y))
+
+	# Stamp existing floor items, unmounted floor-placed surface items, + candidate rect as blocked
+	for ex_v in layout:
+		var ex := ex_v as Dictionary
+		if not ignore_uid.is_empty() and String(ex.get("uid", "")) == ignore_uid:
+			continue
+		var eid := String(ex.get("id", ""))
+		var elayer := get_item_place_layer(eid, db)
+		if elayer != "floor" and elayer != "surface":
 			continue
 		var efp := get_item_footprint(eid, db, int(ex.get("rot", 0)))
 		var ex2 := int(ex.get("x2", 0))
 		var ez2 := int(ex.get("z2", 0))
+		if elayer == "surface":
+			var s_rect := Rect2i(ex2, ez2, efp.x, efp.y)
+			var is_mounted := false
+			for tr in table_rects:
+				if tr.encloses(s_rect):
+					is_mounted = true
+					break
+			if is_mounted:
+				continue
 		for dz in range(efp.y):
 			for dx in range(efp.x):
 				var ix := ex2 + dx - ox

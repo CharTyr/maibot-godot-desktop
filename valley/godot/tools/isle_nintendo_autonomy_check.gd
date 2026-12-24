@@ -37,10 +37,33 @@ func _run() -> void:
 	await _verify_tomodachi_dream_life_expansion()
 	await _verify_phase4_grounded_autonomy_optimizations()
 
-	k.queue_free()
+	if k != null and is_instance_valid(k):
+		k.shutdown_kernel()
+		root.remove_child(k)
+		k.free()
+	_rm_tree(path)
 	await process_frame
 	print("[SUMMARY] nintendo_autonomy passed=%d failed=%d" % [passed, failed])
 	quit(1 if failed else 0)
+
+
+static func _rm_tree(abs_dir: String) -> void:
+	if abs_dir.is_empty() or not DirAccess.dir_exists_absolute(abs_dir):
+		return
+	var d := DirAccess.open(abs_dir)
+	if d != null:
+		d.list_dir_begin()
+		var fn := d.get_next()
+		while not fn.is_empty():
+			if fn != "." and fn != "..":
+				var child := abs_dir.path_join(fn)
+				if d.current_is_dir():
+					_rm_tree(child)
+				else:
+					DirAccess.remove_absolute(child)
+			fn = d.get_next()
+		d.list_dir_end()
+	DirAccess.remove_absolute(abs_dir)
 
 
 func _min_rig_surface_local_y(actor: ValleyResidentActor) -> float:
@@ -175,6 +198,8 @@ func _verify_weather_night_props_and_preemption() -> void:
 		k.clock.sim_now_utc_override = rain_utc
 		k._sync_player_handheld_prop()
 		check(k.player_actor.equipped_prop_id == "umbrella", "offline Clover auto-opens umbrella in rain", k.player_actor.equipped_prop_id)
+	else:
+		check(false, "skipped rain umbrella assertion: rain_utc < 0")
 
 	if dry_night_utc >= 0:
 		k.clock.sim_now_utc_override = dry_night_utc
@@ -183,6 +208,8 @@ func _verify_weather_night_props_and_preemption() -> void:
 		k.hero_life.interrupt(k, true)
 		check(k.player_actor.equipped_prop_id.is_empty(), "player takeover immediately clears ambient night lantern")
 		k.hero_life.player_hold = 0.0
+	else:
+		check(false, "skipped dry night lantern assertions: dry_night_utc < 0")
 
 	k.clock.sim_now_utc_override = saved_utc
 	k._sync_player_handheld_prop()
@@ -190,7 +217,10 @@ func _verify_weather_night_props_and_preemption() -> void:
 
 func _verify_multi_room_discovery_and_hobby_vignettes() -> void:
 	for stage in range(1, 4):
-		if k.home.loan_balance > 0:
+		if stage == 1:
+			check(k.home.loan_balance == 0, "tent starts debt-free before stage 1 upgrade")
+		else:
+			check(k.home.loan_balance > 0, "house carries expected upgrade loan before stage %d" % stage)
 			k.wallet.abd_bells += k.home.loan_balance
 			check(k.home.pay_loan(k.home.loan_balance, k.wallet, true, k.nook_miles).ok, "pay house loan stage %d" % stage)
 		check(k.home.request_house_upgrade(k.onboarding, true, k.tile_map).ok, "upgrade house stage %d" % stage)
@@ -335,6 +365,8 @@ func _verify_two_resident_bench_duet_and_social_chemistry() -> void:
 		k._tick_cabin_indoor_partner_micro_life(0.10)
 		check(indoor_partner.has_curiosity_gaze() and indoor_partner.active_bubble_info.get("full_text", "") == "",
 			"indoor shopkeeper tracks Clover with 3D gaze and welcomes with symbol bubble")
+	else:
+		check(false, "skipped indoor shopkeeper micro-life assertions because indoor_partner was null")
 	k.exit_interior()
 	k.clock.sim_now_utc_override = saved_u
 
@@ -387,6 +419,8 @@ func _verify_tomodachi_dream_life_expansion() -> void:
 		check(k.player_actor.get_tool_action_kind() == "food_bliss_spin" and k.player_actor.active_bubble_info.get("emote", "") == "heart",
 			"cooked dish triggers Tomodachi Life food_bliss_spin + heart bubble", [k.player_actor.get_tool_action_kind(), k.player_actor.active_bubble_info])
 		k.player_actor._tick_tool_action_and_fx(3.0)
+	else:
+		check(false, "skipped cooked dish gourmet bliss spin assertions because no dish_id was found")
 
 	# 4. Sleep Dream Thought-Clouds (alternating Zzz and stepped wish:* dream clouds while resting!)
 	check(k.hero_life.request_rest(k, "rest", true).ok, "enter offline rest state")
@@ -445,6 +479,8 @@ func _verify_tomodachi_dream_life_expansion() -> void:
 		k._tick_home_visiting_partner_micro_life(0.05)
 		check(not k.interior_stage._indoor_npc_actors.has("starter_uchi"), "entering decor_mode cleanly clears visiting Partner")
 		k.interior_stage.decor_mode = false
+	else:
+		check(false, "skipped evening Partner house-call & duo-game assertions because home_guest was null")
 
 	k.exit_interior()
 	k.clock.sim_now_utc_override = saved_u2
@@ -494,6 +530,8 @@ func _verify_phase4_grounded_autonomy_optimizations() -> void:
 				break
 		check(not k.hero_life.angling and k.pockets.equipped_slot == -1 and k.pockets.get_equipped_item().is_empty(),
 			"autonomous fish catch commits fish and automatically stows borrowed rod", [k.hero_life.angling, k.pockets.equipped_slot])
+	else:
+		check(false, "skipped borrowed-rod auto-stow assertions because no shore_spot was found")
 
 	# 2. Autonomous local_work Walks Suppress Ghost Click-Ring & Spurious '走不过去' Toast
 	var pc_pos := k.player_actor.current_anchor_pos
@@ -554,6 +592,8 @@ func _verify_phase4_grounded_autonomy_optimizations() -> void:
 		check(not k.hero_life.blocked(k), "micro_stroll stays non-blocking so urgent needs or player input preempt instantly")
 		k.hero_life.interrupt(k, true)
 		check(k.hero_life.activity.is_empty(), "player input immediately preempts micro_stroll")
+	else:
+		check(false, "skipped quiet-time micro_stroll excursion arrival assertions because started_exc was false")
 	check(int(k.villagers.document("clover").get("revision", 0)) == doc_rev0 and k.villagers.life.entries.size() == life_cnt0,
 		"quiet-time micro-excursion never mutates OC profile or spams persistent daily journal")
 	k.hero_life.player_hold = 0.0
@@ -572,6 +612,8 @@ func _verify_phase4_grounded_autonomy_optimizations() -> void:
 	if not sem_goal.is_empty():
 		var sc: Vector2i = sem_goal["cell"] as Vector2i
 		check(k.tile_nav.is_walkable(sc.x, sc.y), "semantic outdoor goal stand cell is walkable", sc)
+	else:
+		check(false, "skipped semantic outdoor goal walkability check because sem_goal was empty")
 
 	# 6. Visiting Partner 22:00 Curfew Goodbye Wave & Doorway Departure into Cabin 2F
 	var saved_u3 := k.clock.sim_now_utc_override
@@ -596,5 +638,7 @@ func _verify_phase4_grounded_autonomy_optimizations() -> void:
 			k._tick_home_visiting_partner_micro_life(0.10)
 		check(not k.interior_stage._indoor_npc_actors.has("starter_uchi"),
 			"visiting Partner walks to doorway and exits living room cleanly at 22:00 curfew")
+	else:
+		check(false, "skipped 22:00 curfew departure assertions because curfew_guest was null")
 	k.exit_interior()
 	k.clock.sim_now_utc_override = saved_u3

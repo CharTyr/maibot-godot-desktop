@@ -87,21 +87,23 @@ func restore_otter_if_pending(cur_dk: int, hw_dk: int, sea_field: IsleSeaFieldSc
 		return false
 	if otter_visible and (sea_field == null or sea_field.is_swimmable_world(otter_active_pos.x, otter_active_pos.z)):
 		return true
-	otter_visible = true
 	if sea_field != null and sea_field.tile_map != null:
 		if anchor_pos.length_squared() > 0.01:
 			for off_o in [Vector3(-2.6, 0.0, 0.4), Vector3(2.6, 0.0, 0.4), Vector3(0.0, 0.0, 2.6), Vector3(0.0, 0.0, -2.6), Vector3(-2.2, 0.0, 1.8), Vector3(2.2, 0.0, 1.8)]:
 				var cand_o: Vector3 = anchor_pos + off_o
 				if sea_field.is_swimmable_world(cand_o.x, cand_o.z):
 					otter_active_pos = Vector3(cand_o.x, IsleTileMapScript.WATER_SURFACE_Y, cand_o.z)
+					otter_visible = true
 					return true
 		var sea_keys: Array = sea_field._sea_to_exit.keys()
 		if not sea_keys.is_empty():
 			var sc: Vector2i = sea_keys[0] as Vector2i
 			var sw := sea_field.tile_map.cell_center_world(sc.x, sc.y)
 			otter_active_pos = Vector3(sw.x, IsleTileMapScript.WATER_SURFACE_Y, sw.z)
+			otter_visible = true
 			return true
-	return true
+	otter_visible = false
+	return false
 
 
 func on_day(dk: int) -> void:
@@ -218,21 +220,23 @@ func refresh_nearby_spawns(
 			active_spawns.erase(sid)
 	if active_spawns.size() >= MAX_ACTIVE_SHADOWS:
 		return
+	if sea_field._sea_to_exit.is_empty():
+		return
 	var candidates: Array[Vector2i] = []
 	for dz in range(-12, 13):
 		for dx in range(-12, 13):
 			var c := Vector2i(player_cell.x + dx, player_cell.y + dz)
-			var d := Vector2(float(dx), float(dz)).length()
-			if d >= 2.5 and d <= 12.0 and sea_field.is_swimmable(c.x, c.y):
+			var d2 := dx * dx + dz * dz
+			if d2 >= 7 and d2 <= 144 and sea_field.is_swimmable(c.x, c.y):
 				candidates.append(c)
 	if candidates.is_empty():
 		return
-	var rng := IsleRngScript.for_stream(world_seed, "sea_place", gate_dk, "%d_%d" % [hour, _next_serial])
+	var rng := IsleRngScript.for_stream(world_seed, "sea_place", gate_dk, "%d_%d_%d" % [hour, _next_serial, active_spawns.size()])
 	rng.shuffle(candidates)
 	var ci := 0
 	var added := 0
 	var max_add := 3 if active_spawns.is_empty() else 1
-	while active_spawns.size() < MAX_ACTIVE_SHADOWS and added < max_add and _next_serial < MAX_SERIAL_PER_HOUR and ci < candidates.size():
+	while active_spawns.size() < MAX_ACTIVE_SHADOWS and added < max_add and ci < candidates.size():
 		var cell := candidates[ci]
 		ci += 1
 		var too_close := false
@@ -243,11 +247,19 @@ func refresh_nearby_spawns(
 				break
 		if too_close:
 			continue
-		var ser := _next_serial
-		_next_serial += 1
-		var sid := "%d:%d:%d" % [gate_dk, hour, ser]
-		if caught.has(sid) or active_spawns.has(sid):
-			continue
+		# Circularly reuse unclaimed serial numbers so walking/pruning NEVER exhausts the 64/hour pool!
+		var ser := -1
+		var sid := ""
+		for probe in range(MAX_SERIAL_PER_HOUR):
+			var cand_ser := (_next_serial + probe) % MAX_SERIAL_PER_HOUR
+			var cand_sid := "%d:%d:%d" % [gate_dk, hour, cand_ser]
+			if not caught.has(cand_sid) and not active_spawns.has(cand_sid):
+				ser = cand_ser
+				sid = cand_sid
+				_next_serial = (cand_ser + 1) % MAX_SERIAL_PER_HOUR
+				break
+		if ser < 0:
+			break
 		var spec := derive_spawn_spec(world_seed, gate_dk, hour, ser, db, hemisphere, month)
 		if spec.is_empty():
 			continue
@@ -441,6 +453,9 @@ func resolve_dive_catch(
 		return {"ok": false, "reason": "stale_spawn_day"}
 	if cur_hour >= 0 and sp_hr != cur_hour:
 		return {"ok": false, "reason": "stale_spawn_hour"}
+	if day_key < gate_dk:
+		day_key = gate_dk
+		caught.clear()
 	var canon_id := "%d:%d:%d" % [sp_dk, sp_hr, sp_ser]
 	if caught.has(canon_id) or caught.size() >= MAX_CAUGHT_PER_DAY:
 		return {"ok": false, "reason": "already_caught"}
@@ -533,20 +548,25 @@ func trade_scallop_with_otter(
 
 	# Check pocket capacity BEFORE consuming scallop if rewarding natural_pearl!
 	if give_diy.is_empty():
+		if not pockets.can_replace_items({"sea_scallop": 1}, [{"id": "natural_pearl", "qty": 1}]):
+			return {"ok": false, "reason": "pocket_full"}
 		var cr_p := pockets.consume_items({"sea_scallop": 1})
 		if not bool(cr_p.get("ok", false)):
 			return {"ok": false, "reason": "consume_failed"}
 		var add_p := pockets.add_item("natural_pearl", 1, -1, "", {})
 		if not bool(add_p.get("ok", false)):
+			pockets.add_item("sea_scallop", 1)
 			return add_p
 		otter_traded_dk = gate_dk
 		otter_visible = false
 		return {"ok": true, "reward_kind": "pearl", "item_id": "natural_pearl"}
 	else:
+		var lr := diy.learn_recipe(give_diy)
+		if not bool(lr.get("ok", false)):
+			return lr
 		var cr_d := pockets.consume_items({"sea_scallop": 1})
 		if not bool(cr_d.get("ok", false)):
 			return {"ok": false, "reason": "consume_failed"}
-		diy.learn_recipe(give_diy)
 		otter_traded_dk = gate_dk
 		otter_visible = false
 		return {"ok": true, "reward_kind": "diy", "recipe_id": give_diy}

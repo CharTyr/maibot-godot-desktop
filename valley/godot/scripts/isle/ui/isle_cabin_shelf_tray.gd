@@ -47,6 +47,8 @@ var _cubby_rects: Array[Dictionary] = [] # [{idx, rect, entry}]
 var _dye_rects: Array[Dictionary] = [] # [{dye, rect}]
 var _store_cta_rect: Rect2 = Rect2()
 var _cta_rect: Rect2 = Rect2()
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 
 
 func _ready() -> void:
@@ -111,6 +113,11 @@ func refresh_entries(p_entries: Array[Dictionary], p_wallet_total: int) -> void:
 		var alt := _first_available_index()
 		if alt >= 0:
 			selected_index = alt
+	if selected_index >= 0:
+		_page = selected_index / _per_page()
+	else:
+		_page = 0
+	_layout_dirty = true
 	_compute_layout()
 	queue_redraw()
 
@@ -119,6 +126,13 @@ func close_tray() -> void:
 	if not is_open:
 		return
 	is_open = false
+	_cubby_rects.clear()
+	_dye_rects.clear()
+	_fitting_rect = Rect2()
+	_prev_rect = Rect2()
+	_next_rect = Rect2()
+	_store_cta_rect = Rect2()
+	_cta_rect = Rect2()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -250,6 +264,8 @@ func _compute_layout() -> void:
 		_store_cta_rect = Rect2(_cta_rect.position.x - 5.0 - st_w, _cta_rect.position.y, st_w, cta_h)
 	else:
 		_store_cta_rect = Rect2()
+	_layout_dirty = false
+	_layout_vp_size = vs
 
 
 func _is_selected_dye_owned() -> bool:
@@ -312,29 +328,43 @@ func _select_index(idx: int) -> void:
 	queue_redraw()
 
 
-func _gui_input(event: InputEvent) -> void:
-	if not is_open:
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_open or not visible:
 		return
-	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		var vp := get_viewport()
+		if vp != null:
+			var fo := vp.gui_get_focus_owner()
+			if fo is LineEdit or fo is TextEdit:
+				return
 		var kc := (event as InputEventKey).keycode
 		if kc == KEY_ESCAPE:
 			ValleyPocketUiTheme.play_sfx("close", self)
 			close_tray()
-			accept_event()
+			if vp != null:
+				vp.set_input_as_handled()
 			return
 		if kc == KEY_LEFT or kc == KEY_A:
 			_select_index(posmod(selected_index - 1, maxi(1, entries.size())))
-			accept_event()
+			if vp != null:
+				vp.set_input_as_handled()
 			return
 		if kc == KEY_RIGHT or kc == KEY_D:
 			_select_index(posmod(selected_index + 1, maxi(1, entries.size())))
-			accept_event()
+			if vp != null:
+				vp.set_input_as_handled()
 			return
 		if kc == KEY_ENTER or kc == KEY_KP_ENTER:
 			_trigger_buy_selected()
-			accept_event()
+			if vp != null:
+				vp.set_input_as_handled()
 			return
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not is_open:
+		return
+	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -424,10 +454,19 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 
 
+static func _dye_swatch_color(dv: int) -> Color:
+	var idx := clampi(dv, 0, Maker.RAMPS.size() - 1)
+	var ramp: Array = Maker.RAMPS[idx]
+	if ramp.size() >= 3:
+		return Color.hex((int(ramp[2]) << 8) | 0xFF)
+	return Color("#EAE2CF")
+
+
 func _draw() -> void:
 	if not is_open:
 		return
-	_compute_layout()
+	if _layout_dirty or _layout_vp_size != size:
+		_compute_layout()
 	var f := M.get_body_font()
 	if f == null:
 		return
@@ -458,7 +497,7 @@ func _draw() -> void:
 				var dd := _dye_rects[di]
 				var dv := int(dd["dye"])
 				var dr := dd["rect"] as Rect2
-				var dcol := Color(String(Maker.DYES[clampi(dv, 0, Maker.DYES.size() - 1)]["main"]))
+				var dcol := _dye_swatch_color(dv)
 				var is_ds := (dv == cur_d)
 				var is_dh := _kstate.is_hovered("sdye_%d" % di)
 				M._draw_round_box(self, dr, dcol, M.COL_HOT if is_ds else (M.COL_INK_DEEP if is_dh else M.COL_LINE), 2 if is_ds else 1, 5)

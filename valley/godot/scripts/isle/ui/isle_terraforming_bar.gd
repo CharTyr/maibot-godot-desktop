@@ -58,7 +58,9 @@ var _btn_design_prev: Rect2 = Rect2()
 var _btn_design_next: Rect2 = Rect2()
 var _hover_swatch_name: String = ""
 var _kstate: M.KeycapState = M.KeycapState.new()
-var _design_thumb_cache: Dictionary = {} # hex_key -> ImageTexture
+var _design_thumb_cache: Dictionary = {} # design_key -> ImageTexture
+var _layout_sig: String = ""
+const _MAX_DESIGN_THUMB_CACHE := 64
 
 
 func _ready() -> void:
@@ -95,14 +97,6 @@ func _is_blocked_by_modal() -> bool:
 	return false
 
 
-func _normalize_point(pt: Vector2) -> Vector2:
-	if size.x > 10.0 and size.y > 10.0 and (pt.x > size.x or pt.y > size.y):
-		var ur := _resolve_ui_root()
-		if ur != null and ur.has_method("screen_to_ui"):
-			return ur.call("screen_to_ui", pt) as Vector2
-	return pt
-
-
 func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {
 		"road": _btn_road,
@@ -130,10 +124,8 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
-		var mp := _normalize_point(mm.position)
-		var norm_ev := mm.duplicate() as InputEventMouseMotion
-		norm_ev.position = mp
-		_kstate.update(self, norm_ev, _collect_hit_rects())
+		var mp := mm.position
+		_kstate.update(self, mm, _collect_hit_rects())
 		var next_tip := ""
 		if _swatch_open:
 			for sw in _swatch_rects:
@@ -152,10 +144,8 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
-		var mp := _normalize_point(mb.position)
-		var norm_mb := mb.duplicate() as InputEventMouseButton
-		norm_mb.position = mp
-		_kstate.update(self, norm_mb, _collect_hit_rects())
+		var mp := mb.position
+		_kstate.update(self, mb, _collect_hit_rects())
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 			if hit_test_point(mp):
 				if handle_click(mp):
@@ -168,13 +158,22 @@ func _input(event: InputEvent) -> void:
 				queue_redraw()
 
 
-func set_bar_active(active: bool) -> void:
-	if active == is_active and visible == active:
+func set_bar_state(active: bool, target_ok: bool) -> void:
+	var prev_valid := target_valid
+	target_valid = target_ok
+	if active != is_active:
+		set_bar_active(active)
+	elif active and prev_valid != target_ok:
 		queue_redraw()
+
+
+func set_bar_active(active: bool) -> void:
+	if active == is_active:
 		return
 	is_active = active
 	_swatch_open = false
 	_hover_swatch_name = ""
+	_layout_sig = ""
 	_kstate.reset(self)
 	if active:
 		visible = true
@@ -182,6 +181,7 @@ func set_bar_active(active: bool) -> void:
 		IsleMotionScript.animate_modal_open(self, IsleMotionScript.TERRAFORM_BAR_IN_DUR_S)
 		queue_redraw()
 	else:
+		_design_thumb_cache.clear()
 		IsleMotionScript.animate_modal_close(self, Callable(), IsleMotionScript.TERRAFORM_BAR_OUT_DUR_S)
 
 
@@ -247,10 +247,9 @@ func hit_test_point(pt: Vector2) -> bool:
 	if not is_active or not visible:
 		return false
 	_compute_layout()
-	var p := _normalize_point(pt)
-	if _bar_rect.has_point(p):
+	if _bar_rect.has_point(pt):
 		return true
-	if _swatch_open and _swatch_pop_rect.has_point(p):
+	if _swatch_open and _swatch_pop_rect.has_point(pt):
 		return true
 	return false
 
@@ -259,7 +258,6 @@ func handle_click(mp: Vector2) -> bool:
 	if not is_active or not visible:
 		return false
 	_compute_layout()
-	mp = _normalize_point(mp)
 	if _swatch_open:
 		if _btn_design_prev.size.x > 0.0 and _btn_design_prev.has_point(mp):
 			if _design_page > 0:
@@ -403,7 +401,7 @@ func _swatch_for_kind(pk: int) -> Dictionary:
 func _get_design_thumb(sd: Dictionary) -> ImageTexture:
 	var kind_s := String(sd.get("kind", "s16"))
 	var px_hex := String(sd.get("px", ""))
-	var ck := "%s|%s" % [kind_s, px_hex.substr(0, 48)]
+	var ck := "%s|%s|%d|%d" % [kind_s, String(sd.get("id", "")), px_hex.length(), px_hex.hash()]
 	if _design_thumb_cache.has(ck):
 		return _design_thumb_cache[ck] as ImageTexture
 	var dim := 32 if kind_s == "p32" else 16
@@ -416,6 +414,8 @@ func _get_design_thumb(sd: Dictionary) -> ImageTexture:
 			var ci := clampi(int(px_arr[(y * ds) * dim + (x * ds)]) if ((y * ds) * dim + (x * ds)) < px_arr.size() else 0, 0, 15)
 			img.set_pixel(x, y, Color(pal[ci]))
 	var tex := ImageTexture.create_from_image(img)
+	if _design_thumb_cache.size() >= _MAX_DESIGN_THUMB_CACHE:
+		_design_thumb_cache.clear()
 	_design_thumb_cache[ck] = tex
 	return tex
 
@@ -424,14 +424,18 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
+	var slots_arr := _get_design_slots()
+	var show_custom_row := _has_permit("permit_path_custom") and (_selected_path_kind() == IsleTileMapScript.PathKind.CUSTOM) and not slots_arr.is_empty()
+	var next_sig := "%d|%d|%d|%d|%d" % [int(vs.x), int(vs.y), 1 if show_custom_row else 0, _design_page, slots_arr.size()]
+	if next_sig == _layout_sig and _bar_rect.has_area():
+		return
+	_layout_sig = next_sig
 	_ui_tier = M.ui_tier(vs)
 	var is_hi_raw := (vs.x >= 960.0 and vs.y >= 600.0)
 	var is_tiny := (_ui_tier == M.TIER_TINY)
 	_is_compact = is_tiny
 	_show_labels = not is_tiny
 
-	var slots_arr := _get_design_slots()
-	var show_custom_row := _has_permit("permit_path_custom") and (_selected_path_kind() == IsleTileMapScript.PathKind.CUSTOM) and not slots_arr.is_empty()
 	_custom_slot_rects.clear()
 	_btn_design_prev = Rect2()
 	_btn_design_next = Rect2()
@@ -461,9 +465,8 @@ func _compute_layout() -> void:
 		_swatch_rects.clear()
 		var sw_y := py + pop_h - 29.0
 		for i in range(PATH_SWATCHES.size()):
-			var swd := PATH_SWATCHES[i].duplicate()
-			swd["rect"] = Rect2(px + 6.0 + float(i) * 30.0, sw_y, 26.0, 24.0)
-			_swatch_rects.append(swd)
+			var sw := PATH_SWATCHES[i]
+			_swatch_rects.append({"kind": sw["kind"], "name": sw["name"], "permit": sw["permit"], "c1": sw["c1"], "c2": sw["c2"], "rect": Rect2(px + 6.0 + float(i) * 30.0, sw_y, 26.0, 24.0)})
 		if show_custom_row:
 			_layout_custom_design_row(slots_arr, px, py + 4.0, pop_w, 22.0, 5)
 	elif not is_hi_raw:
@@ -499,9 +502,8 @@ func _compute_layout() -> void:
 		_swatch_rects.clear()
 		var sw_y := py + pop_h - 32.0
 		for i in range(PATH_SWATCHES.size()):
-			var swd := PATH_SWATCHES[i].duplicate()
-			swd["rect"] = Rect2(px + 6.0 + float(i) * 34.0, sw_y, 30.0, 26.0)
-			_swatch_rects.append(swd)
+			var sw := PATH_SWATCHES[i]
+			_swatch_rects.append({"kind": sw["kind"], "name": sw["name"], "permit": sw["permit"], "c1": sw["c1"], "c2": sw["c2"], "rect": Rect2(px + 6.0 + float(i) * 34.0, sw_y, 30.0, 26.0)})
 		if show_custom_row:
 			_layout_custom_design_row(slots_arr, px, py + 5.0, pop_w, 26.0, 5)
 	else:
@@ -525,9 +527,8 @@ func _compute_layout() -> void:
 		_swatch_rects.clear()
 		var sw_y := py + pop_h - 36.0
 		for i in range(PATH_SWATCHES.size()):
-			var swd := PATH_SWATCHES[i].duplicate()
-			swd["rect"] = Rect2(px + 8.0 + float(i) * 42.0, sw_y, 36.0, 30.0)
-			_swatch_rects.append(swd)
+			var sw := PATH_SWATCHES[i]
+			_swatch_rects.append({"kind": sw["kind"], "name": sw["name"], "permit": sw["permit"], "c1": sw["c1"], "c2": sw["c2"], "rect": Rect2(px + 8.0 + float(i) * 42.0, sw_y, 36.0, 30.0)})
 		if show_custom_row:
 			_layout_custom_design_row(slots_arr, px, py + 6.0, pop_w, 28.0, 5)
 

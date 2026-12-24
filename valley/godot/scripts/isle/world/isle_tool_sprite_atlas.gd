@@ -70,6 +70,7 @@ const TOOL_PALETTE_OVERRIDES: Dictionary = {
 	"pinwheel": {},
 	"uchiwa_fan": {},
 	"gift_sack": {},
+	"umbrella": {"T": Color("#FA947E"), "t": Color("#E05A48"), "v": Color("#A63830")},
 }
 
 const PAINT_RAMP_TRIPLETS: Dictionary = {
@@ -808,6 +809,36 @@ const TOOLS_28: Dictionary = {
 		"............................",
 		"............................",
 	],
+	"umbrella": [
+		"............................",
+		".............gg.............",
+		"...........TTTTTT...........",
+		"........TTTSSTTTttt.........",
+		"......TTTSSTTTTTttttt.......",
+		".....TTTSSTTTTtttttttt......",
+		"....TTTTTTttTTtttttttvv.....",
+		"...TTTTtttttTTtttttvvvvv....",
+		"...TTTttttttTTtttttvvvvv....",
+		"...vvttttt..vv..tttvvvvv....",
+		".............ww.............",
+		".............ww.............",
+		".............ww.............",
+		".............ww.............",
+		".............ww.............",
+		".............ww.............",
+		".............ww.............",
+		".............ww.............",
+		".............ww.............",
+		".............ww.............",
+		".............ww.............",
+		"............Www.............",
+		"..........Wwww..............",
+		"..........Www...............",
+		"...........uu...............",
+		"............................",
+		"............................",
+		"............................",
+	],
 }
 
 
@@ -819,6 +850,8 @@ static func _resolve_key(prop_id: String) -> String:
 	var pid := prop_id.strip_edges().to_lower()
 	if pid == "camp_axe":
 		return "camp_axe_iron"
+	if pid == "rain_umbrella":
+		return "umbrella"
 	return pid
 
 

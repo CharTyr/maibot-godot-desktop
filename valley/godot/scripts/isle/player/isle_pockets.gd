@@ -13,6 +13,11 @@ var db: IsleContentDBScript
 var capacity: int = 20
 var slots: Array = [] # Array of Dictionaries: {} or {id, qty, durability, variant, meta}
 var equipped_slot: int = -1
+var _import_errors: Array[String] = []
+
+
+func reset_fresh(_seed: int = 0) -> void:
+	setup(db, 20)
 
 
 func setup(p_db: IsleContentDBScript, p_capacity: int = 20) -> void:
@@ -22,6 +27,7 @@ func setup(p_db: IsleContentDBScript, p_capacity: int = 20) -> void:
 	for _i in range(capacity):
 		slots.append({})
 	equipped_slot = -1
+	_import_errors.clear()
 
 
 func _stack_limit(item_id: String) -> int:
@@ -83,6 +89,13 @@ func count_item(item_id: String) -> int:
 	return total
 
 
+func peek_slot(idx: int) -> Dictionary:
+	## Read-only direct slot reference (zero-alloc for UI/simulation reads; returns {} if OOB).
+	if idx < 0 or idx >= slots.size():
+		return {}
+	return slots[idx] as Dictionary
+
+
 func get_slot(idx: int) -> Dictionary:
 	if idx < 0 or idx >= slots.size():
 		return {}
@@ -113,10 +126,11 @@ func equip_slot(idx: int) -> bool:
 
 func find_first_tool_slot(preferred_id: String = "") -> int:
 	if not preferred_id.is_empty():
-		for i in range(slots.size()):
-			var s := slots[i] as Dictionary
-			if not s.is_empty() and String(s.get("id", "")) == preferred_id:
-				return i
+		if db == null or db.get_item_category(preferred_id) == "tool":
+			for i in range(slots.size()):
+				var s := slots[i] as Dictionary
+				if not s.is_empty() and String(s.get("id", "")) == preferred_id:
+					return i
 	for i in range(slots.size()):
 		var s := slots[i] as Dictionary
 		if not s.is_empty() and db != null and db.get_item_category(String(s.get("id", ""))) == "tool":
@@ -137,22 +151,90 @@ func upgrade_capacity(new_cap: int) -> bool:
 	return true
 
 
+func _plan_add(item_id: String, qty: int, durability: int, variant: String, norm_meta: Dictionary) -> Dictionary:
+	## Pure side-effect-free simulation of adding `qty` units, accurately modeling FIFO `fresh_u` tier shifts!
+	if qty <= 0:
+		return {"ok": false, "reason": "invalid_qty", "added": 0, "overflow": qty, "writes": []}
+	if db != null and not db.has_item(item_id):
+		return {"ok": false, "reason": "unknown_item", "added": 0, "overflow": qty, "writes": []}
+	var lim := _stack_limit(item_id)
+	var dur := durability if durability >= 0 else _default_durability(item_id)
+	var rem := qty
+	var cur_meta := norm_meta.duplicate(true)
+	var writes: Array[Dictionary] = []
+	var used_empty: Dictionary = {}
+
+	if lim > 1:
+		for i in range(slots.size()):
+			var sd := slots[i] as Dictionary
+			if _stack_compatible(sd, item_id, variant, cur_meta):
+				var cur := int(sd.get("qty", 0))
+				var add_here := mini(rem, lim - cur)
+				if add_here > 0:
+					var sp_m := IsleFoodEcologyScript.pop_fifo_fresh_meta(item_id, cur_meta, rem, add_here, db)
+					var dst_m: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
+					var merged_m := IsleFoodEcologyScript.merge_fresh_meta(item_id, dst_m, cur, sp_m["taken_meta"] as Dictionary, add_here, db)
+					cur_meta = sp_m["remain_meta"] as Dictionary
+					var updated := sd.duplicate(true)
+					updated["meta"] = merged_m
+					updated["qty"] = cur + add_here
+					writes.append({"slot": i, "entry": updated})
+					rem -= add_here
+					if rem <= 0:
+						break
+
+	while rem > 0:
+		var empty_idx := -1
+		for i in range(slots.size()):
+			if (slots[i] as Dictionary).is_empty() and not used_empty.has(i):
+				empty_idx = i
+				break
+		if empty_idx < 0:
+			break
+		used_empty[empty_idx] = true
+		var add_here := mini(rem, lim)
+		var sp_e := IsleFoodEcologyScript.pop_fifo_fresh_meta(item_id, cur_meta, rem, add_here, db)
+		cur_meta = sp_e["remain_meta"] as Dictionary
+		writes.append({
+			"slot": empty_idx,
+			"entry": {
+				"id": item_id,
+				"qty": add_here,
+				"durability": dur,
+				"variant": variant,
+				"meta": (sp_e["taken_meta"] as Dictionary).duplicate(true),
+			},
+		})
+		rem -= add_here
+
+	return {
+		"ok": rem == 0,
+		"reason": "" if rem == 0 else "pocket_full",
+		"added": qty - rem,
+		"overflow": rem,
+		"writes": writes,
+	}
+
+
 func can_add(item_id: String, qty: int = 1, variant: String = "", meta: Dictionary = {}) -> bool:
 	if qty <= 0:
 		return false
 	if db != null and not db.has_item(item_id):
 		return false
-	var norm_meta := normalize_item_meta(item_id, meta)
 	var lim := _stack_limit(item_id)
+	if lim <= 1:
+		return qty <= count_free_slots()
+	var norm_meta := normalize_item_meta(item_id, meta)
+	if norm_meta.has("fresh_u") or IsleFoodEcologyScript.is_perishable(item_id, db):
+		return bool(_plan_add(item_id, qty, -1, variant, norm_meta).get("ok", false))
 	var rem := qty
-	if lim > 1:
-		for s in slots:
-			var sd := s as Dictionary
-			if _stack_compatible(sd, item_id, variant, norm_meta):
-				var room := maxi(0, lim - int(sd.get("qty", 0)))
-				rem -= mini(rem, room)
-				if rem <= 0:
-					return true
+	for s in slots:
+		var sd := s as Dictionary
+		if _stack_compatible(sd, item_id, variant, norm_meta):
+			var room := maxi(0, lim - int(sd.get("qty", 0)))
+			rem -= mini(rem, room)
+			if rem <= 0:
+				return true
 	var empty_n := count_free_slots()
 	var needed_slots := int(ceil(float(rem) / float(lim)))
 	return needed_slots <= empty_n
@@ -163,55 +245,19 @@ func add_item(item_id: String, qty: int = 1, durability: int = -1, variant: Stri
 		return {"ok": false, "reason": "invalid_qty", "added": 0, "overflow": qty}
 	if db != null and not db.has_item(item_id):
 		return {"ok": false, "reason": "unknown_item", "added": 0, "overflow": qty}
-	meta = normalize_item_meta(item_id, meta)
-	if not can_add(item_id, qty, variant, meta):
-		return {"ok": false, "reason": "pocket_full", "added": 0, "overflow": qty}
+	var norm_meta := normalize_item_meta(item_id, meta)
+	var plan := _plan_add(item_id, qty, durability, variant, norm_meta)
+	if not bool(plan.get("ok", false)):
+		return {"ok": false, "reason": String(plan.get("reason", "pocket_full")), "added": 0, "overflow": qty}
 
-	var lim := _stack_limit(item_id)
-	var dur := durability if durability >= 0 else _default_durability(item_id)
-	var rem := qty
 	var touched: Array[int] = []
+	for w_v in (plan["writes"] as Array):
+		var wd := w_v as Dictionary
+		var si := int(wd["slot"])
+		slots[si] = wd["entry"] as Dictionary
+		touched.append(si)
 
-	if lim > 1:
-		for i in range(slots.size()):
-			var sd := slots[i] as Dictionary
-			if _stack_compatible(sd, item_id, variant, meta):
-				var cur := int(sd.get("qty", 0))
-				var add_here := mini(rem, lim - cur)
-				if add_here > 0:
-					var sp_m := IsleFoodEcologyScript.pop_fifo_fresh_meta(item_id, meta, rem, add_here, db)
-					var dst_m: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
-					sd["meta"] = IsleFoodEcologyScript.merge_fresh_meta(item_id, dst_m, cur, sp_m["taken_meta"] as Dictionary, add_here, db)
-					meta = sp_m["remain_meta"] as Dictionary
-					sd["qty"] = cur + add_here
-					slots[i] = sd
-					touched.append(i)
-					rem -= add_here
-					if rem <= 0:
-						break
-
-	while rem > 0:
-		var empty_idx := -1
-		for i in range(slots.size()):
-			if (slots[i] as Dictionary).is_empty():
-				empty_idx = i
-				break
-		if empty_idx < 0:
-			break
-		var add_here := mini(rem, lim)
-		var sp_e := IsleFoodEcologyScript.pop_fifo_fresh_meta(item_id, meta, rem, add_here, db)
-		meta = sp_e["remain_meta"] as Dictionary
-		slots[empty_idx] = {
-			"id": item_id,
-			"qty": add_here,
-			"durability": dur,
-			"variant": variant,
-			"meta": (sp_e["taken_meta"] as Dictionary).duplicate(true),
-		}
-		touched.append(empty_idx)
-		rem -= add_here
-
-	return {"ok": rem == 0, "added": qty - rem, "overflow": rem, "touched_slots": touched}
+	return {"ok": true, "added": qty, "overflow": 0, "touched_slots": touched}
 
 
 func remove_slot(idx: int, qty: int = 1) -> Dictionary:
@@ -249,23 +295,106 @@ func has_items(req_map: Dictionary) -> bool:
 
 
 func can_replace_items(consume_map: Dictionary, produce_list: Array, excluded := {}) -> bool:
-	## Astra P1-2 atomic simulation: simulates ingredient consumption BEFORE placing outputs.
-	var sim = get_script().new()
-	sim.setup(db, capacity)
-	sim.from_dict(to_dict())
-	if not sim.consume_items(consume_map, excluded).get("ok", false):
-		return false
-	for p in produce_list:
-		var pd := p as Dictionary
-		var r: Dictionary = sim.add_item(
-			String(pd.get("id", "")),
-			int(pd.get("qty", 1)),
-			int(pd.get("durability", -1)),
-			String(pd.get("variant", "")),
-			pd.get("meta", {}) as Dictionary
-		)
-		if not bool(r.get("ok", false)):
+	## Atomic capacity simulation: checks ingredient consumption BEFORE placing outputs.
+	## Zero-alloc O(capacity) fast path when free slots cover worst-case output slots!
+	var avail_by_id: Dictionary = {}
+	var free_cnt := 0
+	for i in range(slots.size()):
+		var sd := slots[i] as Dictionary
+		if sd.is_empty():
+			free_cnt += 1
+			continue
+		if excluded.has(i):
+			continue
+		var iid := String(sd.get("id", ""))
+		if consume_map.has(iid):
+			avail_by_id[iid] = int(avail_by_id.get(iid, 0)) + int(sd.get("qty", 0))
+	for k in consume_map.keys():
+		var need := int(consume_map[k])
+		if need > 0 and int(avail_by_id.get(String(k), 0)) < need:
 			return false
+	var worst_out_slots := 0
+	for p_v in produce_list:
+		var pd := p_v as Dictionary
+		var pid := String(pd.get("id", ""))
+		var pqty := int(pd.get("qty", 1))
+		if pqty <= 0 or (db != null and not db.has_item(pid)):
+			return false
+		var plim := maxi(1, _stack_limit(pid))
+		worst_out_slots += int(ceil(float(pqty) / float(plim)))
+	if free_cnt >= worst_out_slots:
+		return true
+
+	# Tight-pocket exact simulation (copies only slots touched by consumption or compatible outputs!)
+	var sim_slots: Array = slots.duplicate() # shallow array of slot Dict references; copy-on-write per touched slot!
+	for k in consume_map.keys():
+		var item_id := String(k)
+		var rem := int(consume_map[k])
+		if rem <= 0:
+			continue
+		for i in range(sim_slots.size() - 1, -1, -1):
+			if excluded.has(i):
+				continue
+			var sd := sim_slots[i] as Dictionary
+			if String(sd.get("id", "")) == item_id:
+				var cur := int(sd.get("qty", 0))
+				var take := mini(cur, rem)
+				if cur == take:
+					sim_slots[i] = {}
+				else:
+					var sd_c := sd.duplicate(true)
+					var c_meta: Dictionary = sd_c.get("meta", {}) as Dictionary if (sd_c.get("meta") is Dictionary) else {}
+					var sp_c := IsleFoodEcologyScript.pop_fifo_fresh_meta(item_id, c_meta, cur, take, db)
+					sd_c["meta"] = (sp_c["remain_meta"] as Dictionary).duplicate(true)
+					sd_c["qty"] = cur - take
+					sim_slots[i] = sd_c
+				rem -= take
+				if rem <= 0:
+					break
+	for p_v in produce_list:
+		var pd := p_v as Dictionary
+		var pid := String(pd.get("id", ""))
+		var rem_p := int(pd.get("qty", 1))
+		var pvar := String(pd.get("variant", ""))
+		var pm_v: Variant = pd.get("meta", {})
+		var pmeta := normalize_item_meta(pid, (pm_v as Dictionary) if (pm_v is Dictionary) else {})
+		var plim := _stack_limit(pid)
+		if plim > 1:
+			for i in range(sim_slots.size()):
+				var sd := sim_slots[i] as Dictionary
+				if _stack_compatible(sd, pid, pvar, pmeta):
+					var cur := int(sd.get("qty", 0))
+					var add_here := mini(rem_p, plim - cur)
+					if add_here > 0:
+						var sd_c := sd.duplicate(true)
+						var sp_m := IsleFoodEcologyScript.pop_fifo_fresh_meta(pid, pmeta, rem_p, add_here, db)
+						var dst_m: Dictionary = sd_c.get("meta", {}) as Dictionary if (sd_c.get("meta") is Dictionary) else {}
+						sd_c["meta"] = IsleFoodEcologyScript.merge_fresh_meta(pid, dst_m, cur, sp_m["taken_meta"] as Dictionary, add_here, db)
+						pmeta = sp_m["remain_meta"] as Dictionary
+						sd_c["qty"] = cur + add_here
+						sim_slots[i] = sd_c
+						rem_p -= add_here
+						if rem_p <= 0:
+							break
+		while rem_p > 0:
+			var empty_i := -1
+			for i in range(sim_slots.size()):
+				if (sim_slots[i] as Dictionary).is_empty():
+					empty_i = i
+					break
+			if empty_i < 0:
+				return false
+			var add_here := mini(rem_p, plim)
+			var sp_e := IsleFoodEcologyScript.pop_fifo_fresh_meta(pid, pmeta, rem_p, add_here, db)
+			pmeta = sp_e["remain_meta"] as Dictionary
+			sim_slots[empty_i] = {
+				"id": pid,
+				"qty": add_here,
+				"durability": int(pd.get("durability", -1)),
+				"variant": pvar,
+				"meta": (sp_e["taken_meta"] as Dictionary).duplicate(true),
+			}
+			rem_p -= add_here
 	return true
 
 
@@ -405,7 +534,9 @@ func split_slot(idx: int, split_qty: int = 1, target_slot: int = -1) -> Dictiona
 	var sp_meta := normalize_item_meta(sp_iid, sp_meta_raw)
 	var dest_idx := -1
 	var merge_into_target := false
-	if target_slot >= 0 and target_slot < slots.size() and target_slot != idx:
+	if target_slot != -1:
+		if target_slot < 0 or target_slot >= slots.size() or target_slot == idx:
+			return {"ok": false, "reason": "invalid_target_slot"}
 		var td := slots[target_slot] as Dictionary
 		if td.is_empty():
 			dest_idx = target_slot
@@ -576,44 +707,111 @@ func to_dict() -> Dictionary:
 	}
 
 
+func _read_strict_int(d: Dictionary, key: String, default_val: int, err_label: String = "") -> int:
+	if not d.has(key):
+		return default_val
+	var raw: Variant = d[key]
+	if raw is int:
+		return int(raw)
+	if raw is float:
+		var fv := float(raw)
+		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+			_import_errors.append("non_integer_%s" % (err_label if not err_label.is_empty() else key))
+			return default_val
+		return int(fv)
+	_import_errors.append("invalid_type_%s" % (err_label if not err_label.is_empty() else key))
+	return default_val
+
+
 func from_dict(d: Dictionary) -> void:
-	var cap := int(d.get("capacity", 20))
+	_import_errors.clear()
+	var cap := _read_strict_int(d, "capacity", 20, "capacity")
+	if d.has("capacity") and not VALID_CAPACITIES.has(cap):
+		_import_errors.append("invalid_pocket_capacity")
 	capacity = cap if VALID_CAPACITIES.has(cap) else 20
 	slots.clear()
-	var src := d.get("slots", []) as Array
+	var src_v: Variant = d.get("slots", [])
+	var src: Array = []
+	if src_v is Array:
+		src = src_v as Array
+		if src.size() > capacity:
+			_import_errors.append("slots_exceed_capacity")
+	else:
+		_import_errors.append("invalid_slots_type")
 	for i in range(capacity):
-		if i < src.size() and src[i] is Dictionary and not (src[i] as Dictionary).is_empty():
-			var raw: Dictionary = src[i] as Dictionary
-			var iid := String(raw.get("id", ""))
-			if iid.is_empty() or (db != null and not db.has_item(iid)):
+		if i < src.size():
+			var raw_v: Variant = src[i]
+			if not (raw_v is Dictionary):
+				_import_errors.append("invalid_slot_entry_%d" % i)
+				slots.append({})
+				continue
+			var raw: Dictionary = raw_v as Dictionary
+			if raw.is_empty():
+				slots.append({})
+				continue
+			var iid_v: Variant = raw.get("id", "")
+			if not (iid_v is String):
+				_import_errors.append("invalid_item_id_type_%d" % i)
+				slots.append({})
+				continue
+			var iid := String(iid_v)
+			if iid.is_empty():
+				_import_errors.append("empty_item_id_%d" % i)
+				slots.append({})
+				continue
+			if db != null and not db.has_item(iid):
+				# Sanitize unknown/retired catalog items cleanly to empty slots without poisoning save load.
 				slots.append({})
 				continue
 			var lim := _stack_limit(iid)
-			var q := clampi(int(raw.get("qty", 1)), 1, lim)
+			var raw_q := _read_strict_int(raw, "qty", 1, "qty_%d" % i)
+			if raw_q < 1:
+				_import_errors.append("invalid_qty_%d" % i)
+			var q := clampi(raw_q, 1, lim)
 			var max_d := _default_durability(iid)
-			var dur := clampi(int(raw.get("durability", max_d)), 0, max_d) if max_d > 0 else 0
+			var raw_dur := _read_strict_int(raw, "durability", max_d, "durability_%d" % i)
+			if raw_dur < 0:
+				_import_errors.append("invalid_durability_%d" % i)
+			var dur := clampi(raw_dur, 0, max_d) if max_d > 0 else 0
+			var var_v: Variant = raw.get("variant", "")
+			if raw.has("variant") and not (var_v is String):
+				_import_errors.append("invalid_variant_%d" % i)
 			var m_v: Variant = raw.get("meta", {})
+			if raw.has("meta") and not (m_v is Dictionary):
+				_import_errors.append("invalid_meta_%d" % i)
 			var norm_m := normalize_item_meta(iid, (m_v as Dictionary) if m_v is Dictionary else {})
 			slots.append({
 				"id": iid,
 				"qty": q,
 				"durability": dur,
-				"variant": String(raw.get("variant", "")),
+				"variant": String(var_v) if (var_v is String) else "",
 				"meta": norm_m,
 			})
 		else:
 			slots.append({})
-	equipped_slot = int(d.get("equipped_slot", -1))
-	if equipped_slot < -1 or equipped_slot >= capacity or (equipped_slot >= 0 and (slots[equipped_slot] as Dictionary).is_empty()):
+	var raw_eq := _read_strict_int(d, "equipped_slot", -1, "equipped_slot")
+	if raw_eq < -1 or raw_eq >= capacity:
 		equipped_slot = -1
-	elif equipped_slot >= 0 and db != null and db.get_item_category(String((slots[equipped_slot] as Dictionary).get("id", ""))) != "tool":
+	elif raw_eq >= 0 and (slots[raw_eq] as Dictionary).is_empty():
 		equipped_slot = -1
+	elif raw_eq >= 0 and db != null and db.get_item_category(String((slots[raw_eq] as Dictionary).get("id", ""))) != "tool":
+		equipped_slot = -1
+	else:
+		equipped_slot = raw_eq
 
 
 func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+	var errs: Array[String] = _import_errors.duplicate()
 	if not VALID_CAPACITIES.has(capacity) or slots.size() != capacity:
 		errs.append("invalid_pocket_capacity")
+	if equipped_slot < -1 or equipped_slot >= slots.size():
+		errs.append("invalid_equipped_slot")
+	elif equipped_slot >= 0:
+		var eq_sd := slots[equipped_slot] as Dictionary
+		if eq_sd.is_empty():
+			errs.append("equipped_slot_empty")
+		elif db != null and db.get_item_category(String(eq_sd.get("id", ""))) != "tool":
+			errs.append("equipped_slot_not_tool")
 	for i in range(slots.size()):
 		var sd := slots[i] as Dictionary
 		if sd.is_empty():

@@ -84,6 +84,8 @@ static func _store_colors(draft: Dictionary, slot: String, styles: Dictionary) -
 			style.erase(key)
 	if not style.is_empty():
 		styles[id] = style
+	else:
+		styles.erase(id)
 
 
 static func _load_colors(draft: Dictionary, slot: String) -> void:
@@ -148,7 +150,9 @@ static func join(spec: Dictionary) -> Dictionary:
 static func normalize_styles(styles: Variant, poses: Array, dye_count: int) -> bool:
 	if not styles is Dictionary:
 		return false
-	for id in styles:
+	var keys: Array = (styles as Dictionary).keys()
+	var pending_legacy_boots: Variant = null
+	for id in keys:
 		if not id is String or id.is_empty() or not styles[id] is Dictionary:
 			return false
 		var owner := "outfit" if id == BASE else ("shoes" if id == BASE_SHOES else "")
@@ -157,14 +161,17 @@ static func normalize_styles(styles: Variant, poses: Array, dye_count: int) -> b
 				owner = slot
 		if owner.is_empty():
 			return false
+		var entry: Dictionary = styles[id] as Dictionary
 		var legacy_boots: Variant = null
-		for key in styles[id].keys():
-			var value: Variant = styles[id][key]
+		for key in entry.keys():
+			if not (key is String):
+				return false
+			var value: Variant = entry[key]
 			if key == "pixels":
 				if not Ink.valid(value, poses):
 					return false
 			elif key == "targets":
-				var pixels: Variant = styles[id].get("pixels", {})
+				var pixels: Variant = entry.get("pixels", {})
 				if not Ink.valid(pixels, poses) or not Ink.valid_targets(value, pixels, false):
 					return false
 			elif key == "swaps":
@@ -173,36 +180,41 @@ static func normalize_styles(styles: Variant, poses: Array, dye_count: int) -> b
 				var swaps := {}
 				for color in value:
 					swaps[color.to_lower()] = value[color].to_lower()
-				styles[id][key] = swaps
+				entry[key] = swaps
 			elif key == "ugc":
 				if not _valid_ugc_payload(value):
 					return false
-				styles[id][key] = {
+				entry[key] = {
 					"kind": String((value as Dictionary)["kind"]),
 					"px": String((value as Dictionary)["px"]).to_lower(),
 				}
 			elif key == "boots" and owner == "outfit":
 				# 兼容旧版将鞋色存在上衣样式里的造型码，自动无损迁移到默认短靴样式
 				if Ink.is_rgb(value):
-					legacy_boots = value.to_lower()
-				elif (value is int or value is float) and is_finite(value) and value >= 0 and value < dye_count and int(value) == value:
+					legacy_boots = String(value).to_lower()
+				elif typeof(value) in [TYPE_INT, TYPE_FLOAT] and is_finite(float(value)) and float(value) >= 0.0 and float(value) < float(dye_count) and float(int(value)) == float(value):
 					legacy_boots = int(value)
 				else:
 					return false
-				styles[id].erase(key)
+				entry.erase(key)
 			elif key not in DYES[owner]:
 				return false
 			elif Ink.is_rgb(value):
-				styles[id][key] = value.to_lower()
-			elif (value is int or value is float) and is_finite(value) and value >= 0 and value < dye_count and int(value) == value:
-				styles[id][key] = int(value)
+				entry[key] = String(value).to_lower()
+			elif typeof(value) in [TYPE_INT, TYPE_FLOAT] and is_finite(float(value)) and float(value) >= 0.0 and float(value) < float(dye_count) and float(int(value)) == float(value):
+				entry[key] = int(value)
 			else:
 				return false
-		if legacy_boots != null:
-			var sh_st: Dictionary = styles.get(BASE_SHOES, {})
-			if not sh_st.has("boots"):
-				sh_st["boots"] = legacy_boots
-				styles[BASE_SHOES] = sh_st
+		if legacy_boots != null and pending_legacy_boots == null:
+			pending_legacy_boots = legacy_boots
+	if pending_legacy_boots != null:
+		var raw_sh: Variant = styles.get(BASE_SHOES, null)
+		if raw_sh != null and not (raw_sh is Dictionary):
+			return false
+		var sh_st: Dictionary = (raw_sh as Dictionary) if raw_sh is Dictionary else {}
+		if not sh_st.has("boots"):
+			sh_st["boots"] = pending_legacy_boots
+			styles[BASE_SHOES] = sh_st
 	return true
 
 

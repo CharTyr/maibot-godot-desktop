@@ -36,7 +36,6 @@ const LEAF_POST_ORDER: Array[String] = [
 	"res://scripts/valley_character_nb_garments.gd",
 	"res://scripts/valley_character_limbs.gd",
 	"res://scripts/resident_stride.gd",
-	"res://scripts/valley_character_validator.gd",
 	"res://scripts/valley_character_registry.gd",
 	"res://scripts/valley_palette_mesh.gd",
 	"res://scripts/valley_physics_contract.gd",
@@ -168,9 +167,6 @@ func _init() -> void:
 	var e_args := OS.get_cmdline_args()
 	for ea in e_args:
 		if ea == "--check-only" or ea == "-s" or ea == "--script" or ea.begins_with("--script="):
-			return
-	for ua in OS.get_cmdline_user_args():
-		if ua in ["--legacy-world", "--verify-pipeline", "--rpc-daemon-test"] or ua.begins_with("--dev-scene"):
 			return
 	_pinned = prewarm_leaf_first()
 

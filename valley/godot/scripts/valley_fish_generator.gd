@@ -5,11 +5,19 @@ extends RefCounted
 
 const DEFAULT_SPECIES_PATH: String = "res://assets/gameplay/fish_species.json"
 const VALID_VARIANTS: PackedStringArray = ["normal", "albino", "melanistic", "gold", "spotted"]
+const DEFAULT_VARIANT_DEFS: Dictionary = {
+	"normal": {"label_zh": "常见纹色", "price_mult": 1.0, "rare": false},
+	"albino": {"label_zh": "月白变异", "price_mult": 1.35, "rare": true},
+	"melanistic": {"label_zh": "墨影变异", "price_mult": 1.35, "rare": true},
+	"gold": {"label_zh": "流金变异", "price_mult": 1.45, "rare": true},
+	"spotted": {"label_zh": "星斑变异", "price_mult": 1.3, "rare": true},
+}
 
 var species_by_id: Dictionary = {}
 var species_order: Array[String] = []
-var variant_defs: Dictionary = {}
+var variant_defs: Dictionary = DEFAULT_VARIANT_DEFS.duplicate(true)
 var _loaded: bool = false
+var _load_attempted: bool = false
 
 
 func _init(auto_load: bool = true) -> void:
@@ -20,8 +28,9 @@ func _init(auto_load: bool = true) -> void:
 func load_species_catalog(path: String = DEFAULT_SPECIES_PATH) -> Dictionary:
 	species_by_id.clear()
 	species_order.clear()
-	variant_defs.clear()
+	variant_defs = DEFAULT_VARIANT_DEFS.duplicate(true)
 	_loaded = false
+	_load_attempted = true
 
 	if not FileAccess.file_exists(path):
 		return {"ok": false, "reason": "species_file_missing", "count": 0}
@@ -32,7 +41,7 @@ func load_species_catalog(path: String = DEFAULT_SPECIES_PATH) -> Dictionary:
 	var root_d: Dictionary = parsed
 
 	var raw_vars: Variant = root_d.get("variants", {})
-	if raw_vars is Dictionary:
+	if raw_vars is Dictionary and not (raw_vars as Dictionary).is_empty():
 		variant_defs = (raw_vars as Dictionary).duplicate(true)
 
 	var raw_list: Variant = root_d.get("species", [])
@@ -52,7 +61,7 @@ func load_species_catalog(path: String = DEFAULT_SPECIES_PATH) -> Dictionary:
 
 
 func ensure_loaded() -> void:
-	if not _loaded:
+	if not _loaded and not _load_attempted:
 		load_species_catalog(DEFAULT_SPECIES_PATH)
 
 
@@ -207,6 +216,36 @@ static func _classify_size(length_mm: int, min_mm: int, common_mm: int, max_mm: 
 	return "common"
 
 
+static func _resolve_fish_bounds(sp: Dictionary) -> Dictionary:
+	var min_mm: int = maxi(10, int(sp.get("min_mm", int(roundf(float(sp.get("cm_min", 15.0)) * 10.0)))))
+	var max_mm: int = maxi(min_mm + 20, int(sp.get("max_mm", int(roundf(float(sp.get("cm_max", 35.0)) * 10.0)))))
+	var default_common: int = clampi(int(roundf(lerpf(float(min_mm), float(max_mm), 0.42))), min_mm, max_mm)
+	var common_mm: int = clampi(int(sp.get("common_mm", default_common)), min_mm, max_mm)
+	var base_p: int = maxi(1, int(sp.get("base_price", int(sp.get("price", 200)))))
+	return {"min_mm": min_mm, "common_mm": common_mm, "max_mm": max_mm, "base_p": base_p}
+
+
+func _get_variant_info(pattern_variant: String) -> Dictionary:
+	if variant_defs.has(pattern_variant) and variant_defs[pattern_variant] is Dictionary:
+		return variant_defs[pattern_variant] as Dictionary
+	if DEFAULT_VARIANT_DEFS.has(pattern_variant):
+		return DEFAULT_VARIANT_DEFS[pattern_variant] as Dictionary
+	return {}
+
+
+func _compute_sell_price_for_bounds(base_p: int, length_mm: int, min_mm: int, common_mm: int, max_mm: int, pattern_variant: String) -> int:
+	# 售价以鱼种为主，体长仅带来小幅浮动（约 -10% ~ +16%）
+	var size_ratio: float = 0.0
+	if length_mm >= common_mm:
+		size_ratio = clampf(float(length_mm - common_mm) / maxf(1.0, float(max_mm - common_mm)), 0.0, 1.0)
+	else:
+		size_ratio = -clampf(float(common_mm - length_mm) / maxf(1.0, float(common_mm - min_mm)), 0.0, 1.0)
+	var size_mult: float = 1.0 + (size_ratio * 0.16 if size_ratio >= 0.0 else size_ratio * 0.10)
+	var v_info: Dictionary = _get_variant_info(pattern_variant)
+	var var_mult: float = float(v_info.get("price_mult", 1.0))
+	return maxi(1, int(roundf(float(base_p) * size_mult * var_mult)))
+
+
 func compute_sell_price(species_id: String, length_mm: int, pattern_variant: String) -> int:
 	ensure_loaded()
 	if not species_by_id.has(species_id):
@@ -216,18 +255,7 @@ func compute_sell_price(species_id: String, length_mm: int, pattern_variant: Str
 	var min_mm: int = maxi(1, int(sp.get("min_mm", 100)))
 	var common_mm: int = maxi(min_mm, int(sp.get("common_mm", 200)))
 	var max_mm: int = maxi(common_mm + 1, int(sp.get("max_mm", 350)))
-
-	# 售价以鱼种为主，体长仅带来小幅浮动（约 -10% ~ +16%）
-	var size_ratio: float = 0.0
-	if length_mm >= common_mm:
-		size_ratio = clampf(float(length_mm - common_mm) / maxf(1.0, float(max_mm - common_mm)), 0.0, 1.0)
-	else:
-		size_ratio = -clampf(float(common_mm - length_mm) / maxf(1.0, float(common_mm - min_mm)), 0.0, 1.0)
-	var size_mult: float = 1.0 + (size_ratio * 0.16 if size_ratio >= 0.0 else size_ratio * 0.10)
-
-	var v_info: Dictionary = variant_defs.get(pattern_variant, {}) if variant_defs.get(pattern_variant, null) is Dictionary else {}
-	var var_mult: float = float(v_info.get("price_mult", 1.0))
-	return maxi(1, int(roundf(float(base_p) * size_mult * var_mult)))
+	return _compute_sell_price_for_bounds(base_p, length_mm, min_mm, common_mm, max_mm, pattern_variant)
 
 
 func generate_fish(
@@ -250,15 +278,14 @@ func generate_specimen_from_spec(
 ) -> Dictionary:
 	## Reusable procedural fish specimen generator for ANY species catalog (legacy OR ACNH Isle!).
 	## Deterministic 3-stream RNG: (1) bell-curve length_mm, (2) decoupled 5-variant pattern, (3) morph ratios & price.
-	ensure_loaded()
 	if sp.is_empty():
 		return {}
 	var species_id: String = String(sp.get("id", sp.get("species_id", "fish_unknown"))).strip_edges()
-	var min_mm: int = maxi(10, int(sp.get("min_mm", int(roundf(float(sp.get("cm_min", 15.0)) * 10.0)))))
-	var max_mm: int = maxi(min_mm + 20, int(sp.get("max_mm", int(roundf(float(sp.get("cm_max", 35.0)) * 10.0)))))
-	var default_common: int = clampi(int(roundf(lerpf(float(min_mm), float(max_mm), 0.42))), min_mm, max_mm)
-	var common_mm: int = clampi(int(sp.get("common_mm", default_common)), min_mm, max_mm)
-	var base_p: int = maxi(1, int(sp.get("base_price", int(sp.get("price", 200)))))
+	var bnd: Dictionary = _resolve_fish_bounds(sp)
+	var min_mm: int = int(bnd["min_mm"])
+	var common_mm: int = int(bnd["common_mm"])
+	var max_mm: int = int(bnd["max_mm"])
+	var base_p: int = int(bnd["base_p"])
 
 	# 相互独立的随机流：流 1 体长，流 2 变异花纹，流 3 形态微调比例
 	var rng_len: RandomNumberGenerator = _make_rng(species_id + ":length", fish_seed, 11)
@@ -277,16 +304,8 @@ func generate_specimen_from_spec(
 	var pattern_density: float = snappedf(rng_morph.randf_range(0.25, 0.95), 0.001)
 	var color_shift: float = snappedf(rng_morph.randf_range(-0.08, 0.08), 0.001)
 
-	# 售价以鱼种基准价为主，体长小幅浮动（-10% ~ +16%）再乘稀有纹色倍率
-	var size_ratio: float = 0.0
-	if length_mm >= common_mm:
-		size_ratio = clampf(float(length_mm - common_mm) / maxf(1.0, float(max_mm - common_mm)), 0.0, 1.0)
-	else:
-		size_ratio = -clampf(float(common_mm - length_mm) / maxf(1.0, float(common_mm - min_mm)), 0.0, 1.0)
-	var size_mult: float = 1.0 + (size_ratio * 0.16 if size_ratio >= 0.0 else size_ratio * 0.10)
-	var v_info: Dictionary = variant_defs.get(variant, {}) if variant_defs.get(variant, null) is Dictionary else {}
-	var var_mult: float = float(v_info.get("price_mult", 1.0))
-	var sell_price: int = maxi(1, int(roundf(float(base_p) * size_mult * var_mult)))
+	var sell_price: int = _compute_sell_price_for_bounds(base_p, length_mm, min_mm, common_mm, max_mm, variant)
+	var v_info: Dictionary = _get_variant_info(variant)
 	var variant_label: String = String(v_info.get("label_zh", "常见纹色"))
 	var is_rare_var: bool = (variant != "normal")
 
@@ -317,22 +336,45 @@ func generate_specimen_from_spec(
 	}
 
 
-func reconstruct_from_state(state_d: Dictionary) -> Dictionary:
+func reconstruct_from_state(state_d: Dictionary, species_spec_override: Dictionary = {}) -> Dictionary:
 	var sid: String = String(state_d.get("species_id", "")).strip_edges()
+	if sid.is_empty() and not species_spec_override.is_empty():
+		sid = String(species_spec_override.get("id", species_spec_override.get("species_id", ""))).strip_edges()
 	if sid.is_empty():
 		return {}
 	var f_seed: int = int(state_d.get("seed", 0))
 	var saved_var: String = String(state_d.get("pattern_variant", ""))
 	var p_caught: bool = bool(state_d.get("player_caught", false))
-	var spec: Dictionary = generate_fish(sid, f_seed, p_caught, saved_var)
+	var src_sp: Dictionary = species_spec_override
+	var spec: Dictionary = {}
+	if not src_sp.is_empty():
+		spec = generate_specimen_from_spec(src_sp, f_seed, p_caught, saved_var)
+	else:
+		ensure_loaded()
+		if species_by_id.has(sid):
+			src_sp = species_by_id[sid] as Dictionary
+			spec = generate_specimen_from_spec(src_sp, f_seed, p_caught, saved_var)
 	if spec.is_empty():
 		return {}
 	if state_d.has("length_mm"):
-		spec["length_mm"] = int(state_d["length_mm"])
-		spec["length_cm"] = snappedf(float(spec["length_mm"]) / 10.0, 0.1)
+		var ov_len: int = int(state_d["length_mm"])
+		spec["length_mm"] = ov_len
+		spec["length_cm"] = snappedf(float(ov_len) / 10.0, 0.1)
+		var bnd: Dictionary = _resolve_fish_bounds(src_sp)
+		spec["size_class"] = _classify_size(ov_len, int(bnd["min_mm"]), int(bnd["common_mm"]), int(bnd["max_mm"]))
 	if state_d.has("sell_price"):
 		spec["sell_price"] = int(state_d["sell_price"])
 	return spec
+
+
+static func _handheld_prop_for_fish(specimen: Dictionary) -> String:
+	var var_s: String = String(specimen.get("pattern_variant", "normal")).strip_edges().to_lower()
+	var pal: String = String(specimen.get("palette_ramp", "")).strip_edges().to_lower()
+	if var_s == "gold" or pal in ["brass_gold", "wall_butter", "roof_honey_thatch", "fabric_ochre"]:
+		return "caught_fish_gold"
+	if pal in ["fabric_coral", "roof_berry_red", "roof_terracotta", "wall_blush"]:
+		return "caught_fish_coral"
+	return "caught_fish_teal"
 
 
 func build_fish_item_spec(
@@ -357,7 +399,7 @@ func build_fish_item_spec(
 		"title": title_s,
 		"block_id": "prop_bread_basket",
 		"variant": "default",
-		"handheld_prop": "croissant",
+		"handheld_prop": _handheld_prop_for_fish(specimen),
 		"owner_scope": "private",
 		"owner_id": owner_id,
 		"creator_id": actor_id,

@@ -49,9 +49,13 @@ var seasonal_events: Variant = null
 var _derby_pill_rect: Rect2 = Rect2()
 var _sleep_pill_rect: Rect2 = Rect2()
 var _place_banner: Dictionary = {}
+var _place_banner_tokens: Array = []
 var _place_banner_rect: Rect2 = Rect2()
 var _fish_charge_state: Dictionary = {} # {active, ratio, valid, dist_m}
 var _last_catch_card_rect: Rect2 = Rect2()
+var _last_toast_rect: Rect2 = Rect2()
+var _last_whisper_rect: Rect2 = Rect2()
+var _last_fish_charge_rect: Rect2 = Rect2()
 
 var minimap_mode: int = 0 # 0=always, 1=while_moving, 2=hidden
 var is_raining: bool = false
@@ -90,8 +94,12 @@ var _wake_btn: MBtn
 var _place_cancel_btn: MBtn
 
 var _minimap_tex: ImageTexture = null
+var _minimap_img: Image = null
+var _minimap_bytes: PackedByteArray = PackedByteArray()
+var _minimap_ver_sig: String = ""
 var _minimap_rect: Rect2 = Rect2()
 var _toast_text: String = ""
+var _toast_tokens: Array = []
 var _toast_ttl: float = 0.0
 var _toast_vis_t: float = 0.0
 var _autosave_label: String = "已自动保存"
@@ -113,9 +121,11 @@ var _ui_pixel_scale: int = 1
 var _last_layout_size: Vector2 = Vector2.ZERO
 var _last_draw_sig: int = -1
 var _last_applied_chrome_alpha: float = -1.0
+var _last_room_light_on: bool = true
 var _miles_led_check_acc: float = 1.0
 var _cached_miles_led: bool = false
 var _top_left_next_x: float = 16.0
+var _banners_dirty: bool = true
 
 
 func set_host_window_size(win_sz: Vector2, px_scale: int) -> void:
@@ -153,15 +163,40 @@ func get_catch_card_rect() -> Rect2:
 	return _last_catch_card_rect
 
 
+func _get_top_left_buttons() -> Array[MBtn]:
+	return [_phone_btn, book_btn, _focus_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn]
+
+
+func _compute_clock_rect() -> Rect2:
+	if clock == null:
+		return Rect2()
+	var m := M.SP_8 if _is_compact else M.SP_16
+	if _is_pixel_desktop():
+		return Rect2(m, roundf(size.y - m - 40.0), 128.0, 40.0)
+	if _is_compact:
+		var dt := clock.get_datetime()
+		var hm := clock.get_time_hm_string()
+		var mon := int(dt.get("month", 6))
+		var day_n := int(dt.get("day", 1))
+		var wd := db.get_weekday_zh(int(dt.get("weekday", 0))) if db != null else ""
+		var label := "%s · %d/%d %s" % [hm, mon, day_n, wd.substr(1) if wd.length() > 1 else wd]
+		var cw := roundf(maxf(140.0, M.measure_text_px(label, 12) + 38.0))
+		return Rect2(m, roundf(size.y - m - 30.0), cw, 30.0)
+	return Rect2(m, roundf(size.y - m - 66.0), 214.0, 66.0)
+
+
 func get_obstacle_rects() -> Array[Rect2]:
 	## Returns currently visible HUD button/module rectangles so IsleWorldBubbleOverlay avoids overlapping UI chrome.
 	var out: Array[Rect2] = []
 	if modal_blocking:
 		return out
 	if _chrome_alpha > 0.15:
-		for b in [_phone_btn, book_btn, _focus_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _wake_btn, _place_cancel_btn]:
+		for b in _get_top_left_buttons():
 			if b != null and b.visible and b.size.x > 1.0 and b.size.y > 1.0:
 				out.append(Rect2(b.position, b.size))
+		for b2 in [_pockets_btn, _tools_btn, _wake_btn, _place_cancel_btn]:
+			if b2 != null and b2.visible and b2.size.x > 1.0 and b2.size.y > 1.0:
+				out.append(Rect2(b2.position, b2.size))
 		for nb in _nearby_btns:
 			if nb != null and nb.visible and nb.size.x > 1.0 and nb.size.y > 1.0:
 				out.append(Rect2(nb.position, nb.size))
@@ -170,13 +205,9 @@ func get_obstacle_rects() -> Array[Rect2]:
 		if _should_draw_minimap() and _minimap_rect.has_area():
 			out.append(_minimap_rect)
 	if not dialogue_open and clock != null:
-		var m := M.SP_8 if _is_compact else M.SP_16
-		if _is_pixel_desktop():
-			out.append(Rect2(m, roundf(size.y - m - 40.0), 128.0, 40.0))
-		elif _is_compact:
-			out.append(Rect2(m, roundf(size.y - m - 28.0), 176.0, 28.0))
-		else:
-			out.append(Rect2(m, roundf(size.y - m - 64.0), 216.0, 64.0))
+		var clk_r := _compute_clock_rect()
+		if clk_r.has_area():
+			out.append(clk_r)
 	if _derby_pill_rect.has_area():
 		out.append(_derby_pill_rect)
 	if _sleep_pill_rect.has_area():
@@ -185,6 +216,12 @@ func get_obstacle_rects() -> Array[Rect2]:
 		out.append(_place_banner_rect)
 	if _last_catch_card_rect.has_area():
 		out.append(_last_catch_card_rect)
+	if _last_toast_rect.has_area():
+		out.append(_last_toast_rect)
+	if _last_whisper_rect.has_area():
+		out.append(_last_whisper_rect)
+	if _last_fish_charge_rect.has_area():
+		out.append(_last_fish_charge_rect)
 	if _last_autosave_rect.has_area():
 		out.append(_last_autosave_rect)
 	return out
@@ -202,7 +239,7 @@ func get_top_left_layout_audit() -> Dictionary:
 	_layout_controls()
 	var vp := Rect2(Vector2.ZERO, size)
 	var rects: Array[Rect2] = []
-	for b in [_phone_btn, book_btn, _focus_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn]:
+	for b in _get_top_left_buttons():
 		if b != null and b.visible:
 			rects.append(Rect2(b.position, b.size))
 	if not dialogue_open and stamina != null and stamina.current > 0:
@@ -324,13 +361,29 @@ func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_clock: IsleClo
 	_layout_controls()
 
 
-func rebuild_minimap_texture() -> void:
+func rebuild_minimap_texture(force: bool = false) -> void:
 	if tile_map == null:
 		return
+	var is_lk := tile_map.is_lake()
+	var season_id := clock.get_season_id() if clock != null else "summer"
+	var ver_sig := "%d|%d|%d|%d|%d|%d|%s" % [
+		tile_map.get_instance_id(),
+		tile_map.terrain_revision,
+		tile_map.nav_revision,
+		tile_map.semantic_revision,
+		tile_map.placements.size(),
+		1 if is_lk else 0,
+		season_id,
+	]
+	if not force and _minimap_tex != null and ver_sig == _minimap_ver_sig:
+		return
+	_minimap_ver_sig = ver_sig
+
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	var is_lk := tile_map.is_lake()
+	var byte_len := w * h * 4
+	if _minimap_bytes.size() != byte_len:
+		_minimap_bytes.resize(byte_len)
 	var col_sea := Color("#54968E") if is_lk else Color("#73B4C2")
 	var col_river := Color("#6CB4A8") if is_lk else Color("#69ABC2")
 	var col_beach := Color("#B8B8A4") if is_lk else Color("#EAD8A8")
@@ -343,7 +396,10 @@ func rebuild_minimap_texture() -> void:
 	var col_path := Color("#D6C6A4") if is_lk else Color("#D9C59A")
 	var col_tent := Color("#F08A5D")
 	var col_shop := Color("#5F8EA8")
-	var season_id := clock.get_season_id() if clock != null else "summer"
+	var col_vil := Color("#E4A876")
+	var col_tree := Color("#548865")
+	var col_ridge_hi := Color("#567465")
+	var col_ridge_lo := Color("#6B8976")
 	if season_id == "winter":
 		col_sea = Color("#588A9E") if is_lk else Color("#6B9BB2")
 		col_river = Color("#669EB0") if is_lk else Color("#6FA4BA")
@@ -361,7 +417,9 @@ func rebuild_minimap_texture() -> void:
 		col_l2 = Color("#6FA36B") if is_lk else Color("#AACA84")
 		col_l3 = Color("#598A5B") if is_lk else Color("#8FB46A")
 
+	var buf := _minimap_bytes
 	for z in range(h):
+		var row_off := z * w * 4
 		for x in range(w):
 			var g := tile_map.get_ground(x, z)
 			var lv := tile_map.get_height(x, z)
@@ -383,8 +441,12 @@ func rebuild_minimap_texture() -> void:
 				if tile_map.get_path(x, z) != IsleTileMapScript.PathKind.NONE:
 					c = col_path
 			if tile_map.is_boundary_ridge(x, z):
-				c = Color("#567465") if lv >= 3 else Color("#6B8976")
-			img.set_pixel(x, z, c)
+				c = col_ridge_hi if lv >= 3 else col_ridge_lo
+			var o := row_off + x * 4
+			buf[o] = c.r8
+			buf[o + 1] = c.g8
+			buf[o + 2] = c.b8
+			buf[o + 3] = 255
 
 	for p_v in tile_map.placements.values():
 		var p := p_v as Dictionary
@@ -393,18 +455,39 @@ func rebuild_minimap_texture() -> void:
 			var tx_i := int(p.get("cx", 0))
 			var tz_i := int(p.get("cz", 0))
 			if tile_map.in_bounds(tx_i, tz_i):
-				img.set_pixel(tx_i, tz_i, Color("#548865"))
+				var ot := (tz_i * w + tx_i) * 4
+				buf[ot] = col_tree.r8
+				buf[ot + 1] = col_tree.g8
+				buf[ot + 2] = col_tree.b8
+				buf[ot + 3] = 255
 		if k in ["player_tent", "player_house", "villager_tent", "villager_house", "shop_t1", "cabin"]:
 			var px := int(p.get("cx", 0))
 			var pz := int(p.get("cz", 0))
 			var sz_i := 4 if k in ["player_house", "shop_t1", "cabin"] else 3
-			var mc := col_tent if (k == "player_tent" or k == "player_house") else (col_shop if (k == "shop_t1" or k == "cabin") else Color("#E4A876"))
+			var mc := col_tent if (k == "player_tent" or k == "player_house") else (col_shop if (k == "shop_t1" or k == "cabin") else col_vil)
+			var mr := mc.r8
+			var mg := mc.g8
+			var mb := mc.b8
 			for dz in range(sz_i):
 				for dx in range(sz_i):
-					if tile_map.in_bounds(px + dx, pz + dz):
-						img.set_pixel(px + dx, pz + dz, mc)
+					var bx := px + dx
+					var bz := pz + dz
+					if tile_map.in_bounds(bx, bz):
+						var ob := (bz * w + bx) * 4
+						buf[ob] = mr
+						buf[ob + 1] = mg
+						buf[ob + 2] = mb
+						buf[ob + 3] = 255
 
-	_minimap_tex = ImageTexture.create_from_image(img)
+	_minimap_bytes = buf
+	if _minimap_img == null:
+		_minimap_img = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, _minimap_bytes)
+	else:
+		_minimap_img.set_data(w, h, false, Image.FORMAT_RGBA8, _minimap_bytes)
+	if _minimap_tex == null:
+		_minimap_tex = ImageTexture.create_from_image(_minimap_img)
+	else:
+		_minimap_tex.update(_minimap_img)
 	queue_redraw()
 
 
@@ -421,16 +504,23 @@ func is_autosave_visible() -> bool:
 
 
 func show_toast(msg: String, duration: float = 2.6) -> void:
-	_toast_text = msg
+	if _toast_text != msg:
+		_toast_text = msg
+		_toast_tokens = M.tokenize_rich_text(msg) if not msg.is_empty() else []
 	_toast_ttl = duration
+	_banners_dirty = true
 	queue_redraw()
 
 
 func clear_toast() -> void:
 	_toast_text = ""
+	_toast_tokens.clear()
 	_toast_ttl = 0.0
+	_last_toast_rect = Rect2()
 	_catch_card.clear()
 	_catch_card_ttl = 0.0
+	_last_catch_card_rect = Rect2()
+	_banners_dirty = true
 	queue_redraw()
 
 
@@ -449,7 +539,10 @@ func show_catch_card(item_id: String, disp_name: String, cm_val: float, quip: St
 	}
 	_catch_card_ttl = 4.0
 	_toast_text = ""
+	_toast_tokens.clear()
 	_toast_ttl = 0.0
+	_last_toast_rect = Rect2()
+	_banners_dirty = true
 	queue_redraw()
 
 
@@ -685,6 +778,8 @@ func _layout_controls() -> void:
 
 func set_building_place_banner(info: Dictionary) -> void:
 	_place_banner = info.duplicate(true)
+	var pb_txt := String(_place_banner.get("text", ""))
+	_place_banner_tokens = M.tokenize_rich_text(pb_txt) if not pb_txt.is_empty() else []
 	_compute_top_banners()
 	queue_redraw()
 
@@ -722,8 +817,10 @@ func _get_rest_state() -> Dictionary:
 
 
 func _compute_top_banners() -> void:
+	_banners_dirty = false
 	var vs := size
 	var m := M.SP_8 if _is_compact else M.SP_16
+	var top_btns := _get_top_left_buttons()
 	_derby_pill_rect = Rect2()
 	if seasonal_events != null and bool(seasonal_events.get("derby_active")) and not modal_blocking:
 		var dp_w := 148.0 if _is_compact else 196.0
@@ -744,7 +841,7 @@ func _compute_top_banners() -> void:
 		var sp_h := 28.0 if _is_compact else 32.0
 		var sp_y := top_banner_base
 		var cand := Rect2(roundf((vs.x - sp_w) * 0.5), sp_y, sp_w, sp_h)
-		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn, _focus_btn]:
+		for tb in top_btns:
 			if tb != null and tb.visible and cand.intersects(Rect2(tb.position, tb.size).grow(M.SP_4)):
 				cand.position.y = maxf(cand.position.y, roundf(tb.position.y + tb.size.y + M.SP_8))
 		if stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
@@ -764,15 +861,12 @@ func _compute_top_banners() -> void:
 	# Live Direct-Mouse Building Placement Banner with inline pixel keycaps + [取消] button
 	_place_banner_rect = Rect2()
 	if not _place_banner.is_empty() and not modal_blocking and not dialogue_open:
-		var pb_ok := bool(_place_banner.get("valid", false))
-		var pb_txt := String(_place_banner.get("text", ""))
-		var pb_tokens := M.tokenize_rich_text(pb_txt)
 		var cb_w := 56.0 if _is_compact else 60.0
 		var cb_h := 24.0
-		var pb_w := minf(vs.x - m * 2.0, roundf(M.measure_rich_tokens_px(pb_tokens, 12) + cb_w + 40.0))
+		var pb_w := minf(vs.x - m * 2.0, roundf(M.measure_rich_tokens_px(_place_banner_tokens, 12) + cb_w + 40.0))
 		var pb_h := 32.0
 		var cand_p := Rect2(roundf((vs.x - pb_w) * 0.5), top_banner_base, pb_w, pb_h)
-		for tb in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn, book_btn, _focus_btn]:
+		for tb in top_btns:
 			if tb != null and tb.visible and cand_p.intersects(Rect2(tb.position, tb.size).grow(M.SP_4)):
 				cand_p.position.y = maxf(cand_p.position.y, roundf(tb.position.y + tb.size.y + M.SP_8))
 		if stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
@@ -813,6 +907,8 @@ func _notification(what: int) -> void:
 
 
 func _process(delta: float) -> void:
+	if not visible:
+		return
 	if size != _last_layout_size or book_btn.visible != (book_enabled and _settings_btn.visible):
 		_layout_controls()
 	if _autosave_ttl > 0.0:
@@ -827,6 +923,8 @@ func _process(delta: float) -> void:
 		_toast_vis_t = move_toward(_toast_vis_t, 1.0, delta / 0.17)
 		if _toast_ttl <= 0.0:
 			_toast_text = ""
+			_toast_tokens.clear()
+			_last_toast_rect = Rect2()
 	else:
 		_toast_vis_t = move_toward(_toast_vis_t, 0.0, delta / 0.13)
 	if _catch_card_ttl > 0.0:
@@ -834,6 +932,7 @@ func _process(delta: float) -> void:
 		_catch_vis_t = move_toward(_catch_vis_t, 1.0, delta / 0.19)
 		if _catch_card_ttl <= 0.0:
 			_catch_card.clear()
+			_last_catch_card_rect = Rect2()
 	else:
 		_catch_vis_t = move_toward(_catch_vis_t, 0.0, delta / 0.14)
 	var vp_hud := get_viewport()
@@ -863,26 +962,14 @@ func _process(delta: float) -> void:
 			_focus_btn.queue_redraw()
 	if not is_equal_approx(_chrome_alpha, _last_applied_chrome_alpha):
 		_last_applied_chrome_alpha = _chrome_alpha
-		_phone_btn.modulate.a = _chrome_alpha
+		for tb_a in _get_top_left_buttons():
+			if tb_a != null:
+				tb_a.modulate.a = _chrome_alpha
 		_pockets_btn.modulate.a = _chrome_alpha
 		_tools_btn.modulate.a = _chrome_alpha
 		for nb in _nearby_btns:
 			if nb != null:
 				nb.modulate.a = _chrome_alpha
-		_decor_btn.modulate.a = _chrome_alpha
-		_storage_btn.modulate.a = _chrome_alpha
-		if _room_light_btn != null:
-			_room_light_btn.modulate.a = _chrome_alpha
-		_exit_in_btn.modulate.a = _chrome_alpha
-		_recenter_btn.modulate.a = _chrome_alpha
-		if _settings_btn != null:
-			_settings_btn.modulate.a = _chrome_alpha
-		if _saves_btn != null:
-			_saves_btn.modulate.a = _chrome_alpha
-		if book_btn != null:
-			book_btn.modulate.a = _chrome_alpha
-		if _focus_btn != null:
-			_focus_btn.modulate.a = _chrome_alpha
 	var want_nearby_vis := (not _nearby_entries.is_empty()) and (not modal_blocking) and (not dialogue_open)
 	var cur_mm_drawn := _should_draw_minimap() and _minimap_rect.has_area()
 	var nearby_vis_changed := (_ctx_btn.visible != want_nearby_vis) or (cur_mm_drawn != _last_minimap_drawn)
@@ -895,6 +982,8 @@ func _process(delta: float) -> void:
 	var show_in := in_interior and not modal_blocking and not dialogue_open
 	var next_decor_vis := show_in and interior_editable
 	var next_storage_vis := show_in and interior_editable and home_stage >= 1
+	var next_light_vis := show_in and interior_editable
+	var light_state_changed := (room_light_on != _last_room_light_on)
 	var tl_changed := (
 		_phone_btn.visible != next_phone_vis
 		or _recenter_btn.visible != next_recenter_vis
@@ -904,8 +993,11 @@ func _process(delta: float) -> void:
 		or (_focus_btn != null and _focus_btn.visible != next_focus_vis)
 		or _decor_btn.visible != next_decor_vis
 		or _storage_btn.visible != next_storage_vis
+		or (_room_light_btn != null and _room_light_btn.visible != next_light_vis)
 		or _exit_in_btn.visible != show_in
+		or light_state_changed
 	)
+	_last_room_light_on = room_light_on
 	_phone_btn.visible = next_phone_vis
 	_recenter_btn.visible = next_recenter_vis
 	_settings_btn.visible = next_settings_vis
@@ -918,16 +1010,44 @@ func _process(delta: float) -> void:
 	_tools_btn.visible = not modal_blocking and not dialogue_open
 	_decor_btn.visible = next_decor_vis
 	_storage_btn.visible = next_storage_vis
+	if _room_light_btn != null:
+		_room_light_btn.visible = next_light_vis
 	_exit_in_btn.visible = show_in
 	if tl_changed or nearby_vis_changed:
 		_layout_controls()
+
+	# Include clock minute, season/band, room light, minimap ping, autosave LED, derby, fishing charge & posture in dirty sig!
+	var now_ms := Time.get_ticks_msec()
+	var clock_sig: int = 0
+	if clock != null and not dialogue_open:
+		var dt_c := clock.get_datetime()
+		clock_sig = (int(dt_c.get("month", 1)) * 44640 + int(dt_c.get("day", 1)) * 1440 + int(dt_c.get("hour", 0)) * 60 + int(dt_c.get("minute", 0))) ^ (clock.get_season_id().hash() * 3) ^ (clock.get_time_band().hash() * 5)
+	var ping_bit: int = ((int(now_ms / 480) & 1) * 131071) if (cur_mm_drawn and _chrome_alpha > 0.05) else 0
+	var autosave_led_bit: int = ((int(now_ms / 220) & 1) * 262143) if (_autosave_vis_t > 0.02 and not dialogue_open) else 0
+	var derby_sig: int = 0
+	if seasonal_events != null and bool(seasonal_events.get("derby_active")) and not modal_blocking:
+		derby_sig = (int(maxf(0.0, float(seasonal_events.get("derby_time_left_s")))) * 37) ^ (int(seasonal_events.get("derby_catches_round")) * 101) ^ 524287
+	var fish_sig: int = 0
+	if bool(_fish_charge_state.get("active", false)):
+		fish_sig = (int(roundf(float(_fish_charge_state.get("ratio", 0.0)) * 100.0)) * 41) ^ (int(roundf(float(_fish_charge_state.get("dist_m", 0.0)) * 10.0)) * 13) ^ (1 if bool(_fish_charge_state.get("valid", false)) else 2)
 	var rst_sig: Dictionary = _get_rest_state()
 	var rst_h: int = (String(rst_sig.get("mode", "")).hash() * 17) ^ int(rst_sig.get("energy", -1)) ^ (String(_place_banner.get("text", "")).hash() * 7) ^ (1 if bool(_place_banner.get("valid", false)) else 0)
 	var stam_cur: int = stamina.current if stamina != null else 0
 	var hint_h: int = onboarding.get_current_objective_hint(pockets).hash() if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) else 0
 	var anim_active: bool = (_autosave_vis_t > 0.001 and _autosave_vis_t < 0.999) or (_toast_vis_t > 0.001 and _toast_vis_t < 0.999) or (_catch_vis_t > 0.001 and _catch_vis_t < 0.999) or not is_equal_approx(_chrome_alpha, target_a)
-	var sig: int = (stam_cur * 31) ^ hint_h ^ rst_h ^ (int(roundf(_chrome_alpha * 100.0)) * 97) ^ (int(roundf(_autosave_vis_t * 100.0)) * 193) ^ (int(roundf(_toast_vis_t * 100.0)) * 389) ^ _toast_text.hash() ^ (int(roundf(_catch_vis_t * 100.0)) * 769) ^ (player_cell.x * 1543) ^ (player_cell.y * 3079) ^ (1 if player_moving else 0) ^ (2 if is_raining else 0) ^ (4 if in_interior else 0) ^ (8 if modal_blocking else 0) ^ (16 if dialogue_open else 0) ^ (minimap_mode * 6151) ^ int(size.x) ^ (int(size.y) * 12289)
-	if anim_active or sig != _last_draw_sig:
+	var sig: int = (
+		(stam_cur * 31) ^ hint_h ^ rst_h ^ clock_sig ^ ping_bit ^ autosave_led_bit ^ derby_sig ^ fish_sig
+		^ (int(roundf(_chrome_alpha * 100.0)) * 97)
+		^ (int(roundf(_autosave_vis_t * 100.0)) * 193)
+		^ (int(roundf(_toast_vis_t * 100.0)) * 389)
+		^ _toast_text.hash()
+		^ (int(roundf(_catch_vis_t * 100.0)) * 769)
+		^ (player_cell.x * 1543) ^ (player_cell.y * 3079)
+		^ (1 if player_moving else 0) ^ (2 if is_raining else 0) ^ (4 if in_interior else 0)
+		^ (8 if modal_blocking else 0) ^ (16 if dialogue_open else 0) ^ (32 if room_light_on else 0)
+		^ (minimap_mode * 6151) ^ int(size.x) ^ (int(size.y) * 12289)
+	)
+	if anim_active or _banners_dirty or sig != _last_draw_sig:
 		_last_draw_sig = sig
 		_compute_top_banners()
 		queue_redraw()
@@ -982,12 +1102,14 @@ func _draw() -> void:
 			M.draw_segmented_meter(self, Rect2(roundf(r.position.x + 68.0), roundf(r.position.y + 13.0), 78.0, 14.0), float(stamina.current) / 10.0, 10, M.COL_METER)
 
 	# 2. Day-1 gentle onboarding objective whisper inside Millennium LCD bezel
+	_last_whisper_rect = Rect2()
 	if not dialogue_open and onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
 		var hint := onboarding.get_current_objective_hint(pockets)
 		if not hint.is_empty():
 			var hw := roundf(f.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 38.0)
 			var hx := roundf((vs.x - hw) * 0.5)
 			var hr := Rect2(hx, m, hw, 28.0)
+			_last_whisper_rect = hr
 			M.draw_chassis(self, hr, false, M.COL_PANEL)
 			M.draw_led(self, Vector2(hr.position.x + 8.0, hr.position.y + 10.0), true)
 			var lcd_h := Rect2(hr.position.x + 20.0, hr.position.y + 4.0, hw - 26.0, 20.0)
@@ -1066,7 +1188,8 @@ func _draw() -> void:
 		draw_rect(Rect2(px - 1.0, py - 1.0, 2.0, 2.0), M.COL_HOT, true)
 
 	# 5. M8 Compact Top-Center Dark Oscilloscope Derby Timer Pill (ONLY while Fishing Tourney / Bug-Off derby runs!)
-	_compute_top_banners()
+	if _banners_dirty:
+		_compute_top_banners()
 	if _derby_pill_rect.size.y > 0.0:
 		var d_kind := String(seasonal_events.get("derby_kind"))
 		var d_tl := maxf(0.0, float(seasonal_events.get("derby_time_left_s")))
@@ -1112,10 +1235,10 @@ func _draw() -> void:
 		var pb_in := Rect2(_place_banner_rect.position.x + 4.0, _place_banner_rect.position.y + 4.0, maxf(24.0, (_place_cancel_btn.position.x - _place_banner_rect.position.x) - 8.0), _place_banner_rect.size.y - 8.0)
 		M._draw_round_box(self, pb_in, pb_bg, pb_bd, 1, 7)
 		M.draw_colored_led(self, Vector2(pb_in.position.x + 7.0, roundf(pb_in.position.y + (pb_in.size.y - 6.0) * 0.5)), true, pb_led, pb_hi)
-		var pb_toks := M.tokenize_rich_text(String(_place_banner.get("text", "")))
-		M.draw_rich_text_line(self, f, Vector2(pb_in.position.x + 18.0, M.text_baseline_y(pb_in.position.y, pb_in.size.y, 12)), pb_toks, 12, pb_fg)
+		M.draw_rich_text_line(self, f, Vector2(pb_in.position.x + 18.0, M.text_baseline_y(pb_in.position.y, pb_in.size.y, 12)), _place_banner_tokens, 12, pb_fg)
 
 	# 5d. Live Hold-to-Charge Fishing Rod Gauge Pill
+	_last_fish_charge_rect = Rect2()
 	if bool(_fish_charge_state.get("active", false)) and not modal_blocking and not dialogue_open:
 		var fc_ok := bool(_fish_charge_state.get("valid", false))
 		var fc_r := clampf(float(_fish_charge_state.get("ratio", 0.0)), 0.0, 1.0)
@@ -1124,6 +1247,7 @@ func _draw() -> void:
 		var fc_h := 30.0 if _is_compact else 34.0
 		var fc_y := (_place_banner_rect.end.y + 6.0) if _place_banner_rect.size.y > 0.0 else ((_sleep_pill_rect.end.y + 6.0) if _sleep_pill_rect.size.y > 0.0 else (m + 42.0 if not _is_compact else m + 36.0))
 		var fc_rect := Rect2(roundf((vs.x - fc_w) * 0.5), roundf(fc_y), fc_w, fc_h)
+		_last_fish_charge_rect = fc_rect
 		M.draw_chassis(self, fc_rect, true, M.COL_PANEL)
 		var fc_in := Rect2(fc_rect.position.x + 4.0, fc_rect.position.y + 4.0, fc_rect.size.x - 8.0, fc_rect.size.y - 8.0)
 		var fc_bg := Color("#EDF6EE") if fc_ok else Color("#FBECE9")
@@ -1200,14 +1324,13 @@ func _draw() -> void:
 	elif _toast_ttl > 0.0 and not _toast_text.is_empty():
 		var t_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _toast_vis_t))
 		var t_slide := roundf((1.0 - t_ease) * -8.0)
-		var toast_tokens := M.tokenize_rich_text(_toast_text)
-		var tw := roundf(M.measure_rich_tokens_px(toast_tokens, 12) + 32.0)
+		var tw := roundf(M.measure_rich_tokens_px(_toast_tokens, 12) + 32.0)
 		var th := 24.0 if _is_pixel_desktop() else 30.0
 		var ty_top := maxf(top_banner_base, m + (30.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0)) + t_slide
 		var tr := Rect2(roundf((vs.x - tw) * 0.5), ty_top, tw, th)
-		# Keep long toast banners cleanly below top-left toolbar buttons so nothing overlaps!
+		# Keep long toast banners cleanly below ALL top-left toolbar buttons so nothing overlaps!
 		var top_clear_y := ty_top
-		for tb in [_phone_btn, _recenter_btn, _settings_btn, _saves_btn, book_btn]:
+		for tb in _get_top_left_buttons():
 			if tb != null and tb.visible:
 				var tb_r := Rect2(tb.position, tb.size).grow(4.0)
 				if tr.intersects(tb_r):
@@ -1217,10 +1340,13 @@ func _draw() -> void:
 			var sr_st := _compute_stamina_rect()
 			if tr.intersects(sr_st.grow(4.0)):
 				tr.position.y = maxf(tr.position.y, roundf(sr_st.end.y + 6.0) + t_slide)
+		_last_toast_rect = tr
 		M.draw_chassis(self, tr, true, M.COL_PANEL)
 		M.draw_led(self, Vector2(tr.position.x + 8.0, roundf(tr.position.y + (th - 6.0) * 0.5)), true)
 		var base_y := M.text_baseline_y(tr.position.y, th, 12)
-		M.draw_rich_text_line(self, f, Vector2(roundf(tr.position.x + 19.0), base_y), toast_tokens, 12, M.COL_INK_DEEP)
+		M.draw_rich_text_line(self, f, Vector2(roundf(tr.position.x + 19.0), base_y), _toast_tokens, 12, M.COL_INK_DEEP)
+	else:
+		_last_toast_rect = Rect2()
 
 	# 7. Quiet Top-Right Millennium Auto-Save Whisper Pill ($animate 140ms retargetable ease-out, zero input blocking!)
 	_last_autosave_rect = Rect2()

@@ -2,6 +2,7 @@ extends RefCounted
 ## Resident facts and physical state are part of the same save transaction as the action.
 const HERO := "clover"
 const MANAGER := "starter_uchi"
+const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 const HISTORY := 160
 const HUNGRY := 36.0
 const TIRED := 28.0
@@ -97,9 +98,22 @@ static func protected(item: Dictionary) -> bool:
 	return meta.get("protected", false) or meta.has("gift_from") or meta.get("locked", false) or meta.get("keepsake", false)
 
 
+static func _normalize_eat_snapshot(d: Dictionary) -> Dictionary:
+	if d.is_empty():
+		return {}
+	var norm: Dictionary = JSON.parse_string(JSON.stringify(d)) as Dictionary
+	if norm == null:
+		norm = d.duplicate(true)
+	var m_v: Variant = norm.get("meta", {})
+	if m_v is Dictionary:
+		var clean_m := IsleFoodEcologyScript.strip_freshness_meta(m_v as Dictionary)
+		norm["meta"] = clean_m
+	return norm
+
+
 func eat(k: Node, slot: int, expected: Dictionary, automatic: bool) -> Dictionary:
 	var item: Dictionary = k.pockets.get_slot(slot)
-	if item.is_empty() or (item != expected and JSON.parse_string(JSON.stringify(item)) != expected):
+	if item.is_empty() or _normalize_eat_snapshot(item) != _normalize_eat_snapshot(expected):
 		return {"ok": false, "reason": "item_changed"}
 	if automatic and (protected(item) or slot == k.pockets.equipped_slot):
 		return {"ok": false, "reason": "protected"}
@@ -177,8 +191,13 @@ func restore(data: Variant) -> bool:
 	bed = location.duplicate()
 	if not bed.is_empty():
 		bed.slot = int(bed.slot)
-	fullness = data.fullness
-	energy = data.energy
+	fullness = float(data.fullness)
+	energy = float(data.energy)
 	serial = int(data.serial)
-	entries = data.entries.duplicate(true)
+	entries = []
+	for e_v in (data.entries as Array):
+		var ec := (e_v as Dictionary).duplicate(true)
+		ec["id"] = int(ec["id"])
+		ec["time"] = int(ec["time"])
+		entries.append(ec)
 	return true

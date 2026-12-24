@@ -7,8 +7,6 @@ class_name IsleCloset
 const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
 static func _clothes(): return load("res://scripts/valley_character_clothes.gd")
-const Ink = preload("res://scripts/valley_character_ink.gd")
-const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 
 const Bridge = Maker.VoxelBridge
 const WETSUIT_IDS: Array[String] = ["wetsuit_stripe", "wetsuit_leaf"]
@@ -58,18 +56,20 @@ var equipped: Dictionary = {} # slot -> garment_id ("" for empty except outfit u
 var equipped_variant: Dictionary = {} # slot -> int (0..8 dye index)
 var worn_design: Dictionary = {} # slot -> design_id ("" if none)
 var bootstrapped: bool = false
+var _import_errors: Array[String] = []
 
 
 func _init() -> void:
-	reset_fresh()
+	reset_fresh(0)
 
 
-func reset_fresh() -> void:
+func reset_fresh(_seed: int = 0) -> void:
 	owned.clear()
 	equipped = {"outfit": "base_daily", "bottom": "", "shoes": "shoes_boots", "hat": "", "glasses": "", "clip": "", "back": ""}
 	equipped_variant = {"outfit": 0, "bottom": 0, "shoes": 0, "hat": 0, "glasses": 0, "clip": 0, "back": 0}
 	worn_design.clear()
 	bootstrapped = false
+	_import_errors.clear()
 
 
 func bootstrap_from_recipe(base_recipe: Dictionary) -> void:
@@ -78,6 +78,8 @@ func bootstrap_from_recipe(base_recipe: Dictionary) -> void:
 		return
 	for gid in STARTER_GARMENTS:
 		grant_garment(gid, 0)
+	for cgid in CANVAS_GARMENTS:
+		grant_garment(cgid, 0)
 	if not base_recipe.is_empty():
 		for slot in VALID_SLOTS:
 			var gid := garment_from_recipe(base_recipe, slot)
@@ -142,7 +144,7 @@ static func sync_studio_outfit(recipe: Dictionary, book: Bridge.PaintBook, origi
 		var mid := maker_id_for_garment(gid)
 		var lookup := "" if mid in ["shoes_boots", "base_daily"] else mid
 		recipe[slot] = Wardrobe.SLOTS[slot].find(lookup)
-		recipe._voxel_sync[slot] = mid
+		recipe._voxel_sync[slot] = Wardrobe.item(recipe, slot)
 		var dye_key := _primary_dye_key(slot)
 		if not dye_key.is_empty():
 			var dye := int(original.get(dye_key, 0)) if gid == garment_from_recipe(original, slot) else 0
@@ -155,33 +157,108 @@ static func sync_studio_outfit(recipe: Dictionary, book: Bridge.PaintBook, origi
 			if slot == "clip":
 				book.clip_dye = Bridge.MAKER_DYE_HEX[dye]
 				recipe.voxel.clip_dye = book.clip_dye
-			elif dye > 0 and not book.dyes.has(layer):
-				book.dyes[layer] = Bridge.MAKER_DYE_HEX[dye]
-				recipe.voxel.dyes[layer] = book.dyes[layer]
+			elif dye > 0:
+				if String(book.dyes.get(layer, "")) != Bridge.MAKER_DYE_HEX[dye]:
+					book.dyes[layer] = Bridge.MAKER_DYE_HEX[dye]
+					recipe.voxel.dyes[layer] = book.dyes[layer]
+					book.rebuild(layer)
+			elif book.dyes.has(layer):
+				book.dyes.erase(layer)
+				recipe.voxel.dyes.erase(layer)
 				book.rebuild(layer)
 
 
+static func _parse_strict_int_val(raw: Variant) -> Dictionary:
+	if raw is int:
+		return {"ok": true, "val": int(raw)}
+	if raw is float:
+		var fv := float(raw)
+		if not is_nan(fv) and not is_inf(fv) and fv == floor(fv):
+			return {"ok": true, "val": int(fv)}
+	return {"ok": false, "val": 0}
+
+
 static func permits_studio_outfit(r: Dictionary, access: Dictionary) -> bool:
+	var slot_dyes: Dictionary = {}
 	for slot in VALID_SLOTS:
 		var gid := garment_from_recipe(r, slot)
-		if gid.is_empty():
-			continue
 		var dk := _primary_dye_key(slot)
-		var dye := int(r.get(dk, 0)) if not dk.is_empty() else 0
-		if not dye in access.get(gid, []):
+		var dye := 0
+		if not dk.is_empty() and r.has(dk):
+			var parsed := _parse_strict_int_val(r[dk])
+			if not bool(parsed["ok"]):
+				return false
+			dye = int(parsed["val"])
+			if dye < 0 or dye >= Maker.DYES.size():
+				return false
+		slot_dyes[slot] = dye
+		if gid.is_empty():
+			if dye != 0:
+				return false
+			continue
+		if not (dye in access.get(gid, [])):
 			return false
-	# A preset or imported book may carry a different mesh under a legal ID.
+	# A preset or imported book may carry a different mesh or unowned dye under a legal ID.
 	if r.has("voxel"):
-		var settings: Dictionary = r.voxel.get("settings", {})
-		var choices := studio_choices(access, r)
-		if int(settings.get("pin", 0)) % 2 == 1 and r.voxel.get("clip_id", "pin_clover") != garment_from_recipe(r, "clip"):
+		var vox_v: Variant = r["voxel"]
+		if not (vox_v is Dictionary):
 			return false
-		for layer: String in choices:
-			var idx := int(settings.get(layer, -1))
-			if choices[layer].has(idx):
-				continue
-			if layer == "bottom" and idx == Bridge.OUTFIT_SIGNATURE_EXTRAS.get(Wardrobe.item(r, "outfit"), {}).get("bottom", -2):
-				continue
+		var vox := vox_v as Dictionary
+		var settings_v: Variant = vox.get("settings", {})
+		if not (settings_v is Dictionary):
+			return false
+		var settings := settings_v as Dictionary
+		var dyes_v: Variant = vox.get("dyes", {})
+		if vox.has("dyes") and not (dyes_v is Dictionary):
+			return false
+		var vox_dyes: Dictionary = (dyes_v as Dictionary) if (dyes_v is Dictionary) else {}
+		for layer: String in STUDIO_LAYERS:
+			var slot := "outfit" if layer == "top" else layer
+			var idx_p := _parse_strict_int_val(settings.get(layer, -1))
+			if not bool(idx_p["ok"]):
+				return false
+			var idx := int(idx_p["val"])
+			var gid := garment_from_recipe(r, slot)
+			if gid.is_empty():
+				var empty_i := int(Bridge.P.Wardrobe.EMPTY.get(layer, 0))
+				var sig_extra := int(Bridge.OUTFIT_SIGNATURE_EXTRAS.get(Wardrobe.item(r, "outfit"), {}).get("bottom", -2))
+				if idx != empty_i and not (layer == "bottom" and idx == sig_extra):
+					return false
+			else:
+				var ids: Dictionary = STUDIO_LAYERS[layer]
+				var mid := maker_id_for_garment(gid)
+				if not ids.has(mid) or int(ids[mid]) != idx:
+					return false
+			if vox_dyes.has(layer):
+				var got_hex := String(vox_dyes[layer]).strip_edges().trim_prefix("#").to_lower()
+				if not got_hex.is_empty():
+					var expected_dye := int(slot_dyes.get(slot, 0))
+					var expected_hex := String(Bridge.MAKER_DYE_HEX[expected_dye]).to_lower()
+					if got_hex != expected_hex:
+						return false
+		var pin_p := _parse_strict_int_val(settings.get("pin", 0))
+		if not bool(pin_p["ok"]):
+			return false
+		var pin_idx := int(pin_p["val"])
+		if pin_idx < 0 or pin_idx > 3:
+			return false
+		var has_clip := (pin_idx % 2) == 1
+		var has_glasses := pin_idx >= 2
+		var clip_gid := garment_from_recipe(r, "clip")
+		var glasses_gid := garment_from_recipe(r, "glasses")
+		if has_clip:
+			if clip_gid.is_empty() or String(vox.get("clip_id", "pin_clover")) != clip_gid:
+				return false
+			var got_cd := String(vox.get("clip_dye", "")).strip_edges().trim_prefix("#").to_lower()
+			var exp_cd := String(Bridge.MAKER_DYE_HEX[int(slot_dyes.get("clip", 0))]).to_lower()
+			if not got_cd.is_empty() and got_cd != exp_cd:
+				return false
+		elif not clip_gid.is_empty():
+			return false
+		if has_glasses:
+			if glasses_gid != "glasses_round":
+				return false
+		elif not glasses_gid.is_empty():
 			return false
 	return true
 
@@ -211,15 +288,38 @@ static func render_recipe(base: Dictionary) -> Dictionary:
 
 
 func apply_studio_outfit(recipe: Dictionary) -> Dictionary:
-	# Called inside the same session transaction as the face, paint and name.
+	# Atomic: pre-validate ALL slots before mutating equipped state!
+	var changes: Array[Dictionary] = []
 	for slot in VALID_SLOTS:
 		var gid := garment_from_recipe(recipe, slot)
 		var key := _primary_dye_key(slot)
-		var dye := int(recipe.get(key, 0)) if not key.is_empty() else 0
-		if gid == equipped.get(slot, "") and dye == equipped_variant.get(slot, 0):
+		var dye := 0
+		if not key.is_empty() and recipe.has(key):
+			var dp := _parse_strict_int_val(recipe[key])
+			if not bool(dp["ok"]):
+				return {"ok": false, "reason": "invalid_dye"}
+			dye = int(dp["val"])
+			if dye < 0 or dye >= Maker.DYES.size():
+				return {"ok": false, "reason": "invalid_dye"}
+		var target_gid := gid
+		var target_dye := dye
+		if target_gid.is_empty():
+			if slot == "outfit":
+				target_gid = "base_daily"
+			elif slot == "shoes":
+				target_gid = "shoes_barefoot" if owns("shoes_barefoot", 0) else "shoes_boots"
+				target_dye = 0
+		if not target_gid.is_empty():
+			if slot_for_garment(target_gid) != slot:
+				return {"ok": false, "reason": "slot_mismatch"}
+			if not owns(target_gid, target_dye):
+				return {"ok": false, "reason": "not_owned"}
+		if gid == equipped.get(slot, "") and dye == int(equipped_variant.get(slot, 0)):
 			continue
-		var result := equip_garment(slot, gid, dye)
-		if not result.ok:
+		changes.append({"slot": slot, "gid": gid, "dye": dye})
+	for ch in changes:
+		var result := equip_garment(String(ch["slot"]), String(ch["gid"]), int(ch["dye"]))
+		if not bool(result.get("ok", false)):
 			return result
 	return {"ok": true}
 
@@ -347,7 +447,7 @@ func equip_garment(slot: String, garment_id: String, dye_idx: int = 0) -> Dictio
 
 func set_worn_design(design_id: String, garment_id: String = "canvas_tee", explicit_slot: String = "") -> Dictionary:
 	## Applies (or clears when design_id is empty) a custom pixel design on ANY owned garment
-	## across all 5 designable slots (outfit / bottom / hat / shoes / back), plus starter canvas blanks!
+	## across all 5 designable slots (outfit / bottom / hat / shoes / back) — NEVER auto-grants unpaid boutique clothes!
 	var g := garment_id.strip_edges()
 	var target_slot := slot_for_garment(g) if not g.is_empty() else ""
 	if target_slot.is_empty() and explicit_slot in DESIGNABLE_SLOTS:
@@ -361,11 +461,19 @@ func set_worn_design(design_id: String, garment_id: String = "canvas_tee", expli
 		return {"ok": true, "cleared": true, "slot": target_slot}
 	if g.is_empty():
 		g = String(equipped.get(target_slot, ""))
-	if g.is_empty() and target_slot == "outfit":
-		g = "canvas_tee"
-	if g in CANVAS_GARMENTS or g == "beret_clover":
+		if g.is_empty() and target_slot == "outfit":
+			g = "base_daily"
+	if g.is_empty():
+		return {"ok": false, "reason": "empty_slot"}
+	if slot_for_garment(g) != target_slot:
+		return {"ok": false, "reason": "slot_mismatch"}
+	if g in WETSUIT_IDS:
+		return {"ok": false, "reason": "cannot_design_wetsuit"}
+	if target_slot == "bottom" and is_full_dress(String(equipped.get("outfit", ""))):
+		return {"ok": false, "reason": "full_dress_active"}
+	if g in CANVAS_GARMENTS and not owns_any_variant(g):
 		grant_garment(g, 0)
-	elif not owns_any_variant(g) and String(equipped.get(target_slot, "")) != g:
+	if not owns_any_variant(g):
 		return {"ok": false, "reason": "not_owned"}
 	if String(equipped.get(target_slot, "")) != g:
 		var use_dye := 0
@@ -392,8 +500,9 @@ func clear_design_references(design_id: String) -> int:
 	return removed
 
 
-func apply_to_recipe(base_recipe: Dictionary, designs_mod: Variant = null) -> Dictionary:
+func apply_to_recipe(base_recipe: Dictionary, designs_mod: Variant = null, include_legacy_pixels: bool = false) -> Dictionary:
 	## Composes a live render-only ValleyCharacterMaker recipe from `base_recipe` + island closet state.
+	## Skips expensive 14-28x 2D sprite pixel diffing (`bake_ugc_pixel_map`) when the 3D voxel rig is primary!
 	var r := render_recipe(base_recipe if not base_recipe.is_empty() else Maker.new_recipe()).duplicate(true)
 	var styles: Dictionary = (r.get("styles", {}) as Dictionary).duplicate(true)
 	r["styles"] = styles
@@ -426,59 +535,14 @@ func apply_to_recipe(base_recipe: Dictionary, designs_mod: Variant = null) -> Di
 				var ugc_payload := {"kind": kind_s, "px": px_s}
 				var st: Dictionary = (styles.get(item_id, {}) as Dictionary).duplicate(true)
 				st["ugc"] = ugc_payload
-				if ugc_slot in ["outfit", "hat"]:
-					var baked_px = _clothes().bake_ugc_pixel_map(r, ugc_slot, ugc_payload, Maker._palette(r))
+				if include_legacy_pixels and ugc_slot in ["outfit", "hat"]:
+					var r_legacy := r.duplicate(false)
+					r_legacy.erase("voxel")
+					var baked_px = _clothes().bake_ugc_pixel_map(r_legacy, ugc_slot, ugc_payload, Maker._palette(r))
 					if not baked_px.is_empty():
 						st["pixels"] = baked_px
 				styles[item_id] = st
 	return r
-
-
-static func _sanitize_ink_hex(raw_hex: String) -> String:
-	var h := raw_hex.strip_edges().trim_prefix("#").to_lower()
-	if not Ink.is_rgb(h) or h.trim_suffix("0").is_empty():
-		return "231918"
-	return h
-
-
-static func _build_chest_pixel_overlay(dslot: Dictionary, is_dress: bool = false) -> Dictionary:
-	var hex_s := String(dslot.get("px", ""))
-	var kind := String(dslot.get("kind", "s16"))
-	var dim := 32 if kind == "p32" else 16
-	if hex_s.length() < dim * dim:
-		return {}
-	var pal := IsleTownHallScript.FLAG_PALETTE_HEX
-	var front_map: Dictionary = {}
-	var back_map: Dictionary = {}
-	var diag_map: Dictionary = {}
-	var diag_left_map: Dictionary = {}
-	var sit_map: Dictionary = {}
-	# Stamp a crisp pixel emblem centered on front/back/diag/diag_left/sit torso
-	# using valid ValleyCharacterMaker.POSES keys and { str(x + y * 48): hex_rrggbb } maps!
-	var rows_h := 8 if is_dress else 6
-	for py in range(rows_h):
-		var sy := clampi((py * dim) / rows_h, 0, dim - 1)
-		for px in range(8):
-			var sx := clampi((px * dim) / 8, 0, dim - 1)
-			var ch := hex_s.substr(sy * dim + sx, 1)
-			var ci := clampi(("0x" + ch).hex_to_int(), 0, pal.size() - 1)
-			var col_hex := _sanitize_ink_hex(String(pal[ci]))
-			var fx := 20 + px
-			var fy := 30 + py
-			var k_center := str(fx + fy * Ink.SIZE.x)
-			front_map[k_center] = col_hex
-			back_map[k_center] = col_hex
-			diag_map[str((fx + 1) + fy * Ink.SIZE.x)] = col_hex
-			diag_left_map[str((fx - 1) + fy * Ink.SIZE.x)] = col_hex
-			if py < 6:
-				sit_map[k_center] = col_hex
-	return {
-		"front": front_map,
-		"back": back_map,
-		"diag": diag_map,
-		"diag_left": diag_left_map,
-		"sit": sit_map,
-	}
 
 
 static func bake_live_player_record(
@@ -492,50 +556,12 @@ static func bake_live_player_record(
 	## Composes base_recipe + island closet + custom design ink into a live multi-pose character record.
 	if reg == null:
 		return {}
-	var composed := closet_ref.apply_to_recipe(base_recipe, designs_ref) if closet_ref != null else base_recipe.duplicate(true)
+	var composed := closet_ref.apply_to_recipe(base_recipe, designs_ref, false) if closet_ref != null else base_recipe.duplicate(true)
 	if composed.is_empty():
 		composed = Maker.new_recipe()
 	composed = render_recipe(composed)
 	var maker := Maker.new()
 	var pack: Dictionary = maker.generate(composed, char_id, display_name)
-	if pack.is_empty():
-		# Graceful fallback for seasonal festival hats extending Wardrobe.SLOTS["hat"] beyond Maker.OPTIONS["hat"]
-		var raw_hat := int(composed.get("hat", 0))
-		var hat_arr: Array = Wardrobe.SLOTS.get("hat", []) as Array
-		if raw_hat >= Maker.OPTIONS["hat"].size() and raw_hat < hat_arr.size():
-			var probe := composed.duplicate(true)
-			probe["hat"] = 0
-			var clean := Maker.read_recipe(probe)
-			if not clean.is_empty():
-				clean["hat"] = raw_hat
-				var images: Dictionary = {}
-				var rig: Dictionary = {}
-				for i in range(Maker.POSES.size()):
-					var slot_name: String = Maker.POSES[i]
-					images[slot_name] = maker.render(clean, i, false)
-					if slot_name != "back":
-						images[slot_name + "_blink"] = maker.render(clean, i, true)
-					if slot_name != "sit":
-						var feet: Vector3i = _clothes().RIG[i]
-						rig[slot_name] = [feet.x, feet.y, feet.z]
-				var spec := Wardrobe.split(clean)
-				spec.merge({
-					"id": char_id,
-					"name": display_name,
-					"shortLabel": display_name.left(6),
-					"rig": rig,
-					"hasTail": int(clean.get("outfit", 4)) == 3,
-					"hand_side": 1,
-					"umbrella_ramp": Maker.umbrella_ramp_for_dye(int(clean.get("fabric", 0))),
-					"anchors": {
-						"hand_front_m": [0.52, 0.78, 0.28],
-						"hand_side_m": [0.34, 0.78, 0.22],
-						"hand_sit_m": [0.48, 0.24, 0.56],
-						"head_top_row": 0,
-						"sit_hip_from_bottom_px": 7.0,
-					},
-				})
-				pack = {"spec": spec, "images": images}
 	if pack.is_empty():
 		return {}
 	var reg_res: Dictionary = reg.register_custom_from_images(pack["spec"], pack["images"], false, false, false, pack.get("parts", {}) as Dictionary if pack.get("parts") is Dictionary else {})
@@ -545,7 +571,7 @@ static func bake_live_player_record(
 
 
 func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+	var errs: Array[String] = _import_errors.duplicate()
 	for gid_k in owned.keys():
 		var gid := String(gid_k)
 		if slot_for_garment(gid).is_empty():
@@ -556,9 +582,9 @@ func validate_state() -> Array[String]:
 			errs.append("bad_owned_list_%s" % gid)
 			continue
 		for dv_v in (arr_v as Array):
-			var dv := int(dv_v)
-			if dv < 0 or dv >= Maker.DYES.size():
-				errs.append("bad_owned_dye_%s_%d" % [gid, dv])
+			var dv_p := _parse_strict_int_val(dv_v)
+			if not bool(dv_p["ok"]) or int(dv_p["val"]) < 0 or int(dv_p["val"]) >= Maker.DYES.size():
+				errs.append("bad_owned_dye_%s" % gid)
 	for sk_k in equipped.keys():
 		var sk := String(sk_k)
 		if not VALID_SLOTS.has(sk):
@@ -568,15 +594,23 @@ func validate_state() -> Array[String]:
 		var edye := int(equipped_variant.get(sk, 0))
 		if edye < 0 or edye >= Maker.DYES.size():
 			errs.append("bad_equipped_dye_%s_%d" % [sk, edye])
+		if sk == "outfit" and egid.is_empty():
+			errs.append("empty_equipped_outfit")
+			continue
 		if not egid.is_empty():
 			if slot_for_garment(egid) != sk:
 				errs.append("equipped_slot_mismatch_%s_%s" % [sk, egid])
 			elif bootstrapped and not owns(egid, edye):
 				errs.append("equipped_not_owned_%s_%s_%d" % [sk, egid, edye])
+			elif not bootstrapped and (not owned.is_empty() or not (egid in STARTER_GARMENTS or egid in CANVAS_GARMENTS) or edye != 0):
+				if not owns(egid, edye):
+					errs.append("equipped_not_owned_%s_%s_%d" % [sk, egid, edye])
 	for wk_k in worn_design.keys():
 		var wk := String(wk_k)
-		if not VALID_SLOTS.has(wk) or String(worn_design[wk_k]).is_empty():
+		if not DESIGNABLE_SLOTS.has(wk) or String(worn_design[wk_k]).is_empty():
 			errs.append("bad_worn_design_slot_%s" % wk)
+		elif String(equipped.get(wk, "")).is_empty():
+			errs.append("dangling_worn_design_empty_slot_%s" % wk)
 	return errs
 
 
@@ -594,41 +628,92 @@ func to_dict() -> Dictionary:
 
 
 func from_dict(d: Dictionary) -> void:
-	reset_fresh()
+	reset_fresh(0)
 	if d.is_empty():
 		return
-	var o_raw: Variant = d.get("owned", {})
-	if o_raw is Dictionary:
-		for k in (o_raw as Dictionary).keys():
-			var gid := String(k)
-			if slot_for_garment(gid).is_empty():
-				continue
-			var arr_v: Variant = (o_raw as Dictionary)[k]
-			if arr_v is Array:
-				for dv in (arr_v as Array):
-					grant_garment(gid, int(dv))
-	var eq_raw: Variant = d.get("equipped", {})
-	if eq_raw is Dictionary:
-		for sk in VALID_SLOTS:
-			if (eq_raw as Dictionary).has(sk):
-				equipped[sk] = String((eq_raw as Dictionary)[sk])
-	var ev_raw: Variant = d.get("equipped_variant", {})
-	if ev_raw is Dictionary:
-		for sk in VALID_SLOTS:
-			if (ev_raw as Dictionary).has(sk):
-				equipped_variant[sk] = clampi(int((ev_raw as Dictionary)[sk]), 0, Maker.DYES.size() - 1)
-	var wd_raw: Variant = d.get("worn_design", {})
-	if wd_raw is Dictionary:
-		for sk in (wd_raw as Dictionary).keys():
-			var ds := String((wd_raw as Dictionary)[sk]).strip_edges()
-			if VALID_SLOTS.has(String(sk)) and not ds.is_empty():
-				worn_design[String(sk)] = ds
-	bootstrapped = bool(d.get("bootstrapped", not owned.is_empty()))
-	# Seamless forward migration for existing v5..v8 saves predating the independent "shoes" slot
+	if d.has("owned"):
+		var o_raw: Variant = d["owned"]
+		if not (o_raw is Dictionary):
+			_import_errors.append("invalid_owned_type")
+		else:
+			for k in (o_raw as Dictionary).keys():
+				var gid := String(k)
+				if slot_for_garment(gid).is_empty():
+					_import_errors.append("unknown_garment_%s" % gid)
+					continue
+				var arr_v: Variant = (o_raw as Dictionary)[k]
+				if not (arr_v is Array):
+					_import_errors.append("bad_owned_list_%s" % gid)
+					continue
+				for dv_v in (arr_v as Array):
+					var dv_p := _parse_strict_int_val(dv_v)
+					if not bool(dv_p["ok"]) or int(dv_p["val"]) < 0 or int(dv_p["val"]) >= Maker.DYES.size():
+						_import_errors.append("bad_owned_dye_%s" % gid)
+						continue
+					grant_garment(gid, int(dv_p["val"]))
+	if d.has("equipped"):
+		var eq_raw: Variant = d["equipped"]
+		if not (eq_raw is Dictionary):
+			_import_errors.append("invalid_equipped_type")
+		else:
+			for sk_v in (eq_raw as Dictionary).keys():
+				var sk := String(sk_v)
+				if not VALID_SLOTS.has(sk):
+					_import_errors.append("unknown_slot_%s" % sk)
+					continue
+				var val_v: Variant = (eq_raw as Dictionary)[sk_v]
+				if not (val_v is String):
+					_import_errors.append("invalid_equipped_value_%s" % sk)
+					continue
+				equipped[sk] = String(val_v)
+	if d.has("equipped_variant"):
+		var ev_raw: Variant = d["equipped_variant"]
+		if not (ev_raw is Dictionary):
+			_import_errors.append("invalid_equipped_variant_type")
+		else:
+			for sk_v in (ev_raw as Dictionary).keys():
+				var sk := String(sk_v)
+				if not VALID_SLOTS.has(sk):
+					_import_errors.append("unknown_variant_slot_%s" % sk)
+					continue
+				var dv_p := _parse_strict_int_val((ev_raw as Dictionary)[sk_v])
+				if not bool(dv_p["ok"]) or int(dv_p["val"]) < 0 or int(dv_p["val"]) >= Maker.DYES.size():
+					_import_errors.append("bad_equipped_dye_%s" % sk)
+					continue
+				equipped_variant[sk] = int(dv_p["val"])
+	if d.has("worn_design"):
+		var wd_raw: Variant = d["worn_design"]
+		if not (wd_raw is Dictionary):
+			_import_errors.append("invalid_worn_design_type")
+		else:
+			for sk_v in (wd_raw as Dictionary).keys():
+				var sk := String(sk_v)
+				var dv_v: Variant = (wd_raw as Dictionary)[sk_v]
+				if not (dv_v is String):
+					_import_errors.append("invalid_worn_design_val_%s" % sk)
+					continue
+				var ds := String(dv_v).strip_edges()
+				if not DESIGNABLE_SLOTS.has(sk) or ds.is_empty():
+					_import_errors.append("bad_worn_design_slot_%s" % sk)
+					continue
+				worn_design[sk] = ds
+	if d.has("bootstrapped"):
+		var bs_v: Variant = d["bootstrapped"]
+		if bs_v is bool:
+			bootstrapped = bool(bs_v)
+		else:
+			_import_errors.append("invalid_bootstrapped_type")
+			bootstrapped = not owned.is_empty()
+	else:
+		bootstrapped = not owned.is_empty()
+	# Seamless forward migration for existing v5..v8 saves predating the independent "shoes"/"back" slots
 	if bootstrapped:
 		for sg in ["shoes_boots", "shoes_canvas", "shoes_barefoot", "back_bow", "back_cape", "back_backpack"]:
 			if not owns_any_variant(sg):
 				grant_garment(sg, 0)
+		for cgid in CANVAS_GARMENTS:
+			if not owns_any_variant(cgid):
+				grant_garment(cgid, 0)
 		if String(equipped.get("shoes", "")).is_empty():
 			equipped["shoes"] = "shoes_boots"
 			equipped_variant["shoes"] = 0

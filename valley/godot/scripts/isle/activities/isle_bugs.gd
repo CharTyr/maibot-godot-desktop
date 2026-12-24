@@ -56,12 +56,14 @@ var fleeing_bugs: Array[Dictionary] = [] # Visual-only fleeing bugs (non-catchab
 var player_stung: bool = false
 var _spawn_seq: int = 0
 var _eth_seq: int = 0
+var _catch_seq: int = 0
 
 
 func reset_runtime() -> void:
 	active_bugs.clear()
 	fleeing_bugs.clear()
 	player_stung = false
+	_catch_seq = 0
 
 
 static func _classify_ethology(bug_id: String, bdef: Dictionary) -> String:
@@ -238,6 +240,7 @@ func refresh_nearby_bugs(
 		weights.append(w)
 		total_w += w
 
+	var hab_buckets := _build_nearby_habitat_buckets(spawn_anchor, tile_map)
 	var added := 0
 	var max_add := 2 if active_bugs.is_empty() else 1
 	for _a in range(32):
@@ -253,7 +256,7 @@ func refresh_nearby_bugs(
 				break
 		var hab := String(pick.get("habitat", "flying"))
 		var mk := String(pick.get("mesh_kind", ""))
-		var spot := _find_habitat_cell(spawn_anchor, hab, tile_map, rng, mk)
+		var spot := _find_habitat_cell(spawn_anchor, hab, tile_map, rng, mk, hab_buckets)
 		if spot.x < 0:
 			continue
 		if Vector2(float(spot.x - spawn_anchor.x), float(spot.y - spawn_anchor.y)).length() < 4.5:
@@ -379,7 +382,8 @@ func tick_bugs(
 	player_moving: bool = false,
 	player_running: bool = false,
 	player_holding_net: bool = false,
-	player_sneaking: bool = false
+	player_sneaking: bool = false,
+	tile_map: IsleTileMapScript = null
 ) -> Dictionary:
 	var events: Array[Dictionary] = []
 	var remove_uids: Array[String] = []
@@ -463,17 +467,18 @@ func tick_bugs(
 			active_bugs[uid] = rec
 			continue
 
-		# 2. Tarantula Red-Light-Green-Light Aggro State Machine!
+		# 2. Tarantula Red-Light-Green-Light Aggro State Machine (enforces cliff height parity!)
 		if bid == "bug_tarantula" and has_live_player:
 			var to_p := Vector2(player_world_pos.x - wp.x, player_world_pos.z - wp.z)
 			var dist := to_p.length()
+			var same_tier := absf(wp.y - player_world_pos.y) <= 0.95
 			var tcd := maxf(0.0, float(rec.get("threat_cooldown", 0.0)) - delta)
 			rec["threat_cooldown"] = tcd
 			if ai == "idle":
-				if dist <= 4.4 and player_running:
+				if same_tier and dist <= 4.4 and player_running:
 					rec["ai_state"] = "chasing"
 					events.append({"kind": "tarantula_chase", "uid": uid})
-				elif dist <= 6.8 and tcd <= 0.0 and (player_holding_net or player_moving):
+				elif same_tier and dist <= 6.8 and tcd <= 0.0 and (player_holding_net or player_moving):
 					rec["ai_state"] = "threat"
 					rec["state_timer"] = 1.40
 					events.append({"kind": "tarantula_threat", "uid": uid})
@@ -510,7 +515,12 @@ func tick_bugs(
 			elif ai == "threat":
 				# Authentic ACNH Red-Light: ANY movement (even sneaking!) provokes a chase — you MUST freeze still!
 				rec["world_pos"] = Vector3(wp.x, fc.y + absf(sin(time_sec * 11.0)) * 0.14, wp.z)
-				if player_running or (player_moving and dist <= 6.8):
+				if not same_tier or dist > 8.5:
+					rec["ai_state"] = "idle"
+					rec["threat_cooldown"] = 1.25
+					rec["world_pos"] = Vector3(wp.x, fc.y, wp.z)
+					events.append({"kind": "tarantula_calm", "uid": uid})
+				elif player_running or (player_moving and dist <= 6.8):
 					rec["ai_state"] = "chasing"
 					events.append({"kind": "tarantula_chase", "uid": uid})
 				elif not player_moving:
@@ -522,17 +532,25 @@ func tick_bugs(
 						rec["world_pos"] = Vector3(wp.x, fc.y, wp.z)
 						events.append({"kind": "tarantula_calm", "uid": uid})
 			elif ai == "chasing":
-				if dist <= 0.85:
+				if same_tier and dist <= 0.85:
 					remove_uids.append(String(uid))
 					events.append({"kind": "tarantula_bite", "uid": uid})
 					continue
-				if dist > 16.5:
+				if dist > 16.5 or not same_tier:
 					remove_uids.append(String(uid))
 					continue
 				var step := minf(dist, 4.35 * delta)
 				var d2 := to_p.normalized()
-				wp.x += d2.x * step
-				wp.z += d2.y * step
+				var nx := wp.x + d2.x * step
+				var nz := wp.z + d2.y * step
+				if tile_map != null:
+					var cur_c := IsleTileMapScript.world_to_cell(wp.x, wp.z)
+					var nxt_c := IsleTileMapScript.world_to_cell(nx, nz)
+					if not tile_map.in_bounds(nxt_c.x, nxt_c.y) or tile_map.is_water_cell(nxt_c.x, nxt_c.y) or tile_map.get_height(nxt_c.x, nxt_c.y) != tile_map.get_height(cur_c.x, cur_c.y):
+						remove_uids.append(String(uid))
+						continue
+				wp.x = nx
+				wp.z = nz
 				wp.y = fc.y + absf(sin(time_sec * 16.0)) * 0.10
 				rec["world_pos"] = wp
 				rec["cell"] = IsleTileMapScript.world_to_cell(wp.x, wp.z)
@@ -713,7 +731,7 @@ func tick_bugs(
 				wp = fc + Vector3(sin(time_sec * 0.35 + ph) * 0.04, sin(time_sec * 0.28 + ph) * 0.06, 0.0)
 				rec["world_pos"] = wp
 
-		if has_live_player:
+		if has_live_player and absf(wp.y - player_world_pos.y) <= 1.75:
 			var dist_p := Vector2(wp.x - player_world_pos.x, wp.z - player_world_pos.z).length()
 			var spooked := false
 			if sk == 1:
@@ -774,6 +792,10 @@ func swing_net(
 	for uid in active_bugs.keys():
 		var rec := active_bugs[uid] as Dictionary
 		var wp: Vector3 = rec["world_pos"] as Vector3
+		var dy_net := wp.y - player_world_pos.y
+		var max_dy := 1.0 if String(rec.get("habitat", "")) in ["ground", "flowers", "stumps", "rocks"] else 1.75
+		if dy_net < -0.75 or absf(dy_net) > max_dy:
+			continue
 		var dv := Vector2(wp.x - player_world_pos.x, wp.z - player_world_pos.z)
 		var d := dv.length()
 		var max_reach := 3.35 if bool(rec.get("is_swarm", false)) else 2.95
@@ -788,7 +810,7 @@ func swing_net(
 			best_uid = String(uid)
 
 	if best_uid.is_empty():
-		# Whiffed net swing: provokes nearby tarantula, scares ordinary bugs within 3.6m!
+		# Whiffed net swing: provokes nearby same-tier tarantula, scares ordinary same-tier bugs within 3.6m!
 		var scared: Array[String] = []
 		var provoked_tarantula := false
 		for uid in active_bugs.keys():
@@ -796,11 +818,14 @@ func swing_net(
 			if bool(rec.get("is_swarm", false)):
 				continue
 			var wp: Vector3 = rec["world_pos"] as Vector3
+			if absf(wp.y - player_world_pos.y) > 1.75:
+				continue
 			if Vector2(wp.x - player_world_pos.x, wp.z - player_world_pos.z).length() < 3.6:
 				if String(rec.get("bug_id", "")) == "bug_tarantula":
-					rec["ai_state"] = "chasing"
-					active_bugs[uid] = rec
-					provoked_tarantula = true
+					if absf(wp.y - player_world_pos.y) <= 0.95:
+						rec["ai_state"] = "chasing"
+						active_bugs[uid] = rec
+						provoked_tarantula = true
 				else:
 					_push_fleeing_bug(rec, player_world_pos)
 					scared.append(String(uid))
@@ -814,7 +839,8 @@ func swing_net(
 	active_bugs.erase(best_uid)
 	var bid := String(caught.get("bug_id", "bug_common_butterfly"))
 	var bdef := db.get_bug(bid)
-	var rng := IsleRngScript.for_stream(world_seed, "bug_catch_%s" % bid, _spawn_seq * 17 + 3)
+	_catch_seq += 1
+	var rng := IsleRngScript.for_stream(world_seed, "bug_catch_%s_%s" % [bid, best_uid], _catch_seq * 17 + 3)
 	var cm_val := snappedf(rng.randf_range(3.5, 14.5), 0.1)
 	var vr := rng.randf()
 	var variant := "classic"
@@ -853,22 +879,59 @@ func swing_net(
 	}
 
 
-func _find_habitat_cell(player_cell: Vector2i, hab: String, tile_map: IsleTileMapScript, rng: Variant, mesh_kind: String = "") -> Vector2i:
+static func _build_nearby_habitat_buckets(anchor_cell: Vector2i, tile_map: IsleTileMapScript) -> Dictionary:
+	var buckets := {
+		"flowers": [] as Array[Vector2i],
+		"trees": [] as Array[Vector2i],
+		"stumps": [] as Array[Vector2i],
+		"rocks": [] as Array[Vector2i],
+	}
+	if tile_map == null:
+		return buckets
+	for pv in tile_map.placements.values():
+		if not (pv is Dictionary):
+			continue
+		var p := pv as Dictionary
+		var pk := String(p.get("kind", ""))
+		var bkey := ""
+		if pk == "flower":
+			bkey = "flowers"
+		elif pk == "stump":
+			bkey = "stumps"
+		elif pk == "rock":
+			bkey = "rocks"
+		elif pk in ["tree", "fruit_tree", "hardwood_tree", "cedar_tree", "palm_tree"]:
+			bkey = "trees"
+		else:
+			continue
+		var cc := Vector2i(int(p.get("cx", 0)), int(p.get("cz", 0)))
+		var dx := float(cc.x - anchor_cell.x)
+		var dz := float(cc.y - anchor_cell.y)
+		var d2 := dx * dx + dz * dz
+		if d2 >= 9.0 and d2 <= 256.0:
+			(buckets[bkey] as Array[Vector2i]).append(cc)
+	return buckets
+
+
+func _find_habitat_cell(player_cell: Vector2i, hab: String, tile_map: IsleTileMapScript, rng: Variant, mesh_kind: String = "", prebuilt_buckets: Dictionary = {}) -> Vector2i:
 	if hab in ["flowers", "trees", "stumps", "rocks"]:
 		var candidates: Array[Vector2i] = []
-		for pv in tile_map.placements.values():
-			var p := pv as Dictionary
-			var pk := String(p.get("kind", ""))
-			var ok_k := (hab == "flowers" and pk == "flower") \
-				or (hab == "stumps" and pk == "stump") \
-				or (hab == "rocks" and pk == "rock") \
-				or (hab == "trees" and pk in ["tree", "fruit_tree", "hardwood_tree", "cedar_tree"])
-			if not ok_k:
-				continue
-			var cc := Vector2i(int(p.get("cx", 0)), int(p.get("cz", 0)))
-			var dist := Vector2(float(cc.x - player_cell.x), float(cc.y - player_cell.y)).length()
-			if dist >= 3.0 and dist <= 16.0:
-				candidates.append(cc)
+		if prebuilt_buckets.has(hab):
+			candidates = (prebuilt_buckets[hab] as Array[Vector2i]).duplicate()
+		else:
+			for pv in tile_map.placements.values():
+				var p := pv as Dictionary
+				var pk := String(p.get("kind", ""))
+				var ok_k := (hab == "flowers" and pk == "flower") \
+					or (hab == "stumps" and pk == "stump") \
+					or (hab == "rocks" and pk == "rock") \
+					or (hab == "trees" and pk in ["tree", "fruit_tree", "hardwood_tree", "cedar_tree", "palm_tree"])
+				if not ok_k:
+					continue
+				var cc := Vector2i(int(p.get("cx", 0)), int(p.get("cz", 0)))
+				var dist := Vector2(float(cc.x - player_cell.x), float(cc.y - player_cell.y)).length()
+				if dist >= 3.0 and dist <= 16.0:
+					candidates.append(cc)
 		# On Lake District, snails & pill bugs can also perch on mossy lakeside rocky shore cells
 		if hab == "rocks" and tile_map.is_lake() and candidates.size() < 3:
 			for _rs in range(18):

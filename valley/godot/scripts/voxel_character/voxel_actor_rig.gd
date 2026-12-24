@@ -75,6 +75,19 @@ var _react_kind: String = ""
 var _react_t: float = 0.0
 var _react_dur: float = 0.0
 var _pet_tears: Array[MeshInstance3D] = []
+var _skin_tex_open: ImageTexture = null
+var _skin_tex_closed: ImageTexture = null
+var _skin_tex_bare: ImageTexture = null
+var _has_snap_origin := false
+var _last_snap_origin := Vector3.ZERO
+var _last_snap_enabled := true
+var _has_occ_xform := false
+var _last_occ_xform := Transform3D.IDENTITY
+var _last_occ_floor_y := -99999.0
+var _last_occ_aabb_min := Vector3.ZERO
+var _last_occ_aabb_max := Vector3.ZERO
+var _last_hair_lift_r := -1.0
+var _last_hair_lift_l := -1.0
 
 
 func _make_bone(parent: Node3D, title: String, pos: Vector3) -> Node3D:
@@ -146,7 +159,6 @@ func setup(data: Variant) -> void:
 	crown_attachment_socket = _make_bone(head_pivot, "Crown", Vector3(0.0, 8.0, 0.0) * U)
 	joints["hat"] = _make_bone(crown_attachment_socket, "Hat", Vector3.ZERO)
 	_apply_shader_uniforms_to_all()
-	apply_proportions()
 	refresh()
 	pose(0.0)
 
@@ -230,6 +242,8 @@ func refresh(key := "") -> void:
 	if key in ["", "hair", "locks"]:
 		_clear_children(locks_rig)
 		braid_locks.clear()
+		_last_hair_lift_r = -1.0
+		_last_hair_lift_l = -1.0
 		_active_hair_batch = Patch.new("hair")
 		_active_hair_parent = locks_rig
 		_active_solid_batch = Patch.new("")
@@ -246,23 +260,51 @@ func refresh(key := "") -> void:
 		var cid_use: String = String(book.clip_id) if (pin % 2) == 1 else "none"
 		var cdye_use: String = String(book.clip_dye) if (pin % 2) == 1 else ""
 		_rebuild_accessory_slots("glasses_round" if pin >= 2 else "none", cid_use, cdye_use)
+	if key in ["", "face", "skin", "ratio"]:
+		compose_face()
 	reindex()
 
 
+static func _is_fx_surface(item: MeshInstance3D) -> bool:
+	if item == null:
+		return true
+	if bool(item.get_meta("is_fx", false)):
+		return true
+	var n_low := String(item.name).to_lower()
+	return "tear_drop" in n_low or "pettear" in n_low
+
+
 func reindex() -> void:
-	surfaces = find_children("*", "MeshInstance3D", true, false)
+	var raw_nodes := find_children("*", "MeshInstance3D", true, false)
+	surfaces = []
+	for node_v in raw_nodes:
+		var mi := node_v as MeshInstance3D
+		if mi != null and is_instance_valid(mi) and not _is_fx_surface(mi) and mi not in _pet_tears:
+			surfaces.append(mi)
 	show_layers()
 	_recompute_local_aabb()
 	_sync_surface_render_flags()
 
 
 func _recompute_local_aabb() -> void:
+	# Compute occlusion AABB in rest pose so mid-seat refresh() never bakes seated leg rotations into standing bounds.
+	var saved_rots: Array = []
+	for j_node in [root_pelvis, torso_pivot, head_pivot]:
+		if j_node != null and is_instance_valid(j_node):
+			saved_rots.append([j_node, j_node.basis])
+			j_node.basis = Basis.IDENTITY
+	for j_key in ["右臂", "左臂", "右手", "左手", "右腿", "左腿"]:
+		var jn := joints.get(j_key, null) as Node3D
+		if jn != null and is_instance_valid(jn):
+			saved_rots.append([jn, jn.basis])
+			jn.basis = Basis.IDENTITY
+
 	var has_any := false
 	var acc := AABB()
 	var ref_root: Node3D = root_pelvis if (root_pelvis != null and is_instance_valid(root_pelvis)) else self
 	for item_v in surfaces:
 		var item := item_v as MeshInstance3D
-		if item == null or not is_instance_valid(item) or not item.visible or item.mesh == null:
+		if item == null or not is_instance_valid(item) or not item.visible or item.mesh == null or _is_fx_surface(item):
 			continue
 		var cur: Node3D = item
 		var rel_xf := Transform3D.IDENTITY
@@ -275,12 +317,15 @@ func _recompute_local_aabb() -> void:
 			has_any = true
 		else:
 			acc = acc.merge(box)
+	for pair_r in saved_rots:
+		(pair_r[0] as Node3D).basis = pair_r[1] as Basis
 	if has_any:
 		_local_aabb_min = Vector3(acc.position.x - 0.24, minf(acc.position.y - 0.24, -0.26), acc.position.z - 0.26)
 		_local_aabb_max = Vector3(acc.end.x + 0.24, acc.end.y + 0.22, acc.end.z + 0.34)
 	else:
 		_local_aabb_min = Vector3(-0.84, -0.26, -0.84)
 		_local_aabb_max = Vector3(0.84, 2.85, 0.92)
+	_has_occ_xform = false
 
 
 func show_layers() -> void:
@@ -288,7 +333,7 @@ func show_layers() -> void:
 	var is_full_dress: bool = int(book.settings.get("top", 0)) in P.FULL_DRESS_TOPS and isolated.is_empty()
 	for item_v in surfaces:
 		var item := item_v as MeshInstance3D
-		if item == null or not is_instance_valid(item):
+		if item == null or not is_instance_valid(item) or _is_fx_surface(item):
 			continue
 		var key := String(item.get_meta("sheet", ""))
 		item.visible = (isolated.is_empty() or key == "skin" or key == isolated or (isolated == "hair" and locks_rig.is_ancestor_of(item)))
@@ -296,31 +341,67 @@ func show_layers() -> void:
 			item.visible = false
 		if item.name in ["Ahoge", "AhogeArc", "AhogeTip", "CrownCap"] and hide_crown:
 			item.visible = false
-	compose_face()
+	if _skin_tex_open == null:
+		compose_face()
+	else:
+		_apply_eye_texture()
 
 
 func set_expression(value: int) -> void:
 	expression = value
 	blink_clock = 0.0
 	closed = (value == 1)
-	compose_face()
+	_apply_eye_texture()
 
 
 func set_blink(is_blinking: bool) -> void:
 	if closed == is_blinking:
 		return
 	closed = is_blinking
-	compose_face()
+	_apply_eye_texture()
+
+
+func _apply_eye_texture() -> void:
+	if not mats.has("skin"):
+		return
+	if _skin_tex_open == null:
+		compose_face()
+		return
+	var target_tex: ImageTexture = _skin_tex_bare if isolated == "skin" else (_skin_tex_closed if closed else _skin_tex_open)
+	if target_tex == null:
+		return
+	if maps.get("skin") != target_tex:
+		maps["skin"] = target_tex
+		(mats["skin"] as ShaderMaterial).set_shader_parameter("paint", target_tex)
+		if occ_mats.has("skin"):
+			(occ_mats["skin"] as ShaderMaterial).set_shader_parameter("paint", target_tex)
+
+
+static func _update_or_create_tex(existing: ImageTexture, img: Image) -> ImageTexture:
+	if existing != null and existing.get_width() == img.get_width() and existing.get_height() == img.get_height():
+		existing.update(img)
+		return existing
+	return ImageTexture.create_from_image(img)
 
 
 func compose_face() -> void:
-	if book == null or not maps.has("skin"):
+	if book == null or not mats.has("skin"):
 		return
-	var skin: Image = (book.images["skin"] as Image).duplicate()
-	if isolated != "skin":
-		var r := P.rect("face", "闭眼" if closed else "睁眼")
-		skin.blend_rect(book.images["face"] as Image, r, P.rect("skin", "头部").position)
-	(maps["skin"] as ImageTexture).update(skin)
+	var bare_skin: Image = book.images["skin"] as Image
+	var face_img: Image = book.images["face"] as Image
+	var head_pos: Vector2i = P.rect("skin", "头部").position
+	var open_img: Image = bare_skin.duplicate() as Image
+	open_img.blend_rect(face_img, P.rect("face", "睁眼"), head_pos)
+	var closed_img: Image = bare_skin.duplicate() as Image
+	closed_img.blend_rect(face_img, P.rect("face", "闭眼"), head_pos)
+	_skin_tex_bare = _update_or_create_tex(_skin_tex_bare, bare_skin)
+	_skin_tex_open = _update_or_create_tex(_skin_tex_open, open_img)
+	_skin_tex_closed = _update_or_create_tex(_skin_tex_closed, closed_img)
+	var target_tex: ImageTexture = _skin_tex_bare if isolated == "skin" else (_skin_tex_closed if closed else _skin_tex_open)
+	maps["skin"] = target_tex
+	(mats["skin"] as ShaderMaterial).set_shader_parameter("paint", target_tex)
+	if occ_mats.has("skin"):
+		(occ_mats["skin"] as ShaderMaterial).set_shader_parameter("paint", target_tex)
 
 
 func repaint(layer: String, _part: String) -> void:
@@ -350,22 +431,30 @@ func set_pixel_perfect_mode(enabled: bool, cam_pitch_deg: float = -28.5) -> void
 	var changed := (_pixel_perfect_enabled != enabled) or not is_equal_approx(_pixel_pitch_deg, cam_pitch_deg)
 	_pixel_perfect_enabled = enabled
 	_pixel_pitch_deg = cam_pitch_deg
+	var target_scale := Vector3.ONE
 	if enabled:
 		# Compensate orthographic camera pitch foreshortening so vertical 16-texel faces render at exact 16.000 game px tall!
 		var y_comp := 1.0 / maxf(cos(deg_to_rad(absf(cam_pitch_deg))), 0.72)
-		scale = Vector3(1.0, y_comp, 1.0)
-	else:
-		scale = Vector3.ONE
+		target_scale = Vector3(1.0, y_comp, 1.0)
+	if not scale.is_equal_approx(target_scale):
+		scale = target_scale
 	if changed:
 		for m_v in [solid] + mats.values() + ([solid_occ] if solid_occ != null else []) + occ_mats.values():
 			var m := m_v as ShaderMaterial
 			if m != null:
 				m.set_shader_parameter("snap_to_pixel_grid", _pixel_perfect_enabled)
-	_sync_pixel_snap_origin()
+		_sync_pixel_snap_origin(true)
+	else:
+		_sync_pixel_snap_origin(false)
 
 
-func _sync_pixel_snap_origin() -> void:
+func _sync_pixel_snap_origin(force: bool = false) -> void:
 	var orig := global_position if is_inside_tree() else position
+	if not force and _has_snap_origin and _last_snap_origin.is_equal_approx(orig) and _last_snap_enabled == _pixel_perfect_enabled:
+		return
+	_has_snap_origin = true
+	_last_snap_origin = orig
+	_last_snap_enabled = _pixel_perfect_enabled
 	solid.set_shader_parameter("rig_world_origin", orig)
 	for k: String in mats:
 		(mats[k] as ShaderMaterial).set_shader_parameter("rig_world_origin", orig)
@@ -401,7 +490,7 @@ func set_cast_shadow_enabled(enabled: bool) -> void:
 	_sync_surface_render_flags()
 
 
-func _sync_occlusion_xform() -> void:
+func _sync_occlusion_xform(force: bool = false) -> void:
 	if not _occlusion_enabled:
 		return
 	var ref_node: Node3D = root_pelvis if (root_pelvis != null and is_instance_valid(root_pelvis)) else self
@@ -412,8 +501,22 @@ func _sync_occlusion_xform() -> void:
 		inv_xf = (transform * ref_node.transform).affine_inverse()
 	else:
 		inv_xf = transform.affine_inverse()
-	var inv_proj := Projection(inv_xf)
 	var occ_max := Vector3(_local_aabb_max.x, _local_aabb_max.y, _local_aabb_max.z + _game_seat_blend * 0.36)
+	if (
+		not force
+		and _has_occ_xform
+		and _last_occ_xform.is_equal_approx(inv_xf)
+		and is_equal_approx(_last_occ_floor_y, _occlusion_floor_y)
+		and _last_occ_aabb_min.is_equal_approx(_local_aabb_min)
+		and _last_occ_aabb_max.is_equal_approx(occ_max)
+	):
+		return
+	_has_occ_xform = true
+	_last_occ_xform = inv_xf
+	_last_occ_floor_y = _occlusion_floor_y
+	_last_occ_aabb_min = _local_aabb_min
+	_last_occ_aabb_max = occ_max
+	var inv_proj := Projection(inv_xf)
 	if solid_occ != null:
 		solid_occ.set_shader_parameter("actor_floor_y", _occlusion_floor_y)
 		solid_occ.set_shader_parameter("actor_inv_xform", inv_proj)
@@ -432,20 +535,22 @@ func set_occlusion_overlay(enabled: bool, actor_floor_y: float) -> void:
 	_occlusion_enabled = enabled
 	_occlusion_floor_y = actor_floor_y
 	if enabled:
-		_ensure_occlusion_materials()
-		_sync_occlusion_xform()
-		_sync_pixel_snap_origin()
+		var created := _ensure_occlusion_materials()
+		_sync_occlusion_xform(created or state_changed)
+		_sync_pixel_snap_origin(created or state_changed)
 	if state_changed:
 		_sync_surface_render_flags()
 
 
-func _ensure_occlusion_materials() -> void:
+func _ensure_occlusion_materials() -> bool:
+	var created := false
 	if solid_occ == null:
 		solid_occ = ShaderMaterial.new()
 		solid_occ.shader = OcclusionShader
 		solid_occ.render_priority = 2
 		solid_occ.set_shader_parameter("solid", true)
 		solid_occ.set_shader_parameter("actor_floor_y", _occlusion_floor_y)
+		created = true
 	for layer: String in maps:
 		if not occ_mats.has(layer):
 			var om := ShaderMaterial.new()
@@ -455,13 +560,15 @@ func _ensure_occlusion_materials() -> void:
 			om.set_shader_parameter("paint", maps[layer])
 			om.set_shader_parameter("actor_floor_y", _occlusion_floor_y)
 			occ_mats[layer] = om
+			created = true
+	return created
 
 
 func _sync_surface_render_flags() -> void:
 	var shadow_mode := GeometryInstance3D.SHADOW_CASTING_SETTING_ON if _cast_shadow_enabled else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for item_v in surfaces:
 		var item := item_v as MeshInstance3D
-		if item == null or not is_instance_valid(item):
+		if item == null or not is_instance_valid(item) or _is_fx_surface(item):
 			continue
 		item.cast_shadow = shadow_mode
 		if _occlusion_enabled:
@@ -883,6 +990,8 @@ func build_hair(part: String) -> void:
 	_clear_children(parent)
 	side_locks = side_locks.filter(func(pair: Array) -> bool: return is_instance_valid(pair[0]))
 	front_locks = front_locks.filter(func(pair: Array) -> bool: return is_instance_valid(pair[0]))
+	_last_hair_lift_r = -1.0
+	_last_hair_lift_l = -1.0
 	var style: int = int(book.settings[P.hair_slot(part)])
 	if not P.enabled(part, style):
 		return
@@ -922,6 +1031,10 @@ func build_hair(part: String) -> void:
 
 
 func _apply_hair_avoidance(lift_r: float, lift_l: float) -> void:
+	if is_equal_approx(lift_r, _last_hair_lift_r) and is_equal_approx(lift_l, _last_hair_lift_l):
+		return
+	_last_hair_lift_r = lift_r
+	_last_hair_lift_l = lift_l
 	var raise := maxf(lift_r, lift_l)
 	locks_rig.position.z = -raise * 2.35 * U
 	for pair_v in side_locks:
@@ -947,14 +1060,19 @@ func _apply_hair_avoidance(lift_r: float, lift_l: float) -> void:
 		obj.transform = Transform3D(swing * rest.basis, axis + swing * (rest.origin - axis) + Vector3(-sx * 0.45 * weight, 0.35 * weight, 0.55 * weight) * U)
 	for pair_v in braid_locks:
 		var pair: Array = pair_v
-		var obj: MeshInstance3D = pair[0]
-		if not is_instance_valid(obj):
+		var node: Node3D = pair[0] as Node3D
+		if node == null or not is_instance_valid(node):
 			continue
-		var rest: Transform3D = pair[1]
-		var weight := smoothstep(0.0, 0.85, lift_r if rest.origin.x < 0.0 else lift_l)
-		var axis := Vector3(0.0, 6.2, 0.5) * U
-		var swing := Basis(Vector3.RIGHT, deg_to_rad(30.0 * weight))
-		obj.transform = Transform3D(swing * rest.basis, axis + swing * (rest.origin - axis))
+		if pair.size() >= 3:
+			var side_sign_x: float = float(pair[2])
+			var weight_p := smoothstep(0.0, 0.85, lift_r if side_sign_x < 0.0 else lift_l)
+			node.rotation = Vector3(deg_to_rad(30.0 * weight_p), 0.0, 0.0)
+		else:
+			var rest: Transform3D = pair[1]
+			var weight := smoothstep(0.0, 0.85, lift_r if rest.origin.x < 0.0 else lift_l)
+			var axis := Vector3(0.0, 6.2, 0.5) * U
+			var swing := Basis(Vector3.RIGHT, deg_to_rad(30.0 * weight))
+			node.transform = Transform3D(swing * rest.basis, axis + swing * (rest.origin - axis))
 
 
 func trigger_fitting_reaction(kind: String) -> void:
@@ -985,7 +1103,18 @@ func is_playing_fitting_reaction() -> bool:
 	return _react_dur > 0.0 and _react_t < _react_dur
 
 
-func _apply_fitting_reaction_overlay(dt: float, update_face: bool = true) -> void:
+func _fitting_reaction_wants_blink() -> bool:
+	if _react_dur <= 0.0 or _react_t >= _react_dur:
+		return false
+	if _react_kind == "confirm":
+		return true
+	if _react_kind in ["hat", "clip", "glasses", "pin"]:
+		var u := clampf(_react_t / _react_dur, 0.0, 1.0)
+		return u >= 0.25 and u <= 0.65
+	return false
+
+
+func _apply_fitting_reaction_overlay(dt: float, apply_joints: bool = true) -> void:
 	if _react_dur <= 0.0:
 		return
 	_react_t += maxf(dt, 0.0)
@@ -993,6 +1122,8 @@ func _apply_fitting_reaction_overlay(dt: float, update_face: bool = true) -> voi
 		_react_kind = ""
 		_react_t = 0.0
 		_react_dur = 0.0
+		return
+	if not apply_joints:
 		return
 	var u := clampf(_react_t / _react_dur, 0.0, 1.0)
 	var env := sin(u * PI)
@@ -1029,9 +1160,6 @@ func _apply_fitting_reaction_overlay(dt: float, update_face: bool = true) -> voi
 			if r_low != null:
 				r_low.rotation_degrees.z += -42.0 * env
 			head_pivot.rotation_degrees.z += -6.0 * env
-			if update_face and u >= 0.25 and u <= 0.65 and not closed:
-				closed = true
-				compose_face()
 		"back":
 			torso_pivot.rotation_degrees.y += 18.0 * env
 			head_pivot.rotation_degrees.y += 22.0 * env
@@ -1043,9 +1171,6 @@ func _apply_fitting_reaction_overlay(dt: float, update_face: bool = true) -> voi
 				r_up.rotation_degrees.z += -38.0 * env
 			if l_up != null:
 				l_up.rotation_degrees.z += 38.0 * env
-			if update_face and not closed:
-				closed = true
-				compose_face()
 
 
 func pose(dt: float) -> void:
@@ -1054,10 +1179,7 @@ func pose(dt: float) -> void:
 	var rate := dt / 0.16
 	clock += dt
 	blink_clock = fmod(blink_clock + dt, 3.4)
-	var now_closed := expression == 1 or (expression == 2 and not editing_face and blink_clock > 3.26)
-	if closed != now_closed:
-		closed = now_closed
-		compose_face()
+	var want_closed := expression == 1 or (expression == 2 and not editing_face and blink_clock > 3.26)
 	walk = move_toward(walk, float(mode == 1), rate)
 	seat = move_toward(seat, float(mode == 4), rate)
 	var s := sin(clock * 7.4) * walk
@@ -1092,7 +1214,10 @@ func pose(dt: float) -> void:
 			studio_prof_yaw = FRONT_HEAD_YAW_DEG * front_w
 	head_pivot.rotation_degrees = Vector3(-3.0 * both, one * 3.0 + studio_prof_yaw, 0.0 if _pixel_perfect_enabled else (-one * 3.5 + s * 1.6))
 	head_pivot.position = Vector3(0.0, float(metrics["body_h"]), 0.0) * U
-	_apply_fitting_reaction_overlay(dt, not editing_face)
+	_apply_fitting_reaction_overlay(dt, true)
+	if not editing_face and _fitting_reaction_wants_blink():
+		want_closed = true
+	set_blink(want_closed)
 	_apply_hair_avoidance(lift[0], lift[1])
 	_sync_pixel_snap_origin()
 
@@ -1154,7 +1279,7 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 		_game_gaze_pitch = move_toward(_game_gaze_pitch, target_gaze_pitch, gaze_step)
 
 	rotation = Vector3(0.0, _game_yaw_rad, 0.0)
-	set_blink(blinking)
+	var want_closed := blinking
 
 	var blend_step := 1.0 if instant else (0.0 if dt <= 0.0 else clampf(dt / 0.12, 0.0, 1.0))
 	if blend_step > 0.0:
@@ -1187,7 +1312,7 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	var act_head_pillow_z_u := float(tool_act.get("head_pillow_z_u", 0.0)) if has_tool_act else 0.0
 	var act_torso_rot: Vector3 = (tool_act.get("torso_rot_deg", Vector3.ZERO) as Vector3) if has_tool_act else Vector3.ZERO
 	if has_tool_act and bool(tool_act.get("happy_blink", false)):
-		set_blink(true)
+		want_closed = true
 	if not has_tool_act and not fishing_phase.is_empty() and rest_w < 0.4:
 		match fishing_phase:
 			"casting":
@@ -1394,8 +1519,10 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 		lerpf(neck_u.y, body_h_u, _game_lie_blend),
 		lerpf(neck_u.z, 1.55, _game_lie_blend)
 	) * U
-	if rest_w < 0.4:
-		_apply_fitting_reaction_overlay(dt, true)
+	_apply_fitting_reaction_overlay(dt, rest_w < 0.4)
+	if rest_w < 0.4 and _fitting_reaction_wants_blink():
+		want_closed = true
+	set_blink(want_closed)
 	_apply_hair_avoidance(lift_vals[0], lift_vals[1])
 	_sync_pixel_snap_origin()
 	if _occlusion_enabled:
@@ -1414,6 +1541,7 @@ func _ensure_pet_tears() -> void:
 			Vector3(side * 2.25, 2.45, 5.15)
 		)
 		if tear != null:
+			tear.set_meta("is_fx", true)
 			tear.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			tear.visible = false
 			_pet_tears.append(tear)
@@ -1510,12 +1638,19 @@ func locks(id: int) -> void:
 				_add_solid_cuboid(locks_rig, "BunRibA_%s" % stb, Vector3(0.55, 2.65, 0.40), "#B94352", Vector3(sxb * 4.55, 5.95, 0.55), Vector3(6.0, 0.0, sxb * -12.0))
 				_add_solid_cuboid(locks_rig, "BunRibB_%s" % stb, Vector3(0.48, 2.15, 0.38), "#D66A78", Vector3(sxb * 4.85, 6.15, -0.25), Vector3(10.0, 0.0, sxb * -18.0))
 		3:
+			var axis_u3 := Vector3(0.0, 6.2, 0.5)
+			var b_piv := _make_bone(locks_rig, "BraidPivot", axis_u3 * U)
+			var b_patch := Patch.new("hair")
+			var hair_clip := P.rect("hair", "发束")
 			for bi: int in range(5):
 				var sgn := 1.0 if (bi % 2 == 0) else -1.0
 				var w := 1.55 - float(bi) * 0.08
-				lock_block("Braid_%d" % bi, Vector3(w, 1.65, w * 0.92), Vector3(3.35 - float(bi) * 0.24, 3.85 - float(bi) * 1.42, 2.55 + float(bi) * 0.18), Vector3(10.0 * sgn, 10.0, 16.0 * sgn), "braid")
-			_add_solid_cuboid(locks_rig, "BraidTie", Vector3(1.15, 0.85, 1.05), "#7D88D8", Vector3(2.25, -2.65, 3.25))
-			lock_block("BraidTip", Vector3(1.10, 1.45, 0.95), Vector3(2.20, -3.65, 3.30), Vector3(4.0, 0.0, 6.0), "braid")
+				var pos_b := Vector3(3.35 - float(bi) * 0.24, 3.85 - float(bi) * 1.42, 2.55 + float(bi) * 0.18) - axis_u3
+				b_patch.box(Vector3.ZERO, Vector3(w, 1.65, w * 0.92), "发束", Color.WHITE, hair_clip, _local_xf_u(pos_b, Vector3(10.0 * sgn, 10.0, 16.0 * sgn)))
+			b_patch.box(Vector3.ZERO, Vector3(1.10, 1.45, 0.95), "发束", Color.WHITE, hair_clip, _local_xf_u(Vector3(2.20, -3.65, 3.30) - axis_u3, Vector3(4.0, 0.0, 6.0)))
+			b_patch.attach(b_piv, mats["hair"], "BraidStrand")
+			_add_solid_cuboid(b_piv, "BraidTie", Vector3(1.15, 0.85, 1.05), "#7D88D8", Vector3(2.25, -2.65, 3.25) - axis_u3)
+			braid_locks.append([b_piv, b_piv.transform, 1.0])
 		4:
 			_add_solid_cuboid(locks_rig, "PonyTie", Vector3(1.85, 1.25, 1.65), "#D66A78", Vector3(0.0, 8.25, -3.65), Vector3(18.0, 0.0, 0.0))
 			lock_block("PonyArch", Vector3(2.55, 3.15, 2.25), Vector3(0.0, 8.95, -4.95), Vector3(46.0, 0.0, 0.0))
@@ -1553,13 +1688,20 @@ func locks(id: int) -> void:
 			lock_block("HalfFallA", Vector3(2.65, 3.45, 1.75), Vector3(0.0, 4.35, -5.65), Vector3(18.0, 0.0, 0.0))
 			lock_block("HalfFallB", Vector3(2.15, 3.25, 1.45), Vector3(0.0, 1.45, -6.15), Vector3(12.0, 0.0, 0.0))
 		11:
+			var axis_u11 := Vector3(0.0, 6.2, 0.5)
+			var hair_clip11 := P.rect("hair", "发束")
 			for sx: float in [-1.0, 1.0]:
 				var t: String = "R" if sx < 0.0 else "L"
+				var tb_piv := _make_bone(locks_rig, "TwinBraidPivot_%s" % t, axis_u11 * U)
+				var tb_patch := Patch.new("hair")
 				for bi: int in range(4):
 					var sgn := 1.0 if (bi % 2 == 0) else -1.0
 					var w := 1.45 - float(bi) * 0.08
-					lock_block("TwinBraid_%s_%d" % [t, bi], Vector3(w, 1.58, w * 0.92), Vector3(sx * (3.45 - float(bi) * 0.18), 3.65 - float(bi) * 1.38, 2.45 + float(bi) * 0.14), Vector3(10.0 * sgn, sx * 10.0, 14.0 * sgn), "braid")
-				_add_solid_cuboid(locks_rig, "TwinBraidTie_%s" % t, Vector3(1.05, 0.78, 0.98), "#D66A78", Vector3(sx * 2.75, -1.55, 2.95))
+					var pos_tb := Vector3(sx * (3.45 - float(bi) * 0.18), 3.65 - float(bi) * 1.38, 2.45 + float(bi) * 0.14) - axis_u11
+					tb_patch.box(Vector3.ZERO, Vector3(w, 1.58, w * 0.92), "发束", Color.WHITE, hair_clip11, _local_xf_u(pos_tb, Vector3(10.0 * sgn, sx * 10.0, 14.0 * sgn)))
+				tb_patch.attach(tb_piv, mats["hair"], "TwinBraidStrand_%s" % t)
+				_add_solid_cuboid(tb_piv, "TwinBraidTie_%s" % t, Vector3(1.05, 0.78, 0.98), "#D66A78", Vector3(sx * 2.75, -1.55, 2.95) - axis_u11)
+				braid_locks.append([tb_piv, tb_piv.transform, sx])
 		12: # 潮鲸大呆毛（标志性向左上方高拱的饱满水波呆毛，从白蕾丝发带上方优雅探出清晰弯弧）
 			lock_block("Ahoge", Vector3(1.18, 2.45, 1.12), Vector3(-0.35, 9.85, 0.32), Vector3(-8.0, 0.0, 22.0))
 			lock_block("AhogeArc", Vector3(2.05, 1.25, 1.08), Vector3(-1.55, 11.35, 0.40), Vector3(-8.0, 0.0, 14.0))

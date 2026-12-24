@@ -56,33 +56,46 @@ func _find_open_grass_block(tmap: IsleTileMapScript, w: int, h: int, target_lv: 
 	return Vector2i(-1, -1)
 
 
+func _dispose_kernel(k: Node) -> void:
+	if k == null or not is_instance_valid(k):
+		return
+	if k.has_method("shutdown_kernel"):
+		k.call("shutdown_kernel")
+	if k.get_parent() != null:
+		k.get_parent().remove_child(k)
+	k.free()
+
+
 func _run() -> void:
 	print("=== MaiValley ACNH M7 Terraforming Engine & 10-Guard Verification ===")
+	const FIXED_SIM_UTC: int = 1781494200
 	var tmp_root := "user://isle_m7_tf_test_%d_%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id()]
 	var kernel := IsleKernelScript.new()
 	root.add_child(kernel)
-	var bres := kernel.boot(null, PackedStringArray(["--isle-slot=m7_tf", "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
+	var bres := kernel.boot(null, PackedStringArray(["--isle-slot=m7_tf", "--isle-seed=20260707", "--isle-sim-utc=%d" % FIXED_SIM_UTC, "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
 	_assert(bool(bres.get("ok", false)), "M7 Terraforming kernel boot succeeds")
 
-	# 1. Pre-3★ Debut: Helmet toggle & permit redemption MUST be rejected!
+	# 1. Pre-settled home: Helmet toggle & permit redemption MUST be rejected!
 	var h_locked := kernel.toggle_terraforming_helmet_op(1)
-	_assert(not bool(h_locked.get("ok", false)) and String(h_locked.get("reason", "")) in ["designer_locked", "designer_app_locked"], "Helmet rejected before 3★ debut concert")
+	_assert(not bool(h_locked.get("ok", false)) and String(h_locked.get("reason", "")) in ["designer_locked", "designer_app_locked"], "Helmet rejected before island designer unlock")
 	kernel.wallet.add_miles(40000)
 	var p_locked := kernel.nook_stop.redeem_miles_offer("permit_cliff", kernel.wallet, kernel.pockets, kernel.diy, kernel.nook_miles, kernel.terraforming, kernel.island_eval, kernel.db)
 	_assert(not bool(p_locked.get("ok", false)) and String(p_locked.get("reason", "")) == "designer_not_unlocked", "Terraforming permit rejected before island_designer_unlocked")
 
-	# 2. Unlock Designer via legitimate 3★ debut state and redeem ALL 10 permits via Nook Stop!
-	var unlock_r := kernel.session.commit_op("player", "unlock_designer_for_m7", func() -> Dictionary:
-		kernel.island_eval.cached_stars = 3
-		kernel.island_eval.peak_stars = 3
-		kernel.island_eval.island_designer_unlocked = true
-		kernel.concert.unlocked = true
-		kernel.concert.debut_played = true
-		kernel.concert.debut_day_key = kernel.clock.get_current_day_key()
-		kernel.onboarding.unlock_app("designer")
+	# 2. Unlock Designer via live settled-home progression (home.stage >= 1 -> rollover unlocks designer, NO retired 3★ backdoor!) and redeem ALL 10 permits!
+	var upg_home := kernel.session.commit_op("player", "upgrade_home_for_designer", func() -> Dictionary:
+		if not kernel.onboarding.relocation_paid:
+			var pr := kernel.home.pay_relocation_fee(kernel.onboarding, kernel.wallet, true, kernel.nook_miles)
+			if not bool(pr.get("ok", false)):
+				return pr
+		if kernel.home.stage < 1:
+			return kernel.home.request_house_upgrade(kernel.onboarding, true, kernel.tile_map)
 		return {"ok": true}
 	)
-	_assert(bool(unlock_r.get("ok", false)), "Commit 3★ designer unlock succeeds")
+	_assert(bool(upg_home.get("ok", false)) and kernel.home.stage >= 1, "Settled home upgrade (home.stage >= 1) succeeds cleanly")
+	kernel.clock.sim_now_utc_override = kernel.clock.get_effective_utc_sec() + 86400
+	var ro_unlock := kernel.check_and_apply_day_rollover()
+	_assert(bool(ro_unlock.get("ok", false)) and kernel.island_eval.island_designer_unlocked and kernel.onboarding.is_app_unlocked("designer"), "Day rollover with settled home unlocks island_designer_unlocked & designer phone app")
 
 	for oid in ["permit_pack_natural_paths", "permit_pack_paved_paths", "permit_waterscaping", "permit_cliff"]:
 		var r_p := kernel.session.commit_op("player", "redeem_" + oid, func() -> Dictionary:
@@ -237,6 +250,7 @@ func _run() -> void:
 	_assert(not bool(g_ap.get("ok", false)), "Guard 4: airport / dock apron protected")
 	# (e) River mouth 3x3
 	var rms: Array = kernel.tile_map.landmarks.get("river_mouths", []) as Array
+	_assert(not rms.is_empty(), "Guard 5 setup: island has river_mouths landmarks")
 	if not rms.is_empty():
 		var rm0: Array = rms[0] as Array
 		var g_rm := kernel.terraforming.can_terraform_cell("water", int(rm0[0]), int(rm0[1]), kernel.tile_map)
@@ -348,9 +362,11 @@ func _run() -> void:
 			mb_b.position = tf_bar.get_button_rect(b_id).get_center()
 			root.push_input(mb_b)
 	_assert(click_log.has("mode:water") and click_log.has("mode:cliff") and click_log.has("mode:chamfer") and click_log.has("apply") and click_log.has("exit") and click_log.has("path:8:7"), "P0-01 + P1-06: All terraforming bar & paginated design slot signals fire through real viewport push_input")
-	tf_bar.queue_free()
+	root.remove_child(tf_bar)
+	tf_bar.free()
 
 	# V-01: Verify top-left HUD quick pills & stamina bar are pairwise disjoint at 1320x828 & 540x360 (outdoor & indoor)!
+	_assert(kernel.ui_root != null and kernel.ui_root.hud != null, "V-01 setup: ui_root and hud are mounted")
 	if kernel.ui_root != null and kernel.ui_root.hud != null:
 		kernel.stamina.current = 10
 		for vp_h in [Vector2(1320, 828), Vector2(540, 360)]:
@@ -365,7 +381,7 @@ func _run() -> void:
 			_assert(int(ha_in.get("overlaps", 1)) == 0 and int(ha_in.get("overflows", 1)) == 0, "V-01: Indoor HUD top-left controls + stamina strictly disjoint at %dx%d" % [int(vp_h.x), int(vp_h.y)])
 		kernel.ui_root.hud.in_interior = false
 
-	kernel.queue_free()
+	_dispose_kernel(kernel)
 	_cleanup_dir(ProjectSettings.globalize_path(tmp_root))
 	print("M7_TERRAFORMING_CHECK_RESULT pass=%d fail=%d" % [_pass, _fail])
 	quit(0 if _fail == 0 else 1)

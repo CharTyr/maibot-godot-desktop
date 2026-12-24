@@ -44,17 +44,26 @@ static func _get_maker() -> Variant:
 	return _maker_instance
 
 
+static func clear_cache() -> void:
+	_try_on_cache.clear()
+
+
 static func _recipe_sig(k: Node) -> String:
 	var base: Dictionary = k._get_player_base_recipe()
 	var parts: PackedStringArray = [
-		str(base.get("skin", 0)),
-		str(base.get("hair", 0)),
-		str(base.get("hair_color", 0)),
-		str(base.get("eyes", 0)),
-		str(k.closet.equipped),
-		str(k.closet.equipped_variant),
-		str(k.closet.worn_design),
+		JSON.stringify(base, "", true),
+		JSON.stringify(k.closet.equipped, "", true),
+		JSON.stringify(k.closet.equipped_variant, "", true),
+		JSON.stringify(k.closet.worn_design, "", true),
 	]
+	if k.designs != null and k.closet.worn_design is Dictionary and not (k.closet.worn_design as Dictionary).is_empty():
+		var wkeys := (k.closet.worn_design as Dictionary).keys()
+		wkeys.sort()
+		for wk in wkeys:
+			var did := String((k.closet.worn_design as Dictionary).get(wk, ""))
+			if not did.is_empty() and k.designs.has_method("get_design"):
+				var dd: Dictionary = k.designs.call("get_design", did) as Dictionary
+				parts.append("%s:%s:%s" % [String(wk), did, String(dd.get("px", ""))])
 	return "|".join(parts)
 
 
@@ -314,8 +323,9 @@ static func open_cabinet(k: Node, department: String) -> void:
 static func _counter_data(k: Node) -> Dictionary:
 	var cabin: Cabin = k.villagers.cabin
 	var sell_list: Array[Dictionary] = []
+	var has_peek: bool = k.pockets.has_method("peek_slot")
 	for slot in k.pockets.capacity:
-		var item: Dictionary = k.pockets.get_slot(slot)
+		var item: Dictionary = (k.pockets.call("peek_slot", slot) as Dictionary) if has_peek else k.pockets.get_slot(slot)
 		var unit_price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
 		if unit_price > 0 and String(item.get("id", "")) not in ["camp_tent_kit", "partner_cabin_kit"]:
 			var q := maxi(1, int(item.get("qty", 1)))
@@ -332,9 +342,13 @@ static func _counter_data(k: Node) -> Dictionary:
 			"price": buy_p,
 		})
 	var led_list: Array[Dictionary] = []
-	var units := cabin.warehouse.values()
+	var wh_counts: Dictionary = {}
+	var wh_total := 0
+	for wh_id in cabin.warehouse.values():
+		wh_counts[wh_id] = int(wh_counts.get(wh_id, 0)) + 1
+		wh_total += 1
 	for id in cabin.supply:
-		var stored := units.count(id)
+		var stored := int(wh_counts.get(id, 0))
 		var incoming := int(cabin.quantities.get(id, 0))
 		if stored + incoming > 0:
 			led_list.append({
@@ -350,7 +364,7 @@ static func _counter_data(k: Node) -> Dictionary:
 		"sell_entries": sell_list,
 		"catalog_entries": cat_list,
 		"ledger_entries": led_list,
-		"stored_count": units.size(),
+		"stored_count": wh_total,
 		"storage_capacity": Cabin.STORAGE_CAPACITY,
 		"incoming_count": cabin.incoming_units(),
 		"free_slots": cabin.boat_free(),
@@ -464,8 +478,9 @@ static func trade(k: Node, entry: Dictionary) -> void:
 		var fent: Dictionary = k.interior_stage.get_furniture_entry(String(entry.get("uid", "")))
 		disp_wp = fent.get("world_pos", Vector3.ZERO) as Vector3
 	k._guard_clock_before_economic_op()
-	var is_wearable_buy := (not selling) and (not order) and (not Closet.slot_for_garment(String(entry.get("id", ""))).is_empty())
-	var buy_dye := int(entry.get("dye", 0))
+	var iid_t := String(entry.get("id", ""))
+	var is_wearable_buy := (not selling) and (not order) and (not Closet.slot_for_garment(iid_t).is_empty())
+	var buy_dye := int(entry.get("dye", _default_shop_dye(k, iid_t))) if is_wearable_buy else int(entry.get("dye", 0))
 	var wear_now := bool(entry.get("wear_now", true))
 	var result: Dictionary = k.session.commit_op("player", "cabin_trade", func() -> Dictionary:
 		if selling:

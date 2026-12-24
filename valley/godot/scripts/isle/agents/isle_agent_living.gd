@@ -3,6 +3,7 @@ extends RefCounted
 const Closet = preload("res://scripts/isle/player/isle_closet.gd")
 const Life = preload("res://scripts/isle/social/isle_daily_life.gd")
 const Lines = preload("res://scripts/isle/social/isle_manager_lines.gd")
+const FoodEcology = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 const HERO := "clover"
 const MANAGER := "starter_uchi"
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
@@ -87,11 +88,23 @@ static func _reaction(text: String) -> String:
 	return "happy"
 
 
+static func _has_forbidden_control_chars(text: String) -> bool:
+	for i in range(text.length()):
+		var cp := text.unicode_at(i)
+		if cp < 0x20 or cp == 0x7F:
+			return true
+		if cp == 0x061C or cp == 0x200E or cp == 0x200F or cp == 0xFEFF:
+			return true
+		if (cp >= 0x202A and cp <= 0x202E) or (cp >= 0x2066 and cp <= 0x2069):
+			return true
+	return false
+
+
 static func talk(k: Node, cid: String, args: Dictionary) -> Dictionary:
 	if not args.get("text") is String:
 		return {"ok": false, "reason": "invalid_params"}
 	var text: String = args.text.strip_edges()
-	if text.is_empty() or text.length() > 100 or "\n" in text or "\r" in text:
+	if text.is_empty() or text.length() > 100 or _has_forbidden_control_chars(text):
 		return {"ok": false, "reason": "invalid_text"}
 	if not can_talk(k):
 		return {"ok": false, "reason": "not_in_earshot"}
@@ -170,6 +183,13 @@ static func preview(k: Node, args: Dictionary) -> Dictionary:
 		"data": Marshalls.raw_to_base64(image.save_png_to_buffer())}
 
 
+static func _norm_item_snapshot(it: Dictionary) -> Dictionary:
+	var copy := it.duplicate(true)
+	if copy.get("meta") is Dictionary:
+		copy["meta"] = FoodEcology.strip_freshness_meta(copy["meta"] as Dictionary)
+	return JSON.parse_string(JSON.stringify(copy)) as Dictionary
+
+
 static func _source(k: Node, args: Dictionary, storage: bool) -> Dictionary:
 	if not k.resident_gateway._is_int_like(args.get("slot")) or not args.get("item") is Dictionary:
 		return {}
@@ -180,7 +200,8 @@ static func _source(k: Node, args: Dictionary, storage: bool) -> Dictionary:
 	if item.is_empty() or Life.protected(item) or (not storage and k.pockets.equipped_slot == index):
 		return {}
 	if item != args.item and JSON.parse_string(JSON.stringify(item)) != args.item:
-		return {}
+		if _norm_item_snapshot(item) != _norm_item_snapshot(args.item as Dictionary):
+			return {}
 	return item
 
 

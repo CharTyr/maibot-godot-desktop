@@ -359,6 +359,9 @@ static func eval_rig_pose(
 				hold_arm = Vector3(lerpf(-18.0, -56.0, w), lerpf(sx * 14.0, -sx * 12.0, w), sx * lerpf(12.0, 26.0, w))
 				hold_elbow = Vector3(lerpf(-10.0, -26.0, w), 0.0, 0.0)
 				hold_lift = lerpf(0.15, 0.42, w)
+				use_off_arm = true
+				off_arm = Vector3(lerpf(28.0, 0.0, w), 0.0, -sx * lerpf(24.0, 14.0, w))
+				off_elbow = Vector3(lerpf(-14.0, 0.0, w), 0.0, 0.0)
 				use_legs = true
 				leg_hold_x = lerpf(-24.0, 0.0, w)
 				leg_off_x = lerpf(20.0, 0.0, w)
@@ -409,6 +412,9 @@ static func eval_rig_pose(
 				hold_arm = Vector3(lerpf(-26.0, -34.0, w), lerpf(-sx * 34.0, 0.0, w), sx * lerpf(-6.0, 18.0, w))
 				hold_elbow = Vector3(lerpf(-14.0, -18.0, w), 0.0, 0.0)
 				hold_lift = lerpf(0.15, 0.0, w)
+				use_off_arm = true
+				off_arm = Vector3(lerpf(26.0, 0.0, w), 0.0, -sx * lerpf(28.0, 14.0, w))
+				off_elbow = Vector3(lerpf(-16.0, 0.0, w), 0.0, 0.0)
 				use_legs = true
 				leg_hold_x = lerpf(-22.0, 0.0, w)
 				leg_off_x = lerpf(22.0, 0.0, w)
@@ -422,6 +428,9 @@ static func eval_rig_pose(
 				hold_arm = Vector3(lerpf(-34.0, -96.0, w), 0.0, sx * 22.0)
 				hold_elbow = Vector3(lerpf(-18.0, -28.0, w), 0.0, 0.0)
 				hold_lift = 0.55 * w
+				use_off_arm = true
+				off_arm = Vector3(lerpf(0.0, -10.0, w), 0.0, -sx * lerpf(14.0, 10.0, w))
+				off_elbow = Vector3(lerpf(0.0, -18.0, w), 0.0, 0.0)
 			elif u < 0.48:
 				var w := _ease_out((u - 0.24) / 0.24)
 				torso_rot = Vector3(lerpf(-8.0, 22.0, w), lerpf(sx * 10.0, -sx * 8.0, w), 0.0)
@@ -444,6 +453,9 @@ static func eval_rig_pose(
 				hold_arm = Vector3(lerpf(-22.0, -76.0, w), lerpf(-sx * 10.0, sx * 10.0, w), sx * 20.0)
 				hold_elbow = Vector3(lerpf(-8.0, -30.0, w), 0.0, 0.0)
 				hold_lift = lerpf(0.10, 0.48, w)
+				use_off_arm = true
+				off_arm = Vector3(lerpf(-42.0, 0.0, w), lerpf(sx * 14.0, 0.0, w), -sx * lerpf(10.0, 14.0, w))
+				off_elbow = Vector3(lerpf(-18.0, 0.0, w), 0.0, 0.0)
 				use_legs = true
 				leg_hold_x = lerpf(-26.0, 0.0, w)
 				leg_off_x = lerpf(18.0, 0.0, w)
@@ -1161,7 +1173,7 @@ static func eval_rig_pose(
 				hold_lift = 0.32 * env_am
 
 		"sketch_paint":
-			# Artist easel sketching: lean back to measure composition -> 3 expressive brush strokes!
+			# Artist easel sketching: lean back to measure composition -> smooth blend -> 3 expressive brush strokes!
 			use_off_arm = true
 			var env_sk := _s01(u / 0.16) if u < 0.16 else (1.0 - _s01((u - 0.86) / 0.14) if u > 0.86 else 1.0)
 			if u < 0.34:
@@ -1173,15 +1185,17 @@ static func eval_rig_pose(
 				hold_elbow = Vector3(-18.0, 0.0, 0.0)
 				hold_lift = 0.36 * wm
 			else:
+				var tr_in := _s01((u - 0.34) / 0.12)
 				var dab_u := clampf((u - 0.34) / 0.52, 0.0, 1.0)
-				var dab := sin(dab_u * TAU * 2.5) * env_sk
-				torso_rot = Vector3(6.0 * env_sk, (-sx * 6.0 + dab * 6.0) * env_sk, 0.0)
-				head_pitch = 4.0 * env_sk
+				var dab := sin(dab_u * TAU * 2.5) * env_sk * tr_in
+				torso_rot = Vector3(lerpf(-7.0, 6.0 * env_sk, tr_in), lerpf(sx * 8.0, (-sx * 6.0 + dab * 6.0) * env_sk, tr_in), 0.0)
+				head_roll = lerpf(sx * 7.0, 0.0, tr_in)
+				head_pitch = lerpf(-4.0, 4.0 * env_sk, tr_in)
 				head_yaw = dab * 6.0
 				happy_blink = (u >= 0.62 and u <= 0.88)
-				hold_arm = Vector3((-70.0 + dab * 14.0) * env_sk, (-sx * 6.0 + cos(dab_u * TAU * 2.5) * 12.0) * env_sk, sx * 14.0)
-				hold_elbow = Vector3((-24.0 - dab * 10.0) * env_sk, 0.0, 0.0)
-				hold_lift = 0.32 * env_sk
+				hold_arm = Vector3(lerpf(-82.0, (-70.0 + dab * 14.0) * env_sk, tr_in), lerpf(-sx * 8.0, (-sx * 6.0 + cos(dab_u * TAU * 2.5) * 12.0 * tr_in) * env_sk, tr_in), sx * lerpf(16.0, 14.0, tr_in))
+				hold_elbow = Vector3(lerpf(-18.0, (-24.0 - dab * 10.0) * env_sk, tr_in), 0.0, 0.0)
+				hold_lift = lerpf(0.36, 0.32 * env_sk, tr_in)
 			off_arm = Vector3(-46.0 * env_sk, sx * 12.0 * env_sk, -sx * 14.0)
 			off_elbow = Vector3(-28.0 * env_sk, 0.0, 0.0)
 
@@ -1204,13 +1218,17 @@ static func eval_rig_pose(
 			off_lift = 0.26 * env_pi
 
 		"sky_gaze_wish":
-			# Gazing up at starry night / shooting star wish, OR reaching free hand out from under rain umbrella!
+			# Gazing up at starry night / shooting star wish, keeping any held prop (umbrella or lantern) clear of the chest!
 			var env_sg := _s01(u / 0.22) if u < 0.22 else (1.0 - _s01((u - 0.80) / 0.20) if u > 0.80 else 1.0)
 			torso_rot = Vector3(-6.0 * env_sg, 0.0, 0.0)
 			head_pitch = -18.0 * env_sg
 			happy_blink = (u >= 0.34 and u <= 0.78)
-			if holding_umbrella:
-				preserve_umbrella_hold = true
+			if holding_umbrella or has_equipped_prop:
+				if holding_umbrella:
+					preserve_umbrella_hold = true
+				else:
+					hold_arm = Vector3(lerpf(-34.0, -24.0, env_sg), 0.0, sx * lerpf(18.0, 24.0, env_sg))
+					hold_elbow = Vector3(-16.0, 0.0, 0.0)
 				use_off_arm = true
 				off_arm = Vector3(-64.0 * env_sg, sx * 8.0 * env_sg, -sx * 18.0)
 				off_elbow = Vector3(-16.0 * env_sg, 0.0, 0.0)
@@ -1319,7 +1337,7 @@ static func eval_rig_pose(
 			off_lift = 0.36 * env_cb
 
 		"chin_think_eureka":
-			# Independent/Thinker Pose: chin-in-hand pondering -> sudden lightbulb Eureka jump!
+			# Independent/Thinker Pose: chin-in-hand pondering -> knot-continuous lightbulb Eureka jump!
 			seated_ok = true
 			use_off_arm = true
 			if u < 0.58:
@@ -1336,16 +1354,19 @@ static func eval_rig_pose(
 				off_elbow = Vector3(-46.0 * wt, 0.0, 0.0)
 			elif u < 0.84:
 				var we := (u - 0.58) / 0.26
+				var we_s := _ease_out(we)
 				var hop_e := sin(we * PI)
 				pelvis_y_v = hop_e * 1.38
-				torso_rot = Vector3(-9.0 * hop_e, 0.0, 0.0)
-				head_pitch = -12.0 * hop_e
+				torso_rot = Vector3(lerpf(4.0, 0.0, we_s) - 9.0 * hop_e, lerpf(sx * 6.0, 0.0, we_s), lerpf(sx * 3.5, 0.0, we_s))
+				head_pitch = lerpf(6.0, 0.0, we_s) - 12.0 * hop_e
+				head_roll = lerpf(sx * 8.5, 0.0, we_s)
+				head_yaw = lerpf(sx * 6.0, 0.0, we_s)
 				happy_blink = (we >= 0.25)
-				hold_arm = Vector3(lerpf(-78.0, -142.0, _ease_out(we)), 0.0, sx * 24.0)
-				hold_elbow = Vector3(lerpf(-56.0, -10.0, _ease_out(we)), 0.0, 0.0)
-				hold_lift = lerpf(0.30, 0.88, _ease_out(we))
-				off_arm = Vector3(-24.0 * hop_e, 0.0, -sx * 28.0)
-				off_elbow = Vector3(-16.0 * hop_e, 0.0, 0.0)
+				hold_arm = Vector3(lerpf(-78.0, -142.0, we_s), lerpf(-sx * 18.0, 0.0, we_s), sx * lerpf(-10.0, 24.0, we_s))
+				hold_elbow = Vector3(lerpf(-56.0, -10.0, we_s), 0.0, 0.0)
+				hold_lift = lerpf(0.30, 0.88, we_s)
+				off_arm = Vector3(lerpf(-44.0, 0.0, we_s) - 24.0 * hop_e, lerpf(sx * 24.0, 0.0, we_s), lerpf(sx * 14.0, -sx * 14.0, we_s) - sx * 14.0 * hop_e)
+				off_elbow = Vector3(lerpf(-46.0, 0.0, we_s) - 16.0 * hop_e, 0.0, 0.0)
 			else:
 				var wr := _s01((u - 0.84) / 0.16)
 				hold_arm = Vector3(lerpf(-142.0, 0.0, wr), 0.0, sx * lerpf(24.0, 14.0, wr))
@@ -1354,36 +1375,42 @@ static func eval_rig_pose(
 				off_arm = Vector3(0.0, 0.0, -sx * 14.0)
 
 		"food_bliss_spin":
-			# Tomodachi Life "Super All-Time Favorite" gourmet bliss: hands on cheeks savoring -> 360° ecstatic spin jump!
+			# Tomodachi Life gourmet bliss: knot-continuous cheek savor -> 360° spin jump -> smooth settle!
 			use_off_arm = true
 			use_legs = true
 			if u < 0.34:
 				var ws := _s01(u / 0.16)
-				var trem := sin(u * TAU * 5.0) * ws
+				var trem := sin((u / 0.34) * PI * 3.0) * sin((u / 0.34) * PI) * ws
 				pelvis_y_v = absf(trem) * 0.35
 				torso_rot = Vector3(-4.0 * ws, trem * 6.0, trem * 5.0)
 				head_roll = trem * 7.0
 				happy_blink = true
-				hold_arm = Vector3(-82.0 * ws, -sx * 20.0 * ws, -sx * 8.0 * ws)
+				hold_arm = Vector3(-82.0 * ws, -sx * 20.0 * ws, lerpf(sx * 14.0, -sx * 8.0, ws))
 				hold_elbow = Vector3(-54.0 * ws, 0.0, 0.0)
 				hold_lift = 0.36 * ws
-				off_arm = Vector3(-82.0 * ws, sx * 20.0 * ws, sx * 8.0 * ws)
+				off_arm = Vector3(-82.0 * ws, sx * 20.0 * ws, lerpf(-sx * 14.0, sx * 8.0, ws))
 				off_elbow = Vector3(-54.0 * ws, 0.0, 0.0)
 				off_lift = 0.36 * ws
 			elif u < 0.86:
 				var wp := (u - 0.34) / 0.52
+				var wp_s := _s01(wp)
 				var arc := sin(wp * PI)
-				pelvis_spin_deg = _s01(wp) * 360.0
+				pelvis_spin_deg = wp_s * 360.0
 				pelvis_y_v = arc * 1.68
-				torso_rot = Vector3(-10.0 * arc, 0.0, 0.0)
+				torso_rot = Vector3(lerpf(-4.0, 0.0, wp_s) - 10.0 * arc, 0.0, 0.0)
 				head_pitch = -14.0 * arc
 				happy_blink = true
-				hold_arm = Vector3(lerpf(-82.0, -118.0, arc), 0.0, sx * lerpf(14.0, 66.0, arc))
-				hold_elbow = Vector3(lerpf(-54.0, -16.0, arc), 0.0, 0.0)
-				hold_lift = lerpf(0.36, 0.86, arc)
-				off_arm = Vector3(lerpf(-82.0, -118.0, arc), 0.0, -sx * lerpf(14.0, 66.0, arc))
-				off_elbow = Vector3(lerpf(-54.0, -16.0, arc), 0.0, 0.0)
-				off_lift = lerpf(0.36, 0.86, arc)
+				var arm_x := lerpf(-82.0, -42.0, wp_s) - 56.0 * arc
+				var arm_y := lerpf(20.0, 0.0, wp_s)
+				var arm_z := lerpf(-8.0, 14.0, wp_s) + 52.0 * arc
+				var elb_x := lerpf(-54.0, 0.0, wp_s)
+				var lft := lerpf(0.36, 0.0, wp_s) + 0.68 * arc
+				hold_arm = Vector3(arm_x, -sx * arm_y, sx * arm_z)
+				hold_elbow = Vector3(elb_x, 0.0, 0.0)
+				hold_lift = lft
+				off_arm = Vector3(arm_x, sx * arm_y, -sx * arm_z)
+				off_elbow = Vector3(elb_x, 0.0, 0.0)
+				off_lift = lft
 				leg_hold_x = -24.0 * arc
 				leg_off_x = 18.0 * arc
 			else:
@@ -1443,7 +1470,7 @@ static func eval_rig_pose(
 			off_elbow = Vector3(-34.0 * env_wp, 0.0, 0.0)
 
 		"rps_throw":
-			# Two-Resident Rock-Paper-Scissors: 3 crisp rhythmic arm pumps ("Jan! Ken! Pon!") + final forward throw hold!
+			# Two-Resident Rock-Paper-Scissors: knot-continuous 3 rhythmic pumps -> forward throw hold -> recover!
 			use_off_arm = true
 			if u < 0.68:
 				var beat := absf(sin((u / 0.68) * PI * 3.0))
@@ -1455,14 +1482,23 @@ static func eval_rig_pose(
 				hold_lift = 0.28 + beat * 0.22
 				off_arm = Vector3(-22.0, sx * 10.0, -sx * 20.0)
 				off_elbow = Vector3(-24.0, 0.0, 0.0)
+			elif u < 0.86:
+				var wf := _s01((u - 0.68) / 0.14)
+				pelvis_y_v = lerpf(0.0, -0.35, wf)
+				torso_rot = Vector3(lerpf(0.0, 12.0, wf), -sx * lerpf(6.0, 12.0, wf), 0.0)
+				hold_arm = Vector3(lerpf(-52.0, -86.0, wf), -sx * lerpf(8.0, 6.0, wf), sx * lerpf(12.0, 8.0, wf))
+				hold_elbow = Vector3(lerpf(-38.0, -8.0, wf), 0.0, 0.0)
+				hold_lift = lerpf(0.28, 0.46, wf)
+				off_arm = Vector3(lerpf(-22.0, 16.0, wf), lerpf(sx * 10.0, 0.0, wf), -sx * lerpf(20.0, 24.0, wf))
+				off_elbow = Vector3(lerpf(-24.0, 0.0, wf), 0.0, 0.0)
 			else:
-				var wf := _s01((u - 0.68) / 0.14) if u < 0.82 else (1.0 - _s01((u - 0.86) / 0.14) if u > 0.86 else 1.0)
-				pelvis_y_v = -0.35 * wf
-				torso_rot = Vector3(12.0 * wf, -sx * 12.0 * wf, 0.0)
-				hold_arm = Vector3(-86.0 * wf, -sx * 6.0 * wf, sx * 8.0)
-				hold_elbow = Vector3(-8.0 * wf, 0.0, 0.0)
-				hold_lift = 0.46 * wf
-				off_arm = Vector3(16.0 * wf, 0.0, -sx * 24.0)
+				var wr_rps := _s01((u - 0.86) / 0.14)
+				pelvis_y_v = lerpf(-0.35, 0.0, wr_rps)
+				torso_rot = Vector3(lerpf(12.0, 0.0, wr_rps), lerpf(-sx * 12.0, 0.0, wr_rps), 0.0)
+				hold_arm = Vector3(lerpf(-86.0, 0.0, wr_rps), lerpf(-sx * 6.0, 0.0, wr_rps), sx * lerpf(8.0, 14.0, wr_rps))
+				hold_elbow = Vector3(lerpf(-8.0, 0.0, wr_rps), 0.0, 0.0)
+				hold_lift = lerpf(0.46, 0.0, wr_rps)
+				off_arm = Vector3(lerpf(16.0, 0.0, wr_rps), 0.0, -sx * lerpf(24.0, 14.0, wr_rps))
 
 		"rps_win":
 			# RPS Winner: double-fist victorious sky-punch jump!
@@ -1522,16 +1558,19 @@ static func eval_rig_pose(
 				leg_off_x = -sw_d * 24.0 * env_sd
 			else:
 				var su := (u - 0.64) / 0.36
+				var su_in := _s01(su / 0.25)
 				var s_arc := sin(su * PI)
 				pelvis_spin_deg = _s01(clampf(su / 0.78, 0.0, 1.0)) * 360.0
 				pelvis_y_v = s_arc * 1.42
-				torso_rot = Vector3(-8.0 * env_sd, 0.0, 0.0)
-				head_pitch = -10.0 * env_sd
+				torso_rot = Vector3(lerpf(-5.0, -8.0, su_in) * env_sd, 0.0, 0.0)
+				head_pitch = -10.0 * su_in * env_sd
 				happy_blink = true
-				hold_arm = Vector3(-124.0 * env_sd, 0.0, sx * 52.0 * env_sd)
-				hold_lift = 0.84 * env_sd
-				off_arm = Vector3(-124.0 * env_sd, 0.0, -sx * 52.0 * env_sd)
-				off_lift = 0.84 * env_sd
+				hold_arm = Vector3(lerpf(-80.0, -124.0, su_in) * env_sd, 0.0, sx * lerpf(38.0, 52.0, su_in) * env_sd)
+				hold_elbow = Vector3(lerpf(-24.0, 0.0, su_in) * env_sd, 0.0, 0.0)
+				hold_lift = lerpf(0.55, 0.84, su_in) * env_sd
+				off_arm = Vector3(lerpf(-80.0, -124.0, su_in) * env_sd, 0.0, -sx * lerpf(38.0, 52.0, su_in) * env_sd)
+				off_elbow = Vector3(lerpf(-24.0, 0.0, su_in) * env_sd, 0.0, 0.0)
+				off_lift = lerpf(0.55, 0.84, su_in) * env_sd
 
 	return {
 		"torso_rot_deg": torso_rot,
@@ -1740,11 +1779,22 @@ static func eval_vault_or_climb_offset(kind: String, u_raw: float, delta_world: 
 	return Vector3.ZERO
 
 
+const MAX_MICRO_FX_SLOTS: int = 256
+const MAX_FIREFLY_FX_SLOTS: int = 26
+
+static var _unit_cube_mesh: ArrayMesh = null
+
+
+static func _safe_fx_color(col: Color) -> Color:
+	return Color(maxf(col.r, 0.14), maxf(col.g, 0.10), maxf(col.b, 0.11), 1.0)
+
+
 static func _make_voxel_cube_mesh(size_v: float, col: Color) -> ArrayMesh:
+	## Outward CW indexed 24-vertex voxel cube (12/12 front-facing triangles under cull_back!).
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var h := size_v * 0.5 * V
-	var sc := Color(maxf(col.r, 0.14), maxf(col.g, 0.10), maxf(col.b, 0.11), 1.0)
+	var sc := _safe_fx_color(col)
 	var verts: Array[Vector3] = [
 		Vector3(-h, -h,  h), Vector3( h, -h,  h), Vector3( h,  h,  h), Vector3(-h,  h,  h),
 		Vector3(-h, -h, -h), Vector3( h, -h, -h), Vector3( h,  h, -h), Vector3(-h,  h, -h),
@@ -1765,12 +1815,19 @@ static func _make_voxel_cube_mesh(size_v: float, col: Color) -> ArrayMesh:
 		var p1 := verts[int(q[1])]
 		var p2 := verts[int(q[2])]
 		var p3 := verts[int(q[3])]
-		for vp in [p0, p2, p1, p0, p3, p2]:
+		for vp in [p0, p1, p2, p0, p2, p3]:
 			st.set_normal(n)
 			st.set_color(c)
 			st.set_uv(Vector2.ZERO)
 			st.add_vertex(vp)
+	st.index()
 	return st.commit()
+
+
+static func get_unit_voxel_cube_mesh() -> ArrayMesh:
+	if _unit_cube_mesh == null:
+		_unit_cube_mesh = _make_voxel_cube_mesh(1.0, Color.WHITE)
+	return _unit_cube_mesh
 
 
 static func make_fx_mat(night_floor: Color) -> ShaderMaterial:
@@ -1782,6 +1839,104 @@ static func make_fx_mat(night_floor: Color) -> ShaderMaterial:
 	return mat
 
 
+static func _ensure_fx_multimesh(fx_root: Node3D, night_floor: Color) -> MultiMeshInstance3D:
+	var mmi := fx_root.get_node_or_null("ToolMicroFxMM") as MultiMeshInstance3D
+	if mmi == null:
+		mmi = MultiMeshInstance3D.new()
+		mmi.name = "ToolMicroFxMM"
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.mesh = get_unit_voxel_cube_mesh()
+		mm.instance_count = MAX_MICRO_FX_SLOTS
+		mm.visible_instance_count = 0
+		mmi.multimesh = mm
+		mmi.material_override = make_fx_mat(night_floor)
+		mmi.set_meta("_last_nf", night_floor)
+		fx_root.add_child(mmi)
+	else:
+		var prev_nf := mmi.get_meta("_last_nf", Color(-1, -1, -1, 1)) as Color
+		if not prev_nf.is_equal_approx(night_floor):
+			var sm := mmi.material_override as ShaderMaterial
+			if sm != null:
+				sm.set_shader_parameter("night_ambient_floor", night_floor)
+			mmi.set_meta("_last_nf", night_floor)
+	return mmi
+
+
+static func create_firefly_multimesh_pool(parent: Node3D, capacity: int = MAX_FIREFLY_FX_SLOTS, node_name: String = "FireflyPoolMM") -> MultiMeshInstance3D:
+	## Fixed-capacity pooled MultiMeshInstance3D (default 26 slots, 1 draw call, WebGL2-safe, zero instance uniform!).
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = node_name
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = get_unit_voxel_cube_mesh()
+	mm.instance_count = maxi(1, capacity)
+	mm.visible_instance_count = 0
+	mmi.multimesh = mm
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.emission_enabled = true
+	mat.emission = Color("#FFEFA2")
+	mat.emission_energy_multiplier = 1.15
+	mmi.material_override = mat
+	if parent != null:
+		parent.add_child(mmi)
+	return mmi
+
+
+static func _push_fx_particle(
+	mmi: MultiMeshInstance3D,
+	fx_pool: Array[Dictionary],
+	pos: Vector3,
+	vel: Vector3,
+	grav: float,
+	life: float,
+	size_v: float,
+	col: Color
+) -> void:
+	if fx_pool.size() >= MAX_MICRO_FX_SLOTS:
+		fx_pool.remove_at(0)
+	var sc := _safe_fx_color(col)
+	fx_pool.append({
+		"mmi": mmi,
+		"pos": pos,
+		"vel": vel,
+		"grav": grav,
+		"age": 0.0,
+		"life": life,
+		"size_v": size_v,
+		"col": sc,
+	})
+
+
+static func _sync_fx_multimeshes(fx_pool: Array[Dictionary]) -> void:
+	var counts: Dictionary = {}
+	for item in fx_pool:
+		var mmi := item.get("mmi", null) as MultiMeshInstance3D
+		if mmi == null or not is_instance_valid(mmi) or mmi.multimesh == null:
+			continue
+		var idx: int = int(counts.get(mmi, 0))
+		if idx >= mmi.multimesh.instance_count:
+			continue
+		var age := float(item.get("age", 0.0))
+		var life := maxf(0.05, float(item.get("life", 0.3)))
+		var sc := clampf(1.0 - (age / life) * 0.72, 0.22, 1.0) * float(item.get("size_v", 1.0))
+		var pos := item.get("pos", Vector3.ZERO) as Vector3
+		var xf := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), pos)
+		mmi.multimesh.set_instance_transform(idx, xf)
+		mmi.multimesh.set_instance_color(idx, item.get("col", Color.WHITE) as Color)
+		counts[mmi] = idx + 1
+	for mmi_k in counts.keys():
+		var mmi := mmi_k as MultiMeshInstance3D
+		if mmi != null and is_instance_valid(mmi) and mmi.multimesh != null:
+			mmi.multimesh.visible_instance_count = int(counts[mmi_k])
+
+
 static func spawn_micro_fx(
 	fx_root: Node3D,
 	fx_pool: Array[Dictionary],
@@ -1790,7 +1945,7 @@ static func spawn_micro_fx(
 	fwd_xz: Vector3,
 	night_floor: Color
 ) -> void:
-	## Spawn crisp 3D V=0.0625m voxel micro-particles attached to actor's fx_root!
+	## Spawn pooled 3D V=0.0625m voxel micro-particles into a single MultiMeshInstance3D (256 slots, 1 DC, 0 runtime mesh allocs!).
 	if fx_root == null or not is_instance_valid(fx_root):
 		return
 	var k := normalize_kind(kind)
@@ -1799,374 +1954,216 @@ static func spawn_micro_fx(
 		f = Vector3.BACK
 	f = f.normalized()
 	var r := Vector3.UP.cross(f).normalized()
-	var mat := make_fx_mat(night_floor)
+	var mmi := _ensure_fx_multimesh(fx_root, night_floor)
 
 	match k:
 		"water_can":
 			var cols: Array[Color] = [Color("#72C8F0"), Color("#B8E8FA"), Color("#F4FBFF")]
 			for i in range(6):
 				var spread := (float(i % 3) - 1.0) * 0.42
-				var mi := MeshInstance3D.new()
-				mi.mesh = _make_voxel_cube_mesh(1.15 if (i % 2 == 0) else 0.85, cols[i % cols.size()])
-				mi.material_override = mat
-				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				mi.position = origin_local + r * (spread * 0.14) + Vector3(0.0, 0.02 * float(i % 2), 0.0)
-				fx_root.add_child(mi)
-				fx_pool.append({
-					"node": mi,
-					"vel": f * (1.25 + float(i % 3) * 0.25) + r * spread + Vector3(0.0, 0.45 + float(i % 2) * 0.25, 0.0),
-					"grav": -5.6,
-					"age": 0.0,
-					"life": 0.36 + float(i % 3) * 0.06,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local + r * (spread * 0.14) + Vector3(0.0, 0.02 * float(i % 2), 0.0),
+					f * (1.25 + float(i % 3) * 0.25) + r * spread + Vector3(0.0, 0.45 + float(i % 2) * 0.25, 0.0),
+					-5.6, 0.36 + float(i % 3) * 0.06, 1.15 if (i % 2 == 0) else 0.85, cols[i % cols.size()])
 		"star_wand":
 			var scols: Array[Color] = [Color("#FFF4A2"), Color("#F2C03E"), Color("#9AD6F5"), Color("#C8B4F2")]
 			for i in range(10):
 				var ang := float(i) * TAU / 10.0
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(1.3 if (i % 2 == 0) else 0.9, scols[i % scols.size()])
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = origin_local + Vector3(cos(ang) * 0.24, 0.0, sin(ang) * 0.24)
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": Vector3(cos(ang) * 1.15, 1.45 + float(i % 3) * 0.45, sin(ang) * 1.15),
-					"grav": -1.2,
-					"age": 0.0,
-					"life": 0.48 + float(i % 3) * 0.07,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local + Vector3(cos(ang) * 0.24, 0.0, sin(ang) * 0.24),
+					Vector3(cos(ang) * 1.15, 1.45 + float(i % 3) * 0.45, sin(ang) * 1.15),
+					-1.2, 0.48 + float(i % 3) * 0.07, 1.3 if (i % 2 == 0) else 0.9, scols[i % scols.size()])
 		"swing_net", "uchiwa_fan":
 			var cnt := 5 if k == "swing_net" else 4
 			var col := Color("#FAF6EC") if k == "swing_net" else Color("#C8EEFA")
 			for i in range(cnt):
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(1.05, col)
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				var lat := (float(i) - float(cnt - 1) * 0.5) * 0.22
-				sp.position = origin_local + r * lat + f * 0.25
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": f * 1.85 + r * lat * 0.8 + Vector3(0.0, 0.35, 0.0),
-					"grav": -0.8,
-					"age": 0.0,
-					"life": 0.26,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local + r * lat + f * 0.25,
+					f * 1.85 + r * lat * 0.8 + Vector3(0.0, 0.35, 0.0),
+					-0.8, 0.26, 1.05, col)
 		"chop_axe", "hit_rock", "dig_shovel":
 			var pcol := Color("#D8B072") if k == "chop_axe" else (Color("#FFE284") if k == "hit_rock" else Color("#B48454"))
 			for i in range(5):
 				var ang := (float(i) - 2.0) * 0.55
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(1.15, pcol if (i % 2 == 0) else pcol.lightened(0.16))
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = origin_local + f * 0.32
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": f * 0.9 + r * sin(ang) * 1.6 + Vector3(0.0, 1.8 + float(i % 2) * 0.5, 0.0),
-					"grav": -6.8,
-					"age": 0.0,
-					"life": 0.34,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local + f * 0.32,
+					f * 0.9 + r * sin(ang) * 1.6 + Vector3(0.0, 1.8 + float(i % 2) * 0.5, 0.0),
+					-6.8, 0.34, 1.15, pcol if (i % 2 == 0) else pcol.lightened(0.16))
 		"gift_sack":
 			for i in range(5):
 				var ang := float(i) * TAU / 5.0
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(1.0, Color("#F8DA6C") if i % 2 == 0 else Color("#F47A6C"))
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = origin_local
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": Vector3(cos(ang) * 0.9, 1.5, sin(ang) * 0.9),
-					"grav": -3.2,
-					"age": 0.0,
-					"life": 0.38,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local,
+					Vector3(cos(ang) * 0.9, 1.5, sin(ang) * 0.9),
+					-3.2, 0.38, 1.0, Color("#F8DA6C") if i % 2 == 0 else Color("#F47A6C"))
 		"pickup_ground", "place_item", "drop_item":
 			var pcols: Array[Color] = [Color("#F7F1E2"), Color("#E6D8BE"), Color("#D2E2B2")]
 			var cnt_p := 5 if k == "place_item" else 4
 			var ground_p := Vector3(origin_local.x, 0.12, origin_local.z)
 			for i in range(cnt_p):
 				var ang := float(i) * TAU / float(cnt_p) + 0.35
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(1.15 if (i % 2 == 0) else 0.90, pcols[i % pcols.size()])
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = ground_p + Vector3(cos(ang) * 0.14, 0.04, sin(ang) * 0.14)
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": Vector3(cos(ang) * 0.72, 0.88 + float(i % 2) * 0.25, sin(ang) * 0.72),
-					"grav": -2.8,
-					"age": 0.0,
-					"life": 0.30,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					ground_p + Vector3(cos(ang) * 0.14, 0.04, sin(ang) * 0.14),
+					Vector3(cos(ang) * 0.72, 0.88 + float(i % 2) * 0.25, sin(ang) * 0.72),
+					-2.8, 0.30, 1.15 if (i % 2 == 0) else 0.90, pcols[i % pcols.size()])
 		"pluck_harvest":
 			var hcols: Array[Color] = [Color("#86C46A"), Color("#B6DC84"), Color("#A87A4E"), Color("#F6ECCE")]
 			var ground_h := Vector3(origin_local.x, 0.16, origin_local.z)
 			for i in range(6):
 				var ang := float(i) * TAU / 6.0 + 0.2
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(1.20 if (i % 2 == 0) else 0.92, hcols[i % hcols.size()])
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = ground_h + Vector3(cos(ang) * 0.12, 0.05, sin(ang) * 0.12)
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": Vector3(cos(ang) * 1.05, 1.75 + float(i % 2) * 0.45, sin(ang) * 1.05),
-					"grav": -5.8,
-					"age": 0.0,
-					"life": 0.38,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					ground_h + Vector3(cos(ang) * 0.12, 0.05, sin(ang) * 0.12),
+					Vector3(cos(ang) * 1.05, 1.75 + float(i % 2) * 0.45, sin(ang) * 1.05),
+					-5.8, 0.38, 1.20 if (i % 2 == 0) else 0.92, hcols[i % hcols.size()])
 		"shake_tree":
 			var lcols: Array[Color] = [Color("#7AC05E"), Color("#A8D878"), Color("#D8B86A")]
 			var canopy_p := origin_local + Vector3(0.0, 1.45, 0.0)
 			for i in range(4):
 				var lat := (float(i) - 1.5) * 0.28
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(1.10, lcols[i % lcols.size()])
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = canopy_p + r * lat + f * 0.18
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": r * (lat * 1.5) - f * 0.35 + Vector3(0.0, 0.35, 0.0),
-					"grav": -2.4,
-					"age": 0.0,
-					"life": 0.46,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					canopy_p + r * lat + f * 0.18,
+					r * (lat * 1.5) - f * 0.35 + Vector3(0.0, 0.35, 0.0),
+					-2.4, 0.46, 1.10, lcols[i % lcols.size()])
 		"interact_touch", "pickup_surface", "present_item":
 			var tcols: Array[Color] = [Color("#FFF2B2"), Color("#F8D06A"), Color("#FAF6EC")]
 			for i in range(3):
 				var ang := float(i) * TAU / 3.0 + 0.4
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(0.92, tcols[i % tcols.size()])
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = origin_local
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": r * cos(ang) * 0.75 + Vector3(0.0, 0.95 + sin(ang) * 0.25, 0.0) + f * 0.25,
-					"grav": -2.2,
-					"age": 0.0,
-					"life": 0.26,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local,
+					r * cos(ang) * 0.75 + Vector3(0.0, 0.95 + sin(ang) * 0.25, 0.0) + f * 0.25,
+					-2.2, 0.26, 0.92, tcols[i % tcols.size()])
 		"craft_work":
 			var ccols: Array[Color] = [Color("#E2B878"), Color("#FFE694"), Color("#C89658")]
 			for i in range(4):
 				var spread := (float(i) - 1.5) * 0.45
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(1.05 if (i % 2 == 0) else 0.85, ccols[i % ccols.size()])
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = origin_local + r * (spread * 0.16)
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": r * spread * 1.4 - f * 0.35 + Vector3(0.0, 1.35 + float(i % 2) * 0.35, 0.0),
-					"grav": -5.6,
-					"age": 0.0,
-					"life": 0.30,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local + r * (spread * 0.16),
+					r * spread * 1.4 - f * 0.35 + Vector3(0.0, 1.35 + float(i % 2) * 0.35, 0.0),
+					-5.6, 0.30, 1.05 if (i % 2 == 0) else 0.85, ccols[i % ccols.size()])
 		"cook_stir":
 			var kcols: Array[Color] = [Color("#FAF6EE"), Color("#FFF0C2"), Color("#F5D88A")]
 			for i in range(3):
 				var lat := (float(i) - 1.0) * 0.18
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(1.10 if i == 1 else 0.88, kcols[i % kcols.size()])
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = origin_local + r * lat
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": r * (lat * 0.7) + Vector3(0.0, 1.15 + float(i) * 0.18, 0.0),
-					"grav": -0.35,
-					"age": 0.0,
-					"life": 0.44,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local + r * lat,
+					r * (lat * 0.7) + Vector3(0.0, 1.15 + float(i) * 0.18, 0.0),
+					-0.35, 0.44, 1.10 if i == 1 else 0.88, kcols[i % kcols.size()])
 		"eat_item":
 			var ecols: Array[Color] = [Color("#FFF2B0"), Color("#F49A7E"), Color("#FAF4E4")]
 			for i in range(3):
 				var lat := (float(i) - 1.0) * 0.22
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(0.85, ecols[i % ecols.size()])
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = origin_local + r * (lat * 0.5)
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": r * lat * 1.2 + f * 0.45 + Vector3(0.0, 0.85, 0.0),
-					"grav": -4.6,
-					"age": 0.0,
-					"life": 0.26,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local + r * (lat * 0.5),
+					r * lat * 1.2 + f * 0.45 + Vector3(0.0, 0.85, 0.0),
+					-4.6, 0.26, 0.85, ecols[i % ecols.size()])
 		"sip_drink":
 			var st_cols: Array[Color] = [Color("#FAF4E6"), Color("#EFE4CE"), Color("#FFF7E4")]
 			for i in range(3):
 				var lat := (float(i) - 1.0) * 0.14
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(0.82 if i != 1 else 1.0, st_cols[i % st_cols.size()])
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = origin_local + r * lat + Vector3(0.0, 0.08, 0.0)
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": r * (lat * 0.45) + Vector3(0.0, 0.72 + float(i) * 0.14, 0.0),
-					"grav": -0.18,
-					"age": 0.0,
-					"life": 0.48,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local + r * lat + Vector3(0.0, 0.08, 0.0),
+					r * (lat * 0.45) + Vector3(0.0, 0.72 + float(i) * 0.14, 0.0),
+					-0.18, 0.48, 0.82 if i != 1 else 1.0, st_cols[i % st_cols.size()])
 		"hum_sway", "play_instrument":
 			var mcols: Array[Color] = [Color("#E5816E"), Color("#EAC465"), Color("#68AEA8")]
 			for i in range(3):
 				var lat := (float(i) - 1.0) * 0.28
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(1.05 if i == 1 else 0.88, mcols[i % mcols.size()])
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = origin_local + r * lat + Vector3(0.0, 0.55, 0.0)
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": r * (lat * 0.8) + Vector3(0.0, 0.95 + float(i % 2) * 0.22, 0.0),
-					"grav": -0.25,
-					"age": 0.0,
-					"life": 0.52,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local + r * lat + Vector3(0.0, 0.55, 0.0),
+					r * (lat * 0.8) + Vector3(0.0, 0.95 + float(i % 2) * 0.22, 0.0),
+					-0.25, 0.52, 1.05 if i == 1 else 0.88, mcols[i % mcols.size()])
 		"warm_hands":
 			var wcols: Array[Color] = [Color("#FFD272"), Color("#FFA454"), Color("#FFF1B5")]
 			for i in range(3):
 				var lat := (float(i) - 1.0) * 0.18
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(0.86, wcols[i % wcols.size()])
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = origin_local + r * lat + f * 0.18
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": r * (lat * 0.5) + Vector3(0.0, 0.85 + float(i) * 0.12, 0.0),
-					"grav": -0.30,
-					"age": 0.0,
-					"life": 0.44,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local + r * lat + f * 0.18,
+					r * (lat * 0.5) + Vector3(0.0, 0.85 + float(i) * 0.12, 0.0),
+					-0.30, 0.44, 0.86, wcols[i % wcols.size()])
 		"camera_shy_blush":
 			var bcols: Array[Color] = [Color("#F48B82"), Color("#FFB6AD"), Color("#FFE0D8")]
 			for i in range(5):
 				var ang_b := float(i) * TAU / 5.0 + 0.25
-				var sp_b := MeshInstance3D.new()
-				sp_b.mesh = _make_voxel_cube_mesh(0.95 if i % 2 == 0 else 0.78, bcols[i % bcols.size()])
-				sp_b.material_override = mat
-				sp_b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp_b.position = Vector3(cos(ang_b) * 0.32, 1.05, sin(ang_b) * 0.24)
-				fx_root.add_child(sp_b)
-				fx_pool.append({
-					"node": sp_b,
-					"vel": Vector3(cos(ang_b) * 0.55, 0.88 + float(i % 2) * 0.22, sin(ang_b) * 0.55),
-					"grav": -0.45,
-					"age": 0.0,
-					"life": 0.46,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					Vector3(cos(ang_b) * 0.32, 1.05, sin(ang_b) * 0.24),
+					Vector3(cos(ang_b) * 0.55, 0.88 + float(i % 2) * 0.22, sin(ang_b) * 0.55),
+					-0.45, 0.46, 0.95 if i % 2 == 0 else 0.78, bcols[i % bcols.size()])
 		"food_bliss_spin", "sync_happy_dance", "rps_win":
 			var fcols: Array[Color] = [Color("#FFE26A"), Color("#F28A76"), Color("#76C8B8"), Color("#FFF4C2")]
 			for i in range(7):
 				var ang_f := float(i) * TAU / 7.0
-				var sp_f := MeshInstance3D.new()
-				sp_f.mesh = _make_voxel_cube_mesh(1.12 if i % 2 == 0 else 0.86, fcols[i % fcols.size()])
-				sp_f.material_override = mat
-				sp_f.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp_f.position = Vector3(cos(ang_f) * 0.28, 0.85, sin(ang_f) * 0.28)
-				fx_root.add_child(sp_f)
-				fx_pool.append({
-					"node": sp_f,
-					"vel": Vector3(cos(ang_f) * 1.05, 1.35 + float(i % 3) * 0.25, sin(ang_f) * 1.05),
-					"grav": -1.35,
-					"age": 0.0,
-					"life": 0.48,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					Vector3(cos(ang_f) * 0.28, 0.85, sin(ang_f) * 0.28),
+					Vector3(cos(ang_f) * 1.05, 1.35 + float(i % 3) * 0.25, sin(ang_f) * 1.05),
+					-1.35, 0.48, 1.12 if i % 2 == 0 else 0.86, fcols[i % fcols.size()])
 		"chin_think_eureka":
 			var lcols2: Array[Color] = [Color("#FFE866"), Color("#FFF8C8"), Color("#F5C042")]
 			for i in range(5):
 				var ang_e := float(i) * TAU / 5.0
-				var sp_e := MeshInstance3D.new()
-				sp_e.mesh = _make_voxel_cube_mesh(1.05, lcols2[i % lcols2.size()])
-				sp_e.material_override = mat
-				sp_e.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp_e.position = Vector3(cos(ang_e) * 0.18, 1.55, sin(ang_e) * 0.18)
-				fx_root.add_child(sp_e)
-				fx_pool.append({
-					"node": sp_e,
-					"vel": Vector3(cos(ang_e) * 0.85, 1.25, sin(ang_e) * 0.85),
-					"grav": -0.90,
-					"age": 0.0,
-					"life": 0.40,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					Vector3(cos(ang_e) * 0.18, 1.55, sin(ang_e) * 0.18),
+					Vector3(cos(ang_e) * 0.85, 1.25, sin(ang_e) * 0.85),
+					-0.90, 0.40, 1.05, lcols2[i % lcols2.size()])
 		"cute_sneeze_hiccup":
 			var scols2: Array[Color] = [Color("#E4F4FC"), Color("#B8E2F8"), Color("#FAFDFE")]
 			for i in range(4):
 				var lat_s := (float(i) - 1.5) * 0.22
-				var sp_s := MeshInstance3D.new()
-				sp_s.mesh = _make_voxel_cube_mesh(0.88, scols2[i % scols2.size()])
-				sp_s.material_override = mat
-				sp_s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp_s.position = f * 0.36 + r * (lat_s * 0.5) + Vector3(0.0, 0.92, 0.0)
-				fx_root.add_child(sp_s)
-				fx_pool.append({
-					"node": sp_s,
-					"vel": f * 1.45 + r * lat_s + Vector3(0.0, 0.45, 0.0),
-					"grav": -2.4,
-					"age": 0.0,
-					"life": 0.32,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					f * 0.36 + r * (lat_s * 0.5) + Vector3(0.0, 0.92, 0.0),
+					f * 1.45 + r * lat_s + Vector3(0.0, 0.45, 0.0),
+					-2.4, 0.32, 0.88, scols2[i % scols2.size()])
 		"floor_roll", "floor_sit_relax", "fourth_wall_wave", "window_peek", "stretch_yawn", "admire_mirror", "sky_gaze_wish", "sketch_paint":
 			var acols: Array[Color] = [Color("#FFF1B5"), Color("#EAC465"), Color("#E5816E"), Color("#68AEA8")]
 			for i in range(4):
 				var ang := float(i) * TAU / 4.0 + 0.35
-				var sp := MeshInstance3D.new()
-				sp.mesh = _make_voxel_cube_mesh(0.92, acols[i % acols.size()])
-				sp.material_override = mat
-				sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				sp.position = origin_local + Vector3(cos(ang) * 0.18, 0.32, sin(ang) * 0.18)
-				fx_root.add_child(sp)
-				fx_pool.append({
-					"node": sp,
-					"vel": Vector3(cos(ang) * 0.55, 0.82 + float(i % 2) * 0.18, sin(ang) * 0.55),
-					"grav": -0.95,
-					"age": 0.0,
-					"life": 0.42,
-				})
+				_push_fx_particle(mmi, fx_pool,
+					origin_local + Vector3(cos(ang) * 0.18, 0.32, sin(ang) * 0.18),
+					Vector3(cos(ang) * 0.55, 0.82 + float(i % 2) * 0.18, sin(ang) * 0.55),
+					-0.95, 0.42, 0.92, acols[i % acols.size()])
+
+	_sync_fx_multimeshes(fx_pool)
 
 
 static func tick_micro_fx(fx_pool: Array[Dictionary], delta: float) -> void:
 	if fx_pool.is_empty():
 		return
+	var touched_mmis: Dictionary = {}
 	var i := fx_pool.size() - 1
 	while i >= 0:
 		var item := fx_pool[i]
-		var n := item.get("node", null) as Node3D
 		var age := float(item.get("age", 0.0)) + delta
 		var life := maxf(0.05, float(item.get("life", 0.3)))
-		if n == null or not is_instance_valid(n) or age >= life:
-			if n != null and is_instance_valid(n):
-				n.queue_free()
-			fx_pool.remove_at(i)
+		if item.has("mmi"):
+			var mmi := item.get("mmi", null) as MultiMeshInstance3D
+			if mmi != null and is_instance_valid(mmi):
+				touched_mmis[mmi] = true
+			if mmi == null or not is_instance_valid(mmi) or age >= life:
+				fx_pool.remove_at(i)
+			else:
+				var vel: Vector3 = item["vel"] as Vector3
+				vel.y += float(item.get("grav", -4.0)) * delta
+				item["vel"] = vel
+				item["age"] = age
+				item["pos"] = (item["pos"] as Vector3) + vel * delta
 		else:
-			var vel: Vector3 = item["vel"] as Vector3
-			vel.y += float(item.get("grav", -4.0)) * delta
-			item["vel"] = vel
-			item["age"] = age
-			n.position += vel * delta
-			var sc := clampf(1.0 - (age / life) * 0.72, 0.22, 1.0)
-			n.scale = Vector3.ONE * sc
+			var n := item.get("node", null) as Node3D
+			if n == null or not is_instance_valid(n) or age >= life:
+				if n != null and is_instance_valid(n):
+					n.queue_free()
+				fx_pool.remove_at(i)
+			else:
+				var vel: Vector3 = item["vel"] as Vector3
+				vel.y += float(item.get("grav", -4.0)) * delta
+				item["vel"] = vel
+				item["age"] = age
+				n.position += vel * delta
+				var sc := clampf(1.0 - (age / life) * 0.72, 0.22, 1.0)
+				n.scale = Vector3.ONE * sc
 		i -= 1
+	for mmi_k in touched_mmis.keys():
+		var mmi := mmi_k as MultiMeshInstance3D
+		if mmi != null and is_instance_valid(mmi) and mmi.multimesh != null:
+			mmi.multimesh.visible_instance_count = 0
+	if not fx_pool.is_empty():
+		_sync_fx_multimeshes(fx_pool)

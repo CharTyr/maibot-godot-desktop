@@ -77,6 +77,8 @@ var _derby_per_page: int = 10
 var _roster_per_page: int = 10
 var _fw_per_page: int = 8
 var _live_tick_accum: float = 0.0
+var _ev_info_cache_frame: int = -1
+var _ev_info_cache: Dictionary = {}
 
 
 func _ready() -> void:
@@ -84,8 +86,14 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	if not resized.is_connected(_on_resized):
 		resized.connect(_on_resized)
+
+
+func _sync_process_state() -> void:
+	var need := is_open and visible and (_fb_ttl > 0.0 or active_event_id in ["nye_countdown", "fishing_tourney", "bug_off"])
+	set_process(need and DisplayServer.get_name() != "headless")
 
 
 func _on_resized() -> void:
@@ -119,6 +127,7 @@ func set_feedback(ok: bool, text: String, item_id: String = "", _delivered_to: S
 	_fb_text = text
 	_fb_item_id = item_id
 	_fb_ttl = 6.5
+	_sync_process_state()
 	queue_redraw()
 
 
@@ -154,7 +163,9 @@ func open_modal(p_event_id: String = "", p_subtab: int = 0) -> void:
 		_draft_fw_queue = [0]
 	is_open = true
 	visible = true
+	_ev_info_cache_frame = -1
 	_compute_layout()
+	_sync_process_state()
 	ValleyPocketUiTheme.play_sfx("open", self)
 	IsleMotionScript.animate_modal_open(self)
 	queue_redraw()
@@ -164,22 +175,30 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	set_process(false)
+	_fw_tex_cache.clear()
+	_item_rects.clear()
+	_ev_info_cache_frame = -1
+	_ev_info_cache.clear()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void: closed.emit())
 
 
 func _process(delta: float) -> void:
 	if not is_open or not visible:
+		set_process(false)
 		return
 	if _fb_ttl > 0.0:
 		_fb_ttl = maxf(0.0, _fb_ttl - delta)
 		if _fb_ttl <= 0.0:
 			clear_feedback()
 			queue_redraw()
+			_sync_process_state()
 	if active_event_id in ["nye_countdown", "fishing_tourney", "bug_off"]:
 		_live_tick_accum += delta
 		if _live_tick_accum >= 0.35:
 			_live_tick_accum = 0.0
+			_ev_info_cache_frame = -1
 			queue_redraw()
 
 
@@ -214,14 +233,18 @@ func _gui_input(event: InputEvent) -> void:
 				accept_event()
 
 
-func _input(event: InputEvent) -> void:
-	if not is_open:
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_open or not visible:
 		return
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		var vp := get_viewport()
+		if vp != null:
+			var fo := vp.gui_get_focus_owner()
+			if fo is LineEdit or fo is TextEdit:
+				return
 		if (event as InputEventKey).keycode == KEY_ESCAPE:
 			ValleyPocketUiTheme.play_sfx("close", self)
 			close_modal()
-			var vp := get_viewport()
 			if vp != null:
 				vp.set_input_as_handled()
 
@@ -282,9 +305,22 @@ func _ordered_roster_ids() -> Array[String]:
 
 
 func _current_ev_info() -> Dictionary:
-	if seasonal_events != null and clock != null:
-		return seasonal_events.call("evaluate_active_event", clock, db) as Dictionary
-	return {}
+	if seasonal_events == null or clock == null:
+		return {}
+	var pf := int(Engine.get_process_frames())
+	if pf != _ev_info_cache_frame or _ev_info_cache.is_empty():
+		_ev_info_cache_frame = pf
+		_ev_info_cache = seasonal_events.call("evaluate_active_event", clock, db) as Dictionary
+	return _ev_info_cache
+
+
+func _effective_pumpkin_tier(ev: Dictionary) -> int:
+	if seasonal_events == null:
+		return 0
+	var gy := int(ev.get("year", 2026))
+	if int(seasonal_events.get("pumpkin_host_tier_year")) == gy:
+		return int(seasonal_events.get("pumpkin_host_tier_claimed"))
+	return 0
 
 
 func _effective_harvest_done(ev: Dictionary) -> Array:
@@ -668,7 +704,8 @@ func _is_btn_enabled(btn_id: String) -> bool:
 		if btn_id == "cta":
 			if is_d25:
 				return (not rb) and seasonal_events != null and int(seasonal_events.get("winter_completed_max_year")) >= gy and int(seasonal_events.get("winter_stocking_claimed_max_year")) < gy
-			return (not rb) and ev_id == "winter_gift_eve" and seasonal_events != null and int(seasonal_events.get("winter_sack_claimed_year")) < gy and int(seasonal_events.get("winter_completed_max_year")) < gy
+			var has_sack_now := pockets != null and int(pockets.call("count_item", "item_magic_gift_sack")) > 0
+			return (not rb) and ev_id == "winter_gift_eve" and seasonal_events != null and (not has_sack_now) and int(seasonal_events.get("winter_sack_claimed_year")) < gy and int(seasonal_events.get("winter_completed_max_year")) < gy
 	elif active_event_id == "nye_countdown":
 		var is_celeb := (ev_id == "nye_countdown" and ev_ph == "celebration")
 		var gy := int(ev.get("year", 2026))
@@ -742,7 +779,9 @@ func handle_click(mp: Vector2) -> bool:
 					ValleyPocketUiTheme.play_sfx("confirm", self)
 					trade_pumpkin_requested.emit(vid_p, "item_candy")
 				else:
-					set_feedback(false, "水果糖不足")
+					var ev_p := _current_ev_info()
+					var p_closed := (String(ev_p.get("id", "")) != "pumpkin_night") or bool(ev_p.get("rolled_back", false))
+					set_feedback(false, "活动未开放" if p_closed else "水果糖不足")
 					ValleyPocketUiTheme.play_sfx("cancel", self)
 				return true
 			elif k == "winter_villager":
@@ -985,8 +1024,9 @@ func _get_cached_design_tex(slot_idx: int, dark_sky: bool) -> Texture2D:
 	var dimg: Image = designs.call("build_texture_image", did) as Image
 	if dimg == null or dimg.get_width() <= 0:
 		return null
-	var out_img := dimg.duplicate() as Image
+	var tex: ImageTexture
 	if dark_sky:
+		var out_img := dimg.duplicate() as Image
 		var dim_px := out_img.get_width()
 		var bg_c := out_img.get_pixel(1, 1) if dim_px > 2 else out_img.get_pixel(0, 0)
 		for py_i in range(dim_px):
@@ -994,7 +1034,9 @@ func _get_cached_design_tex(slot_idx: int, dark_sky: bool) -> Texture2D:
 				var pc := out_img.get_pixel(px_i, py_i)
 				if absf(pc.r - bg_c.r) + absf(pc.g - bg_c.g) + absf(pc.b - bg_c.b) <= 0.12:
 					out_img.set_pixel(px_i, py_i, Color(0, 0, 0, 0))
-	var tex := ImageTexture.create_from_image(out_img)
+		tex = ImageTexture.create_from_image(out_img)
+	else:
+		tex = ImageTexture.create_from_image(dimg)
 	_fw_tex_cache[ck] = tex
 	return tex
 

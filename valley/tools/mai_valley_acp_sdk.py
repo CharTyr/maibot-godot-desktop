@@ -18,12 +18,16 @@ Usage:
 
 from __future__ import annotations
 
+from collections import deque
 import json
 import socket
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional
 
 import math
+
+MAX_LINE_BYTES = 8 * 1024 * 1024
+DEFAULT_MAX_PENDING_EVENTS = 1024
 
 
 def _require_finite_number(val: Any, name: str) -> float:
@@ -128,6 +132,8 @@ class MaiValleyClient:
         host: str = "127.0.0.1",
         port: int = 19770,
         timeout: float = 10.0,
+        *,
+        max_pending_events: int = DEFAULT_MAX_PENDING_EVENTS,
     ) -> None:
         self.host = host
         self.port = int(port)
@@ -135,11 +141,13 @@ class MaiValleyClient:
         self._sock: Optional[socket.socket] = None
         self._buf = bytearray()
         self._req_id = 0
-        self.pending_events: List[Dict[str, Any]] = []
+        self.pending_events: Deque[Dict[str, Any]] = deque(maxlen=max(1, int(max_pending_events)))
 
     def connect(self, retries: int = 1, retry_delay: float = 0.25) -> "MaiValleyClient":
+        self.close()
         last_err: Optional[Exception] = None
-        for _ in range(max(1, retries)):
+        attempts = max(1, retries)
+        for attempt in range(attempts):
             try:
                 sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
                 sock.settimeout(self.timeout)
@@ -148,7 +156,8 @@ class MaiValleyClient:
                 return self
             except OSError as exc:
                 last_err = exc
-                time.sleep(retry_delay)
+                if attempt + 1 < attempts:
+                    time.sleep(retry_delay)
         raise ConnectionError(f"Failed to connect to Mai Valley RPC at {self.host}:{self.port}: {last_err}")
 
     def close(self) -> None:
@@ -158,6 +167,7 @@ class MaiValleyClient:
             except OSError:
                 pass
             self._sock = None
+        self._buf.clear()
 
     def __enter__(self) -> "MaiValleyClient":
         if self._sock is None:
@@ -173,14 +183,25 @@ class MaiValleyClient:
         if timeout is not None:
             self._sock.settimeout(timeout)
         try:
+            scan_from = 0
             while True:
-                nl = self._buf.find(b"\n")
+                nl = self._buf.find(b"\n", scan_from)
                 if nl != -1:
+                    if nl > MAX_LINE_BYTES:
+                        self._buf.clear()
+                        self.close()
+                        raise MaiValleyRpcError(-32700, "RPC frame exceeded 8 MiB limit")
                     raw = bytes(self._buf[:nl])
                     del self._buf[: nl + 1]
                     return raw.decode("utf-8", errors="replace").strip()
+                if len(self._buf) > MAX_LINE_BYTES:
+                    self._buf.clear()
+                    self.close()
+                    raise MaiValleyRpcError(-32700, "RPC frame exceeded 8 MiB limit")
+                scan_from = len(self._buf)
                 chunk = self._sock.recv(65536)
                 if not chunk:
+                    self.close()
                     raise ConnectionError("Mai Valley RPC server closed the connection")
                 self._buf.extend(chunk)
         except socket.timeout:
@@ -202,18 +223,45 @@ class MaiValleyClient:
             "method": method,
             "params": params or {},
         }
-        line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
-        self._sock.sendall(line)
+        line = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+        try:
+            self._sock.sendall(line)
+        except OSError:
+            self.close()
+            raise
 
         deadline = time.monotonic() + self.timeout
         while True:
-            rem = max(0.05, deadline - time.monotonic())
-            raw_line = self._read_line(timeout=rem)
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                self.close()
+                raise TimeoutError(f"Timed out waiting for RPC response to {method} (id={req_id})")
+            try:
+                raw_line = self._read_line(timeout=rem)
+            except OSError:
+                self.close()
+                raise
             if raw_line is None:
+                self.close()
                 raise TimeoutError(f"Timed out waiting for RPC response to {method} (id={req_id})")
             if not raw_line:
                 continue
-            msg = json.loads(raw_line)
+            try:
+                msg = json.loads(raw_line)
+            except json.JSONDecodeError as exc:
+                self.close()
+                raise MaiValleyRpcError(-32700, f"Malformed JSON-RPC response from daemon: {exc}") from exc
+            if not isinstance(msg, dict):
+                continue
+            if msg.get("id") is None and msg.get("error") is not None:
+                err = msg["error"]
+                if isinstance(err, dict):
+                    raise MaiValleyRpcError(
+                        int(err.get("code", -32000)),
+                        str(err.get("message", "Unknown RPC error")),
+                        err.get("data"),
+                    )
+                raise MaiValleyRpcError(-32000, str(err))
             if "id" not in msg or msg.get("id") is None:
                 self.pending_events.append(msg)
                 continue
@@ -231,15 +279,20 @@ class MaiValleyClient:
         """Drain buffered + freshly arriving server-pushed JSON-RPC notifications."""
         if self._sock is not None and wait_s > 0.0:
             deadline = time.monotonic() + wait_s
-            while time.monotonic() < deadline:
-                rem = max(0.005, deadline - time.monotonic())
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    break
                 raw_line = self._read_line(timeout=rem)
                 if raw_line is None:
                     break
                 if not raw_line:
                     continue
-                msg = json.loads(raw_line)
-                if "id" not in msg or msg.get("id") is None:
+                try:
+                    msg = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(msg, dict) and ("id" not in msg or msg.get("id") is None):
                     self.pending_events.append(msg)
         out = list(self.pending_events)
         self.pending_events.clear()

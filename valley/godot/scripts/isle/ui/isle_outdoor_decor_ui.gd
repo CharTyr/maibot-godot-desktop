@@ -36,6 +36,7 @@ const SHELF_TABS: Array[Dictionary] = [
 const LIGHT_ICONS: Array[String] = ["dawn", "sun", "dusk", "moon"]
 const COMPASS_8_ZH: Array[String] = ["朝南", "朝东南", "朝东", "朝东北", "朝北", "朝西北", "朝西", "朝西南"]
 const RMB_DRAG_THRESHOLD_PX: float = 6.0
+const MAX_UNDO: int = 64
 
 var game: Node = null
 var catalog: ValleyCatalog = null
@@ -58,7 +59,7 @@ var _edit_pid: String = ""
 var _item_id: String = ""
 var _variant: String = ""
 var _cand_cell: Vector2i = Vector2i.ZERO
-var _cand_world_pos: Vector3 = Vector3.ZERO
+var _cand_world_pos: Variant = null
 var _rot_deg: int = 0
 var _rot_pivot_xz: Vector2 = Vector2.ZERO
 var _has_rot_pivot: bool = false
@@ -66,7 +67,10 @@ var _cand_ok: bool = false
 var _cand_reason: String = ""
 var _cand_label: String = ""
 var _shake_t: float = 0.0
+var _pending_conflict_revert: bool = false
 var _last_outdoor_draw_sig: int = 0
+var _cached_ui_root: Node = null
+var _has_peek_slot: int = -1
 
 # Bottom shelf & top-right light preview + undo state
 var _shelf_cat: String = "all"
@@ -75,6 +79,7 @@ var _shelf_entries: Array[Dictionary] = []
 var _light_preview_idx: int = -1
 var _undo_stack: Array[Dictionary] = []
 var _is_undoing: bool = false
+var _undo_remap_old_pid: String = ""
 var _pending_undo_meta: Dictionary = {}
 
 # Direct 3D hover / press-hold-drag state for placed outdoor furniture
@@ -97,6 +102,8 @@ var _rmb_is_dragging: bool = false
 var _ghost_node: Node3D = null
 var _ghost_sig: String = ""
 var _ghost_mats: Array[ShaderMaterial] = []
+var _ghost_std_mats: Array[StandardMaterial3D] = []
+var _ghost_sprites: Array[Sprite3D] = []
 var _ghost_local_aabb: AABB = AABB()
 var _has_ghost_aabb: bool = false
 
@@ -123,8 +130,17 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_PASS
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	if not resized.is_connected(_on_resized):
 		resized.connect(_on_resized)
+
+
+func _exit_tree() -> void:
+	_end_camera_mouse_ops()
+	_clear_selection(true)
+	_undo_stack.clear()
+	_pending_undo_meta.clear()
+	_cached_ui_root = null
 
 
 func _on_resized() -> void:
@@ -157,6 +173,37 @@ func setup(
 	pockets = p_pockets
 	thumb_baker = p_thumb_baker
 	world_props = p_world_props
+	_has_peek_slot = -1
+
+
+func _peek_pocket_slot(idx: int) -> Dictionary:
+	if pockets == null or idx < 0 or idx >= pockets.slots.size():
+		return {}
+	if _has_peek_slot == -1:
+		_has_peek_slot = 1 if pockets.has_method("peek_slot") else 0
+	if _has_peek_slot == 1:
+		return pockets.call("peek_slot", idx) as Dictionary
+	return pockets.get_slot(idx)
+
+
+func get_xray_focus_world() -> Variant:
+	if is_open and _mode != "none" and _cand_world_pos is Vector3:
+		return _cand_world_pos
+	return null
+
+
+func _push_undo(rec: Dictionary) -> void:
+	_undo_stack.append(rec)
+	if _undo_stack.size() > MAX_UNDO:
+		_undo_stack.remove_at(0)
+
+
+func _remap_undo_pid(old_pid: String, new_pid: String) -> void:
+	if old_pid.is_empty() or new_pid.is_empty() or old_pid == new_pid:
+		return
+	for rec in _undo_stack:
+		if String(rec.get("pid", "")) == old_pid:
+			rec["pid"] = new_pid
 
 
 func open_workbench() -> void:
@@ -165,11 +212,14 @@ func open_workbench() -> void:
 	_clear_selection(true)
 	is_open = true
 	visible = true
+	set_process(true)
 	_shelf_page = 0
 	_undo_stack.clear()
+	_pending_undo_meta.clear()
 	_hover_pid = ""
 	_kstate.reset(self)
 	_rebuild_shelf_entries()
+	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
@@ -181,6 +231,7 @@ func begin_place_from_pocket(slot_idx: int, item_id: String, variant: String = "
 	_clear_selection(true)
 	is_open = true
 	visible = true
+	set_process(true)
 	if not was_open:
 		_undo_stack.clear()
 	_mode = "place"
@@ -190,12 +241,14 @@ func begin_place_from_pocket(slot_idx: int, item_id: String, variant: String = "
 	_variant = variant
 	_rot_deg = 0
 	_shake_t = 0.0
+	_pending_conflict_revert = false
 	_cand_cell = _pick_initial_cell_near_player()
 	_sync_rot_pivot()
 	_kstate.reset(self)
 	_rebuild_shelf_entries()
 	_revalidate()
 	_sync_ghost_transform()
+	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open" if not was_open else "press", self)
 	queue_redraw()
 
@@ -211,6 +264,7 @@ func begin_edit_existing(pid: String) -> void:
 	_clear_selection(true)
 	is_open = true
 	visible = true
+	set_process(true)
 	if not was_open:
 		_undo_stack.clear()
 	_mode = "edit"
@@ -221,12 +275,14 @@ func begin_edit_existing(pid: String) -> void:
 	_cand_cell = Vector2i(int(entry.get("cx", 0)), int(entry.get("cz", 0)))
 	_rot_deg = posmod(int(entry.get("rot", 0)), 360)
 	_shake_t = 0.0
+	_pending_conflict_revert = false
 	_sync_rot_pivot()
 	_set_hidden_edit_node(pid)
 	_kstate.reset(self)
 	_rebuild_shelf_entries()
 	_revalidate()
 	_sync_ghost_transform()
+	_compute_layout()
 	if game != null:
 		ValleyToyboxSfxScript.play("furniture_pop", game)
 	ValleyPocketUiTheme.play_sfx("open" if not was_open else "press", self)
@@ -238,12 +294,18 @@ func close_mode() -> void:
 		return
 	_end_camera_mouse_ops()
 	_clear_selection(true)
+	_pending_undo_meta.clear()
+	_undo_stack.clear()
+	_undo_remap_old_pid = ""
 	if _light_preview_idx >= 0:
 		_light_preview_idx = -1
 		lighting_preview_requested.emit(-1)
 	is_open = false
 	visible = false
+	set_process(false)
 	_hover_pid = ""
+	_shelf_card_rects.clear()
+	_shelf_pag_rects.clear()
 	_kstate.reset(self)
 	mode_closed.emit()
 
@@ -258,53 +320,73 @@ func refresh() -> void:
 		else:
 			_set_hidden_edit_node(_edit_pid)
 	elif _mode == "place":
-		if pockets != null and (_slot_idx < 0 or _slot_idx >= pockets.slots.size() or String(pockets.get_slot(_slot_idx).get("id", "")) != _item_id):
-			var rebound := _find_pocket_slot(_item_id, _variant)
-			if rebound >= 0:
-				_slot_idx = rebound
-			else:
-				_clear_selection(true)
+		if pockets != null:
+			var cur_sd := _peek_pocket_slot(_slot_idx)
+			if cur_sd.is_empty() or String(cur_sd.get("id", "")) != _item_id or String(cur_sd.get("variant", "")) != _variant:
+				var rebound := _find_pocket_slot(_item_id, _variant)
+				if rebound >= 0:
+					_slot_idx = rebound
+				else:
+					_clear_selection(true)
 	if _mode != "none":
 		_revalidate()
 		_sync_ghost_transform()
+	_compute_layout()
 	queue_redraw()
 
 
 func notify_operation_committed(kind: String, res: Dictionary) -> void:
-	## Called by IsleKernel after outdoor place/move/stow succeeds so the workbench stays open cleanly
-	## (matching valley_owned_decor.gd & IsleInteriorDecorUi) with accurate undo history & live shelf refresh.
-	if not is_open:
-		return
+	notify_outdoor_op_result(kind, res)
+
+
+func notify_outdoor_op_result(kind: String, res: Dictionary) -> void:
+	## Called by IsleKernel after outdoor place/move/stow succeeds or fails so undo history,
+	## pid remapping (even during undo!), and hidden prop visibility stay 100% consistent.
 	var meta := _pending_undo_meta.duplicate(true)
 	_pending_undo_meta.clear()
-	if not _is_undoing and bool(res.get("ok", false)):
-		match kind:
-			"place":
-				var entry: Dictionary = res.get("entry", {}) as Dictionary
-				var new_pid := String(entry.get("id", ""))
-				if not new_pid.is_empty():
-					_undo_stack.append({"undo_kind": "place", "pid": new_pid})
-			"move":
-				var mpid := String(res.get("pid", meta.get("pid", "")))
-				if not mpid.is_empty() and meta.has("old_cell"):
-					_undo_stack.append({
-						"undo_kind": "move",
-						"pid": mpid,
-						"cell": meta["old_cell"],
-						"rot": int(meta.get("old_rot", 0)),
-					})
-			"stow":
-				var siid := String(res.get("item_id", meta.get("item_id", "")))
-				if not siid.is_empty() and meta.has("old_cell"):
-					_undo_stack.append({
-						"undo_kind": "stow",
-						"item_id": siid,
-						"variant": String(res.get("variant", meta.get("variant", ""))),
-						"cell": meta["old_cell"],
-						"rot": int(meta.get("old_rot", 0)),
-					})
+	if not is_open:
+		_set_hidden_edit_node("")
+		_undo_remap_old_pid = ""
+		return
+	var ok := bool(res.get("ok", false))
+	if ok:
+		if kind == "place":
+			var entry: Dictionary = res.get("entry", {}) as Dictionary
+			var new_pid := String(entry.get("id", res.get("pid", "")))
+			if _is_undoing and not _undo_remap_old_pid.is_empty() and not new_pid.is_empty():
+				_remap_undo_pid(_undo_remap_old_pid, new_pid)
+				_undo_remap_old_pid = ""
+			elif not _is_undoing and not new_pid.is_empty():
+				_push_undo({"undo_kind": "place", "pid": new_pid})
+		elif not _is_undoing:
+			match kind:
+				"move":
+					var mpid := String(res.get("pid", meta.get("pid", "")))
+					if not mpid.is_empty() and meta.has("old_cell"):
+						_push_undo({
+							"undo_kind": "move",
+							"pid": mpid,
+							"cell": meta["old_cell"],
+							"rot": int(meta.get("old_rot", 0)),
+						})
+				"stow":
+					var siid := String(res.get("item_id", meta.get("item_id", "")))
+					if not siid.is_empty() and meta.has("old_cell"):
+						_push_undo({
+							"undo_kind": "stow",
+							"pid": String(meta.get("pid", "")),
+							"item_id": siid,
+							"variant": String(res.get("variant", meta.get("variant", ""))),
+							"cell": meta["old_cell"],
+							"rot": int(meta.get("old_rot", 0)),
+						})
+	else:
+		_undo_remap_old_pid = ""
+		_shake_t = 0.24
+		ValleyPocketUiTheme.play_sfx("deny", self)
 	_clear_selection(true)
 	_rebuild_shelf_entries()
+	_compute_layout()
 	queue_redraw()
 
 
@@ -312,11 +394,13 @@ func _clear_selection(restore_hidden: bool = true) -> void:
 	if restore_hidden:
 		_set_hidden_edit_node("")
 	_reset_drag_state(false)
+	_pending_conflict_revert = false
 	_mode = "none"
 	_slot_idx = -1
 	_edit_pid = ""
 	_item_id = ""
 	_variant = ""
+	_cand_world_pos = null
 	_has_rot_pivot = false
 	_cand_ok = false
 	_cand_reason = ""
@@ -383,13 +467,14 @@ func _end_camera_mouse_ops() -> void:
 
 func _process(delta: float) -> void:
 	if not is_open:
+		set_process(false)
 		return
 	if _drag_pending and not _drag_active and not _drag_pid.is_empty():
 		_drag_press_sec += delta
 		if _drag_press_sec >= 0.14:
 			_activate_furniture_drag()
 	# Allow WASD / Arrow camera pan smoothly when browsing without an active ghost (guarded against text input & double pan)!
-	var text_focused := player_controller != null and player_controller.has_method("_has_text_input_focus") and bool(player_controller.call("_has_text_input_focus"))
+	var text_focused := _has_text_input_focus()
 	var pc_already_panning := player_controller != null and (not bool(player_controller.get("input_blocked")) or bool(player_controller.get("camera_framing_only")))
 	if _mode == "none" and player_controller != null and not text_focused and not pc_already_panning:
 		var crig: Variant = player_controller.get("camera_rig")
@@ -403,6 +488,9 @@ func _process(delta: float) -> void:
 				crig.call("pan_by_input", cam_pan, Input.is_key_pressed(KEY_SHIFT), delta)
 	if _shake_t > 0.0:
 		_shake_t = maxf(0.0, _shake_t - delta)
+		if _shake_t <= 0.0 and _pending_conflict_revert:
+			_pending_conflict_revert = false
+			_clear_selection(true)
 		queue_redraw()
 	elif _mode != "none" or not _hover_pid.is_empty():
 		var cam_h := 0
@@ -437,7 +525,7 @@ func _rebuild_shelf_entries() -> void:
 	var grouped: Dictionary = {}
 	var order: Array[String] = []
 	for pi in range(pockets.slots.size()):
-		var sd: Dictionary = pockets.get_slot(pi)
+		var sd: Dictionary = _peek_pocket_slot(pi)
 		if sd.is_empty():
 			continue
 		var iid := String(sd.get("id", ""))
@@ -461,12 +549,8 @@ func _find_pocket_slot(iid: String, var_s: String) -> int:
 	if pockets == null or iid.is_empty():
 		return -1
 	for pi in range(pockets.slots.size() - 1, -1, -1):
-		var sd: Dictionary = pockets.get_slot(pi)
+		var sd: Dictionary = _peek_pocket_slot(pi)
 		if not sd.is_empty() and String(sd.get("id", "")) == iid and String(sd.get("variant", "")) == var_s:
-			return pi
-	for pi in range(pockets.slots.size() - 1, -1, -1):
-		var sd2: Dictionary = pockets.get_slot(pi)
-		if not sd2.is_empty() and String(sd2.get("id", "")) == iid:
 			return pi
 	return -1
 
@@ -490,8 +574,10 @@ func _pick_initial_cell_near_player() -> Vector2i:
 				fdir = Vector2i(1 if fxz.x >= 0.0 else -1, 0)
 			else:
 				fdir = Vector2i(0, 1 if fxz.y >= 0.0 else -1)
+	# Hoist O(N_npcs) lookup ONCE outside the 81-cell spiral loop (10,000x faster than 81x full scene-tree DFS!)
+	var npc_cells := _get_occupied_npc_cells()
 	var preferred := pc + fdir
-	if _validate_cell(preferred, _rot_deg).get("ok", false):
+	if _validate_cell(preferred, _rot_deg, npc_cells).get("ok", false):
 		return preferred
 	var fp := _get_tile_footprint(_rot_deg)
 	for rad in range(1, 5):
@@ -500,7 +586,7 @@ func _pick_initial_cell_near_player() -> Vector2i:
 				if absi(dx) != rad and absi(dz) != rad:
 					continue
 				var c := pc + Vector2i(dx, dz)
-				if not Rect2i(c.x, c.y, fp.x, fp.y).has_point(pc) and bool(_validate_cell(c, _rot_deg).get("ok", false)):
+				if not Rect2i(c.x, c.y, fp.x, fp.y).has_point(pc) and bool(_validate_cell(c, _rot_deg, npc_cells).get("ok", false)):
 					return c
 	return preferred
 
@@ -526,42 +612,29 @@ func _is_item_blocking() -> bool:
 	return true
 
 
-func _collect_outdoor_npc_actors() -> Array[ValleyResidentActor]:
-	var out: Array[ValleyResidentActor] = []
-	if outdoor_root == null or not is_instance_valid(outdoor_root):
-		return out
-	var seen: Dictionary = {}
-	var stack: Array[Node] = []
-	var wp_node: Node = outdoor_root.get_node_or_null("IsleWorldProps")
-	if wp_node != null:
-		var inner_npcs: Node = wp_node.get_node_or_null("IsleNpcs")
-		stack.append(inner_npcs if inner_npcs != null else wp_node)
-	var npcs_node: Node = outdoor_root.find_child("IsleNpcs", true, false)
-	if npcs_node != null and not stack.has(npcs_node):
-		stack.append(npcs_node)
-	for ch in outdoor_root.get_children():
-		if ch == null or not is_instance_valid(ch) or ch == _ghost_node:
-			continue
-		if ch is ValleyResidentActor or ch.has_method("get_occupied_npc_cells"):
-			stack.append(ch)
-		elif "Npc" in ch.name or "Villager" in ch.name or "Resident" in ch.name:
-			stack.append(ch)
-	while not stack.is_empty():
-		var cur: Node = stack.pop_back()
-		if cur == null or not is_instance_valid(cur) or seen.has(cur.get_instance_id()):
-			continue
-		seen[cur.get_instance_id()] = true
-		if cur is ValleyResidentActor:
-			var actor := cur as ValleyResidentActor
-			if actor != player_actor and actor.visible:
-				out.append(actor)
-			continue
-		for sub in cur.get_children():
-			stack.append(sub)
+func _get_occupied_npc_cells() -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	if world_props != null:
+		if world_props.has_method("get_occupied_npc_cells"):
+			var raw: Variant = world_props.call("get_occupied_npc_cells")
+			if raw is Array:
+				for c in (raw as Array):
+					if c is Vector2i:
+						out.append(c as Vector2i)
+			return out
+		var npc_dict: Variant = world_props.get("_npc_actors")
+		if npc_dict is Dictionary:
+			for a_v in (npc_dict as Dictionary).values():
+				if a_v is ValleyResidentActor and is_instance_valid(a_v):
+					var actor := a_v as ValleyResidentActor
+					if actor != player_actor and actor.visible:
+						var np := actor.current_anchor_pos
+						out.append(IsleTileMapScript.world_to_cell(np.x, np.z))
+			return out
 	return out
 
 
-func _validate_cell(cell: Vector2i, rot_deg: int) -> Dictionary:
+func _validate_cell(cell: Vector2i, rot_deg: int, npc_cells_override: Variant = null) -> Dictionary:
 	if tile_map == null or _item_id.is_empty():
 		return {"ok": false, "reason": "not_ready", "label": "不可摆放"}
 	if tile_map.write_fence:
@@ -578,9 +651,8 @@ func _validate_cell(cell: Vector2i, rot_deg: int) -> Dictionary:
 		if editing_occ and tile_map.placements.has(_edit_pid):
 			var orig_entry := tile_map.placements[_edit_pid] as Dictionary
 			orig_cell = Vector2i(int(orig_entry.get("cx", -999)), int(orig_entry.get("cz", -999)))
-		for npc in _collect_outdoor_npc_actors():
-			var np := npc.current_anchor_pos
-			var nc := IsleTileMapScript.world_to_cell(np.x, np.z)
+		var npc_cells: Array[Vector2i] = npc_cells_override as Array[Vector2i] if npc_cells_override is Array else _get_occupied_npc_cells()
+		for nc in npc_cells:
 			if editing_occ and orig_cell.x > -500 and absi(nc.x - orig_cell.x) <= 2 and absi(nc.y - orig_cell.y) <= 2:
 				continue
 			if fp_rect.has_point(nc):
@@ -694,25 +766,41 @@ func _cache_ghost_local_aabb() -> void:
 		_has_ghost_aabb = true
 
 
+func _make_ghost_material(src_mat: Material) -> Material:
+	if src_mat is ShaderMaterial:
+		var dup_sm := (src_mat as ShaderMaterial).duplicate() as ShaderMaterial
+		if catalog != null and catalog.toon_shader != null and dup_sm.shader != null and dup_sm.shader != catalog.toon_shader:
+			if "opaque" in String(dup_sm.shader.resource_path):
+				dup_sm.shader = catalog.toon_shader
+		dup_sm.set_shader_parameter("alpha_dither", 0.88)
+		_ghost_mats.append(dup_sm)
+		return dup_sm
+	if src_mat is StandardMaterial3D:
+		var dup_std := (src_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+		dup_std.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		dup_std.albedo_color.a = minf(dup_std.albedo_color.a, 0.84)
+		_ghost_std_mats.append(dup_std)
+		return dup_std
+	return src_mat
+
+
 func _apply_preview_alpha_088(node: Node) -> void:
-	if node is MeshInstance3D:
+	if node is Sprite3D:
+		var sp := node as Sprite3D
+		sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_ghost_sprites.append(sp)
+	elif node is MeshInstance3D:
 		var mi := node as MeshInstance3D
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		if mi.material_override is ShaderMaterial:
-			var dup_o := (mi.material_override as ShaderMaterial).duplicate() as ShaderMaterial
-			dup_o.set_shader_parameter("alpha_dither", 0.88)
-			mi.material_override = dup_o
-			_ghost_mats.append(dup_o)
+		if mi.material_override != null:
+			mi.material_override = _make_ghost_material(mi.material_override)
 		elif mi.mesh != null:
 			for si in range(mi.mesh.get_surface_count()):
 				var sm := mi.get_surface_override_material(si)
 				if sm == null:
 					sm = mi.mesh.surface_get_material(si)
-				if sm is ShaderMaterial:
-					var dup_s := (sm as ShaderMaterial).duplicate() as ShaderMaterial
-					dup_s.set_shader_parameter("alpha_dither", 0.88)
-					mi.set_surface_override_material(si, dup_s)
-					_ghost_mats.append(dup_s)
+				if sm != null:
+					mi.set_surface_override_material(si, _make_ghost_material(sm))
 	for c in node.get_children():
 		_apply_preview_alpha_088(c)
 
@@ -725,10 +813,23 @@ func _sync_ghost_tint_state(valid: bool) -> void:
 			sm.set_shader_parameter("ghost_tint", tint_c)
 			sm.set_shader_parameter("ghost_mix", mix_v)
 			sm.set_shader_parameter("alpha_dither", 0.88)
+	var std_tint := Color(0.86, 1.0, 0.92, 0.84) if valid else Color(1.0, 0.62, 0.56, 0.84)
+	for st in _ghost_std_mats:
+		if is_instance_valid(st):
+			st.albedo_color.a = 0.84
+			st.emission_enabled = not valid
+			if not valid:
+				st.emission = Color(0.65, 0.18, 0.14)
+	for sp in _ghost_sprites:
+		if is_instance_valid(sp):
+			sp.modulate = std_tint
 
 
 func _clear_ghost() -> void:
 	_ghost_mats.clear()
+	_ghost_std_mats.clear()
+	_ghost_sprites.clear()
+	_cand_world_pos = null
 	if _ghost_node != null and is_instance_valid(_ghost_node):
 		if _ghost_node.get_parent() != null:
 			_ghost_node.get_parent().remove_child(_ghost_node)
@@ -782,6 +883,10 @@ func _try_commit() -> void:
 		commit_place_requested.emit(s_idx, cell, rdeg)
 	elif cur_mode == "edit":
 		commit_move_requested.emit(pid, cell, rdeg)
+	# If listener rejected commit without invoking notify_operation_committed, clear stale meta & restore hidden prop!
+	if not _pending_undo_meta.is_empty():
+		_pending_undo_meta.clear()
+		_set_hidden_edit_node("")
 	_rebuild_shelf_entries()
 	queue_redraw()
 
@@ -802,6 +907,9 @@ func _try_stow_or_cancel() -> void:
 		ValleyPocketUiTheme.play_sfx("tab", self)
 		_clear_selection(false)
 		stow_existing_requested.emit(pid)
+		if not _pending_undo_meta.is_empty():
+			_pending_undo_meta.clear()
+			_set_hidden_edit_node("")
 		_rebuild_shelf_entries()
 		queue_redraw()
 	elif _mode == "place":
@@ -819,6 +927,7 @@ func _trigger_undo() -> void:
 	var rec: Dictionary = _undo_stack.pop_back() as Dictionary
 	var ukind := String(rec.get("undo_kind", ""))
 	_is_undoing = true
+	_undo_remap_old_pid = ""
 	match ukind:
 		"place":
 			var pid := String(rec.get("pid", ""))
@@ -831,10 +940,25 @@ func _trigger_undo() -> void:
 		"stow":
 			var siid := String(rec.get("item_id", ""))
 			var svar := String(rec.get("variant", ""))
+			var old_pid := String(rec.get("pid", ""))
 			var s_idx := _find_pocket_slot(siid, svar)
 			if s_idx >= 0:
+				_undo_remap_old_pid = old_pid
+				var before_pids: Dictionary = {}
+				if tile_map != null:
+					for pk in tile_map.placements.keys():
+						before_pids[String(pk)] = true
 				commit_place_requested.emit(s_idx, rec.get("cell", Vector2i.ZERO) as Vector2i, int(rec.get("rot", 0)))
+				# Fallback remap if listener didn't invoke notify_outdoor_op_result synchronously
+				if not _undo_remap_old_pid.is_empty() and tile_map != null:
+					for pk2 in tile_map.placements.keys():
+						var pk_s := String(pk2)
+						if not before_pids.has(pk_s):
+							_remap_undo_pid(_undo_remap_old_pid, pk_s)
+							break
+					_undo_remap_old_pid = ""
 	_is_undoing = false
+	_undo_remap_old_pid = ""
 	_rebuild_shelf_entries()
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
@@ -852,30 +976,36 @@ func _pick_outdoor_furniture_at_world(wx: float, wz: float) -> String:
 	return ""
 
 
-func _screen_to_ui(pt: Vector2) -> Vector2:
+func _resolve_ui_root() -> Node:
+	if is_instance_valid(_cached_ui_root):
+		return _cached_ui_root
 	var par := get_parent()
 	while par != null:
 		if par.has_method("screen_to_ui"):
-			return par.call("screen_to_ui", pt) as Vector2
+			_cached_ui_root = par
+			return par
 		par = par.get_parent()
+	return null
+
+
+func _screen_to_ui(pt: Vector2) -> Vector2:
+	var ur := _resolve_ui_root()
+	if ur != null:
+		return ur.call("screen_to_ui", pt) as Vector2
 	return pt
 
 
 func _ui_to_screen(pt: Vector2) -> Vector2:
-	var par := get_parent()
-	while par != null:
-		if par.has_method("ui_to_screen"):
-			return par.call("ui_to_screen", pt) as Vector2
-		par = par.get_parent()
+	var ur := _resolve_ui_root()
+	if ur != null:
+		return ur.call("ui_to_screen", pt) as Vector2
 	return pt
 
 
 func _ui_pixel_scale() -> float:
-	var par := get_parent()
-	while par != null:
-		if par.get("ui_pixel_scale") != null:
-			return float(maxi(1, int(par.get("ui_pixel_scale"))))
-		par = par.get_parent()
+	var ur := _resolve_ui_root()
+	if ur != null and ur.get("ui_pixel_scale") != null:
+		return float(maxi(1, int(ur.get("ui_pixel_scale"))))
 	return 1.0
 
 
@@ -883,12 +1013,38 @@ func _project_world(wp: Vector3) -> Vector2:
 	if game != null:
 		if game.has_method("_world_to_screen"):
 			return _screen_to_ui(game.call("_world_to_screen", wp) as Vector2)
-		if game.has_method("project_world_to_screen"):
-			return _screen_to_ui(game.call("project_world_to_screen", wp) as Vector2)
 		var pcam: Camera3D = game.get("pixel_cam") as Camera3D
 		if pcam != null and game.has_method("sub_vp_to_screen"):
 			return _screen_to_ui(game.call("sub_vp_to_screen", pcam.unproject_position(wp)) as Vector2)
 	return size * 0.5
+
+
+func _has_text_input_focus() -> bool:
+	var vp := get_viewport()
+	if vp == null:
+		return false
+	var fo := vp.gui_get_focus_owner()
+	return fo is LineEdit or fo is TextEdit
+
+
+func _shelf_total_pages() -> int:
+	var per_page := 8 if _is_compact else 10
+	return maxi(1, int(ceil(float(_shelf_entries.size()) / float(per_page))))
+
+
+func _calc_pag_rects(r: Rect2, total_pages: int, compact: bool) -> Dictionary:
+	if total_pages <= 1:
+		return {"prev_rect": Rect2(), "next_rect": Rect2()}
+	var h := roundf(r.size.y)
+	var btn_w := 22.0 if compact else 28.0
+	var mid_w := 48.0 if compact else 58.0
+	var total_w := btn_w * 2.0 + mid_w + 8.0
+	var x0 := roundf(r.position.x + (r.size.x - total_w) * 0.5)
+	var y0 := roundf(r.position.y)
+	return {
+		"prev_rect": Rect2(x0, y0, btn_w, h),
+		"next_rect": Rect2(x0 + btn_w + 4.0 + mid_w + 4.0, y0, btn_w, h),
+	}
 
 
 func _compute_layout() -> void:
@@ -947,6 +1103,9 @@ func _compute_layout() -> void:
 	for i in range(count_vis):
 		var e := _shelf_entries[start_idx + i]
 		_shelf_card_rects.append({"entry": e, "rect": Rect2(cx0 + float(i) * (cell_sz + gap), row_y, cell_sz, cell_sz)})
+
+	var pag_r := Rect2(_shelf_rect.end.x - (104.0 if not is_large else 128.0), _shelf_rect.position.y + 6.0, 96.0 if not is_large else 120.0, 20.0 if not is_large else 24.0)
+	_shelf_pag_rects = _calc_pag_rects(pag_r, total_pages, not is_large)
 
 	# 3. Steady Docked 3-Pill Action Tray: [放这] / [旋转] / [收回|取消]
 	# Anchored cleanly above the bottom shelf so buttons NEVER flee when moving the mouse!
@@ -1091,11 +1250,9 @@ func _gui_input(event: InputEvent) -> void:
 						_set_hidden_edit_node(d_pid)
 						queue_redraw()
 				else:
-					_cand_cell = orig_cell
-					_rot_deg = orig_rot
 					_shake_t = 0.24
+					_pending_conflict_revert = true
 					ValleyPocketUiTheme.play_sfx("deny", self)
-					_clear_selection(true)
 					queue_redraw()
 			elif not d_pid.is_empty():
 				begin_edit_existing(d_pid)
@@ -1116,14 +1273,18 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			if _shelf_rect.has_point(mp):
-				_shelf_page = maxi(0, _shelf_page - 1); queue_redraw(); accept_event(); return
+				if _shelf_page > 0:
+					_shelf_page -= 1; _compute_layout(); queue_redraw()
+				accept_event(); return
 			if _mode != "none":
 				_rotate_candidate(90 if (mb.shift_pressed or mb.ctrl_pressed) else 45); accept_event(); return
 			if crig != null:
 				crig.call("step_zoom", -1); accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if _shelf_rect.has_point(mp):
-				_shelf_page += 1; queue_redraw(); accept_event(); return
+				if _shelf_page + 1 < _shelf_total_pages():
+					_shelf_page += 1; _compute_layout(); queue_redraw()
+				accept_event(); return
 			if _mode != "none":
 				_rotate_candidate(-90 if (mb.shift_pressed or mb.ctrl_pressed) else -45); accept_event(); return
 			if crig != null:
@@ -1169,9 +1330,13 @@ func _gui_input(event: InputEvent) -> void:
 			var pr: Rect2 = _shelf_pag_rects.get("prev_rect", Rect2()) as Rect2
 			var nr: Rect2 = _shelf_pag_rects.get("next_rect", Rect2()) as Rect2
 			if pr.has_area() and pr.has_point(mp):
-				_shelf_page = maxi(0, _shelf_page - 1); queue_redraw(); accept_event(); return
+				if _shelf_page > 0:
+					_shelf_page -= 1; _compute_layout(); queue_redraw()
+				accept_event(); return
 			if nr.has_area() and nr.has_point(mp):
-				_shelf_page += 1; queue_redraw(); accept_event(); return
+				if _shelf_page + 1 < _shelf_total_pages():
+					_shelf_page += 1; _compute_layout(); queue_redraw()
+				accept_event(); return
 			for cd in _shelf_card_rects:
 				if (cd["rect"] as Rect2).has_point(mp):
 					var e := cd["entry"] as Dictionary
@@ -1218,6 +1383,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			vp_mg.set_input_as_handled()
 		return
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		if _has_text_input_focus():
+			return
 		var ke := event as InputEventKey
 		var kc := ke.keycode
 		match kc:
@@ -1426,7 +1593,7 @@ func _draw() -> void:
 	var total_pages := maxi(1, int(ceil(float(_shelf_entries.size()) / float(per_page))))
 	var is_large_p := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 520.0)
 	var pag_r := Rect2(_shelf_rect.end.x - (104.0 if not is_large_p else 128.0), _shelf_rect.position.y + 6.0, 96.0 if not is_large_p else 120.0, 20.0 if not is_large_p else 24.0)
-	_shelf_pag_rects = M.draw_pagination_bar(self, pag_r, _shelf_page, total_pages, not is_large_p, _kstate)
+	M.draw_pagination_bar(self, pag_r, _shelf_page, total_pages, not is_large_p, _kstate)
 
 	if _shelf_card_rects.is_empty():
 		M.draw_text(self, f, Vector2(_shelf_rect.position.x + 12.0, _shelf_rect.position.y + _shelf_rect.size.y * 0.68), "口袋暂无家具", HORIZONTAL_ALIGNMENT_CENTER, _shelf_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)

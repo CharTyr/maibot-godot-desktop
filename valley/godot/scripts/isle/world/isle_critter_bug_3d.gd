@@ -9,6 +9,7 @@ class_name IsleCritterBug3D
 const S = preload("res://scripts/isle/world/isle_critter_3d_sculpt.gd")
 
 static var _rig_cache: Dictionary = {} # cache_key -> Dictionary of ArrayMeshes & pivot offsets
+const MAX_RIG_CACHE: int = 128
 
 
 static func clear_cache() -> void:
@@ -161,12 +162,16 @@ static func _build_butterfly_or_moth_spec(bug_id: String, cat: ValleyCatalog) ->
 		var hw := hw_l if sign_x > 0.0 else _mirror_poly_x(hw_l)
 		var xf_f := Transform3D(Basis.IDENTITY, Vector3(0.0, 0.010, 0.0))
 		var xf_h := Transform3D(Basis.IDENTITY, Vector3(0.0, -0.010, 0.0))
-		S.add_wing_plate(wctx, hw, 0.024, wing_r, xf_h, 0.014, "palette", 0 if is_swallow else 1)
+		var hw_smooth: int = 0 if is_swallow else 1
+		S.add_wing_plate(wctx, hw, 0.024, wing_r, xf_h, 0.014, "palette", hw_smooth)
 		S.add_wing_plate(wctx, fw, 0.026, wing_r, xf_f, 0.020, "palette", 1)
 
 		var mk := func(pts_l: Array, ramp_m: String, on_fore: bool = true, slot_m: String = "palette") -> void:
 			var pts := pts_l if sign_x > 0.0 else _mirror_poly_x(pts_l)
-			S.add_wing_mark(wctx, pts, 0.026 if on_fore else 0.022, ramp_m, xf_f if on_fore else xf_h, slot_m)
+			if on_fore:
+				S.add_wing_mark(wctx, pts, 0.026, ramp_m, xf_f, slot_m, fw, 0.026, 0.020, 1)
+			else:
+				S.add_wing_mark(wctx, pts, 0.022, ramp_m, xf_h, slot_m, hw, 0.024, 0.014, hw_smooth)
 
 		if is_common:
 			mk.call([Vector2(0.48, 0.36), Vector2(0.68, 0.34), Vector2(0.64, 0.18), Vector2(0.50, 0.24)], mark_r, true)
@@ -410,7 +415,7 @@ static func _build_cicada_spec(bug_id: String, cat: ValleyCatalog) -> Dictionary
 		S.add_wing_plate(wctx, wp, 0.022, wing_r, Transform3D.IDENTITY, 0.014, "palette", 1)
 		S.add_tube_path(wctx, [Vector3(sign_x * 0.03, 0.018, 0.04), Vector3(sign_x * 0.14, 0.018, -0.44)], [0.012, 0.008], "fabric_teal" if is_evening else "wood_dark", 4)
 		if not is_evening:
-			S.add_wing_mark(wctx, [Vector2(sign_x * 0.05, -0.14), Vector2(sign_x * 0.17, -0.16), Vector2(sign_x * 0.15, -0.34), Vector2(sign_x * 0.05, -0.30)], 0.024, "wood_oak")
+			S.add_wing_mark(wctx, [Vector2(sign_x * 0.05, -0.14), Vector2(sign_x * 0.17, -0.16), Vector2(sign_x * 0.15, -0.34), Vector2(sign_x * 0.05, -0.30)], 0.024, "wood_oak", Transform3D.IDENTITY, "palette", wp, 0.022, 0.014, 1)
 		return wctx.commit_mesh()
 
 	return {
@@ -940,14 +945,16 @@ static func _build_songbird_spec(bird_id: String, cat: ValleyCatalog) -> Diction
 
 static func _get_or_build_spec(species_id: String, bdef: Dictionary, catalog: ValleyCatalog) -> Dictionary:
 	var cat := S.resolve_catalog(catalog)
-	var ckey := "%s|%d" % [species_id, 1 if cat != null else 0]
+	var sid := species_id.strip_edges().to_lower()
+	var is_bird := sid.begins_with("ambient_songbird") or sid.begins_with("bird_") or sid.begins_with("songbird")
+	var norm_sid := _normalize_songbird_id(sid) if is_bird else sid
+	var ckey := "%s|%d" % [norm_sid, 1 if cat != null else 0]
 	if _rig_cache.has(ckey):
 		return _rig_cache[ckey] as Dictionary
 
 	var spec: Dictionary
-	var sid := species_id.strip_edges().to_lower()
-	if sid.begins_with("ambient_songbird") or sid.begins_with("bird_") or sid.begins_with("songbird"):
-		spec = _build_songbird_spec(_normalize_songbird_id(sid), cat)
+	if is_bird:
+		spec = _build_songbird_spec(norm_sid, cat)
 	else:
 		var kind := String(bdef.get("mesh_kind", ""))
 		if kind.is_empty():
@@ -955,7 +962,7 @@ static func _get_or_build_spec(species_id: String, bdef: Dictionary, catalog: Va
 				kind = "butterfly"
 			elif "dragonfly" in sid or "skimmer" in sid:
 				kind = "dragonfly"
-			elif "bee" in sid or "wasp" in sid:
+			elif sid in ["bug_honeybee", "bug_wasp"] or "wasp" in sid or "honeybee" in sid:
 				kind = "bee"
 			elif "firefly" in sid:
 				kind = "firefly"
@@ -993,11 +1000,13 @@ static func _get_or_build_spec(species_id: String, bdef: Dictionary, catalog: Va
 		else:
 			spec = _build_beetle_spec(sid, cat)
 
+	if _rig_cache.size() >= MAX_RIG_CACHE:
+		_rig_cache.erase(_rig_cache.keys()[0])
 	_rig_cache[ckey] = spec
 	return spec
 
 
-static func build_bug_node(species_id: String, bdef: Dictionary = {}, catalog: ValleyCatalog = null, cast_shadow: bool = true) -> Node3D:
+static func build_bug_node(species_id: String, bdef: Dictionary = {}, catalog: ValleyCatalog = null, cast_shadow: bool = true, include_light: bool = true) -> Node3D:
 	## Instantiates a sculpted 3D procedural bug or songbird rig bound to ValleyCatalog toon_palette.gdshader!
 	var cat := S.resolve_catalog(catalog)
 	var spec := _get_or_build_spec(species_id, bdef, cat)
@@ -1074,15 +1083,15 @@ static func build_bug_node(species_id: String, bdef: Dictionary = {}, catalog: V
 		sh_piv.add_child(S.bind_mesh_instance(spec["shell"] as ArrayMesh, cat, "ShellMesh", "warm", cast_shadow))
 		rig.add_child(sh_piv)
 		root.set_meta("shell_piv", sh_piv)
-	if spec.has("glow_color"):
+	if spec.has("glow_color") and include_light and RenderingServer.get_current_rendering_method() != "gl_compatibility":
 		var ol := OmniLight3D.new()
 		ol.name = "FireflyGlowLight"
 		ol.light_color = spec["glow_color"] as Color
 		ol.light_energy = 0.58
 		ol.omni_range = 2.6
 		ol.omni_attenuation = 1.6
-		ol.position = spec["glow_pos"] as Vector3
-		rig.add_child(ol)
+		ol.position = (spec["glow_pos"] as Vector3) * sc
+		root.add_child(ol)
 		root.set_meta("glow_light", ol)
 
 	root.set_meta("critter_3d", true)
@@ -1091,6 +1100,7 @@ static func build_bug_node(species_id: String, bdef: Dictionary = {}, catalog: V
 	root.set_meta("critter_kind", String(spec.get("kind", "beetle")))
 	root.set_meta("rig_scale", rig)
 	root.set_meta("base_scale", sc)
+	root.set_meta("base_pitch_rad", def_pitch)
 	return root
 
 
@@ -1119,14 +1129,23 @@ static func animate_bug_3d(node: Node3D, t: float, phase: float, heading_yaw: fl
 		return
 	var kind := String(node.get_meta("critter_kind", "beetle"))
 	var wl := node.get_meta("wing_l_piv", null) as Node3D if node.has_meta("wing_l_piv") else null
+	if wl != null and not is_instance_valid(wl): wl = null
 	var wr := node.get_meta("wing_r_piv", null) as Node3D if node.has_meta("wing_r_piv") else null
+	if wr != null and not is_instance_valid(wr): wr = null
 	var hp := node.get_meta("head_piv", null) as Node3D if node.has_meta("head_piv") else null
+	if hp != null and not is_instance_valid(hp): hp = null
 	var la := node.get_meta("legs_a_piv", null) as Node3D if node.has_meta("legs_a_piv") else null
+	if la != null and not is_instance_valid(la): la = null
 	var lb := node.get_meta("legs_b_piv", null) as Node3D if node.has_meta("legs_b_piv") else null
+	if lb != null and not is_instance_valid(lb): lb = null
 	var flp := node.get_meta("front_legs_piv", null) as Node3D if node.has_meta("front_legs_piv") else null
+	if flp != null and not is_instance_valid(flp): flp = null
 	var shp := node.get_meta("shell_piv", null) as Node3D if node.has_meta("shell_piv") else null
+	if shp != null and not is_instance_valid(shp): shp = null
 	var rig := node.get_meta("rig_scale", null) as Node3D if node.has_meta("rig_scale") else null
+	if rig != null and not is_instance_valid(rig): rig = null
 	var base_sc := float(node.get_meta("base_scale", 0.42))
+	var base_pitch := float(node.get_meta("base_pitch_rad", 0.0))
 
 	if not is_nan(heading_yaw):
 		node.rotation.y = heading_yaw
@@ -1139,7 +1158,7 @@ static func animate_bug_3d(node: Node3D, t: float, phase: float, heading_yaw: fl
 		if wl != null: wl.rotation.z = fl
 		if wr != null: wr.rotation.z = -fl
 		if rig != null:
-			rig.rotation.x = (sin(u * 13.5 - 0.6) * 0.14 - (0.28 if is_flee else 0.0)) if (is_flying or is_flee) else sin(u * 2.6) * 0.05
+			rig.rotation.x = base_pitch + ((sin(u * 13.5 - 0.6) * 0.14 - (0.28 if is_flee else 0.0)) if (is_flying or is_flee) else sin(u * 2.6) * 0.05)
 			rig.position.y = 0.0 if (is_flying or is_flee) else absf(sin(u * 2.6)) * 0.015 * base_sc
 	elif kind == "dragonfly":
 		var fl := sin(u * (44.0 if is_flee else (34.0 if is_flying else 10.0))) * (0.48 if (is_flying or is_flee) else 0.12) + 0.10
@@ -1160,7 +1179,7 @@ static func animate_bug_3d(node: Node3D, t: float, phase: float, heading_yaw: fl
 		if wl != null: wl.rotation.z = fl
 		if wr != null: wr.rotation.z = -fl
 		var gl := node.get_meta("glow_light", null) as OmniLight3D if node.has_meta("glow_light") else null
-		if gl != null:
+		if gl != null and is_instance_valid(gl) and gl.visible:
 			gl.light_energy = 0.65 + 0.75 * (0.5 + 0.5 * sin(u * 3.8))
 	elif kind == "songbird":
 		if is_flying:
@@ -1224,7 +1243,13 @@ static func animate_bug_3d(node: Node3D, t: float, phase: float, heading_yaw: fl
 			rig.scale = Vector3(base_sc, base_sc * (1.0 + curl * 0.10), base_sc * (1.0 - curl * 0.12))
 	elif kind == "beetle":
 		if is_alert:
-			# 2-stage ACNH stealth cue: rare tree beetle freezes legs & tenses/shivers horn warning the player!
+			# 2-stage ACNH stealth cue: rare tree beetle settles legs cleanly & tenses/shivers horn warning the player!
+			if la != null:
+				la.rotation = Vector3.ZERO
+				la.position.y = (la.get_meta("base_pos", Vector3.ZERO) as Vector3).y
+			if lb != null:
+				lb.rotation = Vector3.ZERO
+				lb.position.y = (lb.get_meta("base_pos", Vector3.ZERO) as Vector3).y
 			if hp != null:
 				hp.rotation = Vector3(-0.28 + sin(u * 18.0) * 0.06, sin(u * 14.0) * 0.05, 0.0)
 			if rig != null:

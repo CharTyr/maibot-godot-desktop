@@ -221,12 +221,42 @@ func _run() -> void:
 		return kernel.designs.save_slot("des_test_16", "s16", "星海测试纹", px16)
 	)
 	_assert(bool(ds_r.get("ok", false)) and not ds_r.has("px") and not ds_r.has("pixels"), "Design save_slot succeeds and strips raw pixel payloads from op return")
-	kernel.closet.set_worn_design("des_test_16", "canvas_tee")
-	kernel.closet.set_worn_design("des_test_16", "canvas_cap")
-	_assert(String(kernel.closet.worn_design.get("outfit", "")) == "des_test_16" and String(kernel.closet.worn_design.get("hat", "")) == "des_test_16", "Custom design applies to both UGC clothing (canvas_tee) and UGC headwear (canvas_cap)")
-	# Find a bare grass cell (no path!)
+	var unpaid_des := kernel.closet.set_worn_design("des_test_16", "dress_starcat")
+	_assert(not bool(unpaid_des.get("ok", false)) and String(unpaid_des.get("reason", "")) == "not_owned", "Unpaid boutique garment strictly rejected by set_worn_design")
+	var tee_des := kernel.closet.set_worn_design("des_test_16", "canvas_tee")
+	var cap_des := kernel.closet.set_worn_design("des_test_16", "canvas_cap")
+	_assert(bool(tee_des.get("ok", false)) and bool(cap_des.get("ok", false)) and String(kernel.closet.worn_design.get("outfit", "")) == "des_test_16" and String(kernel.closet.worn_design.get("hat", "")) == "des_test_16", "Custom design applies to both UGC clothing (canvas_tee) and UGC headwear (canvas_cap)")
+	# Find a bare grass cell (no path, no placement!)
 	var po := kernel.tile_map.get_plaza_origin()
-	var grass_c := Vector2i(po.x - 4, po.y + 6)
+	var occ_c := Vector2i(po.x - 4, po.y + 6)
+	if not kernel.tile_map.get_any_placement_at(occ_c.x, occ_c.y).is_empty():
+		var occ_r := kernel.designs.apply_to_ground(kernel.tile_map, occ_c.x, occ_c.y, "des_test_16")
+		_assert(not bool(occ_r.get("ok", false)) and String(occ_r.get("reason", "")) == "cell_occupied", "Design ground overlay rejects occupied placement cell")
+	var grass_c := Vector2i(-1, -1)
+	for rad in range(1, 14):
+		for dz in range(-rad, rad + 1):
+			for dx in range(-rad, rad + 1):
+				var cx := po.x + dx
+				var cz := po.y + dz
+				if not kernel.tile_map.in_bounds(cx, cz):
+					continue
+				if kernel.tile_map.is_boundary_ridge(cx, cz) or kernel.tile_map.is_gatehouse_cell(cx, cz):
+					continue
+				if kernel.tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS:
+					continue
+				if kernel.tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
+					continue
+				if kernel.tile_map.is_bridge_cell(cx, cz) or not kernel.tile_map.get_ramp_at(cx, cz).is_empty():
+					continue
+				if not kernel.tile_map.get_any_placement_at(cx, cz).is_empty():
+					continue
+				grass_c = Vector2i(cx, cz)
+				break
+			if grass_c.x >= 0:
+				break
+		if grass_c.x >= 0:
+			break
+	_assert(grass_c.x >= 0, "Located bare unoccupied grass cell for custom design overlay")
 	var gd_r := kernel.designs.apply_to_ground(kernel.tile_map, grass_c.x, grass_c.y, "des_test_16")
 	_assert(bool(gd_r.get("ok", false)) and kernel.tile_map.get_path(grass_c.x, grass_c.y) == IsleTileMapScript.PathKind.NONE, "Design ground overlay applies cleanly WITHOUT mutating tile_map.path_arr")
 	var fl_r := kernel.designs.copy_to_island_flag(kernel.town_hall, "des_test_16")
@@ -283,6 +313,7 @@ func _run() -> void:
 		var tm := IsleTailorModalScript.new()
 		root.add_child(tm)
 		tm.setup(kernel.db, kernel.closet, kernel.tailor, kernel.wallet, kernel.town_hall)
+		tm.set_anchors_preset(Control.PRESET_TOP_LEFT)
 		tm.size = vp_sz
 		for md_s in ["shop", "wardrobe"]:
 			tm.open_modal(md_s, {})
@@ -294,6 +325,7 @@ func _run() -> void:
 		var dm := IsleDesignModalScript.new()
 		root.add_child(dm)
 		dm.setup(kernel.designs)
+		dm.set_anchors_preset(Control.PRESET_TOP_LEFT)
 		dm.size = vp_sz
 		dm.open_modal()
 		var dpr := dm.get_panel_rect()

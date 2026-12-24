@@ -63,9 +63,13 @@ float wrap_around(float world_coord, float center, float half_span) {
 void vertex() {
 	v_uv = UV;
 	NORMAL = vec3(0.0, 1.0, 0.0);
-	float t = mv_climate.w + sim_time_offset;
+	if (intensity <= 0.001) {
+		VERTEX = vec3(0.0);
+		v_col = vec4(0.0);
+	} else {
+		float t = mv_climate.w + sim_time_offset;
 
-	if (weather_mode == 5) {
+		if (weather_mode == 5) {
 		// 地面/高台/水面扩散雨滴涟漪环: INSTANCE_CUSTOM = (phase, speed, runoff, 0), MODEL_MATRIX.origin = (rx, ry, rz)
 		float ph = fract(INSTANCE_CUSTOM.x + t * INSTANCE_CUSTOM.y);
 		float rad_sc = (0.28 + ph * 0.64) * mix(0.78, 1.03, INSTANCE_CUSTOM.z);
@@ -81,7 +85,7 @@ void vertex() {
 			}
 		}
 		VERTEX = v_loc;
-		v_col = vec4(0.86, 0.95, 1.0, 1.05 + ph * 0.90);
+		v_col = vec4(mv_srgb_lit(vec3(0.86, 0.95, 1.0)), 1.05 + ph * 0.90);
 	} else {
 		float h1 = INSTANCE_CUSTOM.x;
 		float h2 = INSTANCE_CUSTOM.y;
@@ -157,10 +161,12 @@ void vertex() {
 
 		VERTEX = transform_euler_yxz_scale(VERTEX, eul, sc) + pos;
 		v_col = vec4(col, alpha);
+		}
 	}
 }
 
 void fragment() {
+	vec3 dark_floor = mv_srgb_lit(vec3(0.06, 0.05, 0.05));
 	if (v_col.a > 1.0) {
 		float ph = clamp((v_col.a - 1.05) / 0.90, 0.0, 1.0);
 		float r = length(v_uv * 2.0 - vec2(1.0));
@@ -168,10 +174,10 @@ void fragment() {
 		if (r > outer_r || r < max(0.0, outer_r - 0.22)) {
 			discard;
 		}
-		ALBEDO = max(v_col.rgb, vec3(0.06, 0.05, 0.05));
+		ALBEDO = max(v_col.rgb, dark_floor);
 		ALPHA = (1.0 - ph * 0.85) * 0.55;
 	} else {
-		ALBEDO = max(v_col.rgb, vec3(0.06, 0.05, 0.05));
+		ALBEDO = max(v_col.rgb, dark_floor);
 		ALPHA = clamp(v_col.a, 0.0, 1.0);
 	}
 	ROUGHNESS = 1.0;

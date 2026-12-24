@@ -147,7 +147,7 @@ static func draw_layer(frame: Image, layer: Dictionary, targets: Dictionary, sou
 		var p := Vector2i(int(key) % SIZE.x, int(key) / SIZE.x)
 		var value: String = layer[key]
 		if targets.has(key):
-			if source.target(p) != targets[key]:
+			if source == null or source.target(p) != targets[key]:
 				continue
 			if blink and targets[key] == "eye" and value != ERASE:
 				continue

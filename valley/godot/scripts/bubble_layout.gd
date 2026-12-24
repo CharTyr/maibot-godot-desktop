@@ -9,8 +9,47 @@ static func _intersects_any(trial: Rect2, occupied: Array[Rect2], pad: float) ->
 	return false
 
 
+static func _push_clear_vertical(
+	cx: float,
+	start_y: float,
+	extent: Vector2,
+	occupied: Array[Rect2],
+	pad: float,
+	push_up: bool
+) -> Rect2:
+	var trial := Rect2(Vector2(cx, start_y), extent)
+	if occupied.is_empty():
+		return trial
+	var hits: Array[Rect2] = []
+	var trial_right: float = cx + extent.x
+	for prior in occupied:
+		if cx < prior.end.x + pad and trial_right > prior.position.x - pad:
+			hits.append(prior)
+	if hits.is_empty():
+		return trial
+	if hits.size() > 1:
+		if push_up:
+			hits.sort_custom(func(a: Rect2, b: Rect2) -> bool: return a.position.y > b.position.y)
+		else:
+			hits.sort_custom(func(a: Rect2, b: Rect2) -> bool: return a.end.y < b.end.y)
+	for prior in hits:
+		if trial.position.y + extent.y > prior.position.y - pad and trial.position.y < prior.end.y + pad:
+			if push_up:
+				trial.position.y = roundf(prior.position.y - pad - extent.y - 1.0)
+			else:
+				trial.position.y = roundf(prior.end.y + pad + 1.0)
+	return trial
+
+
 static func place(actors: Array, camera: Camera3D) -> void:
-	var size: Vector2 = camera.get_viewport().get_visible_rect().size
+	if camera == null or actors.is_empty():
+		return
+	var vp := camera.get_viewport()
+	if vp == null:
+		return
+	var size: Vector2 = vp.get_visible_rect().size
+	if size.x <= 1.0 or size.y <= 1.0 or camera.size <= 0.0001:
+		return
 	var ppm: float = size.y / camera.size if camera.keep_aspect == Camera3D.KEEP_HEIGHT else size.x / camera.size
 	var int_scale: float = maxf(1.0, roundf(ppm / 16.0))
 	var gap: float = maxf(3.0, ceilf(ppm * 0.18))
@@ -23,6 +62,10 @@ static func place(actors: Array, camera: Camera3D) -> void:
 	var forward: Vector3 = camera.global_basis.z.slide(Vector3.UP).normalized()
 	var pending: Array[Dictionary] = []
 	for actor in actors:
+		if actor == null or not is_instance_valid(actor) or actor.bubble_mi == null or actor.bubble_mi.mesh == null or actor.bubble_mat == null:
+			continue
+		if bool(actor.get("hud_bubble_delegate")):
+			continue
 		var w_px: float = float(actor.active_bubble_info.get("width_px", roundi(actor.bubble_mi.mesh.size.x * 16.0)))
 		var h_px: float = float(actor.active_bubble_info.get("height_px", roundi(actor.bubble_mi.mesh.size.y * 16.0)))
 		var want_sz: Vector2 = Vector2(w_px, h_px) * (int_scale / ppm)
@@ -32,6 +75,10 @@ static func place(actors: Array, camera: Camera3D) -> void:
 			qm.center_offset = Vector3(0.0, want_sz.y * 0.5, 0.0)
 		var extent := Vector2(w_px * int_scale, h_px * int_scale)
 		var base: Vector3 = actor.global_position + Vector3.UP * actor._bubble_base_y + forward * 0.25
+		if camera.is_position_behind(base):
+			actor.bubble_mi.position = base - actor.global_position
+			actor.bubble_mat.set_shader_parameter("tail_offset_px", 0.0)
+			continue
 		var anchor: Vector2 = camera.unproject_position(base)
 		if anchor.x < 0.0 or anchor.x > size.x or anchor.y < 0.0 or anchor.y > size.y:
 			actor.bubble_mi.position = base - actor.global_position
@@ -117,27 +164,24 @@ static func place(actors: Array, camera: Camera3D) -> void:
 			# 1. Search upward above head first when within top safe margin.
 			if ideal_above_y >= min_top_y:
 				var start_up_y: float = clampf(ideal_above_y, min_top_y, max_top_y)
-				for test_x in xs:
-					if test_x < min_left_x - 0.5 or test_x > max_left_x + 0.5:
-						continue
-					var cx_u: float = clampf(roundf(test_x), min_left_x, max_left_x)
-					var trial := Rect2(Vector2(cx_u, start_up_y), extent)
-					for _j in range(occupied.size() + 1):
-						var moved := false
-						for prior in occupied:
-							if trial.intersects(prior.grow(gap)):
-								trial.position.y = roundf(prior.position.y - gap - extent.y - 1.0)
-								moved = true
-						if not moved:
-							break
-					if trial.position.y < min_top_y or trial.end.y > safe_bounds.end.y + 0.5:
-						continue
-					if _intersects_any(trial, occupied, 1.0):
-						continue
-					var cost: float = absf(trial.position.x - ideal_x) * 3.0 + absf(trial.position.y - start_up_y)
-					if cost < best_cost:
-						best = trial
-						best_cost = cost
+				var ideal_trial := Rect2(Vector2(ideal_x, start_up_y), extent)
+				if ideal_trial.end.y <= safe_bounds.end.y + 0.5 and not _intersects_any(ideal_trial, occupied, gap):
+					best = ideal_trial
+					best_cost = 0.0
+				else:
+					for test_x in xs:
+						if test_x < min_left_x - 0.5 or test_x > max_left_x + 0.5:
+							continue
+						var cx_u: float = clampf(roundf(test_x), min_left_x, max_left_x)
+						var trial := _push_clear_vertical(cx_u, start_up_y, extent, occupied, gap, true)
+						if trial.position.y < min_top_y or trial.end.y > safe_bounds.end.y + 0.5:
+							continue
+						if _intersects_any(trial, occupied, 1.0):
+							continue
+						var cost: float = absf(trial.position.x - ideal_x) * 3.0 + absf(trial.position.y - start_up_y)
+						if cost < best_cost:
+							best = trial
+							best_cost = cost
 
 			# 2. Top-edge fallback: if raising above head exceeds safe_bounds.position.y, try side / below-chin within safe_bounds.
 			if ideal_above_y < min_top_y or best_cost == INF:
@@ -153,15 +197,7 @@ static func place(actors: Array, camera: Camera3D) -> void:
 				for base_fy in fallback_ys:
 					for test_fx in fallback_xs:
 						var cx_f: float = clampf(roundf(test_fx), min_left_x, max_left_x)
-						var trial_f := Rect2(Vector2(cx_f, clampf(roundf(base_fy), min_top_y, max_top_y)), extent)
-						for _k in range(occupied.size() + 1):
-							var moved_f := false
-							for prior in occupied:
-								if trial_f.intersects(prior.grow(gap)):
-									trial_f.position.y = roundf(prior.end.y + gap + 1.0)
-									moved_f = true
-							if not moved_f:
-								break
+						var trial_f := _push_clear_vertical(cx_f, clampf(roundf(base_fy), min_top_y, max_top_y), extent, occupied, gap, false)
 						if trial_f.position.y < min_top_y or trial_f.position.y > max_top_y:
 							continue
 						if _intersects_any(trial_f, occupied, 1.0):
@@ -179,15 +215,7 @@ static func place(actors: Array, camera: Camera3D) -> void:
 				var gx: float = min_left_x
 				while gx <= max_left_x + 0.1:
 					var cx_g: float = clampf(roundf(gx), min_left_x, max_left_x)
-					var trial_g := Rect2(Vector2(cx_g, min_top_y), extent)
-					for _m in range(occupied.size() + 1):
-						var moved_g := false
-						for prior in occupied:
-							if trial_g.intersects(prior.grow(1.5)):
-								trial_g.position.y = roundf(prior.end.y + 2.0)
-								moved_g = true
-						if not moved_g:
-							break
+					var trial_g := _push_clear_vertical(cx_g, min_top_y, extent, occupied, 1.5, false)
 					if trial_g.position.y <= max_top_y and not _intersects_any(trial_g, occupied, 0.5):
 						var cost_g: float = absf(trial_g.position.x - ideal_x) * 2.0 + absf(trial_g.position.y - clampf(ideal_above_y, min_top_y, max_top_y))
 						if cost_g < best_cost:

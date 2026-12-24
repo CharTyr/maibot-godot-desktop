@@ -59,13 +59,17 @@ const NON_EDIBLE_SEA_IDS := {
 # Active gentle temporary food buff (runtime only, zero penalty when absent)
 var active_buff: Dictionary = {} # {id, label, speed_mult, effort_mult, remaining_sec}
 var _accum_ambient_sec: float = 0.0
-var _accum_fridge_sec: float = 0.0
+var _accum_fridge_raw_sec: float = 0.0
+var _accum_fridge_dish_sec: float = 0.0
+var _accum_fridge_produce_sec: float = 0.0
 
 
 func reset_runtime() -> void:
 	active_buff.clear()
 	_accum_ambient_sec = 0.0
-	_accum_fridge_sec = 0.0
+	_accum_fridge_raw_sec = 0.0
+	_accum_fridge_dish_sec = 0.0
+	_accum_fridge_produce_sec = 0.0
 
 
 static func get_freshness_tier(item_id: String, db: IsleContentDBScript = null) -> String:
@@ -92,6 +96,15 @@ static func get_freshness_tier(item_id: String, db: IsleContentDBScript = null) 
 
 static func is_perishable(item_id: String, db: IsleContentDBScript = null) -> bool:
 	return get_freshness_tier(item_id, db) != TIER_SHELF
+
+
+static func has_any_perishable(items: Array, db: IsleContentDBScript = null) -> bool:
+	for v in items:
+		if v is Dictionary:
+			var d := v as Dictionary
+			if not d.is_empty() and is_perishable(String(d.get("id", "")), db):
+				return true
+	return false
 
 
 static func get_base_shelf_life_sec(item_id: String, db: IsleContentDBScript = null) -> int:
@@ -318,11 +331,33 @@ static func is_item_protected(slot: Dictionary) -> bool:
 	return bool(m.get("locked", false)) or bool(m.get("protected", false)) or bool(m.get("keepsake", false)) or m.has("gift_from")
 
 
+static func _peek_pocket_slot(pockets: Variant, idx: int) -> Dictionary:
+	if pockets == null:
+		return {}
+	if pockets.has_method("peek_slot"):
+		return pockets.call("peek_slot", idx) as Dictionary
+	return pockets.get_slot(idx) as Dictionary
+
+
+static func _exclude_other_item_slots(pockets: Variant, keep_slot: int, item_id: String) -> Dictionary:
+	var excl: Dictionary = {}
+	if pockets == null:
+		return excl
+	var slots_arr: Array = pockets.slots as Array
+	for i in range(slots_arr.size()):
+		if i == keep_slot:
+			continue
+		var s := _peek_pocket_slot(pockets, i)
+		if not s.is_empty() and String(s.get("id", "")) == item_id:
+			excl[i] = true
+	return excl
+
+
 static func prep_live_critter_from_pocket(slot_idx: int, pockets: Variant, db: IsleContentDBScript) -> Dictionary:
 	## Processes a live caught fish or edible sea creature into fresh ingredients (starting shelf-life clock!).
 	if pockets == null or db == null:
 		return {"ok": false, "reason": "missing_dep"}
-	var sd: Dictionary = pockets.get_slot(slot_idx) as Dictionary
+	var sd: Dictionary = _peek_pocket_slot(pockets, slot_idx)
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
 	if is_item_protected(sd):
@@ -334,7 +369,8 @@ static func prep_live_critter_from_pocket(slot_idx: int, pockets: Variant, db: I
 	var out_id := String(plan["output"])
 	var out_qty := int(plan["qty"])
 	var out_meta := make_fresh_meta(out_id, out_qty, db)
-	var sim_ok: bool = bool(pockets.can_replace_items({iid: 1}, [{"id": out_id, "qty": out_qty, "meta": out_meta}]))
+	var excl := _exclude_other_item_slots(pockets, slot_idx, iid)
+	var sim_ok: bool = bool(pockets.can_replace_items({iid: 1}, [{"id": out_id, "qty": out_qty, "meta": out_meta}], excl))
 	if not sim_ok:
 		return {"ok": false, "reason": "pocket_full"}
 	var rm: Dictionary = pockets.remove_slot(slot_idx, 1) as Dictionary
@@ -342,6 +378,9 @@ static func prep_live_critter_from_pocket(slot_idx: int, pockets: Variant, db: I
 		return rm
 	var ar: Dictionary = pockets.add_item(out_id, out_qty, -1, "", out_meta) as Dictionary
 	if not bool(ar.get("ok", false)):
+		var rem_d: Dictionary = rm.get("removed", {}) as Dictionary
+		if not rem_d.is_empty():
+			pockets.add_item(String(rem_d.get("id", iid)), 1, int(rem_d.get("durability", -1)), String(rem_d.get("variant", "")), (rem_d.get("meta", {}) as Dictionary) if rem_d.get("meta") is Dictionary else {})
 		return {"ok": false, "reason": "add_failed"}
 	return {
 		"ok": true,
@@ -355,7 +394,7 @@ static func prep_live_critter_from_pocket(slot_idx: int, pockets: Variant, db: I
 static func discard_spoiled_slot(slot_idx: int, pockets: Variant, qty: int = -1) -> Dictionary:
 	if pockets == null:
 		return {"ok": false, "reason": "missing_dep"}
-	var sd: Dictionary = pockets.get_slot(slot_idx) as Dictionary
+	var sd: Dictionary = _peek_pocket_slot(pockets, slot_idx)
 	if sd.is_empty() or String(sd.get("id", "")) != "spoiled_food":
 		return {"ok": false, "reason": "not_spoiled_food"}
 	var take := int(sd.get("qty", 1)) if qty <= 0 else mini(qty, int(sd.get("qty", 1)))
@@ -368,16 +407,18 @@ static func discard_spoiled_slot(slot_idx: int, pockets: Variant, qty: int = -1)
 static func convert_spoiled_to_bait(slot_idx: int, pockets: Variant) -> Dictionary:
 	if pockets == null:
 		return {"ok": false, "reason": "missing_dep"}
-	var sd: Dictionary = pockets.get_slot(slot_idx) as Dictionary
+	var sd: Dictionary = _peek_pocket_slot(pockets, slot_idx)
 	if sd.is_empty() or String(sd.get("id", "")) != "spoiled_food":
 		return {"ok": false, "reason": "not_spoiled_food"}
-	if not bool(pockets.can_replace_items({"spoiled_food": 1}, [{"id": "fish_bait", "qty": 1}])):
+	var excl := _exclude_other_item_slots(pockets, slot_idx, "spoiled_food")
+	if not bool(pockets.can_replace_items({"spoiled_food": 1}, [{"id": "fish_bait", "qty": 1}], excl)):
 		return {"ok": false, "reason": "pocket_full"}
 	var rm: Dictionary = pockets.remove_slot(slot_idx, 1) as Dictionary
 	if not bool(rm.get("ok", false)):
 		return rm
 	var ar: Dictionary = pockets.add_item("fish_bait", 1) as Dictionary
 	if not bool(ar.get("ok", false)):
+		pockets.add_item("spoiled_food", 1)
 		return ar
 	return {"ok": true, "output_id": "fish_bait", "qty": 1}
 
@@ -385,7 +426,7 @@ static func convert_spoiled_to_bait(slot_idx: int, pockets: Variant) -> Dictiona
 static func convert_spoiled_to_compost(slot_idx: int, pockets: Variant) -> Dictionary:
 	if pockets == null:
 		return {"ok": false, "reason": "missing_dep"}
-	var sd: Dictionary = pockets.get_slot(slot_idx) as Dictionary
+	var sd: Dictionary = _peek_pocket_slot(pockets, slot_idx)
 	if sd.is_empty() or String(sd.get("id", "")) != "spoiled_food":
 		return {"ok": false, "reason": "not_spoiled_food"}
 	var has_weed: bool = int(pockets.count_item("weed_clump")) >= 1
@@ -393,15 +434,22 @@ static func convert_spoiled_to_compost(slot_idx: int, pockets: Variant) -> Dicti
 	var req := {"spoiled_food": 1}
 	if has_weed:
 		req["weed_clump"] = 1
-	if not bool(pockets.can_replace_items(req, [{"id": "compost_mulch", "qty": out_qty}])):
+	var excl := _exclude_other_item_slots(pockets, slot_idx, "spoiled_food")
+	if not bool(pockets.can_replace_items(req, [{"id": "compost_mulch", "qty": out_qty}], excl)):
 		return {"ok": false, "reason": "pocket_full"}
 	var rm: Dictionary = pockets.remove_slot(slot_idx, 1) as Dictionary
 	if not bool(rm.get("ok", false)):
 		return rm
 	if has_weed:
-		pockets.consume_items({"weed_clump": 1})
+		var cw: Dictionary = pockets.consume_items({"weed_clump": 1}) as Dictionary
+		if not bool(cw.get("ok", false)):
+			pockets.add_item("spoiled_food", 1)
+			return cw
 	var ar: Dictionary = pockets.add_item("compost_mulch", out_qty) as Dictionary
 	if not bool(ar.get("ok", false)):
+		pockets.add_item("spoiled_food", 1)
+		if has_weed:
+			pockets.add_item("weed_clump", 1)
 		return ar
 	return {"ok": true, "output_id": "compost_mulch", "qty": out_qty, "used_weed": has_weed}
 
@@ -428,7 +476,7 @@ func apply_eat_buff(item_id: String, consumed_slot: Dictionary, db: IsleContentD
 
 
 func tick_buff(delta: float) -> void:
-	if active_buff.is_empty() or delta <= 0.0:
+	if active_buff.is_empty() or is_nan(delta) or not is_finite(delta) or delta <= 0.0:
 		return
 	var rem := float(active_buff.get("remaining_sec", 0.0)) - delta
 	if rem <= 0.0:
@@ -437,10 +485,20 @@ func tick_buff(delta: float) -> void:
 		active_buff["remaining_sec"] = rem
 
 
+func has_active_buff() -> bool:
+	return not active_buff.is_empty() and float(active_buff.get("remaining_sec", 0.0)) > 0.0
+
+
 func get_move_speed_multiplier() -> float:
-	if active_buff.is_empty():
+	if not has_active_buff():
 		return 1.0
-	return float(active_buff.get("speed_mult", 1.0))
+	return clampf(float(active_buff.get("speed_mult", 1.0)), 1.0, 1.25)
+
+
+func get_effort_multiplier() -> float:
+	if not has_active_buff():
+		return 1.0
+	return clampf(float(active_buff.get("effort_mult", 1.0)), 0.5, 1.0)
 
 
 func advance_running_freshness(
@@ -448,28 +506,49 @@ func advance_running_freshness(
 	pockets: Variant,
 	home: Variant,
 	db: IsleContentDBScript,
-	has_powered_fridge: bool
+	has_powered_fridge: bool,
+	max_slots: int = 40
 ) -> Dictionary:
 	## Advances shelf life ONLY during active gameplay runtime (NEVER called for offline catchup!).
-	if dt_sec <= 0.0 or db == null:
-		return {"changed": false, "spoiled_count": 0, "spoiled_names": [], "state_changed": false}
+	if is_nan(dt_sec) or not is_finite(dt_sec) or dt_sec <= 0.0 or db == null:
+		return {"changed": false, "spoiled_count": 0, "spoiled_names": [], "state_changed": false, "overflow_count": 0}
 	_accum_ambient_sec += dt_sec
-	_accum_fridge_sec += dt_sec
 	var amb_step := int(floor(_accum_ambient_sec))
-	var frg_step := int(floor(_accum_fridge_sec))
-	if amb_step <= 0 and frg_step <= 0:
-		return {"changed": false, "spoiled_count": 0, "spoiled_names": [], "state_changed": false}
-	_accum_ambient_sec -= float(amb_step)
-	_accum_fridge_sec -= float(frg_step)
+	if amb_step > 0:
+		_accum_ambient_sec -= float(amb_step)
+
+	if has_powered_fridge:
+		_accum_fridge_raw_sec += dt_sec / FRIDGE_MULT_RAW
+		_accum_fridge_dish_sec += dt_sec / FRIDGE_MULT_DISH
+		_accum_fridge_produce_sec += dt_sec / FRIDGE_MULT_PRODUCE
+	else:
+		_accum_fridge_raw_sec += dt_sec
+		_accum_fridge_dish_sec += dt_sec
+		_accum_fridge_produce_sec += dt_sec
+	var frg_raw_step := int(floor(_accum_fridge_raw_sec))
+	if frg_raw_step > 0:
+		_accum_fridge_raw_sec -= float(frg_raw_step)
+	var frg_dish_step := int(floor(_accum_fridge_dish_sec))
+	if frg_dish_step > 0:
+		_accum_fridge_dish_sec -= float(frg_dish_step)
+	var frg_prod_step := int(floor(_accum_fridge_produce_sec))
+	if frg_prod_step > 0:
+		_accum_fridge_produce_sec -= float(frg_prod_step)
+
+	var any_frg_step := (frg_raw_step > 0 or frg_dish_step > 0 or frg_prod_step > 0)
+	if amb_step <= 0 and not any_frg_step:
+		return {"changed": false, "spoiled_count": 0, "spoiled_names": [], "state_changed": false, "overflow_count": 0}
 
 	var total_spoiled := 0
+	var total_overflow := 0
 	var spoiled_names: Array[String] = []
 	var any_changed := false
 	var any_state_changed := false
 
-	if pockets != null and amb_step > 0:
+	if pockets != null and amb_step > 0 and has_any_perishable(pockets.slots as Array, db):
 		var r_p := _decay_pocket_slots(pockets, amb_step, db)
 		total_spoiled += int(r_p["spoiled_count"])
+		total_overflow += int(r_p.get("overflow_count", 0))
 		for nm_p: String in (r_p["spoiled_names"] as Array[String]):
 			if not spoiled_names.has(nm_p):
 				spoiled_names.append(nm_p)
@@ -477,19 +556,33 @@ func advance_running_freshness(
 		any_state_changed = any_state_changed or bool(r_p["state_changed"])
 
 	if home != null:
+		var overflow_arr: Variant = home.get("migration_overflow")
 		var st_arr: Variant = home.get("storage_items")
-		if st_arr is Array and amb_step > 0:
-			var r_s := _decay_item_list(st_arr as Array, amb_step, false, db)
+		if st_arr is Array and amb_step > 0 and has_any_perishable(st_arr as Array, db):
+			var st_cap := max_slots
+			if home.has_method("get_storage_capacity"):
+				var hc := int(home.call("get_storage_capacity"))
+				if hc > 0:
+					st_cap = mini(hc, max_slots) if (max_slots > 0 and max_slots < 40) else hc
+			var r_s := _decay_item_list(st_arr as Array, amb_step, false, db, st_cap, overflow_arr)
 			total_spoiled += int(r_s["spoiled_count"])
+			total_overflow += int(r_s.get("overflow_count", 0))
 			for nm_s: String in (r_s["spoiled_names"] as Array[String]):
 				if not spoiled_names.has(nm_s):
 					spoiled_names.append(nm_s)
 			any_changed = any_changed or bool(r_s["changed"])
 			any_state_changed = any_state_changed or bool(r_s["state_changed"])
 		var fr_arr: Variant = home.get("fridge_items")
-		if fr_arr is Array and frg_step > 0:
-			var r_f := _decay_item_list(fr_arr as Array, frg_step, has_powered_fridge, db)
+		if fr_arr is Array and any_frg_step and has_any_perishable(fr_arr as Array, db):
+			var fr_cap := mini(40, max_slots) if max_slots > 0 else 40
+			var tier_steps := {
+				TIER_RAW: frg_raw_step,
+				TIER_DISH: frg_dish_step,
+				TIER_PRODUCE: frg_prod_step,
+			}
+			var r_f := _decay_item_list(fr_arr as Array, maxi(frg_raw_step, maxi(frg_dish_step, frg_prod_step)), has_powered_fridge, db, fr_cap, overflow_arr, tier_steps)
 			total_spoiled += int(r_f["spoiled_count"])
+			total_overflow += int(r_f.get("overflow_count", 0))
 			for nm_f: String in (r_f["spoiled_names"] as Array[String]):
 				if not spoiled_names.has(nm_f):
 					spoiled_names.append(nm_f)
@@ -501,6 +594,7 @@ func advance_running_freshness(
 		"spoiled_count": total_spoiled,
 		"spoiled_names": spoiled_names,
 		"state_changed": any_state_changed,
+		"overflow_count": total_overflow,
 	}
 
 
@@ -517,7 +611,8 @@ static func _decay_pocket_slots(pockets: Variant, step_sec: int, db: IsleContent
 		var base_sec := get_base_shelf_life_sec(iid, db)
 		if base_sec <= 0:
 			continue
-		var old_state := String((sd.get("meta", {}) as Dictionary).get("fresh_state", STATE_FRESH))
+		var raw_md: Variant = sd.get("meta", {})
+		var old_state := String((raw_md as Dictionary).get("fresh_state", STATE_FRESH)) if raw_md is Dictionary else STATE_FRESH
 		var units := extract_unit_seconds(sd, base_sec)
 		var alive: Array[int] = []
 		var spo_here := 0
@@ -539,23 +634,23 @@ static func _decay_pocket_slots(pockets: Variant, step_sec: int, db: IsleContent
 			if pockets.equipped_slot == i:
 				pockets.equipped_slot = -1
 		else:
-			alive.sort()
 			var new_state := compute_state_from_rem(alive[0], base_sec)
 			if new_state != old_state:
 				state_changed = true
-			var upd := sd.duplicate(true)
+			var upd := sd.duplicate(false)
 			upd["qty"] = alive.size()
-			var md: Dictionary = (upd.get("meta", {}) as Dictionary).duplicate(true) if (upd.get("meta") is Dictionary) else {}
+			var md: Dictionary = (raw_md as Dictionary).duplicate(true) if raw_md is Dictionary else {}
 			md["fresh_u"] = alive
 			md["fresh_state"] = new_state
 			upd["meta"] = md
 			pockets.slots[i] = upd
+	var overflow := 0
 	if spoiled_to_add > 0:
-		_add_spoiled_to_pockets(pockets, spoiled_to_add)
-	return {"changed": changed, "spoiled_count": spoiled_to_add, "spoiled_names": spoiled_names, "state_changed": state_changed}
+		overflow = _add_spoiled_to_pockets(pockets, spoiled_to_add)
+	return {"changed": changed, "spoiled_count": spoiled_to_add, "spoiled_names": spoiled_names, "state_changed": state_changed, "overflow_count": overflow}
 
 
-static func _add_spoiled_to_pockets(pockets: Variant, qty: int) -> void:
+static func _add_spoiled_to_pockets(pockets: Variant, qty: int) -> int:
 	var rem := qty
 	# First merge into existing spoiled_food stacks, then empty slots
 	for i in range(pockets.slots.size()):
@@ -577,9 +672,18 @@ static func _add_spoiled_to_pockets(pockets: Variant, qty: int) -> void:
 			var add_n := mini(rem, 10)
 			pockets.slots[i] = {"id": "spoiled_food", "qty": add_n, "durability": 0, "variant": "", "meta": {}}
 			rem -= add_n
+	return rem
 
 
-static func _decay_item_list(arr: Array, step_sec: int, chilled: bool, db: IsleContentDBScript) -> Dictionary:
+static func _decay_item_list(
+	arr: Array,
+	step_sec: int,
+	chilled: bool,
+	db: IsleContentDBScript,
+	max_slots: int = 40,
+	overflow_arr: Variant = null,
+	tier_steps: Dictionary = {}
+) -> Dictionary:
 	var spoiled_to_add := 0
 	var spoiled_names: Array[String] = []
 	var changed := false
@@ -589,16 +693,20 @@ static func _decay_item_list(arr: Array, step_sec: int, chilled: bool, db: IsleC
 		if sd.is_empty():
 			continue
 		var iid := String(sd.get("id", ""))
+		var tier := get_freshness_tier(iid, db)
 		var base_sec := get_base_shelf_life_sec(iid, db)
 		if base_sec <= 0:
 			continue
 		var eff_step := step_sec
-		if chilled:
+		if not tier_steps.is_empty():
+			eff_step = int(tier_steps.get(tier, 0))
+		elif chilled:
 			var mult := maxf(1.0, get_fridge_multiplier(iid, db))
-			eff_step = maxi(1, int(floor(float(step_sec) / mult))) if float(step_sec) >= mult else 0
+			eff_step = int(floor(float(step_sec) / mult))
 		if eff_step <= 0:
 			continue
-		var old_state := String((sd.get("meta", {}) as Dictionary).get("fresh_state", STATE_FRESH))
+		var raw_md: Variant = sd.get("meta", {})
+		var old_state := String((raw_md as Dictionary).get("fresh_state", STATE_FRESH)) if raw_md is Dictionary else STATE_FRESH
 		var units := extract_unit_seconds(sd, base_sec)
 		var alive: Array[int] = []
 		var spo_here := 0
@@ -618,19 +726,20 @@ static func _decay_item_list(arr: Array, step_sec: int, chilled: bool, db: IsleC
 		if alive.is_empty():
 			arr.remove_at(i)
 		else:
-			alive.sort()
 			var new_state := compute_state_from_rem(alive[0], base_sec)
 			if new_state != old_state:
 				state_changed = true
-			var upd := sd.duplicate(true)
+			var upd := sd.duplicate(false)
 			upd["qty"] = alive.size()
-			var md: Dictionary = (upd.get("meta", {}) as Dictionary).duplicate(true) if (upd.get("meta") is Dictionary) else {}
+			var md: Dictionary = (raw_md as Dictionary).duplicate(true) if raw_md is Dictionary else {}
 			md["fresh_u"] = alive
 			md["fresh_state"] = new_state
 			upd["meta"] = md
 			arr[i] = upd
+	var overflow_count := 0
 	if spoiled_to_add > 0:
 		var rem := spoiled_to_add
+		# 1. Merge into existing spoiled_food stacks up to 10 first
 		for i in range(arr.size()):
 			if rem <= 0:
 				break
@@ -642,8 +751,30 @@ static func _decay_item_list(arr: Array, step_sec: int, chilled: bool, db: IsleC
 					st["qty"] = cur + add_n
 					arr[i] = st
 					rem -= add_n
-		while rem > 0:
+		# 2. Append new spoiled_food slots strictly respecting max_slots cap
+		while rem > 0 and (max_slots <= 0 or arr.size() < max_slots):
 			var chunk := mini(rem, 10)
 			arr.append({"id": "spoiled_food", "qty": chunk, "durability": 0, "variant": "", "meta": {}})
 			rem -= chunk
-	return {"changed": changed, "spoiled_count": spoiled_to_add, "spoiled_names": spoiled_names, "state_changed": state_changed}
+		# 3. Overflow safely without EVER exceeding max_slots!
+		if rem > 0:
+			if overflow_arr is Array:
+				var ov := overflow_arr as Array
+				for oi in range(ov.size()):
+					if rem <= 0:
+						break
+					var ost := ov[oi] as Dictionary
+					if String(ost.get("id", "")) == "spoiled_food":
+						var ocur := int(ost.get("qty", 0))
+						var oadd := mini(rem, maxi(0, 10 - ocur))
+						if oadd > 0:
+							ost["qty"] = ocur + oadd
+							ov[oi] = ost
+							rem -= oadd
+				while rem > 0:
+					var ochunk := mini(rem, 10)
+					ov.append({"id": "spoiled_food", "qty": ochunk, "durability": 0, "variant": "", "meta": {}})
+					rem -= ochunk
+			else:
+				overflow_count = rem
+	return {"changed": changed, "spoiled_count": spoiled_to_add, "spoiled_names": spoiled_names, "state_changed": state_changed, "overflow_count": overflow_count}

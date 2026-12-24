@@ -18,8 +18,14 @@ float hash21(vec2 p) {
 }
 
 void vertex() {
-	v_uv = UV;
-	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	if (beam_energy <= 0.004) {
+		VERTEX = vec3(0.0);
+		v_uv = vec2(0.0);
+		v_world_pos = vec3(0.0);
+	} else {
+		v_uv = UV;
+		v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	}
 }
 
 void fragment() {
@@ -30,12 +36,16 @@ void fragment() {
 	float fade_y = (1.0 - smoothstep(0.08, 1.0, v_uv.y) * 0.82) * smoothstep(0.0, 0.08, v_uv.y);
 	float pane_split = 0.72 + 0.28 * smoothstep(0.04, 0.13, abs(v_uv.x - 0.5));
 
-	vec2 wp_px = floor(v_world_pos.xy * 16.0 + vec2(TIME * 1.4, -TIME * 0.9));
+	// Include local/world Z axis so East/West YZ-plane window quads get crisp 1px dust motes instead of horizontal stripes,
+	// and drive animation off pause-aware mv_climate.w (falling back to TIME if clock hasn't ticked yet).
+	float clk = (mv_climate.w > 0.001) ? mv_climate.w : TIME;
+	vec2 dust_xy = vec2(v_world_pos.x + v_world_pos.z * 1.13, v_world_pos.y);
+	vec2 wp_px = floor(dust_xy * 16.0 + vec2(clk * 1.4, -clk * 0.9));
 	float mote = (hash21(wp_px) > 0.94) ? (0.30 * dust_shimmer) : 0.0;
 
 	float raw_w = edge_x * fade_y * pane_split;
-	ivec2 sp = ivec2(FRAGCOORD.xy) & ivec2(1, 1);
-	float bayer = (float((sp.x + sp.y * 2) % 4) - 1.5) * 0.045;
+	// True 4x4 ordered Bayer dithering (replaces degenerate 2-row (sp.x + sp.y * 2) % 4)
+	float bayer = mv_bayer4x4_norm(ivec2(FRAGCOORD.xy)) * 0.11;
 	float qw = raw_w + bayer;
 
 	float tier = 0.0;
@@ -49,5 +59,10 @@ void fragment() {
 		discard;
 	}
 
-	ALBEDO = (1.0 - mv_climate.x * 0.86) * beam_color * (beam_energy * tier + mote * beam_energy);
+	float energy = (1.0 - mv_climate.x * 0.86) * (beam_energy * tier + mote * beam_energy);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	ALBEDO = min(beam_color * (energy * 1.38), vec3(1.0));
+#else
+	ALBEDO = beam_color * energy;
+#endif
 }

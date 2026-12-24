@@ -16,13 +16,25 @@ from zipfile import ZipFile
 
 from build_resident_agent import build
 from lint_valley_contracts import count_opaque_pure_black, load_rgba_png
-from verify_isle_m4_sdk import GODOT_DIR, _free_port, _wait_ready_json
+from verify_isle_m4_sdk import (
+    GODOT_DIR,
+    GODOT_ERROR_MARKERS,
+    _free_port,
+    _isolated_godot_env,
+    _wait_ready_json,
+)
 
 
 @contextmanager
 def mcp(root, fixture, cid="clover", token_for=None):
-    env = dict(os.environ, MAIVALLEY_PORT=str(fixture["port"]), MAIVALLEY_RESIDENT=cid,
-               MAIVALLEY_TOKEN_FILE=str(root / (token_for or cid)))
+    env = _isolated_godot_env(
+        root,
+        {
+            "MAIVALLEY_PORT": str(fixture["port"]),
+            "MAIVALLEY_RESIDENT": cid,
+            "MAIVALLEY_TOKEN_FILE": str(root / (token_for or cid)),
+        },
+    )
     process = subprocess.Popen([sys.executable, "-B", "MaiValley-Agent/mai_valley_mcp.py"],
                                cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                text=True, encoding="utf8")
@@ -327,37 +339,56 @@ def main():
         with ZipFile(build(root / "agent.zip")) as archive:
             archive.extractall(root)
         ready = root / "ready.json"
-        env = dict(os.environ, HOME=folder, MV_TEST_READY=str(ready), MV_TEST_PORT=str(_free_port()))
+        log_path = root / "game.log"
+        test_port = _free_port()
+        env = _isolated_godot_env(
+            root,
+            {"MV_TEST_READY": str(ready), "MV_TEST_PORT": str(test_port)},
+        )
         godot = os.environ.get("GODOT_BIN") or shutil.which("godot") or "/Applications/Godot.app/Contents/MacOS/Godot"
-        with (root / "game.log").open("w+") as log:
-            display = [] if args.rendered else ["--headless"]
-            proc = subprocess.Popen([godot, *display, "--max-fps", "45", "--audio-driver", "Dummy",
+        with log_path.open("w+", encoding="utf-8", errors="replace") as log:
+            display = ["--max-fps", "45"] if args.rendered else ["--headless"]
+            proc = subprocess.Popen([godot, *display, "--audio-driver", "Dummy",
                                      "--path", str(GODOT_DIR), "-s", "tools/isle_agent_live.gd", "--",
-                                     "--volatile-world", "--no-resident-gateway", "--isle-seed=20260404",
+                                     "--volatile-world", f"--resident-port={test_port}", "--isle-seed=20260404",
                                      "--isle-sim-utc=1781488800"],
                                     env=env, stdout=log, stderr=subprocess.STDOUT)
+            primary_exc = None
             try:
                 deadline = time.monotonic() + 240
                 while not ready.exists() and time.monotonic() < deadline:
-                    if proc.poll() is not None or "SCRIPT ERROR" in (root / "game.log").read_text():
-                        raise RuntimeError("Game failed to boot")
+                    cur_log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+                    if proc.poll() is not None or any(m in cur_log for m in GODOT_ERROR_MARKERS):
+                        raise RuntimeError(f"Game failed to boot (rc={proc.poll()}):\n{cur_log[-4000:]}")
                     time.sleep(0.25)
-                fixture = _wait_ready_json(ready, 2)
+                fixture = _wait_ready_json(ready, 2, proc=proc, log_path=log_path)
                 for role in ("clover", "starter_uchi"):
-                    (root / role).write_text(fixture[role])
+                    (root / role).write_text(fixture[role], encoding="utf-8")
                 exercise(root, fixture, args.rendered, args.captures)
+            except BaseException as exc:
+                primary_exc = exc
+                raise
             finally:
                 ready.with_suffix(".json.stop").touch()
                 try:
                     proc.wait(timeout=8)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=4)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                log.flush()
                 log.seek(0)
                 output = log.read()
-                if "ERROR:" in output or proc.returncode:
-                    print(output[:2400])
-                    raise RuntimeError("Godot fixture failed")
+                err_hits = [m for m in GODOT_ERROR_MARKERS if m in output]
+                if err_hits or proc.returncode != 0:
+                    print(output[-4000:])
+                    if primary_exc is None:
+                        raise RuntimeError(
+                            f"Godot fixture failed (rc={proc.returncode}, error_markers={err_hits})"
+                        )
 
 
 if __name__ == "__main__":

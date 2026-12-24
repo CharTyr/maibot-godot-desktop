@@ -50,7 +50,7 @@ static func is_fruit_tree(p: Dictionary) -> bool:
 
 
 func roll_daily_tree_secrets(day_key: int, world_seed: int, force: bool = false) -> void:
-	if tile_map == null or (not force and daily_secret_day == day_key):
+	if tile_map == null or tile_map.write_fence or (not force and daily_secret_day == day_key):
 		return
 	daily_secret_day = day_key
 	daily_furniture_trees.clear()
@@ -67,8 +67,9 @@ func roll_daily_tree_secrets(day_key: int, world_seed: int, force: bool = false)
 			# Regrow fruit after 3 days!
 			var regrow := int(p.get("fruit_regrow_day", 0))
 			if int(p.get("fruit_count", 3)) < 3 and day_key >= regrow:
-				p["fruit_count"] = 3
-				tile_map.placements[pid_k] = p
+				var upd_f := p.duplicate(true)
+				upd_f["fruit_count"] = 3
+				tile_map.update_placement(String(pid_k), upd_f)
 		else:
 			non_fruit_trees.append(String(pid_k))
 
@@ -169,6 +170,8 @@ func _record_tree_shake(pid: String) -> int:
 func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionary:
 	if tile_map == null:
 		return {"ok": false, "reason": "no_map"}
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "map_write_fenced"}
 	var p := tile_map.get_placement_at(cx, cz)
 	if p.is_empty() or not is_tree_kind(String(p.get("kind", ""))):
 		return {"ok": false, "reason": "no_tree"}
@@ -193,9 +196,13 @@ func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionar
 					spawned.append(g)
 			if spawned.is_empty():
 				return {"ok": true, "outcome": "blocked_drop", "tree_id": pid, "spawned": []}
-			p["fruit_count"] = maxi(0, fc - spawned.size())
-			p["fruit_regrow_day"] = day_key + 3
-			tile_map.placements[pid] = p
+			var upd_p := p.duplicate(true)
+			upd_p["fruit_count"] = maxi(0, fc - spawned.size())
+			upd_p["fruit_regrow_day"] = day_key + 3
+			if not tile_map.update_placement(pid, upd_p):
+				for sg in spawned:
+					tile_map.remove_placement(String((sg as Dictionary).get("id", "")))
+				return {"ok": false, "reason": "map_write_fenced"}
 			var shakes_f := _record_tree_shake(pid)
 			return {"ok": true, "outcome": "fruit", "tree_id": pid, "spawned": spawned, "fruit_id": fruit_id, "shakes": shakes_f, "remaining_shakes": remaining_tree_shakes(pid)}
 
@@ -228,14 +235,13 @@ func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionar
 		var shakes_w := _record_tree_shake(pid)
 		return {"ok": true, "outcome": "wasp", "tree_id": pid, "spawned": spawned, "shakes": shakes_w, "remaining_shakes": remaining_tree_shakes(pid)}
 
-	# 4. Daily 100-Bell coin drop (10/day) - conserve full 100 Bells before consuming eligibility!
+	# 4. Daily 100-Bell coin drop (10/day) - conserve full 100 Bells across pocket+ABD before consuming eligibility!
 	if daily_coin_trees.has(pid):
 		if wallet != null:
-			if wallet.pocket_bells <= IsleWalletScript.POCKET_BELLS_CAP - 100:
-				wallet.add_pocket_bells(100, true)
-			elif wallet.add_abd_bells(100, true):
-				pass
-			else:
+			if not wallet.can_credit_bells(100):
+				return {"ok": true, "outcome": "wallet_full", "tree_id": pid, "spawned": []}
+			var cr_c := wallet.credit_bells(100, true)
+			if not bool(cr_c.get("ok", false)):
 				return {"ok": true, "outcome": "wallet_full", "tree_id": pid, "spawned": []}
 		daily_coin_trees.erase(pid)
 		var shakes_b := _record_tree_shake(pid)
@@ -267,6 +273,8 @@ func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionar
 func pickup_at(cx: int, cz: int) -> Dictionary:
 	if tile_map == null or pockets == null:
 		return {"ok": false, "reason": "not_ready"}
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "map_write_fenced"}
 	var gp := tile_map.get_ground_placement_at(cx, cz)
 	if gp.is_empty():
 		return {"ok": false, "reason": "nothing_here"}
@@ -286,21 +294,32 @@ func pickup_at(cx: int, cz: int) -> Dictionary:
 		return {"ok": false, "reason": "invalid_item"}
 	var gp_var := String(gp.get("variant", ""))
 	# World weeds carry visual growth-stage metadata ("stage": 1|2); never leak it into inventory stacks!
-	var gp_meta: Dictionary = {} if kind == "weed" else (gp.get("meta", {}) as Dictionary).duplicate(true)
+	var raw_gp_meta: Variant = gp.get("meta", {})
+	var gp_meta: Dictionary = {} if (kind == "weed" or not (raw_gp_meta is Dictionary)) else (raw_gp_meta as Dictionary).duplicate(true)
 	if gp.has("bells_amount") and wallet != null:
 		var bamt := int(gp.get("bells_amount", 0))
 		if bamt > 0:
+			if not wallet.can_credit_bells(bamt):
+				return {"ok": false, "reason": "wallet_and_abd_full"}
+			var removed_b := tile_map.remove_placement(pid)
+			if removed_b.is_empty():
+				return {"ok": false, "reason": "map_write_fenced"}
 			var cr := wallet.credit_bells(bamt, true)
 			if not bool(cr.get("ok", false)):
+				tile_map.add_placement(removed_b)
 				return {"ok": false, "reason": "wallet_and_abd_full"}
-			tile_map.remove_placement(pid)
+			if nook_miles != null and not bool(gp.get("player_dropped", false)):
+				nook_miles.record_stat("bells_earned", bamt)
 			return {"ok": true, "item_id": item_id, "qty": 1, "bells": bamt, "removed_pid": pid}
 	if not pockets.can_add(item_id, qty, gp_var, gp_meta):
 		return {"ok": false, "reason": "pocket_full"}
+	var removed := tile_map.remove_placement(pid)
+	if removed.is_empty():
+		return {"ok": false, "reason": "map_write_fenced"}
 	var added := pockets.add_item(item_id, qty, int(gp.get("durability", -1)), gp_var, gp_meta)
 	if not bool(added.get("ok", false)):
+		tile_map.add_placement(removed)
 		return added
-	tile_map.remove_placement(pid)
 
 	# Only credit gathering Miles stats for natural world items (prevent drop->pickup farming exploit!)
 	if nook_miles != null and not bool(gp.get("player_dropped", false)):
@@ -361,6 +380,8 @@ func eat_from_pocket(slot_idx: int, hungry := false) -> Dictionary:
 func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i) -> Dictionary:
 	if pockets == null or tile_map == null:
 		return {"ok": false, "reason": "not_ready"}
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "map_write_fenced"}
 	var sd := pockets.get_slot(slot_idx)
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
@@ -374,10 +395,12 @@ func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i
 			drop_cell = alt[0]
 	if drop_cell.x < 0:
 		return {"ok": false, "reason": "no_space_around"}
+	var raw_sd_meta: Variant = sd.get("meta", {})
+	var sd_meta: Dictionary = (raw_sd_meta as Dictionary).duplicate(true) if raw_sd_meta is Dictionary else {}
 	var entry := spawn_ground_item(drop_cell.x, drop_cell.y, String(sd.get("id", "")), int(sd.get("qty", 1)), "ground_item", {
 		"durability": int(sd.get("durability", -1)),
 		"variant": String(sd.get("variant", "")),
-		"meta": (sd.get("meta", {}) as Dictionary).duplicate(true),
+		"meta": sd_meta,
 		"player_dropped": true,
 	})
 	if entry.is_empty():
@@ -423,6 +446,8 @@ func place_furniture_from_pocket(
 ) -> Dictionary:
 	if pockets == null or tile_map == null or db == null:
 		return {"ok": false, "reason": "not_ready"}
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "map_write_fenced"}
 	var sd := pockets.get_slot(slot_idx)
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
@@ -465,6 +490,8 @@ func place_furniture_from_pocket(
 		return {"ok": false, "reason": "blocked", "label": "此处无法摆放"}
 	ground_seq += 1
 	var pid := "pf_%d_%d_%d" % [target.x, target.y, ground_seq]
+	var raw_fm_meta: Variant = sd.get("meta", {})
+	var fm_meta: Dictionary = (raw_fm_meta as Dictionary).duplicate(true) if raw_fm_meta is Dictionary else {}
 	var entry := {
 		"id": pid,
 		"kind": "fence" if cat == "fence" else "furniture",
@@ -476,7 +503,7 @@ func place_furniture_from_pocket(
 		"rot": norm_rot,
 		"blocking": is_blocking,
 		"variant": String(sd.get("variant", "")),
-		"meta": (sd.get("meta", {}) as Dictionary).duplicate(true),
+		"meta": fm_meta,
 	}
 	if not tile_map.add_placement(entry):
 		return {"ok": false, "reason": "placement_failed"}
@@ -522,7 +549,8 @@ func pickup_placed_furniture(
 		return {"ok": false, "reason": "not_furniture"}
 	var iid := String(entry.get("item_id", ""))
 	var var_s := String(entry.get("variant", ""))
-	var meta_d := (entry.get("meta", {}) as Dictionary).duplicate(true)
+	var raw_em: Variant = entry.get("meta", {})
+	var meta_d: Dictionary = (raw_em as Dictionary).duplicate(true) if raw_em is Dictionary else {}
 	if iid.is_empty():
 		return {"ok": false, "reason": "invalid_item"}
 	if not pk.can_add(iid, 1, var_s, meta_d):
@@ -592,13 +620,12 @@ func move_placed_furniture(
 			if nc_v is Vector2i and mf_rect.has_point(nc_v as Vector2i):
 				return {"ok": false, "reason": "overlaps_npc", "label": "不能压在岛民位置"}
 
-	# Detach old placement temporarily so self-overlap during small shift/rotate passes cleanly, with atomic rollback!
+	# Validate destination footprint (ignoring self `pid`) BEFORE detaching so rejected moves cause zero nav_revision churn!
+	if not tm.can_place_footprint(new_cell.x, new_cell.y, w_t, h_t, true, false, pid, true):
+		return {"ok": false, "reason": "blocked", "label": "此处无法摆放"}
 	var removed := tm.remove_placement(pid)
 	if removed.is_empty():
 		return {"ok": false, "reason": "remove_failed"}
-	if not tm.can_place_footprint(new_cell.x, new_cell.y, w_t, h_t, true, false, pid, true):
-		tm.add_placement(old_entry)
-		return {"ok": false, "reason": "blocked", "label": "此处无法摆放"}
 	var moved_entry := old_entry.duplicate(true)
 	moved_entry["cx"] = new_cell.x
 	moved_entry["cz"] = new_cell.y

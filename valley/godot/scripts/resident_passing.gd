@@ -17,7 +17,9 @@ var _side_peer: int = 0
 var _side: float = 0.0
 var _width: float = 0.0
 var _nearby: Array[Vector3] = []
+var _lane_fail_until_ms: Dictionary = {}
 var _isle_choke_wait_s: float = 0.0
+var _isle_choke_bypass_s: float = 0.0
 var _isle_bend: float = 0.0
 
 
@@ -28,7 +30,9 @@ func reset() -> void:
 	_yield_to = 0
 	_side_peer = 0
 	_nearby.clear()
+	_lane_fail_until_ms.clear()
 	_isle_choke_wait_s = 0.0
+	_isle_choke_bypass_s = 0.0
 	_isle_bend = 0.0
 
 
@@ -44,7 +48,13 @@ static func _foot(other) -> Vector3:
 
 
 static func _has_higher_priority(a, other) -> bool:
-	return a.char_id < other.char_id or (a.char_id == other.char_id and a.get_instance_id() < other.get_instance_id())
+	var uid_a := String(a.get_meta("actor_uid", ""))
+	var uid_b := String(other.get_meta("actor_uid", ""))
+	if not uid_a.is_empty() and not uid_b.is_empty() and uid_a != uid_b:
+		return uid_a < uid_b
+	if a.char_id != other.char_id:
+		return a.char_id < other.char_id
+	return a.get_instance_id() < other.get_instance_id()
 
 
 static func _collect_collision_rids(n: Node, out_rids: Array[RID]) -> void:
@@ -115,7 +125,12 @@ static func _fits_step_back(a, back_vec: Vector2) -> bool:
 # Only relax an intermediate corner on the same floor. Keep the actual
 # destination and the normal collision sweep on the next segment.
 static func crowded_corner(a) -> bool:
-	for node in a.get_parent().get_children():
+	if a == null or not is_instance_valid(a):
+		return false
+	var par: Node = a.get_parent()
+	if par == null:
+		return false
+	for node in par.get_children():
 		if node == a or not node.has_method("is_seated_or_seating") or node.is_queued_for_deletion():
 			continue
 		var offset = _foot(node) - a._walk_target
@@ -157,6 +172,11 @@ static func _lane(a, other, other_y: float, rel: Vector2, normal: Vector2, width
 
 func guide(a, direction: Vector2, remaining: float, last: bool, delta: float) -> Vector2:
 	_nearby.clear()
+	var par: Node = a.get_parent() if (a != null and is_instance_valid(a)) else null
+	if par == null:
+		speed_scale = move_toward(speed_scale, 1.0, delta * 4.0)
+		_bend = move_toward(_bend, 0.0, delta * 4.7)
+		return direction.rotated(_bend)
 	var p = a.current_anchor_pos
 	var pace = 1.0
 	var bend = 0.0
@@ -164,7 +184,8 @@ func guide(a, direction: Vector2, remaining: float, last: bool, delta: float) ->
 	var yielding = 0
 	var passing = 0
 	var step_back_active = false
-	for node in a.get_parent().get_children():
+	var now_ms: int = Time.get_ticks_msec()
+	for node in par.get_children():
 		if node == a or not node.has_method("is_seated_or_seating") or node.is_queued_for_deletion():
 			continue
 		var other = node
@@ -185,9 +206,19 @@ func guide(a, direction: Vector2, remaining: float, last: bool, delta: float) ->
 			_nearby.append(q)
 			continue
 		var lateral = direction.cross(rel)
-		var moving = int(other.state) == 4
-		var other_leg = _xz(other._walk_target - q)
-		var other_dir = other_leg.normalized() if (moving and other_leg.length_squared() > 0.0001) else Vector2.ZERO
+		var other_state := int(other.state)
+		var moving := (other_state == 4) or (other_state == 5 and bool(other.get("_driven_moving")))
+		var other_leg := Vector2.ZERO
+		var other_dir := Vector2.ZERO
+		if other_state == 4:
+			other_leg = _xz(other._walk_target - q)
+			if other_leg.length_squared() > 0.0001:
+				other_dir = other_leg.normalized()
+		elif moving:
+			var wf: Vector2 = other.get("_world_facing_xz") as Vector2
+			if wf.length_squared() > 0.0001:
+				other_dir = wf.normalized()
+				other_leg = other_dir * 2.0
 		var alignment = direction.dot(other_dir)
 		var target_gap = _xz(a._walk_target - q).length()
 		if not moving and last and target_gap < GAP and not other_yielding_to_me:
@@ -246,7 +277,15 @@ func guide(a, direction: Vector2, remaining: float, last: bool, delta: float) ->
 		if _side_peer == id:
 			width = minf(width, _width)
 		else:
-			var lane = _lane(a, other, q.y, rel, ego_n * side, width, moving)
+			var lane: float = 0.0
+			if int(_lane_fail_until_ms.get(id, 0)) > now_ms:
+				lane = 0.0
+			else:
+				lane = _lane(a, other, q.y, rel, ego_n * side, width, moving)
+				if lane == 0.0:
+					_lane_fail_until_ms[id] = now_ms + 150
+				else:
+					_lane_fail_until_ms.erase(id)
 			if lane == 0.0:
 				if (moving and alignment <= -0.15) or other_yielding_to_me or _yield_to == id:
 					if a_prio:
@@ -315,7 +354,9 @@ func blocks_step(start: Vector3, end: Vector3) -> bool:
 
 # === Nintendo Isle State.DRIVEN Reciprocal Passing & Narrow-Bridge Etiquette ===
 
-static func _isle_world_to_cell(wx: float, wz: float) -> Vector2i:
+static func _isle_world_to_cell(tile_map: Variant, wx: float, wz: float) -> Vector2i:
+	if tile_map != null and tile_map.has_method("world_to_cell"):
+		return tile_map.call("world_to_cell", wx, wz)
 	var cx := clampi(int(floorf((wx + 112.0) * 0.5)), 0, 111)
 	var cz := clampi(int(floorf((wz + 96.0) * 0.5)), 0, 95)
 	return Vector2i(cx, cz)
@@ -327,7 +368,7 @@ static func _is_isle_point_walkable(tile_map: Variant, interior_walk: Variant, r
 	if tile_map == null:
 		return true
 	for off in [Vector2.ZERO, Vector2(0.38, 0.0), Vector2(-0.38, 0.0), Vector2(0.0, 0.38), Vector2(0.0, -0.38)]:
-		var c := _isle_world_to_cell(wx + off.x, wz + off.y)
+		var c := _isle_world_to_cell(tile_map, wx + off.x, wz + off.y)
 		if not bool(tile_map.call("get_walkable_land", c.x, c.y)):
 			return false
 		var sy := float(tile_map.call("world_surface_y", wx + off.x, wz + off.y))
@@ -339,7 +380,7 @@ static func _is_isle_point_walkable(tile_map: Variant, interior_walk: Variant, r
 static func _is_isle_choke_cell(tile_map: Variant, wx: float, wz: float) -> bool:
 	if tile_map == null:
 		return false
-	var c := _isle_world_to_cell(wx, wz)
+	var c := _isle_world_to_cell(tile_map, wx, wz)
 	if bool(tile_map.call("is_bridge_cell", c.x, c.y)):
 		return true
 	var r: Dictionary = tile_map.call("get_ramp_at", c.x, c.y) as Dictionary
@@ -358,10 +399,12 @@ func guide_isle_driven(
 ) -> Dictionary:
 	## Reciprocal right-hand passing & Nintendo narrow-bridge step-aside + curiosity gaze for State.DRIVEN actors!
 	## Priority ranks: 30 = Player command, 25 = Agent command, 20 = Partner cabin duty, 10 = Autonomous stroll.
+	if _isle_choke_bypass_s > 0.0:
+		_isle_choke_bypass_s = maxf(0.0, _isle_choke_bypass_s - delta)
 	if actor == null or desired_dir.length_squared() < 0.0001 or other_actors.is_empty():
 		_isle_bend = move_toward(_isle_bend, 0.0, delta * 5.5)
 		_isle_choke_wait_s = 0.0
-		return {"dir": desired_dir.rotated(_isle_bend), "speed_scale": 1.0, "yielding": false, "gaze_actor": null}
+		return {"dir": desired_dir.rotated(_isle_bend), "speed_scale": 1.0, "yielding": false, "planted": false, "gaze_actor": null, "choke_timed_out": false}
 
 	var dir_n := desired_dir.normalized()
 	var p: Vector3 = actor.current_anchor_pos
@@ -369,6 +412,7 @@ func guide_isle_driven(
 	var target_bend := 0.0
 	var pace := 1.0
 	var yielding := false
+	var choke_timed_out := false
 	var retreat_dir := Vector2.ZERO
 	var gaze_actor: Variant = null
 	var best_dist := 7.8
@@ -397,27 +441,52 @@ func guide_isle_driven(
 		var other_moving := bool(o_v.get("_driven_moving")) or int(o_v.state) == 4
 		var other_facing: Vector2 = o_v.get("_world_facing_xz") as Vector2
 		var head_on := other_moving and other_facing.length_squared() > 0.01 and dir_n.dot(other_facing.normalized()) < -0.25
-		var other_prio: int = int(o_v.get_meta("isle_nav_prio", 30 if String(o_v.char_id) == "clover" else 10))
+		var other_prio: int = int(o_v.get_meta("isle_nav_prio", -1))
+		if other_prio < 0:
+			var other_is_player: bool = (o_v is Node and (o_v as Node).is_in_group("player")) or bool(o_v.get_meta("is_player", false)) or String(o_v.char_id) == "clover"
+			other_prio = 30 if other_is_player else 10
 		var i_have_prio: bool = (my_prio_rank > other_prio) or (my_prio_rank == other_prio and _has_higher_priority(actor, o_v))
 
 		var other_on_choke := _is_isle_choke_cell(tile_map, q.x, q.z)
 		var mid := Vector3((p.x + q.x) * 0.5, (p.y + q.y) * 0.5, (p.z + q.z) * 0.5)
-		var mid_on_choke := _is_isle_choke_cell(tile_map, mid.x, mid.z)
-		var q25 := Vector3(lerpf(p.x, q.x, 0.25), mid.y, lerpf(p.z, q.z, 0.25))
-		var q75 := Vector3(lerpf(p.x, q.x, 0.75), mid.y, lerpf(p.z, q.z, 0.75))
-		var span_has_choke := self_on_choke or ahead_on_choke or other_on_choke or mid_on_choke or _is_isle_choke_cell(tile_map, q25.x, q25.z) or _is_isle_choke_cell(tile_map, q75.x, q75.z)
-		var right_ok := _is_isle_point_walkable(tile_map, interior_walk, mid.y, mid.x + ego_right.x * 0.56, mid.z + ego_right.y * 0.56)
-		var left_ok := _is_isle_point_walkable(tile_map, interior_walk, mid.y, mid.x - ego_right.x * 0.56, mid.z - ego_right.y * 0.56)
-		var in_narrow_choke := span_has_choke or (dist <= 3.6 and not right_ok and not left_ok)
+		var span_has_choke := self_on_choke or ahead_on_choke or other_on_choke
+		if not span_has_choke:
+			span_has_choke = _is_isle_choke_cell(tile_map, mid.x, mid.z)
+		if not span_has_choke:
+			span_has_choke = _is_isle_choke_cell(tile_map, lerpf(p.x, q.x, 0.25), lerpf(p.z, q.z, 0.25))
+		if not span_has_choke:
+			span_has_choke = _is_isle_choke_cell(tile_map, lerpf(p.x, q.x, 0.75), lerpf(p.z, q.z, 0.75))
+		var in_narrow_choke := span_has_choke
+		if not in_narrow_choke and dist <= 3.6:
+			var right_ok := _is_isle_point_walkable(tile_map, interior_walk, mid.y, mid.x + ego_right.x * 0.56, mid.z + ego_right.y * 0.56)
+			if not right_ok:
+				var left_ok := _is_isle_point_walkable(tile_map, interior_walk, mid.y, mid.x - ego_right.x * 0.56, mid.z - ego_right.y * 0.56)
+				in_narrow_choke = not left_ok
 
 		if in_narrow_choke and (head_on or other_on_choke or self_on_choke):
-			if i_have_prio:
+			if i_have_prio or _isle_choke_bypass_s > 0.0:
+				target_bend = 0.0
+				pace = minf(pace, 0.96)
+				yielding = false
+				retreat_dir = Vector2.ZERO
+				gaze_actor = null
+				best_dist = dist
+			elif _isle_choke_wait_s >= 4.5:
+				_isle_choke_bypass_s = 2.5
+				_isle_choke_wait_s = 0.0
+				choke_timed_out = true
+				yielding = false
+				retreat_dir = Vector2.ZERO
+				gaze_actor = null
 				target_bend = 0.0
 				pace = minf(pace, 0.96)
 				best_dist = dist
-			elif _isle_choke_wait_s < 4.5:
+			else:
 				best_dist = dist
 				gaze_actor = o_v
+				retreat_dir = Vector2.ZERO
+				pace = 1.0
+				yielding = false
 				if self_on_choke:
 					var back_d := -dir_n
 					if _is_isle_point_walkable(tile_map, interior_walk, p.y, p.x + back_d.x * 0.45, p.z + back_d.y * 0.45):
@@ -461,10 +530,16 @@ func guide_isle_driven(
 
 	if yielding:
 		_isle_choke_wait_s += delta
+		if _isle_choke_wait_s >= 4.5:
+			_isle_choke_bypass_s = 2.5
+			_isle_choke_wait_s = 0.0
+			_isle_bend = 0.0
+			return {"dir": dir_n, "speed_scale": 0.96, "yielding": false, "planted": false, "gaze_actor": null, "choke_timed_out": true}
 		_isle_bend = 0.0
 		var out_d := retreat_dir if retreat_dir.length_squared() > 0.01 else dir_n
-		return {"dir": out_d, "speed_scale": pace, "yielding": true, "planted": pace <= 0.01, "gaze_actor": gaze_actor}
+		return {"dir": out_d, "speed_scale": pace, "yielding": true, "planted": pace <= 0.01, "gaze_actor": gaze_actor, "choke_timed_out": false}
 
-	_isle_choke_wait_s = maxf(0.0, _isle_choke_wait_s - delta * 1.5)
+	if not choke_timed_out and _isle_choke_bypass_s <= 0.0:
+		_isle_choke_wait_s = maxf(0.0, _isle_choke_wait_s - delta * 1.5)
 	_isle_bend = move_toward(_isle_bend, target_bend, delta * 5.2)
-	return {"dir": dir_n.rotated(_isle_bend), "speed_scale": pace, "yielding": false, "planted": false, "gaze_actor": null}
+	return {"dir": dir_n.rotated(_isle_bend), "speed_scale": pace, "yielding": false, "planted": false, "gaze_actor": null, "choke_timed_out": choke_timed_out}

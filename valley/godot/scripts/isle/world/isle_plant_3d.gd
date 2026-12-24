@@ -8,10 +8,25 @@ class_name IslePlant3D
 const Sculpt = preload("res://scripts/isle/world/isle_critter_3d_sculpt.gd")
 
 static var _mesh_cache: Dictionary = {}
+const MAX_MESH_CACHE: int = 256
 
 
 static func clear_cache() -> void:
 	_mesh_cache.clear()
+
+
+static func _get_or_build_mesh(cache_key: String, catalog: ValleyCatalog, build_fn: Callable) -> ArrayMesh:
+	var cat := Sculpt.resolve_catalog(catalog)
+	var full_key := "%s|%s" % [cache_key, "cat" if cat != null else "fb"]
+	if _mesh_cache.has(full_key):
+		return _mesh_cache[full_key] as ArrayMesh
+	var sctx := Sculpt.SculptCtx.new(cat)
+	build_fn.call(sctx)
+	var mesh: ArrayMesh = sctx.commit_mesh()
+	if _mesh_cache.size() >= MAX_MESH_CACHE:
+		_mesh_cache.erase(_mesh_cache.keys()[0])
+	_mesh_cache[full_key] = mesh
+	return mesh
 
 
 static func _get_or_build(
@@ -23,15 +38,7 @@ static func _get_or_build(
 	cast_shadow: bool = true
 ) -> MeshInstance3D:
 	var cat := Sculpt.resolve_catalog(catalog)
-	var full_key := "%s|%s" % [cache_key, "cat" if cat != null else "fb"]
-	var mesh: ArrayMesh
-	if _mesh_cache.has(full_key):
-		mesh = _mesh_cache[full_key] as ArrayMesh
-	else:
-		var sctx := Sculpt.SculptCtx.new(cat)
-		build_fn.call(sctx)
-		mesh = sctx.commit_mesh()
-		_mesh_cache[full_key] = mesh
+	var mesh: ArrayMesh = _get_or_build_mesh(cache_key, cat, build_fn)
 	return Sculpt.bind_mesh_instance(mesh, cat, node_name, glass_mode, cast_shadow)
 
 
@@ -141,7 +148,8 @@ static func add_lathe(
 			if rib_count > 0 and rib_amp > 0.0001 and cur.x > 0.004:
 				var rib_w := cos(th * float(rib_count))
 				r_val *= (1.0 + rib_amp * rib_w)
-				rib_slope = -rib_amp * float(rib_count) * sin(th * float(rib_count)) * 0.22
+				# Outward normal = r * rad_dir - r' * tang_dir = r * rad_dir + (r0 * rib_amp * k * sin(k*th)) * tang_dir
+				rib_slope = rib_amp * float(rib_count) * sin(th * float(rib_count)) * absf(nr_base) * 0.28
 			var lp := Vector3(c_th * r_val, cur.y, s_th * r_val)
 			var rad_dir := Vector3(c_th, 0.0, s_th)
 			var tang_dir := Vector3(-s_th, 0.0, c_th)
@@ -170,7 +178,7 @@ static func add_lathe(
 			elif r0 > 0.002 or r1 > 0.002:
 				sctx.emit_quad(slot, rp0[si] as Vector3, rp1[si] as Vector3, rp1[nsi] as Vector3, rp0[nsi] as Vector3, rn0[si] as Vector3, rn1[si] as Vector3, rn1[nsi] as Vector3, rn0[nsi] as Vector3, use_r)
 
-	if cap_bottom and (profile_ry[0] as Vector2).x > 0.004:
+	if cap_bottom and (profile_ry[0] as Vector2).x > 0.002:
 		var bot_y := (profile_ry[0] as Vector2).y
 		var ctr_b := origin + b * Vector3(0.0, bot_y, 0.0)
 		var bn := (b * Vector3.DOWN).normalized()
@@ -179,7 +187,7 @@ static func add_lathe(
 			var nsi := (si + 1) % s_cnt
 			sctx.emit_tri(slot, ctr_b, br[si] as Vector3, br[nsi] as Vector3, bn, bn, bn, ramp)
 
-	if cap_top and (profile_ry[n_rings - 1] as Vector2).x > 0.004:
+	if cap_top and (profile_ry[n_rings - 1] as Vector2).x > 0.002:
 		var top_y := (profile_ry[n_rings - 1] as Vector2).y
 		var ctr_t := origin + b * Vector3(0.0, top_y, 0.0)
 		var tn := (b * Vector3.UP).normalized()
@@ -256,11 +264,12 @@ static func add_curved_leaf(
 		# Lower left & right facets
 		sctx.emit_quad(slot, bot_c[i], bot_l[i], bot_l[i + 1], bot_c[i + 1], -n0, -nl0, -nl1, -n1, ramp)
 		sctx.emit_quad(slot, bot_c[i], bot_c[i + 1], bot_r[i + 1], bot_r[i], -n0, -n1, -nr1, -nr0, ramp)
-		# Solid rim edges
-		var el := (b * Vector3.LEFT).normalized()
-		var er := (b * Vector3.RIGHT).normalized()
-		sctx.emit_quad(slot, top_l[i], bot_l[i], bot_l[i + 1], top_l[i + 1], el, el, el, el, ramp)
-		sctx.emit_quad(slot, top_r[i], top_r[i + 1], bot_r[i + 1], bot_r[i], er, er, er, er, ramp)
+		# Prune sub-2.5cm (<0.025m / sub-pixel at 16px/m) side-rim quads for ~33% triangle savings
+		if thickness >= 0.025:
+			var el := (b * Vector3.LEFT).normalized()
+			var er := (b * Vector3.RIGHT).normalized()
+			sctx.emit_quad(slot, top_l[i], bot_l[i], bot_l[i + 1], top_l[i + 1], el, el, el, el, ramp)
+			sctx.emit_quad(slot, top_r[i], top_r[i + 1], bot_r[i + 1], bot_r[i], er, er, er, er, ramp)
 
 
 static func add_cupped_petal(
@@ -322,10 +331,12 @@ static func add_cupped_petal(
 		sctx.emit_quad(slot, top_c[i], top_r[i], top_r[i + 1], top_c[i + 1], n0, n0, n1, n1, ramp)
 		sctx.emit_quad(slot, bot_c[i], bot_l[i], bot_l[i + 1], bot_c[i + 1], -n0, -n0, -n1, -n1, ramp)
 		sctx.emit_quad(slot, bot_c[i], bot_c[i + 1], bot_r[i + 1], bot_r[i], -n0, -n1, -n1, -n0, ramp)
-		var el := (b * Vector3.LEFT).normalized()
-		var er := (b * Vector3.RIGHT).normalized()
-		sctx.emit_quad(slot, top_l[i], bot_l[i], bot_l[i + 1], top_l[i + 1], el, el, el, el, ramp)
-		sctx.emit_quad(slot, top_r[i], top_r[i + 1], bot_r[i + 1], bot_r[i], er, er, er, er, ramp)
+		# Prune sub-2.5cm (<0.025m) side-rim quads on delicate flower petals
+		if thickness >= 0.025:
+			var el := (b * Vector3.LEFT).normalized()
+			var er := (b * Vector3.RIGHT).normalized()
+			sctx.emit_quad(slot, top_l[i], bot_l[i], bot_l[i + 1], top_l[i + 1], el, el, el, el, ramp)
+			sctx.emit_quad(slot, top_r[i], top_r[i + 1], bot_r[i + 1], bot_r[i], er, er, er, er, ramp)
 
 
 static func _add_terracotta_pot(sctx: Sculpt.SculptCtx, scale_m: float = 1.0, pot_ramp: String = "terracotta_pot", soil_ramp: String = "wood_dark") -> float:
@@ -434,7 +445,14 @@ static func build_mendelian_flower(
 	root.add_child(piv)
 
 	var slot := "foliage" if is_planted_outdoor else "palette"
-	var key := "fl|%s|%s|%d|%d|%d|%s" % [sp, col_k, stage, 1 if is_wilted else 0, 1 if is_lush else 0, slot]
+	var is_gold_key := (sp == "rose" and col_k == "gold")
+	var key: String
+	if stage <= 1:
+		key = "fl_st%d|%d|%d|%s" % [stage, 1 if is_gold_key else 0, 1 if is_wilted else 0, slot]
+	elif stage == 2:
+		key = "fl_st2|%s|%d|%d|%s" % [col_k, 1 if is_gold_key else 0, 1 if is_wilted else 0, slot]
+	else:
+		key = "fl|%s|%s|3|%d|%d|%s" % [sp, col_k, 1 if is_wilted else 0, 1 if is_lush else 0, slot]
 	var flower_mi := _get_or_build(key, catalog, func(sctx: Sculpt.SculptCtx) -> void:
 		_sculpt_mendelian_flower(sctx, sp, col_k, stage, is_wilted, is_lush, slot)
 	, "FlowerMesh", "warm", true)
@@ -553,17 +571,27 @@ static func _sculpt_mendelian_flower(
 			Sculpt.add_ellipsoid(sctx, h_pos + Vector3(0.0, 0.088, 0.0), Vector3(0.036, 0.052, 0.036), r_ctr, Vector3.ZERO, 4, 6, 1.0, slot)
 
 		"hyacinth":
-			# Dense tapered grape-cluster spike of spherical-normal star florets!
-			Sculpt.add_tube_path(sctx, [h_pos, h_pos + Vector3(0.0, 0.26, 0.0)], [0.024, 0.012], stem_r, 6, 1, false, true, Vector2.ONE, slot)
-			var tiers := [[7, 0.02, 0.072, 0.048], [6, 0.085, 0.064, 0.045], [5, 0.148, 0.052, 0.042], [4, 0.205, 0.038, 0.036]]
-			for td_v in tiers:
-				var td := td_v as Array
-				var cnt := int(td[0]); var ty := float(td[1]); var tr := float(td[2]); var fr := float(td[3])
-				for i in range(cnt):
-					var a := float(i) * TAU / float(cnt) + ty * 14.0
-					var fp := h_pos + Vector3(cos(a) * tr, ty, sin(a) * tr)
-					add_foliage_puff(sctx, fp, Vector3(fr, fr * 0.92, fr), r_main if i % 2 == 0 else r_hi, Vector3.ZERO, 5, 8, 0.12, float(i) * 1.1 + ty * 7.0, 0.92, slot)
-			add_foliage_puff(sctx, h_pos + Vector3(0.0, 0.258, 0.0), Vector3(0.044, 0.050, 0.044), r_hi, Vector3.ZERO, 5, 8, 0.08, 2.4, 0.9, slot)
+			# Low-poly 4-tier fluted lathe hyacinth spike (~220 tris vs 1,704 tris / 23 spheres = ~7.7x reduction!)
+			Sculpt.add_tube_path(sctx, [h_pos, h_pos + Vector3(0.0, 0.25, 0.0)], [0.024, 0.012], stem_r, 5, 1, false, true, Vector2.ONE, slot)
+			var h_tiers: Array[Array] = [
+				[0.005, 0.112, 0.072, 6, 0.0,  r_main],
+				[0.068, 0.102, 0.068, 6, 30.0, r_hi],
+				[0.130, 0.086, 0.064, 5, 18.0, r_main],
+				[0.188, 0.066, 0.068, 5, 54.0, r_hi],
+			]
+			for ht_v in h_tiers:
+				var ht := ht_v as Array
+				var ty := float(ht[0]); var rad := float(ht[1]); var th := float(ht[2])
+				var ribs := int(ht[3]); var yaw := float(ht[4]); var tr := String(ht[5])
+				add_lathe(sctx, h_pos + Vector3(0.0, ty, 0.0), [
+					Vector2(rad * 0.45, 0.0),
+					Vector2(rad, th * 0.42),
+					Vector2(rad * 0.88, th * 0.78),
+					Vector2(rad * 0.36, th),
+				], tr, 10, Vector3(0.0, yaw, 0.0), ribs, 0.20, slot, true, true)
+			add_lathe(sctx, h_pos + Vector3(0.0, 0.244, 0.0), [
+				Vector2(0.036, 0.0), Vector2(0.044, 0.022), Vector2(0.024, 0.048), Vector2(0.002, 0.060)
+			], r_hi, 8, Vector3.ZERO, 4, 0.14, slot, true, true)
 
 		"cosmos":
 			# Golden domed disc + 8 broad gently cupped radial ray petals!
@@ -740,7 +768,13 @@ static func build_planted_crop(
 		holder.scale = Vector3(1.08, 1.10, 1.08)
 	root.add_child(holder)
 
-	var c_key := "crop|%s|%d|%d|%d|%s|%d|%d" % [crop_type, stg, yld, 1 if is_watered else 0, pk_col, 1 if is_wilted else 0, 1 if is_lush else 0]
+	var c_key: String
+	if stg == 0:
+		c_key = "crop_s0|%d|%d" % [1 if is_watered else 0, 1 if is_wilted else 0]
+	else:
+		var eff_yld := yld if stg == 3 else 0
+		var eff_pk := pk_col if (crop_type == "pumpkin" and stg == 3) else ""
+		c_key = "crop|%s|%d|%d|%d|%s|%d" % [crop_type, stg, eff_yld, 1 if is_watered else 0, eff_pk, 1 if is_wilted else 0]
 	var crop_mi := _get_or_build(c_key, catalog, func(sctx: Sculpt.SculptCtx) -> void:
 		_sculpt_planted_crop(sctx, crop_type, stg, yld, is_watered, pk_col, is_wilted)
 	, "CropMesh", "warm", true)
@@ -1441,82 +1475,25 @@ static func build_botanical_furniture(root: Node3D, item_id: String, catalog: Va
 
 
 # ==============================================================================
-# 9. Tree-to-Tile Grounding System (Flared Root Buttresses + Seasonal Collar + Foreground Grass Embrace)
+# 9. Tree-to-Tile Grounding System (Seasonal Collar + Foreground Grass Embrace)
 # ==============================================================================
 
-static func build_tree_root_buttresses(
-	trunk_host: Node3D,
+static func get_tree_grounding_embrace_mesh(
 	species: String,
+	season_id: String = "summer",
+	is_lake: bool = false,
 	variant_idx: int = 0,
-	catalog: ValleyCatalog = null
-) -> void:
-	## Attaches cached sculpted bark root buttresses directly to the tree GLB host (in unscaled
-	## tree-local coordinates) so blunt cylinder trunks (pine, apple, twin-trunk birch) grip organically
-	## below y=0 into the ground tile! (oak GLB already has native flared roots.)
-	if trunk_host == null or species == "oak":
-		return
+	catalog: ValleyCatalog = null,
+	compact: bool = false
+) -> ArrayMesh:
+	var s_clean: String = season_id.strip_edges().to_lower()
+	if s_clean.is_empty():
+		s_clean = "summer"
 	var v_i: int = absi(variant_idx) % 3
-	var cache_k := "tree_roots|%s|%d" % [species, v_i]
-	var mi := _get_or_build(cache_k, catalog, func(sctx: Sculpt.SculptCtx) -> void:
-		var yaw_off: float = float(v_i) * 0.85
-		if species == "pine":
-			# Subtle tapered ribbed conifer collar flaring into ground (tree_pine_lowpoly base r=0.36)
-			add_lathe(sctx, Vector3.ZERO, [
-				Vector2(0.455, -0.06), Vector2(0.425, 0.02), Vector2(0.375, 0.13), Vector2(0.345, 0.25)
-			], "wood_dark", 10, Vector3(0.0, rad_to_deg(yaw_off), 0.0), 5, 0.09, "palette", false, false)
-			var angles_p: Array[float] = [0.35 + yaw_off, 2.38 + yaw_off, 4.42 + yaw_off]
-			for ri in range(angles_p.size()):
-				var ang: float = angles_p[ri]
-				var ca: float = cos(ang)
-				var sa: float = sin(ang)
-				var r_out: float = 0.56 + (0.04 if ri == 0 else 0.0)
-				var pts: Array[Vector3] = [
-					Vector3(ca * 0.22, 0.21, sa * 0.22),
-					Vector3(ca * 0.43, 0.065, sa * 0.43),
-					Vector3(ca * r_out, -0.065, sa * r_out),
-				]
-				var rads: Array[float] = [0.125, 0.095, 0.048]
-				Sculpt.add_tube_path(sctx, pts, rads, "wood_dark", 6, 2, false, false, Vector2(1.0, 0.84), "palette")
-		elif species == "apple":
-			# Warm cedar orchard root flare (tree_apple_lowpoly base r=0.38)
-			add_lathe(sctx, Vector3.ZERO, [
-				Vector2(0.470, -0.06), Vector2(0.438, 0.02), Vector2(0.390, 0.12), Vector2(0.362, 0.22)
-			], "wood_cedar", 10, Vector3(0.0, rad_to_deg(yaw_off), 0.0), 5, 0.08, "palette", false, false)
-			var angles_a: Array[float] = [0.55 + yaw_off, 2.65 + yaw_off, 4.75 + yaw_off]
-			for ri in range(angles_a.size()):
-				var ang: float = angles_a[ri]
-				var ca: float = cos(ang)
-				var sa: float = sin(ang)
-				var pts_a: Array[Vector3] = [
-					Vector3(ca * 0.24, 0.19, sa * 0.24),
-					Vector3(ca * 0.44, 0.06, sa * 0.44),
-					Vector3(ca * 0.57, -0.06, sa * 0.57),
-				]
-				var rads_a: Array[float] = [0.12, 0.09, 0.046]
-				Sculpt.add_tube_path(sctx, pts_a, rads_a, "wood_cedar", 6, 2, false, false, Vector2(1.0, 0.85), "palette")
-		elif species == "birch":
-			# Twin-trunk silver birch dark fissured/mossy basal bark collars (x in [-0.34, 0.32], z in [-0.23, 0.21])
-			# Transitions bright white paper-birch trunks naturally into dark soil-gripping roots!
-			add_lathe(sctx, Vector3(-0.17, 0.0, -0.01), [
-				Vector2(0.245, -0.06), Vector2(0.218, 0.02), Vector2(0.186, 0.12), Vector2(0.168, 0.23)
-			], "wood_drift", 9, Vector3.ZERO, 4, 0.07, "palette", false, false, "wood_dark", 0)
-			add_lathe(sctx, Vector3(0.16, 0.0, 0.01), [
-				Vector2(0.225, -0.06), Vector2(0.198, 0.02), Vector2(0.168, 0.11), Vector2(0.150, 0.20)
-			], "wood_drift", 9, Vector3.ZERO, 4, 0.07, "palette", false, false, "wood_dark", 0)
-			var birch_spurs: Array[Array] = [
-				[Vector3(-0.19, 0.14, 0.05), Vector3(-0.34, 0.045, 0.18), Vector3(-0.46, -0.055, 0.28)],
-				[Vector3( 0.17, 0.13, 0.06), Vector3( 0.32, 0.045, 0.17), Vector3( 0.44, -0.055, 0.26)],
-				[Vector3(-0.04, 0.12, -0.08), Vector3(-0.08, 0.04, -0.24), Vector3(-0.12, -0.055, -0.36)],
-			]
-			for sp_arr in birch_spurs:
-				var pts_b: Array[Vector3] = [sp_arr[0] as Vector3, sp_arr[1] as Vector3, sp_arr[2] as Vector3]
-				Sculpt.add_tube_path(sctx, pts_b, [0.082, 0.062, 0.032], "wood_dark", 6, 2, false, false, Vector2(1.0, 0.82), "palette")
-		elif species == "palm":
-			add_lathe(sctx, Vector3.ZERO, [
-				Vector2(0.42, -0.05), Vector2(0.36, 0.03), Vector2(0.27, 0.14), Vector2(0.22, 0.22)
-			], "wood_oak", 9, Vector3.ZERO, 4, 0.07, "palette", false, false)
-	, "TreeRootButtress", "warm", false)
-	trunk_host.add_child(mi)
+	var cache_k := "tree_embrace|%s|%s|%d|%d|%d" % [species, s_clean, 1 if is_lake else 0, v_i, 1 if compact else 0]
+	return _get_or_build_mesh(cache_k, catalog, func(sctx: Sculpt.SculptCtx) -> void:
+		_sculpt_tree_grounding_embrace(sctx, species, s_clean, is_lake, v_i, compact)
+	)
 
 
 static func build_tree_grounding_embrace(
@@ -1533,12 +1510,20 @@ static func build_tree_grounding_embrace(
 	## foreground grass physically overlaps the lower trunk seam and eliminates the "pasted sticker" look!
 	if root == null:
 		return
-	var s_clean: String = season_id.strip_edges().to_lower()
-	if s_clean.is_empty():
-		s_clean = "summer"
-	var v_i: int = absi(variant_idx) % 3
-	var cache_k := "tree_embrace|%s|%s|%d|%d|%d" % [species, s_clean, 1 if is_lake else 0, v_i, 1 if compact else 0]
-	var mi := _get_or_build(cache_k, catalog, func(sctx: Sculpt.SculptCtx) -> void:
+	var cat := Sculpt.resolve_catalog(catalog)
+	var mesh: ArrayMesh = get_tree_grounding_embrace_mesh(species, season_id, is_lake, variant_idx, cat, compact)
+	var mi := Sculpt.bind_mesh_instance(mesh, cat, "TreeGroundEmbrace", "warm", false)
+	root.add_child(mi)
+
+
+static func _sculpt_tree_grounding_embrace(
+	sctx: Sculpt.SculptCtx,
+	species: String,
+	s_clean: String,
+	is_lake: bool,
+	v_i: int,
+	compact: bool
+) -> void:
 		var r_base: float = 0.56
 		if species == "pine":
 			r_base = 0.52
@@ -1654,6 +1639,4 @@ static func build_tree_grounding_embrace(
 			# Pitch slightly upward (-32 deg around local X tilts +Z blade upward cleanly toward camera & sky!)
 			var pitch_d: float = -34.0 - float((bi + v_i) % 3) * 6.0
 			add_curved_leaf(sctx, Vector3(bx, -0.015, bz), blen, bwid, arch, droop, Vector3(pitch_d, yaw_d, 0.0), b_ramp, "foliage", 4, 0.014, 0.16)
-	, "TreeGroundEmbrace", "warm", false)
-	root.add_child(mi)
 

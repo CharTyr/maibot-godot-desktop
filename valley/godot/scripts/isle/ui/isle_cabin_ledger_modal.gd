@@ -54,6 +54,8 @@ var _card_rects: Array[Dictionary] = []
 var _pag_rects: Dictionary = {}
 var _aux_btn_rect: Rect2 = Rect2()
 var _cta_rect: Rect2 = Rect2()
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 
 
 func _ready() -> void:
@@ -61,11 +63,40 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	resized.connect(func() -> void:
 		if is_open:
+			_layout_dirty = true
 			_compute_layout()
 			queue_redraw()
 	)
+
+
+func _process(_delta: float) -> void:
+	if not is_open or _feedback_until_ms <= 0:
+		set_process(false)
+		return
+	if Time.get_ticks_msec() > _feedback_until_ms:
+		_feedback_text = ""
+		_feedback_until_ms = 0
+		set_process(false)
+		queue_redraw()
+
+
+static func _calc_pag_rects(r: Rect2, total_pages: int, compact: bool) -> Dictionary:
+	if total_pages <= 1:
+		return {"prev_rect": Rect2(), "mid_rect": Rect2(), "next_rect": Rect2()}
+	var btn_w := 22.0 if compact else 28.0
+	var mid_w := 48.0 if compact else 58.0
+	var total_w := btn_w * 2.0 + mid_w + 8.0
+	var x0 := roundf(r.position.x + (r.size.x - total_w) * 0.5)
+	var y0 := roundf(r.position.y)
+	var h := roundf(r.size.y)
+	return {
+		"prev_rect": Rect2(x0, y0, btn_w, h),
+		"mid_rect": Rect2(x0 + btn_w + 4.0, y0, mid_w, h),
+		"next_rect": Rect2(x0 + btn_w + 4.0 + mid_w + 4.0, y0, btn_w, h),
+	}
 
 
 func setup(p_db: IsleContentDBScript, p_baker: Variant = null) -> void:
@@ -86,10 +117,12 @@ func open_modal(initial_tab: String, data: Dictionary, callbacks: Dictionary = {
 	_page = 0
 	_feedback_text = ""
 	_feedback_until_ms = 0
+	set_process(false)
 	_apply_data(data)
 	_kstate.reset(self)
 	is_open = true
 	visible = true
+	_layout_dirty = true
 	_compute_layout()
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -100,11 +133,14 @@ func set_feedback(ok: bool, text: String, duration_ms: int = 2800) -> void:
 	_feedback_ok = ok
 	_feedback_text = text
 	_feedback_until_ms = Time.get_ticks_msec() + maxi(800, duration_ms)
+	if is_open and DisplayServer.get_name() != "headless":
+		set_process(true)
 	queue_redraw()
 
 
 func refresh_data(data: Dictionary) -> void:
 	_apply_data(data)
+	_layout_dirty = true
 	_compute_layout()
 	queue_redraw()
 
@@ -148,6 +184,11 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	set_process(false)
+	_card_rects.clear()
+	_pag_rects.clear()
+	_aux_btn_rect = Rect2()
+	_cta_rect = Rect2()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -257,6 +298,10 @@ func _compute_layout() -> void:
 	else:
 		_cta_rect = Rect2()
 		_aux_btn_rect = Rect2()
+	var pag_r := Rect2(_body_rect.position.x + 8.0, _body_rect.end.y - 26.0, _body_rect.size.x - 16.0, 22.0)
+	_pag_rects = _calc_pag_rects(pag_r, _total_pages, is_tiny)
+	_layout_dirty = false
+	_layout_vp_size = vs
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -320,7 +365,11 @@ func _gui_input(event: InputEvent) -> void:
 				if next_t != active_tab:
 					active_tab = next_t
 					_page = 0
+					_card_rects.clear()
+					_pag_rects.clear()
+					_kstate.reset(self)
 					ValleyPocketUiTheme.play_sfx("tab", self)
+					_layout_dirty = true
 					_compute_layout()
 					queue_redraw()
 				accept_event()
@@ -407,7 +456,8 @@ func _gui_input(event: InputEvent) -> void:
 func _draw() -> void:
 	if not is_open:
 		return
-	_compute_layout()
+	if _layout_dirty or _layout_vp_size != size:
+		_compute_layout()
 	var f := M.get_body_font()
 	if f == null:
 		return
@@ -439,7 +489,6 @@ func _draw() -> void:
 	# Body Recessed LCD
 	M.draw_lcd_screen(self, _body_rect, false, true)
 	var pag_r := Rect2(_body_rect.position.x + 8.0, _body_rect.end.y - 26.0, _body_rect.size.x - 16.0, 22.0)
-	_pag_rects = {}
 
 	if active_tab == "ledger":
 		# Top Summary Row: Visual Warehouse Progress + Biome-Neutral Inbound Slots
@@ -479,7 +528,7 @@ func _draw() -> void:
 					stat_parts.append("在途×%d" % incoming)
 				M.draw_text(self, f, Vector2(ix, r.end.y - 6.0), M.fit_text_px(" · ".join(stat_parts), iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ACCENT_TEXT if incoming > 0 else M.COL_SCREEN_DIM)
 		if _total_pages > 1:
-			_pag_rects = M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
+			M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 		return
 
 	if active_tab == "sell":
@@ -509,7 +558,7 @@ func _draw() -> void:
 				M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 16.0), M.fit_text_px(nm, cf.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 				M.draw_price_tag(self, Rect2(cf.position.x + 3.0, cf.end.y - 14.0, cf.size.x - 6.0, 13.0), "+%sG" % IsleWalletScript.format_number(int(en.get("price", 0))), true, false, false)
 			if _total_pages > 1:
-				_pag_rects = M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
+				M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 
 		var pay := _selected_sell_payout()
 		var cnt_s := (pay["entries"] as Array).size()
@@ -565,7 +614,7 @@ func _draw() -> void:
 		M.draw_price_tag(self, Rect2(cf.position.x + 3.0, cf.end.y - 14.0, cf.size.x - 6.0, 13.0), "%sG" % IsleWalletScript.format_number(pv), wallet_total >= pv, true, false)
 
 	if _total_pages > 1:
-		_pag_rects = M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
+		M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 
 	var sel_c := catalog_entries[clampi(_selected_catalog_idx, 0, catalog_entries.size() - 1)]
 	var sc_price := int(sel_c.get("price", 0))
@@ -579,7 +628,11 @@ func _draw() -> void:
 	var p_r := Rect2(_cta_rect.position.x - p_w - 8.0, fy2 + 2.0, p_w, fh2 - 4.0)
 	M.draw_price_tag(self, p_r, p_str, sc_aff, true, true)
 	var note_w := maxf(48.0, p_r.position.x - (px + pad) - 8.0)
-	var note_s := "小屋现货 · 即刻带走" if sc_stock else ("明早送达 · 余 %d 补给位" % ledger_free_slots if ledger_free_slots > 0 else "明早补给位已满")
-	M.draw_badge_pill(self, Rect2(px + pad, fy2 + 2.0, note_w, fh2 - 4.0), "package", note_s, Color("#EDF6EE") if sc_stock else Color("#F3EFE2"), Color("#A9D2B2") if sc_stock else M.COL_RULE, M.COL_ACCENT_TEXT if sc_stock else M.COL_SCREEN_INK, false)
+	var has_fb2 := (not _feedback_text.is_empty()) and Time.get_ticks_msec() <= _feedback_until_ms
+	if has_fb2:
+		M.draw_badge_pill(self, Rect2(px + pad, fy2 + 2.0, note_w, fh2 - 4.0), "check" if _feedback_ok else "alert", _feedback_text, Color("#EDF6EE") if _feedback_ok else Color("#FCECE8"), Color("#A9D2B2") if _feedback_ok else Color("#DDA092"), M.COL_ACCENT_TEXT if _feedback_ok else M.COL_DANGER, false)
+	else:
+		var note_s := "小屋现货 · 即刻带走" if sc_stock else ("明早送达 · 余 %d 补给位" % ledger_free_slots if ledger_free_slots > 0 else "明早补给位已满")
+		M.draw_badge_pill(self, Rect2(px + pad, fy2 + 2.0, note_w, fh2 - 4.0), "package", note_s, Color("#EDF6EE") if sc_stock else Color("#F3EFE2"), Color("#A9D2B2") if sc_stock else M.COL_RULE, M.COL_ACCENT_TEXT if sc_stock else M.COL_SCREEN_INK, false)
 	var cta_s := "余额不足" if not sc_aff else ("立即买下" if sc_stock else ("订购 · 明早送达" if ledger_free_slots > 0 else "补给位已满"))
 	M.draw_icon_keycap(self, _cta_rect, "package" if can_buy else "", cta_s, "coral" if can_buy else "locked", can_buy and _kstate.is_pressed("cta"), can_buy and _kstate.is_hovered("cta"))

@@ -51,6 +51,7 @@ static func generate_tour_island(
 ) -> Dictionary:
 	var tm := IsleTileMapScript.new()
 	tm.clear()
+	tm.begin_bulk_edit()
 
 	var biome := resolve_tour_biome(archetype_id, tour_seed, tour_seq, force_biome)
 	var is_lake_tour := (biome == "lake")
@@ -223,7 +224,7 @@ static func generate_tour_island(
 		"recruit_cell": [recruit_cell.x, recruit_cell.y],
 		"recruit_vid": recruit_vid,
 	}
-	tm.terrain_revision += 1
+	tm.end_bulk_edit()
 	return {
 		"tile_map": tm,
 		"archetype_id": archetype_id,
@@ -254,6 +255,7 @@ static func _sculpt_archetype_terrain(
 			_raise_organic_plateau(tm, Vector2(56.0, 34.0), 18.0, 8.5, 2, ph1)
 			_raise_organic_plateau(tm, Vector2(44.0, 31.0), 7.5, 4.5, 3, ph2)
 			_raise_organic_plateau(tm, Vector2(68.0, 32.0), 7.2, 4.2, 3, ph1 + 1.2)
+			_smooth_cliff_tiers(tm)
 			# High alpine tarn on L2 cascading down waterfall into meandering brook & woodland pond!
 			_carve_pond(tm, Vector2i(56, 33), 4.0, 2.8, 2)
 			var mouth_x := 72.0 if cove_side > 0.0 else 40.0
@@ -266,6 +268,7 @@ static func _sculpt_archetype_terrain(
 			var bluff_x := 43.0 if cove_side > 0.0 else 69.0
 			_raise_organic_plateau(tm, Vector2(bluff_x, 38.0), 14.5, 9.5, 2, ph1)
 			_raise_organic_plateau(tm, Vector2(bluff_x, 37.5), 7.4, 4.8, 3, ph2)
+			_smooth_cliff_tiers(tm)
 			# Waterfall stream tumbling from headland into the warm tropical lagoon
 			var reef_cx := 67.0 if cove_side > 0.0 else 45.0
 			_carve_river_segment(tm, Vector2(bluff_x + cove_side * 4.0, 34.0), Vector2(56.0, 47.0), 1.08, ph1)
@@ -297,6 +300,7 @@ static func _sculpt_archetype_terrain(
 			_raise_organic_plateau(tm, Vector2(56.0, 31.0), 18.5, 6.2, 2, ph1)
 			_raise_organic_plateau(tm, Vector2(46.0, 29.0), 6.5, 3.2, 3, ph2)
 			_raise_organic_plateau(tm, Vector2(66.0, 29.0), 6.5, 3.2, 3, ph1 + 1.0)
+			_smooth_cliff_tiers(tm)
 			# Northern waterfall cascade feeding directly into the ring moat
 			_carve_river_segment(tm, Vector2(56.0, 29.0), Vector2(56.0, 41.0), 1.05, ph2)
 			# Curved organic treasure ring moat around central islet (50..62, 42..54) — cleanly 2 tiles wide (vaultable!)
@@ -324,6 +328,7 @@ static func _sculpt_archetype_terrain(
 			# Northern crescent L2 overlook + small waterfall + curved stream loop with natural walkable fords!
 			_raise_organic_plateau(tm, Vector2(56.0, 34.0), 18.5, 7.8, 2, ph1)
 			_raise_organic_plateau(tm, Vector2(56.0 + cove_side * 5.0, 34.0), 7.6, 4.4, 3, ph2)
+			_smooth_cliff_tiers(tm)
 			_carve_river_segment(tm, Vector2(56.0 + cove_side * 4.0, 31.0), Vector2(56.0, 41.0), 1.02, ph1)
 			for cz in range(39, 59):
 				for cx in range(43, 70):
@@ -344,6 +349,7 @@ static func _sculpt_archetype_terrain(
 			# Stepped misty terraced bamboo amphitheater (NW/N L2 ridge + L3 crest) + serene brook & lotus pond
 			_raise_organic_plateau(tm, Vector2(50.0 if cove_side > 0.0 else 62.0, 34.0), 17.0, 8.2, 2, ph1)
 			_raise_organic_plateau(tm, Vector2(44.0 if cove_side > 0.0 else 68.0, 31.0), 7.2, 4.2, 3, ph2)
+			_smooth_cliff_tiers(tm)
 			var src_x := 46.0 if cove_side > 0.0 else 66.0
 			var out_x := 76.0 if cove_side > 0.0 else 36.0
 			_carve_river_segment(tm, Vector2(src_x, 31.0), Vector2(56.0, 44.0), 1.08, ph2)
@@ -354,6 +360,7 @@ static func _sculpt_archetype_terrain(
 			_raise_organic_plateau(tm, Vector2(56.0, 35.5), 20.0, 9.0, 2, ph1)
 			var peak_x := 44.0 if cove_side > 0.0 else 68.0
 			_raise_organic_plateau(tm, Vector2(peak_x, 35.5), 8.2, 4.8, 3, ph2)
+			_smooth_cliff_tiers(tm)
 			# Winding creek tumbling from northern L2 cliff down a waterfall and curving out to east or west shore
 			var head_x := 56.0 - cove_side * 6.0
 			var mid_rx := 56.0 + cove_side * 3.0
@@ -381,7 +388,7 @@ static func _raise_organic_plateau(tm: IsleTileMapScript, center: Vector2, rx: f
 				continue
 			# Never push cliffs directly against water/beach edges — leave a 2-tile walkable coastal ring!
 			var near_coast := false
-			for d in [Vector2i(2, 0), Vector2i(-2, 0), Vector2i(0, 2), Vector2i(0, -2)]:
+			for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(2, 0), Vector2i(-2, 0), Vector2i(0, 2), Vector2i(0, -2)]:
 				if not tm.in_bounds(cx + d.x, cz + d.y) or tm.get_ground(cx + d.x, cz + d.y) != IsleTileMapScript.Ground.GRASS:
 					near_coast = true; break
 			if near_coast:
@@ -396,20 +403,42 @@ static func _raise_organic_plateau(tm: IsleTileMapScript, center: Vector2, rx: f
 
 
 static func _smooth_cliff_tiers(tm: IsleTileMapScript) -> void:
-	## Ensures every L3 tile is buffered by L2 neighbors so there are ZERO sheer 2-tier drops!
+	## Ensures |dh| <= 1 across all L3/L2/L1/L0 transitions (zero sheer 2-tier drop-offs!).
 	for _pass in range(2):
-		var demote: Array[Vector2i] = []
+		var demote3: Array[Vector2i] = []
 		for cz in range(20, 74):
 			for cx in range(20, 92):
-				var h := tm.get_height(cx, cz)
-				if h < 3:
+				if tm.get_height(cx, cz) < 3:
 					continue
 				for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 					if tm.get_height(cx + d.x, cz + d.y) <= 1:
-						demote.append(Vector2i(cx, cz))
+						demote3.append(Vector2i(cx, cz))
 						break
-		for c in demote:
+		for c in demote3:
 			tm.set_height(c.x, c.y, 2)
+	for _pass2 in range(2):
+		var demote2: Array[Vector2i] = []
+		for cz in range(20, 74):
+			for cx in range(20, 92):
+				if tm.get_height(cx, cz) != 2:
+					continue
+				for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					if tm.get_height(cx + d.x, cz + d.y) == 0:
+						demote2.append(Vector2i(cx, cz))
+						break
+		for c2 in demote2:
+			tm.set_height(c2.x, c2.y, 1)
+	var demote3b: Array[Vector2i] = []
+	for cz in range(20, 74):
+		for cx in range(20, 92):
+			if tm.get_height(cx, cz) < 3:
+				continue
+			for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				if tm.get_height(cx + d.x, cz + d.y) <= 1:
+					demote3b.append(Vector2i(cx, cz))
+					break
+	for c3b in demote3b:
+		tm.set_height(c3b.x, c3b.y, 2)
 
 
 static func _carve_river_segment(tm: IsleTileMapScript, p0: Vector2, p1: Vector2, half_w: float = 1.12, phase: float = 0.0) -> void:
@@ -436,7 +465,7 @@ static func _carve_river_segment(tm: IsleTileMapScript, p0: Vector2, p1: Vector2
 						continue
 					if tm.get_ground(tx, tz) != IsleTileMapScript.Ground.SEA:
 						var lv := tm.get_height(tx, tz)
-						var is_drop := (
+						var is_drop := lv >= 2 and (
 							tm.get_height(tx, tz + 1) < lv
 							or tm.get_height(tx + 1, tz) < lv
 							or tm.get_height(tx - 1, tz) < lv
@@ -490,19 +519,24 @@ static func _stamp_south_dock_and_apron(tm: IsleTileMapScript, dock_c: Vector2i,
 
 
 static func _place_tour_bridge(tm: IsleTileMapScript, dock_c: Vector2i) -> void:
-	## Scans for a clean 2-3 tile L1 river crossing and places a rustic log bridge so players without a vaulting pole can roam freely!
+	## Scans for a clean 2-3 tile L1 river crossing (both horizontal "east" AND vertical "south"!)
+	## so Bamboo/Coral/Sister Fruit tour islands all receive usable bridges.
 	for span: int in [4, 5]:
-		for cz in range(44, dock_c.y - 6):
-			for cx in range(34, 78):
+		for cz in range(38, dock_c.y - 6):
+			for cx in range(30, 82 - span):
+				if absi(cx - dock_c.x) <= 4 and cz >= dock_c.y - 7:
+					continue
 				if tm.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS or tm.get_height(cx, cz) != 1:
 					continue
 				if tm.get_ground(cx, cz + 1) != IsleTileMapScript.Ground.GRASS or tm.get_height(cx, cz + 1) != 1:
 					continue
 				var water_ok := true
 				for wi in range(1, span - 1):
-					if not (tm.is_freshwater_cell(cx + wi, cz) and tm.is_freshwater_cell(cx + wi, cz + 1)):
+					var g0 := tm.get_ground(cx + wi, cz)
+					var g1 := tm.get_ground(cx + wi, cz + 1)
+					if not ((g0 == IsleTileMapScript.Ground.RIVER or g0 == IsleTileMapScript.Ground.POND) and (g1 == IsleTileMapScript.Ground.RIVER or g1 == IsleTileMapScript.Ground.POND)):
 						water_ok = false; break
-					if tm.get_ground(cx + wi, cz) == IsleTileMapScript.Ground.WATERFALL or tm.get_ground(cx + wi, cz + 1) == IsleTileMapScript.Ground.WATERFALL:
+					if tm.get_height(cx + wi, cz) != 1 or tm.get_height(cx + wi, cz + 1) != 1:
 						water_ok = false; break
 				if not water_ok:
 					continue
@@ -510,6 +544,31 @@ static func _place_tour_bridge(tm: IsleTileMapScript, dock_c: Vector2i) -> void:
 				if tm.get_ground(end_x, cz) == IsleTileMapScript.Ground.GRASS and tm.get_height(end_x, cz) == 1 \
 					and tm.get_ground(end_x, cz + 1) == IsleTileMapScript.Ground.GRASS and tm.get_height(end_x, cz + 1) == 1:
 					tm.add_bridge("tour_bridge_01", cx, cz, "east", span, "log_bridge")
+					return
+	# Vertical ("south") scan for E-W flowing rivers (Bamboo Grove, Coastal Reef, Sister Fruit)
+	for span: int in [4, 5]:
+		for cz in range(36, dock_c.y - 6 - span):
+			for cx in range(30, 82):
+				if absi(cx - dock_c.x) <= 4 and cz + span >= dock_c.y - 6:
+					continue
+				if tm.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS or tm.get_height(cx, cz) != 1:
+					continue
+				if tm.get_ground(cx + 1, cz) != IsleTileMapScript.Ground.GRASS or tm.get_height(cx + 1, cz) != 1:
+					continue
+				var water_ok := true
+				for wi in range(1, span - 1):
+					var g0 := tm.get_ground(cx, cz + wi)
+					var g1 := tm.get_ground(cx + 1, cz + wi)
+					if not ((g0 == IsleTileMapScript.Ground.RIVER or g0 == IsleTileMapScript.Ground.POND) and (g1 == IsleTileMapScript.Ground.RIVER or g1 == IsleTileMapScript.Ground.POND)):
+						water_ok = false; break
+					if tm.get_height(cx, cz + wi) != 1 or tm.get_height(cx + 1, cz + wi) != 1:
+						water_ok = false; break
+				if not water_ok:
+					continue
+				var end_z := cz + span - 1
+				if tm.get_ground(cx, end_z) == IsleTileMapScript.Ground.GRASS and tm.get_height(cx, end_z) == 1 \
+					and tm.get_ground(cx + 1, end_z) == IsleTileMapScript.Ground.GRASS and tm.get_height(cx + 1, end_z) == 1:
+					tm.add_bridge("tour_bridge_01", cx, cz, "south", span, "log_bridge")
 					return
 
 

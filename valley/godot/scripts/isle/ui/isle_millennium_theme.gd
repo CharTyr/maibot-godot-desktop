@@ -164,7 +164,6 @@ const ICON_DUOTONE := {
 	"deposit": [Color("#4A443A"), Color("#5FB87A")],
 	"withdraw": [Color("#4A443A"), Color("#F08A5D")],
 	"sort": [Color("#4A443A"), Color("#5FB87A")],
-	"turnip": [Color("#7A6E5D"), Color("#5FB87A")],
 	"chart": [Color("#4A6478"), Color("#5FB87A")],
 	"dawn": [Color("#C86D51"), Color("#F6C46A")],
 	"dusk": [Color("#8C4E5E"), Color("#F0935B")],
@@ -559,23 +558,92 @@ static var _speck_tex: ImageTexture = null
 static var _lcd_grid_tex: ImageTexture = null
 static var _duotone_cache: Dictionary = {}
 static var _input_style_cache: Dictionary = {}
-static var _body_font: Font = null
-static var _bold_font: Font = null
+static var _nineslice_fill_masks: Dictionary = {}
+static var _nineslice_ring_masks: Dictionary = {}
+static var _ring_mask_cache: Dictionary = {}
+static var _ring_mask_order: Array[int] = []
+static var _glyph_w_cache: Dictionary = {}
+
+static var _INSETS_0: PackedInt32Array = PackedInt32Array()
+static var _INSETS_1: PackedInt32Array = PackedInt32Array([1])
+static var _INSETS_2: PackedInt32Array = PackedInt32Array([2, 1])
+static var _INSETS_3: PackedInt32Array = PackedInt32Array([3, 2, 1])
+static var _INSETS_4: PackedInt32Array = PackedInt32Array([4, 2, 1, 1])
+const _MAX_DUOTONE_CACHE := 512
+const _MAX_INPUT_STYLE_CACHE := 64
+const _MAX_RING_MASK_CACHE := 24
+const _MAX_GLYPH_W_CACHE := 4096
 
 
 static func _pixel_corner_insets(radius: int, w: int, h: int) -> PackedInt32Array:
-	## Deterministic stepped pixel-art rounded corner profiles (zero AA, zero smooth vector curves).
+	## Deterministic stepped pixel-art rounded corner profiles (zero heap alloc, zero AA).
 	var max_r := mini(4, int(floorf(float(mini(w, h)) * 0.36)))
 	var r := clampi(radius, 0, max_r)
 	if r <= 0:
-		return PackedInt32Array()
+		return _INSETS_0
 	if r == 1:
-		return PackedInt32Array([1])
+		return _INSETS_1
 	if r == 2:
-		return PackedInt32Array([2, 1])
+		return _INSETS_2
 	if r == 3:
-		return PackedInt32Array([3, 2, 1])
-	return PackedInt32Array([4, 2, 1, 1])
+		return _INSETS_3
+	return _INSETS_4
+
+
+static func _get_nineslice_fill_mask(p_rad: int) -> ImageTexture:
+	if _nineslice_fill_masks.has(p_rad):
+		return _nineslice_fill_masks[p_rad] as ImageTexture
+	var insets: PackedInt32Array = _INSETS_1 if p_rad == 1 else (_INSETS_2 if p_rad == 2 else (_INSETS_3 if p_rad == 3 else _INSETS_4))
+	var k := insets.size()
+	var dim := k * 2 + 2
+	var img := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+	img.fill(Color(1.0, 1.0, 1.0, 0.0))
+	for py in range(dim):
+		var dy := mini(py, dim - 1 - py)
+		var ins := insets[dy] if dy < k else 0
+		for px in range(ins, dim - ins):
+			img.set_pixel(px, py, Color.WHITE)
+	var tex := ImageTexture.create_from_image(img)
+	_nineslice_fill_masks[p_rad] = tex
+	return tex
+
+
+static func _get_nineslice_ring_mask(p_rad: int, bw: int) -> ImageTexture:
+	var key := p_rad * 10 + bw
+	if _nineslice_ring_masks.has(key):
+		return _nineslice_ring_masks[key] as ImageTexture
+	var insets: PackedInt32Array = _INSETS_1 if p_rad == 1 else (_INSETS_2 if p_rad == 2 else (_INSETS_3 if p_rad == 3 else _INSETS_4))
+	var k := insets.size()
+	var m := k + bw
+	var dim := m * 2 + 2
+	var img := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+	img.fill(Color(1.0, 1.0, 1.0, 0.0))
+	for row in range(m):
+		var out_ins := insets[row] if row < k else 0
+		var y_top := row
+		var y_bot := dim - 1 - row
+		if row < bw:
+			for px in range(out_ins, dim - out_ins):
+				img.set_pixel(px, y_top, Color.WHITE)
+				img.set_pixel(px, y_bot, Color.WHITE)
+		else:
+			var prev_ins := insets[row - 1] if (row - 1) < k else 0
+			var in_ins := maxi(out_ins + bw, prev_ins + bw - 1)
+			var seg_w := mini(in_ins - out_ins, (dim - out_ins * 2) / 2)
+			for s_i in range(seg_w):
+				var lx := out_ins + s_i
+				var rx := dim - 1 - out_ins - s_i
+				img.set_pixel(lx, y_top, Color.WHITE)
+				img.set_pixel(rx, y_top, Color.WHITE)
+				img.set_pixel(lx, y_bot, Color.WHITE)
+				img.set_pixel(rx, y_bot, Color.WHITE)
+	for py in range(m, dim - m):
+		for bi in range(bw):
+			img.set_pixel(bi, py, Color.WHITE)
+			img.set_pixel(dim - 1 - bi, py, Color.WHITE)
+	var tex := ImageTexture.create_from_image(img)
+	_nineslice_ring_masks[key] = tex
+	return tex
 
 
 static func _pixel_radius_from_legacy(radius: int, w: int, h: int) -> int:
@@ -601,6 +669,23 @@ static func _draw_stepped_silhouette(ci: CanvasItem, x: int, y: int, w: int, h: 
 	if k == 0 or h <= k * 2:
 		ci.draw_rect(Rect2(float(x), float(y), float(w), float(h)), col, true)
 		return
+	var dim := k * 2 + 2
+	if w >= dim and h >= dim:
+		var tex := _get_nineslice_fill_mask(k)
+		var mg := Vector2(float(k), float(k))
+		RenderingServer.canvas_item_add_nine_patch(
+			ci.get_canvas_item(),
+			Rect2(float(x), float(y), float(w), float(h)),
+			Rect2(0.0, 0.0, float(dim), float(dim)),
+			tex.get_rid(),
+			mg,
+			mg,
+			RenderingServer.NINE_PATCH_STRETCH,
+			RenderingServer.NINE_PATCH_STRETCH,
+			true,
+			col
+		)
+		return
 	for i in range(k):
 		var ins := insets[i]
 		var rw := w - ins * 2
@@ -625,6 +710,24 @@ static func _draw_stepped_ring(ci: CanvasItem, x: int, y: int, w: int, h: int, i
 		if mh0 > 0:
 			ci.draw_rect(Rect2(float(x), float(y + b), float(b), float(mh0)), col, true)
 			ci.draw_rect(Rect2(float(x + w - b), float(y + b), float(b), float(mh0)), col, true)
+		return
+	var m := k + b
+	var dim := m * 2 + 2
+	if b <= 2 and w >= dim and h >= dim:
+		var tex := _get_nineslice_ring_mask(k, b)
+		var mg := Vector2(float(m), float(m))
+		RenderingServer.canvas_item_add_nine_patch(
+			ci.get_canvas_item(),
+			Rect2(float(x), float(y), float(w), float(h)),
+			Rect2(0.0, 0.0, float(dim), float(dim)),
+			tex.get_rid(),
+			mg,
+			mg,
+			RenderingServer.NINE_PATCH_STRETCH,
+			RenderingServer.NINE_PATCH_STRETCH,
+			false,
+			col
+		)
 		return
 	for row in range(k + b):
 		var out_ins := insets[row] if row < k else 0
@@ -736,6 +839,8 @@ static func make_pixel_input_style(focused: bool = false, bg_col: Color = COL_SC
 	sb.content_margin_bottom = float(pad_v)
 	sb.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_STRETCH
 	sb.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_STRETCH
+	if _input_style_cache.size() >= _MAX_INPUT_STYLE_CACHE:
+		_input_style_cache.clear()
 	_input_style_cache[key] = sb
 	return sb
 
@@ -751,35 +856,13 @@ static func snap_font_size(font_size: int) -> int:
 
 
 static func get_body_font() -> Font:
-	## Crisp native 12px pixel font (embolden=0, nearest, zero AA/hinting/subpixel blur).
-	if _body_font != null:
-		return _body_font
-	var pf := ValleyPocketUiTheme.get_pixel_font()
-	if pf is FontVariation and (pf as FontVariation).base_font != null:
-		var fv := FontVariation.new()
-		fv.base_font = (pf as FontVariation).base_font
-		fv.variation_embolden = 0.0
-		fv.spacing_glyph = 1
-		_body_font = fv
-	else:
-		_body_font = pf
-	return _body_font
+	## Single shared CJK FontVariation reused across body/bold/ValleyPocketUiTheme (1x FreeType atlas VRAM).
+	return ValleyPocketUiTheme.get_pixel_font()
 
 
 static func get_bold_font() -> Font:
-	## Crisp integer-scaled pixel headline font (embolden=0.0 avoids FreeType subpixel stroke bloating).
-	if _bold_font != null:
-		return _bold_font
-	var pf := ValleyPocketUiTheme.get_pixel_font()
-	if pf is FontVariation and (pf as FontVariation).base_font != null:
-		var fv := FontVariation.new()
-		fv.base_font = (pf as FontVariation).base_font
-		fv.variation_embolden = 0.0
-		fv.spacing_glyph = 1
-		_bold_font = fv
-	else:
-		_bold_font = pf
-	return _bold_font
+	## Reuses the exact same shared pixel FontVariation (embolden=0.0, spacing_glyph=1) at 24/36px integer scale.
+	return ValleyPocketUiTheme.get_pixel_font()
 
 
 static func draw_text(ci: CanvasItem, _font: Font, pos: Vector2, text: String, align: HorizontalAlignment = HORIZONTAL_ALIGNMENT_LEFT, width: float = -1.0, font_size: int = 12, color: Color = COL_INK_DEEP, bevel: bool = false) -> void:
@@ -935,6 +1018,8 @@ static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool =
 					if tx >= 0 and tx < dim and ty >= 0 and ty < dim:
 						img.set_pixel(tx, ty, col)
 	var tex := ImageTexture.create_from_image(img)
+	if _duotone_cache.size() >= _MAX_DUOTONE_CACHE:
+		_duotone_cache.clear()
 	_duotone_cache[key] = tex
 	return tex
 
@@ -1258,6 +1343,18 @@ static func text_baseline_y(rect_y: float, rect_h: float, font_size: int = 12) -
 	return roundf(rect_y + rect_h * 0.5 + float(sz) * 0.34)
 
 
+static func _char_width_px(f: Font, ch: String, sz: int) -> float:
+	var cp := ch.unicode_at(0)
+	var k := (sz << 24) | cp
+	if _glyph_w_cache.has(k):
+		return float(_glyph_w_cache[k])
+	var w := f.get_string_size(ch, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+	if _glyph_w_cache.size() >= _MAX_GLYPH_W_CACHE:
+		_glyph_w_cache.clear()
+	_glyph_w_cache[k] = w
+	return w
+
+
 static func measure_text_px(text: String, font_size: int = 12) -> float:
 	if text.is_empty():
 		return 0.0
@@ -1265,7 +1362,26 @@ static func measure_text_px(text: String, font_size: int = 12) -> float:
 	var f := get_bold_font() if sz >= 24 else get_body_font()
 	if f == null:
 		return float(text.length()) * float(sz)
-	return f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+	var n := text.length()
+	var sp := float((f as FontVariation).spacing_glyph) if (f is FontVariation) else 0.0
+	var total := 0.0
+	for i in range(n):
+		var cp := text.unicode_at(i)
+		if cp < 32 or (cp >= 0x0300 and cp <= 0x036F) or cp == 0x200D:
+			return f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+		var k := (sz << 24) | cp
+		var cw: float
+		if _glyph_w_cache.has(k):
+			cw = float(_glyph_w_cache[k])
+		else:
+			cw = f.get_string_size(text.substr(i, 1), HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+			if _glyph_w_cache.size() >= _MAX_GLYPH_W_CACHE:
+				_glyph_w_cache.clear()
+			_glyph_w_cache[k] = cw
+		total += cw
+	if n > 1:
+		total += sp * float(n - 1)
+	return total
 
 
 static func fit_text_px(text: String, max_px: float, font_size: int = 12) -> String:
@@ -1291,42 +1407,54 @@ static func fit_text_px(text: String, max_px: float, font_size: int = 12) -> Str
 
 
 static func wrap_text_px(text: String, max_px: float, font_size: int = 12) -> PackedStringArray:
-	## Exact pixel-measured CJK/Latin line wrapper w/ Kinsoku punctuation handling (zero dropped chars!).
+	## O(L) exact pixel-measured CJK/Latin line wrapper w/ cached glyph widths & Kinsoku punctuation handling.
 	var lines := PackedStringArray()
 	if text.is_empty() or max_px <= 14.0:
 		return lines
+	var sz := snap_font_size(font_size)
+	var f := get_bold_font() if sz >= 24 else get_body_font()
+	var sp := float((f as FontVariation).spacing_glyph) if (f is FontVariation) else 0.0
 	var kinsoku_tail := "。，！？、；：）》」』.,!?;:)"
+	var ascii_word := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz,."
 	for raw_para in text.split("\n"):
 		var para := String(raw_para)
 		if para.is_empty():
 			lines.append("")
 			continue
-		var pos := 0
 		var n := para.length()
+		var widths := PackedFloat32Array()
+		widths.resize(n)
+		for wi in range(n):
+			widths[wi] = _char_width_px(f, para.substr(wi, 1), sz) if f != null else float(sz)
+		var pos := 0
 		while pos < n:
 			var take := 1
-			while pos + take <= n:
-				var cand := para.substr(pos, take)
-				if measure_text_px(cand, font_size) > max_px:
-					take = maxi(1, take - 1)
+			var cur_w := widths[pos]
+			while pos + take < n:
+				var next_w := cur_w + sp + widths[pos + take]
+				if next_w > max_px:
 					break
-				if pos + take == n:
-					break
+				cur_w = next_w
 				take += 1
-			# Keep ASCII numbers/words (e.g. "12,400", "ABD") atomic across line breaks!
-			var ascii_word := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz,."
+			# Keep ASCII numbers/words (e.g. "12,400", "ABD") atomic across line breaks without shattering long tokens!
 			if pos + take < n and take > 1:
 				var c_end := para.substr(pos + take - 1, 1)
 				var c_next := para.substr(pos + take, 1)
 				if ascii_word.contains(c_end) and ascii_word.contains(c_next):
 					var back := take
-					while back > 1 and ascii_word.contains(para.substr(pos + back - 1, 1)):
+					while back > 0 and ascii_word.contains(para.substr(pos + back - 1, 1)):
 						back -= 1
 					if back > 0 and back < take:
 						take = back
+						cur_w = 0.0
+						for bi in range(take):
+							cur_w += widths[pos + bi]
+						if take > 1:
+							cur_w += sp * float(take - 1)
 			# Avoid stranding a closing punctuation mark at the start of the next line if it fits or pull one char down
 			if pos + take < n and kinsoku_tail.contains(para.substr(pos + take, 1)):
-				if measure_text_px(para.substr(pos, take + 1), font_size) <= max_px + 2.0:
+				var with_k := cur_w + sp + widths[pos + take]
+				if with_k <= max_px + 2.0:
 					take += 1
 				elif take > 2:
 					take -= 1
@@ -1662,21 +1790,28 @@ static func draw_cozy_card(
 		ci.draw_rect(Rect2(x + ins, y + 1.0, w - ins * 2.0, 1.0), Color(1.0, 0.99, 0.96, 0.72), true)
 
 
-static func draw_pixel_ring(ci: CanvasItem, center: Vector2, radius: float, thickness: float, fill_col: Color, border_col: Color) -> void:
-	## Crisp integer pixel-stepped ring track (replaces smooth 64-segment vector draw_arc in tool/reaction wheels).
-	if ci == null or radius < 4.0 or thickness < 2.0:
-		return
-	var cx := int(roundf(center.x))
-	var cy := int(roundf(center.y))
-	var r_out := radius + thickness * 0.5
-	var r_in := maxf(1.0, radius - thickness * 0.5)
+static func _get_ring_masks(ri: int, ti: int) -> Dictionary:
+	var key := ri * 1024 + ti
+	if _ring_mask_cache.has(key):
+		var oi := _ring_mask_order.find(key)
+		if oi >= 0 and oi < _ring_mask_order.size() - 1:
+			_ring_mask_order.remove_at(oi)
+			_ring_mask_order.append(key)
+		return _ring_mask_cache[key] as Dictionary
+	var r_out := float(ri) + float(ti) * 0.5
+	var r_in := maxf(1.0, float(ri) - float(ti) * 0.5)
 	var r_out_b := r_out + 1.0
 	var r_in_b := maxf(0.0, r_in - 1.0)
 	var span := int(ceilf(r_out_b))
+	var dim := span * 2 + 1
 	var r_out2 := r_out * r_out
 	var r_in2 := r_in * r_in
 	var r_out_b2 := r_out_b * r_out_b
 	var r_in_b2 := r_in_b * r_in_b
+	var fill_bytes := PackedByteArray()
+	fill_bytes.resize(dim * dim * 4)
+	var bd_bytes := PackedByteArray()
+	bd_bytes.resize(dim * dim * 4)
 	for dy in range(-span, span + 1):
 		var dy2 := float(dy * dy)
 		var outer_b_sq := r_out_b2 - dy2
@@ -1684,26 +1819,62 @@ static func draw_pixel_ring(ci: CanvasItem, center: Vector2, radius: float, thic
 			continue
 		var ob_x := int(floorf(sqrt(outer_b_sq)))
 		var ib_x := int(ceilf(sqrt(r_in_b2 - dy2))) if dy2 < r_in_b2 else 0
-		# Border horizontal slabs (left & right of hole, or full chord)
-		if ib_x <= 0:
-			ci.draw_rect(Rect2(float(cx - ob_x), float(cy + dy), float(ob_x * 2 + 1), 1.0), border_col, true)
-		else:
-			var lw := ob_x - ib_x + 1
-			if lw > 0:
-				ci.draw_rect(Rect2(float(cx - ob_x), float(cy + dy), float(lw), 1.0), border_col, true)
-				ci.draw_rect(Rect2(float(cx + ib_x), float(cy + dy), float(lw), 1.0), border_col, true)
-		# Inner fill horizontal slabs
 		var outer_f_sq := r_out2 - dy2
-		if outer_f_sq >= 0.0:
-			var of_x := int(floorf(sqrt(outer_f_sq)))
-			var if_x := int(ceilf(sqrt(r_in2 - dy2))) if dy2 < r_in2 else 0
-			if if_x <= 0:
-				ci.draw_rect(Rect2(float(cx - of_x), float(cy + dy), float(of_x * 2 + 1), 1.0), fill_col, true)
+		var has_f := outer_f_sq >= 0.0
+		var of_x := int(floorf(sqrt(outer_f_sq))) if has_f else -1
+		var if_x := (int(ceilf(sqrt(r_in2 - dy2))) if dy2 < r_in2 else 0) if has_f else 0
+		var row_off := (dy + span) * dim
+		for dx in range(-ob_x, ob_x + 1):
+			var ax := absi(dx)
+			if ib_x > 0 and ax < ib_x:
+				continue
+			var bi := (row_off + (dx + span)) * 4
+			var in_fill := has_f and ax <= of_x and (if_x <= 0 or ax >= if_x)
+			if in_fill:
+				fill_bytes[bi] = 255
+				fill_bytes[bi + 1] = 255
+				fill_bytes[bi + 2] = 255
+				fill_bytes[bi + 3] = 255
 			else:
-				var flw := of_x - if_x + 1
-				if flw > 0:
-					ci.draw_rect(Rect2(float(cx - of_x), float(cy + dy), float(flw), 1.0), fill_col, true)
-					ci.draw_rect(Rect2(float(cx + if_x), float(cy + dy), float(flw), 1.0), fill_col, true)
+				bd_bytes[bi] = 255
+				bd_bytes[bi + 1] = 255
+				bd_bytes[bi + 2] = 255
+				bd_bytes[bi + 3] = 255
+	var fill_img := Image.create_from_data(dim, dim, false, Image.FORMAT_RGBA8, fill_bytes)
+	var bd_img := Image.create_from_data(dim, dim, false, Image.FORMAT_RGBA8, bd_bytes)
+	var entry := {
+		"fill": ImageTexture.create_from_image(fill_img),
+		"border": ImageTexture.create_from_image(bd_img),
+		"span": span,
+	}
+	if _ring_mask_order.size() >= _MAX_RING_MASK_CACHE:
+		var evict_k: int = _ring_mask_order.pop_front()
+		_ring_mask_cache.erase(evict_k)
+	_ring_mask_cache[key] = entry
+	_ring_mask_order.append(key)
+	return entry
+
+
+static func draw_pixel_ring(ci: CanvasItem, center: Vector2, radius: float, thickness: float, fill_col: Color, border_col: Color) -> void:
+	## Crisp integer pixel-stepped ring rendered via cached disjoint fill/border alpha masks
+	## (1-2 draw_texture calls instead of 1,136 draw_rect scanlines, zero alpha double-blending!).
+	if ci == null or radius < 4.0 or thickness < 2.0:
+		return
+	var draw_fill := fill_col.a > 0.001
+	var draw_border := border_col.a > 0.001
+	if not draw_fill and not draw_border:
+		return
+	var cx := int(roundf(center.x))
+	var cy := int(roundf(center.y))
+	var ri := maxi(4, int(roundf(radius)))
+	var ti := maxi(2, int(roundf(thickness)))
+	var masks := _get_ring_masks(ri, ti)
+	var span: int = int(masks["span"])
+	var tl := Vector2(float(cx - span), float(cy - span))
+	if draw_border:
+		ci.draw_texture(masks["border"] as ImageTexture, tl, border_col)
+	if draw_fill:
+		ci.draw_texture(masks["fill"] as ImageTexture, tl, fill_col)
 
 
 static func draw_pixel_pointer(ci: CanvasItem, center: Vector2, dir: Vector2, dist: float, fill_col: Color, border_col: Color) -> void:
@@ -1836,10 +2007,10 @@ static func draw_dashed_rule(
 		cur += 10
 
 
-static func draw_pagination_bar(ci: CanvasItem, r: Rect2, page: int, total_pages: int, compact: bool = false, kstate: KeycapState = null) -> Dictionary:
-	## Unified Millennium hardware pagination widget using crisp pixel chevron icons!
+static func calc_pagination_rects(r: Rect2, total_pages: int = 2, compact: bool = false) -> Dictionary:
+	## Locked cross-module layout contract for consistent pagination hitboxes and rendering across all modals.
 	if total_pages <= 1:
-		return {"prev_rect": Rect2(), "next_rect": Rect2()}
+		return {"prev_rect": Rect2(), "mid_rect": Rect2(), "next_rect": Rect2()}
 	var h := roundf(r.size.y)
 	var btn_w := 22.0 if compact else 28.0
 	var mid_w := 48.0 if compact else 58.0
@@ -1849,6 +2020,17 @@ static func draw_pagination_bar(ci: CanvasItem, r: Rect2, page: int, total_pages
 	var prev_r := Rect2(x0, y0, btn_w, h)
 	var mid_r := Rect2(x0 + btn_w + 4.0, y0 + 1.0, mid_w, maxf(14.0, h - 2.0))
 	var next_r := Rect2(mid_r.end.x + 4.0, y0, btn_w, h)
+	return {"prev_rect": prev_r, "mid_rect": mid_r, "next_rect": next_r}
+
+
+static func draw_pagination_bar(ci: CanvasItem, r: Rect2, page: int, total_pages: int, compact: bool = false, kstate: KeycapState = null) -> Dictionary:
+	## Unified Millennium hardware pagination widget using crisp pixel chevron icons!
+	if total_pages <= 1:
+		return {"prev_rect": Rect2(), "next_rect": Rect2()}
+	var rects := calc_pagination_rects(r, total_pages, compact)
+	var prev_r: Rect2 = rects["prev_rect"] as Rect2
+	var mid_r: Rect2 = rects["mid_rect"] as Rect2
+	var next_r: Rect2 = rects["next_rect"] as Rect2
 	var f := get_body_font()
 
 	var can_prev := page > 0

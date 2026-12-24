@@ -161,12 +161,22 @@ static func wing_label_zh(w_mode: String) -> String:
 		_: return "无副翼"
 
 
+static func _resolve_depth_z(spec: Dictionary) -> float:
+	return clampf(float(spec.get("depth_m", 3.0)), 2.0, 16.0)
+
+
+static func compute_wing_world_xz(origin_xz: Vector2, rot_y_rad: float, local_offset: Vector2) -> Vector2:
+	var axis: Vector2 = Vector2.RIGHT.rotated(-rot_y_rad)
+	var z_axis: Vector2 = Vector2(-axis.y, axis.x)
+	return origin_xz + axis * local_offset.x + z_axis * local_offset.y
+
+
 static func compute_wing_layout(spec: Dictionary) -> Dictionary:
 	var w_mode: String = String(spec.get("wing_mode", "none"))
 	if not (w_mode in ["left_l", "right_l", "rear_t"]):
 		return {"active": false, "mode": "none"}
 	var width_x: float = clampf(float(spec.get("width_m", 4.0)), 2.0, 18.0)
-	var depth_z: float = clampf(float(spec.get("depth_m", 3.0)), 2.0, 16.0)
+	var depth_z: float = _resolve_depth_z(spec)
 	var floors: int = clampi(int(spec.get("floors", 1)), 1, 2)
 	var wing_w: float = clampf(float(spec.get("wing_width_m", width_x * 0.46)), 2.0, 6.2)
 	var wing_d: float = clampf(float(spec.get("wing_depth_m", depth_z * 0.78)), 2.0, 5.8)
@@ -235,14 +245,14 @@ static func roof_label_zh(roof_type: String) -> String:
 
 
 static func compute_front_wall_local_z(spec: Dictionary, floor_idx: int = 0) -> float:
-	var depth_z: float = clampf(float(spec.get("depth_m", 3.2)), 2.2, 16.0)
+	var depth_z: float = _resolve_depth_z(spec)
 	var jetty: float = 0.28 if (floor_idx > 0 and bool(spec.get("jetty_2f", true))) else 0.0
 	return (depth_z + jetty) * 0.5
 
 
 static func compute_roof_surface_y(spec: Dictionary, local_x: float, local_z: float) -> float:
 	var width_x: float = clampf(float(spec.get("width_m", 4.0)), 2.0, 18.0)
-	var depth_z: float = clampf(float(spec.get("depth_m", 3.0)), 2.0, 16.0)
+	var depth_z: float = _resolve_depth_z(spec)
 	var floors: int = clampi(int(spec.get("floors", 1)), 1, 2)
 	var floor_h: float = clampf(float(spec.get("floor_height_m", 3.35)), 2.4, 4.8)
 	var plinth_h: float = clampf(float(spec.get("plinth_height_m", 0.68)), 0.16, 1.4)
@@ -308,7 +318,7 @@ static func compute_roof_surface_y(spec: Dictionary, local_x: float, local_z: fl
 
 static func compute_crown_placement(spec: Dictionary, crown_block: String, scale_f: float = 1.10) -> Dictionary:
 	var width_x: float = clampf(float(spec.get("width_m", 4.0)), 2.0, 18.0)
-	var depth_z: float = clampf(float(spec.get("depth_m", 3.0)), 2.0, 16.0)
+	var depth_z: float = _resolve_depth_z(spec)
 	var floors: int = clampi(int(spec.get("floors", 1)), 1, 2)
 	var floor_h: float = clampf(float(spec.get("floor_height_m", 3.35)), 2.4, 4.8)
 	var plinth_h: float = clampf(float(spec.get("plinth_height_m", 0.68)), 0.16, 1.4)
@@ -370,7 +380,7 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 	root.rotation_degrees.y = float(spec.get("rot_y", 0.0))
 
 	var width_x: float = clampf(float(spec.get("width_m", 4.0)), 2.0, 18.0)
-	var depth_z: float = clampf(float(spec.get("depth_m", 3.0)), 2.0, 16.0)
+	var depth_z: float = _resolve_depth_z(spec)
 	var floors: int = clampi(int(spec.get("floors", 1)), 1, 2)
 	var floor_h: float = clampf(float(spec.get("floor_height_m", 3.35)), 2.4, 4.8)
 	var plinth_h: float = clampf(float(spec.get("plinth_height_m", 0.68)), 0.16, 1.4)
@@ -572,9 +582,9 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 			uv_wall, uv_trim, uv_accent, uv_roof, uv_roof_alt, uv_plinth_a, uv_plinth_b, uv_void,
 			bool(spec.get("skip_facade_windows", false))
 		)
+	var stair_on_left: bool = false
 	if has_ext_stair:
 		var w_mode_st: String = String(wing_info.get("mode", "none"))
-		var stair_on_left: bool = false
 		if w_mode_st == "right_l":
 			stair_on_left = true
 		elif w_mode_st == "left_l":
@@ -583,7 +593,7 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 			stair_on_left = (String(spec.get("stair_side", "")) == "left")
 		var stair_target_y: float = (cur_y + 0.06) if (roof_type == "flat_parapet" and floors == 1) else (plinth_h + floor_h * 0.88)
 		_build_exterior_stair_mesh(
-			st, null if ghost_mode else root, bldg_id, width_x, depth_z, stair_on_left, stair_target_y,
+			st, null if ghost_mode else root, bldg_id, top_w, depth_z, stair_on_left, stair_target_y,
 			uv_trim, uv_accent, uv_plinth_a, uv_plinth_b, clampf(float(spec.get("stair_width_m", 0.94)), 0.94, 2.60)
 		)
 
@@ -598,8 +608,27 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 
 	# 4. 真实 3D 物理碰撞体积挂载 (幽灵预览态跳过全部 StaticBody3D 碰撞体，防止放置射线自遮挡!)
 	if not ghost_mode:
-		_add_bldg_collider(root, "RoofSurface", Vector3(top_w * 0.90, 0.24, top_d * 0.90), Vector3(0.0, roof_walk_y - 0.10, 0.0), 4, bldg_id, "roof", "")
 		var solid_mask: int = 1 | 32
+		# 仅平顶露台与穹顶露台挂 Layer 4 可行走屋面；斜坡屋顶改挂 Layer 1 | 32 防止悬空可行走面!
+		var is_walkable_roof: bool = roof_type in ["flat_parapet", "dome_kasbah"]
+		var roof_layer_bits: int = 4 if is_walkable_roof else solid_mask
+		_add_bldg_collider(root, "RoofSurface", Vector3(top_w * 0.90, 0.24, top_d * 0.90), Vector3(0.0, roof_walk_y - 0.10, 0.0), roof_layer_bits, bldg_id, "roof", "")
+		if is_walkable_roof:
+			var par_col_h: float = 0.58 if roof_type == "dome_kasbah" else clampf(roof_h * 0.42, 0.52, 0.95)
+			var par_hx: float = top_w * 0.5 + 0.08
+			var par_hz: float = top_d * 0.5 + 0.08
+			var par_t: float = 0.22
+			var par_cy: float = cur_y + par_col_h * 0.5
+			_add_bldg_collider(root, "ParapetFront", Vector3(top_w + 0.16, par_col_h, par_t), Vector3(0.0, par_cy, par_hz - par_t * 0.5), solid_mask, bldg_id, "parapet", "")
+			_add_bldg_collider(root, "ParapetBack", Vector3(top_w + 0.16, par_col_h, par_t), Vector3(0.0, par_cy, -par_hz + par_t * 0.5), solid_mask, bldg_id, "parapet", "")
+			if not (has_ext_stair and stair_on_left and roof_type == "flat_parapet" and floors == 1):
+				_add_bldg_collider(root, "ParapetLeft", Vector3(par_t, par_col_h, top_d + 0.16), Vector3(-par_hx + par_t * 0.5, par_cy, 0.0), solid_mask, bldg_id, "parapet", "")
+			if not (has_ext_stair and (not stair_on_left) and roof_type == "flat_parapet" and floors == 1):
+				_add_bldg_collider(root, "ParapetRight", Vector3(par_t, par_col_h, top_d + 0.16), Vector3(par_hx - par_t * 0.5, par_cy, 0.0), solid_mask, bldg_id, "parapet", "")
+			if roof_type == "dome_kasbah":
+				var dom_h_c: float = roof_h * 1.12
+				var dom_w_c: float = minf(top_w, top_d) * 0.72
+				_add_bldg_collider(root, "DomeDrumSolid", Vector3(dom_w_c, dom_h_c, dom_w_c), Vector3(0.0, cur_y + dom_h_c * 0.5 + 0.08, 0.0), solid_mask, bldg_id, "roof", "")
 		if not portal_to.is_empty():
 			var door_w: float = clampf(width_x * 0.42, 1.75, 2.45)
 			var door_h: float = minf(floor_h * 0.82, 2.65)
@@ -1023,7 +1052,8 @@ static func _add_bldg_collider(parent: Node3D, cname: String, size: Vector3, cen
 	sb.set_meta("is_parametric_bldg", true)
 	sb.set_meta("bldg_id", bldg_id)
 	sb.set_meta("bldg_face", face_tag)
-	sb.set_meta("surface_kind", "wall" if (layer_bits & 2) != 0 else "roof")
+	var surf_k: String = "wall" if (layer_bits & 2) != 0 else (face_tag if not face_tag.is_empty() else "roof")
+	sb.set_meta("surface_kind", surf_k)
 	if not portal_to.is_empty():
 		sb.set_meta("portal_to", portal_to)
 	var cs: CollisionShape3D = CollisionShape3D.new()
@@ -1036,7 +1066,21 @@ static func _add_bldg_collider(parent: Node3D, cname: String, size: Vector3, cen
 
 
 static func _add_box(st: SurfaceTool, size: Vector3, center: Vector3, uv: Vector2) -> void:
-	_add_tilted_box(st, size, center, Vector3.ZERO, uv)
+	var hx: float = size.x * 0.5
+	var hy: float = size.y * 0.5
+	var hz: float = size.z * 0.5
+	var x0: float = center.x - hx
+	var x1: float = center.x + hx
+	var y0: float = center.y - hy
+	var y1: float = center.y + hy
+	var z0: float = center.z - hz
+	var z1: float = center.z + hz
+	_emit_quad(st, Vector3(x0, y1, z0), Vector3(x1, y1, z0), Vector3(x1, y1, z1), Vector3(x0, y1, z1), Vector3.UP, uv)
+	_emit_quad(st, Vector3(x0, y0, z1), Vector3(x1, y0, z1), Vector3(x1, y0, z0), Vector3(x0, y0, z0), Vector3.DOWN, uv)
+	_emit_quad(st, Vector3(x0, y0, z1), Vector3(x0, y1, z1), Vector3(x1, y1, z1), Vector3(x1, y0, z1), Vector3.BACK, uv)
+	_emit_quad(st, Vector3(x1, y0, z0), Vector3(x1, y1, z0), Vector3(x0, y1, z0), Vector3(x0, y0, z0), Vector3.FORWARD, uv)
+	_emit_quad(st, Vector3(x1, y0, z1), Vector3(x1, y1, z1), Vector3(x1, y1, z0), Vector3(x1, y0, z0), Vector3.RIGHT, uv)
+	_emit_quad(st, Vector3(x0, y0, z0), Vector3(x0, y1, z0), Vector3(x0, y1, z1), Vector3(x0, y0, z1), Vector3.LEFT, uv)
 
 
 static func _add_tilted_box(st: SurfaceTool, size: Vector3, center: Vector3, rot_rad: Vector3, uv: Vector2) -> void:

@@ -37,6 +37,12 @@ var per_page := 6
 var records: Array = []
 var cached := {}
 var last_serial := -1
+var is_open: bool = false
+var _closing: bool = false
+var _cached_full_i: int = -1
+var _cached_ener_i: int = -1
+var _cached_mode: String = ""
+var _cached_scope: String = ""
 
 var _ui_tier: int = M.TIER_DESKTOP
 var _header_h: float = 40.0
@@ -56,33 +62,66 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	close.pressed.connect(_request_close)
 	prev.pressed.connect(func() -> void: _turn(-1))
 	next.pressed.connect(func() -> void: _turn(1))
 	scope_btn.pressed.connect(_cycle_scope)
 	nap.pressed.connect(func() -> void:
+		if not is_open or _closing or _current_scope() == "starter_uchi":
+			return
 		if kernel == null or kernel.villagers == null or kernel.villagers.life == null:
 			return
 		_rest("rest" if kernel.villagers.life.mode == "awake" else "awake")
 	)
-	sleep.pressed.connect(func() -> void: _rest("sleep"))
+	sleep.pressed.connect(func() -> void:
+		if not is_open or _closing or _current_scope() == "starter_uchi":
+			return
+		_rest("sleep")
+	)
 	resized.connect(_layout)
 
 
 func open(k: Node) -> void:
 	kernel = k
 	page = 0
+	is_open = true
+	_closing = false
+	last_serial = -1
+	_cached_scope = ""
 	show()
-	_refresh()
+	_refresh(true)
+	set_process(DisplayServer.get_name() != "headless")
 	IsleMotionScript.animate_modal_open(self, 0.165)
 	ValleyPocketUiTheme.play_sfx("open", self)
 
 
+func close_immediate() -> void:
+	is_open = false
+	_closing = false
+	set_process(false)
+	if has_meta("_isle_motion_tw"):
+		var tw: Variant = get_meta("_isle_motion_tw")
+		if tw is Tween and (tw as Tween).is_valid():
+			(tw as Tween).kill()
+	if has_meta("_isle_motion_prev_mf"):
+		mouse_filter = int(get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
+		remove_meta("_isle_motion_prev_mf")
+	scale = Vector2.ONE
+	modulate.a = 1.0
+	hide()
+
+
 func _request_close() -> void:
-	if not visible:
+	if not is_open or _closing:
 		return
+	is_open = false
+	_closing = true
+	set_process(false)
 	ValleyPocketUiTheme.play_sfx("close", self)
-	IsleMotionScript.animate_modal_close(self)
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		_closing = false
+	)
 
 
 func _rest(mode: String) -> void:
@@ -90,15 +129,26 @@ func _rest(mode: String) -> void:
 		return
 	var res: Dictionary = kernel.hero_life.request_rest(kernel, mode)
 	if res.ok:
-		hide()
+		close_immediate()
 	else:
 		kernel.ui_root.show_toast("现在不方便休息")
 
 
 func _process(_delta: float) -> void:
-	if visible and kernel != null and kernel.villagers != null and kernel.villagers.life != null:
-		if cached != kernel.villagers.life.body() or last_serial != kernel.villagers.life.serial:
-			_refresh()
+	if not is_open or _closing or not visible:
+		set_process(false)
+		return
+	if kernel == null or kernel.villagers == null or kernel.villagers.life == null:
+		return
+	var life: Variant = kernel.villagers.life
+	var cur_serial := int(life.serial)
+	var full_i := clampi(roundi(float(life.fullness)), 0, 100)
+	var ener_i := clampi(roundi(float(life.energy)), 0, 100)
+	var mode_s := String(life.mode)
+	if cur_serial != last_serial:
+		_refresh(true)
+	elif full_i != _cached_full_i or ener_i != _cached_ener_i or mode_s != _cached_mode:
+		_refresh(false)
 
 
 func _current_scope() -> String:
@@ -109,16 +159,22 @@ func _cycle_scope() -> void:
 	scope_idx = posmod(scope_idx + 1, SCOPE_MODES.size())
 	page = 0
 	ValleyPocketUiTheme.play_sfx("tab", self)
-	_refresh()
+	_refresh(true)
 
 
-func _refresh() -> void:
+func _refresh(reload_records: bool = true) -> void:
 	if kernel == null or kernel.villagers == null or kernel.villagers.life == null:
 		return
-	last_serial = kernel.villagers.life.serial
+	var life: Variant = kernel.villagers.life
 	var sc := _current_scope()
-	records = kernel.villagers.life.recent("" if sc == "all" else sc)
-	cached = kernel.villagers.life.body()
+	if reload_records or last_serial != int(life.serial) or _cached_scope != sc:
+		last_serial = int(life.serial)
+		_cached_scope = sc
+		records = life.recent("" if sc == "all" else sc)
+	_cached_full_i = clampi(roundi(float(life.fullness)), 0, 100)
+	_cached_ener_i = clampi(roundi(float(life.energy)), 0, 100)
+	_cached_mode = String(life.mode)
+	cached = {"fullness": _cached_full_i, "energy": _cached_ener_i, "mode": _cached_mode, "home_rest": bool(life.home_rest)}
 	_layout()
 
 
@@ -181,10 +237,12 @@ func _layout() -> void:
 	scope_btn.display_label = String(SCOPE_LABELS.get(sc_now, "主角"))
 	scope_btn.queue_redraw()
 
-	# Footer Group C: Rest Actions ([休息] 8px [睡觉]) anchored right
+	# Footer Group C: Hero Rest Actions ([休息] 8px [睡觉]) anchored right (hidden on Partner tab!)
 	var cur_mode := String(cached.get("mode", "awake"))
+	var show_hero_rest := (sc_now != "starter_uchi")
 	var act_w := 84.0 if is_desk else 76.0
-	sleep.visible = cur_mode == "awake"
+	sleep.visible = show_hero_rest and cur_mode == "awake"
+	nap.visible = show_hero_rest
 	sleep.set_key_size(Vector2(act_w, footer_h))
 	nap.set_key_size(Vector2(act_w, footer_h))
 	sleep.position = Vector2(roundf(card.end.x - pad - act_w), footer_y)
@@ -201,7 +259,7 @@ func _layout() -> void:
 
 
 func _gui_input(event: InputEvent) -> void:
-	if not visible:
+	if not is_open or _closing or not visible:
 		return
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -215,16 +273,39 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not visible:
+	if not is_open or _closing or not visible:
 		return
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		var vp := get_viewport()
+		if vp != null:
+			var fo := vp.gui_get_focus_owner()
+			if fo is LineEdit or fo is TextEdit:
+				return
 		var kc := (event as InputEventKey).keycode
 		if kc == KEY_LEFT or kc == KEY_A:
 			_turn(-1)
-			get_viewport().set_input_as_handled()
+			if vp != null:
+				vp.set_input_as_handled()
 		elif kc == KEY_RIGHT or kc == KEY_D:
 			_turn(1)
-			get_viewport().set_input_as_handled()
+			if vp != null:
+				vp.set_input_as_handled()
+
+
+func _partner_ai_online() -> bool:
+	if kernel != null and kernel.get("resident_gateway") != null and kernel.resident_gateway.has_method("is_resident_ai_online"):
+		return bool(kernel.resident_gateway.call("is_resident_ai_online", "starter_uchi"))
+	return false
+
+
+func _partner_activity_label() -> String:
+	if _partner_ai_online():
+		return "在线协作"
+	if kernel != null and kernel.get("autonomy") != null and kernel.autonomy.has_method("get_activity_label"):
+		var s := String(kernel.autonomy.call("get_activity_label", "starter_uchi", false))
+		if not s.is_empty():
+			return s.replace("海岛", "家园")
+	return "家园漫步"
 
 
 func _draw() -> void:
@@ -239,8 +320,22 @@ func _draw() -> void:
 
 	var is_desk := (_ui_tier == M.TIER_DESKTOP)
 	var pad := M.SP_16 if is_desk else M.SP_12
+	var sc_draw := _current_scope()
+	var is_partner_tab := (sc_draw == "starter_uchi")
 	var cur_mode := String(cached.get("mode", "awake"))
-	var meta: Dictionary = MODE_META.get(cur_mode, MODE_META["awake"]) as Dictionary
+	var meta: Dictionary
+	if is_partner_tab:
+		var p_on := _partner_ai_online()
+		meta = {
+			"label": "在线协作" if p_on else "自主生活",
+			"bg": Color("#EDF6EE") if p_on else Color("#FAF3DF"),
+			"bd": Color("#88C499") if p_on else Color("#DFB553"),
+			"fg": Color("#26754B") if p_on else Color("#7A591E"),
+			"led": Color("#4FD07A") if p_on else Color("#E6B84C"),
+			"hi": Color("#D8FFE4") if p_on else Color("#FFF7CC"),
+		}
+	else:
+		meta = MODE_META.get(cur_mode, MODE_META["awake"]) as Dictionary
 	var st_lbl := String(meta["label"])
 	var st_w := roundf(M.measure_text_px(st_lbl, 12) + 28.0)
 	var st_h := 22.0 if is_desk else 20.0
@@ -262,8 +357,7 @@ func _draw() -> void:
 	var partner_nm: String = String(kernel.db.get_npc_name("starter_uchi")).strip_edges() if (kernel != null and kernel.get("db") != null) else ""
 	if partner_nm.is_empty():
 		partner_nm = "搭档"
-	var sc_draw := _current_scope()
-	var title := "%s的状态" % pname if sc_draw == "clover" else ("%s的状态" % partner_nm if sc_draw == "starter_uchi" else "共同状态")
+	var title := "%s的状态" % pname if sc_draw == "clover" else ("%s的状态" % partner_nm if is_partner_tab else "共同状态")
 	var title_w := maxf(48.0, st_r.position.x - hx - 8.0)
 	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(card.position.y, _header_h, 12)), M.fit_text_px(title, title_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 
@@ -273,31 +367,56 @@ func _draw() -> void:
 	M.draw_text(self, f, Vector2(st_r.position.x + 17.0, M.text_baseline_y(st_r.position.y, st_h, 12)), st_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, meta["fg"] as Color)
 	M.draw_engraved_groove(self, card.position.x + pad, roundf(card.position.y + _header_h), card.size.x - pad * 2.0)
 
-	# Two Cozy Hardware Vital KPI Cards (Fullness & Energy w/ 10-segment LCD meters)
+	# Two Cozy Hardware Vital/Status KPI Cards (Partner real status vs Hero vitals!)
 	var k_gap := M.SP_12 if is_desk else M.SP_8
 	var half_w := floorf((_kpi_rect.size.x - k_gap) * 0.5)
-	for i in range(2):
-		var kr := Rect2(roundf(_kpi_rect.position.x + float(i) * (half_w + k_gap)), _kpi_rect.position.y, half_w, _kpi_rect.size.y)
-		M.draw_cozy_card(self, kr, Color("#F8F4E7"), Color("#D6CCB6"), Color("#DDD5C4"), 3.0)
-		var val := clampi(roundi(float(cached.get("fullness", 100.0) if i == 0 else cached.get("energy", 100.0))), 0, 100)
-		var ic_name := "apple" if i == 0 else "sparkle"
-		var ic := M.get_duotone_icon(ic_name, 12, false)
-		var kx := kr.position.x + 8.0
-		if ic != null:
-			draw_texture(ic, Vector2(kx, roundf(kr.position.y + (kr.size.y - 12.0) * 0.5)))
-			kx += 16.0
-		var lbl := "饱腹" if i == 0 else "精力"
-		M.draw_text(self, f, Vector2(kx, M.text_baseline_y(kr.position.y, kr.size.y, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-		var val_s := "%d" % val
-		var val_w := 28.0
-		var meter_x := kx + 32.0
-		var meter_w := maxf(36.0, kr.end.x - val_w - 10.0 - meter_x)
-		var meter_h := 11.0 if is_desk else 10.0
-		var fill_c := Color("#E48050") if i == 0 else M.COL_METER
-		if val <= 25:
-			fill_c = M.COL_DANGER
-		M.draw_segmented_meter(self, Rect2(meter_x, roundf(kr.position.y + (kr.size.y - meter_h) * 0.5), meter_w, meter_h), float(val) / 100.0, 10, fill_c)
-		M.draw_text(self, f, Vector2(kr.end.x - val_w - 6.0, M.text_baseline_y(kr.position.y, kr.size.y, 12)), val_s, HORIZONTAL_ALIGNMENT_RIGHT, val_w, 12, M.COL_INK_DEEP)
+	if is_partner_tab:
+		var act_lbl := _partner_activity_label()
+		var cabin_stat := "已记 %d 条" % records.size()
+		if kernel != null and kernel.villagers != null and kernel.villagers.cabin != null:
+			var cab: Variant = kernel.villagers.cabin
+			var stock_n := (cab.stock as Dictionary).size() if cab.get("stock") is Dictionary else 0
+			var wh_n := (cab.warehouse as Dictionary).size() if cab.get("warehouse") is Dictionary else 0
+			cabin_stat = "在架 %d · 仓库 %d" % [stock_n, wh_n]
+		var p_cards := [
+			{"ic": "sun", "lbl": "当前", "val": act_lbl},
+			{"ic": "shop", "lbl": "小屋", "val": cabin_stat},
+		]
+		for i in range(2):
+			var kr := Rect2(roundf(_kpi_rect.position.x + float(i) * (half_w + k_gap)), _kpi_rect.position.y, half_w, _kpi_rect.size.y)
+			M.draw_cozy_card(self, kr, Color("#F8F4E7"), Color("#D6CCB6"), Color("#DDD5C4"), 3.0)
+			var pc: Dictionary = p_cards[i]
+			var ic := M.get_duotone_icon(String(pc["ic"]), 12, false)
+			var kx := kr.position.x + 8.0
+			if ic != null:
+				draw_texture(ic, Vector2(kx, roundf(kr.position.y + (kr.size.y - 12.0) * 0.5)))
+				kx += 16.0
+			M.draw_text(self, f, Vector2(kx, M.text_baseline_y(kr.position.y, kr.size.y, 12)), String(pc["lbl"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			var vx := kx + 32.0
+			M.draw_text(self, f, Vector2(vx, M.text_baseline_y(kr.position.y, kr.size.y, 12)), M.fit_text_px(String(pc["val"]), maxf(36.0, kr.end.x - vx - 8.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	else:
+		for i in range(2):
+			var kr := Rect2(roundf(_kpi_rect.position.x + float(i) * (half_w + k_gap)), _kpi_rect.position.y, half_w, _kpi_rect.size.y)
+			M.draw_cozy_card(self, kr, Color("#F8F4E7"), Color("#D6CCB6"), Color("#DDD5C4"), 3.0)
+			var val := clampi(roundi(float(cached.get("fullness", 100.0) if i == 0 else cached.get("energy", 100.0))), 0, 100)
+			var ic_name := "apple" if i == 0 else "sparkle"
+			var ic := M.get_duotone_icon(ic_name, 12, false)
+			var kx := kr.position.x + 8.0
+			if ic != null:
+				draw_texture(ic, Vector2(kx, roundf(kr.position.y + (kr.size.y - 12.0) * 0.5)))
+				kx += 16.0
+			var lbl := "饱腹" if i == 0 else "精力"
+			M.draw_text(self, f, Vector2(kx, M.text_baseline_y(kr.position.y, kr.size.y, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+			var val_s := "%d" % val
+			var val_w := 28.0
+			var meter_x := kx + 32.0
+			var meter_w := maxf(36.0, kr.end.x - val_w - 10.0 - meter_x)
+			var meter_h := 11.0 if is_desk else 10.0
+			var fill_c := Color("#E48050") if i == 0 else M.COL_METER
+			if val <= 25:
+				fill_c = M.COL_DANGER
+			M.draw_segmented_meter(self, Rect2(meter_x, roundf(kr.position.y + (kr.size.y - meter_h) * 0.5), meter_w, meter_h), float(val) / 100.0, 10, fill_c)
+			M.draw_text(self, f, Vector2(kr.end.x - val_w - 6.0, M.text_baseline_y(kr.position.y, kr.size.y, 12)), val_s, HORIZONTAL_ALIGNMENT_RIGHT, val_w, 12, M.COL_INK_DEEP)
 
 	# Recessed Dot-Matrix LCD Status & Activity Feed
 	M.draw_lcd_screen(self, _paper_rect, false, true)
@@ -339,7 +458,8 @@ func _draw() -> void:
 	M.draw_lcd_screen(self, _page_lcd_rect, false, false)
 	M.draw_text(self, f, Vector2(_page_lcd_rect.position.x, M.text_baseline_y(_page_lcd_rect.position.y, _page_lcd_rect.size.y, 12)), "%d / %d" % [page + 1, pages], HORIZONTAL_ALIGNMENT_CENTER, _page_lcd_rect.size.x, 12, M.COL_SCREEN_INK)
 	var hint_x := scope_btn.position.x + scope_btn.size.x + 10.0
-	var hint_w := nap.position.x - hint_x - 10.0
+	var hint_right := nap.position.x if nap.visible else (card.end.x - pad)
+	var hint_w := hint_right - hint_x - 10.0
 	if hint_w >= 64.0:
-		var rest_hint := "实时恢复精力" if cur_mode == "awake" else "恢复中 · 顶部可随时唤醒"
+		var rest_hint := ("搭档自主安排日常" if is_partner_tab else ("实时恢复精力" if cur_mode == "awake" else "恢复中 · 顶部可随时唤醒"))
 		M.draw_text(self, f, Vector2(hint_x, M.text_baseline_y(_page_lcd_rect.position.y, _page_lcd_rect.size.y, 12)), M.fit_text_px(rest_hint, hint_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)

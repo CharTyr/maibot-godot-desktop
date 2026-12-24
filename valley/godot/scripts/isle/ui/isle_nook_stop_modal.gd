@@ -369,12 +369,20 @@ func _gui_input(event: InputEvent) -> void:
 					abd_deposit_requested.emit(10000)
 				elif aid == "dep_all":
 					var max_dep := mini(wallet.pocket_bells, IsleWalletScript.ABD_CAP - wallet.abd_bells) if wallet != null else 0
-					abd_deposit_requested.emit(max_dep)
+					if max_dep > 0:
+						abd_deposit_requested.emit(max_dep)
+					else:
+						ValleyPocketUiTheme.play_sfx("deny", self)
+						set_feedback("暂无可存入的 G", true)
 				elif aid == "wd_10k":
 					abd_withdraw_requested.emit(10000)
 				elif aid == "wd_all":
 					var max_wd := mini(wallet.abd_bells, IsleWalletScript.POCKET_BELLS_CAP - wallet.pocket_bells) if wallet != null else 0
-					abd_withdraw_requested.emit(max_wd)
+					if max_wd > 0:
+						abd_withdraw_requested.emit(max_wd)
+					else:
+						ValleyPocketUiTheme.play_sfx("deny", self)
+						set_feedback("暂无可取出的 G", true)
 				accept_event()
 				return
 		var needs_reloc := _needs_relocation_fee()
@@ -382,7 +390,14 @@ func _gui_input(event: InputEvent) -> void:
 			for lb in _loan_btns:
 				if (lb["rect"] as Rect2).has_point(mp):
 					var amt := int(lb["amount"])
-					var pay_v := mini(home.loan_balance, wallet.abd_bells if wallet != null else 0) if amt < 0 else mini(amt, mini(home.loan_balance, wallet.abd_bells if wallet != null else 0))
+					var is_all := (amt < 0)
+					var abd_b := wallet.abd_bells if wallet != null else 0
+					var can_l := abd_b > 0 and (is_all or abd_b >= mini(amt, home.loan_balance))
+					if not can_l:
+						ValleyPocketUiTheme.play_sfx("deny", self)
+						accept_event()
+						return
+					var pay_v := mini(home.loan_balance, abd_b) if is_all else mini(amt, mini(home.loan_balance, abd_b))
 					if pay_v > 0:
 						pay_loan_requested.emit(pay_v)
 					else:
@@ -404,6 +419,8 @@ func _draw() -> void:
 	if not is_open or db == null or wallet == null or nook_stop == null:
 		return
 	_compute_layout()
+	if _action_btns.is_empty():
+		return
 	var f := M.get_body_font()
 	if f == null:
 		return

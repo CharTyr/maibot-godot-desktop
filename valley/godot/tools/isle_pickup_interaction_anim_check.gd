@@ -28,10 +28,33 @@ func _run() -> void:
 	_verify_item_transfer_arcs()
 	_verify_outdoor_and_indoor_gameplay_triggers()
 
-	k.queue_free()
+	if k != null and is_instance_valid(k):
+		k.shutdown_kernel()
+		root.remove_child(k)
+		k.free()
+	_rm_tree(path)
 	await process_frame
 	print("[SUMMARY] pickup_interaction_anim passed=%d failed=%d" % [passed, failed])
 	quit(1 if failed else 0)
+
+
+static func _rm_tree(abs_dir: String) -> void:
+	if abs_dir.is_empty() or not DirAccess.dir_exists_absolute(abs_dir):
+		return
+	var d := DirAccess.open(abs_dir)
+	if d != null:
+		d.list_dir_begin()
+		var fn := d.get_next()
+		while not fn.is_empty():
+			if fn != "." and fn != "..":
+				var child := abs_dir.path_join(fn)
+				if d.current_is_dir():
+					_rm_tree(child)
+				else:
+					DirAccess.remove_absolute(child)
+			fn = d.get_next()
+		d.list_dir_end()
+	DirAccess.remove_absolute(abs_dir)
 
 
 func _verify_rig_choreography_and_hand_modes() -> void:
@@ -207,6 +230,8 @@ func _verify_outdoor_and_indoor_gameplay_triggers() -> void:
 		var d_gp: Dictionary = k.tile_map.get_ground_placement_at(test_c.x, test_c.y)
 		if not d_gp.is_empty():
 			k.tile_map.remove_placement(String(d_gp.get("id", "")))
+	else:
+		check(false, "skipped eat/drop animation assertions because apple slot was missing")
 
 	# 5. Tree shake (player & Resident Agent) -> shake_tree
 	var tree_c := Vector2i(-1, -1)
@@ -215,6 +240,7 @@ func _verify_outdoor_and_indoor_gameplay_triggers() -> void:
 		if String(pd.get("kind", "")) in ["hardwood_tree", "cedar_tree", "fruit_tree"]:
 			tree_c = Vector2i(int(pd["cx"]), int(pd["cz"]))
 			break
+	check(tree_c.x >= 0, "found tree for shake_tree animation check")
 	if tree_c.x >= 0:
 		actor.last_tool_action_recorded = ""
 		k._last_context_target = {"kind": "tree", "cell": tree_c}
@@ -223,12 +249,17 @@ func _verify_outdoor_and_indoor_gameplay_triggers() -> void:
 
 		var partner_lease := login("starter_uchi", 10)
 		var partner_actor := k.world_props.get_npc_actor("starter_uchi")
+		check(partner_actor != null, "partner actor present for agent shake_tree check")
 		if partner_actor != null:
 			partner_actor.last_tool_action_recorded = ""
 			var ag_sh := submit(partner_lease, "shake_tree", {}, "ag_shake_1")
 			check(bool(ag_sh.get("ok", false)) and partner_actor.last_tool_action_recorded == "shake_tree",
 				"Resident Agent shake_tree triggers shake_tree on partner actor", [ag_sh, partner_actor.last_tool_action_recorded])
+		else:
+			check(false, "skipped agent shake_tree assertion because partner_actor was null")
 		k.resident_gateway._handle_release(partner_lease, "starter_uchi", {"lease_id": partner_lease.lease_id}, Time.get_ticks_msec())
+	else:
+		check(false, "skipped player and agent tree shake assertions because no tree was found")
 
 	# 6. Outdoor furniture place & stow -> place_item & pickup_surface
 	k.pockets.add_item("camp_lantern", 1)
@@ -237,19 +268,28 @@ func _verify_outdoor_and_indoor_gameplay_triggers() -> void:
 		if String(k.pockets.get_slot(si).get("id", "")) == "camp_lantern":
 			lan_slot = si
 			break
+	check(lan_slot >= 0, "camp_lantern in pocket for outdoor place/stow check")
 	if lan_slot >= 0:
 		actor.last_tool_action_recorded = ""
 		k._on_outdoor_place_committed(lan_slot, test_c, 0)
 		check(actor.last_tool_action_recorded == "place_item", "outdoor furniture placement triggers place_item", actor.last_tool_action_recorded)
 		var pl_f: Dictionary = k.tile_map.get_placement_at(test_c.x, test_c.y)
+		check(not pl_f.is_empty(), "outdoor camp_lantern placement exists for stow check")
 		if not pl_f.is_empty():
 			actor.last_tool_action_recorded = ""
 			k._on_outdoor_stow_committed(String(pl_f.get("id", "")))
 			check(actor.last_tool_action_recorded == "pickup_surface", "outdoor furniture stow triggers pickup_surface", actor.last_tool_action_recorded)
+		else:
+			check(false, "skipped outdoor furniture stow assertion because placement was missing")
+	else:
+		check(false, "skipped outdoor furniture place/stow assertions because camp_lantern slot was missing")
 
 	# 7. Cutaway interior door, lamp toggle & furniture stow -> interact_touch & pickup_surface
+	check(k.home.stage == 0, "fresh slot starts at tent stage 0 before house upgrade", k.home.stage)
 	if k.home.stage == 0:
 		check(k.home.request_house_upgrade(k.onboarding, true, k.tile_map).ok, "upgrade tent to house stage 1")
+	else:
+		check(false, "unexpected starting home stage before upgrade", k.home.stage)
 	actor.last_tool_action_recorded = ""
 	check(k.enter_player_home("main").ok, "enter player home")
 	check(actor.last_tool_action_recorded == "interact_touch", "entering home plays door interact_touch", actor.last_tool_action_recorded)
@@ -258,6 +298,7 @@ func _verify_outdoor_and_indoor_gameplay_triggers() -> void:
 		if String(k.pockets.get_slot(si).get("id", "")) == "camp_lantern":
 			lan_slot = si
 			break
+	check(lan_slot >= 0, "camp_lantern returned to pocket for indoor place/toggle/stow check")
 	if lan_slot >= 0:
 		actor.last_tool_action_recorded = ""
 		k._on_interior_op({"kind": "place", "room_id": "main", "source": "pocket", "source_idx": lan_slot, "x2": 0, "z2": 0, "rot": 0})
@@ -267,6 +308,7 @@ func _verify_outdoor_and_indoor_gameplay_triggers() -> void:
 			if String((it_v as Dictionary).get("id", "")) == "camp_lantern":
 				placed_uid = String((it_v as Dictionary).get("uid", ""))
 				break
+		check(not placed_uid.is_empty(), "placed indoor camp_lantern uid found for lamp toggle and stow")
 		if not placed_uid.is_empty():
 			actor.last_tool_action_recorded = ""
 			k._handle_indoor_furniture_interact({"uid": placed_uid, "sub": "toggle_light"})
@@ -274,12 +316,17 @@ func _verify_outdoor_and_indoor_gameplay_triggers() -> void:
 			actor.last_tool_action_recorded = ""
 			k._on_interior_op({"kind": "stow", "room_id": "main", "uid": placed_uid})
 			check(actor.last_tool_action_recorded == "pickup_surface", "stowing indoor furniture triggers pickup_surface", actor.last_tool_action_recorded)
+		else:
+			check(false, "skipped indoor lamp toggle/stow assertions because placed_uid was empty")
+	else:
+		check(false, "skipped indoor furniture animation assertions because camp_lantern slot was missing")
 	check(k.exit_interior().ok, "exit player home")
 
 	# 8. Partner Cabin physical display purchase -> pickup_surface + item arc!
 	k.wallet.credit_bells(25000)
 	CabinUi.enter(k)
 	check(k.interior_stage.is_active and k.interior_stage.site_id == k.Cabin.SITE, "entered Partner Cabin")
+	check(k.switch_interior_room("left").ok, "entered Partner Cabin furniture showroom")
 	var buy_target := {}
 	for it_v in k.interior_stage.get_room_items():
 		var it := it_v as Dictionary
@@ -288,9 +335,12 @@ func _verify_outdoor_and_indoor_gameplay_triggers() -> void:
 		if uid_s != "counter" and not bool(it.get("decor", false)) and not it.has("department") and k.villagers.cabin.stock.get(iid_s, "") == uid_s:
 			buy_target = {"id": iid_s, "uid": uid_s, "price": int(k.db.get_item(iid_s).get("buy_price", 100))}
 			break
+	check(not buy_target.is_empty(), "found purchasable Partner Cabin display item for purchase animation check")
 	if not buy_target.is_empty():
 		actor.last_tool_action_recorded = ""
 		CabinUi.trade(k, buy_target)
 		check(actor.last_tool_action_recorded == "pickup_surface" and String(actor.last_item_arc_info.get("item_id", "")) == String(buy_target["id"]),
 			"buying Partner Cabin display item triggers pickup_surface + item arc", [actor.last_tool_action_recorded, actor.last_item_arc_info])
+	else:
+		check(false, "skipped Partner Cabin display purchase animation assertion because buy_target was empty")
 	check(k.exit_interior().ok, "exit Partner Cabin")

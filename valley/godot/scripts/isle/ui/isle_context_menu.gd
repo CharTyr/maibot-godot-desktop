@@ -59,6 +59,7 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	resized.connect(func() -> void:
 		if not is_open:
 			return
@@ -117,6 +118,7 @@ func clear_hover_hint() -> void:
 func finish_animation_immediately() -> void:
 	_pop_elapsed = 2.0
 	_pop_animating = false
+	set_process(false)
 	queue_redraw()
 
 
@@ -147,6 +149,7 @@ func open_at(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary
 	_pop_animating = true
 	is_open = true
 	mouse_filter = Control.MOUSE_FILTER_PASS
+	set_process(true)
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
 
@@ -335,10 +338,11 @@ func _draw_ticket(f: Font) -> void:
 	else:
 		M.draw_badge_pill(self, bal_r, "alert", bal_text, Color("#FCECE8"), Color("#DDA092"), M.COL_DANGER, false)
 	if _row_rects.size() >= 2:
+		var sec_r := _row_rects[1]
 		var sec_prs := enabled and _kstate.is_pressed("row_1")
 		var sec_hov := enabled and (_kstate.is_hovered("row_1") or _hover_row == 1)
-		var sec_lbl := "入柜" if left_btn.size.x < 62.0 else "收入衣柜"
-		M.draw_icon_keycap(self, left_btn, "", sec_lbl, "normal" if enabled else "locked", sec_prs, sec_hov)
+		var sec_lbl := "入柜" if sec_r.size.x < 62.0 else "收入衣柜"
+		M.draw_icon_keycap(self, sec_r, "", sec_lbl, "normal" if enabled else "locked", sec_prs, sec_hov)
 	var cta_pressed := enabled and _kstate.is_pressed("row_0")
 	var cta_hovered := enabled and (_kstate.is_hovered("row_0") or _hover_row == 0)
 	var prim_lbl := ("穿上买下" if _row_rects.size() >= 2 else "买下") if enabled else status
@@ -431,6 +435,7 @@ func close_menu(play_sfx: bool = false) -> void:
 		ValleyPocketUiTheme.play_sfx("close", self)
 	is_open = false
 	_pop_animating = false
+	set_process(false)
 	_kstate.reset(self)
 	if not _ticket.is_empty():
 		_apply_cursor_shape(DisplayServer.CURSOR_ARROW)
@@ -449,11 +454,13 @@ func close_menu(play_sfx: bool = false) -> void:
 
 func _process(delta: float) -> void:
 	if not is_open or not _pop_animating:
+		set_process(false)
 		return
 	_pop_elapsed += delta
 	var total_dur := POP_ITEM_DUR_S + float(maxi(0, _actions.size() - 1)) * POP_STAGGER_S + 0.04
 	if _pop_elapsed >= total_dur:
 		_pop_animating = false
+		set_process(false)
 	queue_redraw()
 
 
@@ -519,6 +526,9 @@ func _input(event: InputEvent) -> void:
 			queue_redraw()
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
+		if mb.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN, MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT]:
+			_consume_event()
+			return
 		var mp := mb.position
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if not _ticket.is_empty():
@@ -567,7 +577,7 @@ func _input(event: InputEvent) -> void:
 					ticket_outside_clicked.emit(_ui_to_screen(mp))
 				return
 		close_menu(true)
-		if mb.button_index == MOUSE_BUTTON_LEFT:
+		if mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
 			_consume_event()
 
 

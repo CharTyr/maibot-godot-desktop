@@ -1,19 +1,15 @@
 extends SceneTree
-## M6 Headless Verification Part 1 (Hardened v2):
-## - Real v5-on-disk Save Boot -> Auto-Migration -> v6 Reload & Non-Empty M6 Reward Roundtrip
-## - P1-01 Golden Watering Can Progression Gate (excluded from bottles, balloons, empty pool, pocket card before 5★)
-## - Pure Integer Centi-Point 1-5 Star Island Eval + Exact Boundaries:
-##     * Dropped fences & player-dropped branches strictly count as clutter (P2-01)
-##     * Natural branches strictly exempt
-##     * Congestion exact boundary: 44/64 PASS vs 45/64 PENALTY
-##     * Tree cap exact boundary: 220 PASS vs 221 PENALTY
-##     * Weed scoring exact boundary: 100 (+30) vs 101 (+29) vs 130 (0)
-##     * First Golden Can claim rejected if stars drop 5★ -> 4★ before claim
-## - 5-Star Weekly Cliff-Edge Lily-of-the-Valley: 4-neighbor height drop, 7-day gate, 15-lily cap,
-##   rollback immune, trample immune, shovel uproot & indoor decor placement (P2-02)
+## M6 Headless Verification Part 1 (Hardened v3 — Ungraded Floral Ecology & v6-v8 Save Compat Shell):
+## - Real v5-on-disk Save Boot -> Auto-Migration -> current-version Reload & Non-Empty M6 Reward Roundtrip
+## - P1-01 Golden Watering Can Progression Gate (excluded from bottles, empty pool & pocket cards before thriving flora)
+## - Ungraded Thriving Floral Ecology (no 1-5★ rating or HHA scoring):
+##     * Natural fallen branches strictly exempt from clutter
+##     * Player-dropped clutter >15 pauses thriving floral state until tidied
+##     * Weekly cliff-edge Lily-of-the-Valley: 4-neighbor height drop, 7-day gate, 15-lily cap,
+##       rollback immune, trample immune, shovel uproot & indoor decor placement (P2-02)
 ## - P1-03 Transactional Flower Trample (session revision increments, read_only blocked, failed commit rolls back)
-## - P2-05 Pure Read-Only TownHall Rating Tab Draw (zero mutation!) & P1-06 Corrupt State Rejection
-## - Dual-Res (1320x828 & 540x360) Zero-Overflow UI Gate for Town Hall "rating" 5th Tab.
+## - P1-06 Backward-Compat Shell State Validation (`IsleIslandEval`, `IsleConcert`, `IsleHomeEval`)
+## - Dual-Res (1320x828 & 540x360) Zero-Overflow UI Gate confirming retired Town Hall "rating" tab is absent (4 tabs).
 
 const IsleKernelScript = preload("res://scripts/isle/core/isle_kernel.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
@@ -26,6 +22,35 @@ const IsleInteriorDecorUiScript = preload("res://scripts/isle/ui/isle_interior_d
 
 var _pass: int = 0
 var _fail: int = 0
+var _tmp_root: String = ""
+
+
+static func _rm_tree(abs_dir: String) -> void:
+	if abs_dir.is_empty() or not DirAccess.dir_exists_absolute(abs_dir):
+		return
+	var d := DirAccess.open(abs_dir)
+	if d != null:
+		d.list_dir_begin()
+		var fn := d.get_next()
+		while not fn.is_empty():
+			if fn != "." and fn != "..":
+				var child := abs_dir.path_join(fn)
+				if d.current_is_dir():
+					_rm_tree(child)
+				else:
+					DirAccess.remove_absolute(child)
+			fn = d.get_next()
+		d.list_dir_end()
+	DirAccess.remove_absolute(abs_dir)
+
+
+static func _teardown_kernel(k: Node) -> void:
+	if k != null and is_instance_valid(k):
+		if k.has_method("shutdown_kernel"):
+			k.call("shutdown_kernel")
+		if k.get_parent() != null:
+			k.get_parent().remove_child(k)
+		k.free()
 
 
 func _assert(cond: bool, msg: String) -> void:
@@ -41,8 +66,10 @@ func _init() -> void:
 
 
 func _run() -> void:
-	print("=== MaiValley ACNH M6 Island Rating, Lily-of-the-Valley & v6 Migration Check (v2) ===")
-	var tmp_root := "user://isle_m6_rating_test_%d_%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id()]
+	print("=== MaiValley M6 Ungraded Floral Ecology, Lily-of-the-Valley & Save Compat Check (v3) ===")
+	_tmp_root = OS.get_user_data_dir().path_join("isle_m6_rating_test_%d_%d" % [int(Time.get_unix_time_from_system()), Time.get_ticks_usec()])
+	DirAccess.make_dir_recursive_absolute(_tmp_root)
+	var tmp_root := _tmp_root
 
 	# 1. Save migration chain v1/v3/v4/v5 -> current & future_version rejection
 	var sv := IsleSaveScript.new(tmp_root)
@@ -80,8 +107,8 @@ func _run() -> void:
 	# 2. Boot kernel & test REAL v5 save on disk -> live boot migration -> v6 reload!
 	var kernel := IsleKernelScript.new()
 	root.add_child(kernel)
-	var bres := kernel.boot(null, PackedStringArray(["--isle-skip-onboarding", "--no-resident-gateway", "--isle-slot=m6_r1", "--isle-seed=20260601"]), tmp_root)
-	_assert(bool(bres.get("ok", false)), "Kernel boots cleanly for M6 rating check")
+	var bres := kernel.boot(null, PackedStringArray(["--isle-skip-onboarding", "--no-resident-gateway", "--isle-slot=m6_r1", "--isle-seed=20260601", "--isle-sim-utc=1781488800"]), tmp_root)
+	_assert(bool(bres.get("ok", false)), "Kernel boots cleanly for M6 ecology & compat check")
 	if not bool(bres.get("ok", false)):
 		_finish(kernel)
 		return
@@ -100,7 +127,7 @@ func _run() -> void:
 	f_v5.close()
 	var k_mig := IsleKernelScript.new()
 	root.add_child(k_mig)
-	var mig_boot := k_mig.boot(null, PackedStringArray(["--no-resident-gateway", "--isle-slot=real_v5_slot"]), tmp_root)
+	var mig_boot := k_mig.boot(null, PackedStringArray(["--no-resident-gateway", "--isle-slot=real_v5_slot", "--isle-sim-utc=1781488800"]), tmp_root)
 	_assert(bool(mig_boot.get("ok", false)) and not k_mig.session.read_only, "Real full v5 save on disk boots & auto-migrates cleanly without read_only")
 	_assert(k_mig.island_eval.bootstrapped, "Migrated v5 save bootstraps island_eval automatically")
 	# Write a commit on migrated slot and reboot a 2nd time to prove post-migration disk reload works cleanly!
@@ -108,12 +135,12 @@ func _run() -> void:
 		return {"ok": true}
 	)
 	_assert(bool(post_mig_ev.get("ok", false)), "Post-migration disk commit succeeds cleanly")
-	k_mig.queue_free()
+	_teardown_kernel(k_mig)
 	var k_mig2 := IsleKernelScript.new()
 	root.add_child(k_mig2)
-	var mig_reboot := k_mig2.boot(null, PackedStringArray(["--no-resident-gateway", "--isle-slot=real_v5_slot"]), tmp_root)
-	_assert(bool(mig_reboot.get("ok", false)) and not k_mig2.session.read_only, "Reloading migrated v6 save from disk succeeds cleanly")
-	k_mig2.queue_free()
+	var mig_reboot := k_mig2.boot(null, PackedStringArray(["--no-resident-gateway", "--isle-slot=real_v5_slot", "--isle-sim-utc=1781488800"]), tmp_root)
+	_assert(bool(mig_reboot.get("ok", false)) and not k_mig2.session.read_only, "Reloading migrated save from disk succeeds cleanly")
+	_teardown_kernel(k_mig2)
 
 	# Verify Golden Watering Can tool has durability_max == 0 & Lily-of-the-Valley exists in DB
 	var gcan := kernel.db.get_item("tool_golden_watering_can")
@@ -121,10 +148,10 @@ func _run() -> void:
 	var lily_def := kernel.db.get_item("flower_lily_of_valley")
 	_assert(not lily_def.is_empty() and String(lily_def.get("category", "")) == "flower", "flower_lily_of_valley loaded in ContentDB")
 
-	# P1-01: Golden Watering Can DIY STRICTLY excluded from bottles, balloons, empty pool & pocket card learning!
+	# P1-01: Golden Watering Can DIY STRICTLY excluded from bottles, empty pool & pocket card learning!
 	_assert(not kernel.diy.get_unlearned_recipe_ids(false).has("diy_golden_watering_can"), "P1-01: diy_golden_watering_can excluded from unlearned droppable pool")
 	_assert(not kernel.diy.get_all_droppable_recipe_ids().has("diy_golden_watering_can"), "P1-01: diy_golden_watering_can excluded from all droppable fallback pool")
-	# Learn EVERY OTHER recipe so only diy_golden_watering_can remains unlearned -> bottle & balloon MUST NOT drop it!
+	# Learn EVERY OTHER recipe so only diy_golden_watering_can remains unlearned -> bottle MUST NOT drop it!
 	var saved_learned: Array[String] = kernel.diy.learned_recipes.duplicate()
 	for r_v in kernel.db.recipes:
 		var rid := String((r_v as Dictionary).get("id", ""))
@@ -132,18 +159,12 @@ func _run() -> void:
 			kernel.diy.learned_recipes.append(rid)
 	_assert(kernel.diy.get_unlearned_recipe_ids(false).is_empty(), "P1-01: unlearned droppable pool empty when only progression-locked recipe remains")
 	var b_test := kernel.sky_gifts.spawn_daily_bottle(kernel.tile_map, kernel.diy, kernel.db, 999, 20260601)
+	_assert(bool(b_test.get("ok", false)), "P1-01: Daily message bottle spawns cleanly for empty-pool exclusion test")
 	if bool(b_test.get("ok", false)):
 		var b_rid := String(b_test.get("recipe_id", ""))
 		_assert(b_rid != "diy_golden_watering_can", "P1-01: Message bottle NEVER drops diy_golden_watering_can even on empty pool fallback")
-	# Balloon present empty-pool test: open 16 red presents when ONLY diy_golden_watering_can is unlearned -> NEVER granted!
-	var balloon_leaked_gold := false
-	for bp_i in range(16):
-		kernel.pockets.slots[18] = {"id": "balloon_present", "qty": 1, "meta": {"color": "red", "loot_seed": 500 + bp_i}}
-		var op_r := kernel.sky_gifts.open_present(18, kernel.pockets, kernel.wallet, kernel.diy, kernel.db, 20260601)
-		if String((op_r.get("meta", {}) as Dictionary).get("recipe_id", "")) == "diy_golden_watering_can":
-			balloon_leaked_gold = true
-		kernel.pockets.slots[18] = {}
-	_assert(not balloon_leaked_gold, "P1-01: Balloon presents NEVER drop diy_golden_watering_can even when unlearned pool only contains it")
+	else:
+		_assert(false, "P1-01: Skipped message bottle exclusion assertion because spawn_daily_bottle failed")
 	# Directly forging a pocket recipe card for diy_golden_watering_can MUST be rejected by learn_card_from_pocket!
 	var fake_slot: int = 19
 	kernel.pockets.slots[fake_slot] = {"id": "diy_recipe_card", "qty": 1, "meta": {"recipe_id": "diy_golden_watering_can"}}
@@ -152,7 +173,7 @@ func _run() -> void:
 	kernel.pockets.slots[fake_slot] = {}
 	kernel.diy.learned_recipes.assign(saved_learned)
 
-	# Verify 12 songs loaded and excluded from furniture drop pool
+	# Verify 12 songs loaded and retired/special items excluded from furniture drop pool
 	_assert(kernel.db.get_all_songs().size() == 12, "Exactly 12 original acoustic songs loaded")
 	var fpool := kernel.db.get_furniture_drop_pool()
 	var leaked := false
@@ -160,17 +181,9 @@ func _run() -> void:
 		if iid_p.begins_with("music_") or iid_p.begins_with("hha_"):
 			leaked = true
 			break
-	_assert(not leaked, "music_record and hha_trophy strictly excluded from furniture drop pool")
+	_assert(not leaked, "music_record and retired hha_* strictly excluded from furniture drop pool")
 
-	# 3. Connected-component incline counting: 2 adjacent ramp cells count as 1 incline (NOT 2!)
-	kernel.tile_map.ramps.clear()
-	kernel.tile_map.ramps["40,40"] = {"dir": "north", "style": "natural_ramp"}
-	kernel.tile_map.ramps["41,40"] = {"dir": "north", "style": "natural_ramp"}
-	kernel.tile_map.ramps["50,40"] = {"dir": "north", "style": "stone_staircase"}
-	kernel.tile_map.ramps["51,40"] = {"dir": "north", "style": "stone_staircase"}
-	_assert(IsleIslandEvalScript.count_connected_inclines(kernel.tile_map) == 2, "2 pairs of 2-cell-wide ramps count strictly as 2 inclines")
-
-	# 4. Ungraded Thriving Floral Ecology: no 1-5★ scoring! Cultivating >=110 blooming flowers on a tidy island
+	# 3. Ungraded Thriving Floral Ecology: no 1-5★ scoring! Cultivating >=110 blooming flowers on a tidy island
 	#    naturally unlocks Golden Watering Can & cliff-edge Lily-of-the-Valley (regardless of resident count or tree count!).
 	var to_rem: Array[String] = []
 	for pid_k in kernel.tile_map.placements.keys():
@@ -382,13 +395,14 @@ func _run() -> void:
 		var last_tab: Rect2 = thm._tab_rects[3]
 		_assert(last_tab.end.x <= pr.end.x - 8.0, "TownHall 4th tab fits cleanly inside panel at %dx%d" % [int(sz.x), int(sz.y)])
 		_assert(thm._cta_rect.end.x <= pr.end.x and thm._cta_rect.end.y <= pr.end.y, "TownHall CTA inside panel at %dx%d" % [int(sz.x), int(sz.y)])
-	thm.queue_free()
+	root.remove_child(thm)
+	thm.free()
 
 	_finish(kernel)
 
 
 func _finish(kernel: Node) -> void:
-	if kernel != null and is_instance_valid(kernel):
-		kernel.queue_free()
+	_teardown_kernel(kernel)
+	_rm_tree(_tmp_root)
 	print("M6_RATING_CHECK_RESULT pass=%d fail=%d" % [_pass, _fail])
 	quit(0 if _fail == 0 else 1)

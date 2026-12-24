@@ -37,6 +37,9 @@ var _selected_idx: int = 0
 var _open_t: float = 1.0
 var _animating: bool = false
 var _kstate: M.KeycapState = M.KeycapState.new()
+var _cached_all_reactions: Array[String] = []
+var _cached_page_reactions: Array[String] = []
+var _cached_reactions_page: int = -1
 
 
 func _ready() -> void:
@@ -44,6 +47,7 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	resized.connect(_compute_layout)
 
 
@@ -52,14 +56,31 @@ func setup(p_db: IsleContentDBScript, p_villagers: IsleVillagersScript) -> void:
 	villagers = p_villagers
 
 
+func _refresh_reaction_cache() -> void:
+	_cached_all_reactions = _build_all_wheel_reactions()
+	var pages := maxi(1, int(ceil(float(_cached_all_reactions.size()) / float(PAGE_SIZE))))
+	_page = clampi(_page, 0, pages - 1)
+	_rebuild_page_slice()
+
+
+func _rebuild_page_slice() -> void:
+	_cached_reactions_page = _page
+	_cached_page_reactions.clear()
+	var start_i := _page * PAGE_SIZE
+	var end_i := mini(_cached_all_reactions.size(), start_i + PAGE_SIZE)
+	for i in range(start_i, end_i):
+		_cached_page_reactions.append(_cached_all_reactions[i])
+
+
 func open_wheel() -> void:
 	is_open = true
 	visible = true
 	_hover_idx = -1
-	_page = clampi(_page, 0, maxi(0, get_page_count() - 1))
+	_refresh_reaction_cache()
 	_selected_idx = 0
 	_open_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
 	_animating = DisplayServer.get_name() != "headless"
+	set_process(_animating)
 	_kstate.reset(self)
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -69,6 +90,8 @@ func open_wheel() -> void:
 func finish_open_immediately() -> void:
 	_open_t = 1.0
 	_animating = false
+	set_process(false)
+	_compute_layout()
 	queue_redraw()
 
 
@@ -77,6 +100,7 @@ func close_wheel() -> void:
 		return
 	is_open = false
 	_animating = false
+	set_process(false)
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -91,15 +115,18 @@ func get_panel_rect() -> Rect2:
 
 func _process(delta: float) -> void:
 	if not is_open or not _animating:
+		set_process(false)
 		return
 	_open_t = minf(1.0, _open_t + delta / 0.15)
 	if _open_t >= 1.0:
 		_open_t = 1.0
 		_animating = false
+		set_process(false)
+	_compute_layout()
 	queue_redraw()
 
 
-func _all_wheel_reactions() -> Array[String]:
+func _build_all_wheel_reactions() -> Array[String]:
 	var out: Array[String] = []
 	var seen: Dictionary = {}
 	if villagers != null:
@@ -118,21 +145,23 @@ func _all_wheel_reactions() -> Array[String]:
 	return out
 
 
+func _all_wheel_reactions() -> Array[String]:
+	if _cached_all_reactions.is_empty():
+		_cached_all_reactions = _build_all_wheel_reactions()
+	return _cached_all_reactions
+
+
 func get_page_count() -> int:
 	var total := _all_wheel_reactions().size()
 	return maxi(1, int(ceil(float(total) / float(PAGE_SIZE))))
 
 
 func get_page_reactions() -> Array[String]:
-	var all_r := _all_wheel_reactions()
-	var pages := get_page_count()
-	_page = clampi(_page, 0, pages - 1)
-	var start_i := _page * PAGE_SIZE
-	var end_i := mini(all_r.size(), start_i + PAGE_SIZE)
-	var slice: Array[String] = []
-	for i in range(start_i, end_i):
-		slice.append(all_r[i])
-	return slice
+	if _cached_all_reactions.is_empty():
+		_refresh_reaction_cache()
+	elif _cached_reactions_page != _page:
+		_rebuild_page_slice()
+	return _cached_page_reactions
 
 
 func next_page() -> void:
@@ -140,8 +169,10 @@ func next_page() -> void:
 	if pages <= 1:
 		return
 	_page = (_page + 1) % pages
+	_rebuild_page_slice()
 	_selected_idx = 0
 	_hover_idx = -1
+	_compute_layout()
 	queue_redraw()
 
 
@@ -150,8 +181,10 @@ func prev_page() -> void:
 	if pages <= 1:
 		return
 	_page = posmod(_page - 1, pages)
+	_rebuild_page_slice()
 	_selected_idx = 0
 	_hover_idx = -1
+	_compute_layout()
 	queue_redraw()
 
 
@@ -254,13 +287,15 @@ func _gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
-			prev_page()
-			ValleyPocketUiTheme.play_sfx("tab", self)
+			if get_page_count() > 1:
+				prev_page()
+				ValleyPocketUiTheme.play_sfx("tab", self)
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			next_page()
-			ValleyPocketUiTheme.play_sfx("tab", self)
+			if get_page_count() > 1:
+				next_page()
+				ValleyPocketUiTheme.play_sfx("tab", self)
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
@@ -352,7 +387,8 @@ func _unhandled_input(event: InputEvent) -> void:
 func _draw() -> void:
 	if not is_open:
 		return
-	_compute_layout()
+	if _slot_rects.is_empty():
+		_compute_layout()
 	var f := M.get_body_font()
 	if f == null:
 		return

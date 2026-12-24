@@ -122,6 +122,10 @@ func _init() -> void:
 			var mi := ch as MeshInstance3D
 			if mi != null and mi.name == "TreeSculptMesh" and mi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_ON:
 				shadow_on_cnt += 1
+		for ch_mm in bh.find_children("*", "MultiMeshInstance3D", true, false):
+			var mmi := ch_mm as MultiMeshInstance3D
+			if mmi != null and mmi.multimesh != null and mmi.name.begins_with("HorizonTrees_") and mmi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_ON:
+				shadow_on_cnt += mmi.multimesh.instance_count
 	_check(shadow_on_cnt >= 40, "inner_boundary_ridge_trees_cast_shadows", shadow_on_cnt)
 	wp.free()
 

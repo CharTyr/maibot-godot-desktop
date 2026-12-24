@@ -10,6 +10,7 @@ const Sculpt = preload("res://scripts/isle/world/isle_critter_3d_sculpt.gd")
 const Plant3D = preload("res://scripts/isle/world/isle_plant_3d.gd")
 
 static var _mesh_cache: Dictionary = {}
+const MAX_MESH_CACHE: int = 256
 
 
 static func clear_cache() -> void:
@@ -106,28 +107,63 @@ static func get_fruit_offsets(archetype: String, variant_idx: int = 0) -> Array[
 			]
 		"lake_orchard":
 			return [
-				Vector3(-0.78, 3.44, 1.02),
-				Vector3( 0.76, 3.60, 0.98),
-				Vector3( 0.04, 4.24, 1.10),
+				Vector3(-0.78 * flip, 3.44, 1.02),
+				Vector3( 0.76 * flip, 3.60, 0.98),
+				Vector3( 0.04 * flip, 4.24, 0.86),
 			]
 		"island_orchard":
 			return [
-				Vector3(-0.86, 3.38, 1.08),
-				Vector3( 0.82, 3.54, 1.02),
-				Vector3(-0.04, 4.18, 1.14),
+				Vector3(-0.86 * flip, 3.38, 1.08),
+				Vector3( 0.82 * flip, 3.54, 1.02),
+				Vector3(-0.04 * flip, 4.18, 1.04),
 			]
 		"lake_maple":
 			return [
-				Vector3(-0.92, 3.74, 1.04),
-				Vector3( 0.90, 3.90, 0.98),
-				Vector3( 0.02, 4.52, 1.12),
+				Vector3(-0.92 * flip, 3.74, 1.04),
+				Vector3( 0.90 * flip, 3.90, 0.98),
+				Vector3( 0.02 * flip, 4.52, 1.06),
 			]
 		_:
 			return [
-				Vector3(-0.88, 3.68, 1.06),
-				Vector3( 0.90, 3.84, 1.00),
-				Vector3( 0.00, 4.46, 1.12),
+				Vector3(-0.88 * flip, 3.68, 1.06),
+				Vector3( 0.90 * flip, 3.84, 1.00),
+				Vector3( 0.00, 4.46, 1.08),
 			]
+
+
+static func get_tree_mesh(
+	archetype: String,
+	season_id: String = "summer",
+	sakura_tinted: bool = false,
+	variant_idx: int = 0,
+	catalog: ValleyCatalog = null
+) -> ArrayMesh:
+	var s_clean: String = season_id.strip_edges().to_lower()
+	if s_clean.is_empty():
+		s_clean = "summer"
+	var v_i: int = absi(variant_idx) % 2
+	var allow_sak: bool = (s_clean != "autumn" and s_clean != "winter")
+	var sak_flag: bool = allow_sak and sakura_tinted and (archetype in ["lake_birch", "lake_maple", "lake_willow", "island_oak", "island_banyan", "island_linden"])
+	var pal: Dictionary = _resolve_foliage_ramps(archetype, s_clean, sak_flag)
+	var cat := Sculpt.resolve_catalog(catalog)
+	var full_key := "tree3d|%s|%s|%s|%s|%d|%d|%s" % [
+		archetype,
+		String(pal["top"]),
+		String(pal["mid"]),
+		String(pal["deep"]),
+		1 if bool(pal["snow"]) else 0,
+		v_i,
+		"cat" if cat != null else "fb",
+	]
+	if _mesh_cache.has(full_key):
+		return _mesh_cache[full_key] as ArrayMesh
+	var sctx := Sculpt.SculptCtx.new(cat)
+	_sculpt_archetype(sctx, archetype, s_clean, sak_flag, v_i)
+	var mesh: ArrayMesh = sctx.commit_mesh()
+	if _mesh_cache.size() >= MAX_MESH_CACHE:
+		_mesh_cache.erase(_mesh_cache.keys()[0])
+	_mesh_cache[full_key] = mesh
+	return mesh
 
 
 static func build_tree(
@@ -142,21 +178,8 @@ static func build_tree(
 	## Builds (or retrieves from cache) a complete sculpted organic 3D tree MeshInstance3D with
 	## integrated flared root buttresses, sinuous branched trunk, layered spherical-normal foliage,
 	## and season-native palettes (spring blossoms, autumn crimson/gold, winter snow-crowned boughs!).
-	var s_clean: String = season_id.strip_edges().to_lower()
-	if s_clean.is_empty():
-		s_clean = "summer"
-	var v_i: int = absi(variant_idx) % 2
-	var sak_flag: int = 1 if (sakura_tinted and archetype in ["lake_birch", "lake_maple", "lake_willow", "island_oak", "island_banyan", "island_linden"]) else 0
 	var cat := Sculpt.resolve_catalog(catalog)
-	var full_key := "tree3d|%s|%s|%d|%d|%s" % [archetype, s_clean, sak_flag, v_i, "cat" if cat != null else "fb"]
-	var mesh: ArrayMesh
-	if _mesh_cache.has(full_key):
-		mesh = _mesh_cache[full_key] as ArrayMesh
-	else:
-		var sctx := Sculpt.SculptCtx.new(cat)
-		_sculpt_archetype(sctx, archetype, s_clean, sak_flag == 1, v_i)
-		mesh = sctx.commit_mesh()
-		_mesh_cache[full_key] = mesh
+	var mesh: ArrayMesh = get_tree_mesh(archetype, season_id, sakura_tinted, variant_idx, cat)
 	var mi := Sculpt.bind_mesh_instance(mesh, cat, "TreeSculptMesh", "warm", cast_shadow)
 	if root != null:
 		root.add_child(mi)
@@ -395,7 +418,7 @@ static func _sculpt_archetype(sctx: Sculpt.SculptCtx, archetype: String, season_
 		"island_orchard":
 			_build_orchard_tree(sctx, r_top, r_mid, r_deep, has_snow, flip, false)
 		"island_palm":
-			_build_island_palm(sctx, flip)
+			_build_island_palm(sctx, r_top, r_mid, r_deep, flip)
 		_:
 			_build_island_oak(sctx, r_top, r_mid, r_deep, has_snow, flip)
 
@@ -554,17 +577,30 @@ static func _build_lake_birch(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Stri
 		Vector3(0.76 * flip, 3.95, 0.02),
 	]
 	Sculpt.add_tube_path(sctx, p2, [0.18, 0.14, 0.11, 0.07], "wall_cream", 7, 3, false, true, Vector2.ONE, "palette")
-	# Crisp horizontal dark silver-birch bark lenticel bands (readable at 16 px/m!)
-	for b_h: float in [0.92, 1.78, 2.68]:
-		var bx: float = lerpf(-0.26, -0.30, b_h / 3.0) * flip
-		Plant3D.add_lathe(sctx, Vector3(bx, b_h, 0.02), [
-			Vector2(0.185, 0.0), Vector2(0.192, 0.055), Vector2(0.180, 0.11)
-		], "wood_dark", 8, Vector3(0.0, 0.0, 4.0 * flip), 0, 0.0, "palette", false, false)
-	for b_h2: float in [1.18, 2.25]:
-		var bx2: float = lerpf(0.32, 0.48, (b_h2 - 1.0) / 1.8) * flip
-		Plant3D.add_lathe(sctx, Vector3(bx2, b_h2, 0.03), [
-			Vector2(0.152, 0.0), Vector2(0.158, 0.05), Vector2(0.146, 0.10)
-		], "wood_dark", 8, Vector3(0.0, 0.0, -7.0 * flip), 0, 0.0, "palette", false, false)
+	# Crisp horizontal dark silver-birch bark lenticel bands interpolated directly onto curved p1/p2 stems!
+	var p1_bands: Array[Array] = [
+		[p1[0].lerp(p1[1], 0.48), 0.196, 6.0],
+		[p1[1].lerp(p1[2], 0.12), 0.168, -4.0],
+		[p1[1].lerp(p1[2], 0.72), 0.144, -4.0],
+	]
+	for b1 in p1_bands:
+		var bp1: Vector3 = b1[0] as Vector3
+		var br1: float = float(b1[1])
+		var rz1: float = float(b1[2]) * flip
+		Plant3D.add_lathe(sctx, bp1, [
+			Vector2(br1 * 0.98, 0.0), Vector2(br1 * 1.04, 0.052), Vector2(br1 * 0.96, 0.105)
+		], "wood_dark", 8, Vector3(0.0, 0.0, rz1), 0, 0.0, "palette", false, false)
+	var p2_bands: Array[Array] = [
+		[p2[0].lerp(p2[1], 0.74), 0.152, -8.0],
+		[p2[1].lerp(p2[2], 0.56), 0.126, -7.0],
+	]
+	for b2 in p2_bands:
+		var bp2: Vector3 = b2[0] as Vector3
+		var br2: float = float(b2[1])
+		var rz2: float = float(b2[2]) * flip
+		Plant3D.add_lathe(sctx, bp2, [
+			Vector2(br2 * 0.98, 0.0), Vector2(br2 * 1.04, 0.048), Vector2(br2 * 0.96, 0.095)
+		], "wood_dark", 8, Vector3(0.0, 0.0, rz2), 0, 0.0, "palette", false, false)
 
 	# Airy feathery multi-cluster birch canopy (elevated high so the lovely white twin trunks shine!)
 	var clouds: Array[Array] = [
@@ -881,7 +917,7 @@ static func _build_orchard_tree(sctx: Sculpt.SculptCtx, r_top: String, r_mid: St
 			_add_snow_cap(sctx, pc, pr, pph + 0.4)
 
 
-static func _build_island_palm(sctx: Sculpt.SculptCtx, flip: float) -> void:
+static func _build_island_palm(sctx: Sculpt.SculptCtx, r_top: String, r_mid: String, r_deep: String, flip: float) -> void:
 	## Arching Beach Coconut Palm: gracefully curved ribbed sandy-tan trunk + 10 lush sweeping evergreen fronds!
 	_add_rooted_trunk_base(sctx, 0.35, "wood_oak", 3, 0.3 * flip, 0.56)
 	var tr_pts: Array[Vector3] = [
@@ -909,23 +945,23 @@ static func _build_island_palm(sctx: Sculpt.SculptCtx, flip: float) -> void:
 		], "wood_cedar", 8, Vector3(0.0, 0.0, rz), 0, 0.0, "palette", false, false)
 
 	var crown := Vector3(0.64 * flip, 5.20, 0.14)
-	# Cozy rounded central crown rosette (plush pixel-art palm heart matching the rest of our volumetric trees!)
-	Plant3D.add_foliage_puff(sctx, crown + Vector3(0.0, 0.16, 0.0), Vector3(0.72, 0.38, 0.70), "foliage_meadow", Vector3.ZERO, 5, 9, 0.07, 0.5, 0.76, "foliage")
-	Plant3D.add_foliage_puff(sctx, crown + Vector3(0.0, -0.04, 0.0), Vector3(0.60, 0.30, 0.60), "roof_moss_green", Vector3.ZERO, 5, 8, 0.06, 1.8, 0.74, "foliage")
+	# Cozy rounded central crown rosette (uses resolved evergreen ramps so autumn never yellows palms!)
+	Plant3D.add_foliage_puff(sctx, crown + Vector3(0.0, 0.16, 0.0), Vector3(0.72, 0.38, 0.70), r_top, Vector3.ZERO, 5, 9, 0.07, 0.5, 0.76, "foliage")
+	Plant3D.add_foliage_puff(sctx, crown + Vector3(0.0, -0.04, 0.0), Vector3(0.60, 0.30, 0.60), r_mid, Vector3.ZERO, 5, 8, 0.06, 1.8, 0.74, "foliage")
 
-	# Lower sweeping ring of 6 graceful arching palm fronds (tightly overlapped elongated rounded paddles — neither spiky needles nor beaded balls!)
+	# Lower sweeping ring of 6 graceful arching palm fronds
 	for fi in range(6):
 		var ang: float = 0.24 * flip + TAU * float(fi) / 6.0
 		var dir_xz := Vector3(cos(ang), 0.0, sin(ang))
 		var yaw_d: float = rad_to_deg(-ang)
-		var ramp_mid: String = "roof_moss_green" if (fi % 2 == 0) else "foliage_pine"
-		var ramp_hi: String = "foliage_meadow" if (fi % 2 == 0) else "roof_moss_green"
+		var ramp_mid: String = r_mid if (fi % 2 == 0) else r_deep
+		var ramp_hi: String = r_top if (fi % 2 == 0) else r_mid
 		var frond_len: float = 2.28 if (fi % 2 == 0) else 2.08
 		var lobe_specs: Array[Array] = [
 			[0.18,  0.22, 0.74, 0.21, 0.44,  18.0, ramp_hi],
 			[0.44,  0.22, 0.80, 0.22, 0.46,  -2.0, ramp_hi],
 			[0.68,  0.00, 0.74, 0.20, 0.40, -24.0, ramp_mid],
-			[0.88, -0.34, 0.56, 0.19, 0.30, -40.0, "foliage_pine"],
+			[0.88, -0.34, 0.56, 0.19, 0.30, -40.0, r_deep],
 		]
 		for li in range(lobe_specs.size()):
 			var ls: Array = lobe_specs[li]
@@ -943,9 +979,9 @@ static func _build_island_palm(sctx: Sculpt.SculptCtx, flip: float) -> void:
 		var yaw_u: float = rad_to_deg(-ang_u)
 		var u_len: float = 1.62 if (ui % 2 == 0) else 1.46
 		var u_lobes: Array[Array] = [
-			[0.22, 0.40, 0.66, 0.21, 0.42,  22.0, "foliage_meadow"],
-			[0.54, 0.48, 0.68, 0.20, 0.42,  -2.0, "foliage_meadow"],
-			[0.84, 0.28, 0.52, 0.18, 0.30, -24.0, "roof_moss_green"],
+			[0.22, 0.40, 0.66, 0.21, 0.42,  22.0, r_top],
+			[0.54, 0.48, 0.68, 0.20, 0.42,  -2.0, r_top],
+			[0.84, 0.28, 0.52, 0.18, 0.30, -24.0, r_mid],
 		]
 		for uli in range(u_lobes.size()):
 			var uls: Array = u_lobes[uli]

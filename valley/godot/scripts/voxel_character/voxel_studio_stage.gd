@@ -7,6 +7,7 @@ const BASE := Vector2i(1320, 828)
 var view: SubViewport = null
 var cam: Camera3D = null
 var display: TextureRect = null
+var sun: DirectionalLight3D = null
 var ground: MeshInstance3D = null
 var post: MeshInstance3D = null
 var upscale := ShaderMaterial.new()
@@ -34,6 +35,15 @@ func prepare(v: SubViewport, c: Camera3D, rect: TextureRect) -> void:
 	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
 	if DisplayServer.get_name() == "headless":
 		return
+	if sun != null and is_instance_valid(sun):
+		sun.free()
+		sun = null
+	if ground != null and is_instance_valid(ground):
+		ground.free()
+		ground = null
+	if post != null and is_instance_valid(post):
+		post.free()
+		post = null
 	_setup_lighting()
 	_setup_ground()
 	if RenderingServer.get_current_rendering_method() in ["forward_plus", "gl_compatibility", "mobile"]:
@@ -52,6 +62,7 @@ func prepare(v: SubViewport, c: Camera3D, rect: TextureRect) -> void:
 	var up_sh := load("res://shaders/subpixel_upscale.gdshader") as Shader
 	if up_sh != null:
 		upscale.shader = up_sh
+		upscale.set_shader_parameter("sunbeam_strength", 0.0)
 		display.material = upscale
 
 
@@ -71,11 +82,11 @@ func _setup_lighting() -> void:
 	env.glow_bloom = 0.03
 	env.glow_hdr_threshold = 1.25
 	cam.environment = env
-	var sun := DirectionalLight3D.new()
+	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-48.0, -32.0, 0.0)
 	sun.light_color = Color("fff4ea")
 	sun.light_energy = 1.04
-	sun.shadow_enabled = true
+	sun.shadow_enabled = (not OS.has_feature("web"))
 	sun.shadow_bias = 0.024
 	sun.shadow_normal_bias = 0.92
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -132,29 +143,36 @@ func frame(pitch_deg: float, zoom_in: bool, center: Vector3, detail_height: floa
 	var disp_sz := display.size
 	if disp_sz.x < 16.0 or disp_sz.y < 16.0:
 		disp_sz = Vector2(320.0, 320.0)
+	var host_vp: Viewport = display.get_viewport() if display.is_inside_tree() else null
 	var win := BASE
-	if DisplayServer.get_name() != "headless" and display.is_inside_tree() and display.get_window() != null:
+	if host_vp is SubViewport:
+		var hv_sz := (host_vp as SubViewport).size
+		if hv_sz.x > 64 and hv_sz.y > 64:
+			win = hv_sz
+	elif DisplayServer.get_name() != "headless" and display.is_inside_tree() and display.get_window() != null:
 		var wsz := display.get_window().size
 		if wsz.x > 64 and wsz.y > 64:
 			win = wsz
 	render_scale = Vector2.ONE
 	corner = Vector2.ZERO
-	if DisplayServer.get_name() != "headless" and display.is_inside_tree() and display.get_viewport() != null:
-		var to_pixels := display.get_viewport().get_final_transform() * display.get_global_transform_with_canvas()
+	if DisplayServer.get_name() != "headless" and host_vp != null:
+		var to_pixels := host_vp.get_final_transform() * display.get_global_transform_with_canvas()
 		var sc := to_pixels.get_scale()
 		if sc.x > 0.05 and sc.y > 0.05:
 			render_scale = sc
 			corner = to_pixels.origin
 	var screen_size := disp_sz * render_scale
 	var native := native_step(win)
-	step_px = native
-	var vp := Vector2i((Vector2(win) / float(native)).ceil()) + Vector2i(2, 2)
-	vp += Vector2i(vp.x % 2, vp.y % 2)
 	if detail:
 		step_px = maxi(1, roundi(2.0 * render_scale.y))
-		vp = Vector2i((screen_size / float(step_px)).ceil()) + Vector2i(2, 2)
 	elif zoom_in:
 		step_px = mini(native * 2, maxi(native, floori(screen_size.y / 53.0)))
+	else:
+		step_px = native
+	var vp := Vector2i((screen_size / float(step_px)).ceil()) + Vector2i(2, 2)
+	if not detail:
+		vp += Vector2i(vp.x % 2, vp.y % 2)
+	vp = Vector2i(maxi(vp.x, 16), maxi(vp.y, 16))
 	if view.size != vp:
 		view.size = vp
 	cam.rotation_degrees.x = pitch_deg

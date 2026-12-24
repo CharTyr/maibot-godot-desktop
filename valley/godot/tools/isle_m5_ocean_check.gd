@@ -29,16 +29,53 @@ func _init() -> void:
 	call_deferred("_run")
 
 
+func _dispose_kernel(k: Node) -> void:
+	if k == null or not is_instance_valid(k):
+		return
+	if k.has_method("shutdown_kernel"):
+		k.call("shutdown_kernel")
+	if k.get_parent() != null:
+		k.get_parent().remove_child(k)
+	k.free()
+
+
+func _cleanup_dir(abs_path: String) -> void:
+	if abs_path.is_empty() or not DirAccess.dir_exists_absolute(abs_path):
+		return
+	var d := DirAccess.open(abs_path)
+	if d == null:
+		return
+	d.list_dir_begin()
+	var fn := d.get_next()
+	while not fn.is_empty():
+		if fn != "." and fn != "..":
+			var p := abs_path.path_join(fn)
+			if d.current_is_dir():
+				_cleanup_dir(p)
+			else:
+				DirAccess.remove_absolute(p)
+		fn = d.get_next()
+	d.list_dir_end()
+	DirAccess.remove_absolute(abs_path)
+
+
 func _run() -> void:
 	print("=== MaiValley ACNH M5 Ocean, Diving & Water/Land Boundary Check ===")
+	const FIXED_SIM_UTC: int = 1781494200
 	var tmp_root := "user://isle_m5_ocean_test_%d_%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id()]
 	var kernel := IsleKernelScript.new()
 	root.add_child(kernel)
-	var bres := kernel.boot(null, PackedStringArray(["--isle-skip-onboarding", "--no-resident-gateway", "--isle-slot=ocean_s1", "--isle-seed=20260501"]), tmp_root)
+	var bres := kernel.boot(null, PackedStringArray(["--isle-skip-onboarding", "--no-resident-gateway", "--isle-slot=ocean_s1", "--isle-seed=20260501", "--isle-sim-utc=%d" % FIXED_SIM_UTC]), tmp_root)
 	_assert(bool(bres.get("ok", false)), "Kernel boots cleanly for M5 ocean test")
 	if not bool(bres.get("ok", false)):
-		_finish(kernel)
+		_finish(kernel, tmp_root)
 		return
+	kernel.clock.timezone_offset_sec = 28800
+	kernel.clock.sim_now_utc_override = FIXED_SIM_UTC
+	var init_dk := kernel.clock.get_current_day_key()
+	kernel.clock.high_water_day_key = init_dk
+	kernel.clock.last_day_key = init_dk
+	kernel.clock.last_observed_utc_sec = FIXED_SIM_UTC
 
 	# 1. Sea content compliance (Opus §4 Invariant #5)
 	_assert(kernel.db.sea_creatures.size() >= 30, "At least 30 deep-sea creatures loaded (got %d)" % kernel.db.sea_creatures.size())
@@ -149,38 +186,46 @@ func _run() -> void:
 				normal_sea_sid = sid
 			elif extra_sea_sid.is_empty():
 				extra_sea_sid = sid
-	# If this exact hour didn't contain pearl or scallop in serial 0..63, shift clock to an hour that does (keeps cur_hour strictly matching!)
+	# If this exact hour didn't contain pearl or scallop in serial 0..63, search forward hour offsets
+	# deriving cand_dk/cand_hr/cand_m from the shifted clock BEFORE derive_spawn_spec so day-boundary wraps never desync!
 	if pearl_sid.is_empty() or scallop_sid.is_empty() or normal_sea_sid.is_empty() or extra_sea_sid.is_empty():
-		for test_hr in range(24):
+		var base_utc := kernel.clock.get_effective_utc_sec()
+		var base_fixed_off := kernel.clock.fixed_offset_sec
+		for shift_h in range(1, 48):
+			kernel.clock.fixed_offset_sec = base_fixed_off + shift_h * 3600
+			var cand_dt := kernel.clock.get_datetime()
+			var cand_dk := kernel.clock.get_current_day_key()
+			var cand_hr := int(cand_dt.get("hour", 0))
+			var cand_m := int(cand_dt.get("month", m_now))
 			var p_c := ""
 			var s_c := ""
 			var n_c := ""
 			var e_c := ""
 			for ser in range(IsleDivingScript.MAX_SERIAL_PER_HOUR):
-				var sp2 := IsleDivingScript.derive_spawn_spec(kernel.session.world_seed, dk, test_hr, ser, kernel.db, kernel.clock.hemisphere, m_now)
+				var sp2 := IsleDivingScript.derive_spawn_spec(kernel.session.world_seed, cand_dk, cand_hr, ser, kernel.db, kernel.clock.hemisphere, cand_m)
 				var iid2 := String(sp2.get("item_id", ""))
-				var sid2 := "%d:%d:%d" % [dk, test_hr, ser]
+				var sid2 := "%d:%d:%d" % [cand_dk, cand_hr, ser]
 				if bool(sp2.get("is_pearl", false)) and p_c.is_empty(): p_c = sid2
 				elif iid2 == "sea_scallop" and s_c.is_empty(): s_c = sid2
 				elif iid2.begins_with("sea_") and iid2 != "sea_scallop":
 					if n_c.is_empty(): n_c = sid2
 					elif e_c.is_empty(): e_c = sid2
 			if not p_c.is_empty() and not s_c.is_empty() and not n_c.is_empty() and not e_c.is_empty():
-				var shift_h := posmod(test_hr - hr, 24)
-				kernel.clock.fixed_offset_sec += shift_h * 3600
-				dt = kernel.clock.get_datetime()
-				dk = kernel.clock.get_current_day_key()
-				hr = int(dt.get("hour", test_hr))
+				dt = cand_dt
+				dk = cand_dk
+				hr = cand_hr
+				m_now = cand_m
 				kernel.clock.high_water_day_key = maxi(kernel.clock.high_water_day_key, dk)
 				kernel.clock.last_day_key = dk
-				kernel.clock.last_observed_utc_sec = kernel.clock.get_effective_utc_sec()
-				pearl_sid = "%d:%d:%s" % [dk, hr, p_c.split(":")[2]]
-				scallop_sid = "%d:%d:%s" % [dk, hr, s_c.split(":")[2]]
-				normal_sea_sid = "%d:%d:%s" % [dk, hr, n_c.split(":")[2]]
-				extra_sea_sid = "%d:%d:%s" % [dk, hr, e_c.split(":")[2]]
+				kernel.clock.last_observed_utc_sec = base_utc + shift_h * 3600
+				pearl_sid = p_c
+				scallop_sid = s_c
+				normal_sea_sid = n_c
+				extra_sea_sid = e_c
 				break
 	_assert(not normal_sea_sid.is_empty() and not extra_sea_sid.is_empty(), "Found deterministic current-hour sea creature spawn_ids")
 	_assert(not pearl_sid.is_empty(), "Found deterministic current-hour natural_pearl spawn_id")
+	_assert(not scallop_sid.is_empty(), "Found deterministic current-hour sea_scallop spawn_id")
 
 	# Test fast shadow (speed 3) creep-dive rule: diving overhead within 0.9m suppresses flee!
 	var fast_pos := kernel.player_actor.current_anchor_pos + Vector3(0.5, 0.0, 0.0)
@@ -300,29 +345,35 @@ func _run() -> void:
 		if kernel.swim_state.tick(0.05) == "exited_land":
 			kernel._finish_exit_to_land(kernel.swim_state.target_exit_cell, false)
 			break
-	# Find another walkable beach cell right next to entry_c that is also a sea entry cell, or place right in front of player facing entry_c!
+	# Find another walkable beach cell right next to a walkable land cell so we can place blocking furniture onto it via REAL _on_pocket_action("place")!
 	var blk_target := Vector2i(-1, -1)
 	var stand_for_place := Vector2i(-1, -1)
-	var blk_sea := Vector2i(-1, -1)
+	var place_facing := Vector2(0.0, 1.0)
 	for ek_v in kernel.sea_field._entry_cells.keys():
 		var cand_b := ek_v as Vector2i
 		if cand_b == entry_c:
 			continue
-		var adj_land_cand := Vector2i(cand_b.x, cand_b.y - 1)
-		if kernel.tile_map.in_bounds(adj_land_cand.x, adj_land_cand.y) and kernel.tile_nav.is_walkable(adj_land_cand.x, adj_land_cand.y) and kernel.tile_map.can_place_footprint(cand_b.x, cand_b.y, 1, 1, false, false):
-			blk_target = cand_b
-			stand_for_place = adj_land_cand
-			blk_sea = kernel.sea_field.get_entry_sea_cell(cand_b)
+		if not kernel.tile_map.can_place_footprint(cand_b.x, cand_b.y, 1, 1, true, false, "", true):
+			continue
+		for d_land in [Vector2i(0, -1), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(1, 0)]:
+			var adj_land_cand: Vector2i = cand_b + d_land
+			if kernel.tile_map.in_bounds(adj_land_cand.x, adj_land_cand.y) and kernel.tile_nav.is_walkable(adj_land_cand.x, adj_land_cand.y):
+				blk_target = cand_b
+				stand_for_place = adj_land_cand
+				place_facing = Vector2(float(cand_b.x - adj_land_cand.x), float(cand_b.y - adj_land_cand.y))
+				break
+		if blk_target.x >= 0:
 			break
+	_assert(blk_target.x >= 0, "Found second walkable beach entry cell for real placement rebuild check")
 	if blk_target.x >= 0:
 		kernel.teleport_player_to_cell(stand_for_place)
-		kernel.player_actor.facing = Vector2(0.0, 1.0)
-		kernel.pockets.add_item("furn_camp_lantern", 1)
+		kernel.player_controller.motor.facing_xz = place_facing
+		var add_lan := kernel.pockets.add_item("camp_lantern", 1)
 		var lan_slot := -1
 		for si in range(kernel.pockets.slots.size()):
-			if String(kernel.pockets.get_slot(si).get("id", "")) == "furn_camp_lantern":
+			if String(kernel.pockets.get_slot(si).get("id", "")) == "camp_lantern":
 				lan_slot = si; break
-		_assert(lan_slot >= 0 and kernel.sea_field.is_exit_cell(blk_target), "Beach target cell is initially a valid sea_field exit cell")
+		_assert(bool(add_lan.get("ok", false)) and lan_slot >= 0 and kernel.sea_field.is_exit_cell(blk_target), "Beach target cell is initially a valid sea_field exit cell with camp_lantern ready")
 		# Real production pocket action — NO manual sea_field.rebuild()!
 		kernel._on_pocket_action("place", lan_slot, {})
 		_assert(not kernel.sea_field.is_exit_cell(blk_target) and not kernel.tile_nav.is_walkable(blk_target.x, blk_target.y), "Real pocket 'place' on beach automatically rebuilds sea_field and invalidates exit cell")
@@ -354,11 +405,15 @@ func _run() -> void:
 	# Reload mid-swim -> spawns strictly on land AND restores untraded same-day otter for live trading!
 	kernel.enter_water(adj_sea)
 	_assert(kernel.get_player_mode() == "swimming", "Re-entered water before reload test")
+	var reload_utc := kernel.clock.get_effective_utc_sec() - kernel.clock.fixed_offset_sec
+	_dispose_kernel(kernel)
+	kernel = null
 	var kernel2 := IsleKernelScript.new()
 	root.add_child(kernel2)
-	var bres2 := kernel2.boot(null, PackedStringArray(["--no-resident-gateway", "--isle-slot=ocean_s1", "--isle-seed=20260501"]), tmp_root)
+	var bres2 := kernel2.boot(null, PackedStringArray(["--no-resident-gateway", "--isle-slot=ocean_s1", "--isle-seed=20260501", "--isle-sim-utc=%d" % reload_utc]), tmp_root)
 	_assert(bool(bres2.get("ok", false)) and kernel2.get_player_mode() == "land", "Reloading mid-swim save spawns player safely on land")
 	_assert(_nav_hash(kernel2.tile_nav) == nav_h0, "Reloaded IsleTileNav hash matches exact baseline")
+	_assert(summoned_for_reload, "Daily first Scallop summoned sea otter before reload verification")
 	if summoned_for_reload:
 		_assert(kernel2.diving.otter_visible and kernel2.sea_field.is_swimmable_world(kernel2.diving.otter_active_pos.x, kernel2.diving.otter_active_pos.z), "Untraded same-day sea otter survives full save reload in open sea")
 		var ot1 := kernel2.trade_with_otter()
@@ -377,14 +432,16 @@ func _run() -> void:
 		cm._compute_layout()
 		var pr: Rect2 = cm._panel_rect
 		_assert(pr.position.x >= 0.0 and pr.position.y >= 0.0 and pr.end.x <= vp_sz.x + 0.5 and pr.end.y <= vp_sz.y + 0.5, "Critterpedia Tab 3 ('sea') fits cleanly inside %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
-		cm.queue_free()
+		root.remove_child(cm)
+		cm.free()
 
-	kernel2.queue_free()
-	_finish(kernel)
+	_dispose_kernel(kernel2)
+	_finish(kernel, tmp_root)
 
 
-func _finish(kernel: Node) -> void:
-	if kernel != null:
-		kernel.queue_free()
+func _finish(kernel: Node, tmp_root: String = "") -> void:
+	_dispose_kernel(kernel)
+	if not tmp_root.is_empty():
+		_cleanup_dir(ProjectSettings.globalize_path(tmp_root))
 	print("ISLE_M5_OCEAN_%s pass=%d fail=%d" % ["PASS" if _fail == 0 else "FAIL", _pass, _fail])
 	quit(0 if _fail == 0 else 1)

@@ -57,6 +57,8 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 	var stage = k.interior_stage
 	var inside: bool = stage != null and stage.is_active
 	var hero: bool = cid == "clover"
+	var partner_in_cabin: bool = (not hero) and k.autonomy != null and k.autonomy.is_partner_in_cabin(cid)
+	var partner_room: String = k.autonomy.get_partner_cabin_room(cid) if partner_in_cabin else ""
 	var manager = k.world_props.get_npc_actor("starter_uchi") if k.world_props != null else null
 	var self_actor = k.player_actor if hero else manager
 	scene.site = "outdoors" if self_actor != null else "unknown"
@@ -96,30 +98,50 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 			obj["distance_m"] = snappedf(distance, 0.1)
 			scene.furniture.append(obj)
 		scene.furniture.sort_custom(func(a, b): return a.distance_m < b.distance_m)
+	elif partner_in_cabin:
+		scene.site = k.Cabin.SITE
+		scene.room = partner_room
+		var porch_c: Vector2i = k.autonomy.resolve_cabin_porch_cell(k.villagers, k.tile_map, k.tile_nav, cid)
+		if porch_c.x >= 0:
+			scene.cell = [porch_c.x, porch_c.y]
+			if not k.mystery_tour.is_active:
+				scene.map = Navigation.describe(k, porch_c)
+		if inside and stage.site_id == k.Cabin.SITE and stage.room_id == partner_room:
+			var indoor_self = stage._indoor_npc_actors.get(cid, null)
+			var ref_pos: Vector3 = indoor_self.position if is_instance_valid(indoor_self) else Vector3.ZERO
+			if is_instance_valid(k.player_actor) and k.player_actor.is_visible_in_tree():
+				var p_dist: float = k.player_actor.position.distance_to(ref_pos) if is_instance_valid(indoor_self) else 0.0
+				scene.people.append({"char_id": "clover", "name": k.onboarding.player_name, "distance_m": snappedf(p_dist, 0.1)})
+			for other_in in stage._indoor_npc_actors:
+				if other_in == cid:
+					continue
+				var in_act = stage._indoor_npc_actors[other_in]
+				if is_instance_valid(in_act) and in_act.is_visible_in_tree():
+					var o_dist: float = in_act.position.distance_to(ref_pos) if is_instance_valid(indoor_self) else 0.0
+					scene.people.append({"char_id": other_in, "name": k.db.get_npc_name(other_in), "distance_m": snappedf(o_dist, 0.1)})
 	elif self_actor != null:
 		var cell: Vector2i = k.tile_map.world_to_cell(self_actor.position.x, self_actor.position.z)
-		if not hero and k.autonomy != null and k.autonomy.is_partner_in_cabin(cid):
-			var porch_c: Vector2i = k.autonomy.resolve_cabin_porch_cell(k.villagers, k.tile_map, k.tile_nav, cid)
-			if porch_c.x >= 0:
-				cell = porch_c
 		scene.cell = [cell.x, cell.y]
 		if not k.mystery_tour.is_active:
 			scene.map = Navigation.describe(k, cell)
-		if not inside and k.world_props != null:
-			for other in k.world_props._npc_actors.keys() + ["clover"]:
+		if k.world_props != null:
+			var outdoor_ids: Array = k.world_props._npc_actors.keys()
+			if not inside:
+				outdoor_ids.append("clover")
+			for other in outdoor_ids:
 				var actor = k.player_actor if other == "clover" else k.world_props.get_npc_actor(other)
-				if other == cid or actor == null or not actor.is_visible_in_tree():
+				if other == cid or not is_instance_valid(actor) or not actor.is_visible_in_tree():
 					continue
 				var distance: float = actor.position.distance_to(self_actor.position)
 				if distance <= VIEW_HEIGHT * 1.6:
 					scene.people.append({"char_id": other, "name": k.onboarding.player_name if other == "clover" else k.db.get_npc_name(other), "distance_m": snappedf(distance, 0.1)})
 	if not hero:
-		scene.in_cabin = k.autonomy != null and k.autonomy.is_partner_in_cabin(cid)
+		scene.in_cabin = partner_in_cabin
 		scene.cabin_pending = bool(k.villagers.get("cabin_pending"))
 		if scene.in_cabin:
 			scene.site = k.Cabin.SITE
-			scene.room = k.autonomy.get_partner_cabin_room(cid)
-		scene.activity = k.autonomy.get_activity_label(cid) if k.autonomy.plans.has(cid) else ""
+			scene.room = partner_room
+		scene.activity = k.autonomy.get_activity_label(cid) if (k.autonomy != null and k.autonomy.plans.has(cid)) else ""
 		return scene
 	var design_summaries := []
 	if k.get("designs") != null:

@@ -108,8 +108,9 @@ func get_time_hm_string() -> String:
 	return "%02d:%02d" % [int(dt.get("hour", 10)), int(dt.get("minute", 0))]
 
 
-func get_season_id() -> String:
-	var dt := get_datetime()
+static func get_season_for_day_key(day_key: int, p_hemisphere: String = "north") -> String:
+	## Canonical 05:00 game-day season (keeps 00:00-04:59 aligned with its ACNH game day & weather!).
+	var dt := get_game_day_datetime(day_key)
 	var m := int(dt.get("month", 6))
 	var north_season := "summer"
 	if m >= 3 and m <= 5:
@@ -120,13 +121,17 @@ func get_season_id() -> String:
 		north_season = "autumn"
 	else:
 		north_season = "winter"
-	if hemisphere == "south":
+	if p_hemisphere == "south":
 		match north_season:
 			"spring": return "autumn"
 			"summer": return "winter"
 			"autumn": return "spring"
 			"winter": return "summer"
 	return north_season
+
+
+func get_season_id() -> String:
+	return get_season_for_day_key(get_current_day_key(), hemisphere)
 
 
 func get_time_band() -> String:
@@ -187,7 +192,7 @@ func evaluate_rollover() -> Dictionary:
 		"sim_day_keys": day_keys,
 		"skipped_excess_days": maxi(0, delta_days - 30),
 		"rolled_back": rolled_back,
-		"needs_commit": delta_days > 0 or rolled_back,
+		"needs_commit": delta_days > 0 or rolled_back or cur_dk != last_day_key,
 	}
 
 

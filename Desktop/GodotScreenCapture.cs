@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Buffers.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using global::Godot;
@@ -60,7 +62,7 @@ internal sealed class GodotScreenCapture(Action<Action> enqueueOnMainThread) : I
 		{
 			var scale = (double)MaxEdge / longest;
 			image.Resize(Math.Max(1, (int)Math.Round(width * scale)),
-				Math.Max(1, (int)Math.Round(height * scale)), Image.Interpolation.Lanczos);
+				Math.Max(1, (int)Math.Round(height * scale)), Image.Interpolation.Bilinear);
 		}
 
 		cancellationToken.ThrowIfCancellationRequested();
@@ -69,6 +71,20 @@ internal sealed class GodotScreenCapture(Action<Action> enqueueOnMainThread) : I
 		if (png.Length is 0 or > MaxPngBytes)
 			throw new InvalidOperationException("截图编码失败或超出 MaiBot 的大小限制");
 
-		return new CapturedScreen(png, capturedAt);
+		var base64Utf8 = EncodeBase64Utf8(png);
+		cancellationToken.ThrowIfCancellationRequested();
+		return new CapturedScreen(base64Utf8, capturedAt);
+	}
+
+	internal static ReadOnlyMemory<byte> EncodeBase64Utf8(ReadOnlySpan<byte> png)
+	{
+		var maxEncoded = Base64.GetMaxEncodedToUtf8Length(png.Length);
+		var writer = new ArrayBufferWriter<byte>(maxEncoded);
+		var destination = writer.GetSpan(maxEncoded);
+		var status = Base64.EncodeToUtf8(png, destination, out _, out var written, isFinalBlock: true);
+		if (status != OperationStatus.Done)
+			throw new InvalidOperationException("截图编码失败");
+		writer.Advance(written);
+		return writer.WrittenMemory;
 	}
 }

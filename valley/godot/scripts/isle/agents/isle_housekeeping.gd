@@ -35,7 +35,16 @@ static func reserve(k: Node, id: String) -> int:
 static func food_count(k: Node) -> int:
 	var total := 0
 	for item in k.pockets.slots:
-		if not item.is_empty() and not Life.protected(item) and k.db.get_edible_stamina(item.id) > 0 and k.db.get_item(item.id).get("max_sips", 0) <= 1:
+		if item.is_empty() or Life.protected(item):
+			continue
+		var iid := String(item.get("id", ""))
+		if iid == "spoiled_food":
+			continue
+		var meta_d: Dictionary = item.get("meta", {}) if item.get("meta") is Dictionary else {}
+		if meta_d.get("fresh_u") is Array and not (meta_d["fresh_u"] as Array).is_empty():
+			if int((meta_d["fresh_u"] as Array)[0]) <= 0:
+				continue
+		if k.db.get_edible_stamina(iid) > 0 and k.db.get_item(iid).get("max_sips", 0) <= 1:
 			total += int(item.qty)
 	return total
 

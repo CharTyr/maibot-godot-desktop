@@ -23,6 +23,16 @@ const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
 const SAMPLE_RATE: int = 32000
 const MAX_VOICES: int = 24
 const ZONE_ROOT_MIDIS: Array[int] = [36, 48, 60, 72, 84] # C2, C3, C4, C5, C6
+const SOUNDBANK_PATCHES: Array[String] = [
+	"felt_piano",
+	"spruce_guitar",
+	"celesta_box",
+	"warm_strings",
+	"woodwind_flute",
+	"kalimba_noteblock",
+	"acoustic_bass",
+]
+const PARSED_MIDI_CACHE_MAX: int = 32
 
 const BUILTIN_AMBIENT_MIDIS: Array[String] = [
 	"res://assets/music/sunlight_through_the_pines.mid",
@@ -58,6 +68,7 @@ const ARRANGEMENT_MODES: Array[String] = [
 
 static var _swar_cache: Dictionary = {} # "patch:zone_midi" -> Dictionary
 static var _parsed_midi_cache: Dictionary = {} # path -> parsed song Dictionary
+static var _parsed_midi_cache_order: Array[String] = []
 
 var arrangement_mode: String = "chamber_original"
 var loop_enabled: bool = false
@@ -77,7 +88,7 @@ var last_ambient_track_path: String = ""
 var _played_this_round: Array[String] = []
 var _world_id := 0
 var _warm_task := -1
-var _staged_bank := {}
+var _warm_queue: Array[Array] = []
 var _game_host: Node = null
 var _rng := RandomNumberGenerator.new()
 var _fade_gain_lin: float = 1.0
@@ -109,24 +120,45 @@ func setup_ambient_director(game_host: Node, seed_override: int = 0) -> void:
 	loop_enabled = false
 	ambient_director_enabled = true
 	schedule_next_ambient_cooldown(true)
-	# Bake into a private dictionary. The worker never touches active voices or their shared cache.
-	if _warm_task == -1 and _swar_cache.is_empty() and (allow_headless_director or DisplayServer.get_name() != "headless"):
-		if OS.has_feature("web"):
-			ensure_soundbank_warm()
-		else:
-			_warm_task = WorkerThreadPool.add_task(_fill_soundbank.bind(_staged_bank))
+	# Enqueue missing SWAR zones for frame-sliced main-thread warmup (zero Web _ready freeze,
+	# zero off-thread Resource creation, and zero main-vs-worker double-bake race).
+	var total_zones: int = SOUNDBANK_PATCHES.size() * ZONE_ROOT_MIDIS.size()
+	if _warm_task == -1 and _swar_cache.size() < total_zones and (allow_headless_director or DisplayServer.get_name() != "headless"):
+		_warm_queue.clear()
+		for p in SOUNDBANK_PATCHES:
+			for zm in ZONE_ROOT_MIDIS:
+				var key := "%s:%d" % [p, zm]
+				if not _swar_cache.has(key):
+					_warm_queue.append([p, zm])
+		if not _warm_queue.is_empty():
+			_warm_task = 1
 
 
-func _finish_warmup() -> void:
-	WorkerThreadPool.wait_for_task_completion(_warm_task)
-	_warm_task = -1
-	_swar_cache.merge(_staged_bank)
-	_staged_bank.clear()
+func _tick_soundbank_warmup() -> void:
+	if _warm_task == -1:
+		return
+	var is_web := OS.has_feature("web")
+	var start_us := Time.get_ticks_usec()
+	var budget_us := 1800 # <= 1.8 ms/frame on desktop; strictly 1 zone/frame on Web
+	var baked_this_frame := 0
+	while not _warm_queue.is_empty():
+		var item: Array = _warm_queue.pop_front()
+		var p := String(item[0])
+		var zm := int(item[1])
+		var key := "%s:%d" % [p, zm]
+		if _swar_cache.has(key):
+			continue
+		_swar_cache[key] = _bake_swar_zone(p, zm)
+		baked_this_frame += 1
+		if is_web or (Time.get_ticks_usec() - start_us) >= budget_us:
+			break
+	if _warm_queue.is_empty():
+		_warm_task = -1
 
 
 func _exit_tree() -> void:
-	if _warm_task != -1:
-		_finish_warmup()
+	_warm_queue.clear()
+	_warm_task = -1
 
 
 func schedule_next_ambient_cooldown(is_initial: bool = false) -> float:
@@ -169,16 +201,7 @@ static func ensure_soundbank_warm() -> void:
 
 
 static func _fill_soundbank(bank: Dictionary) -> void:
-	var patches: Array[String] = [
-		"felt_piano",
-		"spruce_guitar",
-		"celesta_box",
-		"warm_strings",
-		"woodwind_flute",
-		"kalimba_noteblock",
-		"acoustic_bass",
-	]
-	for p in patches:
+	for p in SOUNDBANK_PATCHES:
 		for zm in ZONE_ROOT_MIDIS:
 			var key := "%s:%d" % [p, zm]
 			if not bank.has(key):
@@ -215,7 +238,8 @@ static func discover_ambient_tracks() -> Array[String]:
 func _is_diegetic_music_active(kernel: Variant) -> bool:
 	if kernel == null:
 		return false
-	if kernel.get("_live_song_steps_left") > 0:
+	var steps_v: Variant = kernel.get("_live_song_steps_left")
+	if (steps_v is int or steps_v is float) and int(steps_v) > 0:
 		return true
 	var stage: Variant = kernel.get("interior_stage")
 	var concert: Variant = kernel.get("concert")
@@ -225,7 +249,8 @@ func _is_diegetic_music_active(kernel: Variant) -> bool:
 	# The modal getter creates the UI, so only access it during an actual visit.
 	var ui_root: Variant = kernel.get("ui_root")
 	if ui_root != null and ui_root.is_modal_open("town_hall_modal"):
-		return ui_root.town_hall_modal._tune_playing
+		var thm: Variant = ui_root.get("town_hall_modal")
+		return thm != null and bool(thm.get("_tune_playing"))
 	return false
 
 
@@ -280,7 +305,7 @@ func _choose_ambient_track(tracks: Array[String], context: String) -> String:
 				if "sunlight" in name_lc or "pines" in name_lc:
 					preferred.append(path)
 			"night":
-				if "night" in name_lc or "starlight" in name_lc or "quiet_water" in name_lc:
+				if "night" in name_lc or "quiet_water" in name_lc:
 					preferred.append(path)
 			"rain":
 				if "rain" in name_lc or "eaves" in name_lc:
@@ -330,8 +355,8 @@ func fade_out_playback(fade_sec: float = AMBIENT_FADE_OUT_SEC) -> void:
 func _tick_ambient_director(dt: float) -> void:
 	if not ambient_director_enabled:
 		return
-	if _warm_task != -1 and WorkerThreadPool.is_task_completed(_warm_task):
-		_finish_warmup()
+	if _warm_task != -1:
+		_tick_soundbank_warmup()
 	if not allow_headless_director and DisplayServer.get_name() == "headless":
 		return
 
@@ -381,6 +406,8 @@ func _tick_ambient_director(dt: float) -> void:
 # ==============================================================================
 
 static func load_midi_file(path: String) -> Dictionary:
+	if _parsed_midi_cache.has(path):
+		return (_parsed_midi_cache[path] as Dictionary).duplicate()
 	if not FileAccess.file_exists(path):
 		return {"ok": false, "reason": "file_not_found", "path": path}
 	var bytes: PackedByteArray = FileAccess.get_file_as_bytes(path)
@@ -388,6 +415,12 @@ static func load_midi_file(path: String) -> Dictionary:
 	if bool(parsed.get("ok", false)):
 		parsed["path"] = path
 		parsed["byte_size"] = bytes.size()
+		if _parsed_midi_cache_order.size() >= PARSED_MIDI_CACHE_MAX:
+			var evict_p: String = _parsed_midi_cache_order.pop_front()
+			_parsed_midi_cache.erase(evict_p)
+		_parsed_midi_cache[path] = parsed
+		_parsed_midi_cache_order.append(path)
+		return parsed.duplicate()
 	return parsed
 
 
@@ -399,6 +432,8 @@ static func parse_smf_bytes(data: PackedByteArray) -> Dictionary:
 		return {"ok": false, "reason": "invalid_mthd_magic"}
 
 	var hdr_len: int = _read_u32_be(data, 4)
+	if hdr_len < 6 or 8 + hdr_len > sz:
+		return {"ok": false, "reason": "invalid_mthd_length"}
 	var fmt: int = _read_u16_be(data, 8)
 	var n_tracks: int = _read_u16_be(data, 10)
 	var division: int = _read_u16_be(data, 12)
@@ -409,6 +444,9 @@ static func parse_smf_bytes(data: PackedByteArray) -> Dictionary:
 	var pos: int = 8 + hdr_len
 	var raw_events: Array[Dictionary] = []
 	var tempo_changes: Array[Dictionary] = [{"tick": 0, "us_per_beat": 500000}]
+	var ts_num: int = 4
+	var ts_denom: int = 4
+	var has_time_sig: bool = false
 	var title: String = ""
 	var track_names: Array[String] = []
 	var max_tick: int = 0
@@ -442,6 +480,8 @@ static func parse_smf_bytes(data: PackedByteArray) -> Dictionary:
 				pos += 1
 				if b0 < 0xF0:
 					running_status = b0
+				elif b0 == 0xF0 or b0 == 0xF7:
+					running_status = 0
 
 			if status == 0xFF:
 				if pos >= tend:
@@ -456,12 +496,20 @@ static func parse_smf_bytes(data: PackedByteArray) -> Dictionary:
 					var us: int = (int(data[pos]) << 16) | (int(data[pos + 1]) << 8) | int(data[pos + 2])
 					if us > 0:
 						tempo_changes.append({"tick": cur_tick, "us_per_beat": us})
+				elif meta_type == 0x58 and mlen >= 2 and pos + 2 <= tend and not has_time_sig:
+					var num_v: int = int(data[pos])
+					var den_pow: int = clampi(int(data[pos + 1]), 0, 5)
+					if num_v > 0:
+						ts_num = num_v
+						ts_denom = 1 << den_pow
+						has_time_sig = true
 				elif meta_type == 0x03 and mlen > 0:
 					t_name = data.slice(pos, mend).get_string_from_utf8().strip_edges()
 					if title.is_empty() and not t_name.is_empty():
 						title = t_name
 				pos = mend
 			elif status == 0xF0 or status == 0xF7:
+				running_status = 0
 				var slen_res: Vector2i = _read_vlq(data, pos, tend)
 				pos = mini(tend, slen_res.y + slen_res.x)
 			else:
@@ -523,8 +571,16 @@ static func parse_smf_bytes(data: PackedByteArray) -> Dictionary:
 	var note_count: int = 0
 	var pitch_hist := PackedInt32Array()
 	pitch_hist.resize(12)
+	var seg_idx: int = 0
+	var n_segs: int = tempo_segments.size()
+	var inv_tpq: float = 1.0 / float(tpq)
 	for ev in raw_events:
-		ev["time_sec"] = _tick_to_sec(int(ev["tick"]), tpq, tempo_segments)
+		var ev_tick: int = int(ev["tick"])
+		while seg_idx + 1 < n_segs and int(tempo_segments[seg_idx + 1]["tick"]) <= ev_tick:
+			seg_idx += 1
+		var seg: Dictionary = tempo_segments[seg_idx]
+		var dtick: int = maxi(0, ev_tick - int(seg["tick"]))
+		ev["time_sec"] = float(seg["sec"]) + float(dtick) * (float(int(seg["us_per_beat"])) / 1000000.0) * inv_tpq
 		if String(ev["kind"]) == "note_on":
 			note_count += 1
 			var pc: int = posmod(int(ev["pitch"]), 12)
@@ -536,7 +592,12 @@ static func parse_smf_bytes(data: PackedByteArray) -> Dictionary:
 			best_pc = pc_i
 	var root_hz: float = 261.63 * pow(2.0, float(best_pc) / 12.0)
 	var initial_bpm: float = roundf(60000000.0 / float(int(tempo_segments[0]["us_per_beat"])) * 100.0) / 100.0
-	var duration_sec: float = _tick_to_sec(max_tick, tpq, tempo_segments) + 1.25
+	var raw_end_sec: float = _tick_to_sec(max_tick, tpq, tempo_segments)
+	var duration_sec: float = raw_end_sec + 1.25
+	var bar_ticks: int = maxi(tpq, int(roundf(float(tpq * ts_num) * 4.0 / float(maxi(1, ts_denom)))))
+	var loop_bars: int = maxi(1, int(ceilf(float(maxi(1, max_tick)) / float(bar_ticks))))
+	var loop_ticks: int = loop_bars * bar_ticks
+	var loop_duration_sec: float = _tick_to_sec(loop_ticks, tpq, tempo_segments)
 
 	return {
 		"ok": true,
@@ -547,6 +608,9 @@ static func parse_smf_bytes(data: PackedByteArray) -> Dictionary:
 		"track_names": track_names,
 		"note_count": note_count,
 		"duration_sec": duration_sec,
+		"loop_duration_sec": loop_duration_sec,
+		"loop_ticks": loop_ticks,
+		"tempo_segments": tempo_segments,
 		"root_hz": root_hz,
 		"events": raw_events,
 		"byte_size": sz,
@@ -564,6 +628,21 @@ static func _tick_to_sec(tick: int, tpq: int, segs: Array[Dictionary]) -> float:
 			break
 	var dtick: int = maxi(0, tick - int(chosen["tick"]))
 	return float(chosen["sec"]) + float(dtick) * (float(int(chosen["us_per_beat"])) / 1000000.0) / float(tpq)
+
+
+static func _sec_to_tick(sec: float, tpq: int, segs: Array) -> float:
+	if segs.is_empty():
+		return maxf(0.0, sec) * 2.0 * float(tpq)
+	var chosen: Dictionary = segs[0] as Dictionary
+	for s_v in segs:
+		var s := s_v as Dictionary
+		if float(s["sec"]) <= sec:
+			chosen = s
+		else:
+			break
+	var dsec: float = maxf(0.0, sec - float(chosen["sec"]))
+	var sec_per_beat: float = maxf(0.05, float(int(chosen["us_per_beat"])) / 1000000.0)
+	return float(int(chosen["tick"])) + (dsec / sec_per_beat) * float(tpq)
 
 
 static func _read_u16_be(d: PackedByteArray, o: int) -> int:
@@ -670,10 +749,11 @@ static func _bake_swar_zone(patch: String, zone_midi: int) -> Dictionary:
 			dur_sec = 1.85
 
 	var total_n: int = (loop_end + period_samples) if is_looped else int(roundf(dur_sec * float(SAMPLE_RATE)))
-	var buf := PackedFloat32Array()
-	buf.resize(total_n)
+	var pcm := PackedByteArray()
+	pcm.resize(total_n * 2)
 
 	var oct_u: float = clampf(float(zone_midi - 36) / 48.0, 0.0, 1.0)
+	var inv_tail: float = 1.0 / (0.025 * float(SAMPLE_RATE))
 	for i in range(total_n):
 		var t: float = float(i) * inv_sr
 		var ph: float = TAU * f0 * t
@@ -736,14 +816,9 @@ static func _bake_swar_zone(patch: String, zone_midi: int) -> Dictionary:
 				s = (sin(ph) * 0.80 + sin(ph * 2.0 + 0.3) * 0.12 + sin(ph * 3.0) * 0.07) * breath_w * atk_w * 0.36
 
 		if not is_looped:
-			var tail_fade: float = clampf(float(total_n - 1 - i) / (0.025 * float(SAMPLE_RATE)), 0.0, 1.0)
+			var tail_fade: float = clampf(float(total_n - 1 - i) * inv_tail, 0.0, 1.0)
 			s *= tail_fade
-		buf[i] = clampf(s, -0.92, 0.92)
-
-	var pcm := PackedByteArray()
-	pcm.resize(total_n * 2)
-	for i in range(total_n):
-		var q: int = clampi(int(roundf(buf[i] * 32767.0)), -32767, 32767)
+		var q: int = clampi(int(roundf(clampf(s, -0.92, 0.92) * 32767.0)), -32767, 32767)
 		var u: int = q & 0xFFFF
 		pcm[i * 2] = u & 0xFF
 		pcm[i * 2 + 1] = (u >> 8) & 0xFF
@@ -760,7 +835,6 @@ static func _bake_swar_zone(patch: String, zone_midi: int) -> Dictionary:
 
 	return {
 		"wav": wav,
-		"samples": buf,
 		"base_hz": f0,
 		"zone_midi": zone_midi,
 		"looped": is_looped,
@@ -790,6 +864,7 @@ func _ensure_voice_pool() -> void:
 			"pitch": 60,
 			"patch": "felt_piano",
 			"looped": false,
+			"vel_lin": 0.7,
 			"base_db": -12.0,
 			"release_db": 0.0,
 			"release_rate_db": 36.0,
@@ -807,12 +882,12 @@ func play_midi_file(path: String, mode: String = "chamber_original", soft_fade_i
 
 func start_loaded_song(song: Dictionary, mode: String = "chamber_original", soft_fade_in: bool = false) -> void:
 	ensure_music_bus()
-	ensure_soundbank_warm()
 	_ensure_voice_pool()
 	stop_playback()
 	loaded_song = song
 	set_arrangement_mode(mode)
 	_init_channel_state()
+	# Lazily bake only the specific zones needed by this song (never blocking on all 35 zones).
 	_prewarm_loaded_song_swar()
 	playhead_sec = 0.0
 	_event_cursor = 0
@@ -882,13 +957,21 @@ func advance_playback(raw_dt: float) -> void:
 	var dt: float = minf(raw_dt, 0.1) * maxf(0.25, tempo_scale)
 	playhead_sec += dt
 	var total_dur: float = float(loaded_song.get("duration_sec", 0.0))
+	var loop_dur: float = float(loaded_song.get("loop_duration_sec", total_dur)) if loop_enabled else total_dur
 	if ambient_director_enabled and not loop_enabled:
 		var tail := smoothstep(0.0, AMBIENT_END_FADE_SEC, total_dur - playhead_sec)
 		_fade_gain_lin = minf(_fade_gain_lin, tail)
 
-	var bpm: float = maxf(40.0, float(loaded_song.get("bpm", 75.0)))
-	var step16_dur: float = 60.0 / bpm * 0.25
-	var cur_step16: int = int(floor(playhead_sec / step16_dur))
+	var segs: Array = loaded_song.get("tempo_segments", []) as Array
+	var cur_step16: int = 0
+	if not segs.is_empty():
+		var tpq: int = maxi(1, int(loaded_song.get("tpq", 480)))
+		var cur_tick_f: float = _sec_to_tick(playhead_sec, tpq, segs)
+		cur_step16 = int(floor(cur_tick_f * 4.0 / float(tpq)))
+	else:
+		var bpm: float = maxf(40.0, float(loaded_song.get("bpm", 75.0)))
+		var step16_dur: float = 60.0 / bpm * 0.25
+		cur_step16 = int(floor(playhead_sec / step16_dur))
 	var song_root_hz: float = float(loaded_song.get("root_hz", 261.63))
 	while _last_step16 < cur_step16:
 		_last_step16 += 1
@@ -905,7 +988,7 @@ func advance_playback(raw_dt: float) -> void:
 
 	_tick_voice_envelopes(dt)
 
-	if _event_cursor >= n_ev and playhead_sec >= total_dur:
+	if _event_cursor >= n_ev and playhead_sec >= loop_dur:
 		var title_s := String(loaded_song.get("title", ""))
 		if loop_enabled:
 			_init_channel_state()
@@ -913,9 +996,15 @@ func advance_playback(raw_dt: float) -> void:
 				if bool(v_loop["active"]):
 					v_loop["held_by_pedal"] = false
 					v_loop["releasing"] = true
-			playhead_sec = 0.0
+			playhead_sec = fposmod(playhead_sec, maxf(0.05, loop_dur))
 			_event_cursor = 0
 			_last_step16 = -1
+			while _event_cursor < n_ev:
+				var ev0 := events[_event_cursor] as Dictionary
+				if float(ev0["time_sec"]) > playhead_sec:
+					break
+				_dispatch_live_event(ev0)
+				_event_cursor += 1
 		else:
 			stop_playback()
 			if ambient_director_enabled:
@@ -992,7 +1081,8 @@ func _trigger_live_voice(ch: int, pitch: int, vel: int) -> void:
 	var pl := v["player"] as AudioStreamPlayer
 	var target_hz: float = _midi_to_hz(pitch)
 	var base_hz: float = float(zdata["base_hz"])
-	var vel_lin: float = pow(float(vel) / 127.0, 1.35) * maxf(0.05, _channel_volume[ch])
+	var note_vel_lin: float = pow(float(vel) / 127.0, 1.35)
+	var vel_lin: float = note_vel_lin * maxf(0.05, _channel_volume[ch])
 	var base_db: float = clampf(linear_to_db(maxf(0.001, vel_lin)) + master_volume_db - 4.5, -52.0, 2.0)
 	var fade_db: float = linear_to_db(maxf(0.001, _fade_gain_lin))
 
@@ -1009,6 +1099,7 @@ func _trigger_live_voice(ch: int, pitch: int, vel: int) -> void:
 	v["pitch"] = pitch
 	v["patch"] = patch
 	v["looped"] = bool(zdata["looped"])
+	v["vel_lin"] = note_vel_lin
 	v["base_db"] = base_db
 	v["release_db"] = 0.0
 	v["release_rate_db"] = 22.0 if bool(zdata["looped"]) else (46.0 if arrangement_mode == "toy_noteblock" else 28.0)
@@ -1030,7 +1121,10 @@ func _tick_voice_envelopes(dt: float) -> void:
 		if bool(v["releasing"]):
 			var rdb: float = float(v["release_db"]) - float(v["release_rate_db"]) * dt
 			v["release_db"] = rdb
-		var cur_db: float = float(v["base_db"]) + float(v["release_db"]) + fade_db
+		var ch_v: int = clampi(int(v["ch"]), 0, 15)
+		var dyn_lin: float = float(v.get("vel_lin", 0.7)) * maxf(0.05, _channel_volume[ch_v])
+		var dyn_base_db: float = clampf(linear_to_db(maxf(0.001, dyn_lin)) + master_volume_db - 4.5, -52.0, 2.0)
+		var cur_db: float = dyn_base_db + float(v["release_db"]) + fade_db
 		if cur_db <= -58.0:
 			if pl.playing:
 				pl.stop()
@@ -1038,259 +1132,3 @@ func _tick_voice_envelopes(dt: float) -> void:
 			v["releasing"] = false
 		else:
 			pl.volume_db = cur_db
-
-
-# ==============================================================================
-# 4. Deterministic Stereophonic PCM Renderer (Offline Export & Headless QA)
-# ==============================================================================
-
-static func render_song_to_wav_file(
-	song: Dictionary,
-	out_wav_path: String,
-	mode: String = "chamber_original",
-	max_duration_sec: float = -1.0
-) -> Dictionary:
-	if not bool(song.get("ok", false)):
-		return {"ok": false, "reason": "invalid_song"}
-	ensure_soundbank_warm()
-
-	var dur_s: float = float(song.get("duration_sec", 10.0))
-	if max_duration_sec > 0.1:
-		dur_s = minf(dur_s, max_duration_sec)
-	var total_frames: int = maxi(1024, int(roundf(dur_s * float(SAMPLE_RATE))))
-	var mix_l := PackedFloat32Array()
-	var mix_r := PackedFloat32Array()
-	mix_l.resize(total_frames)
-	mix_r.resize(total_frames)
-
-	var ch_prog := PackedInt32Array()
-	var ch_vol := PackedFloat32Array()
-	var ch_pan := PackedFloat32Array()
-	var ch_ped: Array[bool] = []
-	ch_prog.resize(16)
-	ch_vol.resize(16)
-	ch_pan.resize(16)
-	for c in range(16):
-		ch_prog[c] = 0
-		ch_vol[c] = 0.86
-		ch_pan[c] = 0.0
-		ch_ped.append(false)
-
-	var active_notes: Array[Dictionary] = []
-	var completed_notes: Array[Dictionary] = []
-	var events: Array = song.get("events", []) as Array
-
-	for ev_v in events:
-		var ev := ev_v as Dictionary
-		var t_sec: float = float(ev["time_sec"])
-		if t_sec > dur_s:
-			break
-		var kind := String(ev["kind"])
-		var ch := clampi(int(ev.get("ch", 0)), 0, 15)
-		if kind == "program":
-			ch_prog[ch] = int(ev.get("val", 0))
-		elif kind == "cc":
-			var cc := int(ev.get("cc", 0))
-			var val := int(ev.get("val", 0))
-			if cc == 7:
-				ch_vol[ch] = clampf(float(val) / 127.0, 0.0, 1.0)
-			elif cc == 10:
-				ch_pan[ch] = clampf((float(val) - 64.0) / 64.0, -1.0, 1.0)
-			elif cc == 64:
-				var down: bool = (val >= 64) and (mode != "toy_noteblock")
-				var was_down: bool = ch_ped[ch]
-				ch_ped[ch] = down
-				if was_down and not down:
-					for i in range(active_notes.size() - 1, -1, -1):
-						var an := active_notes[i]
-						if int(an["ch"]) == ch and bool(an["pedal_hold"]):
-							an["off_sec"] = t_sec
-							completed_notes.append(an)
-							active_notes.remove_at(i)
-		elif kind == "note_on":
-			var pitch := clampi(int(ev.get("pitch", 60)), 21, 108)
-			var vel := clampi(int(ev.get("vel", 80)), 1, 127)
-			for i in range(active_notes.size() - 1, -1, -1):
-				var ex := active_notes[i]
-				if int(ex["ch"]) == ch and int(ex["pitch"]) == pitch:
-					ex["off_sec"] = t_sec
-					completed_notes.append(ex)
-					active_notes.remove_at(i)
-			active_notes.append({
-				"ch": ch,
-				"prog": ch_prog[ch],
-				"pitch": pitch,
-				"vel": vel,
-				"vol": ch_vol[ch],
-				"pan": ch_pan[ch],
-				"on_sec": t_sec,
-				"off_sec": dur_s,
-				"pedal_hold": false,
-			})
-		elif kind == "note_off":
-			var pitch_o := clampi(int(ev.get("pitch", 60)), 21, 108)
-			for i in range(active_notes.size() - 1, -1, -1):
-				var an2 := active_notes[i]
-				if int(an2["ch"]) == ch and int(an2["pitch"]) == pitch_o and not bool(an2["pedal_hold"]):
-					var patch_o := resolve_patch_for_channel(ch, int(an2["prog"]), pitch_o, mode)
-					if ch_ped[ch] and not (patch_o in ["warm_strings", "woodwind_flute"]):
-						an2["pedal_hold"] = true
-					else:
-						an2["off_sec"] = t_sec
-						completed_notes.append(an2)
-						active_notes.remove_at(i)
-					break
-
-	for rem in active_notes:
-		rem["off_sec"] = dur_s
-		completed_notes.append(rem)
-
-	for nd in completed_notes:
-		var ch_n: int = int(nd["ch"])
-		var pitch_n: int = int(nd["pitch"])
-		var patch_n: String = resolve_patch_for_channel(ch_n, int(nd["prog"]), pitch_n, mode)
-		var zm_n: int = _nearest_zone_midi(pitch_n)
-		var zdata := _swar_cache["%s:%d" % [patch_n, zm_n]] as Dictionary
-		var src: PackedFloat32Array = zdata["samples"]
-		var src_len: int = src.size()
-		var looped: bool = bool(zdata["looped"])
-		var l_start: float = float(int(zdata["loop_start"]))
-		var l_span: float = float(maxi(1, int(zdata["loop_end"]) - int(zdata["loop_start"])))
-
-		var rate: float = clampf(_midi_to_hz(pitch_n) / maxf(20.0, float(zdata["base_hz"])), 0.5, 2.0)
-		var on_f: int = clampi(int(roundf(float(nd["on_sec"]) * float(SAMPLE_RATE))), 0, total_frames - 1)
-		var off_f: int = clampi(int(roundf(float(nd["off_sec"]) * float(SAMPLE_RATE))), on_f + 1, total_frames - 1)
-		if mode == "toy_noteblock":
-			off_f = mini(off_f, on_f + int(0.18 * float(SAMPLE_RATE)))
-
-		var rel_sec: float = 0.42 if looped else (0.16 if mode == "toy_noteblock" else 0.30)
-		var rel_frames: int = maxi(64, int(roundf(rel_sec * float(SAMPLE_RATE))))
-		var end_f: int = mini(total_frames, off_f + rel_frames)
-
-		var amp: float = pow(float(int(nd["vel"])) / 127.0, 1.32) * float(nd["vol"]) * 0.40
-		var key_pan: float = clampf(float(nd["pan"]) * 0.5 + (float(pitch_n - 60) / 48.0) * 0.32, -0.75, 0.75)
-		var gain_l: float = amp * sqrt(0.5 * (1.0 - key_pan))
-		var gain_r: float = amp * sqrt(0.5 * (1.0 + key_pan))
-
-		var phase: float = 0.0
-		for f in range(on_f, end_f):
-			if looped and phase >= float(int(zdata["loop_end"])):
-				phase = l_start + fposmod(phase - l_start, l_span)
-			elif not looped and phase >= float(src_len - 2):
-				break
-			var idx0: int = int(phase)
-			var frac: float = phase - float(idx0)
-			var s_val: float = src[idx0] * (1.0 - frac) + src[idx0 + 1] * frac
-			if f >= off_f:
-				var u_rel: float = float(f - off_f) / float(rel_frames)
-				s_val *= (1.0 - u_rel) * (1.0 - u_rel)
-			mix_l[f] += s_val * gain_l
-			mix_r[f] += s_val * gain_r
-			phase += rate
-
-	var d1: int = int(0.0297 * float(SAMPLE_RATE))
-	var d2: int = int(0.0371 * float(SAMPLE_RATE))
-	var d3: int = int(0.0437 * float(SAMPLE_RATE))
-	var c1 := PackedFloat32Array(); c1.resize(d1)
-	var c2 := PackedFloat32Array(); c2.resize(d2)
-	var c3 := PackedFloat32Array(); c3.resize(d3)
-	var p1: int = 0
-	var p2: int = 0
-	var p3: int = 0
-	var lp_l: float = 0.0
-	var lp_r: float = 0.0
-	var peak: float = 0.01
-
-	for i in range(total_frames):
-		var dry_l: float = mix_l[i]
-		var dry_r: float = mix_r[i]
-		var mono_in: float = (dry_l + dry_r) * 0.5
-		var o1: float = c1[p1]
-		var o2: float = c2[p2]
-		var o3: float = c3[p3]
-		c1[p1] = mono_in + o1 * 0.46
-		c2[p2] = mono_in + o2 * 0.42
-		c3[p3] = mono_in + o3 * 0.38
-		p1 = (p1 + 1) % d1
-		p2 = (p2 + 1) % d2
-		p3 = (p3 + 1) % d3
-		lp_l += 0.35 * ((o1 + o3) * 0.5 - lp_l)
-		lp_r += 0.35 * ((o2 + o3) * 0.5 - lp_r)
-		var out_l: float = dry_l * 0.86 + lp_l * 0.22
-		var out_r: float = dry_r * 0.86 + lp_r * 0.22
-		mix_l[i] = out_l
-		mix_r[i] = out_r
-		var m_abs: float = maxf(absf(out_l), absf(out_r))
-		if m_abs > peak:
-			peak = m_abs
-
-	var norm_gain: float = minf(1.35, 0.88 / peak)
-	var wav_bytes: PackedByteArray = _encode_riff_wav_stereo16(mix_l, mix_r, norm_gain, SAMPLE_RATE)
-	var fa := FileAccess.open(out_wav_path, FileAccess.WRITE)
-	if fa == null:
-		return {"ok": false, "reason": "open_write_failed", "path": out_wav_path}
-	fa.store_buffer(wav_bytes)
-	fa.close()
-
-	return {
-		"ok": true,
-		"out_wav_path": out_wav_path,
-		"rendered_notes": completed_notes.size(),
-		"duration_sec": dur_s,
-		"peak_before_norm": peak,
-		"wav_bytes": wav_bytes.size(),
-	}
-
-
-static func _encode_riff_wav_stereo16(
-	left: PackedFloat32Array,
-	right: PackedFloat32Array,
-	gain: float,
-	sr: int
-) -> PackedByteArray:
-	var n: int = left.size()
-	var data_bytes: int = n * 4
-	var out := PackedByteArray()
-	out.resize(44 + data_bytes)
-
-	var hdr_ascii: PackedByteArray = "RIFF".to_ascii_buffer()
-	for i in range(4):
-		out[i] = hdr_ascii[i]
-	_put_u32_le(out, 4, 36 + data_bytes)
-	var wave_fmt: PackedByteArray = "WAVEfmt ".to_ascii_buffer()
-	for i in range(8):
-		out[8 + i] = wave_fmt[i]
-	_put_u32_le(out, 16, 16)
-	_put_u16_le(out, 20, 1)
-	_put_u16_le(out, 22, 2)
-	_put_u32_le(out, 24, sr)
-	_put_u32_le(out, 28, sr * 4)
-	_put_u16_le(out, 32, 4)
-	_put_u16_le(out, 34, 16)
-	var data_tag: PackedByteArray = "data".to_ascii_buffer()
-	for i in range(4):
-		out[36 + i] = data_tag[i]
-	_put_u32_le(out, 40, data_bytes)
-
-	var o: int = 44
-	for i in range(n):
-		var sl: int = clampi(int(roundf(tanh(left[i] * gain) * 32767.0)), -32767, 32767) & 0xFFFF
-		var sr_v: int = clampi(int(roundf(tanh(right[i] * gain) * 32767.0)), -32767, 32767) & 0xFFFF
-		out[o] = sl & 0xFF
-		out[o + 1] = (sl >> 8) & 0xFF
-		out[o + 2] = sr_v & 0xFF
-		out[o + 3] = (sr_v >> 8) & 0xFF
-		o += 4
-	return out
-
-
-static func _put_u16_le(b: PackedByteArray, o: int, v: int) -> void:
-	b[o] = v & 0xFF
-	b[o + 1] = (v >> 8) & 0xFF
-
-
-static func _put_u32_le(b: PackedByteArray, o: int, v: int) -> void:
-	b[o] = v & 0xFF
-	b[o + 1] = (v >> 8) & 0xFF
-	b[o + 2] = (v >> 16) & 0xFF
-	b[o + 3] = (v >> 24) & 0xFF

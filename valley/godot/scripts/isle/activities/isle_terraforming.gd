@@ -39,7 +39,10 @@ const PATH_KIND_TO_PERMIT: Dictionary = {
 
 const MAX_CLIFF_TIER: int = 3
 const BORDER_MARGIN: int = 6
-const BFS_WATER_LIMIT: int = 512
+const BFS_WATER_LIMIT: int = 2048
+const DIRS_4: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+
+static var _lock_cache: Dictionary = {} # {map_id, nav_rev, terrain_rev, p_sz, b_sz, r_sz, b_foot, b_porch, bridge_abut, ramp_appr, landmark_lock, mouth_lock}
 
 var helmet_on: bool = false
 var unlocked_permits: Array[String] = []
@@ -129,9 +132,52 @@ static func compute_dirty_acres_with_halo(cx: int, cz: int) -> Array[Vector2i]:
 	return out
 
 
-static func _is_bridge_or_abutment(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
-	if tile_map.is_bridge_cell(cx, cz):
-		return true
+static func _is_building_kind(pk: String) -> bool:
+	return IsleTileMapScript.is_building_placement_kind(pk) or pk == "construction_site" or IsleBuildingSitesScript.BUILDING_KINDS.has(pk)
+
+
+static func _get_lock_index(tile_map: IsleTileMapScript) -> Dictionary:
+	var map_id := tile_map.get_instance_id()
+	var nav_rev := tile_map.nav_revision
+	var ter_rev := tile_map.terrain_revision
+	var p_sz := tile_map.placements.size()
+	var b_sz := tile_map.bridges.size()
+	var r_sz := tile_map.ramps.size()
+	if not _lock_cache.is_empty() \
+		and int(_lock_cache.get("map_id", -1)) == map_id \
+		and int(_lock_cache.get("nav_rev", -1)) == nav_rev \
+		and int(_lock_cache.get("terrain_rev", -1)) == ter_rev \
+		and int(_lock_cache.get("p_sz", -1)) == p_sz \
+		and int(_lock_cache.get("b_sz", -1)) == b_sz \
+		and int(_lock_cache.get("r_sz", -1)) == r_sz:
+		return _lock_cache
+
+	var b_foot: Dictionary = {}
+	var b_porch: Dictionary = {}
+	for pv in tile_map.placements.values():
+		if not (pv is Dictionary):
+			continue
+		var p := pv as Dictionary
+		if not _is_building_kind(String(p.get("kind", ""))):
+			continue
+		var bx := int(p.get("cx", 0))
+		var bz := int(p.get("cz", 0))
+		var bw := maxi(1, int(p.get("w", 1)))
+		var bh := maxi(1, int(p.get("h", 1)))
+		for dz in range(bh + 2):
+			var tz := bz + dz
+			if tz < 0 or tz >= IsleTileMapScript.HEIGHT:
+				continue
+			for dx in range(bw):
+				var tx := bx + dx
+				if tx < 0 or tx >= IsleTileMapScript.WIDTH:
+					continue
+				var ci := IsleTileMapScript.idx(tx, tz)
+				b_porch[ci] = true
+				if dz < bh:
+					b_foot[ci] = true
+
+	var bridge_abut: Dictionary = {}
 	for b_v in tile_map.bridges.values():
 		if not (b_v is Dictionary):
 			continue
@@ -141,18 +187,17 @@ static func _is_bridge_or_abutment(tile_map: IsleTileMapScript, cx: int, cz: int
 		var span := clampi(int(bd.get("span", 3)), 2, 5)
 		var dir := String(bd.get("dir", "east"))
 		if dir == "east" or dir == "west":
-			# Bridge occupies [bx..bx+span-1] x [bz..bz+1]; abutments at bx-1 and bx+span
-			if cz >= bz and cz <= bz + 1 and (cx == bx - 1 or cx == bx + span):
-				return true
+			for tz in [bz, bz + 1]:
+				for tx in [bx - 1, bx + span]:
+					if tile_map.in_bounds(tx, tz):
+						bridge_abut[IsleTileMapScript.idx(tx, tz)] = true
 		else:
-			if cx >= bx and cx <= bx + 1 and (cz == bz - 1 or cz == bz + span):
-				return true
-	return false
+			for tx in [bx, bx + 1]:
+				for tz in [bz - 1, bz + span]:
+					if tile_map.in_bounds(tx, tz):
+						bridge_abut[IsleTileMapScript.idx(tx, tz)] = true
 
-
-static func _is_ramp_or_approach(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
-	if not tile_map.get_ramp_at(cx, cz).is_empty():
-		return true
+	var ramp_appr: Dictionary = {}
 	for rk in tile_map.ramps.keys():
 		var parts := String(rk).split(",")
 		if parts.size() != 2:
@@ -167,9 +212,74 @@ static func _is_ramp_or_approach(tile_map: IsleTileMapScript, cx: int, cz: int) 
 			"east": dv = Vector2i(1, 0)
 			"west": dv = Vector2i(-1, 0)
 			_: dv = Vector2i(0, -1)
-		if (cx == rx + dv.x and cz == rz + dv.y) or (cx == rx - dv.x and cz == rz - dv.y):
-			return true
-	return false
+		for ap_c in [Vector2i(rx + dv.x, rz + dv.y), Vector2i(rx - dv.x, rz - dv.y)]:
+			if tile_map.in_bounds(ap_c.x, ap_c.y):
+				ramp_appr[IsleTileMapScript.idx(ap_c.x, ap_c.y)] = true
+
+	var landmark_lock: Dictionary = {}
+	for lmk in ["airport_tile", "pier_tile", "secret_beach_tile"]:
+		var lv: Variant = tile_map.landmarks.get(lmk, null)
+		var lx := -999
+		var lz := -999
+		if lv is Vector2i:
+			lx = (lv as Vector2i).x
+			lz = (lv as Vector2i).y
+		elif lv is Array and (lv as Array).size() >= 2:
+			lx = int((lv as Array)[0])
+			lz = int((lv as Array)[1])
+		if lx >= 0 and lz >= 0:
+			for dz in range(-2, 3):
+				for dx in range(-2, 3):
+					if absi(dx) + absi(dz) <= 2 and tile_map.in_bounds(lx + dx, lz + dz):
+						landmark_lock[IsleTileMapScript.idx(lx + dx, lz + dz)] = true
+
+	var mouth_lock: Dictionary = {}
+	var rms: Variant = tile_map.landmarks.get("river_mouths", [])
+	if rms is Array:
+		for rm_v in (rms as Array):
+			var rx := -999
+			var rz := -999
+			if rm_v is Vector2i:
+				rx = (rm_v as Vector2i).x
+				rz = (rm_v as Vector2i).y
+			elif rm_v is Array and (rm_v as Array).size() >= 2:
+				rx = int((rm_v as Array)[0])
+				rz = int((rm_v as Array)[1])
+			if rx >= 0 and rz >= 0:
+				for dz in range(-1, 2):
+					for dx in range(-1, 2):
+						if tile_map.in_bounds(rx + dx, rz + dz):
+							mouth_lock[IsleTileMapScript.idx(rx + dx, rz + dz)] = true
+
+	_lock_cache = {
+		"map_id": map_id,
+		"nav_rev": nav_rev,
+		"terrain_rev": ter_rev,
+		"p_sz": p_sz,
+		"b_sz": b_sz,
+		"r_sz": r_sz,
+		"b_foot": b_foot,
+		"b_porch": b_porch,
+		"bridge_abut": bridge_abut,
+		"ramp_appr": ramp_appr,
+		"landmark_lock": landmark_lock,
+		"mouth_lock": mouth_lock,
+	}
+	return _lock_cache
+
+
+static func _is_bridge_or_abutment(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+	if tile_map.is_bridge_cell(cx, cz):
+		return true
+	var idx_d := _get_lock_index(tile_map)
+	return (idx_d["bridge_abut"] as Dictionary).has(IsleTileMapScript.idx(cx, cz))
+
+
+static func _is_ramp_or_approach(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+	if not tile_map.get_ramp_at(cx, cz).is_empty():
+		return true
+	var idx_d := _get_lock_index(tile_map)
+	return (idx_d["ramp_appr"] as Dictionary).has(IsleTileMapScript.idx(cx, cz))
 
 
 static func can_terraform_cell(
@@ -208,50 +318,33 @@ static func can_terraform_cell(
 	if g == IsleTileMapScript.Ground.PLAZA or (op != "path" and plaza_rect.has_point(Vector2i(cx, cz))):
 		return {"ok": false, "reason": "plaza_protected"}
 
-	# Guard 4: Airport dock, pier & secret beach (paths may reach adjacent grass cells, never overwrite dock itself)
-	if g == IsleTileMapScript.Ground.AIRPORT_DOCK:
+	var ci := IsleTileMapScript.idx(cx, cz)
+	var locks := _get_lock_index(tile_map)
+
+	# Guard 4: Airport dock, gatehouse, pier & secret beach (paths may reach adjacent grass cells, never overwrite dock itself)
+	if g == IsleTileMapScript.Ground.AIRPORT_DOCK or tile_map.is_gatehouse_cell(cx, cz):
 		return {"ok": false, "reason": "landmark_protected"}
-	if op != "path":
-		for lmk in ["airport_tile", "pier_tile", "secret_beach_tile"]:
-			var lv: Variant = tile_map.landmarks.get(lmk, null)
-			if lv is Array and (lv as Array).size() >= 2:
-				var lx := int((lv as Array)[0])
-				var lz := int((lv as Array)[1])
-				if abs(cx - lx) + abs(cz - lz) <= 2:
-					return {"ok": false, "reason": "landmark_protected"}
+	if op != "path" and (locks["landmark_lock"] as Dictionary).has(ci):
+		return {"ok": false, "reason": "landmark_protected"}
 
 	# Guard 5: 3x3 river mouths protection (water/cliff/chamfer locked; grass banks allow path paving)
-	if op != "path":
-		var rms: Variant = tile_map.landmarks.get("river_mouths", [])
-		if rms is Array:
-			for rm_v in (rms as Array):
-				if rm_v is Array and (rm_v as Array).size() >= 2:
-					var rx := int((rm_v as Array)[0])
-					var rz := int((rm_v as Array)[1])
-					if abs(cx - rx) <= 1 and abs(cz - rz) <= 1:
-						return {"ok": false, "reason": "river_mouth_protected"}
+	if op != "path" and (locks["mouth_lock"] as Dictionary).has(ci):
+		return {"ok": false, "reason": "river_mouth_protected"}
 
 	# Guard 6: Bridges & 1-tile abutments (paths may connect onto grass abutments right up to the bridge deck)
-	if tile_map.is_bridge_cell(cx, cz) or (op != "path" and _is_bridge_or_abutment(tile_map, cx, cz)):
+	if tile_map.is_bridge_cell(cx, cz) or (op != "path" and (locks["bridge_abut"] as Dictionary).has(ci)):
 		return {"ok": false, "reason": "bridge_abutment_locked"}
 
 	# Guard 7: Ramps/inclines & top/bottom approach tiles (paths may connect onto grass approach tiles)
-	if not tile_map.get_ramp_at(cx, cz).is_empty() or (op != "path" and _is_ramp_or_approach(tile_map, cx, cz)):
+	if not tile_map.get_ramp_at(cx, cz).is_empty() or (op != "path" and (locks["ramp_appr"] as Dictionary).has(ci)):
 		return {"ok": false, "reason": "incline_access_locked"}
 
-	# Guard 8: All building footprints + 2-tile south porch aprons (paths may lead right up to building doorways)
-	for pv in tile_map.placements.values():
-		if not (pv is Dictionary):
-			continue
-		var p := pv as Dictionary
-		if IsleBuildingSitesScript.BUILDING_KINDS.has(String(p.get("kind", ""))):
-			var bx := int(p.get("cx", 0))
-			var bz := int(p.get("cz", 0))
-			var bw := maxi(1, int(p.get("w", 1)))
-			var bh := maxi(1, int(p.get("h", 1)))
-			var b_rect := Rect2i(bx, bz, bw, bh if op == "path" else (bh + 2))
-			if b_rect.has_point(Vector2i(cx, cz)):
-				return {"ok": false, "reason": "building_footprint_locked"}
+	# Guard 8: All building footprints + 2-tile south porch aprons (O(1) cached lookup!)
+	if op == "path":
+		if (locks["b_foot"] as Dictionary).has(ci):
+			return {"ok": false, "reason": "building_footprint_locked"}
+	elif (locks["b_porch"] as Dictionary).has(ci):
+		return {"ok": false, "reason": "building_footprint_locked"}
 
 	# Guard 9: Non-empty placement on cell
 	var ex := tile_map.get_any_placement_at(cx, cz)
@@ -340,11 +433,12 @@ func apply_water_at(
 		tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.GRASS)
 		tile_map.set_path(cx, cz, IsleTileMapScript.PathKind.NONE)
 		tile_map.set_chamfer(cx, cz, 255)
-		for d4 in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-			var nx := cx + (d4 as Vector2i).x
-			var nz := cz + (d4 as Vector2i).y
+		var shared_vis: Dictionary = {}
+		for d4 in DIRS_4:
+			var nx := cx + d4.x
+			var nz := cz + d4.y
 			if tile_map.is_freshwater_cell(nx, nz):
-				var re_ac := reclassify_freshwater_component(tile_map, nx, nz)
+				var re_ac := reclassify_freshwater_component(tile_map, nx, nz, shared_vis)
 				for rac in re_ac:
 					dirty_set[rac] = true
 		edits_count += 1
@@ -356,18 +450,22 @@ func apply_water_at(
 	if g != IsleTileMapScript.Ground.GRASS:
 		return {"ok": false, "reason": "cannot_carve_water"}
 
-	# Check whether carving on a cliff edge (lv >= 2) creates a cliff waterfall!
+	# Check whether carving on a cliff edge (lv >= 2) creates a cliff waterfall (strictly blocking lv - nh >= 2 sheer drops!)
 	var is_wf_edge := false
 	if lv >= 2:
 		var eff_cm := tile_map.get_effective_chamfer_mask(cx, cz)
 		var lower_drop_cnt := 0
-		for d4 in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1)]:
-			var nx := cx + (d4 as Vector2i).x
-			var nz := cz + (d4 as Vector2i).y
-			if tile_map.in_bounds(nx, nz) and tile_map.get_height(nx, nz) == lv - 1:
-				var ng := tile_map.get_ground(nx, nz)
-				if ng in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.POND, IsleTileMapScript.Ground.WATERFALL]:
-					lower_drop_cnt += 1
+		for d4 in DIRS_4:
+			var nx := cx + d4.x
+			var nz := cz + d4.y
+			if tile_map.in_bounds(nx, nz):
+				var nh := tile_map.get_height(nx, nz)
+				if nh < lv:
+					if lv - nh >= 2:
+						return {"ok": false, "reason": "cliff_drop_too_steep"}
+					var ng := tile_map.get_ground(nx, nz)
+					if ng in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.POND, IsleTileMapScript.Ground.WATERFALL]:
+						lower_drop_cnt += 1
 		if lower_drop_cnt >= 1:
 			if eff_cm != 0:
 				return {"ok": false, "reason": "chamfered_cliff_cannot_waterfall"}
@@ -389,13 +487,18 @@ func apply_water_at(
 	return {"ok": true, "op": "carve_waterfall" if is_wf_edge else "carve_water", "cell": Vector2i(cx, cz), "new_ground": tile_map.get_ground(cx, cz), "dirty_acres": out_ac2}
 
 
-static func reclassify_freshwater_component(tile_map: IsleTileMapScript, start_x: int, start_z: int) -> Array[Vector2i]:
-	## Bounded BFS (cap 512) reclassifying connected freshwater tiles as RIVER vs POND (feeds fishing habitats!).
+static func reclassify_freshwater_component(tile_map: IsleTileMapScript, start_x: int, start_z: int, shared_visited: Variant = null) -> Array[Vector2i]:
+	## Bounded BFS (cap 2048) reclassifying connected freshwater tiles as RIVER vs POND (height-aware across waterfalls!).
 	var dirty_acres: Dictionary = {}
 	if not tile_map.is_freshwater_cell(start_x, start_z):
 		return []
-	var queue: Array[Vector2i] = [Vector2i(start_x, start_z)]
-	var visited: Dictionary = {Vector2i(start_x, start_z): true}
+	var start_c := Vector2i(start_x, start_z)
+	if shared_visited is Dictionary and (shared_visited as Dictionary).has(start_c):
+		return []
+	var queue: Array[Vector2i] = [start_c]
+	var visited: Dictionary = {start_c: true}
+	if shared_visited is Dictionary:
+		(shared_visited as Dictionary)[start_c] = true
 	var comp: Array[Vector2i] = []
 	var has_wf := false
 	var touches_mouth := false
@@ -410,17 +513,30 @@ static func reclassify_freshwater_component(tile_map: IsleTileMapScript, start_x
 		comp.append(cur)
 		min_x = mini(min_x, cur.x); max_x = maxi(max_x, cur.x)
 		min_z = mini(min_z, cur.y); max_z = maxi(max_z, cur.y)
-		if tile_map.get_ground(cur.x, cur.y) == IsleTileMapScript.Ground.WATERFALL:
+		var cur_g := tile_map.get_ground(cur.x, cur.y)
+		var cur_h := tile_map.get_height(cur.x, cur.y)
+		if cur_g == IsleTileMapScript.Ground.WATERFALL:
 			has_wf = true
 		for rm_v in rms:
 			if rm_v is Array and (rm_v as Array).size() >= 2:
 				if abs(cur.x - int((rm_v as Array)[0])) <= 2 and abs(cur.y - int((rm_v as Array)[1])) <= 2:
 					touches_mouth = true
-		for d4 in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-			var nxt := cur + (d4 as Vector2i)
-			if not visited.has(nxt) and tile_map.in_bounds(nxt.x, nxt.y) and tile_map.is_freshwater_cell(nxt.x, nxt.y):
-				visited[nxt] = true
-				queue.append(nxt)
+			elif rm_v is Vector2i:
+				if abs(cur.x - (rm_v as Vector2i).x) <= 2 and abs(cur.y - (rm_v as Vector2i).y) <= 2:
+					touches_mouth = true
+		for d4 in DIRS_4:
+			var nxt := cur + d4
+			if visited.has(nxt) or not tile_map.in_bounds(nxt.x, nxt.y) or not tile_map.is_freshwater_cell(nxt.x, nxt.y):
+				continue
+			var nxt_h := tile_map.get_height(nxt.x, nxt.y)
+			var nxt_g := tile_map.get_ground(nxt.x, nxt.y)
+			if nxt_h != cur_h:
+				if absi(nxt_h - cur_h) != 1 or (cur_g != IsleTileMapScript.Ground.WATERFALL and nxt_g != IsleTileMapScript.Ground.WATERFALL):
+					continue
+			visited[nxt] = true
+			if shared_visited is Dictionary:
+				(shared_visited as Dictionary)[nxt] = true
+			queue.append(nxt)
 
 	var span := maxi(max_x - min_x + 1, max_z - min_z + 1)
 	var target_g := IsleTileMapScript.Ground.RIVER if (touches_mouth or has_wf or (comp.size() >= 22 and span >= 7)) else IsleTileMapScript.Ground.POND
@@ -460,15 +576,21 @@ func apply_cliff_at(
 			return {"ok": false, "reason": "max_cliff_tier_reached"}
 		if g != IsleTileMapScript.Ground.GRASS or lv < 1:
 			return {"ok": false, "reason": "must_be_inland_grass"}
-		# For Tier 3 construction, require firm Tier-2 plateau support (no floating L3 spire over L1!)
+		# Block raising adjacent to any cliff waterfall (prevents orphaned/sealed waterfalls!)
+		for d4w in DIRS_4:
+			var wx := cx + d4w.x
+			var wz := cz + d4w.y
+			if tile_map.in_bounds(wx, wz) and tile_map.get_ground(wx, wz) == IsleTileMapScript.Ground.WATERFALL:
+				return {"ok": false, "reason": "adjacent_to_waterfall"}
+		# For Tier 3 construction, require ALL 4 orthogonal neighbors height >= 2 (blocks floating 2x2 L3 spires!)
 		if lv == 2:
 			var sup_cnt := 0
-			for d4 in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-				var nx := cx + (d4 as Vector2i).x
-				var nz := cz + (d4 as Vector2i).y
+			for d4 in DIRS_4:
+				var nx := cx + d4.x
+				var nz := cz + d4.y
 				if tile_map.in_bounds(nx, nz) and tile_map.get_height(nx, nz) >= 2:
 					sup_cnt += 1
-			if sup_cnt < 2:
+			if sup_cnt < 4:
 				return {"ok": false, "reason": "tier3_needs_plateau_support"}
 		if designs != null and designs.has_method("erase_from_ground"):
 			designs.call("erase_from_ground", cx, cz)
@@ -483,9 +605,9 @@ func apply_cliff_at(
 		return {"ok": false, "reason": "already_base_tier"}
 	if tile_map.is_water_cell(cx, cz):
 		return {"ok": false, "reason": "water_retaining_wall"}
-	for d4 in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-		var nx := cx + (d4 as Vector2i).x
-		var nz := cz + (d4 as Vector2i).y
+	for d4 in DIRS_4:
+		var nx := cx + d4.x
+		var nz := cz + d4.y
 		if not tile_map.in_bounds(nx, nz):
 			continue
 		var nh := tile_map.get_height(nx, nz)
@@ -521,10 +643,10 @@ func apply_chamfer_toggle_at(
 		return {"ok": false, "reason": "must_be_grass"}
 
 	var lv := tile_map.get_height(cx, cz)
-	var drop_n := tile_map.get_height(cx, cz - 1) < lv or tile_map.is_water_cell(cx, cz - 1)
-	var drop_s := tile_map.get_height(cx, cz + 1) < lv or tile_map.is_water_cell(cx, cz + 1)
-	var drop_w := tile_map.get_height(cx - 1, cz) < lv or tile_map.is_water_cell(cx - 1, cz)
-	var drop_e := tile_map.get_height(cx + 1, cz) < lv or tile_map.is_water_cell(cx + 1, cz)
+	var drop_n := tile_map.get_height(cx, cz - 1) < lv or (tile_map.get_height(cx, cz - 1) == lv and tile_map.is_water_cell(cx, cz - 1))
+	var drop_s := tile_map.get_height(cx, cz + 1) < lv or (tile_map.get_height(cx, cz + 1) == lv and tile_map.is_water_cell(cx, cz + 1))
+	var drop_w := tile_map.get_height(cx - 1, cz) < lv or (tile_map.get_height(cx - 1, cz) == lv and tile_map.is_water_cell(cx - 1, cz))
+	var drop_e := tile_map.get_height(cx + 1, cz) < lv or (tile_map.get_height(cx + 1, cz) == lv and tile_map.is_water_cell(cx + 1, cz))
 
 	var eligible_mask := 0
 	if drop_n and drop_w: eligible_mask |= 1
@@ -560,7 +682,7 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
 		return int(raw)
 	if raw is float:
 		var fv := float(raw)
-		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+		if not is_finite(fv) or absf(fv) > 9007199254740991.0 or fv != floor(fv):
 			_import_errors.append("non_integer_%s" % key)
 			return default_val
 		return int(fv)

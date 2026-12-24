@@ -18,6 +18,15 @@ var stroke_fast: bool = false
 var submerge_blend: float = 0.0 # 0.0 surface -> 1.0 underwater
 var dive_catch_consumed: bool = false
 var dive_resolution_pending: bool = false
+var active_outdoor_map: Variant = null
+
+
+func set_active_outdoor_map(tile_map_ref: Variant) -> void:
+	active_outdoor_map = tile_map_ref
+
+
+func _active_outdoor_map(fallback_map: Variant = null) -> Variant:
+	return active_outdoor_map if active_outdoor_map != null else fallback_map
 
 
 func has_active_dive_window() -> bool:
@@ -58,12 +67,12 @@ func mode_name() -> String:
 		_: return "land"
 
 
-func can_enter(wearing_wetsuit: bool, on_entry_cell: bool, in_interior: bool, on_tour: bool, ui_blocked: bool) -> Dictionary:
+func can_enter(wearing_wetsuit: bool, on_entry_cell: bool, in_interior: bool, on_tour: bool, ui_blocked: bool, allow_tour_swim: bool = false) -> Dictionary:
 	if mode != Mode.LAND:
 		return {"ok": false, "reason": "already_swimming"}
 	if in_interior:
 		return {"ok": false, "reason": "in_interior"}
-	if on_tour:
+	if on_tour and not allow_tour_swim:
 		return {"ok": false, "reason": "on_mystery_tour"}
 	if ui_blocked:
 		return {"ok": false, "reason": "ui_blocked"}
@@ -127,8 +136,17 @@ func force_land() -> void:
 	dive_resolution_pending = false
 
 
+func force_land_from_swim() -> void:
+	force_land()
+
+
+func reset_to_land() -> void:
+	force_land_from_swim()
+
+
 func tick(delta: float) -> String:
 	## Advances timers & submerge blend. Returns event: "none" | "entered_surface" | "dive_resolved" | "exited_land".
+	delta = maxf(0.0, delta)
 	var target_blend := 1.0 if mode == Mode.DIVING else 0.0
 	submerge_blend = move_toward(submerge_blend, target_blend, delta / 0.22)
 	if mode == Mode.ENTERING:

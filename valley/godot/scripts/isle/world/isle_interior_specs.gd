@@ -5,7 +5,8 @@ class_name IsleInteriorSpecs
 
 const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
-static func _rsb(): return load("res://scripts/room_shell_builder.gd")
+const RoomShellBuilderScript = preload("res://scripts/room_shell_builder.gd")
+static func _rsb(): return RoomShellBuilderScript
 
 const FLOOR_LAYING_KEYS: Array[String] = ["planks", "chevron", "basket", "stone", "check", "diamond"]
 
@@ -120,7 +121,7 @@ static func room_spec_from_blueprint(
 			var entry_k := "stairs"
 			if rid == "upstairs" and other == "main":
 				entry_k = "upstairs"
-			elif rid == "basement" and other == "main":
+			elif (rid == "basement" and other == "main") or other == "basement":
 				entry_k = "basement"
 			links.append({
 				"target_room": other,
@@ -424,7 +425,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			if unlocked.has("upstairs"):
 				links.append({"target_room": "upstairs", "label": "二楼", "rect": Rect2(w_m * 0.5 - 2.0, -d_m * 0.5, 1.8, 1.2), "entry": "stairs"})
 			if unlocked.has("basement"):
-				links.append({"target_room": "basement", "label": "地下室", "rect": Rect2(-w_m * 0.5 + 0.2, -d_m * 0.5, 1.8, 1.2), "entry": "stairs"})
+				links.append({"target_room": "basement", "label": "地下室", "rect": Rect2(-w_m * 0.5 + 0.2, -d_m * 0.5, 1.8, 1.2), "entry": "basement"})
 		elif room_id == "back":
 			w_m = 12.6; d_m = 9.4; wh_m = 5.6; ortho_h = 14.2; cam_zoom = 1.0
 			front_exit = true

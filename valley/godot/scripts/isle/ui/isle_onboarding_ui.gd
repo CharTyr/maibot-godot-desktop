@@ -65,7 +65,11 @@ var use_live_3d_backdrop: bool = false
 var can_return_to_saves: bool = false
 
 var _candidate_texs: Array[ImageTexture] = []
-var _minimap_hemi: String = ""
+var _minimap_cache_key: String = ""
+var _minimap_tex_cache: Dictionary = {} # "seed|biome" -> Array[ImageTexture]
+var _maker: Maker = null
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 var _default_avatar_cache: Dictionary = {}
 var _partner_preset_cache: Dictionary = {}
 var _partner_presets: Array[Dictionary] = []
@@ -102,6 +106,7 @@ func _ensure_controls() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
+	set_process(false)
 
 	_name_edit = LineEdit.new()
 	_name_edit.max_length = 10
@@ -156,7 +161,7 @@ func _ensure_controls() -> void:
 		chosen_lake = not chosen_lake
 		_sync_region_button_label()
 		_sync_island_name_edit()
-		_build_candidate_minimaps()
+		_ensure_candidate_minimaps()
 		region_preview_changed.emit(chosen_lake, chosen_layout)
 		ValleyPocketUiTheme.play_sfx("tab", self)
 		queue_redraw()
@@ -171,7 +176,22 @@ func _ensure_controls() -> void:
 	_next_btn.pressed.connect(_on_next)
 	add_child(_next_btn)
 
-	resized.connect(_sync_controls)
+	resized.connect(func() -> void:
+		_layout_dirty = true
+		if visible:
+			_sync_controls()
+			queue_redraw()
+	)
+
+
+func _sync_process_state() -> void:
+	set_process(visible and mode == "checkin" and not use_live_3d_backdrop and DisplayServer.get_name() != "headless")
+
+
+func _get_maker() -> Maker:
+	if _maker == null:
+		_maker = Maker.new()
+	return _maker
 
 
 func _sync_region_button_label() -> void:
@@ -185,8 +205,8 @@ func _sync_region_button_label() -> void:
 func setup(p_db: IsleContentDBScript, p_seed: int) -> void:
 	db = p_db
 	world_seed = p_seed
+	_minimap_cache_key = ""
 	_sync_island_name_edit()
-	_build_candidate_minimaps()
 
 
 func default_island_name_for(is_lake: bool, layout_idx: int) -> String:
@@ -224,13 +244,29 @@ func _sync_island_name_edit() -> void:
 	_updating_island_name_edit = false
 
 
-func _build_candidate_minimaps() -> void:
-	_candidate_texs.clear()
-	_minimap_hemi = chosen_hemisphere
+func _ensure_candidate_minimaps() -> void:
+	var key := "%d|%s" % [world_seed, "lake" if chosen_lake else "island"]
+	if key == _minimap_cache_key and _candidate_texs.size() == 4:
+		return
+	if _minimap_tex_cache.has(key):
+		_candidate_texs = (_minimap_tex_cache[key] as Array[ImageTexture]).duplicate()
+		_minimap_cache_key = key
+		return
+	var fresh: Array[ImageTexture] = []
 	for i in range(4):
 		var tm := IsleTileMapScript.new()
 		IsleIslandGenScript.generate_island(tm, world_seed, i, chosen_hemisphere, "MaiValley", chosen_lake)
-		_candidate_texs.append(IsleMapModalScript.render_tile_map_texture(tm))
+		fresh.append(IsleMapModalScript.render_tile_map_texture(tm))
+	if _minimap_tex_cache.size() >= 6:
+		_minimap_tex_cache.clear()
+	_minimap_tex_cache[key] = fresh
+	_candidate_texs = fresh.duplicate()
+	_minimap_cache_key = key
+
+
+func _build_candidate_minimaps() -> void:
+	_minimap_cache_key = ""
+	_ensure_candidate_minimaps()
 
 
 func _get_starter_avatar_tex(preset_id: String) -> Texture2D:
@@ -240,8 +276,7 @@ func _get_starter_avatar_tex(preset_id: String) -> Texture2D:
 	if _default_avatar_cache.has(key):
 		return _default_avatar_cache[key] as Texture2D
 	var rec: Dictionary = IsleOnboardingScript.get_preset_base_recipe(key)
-	var maker := Maker.new()
-	var im: Image = maker.render(rec, 0)
+	var im: Image = _get_maker().render(rec, 0)
 	if im != null and not im.is_empty():
 		var tex := ImageTexture.create_from_image(im)
 		_default_avatar_cache[key] = tex
@@ -260,8 +295,7 @@ func _get_partner_preset_tex(preset_id: String) -> Texture2D:
 	if _partner_preset_cache.has(key):
 		return _partner_preset_cache[key] as Texture2D
 	var rec: Dictionary = IsleOnboardingScript.get_partner_preset_recipe(key)
-	var maker := Maker.new()
-	var im: Image = maker.render(rec, 0)
+	var im: Image = _get_maker().render(rec, 0)
 	if im != null and not im.is_empty():
 		var tex := ImageTexture.create_from_image(im)
 		_partner_preset_cache[key] = tex
@@ -343,7 +377,9 @@ func open_checkin() -> void:
 		_partner_name_edit.text = chosen_partner_name
 	_sync_island_name_edit()
 	visible = true
+	_layout_dirty = true
 	_sync_controls()
+	_sync_process_state()
 	checkin_opened.emit()
 	hemisphere_preview_changed.emit(chosen_hemisphere)
 	queue_redraw()
@@ -358,7 +394,9 @@ func open_naming(default_island: String = "MaiValley") -> void:
 		_name_edit.placeholder_text = "家园名称"
 		_name_edit.text = default_island
 	visible = true
+	_layout_dirty = true
 	_sync_controls()
+	_sync_process_state()
 	naming_opened.emit()
 	queue_redraw()
 
@@ -367,6 +405,7 @@ func close_ui() -> void:
 	var was_checkin := (mode == "checkin")
 	mode = "none"
 	visible = false
+	set_process(false)
 	_kstate.reset(self)
 	if was_checkin:
 		checkin_closed.emit()
@@ -441,9 +480,9 @@ func _on_next() -> void:
 			_kstate.reset(self)
 			if step == 3:
 				_sync_island_name_edit()
-				if _minimap_hemi != chosen_hemisphere or _candidate_texs.is_empty():
-					_build_candidate_minimaps()
+				_ensure_candidate_minimaps()
 			ValleyPocketUiTheme.play_sfx("confirm", self)
+			_layout_dirty = true
 			_sync_controls()
 			queue_redraw()
 		else:
@@ -712,14 +751,16 @@ func _sync_controls() -> void:
 	_next_btn.set_key_size(Vector2(next_w, btn_h))
 	_next_btn.position = Vector2(roundf(cx + cw - pad - next_w), btn_y)
 	_next_btn.queue_redraw()
+	_layout_dirty = false
+	_layout_vp_size = vs
 
 
 func _process(delta: float) -> void:
-	if not visible:
+	if not visible or mode != "checkin" or use_live_3d_backdrop:
+		set_process(false)
 		return
 	_anim_t = fmod(_anim_t + minf(delta, 0.1), 1024.0)
-	if mode == "checkin":
-		queue_redraw()
+	queue_redraw()
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -832,7 +873,10 @@ func _draw_dashed_stub_rule(x0: float, y: float, w: float) -> void:
 func _draw() -> void:
 	if not visible:
 		return
-	_sync_controls()
+	if _layout_dirty or _layout_vp_size != size:
+		_sync_controls()
+	if mode == "checkin" and step == 3 and _candidate_texs.size() < 4:
+		_ensure_candidate_minimaps()
 	var f := M.get_body_font()
 	if f == null:
 		return

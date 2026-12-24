@@ -10,9 +10,11 @@ Acoustic design principles:
   frog, owl, ripple, and leaf rustle floats softly inside the air bed rather than startling.
 """
 from pathlib import Path
+import re
 import subprocess
 
 import numpy as np
+from scipy.fft import next_fast_len
 from scipy.signal import fftconvolve
 
 OUT = Path(__file__).resolve().parents[1] / 'godot' / 'assets' / 'ambience'
@@ -51,9 +53,34 @@ def periodic_band(n: int, lo: float, hi: float, tilt: float = 0.54) -> np.ndarra
 
 
 def one_shot_band(n: int, lo: float, hi: float, tilt: float = 0.52) -> np.ndarray:
-    """Smooth band-limited colored noise grain for finite one-shot transients & IRs."""
+    """Smooth band-limited colored noise grain for finite one-shot transients & IRs.
+
+    Pads FFT size with `scipy.fft.next_fast_len` to avoid prime-factor Bluestein fallbacks.
+    """
     pad = max(1024, n)
-    raw = periodic_band(n + pad, lo, hi, tilt)[:n]
+    fft_n = int(next_fast_len(n + pad, real=True))
+    raw = periodic_band(fft_n, lo, hi, tilt)[:n]
+    return raw / (np.std(raw) + 1e-9)
+
+
+def make_noise_pool(pool_seconds: float, lo: float, hi: float, tilt: float = 0.52) -> np.ndarray:
+    """Pre-bake a fast-length periodic colored noise pool for O(1) droplet slicing."""
+    pool_n = int(next_fast_len(max(4096, round(pool_seconds * SR)), real=True))
+    return periodic_band(pool_n, lo, hi, tilt)
+
+
+def slice_noise_pool(pool: np.ndarray, n: int) -> np.ndarray:
+    """Extract a normalized random circular slice of length `n` from a pre-baked noise pool."""
+    plen = len(pool)
+    if n >= plen:
+        raw = np.resize(pool, n)
+    else:
+        off = int(rng.integers(0, plen))
+        if off + n <= plen:
+            raw = pool[off : off + n].copy()
+        else:
+            first = plen - off
+            raw = np.concatenate((pool[off:], pool[: n - first]))
     return raw / (np.std(raw) + 1e-9)
 
 
@@ -155,14 +182,19 @@ def write_ogg(name: str, buf: np.ndarray, loop_flag: bool) -> None:
         check=True,
     )
     imp_path = OUT / f'{name}.ogg.import'
+    loop_str = 'true' if loop_flag else 'false'
     if not imp_path.exists():
-        loop_str = 'true' if loop_flag else 'false'
         imp_path.write_text(
             f'[remap]\n\nimporter="oggvorbisstr"\ntype="AudioStreamOggVorbis"\n\n'
             f'[deps]\n\nsource_file="res://assets/ambience/{name}.ogg"\n\n'
             f'[params]\n\nloop={loop_str}\nloop_offset=0\nbpm=0\nbeat_count=0\nbar_beats=4\n',
             encoding='utf-8',
         )
+    else:
+        old_imp = imp_path.read_text(encoding='utf-8')
+        new_imp = re.sub(r'^loop=(?:true|false)\s*$', f'loop={loop_str}', old_imp, flags=re.M)
+        if new_imp != old_imp:
+            imp_path.write_text(new_imp, encoding='utf-8')
 
 
 def bake(name: str, rms: float, peak: float = 0.62, is_loop: bool = True) -> None:
@@ -237,12 +269,19 @@ def bake_core_beds() -> None:
     velvet_air(450, 1850, 0.29, 1.15, tilt=0.60, stereo_width=0.32)
     velvet_air(1750, 3800, 0.11, 1.65, tilt=0.68, stereo_width=0.36)
     velvet_air(3400, 5800, 0.048, 2.05, tilt=0.78, stereo_width=0.40)
+    # Pre-baked 4x4 rain droplet spectral bank (16 FFTs instead of 2,500 prime-length FFTs: >80x faster!)
+    rain_lo_bins = np.linspace(380.0, 1320.0, 4)
+    rain_hi_bins = np.linspace(1750.0, 3450.0, 4)
+    rain_bank = [
+        [make_noise_pool(2.0, float(lf), float(hf), tilt=0.66) for hf in rain_hi_bins]
+        for lf in rain_lo_bins
+    ]
     for _ in range(2500):
         n = round(rand(0.018, 0.075) * SR)
         t = np.arange(n, dtype=np.float64) / SR
-        lo_f = rand(380.0, 1320.0)
-        hi_f = rand(1750.0, 3450.0)
-        pat = one_shot_band(n, lo_f, hi_f, tilt=0.66) * np.sin(np.pi * np.minimum(1.0, t / 0.0032) * 0.5)
+        lo_i = int(rng.integers(0, len(rain_lo_bins)))
+        hi_i = int(rng.integers(0, len(rain_hi_bins)))
+        pat = slice_noise_pool(rain_bank[lo_i][hi_i], n) * np.sin(np.pi * np.minimum(1.0, t / 0.0032) * 0.5)
         pat *= np.exp(-t * rand(58.0, 165.0)) * rand(0.06, 0.48)
         place(rand(0.0, 31.0), pat, rand(-0.72, 0.72))
     for _ in range(60):
@@ -254,13 +293,16 @@ def bake_core_beds() -> None:
     velvet_air(68, 340, 0.28, 0.52, tilt=0.68, stereo_width=0.18)
     velvet_air(310, 1250, 0.15, 0.82, tilt=0.70, stereo_width=0.26)
     velvet_air(1150, 2450, 0.035, 1.15, tilt=0.78, stereo_width=0.30)
+    # Single pre-baked shingle noise pool (1 FFT instead of 780 identical FFTs: >100x faster!)
+    roof_pool = make_noise_pool(4.0, 165.0, 1850.0, tilt=0.72)
+    n_roof = round(0.115 * SR)
+    t_roof = np.arange(n_roof, dtype=np.float64) / SR
+    roof_atk = np.sin(np.pi * np.minimum(1.0, t_roof / 0.004) * 0.5)
     for _ in range(780):
-        n = round(0.115 * SR)
-        t = np.arange(n, dtype=np.float64) / SR
         f = rand(145.0, 410.0)
-        wood_body = np.sin(TAU * f * t) * 0.72 + np.sin(TAU * 1.48 * f * t) * 0.26
-        shingle = one_shot_band(n, 165.0, 1850.0, tilt=0.72) * 0.54 + wood_body * 0.46
-        shingle *= np.sin(np.pi * np.minimum(1.0, t / 0.004) * 0.5) * np.exp(-t * rand(34.0, 78.0)) * rand(0.08, 0.48)
+        wood_body = np.sin(TAU * f * t_roof) * 0.72 + np.sin(TAU * 1.48 * f * t_roof) * 0.26
+        shingle = slice_noise_pool(roof_pool, n_roof) * 0.54 + wood_body * 0.46
+        shingle *= roof_atk * np.exp(-t_roof * rand(34.0, 78.0)) * rand(0.08, 0.48)
         side = rand(-0.68, 0.68)
         s = rand(0.0, 29.0)
         place(s, shingle, side)
@@ -334,8 +376,8 @@ def bake_biome_and_sanctuary_beds() -> None:
             )
     bake('ocean_surf', 0.082, peak=0.48)
 
-    # 8. LAKE_LAP (34s): Lake District emerald alpine water gently lapping cedar dock & smooth stones
-    start(34, 434)
+    # 8. LAKE_LAP (35s coprime with 26s hearth_ember & all other beds): Lake District emerald alpine water
+    start(35, 434)
     n = len(mix)
     t_grid = np.arange(n, dtype=np.float64) / SR
     velvet_air(95, 380, 0.22, 0.35, tilt=0.66, stereo_width=0.24)
@@ -345,11 +387,11 @@ def bake_biome_and_sanctuary_beds() -> None:
     lap_mid_l = periodic_band(n, 380, 1650, tilt=0.68)
     lap_mid_r = periodic_band(n, 380, 1650, tilt=0.68)
     for lap_t, lap_a, lap_p in [
-        (2.4, 0.85, -0.18), (7.9, 0.72, 0.15), (13.8, 0.94, -0.10),
-        (19.2, 0.68, 0.20), (24.9, 0.88, -0.14), (30.1, 0.76, 0.12),
+        (2.4, 0.85, -0.18), (8.1, 0.72, 0.15), (14.2, 0.94, -0.10),
+        (19.8, 0.68, 0.20), (25.6, 0.88, -0.14), (31.0, 0.76, 0.12),
     ]:
         for ci in range(2):
-            dt_l = (t_grid - (lap_t + lap_p * (0.22 if ci == 0 else -0.22)) + 17.0) % 34.0 - 17.0
+            dt_l = (t_grid - (lap_t + lap_p * (0.22 if ci == 0 else -0.22)) + 17.5) % 35.0 - 17.5
             env_l = np.where(dt_l < 0.0, np.exp(-0.5 * (dt_l / 0.85) ** 2), np.exp(-0.5 * (dt_l / 1.65) ** 2))
             ll = lap_low_l if ci == 0 else lap_low_r
             lm = lap_mid_l if ci == 0 else lap_mid_r
@@ -380,17 +422,21 @@ def bake_biome_and_sanctuary_beds() -> None:
         place(rand(0.0, 26.0), ember, rand(-0.35, 0.35))
     bake('hearth_ember', 0.066, peak=0.38)
 
-    # 11. CICADAS_DISTANT (33s): Distant air-absorbed summer canopy warmth with long peaceful rests
+    # 11. CICADAS_DISTANT (33s): Distant air-absorbed summer canopy warmth with periodic mod-33s rests
     start(33, 437)
     n = len(mix)
     t_grid = np.arange(n, dtype=np.float64) / SR
     chorus_l = periodic_band(n, 1460, 2540, tilt=0.72) * 0.72 + periodic_band(n, 1780, 2720, tilt=0.78) * 0.28
     chorus_r = periodic_band(n, 1460, 2540, tilt=0.72) * 0.72 + periodic_band(n, 1780, 2720, tilt=0.78) * 0.28
-    swell_a = np.exp(-0.5 * ((t_grid - 7.5) / 3.4) ** 2)
-    swell_b = 0.82 * np.exp(-0.5 * ((t_grid - 22.5) / 3.8) ** 2)
+    dt_la = (t_grid - 7.5 + 16.5) % 33.0 - 16.5
+    dt_lb = (t_grid - 22.5 + 16.5) % 33.0 - 16.5
+    dt_ra = (t_grid - 8.1 + 16.5) % 33.0 - 16.5
+    dt_rb = (t_grid - 21.9 + 16.5) % 33.0 - 16.5
+    swell_a = np.exp(-0.5 * (dt_la / 3.4) ** 2)
+    swell_b = 0.82 * np.exp(-0.5 * (dt_lb / 3.8) ** 2)
     macro_env_l = 0.08 + 0.92 * np.clip(swell_a + swell_b, 0.0, 1.0)
     macro_env_r = 0.08 + 0.92 * np.clip(
-        np.exp(-0.5 * ((t_grid - 8.1) / 3.5) ** 2) + 0.82 * np.exp(-0.5 * ((t_grid - 21.9) / 3.7) ** 2),
+        np.exp(-0.5 * (dt_ra / 3.5) ** 2) + 0.82 * np.exp(-0.5 * (dt_rb / 3.7) ** 2),
         0.0,
         1.0,
     )

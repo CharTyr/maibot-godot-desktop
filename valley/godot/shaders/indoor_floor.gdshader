@@ -33,6 +33,7 @@ uniform float time_of_day_shade_bias : hint_range(-1.0, 2.0) = 0.0;
 uniform vec3 night_tint : source_color = vec3(1.0, 1.0, 1.0);
 
 uniform vec3 indoor_sun_ray = vec3(-0.38, 0.68, -0.62);
+uniform float indoor_sun_vis = -1.0; // >= 0.0 uses explicit outdoor solar visibility; < 0.0 falls back safely
 uniform int indoor_win_count = 0;
 uniform vec4 indoor_win_pos_rot[16]; // xyz: 窗户世界中心, w: 朝内法线 yaw (弧度)
 uniform vec4 indoor_win_size[16];    // x: 开孔半宽, y: 开孔半高, z: 是否带十字窗棂(>0.5), w: 天光权重
@@ -75,47 +76,45 @@ float floorMargin(vec2 p, vec2 units, bool door_gap) {
 	return door_gap ? d : min(d, (front - p.y) * units.y);
 }
 
-int sampleFloorZoneId(vec2 p) {
-	float front_z = hasFrontWing() ? front_wing_rect.w : room_half_xz.y;
-	vec2 uv = (p + room_half_xz) / vec2(2.0 * room_half_xz.x, room_half_xz.y + front_z);
-	return int(round(texture(zone_map_tex, uv).r * 255.0));
+int sampleFloorZoneUv(vec2 uv) {
+	return int(round(textureLod(zone_map_tex, uv, 0.0).r * 255.0));
 }
 
 // 返回 vec2(4格窗棂直射阳光 [0..1], 窗户+玄关天光半球漫反射 GI [0..1])
-vec2 evalIndoorDaylightField(vec3 world_p) {
+vec2 evalIndoorDaylightField(vec3 world_p, bool need_direct_sun) {
 	vec3 s_up = normalize(vec3(indoor_sun_ray.x, max(indoor_sun_ray.y, 0.26), indoor_sun_ray.z));
 	// dir_to_sun.x < 0 (morning east/left) -> incoming sun travels +X into left wall (wn_xz = +1, 0);
 	// dir_to_sun.x > 0 (afternoon west/right) -> incoming sun travels -X into right wall (wn_xz = -1, 0);
 	// back wall (wn_xz = 0, +1) receives daylight across both z sign conventions.
 	vec2 sun_into_room_xz = normalize(vec2(-s_up.x, max(abs(s_up.z), 0.001)));
+	float throw_scale = clamp(1.08 / max(s_up.y, 0.34), 0.88, 1.95);
+	float hd_scale = clamp(throw_scale * 0.74, 0.88, 1.48);
 	float direct_sun = 0.0;
 	float sky_gi = 0.0;
 
+	int win_n = min(indoor_win_count, 16);
 	for (int i = 0; i < 16; i++) {
-		if (i >= indoor_win_count) {
+		if (i >= win_n) {
 			break;
 		}
 		vec3 wp = indoor_win_pos_rot[i].xyz;
 		float wyaw = indoor_win_pos_rot[i].w;
-		vec3 wn = vec3(sin(wyaw), 0.0, cos(wyaw));
-		vec3 wt = vec3(wn.z, 0.0, -wn.x);
+		vec2 wn_xz = vec2(sin(wyaw), cos(wyaw));
+		vec2 wt_xz = vec2(wn_xz.y, -wn_xz.x);
 		vec4 wsz = indoor_win_size[i];
 
 		// 天光半球漫射池 (后墙/左墙/右墙全方向向量化)
-		vec3 to_p = world_p - vec3(wp.x, 0.0, wp.z);
-		float forward_d = max(0.0, dot(to_p, wn));
-		float lateral_d = abs(dot(to_p, wt));
+		vec2 to_xz = world_p.xz - wp.xz;
+		float forward_d = max(0.0, dot(to_xz, wn_xz));
+		float lateral_d = abs(dot(to_xz, wt_xz));
 		float gi_ellip = length(vec2(lateral_d / max(wsz.x * 2.45, 1.2), (forward_d - 0.55) / 6.2));
 		float win_gi = (1.0 - smoothstep(0.12, 1.18, gi_ellip)) * wsz.w;
 		sky_gi = max(sky_gi, win_gi);
 
 		// 3D 窗框光线投射: 仅朝向太阳来光一侧的真实开窗沿朝内法线投射 4 格十字窗棂暖阳斑，消除背光墙对冲假阳斑
-		if (wsz.y > 0.08 && s_up.y > 0.16) {
-			vec2 wt_xz = vec2(wt.x, wt.z);
-			vec2 wn_xz = vec2(wn.x, wn.z);
+		if (need_direct_sun && wsz.y > 0.08 && s_up.y > 0.16) {
 			float wall_inward_facing = smoothstep(0.0, 0.22, dot(sun_into_room_xz, wn_xz));
 			if (wall_inward_facing > 0.001) {
-				float throw_scale = clamp(1.08 / max(s_up.y, 0.34), 0.88, 1.95);
 				float sun_lat = -dot(vec2(s_up.x, s_up.z), wt_xz);
 				float lat_throw = sun_lat * 2.15;
 				vec2 raw_c = wp.xz + wn_xz * (1.92 * throw_scale) + wt_xz * lat_throw;
@@ -124,10 +123,10 @@ vec2 evalIndoorDaylightField(vec3 world_p) {
 					clamp(raw_c.y, -room_half_xz.y + 0.78, room_half_xz.y - 0.68)
 				);
 				vec2 rel = world_p.xz - patch_c;
-				float skew_u = dot(rel, wt_xz) - dot(rel, wn_xz) * (sun_lat * 0.38);
 				float skew_v = dot(rel, wn_xz);
+				float skew_u = dot(rel, wt_xz) - skew_v * (sun_lat * 0.38);
 				float hw = wsz.x * 1.02;
-				float hd = wsz.y * clamp(throw_scale * 0.74, 0.88, 1.48);
+				float hd = wsz.y * hd_scale;
 
 				if (abs(skew_u) < hw && abs(skew_v) < hd) {
 					bool blocked_by_muntin = (wsz.z > 0.5) && (abs(skew_u) < 0.12 || abs(skew_v) < 0.11);
@@ -144,19 +143,21 @@ vec2 evalIndoorDaylightField(vec3 world_p) {
 		// 前景玄关门洞迎宾漫射天光与浅暖阳斑 (支持前伸翼房随门洞外移)
 		bool has_wing = hasFrontWing();
 		float eff_front_z = has_wing ? front_wing_rect.w : room_half_xz.y;
-		float porch_lo_x = has_wing ? (front_wing_rect.x + 1.4) : (-room_half_xz.x + 1.4);
-		float porch_hi_x = has_wing ? (front_wing_rect.y - 1.4) : (room_half_xz.x - 1.4);
-		float porch_min_x = min(porch_lo_x, porch_hi_x);
-		float porch_max_x = max(porch_lo_x, porch_hi_x);
 
 		vec2 door_p = vec2(door_x, eff_front_z - 0.55);
 		float door_gi = 1.0 - smoothstep(0.35, 4.2, length((world_p.xz - door_p) * vec2(0.72, 0.95)));
 		sky_gi = max(sky_gi, door_gi * 0.62);
 
-		vec2 porch_c = vec2(clamp(door_x - s_up.x * 1.05, porch_min_x, porch_max_x), eff_front_z - 1.02);
-		vec2 pd = abs(world_p.xz - porch_c);
-		if (pd.x < 1.12 && pd.y < 0.78) {
-			direct_sun = max(direct_sun, smoothstep(0.0, 0.16, min(1.12 - pd.x, 0.78 - pd.y)) * 0.82);
+		if (need_direct_sun) {
+			float porch_lo_x = has_wing ? (front_wing_rect.x + 1.4) : (-room_half_xz.x + 1.4);
+			float porch_hi_x = has_wing ? (front_wing_rect.y - 1.4) : (room_half_xz.x - 1.4);
+			float porch_min_x = min(porch_lo_x, porch_hi_x);
+			float porch_max_x = max(porch_lo_x, porch_hi_x);
+			vec2 porch_c = vec2(clamp(door_x - s_up.x * 1.05, porch_min_x, porch_max_x), eff_front_z - 1.02);
+			vec2 pd = abs(world_p.xz - porch_c);
+			if (pd.x < 1.12 && pd.y < 0.78) {
+				direct_sun = max(direct_sun, smoothstep(0.0, 0.16, min(1.12 - pd.x, 0.78 - pd.y)) * 0.82);
+			}
 		}
 	}
 
@@ -305,8 +306,7 @@ void vertex() {
 
 void fragment() {
 	// 严格对齐 442x278 室内 -30° 正交相机 1:1 屏幕纹素晶格 (1m = 16px X, 8px Z)
-	vec2 wp = floor(v_world_pos.xz * vec2(16.0, 8.0)) + 0.5;
-	vec2 p = floor(wp);
+	vec2 p = floor(v_world_pos.xz * vec2(16.0, 8.0));
 
 	int act_pat = floor_pattern;
 	vec3 act_pri = wood_primary;
@@ -322,33 +322,35 @@ void fragment() {
 	float wall_margin_m = floorMargin(v_world_pos.xz, vec2(1.0), false);
 
 	if (zone_map_active) {
-		cur_z_id = sampleFloorZoneId(v_world_pos.xz);
+		vec2 inv_zone_span = vec2(1.0 / max(2.0 * room_half_xz.x, 0.001), 1.0 / max(room_half_xz.y + eff_front_z, 0.001));
+		vec2 zone_uv = (v_world_pos.xz + room_half_xz) * inv_zone_span;
+		cur_z_id = sampleFloorZoneUv(zone_uv);
 		if (cur_z_id >= 1 && cur_z_id <= 8) {
 			int tidx = cur_z_id - 1;
 			act_pat = theme_patterns[tidx];
-			act_pri = theme_primary[tidx];
-			act_sec = theme_secondary[tidx];
-			act_brd = theme_border[tidx];
-			act_inl = theme_inlay[tidx];
-			act_grv = theme_groove[tidx];
+			act_pri = mv_srgb_lit(theme_primary[tidx]);
+			act_sec = mv_srgb_lit(theme_secondary[tidx]);
+			act_brd = mv_srgb_lit(theme_border[tidx]);
+			act_inl = mv_srgb_lit(theme_inlay[tidx]);
+			act_grv = mv_srgb_lit(theme_groove[tidx]);
 		}
 		// 仅在远离四周外墙框的内侧检测 1px/2px 邻域索引变化，自动绘制 1:1 像素对齐双线门槛压边条
 		if (wall_margin_m > 0.28) {
-			vec2 step1_x = vec2(1.0 / 16.0, 0.0);
-			vec2 step1_z = vec2(0.0, 1.0 / 8.0);
-			int nx_l = sampleFloorZoneId(v_world_pos.xz - step1_x);
-			int nx_r = sampleFloorZoneId(v_world_pos.xz + step1_x);
-			int nz_u = sampleFloorZoneId(v_world_pos.xz - step1_z);
-			int nz_d = sampleFloorZoneId(v_world_pos.xz + step1_z);
+			vec2 step1_x = vec2(inv_zone_span.x * 0.0625, 0.0);
+			vec2 step1_z = vec2(0.0, inv_zone_span.y * 0.125);
+			int nx_l = sampleFloorZoneUv(zone_uv - step1_x);
+			int nx_r = sampleFloorZoneUv(zone_uv + step1_x);
+			int nz_u = sampleFloorZoneUv(zone_uv - step1_z);
+			int nz_d = sampleFloorZoneUv(zone_uv + step1_z);
 			if (nx_l != cur_z_id || nx_r != cur_z_id || nz_u != cur_z_id || nz_d != cur_z_id) {
 				zone_border_tier = 1;
 			} else if (cur_z_id > 0) {
 				vec2 step2_x = step1_x * 2.0;
 				vec2 step2_z = step1_z * 2.0;
-				int nx2_l = sampleFloorZoneId(v_world_pos.xz - step2_x);
-				int nx2_r = sampleFloorZoneId(v_world_pos.xz + step2_x);
-				int nz2_u = sampleFloorZoneId(v_world_pos.xz - step2_z);
-				int nz2_d = sampleFloorZoneId(v_world_pos.xz + step2_z);
+				int nx2_l = sampleFloorZoneUv(zone_uv - step2_x);
+				int nx2_r = sampleFloorZoneUv(zone_uv + step2_x);
+				int nz2_u = sampleFloorZoneUv(zone_uv - step2_z);
+				int nz2_d = sampleFloorZoneUv(zone_uv + step2_z);
 				if (nx2_l != cur_z_id || nx2_r != cur_z_id || nz2_u != cur_z_id || nz2_d != cur_z_id) {
 					zone_border_tier = 2;
 				}
@@ -378,16 +380,16 @@ void fragment() {
 		col = mix(col, act_grv, 0.52);
 	}
 
-	// r21 · 室内装修分区涂刷悬浮像素准星框
-	if (brush_hover_active && VIEWPORT_SIZE.y < 900.0) {
+	// r21 · 室内装修分区涂刷悬浮像素准星框 (removed brittle VIEWPORT_SIZE.y < 900.0 guard so 1080p/1440p/4K show brush cursor!)
+	if (brush_hover_active) {
 		vec2 hd = abs(v_world_pos.xz - brush_hover_rect.xy);
 		if (hd.x <= brush_hover_rect.z && hd.y <= brush_hover_rect.w) {
 			float rem_x = (brush_hover_rect.z - hd.x) * 16.0;
 			float rem_z = (brush_hover_rect.w - hd.y) * 8.0;
 			if (min(rem_x, rem_z) < 1.35) {
-				col = mix(col, vec3(1.0, 0.92, 0.58), 0.78);
+				col = mix(col, mv_srgb_lit(vec3(1.0, 0.92, 0.58)), 0.78);
 			} else {
-				col = mix(col, vec3(1.0, 0.96, 0.80), 0.14);
+				col = mix(col, mv_srgb_lit(vec3(1.0, 0.96, 0.80)), 0.14);
 			}
 		}
 	}
@@ -429,7 +431,15 @@ void fragment() {
 void light() {
 	if (LIGHT_IS_DIRECTIONAL) {
 		float furn_att = smoothstep(0.22, 0.82, clamp(ATTENUATION, 0.0, 1.0));
-		vec2 dl = evalIndoorDaylightField(v_world_pos);
+		// Explicit indoor_sun_vis decouples outdoor sun patches from ceiling-light time_of_day_shade_bias!
+		float sun_vis = (indoor_sun_vis >= 0.0)
+			? clamp(indoor_sun_vis, 0.0, 1.0)
+			: ((indoor_win_count > 0)
+				? ((1.0 - smoothstep(0.32, 0.56, time_of_day_shade_bias)) * smoothstep(0.02, 0.16, indoor_sun_ray.y))
+				: 0.0);
+		sun_vis *= (1.0 - mv_climate.x * 0.84);
+
+		vec2 dl = evalIndoorDaylightField(v_world_pos, sun_vis > 0.01);
 		float win_sun = dl.x * furn_att;
 		float sky_gi = dl.y;
 
@@ -447,11 +457,9 @@ void light() {
 		vec3 furn_shadow_tint = vec3(0.67, 0.68, 0.80);
 		vec3 lit_mul = mix(furn_shadow_tint, ambient_tier, furn_att);
 
-		// At midnight (time_of_day_shade_bias >= 0.70, e.g. 0.74), sun_vis fades strictly to 0.0
-		float sun_vis = (1.0 - smoothstep(0.42, 0.66, time_of_day_shade_bias)) * (1.0 - mv_climate.x * 0.84);
 		float halo = smoothstep(0.32, 0.99, sky_gi) * sun_vis;
 		lit_mul *= vec3(1.0) + vec3(0.14, 0.086, 0.038) * halo;
-		if (win_sun + dither * 0.14 > 0.46 && sun_vis > 0.04) {
+		if (sun_vis > 0.04 && win_sun + dither * 0.14 > 0.46) {
 			vec3 warm_sun_boost = vec3(1.25, 1.18, 1.02);
 			lit_mul = mix(lit_mul, warm_sun_boost, sun_vis * 0.92);
 		}

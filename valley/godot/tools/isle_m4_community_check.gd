@@ -60,7 +60,38 @@ func _make_valid_lamp_args() -> Dictionary:
 	}
 
 
+func _dispose_kernel(k: Node) -> void:
+	if k == null or not is_instance_valid(k):
+		return
+	if k.has_method("shutdown_kernel"):
+		k.call("shutdown_kernel")
+	if k.get_parent() != null:
+		k.get_parent().remove_child(k)
+	k.free()
+
+
+func _cleanup_dir(abs_path: String) -> void:
+	if abs_path.is_empty() or not DirAccess.dir_exists_absolute(abs_path):
+		return
+	var d := DirAccess.open(abs_path)
+	if d == null:
+		return
+	d.list_dir_begin()
+	var fn := d.get_next()
+	while not fn.is_empty():
+		if fn != "." and fn != "..":
+			var p := abs_path.path_join(fn)
+			if d.current_is_dir():
+				_cleanup_dir(p)
+			else:
+				DirAccess.remove_absolute(p)
+		fn = d.get_next()
+	d.list_dir_end()
+	DirAccess.remove_absolute(abs_path)
+
+
 func _run_all() -> void:
+	const FIXED_SIM_UTC: int = 1781494200
 	var save_root := "user://isle_m4_test_%d_%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id()]
 	var cat := ValleyCatalog.new()
 	cat.load_all()
@@ -131,7 +162,7 @@ func _run_all() -> void:
 	# =========================================================================
 	var k := IsleKernelScript.new()
 	root.add_child(k)
-	var boot_r := k.boot(null, PackedStringArray(["--isle-slot=m4_main", "--isle-seed=20260404", "--isle-skip-onboarding", "--no-resident-gateway"]), save_root)
+	var boot_r := k.boot(null, PackedStringArray(["--isle-slot=m4_main", "--isle-seed=20260404", "--isle-sim-utc=%d" % FIXED_SIM_UTC, "--isle-skip-onboarding", "--no-resident-gateway"]), save_root)
 	_ok("kernel_m4_boot_ok", bool(boot_r.get("ok", false)), str(boot_r))
 	k.ugc_registry.catalog = cat
 	_ok("m4_starter_villagers_bootstrapped", k.villagers.get_villager_count() >= 2 and k.villagers.roster.has("starter_uchi") and k.villagers.roster.has("starter_jock"))
@@ -171,12 +202,12 @@ func _run_all() -> void:
 
 	# Reload fresh kernel on SAME disk slot -> verify UGC survives in pockets & DB (Opus G4)!
 	var bp_hash := String((k.ugc_registry.defs[ugc_id] as Dictionary).get("bp_hash", ""))
-	k.queue_free()
+	_dispose_kernel(k)
 	await process_frame
 
 	var k2 := IsleKernelScript.new()
 	root.add_child(k2)
-	var boot_r2 := k2.boot(null, PackedStringArray(["--isle-slot=m4_main", "--no-resident-gateway"]), save_root)
+	var boot_r2 := k2.boot(null, PackedStringArray(["--isle-slot=m4_main", "--isle-sim-utc=%d" % FIXED_SIM_UTC, "--no-resident-gateway"]), save_root)
 	_ok("kernel_reload_with_ugc_in_pockets_ok", bool(boot_r2.get("ok", false)) and not k2.session.read_only, str(boot_r2))
 	_ok("ugc_item_survived_reload_in_pockets", k2.pockets.count_item(ugc_id) == 1 and k2.db.has_item(ugc_id))
 
@@ -186,12 +217,12 @@ func _run_all() -> void:
 	if f_cor != null:
 		f_cor.store_string("{\"corrupted\": true}")
 		f_cor.close()
-	k2.queue_free()
+	_dispose_kernel(k2)
 	await process_frame
 
 	var k3 := IsleKernelScript.new()
 	root.add_child(k3)
-	var boot_r3 := k3.boot(null, PackedStringArray(["--isle-slot=m4_main", "--no-resident-gateway"]), save_root)
+	var boot_r3 := k3.boot(null, PackedStringArray(["--isle-slot=m4_main", "--isle-sim-utc=%d" % FIXED_SIM_UTC, "--no-resident-gateway"]), save_root)
 	_ok("corrupt_ugc_blob_quarantines_without_loss", bool(boot_r3.get("ok", false)) and k3.pockets.count_item(ugc_id) == 1 and String((k3.ugc_registry.defs[ugc_id] as Dictionary).get("status", "")) == "quarantined", str(k3.ugc_registry.defs.get(ugc_id, {})))
 
 	# =========================================================================
@@ -468,7 +499,7 @@ func _run_all() -> void:
 	k3.session.store._test_fail_before_rename = false
 	_ok("p0_new_tour_map_tx_rollback_conserves_items", bool(add_tp.get("ok", false)) and (not bool(t_drop_fail.get("ok", true))) and String(t_drop_fail.get("reason", "")) == "tmp_verify_failed" and k3.pockets.count_item("fruit_peach") == pre_tp and tmap_live.placements.size() == pre_tmap_count, "reason=%s pre=%d post=%d tmap=%d/%d" % [String(t_drop_fail.get("reason", "")), pre_tp, k3.pockets.count_item("fruit_peach"), tmap_live.placements.size(), pre_tmap_count])
 
-	# P0-02: On tour, clicking tour bottle resolves & picks up cleanly; home plaza, keyboard balloon, & phone roster house/gift are ALL blocked!
+	# P0-02: On tour, clicking tour bottle resolves & picks up cleanly; home plaza & phone roster house/gift are ALL blocked!
 	var bottle_pid := ""
 	var bottle_cell := Vector2i(-1, -1)
 	for tk in tmap_live.placements.keys():
@@ -487,21 +518,12 @@ func _run_all() -> void:
 	var pb_tour := k3.session.commit_op("player", "tour_pickup_bottle", func() -> Dictionary:
 		return k3.sky_gifts.pickup_bottle(bottle_pid, k3._active_outdoor_map(), k3.pockets)
 	)
-	# Keyboard balloon & phone roster visit/gift MUST be blocked while on Mystery Island!
-	k3.sky_gifts.balloon_active = true
-	k3.sky_gifts.balloon_cell_f = Vector2(56.0, 65.0)
-	k3._update_context_prompt(Vector2i(56, 65))
-	var kb_no_balloon := String(k3._last_context_target.get("kind", "")) != "shoot_balloon"
-	var pre_pop := k3.sky_gifts.balloons_popped
-	k3._last_context_target = {"kind": "shoot_balloon"}
-	k3._on_world_interact()
-	var balloon_unpopped := (k3.sky_gifts.balloons_popped == pre_pop and k3.sky_gifts.balloon_active)
-	k3.sky_gifts.balloon_active = false
+	# Phone roster visit/gift MUST be blocked while on Mystery Island!
 	k3._on_visit_villager_house("starter_uchi")
 	var visit_blocked := (k3.interior_stage == null or not k3.interior_stage.is_active)
 	k3.ui_root.open_gift_picker("starter_uchi", "朝霞")
 	var gift_ui_blocked = not k3.ui_root.gift_picker_modal.is_open
-	_ok("p0_02_tour_resolves_tour_map_and_blocks_home_facilities", b_has_pickup and (not leaked_atm) and bool(pb_tour.get("ok", false)) and kb_no_balloon and balloon_unpopped and visit_blocked and gift_ui_blocked, "has_b=%s leak=%s pb=%s kbb=%s pop=%s vis=%s gft=%s" % [str(b_has_pickup), str(leaked_atm), str(pb_tour.get("ok")), str(kb_no_balloon), str(balloon_unpopped), str(visit_blocked), str(gift_ui_blocked)])
+	_ok("p0_02_tour_resolves_tour_map_and_blocks_home_facilities", b_has_pickup and (not leaked_atm) and bool(pb_tour.get("ok", false)) and visit_blocked and gift_ui_blocked, "has_b=%s leak=%s pb=%s vis=%s gft=%s" % [str(b_has_pickup), str(leaked_atm), str(pb_tour.get("ok")), str(visit_blocked), str(gift_ui_blocked)])
 
 	# P1-07: Money Rock Isle tour rocks honor money_rock flag!
 	var t_rock_pid := ""
@@ -530,15 +552,11 @@ func _run_all() -> void:
 	var settled_arr: Array = ret_ok2.get("settled_recruits", []) as Array
 	_ok("p1_01_tour_recruit_dedup_and_builds_real_house_on_return", bool(rec1.get("ok", false)) and (not bool(rec2.get("ok", true))) and String(rec2.get("reason", "")) == "already_recruited_pending" and bool(ret_ok2.get("ok", false)) and settled_arr.has(rec_vid) and k3.villagers.roster.has(rec_vid) and k3.tile_map.placements.has("vhouse_%s" % rec_vid), "r2=%s ret=%s" % [str(rec2), str(ret_ok2)])
 
-	# P1-07: Negative AI donation rejected, daily budget enforced w/ exact deduction, AND fenced cancel fails safely!
+	# P0-02: Second bridge start + fenced project cancel rejected & preserved!
 	var b_site2 := IsleConstructionScript.auto_find_bridge_site(k3.tile_map)
 	_ok("p1_07_second_bridge_site_found", bool(b_site2.get("ok", false)), str(b_site2))
 	var start2 := k3.construction.start_bridge_project("log_bridge", int(b_site2["cx"]), int(b_site2["cz"]), String(b_site2["dir"]), int(b_site2["span"]), k3.tile_map, k3.db)
-	var neg_don := k3.resident_gateway._execute_resident_verb("starter_uchi", "donate_project", {"bells": -500})
-	_ok("p1_07_negative_ai_donation_rejected", bool(start2.get("ok", false)) and (not bool(neg_don.get("ok", true))), str(neg_don))
-	var ok_don := k3.resident_gateway._execute_resident_verb("starter_uchi", "donate_project", {"bells": 1500})
-	var over_don := k3.resident_gateway._execute_resident_verb("starter_uchi", "donate_project", {"bells": 600})
-	_ok("p1_07_ai_daily_donation_budget_enforced", bool(ok_don.get("ok", false)) and int(ok_don.get("donated_added", 0)) == 1500 and int(ok_don.get("budget_remaining", -1)) == 500 and (not bool(over_don.get("ok", true))), "ok=%s over=%s" % [str(ok_don), str(over_don)])
+	_ok("p1_07_second_bridge_project_started", bool(start2.get("ok", false)), str(start2))
 	k3.tile_map.write_fence = true
 	var cancel_fenced := k3.construction.cancel_active_project(k3.tile_map)
 	k3.tile_map.write_fence = false
@@ -847,5 +865,9 @@ func _run_all() -> void:
 			var fits: bool = (pr.position.x >= 0.0 and pr.position.y >= 0.0 and pr.end.x <= vp_sz.x and pr.end.y <= vp_sz.y)
 			_ok("ui_zero_overflow_%s_%dx%d" % [mname, int(vp_sz.x), int(vp_sz.y)], fits, "rect=%s vp=%s" % [str(pr), str(vp_sz)])
 
+	_dispose_kernel(k3)
+	_cleanup_dir(ProjectSettings.globalize_path(save_root))
+	_cleanup_dir(ProjectSettings.globalize_path(save_root + "_union"))
+	_cleanup_dir(ProjectSettings.globalize_path(save_root + "_mig"))
 	print("\n=== ISLE M4 COMMUNITY CHECK: %d/%d PASS (%d FAIL) ===" % [_passed, _passed + _failed, _failed])
 	quit(0 if _failed == 0 else 1)

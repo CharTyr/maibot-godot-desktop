@@ -15,9 +15,6 @@ var show_led: bool = false
 var led_active: bool = false
 var show_more_dots: bool = false
 
-var _hovered: bool = false
-var _down: bool = false
-
 
 func _init(p_icon: String = "", p_tip: String = "", p_tone: String = "normal", p_size: Vector2 = Vector2(72, 32), p_icon_only: bool = false, p_label: String = "") -> void:
 	icon_name = p_icon
@@ -38,27 +35,31 @@ func _init(p_icon: String = "", p_tip: String = "", p_tone: String = "normal", p
 	var trans := Color(0.2, 0.2, 0.2, 0.0)
 	for ck in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_disabled_color"]:
 		add_theme_color_override(ck, trans)
-	mouse_entered.connect(func() -> void: _hovered = true; queue_redraw())
-	mouse_exited.connect(func() -> void: _hovered = false; queue_redraw())
 	button_down.connect(func() -> void:
-		_down = true
-		ValleyPocketUiTheme.play_sfx("press", self)
-		queue_redraw()
+		if not disabled:
+			ValleyPocketUiTheme.play_sfx("press", self)
 	)
-	button_up.connect(func() -> void: _down = false; queue_redraw())
 
 
 func set_key_size(sz: Vector2) -> void:
+	if custom_minimum_size == sz and size == sz:
+		return
 	custom_minimum_size = sz
 	size = sz
 	queue_redraw()
 
 
 func _draw() -> void:
+	var want_cursor := Control.CURSOR_ARROW if disabled else Control.CURSOR_POINTING_HAND
+	if mouse_default_cursor_shape != want_cursor:
+		mouse_default_cursor_shape = want_cursor
+	var dm := get_draw_mode()
+	var is_down := (not disabled) and (dm == BaseButton.DRAW_PRESSED or dm == BaseButton.DRAW_HOVER_PRESSED)
+	var is_hov := (not disabled) and (dm == BaseButton.DRAW_HOVER or dm == BaseButton.DRAW_HOVER_PRESSED)
 	var eff_tone := "mint" if is_active_pressed else tone
 	if disabled:
 		eff_tone = "locked"
-	var face_r: Rect2 = M.draw_keycap(self, Rect2(Vector2.ZERO, size), eff_tone, _down, _hovered and not disabled)
+	var face_r: Rect2 = M.draw_keycap(self, Rect2(Vector2.ZERO, size), eff_tone, is_down, is_hov)
 	var ink: Color = M.COL_INK_DEEP
 	if eff_tone == "mint" or eff_tone == "on":
 		ink = M.COL_ON_INK
@@ -82,8 +83,10 @@ func _draw() -> void:
 				ic_tex = M.get_duotone_icon(icon_name, ic_px, disabled, ink, Color("#FFF3DC"))
 			else:
 				ic_tex = M.get_duotone_icon(icon_name, ic_px, disabled)
-		var tw := M.measure_text_px(display_label, 12)
 		var gap := float(ic_px + 4) if ic_tex != null else 0.0
+		var max_lbl_w := maxf(8.0, face_r.size.x - gap - led_space - dots_space - 8.0)
+		var fit_lbl := M.fit_text_px(display_label, max_lbl_w, 12)
+		var tw := M.measure_text_px(fit_lbl, 12)
 		var content_w := tw + gap + led_space + dots_space
 		var sx := roundf(face_r.position.x + maxf(4.0, (face_r.size.x - content_w) * 0.5))
 		if show_led:
@@ -93,7 +96,7 @@ func _draw() -> void:
 			draw_texture(ic_tex, Vector2(sx, roundf(face_r.position.y + (face_r.size.y - float(ic_px)) * 0.5)))
 			sx += gap
 		var ty := M.text_baseline_y(face_r.position.y, face_r.size.y, 12)
-		M.draw_text(self, f, Vector2(sx, ty), display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
+		M.draw_text(self, f, Vector2(sx, ty), fit_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
 		if show_more_dots:
 			var dx0 := roundf(sx + tw + 4.0)
 			var dy0 := roundf(face_r.position.y + (face_r.size.y - 2.0) * 0.5)

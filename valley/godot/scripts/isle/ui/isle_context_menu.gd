@@ -15,10 +15,34 @@ const Maker = preload("res://scripts/valley_character_maker.gd")
 signal action_selected(action: Dictionary)
 signal menu_closed()
 signal ticket_outside_clicked(screen_pos: Vector2)
+signal dining_action_selected(action_id: String, payload: Dictionary)
+signal music_action_selected(action_id: String, payload: Dictionary)
+signal custom_midi_pick_requested(payload: Dictionary)
+signal habitat_action_selected(action_id: String, payload: Dictionary)
+signal exhibition_action_selected(action_id: String, payload: Dictionary)
 
 const POP_ITEM_DUR_S: float = 0.145
 const POP_STAGGER_S: float = 0.028
 const POSE_TAGS: Array[String] = ["正面", "侧面", "背面"]
+
+const GYROID_PITCH_STEPS: Array[int] = [-5, -3, 0, 2, 4, 7]
+const JUKEBOX_ARRANGEMENT_MODES: Array[String] = [
+	"chamber_original",
+	"rainy_music_box",
+	"campfire_guitar",
+	"toy_noteblock",
+]
+const JUKEBOX_MODE_LABELS_ZH: Dictionary = {
+	"chamber_original": "室内原编",
+	"rainy_music_box": "雨夜八音盒",
+	"campfire_guitar": "篝火木吉他",
+	"toy_noteblock": "积木音符盒",
+}
+const EXHIBITION_SLOTS: Array[String] = [
+	"exhibit_plinth_0",
+	"exhibit_plinth_1",
+	"plaza_easel",
+]
 
 var is_open: bool = false
 var _actions: Array[Dictionary] = []
@@ -124,6 +148,486 @@ func finish_animation_immediately() -> void:
 
 func get_popup_bounds() -> Rect2:
 	return _panel_rect
+
+
+static func _merge_pill_context(base: Dictionary, context: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for k in context.keys():
+		var ks := String(k)
+		if ks == "callbacks":
+			continue
+		out[ks] = context[k]
+	for bk in base.keys():
+		out[bk] = base[bk]
+	var cbs_v: Variant = context.get("callbacks", {})
+	if cbs_v is Dictionary:
+		var aid := String(out.get("action_id", ""))
+		if not aid.is_empty() and (cbs_v as Dictionary).has(aid):
+			out["callback"] = (cbs_v as Dictionary)[aid]
+	return out
+
+
+static func _gyroid_pitch_label_zh(semi: int) -> String:
+	match semi:
+		-5: return "低音"
+		-3: return "次低"
+		2: return "明亮"
+		4: return "清脆"
+		7: return "高音"
+		_: return "原调"
+
+
+static func _next_gyroid_pitch(semi: int) -> int:
+	var idx := GYROID_PITCH_STEPS.find(semi)
+	if idx < 0:
+		return GYROID_PITCH_STEPS[2] # 0
+	return GYROID_PITCH_STEPS[(idx + 1) % GYROID_PITCH_STEPS.size()]
+
+
+static func is_habitat_item(item_id: String, meta: Dictionary = {}) -> bool:
+	if item_id.begins_with("furn_aquarium_") or item_id.begins_with("furn_terrarium_"):
+		return true
+	if item_id in ["furn_outdoor_koi_basin", "furn_fish_cooler", "furn_artisanal_bug_cage"]:
+		return true
+	if item_id.begins_with("fish_") or item_id.begins_with("bug_") or item_id.begins_with("sea_"):
+		return true
+	return not String(meta.get("habitat_kind", "")).strip_edges().is_empty()
+
+
+static func resolve_habitat_kind(item_id: String, meta: Dictionary = {}) -> String:
+	var explicit := String(meta.get("habitat_kind", "")).strip_edges().to_lower()
+	if not explicit.is_empty():
+		return explicit
+	if item_id.begins_with("furn_aquarium_"):
+		return "aquarium"
+	if item_id.begins_with("furn_terrarium_"):
+		return "terrarium"
+	if item_id == "furn_outdoor_koi_basin":
+		return "koi_basin"
+	if item_id == "furn_fish_cooler":
+		return "cooler"
+	if item_id == "furn_artisanal_bug_cage":
+		return "cage"
+	if item_id.begins_with("bug_"):
+		return "terrarium"
+	if item_id.begins_with("fish_") or item_id.begins_with("sea_"):
+		return "aquarium"
+	return "aquarium"
+
+
+static func build_dining_pills(context: Dictionary = {}) -> Array[Dictionary]:
+	## G1 Shared Dining capsule pills: 品尝, 邀搭档共餐 (0 new modals!).
+	var portions: int = int(context.get("served_portions", 2))
+	var no_servings: bool = (portions <= 0)
+	var invite_disabled: bool = no_servings or bool(context.get("invite_disabled", false))
+	var out: Array[Dictionary] = [
+		_merge_pill_context({
+			"kind": "g1_taste_dish",
+			"action_id": "taste_dish",
+			"pill_group": "g1_dining",
+			"label": "品尝",
+			"icon": "cooking_pot",
+			"tone": "coral",
+			"capsule": true,
+			"served_portions": portions,
+			"disabled": no_servings,
+		}, context),
+		_merge_pill_context({
+			"kind": "g1_invite_partner_dine",
+			"action_id": "invite_partner_dine",
+			"pill_group": "g1_dining",
+			"label": "邀搭档共餐",
+			"icon": "users",
+			"tone": "mint",
+			"capsule": true,
+			"served_portions": portions,
+			"disabled": invite_disabled,
+		}, context),
+	]
+	return out
+
+
+static func build_show_and_tell_pills(context: Dictionary = {}) -> Array[Dictionary]:
+	## G1 Zero-Ownership-Transfer Show-and-Tell capsule pills: 看一看, 帮她摆好, 留作纪念, 邀搭档来看.
+	var is_keepsake: bool = bool(context.get("is_keepsake", false))
+	var can_help_place: bool = bool(context.get("can_help_place", true))
+	var can_invite_partner: bool = bool(context.get("can_invite_partner", true))
+	var out: Array[Dictionary] = [
+		_merge_pill_context({
+			"kind": "g1_moment_inspect",
+			"action_id": "inspect",
+			"pill_group": "g1_show_and_tell",
+			"label": "看一看",
+			"icon": "search",
+			"tone": "coral",
+			"capsule": true,
+		}, context),
+		_merge_pill_context({
+			"kind": "g1_moment_help_place",
+			"action_id": "help_place",
+			"pill_group": "g1_show_and_tell",
+			"label": "帮她摆好",
+			"icon": "house_edit",
+			"tone": "mint",
+			"capsule": true,
+			"disabled": not can_help_place,
+		}, context),
+		_merge_pill_context({
+			"kind": "g1_moment_mark_keepsake",
+			"action_id": "mark_keepsake",
+			"pill_group": "g1_show_and_tell",
+			"label": "留作纪念",
+			"icon": "star",
+			"tone": "normal",
+			"capsule": true,
+			"is_keepsake": is_keepsake,
+			"disabled": is_keepsake,
+		}, context),
+		_merge_pill_context({
+			"kind": "g1_moment_invite_partner",
+			"action_id": "invite_partner",
+			"pill_group": "g1_show_and_tell",
+			"label": "邀搭档来看",
+			"icon": "users",
+			"tone": "normal",
+			"capsule": true,
+			"disabled": not can_invite_partner,
+		}, context),
+	]
+	return out
+
+
+static func build_gyroid_pills(context: Dictionary = {}) -> Array[Dictionary]:
+	## G3 2-tap Gyroid tuning & mute capsule pills (pattern 0..3, major-pentatonic pitch lock, mute).
+	var meta_v: Variant = context.get("meta", {})
+	var meta: Dictionary = (meta_v as Dictionary) if (meta_v is Dictionary) else {}
+	var pat_idx: int = clampi(int(context.get("pattern_idx", meta.get("pattern_idx", 0))), 0, 3)
+	var pitch_semi: int = int(context.get("pitch_semi", meta.get("pitch_semi", 0)))
+	var muted: bool = bool(context.get("muted", meta.get("muted", false)))
+	var next_pat: int = (pat_idx + 1) % 4
+	var next_pitch: int = _next_gyroid_pitch(pitch_semi)
+	var out: Array[Dictionary] = [
+		_merge_pill_context({
+			"kind": "g3_gyroid_cycle_pattern",
+			"action_id": "gyroid_cycle_pattern",
+			"pill_group": "g3_gyroid",
+			"label": "换节拍 %d/4" % (pat_idx + 1),
+			"icon": "gyroid",
+			"tone": "mint",
+			"capsule": true,
+			"pattern_idx": pat_idx,
+			"next_pattern_idx": next_pat,
+		}, context),
+		_merge_pill_context({
+			"kind": "g3_gyroid_cycle_pitch",
+			"action_id": "gyroid_cycle_pitch",
+			"pill_group": "g3_gyroid",
+			"label": "调音高·%s" % _gyroid_pitch_label_zh(pitch_semi),
+			"icon": "music",
+			"tone": "normal",
+			"capsule": true,
+			"pitch_semi": pitch_semi,
+			"next_pitch_semi": next_pitch,
+		}, context),
+		_merge_pill_context({
+			"kind": "g3_gyroid_toggle_mute",
+			"action_id": "gyroid_toggle_mute",
+			"pill_group": "g3_gyroid",
+			"label": "取消静音" if muted else "静音",
+			"icon": "sliders",
+			"tone": "coral" if muted else "normal",
+			"capsule": true,
+			"muted": muted,
+			"next_muted": not muted,
+		}, context),
+	]
+	return out
+
+
+static func build_jukebox_pills(context: Dictionary = {}) -> Array[Dictionary]:
+	## G3 Jukebox 4-mode arrangement cycle pill + Desktop-only custom .mid picker trigger (0 new modals!).
+	var cur_mode: String = String(context.get("arrangement_mode", "chamber_original"))
+	var mode_idx: int = JUKEBOX_ARRANGEMENT_MODES.find(cur_mode)
+	if mode_idx < 0:
+		mode_idx = 0
+		cur_mode = JUKEBOX_ARRANGEMENT_MODES[0]
+	var next_mode: String = JUKEBOX_ARRANGEMENT_MODES[(mode_idx + 1) % JUKEBOX_ARRANGEMENT_MODES.size()]
+	var mode_lbl: String = String(JUKEBOX_MODE_LABELS_ZH.get(cur_mode, "室内原编"))
+	var is_playing: bool = bool(context.get("is_playing", true))
+	var custom_active: bool = bool(context.get("custom_midi_active", false))
+	var is_desktop: bool = (not OS.has_feature("web")) and bool(context.get("allow_desktop_midi", true))
+
+	var out: Array[Dictionary] = [
+		_merge_pill_context({
+			"kind": "g3_jukebox_cycle_mode",
+			"action_id": "jukebox_cycle_mode",
+			"pill_group": "g3_jukebox",
+			"label": "编曲·%s" % mode_lbl,
+			"icon": "vinyl",
+			"tone": "coral",
+			"capsule": true,
+			"arrangement_mode": cur_mode,
+			"next_arrangement_mode": next_mode,
+			"mode_index": mode_idx,
+		}, context),
+	]
+	if bool(context.get("include_toggle_play", true)):
+		out.append(_merge_pill_context({
+			"kind": "g3_jukebox_toggle_play",
+			"action_id": "jukebox_toggle_play",
+			"pill_group": "g3_jukebox",
+			"label": "暂停播放" if is_playing else "播放唱片",
+			"icon": "music",
+			"tone": "mint",
+			"capsule": true,
+			"is_playing": is_playing,
+		}, context))
+	if is_desktop:
+		out.append(_merge_pill_context({
+			"kind": "g3_jukebox_pick_custom_midi",
+			"action_id": "jukebox_pick_custom_midi",
+			"pill_group": "g3_jukebox",
+			"label": "自选乐谱",
+			"icon": "folder",
+			"tone": "normal",
+			"capsule": true,
+			"desktop_only": true,
+			"file_ext": ".mid",
+		}, context))
+		if custom_active:
+			out.append(_merge_pill_context({
+				"kind": "g3_jukebox_clear_custom_midi",
+				"action_id": "jukebox_clear_custom_midi",
+				"pill_group": "g3_jukebox",
+				"label": "切回内置曲",
+				"icon": "undo",
+				"tone": "normal",
+				"capsule": true,
+				"desktop_only": true,
+			}, context))
+	return out
+
+
+static func build_instrument_pills(context: Dictionary = {}) -> Array[Dictionary]:
+	## G3 Placed instrument pentatonic overlay trigger pill.
+	var out: Array[Dictionary] = [
+		_merge_pill_context({
+			"kind": "g3_instrument_play",
+			"action_id": "instrument_play",
+			"pill_group": "g3_instrument",
+			"label": "自由弹奏",
+			"icon": "guitar",
+			"tone": "coral",
+			"capsule": true,
+		}, context),
+	]
+	if bool(context.get("can_jam_sync", false)):
+		out.append(_merge_pill_context({
+			"kind": "g3_instrument_jam_sync",
+			"action_id": "instrument_jam_sync",
+			"pill_group": "g3_instrument",
+			"label": "合奏呼应",
+			"icon": "music",
+			"tone": "mint",
+			"capsule": true,
+		}, context))
+	return out
+
+
+static func default_habitat_capacity(item_id: String, single_wrapped: bool = false) -> int:
+	if single_wrapped:
+		return 1
+	match item_id:
+		"furn_aquarium_panorama", "furn_terrarium_conservatory":
+			return 6
+		"furn_outdoor_koi_basin":
+			return 4
+		"furn_aquarium_tabletop", "furn_terrarium_dome":
+			return 3
+		"furn_fish_cooler", "furn_artisanal_bug_cage":
+			return 2
+		_:
+			return 1 if (item_id.begins_with("fish_") or item_id.begins_with("bug_") or item_id.begins_with("sea_")) else 3
+
+
+static func build_habitat_pills(context: Dictionary = {}) -> Array[Dictionary]:
+	## G5 Living Habitat capsule pills: 放养/取出, 喂食, 清洁, 换景, 开关灯 (reuses pocket picker, 0 new modals!).
+	## Supports furn_aquarium_*, furn_terrarium_*, furn_outdoor_koi_basin, furn_fish_cooler,
+	## furn_artisanal_bug_cage, and single-wrapped critter tanks.
+	var item_id: String = String(context.get("item_id", ""))
+	var meta_v: Variant = context.get("meta", {})
+	var meta: Dictionary = (meta_v as Dictionary) if (meta_v is Dictionary) else {}
+	var hab_kind: String = resolve_habitat_kind(item_id, meta)
+	var is_single_wrapped: bool = bool(context.get("single_wrapped", item_id.begins_with("fish_") or item_id.begins_with("bug_") or item_id.begins_with("sea_")))
+	var occ_v: Variant = meta.get("occupants", [])
+	var occ_cnt: int = (occ_v as Array).size() if (occ_v is Array) else (1 if is_single_wrapped else 0)
+	var hab_cap: int = int(meta.get("habitat_cap", context.get("habitat_cap", default_habitat_capacity(item_id, is_single_wrapped))))
+	var scape_v: Variant = meta.get("scape", {})
+	var scape: Dictionary = (scape_v as Dictionary) if (scape_v is Dictionary) else {}
+	var light_on: bool = String(scape.get("lighting", "warm_amber")) != "off"
+	var stock_icon: String = "fish" if hab_kind in ["aquarium", "koi_basin", "cooler"] else "butterfly"
+
+	var out: Array[Dictionary] = [
+		_merge_pill_context({
+			"kind": "g5_habitat_stock_toggle",
+			"action_id": "stock_or_remove",
+			"pill_group": "g5_habitat",
+			"label": "放养/取出",
+			"icon": stock_icon,
+			"tone": "coral",
+			"capsule": true,
+			"habitat_kind": hab_kind,
+			"single_wrapped": is_single_wrapped,
+			"occupant_count": occ_cnt,
+			"habitat_cap": hab_cap,
+			"use_pocket_picker": not is_single_wrapped,
+		}, context),
+		_merge_pill_context({
+			"kind": "g5_habitat_feed",
+			"action_id": "feed",
+			"pill_group": "g5_habitat",
+			"label": "喂食",
+			"icon": "fish_bait",
+			"tone": "mint",
+			"capsule": true,
+			"habitat_kind": hab_kind,
+			"disabled": (not is_single_wrapped) and occ_cnt <= 0,
+		}, context),
+		_merge_pill_context({
+			"kind": "g5_habitat_clean",
+			"action_id": "clean",
+			"pill_group": "g5_habitat",
+			"label": "清洁",
+			"icon": "water",
+			"tone": "normal",
+			"capsule": true,
+			"habitat_kind": hab_kind,
+		}, context),
+		_merge_pill_context({
+			"kind": "g5_habitat_scape",
+			"action_id": "scape",
+			"pill_group": "g5_habitat",
+			"label": "换景",
+			"icon": "leaf",
+			"tone": "normal",
+			"capsule": true,
+			"habitat_kind": hab_kind,
+			"use_pocket_picker": true,
+		}, context),
+		_merge_pill_context({
+			"kind": "g5_habitat_toggle_light",
+			"action_id": "toggle_light",
+			"pill_group": "g5_habitat",
+			"label": "开关灯",
+			"icon": "lamp",
+			"tone": "mint" if light_on else "normal",
+			"capsule": true,
+			"habitat_kind": hab_kind,
+			"light_on": light_on,
+			"next_light_on": not light_on,
+		}, context),
+	]
+	return out
+
+
+static func build_exhibition_pills(context: Dictionary = {}) -> Array[Dictionary]:
+	## G10 Seasonal Exhibition capsule pills: 参展, 取回, 欣赏 (zero G, zero buy button!).
+	## Supports exhibit_plinth_0 (Hero), exhibit_plinth_1 (Partner), and plaza_easel.
+	var slot_id: String = String(context.get("exhibit_slot", context.get("slot_id", "exhibit_plinth_0")))
+	if not EXHIBITION_SLOTS.has(slot_id):
+		slot_id = "exhibit_plinth_0"
+	var has_exhibit: bool = bool(context.get("has_exhibit", false))
+	var is_partner_slot: bool = (slot_id == "exhibit_plinth_1")
+	var can_curate: bool = bool(context.get("can_curate", not is_partner_slot))
+	var can_reclaim: bool = has_exhibit and bool(context.get("can_reclaim", not is_partner_slot))
+	var is_easel: bool = (slot_id == "plaza_easel")
+
+	var out: Array[Dictionary] = []
+	if can_curate:
+		out.append(_merge_pill_context({
+			"kind": "g10_exhibit_curate",
+			"action_id": "curate",
+			"pill_group": "g10_exhibition",
+			"label": "参展",
+			"icon": "palette" if is_easel else "stamp",
+			"tone": "coral",
+			"capsule": true,
+			"exhibit_slot": slot_id,
+			"use_pocket_picker": not is_easel,
+			"use_design_picker": is_easel,
+		}, context))
+	if can_reclaim:
+		out.append(_merge_pill_context({
+			"kind": "g10_exhibit_reclaim",
+			"action_id": "reclaim",
+			"pill_group": "g10_exhibition",
+			"label": "取回",
+			"icon": "package",
+			"tone": "normal",
+			"capsule": true,
+			"exhibit_slot": slot_id,
+		}, context))
+	if has_exhibit or is_partner_slot:
+		out.append(_merge_pill_context({
+			"kind": "g10_exhibit_admire",
+			"action_id": "admire",
+			"pill_group": "g10_exhibition",
+			"label": "欣赏",
+			"icon": "sparkle",
+			"tone": "mint",
+			"capsule": true,
+			"exhibit_slot": slot_id,
+			"disabled": not has_exhibit,
+		}, context))
+	return out
+
+
+func open_dining_menu(screen_pos: Vector2, context: Dictionary = {}) -> void:
+	open_at(screen_pos, build_dining_pills(context))
+
+
+func open_show_and_tell_menu(screen_pos: Vector2, context: Dictionary = {}) -> void:
+	open_at(screen_pos, build_show_and_tell_pills(context))
+
+
+func open_gyroid_menu(screen_pos: Vector2, context: Dictionary = {}) -> void:
+	open_at(screen_pos, build_gyroid_pills(context))
+
+
+func open_jukebox_menu(screen_pos: Vector2, context: Dictionary = {}) -> void:
+	open_at(screen_pos, build_jukebox_pills(context))
+
+
+func open_instrument_menu(screen_pos: Vector2, context: Dictionary = {}) -> void:
+	open_at(screen_pos, build_instrument_pills(context))
+
+
+func open_habitat_menu(screen_pos: Vector2, context: Dictionary = {}) -> void:
+	open_at(screen_pos, build_habitat_pills(context))
+
+
+func open_exhibition_menu(screen_pos: Vector2, context: Dictionary = {}) -> void:
+	open_at(screen_pos, build_exhibition_pills(context))
+
+
+func _dispatch_chosen_action(raw_act: Dictionary) -> void:
+	var cb: Variant = raw_act.get("callback", Callable())
+	var chosen: Dictionary = raw_act.duplicate(true)
+	if cb is Callable and (cb as Callable).is_valid():
+		(cb as Callable).call(chosen)
+	var grp := String(chosen.get("pill_group", ""))
+	var aid := String(chosen.get("action_id", chosen.get("kind", "")))
+	if grp == "g1_dining" or grp == "g1_show_and_tell":
+		dining_action_selected.emit(aid, chosen)
+	elif grp == "g3_gyroid" or grp == "g3_jukebox" or grp == "g3_instrument":
+		music_action_selected.emit(aid, chosen)
+		if aid == "jukebox_pick_custom_midi" and not OS.has_feature("web"):
+			custom_midi_pick_requested.emit(chosen)
+	elif grp == "g5_habitat":
+		habitat_action_selected.emit(aid, chosen)
+	elif grp == "g10_exhibition":
+		exhibition_action_selected.emit(aid, chosen)
+	action_selected.emit(chosen)
 
 
 func open_at(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary = {}) -> void:
@@ -365,13 +869,14 @@ func _layout_bouncy_pills(vs: Vector2) -> void:
 		var lbl := String(act.get("label", "前往"))
 		var tw := M.measure_text_px(lbl, 12)
 		var cap := 180.0 if is_tiny else 224.0
-		var pw := roundf(clampf(tw + 32.0, 62.0 if is_tiny else 68.0, cap))
+		var pad_extra := 36.0 if bool(act.get("capsule", false)) else 32.0
+		var pw := roundf(clampf(tw + pad_extra, 64.0 if is_tiny else 70.0, cap))
 		widths.append(pw)
 
 	var rows: Array[Array] = []
 	var cur_row: Array[int] = []
 	var cur_w := 0.0
-	var max_per_row := 3 if is_tiny else 4
+	var max_per_row := 3 if (is_tiny or n == 5) else 4
 	for i in range(n):
 		var add_w := widths[i] + (gap_x if not cur_row.is_empty() else 0.0)
 		if not cur_row.is_empty() and (cur_row.size() >= max_per_row or cur_w + add_w > max_row_w):
@@ -502,9 +1007,9 @@ func _input(event: InputEvent) -> void:
 			if not _ticket_enabled():
 				ValleyPocketUiTheme.play_sfx("deny", self)
 			elif not _actions.is_empty():
-				var chosen_k := _actions[0].duplicate(true)
+				var chosen_k := _actions[0]
 				close_menu(false)
-				action_selected.emit(chosen_k)
+				_dispatch_chosen_action(chosen_k)
 			_consume_event()
 			return
 	_kstate.update(self, event, _collect_hit_rects())
@@ -563,11 +1068,11 @@ func _input(event: InputEvent) -> void:
 						ValleyPocketUiTheme.play_sfx("deny", self)
 						_consume_event()
 						return
-					var chosen := _actions[i].duplicate(true)
+					var chosen_raw := _actions[i]
 					if _ticket.is_empty():
 						ValleyPocketUiTheme.play_sfx("confirm", self)
 					close_menu(false)
-					action_selected.emit(chosen)
+					_dispatch_chosen_action(chosen_raw)
 					_consume_event()
 					return
 			if not _ticket.is_empty():
@@ -651,15 +1156,68 @@ func _draw() -> void:
 		var cur_c := tgt_c if is_settled else _anchor_pos.lerp(tgt_c, clampf(b_val, 0.0, 1.08))
 		var r := Rect2(roundf(cur_c.x - target_r.size.x * 0.5), roundf(cur_c.y - target_r.size.y * 0.5), target_r.size.x, target_r.size.y)
 
-		M._draw_round_box(self, Rect2(r.position.x + 1.0, r.position.y + 2.0, r.size.x, r.size.y), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 6)
-		var tone := "locked" if is_dis else ("coral" if (is_hov and i == 0) else ("mint" if is_hov else "normal"))
-		var face := M.draw_keycap(self, r, tone, is_prs, is_hov)
-
+		var is_capsule := bool(act.get("capsule", false))
+		var pref_tone := String(act.get("tone", ""))
 		var ic_name := String(act.get("icon", "pin"))
 		var ic := M.get_duotone_icon(ic_name, 12, is_dis)
-		var ic_y := roundf(face.position.y + (face.size.y - 12.0) * 0.5)
-		if ic != null:
-			draw_texture_rect(ic, Rect2(face.position.x + 6.0, ic_y, 12.0, 12.0), false)
-		var lbl := M.fit_text_px(String(act.get("label", "前往")), face.size.x - 24.0, 12)
-		var ink := M.COL_SCREEN_DIM if is_dis else (M.COL_HOT_INK if (is_hov and i == 0) else (M.COL_ON_INK if is_hov else M.COL_INK_DEEP))
-		M.draw_text(self, f, Vector2(face.position.x + 21.0, M.text_baseline_y(face.position.y, face.size.y, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, ink)
+		if is_capsule:
+			var rad := int(roundf(r.size.y * 0.48))
+			var fill_c := Color("#FAF5E8")
+			var border_c := Color("#C6B89E")
+			var lip_c := Color("#DDD2BE")
+			var well_c := Color("#EFE8D6")
+			var ink_c := M.COL_INK_DEEP
+			if is_dis:
+				fill_c = Color("#EFECE3")
+				border_c = Color("#CFC7B6")
+				lip_c = Color("#DCD5C6")
+				well_c = Color("#E5E0D4")
+				ink_c = M.COL_SCREEN_DIM
+			elif is_hov:
+				if pref_tone == "coral" or (pref_tone.is_empty() and i == 0):
+					fill_c = M.COL_HOT
+					border_c = M.COL_HOT_SIDE
+					lip_c = M.COL_HOT_SIDE
+					well_c = Color("#F5A58E")
+					ink_c = M.COL_HOT_INK
+				else:
+					fill_c = Color("#E5F4EC")
+					border_c = Color("#6FB58A")
+					lip_c = Color("#B8DEC7")
+					well_c = Color("#CFEBD9")
+					ink_c = M.COL_ACCENT_TEXT
+			elif pref_tone == "coral":
+				fill_c = Color("#FFF4EC")
+				border_c = Color("#E09E82")
+				lip_c = Color("#EAC4B2")
+				well_c = Color("#FCE5D8")
+				ink_c = M.COL_INK_DEEP
+			elif pref_tone == "mint":
+				fill_c = Color("#EEF7F1")
+				border_c = Color("#96C6A8")
+				lip_c = Color("#C9E2D2")
+				well_c = Color("#DCF0E3")
+				ink_c = M.COL_INK_DEEP
+			var press_dy := 1.0 if is_prs else 0.0
+			var pr_cap := Rect2(r.position.x, r.position.y + press_dy, r.size.x, r.size.y)
+			M._draw_round_box(self, Rect2(r.position.x + 1.0, r.position.y + 3.0, r.size.x, r.size.y), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, rad)
+			if not is_prs:
+				M._draw_round_box(self, Rect2(pr_cap.position.x, pr_cap.position.y + 2.0, pr_cap.size.x, pr_cap.size.y), lip_c, Color(0, 0, 0, 0), 0, rad)
+			M._draw_round_box(self, pr_cap, fill_c, border_c, 1, rad)
+			var well_sz := 18.0
+			var well_r := Rect2(pr_cap.position.x + 5.0, roundf(pr_cap.position.y + (pr_cap.size.y - well_sz) * 0.5), well_sz, well_sz)
+			M._draw_round_box(self, well_r, well_c, Color(0, 0, 0, 0), 0, 9)
+			if ic != null:
+				draw_texture_rect(ic, Rect2(well_r.position.x + 3.0, well_r.position.y + 3.0, 12.0, 12.0), false)
+			var lbl_cap := M.fit_text_px(String(act.get("label", "前往")), pr_cap.size.x - 32.0, 12)
+			M.draw_text(self, f, Vector2(well_r.end.x + 5.0, M.text_baseline_y(pr_cap.position.y, pr_cap.size.y, 12)), lbl_cap, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, ink_c)
+		else:
+			M._draw_round_box(self, Rect2(r.position.x + 1.0, r.position.y + 2.0, r.size.x, r.size.y), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 6)
+			var tone := "locked" if is_dis else ("coral" if (is_hov and (pref_tone == "coral" or (pref_tone.is_empty() and i == 0))) else ("mint" if is_hov else "normal"))
+			var face := M.draw_keycap(self, r, tone, is_prs, is_hov)
+			var ic_y := roundf(face.position.y + (face.size.y - 12.0) * 0.5)
+			if ic != null:
+				draw_texture_rect(ic, Rect2(face.position.x + 6.0, ic_y, 12.0, 12.0), false)
+			var lbl := M.fit_text_px(String(act.get("label", "前往")), face.size.x - 24.0, 12)
+			var ink := M.COL_SCREEN_DIM if is_dis else (M.COL_HOT_INK if (is_hov and (pref_tone == "coral" or (pref_tone.is_empty() and i == 0))) else (M.COL_ON_INK if is_hov else M.COL_INK_DEEP))
+			M.draw_text(self, f, Vector2(face.position.x + 21.0, M.text_baseline_y(face.position.y, face.size.y, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, ink)

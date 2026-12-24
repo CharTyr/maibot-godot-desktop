@@ -24,7 +24,8 @@ public partial class PetActor2D : Node2D
 	{
 		Character.StateChanged += OnStateChanged;
 		GetNode<Area2D>("Interaction").InputEvent += OnInteraction;
-		InstallView();
+		if (_viewNode is null && VisualScene is not null)
+			Callable.From(EnsureViewInstalled).CallDeferred();
 	}
 
 	public override void _ExitTree()
@@ -35,7 +36,7 @@ public partial class PetActor2D : Node2D
 
 	public void UseVisual(PackedScene scene)
 	{
-		if (VisualScene == scene)
+		if (_viewNode is not null && VisualScene == scene)
 			return;
 		VisualScene = scene;
 		if (IsNodeReady())
@@ -46,6 +47,12 @@ public partial class PetActor2D : Node2D
 	{
 		_view?.ReactToClick();
 		Interacted?.Invoke();
+	}
+
+	private void EnsureViewInstalled()
+	{
+		if (IsInsideTree() && _viewNode is null && VisualScene is not null)
+			InstallView();
 	}
 
 	private void InstallView()

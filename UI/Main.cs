@@ -10,6 +10,9 @@ public partial class Main : Control
 	private static readonly Vector2I MinimumWindowSize = new(500, 630);
 	private const string Appearance = "user://appearance.cfg";
 	private const float BasePetScale = 1.68f;
+	private const float WindowControlsWidth = 48f;
+	private const float WindowControlsMinLeft = 72f;
+	private const float WindowControlsEdgeMargin = 8f;
 
 	// Height the sprite occupies above its anchor at 100%, used to keep the bubbles clear of the pet.
 	private const float PetHeadroom = 170f;
@@ -29,6 +32,7 @@ public partial class Main : Control
 	private Window _window = null!;
 	private bool _orangeSprout;
 	private bool _canResize;
+	private bool _draggingPetSize;
 	private string _preview = "";
 
 	public override void _EnterTree() => Theme = PetPalette.Create();
@@ -66,7 +70,10 @@ public partial class Main : Control
 		_petSizeValue = GetNode<Label>("%PetSizeValue");
 		_petSize.SetValueNoSignal(Math.Clamp(
 			_appearance.GetValue("pet", "size", 1.0).AsDouble(), _petSize.MinValue, _petSize.MaxValue));
-		_petSize.ValueChanged += SetPetSize;
+		_petSize.DragStarted += OnPetSizeDragStarted;
+		_petSize.DragEnded += OnPetSizeDragEnded;
+		_petSize.ValueChanged += OnPetSizeChanged;
+		GetViewport().SizeChanged += ApplyPetSize;
 		_skinChoice.AddItem("内置麦麦");
 		_skinChoice.AddItem("橙芽与小鱼");
 		var orangeSprout = _appearance.GetValue("pet", "orange_sprout", false).AsBool();
@@ -101,6 +108,14 @@ public partial class Main : Control
 
 	public override void _ExitTree()
 	{
+		if (_draggingPetSize)
+		{
+			_draggingPetSize = false;
+			SavePetSize(_petSize.Value);
+		}
+		var viewport = GetViewport();
+		if (viewport is not null)
+			viewport.SizeChanged -= ApplyPetSize;
 		if (_window is not null)
 			_window.FocusExited -= EndWindowDrag;
 	}
@@ -127,15 +142,27 @@ public partial class Main : Control
 			? "res://Pet/Sprites/OrangeSprout/OrangeSprout.tscn"
 			: "res://Pet/Builtin/BuiltinPet.tscn"));
 		_pet.Character.SetCrying(orangeSprout && _windowCloseButton.IsHovered());
-		var left = orangeSprout ? 96 : 130;
-		_windowControls.OffsetLeft = left;
-		_windowControls.OffsetRight = left + 48;
 		ApplyPetSize();
 	}
 
-	private void SetPetSize(double size)
+	private void OnPetSizeDragStarted() => _draggingPetSize = true;
+
+	private void OnPetSizeDragEnded(bool valueChanged)
+	{
+		_draggingPetSize = false;
+		if (valueChanged)
+			SavePetSize(_petSize.Value);
+	}
+
+	private void OnPetSizeChanged(double size)
 	{
 		ApplyPetSize();
+		if (!_draggingPetSize)
+			SavePetSize(size);
+	}
+
+	private void SavePetSize(double size)
+	{
 		_appearance.SetValue("pet", "size", size);
 		_appearance.Save(Appearance);
 	}
@@ -145,6 +172,14 @@ public partial class Main : Control
 		var size = (float)_petSize.Value;
 		_pet.Scale = new Vector2(BasePetScale, BasePetScale) * size;
 		_petSizeValue.Text = $"{Math.Round(size * 100)}%";
+
+		// Scale WindowControls horizontal offset with PetSize so buttons stay clear of the pet.
+		var baseControlsLeft = _orangeSprout ? 96f : 130f;
+		var halfViewportWidth = MathF.Floor(GetViewportRect().Size.X * 0.5f);
+		var maxControlsLeft = MathF.Max(baseControlsLeft, halfViewportWidth - WindowControlsWidth - WindowControlsEdgeMargin);
+		var controlsLeft = Math.Clamp(MathF.Round(baseControlsLeft * size), WindowControlsMinLeft, maxControlsLeft);
+		_windowControls.OffsetLeft = controlsLeft;
+		_windowControls.OffsetRight = controlsLeft + WindowControlsWidth;
 
 		// Reserve space above the taller sprite's one-shot animations and above the scaled pet.
 		// The settings page needs the taller panel more than the pet does, so it keeps the base height.

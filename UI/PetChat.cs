@@ -663,7 +663,7 @@ public partial class PetChat : PanelContainer
 		try
 		{
 			var shot = await _screenCapture.CaptureAsync(cancellationToken).ConfigureAwait(false);
-			return DesktopPetCommandResult.ScreenCapture(shot.Png, shot.CapturedAt);
+			return DesktopPetCommandResult.ScreenCaptureBase64Utf8(shot.Base64Utf8, shot.CapturedAt);
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 		{

@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 
 namespace MaiBot.Godot.Desktop;
 
-internal sealed record CapturedScreen(byte[] Png, DateTimeOffset CapturedAt);
+internal sealed record CapturedScreen(ReadOnlyMemory<byte> Base64Utf8, DateTimeOffset CapturedAt);
 
 internal interface IScreenCapture
 {

@@ -1,10 +1,13 @@
 shader_type spatial;
 render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
+#include "res://shaders/nature.gdshaderinc"
 
 // MaiValley M7 · Hot Coffee Pixel Steam Wisps (glsl-studies dual-strand convective domain warp)
 uniform vec3 steam_core : source_color = vec3(0.996, 0.984, 0.953); // #FEFBF3 warm oat milk core
 uniform vec3 steam_soft : source_color = vec3(0.933, 0.894, 0.835); // #EEE4D5 roasted mist edge
 uniform float steam_intensity : hint_range(0.0, 1.0) = 1.0;
+
+varying float v_phase_off;
 
 float hash21(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -23,7 +26,15 @@ float vnoise(vec2 p) {
 	);
 }
 
+void vertex() {
+	vec3 orig = MODEL_MATRIX[3].xyz;
+	v_phase_off = hash21(floor(orig.xz * 2.0) + vec2(3.7, 11.9)) * 13.7;
+}
+
 void fragment() {
+	if (steam_intensity <= 0.01) {
+		discard;
+	}
 	vec2 grid = vec2(20.0, 32.0);
 	vec2 puv  = (floor(UV * grid) + 0.5) / grid;
 
@@ -31,7 +42,8 @@ void fragment() {
 	float h = 1.0 - puv.y;
 	float cx = (puv.x - 0.5) * 2.0;
 
-	float t = TIME * 1.45;
+	float clk = (mv_climate.w > 0.001) ? mv_climate.w : TIME;
+	float t = (clk + v_phase_off) * 1.45;
 	float curl = (vnoise(vec2(h * 3.4 - t * 0.85, puv.x * 2.5)) - 0.5) * 0.42 * h;
 	float sway_a = sin(h * 7.2 - t * 2.3) * (0.14 + 0.24 * h) + curl;
 	float sway_b = cos(h * 5.6 - t * 1.85 + 1.7) * (0.10 + 0.20 * h) - curl * 0.7;

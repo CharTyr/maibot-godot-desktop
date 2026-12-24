@@ -72,14 +72,15 @@ func _initialize() -> void:
 
 func _run_all() -> void:
 	var stamp := "%d_%d" % [int(Time.get_unix_time_from_system()), int(Time.get_ticks_usec() % 100000)]
-	_tmp_root = "/tmp/mv_save_sys_%s" % stamp
-	_tmp_import_root = "/tmp/mv_save_imp_%s" % stamp
+	_tmp_root = OS.get_user_data_dir().path_join("mv_save_sys_%s" % stamp)
+	_tmp_import_root = OS.get_user_data_dir().path_join("mv_save_imp_%s" % stamp)
 	DirAccess.make_dir_recursive_absolute(_tmp_root)
 	DirAccess.make_dir_recursive_absolute(_tmp_import_root)
 
 	var test_port := 29480 + int(Time.get_ticks_usec() % 400)
 	var game := MainValleyV3Script.new()
 	game.name = "MainValleySaveTestHost"
+	game._isle_custom_save_root = _tmp_root
 	root.add_child(game)
 	await process_frame
 
@@ -295,9 +296,18 @@ func _run_all() -> void:
 
 	# Walk away, manual save, switch to Slot B and back to Slot A -> confirm outdoor arbitrary position is NOT persisted as spawn
 	var moved_c := Vector2i(expected_spawn.x + 3, expected_spawn.y)
+	_assert(k.tile_map.in_bounds(moved_c.x, moved_c.y), "6.2b Arbitrary outdoor move cell is in bounds", moved_c)
 	if k.tile_map.in_bounds(moved_c.x, moved_c.y):
 		k.teleport_player_to_cell(moved_c)
 	k.manual_save_now()
+	game.switch_isle_slot(slot_b, PackedStringArray(), _tmp_root)
+	await process_frame
+	game.switch_isle_slot(slot_a, PackedStringArray(), _tmp_root)
+	await process_frame
+	k = game.isle_kernel as IsleKernelScript
+	var reloaded_spawn: Vector2i = k._get_initial_spawn_cell()
+	var reloaded_cell: Vector2i = k.get_player_cell()
+	_assert(reloaded_cell.distance_to(reloaded_spawn) <= 1 and reloaded_cell != moved_c, "6.2c Reloading Slot A restores canonical spawn rather than arbitrary outdoor position", [reloaded_cell, reloaded_spawn, moved_c])
 	k.open_save_manager()
 	sm = k.ui_root.save_manager_modal
 	sm.select_slot_by_id(slot_a)
@@ -405,7 +415,7 @@ func _run_all() -> void:
 	_assert(bool(flush_res.get("ok", false)) and not k.session.dirty_unflushed and int(k.session.save_generation) == gen_pre_def + 1, "9.5 flush_pending_save commits coalesced state atomically to disk", flush_res)
 
 	# Legacy homestead_N migration into slot_1..slot_3
-	var leg_root := "/tmp/mv_save_leg_%s" % stamp
+	var leg_root := OS.get_user_data_dir().path_join("mv_save_leg_%s" % stamp)
 	DirAccess.make_dir_recursive_absolute(leg_root)
 	var leg_store := IsleSaveScript.new(leg_root)
 	var src_w: Dictionary = k.save_store.open_slot(slot_a)
@@ -426,6 +436,7 @@ func _run_all() -> void:
 		k.onboarding.tent_pending = false
 		k.onboarding.player_tent_cell = Vector2i(50, 50)
 	var ent_h := k.enter_player_home("main")
+	_assert(bool(ent_h.get("ok", false)), "9.6b Enter player home succeeds before read-only ceiling light test", ent_h)
 	if bool(ent_h.get("ok", false)):
 		var pre_light := k.home.is_ceiling_light_on("main")
 		k.session.read_only = true
@@ -435,6 +446,8 @@ func _run_all() -> void:
 		k._on_toggle_room_ceiling_light()
 		_assert(k.home.is_ceiling_light_on("main") != pre_light, "9.8 Writable save commits ceiling light toggle cleanly")
 		k.exit_interior()
+	else:
+		_assert(false, "Skipped 9.7/9.8 ceiling light assertions because enter_player_home failed", ent_h)
 
 	# Cleanup
 	if game.isle_kernel != null and game.isle_kernel.has_method("shutdown_kernel"):

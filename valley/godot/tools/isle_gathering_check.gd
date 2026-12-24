@@ -4,7 +4,8 @@ const Gather = preload("res://scripts/isle/agents/isle_resource_gathering.gd")
 
 
 func _run() -> void:
-	path = OS.get_user_data_dir().path_join("gather_%d" % Time.get_ticks_usec())
+	var base_path := OS.get_user_data_dir().path_join("gather_%d" % Time.get_ticks_usec())
+	path = base_path
 	_open()
 	k.player_controller.set_process(false)
 	catalog.load_all()
@@ -17,9 +18,14 @@ func _run() -> void:
 	await physics_frame
 	await physics_frame
 	_check_resources()
-	k.queue_free()
+	if k != null and is_instance_valid(k):
+		k.shutdown_kernel()
+		root.remove_child(k)
+		k.free()
+	_rm_tree(base_path)
 	await process_frame
-	path += "_tools"
+	var tools_path := base_path + "_tools"
+	path = tools_path
 	_open()
 	k.interior_stage.catalog = catalog
 	k.ui_root.onboarding_ui.chosen_lake = true
@@ -27,10 +33,33 @@ func _run() -> void:
 	k.ui_root.dialogue.close_dialogue()
 	_pitch_near_spawn()
 	_check_handhelds()
-	k.queue_free()
+	if k != null and is_instance_valid(k):
+		k.shutdown_kernel()
+		root.remove_child(k)
+		k.free()
+	_rm_tree(tools_path)
 	await process_frame
 	print("[SUMMARY] gathering passed=%d failed=%d" % [passed, failed])
 	quit(1 if failed else 0)
+
+
+static func _rm_tree(abs_dir: String) -> void:
+	if abs_dir.is_empty() or not DirAccess.dir_exists_absolute(abs_dir):
+		return
+	var d := DirAccess.open(abs_dir)
+	if d != null:
+		d.list_dir_begin()
+		var fn := d.get_next()
+		while not fn.is_empty():
+			if fn != "." and fn != "..":
+				var child := abs_dir.path_join(fn)
+				if d.current_is_dir():
+					_rm_tree(child)
+				else:
+					DirAccess.remove_absolute(child)
+			fn = d.get_next()
+		d.list_dir_end()
+	DirAccess.remove_absolute(abs_dir)
 
 
 func _walk_to_task(hero: Dictionary, task: String) -> Dictionary:
@@ -235,11 +264,14 @@ func _check_handhelds() -> void:
 	_frames(40)
 	k._on_pocket_action("equip", k.pockets.find_first_tool_slot("toy_pinwheel"), {})
 	var mgr_actor: Node3D = k.world_props._npc_actors.get("starter_uchi", null)
+	check(mgr_actor != null, "starter_uchi npc actor present for holiday handheld priority check")
 	if mgr_actor != null:
 		var mcell := k.tile_map.world_to_cell(mgr_actor.current_anchor_pos.x, mgr_actor.current_anchor_pos.z)
 		k.teleport_player_to_cell(mcell)
 		k._update_context_prompt(mcell)
 		check(k._last_context_target.get("kind") == "npc", "nearby npc keeps priority over holiday handheld", k._last_context_target)
+	else:
+		check(false, "skipped nearby npc priority assertion because starter_uchi actor was null")
 	k.teleport_player_to_cell(bank)
 	k.pockets.add_item("tool_star_wand", 1)
 	k.tool_ring.bind_ring_slot(0, "tool_star_wand", k.db)

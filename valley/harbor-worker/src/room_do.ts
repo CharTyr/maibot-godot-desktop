@@ -1284,7 +1284,6 @@ export class RoomDO implements DurableObject {
         st = graceRow.seat_uid;
         um = graceRow.umbrella_id;
         tlId = graceRow.held_tool;
-        this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id = ?", fpId);
       } else if (replacedAtt) {
         resumed = true;
         cx = replacedAtt.cx;
@@ -1353,7 +1352,10 @@ export class RoomDO implements DurableObject {
         return;
       }
 
-      // Admission confirmed: now cleanly take over any previous live sockets for same fp_id
+      // Admission confirmed: consume grace session & take over any previous live sockets for same fp_id
+      if (graceRow) {
+        this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id = ?", fpId);
+      }
       for (const { sock, att: otherAtt } of takeoverSockets) {
         otherAtt.fp = "";
         try {

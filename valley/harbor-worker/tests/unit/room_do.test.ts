@@ -1171,4 +1171,75 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
       zone: "ocean_bay",
     });
   });
+
+  it("preserves grace_sessions, furniture, drops & LobbyDO grace_index when reconnect is rejected by room_busy (MAX_USED_NONCES), supporting both subsequent resume and alarm expiry cleanup", async () => {
+    const h = createRoomHarness({
+      envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1" },
+      roomOptions: { maxUsedNonces: 2 },
+    });
+    const [idA, idB] = await Promise.all([generateTestIdentity(), generateTestIdentity()]);
+
+    // Bob joins at t=0 (nonce #1 expires at t + 310s)
+    const bob = await h.connectPeer(idB, { name: "阿树", cx: 42, cz: 40 });
+    // Advance 300s so Bob's nonce will expire in 10s, then Alice joins (nonce #2 -> used_nonces full at 2/2)
+    h.advanceMs(300_000);
+    const alice = await h.connectPeer(idA, { name: "麦麦", cx: 40, cz: 40 });
+    alice.client.drainJson();
+    bob.client.drainJson();
+
+    // Alice places furniture and drops an item, then disconnects unexpectedly into 50s grace
+    await h.sendFrom(alice.server, { t: "furn_place", item_id: "wood_bench", gx: 30, gz: 50 });
+    const furnUid = ((alice.client.drainJson().find((m) => m.t === "furn_placed")!.furn) as Record<string, unknown>).uid as string;
+    await h.sendFrom(alice.server, { t: "item_drop", client_drop_id: "busy_drop_1", item: { id: "peach", qty: 1 }, gx: 40, gz: 41 });
+    const dropUid = ((alice.client.drainJson().find((m) => m.t === "drop_spawned")!.drop) as Record<string, unknown>).drop_uid as string;
+    bob.client.drainJson();
+
+    alice.server.close(1006, "net_drop");
+    await h.room.webSocketClose(alice.server as unknown as WebSocket, 1006, "net_drop", false);
+    await h.roomState.flushWaitUntil();
+
+    // 1. Reconnect while used_nonces is still full (2/2) -> rejected with room_busy, grace_sessions & assets preserved!
+    const busyOpen = await h.openSocket("127.0.0.1");
+    await h.sendFrom(busyOpen.server!, await buildHelloMessage(idA, h.roomId, { ts_ms: h.getNow(), name: "麦麦" }));
+    expect(busyOpen.client!.drainJson()[0]).toMatchObject({ t: "error", code: "room_busy", action: "hello" });
+    expect(busyOpen.client!.closed).toBe(true);
+
+    expect(h.roomState.sql.exec("SELECT fp_id FROM grace_sessions WHERE fp_id = ?", idA.fp_id).toArray()).toHaveLength(1);
+    expect(h.roomState.sql.exec("SELECT uid FROM placed_furniture WHERE uid = ?", furnUid).toArray()).toHaveLength(1);
+    expect(h.roomState.sql.exec("SELECT drop_uid FROM ground_drops WHERE drop_uid = ?", dropUid).toArray()).toHaveLength(1);
+    expect(h.lobbyState.sql.exec("SELECT fp_id FROM grace_index WHERE fp_id = ?", idA.fp_id).toArray()).toHaveLength(1);
+
+    // 2. Advance 15s (Bob's old nonce expires at +10s, Alice still inside 50s grace!) -> Alice resumes cleanly!
+    h.advanceMs(15_000);
+    const aliceResumed = await h.connectPeer(idA, { name: "麦麦", cx: 10, cz: 10 });
+    expect(aliceResumed.welcome.resumed).toBe(true);
+    expect((aliceResumed.welcome.self_state as Record<string, unknown>).cx).toBe(40);
+    expect((aliceResumed.welcome.placed_furniture as Array<Record<string, unknown>>).some((f) => f.uid === furnUid)).toBe(true);
+    expect((aliceResumed.welcome.ground_drops as Array<Record<string, unknown>>).some((d) => d.drop_uid === dropUid)).toBe(true);
+
+    // 3. Disconnect again while used_nonces is full (2/2: Alice's 2 nonces), hit room_busy, then let 50s alarm expire -> alarm() cleanly purges assets & broadcasts peer_left!
+    aliceResumed.server.close(1006, "net_drop_2");
+    await h.room.webSocketClose(aliceResumed.server as unknown as WebSocket, 1006, "net_drop_2", false);
+    await h.roomState.flushWaitUntil();
+    bob.client.drainJson();
+
+    const busyOpen2 = await h.openSocket("127.0.0.1");
+    await h.sendFrom(busyOpen2.server!, await buildHelloMessage(idA, h.roomId, { ts_ms: h.getNow(), name: "麦麦" }));
+    expect(busyOpen2.client!.drainJson()[0]).toMatchObject({ t: "error", code: "room_busy", action: "hello" });
+    expect(h.roomState.sql.exec("SELECT fp_id FROM grace_sessions WHERE fp_id = ?", idA.fp_id).toArray()).toHaveLength(1);
+
+    h.advanceMs(51_000);
+    await h.room.alarm();
+    await h.roomState.flushWaitUntil();
+
+    expect(bob.client.drainJson().find((m) => m.t === "peer_left")).toEqual({
+      t: "peer_left",
+      fp_id: idA.fp_id,
+      removed_furn_uids: [furnUid],
+      removed_drop_uids: [dropUid],
+    });
+    expect(h.roomState.sql.exec("SELECT uid FROM placed_furniture WHERE owner_fp = ?", idA.fp_id).toArray()).toEqual([]);
+    expect(h.roomState.sql.exec("SELECT drop_uid FROM ground_drops WHERE owner_fp = ?", idA.fp_id).toArray()).toEqual([]);
+    expect(h.lobbyState.sql.exec("SELECT fp_id FROM grace_index WHERE fp_id = ?", idA.fp_id).toArray()).toEqual([]);
+  });
 });

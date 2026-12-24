@@ -173,6 +173,15 @@ class TestWsRelay(unittest.IsolatedAsyncioTestCase):
             writers.append(w_tmp2)
             self.assertIn("403", st_evil_org)
 
+            # 3b. Empty Origin header with valid token -> 403 (CSWSH blocked)
+            st_empty_org, _, w_tmp2b = await _open_raw_ws(
+                hub.ws_port,
+                "/game?token=secret-token-123",
+                extra_headers={"Origin": ""},
+            )
+            writers.append(w_tmp2b)
+            self.assertIn("403", st_empty_org)
+
             # 4. Wrong path -> 404
             st_path, _, w_tmp3 = await _open_raw_ws(hub.ws_port, "/wrong?token=secret-token-123")
             writers.append(w_tmp3)
@@ -555,6 +564,44 @@ class TestPythonSdks(unittest.TestCase):
             cli.close()
             self.assertEqual(cli.char_id, "")
             self.assertEqual(cli.lease_id, "")
+        finally:
+            srv.close()
+
+    def test_try_on_retries_camera_cooling_and_preserves_domain_rejections(self) -> None:
+        calls: list[dict] = []
+
+        def _try_on_server(conn: socket.socket, _stop: threading.Event) -> None:
+            buf = b""
+            while True:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    req = json.loads(line.decode("utf-8"))
+                    calls.append(req)
+                    idx = len(calls)
+                    if idx == 1:
+                        res = {"ok": False, "reason": "camera_cooling", "retry_ms": 40}
+                    elif idx == 2:
+                        res = {"ok": True, "slot": "outfit", "mimeType": "image/png", "data": "iVBORw0K"}
+                    else:
+                        res = {"ok": False, "reason": "sold"}
+                    reply = json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}) + "\n"
+                    conn.sendall(reply.encode("utf-8"))
+
+        srv = _FakeTcpServer(_try_on_server)
+        try:
+            with MaiValleyResidentClient(port=srv.port, timeout=2.0) as cli:
+                cli.lease_id = "lease_clover_1"
+                ok_res = cli.try_on("canvas_dress", "stock_1")
+                self.assertTrue(ok_res["ok"])
+                self.assertEqual(ok_res["slot"], "outfit")
+                sold_res = cli.try_on("canvas_dress", "stock_1")
+                self.assertFalse(sold_res["ok"])
+                self.assertEqual(sold_res["reason"], "sold")
+            self.assertEqual(len(calls), 3)
         finally:
             srv.close()
 

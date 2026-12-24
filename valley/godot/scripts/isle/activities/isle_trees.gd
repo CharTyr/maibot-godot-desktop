@@ -167,14 +167,23 @@ func _record_tree_shake(pid: String) -> int:
 	return shakes
 
 
+static func _is_harbor_builtin_placement(p: Dictionary) -> bool:
+	var md: Variant = p.get("meta", null)
+	return md is Dictionary and bool((md as Dictionary).get("harbor_builtin", false))
+
+
 func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionary:
 	if tile_map == null:
 		return {"ok": false, "reason": "no_map"}
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
+	if tile_map.is_harbor_bay():
+		return {"ok": false, "reason": "harbor_protected"}
 	var p := tile_map.get_placement_at(cx, cz)
 	if p.is_empty() or not is_tree_kind(String(p.get("kind", ""))):
 		return {"ok": false, "reason": "no_tree"}
+	if _is_harbor_builtin_placement(p):
+		return {"ok": false, "reason": "harbor_protected"}
 	var pid := String(p.get("id", ""))
 	var prev_shakes := int(tree_shake_counts.get(pid, 0))
 	if prev_shakes >= MAX_SHAKES_PER_TREE_PER_DAY:
@@ -278,6 +287,8 @@ func pickup_at(cx: int, cz: int) -> Dictionary:
 	var gp := tile_map.get_ground_placement_at(cx, cz)
 	if gp.is_empty():
 		return {"ok": false, "reason": "nothing_here"}
+	if tile_map.is_harbor_bay() or _is_harbor_builtin_placement(gp):
+		return {"ok": false, "reason": "harbor_protected"}
 	var kind := String(gp.get("kind", ""))
 	var pid := String(gp.get("id", ""))
 	var item_id := ""
@@ -382,9 +393,13 @@ func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i
 		return {"ok": false, "reason": "not_ready"}
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
+	if tile_map.is_harbor_bay():
+		return {"ok": false, "reason": "harbor_drop_disabled"}
 	var sd := pockets.get_slot(slot_idx)
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
+	if String(sd.get("id", "")) in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
+		return {"ok": false, "reason": "item_undroppable"}
 	var target := player_cell + facing_dir
 	var drop_cell := Vector2i(-1, -1)
 	if _can_drop_at(target.x, target.y) and tile_map.get_height(target.x, target.y) == tile_map.get_height(player_cell.x, player_cell.y):
@@ -479,6 +494,8 @@ func place_furniture_from_pocket(
 		return {"ok": false, "reason": "not_ready"}
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
+	if tile_map.is_harbor_bay():
+		return {"ok": false, "reason": "harbor_place_disabled"}
 	var sd := pockets.get_slot(slot_idx)
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
@@ -545,11 +562,13 @@ func place_furniture_from_pocket(
 
 func count_outdoor_placed_decor(p_tile_map: IsleTileMapScript = null) -> int:
 	var tm := p_tile_map if p_tile_map != null else tile_map
-	if tm == null:
+	if tm == null or tm.is_harbor_bay():
 		return 0
 	var n := 0
 	for pv in tm.placements.values():
 		if pv is Dictionary and String((pv as Dictionary).get("kind", "")) in ["furniture", "fence"]:
+			if _is_harbor_builtin_placement(pv as Dictionary):
+				continue
 			n += 1
 	return n
 

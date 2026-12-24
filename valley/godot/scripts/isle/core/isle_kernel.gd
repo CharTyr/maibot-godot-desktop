@@ -2323,8 +2323,13 @@ func _build_miles_context() -> Dictionary:
 	}
 
 
+static func _is_harbor_builtin_placement(p: Dictionary) -> bool:
+	var md: Variant = p.get("meta", null)
+	return md is Dictionary and bool((md as Dictionary).get("harbor_builtin", false))
+
+
 func sync_decor_placed_peak() -> int:
-	if nook_miles == null:
+	if nook_miles == null or is_on_harbor():
 		return 0
 	var total := 0
 	if home != null and home.has_method("count_total_placed_furniture"):
@@ -2362,7 +2367,7 @@ func _sync_nook_miles_context(allow_sanitize_commit: bool = false) -> void:
 	var ctx := _build_miles_context()
 	var ws := session.world_seed if session != null else 20260501
 	nook_miles.set_runtime_context(ctx, ws, false)
-	if allow_sanitize_commit and not _startup_select_mode and session != null and not session.volatile_mode and not session.read_only and not session.commit_unknown_locked and onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
+	if allow_sanitize_commit and not is_on_harbor() and not _startup_select_mode and session != null and not session.volatile_mode and not session.read_only and not session.commit_unknown_locked and onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
 		var cur_decor_total := (home.count_total_placed_furniture() if home != null else 0) + (trees.count_outdoor_placed_decor(tile_map) if trees != null else 0)
 		var cur_bed_lamp := int(home.call("count_placed_bed_and_light", db)) if (home != null and home.has_method("count_placed_bed_and_light")) else 0
 		var need_peak_sync := (cur_decor_total > nook_miles.get_stat("decor_placed_peak")) or (cur_bed_lamp > nook_miles.get_stat("home_bed_lamp_placed"))
@@ -3097,6 +3102,8 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 	if amap == null or gp.is_empty() or player_actor == null:
 		return actions
 	var gk := String(gp.get("kind", ""))
+	if (amap.is_harbor_bay() or _is_harbor_builtin_placement(gp)) and gk in ["flower", "weed", "crop"]:
+		return actions
 	var gpos := amap.cell_center_world(cell.x, cell.y)
 	var grect := _outdoor_placement_rect(amap, {"cx": cell.x, "cz": cell.y, "w": 1, "h": 1})
 	if gk == "message_bottle":
@@ -3366,13 +3373,19 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 					"face_pos": bpos,
 				})
 	elif bk == "stump":
+		if amap.is_harbor_bay() or _is_harbor_builtin_placement(bp):
+			return actions
 		if _is_tool_equipped("axe"):
 			actions.append({"kind": "chop_stump", "pid": String(bp["id"]), "cell": cell, "require_tool": "axe", "label": "砍断树桩", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
 		if _is_tool_equipped("shovel"):
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "铲除树桩", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
 	elif bk == "money_tree":
+		if amap.is_harbor_bay() or _is_harbor_builtin_placement(bp):
+			return actions
 		actions.append({"kind": "shake_money_tree", "pid": String(bp["id"]), "cell": cell, "label": "摇钱树", "icon": "bell_bag", "stand_pos": sp_b, "face_pos": bpos})
 	elif IsleTreesScript.is_tree_kind(bk):
+		if amap.is_harbor_bay() or _is_harbor_builtin_placement(bp):
+			return actions
 		var tpid_a := String(bp["id"])
 		var has_ax := _is_tool_equipped("axe")
 		var has_sh_t := _is_tool_equipped("shovel")
@@ -3851,7 +3864,7 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 		var cpos := amap.cell_center_world(cell.x, cell.y)
 		var wpos := active_nav.clamp_subtile_safe(wp, cell) if active_nav != null else cpos
 		actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": wpos, "face_pos": wp})
-		if g in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.BEACH] and _is_tool_equipped("shovel"):
+		if not on_harbor and g in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.BEACH] and _is_tool_equipped("shovel"):
 			var adj_d := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 			if adj_d.x >= 0:
 				actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "铲地挖坑", "icon": "hammer", "stand_pos": amap.cell_center_world(adj_d.x, adj_d.y), "face_pos": cpos})
@@ -5347,10 +5360,10 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 				entries.append(ent_g)
 
 		# 6. Equipped Tool & Handheld Fallback Actions (lower priority than world objects)
-		if eq_kind == "net":
+		if not on_harbor and eq_kind == "net":
 			var net_a := {"kind": "swing_net", "label": "挥动捕虫网", "icon": "butterfly", "direct_context": true}
 			entries.append(_make_nearby_entry("tool_net", "捕虫网", [net_a], 0.0, 58, "butterfly", "挥动捕虫网", net_a))
-		if eq_kind == "shovel":
+		if not on_harbor and eq_kind == "shovel":
 			var ahead := pc + fdir
 			if amap.in_bounds(ahead.x, ahead.y) and amap.get_any_placement_at(ahead.x, ahead.y).is_empty():
 				var g_ah := amap.get_ground(ahead.x, ahead.y)
@@ -5362,7 +5375,7 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 			var hh_lbl := String(HANDHELD_ACTIONS[prop])
 			var hh_a := {"kind": "use_handheld", "prop": prop, "label": hh_lbl, "icon": "sparkle", "direct_context": true}
 			entries.append(_make_nearby_entry("handheld:%s" % prop, hh_lbl, [hh_a], 0.0, 66, "sparkle", hh_lbl, hh_a))
-		elif eq_kind == "watering_can" and amap.in_bounds(pc.x + fdir.x, pc.y + fdir.y):
+		elif not on_harbor and eq_kind == "watering_can" and amap.in_bounds(pc.x + fdir.x, pc.y + fdir.y):
 			var wc_a := {"kind": "water_cell", "cell": pc + fdir, "label": "浇水", "icon": "sparkle", "direct_context": true}
 			entries.append(_make_nearby_entry("tool_water", "浇水", [wc_a], 0.0, 66, "sparkle", "浇水", wc_a))
 
@@ -5780,6 +5793,10 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 	elif k == "shovel_cell":
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
 		var amap_sh := _active_outdoor_map()
+		if is_on_harbor() or (amap_sh != null and amap_sh.is_harbor_bay()):
+			if ui_root != null:
+				ui_root.show_toast("公共海港景观不可挖掘或破坏")
+			return
 		player_actor.play_tool_action(k, amap_sh.cell_center_world(cc.x, cc.y))
 		var sh_res := session.commit_op("player", "shovel_interact", func() -> Dictionary:
 			return rocks_dig.shovel_interact(cc, amap_sh, pockets, stamina, wallet, db, nook_miles, gyroids)
@@ -5807,6 +5824,10 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		var tpid := String(_last_context_target["pid"])
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
 		var amap_ch := _active_outdoor_map()
+		if is_on_harbor() or (amap_ch != null and amap_ch.is_harbor_bay()) or (amap_ch != null and _is_harbor_builtin_placement(amap_ch.placements.get(tpid, {}) as Dictionary)):
+			if ui_root != null:
+				ui_root.show_toast("公共海港树木不可采伐")
+			return
 		player_actor.play_tool_action(k, amap_ch.cell_center_world(cc.x, cc.y))
 		var ch_res := session.commit_op("player", "chop_tree", func() -> Dictionary:
 			return rocks_dig.chop_tree(tpid, amap_ch, pockets, trees, db, nook_miles, session.world_seed, clock.get_current_day_key())
@@ -5838,11 +5859,19 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		var tpid_f := String(_last_context_target["pid"])
 		var cc_f: Vector2i = _last_context_target["cell"] as Vector2i
 		var amap_f := _active_outdoor_map()
+		if is_on_harbor() or (amap_f != null and amap_f.is_harbor_bay()) or (amap_f != null and _is_harbor_builtin_placement(amap_f.placements.get(tpid_f, {}) as Dictionary)):
+			if ui_root != null:
+				ui_root.show_toast("公共海港树木不可砍伐")
+			return
 		_start_fell_tree_sequence(tpid_f, cc_f, amap_f)
 	elif k == "chop_stump":
 		var spid_c := String(_last_context_target["pid"])
 		var cc_s: Vector2i = _last_context_target["cell"] as Vector2i
 		var amap_cs := _active_outdoor_map()
+		if is_on_harbor() or (amap_cs != null and amap_cs.is_harbor_bay()):
+			if ui_root != null:
+				ui_root.show_toast("公共海港景观不可破坏")
+			return
 		player_actor.play_tool_action(k, amap_cs.cell_center_world(cc_s.x, cc_s.y))
 		var cs_res := session.commit_op("player", "chop_stump", func() -> Dictionary:
 			return rocks_dig.chop_stump(spid_c, amap_cs, pockets, trees, db, nook_miles, session.world_seed)
@@ -5889,6 +5918,8 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
 		var amap_pk := _active_outdoor_map()
 		var pre_gp: Dictionary = amap_pk.get_ground_placement_at(cc.x, cc.y) if amap_pk != null else {}
+		if is_on_harbor() or (amap_pk != null and amap_pk.is_harbor_bay()) or _is_harbor_builtin_placement(pre_gp):
+			return
 		var pre_gkind := String(pre_gp.get("kind", ""))
 		var pre_var := String(pre_gp.get("variant", ""))
 		var pk_wp := (amap_pk.cell_center_world(cc.x, cc.y) if amap_pk != null else tile_map.cell_center_world(cc.x, cc.y)) + Vector3(0.0, 0.14, 0.0)
@@ -5912,6 +5943,10 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 	elif k == "tree":
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
 		var amap_tr := _active_outdoor_map()
+		if is_on_harbor() or (amap_tr != null and amap_tr.is_harbor_bay()):
+			if ui_root != null:
+				ui_root.show_toast("公共海港树木仅可观赏")
+			return
 		var tr_wp := amap_tr.cell_center_world(cc.x, cc.y) if amap_tr != null else tile_map.cell_center_world(cc.x, cc.y)
 		var res := session.commit_op("player", "shake_tree", func() -> Dictionary:
 			return trees.shake_tree_at(cc.x, cc.y, clock.get_current_day_key(), session.world_seed)
@@ -7422,6 +7457,14 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		return
 	if is_indoor and action in ["drop", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_partner_cabin", "place_tailor_kit", "apply_compost"]:
 		ui_root.show_toast("需到户外使用")
+		return
+	if is_on_harbor() and action in ["place", "place_3d", "drop", "plant", "bury_bells", "apply_compost", "pitch_tent", "place_partner_cabin", "place_tailor_kit"]:
+		if ui_root != null:
+			ui_root.show_toast("海港暂不支持摆放、栽种或丢弃物品")
+		return
+	if action == "drop" and String(pockets.get_slot(slot_idx).get("id", "")) in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
+		if ui_root != null:
+			ui_root.show_toast("重要通行物品不可丢弃")
 		return
 	if action == "place_partner_cabin" and villagers.manager_only and villagers.cabin_pending:
 		if String(pockets.get_slot(slot_idx).get("id", "")) != "partner_cabin_kit":
@@ -10070,8 +10113,8 @@ func _apply_compost_from_pocket_tx(slot_idx: int, pc: Vector2i, fdir: Vector2i) 
 	if sd.is_empty() or String(sd.get("id", "")) != "compost_mulch":
 		return {"ok": false, "reason": "not_compost"}
 	var amap := _active_outdoor_map()
-	if amap == null or amap.write_fence:
-		return {"ok": false, "reason": "map_unavailable"}
+	if amap == null or amap.write_fence or amap.is_harbor_bay() or is_on_harbor():
+		return {"ok": false, "reason": "harbor_protected"}
 	var center := pc + fdir
 	var boosted := 0
 	for dz in range(-1, 2):
@@ -10118,8 +10161,8 @@ func _find_first_planter_flower_slot() -> int:
 
 func toggle_plant_ornamental_op(cell: Vector2i) -> Dictionary:
 	var amap := _active_outdoor_map()
-	if amap == null:
-		return {"ok": false, "reason": "map_unavailable"}
+	if amap == null or is_on_harbor() or amap.is_harbor_bay():
+		return {"ok": false, "reason": "harbor_protected"}
 	var res := session.commit_op("player", "toggle_ornamental", func() -> Dictionary:
 		var gp := amap.get_ground_placement_at(cell.x, cell.y)
 		if gp.is_empty() or not (String(gp.get("kind", "")) in ["flower", "crop"]):
@@ -10546,6 +10589,8 @@ func _spawn_tree_drop_arcs(amap_t: IsleTileMapScript, tree_w: Vector3, wood_list
 func _start_fell_tree_sequence(tpid: String, cc: Vector2i, amap: IsleTileMapScript) -> void:
 	_cancel_fell_tree_sequence()
 	if amap == null or not amap.placements.has(tpid):
+		return
+	if is_on_harbor() or amap.is_harbor_bay() or _is_harbor_builtin_placement(amap.placements.get(tpid, {}) as Dictionary):
 		return
 	var chops_done := int(rocks_dig.tree_chops_today.get(tpid, 0)) if rocks_dig != null else 0
 	var total_swings := maxi(1, 3 - chops_done)
@@ -11601,9 +11646,11 @@ func depart_mystery_tour_route(route: Dictionary) -> Dictionary:
 
 
 func depart_mystery_tour(force_archetype: String = "", force_biome: String = "", charted_route: Dictionary = {}) -> Dictionary:
-	## Opus Invariant #1 & M5 §2: Reject while swimming; persist ticket consumption FIRST!
+	## Opus Invariant #1 & M5 §2: Reject while swimming or on Harbor; persist ticket consumption FIRST!
 	if swim_state != null and swim_state.is_in_water():
 		return {"ok": false, "reason": "player_swimming"}
+	if is_on_harbor():
+		return {"ok": false, "reason": "on_harbor"}
 	if mystery_tour == null or mystery_tour.is_active:
 		return {"ok": false, "reason": "already_on_tour"}
 	if interior_stage != null and interior_stage.is_active:
@@ -11747,13 +11794,18 @@ func return_from_mystery_tour() -> Dictionary:
 	var spawn_c := _find_nearest_walkable_dry_cell(tile_map, Vector2i(at.x, at.y - 3))
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	var rad_rt := _get_stream_radius()
+	var home_season := clock.get_season_id() if clock != null else "summer"
+	var home_snow := 0.85 if home_season == "winter" else 0.0
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = tile_map
+		terrain_chunks.apply_season_state(home_season, home_snow)
 		terrain_chunks.sync_grid_data_texture()
 		terrain_chunks.clear_all_chunks()
 		terrain_chunks.set_active_window(acre, rad_rt, true)
 	if world_props != null:
 		world_props.tile_map = tile_map
+		world_props._m8_sakura_tinted = false
+		world_props.set_season_id(home_season)
 		world_props.clear_dynamic_props()
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false, 1 if tile_map.is_lake() else 0)
 		_last_concert_stage_sig = ""
@@ -11764,7 +11816,8 @@ func return_from_mystery_tour() -> Dictionary:
 		if world_props.has_method("sync_plaza_easel"):
 			world_props.call("sync_plaza_easel", ugc_registry, designs)
 		if seasonal_events != null and clock != null:
-			world_props.sync_m8_festival_props(seasonal_events.evaluate_active_event(clock, db), seasonal_events, designs, clock.get_season_id())
+			world_props.sync_m8_festival_props(seasonal_events.evaluate_active_event(clock, db), seasonal_events, designs, home_season)
+	_refresh_fauna_and_water_anchors(acre)
 	if ui_root != null:
 		ui_root.set_active_world_map(tile_map, false, "")
 	if player_controller != null:
@@ -11868,19 +11921,25 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 	var spawn_c := _find_nearest_walkable_dry_cell(hmap, raw_spawn)
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	var rad_hb := _get_stream_radius()
+	var hb_season := harbor_excursion.get_harbor_season_id()
+	var hb_snow := 0.85 if hb_season == "winter" else 0.0
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = hmap
+		terrain_chunks.apply_season_state(hb_season, hb_snow)
 		terrain_chunks.sync_grid_data_texture()
 		terrain_chunks.clear_all_chunks()
 		terrain_chunks.set_active_window(acre, rad_hb, true)
 	if world_props != null:
 		world_props.tile_map = hmap
+		world_props._m8_sakura_tinted = false
+		world_props.set_season_id(hb_season)
 		world_props.clear_dynamic_props()
 		world_props.sync_m6_concert_stage(false, false, null)
 		# Harbor spawns ONLY pilot_haiyan on the twin-berth pier (starter_uchi stays home!)
 		world_props.rebuild_landmarks(onboarding, null, null, false, -1)
 		world_props.sync_npcs(onboarding, null, null, null, "", false, [])
 		world_props.set_camera_view_acre(acre, rad_hb, true)
+	_refresh_fauna_and_water_anchors(acre)
 	if ui_root != null:
 		ui_root.set_active_world_map(hmap, true, String(res.get("island_name", IsleHarborGenScript.HARBOR_DISPLAY_NAME)))
 	if player_controller != null:
@@ -11944,13 +12003,18 @@ func return_from_harbor() -> Dictionary:
 	var spawn_c := _find_nearest_walkable_dry_cell(tile_map, Vector2i(at.x, at.y - 3))
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	var rad_rt := _get_stream_radius()
+	var home_season := clock.get_season_id() if clock != null else "summer"
+	var home_snow := 0.85 if home_season == "winter" else 0.0
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = tile_map
+		terrain_chunks.apply_season_state(home_season, home_snow)
 		terrain_chunks.sync_grid_data_texture()
 		terrain_chunks.clear_all_chunks()
 		terrain_chunks.set_active_window(acre, rad_rt, true)
 	if world_props != null:
 		world_props.tile_map = tile_map
+		world_props._m8_sakura_tinted = false
+		world_props.set_season_id(home_season)
 		world_props.clear_dynamic_props()
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false, 1 if tile_map.is_lake() else 0)
 		_last_concert_stage_sig = ""
@@ -11961,7 +12025,8 @@ func return_from_harbor() -> Dictionary:
 		if world_props.has_method("sync_plaza_easel"):
 			world_props.call("sync_plaza_easel", ugc_registry, designs)
 		if seasonal_events != null and clock != null:
-			world_props.sync_m8_festival_props(seasonal_events.evaluate_active_event(clock, db), seasonal_events, designs, clock.get_season_id())
+			world_props.sync_m8_festival_props(seasonal_events.evaluate_active_event(clock, db), seasonal_events, designs, home_season)
+	_refresh_fauna_and_water_anchors(acre)
 	if ui_root != null:
 		ui_root.set_active_world_map(tile_map, false, "")
 	if player_controller != null:
@@ -13420,6 +13485,8 @@ func water_cell_op(target_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 	var lm := _require_land_mode(false, true)
 	if not bool(lm.get("ok", false)):
 		return lm
+	if is_on_harbor():
+		return {"ok": false, "reason": "harbor_protected"}
 	if _temporary_tool_visible:
 		_sync_player_handheld_prop()
 	if not _is_tool_equipped("watering_can"):
@@ -14496,9 +14563,11 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 	if terrain_chunks != null:
 		terrain_chunks.apply_time_of_day(shade_bias, night_tint, rain_amt_f, night_w * 0.72, rainbow_amt_f, tide_lvl_f, moon_glow_f)
 		terrain_chunks.apply_weather_environment(w_sample)
-		_low_tide_rock_pool_cells = terrain_chunks.get_low_tide_rock_pool_cells(tide_lvl_f, session.world_seed, clock.get_current_day_key())
+		var rp_seed := IsleHarborExcursionScript.HARBOR_WEATHER_SEED if is_on_harbor() else session.world_seed
+		var rp_dk := harbor_excursion.get_harbor_day_key() if is_on_harbor() else clock.get_current_day_key()
+		_low_tide_rock_pool_cells = terrain_chunks.get_low_tide_rock_pool_cells(tide_lvl_f, rp_seed, rp_dk)
 		if world_props != null and not is_in and world_props.has_method("sync_low_tide_rock_pools"):
-			world_props.call("sync_low_tide_rock_pools", tide_lvl_f, session.world_seed, clock.get_current_day_key(), _low_tide_rock_pool_cells)
+			world_props.call("sync_low_tide_rock_pools", tide_lvl_f, rp_seed, rp_dk, _low_tide_rock_pool_cells)
 	# Lakeside morning & post-rain valley mist (reuses outline_post mist_basin/mist_far at zero extra pass cost!)
 	var cat_m: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	if cat_m != null and cat_m.outline_post_mat != null:
@@ -15240,8 +15309,10 @@ func _collect_occupied_indoor_uids(room_id: String) -> Array[String]:
 			if not puid.is_empty() and not out.has(puid):
 				out.append(puid)
 	if villagers != null and villagers.life != null:
-		var buid := String(villagers.life.get("bed_uid"))
-		if not buid.is_empty() and String(villagers.life.get("mode")) != "awake" and not out.has(buid):
+		var bed_v: Variant = villagers.life.get("bed")
+		var buid := String((bed_v as Dictionary).get("uid", "")) if bed_v is Dictionary else ""
+		var life_mode_v: Variant = villagers.life.get("mode")
+		if not buid.is_empty() and str(life_mode_v) != "awake" and not out.has(buid):
 			out.append(buid)
 	if interior_stage != null and interior_stage.is_active and interior_stage.room_id == room_id:
 		for n_v in interior_stage._indoor_npc_actors.values():

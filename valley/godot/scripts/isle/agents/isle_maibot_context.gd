@@ -98,6 +98,8 @@ static func _describe_location(k: Node, cid: String) -> String:
 		var tour: Variant = k.get("mystery_tour")
 		if tour != null and bool(tour.get("is_active")):
 			return "素材离岛"
+		if k.has_method("is_on_harbor") and bool(k.call("is_on_harbor")):
+			return "海港"
 		var cell: Vector2i = k.call("get_player_cell") as Vector2i if k.has_method("get_player_cell") else Vector2i(56, 60)
 		if tm != null:
 			var po: Vector2i = tm.call("get_plaza_origin") as Vector2i

@@ -508,7 +508,7 @@ func give_gift(
 	if pockets.is_slot_protected(slot_idx, true):
 		return {"ok": false, "reason": "protected"}
 	var iid := String(sd.get("id", ""))
-	if iid in ["camp_tent_kit", "partner_cabin_kit", "wrapping_paper"] or iid.begins_with("bells_bag_"):
+	if iid in ["camp_tent_kit", "partner_cabin_kit", "wrapping_paper", "harbor_pass"] or iid.begins_with("bells_bag_"):
 		return {"ok": false, "reason": "ungiftable_item"}
 
 	var already_wrapped := bool((sd.get("meta", {}) as Dictionary).get("wrapped", false))
@@ -714,7 +714,7 @@ func remove_item_from_villager_inventory(vid: String, item_id: String) -> Dictio
 static func _is_partner_displayable_gift(iid: String, meta: Dictionary, db: IsleContentDBScript = null) -> bool:
 	if iid.is_empty() or iid in TRASH_ITEMS or iid == "spoiled_food" or iid.begins_with("bells_bag_"):
 		return false
-	if iid in ["camp_tent_kit", "partner_cabin_kit", "tailor_kit", "wrapping_paper", "nook_miles_ticket"]:
+	if iid in ["camp_tent_kit", "partner_cabin_kit", "tailor_kit", "wrapping_paper", "nook_miles_ticket", "harbor_pass"]:
 		return false
 	if db != null and db.has_item(iid):
 		var cat := db.get_item_category(iid)

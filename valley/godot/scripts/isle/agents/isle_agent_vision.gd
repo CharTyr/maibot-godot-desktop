@@ -68,13 +68,15 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 		return {"ok": false, "reason": "not_resident"}
 	var stage = k.interior_stage
 	var stage_active: bool = stage != null and stage.is_active
-	var actor: Node3D = k.player_actor if cid == "clover" else (k.world_props.get_npc_actor(cid) if k.world_props != null else null)
+	var on_harbor: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
+	var away_main: bool = k.mystery_tour.is_active or on_harbor
+	var actor: Node3D = k.player_actor if cid == "clover" else (k.world_props.get_npc_actor(cid) if (k.world_props != null and not on_harbor) else null)
 	var source: Camera3D = k.game.pixel_cam
-	if not is_instance_valid(actor) or not actor.is_visible_in_tree() or not is_instance_valid(source) or (cid != "clover" and (stage_active or k.mystery_tour.is_active)):
+	if not is_instance_valid(actor) or not actor.is_visible_in_tree() or not is_instance_valid(source) or (cid != "clover" and (stage_active or away_main)):
 		clear(cid)
-		var active_site := String(stage.site_id) if stage_active else ("tour" if k.mystery_tour.is_active else "outdoors")
+		var active_site := String(stage.site_id) if stage_active else ("harbor" if on_harbor else ("tour" if k.mystery_tour.is_active else "outdoors"))
 		return {"ok": false, "reason": "resident_not_in_scene", "active_site": active_site}
-	var site: String = stage.site_id if stage_active else ("tour" if k.mystery_tour.is_active else "outdoors")
+	var site: String = stage.site_id if stage_active else ("harbor" if on_harbor else ("tour" if k.mystery_tour.is_active else "outdoors"))
 	var room: String = stage.room_id if stage_active else ""
 	var now := Time.get_ticks_msec()
 	var job: Dictionary = _requests.get(cid, {})
@@ -114,7 +116,7 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 		# Keep the resident visible but give the room more space than the void beyond the wall.
 		focus.x -= clampf(focus.x * 0.55, -cam.size * 0.4, cam.size * 0.4)
 		focus.z -= clampf(focus.z * 0.55, -cam.size * 0.4, cam.size * 0.4)
-	elif not k.mystery_tour.is_active:
+	elif not away_main:
 		# Probe the full 40m camera ray while preserving camera yaw on pitch tilt.
 		for pitch in [-42, -52, -60]:
 			if not _blocked(k.world_props, focus, focus + basis.z * CAM_DIST_M):
@@ -133,14 +135,16 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 	else:
 		if k.get("terrain_chunks") != null:
 			k.terrain_chunks.show_capture_ground(focus)
-		if not k.mystery_tour.is_active:
+		if not away_main:
 			if cid == "clover":
 				for target in k.hero_life.targets(k):
 					var pos: Vector3 = k.tile_map.cell_center_world(target.x, target.z)
 					_mark(cam, markers, pos, target.pid, {"task": target.task})
+		if not k.mystery_tour.is_active:
+			var fish_tm = k._active_outdoor_map() if (on_harbor and k.has_method("_active_outdoor_map")) else k.tile_map
 			for uid in k.fishing.active_shadows:
 				var fish: Dictionary = k.fishing.active_shadows[uid]
-				var c: Vector2i = k.tile_map.world_to_cell(fish.world_pos.x, fish.world_pos.z)
+				var c: Vector2i = fish_tm.world_to_cell(fish.world_pos.x, fish.world_pos.z)
 				_mark(cam, markers, fish.world_pos, uid, {"kind": "fish_shadow", "water": [c.x, c.y]})
 		if k.world_props != null:
 			for other in k.world_props._npc_actors.keys() + ["clover"]:

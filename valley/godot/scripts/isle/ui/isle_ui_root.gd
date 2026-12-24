@@ -1097,6 +1097,8 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.setup(_ctx.get("db"), _ctx.get("pockets"), _ctx.get("wallet"), _ctx.get("onboarding"), _ctx.get("thumb_baker"))
 			if _ctx.has("pocket_allow_lock"):
 				m.allow_lock = bool(_ctx["pocket_allow_lock"])
+			var atm_p: Variant = _ctx.get("active_tile_map", _ctx.get("tile_map"))
+			m.on_harbor_mode = (atm_p != null and atm_p.has_method("is_harbor_bay") and bool(atm_p.call("is_harbor_bay")))
 		"nook_phone":
 			if _ctx.has("clock"):
 				m.setup(_ctx.get("clock"), _ctx.get("nook_miles"), _ctx.get("onboarding"), _ctx.get("wallet"), _ctx.get("active_tile_map", _ctx.get("tile_map")))
@@ -1104,6 +1106,8 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.call("set_live_portrait", _ctx.get("live_portrait_tex"))
 			if _ctx.has("maibot_companion"):
 				m.maibot_companion = _ctx.get("maibot_companion")
+			m.kernel_ref = _ctx.get("kernel", null)
+			m.harbor_excursion = _ctx.get("harbor_excursion", null)
 		"miles_modal":
 			if _ctx.has("db"):
 				m.setup(_ctx.get("db"), _ctx.get("nook_miles"), _ctx.get("wallet"))
@@ -1217,6 +1221,8 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 		"camera_mode":
 			if _ctx.has("cam_rig"):
 				m.setup(_ctx.get("cam_rig"), _ctx.get("onboarding"), _ctx.get("clock"), hud)
+			m.kernel_ref = _ctx.get("kernel", null)
+			m.harbor_excursion = _ctx.get("harbor_excursion", null)
 			if m.has_method("bind_scene_refs"):
 				m.call("bind_scene_refs", _ctx.get("actor"), _ctx.get("world_props"), _ctx.get("stage"))
 			if _ctx.has("camera_capture_ctx_fn") and m.has_method("bind_capture_context"):
@@ -1401,7 +1407,7 @@ func setup_renovation(p_kernel: Node, p_catalog: ValleyCatalog = null) -> void:
 	_ctx["kernel"] = p_kernel
 	if p_catalog != null:
 		_ctx["catalog"] = p_catalog
-	_refresh_built_modal_setup(["renovation_modal"])
+	_refresh_built_modal_setup(["renovation_modal", "nook_phone", "camera_mode"])
 
 
 func is_any_modal_open() -> bool:
@@ -1469,6 +1475,15 @@ func set_active_world_map(p_tile_map: Variant, is_tour: bool = false, tour_name:
 	var np = _peek_modal("nook_phone")
 	if np != null:
 		np.tile_map = p_tile_map
+		np.harbor_excursion = _ctx.get("harbor_excursion", null)
+		np.kernel_ref = _ctx.get("kernel", null)
+	var pm = _peek_modal("pocket_modal")
+	if pm != null:
+		pm.on_harbor_mode = (p_tile_map != null and p_tile_map.has_method("is_harbor_bay") and bool(p_tile_map.call("is_harbor_bay")))
+	var cm = _peek_modal("camera_mode")
+	if cm != null:
+		cm.harbor_excursion = _ctx.get("harbor_excursion", null)
+		cm.kernel_ref = _ctx.get("kernel", null)
 
 
 func close_all_modals(immediate: bool = false) -> void:
@@ -1711,7 +1726,7 @@ func open_gift_picker(vid: String, disp_name: String) -> void:
 
 func set_harbor_excursion(p_harbor: Variant) -> void:
 	_ctx["harbor_excursion"] = p_harbor
-	_refresh_built_modal_setup(["airport_modal"])
+	_refresh_built_modal_setup(["airport_modal", "nook_phone", "camera_mode", "pocket_modal"])
 
 
 func open_airport() -> void:

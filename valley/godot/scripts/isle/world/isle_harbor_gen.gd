@@ -31,6 +31,9 @@ const NO_PLACE_RECTS: Array[Dictionary] = [
 	{"x0": 62, "z0": 59, "x1": 72, "z1": 62, "tag": "arterial_east"},
 	{"x0": 45, "z0": 40, "x1": 49, "z1": 57, "tag": "arterial_nw_bridge"},
 	{"x0": 63, "z0": 38, "x1": 68, "z1": 57, "tag": "arterial_ne_bridge"},
+	{"x0": 66, "z0": 37, "x1": 68, "z1": 40, "tag": "ne_stone_ramp"},
+	{"x0": 0, "z0": 0, "x1": 111, "z1": 6, "tag": "north_ridge_margin"},
+	{"x0": 0, "z0": 0, "x1": 6, "z1": 95, "tag": "west_ridge_margin"},
 ]
 
 const SCENIC_CORNERS: Array[Dictionary] = [
@@ -42,8 +45,21 @@ const SCENIC_CORNERS: Array[Dictionary] = [
 ]
 
 
+static func is_harbor_ocean_cell(cx: int, cz: int) -> bool:
+	if not IsleTileMapScript.in_bounds(cx, cz):
+		return true
+	var ex := _east_coast_x(cz)
+	var sz := _south_coast_z(cx)
+	var se_dx := maxf(0.0, float(cx - (ex - 7)))
+	var se_dz := maxf(0.0, float(cz - (sz - 7)))
+	var in_se_water := (se_dx * se_dx + se_dz * se_dz) > 62.0 and cx > ex - 7 and cz > sz - 7
+	return cx >= ex or cz >= sz or in_se_water
+
+
 static func is_harbor_no_place_cell(cx: int, cz: int) -> bool:
 	if not IsleTileMapScript.in_bounds(cx, cz):
+		return true
+	if is_harbor_ocean_cell(cx, cz):
 		return true
 	for r_d in NO_PLACE_RECTS:
 		if cx >= int(r_d["x0"]) and cx <= int(r_d["x1"]) and cz >= int(r_d["z0"]) and cz <= int(r_d["z1"]):
@@ -62,9 +78,10 @@ static func export_no_place_rules_dict() -> Dictionary:
 			"tag": String(r_d["tag"]),
 		})
 	return {
-		"version": 1,
+		"version": 2,
 		"map_width": IsleTileMapScript.WIDTH,
 		"map_height": IsleTileMapScript.HEIGHT,
+		"includes_ocean_mask": true,
 		"rects": rects_copy,
 	}
 
@@ -109,11 +126,7 @@ static func generate_harbor_map(db: Variant = null) -> Dictionary:
 		var ex := _east_coast_x(cz)
 		for cx in range(W):
 			var sz := _south_coast_z(cx)
-			# Rounded SE sea corner blend so South & East oceans flow smoothly into one sweeping bay
-			var se_dx := maxf(0.0, float(cx - (ex - 7)))
-			var se_dz := maxf(0.0, float(cz - (sz - 7)))
-			var in_se_water := (se_dx * se_dx + se_dz * se_dz) > 62.0 and cx > ex - 7 and cz > sz - 7
-			if cx >= ex or cz >= sz or in_se_water:
+			if is_harbor_ocean_cell(cx, cz):
 				tm.set_ground(cx, cz, IsleTileMapScript.Ground.SEA)
 				tm.set_height(cx, cz, 0)
 				continue
@@ -344,29 +357,35 @@ static func generate_harbor_map(db: Variant = null) -> Dictionary:
 
 
 static func _smooth_cliff_tiers(tm: IsleTileMapScript) -> void:
-	for _pass in range(3):
+	for _pass in range(6):
 		var dem3: Array[Vector2i] = []
-		for cz in range(1, IsleTileMapScript.HEIGHT - 1):
-			for cx in range(1, IsleTileMapScript.WIDTH - 1):
+		for cz in range(0, IsleTileMapScript.HEIGHT):
+			for cx in range(0, IsleTileMapScript.WIDTH):
 				if tm.get_height(cx, cz) < 3:
 					continue
 				for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-					if tm.get_height(cx + d.x, cz + d.y) <= 1:
+					var nx := cx + d.x
+					var nz := cz + d.y
+					if IsleTileMapScript.in_bounds(nx, nz) and tm.get_height(nx, nz) <= 1:
 						dem3.append(Vector2i(cx, cz))
 						break
 		for c3 in dem3:
 			tm.set_height(c3.x, c3.y, 2)
 		var dem2: Array[Vector2i] = []
-		for cz in range(1, IsleTileMapScript.HEIGHT - 1):
-			for cx in range(1, IsleTileMapScript.WIDTH - 1):
+		for cz in range(0, IsleTileMapScript.HEIGHT):
+			for cx in range(0, IsleTileMapScript.WIDTH):
 				if tm.get_height(cx, cz) != 2:
 					continue
 				for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-					if tm.get_height(cx + d.x, cz + d.y) == 0:
+					var nx := cx + d.x
+					var nz := cz + d.y
+					if IsleTileMapScript.in_bounds(nx, nz) and tm.get_height(nx, nz) == 0:
 						dem2.append(Vector2i(cx, cz))
 						break
 		for c2 in dem2:
 			tm.set_height(c2.x, c2.y, 1)
+		if dem3.is_empty() and dem2.is_empty():
+			break
 
 
 static func _carve_creek_segment(tm: IsleTileMapScript, p0: Vector2, p1: Vector2, half_w: float) -> void:

@@ -89,7 +89,7 @@ func _rebuild_giftable_cache() -> void:
 			if iid == "wrapping_paper":
 				if not pockets.is_slot_locked(i):
 					_has_wrapping_paper = true
-			elif not pockets.is_slot_protected(i, true) and not iid.is_empty() and iid not in ["camp_tent_kit", "partner_cabin_kit"] and not iid.begins_with("bells_bag") and (db == null or db.get_item_category(iid) != "bells_bag"):
+			elif not pockets.is_slot_protected(i, true) and not iid.is_empty() and iid not in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"] and not iid.begins_with("bells_bag") and (db == null or db.get_item_category(iid) != "bells_bag"):
 				g = 1
 				_any_giftable = true
 		_giftable_mask[i] = g
@@ -148,7 +148,7 @@ func _is_slot_giftable(idx: int) -> bool:
 	if st.is_empty():
 		return false
 	var iid := String(st.get("id", ""))
-	if iid.is_empty() or iid in ["camp_tent_kit", "partner_cabin_kit", "wrapping_paper"] or iid.begins_with("bells_bag"):
+	if iid.is_empty() or iid in ["camp_tent_kit", "partner_cabin_kit", "wrapping_paper", "harbor_pass"] or iid.begins_with("bells_bag"):
 		return false
 	if db != null and db.get_item_category(iid) == "bells_bag":
 		return false

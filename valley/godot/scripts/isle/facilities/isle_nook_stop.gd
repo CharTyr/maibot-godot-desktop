@@ -2,7 +2,7 @@ extends RefCounted
 class_name IsleNookStop
 ## MaiValley ABD Savings Service & Life Marks Redemption Catalog:
 ##   - Pure ABD Deposit / Withdraw / Monthly 0.05% Interest (capped at 9,999 G via Mailbox, cap-safe; 7-day terminal check-in retired!)
-##   - Life Marks Redemption Catalog (14 curated lifestyle privileges/DIYs/tickets/permits/reactions, exclusively surfaced in Phone Passbook!)
+##   - Life Marks Redemption Catalog (19 curated lifestyle privileges/DIYs/tickets/permits/reactions, exclusively surfaced in Phone Passbook!)
 ##   - Strict Dual-Currency Isolation: ZERO Bell Vouchers, ZERO redundant flimsy-tool bundle, bundled 4 Terraforming Permits, reachable 4 Daily Reactions.
 
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")

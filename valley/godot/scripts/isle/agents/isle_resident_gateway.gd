@@ -456,13 +456,25 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var ev_host_o := String(active_ev_o.get("host_id", ""))
 	if bool(active_ev_o.get("active", false)) and not bool(active_ev_o.get("rolled_back", false)) and not ev_host_o.is_empty() and not (ev_host_o in ["steward_mai", "secretary_kui"]) and not vis_today.has(ev_host_o):
 		vis_today.append(ev_host_o)
+	var clover_on_harbor: bool = (cid == "clover") and bool(harbor != null and bool(harbor.get("is_active")))
+	var env_dk_o := dk
+	var env_dt_o := dt_o
 	var winfo_o := IsleWeatherScript.day(wseed_o, dk, hemi_o)
 	var local_sec_o: int = int(clk.call("get_local_unix_sec")) if (clk != null and clk.has_method("get_local_unix_sec")) else (dk * 86400 + 43200)
 	var is_lake_o: bool = bool(tm_o.call("is_lake")) if (tm_o != null and tm_o.has_method("is_lake")) else false
 	var env_sample_o: Dictionary = IsleWeatherScript.sample_at(wseed_o, local_sec_o, hemi_o, is_lake_o)
 	var forecast_3d_o: Array[Dictionary] = IsleWeatherScript.forecast_3d(wseed_o, local_sec_o, hemi_o)
+	if clover_on_harbor:
+		env_dt_o = harbor.call("get_harbor_datetime") as Dictionary
+		env_dk_o = int(harbor.call("get_harbor_day_key"))
+		env_sample_o = harbor.call("sample_harbor_weather") as Dictionary
+		var hb_seed := int(env_sample_o.get("harbor_weather_seed", 20261225))
+		var hb_hemi := "north"
+		var hb_local_sec := int(harbor.call("get_harbor_local_sec"))
+		winfo_o = IsleWeatherScript.day(hb_seed, env_dk_o, hb_hemi)
+		forecast_3d_o = IsleWeatherScript.forecast_3d(hb_seed, hb_local_sec, hb_hemi)
 	var environment_obs := {
-		"day_key": dk,
+		"day_key": env_dk_o,
 		"season": String(env_sample_o.get("season", "")),
 		"sky": String(env_sample_o.get("sky", winfo_o.get("sky", "clear"))),
 		"weather_id": String(env_sample_o.get("weather_id", "clear_pollen")),
@@ -482,21 +494,23 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var t_open := (tlr != null and int(tlr.get("stage")) >= IsleTailorScript.STAGE_OPEN and IsleTailorScript.is_open_at_hour(hr_o, th))
 	var actor_cell_o := Vector2i(56, 48)
 	var act_o := _find_actor(cid)
-	if act_o != null and tm_o != null and tm_o.has_method("world_to_cell"):
-		actor_cell_o = tm_o.call("world_to_cell", act_o.position.x, act_o.position.z) as Vector2i
+	var cell_tm_o: Variant = (isle_kernel.call("_active_outdoor_map") if isle_kernel.has_method("_active_outdoor_map") else tm_o) if clover_on_harbor else tm_o
+	if act_o != null and cell_tm_o != null and cell_tm_o.has_method("world_to_cell"):
+		actor_cell_o = cell_tm_o.call("world_to_cell", act_o.position.x, act_o.position.z) as Vector2i
 	var cafe_open_o := bool(cf_o != null and bool(cf_o.get("is_open")))
 	var cafe_bc: Vector2i = cf_o.get("building_cell") as Vector2i if cafe_open_o else Vector2i(-1, -1)
 	var is_mgr_only := (vil != null and bool(vil.get("manager_only")))
 	var isle_obs := {
-		"day_key": dk,
+		"day_key": env_dk_o,
+		"time": "%02d/%02d %02d:%02d" % [int(env_dt_o.get("month", 1)), int(env_dt_o.get("day", 1)), int(env_dt_o.get("hour", 10)), int(env_dt_o.get("minute", 0))],
 		"player_away": bool(tour != null and bool(tour.get("is_active"))) or bool(harbor != null and bool(harbor.get("is_active"))),
 		"ugc_remaining_today": int(ugc.call("get_remaining_quota", cid, dk)) if ugc != null else 0,
 		"visitors_today": vis_today,
 		"starry_night": int(winfo_o.get("meteor", 0)) > 0,
 		"environment": environment_obs,
-		"unwatered_flowers_count": int(fg_o.call("count_unwatered_for_resident", tm_o, cid)) if (fg_o != null and fg_o.has_method("count_unwatered_for_resident")) else 0,
-		"unwatered_crops_count": int(fm_o.call("count_unwatered_for_resident", tm_o, cid)) if (fm_o != null and fm_o.has_method("count_unwatered_for_resident")) else 0,
-		"nearest_unwatered_flora": fg_o.call("peek_nearest_garden_target", tm_o, actor_cell_o, cid, 24) if (fg_o != null and fg_o.has_method("peek_nearest_garden_target")) else {},
+		"unwatered_flowers_count": 0 if clover_on_harbor else (int(fg_o.call("count_unwatered_for_resident", tm_o, cid)) if (fg_o != null and fg_o.has_method("count_unwatered_for_resident")) else 0),
+		"unwatered_crops_count": 0 if clover_on_harbor else (int(fm_o.call("count_unwatered_for_resident", tm_o, cid)) if (fm_o != null and fm_o.has_method("count_unwatered_for_resident")) else 0),
+		"nearest_unwatered_flora": {} if clover_on_harbor else (fg_o.call("peek_nearest_garden_target", tm_o, actor_cell_o, cid, 24) if (fg_o != null and fg_o.has_method("peek_nearest_garden_target")) else {}),
 		"active_event": active_ev_o,
 	}
 	if ugc != null:
@@ -528,7 +542,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	if is_mgr_only and cid in ["clover", "starter_uchi"]:
 		isle_obs["cabin_pending"] = bool(vil.get("cabin_pending"))
 		isle_obs["tent_pending"] = bool(isle_kernel.onboarding.tent_pending) if isle_kernel.get("onboarding") != null else false
-		var scene_obs: Dictionary = AgentScene.snapshot(isle_kernel, cid, winfo_o, dt_o)
+		var scene_obs: Dictionary = AgentScene.snapshot(isle_kernel, cid, winfo_o, env_dt_o)
 		var cm_o: Variant = _get_companion_moment(isle_kernel)
 		var pend_inv_o: Dictionary = {}
 		if cm_o != null and cm_o.has_method("get_pending_invite_for_agent"):

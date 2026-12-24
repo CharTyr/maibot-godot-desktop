@@ -32,6 +32,9 @@ const IsleFishingScript = preload("res://scripts/isle/activities/isle_fishing.gd
 const IsleMysteryTourScript = preload("res://scripts/isle/facilities/isle_mystery_tour.gd")
 const IsleKernelScript = preload("res://scripts/isle/core/isle_kernel.gd")
 const IsleResidentGatewayScript = preload("res://scripts/isle/agents/isle_resident_gateway.gd")
+const IsleAgentSceneScript = preload("res://scripts/isle/agents/isle_agent_scene.gd")
+const IsleMaiBotContextScript = preload("res://scripts/isle/agents/isle_maibot_context.gd")
+const IsleCabinUiScript = preload("res://scripts/isle/ui/isle_cabin_ui.gd")
 
 var _pass: int = 0
 var _fail: int = 0
@@ -148,28 +151,46 @@ func _test_harbor_map_and_bay_skirt(db: IsleContentDBScript) -> void:
 	_assert(light_cnt >= 6, "1.15 Harbor has >= 6 warm lamps/lanterns", light_cnt)
 	_assert(has_lighthouse, "1.16 Harbor has coastal lighthouse landmark")
 
-	# Verify no-place mask & JSON rule parity
+	# Verify no-place mask & JSON rule parity (P1-2: server-aligned 11 rects + ocean mask across all 10,752 cells!)
 	var spawn_c: Vector2i = g1.get("spawn_cell", IsleHarborGenScript.SPAWN_CELL) as Vector2i
 	var rules: Dictionary = IsleHarborGenScript.export_no_place_rules_dict()
 	var rects_arr: Array = rules.get("rects", []) as Array
-	_assert(not rects_arr.is_empty(), "1.17 export_no_place_rules_dict non-empty", rects_arr.size())
+	_assert(rects_arr.size() == 11, "1.17 export_no_place_rules_dict has all 11 server-aligned rects", rects_arr.size())
 	_assert(IsleHarborGenScript.is_harbor_no_place_cell(spawn_c.x, spawn_c.y), "1.18 spawn arrival cell is in no-place mask")
 	_assert(IsleHarborGenScript.is_harbor_no_place_cell(56, 76), "1.19 south twin-berth pier deck is in no-place mask")
 	_assert(IsleHarborGenScript.is_harbor_no_place_cell(56, 62), "1.20 central arrival walkway is in no-place mask")
+	_assert(IsleHarborGenScript.is_harbor_no_place_cell(67, 39), "1.20b NE stone ramp (ne_stone_ramp) is in no-place mask")
+	_assert(IsleHarborGenScript.is_harbor_no_place_cell(50, 3) and IsleHarborGenScript.is_harbor_no_place_cell(3, 50), "1.20c north & west ridge margins are in no-place mask")
+	_assert(IsleHarborGenScript.is_harbor_ocean_cell(95, 50) and IsleHarborGenScript.is_harbor_no_place_cell(95, 50), "1.20d East ocean bay cell blocked by is_harbor_ocean_cell + no-place mask")
 	_assert(not IsleHarborGenScript.is_harbor_no_place_cell(35, 58), "1.21 open West meadow clearing allows placement")
+	for cv_np in corners:
+		var cd_np := cv_np as Dictionary
+		var ca_np: Array = cd_np.get("cell", []) as Array
+		_assert(not IsleHarborGenScript.is_harbor_no_place_cell(int(ca_np[0]), int(ca_np[1])), "1.21b scenic corner '%s' remains placeable" % String(cd_np.get("id", "")), ca_np)
 	var parity_mismatches := 0
+	var max_dh := 0
 	for cz in range(IsleTileMapScript.HEIGHT):
 		for cx in range(IsleTileMapScript.WIDTH):
 			var direct := IsleHarborGenScript.is_harbor_no_place_cell(cx, cz)
-			var from_rules := false
-			for rv in rects_arr:
-				var rd := rv as Dictionary
-				if cx >= int(rd["x0"]) and cx <= int(rd["x1"]) and cz >= int(rd["z0"]) and cz <= int(rd["z1"]):
-					from_rules = true
-					break
+			var from_rules := IsleHarborGenScript.is_harbor_ocean_cell(cx, cz)
+			if not from_rules:
+				for rv in rects_arr:
+					var rd := rv as Dictionary
+					if cx >= int(rd["x0"]) and cx <= int(rd["x1"]) and cz >= int(rd["z0"]) and cz <= int(rd["z1"]):
+						from_rules = true
+						break
 			if direct != from_rules:
 				parity_mismatches += 1
-	_assert(parity_mismatches == 0, "1.22 exported JSON no-place rules match is_harbor_no_place_cell 100%", parity_mismatches)
+			var h0 := hmap.get_height(cx, cz)
+			for dn: Vector2i in [Vector2i(1, 0), Vector2i(0, 1)]:
+				var nx := cx + dn.x
+				var nz := cz + dn.y
+				if IsleTileMapScript.in_bounds(nx, nz):
+					var dh := absi(h0 - hmap.get_height(nx, nz))
+					if dh > max_dh:
+						max_dh = dh
+	_assert(parity_mismatches == 0, "1.22 exported JSON no-place rules + ocean mask match is_harbor_no_place_cell 100% (10,752 cells)", parity_mismatches)
+	_assert(max_dh <= 1, "1.22b P2-1 full-map 4-neighbor cliff continuity max_dh <= 1 (incl. cx=0/cz=0 edges)", max_dh)
 
 	# Verify full A* walkable nav connectivity from pier spawn to central plaza and all 5 outer scenic corners
 	var nav := IsleTileNavScript.new()
@@ -333,6 +354,29 @@ func _test_live_kernel_harbor_lifecycle(db: IsleContentDBScript) -> void:
 	var red2 := k.nook_stop.redeem_miles_offer("harbor_pass", k.wallet, k.pockets, k.diy, k.nook_miles, k.terraforming, k.island_eval, k.db, k.tile_map.is_lake(), k.villagers, k.ugc_registry, k.designs)
 	_assert(not bool(red2.get("ok", false)) and String(red2.get("reason", "")) == "already_redeemed", "4.11 second harbor_pass redemption blocked", red2)
 
+	# P3-1: harbor_pass non-giftable, undroppable, and exposes open_airport shortcut in pocket modal on main island
+	var hp_slot := -1
+	for si_hp in range(k.pockets.capacity):
+		if String(k.pockets.get_slot(si_hp).get("id", "")) == "harbor_pass":
+			hp_slot = si_hp
+			break
+	_assert(hp_slot >= 0, "4.11b harbor_pass found in pockets for P3-1 check", hp_slot)
+	if hp_slot >= 0:
+		k.ui_root.gift_picker_modal.open_for_villager("starter_uchi", "搭档")
+		_assert(not k.ui_root.gift_picker_modal._is_slot_giftable(hp_slot), "4.11c P3-1 harbor_pass excluded from GiftPickerModal")
+		k.ui_root.gift_picker_modal.close_modal()
+		var gift_hp := k.villagers.give_gift("starter_uchi", hp_slot, false, k.clock.get_current_day_key(), k.pockets, k.wallet, k.db, k.onboarding.native_fruit, k.session.world_seed, k.mailbox, k.nook_miles)
+		_assert(not bool(gift_hp.get("ok", false)), "4.11d P3-1 villagers.give_gift rejects harbor_pass", gift_hp)
+		k.ui_root.pocket_modal.open_modal()
+		k.ui_root.pocket_modal._open_slot_popover(hp_slot)
+		var hp_act_ids: Array[String] = []
+		for pa_v in k.ui_root.pocket_modal._popover_actions:
+			hp_act_ids.append(String((pa_v as Dictionary).get("id", "")))
+		_assert(hp_act_ids.has("open_airport") and not hp_act_ids.has("drop"), "4.11e P3-1 harbor_pass pocket menu exposes open_airport and hides drop", hp_act_ids)
+		k.ui_root.pocket_modal.close_modal()
+		k._on_pocket_action("drop", hp_slot, {})
+		_assert(k.pockets.count_item("harbor_pass") == 1, "4.11f P3-1 dropping harbor_pass rejected; stays in pockets")
+
 	# Move harbor_pass out of pockets into home storage -> permanent pass STILL grants access!
 	k.session.commit_op("test", "stow_pass_to_storage", func() -> Dictionary:
 		for si in range(k.pockets.capacity):
@@ -369,8 +413,10 @@ func _test_live_kernel_harbor_lifecycle(db: IsleContentDBScript) -> void:
 	)
 
 	# Trigger departure via AirportModal manual UI method!
+	k.world_props._m8_sakura_tinted = true
 	k.ui_root.airport_modal.activate_harbor_departure()
 	_assert(k.is_on_harbor(), "4.16 IsleAirportModal manual CTA activates Harbor excursion")
+	_assert(not k.world_props._m8_sakura_tinted, "4.16b P2-2 sakura tint reset on Harbor departure")
 	_assert(k.pockets.count_item("nook_miles_ticket") == tickets_before, "4.17 Harbor departure consumes 0 nook_miles_ticket")
 	_assert(k.harbor_identity.has_identity() and k.harbor_identity.fp_id.begins_with("hb_"), "4.18 Harbor departure lazily persists save-bound RSA-2048 fp_id", k.harbor_identity.fp_id)
 	_assert(k.tile_map.write_fence == true, "4.19 main_tile_map.write_fence == true while on Harbor")
@@ -397,6 +443,118 @@ func _test_live_kernel_harbor_lifecycle(db: IsleContentDBScript) -> void:
 	_assert(float(w_hb.get("moon_phase", -1.0)) >= 0.0 and float(w_hb.get("moon_phase", 2.0)) <= 1.0, "4.27 Harbor lunar phase valid", w_hb.get("moon_phase"))
 	_assert(float(w_hb.get("tide_level", -9.0)) >= -1.01 and float(w_hb.get("tide_level", 9.0)) <= 1.01, "4.28 Harbor 44714s semidiurnal tide valid", w_hb.get("tide_level"))
 	_assert(k.clock.timezone_offset_sec == clock_tz_before and k.clock.sim_now_utc_override == clock_utc_before, "4.29 home IsleClock offset/time completely unmutated by Harbor UTC+8")
+
+	# P2-3: NookPhone top bar & CameraMode watermark sync to Harbor UTC+8 clock & location
+	var phone_snap: Dictionary = k.ui_root.nook_phone._get_phone_clock_snapshot()
+	var cam_snap: Dictionary = k.ui_root.camera_mode._get_camera_clock_snapshot()
+	_assert(bool(phone_snap.get("is_harbor", false)) and String(phone_snap.get("hm", "")) == "14:30", "4.29b P2-3 NookPhone top bar uses Harbor UTC+8 clock", phone_snap)
+	_assert(bool(cam_snap.get("is_harbor", false)) and String(cam_snap.get("hm", "")) == "14:30", "4.29c P2-3 CameraMode watermark uses Harbor UTC+8 clock", cam_snap)
+
+	# P3-2: Low-tide rock pools on Harbor use HARBOR_WEATHER_SEED (20261225) & harbor_day_key
+	k._sync_isle_atmosphere(true)
+	var exp_rp := k.terrain_chunks.get_low_tide_rock_pool_cells(float(w_hb.get("tide_level", 0.0)), IsleHarborExcursionScript.HARBOR_WEATHER_SEED, k.harbor_excursion.get_harbor_day_key())
+	_assert(k.get_low_tide_rock_pool_cells() == exp_rp, "4.29d P3-2 Harbor low-tide rock pools use seed 20261225 & harbor_day_key")
+
+	# P0-1: Pocket place/place_3d/drop/plant/bury_bells/apply_compost blocked on Harbor (0 item evaporation, 0 decor_placed_peak pollution!)
+	var peak_before_hb := k.nook_miles.get_stat("decor_placed_peak")
+	var hb_decor_cnt := k.trees.count_outdoor_placed_decor(k.harbor_excursion.harbor_map)
+	_assert(hb_decor_cnt == 0, "4.29e P0-1 count_outdoor_placed_decor excludes Harbor builtin furniture", hb_decor_cnt)
+	k.session.commit_op("test", "grant_p0_test_items", func() -> Dictionary:
+		k.pockets.add_item("furn_camp_stool", 1)
+		k.pockets.add_item("seed_rose_red", 1)
+		k.pockets.add_item("compost_mulch", 1)
+		k.pockets.add_item("bells_bag_1000", 1)
+		k.pockets.add_item("tool_iron_axe", 1)
+		k.pockets.add_item("tool_flimsy_shovel", 1)
+		k.pockets.add_item("tool_flimsy_watering_can", 1)
+		return {"ok": true}
+	)
+	var stool_slot := -1
+	var seed_slot := -1
+	var mulch_slot := -1
+	var bag_slot := -1
+	for si_p0 in range(k.pockets.capacity):
+		var sid_p0 := String(k.pockets.get_slot(si_p0).get("id", ""))
+		if sid_p0 == "furn_camp_stool": stool_slot = si_p0
+		elif sid_p0 == "seed_rose_red": seed_slot = si_p0
+		elif sid_p0 == "compost_mulch": mulch_slot = si_p0
+		elif sid_p0 == "bells_bag_1000": bag_slot = si_p0
+	k.ui_root.pocket_modal.open_modal()
+	_assert(k.ui_root.pocket_modal.on_harbor_mode, "4.29f P0-1 IslePocketModal sets on_harbor_mode == true on Harbor")
+	k.ui_root.pocket_modal._open_slot_popover(stool_slot)
+	var stool_acts: Array[String] = []
+	for sa_v in k.ui_root.pocket_modal._popover_actions:
+		stool_acts.append(String((sa_v as Dictionary).get("id", "")))
+	_assert(not stool_acts.has("place_3d") and not stool_acts.has("drop"), "4.29g P0-1 PocketModal hides place_3d & drop on Harbor", stool_acts)
+	k.ui_root.pocket_modal.close_modal()
+	k._on_pocket_action("place", stool_slot, {})
+	k._on_pocket_action("place_3d", stool_slot, {})
+	k._on_pocket_action("drop", stool_slot, {})
+	k._on_pocket_action("plant", seed_slot, {})
+	k._on_pocket_action("bury_bells", bag_slot, {})
+	k._on_pocket_action("apply_compost", mulch_slot, {})
+	_assert(k.pockets.count_item("furn_camp_stool") == 1 and k.pockets.count_item("seed_rose_red") == 1 and k.pockets.count_item("bells_bag_1000") == 1 and k.pockets.count_item("compost_mulch") == 1, "4.29h P0-1 Harbor pocket place/drop/plant/bury_bells/compost never deducts or evaporates pocket items")
+	_assert(k.nook_miles.get_stat("decor_placed_peak") == peak_before_hb, "4.29i P0-1 Harbor never inflates decor_placed_peak", "%d vs %d" % [k.nook_miles.get_stat("decor_placed_peak"), peak_before_hb])
+
+	# P1-1: Harbor builtin trees & flowers protected against chop/fell/shake/shovel/water/ornamental with 0 save pollution
+	var hb_tree_pid := ""
+	var hb_tree_cell := Vector2i(-1, -1)
+	var hb_flw_pid := ""
+	var hb_flw_cell := Vector2i(-1, -1)
+	for pk_hb in k.harbor_excursion.harbor_map.placements.keys():
+		var pd_hb := k.harbor_excursion.harbor_map.placements[pk_hb] as Dictionary
+		var kd_hb := String(pd_hb.get("kind", ""))
+		if hb_tree_pid.is_empty() and kd_hb in ["pine_tree", "cedar_tree", "hardwood_tree", "palm_tree", "tree"]:
+			hb_tree_pid = String(pk_hb)
+			hb_tree_cell = Vector2i(int(pd_hb["cx"]), int(pd_hb["cz"]))
+		elif hb_flw_pid.is_empty() and kd_hb == "flower":
+			hb_flw_pid = String(pk_hb)
+			hb_flw_cell = Vector2i(int(pd_hb["cx"]), int(pd_hb["cz"]))
+	_assert(not hb_tree_pid.is_empty() and not hb_flw_pid.is_empty(), "4.29j found Harbor builtin tree & flower for P1-1 check")
+	k.pockets.equip_slot(k._find_tool_slot_by_kind("axe"))
+	var t_acts_hb := k._build_outdoor_placement_actions(k.harbor_excursion.harbor_map, k.harbor_excursion.harbor_map.placements[hb_tree_pid], hb_tree_cell, true, Vector3.ZERO, true)
+	_assert(t_acts_hb.is_empty(), "4.29k P1-1 Harbor builtin tree exposes zero chop/fell/shake actions", t_acts_hb)
+	k._last_context_target = {"kind": "chop_tree", "pid": hb_tree_pid, "cell": hb_tree_cell}
+	k._execute_context_target_action(k._last_context_target)
+	k._last_context_target = {"kind": "fell_tree", "pid": hb_tree_pid, "cell": hb_tree_cell}
+	k._execute_context_target_action(k._last_context_target)
+	k._last_context_target = {"kind": "tree", "pid": hb_tree_pid, "cell": hb_tree_cell}
+	k._execute_context_target_action(k._last_context_target)
+	k.pockets.equip_slot(k._find_tool_slot_by_kind("shovel"))
+	var f_acts_hb := k._build_outdoor_ground_actions(k.harbor_excursion.harbor_map, k.harbor_excursion.harbor_map.placements[hb_flw_pid], hb_flw_cell)
+	_assert(f_acts_hb.is_empty(), "4.29l P1-1 Harbor builtin flower exposes zero dig/water/ornamental actions", f_acts_hb)
+	k._last_context_target = {"kind": "shovel_cell", "cell": hb_flw_cell}
+	k._execute_context_target_action(k._last_context_target)
+	var orn_hb := k.toggle_plant_ornamental_op(hb_flw_cell)
+	k.pockets.equip_slot(k._find_tool_slot_by_kind("watering_can"))
+	var wat_hb := k.water_cell_op(hb_flw_cell)
+	_assert(not bool(orn_hb.get("ok", false)) and not bool(wat_hb.get("ok", false)), "4.29m P1-1 Harbor toggle_ornamental & water_cell_op rejected")
+	_assert(k.harbor_excursion.harbor_map.placements.has(hb_tree_pid) and k.harbor_excursion.harbor_map.placements.has(hb_flw_pid), "4.29n P1-1 Harbor builtin tree & flower remain completely intact")
+	_assert(not k.rocks_dig.tree_chops_today.has(hb_tree_pid) and not k.trees.tree_shake_counts.has(hb_tree_pid), "4.29o P1-1 zero Harbor tree IDs polluted into rocks_dig or trees save dicts")
+
+	# P1-3: Block CabinUi.open/enter and depart_mystery_tour while on Harbor!
+	IsleCabinUiScript.open(k)
+	IsleCabinUiScript.enter(k)
+	_assert(not k.interior_stage.is_active and k.is_on_harbor(), "4.29p P1-3 CabinUi.open/enter blocked while on Harbor")
+	var mt_from_hb := k.depart_mystery_tour()
+	_assert(not bool(mt_from_hb.get("ok", false)) and String(mt_from_hb.get("reason", "")) == "on_harbor" and k.tile_map.write_fence, "4.29q P1-3 depart_mystery_tour blocked on Harbor & write_fence preserved", mt_from_hb)
+
+	# P1-4: AgentScene, MaiBotContext & ResidentGateway observe distinguish clover (harbor) vs starter_uchi (home)!
+	var sc_clover := IsleAgentSceneScript.snapshot(k, "clover", w_hb, k.harbor_excursion.get_harbor_datetime())
+	var sc_partner := IsleAgentSceneScript.snapshot(k, "starter_uchi", {}, k.clock.get_datetime())
+	_assert(String(sc_clover.get("site", "")) == "harbor" and not sc_clover.has("map") and String(sc_clover.get("time", "")).ends_with("14:30"), "4.29r P1-4 AgentScene for clover reports site='harbor', UTC+8 time, and zero main-island map leak", sc_clover)
+	_assert(String(sc_partner.get("site", "")) != "harbor", "4.29s P1-4 AgentScene for starter_uchi stays on main island (not 'harbor')", sc_partner.get("site", ""))
+	_assert(IsleMaiBotContextScript._describe_location(k, "clover") == "海港", "4.29t P1-4 MaiBotContext reports '海港' for clover", IsleMaiBotContextScript._describe_location(k, "clover"))
+	_assert(IsleMaiBotContextScript._describe_location(k, "starter_uchi") != "海港", "4.29u P1-4 MaiBotContext keeps starter_uchi on main island", IsleMaiBotContextScript._describe_location(k, "starter_uchi"))
+	var gw_chk := IsleResidentGatewayScript.new()
+	gw_chk.isle_kernel = k
+	var obs_cl := gw_chk._handle_observe("clover")
+	var obs_pt := gw_chk._handle_observe("starter_uchi")
+	var cl_isle: Dictionary = obs_cl.get("isle", {}) as Dictionary
+	var pt_isle: Dictionary = obs_pt.get("isle", {}) as Dictionary
+	_assert(int((cl_isle.get("environment", {}) as Dictionary).get("day_key", -1)) == k.harbor_excursion.get_harbor_day_key() and String(cl_isle.get("time", "")).ends_with("14:30") and String((cl_isle.get("scene", {}) as Dictionary).get("site", "")) == "harbor", "4.29v P1-4 gateway observe('clover') uses Harbor UTC+8 time/weather & site='harbor'", cl_isle.get("time", ""))
+	_assert(int((pt_isle.get("environment", {}) as Dictionary).get("day_key", -1)) == dk_today and String((pt_isle.get("scene", {}) as Dictionary).get("site", "")) != "harbor", "4.29w P1-4 gateway observe('starter_uchi') stays on main island day_key & non-harbor site")
+	gw_chk.free()
 
 	# Verify zero catchable bugs on Harbor + ocean & freshwater fishing pools + shared daily natural fish cap
 	k._trigger_critter_refresh(true)

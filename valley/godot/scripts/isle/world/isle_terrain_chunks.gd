@@ -5,6 +5,7 @@ class_name IsleTerrainChunks
 ## Supports O(16x16) per-acre rebuild (< 50 ms) and 3x3 active streaming window around the player.
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 
 const CHAMFER_CUT: float = 0.78
 const WATER_CORNER_CUT: float = 0.72
@@ -12,6 +13,8 @@ const LIP_OVERHANG: float = 0.10
 const LIP_THICK: float = 0.18
 const WATER_DROP: float = 0.22
 const RIVERBED_DROP: float = 0.54
+const LOW_TIDE_POOL_THRESHOLD: float = -0.55
+const MAX_LOW_TIDE_ROCK_POOLS: int = 2
 
 var tile_map: IsleTileMapScript
 var catalog: ValleyCatalog
@@ -24,6 +27,9 @@ var water_depth_tex: ImageTexture = null
 
 var current_season_id: String = "summer"
 var current_snow_cover: float = 0.0
+var current_rainbow_mix: float = 0.0
+var current_tide_level: float = 0.0
+var current_moon_glow_mix: float = 0.0
 
 var _chunks: Dictionary = {} # Vector2i(ax, az) -> Dictionary {root, grass_mi, cliff_mi, water_mi, land_body, water_body, cliff_body}
 var _horizon_skirt_root: Node3D = null
@@ -64,6 +70,8 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_mat_ground
 	mat_water.set_shader_parameter("crown_count", 0)
 	mat_water.set_shader_parameter("lane_count", 0)
 	mat_water.set_shader_parameter("rainbow_mix", 0.0)
+	mat_water.set_shader_parameter("tide_level", 0.0)
+	mat_water.set_shader_parameter("moon_glow_mix", 0.0)
 	mat_mist = ShaderMaterial.new()
 	mat_mist.shader = load("res://shaders/cliff_waterfall_mist.gdshader")
 	if mat_ground != null:
@@ -318,14 +326,24 @@ func apply_time_of_day(
 	night_tint: Color,
 	rain_amt: float = 0.0,
 	night_dim: float = 0.0,
-	rainbow_amt: float = 0.0
+	rainbow_amt: float = 0.0,
+	tide_level: float = 0.0,
+	moon_glow_mix: float = 0.0
 ) -> void:
 	var is_lake_now := tile_map != null and tile_map.is_lake()
+	var eff_rainbow := clampf(rainbow_amt, 0.0, 1.0)
+	var eff_tide := 0.0 if is_lake_now else clampf(tide_level, -1.0, 1.0)
+	var eff_moon := clampf(moon_glow_mix, 0.0, 1.0)
+	current_rainbow_mix = eff_rainbow
+	current_tide_level = eff_tide
+	current_moon_glow_mix = eff_moon
 	if mat_water != null:
 		mat_water.set_shader_parameter("time_shade_bias", time_shade_bias)
 		mat_water.set_shader_parameter("night_tint", night_tint)
 		mat_water.set_shader_parameter("rain_amount", clampf(rain_amt, 0.0, 1.0))
-		mat_water.set_shader_parameter("rainbow_mix", clampf(rainbow_amt, 0.0, 1.0))
+		mat_water.set_shader_parameter("rainbow_mix", eff_rainbow)
+		mat_water.set_shader_parameter("tide_level", eff_tide)
+		mat_water.set_shader_parameter("moon_glow_mix", eff_moon)
 		mat_water.set_shader_parameter("autumn_pond", current_season_id == "autumn")
 		mat_water.set_shader_parameter("lake_mode", is_lake_now)
 		mat_water.set_shader_parameter("lake_lily_enabled", is_lake_now and current_season_id != "winter")
@@ -334,6 +352,96 @@ func apply_time_of_day(
 	if mat_mist != null:
 		var eff_dim := clampf(maxf(night_dim, (time_shade_bias - 0.45) * 1.6), 0.0, 1.0)
 		mat_mist.set_shader_parameter("night_dim", eff_dim)
+
+
+func apply_weather_environment(weather_sample: Dictionary) -> void:
+	## Convenience G8 bridge pushing rainbow_mix, tide_level, moon_glow_mix & meteor_mix from IsleWeather.sample_at().
+	if weather_sample.is_empty():
+		return
+	var is_lake_now := tile_map != null and tile_map.is_lake()
+	var eff_rainbow := clampf(float(weather_sample.get("rainbow_mix", current_rainbow_mix)), 0.0, 1.0)
+	var eff_tide := 0.0 if is_lake_now else clampf(float(weather_sample.get("tide_level", current_tide_level)), -1.0, 1.0)
+	var eff_moon := clampf(float(weather_sample.get("moon_glow_mix", current_moon_glow_mix)), 0.0, 1.0)
+	current_rainbow_mix = eff_rainbow
+	current_tide_level = eff_tide
+	current_moon_glow_mix = eff_moon
+	if mat_water != null:
+		mat_water.set_shader_parameter("rainbow_mix", eff_rainbow)
+		mat_water.set_shader_parameter("tide_level", eff_tide)
+		mat_water.set_shader_parameter("moon_glow_mix", eff_moon)
+		if weather_sample.has("meteor_mix"):
+			mat_water.set_shader_parameter("meteor_mix", clampf(float(weather_sample.get("meteor_mix", 0.0)), 0.0, 1.0))
+
+
+static func _is_adjacent_to_sea(p_tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+	for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+		var nx := cx + d.x
+		var nz := cz + d.y
+		if p_tile_map.in_bounds(nx, nz) and p_tile_map.get_ground(nx, nz) == IsleTileMapScript.Ground.SEA:
+			return true
+	return false
+
+
+static func find_low_tide_rock_pool_cells(
+	p_tile_map: IsleTileMapScript,
+	tide_level: float,
+	world_seed: int = 101,
+	day_key: int = 0
+) -> Array[Vector2i]:
+	## Returns up to 2 deterministic ephemeral low-tide intertidal rock-pool cells on Ocean maps (0 on Lakes or non-low tide).
+	var out: Array[Vector2i] = []
+	if p_tile_map == null or p_tile_map.is_lake() or tide_level > LOW_TIDE_POOL_THRESHOLD:
+		return out
+	var rock_cands: Array[Vector2i] = []
+	var beach_cands: Array[Vector2i] = []
+	for cz in range(4, IsleTileMapScript.HEIGHT - 4):
+		for cx in range(4, IsleTileMapScript.WIDTH - 4):
+			var g := p_tile_map.get_ground(cx, cz)
+			if g != IsleTileMapScript.Ground.ROCK_SHORE and g != IsleTileMapScript.Ground.BEACH:
+				continue
+			if p_tile_map.is_boundary_ridge(cx, cz) or p_tile_map.is_bridge_cell(cx, cz) or p_tile_map.is_gatehouse_cell(cx, cz):
+				continue
+			if not p_tile_map.get_ramp_at(cx, cz).is_empty() or not p_tile_map.get_any_placement_at(cx, cz).is_empty():
+				continue
+			if not _is_adjacent_to_sea(p_tile_map, cx, cz):
+				continue
+			if g == IsleTileMapScript.Ground.ROCK_SHORE:
+				rock_cands.append(Vector2i(cx, cz))
+			else:
+				beach_cands.append(Vector2i(cx, cz))
+	var rng := IsleRngScript.for_stream(world_seed, "low_tide_pools", day_key)
+	rng.shuffle(rock_cands)
+	rng.shuffle(beach_cands)
+	var ordered: Array[Vector2i] = []
+	ordered.append_array(rock_cands)
+	ordered.append_array(beach_cands)
+	for cand in ordered:
+		if out.size() >= MAX_LOW_TIDE_ROCK_POOLS:
+			break
+		var too_close := false
+		for prev in out:
+			if Vector2(float(cand.x - prev.x), float(cand.y - prev.y)).length() < 8.0:
+				too_close = true
+				break
+		if not too_close:
+			out.append(cand)
+	if out.size() < MAX_LOW_TIDE_ROCK_POOLS:
+		for cand in ordered:
+			if out.size() >= MAX_LOW_TIDE_ROCK_POOLS:
+				break
+			if not out.has(cand):
+				out.append(cand)
+	return out
+
+
+func get_low_tide_rock_pool_cells(
+	tide_level: float = -999.0,
+	world_seed: int = 101,
+	day_key: int = 0
+) -> Array[Vector2i]:
+	## Instance helper returning up to 2 ephemeral low-tide intertidal rock-pool cells (defaults to current_tide_level).
+	var use_tide := current_tide_level if tide_level < -10.0 else tide_level
+	return find_low_tide_rock_pool_cells(tile_map, use_tide, world_seed, day_key)
 
 
 func push_water_ripple(world_xz: Vector2, max_radius: float = 1.45) -> void:

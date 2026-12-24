@@ -17,6 +17,8 @@ const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
 const IsleCritterBug3DScript = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
 const IsleCritterSea3DScript = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
+const IslePhotoFrameTextureCacheScript = preload("res://scripts/isle/ui/isle_photo_frame_texture_cache.gd")
+const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
 const UgcContextChemistryScript = preload("res://scripts/ugc_context_chemistry.gd")
 const RoomShellBuilderScript = preload("res://scripts/room_shell_builder.gd")
 static func _critter_sprite_forge(): return IsleCritterSpriteForgeScript
@@ -33,11 +35,20 @@ const VISUAL_PREVIEW_LABELS: Array[String] = ["晨", "昼", "暮", "夜"]
 const INDOOR_FURN_SCALE: float = 1.14
 const WEB_MAX_OMNI_LIGHTS: int = 7
 
+# G10 Quiet gallery alcoves in IsleCabin main lobby (16m x 18m; clear of doors, stairs & reception counter)
+const CABIN_EXHIBIT_ANCHORS: Dictionary = {
+	"exhibit_plinth_0": {"pos": Vector3(-6.20, 0.0, 2.05), "rot_y": 0.0, "owner": "clover"},
+	"exhibit_plinth_1": {"pos": Vector3(6.20, 0.0, -2.05), "rot_y": 0.0, "owner": "starter_uchi"},
+}
+
 var cabin_items: Callable
 var game: Node = null
 var catalog: ValleyCatalog = null
 var db: IsleContentDBScript = null
 var home: IsleHomeScript = null
+var villagers_ref: Variant = null
+var ugc_registry_ref: Variant = null
+var designs_ref: Variant = null
 var outdoor_root: Node3D = null
 var player_actor: ValleyResidentActor = null
 var player_controller: Node = null
@@ -58,10 +69,19 @@ var _window_rig: Node3D = null
 var _windows_holder: Node3D = null
 var _stairs_holder: Node3D = null
 var _furniture_holder: Node3D = null
+var _exhibition_holder: Node3D = null
+var _partner_gift_holder: Node3D = null
+var _room_draft_ghost_holder: Node3D = null
 var _indoor_npcs_holder: Node3D = null
 var _ambient_light: OmniLight3D = null
 var _window_records: Array[Dictionary] = []
 var _furniture_nodes: Dictionary = {} # uid -> Node3D
+var _exhibition_plinth_nodes: Dictionary = {} # slot_id -> Node3D
+var _partner_gift_nodes: Array[Node3D] = []
+var _draft_hidden_live_uids: Array[String] = []
+var _manual_draft_preview_active: bool = false
+var _synced_decor_draft_sig: String = ""
+var _live_habitats: Array[Dictionary] = [] # [{owner_tag, node, bounds, fish_sprites, sea_entries, bug_entries, activity_pct}]
 var _billboard_nodes: Array[Node3D] = []
 var _live_sea_nodes: Array[Node3D] = []
 var _live_bug_nodes: Array[Node3D] = []
@@ -110,6 +130,49 @@ func setup(
 	player_controller = p_controller
 	camera_rig = p_cam_rig
 	_current_clock_hour_fn = p_clock_hour_fn
+
+
+func bind_stage_context(p_villagers: Variant = null, p_ugc_registry: Variant = null, p_designs: Variant = null) -> void:
+	if p_villagers != null:
+		villagers_ref = p_villagers
+	if p_ugc_registry != null:
+		ugc_registry_ref = p_ugc_registry
+	if p_designs != null:
+		designs_ref = p_designs
+
+
+func _resolve_kernel() -> Variant:
+	if game != null:
+		return game.get("isle_kernel")
+	return null
+
+
+func _resolve_villagers() -> Variant:
+	if villagers_ref != null:
+		return villagers_ref
+	var k: Variant = _resolve_kernel()
+	if k != null:
+		return k.get("villagers")
+	return null
+
+
+func _resolve_ugc_registry() -> Variant:
+	if ugc_registry_ref != null:
+		return ugc_registry_ref
+	var k: Variant = _resolve_kernel()
+	if k != null:
+		return k.get("ugc_registry")
+	return null
+
+
+func _resolve_interior_decor_ui() -> Variant:
+	var k: Variant = _resolve_kernel()
+	if k == null:
+		return null
+	var uir: Variant = k.get("ui_root")
+	if uir != null:
+		return uir.get("interior_decor_ui")
+	return null
 
 
 func enter(p_site_id: String, p_room_id: String = "main", entry: String = "front") -> Dictionary:
@@ -173,6 +236,7 @@ func switch_room(new_room_id: String, entry: String = "front") -> Dictionary:
 		if not connected:
 			return {"ok": false, "reason": "not_connected"}
 	room_id = new_room_id
+	clear_room_draft_preview()
 	_entry_cooldown_s = 0.68
 	_lamp_states.clear()
 	_hearth_states.clear()
@@ -208,6 +272,7 @@ func exit() -> Dictionary:
 	is_active = false
 	decor_mode = false
 	visual_light_preview_idx = -1
+	clear_room_draft_preview()
 	_custom_site_ctx = {}
 	_custom_room_items = []
 	_lamp_states.clear()
@@ -237,6 +302,8 @@ func exit() -> Dictionary:
 func reconcile(force_shell_rebuild: bool = false) -> void:
 	if not is_active:
 		return
+	if is_room_draft_preview_active():
+		clear_room_draft_preview()
 	var next_spec := _resolve_current_spec()
 	var sig := _compute_shell_signature(next_spec)
 	if force_shell_rebuild or sig != _last_shell_signature:
@@ -650,6 +717,51 @@ func _tick_indoor_3d_critters() -> void:
 			var b_fly := (b_kind in ["butterfly", "dragonfly", "bee", "firefly"])
 			IsleCritterBug3DScript.animate_bug_3d(lb, _critter_anim_time, float(c_idx) * 1.41, NAN, b_fly, false, "idle")
 		c_idx += 1
+	# G5 Live Indoor Habitats (2D Lissajous fish + 3D bugs + 3D sea creatures reflecting activity_pct)
+	for hi in range(_live_habitats.size() - 1, -1, -1):
+		var hrec: Dictionary = _live_habitats[hi]
+		var hnode: Node3D = hrec.get("node", null) as Node3D
+		if hnode == null or not is_instance_valid(hnode):
+			_live_habitats.remove_at(hi)
+			continue
+		var bounds: AABB = hrec.get("bounds", AABB()) as AABB
+		var act_pct: int = clampi(int(hrec.get("activity_pct", 100)), 25, 100)
+		var act_mult := lerpf(0.45, 1.05, clampf(float(act_pct) / 100.0, 0.0, 1.0))
+		var f_sprites: Array = hrec.get("fish_sprites", []) as Array
+		if not f_sprites.is_empty():
+			IsleCritterSpriteForgeScript.update_tank_fish_group(f_sprites, _critter_anim_time, bounds, act_pct)
+		var sea_list: Array = hrec.get("sea_entries", []) as Array
+		for se_v in sea_list:
+			var se := se_v as Dictionary
+			var s3d := se.get("node", null) as Node3D
+			if s3d == null or not is_instance_valid(s3d):
+				continue
+			IsleCritterSea3DScript.animate_sea_3d(s3d, _critter_anim_time * act_mult, float(se.get("phase", 0.0)))
+			if bool(se.get("swim", false)) and bounds.size.length_squared() > 1e-6:
+				var swim_b := AABB(
+					Vector3(bounds.position.x, bounds.position.y + bounds.size.y * 0.18, bounds.position.z),
+					Vector3(bounds.size.x, bounds.size.y * 0.72, bounds.size.z)
+				)
+				s3d.position = IsleCritterSpriteForgeScript.get_tank_swim_position(_critter_anim_time * 0.42, int(se.get("idx", 0)) + 3, swim_b, act_mult)
+		var bug_list: Array = hrec.get("bug_entries", []) as Array
+		for be_v in bug_list:
+			var be := be_v as Dictionary
+			var b3d := be.get("node", null) as Node3D
+			if b3d == null or not is_instance_valid(b3d):
+				continue
+			var is_fly := bool(be.get("is_fly", false))
+			var heading_yaw := NAN
+			if is_fly and bounds.size.length_squared() > 1e-6:
+				var fly_b := AABB(
+					Vector3(bounds.position.x, bounds.position.y + bounds.size.y * 0.28, bounds.position.z),
+					Vector3(bounds.size.x, bounds.size.y * 0.66, bounds.size.z)
+				)
+				var st := IsleCritterSpriteForgeScript.get_tank_swim_state(_critter_anim_time * 0.68, int(be.get("idx", 0)), fly_b, act_mult)
+				b3d.position = st["position"] as Vector3
+				var vel := st["velocity"] as Vector3
+				if vel.x * vel.x + vel.z * vel.z > 0.0001:
+					heading_yaw = atan2(vel.x, vel.z)
+			IsleCritterBug3DScript.animate_bug_3d(b3d, _critter_anim_time * act_mult, float(be.get("phase", 0.0)), heading_yaw, is_fly, is_fly, "idle")
 
 
 func pick_window_hit_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
@@ -919,6 +1031,7 @@ func tick(delta: float) -> void:
 	_critter_anim_time += delta
 	_sync_indoor_2d_billboards()
 	_tick_indoor_3d_critters()
+	_sync_decor_ui_room_draft_preview()
 	tick_lighting(_effective_render_hour())
 	_tick_indoor_hearths(delta)
 	if _entry_cooldown_s > 0.0:
@@ -1011,6 +1124,12 @@ func _rebuild_room_scene(rebuild_shell: bool, defer_lighting_sync: bool = false)
 		_furniture_holder = Node3D.new()
 		_furniture_holder.name = "InteriorFurniture"
 		add_child(_furniture_holder)
+		_exhibition_holder = Node3D.new()
+		_exhibition_holder.name = "CabinExhibitionPlinths"
+		add_child(_exhibition_holder)
+		_partner_gift_holder = Node3D.new()
+		_partner_gift_holder.name = "PartnerUpstairsGifts"
+		add_child(_partner_gift_holder)
 		_context_chemistry = UgcContextChemistryScript.new()
 		_context_chemistry.name = "InteriorContextChemistry"
 		add_child(_context_chemistry)
@@ -1068,7 +1187,13 @@ func _collect_indoor_solid_rects() -> Array[Rect2]:
 		return rects
 	# Manager Cabin showroom items run at 1.0x scale with wide decorative retail plinths (+0.42m)
 	# that intentionally sit flush against 0.5m showroom walkways; logical fp cells govern showroom collision.
+	# In IsleCabin main lobby, also reserve the two G10 quiet-alcove exhibition plinth footprints.
 	if site_id == Cabin.SITE:
+		if room_id == "main":
+			for pl_v in _exhibition_plinth_nodes.values():
+				var pl_n := pl_v as Node3D
+				if pl_n != null and is_instance_valid(pl_n):
+					rects.append(Rect2(pl_n.position.x - 0.46, pl_n.position.z - 0.46, 0.92, 0.92))
 		return rects
 	var items := get_room_items()
 	for it_v in items:
@@ -1318,6 +1443,7 @@ func _rebuild_furniture_nodes() -> void:
 	_billboard_nodes.clear()
 	_live_sea_nodes.clear()
 	_live_bug_nodes.clear()
+	_live_habitats.clear()
 	_furniture_lights.clear()
 	if site_id == "home:player":
 		_lamp_states.clear()
@@ -1376,11 +1502,12 @@ func _rebuild_furniture_nodes() -> void:
 				surf_y = fallback_y
 			pos.y = surf_y
 
+		var item_meta: Dictionary = (it.get("meta", {}) as Dictionary) if (it.get("meta") is Dictionary) else {}
 		var node: Node3D
 		if site_id == Cabin.SITE and it.has("fixture"):
 			node = IsleItemModelForgeScript.build_shop_fixture(it.fixture, iid)
 		else:
-			node = IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s, it.get("meta", {}) as Dictionary)
+			node = _build_item_or_autowrap_habitat(iid, var_s, item_meta, site_id != Cabin.SITE)
 		if site_id == Cabin.SITE and it.get("display", false):
 			IsleItemModelForgeScript.add_retail_plinth(node, fp, z2)
 		node.name = "Furn_" + uid
@@ -1388,15 +1515,18 @@ func _rebuild_furniture_nodes() -> void:
 		node.rotation_degrees.y = float(rot)
 		if scale_indoor and not node.has_meta("critter_2d_billboard"):
 			node.scale = Vector3.ONE * INDOOR_FURN_SCALE
-		if node.has_meta("critter_2d_billboard"):
-			var pitch_d := player_actor.cam_pitch_deg if player_actor != null else -28.5
-			var yaw_d := player_actor.cam_yaw_deg if player_actor != null else 0.0
-			IsleCritterSpriteForgeScript.sync_billboard_to_camera(node, pitch_d, yaw_d)
-			_billboard_nodes.append(node)
-		if node.has_meta("live_sea_3d"):
-			_live_sea_nodes.append(node)
-		elif node.has_meta("live_bug_3d"):
-			_live_bug_nodes.append(node)
+		_apply_keepsake_photo_frame(node, iid, item_meta)
+		var is_pop_hab := _populate_habitat_visuals(node, iid, var_s, item_meta, "room_furn")
+		if not is_pop_hab:
+			if node.has_meta("critter_2d_billboard"):
+				var pitch_d := player_actor.cam_pitch_deg if player_actor != null else -28.5
+				var yaw_d := player_actor.cam_yaw_deg if player_actor != null else 0.0
+				IsleCritterSpriteForgeScript.sync_billboard_to_camera(node, pitch_d, yaw_d)
+				_billboard_nodes.append(node)
+			if node.has_meta("live_sea_3d"):
+				_live_sea_nodes.append(node)
+			elif node.has_meta("live_bug_3d"):
+				_live_bug_nodes.append(node)
 		# Add / bind cozy toggleable warm lamp glow & hearth flame on indoor fixtures (with persisted state!)
 		var idef_l: Dictionary = db.get_item(iid) if db != null else {}
 		var tags_l: Array = idef_l.get("tags", []) as Array
@@ -1462,6 +1592,8 @@ func _rebuild_furniture_nodes() -> void:
 		_furniture_holder.add_child(node)
 		_furniture_nodes[uid] = node
 
+	refresh_exhibition_plinths()
+	refresh_partner_gift_anchors()
 	_apply_indoor_light_budget()
 	if _context_chemistry != null and is_instance_valid(_context_chemistry):
 		_context_chemistry.rebuild_for_isle_indoor(items, catalog, db, current_spec)
@@ -1522,6 +1654,12 @@ func _tick_indoor_hearths(delta: float) -> void:
 
 func _teardown_interior_nodes() -> void:
 	_furniture_nodes.clear()
+	_exhibition_plinth_nodes.clear()
+	_partner_gift_nodes.clear()
+	_draft_hidden_live_uids.clear()
+	_manual_draft_preview_active = false
+	_synced_decor_draft_sig = ""
+	_live_habitats.clear()
 	_billboard_nodes.clear()
 	_live_sea_nodes.clear()
 	_live_bug_nodes.clear()
@@ -1534,6 +1672,9 @@ func _teardown_interior_nodes() -> void:
 	_windows_holder = null
 	_stairs_holder = null
 	_furniture_holder = null
+	_exhibition_holder = null
+	_partner_gift_holder = null
+	_room_draft_ghost_holder = null
 	_indoor_npcs_holder = null
 	_context_chemistry = null
 	_ambient_light = null
@@ -1827,3 +1968,869 @@ func _sync_indoor_motes(hour_val: float) -> void:
 			mm_air.set_instance_custom_data(i, Color(h1, h2, h3, float(i % pal.size())))
 	air_mm_inst.visible = true
 	_motes_active = true
+
+
+# ==============================================================================
+# G4 Keepsake Polaroid Frames, G4 Partner Upstairs Gift Anchors, G5 Live Indoor
+# Habitats, G10 Cabin Exhibition Plinths & G11 Zero-Mutation Room Draft Ghosts
+# ==============================================================================
+
+static func _is_keepsake_photo_frame(iid: String, node: Node3D = null) -> bool:
+	if iid == "furn_keepsake_photo_frame" or iid == "furn_keepsake_wall_frame":
+		return true
+	return node != null and is_instance_valid(node) and bool(node.get_meta("is_keepsake_frame", false))
+
+
+func _apply_keepsake_photo_frame(node: Node3D, iid: String, item_meta: Dictionary) -> void:
+	if not _is_keepsake_photo_frame(iid, node):
+		return
+	var cache := IslePhotoFrameTextureCacheScript.get_shared()
+	if cache != null:
+		cache.apply_to_frame_node(node, item_meta)
+
+
+static func _make_stage_box_mi(sz: Vector3, pos: Vector3, col: Color, rot_deg: Vector3 = Vector3.ZERO, alpha_glass: bool = false, rough: float = 0.78) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = sz
+	mi.mesh = bm
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.roughness = rough
+	mat.metallic = 0.0
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	mat.cull_mode = BaseMaterial3D.CULL_BACK
+	if alpha_glass:
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.material_override = mat
+	return mi
+
+
+static func _make_stage_cyl_mi(r_top: float, r_bot: float, h: float, pos: Vector3, col: Color, rot_deg: Vector3 = Vector3.ZERO, segs: int = 8) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = r_top
+	cm.bottom_radius = r_bot
+	cm.height = h
+	cm.radial_segments = segs
+	mi.mesh = cm
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.roughness = 0.78
+	mat.metallic = 0.0
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	mi.material_override = mat
+	return mi
+
+
+static func _make_stage_sphere_mi(rad: float, sc: Vector3, pos: Vector3, col: Color) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = rad
+	sm.height = rad * 2.0
+	sm.radial_segments = 10
+	sm.rings = 6
+	mi.mesh = sm
+	mi.position = pos
+	mi.scale = sc
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.roughness = 0.76
+	mat.metallic = 0.0
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	mi.material_override = mat
+	return mi
+
+
+func _build_single_critter_autowrap_node(iid: String, hspec: Dictionary, item_meta: Dictionary) -> Node3D:
+	## Compact single-critter free auto-wrap glass display case (0 SubViewport, 0 instance uniform, M1 safe).
+	var root := Node3D.new()
+	root.name = "AutoWrapHabitat_%s" % iid
+	var hkind := String(hspec.get("habitat_kind", "aquarium"))
+	var is_aquatic := (hkind != "terrarium" and hkind != "cage")
+	var wood_walnut := Color("#6E4B38")
+	var wood_oak := Color("#B88552")
+	var floor_col := Color("#E2D2AE") if is_aquatic else Color("#649658")
+	var glass_col := Color(0.68, 0.90, 0.96, 0.24) if is_aquatic else Color(0.84, 0.94, 0.92, 0.22)
+
+	root.add_child(_make_stage_box_mi(Vector3(0.54, 0.052, 0.38), Vector3(0.0, 0.026, 0.0), wood_walnut))
+	root.add_child(_make_stage_box_mi(Vector3(0.50, 0.018, 0.34), Vector3(0.0, 0.060, 0.0), wood_oak))
+	root.add_child(_make_stage_box_mi(Vector3(0.46, 0.028, 0.30), Vector3(0.0, 0.080, 0.0), floor_col))
+	for sx in [-0.252, 0.252]:
+		for sz in [-0.172, 0.172]:
+			root.add_child(_make_stage_box_mi(Vector3(0.026, 0.33, 0.026), Vector3(sx, 0.235, sz), wood_walnut))
+	root.add_child(_make_stage_box_mi(Vector3(0.54, 0.032, 0.38), Vector3(0.0, 0.412, 0.0), wood_oak))
+
+	if is_aquatic:
+		var men := _make_stage_box_mi(Vector3(0.47, 0.010, 0.31), Vector3(0.0, 0.368, 0.0), Color(0.54, 0.84, 0.92, 0.36), Vector3.ZERO, true, 0.12)
+		men.name = "WaterMeniscus"
+		root.add_child(men)
+	var gf := _make_stage_box_mi(Vector3(0.48, 0.31, 0.010), Vector3(0.0, 0.235, 0.172), glass_col, Vector3.ZERO, true, 0.14)
+	gf.name = "GlassFront"
+	root.add_child(gf)
+	var gb := _make_stage_box_mi(Vector3(0.48, 0.31, 0.010), Vector3(0.0, 0.235, -0.172), glass_col, Vector3.ZERO, true, 0.14)
+	gb.name = "GlassBack"
+	root.add_child(gb)
+	var gl := _make_stage_box_mi(Vector3(0.010, 0.31, 0.32), Vector3(-0.252, 0.235, 0.0), glass_col, Vector3.ZERO, true, 0.14)
+	gl.name = "GlassLeft"
+	root.add_child(gl)
+	var gr := _make_stage_box_mi(Vector3(0.010, 0.31, 0.32), Vector3(0.252, 0.235, 0.0), glass_col, Vector3.ZERO, true, 0.14)
+	gr.name = "GlassRight"
+	root.add_child(gr)
+
+	var bounds := AABB(Vector3(-0.21, 0.10, -0.13), Vector3(0.42, 0.25, 0.26))
+	var cb := Node3D.new()
+	cb.name = "CritterBounds"
+	cb.position = Vector3.ZERO
+	cb.set_meta("bounds_aabb", bounds)
+	cb.set_meta("bounds_center", bounds.get_center())
+	cb.set_meta("bounds_size", bounds.size)
+	cb.set_meta("habitat_kind", hkind)
+	cb.set_meta("habitat_cap", 1)
+	cb.set_meta("is_auto_wrap", true)
+	root.add_child(cb)
+	root.set_meta("critter_bounds", cb)
+	root.set_meta("critter_bounds_aabb", bounds)
+	root.set_meta("habitat_item_id", iid)
+	root.set_meta("habitat_kind", hkind)
+	root.set_meta("habitat_cap", 1)
+	root.set_meta("is_auto_wrap", true)
+	if not item_meta.is_empty():
+		root.set_meta("habitat_source_meta", item_meta.duplicate(true))
+	return root
+
+
+func _build_item_or_autowrap_habitat(iid: String, var_s: String, item_meta: Dictionary, allow_autowrap: bool = true) -> Node3D:
+	if allow_autowrap:
+		var hspec := IsleHabitatsScript.get_habitat_spec(iid, db)
+		if bool(hspec.get("is_auto_wrap", false)):
+			return _build_single_critter_autowrap_node(iid, hspec, item_meta)
+	return IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s, item_meta)
+
+
+static func _build_habitat_scape_props(holder: Node3D, bounds: AABB, scape: Dictionary) -> void:
+	## Lightweight procedural flora & hardscape cues positioned strictly inside CritterBounds.
+	var flora := String(scape.get("flora", "none")).strip_edges().to_lower()
+	var hardscape := String(scape.get("hardscape", "none")).strip_edges().to_lower()
+	if (flora.is_empty() or flora == "none") and (hardscape.is_empty() or hardscape == "none"):
+		return
+	var scape_root := Node3D.new()
+	scape_root.name = "HabitatScapeProps"
+	holder.add_child(scape_root)
+
+	var c := bounds.get_center()
+	var bx := bounds.size.x
+	var by := bounds.size.y
+	var bz := bounds.size.z
+	var floor_y := bounds.position.y + 0.012
+
+	match flora:
+		"sea_wakame_kelp":
+			var kh := clampf(by * 0.62, 0.08, 0.28)
+			for i in range(3):
+				var fx := c.x + (float(i) - 1.0) * bx * 0.24
+				scape_root.add_child(_make_stage_box_mi(
+					Vector3(0.022, kh, 0.014),
+					Vector3(fx, floor_y + kh * 0.5, c.z - bz * 0.22),
+					Color("#4E8E62") if i != 1 else Color("#5EA672"),
+					Vector3(0.0, 14.0 * float(i - 1), -6.0 * float(i - 1))
+				))
+		"sea_grapes":
+			for i in range(4):
+				var ang := float(i) * 1.55
+				scape_root.add_child(_make_stage_sphere_mi(
+					clampf(minf(bx, by) * 0.14, 0.020, 0.042),
+					Vector3(1.1, 0.9, 1.0),
+					Vector3(c.x - bx * 0.22 + cos(ang) * 0.04, floor_y + 0.035 + float(i) * 0.016, c.z - bz * 0.14 + sin(ang) * 0.03),
+					Color("#66B672")
+				))
+		"pond_lotus":
+			var pad_r := clampf(minf(bx, bz) * 0.20, 0.045, 0.12)
+			var top_y := bounds.position.y + by * 0.88
+			scape_root.add_child(_make_stage_cyl_mi(pad_r, pad_r, 0.012, Vector3(c.x - bx * 0.18, top_y, c.z + bz * 0.12), Color("#5A9454"), Vector3.ZERO, 10))
+			scape_root.add_child(_make_stage_sphere_mi(pad_r * 0.36, Vector3(1.1, 0.72, 1.1), Vector3(c.x - bx * 0.18, top_y + 0.024, c.z + bz * 0.12), Color("#F2B4C2")))
+		"fern_moss":
+			scape_root.add_child(_make_stage_sphere_mi(clampf(minf(bx, bz) * 0.22, 0.04, 0.10), Vector3(1.3, 0.42, 1.1), Vector3(c.x - bx * 0.18, floor_y + 0.02, c.z - bz * 0.10), Color("#6AA85E")))
+			scape_root.add_child(_make_stage_sphere_mi(clampf(minf(bx, bz) * 0.18, 0.035, 0.08), Vector3(1.2, 0.45, 1.0), Vector3(c.x + bx * 0.20, floor_y + 0.018, c.z + bz * 0.08), Color("#7DB868")))
+		"clover_tuft":
+			for i in range(3):
+				var tx := c.x + (float(i) - 1.0) * bx * 0.22
+				scape_root.add_child(_make_stage_sphere_mi(clampf(minf(bx, bz) * 0.12, 0.022, 0.048), Vector3(1.15, 0.65, 1.15), Vector3(tx, floor_y + 0.022, c.z + bz * 0.14), Color("#74B864")))
+
+	match hardscape:
+		"forage_driftwood":
+			var dw_len := clampf(bx * 0.44, 0.12, 0.36)
+			scape_root.add_child(_make_stage_cyl_mi(0.016, 0.024, dw_len, Vector3(c.x + bx * 0.10, floor_y + dw_len * 0.24, c.z - bz * 0.12), Color("#8A6244"), Vector3(10.0, 18.0, 56.0), 7))
+		"forage_river_pebble":
+			for i in range(3):
+				var px := c.x + (float(i) - 1.0) * bx * 0.18
+				scape_root.add_child(_make_stage_sphere_mi(clampf(minf(bx, bz) * 0.12, 0.022, 0.050), Vector3(1.3, 0.55, 1.0), Vector3(px, floor_y + 0.018, c.z + bz * 0.06 * float(i - 1)), Color("#ADA494") if i != 1 else Color("#C8BEA8")))
+		"coral_arch":
+			var ch := clampf(by * 0.52, 0.07, 0.20)
+			scape_root.add_child(_make_stage_cyl_mi(0.018, 0.026, ch, Vector3(c.x + bx * 0.16, floor_y + ch * 0.5, c.z - bz * 0.08), Color("#E48676"), Vector3(0.0, 0.0, 18.0), 7))
+			scape_root.add_child(_make_stage_cyl_mi(0.015, 0.022, ch * 0.82, Vector3(c.x + bx * 0.22, floor_y + ch * 0.45, c.z - bz * 0.06), Color("#EE9E8C"), Vector3(6.0, 0.0, -24.0), 7))
+		"moss_stone":
+			var sr := clampf(minf(bx, bz) * 0.18, 0.036, 0.085)
+			scape_root.add_child(_make_stage_sphere_mi(sr, Vector3(1.25, 0.72, 1.05), Vector3(c.x + bx * 0.14, floor_y + sr * 0.5, c.z - bz * 0.08), Color("#8E948A")))
+			scape_root.add_child(_make_stage_sphere_mi(sr * 0.78, Vector3(1.15, 0.36, 1.0), Vector3(c.x + bx * 0.14, floor_y + sr * 0.85, c.z - bz * 0.08), Color("#649A58")))
+		"bamboo_hollow":
+			var bh_len := clampf(bx * 0.40, 0.12, 0.32)
+			scape_root.add_child(_make_stage_cyl_mi(0.028, 0.030, bh_len, Vector3(c.x + bx * 0.08, floor_y + 0.032, c.z + bz * 0.08), Color("#86A65C"), Vector3(0.0, 18.0, 86.0), 8))
+
+
+static func _apply_habitat_scape_lighting(node: Node3D, lighting: String, cleanliness_pct: int) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	var lt := lighting.strip_edges().to_lower()
+	var glass_tint := Color(0.68, 0.90, 0.96, 0.24)
+	var water_tint := Color(0.54, 0.84, 0.92, 0.36)
+	match lt:
+		"daylight_clear":
+			glass_tint = Color(0.76, 0.94, 0.98, 0.22)
+			water_tint = Color(0.58, 0.88, 0.96, 0.34)
+		"moon_soft":
+			glass_tint = Color(0.62, 0.74, 0.92, 0.26)
+			water_tint = Color(0.46, 0.64, 0.86, 0.38)
+		"off":
+			glass_tint = Color(0.64, 0.72, 0.74, 0.25)
+			water_tint = Color(0.48, 0.66, 0.70, 0.38)
+		_:
+			glass_tint = Color(0.76, 0.90, 0.90, 0.24)
+			water_tint = Color(0.56, 0.84, 0.88, 0.36)
+	if cleanliness_pct < 50:
+		var haze := clampf(float(50 - cleanliness_pct) / 30.0, 0.0, 1.0)
+		glass_tint = glass_tint.lerp(Color(0.62, 0.76, 0.62, minf(0.38, glass_tint.a + 0.08)), haze * 0.45)
+		water_tint = water_tint.lerp(Color(0.52, 0.72, 0.56, minf(0.50, water_tint.a + 0.08)), haze * 0.50)
+
+	for ch in node.get_children():
+		if not (ch is MeshInstance3D):
+			continue
+		var mi := ch as MeshInstance3D
+		var nm := String(mi.name)
+		if nm.begins_with("Glass") and mi.material_override is StandardMaterial3D:
+			var gm := (mi.material_override as StandardMaterial3D).duplicate() as StandardMaterial3D
+			gm.albedo_color = glass_tint
+			mi.material_override = gm
+		elif (nm == "WaterMeniscus" or nm == "KoiWaterSurface") and mi.material_override is StandardMaterial3D:
+			var wm := (mi.material_override as StandardMaterial3D).duplicate() as StandardMaterial3D
+			wm.albedo_color = water_tint
+			mi.material_override = wm
+
+
+func _prune_habitats_by_owner(owner_tag: String) -> void:
+	for i in range(_live_habitats.size() - 1, -1, -1):
+		if String((_live_habitats[i] as Dictionary).get("owner_tag", "")) == owner_tag:
+			_live_habitats.remove_at(i)
+
+
+func _populate_habitat_visuals(node: Node3D, iid: String, var_s: String, item_meta: Dictionary, owner_tag: String) -> bool:
+	if node == null or not is_instance_valid(node):
+		return false
+	var hspec := IsleHabitatsScript.get_habitat_spec(iid, db)
+	if not bool(hspec.get("is_habitat", false)):
+		return false
+	var hmeta := IsleHabitatsScript.init_habitat_meta(iid, item_meta, db)
+	var cb := node.get_node_or_null("CritterBounds") as Node3D
+	var bounds := IsleItemModelForgeScript.get_habitat_critter_bounds(node if cb != null else iid)
+	if cb == null:
+		cb = Node3D.new()
+		cb.name = "CritterBounds"
+		cb.position = Vector3.ZERO
+		cb.set_meta("bounds_aabb", bounds)
+		cb.set_meta("bounds_center", bounds.get_center())
+		cb.set_meta("bounds_size", bounds.size)
+		cb.set_meta("habitat_kind", String(hmeta.get("habitat_kind", hspec.get("habitat_kind", "aquarium"))))
+		cb.set_meta("habitat_cap", int(hmeta.get("habitat_cap", hspec.get("habitat_cap", 2))))
+		node.add_child(cb)
+		node.set_meta("critter_bounds", cb)
+		node.set_meta("critter_bounds_aabb", bounds)
+
+	var old_live := cb.get_node_or_null("HabitatLiveContents")
+	if old_live != null:
+		cb.remove_child(old_live)
+		old_live.queue_free()
+	var live_holder := Node3D.new()
+	live_holder.name = "HabitatLiveContents"
+	cb.add_child(live_holder)
+
+	var scape: Dictionary = (hmeta.get("scape", {}) as Dictionary) if (hmeta.get("scape") is Dictionary) else {}
+	var activity_pct := clampi(int(hmeta.get("activity_pct", 100)), 25, 100)
+	var cleanliness_pct := clampi(int(hmeta.get("cleanliness_pct", 100)), 20, 100)
+	var light_mode := String(scape.get("lighting", "warm_amber")).strip_edges().to_lower()
+	_build_habitat_scape_props(live_holder, bounds, scape)
+	_apply_habitat_scape_lighting(node, light_mode, cleanliness_pct)
+
+	var occupants: Array = (hmeta.get("occupants", []) as Array).duplicate(true) if (hmeta.get("occupants") is Array) else []
+	if occupants.is_empty() and bool(hspec.get("is_auto_wrap", false)):
+		occupants.append({"id": iid, "variant": var_s, "meta": item_meta.duplicate(true)})
+
+	var sp_mod := Color(0.98, 0.97, 0.94, 1.0)
+	if light_mode == "daylight_clear":
+		sp_mod = Color(0.96, 0.99, 1.0, 1.0)
+	elif light_mode == "moon_soft":
+		sp_mod = Color(0.84, 0.90, 1.0, 1.0)
+	elif light_mode == "off":
+		sp_mod = Color(0.80, 0.80, 0.78, 1.0)
+
+	var fish_sprites: Array[Sprite3D] = []
+	var sea_entries: Array[Dictionary] = []
+	var bug_entries: Array[Dictionary] = []
+	var occ_count := occupants.size()
+	var center := bounds.get_center()
+
+	for occ_i in range(occ_count):
+		var occ_v: Variant = occupants[occ_i]
+		if not (occ_v is Dictionary):
+			continue
+		var occ := occ_v as Dictionary
+		var cid := String(occ.get("id", "")).strip_edges()
+		if cid.is_empty():
+			continue
+		var cvar := String(occ.get("variant", ""))
+		var cmeta: Dictionary = (occ.get("meta", {}) as Dictionary) if (occ.get("meta") is Dictionary) else {}
+		var ccat := db.get_item_category(cid) if (db != null and db.has_item(cid)) else ""
+		if ccat.is_empty():
+			if cid.begins_with("fish_"):
+				ccat = "fish"
+			elif cid.begins_with("bug_"):
+				ccat = "bug"
+			elif cid.begins_with("sea_"):
+				ccat = "sea"
+
+		var slot_u := (float(occ_i) + 0.5) / float(maxi(1, occ_count)) - 0.5
+		var spread_x := center.x + slot_u * bounds.size.x * 0.64
+		var spread_z := center.z + (0.18 if (occ_i % 2 == 0) else -0.18) * bounds.size.z
+
+		if ccat == "fish":
+			var fsp := IsleCritterSpriteForgeScript.build_tank_fish_sprite(cid, db, bounds, cvar, cmeta, occ_i)
+			fsp.modulate = sp_mod
+			live_holder.add_child(fsp)
+			fish_sprites.append(fsp)
+		elif ccat == "sea":
+			var sdef := db.get_sea_creature(cid) if db != null else {}
+			var s3d := IsleCritterSea3DScript.build_sea_node(cid, sdef, catalog, false, false)
+			if s3d != null:
+				var anim_k := String(s3d.get_meta("sea_anim_kind", "benthic"))
+				var swim_sea := anim_k in ["jellyfish", "dumbo", "firefly_squid", "nautilus", "octopus"]
+				var fit_s := clampf(minf(bounds.size.x * 0.44, bounds.size.y * 0.72), 0.18, 0.48)
+				s3d.scale = Vector3.ONE * fit_s
+				var sy := (center.y + bounds.size.y * 0.08) if swim_sea else (bounds.position.y + 0.015)
+				s3d.position = Vector3(spread_x, sy, spread_z)
+				s3d.rotation_degrees.y = float((occ_i * 73) % 360)
+				live_holder.add_child(s3d)
+				sea_entries.append({
+					"node": s3d,
+					"phase": float(occ_i) * 1.43,
+					"swim": swim_sea,
+					"idx": occ_i,
+				})
+		elif ccat == "bug":
+			var bdef := db.get_bug(cid) if db != null else {}
+			var b3d := IsleCritterBug3DScript.build_bug_node(cid, bdef, catalog, false, false)
+			if b3d != null:
+				var b_kind := String(b3d.get_meta("critter_kind", "beetle"))
+				var is_fly := b_kind in ["butterfly", "dragonfly", "bee", "firefly"]
+				var fit_b := clampf(minf(bounds.size.x * 0.46, bounds.size.y * 0.68), 0.22, 0.48)
+				b3d.scale = Vector3.ONE * fit_b
+				var by_p := (center.y + bounds.size.y * 0.14) if is_fly else (bounds.position.y + 0.025)
+				b3d.position = Vector3(spread_x, by_p, spread_z)
+				b3d.rotation_degrees.y = float((occ_i * 67) % 360)
+				live_holder.add_child(b3d)
+				bug_entries.append({
+					"node": b3d,
+					"phase": float(occ_i) * 1.61,
+					"is_fly": is_fly,
+					"idx": occ_i,
+				})
+
+	node.set_meta("habitat_populated", true)
+	node.set_meta("habitat_occupant_count", occ_count)
+	node.set_meta("habitat_activity_pct", activity_pct)
+	node.set_meta("habitat_cleanliness_pct", cleanliness_pct)
+	node.set_meta("habitat_lighting", light_mode)
+	_live_habitats.append({
+		"owner_tag": owner_tag,
+		"node": node,
+		"bounds": bounds,
+		"fish_sprites": fish_sprites,
+		"sea_entries": sea_entries,
+		"bug_entries": bug_entries,
+		"activity_pct": activity_pct,
+	})
+	return true
+
+
+func _fit_display_model_to_pad(ex_node: Node3D, max_xz_m: float, base_scale: float = 0.92) -> Vector3:
+	if ex_node == null or not is_instance_valid(ex_node):
+		return Vector3.ZERO
+	var st := {"has": false, "aabb": AABB()}
+	_merge_mesh_bounds_recursive(ex_node, Transform3D.IDENTITY, st)
+	if not bool(st["has"]):
+		ex_node.scale = Vector3.ONE * base_scale
+		return Vector3.ZERO
+	var bb := st["aabb"] as AABB
+	var max_xz := maxf(bb.size.x, bb.size.z)
+	var sc := base_scale
+	if max_xz > max_xz_m and max_xz > 0.001:
+		sc = clampf(max_xz_m / max_xz, 0.34, base_scale)
+	ex_node.scale = Vector3.ONE * sc
+	var y_lift := maxf(0.0, -bb.position.y * sc)
+	return Vector3(0.0, y_lift, 0.0)
+
+
+func refresh_partner_gift_anchors(p_villagers: Variant = null) -> void:
+	## G4 Non-mutating upstairs projection of up to 2 Clover-gifted items in starter_uchi's cabin upstairs room.
+	if _partner_gift_holder == null or not is_instance_valid(_partner_gift_holder):
+		_partner_gift_holder = Node3D.new()
+		_partner_gift_holder.name = "PartnerUpstairsGifts"
+		add_child(_partner_gift_holder)
+	for ch in _partner_gift_holder.get_children():
+		_partner_gift_holder.remove_child(ch)
+		ch.queue_free()
+	_partner_gift_nodes.clear()
+	_prune_habitats_by_owner("partner_gifts")
+
+	var is_partner_upstairs := ((site_id == Cabin.SITE or site_id == "villager:starter_uchi") and room_id == "upstairs")
+	if not is_partner_upstairs:
+		return
+	var v_ref: Variant = p_villagers if p_villagers != null else _resolve_villagers()
+	if v_ref == null or not v_ref.has_method("get_partner_gift_display_items"):
+		return
+	var gifts_v: Variant = v_ref.call("get_partner_gift_display_items", db, 2, "starter_uchi")
+	if not (gifts_v is Array):
+		return
+	var gifts := gifts_v as Array
+	if gifts.is_empty():
+		return
+
+	# Resolve fixed upstairs tabletop/alcove anchors (partner_desk right side + partner_nightstand top)
+	var anchor_positions: Array[Vector3] = []
+	var desk_n := get_furniture_node("partner_desk")
+	if desk_n != null and is_instance_valid(desk_n):
+		var desk_y := IsleRoomLayoutScript.get_table_surface_y("furn_writing_desk", db, catalog)
+		anchor_positions.append(desk_n.position + Vector3(0.42, desk_y, 0.10))
+	else:
+		anchor_positions.append(Vector3(4.92, 0.86, 0.35))
+	var ns_n := get_furniture_node("partner_nightstand")
+	if ns_n != null and is_instance_valid(ns_n):
+		var ns_y := IsleRoomLayoutScript.get_table_surface_y("furn_nightstand_wood", db, catalog)
+		anchor_positions.append(ns_n.position + Vector3(0.0, ns_y, 0.04))
+	else:
+		anchor_positions.append(Vector3(-5.75, 0.72, 0.79))
+
+	var lim := mini(2, mini(gifts.size(), anchor_positions.size()))
+	for gi in range(lim):
+		var g_v: Variant = gifts[gi]
+		if not (g_v is Dictionary):
+			continue
+		var gd := g_v as Dictionary
+		var iid := String(gd.get("id", "")).strip_edges()
+		if iid.is_empty():
+			continue
+		var var_s := String(gd.get("variant", ""))
+		var imeta: Dictionary = (gd.get("meta", {}) as Dictionary) if (gd.get("meta") is Dictionary) else {}
+		var gnode := _build_item_or_autowrap_habitat(iid, var_s, imeta, true)
+		if gnode == null:
+			continue
+		gnode.name = "PartnerGiftAnchor_%d_%s" % [gi, iid]
+		_apply_keepsake_photo_frame(gnode, iid, imeta)
+		var is_hab := _populate_habitat_visuals(gnode, iid, var_s, imeta, "partner_gifts")
+		var lift := _fit_display_model_to_pad(gnode, 0.62, 0.90)
+		gnode.position = anchor_positions[gi] + lift
+		gnode.rotation_degrees.y = 0.0
+		gnode.set_meta("partner_gift_anchor_idx", gi)
+		gnode.set_meta("partner_gift_item_id", iid)
+		if not is_hab:
+			if gnode.has_meta("critter_2d_billboard"):
+				var pitch_d := player_actor.cam_pitch_deg if player_actor != null else -28.5
+				var yaw_d := player_actor.cam_yaw_deg if player_actor != null else 0.0
+				IsleCritterSpriteForgeScript.sync_billboard_to_camera(gnode, pitch_d, yaw_d)
+				_billboard_nodes.append(gnode)
+			if gnode.has_meta("live_sea_3d"):
+				_live_sea_nodes.append(gnode)
+			elif gnode.has_meta("live_bug_3d"):
+				_live_bug_nodes.append(gnode)
+		_partner_gift_holder.add_child(gnode)
+		_partner_gift_nodes.append(gnode)
+
+
+func get_partner_gift_nodes() -> Array[Node3D]:
+	return _partner_gift_nodes.duplicate()
+
+
+func refresh_exhibition_plinths(p_ugc_registry: Variant = null) -> void:
+	## G10 Exhibition Plinths in IsleCabin main quiet alcoves — reads ugc_registry.exhibition ONLY (NEVER IsleCabin.stock/rooms!).
+	if _exhibition_holder == null or not is_instance_valid(_exhibition_holder):
+		_exhibition_holder = Node3D.new()
+		_exhibition_holder.name = "CabinExhibitionPlinths"
+		add_child(_exhibition_holder)
+	for ch in _exhibition_holder.get_children():
+		_exhibition_holder.remove_child(ch)
+		ch.queue_free()
+	_exhibition_plinth_nodes.clear()
+	_prune_habitats_by_owner("cabin_exhibit")
+
+	if site_id != Cabin.SITE or room_id != "main":
+		return
+	var reg: Variant = p_ugc_registry if p_ugc_registry != null else _resolve_ugc_registry()
+	for slot_id in ["exhibit_plinth_0", "exhibit_plinth_1"]:
+		var anchor_cfg: Dictionary = CABIN_EXHIBIT_ANCHORS[slot_id] as Dictionary
+		var plinth := IsleItemModelForgeScript.build_item_model("furn_gallery_plinth", db, catalog)
+		plinth.name = "ExhibitPlinth_" + slot_id
+		plinth.position = anchor_cfg["pos"] as Vector3
+		plinth.rotation_degrees.y = float(anchor_cfg.get("rot_y", 0.0))
+		plinth.set_meta("exhibit_slot_id", slot_id)
+		plinth.set_meta("exhibit_owner", String(anchor_cfg.get("owner", "clover")))
+
+		var slot_d: Dictionary = {}
+		if reg != null and reg.has_method("get_exhibition_slot"):
+			var got_v: Variant = reg.call("get_exhibition_slot", slot_id)
+			if got_v is Dictionary:
+				slot_d = got_v as Dictionary
+
+		if not slot_d.is_empty() and String(slot_d.get("kind", "")) == "item" and (slot_d.get("item_entry") is Dictionary):
+			var entry := slot_d["item_entry"] as Dictionary
+			var iid := String(entry.get("id", "")).strip_edges()
+			if not iid.is_empty():
+				var var_s := String(entry.get("variant", ""))
+				var imeta: Dictionary = (entry.get("meta", {}) as Dictionary) if (entry.get("meta") is Dictionary) else {}
+				var ex_node := _build_item_or_autowrap_habitat(iid, var_s, imeta, true)
+				if ex_node != null:
+					ex_node.name = "ExhibitedItem_" + iid
+					_apply_keepsake_photo_frame(ex_node, iid, imeta)
+					var is_hab := _populate_habitat_visuals(ex_node, iid, var_s, imeta, "cabin_exhibit")
+					var lift := _fit_display_model_to_pad(ex_node, 0.64, 0.92)
+					var anchor_node := plinth.get_node_or_null("ExhibitAnchor") as Node3D
+					var anchor_off := IsleItemModelForgeScript.get_exhibit_anchor_offset(plinth)
+					if anchor_node != null:
+						ex_node.position = lift
+						anchor_node.add_child(ex_node)
+					else:
+						ex_node.position = anchor_off + lift
+						plinth.add_child(ex_node)
+					if not is_hab:
+						if ex_node.has_meta("critter_2d_billboard"):
+							var pitch_d := player_actor.cam_pitch_deg if player_actor != null else -28.5
+							var yaw_d := player_actor.cam_yaw_deg if player_actor != null else 0.0
+							IsleCritterSpriteForgeScript.sync_billboard_to_camera(ex_node, pitch_d, yaw_d)
+							_billboard_nodes.append(ex_node)
+						if ex_node.has_meta("live_sea_3d"):
+							_live_sea_nodes.append(ex_node)
+						elif ex_node.has_meta("live_bug_3d"):
+							_live_bug_nodes.append(ex_node)
+					plinth.set_meta("exhibit_item_id", iid)
+					plinth.set_meta("exhibit_placard_title", String(slot_d.get("placard_title", "")))
+					plinth.set_meta("exhibit_placard_note", String(slot_d.get("placard_note", "")))
+
+		_exhibition_holder.add_child(plinth)
+		_exhibition_plinth_nodes[slot_id] = plinth
+
+
+func get_exhibition_plinth_node(slot_id: String) -> Node3D:
+	return _exhibition_plinth_nodes.get(slot_id, null) as Node3D
+
+
+func pick_exhibition_plinth_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
+	if _exhibition_plinth_nodes.is_empty():
+		return {}
+	var best_slot := ""
+	var best_t := INF
+	var best_node: Node3D = null
+	for sid_v in _exhibition_plinth_nodes.keys():
+		var pn := _exhibition_plinth_nodes[sid_v] as Node3D
+		if pn == null or not is_instance_valid(pn):
+			continue
+		var p := pn.position
+		var aabb := AABB(Vector3(p.x - 0.52, p.y, p.z - 0.52), Vector3(1.04, 1.85, 1.04))
+		var pt: Variant = aabb.intersects_ray(ro, rd)
+		if pt != null:
+			var t := ((pt as Vector3) - ro).dot(rd)
+			if t >= 0.0 and t < best_t:
+				best_t = t
+				best_slot = String(sid_v)
+				best_node = pn
+	if best_slot.is_empty() or best_node == null:
+		return {}
+	return {
+		"slot_id": best_slot,
+		"pos": best_node.position,
+		"t": best_t,
+		"item_id": String(best_node.get_meta("exhibit_item_id", "")),
+		"placard_title": String(best_node.get_meta("exhibit_placard_title", "")),
+		"placard_note": String(best_node.get_meta("exhibit_placard_note", "")),
+		"owner": String(best_node.get_meta("exhibit_owner", "")),
+	}
+
+
+func _resolve_room_draft_preview_items(draft_or_items: Variant) -> Array[Dictionary]:
+	## Pure zero-mutation projector translating a room_draft (`items` OR `ops`) into proposed layout entries.
+	var out: Array[Dictionary] = []
+	if draft_or_items == null:
+		return out
+	if draft_or_items is Array:
+		for dv in (draft_or_items as Array):
+			if dv is Dictionary:
+				out.append((dv as Dictionary).duplicate(true))
+		return out
+	if not (draft_or_items is Dictionary):
+		return out
+	var draft := draft_or_items as Dictionary
+	var raw_items_v: Variant = draft.get("items", null)
+	if raw_items_v is Array and not (raw_items_v as Array).is_empty():
+		for iv in (raw_items_v as Array):
+			if iv is Dictionary:
+				out.append((iv as Dictionary).duplicate(true))
+		return out
+	var ops_v: Variant = draft.get("ops", null)
+	if not (ops_v is Array) or (ops_v as Array).is_empty():
+		return out
+
+	# Project ops onto a temporary deep copy of live room items — NEVER mutates home.rooms!
+	var sim: Array[Dictionary] = []
+	for live_v in get_room_items():
+		if live_v is Dictionary:
+			sim.append((live_v as Dictionary).duplicate(true))
+	for op_idx in range((ops_v as Array).size()):
+		var op_v: Variant = (ops_v as Array)[op_idx]
+		if not (op_v is Dictionary):
+			continue
+		var op := op_v as Dictionary
+		var okind := String(op.get("kind", "")).strip_edges().to_lower()
+		match okind:
+			"move":
+				var m_uid := String(op.get("uid", "")).strip_edges()
+				for si in range(sim.size()):
+					if String(sim[si].get("uid", "")) == m_uid:
+						sim[si]["x2"] = int(op.get("x2", sim[si].get("x2", 0)))
+						sim[si]["z2"] = int(op.get("z2", sim[si].get("z2", 0)))
+						sim[si]["rot"] = posmod(int(op.get("rot", sim[si].get("rot", 0))), 360)
+						sim[si]["_draft_changed"] = true
+						break
+			"stow":
+				var s_uid := String(op.get("uid", "")).strip_edges()
+				for si2 in range(sim.size() - 1, -1, -1):
+					if String(sim[si2].get("uid", "")) == s_uid:
+						sim.remove_at(si2)
+						break
+			"place":
+				var p_iid := String(op.get("item_id", op.get("id", ""))).strip_edges()
+				if not p_iid.is_empty():
+					sim.append({
+						"uid": "_draft_place_%d" % op_idx,
+						"id": p_iid,
+						"variant": String(op.get("variant", "")),
+						"x2": int(op.get("x2", 0)),
+						"z2": int(op.get("z2", 0)),
+						"rot": posmod(int(op.get("rot", 0)), 360),
+						"meta": (op.get("meta", {}) as Dictionary).duplicate(true) if (op.get("meta") is Dictionary) else {},
+						"_draft_changed": true,
+					})
+			"ghost_sketch":
+				var sk_id := String(op.get("sketch_id", "")).strip_edges()
+				if not sk_id.is_empty():
+					var sk_iid := sk_id if (db != null and db.has_item(sk_id)) else ("ugc_" + sk_id)
+					if db != null and not db.has_item(sk_iid):
+						sk_iid = "furn_wooden_table"
+					sim.append({
+						"uid": "_draft_sketch_%d" % op_idx,
+						"id": sk_iid,
+						"variant": "",
+						"x2": int(op.get("x2", 0)),
+						"z2": int(op.get("z2", 0)),
+						"rot": posmod(int(op.get("rot", 0)), 360),
+						"meta": {"sketch_id": sk_id},
+						"_draft_changed": true,
+					})
+	return sim
+
+
+static func _apply_translucent_ghost_material(node: Node3D, ghost_mat: StandardMaterial3D) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	for ch in node.find_children("*", "MeshInstance3D", true, false):
+		var mi := ch as MeshInstance3D
+		if mi != null:
+			mi.material_override = ghost_mat
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if node is MeshInstance3D:
+		var mroot := node as MeshInstance3D
+		mroot.material_override = ghost_mat
+		mroot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for ch_sp in node.find_children("*", "Sprite3D", true, false):
+		var sp := ch_sp as Sprite3D
+		if sp != null:
+			sp.modulate = Color(0.82, 0.98, 0.90, 0.56)
+			sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+func _render_room_draft_ghosts(draft_or_items: Variant) -> int:
+	_clear_room_draft_ghost_nodes_only()
+	var proposed := _resolve_room_draft_preview_items(draft_or_items)
+	if proposed.is_empty():
+		return 0
+
+	# Visually hide live furniture nodes during preview (ZERO data mutation to home.rooms!)
+	for live_v in get_room_items():
+		if live_v is Dictionary:
+			var luid := String((live_v as Dictionary).get("uid", ""))
+			if not luid.is_empty():
+				var ln := get_furniture_node(luid)
+				if ln != null and is_instance_valid(ln) and ln.visible:
+					ln.visible = false
+					_draft_hidden_live_uids.append(luid)
+
+	_room_draft_ghost_holder = Node3D.new()
+	_room_draft_ghost_holder.name = "RoomDraftGhostPreview"
+	add_child(_room_draft_ghost_holder)
+
+	# Dual-backend translucent StandardMaterial3D (TRANSPARENCY_ALPHA, 0 instance uniform, 0 pure black)
+	var ghost_mat := StandardMaterial3D.new()
+	ghost_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ghost_mat.albedo_color = Color(0.72, 0.94, 0.84, 0.48)
+	ghost_mat.roughness = 0.62
+	ghost_mat.metallic = 0.0
+	ghost_mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	ghost_mat.cull_mode = BaseMaterial3D.CULL_BACK
+
+	var draft_hosts: Array[Dictionary] = []
+	for hi_v in proposed:
+		var hd := hi_v as Dictionary
+		var hid := String(hd.get("id", ""))
+		if IsleRoomLayoutScript.item_is_table_host(hid, db):
+			var hfp := IsleRoomLayoutScript.get_item_footprint(hid, db, int(hd.get("rot", 0)))
+			var hsy := IsleRoomLayoutScript.get_table_surface_y(hid, db, catalog)
+			if site_id != Cabin.SITE:
+				hsy *= INDOOR_FURN_SCALE
+			draft_hosts.append({
+				"uid": String(hd.get("uid", "")),
+				"rect": Rect2i(int(hd.get("x2", 0)), int(hd.get("z2", 0)), hfp.x, hfp.y),
+				"surf_y": hsy,
+			})
+
+	var spawned := 0
+	for gi in range(proposed.size()):
+		var it := proposed[gi]
+		var iid := String(it.get("id", "")).strip_edges()
+		if iid.is_empty():
+			continue
+		var uid := String(it.get("uid", "_draft_%d" % gi))
+		var var_s := String(it.get("variant", ""))
+		var x2 := int(it.get("x2", 0))
+		var z2 := int(it.get("z2", 0))
+		var rot := posmod(int(it.get("rot", 0)), 360)
+		var imeta: Dictionary = (it.get("meta", {}) as Dictionary) if (it.get("meta") is Dictionary) else {}
+		var gnode := IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s, imeta, false)
+		if gnode == null:
+			continue
+		_apply_translucent_ghost_material(gnode, ghost_mat)
+
+		var fp := IsleRoomLayoutScript.get_item_footprint(iid, db, rot)
+		var layer := IsleRoomLayoutScript.get_item_place_layer(iid, db)
+		var pos := IsleRoomLayoutScript.cell_to_world_center(x2, z2, fp)
+		if layer == "rug":
+			pos.y = 0.025
+		elif layer == "wall":
+			pos = IsleRoomLayoutScript.compute_wall_world_pos(x2, z2, fp, current_spec, rot)
+		elif layer == "surface":
+			var sy := 0.0
+			var cand_r := Rect2i(x2, z2, fp.x, fp.y)
+			for th in draft_hosts:
+				if String(th["uid"]) == uid:
+					continue
+				if (th["rect"] as Rect2i).encloses(cand_r):
+					sy = float(th["surf_y"])
+					break
+			pos.y = sy + 0.01
+		else:
+			pos.y = 0.01
+
+		gnode.name = "DraftGhost_%d_%s" % [gi, iid]
+		gnode.position = pos
+		gnode.rotation_degrees.y = float(rot)
+		var scale_in := (site_id != Cabin.SITE) and (layer != "rug") and (layer != "wall")
+		if scale_in and not gnode.has_meta("critter_2d_billboard"):
+			gnode.scale = Vector3.ONE * INDOOR_FURN_SCALE
+		gnode.set_meta("room_draft_ghost", true)
+		gnode.set_meta("draft_item_id", iid)
+		_room_draft_ghost_holder.add_child(gnode)
+		spawned += 1
+	return spawned
+
+
+func _clear_room_draft_ghost_nodes_only() -> void:
+	for uid in _draft_hidden_live_uids:
+		var ln := get_furniture_node(uid)
+		if ln != null and is_instance_valid(ln):
+			ln.visible = true
+	_draft_hidden_live_uids.clear()
+	if _room_draft_ghost_holder != null and is_instance_valid(_room_draft_ghost_holder):
+		if _room_draft_ghost_holder.get_parent() != null:
+			_room_draft_ghost_holder.get_parent().remove_child(_room_draft_ghost_holder)
+		_room_draft_ghost_holder.queue_free()
+	_room_draft_ghost_holder = null
+
+
+func set_room_draft_preview(draft_or_items: Variant) -> int:
+	## G11 Zero-mutation room_draft ghost preview (accepts room_draft Dict w/ ops or items, or Array; null/empty clears).
+	if draft_or_items == null:
+		clear_room_draft_preview()
+		return 0
+	if (draft_or_items is Dictionary and (draft_or_items as Dictionary).is_empty()) or (draft_or_items is Array and (draft_or_items as Array).is_empty()):
+		clear_room_draft_preview()
+		return 0
+	var cnt := _render_room_draft_ghosts(draft_or_items)
+	_manual_draft_preview_active = cnt > 0
+	_synced_decor_draft_sig = ""
+	return cnt
+
+
+func clear_room_draft_preview() -> void:
+	_clear_room_draft_ghost_nodes_only()
+	_manual_draft_preview_active = false
+	_synced_decor_draft_sig = ""
+
+
+func is_room_draft_preview_active() -> bool:
+	return _room_draft_ghost_holder != null and is_instance_valid(_room_draft_ghost_holder) and _room_draft_ghost_holder.get_child_count() > 0
+
+
+func get_room_draft_ghost_count() -> int:
+	if _room_draft_ghost_holder == null or not is_instance_valid(_room_draft_ghost_holder):
+		return 0
+	return _room_draft_ghost_holder.get_child_count()
+
+
+func _sync_decor_ui_room_draft_preview() -> void:
+	if _manual_draft_preview_active:
+		return
+	var dui: Variant = _resolve_interior_decor_ui()
+	if dui == null or not dui.has_method("is_previewing_room_draft"):
+		if not _synced_decor_draft_sig.is_empty():
+			_clear_room_draft_ghost_nodes_only()
+			_synced_decor_draft_sig = ""
+		return
+	if not bool(dui.call("is_previewing_room_draft")):
+		if not _synced_decor_draft_sig.is_empty():
+			_clear_room_draft_ghost_nodes_only()
+			_synced_decor_draft_sig = ""
+		return
+	# If IsleInteriorDecorUi already spawned 3D ghosts inside RoomDraftPreviewGhosts, avoid duplicating them.
+	var ui_ghosts := get_node_or_null("RoomDraftPreviewGhosts") as Node3D
+	if ui_ghosts != null and is_instance_valid(ui_ghosts) and ui_ghosts.get_child_count() > 0:
+		if not _synced_decor_draft_sig.is_empty():
+			_clear_room_draft_ghost_nodes_only()
+			_synced_decor_draft_sig = ""
+		return
+	var draft_v: Variant = dui.call("get_previewed_room_draft")
+	if not (draft_v is Dictionary) or (draft_v as Dictionary).is_empty():
+		return
+	var draft := draft_v as Dictionary
+	var sig := "%s|%d|%s" % [String(draft.get("id", "")), int(draft.get("updated_utc", 0)), room_id]
+	if sig != _synced_decor_draft_sig:
+		_synced_decor_draft_sig = sig
+		_render_room_draft_ghosts(draft)

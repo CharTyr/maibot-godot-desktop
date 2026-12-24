@@ -14,6 +14,13 @@ const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_hou
 const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd")
 const IsleVillagerAutonomyScript = preload("res://scripts/isle/agents/isle_villager_autonomy.gd")
 const IsleHousekeepingScript = preload("res://scripts/isle/agents/isle_housekeeping.gd")
+const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
+const IsleGyroidsScript = preload("res://scripts/isle/activities/isle_gyroids.gd")
+const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IsleCustomWoodcraftScript = preload("res://scripts/isle/activities/isle_custom_woodcraft.gd")
+const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
+const IsleCompanionMomentScript = preload("res://scripts/isle/agents/isle_companion_moment.gd")
+const IslePhotoAlbumModalScript = preload("res://scripts/isle/ui/isle_photo_album_modal.gd")
 const Living = preload("res://scripts/isle/agents/isle_agent_living.gd")
 const Navigation = preload("res://scripts/isle/agents/isle_agent_navigation.gd")
 const AgentScene = preload("res://scripts/isle/agents/isle_agent_scene.gd")
@@ -36,6 +43,10 @@ const ISLE_VERBS: PackedStringArray = [
 	"order_display",
 	"arrange_display",
 	"tend",
+	"share_meal",
+	"social_cue",
+	"sketch_studio",
+	"curate_space",
 	"eat_meal",
 	"set_rest",
 	"cast_line",
@@ -50,10 +61,69 @@ const ISLE_VERBS: PackedStringArray = [
 	"celebrate_event",
 ]
 
+const TEND_TARGET_KINDS: PackedStringArray = ["crop", "flower", "habitat", "gyroid"]
+const TEND_OPS: PackedStringArray = ["water", "feed", "clean", "tune"]
+const TEND_GYROID_PITCH_SEMIS: Array[int] = [-5, -3, 0, 2, 4, 7]
+const SHARE_MEAL_OPS: PackedStringArray = ["serve", "eat", "invite"]
+const SOCIAL_CUE_OPS: PackedStringArray = ["show", "invite", "respond", "frame_photo"]
+const SKETCH_STUDIO_OPS: PackedStringArray = ["inspect", "comment", "revise", "craft"]
+const CURATE_SPACE_OPS: PackedStringArray = [
+	"curate_exhibit",
+	"admire_exhibit",
+	"propose_room_layout",
+	"advise_renovation",
+	"set_cabin_theme",
+]
+
+const ISLE_VERB_SCHEMAS: Dictionary = {
+	"tend": {
+		"role": "hero",
+		"target_kinds": ["crop", "flower", "habitat", "gyroid"],
+		"ops": ["water", "feed", "clean", "tune"],
+		"pitch_semi": [-5, -3, 0, 2, 4, 7],
+		"pattern_idx_range": [0, 3],
+		"fields": ["pid", "task", "target_kind", "op", "target_uid", "pattern_idx", "pitch_semi", "muted", "room"],
+	},
+	"share_meal": {
+		"role": "hero",
+		"ops": ["serve", "eat", "invite"],
+		"required": ["op", "room", "slot_or_uid"],
+		"fields": ["op", "room", "slot_or_uid", "x2", "z2", "rot", "picnic_pid", "dish_index"],
+	},
+	"social_cue": {
+		"role": "shared",
+		"ops": ["show", "invite", "respond", "frame_photo"],
+		"required": ["op"],
+		"fields": ["op", "ref_uid", "accept", "note", "wall_mount"],
+		"role_by_op": {"frame_photo": "hero"},
+	},
+	"sketch_studio": {
+		"role": "shared",
+		"ops": ["inspect", "comment", "revise", "craft"],
+		"required": ["op", "sketch_id"],
+		"fields": ["op", "sketch_id", "expected_rev", "note", "delta"],
+		"role_by_op": {"craft": "hero"},
+	},
+	"curate_space": {
+		"role": "shared",
+		"ops": ["curate_exhibit", "admire_exhibit", "propose_room_layout", "advise_renovation", "set_cabin_theme"],
+		"required": ["op", "payload"],
+		"fields": ["op", "payload"],
+		"role_by_op": {
+			"set_cabin_theme": "manager",
+			"advise_renovation": "manager",
+			"propose_room_layout": "hero",
+			"curate_exhibit": "shared",
+			"admire_exhibit": "shared",
+		},
+	},
+}
+
 var vision := preload("res://scripts/isle/agents/isle_agent_vision.gd").new()
 var isle_kernel: Node = null
 var _allow_kernel_listen: bool = false
 var _place_seq: int = 0
+var _fallback_companion_moment: IsleCompanionMomentScript = null
 
 
 func setup_isle(p_kernel: Node) -> void:
@@ -232,11 +302,14 @@ func stop_listening() -> void:
 
 func _exit_tree() -> void:
 	super._exit_tree()
+	_fallback_companion_moment = null
 	isle_kernel = null
 
 
 func reset_for_slot_change(new_slot: String = "") -> void:
 	vision.dispose_all()
+	if _fallback_companion_moment != null:
+		_fallback_companion_moment.reset_runtime()
 	super.reset_for_slot_change(new_slot)
 
 
@@ -383,6 +456,28 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	if bool(active_ev_o.get("active", false)) and not bool(active_ev_o.get("rolled_back", false)) and not ev_host_o.is_empty() and not (ev_host_o in ["steward_mai", "secretary_kui"]) and not vis_today.has(ev_host_o):
 		vis_today.append(ev_host_o)
 	var winfo_o := IsleWeatherScript.day(wseed_o, dk, hemi_o)
+	var local_sec_o: int = int(clk.call("get_local_unix_sec")) if (clk != null and clk.has_method("get_local_unix_sec")) else (dk * 86400 + 43200)
+	var is_lake_o: bool = bool(tm_o.call("is_lake")) if (tm_o != null and tm_o.has_method("is_lake")) else false
+	var env_sample_o: Dictionary = IsleWeatherScript.sample_at(wseed_o, local_sec_o, hemi_o, is_lake_o)
+	var forecast_3d_o: Array[Dictionary] = IsleWeatherScript.forecast_3d(wseed_o, local_sec_o, hemi_o)
+	var environment_obs := {
+		"day_key": dk,
+		"season": String(env_sample_o.get("season", "")),
+		"sky": String(env_sample_o.get("sky", winfo_o.get("sky", "clear"))),
+		"weather_id": String(env_sample_o.get("weather_id", "clear_pollen")),
+		"is_raining_liquid": bool(env_sample_o.get("is_raining_liquid", false)),
+		"is_snowing": bool(env_sample_o.get("is_snowing", false)),
+		"rainbow_mix": float(env_sample_o.get("rainbow_mix", 0.0)),
+		"phenomenon": String(env_sample_o.get("phenomenon", "")),
+		"moon_phase": float(env_sample_o.get("moon_phase", 0.0)),
+		"is_full_moon": bool(env_sample_o.get("is_full_moon", false)),
+		"moon_phase_name": String(env_sample_o.get("moon_phase_name", "")),
+		"tide_level": float(env_sample_o.get("tide_level", 0.0)),
+		"is_low_tide": bool(env_sample_o.get("is_low_tide", false)),
+		"is_high_tide": bool(env_sample_o.get("is_high_tide", false)),
+		"lake_mist_mix": float(env_sample_o.get("lake_mist_mix", 0.0)),
+		"forecast_3d": forecast_3d_o,
+	}
 	var t_open := (tlr != null and int(tlr.get("stage")) >= IsleTailorScript.STAGE_OPEN and IsleTailorScript.is_open_at_hour(hr_o, th))
 	var actor_cell_o := Vector2i(56, 48)
 	var act_o := _find_actor(cid)
@@ -397,11 +492,17 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		"ugc_remaining_today": int(ugc.call("get_remaining_quota", cid, dk)) if ugc != null else 0,
 		"visitors_today": vis_today,
 		"starry_night": int(winfo_o.get("meteor", 0)) > 0,
+		"environment": environment_obs,
 		"unwatered_flowers_count": int(fg_o.call("count_unwatered_for_resident", tm_o, cid)) if (fg_o != null and fg_o.has_method("count_unwatered_for_resident")) else 0,
 		"unwatered_crops_count": int(fm_o.call("count_unwatered_for_resident", tm_o, cid)) if (fm_o != null and fm_o.has_method("count_unwatered_for_resident")) else 0,
 		"nearest_unwatered_flora": fg_o.call("peek_nearest_garden_target", tm_o, actor_cell_o, cid, 24) if (fg_o != null and fg_o.has_method("peek_nearest_garden_target")) else {},
 		"active_event": active_ev_o,
 	}
+	if ugc != null:
+		if ugc.has_method("get_exhibition_snapshot"):
+			isle_obs["exhibition"] = ugc.call("get_exhibition_snapshot") as Dictionary
+		if ugc.has_method("list_woodcraft_sketches"):
+			isle_obs["sketches"] = ugc.call("list_woodcraft_sketches") as Array
 	if not is_mgr_only:
 		isle_obs["shop_tier"] = int(shp.get("stage")) if shp != null else 0
 		isle_obs["tailor_open"] = t_open
@@ -426,7 +527,38 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	if is_mgr_only and cid in ["clover", "starter_uchi"]:
 		isle_obs["cabin_pending"] = bool(vil.get("cabin_pending"))
 		isle_obs["tent_pending"] = bool(isle_kernel.onboarding.tent_pending) if isle_kernel.get("onboarding") != null else false
-		isle_obs["scene"] = AgentScene.snapshot(isle_kernel, cid, winfo_o, dt_o)
+		var scene_obs: Dictionary = AgentScene.snapshot(isle_kernel, cid, winfo_o, dt_o)
+		var cm_o: Variant = _get_companion_moment(isle_kernel)
+		var pend_inv_o: Dictionary = {}
+		if cm_o != null and cm_o.has_method("get_pending_invite_for_agent"):
+			pend_inv_o = (cm_o.call("get_pending_invite_for_agent", cid) as Dictionary).duplicate(true)
+			if not pend_inv_o.is_empty():
+				if not pend_inv_o.has("ttl"):
+					pend_inv_o["ttl"] = int(pend_inv_o.get("ttl_sec", int(IsleCompanionMomentScript.ONLINE_INVITE_TTL_SEC)))
+		scene_obs["pending_invite"] = pend_inv_o
+		var cabin_scene_o := {
+			"active_theme": {},
+			"theme_request": {},
+			"themes_visited_count": 0,
+		}
+		if vil != null and vil.get("cabin") != null:
+			var cab_o: Variant = vil.get("cabin")
+			var act_th_v: Variant = cab_o.get("active_theme")
+			if act_th_v is Dictionary:
+				cabin_scene_o["active_theme"] = (act_th_v as Dictionary).duplicate(true)
+			var req_th_v: Variant = cab_o.get("theme_request")
+			if req_th_v is Dictionary:
+				cabin_scene_o["theme_request"] = (req_th_v as Dictionary).duplicate(true)
+			if cab_o.get("themes_visited_count") != null:
+				cabin_scene_o["themes_visited_count"] = int(cab_o.get("themes_visited_count"))
+		scene_obs["cabin"] = cabin_scene_o
+		var rdrafts_scene_o: Array = []
+		if isle_kernel.get("home") != null and isle_kernel.home.get("renovation") != null:
+			var ren_scene_o: Variant = isle_kernel.home.get("renovation")
+			if ren_scene_o.has_method("list_room_drafts"):
+				rdrafts_scene_o = ren_scene_o.call("list_room_drafts") as Array
+		scene_obs["room_drafts"] = rdrafts_scene_o
+		isle_obs["scene"] = scene_obs
 		isle_obs["document"] = vil.document(cid)
 		isle_obs["journal"] = vil.life.recent(cid, 32)
 		isle_obs["region"] = "lake" if tm_o.is_lake() else "island"
@@ -744,8 +876,8 @@ func _guard_state_for_verb(cid: String, verb: String) -> Dictionary:
 	var route_command := verb in ["start_activity", "cancel_activity", "finish_activity"]
 	if cid == "clover" and isle_kernel.villagers.manager_only and not route_command:
 		var browsing: bool = (isle_kernel.hero_life.activity == "shop" and verb in ["buy_display", "sell_pocket", "wear", "wear_design", "clear_design", "manage_pocket"]) \
-			or (isle_kernel.hero_life.activity == "decorate" and verb in ["decorate", "wear", "wear_design", "clear_design", "set_light", "store_item", "manage_pocket", "craft_diy"])
-		if not isle_kernel.hero_life.plan.is_empty() and not browsing and verb not in ["edit_document", "preview_renovation", "propose_renovation", "create_ugc_item"]:
+			or (isle_kernel.hero_life.activity == "decorate" and verb in ["decorate", "wear", "wear_design", "clear_design", "set_light", "store_item", "manage_pocket", "craft_diy", "tend", "share_meal"])
+		if not isle_kernel.hero_life.plan.is_empty() and not browsing and verb not in ["edit_document", "preview_renovation", "propose_renovation", "create_ugc_item", "social_cue", "sketch_studio", "curate_space"]:
 			return {"ok": false, "reason": "activity_in_progress"}
 	return {"ok": true}
 
@@ -764,13 +896,15 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 		"place_partner_cabin", "wear_design", "clear_design", "craft_diy",
 		"store_item", "manage_pocket", "claim_mail", "create_ugc_item", "post_letter",
 		"buy_display", "sell_pocket", "order_display", "arrange_display",
-		"tend", "eat_meal", "set_rest", "cast_line",
+		"tend", "share_meal", "social_cue", "sketch_studio", "curate_space",
+		"eat_meal", "set_rest", "cast_line",
 	]
 	# Transactional verbs check persisted receipts inside their handlers BEFORE mutable state guards.
 	var self_guarded_verbs := [
 		"talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation",
 		"propose_renovation", "contribute_renovation", "buy_display", "sell_pocket",
-		"order_display", "arrange_display", "tend", "eat_meal", "set_rest", "cast_line",
+		"order_display", "arrange_display", "tend", "share_meal", "social_cue",
+		"sketch_studio", "curate_space", "eat_meal", "set_rest", "cast_line",
 		"place_partner_cabin", "wear_design", "clear_design", "craft_diy", "store_item",
 		"manage_pocket", "claim_mail", "create_ugc_item", "gift_player", "offer_item",
 		"fish", "water_flower", "water_crop", "shake_tree", "donate_project",
@@ -796,8 +930,18 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			if cid != "clover":
 				return {"ok": false, "reason": "wrong_role"}
 			return isle_kernel.hero_life.direct(isle_kernel, verb, args)
-		"talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation", "propose_renovation", "contribute_renovation", "buy_display", "sell_pocket", "order_display", "arrange_display", "tend", "eat_meal", "set_rest", "cast_line":
+		"talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation", "propose_renovation", "contribute_renovation", "buy_display", "sell_pocket", "order_display", "arrange_display", "eat_meal", "set_rest", "cast_line":
 			return _household_verb(cid, verb, args)
+		"tend":
+			return _exec_tend(cid, args)
+		"share_meal":
+			return _exec_share_meal(cid, args)
+		"social_cue":
+			return _exec_social_cue(cid, args)
+		"sketch_studio":
+			return _exec_sketch_studio(cid, args)
+		"curate_space":
+			return _exec_curate_space(cid, args)
 		"place_partner_cabin":
 			return _exec_place_partner_cabin(cid, args)
 		"wear_design", "clear_design":
@@ -1874,6 +2018,1420 @@ func _exec_claim_mail(cid: String, args: Dictionary) -> Dictionary:
 		k._sync_world_visual_hooks()
 		k.ui_root.refresh_all_views()
 	return res
+
+
+func _get_companion_moment(k: Node) -> Variant:
+	if k != null:
+		var cm: Variant = k.get("companion_moment")
+		if cm != null:
+			return cm
+	if _fallback_companion_moment == null:
+		_fallback_companion_moment = IsleCompanionMomentScript.new()
+	return _fallback_companion_moment
+
+
+func _resolve_valley_catalog(k: Node) -> ValleyCatalog:
+	var cat: ValleyCatalog = null
+	if k != null:
+		var ugc_c: Variant = k.get("ugc_registry")
+		if ugc_c != null and ugc_c.get("catalog") is ValleyCatalog:
+			cat = ugc_c.get("catalog") as ValleyCatalog
+		if cat == null and k.get("game") != null and k.game.get("catalog") is ValleyCatalog:
+			cat = k.game.get("catalog") as ValleyCatalog
+		if cat == null and k.get("thumb_baker") != null and k.thumb_baker.get("catalog") is ValleyCatalog:
+			cat = k.thumb_baker.get("catalog") as ValleyCatalog
+		if cat == null and k.get("interior_stage") != null and k.interior_stage.get("catalog") is ValleyCatalog:
+			cat = k.interior_stage.get("catalog") as ValleyCatalog
+	if cat == null:
+		cat = ValleyCatalog.new()
+		cat.load_all()
+	return cat
+
+
+func _is_session_read_only(k: Node) -> bool:
+	if k == null or k.get("session") == null:
+		return true
+	return bool(k.session.get("read_only")) or bool(k.session.get("commit_unknown_locked"))
+
+
+static func _is_item_locked(item: Dictionary, meta: Dictionary) -> bool:
+	return bool(item.get("locked", false)) or bool(meta.get("locked", false))
+
+
+static func _has_invalid_path_chars(raw: String) -> bool:
+	if ".." in raw or "\\" in raw:
+		return true
+	for i in range(raw.length()):
+		var cp := raw.unicode_at(i)
+		if cp < 0x20 or cp == 0x7F:
+			return true
+	return false
+
+
+func _locate_furniture_target(k: Node, target_uid: String, room_hint: String = "") -> Dictionary:
+	if k == null or target_uid.is_empty():
+		return {"found": false, "reason": "target_not_found"}
+	var hint := room_hint.strip_edges()
+	var tm: Variant = k.get("tile_map")
+	var home_r: Variant = k.get("home")
+	var stage_r: Variant = k.get("interior_stage")
+	var stage_active := stage_r != null and bool(stage_r.get("is_active"))
+	var stage_site := String(stage_r.get("site_id")) if stage_active else ""
+	var stage_room := String(stage_r.get("room_id")) if stage_active else ""
+
+	if hint == "outdoors":
+		if stage_active:
+			return {"found": false, "reason": "must_be_outdoors"}
+		if tm != null and (tm.get("placements") as Dictionary).has(target_uid):
+			var pd_o: Dictionary = ((tm.get("placements") as Dictionary)[target_uid] as Dictionary).duplicate(true)
+			var pm_o: Dictionary = (pd_o.get("meta", {}) as Dictionary).duplicate(true) if pd_o.get("meta") is Dictionary else {}
+			return {
+				"found": true,
+				"location": "outdoor",
+				"room_id": "",
+				"item": pd_o,
+				"item_id": String(pd_o.get("item_id", pd_o.get("def_id", ""))),
+				"meta": pm_o,
+			}
+		return {"found": false, "reason": "target_not_found"}
+
+	if not hint.is_empty():
+		if stage_active and (stage_site != "home:player" or stage_room != hint):
+			return {"found": false, "reason": "wrong_location"}
+		if home_r != null and home_r.has_method("find_room_item"):
+			var hi: Dictionary = home_r.call("find_room_item", hint, target_uid) as Dictionary
+			if not hi.is_empty():
+				var hm: Dictionary = (hi.get("meta", {}) as Dictionary).duplicate(true) if hi.get("meta") is Dictionary else {}
+				return {
+					"found": true,
+					"location": "home",
+					"room_id": hint,
+					"item": hi,
+					"item_id": String(hi.get("id", "")),
+					"meta": hm,
+				}
+		return {"found": false, "reason": "target_not_found"}
+
+	if stage_active:
+		if stage_site != "home:player":
+			return {"found": false, "reason": "wrong_location"}
+		if home_r != null and home_r.has_method("find_room_item"):
+			var cur_hi: Dictionary = home_r.call("find_room_item", stage_room, target_uid) as Dictionary
+			if not cur_hi.is_empty():
+				var cur_hm: Dictionary = (cur_hi.get("meta", {}) as Dictionary).duplicate(true) if cur_hi.get("meta") is Dictionary else {}
+				return {
+					"found": true,
+					"location": "home",
+					"room_id": stage_room,
+					"item": cur_hi,
+					"item_id": String(cur_hi.get("id", "")),
+					"meta": cur_hm,
+				}
+		return {"found": false, "reason": "target_not_found"}
+
+	if tm != null and (tm.get("placements") as Dictionary).has(target_uid):
+		var pd_a: Dictionary = ((tm.get("placements") as Dictionary)[target_uid] as Dictionary).duplicate(true)
+		var pm_a: Dictionary = (pd_a.get("meta", {}) as Dictionary).duplicate(true) if pd_a.get("meta") is Dictionary else {}
+		return {
+			"found": true,
+			"location": "outdoor",
+			"room_id": "",
+			"item": pd_a,
+			"item_id": String(pd_a.get("item_id", pd_a.get("def_id", ""))),
+			"meta": pm_a,
+		}
+
+	if home_r != null and home_r.has_method("find_room_item") and home_r.has_method("get_unlocked_rooms"):
+		var r_list: Array = home_r.call("get_unlocked_rooms") as Array
+		for rv in r_list:
+			var r_id := String(rv)
+			var h_it: Dictionary = home_r.call("find_room_item", r_id, target_uid) as Dictionary
+			if not h_it.is_empty():
+				var h_mt: Dictionary = (h_it.get("meta", {}) as Dictionary).duplicate(true) if h_it.get("meta") is Dictionary else {}
+				return {
+					"found": true,
+					"location": "home",
+					"room_id": r_id,
+					"item": h_it,
+					"item_id": String(h_it.get("id", "")),
+					"meta": h_mt,
+				}
+	return {"found": false, "reason": "target_not_found"}
+
+
+func _exec_tend(cid: String, args: Dictionary) -> Dictionary:
+	## Legacy `{pid, task?}` routes directly to _household_verb; extended `{target_kind, op, target_uid, ...}`
+	## handles crops, flowers, living habitats (feed/clean), and gyroid tuning (pattern_idx 0..3, pentatonic pitch_semi, muted).
+	if not args.has("target_kind") and not args.has("op") and not args.has("target_uid"):
+		return _household_verb(cid, "tend", args)
+	return _exec_tend_extended(cid, args)
+
+
+func _exec_tend_extended(cid: String, args: Dictionary) -> Dictionary:
+	var k := isle_kernel
+	if k == null or k.get("villagers") == null or not k.villagers.manager_only or k.onboarding.phase != "active":
+		return {"ok": false, "reason": "not_resident"}
+	var ctx := _extract_req_ctx(args)
+	var payload := args.duplicate(true)
+	payload.erase("__req_ctx")
+	var prior := _precheck_persisted_receipt(k.session, cid, "agent_tend", ctx, payload)
+	if bool(prior.get("found", false)):
+		return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
+	if cid != "clover":
+		return {"ok": false, "reason": "wrong_role"}
+	var g_td := _guard_state_for_verb(cid, "tend")
+	if not bool(g_td.get("ok", false)):
+		return g_td
+	if _is_session_read_only(k):
+		return {"ok": false, "reason": "read_only_session"}
+
+	if typeof(args.get("target_kind")) != TYPE_STRING or typeof(args.get("op")) != TYPE_STRING or typeof(args.get("target_uid")) != TYPE_STRING:
+		return {"ok": false, "reason": "invalid_params"}
+	var t_kind := String(args["target_kind"]).strip_edges().to_lower()
+	var t_op := String(args["op"]).strip_edges().to_lower()
+	var t_uid := String(args["target_uid"]).strip_edges()
+	if not TEND_TARGET_KINDS.has(t_kind) or not TEND_OPS.has(t_op) or t_uid.is_empty():
+		return {"ok": false, "reason": "invalid_params"}
+	if (t_kind in ["crop", "flower"] and t_op != "water") \
+		or (t_kind == "habitat" and t_op not in ["feed", "clean"]) \
+		or (t_kind == "gyroid" and t_op != "tune"):
+		return {"ok": false, "reason": "invalid_tend_op"}
+
+	var has_pat := args.has("pattern_idx") and args["pattern_idx"] != null
+	var has_pitch := args.has("pitch_semi") and args["pitch_semi"] != null
+	var has_muted := args.has("muted") and args["muted"] != null
+	var pat_val: int = 0
+	var pitch_val: int = 0
+	var muted_val: bool = false
+	if t_kind == "gyroid":
+		if has_pat:
+			if not _is_int_like(args["pattern_idx"]):
+				return {"ok": false, "reason": "invalid_pattern_idx"}
+			pat_val = int(args["pattern_idx"])
+			if pat_val < 0 or pat_val >= IsleGyroidsScript.TUNING_PATTERN_COUNT:
+				return {"ok": false, "reason": "invalid_pattern_idx"}
+		if has_pitch:
+			if not _is_int_like(args["pitch_semi"]):
+				return {"ok": false, "reason": "invalid_pitch_semi"}
+			pitch_val = int(args["pitch_semi"])
+			if not TEND_GYROID_PITCH_SEMIS.has(pitch_val):
+				return {"ok": false, "reason": "invalid_pitch_semi"}
+		if has_muted:
+			if typeof(args["muted"]) != TYPE_BOOL:
+				return {"ok": false, "reason": "invalid_muted"}
+			muted_val = bool(args["muted"])
+
+	var allow_indoor := t_kind in ["habitat", "gyroid"]
+	var rdy := _require_hero_ready(cid, allow_indoor)
+	if not bool(rdy.get("ok", false)):
+		return rdy
+
+	var room_hint := String(args.get("room", "")).strip_edges() if args.get("room") is String else ""
+	var res: Dictionary = k.session.commit_op(cid, "agent_tend", func() -> Dictionary:
+		if t_kind == "crop":
+			if k.tile_map == null or bool(k.tile_map.get("write_fence")):
+				return {"ok": false, "reason": "map_write_fenced"}
+			var p_c: Dictionary = (k.tile_map.placements.get(t_uid, {}) as Dictionary)
+			if p_c.is_empty():
+				return {"ok": false, "reason": "target_not_found"}
+			if String(p_c.get("kind", "")) != "crop":
+				return {"ok": false, "reason": "target_kind_mismatch"}
+			var cm_d: Dictionary = (p_c.get("meta", {}) as Dictionary) if p_c.get("meta") is Dictionary else {}
+			if _is_item_locked(p_c, cm_d):
+				return {"ok": false, "reason": "furniture_locked"}
+			if int(cm_d.get("stage", 0)) >= 3 or bool(cm_d.get("watered_today", false)):
+				return {"ok": false, "reason": "no_water_needed"}
+			var c_cell := Vector2i(int(p_c.get("cx", 0)), int(p_c.get("cz", 0)))
+			var cwr: Dictionary = k.farming.water_crop_area(c_cell, k.tile_map, false, cid) if k.get("farming") != null else {"ok": false, "reason": "farming_unavailable"}
+			if not bool(cwr.get("ok", false)):
+				return cwr
+			k.villagers.life.record(k, "water", "给作物浇了水", {"target_uid": t_uid, "cell": [c_cell.x, c_cell.y]}, [cid])
+			k.villagers.life.effort(2)
+			return {"ok": true, "target_kind": "crop", "op": "water", "target_uid": t_uid, "cell": [c_cell.x, c_cell.y]}
+
+		if t_kind == "flower":
+			if k.tile_map == null or bool(k.tile_map.get("write_fence")):
+				return {"ok": false, "reason": "map_write_fenced"}
+			var p_f: Dictionary = (k.tile_map.placements.get(t_uid, {}) as Dictionary)
+			if p_f.is_empty():
+				return {"ok": false, "reason": "target_not_found"}
+			if String(p_f.get("kind", "")) != "flower":
+				return {"ok": false, "reason": "target_kind_mismatch"}
+			var fm_d: Dictionary = (p_f.get("meta", {}) as Dictionary) if p_f.get("meta") is Dictionary else {}
+			if _is_item_locked(p_f, fm_d):
+				return {"ok": false, "reason": "furniture_locked"}
+			if String(p_f.get("item_id", "")) == "flower_lily_of_valley" or bool(fm_d.get("sterile", false)):
+				return {"ok": false, "reason": "target_changed"}
+			var f_cell := Vector2i(int(p_f.get("cx", 0)), int(p_f.get("cz", 0)))
+			if k.get("flora_genetics") != null and k.flora_genetics.has_method("water_flower_area"):
+				var fwr: Dictionary = k.flora_genetics.call("water_flower_area", f_cell, k.tile_map, false, cid) as Dictionary
+				if not bool(fwr.get("ok", false)):
+					return fwr
+			else:
+				var fcopy := p_f.duplicate(true)
+				var fmd := fm_d.duplicate(true)
+				fmd["watered_today"] = true
+				fcopy["meta"] = fmd
+				if not bool(k.tile_map.update_placement(t_uid, fcopy)):
+					return {"ok": false, "reason": "map_write_fenced"}
+			if k.get("nook_miles") != null and k.nook_miles.has_method("record_stat"):
+				k.nook_miles.call("record_stat", "flowers_watered", 1)
+			k.villagers.life.record(k, "water", "给花朵浇了水", {"target_uid": t_uid, "cell": [f_cell.x, f_cell.y]}, [cid])
+			k.villagers.life.effort(2)
+			return {"ok": true, "target_kind": "flower", "op": "water", "target_uid": t_uid, "cell": [f_cell.x, f_cell.y]}
+
+		var loc := _locate_furniture_target(k, t_uid, room_hint)
+		if not bool(loc.get("found", false)):
+			return {"ok": false, "reason": String(loc.get("reason", "target_not_found"))}
+		var loc_kind := String(loc["location"])
+		var loc_room := String(loc["room_id"])
+		var item_d := loc["item"] as Dictionary
+		var item_id := String(loc["item_id"])
+		var meta_d := (loc["meta"] as Dictionary).duplicate(true)
+		if _is_item_locked(item_d, meta_d):
+			return {"ok": false, "reason": "furniture_locked"}
+		if loc_kind == "outdoor" and (k.tile_map == null or bool(k.tile_map.get("write_fence"))):
+			return {"ok": false, "reason": "map_write_fenced"}
+
+		if t_kind == "habitat":
+			if not IsleHabitatsScript.is_habitat(item_id, meta_d, k.db):
+				return {"ok": false, "reason": "not_a_habitat"}
+			meta_d = IsleHabitatsScript.init_habitat_meta(item_id, meta_d, k.db)
+			var h_res: Dictionary = IsleHabitatsScript.feed(meta_d) if t_op == "feed" else IsleHabitatsScript.clean(meta_d)
+			if not bool(h_res.get("ok", false)):
+				return h_res
+			if loc_kind == "home":
+				if not bool(k.home.update_room_item_meta(loc_room, t_uid, meta_d)):
+					return {"ok": false, "reason": "update_failed"}
+			else:
+				var upd_h := item_d.duplicate(true)
+				upd_h["meta"] = meta_d
+				if not bool(k.tile_map.update_placement(t_uid, upd_h)):
+					return {"ok": false, "reason": "map_write_fenced"}
+			if k.get("nook_miles") != null and k.nook_miles.has_method("record_stat"):
+				k.nook_miles.call("record_stat", "habitat_care_actions", 1)
+			var h_verb := "喂食了" if t_op == "feed" else "清洁了"
+			k.villagers.life.record(k, "tend", h_verb + k.db.get_item_name(item_id), {
+				"target_kind": "habitat",
+				"op": t_op,
+				"target_uid": t_uid,
+				"location": loc_kind,
+				"room": loc_room,
+			}, [cid])
+			return {
+				"ok": true,
+				"target_kind": "habitat",
+				"op": t_op,
+				"target_uid": t_uid,
+				"item_id": item_id,
+				"location": loc_kind,
+				"room": loc_room,
+				"activity_pct": int(h_res.get("activity_pct", 100)),
+				"cleanliness_pct": int(h_res.get("cleanliness_pct", 100)),
+			}
+
+		# target_kind == "gyroid", op == "tune"
+		if not IsleGyroidsScript.ALL_FAMILIES.has(item_id):
+			return {"ok": false, "reason": "not_a_gyroid"}
+		var gyr: Variant = k.get("gyroids")
+		if gyr == null:
+			gyr = IsleGyroidsScript.new()
+		var cur_t: Dictionary = gyr.call("get_gyroid_tuning", meta_d) as Dictionary
+		var new_meta: Dictionary = {}
+		if not has_pat and not has_pitch and not has_muted:
+			new_meta = gyr.call("cycle_gyroid_tuning", meta_d, "auto") as Dictionary
+		else:
+			var next_pat := pat_val if has_pat else int(cur_t.get("pattern_idx", 0))
+			var next_pitch := pitch_val if has_pitch else int(cur_t.get("pitch_semi", 0))
+			var next_muted := muted_val if has_muted else bool(cur_t.get("muted", false))
+			new_meta = gyr.call("set_gyroid_tuning", meta_d, next_pat, next_pitch, next_muted) as Dictionary
+		if loc_kind == "home":
+			if not bool(k.home.update_room_item_meta(loc_room, t_uid, new_meta)):
+				return {"ok": false, "reason": "update_failed"}
+		else:
+			var upd_g := item_d.duplicate(true)
+			upd_g["meta"] = new_meta
+			if not bool(k.tile_map.update_placement(t_uid, upd_g)):
+				return {"ok": false, "reason": "map_write_fenced"}
+		if k.get("nook_miles") != null and k.nook_miles.has_method("record_stat"):
+			k.nook_miles.call("record_stat", "acoustic_jams", 1)
+		k.villagers.life.record(k, "tend", "调校了" + k.db.get_item_name(item_id) + "的节拍音高", {
+			"target_kind": "gyroid",
+			"op": "tune",
+			"target_uid": t_uid,
+			"pattern_idx": int(new_meta.get("pattern_idx", 0)),
+			"pitch_semi": int(new_meta.get("pitch_semi", 0)),
+			"muted": bool(new_meta.get("muted", false)),
+		}, [cid])
+		return {
+			"ok": true,
+			"target_kind": "gyroid",
+			"op": "tune",
+			"target_uid": t_uid,
+			"item_id": item_id,
+			"location": loc_kind,
+			"room": loc_room,
+			"pattern_idx": int(new_meta.get("pattern_idx", 0)),
+			"pitch_semi": int(new_meta.get("pitch_semi", 0)),
+			"muted": bool(new_meta.get("muted", false)),
+		}
+	, _commit_req_id_for(cid, ctx), payload)
+
+	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)):
+		if String(res.get("location", "")) == "home" and k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")) and String(k.interior_stage.get("site_id")) == "home:player":
+			k.interior_stage.reconcile(false)
+		elif k.get("world_props") != null and k.world_props.has_method("sync_active_props"):
+			var pc_t: Vector2i = k.get_player_cell()
+			k.world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc_t.x, pc_t.y), 1, true)
+		if k.get("player_actor") != null and is_instance_valid(k.player_actor):
+			var bub_t := "music" if t_kind == "gyroid" else ("sparkle" if t_kind == "habitat" else "water")
+			k.player_actor.show_pixel_bubble(bub_t, "", 2.4)
+		if k.get("ui_root") != null:
+			k.ui_root.refresh_all_views()
+	return res
+
+
+func _find_open_table_cell_for_dish(k: Node, room_id: String, dish_id: String, args: Dictionary) -> Dictionary:
+	if k == null or k.get("home") == null or not k.home.rooms.has(room_id):
+		return {"ok": false, "reason": "missing_room"}
+	var rd: Dictionary = k.home.rooms[room_id] as Dictionary
+	var r_items: Array = rd.get("items", []) as Array
+	var mask_info: Dictionary = k.home.get_room_mask_info(room_id)
+	var player_cell2 := Vector2i(99999, 99999)
+	if k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")) and String(k.interior_stage.get("site_id")) == "home:player" and String(k.interior_stage.get("room_id")) == room_id and k.get("player_actor") != null:
+		var p_pos: Vector3 = k.player_actor.current_anchor_pos
+		player_cell2 = IsleRoomLayoutScript.world_to_cell2(p_pos.x, p_pos.z)
+
+	var rot_v: int = 0
+	if args.has("rot") and args["rot"] != null:
+		if not _is_int_like(args["rot"]):
+			return {"ok": false, "reason": "invalid_params"}
+		rot_v = posmod(int(args["rot"]), 360)
+
+	if args.has("x2") and args["x2"] != null and args.has("z2") and args["z2"] != null:
+		if not _is_int_like(args["x2"]) or not _is_int_like(args["z2"]):
+			return {"ok": false, "reason": "invalid_params"}
+		var ex2 := int(args["x2"])
+		var ez2 := int(args["z2"])
+		var chk_e := IsleRoomLayoutScript.can_place(r_items, mask_info, dish_id, ex2, ez2, rot_v, k.db, "", player_cell2)
+		if not bool(chk_e.get("ok", false)):
+			return chk_e
+		var host_uid_e := String(chk_e.get("host_uid", ""))
+		if not host_uid_e.is_empty():
+			var host_it: Dictionary = k.home.find_room_item(room_id, host_uid_e)
+			if k.home.is_room_item_occupied(room_id, host_it):
+				return {"ok": false, "reason": "occupied"}
+		return {"ok": true, "x2": ex2, "z2": ez2, "rot": rot_v, "player_cell2": player_cell2}
+
+	var saw_any_table := false
+	var saw_occupied_table := false
+	for idx in range(r_items.size()):
+		var it := r_items[idx] as Dictionary
+		var tid := String(it.get("id", ""))
+		if not IsleRoomLayoutScript.item_is_table_host(tid, k.db):
+			continue
+		saw_any_table = true
+		var tbl_occupied: bool = k.home.is_room_item_occupied(room_id, it)
+		if not tbl_occupied:
+			for sj in k.home.surface_indices(r_items, idx, k.db):
+				if k.home.is_room_item_occupied(room_id, r_items[sj] as Dictionary):
+					tbl_occupied = true
+					break
+		if tbl_occupied:
+			saw_occupied_table = true
+			continue
+		var fp := IsleRoomLayoutScript.get_item_footprint(tid, k.db, int(it.get("rot", 0)))
+		var bx2 := int(it.get("x2", 0))
+		var bz2 := int(it.get("z2", 0))
+		for dz in range(fp.y):
+			for dx in range(fp.x):
+				var cx2 := bx2 + dx
+				var cz2 := bz2 + dz
+				var chk_s := IsleRoomLayoutScript.can_place(r_items, mask_info, dish_id, cx2, cz2, rot_v, k.db, "", player_cell2)
+				if bool(chk_s.get("ok", false)) and String(chk_s.get("layer", "")) == "surface":
+					return {"ok": true, "x2": cx2, "z2": cz2, "rot": rot_v, "player_cell2": player_cell2}
+	if saw_occupied_table:
+		return {"ok": false, "reason": "occupied"}
+	if saw_any_table:
+		return {"ok": false, "reason": "table_full"}
+	return {"ok": false, "reason": "no_available_table"}
+
+
+func _exec_share_meal(cid: String, args: Dictionary) -> Dictionary:
+	## G1/G6 HERO consolidated dining verb:
+	##   {op: "serve"|"eat"|"invite", room: String, slot_or_uid: String}
+	## Routes through W0-5 atomic FIFO fresh_u, respects occupied seat/table locks, and enforces
+	## off-duty Partner schedule (07:00-08:00, 20:00-22:00, or visiting home:player).
+	var k := isle_kernel
+	if k == null or k.get("villagers") == null or not k.villagers.manager_only or k.onboarding.phase != "active":
+		return {"ok": false, "reason": "not_resident"}
+	var ctx := _extract_req_ctx(args)
+	var payload := args.duplicate(true)
+	payload.erase("__req_ctx")
+	if typeof(args.get("op")) != TYPE_STRING or typeof(args.get("room")) != TYPE_STRING:
+		return {"ok": false, "reason": "invalid_params"}
+	var op_m := String(args["op"]).strip_edges().to_lower()
+	var room_s := String(args["room"]).strip_edges()
+	if not SHARE_MEAL_OPS.has(op_m):
+		return {"ok": false, "reason": "invalid_params"}
+
+	var raw_ref: Variant = args.get("slot_or_uid", "")
+	var ref_s := ""
+	if typeof(raw_ref) == TYPE_STRING:
+		ref_s = String(raw_ref).strip_edges()
+	elif _is_int_like(raw_ref):
+		ref_s = str(int(raw_ref))
+	else:
+		return {"ok": false, "reason": "invalid_params"}
+
+	if op_m != "invite":
+		var prior := _precheck_persisted_receipt(k.session, cid, "agent_share_meal", ctx, payload)
+		if bool(prior.get("found", false)):
+			return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
+
+	if cid != "clover":
+		return {"ok": false, "reason": "wrong_role"}
+	var g_sm := _guard_state_for_verb(cid, "share_meal")
+	if not bool(g_sm.get("ok", false)):
+		return g_sm
+	var rdy := _require_hero_ready(cid, true)
+	if not bool(rdy.get("ok", false)):
+		return rdy
+
+	var stage_m: Variant = k.get("interior_stage")
+	var is_indoor := stage_m != null and bool(stage_m.get("is_active"))
+	var is_outdoor_room := (room_s == "outdoors")
+	if is_outdoor_room and is_indoor:
+		return {"ok": false, "reason": "must_be_outdoors"}
+	if not is_outdoor_room and not room_s.is_empty():
+		if is_indoor and (String(stage_m.get("site_id")) != "home:player" or String(stage_m.get("room_id")) != room_s):
+			return {"ok": false, "reason": "wrong_location"}
+		if k.get("home") == null or not (k.home.get_unlocked_rooms() as Array).has(room_s):
+			return {"ok": false, "reason": "room_locked"}
+
+	var cm: Variant = _get_companion_moment(k)
+
+	# 1. Pure-runtime invite (0 save writes; respects online 45s TTL & offline 07:00-08:00 / 20:00-22:00 / visiting home:player!)
+	if op_m == "invite":
+		var dining_info: Dictionary = {}
+		if is_outdoor_room:
+			var b_pid := ref_s
+			var b_item := ""
+			if not b_pid.is_empty() and k.get("tile_map") != null and k.tile_map.placements.has(b_pid):
+				var bp: Dictionary = k.tile_map.placements[b_pid] as Dictionary
+				var p_dishes: Array = IsleFoodEcologyScript.get_picnic_dishes(bp)
+				if not p_dishes.is_empty():
+					b_item = String((p_dishes[0] as Dictionary).get("id", ""))
+			dining_info = {
+				"source_kind": "picnic",
+				"site_id": "outdoors",
+				"room_id": "",
+				"picnic_pid": b_pid,
+				"item_id": b_item,
+			}
+		else:
+			var use_room := room_s if not room_s.is_empty() else (String(stage_m.get("room_id")) if is_indoor else "main")
+			var dish_iid := ""
+			if not ref_s.is_empty() and k.get("home") != null:
+				var found_di: Dictionary = k.home.find_room_item(use_room, ref_s)
+				if not found_di.is_empty():
+					dish_iid = String(found_di.get("id", ""))
+			dining_info = {
+				"source_kind": "table",
+				"site_id": "home:player",
+				"room_id": use_room,
+				"dish_uid": ref_s,
+				"item_id": dish_iid,
+			}
+		var inv_res: Dictionary = cm.call("invite_partner_to_dine", k, dining_info) as Dictionary
+		inv_res["op"] = "invite"
+		inv_res["runtime_only"] = true
+		return inv_res
+
+	if ref_s.is_empty():
+		return {"ok": false, "reason": "invalid_params"}
+	if _is_session_read_only(k):
+		return {"ok": false, "reason": "read_only_session"}
+
+	var weather_id := String(k.call("_resolve_live_weather_id")) if k.has_method("_resolve_live_weather_id") else ""
+	var is_rain := bool(k.call("is_currently_raining")) if k.has_method("is_currently_raining") else false
+
+	# 2. Serve dish (W0-5 atomic FIFO fresh_u + occupied lock checks)
+	if op_m == "serve":
+		var s_res: Dictionary = k.session.commit_op(cid, "agent_share_meal", func() -> Dictionary:
+			if is_outdoor_room:
+				if k.tile_map == null or bool(k.tile_map.get("write_fence")):
+					return {"ok": false, "reason": "map_write_fenced"}
+				var basket_pid := String(args.get("picnic_pid", "")).strip_edges()
+				var slot_str := ref_s
+				if ":" in ref_s:
+					var sp := ref_s.split(":", false, 1)
+					basket_pid = String(sp[0]).strip_edges()
+					slot_str = String(sp[1]).strip_edges()
+				if not slot_str.is_valid_int():
+					return {"ok": false, "reason": "invalid_params"}
+				var s_idx := int(slot_str)
+				if basket_pid.is_empty():
+					for pk in k.tile_map.placements.keys():
+						var pv := k.tile_map.placements[pk] as Dictionary
+						if IsleFoodEcologyScript.is_picnic_basket(String(pv.get("item_id", pv.get("id", "")))):
+							basket_pid = String(pk)
+							break
+				if basket_pid.is_empty() or not k.tile_map.placements.has(basket_pid):
+					return {"ok": false, "reason": "basket_unavailable"}
+				var basket: Dictionary = (k.tile_map.placements[basket_pid] as Dictionary).duplicate(true)
+				var b_meta: Dictionary = (basket.get("meta", {}) as Dictionary) if basket.get("meta") is Dictionary else {}
+				if _is_item_locked(basket, b_meta):
+					return {"ok": false, "reason": "furniture_locked"}
+				if s_idx == k.pockets.equipped_slot:
+					return {"ok": false, "reason": "protected"}
+				var sr := IsleFoodEcologyScript.serve_dish_to_picnic(basket, s_idx, k.pockets, k.db, cid, false)
+				if not bool(sr.get("ok", false)):
+					return sr
+				if not bool(k.tile_map.update_placement(basket_pid, basket)):
+					return {"ok": false, "reason": "map_write_fenced"}
+				var d_ent: Dictionary = sr.get("dish", {}) as Dictionary
+				k.villagers.life.record(k, "dine", "将" + k.db.get_item_name(String(d_ent.get("id", ""))) + "摆进了野餐篮", {
+					"op": "serve",
+					"picnic_pid": basket_pid,
+					"item_id": String(d_ent.get("id", "")),
+				}, [cid])
+				return {
+					"ok": true,
+					"op": "serve",
+					"source_kind": "picnic",
+					"room": "outdoors",
+					"picnic_pid": basket_pid,
+					"dish_index": int(sr.get("dish_index", 0)),
+					"item_id": String(d_ent.get("id", "")),
+					"served_portions": IsleFoodEcologyScript.DEFAULT_SERVED_PORTIONS,
+				}
+
+			if room_s.is_empty():
+				return {"ok": false, "reason": "invalid_params"}
+			# Case A: existing placed room item UID -> stamp served_portions=2 (respecting occupied & locked)
+			var existing_it: Dictionary = k.home.find_room_item(room_s, ref_s)
+			if not existing_it.is_empty():
+				var ex_meta: Dictionary = (existing_it.get("meta", {}) as Dictionary).duplicate(true) if existing_it.get("meta") is Dictionary else {}
+				if _is_item_locked(existing_it, ex_meta) or bool(ex_meta.get("keepsake", false)):
+					return {"ok": false, "reason": "protected"}
+				if k.home.is_room_item_occupied(room_s, existing_it):
+					return {"ok": false, "reason": "occupied"}
+				var r_chk_items: Array = (k.home.rooms[room_s] as Dictionary).get("items", []) as Array
+				for ti in range(r_chk_items.size()):
+					var tbl_c := r_chk_items[ti] as Dictionary
+					if String(tbl_c.get("uid", "")) == ref_s:
+						continue
+					if IsleRoomLayoutScript.item_is_table_host(String(tbl_c.get("id", "")), k.db) and k.home.is_room_item_occupied(room_s, tbl_c):
+						for sj_c in k.home.surface_indices(r_chk_items, ti, k.db):
+							if String((r_chk_items[sj_c] as Dictionary).get("uid", "")) == ref_s:
+								return {"ok": false, "reason": "occupied"}
+				var ex_iid := String(existing_it.get("id", ""))
+				if ex_iid == "spoiled_food" or not IsleFoodEcologyScript.is_dish_item(ex_iid, k.db):
+					return {"ok": false, "reason": "not_dish"}
+				var served_m := IsleFoodEcologyScript.make_served_dish_meta(ex_iid, ex_meta, cid, IsleFoodEcologyScript.DEFAULT_SERVED_PORTIONS, k.db)
+				if not bool(k.home.update_room_item_meta(room_s, ref_s, served_m)):
+					return {"ok": false, "reason": "update_failed"}
+				k.villagers.life.record(k, "dine", "将" + k.db.get_item_name(ex_iid) + "端上了餐桌", {
+					"op": "serve",
+					"room": room_s,
+					"dish_uid": ref_s,
+					"item_id": ex_iid,
+				}, [cid])
+				return {
+					"ok": true,
+					"op": "serve",
+					"source_kind": "table",
+					"room": room_s,
+					"dish_uid": ref_s,
+					"item_id": ex_iid,
+					"served_portions": IsleFoodEcologyScript.DEFAULT_SERVED_PORTIONS,
+				}
+
+			# Case B: pocket slot index -> W0-5 atomic FIFO fresh_u placement onto unoccupied table
+			if not ref_s.is_valid_int():
+				return {"ok": false, "reason": "dish_not_found"}
+			var p_slot := int(ref_s)
+			var p_it: Dictionary = k.pockets.get_slot(p_slot)
+			if p_it.is_empty():
+				return {"ok": false, "reason": "empty_slot"}
+			if Living.Life.protected(p_it) or p_slot == k.pockets.equipped_slot:
+				return {"ok": false, "reason": "protected"}
+			var p_iid := String(p_it.get("id", ""))
+			if p_iid == "spoiled_food" or not IsleFoodEcologyScript.is_dish_item(p_iid, k.db):
+				return {"ok": false, "reason": "not_dish"}
+			var spot := _find_open_table_cell_for_dish(k, room_s, p_iid, args)
+			if not bool(spot.get("ok", false)):
+				return spot
+			var op_place := {
+				"kind": "place",
+				"room_id": room_s,
+				"source": "pocket",
+				"source_idx": p_slot,
+				"x2": int(spot["x2"]),
+				"z2": int(spot["z2"]),
+				"rot": int(spot["rot"]),
+				"meta_patch": {
+					"served_portions": IsleFoodEcologyScript.DEFAULT_SERVED_PORTIONS,
+					"cooked_by": cid,
+				},
+			}
+			var pl_res: Dictionary = k.home.apply_interior_op(op_place, k.pockets, k.db, spot["player_cell2"] as Vector2i, k.tile_map, k.nook_miles)
+			if not bool(pl_res.get("ok", false)):
+				return pl_res
+			var placed_rec: Dictionary = pl_res.get("placed", {}) as Dictionary
+			var dish_uid := String(placed_rec.get("uid", ""))
+			var pl_meta: Dictionary = (placed_rec.get("meta", {}) as Dictionary) if placed_rec.get("meta") is Dictionary else {}
+			k.villagers.life.record(k, "dine", "将" + k.db.get_item_name(p_iid) + "端上了餐桌", {
+				"op": "serve",
+				"room": room_s,
+				"dish_uid": dish_uid,
+				"item_id": p_iid,
+			}, [cid])
+			return {
+				"ok": true,
+				"op": "serve",
+				"source_kind": "table",
+				"room": room_s,
+				"dish_uid": dish_uid,
+				"item_id": p_iid,
+				"served_portions": IsleFoodEcologyScript.DEFAULT_SERVED_PORTIONS,
+				"fresh_u": (pl_meta.get("fresh_u", []) as Array).duplicate() if pl_meta.get("fresh_u") is Array else [],
+			}
+		, _commit_req_id_for(cid, ctx), payload)
+
+		if bool(s_res.get("ok", false)) and not bool(s_res.get("replayed", false)):
+			var d_start: Dictionary = cm.call("start_shared_dining", k, {
+				"source_kind": String(s_res.get("source_kind", "table")),
+				"site_id": "outdoors" if is_outdoor_room else "home:player",
+				"room_id": "" if is_outdoor_room else room_s,
+				"dish_uid": String(s_res.get("dish_uid", "")),
+				"picnic_pid": String(s_res.get("picnic_pid", "")),
+				"dish_index": int(s_res.get("dish_index", 0)),
+				"item_id": String(s_res.get("item_id", "")),
+			}) as Dictionary
+			s_res["dining"] = d_start.get("dining", {})
+			if not is_outdoor_room and is_indoor and String(stage_m.get("site_id")) == "home:player":
+				stage_m.reconcile(false)
+			if k.get("player_actor") != null and is_instance_valid(k.player_actor):
+				k.play_actor_interaction(k.player_actor, "place_item")
+			if k.get("ui_root") != null:
+				k.ui_root.refresh_all_views()
+		return s_res
+
+	# 3. Eat 1 served portion (tabletop, picnic basket, or pocket fallback)
+	var e_res: Dictionary = k.session.commit_op(cid, "agent_share_meal", func() -> Dictionary:
+		var eco: Variant = k.get("food_ecology")
+		if eco == null:
+			eco = IsleFoodEcologyScript.new()
+		if is_outdoor_room:
+			if k.tile_map == null or bool(k.tile_map.get("write_fence")):
+				return {"ok": false, "reason": "map_write_fenced"}
+			var b_pid := ref_s
+			var d_idx := int(args.get("dish_index", -1)) if _is_int_like(args.get("dish_index", -1)) else -1
+			if ":" in ref_s:
+				var sp_e := ref_s.split(":", false, 1)
+				b_pid = String(sp_e[0]).strip_edges()
+				if String(sp_e[1]).strip_edges().is_valid_int():
+					d_idx = int(String(sp_e[1]).strip_edges())
+			if not k.tile_map.placements.has(b_pid):
+				return {"ok": false, "reason": "picnic_missing"}
+			var basket_e: Dictionary = (k.tile_map.placements[b_pid] as Dictionary).duplicate(true)
+			var bm_e: Dictionary = (basket_e.get("meta", {}) as Dictionary) if basket_e.get("meta") is Dictionary else {}
+			if _is_item_locked(basket_e, bm_e):
+				return {"ok": false, "reason": "furniture_locked"}
+			var taste_r: Dictionary = eco.call("taste_picnic_dish", basket_e, d_idx, cid, k.db, weather_id, is_rain) as Dictionary
+			if not bool(taste_r.get("ok", false)):
+				return taste_r
+			if not bool(k.tile_map.update_placement(b_pid, basket_e)):
+				return {"ok": false, "reason": "map_write_fenced"}
+			var piid := String(taste_r.get("item_id", ""))
+			var pts_p := maxi(1, int(k.db.get_edible_stamina(piid)))
+			k.villagers.life.fullness = minf(100.0, float(k.villagers.life.fullness) + 24.0 + 8.0 * float(pts_p))
+			k.villagers.life.energy = minf(100.0, float(k.villagers.life.energy) + 3.0 * float(pts_p))
+			if k.get("nook_miles") != null and k.nook_miles.has_method("record_stat"):
+				k.nook_miles.call("record_stat", "shared_meals", 1)
+			k.villagers.life.record(k, "dine", "在野餐篮旁品尝了" + k.db.get_item_name(piid), {
+				"op": "eat",
+				"source_kind": "picnic",
+				"picnic_pid": b_pid,
+				"item_id": piid,
+				"remaining_portions": int(taste_r.get("remaining_portions", 0)),
+			}, [cid])
+			taste_r["op"] = "eat"
+			taste_r["room"] = "outdoors"
+			return taste_r
+
+		if room_s.is_empty():
+			return {"ok": false, "reason": "invalid_params"}
+		var rd_e: Dictionary = k.home.rooms[room_s] as Dictionary
+		var r_items_e: Array = rd_e.get("items", []) as Array
+		var found_i := -1
+		for i in range(r_items_e.size()):
+			if String((r_items_e[i] as Dictionary).get("uid", "")) == ref_s:
+				found_i = i
+				break
+		if found_i >= 0:
+			var dish_rec: Dictionary = (r_items_e[found_i] as Dictionary).duplicate(true)
+			var dm_e: Dictionary = (dish_rec.get("meta", {}) as Dictionary) if dish_rec.get("meta") is Dictionary else {}
+			if _is_item_locked(dish_rec, dm_e):
+				return {"ok": false, "reason": "furniture_locked"}
+			var occ_by := String(dm_e.get("occupied_by", "")).strip_edges()
+			if not occ_by.is_empty() and occ_by != cid:
+				return {"ok": false, "reason": "occupied"}
+			var eat_r: Dictionary = eco.call("consume_served_dish_portion", dish_rec, cid, k.db, weather_id, is_rain) as Dictionary
+			if not bool(eat_r.get("ok", false)):
+				return eat_r
+			if bool(eat_r.get("depleted", false)):
+				r_items_e.remove_at(found_i)
+			else:
+				r_items_e[found_i] = dish_rec
+			rd_e["items"] = r_items_e
+			k.home.rooms[room_s] = rd_e
+			var diid := String(eat_r.get("item_id", ""))
+			var pts_t := maxi(1, int(k.db.get_edible_stamina(diid)))
+			k.villagers.life.fullness = minf(100.0, float(k.villagers.life.fullness) + 24.0 + 8.0 * float(pts_t))
+			k.villagers.life.energy = minf(100.0, float(k.villagers.life.energy) + 3.0 * float(pts_t))
+			if k.get("nook_miles") != null and k.nook_miles.has_method("record_stat"):
+				k.nook_miles.call("record_stat", "shared_meals", 1)
+			k.villagers.life.record(k, "dine", "品尝了" + k.db.get_item_name(diid), {
+				"op": "eat",
+				"source_kind": "table",
+				"room": room_s,
+				"dish_uid": ref_s,
+				"item_id": diid,
+				"remaining_portions": int(eat_r.get("remaining_portions", 0)),
+			}, [cid])
+			eat_r["op"] = "eat"
+			eat_r["room"] = room_s
+			eat_r["dish_uid"] = ref_s
+			return eat_r
+
+		if ref_s.is_valid_int():
+			var p_slot_e := int(ref_s)
+			var p_it_e: Dictionary = k.pockets.get_slot(p_slot_e)
+			if p_it_e.is_empty():
+				return {"ok": false, "reason": "empty_slot"}
+			var pe_res: Dictionary = k.villagers.life.eat(k, p_slot_e, p_it_e, true)
+			if bool(pe_res.get("ok", false)):
+				pe_res["op"] = "eat"
+				pe_res["room"] = room_s
+				if k.get("nook_miles") != null and k.nook_miles.has_method("record_stat"):
+					k.nook_miles.call("record_stat", "shared_meals", 1)
+			return pe_res
+		return {"ok": false, "reason": "dish_not_found"}
+	, _commit_req_id_for(cid, ctx), payload)
+
+	if bool(e_res.get("ok", false)) and not bool(e_res.get("replayed", false)):
+		if int(e_res.get("remaining_portions", 1)) <= 0 and cm.has_method("has_active_dining") and bool(cm.call("has_active_dining")):
+			var ad_d: Dictionary = cm.call("get_active_dining") as Dictionary
+			if String(ad_d.get("dish_uid", "")) == ref_s or String(ad_d.get("picnic_pid", "")) == ref_s:
+				cm.set("active_dining", {})
+		if not is_outdoor_room and is_indoor and String(stage_m.get("site_id")) == "home:player":
+			stage_m.reconcile(false)
+		if k.get("player_actor") != null and is_instance_valid(k.player_actor):
+			var eat_iid := String(e_res.get("item_id", ""))
+			k.play_actor_interaction(k.player_actor, "eat_item", Vector3.ZERO, eat_iid, "", "eat")
+			k.player_actor.show_pixel_bubble("tea", "", 2.6)
+		if k.get("ui_root") != null:
+			k.ui_root.refresh_all_views()
+	return e_res
+
+
+func _exec_social_cue(cid: String, args: Dictionary) -> Dictionary:
+	## G1/G4 SHARED social cue verb:
+	##   {op: "show"|"invite"|"respond"|"frame_photo", ref_uid?: String, accept?: bool, note?: String, wall_mount?: bool}
+	## - show/invite/respond: STRICTLY pure runtime (0 save writes).
+	## - frame_photo: HERO atomic commit with sell_price: 0 and NO "unsellable" tag.
+	var k := isle_kernel
+	if k == null or k.get("villagers") == null or not k.villagers.manager_only or cid not in ["clover", "starter_uchi"] or k.onboarding.phase != "active":
+		return {"ok": false, "reason": "not_resident"}
+	if typeof(args.get("op")) != TYPE_STRING:
+		return {"ok": false, "reason": "invalid_params"}
+	var op_s := String(args["op"]).strip_edges().to_lower()
+	if not SOCIAL_CUE_OPS.has(op_s):
+		return {"ok": false, "reason": "invalid_params"}
+	if args.has("ref_uid") and args["ref_uid"] != null and typeof(args["ref_uid"]) != TYPE_STRING:
+		return {"ok": false, "reason": "invalid_params"}
+	if args.has("note") and args["note"] != null and typeof(args["note"]) != TYPE_STRING:
+		return {"ok": false, "reason": "invalid_params"}
+	if args.has("accept") and args["accept"] != null and typeof(args["accept"]) != TYPE_BOOL:
+		return {"ok": false, "reason": "invalid_params"}
+	if args.has("wall_mount") and args["wall_mount"] != null and typeof(args["wall_mount"]) != TYPE_BOOL:
+		return {"ok": false, "reason": "invalid_params"}
+
+	var ref_uid := String(args.get("ref_uid", "")).strip_edges()
+	var clean_note := sanitize_speech_text(String(args.get("note", "")), 80)
+	var cm: Variant = _get_companion_moment(k)
+
+	# Pure-runtime social cues (0 save writes!)
+	if op_s in ["show", "invite", "respond"]:
+		var g_sc := _guard_state_for_verb(cid, "social_cue")
+		if not bool(g_sc.get("ok", false)):
+			return g_sc
+		if op_s == "show":
+			if cid == "clover":
+				var trig_kind := ref_uid if IsleCompanionMomentScript.TRIGGER_KINDS.has(ref_uid) else "woodcraft"
+				var show_payload := {
+					"item_id": ref_uid,
+					"uid": ref_uid,
+					"note": clean_note,
+					"record_photo_fact": false,
+				}
+				var m_res: Dictionary = cm.call("trigger_show_and_tell", k, trig_kind, show_payload, true) as Dictionary
+				if bool(m_res.get("ok", false)):
+					return {
+						"ok": true,
+						"op": "show",
+						"runtime_only": true,
+						"moment": m_res.get("moment", {}),
+						"ref_uid": ref_uid,
+					}
+			var act_s := _find_actor(cid)
+			if act_s != null:
+				if act_s.has_method("play_tool_action"):
+					act_s.call("play_tool_action", "present_item")
+				act_s.show_pixel_bubble("sparkle", "", 2.8)
+			return {
+				"ok": true,
+				"op": "show",
+				"runtime_only": true,
+				"actor": cid,
+				"ref_uid": ref_uid,
+				"note": clean_note,
+			}
+
+		if op_s == "invite":
+			if cid == "clover":
+				var inv_r: Dictionary = cm.call("request_partner_invite", k, "show_and_tell", {
+					"uid": ref_uid,
+					"item_id": ref_uid,
+					"note": clean_note,
+				}) as Dictionary
+				inv_r["op"] = "invite"
+				inv_r["runtime_only"] = true
+				return inv_r
+			var act_i := _find_actor(cid)
+			if act_i != null:
+				act_i.show_pixel_bubble("heart", "", 2.6)
+				act_i.trigger_greet_hop()
+			return {
+				"ok": true,
+				"op": "invite",
+				"runtime_only": true,
+				"from": cid,
+				"to": "clover",
+				"ref_uid": ref_uid,
+				"note": clean_note,
+			}
+
+		# op_s == "respond"
+		if not args.has("accept") or typeof(args["accept"]) != TYPE_BOOL:
+			return {"ok": false, "reason": "invalid_params"}
+		if cid != "starter_uchi":
+			return {"ok": false, "reason": "wrong_role"}
+		var resp_r: Dictionary = cm.call("respond_to_partner_invite", k, ref_uid, bool(args["accept"]), clean_note) as Dictionary
+		resp_r["op"] = "respond"
+		resp_r["runtime_only"] = true
+		return resp_r
+
+	# op_s == "frame_photo": atomic commit with sell_price == 0 and NO "unsellable" tag
+	var ctx := _extract_req_ctx(args)
+	var payload := args.duplicate(true)
+	payload.erase("__req_ctx")
+	var prior := _precheck_persisted_receipt(k.session, cid, "agent_social_cue_frame_photo", ctx, payload)
+	if bool(prior.get("found", false)):
+		return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
+	if cid != "clover":
+		return {"ok": false, "reason": "wrong_role"}
+	var g_fp := _guard_state_for_verb(cid, "social_cue")
+	if not bool(g_fp.get("ok", false)):
+		return g_fp
+	if _is_session_read_only(k):
+		return {"ok": false, "reason": "read_only_session"}
+	var rdy_fp := _require_hero_ready(cid, true)
+	if not bool(rdy_fp.get("ok", false)):
+		return rdy_fp
+	if ref_uid.is_empty() or _has_invalid_path_chars(ref_uid):
+		return {"ok": false, "reason": "invalid_photo_ref"}
+
+	var wall_mount := bool(args.get("wall_mount", false))
+	var p_file := ref_uid if ref_uid.begins_with("user://") else ("%s/%s" % [IslePhotoAlbumModalScript.DEFAULT_PHOTOS_DIR, ref_uid.get_file()])
+	var dt_fp: Dictionary = k.clock.get_datetime() if k.get("clock") != null else {}
+	var photo_meta := {
+		"schema": "mai_valley_photo_v2",
+		"filename": p_file.get_file(),
+		"photo_file": p_file,
+		"local_date": "%04d-%02d-%02d" % [int(dt_fp.get("year", 2026)), int(dt_fp.get("month", 1)), int(dt_fp.get("day", 1))],
+		"local_hm": "%02d:%02d" % [int(dt_fp.get("hour", 10)), int(dt_fp.get("minute", 0))],
+		"island_name": String(k.onboarding.island_name) if k.get("onboarding") != null else "",
+		"subjects": [],
+		"is_duo_shot": false,
+		"site": String(k.interior_stage.site_id) if (k.get("interior_stage") != null and bool(k.interior_stage.get("is_active"))) else "outdoors",
+		"room": String(k.interior_stage.room_id) if (k.get("interior_stage") != null and bool(k.interior_stage.get("is_active"))) else "",
+		"weather": "",
+	}
+	var sidecar_path := p_file.get_basename() + ".json"
+	if FileAccess.file_exists(sidecar_path):
+		var sc_parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(sidecar_path))
+		if sc_parsed is Dictionary:
+			var sc_d := sc_parsed as Dictionary
+			for sk_p in ["schema", "local_date", "local_hm", "island_name", "subjects", "is_duo_shot", "site", "room", "weather"]:
+				if sc_d.has(sk_p):
+					photo_meta[sk_p] = sc_d[sk_p]
+
+	var frame_item := IslePhotoAlbumModalScript.build_keepsake_frame_item(photo_meta, wall_mount)
+	var frame_iid := String(frame_item.get("item_id", IslePhotoAlbumModalScript.FRAME_ITEM_TABLETOP))
+	if k.db == null or not k.db.has_item(frame_iid):
+		return {"ok": false, "reason": "unknown_item"}
+	if int(k.db.get_sell_price(frame_iid)) != 0 or k.db.item_has_tag(frame_iid, "unsellable"):
+		return {"ok": false, "reason": "invalid_keepsake_contract"}
+	var frame_meta: Dictionary = (frame_item.get("meta", {}) as Dictionary).duplicate(true)
+	frame_meta["keepsake"] = true
+	frame_meta.erase("unsellable")
+	if not clean_note.is_empty():
+		frame_meta["caption"] = clean_note
+
+	var fp_res: Dictionary = k.session.commit_op(cid, "agent_social_cue_frame_photo", func() -> Dictionary:
+		var dest := ""
+		if k.pockets != null and bool(k.pockets.can_add(frame_iid, 1, "", frame_meta)):
+			var add_r: Dictionary = k.pockets.add_item(frame_iid, 1, -1, "", frame_meta)
+			if not bool(add_r.get("ok", false)):
+				return add_r
+			dest = "pockets"
+		elif k.home != null and k.home.has_method("can_store_item") and bool(k.home.can_store_item(frame_iid, 1, "", frame_meta, k.db)):
+			k.home.call("_append_or_merge_storage", frame_iid, 1, 0, "", frame_meta, k.db)
+			dest = "home_storage"
+		else:
+			return {"ok": false, "reason": "pocket_and_storage_full"}
+		k.villagers.life.record(k, "keepsake", "装裱了一张纪念相框", {
+			"item_id": frame_iid,
+			"photo_file": p_file,
+			"wall_mount": wall_mount,
+			"delivered_to": dest,
+		}, ["clover"])
+		return {
+			"ok": true,
+			"op": "frame_photo",
+			"item_id": frame_iid,
+			"sell_price": 0,
+			"wall_mount": wall_mount,
+			"delivered_to": dest,
+			"meta": frame_meta.duplicate(true),
+		}
+	, _commit_req_id_for(cid, ctx), payload)
+
+	if bool(fp_res.get("ok", false)) and not bool(fp_res.get("replayed", false)):
+		if k.get("player_actor") != null and is_instance_valid(k.player_actor):
+			k.player_actor.show_pixel_bubble("heart", "", 2.6)
+		if k.get("ui_root") != null:
+			k.ui_root.refresh_all_views()
+	return fp_res
+
+
+func _exec_sketch_studio(cid: String, args: Dictionary) -> Dictionary:
+	## G11 SHARED woodcraft sketch collaboration verb:
+	##   {op: "inspect"|"comment"|"revise"|"craft", sketch_id: String, expected_rev?: int, note?: String, delta?: Dictionary}
+	## - inspect: purely read-only physical telemetry (analyze_sketch_telemetry, 0 save writes).
+	## - comment/revise: optimistic concurrency lock via expected_rev; revise builds non-destructive S0-S7 child (<=2/parent).
+	## - craft: HERO only, validates workbench proximity & real materials.
+	var k := isle_kernel
+	if k == null or k.get("villagers") == null or not k.villagers.manager_only or cid not in ["clover", "starter_uchi"] or k.onboarding.phase != "active":
+		return {"ok": false, "reason": "not_resident"}
+	var ugc: Variant = k.get("ugc_registry")
+	if ugc == null:
+		return {"ok": false, "reason": "ugc_registry_unavailable"}
+	if typeof(args.get("op")) != TYPE_STRING:
+		return {"ok": false, "reason": "invalid_params"}
+	var op_sk := String(args["op"]).strip_edges().to_lower()
+	if not SKETCH_STUDIO_OPS.has(op_sk):
+		return {"ok": false, "reason": "invalid_params"}
+	if args.has("sketch_id") and args["sketch_id"] != null and typeof(args["sketch_id"]) != TYPE_STRING:
+		return {"ok": false, "reason": "invalid_params"}
+	var sketch_id := String(args.get("sketch_id", "")).strip_edges()
+	if op_sk != "inspect" and sketch_id.is_empty():
+		return {"ok": false, "reason": "invalid_params"}
+	var has_exp_rev := args.has("expected_rev") and args["expected_rev"] != null
+	var exp_rev := -1
+	if has_exp_rev:
+		if not _is_int_like(args["expected_rev"]) or int(args["expected_rev"]) < 1:
+			return {"ok": false, "reason": "invalid_params"}
+		exp_rev = int(args["expected_rev"])
+	if args.has("note") and args["note"] != null and typeof(args["note"]) != TYPE_STRING:
+		return {"ok": false, "reason": "invalid_params"}
+	if args.has("delta") and args["delta"] != null and not (args["delta"] is Dictionary):
+		return {"ok": false, "reason": "invalid_params"}
+
+	# 1. Purely read-only physical telemetry (0 save writes, works even in read_only!)
+	if op_sk == "inspect":
+		if sketch_id.is_empty():
+			return {
+				"ok": true,
+				"op": "inspect",
+				"dry_run": true,
+				"sketch_cap": int(ugc.call("get_sketch_cap")),
+				"sketches": ugc.call("list_woodcraft_sketches") as Array,
+			}
+		var sk_i: Dictionary = ugc.call("get_woodcraft_sketch", sketch_id) as Dictionary
+		if sk_i.is_empty():
+			return {"ok": false, "reason": "sketch_not_found"}
+		var telem := IsleCustomWoodcraftScript.analyze_sketch_telemetry(sk_i, k.db)
+		return {
+			"ok": true,
+			"op": "inspect",
+			"dry_run": true,
+			"sketch_id": sketch_id,
+			"rev": maxi(1, int(sk_i.get("rev", 1))),
+			"sketch": sk_i,
+			"child_revisions": ugc.call("list_child_revisions", sketch_id) as Array,
+			"telemetry": telem,
+		}
+
+	var ctx := _extract_req_ctx(args)
+	var payload := args.duplicate(true)
+	payload.erase("__req_ctx")
+	var op_tx := "agent_sketch_studio_" + op_sk
+	var prior := _precheck_persisted_receipt(k.session, cid, op_tx, ctx, payload)
+	if bool(prior.get("found", false)):
+		return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
+	if op_sk == "craft" and cid != "clover":
+		return {"ok": false, "reason": "wrong_role"}
+	var g_sk := _guard_state_for_verb(cid, "sketch_studio")
+	if not bool(g_sk.get("ok", false)):
+		return g_sk
+	if _is_session_read_only(k):
+		return {"ok": false, "reason": "read_only_session"}
+
+	var dk := int(k.clock.get_current_day_key()) if k.get("clock") != null else 0
+	var note_s := String(args.get("note", "")).strip_edges()
+	var delta_in: Dictionary = (args.get("delta", {}) as Dictionary).duplicate(true) if args.get("delta") is Dictionary else {}
+	var author_disp := String(k.onboarding.player_name) if (cid == "clover" and k.get("onboarding") != null) else (String(k.db.get_npc_name(cid)) if k.get("db") != null else cid)
+	var ns_ref: Variant = k.get("nook_stop")
+	var glaze_ok := bool(ns_ref.call("has_woodcraft_glaze_pack")) if (ns_ref != null and ns_ref.has_method("has_woodcraft_glaze_pack")) else false
+
+	# 2. Comment with rev OCC lock
+	if op_sk == "comment":
+		if note_s.is_empty():
+			return {"ok": false, "reason": "empty_critique_note"}
+		var pin_kind := String(delta_in.get("pin_kind", "general")).strip_edges()
+		var pin_ref: Variant = delta_in.get("pin_ref", "")
+		var c_res: Dictionary = k.session.commit_op(cid, op_tx, func() -> Dictionary:
+			var ar: Dictionary = ugc.call("add_sketch_critique_note", sketch_id, cid, note_s, exp_rev, dk, pin_kind, pin_ref) as Dictionary
+			if bool(ar.get("ok", false)):
+				ar["op"] = "comment"
+				k.villagers.life.record(k, "sketch", "为木工草图留下了批注", {"sketch_id": sketch_id, "rev": int(ar.get("rev", 1))}, [cid])
+			return ar
+		, _commit_req_id_for(cid, ctx), payload)
+		if bool(c_res.get("ok", false)) and not bool(c_res.get("replayed", false)) and k.get("ui_root") != null:
+			k.ui_root.refresh_all_views()
+		return c_res
+
+	# 3. Revise: non-destructive child sketch passing S0-S7 (<=2 children/parent) + OCC expected_rev
+	if op_sk == "revise":
+		if has_exp_rev:
+			delta_in["expected_rev"] = exp_rev
+		if not note_s.is_empty() and not delta_in.has("note"):
+			delta_in["note"] = note_s
+		var cat_r := _resolve_valley_catalog(k)
+		var r_res: Dictionary = k.session.commit_op(cid, op_tx, func() -> Dictionary:
+			var rv: Dictionary = IsleCustomWoodcraftScript.revise_sketch(sketch_id, delta_in, cid, ugc, cat_r, dk, k.db, author_disp, glaze_ok)
+			if bool(rv.get("ok", false)):
+				rv["op"] = "revise"
+				k.villagers.life.record(k, "sketch", "为木工草图提交了修订方案", {
+					"parent_sketch_id": sketch_id,
+					"sketch_id": String(rv.get("sketch_id", "")),
+				}, [cid])
+			return rv
+		, _commit_req_id_for(cid, ctx), payload)
+		if bool(r_res.get("ok", false)) and not bool(r_res.get("replayed", false)) and k.get("ui_root") != null:
+			k.ui_root.refresh_all_views()
+		return r_res
+
+	# 4. Craft (HERO only): validates workbench proximity, expected_rev OCC, S0-S7, and real pocket materials
+	var rdy_c := _require_hero_ready(cid, true)
+	if not bool(rdy_c.get("ok", false)):
+		return rdy_c
+	var sk_pre: Dictionary = ugc.call("get_woodcraft_sketch", sketch_id) as Dictionary
+	if sk_pre.is_empty():
+		return {"ok": false, "reason": "sketch_not_found"}
+	if has_exp_rev:
+		var cur_r := maxi(1, int(sk_pre.get("rev", 1)))
+		if cur_r != exp_rev:
+			return {"ok": false, "reason": "sketch_changed", "current_rev": cur_r}
+	var at_wb := _has_nearby_crafting_station(k, "diy")
+	if not at_wb:
+		return {"ok": false, "reason": "station_not_nearby", "required_station": "workbench"}
+	var cat_c := _resolve_valley_catalog(k)
+	var override_nm := String(delta_in.get("name", "")).strip_edges()
+	var cr_res: Dictionary = k.session.commit_op(cid, op_tx, func() -> Dictionary:
+		var cr: Dictionary = IsleCustomWoodcraftScript.craft_sketch_item(
+			sketch_id, ugc, cat_c, k.pockets, k.db, at_wb, "workbench",
+			cid, author_disp, dk, override_nm, false, glaze_ok, k.get("nook_miles")
+		)
+		if bool(cr.get("ok", false)):
+			cr["op"] = "craft"
+			k.villagers.life.record(k, "diy", "按草图制作了「%s」" % String(cr.get("name", "")), {
+				"sketch_id": sketch_id,
+				"item_id": String(cr.get("item_id", "")),
+			}, ["clover"])
+			k.villagers.life.effort(2)
+		return cr
+	, _commit_req_id_for(cid, ctx), payload)
+	if bool(cr_res.get("ok", false)) and not bool(cr_res.get("replayed", false)):
+		var out_iid := String(cr_res.get("item_id", ""))
+		ugc.call("publish_runtime_item", out_iid)
+		if k.get("thumb_baker") != null and k.thumb_baker.has_method("queue_bake_item"):
+			k.thumb_baker.call("queue_bake_item", out_iid, "")
+		if k.get("player_actor") != null and is_instance_valid(k.player_actor):
+			k.play_actor_interaction(k.player_actor, "craft_work", Vector3.ZERO, out_iid, "", "pickup")
+		if k.get("ui_root") != null:
+			k.ui_root.refresh_all_views()
+	return cr_res
+
+
+func _exec_curate_space(cid: String, args: Dictionary) -> Dictionary:
+	## G10/G11 SHARED curation & spatial proposal verb with STRICT per-op role enforcement:
+	##   - set_cabin_theme & advise_renovation: MANAGER (starter_uchi) ONLY
+	##   - propose_room_layout: HERO (clover) ONLY
+	##   - curate_exhibit & admire_exhibit: SHARED (exhibition stored ONLY in ugc_registry.exhibition, never IsleCabin)
+	var k := isle_kernel
+	if k == null or k.get("villagers") == null or not k.villagers.manager_only or cid not in ["clover", "starter_uchi"] or k.onboarding.phase != "active":
+		return {"ok": false, "reason": "not_resident"}
+	var ctx := _extract_req_ctx(args)
+	var req_payload := args.duplicate(true)
+	req_payload.erase("__req_ctx")
+	var prior := _precheck_persisted_receipt(k.session, cid, "agent_curate_space", ctx, req_payload)
+	if bool(prior.get("found", false)):
+		return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
+
+	if typeof(args.get("op")) != TYPE_STRING or not (args.get("payload") is Dictionary):
+		return {"ok": false, "reason": "invalid_params"}
+	var op_cs := String(args["op"]).strip_edges().to_lower()
+	if not CURATE_SPACE_OPS.has(op_cs):
+		return {"ok": false, "reason": "invalid_params"}
+	var pay := (args["payload"] as Dictionary).duplicate(true)
+
+	# STRICT role enforcement per operation
+	if op_cs in ["set_cabin_theme", "advise_renovation"] and cid != "starter_uchi":
+		return {"ok": false, "reason": "wrong_role"}
+	if op_cs == "propose_room_layout" and cid != "clover":
+		return {"ok": false, "reason": "wrong_role"}
+
+	var g_cs := _guard_state_for_verb(cid, "curate_space")
+	if not bool(g_cs.get("ok", false)):
+		return g_cs
+	if _is_session_read_only(k):
+		return {"ok": false, "reason": "read_only_session"}
+
+	var dk := int(k.clock.get_current_day_key()) if k.get("clock") != null else 0
+	var hw_dk := maxi(dk, int(k.clock.get("high_water_day_key"))) if k.get("clock") != null else dk
+
+	match op_cs:
+		"curate_exhibit":
+			var ugc_e: Variant = k.get("ugc_registry")
+			if ugc_e == null:
+				return {"ok": false, "reason": "ugc_registry_unavailable"}
+			var slot_id := String(pay.get("slot_id", "")).strip_edges()
+			if not IsleUgcRegistryScript.is_valid_exhibition_slot(slot_id):
+				return {"ok": false, "reason": "invalid_exhibition_slot"}
+			var sub_act := String(pay.get("action", "place")).strip_edges().to_lower()
+			var containers := {"pockets": k.get("pockets"), "home": k.get("home"), "villagers": k.get("villagers")}
+			if sub_act == "reclaim":
+				var rec_res: Dictionary = k.session.commit_op(cid, "agent_curate_space", func() -> Dictionary:
+					var rr: Dictionary = ugc_e.call("reclaim_exhibit", slot_id, cid, containers, bool(pay.get("prefer_storage", false))) as Dictionary
+					if bool(rr.get("ok", false)):
+						rr["op"] = "curate_exhibit"
+						rr["action"] = "reclaim"
+						k.villagers.life.record(k, "exhibition", "取回了展台展品", {"slot_id": slot_id}, [cid])
+					return rr
+				, _commit_req_id_for(cid, ctx), req_payload)
+				if bool(rec_res.get("ok", false)) and not bool(rec_res.get("replayed", false)) and k.get("ui_root") != null:
+					k.ui_root.refresh_all_views()
+				return rec_res
+			if sub_act != "place":
+				return {"ok": false, "reason": "invalid_params"}
+
+			var title_e := String(pay.get("placard_title", pay.get("title", "")))
+			var note_e := String(pay.get("placard_note", pay.get("note", "")))
+			var dt_e: Dictionary = k.clock.get_datetime() if k.get("clock") != null else {}
+			var season_id_e: String = String(k.clock.call("get_season_id")) if (k.get("clock") != null and k.clock.has_method("get_season_id")) else "spring"
+			var season_key_e := IsleUgcRegistryScript.compute_season_key(int(dt_e.get("year", 2026)), season_id_e)
+			var offline_partner := (cid == "starter_uchi") and not is_resident_ai_online("starter_uchi")
+			var design_id_e := String(pay.get("design_id", "")).strip_edges()
+			if not design_id_e.is_empty():
+				var de_res: Dictionary = k.session.commit_op(cid, "agent_curate_space", func() -> Dictionary:
+					var dr: Dictionary = ugc_e.call(
+						"curate_exhibit_design", slot_id, cid, design_id_e, k.get("designs"),
+						title_e, note_e, dk, season_key_e, offline_partner, k.get("nook_miles"), k.get("wallet")
+					) as Dictionary
+					if bool(dr.get("ok", false)):
+						dr["op"] = "curate_exhibit"
+						k.villagers.life.record(k, "exhibition", "在展架展出了图案「%s」" % String(dr.get("placard_title", "")), {"slot_id": slot_id, "design_id": design_id_e}, [cid])
+					return dr
+				, _commit_req_id_for(cid, ctx), req_payload)
+				if bool(de_res.get("ok", false)) and not bool(de_res.get("replayed", false)) and k.get("ui_root") != null:
+					k.ui_root.refresh_all_views()
+				return de_res
+
+			var src_e := String(pay.get("source", "pocket" if cid == "clover" else "villager_inv")).strip_edges().to_lower()
+			if src_e not in ["pocket", "storage", "villager_inv"]:
+				return {"ok": false, "reason": "invalid_exhibit_source"}
+			var raw_sref: Variant = pay.get("source_ref", pay.get("slot", null))
+			if not _is_int_like(raw_sref):
+				return {"ok": false, "reason": "invalid_params"}
+			var sref_i := int(raw_sref)
+			# Respect Life.protected & equipped slot before escrow move!
+			if src_e == "pocket":
+				if k.get("pockets") == null:
+					return {"ok": false, "reason": "missing_pockets"}
+				var pk_it: Dictionary = k.pockets.get_slot(sref_i)
+				if not pk_it.is_empty() and (Living.Life.protected(pk_it) or sref_i == k.pockets.equipped_slot):
+					return {"ok": false, "reason": "protected"}
+			elif src_e == "storage":
+				if k.get("home") == null or not (k.home.get("storage_items") is Array):
+					return {"ok": false, "reason": "missing_storage"}
+				var st_a: Array = k.home.get("storage_items") as Array
+				if sref_i >= 0 and sref_i < st_a.size() and st_a[sref_i] is Dictionary:
+					if Living.Life.protected(st_a[sref_i] as Dictionary):
+						return {"ok": false, "reason": "protected"}
+			elif src_e == "villager_inv":
+				var ros_e: Dictionary = k.villagers.get("roster") as Dictionary
+				if ros_e.has("starter_uchi") and ros_e["starter_uchi"] is Dictionary:
+					var v_inv: Array = (ros_e["starter_uchi"] as Dictionary).get("inventory", []) as Array
+					if sref_i >= 0 and sref_i < v_inv.size() and v_inv[sref_i] is Dictionary:
+						if Living.Life.protected(v_inv[sref_i] as Dictionary):
+							return {"ok": false, "reason": "protected"}
+
+			var ce_res: Dictionary = k.session.commit_op(cid, "agent_curate_space", func() -> Dictionary:
+				var cr: Dictionary = ugc_e.call(
+					"curate_exhibit_item", slot_id, cid, src_e, sref_i, containers,
+					title_e, note_e, dk, season_key_e, offline_partner, k.get("nook_miles"), k.get("wallet")
+				) as Dictionary
+				if bool(cr.get("ok", false)):
+					cr["op"] = "curate_exhibit"
+					k.villagers.life.record(k, "exhibition", "在展台展出了「%s」" % String(cr.get("placard_title", "")), {
+						"slot_id": slot_id,
+						"item_id": String(cr.get("item_id", "")),
+					}, [cid])
+				return cr
+			, _commit_req_id_for(cid, ctx), req_payload)
+			if bool(ce_res.get("ok", false)) and not bool(ce_res.get("replayed", false)) and k.get("ui_root") != null:
+				k.ui_root.refresh_all_views()
+			return ce_res
+
+		"admire_exhibit":
+			var ugc_a: Variant = k.get("ugc_registry")
+			if ugc_a == null:
+				return {"ok": false, "reason": "ugc_registry_unavailable"}
+			var slot_a := String(pay.get("slot_id", "")).strip_edges()
+			if not IsleUgcRegistryScript.is_valid_exhibition_slot(slot_a):
+				return {"ok": false, "reason": "invalid_exhibition_slot"}
+			var adm_res: Dictionary = k.session.commit_op(cid, "agent_curate_space", func() -> Dictionary:
+				var ar: Dictionary = ugc_a.call("record_exhibit_admire", slot_a, cid) as Dictionary
+				if bool(ar.get("ok", false)):
+					ar["op"] = "admire_exhibit"
+					k.villagers.life.record(k, "exhibition", "欣赏了展台作品「%s」" % String(ar.get("placard_title", "")), {"slot_id": slot_a}, [cid])
+				return ar
+			, _commit_req_id_for(cid, ctx), req_payload)
+			if bool(adm_res.get("ok", false)) and not bool(adm_res.get("replayed", false)):
+				var act_a := _find_actor(cid)
+				if act_a != null:
+					act_a.show_pixel_bubble("sparkle", "", 2.4)
+			return adm_res
+
+		"propose_room_layout":
+			if k.get("home") == null or k.home.get("renovation") == null:
+				return {"ok": false, "reason": "renovation_unavailable"}
+			var rid_p := String(pay.get("room_id", pay.get("room", ""))).strip_edges()
+			if rid_p.is_empty():
+				return {"ok": false, "reason": "invalid_room_id"}
+			var ops_v: Variant = pay.get("ops", [])
+			if not (ops_v is Array):
+				return {"ok": false, "reason": "invalid_params"}
+			var ops_arr := ops_v as Array
+			# Defense-in-depth Life.protected guard across live room items referenced by ops
+			if k.home.rooms.has(rid_p):
+				for op_v in ops_arr:
+					if op_v is Dictionary:
+						var op_d := op_v as Dictionary
+						var u_ref := String(op_d.get("uid", "")).strip_edges()
+						if not u_ref.is_empty():
+							var live_it: Dictionary = k.home.find_room_item(rid_p, u_ref)
+							if not live_it.is_empty() and Living.Life.protected(live_it):
+								return {"ok": false, "reason": "protected_item_in_draft", "uid": u_ref}
+			var title_r := String(pay.get("title", "房间布置草案"))
+			var note_r := String(pay.get("note", ""))
+			var finishes_r: Dictionary = (pay.get("finishes_preview", {}) as Dictionary) if pay.get("finishes_preview") is Dictionary else {}
+			var draft_id_r := String(pay.get("draft_id", "")).strip_edges()
+			var rl_res: Dictionary = k.session.commit_op(cid, "agent_curate_space", func() -> Dictionary:
+				var dr: Dictionary = k.home.renovation.add_room_draft(
+					"clover", rid_p, title_r, note_r, ops_arr, k.home, k.db, finishes_r, k.clock, draft_id_r
+				)
+				if bool(dr.get("ok", false)):
+					dr["op"] = "propose_room_layout"
+					var rd_rec: Dictionary = dr.get("room_draft", {}) as Dictionary
+					k.villagers.life.record(k, "renovation_draft", "提交了房间布置草案「%s」" % String(rd_rec.get("title", title_r)), {
+						"room_id": rid_p,
+						"room_draft_id": String(rd_rec.get("id", "")),
+					}, ["clover"])
+				return dr
+			, _commit_req_id_for(cid, ctx), req_payload)
+			if bool(rl_res.get("ok", false)) and not bool(rl_res.get("replayed", false)) and k.get("ui_root") != null:
+				k.ui_root.refresh_all_views()
+			return rl_res
+
+		"advise_renovation":
+			if k.get("home") == null or k.home.get("renovation") == null:
+				return {"ok": false, "reason": "renovation_unavailable"}
+			var draft_id_a := String(pay.get("draft_id", "")).strip_edges()
+			var target_a := String(pay.get("target", "exterior")).strip_edges()
+			var note_a := String(pay.get("note", ""))
+			var keep_locks_a: Array = (pay.get("keep_locks", []) as Array) if pay.get("keep_locks") is Array else []
+			if draft_id_a.is_empty():
+				return {"ok": false, "reason": "invalid_params"}
+			var adv_res: Dictionary = k.session.commit_op(cid, "agent_curate_space", func() -> Dictionary:
+				var pr: Dictionary = k.home.renovation.add_draft_critique_pin(
+					"starter_uchi", draft_id_a, target_a, note_a, keep_locks_a, k.clock
+				)
+				if bool(pr.get("ok", false)):
+					pr["op"] = "advise_renovation"
+					k.villagers.life.record(k, "renovation_advise", "为改建草案留下了参考建议", {
+						"draft_id": draft_id_a,
+						"target": target_a,
+					}, ["starter_uchi"])
+				return pr
+			, _commit_req_id_for(cid, ctx), req_payload)
+			if bool(adv_res.get("ok", false)) and not bool(adv_res.get("replayed", false)) and k.get("ui_root") != null:
+				k.ui_root.refresh_all_views()
+			return adv_res
+
+		"set_cabin_theme":
+			var cab_t: Variant = k.villagers.get("cabin")
+			if cab_t == null:
+				return {"ok": false, "reason": "cabin_unavailable"}
+			var shop_occ: bool = bool(k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")) and String(k.interior_stage.get("site_id")) == String(k.Cabin.SITE))
+			if shop_occ:
+				return {"ok": false, "reason": "shop_occupied"}
+			var is_lake_t := k.get("tile_map") != null and bool(k.tile_map.call("is_lake"))
+			var th_res: Dictionary = k.session.commit_op(cid, "agent_curate_space", func() -> Dictionary:
+				if cab_t.has_method("sync_biome"):
+					cab_t.call("sync_biome", is_lake_t)
+				var tr: Dictionary = cab_t.call("set_active_theme", pay, hw_dk, shop_occ, "starter_uchi") as Dictionary
+				if bool(tr.get("ok", false)):
+					tr["op"] = "set_cabin_theme"
+					var at_d: Dictionary = tr.get("active_theme", {}) as Dictionary
+					k.villagers.life.record(k, "manage", "布置了小屋主题快闪「%s」" % String(at_d.get("title", "")), {
+						"theme_id": String(at_d.get("id", "")),
+					}, ["starter_uchi"])
+				return tr
+			, _commit_req_id_for(cid, ctx), req_payload)
+			if bool(th_res.get("ok", false)) and not bool(th_res.get("replayed", false)):
+				if k.get("ui_root") != null:
+					k.CabinUi.refresh(k)
+					k.ui_root.refresh_all_views()
+			return th_res
+
+	return {"ok": false, "reason": "invalid_params"}
 
 
 func is_resident_ai_online(vid: String) -> bool:

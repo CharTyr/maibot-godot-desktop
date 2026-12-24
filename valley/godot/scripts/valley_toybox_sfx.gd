@@ -45,6 +45,12 @@ const PENTATONIC_HZ: Array[float] = [
 ]
 
 const MELODY_PHRASES: Array[int] = [0, 2, 3, 4, 5, 4, 3, 2, 1, 2, 4, 3, 0, 1, 2, 0]
+const PENTATONIC_SEMITONES: Array[int] = [0, 2, 4, 7, 9, 12, 14, 16]
+const GYROID_OUTDOOR_NEAR_M: float = 3.5
+const GYROID_OUTDOOR_FAR_M: float = 14.0
+const RAINDROP_CHIME_ROOT_HZ: float = 523.25
+const RAINDROP_CHIME_BASE_DB: float = -14.0
+const PENTATONIC_PIANO_ROOT_HZ: float = 261.63
 
 const _POOL_SIZE_SFX: int = 14
 const _POOL_SIZE_FOOTSTEP: int = 12
@@ -74,6 +80,7 @@ static var _step_cooldown_epoch: int = 1
 static var _last_chirp_ms_by_id: Dictionary = {}
 static var _cached_host_ref: WeakRef = null
 static var _last_footstep_event: Dictionary = {}
+static var _last_gyroid_event: Dictionary = {}
 
 
 static func _resolve_host_node(ctx: Node) -> Node:
@@ -1028,15 +1035,43 @@ static func _get_or_build_gyroid_root_wav(canonical_timbre: String, root_hz: flo
 	return wav
 
 
+static func get_last_gyroid_event() -> Dictionary:
+	return _last_gyroid_event.duplicate(true)
+
+
+static func _resolve_music_or_sfx_bus(bus_name: String) -> String:
+	var req := bus_name.strip_edges()
+	if not req.is_empty() and AudioServer.get_bus_index(req) >= 0:
+		return req
+	if AudioServer.get_bus_index("Music") >= 0:
+		return "Music"
+	return "SFX"
+
+
+static func _companion_focus_duck_db(target_bus: String) -> float:
+	# SFX bus is already ducked -7.5 dB by ValleyPocketUiTheme when window is unfocused;
+	# mirror that gentle companion ducking on Music-bus diegetic voices so unfocused windows stay calm.
+	if target_bus == "Music" and UI.is_background_companion_mode():
+		return -7.5
+	return 0.0
+
+
 static func play_gyroid_percussion(
 	timbre: String,
 	hz: float,
 	ctx: Node,
 	vol_offset_db: float = 0.0,
-	bus_name: String = "Music"
+	bus_name: String = "Music",
+	world_pos: Vector3 = Vector3.INF
 ) -> void:
 	## M7 Procedural Musical Gyroid Ensemble Synthesizer (9 distinct warm pixel timbres).
+	## Routes through "Music" bus by default (inheriting 2800 Hz doorway LPF & companion focus ducking)
+	## with outdoor camera-distance attenuation <= 14.0m when world_pos is finite.
 	if ctx == null or not ctx.is_inside_tree() or _is_explicitly_muted(ctx) or not UI._is_audio_enabled(ctx):
+		return
+	var far_m: float = 11.0 if UI.is_background_companion_mode() else GYROID_OUTDOOR_FAR_M
+	var spatial_db := compute_spatial_atten_db(world_pos, ctx, GYROID_OUTDOOR_NEAR_M, far_m)
+	if spatial_db <= -900.0:
 		return
 	var clean_t := timbre.strip_edges().to_lower()
 	var canonical_t := clean_t if _GYROID_ROOT_HZ.has(clean_t) else "_default"
@@ -1046,9 +1081,158 @@ static func play_gyroid_percussion(
 	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
 	if pl == null:
 		return
-	var target_bus := bus_name if (not bus_name.is_empty() and AudioServer.get_bus_index(bus_name) >= 0) else "SFX"
+	var target_bus := _resolve_music_or_sfx_bus(bus_name)
+	var final_db := -9.0 + vol_offset_db + spatial_db + _companion_focus_duck_db(target_bus)
 	pl.bus = target_bus
 	pl.stream = _get_or_build_gyroid_root_wav(canonical_t, root_hz)
 	pl.pitch_scale = clampf(f0 / root_hz, 0.75, 1.35) if canonical_t == "shaker" else clampf(f0 / root_hz, 0.25, 4.0)
-	pl.volume_db = -9.0 + vol_offset_db
+	pl.volume_db = final_db
+	_last_gyroid_event = {
+		"timbre": canonical_t,
+		"hz": f0,
+		"bus": target_bus,
+		"volume_db": final_db,
+		"spatial_db": spatial_db,
+		"world_pos": world_pos,
+	}
 	pl.play()
+
+
+static func _get_or_build_raindrop_chime_wav() -> AudioStreamWAV:
+	var cache_key := "raindrop_chime_root"
+	var existing := _wav_cache.get(cache_key, null) as AudioStreamWAV
+	if existing != null:
+		return existing
+	var dur: float = 0.44
+	var n: int = int(float(SAMPLE_RATE) * dur)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var f0: float = RAINDROP_CHIME_ROOT_HZ
+	for i in range(n):
+		var t: float = float(i) * inv_sr
+		var rel: float = clampf((dur - t) / 0.032, 0.0, 1.0)
+		var env1: float = minf(1.0, t / 0.008) * exp(-t * 9.5)
+		var s: float = (sin(TAU * f0 * t) * 0.78 + sin(TAU * f0 * 2.0 * t) * 0.14 * exp(-t * 14.0)) * env1
+		if t >= 0.095:
+			var t2: float = t - 0.095
+			var env2: float = minf(1.0, t2 / 0.010) * exp(-t2 * 10.5)
+			s += (sin(TAU * f0 * 1.5 * t2) * 0.76 + sin(TAU * f0 * 3.0 * t2) * 0.08) * env2 * 0.42
+		buf[i] = clampf(s * 0.26 * rel, -0.85, 0.85)
+	var wav := _pack_pcm(buf)
+	_wav_cache[cache_key] = wav
+	return wav
+
+
+static func play_raindrop_chime_echo(
+	freq_hz: float = RAINDROP_CHIME_ROOT_HZ,
+	ctx: Node = null,
+	world_pos: Vector3 = Vector3.INF,
+	vol_offset_db: float = 0.0,
+	bus_name: String = "Music"
+) -> bool:
+	## Subtle -14 dB raindrop chime echo helper, strictly active when the window is focused.
+	if UI.is_background_companion_mode():
+		return false
+	if ctx == null or not ctx.is_inside_tree() or _is_explicitly_muted(ctx) or not UI._is_audio_enabled(ctx):
+		return false
+	var spatial_db := compute_spatial_atten_db(world_pos, ctx, 4.0, GYROID_OUTDOOR_FAR_M)
+	if spatial_db <= -900.0:
+		return false
+	var now_ms: int = Time.get_ticks_msec()
+	var prev_ms: int = int(_last_play_ms.get("__raindrop_chime__", -999))
+	if now_ms - prev_ms < 220:
+		return false
+	_last_play_ms["__raindrop_chime__"] = now_ms
+
+	UI.ensure_audio_buses()
+	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
+	if pl == null:
+		return false
+	var target_bus := _resolve_music_or_sfx_bus(bus_name)
+	var target_hz := clampf(freq_hz if (is_finite(freq_hz) and freq_hz > 40.0) else RAINDROP_CHIME_ROOT_HZ, 220.0, 1480.0)
+	pl.bus = target_bus
+	pl.stream = _get_or_build_raindrop_chime_wav()
+	pl.pitch_scale = clampf(target_hz / RAINDROP_CHIME_ROOT_HZ, 0.42, 2.8)
+	pl.volume_db = RAINDROP_CHIME_BASE_DB + vol_offset_db + spatial_db
+	pl.play()
+	return true
+
+
+static func compute_pentatonic_hz(root_hz: float, semitone_offset: int) -> float:
+	## Quantizes a pentatonic semitone offset above root_hz into a warm playable frequency.
+	var base := clampf(root_hz if (is_finite(root_hz) and root_hz > 20.0) else PENTATONIC_PIANO_ROOT_HZ, 110.0, 660.0)
+	return clampf(base * pow(2.0, float(semitone_offset) / 12.0), 82.0, 1800.0)
+
+
+static func _get_or_build_pentatonic_piano_root_wav() -> AudioStreamWAV:
+	var cache_key := "pentatonic_piano_root"
+	var existing := _wav_cache.get(cache_key, null) as AudioStreamWAV
+	if existing != null:
+		return existing
+	var wav := _build_instrument_note_wav("piano", PENTATONIC_PIANO_ROOT_HZ)
+	_wav_cache[cache_key] = wav
+	return wav
+
+
+static func play_pentatonic_voice(
+	instrument_id: String,
+	root_hz: float,
+	semitone_offset: int,
+	ctx: Node,
+	world_pos: Vector3 = Vector3.INF,
+	vol_offset_db: float = 0.0,
+	bus_name: String = "Music"
+) -> float:
+	## Plays a quantized pentatonic instrument note from root_hz + semitone_offset.
+	## Returns the quantized frequency in Hz (or 0.0 when suppressed/muted).
+	var hz := compute_pentatonic_hz(root_hz, semitone_offset)
+	if ctx == null or not ctx.is_inside_tree() or _is_explicitly_muted(ctx) or not UI._is_audio_enabled(ctx):
+		return 0.0
+	var far_m: float = 11.0 if UI.is_background_companion_mode() else GYROID_OUTDOOR_FAR_M
+	var spatial_db := compute_spatial_atten_db(world_pos, ctx, 4.0, far_m)
+	if spatial_db <= -900.0:
+		return 0.0
+	UI.ensure_audio_buses()
+	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
+	if pl == null:
+		return 0.0
+
+	var target_bus := _resolve_music_or_sfx_bus(bus_name)
+	var bid := instrument_id.strip_edges().to_lower()
+	var voice_wav: AudioStreamWAV = null
+	var voice_root_hz: float = PENTATONIC_PIANO_ROOT_HZ
+	var base_db: float = -9.5
+
+	if "guitar" in bid or "ukulele" in bid or "harp" in bid or "lute" in bid or "banjo" in bid:
+		var is_bass := hz < 220.0
+		voice_wav = _get_or_build_guitar_root_wav(is_bass)
+		voice_root_hz = _GUITAR_ROOT_BASS_HZ if is_bass else _GUITAR_ROOT_MELODY_HZ
+		base_db = -7.5 if is_bass else -6.8
+	elif "marimba" in bid or "xylophone" in bid or "kalimba" in bid or "noteblock" in bid:
+		voice_root_hz = float(_GYROID_ROOT_HZ["marimba"])
+		voice_wav = _get_or_build_gyroid_root_wav("marimba", voice_root_hz)
+		base_db = -8.5
+	elif "ocarina" in bid or "flute" in bid or "panpipe" in bid:
+		voice_root_hz = float(_GYROID_ROOT_HZ["ocarina_hoot"])
+		voice_wav = _get_or_build_gyroid_root_wav("ocarina_hoot", voice_root_hz)
+		base_db = -9.0
+	elif "bell" in bid or "chime" in bid or "celesta" in bid or "music_box" in bid:
+		voice_root_hz = float(_GYROID_ROOT_HZ["brass_bell"])
+		voice_wav = _get_or_build_gyroid_root_wav("brass_bell", voice_root_hz)
+		base_db = -9.5
+	elif "drum" in bid or "bongo" in bid or "taiko" in bid:
+		voice_root_hz = float(_GYROID_ROOT_HZ["woodblock"])
+		voice_wav = _get_or_build_gyroid_root_wav("woodblock", voice_root_hz)
+		base_db = -8.5
+	else:
+		voice_root_hz = PENTATONIC_PIANO_ROOT_HZ
+		voice_wav = _get_or_build_pentatonic_piano_root_wav()
+		base_db = -9.5
+
+	pl.bus = target_bus
+	pl.stream = voice_wav
+	pl.pitch_scale = clampf(hz / maxf(20.0, voice_root_hz), 0.25, 4.0)
+	pl.volume_db = base_db + vol_offset_db + spatial_db + _companion_focus_duck_db(target_bus)
+	pl.play()
+	return hz

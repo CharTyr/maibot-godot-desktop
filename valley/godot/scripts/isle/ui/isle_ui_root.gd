@@ -8,6 +8,7 @@ const IsleHudScript = preload("res://scripts/isle/ui/isle_hud.gd")
 const IsleWorldBubbleOverlayScript = preload("res://scripts/isle/ui/isle_world_bubble_overlay.gd")
 const IsleDialogueBoxScript = preload("res://scripts/isle/ui/isle_dialogue_box.gd")
 const IsleContextMenuScript = preload("res://scripts/isle/ui/isle_context_menu.gd")
+const IslePentatonicBarScript = preload("res://scripts/isle/ui/isle_pentatonic_bar.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 const MODAL_DEFS: Dictionary = {
@@ -50,6 +51,13 @@ const MODAL_DEFS: Dictionary = {
 signal interact_requested()
 signal nearby_entry_selected(index: int, anchor_screen_pos: Vector2)
 signal world_context_action_selected(action: Dictionary)
+signal context_dining_action_selected(action_id: String, payload: Dictionary)
+signal context_music_action_selected(action_id: String, payload: Dictionary)
+signal context_custom_midi_pick_requested(payload: Dictionary)
+signal context_habitat_action_selected(action_id: String, payload: Dictionary)
+signal context_exhibition_action_selected(action_id: String, payload: Dictionary)
+signal pentatonic_note_played(hz: float, actor_pos: Vector3)
+signal pentatonic_bar_closed()
 signal recenter_camera_requested()
 signal offscreen_indicator_requested()
 signal pocket_action_requested(action: String, slot_idx: int, extra: Dictionary)
@@ -96,9 +104,13 @@ signal enter_interior_decor_requested()
 signal exit_interior_requested()
 signal interior_op_requested(op: Dictionary)
 signal interior_room_switch_requested(room_id: String)
+signal room_draft_apply_requested(draft_id: String, draft: Dictionary)
+signal room_draft_discard_requested(draft_id: String)
 signal mailbox_mark_read_requested(mail_id: String)
 signal mailbox_claim_requested(mail_id: String)
 signal camera_photo_saved(photo_path: String)
+signal camera_polaroid_captured(photo_info: Dictionary)
+signal photo_frame_requested(frame_item: Dictionary)
 signal capture_bubbles_suppressed(suppressed: bool)
 signal town_hall_save_tune_requested(notes: Array)
 signal town_hall_save_flag_requested(pixels: PackedInt32Array)
@@ -114,6 +126,7 @@ signal gift_picker_opened(vid: String)
 signal gift_picker_closed(vid: String)
 signal villager_recruit_requested(vid: String)
 signal airport_depart_tour_requested()
+signal airport_depart_route_requested(route: Dictionary)
 signal event_start_derby_requested(kind: String)
 signal event_redeem_swag_requested(kind: String)
 signal event_empty_box_requested(kind: String, mode: String)
@@ -171,6 +184,7 @@ signal onboarding_return_to_saves_requested()
 
 var hud: IsleHudScript
 var world_bubble_overlay: IsleWorldBubbleOverlayScript
+var pentatonic_bar: IslePentatonicBarScript
 var context_menu: IsleContextMenuScript
 var dialogue: IsleDialogueBoxScript
 var room_wipe_rect: ColorRect
@@ -340,6 +354,39 @@ func handle_terraforming_bar_click(screen_pos: Vector2) -> bool:
 	return tb != null and bool(tb.handle_click(screen_to_ui(screen_pos)))
 
 
+func open_pentatonic_bar(
+	instrument_id: String,
+	actor_pos: Vector3 = Vector3.INF,
+	label: String = "",
+	root_hz: float = -1.0,
+	sequencer: Node = null
+) -> void:
+	_ensure_built()
+	close_context_menu()
+	if pentatonic_bar != null:
+		pentatonic_bar.open_for_instrument(instrument_id, actor_pos, label, root_hz, sequencer)
+
+
+func close_pentatonic_bar() -> void:
+	if pentatonic_bar != null and pentatonic_bar.is_active:
+		pentatonic_bar.close_bar()
+
+
+func is_pentatonic_bar_open() -> bool:
+	return pentatonic_bar != null and pentatonic_bar.is_active
+
+
+func is_pentatonic_bar_hit(screen_pos: Vector2) -> bool:
+	return pentatonic_bar != null and pentatonic_bar.hit_test_point(screen_to_ui(screen_pos))
+
+
+func set_camera_capture_context(provider: Callable) -> void:
+	_ctx["camera_capture_ctx_fn"] = provider
+	var cm = _peek_modal("camera_mode")
+	if cm != null and cm.has_method("bind_capture_context"):
+		cm.call("bind_capture_context", provider)
+
+
 func get_initial_quality_mode() -> String:
 	var sm = _peek_modal("settings_modal")
 	if sm != null:
@@ -380,6 +427,9 @@ func set_player_actor_ref(actor_ref: Variant) -> void:
 	var pm_a = _peek_modal("passport_modal")
 	if pm_a != null and pm_a.has_method("setup_extended"):
 		pm_a.call("setup_extended", null, null, null, null, actor_ref, null)
+	var cm_a = _peek_modal("camera_mode")
+	if cm_a != null and cm_a.has_method("bind_scene_refs"):
+		cm_a.call("bind_scene_refs", actor_ref, _ctx.get("world_props"), _ctx.get("stage"))
 
 
 func set_live_player_portrait(p_tex: Texture2D, base_rec: Dictionary) -> void:
@@ -493,7 +543,7 @@ func _sync_viewport_sizes() -> void:
 	if ui_blit_rect != null:
 		ui_blit_rect.position = Vector2.ZERO
 		ui_blit_rect.size = Vector2(float(vp_w * ui_pixel_scale), float(vp_h * ui_pixel_scale))
-	for c in [world_bubble_overlay, hud, context_menu, dialogue, room_wipe_rect]:
+	for c in [world_bubble_overlay, hud, pentatonic_bar, context_menu, dialogue, room_wipe_rect]:
 		_apply_ctrl_rect(c, vis_sz)
 	for k in _modals.keys():
 		_apply_ctrl_rect(_modals[k], vis_sz)
@@ -647,9 +697,26 @@ func _ensure_built() -> void:
 	ui_sub_viewport.add_child(hud)
 	_bind_idle_process_gate(hud)
 
+	# Lightweight non-modal floating instrument overlay (NEVER registered in MODAL_DEFS!)
+	pentatonic_bar = IslePentatonicBarScript.new()
+	pentatonic_bar.name = "IslePentatonicBar"
+	pentatonic_bar.note_played.connect(func(hz: float, actor_pos: Vector3) -> void: pentatonic_note_played.emit(hz, actor_pos))
+	pentatonic_bar.closed.connect(func() -> void: pentatonic_bar_closed.emit())
+	ui_sub_viewport.add_child(pentatonic_bar)
+
 	context_menu = IsleContextMenuScript.new()
 	context_menu.name = "IsleContextMenu"
-	context_menu.action_selected.connect(func(act: Dictionary) -> void: world_context_action_selected.emit(act))
+	context_menu.dining_action_selected.connect(func(aid: String, payload: Dictionary) -> void: context_dining_action_selected.emit(aid, payload))
+	context_menu.music_action_selected.connect(func(aid: String, payload: Dictionary) -> void: context_music_action_selected.emit(aid, payload))
+	context_menu.custom_midi_pick_requested.connect(func(payload: Dictionary) -> void: context_custom_midi_pick_requested.emit(payload))
+	context_menu.habitat_action_selected.connect(func(aid: String, payload: Dictionary) -> void: context_habitat_action_selected.emit(aid, payload))
+	context_menu.exhibition_action_selected.connect(func(aid: String, payload: Dictionary) -> void: context_exhibition_action_selected.emit(aid, payload))
+	context_menu.action_selected.connect(func(act: Dictionary) -> void:
+		var grp := String(act.get("pill_group", ""))
+		if grp in ["g1_dining", "g1_show_and_tell", "g3_gyroid", "g3_jukebox", "g3_instrument", "g5_habitat", "g10_exhibition"]:
+			return
+		world_context_action_selected.emit(act)
+	)
 	ui_sub_viewport.add_child(context_menu)
 
 	dialogue = IsleDialogueBoxScript.new()
@@ -701,6 +768,8 @@ func _reorder_ui_layers() -> void:
 	var tb = _peek_modal("terraforming_bar")
 	if tb != null and tb.get_parent() == ui_sub_viewport:
 		ordered.append(tb)
+	if pentatonic_bar != null and pentatonic_bar.get_parent() == ui_sub_viewport:
+		ordered.append(pentatonic_bar)
 	for k in _modals.keys():
 		if k == "terraforming_bar":
 			continue
@@ -760,6 +829,10 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 		"decor_ui":
 			m.interior_op_requested.connect(func(op: Dictionary) -> void: interior_op_requested.emit(op))
 			m.room_switch_requested.connect(func(rid: String) -> void: interior_room_switch_requested.emit(rid))
+			if m.has_signal("room_draft_apply_requested"):
+				m.room_draft_apply_requested.connect(func(did: String, dr: Dictionary) -> void: room_draft_apply_requested.emit(did, dr))
+			if m.has_signal("room_draft_discard_requested"):
+				m.room_draft_discard_requested.connect(func(did: String) -> void: room_draft_discard_requested.emit(did))
 			m.closed.connect(func() -> void:
 				_sync_hud_modal_flags()
 				decor_session_closed.emit()
@@ -807,6 +880,8 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.closed.connect(_sync_hud_modal_flags)
 		"photo_album_modal":
 			m.closed.connect(_sync_hud_modal_flags)
+			if m.has_signal("photo_frame_requested"):
+				m.photo_frame_requested.connect(func(fi: Dictionary) -> void: photo_frame_requested.emit(fi))
 			if m.has_signal("photo_exported"):
 				m.photo_exported.connect(func(ep: String, ok: bool) -> void:
 					if ok:
@@ -842,6 +917,8 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.closed.connect(_sync_hud_modal_flags)
 		"camera_mode":
 			m.photo_saved.connect(func(pp: String) -> void: camera_photo_saved.emit(pp))
+			if m.has_signal("polaroid_captured"):
+				m.polaroid_captured.connect(func(pi: Dictionary) -> void: camera_polaroid_captured.emit(pi))
 			m.lighting_preview_requested.connect(func(pi: int) -> void: camera_lighting_preview_requested.emit(pi))
 			m.pose_requested.connect(func() -> void: camera_pose_requested.emit())
 			m.open_album_requested.connect(func() -> void: open_photo_album())
@@ -897,6 +974,8 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			)
 		"airport_modal":
 			m.depart_tour_requested.connect(func() -> void: airport_depart_tour_requested.emit())
+			if m.has_signal("depart_route_requested"):
+				m.depart_route_requested.connect(func(rt: Dictionary) -> void: airport_depart_route_requested.emit(rt))
 			m.return_home_requested.connect(func() -> void: airport_return_home_requested.emit())
 			m.closed.connect(_sync_hud_modal_flags)
 		"tailor_modal":
@@ -1101,7 +1180,7 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.setup(_ctx.get("db"), _ctx.get("pockets"), _ctx.get("thumb_baker"))
 		"airport_modal":
 			if _ctx.has("mystery_tour"):
-				m.setup(_ctx.get("pockets"), _ctx.get("mystery_tour"), _ctx.get("villagers"))
+				m.setup(_ctx.get("pockets"), _ctx.get("mystery_tour"), _ctx.get("villagers"), _ctx.get("tile_map"), _ctx.get("clock"), int(_ctx.get("world_seed", 0)))
 		"settings_modal":
 			if _ctx.has("villagers"):
 				m.setup(_ctx.get("gateway"), _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"), _ctx.get("maibot_companion"))
@@ -1133,6 +1212,12 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 		"camera_mode":
 			if _ctx.has("cam_rig"):
 				m.setup(_ctx.get("cam_rig"), _ctx.get("onboarding"), _ctx.get("clock"), hud)
+			if m.has_method("bind_scene_refs"):
+				m.call("bind_scene_refs", _ctx.get("actor"), _ctx.get("world_props"), _ctx.get("stage"))
+			if _ctx.has("camera_capture_ctx_fn") and m.has_method("bind_capture_context"):
+				var ccb: Variant = _ctx.get("camera_capture_ctx_fn")
+				if ccb is Callable and (ccb as Callable).is_valid():
+					m.call("bind_capture_context", ccb)
 		"renovation_modal":
 			if _ctx.has("kernel"):
 				m.setup(_ctx.get("kernel"), _ctx.get("catalog"))
@@ -1389,6 +1474,8 @@ func close_all_modals(immediate: bool = false) -> void:
 	if context_menu != null:
 		context_menu.close_menu()
 		context_menu.clear_hover_hint()
+	if pentatonic_bar != null and pentatonic_bar.is_active:
+		pentatonic_bar.close_bar()
 	if dialogue != null and dialogue.is_open:
 		dialogue.close_dialogue("")
 	for k in _modals.keys():
@@ -1619,6 +1706,8 @@ func open_gift_picker(vid: String, disp_name: String) -> void:
 
 func open_airport() -> void:
 	close_all_modals(true)
+	if airport_modal.has_method("set_expedition_context"):
+		airport_modal.call("set_expedition_context", _ctx.get("tile_map"), _ctx.get("clock"), int(_ctx.get("world_seed", 0)))
 	airport_modal.open_modal()
 	_animate_modal_open_if_idle(airport_modal, 0.185)
 	_sync_hud_modal_flags()
@@ -1635,6 +1724,12 @@ func open_decor_mode() -> void:
 
 func open_camera_mode() -> void:
 	close_all_modals(true)
+	if camera_mode.has_method("bind_scene_refs"):
+		camera_mode.call("bind_scene_refs", _ctx.get("actor"), _ctx.get("world_props"), _ctx.get("stage"))
+	if _ctx.has("camera_capture_ctx_fn") and camera_mode.has_method("bind_capture_context"):
+		var ccb_o: Variant = _ctx.get("camera_capture_ctx_fn")
+		if ccb_o is Callable and (ccb_o as Callable).is_valid():
+			camera_mode.call("bind_capture_context", ccb_o)
 	camera_mode.open_mode()
 	_sync_hud_modal_flags()
 
@@ -1937,6 +2032,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			elif is_modal_open("terraforming_bar"):
 				terraform_exit_requested.emit()
+				_play_close_sfx()
+				get_viewport().set_input_as_handled()
+			elif is_pentatonic_bar_open():
+				close_pentatonic_bar()
 				_play_close_sfx()
 				get_viewport().set_input_as_handled()
 		KEY_TAB, KEY_I, KEY_B:

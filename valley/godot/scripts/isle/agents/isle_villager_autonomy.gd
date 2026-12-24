@@ -108,6 +108,15 @@ var _last_villagers: Variant = null
 var _last_tile_map: IsleTileMapScript = null
 var _last_is_raining: bool = false
 var _last_hour_f: float = 10.0
+var co_focus_serene: bool = false # G2 Pomodoro Co-Focus serenity flag (pure runtime; suppresses noisy RPS/sync-dance)
+
+
+func set_co_focus_serene(active: bool) -> void:
+	co_focus_serene = active
+
+
+func is_co_focus_serene() -> bool:
+	return co_focus_serene
 
 
 func bind_world_context(
@@ -144,6 +153,7 @@ func reset_runtime() -> void:
 	_last_tile_map = null
 	_last_is_raining = false
 	_last_hour_f = 10.0
+	co_focus_serene = false
 
 
 static func _prio_for(owner: String) -> int:
@@ -1723,7 +1733,7 @@ func tick(
 				actor.end_driven_control()
 				var erng := IsleRngScript.for_stream(world_seed, "enc_%s_%d" % [cid, int(_tick_accum * 10.0)], day_key * 24 + posmod(clock_hour, 24))
 				var duo_started := false
-				if not _last_is_raining and get_owner("clover") == "autonomy" and on_duo_game_player.is_valid() and d_pl_sq >= 0.95 * 0.95 and not p_actor.is_seated_or_seating():
+				if not co_focus_serene and not _last_is_raining and get_owner("clover") == "autonomy" and on_duo_game_player.is_valid() and d_pl_sq >= 0.95 * 0.95 and not p_actor.is_seated_or_seating():
 					var eroll := erng.randf()
 					if eroll < 0.24:
 						var clover_wins := erng.randf() < 0.5
@@ -2081,8 +2091,9 @@ func tick(
 						actor.play_tool_action("chin_think_eureka", g_face)
 						actor.show_pixel_bubble("question", "", 2.3)
 					elif act_id_a == "music_listen":
-						actor.play_tool_action("sync_happy_dance", g_face)
-						actor.show_pixel_bubble("music", "", 2.4)
+						actor.play_tool_action("hum_sway" if co_focus_serene else "sync_happy_dance", g_face)
+						if not co_focus_serene:
+							actor.show_pixel_bubble("music", "", 2.4)
 					elif act_id_a == "fish_bank":
 						if g_face.is_finite():
 							actor.look_at_curiosity(g_face, 3.4, false)
@@ -2244,7 +2255,7 @@ func _tick_seated_partner_micro_life(
 	var spid := String(p.get("seat_pid", ""))
 	var sprop := String(p.get("seat_prop", ""))
 	var co_with_hero := (p_actor != null and is_instance_valid(p_actor) and not spid.is_empty() and p_actor.occupied_socket_uid.begins_with(spid + ":"))
-	p["seat_micro_cd"] = mrng.randf_range(4.6, 7.8) if co_with_hero else mrng.randf_range(5.8, 9.8)
+	p["seat_micro_cd"] = mrng.randf_range(14.0, 22.0) if co_focus_serene else (mrng.randf_range(4.6, 7.8) if co_with_hero else mrng.randf_range(5.8, 9.8))
 	if co_with_hero:
 		# Side-by-Side Bench Duet: share warm glances, staggered sips & dangling legs!
 		actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 2.8, true)
@@ -2293,7 +2304,7 @@ func _tick_idle_partner_micro_life(
 		p["idle_micro_cd"] = cd
 		return
 	var irng := IsleRngScript.for_stream(world_seed, "idle_micro_%s_%d" % [cid, int(_tick_accum * 10.0)], clock_hour)
-	p["idle_micro_cd"] = irng.randf_range(4.2, 7.4)
+	p["idle_micro_cd"] = irng.randf_range(14.0, 22.0) if co_focus_serene else irng.randf_range(4.2, 7.4)
 	if p_actor != null and is_instance_valid(p_actor) and actor.current_anchor_pos.distance_to(p_actor.current_anchor_pos) <= 5.0:
 		actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 2.6, true)
 	var act_id := String((p.get("activity", {}) as Dictionary).get("id", ""))
@@ -2302,6 +2313,9 @@ func _tick_idle_partner_micro_life(
 		if cf_p.is_finite():
 			actor.play_tool_action("warm_hands" if irng.randf() < 0.65 else "hum_sway", cf_p)
 			return
+	if co_focus_serene:
+		actor.play_tool_action("sky_gaze_wish" if (_last_is_raining or clock_hour >= 19 or clock_hour < 5) else "hum_sway")
+		return
 	var chilly_p := _last_is_raining or clock_hour >= 21 or clock_hour < 6
 	var temp_p := Quirks.resolve_temperament(_last_villagers, cid)
 	if chilly_p and irng.randf() < 0.20:

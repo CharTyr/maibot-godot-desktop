@@ -64,6 +64,8 @@ var _ramp_by_idx: Dictionary = {} # cell_idx -> ramp Dictionary (O(1) lookup, ze
 var _ramp_approach_cells: Dictionary = {} # cell_idx -> ramp_key (ramp + top/bottom approach cells)
 var _building_footprint_cells: Dictionary = {} # cell_idx -> Array[String] of building pids
 var _building_porch2_cells: Dictionary = {} # cell_idx -> Array[String] of building pids (footprint + 2-tile south porch)
+var _runtime_blocked_cells: Dictionary = {} # key (String) -> Vector2i; pure runtime obstacle cells (never serialized)
+var _runtime_blocked_by_idx: Dictionary = {} # cell_idx (int) -> true; O(1) lookup for get_walkable_land & IsleTileNav
 var terrain_revision: int = 0
 var nav_revision: int = 0 # Monotonic across clear(); bumped on terrain/blocking placement/ramp/bridge edits
 var semantic_revision: int = 0 # Monotonic across clear(); bumped on path_arr & non-blocking flora edits
@@ -131,6 +133,8 @@ func clear() -> void:
 	_building_apron_cells.clear()
 	_building_footprint_cells.clear()
 	_building_porch2_cells.clear()
+	_runtime_blocked_cells.clear()
+	_runtime_blocked_by_idx.clear()
 	reset_epoch += 1
 	terrain_revision = 0
 	nav_revision += 1
@@ -708,6 +712,8 @@ func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = f
 					return false
 				if _ground_by_cell.has(ci) and (ignore_pid.is_empty() or String(_ground_by_cell[ci]) != ignore_pid):
 					return false
+				if is_runtime_blocked_cell(tx, tz):
+					return false
 				if is_building_doorway_or_apron_cell(tx, tz, ignore_pid):
 					return false
 	return true
@@ -912,6 +918,48 @@ func is_gatehouse_cell(cx: int, cz: int) -> bool:
 	return absi(cx - dock.x) <= 1 and cz >= dock.y - 3 and cz < dock.y
 
 
+func _rebuild_runtime_blocked_index() -> void:
+	_runtime_blocked_by_idx.clear()
+	for cv in _runtime_blocked_cells.values():
+		if cv is Vector2i:
+			var c := cv as Vector2i
+			if in_bounds(c.x, c.y):
+				_runtime_blocked_by_idx[idx(c.x, c.y)] = true
+
+
+func set_runtime_blocked_cell(key: String, cell: Vector2i) -> void:
+	## Registers or moves a pure-runtime solid obstacle cell (e.g. G10 PlazaCommunityEasel) so
+	## IsleTileNav & get_walkable_land stay 100% consistent with 3D StaticBody3D colliders without affecting save v8.
+	if key.is_empty():
+		return
+	var had_prev := _runtime_blocked_cells.has(key)
+	var prev_c: Vector2i = (_runtime_blocked_cells[key] as Vector2i) if had_prev else Vector2i(-1, -1)
+	var valid_next := in_bounds(cell.x, cell.y)
+	if had_prev and valid_next and prev_c == cell:
+		return
+	if not had_prev and not valid_next:
+		return
+	if valid_next:
+		_runtime_blocked_cells[key] = cell
+	else:
+		_runtime_blocked_cells.erase(key)
+	_rebuild_runtime_blocked_index()
+	if had_prev and in_bounds(prev_c.x, prev_c.y):
+		_mark_nav_dirty_rect(prev_c.x, prev_c.y, prev_c.x, prev_c.y)
+	if valid_next:
+		_mark_nav_dirty_rect(cell.x, cell.y, cell.x, cell.y)
+
+
+func clear_runtime_blocked_cell(key: String) -> void:
+	set_runtime_blocked_cell(key, Vector2i(-1, -1))
+
+
+func is_runtime_blocked_cell(cx: int, cz: int) -> bool:
+	if _runtime_blocked_by_idx.is_empty() or not in_bounds(cx, cz):
+		return false
+	return _runtime_blocked_by_idx.has(idx(cx, cz))
+
+
 func get_walkable_land(cx: int, cz: int) -> bool:
 	if not in_bounds(cx, cz) or is_boundary_ridge(cx, cz) or is_plaza_landmark_cell(cx, cz):
 		return false
@@ -919,7 +967,7 @@ func get_walkable_land(cx: int, cz: int) -> bool:
 		return true
 	if is_water_cell(cx, cz):
 		return false
-	if is_cell_blocked_by_placement(cx, cz):
+	if is_cell_blocked_by_placement(cx, cz) or is_runtime_blocked_cell(cx, cz):
 		return false
 	return true
 

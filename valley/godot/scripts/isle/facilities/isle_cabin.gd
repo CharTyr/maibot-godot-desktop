@@ -47,6 +47,78 @@ var rooms := {
 }
 const BOAT_CAPACITY := 24
 const STORAGE_CAPACITY := 160
+const LAYOUT_VERSION := 4
+const THEME_MIN_DAYS := 3
+const THEME_MAX_DAYS := 5
+const THEME_DEFAULT_DAYS := 4
+const THEME_COOLDOWN_DAYS := 3
+const THEME_MIN_SKUS := 4
+const THEME_MAX_SKUS := 12
+
+const VALID_THEME_REQUEST_TAGS: Array[String] = [
+	"study", "garden", "cozy_night", "autumn_wear", "music_lounge", "bakery", "evening_wear", "harbor",
+]
+
+# 8 biome- & season-aware curated Pop-Up Partner Themes (100% real 191-SKU supply, canonical fixed G pricing).
+const CABIN_THEME_PRESETS: Array[Dictionary] = [
+	{
+		"id": "rainy_reading_nook",
+		"title": "雨窗读诗角",
+		"biome": "any",
+		"mood_tag": "study",
+		"featured_skus": ["furn_bookshelf", "furn_armchair_coral", "furn_floor_lamp", "furn_tea_set", "furn_desk_lamp", "coat_school", "glasses_round", "beret_clover", "music_song_03"],
+	},
+	{
+		"id": "lakeside_botanical",
+		"title": "湖岸花房集",
+		"biome": "any",
+		"preferred_biome": "lake",
+		"mood_tag": "garden",
+		"featured_skus": ["furn_potting_bench", "furn_garden_planter_box", "furn_hydrangea_bush", "furn_terracotta_flowerpot", "dress_sundress", "hat_straw", "pin_daisy", "seed_lily_red", "seed_hyacinth_red"],
+	},
+	{
+		"id": "harbor_atelier",
+		"title": "港湾晴蓝集",
+		"biome": "island",
+		"mood_tag": "harbor",
+		"featured_skus": ["rug_harbor_mosaic", "furn_artist_easel_canvas", "wetsuit_stripe", "top_sailor", "coat_marina", "hat_straw", "fruit_coconut"],
+	},
+	{
+		"id": "vinyl_tea_salon",
+		"title": "暖夜黑胶馆",
+		"biome": "any",
+		"mood_tag": "music_lounge",
+		"featured_skus": ["furn_record_player", "furn_piano_upright", "furn_plush_sofa", "furn_coffee_table_set", "music_song_01", "music_song_02", "dress_lady", "coat_check", "shoes_maryjane"],
+	},
+	{
+		"id": "bakery_morning",
+		"title": "黄油烘焙坊",
+		"biome": "any",
+		"mood_tag": "bakery",
+		"featured_skus": ["furn_bakery_display_case", "furn_kitchen_island_bar", "furn_kitchen_stove", "furn_retro_fridge", "furn_dining_table", "dress_maid", "start_wheat", "start_pumpkin"],
+	},
+	{
+		"id": "woodcraft_porch",
+		"title": "原木门廊周",
+		"biome": "any",
+		"mood_tag": "cozy_night",
+		"featured_skus": ["furn_window_daybed_bench", "furn_garden_bench", "furn_wooden_trunk", "furn_wood_streetlamp", "hoodie_casual", "pants_wide", "back_backpack", "sapling_hardwood", "sapling_cedar"],
+	},
+	{
+		"id": "starlight_velvet",
+		"title": "星夜礼服橱窗",
+		"biome": "any",
+		"mood_tag": "evening_wear",
+		"featured_skus": ["furn_piano_bench_velvet", "furn_folding_screen_3panel", "furn_vanity_mirror_desk", "dress_starcat", "dress_silver_rose", "hat_starcat", "back_cape", "pin_star"],
+	},
+	{
+		"id": "harvest_kitchen",
+		"title": "丰收菜园季",
+		"biome": "any",
+		"mood_tag": "autumn_wear",
+		"featured_skus": ["furn_hutch_china_cabinet", "furn_picnic_basket", "furn_wooden_table", "furn_ceramic_vase", "vest_shirt", "skirt_pleated", "start_tomato", "start_carrot", "start_potato"],
+	},
+]
 # Each group fits every anchor in that group. Other fixtures keep their original range.
 const FURNITURE_GROUPS := [
 	["furn_writing_desk", "furn_piano_upright", "furn_hutch_china_cabinet", "furn_plush_sofa", "furn_clawfoot_bathtub", "furn_folding_screen_3panel",
@@ -112,6 +184,11 @@ var orders: Array = []
 var known: Array = []
 var serial := 0
 var is_lake := false
+var active_theme: Dictionary = {} # {id, title, tagline, author, start_day, end_day, featured_skus, banner_design_id, browsed_stamped}
+var theme_request: Dictionary = {} # Non-binding player mood chip: {tag, note, day}
+var last_theme_start_day: int = 0
+var last_theme_end_day: int = 0
+var themes_visited_count: int = 0
 
 
 func _issue() -> String:
@@ -161,10 +238,227 @@ func choices(department: String, index: int) -> Array:
 func open_for_business(day: int, p_is_lake: bool = false) -> void:
 	is_lake = p_is_lake
 	last_rotation = day
+	active_theme = {}
+	theme_request = {}
+	last_theme_start_day = 0
+	last_theme_end_day = 0
+	themes_visited_count = 0
 	# Starter stock is issued only when founding a new settlement.
 	for id in ["furn_clawfoot_bathtub", "furn_potting_bench", "furn_kitchen_island_bar", "furn_piano_bench_velvet",
 			"furn_camp_stool", "wetsuit_stripe", "shoes_canvas", "canvas_cap", "fruit_peach"]:
 		warehouse[_issue()] = ("dress_scholar" if (is_lake and id == "wetsuit_stripe") else id)
+
+
+static func _sanitize_theme_text(raw: String, max_len: int) -> String:
+	var s := raw.strip_edges()
+	var out := ""
+	for i in range(s.length()):
+		var code := s.unicode_at(i)
+		if code < 32 or code == 127:
+			continue
+		if (code >= 0x202A and code <= 0x202E) or (code >= 0x2066 and code <= 0x2069):
+			continue
+		out += s.substr(i, 1)
+		if out.length() >= max_len:
+			break
+	return out.strip_edges()
+
+
+func sync_biome(p_is_lake: bool) -> void:
+	is_lake = p_is_lake
+	if is_lake and not active_theme.is_empty():
+		var skus_v: Variant = active_theme.get("featured_skus", [])
+		if skus_v is Array:
+			var filtered: Array = []
+			for sv in (skus_v as Array):
+				var sid := String(sv)
+				if sid != "wetsuit_stripe" and supply.has(sid):
+					filtered.append(sid)
+			if filtered.size() < THEME_MIN_SKUS or String(active_theme.get("id", "")) == "harbor_atelier":
+				active_theme = {}
+			else:
+				active_theme["featured_skus"] = filtered
+	if is_lake and String(theme_request.get("tag", "")) == "harbor":
+		theme_request = {}
+
+
+func get_available_theme_presets() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for p in CABIN_THEME_PRESETS:
+		if is_lake and String(p.get("biome", "any")) == "island":
+			continue
+		out.append(p.duplicate(true))
+	return out
+
+
+func is_theme_active_on(day: int) -> bool:
+	if active_theme.is_empty():
+		return false
+	var sd := int(active_theme.get("start_day", 0))
+	var ed := int(active_theme.get("end_day", -1))
+	return sd > 0 and day >= sd and day <= ed
+
+
+func is_featured_sku(item_id: String, day: int = -1) -> bool:
+	if active_theme.is_empty():
+		return false
+	if day >= 0 and not is_theme_active_on(day):
+		return false
+	if is_lake and item_id == "wetsuit_stripe":
+		return false
+	var skus_v: Variant = active_theme.get("featured_skus", [])
+	return skus_v is Array and (skus_v as Array).has(item_id)
+
+
+func _active_theme_featured_set(day: int) -> Dictionary:
+	var out: Dictionary = {}
+	if not is_theme_active_on(day):
+		return out
+	var skus_v: Variant = active_theme.get("featured_skus", [])
+	if skus_v is Array:
+		for sv in (skus_v as Array):
+			var sid := String(sv)
+			if _is_allowed_supply(sid):
+				out[sid] = true
+	return out
+
+
+func set_theme_request(tag: String, note: String = "", day: int = 0) -> Dictionary:
+	## Non-binding player mood chip for Partner Cabin Pop-Up curation (NEVER directly mutates stock/theme!).
+	var clean_tag := tag.strip_edges().to_lower()
+	if not VALID_THEME_REQUEST_TAGS.has(clean_tag):
+		return {"ok": false, "reason": "invalid_theme_tag"}
+	if is_lake and clean_tag == "harbor":
+		return {"ok": false, "reason": "biome_unavailable"}
+	var clean_note := _sanitize_theme_text(note, 60)
+	theme_request = {
+		"tag": clean_tag,
+		"note": clean_note,
+		"day": maxi(0, day),
+	}
+	return {"ok": true, "theme_request": theme_request.duplicate(true)}
+
+
+func clear_theme_request() -> void:
+	theme_request = {}
+
+
+func set_active_theme(params: Dictionary, day: int, shop_occupied: bool = false, author: String = "starter_uchi") -> Dictionary:
+	## Sets a 3-5 day Pop-Up Partner Theme (enforces shop_occupied lock, biome wetsuit filter,
+	## 191-SKU supply membership, cooldown >= 3 days, offline zero-prose tagline, and 100% canonical fixed G pricing).
+	if shop_occupied:
+		return {"ok": false, "reason": "shop_occupied"}
+	if day <= 0:
+		return {"ok": false, "reason": "invalid_day"}
+	var clean_author := "local" if author == "local" else "starter_uchi"
+	if last_theme_start_day > 0 and day < last_theme_start_day + THEME_COOLDOWN_DAYS:
+		return {"ok": false, "reason": "theme_cooldown", "next_day": last_theme_start_day + THEME_COOLDOWN_DAYS}
+
+	var preset_id := String(params.get("theme_id", "")).strip_edges()
+	var preset_match: Dictionary = {}
+	if not preset_id.is_empty():
+		for p in CABIN_THEME_PRESETS:
+			if String(p["id"]) == preset_id:
+				if is_lake and String(p.get("biome", "any")) == "island":
+					return {"ok": false, "reason": "biome_unavailable"}
+				preset_match = p
+				break
+
+	var duration := int(params.get("duration_days", THEME_DEFAULT_DAYS))
+	if duration < THEME_MIN_DAYS or duration > THEME_MAX_DAYS:
+		return {"ok": false, "reason": "invalid_duration"}
+
+	var raw_skus: Variant = params.get("featured_skus", preset_match.get("featured_skus", []))
+	if not (raw_skus is Array):
+		return {"ok": false, "reason": "invalid_featured_skus"}
+	var clean_skus: Array[String] = []
+	for sv in (raw_skus as Array):
+		var sid := String(sv).strip_edges()
+		if sid.is_empty():
+			continue
+		if is_lake and sid == "wetsuit_stripe":
+			return {"ok": false, "reason": "lake_wetsuit_forbidden", "item_id": sid}
+		if not supply.has(sid):
+			return {"ok": false, "reason": "invalid_supply", "item_id": sid}
+		if not clean_skus.has(sid):
+			clean_skus.append(sid)
+	if clean_skus.size() < THEME_MIN_SKUS or clean_skus.size() > THEME_MAX_SKUS:
+		return {"ok": false, "reason": "invalid_featured_sku_count"}
+
+	var raw_title := String(params.get("title", preset_match.get("title", "")))
+	var clean_title := _sanitize_theme_text(raw_title, 14)
+	if clean_title.is_empty():
+		return {"ok": false, "reason": "empty_theme_title"}
+	var clean_tagline := "" if clean_author == "local" else _sanitize_theme_text(String(params.get("tagline", "")), 36)
+	var clean_id := _sanitize_theme_text(preset_id if not preset_id.is_empty() else ("custom_%d" % day), 32)
+	if clean_id.is_empty():
+		clean_id = "custom_%d" % day
+	var banner_did := _sanitize_theme_text(String(params.get("banner_design_id", "")), 32)
+
+	active_theme = {
+		"id": clean_id,
+		"title": clean_title,
+		"tagline": clean_tagline,
+		"author": clean_author,
+		"start_day": day,
+		"end_day": day + duration - 1,
+		"featured_skus": clean_skus,
+		"banner_design_id": banner_did,
+		"browsed_stamped": false,
+	}
+	last_theme_start_day = day
+	return {"ok": true, "active_theme": active_theme.duplicate(true)}
+
+
+func mark_theme_browsed(day: int, nook_miles: Variant = null) -> Dictionary:
+	## Records first browse of an active Pop-Up Theme (increments `cabin_themes_visited` stamp stat; ZERO G!).
+	if not is_theme_active_on(day):
+		return {"ok": false, "reason": "no_active_theme", "stamped": false, "themes_visited_count": themes_visited_count}
+	if bool(active_theme.get("browsed_stamped", false)):
+		return {"ok": true, "stamped": false, "theme_id": String(active_theme.get("id", "")), "themes_visited_count": themes_visited_count}
+	active_theme["browsed_stamped"] = true
+	themes_visited_count += 1
+	if nook_miles != null and nook_miles.has_method("record_stat"):
+		nook_miles.call("record_stat", "cabin_themes_visited", 1)
+	return {
+		"ok": true,
+		"stamped": true,
+		"theme_id": String(active_theme.get("id", "")),
+		"themes_visited_count": themes_visited_count,
+	}
+
+
+func _maybe_advance_offline_theme(day: int, seed_value: int) -> void:
+	## Deterministic offline 4-day Pop-Up Theme cadence (with 3-day breather, zero prose, biome-filtered).
+	if not active_theme.is_empty():
+		var ed := int(active_theme.get("end_day", 0))
+		if day > ed:
+			last_theme_end_day = maxi(last_theme_end_day, ed)
+			active_theme = {}
+		else:
+			return
+	if last_theme_end_day > 0 and day < last_theme_end_day + THEME_COOLDOWN_DAYS:
+		return
+	var presets := get_available_theme_presets()
+	if presets.is_empty():
+		return
+	var chosen: Dictionary = {}
+	var req_tag := String(theme_request.get("tag", ""))
+	if not req_tag.is_empty():
+		for p in presets:
+			if String(p.get("mood_tag", "")) == req_tag:
+				chosen = p
+				break
+	if chosen.is_empty():
+		var idx: int = posmod(Rng.hash_seed(seed_value, "cabin_popup_theme", day, "lake" if is_lake else "island"), presets.size())
+		chosen = presets[idx]
+	set_active_theme({
+		"theme_id": String(chosen["id"]),
+		"title": String(chosen["title"]),
+		"tagline": "",
+		"featured_skus": (chosen["featured_skus"] as Array).duplicate(),
+		"duration_days": THEME_DEFAULT_DAYS,
+	}, day, false, "local")
 
 
 func sales_room(id: String) -> String:
@@ -310,7 +604,9 @@ func manager_view() -> Dictionary:
 			fixtures[dept].append({"slot": i, "item_id": id, "stock_id": stock.get(id, ""),
 				"accepts": choices(dept, i).duplicate()})
 	return {"fixtures": fixtures, "warehouse": warehouse.duplicate(), "capacity": STORAGE_CAPACITY,
-		"storage_free": storage_free(), "boat_free": boat_free(), "quantities": quantities.duplicate()}
+		"storage_free": storage_free(), "boat_free": boat_free(), "quantities": quantities.duplicate(),
+		"active_theme": active_theme.duplicate(true), "theme_request": theme_request.duplicate(true),
+		"themes_visited_count": themes_visited_count}
 
 
 # expected_uid protects a freshly changed display from commands based on stale observations.
@@ -372,6 +668,8 @@ func _rotate(day: int, seed_value: int) -> void:
 			if not uid.is_empty() and arrange(dept, i, "", uid, day).ok:
 				ready.erase(uid)
 				changed[id] = true
+	var featured := _active_theme_featured_set(day)
+	var theme_start := int(active_theme.get("start_day", 0)) if not featured.is_empty() else 0
 	for dept in ROTATE:
 		var candidates := []
 		for uid in ready:
@@ -379,9 +677,15 @@ func _rotate(day: int, seed_value: int) -> void:
 			if is_lake and id == "wetsuit_stripe":
 				continue
 			if supply[id] == dept and not stock.has(id):
-				candidates.append({"id": id, "uid": uid, "last": int(last_shown.get(id, 0)),
+				var last_d := int(last_shown.get(id, 0))
+				var theme_boost := featured.has(id) and last_d < theme_start
+				candidates.append({"id": id, "uid": uid, "last": last_d, "boost": theme_boost,
 					"tie": Rng.hash_seed(seed_value, "cabin_goods", day, uid)})
-		candidates.sort_custom(func(a, b): return a.last < b.last if a.last != b.last else a.tie < b.tie)
+		candidates.sort_custom(func(a, b):
+			if a.boost != b.boost:
+				return a.boost
+			return a.last < b.last if a.last != b.last else a.tie < b.tie
+		)
 		var remaining: int = ROTATE[dept]
 		for candidate in candidates:
 			if remaining == 0:
@@ -413,13 +717,18 @@ func _procure(day: int, seed_value: int) -> void:
 		for id in rooms[dept]:
 			if catalog_uid(id).is_empty() and not inbound.has(id):
 				request_stock(id, day)
+	var featured := _active_theme_featured_set(day)
 	var missing := []
 	for id in supply:
 		if is_lake and id == "wetsuit_stripe":
 			continue
 		if catalog_uid(id).is_empty() and not inbound.has(id):
-			missing.append({"id": id, "rank": Rng.hash_seed(seed_value, "cabin_buy", day, id)})
-	missing.sort_custom(func(a, b): return a.rank < b.rank)
+			missing.append({"id": id, "feat": featured.has(id), "rank": Rng.hash_seed(seed_value, "cabin_buy", day, id)})
+	missing.sort_custom(func(a, b):
+		if a.feat != b.feat:
+			return a.feat
+		return a.rank < b.rank
+	)
 	var batch_cap := 5 if last_procurement == 0 else 10
 	for entry in missing.slice(0, batch_cap):
 		if boat_free() <= 6 or storage_free() <= 6:
@@ -428,7 +737,9 @@ func _procure(day: int, seed_value: int) -> void:
 	last_procurement = day
 
 
-func manage(day: int, seed_value: int) -> Dictionary:
+func manage(day: int, seed_value: int, shop_occupied: bool = false) -> Dictionary:
+	if shop_occupied:
+		return {"ok": false, "reason": "shop_occupied"}
 	# A handoff can happen after the daily assortment was chosen. Service only sold slots.
 	if day == last_rotation:
 		for id in pending_sales:
@@ -442,6 +753,9 @@ func manage(day: int, seed_value: int) -> Dictionary:
 			else:
 				arrange(dept, index, "", uid, day)
 	pending_sales.clear()
+	# Advance offline Pop-Up Partner Theme strictly on forward rotation days (preserves deterministic opening day & rollback immunity).
+	if day > last_rotation:
+		_maybe_advance_offline_theme(day, seed_value)
 	# Order sold-through lines before a rotating display can replace their shelf labels.
 	if day > last_procurement:
 		_procure(day, seed_value)
@@ -749,15 +1063,23 @@ static func sell(k: Node, slot: int, expected: Dictionary, automatic: bool, harv
 
 
 func to_dict() -> Dictionary:
-	return {"layout_version": 3, "stock": stock, "inbound": inbound, "quantities": quantities,
+	return {"layout_version": LAYOUT_VERSION, "stock": stock, "inbound": inbound, "quantities": quantities,
 		"orders": orders, "known": known, "serial": serial, "rooms": rooms, "warehouse": warehouse,
 		"last_rotation": last_rotation, "last_procurement": last_procurement, "last_shown": last_shown,
-		"pending_sales": pending_sales, "is_lake": is_lake}.duplicate(true)
+		"pending_sales": pending_sales, "is_lake": is_lake,
+		"active_theme": active_theme, "theme_request": theme_request,
+		"last_theme_start_day": last_theme_start_day, "last_theme_end_day": last_theme_end_day,
+		"themes_visited_count": themes_visited_count}.duplicate(true)
 
 
 func from_dict(d: Dictionary) -> void:
 	serial = -1
 	is_lake = false
+	active_theme = {}
+	theme_request = {}
+	last_theme_start_day = 0
+	last_theme_end_day = 0
+	themes_visited_count = 0
 	if not (_positive_int(d.get("serial")) and _positive_int(d.get("layout_version", 1))
 			and d.get("stock") is Dictionary and d.get("orders") is Array
 			and d.get("known") is Array and d.get("inbound") is Dictionary):
@@ -775,7 +1097,7 @@ func from_dict(d: Dictionary) -> void:
 	last_shown = {}
 	last_rotation = 0
 	last_procurement = 0
-	if version == 3:
+	if version in [3, 4]:
 		if not (d.get("rooms") is Dictionary and d.get("warehouse") is Dictionary and d.get("quantities") is Dictionary and d.get("last_shown") is Dictionary
 				and d.get("pending_sales", []) is Array and _nonnegative_int(d.get("last_rotation")) and _nonnegative_int(d.get("last_procurement"))):
 			serial = -1
@@ -788,6 +1110,60 @@ func from_dict(d: Dictionary) -> void:
 		last_rotation = int(d.get("last_rotation", -1))
 		last_procurement = int(d.get("last_procurement", -1))
 		is_lake = bool(d.get("is_lake", false))
+		# Normalize JSON floats in integer-valued maps so to_dict() roundtrips cleanly.
+		for k_in in inbound.keys():
+			if _positive_int(inbound[k_in]):
+				inbound[k_in] = int(inbound[k_in])
+		for k_q in quantities.keys():
+			if _positive_int(quantities[k_q]):
+				quantities[k_q] = int(quantities[k_q])
+		for k_ls in last_shown.keys():
+			if _positive_int(last_shown[k_ls]):
+				last_shown[k_ls] = int(last_shown[k_ls])
+		if version == 4:
+			var at_v: Variant = d.get("active_theme", {})
+			var tr_v: Variant = d.get("theme_request", {})
+			if not (at_v is Dictionary and tr_v is Dictionary
+					and _nonnegative_int(d.get("last_theme_start_day", 0))
+					and _nonnegative_int(d.get("last_theme_end_day", 0))
+					and _nonnegative_int(d.get("themes_visited_count", 0))):
+				serial = -1
+				return
+			last_theme_start_day = int(d.get("last_theme_start_day", 0))
+			last_theme_end_day = int(d.get("last_theme_end_day", 0))
+			themes_visited_count = int(d.get("themes_visited_count", 0))
+			var at_d := at_v as Dictionary
+			if not at_d.is_empty():
+				if not (_positive_int(at_d.get("start_day")) and _positive_int(at_d.get("end_day")) and at_d.get("featured_skus") is Array):
+					serial = -1
+					return
+				var skus_norm: Array[String] = []
+				for sv in (at_d["featured_skus"] as Array):
+					if not (sv is String):
+						serial = -1
+						return
+					skus_norm.append(String(sv))
+				active_theme = {
+					"id": String(at_d.get("id", "")),
+					"title": String(at_d.get("title", "")),
+					"tagline": String(at_d.get("tagline", "")),
+					"author": String(at_d.get("author", "local")),
+					"start_day": int(at_d["start_day"]),
+					"end_day": int(at_d["end_day"]),
+					"featured_skus": skus_norm,
+					"banner_design_id": String(at_d.get("banner_design_id", "")),
+					"browsed_stamped": bool(at_d.get("browsed_stamped", false)),
+				}
+			var tr_d := tr_v as Dictionary
+			if not tr_d.is_empty():
+				if not (tr_d.get("tag") is String and _nonnegative_int(tr_d.get("day", 0))):
+					serial = -1
+					return
+				theme_request = {
+					"tag": String(tr_d["tag"]),
+					"note": String(tr_d.get("note", "")),
+					"day": int(tr_d.get("day", 0)),
+				}
 
 	elif version in [1, 2]:
 		for id in inbound:
@@ -930,6 +1306,51 @@ func valid() -> bool:
 		if not order is Dictionary or not known.has(order.get("id")) or not _positive_int(order.get("due")) or not _valid_uid(order.get("uid"), uids):
 			return false
 		if order.has("dye") and (not _nonnegative_int(order.get("dye")) or int(order.get("dye")) >= Closet.Maker.DYES.size()):
+			return false
+	if not (_nonnegative_int(last_theme_start_day) and _nonnegative_int(last_theme_end_day) and _nonnegative_int(themes_visited_count)):
+		return false
+	if not active_theme.is_empty():
+		var t_title: Variant = active_theme.get("title", "")
+		var t_tag: Variant = active_theme.get("tagline", "")
+		var t_auth: Variant = active_theme.get("author", "")
+		var t_sd: Variant = active_theme.get("start_day", 0)
+		var t_ed: Variant = active_theme.get("end_day", 0)
+		var t_skus: Variant = active_theme.get("featured_skus", null)
+		if not (t_title is String and t_tag is String and t_auth is String and _positive_int(t_sd) and _positive_int(t_ed) and t_skus is Array):
+			return false
+		var title_s := String(t_title)
+		var tag_s := String(t_tag)
+		var auth_s := String(t_auth)
+		if title_s.is_empty() or title_s.length() > 14 or tag_s.length() > 36:
+			return false
+		if not (auth_s in ["local", "starter_uchi"]):
+			return false
+		if auth_s == "local" and not tag_s.is_empty():
+			return false
+		var dur_d := int(t_ed) - int(t_sd) + 1
+		if dur_d < THEME_MIN_DAYS or dur_d > THEME_MAX_DAYS:
+			return false
+		var skus_a := t_skus as Array
+		if skus_a.size() < THEME_MIN_SKUS or skus_a.size() > THEME_MAX_SKUS:
+			return false
+		var seen_f: Dictionary = {}
+		for fv in skus_a:
+			if not (fv is String):
+				return false
+			var fs := String(fv)
+			if seen_f.has(fs) or not _is_allowed_supply(fs):
+				return false
+			seen_f[fs] = true
+	if not theme_request.is_empty():
+		var r_tag: Variant = theme_request.get("tag", "")
+		var r_note: Variant = theme_request.get("note", "")
+		var r_day: Variant = theme_request.get("day", -1)
+		if not (r_tag is String and r_note is String and _nonnegative_int(r_day)):
+			return false
+		var r_tag_s := String(r_tag)
+		if not VALID_THEME_REQUEST_TAGS.has(r_tag_s) or String(r_note).length() > 60:
+			return false
+		if is_lake and r_tag_s == "harbor":
 			return false
 	return true
 

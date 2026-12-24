@@ -963,6 +963,153 @@
         "food_flour": 1
       },
       "chef_pack": true
+    },
+    {
+      "id": "cook_kelp_dashi",
+      "name": "昆布清鲜高汤",
+      "output": "dish_kelp_dashi",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "sea_wakame_kelp": 1,
+        "crop_carrot": 1
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "cook_sea_grape_salad",
+      "name": "海葡萄鲜蔬沙拉",
+      "output": "dish_sea_grape_salad",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "sea_grapes": 1,
+        "crop_tomato": 1
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "cook_lake_lotus_stew",
+      "name": "静湖莲香炖鱼锅",
+      "output": "dish_lake_lotus_stew",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "fish_lotus_carp": 1,
+        "crop_carrot": 1,
+        "crop_potato": 1
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "cook_chanterelle_risotto",
+      "name": "鸡油菌奶油烩饭",
+      "output": "dish_chanterelle_risotto",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "forage_chanterelle": 2,
+        "crop_wheat": 2
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "cook_berry_coconut_parfait",
+      "name": "野莓椰乳芭菲",
+      "output": "dish_berry_coconut_parfait",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "forage_wild_berry": 2,
+        "fruit_coconut": 1,
+        "food_sugar": 1
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "cook_pumpkin_gnocchi",
+      "name": "四色南瓜面疙瘩",
+      "output": "dish_pumpkin_gnocchi",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "food_flour": 1,
+        "crop_pumpkin_orange": 1,
+        "crop_pumpkin_yellow": 1,
+        "crop_pumpkin_white": 1,
+        "crop_pumpkin_green": 1
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "cook_rose_floral_tea",
+      "name": "玫瑰花香暖茶",
+      "output": "dish_rose_floral_tea",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "flower_rose_red": 2,
+        "food_sugar": 1
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "cook_mum_herbal_tea",
+      "name": "金菊舒心草本茶",
+      "output": "dish_mum_herbal_tea",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "flower_mum_yellow": 2,
+        "food_brown_sugar": 1
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "cook_hyacinth_bloom_tea",
+      "name": "风信子清露花茶",
+      "output": "dish_hyacinth_bloom_tea",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "flower_hyacinth_white": 2,
+        "food_sugar": 1
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "cook_valley_surf_turf_pie",
+      "name": "山谷海陆酥皮派",
+      "output": "dish_valley_surf_turf_pie",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "food_flour": 2,
+        "ing_fresh_fish_fillet": 1,
+        "ing_fresh_seafood_meat": 1,
+        "crop_potato": 1
+      },
+      "chef_pack": false
     }
   ],
   "gyroids": {
@@ -3403,6 +3550,233 @@
       "edible_stamina": 5,
       "icon": "cooking_pot",
       "color": "#EFE2C4",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_kelp_dashi": {
+      "id": "dish_kelp_dashi",
+      "name": "昆布清鲜高汤",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "durability_max": 0,
+      "sell_price": 1900,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#5C8E68",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible",
+        "ocean"
+      ]
+    },
+    "dish_sea_grape_salad": {
+      "id": "dish_sea_grape_salad",
+      "name": "海葡萄鲜蔬沙拉",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "durability_max": 0,
+      "sell_price": 2500,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#6EB866",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible",
+        "ocean"
+      ]
+    },
+    "dish_lake_lotus_stew": {
+      "id": "dish_lake_lotus_stew",
+      "name": "静湖莲香炖鱼锅",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "durability_max": 0,
+      "sell_price": 6600,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#72A898",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible",
+        "lake"
+      ]
+    },
+    "dish_chanterelle_risotto": {
+      "id": "dish_chanterelle_risotto",
+      "name": "鸡油菌奶油烩饭",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "durability_max": 0,
+      "sell_price": 2520,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#E4B254",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible",
+        "lake"
+      ]
+    },
+    "dish_berry_coconut_parfait": {
+      "id": "dish_berry_coconut_parfait",
+      "name": "野莓椰乳芭菲",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "durability_max": 0,
+      "sell_price": 2360,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#C96C8C",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_pumpkin_gnocchi": {
+      "id": "dish_pumpkin_gnocchi",
+      "name": "四色南瓜面疙瘩",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "durability_max": 0,
+      "sell_price": 4060,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#E69A4C",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_rose_floral_tea": {
+      "id": "dish_rose_floral_tea",
+      "name": "玫瑰花香暖茶",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "durability_max": 0,
+      "sell_price": 1420,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "tea",
+      "color": "#DF7484",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible",
+        "floral_tea"
+      ]
+    },
+    "dish_mum_herbal_tea": {
+      "id": "dish_mum_herbal_tea",
+      "name": "金菊舒心草本茶",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "durability_max": 0,
+      "sell_price": 1420,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "tea",
+      "color": "#E8C65C",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible",
+        "floral_tea"
+      ]
+    },
+    "dish_hyacinth_bloom_tea": {
+      "id": "dish_hyacinth_bloom_tea",
+      "name": "风信子清露花茶",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "durability_max": 0,
+      "sell_price": 1420,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "tea",
+      "color": "#A6B8DC",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible",
+        "floral_tea"
+      ]
+    },
+    "dish_valley_surf_turf_pie": {
+      "id": "dish_valley_surf_turf_pie",
+      "name": "山谷海陆酥皮派",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "durability_max": 0,
+      "sell_price": 4960,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#D48854",
       "tags": [
         "furniture",
         "dish",

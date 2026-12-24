@@ -36,6 +36,29 @@ const LURE_ATTRACT_INTERVAL_S: float = 0.20
 const APPROACH_BACKUP_TIMEOUT_S: float = 1.20
 const DIRS_4: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 
+# G6 / G7 / G8 Culinary, Biome & Environment Modifiers
+const BREEZY_PACE_BITE_BONUS_SEC: float = 0.10
+const HIGH_TIDE_SHADOW_THRESHOLD: int = 5
+const HIGH_TIDE_LARGE_FISH_MULT: float = 1.45
+const LAKE_MIST_TROUT_MULT: float = 1.50
+const FULL_MOON_NOCTURNAL_MULT: float = 1.45
+const LAKE_COLD_WATER_TROUT_IDS: Array[String] = [
+	"fish_lake_trout",
+	"fish_golden_trout",
+	"fish_char",
+	"fish_cherry_salmon",
+	"fish_whitefish",
+	"fish_stringfish",
+]
+const LAKE_CREEL_ITEM_ID: String = "furn_lake_creel"
+const MAX_PLACED_LAKE_CREELS: int = 4
+const LAKE_CREEL_DURATION_SEC: float = 1200.0 # 20 min active runtime
+const LAKE_CREEL_BENTHIC_FORAGE: Array[String] = [
+	"forage_river_pebble",
+	"forage_driftwood",
+	"forage_moss_cap",
+]
+
 const FISH_QUIPS_ZH := {
 	"fish_crucian_carp": "钓到了鲫鱼！今天也「鲫」极向上地生活吧～",
 	"fish_dace": "钓到了雅罗鱼！清溪里闪闪发光的小优雅！",
@@ -112,6 +135,8 @@ var daily_spawn_count: int = 0 # Persisted count of natural home-island fish con
 var tour_spawn_count: int = 0 # Count of natural Mystery Tour fish consumed on current tour
 var _active_on_tour: bool = false
 var _fish_gen: ValleyFishGenScript = null
+var active_bite_bonus_sec: float = 0.0 # G6 breezy_pace (+0.10s) runtime bite window bonus
+var active_env_mods: Dictionary = {} # G8 runtime snapshot: {is_high_tide, tide_level, lake_mist_mix, is_full_moon}
 
 
 func _ensure_fish_gen() -> ValleyFishGenScript:
@@ -153,7 +178,80 @@ func reset_runtime() -> void:
 	daily_spawn_count = 0
 	tour_spawn_count = 0
 	_active_on_tour = false
+	active_bite_bonus_sec = 0.0
+	active_env_mods.clear()
 	cancel_cast()
+
+
+func set_bite_bonus_sec(bonus_sec: float) -> void:
+	active_bite_bonus_sec = maxf(0.0, bonus_sec)
+
+
+func set_breezy_pace(enabled: bool) -> void:
+	active_bite_bonus_sec = BREEZY_PACE_BITE_BONUS_SEC if enabled else 0.0
+
+
+func set_environment_modifiers(env_sample: Dictionary) -> void:
+	if env_sample.is_empty():
+		active_env_mods.clear()
+		return
+	active_env_mods = {
+		"is_high_tide": bool(env_sample.get("is_high_tide", float(env_sample.get("tide_level", 0.0)) >= 0.55)),
+		"tide_level": float(env_sample.get("tide_level", 0.0)),
+		"lake_mist_mix": float(env_sample.get("lake_mist_mix", 0.0)),
+		"is_full_moon": bool(env_sample.get("is_full_moon", false)),
+	}
+
+
+static func is_nocturnal_fish(fd: Dictionary) -> bool:
+	var hrs: Variant = fd.get("hours", [0, 24])
+	if not (hrs is Array) or (hrs as Array).size() < 2:
+		return false
+	var h0 := int((hrs as Array)[0])
+	var h1 := int((hrs as Array)[1])
+	if h0 == 0 and h1 >= 24:
+		return false
+	return (h0 > h1) or (h0 >= 18)
+
+
+static func compute_fish_spawn_weight(
+	fd: Dictionary,
+	hab: String,
+	is_lake: bool,
+	deep_lake: bool,
+	env_mods: Dictionary = {}
+) -> float:
+	var price := maxf(100.0, float(fd.get("price", 200)))
+	var w := clampf(1800.0 / price, 0.16, 6.0)
+	var f_biome := String(fd.get("biome", "both"))
+	if deep_lake:
+		if bool(fd.get("lake_deep", false)):
+			w = maxf(w, 2.2) * 3.8
+		elif String(fd.get("habitat", "")) == "pond":
+			w *= 0.45
+		else:
+			w *= 0.72
+	elif is_lake:
+		if f_biome == "lake":
+			w *= 1.75
+		elif f_biome == "island":
+			w *= 0.32
+	else:
+		if f_biome == "island":
+			w *= 1.85
+		elif f_biome == "lake" and hab == "river":
+			w *= 0.65
+
+	if not env_mods.is_empty():
+		var is_high_tide := (not is_lake) and (bool(env_mods.get("is_high_tide", false)) or float(env_mods.get("tide_level", 0.0)) >= 0.55)
+		if is_high_tide and int(fd.get("shadow", 2)) >= HIGH_TIDE_SHADOW_THRESHOLD:
+			w *= HIGH_TIDE_LARGE_FISH_MULT
+		var mist_mix := clampf(float(env_mods.get("lake_mist_mix", 0.0)), 0.0, 1.0)
+		if is_lake and mist_mix > 0.01 and String(fd.get("id", "")) in LAKE_COLD_WATER_TROUT_IDS:
+			w *= lerpf(1.0, LAKE_MIST_TROUT_MULT, clampf(mist_mix / 0.35, 0.0, 1.0))
+		if bool(env_mods.get("is_full_moon", false)) and is_nocturnal_fish(fd):
+			w *= FULL_MOON_NOCTURNAL_MULT
+	return w
 
 
 func active_natural_shadow_count() -> int:
@@ -351,7 +449,8 @@ func refresh_nearby_shadows(
 	world_seed: int,
 	keep_cell: Vector2i = Vector2i(-1, -1),
 	day_key: int = -1,
-	on_tour: bool = false
+	on_tour: bool = false,
+	env_mods: Dictionary = {}
 ) -> void:
 	if tile_map == null or db == null:
 		return
@@ -449,7 +548,7 @@ func refresh_nearby_shadows(
 					continue
 			if _has_shadow_near(c, MIN_SHADOW_SPACING_CELLS):
 				continue
-			if not spawn_shadow_at(c, tile_map, db, hemisphere, month, hour, is_raining, world_seed).is_empty():
+			if not spawn_shadow_at(c, tile_map, db, hemisphere, month, hour, is_raining, world_seed, Vector3.INF, env_mods).is_empty():
 				added += 1
 
 		# Pass 2: wider shoreline ring (±14 tiles) if immediate shore had no room
@@ -474,7 +573,7 @@ func refresh_nearby_shadows(
 						continue
 				if _has_shadow_near(cm, MIN_SHADOW_SPACING_CELLS):
 					continue
-				if not spawn_shadow_at(cm, tile_map, db, hemisphere, month, hour, is_raining, world_seed).is_empty():
+				if not spawn_shadow_at(cm, tile_map, db, hemisphere, month, hour, is_raining, world_seed, Vector3.INF, env_mods).is_empty():
 					added += 1
 
 		# Pass 3: open-water fallback when viewing deep lake / sea with zero nearby shadows
@@ -497,7 +596,7 @@ func refresh_nearby_shadows(
 						continue
 				if _has_shadow_near(c2, MIN_SHADOW_SPACING_CELLS):
 					continue
-				if not spawn_shadow_at(c2, tile_map, db, hemisphere, month, hour, is_raining, world_seed).is_empty():
+				if not spawn_shadow_at(c2, tile_map, db, hemisphere, month, hour, is_raining, world_seed, Vector3.INF, env_mods).is_empty():
 					added += 1
 
 
@@ -510,7 +609,8 @@ func spawn_shadow_at(
 	hour: int,
 	is_raining: bool,
 	world_seed: int,
-	face_toward_world: Vector3 = Vector3.INF
+	face_toward_world: Vector3 = Vector3.INF,
+	env_mods: Dictionary = {}
 ) -> Dictionary:
 	var hab := detect_water_habitat(tile_map, cell)
 	if hab.is_empty():
@@ -522,29 +622,11 @@ func spawn_shadow_at(
 	_spawn_seq += 1
 	var rng := IsleRngScript.for_stream(world_seed, "fish_pick", _spawn_seq * 31 + cell.x * 7 + cell.y)
 	var is_lake := tile_map.is_lake()
+	var eff_env: Dictionary = env_mods if not env_mods.is_empty() else active_env_mods
 	var total_w := 0.0
 	var weights: Array[float] = []
 	for fd in pool:
-		var price := maxf(100.0, float(fd.get("price", 200)))
-		var w := clampf(1800.0 / price, 0.16, 6.0)
-		var f_biome := String(fd.get("biome", "both"))
-		if deep_lake:
-			if bool(fd.get("lake_deep", false)):
-				w = maxf(w, 2.2) * 3.8
-			elif String(fd.get("habitat", "")) == "pond":
-				w *= 0.45
-			else:
-				w *= 0.72
-		elif is_lake:
-			if f_biome == "lake":
-				w *= 1.75
-			elif f_biome == "island":
-				w *= 0.32
-		else:
-			if f_biome == "island":
-				w *= 1.85
-			elif f_biome == "lake" and hab == "river":
-				w *= 0.65
+		var w := compute_fish_spawn_weight(fd, hab, is_lake, deep_lake, eff_env)
 		weights.append(w)
 		total_w += w
 	var r := rng.randf() * total_w
@@ -927,7 +1009,13 @@ func _try_attract_shadow(world_seed: int, on_landing_splash: bool = false, tile_
 	return true
 
 
-static func bite_window_for_fish(price: int, shadow_sz: int, golden_rod: bool) -> float:
+static func bite_window_for_fish(
+	price: int,
+	shadow_sz: int,
+	golden_rod: bool,
+	extra_bonus_sec: float = 0.0,
+	breezy_pace: bool = false
+) -> float:
 	var base := 1.15
 	if shadow_sz == 7 or price >= 10000:
 		base = 0.74
@@ -935,7 +1023,10 @@ static func bite_window_for_fish(price: int, shadow_sz: int, golden_rod: bool) -
 		base = 0.85
 	elif price >= 1000:
 		base = 0.96
-	return base + (0.25 if golden_rod else 0.0)
+	var bonus := maxf(0.0, extra_bonus_sec)
+	if breezy_pace and bonus <= 0.0:
+		bonus = BREEZY_PACE_BITE_BONUS_SEC
+	return base + (0.25 if golden_rod else 0.0) + bonus
 
 
 func tick_shadows(delta: float, world_seed: int = 101, tile_map: IsleTileMapScript = null) -> void:
@@ -1043,7 +1134,7 @@ func tick_shadows(delta: float, world_seed: int = 101, tile_map: IsleTileMapScri
 				sh["turn_timer"] = tt
 
 
-func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int = 101) -> Dictionary:
+func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int = 101, bite_bonus_sec: float = -1.0) -> Dictionary:
 	## Advances authentic ACNH fishing state machine:
 	## floating -> noticing -> approaching -> nibbling (1..4 taps w/ variable cadence) -> biting (rarity window) -> escaped!
 	tick_shadows(delta, world_seed, tile_map)
@@ -1224,7 +1315,8 @@ func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int
 		cast_state = "biting"
 		sh["ai_state"] = "biting"
 		sh["nibble_lunge"] = 0.24
-		state_timer = bite_window_for_fish(int(sh.get("price", 200)), int(sh.get("shadow", 2)), cast_is_golden_rod)
+		var eff_bite_bonus := bite_bonus_sec if bite_bonus_sec >= 0.0 else active_bite_bonus_sec
+		state_timer = bite_window_for_fish(int(sh.get("price", 200)), int(sh.get("shadow", 2)), cast_is_golden_rod, eff_bite_bonus)
 		return {"event": "bite"}
 
 	if cast_state == "nibbling":
@@ -1378,3 +1470,350 @@ func _has_shadow_near(cell: Vector2i, min_dist: float) -> bool:
 		if Vector2(float(sc.x - cell.x), float(sc.y - cell.y)).length() < min_dist:
 			return true
 	return false
+
+
+# ==============================================================================
+# G7 Freshwater Lake Creel Trap (`furn_lake_creel`, max 4, 0 durability, 0 new save modules)
+# ==============================================================================
+
+static func is_creel_placement(p: Dictionary) -> bool:
+	if p.is_empty():
+		return false
+	return String(p.get("item_id", "")) == LAKE_CREEL_ITEM_ID or String(p.get("def_id", "")) == LAKE_CREEL_ITEM_ID
+
+
+static func count_placed_creels(tile_map: IsleTileMapScript) -> int:
+	if tile_map == null:
+		return 0
+	var cnt := 0
+	for pv in tile_map.placements.values():
+		if pv is Dictionary and is_creel_placement(pv as Dictionary):
+			cnt += 1
+	return cnt
+
+
+static func is_valid_creel_bank_cell(tile_map: IsleTileMapScript, cell: Vector2i) -> bool:
+	## True when `cell` is a free walkable shore tile directly adjacent to Lake, river, or pond freshwater.
+	if tile_map == null or not tile_map.in_bounds(cell.x, cell.y):
+		return false
+	if not tile_map.get_walkable_land(cell.x, cell.y):
+		return false
+	var g := tile_map.get_ground(cell.x, cell.y)
+	if g != IsleTileMapScript.Ground.GRASS and g != IsleTileMapScript.Ground.ROCK_SHORE:
+		return false
+	if tile_map.is_boundary_ridge(cell.x, cell.y) or tile_map.is_bridge_cell(cell.x, cell.y) or tile_map.is_gatehouse_cell(cell.x, cell.y):
+		return false
+	if tile_map.is_plaza_curb_clearance_cell(cell.x, cell.y) or tile_map.is_building_doorway_or_apron_cell(cell.x, cell.y):
+		return false
+	if not tile_map.get_ramp_at(cell.x, cell.y).is_empty():
+		return false
+	if not tile_map.get_any_placement_at(cell.x, cell.y).is_empty():
+		return false
+	var is_lake_map := tile_map.is_lake()
+	for d: Vector2i in DIRS_4:
+		var nx := cell.x + d.x
+		var nz := cell.y + d.y
+		if not tile_map.in_bounds(nx, nz):
+			continue
+		var ng := tile_map.get_ground(nx, nz)
+		if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND or (is_lake_map and ng == IsleTileMapScript.Ground.SEA):
+			return true
+	return false
+
+
+static func place_lake_creel(
+	cell: Vector2i,
+	tile_map: IsleTileMapScript,
+	day_key: int,
+	placement_id: String = ""
+) -> Dictionary:
+	if tile_map == null or tile_map.write_fence:
+		return {"ok": false, "reason": "map_unavailable"}
+	if count_placed_creels(tile_map) >= MAX_PLACED_LAKE_CREELS:
+		return {"ok": false, "reason": "creel_cap_reached", "max": MAX_PLACED_LAKE_CREELS}
+	if not is_valid_creel_bank_cell(tile_map, cell):
+		return {"ok": false, "reason": "must_be_freshwater_bank"}
+	var pid := placement_id.strip_edges()
+	if pid.is_empty():
+		pid = "creel_%d_%d_%d" % [day_key, cell.x, cell.y]
+	var added := tile_map.add_placement({
+		"id": pid,
+		"kind": "furniture",
+		"item_id": LAKE_CREEL_ITEM_ID,
+		"cx": cell.x,
+		"cz": cell.y,
+		"w": 1,
+		"h": 1,
+		"blocking": true,
+		"meta": {
+			"creel_state": "armed",
+			"creel_elapsed_s": 0.0,
+			"creel_placed_dk": day_key,
+			"creel_harvests": 0,
+			"creel_catch": {},
+		},
+	})
+	if not added:
+		return {"ok": false, "reason": "blocked"}
+	return {
+		"ok": true,
+		"placement_id": pid,
+		"cell": cell,
+		"placed_count": count_placed_creels(tile_map),
+	}
+
+
+static func _resolve_creel_catch(
+	tile_map: IsleTileMapScript,
+	db: IsleContentDBScript,
+	world_seed: int,
+	day_key: int,
+	cx: int,
+	cz: int,
+	harvests: int,
+	hemisphere: String,
+	month: int,
+	hour: int,
+	is_raining: bool,
+	env_mods: Dictionary = {}
+) -> Dictionary:
+	var salt := day_key * 97 + harvests * 31 + cx * 13 + cz
+	var rng := IsleRngScript.for_stream(world_seed, "lake_creel", salt)
+	var is_lake_map := tile_map != null and tile_map.is_lake()
+	var roll_fish := rng.randf() < 0.58
+	if roll_fish and db != null:
+		var fish_pool: Array[Dictionary] = []
+		for fv in db.fish:
+			var fd := fv as Dictionary
+			var fhab := String(fd.get("habitat", ""))
+			var fbio := String(fd.get("biome", "both"))
+			if fbio == "island_only" or int(fd.get("shadow", 2)) >= 6:
+				continue
+			if bool(fd.get("lake_deep", false)) and not is_lake_map:
+				continue
+			if fhab in ["pond", "river"] or (is_lake_map and bool(fd.get("lake_deep", false))):
+				if IsleContentDBScript.is_critter_active(fd, hemisphere, month, hour, is_raining):
+					fish_pool.append(fd)
+		if fish_pool.is_empty():
+			for fv2 in db.fish:
+				var fd2 := fv2 as Dictionary
+				var fhab2 := String(fd2.get("habitat", ""))
+				if String(fd2.get("biome", "both")) == "island_only" or int(fd2.get("shadow", 2)) >= 6:
+					continue
+				if bool(fd2.get("lake_deep", false)) and not is_lake_map:
+					continue
+				if fhab2 in ["pond", "river"]:
+					fish_pool.append(fd2)
+		if not fish_pool.is_empty():
+			var weights: Array[float] = []
+			var total_w := 0.0
+			for fcand in fish_pool:
+				var w := compute_fish_spawn_weight(fcand, String(fcand.get("habitat", "pond")), is_lake_map, is_lake_map, env_mods)
+				weights.append(w)
+				total_w += w
+			var pick_r := rng.randf() * maxf(0.001, total_w)
+			var chosen: Dictionary = fish_pool[0]
+			var acc := 0.0
+			for wi in range(fish_pool.size()):
+				acc += weights[wi]
+				if pick_r <= acc:
+					chosen = fish_pool[wi]
+					break
+			var fid := String(chosen.get("id", "fish_crawfish"))
+			var fgen := ValleyFishGenScript.new(true)
+			var fish_seed := absi(IsleRngScript.hash_seed(world_seed, "lake_creel_fish", salt, fid)) & 0x7FFFFFFF
+			var spec := fgen.generate_specimen_from_spec(chosen, fish_seed, true)
+			var cm_val := float(spec.get("length_cm", snappedf(float(chosen.get("cm_min", 14.0)), 0.1)))
+			var variant := String(spec.get("pattern_variant", "normal"))
+			return {
+				"kind": "fish",
+				"item_id": fid,
+				"qty": 1,
+				"variant": variant,
+				"meta": {
+					"cm": cm_val,
+					"length_mm": int(spec.get("length_mm", int(roundf(cm_val * 10.0)))),
+					"seed": fish_seed,
+					"size_class": String(spec.get("size_class", "common")),
+					"pattern_variant": variant,
+					"pattern_variant_label": String(spec.get("pattern_variant_label", "常见纹色")),
+					"is_rare_variant": bool(spec.get("is_rare_variant", false)),
+					"sell_price": int(spec.get("sell_price", int(chosen.get("price", 200)))),
+					"terroir": "lake" if is_lake_map else "river",
+				},
+			}
+
+	var forage_pool: Array[String] = []
+	for fid_f in LAKE_CREEL_BENTHIC_FORAGE:
+		if db == null or db.has_item(fid_f):
+			forage_pool.append(fid_f)
+	if forage_pool.is_empty():
+		forage_pool = LAKE_CREEL_BENTHIC_FORAGE.duplicate()
+	var chosen_forage := forage_pool[rng.randi_range(0, forage_pool.size() - 1)]
+	return {
+		"kind": "forage",
+		"item_id": chosen_forage,
+		"qty": 1,
+		"variant": "",
+		"meta": {},
+	}
+
+
+static func tick_lake_creels(
+	delta_sec: float,
+	tile_map: IsleTileMapScript,
+	db: IsleContentDBScript,
+	world_seed: int,
+	day_key: int,
+	hemisphere: String = "north",
+	month: int = 6,
+	hour: int = 10,
+	is_raining: bool = false,
+	env_mods: Dictionary = {}
+) -> Dictionary:
+	## Advances active runtime timer on armed `furn_lake_creel` traps; resolves deterministically after 20 min (1200s).
+	var newly_ready: Array[String] = []
+	var updated := 0
+	if tile_map == null or tile_map.write_fence or delta_sec <= 0.0:
+		return {"updated": 0, "newly_ready": newly_ready}
+	var pids := tile_map.placements.keys()
+	pids.sort()
+	for pid_v in pids:
+		var pid := String(pid_v)
+		var p_ro := tile_map.placements[pid] as Dictionary
+		if not is_creel_placement(p_ro):
+			continue
+		var md_ro: Dictionary = (p_ro.get("meta", {}) as Dictionary) if (p_ro.get("meta") is Dictionary) else {}
+		var st := String(md_ro.get("creel_state", "armed"))
+		if st != "armed":
+			continue
+		var p_u := p_ro.duplicate(true)
+		var md: Dictionary = md_ro.duplicate(true)
+		var elapsed := float(md.get("creel_elapsed_s", 0.0)) + delta_sec
+		md["creel_elapsed_s"] = snappedf(elapsed, 0.1)
+		if elapsed >= LAKE_CREEL_DURATION_SEC:
+			var catch_d := _resolve_creel_catch(
+				tile_map, db, world_seed, day_key,
+				int(p_ro.get("cx", 0)), int(p_ro.get("cz", 0)),
+				int(md.get("creel_harvests", 0)),
+				hemisphere, month, hour, is_raining, env_mods
+			)
+			md["creel_state"] = "ready"
+			md["creel_catch"] = catch_d
+			newly_ready.append(pid)
+		p_u["meta"] = md
+		if tile_map.update_placement(pid, p_u):
+			updated += 1
+	return {"updated": updated, "newly_ready": newly_ready}
+
+
+static func rollover_lake_creels(
+	tile_map: IsleTileMapScript,
+	db: IsleContentDBScript,
+	world_seed: int,
+	day_key: int,
+	hemisphere: String = "north",
+	month: int = 6,
+	is_raining: bool = false,
+	env_mods: Dictionary = {}
+) -> Dictionary:
+	## 05:00 day rollover resolver: any armed `furn_lake_creel` placed on an earlier game day resolves deterministically.
+	var ready_pids: Array[String] = []
+	if tile_map == null or tile_map.write_fence:
+		return {"resolved": 0, "ready_pids": ready_pids}
+	var pids := tile_map.placements.keys()
+	pids.sort()
+	for pid_v in pids:
+		var pid := String(pid_v)
+		var p_ro := tile_map.placements[pid] as Dictionary
+		if not is_creel_placement(p_ro):
+			continue
+		var md_ro: Dictionary = (p_ro.get("meta", {}) as Dictionary) if (p_ro.get("meta") is Dictionary) else {}
+		if String(md_ro.get("creel_state", "armed")) != "armed":
+			continue
+		var placed_dk := int(md_ro.get("creel_placed_dk", day_key))
+		if placed_dk >= day_key:
+			continue
+		var p_u := p_ro.duplicate(true)
+		var md: Dictionary = md_ro.duplicate(true)
+		md["creel_elapsed_s"] = LAKE_CREEL_DURATION_SEC
+		md["creel_state"] = "ready"
+		md["creel_catch"] = _resolve_creel_catch(
+			tile_map, db, world_seed, day_key,
+			int(p_ro.get("cx", 0)), int(p_ro.get("cz", 0)),
+			int(md.get("creel_harvests", 0)),
+			hemisphere, month, 6, is_raining, env_mods
+		)
+		p_u["meta"] = md
+		if tile_map.update_placement(pid, p_u):
+			ready_pids.append(pid)
+	return {"resolved": ready_pids.size(), "ready_pids": ready_pids}
+
+
+static func collect_lake_creel(
+	placement_id: String,
+	tile_map: IsleTileMapScript,
+	pockets: IslePocketsScript,
+	db: IsleContentDBScript,
+	day_key: int,
+	critterpedia: IsleCritterpediaScript = null,
+	nook_miles: IsleNookMilesScript = null,
+	date_str: String = "",
+	rearm: bool = true
+) -> Dictionary:
+	## Collects resolved catch from a ready `furn_lake_creel` atomically (durability_max == 0, never breaks!).
+	if tile_map == null or tile_map.write_fence or pockets == null:
+		return {"ok": false, "reason": "unavailable"}
+	if not tile_map.placements.has(placement_id):
+		return {"ok": false, "reason": "creel_not_found"}
+	var p_ro := tile_map.placements[placement_id] as Dictionary
+	if not is_creel_placement(p_ro):
+		return {"ok": false, "reason": "not_a_creel"}
+	var md_ro: Dictionary = (p_ro.get("meta", {}) as Dictionary) if (p_ro.get("meta") is Dictionary) else {}
+	if String(md_ro.get("creel_state", "")) != "ready":
+		return {"ok": false, "reason": "creel_not_ready"}
+	var catch_v: Variant = md_ro.get("creel_catch", {})
+	if not (catch_v is Dictionary) or (catch_v as Dictionary).is_empty():
+		return {"ok": false, "reason": "creel_empty"}
+	var catch_d := catch_v as Dictionary
+	var iid := String(catch_d.get("item_id", ""))
+	var qty := maxi(1, int(catch_d.get("qty", 1)))
+	var variant := String(catch_d.get("variant", ""))
+	var imeta: Dictionary = (catch_d.get("meta", {}) as Dictionary).duplicate(true) if (catch_d.get("meta") is Dictionary) else {}
+	if iid.is_empty():
+		return {"ok": false, "reason": "creel_empty"}
+	if not pockets.can_add(iid, qty, variant, imeta):
+		return {"ok": false, "reason": "pocket_full"}
+	var add_r := pockets.add_item(iid, qty, -1, variant, imeta)
+	if not bool(add_r.get("ok", false)):
+		return {"ok": false, "reason": "pocket_full"}
+
+	var kind := String(catch_d.get("kind", "forage"))
+	var log_res: Dictionary = {}
+	if kind == "fish" and critterpedia != null:
+		log_res = critterpedia.record_catch(iid, "fish", float(imeta.get("cm", 20.0)), date_str, variant, nook_miles)
+
+	var p_u := p_ro.duplicate(true)
+	var md: Dictionary = md_ro.duplicate(true)
+	var next_h := int(md.get("creel_harvests", 0)) + 1
+	md["creel_harvests"] = next_h
+	md["creel_catch"] = {}
+	md["creel_elapsed_s"] = 0.0
+	md["creel_placed_dk"] = day_key
+	md["creel_state"] = "armed" if rearm else "idle"
+	p_u["meta"] = md
+	tile_map.update_placement(placement_id, p_u)
+	return {
+		"ok": true,
+		"placement_id": placement_id,
+		"kind": kind,
+		"item_id": iid,
+		"qty": qty,
+		"name": db.get_item_name(iid) if db != null else iid,
+		"variant": variant,
+		"meta": imeta,
+		"creel_harvests": next_h,
+		"rearmed": rearm,
+		"is_new": bool(log_res.get("is_new", false)),
+		"is_record": bool(log_res.get("is_record", false)),
+	}

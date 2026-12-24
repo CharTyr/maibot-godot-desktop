@@ -170,18 +170,24 @@ static func _build_static_cache(out_errors: Array[String]) -> Dictionary:
 			if fid != "":
 				c_fish_by_id[fid] = fd
 				if not c_items.has(fid):
-					c_items[fid] = {
+					var f_item: Dictionary = {
 						"name": String(fd.get("name", fid)),
 						"category": "fish",
 						"stack_limit": 1,
+						"durability_max": 0,
 						"sell_price": int(fd.get("price", 150)),
 						"buy_price": 0,
 						"icon": "fish",
 						"color": String(fd.get("color", "#7CA4B4")),
 						"habitat": String(fd.get("habitat", "river")),
+						"biome": String(fd.get("biome", "both")),
 						"shadow": int(fd.get("shadow", 2)),
 						"tags": ["critter", "fish", "donatable"],
 					}
+					var f_bf := get_def_biome_filter(fd)
+					if not f_bf.is_empty():
+						f_item["biome_filter"] = f_bf
+					c_items[fid] = f_item
 
 	var c_bugs: Array = bugs_doc.get("bugs", []) as Array if (bugs_doc.get("bugs") is Array) else []
 	var c_bugs_by_id: Dictionary = {}
@@ -192,10 +198,11 @@ static func _build_static_cache(out_errors: Array[String]) -> Dictionary:
 			if bid != "":
 				c_bugs_by_id[bid] = bd
 				if not c_items.has(bid):
-					c_items[bid] = {
+					var b_item: Dictionary = {
 						"name": String(bd.get("name", bid)),
 						"category": "bug",
 						"stack_limit": 1,
+						"durability_max": 0,
 						"sell_price": int(bd.get("price", 160)),
 						"buy_price": 0,
 						"icon": "butterfly",
@@ -203,8 +210,13 @@ static func _build_static_cache(out_errors: Array[String]) -> Dictionary:
 						"accent": String(bd.get("accent", "#422A2D")),
 						"mesh_kind": String(bd.get("mesh_kind", "butterfly")),
 						"habitat": String(bd.get("habitat", "flying")),
+						"biome": String(bd.get("biome", "both")),
 						"tags": ["critter", "bug", "donatable"],
 					}
+					var b_bf := get_def_biome_filter(bd)
+					if not b_bf.is_empty():
+						b_item["biome_filter"] = b_bf
+					c_items[bid] = b_item
 
 	# M4 Villagers Pool + auto-registered Framed Villager Photos!
 	var c_personalities: Dictionary = vil_doc.get("personalities", {}) as Dictionary if (vil_doc.get("personalities") is Dictionary) else {}
@@ -284,10 +296,11 @@ static func _build_static_cache(out_errors: Array[String]) -> Dictionary:
 			if scid != "":
 				c_sea_by_id[scid] = scd
 				if not c_items.has(scid):
-					c_items[scid] = {
+					var s_item: Dictionary = {
 						"name": String(scd.get("name", scid)),
 						"category": "sea",
 						"stack_limit": 1,
+						"durability_max": 0,
 						"sell_price": int(scd.get("price", 500)),
 						"buy_price": 0,
 						"icon": "snorkel",
@@ -298,8 +311,13 @@ static func _build_static_cache(out_errors: Array[String]) -> Dictionary:
 						"speed": int(scd.get("speed", 1)),
 						"bubble": String(scd.get("bubble", "pulse")),
 						"habitat": "deep_sea",
+						"biome": String(scd.get("biome", "island")),
 						"tags": ["critter", "sea"],
 					}
+					var s_bf := get_def_biome_filter(scd)
+					if not s_bf.is_empty():
+						s_item["biome_filter"] = s_bf
+					c_items[scid] = s_item
 
 	# M5 Tailor Clothing & Wetsuit Catalog + Visitor Data
 	# S1-P1-15: Skip synthesizing items for `seasonal_event: true` garments so M8 registers their full metadata (sell_price, place, fp, tags)!
@@ -477,8 +495,8 @@ static func _build_static_cache(out_errors: Array[String]) -> Dictionary:
 			var cat := String(d.get("category", ""))
 			var tags: Array = d.get("tags", []) as Array if (d.get("tags") is Array) else []
 			if cat == "furniture":
-				# S1-P1-15: Exclude unsellable plaza fixtures + AI UGC + M5-M8 exclusives from ordinary furniture drop pool!
-				if not (tags.has("unsellable") or tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy") or tags.has("dish") or tags.has("gyroid") or tags.has("cafe_reward") or tags.has("seasonal_event")):
+				# S1-P1-15: Exclude unsellable/no_sell/keepsake/exhibition/creel + AI UGC + M5-M8 exclusives from ordinary furniture drop pool!
+				if not (tags.has("unsellable") or tags.has("no_sell") or tags.has("keepsake") or tags.has("exhibition") or tags.has("creel") or tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy") or tags.has("dish") or tags.has("gyroid") or tags.has("cafe_reward") or tags.has("seasonal_event")):
 					c_furn_pool.append(k_id)
 			elif cat == "shell":
 				c_shell_pool.append(k_id)
@@ -628,6 +646,7 @@ func register_runtime_item(item_id: String, def: Dictionary) -> bool:
 	var clean := def.duplicate(true)
 	clean["category"] = "furniture"
 	clean["stack_limit"] = 1
+	clean["durability_max"] = 0
 	clean["sell_price"] = 0
 	clean["buy_price"] = 0
 	clean["block_id"] = cid
@@ -641,6 +660,8 @@ func register_runtime_item(item_id: String, def: Dictionary) -> bool:
 		tags_out.append("furniture")
 	if not tags_out.has("ugc"):
 		tags_out.append("ugc")
+	if not tags_out.has("no_sell"):
+		tags_out.append("no_sell")
 	clean["tags"] = tags_out
 	items[cid] = clean
 	return true
@@ -730,12 +751,133 @@ func get_sell_price(item_id: String, native_fruit: String = "fruit_apple") -> in
 	var def := get_item(item_id)
 	if def.is_empty():
 		return 0
+	var tags: Array = def.get("tags", []) as Array if (def.get("tags") is Array) else []
+	if tags.has("unsellable") or tags.has("no_sell") or tags.has("keepsake") or tags.has("ugc"):
+		return 0
 	var base := int(def.get("sell_price", 0))
 	if String(def.get("category", "")) == "fruit":
-		var tags: Array = def.get("tags", []) as Array
 		if tags.has("native_candidate"):
 			return 100 if item_id == native_fruit else 500
-	return base
+	return maxi(0, base)
+
+
+func is_key_item(item_id: String) -> bool:
+	## Decouples progression/quest/fixture key items from "unsellable" so 0G "no_sell"/"keepsake"/"exhibition"/"ugc"
+	## placeable furniture stays storable & placeable while remaining blocked from selling.
+	if item_id.is_empty() or not items.has(item_id):
+		return false
+	var def := get_item(item_id)
+	var tags: Array = def.get("tags", []) as Array if (def.get("tags") is Array) else []
+	if tags.has("key_item"):
+		return true
+	if tags.has("keepsake") or tags.has("no_sell") or tags.has("exhibition") or tags.has("ugc"):
+		return false
+	if tags.has("onboarding") or tags.has("quest") or tags.has("kit") \
+		or tags.has("tent_kit") or tags.has("cabin_kit") \
+		or tags.has("terminal") or tags.has("bulletin") or tags.has("flagpole") \
+		or tags.has("nmt") or (tags.has("tree") and tags.has("plantable")):
+		return true
+	return false
+
+
+func is_sellable_item(item_id: String, native_fruit: String = "fruit_apple") -> bool:
+	if item_id.is_empty() or not items.has(item_id):
+		return false
+	if is_key_item(item_id):
+		return false
+	var def := get_item(item_id)
+	if String(def.get("category", "misc")) == "bells_bag":
+		return false
+	var tags: Array = def.get("tags", []) as Array if (def.get("tags") is Array) else []
+	if tags.has("unsellable") or tags.has("no_sell") or tags.has("keepsake") or tags.has("ugc"):
+		return false
+	return get_sell_price(item_id, native_fruit) > 0
+
+
+func is_decoratable_item(item_id: String) -> bool:
+	if item_id.is_empty() or not items.has(item_id):
+		return false
+	if is_key_item(item_id):
+		return false
+	var cat := get_item_category(item_id)
+	return cat in ["furniture", "fish", "bug", "sea", "flower"]
+
+
+func get_habitat_kind(item_id: String) -> String:
+	var def := get_item(item_id)
+	return String(def.get("habitat_kind", "")).strip_edges().to_lower()
+
+
+func get_habitat_cap(item_id: String) -> int:
+	var def := get_item(item_id)
+	return maxi(0, int(def.get("habitat_cap", 0)))
+
+
+func is_habitat_furniture(item_id: String) -> bool:
+	return not get_habitat_kind(item_id).is_empty() and get_habitat_cap(item_id) > 0
+
+
+func get_habitat_spec(item_id: String) -> Dictionary:
+	var kind := get_habitat_kind(item_id)
+	var cap := get_habitat_cap(item_id)
+	if kind.is_empty() or cap <= 0:
+		return {}
+	return {"habitat_kind": kind, "habitat_cap": cap}
+
+
+func get_all_habitat_item_ids() -> Array[String]:
+	var out: Array[String] = []
+	for k in items.keys():
+		var k_s := String(k)
+		if is_habitat_furniture(k_s):
+			out.append(k_s)
+	out.sort()
+	return out
+
+
+static func get_def_biome_filter(def: Dictionary) -> String:
+	## Normalizes explicit "biome_filter" ("lake"|"island") or legacy "*_only" biome tags into "lake" | "island" | "".
+	var bf := String(def.get("biome_filter", "")).strip_edges().to_lower()
+	if bf == "lake" or bf == "island":
+		return bf
+	var b := String(def.get("biome", "")).strip_edges().to_lower()
+	if b == "lake_only":
+		return "lake"
+	if b == "island_only":
+		return "island"
+	return ""
+
+
+static func matches_biome_filter(def: Dictionary, is_lake: bool) -> bool:
+	var bf := get_def_biome_filter(def)
+	if bf.is_empty():
+		return true
+	return (bf == "lake") if is_lake else (bf == "island")
+
+
+func get_biome_filter(item_id: String) -> String:
+	if bugs_by_id.has(item_id):
+		return get_def_biome_filter(bugs_by_id[item_id] as Dictionary)
+	if fish_by_id.has(item_id):
+		return get_def_biome_filter(fish_by_id[item_id] as Dictionary)
+	if sea_by_id.has(item_id):
+		return get_def_biome_filter(sea_by_id[item_id] as Dictionary)
+	return get_def_biome_filter(get_item(item_id))
+
+
+func item_matches_biome(item_id: String, is_lake: bool) -> bool:
+	var bf := get_biome_filter(item_id)
+	if bf.is_empty():
+		return true
+	return (bf == "lake") if is_lake else (bf == "island")
+
+
+func get_bugs_for_biome(is_lake: bool) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for b in bugs:
+		if b is Dictionary and matches_biome_filter(b as Dictionary, is_lake):
+			out.append(b as Dictionary)
+	return out
 
 
 func get_edible_stamina(item_id: String) -> int:
@@ -841,7 +983,10 @@ static func is_hour_in_window(hour: int, hours_pair: Array) -> bool:
 	return h >= h0 or h < h1
 
 
-static func is_critter_active(def: Dictionary, hemisphere: String, month: int, hour: int, is_raining: bool = false) -> bool:
+static func is_critter_active(def: Dictionary, hemisphere: String, month: int, hour: int, is_raining: bool = false, biome: String = "") -> bool:
+	var b_low := biome.strip_edges().to_lower()
+	if (b_low == "lake" or b_low == "island") and not matches_biome_filter(def, b_low == "lake"):
+		return false
 	if bool(def.get("rain_only", false)) and not is_raining:
 		return false
 	if bool(def.get("no_rain", false)) and is_raining:
@@ -881,8 +1026,8 @@ func get_furniture_drop_pool() -> Array[String]:
 		var d: Dictionary = items[k] as Dictionary
 		if String(d.get("category", "")) == "furniture":
 			var tags: Array = d.get("tags", []) as Array
-			# Opus G5 + S1-P1-15: exclude unsellable plaza fixtures, AI UGC, Villager Photos, M5/M6 exclusives, M7 dishes/gyroids/cafe rewards & M8 seasonal events!
-			if tags.has("unsellable") or tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy") or tags.has("dish") or tags.has("gyroid") or tags.has("cafe_reward") or tags.has("seasonal_event"):
+			# Opus G5 + S1-P1-15: exclude unsellable/no_sell/keepsake/exhibition/creel, AI UGC, Villager Photos, M5/M6 exclusives, M7 dishes/gyroids/cafe rewards & M8 seasonal events!
+			if tags.has("unsellable") or tags.has("no_sell") or tags.has("keepsake") or tags.has("exhibition") or tags.has("creel") or tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy") or tags.has("dish") or tags.has("gyroid") or tags.has("cafe_reward") or tags.has("seasonal_event"):
 				continue
 			out.append(String(k))
 	out.sort()

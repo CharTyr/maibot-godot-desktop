@@ -108,6 +108,64 @@ class MaiValleyResidentClient:
         "journal.personal",
     )
 
+    TEND_TARGET_KINDS: tuple[str, ...] = ("crop", "flower", "habitat", "gyroid")
+    TEND_OPS: tuple[str, ...] = ("water", "feed", "clean", "tune")
+    TEND_GYROID_PITCH_SEMIS: tuple[int, ...] = (-5, -3, 0, 2, 4, 7)
+    SHARE_MEAL_OPS: tuple[str, ...] = ("serve", "eat", "invite")
+    SOCIAL_CUE_OPS: tuple[str, ...] = ("show", "invite", "respond", "frame_photo")
+    SKETCH_STUDIO_OPS: tuple[str, ...] = ("inspect", "comment", "revise", "craft")
+    CURATE_SPACE_OPS: tuple[str, ...] = (
+        "curate_exhibit",
+        "admire_exhibit",
+        "propose_room_layout",
+        "advise_renovation",
+        "set_cabin_theme",
+    )
+
+    ISLE_VERB_SCHEMAS: Dict[str, Dict[str, Any]] = {
+        "tend": {
+            "role": "hero",
+            "target_kinds": ["crop", "flower", "habitat", "gyroid"],
+            "ops": ["water", "feed", "clean", "tune"],
+            "pitch_semi": [-5, -3, 0, 2, 4, 7],
+            "pattern_idx_range": [0, 3],
+            "fields": ["pid", "task", "target_kind", "op", "target_uid", "pattern_idx", "pitch_semi", "muted", "room"],
+        },
+        "share_meal": {
+            "role": "hero",
+            "ops": ["serve", "eat", "invite"],
+            "required": ["op", "room", "slot_or_uid"],
+            "fields": ["op", "room", "slot_or_uid", "x2", "z2", "rot", "picnic_pid", "dish_index"],
+        },
+        "social_cue": {
+            "role": "shared",
+            "ops": ["show", "invite", "respond", "frame_photo"],
+            "required": ["op"],
+            "fields": ["op", "ref_uid", "accept", "note", "wall_mount"],
+            "role_by_op": {"frame_photo": "hero"},
+        },
+        "sketch_studio": {
+            "role": "shared",
+            "ops": ["inspect", "comment", "revise", "craft"],
+            "required": ["op", "sketch_id"],
+            "fields": ["op", "sketch_id", "expected_rev", "note", "delta"],
+            "role_by_op": {"craft": "hero"},
+        },
+        "curate_space": {
+            "role": "shared",
+            "ops": ["curate_exhibit", "admire_exhibit", "propose_room_layout", "advise_renovation", "set_cabin_theme"],
+            "required": ["op", "payload"],
+            "fields": ["op", "payload"],
+            "role_by_op": {
+                "set_cabin_theme": "manager",
+                "advise_renovation": "manager",
+                "propose_room_layout": "hero",
+                "curate_exhibit": "shared",
+                "admire_exhibit": "shared",
+            },
+        },
+    }
+
     @staticmethod
     def discover_local_port(default_port: int = 19780) -> int:
         """Reads `resident_gateway_port.json` from Godot app_userdata if present."""
@@ -395,10 +453,13 @@ class MaiValleyResidentClient:
         """Returns first-person observation snapshot for the bound resident.
 
         In two-resident `manager_only` mode (`clover` + `starter_uchi`), `obs["isle"]` includes:
-          - `scene`: spatial 13x13 `map`, `conversation`, `can_talk`, `furniture`, and hero `inventory`/`wardrobe`/`body`
+          - `environment`: G8 `forecast_3d`, `moon_phase`, `is_full_moon`, `tide_level`, `lake_mist_mix`
+          - `scene`: spatial 13x13 `map`, `conversation`, `can_talk`, `furniture`, `pending_invite` (ttl 45s),
+            `cabin.active_theme`, `room_drafts`, and hero `inventory`/`wardrobe`/`body`
           - `cabin_pending` / `tent_pending`: bool flags for Day-1 partner cabin and player tent placement
           - `displays`, `prices`, `sales_rooms`, `names`, `inbound` (plus `shop` fixtures/warehouse for `starter_uchi`)
-          - `known_recipes`, `cooking_unlocked`, `mailbox`, `renovation`, `ugc_remaining_today`, `journal`, `document`
+          - `known_recipes`, `cooking_unlocked`, `mailbox`, `renovation`, `exhibition`, `sketches`,
+            `ugc_remaining_today`, `journal`, `document`
         """
         params: Dict[str, Any] = {}
         if char_id is not None:
@@ -1059,15 +1120,197 @@ class MaiValleyResidentClient:
         )
 
     def tend(
-        self, pid: str, *, request_id: str, task: Optional[str] = None,
-        epoch: Optional[int] = None, lease_id: Optional[str] = None,
+        self,
+        pid: str = "",
+        *,
+        request_id: str,
+        task: Optional[str] = None,
+        target_kind: Optional[str] = None,
+        op: Optional[str] = None,
+        target_uid: Optional[str] = None,
+        pattern_idx: Optional[int] = None,
+        pitch_semi: Optional[int] = None,
+        muted: Optional[bool] = None,
+        room: Optional[str] = None,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Tend a nearby target. Pass its task for chop_tree or hit_rock (one strike)."""
-        args = {"pid": pid}
-        if task is not None:
-            args["task"] = task
+        """Tend a nearby target (legacy `{pid, task?}`) or extended target (`crop`|`flower`|`habitat`|`gyroid`).
+
+        Extended mode supports:
+          - `target_kind`: "crop" | "flower" | "habitat" | "gyroid"
+          - `op`: "water" (crop/flower) | "feed" / "clean" (habitat) | "tune" (gyroid)
+          - `target_uid`: outdoor placement ID or indoor room furniture UID
+          - `pattern_idx` (0..3), `pitch_semi` (-5, -3, 0, 2, 4, 7), `muted` (bool) for gyroids
+        """
+        if target_kind is None and op is None and target_uid is None:
+            if not isinstance(pid, str) or not pid.strip():
+                raise ValueError("pid must be a non-empty string for legacy tend")
+            args: Dict[str, Any] = {"pid": pid}
+            if task is not None:
+                args["task"] = task
+            return self.action_submit(
+                "tend", args,
+                request_id=request_id, epoch=epoch, lease_id=lease_id,
+            )
+
+        if target_kind not in self.TEND_TARGET_KINDS:
+            raise ValueError(f"target_kind must be one of {self.TEND_TARGET_KINDS}")
+        if op not in self.TEND_OPS:
+            raise ValueError(f"op must be one of {self.TEND_OPS}")
+        if (target_kind in ("crop", "flower") and op != "water") or (
+            target_kind == "habitat" and op not in ("feed", "clean")
+        ) or (target_kind == "gyroid" and op != "tune"):
+            raise ValueError(f"op {op!r} is not valid for target_kind {target_kind!r}")
+        uid = target_uid if target_uid is not None else pid
+        if not isinstance(uid, str) or not uid.strip():
+            raise ValueError("target_uid must be a non-empty string")
+        args = {"target_kind": target_kind, "op": op, "target_uid": uid.strip()}
+        if pattern_idx is not None:
+            if isinstance(pattern_idx, bool) or not isinstance(pattern_idx, int) or not (0 <= pattern_idx <= 3):
+                raise ValueError("pattern_idx must be an int in 0..3")
+            args["pattern_idx"] = pattern_idx
+        if pitch_semi is not None:
+            if isinstance(pitch_semi, bool) or not isinstance(pitch_semi, int) or pitch_semi not in self.TEND_GYROID_PITCH_SEMIS:
+                raise ValueError(f"pitch_semi must be one of {self.TEND_GYROID_PITCH_SEMIS}")
+            args["pitch_semi"] = pitch_semi
+        if muted is not None:
+            if not isinstance(muted, bool):
+                raise ValueError("muted must be a bool")
+            args["muted"] = muted
+        if room is not None and room != "":
+            args["room"] = str(room)
         return self.action_submit(
             "tend", args,
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def share_meal(
+        self,
+        op: str,
+        room: str,
+        slot_or_uid: str = "",
+        *,
+        x2: Optional[int] = None,
+        z2: Optional[int] = None,
+        rot: Optional[int] = None,
+        picnic_pid: Optional[str] = None,
+        dish_index: Optional[int] = None,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """HERO dining ritual: serve (atomic FIFO fresh_u), eat served portion, or invite Partner."""
+        if op not in self.SHARE_MEAL_OPS:
+            raise ValueError(f"op must be one of {self.SHARE_MEAL_OPS}")
+        if not isinstance(room, str):
+            raise ValueError("room must be a string")
+        if isinstance(slot_or_uid, bool):
+            raise ValueError("slot_or_uid must be a string or int")
+        ref_str = str(slot_or_uid).strip()
+        if op in ("serve", "eat") and not ref_str:
+            raise ValueError(f"slot_or_uid is required for share_meal op={op!r}")
+        args: Dict[str, Any] = {"op": op, "room": room, "slot_or_uid": ref_str}
+        for key, val in (("x2", x2), ("z2", z2), ("rot", rot), ("dish_index", dish_index)):
+            if val is not None:
+                if isinstance(val, bool) or not isinstance(val, int):
+                    raise ValueError(f"{key} must be a strict integer")
+                args[key] = val
+        if picnic_pid is not None and picnic_pid != "":
+            args["picnic_pid"] = str(picnic_pid)
+        return self.action_submit(
+            "share_meal", args,
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def social_cue(
+        self,
+        op: str,
+        *,
+        ref_uid: Optional[str] = None,
+        accept: Optional[bool] = None,
+        note: Optional[str] = None,
+        wall_mount: Optional[bool] = None,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """SHARED social cue (`show`|`invite`|`respond` pure runtime; `frame_photo` Hero 0G keepsake)."""
+        if op not in self.SOCIAL_CUE_OPS:
+            raise ValueError(f"op must be one of {self.SOCIAL_CUE_OPS}")
+        if accept is not None and not isinstance(accept, bool):
+            raise ValueError("accept must be a bool")
+        if wall_mount is not None and not isinstance(wall_mount, bool):
+            raise ValueError("wall_mount must be a bool")
+        if op == "respond" and accept is None:
+            raise ValueError("accept is required for social_cue op='respond'")
+        if op == "frame_photo" and (not isinstance(ref_uid, str) or not ref_uid.strip()):
+            raise ValueError("ref_uid is required for social_cue op='frame_photo'")
+        args: Dict[str, Any] = {"op": op}
+        if ref_uid is not None:
+            args["ref_uid"] = str(ref_uid)
+        if accept is not None:
+            args["accept"] = accept
+        if note is not None:
+            args["note"] = str(note)
+        if wall_mount is not None:
+            args["wall_mount"] = wall_mount
+        return self.action_submit(
+            "social_cue", args,
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def sketch_studio(
+        self,
+        op: str,
+        sketch_id: str = "",
+        *,
+        expected_rev: Optional[int] = None,
+        note: Optional[str] = None,
+        delta: Optional[Dict[str, Any]] = None,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """SHARED woodcraft sketch studio (`inspect` read-only telemetry; `comment`/`revise` OCC; `craft` Hero workbench)."""
+        if op not in self.SKETCH_STUDIO_OPS:
+            raise ValueError(f"op must be one of {self.SKETCH_STUDIO_OPS}")
+        if not isinstance(sketch_id, str):
+            raise ValueError("sketch_id must be a string")
+        if op != "inspect" and not sketch_id.strip():
+            raise ValueError(f"sketch_id is required for sketch_studio op={op!r}")
+        if expected_rev is not None and (isinstance(expected_rev, bool) or not isinstance(expected_rev, int) or expected_rev < 1):
+            raise ValueError("expected_rev must be a positive integer")
+        if delta is not None and not isinstance(delta, dict):
+            raise ValueError("delta must be a dict")
+        args: Dict[str, Any] = {"op": op, "sketch_id": sketch_id}
+        if expected_rev is not None:
+            args["expected_rev"] = expected_rev
+        if note is not None:
+            args["note"] = str(note)
+        if delta is not None:
+            args["delta"] = dict(delta)
+        return self.action_submit(
+            "sketch_studio", args,
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def curate_space(
+        self,
+        op: str,
+        payload: Dict[str, Any],
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """SHARED space curation (`set_cabin_theme`/`advise_renovation` Manager only; `propose_room_layout` Hero only)."""
+        if op not in self.CURATE_SPACE_OPS:
+            raise ValueError(f"op must be one of {self.CURATE_SPACE_OPS}")
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be a dict")
+        return self.action_submit(
+            "curate_space", {"op": op, "payload": dict(payload)},
             request_id=request_id, epoch=epoch, lease_id=lease_id,
         )
 

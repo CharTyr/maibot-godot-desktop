@@ -1,0 +1,663 @@
+extends RefCounted
+class_name IsleDuoMicroEvents
+## Pure-Runtime Emergent Duo Micro-Events Coordinator (G9: E1-E6).
+##
+## STRICT INVARIANTS:
+##   - 0 persistent save fields (IsleSave v8 intact).
+##   - 0 routine.rng perturbation (independent runtime RNG).
+##   - Symbol-only offline (pixel bubbles & coordinated gestures; NEVER invents prose).
+##   - Strictly respects `IsleVillagerAutonomy` `control_gen` for BOTH "clover" & "starter_uchi".
+##   - NEVER writes to `villagers.documents`.
+##   - Suppresses disruptive events while Pomodoro Co-Focus serenity is active.
+
+const Autonomy = preload("res://scripts/isle/agents/isle_villager_autonomy.gd")
+
+const HERO := "clover"
+const MANAGER := "starter_uchi"
+
+const EVENT_E1_RAIN_EAVES := "E1_rain_eaves"
+const EVENT_E2_METEOR_STARGAZE := "E2_meteor_stargaze"
+const EVENT_E3_CAMPFIRE_HUM := "E3_campfire_hum"
+const EVENT_E4_INDOOR_MUSIC := "E4_indoor_music"
+const EVENT_E5_KEEPSAKE_PORCH_DROPIN := "E5_keepsake_porch_dropin"
+const EVENT_E6_SHARED_DISCOVERY := "E6_shared_discovery"
+
+const ALL_EVENTS: Array[String] = [
+	EVENT_E1_RAIN_EAVES,
+	EVENT_E2_METEOR_STARGAZE,
+	EVENT_E3_CAMPFIRE_HUM,
+	EVENT_E4_INDOOR_MUSIC,
+	EVENT_E5_KEEPSAKE_PORCH_DROPIN,
+	EVENT_E6_SHARED_DISCOVERY,
+]
+
+const HYBRID_FLOWER_COLORS := {
+	"pink": true,
+	"orange": true,
+	"black": true,
+	"purple": true,
+	"blue": true,
+	"gold": true,
+	"green": true,
+}
+
+const GLOBAL_COOLDOWN_MIN_SEC: float = 95.0
+const GLOBAL_COOLDOWN_MAX_SEC: float = 165.0
+const PER_EVENT_COOLDOWN_SEC: float = 300.0
+const SCAN_INTERVAL_SEC: float = 6.0
+
+signal event_started(event_info: Dictionary)
+signal event_beat(event_info: Dictionary, beat_idx: int)
+signal event_ended(event_info: Dictionary, reason: String)
+
+var active_event: Dictionary = {}
+var global_cooldown_sec: float = 0.0
+var per_event_cooldowns: Dictionary = {} # event_id -> remaining_sec
+
+var _scan_accum: float = 0.0
+var _rng: RandomNumberGenerator = null
+var _seq: int = 0
+
+
+func reset_runtime() -> void:
+	active_event.clear()
+	global_cooldown_sec = 0.0
+	per_event_cooldowns.clear()
+	_scan_accum = 0.0
+
+
+func _get_rng(k: Node = null) -> RandomNumberGenerator:
+	if _rng == null:
+		_rng = RandomNumberGenerator.new()
+		var sd := 20261224
+		if k != null and k.get("session") != null and k.session.get("world_seed") != null:
+			sd = int(k.session.world_seed)
+		var ts := int(Time.get_ticks_msec()) & 0x7FFFFFFF
+		_rng.seed = int((sd * 69621 + ts * 31337 + 0x7B21) & 0x7FFFFFFF)
+	return _rng
+
+
+func is_event_active() -> bool:
+	return not active_event.is_empty()
+
+
+func get_active_event() -> Dictionary:
+	return active_event.duplicate(true)
+
+
+func cancel_active_event(reason: String = "cancelled") -> void:
+	if active_event.is_empty():
+		return
+	var ended := active_event.duplicate(true)
+	active_event.clear()
+	event_ended.emit(ended, reason)
+
+
+static func _is_agent_online(k: Node, cid: String) -> bool:
+	if k == null or k.get("resident_gateway") == null:
+		return false
+	if k.resident_gateway.has_method("is_resident_ai_online"):
+		return bool(k.resident_gateway.call("is_resident_ai_online", cid))
+	return false
+
+
+static func _has_duo_autonomy_control(k: Node) -> bool:
+	if k == null or k.get("autonomy") == null:
+		return false
+	var auto: Variant = k.autonomy
+	if String(auto.call("get_owner", HERO)) != "autonomy":
+		return false
+	if String(auto.call("get_owner", MANAGER)) != "autonomy":
+		return false
+	if _is_agent_online(k, HERO) or _is_agent_online(k, MANAGER):
+		return false
+	if k.get("villagers") != null and k.villagers.get("life") != null:
+		if String(k.villagers.life.get("mode")) != "awake":
+			return false
+	if k.get("mystery_tour") != null and bool(k.mystery_tour.get("is_active")):
+		return false
+	if k.get("hero_life") != null and k.hero_life.has_method("blocked") and bool(k.hero_life.call("blocked", k)):
+		return false
+	return true
+
+
+static func _capture_control_gens(k: Node) -> Dictionary:
+	if k == null or k.get("autonomy") == null:
+		return {"hero_gen": -1, "partner_gen": -1}
+	var ctrl: Dictionary = k.autonomy.get("control") as Dictionary if (k.autonomy.get("control") is Dictionary) else {}
+	var hg := int((ctrl.get(HERO, {}) as Dictionary).get("gen", -1))
+	var pg := int((ctrl.get(MANAGER, {}) as Dictionary).get("gen", -1))
+	return {"hero_gen": hg, "partner_gen": pg}
+
+
+static func _control_gens_valid(k: Node, ev: Dictionary) -> bool:
+	if not _has_duo_autonomy_control(k):
+		return false
+	var auto: Variant = k.autonomy
+	var hg := int(ev.get("hero_gen", -1))
+	var pg := int(ev.get("partner_gen", -1))
+	if hg >= 0 and not bool(auto.call("is_gen_current", HERO, hg)):
+		return false
+	if pg >= 0 and not bool(auto.call("is_gen_current", MANAGER, pg)):
+		return false
+	return true
+
+
+static func _resolve_duo_actors(k: Node) -> Dictionary:
+	if k == null:
+		return {}
+	var hero_act: Variant = k.get("player_actor")
+	if not is_instance_valid(hero_act) or not bool(hero_act.get("visible")):
+		return {}
+	var inside := k.get("interior_stage") != null and bool(k.interior_stage.get("is_active"))
+	var partner_act: Variant = null
+	if inside:
+		var npcs: Variant = k.interior_stage.get("_indoor_npc_actors")
+		if npcs is Dictionary and (npcs as Dictionary).has(MANAGER):
+			partner_act = (npcs as Dictionary)[MANAGER]
+	elif k.get("world_props") != null and k.world_props.has_method("get_npc_actor"):
+		partner_act = k.world_props.call("get_npc_actor", MANAGER)
+	if not is_instance_valid(partner_act) or not bool(partner_act.get("visible")):
+		return {}
+	var hp: Vector3 = hero_act.current_anchor_pos
+	var pp: Vector3 = partner_act.current_anchor_pos
+	return {
+		"hero": hero_act,
+		"partner": partner_act,
+		"inside": inside,
+		"dist_m": Vector2(hp.x - pp.x, hp.z - pp.z).length(),
+		"hero_pos": hp,
+		"partner_pos": pp,
+	}
+
+
+static func _get_clock_hour(k: Node, env_ctx: Dictionary = {}) -> int:
+	if env_ctx.has("hour"):
+		return posmod(int(env_ctx["hour"]), 24)
+	if k != null and k.get("clock") != null and k.clock.has_method("get_datetime"):
+		return posmod(int((k.clock.call("get_datetime") as Dictionary).get("hour", 12)), 24)
+	return 12
+
+
+static func _is_liquid_rain(k: Node, env_ctx: Dictionary = {}) -> bool:
+	if env_ctx.has("is_raining_liquid"):
+		return bool(env_ctx["is_raining_liquid"])
+	if env_ctx.has("is_snowing") and bool(env_ctx["is_snowing"]):
+		return false
+	if k != null and k.has_method("is_currently_raining"):
+		var w_id := String(k.call("_resolve_live_weather_id")) if k.has_method("_resolve_live_weather_id") else ""
+		if w_id.find("snow") >= 0:
+			return false
+		return bool(k.call("is_currently_raining"))
+	return false
+
+
+static func _is_meteor_night(k: Node, hour: int, env_ctx: Dictionary = {}) -> bool:
+	if hour >= 5 and hour < 19:
+		return false
+	if env_ctx.has("is_meteor_night"):
+		return bool(env_ctx["is_meteor_night"])
+	if k != null and k.get("starlight") != null:
+		var sl: Variant = k.starlight
+		if sl.has_method("is_meteor_night_active"):
+			return bool(sl.call("is_meteor_night_active"))
+		if bool(sl.get("is_meteor_night")) or bool(sl.get("shower_active")):
+			return true
+	return false
+
+
+static func _is_co_focus_active(k: Node) -> bool:
+	if k != null and k.get("nook_miles") != null and k.nook_miles.has_method("is_co_focus_active"):
+		return bool(k.nook_miles.call("is_co_focus_active"))
+	if k != null and k.get("autonomy") != null and k.autonomy.has_method("is_co_focus_serene"):
+		return bool(k.autonomy.call("is_co_focus_serene"))
+	return false
+
+
+static func find_nearest_eaves_pos(k: Node, origin: Vector3, max_dist: float = 8.0) -> Vector3:
+	if k == null or k.get("tile_map") == null:
+		return Vector3.INF
+	var candidates: Array[Vector3] = []
+	if k.get("onboarding") != null:
+		var ptc: Vector2i = k.onboarding.get("player_tent_cell") as Vector2i
+		if ptc.x >= 0:
+			candidates.append(k.tile_map.cell_center_world(ptc.x + 1, ptc.y + 3))
+	if k.get("villagers") != null:
+		var porch_c := Autonomy.resolve_cabin_porch_cell(k.villagers, k.tile_map, null, MANAGER)
+		if porch_c.x >= 0:
+			candidates.append(k.tile_map.cell_center_world(porch_c.x, porch_c.y))
+	var best := Vector3.INF
+	var best_d := max_dist
+	for wp in candidates:
+		var d := Vector2(wp.x - origin.x, wp.z - origin.z).length()
+		if d <= best_d:
+			best_d = d
+			best = wp
+	return best
+
+
+static func find_nearest_lit_campfire(k: Node, origin: Vector3, max_dist: float = 5.5) -> Vector3:
+	if k == null:
+		return Vector3.INF
+	var best := Vector3.INF
+	var best_d := max_dist
+	if k.get("world_props") != null and k.world_props.get("_campfire_nodes") is Array:
+		for fn_v in (k.world_props.get("_campfire_nodes") as Array):
+			var fn := fn_v as Node3D
+			if fn == null or not is_instance_valid(fn) or not fn.is_inside_tree():
+				continue
+			var d := Vector2(fn.global_position.x - origin.x, fn.global_position.z - origin.z).length()
+			if d < best_d:
+				best_d = d
+				best = fn.global_position
+	if k.get("tile_map") != null:
+		var off_lights: Dictionary = k.get("_outdoor_light_off_pids") as Dictionary if (k.get("_outdoor_light_off_pids") is Dictionary) else {}
+		for pv in k.tile_map.placements.values():
+			var pd := pv as Dictionary
+			if String(pd.get("item_id", "")) != "furn_campfire" or off_lights.has(String(pd.get("id", ""))):
+				continue
+			var fw: Vector3 = k.tile_map.cell_center_world(int(pd.get("cx", 0)), int(pd.get("cz", 0)))
+			var df := Vector2(fw.x - origin.x, fw.z - origin.z).length()
+			if df < best_d:
+				best_d = df
+				best = fw
+	return best
+
+
+static func find_prioritized_showcase_target(k: Node) -> Dictionary:
+	## E5 keepsake/UGC-prioritized porch/home drop-in target finder:
+	## Priority 1: meta["keepsake"] == true items. Priority 2: UGC creations (`ugc_*` or "ugc" tag).
+	if k == null:
+		return {}
+	var db: Variant = k.get("db")
+	var best_ks := {}
+	var best_ugc := {}
+	if k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")) and String(k.interior_stage.get("site_id", "")) == "home:player":
+		for it_v in (k.interior_stage.call("get_room_items") as Array):
+			if not (it_v is Dictionary):
+				continue
+			var it := it_v as Dictionary
+			var iid := String(it.get("id", ""))
+			var uid := String(it.get("uid", ""))
+			var md: Dictionary = (it.get("meta", {}) as Dictionary) if (it.get("meta") is Dictionary) else {}
+			var is_ks := bool(md.get("keepsake", false))
+			var is_ugc: bool = bool(iid.begins_with("ugc_") or (db != null and db.has_method("item_has_tag") and bool(db.call("item_has_tag", iid, "ugc"))))
+			if not is_ks and not is_ugc:
+				continue
+			var ent: Dictionary = k.interior_stage.call("get_furniture_entry", uid) as Dictionary
+			var wp: Vector3 = ent.get("world_pos", Vector3.ZERO) as Vector3
+			var rec := {"priority_kind": "keepsake" if is_ks else "ugc", "item_id": iid, "uid": uid, "world_pos": wp, "inside": true}
+			if is_ks:
+				best_ks = rec
+				break
+			elif best_ugc.is_empty():
+				best_ugc = rec
+		return best_ks if not best_ks.is_empty() else best_ugc
+
+	if k.get("tile_map") == null or k.get("onboarding") == null:
+		return {}
+	var ptc: Vector2i = k.onboarding.get("player_tent_cell") as Vector2i
+	if ptc.x < 0:
+		return {}
+	var porch_w: Vector3 = k.tile_map.cell_center_world(ptc.x + 1, ptc.y + 3)
+	for pv in k.tile_map.placements.values():
+		if not (pv is Dictionary):
+			continue
+		var pd := pv as Dictionary
+		var iid := String(pd.get("item_id", ""))
+		var md: Dictionary = (pd.get("meta", {}) as Dictionary) if (pd.get("meta") is Dictionary) else {}
+		var is_ks := bool(md.get("keepsake", false))
+		var is_ugc: bool = bool(iid.begins_with("ugc_") or (db != null and db.has_method("item_has_tag") and bool(db.call("item_has_tag", iid, "ugc"))))
+		if not is_ks and not is_ugc:
+			continue
+		var wp: Vector3 = k.tile_map.cell_center_world(int(pd.get("cx", 0)), int(pd.get("cz", 0)))
+		if Vector2(wp.x - porch_w.x, wp.z - porch_w.z).length() > 11.0:
+			continue
+		var rec := {"priority_kind": "keepsake" if is_ks else "ugc", "item_id": iid, "pid": String(pd.get("id", "")), "world_pos": wp, "inside": false}
+		if is_ks:
+			best_ks = rec
+			break
+		elif best_ugc.is_empty():
+			best_ugc = rec
+	return best_ks if not best_ks.is_empty() else best_ugc
+
+
+static func find_shared_discovery_target(k: Node, origin: Vector3, max_dist: float = 8.5) -> Dictionary:
+	## E6 discovery finder: fluttering butterfly, nearby fish shadow, or blooming hybrid flower.
+	if k == null:
+		return {}
+	if k.get("bugs") != null and k.bugs.get("active_bugs") is Dictionary:
+		for bv in (k.bugs.get("active_bugs") as Dictionary).values():
+			if not (bv is Dictionary):
+				continue
+			var bd := bv as Dictionary
+			if bool(bd.get("is_swarm", false)) or not bd.has("world_pos"):
+				continue
+			var bp: Vector3 = bd["world_pos"] as Vector3
+			if Vector2(bp.x - origin.x, bp.z - origin.z).length() <= max_dist:
+				return {"discovery_kind": "butterfly", "item_id": String(bd.get("bug_id", "")), "world_pos": bp}
+	if k.get("fishing") != null and k.fishing.get("active_shadows") is Dictionary:
+		for fv in (k.fishing.get("active_shadows") as Dictionary).values():
+			if not (fv is Dictionary):
+				continue
+			var fd := fv as Dictionary
+			if not fd.has("world_pos"):
+				continue
+			var fp: Vector3 = fd["world_pos"] as Vector3
+			if Vector2(fp.x - origin.x, fp.z - origin.z).length() <= max_dist:
+				return {"discovery_kind": "fish", "item_id": String(fd.get("fish_id", "")), "world_pos": fp}
+	if k.get("tile_map") != null:
+		for pv in k.tile_map.placements.values():
+			if not (pv is Dictionary):
+				continue
+			var pd := pv as Dictionary
+			if String(pd.get("kind", "")) != "flower":
+				continue
+			var md: Dictionary = (pd.get("meta", {}) as Dictionary) if (pd.get("meta") is Dictionary) else {}
+			var col_s := String(md.get("color", pd.get("variant", ""))).strip_edges().to_lower()
+			var is_hyb := bool(md.get("is_hybrid", false)) or HYBRID_FLOWER_COLORS.has(col_s)
+			if not is_hyb:
+				continue
+			var fw: Vector3 = k.tile_map.cell_center_world(int(pd.get("cx", 0)), int(pd.get("cz", 0)))
+			if Vector2(fw.x - origin.x, fw.z - origin.z).length() <= max_dist:
+				return {"discovery_kind": "hybrid", "item_id": String(pd.get("item_id", "")), "world_pos": fw}
+	return {}
+
+
+func evaluate_candidates(k: Node, env_ctx: Dictionary = {}) -> Array[Dictionary]:
+	## Pure read-only evaluation of eligible E1-E6 duo micro-events.
+	var out: Array[Dictionary] = []
+	if not _has_duo_autonomy_control(k):
+		return out
+	var actors := _resolve_duo_actors(k)
+	if actors.is_empty():
+		return out
+	var inside := bool(actors["inside"])
+	var dist_m := float(actors["dist_m"])
+	var hero_pos: Vector3 = actors["hero_pos"] as Vector3
+	var partner_pos: Vector3 = actors["partner_pos"] as Vector3
+	var mid_pos := (hero_pos + partner_pos) * 0.5
+	var hour := _get_clock_hour(k, env_ctx)
+	var raining_liquid := _is_liquid_rain(k, env_ctx)
+	var co_focus := _is_co_focus_active(k)
+
+	# E4: Indoor music accompaniment (allowed even quietly during co-focus if vinyl/instrument active)
+	if inside and dist_m <= 8.0 and not per_event_cooldowns.has(EVENT_E4_INDOOR_MUSIC):
+		var song_playing := k.get("concert") != null and not String(k.concert.get("active_indoor_song_id")).is_empty()
+		var has_music_item := false
+		var music_pos := mid_pos
+		if k.get("interior_stage") != null and k.get("db") != null:
+			for it_v in (k.interior_stage.call("get_room_items") as Array):
+				var it := it_v as Dictionary
+				var iid := String(it.get("id", ""))
+				if bool(k.db.item_has_tag(iid, "music")) or iid in ["camp_radio", "furn_record_player"]:
+					var ent: Dictionary = k.interior_stage.call("get_furniture_entry", String(it.get("uid", ""))) as Dictionary
+					if ent.has("world_pos"):
+						music_pos = ent["world_pos"] as Vector3
+					has_music_item = true
+					break
+		if song_playing or has_music_item:
+			out.append({"event_id": EVENT_E4_INDOOR_MUSIC, "focus_pos": music_pos, "priority": 3})
+
+	# Suppress lively/outdoor emergent triggers while Pomodoro Co-Focus serenity is active
+	if co_focus:
+		return out
+
+	# E1: Rain-eaves shelter (liquid rain ONLY, never snow)
+	if not inside and raining_liquid and dist_m <= 7.0 and not per_event_cooldowns.has(EVENT_E1_RAIN_EAVES):
+		var eaves := find_nearest_eaves_pos(k, mid_pos, 8.0)
+		if eaves.is_finite():
+			out.append({"event_id": EVENT_E1_RAIN_EAVES, "focus_pos": eaves + Vector3(0.0, 0.4, 2.0), "eaves_pos": eaves, "priority": 5})
+
+	# E2: Meteor stargazing (clear night + meteor shower)
+	if not inside and not raining_liquid and dist_m <= 10.0 and _is_meteor_night(k, hour, env_ctx) and not per_event_cooldowns.has(EVENT_E2_METEOR_STARGAZE):
+		out.append({"event_id": EVENT_E2_METEOR_STARGAZE, "focus_pos": mid_pos + Vector3(0.0, 4.0, 0.0), "priority": 5})
+
+	# E3: Campfire warm-hands & hum (dry evening/night near lit campfire)
+	if not inside and not raining_liquid and (hour >= 17 or hour < 7) and dist_m <= 7.5 and not per_event_cooldowns.has(EVENT_E3_CAMPFIRE_HUM):
+		var fire_p := find_nearest_lit_campfire(k, mid_pos, 5.5)
+		if fire_p.is_finite():
+			out.append({"event_id": EVENT_E3_CAMPFIRE_HUM, "focus_pos": fire_p, "priority": 4})
+
+	# E5: Keepsake/UGC-prioritized porch or home drop-in (off-duty or visiting home)
+	var off_duty_or_inside := inside or not Autonomy.is_partner_work_hours(hour)
+	if off_duty_or_inside and dist_m <= 9.0 and not per_event_cooldowns.has(EVENT_E5_KEEPSAKE_PORCH_DROPIN):
+		var show_t := find_prioritized_showcase_target(k)
+		if not show_t.is_empty():
+			out.append({
+				"event_id": EVENT_E5_KEEPSAKE_PORCH_DROPIN,
+				"focus_pos": show_t["world_pos"],
+				"priority_kind": show_t["priority_kind"],
+				"item_id": show_t["item_id"],
+				"priority": 4 if String(show_t["priority_kind"]) == "keepsake" else 3,
+			})
+
+	# E6: Shared butterfly / fish / hybrid flower discovery
+	if not inside and not raining_liquid and dist_m <= 8.0 and not per_event_cooldowns.has(EVENT_E6_SHARED_DISCOVERY):
+		var disc := find_shared_discovery_target(k, mid_pos, 8.5)
+		if not disc.is_empty():
+			out.append({
+				"event_id": EVENT_E6_SHARED_DISCOVERY,
+				"focus_pos": disc["world_pos"],
+				"discovery_kind": disc["discovery_kind"],
+				"item_id": disc["item_id"],
+				"priority": 3,
+			})
+
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("priority", 0)) > int(b.get("priority", 0)))
+	return out
+
+
+func try_trigger_event(
+	k: Node,
+	event_id: String,
+	target_info: Dictionary = {},
+	ignore_cooldown: bool = false
+) -> Dictionary:
+	if not ALL_EVENTS.has(event_id):
+		return {"ok": false, "reason": "unknown_event"}
+	if is_event_active():
+		return {"ok": false, "reason": "event_already_active"}
+	if not ignore_cooldown and (global_cooldown_sec > 0.0 or per_event_cooldowns.has(event_id)):
+		return {"ok": false, "reason": "on_cooldown"}
+	if not _has_duo_autonomy_control(k):
+		return {"ok": false, "reason": "control_unavailable"}
+	var actors := _resolve_duo_actors(k)
+	if actors.is_empty():
+		return {"ok": false, "reason": "actors_unavailable"}
+	var gens := _capture_control_gens(k)
+	var rng := _get_rng(k)
+	_seq += 1
+	var dur := rng.randf_range(10.0, 16.0)
+	var focus_pos: Vector3 = target_info.get("focus_pos", ((actors["hero_pos"] as Vector3) + (actors["partner_pos"] as Vector3)) * 0.5) as Vector3
+	active_event = {
+		"id": "duo_%d" % _seq,
+		"event_id": event_id,
+		"hero_gen": int(gens["hero_gen"]),
+		"partner_gen": int(gens["partner_gen"]),
+		"focus_pos": focus_pos,
+		"meta": target_info.duplicate(true),
+		"remaining_sec": dur,
+		"beat_cd": 4.8,
+		"beat_idx": 0,
+	}
+	global_cooldown_sec = rng.randf_range(GLOBAL_COOLDOWN_MIN_SEC, GLOBAL_COOLDOWN_MAX_SEC)
+	per_event_cooldowns[event_id] = PER_EVENT_COOLDOWN_SEC
+	_play_duo_beat(k, actors, active_event)
+	event_started.emit(active_event.duplicate(true))
+	return {"ok": true, "event": active_event.duplicate(true)}
+
+
+func notify_instrument_note(k: Node, note_pos: Vector3) -> Dictionary:
+	## Wave 2 hook for G3 IslePentatonicBar.note_played -> cues nearby off-duty Partner hum_sway (<= 8m) via E4!
+	if k == null or not _has_duo_autonomy_control(k):
+		return {"ok": false, "reason": "control_unavailable"}
+	var actors := _resolve_duo_actors(k)
+	if actors.is_empty():
+		return {"ok": false, "reason": "actors_unavailable"}
+	var partner: Variant = actors["partner"]
+	var pp: Vector3 = actors["partner_pos"] as Vector3
+	if Vector2(pp.x - note_pos.x, pp.z - note_pos.z).length() > 8.0:
+		return {"ok": false, "reason": "partner_too_far"}
+	var hour := _get_clock_hour(k)
+	if not bool(actors["inside"]) and Autonomy.is_partner_work_hours(hour):
+		return {"ok": false, "reason": "partner_on_duty"}
+	if not is_event_active():
+		return try_trigger_event(k, EVENT_E4_INDOOR_MUSIC, {"focus_pos": note_pos, "source": "instrument"}, true)
+	if partner.has_method("play_tool_action"):
+		partner.call("play_tool_action", "hum_sway", note_pos)
+	if partner.has_method("show_pixel_bubble"):
+		partner.call("show_pixel_bubble", "music", "", 2.4)
+	return {"ok": true, "accompanied": true}
+
+
+func notify_discovery(k: Node, discovery_kind: String, world_pos: Vector3, item_id: String = "") -> Dictionary:
+	return try_trigger_event(k, EVENT_E6_SHARED_DISCOVERY, {
+		"discovery_kind": discovery_kind,
+		"focus_pos": world_pos,
+		"item_id": item_id,
+	}, false)
+
+
+func _play_duo_beat(_k: Node, actors: Dictionary, ev: Dictionary) -> void:
+	var hero: Variant = actors["hero"]
+	var partner: Variant = actors["partner"]
+	var hp: Vector3 = actors["hero_pos"] as Vector3
+	var pp: Vector3 = actors["partner_pos"] as Vector3
+	var fpos: Vector3 = ev.get("focus_pos", (hp + pp) * 0.5) as Vector3
+	var eid := String(ev.get("event_id", ""))
+	var meta: Dictionary = ev.get("meta", {}) as Dictionary
+	var beat_i := int(ev.get("beat_idx", 0))
+	var hero_seated: bool = bool(hero.has_method("is_seated_or_seating") and bool(hero.call("is_seated_or_seating")))
+	var partner_seated: bool = bool(partner.has_method("is_seated_or_seating") and bool(partner.call("is_seated_or_seating")))
+
+	match eid:
+		EVENT_E1_RAIN_EAVES:
+			if hero.has_method("look_at_curiosity"):
+				hero.call("look_at_curiosity", fpos, 3.4, false)
+			if partner.has_method("look_at_curiosity"):
+				partner.call("look_at_curiosity", fpos, 3.4, false)
+			if not hero_seated and hero.has_method("play_tool_action"):
+				hero.call("play_tool_action", "sky_gaze_wish")
+			if not partner_seated and partner.has_method("play_tool_action"):
+				partner.call("play_tool_action", "sky_gaze_wish")
+			if hero.has_method("show_pixel_bubble"):
+				hero.call("show_pixel_bubble", "tea" if (beat_i % 2 == 0) else "heart", "", 2.8)
+			if partner.has_method("show_pixel_bubble"):
+				partner.call("show_pixel_bubble", "leaf" if (beat_i % 2 == 0) else "tea", "", 2.8)
+
+		EVENT_E2_METEOR_STARGAZE:
+			if not hero_seated and hero.has_method("play_tool_action"):
+				hero.call("play_tool_action", "sky_gaze_wish")
+			if not partner_seated and partner.has_method("play_tool_action"):
+				partner.call("play_tool_action", "sky_gaze_wish")
+			if hero.has_method("show_pixel_bubble"):
+				hero.call("show_pixel_bubble", "star", "", 3.0)
+			if partner.has_method("show_pixel_bubble"):
+				partner.call("show_pixel_bubble", "sparkle" if (beat_i % 2 == 0) else "star", "", 3.0)
+
+		EVENT_E3_CAMPFIRE_HUM:
+			if not hero_seated and hero.has_method("face_towards_world_pos"):
+				hero.call("face_towards_world_pos", fpos, 4.0)
+			if not partner_seated and partner.has_method("face_towards_world_pos"):
+				partner.call("face_towards_world_pos", fpos, 4.0)
+			if hero.has_method("play_tool_action"):
+				hero.call("play_tool_action", "warm_hands" if (beat_i % 2 == 0) else "hum_sway", fpos)
+			if partner.has_method("play_tool_action"):
+				partner.call("play_tool_action", "hum_sway" if (beat_i % 2 == 0) else "warm_hands", fpos)
+			if hero.has_method("show_pixel_bubble"):
+				hero.call("show_pixel_bubble", "fire", "", 2.6)
+			if partner.has_method("show_pixel_bubble"):
+				partner.call("show_pixel_bubble", "music", "", 2.6)
+
+		EVENT_E4_INDOOR_MUSIC:
+			if hero.has_method("play_tool_action"):
+				hero.call("play_tool_action", "hum_sway", fpos)
+			if partner.has_method("play_tool_action"):
+				partner.call("play_tool_action", "hum_sway", fpos)
+			if partner.has_method("look_at_curiosity"):
+				partner.call("look_at_curiosity", hp + Vector3(0.0, 0.95, 0.0), 2.8, true)
+			if hero.has_method("show_pixel_bubble"):
+				hero.call("show_pixel_bubble", "music", "", 2.6)
+			if partner.has_method("show_pixel_bubble"):
+				partner.call("show_pixel_bubble", "heart" if (beat_i % 2 == 1) else "music", "", 2.6)
+
+		EVENT_E5_KEEPSAKE_PORCH_DROPIN:
+			var p_kind := String(meta.get("priority_kind", "keepsake"))
+			if not partner_seated and partner.has_method("face_towards_world_pos"):
+				partner.call("face_towards_world_pos", fpos, 4.2)
+			if partner.has_method("look_at_curiosity"):
+				partner.call("look_at_curiosity", fpos + Vector3(0.0, 0.55, 0.0), 3.4, true)
+			if partner.has_method("play_tool_action"):
+				partner.call("play_tool_action", "chin_think_eureka" if (beat_i % 2 == 0) else "interact_touch", fpos)
+			if partner.has_method("show_pixel_bubble"):
+				partner.call("show_pixel_bubble", "star" if p_kind == "keepsake" else "sparkle", "", 2.8)
+			if hero.has_method("look_at_curiosity"):
+				hero.call("look_at_curiosity", pp + Vector3(0.0, 0.95, 0.0), 2.8, true)
+			if hero.has_method("show_pixel_bubble"):
+				hero.call("show_pixel_bubble", "heart" if (beat_i % 2 == 0) else "happy", "", 2.6)
+
+		EVENT_E6_SHARED_DISCOVERY:
+			var d_kind := String(meta.get("discovery_kind", "butterfly"))
+			var d_em := "fish" if d_kind == "fish" else ("flower" if d_kind == "hybrid" else "sparkle")
+			if not hero_seated and hero.has_method("face_towards_world_pos"):
+				hero.call("face_towards_world_pos", fpos, 4.2)
+			if not partner_seated and partner.has_method("face_towards_world_pos"):
+				partner.call("face_towards_world_pos", fpos, 4.2)
+			if hero.has_method("look_at_curiosity"):
+				hero.call("look_at_curiosity", fpos + Vector3(0.0, 0.3, 0.0), 3.2, true)
+			if partner.has_method("look_at_curiosity"):
+				partner.call("look_at_curiosity", fpos + Vector3(0.0, 0.3, 0.0), 3.2, true)
+			if hero.has_method("show_pixel_bubble"):
+				hero.call("show_pixel_bubble", d_em, "", 2.8)
+			if partner.has_method("show_pixel_bubble"):
+				partner.call("show_pixel_bubble", "heart" if (beat_i % 2 == 1) else d_em, "", 2.8)
+
+	event_beat.emit(ev.duplicate(true), beat_i)
+
+
+func tick(k: Node, delta: float, env_ctx: Dictionary = {}) -> void:
+	if is_nan(delta) or not is_finite(delta) or delta <= 0.0 or k == null:
+		return
+	if global_cooldown_sec > 0.0 and active_event.is_empty():
+		global_cooldown_sec = maxf(0.0, global_cooldown_sec - delta)
+	for ek in per_event_cooldowns.keys():
+		var rem_c := float(per_event_cooldowns[ek]) - delta
+		if rem_c <= 0.0:
+			per_event_cooldowns.erase(ek)
+		else:
+			per_event_cooldowns[ek] = rem_c
+
+	if not active_event.is_empty():
+		if not _control_gens_valid(k, active_event):
+			cancel_active_event("control_gen_changed")
+			return
+		var actors := _resolve_duo_actors(k)
+		if actors.is_empty():
+			cancel_active_event("actors_unavailable")
+			return
+		var rem_e := float(active_event.get("remaining_sec", 0.0)) - delta
+		if rem_e <= 0.0:
+			cancel_active_event("completed")
+			return
+		active_event["remaining_sec"] = rem_e
+		var b_cd := float(active_event.get("beat_cd", 4.8)) - delta
+		if b_cd <= 0.0:
+			active_event["beat_cd"] = _get_rng(k).randf_range(4.4, 6.2)
+			active_event["beat_idx"] = int(active_event.get("beat_idx", 0)) + 1
+			_play_duo_beat(k, actors, active_event)
+		else:
+			active_event["beat_cd"] = b_cd
+		return
+
+	if global_cooldown_sec > 0.0:
+		return
+	_scan_accum += delta
+	if _scan_accum < SCAN_INTERVAL_SEC:
+		return
+	_scan_accum = 0.0
+	var cands := evaluate_candidates(k, env_ctx)
+	if cands.is_empty():
+		return
+	var pick := cands[0]
+	try_trigger_event(k, String(pick["event_id"]), pick, false)

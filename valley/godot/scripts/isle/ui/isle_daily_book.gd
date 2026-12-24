@@ -14,9 +14,9 @@ const ICONS := {
 	"plant": "leaf", "read": "book", "sit": "sofa", "place_item": "sofa",
 	"wear_design": "sparkle", "renovation_draft": "hammer", "renovation_contribute": "coin",
 	"stroll": "leaf", "view": "sun", "shop": "shop",
-	# MV-16: memorable first catches & Mystery Tours (all names verified in isle_pixel_icon_atlas / millennium theme)
-	"bug": "butterfly", "sea": "snorkel", "tour": "plane",
-	"life_marks": "stamp", "focus": "heart",
+	# MV-16: memorable first catches & Mystery Tours + G1/G2/G4 icons (verified in atlas / theme)
+	"bug": "butterfly", "sea": "snorkel", "tour": "plane", "life_marks": "stamp",
+	"focus": "clock", "dine": "cooking_pot", "photo": "camera", "keepsake": "star",
 }
 const SCOPE_MODES: Array[String] = ["clover", "starter_uchi", "all"]
 const SCOPE_LABELS := {"clover": "主角", "starter_uchi": "搭档", "all": "全部"}
@@ -30,6 +30,7 @@ var close := Key.new("close", "合上", "normal", Vector2(28, 26), true)
 var prev := Key.new("chevron_left", "上一页", "normal", Vector2(28, 26), true)
 var next := Key.new("chevron_right", "下一页", "normal", Vector2(28, 26), true)
 var scope_btn := Key.new("users", "切换查看对象", "normal", Vector2(74, 28), false, "主角")
+var co_focus_btn := Key.new("sparkle", "切换番茄专注静心陪伴", "mint", Vector2(78, 24), false, "陪伴开")
 var nap := Key.new("tea", "休息", "mint", Vector2(82, 28), false, "休息")
 var sleep := Key.new("moon", "睡觉", "normal", Vector2(82, 28), false, "睡觉")
 var scope_idx: int = 0
@@ -46,10 +47,14 @@ var _cached_full_i: int = -1
 var _cached_ener_i: int = -1
 var _cached_mode: String = ""
 var _cached_scope: String = ""
+var _cached_focus_active: bool = false
+var _cached_focus_rem: int = -1
+var _cached_co_presence: bool = true
 
 var _ui_tier: int = M.TIER_DESKTOP
 var _header_h: float = 40.0
 var _kpi_rect: Rect2 = Rect2()
+var _focus_rect: Rect2 = Rect2()
 var _paper_rect: Rect2 = Rect2()
 var _row_h: float = 28.0
 var _page_lcd_rect: Rect2 = Rect2()
@@ -57,7 +62,7 @@ var _page_lcd_rect: Rect2 = Rect2()
 
 func _init() -> void:
 	hide()
-	for button in [close, prev, next, scope_btn, nap, sleep]:
+	for button in [close, prev, next, scope_btn, co_focus_btn, nap, sleep]:
 		add_child(button)
 
 
@@ -70,6 +75,7 @@ func _ready() -> void:
 	prev.pressed.connect(func() -> void: _turn(-1))
 	next.pressed.connect(func() -> void: _turn(1))
 	scope_btn.pressed.connect(_cycle_scope)
+	co_focus_btn.pressed.connect(_toggle_focus_co_presence)
 	nap.pressed.connect(func() -> void:
 		if not is_open or _closing or _current_scope() == "starter_uchi":
 			return
@@ -137,6 +143,26 @@ func _rest(mode: String) -> void:
 		kernel.ui_root.show_toast("现在不方便休息")
 
 
+func _toggle_focus_co_presence() -> void:
+	if not is_open or _closing or kernel == null or kernel.get("nook_miles") == null:
+		return
+	var nm: Variant = kernel.nook_miles
+	if not nm.has_method("toggle_focus_co_presence"):
+		return
+	var sess: Variant = kernel.get("session")
+	if sess != null and sess.has_method("commit_op") and not bool(sess.get("read_only")) and not bool(sess.get("commit_unknown_locked")):
+		sess.call("commit_op", "player", "toggle_focus_co_presence", func() -> Dictionary:
+			var next_cp := bool(nm.call("toggle_focus_co_presence"))
+			return {"ok": true, "focus_co_presence": next_cp}
+		, "", {}, true)
+	else:
+		nm.call("toggle_focus_co_presence")
+	if kernel.get("autonomy") != null and kernel.autonomy.has_method("set_co_focus_serene"):
+		kernel.autonomy.call("set_co_focus_serene", bool(nm.get("focus_active")) and bool(nm.get("focus_co_presence")))
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	_refresh(false)
+
+
 func _process(_delta: float) -> void:
 	if not is_open or _closing or not visible:
 		set_process(false)
@@ -148,9 +174,13 @@ func _process(_delta: float) -> void:
 	var full_i := clampi(roundi(float(life.fullness)), 0, 100)
 	var ener_i := clampi(roundi(float(life.energy)), 0, 100)
 	var mode_s := String(life.mode)
+	var nm: Variant = kernel.get("nook_miles")
+	var f_act := nm != null and bool(nm.get("focus_active"))
+	var f_rem := int(nm.call("get_focus_remaining_sec")) if (nm != null and nm.has_method("get_focus_remaining_sec")) else 0
+	var f_cp := bool(nm.get("focus_co_presence")) if nm != null else true
 	if cur_serial != last_serial:
 		_refresh(true)
-	elif full_i != _cached_full_i or ener_i != _cached_ener_i or mode_s != _cached_mode:
+	elif full_i != _cached_full_i or ener_i != _cached_ener_i or mode_s != _cached_mode or f_act != _cached_focus_active or f_rem != _cached_focus_rem or f_cp != _cached_co_presence:
 		_refresh(false)
 
 
@@ -177,6 +207,10 @@ func _refresh(reload_records: bool = true) -> void:
 	_cached_full_i = clampi(roundi(float(life.fullness)), 0, 100)
 	_cached_ener_i = clampi(roundi(float(life.energy)), 0, 100)
 	_cached_mode = String(life.mode)
+	var nm_r: Variant = kernel.get("nook_miles")
+	_cached_focus_active = nm_r != null and bool(nm_r.get("focus_active"))
+	_cached_focus_rem = int(nm_r.call("get_focus_remaining_sec")) if (nm_r != null and nm_r.has_method("get_focus_remaining_sec")) else 0
+	_cached_co_presence = bool(nm_r.get("focus_co_presence")) if nm_r != null else true
 	cached = {"fullness": _cached_full_i, "energy": _cached_ener_i, "mode": _cached_mode, "home_rest": bool(life.home_rest)}
 	_layout()
 
@@ -207,10 +241,29 @@ func _layout() -> void:
 	var footer_h := M.H_KEY_MD if is_desk else M.H_KEY_SM
 	var kpi_y := roundf(card.position.y + _header_h + M.SP_8)
 	_kpi_rect = Rect2(roundf(card.position.x + pad), kpi_y, roundf(card.size.x - pad * 2.0), kpi_h)
-	var paper_y := roundf(_kpi_rect.end.y + (M.SP_12 if is_desk else M.SP_8))
+	var sc_now := _current_scope()
+	var show_focus_strip := (sc_now != "starter_uchi") and (kernel != null and kernel.get("nook_miles") != null)
+	var focus_h := (32.0 if is_desk else 28.0) if show_focus_strip else 0.0
+	if show_focus_strip:
+		_focus_rect = Rect2(roundf(card.position.x + pad), roundf(_kpi_rect.end.y + M.SP_8), roundf(card.size.x - pad * 2.0), focus_h)
+	else:
+		_focus_rect = Rect2()
+	var paper_top := _focus_rect.end.y if show_focus_strip else _kpi_rect.end.y
+	var paper_y := roundf(paper_top + (M.SP_8 if show_focus_strip else (M.SP_12 if is_desk else M.SP_8)))
 	var footer_y := roundf(card.end.y - pad - footer_h)
 	var paper_h := maxf(76.0, footer_y - paper_y - (M.SP_12 if is_desk else M.SP_8))
 	_paper_rect = Rect2(roundf(card.position.x + pad), paper_y, roundf(card.size.x - pad * 2.0), paper_h)
+
+	co_focus_btn.visible = show_focus_strip
+	if show_focus_strip:
+		var cf_btn_w := 80.0 if is_desk else 72.0
+		var cf_btn_h := 24.0 if is_desk else 22.0
+		co_focus_btn.set_key_size(Vector2(cf_btn_w, cf_btn_h))
+		co_focus_btn.position = Vector2(roundf(_focus_rect.end.x - cf_btn_w - 6.0), roundf(_focus_rect.position.y + (_focus_rect.size.y - cf_btn_h) * 0.5))
+		co_focus_btn.display_label = "陪伴开" if _cached_co_presence else "陪伴关"
+		co_focus_btn.tone = "mint" if _cached_co_presence else "normal"
+		co_focus_btn.icon_name = "sparkle" if _cached_co_presence else "clock"
+		co_focus_btn.queue_redraw()
 
 	_row_h = 28.0 if is_desk else 24.0
 	per_page = maxi(1, int(floorf((paper_h - M.SP_12) / _row_h)))
@@ -233,7 +286,6 @@ func _layout() -> void:
 	next.disabled = (page + 1) * per_page >= records.size()
 
 	# Footer Group B: Scope Filter ([主角/搭档/全部]), separated by 12/16px inter-group gap from Pagination!
-	var sc_now := _current_scope()
 	var sc_w := 76.0 if is_desk else 68.0
 	scope_btn.set_key_size(Vector2(sc_w, footer_h))
 	scope_btn.position = Vector2(roundf(next.position.x + nav_w + (M.SP_16 if is_desk else M.SP_12)), footer_y)
@@ -420,6 +472,30 @@ func _draw() -> void:
 				fill_c = M.COL_DANGER
 			M.draw_segmented_meter(self, Rect2(meter_x, roundf(kr.position.y + (kr.size.y - meter_h) * 0.5), meter_w, meter_h), float(val) / 100.0, 10, fill_c)
 			M.draw_text(self, f, Vector2(kr.end.x - val_w - 6.0, M.text_baseline_y(kr.position.y, kr.size.y, 12)), val_s, HORIZONTAL_ALIGNMENT_RIGHT, val_w, 12, M.COL_INK_DEEP)
+
+	# Compact Pomodoro Co-Focus Card (G2: co-presence toggle, 0 new modals)
+	if _focus_rect.has_area() and kernel != null and kernel.get("nook_miles") != null:
+		var nm_d: Variant = kernel.nook_miles
+		var f_on := bool(nm_d.get("focus_active"))
+		var f_cp_on := bool(nm_d.get("focus_co_presence"))
+		M.draw_cozy_card(self, _focus_rect, Color("#F8F4E7") if not f_on else Color("#EFF8F1"), Color("#68A67D") if f_on else Color("#D6CCB6"), Color("#A9D4B5") if f_on else Color("#DDD5C4"), 2.0)
+		var fx := _focus_rect.position.x + 8.0
+		var fy := _focus_rect.position.y
+		var fh := _focus_rect.size.y
+		var f_ic := M.get_duotone_icon("clock", 12, false)
+		if f_ic != null:
+			draw_texture(f_ic, Vector2(fx, roundf(fy + (fh - 12.0) * 0.5)))
+			fx += 16.0
+		var f_title := "番茄专注"
+		M.draw_text(self, f, Vector2(fx, M.text_baseline_y(fy, fh, 12)), f_title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+		var f_stat_x := fx + M.measure_text_px(f_title, 12) + 10.0
+		var f_stat_w := maxf(48.0, co_focus_btn.position.x - f_stat_x - 8.0)
+		var f_stat := ""
+		if f_on and nm_d.has_method("format_focus_mm_ss"):
+			f_stat = "进行中 %s · %s" % [String(nm_d.call("format_focus_mm_ss")), "静心同在" if f_cp_on else "各自忙碌"]
+		else:
+			f_stat = "专注时轻声相伴" if f_cp_on else "专注时不切换动作"
+		M.draw_text(self, f, Vector2(f_stat_x, M.text_baseline_y(fy, fh, 12)), M.fit_text_px(f_stat, f_stat_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#246E44") if f_on else M.COL_SCREEN_DIM)
 
 	# Recessed Dot-Matrix LCD Status & Activity Feed
 	M.draw_lcd_screen(self, _paper_rect, false, true)

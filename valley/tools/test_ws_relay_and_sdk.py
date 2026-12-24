@@ -605,6 +605,195 @@ class TestPythonSdks(unittest.TestCase):
         finally:
             srv.close()
 
+    def test_singleplayer_tend_extended_and_legacy_wire_payloads(self) -> None:
+        recorded: list[dict] = []
+
+        def _capture(conn: socket.socket, _stop: threading.Event) -> None:
+            buf = b""
+            while True:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    req = json.loads(line.decode("utf-8"))
+                    recorded.append(req)
+                    reply = json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": True}}) + "\n"
+                    conn.sendall(reply.encode("utf-8"))
+
+        srv = _FakeTcpServer(_capture)
+        try:
+            with MaiValleyResidentClient(port=srv.port, timeout=2.0) as cli:
+                cli.lease_id = "lease_clover_1"
+                # Legacy tend backward compatibility
+                self.assertTrue(cli.tend("tree_01", task="chop_tree", request_id="t_legacy")["ok"])
+                # Extended tend for crop, flower, habitat (feed/clean), gyroid (tune)
+                self.assertTrue(
+                    cli.tend(target_kind="crop", op="water", target_uid="crop_1", request_id="t_crop")["ok"]
+                )
+                self.assertTrue(
+                    cli.tend(target_kind="flower", op="water", target_uid="flower_1", request_id="t_flower")["ok"]
+                )
+                self.assertTrue(
+                    cli.tend(
+                        target_kind="habitat", op="feed", target_uid="rf_0010", room="main", request_id="t_hab_f"
+                    )["ok"]
+                )
+                self.assertTrue(
+                    cli.tend(
+                        target_kind="habitat", op="clean", target_uid="rf_0010", room="main", request_id="t_hab_c"
+                    )["ok"]
+                )
+                self.assertTrue(
+                    cli.tend(
+                        target_kind="gyroid",
+                        op="tune",
+                        target_uid="rf_0011",
+                        pattern_idx=2,
+                        pitch_semi=-3,
+                        muted=False,
+                        room="main",
+                        request_id="t_gyr",
+                    )["ok"]
+                )
+                # Invalid parameters rejected locally
+                for bad_kwargs in (
+                    {"target_kind": "tree", "op": "water", "target_uid": "x"},
+                    {"target_kind": "gyroid", "op": "feed", "target_uid": "rf_1"},
+                    {"target_kind": "habitat", "op": "tune", "target_uid": "rf_1"},
+                    {"target_kind": "crop", "op": "clean", "target_uid": "c_1"},
+                    {"target_kind": "gyroid", "op": "tune", "target_uid": ""},
+                    {"target_kind": "gyroid", "op": "tune", "target_uid": "rf_1", "pattern_idx": -1},
+                    {"target_kind": "gyroid", "op": "tune", "target_uid": "rf_1", "pattern_idx": 4},
+                    {"target_kind": "gyroid", "op": "tune", "target_uid": "rf_1", "pattern_idx": True},
+                    {"target_kind": "gyroid", "op": "tune", "target_uid": "rf_1", "pitch_semi": 1},
+                    {"target_kind": "gyroid", "op": "tune", "target_uid": "rf_1", "pitch_semi": -2},
+                    {"target_kind": "gyroid", "op": "tune", "target_uid": "rf_1", "pitch_semi": False},
+                    {"target_kind": "gyroid", "op": "tune", "target_uid": "rf_1", "muted": "yes"},
+                ):
+                    with self.assertRaises(ValueError, msg=f"expected ValueError for {bad_kwargs}"):
+                        cli.tend(request_id="t_bad", **bad_kwargs)
+
+            self.assertEqual(len(recorded), 6)
+            self.assertEqual(recorded[0]["params"]["verb"], "tend")
+            self.assertEqual(recorded[0]["params"]["args"], {"pid": "tree_01", "task": "chop_tree"})
+            self.assertEqual(
+                recorded[5]["params"]["args"],
+                {
+                    "target_kind": "gyroid",
+                    "op": "tune",
+                    "target_uid": "rf_0011",
+                    "pattern_idx": 2,
+                    "pitch_semi": -3,
+                    "muted": False,
+                    "room": "main",
+                },
+            )
+        finally:
+            srv.close()
+
+    def test_singleplayer_new_verbs_wire_payloads_and_validation(self) -> None:
+        recorded: list[dict] = []
+
+        def _capture(conn: socket.socket, _stop: threading.Event) -> None:
+            buf = b""
+            while True:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    req = json.loads(line.decode("utf-8"))
+                    recorded.append(req)
+                    reply = json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": True}}) + "\n"
+                    conn.sendall(reply.encode("utf-8"))
+
+        srv = _FakeTcpServer(_capture)
+        try:
+            with MaiValleyResidentClient(port=srv.port, timeout=2.0) as cli:
+                cli.lease_id = "lease_clover_2"
+                # 1. share_meal
+                self.assertTrue(cli.share_meal("serve", "main", "0", request_id="sm_1")["ok"])
+                self.assertTrue(cli.share_meal("eat", "main", "rf_0020", request_id="sm_2")["ok"])
+                self.assertTrue(cli.share_meal("invite", "main", "rf_0020", request_id="sm_3")["ok"])
+                with self.assertRaises(ValueError):
+                    cli.share_meal("cook", "main", "0", request_id="sm_bad1")
+                with self.assertRaises(ValueError):
+                    cli.share_meal("serve", "main", "", request_id="sm_bad2")
+                with self.assertRaises(ValueError):
+                    cli.share_meal("serve", "main", "0", x2=True, request_id="sm_bad3")
+
+                # 2. social_cue
+                self.assertTrue(cli.social_cue("show", ref_uid="rf_0001", note="刚做好的茶桌", request_id="sc_1")["ok"])
+                self.assertTrue(cli.social_cue("invite", ref_uid="rf_0001", request_id="sc_2")["ok"])
+                self.assertTrue(cli.social_cue("respond", ref_uid="invite_1", accept=True, request_id="sc_3")["ok"])
+                self.assertTrue(
+                    cli.social_cue("frame_photo", ref_uid="photo_20260401.png", wall_mount=True, request_id="sc_4")["ok"]
+                )
+                with self.assertRaises(ValueError):
+                    cli.social_cue("respond", ref_uid="invite_1", request_id="sc_bad1")
+                with self.assertRaises(ValueError):
+                    cli.social_cue("frame_photo", ref_uid="", request_id="sc_bad2")
+                with self.assertRaises(ValueError):
+                    cli.social_cue("frame_photo", ref_uid="photo_1.png", wall_mount="yes", request_id="sc_bad3")  # type: ignore[arg-type]
+
+                # 3. sketch_studio
+                self.assertTrue(cli.sketch_studio("inspect", "sk_1", request_id="sk_1")["ok"])
+                self.assertTrue(cli.sketch_studio("inspect", request_id="sk_list")["ok"])
+                self.assertTrue(
+                    cli.sketch_studio("comment", "sk_1", expected_rev=2, note="靠背加高一格", request_id="sk_2")["ok"]
+                )
+                self.assertTrue(
+                    cli.sketch_studio("revise", "sk_1", expected_rev=2, delta={"set_voxels": []}, request_id="sk_3")["ok"]
+                )
+                self.assertTrue(cli.sketch_studio("craft", "sk_1", expected_rev=2, request_id="sk_4")["ok"])
+                with self.assertRaises(ValueError):
+                    cli.sketch_studio("comment", "", note="hi", request_id="sk_bad1")
+                with self.assertRaises(ValueError):
+                    cli.sketch_studio("revise", "sk_1", expected_rev=0, delta={}, request_id="sk_bad2")
+                with self.assertRaises(ValueError):
+                    cli.sketch_studio("revise", "sk_1", delta="bad", request_id="sk_bad3")  # type: ignore[arg-type]
+
+                # 4. curate_space
+                self.assertTrue(
+                    cli.curate_space(
+                        "curate_exhibit", {"slot_id": "exhibit_plinth_0", "source": "pocket", "slot": 0}, request_id="cs_1"
+                    )["ok"]
+                )
+                self.assertTrue(
+                    cli.curate_space("admire_exhibit", {"slot_id": "exhibit_plinth_0"}, request_id="cs_2")["ok"]
+                )
+                self.assertTrue(
+                    cli.curate_space("propose_room_layout", {"room_id": "main", "ops": []}, request_id="cs_3")["ok"]
+                )
+                self.assertTrue(
+                    cli.curate_space("advise_renovation", {"draft_id": "draft_1", "note": "窗景很通透"}, request_id="cs_4")["ok"]
+                )
+                self.assertTrue(
+                    cli.curate_space("set_cabin_theme", {"theme_id": "forest_tea"}, request_id="cs_5")["ok"]
+                )
+                with self.assertRaises(ValueError):
+                    cli.curate_space("plaza_say", {}, request_id="cs_bad1")
+                with self.assertRaises(ValueError):
+                    cli.curate_space("set_cabin_theme", "bad", request_id="cs_bad2")  # type: ignore[arg-type]
+
+            verbs_sent = [r["params"]["verb"] for r in recorded]
+            self.assertEqual(
+                verbs_sent,
+                [
+                    "share_meal", "share_meal", "share_meal",
+                    "social_cue", "social_cue", "social_cue", "social_cue",
+                    "sketch_studio", "sketch_studio", "sketch_studio", "sketch_studio", "sketch_studio",
+                    "curate_space", "curate_space", "curate_space", "curate_space", "curate_space",
+                ],
+            )
+            self.assertEqual(recorded[6]["params"]["args"], {"op": "frame_photo", "ref_uid": "photo_20260401.png", "wall_mount": True})
+            self.assertEqual(recorded[16]["params"]["args"], {"op": "set_cabin_theme", "payload": {"theme_id": "forest_tea"}})
+        finally:
+            srv.close()
+
 
 class TestMcpAndPackagerAndLinter(unittest.TestCase):
     def test_mcp_celebrate_event_role_and_observe_keys_and_missing_journal(self) -> None:
@@ -639,6 +828,165 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
 
         shop = slot.read("shop")
         self.assertEqual(shop.get("catalog"), ["furn_chair"])
+
+    def test_m4b_singleplayer_3way_parity_and_no_mp_verbs(self) -> None:
+        vroot = TOOLS_DIR.parent
+        gw_path = vroot / "godot/scripts/isle/agents/isle_resident_gateway.gd"
+        gw_txt = gw_path.read_text(encoding="utf-8")
+
+        # 1. M4b linter must pass with 0 errors on real tree
+        m4_errs = linter.check_m4_catalog_capability_rpc_sdk_parity(vroot)
+        self.assertEqual(m4_errs, [], f"M4b parity errors: {m4_errs}")
+
+        # 2. All 5 singleplayer consolidated capabilities must exist with exact schema parity
+        expected_verbs = {"tend", "share_meal", "social_cue", "sketch_studio", "curate_space"}
+        self.assertEqual(set(MaiValleyResidentClient.ISLE_VERB_SCHEMAS.keys()), expected_verbs)
+        self.assertEqual(set(mcp.VERB_SCHEMAS.keys()), expected_verbs)
+        self.assertEqual(MaiValleyResidentClient.ISLE_VERB_SCHEMAS, mcp.VERB_SCHEMAS)
+        for v in expected_verbs:
+            self.assertIn(f'"{v}"', gw_txt)
+            self.assertTrue(hasattr(MaiValleyResidentClient, v), f"SDK missing {v}")
+
+        # 3. MP P1 verbs (plaza_say / plaza_walk) MUST NOT be added
+        all_mcp_verbs = set(mcp._verbs_for("both"))
+        for forbidden_mp in ("plaza_say", "plaza_walk"):
+            self.assertNotIn(f'"{forbidden_mp}"', gw_txt)
+            self.assertNotIn(forbidden_mp, all_mcp_verbs)
+            self.assertFalse(hasattr(MaiValleyResidentClient, forbidden_mp))
+
+        # 4. Verify W0-1, W0-4, and G1/G8/G11 observation hooks in gateway source
+        self.assertIn('reason": "player_only_unlock"', gw_txt)
+        self.assertIn("get_creator_item_ids(cid)", gw_txt)
+        for obs_key in (
+            '"forecast_3d"',
+            '"moon_phase"',
+            '"is_full_moon"',
+            '"tide_level"',
+            '"lake_mist_mix"',
+            '"pending_invite"',
+            '"active_theme"',
+            '"room_drafts"',
+        ):
+            self.assertIn(obs_key, gw_txt, f"gateway missing observe hook {obs_key}")
+
+    def test_mcp_singleplayer_roles_validation_and_observe_hooks(self) -> None:
+        clover_verbs = mcp._verbs_for("clover")
+        uchi_verbs = mcp._verbs_for("starter_uchi")
+        both_verbs = mcp._verbs_for("both")
+
+        # Hero-only vs Shared role exposure
+        self.assertIn("tend", clover_verbs)
+        self.assertIn("share_meal", clover_verbs)
+        self.assertNotIn("tend", uchi_verbs)
+        self.assertNotIn("share_meal", uchi_verbs)
+        for shared_v in ("social_cue", "sketch_studio", "curate_space"):
+            self.assertIn(shared_v, clover_verbs)
+            self.assertIn(shared_v, uchi_verbs)
+            self.assertIn(shared_v, both_verbs)
+
+        # Strict per-op role & schema fences in MCP validate_verb_args / _SingleSlot.call
+        clover_slot = mcp._SingleSlot("clover", single_mode=True)
+        uchi_slot = mcp._SingleSlot("starter_uchi", single_mode=True)
+        clover_cli = mock.Mock()
+        clover_cli.action_submit.return_value = {"ok": True}
+        uchi_cli = mock.Mock()
+        uchi_cli.action_submit.return_value = {"ok": True}
+        clover_slot.client = clover_cli
+        uchi_slot.client = uchi_cli
+
+        # Hero CANNOT call manager-only curate_space ops
+        for mgr_op in ("set_cabin_theme", "advise_renovation"):
+            r = clover_slot.call("act", {"verb": "curate_space", "args": {"op": mgr_op, "payload": {}}})
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["reason"], "wrong_role")
+
+        # Manager CANNOT call hero-only ops
+        for verb, vargs in (
+            ("share_meal", {"op": "serve", "room": "main", "slot_or_uid": "0"}),
+            ("tend", {"target_kind": "gyroid", "op": "tune", "target_uid": "rf_1"}),
+            ("curate_space", {"op": "propose_room_layout", "payload": {"room_id": "main", "ops": []}}),
+            ("sketch_studio", {"op": "craft", "sketch_id": "sk_1"}),
+            ("social_cue", {"op": "frame_photo", "ref_uid": "photo_1.png"}),
+        ):
+            r = uchi_slot.call("act", {"verb": verb, "args": vargs})
+            self.assertFalse(r["ok"], f"expected manager rejection for {verb} {vargs}")
+            self.assertEqual(r["reason"], "wrong_role")
+
+        # Extended tend parameter validation in MCP
+        bad_pitch = clover_slot.call(
+            "act",
+            {"verb": "tend", "args": {"target_kind": "gyroid", "op": "tune", "target_uid": "rf_1", "pitch_semi": 3}},
+        )
+        self.assertEqual(bad_pitch, {"ok": False, "reason": "invalid_pitch_semi"})
+        bad_pat = clover_slot.call(
+            "act",
+            {"verb": "tend", "args": {"target_kind": "gyroid", "op": "tune", "target_uid": "rf_1", "pattern_idx": 5}},
+        )
+        self.assertEqual(bad_pat, {"ok": False, "reason": "invalid_pattern_idx"})
+        bad_muted = clover_slot.call(
+            "act",
+            {"verb": "tend", "args": {"target_kind": "gyroid", "op": "tune", "target_uid": "rf_1", "muted": 1}},
+        )
+        self.assertEqual(bad_muted, {"ok": False, "reason": "invalid_muted"})
+        self.assertEqual(clover_cli.action_submit.call_count, 0)
+        self.assertEqual(uchi_cli.action_submit.call_count, 0)
+
+        # Valid role-matched calls pass through cleanly
+        ok_gyr = clover_slot.call(
+            "act",
+            {
+                "verb": "tend",
+                "args": {
+                    "target_kind": "gyroid",
+                    "op": "tune",
+                    "target_uid": "rf_1",
+                    "pattern_idx": 3,
+                    "pitch_semi": 7,
+                    "muted": False,
+                },
+            },
+        )
+        self.assertTrue(ok_gyr["ok"])
+        ok_theme = uchi_slot.call(
+            "act",
+            {"verb": "curate_space", "args": {"op": "set_cabin_theme", "payload": {"theme_id": "forest_tea"}}},
+        )
+        self.assertTrue(ok_theme["ok"])
+        self.assertEqual(clover_cli.action_submit.call_count, 1)
+        self.assertEqual(uchi_cli.action_submit.call_count, 1)
+
+        # MCP observe surfaces G8 environment & G1/G11 scene hooks
+        uchi_cli.observe.return_value = {
+            "isle": {
+                "environment": {
+                    "forecast_3d": [{"day_offset": 0, "sky": "clear"}],
+                    "moon_phase": 0.5,
+                    "is_full_moon": True,
+                    "tide_level": 0.62,
+                    "lake_mist_mix": 0.0,
+                },
+                "scene": {
+                    "site": "outdoors",
+                    "pending_invite": {"invite_id": "invite_1", "kind": "dine", "ttl": 45, "ttl_sec": 45},
+                    "cabin": {"active_theme": {"id": "forest_tea", "title": "林间茶席"}},
+                    "room_drafts": [{"id": "rdraft_1", "room_id": "main"}],
+                },
+                "exhibition": {"season_key": "2026_spring", "slots": {}},
+                "sketches": [{"id": "sk_1", "rev": 1}],
+            }
+        }
+        view = uchi_slot.read("observe")
+        self.assertTrue(view["ok"])
+        self.assertEqual(view["environment"]["moon_phase"], 0.5)
+        self.assertTrue(view["environment"]["is_full_moon"])
+        self.assertEqual(view["environment"]["tide_level"], 0.62)
+        self.assertEqual(view["environment"]["lake_mist_mix"], 0.0)
+        self.assertEqual(len(view["environment"]["forecast_3d"]), 1)
+        self.assertEqual(view["pending_invite"]["ttl"], 45)
+        self.assertEqual(view["cabin"]["active_theme"]["id"], "forest_tea")
+        self.assertEqual(len(view["room_drafts"]), 1)
+        self.assertEqual(view["exhibition"]["season_key"], "2026_spring")
+        self.assertEqual(len(view["sketches"]), 1)
 
     def test_mcp_stdio_null_params_null_args_and_bool_id(self) -> None:
         requests = "\n".join(

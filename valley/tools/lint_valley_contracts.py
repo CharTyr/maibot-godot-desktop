@@ -2391,10 +2391,13 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
                 else:
                     seen_ids.add(eid)
 
-    # 2. Build unified IsleContentDB item namespace + check cross-file collisions, tool durability_max == 0, & retired IDs
+    # 2. Build unified IsleContentDB item namespace + check cross-file collisions, durability_max == 0,
+    #    retired IDs, NO "unsellable" on keepsake/plinth furniture, habitat metadata, and biome_filter values.
     all_item_ids: Set[str] = set()
     item_sources: Dict[str, List[str]] = {}
     items_core_map: Dict[str, Dict[str, Any]] = {}
+    valid_habitat_kinds: Set[str] = {"aquarium", "terrarium", "koi_basin", "cooler", "cage"}
+    valid_biome_filters: Set[str] = {"", "lake", "island"}
 
     def _register_item(iid: str, meta: Any, src: str) -> None:
         if not iid:
@@ -2404,11 +2407,41 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
         if iid in M8_RETIRED_IDS:
             errors.append(f"assets/isle_data/{src}: forbidden retired item id '{iid}'")
         if isinstance(meta, dict):
-            if meta.get("category") == "tool" or "durability_max" in meta:
+            if src == "items_core.json" or meta.get("category") == "tool" or "durability_max" in meta:
                 dmax = meta.get("durability_max", 0)
-                if dmax != 0:
+                if isinstance(dmax, bool) or not isinstance(dmax, int) or dmax != 0:
                     errors.append(
-                        f"assets/isle_data/{src}: tool '{iid}' has durability_max={dmax} (must be 0 / unbreakable)"
+                        f"assets/isle_data/{src}: item '{iid}' has durability_max={dmax} (must be 0 / unbreakable)"
+                    )
+            tags_v = meta.get("tags", [])
+            tags_set = {str(t) for t in tags_v} if isinstance(tags_v, list) else set()
+            if iid.startswith("furn_keepsake_") or iid == "furn_gallery_plinth":
+                if "unsellable" in tags_set:
+                    errors.append(
+                        f"assets/isle_data/{src}: placeable item '{iid}' must NOT have 'unsellable' tag "
+                        f"(use sell_price:0 + 'no_sell'/'keepsake')"
+                    )
+                sp_k = meta.get("sell_price", 0)
+                if isinstance(sp_k, bool) or not isinstance(sp_k, int) or sp_k != 0:
+                    errors.append(
+                        f"assets/isle_data/{src}: keepsake/exhibition item '{iid}' has sell_price={sp_k} (must be 0)"
+                    )
+            if "habitat_kind" in meta or "habitat_cap" in meta:
+                hk = str(meta.get("habitat_kind", "")).strip().lower()
+                hc = meta.get("habitat_cap", 0)
+                if hk not in valid_habitat_kinds:
+                    errors.append(
+                        f"assets/isle_data/{src}: item '{iid}' has invalid habitat_kind={hk!r}"
+                    )
+                if isinstance(hc, bool) or not isinstance(hc, int) or hc < 1 or hc > 12:
+                    errors.append(
+                        f"assets/isle_data/{src}: item '{iid}' has invalid habitat_cap={hc!r} (expected 1..12)"
+                    )
+            if "biome_filter" in meta:
+                bf = str(meta.get("biome_filter", "")).strip().lower()
+                if bf not in valid_biome_filters:
+                    errors.append(
+                        f"assets/isle_data/{src}: item '{iid}' has invalid biome_filter={bf!r} (expected 'lake'|'island')"
                     )
 
     for iid, meta in json_docs["items_core.json"].get("items", {}).items():
@@ -2470,8 +2503,15 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
                 errors.append(f"assets/isle_data/{r_fname}: duplicate recipe id '{rid}' across data files")
             seen_recipe_ids.add(rid)
 
-            out_id = str(r_entry.get("output_id", r_entry.get("result_id", r_entry.get("item_id", "")))).strip()
-            if out_id and out_id not in all_item_ids:
+            out_id = str(
+                r_entry.get(
+                    "output",
+                    r_entry.get("output_id", r_entry.get("result_id", r_entry.get("item_id", ""))),
+                )
+            ).strip()
+            if not out_id:
+                errors.append(f"assets/isle_data/{r_fname}: recipe '{rid}' missing output item id")
+            elif out_id not in all_item_ids:
                 errors.append(f"assets/isle_data/{r_fname}: recipe '{rid}' references unknown output item '{out_id}'")
 
             ings = r_entry.get("ingredients", {})
@@ -2485,15 +2525,57 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
                 ]
             else:
                 ing_pairs = []
+            if not ing_pairs:
+                errors.append(f"assets/isle_data/{r_fname}: recipe '{rid}' has empty ingredients")
             for ing_id, qty in ing_pairs:
                 ing_s = str(ing_id).strip()
                 if not ing_s:
                     continue
-                if isinstance(qty, (int, float)) and qty <= 0:
+                if isinstance(qty, bool) or not isinstance(qty, (int, float)) or qty <= 0:
                     errors.append(f"assets/isle_data/{r_fname}: recipe '{rid}' ingredient '{ing_s}' has non-positive qty={qty}")
                 if ing_s not in all_item_ids:
                     errors.append(
                         f"assets/isle_data/{r_fname}: recipe '{rid}' references unknown ingredient '{ing_s}'"
+                    )
+
+    # 3b. Validate harvest_feast course FKs (incl. lake_ingredients & lake_secret_item alternates)
+    for ev_entry in json_docs["m8_seasonal_events.json"].get("events", []):
+        if not isinstance(ev_entry, dict) or ev_entry.get("id") != "harvest_feast":
+            continue
+        for c_entry in ev_entry.get("courses", []):
+            if not isinstance(c_entry, dict):
+                continue
+            cid = str(c_entry.get("id", "")).strip()
+            for ing_field in ("ingredients", "lake_ingredients"):
+                imap = c_entry.get(ing_field)
+                if isinstance(imap, dict):
+                    for ik, iqty in imap.items():
+                        iks = str(ik).strip()
+                        if iks not in all_item_ids:
+                            errors.append(
+                                f"assets/isle_data/m8_seasonal_events.json: harvest_feast.{cid}.{ing_field} unknown item '{iks}'"
+                            )
+                        if isinstance(iqty, bool) or not isinstance(iqty, (int, float)) or iqty <= 0:
+                            errors.append(
+                                f"assets/isle_data/m8_seasonal_events.json: harvest_feast.{cid}.{ing_field}['{iks}'] non-positive qty={iqty}"
+                            )
+            for item_field in ("secret_item", "lake_secret_item", "reward_item", "grand_bonus_item"):
+                ival = str(c_entry.get(item_field, "")).strip()
+                if ival and ival not in all_item_ids:
+                    errors.append(
+                        f"assets/isle_data/m8_seasonal_events.json: harvest_feast.{cid}.{item_field} unknown item '{ival}'"
+                    )
+            for any_id in c_entry.get("any_of", []) if isinstance(c_entry.get("any_of"), list) else []:
+                any_s = str(any_id).strip()
+                if any_s and any_s not in all_item_ids:
+                    errors.append(
+                        f"assets/isle_data/m8_seasonal_events.json: harvest_feast.{cid}.any_of unknown item '{any_s}'"
+                    )
+            for u_rid in c_entry.get("unlock_recipes", []) if isinstance(c_entry.get("unlock_recipes"), list) else []:
+                u_rs = str(u_rid).strip()
+                if u_rs and u_rs not in seen_recipe_ids:
+                    errors.append(
+                        f"assets/isle_data/m8_seasonal_events.json: harvest_feast.{cid}.unlock_recipes unknown recipe '{u_rs}'"
                     )
 
     # Check retired IDs in raw JSON keys/values of miles & shops
@@ -2519,10 +2601,20 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
                 if mc_iid not in items_core_map:
                     errors.append(f"isle_nook_stop.gd: MILES_CATALOG item_id '{mc_iid}' missing from items_core.json")
                 else:
-                    sp = int(items_core_map[mc_iid].get("sell_price", 0))
+                    mc_meta = items_core_map[mc_iid]
+                    sp = int(mc_meta.get("sell_price", 0))
                     if sp != 0:
                         errors.append(
                             f"isle_nook_stop.gd: MILES_CATALOG item '{mc_iid}' has sell_price={sp} (must be 0 to prevent infinite Bells loop)"
+                        )
+                    mc_tags = mc_meta.get("tags", [])
+                    if (
+                        (mc_meta.get("category") == "furniture" or "place" in mc_meta)
+                        and isinstance(mc_tags, list)
+                        and "unsellable" in mc_tags
+                    ):
+                        errors.append(
+                            f"isle_nook_stop.gd: MILES_CATALOG placeable furniture '{mc_iid}' must NOT carry 'unsellable' tag"
                         )
             for m_rec in re.finditer(r'"recipe_id"\s*:\s*"([^"]+)"', mc_body):
                 mc_rid = m_rec.group(1)
@@ -2573,6 +2665,17 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
                 )
             if len(app_ids) != len(set(app_ids)):
                 errors.append("isle_nook_phone.gd: duplicate app id in APPS")
+
+    # 7. Preserve 700 印记/day daily card cap (3 cards <= 200 印记 each + 100 full-clear bonus)
+    for mp_entry in json_docs["nook_miles.json"].get("miles_plus_pool", []):
+        if not isinstance(mp_entry, dict):
+            continue
+        mp_id = str(mp_entry.get("id", "")).strip()
+        mp_rew = mp_entry.get("reward", 200)
+        if isinstance(mp_rew, bool) or not isinstance(mp_rew, int) or mp_rew <= 0 or mp_rew > 200:
+            errors.append(
+                f"assets/isle_data/nook_miles.json: miles_plus_pool '{mp_id}' has reward={mp_rew} (must be 1..200 to preserve 700/day cap)"
+            )
 
     return errors
 

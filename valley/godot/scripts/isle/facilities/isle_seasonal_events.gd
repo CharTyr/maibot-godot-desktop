@@ -1410,6 +1410,35 @@ func _find_course_def(course_id: String, db: IsleContentDBScript) -> Dictionary:
 	return {}
 
 
+static func get_course_ingredients(cdef: Dictionary, is_lake: bool = false) -> Dictionary:
+	## W0-7 / G9: Selects `lake_ingredients` on Lake maps when defined so Lake saves never soft-lock on ocean clams!
+	if is_lake and cdef.has("lake_ingredients") and cdef["lake_ingredients"] is Dictionary:
+		var l_ing := cdef["lake_ingredients"] as Dictionary
+		if not l_ing.is_empty():
+			return l_ing
+	var base_v: Variant = cdef.get("ingredients", {})
+	return (base_v as Dictionary) if (base_v is Dictionary) else {}
+
+
+static func get_course_secret_item(cdef: Dictionary, is_lake: bool = false) -> String:
+	## W0-7 / G9: Selects `lake_secret_item` on Lake maps when defined!
+	if is_lake:
+		var l_sec := String(cdef.get("lake_secret_item", "")).strip_edges()
+		if not l_sec.is_empty():
+			return l_sec
+	return String(cdef.get("secret_item", "")).strip_edges()
+
+
+static func get_course_display_def(cdef: Dictionary, is_lake: bool = false) -> Dictionary:
+	## Returns biome-resolved course definition for UI / inspection without mutating IsleContentDB.
+	if cdef.is_empty():
+		return {}
+	var out := cdef.duplicate(true)
+	out["ingredients"] = get_course_ingredients(cdef, is_lake).duplicate(true)
+	out["secret_item"] = get_course_secret_item(cdef, is_lake)
+	return out
+
+
 const RARE_FISH_PROTECT_PRICE_G: int = 5000
 
 
@@ -1439,7 +1468,8 @@ func submit_harvest_course(
 	mailbox: IsleMailboxScript,
 	db: IsleContentDBScript,
 	nook_miles: Variant = null,
-	use_secret: bool = false
+	use_secret: bool = false,
+	is_lake: bool = false
 ) -> Dictionary:
 	var ev := evaluate_active_event(clock, db)
 	if bool(ev.get("rolled_back", false)):
@@ -1459,12 +1489,12 @@ func submit_harvest_course(
 
 	# Build exact consumption map atomically BEFORE mutating pockets!
 	var req_map: Dictionary = {}
-	var base_ings: Dictionary = cdef.get("ingredients", {}) as Dictionary
+	var base_ings: Dictionary = get_course_ingredients(cdef, is_lake)
 	for ik in base_ings.keys():
 		var k_s := String(ik)
 		req_map[k_s] = int(req_map.get(k_s, 0)) + int(base_ings[ik])
 
-	var secret_iid := String(cdef.get("secret_item", ""))
+	var secret_iid := get_course_secret_item(cdef, is_lake)
 
 	# Optional dynamic ingredient constraints (`any_of`, `any_category`, `any_fish_min_price`)
 	if cdef.has("any_of"):
@@ -1600,6 +1630,8 @@ func submit_harvest_course(
 		"ok": true,
 		"course_id": course_id,
 		"used_secret": used_secret,
+		"secret_item_used": secret_iid if used_secret else "",
+		"is_lake": is_lake,
 		"courses_done": harvest_courses_done.size(),
 		"grand_complete": grand_complete,
 		"reward_item": r_iid,
@@ -1618,7 +1650,8 @@ func barter_feast_ingredient(
 	world_seed: int,
 	pockets: IslePocketsScript,
 	db: IsleContentDBScript,
-	villagers_ref: Variant = null
+	villagers_ref: Variant = null,
+	is_lake: bool = false
 ) -> Dictionary:
 	var ev := evaluate_active_event(clock, db)
 	if bool(ev.get("rolled_back", false)):
@@ -1638,14 +1671,26 @@ func barter_feast_ingredient(
 		return {"ok": false, "reason": "empty_slot"}
 	var offer_iid := String(sd.get("id", ""))
 	var cat := db.get_item_category(offer_iid)
-	if not (cat in ["fish", "sea", "fruit", "crop"]):
+	var valid_offer := (cat in ["fish", "sea", "fruit", "crop"]) or (is_lake and cat == "forage")
+	if not valid_offer:
 		return {"ok": false, "reason": "need_ingredient_offer"}
 	if _is_protected_or_rare_critter_slot(sd, db):
 		return {"ok": false, "reason": "rare_fish_protected"}
 	var gy := int(ev["year"])
 	_sync_harvest_year(gy)
+	var base_cands: Array[String] = [
+		"forage_chanterelle",
+		"crop_potato",
+		"crop_pumpkin_orange",
+		"crop_pumpkin_yellow",
+		"crop_carrot",
+		"crop_tomato",
+		"crop_wheat",
+	]
+	if not is_lake:
+		base_cands[0] = "manila_clam"
 	var needed_pool: Array[String] = []
-	for cand in ["manila_clam", "crop_potato", "crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_carrot", "crop_tomato", "crop_wheat"]:
+	for cand in base_cands:
 		if cand != offer_iid:
 			needed_pool.append(cand)
 	var next_barter_n := harvest_barter_count + 1
@@ -1663,7 +1708,8 @@ func barter_feast_ingredient(
 	if not bool(add_r.get("ok", false)):
 		return {"ok": false, "reason": "pocket_full"}
 	harvest_barter_count = next_barter_n
-	return {"ok": true, "villager_id": villager_id, "received_item": grant_iid, "tip": "听说用扇贝或白南瓜能让主厨麦香的料理更加惊艳！"}
+	var tip_s := "听说用松茸、湖红点鲑或白南瓜能让主厨麦香的料理更加惊艳！" if is_lake else "听说用扇贝或白南瓜能让主厨麦香的料理更加惊艳！"
+	return {"ok": true, "villager_id": villager_id, "received_item": grant_iid, "tip": tip_s}
 
 
 # ==============================================================================

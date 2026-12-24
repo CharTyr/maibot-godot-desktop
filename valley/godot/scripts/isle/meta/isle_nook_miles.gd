@@ -43,6 +43,7 @@ var pinned_offer_id: String = "be_a_chef_recipes"
 # Pomodoro Focus Companion state (persisted inside nook_miles module, monotonic runtime tick)
 var preferred_focus_minutes: int = 25
 var focus_active: bool = false
+var focus_co_presence: bool = true
 var focus_minutes: int = 25
 var focus_target_sec: int = 1500
 var focus_elapsed_sec: float = 0.0
@@ -95,6 +96,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	pinned_offer_id = "be_a_chef_recipes"
 	preferred_focus_minutes = 25
 	focus_active = false
+	focus_co_presence = true
 	focus_minutes = 25
 	focus_target_sec = 1500
 	focus_elapsed_sec = 0.0
@@ -825,6 +827,24 @@ func set_preferred_focus_minutes(mins: int) -> bool:
 	return true
 
 
+func set_focus_co_presence(enabled: bool) -> bool:
+	if focus_co_presence == enabled:
+		return false
+	focus_co_presence = enabled
+	_mark_focus_dirty()
+	return true
+
+
+func toggle_focus_co_presence() -> bool:
+	focus_co_presence = not focus_co_presence
+	_mark_focus_dirty()
+	return focus_co_presence
+
+
+func is_co_focus_active() -> bool:
+	return focus_active and focus_co_presence
+
+
 func bind_session(session) -> void:
 	_bound_session = session
 
@@ -1017,6 +1037,7 @@ func build_public_observation(wallet: IsleWalletScript = null, cur_day_key: int 
 		"pinned_offer_id": pinned_offer_id,
 		"focus": {
 			"active": focus_active,
+			"co_presence": focus_co_presence,
 			"minutes": focus_minutes,
 			"remaining_sec": get_focus_remaining_sec(),
 			"preferred_minutes": preferred_focus_minutes,
@@ -1099,6 +1120,7 @@ func to_dict() -> Dictionary:
 		"pinned_offer_id": pinned_offer_id,
 		"preferred_focus_minutes": preferred_focus_minutes,
 		"focus_active": focus_active,
+		"focus_co_presence": focus_co_presence,
 		"focus_minutes": focus_minutes,
 		"focus_target_sec": focus_target_sec,
 		"focus_elapsed_sec": focus_elapsed_sec,
@@ -1185,9 +1207,15 @@ func from_dict(d: Dictionary) -> void:
 		raw_pin = "permit_pack_paved_paths"
 	pinned_offer_id = raw_pin
 
-	# Restore Pomodoro Focus Companion state cleanly
+	# Restore Pomodoro Focus Companion state cleanly (backward-compatible focus_co_presence default true)
 	preferred_focus_minutes = sanitize_focus_minutes(_read_strict_int(d, "preferred_focus_minutes", 25, "invalid_preferred_focus_minutes"))
 	focus_active = bool(d.get("focus_active", false))
+	var raw_cp: Variant = d.get("focus_co_presence", true)
+	if raw_cp is bool:
+		focus_co_presence = bool(raw_cp)
+	else:
+		_import_errors.append("invalid_focus_co_presence_type")
+		focus_co_presence = true
 	focus_minutes = sanitize_focus_minutes(_read_strict_int(d, "focus_minutes", preferred_focus_minutes, "invalid_focus_minutes"))
 	focus_target_sec = focus_minutes * 60
 	var raw_el: Variant = d.get("focus_elapsed_sec", 0.0)

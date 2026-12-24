@@ -12,11 +12,17 @@ class_name IsleCameraMode
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 
 signal photo_saved(photo_path: String)
+signal polaroid_captured(photo_info: Dictionary)
 signal mode_closed()
 signal lighting_preview_requested(preset_idx: int)
 signal pose_requested()
 signal open_album_requested()
 signal capture_bubbles_suppressed(suppressed: bool)
+
+const DEFAULT_PHOTOS_DIR := "user://isles/photos"
+const PHOTO_SUBJECT_MAX_DIST_M: float = 18.0
+const PHOTO_VIEWPORT_MIN_NORM: float = 0.06
+const PHOTO_VIEWPORT_MAX_NORM: float = 0.94
 
 const ZOOM_FACTORS: Array[float] = [4.0, 1.34, 1.0, 0.67]
 const ZOOM_LABELS: Array[String] = ["最远", "远", "中", "近"]
@@ -45,6 +51,10 @@ var onboarding: Variant = null
 var clock: Variant = null
 var hud_ref: Control = null
 var force_fail_for_test: bool = false
+var subject_context_provider: Callable = Callable()
+var player_actor_ref: Variant = null
+var world_props_ref: Variant = null
+var interior_stage_ref: Variant = null
 
 var is_open: bool = false
 var _is_compact: bool = false
@@ -182,6 +192,202 @@ func setup(p_cam_rig: Variant, p_onboarding: Variant, p_clock: Variant, p_hud: C
 	onboarding = p_onboarding
 	clock = p_clock
 	hud_ref = p_hud
+
+
+func bind_capture_context(p_provider: Callable) -> void:
+	subject_context_provider = p_provider
+
+
+func bind_scene_refs(p_player_actor: Variant, p_world_props: Variant = null, p_interior_stage: Variant = null) -> void:
+	player_actor_ref = p_player_actor
+	world_props_ref = p_world_props
+	interior_stage_ref = p_interior_stage
+
+
+static func detect_framed_subjects(
+	cam: Camera3D,
+	residents: Array,
+	viewport_size: Vector2,
+	focus_pos: Vector3 = Vector3.INF,
+	max_dist_m: float = PHOTO_SUBJECT_MAX_DIST_M,
+	min_norm: float = PHOTO_VIEWPORT_MIN_NORM,
+	max_norm: float = PHOTO_VIEWPORT_MAX_NORM
+) -> Dictionary:
+	## Projects residents within <= 18m and normalized viewport [0.06..0.94] for mai_valley_photo_v2 sidecars.
+	var framed_set: Dictionary = {}
+	var details: Array[Dictionary] = []
+	if cam == null or viewport_size.x <= 1.0 or viewport_size.y <= 1.0:
+		var empty_subj: Array[String] = []
+		return {"subjects": empty_subj, "is_duo_shot": false, "subject_details": details}
+
+	var is_ortho := cam.projection == Camera3D.PROJECTION_ORTHOGONAL
+	var cam_pos := cam.global_position
+	var cam_fwd := -cam.global_basis.z
+
+	for rv in residents:
+		if not (rv is Dictionary):
+			continue
+		var rd := rv as Dictionary
+		if rd.has("visible") and not bool(rd.get("visible", true)):
+			continue
+		var rid := String(rd.get("id", "")).strip_edges()
+		if rid.is_empty():
+			continue
+		var pos_v: Variant = rd.get("pos", null)
+		if not (pos_v is Vector3):
+			continue
+		var raw_pos := pos_v as Vector3
+		var sample_pos := raw_pos if bool(rd.get("already_centered", false)) else (raw_pos + Vector3(0.0, 0.85, 0.0))
+		if cam.is_position_behind(sample_pos):
+			continue
+
+		var ref_pos := cam_pos
+		if focus_pos.is_finite():
+			ref_pos = focus_pos
+		elif is_ortho:
+			# Intersect camera forward ray with resident's horizontal plane when no explicit focus target was given.
+			if absf(cam_fwd.y) > 0.05:
+				var t_plane := (sample_pos.y - cam_pos.y) / cam_fwd.y
+				if t_plane > 0.0:
+					ref_pos = cam_pos + cam_fwd * t_plane
+		var dist_m := sample_pos.distance_to(ref_pos)
+		if not is_ortho and focus_pos.is_finite():
+			dist_m = minf(dist_m, sample_pos.distance_to(cam_pos))
+		if dist_m > max_dist_m:
+			continue
+
+		var sp := cam.unproject_position(sample_pos)
+		var nx := sp.x / viewport_size.x
+		var ny := sp.y / viewport_size.y
+		if nx < min_norm or nx > max_norm or ny < min_norm or ny > max_norm:
+			continue
+		if not framed_set.has(rid):
+			framed_set[rid] = true
+			details.append({
+				"id": rid,
+				"dist_m": snappedf(dist_m, 0.01),
+				"nx": snappedf(nx, 0.001),
+				"ny": snappedf(ny, 0.001),
+			})
+
+	var subjects: Array[String] = []
+	if framed_set.has("clover"):
+		subjects.append("clover")
+	if framed_set.has("starter_uchi"):
+		subjects.append("starter_uchi")
+	var others: Array[String] = []
+	for k in framed_set.keys():
+		var ks := String(k)
+		if ks != "clover" and ks != "starter_uchi":
+			others.append(ks)
+	others.sort()
+	for ok_id in others:
+		subjects.append(ok_id)
+
+	var is_duo := subjects.has("clover") and subjects.size() >= 2
+	return {
+		"subjects": subjects,
+		"is_duo_shot": is_duo,
+		"subject_details": details,
+	}
+
+
+func _collect_capture_context(cap_vp: Viewport, native_svp: SubViewport) -> Dictionary:
+	var ctx: Dictionary = {}
+	if subject_context_provider.is_valid():
+		var res_v: Variant = subject_context_provider.call()
+		if res_v is Dictionary:
+			ctx = (res_v as Dictionary).duplicate(true)
+
+	var cam: Camera3D = ctx.get("camera", null) as Camera3D
+	var vp_sz: Vector2 = Vector2.ZERO
+	if ctx.get("viewport_size") is Vector2:
+		vp_sz = ctx["viewport_size"] as Vector2
+	var gm: Variant = camera_rig.get("game") if camera_rig != null else null
+	if cam == null and gm != null and gm.get("pixel_cam") is Camera3D:
+		cam = gm.get("pixel_cam") as Camera3D
+	if cam == null and cap_vp != null:
+		cam = cap_vp.get_camera_3d()
+	if vp_sz.x <= 1.0 or vp_sz.y <= 1.0:
+		if native_svp != null and native_svp.size.x > 1 and native_svp.size.y > 1:
+			vp_sz = Vector2(native_svp.size)
+		elif cap_vp != null:
+			vp_sz = Vector2(cap_vp.get_visible_rect().size)
+
+	var focus_pos: Vector3 = Vector3.INF
+	if ctx.get("focus_pos") is Vector3:
+		focus_pos = ctx["focus_pos"] as Vector3
+	elif camera_rig != null and camera_rig.get("locked_target_pos") is Vector3:
+		focus_pos = camera_rig.get("locked_target_pos") as Vector3
+	elif gm != null and gm.get("cam_target_pos") is Vector3:
+		focus_pos = gm.get("cam_target_pos") as Vector3
+
+	var site := String(ctx.get("site", "")).strip_edges()
+	var room := String(ctx.get("room", "")).strip_edges()
+	var weather := String(ctx.get("weather", "")).strip_edges()
+	var residents: Array = (ctx.get("residents", []) as Array).duplicate(true) if (ctx.get("residents") is Array) else []
+
+	var in_active := false
+	if interior_stage_ref != null and is_instance_valid(interior_stage_ref) and bool(interior_stage_ref.get("is_active")):
+		in_active = true
+		if site.is_empty():
+			site = String(interior_stage_ref.get("site_id"))
+		if room.is_empty():
+			room = String(interior_stage_ref.get("room_id"))
+	if site.is_empty():
+		site = "outdoor"
+	if weather.is_empty() and gm != null:
+		var wid_v: Variant = gm.get("_weather_id")
+		if wid_v is String and not String(wid_v).is_empty():
+			weather = String(wid_v)
+	if weather.is_empty():
+		weather = "clear"
+
+	if residents.is_empty():
+		if player_actor_ref != null and is_instance_valid(player_actor_ref):
+			var p_pos: Variant = player_actor_ref.get("current_anchor_pos")
+			if not (p_pos is Vector3) and player_actor_ref is Node3D:
+				p_pos = (player_actor_ref as Node3D).global_position
+			if p_pos is Vector3:
+				residents.append({
+					"id": "clover",
+					"pos": p_pos as Vector3,
+					"visible": bool((player_actor_ref as Node3D).visible) if (player_actor_ref is Node3D) else true,
+				})
+		if in_active and interior_stage_ref != null and interior_stage_ref.get("_indoor_npc_actors") is Dictionary:
+			var in_map: Dictionary = interior_stage_ref.get("_indoor_npc_actors") as Dictionary
+			for nid_k in in_map.keys():
+				var act_v: Variant = in_map[nid_k]
+				if act_v is Node3D and is_instance_valid(act_v):
+					var n3 := act_v as Node3D
+					var np: Variant = act_v.get("current_anchor_pos")
+					residents.append({
+						"id": String(nid_k),
+						"pos": (np as Vector3) if (np is Vector3) else n3.global_position,
+						"visible": n3.visible,
+					})
+		elif not in_active and world_props_ref != null and is_instance_valid(world_props_ref) and world_props_ref.get("_npc_actors") is Dictionary:
+			var out_map: Dictionary = world_props_ref.get("_npc_actors") as Dictionary
+			for nid_k in out_map.keys():
+				var act_v: Variant = out_map[nid_k]
+				if act_v is Node3D and is_instance_valid(act_v):
+					var n3 := act_v as Node3D
+					var np: Variant = act_v.get("current_anchor_pos")
+					residents.append({
+						"id": String(nid_k),
+						"pos": (np as Vector3) if (np is Vector3) else n3.global_position,
+						"visible": n3.visible,
+					})
+
+	return {
+		"camera": cam,
+		"viewport_size": vp_sz,
+		"focus_pos": focus_pos,
+		"residents": residents,
+		"site": site,
+		"room": room,
+		"weather": weather,
+	}
 
 
 func open_mode() -> void:
@@ -507,6 +713,23 @@ func _capture_polaroid_async() -> void:
 		img = cap_vp.get_texture().get_image()
 	var saved_ok := false
 	var photo_path := ""
+	var photo_info: Dictionary = {}
+	var cap_ctx := _collect_capture_context(cap_vp, native_svp)
+	var proj := detect_framed_subjects(
+		cap_ctx.get("camera", null) as Camera3D,
+		cap_ctx.get("residents", []) as Array,
+		cap_ctx.get("viewport_size", Vector2.ZERO) as Vector2,
+		cap_ctx.get("focus_pos", Vector3.INF) as Vector3
+	)
+	var framed_subjects: Array[String] = []
+	var raw_framed: Variant = proj.get("subjects", [])
+	if raw_framed is Array:
+		for fs_v in (raw_framed as Array):
+			framed_subjects.append(String(fs_v))
+	var is_duo_shot: bool = bool(proj.get("is_duo_shot", false))
+	var cap_site: String = String(cap_ctx.get("site", "outdoor"))
+	var cap_room: String = String(cap_ctx.get("room", ""))
+	var cap_weather: String = String(cap_ctx.get("weather", "clear"))
 	var dt_local: Dictionary = clock.call("get_datetime") as Dictionary if (clock != null and clock.has_method("get_datetime")) else Time.get_datetime_dict_from_system(false)
 	var yr := int(dt_local.get("year", 2026))
 	var mon := int(dt_local.get("month", 1))
@@ -548,7 +771,7 @@ func _capture_polaroid_async() -> void:
 				raw[bi + 2] = lut_b[raw[bi + 2]]
 				bi += 4
 			img = Image.create_from_data(iw, ih, false, Image.FORMAT_RGBA8, raw)
-		var pdir := ProjectSettings.globalize_path("user://isles/photos")
+		var pdir := ProjectSettings.globalize_path(DEFAULT_PHOTOS_DIR)
 		if DirAccess.make_dir_recursive_absolute(pdir) == OK:
 			var unix_ts := int(Time.get_unix_time_from_system())
 			var usec_ts := Time.get_ticks_usec()
@@ -560,7 +783,7 @@ func _capture_polaroid_async() -> void:
 				var active_filter_id := String(FILTER_PRESETS[_filter_idx]["id"])
 				var lighting_idx := int(LIGHT_PRESETS[_light_slot]["idx"])
 				var sidecar_meta := {
-					"schema": "mai_valley_photo_v1",
+					"schema": "mai_valley_photo_v2",
 					"png": fname,
 					"unix_utc": unix_ts,
 					"local_date": "%04d/%02d/%02d" % [yr, mon, day],
@@ -571,11 +794,19 @@ func _capture_polaroid_async() -> void:
 					"native_pixel_art": captured_native,
 					"pixel_w": img.get_width(),
 					"pixel_h": img.get_height(),
+					"subjects": framed_subjects.duplicate(),
+					"is_duo_shot": is_duo_shot,
+					"site": cap_site,
+					"room": cap_room,
+					"weather": cap_weather,
 				}
 				var sidecar_f := FileAccess.open("%s/%s.json" % [pdir, stem], FileAccess.WRITE)
 				if sidecar_f != null:
 					sidecar_f.store_string(JSON.stringify(sidecar_meta, "\t"))
 					sidecar_f.close()
+				photo_info = sidecar_meta.duplicate(true)
+				photo_info["path"] = photo_path
+				photo_info["photo_file"] = "%s/%s" % [DEFAULT_PHOTOS_DIR, fname]
 
 	capture_bubbles_suppressed.emit(false)
 	visible = true
@@ -597,6 +828,7 @@ func _capture_polaroid_async() -> void:
 	_flash_alpha = 0.72
 	set_process(true)
 	photo_saved.emit(photo_path)
+	polaroid_captured.emit(photo_info)
 	queue_redraw()
 
 

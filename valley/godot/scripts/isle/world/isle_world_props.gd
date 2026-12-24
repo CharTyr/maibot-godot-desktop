@@ -17,6 +17,10 @@ const IsleTree3D = preload("res://scripts/isle/world/isle_tree_3d.gd")
 const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
+const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
+const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IsleTerrainChunksScript = preload("res://scripts/isle/world/isle_terrain_chunks.gd")
+const IslePhotoFrameTextureCacheScript = preload("res://scripts/isle/ui/isle_photo_frame_texture_cache.gd")
 const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 const ContextChemistryScript = preload("res://scripts/ugc_context_chemistry.gd")
@@ -152,8 +156,23 @@ var _ember_mat_lo: StandardMaterial3D = null
 # Compact hot-path sublists & shared primitive/mesh/material caches (eliminating per-frame scans & allocs)
 var _animated_sea_props: Dictionary = {} # placement_id -> Node3D (live_sea_3d inner node)
 var _animated_bug_props: Dictionary = {} # placement_id -> Dictionary {node, is_fly}
+var _animated_habitat_props: Dictionary = {} # placement_id -> {node, bounds, fish_sprites, sea_entries, bug_entries, activity_pct}
+var _animated_creel_props: Dictionary = {} # placement_id -> {node, buoy, base_y, ready, phase}
 var _billboard_props: Dictionary = {} # placement_id -> Node3D
 var _billboard_bugs: Dictionary = {} # bug_uid -> Node3D
+var _rock_pools_root: Node3D = null
+var _rock_pool_nodes: Array[Node3D] = []
+var _rock_pool_cells: Array[Vector2i] = []
+var _rock_pool_sig: String = ""
+var _plaza_easel_node: Node3D = null
+var _plaza_easel_info: Dictionary = {}
+var _plaza_easel_sig: String = ""
+var _plaza_easel_blocked_map: IsleTileMapScript = null
+var _ugc_registry_ref: Variant = null
+var _designs_ref: Variant = null
+var _tour_crate_node: Node3D = null
+var _tour_crate_world_pos: Vector3 = Vector3.INF
+var _tour_crate_last_sig: String = ""
 var _tree_spots_by_acre: Dictionary = {} # Vector2i -> Array[Vector4]
 var _tree_spots_cache_sig: String = ""
 var _last_chemistry_sig: String = ""
@@ -228,6 +247,9 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleCo
 	_fx_root = Node3D.new()
 	_fx_root.name = "IsleWorldFx"
 	add_child(_fx_root)
+	_rock_pools_root = Node3D.new()
+	_rock_pools_root.name = "IsleLowTideRockPools"
+	add_child(_rock_pools_root)
 	_context_chemistry = null
 
 
@@ -235,8 +257,20 @@ func _exit_tree() -> void:
 	_managed_outdoor_lights.clear()
 	_animated_sea_props.clear()
 	_animated_bug_props.clear()
+	_animated_habitat_props.clear()
+	_animated_creel_props.clear()
 	_billboard_props.clear()
 	_billboard_bugs.clear()
+	_rock_pool_nodes.clear()
+	_rock_pool_cells.clear()
+	if _plaza_easel_blocked_map != null and _plaza_easel_blocked_map.has_method("clear_runtime_blocked_cell"):
+		_plaza_easel_blocked_map.clear_runtime_blocked_cell("plaza_easel")
+	_plaza_easel_blocked_map = null
+	_plaza_easel_node = null
+	_plaza_easel_sig = ""
+	_plaza_easel_info.clear()
+	_ugc_registry_ref = null
+	_designs_ref = null
 	_island_flag_rigs.clear()
 	_tree_spots_by_acre.clear()
 	_fish_shadow_mesh_cache.clear()
@@ -772,6 +806,10 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 	_harbor_buoy_node = null
 	_campfire_flame = null
 	_campfire_light = null
+	_tour_crate_node = null
+	_tour_crate_world_pos = Vector3.INF
+	_tour_crate_last_sig = ""
+	_clear_plaza_easel()
 	if tile_map == null:
 		return
 	var home_is_lake: bool = (home_is_lake_override == 1) if home_is_lake_override >= 0 else tile_map.is_lake()
@@ -783,6 +821,8 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 		else:
 			_build_resident_services_tent(onboarding)
 		_build_airport_dock_and_seaplane()
+		if _ugc_registry_ref != null:
+			sync_plaza_easel(_ugc_registry_ref, _designs_ref)
 	_register_subtree_outdoor_lights(_landmarks_root, "")
 	sync_bridges()
 	_build_boundary_horizon_framing(is_tour_island)
@@ -1300,6 +1340,11 @@ func _build_tour_island_dock_and_camp(home_is_lake: bool = false) -> void:
 	_campfire_light.omni_range = 4.6; _campfire_light.omni_attenuation = 1.65
 	camp.add_child(_campfire_light)
 	_campfire_nodes.append(camp)
+
+	# 4. G7 Ocean Tour Snorkel Rack fallback (if landmarks.snorkel_rack_cell is set without an active placement)
+	#    and Partner's ephemeral Camp Tour Crate visual beside landmarks.partner_cell!
+	_maybe_spawn_tour_snorkel_rack_landmark()
+	sync_tour_crate_visual(null)
 
 
 var _island_flag_shader: Shader = null
@@ -2918,7 +2963,10 @@ func clear_dynamic_props() -> void:
 	_prop_nodes.clear()
 	_animated_sea_props.clear()
 	_animated_bug_props.clear()
+	_animated_habitat_props.clear()
+	_animated_creel_props.clear()
 	_billboard_props.clear()
+	_clear_low_tide_rock_pools()
 	_lily_pivots.clear()
 	hidden_edit_pid = ""
 	_spinning_wheel_pivot = null
@@ -3255,7 +3303,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		var cs_vis := String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")) if (pk_now == "campsite" and _villagers_ref != null) else ""
 		var m_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
 		var pl_d: Dictionary = m_d.get("planted", {}) as Dictionary if (m_d.get("planted") is Dictionary) else {}
-		var m7_sig := "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%s|%s|%s|%s" % [
+		var m7_sig := "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%s|%s|%s|%s|%s" % [
 			String(p.get("item_id", "")),
 			int(m_d.get("stage", 3)),
 			1 if bool(m_d.get("watered_today", false)) else 0,
@@ -3277,6 +3325,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 			String(m_d.get("crop_type", "")),
 			String(m_d.get("species", "")),
 			String(m_d.get("color", "")),
+			_compute_extra_prop_meta_sig(m_d),
 		]
 		wanted[pid] = true
 		var need_spawn := (not _prop_nodes.has(pid)) or (not is_instance_valid(_prop_nodes[pid]))
@@ -3363,12 +3412,22 @@ func _register_prop_hotlists(pid: String, node: Node3D) -> void:
 		if lb != null:
 			var b_kind := String(lb.get_meta("critter_kind", "beetle"))
 			_animated_bug_props[pid] = {"node": lb, "is_fly": b_kind in ["butterfly", "dragonfly", "bee", "firefly"]}
+	if node.has_meta("_outdoor_habitat_anim"):
+		var hrec: Variant = node.get_meta("_outdoor_habitat_anim")
+		if hrec is Dictionary:
+			_animated_habitat_props[pid] = hrec
+	if node.has_meta("_outdoor_creel_anim"):
+		var crec: Variant = node.get_meta("_outdoor_creel_anim")
+		if crec is Dictionary:
+			_animated_creel_props[pid] = crec
 
 
 func _unregister_prop_hotlists(pid: String) -> void:
 	_billboard_props.erase(pid)
 	_animated_sea_props.erase(pid)
 	_animated_bug_props.erase(pid)
+	_animated_habitat_props.erase(pid)
+	_animated_creel_props.erase(pid)
 
 
 func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
@@ -3915,6 +3974,84 @@ func _process(delta: float) -> void:
 			b_idx += 1
 		for sk in stale_bug:
 			_animated_bug_props.erase(sk)
+	# G5 Outdoor Habitats & Koi Basins (2D Lissajous fish + 3D bugs + 3D sea creatures)
+	if not _animated_habitat_props.is_empty():
+		var stale_hab: Array = []
+		for pid_h in _animated_habitat_props:
+			var hrec: Dictionary = _animated_habitat_props[pid_h] as Dictionary
+			var hn := hrec.get("node", null) as Node3D
+			if hn == null or not is_instance_valid(hn):
+				stale_hab.append(pid_h)
+				continue
+			var hbounds: AABB = hrec.get("bounds", AABB()) as AABB
+			var act_pct: int = clampi(int(hrec.get("activity_pct", 100)), 25, 100)
+			var act_mult := lerpf(0.45, 1.05, clampf(float(act_pct) / 100.0, 0.0, 1.0))
+			var f_sprites: Array = hrec.get("fish_sprites", []) as Array
+			if not f_sprites.is_empty():
+				CritterSpriteForgeScript.update_tank_fish_group(f_sprites, _time_acc, hbounds, act_pct)
+			for se_v in (hrec.get("sea_entries", []) as Array):
+				var se := se_v as Dictionary
+				var s3d := se.get("node", null) as Node3D
+				if s3d == null or not is_instance_valid(s3d):
+					continue
+				IsleCritterSea3DScript.animate_sea_3d(s3d, _time_acc * act_mult, float(se.get("phase", 0.0)))
+				if bool(se.get("swim", false)) and hbounds.size.length_squared() > 1e-6:
+					var swim_b := AABB(
+						Vector3(hbounds.position.x, hbounds.position.y + hbounds.size.y * 0.16, hbounds.position.z),
+						Vector3(hbounds.size.x, hbounds.size.y * 0.72, hbounds.size.z)
+					)
+					s3d.position = CritterSpriteForgeScript.get_tank_swim_position(_time_acc * 0.42, int(se.get("idx", 0)) + 3, swim_b, act_mult)
+			for be_v in (hrec.get("bug_entries", []) as Array):
+				var be := be_v as Dictionary
+				var b3d := be.get("node", null) as Node3D
+				if b3d == null or not is_instance_valid(b3d):
+					continue
+				var is_fly_h := bool(be.get("is_fly", false))
+				var yaw_h := NAN
+				if is_fly_h and hbounds.size.length_squared() > 1e-6:
+					var fly_b := AABB(
+						Vector3(hbounds.position.x, hbounds.position.y + hbounds.size.y * 0.28, hbounds.position.z),
+						Vector3(hbounds.size.x, hbounds.size.y * 0.66, hbounds.size.z)
+					)
+					var bst := CritterSpriteForgeScript.get_tank_swim_state(_time_acc * 0.68, int(be.get("idx", 0)), fly_b, act_mult)
+					b3d.position = bst["position"] as Vector3
+					var bvel := bst["velocity"] as Vector3
+					if bvel.x * bvel.x + bvel.z * bvel.z > 0.0001:
+						yaw_h = atan2(bvel.x, bvel.z)
+				IsleCritterBug3D.animate_bug_3d(b3d, _time_acc * act_mult, float(be.get("phase", 0.0)), yaw_h, is_fly_h, is_fly_h, "idle")
+		for sk in stale_hab:
+			_animated_habitat_props.erase(sk)
+	# G7 Placed Lake Creel subtle buoy bob / ready-to-collect cue
+	if not _animated_creel_props.is_empty():
+		var stale_cr: Array = []
+		for pid_c in _animated_creel_props:
+			var crec: Dictionary = _animated_creel_props[pid_c] as Dictionary
+			var cr_buoy := crec.get("buoy", null) as Node3D
+			var cr_model := crec.get("model", null) as Node3D
+			if cr_buoy == null or not is_instance_valid(cr_buoy):
+				stale_cr.append(pid_c)
+				continue
+			var ph_c := float(crec.get("phase", 0.0))
+			var is_rdy := bool(crec.get("ready", false))
+			var freq := 4.8 if is_rdy else 1.7
+			var amp := 0.048 if is_rdy else 0.014
+			cr_buoy.position.y = float(crec.get("buoy_base_y", 0.36)) + sin(_time_acc * freq + ph_c) * amp
+			cr_buoy.rotation.z = sin(_time_acc * (freq * 0.72) + ph_c) * (0.14 if is_rdy else 0.04)
+			if is_rdy and cr_model != null and is_instance_valid(cr_model):
+				cr_model.rotation.z = sin(_time_acc * 4.2 + ph_c) * 0.045
+		for sk in stale_cr:
+			_animated_creel_props.erase(sk)
+	# G8 Low-tide intertidal rock pool subtle calm water breath
+	if not _rock_pool_nodes.is_empty():
+		for rpi in range(_rock_pool_nodes.size() - 1, -1, -1):
+			var rpn := _rock_pool_nodes[rpi]
+			if rpn == null or not is_instance_valid(rpn):
+				_rock_pool_nodes.remove_at(rpi)
+				continue
+			var water_disc := rpn.get_node_or_null("RockPoolWater") as Node3D
+			if water_disc != null:
+				var breath := 1.0 + sin(_time_acc * 1.45 + float(rpi) * 2.1) * 0.015
+				water_disc.scale = Vector3(breath, 1.0, breath)
 	if not _shake_anims.is_empty():
 		var done: Array = []
 		for pid in _shake_anims.keys():
@@ -4875,14 +5012,35 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 
 	if kind == "furniture":
 		var iid := String(p.get("item_id", ""))
+		var var_s := String(p.get("variant", ""))
+		var p_meta: Dictionary = (p.get("meta", {}) as Dictionary) if (p.get("meta") is Dictionary) else {}
 		root.rotation_degrees.y = float(p.get("rot", 0))
 		if iid == "furn_island_flagpole":
 			_build_island_flag_rig(root, Vector3.ZERO, _town_hall_ref)
 			return root
-		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog, String(p.get("variant", "")))
+		var hspec := IsleHabitatsScript.get_habitat_spec(iid, db)
+		var is_auto_hab := bool(hspec.get("is_auto_wrap", false))
+		var model: Node3D
+		if is_auto_hab:
+			model = _build_outdoor_single_critter_autowrap(iid, hspec, p_meta)
+		else:
+			model = IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s, p_meta)
 		if not model.has_meta("critter_2d_billboard"):
 			model.scale = Vector3.ONE * WORLD_OUTDOOR_FURN_SCALE
 		root.add_child(model)
+		if iid == "furn_keepsake_photo_frame" or iid == "furn_keepsake_wall_frame" or bool(model.get_meta("is_keepsake_frame", false)):
+			var pcache := IslePhotoFrameTextureCacheScript.get_shared()
+			if pcache != null:
+				pcache.apply_to_frame_node(model, p_meta)
+		var is_pop_hab := false
+		if bool(hspec.get("is_habitat", false)):
+			is_pop_hab = _populate_outdoor_habitat(root, model, iid, var_s, p_meta)
+		if IsleFoodEcologyScript.is_picnic_basket(iid):
+			_attach_picnic_basket_dishes(root, p)
+		if iid == "furn_lake_creel":
+			_attach_lake_creel_buoy_cue(root, model, p_meta, cx, cz)
+		if iid == "tour_snorkel_rack":
+			root.set_meta("tour_snorkel_rack", true)
 		if iid == "furn_campfire":
 			root.name = "PlacedCampfire_%s" % String(p.get("id", "%d_%d" % [cx, cz]))
 			var cf_l := OmniLight3D.new()
@@ -4898,8 +5056,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			_attach_model_solid_collider(root, model, "FurnSolidBody", 0.06, 2.25, 0.28)
 		# Living contained flowers inside Cedar Planter Box or Terracotta Flowerpots (NEVER spreads outside!)
 		if db != null and db.item_has_tag(iid, "planter"):
-			var pmd: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
-			var pl_rec: Variant = pmd.get("planted", {})
+			var pl_rec: Variant = p_meta.get("planted", {})
 			if pl_rec is Dictionary and not (pl_rec as Dictionary).is_empty():
 				var pl_d := pl_rec as Dictionary
 				var pl_iid := String(pl_d.get("item_id", ""))
@@ -4917,13 +5074,14 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 					pw.scale = Vector3.ONE * (1.38 if iid == "furn_garden_planter_box" else 1.28)
 					IsleItemModelForgeScript._build_mendelian_flower(pw, pl_iid, pl_meta, true, catalog)
 					root.add_child(pw)
-		if model.has_meta("live_sea_3d"):
-			root.set_meta("live_sea_3d", model.get_meta("live_sea_3d"))
-		if model.has_meta("live_bug_3d"):
-			root.set_meta("live_bug_3d", model.get_meta("live_bug_3d"))
-		if model.has_meta("critter_2d_billboard"):
-			root.set_meta("critter_2d_billboard", true)
-			CritterSpriteForgeScript.sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
+		if not is_pop_hab:
+			if model.has_meta("live_sea_3d"):
+				root.set_meta("live_sea_3d", model.get_meta("live_sea_3d"))
+			if model.has_meta("live_bug_3d"):
+				root.set_meta("live_bug_3d", model.get_meta("live_bug_3d"))
+			if model.has_meta("critter_2d_billboard"):
+				root.set_meta("critter_2d_billboard", true)
+				CritterSpriteForgeScript.sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
 		return root
 
 	return root
@@ -5838,10 +5996,16 @@ func _make_dew_orb(radius: float, ramp_name: String = "sky_water") -> MeshInstan
 	, "DewOrbMesh", "warm", false)
 
 
-func sync_m5_world_effects(diving: Variant, designs: Variant) -> void:
-	## Syncs floating 3D sea otter `otter_langzhe` & custom design 1.92x1.92m ground mats!
+func sync_m5_world_effects(diving: Variant, designs: Variant, ugc_registry: Variant = null) -> void:
+	## Syncs floating 3D sea otter `otter_langzhe`, custom design 1.92x1.92m ground mats, and optional G10 plaza easel!
 	if _critters_root == null or tile_map == null:
 		return
+	if designs != null:
+		_designs_ref = designs
+	if ugc_registry != null:
+		_ugc_registry_ref = ugc_registry
+	if _ugc_registry_ref != null:
+		sync_plaza_easel(_ugc_registry_ref, _designs_ref if _designs_ref != null else designs)
 	# Sea otter visual spawning deferred; keep custom ground design mats active.
 	if _otter_node != null and is_instance_valid(_otter_node):
 		_otter_node.visible = false
@@ -6972,3 +7136,910 @@ func sync_outdoor_light_budget(focus_pos: Vector3, dusk_w: float, night_w: float
 		else:
 			ol.light_energy = 0.0
 			ol.visible = false
+
+
+# ==============================================================================
+# G5 Outdoor Habitats & Koi Basins, G6 Picnic Basket Dishes, G7 Lake Creel /
+# Ocean Tour Rack / Partner Tour Crate, G8 Low-Tide Rock Pools & G10 Plaza Easel
+# ==============================================================================
+
+static func _compute_extra_prop_meta_sig(m_d: Dictionary) -> String:
+	if m_d.is_empty():
+		return ""
+	var has_extra := m_d.has("photo_file") or m_d.has("habitat_kind") or m_d.has("occupants") or m_d.has("scape") or m_d.has("activity_pct") or m_d.has("cleanliness_pct") or m_d.has("picnic_dishes") or m_d.has("creel_state")
+	if not has_extra:
+		return ""
+	var parts := PackedStringArray()
+	if m_d.has("photo_file"):
+		parts.append("ph:%s" % String(m_d.get("photo_file", "")))
+	if m_d.has("habitat_kind") or m_d.has("occupants") or m_d.has("scape") or m_d.has("activity_pct") or m_d.has("cleanliness_pct"):
+		var occ_parts := PackedStringArray()
+		var occ_v: Variant = m_d.get("occupants", [])
+		if occ_v is Array:
+			for ov in (occ_v as Array):
+				if ov is Dictionary:
+					var od := ov as Dictionary
+					occ_parts.append("%s:%s" % [String(od.get("id", "")), String(od.get("variant", ""))])
+		var sc_d: Dictionary = (m_d.get("scape", {}) as Dictionary) if (m_d.get("scape") is Dictionary) else {}
+		parts.append("hb:%s/%s/%s/%s/%s/%d/%d" % [
+			String(m_d.get("habitat_kind", "")),
+			",".join(occ_parts),
+			String(sc_d.get("flora", "")),
+			String(sc_d.get("hardscape", "")),
+			String(sc_d.get("lighting", "")),
+			int(m_d.get("activity_pct", 100)),
+			int(m_d.get("cleanliness_pct", 100)),
+		])
+	if m_d.has("picnic_dishes"):
+		var pd_parts := PackedStringArray()
+		var pd_v: Variant = m_d.get("picnic_dishes", [])
+		if pd_v is Array:
+			for dv in (pd_v as Array):
+				if dv is Dictionary:
+					var dd := dv as Dictionary
+					var dmd: Dictionary = (dd.get("meta", {}) as Dictionary) if (dd.get("meta") is Dictionary) else {}
+					pd_parts.append("%s:%s:%d" % [String(dd.get("id", "")), String(dd.get("variant", "")), int(dmd.get("served_portions", 0))])
+		parts.append("pd:%s" % ",".join(pd_parts))
+	if m_d.has("creel_state"):
+		parts.append("cr:%s" % String(m_d.get("creel_state", "")))
+	return ";".join(parts)
+
+
+static func _make_outdoor_std_box(sz: Vector3, pos: Vector3, col: Color, rot_deg: Vector3 = Vector3.ZERO, alpha_glass: bool = false, rough: float = 0.78) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = sz
+	mi.mesh = bm
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.roughness = rough
+	mat.metallic = 0.0
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	mat.cull_mode = BaseMaterial3D.CULL_BACK
+	if alpha_glass:
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.material_override = mat
+	return mi
+
+
+static func _make_outdoor_std_cyl(r_top: float, r_bot: float, h: float, pos: Vector3, col: Color, rot_deg: Vector3 = Vector3.ZERO, segs: int = 8, alpha_glass: bool = false, rough: float = 0.78) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = r_top
+	cm.bottom_radius = r_bot
+	cm.height = h
+	cm.radial_segments = segs
+	mi.mesh = cm
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.roughness = rough
+	mat.metallic = 0.0
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	mat.cull_mode = BaseMaterial3D.CULL_BACK
+	if alpha_glass:
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.material_override = mat
+	return mi
+
+
+static func _make_outdoor_std_sphere(rad: float, sc: Vector3, pos: Vector3, col: Color) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = rad
+	sm.height = rad * 2.0
+	sm.radial_segments = 10
+	sm.rings = 6
+	mi.mesh = sm
+	mi.position = pos
+	mi.scale = sc
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.roughness = 0.76
+	mat.metallic = 0.0
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	mi.material_override = mat
+	return mi
+
+
+func _build_outdoor_single_critter_autowrap(iid: String, hspec: Dictionary, item_meta: Dictionary) -> Node3D:
+	## G5 Compact single-critter free outdoor auto-wrap glass display box (0 SubViewport, 0 instance uniform, M1 safe).
+	var node := Node3D.new()
+	node.name = "OutdoorAutoWrap_%s" % iid
+	var hkind := String(hspec.get("habitat_kind", "aquarium"))
+	var is_aquatic := (hkind != "terrarium" and hkind != "cage")
+	var wood_walnut := Color("#6E4B38")
+	var wood_oak := Color("#B88552")
+	var floor_col := Color("#E2D2AE") if is_aquatic else Color("#649658")
+	var glass_col := Color(0.68, 0.90, 0.96, 0.24) if is_aquatic else Color(0.84, 0.94, 0.92, 0.22)
+
+	node.add_child(_make_outdoor_std_box(Vector3(0.54, 0.052, 0.38), Vector3(0.0, 0.026, 0.0), wood_walnut))
+	node.add_child(_make_outdoor_std_box(Vector3(0.50, 0.018, 0.34), Vector3(0.0, 0.060, 0.0), wood_oak))
+	node.add_child(_make_outdoor_std_box(Vector3(0.46, 0.028, 0.30), Vector3(0.0, 0.080, 0.0), floor_col))
+	for sx in [-0.252, 0.252]:
+		for sz in [-0.172, 0.172]:
+			node.add_child(_make_outdoor_std_box(Vector3(0.026, 0.33, 0.026), Vector3(sx, 0.235, sz), wood_walnut))
+	node.add_child(_make_outdoor_std_box(Vector3(0.54, 0.032, 0.38), Vector3(0.0, 0.412, 0.0), wood_oak))
+	if is_aquatic:
+		var men := _make_outdoor_std_box(Vector3(0.47, 0.010, 0.31), Vector3(0.0, 0.368, 0.0), Color(0.54, 0.84, 0.92, 0.36), Vector3.ZERO, true, 0.12)
+		men.name = "WaterMeniscus"
+		node.add_child(men)
+	var gf := _make_outdoor_std_box(Vector3(0.48, 0.31, 0.010), Vector3(0.0, 0.235, 0.172), glass_col, Vector3.ZERO, true, 0.14)
+	gf.name = "GlassFront"
+	node.add_child(gf)
+	var gb := _make_outdoor_std_box(Vector3(0.48, 0.31, 0.010), Vector3(0.0, 0.235, -0.172), glass_col, Vector3.ZERO, true, 0.14)
+	gb.name = "GlassBack"
+	node.add_child(gb)
+	var gl := _make_outdoor_std_box(Vector3(0.010, 0.31, 0.32), Vector3(-0.252, 0.235, 0.0), glass_col, Vector3.ZERO, true, 0.14)
+	gl.name = "GlassLeft"
+	node.add_child(gl)
+	var gr := _make_outdoor_std_box(Vector3(0.010, 0.31, 0.32), Vector3(0.252, 0.235, 0.0), glass_col, Vector3.ZERO, true, 0.14)
+	gr.name = "GlassRight"
+	node.add_child(gr)
+
+	var bounds := AABB(Vector3(-0.21, 0.10, -0.13), Vector3(0.42, 0.25, 0.26))
+	var cb := Node3D.new()
+	cb.name = "CritterBounds"
+	cb.position = Vector3.ZERO
+	cb.set_meta("bounds_aabb", bounds)
+	cb.set_meta("bounds_center", bounds.get_center())
+	cb.set_meta("bounds_size", bounds.size)
+	cb.set_meta("habitat_kind", hkind)
+	cb.set_meta("habitat_cap", 1)
+	cb.set_meta("is_auto_wrap", true)
+	node.add_child(cb)
+	node.set_meta("critter_bounds", cb)
+	node.set_meta("critter_bounds_aabb", bounds)
+	node.set_meta("habitat_item_id", iid)
+	node.set_meta("habitat_kind", hkind)
+	node.set_meta("habitat_cap", 1)
+	node.set_meta("is_auto_wrap", true)
+	if not item_meta.is_empty():
+		node.set_meta("habitat_source_meta", item_meta.duplicate(true))
+	return node
+
+
+static func _build_outdoor_habitat_scape_props(holder: Node3D, bounds: AABB, scape: Dictionary) -> void:
+	var flora := String(scape.get("flora", "none")).strip_edges().to_lower()
+	var hardscape := String(scape.get("hardscape", "none")).strip_edges().to_lower()
+	if (flora.is_empty() or flora == "none") and (hardscape.is_empty() or hardscape == "none"):
+		return
+	var scape_root := Node3D.new()
+	scape_root.name = "HabitatScapeProps"
+	holder.add_child(scape_root)
+
+	var c := bounds.get_center()
+	var bx := bounds.size.x
+	var by := bounds.size.y
+	var bz := bounds.size.z
+	var floor_y := bounds.position.y + 0.012
+
+	match flora:
+		"sea_wakame_kelp":
+			var kh := clampf(by * 0.62, 0.08, 0.28)
+			for i in range(3):
+				var fx := c.x + (float(i) - 1.0) * bx * 0.24
+				scape_root.add_child(_make_outdoor_std_box(
+					Vector3(0.022, kh, 0.014),
+					Vector3(fx, floor_y + kh * 0.5, c.z - bz * 0.22),
+					Color("#4E8E62") if i != 1 else Color("#5EA672"),
+					Vector3(0.0, 14.0 * float(i - 1), -6.0 * float(i - 1))
+				))
+		"sea_grapes":
+			for i in range(4):
+				var ang := float(i) * 1.55
+				scape_root.add_child(_make_outdoor_std_sphere(
+					clampf(minf(bx, by) * 0.14, 0.020, 0.042),
+					Vector3(1.1, 0.9, 1.0),
+					Vector3(c.x - bx * 0.22 + cos(ang) * 0.04, floor_y + 0.035 + float(i) * 0.016, c.z - bz * 0.14 + sin(ang) * 0.03),
+					Color("#66B672")
+				))
+		"pond_lotus":
+			var pad_r := clampf(minf(bx, bz) * 0.20, 0.045, 0.14)
+			var top_y := bounds.position.y + by * 0.88
+			scape_root.add_child(_make_outdoor_std_cyl(pad_r, pad_r, 0.012, Vector3(c.x - bx * 0.18, top_y, c.z + bz * 0.12), Color("#5A9454"), Vector3.ZERO, 10))
+			scape_root.add_child(_make_outdoor_std_sphere(pad_r * 0.36, Vector3(1.1, 0.72, 1.1), Vector3(c.x - bx * 0.18, top_y + 0.024, c.z + bz * 0.12), Color("#F2B4C2")))
+		"fern_moss":
+			scape_root.add_child(_make_outdoor_std_sphere(clampf(minf(bx, bz) * 0.22, 0.04, 0.10), Vector3(1.3, 0.42, 1.1), Vector3(c.x - bx * 0.18, floor_y + 0.02, c.z - bz * 0.10), Color("#6AA85E")))
+			scape_root.add_child(_make_outdoor_std_sphere(clampf(minf(bx, bz) * 0.18, 0.035, 0.08), Vector3(1.2, 0.45, 1.0), Vector3(c.x + bx * 0.20, floor_y + 0.018, c.z + bz * 0.08), Color("#7DB868")))
+		"clover_tuft":
+			for i in range(3):
+				var tx := c.x + (float(i) - 1.0) * bx * 0.22
+				scape_root.add_child(_make_outdoor_std_sphere(clampf(minf(bx, bz) * 0.12, 0.022, 0.048), Vector3(1.15, 0.65, 1.15), Vector3(tx, floor_y + 0.022, c.z + bz * 0.14), Color("#74B864")))
+
+	match hardscape:
+		"forage_driftwood":
+			var dw_len := clampf(bx * 0.44, 0.12, 0.36)
+			scape_root.add_child(_make_outdoor_std_cyl(0.016, 0.024, dw_len, Vector3(c.x + bx * 0.10, floor_y + dw_len * 0.24, c.z - bz * 0.12), Color("#8A6244"), Vector3(10.0, 18.0, 56.0), 7))
+		"forage_river_pebble":
+			for i in range(3):
+				var px := c.x + (float(i) - 1.0) * bx * 0.18
+				scape_root.add_child(_make_outdoor_std_sphere(clampf(minf(bx, bz) * 0.12, 0.022, 0.050), Vector3(1.3, 0.55, 1.0), Vector3(px, floor_y + 0.018, c.z + bz * 0.06 * float(i - 1)), Color("#ADA494") if i != 1 else Color("#C8BEA8")))
+		"coral_arch":
+			var ch := clampf(by * 0.52, 0.07, 0.20)
+			scape_root.add_child(_make_outdoor_std_cyl(0.018, 0.026, ch, Vector3(c.x + bx * 0.16, floor_y + ch * 0.5, c.z - bz * 0.08), Color("#E48676"), Vector3(0.0, 0.0, 18.0), 7))
+			scape_root.add_child(_make_outdoor_std_cyl(0.015, 0.022, ch * 0.82, Vector3(c.x + bx * 0.22, floor_y + ch * 0.45, c.z - bz * 0.06), Color("#EE9E8C"), Vector3(6.0, 0.0, -24.0), 7))
+		"moss_stone":
+			var sr := clampf(minf(bx, bz) * 0.18, 0.036, 0.085)
+			scape_root.add_child(_make_outdoor_std_sphere(sr, Vector3(1.25, 0.72, 1.05), Vector3(c.x + bx * 0.14, floor_y + sr * 0.5, c.z - bz * 0.08), Color("#8E948A")))
+			scape_root.add_child(_make_outdoor_std_sphere(sr * 0.78, Vector3(1.15, 0.36, 1.0), Vector3(c.x + bx * 0.14, floor_y + sr * 0.85, c.z - bz * 0.08), Color("#649A58")))
+		"bamboo_hollow":
+			var bh_len := clampf(bx * 0.40, 0.12, 0.32)
+			scape_root.add_child(_make_outdoor_std_cyl(0.028, 0.030, bh_len, Vector3(c.x + bx * 0.08, floor_y + 0.032, c.z + bz * 0.08), Color("#86A65C"), Vector3(0.0, 18.0, 86.0), 8))
+
+
+static func _apply_outdoor_habitat_scape_lighting(model: Node3D, lighting: String, cleanliness_pct: int) -> void:
+	if model == null or not is_instance_valid(model):
+		return
+	var lt := lighting.strip_edges().to_lower()
+	var glass_tint := Color(0.70, 0.90, 0.94, 0.24)
+	var water_tint := Color(0.50, 0.82, 0.90, 0.38)
+	match lt:
+		"daylight_clear":
+			glass_tint = Color(0.76, 0.94, 0.98, 0.22)
+			water_tint = Color(0.56, 0.88, 0.96, 0.36)
+		"moon_soft":
+			glass_tint = Color(0.62, 0.74, 0.92, 0.26)
+			water_tint = Color(0.46, 0.64, 0.86, 0.40)
+		"off":
+			glass_tint = Color(0.64, 0.72, 0.74, 0.25)
+			water_tint = Color(0.48, 0.66, 0.70, 0.40)
+	if cleanliness_pct < 50:
+		var haze := clampf(float(50 - cleanliness_pct) / 30.0, 0.0, 1.0)
+		glass_tint = glass_tint.lerp(Color(0.62, 0.76, 0.62, minf(0.38, glass_tint.a + 0.08)), haze * 0.45)
+		water_tint = water_tint.lerp(Color(0.52, 0.72, 0.56, minf(0.52, water_tint.a + 0.08)), haze * 0.50)
+	for ch in model.get_children():
+		if not (ch is MeshInstance3D):
+			continue
+		var mi := ch as MeshInstance3D
+		var nm := String(mi.name)
+		if nm.begins_with("Glass") and mi.material_override is StandardMaterial3D:
+			var gm := (mi.material_override as StandardMaterial3D).duplicate() as StandardMaterial3D
+			gm.albedo_color = glass_tint
+			mi.material_override = gm
+		elif (nm == "WaterMeniscus" or nm == "KoiWaterSurface") and mi.material_override is StandardMaterial3D:
+			var wm := (mi.material_override as StandardMaterial3D).duplicate() as StandardMaterial3D
+			wm.albedo_color = water_tint
+			mi.material_override = wm
+
+
+func _populate_outdoor_habitat(root: Node3D, model: Node3D, iid: String, var_s: String, p_meta: Dictionary) -> bool:
+	## G5 Populates outdoor koi basins, cages/coolers, enclosures, and single outdoor critters inside CritterBounds.
+	if root == null or model == null:
+		return false
+	var hspec := IsleHabitatsScript.get_habitat_spec(iid, db)
+	if not bool(hspec.get("is_habitat", false)):
+		return false
+	var hmeta := IsleHabitatsScript.init_habitat_meta(iid, p_meta, db)
+	var cb := model.get_node_or_null("CritterBounds") as Node3D
+	var bounds := IsleItemModelForgeScript.get_habitat_critter_bounds(model if cb != null else iid)
+	if cb == null:
+		cb = Node3D.new()
+		cb.name = "CritterBounds"
+		cb.position = Vector3.ZERO
+		cb.set_meta("bounds_aabb", bounds)
+		cb.set_meta("bounds_center", bounds.get_center())
+		cb.set_meta("bounds_size", bounds.size)
+		cb.set_meta("habitat_kind", String(hmeta.get("habitat_kind", hspec.get("habitat_kind", "aquarium"))))
+		cb.set_meta("habitat_cap", int(hmeta.get("habitat_cap", hspec.get("habitat_cap", 2))))
+		model.add_child(cb)
+		model.set_meta("critter_bounds", cb)
+		model.set_meta("critter_bounds_aabb", bounds)
+
+	var live_holder := Node3D.new()
+	live_holder.name = "HabitatLiveContents"
+	cb.add_child(live_holder)
+
+	var scape: Dictionary = (hmeta.get("scape", {}) as Dictionary) if (hmeta.get("scape") is Dictionary) else {}
+	var activity_pct := clampi(int(hmeta.get("activity_pct", 100)), 25, 100)
+	var cleanliness_pct := clampi(int(hmeta.get("cleanliness_pct", 100)), 20, 100)
+	var light_mode := String(scape.get("lighting", "warm_amber")).strip_edges().to_lower()
+	_build_outdoor_habitat_scape_props(live_holder, bounds, scape)
+	_apply_outdoor_habitat_scape_lighting(model, light_mode, cleanliness_pct)
+
+	var occupants: Array = (hmeta.get("occupants", []) as Array).duplicate(true) if (hmeta.get("occupants") is Array) else []
+	if occupants.is_empty() and bool(hspec.get("is_auto_wrap", false)):
+		occupants.append({"id": iid, "variant": var_s, "meta": p_meta.duplicate(true)})
+
+	var fish_sprites: Array[Sprite3D] = []
+	var sea_entries: Array[Dictionary] = []
+	var bug_entries: Array[Dictionary] = []
+	var occ_count := occupants.size()
+	var center := bounds.get_center()
+
+	for occ_i in range(occ_count):
+		var occ_v: Variant = occupants[occ_i]
+		if not (occ_v is Dictionary):
+			continue
+		var occ := occ_v as Dictionary
+		var cid := String(occ.get("id", "")).strip_edges()
+		if cid.is_empty():
+			continue
+		var cvar := String(occ.get("variant", ""))
+		var cmeta: Dictionary = (occ.get("meta", {}) as Dictionary) if (occ.get("meta") is Dictionary) else {}
+		var ccat := db.get_item_category(cid) if (db != null and db.has_item(cid)) else ""
+		if ccat.is_empty():
+			if cid.begins_with("fish_"):
+				ccat = "fish"
+			elif cid.begins_with("bug_"):
+				ccat = "bug"
+			elif cid.begins_with("sea_"):
+				ccat = "sea"
+
+		var slot_u := (float(occ_i) + 0.5) / float(maxi(1, occ_count)) - 0.5
+		var spread_x := center.x + slot_u * bounds.size.x * 0.62
+		var spread_z := center.z + (0.18 if (occ_i % 2 == 0) else -0.18) * bounds.size.z
+
+		if ccat == "fish":
+			var fsp := CritterSpriteForgeScript.build_tank_fish_sprite(cid, db, bounds, cvar, cmeta, occ_i)
+			live_holder.add_child(fsp)
+			fish_sprites.append(fsp)
+		elif ccat == "sea":
+			var sdef := db.get_sea_creature(cid) if db != null else {}
+			var s3d := IsleCritterSea3DScript.build_sea_node(cid, sdef, catalog, false, false)
+			if s3d != null:
+				var anim_k := String(s3d.get_meta("sea_anim_kind", "benthic"))
+				var swim_sea := anim_k in ["jellyfish", "dumbo", "firefly_squid", "nautilus", "octopus"]
+				var fit_s := clampf(minf(bounds.size.x * 0.44, bounds.size.y * 0.72), 0.18, 0.48)
+				s3d.scale = Vector3.ONE * fit_s
+				var sy := (center.y + bounds.size.y * 0.08) if swim_sea else (bounds.position.y + 0.015)
+				s3d.position = Vector3(spread_x, sy, spread_z)
+				s3d.rotation_degrees.y = float((occ_i * 73) % 360)
+				live_holder.add_child(s3d)
+				sea_entries.append({
+					"node": s3d,
+					"phase": float(occ_i) * 1.43,
+					"swim": swim_sea,
+					"idx": occ_i,
+				})
+		elif ccat == "bug":
+			var bdef := db.get_bug(cid) if db != null else {}
+			var b3d := IsleCritterBug3D.build_bug_node(cid, bdef, catalog, false, false)
+			if b3d != null:
+				var b_kind := String(b3d.get_meta("critter_kind", "beetle"))
+				var is_fly := b_kind in ["butterfly", "dragonfly", "bee", "firefly"]
+				var fit_b := clampf(minf(bounds.size.x * 0.46, bounds.size.y * 0.68), 0.22, 0.48)
+				b3d.scale = Vector3.ONE * fit_b
+				var by_p := (center.y + bounds.size.y * 0.14) if is_fly else (bounds.position.y + 0.025)
+				b3d.position = Vector3(spread_x, by_p, spread_z)
+				b3d.rotation_degrees.y = float((occ_i * 67) % 360)
+				live_holder.add_child(b3d)
+				bug_entries.append({
+					"node": b3d,
+					"phase": float(occ_i) * 1.61,
+					"is_fly": is_fly,
+					"idx": occ_i,
+				})
+
+	root.set_meta("habitat_populated", true)
+	root.set_meta("habitat_occupant_count", occ_count)
+	root.set_meta("habitat_activity_pct", activity_pct)
+	root.set_meta("_outdoor_habitat_anim", {
+		"node": root,
+		"bounds": bounds,
+		"fish_sprites": fish_sprites,
+		"sea_entries": sea_entries,
+		"bug_entries": bug_entries,
+		"activity_pct": activity_pct,
+	})
+	return true
+
+
+func _attach_picnic_basket_dishes(root: Node3D, p: Dictionary) -> void:
+	## G6 Outdoor Picnic Basket: renders up to 2 served dish models (IsleFoodEcology.get_picnic_dishes) beside the basket.
+	var dishes := IsleFoodEcologyScript.get_picnic_dishes(p)
+	if dishes.is_empty():
+		return
+	var holder := Node3D.new()
+	holder.name = "PicnicServedDishes"
+	root.add_child(holder)
+
+	# Cozy folded gingham picnic cloth beside/in front of the basket so dishes ground naturally on grass/sand!
+	holder.add_child(_make_outdoor_std_box(Vector3(0.88, 0.022, 0.46), Vector3(0.0, 0.011, 0.46), Color("#F6EFE0")))
+	holder.add_child(_make_outdoor_std_box(Vector3(0.80, 0.026, 0.08), Vector3(0.0, 0.013, 0.46), Color("#E47868")))
+	holder.add_child(_make_outdoor_std_box(Vector3(0.08, 0.026, 0.40), Vector3(-0.22, 0.013, 0.46), Color("#E47868")))
+	holder.add_child(_make_outdoor_std_box(Vector3(0.08, 0.026, 0.40), Vector3(0.22, 0.013, 0.46), Color("#E47868")))
+
+	var lim := mini(IsleFoodEcologyScript.PICNIC_BASKET_MAX_DISHES, dishes.size())
+	var offsets: Array[Vector3] = [Vector3(0.0, 0.026, 0.46)] if lim == 1 else [Vector3(-0.22, 0.026, 0.46), Vector3(0.22, 0.026, 0.44)]
+	for di in range(lim):
+		var dd := dishes[di]
+		var dish_id := String(dd.get("id", "")).strip_edges()
+		if dish_id.is_empty():
+			continue
+		var dish_var := String(dd.get("variant", ""))
+		var dish_meta: Dictionary = (dd.get("meta", {}) as Dictionary) if (dd.get("meta") is Dictionary) else {}
+		var dnode := IsleItemModelForgeScript.build_item_model(dish_id, db, catalog, dish_var, dish_meta, false)
+		if dnode == null:
+			continue
+		dnode.name = "PicnicDish_%d_%s" % [di, dish_id]
+		dnode.position = offsets[di]
+		dnode.scale = Vector3.ONE * 0.88
+		dnode.rotation_degrees.y = -12.0 if di == 0 else 16.0
+		holder.add_child(dnode)
+	root.set_meta("picnic_dish_count", lim)
+
+
+func _attach_lake_creel_buoy_cue(root: Node3D, model: Node3D, p_meta: Dictionary, cx: int, cz: int) -> void:
+	## G7 Lake Creel buoy float cue (subtle calm drift when armed, lively ready-to-collect bob + ripple cue when ready!).
+	var c_state := String(p_meta.get("creel_state", "armed")).strip_edges().to_lower()
+	var is_ready := (c_state == "ready")
+	var buoy_dir := Vector3(0.32, 0.0, 0.24)
+	if tile_map != null:
+		for d in _DIRS_4:
+			var nx := cx + d.x
+			var nz := cz + d.y
+			if tile_map.in_bounds(nx, nz) and tile_map.is_water_cell(nx, nz):
+				buoy_dir = Vector3(float(d.x) * 0.56, 0.0, float(d.y) * 0.56).rotated(Vector3.UP, -root.rotation.y)
+				break
+
+	var buoy := Node3D.new()
+	buoy.name = "CreelBuoyCue"
+	var base_y := 0.26 if is_ready else 0.22
+	buoy.position = Vector3(buoy_dir.x, base_y, buoy_dir.z)
+	root.add_child(buoy)
+
+	# Painted red-coral & cream cedar fishing float cork + hemp cord tether
+	buoy.add_child(_make_outdoor_std_cyl(0.068, 0.056, 0.11, Vector3(0.0, 0.0, 0.0), Color("#F6EFE0"), Vector3.ZERO, 10))
+	buoy.add_child(_make_outdoor_std_cyl(0.056, 0.068, 0.09, Vector3(0.0, 0.09, 0.0), Color("#E66E5A"), Vector3.ZERO, 10))
+	buoy.add_child(_make_outdoor_std_cyl(0.014, 0.014, 0.16, Vector3(0.0, 0.18, 0.0), Color("#C99A5B"), Vector3.ZERO, 6))
+	if is_ready:
+		# Warm golden ready-to-collect float tip + soft translucent water ripple ring (0 OmniLights, 0 pure black!)
+		buoy.add_child(_make_outdoor_std_sphere(0.044, Vector3.ONE, Vector3(0.0, 0.27, 0.0), Color("#F6CE5A")))
+		var rip := _make_outdoor_std_cyl(0.24, 0.24, 0.010, Vector3(0.0, -base_y + 0.03, 0.0), Color(0.86, 0.96, 0.98, 0.44), Vector3.ZERO, 14, true, 0.18)
+		rip.name = "CreelReadyRipple"
+		buoy.add_child(rip)
+
+	root.set_meta("creel_state", c_state)
+	root.set_meta("_outdoor_creel_anim", {
+		"model": model,
+		"buoy": buoy,
+		"buoy_base_y": base_y,
+		"ready": is_ready,
+		"phase": float((cx * 29 + cz * 43) % 628) * 0.01,
+	})
+
+
+static func _parse_landmark_cell(raw: Variant) -> Vector2i:
+	if raw is Vector2i:
+		return raw as Vector2i
+	if raw is Array and (raw as Array).size() >= 2:
+		return Vector2i(int((raw as Array)[0]), int((raw as Array)[1]))
+	return Vector2i(-1, -1)
+
+
+func _maybe_spawn_tour_snorkel_rack_landmark() -> void:
+	## G7 Ocean tour dock loaner snorkel rack fallback when landmarks.snorkel_rack_cell is present without a placement.
+	if tile_map == null or _landmarks_root == null or tile_map.is_lake():
+		return
+	var rc := _parse_landmark_cell(tile_map.landmarks.get("snorkel_rack_cell", Vector2i(-1, -1)))
+	if rc.x < 0 or not tile_map.in_bounds(rc.x, rc.y):
+		return
+	# If isle_tour_island_gen already added a live `tour_snorkel_rack` placement, avoid duplicating it!
+	for pv in tile_map.placements.values():
+		if pv is Dictionary:
+			var pd := pv as Dictionary
+			if String(pd.get("item_id", "")) == "tour_snorkel_rack" and int(pd.get("cx", -1)) == rc.x and int(pd.get("cz", -1)) == rc.y:
+				return
+	var holder := Node3D.new()
+	holder.name = "TourSnorkelRackLandmark"
+	var wp := tile_map.cell_center_world(rc.x, rc.y)
+	holder.position = Vector3(wp.x, tile_map.world_surface_y(wp.x, wp.z), wp.z)
+	holder.set_meta("tour_snorkel_rack", true)
+	var rack := IsleItemModelForgeScript.build_item_model("tour_snorkel_rack", db, catalog)
+	rack.scale = Vector3.ONE * WORLD_OUTDOOR_FURN_SCALE
+	holder.add_child(rack)
+	_landmarks_root.add_child(holder)
+	_attach_model_solid_collider(holder, rack, "TourSnorkelRackSolid", 0.06, 1.80, 0.30)
+
+
+func sync_tour_crate_visual(mystery_tour: Variant = null) -> Node3D:
+	## G7 Renders Partner's weathered cedar expedition tour_crate beside landmarks.partner_cell during mystery tours.
+	if tile_map == null or _landmarks_root == null:
+		return null
+	var on_tour := _last_is_tour_island or (mystery_tour != null and bool(mystery_tour.get("is_active")))
+	if not on_tour:
+		if _tour_crate_node != null and is_instance_valid(_tour_crate_node):
+			_tour_crate_node.queue_free()
+		_tour_crate_node = null
+		_tour_crate_world_pos = Vector3.INF
+		_tour_crate_last_sig = ""
+		return null
+
+	var crate_cell := Vector2i(-1, -1)
+	if mystery_tour != null and mystery_tour.has_method("get_tour_crate_cell"):
+		crate_cell = mystery_tour.call("get_tour_crate_cell") as Vector2i
+	if crate_cell.x < 0:
+		crate_cell = _parse_landmark_cell(tile_map.landmarks.get("tour_crate_cell", tile_map.landmarks.get("partner_cell", Vector2i(-1, -1))))
+	if crate_cell.x < 0 or not tile_map.in_bounds(crate_cell.x, crate_cell.y):
+		return null
+
+	var item_cnt := 0
+	if mystery_tour != null and mystery_tour.has_method("get_tour_crate_count"):
+		item_cnt = clampi(int(mystery_tour.call("get_tour_crate_count")), 0, 12)
+	var fill_tier := 0 if item_cnt <= 0 else (1 if item_cnt <= 4 else (2 if item_cnt <= 8 else 3))
+	var sig := "%d|%d|%d|%d" % [tile_map.get_instance_id(), crate_cell.x, crate_cell.y, fill_tier]
+	if sig == _tour_crate_last_sig and _tour_crate_node != null and is_instance_valid(_tour_crate_node):
+		return _tour_crate_node
+	_tour_crate_last_sig = sig
+
+	if _tour_crate_node != null and is_instance_valid(_tour_crate_node):
+		_tour_crate_node.queue_free()
+		_tour_crate_node = null
+
+	var base_w := tile_map.cell_center_world(crate_cell.x, crate_cell.y)
+	var cx_w := base_w.x - 0.82
+	var cz_w := base_w.z + 0.34
+	var cy_w := tile_map.world_surface_y(cx_w, cz_w)
+
+	var crate := Node3D.new()
+	crate.name = "PartnerTourCrate"
+	crate.position = Vector3(cx_w, cy_w, cz_w)
+	crate.rotation_degrees.y = 14.0
+	crate.set_meta("tour_crate", true)
+	crate.set_meta("tour_crate_count", item_cnt)
+	crate.set_meta("tour_crate_cell", crate_cell)
+	_landmarks_root.add_child(crate)
+
+	# Weathered cedar expedition cargo crate with corner ribs, brass clasps & folded canvas lid
+	var cedar_main := Color("#B88450")
+	var cedar_dark := Color("#7E5434")
+	var cedar_hi := Color("#D2A06A")
+	var brass_c := Color("#DFB858")
+	var canvas_c := Color("#F2E8D4")
+	crate.add_child(_make_outdoor_std_box(Vector3(0.86, 0.07, 0.62), Vector3(0.0, 0.035, 0.0), cedar_dark))
+	crate.add_child(_make_outdoor_std_box(Vector3(0.82, 0.44, 0.58), Vector3(0.0, 0.29, 0.0), cedar_main))
+	for sy in [0.16, 0.30, 0.44]:
+		crate.add_child(_make_outdoor_std_box(Vector3(0.85, 0.045, 0.61), Vector3(0.0, sy, 0.0), cedar_hi))
+	for sx in [-0.39, 0.39]:
+		for sz in [-0.27, 0.27]:
+			crate.add_child(_make_outdoor_std_box(Vector3(0.08, 0.50, 0.08), Vector3(sx, 0.28, sz), cedar_dark))
+	# Brass corner bands & front expedition label plate
+	crate.add_child(_make_outdoor_std_box(Vector3(0.86, 0.055, 0.62), Vector3(0.0, 0.52, 0.0), cedar_dark))
+	crate.add_child(_make_outdoor_std_box(Vector3(0.24, 0.14, 0.025), Vector3(0.0, 0.30, 0.305), canvas_c))
+	for lx in [-0.24, 0.24]:
+		crate.add_child(_make_outdoor_std_box(Vector3(0.07, 0.11, 0.035), Vector3(lx, 0.48, 0.305), brass_c))
+
+	# Stacked canvas/twine expedition supply parcels reflecting crate fill (0..3 tiers)
+	if fill_tier >= 1:
+		crate.add_child(_make_outdoor_std_box(Vector3(0.32, 0.18, 0.26), Vector3(-0.16, 0.62, -0.02), canvas_c, Vector3(0.0, 8.0, 0.0)))
+		crate.add_child(_make_outdoor_std_box(Vector3(0.34, 0.04, 0.05), Vector3(-0.16, 0.62, -0.02), Color("#C9904C"), Vector3(0.0, 8.0, 0.0)))
+	if fill_tier >= 2:
+		crate.add_child(_make_outdoor_std_box(Vector3(0.28, 0.16, 0.24), Vector3(0.18, 0.61, 0.04), Color("#7FA886"), Vector3(0.0, -14.0, 0.0)))
+	if fill_tier >= 3:
+		crate.add_child(_make_outdoor_std_box(Vector3(0.26, 0.15, 0.22), Vector3(0.02, 0.78, -0.04), Color("#E6866A"), Vector3(0.0, 12.0, 0.0)))
+
+	_add_solid_box_collider(crate, "PartnerTourCrateSolid", Vector3(0.88, 0.64, 0.64), Vector3(0.0, 0.32, 0.0))
+	_tour_crate_node = crate
+	_tour_crate_world_pos = crate.position
+	return crate
+
+
+func get_tour_crate_world_pos() -> Vector3:
+	if _tour_crate_node != null and is_instance_valid(_tour_crate_node):
+		return _tour_crate_node.position
+	return _tour_crate_world_pos
+
+
+func _clear_low_tide_rock_pools() -> void:
+	for rpn in _rock_pool_nodes:
+		if rpn != null and is_instance_valid(rpn):
+			if rpn.get_parent() != null:
+				rpn.get_parent().remove_child(rpn)
+			rpn.queue_free()
+	_rock_pool_nodes.clear()
+	_rock_pool_cells.clear()
+	_rock_pool_sig = ""
+
+
+func sync_low_tide_rock_pools(tide_level: float, world_seed: int = 101, day_key: int = 0, explicit_cells: Array = []) -> int:
+	## G8 Renders up to 2 subtle translucent coastal rock pools during Ocean low tide (0 on Lake / non-low tide, 0 pure black, 0 instance uniform).
+	if tile_map == null or tile_map.is_lake() or tide_level > IsleTerrainChunksScript.LOW_TIDE_POOL_THRESHOLD:
+		_clear_low_tide_rock_pools()
+		return 0
+
+	var cells: Array[Vector2i] = []
+	if not explicit_cells.is_empty():
+		for cv in explicit_cells:
+			if cells.size() >= IsleTerrainChunksScript.MAX_LOW_TIDE_ROCK_POOLS:
+				break
+			var pc := _parse_landmark_cell(cv)
+			if pc.x >= 0 and tile_map.in_bounds(pc.x, pc.y) and not cells.has(pc):
+				cells.append(pc)
+	else:
+		cells = IsleTerrainChunksScript.find_low_tide_rock_pool_cells(tile_map, tide_level, world_seed, day_key)
+
+	if cells.is_empty():
+		_clear_low_tide_rock_pools()
+		return 0
+
+	var sig_parts := PackedStringArray([str(tile_map.get_instance_id())])
+	for c in cells:
+		sig_parts.append("%d,%d" % [c.x, c.y])
+	var new_sig := "|".join(sig_parts)
+	if new_sig == _rock_pool_sig and _rock_pool_nodes.size() == cells.size():
+		return _rock_pool_nodes.size()
+
+	_clear_low_tide_rock_pools()
+	_rock_pool_sig = new_sig
+	_rock_pool_cells = cells.duplicate()
+
+	if _rock_pools_root == null or not is_instance_valid(_rock_pools_root):
+		_rock_pools_root = Node3D.new()
+		_rock_pools_root.name = "IsleLowTideRockPools"
+		add_child(_rock_pools_root)
+
+	for pi in range(cells.size()):
+		var cell := cells[pi]
+		var wp := tile_map.cell_center_world(cell.x, cell.y)
+		var wy := tile_map.world_surface_y(wp.x, wp.z)
+		var pool := Node3D.new()
+		pool.name = "LowTideRockPool_%d" % pi
+		pool.position = Vector3(wp.x, wy + 0.015, wp.z)
+		pool.set_meta("rock_pool_cell", cell)
+		_rock_pools_root.add_child(pool)
+
+		# Recessed dark-slate pebble basin floor (warm muted coastal slate — ZERO pure black!)
+		var basin := _make_outdoor_std_cyl(0.62, 0.66, 0.036, Vector3(0.0, 0.018, 0.0), Color("#5E7074"), Vector3.ZERO, 14)
+		basin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pool.add_child(basin)
+
+		# Irregular ring of smooth coastal tide-worn cobbles framing the intertidal pool
+		var stone_cols: Array[Color] = [Color("#868C8A"), Color("#9CA098"), Color("#727B7D")]
+		var seed_p := absi(cell.x * 97 + cell.y * 53 + pi * 19)
+		for ri in range(7):
+			var ang := float(ri) * TAU / 7.0 + float(seed_p % 17) * 0.08
+			var rad_r := 0.64 + float((seed_p + ri * 7) % 5) * 0.028
+			var st_rad := 0.14 + float((seed_p + ri * 11) % 4) * 0.025
+			var cobble := _make_outdoor_std_sphere(
+				st_rad,
+				Vector3(1.25, 0.44, 1.05),
+				Vector3(cos(ang) * rad_r, 0.045, sin(ang) * rad_r),
+				stone_cols[ri % stone_cols.size()]
+			)
+			cobble.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			pool.add_child(cobble)
+
+		# Tiny intertidal tidepool accents (blush sea-anemone fleck & kelp tuft beneath water)
+		var anem := _make_outdoor_std_sphere(0.068, Vector3(1.1, 0.52, 1.1), Vector3(-0.18, 0.042, 0.12), Color("#E48676"))
+		anem.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pool.add_child(anem)
+		var kelp_f := _make_outdoor_std_sphere(0.060, Vector3(1.3, 0.42, 0.9), Vector3(0.20, 0.040, -0.14), Color("#6AA67A"))
+		kelp_f.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pool.add_child(kelp_f)
+
+		# Subtle translucent turquoise tidal water disc + soft seafoam shimmer rim (TRANSPARENCY_ALPHA, 0 instance uniform)
+		var water := _make_outdoor_std_cyl(0.60, 0.60, 0.018, Vector3(0.0, 0.056, 0.0), Color(0.46, 0.80, 0.88, 0.44), Vector3.ZERO, 16, true, 0.14)
+		water.name = "RockPoolWater"
+		pool.add_child(water)
+		var foam := _make_outdoor_std_cyl(0.54, 0.54, 0.008, Vector3(0.04, 0.068, -0.04), Color(0.92, 0.96, 0.96, 0.34), Vector3.ZERO, 14, true, 0.22)
+		foam.name = "RockPoolFoamSheen"
+		pool.add_child(foam)
+		_rock_pool_nodes.append(pool)
+	return _rock_pool_nodes.size()
+
+
+func get_low_tide_rock_pool_cells() -> Array[Vector2i]:
+	return _rock_pool_cells.duplicate()
+
+
+func get_low_tide_rock_pool_count() -> int:
+	return _rock_pool_nodes.size()
+
+
+static func _sanitize_easel_image(src: Image) -> Image:
+	## Enforces M1 pure_black_floor >= (35, 25, 24) on custom pattern images displayed on the Plaza Easel.
+	if src == null or src.is_empty():
+		return null
+	var img := src.duplicate() as Image
+	if img.get_format() != Image.FORMAT_RGBA8:
+		img.convert(Image.FORMAT_RGBA8)
+	var raw: PackedByteArray = img.get_data()
+	var total := raw.size()
+	var bi := 0
+	while bi + 3 < total:
+		if raw[bi + 3] > 0:
+			if raw[bi] < 35:
+				raw[bi] = 35
+			if raw[bi + 1] < 25:
+				raw[bi + 1] = 25
+			if raw[bi + 2] < 24:
+				raw[bi + 2] = 24
+		bi += 4
+	return Image.create_from_data(img.get_width(), img.get_height(), false, Image.FORMAT_RGBA8, raw)
+
+
+func _clear_plaza_easel() -> void:
+	if _plaza_easel_blocked_map != null and _plaza_easel_blocked_map.has_method("clear_runtime_blocked_cell"):
+		_plaza_easel_blocked_map.clear_runtime_blocked_cell("plaza_easel")
+	_plaza_easel_blocked_map = null
+	if _plaza_easel_node != null and is_instance_valid(_plaza_easel_node):
+		if _plaza_easel_node.get_parent() != null:
+			_plaza_easel_node.get_parent().remove_child(_plaza_easel_node)
+		_plaza_easel_node.queue_free()
+	_plaza_easel_node = null
+	_plaza_easel_sig = ""
+	_plaza_easel_info = {"active": false, "slot_id": "plaza_easel"}
+
+
+func _resolve_plaza_easel_cell() -> Vector2i:
+	if tile_map == null or not tile_map.landmarks.has("plaza_origin"):
+		return Vector2i(-1, -1)
+	var po := tile_map.get_plaza_origin()
+	# Flank the west/east sides of the 6x5 plaza; NEVER occupy the south center gateway (po.x+2..3, po.y+4) or cabin apron!
+	var cands: Array[Vector2i] = [
+		Vector2i(po.x - 1, po.y + 2),
+		Vector2i(po.x - 1, po.y + 3),
+		Vector2i(po.x + 6, po.y + 2),
+		Vector2i(po.x + 6, po.y + 3),
+		Vector2i(po.x - 1, po.y + 1),
+		Vector2i(po.x + 6, po.y + 1),
+	]
+	var fallback_non_blocking := Vector2i(-1, -1)
+	for cand in cands:
+		if not tile_map.in_bounds(cand.x, cand.y):
+			continue
+		if tile_map.is_water_cell(cand.x, cand.y) or tile_map.is_bridge_cell(cand.x, cand.y):
+			continue
+		if tile_map.is_boundary_ridge(cand.x, cand.y) or tile_map.is_gatehouse_cell(cand.x, cand.y):
+			continue
+		if tile_map.is_plaza_landmark_cell(cand.x, cand.y) or tile_map.is_plaza_curb_clearance_cell(cand.x, cand.y):
+			continue
+		if tile_map.is_building_doorway_or_apron_cell(cand.x, cand.y):
+			continue
+		if not tile_map.get_ramp_at(cand.x, cand.y).is_empty():
+			continue
+		if not tile_map.get_placement_at(cand.x, cand.y).is_empty():
+			continue
+		if tile_map.get_any_placement_at(cand.x, cand.y).is_empty():
+			return cand
+		if fallback_non_blocking.x < 0:
+			fallback_non_blocking = cand
+	return fallback_non_blocking
+
+
+func sync_plaza_easel(ugc_registry: Variant, designs: Variant) -> Dictionary:
+	## G10 Outdoor Community Plaza Easel: displays ugc_registry.get_exhibition_slot("plaza_easel") pattern via IsleDesigns.
+	if ugc_registry != null:
+		_ugc_registry_ref = ugc_registry
+	if designs != null:
+		_designs_ref = designs
+	if tile_map == null or _last_is_tour_island:
+		_clear_plaza_easel()
+		return _plaza_easel_info
+
+	var slot_d: Dictionary = {}
+	if ugc_registry != null and ugc_registry.has_method("get_exhibition_slot"):
+		var got_v: Variant = ugc_registry.call("get_exhibition_slot", "plaza_easel")
+		if got_v is Dictionary:
+			slot_d = got_v as Dictionary
+
+	var design_id := ""
+	var design_rev := 0
+	var placard_title := ""
+	var placard_note := ""
+	if not slot_d.is_empty() and String(slot_d.get("kind", "")) == "design":
+		design_id = String(slot_d.get("design_id", "")).strip_edges()
+		placard_title = String(slot_d.get("placard_title", ""))
+		placard_note = String(slot_d.get("placard_note", ""))
+		if not design_id.is_empty() and designs != null and designs.has_method("get_slot_by_id"):
+			var dslot: Dictionary = designs.call("get_slot_by_id", design_id) as Dictionary
+			if not dslot.is_empty():
+				design_rev = int(dslot.get("rev", 1))
+			else:
+				design_id = ""
+
+	var cell := _resolve_plaza_easel_cell()
+	if cell.x < 0 or not tile_map.in_bounds(cell.x, cell.y):
+		_clear_plaza_easel()
+		return _plaza_easel_info
+	var wp := tile_map.cell_center_world(cell.x, cell.y)
+	var wy := tile_map.world_surface_y(wp.x, wp.z)
+	var world_pos := Vector3(wp.x, wy, wp.z)
+
+	var new_sig := "%d|%d|%d,%d|%s|%d|%s" % [tile_map.get_instance_id(), tile_map.reset_epoch, cell.x, cell.y, design_id, design_rev, placard_title]
+	if new_sig == _plaza_easel_sig and _plaza_easel_node != null and is_instance_valid(_plaza_easel_node):
+		if _plaza_easel_blocked_map != tile_map and _plaza_easel_blocked_map != null and _plaza_easel_blocked_map.has_method("clear_runtime_blocked_cell"):
+			_plaza_easel_blocked_map.clear_runtime_blocked_cell("plaza_easel")
+		tile_map.set_runtime_blocked_cell("plaza_easel", cell)
+		_plaza_easel_blocked_map = tile_map
+		_plaza_easel_node.visible = true
+		return _plaza_easel_info
+
+	if _plaza_easel_blocked_map != tile_map and _plaza_easel_blocked_map != null and _plaza_easel_blocked_map.has_method("clear_runtime_blocked_cell"):
+		_plaza_easel_blocked_map.clear_runtime_blocked_cell("plaza_easel")
+	tile_map.set_runtime_blocked_cell("plaza_easel", cell)
+	_plaza_easel_blocked_map = tile_map
+	_plaza_easel_sig = new_sig
+	if _plaza_easel_node != null and is_instance_valid(_plaza_easel_node):
+		if _plaza_easel_node.get_parent() != null:
+			_plaza_easel_node.get_parent().remove_child(_plaza_easel_node)
+		_plaza_easel_node.queue_free()
+		_plaza_easel_node = null
+
+	var parent_n := _events_root if (_events_root != null and is_instance_valid(_events_root)) else self
+	var easel := Node3D.new()
+	easel.name = "PlazaCommunityEasel"
+	easel.position = world_pos
+	easel.rotation_degrees.y = 14.0
+	easel.set_meta("exhibit_slot_id", "plaza_easel")
+	easel.set_meta("exhibit_design_id", design_id)
+	easel.set_meta("exhibit_placard_title", placard_title)
+	easel.set_meta("exhibit_placard_note", placard_note)
+	parent_n.add_child(easel)
+
+	# Cedar A-frame community gallery easel (grounded at y=0, tilted -14 deg for crisp isometric display!)
+	var wood_cedar := Color("#A87444")
+	var wood_dark := Color("#744E32")
+	var wood_oak := Color("#C99A60")
+	var brass_c := Color("#DFB858")
+	var linen_c := Color("#F6EFE0")
+
+	# Two front splayed A-frame legs + rear hinged tripod leg + horizontal shelf ledge & top clamp
+	easel.add_child(_make_outdoor_std_box(Vector3(0.085, 1.56, 0.085), Vector3(-0.34, 0.76, 0.04), wood_cedar, Vector3(-11.0, 0.0, -7.5)))
+	easel.add_child(_make_outdoor_std_box(Vector3(0.085, 1.56, 0.085), Vector3(0.34, 0.76, 0.04), wood_cedar, Vector3(-11.0, 0.0, 7.5)))
+	easel.add_child(_make_outdoor_std_box(Vector3(0.080, 1.48, 0.080), Vector3(0.0, 0.70, -0.34), wood_dark, Vector3(24.0, 0.0, 0.0)))
+	easel.add_child(_make_outdoor_std_box(Vector3(0.86, 0.075, 0.14), Vector3(0.0, 0.62, 0.12), wood_oak, Vector3(-12.0, 0.0, 0.0)))
+	easel.add_child(_make_outdoor_std_box(Vector3(0.26, 0.075, 0.12), Vector3(0.0, 1.54, -0.06), wood_dark, Vector3(-12.0, 0.0, 0.0)))
+	easel.add_child(_make_outdoor_std_box(Vector3(0.30, 0.095, 0.028), Vector3(0.0, 0.61, 0.195), brass_c, Vector3(-12.0, 0.0, 0.0)))
+
+	# Canvas oak backing frame tilted -14 deg back + UV-mapped QuadMesh ("EaselCanvasQuad") displaying IsleDesigns pattern!
+	var tilt_deg := -14.0
+	var tilt_b := Basis.from_euler(Vector3(deg_to_rad(tilt_deg), 0.0, 0.0))
+	var board_c := Vector3(0.0, 1.09, 0.035)
+	var board_rot := Vector3(tilt_deg, 0.0, 0.0)
+	easel.add_child(_make_outdoor_std_box(Vector3(0.96, 0.96, 0.045), board_c, wood_oak, board_rot))
+	easel.add_child(_make_outdoor_std_box(Vector3(0.88, 0.88, 0.020), board_c + tilt_b * Vector3(0.0, 0.0, 0.024), linen_c, board_rot))
+
+	var quad := MeshInstance3D.new()
+	quad.name = "EaselCanvasQuad"
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.82, 0.82)
+	quad.mesh = qm
+	quad.position = board_c + tilt_b * Vector3(0.0, 0.0, 0.042)
+	quad.rotation_degrees = board_rot
+	quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	var cmat := StandardMaterial3D.new()
+	cmat.roughness = 0.86
+	cmat.metallic = 0.0
+	cmat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	cmat.cull_mode = BaseMaterial3D.CULL_BACK
+	cmat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	var applied_tex := false
+	if not design_id.is_empty() and designs != null and designs.has_method("build_texture_image"):
+		var raw_img: Image = designs.call("build_texture_image", design_id) as Image
+		var clean_img := _sanitize_easel_image(raw_img)
+		if clean_img != null and not clean_img.is_empty():
+			cmat.albedo_texture = ImageTexture.create_from_image(clean_img)
+			cmat.albedo_color = Color("#FAF6EC")
+			applied_tex = true
+	if not applied_tex:
+		cmat.albedo_color = Color("#F5EDDC")
+	quad.material_override = cmat
+	easel.add_child(quad)
+	easel.set_meta("easel_canvas_quad", quad)
+	easel.set_meta("easel_has_design", applied_tex)
+
+	_add_solid_box_collider(easel, "PlazaEaselSolid", Vector3(0.96, 1.56, 0.68), Vector3(0.0, 0.78, -0.04))
+	_plaza_easel_node = easel
+	_plaza_easel_info = {
+		"active": true,
+		"slot_id": "plaza_easel",
+		"cell": cell,
+		"world_pos": world_pos,
+		"design_id": design_id,
+		"has_design": applied_tex,
+		"placard_title": placard_title,
+		"placard_note": placard_note,
+	}
+	return _plaza_easel_info
+
+
+func get_plaza_easel_info() -> Dictionary:
+	return _plaza_easel_info.duplicate(true)

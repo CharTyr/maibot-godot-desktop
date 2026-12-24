@@ -14,6 +14,7 @@ const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_buil
 
 const VALID_SPECIES: Array[String] = ["rose", "tulip", "cosmos", "lily", "pansy", "hyacinth", "windflower", "mum"]
 const VISITOR_BONUS_PCT: Array[int] = [0, 15, 25, 35, 50, 75]
+const POLLINATOR_BONUS_PCT: int = 10 # G9 butterfly/bee perch_flower (+10%, clamped inside mini(95, ...))
 const MAX_ISLAND_FLOWERS: int = 300
 const MAX_DAILY_NEW_FLOWERS: int = 15
 const FLOWER_PEAK_SEASONS := {
@@ -504,10 +505,48 @@ static func _can_spawn_offspring_at(tile_map: IsleTileMapScript, cx: int, cz: in
 	return true
 
 
-static func compute_breed_chance_pct(pity_days: int, visitor_water_count: int) -> int:
+func mark_pollinated_at(
+	cell: Vector2i,
+	tile_map: IsleTileMapScript,
+	is_guest_or_tour: bool = false
+) -> Dictionary:
+	## G9 pollinator hook: sets `pollinated_today = true` (+10% breed chance clamped inside mini(95, ...)).
+	## Strictly skipped on sterile Gold Roses, Lily-of-the-Valley, contained planters, and guest/tour modes!
+	if is_guest_or_tour:
+		return {"ok": false, "reason": "guest_or_tour_blocked"}
+	if tile_map == null or tile_map.write_fence:
+		return {"ok": false, "reason": "map_unavailable"}
+	if not tile_map.in_bounds(cell.x, cell.y):
+		return {"ok": false, "reason": "out_of_bounds"}
+	var gp := tile_map.get_ground_placement_at(cell.x, cell.y)
+	if gp.is_empty() or String(gp.get("kind", "")) != "flower":
+		return {"ok": false, "reason": "no_flower"}
+	if String(gp.get("item_id", "")) == "flower_lily_of_valley":
+		return {"ok": false, "reason": "sterile_flower"}
+	var md_pre: Dictionary = (gp.get("meta", {}) as Dictionary) if (gp.get("meta") is Dictionary) else {}
+	if bool(md_pre.get("sterile", false)) or bool(md_pre.get("gold_rose", false)) or bool(md_pre.get("sterile_gold", false)) or String(md_pre.get("color", "")) == "gold":
+		return {"ok": false, "reason": "sterile_flower"}
+	if is_contained_flower(md_pre):
+		return {"ok": false, "reason": "contained_flower"}
+	if bool(md_pre.get("wilted", false)):
+		return {"ok": false, "reason": "wilted_flower"}
+	var pid := String(gp.get("id", ""))
+	if bool(md_pre.get("pollinated_today", false)):
+		return {"ok": true, "already_pollinated": true, "cell": cell, "placement_id": pid}
+	var upd := gp.duplicate(true)
+	var md: Dictionary = md_pre.duplicate(true)
+	md["pollinated_today"] = true
+	upd["meta"] = md
+	if not tile_map.update_placement(pid, upd):
+		return {"ok": false, "reason": "update_failed"}
+	return {"ok": true, "already_pollinated": false, "cell": cell, "placement_id": pid}
+
+
+static func compute_breed_chance_pct(pity_days: int, visitor_water_count: int, pollinated_today: bool = false) -> int:
 	var p_base := mini(90, 5 + 5 * clampi(pity_days, 0, 20))
 	var v_bonus := VISITOR_BONUS_PCT[clampi(visitor_water_count, 0, 5)]
-	return mini(95, p_base + v_bonus)
+	var poll_bonus := POLLINATOR_BONUS_PCT if pollinated_today else 0
+	return mini(95, p_base + v_bonus + poll_bonus)
 
 
 func on_day_rollover(
@@ -641,7 +680,7 @@ func on_day_rollover(
 			if not partner_pool.is_empty():
 				pid_b_sel = partner_pool[rng.randi_range(0, partner_pool.size() - 1)]
 
-			var p_a := compute_breed_chance_pct(int(mda.get("pity_days", 0)), int(mda.get("visitor_water_count", 0)))
+			var p_a := compute_breed_chance_pct(int(mda.get("pity_days", 0)), int(mda.get("visitor_water_count", 0)), bool(mda.get("pollinated_today", false)))
 			var eco_bonus := (10 if is_flower_in_season(sp, season_id) else 0) + (15 if bool(mda.get("mulched", false)) else 0)
 			var chance := mini(95, p_a + eco_bonus)
 			var mdb_sel: Dictionary = {}
@@ -653,7 +692,7 @@ func on_day_rollover(
 				mdb_sel = (pb_d.get("meta", {}) as Dictionary).duplicate(true) if (pb_d.get("meta") is Dictionary) else {}
 				cb = Vector2i(int(pb_d.get("cx", 0)), int(pb_d.get("cz", 0)))
 				if partner_was_watered:
-					var p_b := compute_breed_chance_pct(int(mdb_sel.get("pity_days", 0)), int(mdb_sel.get("visitor_water_count", 0)))
+					var p_b := compute_breed_chance_pct(int(mdb_sel.get("pity_days", 0)), int(mdb_sel.get("visitor_water_count", 0)), bool(mdb_sel.get("pollinated_today", false)))
 					var eco_b := (10 if is_flower_in_season(sp, season_id) else 0) + (15 if bool(mdb_sel.get("mulched", false)) else 0)
 					chance = mini(95, maxi(p_a + eco_bonus, p_b + eco_b))
 			else:
@@ -834,6 +873,8 @@ func on_day_rollover(
 		mdr["wilted"] = is_wilt_f
 		mdr["lush"] = is_lush_f
 		mdr["mulched"] = false
+		if mdr.has("pollinated_today"):
+			mdr.erase("pollinated_today")
 		if is_wilt_f:
 			wilted_n += 1
 		if is_lush_f:
@@ -922,10 +963,14 @@ func validate_state(tile_map: IsleTileMapScript = null, db: IsleContentDBScript 
 			if is_gold_m:
 				if sp != "rose" or col_s != "gold" or not bool(md.get("gold_rose", false)) or not bool(md.get("sterile_gold", false)):
 					errs.append("invalid_gold_rose_meta_%s" % pid_s)
+				if bool(md.get("pollinated_today", false)):
+					errs.append("gold_rose_pollinated_%s" % pid_s)
 			elif db != null:
 				var exp_col := resolve_phenotype(sp, gv, db)
 				if col_s != exp_col:
 					errs.append("flower_phenotype_mismatch_%s" % pid_s)
+			if md.has("pollinated_today") and typeof(md["pollinated_today"]) != TYPE_BOOL:
+				errs.append("invalid_flower_pollinated_type_%s" % pid_s)
 			var exp_iid := "flower_%s_%s" % [sp, col_s]
 			var def_s := String(p.get("def_id", "")).strip_edges()
 			var seed_s := String(p.get("seed_id", "")).strip_edges()

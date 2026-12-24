@@ -28,15 +28,22 @@ const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_
 const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
 
 const MAX_DRAFTS: int = 16
+const MAX_CRITIQUE_PINS_PER_DRAFT: int = 8
+const MAX_ROOM_DRAFTS: int = 8
+const MAX_ROOM_DRAFT_OPS: int = 32
 const MAX_SETTLED_HISTORY: int = 64
 const MAX_PROCUREMENT_ORDERS: int = 64
 const MAX_PROCUREMENT_QTY_PER_ORDER: int = 500
 const VALID_DRAFT_AUTHORS: Array[String] = ["player", "clover"]
+const VALID_CRITIQUE_PIN_AUTHORS: Array[String] = ["player", "clover", "starter_uchi"]
 const VALID_REVIEW_DECISIONS: Array[String] = ["request_revision", "park", "reject"]
+const VALID_ROOM_DRAFT_STATUSES: Array[String] = ["draft", "applied", "dismissed"]
+const VALID_ROOM_DRAFT_OP_KINDS: Array[String] = ["move", "place", "stow", "ghost_sketch"]
 
 var blueprint_rev: int = 0
 var current_blueprint: Dictionary = {}
 var drafts: Array[Dictionary] = []
+var room_drafts: Array[Dictionary] = [] # Zero-mutation interior room staging drafts until player accepts!
 var active_project: Dictionary = {}
 var owned_building_materials: Dictionary = {} # item_id -> qty (dedicated stash, NOT personal storage!)
 var temp_escrow_items: Array[Dictionary] = [] # [{id, qty, durability, variant, meta, from_room, reason}]
@@ -62,6 +69,7 @@ func reset_fresh(stage: int = 0, roof_color: String = "terracotta") -> void:
 	blueprint_rev = 0
 	current_blueprint = BlueprintScript.default_blueprint_for_stage(stage, roof_color)
 	drafts.clear()
+	room_drafts.clear()
 	active_project = {}
 	owned_building_materials.clear()
 	temp_escrow_items.clear()
@@ -249,6 +257,7 @@ func save_draft(
 		"note": clean_note,
 		"status": "draft",
 		"review_comment": "",
+		"critique_pins": [],
 		"blueprint": (quote["normalized_blueprint"] as Dictionary).duplicate(true),
 		"preferred_origin": pref_arr,
 		"base_revision": blueprint_rev,
@@ -258,6 +267,458 @@ func save_draft(
 	}
 	drafts.push_front(rec)
 	return {"ok": true, "draft": rec.duplicate(true), "quote": quote}
+
+
+static func _sanitize_single_line_text(raw: String, max_len: int) -> String:
+	var s := raw.strip_edges()
+	var out := ""
+	for i in range(s.length()):
+		var code := s.unicode_at(i)
+		if code < 32 or code == 127:
+			continue
+		if (code >= 0x202A and code <= 0x202E) or (code >= 0x2066 and code <= 0x2069):
+			continue
+		out += s.substr(i, 1)
+		if out.length() >= max_len:
+			break
+	return out.strip_edges()
+
+
+static func _normalize_critique_target(raw_target: String) -> String:
+	var t := raw_target.strip_edges().to_lower()
+	if t in ["exterior", "site"]:
+		return t
+	if t.begins_with("room:"):
+		var rid := t.substr(5)
+		if BlueprintScript.ROOM_SLOTS.has(rid):
+			return "room:%s" % rid
+	elif BlueprintScript.ROOM_SLOTS.has(t):
+		return "room:%s" % t
+	return "exterior"
+
+
+static func _sanitize_critique_pins(raw_v: Variant) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if not (raw_v is Array):
+		return out
+	for pv in (raw_v as Array):
+		if not (pv is Dictionary):
+			continue
+		var pd := pv as Dictionary
+		var auth := String(pd.get("author", "player")).strip_edges()
+		if not VALID_CRITIQUE_PIN_AUTHORS.has(auth):
+			continue
+		var txt := _sanitize_single_line_text(String(pd.get("note", "")), 120)
+		if txt.is_empty():
+			continue
+		var locks_clean: Array[String] = []
+		if pd.get("keep_locks") is Array:
+			for lv in (pd["keep_locks"] as Array):
+				var ls := _sanitize_single_line_text(String(lv), 24)
+				if not ls.is_empty() and not locks_clean.has(ls) and locks_clean.size() < 8:
+					locks_clean.append(ls)
+		out.append({
+			"id": _sanitize_single_line_text(String(pd.get("id", "pin_%d" % (out.size() + 1))), 32),
+			"author": auth,
+			"target": _normalize_critique_target(String(pd.get("target", "exterior"))),
+			"keep_locks": locks_clean,
+			"note": txt,
+			"utc": maxi(0, int(pd.get("utc", 0))),
+		})
+	while out.size() > MAX_CRITIQUE_PINS_PER_DRAFT:
+		out.remove_at(0)
+	return out
+
+
+func add_draft_critique_pin(
+	actor: String,
+	draft_id: String,
+	target: String,
+	note: String,
+	keep_locks: Array = [],
+	clock: IsleClockScript = null
+) -> Dictionary:
+	## Advisory spatial critique pin on a renovation draft (<= 8 pins FIFO).
+	## Partner ("starter_uchi") may post advisory comments here, NEVER approve/modify blueprints/spend G!
+	if not VALID_CRITIQUE_PIN_AUTHORS.has(actor):
+		return {"ok": false, "reason": "unauthorized_actor"}
+	var clean_note := _sanitize_single_line_text(note, 120)
+	if clean_note.is_empty():
+		return {"ok": false, "reason": "empty_critique_note"}
+	var idx := _find_draft_idx(draft_id)
+	if idx < 0:
+		return {"ok": false, "reason": "draft_not_found"}
+	var d := drafts[idx]
+	if String(d.get("status", "")) == "approved":
+		return {"ok": false, "reason": "draft_already_approved"}
+	var locks_clean: Array[String] = []
+	for lv in keep_locks:
+		var ls := _sanitize_single_line_text(String(lv), 24)
+		if not ls.is_empty() and not locks_clean.has(ls) and locks_clean.size() < 8:
+			locks_clean.append(ls)
+	var now_utc := clock.get_effective_utc_sec() if clock != null else int(Time.get_unix_time_from_system())
+	var pins: Array[Dictionary] = _sanitize_critique_pins(d.get("critique_pins", []))
+	var pin_rec := {
+		"id": _next_id("pin"),
+		"author": actor,
+		"target": _normalize_critique_target(target),
+		"keep_locks": locks_clean,
+		"note": clean_note,
+		"utc": now_utc,
+	}
+	pins.append(pin_rec)
+	while pins.size() > MAX_CRITIQUE_PINS_PER_DRAFT:
+		pins.remove_at(0)
+	d["critique_pins"] = pins
+	d["updated_utc"] = now_utc
+	drafts[idx] = d
+	return {"ok": true, "draft_id": draft_id, "pin": pin_rec.duplicate(true), "pins_count": pins.size()}
+
+
+func get_draft_critique_pins(draft_id: String) -> Array[Dictionary]:
+	var idx := _find_draft_idx(draft_id)
+	if idx < 0:
+		return []
+	return _sanitize_critique_pins(drafts[idx].get("critique_pins", []))
+
+
+# =============================================================================
+# 1B. Zero-Mutation Interior Room Layout Staging Drafts (`room_drafts`)
+# =============================================================================
+func _find_room_draft_idx(draft_id: String) -> int:
+	for i in range(room_drafts.size()):
+		if String(room_drafts[i].get("id", "")) == draft_id:
+			return i
+	return -1
+
+
+func add_room_draft(
+	author: String,
+	room_id: String,
+	title: String,
+	note: String,
+	ops: Array,
+	home: Variant,
+	db: IsleContentDBScript,
+	finishes_preview: Dictionary = {},
+	clock: IsleClockScript = null,
+	draft_id: String = ""
+) -> Dictionary:
+	## Saves a zero-mutation room layout draft (NEVER mutates live `home.rooms` until explicit player acceptance!).
+	## Validates unlocked room, rejects any op targeting protected/locked/keepsake/gift furniture, and dry-runs coordinates.
+	if not VALID_DRAFT_AUTHORS.has(author):
+		return {"ok": false, "reason": "unauthorized_author"}
+	var rid := room_id.strip_edges()
+	if not BlueprintScript.ROOM_SLOTS.has(rid):
+		return {"ok": false, "reason": "invalid_room_id"}
+	if home != null and home.has_method("get_unlocked_rooms"):
+		var unlocked: Array = home.call("get_unlocked_rooms") as Array
+		if not unlocked.has(rid):
+			return {"ok": false, "reason": "room_locked"}
+	if ops.is_empty() and finishes_preview.is_empty():
+		return {"ok": false, "reason": "empty_room_draft"}
+	if ops.size() > MAX_ROOM_DRAFT_OPS:
+		return {"ok": false, "reason": "too_many_room_draft_ops"}
+
+	var sim_items: Array = []
+	var live_by_uid: Dictionary = {}
+	if home != null and home.get("rooms") is Dictionary:
+		var h_rooms := home.get("rooms") as Dictionary
+		if h_rooms.has(rid) and h_rooms[rid] is Dictionary:
+			var raw_items: Array = (h_rooms[rid] as Dictionary).get("items", []) as Array
+			for it_v in raw_items:
+				if it_v is Dictionary:
+					var itd := (it_v as Dictionary).duplicate(true)
+					sim_items.append(itd)
+					var u := String(itd.get("uid", ""))
+					if not u.is_empty():
+						live_by_uid[u] = itd
+
+	var mask_info: Dictionary = {}
+	if home != null and home.has_method("get_room_mask_info"):
+		mask_info = home.call("get_room_mask_info", rid) as Dictionary
+
+	var clean_ops: Array[Dictionary] = []
+	for op_v in ops:
+		if not (op_v is Dictionary):
+			return {"ok": false, "reason": "invalid_room_draft_op"}
+		var op := op_v as Dictionary
+		var kind := String(op.get("kind", "")).strip_edges().to_lower()
+		if not VALID_ROOM_DRAFT_OP_KINDS.has(kind):
+			return {"ok": false, "reason": "invalid_room_draft_op_kind"}
+		if kind == "move":
+			var uid := String(op.get("uid", "")).strip_edges()
+			if uid.is_empty():
+				return {"ok": false, "reason": "missing_uid"}
+			if live_by_uid.has(uid):
+				var cur_it := live_by_uid[uid] as Dictionary
+				if _is_protected_item_entry(cur_it):
+					return {"ok": false, "reason": "protected_item_in_draft", "uid": uid}
+				var nx2 := int(op.get("x2", cur_it.get("x2", 0)))
+				var nz2 := int(op.get("z2", cur_it.get("z2", 0)))
+				var nrot := posmod(int(op.get("rot", cur_it.get("rot", 0))), 360)
+				if not mask_info.is_empty() and db != null:
+					var chk := IsleRoomLayoutScript.can_place(sim_items, mask_info, String(cur_it.get("id", "")), nx2, nz2, nrot, db, uid)
+					if not bool(chk.get("ok", false)):
+						return {"ok": false, "reason": String(chk.get("reason", "placement_invalid")), "uid": uid}
+				for si in range(sim_items.size()):
+					if String((sim_items[si] as Dictionary).get("uid", "")) == uid:
+						var s_it := (sim_items[si] as Dictionary).duplicate(true)
+						s_it["x2"] = nx2
+						s_it["z2"] = nz2
+						s_it["rot"] = nrot
+						sim_items[si] = s_it
+						break
+				clean_ops.append({"kind": "move", "uid": uid, "x2": nx2, "z2": nz2, "rot": nrot})
+			else:
+				if home != null:
+					return {"ok": false, "reason": "item_not_found", "uid": uid}
+				clean_ops.append({
+					"kind": "move",
+					"uid": uid,
+					"x2": int(op.get("x2", 0)),
+					"z2": int(op.get("z2", 0)),
+					"rot": posmod(int(op.get("rot", 0)), 360),
+				})
+		elif kind == "stow":
+			var uid_s := String(op.get("uid", "")).strip_edges()
+			if uid_s.is_empty():
+				return {"ok": false, "reason": "missing_uid"}
+			if live_by_uid.has(uid_s):
+				if _is_protected_item_entry(live_by_uid[uid_s] as Dictionary):
+					return {"ok": false, "reason": "protected_item_in_draft", "uid": uid_s}
+				for si2 in range(sim_items.size() - 1, -1, -1):
+					if String((sim_items[si2] as Dictionary).get("uid", "")) == uid_s:
+						sim_items.remove_at(si2)
+						break
+			elif home != null:
+				return {"ok": false, "reason": "item_not_found", "uid": uid_s}
+			clean_ops.append({"kind": "stow", "uid": uid_s})
+		elif kind == "place":
+			var iid := String(op.get("item_id", "")).strip_edges()
+			var src := String(op.get("source", "storage")).strip_edges()
+			if not (src in ["storage", "pocket"]):
+				src = "storage"
+			if iid.is_empty():
+				return {"ok": false, "reason": "missing_item_id"}
+			var px2 := int(op.get("x2", 0))
+			var pz2 := int(op.get("z2", 0))
+			var prot := posmod(int(op.get("rot", 0)), 360)
+			if not mask_info.is_empty() and db != null:
+				if not db.has_item(iid):
+					return {"ok": false, "reason": "unknown_item", "item_id": iid}
+				var chk_p := IsleRoomLayoutScript.can_place(sim_items, mask_info, iid, px2, pz2, prot, db, "")
+				if not bool(chk_p.get("ok", false)):
+					return {"ok": false, "reason": String(chk_p.get("reason", "placement_invalid")), "item_id": iid}
+				sim_items.append({"uid": "__draft_sim_%d" % clean_ops.size(), "id": iid, "x2": px2, "z2": pz2, "rot": prot})
+			clean_ops.append({"kind": "place", "source": src, "item_id": iid, "x2": px2, "z2": pz2, "rot": prot})
+		elif kind == "ghost_sketch":
+			var sk_id := _sanitize_single_line_text(String(op.get("sketch_id", "")), 32)
+			if sk_id.is_empty():
+				return {"ok": false, "reason": "missing_sketch_id"}
+			clean_ops.append({
+				"kind": "ghost_sketch",
+				"sketch_id": sk_id,
+				"x2": int(op.get("x2", 0)),
+				"z2": int(op.get("z2", 0)),
+				"rot": posmod(int(op.get("rot", 0)), 360),
+			})
+
+	var clean_finishes: Dictionary = {}
+	if finishes_preview.has("theme"):
+		clean_finishes["theme"] = _sanitize_single_line_text(String(finishes_preview["theme"]), 32)
+	if finishes_preview.has("floor_pattern"):
+		clean_finishes["floor_pattern"] = int(finishes_preview["floor_pattern"])
+
+	var clean_title := _sanitize_single_line_text(title, 32)
+	if clean_title.is_empty():
+		clean_title = "房间布置草案"
+	var clean_note := _sanitize_single_line_text(note, 140)
+	var now_utc := clock.get_effective_utc_sec() if clock != null else int(Time.get_unix_time_from_system())
+
+	if not draft_id.is_empty():
+		var eidx := _find_room_draft_idx(draft_id)
+		if eidx >= 0:
+			var existing := room_drafts[eidx]
+			if author == "clover" and String(existing.get("author", "")) != "clover":
+				return {"ok": false, "reason": "cannot_edit_other_draft"}
+			if String(existing.get("status", "")) == "applied":
+				return {"ok": false, "reason": "draft_already_applied"}
+			existing["room_id"] = rid
+			existing["title"] = clean_title
+			existing["note"] = clean_note
+			existing["status"] = "draft"
+			existing["base_blueprint_rev"] = blueprint_rev
+			existing["ops"] = clean_ops
+			existing["finishes_preview"] = clean_finishes
+			existing["updated_utc"] = now_utc
+			room_drafts[eidx] = existing
+			return {"ok": true, "room_draft": existing.duplicate(true)}
+
+	if room_drafts.size() >= MAX_ROOM_DRAFTS:
+		var evict_i := -1
+		for i in range(room_drafts.size() - 1, -1, -1):
+			if String(room_drafts[i].get("status", "")) in ["applied", "dismissed"]:
+				evict_i = i
+				break
+		if evict_i >= 0:
+			room_drafts.remove_at(evict_i)
+		else:
+			return {"ok": false, "reason": "room_draft_limit_reached"}
+
+	var new_id := _next_id("rdraft")
+	var rec := {
+		"id": new_id,
+		"room_id": rid,
+		"author": author,
+		"title": clean_title,
+		"note": clean_note,
+		"status": "draft",
+		"base_blueprint_rev": blueprint_rev,
+		"ops": clean_ops,
+		"finishes_preview": clean_finishes,
+		"created_utc": now_utc,
+		"updated_utc": now_utc,
+	}
+	room_drafts.push_front(rec)
+	return {"ok": true, "room_draft": rec.duplicate(true)}
+
+
+func list_room_drafts(room_id: String = "", pending_only: bool = false) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var rid_f := room_id.strip_edges()
+	for rd in room_drafts:
+		if not rid_f.is_empty() and String(rd.get("room_id", "")) != rid_f:
+			continue
+		if pending_only and String(rd.get("status", "")) != "draft":
+			continue
+		out.append(rd.duplicate(true))
+	return out
+
+
+func get_room_draft(draft_id: String) -> Dictionary:
+	var idx := _find_room_draft_idx(draft_id.strip_edges())
+	if idx < 0:
+		return {}
+	return room_drafts[idx].duplicate(true)
+
+
+func discard_room_draft(actor: String, draft_id: String) -> Dictionary:
+	## Discards a room layout draft with ZERO mutation to live rooms.
+	var idx := _find_room_draft_idx(draft_id.strip_edges())
+	if idx < 0:
+		return {"ok": false, "reason": "room_draft_not_found"}
+	var rd := room_drafts[idx]
+	if actor != "player":
+		if actor != "clover" or String(rd.get("author", "")) != "clover" or String(rd.get("status", "")) == "applied":
+			return {"ok": false, "reason": "player_only"}
+	room_drafts.remove_at(idx)
+	return {"ok": true, "discarded_id": draft_id.strip_edges()}
+
+
+func accept_room_draft(
+	actor: String,
+	draft_id: String,
+	home: Variant,
+	pockets: IslePocketsScript,
+	db: IsleContentDBScript,
+	clock: IsleClockScript = null
+) -> Dictionary:
+	## PLAYER ONLY: Applies a pending room layout draft to live `home.rooms` (skipping stale/protected items cleanly;
+	## `ghost_sketch` entries remain non-binding guides).
+	if actor != "player":
+		return {"ok": false, "reason": "player_only"}
+	if home == null or db == null:
+		return {"ok": false, "reason": "missing_dep"}
+	var idx := _find_room_draft_idx(draft_id.strip_edges())
+	if idx < 0:
+		return {"ok": false, "reason": "room_draft_not_found"}
+	var rd := room_drafts[idx]
+	if String(rd.get("status", "")) != "draft":
+		return {"ok": false, "reason": "room_draft_not_pending"}
+	var rid := String(rd.get("room_id", "main"))
+	if home.has_method("get_unlocked_rooms") and not (home.call("get_unlocked_rooms") as Array).has(rid):
+		return {"ok": false, "reason": "room_locked"}
+
+	var applied_ops := 0
+	var skipped_ops: Array[Dictionary] = []
+	var ghost_sketches: Array[Dictionary] = []
+	for op_v in (rd.get("ops", []) as Array):
+		if not (op_v is Dictionary):
+			continue
+		var op := op_v as Dictionary
+		var kind := String(op.get("kind", ""))
+		if kind == "ghost_sketch":
+			ghost_sketches.append(op.duplicate(true))
+			continue
+		if kind == "move" or kind == "stow":
+			var uid := String(op.get("uid", ""))
+			var h_rooms := home.get("rooms") as Dictionary
+			var cur_it: Dictionary = {}
+			if h_rooms.has(rid) and h_rooms[rid] is Dictionary:
+				for it_v in ((h_rooms[rid] as Dictionary).get("items", []) as Array):
+					if it_v is Dictionary and String((it_v as Dictionary).get("uid", "")) == uid:
+						cur_it = it_v as Dictionary
+						break
+			if cur_it.is_empty() or _is_protected_item_entry(cur_it):
+				skipped_ops.append({"op": op.duplicate(true), "reason": "missing_or_protected"})
+				continue
+			var res_op: Dictionary = home.call("apply_interior_op", {
+				"kind": kind,
+				"room_id": rid,
+				"uid": uid,
+				"x2": int(op.get("x2", 0)),
+				"z2": int(op.get("z2", 0)),
+				"rot": posmod(int(op.get("rot", 0)), 360),
+			}, pockets, db) as Dictionary
+			if bool(res_op.get("ok", false)):
+				applied_ops += 1
+			else:
+				skipped_ops.append({"op": op.duplicate(true), "reason": String(res_op.get("reason", "failed"))})
+		elif kind == "place":
+			var iid := String(op.get("item_id", ""))
+			var src := String(op.get("source", "storage"))
+			var src_idx := -1
+			if src == "storage" and home.get("storage_items") is Array:
+				var st_arr := home.get("storage_items") as Array
+				for si in range(st_arr.size()):
+					if st_arr[si] is Dictionary and String((st_arr[si] as Dictionary).get("id", "")) == iid:
+						src_idx = si
+						break
+			elif src == "pocket" and pockets != null:
+				for pi in range(pockets.slots.size()):
+					var ps := pockets.slots[pi] as Dictionary
+					if not ps.is_empty() and String(ps.get("id", "")) == iid:
+						src_idx = pi
+						break
+			if src_idx < 0:
+				skipped_ops.append({"op": op.duplicate(true), "reason": "source_item_missing"})
+				continue
+			var res_p: Dictionary = home.call("apply_interior_op", {
+				"kind": "place",
+				"room_id": rid,
+				"source": src,
+				"source_idx": src_idx,
+				"x2": int(op.get("x2", 0)),
+				"z2": int(op.get("z2", 0)),
+				"rot": posmod(int(op.get("rot", 0)), 360),
+			}, pockets, db) as Dictionary
+			if bool(res_p.get("ok", false)):
+				applied_ops += 1
+			else:
+				skipped_ops.append({"op": op.duplicate(true), "reason": String(res_p.get("reason", "failed"))})
+
+	rd["status"] = "applied"
+	rd["updated_utc"] = clock.get_effective_utc_sec() if clock != null else int(Time.get_unix_time_from_system())
+	room_drafts[idx] = rd
+	return {
+		"ok": true,
+		"draft_id": draft_id.strip_edges(),
+		"room_id": rid,
+		"applied_ops": applied_ops,
+		"skipped_ops": skipped_ops,
+		"ghost_sketches": ghost_sketches,
+	}
 
 
 func review_draft(actor: String, draft_id: String, decision: String, comment: String = "", clock: IsleClockScript = null) -> Dictionary:
@@ -1444,7 +1905,19 @@ func build_observation_summary(home: Variant, clock: IsleClockScript) -> Diction
 			"note": String(d.get("note", "")),
 			"status": String(d.get("status", "draft")),
 			"review_comment": String(d.get("review_comment", "")),
+			"critique_pins": _sanitize_critique_pins(d.get("critique_pins", [])),
 			"quote": d.get("quote", {}),
+		})
+	var rd_list: Array[Dictionary] = []
+	for rd in room_drafts:
+		rd_list.append({
+			"id": String(rd.get("id", "")),
+			"room_id": String(rd.get("room_id", "main")),
+			"author": String(rd.get("author", "player")),
+			"title": String(rd.get("title", "")),
+			"note": String(rd.get("note", "")),
+			"status": String(rd.get("status", "draft")),
+			"ops_count": (rd.get("ops", []) as Array).size() if rd.get("ops") is Array else 0,
 		})
 	var proj_sum: Dictionary = {}
 	if has_active_project():
@@ -1477,6 +1950,7 @@ func build_observation_summary(home: Variant, clock: IsleClockScript) -> Diction
 		"blueprint_rev": blueprint_rev,
 		"current_blueprint": eff_bp,
 		"drafts": d_list,
+		"room_drafts": rd_list,
 		"active_project": proj_sum,
 		"owned_building_materials": owned_building_materials.duplicate(true),
 		"temp_escrow_count": temp_escrow_items.size(),
@@ -1491,7 +1965,7 @@ func build_observation_summary(home: Variant, clock: IsleClockScript) -> Diction
 # 6. Serialization & Strict State Invariant Validation
 # =============================================================================
 func to_dict() -> Dictionary:
-	return {
+	var out := {
 		"blueprint_rev": blueprint_rev,
 		"current_blueprint": current_blueprint.duplicate(true),
 		"drafts": drafts.duplicate(true),
@@ -1502,6 +1976,9 @@ func to_dict() -> Dictionary:
 		"last_boat_settled_day": last_boat_settled_day,
 		"seq": _seq,
 	}
+	if not room_drafts.is_empty():
+		out["room_drafts"] = room_drafts.duplicate(true)
+	return out
 
 
 func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
@@ -1543,11 +2020,29 @@ func from_dict(d: Dictionary, fallback_stage: int, fallback_roof: String) -> voi
 	if drafts_in is Array:
 		for dv in (drafts_in as Array):
 			if dv is Dictionary:
-				drafts.append((dv as Dictionary).duplicate(true))
+				var dd_c := (dv as Dictionary).duplicate(true)
+				if dd_c.has("critique_pins"):
+					if not (dd_c["critique_pins"] is Array):
+						_import_errors.append("invalid_draft_critique_pins_type")
+					elif (dd_c["critique_pins"] as Array).size() > MAX_CRITIQUE_PINS_PER_DRAFT:
+						_import_errors.append("draft_critique_pins_exceeds_max")
+					else:
+						dd_c["critique_pins"] = _sanitize_critique_pins(dd_c["critique_pins"])
+				drafts.append(dd_c)
 			else:
 				_import_errors.append("invalid_draft_entry")
 	elif d.has("drafts"):
 		_import_errors.append("invalid_drafts_type")
+	room_drafts.clear()
+	var rd_in: Variant = d.get("room_drafts", [])
+	if rd_in is Array:
+		for rdv in (rd_in as Array):
+			if rdv is Dictionary:
+				room_drafts.append((rdv as Dictionary).duplicate(true))
+			else:
+				_import_errors.append("invalid_room_draft_entry")
+	elif d.has("room_drafts"):
+		_import_errors.append("invalid_room_drafts_type")
 	var ap_in: Variant = d.get("active_project", {})
 	if ap_in is Dictionary:
 		if not (ap_in as Dictionary).is_empty():
@@ -1604,6 +2099,24 @@ func validate_state() -> Array[String]:
 		errs.append("negative_blueprint_rev")
 	if drafts.size() > MAX_DRAFTS:
 		errs.append("drafts_exceeds_max")
+	for dv in drafts:
+		if dv.has("critique_pins"):
+			var cp_v: Variant = dv["critique_pins"]
+			if not (cp_v is Array) or (cp_v as Array).size() > MAX_CRITIQUE_PINS_PER_DRAFT:
+				errs.append("draft_critique_pins_exceeds_max")
+				break
+	if room_drafts.size() > MAX_ROOM_DRAFTS:
+		errs.append("room_drafts_exceeds_max")
+	for rdv in room_drafts:
+		var r_id := String(rdv.get("room_id", ""))
+		var r_st := String(rdv.get("status", ""))
+		var r_ops: Variant = rdv.get("ops", [])
+		if not BlueprintScript.ROOM_SLOTS.has(r_id) or not VALID_ROOM_DRAFT_STATUSES.has(r_st):
+			errs.append("invalid_room_draft_entry")
+			break
+		if not (r_ops is Array) or (r_ops as Array).size() > MAX_ROOM_DRAFT_OPS:
+			errs.append("room_draft_ops_exceeds_max")
+			break
 	if settled_project_ids.size() > MAX_SETTLED_HISTORY:
 		errs.append("settled_project_ids_exceeds_max")
 	if not active_project.is_empty():

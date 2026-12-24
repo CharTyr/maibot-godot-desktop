@@ -65,9 +65,40 @@ var _cam_react_cd := 0.0
 var _pending_rps_rem := 0.0
 var _pending_rps_won := false
 var _outdoor_roam_cd := 26.0
+var _co_focus_settle_cd := 4.5
+var _co_focus_active_style: Dictionary = {}
 var _cast_restore_slot: int = -2
 var _cast_borrowed_rod := false
 var _crypto := Crypto.new()
+
+
+func is_co_focus_serene(k: Node) -> bool:
+	## True when Pomodoro Co-Focus is active, co-presence is enabled, Hero is local/awake/healthy, and has no explicit plan.
+	if k == null or k.get("nook_miles") == null or k.get("villagers") == null or k.villagers.life == null:
+		return false
+	var nm: Variant = k.nook_miles
+	if not bool(nm.get("focus_active")) or not bool(nm.get("focus_co_presence")):
+		return false
+	if not local(k):
+		return false
+	var life: Life = k.villagers.life
+	if life.mode != "awake" or life.fullness <= Life.HUNGRY or life.energy <= Life.TIRED:
+		return false
+	return plan.is_empty()
+
+
+func get_co_focus_style(k: Node) -> Dictionary:
+	if k == null or k.get("villagers") == null:
+		return Quirks.pick_co_focus_style("dreamy")
+	return Quirks.pick_co_focus_style_for(k.villagers, "clover")
+
+
+func _sync_autonomy_co_focus(k: Node) -> void:
+	if k == null or k.get("autonomy") == null or not k.autonomy.has_method("set_co_focus_serene"):
+		return
+	var nm: Variant = k.get("nook_miles")
+	var serene_flag := nm != null and bool(nm.get("focus_active")) and bool(nm.get("focus_co_presence"))
+	k.autonomy.call("set_co_focus_serene", serene_flag)
 
 
 func status() -> Dictionary:
@@ -296,6 +327,7 @@ func tick(k: Node, delta: float) -> void:
 	routine.quiet = maxf(0.0, routine.quiet - delta)
 	if not k.villagers.manager_only or k.onboarding.phase != "active" or k.session.read_only or k.session.commit_unknown_locked:
 		return
+	_sync_autonomy_co_focus(k)
 	var life: Life = k.villagers.life
 	elapsed += delta
 	var flush_interval: float = 2.0 if life.mode != "awake" else 30.0
@@ -402,6 +434,10 @@ func tick(k: Node, delta: float) -> void:
 			if target.task in ["harvest_crop", "harvest"] and start(k, {"kind": target.task, "targets": [target]}):
 				return
 	if night or routine.quiet > 0:
+		return
+	# G2 Pomodoro Co-Focus: guide Hero into a serene temperament-matched vignette instead of noisy chores!
+	if is_co_focus_serene(k):
+		_try_start_co_focus_vignette(k, false)
 		return
 	var options := routine.options(k, targets(k))
 	for option in options:
@@ -1558,6 +1594,8 @@ func _tick_fourth_wall_and_duo_timers(k: Node, delta: float) -> void:
 func notify_partner_duo_game(k: Node, game_kind: String, partner_pos: Vector3, clover_wins: bool = true) -> bool:
 	if k == null or k.player_actor == null or not local(k) or blocked(k) or angling or walking or k.villagers.life.mode != "awake":
 		return false
+	if is_co_focus_serene(k) and game_kind in ["rps", "sync_dance"]:
+		return false
 	if k.player_actor.is_seated_or_seating() or k.player_controller.is_moving() or not activity.is_empty():
 		return false
 	var actor: ValleyResidentActor = k.player_actor
@@ -1630,14 +1668,16 @@ func _tick_active_micro_theatre(k: Node, delta: float) -> void:
 	_micro_cd -= delta
 	if _micro_cd > 0.0:
 		return
+	var serene_focus := is_co_focus_serene(k)
+	var focus_style := get_co_focus_style(k) if serene_focus else {}
 	var hour: int = int(k.clock.get_datetime().get("hour", 12))
 	match activity:
 		"read":
-			_micro_cd = r.randf_range(6.8, 12.2)
+			_micro_cd = r.randf_range(14.0, 22.0) if serene_focus else r.randf_range(6.8, 12.2)
 			var roll := r.randf()
 			if roll < 0.56:
 				k.player_actor.play_tool_action("turn_page")
-				if r.randf() < 0.36:
+				if not serene_focus and r.randf() < 0.36:
 					var b_icons: Array[String] = ["book", "question", "sparkle", "happy"]
 					k.player_actor.show_pixel_bubble(b_icons[r.randi_range(0, b_icons.size() - 1)], "", 2.1)
 			elif k._indoor_seated and roll < 0.86:
@@ -1647,11 +1687,11 @@ func _tick_active_micro_theatre(k: Node, delta: float) -> void:
 				if focus.is_finite():
 					k.player_actor.look_at_curiosity(focus, 2.8, false)
 		"sit":
-			_micro_cd = r.randf_range(6.5, 11.8)
+			_micro_cd = r.randf_range(14.0, 22.0) if serene_focus else r.randf_range(6.5, 11.8)
 			var roll_s := r.randf()
 			if not micro_prop.is_empty() and roll_s < 0.44:
 				k.player_actor.play_tool_action("sip_drink")
-				if r.randf() < 0.35:
+				if not serene_focus and r.randf() < 0.35:
 					k.player_actor.show_pixel_bubble("coffee", "", 2.1)
 			elif roll_s < 0.76:
 				k.player_actor.play_tool_action("swing_legs")
@@ -1663,27 +1703,30 @@ func _tick_active_micro_theatre(k: Node, delta: float) -> void:
 				if s_focus.is_finite():
 					k.player_actor.look_at_curiosity(s_focus, 3.0, true)
 		"vignette":
-			_micro_cd = r.randf_range(4.6, 7.2)
-			_replay_vignette_beat(k)
+			_micro_cd = r.randf_range(14.0, 22.0) if serene_focus else r.randf_range(4.6, 7.2)
+			if serene_focus and _vignette_kind == "rug_roll":
+				k.player_actor.play_tool_action(String(focus_style.get("action", "sip_drink")))
+			else:
+				_replay_vignette_beat(k)
 		"view":
-			_micro_cd = r.randf_range(6.4, 11.5)
+			_micro_cd = r.randf_range(14.0, 22.0) if serene_focus else r.randf_range(6.4, 11.5)
 			var v_focus := _scan_curiosity_target(k)
 			if v_focus.is_finite():
 				k.player_actor.look_at_curiosity(v_focus, 3.4, false)
 			if k.is_currently_raining():
 				k.player_actor.play_tool_action("sky_gaze_wish")
-				if r.randf() < 0.42:
+				if not serene_focus and r.randf() < 0.42:
 					k.player_actor.show_pixel_bubble("leaf", "", 2.4)
 			elif hour >= 19 or hour < 5:
 				k.player_actor.play_tool_action("sky_gaze_wish")
-				if r.randf() < 0.48:
+				if not serene_focus and r.randf() < 0.48:
 					k.player_actor.show_pixel_bubble("star", "", 2.6)
 			elif r.randf() < 0.62:
 				k.player_actor.play_tool_action("hum_sway")
 			else:
 				k.player_actor.play_tool_action("stretch_yawn")
 		"stroll", "micro_stroll":
-			_micro_cd = r.randf_range(5.2, 9.4) if activity == "micro_stroll" else r.randf_range(5.8, 10.2)
+			_micro_cd = r.randf_range(14.0, 22.0) if serene_focus else (r.randf_range(5.2, 9.4) if activity == "micro_stroll" else r.randf_range(5.8, 10.2))
 			if activity == "micro_stroll" and _stroll_context in ["workbench", "bulletin", "music", "bug_watch", "fish_watch", "partner_visit"]:
 				_replay_outdoor_micro_excursion_beat(k, r)
 				return
@@ -1691,20 +1734,22 @@ func _tick_active_micro_theatre(k: Node, delta: float) -> void:
 				var mate_p := _find_adjacent_bench_partner_pos(k)
 				if mate_p.is_finite() and r.randf() < 0.55:
 					k.player_actor.look_at_curiosity(mate_p + Vector3(0.0, 0.95, 0.0), 2.8, true)
-					var duet_em: Array[String] = ["heart", "music", "coffee", "happy"]
-					k.player_actor.show_pixel_bubble(duet_em[r.randi_range(0, duet_em.size() - 1)], "", 2.3)
+					if not serene_focus:
+						var duet_em: Array[String] = ["heart", "music", "coffee", "happy"]
+						k.player_actor.show_pixel_bubble(duet_em[r.randi_range(0, duet_em.size() - 1)], "", 2.3)
 				if not micro_prop.is_empty() and r.randf() < 0.48:
 					k.player_actor.play_tool_action("sip_drink")
 				else:
 					k.player_actor.play_tool_action("swing_legs")
 			elif _stroll_context == "campfire" and _stroll_focus.is_finite():
 				k.player_actor.play_tool_action("warm_hands", _stroll_focus)
-				if r.randf() < 0.40:
+				if not serene_focus and r.randf() < 0.40:
 					k.player_actor.show_pixel_bubble("fire", "", 2.2)
 			elif _stroll_context == "flower" and _stroll_focus.is_finite() and r.randf() < 0.55:
 				k.player_actor.look_at_curiosity(_stroll_focus + Vector3(0.0, 0.25, 0.0), 2.8, true)
 				k.player_actor.play_tool_action("interact_touch", _stroll_focus)
-				k.player_actor.show_pixel_bubble("flower", "", 2.2)
+				if not serene_focus:
+					k.player_actor.show_pixel_bubble("flower", "", 2.2)
 			else:
 				var st_focus := _scan_curiosity_target(k)
 				if st_focus.is_finite():
@@ -1714,13 +1759,13 @@ func _tick_active_micro_theatre(k: Node, delta: float) -> void:
 				else:
 					k.player_actor.play_tool_action("hum_sway")
 		"shop":
-			_micro_cd = r.randf_range(6.2, 10.5)
+			_micro_cd = r.randf_range(14.0, 22.0) if serene_focus else r.randf_range(6.2, 10.5)
 			var sh_focus := _scan_curiosity_target(k)
 			if sh_focus.is_finite():
 				k.player_actor.look_at_curiosity(sh_focus, 2.8, true)
 			if r.randf() < 0.5:
 				k.player_actor.play_tool_action("hum_sway")
-			else:
+			elif not serene_focus:
 				k.player_actor.show_pixel_bubble("happy" if r.randf() < 0.5 else "sparkle", "", 2.0)
 
 
@@ -1730,6 +1775,29 @@ func _tick_idle_micro_life(k: Node, delta: float, inside: bool) -> void:
 	if delta >= 0.5 or k.player_actor == null or blocked(k) or angling:
 		return
 	var r := _rng_micro(k)
+	var serene_focus := is_co_focus_serene(k)
+	if serene_focus:
+		_co_focus_settle_cd -= delta
+		if _co_focus_settle_cd <= 0.0:
+			_co_focus_settle_cd = r.randf_range(16.0, 24.0)
+			if _try_start_co_focus_vignette(k, inside):
+				return
+		_micro_cd = maxf(_micro_cd, 14.0)
+		if not k.player_actor.is_tool_action_active() and not k.player_actor.is_seated_or_seating():
+			_idle_act_cd -= delta
+			if _idle_act_cd <= 0.0:
+				_idle_act_cd = r.randf_range(14.0, 22.0)
+				var cf_st := get_co_focus_style(k)
+				_co_focus_active_style = cf_st
+				var cf_prop := String(cf_st.get("prop", "tea_cup"))
+				if not cf_prop.is_empty() and micro_prop != cf_prop:
+					micro_prop = cf_prop
+					k._sync_player_handheld_prop()
+				var cf_act := String(cf_st.get("action", "hum_sway"))
+				if cf_act in ["sync_happy_dance", "floor_roll"]:
+					cf_act = "hum_sway"
+				k.player_actor.play_tool_action(cf_act)
+		return
 	_gaze_cd -= delta
 	if _gaze_cd <= 0.0:
 		_gaze_cd = r.randf_range(3.4, 6.2)
@@ -2125,14 +2193,15 @@ func _begin_spot_vignette_at(k: Node, opt: Dictionary) -> void:
 	if vkind.is_empty():
 		_finish_activity(k, true)
 		return
+	var serene_focus := is_co_focus_serene(k)
 	_vignette_done_this_visit = true
 	_vignette_kind = vkind
 	_vignette_item_id = ""
 	_vignette_focus = opt.get("focus_pos", opt.get("face_pos", k.player_actor.current_anchor_pos)) as Vector3
 	activity = "vignette"
-	remaining = _rng_micro(k).randf_range(10.5, 14.5)
-	_micro_cd = 5.4
-	micro_prop = ""
+	remaining = _rng_micro(k).randf_range(26.0, 42.0) if serene_focus else _rng_micro(k).randf_range(10.5, 14.5)
+	_micro_cd = _rng_micro(k).randf_range(14.0, 22.0) if serene_focus else 5.4
+	micro_prop = String(get_co_focus_style(k).get("prop", "")) if serene_focus else ""
 	k._sync_player_handheld_prop()
 	var face_p: Vector3 = opt.get("face_pos", k.player_actor.current_anchor_pos + Vector3(0.0, 0.0, 1.5)) as Vector3
 	k.player_actor.face_towards_world_pos(face_p, 5.0)
@@ -2146,18 +2215,94 @@ func _begin_room_vignette_at(k: Node, entry: Dictionary, option: Dictionary) -> 
 	if vkind.is_empty():
 		_finish_activity(k, true)
 		return
+	var serene_focus := is_co_focus_serene(k)
 	_vignette_done_this_visit = true
 	_vignette_kind = vkind
 	_vignette_item_id = iid
 	activity = "vignette"
-	remaining = _rng_micro(k).randf_range(11.5, 16.0)
-	_micro_cd = 5.0
-	micro_prop = "paintbrush" if vkind == "easel" else ""
+	remaining = _rng_micro(k).randf_range(26.0, 42.0) if serene_focus else _rng_micro(k).randf_range(11.5, 16.0)
+	_micro_cd = _rng_micro(k).randf_range(14.0, 22.0) if serene_focus else 5.0
+	micro_prop = "paintbrush" if vkind == "easel" else (String(get_co_focus_style(k).get("prop", "")) if serene_focus else "")
 	k._sync_player_handheld_prop()
 	var wp: Vector3 = entry.get("world_pos", k.player_actor.current_anchor_pos) as Vector3
 	k.player_actor.face_towards_world_pos(wp, 5.0)
 	k.player_actor.look_at_curiosity(wp + Vector3(0.0, 0.65, 0.0), 4.0, vkind in ["mirror", "critter"])
 	_replay_vignette_beat(k, wp)
+
+
+func try_start_co_focus_vignette(k: Node, inside: bool = false) -> bool:
+	return _try_start_co_focus_vignette(k, inside)
+
+
+func _try_start_co_focus_vignette(k: Node, inside: bool) -> bool:
+	## Guides Hero into a temperament-matched serene co-focus vignette without consuming routine.rng or interrupting plans.
+	if not is_co_focus_serene(k) or blocked(k) or walking or angling or not activity.is_empty():
+		return false
+	var style := get_co_focus_style(k)
+	_co_focus_active_style = style
+	var r := _rng_micro(k)
+	var pref_vigs: Array = style.get("preferred_vignettes", ["window_peek", "sit"]) as Array
+	if inside and k.interior_stage != null and k.interior_stage.is_active and k.interior_stage.site_id == "home:player":
+		var cur_room: String = k.interior_stage.room_id
+		var room_items: Array = k.interior_stage.get_room_items()
+		var spots := _collect_tomodachi_room_spots(k, r)
+		for pref_v in pref_vigs:
+			var pv := String(pref_v)
+			if pv in ["window_peek", "floor_sit"]:
+				for sp in spots:
+					if String(sp.get("vignette_kind", "")) == pv and _walk_spot_vignette(k, sp):
+						_vignette_done_this_visit = true
+						return true
+			elif pv == "read":
+				for it_v in room_items:
+					var it := it_v as Dictionary
+					if String(it.get("id", "")) == "furn_bookshelf" and _walk_furniture(k, {"kind": "vignette", "uid": String(it.get("uid", "")), "room": cur_room, "vignette_kind": "bookshelf_browse", "item_id": "furn_bookshelf"}):
+						_vignette_done_this_visit = true
+						return true
+			elif pv == "sit":
+				for it_v2 in room_items:
+					var it2 := it_v2 as Dictionary
+					var iid2 := String(it2.get("id", ""))
+					if k.db != null and k.db.item_has_tag(iid2, "seat"):
+						if _walk_furniture(k, {"kind": "sit", "uid": String(it2.get("uid", "")), "room": cur_room}):
+							return true
+			else:
+				for it_v3 in room_items:
+					var it3 := it_v3 as Dictionary
+					var iid3 := String(it3.get("id", ""))
+					var uid3 := String(it3.get("uid", ""))
+					if classify_vignette_item(k, iid3, uid3) == pv:
+						if _walk_furniture(k, {"kind": "vignette", "uid": uid3, "room": cur_room, "vignette_kind": pv, "item_id": iid3}):
+							_vignette_done_this_visit = true
+							return true
+		return false
+	if not inside and k.tile_map != null and k.tile_nav != null and k.player_actor != null:
+		var origin: Vector3 = k.player_actor.current_anchor_pos
+		var here_c: Vector2i = k.get_player_cell()
+		var out_ctx := String(style.get("outdoor_context", "bench"))
+		if out_ctx == "campfire" and not k.is_currently_raining():
+			var fire_w := _nearest_outdoor_campfire_pos(k, 18.0)
+			if fire_w.is_finite():
+				var fc := TileMapData.world_to_cell(fire_w.x, fire_w.z)
+				for foff in [Vector2i(0, 2), Vector2i(-2, 0), Vector2i(2, 0), Vector2i(-1, 2), Vector2i(1, 2)]:
+					var sc_f: Vector2i = fc + foff
+					if k.tile_nav.is_walkable(sc_f.x, sc_f.y) and k.tile_nav.are_cells_connected(here_c, sc_f):
+						var sw_f: Vector3 = k.tile_map.cell_center_world(sc_f.x, sc_f.y)
+						if bool(k.tile_nav.find_path_world(origin, sw_f, false, false).get("ok", false)):
+							generation += 1
+							return _walk(k, sw_f, fire_w, {"micro_excursion": {"context": "campfire", "stand": sw_f, "face": fire_w}})
+		if not k.is_currently_raining() and k.autonomy != null and k.world_props != null:
+			var solo_b: Dictionary = k.autonomy.find_free_outdoor_bench_for_hero(origin, k.tile_map, k.tile_nav, k.db, k.world_props, false)
+			if not solo_b.is_empty():
+				generation += 1
+				var chosen_b := {
+					"context": "bench",
+					"stand": solo_b["stand_pos"],
+					"face": (solo_b["seat"] as Dictionary).get("origin", solo_b["stand_pos"]),
+					"bench_seat": solo_b["seat"],
+				}
+				return _walk(k, chosen_b["stand"] as Vector3, chosen_b["face"] as Vector3, {"micro_excursion": chosen_b})
+	return false
 
 
 func _replay_vignette_beat(k: Node, target_pos := Vector3.INF) -> void:
@@ -2416,9 +2561,12 @@ func _begin_outdoor_micro_excursion_at(k: Node, spec: Dictionary) -> void:
 			k._take_seat(bseat, false)
 			var hr_b := int(k.clock.get_datetime().get("hour", 14))
 			micro_prop = "tea_cup" if (hr_b >= 16 or hr_b < 9) else "coffee_cup"
+	var serene_focus := is_co_focus_serene(k)
 	activity = "micro_stroll"
-	remaining = r.randf_range(20.0, 32.0) if k._outdoor_seated else r.randf_range(11.0, 18.0)
-	_micro_cd = r.randf_range(4.2, 6.8)
+	remaining = r.randf_range(28.0, 44.0) if serene_focus else (r.randf_range(20.0, 32.0) if k._outdoor_seated else r.randf_range(11.0, 18.0))
+	_micro_cd = r.randf_range(14.0, 22.0) if serene_focus else r.randf_range(4.2, 6.8)
+	if serene_focus and micro_prop.is_empty():
+		micro_prop = String(get_co_focus_style(k).get("prop", "tea_cup"))
 	k._sync_player_handheld_prop()
 	if not k._outdoor_seated and _stroll_focus.is_finite():
 		k.player_actor.face_towards_world_pos(_stroll_focus, 4.5)
@@ -2457,8 +2605,11 @@ func _replay_outdoor_micro_excursion_beat(k: Node, r: RandomNumberGenerator) -> 
 		"music":
 			if _stroll_focus.is_finite():
 				k.player_actor.face_towards_world_pos(_stroll_focus, 4.0)
-			k.player_actor.play_tool_action("sync_happy_dance" if r.randf() < 0.45 else "hum_sway", _stroll_focus)
-			k.player_actor.show_pixel_bubble("music", "", 2.4)
+			if is_co_focus_serene(k):
+				k.player_actor.play_tool_action("hum_sway", _stroll_focus)
+			else:
+				k.player_actor.play_tool_action("sync_happy_dance" if r.randf() < 0.45 else "hum_sway", _stroll_focus)
+				k.player_actor.show_pixel_bubble("music", "", 2.4)
 		"bug_watch":
 			if _stroll_focus.is_finite():
 				k.player_actor.face_towards_world_pos(_stroll_focus, 4.2)

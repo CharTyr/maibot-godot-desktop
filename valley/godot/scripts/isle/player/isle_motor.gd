@@ -36,6 +36,17 @@ const ACTOR_SEP_MAX_DY_M: float = 0.85
 
 var current_velocity_xz: Vector2 = Vector2.ZERO
 var facing_xz: Vector2 = Vector2(0.0, 1.0)
+var food_ecology: Variant = null # Runtime-only binding for G6 gentle food move-speed buff (1.04-1.08)
+
+
+func bind_food_ecology(p_food_ecology: Variant) -> void:
+	food_ecology = p_food_ecology
+
+
+func get_food_speed_multiplier() -> float:
+	if food_ecology != null and food_ecology.has_method("get_move_speed_multiplier"):
+		return clampf(float(food_ecology.call("get_move_speed_multiplier")), 1.0, 1.08)
+	return 1.0
 
 
 func reset() -> void:
@@ -178,9 +189,10 @@ func step(
 		return {"moved_m": 0.0, "pos": Vector3.ZERO, "facing": facing_xz}
 	delta = minf(delta, MAX_STEP_DELTA_S)
 
-	var eff_scale := clampf(speed_scale, 0.0, 1.25)
+	var food_mult := get_food_speed_multiplier()
+	var eff_scale := clampf(speed_scale, 0.0, 1.25) * food_mult
 	var max_spd := (RUN_SPEED_MPS if is_running else WALK_SPEED_MPS) * eff_scale
-	var has_input := input_xz.length_squared() > 0.001 and eff_scale > 0.005
+	var has_input := input_xz.length_squared() > 0.001 and speed_scale > 0.005
 	var want_dir := input_xz.normalized() if input_xz.length_squared() > 0.001 else Vector2.ZERO
 	if want_dir.length_squared() > 0.001:
 		facing_xz = rotate_dir_smooth(facing_xz, want_dir, delta)
@@ -273,9 +285,10 @@ func step_interior(
 	if actor == null or interior_walk == null or delta <= 0.0:
 		return {"moved_m": 0.0, "pos": Vector3.ZERO, "facing": facing_xz}
 	delta = minf(delta, MAX_STEP_DELTA_S)
-	var eff_scale := clampf(speed_scale, 0.0, 1.25)
+	var food_mult := get_food_speed_multiplier()
+	var eff_scale := clampf(speed_scale, 0.0, 1.25) * food_mult
 	var max_spd := ((RUN_SPEED_MPS * 0.78) if is_running else (WALK_SPEED_MPS * 0.85)) * eff_scale
-	var has_input := input_xz.length_squared() > 0.001 and eff_scale > 0.005
+	var has_input := input_xz.length_squared() > 0.001 and speed_scale > 0.005
 	var want_dir := input_xz.normalized() if input_xz.length_squared() > 0.001 else Vector2.ZERO
 	if want_dir.length_squared() > 0.001:
 		facing_xz = rotate_dir_smooth(facing_xz, want_dir, delta)

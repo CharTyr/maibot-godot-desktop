@@ -263,6 +263,16 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 				if ocx >= x0 and ocx < x1 and ocz >= z0 and ocz < z1:
 					w_bits[oci] = 0
 
+	# 2b. Pure-runtime solid obstacle cells (e.g. G10 PlazaCommunityEasel; exact parity with get_walkable_land)
+	var rt_blocked := tile_map._runtime_blocked_by_idx
+	if not rt_blocked.is_empty():
+		for ci_v in rt_blocked:
+			var rci: int = int(ci_v)
+			var rcz: int = rci / w
+			var rcx: int = rci - rcz * w
+			if rcx >= x0 and rcx < x1 and rcz >= z0 and rcz < z1:
+				w_bits[rci] = 0
+
 	# 3. Sparse bridge deck overrides (also syncs _bridge_bits for symmetric vault & string-pull rail checks!)
 	var br_cells := tile_map._bridge_cells
 	if not br_cells.is_empty():

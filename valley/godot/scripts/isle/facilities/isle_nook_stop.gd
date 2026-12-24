@@ -31,12 +31,17 @@ const MILES_CATALOG: Array[Dictionary] = [
 	{"id": "permit_pack_paved_paths", "name": "匠造与花砖铺装许可（砖石·木板·花砖）", "cost": 2500, "once": true, "kind": "terraform_permit_pack", "permits": ["permit_path_arched_tile", "permit_path_brick", "permit_path_wood", "permit_path_terracotta", "permit_path_custom"], "requires_designer": true},
 	{"id": "permit_waterscaping", "name": "河川水域施工许可（开凿溪流与池塘）", "cost": 2500, "once": true, "kind": "terraform_permit", "permit_id": "permit_waterscaping", "requires_designer": true},
 	{"id": "permit_cliff", "name": "悬崖高台施工许可（垒筑与削平崖壁）", "cost": 2500, "once": true, "kind": "terraform_permit", "permit_id": "permit_cliff", "requires_designer": true},
+	{"id": "sketchbook_expand", "name": "木雕图纸本扩容（24 → 48 页）", "cost": 1500, "once": true, "kind": "sketchbook_expand", "target_cap": 48},
+	{"id": "woodcraft_glaze_pack", "name": "匠心木釉色卡（浮木·粉陶·紫藤·青瓷布）", "cost": 1200, "once": true, "kind": "woodcraft_glaze_pack", "ramps": ["wood_drift", "wall_blush", "wall_lavender", "fabric_teal"]},
+	{"id": "pattern_pro_slots", "name": "精细图案画册（32×32 扩至 20 格）", "cost": 2000, "once": true, "kind": "pattern_pro_slots", "target_p32_cap": 20},
+	{"id": "diy_gallery_plinth", "name": "家居手作展台（解锁并获赠 1 座展台）", "cost": 1000, "once": true, "kind": "gallery_plinth_unlock", "grant_item_id": "furn_gallery_plinth"},
 ]
 
 var login_streak: int = 0 # Retained solely for lossless legacy save roundtrip
 var last_login_day_key: int = -1
 var last_interest_ym: String = "" # "YYYY-MM"
 var redeemed_once: Array[String] = []
+var woodcraft_glaze_unlocked: bool = false
 var catalog_items: Array[String] = [] # Reorderable items player has acquired
 var daily_specials_day: int = -1
 var daily_specials: Array[String] = []
@@ -52,6 +57,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	last_login_day_key = -1
 	last_interest_ym = ""
 	redeemed_once.clear()
+	woodcraft_glaze_unlocked = false
 	catalog_items.clear()
 	daily_specials_day = -1
 	daily_specials.clear()
@@ -94,13 +100,31 @@ func abd_withdraw(amount: int, wallet: IsleWalletScript) -> Dictionary:
 	return {"ok": true, "withdrawn": amount, "pocket_bells": wallet.pocket_bells, "abd_bells": wallet.abd_bells}
 
 
+func has_woodcraft_glaze_pack() -> bool:
+	return woodcraft_glaze_unlocked or redeemed_once.has("woodcraft_glaze_pack")
+
+
+func sync_atelier_unlocks(ugc_registry: Variant = null, designs: Variant = null) -> void:
+	## Idempotently applies redeemed G11 atelier capacity unlocks onto live registry/designs instances.
+	if redeemed_once.has("woodcraft_glaze_pack"):
+		woodcraft_glaze_unlocked = true
+	if redeemed_once.has("sketchbook_expand") and ugc_registry != null and ugc_registry.has_method("expand_sketchbook_capacity"):
+		if int(ugc_registry.get("sketch_cap")) < 48:
+			ugc_registry.call("expand_sketchbook_capacity", 48)
+	if redeemed_once.has("pattern_pro_slots") and designs != null and designs.has_method("expand_p32_slots"):
+		if int(designs.get("max_p32_slots")) < 20:
+			designs.call("expand_p32_slots", 20)
+
+
 static func is_offer_satisfied(
 	offer: Dictionary,
 	redeemed_list: Array,
 	pockets: Variant = null,
 	diy: Variant = null,
 	terraforming: Variant = null,
-	villagers: Variant = null
+	villagers: Variant = null,
+	ugc_registry: Variant = null,
+	designs: Variant = null
 ) -> bool:
 	if not bool(offer.get("once", false)):
 		return false
@@ -132,6 +156,12 @@ static func is_offer_satisfied(
 				if not (ur_v as Array).has(String(rv)):
 					return false
 			return true
+	if kind == "sketchbook_expand" and ugc_registry != null:
+		return int(ugc_registry.get("sketch_cap")) >= int(offer.get("target_cap", 48))
+	if kind == "pattern_pro_slots" and designs != null:
+		return int(designs.get("max_p32_slots")) >= int(offer.get("target_p32_cap", 20))
+	if kind == "gallery_plinth_unlock" and diy != null and diy.has_method("is_learned"):
+		return bool(diy.call("is_learned", oid))
 	return false
 
 
@@ -145,7 +175,9 @@ func redeem_miles_offer(
 	island_eval: Variant = null,
 	db: IsleContentDBScript = null,
 	is_lake: bool = false,
-	villagers: Variant = null
+	villagers: Variant = null,
+	ugc_registry: Variant = null,
+	designs: Variant = null
 ) -> Dictionary:
 	var offer: Dictionary = {}
 	for o in MILES_CATALOG:
@@ -156,7 +188,7 @@ func redeem_miles_offer(
 		return {"ok": false, "reason": "unknown_offer"}
 	if is_lake and offer_id == "wetsuit_leaf":
 		return {"ok": false, "reason": "lake_no_wetsuit"}
-	if is_offer_satisfied(offer, redeemed_once, pockets, diy, terraforming, villagers):
+	if is_offer_satisfied(offer, redeemed_once, pockets, diy, terraforming, villagers, ugc_registry, designs):
 		if bool(offer.get("once", false)) and not redeemed_once.has(offer_id):
 			redeemed_once.append(offer_id)
 		return {"ok": false, "reason": "already_redeemed"}
@@ -177,6 +209,10 @@ func redeem_miles_offer(
 	var kind := String(offer.get("kind", ""))
 	if kind == "item":
 		var iid := String(offer.get("item_id", ""))
+		# Strict G ⊥ 印记 + W0-6 guard: MILES_CATALOG items MUST have sell_price == 0 and NEVER "unsellable" on placeable furniture!
+		if db != null and db.has_item(iid):
+			if int(db.get_item(iid).get("sell_price", 0)) != 0:
+				return {"ok": false, "reason": "nonzero_sell_price_blocked"}
 		if pockets == null or not pockets.can_add(iid, 1):
 			return {"ok": false, "reason": "pocket_full"}
 		if not wallet.spend_miles(cost):
@@ -192,6 +228,62 @@ func redeem_miles_offer(
 		if not wallet.spend_miles(cost):
 			return {"ok": false, "reason": "insufficient_miles"}
 		pockets.upgrade_capacity(tgt)
+		if not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
+	elif kind == "sketchbook_expand":
+		var tgt_sk := int(offer.get("target_cap", 48))
+		if ugc_registry != null and int(ugc_registry.get("sketch_cap")) >= tgt_sk:
+			return {"ok": false, "reason": "already_redeemed"}
+		if not wallet.spend_miles(cost):
+			return {"ok": false, "reason": "insufficient_miles"}
+		if ugc_registry != null and ugc_registry.has_method("expand_sketchbook_capacity"):
+			var ex_r: Dictionary = ugc_registry.call("expand_sketchbook_capacity", tgt_sk) as Dictionary
+			if not bool(ex_r.get("ok", false)):
+				wallet.add_miles(cost)
+				return ex_r
+		if not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
+	elif kind == "woodcraft_glaze_pack":
+		if has_woodcraft_glaze_pack():
+			return {"ok": false, "reason": "already_redeemed"}
+		if not wallet.spend_miles(cost):
+			return {"ok": false, "reason": "insufficient_miles"}
+		woodcraft_glaze_unlocked = true
+		if not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
+	elif kind == "pattern_pro_slots":
+		var tgt_p32 := int(offer.get("target_p32_cap", 20))
+		if designs != null and int(designs.get("max_p32_slots")) >= tgt_p32:
+			return {"ok": false, "reason": "already_redeemed"}
+		if not wallet.spend_miles(cost):
+			return {"ok": false, "reason": "insufficient_miles"}
+		if designs != null and designs.has_method("expand_p32_slots"):
+			var p32_r: Dictionary = designs.call("expand_p32_slots", tgt_p32) as Dictionary
+			if not bool(p32_r.get("ok", false)):
+				wallet.add_miles(cost)
+				return p32_r
+		if not redeemed_once.has(offer_id):
+			redeemed_once.append(offer_id)
+	elif kind == "gallery_plinth_unlock":
+		var grant_iid := String(offer.get("grant_item_id", "furn_gallery_plinth"))
+		var has_grant_item := (db != null and db.has_item(grant_iid))
+		var has_plinth_recipe := (diy != null and db != null and not db.get_recipe(offer_id).is_empty())
+		if has_grant_item:
+			if int(db.get_item(grant_iid).get("sell_price", 0)) != 0:
+				return {"ok": false, "reason": "nonzero_sell_price_blocked"}
+			if db.item_has_tag(grant_iid, "unsellable"):
+				return {"ok": false, "reason": "forbidden_unsellable_tag"}
+			if pockets != null and not pockets.can_add(grant_iid, 1):
+				return {"ok": false, "reason": "pocket_full"}
+		if not wallet.spend_miles(cost):
+			return {"ok": false, "reason": "insufficient_miles"}
+		if has_plinth_recipe and not diy.is_learned(offer_id):
+			diy.learn_recipe(offer_id, nook_miles)
+		if has_grant_item and pockets != null:
+			var gp_r := pockets.add_item(grant_iid, 1)
+			if not bool(gp_r.get("ok", false)):
+				wallet.add_miles(cost)
+				return gp_r
 		if not redeemed_once.has(offer_id):
 			redeemed_once.append(offer_id)
 	elif kind == "recipe":
@@ -421,7 +513,7 @@ func on_day_rollover(db: IsleContentDBScript, wallet: IsleWalletScript, mailbox:
 
 
 func to_dict() -> Dictionary:
-	return {
+	var out := {
 		"_v": 2,
 		"login_streak": login_streak,
 		"last_login_day_key": last_login_day_key,
@@ -435,6 +527,9 @@ func to_dict() -> Dictionary:
 		"orders_today_count": orders_today_count,
 		"pending_deliveries": pending_deliveries.duplicate(true),
 	}
+	if woodcraft_glaze_unlocked:
+		out["woodcraft_glaze_unlocked"] = true
+	return out
 
 
 static func _is_strict_int_val(raw: Variant) -> bool:
@@ -471,6 +566,7 @@ func from_dict(d: Dictionary) -> void:
 				redeemed_once.append(String(x))
 		else:
 			_import_errors.append("invalid_redeemed_once_type")
+	woodcraft_glaze_unlocked = bool(d.get("woodcraft_glaze_unlocked", false)) or redeemed_once.has("woodcraft_glaze_pack")
 	if d.has("catalog_items"):
 		var ci_v: Variant = d.get("catalog_items")
 		if ci_v is Array:

@@ -16,6 +16,7 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 const IsleHouseRenovationScript = preload("res://scripts/isle/facilities/isle_house_renovation.gd")
 const RoomShellBuilderScript = preload("res://scripts/room_shell_builder.gd")
@@ -73,6 +74,7 @@ var rooms: Dictionary = {} # room_id -> {theme, floor_pattern, wallpaper, floori
 var _furn_seq: int = 0
 var _db_ref: IsleContentDBScript = null
 var _import_errors: Array[String] = []
+var _runtime_occupied_uids: Dictionary = {} # Pure runtime (0 save impact): room_id -> {uid: true}
 
 
 func _init() -> void:
@@ -98,6 +100,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	migration_overflow.clear()
 	_furn_seq = 0
 	_import_errors.clear()
+	_runtime_occupied_uids.clear()
 	rooms = {
 		"main": _default_room_dict("main"),
 	}
@@ -797,6 +800,85 @@ static func surface_indices(items: Array, index: int, db: IsleContentDBScript) -
 	return indices
 
 
+func set_runtime_occupied_uid(room_id: String, uid: String, occupied: bool) -> void:
+	## Pure runtime seat/dining occupancy registration (never persisted to save).
+	if room_id.is_empty() or uid.is_empty():
+		return
+	var rmap: Dictionary = (_runtime_occupied_uids.get(room_id, {}) as Dictionary)
+	if occupied:
+		rmap[uid] = true
+		_runtime_occupied_uids[room_id] = rmap
+	else:
+		rmap.erase(uid)
+		if rmap.is_empty():
+			_runtime_occupied_uids.erase(room_id)
+		else:
+			_runtime_occupied_uids[room_id] = rmap
+
+
+func clear_runtime_occupied_uids(room_id: String = "") -> void:
+	if room_id.is_empty():
+		_runtime_occupied_uids.clear()
+	else:
+		_runtime_occupied_uids.erase(room_id)
+
+
+func is_room_item_occupied(room_id: String, item: Dictionary, op: Dictionary = {}) -> bool:
+	## G1 occupied lock: true if seat/furniture is actively occupied or dish has served_portions > 0.
+	if item.is_empty():
+		return false
+	var uid := String(item.get("uid", ""))
+	if not uid.is_empty():
+		var rmap_v: Variant = _runtime_occupied_uids.get(room_id, null)
+		if rmap_v is Dictionary and bool((rmap_v as Dictionary).get(uid, false)):
+			return true
+		if not op.is_empty():
+			if String(op.get("occupied_seat_uid", "")) == uid:
+				return true
+			var occ_v: Variant = op.get("occupied_uids", null)
+			if occ_v is Array and (occ_v as Array).has(uid):
+				return true
+			if occ_v is Dictionary and bool((occ_v as Dictionary).get(uid, false)):
+				return true
+	var meta_v: Variant = item.get("meta", null)
+	if meta_v is Dictionary:
+		var md := meta_v as Dictionary
+		if int(md.get("served_portions", 0)) > 0:
+			return true
+		if bool(md.get("occupied", false)) or bool(md.get("dining_active", false)):
+			return true
+		if not String(md.get("occupied_by", "")).strip_edges().is_empty():
+			return true
+	return false
+
+
+func find_room_item(room_id: String, uid: String) -> Dictionary:
+	if not rooms.has(room_id) or uid.is_empty():
+		return {}
+	var rd := rooms[room_id] as Dictionary
+	var r_items: Array = rd.get("items", []) as Array
+	var idx := _find_room_item_index(r_items, uid)
+	if idx < 0:
+		return {}
+	return (r_items[idx] as Dictionary).duplicate(true)
+
+
+func update_room_item_meta(room_id: String, uid: String, new_meta: Dictionary) -> bool:
+	if not rooms.has(room_id) or uid.is_empty():
+		return false
+	var rd := rooms[room_id] as Dictionary
+	var r_items: Array = rd.get("items", []) as Array
+	var idx := _find_room_item_index(r_items, uid)
+	if idx < 0:
+		return false
+	var cur := (r_items[idx] as Dictionary).duplicate(true)
+	cur["meta"] = new_meta.duplicate(true)
+	r_items[idx] = cur
+	rd["items"] = r_items
+	rooms[room_id] = rd
+	return true
+
+
 func count_total_placed_furniture() -> int:
 	var n := 0
 	for rv in rooms.values():
@@ -962,11 +1044,20 @@ func apply_interior_op(
 			if not bool(rm_res.get("ok", false)):
 				return {"ok": false, "reason": String(rm_res.get("reason", "remove_failed"))}
 			var rm_d: Variant = rm_res.get("removed", {})
-			if have_p > 1 and rm_d is Dictionary and (rm_d as Dictionary).get("meta") is Dictionary:
-				meta_d = ((rm_d as Dictionary).get("meta", {}) as Dictionary).duplicate(true)
+			var rm_meta: Dictionary = ((rm_d as Dictionary).get("meta", {}) as Dictionary).duplicate(true) if (rm_d is Dictionary and (rm_d as Dictionary).get("meta") is Dictionary) else raw_meta.duplicate(true)
+			if have_p > 1:
+				meta_d = rm_meta
 			else:
-				var sp_p := IsleFoodEcologyScript.pop_fifo_fresh_meta(iid, raw_meta, have_p, 1, db)
+				var sp_p := IsleFoodEcologyScript.pop_fifo_fresh_meta(iid, rm_meta, 1, 1, db)
 				meta_d = (sp_p["taken_meta"] as Dictionary).duplicate(true)
+
+		var patch_v: Variant = op.get("meta_patch", null)
+		if patch_v is Dictionary:
+			for pk_m in (patch_v as Dictionary).keys():
+				meta_d[pk_m] = (patch_v as Dictionary)[pk_m]
+
+		if IsleHabitatsScript.is_enclosure_item(iid, db) or meta_d.has("habitat_kind"):
+			meta_d = IsleHabitatsScript.init_habitat_meta(iid, meta_d, db)
 
 		_furn_seq += 1
 		var rec := {
@@ -1008,6 +1099,12 @@ func apply_interior_op(
 			return {"ok": false, "reason": "not_found"}
 		var cur := r_items[idx] as Dictionary
 		var iid := String(cur.get("id", ""))
+		if is_room_item_occupied(room_id, cur, op):
+			return {"ok": false, "reason": "occupied", "label": "使用中无法移动"}
+		if IsleRoomLayoutScript.item_is_table_host(iid, db):
+			for occ_cj in surface_indices(r_items, idx, db):
+				if is_room_item_occupied(room_id, r_items[occ_cj] as Dictionary, op):
+					return {"ok": false, "reason": "occupied", "label": "餐桌使用中，无法移动"}
 		var old_x2 := int(cur.get("x2", 0))
 		var old_z2 := int(cur.get("z2", 0))
 		var old_rot := posmod(int(cur.get("rot", 0)), 360)
@@ -1107,8 +1204,20 @@ func apply_interior_op(
 		var dur := int(cur.get("durability", 0))
 		var prefer_pocket := bool(op.get("prefer_pocket", false))
 
-		# Check stacked surface items on a table host: pre-validate full capacity atomically BEFORE mutating!
+		# Check stacked surface items on a table host: pre-validate occupancy, habitat contents, & capacity BEFORE mutating!
 		var stacked_indices := surface_indices(r_items, idx, db)
+		var all_indices: Array[int] = [idx]
+		for sj_idx in stacked_indices:
+			all_indices.append(sj_idx)
+		for chk_idx in all_indices:
+			var it_chk := r_items[chk_idx] as Dictionary
+			if is_room_item_occupied(room_id, it_chk, op):
+				return {"ok": false, "reason": "occupied", "label": "使用中无法收起"}
+			var chk_meta_v: Variant = it_chk.get("meta", {})
+			var chk_meta: Dictionary = (chk_meta_v as Dictionary) if (chk_meta_v is Dictionary) else {}
+			if IsleHabitatsScript.is_habitat_non_empty(chk_meta):
+				return {"ok": false, "reason": "habitat_not_empty", "label": "请先取出生态缸里的生物"}
+
 		var prefer_pocket_eff := prefer_pocket or (stage <= 0)
 		var has_storage_cap := get_storage_capacity() > 0
 		var storage_free := maxi(0, get_storage_capacity() - get_storage_used_count()) if has_storage_cap else 0
@@ -1119,9 +1228,6 @@ func apply_interior_op(
 					pocket_free += 1
 
 		var plan_entries: Array[Dictionary] = []
-		var all_indices: Array[int] = [idx]
-		for sj_idx in stacked_indices:
-			all_indices.append(sj_idx)
 		var sim_st_free := storage_free
 		var sim_pk_free := pocket_free
 		for a_idx in all_indices:

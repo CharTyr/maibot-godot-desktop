@@ -15,6 +15,8 @@ const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_e
 
 const MAX_VILLAGERS: int = 10
 const MAX_VILLAGER_INVENTORY: int = 8
+const MAX_PARTNER_GIFT_DISPLAY: int = 2
+const PARTNER_COZY_HANDHELD_PROPS: PackedStringArray = ["tea_cup", "coffee_cup", "croissant", "flower_bouquet"]
 const PLOT_KIT_COST: int = 10000
 const FRIENDSHIP_START: int = 25
 const FRIENDSHIP_GIFT_UNLOCK: int = 30
@@ -707,6 +709,158 @@ func remove_item_from_villager_inventory(vid: String, item_id: String) -> Dictio
 			roster[vid] = v
 			return {"ok": true, "item": it}
 	return {"ok": false, "reason": "item_not_in_inventory"}
+
+
+static func _is_partner_displayable_gift(iid: String, meta: Dictionary, db: IsleContentDBScript = null) -> bool:
+	if iid.is_empty() or iid in TRASH_ITEMS or iid == "spoiled_food" or iid.begins_with("bells_bag_"):
+		return false
+	if iid in ["camp_tent_kit", "partner_cabin_kit", "tailor_kit", "wrapping_paper", "nook_miles_ticket"]:
+		return false
+	if db != null and db.has_item(iid):
+		var cat := db.get_item_category(iid)
+		if cat in ["kit", "ticket", "bells_bag", "special", "recipe", "tree"]:
+			return false
+		if cat == "tool" and not bool(meta.get("keepsake", false)):
+			return false
+		return cat in ["furniture", "flower", "fish", "bug", "sea", "fruit", "forage", "shell", "consumable", "material", "clothing"]
+	return true
+
+
+static func _partner_gift_display_priority(iid: String, meta: Dictionary, db: IsleContentDBScript = null) -> int:
+	var score := 0
+	if bool(meta.get("keepsake", false)):
+		score += 40
+	if db != null and db.has_item(iid):
+		var cat := db.get_item_category(iid)
+		if cat == "furniture":
+			var place := String(db.get_item(iid).get("place", "floor")).strip_edges().to_lower()
+			score += 30 if place == "surface" else 18
+		elif cat in ["flower", "fish", "bug", "sea"]:
+			score += 24
+		elif cat in ["fruit", "forage", "shell", "consumable"]:
+			score += 12
+		if db.item_has_tag(iid, "photo") or db.item_has_tag(iid, "keepsake"):
+			score += 20
+		if db.item_has_tag(iid, "dish"):
+			score += 14
+	return score
+
+
+static func _cozy_handheld_prop_for_gift(iid: String, db: IsleContentDBScript = null) -> String:
+	var low := iid.strip_edges().to_lower()
+	if low.is_empty():
+		return ""
+	# Check pastry/baked goods before coffee so e.g. dish_coffee_shortbread maps to croissant!
+	for kw in ["croissant", "pastry", "tart", "pie", "pancake", "cookie", "shortbread", "parfait", "quiche", "cake", "scone", "muffin", "bread"]:
+		if low.contains(kw):
+			return "croissant"
+	if db != null and db.has_item(iid) and (db.item_has_tag(iid, "pastry") or db.item_has_tag(iid, "dessert")):
+		return "croissant"
+	if low.contains("tea") or (db != null and db.has_item(iid) and db.item_has_tag(iid, "tea")):
+		return "tea_cup"
+	if low.contains("coffee") or low.contains("espresso") or low.contains("latte") or (db != null and db.has_item(iid) and db.item_has_tag(iid, "coffee")):
+		return "coffee_cup"
+	if low.begins_with("flower_") or (db != null and db.has_item(iid) and (db.get_item_category(iid) == "flower" or db.item_has_tag(iid, "flower"))):
+		return "flower_bouquet"
+	return ""
+
+
+func get_partner_gift_display_items(
+	db: IsleContentDBScript = null,
+	max_count: int = MAX_PARTNER_GIFT_DISPLAY,
+	vid: String = MANAGER_ID
+) -> Array[Dictionary]:
+	## Pure read-only helper (G4): returns up to 2 displayable items from Partner's inventory
+	## gifted by Clover (`meta["gift_from"] == "clover"`) for upstairs display anchors. Never mutates manager_recipe.
+	var out: Array[Dictionary] = []
+	var cap := clampi(max_count, 0, MAX_PARTNER_GIFT_DISPLAY)
+	if cap <= 0 or not roster.has(vid):
+		return out
+	var v_rec: Variant = roster.get(vid, {})
+	if not (v_rec is Dictionary):
+		return out
+	var inv_v: Variant = (v_rec as Dictionary).get("inventory", [])
+	if not (inv_v is Array):
+		return out
+
+	var candidates: Array[Dictionary] = []
+	var inv := inv_v as Array
+	for idx in range(inv.size()):
+		var entry_v: Variant = inv[idx]
+		if not (entry_v is Dictionary):
+			continue
+		var entry := entry_v as Dictionary
+		var iid := String(entry.get("id", "")).strip_edges()
+		var meta_v: Variant = entry.get("meta", {})
+		if not (meta_v is Dictionary):
+			continue
+		var meta := meta_v as Dictionary
+		if String(meta.get("gift_from", "")).strip_edges().to_lower() != "clover":
+			continue
+		if not _is_partner_displayable_gift(iid, meta, db):
+			continue
+		candidates.append({
+			"id": iid,
+			"variant": String(entry.get("variant", "")),
+			"meta": meta.duplicate(true),
+			"inventory_idx": idx,
+			"_prio": _partner_gift_display_priority(iid, meta, db),
+		})
+
+	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var pa := int(a.get("_prio", 0))
+		var pb := int(b.get("_prio", 0))
+		if pa != pb:
+			return pa > pb
+		return int(a.get("inventory_idx", -1)) > int(b.get("inventory_idx", -1))
+	)
+	for ci in range(mini(cap, candidates.size())):
+		var item_d := (candidates[ci] as Dictionary).duplicate(true)
+		item_d.erase("_prio")
+		out.append(item_d)
+	return out
+
+
+func get_partner_cozy_handheld_preferences(db: IsleContentDBScript = null, vid: String = MANAGER_ID) -> Array[String]:
+	## Pure read-only helper (G4): returns ordered cozy handheld prop IDs ("tea_cup", "coffee_cup",
+	## "croissant", "flower_bouquet") matching Clover's gifts in Partner's inventory. Never mutates manager_recipe.
+	var prefs: Array[String] = []
+	if not roster.has(vid):
+		return prefs
+	var v_rec: Variant = roster.get(vid, {})
+	if not (v_rec is Dictionary):
+		return prefs
+	var inv_v: Variant = (v_rec as Dictionary).get("inventory", [])
+	if not (inv_v is Array):
+		return prefs
+	var inv := inv_v as Array
+	for idx in range(inv.size() - 1, -1, -1):
+		var entry_v: Variant = inv[idx]
+		if not (entry_v is Dictionary):
+			continue
+		var entry := entry_v as Dictionary
+		var meta_v: Variant = entry.get("meta", {})
+		if not (meta_v is Dictionary):
+			continue
+		if String((meta_v as Dictionary).get("gift_from", "")).strip_edges().to_lower() != "clover":
+			continue
+		var prop_id := _cozy_handheld_prop_for_gift(String(entry.get("id", "")), db)
+		if not prop_id.is_empty() and not prefs.has(prop_id):
+			prefs.append(prop_id)
+	return prefs
+
+
+func get_partner_cozy_handheld_prop(
+	db: IsleContentDBScript = null,
+	fallback_prop: String = "",
+	vid: String = MANAGER_ID
+) -> String:
+	## Pure read-only helper (G4): picks preferred cozy handheld prop from Clover's gifts (tea/coffee/pastry/flowers),
+	## falling back to `fallback_prop` when none are gifted. Never mutates manager_recipe.
+	var prefs := get_partner_cozy_handheld_preferences(db, vid)
+	if not prefs.is_empty():
+		return prefs[0]
+	return fallback_prop
 
 
 func on_day_rollover(db: IsleContentDBScript, tile_map: IsleTileMapScript, world_seed: int, day_key: int) -> Dictionary:

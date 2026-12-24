@@ -310,6 +310,10 @@ func is_moving() -> bool:
 	return _cliff_hop_active or _river_vault_active or not _nav_waypoints.is_empty() or _forced_input_xz.length_squared() > 0.001
 
 
+func get_nav_waypoints() -> Array[Vector3]:
+	return _nav_waypoints.duplicate()
+
+
 func is_cliff_hopping() -> bool:
 	return _cliff_hop_active
 

@@ -72,6 +72,7 @@ var _earshot_row_rects: Array[Dictionary] = []
 var _kstate: M.KeycapState = M.KeycapState.new()
 var _layout_sig: String = ""
 var _simulated_focus_for_test: bool = false
+var _pending_focus_chat: bool = false
 
 
 func _ready() -> void:
@@ -146,6 +147,7 @@ func set_harbor_active(active: bool) -> void:
 	if not active:
 		_route_panel_open = false
 		_earshot_expanded = false
+		_pending_focus_chat = false
 		_earshot_messages.clear()
 		clear_chat_target()
 		release_chat_focus()
@@ -171,6 +173,10 @@ func _sync_visibility() -> void:
 	_layout_sig = ""
 	_compute_layout()
 	queue_redraw()
+	if _pending_focus_chat:
+		_pending_focus_chat = false
+		if _chat_input != null and _chat_input.visible:
+			_chat_input.grab_focus()
 
 
 func update_route_status(p_state: String, p_label: String, p_is_private: bool, p_channel_id: int, p_passcode: String, p_total_count: int) -> void:
@@ -205,7 +211,13 @@ func set_chat_target(p_fp: String, p_name: String, focus_input: bool = true) -> 
 		_compute_layout()
 		queue_redraw()
 		if focus_input and _chat_input != null and _chat_input.visible:
+			_pending_focus_chat = false
 			_chat_input.grab_focus()
+		elif focus_input:
+			_pending_focus_chat = true
+	elif focus_input:
+		# P2-2: Passport modal emits peer_say_to_requested BEFORE closing; defer grab_focus until overlay becomes visible!
+		_pending_focus_chat = true
 
 
 func clear_chat_target() -> void:
@@ -465,6 +477,11 @@ func _input(event: InputEvent) -> void:
 				var vp := get_viewport()
 				if vp != null:
 					vp.set_input_as_handled()
+		elif mb.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN, MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT]:
+			if hit_test_point(mp):
+				var vp_w := get_viewport()
+				if vp_w != null:
+					vp_w.set_input_as_handled()
 		return
 	if event is InputEventKey:
 		var ke := event as InputEventKey

@@ -149,13 +149,14 @@ func _run_all() -> void:
 	await _test_offline_overlay_focus_and_pet(cat)
 	await _test_peers_hydration_sleep_block_and_w2a(cat)
 	await _test_phase4_escrow_shared_items_and_gifts(cat)
+	await _test_review_p0_p3_fixes(cat)
 	if not live_url.is_empty():
 		await _test_live_wrangler_multi_client(live_url)
 	else:
 		print("-- 4. Live Wrangler E2E skipped (pass -- --live-harbor-url=http://127.0.0.1:<port> to run) --")
 		_sections_done += 1
 
-	_assert(_sections_done == 4, "9.1 All 4 Wave 2-B sections completed", _sections_done)
+	_assert(_sections_done == 5, "9.1 All 5 Wave 2-B sections completed", _sections_done)
 	if _fail > 0:
 		printerr("ISLE_HARBOR_W2B_CHECK_FAIL pass=%d fail=%d" % [_pass, _fail])
 		for f_msg in _failures:
@@ -766,7 +767,7 @@ func _test_live_wrangler_multi_client(live_url: String) -> void:
 	var b_gmeta: Dictionary = b_granted.get("meta", {}) as Dictionary
 	_assert(cl_ok and bool(b_gmeta.get("harbor_gift", false)) and int(b_gmeta.get("sell_price_override", -1)) == 0, "4.17 live atomic item_claim -> drop_claimed with harbor_gift + 0 G", b_gmeta)
 
-	# 8) Explicit bye -> immediate bye_ack + peer_left (zero 50s ghost slot!)
+	# 8) Explicit bye via leave_room_gracefully -> immediate peer_left + drop purged (zero 50s ghost slot even on shutdown/slot-switch!)
 	cli_a.send_bye()
 	var bye_ok := await _wait_until(func() -> bool: return bool(st["a_bye_ack"]) and String(st["b_peer_left"]) == id_a.fp_id, 4.0)
 	_assert(bye_ok, "4.18 explicit bye yields immediate bye_ack & peer_left (0 ghost slot)", {"a_bye_ack": st["a_bye_ack"], "b_peer_left": st["b_peer_left"], "expected_fp": id_a.fp_id})
@@ -784,3 +785,314 @@ static func _find_pocket_slot(k: IsleKernel, iid: String) -> int:
 		if String(k.pockets.get_slot(si).get("id", "")) == iid:
 			return si
 	return -1
+
+
+func _create_mock_gateway_script() -> GDScript:
+	var gs := GDScript.new()
+	gs.source_code = """extends "res://scripts/isle/agents/isle_resident_gateway.gd"
+var reset_count: int = 0
+var ingested_chats: Array[Dictionary] = []
+var heard_by_fp: Dictionary = {}
+func reset_harbor_session() -> void:
+	reset_count += 1
+func ingest_harbor_earshot_chat(msg: Dictionary) -> void:
+	ingested_chats.append(msg.duplicate(true))
+	var fp := String(msg.get("from_fp", "")).to_lower()
+	var arr: Array = heard_by_fp.get(fp, []) as Array
+	arr.append({"text": String(msg.get("text", "")), "time_hm": String(msg.get("time_hm", "12:00"))})
+	heard_by_fp[fp] = arr
+func get_harbor_heard_lines_for_peer(fp_id: String) -> Array:
+	return (heard_by_fp.get(fp_id.to_lower(), []) as Array).duplicate(true)
+"""
+	gs.reload()
+	return gs
+
+
+func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
+	print("-- 5. Deep Review P0-P3 Regression Fixes (Dual-Full Overflow, Welcome/ByeAck Reconcile, FIFO Errors, Freed Safety, Nav Move, Seats, W2-A) --")
+	var tmp_dir := OS.get_user_data_dir().path_join("harbor_w2b_s5_%d" % Time.get_ticks_usec())
+	var k := _boot_ready_kernel("w2b_s5", tmp_dir, cat)
+	if k == null:
+		return
+
+	# Verify P3-1 dead cache removed
+	_assert(k.get("_harbor_earshot_cache") == null, "5.0 P3-1 dead _harbor_earshot_cache removed")
+
+	# Attach lightweight duck-typed gateway mock on top of resident_gateway contract for P2-1 assertions
+	var mock_gw := Node.new()
+	mock_gw.set_script(_create_mock_gateway_script())
+	root.add_child(mock_gw)
+	var orig_gw := k.resident_gateway
+	k.resident_gateway = mock_gw
+
+	k.depart_to_harbor(true)
+	k.harbor_net.record_sent_for_test = true
+	var my_fp := k.harbor_identity.fp_id
+	var sh := k.harbor_shared_items
+	var peers := k.harbor_peers
+	_assert(int(mock_gw.get("reset_count")) >= 1, "5.1 P2-1 reset_harbor_session called on Harbor depart", mock_gw.get("reset_count"))
+
+	# === P0-1: Dual-Full (pockets 20/20 FULL + home.storage at full capacity) -> migration_overflow ZERO rollback! ===
+	k.session.commit_op("test", "fill_pockets_and_storage_full", func() -> Dictionary:
+		for si in range(k.pockets.capacity):
+			if k.pockets.get_slot(si).is_empty():
+				k.pockets.slots[si] = {"id": "weed_clump", "qty": 1, "durability": -1, "variant": "", "meta": {}}
+		var st_cap := k.home.get_storage_capacity()
+		while k.home.storage_items.size() < st_cap:
+			k.home.storage_items.append({"id": "furn_bookshelf", "qty": 1, "durability": 0, "variant": "", "meta": {}})
+		k.nook_miles.add_harbor_escrow({
+			"escrow_id": "dual_full_1",
+			"kind": "placed",
+			"furn_uid": "f_df_1",
+			"drop_uid": "",
+			"client_drop_id": "",
+			"slot_snapshot": {"id": "furn_camp_stool", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+		})
+		return {"ok": true}
+	)
+	_assert(not k.home.can_store_item("furn_camp_stool", 1, "", {}, k.db), "5.1b P0-1 home.storage verified 100% full")
+	var df_rec := sh.reconcile_harbor_escrow(false)
+	_assert(bool(df_rec.get("ok", false)) and int(df_rec.get("to_overflow", 0)) == 1, "5.2 P0-1 dual-full escrow reconciles cleanly to migration_overflow (0 rollback)", df_rec)
+	_assert(k.home.validate_state().is_empty(), "5.3 P0-1 home.validate_state() passes 100% after migration_overflow", k.home.validate_state())
+	sh.on_drop_claimed({
+		"drop_uid": "d_df_gift",
+		"client_drop_id": "cd_df_gift",
+		"owner_fp": "hb_5555555555555555",
+		"claimer_fp": my_fp,
+		"reclaimed": false,
+		"granted_item": {
+			"id": "furn_wooden_chair",
+			"qty": 1,
+			"variant": "",
+			"meta": {"harbor_gift": true, "gift_from_fp": "hb_5555555555555555", "gift_from_name": "海风", "gift_from_home": "蓝湾", "sell_price_override": 0},
+		},
+	})
+	var found_ovf_gift := false
+	for mo_v in k.home.migration_overflow:
+		var mo := mo_v as Dictionary
+		var mm: Dictionary = mo.get("meta", {}) as Dictionary
+		if String(mo.get("id", "")) == "furn_wooden_chair" and bool(mm.get("harbor_gift", false)) and int(mm.get("sell_price_override", -1)) == 0:
+			found_ovf_gift = true
+	_assert(found_ovf_gift and k.home.validate_state().is_empty(), "5.4 P0-1 won harbor_gift preserved in migration_overflow with 0 G & 0 rollback")
+
+	# Free 5 pocket slots for subsequent P0-2 ~ P0-5 tests
+	k.session.commit_op("test", "free_slots_for_p02", func() -> Dictionary:
+		var freed := 0
+		for si in range(k.pockets.capacity):
+			if String(k.pockets.get_slot(si).get("id", "")) == "weed_clump":
+				k.pockets.slots[si] = {}
+				freed += 1
+				if freed >= 6:
+					break
+		return {"ok": true}
+	)
+
+	# === P0-2: welcome resumed=false & resumed=true escrow reconciliation + grace_timeout offline cleanup ===
+	# Case A: resumed == true where d_claimed_grace was claimed while disconnected & d_live_grace is still on ground!
+	k.session.commit_op("test", "seed_welcome_resumed_true", func() -> Dictionary:
+		k.nook_miles.add_harbor_escrow({
+			"escrow_id": "esc_f_live",
+			"kind": "placed",
+			"furn_uid": "f_live_1",
+			"drop_uid": "",
+			"client_drop_id": "",
+			"slot_snapshot": {"id": "furn_camp_stool", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+		})
+		k.nook_miles.add_harbor_escrow({
+			"escrow_id": "cd_claimed_grace",
+			"kind": "drop",
+			"furn_uid": "",
+			"drop_uid": "d_claimed_grace",
+			"client_drop_id": "cd_claimed_grace",
+			"slot_snapshot": {"id": "fruit_apple", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+		})
+		k.nook_miles.add_harbor_escrow({
+			"escrow_id": "cd_still_live",
+			"kind": "drop",
+			"furn_uid": "",
+			"drop_uid": "d_still_live",
+			"client_drop_id": "cd_still_live",
+			"slot_snapshot": {"id": "fruit_peach", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+		})
+		return {"ok": true}
+	)
+	var apples_before_w1 := k.pockets.count_item("fruit_apple")
+	k._on_harbor_welcome({
+		"resumed": true,
+		"peers": [],
+		"placed_furniture": [{"uid": "f_live_1", "owner_fp": my_fp, "owner_name": "青芽", "item_id": "furn_camp_stool", "gx": 51, "gz": 56, "fp_w": 1, "fp_d": 1, "rot": 0}],
+		"ground_drops": [{"drop_uid": "d_still_live", "client_drop_id": "cd_still_live", "owner_fp": my_fp, "gx": 52.0, "gz": 56.0, "item": {"id": "fruit_peach", "qty": 1}}],
+	})
+	_assert(k.pockets.count_item("fruit_apple") == apples_before_w1, "5.5 P0-2 resumed=true consumes grace-claimed drop (ZERO 1->2 dupe!)")
+	_assert(k.nook_miles.count_harbor_escrow() == 2, "5.6 P0-2 resumed=true keeps live furniture + live unclaimed drop in escrow", k.nook_miles.count_harbor_escrow())
+
+	# Case B: resumed == false (>50s expired -> server purged furniture & unclaimed drop) -> BOTH refunded & stale scene cleared!
+	var stools_before_w2 := k.pockets.count_item("furn_camp_stool")
+	var peaches_before_w2 := k.pockets.count_item("fruit_peach")
+	k._on_harbor_welcome({
+		"resumed": false,
+		"peers": [],
+		"placed_furniture": [],
+		"ground_drops": [],
+	})
+	_assert(sh.get_placed_furniture_count() == 0, "5.7 P0-2 resumed=false clears stale Harbor furniture visuals")
+	_assert(k.nook_miles.harbor_escrow.is_empty(), "5.8 P0-2 resumed=false reconciles all expired escrow entries")
+	_assert(k.pockets.count_item("furn_camp_stool") == stools_before_w2 + 1 and k.pockets.count_item("fruit_peach") == peaches_before_w2 + 1, "5.9 P0-2 resumed=false refunds expired furniture & unclaimed drop to pockets")
+
+	# Case C: grace_timeout -> offline fallback cleans peers/scene & refunds escrow
+	k._harbor_last_net_state = IsleHarborNetClientScript.STATE_RECONNECTING
+	peers.add_or_update_peer({"fp_id": "hb_4444444444444444", "name": "风铃", "home": "星岛", "cx": 52.0, "cz": 56.0})
+	k.session.commit_op("test", "seed_grace_timeout_escrow", func() -> Dictionary:
+		k.nook_miles.add_harbor_escrow({
+			"escrow_id": "esc_gt_1",
+			"kind": "placed",
+			"furn_uid": "f_gt_1",
+			"drop_uid": "",
+			"client_drop_id": "",
+			"slot_snapshot": {"id": "furn_bookshelf", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+		})
+		return {"ok": true}
+	)
+	var books_before_gt := k.pockets.count_item("furn_bookshelf")
+	k._on_harbor_net_state_changed(IsleHarborNetClientScript.STATE_OFFLINE, "单人漫步")
+	_assert(peers.get_peer_count() == 0 and k.nook_miles.harbor_escrow.is_empty() and k.pockets.count_item("furn_bookshelf") == books_before_gt + 1, "5.10 P0-2 grace_timeout offline fallback clears peers & refunds escrow")
+
+	# === P0-3: bye_ack.returned_drop_ids reconciliation (anti-dupe on room switch!) ===
+	k.session.commit_op("test", "seed_bye_ack_escrow", func() -> Dictionary:
+		k.nook_miles.add_harbor_escrow({
+			"escrow_id": "cd_bye_returned",
+			"kind": "drop",
+			"furn_uid": "",
+			"drop_uid": "d_bye_ret",
+			"client_drop_id": "cd_bye_returned",
+			"slot_snapshot": {"id": "fruit_orange", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+		})
+		k.nook_miles.add_harbor_escrow({
+			"escrow_id": "cd_bye_already_claimed",
+			"kind": "drop",
+			"furn_uid": "",
+			"drop_uid": "d_bye_clm",
+			"client_drop_id": "cd_bye_already_claimed",
+			"slot_snapshot": {"id": "fruit_pear", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+		})
+		return {"ok": true}
+	)
+	var oranges_before := k.pockets.count_item("fruit_orange")
+	var pears_before := k.pockets.count_item("fruit_pear")
+	k._on_harbor_bye_acked({"t": "bye_ack", "returned_drop_ids": ["cd_bye_returned"]})
+	_assert(k.pockets.count_item("fruit_orange") == oranges_before + 1 and k.pockets.count_item("fruit_pear") == pears_before and k.nook_miles.harbor_escrow.is_empty(), "5.11 P0-3 bye_ack refunds ONLY returned_drop_ids & consumes claimed drop (ZERO dupe!)")
+
+	# === P0-4: FIFO _pending_mutations & strict item_claim drop_uid error attribution ===
+	k.session.commit_op("test", "seed_p04_pending_drop", func() -> Dictionary:
+		k.nook_miles.add_harbor_escrow({
+			"escrow_id": "cd_p04_1",
+			"kind": "drop",
+			"furn_uid": "",
+			"drop_uid": "",
+			"client_drop_id": "cd_p04_1",
+			"slot_snapshot": {"id": "fruit_cherry", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+		})
+		return {"ok": true}
+	)
+	sh._pending_mutations.append({"op": "item_drop", "escrow_id": "cd_p04_1", "item_id": "fruit_cherry", "gx": 51, "gz": 56, "client_drop_id": "cd_p04_1"})
+	var cherries_before := k.pockets.count_item("fruit_cherry")
+	# 1) item_claim too_far carries `drop_uid` -> MUST NOT refund pending item_drop!
+	sh.on_server_error({"t": "error", "code": "too_far", "drop_uid": "d_other_peer"})
+	_assert(k.pockets.count_item("fruit_cherry") == cherries_before and sh._pending_mutations.size() == 1 and k.nook_miles.count_harbor_escrow() == 1, "5.12 P0-4 item_claim error with drop_uid does NOT refund item_drop escrow")
+	# 2) item_drop no_place_zone (no drop_uid) -> pops FIFO & refunds exactly once (idempotent)!
+	sh.on_server_error({"t": "error", "code": "no_place_zone"})
+	sh.on_server_error({"t": "error", "code": "no_place_zone"})
+	_assert(k.pockets.count_item("fruit_cherry") == cherries_before + 1 and sh._pending_mutations.is_empty() and k.nook_miles.harbor_escrow.is_empty(), "5.13 P0-4 item_drop no_place_zone refunds FIFO escrow strictly once")
+
+	# === P0-5: Pending won UGC gift blueprint claim flushed on clear_runtime_scene (ZERO silent loss!) ===
+	sh._pending_gift_bp_claims["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] = [{
+		"item_id": "ugc_pending_gift_1",
+		"qty": 1,
+		"variant": "",
+		"meta": {"harbor_gift": true, "gift_from_fp": "hb_6666666666666666", "gift_from_name": "星尘", "gift_from_home": "月湖", "sell_price_override": 0},
+	}]
+	var stools_before_p05 := k.pockets.count_item(IsleHarborSharedItemsScript.FALLBACK_FURN_ITEM_ID)
+	sh.clear_runtime_scene(true)
+	_assert(k.pockets.count_item(IsleHarborSharedItemsScript.FALLBACK_FURN_ITEM_ID) == stools_before_p05 + 1 and sh._pending_gift_bp_claims.is_empty(), "5.14 P0-5 clear_runtime_scene flushes pending won UGC gift to pockets (0 loss)")
+
+	# === P1-1: Freed actor/bobber safety ===
+	peers.add_or_update_peer({"fp_id": "hb_3333333333333333", "name": "松风", "home": "松谷", "cx": 52.0, "cz": 56.0})
+	var p3_act: Node = (peers._peers["hb_3333333333333333"] as Dictionary)["actor"] as Node
+	p3_act.free() # Simulate abrupt scene teardown freeing peer actor out from under pool!
+	peers.tick_peers(0.016)
+	peers.update_visibility_sleep()
+	peers.sync_camera_angles(-28.5, 0.0)
+	peers.clear_all_peers()
+	_assert(peers.get_peer_count() == 0, "5.15 P1-1 freed peer actor causes ZERO cast error & cleans cleanly")
+
+	# === P1-2 + P2-3: HTTPRequest body_size_limit, cancel_all, and _session_epoch guard ===
+	var tmp_req := k.harbor_net._spawn_http_request(IsleHarborNetClientScript.MAX_BLOB_BYTES)
+	_assert(tmp_req.body_size_limit == 24576 and k.harbor_net._active_http_nodes.size() >= 1, "5.16 P2-3 GET blob HTTPRequest enforces body_size_limit == 24576")
+	var stale_epoch := k.harbor_net._session_epoch
+	var stale_fired := {"flag": false}
+	var cb_stale := func(_h: String, _d: Dictionary) -> void: stale_fired["flag"] = true
+	k.harbor_net.blob_ready.connect(cb_stale)
+	k.harbor_net.leave_room_gracefully()
+	_assert(k.harbor_net._active_http_nodes.is_empty(), "5.17 P1-2 leave_room_gracefully cancels & clears all inflight HTTPRequests")
+	k.harbor_net._emit_blob_ready_deferred("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", {"v": 1}, stale_epoch)
+	_assert(not bool(stale_fired["flag"]), "5.18 P1-2 stale _session_epoch deferred blob_ready suppressed")
+	k.harbor_net.blob_ready.disconnect(cb_stale)
+
+	# === P1-3: Real _nav_waypoints & walk/interact/sit/stand send_move ===
+	k.harbor_net.sent_frames_log.clear()
+	k.teleport_player_to_cell(Vector2i(50, 56))
+	var walk_dst := k.harbor_excursion.harbor_map.cell_center_world(56, 56)
+	k._dispatch_rimworld_action({"kind": "walk", "stand_pos": walk_dst, "face_pos": walk_dst})
+	var got_move_wps := false
+	for sf in k.harbor_net.sent_frames_log:
+		if String(sf.get("t", "")) == "move" and (sf.get("waypoints", []) as Array).size() >= 2:
+			got_move_wps = true
+			break
+	_assert(got_move_wps, "5.19 P1-3 Harbor walk sends REAL non-empty _nav_waypoints", k.harbor_net.sent_frames_log)
+
+	# === P1-4: Furniture removal stands up remote peers + seat_occupied stands up local hero ===
+	sh.on_furn_placed({"uid": "f_sit_test", "owner_fp": my_fp, "owner_name": "青芽", "item_id": "furn_camp_stool", "gx": 51, "gz": 56, "fp_w": 1, "fp_d": 1, "rot": 0})
+	peers.add_or_update_peer({"fp_id": "hb_2222222222222222", "name": "云朵", "home": "云岛", "cx": 51.0, "cz": 56.0, "seat_uid": "furn:f_sit_test:0"})
+	_assert(String(peers.get_peer_state("hb_2222222222222222").get("seat_uid", "")) == "furn:f_sit_test:0", "5.20a P1-4 peer seated on shared furniture")
+	sh.on_furn_stowed("f_sit_test", my_fp)
+	_assert(String(peers.get_peer_state("hb_2222222222222222").get("seat_uid", "")) == "", "5.20b P1-4 stowing shared furniture stands up seated remote peer")
+
+	# Optimistic local sit rejected by server `seat_occupied` -> local hero stands up!
+	sh.on_furn_placed({"uid": "f_sit_rej", "owner_fp": "hb_2222222222222222", "owner_name": "云朵", "item_id": "furn_camp_stool", "gx": 52, "gz": 56, "fp_w": 1, "fp_d": 1, "rot": 0})
+	k._handle_outdoor_furniture_interact({"kind": "outdoor_sit", "pid": "hb_sh_f_sit_rej", "item_id": "furn_camp_stool", "seat_hint": k.player_actor.current_anchor_pos})
+	_assert(k._outdoor_seated and k._harbor_active_seat_uid == "furn:f_sit_rej:0", "5.21a P1-4 local hero optimistically seated on Harbor shared furniture")
+	sh.on_server_error({"t": "error", "code": "seat_occupied"})
+	_assert(not k._outdoor_seated and k._harbor_active_seat_uid.is_empty(), "5.21b P1-4 server error seat_occupied stands local hero back up")
+
+	# === P2-1: heard_lines dedup (no 2x duplicate!) & from_home enrichment ===
+	k._on_harbor_chat_received({"msg_id": "m_dedup_1", "from_fp": "hb_2222222222222222", "from_name": "云朵", "text": "海鸥飞过来了"})
+	var ing: Array = mock_gw.get("ingested_chats") as Array
+	_assert(ing.size() == 1 and String((ing[0] as Dictionary).get("from_home", "")) == "云岛", "5.22 P2-1 ingest_harbor_earshot_chat enriched with peer from_home", ing)
+	var dedup_lines := peers.get_heard_lines_for_peer("hb_2222222222222222", mock_gw)
+	_assert(dedup_lines.size() == 1, "5.23 P2-1 get_heard_lines_for_peer returns 1 deduplicated line (not 2x!)", dedup_lines)
+
+	# === P2-2: Deferred chat focus when set_chat_target called while overlay suppressed by closing passport modal ===
+	var ov := k.ui_root.harbor_overlay
+	ov.set_suppressed_by_ui(true)
+	_assert(not ov.visible, "5.24a P2-2 overlay suppressed while modal open")
+	ov.set_chat_target("hb_2222222222222222", "云朵", true)
+	_assert(ov._pending_focus_chat, "5.24b P2-2 set_chat_target queues _pending_focus_chat while hidden")
+	ov.set_suppressed_by_ui(false)
+	_assert(ov.visible and not ov._pending_focus_chat, "5.24c P2-2 restoring overlay visibility consumes _pending_focus_chat")
+
+	# === P2-4: Hover & right-click over Harbor overlay blocked from leaking to 3D world ===
+	ov.size = Vector2(1280, 720)
+	ov._compute_layout()
+	var pill_pt := ov._route_pill_rect.get_center()
+	var scr_pill := pill_pt * float(k.ui_root.ui_pixel_scale)
+	_assert(k.ui_root.is_harbor_overlay_hit(scr_pill), "5.25a P2-4 ui_root.is_harbor_overlay_hit detects top route pill")
+	k._on_world_hovered(scr_pill, {"ok": true, "pos": Vector3.ZERO, "cell": Vector2i(50, 56)})
+	k._on_world_right_clicked(scr_pill, {"ok": true, "pos": Vector3.ZERO, "cell": Vector2i(50, 56)})
+	_assert(not k.ui_root.context_menu.is_open, "5.25b P2-4 right-click over Harbor overlay does not open world context menu")
+
+	# Restore original gateway & verify shutdown_kernel cleans cleanly
+	k.resident_gateway = orig_gw
+	mock_gw.queue_free()
+	_free_kernel(k)
+	await process_frame
+	_sections_done += 1

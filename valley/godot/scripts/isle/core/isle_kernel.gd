@@ -134,7 +134,9 @@ var _harbor_speech_gen: int = 0
 var _harbor_active_seat_uid: String = ""
 var _harbor_last_sync_umbrella: String = ""
 var _harbor_last_sync_tool: String = ""
-var _harbor_earshot_cache: Array[Dictionary] = []
+var _harbor_was_moving: bool = false
+var _harbor_move_sync_acc: float = 0.0
+var _harbor_last_net_state: String = "offline"
 var closet: IsleClosetScript
 var tailor: IsleTailorScript
 var designs: IsleDesignsScript
@@ -3982,7 +3984,7 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 		_terraform_hover_cell = Vector2i(-1, -1)
 	if ui_root == null:
 		return
-	if over_tf_bar:
+	if over_tf_bar or ui_root.is_harbor_overlay_hit(screen_pos):
 		ui_root.set_world_hover(screen_pos, "", "")
 		return
 	if _fish_charge_active or _is_player_resting():
@@ -4054,6 +4056,8 @@ func _on_world_right_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 		return
 	if ui_root == null:
 		return
+	if ui_root.is_harbor_overlay_hit(screen_pos):
+		return
 	if _is_player_resting():
 		ui_root.close_context_menu()
 		return
@@ -4120,18 +4124,8 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 		var dst: Vector3 = act.get("stand_pos", Vector3.ZERO) as Vector3
 		var run_f := Vector2(dst.x - player_actor.current_anchor_pos.x, dst.z - player_actor.current_anchor_pos.z).length() >= 9.0
 		player_controller.walk_to_world_point(dst, run_f, true, true)
-		if k == "walk" and is_on_harbor() and harbor_net != null and player_actor != null:
-			var cur_g := IsleHarborPeersScript.world_to_grid(player_actor.current_anchor_pos)
-			var dst_g := IsleHarborPeersScript.world_to_grid(dst)
-			var wire_wps: Array = []
-			if player_controller != null:
-				var raw_path: Variant = player_controller.get("_walk_waypoints")
-				if raw_path is Array:
-					for wp_v in (raw_path as Array):
-						if wp_v is Vector3:
-							var wg := IsleHarborPeersScript.world_to_grid(wp_v as Vector3)
-							wire_wps.append([wg.x, wg.y])
-			harbor_net.send_move(cur_g.x, cur_g.y, dst_g.x, dst_g.y, wire_wps)
+		if k == "walk" and is_on_harbor():
+			_sync_harbor_local_move(dst, true)
 		if k == "swim_to" and swim_motor != null:
 			swim_motor.trigger_stroke_pulse()
 		return
@@ -4168,6 +4162,8 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 		act["stand_pos"] = stand_p
 	var reach_m := 1.65 if k in ["cabin_sell", "cabin_catalog", "cabin_ledger", "partner_shop_menu", "plaza_bench_sit"] else ((0.65 if already_in_range else 0.30) if is_talk_act else (1.15 if k in ["diy_workbench", "nook_stop", "shop", "cabin_enter", "home_hub", "mailbox", "open_almanac", "place_partner_cabin_plaza", "visit_villager_house", "airport_counter"] else 0.78))
 	var ok := player_controller.walk_and_interact(stand_p, face_p, act, face_p, reach_m, true)
+	if ok and is_on_harbor():
+		_sync_harbor_local_move(stand_p, true)
 	if not ok:
 		var dist_now := Vector2(player_actor.current_anchor_pos.x - stand_p.x, player_actor.current_anchor_pos.z - stand_p.z).length()
 		var face_now := Vector2(player_actor.current_anchor_pos.x - face_p.x, player_actor.current_anchor_pos.z - face_p.z).length()
@@ -4933,8 +4929,10 @@ func _process(delta: float) -> void:
 				autonomy.tick(delta, villagers, world_props, tile_map, int(dt_live.get("hour", 10)), clock.get_current_day_key(), session.world_seed, tile_nav, player_actor, db, cat_aut)
 				_tick_partner_fourth_wall_camera(delta, false)
 			_sync_ground_actor_contacts(delta)
-			if is_on_harbor() and harbor_peers != null and game != null:
-				harbor_peers.sync_camera_angles(float(game.get("cam_pitch_deg")) if game.get("cam_pitch_deg") != null else -28.5, float(game.get("cam_yaw_deg")))
+			if is_on_harbor():
+				if harbor_peers != null and game != null:
+					harbor_peers.sync_camera_angles(float(game.get("cam_pitch_deg")) if game.get("cam_pitch_deg") != null else -28.5, float(game.get("cam_yaw_deg")))
+				_tick_harbor_local_move_sync(delta)
 			_update_context_prompt(pc, delta, eq_frame)
 	if _is_booted and not _startup_select_mode and session != null and session.dirty_unflushed:
 		var flush_wait: float = AUTOSAVE_FLUSH_INTERVAL_S
@@ -10961,6 +10959,7 @@ func _stand_up_if_seated(instant := true) -> void:
 	_outdoor_seated = false
 	_harbor_active_seat_uid = ""
 	if was_harbor_seat and is_on_harbor() and harbor_net != null:
+		_sync_harbor_local_move(floor_pos, false)
 		harbor_net.send_state({"seat_uid": ""})
 	if home != null and not prev_seat_room.is_empty() and not prev_seat_uid.is_empty() and home.has_method("set_runtime_occupied_uid"):
 		home.call("set_runtime_occupied_uid", prev_seat_room, prev_seat_uid, false)
@@ -11299,7 +11298,12 @@ func shutdown_kernel() -> void:
 	if maibot_companion != null and is_instance_valid(maibot_companion):
 		maibot_companion.shutdown()
 	if harbor_net != null and is_instance_valid(harbor_net):
-		harbor_net._close_socket_immediately(true)
+		harbor_net.leave_room_gracefully()
+	if harbor_peers != null and is_instance_valid(harbor_peers):
+		harbor_peers.set_process(false)
+		harbor_peers.clear_all_peers()
+	if harbor_shared_items != null and is_instance_valid(harbor_shared_items):
+		harbor_shared_items.clear_runtime_scene(true)
 	if resident_gateway != null and is_instance_valid(resident_gateway):
 		resident_gateway.stop_listening()
 	if ui_root != null and is_instance_valid(ui_root):
@@ -12311,6 +12315,7 @@ func _connect_harbor_net_signals() -> void:
 		if harbor_shared_items != null:
 			harbor_shared_items.on_drop_claimed(msg)
 	)
+	harbor_net.bye_acked.connect(_on_harbor_bye_acked)
 	harbor_net.server_error.connect(func(msg: Dictionary) -> void:
 		if harbor_shared_items != null:
 			harbor_shared_items.on_server_error(msg)
@@ -12325,6 +12330,11 @@ func _connect_harbor_net_signals() -> void:
 		if harbor_shared_items != null:
 			harbor_shared_items.on_blob_failed(bhash, reason)
 	)
+	if harbor_peers != null:
+		harbor_peers.peer_hydrated.connect(func(fp_id: String) -> void:
+			if ui_root != null and harbor_peers != null:
+				ui_root.update_remote_peer_passport(harbor_peers.build_peer_passport_info(fp_id, resident_gateway))
+		)
 
 
 func _build_harbor_self_profile() -> Dictionary:
@@ -12350,6 +12360,41 @@ func _build_harbor_self_profile() -> Dictionary:
 	}
 
 
+func _reset_gateway_harbor_session() -> void:
+	if resident_gateway != null and resident_gateway.has_method("reset_harbor_session"):
+		resident_gateway.call("reset_harbor_session")
+
+
+func _sync_harbor_local_move(dst_override: Vector3 = Vector3.INF, include_waypoints: bool = true) -> void:
+	if not is_on_harbor() or harbor_net == null or player_actor == null or not is_instance_valid(player_actor):
+		return
+	var cur_p := player_actor.current_anchor_pos
+	var tgt_p := dst_override if dst_override.is_finite() else cur_p
+	var cur_g := IsleHarborPeersScript.world_to_grid(cur_p)
+	var dst_g := IsleHarborPeersScript.world_to_grid(tgt_p)
+	var wire_wps: Array = []
+	if include_waypoints and player_controller != null and player_controller.has_method("get_nav_waypoints"):
+		var raw_path: Array[Vector3] = player_controller.get_nav_waypoints()
+		for wp_v in raw_path:
+			var wg := IsleHarborPeersScript.world_to_grid(wp_v)
+			wire_wps.append([wg.x, wg.y])
+	harbor_net.send_move(cur_g.x, cur_g.y, dst_g.x, dst_g.y, wire_wps)
+	_harbor_move_sync_acc = 0.0
+
+
+func _tick_harbor_local_move_sync(delta: float) -> void:
+	if harbor_net == null or player_actor == null or not is_instance_valid(player_actor) or not harbor_net.is_connected_online():
+		return
+	var moving_now := player_controller != null and player_controller.is_moving()
+	_harbor_move_sync_acc += delta
+	var cur_g := IsleHarborPeersScript.world_to_grid(player_actor.current_anchor_pos)
+	var drift := Vector2(cur_g.x - harbor_net.last_sent_cx, cur_g.y - harbor_net.last_sent_cz).length()
+	var just_stopped := _harbor_was_moving and not moving_now
+	_harbor_was_moving = moving_now
+	if (just_stopped and drift >= 0.35) or (drift >= 1.8 and _harbor_move_sync_acc >= 0.25):
+		_sync_harbor_local_move(player_actor.current_anchor_pos, false)
+
+
 func _start_harbor_multiplayer_session() -> void:
 	var cat_live: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else (world_props.catalog if world_props != null else null)
 	if harbor_peers != null:
@@ -12365,7 +12410,10 @@ func _start_harbor_multiplayer_session() -> void:
 	_harbor_active_seat_uid = ""
 	_harbor_last_sync_umbrella = ""
 	_harbor_last_sync_tool = ""
-	_harbor_earshot_cache.clear()
+	_harbor_was_moving = false
+	_harbor_move_sync_acc = 0.0
+	_harbor_last_net_state = "offline"
+	_reset_gateway_harbor_session()
 	if ui_root != null and ui_root.harbor_overlay != null:
 		ui_root.harbor_overlay.set_harbor_active(true)
 	if harbor_net != null:
@@ -12378,7 +12426,10 @@ func _stop_harbor_multiplayer_session() -> void:
 	_harbor_active_seat_uid = ""
 	_harbor_last_sync_umbrella = ""
 	_harbor_last_sync_tool = ""
-	_harbor_earshot_cache.clear()
+	_harbor_was_moving = false
+	_harbor_move_sync_acc = 0.0
+	_harbor_last_net_state = "offline"
+	_reset_gateway_harbor_session()
 	if harbor_net != null:
 		harbor_net.leave_room_gracefully()
 	if harbor_peers != null:
@@ -12394,18 +12445,44 @@ func switch_harbor_route(mode: String, channel_id: int = 0, passcode: String = "
 	if not is_on_harbor() or harbor_net == null:
 		return {"ok": false, "reason": "not_at_harbor"}
 	_stand_up_if_seated(true)
+	_reset_gateway_harbor_session()
 	if harbor_peers != null:
 		harbor_peers.clear_all_peers()
-	if harbor_shared_items != null:
+	var was_online := harbor_net.is_connected_online()
+	if not was_online and harbor_shared_items != null:
+		# Offline stroll -> no server bye_ack; reconcile local escrow immediately before switching
 		harbor_shared_items.clear_runtime_scene(false)
 		harbor_shared_items.reconcile_harbor_escrow(true)
-	_harbor_earshot_cache.clear()
+	# When online, defer escrow reconciliation until `_on_harbor_bye_acked(msg)` arrives (strictly using `returned_drop_ids`!)
 	var res := harbor_net.switch_room(mode, channel_id, passcode, _build_harbor_self_profile())
 	_sync_harbor_overlay_route()
 	return res
 
 
-func _on_harbor_net_state_changed(_new_state: String, _label: String) -> void:
+func _on_harbor_bye_acked(msg: Dictionary) -> void:
+	if not is_on_harbor():
+		return
+	if harbor_shared_items != null:
+		harbor_shared_items.reconcile_against_bye_ack(msg)
+		harbor_shared_items.clear_runtime_scene(false)
+	if harbor_peers != null:
+		harbor_peers.clear_all_peers()
+	_sync_harbor_overlay_route()
+
+
+func _on_harbor_net_state_changed(new_state: String, _label: String) -> void:
+	var prev_state := _harbor_last_net_state
+	_harbor_last_net_state = new_state
+	# P0-2: Dropping from online/reconnecting back to offline (e.g. >50s grace_timeout) MUST clean peers/scene & reconcile escrow!
+	if is_on_harbor() and new_state == IsleHarborNetClientScript.STATE_OFFLINE and prev_state != IsleHarborNetClientScript.STATE_OFFLINE:
+		if _outdoor_seated and not _harbor_active_seat_uid.is_empty():
+			_harbor_active_seat_uid = ""
+			_stand_up_if_seated(false)
+		if harbor_peers != null:
+			harbor_peers.clear_all_peers()
+		if harbor_shared_items != null:
+			harbor_shared_items.clear_runtime_scene(false)
+			harbor_shared_items.reconcile_harbor_escrow(true)
 	_sync_harbor_overlay_route()
 
 
@@ -12424,14 +12501,19 @@ func _sync_harbor_overlay_route() -> void:
 func _on_harbor_welcome(msg: Dictionary) -> void:
 	if not is_on_harbor():
 		return
+	var resumed := bool(msg.get("resumed", false))
 	var peers_arr: Array = msg.get("peers", []) as Array if (msg.get("peers") is Array) else []
-	if harbor_peers != null:
-		harbor_peers.sync_initial_peers(peers_arr)
 	var furn_arr: Array = msg.get("placed_furniture", []) as Array if (msg.get("placed_furniture") is Array) else []
 	var drops_arr: Array = msg.get("ground_drops", []) as Array if (msg.get("ground_drops") is Array) else []
+	# P0-2: Clear stale runtime scene BEFORE syncing fresh welcome snapshot, then reconcile escrow strictly against server state!
+	if harbor_shared_items != null:
+		harbor_shared_items.clear_runtime_scene(false)
+	if harbor_peers != null:
+		harbor_peers.sync_initial_peers(peers_arr)
 	if harbor_shared_items != null:
 		harbor_shared_items.sync_initial_placed_furniture(furn_arr)
 		harbor_shared_items.sync_initial_ground_drops(drops_arr)
+		harbor_shared_items.reconcile_against_welcome(resumed, furn_arr, drops_arr)
 	_sync_harbor_overlay_route()
 	_apply_season_visuals()
 	_sync_harbor_held_state()
@@ -12447,10 +12529,19 @@ func _on_harbor_state_ack(msg: Dictionary) -> void:
 			_stand_up_if_seated(false)
 
 
+func _on_harbor_seat_rejected() -> void:
+	## P1-4: Server rejected optimistic seat claim (`seat_occupied`) -> stand local hero up smoothly.
+	if _outdoor_seated and not _harbor_active_seat_uid.is_empty():
+		_harbor_active_seat_uid = ""
+		_stand_up_if_seated(false)
+
+
 func _on_harbor_furniture_removed(furn_uid: String) -> void:
 	if _outdoor_seated and _harbor_active_seat_uid.begins_with("furn:%s:" % furn_uid):
 		_harbor_active_seat_uid = ""
 		_stand_up_if_seated(false)
+	if harbor_peers != null:
+		harbor_peers.stand_up_peers_on_furniture(furn_uid)
 
 
 func _sync_harbor_held_state() -> void:
@@ -12487,6 +12578,8 @@ func _on_harbor_peer_block_toggled(fp_id: String, blocked: bool) -> void:
 	if blocked and ui_root != null and ui_root.harbor_overlay != null:
 		ui_root.harbor_overlay.purge_blocked_fp(key)
 	if ui_root != null:
+		if harbor_peers != null:
+			ui_root.update_remote_peer_passport(harbor_peers.build_peer_passport_info(key, resident_gateway))
 		ui_root.show_toast("已屏蔽该旅人" if blocked else "已取消屏蔽该旅人")
 
 
@@ -12608,13 +12701,13 @@ func _on_harbor_chat_received(msg: Dictionary) -> void:
 	if harbor_peers != null:
 		if not harbor_peers.apply_peer_chat(msg):
 			return
-	_harbor_earshot_cache.append(msg.duplicate(true))
-	while _harbor_earshot_cache.size() > 64:
-		_harbor_earshot_cache.pop_front()
 	if ui_root != null and ui_root.harbor_overlay != null:
 		ui_root.harbor_overlay.append_earshot_message(msg, false)
 	if resident_gateway != null and resident_gateway.has_method("ingest_harbor_earshot_chat"):
-		resident_gateway.call("ingest_harbor_earshot_chat", msg.duplicate(true))
+		var enriched := msg.duplicate(true)
+		if String(enriched.get("from_home", "")).strip_edges().is_empty() and harbor_peers != null:
+			enriched["from_home"] = harbor_peers.get_peer_home_name(from_fp)
+		resident_gateway.call("ingest_harbor_earshot_chat", enriched)
 
 
 # ==============================================================================
@@ -15789,6 +15882,7 @@ func _handle_outdoor_furniture_interact(act: Dictionary) -> void:
 		_take_seat(free_seat, false)
 		if is_on_harbor() and not harbor_wire_seat_uid.is_empty():
 			_harbor_active_seat_uid = harbor_wire_seat_uid
+			_sync_harbor_local_move(free_seat.get("anchor_pos", player_actor.current_anchor_pos) as Vector3, false)
 			if harbor_net != null:
 				harbor_net.send_state({"seat_uid": _harbor_active_seat_uid})
 		ValleyPocketUiTheme.play_sfx("confirm", self)

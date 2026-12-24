@@ -20,6 +20,8 @@ const VoxelBridgeScript = preload("res://scripts/voxel_character/voxel_recipe_br
 const ValleyResidentActorScript = preload("res://scripts/valley_resident_actor.gd")
 
 const MAX_REMOTE_PEERS: int = 23
+
+signal peer_hydrated(fp_id: String)
 const MAX_HYDRATIONS_PER_FRAME: int = 2
 const MAX_HEARD_LINES_PER_PEER: int = 16
 const WALK_SPEED_MPS: float = 3.9
@@ -116,12 +118,57 @@ func get_peer_state(fp_id: String) -> Dictionary:
 	}
 
 
+static func _safe_actor(v: Variant) -> ValleyResidentActor:
+	if v != null and is_instance_valid(v) and v is ValleyResidentActor:
+		return v as ValleyResidentActor
+	return null
+
+
+static func _safe_node3d(v: Variant) -> Node3D:
+	if v != null and is_instance_valid(v) and v is Node3D:
+		return v as Node3D
+	return null
+
+
+static func _safe_mesh_inst(v: Variant) -> MeshInstance3D:
+	if v != null and is_instance_valid(v) and v is MeshInstance3D:
+		return v as MeshInstance3D
+	return null
+
+
+func get_peer_home_name(fp_id: String) -> String:
+	var key := fp_id.strip_edges().to_lower()
+	if _peers.has(key):
+		return String((_peers[key] as Dictionary).get("home", ""))
+	return ""
+
+
+func stand_up_peers_on_furniture(furn_uid: String) -> int:
+	## P1-4: Cleanly stands up any remote peers seated on a removed/stowed Harbor furniture item.
+	var clean_u := furn_uid.strip_edges()
+	if clean_u.is_empty():
+		return 0
+	var prefix := "furn:%s:" % clean_u
+	var stood := 0
+	for pd_v in _peers.values():
+		var pd := pd_v as Dictionary
+		if String(pd.get("seat_uid", "")).begins_with(prefix):
+			pd["seat_uid"] = ""
+			var act := _safe_actor(pd.get("actor", null))
+			if act != null and act.is_seated_or_seating():
+				act.clear_activity_posture()
+				act.stand_up_to(pd["world_pos"] as Vector3, true)
+				act.begin_driven_control()
+			stood += 1
+	return stood
+
+
 func get_all_peer_actors() -> Array[ValleyResidentActor]:
 	var out: Array[ValleyResidentActor] = []
 	for pd_v in _peers.values():
 		var pd := pd_v as Dictionary
-		var act := pd.get("actor", null) as ValleyResidentActor
-		if act != null and is_instance_valid(act):
+		var act := _safe_actor(pd.get("actor", null))
+		if act != null:
 			out.append(act)
 	return out
 
@@ -165,8 +212,8 @@ func sync_camera_angles(pitch_deg: float, yaw_deg: float) -> void:
 		var pd := pd_v as Dictionary
 		if bool(pd.get("sleeping", false)):
 			continue
-		var act := pd.get("actor", null) as ValleyResidentActor
-		if act != null and is_instance_valid(act):
+		var act := _safe_actor(pd.get("actor", null))
+		if act != null:
 			act.sync_to_camera(pitch_deg, yaw_deg)
 
 
@@ -216,12 +263,12 @@ func _clone_plain_default_book() -> RefCounted:
 
 
 func _apply_plain_default_book(pd: Dictionary) -> void:
-	var act := pd.get("actor", null) as ValleyResidentActor
+	var act := _safe_actor(pd.get("actor", null))
 	var plain := _clone_plain_default_book()
 	pd["hydrated_hash"] = ""
 	pd["is_custom_hydrated"] = false
 	pd["paint_book_dict"] = {}
-	if act != null and is_instance_valid(act):
+	if act != null:
 		act.voxel_book = plain
 		if act.voxel_rig != null:
 			act.voxel_rig.apply_book(plain)
@@ -347,8 +394,8 @@ func _spawn_peer_actor(fp_id: String, world_pos: Vector3) -> ValleyResidentActor
 
 func _dispose_peer_visuals(pd: Dictionary) -> void:
 	_clear_peer_fishing_visuals(pd)
-	var act := pd.get("actor", null) as ValleyResidentActor
-	if act != null and is_instance_valid(act):
+	var act := _safe_actor(pd.get("actor", null))
+	if act != null:
 		act.queue_free()
 	pd["actor"] = null
 
@@ -394,8 +441,8 @@ func apply_peer_move(msg: Dictionary) -> void:
 		var dst_wp_chk := grid_to_world(amap, tx, tz)
 		if Vector2(dst_wp_chk.x - cur_wp.x, dst_wp_chk.z - cur_wp.z).length() > 0.65:
 			pd["seat_uid"] = ""
-			var act_s := pd.get("actor", null) as ValleyResidentActor
-			if act_s != null and is_instance_valid(act_s) and act_s.is_seated_or_seating():
+			var act_s := _safe_actor(pd.get("actor", null))
+			if act_s != null and act_s.is_seated_or_seating():
 				act_s.clear_activity_posture()
 				act_s.stand_up_to(cur_wp, true)
 				act_s.begin_driven_control()
@@ -442,14 +489,14 @@ func apply_peer_state(msg: Dictionary) -> void:
 	_apply_peer_equipment_and_seat(pd)
 	var reaction := String(msg.get("reaction", "")).strip_edges()
 	if not reaction.is_empty() and not _is_blocked(fp):
-		var act := pd.get("actor", null) as ValleyResidentActor
-		if act != null and is_instance_valid(act):
+		var act := _safe_actor(pd.get("actor", null))
+		if act != null:
 			act.show_pixel_bubble(reaction, "", 2.4)
 
 
 func _apply_peer_equipment_and_seat(pd: Dictionary) -> void:
-	var act := pd.get("actor", null) as ValleyResidentActor
-	if act == null or not is_instance_valid(act):
+	var act := _safe_actor(pd.get("actor", null))
+	if act == null:
 		return
 	var seat_uid := String(pd.get("seat_uid", "")).strip_edges()
 	if not seat_uid.is_empty():
@@ -519,8 +566,8 @@ func apply_peer_fish(msg: Dictionary) -> void:
 	if not _peers.has(fp):
 		return
 	var pd := _peers[fp] as Dictionary
-	var act := pd.get("actor", null) as ValleyResidentActor
-	if act == null or not is_instance_valid(act):
+	var act := _safe_actor(pd.get("actor", null))
+	if act == null:
 		return
 	var phase := String(msg.get("phase", "idle")).strip_edges().to_lower()
 	if phase == "cancel":
@@ -564,8 +611,8 @@ func apply_peer_fish(msg: Dictionary) -> void:
 
 
 func _ensure_peer_bobber_visual(pd: Dictionary, water_wp: Vector3) -> void:
-	var bob: Node3D = pd.get("bobber_node", null) as Node3D
-	if bob == null or not is_instance_valid(bob):
+	var bob := _safe_node3d(pd.get("bobber_node", null))
+	if bob == null:
 		bob = Node3D.new()
 		bob.name = "PeerBobber_%s" % String(pd["fp_id"])
 		var mi := MeshInstance3D.new()
@@ -588,12 +635,12 @@ func _ensure_peer_bobber_visual(pd: Dictionary, water_wp: Vector3) -> void:
 
 
 func _clear_peer_fishing_visuals(pd: Dictionary) -> void:
-	var bob := pd.get("bobber_node", null) as Node3D
-	if bob != null and is_instance_valid(bob):
+	var bob := _safe_node3d(pd.get("bobber_node", null))
+	if bob != null:
 		bob.queue_free()
 	pd["bobber_node"] = null
-	var fl := pd.get("fish_line_mi", null) as MeshInstance3D
-	if fl != null and is_instance_valid(fl):
+	var fl := _safe_mesh_inst(pd.get("fish_line_mi", null))
+	if fl != null:
 		fl.queue_free()
 	pd["fish_line_mi"] = null
 
@@ -610,18 +657,30 @@ func apply_peer_chat(msg: Dictionary) -> bool:
 		return true
 	var pd := _peers[fp] as Dictionary
 	var lines: Array = pd["heard_lines"] as Array
+	var ts_ms := int(msg.get("ts_ms", int(Time.get_unix_time_from_system() * 1000.0)))
+	var time_hm := String(msg.get("time_hm", "")).strip_edges()
+	if time_hm.is_empty():
+		if harbor_excursion != null and harbor_excursion.has_method("get_harbor_datetime"):
+			var hdt: Dictionary = harbor_excursion.call("get_harbor_datetime") as Dictionary
+			time_hm = "%02d:%02d" % [int(hdt.get("hour", 0)), int(hdt.get("minute", 0))]
+		else:
+			var utc8_sec := int(ts_ms / 1000) + 8 * 3600
+			var d_hm := Time.get_datetime_dict_from_unix_time(utc8_sec)
+			time_hm = "%02d:%02d" % [int(d_hm.get("hour", 0)), int(d_hm.get("minute", 0))]
 	lines.append({
 		"msg_id": String(msg.get("msg_id", "")),
 		"from_fp": fp,
 		"from_name": String(msg.get("from_name", pd["name"])),
+		"from_home": String(msg.get("from_home", pd["home"])),
 		"text": text,
+		"time_hm": time_hm,
 		"target_fp": String(msg.get("target_fp", "")),
-		"ts_ms": int(msg.get("ts_ms", int(Time.get_unix_time_from_system() * 1000.0))),
+		"ts_ms": ts_ms,
 	})
 	while lines.size() > MAX_HEARD_LINES_PER_PEER:
 		lines.pop_front()
-	var act := pd.get("actor", null) as ValleyResidentActor
-	if act != null and is_instance_valid(act):
+	var act := _safe_actor(pd.get("actor", null))
+	if act != null:
 		act.show_dialogue_bubble(text, 5.2)
 	if harbor_excursion != null and harbor_excursion.has_method("record_harbor_acquaintance"):
 		harbor_excursion.call("record_harbor_acquaintance", fp, String(pd["name"]), String(pd["home"]), bool(pd["is_lake"]), true)
@@ -636,8 +695,8 @@ func apply_peer_murmur(msg: Dictionary) -> bool:
 	if not _peers.has(fp):
 		return false
 	var pd := _peers[fp] as Dictionary
-	var act := pd.get("actor", null) as ValleyResidentActor
-	if act != null and is_instance_valid(act):
+	var act := _safe_actor(pd.get("actor", null))
+	if act != null:
 		act.show_pixel_bubble("", "…", 2.4)
 	return true
 
@@ -650,8 +709,8 @@ func apply_block_state(fp_id: String, blocked: bool) -> void:
 	if blocked:
 		_hydration_queue.erase(key)
 		_apply_plain_default_book(pd)
-		var act := pd.get("actor", null) as ValleyResidentActor
-		if act != null and is_instance_valid(act):
+		var act := _safe_actor(pd.get("actor", null))
+		if act != null:
 			act.clear_pixel_bubble()
 	else:
 		var ahash := String(pd.get("appearance_hash", "")).strip_edges().to_lower()
@@ -718,8 +777,8 @@ func step_hydration_budget(cam_world_pos: Vector3) -> int:
 		if not book.from_voxel_dict(blob_d, true):
 			pd["hydrated_hash"] = ahash # Mark bad blob handled so we don't spin forever
 			continue
-		var act := pd.get("actor", null) as ValleyResidentActor
-		if act != null and is_instance_valid(act):
+		var act := _safe_actor(pd.get("actor", null))
+		if act != null:
 			act.voxel_book = book
 			if act.voxel_rig != null:
 				act.voxel_rig.apply_book(book)
@@ -728,6 +787,7 @@ func step_hydration_budget(cam_world_pos: Vector3) -> int:
 		pd["is_custom_hydrated"] = true
 		pd["paint_book_dict"] = blob_d.duplicate(true)
 		hydrated_now += 1
+		peer_hydrated.emit(fp)
 		var wp_h: Vector3 = pd.get("world_pos", Vector3.ZERO) as Vector3
 		hydration_order_log.append({
 			"frame": frame_i,
@@ -743,25 +803,25 @@ func step_hydration_budget(cam_world_pos: Vector3) -> int:
 
 
 func _get_active_camera() -> Camera3D:
-	if kernel != null:
-		var g: Node = kernel.get("game") as Node
-		if g != null:
-			var pcam := g.get("pixel_cam") as Camera3D
-			if pcam != null and is_instance_valid(pcam):
-				return pcam
+	if kernel != null and is_instance_valid(kernel):
+		var g_v: Variant = kernel.get("game")
+		if g_v != null and is_instance_valid(g_v) and g_v is Node:
+			var pcam_v: Variant = (g_v as Node).get("pixel_cam")
+			if pcam_v != null and is_instance_valid(pcam_v) and pcam_v is Camera3D:
+				return pcam_v as Camera3D
 	var vp := get_viewport()
 	return vp.get_camera_3d() if vp != null else null
 
 
 func _get_camera_focus_pos() -> Vector3:
-	if kernel != null:
+	if kernel != null and is_instance_valid(kernel):
 		var cr: Variant = kernel.get("camera_rig")
-		if cr != null:
+		if cr != null and is_instance_valid(cr):
 			var ltp: Variant = cr.get("locked_target_pos")
 			if ltp is Vector3:
 				return ltp as Vector3
-		var pa := kernel.get("player_actor") as ValleyResidentActor
-		if pa != null and is_instance_valid(pa):
+		var pa := _safe_actor(kernel.get("player_actor"))
+		if pa != null:
 			return pa.current_anchor_pos
 	var cam := _get_active_camera()
 	return cam.global_position if cam != null else Vector3.ZERO
@@ -797,8 +857,8 @@ func update_visibility_sleep(cam_override: Camera3D = null) -> void:
 		var want_sleep := not on_scr
 		var was_sleep := bool(pd.get("sleeping", false))
 		pd["sleeping"] = want_sleep
-		var act := pd.get("actor", null) as ValleyResidentActor
-		if act != null and is_instance_valid(act):
+		var act := _safe_actor(pd.get("actor", null))
+		if act != null:
 			if want_sleep:
 				if not was_sleep or act.is_processing():
 					act.set_process(false)
@@ -814,8 +874,8 @@ func update_visibility_sleep(cam_override: Camera3D = null) -> void:
 					act.sync_to_camera(_cam_pitch_deg, _cam_yaw_deg)
 					if not act.is_seated_or_seating():
 						act.apply_driven_motion(wp, pd["facing_xz"] as Vector2, 0.0, 0.0)
-		var bob := pd.get("bobber_node", null) as Node3D
-		if bob != null and is_instance_valid(bob):
+		var bob := _safe_node3d(pd.get("bobber_node", null))
+		if bob != null:
 			bob.visible = not want_sleep
 
 
@@ -829,7 +889,7 @@ func tick_peers(delta: float, cam_override: Camera3D = null) -> void:
 	# 1. Lightweight logical waypoint interpolation for all peers (even sleeping ones)
 	for pd_v in _peers.values():
 		var pd := pd_v as Dictionary
-		var act := pd.get("actor", null) as ValleyResidentActor
+		var act := _safe_actor(pd.get("actor", null))
 		var sleeping := bool(pd.get("sleeping", false))
 		var moved_m := 0.0
 		var run_ratio := 0.0
@@ -864,7 +924,7 @@ func tick_peers(delta: float, cam_override: Camera3D = null) -> void:
 				if wp_idx >= wps.size():
 					wps.clear()
 					pd["wp_idx"] = 0
-		if act != null and is_instance_valid(act):
+		if act != null:
 			var wp_now: Vector3 = pd["world_pos"] as Vector3
 			if sleeping:
 				act.position = wp_now
@@ -917,8 +977,8 @@ func pick_peer_by_ray(ro: Vector3, rd: Vector3, fallback_world: Vector3, has_ray
 	if has_ray:
 		for fp_k in _peers.keys():
 			var pd := _peers[fp_k] as Dictionary
-			var act := pd.get("actor", null) as ValleyResidentActor
-			if act == null or not is_instance_valid(act):
+			var act := _safe_actor(pd.get("actor", null))
+			if act == null:
 				continue
 			var box: AABB = act.get_pick_aabb().grow(0.18)
 			var t := _ray_aabb_t(ro, rd, box)
@@ -948,32 +1008,42 @@ func pick_peer_by_ray(ro: Vector3, rd: Vector3, fallback_world: Vector3, has_ray
 
 
 func get_heard_lines_for_peer(fp_id: String, gateway_ref: Variant = null) -> Array[Dictionary]:
+	## P2-1: Uses authoritative gateway earshot list when available (avoiding 2x duplicate lines after W2-A merge),
+	## and strictly deduplicates by both `msg_id` and `text|time_hm`.
 	var key := fp_id.strip_edges().to_lower()
 	if _is_blocked(key):
 		return []
 	var out: Array[Dictionary] = []
 	var seen_ids: Dictionary = {}
+	var seen_sig: Dictionary = {}
 	if gateway_ref != null and gateway_ref.has_method("get_harbor_heard_lines_for_peer"):
 		var gw_lines: Variant = gateway_ref.call("get_harbor_heard_lines_for_peer", key)
-		if gw_lines is Array:
+		if gw_lines is Array and not (gw_lines as Array).is_empty():
 			for gl in (gw_lines as Array):
 				if gl is Dictionary:
 					var gld := (gl as Dictionary).duplicate(true)
-					var mid := String(gld.get("msg_id", ""))
-					if mid.is_empty() or not seen_ids.has(mid):
-						if not mid.is_empty():
-							seen_ids[mid] = true
-						out.append(gld)
+					var mid := String(gld.get("msg_id", "")).strip_edges()
+					var sig := "%s|%s" % [String(gld.get("text", "")).strip_edges(), String(gld.get("time_hm", "")).strip_edges()]
+					if (not mid.is_empty() and seen_ids.has(mid)) or seen_sig.has(sig):
+						continue
+					if not mid.is_empty():
+						seen_ids[mid] = true
+					seen_sig[sig] = true
+					out.append(gld)
+			return out
 	if _peers.has(key):
 		var local_lines: Array = (_peers[key] as Dictionary).get("heard_lines", []) as Array
 		for ll in local_lines:
 			if ll is Dictionary:
 				var lld := (ll as Dictionary).duplicate(true)
-				var mid := String(lld.get("msg_id", ""))
-				if mid.is_empty() or not seen_ids.has(mid):
-					if not mid.is_empty():
-						seen_ids[mid] = true
-					out.append(lld)
+				var mid := String(lld.get("msg_id", "")).strip_edges()
+				var sig := "%s|%s" % [String(lld.get("text", "")).strip_edges(), String(lld.get("time_hm", "")).strip_edges()]
+				if (not mid.is_empty() and seen_ids.has(mid)) or seen_sig.has(sig):
+					continue
+				if not mid.is_empty():
+					seen_ids[mid] = true
+				seen_sig[sig] = true
+				out.append(lld)
 	return out
 
 
@@ -983,11 +1053,11 @@ func build_peer_passport_info(fp_id: String, gateway_ref: Variant = null) -> Dic
 		return {}
 	var pd := _peers[key] as Dictionary
 	var blocked := _is_blocked(key)
-	var act := pd.get("actor", null) as ValleyResidentActor
+	var act := _safe_actor(pd.get("actor", null))
 	var pb: RefCounted = null
 	if blocked:
 		pb = _clone_plain_default_book()
-	elif act != null and is_instance_valid(act) and act.voxel_book != null:
+	elif act != null and act.voxel_book != null:
 		pb = act.voxel_book
 	else:
 		pb = _clone_plain_default_book()

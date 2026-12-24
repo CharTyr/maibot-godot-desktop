@@ -48,6 +48,7 @@ const GRACE_RECONNECT_WINDOW_MS: int = 50000
 const RECONNECT_BACKOFF_STEPS: Array[float] = [1.0, 2.0, 4.0, 8.0]
 const MAX_BLOB_BYTES: int = 24576
 const MAX_BLUEPRINT_BLOB_BYTES: int = 8192
+const MAX_JSON_API_BYTES: int = 65536
 const MAX_BLOB_LRU: int = 128
 const HTTP_TIMEOUT_SEC: float = 8.0
 const WS_BUFFER_BYTES: int = 131072
@@ -281,7 +282,7 @@ func fetch_blob(blob_hash: String) -> void:
 	if _blob_cache.has(h):
 		_touch_blob_lru(h)
 		var cached := (_blob_cache[h] as Dictionary).duplicate(true)
-		call_deferred("_emit_blob_ready_deferred", h, cached)
+		call_deferred("_emit_blob_ready_deferred", h, cached, _session_epoch)
 		return
 	var base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
 	if base.is_empty() or not is_inside_tree():
@@ -293,7 +294,9 @@ func fetch_blob(blob_hash: String) -> void:
 	_pump_blob_get_queue()
 
 
-func _emit_blob_ready_deferred(blob_hash: String, data: Dictionary) -> void:
+func _emit_blob_ready_deferred(blob_hash: String, data: Dictionary, epoch: int) -> void:
+	if epoch != _session_epoch:
+		return
 	blob_ready.emit(blob_hash, data)
 
 
@@ -311,13 +314,14 @@ func _pump_blob_get_queue() -> void:
 		if _inflight_blob_gets.has(h):
 			continue
 		_inflight_blob_gets[h] = true
-		_start_blob_get(base, h)
+		_start_blob_get(base, h, _session_epoch)
 
 
-func _spawn_http_request() -> HTTPRequest:
+func _spawn_http_request(body_limit: int = MAX_JSON_API_BYTES) -> HTTPRequest:
 	var req := HTTPRequest.new()
 	req.timeout = HTTP_TIMEOUT_SEC
 	req.use_threads = false
+	req.body_size_limit = body_limit
 	add_child(req)
 	_active_http_nodes.append(req)
 	return req
@@ -329,11 +333,30 @@ func _release_http_request(req: HTTPRequest) -> void:
 		req.queue_free()
 
 
+func _cancel_all_http_requests() -> void:
+	var copy_reqs := _active_http_nodes.duplicate()
+	_active_http_nodes.clear()
+	for req in copy_reqs:
+		if req != null and is_instance_valid(req):
+			req.cancel_request()
+			req.queue_free()
+	_inflight_blob_gets.clear()
+	_pending_blob_get_queue.clear()
+
+
+func _exit_tree() -> void:
+	_cancel_all_http_requests()
+	_close_socket_immediately(false)
+
+
 func _put_blob_bytes_async(base: String, hash_hex: String, raw_bytes: PackedByteArray, dedup_key: String) -> void:
-	var req := _spawn_http_request()
+	var epoch := _session_epoch
+	var req := _spawn_http_request(MAX_JSON_API_BYTES)
 	var url := "%s/blob/%s" % [base, hash_hex]
 	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
 		_release_http_request(req)
+		if epoch != _session_epoch:
+			return
 		if result == HTTPRequest.RESULT_SUCCESS and (response_code == 200 or response_code == 201 or response_code == 304):
 			_uploaded_hashes[dedup_key] = true
 	)
@@ -343,12 +366,14 @@ func _put_blob_bytes_async(base: String, hash_hex: String, raw_bytes: PackedByte
 		_release_http_request(req)
 
 
-func _start_blob_get(base: String, hash_hex: String) -> void:
-	var req := _spawn_http_request()
+func _start_blob_get(base: String, hash_hex: String, epoch: int) -> void:
+	var req := _spawn_http_request(MAX_BLOB_BYTES)
 	var url := "%s/blob/%s" % [base, hash_hex]
 	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 		_inflight_blob_gets.erase(hash_hex)
 		_release_http_request(req)
+		if epoch != _session_epoch:
+			return
 		if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
 			blob_failed.emit(hash_hex, "http_%d" % response_code)
 			_pump_blob_get_queue()
@@ -377,8 +402,9 @@ func _start_blob_get(base: String, hash_hex: String) -> void:
 	if err != OK:
 		_inflight_blob_gets.erase(hash_hex)
 		_release_http_request(req)
-		blob_failed.emit(hash_hex, "request_failed")
-		_pump_blob_get_queue()
+		if epoch == _session_epoch:
+			blob_failed.emit(hash_hex, "request_failed")
+			_pump_blob_get_queue()
 
 
 func connect_harbor(profile_ctx: Dictionary, mode: String = "auto", channel_id: int = 0, passcode: String = "") -> Dictionary:
@@ -397,12 +423,17 @@ func connect_harbor(profile_ctx: Dictionary, mode: String = "auto", channel_id: 
 	if harbor_identity != null and not harbor_identity.has_identity():
 		harbor_identity.ensure_identity()
 
+	_session_epoch += 1
+	var epoch := _session_epoch
+	_cancel_all_http_requests()
+	_close_socket_immediately(false)
+
 	active_base_url = resolve_server_base_url()
 	if active_base_url.is_empty():
 		_enter_offline("no_server_configured")
 		return {"ok": true, "offline": true, "reason": "no_server_configured"}
 
-	# Upload Hero VoxelPaintBook blob if provided and <= 24 KB
+	# Upload Hero VoxelPaintBook blob if provided and <= 24 KB (bound to new _session_epoch!)
 	if _self_profile_ctx.has("paint_book_dict") and _self_profile_ctx["paint_book_dict"] is Dictionary:
 		var pb_dict := _self_profile_ctx["paint_book_dict"] as Dictionary
 		if not pb_dict.is_empty():
@@ -410,16 +441,13 @@ func connect_harbor(profile_ctx: Dictionary, mode: String = "auto", channel_id: 
 			if bool(up_r.get("ok", false)):
 				_self_profile_ctx["appearance_hash"] = String(up_r.get("hash", ""))
 
-	_session_epoch += 1
-	var epoch := _session_epoch
-	_close_socket_immediately(false)
 	_set_state(STATE_MATCHING, "匹配航线中")
 	_start_match_request(epoch, current_mode, current_channel_id, current_passcode)
 	return {"ok": true, "offline": false, "base_url": active_base_url}
 
 
 func switch_room(mode: String, channel_id: int = 0, passcode: String = "", profile_ctx: Dictionary = {}) -> Dictionary:
-	## Cleanly sends `bye` to current room (releasing seat immediately without 50s ghost slot), then joins target room.
+	## Cleanly sends `bye` to current room and awaits `bye_ack` (<= 0.6s fallback) BEFORE joining target room!
 	var next_ctx := profile_ctx.duplicate(true) if not profile_ctx.is_empty() else _self_profile_ctx.duplicate(true)
 	if is_connected_online():
 		_pending_switch = {
@@ -430,13 +458,13 @@ func switch_room(mode: String, channel_id: int = 0, passcode: String = "", profi
 		}
 		_intentional_close = true
 		send_bye()
-		_bye_flush_timer = 0.22
+		_bye_flush_timer = 0.60
 		return {"ok": true, "switching": true}
 	return connect_harbor(next_ctx, mode, channel_id, passcode)
 
 
 func leave_room_gracefully() -> void:
-	## Called when player clicks Return Home: sends `bye` immediately so seat & assets clear with zero 50s ghost slot!
+	## Called on Return Home & shutdown/slot-switch: sends `bye` and flushes outbound WS frame immediately (0 ghost slot!).
 	_pending_switch.clear()
 	_bye_flush_timer = 0.0
 	_session_epoch += 1
@@ -447,9 +475,12 @@ func leave_room_gracefully() -> void:
 	if _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
 		send_bye()
 		_ws.poll()
+		_ws.close(1000, "bye")
+		_ws.poll()
+		_ws = null
+		_hello_sent = false
+	_cancel_all_http_requests()
 	_close_socket_immediately(false)
-	_pending_blob_get_queue.clear()
-	_inflight_blob_gets.clear()
 	current_room_id = ""
 	current_ws_path = ""
 	current_channel_id = 0
@@ -601,6 +632,9 @@ func _process(delta: float) -> void:
 			_ws.poll()
 			_drain_ws_packets()
 		if _bye_flush_timer <= 0.0 and not _pending_switch.is_empty():
+			if not _bye_acked_emitted:
+				_bye_acked_emitted = true
+				bye_acked.emit({"t": "bye_ack", "timed_out": true})
 			var sw := _pending_switch.duplicate(true)
 			_pending_switch.clear()
 			connect_harbor(sw.get("profile_ctx", {}) as Dictionary, String(sw.get("mode", "auto")), int(sw.get("channel_id", 0)), String(sw.get("passcode", "")))

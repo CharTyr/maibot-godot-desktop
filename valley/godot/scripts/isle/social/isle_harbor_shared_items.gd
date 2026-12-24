@@ -72,8 +72,7 @@ var session: Variant = null
 var drops_root: Node3D = null
 var _placed_furniture: Dictionary = {} # furn_uid -> Dictionary (wire furn + pid + render_item_id)
 var _ground_drops: Dictionary = {} # drop_uid -> Dictionary (wire drop + visual_node)
-var _pending_place_escrows: Array[Dictionary] = [] # [{escrow_id, item_id, gx, gz}]
-var _pending_drop_escrows: Array[Dictionary] = [] # [{escrow_id, client_drop_id}]
+var _pending_mutations: Array[Dictionary] = [] # Unified FIFO: [{op: "furn_place"|"item_drop", escrow_id, item_id, gx, gz, client_drop_id}]
 var _seq: int = 0
 
 # Ephemeral Harbor remote blueprint cache (capped at 256, purged cleanly on Harbor exit)
@@ -125,7 +124,39 @@ func ensure_drops_root(parent_node: Node3D) -> Node3D:
 	return drops_root
 
 
+static func _safe_node3d(v: Variant) -> Node3D:
+	if v != null and is_instance_valid(v) and v is Node3D:
+		return v as Node3D
+	return null
+
+
+func flush_pending_gift_bp_claims() -> int:
+	## P0-5: Commits any already server-confirmed won UGC gifts whose blueprint download hasn't finished yet,
+	## so returning home or switching rooms NEVER silently discards a won gift!
+	if _pending_gift_bp_claims.is_empty():
+		return 0
+	var count := 0
+	var pending_copy := _pending_gift_bp_claims.duplicate(true)
+	_pending_gift_bp_claims.clear()
+	for h_k in pending_copy.keys():
+		var claims_v: Variant = pending_copy[h_k]
+		if not (claims_v is Array):
+			continue
+		for cl_v in (claims_v as Array):
+			if not (cl_v is Dictionary):
+				continue
+			var cl := cl_v as Dictionary
+			var meta_d: Dictionary = (cl.get("meta", {}) as Dictionary).duplicate(true) if (cl.get("meta") is Dictionary) else {}
+			meta_d["harbor_gift"] = true
+			meta_d["sell_price_override"] = 0
+			_commit_received_harbor_gift(FALLBACK_FURN_ITEM_ID, clampi(int(cl.get("qty", 1)), 1, 99), String(cl.get("variant", "")), meta_d)
+			count += 1
+	return count
+
+
 func clear_runtime_scene(purge_ephemeral_bps: bool = true) -> void:
+	# Flush pending won UGC gifts BEFORE clearing runtime queues!
+	flush_pending_gift_bp_claims()
 	var hmap := _get_harbor_map()
 	for uid_k in _placed_furniture.keys():
 		var rec := _placed_furniture[uid_k] as Dictionary
@@ -136,14 +167,12 @@ func clear_runtime_scene(purge_ephemeral_bps: bool = true) -> void:
 
 	for d_k in _ground_drops.keys():
 		var drec := _ground_drops[d_k] as Dictionary
-		var vn := drec.get("visual_node", null) as Node3D
-		if vn != null and is_instance_valid(vn):
+		var vn := _safe_node3d(drec.get("visual_node", null))
+		if vn != null:
 			vn.queue_free()
 	_ground_drops.clear()
-	_pending_place_escrows.clear()
-	_pending_drop_escrows.clear()
+	_pending_mutations.clear()
 	_pending_furn_bp_uids.clear()
-	_pending_gift_bp_claims.clear()
 	if purge_ephemeral_bps:
 		_purge_ephemeral_remote_blueprints()
 
@@ -174,13 +203,21 @@ func get_placed_furniture_count() -> int:
 	return _placed_furniture.size()
 
 
+func _count_pending_mutations(op_name: String) -> int:
+	var n := 0
+	for m in _pending_mutations:
+		if String(m.get("op", "")) == op_name:
+			n += 1
+	return n
+
+
 func get_my_placed_count() -> int:
 	var my_fp := _my_fp_id()
 	var n := 0
 	for rec_v in _placed_furniture.values():
 		if String((rec_v as Dictionary).get("owner_fp", "")) == my_fp:
 			n += 1
-	return n + _pending_place_escrows.size()
+	return n + _count_pending_mutations("furn_place")
 
 
 func get_ground_drops_copy() -> Array[Dictionary]:
@@ -242,23 +279,33 @@ func _deliver_snapshot_to_pockets_or_storage(snap: Dictionary) -> Dictionary:
 	if iid.is_empty():
 		return {"ok": false, "reason": "empty_item"}
 	if db != null and not db.has_item(iid):
-		# Safety fallback if an unknown item somehow entered escrow
 		return {"ok": false, "reason": "unknown_item"}
 	if pockets != null and pockets.can_add(iid, qty, var_s, meta_d):
 		var add_r: Dictionary = pockets.add_item(iid, qty, dur, var_s, meta_d) as Dictionary
 		if bool(add_r.get("ok", false)):
 			return {"ok": true, "dest": "pockets", "item_id": iid, "qty": qty}
-	if home != null and home.has_method("_append_or_merge_storage"):
+	if home != null and home.has_method("can_store_item") and bool(home.call("can_store_item", iid, qty, var_s, meta_d, db)):
 		home.call("_append_or_merge_storage", iid, qty, dur, var_s, meta_d, db)
 		return {"ok": true, "dest": "storage", "item_id": iid, "qty": qty}
+	# P0-1: Both pockets and home.storage are full (or house stage == 0 tent) -> safe migration_overflow fallback (0 rollback, 0 item loss!)
+	if home != null and home.get("migration_overflow") is Array:
+		var mo: Array = home.get("migration_overflow") as Array
+		mo.append({
+			"id": iid,
+			"qty": qty,
+			"durability": maxi(0, dur),
+			"variant": var_s,
+			"meta": meta_d.duplicate(true),
+		})
+		return {"ok": true, "dest": "migration_overflow", "item_id": iid, "qty": qty}
 	return {"ok": false, "reason": "no_destination"}
 
 
 func reconcile_harbor_escrow(show_toast_on_overflow: bool = true) -> Dictionary:
 	## Atomically restores ALL unclaimed Harbor escrow items (placed furniture + unclaimed ground drops)
-	## back to pockets, overflowing safely to home.storage if pockets are full!
+	## back to pockets, overflowing safely to home.storage or home.migration_overflow if full!
 	if nook_miles == null or nook_miles.harbor_escrow.is_empty():
-		return {"ok": true, "returned_count": 0, "to_pockets": 0, "to_storage": 0}
+		return {"ok": true, "returned_count": 0, "to_pockets": 0, "to_storage": 0, "to_overflow": 0}
 	if session != null and (bool(session.get("read_only")) or bool(session.get("commit_unknown_locked"))):
 		return {"ok": false, "reason": "session_read_only"}
 
@@ -266,13 +313,17 @@ func reconcile_harbor_escrow(show_toast_on_overflow: bool = true) -> Dictionary:
 		var entries: Array[Dictionary] = nook_miles.pop_all_harbor_escrow()
 		var to_pockets := 0
 		var to_storage := 0
+		var to_overflow := 0
 		var failed_back: Array[Dictionary] = []
 		for entry in entries:
 			var snap: Dictionary = entry.get("slot_snapshot", {}) as Dictionary
 			var dr := _deliver_snapshot_to_pockets_or_storage(snap)
 			if bool(dr.get("ok", false)):
-				if String(dr.get("dest", "")) == "storage":
+				var dst := String(dr.get("dest", ""))
+				if dst == "storage":
 					to_storage += 1
+				elif dst == "migration_overflow":
+					to_overflow += 1
 				else:
 					to_pockets += 1
 			else:
@@ -281,9 +332,10 @@ func reconcile_harbor_escrow(show_toast_on_overflow: bool = true) -> Dictionary:
 			nook_miles.add_harbor_escrow(fb)
 		return {
 			"ok": true,
-			"returned_count": to_pockets + to_storage,
+			"returned_count": to_pockets + to_storage + to_overflow,
 			"to_pockets": to_pockets,
 			"to_storage": to_storage,
+			"to_overflow": to_overflow,
 			"remaining_escrow": failed_back.size(),
 		}
 
@@ -293,10 +345,153 @@ func reconcile_harbor_escrow(show_toast_on_overflow: bool = true) -> Dictionary:
 	else:
 		res = do_reconcile.call()
 
-	if show_toast_on_overflow and int(res.get("to_storage", 0)) > 0 and kernel != null:
+	if show_toast_on_overflow and (int(res.get("to_storage", 0)) > 0 or int(res.get("to_overflow", 0)) > 0) and kernel != null:
 		var uir: Variant = kernel.get("ui_root")
 		if uir != null and uir.has_method("show_toast"):
-			uir.call("show_toast", "口袋已满，海港携回物品已存入家中收纳箱")
+			uir.call("show_toast", "口袋已满，海港携回物品已妥善存入家中储物寄存")
+	return res
+
+
+func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: Array) -> Dictionary:
+	## P0-2: Authoritative escrow reconciliation against `welcome` room snapshot!
+	## - `placed`: kept only if `furn_uid` still exists on server; otherwise refunded (expired/resumed=false).
+	## - `drop`: kept if still present on server; if `resumed == true` & previously landed (`drop_uid != ""`) & absent ->
+	##   claimed by another traveler during grace disconnect -> permanently CONSUMED (ZERO 1->2 dupe!);
+	##   if `resumed == false` or never landed -> refunded safely!
+	if nook_miles == null or nook_miles.harbor_escrow.is_empty():
+		return {"ok": true, "kept": 0, "refunded": 0, "consumed": 0}
+	if session != null and (bool(session.get("read_only")) or bool(session.get("commit_unknown_locked"))):
+		return {"ok": false, "reason": "session_read_only"}
+
+	var my_fp := _my_fp_id()
+	var live_furn_uids: Dictionary = {}
+	for fv in server_furn:
+		if fv is Dictionary and String((fv as Dictionary).get("owner_fp", "")).strip_edges().to_lower() == my_fp:
+			var fuid := String((fv as Dictionary).get("uid", "")).strip_edges()
+			if not fuid.is_empty():
+				live_furn_uids[fuid] = true
+	var live_drop_uids: Dictionary = {}
+	var live_client_drop_ids: Dictionary = {}
+	for dv in server_drops:
+		if dv is Dictionary and String((dv as Dictionary).get("owner_fp", "")).strip_edges().to_lower() == my_fp:
+			var duid := String((dv as Dictionary).get("drop_uid", "")).strip_edges()
+			var cdid := String((dv as Dictionary).get("client_drop_id", "")).strip_edges()
+			if not duid.is_empty():
+				live_drop_uids[duid] = true
+			if not cdid.is_empty():
+				live_client_drop_ids[cdid] = true
+
+	var do_op := func() -> Dictionary:
+		var entries: Array[Dictionary] = nook_miles.pop_all_harbor_escrow()
+		var kept := 0
+		var refunded := 0
+		var consumed := 0
+		var to_overflow := 0
+		for entry in entries:
+			var ekind := String(entry.get("kind", ""))
+			if ekind == "placed":
+				var fuid := String(entry.get("furn_uid", "")).strip_edges()
+				if not fuid.is_empty() and live_furn_uids.has(fuid):
+					nook_miles.add_harbor_escrow(entry)
+					kept += 1
+				else:
+					var dr := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+					if bool(dr.get("ok", false)):
+						refunded += 1
+						if String(dr.get("dest", "")) in ["storage", "migration_overflow"]:
+							to_overflow += 1
+					else:
+						nook_miles.add_harbor_escrow(entry)
+						kept += 1
+			elif ekind == "drop":
+				var duid := String(entry.get("drop_uid", "")).strip_edges()
+				var cdid := String(entry.get("client_drop_id", "")).strip_edges()
+				var still_live := (not duid.is_empty() and live_drop_uids.has(duid)) or (not cdid.is_empty() and live_client_drop_ids.has(cdid))
+				if still_live:
+					nook_miles.add_harbor_escrow(entry)
+					kept += 1
+				elif resumed and not duid.is_empty():
+					# Claimed by someone else during <50s grace window -> consume permanently (ZERO dupe!)
+					consumed += 1
+				else:
+					var dr2 := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+					if bool(dr2.get("ok", false)):
+						refunded += 1
+						if String(dr2.get("dest", "")) in ["storage", "migration_overflow"]:
+							to_overflow += 1
+					else:
+						nook_miles.add_harbor_escrow(entry)
+						kept += 1
+		return {"ok": true, "kept": kept, "refunded": refunded, "consumed": consumed, "to_overflow": to_overflow}
+
+	var res: Dictionary = session.commit_op("system", "reconcile_harbor_welcome", do_op) as Dictionary if session != null else do_op.call()
+	if (int(res.get("refunded", 0)) > 0 or int(res.get("consumed", 0)) > 0) and kernel != null and kernel.get("ui_root") != null:
+		kernel.get("ui_root").call("refresh_all_views")
+	return res
+
+
+func reconcile_against_bye_ack(msg: Dictionary) -> Dictionary:
+	## P0-3: Strictly reconciles escrow against authoritative `bye_ack.returned_drop_ids` on room switch!
+	## - `placed`: always refunded.
+	## - `drop`: if `returned_drop_ids` present -> refund ONLY if `client_drop_id` is in `returned_drop_ids` (or never landed on server);
+	##   otherwise consume (someone claimed it right before `bye` arrived -> ZERO 1->2 dupe!).
+	##   If `returned_drop_ids` absent (timeout/close-frame race) -> refund only if still present in `_ground_drops` right now.
+	if nook_miles == null or nook_miles.harbor_escrow.is_empty():
+		return {"ok": true, "refunded": 0, "consumed": 0}
+	if session != null and (bool(session.get("read_only")) or bool(session.get("commit_unknown_locked"))):
+		return {"ok": false, "reason": "session_read_only"}
+
+	var has_ret_list := msg.has("returned_drop_ids") and msg["returned_drop_ids"] is Array
+	var ret_set: Dictionary = {}
+	if has_ret_list:
+		for rid_v in (msg["returned_drop_ids"] as Array):
+			var s := String(rid_v).strip_edges()
+			if not s.is_empty():
+				ret_set[s] = true
+
+	var do_op := func() -> Dictionary:
+		var entries: Array[Dictionary] = nook_miles.pop_all_harbor_escrow()
+		var refunded := 0
+		var consumed := 0
+		var to_overflow := 0
+		for entry in entries:
+			var ekind := String(entry.get("kind", ""))
+			if ekind == "placed":
+				var dr := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+				if bool(dr.get("ok", false)):
+					refunded += 1
+					if String(dr.get("dest", "")) in ["storage", "migration_overflow"]:
+						to_overflow += 1
+				else:
+					nook_miles.add_harbor_escrow(entry)
+			elif ekind == "drop":
+				var duid := String(entry.get("drop_uid", "")).strip_edges()
+				var cdid := String(entry.get("client_drop_id", "")).strip_edges()
+				var should_refund := false
+				if duid.is_empty():
+					# Never confirmed landed on server
+					should_refund = true
+				elif has_ret_list:
+					should_refund = ret_set.has(cdid)
+				else:
+					should_refund = _ground_drops.has(duid)
+				if should_refund:
+					var dr2 := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+					if bool(dr2.get("ok", false)):
+						refunded += 1
+						if String(dr2.get("dest", "")) in ["storage", "migration_overflow"]:
+							to_overflow += 1
+					else:
+						nook_miles.add_harbor_escrow(entry)
+				else:
+					consumed += 1
+		return {"ok": true, "refunded": refunded, "consumed": consumed, "to_overflow": to_overflow}
+
+	var res: Dictionary = session.commit_op("system", "reconcile_harbor_bye_ack", do_op) as Dictionary if session != null else do_op.call()
+	if int(res.get("to_overflow", 0)) > 0 and kernel != null and kernel.get("ui_root") != null:
+		kernel.get("ui_root").call("show_toast", "口袋已满，海港携回物品已妥善存入家中储物寄存")
+	if kernel != null and kernel.get("ui_root") != null:
+		kernel.get("ui_root").call("refresh_all_views")
 	return res
 
 
@@ -537,11 +732,13 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 		return tx_r
 
 	if net_client != null and bool(net_client.call("is_connected_online")):
-		_pending_place_escrows.append({
+		_pending_mutations.append({
+			"op": "furn_place",
 			"escrow_id": escrow_id,
 			"item_id": iid,
 			"gx": target_cell.x,
 			"gz": target_cell.y,
+			"client_drop_id": "",
 		})
 		net_client.call("send_furn_place", iid, bp_hash, var_s, fp_w, fp_d, target_cell.x, target_cell.y, norm_rot)
 		return {"ok": true, "pending": true, "escrow_id": escrow_id, "cell": target_cell}
@@ -596,11 +793,11 @@ func on_furn_placed(furn: Dictionary) -> void:
 
 	# Link server-assigned UID back to our pending harbor_escrow entry
 	if owner_fp == _my_fp_id():
-		for i in range(_pending_place_escrows.size()):
-			var pe := _pending_place_escrows[i] as Dictionary
-			if String(pe.get("item_id", "")) == orig_iid and int(pe.get("gx", -1)) == gx and int(pe.get("gz", -1)) == gz:
+		for i in range(_pending_mutations.size()):
+			var pe := _pending_mutations[i] as Dictionary
+			if String(pe.get("op", "")) == "furn_place" and String(pe.get("item_id", "")) == orig_iid and int(pe.get("gx", -1)) == gx and int(pe.get("gz", -1)) == gz:
 				var eid := String(pe["escrow_id"])
-				_pending_place_escrows.remove_at(i)
+				_pending_mutations.remove_at(i)
 				if nook_miles != null:
 					nook_miles.update_harbor_escrow(eid, {"furn_uid": uid})
 				break
@@ -816,7 +1013,7 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 	for d_v in _ground_drops.values():
 		if String((d_v as Dictionary).get("owner_fp", "")) == _my_fp_id():
 			my_drop_cnt += 1
-	if my_drop_cnt + _pending_drop_escrows.size() >= MAX_DROPS_PER_PLAYER:
+	if my_drop_cnt + _count_pending_mutations("item_drop") >= MAX_DROPS_PER_PLAYER:
 		return {"ok": false, "reason": "drop_limit_reached", "toast": "海港同时放置的地面礼物已达上限"}
 
 	var hmap := _get_harbor_map()
@@ -877,7 +1074,14 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 	if not wire_meta.is_empty():
 		wire_item["meta"] = wire_meta
 
-	_pending_drop_escrows.append({"escrow_id": client_drop_id, "client_drop_id": client_drop_id})
+	_pending_mutations.append({
+		"op": "item_drop",
+		"escrow_id": client_drop_id,
+		"item_id": iid,
+		"gx": target_cell.x,
+		"gz": target_cell.y,
+		"client_drop_id": client_drop_id,
+	})
 	net_client.call("send_item_drop", client_drop_id, wire_item, float(target_cell.x), float(target_cell.y))
 	return {"ok": true, "pending": true, "client_drop_id": client_drop_id, "cell": target_cell}
 
@@ -895,9 +1099,10 @@ func on_drop_spawned(drop: Dictionary) -> void:
 	var owner_fp := String(drop.get("owner_fp", "")).strip_edges().to_lower()
 	var client_drop_id := String(drop.get("client_drop_id", "")).strip_edges()
 	if owner_fp == _my_fp_id() and not client_drop_id.is_empty():
-		for i in range(_pending_drop_escrows.size()):
-			if String((_pending_drop_escrows[i] as Dictionary).get("client_drop_id", "")) == client_drop_id:
-				_pending_drop_escrows.remove_at(i)
+		for i in range(_pending_mutations.size()):
+			var dm := _pending_mutations[i] as Dictionary
+			if String(dm.get("op", "")) == "item_drop" and String(dm.get("client_drop_id", "")) == client_drop_id:
+				_pending_mutations.remove_at(i)
 				break
 		if nook_miles != null:
 			nook_miles.update_harbor_escrow(client_drop_id, {"drop_uid": drop_uid})
@@ -953,8 +1158,8 @@ func _remove_ground_drop_visual(drop_uid: String) -> void:
 	if not _ground_drops.has(drop_uid):
 		return
 	var rec := _ground_drops[drop_uid] as Dictionary
-	var vn := rec.get("visual_node", null) as Node3D
-	if vn != null and is_instance_valid(vn):
+	var vn := _safe_node3d(rec.get("visual_node", null))
+	if vn != null:
 		vn.queue_free()
 	_ground_drops.erase(drop_uid)
 
@@ -964,9 +1169,9 @@ func pick_ground_drop_near(world_pos: Vector3, max_radius_m: float = 1.6) -> Dic
 	var best_d := max_radius_m
 	for d_k in _ground_drops.keys():
 		var rec := _ground_drops[d_k] as Dictionary
-		var vn := rec.get("visual_node", null) as Node3D
+		var vn := _safe_node3d(rec.get("visual_node", null))
 		var dp: Vector3
-		if vn != null and is_instance_valid(vn):
+		if vn != null:
 			dp = vn.global_position
 		else:
 			var gx := float(rec.get("gx", 56.0))
@@ -1150,8 +1355,8 @@ func _commit_received_harbor_gift(iid: String, qty: int, var_s: String, meta_d: 
 		var from_hm := String(meta_d.get("gift_from_home", "")).strip_edges()
 		var from_nm := String(meta_d.get("gift_from_name", "旅人")).strip_edges()
 		var from_lbl := ("%s · %s" % [from_hm, from_nm]) if not from_hm.is_empty() else from_nm
-		if String(res.get("dest", "")) == "storage":
-			uir.call("show_toast", "收下来自 %s 的海港赠礼（口袋已满，已存入家中收纳箱）" % from_lbl)
+		if String(res.get("dest", "")) in ["storage", "migration_overflow"]:
+			uir.call("show_toast", "收下来自 %s 的海港赠礼（口袋已满，已妥善存入家中储物）" % from_lbl)
 		else:
 			uir.call("show_toast", "收下来自 %s 的海港赠礼" % from_lbl)
 		uir.call("refresh_all_views")
@@ -1200,32 +1405,66 @@ func on_blob_failed(blob_hash: String, reason: String) -> void:
 			_commit_received_harbor_gift(FALLBACK_FURN_ITEM_ID, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary)
 
 
+func _pop_pending_mutation(preferred_op: String = "") -> Dictionary:
+	if _pending_mutations.is_empty():
+		return {}
+	if not preferred_op.is_empty():
+		for i in range(_pending_mutations.size()):
+			if String((_pending_mutations[i] as Dictionary).get("op", "")) == preferred_op:
+				var hit := _pending_mutations[i] as Dictionary
+				_pending_mutations.remove_at(i)
+				return hit
+	var head := _pending_mutations[0] as Dictionary
+	_pending_mutations.remove_at(0)
+	return head
+
+
 func on_server_error(msg: Dictionary) -> void:
 	var code := String(msg.get("code", "")).strip_edges()
 	var action := String(msg.get("action", "")).strip_edges()
-	# Refund pending furn_place escrow on rejection
-	if (action == "furn_place" or code in ["furn_limit_reached", "no_place_zone", "tile_occupied", "out_of_bounds", "invalid_item_id", "invalid_bp_hash", "invalid_rotation"]) and not _pending_place_escrows.is_empty():
-		var pe := _pending_place_escrows.pop_front() as Dictionary
-		var eid := String(pe.get("escrow_id", ""))
+
+	# P0-4: Explicit item_claim errors carry `drop_uid` (or action == "item_claim") -> NEVER refund any drop/place escrow!
+	if msg.has("drop_uid") or action == "item_claim" or code in ["already_claimed", "drop_not_found"]:
+		if kernel != null and kernel.get("ui_root") != null:
+			if code == "already_claimed" or code == "drop_not_found":
+				kernel.get("ui_root").call("show_toast", "这份礼物刚刚已被其他旅人抢先领走啦")
+			elif code == "too_far":
+				kernel.get("ui_root").call("show_toast", "请走近一点再拾取海港礼物")
+		return
+
+	# P1-4: Seat rejection -> stand up local hero cleanly from optimistic sit!
+	if code == "seat_occupied":
+		if kernel != null and kernel.has_method("_on_harbor_seat_rejected"):
+			kernel.call("_on_harbor_seat_rejected")
+		if kernel != null and kernel.get("ui_root") != null:
+			kernel.get("ui_root").call("show_toast", "这个座位已经有人坐着啦")
+		return
+
+	# P0-4: Unified FIFO attribution for furn_place & item_drop rejections (idempotent by escrow_id!)
+	var furn_only_codes := ["furn_limit_reached", "tile_occupied", "invalid_item_id", "invalid_bp_hash", "invalid_rotation"]
+	var drop_only_codes := ["banned_drop_item", "invalid_item", "invalid_item_qty", "item_too_large", "drop_limit_reached", "invalid_coords"]
+	var shared_mut_codes := ["no_place_zone", "out_of_bounds", "too_far", "rate_limited"]
+
+	var mut: Dictionary = {}
+	if action == "furn_place" or code in furn_only_codes:
+		mut = _pop_pending_mutation("furn_place")
+	elif action == "item_drop" or code in drop_only_codes:
+		mut = _pop_pending_mutation("item_drop")
+	elif code in shared_mut_codes and not _pending_mutations.is_empty():
+		mut = _pop_pending_mutation("")
+
+	if not mut.is_empty():
+		var eid := String(mut.get("escrow_id", ""))
+		var op_kind := String(mut.get("op", ""))
 		_refund_single_escrow_id(eid)
 		if kernel != null and kernel.get("ui_root") != null:
-			var toast_p := "海港每人最多同时摆放 2 件家具" if code == "furn_limit_reached" else "此处无法摆放家具，已退回随身口袋"
-			kernel.get("ui_root").call("show_toast", toast_p)
+			var toast_msg := "此处无法摆放家具，已退回随身口袋"
+			if op_kind == "item_drop":
+				toast_msg = "此处无法放下礼物，已退回随身口袋"
+			elif code == "furn_limit_reached":
+				toast_msg = "海港每人最多同时摆放 2 件家具"
+			kernel.get("ui_root").call("show_toast", toast_msg)
 			kernel.get("ui_root").call("refresh_all_views")
-		return
-	# Refund pending item_drop escrow on rejection
-	if (action == "item_drop" or code in ["banned_drop_item", "invalid_item", "invalid_item_qty", "item_too_large", "drop_limit_reached", "too_far", "invalid_coords"]) and not _pending_drop_escrows.is_empty():
-		var de := _pending_drop_escrows.pop_front() as Dictionary
-		var eid_d := String(de.get("escrow_id", ""))
-		_refund_single_escrow_id(eid_d)
-		if kernel != null and kernel.get("ui_root") != null:
-			kernel.get("ui_root").call("show_toast", "该物品无法放在地上，已退回随身口袋")
-			kernel.get("ui_root").call("refresh_all_views")
-		return
-	if code == "already_claimed" and kernel != null and kernel.get("ui_root") != null:
-		kernel.get("ui_root").call("show_toast", "这份礼物刚刚已被其他旅人抢先领走啦")
-	elif code == "seat_occupied" and kernel != null and kernel.get("ui_root") != null:
-		kernel.get("ui_root").call("show_toast", "这个座位已经有人坐着啦")
 
 
 func _refund_single_escrow_id(escrow_id: String) -> void:

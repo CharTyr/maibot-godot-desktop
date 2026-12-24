@@ -418,6 +418,19 @@ func open_remote_peer_passport(peer_info: Dictionary) -> bool:
 	return false
 
 
+func update_remote_peer_passport(peer_info: Dictionary) -> bool:
+	## P3-1: Refreshes an already-open remote peer passport card (e.g. after unblock & re-hydration).
+	if peer_info.is_empty() or not has_modal_built("passport_modal"):
+		return false
+	var pm: Variant = passport_modal
+	if pm == null or not bool(pm.get("is_open")):
+		return false
+	if pm.has_method("update_remote_peer_card"):
+		pm.call("update_remote_peer_card", peer_info)
+		return true
+	return false
+
+
 func set_camera_capture_context(provider: Callable) -> void:
 	_ctx["camera_capture_ctx_fn"] = provider
 	var cm = _peek_modal("camera_mode")

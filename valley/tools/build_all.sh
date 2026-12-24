@@ -211,6 +211,12 @@ CORE_ISLE_CHECKS=(
   isle_ambient_soundscape_check
   isle_woodcraft_studio_check
   isle_save_system_check
+  isle_keepsake_photo_check
+  isle_habitat_ecology_check
+  isle_weather_tide_culinary_check
+  isle_biome_expedition_check
+  isle_cabin_theme_exhibition_check
+  isle_creative_cocreation_check
 )
 EXTRA_ISLE_CHECKS=(
   isle_daily_life_check

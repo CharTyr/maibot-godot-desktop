@@ -17,6 +17,7 @@ signal step_16_pulsed(step_idx: int, root_hz: float)
 signal note_triggered(channel: int, pitch: int, velocity: int, patch_id: String)
 signal playback_finished(song_title: String)
 signal ambient_track_started(path: String, mode: String)
+signal arrangement_mode_changed(mode: String)
 
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
 
@@ -65,6 +66,16 @@ const ARRANGEMENT_MODES: Array[String] = [
 	"campfire_guitar",
 	"toy_noteblock",
 ]
+const ARRANGEMENT_MODE_LABELS := {
+	"chamber_original": "室内乐原声",
+	"rainy_music_box": "雨天八音盒",
+	"campfire_guitar": "篝火木吉他",
+	"toy_noteblock": "木琴音符盒",
+}
+const USER_CUSTOM_MIDI_DIR: String = "user://music"
+const CUSTOM_MIDI_MAX_BYTES: int = 524288 # 512 KB hard ceiling for Desktop custom MIDIs
+const CUSTOM_MIDI_MAX_NOTES: int = 20000
+const CUSTOM_MIDI_MAX_TRACKS: int = 64
 
 static var _swar_cache: Dictionary = {} # "patch:zone_midi" -> Dictionary
 static var _parsed_midi_cache: Dictionary = {} # path -> parsed song Dictionary
@@ -77,6 +88,8 @@ var master_volume_db: float = -5.5
 
 var is_playing: bool = false
 var playhead_sec: float = 0.0
+var current_root_hz: float = 261.63
+var current_step_16: int = -1
 var loaded_song: Dictionary = {}
 
 # Sparse Ambient Director state
@@ -212,25 +225,116 @@ static func _fill_soundbank(bank: Dictionary) -> void:
 # 0. Sparse Minecraft-Style Ambient BGM Scheduler & World Context Resolver
 # ==============================================================================
 
+static func is_custom_midi_supported() -> bool:
+	return not OS.has_feature("web")
+
+
+static func get_arrangement_modes() -> Array[String]:
+	return ARRANGEMENT_MODES.duplicate()
+
+
+static func is_valid_arrangement_mode(mode: String) -> bool:
+	return ARRANGEMENT_MODES.has(mode)
+
+
+static func next_arrangement_mode(cur_mode: String, step: int = 1) -> String:
+	var idx := ARRANGEMENT_MODES.find(cur_mode)
+	if idx < 0:
+		idx = 0
+	return ARRANGEMENT_MODES[posmod(idx + step, ARRANGEMENT_MODES.size())]
+
+
+static func get_arrangement_mode_label(mode: String) -> String:
+	return String(ARRANGEMENT_MODE_LABELS.get(mode, mode))
+
+
+static func normalize_user_custom_midi_path(path_or_name: String) -> String:
+	## Strictly confines custom MIDI paths to single-level Desktop `user://music/*.mid`.
+	var clean := path_or_name.strip_edges()
+	if clean.is_empty() or clean.contains("\\") or clean.contains(".."):
+		return ""
+	for ci in range(clean.length()):
+		if clean.unicode_at(ci) < 32:
+			return ""
+	var prefix := "%s/" % USER_CUSTOM_MIDI_DIR
+	var file_part := clean
+	if clean.begins_with(prefix):
+		file_part = clean.trim_prefix(prefix)
+	elif clean.contains("://") or clean.contains("/"):
+		return ""
+	if file_part.is_empty() or file_part.contains("/") or file_part.begins_with("."):
+		return ""
+	if not file_part.to_lower().ends_with(".mid"):
+		return ""
+	return "%s%s" % [prefix, file_part]
+
+
+static func list_user_custom_midis() -> Array[Dictionary]:
+	## Desktop-only read-only scanner for `user://music/*.mid` (zero dir creation / write / network side effects).
+	var out: Array[Dictionary] = []
+	if not is_custom_midi_supported():
+		return out
+	var da := DirAccess.open(USER_CUSTOM_MIDI_DIR)
+	if da == null:
+		return out
+	var names: Array[String] = []
+	da.list_dir_begin()
+	var fn := da.get_next()
+	while not fn.is_empty():
+		if not da.current_is_dir():
+			var norm := normalize_user_custom_midi_path(fn)
+			if not norm.is_empty():
+				names.append(fn)
+		fn = da.get_next()
+	da.list_dir_end()
+	names.sort()
+	for name_s in names:
+		var full := normalize_user_custom_midi_path(name_s)
+		if full.is_empty():
+			continue
+		var f := FileAccess.open(full, FileAccess.READ)
+		if f == null:
+			continue
+		var fsize: int = int(f.get_length())
+		if fsize < 14 or fsize > CUSTOM_MIDI_MAX_BYTES:
+			f.close()
+			continue
+		var hdr := f.get_buffer(4)
+		f.close()
+		if hdr.size() < 4 or hdr.get_string_from_ascii() != "MThd":
+			continue
+		out.append({
+			"path": full,
+			"filename": name_s,
+			"title": name_s.get_basename(),
+			"byte_size": fsize,
+		})
+	return out
+
+
 static func discover_ambient_tracks() -> Array[String]:
 	var tracks: Array[String] = []
 	for bp in BUILTIN_AMBIENT_MIDIS:
 		if FileAccess.file_exists(bp) and not tracks.has(bp):
 			tracks.append(bp)
-	for scan_dir: String in ["res://assets/music", "user://music"]:
-		var da := DirAccess.open(scan_dir)
-		if da != null:
-			da.list_dir_begin()
-			var fn := da.get_next()
-			while not fn.is_empty():
-				if not da.current_is_dir():
-					var low := fn.to_lower()
-					if low.ends_with(".mid") or low.ends_with(".midi"):
-						var full: String = scan_dir.path_join(fn)
-						if FileAccess.file_exists(full) and not tracks.has(full):
-							tracks.append(full)
-				fn = da.get_next()
-			da.list_dir_end()
+	var da := DirAccess.open("res://assets/music")
+	if da != null:
+		da.list_dir_begin()
+		var fn := da.get_next()
+		while not fn.is_empty():
+			if not da.current_is_dir():
+				var low := fn.to_lower()
+				if low.ends_with(".mid") or low.ends_with(".midi"):
+					var full: String = "res://assets/music".path_join(fn)
+					if FileAccess.file_exists(full) and not tracks.has(full):
+						tracks.append(full)
+			fn = da.get_next()
+		da.list_dir_end()
+	if is_custom_midi_supported():
+		for cm in list_user_custom_midis():
+			var cp := String(cm.get("path", ""))
+			if not cp.is_empty() and not tracks.has(cp):
+				tracks.append(cp)
 	tracks.sort()
 	return tracks
 
@@ -405,7 +509,49 @@ func _tick_ambient_director(dt: float) -> void:
 # 1. Zero-Dependency Standard MIDI (.mid) Binary Parser
 # ==============================================================================
 
+static func parse_custom_smf_bytes(data: PackedByteArray) -> Dictionary:
+	## Strict Desktop custom MIDI validator/parser (<= 512 KB, <= 20,000 notes, malformed header rejection).
+	if not is_custom_midi_supported():
+		return {"ok": false, "reason": "web_unsupported"}
+	if data.size() > CUSTOM_MIDI_MAX_BYTES:
+		return {"ok": false, "reason": "file_too_large", "byte_size": data.size(), "max_bytes": CUSTOM_MIDI_MAX_BYTES}
+	return parse_smf_bytes(data, CUSTOM_MIDI_MAX_NOTES, true)
+
+
+static func load_user_custom_midi(path_or_name: String) -> Dictionary:
+	## Desktop-only safe custom MIDI loader for `user://music/*.mid`:
+	## enforces size <= 512 KB, note count <= 20,000, malformed header rejection, zero write/network side effects.
+	if not is_custom_midi_supported():
+		return {"ok": false, "reason": "web_unsupported"}
+	var norm_path := normalize_user_custom_midi_path(path_or_name)
+	if norm_path.is_empty():
+		return {"ok": false, "reason": "invalid_custom_midi_path", "path": path_or_name}
+	var f := FileAccess.open(norm_path, FileAccess.READ)
+	if f == null:
+		return {"ok": false, "reason": "file_not_found", "path": norm_path}
+	var fsize: int = int(f.get_length())
+	if fsize < 14:
+		f.close()
+		return {"ok": false, "reason": "midi_too_short", "path": norm_path, "byte_size": fsize}
+	if fsize > CUSTOM_MIDI_MAX_BYTES:
+		f.close()
+		return {"ok": false, "reason": "file_too_large", "path": norm_path, "byte_size": fsize, "max_bytes": CUSTOM_MIDI_MAX_BYTES}
+	var bytes: PackedByteArray = f.get_buffer(fsize)
+	f.close()
+	var parsed: Dictionary = parse_custom_smf_bytes(bytes)
+	if bool(parsed.get("ok", false)):
+		parsed["path"] = norm_path
+		parsed["byte_size"] = bytes.size()
+		if String(parsed.get("title", "")) == "Untitled MIDI":
+			parsed["title"] = norm_path.get_file().get_basename()
+		return parsed
+	parsed["path"] = norm_path
+	return parsed
+
+
 static func load_midi_file(path: String) -> Dictionary:
+	if path.begins_with("user://"):
+		return load_user_custom_midi(path)
 	if _parsed_midi_cache.has(path):
 		return (_parsed_midi_cache[path] as Dictionary).duplicate()
 	if not FileAccess.file_exists(path):
@@ -424,7 +570,7 @@ static func load_midi_file(path: String) -> Dictionary:
 	return parsed
 
 
-static func parse_smf_bytes(data: PackedByteArray) -> Dictionary:
+static func parse_smf_bytes(data: PackedByteArray, max_notes: int = -1, strict_header: bool = false) -> Dictionary:
 	var sz: int = data.size()
 	if sz < 14:
 		return {"ok": false, "reason": "midi_too_short"}
@@ -437,6 +583,13 @@ static func parse_smf_bytes(data: PackedByteArray) -> Dictionary:
 	var fmt: int = _read_u16_be(data, 8)
 	var n_tracks: int = _read_u16_be(data, 10)
 	var division: int = _read_u16_be(data, 12)
+	if strict_header:
+		if fmt < 0 or fmt > 2:
+			return {"ok": false, "reason": "invalid_smf_format"}
+		if n_tracks <= 0 or n_tracks > CUSTOM_MIDI_MAX_TRACKS:
+			return {"ok": false, "reason": "invalid_track_count"}
+		if fmt == 0 and n_tracks != 1:
+			return {"ok": false, "reason": "invalid_format0_track_count"}
 	if (division & 0x8000) != 0 or division <= 0:
 		return {"ok": false, "reason": "unsupported_smpte_division"}
 	var tpq: int = division
@@ -450,17 +603,24 @@ static func parse_smf_bytes(data: PackedByteArray) -> Dictionary:
 	var title: String = ""
 	var track_names: Array[String] = []
 	var max_tick: int = 0
+	var parsed_note_ons: int = 0
+	var mtrk_count: int = 0
 
 	for _ti in range(n_tracks):
 		if pos + 8 > sz:
+			if strict_header:
+				return {"ok": false, "reason": "truncated_track_header"}
 			break
 		var cid: String = data.slice(pos, pos + 4).get_string_from_ascii()
 		var clen: int = _read_u32_be(data, pos + 4)
 		pos += 8
+		if strict_header and (clen < 0 or pos + clen > sz):
+			return {"ok": false, "reason": "truncated_track_chunk"}
 		var tend: int = mini(sz, pos + clen)
 		if cid != "MTrk":
 			pos = tend
 			continue
+		mtrk_count += 1
 
 		var cur_tick: int = 0
 		var running_status: int = 0
@@ -527,6 +687,9 @@ static func parse_smf_bytes(data: PackedByteArray) -> Dictionary:
 						var p2: int = data[pos + 1]
 						pos += 2
 						if hi == 0x90 and p2 > 0:
+							parsed_note_ons += 1
+							if max_notes > 0 and parsed_note_ons > max_notes:
+								return {"ok": false, "reason": "note_count_exceeded", "max_notes": max_notes}
 							raw_events.append({"tick": cur_tick, "order": 4, "kind": "note_on", "ch": ch, "pitch": p1, "vel": p2})
 							if cur_tick > max_tick:
 								max_tick = cur_tick
@@ -541,6 +704,11 @@ static func parse_smf_bytes(data: PackedByteArray) -> Dictionary:
 		if not t_name.is_empty():
 			track_names.append(t_name)
 		pos = tend
+
+	if strict_header and mtrk_count <= 0:
+		return {"ok": false, "reason": "missing_mtrk_chunk"}
+	if strict_header and parsed_note_ons <= 0:
+		return {"ok": false, "reason": "empty_midi_no_notes"}
 
 	tempo_changes.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		return int(a["tick"]) < int(b["tick"])
@@ -877,7 +1045,31 @@ func play_midi_file(path: String, mode: String = "chamber_original", soft_fade_i
 	if not bool(parsed.get("ok", false)):
 		return parsed
 	start_loaded_song(parsed, mode, soft_fade_in)
-	return {"ok": true, "title": String(parsed.get("title", "")), "note_count": int(parsed.get("note_count", 0)), "byte_size": int(parsed.get("byte_size", 0))}
+	return {
+		"ok": true,
+		"path": String(parsed.get("path", path)),
+		"title": String(parsed.get("title", "")),
+		"note_count": int(parsed.get("note_count", 0)),
+		"byte_size": int(parsed.get("byte_size", 0)),
+		"root_hz": float(parsed.get("root_hz", 261.63)),
+	}
+
+
+func play_user_custom_midi(path_or_name: String, mode: String = "", soft_fade_in: bool = false) -> Dictionary:
+	var parsed: Dictionary = load_user_custom_midi(path_or_name)
+	if not bool(parsed.get("ok", false)):
+		return parsed
+	var use_mode := mode if ARRANGEMENT_MODES.has(mode) else arrangement_mode
+	start_loaded_song(parsed, use_mode, soft_fade_in)
+	return {
+		"ok": true,
+		"path": String(parsed.get("path", "")),
+		"title": String(parsed.get("title", "")),
+		"note_count": int(parsed.get("note_count", 0)),
+		"byte_size": int(parsed.get("byte_size", 0)),
+		"root_hz": float(parsed.get("root_hz", 261.63)),
+		"mode": arrangement_mode,
+	}
 
 
 func start_loaded_song(song: Dictionary, mode: String = "chamber_original", soft_fade_in: bool = false) -> void:
@@ -885,6 +1077,8 @@ func start_loaded_song(song: Dictionary, mode: String = "chamber_original", soft
 	_ensure_voice_pool()
 	stop_playback()
 	loaded_song = song
+	current_root_hz = clampf(float(loaded_song.get("root_hz", 261.63)), 82.0, 1046.5)
+	current_step_16 = -1
 	set_arrangement_mode(mode)
 	_init_channel_state()
 	# Lazily bake only the specific zones needed by this song (never blocking on all 35 zones).
@@ -898,8 +1092,32 @@ func start_loaded_song(song: Dictionary, mode: String = "chamber_original", soft
 
 
 func set_arrangement_mode(mode: String) -> void:
-	if ARRANGEMENT_MODES.has(mode):
-		arrangement_mode = mode
+	if not ARRANGEMENT_MODES.has(mode):
+		return
+	var changed := (arrangement_mode != mode)
+	arrangement_mode = mode
+	if changed and not loaded_song.is_empty():
+		_prewarm_loaded_song_swar()
+	if changed:
+		arrangement_mode_changed.emit(arrangement_mode)
+
+
+func cycle_arrangement_mode(step: int = 1) -> String:
+	var next_m := next_arrangement_mode(arrangement_mode, step)
+	set_arrangement_mode(next_m)
+	return arrangement_mode
+
+
+func get_current_root_hz() -> float:
+	if not loaded_song.is_empty():
+		var hz := float(loaded_song.get("root_hz", current_root_hz))
+		if is_finite(hz) and hz > 20.0:
+			current_root_hz = clampf(hz, 82.0, 1046.5)
+	return current_root_hz
+
+
+func get_current_step_16() -> int:
+	return current_step_16
 
 
 func _prewarm_loaded_song_swar() -> void:
@@ -927,6 +1145,7 @@ func _prewarm_loaded_song_swar() -> void:
 func stop_playback() -> void:
 	is_playing = false
 	_fading_out = false
+	current_step_16 = -1
 	for v in _voices:
 		var pl := v["player"] as AudioStreamPlayer
 		if pl != null and pl.playing:
@@ -972,9 +1191,10 @@ func advance_playback(raw_dt: float) -> void:
 		var bpm: float = maxf(40.0, float(loaded_song.get("bpm", 75.0)))
 		var step16_dur: float = 60.0 / bpm * 0.25
 		cur_step16 = int(floor(playhead_sec / step16_dur))
-	var song_root_hz: float = float(loaded_song.get("root_hz", 261.63))
+	var song_root_hz: float = get_current_root_hz()
 	while _last_step16 < cur_step16:
 		_last_step16 += 1
+		current_step_16 = _last_step16
 		step_16_pulsed.emit(_last_step16, song_root_hz)
 
 	var events: Array = loaded_song.get("events", []) as Array

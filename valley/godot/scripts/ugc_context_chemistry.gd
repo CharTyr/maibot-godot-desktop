@@ -193,10 +193,12 @@ func rebuild_for_isle_outdoor(tile_map: Variant, building_footprints: Array[Vect
 	var n_steps: int = 0
 
 	var acre_sz := 16
+	var tm_w := int(tile_map.get("WIDTH")) if tile_map.get("WIDTH") != null else 112
+	var tm_h := int(tile_map.get("HEIGHT")) if tile_map.get("HEIGHT") != null else 96
 	var min_x := maxi(0, (center_acre.x - radius) * acre_sz)
-	var max_x := mini(95, (center_acre.x + radius + 1) * acre_sz - 1)
+	var max_x := mini(tm_w - 1, (center_acre.x + radius + 1) * acre_sz - 1)
 	var min_z := maxi(0, (center_acre.y - radius) * acre_sz)
-	var max_z := mini(79, (center_acre.y + radius + 1) * acre_sz - 1)
+	var max_z := mini(tm_h - 1, (center_acre.y + radius + 1) * acre_sz - 1)
 
 	var lantern_positions: Array[Vector3] = []
 	var bench_spots: Array[Dictionary] = []
@@ -228,7 +230,7 @@ func rebuild_for_isle_outdoor(tile_map: Variant, building_footprints: Array[Vect
 				if door_spots.size() < 4:
 					var g_front := int(tile_map.call("get_ground", front_cx, front_cz))
 					var p_front := int(tile_map.call("get_path", front_cx, front_cz))
-					if g_front == 1 and p_front == 0: # Ground.GRASS & PathKind.NONE
+					if g_front == 3 and p_front == 0: # IsleTileMap.Ground.GRASS (3) & PathKind.NONE (0)
 						door_spots.append({"pos": door_w + Vector3(0.55, 0.0, 0.15), "yaw": 0.0})
 				if perch_spots.size() < 3:
 					var side_p: Vector3 = tile_map.call("cell_center_world", cx, cz + maxi(0, fd - 1)) as Vector3
@@ -236,7 +238,7 @@ func rebuild_for_isle_outdoor(tile_map: Variant, building_footprints: Array[Vect
 				if not is_rain and cat_spots.size() < 2 and pk in ["player_house", "cafe", "villager_house"]:
 					var cat_cx := cx + fw
 					var cat_cz := cz + maxi(0, fd - 1)
-					if bool(tile_map.call("in_bounds", cat_cx, cat_cz)) and int(tile_map.call("get_ground", cat_cx, cat_cz)) in [1, 2]:
+					if bool(tile_map.call("in_bounds", cat_cx, cat_cz)) and int(tile_map.call("get_ground", cat_cx, cat_cz)) in [3, 7]:
 						var cp: Vector3 = tile_map.call("cell_center_world", cat_cx, cat_cz) as Vector3
 						cat_spots.append({"pos": cp + Vector3(-0.35, 0.0, 0.25), "yaw": -24.0})
 			elif pk == "outdoor_item" or pk == "furniture":
@@ -374,6 +376,7 @@ static func _commit_ctx_to_mesh(ctx: UgcProceduralAssetBuilder.BuildCtx) -> Arra
 	for sk in ["palette", "glass", "foliage"]:
 		if int(ctx.counts[sk]) > 0:
 			var st: SurfaceTool = ctx.sts[sk]
+			st.index()
 			var s_idx: int = mesh.get_surface_count()
 			st.commit(mesh)
 			var tm: StandardMaterial3D = StandardMaterial3D.new()
@@ -395,7 +398,7 @@ func _instantiate_cached_chem_node(catalog: ValleyCatalog, mesh: ArrayMesh, pos:
 	add_child(root)
 	if play_pop:
 		root.scale = Vector3.ONE * 0.05
-		var tw: Tween = create_tween()
+		var tw: Tween = root.create_tween()
 		tw.tween_property(root, "scale", Vector3.ONE, 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	return root
 
@@ -410,7 +413,7 @@ func _spawn_pixel_songbird(catalog: ValleyCatalog, pos: Vector3, yaw_deg: float,
 	add_child(root)
 	if play_pop:
 		root.scale = Vector3.ONE * 0.05
-		var tw: Tween = create_tween()
+		var tw: Tween = root.create_tween()
 		tw.tween_property(root, "scale", Vector3.ONE, 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	return root
 

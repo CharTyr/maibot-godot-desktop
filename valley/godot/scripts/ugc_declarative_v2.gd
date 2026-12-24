@@ -1276,10 +1276,12 @@ static func build_declarative_assembly(
 	if prims_v is Array:
 		_expand_and_emit_prim_list(ctx, prims_v as Array, root_scope, ugc_seed, Transform3D.IDENTITY, 0, state)
 
-	var raw_sockets: Array = bp.get("declarative_sockets", bp.get("sockets", [])) if bp.get("declarative_sockets", bp.get("sockets", [])) is Array else []
+	var ds_v: Variant = bp.get("declarative_sockets", null)
+	var raw_sockets: Array = (ds_v as Array) if (ds_v is Array and not (ds_v as Array).is_empty()) else (bp.get("sockets", []) as Array if bp.get("sockets", null) is Array else [])
 	var eval_sockets: Array = _expand_sockets(raw_sockets, root_scope, ugc_seed)
 
-	var raw_lights: Array = bp.get("declarative_lights", bp.get("lights", [])) if bp.get("declarative_lights", bp.get("lights", [])) is Array else []
+	var dl_v: Variant = bp.get("declarative_lights", null)
+	var raw_lights: Array = (dl_v as Array) if (dl_v is Array and not (dl_v as Array).is_empty()) else (bp.get("lights", []) as Array if bp.get("lights", null) is Array else [])
 	var eval_lights: Array = _expand_lights(raw_lights, root_scope, ugc_seed)
 
 	var raw_cols: Array = bp.get("collider_boxes", []) if bp.get("collider_boxes", null) is Array else []
@@ -1291,7 +1293,8 @@ static func build_declarative_assembly(
 		if allow_auto_col:
 			_finalize_auto_compound_colliders(ctx, state, eval_sockets, is_surf_host)
 
-	var raw_planes: Array = bp.get("declarative_surface_planes", bp.get("surface_planes", [])) if bp.get("declarative_surface_planes", bp.get("surface_planes", [])) is Array else []
+	var dp_v: Variant = bp.get("declarative_surface_planes", null)
+	var raw_planes: Array = (dp_v as Array) if (dp_v is Array and not (dp_v as Array).is_empty()) else (bp.get("surface_planes", []) as Array if bp.get("surface_planes", null) is Array else [])
 	var final_planes: Array = _finalize_surface_planes(ctx, raw_planes, state["auto_surface_planes"] as Array, root_scope, ugc_seed, is_surf_host)
 
 	return {
@@ -2209,7 +2212,8 @@ static func lint_blueprint(
 	var arch: String = String(bp.get("archetype", "ugc_primitive_assembly"))
 	var exp_count: int = 0
 	var visit_budget_exceeded: bool = false
-	if arch == "ugc_primitive_assembly" or not arch.begins_with("ugc_"):
+	var is_builtin_arch: bool = (arch != "ugc_primitive_assembly") and builder_cls.BUILTIN_ARCHETYPES.has(arch)
+	if not is_builtin_arch:
 		var decl_res: Dictionary = build_declarative_assembly(ctx, bp, eff_p, seed_use)
 		exp_count = int(decl_res["emitted_count"])
 		visit_budget_exceeded = bool(decl_res.get("visit_budget_exceeded", false))
@@ -2294,6 +2298,21 @@ static func _count_mesh_triangles(mesh: ArrayMesh) -> int:
 	return total
 
 
+static var _cached_pal_rid: RID = RID()
+static var _cached_pal_img: Image = null
+
+
+static func _get_cached_palette_img(catalog: ValleyCatalog) -> Image:
+	if catalog == null or catalog.palette_tex == null:
+		return null
+	var rid: RID = catalog.palette_tex.get_rid()
+	if _cached_pal_img != null and not _cached_pal_img.is_empty() and rid == _cached_pal_rid:
+		return _cached_pal_img
+	_cached_pal_img = catalog.palette_tex.get_image()
+	_cached_pal_rid = rid
+	return _cached_pal_img
+
+
 # ==============================================================================
 # 7. 纯 CPU 32x32 等轴正交像素光栅预览器 (<0.5ms 零 GPU 阻塞，同时支持 Headless 与 Vulkan)
 # ==============================================================================
@@ -2335,7 +2354,7 @@ static func rasterize_32x32_preview(
 	var fit_scale: float = fit_half_m / maxf(maxf(hx, hy), 0.14)
 	var px_per_m: float = float(tile_px) / cell_span_m
 
-	var pal_img: Image = catalog.palette_tex.get_image() if (catalog != null and catalog.palette_tex != null) else null
+	var pal_img: Image = _get_cached_palette_img(catalog)
 	var raw_img: Image = Image.create(tile_px, tile_px, false, Image.FORMAT_RGBA8)
 	raw_img.fill(Color(0, 0, 0, 0))
 	var zbuf: PackedFloat32Array = PackedFloat32Array()
@@ -2407,6 +2426,17 @@ static func rasterize_32x32_preview(
 								zbuf[b_idx] = z_val
 								raw_img.set_pixel(px, py, tri_col)
 
+	# Measure raw rendered pixels BEFORE _finalize_32x32_icon clamps dark values (prevents S7 pure-black masking!)
+	var raw_solid_px: int = 0
+	var raw_pure_black_px: int = 0
+	for ry in range(tile_px):
+		for rx in range(tile_px):
+			var rc: Color = raw_img.get_pixel(rx, ry)
+			if rc.a > 0.05:
+				raw_solid_px += 1
+				if rc.r8 == 0 and rc.g8 == 0 and rc.b8 == 0:
+					raw_pure_black_px += 1
+
 	var final_img: Image = _finalize_32x32_icon(raw_img)
 	var png_bytes: PackedByteArray = final_img.save_png_to_buffer()
 	var b64_png: String = Marshalls.raw_to_base64(png_bytes)
@@ -2454,6 +2484,8 @@ static func rasterize_32x32_preview(
 		"tile_px": tile_px,
 		"solid_px": solid_px,
 		"pure_black_px": pure_black_px,
+		"raw_solid_px": raw_solid_px,
+		"raw_pure_black_px": raw_pure_black_px,
 		"triangle_count": tri_total,
 		"aabb": aabb_d,
 		"ascii_16x16": ascii_rows

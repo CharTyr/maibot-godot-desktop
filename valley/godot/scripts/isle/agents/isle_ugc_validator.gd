@@ -22,7 +22,8 @@ const MAX_STRING_LEN: int = 96
 const MAX_NESTING_DEPTH: int = 4
 const MAX_VISIT_BUDGET: int = 2048
 const MAX_LEAF_ESTIMATE: int = 256
-const MAX_TRIANGLES: int = 3000
+const MAX_TRIANGLES_MULTIPLAYER: int = 1500
+const MAX_TRIANGLES: int = MAX_TRIANGLES_MULTIPLAYER
 const MIN_SOLID_PX: int = 24
 
 const VALID_PLACES: PackedStringArray = ["floor", "surface", "wall", "rug"]
@@ -138,6 +139,16 @@ static func validate(catalog: ValleyCatalog, args: Dictionary) -> Dictionary:
 	var merged_decl_lights: Array = clean_decl_lights.duplicate(true)
 	if merged_decl_lights.is_empty() and not clean_lights.is_empty():
 		merged_decl_lights = clean_lights.duplicate(true)
+	var raw_decl_sockets: Array = (bp_in.get("declarative_sockets", []) as Array).duplicate(true) if bp_in.get("declarative_sockets") is Array else []
+	var raw_sockets_in: Array = (bp_in.get("sockets", []) as Array).duplicate(true) if bp_in.get("sockets") is Array else []
+	var merged_decl_sockets: Array = raw_decl_sockets.duplicate(true)
+	if merged_decl_sockets.is_empty() and not raw_sockets_in.is_empty():
+		merged_decl_sockets = raw_sockets_in.duplicate(true)
+	var raw_decl_planes: Array = (bp_in.get("declarative_surface_planes", []) as Array).duplicate(true) if bp_in.get("declarative_surface_planes") is Array else []
+	var raw_planes_in: Array = (bp_in.get("surface_planes", []) as Array).duplicate(true) if bp_in.get("surface_planes") is Array else []
+	var merged_surface_planes: Array = raw_decl_planes.duplicate(true)
+	if merged_surface_planes.is_empty() and not raw_planes_in.is_empty():
+		merged_surface_planes = raw_planes_in.duplicate(true)
 	var clean_bp := {
 		"name": disp_name,
 		"category": "ugc_procedural",
@@ -152,9 +163,10 @@ static func validate(catalog: ValleyCatalog, args: Dictionary) -> Dictionary:
 		"params": (bp_in.get("params", {}) as Dictionary).duplicate(true) if bp_in.get("params") is Dictionary else {},
 		"lights": clean_lights,
 		"declarative_lights": merged_decl_lights,
-		"declarative_sockets": (bp_in.get("declarative_sockets", []) as Array).duplicate(true) if bp_in.get("declarative_sockets") is Array else [],
-		"sockets": (bp_in.get("sockets", []) as Array).duplicate(true) if bp_in.get("sockets") is Array else [],
-		"surface_planes": (bp_in.get("surface_planes", []) as Array).duplicate(true) if bp_in.get("surface_planes") is Array else [],
+		"declarative_sockets": merged_decl_sockets,
+		"sockets": raw_sockets_in if not raw_sockets_in.is_empty() else merged_decl_sockets.duplicate(true),
+		"surface_planes": merged_surface_planes,
+		"declarative_surface_planes": merged_surface_planes.duplicate(true),
 		"is_surface_host": tags_clean.has("table"),
 		"place": place,
 		"fp": [w2, d2],
@@ -188,6 +200,10 @@ static func validate(catalog: ValleyCatalog, args: Dictionary) -> Dictionary:
 	clean_bp["archetype"] = "ugc_primitive_assembly"
 	clean_bp["pixel_guard"] = true
 	clean_bp["declarative_lights"] = merged_decl_lights
+	clean_bp["declarative_sockets"] = merged_decl_sockets
+	clean_bp["sockets"] = raw_sockets_in if not raw_sockets_in.is_empty() else merged_decl_sockets.duplicate(true)
+	clean_bp["surface_planes"] = merged_surface_planes
+	clean_bp["declarative_surface_planes"] = merged_surface_planes.duplicate(true)
 	var bp_hash := IsleSaveScript.canonical_checksum(clean_bp)
 
 	# S4: Native lint_blueprint (geometry expansion, triangles, subpixel warnings, unknown ramps)
@@ -216,40 +232,40 @@ static func validate(catalog: ValleyCatalog, args: Dictionary) -> Dictionary:
 		return {"ok": false, "reason": "ugc_out_of_bounds", "aabb": aabb_d}
 	if min_v.y < -0.02:
 		return {"ok": false, "reason": "ugc_out_of_bounds", "aabb": aabb_d}
-	if place == "floor" and sz_v.y > 2.6:
+	if place == "floor" and (sz_v.y > 2.6 or max_v.y > 2.62):
 		return {"ok": false, "reason": "ugc_out_of_bounds", "aabb": aabb_d}
-	if place == "surface" and sz_v.y > 1.2:
+	if place == "surface" and (sz_v.y > 1.2 or max_v.y > 1.22):
 		return {"ok": false, "reason": "ugc_out_of_bounds", "aabb": aabb_d}
-	if place == "wall" and sz_v.z > 0.55:
+	if place == "rug" and (sz_v.y > 0.12 or max_v.y > 0.12):
+		return {"ok": false, "reason": "ugc_out_of_bounds", "aabb": aabb_d}
+	if place == "wall" and (sz_v.z > 0.55 or sz_v.y > 2.2 or max_v.y > 2.22):
 		return {"ok": false, "reason": "ugc_out_of_bounds", "aabb": aabb_d}
 
-	# S6: Tag contracts (seat, table, light)
+	# S6: Tag contracts strictly asserted against expanded build_ugc_package output!
 	var pkg: Dictionary = _ugc_builder().build_ugc_package(catalog, clean_bp, int(clean_bp["default_seed"]))
 	if tags_clean.has("seat"):
 		var has_seat := false
-		for sk_arr in [pkg.get("sockets", []), clean_bp.get("sockets", []), clean_bp.get("declarative_sockets", [])]:
-			if sk_arr is Array:
-				for sv in (sk_arr as Array):
-					if sv is Dictionary and String((sv as Dictionary).get("type", "")) == "seat":
-						has_seat = true; break
+		var sk_pkg: Variant = pkg.get("sockets", [])
+		if sk_pkg is Array:
+			for sv in (sk_pkg as Array):
+				if sv is Dictionary and String((sv as Dictionary).get("type", "")) == "seat":
+					has_seat = true
+					break
 		if not has_seat:
 			return {"ok": false, "reason": "ugc_tag_contract", "detail": "seat_requires_seat_socket"}
 	if tags_clean.has("table"):
-		var has_surf := false
-		var sp_pkg: Array = pkg.get("surface_planes", []) as Array
-		var sp_bp: Array = clean_bp.get("surface_planes", []) as Array
-		if not sp_pkg.is_empty() or not sp_bp.is_empty():
-			has_surf = true
-		if not has_surf:
+		var sp_pkg: Variant = pkg.get("surface_planes", [])
+		if not (sp_pkg is Array) or (sp_pkg as Array).is_empty():
 			return {"ok": false, "reason": "ugc_tag_contract", "detail": "table_requires_surface_plane"}
 	if tags_clean.has("light"):
-		if clean_lights.is_empty() and clean_decl_lights.is_empty():
+		var lt_pkg: Variant = pkg.get("lights", [])
+		if not (lt_pkg is Array) or (lt_pkg as Array).is_empty():
 			return {"ok": false, "reason": "ugc_tag_contract", "detail": "light_requires_light_def"}
 
-	# S7: Pure CPU 32x32 isometric preview rasterizer — ZERO pure black & >= 24 solid pixels!
+	# S7: Pure CPU 32x32 isometric preview rasterizer — assert PRE-FINALIZE raw pixels (ZERO pure black & >= 24 solid pixels)!
 	var prev: Dictionary = _ugc_builder().rasterize_32x32_preview(catalog, clean_bp, int(clean_bp["default_seed"]))
-	var solid_px := int(prev.get("solid_px", 0))
-	var pure_black_px := _count_preview_pure_black(prev)
+	var solid_px := int(prev.get("raw_solid_px", prev.get("solid_px", 0)))
+	var pure_black_px := int(prev.get("raw_pure_black_px", _count_preview_pure_black(prev)))
 	if pure_black_px > 0 or solid_px < MIN_SOLID_PX:
 		return {"ok": false, "reason": "ugc_pure_black", "pure_black_px": pure_black_px, "solid_px": solid_px}
 

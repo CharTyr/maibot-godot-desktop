@@ -47,6 +47,10 @@ func setup(p_catalog: ValleyCatalog) -> void:
 		window_shaft_mat.render_priority = 4
 
 
+func clear_scene() -> void:
+	reset_mirror_state()
+
+
 func reset_mirror_state() -> void:
 	outdoor_biome = "meadow_summer"
 	transient_weather_base = ""

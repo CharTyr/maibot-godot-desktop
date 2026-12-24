@@ -226,14 +226,96 @@ var _fish_charge_target: Vector3 = Vector3.ZERO
 var _fish_charge_dist_m: float = 2.0
 var _fish_charge_valid: bool = false
 
+# Cached typed host refs populated once in boot() (eliminates per-frame get/has_method/call reflection)
+var _host_weather_system: ValleyWeatherSystem = null
+var _host_nature: Node = null
+var _host_fauna: Node = null
+var _host_fauna_can_set_cam: bool = false
+var _host_catalog: ValleyCatalog = null
+var _host_pixel_cam: Camera3D = null
+
+# Dirty-key caches for idle 60 Hz context prompt scans
+var _ctx_prompt_sig: String = ""
+var _ctx_prompt_refresh_acc: float = 0.0
+var _indoor_ctx_prompt_sig: String = ""
+var _indoor_ctx_prompt_refresh_acc: float = 0.0
+
 const FISH_CAST_MIN_M: float = 1.95
 const FISH_CAST_MAX_M: float = 8.40
 const FISH_CHARGE_RATE_UP: float = 0.95
 const FISH_CHARGE_RATE_BOUNCE: float = 0.78
 
 
+func _cache_host_refs(p_game: Node) -> void:
+	_host_weather_system = null
+	_host_nature = null
+	_host_fauna = null
+	_host_fauna_can_set_cam = false
+	_host_catalog = null
+	_host_pixel_cam = null
+	if p_game == null:
+		return
+	var ws_v: Variant = p_game.get("weather_system")
+	if ws_v is ValleyWeatherSystem:
+		_host_weather_system = ws_v as ValleyWeatherSystem
+	var nat_v: Variant = p_game.get("nature")
+	if nat_v is Node:
+		_host_nature = nat_v as Node
+		var fau_v: Variant = _host_nature.get("fauna")
+		if fau_v is Node:
+			_host_fauna = fau_v as Node
+			_host_fauna_can_set_cam = _host_fauna.has_method("set_camera_angles")
+	var cat_v: Variant = p_game.get("catalog")
+	if cat_v is ValleyCatalog:
+		_host_catalog = cat_v as ValleyCatalog
+	var cam_v: Variant = p_game.get("pixel_cam")
+	if cam_v is Camera3D:
+		_host_pixel_cam = cam_v as Camera3D
+
+
+func get_turbo_frame_sig() -> int:
+	var h: int = 0
+	if player_actor != null and is_instance_valid(player_actor):
+		var pap: Vector3 = player_actor.global_position
+		h = (h * 33) ^ int(roundf(pap.x * 16.0)) ^ (int(roundf(pap.y * 16.0)) * 7) ^ (int(roundf(pap.z * 16.0)) * 19)
+		if not player_actor._tool_action_kind.is_empty():
+			h = (h * 33) ^ int(roundf(player_actor._tool_action_t * 60.0))
+	if world_props != null:
+		for nid_k in world_props._npc_actors:
+			var n_act: Variant = world_props._npc_actors[nid_k]
+			if is_instance_valid(n_act):
+				var nap: Vector3 = (n_act as Node3D).global_position
+				h = (h * 33) ^ int(roundf(nap.x * 16.0)) ^ (int(roundf(nap.z * 16.0)) * 19)
+	if interior_stage != null and interior_stage.is_active:
+		for in_k in interior_stage._indoor_npc_actors:
+			var in_act: Variant = interior_stage._indoor_npc_actors[in_k]
+			if is_instance_valid(in_act):
+				var iap: Vector3 = (in_act as Node3D).global_position
+				h = (h * 33) ^ int(roundf(iap.x * 16.0)) ^ (int(roundf(iap.z * 16.0)) * 19)
+	return h
+
+
+func has_live_turbo_fx() -> bool:
+	if _fell_seq_active or _fish_charge_active:
+		return true
+	if player_actor != null and is_instance_valid(player_actor) and not player_actor._tool_action_kind.is_empty():
+		return true
+	if player_controller != null and player_controller.is_moving():
+		return true
+	if ui_root != null:
+		if ui_root.is_modal_open("decor_ui") or ui_root.is_modal_open("outdoor_decor_ui"):
+			return true
+	if world_props != null:
+		if not world_props._drop_arcs.is_empty() or not world_props._action_puffs.is_empty():
+			return true
+		if world_props._m8_fireworks_root != null:
+			return true
+	return false
+
+
 func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_save_root: String = "") -> Dictionary:
 	game = p_game
+	_cache_host_refs(p_game)
 	_custom_save_root = p_custom_save_root
 	lighting_preview = ValleyLightingPreviewScript.new()
 	db = IsleContentDBScript.new()
@@ -791,6 +873,8 @@ func _on_session_world_imported() -> void:
 			db.npcs[IsleVillagersScript.MANAGER_ID]["name"] = villagers.manager_name
 	_refresh_player_closet_appearance()
 	_sync_almanac_context()
+	_ctx_prompt_sig = ""
+	_indoor_ctx_prompt_sig = ""
 
 
 func _on_session_world_rolled_back() -> void:
@@ -807,6 +891,8 @@ func _on_session_world_rolled_back() -> void:
 			db.npcs[IsleVillagersScript.MANAGER_ID]["name"] = villagers.manager_name
 	_refresh_player_closet_appearance()
 	_sync_almanac_context()
+	_ctx_prompt_sig = ""
+	_indoor_ctx_prompt_sig = ""
 
 
 func _tag_fruit_trees(fruit_id: String) -> void:
@@ -842,9 +928,17 @@ class _ModuleAdapter extends RefCounted:
 		return target.call("to_dict") as Dictionary
 	func import_state(d: Dictionary) -> void:
 		target.call("from_dict", d)
-	func reset_fresh() -> void:
+	func reset_fresh(p_seed: int = 0) -> void:
 		if target.has_method("reset_fresh"):
-			target.call("reset_fresh")
+			var argc := 0
+			for ml in target.get_method_list():
+				if String(ml.get("name", "")) == "reset_fresh":
+					argc = (ml.get("args", []) as Array).size()
+					break
+			if argc >= 1:
+				target.call("reset_fresh", p_seed)
+			else:
+				target.call("reset_fresh")
 		else:
 			target.call("from_dict", {})
 	func validate_state() -> Array[String]:
@@ -3799,7 +3893,7 @@ func _process(delta: float) -> void:
 			interior_stage.tick(delta)
 			if interior_stage.has_method("tick_lighting"):
 				interior_stage.call("tick_lighting", _get_effective_isle_render_hour())
-			_update_indoor_context_prompt()
+			_update_indoor_context_prompt(delta)
 			_tick_indoor_jukebox_audio(delta)
 			_tick_cabin_indoor_partner_micro_life(delta)
 			_tick_home_visiting_partner_micro_life(delta)
@@ -3812,14 +3906,15 @@ func _process(delta: float) -> void:
 			ui_root.hud.player_cell = pc
 			ui_root.hud.player_moving = player_controller != null and player_controller.is_moving()
 			var amap_tick := _active_outdoor_map()
+			var eq_frame: Dictionary = IsleToolRingScript.get_equipped_tool_info(pockets, db) if (pockets != null and db != null) else {}
+			var eq_frame_kind: String = String(eq_frame.get("tool_kind", ""))
 			if player_controller != null:
 				player_controller.rod_hold_enabled = _can_hold_charge_fishing_rod()
-				var eq_nav_kind := String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", "")) if (pockets != null and db != null) else ""
 				player_controller.allow_vault_nav = (
 					not _startup_select_mode
 					and not _is_player_resting()
 					and (swim_state == null or not swim_state.is_in_water())
-					and eq_nav_kind == "vault_pole"
+					and eq_frame_kind == "vault_pole"
 				)
 			# Authentic ACNH fishing: running right by water startles shadows; tick shadows & bobber while unblocked!
 			if fishing != null and not blocked:
@@ -3859,7 +3954,7 @@ func _process(delta: float) -> void:
 					player_actor.set_fishing_motion_phase("escaped", fishing.cast_bobber_pos)
 					_play_world_foley("water_plop")
 			if bugs != null and not blocked:
-				var eq_net := String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", "")) == "net"
+				var eq_net := (eq_frame_kind == "net")
 				var b_tick := bugs.tick_bugs(
 					_live_time_s,
 					delta,
@@ -3908,7 +4003,7 @@ func _process(delta: float) -> void:
 				autonomy.tick(delta, villagers, world_props, tile_map, int(dt_live.get("hour", 10)), clock.get_current_day_key(), session.world_seed, tile_nav, player_actor, db, cat_aut)
 				_tick_partner_fourth_wall_camera(delta, false)
 			_sync_ground_actor_contacts(delta)
-			_update_context_prompt(pc)
+			_update_context_prompt(pc, delta, eq_frame)
 	if _is_booted and not _startup_select_mode and session != null and session.dirty_unflushed:
 		var flush_wait: float = AUTOSAVE_FLUSH_INTERVAL_S
 		if _autosave_fail_streak > 0:
@@ -4031,10 +4126,33 @@ func _on_nearby_entry_selected(index: int, anchor_screen_pos: Vector2) -> void:
 		_dispatch_rimworld_action(act0)
 
 
-func _update_context_prompt(pc: Vector2i) -> void:
+func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dictionary = {}) -> void:
 	if is_building_place_mode():
+		_ctx_prompt_sig = "bplace"
 		_push_nearby_entries([])
 		return
+	var p := player_actor.current_anchor_pos
+	var rest_mode := String(villagers.life.mode) if (villagers != null and villagers.life != null) else "awake"
+	var swim_m := int(swim_state.mode) if swim_state != null else 0
+	var cast_st := String(fishing.cast_state) if fishing != null else "idle"
+	var fdir_chk := _get_facing_cell_dir()
+	var w_rev := int(session.world_revision) if session != null else 0
+	var eq_slot := int(pockets.equipped_slot) if pockets != null else -1
+	var stam_c := int(stamina.current) if stamina != null else 0
+	var on_tour_k := 1 if (mystery_tour != null and mystery_tour.is_active) else 0
+	var tf_on := 1 if (terraforming != null and terraforming.helmet_on) else 0
+	var dlg_on := 1 if (ui_root != null and ui_root.dialogue != null and ui_root.dialogue.is_open) else 0
+	var ctx_sig := "%d:%d|%d:%d|%d|%d|%s|%d|%d|%d|%s|%s|%d|%d|%d" % [
+		int(roundf(p.x * 5.0)), int(roundf(p.z * 5.0)),
+		fdir_chk.x, fdir_chk.y,
+		w_rev, eq_slot, cast_st, stam_c, _active_meteor_idx,
+		swim_m, rest_mode, onboarding.phase, on_tour_k, tf_on, dlg_on,
+	]
+	_ctx_prompt_refresh_acc += delta_s
+	if ctx_sig == _ctx_prompt_sig and _ctx_prompt_refresh_acc < 0.15:
+		return
+	_ctx_prompt_sig = ctx_sig
+	_ctx_prompt_refresh_acc = 0.0
 	if _is_player_resting():
 		var wk_lbl := "唤醒" if String(villagers.life.mode) == "sleep" else "起身"
 		var wk_act := {"kind": "wake_from_rest", "label": wk_lbl, "icon": "sun", "immediate": true}
@@ -4053,7 +4171,6 @@ func _update_context_prompt(pc: Vector2i) -> void:
 		world_props.hide_partner_cabin_ghost()
 
 	var entries: Array[Dictionary] = []
-	var p := player_actor.current_anchor_pos
 	var p2 := Vector2(p.x, p.z)
 
 	# 00. Swimming mode prompts (otter trade / climb ashore / dive — all applicable buttons shown!)
@@ -4083,7 +4200,7 @@ func _update_context_prompt(pc: Vector2i) -> void:
 
 	var amap := _active_outdoor_map()
 	var on_tour := (mystery_tour != null and mystery_tour.is_active)
-	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
+	var eq := eq_cached if not eq_cached.is_empty() else IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	var eq_kind := String(eq.get("tool_kind", ""))
 	var fdir := _get_facing_cell_dir()
 	var p_h := amap.get_height(pc.x, pc.y) if (amap != null and amap.in_bounds(pc.x, pc.y)) else 0
@@ -7411,6 +7528,8 @@ func exit_interior() -> Dictionary:
 
 
 func _on_interior_changed(active: bool, _site_id: String, _room_id: String) -> void:
+	_ctx_prompt_sig = ""
+	_indoor_ctx_prompt_sig = ""
 	if ui_root == null:
 		return
 	ui_root.hud.in_interior = active
@@ -7421,10 +7540,24 @@ func _on_interior_changed(active: bool, _site_id: String, _room_id: String) -> v
 	ui_root.hud.queue_redraw()
 
 
-func _update_indoor_context_prompt() -> void:
+func _update_indoor_context_prompt(delta_s: float = 0.016) -> void:
 	if interior_stage == null or not interior_stage.is_active or player_actor == null or ui_root == null:
 		return
-	if ui_root.is_modal_open("decor_ui"):
+	var dec_open := ui_root.is_modal_open("decor_ui")
+	var p := player_actor.current_anchor_pos
+	var rest_in := String(villagers.life.mode) if (villagers != null and villagers.life != null) else "awake"
+	var w_rev_in := int(session.world_revision) if session != null else 0
+	var in_sig := "%d:%d|%s|%s|%d|%d|%s|%d" % [
+		int(roundf(p.x * 6.0)), int(roundf(p.z * 6.0)),
+		interior_stage.site_id, interior_stage.room_id,
+		w_rev_in, 1 if dec_open else 0, rest_in, 1 if _indoor_seated else 0,
+	]
+	_indoor_ctx_prompt_refresh_acc += delta_s
+	if in_sig == _indoor_ctx_prompt_sig and _indoor_ctx_prompt_refresh_acc < 0.15:
+		return
+	_indoor_ctx_prompt_sig = in_sig
+	_indoor_ctx_prompt_refresh_acc = 0.0
+	if dec_open:
 		_push_nearby_entries([])
 		return
 	if _is_player_resting():
@@ -7432,7 +7565,6 @@ func _update_indoor_context_prompt() -> void:
 		var wk_in_act := {"kind": "wake_from_rest", "label": wk_in_lbl, "icon": "sun", "immediate": true}
 		_push_nearby_entries([_make_nearby_entry("wake_from_rest", wk_in_lbl, [wk_in_act], 0.0, 0, "sun", wk_in_lbl, wk_in_act)])
 		return
-	var p := player_actor.current_anchor_pos
 	var p2 := Vector2(p.x, p.z)
 	var entries: Array[Dictionary] = []
 
@@ -9230,6 +9362,14 @@ func shutdown_kernel() -> void:
 	player_actor = null
 	terrain_chunks = null
 	world_props = null
+	_host_weather_system = null
+	_host_nature = null
+	_host_fauna = null
+	_host_fauna_can_set_cam = false
+	_host_catalog = null
+	_host_pixel_cam = null
+	_ctx_prompt_sig = ""
+	_indoor_ctx_prompt_sig = ""
 
 
 func _exit_tree() -> void:
@@ -9237,6 +9377,8 @@ func _exit_tree() -> void:
 
 
 func _on_transaction_committed(op_name: String, _world_rev: int) -> void:
+	_ctx_prompt_sig = ""
+	_indoor_ctx_prompt_sig = ""
 	if not _is_booted or _startup_select_mode:
 		return
 	_sync_nook_miles_context(false)
@@ -12437,27 +12579,21 @@ func _tick_live_atmosphere_and_shaders(delta: float) -> void:
 		var listen_p := camera_rig.locked_target_pos if (camera_rig != null and not is_in) else (player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO)
 		world_props.set_listener_world_pos(listen_p)
 	if game != null:
-		var ws: Variant = game.get("weather_system")
-		var pitch_d := float(game.get("cam_pitch_deg")) if game.get("cam_pitch_deg") != null else -28.5
-		var yaw_d := float(game.get("cam_yaw_deg")) if game.get("cam_yaw_deg") != null else 0.0
+		var pitch_d := float(game.cam_pitch_deg) if ("cam_pitch_deg" in game) else -28.5
+		var yaw_d := float(game.cam_yaw_deg) if ("cam_yaw_deg" in game) else 0.0
 		var focus_p := Vector3.ZERO
 		if not is_in:
 			if camera_rig != null:
 				focus_p = camera_rig.locked_target_pos
 			elif player_actor != null:
 				focus_p = player_actor.current_anchor_pos
-		if ws != null:
-			if ws.has_method("set_focus_origin"):
-				ws.call("set_focus_origin", focus_p)
-			if ws.has_method("set_camera_angles"):
-				ws.call("set_camera_angles", pitch_d, yaw_d)
-		var nat: Variant = game.get("nature")
-		if nat != null:
-			var fauna_v: Variant = nat.get("fauna")
-			if fauna_v != null and fauna_v.has_method("set_camera_angles"):
-				fauna_v.call("set_camera_angles", pitch_d, yaw_d)
-		var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog
-		var cam: Camera3D = game.get("pixel_cam") as Camera3D
+		if _host_weather_system != null and is_instance_valid(_host_weather_system):
+			_host_weather_system.set_focus_origin(focus_p)
+			_host_weather_system.set_camera_angles(pitch_d, yaw_d)
+		if _host_fauna != null and is_instance_valid(_host_fauna) and _host_fauna_can_set_cam:
+			_host_fauna.call("set_camera_angles", pitch_d, yaw_d)
+		var cat: ValleyCatalog = _host_catalog
+		var cam: Camera3D = _host_pixel_cam if is_instance_valid(_host_pixel_cam) else null
 		if cat != null and player_actor != null:
 			var cam_open: bool = (ui_root != null and ui_root.is_modal_open("camera_mode")) or checkin_open
 			var cam_fwd := (-cam.global_basis.z) if cam != null else Vector3(0.0, -0.47, -0.88)
@@ -12468,17 +12604,19 @@ func _tick_live_atmosphere_and_shaders(delta: float) -> void:
 			if not cam_open:
 				if in_decor_open:
 					want_xray = true
-					if ui_root.decor_ui.get("_cand_world_pos") is Vector3:
-						xray_focus = ui_root.decor_ui.get("_cand_world_pos") as Vector3
+					var df_v: Variant = ui_root.decor_ui.call("get_xray_focus_world") if ui_root.decor_ui.has_method("get_xray_focus_world") else ui_root.decor_ui.get("_cand_world_pos")
+					if df_v is Vector3:
+						xray_focus = df_v as Vector3
 				elif out_decor_open:
 					want_xray = true
-					if ui_root.outdoor_decor_ui.get("_cand_world_pos") is Vector3:
-						xray_focus = ui_root.outdoor_decor_ui.get("_cand_world_pos") as Vector3
+					var odf_v: Variant = ui_root.outdoor_decor_ui.call("get_xray_focus_world") if ui_root.outdoor_decor_ui.has_method("get_xray_focus_world") else ui_root.outdoor_decor_ui.get("_cand_world_pos")
+					if odf_v is Vector3:
+						xray_focus = odf_v as Vector3
 				elif not is_in:
 					want_xray = _is_point_occluded_by_outdoor_tall_prop(player_actor.current_anchor_pos)
 			cat.update_xray_cutaway(want_xray, xray_focus, cam_fwd, 2.05, xray_focus.y)
 			player_actor.set_occlusion_hint(not is_in)
-		if cam != null and cam.get_viewport() != null:
+		if cam != null and cam.get_viewport() != null and (ui_root == null or ui_root.world_bubble_overlay == null):
 			var bub_actors: Array = []
 			if player_actor != null and is_instance_valid(player_actor) and player_actor.bubble_mi != null and player_actor.bubble_mi.visible and player_actor.bubble_mi.mesh != null:
 				bub_actors.append(player_actor)
@@ -12492,7 +12630,7 @@ func _tick_live_atmosphere_and_shaders(delta: float) -> void:
 					var na_i := interior_stage._indoor_npc_actors[nid_i] as ValleyResidentActor
 					if na_i != null and is_instance_valid(na_i) and na_i.bubble_mi != null and na_i.bubble_mi.visible and na_i.bubble_mi.mesh != null:
 						bub_actors.append(na_i)
-			if not bub_actors.is_empty() and (ui_root == null or ui_root.world_bubble_overlay == null):
+			if not bub_actors.is_empty():
 				BubbleLayoutScript.place(bub_actors, cam)
 	_atmos_sync_acc += delta
 	if _atmos_sync_acc >= 0.85:

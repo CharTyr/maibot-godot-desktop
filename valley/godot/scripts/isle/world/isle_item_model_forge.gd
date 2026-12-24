@@ -106,10 +106,62 @@ const HOT_STEAM_DISH_IDS: Array[String] = [
 	"dish_acorn_herb_tea",
 	"dish_seafood_chowder",
 	"dish_pan_seared_fillet",
+	"dish_kelp_dashi",
+	"dish_lake_lotus_stew",
+	"dish_chanterelle_risotto",
+	"dish_pumpkin_gnocchi",
+	"dish_rose_floral_tea",
+	"dish_mum_herbal_tea",
+	"dish_hyacinth_bloom_tea",
+	"dish_valley_surf_turf_pie",
 	"furn_harvest_casserole",
 	"furn_nye_noodles",
 	"furn_spring_dumpling_platter",
 ]
+
+const HABITAT_CRITTER_BOUNDS := {
+	"furn_aquarium_tabletop": AABB(Vector3(-0.35, 0.14, -0.14), Vector3(0.70, 0.25, 0.28)),
+	"furn_aquarium_panorama": AABB(Vector3(-0.76, 0.68, -0.28), Vector3(1.52, 0.48, 0.56)),
+	"furn_terrarium_dome": AABB(Vector3(-0.26, 0.16, -0.26), Vector3(0.52, 0.40, 0.52)),
+	"furn_terrarium_conservatory": AABB(Vector3(-0.74, 0.62, -0.28), Vector3(1.48, 0.56, 0.56)),
+	"furn_outdoor_koi_basin": AABB(Vector3(-0.58, 0.18, -0.58), Vector3(1.16, 0.18, 1.16)),
+	"furn_fish_cooler": AABB(Vector3(-0.28, 0.12, -0.16), Vector3(0.56, 0.22, 0.32)),
+	"furn_artisanal_bug_cage": AABB(Vector3(-0.22, 0.14, -0.20), Vector3(0.44, 0.32, 0.40)),
+}
+
+const GALLERY_PLINTH_EXHIBIT_OFFSET := Vector3(0.0, 0.86, 0.0)
+
+
+static func get_habitat_critter_bounds(target: Variant) -> AABB:
+	## Returns the interior local AABB for spawning swimming 2D fish or 3D critters inside a habitat.
+	## Accepts either a built habitat Node3D (checking CritterBounds) or a habitat item_id String.
+	if target is Node3D:
+		var n3 := target as Node3D
+		if n3.has_meta("critter_bounds_aabb"):
+			return n3.get_meta("critter_bounds_aabb") as AABB
+		var cb := n3.get_node_or_null("CritterBounds") as Node3D
+		if cb != null and cb.has_meta("bounds_aabb"):
+			return cb.get_meta("bounds_aabb") as AABB
+		var hid := String(n3.get_meta("habitat_item_id", ""))
+		if HABITAT_CRITTER_BOUNDS.has(hid):
+			return HABITAT_CRITTER_BOUNDS[hid] as AABB
+	elif target is String:
+		var sid := String(target)
+		if HABITAT_CRITTER_BOUNDS.has(sid):
+			return HABITAT_CRITTER_BOUNDS[sid] as AABB
+	return AABB(Vector3(-0.24, 0.14, -0.14), Vector3(0.48, 0.24, 0.28))
+
+
+static func get_exhibit_anchor_offset(target: Variant) -> Vector3:
+	## Returns the local mount point at the top surface of a gallery plinth (or ExhibitAnchor child).
+	if target is Node3D:
+		var n3 := target as Node3D
+		var ea := n3.get_node_or_null("ExhibitAnchor") as Node3D
+		if ea != null:
+			return ea.position
+		if n3.has_meta("exhibit_surface_y"):
+			return Vector3(0.0, float(n3.get_meta("exhibit_surface_y", GALLERY_PLINTH_EXHIBIT_OFFSET.y)), 0.0)
+	return GALLERY_PLINTH_EXHIBIT_OFFSET
 
 const CURATED_CATALOG_UPGRADES := {
 	# Cooked dishes & ingredients (.glb dish plates + flour sacks; hot dishes also receive steam wisps!)
@@ -467,6 +519,15 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	# 1.8 Bespoke sculpted overrides that take priority over legacy generic block_id mappings
 	if item_id == "rug_clover_round" and SeasonalForgeScript.try_build_item(root, item_id):
 		return root
+	if item_id in ["furn_keepsake_photo_frame", "furn_keepsake_wall_frame"]:
+		_build_keepsake_frame(root, item_id)
+		return root
+	if item_id in ["furn_aquarium_tabletop", "furn_aquarium_panorama", "furn_terrarium_dome", "furn_terrarium_conservatory", "furn_outdoor_koi_basin"]:
+		_build_habitat_enclosure(root, item_id, item_meta)
+		return root
+	if item_id == "furn_gallery_plinth":
+		_build_gallery_plinth(root)
+		return root
 
 	# 2. REAL handcrafted palette-ramped .glb / UGC assets from block_catalog.json FIRST!
 	if catalog != null and not idef.is_empty():
@@ -634,6 +695,10 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			_build_nautical_furniture(root, item_id)
 		"furn_mushroom_lamp", "furn_pinecone_lantern", "furn_moss_stepping_stones", "furn_driftwood_bench", "furn_lakeside_creel", "furn_firewood_rack":
 			_build_lake_furniture(root, item_id, catalog)
+		"furn_lake_creel":
+			_build_lake_creel(root)
+		"tour_snorkel_rack":
+			_build_tour_snorkel_rack(root)
 		"ing_fresh_fish_fillet", "ing_fresh_seafood_meat", "spoiled_food", "compost_mulch", "furn_retro_fridge":
 			_build_ecology_item(root, item_id, catalog)
 		"furn_tailor_sewing_table", "furn_tailor_garment_rack", "furn_tailor_fitting_curtain", "furn_tailor_sewing", "furn_tailor_rack", "furn_tailor_mannequin", "furn_tailor_booth":
@@ -2115,7 +2180,9 @@ static func _build_food_prep_bag(root: Node3D, item_id: String) -> void:
 
 
 static func _build_cooked_dish(root: Node3D, item_id: String) -> void:
-	## Carbon §2.4: 13 sculptural plated dishes (zero flat decals, zero pure black!).
+	## Carbon §2.4 + G6: Sculptural plated regional & floral dishes (zero flat decals, zero pure black!).
+	if _try_build_g6_regional_dish(root, item_id):
+		return
 	# Ceramic plate or cast-iron skillet base
 	var is_pot := item_id in ["dish_carrot_potage", "dish_seafood_ajillo", "dish_veggie_curry", "dish_pine_mushroom_potage", "dish_seafood_chowder"]
 	var is_jar := item_id in ["dish_apple_jam", "dish_peach_jelly", "dish_acorn_herb_tea"]
@@ -2961,3 +3028,660 @@ static func _build_ecology_item(root: Node3D, item_id: String, catalog: ValleyCa
 			_add_m7_sphere_scaled(root, Vector3(0.28, 1.54, 0.402), 0.032, Vector3.ONE, Color("#92E8FA"), Vector3.ZERO, Color("#74D8EE"), 0.65)
 		"furn_garden_planter_box", "furn_terracotta_flowerpot":
 			IslePlant3DScript.build_botanical_furniture(root, item_id, catalog)
+
+
+# ==============================================================================
+# G4 Keepsake Frames, G5 Living Habitats, G6 Regional & Floral Dishes,
+# G7 Lake Creel & Tour Snorkel Rack, G10 Gallery Plinth
+# (Forward+ & gl_compatibility parity: direct mesh/quad geometry,
+#  translucent StandardMaterial3D glass, M1 warm color floor!)
+# ==============================================================================
+
+static func _make_glass_material(col: Color, rough: float = 0.14) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(
+		maxf(col.r, 0.16),
+		maxf(col.g, 0.14),
+		maxf(col.b, 0.14),
+		clampf(col.a, 0.16, 0.65)
+	)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.roughness = clampf(rough, 0.08, 0.24)
+	mat.metallic = 0.06
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	mat.cull_mode = BaseMaterial3D.CULL_BACK
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
+	return mat
+
+
+static func _add_glass_box(parent: Node3D, pos: Vector3, sz: Vector3, col: Color, rot_deg: Vector3 = Vector3.ZERO, rough: float = 0.14, node_name: String = "GlassPanel") -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	var bm := BoxMesh.new()
+	bm.size = sz
+	mi.mesh = bm
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	mi.material_override = _make_glass_material(col, rough)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+
+static func _add_glass_cyl(parent: Node3D, pos: Vector3, r_top: float, r_bot: float, h: float, col: Color, segs: int = 16, rough: float = 0.14, node_name: String = "GlassCyl") -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	var cm := CylinderMesh.new()
+	cm.top_radius = r_top
+	cm.bottom_radius = r_bot
+	cm.height = h
+	cm.radial_segments = segs
+	mi.mesh = cm
+	mi.position = pos
+	mi.material_override = _make_glass_material(col, rough)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+
+static func _add_glass_sphere(parent: Node3D, pos: Vector3, r: float, sc: Vector3, col: Color, rough: float = 0.12, node_name: String = "GlassDome") -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	var sm := SphereMesh.new()
+	sm.radius = r
+	sm.height = r * 2.0
+	sm.radial_segments = 16
+	sm.rings = 10
+	mi.mesh = sm
+	mi.position = pos
+	mi.scale = sc
+	mi.material_override = _make_glass_material(col, rough)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+
+static func _build_photo_quad_node(quad_size: Vector2, pos: Vector3, rot_deg: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var pq := MeshInstance3D.new()
+	pq.name = "PhotoQuad"
+	var qm := QuadMesh.new()
+	qm.size = quad_size
+	pq.mesh = qm
+	pq.position = pos
+	pq.rotation_degrees = rot_deg
+	var pmat := StandardMaterial3D.new()
+	pmat.albedo_color = Color("#EFE5D2")
+	pmat.roughness = 0.72
+	pmat.metallic = 0.0
+	pmat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	pmat.cull_mode = BaseMaterial3D.CULL_BACK
+	pq.material_override = pmat
+	pq.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return pq
+
+
+static func _build_keepsake_frame(root: Node3D, item_id: String) -> void:
+	## G4 Keepsake Photo Frames: warm oak/linen Polaroid tabletop easel (1x1) & gallery wall frame (2x1).
+	## Always preserves a direct MeshInstance3D child named "PhotoQuad" (1.6:1 UV-mapped QuadMesh matching 128x80).
+	var oak_main := Color("#C99862")
+	var oak_dark := Color("#8D5F3D")
+	var oak_hi := Color("#E2BC8A")
+	var linen_mat := Color("#F6EFE0")
+	var linen_shade := Color("#E4D8C2")
+	var brass_c := Color("#E6C05E")
+
+	if item_id == "furn_keepsake_wall_frame":
+		# 2x1 horizontal gallery keepsake wall frame (~0.92m W x 0.62m H, centered at y=0.34 facing +Z)
+		# Back oak backing board + 4 mitered outer oak rails + archival cream linen mat + inner gold-oak fillet
+		_add_m7_petal_box(root, Vector3(0.0, 0.34, -0.012), Vector3(0.88, 0.58, 0.028), oak_dark)
+		_add_m7_petal_box(root, Vector3(0.0, 0.615, 0.008), Vector3(0.92, 0.055, 0.056), oak_main)
+		_add_m7_petal_box(root, Vector3(0.0, 0.065, 0.008), Vector3(0.92, 0.055, 0.056), oak_main)
+		_add_m7_petal_box(root, Vector3(-0.432, 0.34, 0.008), Vector3(0.056, 0.58, 0.056), oak_main)
+		_add_m7_petal_box(root, Vector3(0.432, 0.34, 0.008), Vector3(0.056, 0.58, 0.056), oak_main)
+		# Subtle beveled inner highlight rim
+		_add_m7_petal_box(root, Vector3(0.0, 0.586, 0.032), Vector3(0.82, 0.016, 0.016), oak_hi)
+		_add_m7_petal_box(root, Vector3(0.0, 0.094, 0.032), Vector3(0.82, 0.016, 0.016), oak_hi)
+		# Cream linen gallery mat + subtle inner recessed bevel + small brass gallery plaque at bottom center
+		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.018), Vector3(0.80, 0.50, 0.020), linen_mat)
+		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.029), Vector3(0.73, 0.464, 0.010), linen_shade)
+		_add_m7_petal_box(root, Vector3(0.0, 0.066, 0.040), Vector3(0.16, 0.032, 0.012), brass_c, Vector3.ZERO, Color(0.9, 0.75, 0.37, 0.0), 0.0, 0.45)
+		# Top brass hanging hardware accent
+		_add_m7_cyl(root, Vector3(-0.24, 0.652, -0.010), 0.016, 0.016, 0.024, brass_c, Vector3(90.0, 0.0, 0.0), 8, 0.45)
+		_add_m7_cyl(root, Vector3(0.24, 0.652, -0.010), 0.016, 0.016, 0.024, brass_c, Vector3(90.0, 0.0, 0.0), 8, 0.45)
+		SeasonalForgeScript.merge_static_primitives(root, "KeepsakeWallFrameMesh", false)
+		var pq_wall := _build_photo_quad_node(Vector2(0.704, 0.44), Vector3(0.0, 0.34, 0.042), Vector3.ZERO)
+		root.add_child(pq_wall)
+		root.set_meta("photo_quad", pq_wall)
+		root.set_meta("is_keepsake_frame", true)
+		root.set_meta("frame_kind", "wall")
+		return
+
+	# 1x1 Tabletop Polaroid oak/linen easel frame (~0.42m W x 0.41m H, tilted -12° back for isometric readability!)
+	# Grounded oak base rail + rear hinged easel strut
+	_add_m7_petal_box(root, Vector3(0.0, 0.022, 0.045), Vector3(0.42, 0.044, 0.11), oak_dark)
+	_add_m7_petal_box(root, Vector3(0.0, 0.048, 0.072), Vector3(0.40, 0.022, 0.036), oak_main)
+	_add_m7_petal_box(root, Vector3(0.0, 0.145, -0.088), Vector3(0.085, 0.28, 0.028), oak_dark, Vector3(24.0, 0.0, 0.0))
+	_add_m7_petal_box(root, Vector3(0.0, 0.016, -0.145), Vector3(0.11, 0.032, 0.06), oak_dark)
+	# Tilted Polaroid board + oak frame rails + wider Polaroid bottom linen chin
+	var tilt_deg := -12.0
+	var tilt_b := Basis.from_euler(Vector3(deg_to_rad(tilt_deg), 0.0, 0.0))
+	var board_c := Vector3(0.0, 0.228, 0.018)
+	var board_rot := Vector3(tilt_deg, 0.0, 0.0)
+	_add_m7_petal_box(root, board_c, Vector3(0.42, 0.36, 0.030), oak_main, board_rot)
+	# Crisp slightly proud oak outer edge trim
+	_add_m7_petal_box(root, board_c + tilt_b * Vector3(0.0, 0.172, 0.012), Vector3(0.43, 0.028, 0.028), oak_hi, board_rot)
+	_add_m7_petal_box(root, board_c + tilt_b * Vector3(0.0, -0.172, 0.012), Vector3(0.43, 0.028, 0.028), oak_hi, board_rot)
+	_add_m7_petal_box(root, board_c + tilt_b * Vector3(-0.202, 0.0, 0.012), Vector3(0.028, 0.36, 0.028), oak_main, board_rot)
+	_add_m7_petal_box(root, board_c + tilt_b * Vector3(0.202, 0.0, 0.012), Vector3(0.028, 0.36, 0.028), oak_main, board_rot)
+	# Warm cream Polaroid archival linen mat (extra thick chin below the photo!)
+	_add_m7_petal_box(root, board_c + tilt_b * Vector3(0.0, 0.0, 0.016), Vector3(0.368, 0.312, 0.012), linen_mat, board_rot)
+	_add_m7_petal_box(root, board_c + tilt_b * Vector3(0.0, -0.118, 0.023), Vector3(0.18, 0.016, 0.006), linen_shade, board_rot)
+	# Tiny brass keepsake corner pins on lower Polaroid chin
+	for sx in [-0.14, 0.14]:
+		_add_m7_cyl(root, board_c + tilt_b * Vector3(sx, -0.118, 0.025), 0.010, 0.010, 0.010, brass_c, Vector3(90.0 + tilt_deg, 0.0, 0.0), 8, 0.45)
+	SeasonalForgeScript.merge_static_primitives(root, "KeepsakePhotoFrameMesh", false)
+	# 1.6:1 QuadMesh (0.32m x 0.20m) positioned cleanly on the upper Polaroid window above the linen chin!
+	var pq_desk := _build_photo_quad_node(Vector2(0.32, 0.20), board_c + tilt_b * Vector3(0.0, 0.026, 0.028), board_rot)
+	root.add_child(pq_desk)
+	root.set_meta("photo_quad", pq_desk)
+	root.set_meta("is_keepsake_frame", true)
+	root.set_meta("frame_kind", "tabletop")
+
+
+static func _attach_habitat_critter_bounds(root: Node3D, item_id: String, habitat_kind: String, habitat_cap: int) -> Node3D:
+	var bounds: AABB = HABITAT_CRITTER_BOUNDS.get(item_id, AABB(Vector3(-0.24, 0.14, -0.14), Vector3(0.48, 0.24, 0.28))) as AABB
+	var cb := Node3D.new()
+	cb.name = "CritterBounds"
+	cb.position = Vector3.ZERO
+	cb.set_meta("bounds_aabb", bounds)
+	cb.set_meta("bounds_center", bounds.get_center())
+	cb.set_meta("bounds_size", bounds.size)
+	cb.set_meta("habitat_kind", habitat_kind)
+	cb.set_meta("habitat_cap", habitat_cap)
+	root.add_child(cb)
+	root.set_meta("critter_bounds", cb)
+	root.set_meta("critter_bounds_aabb", bounds)
+	root.set_meta("habitat_item_id", item_id)
+	root.set_meta("habitat_kind", habitat_kind)
+	root.set_meta("habitat_cap", habitat_cap)
+	return cb
+
+
+static func _build_habitat_enclosure(root: Node3D, item_id: String, item_meta: Dictionary = {}) -> void:
+	## G5 Living Habitats (5 enclosures): crisp wooden/stone frames + translucent StandardMaterial3D glass
+	## (TRANSPARENCY_ALPHA, roughness <= 0.25) + named CritterBounds container child!
+	var scape: Dictionary = {}
+	if item_meta.get("scape") is Dictionary:
+		scape = item_meta["scape"] as Dictionary
+	var light_mode := String(scape.get("lighting", "warm")).strip_edges().to_lower()
+	var flora_mode := String(scape.get("flora", "default")).strip_edges().to_lower()
+	var light_on := (light_mode != "off")
+	var strip_col := Color("#D8F0FA") if light_mode == "cool" else Color("#FFE6A8")
+	var strip_em := 0.55 if light_on else 0.0
+
+	var wood_walnut := Color("#6E4B38")
+	var wood_oak := Color("#B88552")
+	var wood_hi := Color("#D6A872")
+	var brass_c := Color("#DFB858")
+	var stone_light := Color("#C9C1B0")
+	var stone_mid := Color("#A49C8C")
+	var stone_dark := Color("#787268")
+	var sand_c := Color("#E2D2AE")
+	var moss_c := Color("#5F9456")
+	var moss_hi := Color("#7EB468")
+	var kelp_c := Color("#4A8C64") if flora_mode != "coral" else Color("#E48878")
+	var glass_aqua := Color(0.68, 0.90, 0.96, 0.24)
+	var glass_clear := Color(0.84, 0.94, 0.92, 0.22)
+	var water_surf := Color(0.54, 0.84, 0.92, 0.36)
+
+	match item_id:
+		"furn_aquarium_tabletop":
+			# 2x1 tabletop oak/walnut aquarium (~0.88m W x 0.44m D x 0.51m H)
+			_add_m7_petal_box(root, Vector3(0.0, 0.036, 0.0), Vector3(0.88, 0.072, 0.44), wood_walnut)
+			_add_m7_petal_box(root, Vector3(0.0, 0.078, 0.0), Vector3(0.84, 0.020, 0.40), wood_oak)
+			# Golden sand substrate, river pebbles, driftwood sprig & aquatic seagrass
+			_add_m7_petal_box(root, Vector3(0.0, 0.104, 0.0), Vector3(0.76, 0.038, 0.32), sand_c)
+			_add_m7_sphere_scaled(root, Vector3(-0.22, 0.132, -0.06), 0.055, Vector3(1.35, 0.65, 1.05), stone_mid)
+			_add_m7_sphere_scaled(root, Vector3(0.24, 0.128, 0.05), 0.044, Vector3(1.2, 0.6, 0.95), stone_light)
+			_add_m7_cyl(root, Vector3(-0.18, 0.19, -0.08), 0.016, 0.024, 0.18, Color("#886244"), Vector3(12.0, 0.0, -26.0), 7)
+			for fx_v in [-0.28, -0.22, 0.26, 0.31]:
+				var fx: float = float(fx_v)
+				_add_m7_petal_box(root, Vector3(fx, 0.21, -0.09), Vector3(0.024, 0.18, 0.016), kelp_c, Vector3(0.0, 18.0 * signf(fx), -8.0 * signf(fx)))
+			# Corner timber mullions + top oak hood rim + subtle emissive daylight tube
+			for sx in [-0.41, 0.41]:
+				for sz in [-0.19, 0.19]:
+					_add_m7_petal_box(root, Vector3(sx, 0.275, sz), Vector3(0.036, 0.39, 0.036), wood_walnut)
+			_add_m7_petal_box(root, Vector3(0.0, 0.482, 0.0), Vector3(0.88, 0.044, 0.44), wood_oak)
+			_add_m7_petal_box(root, Vector3(0.0, 0.456, 0.0), Vector3(0.64, 0.018, 0.045), strip_col, Vector3.ZERO, strip_col, strip_em)
+			SeasonalForgeScript.merge_static_primitives(root, "AquariumTabletopFrame", false)
+			# Translucent water surface + 4 crisp glass walls (TRANSPARENCY_ALPHA, roughness <= 0.25)
+			_add_glass_box(root, Vector3(0.0, 0.425, 0.0), Vector3(0.77, 0.010, 0.33), water_surf, Vector3.ZERO, 0.10, "WaterMeniscus")
+			_add_glass_box(root, Vector3(0.0, 0.275, 0.190), Vector3(0.79, 0.36, 0.012), glass_aqua, Vector3.ZERO, 0.14, "GlassFront")
+			_add_glass_box(root, Vector3(0.0, 0.275, -0.190), Vector3(0.79, 0.36, 0.012), glass_aqua, Vector3.ZERO, 0.14, "GlassBack")
+			_add_glass_box(root, Vector3(-0.410, 0.275, 0.0), Vector3(0.012, 0.36, 0.35), glass_aqua, Vector3.ZERO, 0.14, "GlassLeft")
+			_add_glass_box(root, Vector3(0.410, 0.275, 0.0), Vector3(0.012, 0.36, 0.35), glass_aqua, Vector3.ZERO, 0.14, "GlassRight")
+			_attach_habitat_critter_bounds(root, item_id, "aquarium", 3)
+
+		"furn_aquarium_panorama":
+			# 4x2 grand museum panorama aquarium on slatted walnut cabinet (~1.84m W x 0.86m D x 1.35m H)
+			_add_m7_petal_box(root, Vector3(0.0, 0.035, 0.0), Vector3(1.76, 0.070, 0.78), stone_dark)
+			_add_m7_petal_box(root, Vector3(0.0, 0.295, 0.0), Vector3(1.82, 0.45, 0.84), wood_walnut)
+			# 3 recessed front cabinet door panels + warm brass handles
+			for dx in [-0.56, 0.0, 0.56]:
+				_add_m7_petal_box(root, Vector3(dx, 0.295, 0.425), Vector3(0.48, 0.34, 0.025), wood_oak)
+				_add_m7_sphere_scaled(root, Vector3(dx + 0.16, 0.31, 0.448), 0.024, Vector3.ONE, brass_c, Vector3.ZERO, Color(0.88, 0.72, 0.35, 0.0), 0.0, 0.48)
+			_add_m7_petal_box(root, Vector3(0.0, 0.550, 0.0), Vector3(1.88, 0.062, 0.90), wood_hi)
+			# Aquascape bed: sand ripples, boulders, arching driftwood, kelp ribbons & reef coral accent
+			_add_m7_petal_box(root, Vector3(0.0, 0.605, 0.0), Vector3(1.70, 0.058, 0.72), sand_c)
+			_add_m7_sphere_scaled(root, Vector3(-0.56, 0.665, -0.14), 0.11, Vector3(1.35, 0.72, 1.05), stone_mid)
+			_add_m7_sphere_scaled(root, Vector3(0.48, 0.655, -0.10), 0.095, Vector3(1.25, 0.68, 1.0), stone_light)
+			_add_m7_cyl(root, Vector3(-0.32, 0.76, -0.14), 0.026, 0.044, 0.42, Color("#845D40"), Vector3(8.0, 0.0, -42.0), 8)
+			_add_m7_cyl(root, Vector3(0.56, 0.73, 0.10), 0.024, 0.032, 0.18, Color("#E48476"), Vector3(10.0, 0.0, 22.0), 8)
+			_add_m7_cyl(root, Vector3(0.62, 0.77, 0.08), 0.020, 0.026, 0.14, Color("#EE9E8C"), Vector3(-6.0, 0.0, -28.0), 8)
+			for kx_v in [-0.72, -0.64, -0.58, 0.62, 0.70]:
+				var kx: float = float(kx_v)
+				var kh := 0.34 if absf(kx) > 0.65 else 0.26
+				_add_m7_petal_box(root, Vector3(kx, 0.62 + kh * 0.5, -0.24), Vector3(0.040, kh, 0.022), kelp_c, Vector3(0.0, 14.0 * signf(kx), -6.0 * signf(kx)))
+			# Corner mullions + top walnut canopy + slim overhead daylight LED strip
+			for sx in [-0.88, 0.88]:
+				for sz in [-0.39, 0.39]:
+					_add_m7_petal_box(root, Vector3(sx, 0.93, sz), Vector3(0.052, 0.70, 0.052), wood_walnut)
+			_add_m7_petal_box(root, Vector3(0.0, 1.315, 0.0), Vector3(1.86, 0.072, 0.88), wood_walnut)
+			_add_m7_petal_box(root, Vector3(0.0, 1.272, 0.0), Vector3(1.42, 0.024, 0.065), strip_col, Vector3.ZERO, strip_col, strip_em)
+			SeasonalForgeScript.merge_static_primitives(root, "AquariumPanoramaFrame", false)
+			_add_glass_box(root, Vector3(0.0, 1.225, 0.0), Vector3(1.72, 0.014, 0.74), water_surf, Vector3.ZERO, 0.10, "WaterMeniscus")
+			_add_glass_box(root, Vector3(0.0, 0.93, 0.390), Vector3(1.72, 0.69, 0.014), glass_aqua, Vector3.ZERO, 0.14, "GlassFront")
+			_add_glass_box(root, Vector3(0.0, 0.93, -0.390), Vector3(1.72, 0.69, 0.014), glass_aqua, Vector3.ZERO, 0.14, "GlassBack")
+			_add_glass_box(root, Vector3(-0.880, 0.93, 0.0), Vector3(0.014, 0.69, 0.74), glass_aqua, Vector3.ZERO, 0.14, "GlassLeft")
+			_add_glass_box(root, Vector3(0.880, 0.93, 0.0), Vector3(0.014, 0.69, 0.74), glass_aqua, Vector3.ZERO, 0.14, "GlassRight")
+			_attach_habitat_critter_bounds(root, item_id, "aquarium", 6)
+
+		"furn_terrarium_dome":
+			# 2x2 Victorian glass cloche terrarium on carved oak & brass round tray (~0.84m dia x 0.78m H)
+			_add_m7_cyl(root, Vector3(0.0, 0.032, 0.0), 0.42, 0.44, 0.064, wood_walnut, Vector3.ZERO, 18)
+			_add_m7_cyl(root, Vector3(0.0, 0.082, 0.0), 0.39, 0.40, 0.044, wood_oak, Vector3.ZERO, 18)
+			_add_m7_cyl(root, Vector3(0.0, 0.108, 0.0), 0.405, 0.405, 0.020, brass_c, Vector3.ZERO, 18, 0.45)
+			# Interior mossy mound, river stone, angled perch twig, fern fronds & miniature cream toadstool
+			_add_m7_cyl(root, Vector3(0.0, 0.128, 0.0), 0.34, 0.35, 0.042, Color("#6C503C"), Vector3.ZERO, 16)
+			_add_m7_sphere_scaled(root, Vector3(-0.04, 0.155, -0.02), 0.24, Vector3(1.25, 0.36, 1.20), moss_c)
+			_add_m7_sphere_scaled(root, Vector3(0.11, 0.172, 0.06), 0.075, Vector3(1.20, 0.72, 0.95), stone_light)
+			_add_m7_cyl(root, Vector3(-0.04, 0.29, -0.04), 0.018, 0.028, 0.30, Color("#7A5236"), Vector3(14.0, 12.0, -32.0), 7)
+			_add_m7_cyl(root, Vector3(0.04, 0.34, -0.01), 0.014, 0.020, 0.18, Color("#8E6242"), Vector3(-10.0, 0.0, 38.0), 6)
+			for fi in range(5):
+				var fa := float(fi) * TAU / 5.0
+				_add_m7_petal_box(root, Vector3(cos(fa) * 0.17, 0.20, sin(fa) * 0.17), Vector3(0.11, 0.022, 0.055), moss_hi, Vector3(14.0, -rad_to_deg(fa), 24.0))
+			_add_m7_cyl(root, Vector3(-0.14, 0.20, 0.12), 0.014, 0.018, 0.07, Color("#F4ECE0"), Vector3.ZERO, 8)
+			_add_m7_sphere_scaled(root, Vector3(-0.14, 0.242, 0.12), 0.042, Vector3(1.1, 0.65, 1.1), Color("#E6826E"))
+			# Slim brass meridian ribs & top finial ring framing the glass cloche cleanly
+			for ri in range(4):
+				var ra := float(ri) * PI * 0.5 + PI * 0.25
+				_add_m7_cyl(root, Vector3(cos(ra) * 0.365, 0.28, sin(ra) * 0.365), 0.010, 0.010, 0.34, brass_c, Vector3.ZERO, 6, 0.45)
+			_add_m7_cyl(root, Vector3(0.0, 0.445, 0.0), 0.368, 0.368, 0.018, brass_c, Vector3.ZERO, 18, 0.45)
+			_add_m7_cyl(root, Vector3(0.0, 0.72, 0.0), 0.048, 0.062, 0.036, brass_c, Vector3.ZERO, 12, 0.48)
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.76, 0.0), 0.032, Vector3.ONE, brass_c, Vector3.ZERO, strip_col, 0.28 if light_on else 0.0, 0.48)
+			SeasonalForgeScript.merge_static_primitives(root, "TerrariumDomeFrame", false)
+			# Translucent glass cloche wall + domed upper bell (TRANSPARENCY_ALPHA, roughness <= 0.25)
+			_add_glass_cyl(root, Vector3(0.0, 0.28, 0.0), 0.36, 0.36, 0.34, glass_clear, 18, 0.13, "GlassWall")
+			_add_glass_sphere(root, Vector3(0.0, 0.45, 0.0), 0.36, Vector3(1.0, 0.76, 1.0), glass_clear, 0.12, "GlassDome")
+			_attach_habitat_critter_bounds(root, item_id, "terrarium", 3)
+
+		"furn_terrarium_conservatory":
+			# 4x2 Edwardian Wardian-case conservatory vivarium (~1.84m W x 0.86m D x 1.46m H)
+			for lx in [-0.82, 0.82]:
+				for lz in [-0.36, 0.36]:
+					_add_m7_petal_box(root, Vector3(lx, 0.24, lz), Vector3(0.09, 0.48, 0.09), wood_walnut)
+			_add_m7_petal_box(root, Vector3(0.0, 0.16, 0.0), Vector3(1.66, 0.045, 0.72), wood_oak)
+			_add_m7_petal_box(root, Vector3(0.0, 0.485, 0.0), Vector3(1.86, 0.085, 0.88), wood_oak)
+			# Deep woodland floor soil + velvet moss mounds + mossy stones + branching bug perches + fern clumps
+			_add_m7_petal_box(root, Vector3(0.0, 0.555, 0.0), Vector3(1.70, 0.068, 0.72), Color("#6C503C"))
+			_add_m7_sphere_scaled(root, Vector3(-0.46, 0.595, -0.06), 0.28, Vector3(1.45, 0.28, 1.05), moss_c)
+			_add_m7_sphere_scaled(root, Vector3(0.42, 0.595, 0.04), 0.26, Vector3(1.35, 0.26, 1.00), moss_hi)
+			_add_m7_sphere_scaled(root, Vector3(0.02, 0.62, -0.14), 0.13, Vector3(1.35, 0.75, 0.95), stone_mid)
+			_add_m7_cyl(root, Vector3(-0.44, 0.82, -0.08), 0.026, 0.042, 0.48, Color("#7A5236"), Vector3(6.0, 0.0, -24.0), 8)
+			_add_m7_cyl(root, Vector3(0.46, 0.78, -0.06), 0.022, 0.036, 0.42, Color("#885D3E"), Vector3(-8.0, 0.0, 28.0), 8)
+			for fx in [-0.66, -0.22, 0.24, 0.66]:
+				_add_m7_sphere_scaled(root, Vector3(fx, 0.64, -0.20), 0.11, Vector3(1.2, 0.65, 1.0), moss_c if fx < 0.0 else moss_hi)
+				_add_m7_sphere_scaled(root, Vector3(fx, 0.71, -0.18), 0.042, Vector3.ONE, Color("#F4B2C2") if fx > 0.0 else Color("#F6D468"))
+			# Architectural sage-green timber & brass greenhouse frame + pitched gable roof!
+			var sage_frame := Color("#5F846E")
+			for sx in [-0.88, 0.0, 0.88]:
+				for sz in [-0.39, 0.39]:
+					if sx == 0.0 and sz > 0.0:
+						continue
+					_add_m7_petal_box(root, Vector3(sx, 0.84, sz), Vector3(0.046, 0.64, 0.046), sage_frame)
+			_add_m7_petal_box(root, Vector3(0.0, 1.16, 0.39), Vector3(1.82, 0.045, 0.048), sage_frame)
+			_add_m7_petal_box(root, Vector3(0.0, 1.16, -0.39), Vector3(1.82, 0.045, 0.048), sage_frame)
+			_add_m7_petal_box(root, Vector3(-0.88, 1.16, 0.0), Vector3(0.048, 0.045, 0.82), sage_frame)
+			_add_m7_petal_box(root, Vector3(0.88, 1.16, 0.0), Vector3(0.048, 0.045, 0.82), sage_frame)
+			# Pitched conservatory gable rafters + ornamental brass ridge crest + subtle warm strip
+			for rx in [-0.88, 0.0, 0.88]:
+				_add_m7_petal_box(root, Vector3(rx, 1.29, 0.195), Vector3(0.040, 0.040, 0.46), sage_frame, Vector3(-32.0, 0.0, 0.0))
+				_add_m7_petal_box(root, Vector3(rx, 1.29, -0.195), Vector3(0.040, 0.040, 0.46), sage_frame, Vector3(32.0, 0.0, 0.0))
+			_add_m7_petal_box(root, Vector3(0.0, 1.42, 0.0), Vector3(1.84, 0.052, 0.056), brass_c, Vector3.ZERO, Color(0.88, 0.72, 0.35, 0.0), 0.0, 0.45)
+			_add_m7_petal_box(root, Vector3(0.0, 1.375, 0.0), Vector3(1.44, 0.022, 0.042), strip_col, Vector3.ZERO, strip_col, strip_em)
+			SeasonalForgeScript.merge_static_primitives(root, "TerrariumConservatoryFrame", false)
+			# Translucent glass walls + pitched skylight panes (TRANSPARENCY_ALPHA, roughness <= 0.25)
+			_add_glass_box(root, Vector3(0.0, 0.84, 0.390), Vector3(1.72, 0.62, 0.012), glass_clear, Vector3.ZERO, 0.15, "GlassFront")
+			_add_glass_box(root, Vector3(0.0, 0.84, -0.390), Vector3(1.72, 0.62, 0.012), glass_clear, Vector3.ZERO, 0.15, "GlassBack")
+			_add_glass_box(root, Vector3(-0.880, 0.84, 0.0), Vector3(0.012, 0.62, 0.74), glass_clear, Vector3.ZERO, 0.15, "GlassLeft")
+			_add_glass_box(root, Vector3(0.880, 0.84, 0.0), Vector3(0.012, 0.62, 0.74), glass_clear, Vector3.ZERO, 0.15, "GlassRight")
+			_add_glass_box(root, Vector3(0.0, 1.29, 0.195), Vector3(1.72, 0.012, 0.44), glass_clear, Vector3(-32.0, 0.0, 0.0), 0.14, "GlassRoofFront")
+			_add_glass_box(root, Vector3(0.0, 1.29, -0.195), Vector3(1.72, 0.012, 0.44), glass_clear, Vector3(32.0, 0.0, 0.0), 0.14, "GlassRoofBack")
+			_attach_habitat_critter_bounds(root, item_id, "terrarium", 6)
+
+		_:
+			# furn_outdoor_koi_basin (4x4 carved travertine/granite koi pond basin ~1.86m x 1.86m x 0.48m H)
+			# Outer stepped ashlar stone basin walls framing a deep recessed water pool
+			_add_m7_petal_box(root, Vector3(0.0, 0.06, 0.0), Vector3(1.86, 0.12, 1.86), stone_dark)
+			_add_m7_petal_box(root, Vector3(0.0, 0.12, 0.0), Vector3(1.50, 0.05, 1.50), Color("#6E7A74"))
+			# 4 carved coping stone walls + warm overhanging travertine coping slabs
+			_add_m7_petal_box(root, Vector3(0.0, 0.27, 0.81), Vector3(1.82, 0.34, 0.22), stone_mid)
+			_add_m7_petal_box(root, Vector3(0.0, 0.27, -0.81), Vector3(1.82, 0.34, 0.22), stone_mid)
+			_add_m7_petal_box(root, Vector3(-0.81, 0.27, 0.0), Vector3(0.22, 0.34, 1.44), stone_mid)
+			_add_m7_petal_box(root, Vector3(0.81, 0.27, 0.0), Vector3(0.22, 0.34, 1.44), stone_mid)
+			_add_m7_petal_box(root, Vector3(0.0, 0.46, 0.81), Vector3(1.90, 0.075, 0.28), stone_light)
+			_add_m7_petal_box(root, Vector3(0.0, 0.46, -0.81), Vector3(1.90, 0.075, 0.28), stone_light)
+			_add_m7_petal_box(root, Vector3(-0.81, 0.46, 0.0), Vector3(0.28, 0.075, 1.38), stone_light)
+			_add_m7_petal_box(root, Vector3(0.81, 0.46, 0.0), Vector3(0.28, 0.075, 1.38), stone_light)
+			# Submerged river pebbles + corner mossy boulders
+			for pb in [
+				[Vector3(-0.34, 0.15, 0.24), Vector3(1.2, 0.55, 1.0), stone_light],
+				[Vector3(0.28, 0.15, -0.22), Vector3(1.1, 0.5, 1.2), Color("#C2AE8C")],
+				[Vector3(0.14, 0.15, 0.36), Vector3(1.0, 0.48, 0.9), stone_mid],
+				[Vector3(-0.22, 0.15, -0.34), Vector3(1.3, 0.55, 1.0), stone_light],
+			]:
+				_add_m7_sphere_scaled(root, pb[0] as Vector3, 0.10, pb[1] as Vector3, pb[2] as Color)
+			_add_m7_sphere_scaled(root, Vector3(-0.66, 0.54, -0.66), 0.19, Vector3(1.15, 0.85, 1.10), stone_dark)
+			_add_m7_sphere_scaled(root, Vector3(-0.64, 0.65, -0.64), 0.13, Vector3(1.10, 0.45, 1.05), moss_c)
+			# Bamboo kakehi water spout perched at back-left corner
+			var bamboo_c := Color("#88A85E")
+			var bamboo_dk := Color("#668446")
+			_add_m7_cyl(root, Vector3(-0.68, 0.68, -0.68), 0.042, 0.048, 0.44, bamboo_dk, Vector3.ZERO, 10)
+			_add_m7_cyl(root, Vector3(-0.56, 0.72, -0.56), 0.036, 0.040, 0.40, bamboo_c, Vector3(58.0, 45.0, 0.0), 10)
+			# Miniature stone courtyard garden lantern on rear-right corner (warm emissive paper window)
+			_add_m7_cyl(root, Vector3(0.76, 0.56, -0.76), 0.065, 0.085, 0.16, stone_mid, Vector3.ZERO, 8)
+			_add_m7_petal_box(root, Vector3(0.76, 0.70, -0.76), Vector3(0.16, 0.14, 0.16), strip_col, Vector3.ZERO, strip_col, 0.52 if light_on else 0.0)
+			_add_m7_cyl(root, Vector3(0.76, 0.82, -0.76), 0.04, 0.18, 0.12, stone_light, Vector3.ZERO, 6)
+			# Floating emerald lily pads & soft blush lotus blossom on water plane!
+			_add_m7_cyl(root, Vector3(-0.36, 0.415, 0.34), 0.16, 0.16, 0.018, moss_c, Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(-0.18, 0.415, 0.44), 0.11, 0.11, 0.018, moss_hi, Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.38, 0.415, -0.30), 0.14, 0.14, 0.018, moss_c, Vector3.ZERO, 12)
+			_add_m7_sphere_scaled(root, Vector3(-0.35, 0.455, 0.34), 0.068, Vector3(1.15, 0.72, 1.15), Color("#F6B4C4"))
+			_add_m7_sphere_scaled(root, Vector3(-0.35, 0.482, 0.34), 0.032, Vector3.ONE, Color("#F6D668"))
+			SeasonalForgeScript.merge_static_primitives(root, "KoiBasinStoneMesh", false)
+			# Translucent crystal-aqua water sheet + thin trickling bamboo spout stream (TRANSPARENCY_ALPHA, roughness <= 0.25)
+			_add_glass_box(root, Vector3(0.0, 0.402, 0.0), Vector3(1.44, 0.018, 1.44), Color(0.46, 0.78, 0.86, 0.38), Vector3.ZERO, 0.10, "KoiWaterSurface")
+			_add_glass_cyl(root, Vector3(-0.42, 0.50, -0.42), 0.018, 0.024, 0.22, Color(0.76, 0.94, 0.98, 0.46), 8, 0.12, "BambooWaterStream")
+			_attach_habitat_critter_bounds(root, item_id, "koi_basin", 4)
+
+
+static func _try_build_g6_regional_dish(root: Node3D, item_id: String) -> bool:
+	## G6 10 Regional & Floral Dishes (stylized porcelain plates/bowls/steaming teapots, warm palette, zero pure black!).
+	var porc_w := Color("#FAF6EE")
+	var porc_warm := Color("#F4ECDC")
+	var gold_rim := Color("#E8C058")
+	var herb_g := Color("#5CA654")
+	var oak_tray := Color("#B88454")
+	match item_id:
+		"dish_kelp_dashi":
+			# Warm celadon-banded stoneware soup bowl + golden dashi broth + folded kombu kelp + silken tofu + scallions + steam!
+			_add_m7_cyl(root, Vector3(0.0, 0.032, 0.0), 0.13, 0.12, 0.055, Color("#5B887C"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.125, 0.0), 0.25, 0.15, 0.16, porc_warm, Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.195, 0.0), 0.256, 0.250, 0.026, Color("#5B887C"), Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.188, 0.0), 0.225, 0.225, 0.022, Color("#DCA64C"), Vector3.ZERO, 14)
+			_add_m7_petal_box(root, Vector3(-0.05, 0.206, -0.02), Vector3(0.20, 0.026, 0.11), Color("#3E6A4C"), Vector3(0.0, 22.0, 0.0))
+			_add_m7_petal_box(root, Vector3(0.07, 0.214, 0.05), Vector3(0.075, 0.042, 0.075), porc_w, Vector3(0.0, -14.0, 0.0))
+			_add_m7_petal_box(root, Vector3(0.08, 0.210, -0.06), Vector3(0.065, 0.036, 0.065), porc_w, Vector3(0.0, 18.0, 0.0))
+			for sp_p in [Vector3(-0.04, 0.216, 0.09), Vector3(0.02, 0.216, 0.11), Vector3(-0.10, 0.214, 0.05)]:
+				_add_m7_cyl(root, sp_p, 0.024, 0.024, 0.016, herb_g, Vector3.ZERO, 8)
+			_add_m7_petal_box(root, Vector3(0.20, 0.225, 0.04), Vector3(0.18, 0.018, 0.038), Color("#8B5A3C"), Vector3(0.0, -24.0, 22.0))
+			_attach_coffee_steam_quads(root, Vector3(0.0, 0.34, 0.0), 0.86)
+			return true
+
+		"dish_sea_grape_salad":
+			# Turquoise-rimmed white porcelain salad bowl + glistening jade sea-grape clusters + cherry tomato + citrus + dressing cup!
+			_add_m7_cyl(root, Vector3(0.0, 0.055, 0.0), 0.27, 0.19, 0.095, porc_w, Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.102, 0.0), 0.276, 0.270, 0.020, Color("#56A6B4"), Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.096, 0.0), 0.23, 0.23, 0.020, Color("#8CC87E"), Vector3.ZERO, 14)
+			for sg_p in [
+				Vector3(-0.09, 0.145, 0.03), Vector3(-0.04, 0.165, -0.02), Vector3(0.02, 0.155, 0.06),
+				Vector3(-0.12, 0.132, -0.05), Vector3(0.06, 0.148, -0.06), Vector3(-0.02, 0.175, 0.02),
+				Vector3(0.10, 0.136, 0.02), Vector3(-0.07, 0.142, 0.10),
+			]:
+				_add_m7_sphere_scaled(root, sg_p, 0.046, Vector3(1.05, 0.88, 1.05), Color("#58A662") if sg_p.x < 0.0 else Color("#78C47A"))
+			_add_m7_sphere_scaled(root, Vector3(0.11, 0.148, 0.09), 0.048, Vector3(1.05, 0.78, 1.05), Color("#E45E52"))
+			_add_m7_sphere_scaled(root, Vector3(-0.12, 0.145, -0.09), 0.046, Vector3(1.05, 0.78, 1.05), Color("#E45E52"))
+			_add_m7_cyl(root, Vector3(0.11, 0.155, -0.07), 0.052, 0.052, 0.020, Color("#F4C852"), Vector3(18.0, 0.0, -24.0), 10)
+			_add_m7_cyl(root, Vector3(0.24, 0.055, 0.18), 0.062, 0.048, 0.065, porc_w, Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.24, 0.088, 0.18), 0.048, 0.048, 0.014, Color("#D48446"), Vector3.ZERO, 10)
+			return true
+
+		"dish_lake_lotus_stew":
+			# Cozy terracotta clay donabe pot on cedar trivet + rich chestnut broth + pierced lotus root slices + carrot + steam!
+			_add_m7_cyl(root, Vector3(0.0, 0.018, 0.0), 0.24, 0.24, 0.032, Color("#9C6B42"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.115, 0.0), 0.26, 0.22, 0.17, Color("#B8684A"), Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.200, 0.0), 0.27, 0.26, 0.028, Color("#964E38"), Vector3.ZERO, 16)
+			for hx in [-0.28, 0.28]:
+				_add_m7_petal_box(root, Vector3(hx, 0.165, 0.0), Vector3(0.08, 0.042, 0.11), Color("#8E4A36"))
+			_add_m7_cyl(root, Vector3(0.0, 0.194, 0.0), 0.23, 0.23, 0.022, Color("#C67C44"), Vector3.ZERO, 14)
+			# Sculpted pierced ivory lotus root slices!
+			for lr_p in [Vector3(-0.07, 0.215, 0.04), Vector3(0.08, 0.218, -0.04)]:
+				_add_m7_cyl(root, lr_p, 0.075, 0.075, 0.024, Color("#F4E6CE"), Vector3(8.0, 0.0, -10.0), 12)
+				for hi in range(5):
+					var ha := float(hi) * TAU / 5.0
+					_add_m7_cyl(root, lr_p + Vector3(cos(ha) * 0.036, 0.012, sin(ha) * 0.036), 0.012, 0.012, 0.010, Color("#8E5E3E"), Vector3.ZERO, 6)
+			_add_m7_cyl(root, Vector3(0.09, 0.214, 0.08), 0.048, 0.048, 0.022, Color("#EC843C"), Vector3.ZERO, 10)
+			_add_m7_petal_box(root, Vector3(-0.06, 0.222, -0.09), Vector3(0.09, 0.020, 0.055), herb_g, Vector3(0.0, 26.0, 10.0))
+			_attach_coffee_steam_quads(root, Vector3(0.0, 0.36, 0.0), 0.88)
+			return true
+
+		"dish_chanterelle_risotto":
+			# Wide cream porcelain plate with gold inner ring + saffron creamy risotto + golden chanterelle mushrooms + thyme + steam!
+			_add_m7_cyl(root, Vector3(0.0, 0.030, 0.0), 0.30, 0.22, 0.054, porc_w, Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.056, 0.0), 0.25, 0.25, 0.014, gold_rim, Vector3.ZERO, 16)
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.102, 0.0), 0.21, Vector3(1.05, 0.42, 1.05), Color("#F2D684"))
+			# Golden fluted chanterelle mushrooms nestled into the risotto
+			for mp in [
+				[Vector3(-0.08, 0.165, 0.04), Vector3(12.0, 18.0, 16.0), Color("#E69B38")],
+				[Vector3(0.08, 0.170, -0.03), Vector3(-10.0, -22.0, -14.0), Color("#F2B84E")],
+				[Vector3(0.01, 0.180, 0.08), Vector3(8.0, 32.0, -8.0), Color("#E29436")],
+			]:
+				_add_m7_cyl(root, mp[0] as Vector3, 0.064, 0.024, 0.068, mp[2] as Color, mp[1] as Vector3, 10)
+			_add_m7_petal_box(root, Vector3(-0.02, 0.195, -0.04), Vector3(0.09, 0.016, 0.045), Color("#FCF8EE"), Vector3(12.0, 24.0, 8.0))
+			_add_m7_petal_box(root, Vector3(0.04, 0.200, 0.02), Vector3(0.09, 0.018, 0.040), herb_g, Vector3(0.0, -28.0, 12.0))
+			_attach_coffee_steam_quads(root, Vector3(0.0, 0.33, 0.0), 0.84)
+			return true
+
+		"dish_berry_coconut_parfait":
+			# Tall footed parfait goblet + granola / coconut / ruby-berry layers + whipped cream swirl + wild berries + coconut chip!
+			_add_m7_cyl(root, Vector3(0.0, 0.018, 0.0), 0.14, 0.14, 0.026, gold_rim, Vector3.ZERO, 14, 0.42)
+			_add_m7_cyl(root, Vector3(0.0, 0.075, 0.0), 0.036, 0.095, 0.10, Color("#DCEEF4"), Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.0, 0.165, 0.0), 0.112, 0.084, 0.095, Color("#C68E4E"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.245, 0.0), 0.132, 0.112, 0.078, porc_w, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.312, 0.0), 0.145, 0.132, 0.065, Color("#C64A66"), Vector3.ZERO, 14)
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.375, 0.0), 0.125, Vector3(1.0, 0.72, 1.0), Color("#FFFDF6"))
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.448, 0.0), 0.074, Vector3(0.95, 0.85, 0.95), Color("#FFFDF6"))
+			# Plump crimson & blueberry wild berries + crisp white coconut shard + mint leaf
+			_add_m7_sphere_scaled(root, Vector3(-0.075, 0.398, 0.065), 0.044, Vector3.ONE, Color("#D84E5A"))
+			_add_m7_sphere_scaled(root, Vector3(0.075, 0.395, 0.055), 0.040, Vector3.ONE, Color("#5C4C8A"))
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.502, 0.015), 0.042, Vector3.ONE, Color("#D84E5A"))
+			_add_m7_petal_box(root, Vector3(-0.055, 0.468, -0.045), Vector3(0.095, 0.075, 0.022), porc_warm, Vector3(-16.0, 22.0, -24.0))
+			_add_m7_petal_box(root, Vector3(0.065, 0.455, -0.025), Vector3(0.085, 0.020, 0.048), herb_g, Vector3(14.0, -18.0, 26.0))
+			return true
+
+		"dish_pumpkin_gnocchi":
+			# Oval sage-trimmed ceramic gratin dish + plump golden pumpkin gnocchi pillows + browned butter + crispy sage + steam!
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.068, 0.0), 0.24, Vector3(1.26, 0.38, 0.94), porc_warm)
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.095, 0.0), 0.23, Vector3(1.28, 0.14, 0.96), Color("#7CA278"))
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.105, 0.0), 0.20, Vector3(1.18, 0.16, 0.86), Color("#D89A3E"))
+			for gp in [
+				[Vector3(-0.11, 0.148, 0.04), Vector3(0.0, 24.0, 8.0), Color("#EC9238")],
+				[Vector3(0.02, 0.162, 0.02), Vector3(0.0, -18.0, -6.0), Color("#F4AA4A")],
+				[Vector3(0.12, 0.146, -0.02), Vector3(0.0, 32.0, 10.0), Color("#EC9238")],
+				[Vector3(-0.04, 0.148, -0.08), Vector3(0.0, -28.0, 6.0), Color("#F09E40")],
+				[Vector3(0.06, 0.146, 0.10), Vector3(0.0, 14.0, -8.0), Color("#E68834")],
+			]:
+				_add_m7_sphere_scaled(root, gp[0] as Vector3, 0.056, Vector3(1.28, 0.72, 0.82), gp[2] as Color, gp[1] as Vector3)
+			_add_m7_petal_box(root, Vector3(-0.03, 0.192, 0.04), Vector3(0.095, 0.018, 0.048), Color("#568A4C"), Vector3(10.0, 22.0, -14.0))
+			_add_m7_petal_box(root, Vector3(0.08, 0.188, -0.05), Vector3(0.085, 0.018, 0.042), Color("#629656"), Vector3(-8.0, -32.0, 12.0))
+			_attach_coffee_steam_quads(root, Vector3(0.0, 0.34, 0.0), 0.85)
+			return true
+
+		"dish_rose_floral_tea", "dish_mum_herbal_tea", "dish_hyacinth_bloom_tea":
+			# Steaming stylized porcelain floral teapot & matching teacup set on warm wooden/porcelain tray!
+			var is_rose := (item_id == "dish_rose_floral_tea")
+			var is_mum := (item_id == "dish_mum_herbal_tea")
+			var pot_c := Color("#F2B8C2") if is_rose else (Color("#8AB298") if is_mum else Color("#BEB2DA"))
+			var tea_c := Color("#D46468") if is_rose else (Color("#F2C854") if is_mum else Color("#8682C8"))
+			var petal_c := Color("#E86E7E") if is_rose else (Color("#F6D866") if is_mum else Color("#A494DA"))
+			var tray_c := oak_tray if is_rose else (Color("#CFA062") if is_mum else porc_warm)
+			# Tea tray base
+			_add_m7_petal_box(root, Vector3(0.0, 0.022, 0.0), Vector3(0.58, 0.042, 0.40), tray_c)
+			_add_m7_petal_box(root, Vector3(0.0, 0.044, 0.0), Vector3(0.52, 0.014, 0.34), tray_c.lightened(0.10))
+			# Plump glazed porcelain teapot at left (-0.11, y, -0.02)
+			_add_m7_sphere_scaled(root, Vector3(-0.11, 0.165, -0.02), 0.135, Vector3(1.06, 0.88, 1.06), pot_c)
+			_add_m7_cyl(root, Vector3(-0.11, 0.275, -0.02), 0.072, 0.088, 0.042, porc_w, Vector3.ZERO, 12)
+			_add_m7_sphere_scaled(root, Vector3(-0.11, 0.312, -0.02), 0.030, Vector3.ONE, gold_rim, Vector3.ZERO, Color(0.9, 0.75, 0.35, 0.0), 0.0, 0.42)
+			# Teapot spout (+X) & handle (-X)
+			_add_m7_cyl(root, Vector3(0.035, 0.185, -0.02), 0.022, 0.036, 0.13, porc_w if not is_mum else pot_c, Vector3(0.0, 0.0, -56.0), 8)
+			if is_mum:
+				# Side cedar kyusu handle
+				_add_m7_cyl(root, Vector3(-0.24, 0.175, -0.02), 0.022, 0.026, 0.15, Color("#96643C"), Vector3(0.0, 0.0, 76.0), 8)
+			else:
+				_add_m7_petal_box(root, Vector3(-0.265, 0.175, -0.02), Vector3(0.075, 0.125, 0.032), porc_w)
+			# Matching porcelain saucer & steaming teacup at right (+0.16, y, +0.05)
+			_add_m7_cyl(root, Vector3(0.16, 0.058, 0.05), 0.105, 0.078, 0.022, porc_w, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.16, 0.115, 0.05), 0.078, 0.058, 0.095, pot_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.16, 0.158, 0.05), 0.068, 0.068, 0.016, tea_c, Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.16, 0.166, 0.05), 0.080, 0.080, 0.010, gold_rim, Vector3.ZERO, 12, 0.40)
+			# Delicate floral blossom garnish resting on tray!
+			_add_m7_sphere_scaled(root, Vector3(0.14, 0.072, -0.10), 0.042, Vector3(1.15, 0.65, 1.15), petal_c)
+			_add_m7_sphere_scaled(root, Vector3(0.19, 0.068, -0.08), 0.032, Vector3(1.1, 0.6, 1.1), petal_c.lightened(0.16))
+			_attach_coffee_steam_quads(root, Vector3(0.14, 0.31, 0.04), 0.78)
+			return true
+
+		"dish_valley_surf_turf_pie":
+			# Hearty rustic surf-and-turf pot pie in stoneware pie dish + golden lattice crust + fish pastry cutout emblem + steam!
+			_add_m7_cyl(root, Vector3(0.0, 0.078, 0.0), 0.275, 0.215, 0.135, Color("#C67250"), Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.145, 0.0), 0.285, 0.278, 0.026, porc_warm, Vector3.ZERO, 16)
+			# Savory rich braised filling peering through golden pastry vents
+			_add_m7_cyl(root, Vector3(0.0, 0.146, 0.0), 0.245, 0.245, 0.024, Color("#B85842"), Vector3.ZERO, 14)
+			# Golden crimped crust dome + criss-cross lattice strips
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.162, 0.0), 0.235, Vector3(1.04, 0.28, 1.04), Color("#E2A44C"))
+			for lx in [-0.11, 0.0, 0.11]:
+				_add_m7_petal_box(root, Vector3(lx, 0.198, 0.0), Vector3(0.038, 0.024, 0.39), Color("#F2C268"))
+				_add_m7_petal_box(root, Vector3(0.0, 0.204, lx), Vector3(0.39, 0.024, 0.038), Color("#EAB458"))
+			# Cute golden butter-glazed fish pastry cutout & herb garnish on center top!
+			_add_m7_sphere_scaled(root, Vector3(0.02, 0.228, 0.0), 0.056, Vector3(1.55, 0.42, 0.72), Color("#F6D278"))
+			_add_m7_petal_box(root, Vector3(-0.085, 0.228, 0.0), Vector3(0.052, 0.022, 0.068), Color("#F6D278"), Vector3(0.0, 45.0, 0.0))
+			_add_m7_petal_box(root, Vector3(0.11, 0.218, 0.08), Vector3(0.075, 0.018, 0.042), herb_g, Vector3(0.0, 24.0, 8.0))
+			_attach_coffee_steam_quads(root, Vector3(0.0, 0.36, 0.0), 0.88)
+			return true
+	return false
+
+
+static func _build_lake_creel(root: Node3D) -> void:
+	## G7 Lake Creel (1x1 woven bamboo/wicker fishing basket, grounded at y=0, warm rattan palette!).
+	var wicker_main := Color("#C99A5B")
+	var wicker_hi := Color("#DFB474")
+	var wicker_dk := Color("#A67740")
+	var leather_c := Color("#7A4C32")
+	var brass_c := Color("#EAC465")
+	# Rounded woven rush base + tapered wicker basket body with proud horizontal weave ribs
+	_add_m7_petal_box(root, Vector3(0.0, 0.025, 0.0), Vector3(0.42, 0.048, 0.30), wicker_dk)
+	_add_m7_petal_box(root, Vector3(0.0, 0.195, 0.0), Vector3(0.44, 0.30, 0.32), wicker_main)
+	for ry in [0.095, 0.165, 0.235, 0.305]:
+		_add_m7_petal_box(root, Vector3(0.0, ry, 0.0), Vector3(0.465, 0.032, 0.345), wicker_hi if ry > 0.18 else wicker_dk)
+	# Vertical bamboo corner staves
+	for sx in [-0.215, 0.215]:
+		for sz in [-0.155, 0.155]:
+			_add_m7_cyl(root, Vector3(sx, 0.195, sz), 0.020, 0.020, 0.32, wicker_dk, Vector3.ZERO, 8)
+	# Hinged woven lid with recessed dark-umber fish drop slot + front leather clasp & brass buckle
+	_add_m7_petal_box(root, Vector3(0.0, 0.365, 0.0), Vector3(0.48, 0.058, 0.36), wicker_hi)
+	_add_m7_petal_box(root, Vector3(0.0, 0.396, 0.0), Vector3(0.18, 0.016, 0.095), Color("#4E3628"))
+	_add_m7_petal_box(root, Vector3(0.0, 0.295, 0.175), Vector3(0.075, 0.15, 0.028), leather_c)
+	_add_m7_petal_box(root, Vector3(0.0, 0.255, 0.192), Vector3(0.068, 0.048, 0.018), brass_c, Vector3.ZERO, Color(0.92, 0.77, 0.4, 0.0), 0.0, 0.48)
+	# Draped leather carry strap arched over left & right sides
+	for sx in [-0.245, 0.245]:
+		_add_m7_petal_box(root, Vector3(sx, 0.26, 0.0), Vector3(0.030, 0.22, 0.075), leather_c)
+	_add_m7_cyl(root, Vector3(0.0, 0.425, -0.10), 0.018, 0.018, 0.48, leather_c, Vector3(0.0, 0.0, 90.0), 8)
+
+
+static func _build_tour_snorkel_rack(root: Node3D) -> void:
+	## G7 Coastal Wooden Wetsuit & Snorkel Stand for Ocean Mystery Tour docks!
+	var drift_dk := Color("#8C6C50")
+	var drift_mid := Color("#A88666")
+	var drift_hi := Color("#C2A07E")
+	var suit_teal := Color("#468FA8")
+	var suit_navy := Color("#3B5E78")
+	var cream_c := Color("#FAF4E6")
+	var coral_c := Color("#E6725E")
+	var ochre_c := Color("#F0C44E")
+	# Sturdy sun-bleached driftwood A-frame stand + slatted lower flipper shelf
+	for sx in [-0.46, 0.46]:
+		_add_m7_petal_box(root, Vector3(sx, 0.045, 0.0), Vector3(0.12, 0.09, 0.54), drift_dk)
+		_add_m7_petal_box(root, Vector3(sx, 0.78, -0.06), Vector3(0.085, 1.44, 0.095), drift_mid, Vector3(6.0, 0.0, 0.0))
+		_add_m7_petal_box(root, Vector3(sx, 0.78, 0.06), Vector3(0.085, 1.44, 0.095), drift_mid, Vector3(-6.0, 0.0, 0.0))
+	_add_m7_cyl(root, Vector3(0.0, 1.46, 0.0), 0.042, 0.042, 1.12, drift_hi, Vector3(0.0, 0.0, 90.0), 10)
+	_add_m7_petal_box(root, Vector3(0.0, 0.24, 0.0), Vector3(0.96, 0.055, 0.40), drift_hi)
+	# Left side: wooden coat hanger + coastal striped ocean-teal loaner wetsuit!
+	_add_m7_cyl(root, Vector3(-0.20, 1.40, 0.0), 0.016, 0.016, 0.14, Color("#EAC465"), Vector3.ZERO, 8, 0.45)
+	_add_m7_petal_box(root, Vector3(-0.20, 1.32, 0.0), Vector3(0.38, 0.042, 0.042), drift_hi)
+	_add_m7_petal_box(root, Vector3(-0.20, 1.02, 0.0), Vector3(0.32, 0.54, 0.11), suit_teal)
+	_add_m7_petal_box(root, Vector3(-0.39, 1.15, 0.0), Vector3(0.11, 0.26, 0.09), suit_navy, Vector3(0.0, 0.0, -14.0))
+	_add_m7_petal_box(root, Vector3(-0.01, 1.15, 0.0), Vector3(0.11, 0.26, 0.09), suit_navy, Vector3(0.0, 0.0, 14.0))
+	for sy in [1.14, 1.02, 0.90]:
+		_add_m7_petal_box(root, Vector3(-0.20, sy, 0.0), Vector3(0.33, 0.046, 0.12), cream_c)
+	_add_m7_petal_box(root, Vector3(-0.27, 0.68, 0.0), Vector3(0.13, 0.22, 0.10), suit_navy)
+	_add_m7_petal_box(root, Vector3(-0.13, 0.68, 0.0), Vector3(0.13, 0.22, 0.10), suit_navy)
+	# Right side: hanging coral diving mask & golden snorkel breathing tube!
+	_add_m7_petal_box(root, Vector3(0.24, 1.14, 0.03), Vector3(0.24, 0.14, 0.075), coral_c)
+	_add_m7_cyl(root, Vector3(0.38, 1.24, 0.03), 0.022, 0.024, 0.42, ochre_c, Vector3(0.0, 0.0, -8.0), 8)
+	_add_m7_cyl(root, Vector3(0.39, 1.44, 0.03), 0.026, 0.024, 0.06, coral_c, Vector3.ZERO, 8)
+	_add_m7_petal_box(root, Vector3(0.31, 1.04, 0.03), Vector3(0.14, 0.045, 0.045), ochre_c)
+	# Lower slatted shelf: pair of teal swim flippers + rolled cream beach towel!
+	for fx_v in [-0.26, -0.06]:
+		var fx: float = float(fx_v)
+		_add_m7_petal_box(root, Vector3(fx, 0.295, 0.04), Vector3(0.14, 0.045, 0.30), suit_teal, Vector3(0.0, 10.0 * signf(fx + 0.16), 0.0))
+		_add_m7_petal_box(root, Vector3(fx, 0.320, -0.07), Vector3(0.11, 0.065, 0.10), suit_navy)
+	_add_m7_cyl(root, Vector3(0.24, 0.34, 0.0), 0.078, 0.078, 0.34, cream_c, Vector3(0.0, 0.0, 90.0), 12)
+	_add_m7_cyl(root, Vector3(0.24, 0.34, 0.0), 0.081, 0.081, 0.075, coral_c, Vector3(0.0, 0.0, 90.0), 12)
+	# Translucent sky-blue dive mask glass lens (TRANSPARENCY_ALPHA, roughness <= 0.25)
+	_add_glass_box(root, Vector3(0.24, 1.14, 0.072), Vector3(0.19, 0.095, 0.016), Color(0.68, 0.90, 0.98, 0.42), Vector3.ZERO, 0.14, "MaskGlassLens")
+
+
+static func _build_gallery_plinth(root: Node3D) -> void:
+	## G10 Gallery Plinth (2x2 ash/travertine museum pedestal with named "ExhibitAnchor" at top surface y=0.86!).
+	var trav_base := Color("#C8BEA8")
+	var trav_mid := Color("#DFD6C4")
+	var trav_hi := Color("#EDE5D6")
+	var ash_shadow := Color("#7C7468")
+	var ash_trim := Color("#B8AD98")
+	var velvet_pad := Color("#F4ECE0")
+	var brass_c := Color("#E4BE5E")
+	# Stepped warm travertine base + recessed shadow reveal
+	_add_m7_petal_box(root, Vector3(0.0, 0.050, 0.0), Vector3(0.88, 0.10, 0.88), trav_base)
+	_add_m7_petal_box(root, Vector3(0.0, 0.125, 0.0), Vector3(0.72, 0.05, 0.72), ash_shadow)
+	# Fluted pale-ash & travertine gallery column body + subtle vertical corner pilasters
+	_add_m7_petal_box(root, Vector3(0.0, 0.455, 0.0), Vector3(0.76, 0.61, 0.76), trav_mid)
+	for sx in [-0.365, 0.365]:
+		for sz in [-0.365, 0.365]:
+			_add_m7_petal_box(root, Vector3(sx, 0.455, sz), Vector3(0.075, 0.60, 0.075), trav_hi)
+	for sy in [0.175, 0.735]:
+		_add_m7_petal_box(root, Vector3(0.0, sy, 0.0), Vector3(0.80, 0.036, 0.80), ash_trim)
+	# Overhanging honed travertine top cap + brushed-brass inlay collar + warm linen exhibit pad (top at y=0.86)
+	_add_m7_petal_box(root, Vector3(0.0, 0.798, 0.0), Vector3(0.86, 0.088, 0.86), trav_hi)
+	_add_m7_petal_box(root, Vector3(0.0, 0.846, 0.0), Vector3(0.72, 0.016, 0.72), brass_c, Vector3.ZERO, Color(0.89, 0.75, 0.37, 0.0), 0.0, 0.48)
+	_add_m7_petal_box(root, Vector3(0.0, 0.850, 0.0), Vector3(0.68, 0.020, 0.68), velvet_pad)
+	# Front (+Z) brushed-brass museum placard bezel & ivory exhibition title card
+	_add_m7_petal_box(root, Vector3(0.0, 0.64, 0.392), Vector3(0.32, 0.13, 0.024), brass_c, Vector3(-10.0, 0.0, 0.0), Color(0.89, 0.75, 0.37, 0.0), 0.0, 0.48)
+	_add_m7_petal_box(root, Vector3(0.0, 0.64, 0.406), Vector3(0.27, 0.095, 0.010), Color("#FAF4E6"), Vector3(-10.0, 0.0, 0.0))
+	SeasonalForgeScript.merge_static_primitives(root, "GalleryPlinthMesh", false)
+	# Named Marker3D child at exact top surface center so Wave-2 mounts exhibited artwork cleanly!
+	var anchor := Marker3D.new()
+	anchor.name = "ExhibitAnchor"
+	anchor.position = GALLERY_PLINTH_EXHIBIT_OFFSET
+	root.add_child(anchor)
+	root.set_meta("exhibit_anchor", anchor)
+	root.set_meta("exhibit_surface_y", GALLERY_PLINTH_EXHIBIT_OFFSET.y)
+	root.set_meta("is_gallery_plinth", true)

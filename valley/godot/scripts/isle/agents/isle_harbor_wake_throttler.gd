@@ -191,9 +191,12 @@ func notify_player_spoke(text: String, target_fp: String = "", now_sec: float = 
 
 func validate_agent_speech(expected_gen: int = -1, now_sec: float = -1.0) -> Dictionary:
 	var t := _resolve_now(now_sec)
-	if t < _player_typing_until_sec or t < _player_guard_until_sec:
+	if t < _player_typing_until_sec:
 		return {"ok": false, "reason": "preempted_by_player", "speech_gen": speech_gen}
-	if expected_gen >= 0 and expected_gen != speech_gen:
+	if expected_gen >= 0:
+		if expected_gen != speech_gen:
+			return {"ok": false, "reason": "preempted_by_player", "speech_gen": speech_gen}
+	elif t < _player_guard_until_sec:
 		return {"ok": false, "reason": "preempted_by_player", "speech_gen": speech_gen}
 	return {"ok": true, "speech_gen": speech_gen}
 

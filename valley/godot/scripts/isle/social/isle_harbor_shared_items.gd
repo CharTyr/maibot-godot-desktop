@@ -285,7 +285,7 @@ func _deliver_snapshot_to_pockets_or_storage(snap: Dictionary) -> Dictionary:
 		if bool(add_r.get("ok", false)):
 			return {"ok": true, "dest": "pockets", "item_id": iid, "qty": qty}
 	if home != null and home.has_method("can_store_item") and bool(home.call("can_store_item", iid, qty, var_s, meta_d, db)):
-		home.call("_append_or_merge_storage", iid, qty, dur, var_s, meta_d, db)
+		home.call("_append_or_merge_storage", iid, qty, maxi(0, dur), var_s, meta_d, db)
 		return {"ok": true, "dest": "storage", "item_id": iid, "qty": qty}
 	# P0-1: Both pockets and home.storage are full (or house stage == 0 tent) -> safe migration_overflow fallback (0 rollback, 0 item loss!)
 	if home != null and home.get("migration_overflow") is Array:
@@ -965,7 +965,7 @@ func on_furn_stowed(furn_uid: String, owner_fp: String) -> void:
 		var r_st: Dictionary = session.commit_op("player", "harbor_furn_stow_restore", restore_op) as Dictionary if session != null else restore_op.call()
 		if bool(r_st.get("ok", false)) and kernel != null and kernel.get("ui_root") != null:
 			var uir: Variant = kernel.get("ui_root")
-			if String(r_st.get("dest", "")) == "storage":
+			if String(r_st.get("dest", "")) in ["storage", "migration_overflow"]:
 				uir.call("show_toast", "口袋已满，收回的家具已存入家中收纳箱")
 			else:
 				uir.call("show_toast", "已将家具收回口袋")
@@ -1414,6 +1414,7 @@ func _pop_pending_mutation(preferred_op: String = "") -> Dictionary:
 				var hit := _pending_mutations[i] as Dictionary
 				_pending_mutations.remove_at(i)
 				return hit
+		return {}
 	var head := _pending_mutations[0] as Dictionary
 	_pending_mutations.remove_at(0)
 	return head
@@ -1440,17 +1441,21 @@ func on_server_error(msg: Dictionary) -> void:
 			kernel.get("ui_root").call("show_toast", "这个座位已经有人坐着啦")
 		return
 
+	# P0-4: Errors explicitly attributed to non-mutation actions (say/move/state/fish/furn_stow/hello) MUST NEVER refund escrow!
+	if not action.is_empty() and action not in ["furn_place", "item_drop"]:
+		return
+
 	# P0-4: Unified FIFO attribution for furn_place & item_drop rejections (idempotent by escrow_id!)
-	var furn_only_codes := ["furn_limit_reached", "tile_occupied", "invalid_item_id", "invalid_bp_hash", "invalid_rotation"]
-	var drop_only_codes := ["banned_drop_item", "invalid_item", "invalid_item_qty", "item_too_large", "drop_limit_reached", "invalid_coords"]
-	var shared_mut_codes := ["no_place_zone", "out_of_bounds", "too_far", "rate_limited"]
+	var furn_only_codes := ["furn_limit_reached", "tile_occupied", "invalid_item_id", "invalid_rotation"]
+	var drop_only_codes := ["banned_drop_item", "invalid_item", "invalid_item_qty", "invalid_item_meta", "item_too_large", "drop_limit_reached"]
+	var shared_mut_codes := ["no_place_zone", "out_of_bounds", "too_far", "invalid_bp_hash"]
 
 	var mut: Dictionary = {}
 	if action == "furn_place" or code in furn_only_codes:
 		mut = _pop_pending_mutation("furn_place")
 	elif action == "item_drop" or code in drop_only_codes:
 		mut = _pop_pending_mutation("item_drop")
-	elif code in shared_mut_codes and not _pending_mutations.is_empty():
+	elif action.is_empty() and code in shared_mut_codes and not _pending_mutations.is_empty():
 		mut = _pop_pending_mutation("")
 
 	if not mut.is_empty():

@@ -481,14 +481,14 @@ func _test_phase4_escrow_shared_items_and_gifts(cat: ValleyCatalog) -> void:
 	k2.session.commit_op("test", "fill_pockets_and_add_escrow", func() -> Dictionary:
 		for si in range(k2.pockets.capacity):
 			if k2.pockets.get_slot(si).is_empty():
-				k2.pockets.slots[si] = {"id": "weed_clump", "qty": 1, "durability": -1, "variant": "", "meta": {}}
+				k2.pockets.slots[si] = {"id": "weed_clump", "qty": 1, "durability": 0, "variant": "", "meta": {}}
 		k2.nook_miles.add_harbor_escrow({
 			"escrow_id": "overflow_1",
 			"kind": "placed",
 			"furn_uid": "f_ovf",
 			"drop_uid": "",
 			"client_drop_id": "",
-			"slot_snapshot": {"id": "furn_bookshelf", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+			"slot_snapshot": {"id": "furn_bookshelf", "qty": 1, "durability": 0, "variant": "", "meta": {}},
 		})
 		return {"ok": true}
 	)
@@ -516,7 +516,7 @@ func _test_phase4_escrow_shared_items_and_gifts(cat: ValleyCatalog) -> void:
 			"furn_uid": "",
 			"drop_uid": "d_given_1",
 			"client_drop_id": "given_drop_1",
-			"slot_snapshot": {"id": "fruit_apple", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+			"slot_snapshot": {"id": "fruit_apple", "qty": 1, "durability": 0, "variant": "", "meta": {}},
 		})
 		return {"ok": true}
 	)
@@ -795,7 +795,7 @@ var ingested_chats: Array[Dictionary] = []
 var heard_by_fp: Dictionary = {}
 func reset_harbor_session() -> void:
 	reset_count += 1
-func ingest_harbor_earshot_chat(msg: Dictionary) -> void:
+func ingest_harbor_earshot_chat(msg: Dictionary, _now_override_sec: float = -1.0) -> void:
 	ingested_chats.append(msg.duplicate(true))
 	var fp := String(msg.get("from_fp", "")).to_lower()
 	var arr: Array = heard_by_fp.get(fp, []) as Array
@@ -836,7 +836,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 	k.session.commit_op("test", "fill_pockets_and_storage_full", func() -> Dictionary:
 		for si in range(k.pockets.capacity):
 			if k.pockets.get_slot(si).is_empty():
-				k.pockets.slots[si] = {"id": "weed_clump", "qty": 1, "durability": -1, "variant": "", "meta": {}}
+				k.pockets.slots[si] = {"id": "weed_clump", "qty": 1, "durability": 0, "variant": "", "meta": {}}
 		var st_cap := k.home.get_storage_capacity()
 		while k.home.storage_items.size() < st_cap:
 			k.home.storage_items.append({"id": "furn_bookshelf", "qty": 1, "durability": 0, "variant": "", "meta": {}})
@@ -846,7 +846,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 			"furn_uid": "f_df_1",
 			"drop_uid": "",
 			"client_drop_id": "",
-			"slot_snapshot": {"id": "furn_camp_stool", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+			"slot_snapshot": {"id": "furn_camp_stool", "qty": 1, "durability": 0, "variant": "", "meta": {}},
 		})
 		return {"ok": true}
 	)
@@ -896,7 +896,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 			"furn_uid": "f_live_1",
 			"drop_uid": "",
 			"client_drop_id": "",
-			"slot_snapshot": {"id": "furn_camp_stool", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+			"slot_snapshot": {"id": "furn_camp_stool", "qty": 1, "durability": 0, "variant": "", "meta": {}},
 		})
 		k.nook_miles.add_harbor_escrow({
 			"escrow_id": "cd_claimed_grace",
@@ -904,7 +904,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 			"furn_uid": "",
 			"drop_uid": "d_claimed_grace",
 			"client_drop_id": "cd_claimed_grace",
-			"slot_snapshot": {"id": "fruit_apple", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+			"slot_snapshot": {"id": "fruit_apple", "qty": 1, "durability": 0, "variant": "", "meta": {}},
 		})
 		k.nook_miles.add_harbor_escrow({
 			"escrow_id": "cd_still_live",
@@ -912,7 +912,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 			"furn_uid": "",
 			"drop_uid": "d_still_live",
 			"client_drop_id": "cd_still_live",
-			"slot_snapshot": {"id": "fruit_peach", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+			"slot_snapshot": {"id": "fruit_peach", "qty": 1, "durability": 0, "variant": "", "meta": {}},
 		})
 		return {"ok": true}
 	)
@@ -949,7 +949,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 			"furn_uid": "f_gt_1",
 			"drop_uid": "",
 			"client_drop_id": "",
-			"slot_snapshot": {"id": "furn_bookshelf", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+			"slot_snapshot": {"id": "furn_bookshelf", "qty": 1, "durability": 0, "variant": "", "meta": {}},
 		})
 		return {"ok": true}
 	)
@@ -965,7 +965,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 			"furn_uid": "",
 			"drop_uid": "d_bye_ret",
 			"client_drop_id": "cd_bye_returned",
-			"slot_snapshot": {"id": "fruit_orange", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+			"slot_snapshot": {"id": "fruit_orange", "qty": 1, "durability": 0, "variant": "", "meta": {}},
 		})
 		k.nook_miles.add_harbor_escrow({
 			"escrow_id": "cd_bye_already_claimed",
@@ -973,7 +973,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 			"furn_uid": "",
 			"drop_uid": "d_bye_clm",
 			"client_drop_id": "cd_bye_already_claimed",
-			"slot_snapshot": {"id": "fruit_pear", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+			"slot_snapshot": {"id": "fruit_pear", "qty": 1, "durability": 0, "variant": "", "meta": {}},
 		})
 		return {"ok": true}
 	)
@@ -990,7 +990,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 			"furn_uid": "",
 			"drop_uid": "",
 			"client_drop_id": "cd_p04_1",
-			"slot_snapshot": {"id": "fruit_cherry", "qty": 1, "durability": -1, "variant": "", "meta": {}},
+			"slot_snapshot": {"id": "fruit_cherry", "qty": 1, "durability": 0, "variant": "", "meta": {}},
 		})
 		return {"ok": true}
 	)
@@ -1089,6 +1089,36 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 	k._on_world_hovered(scr_pill, {"ok": true, "pos": Vector3.ZERO, "cell": Vector2i(50, 56)})
 	k._on_world_right_clicked(scr_pill, {"ok": true, "pos": Vector3.ZERO, "cell": Vector2i(50, 56)})
 	_assert(not k.ui_root.context_menu.is_open, "5.25b P2-4 right-click over Harbor overlay does not open world context menu")
+
+	# === Sign-off Guards: cross-action rate_limited / wrong-op mutation pop & bye_ack switch null-_ws safety ===
+	sh._pending_mutations.clear()
+	var seed_r := k.session.commit_op("test", "seed_signoff_guard_drop", func() -> Dictionary:
+		k.nook_miles.harbor_escrow.clear()
+		k.nook_miles.add_harbor_escrow({
+			"escrow_id": "esc_guard_drop",
+			"kind": "drop",
+			"furn_uid": "",
+			"drop_uid": "",
+			"client_drop_id": "cd_guard",
+			"slot_snapshot": {"id": "fruit_apple", "qty": 1, "durability": 0, "variant": "", "meta": {}},
+		})
+		return {"ok": true}
+	)
+	sh._pending_mutations.append({"op": "item_drop", "escrow_id": "esc_guard_drop", "client_drop_id": "cd_guard"})
+	sh.on_server_error({"t": "error", "code": "rate_limited", "action": "say"})
+	sh.on_server_error({"t": "error", "code": "furn_limit_reached", "action": "furn_place"})
+	_assert(sh._pending_mutations.size() == 1 and k.nook_miles.harbor_escrow.size() == 1, "5.26a Sign-off: unrelated say rate_limited & furn_place error never pop/refund pending item_drop", [sh._pending_mutations.size(), k.nook_miles.harbor_escrow.size(), seed_r])
+	sh.on_server_error({"t": "error", "code": "rate_limited", "action": "item_drop"})
+	_assert(sh._pending_mutations.is_empty() and k.nook_miles.harbor_escrow.is_empty(), "5.26b Sign-off: exact item_drop rate_limited cleanly pops and refunds pending item_drop")
+
+	var switch_net := IsleHarborNetClientScript.new()
+	root.add_child(switch_net)
+	switch_net.harbor_identity = k.nook_miles.harbor_identity
+	switch_net._pending_switch = {"profile_ctx": {}, "mode": "auto", "channel_id": 0, "passcode": ""}
+	switch_net.handle_incoming_message({"t": "bye_ack", "returned_drop_ids": [], "removed_furn_uids": []})
+	switch_net._drain_ws_packets()
+	_assert(switch_net._pending_switch.is_empty() and switch_net._bye_flush_timer == 0.0, "5.27 Sign-off: bye_ack switch resets _bye_flush_timer & _drain_ws_packets tolerates null/replaced _ws")
+	switch_net.queue_free()
 
 	# Restore original gateway & verify shutdown_kernel cleans cleanly
 	k.resident_gateway = orig_gw

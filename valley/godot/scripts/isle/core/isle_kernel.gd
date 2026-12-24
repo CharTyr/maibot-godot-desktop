@@ -12505,14 +12505,14 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 	var peers_arr: Array = msg.get("peers", []) as Array if (msg.get("peers") is Array) else []
 	var furn_arr: Array = msg.get("placed_furniture", []) as Array if (msg.get("placed_furniture") is Array) else []
 	var drops_arr: Array = msg.get("ground_drops", []) as Array if (msg.get("ground_drops") is Array) else []
-	# P0-2: Clear stale runtime scene BEFORE syncing fresh welcome snapshot, then reconcile escrow strictly against server state!
+	# P0-2: Clear stale runtime scene BEFORE syncing fresh welcome snapshot, sync placed furniture BEFORE peers so seated peers resolve frame-1 seats, then reconcile escrow!
 	if harbor_shared_items != null:
 		harbor_shared_items.clear_runtime_scene(false)
+		harbor_shared_items.sync_initial_placed_furniture(furn_arr)
+		harbor_shared_items.sync_initial_ground_drops(drops_arr)
 	if harbor_peers != null:
 		harbor_peers.sync_initial_peers(peers_arr)
 	if harbor_shared_items != null:
-		harbor_shared_items.sync_initial_placed_furniture(furn_arr)
-		harbor_shared_items.sync_initial_ground_drops(drops_arr)
 		harbor_shared_items.reconcile_against_welcome(resumed, furn_arr, drops_arr)
 	_sync_harbor_overlay_route()
 	_apply_season_visuals()

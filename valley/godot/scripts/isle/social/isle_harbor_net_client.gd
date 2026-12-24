@@ -675,11 +675,14 @@ func _process(delta: float) -> void:
 		_drain_ws_packets()
 		return
 	if st == WebSocketPeer.STATE_CLOSED:
+		var close_code := _ws.get_close_code() if _ws != null else 1000
+		var close_reason := _ws.get_close_reason() if _ws != null else ""
 		_drain_ws_packets()
-		var close_code := _ws.get_close_code()
-		var close_reason := _ws.get_close_reason()
+		if _ws == null:
+			return
 		_ws = null
 		_hello_sent = false
+		_bye_flush_timer = 0.0
 		if close_code == 1000 and close_reason == "bye" and not _bye_acked_emitted:
 			_bye_acked_emitted = true
 			bye_acked.emit({"t": "bye_ack", "close_code": close_code, "close_reason": close_reason})
@@ -716,11 +719,12 @@ func _handle_unexpected_disconnect(reason: String) -> void:
 
 
 func _drain_ws_packets() -> void:
-	if _ws == null:
+	var ws := _ws
+	if ws == null:
 		return
-	while _ws.get_available_packet_count() > 0:
-		var pkt := _ws.get_packet()
-		if not _ws.was_string_packet():
+	while _ws != null and _ws == ws and ws.get_available_packet_count() > 0:
+		var pkt := ws.get_packet()
+		if not ws.was_string_packet():
 			continue
 		var raw_s := pkt.get_string_from_utf8()
 		if raw_s == "{\"t\":\"pong\"}":

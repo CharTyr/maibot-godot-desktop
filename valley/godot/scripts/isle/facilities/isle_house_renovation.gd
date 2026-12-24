@@ -29,6 +29,8 @@ const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_buil
 
 const MAX_DRAFTS: int = 16
 const MAX_SETTLED_HISTORY: int = 64
+const MAX_PROCUREMENT_ORDERS: int = 64
+const MAX_PROCUREMENT_QTY_PER_ORDER: int = 500
 const VALID_DRAFT_AUTHORS: Array[String] = ["player", "clover"]
 const VALID_REVIEW_DECISIONS: Array[String] = ["request_revision", "park", "reject"]
 
@@ -41,10 +43,19 @@ var temp_escrow_items: Array[Dictionary] = [] # [{id, qty, durability, variant, 
 var settled_project_ids: Array[String] = []
 var last_boat_settled_day: int = -1
 var _seq: int = 0
+var _import_errors: Array[String] = []
+var last_import_migrated_blueprint: bool = false
+var _cached_eff_key: String = ""
+var _cached_eff_bp: Dictionary = {}
 
 
 func _init() -> void:
 	reset_fresh(0, "terracotta")
+
+
+func invalidate_cache() -> void:
+	_cached_eff_key = ""
+	_cached_eff_bp = {}
 
 
 func reset_fresh(stage: int = 0, roof_color: String = "terracotta") -> void:
@@ -57,6 +68,9 @@ func reset_fresh(stage: int = 0, roof_color: String = "terracotta") -> void:
 	settled_project_ids.clear()
 	last_boat_settled_day = -1
 	_seq = 0
+	_import_errors.clear()
+	last_import_migrated_blueprint = false
+	invalidate_cache()
 
 
 func _next_id(prefix: String) -> String:
@@ -64,16 +78,30 @@ func _next_id(prefix: String) -> String:
 	return "%s_%04d" % [prefix, _seq]
 
 
+func get_effective_blueprint_readonly(home_stage: int, home_roof_color: String) -> Dictionary:
+	## Cached normalized blueprint for read-only callers (room lists, connections, height, specs).
+	var key := "%d|%d|%s" % [blueprint_rev, home_stage, home_roof_color]
+	if key == _cached_eff_key and not _cached_eff_bp.is_empty():
+		return _cached_eff_bp
+	if blueprint_rev <= 0 or current_blueprint.is_empty():
+		_cached_eff_bp = BlueprintScript.default_blueprint_for_stage(home_stage, home_roof_color)
+	else:
+		_cached_eff_bp = BlueprintScript.normalize_blueprint(current_blueprint)
+	_cached_eff_key = key
+	return _cached_eff_bp
+
+
 func get_effective_blueprint(home_stage: int, home_roof_color: String) -> Dictionary:
 	## Before the first custom blueprint change (blueprint_rev == 0), stay synced with legacy home.stage
 	## so legacy upgrade paths and tests mutating stage directly remain 100% consistent!
-	if blueprint_rev <= 0 or current_blueprint.is_empty():
-		return BlueprintScript.default_blueprint_for_stage(home_stage, home_roof_color)
-	return BlueprintScript.normalize_blueprint(current_blueprint)
+	return get_effective_blueprint_readonly(home_stage, home_roof_color).duplicate(true)
 
 
 func sync_from_legacy_stage(home_stage: int, home_roof_color: String) -> void:
+	if blueprint_rev > 0:
+		return
 	current_blueprint = BlueprintScript.default_blueprint_for_stage(home_stage, home_roof_color)
+	invalidate_cache()
 
 
 func has_active_project() -> bool:
@@ -324,6 +352,7 @@ func apply_cosmetic(
 	var norm := (quote["normalized_blueprint"] as Dictionary).duplicate(true)
 	current_blueprint = norm
 	blueprint_rev += 1
+	invalidate_cache()
 
 	# Sync roof color & any room theme/floor_pattern updates without disturbing furniture
 	var new_roof := String((norm["exterior"] as Dictionary).get("roof_color", "terracotta"))
@@ -877,6 +906,13 @@ func cancel_active_project(actor: String, wallet: IsleWalletScript) -> Dictionar
 			returned_mats[mid] = q
 
 	var cancelled_id := String(active_project.get("id", ""))
+	var linked_draft_id := String(active_project.get("draft_id", ""))
+	if not linked_draft_id.is_empty():
+		var didx := _find_draft_idx(linked_draft_id)
+		if didx >= 0 and String(drafts[didx].get("status", "")) == "approved":
+			var d_rev := drafts[didx]
+			d_rev["status"] = "draft"
+			drafts[didx] = d_rev
 	active_project = {}
 	return {
 		"ok": true,
@@ -940,30 +976,12 @@ func start_construction(
 	if not missing.is_empty():
 		return {"ok": false, "reason": "materials_incomplete", "missing_materials": missing}
 
-	# Pre-calculate ALL wallet debits & refunds BEFORE mutating state so wallet/ABD cap never loses G!
+	# Pre-calculate ALL wallet debits & refunds BEFORE mutating state, netting into a single op!
 	var fee := int(live_quote["fee_bells"])
 	var have_res_b := int(active_project.get("reserve_bells", 0))
 	var loan_amt := 0
 	var refund_excess_b := maxi(0, have_res_b - fee)
 	var wallet_need_spend := 0
-
-	if use_loan:
-		var cur_loan := int(home.get("loan_balance"))
-		if cur_loan > 0:
-			return {"ok": false, "reason": "existing_loan_unpaid", "loan_balance": cur_loan}
-		var min_down := int(live_quote["min_loan_down_payment"])
-		var down_paid := mini(have_res_b, fee)
-		if down_paid < min_down:
-			wallet_need_spend = min_down - down_paid
-			if (wallet.pocket_bells + wallet.abd_bells) < wallet_need_spend:
-				return {"ok": false, "reason": "insufficient_down_payment", "min_down_payment": min_down, "shortfall": wallet_need_spend}
-			down_paid = min_down
-		loan_amt = maxi(0, fee - down_paid)
-	else:
-		if have_res_b < fee:
-			wallet_need_spend = fee - have_res_b
-			if (wallet.pocket_bells + wallet.abd_bells) < wallet_need_spend:
-				return {"ok": false, "reason": "insufficient_bells", "shortfall": wallet_need_spend}
 
 	var orders: Array = (active_project.get("procurement_orders", []) as Array).duplicate(true)
 	var refund_unshipped := 0
@@ -973,22 +991,40 @@ func start_construction(
 		if undeliv > 0:
 			refund_unshipped += undeliv * int(o.get("unit_price", 0))
 
-	var total_refund := refund_excess_b + refund_unshipped
-	# Net wallet cap check: spending `wallet_need_spend` frees capacity before crediting `total_refund`
-	var net_credit := total_refund - wallet_need_spend
-	if net_credit > 0 and not wallet.can_credit_bells(net_credit):
-		return {"ok": false, "reason": "wallet_and_abd_full", "refund_needed": total_refund}
+	if use_loan:
+		var cur_loan := int(home.get("loan_balance"))
+		if cur_loan > 0:
+			return {"ok": false, "reason": "existing_loan_unpaid", "loan_balance": cur_loan}
+		var min_down := int(live_quote["min_loan_down_payment"])
+		var down_paid := mini(have_res_b, fee)
+		if down_paid < min_down:
+			wallet_need_spend = min_down - down_paid
+			down_paid = min_down
+		loan_amt = maxi(0, fee - down_paid)
+	else:
+		if have_res_b < fee:
+			wallet_need_spend = fee - have_res_b
 
-	# Apply validated wallet spend & refund atomically
+	var total_refund := refund_excess_b + refund_unshipped
+	var net_delta := total_refund - wallet_need_spend
 	var wallet_spent := 0
-	if wallet_need_spend > 0:
-		if not wallet.spend_any(wallet_need_spend):
-			return {"ok": false, "reason": "insufficient_bells", "shortfall": wallet_need_spend}
-		wallet_spent = wallet_need_spend
-	if total_refund > 0:
-		var cred_s := wallet.credit_bells(total_refund, false)
+	var net_refunded := 0
+	if net_delta < 0:
+		var net_spend := -net_delta
+		if (wallet.pocket_bells + wallet.abd_bells) < net_spend:
+			if use_loan:
+				return {"ok": false, "reason": "insufficient_down_payment", "min_down_payment": int(live_quote["min_loan_down_payment"]), "shortfall": net_spend}
+			return {"ok": false, "reason": "insufficient_bells", "shortfall": net_spend}
+		if not wallet.spend_any(net_spend):
+			return {"ok": false, "reason": "insufficient_bells", "shortfall": net_spend}
+		wallet_spent = net_spend
+	elif net_delta > 0:
+		if not wallet.can_credit_bells(net_delta):
+			return {"ok": false, "reason": "wallet_and_abd_full", "refund_needed": net_delta}
+		var cred_s := wallet.credit_bells(net_delta, false)
 		if not bool(cred_s.get("ok", false)):
-			return {"ok": false, "reason": String(cred_s.get("reason", "wallet_and_abd_full")), "refund_needed": total_refund}
+			return {"ok": false, "reason": String(cred_s.get("reason", "wallet_and_abd_full")), "refund_needed": net_delta}
+		net_refunded = net_delta
 
 	if use_loan and loan_amt > 0:
 		home.set("loan_balance", int(home.get("loan_balance")) + loan_amt)
@@ -1033,7 +1069,7 @@ func start_construction(
 		"project": active_project.duplicate(true),
 		"loan_amount": loan_amt,
 		"wallet_spent": wallet_spent,
-		"refunded_bells": total_refund,
+		"refunded_bells": net_refunded,
 		"finish_utc": now_utc + dur_s,
 		"duration_sec": dur_s,
 	}
@@ -1097,7 +1133,8 @@ func check_and_deliver_construction(
 	onboarding: IsleOnboardingScript,
 	db: IsleContentDBScript,
 	clock: IsleClockScript,
-	mailbox: Variant = null
+	mailbox: Variant = null,
+	island_eval: Variant = null
 ) -> Dictionary:
 	var pre := can_deliver_construction_now(home, tile_map, onboarding, clock)
 	if not bool(pre.get("can_deliver", false)):
@@ -1111,6 +1148,9 @@ func check_and_deliver_construction(
 			"remaining_sec": int(pre.get("remaining_sec", 0)),
 			"conflicts": pre.get("conflicts", []),
 		}
+
+	if tile_map != null and tile_map.write_fence:
+		return {"delivered": false, "reason": "map_write_fenced", "conflicts": []}
 
 	var proj_id := String(active_project.get("id", ""))
 	var tgt_bp := BlueprintScript.normalize_blueprint(active_project.get("blueprint", {}) as Dictionary)
@@ -1130,14 +1170,17 @@ func check_and_deliver_construction(
 	var next_rev := blueprint_rev + 1
 
 	if tile_map != null and ox >= 0:
-		# Clear ONLY verified wild clearable foliage inside the approved footprint
+		# Clear ONLY verified wild clearable foliage inside the approved footprint, backing up for atomic rollback!
+		var cleared_wild: Array[Dictionary] = []
 		for wc in (pre.get("wild_clear_cells", []) as Array):
 			var wcell := wc as Vector2i
 			for _guard in range(4):
 				var wex := tile_map.get_any_placement_at(wcell.x, wcell.y)
 				if wex.is_empty() or not IsleBuildingSitesScript.is_clearable_wild(wex):
 					break
-				tile_map.remove_placement(String(wex.get("id", "")))
+				var removed_w := tile_map.remove_placement(String(wex.get("id", "")))
+				if not removed_w.is_empty():
+					cleared_wild.append(removed_w)
 		var old_pid := String(bounds["placement_id"])
 		var old_backup: Dictionary = tile_map.placements.get(old_pid, {}).duplicate(true) if not old_pid.is_empty() else {}
 		if not old_pid.is_empty():
@@ -1158,9 +1201,11 @@ func check_and_deliver_construction(
 			"under_construction": false,
 		})
 		if not added_ok:
-			# Strictly restore untouched old placement & abort delivery (NEVER lie about success!)
+			# Strictly restore untouched old placement AND cleared wild foliage (NEVER lose flora or lie!)
 			if not old_backup.is_empty():
 				tile_map.add_placement(old_backup)
+			for cw in cleared_wild:
+				tile_map.add_placement(cw)
 			return {"delivered": false, "reason": "delivery_site_blocked", "conflicts": [{"kind": "placement_blocked", "cell": [ox, oz], "label": "目标占地存在障碍"}]}
 
 	# Placement verified & written — commit settlement ID, blueprint, stage & rooms atomically!
@@ -1170,10 +1215,20 @@ func check_and_deliver_construction(
 
 	current_blueprint = tgt_bp
 	blueprint_rev = next_rev
+	invalidate_cache()
 	home.set("roof_color", new_roof)
 	home.set("stage", next_stage)
+	var pend_st := int(home.get("pending_upgrade_stage"))
+	if pend_st != -1 and next_stage >= pend_st:
+		home.set("pending_upgrade_stage", -1)
 	if onboarding != null and next_stage >= 1:
 		onboarding.relocation_paid = true
+		onboarding.relocation_debt_miles = 0
+		onboarding.relocation_debt_bells = 0
+		if onboarding.phone_unlocked:
+			onboarding.unlock_app("designer")
+			if island_eval != null:
+				island_eval.set("island_designer_unlocked", true)
 	if onboarding != null and ox >= 0:
 		onboarding.player_tent_cell = Vector2i(ox, oz)
 
@@ -1316,14 +1371,15 @@ func withdraw_escrow_item(idx: int, to_storage: bool, home: Variant, pockets: Is
 	var var_s := String(entry.get("variant", ""))
 	var meta := (entry.get("meta", {}) as Dictionary).duplicate(true) if entry.get("meta") is Dictionary else {}
 
+	var has_storage_cap := home != null and int(home.call("get_storage_capacity")) > 0
 	var dest := ""
-	if to_storage and home != null and int(home.get("stage")) > 0 and bool(home.call("can_store_item", iid, qty, var_s, meta, db)):
+	if to_storage and has_storage_cap and bool(home.call("can_store_item", iid, qty, var_s, meta, db)):
 		home.call("_append_or_merge_storage", iid, qty, dur, var_s, meta, db)
 		dest = "storage"
 	elif pockets != null and pockets.can_add(iid, qty, var_s, meta):
 		pockets.add_item(iid, qty, dur if dur > 0 else -1, var_s, meta)
 		dest = "pocket"
-	elif not to_storage and home != null and int(home.get("stage")) > 0 and bool(home.call("can_store_item", iid, qty, var_s, meta, db)):
+	elif not to_storage and has_storage_cap and bool(home.call("can_store_item", iid, qty, var_s, meta, db)):
 		home.call("_append_or_merge_storage", iid, qty, dur, var_s, meta, db)
 		dest = "storage"
 	else:
@@ -1448,47 +1504,108 @@ func to_dict() -> Dictionary:
 	}
 
 
+func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
+	if not d.has(key):
+		return default_val
+	var v: Variant = d[key]
+	if v is int:
+		return int(v)
+	if v is float:
+		var fv := float(v)
+		if is_nan(fv) or is_inf(fv) or absf(fv) > 9007199254740991.0 or fv != floor(fv):
+			_import_errors.append(err_tag)
+			return default_val
+		return int(fv)
+	_import_errors.append(err_tag)
+	return default_val
+
+
 func from_dict(d: Dictionary, fallback_stage: int, fallback_roof: String) -> void:
 	reset_fresh(fallback_stage, fallback_roof)
 	if d.is_empty():
 		return
-	blueprint_rev = maxi(0, int(d.get("blueprint_rev", 0)))
+	var raw_rev := _read_strict_int(d, "blueprint_rev", 0, "invalid_blueprint_rev_type")
+	if raw_rev < 0:
+		_import_errors.append("negative_blueprint_rev")
+	blueprint_rev = raw_rev
 	var bp_in: Variant = d.get("current_blueprint", {})
-	if bp_in is Dictionary and not (bp_in as Dictionary).is_empty():
-		current_blueprint = BlueprintScript.normalize_blueprint(bp_in as Dictionary)
+	if d.has("current_blueprint") and not (bp_in is Dictionary):
+		_import_errors.append("invalid_current_blueprint_type")
+	elif bp_in is Dictionary and not (bp_in as Dictionary).is_empty():
+		var bp_d := bp_in as Dictionary
+		if bp_d.has("version") and int(bp_d.get("version", BlueprintScript.BLUEPRINT_VERSION)) < BlueprintScript.BLUEPRINT_VERSION:
+			last_import_migrated_blueprint = true
+		current_blueprint = BlueprintScript.normalize_blueprint(bp_d)
 	else:
 		current_blueprint = BlueprintScript.default_blueprint_for_stage(fallback_stage, fallback_roof)
 	drafts.clear()
-	for dv in (d.get("drafts", []) as Array):
-		if dv is Dictionary:
-			drafts.append((dv as Dictionary).duplicate(true))
+	var drafts_in: Variant = d.get("drafts", [])
+	if drafts_in is Array:
+		for dv in (drafts_in as Array):
+			if dv is Dictionary:
+				drafts.append((dv as Dictionary).duplicate(true))
+			else:
+				_import_errors.append("invalid_draft_entry")
+	elif d.has("drafts"):
+		_import_errors.append("invalid_drafts_type")
 	var ap_in: Variant = d.get("active_project", {})
-	if ap_in is Dictionary and not (ap_in as Dictionary).is_empty():
-		active_project = (ap_in as Dictionary).duplicate(true)
+	if ap_in is Dictionary:
+		if not (ap_in as Dictionary).is_empty():
+			active_project = (ap_in as Dictionary).duplicate(true)
+	elif d.has("active_project"):
+		_import_errors.append("invalid_active_project_type")
 	owned_building_materials.clear()
 	var om_in: Variant = d.get("owned_building_materials", {})
 	if om_in is Dictionary:
 		for mk in (om_in as Dictionary).keys():
-			var q := int((om_in as Dictionary)[mk])
-			if q > 0:
+			var qv: Variant = (om_in as Dictionary)[mk]
+			if not (qv is int or (qv is float and not is_nan(float(qv)) and not is_inf(float(qv)) and float(qv) == floor(float(qv)))):
+				_import_errors.append("invalid_owned_building_material_type")
+				continue
+			var q := int(qv)
+			if q < 0:
+				_import_errors.append("negative_owned_building_material")
+			elif q > 0:
 				owned_building_materials[String(mk)] = q
+	elif d.has("owned_building_materials"):
+		_import_errors.append("invalid_owned_building_materials_type")
 	temp_escrow_items.clear()
-	for ev in (d.get("temp_escrow_items", []) as Array):
-		if ev is Dictionary and not String((ev as Dictionary).get("id", "")).is_empty():
-			temp_escrow_items.append((ev as Dictionary).duplicate(true))
+	var esc_in: Variant = d.get("temp_escrow_items", [])
+	if esc_in is Array:
+		for ev in (esc_in as Array):
+			if ev is Dictionary:
+				temp_escrow_items.append((ev as Dictionary).duplicate(true))
+			else:
+				_import_errors.append("invalid_temp_escrow_item")
+	elif d.has("temp_escrow_items"):
+		_import_errors.append("invalid_temp_escrow_items_type")
 	settled_project_ids.clear()
-	for sv in (d.get("settled_project_ids", []) as Array):
-		var s := String(sv)
-		if not s.is_empty():
-			settled_project_ids.append(s)
-	last_boat_settled_day = int(d.get("last_boat_settled_day", -1))
-	_seq = maxi(0, int(d.get("seq", 0)))
+	var sp_in: Variant = d.get("settled_project_ids", [])
+	if sp_in is Array:
+		for sv in (sp_in as Array):
+			var s := String(sv)
+			if not s.is_empty():
+				settled_project_ids.append(s)
+	elif d.has("settled_project_ids"):
+		_import_errors.append("invalid_settled_project_ids_type")
+	last_boat_settled_day = _read_strict_int(d, "last_boat_settled_day", -1, "invalid_last_boat_settled_day")
+	var raw_seq := _read_strict_int(d, "seq", 0, "invalid_renovation_seq")
+	if raw_seq < 0:
+		_import_errors.append("negative_renovation_seq")
+	_seq = maxi(0, raw_seq)
+	invalidate_cache()
 
 
 func validate_state() -> Array[String]:
 	var errs: Array[String] = []
+	for ie in _import_errors:
+		errs.append(ie)
 	if blueprint_rev < 0:
 		errs.append("negative_blueprint_rev")
+	if drafts.size() > MAX_DRAFTS:
+		errs.append("drafts_exceeds_max")
+	if settled_project_ids.size() > MAX_SETTLED_HISTORY:
+		errs.append("settled_project_ids_exceeds_max")
 	if not active_project.is_empty():
 		var st := String(active_project.get("status", ""))
 		if st not in ["preparing", "under_construction"]:
@@ -1497,12 +1614,42 @@ func validate_state() -> Array[String]:
 			errs.append("negative_project_reserve_bells")
 		if int(active_project.get("fee_bells", 0)) < 0:
 			errs.append("negative_project_fee")
+		if int(active_project.get("loan_amount", 0)) < 0:
+			errs.append("negative_project_loan_amount")
+		if int(active_project.get("duration_sec", 0)) < 0:
+			errs.append("negative_project_duration")
 		var res_m: Variant = active_project.get("reserve_materials", {})
 		if res_m is Dictionary:
 			for mk in (res_m as Dictionary).keys():
 				if int((res_m as Dictionary)[mk]) < 0:
 					errs.append("negative_project_reserve_material")
 					break
+		elif active_project.has("reserve_materials"):
+			errs.append("invalid_project_reserve_materials_type")
+		var proc_v: Variant = active_project.get("procurement_orders", [])
+		if proc_v is Array:
+			var proc_arr := proc_v as Array
+			if proc_arr.size() > MAX_PROCUREMENT_ORDERS:
+				errs.append("procurement_orders_exceeds_max")
+			for ov in proc_arr:
+				if not (ov is Dictionary):
+					errs.append("invalid_procurement_order_entry")
+					break
+				var o := ov as Dictionary
+				var oid := String(o.get("item_id", ""))
+				if not BlueprintScript.MATERIAL_UNIT_PRICE_G.has(oid):
+					errs.append("invalid_procurement_item_id")
+					break
+				var expected_p := int(BlueprintScript.MATERIAL_UNIT_PRICE_G[oid])
+				var up := int(o.get("unit_price", -1))
+				var q_ord := int(o.get("qty_ordered", 0))
+				var q_del := int(o.get("qty_delivered", 0))
+				var q_ref := int(o.get("refunded_qty", 0))
+				if up != expected_p or q_ord < 1 or q_ord > MAX_PROCUREMENT_QTY_PER_ORDER or q_del < 0 or q_ref < 0 or (q_del + q_ref) > q_ord:
+					errs.append("invalid_procurement_order_bounds")
+					break
+		elif active_project.has("procurement_orders"):
+			errs.append("invalid_procurement_orders_type")
 		if st == "under_construction" and int(active_project.get("finish_utc", 0)) < int(active_project.get("started_utc", 0)):
 			errs.append("invalid_construction_timer")
 	for mk in owned_building_materials.keys():

@@ -755,13 +755,17 @@ func from_dict(d: Dictionary) -> void:
 				slots.append({})
 				continue
 			var iid := String(iid_v)
-			if iid.is_empty() or (db != null and not db.has_item(iid)):
-				_import_errors.append("unknown_item_%d" % i)
+			if iid.is_empty():
+				_import_errors.append("empty_item_id_%d" % i)
+				slots.append({})
+				continue
+			if db != null and not db.has_item(iid):
+				# Sanitize unknown/retired catalog items cleanly to empty slots without poisoning save load.
 				slots.append({})
 				continue
 			var lim := _stack_limit(iid)
 			var raw_q := _read_strict_int(raw, "qty", 1, "qty_%d" % i)
-			if raw_q < 1 or raw_q > lim:
+			if raw_q < 1:
 				_import_errors.append("invalid_qty_%d" % i)
 			var q := clampi(raw_q, 1, lim)
 			var max_d := _default_durability(iid)
@@ -787,13 +791,10 @@ func from_dict(d: Dictionary) -> void:
 			slots.append({})
 	var raw_eq := _read_strict_int(d, "equipped_slot", -1, "equipped_slot")
 	if raw_eq < -1 or raw_eq >= capacity:
-		_import_errors.append("invalid_equipped_slot")
 		equipped_slot = -1
 	elif raw_eq >= 0 and (slots[raw_eq] as Dictionary).is_empty():
-		_import_errors.append("equipped_slot_empty")
 		equipped_slot = -1
 	elif raw_eq >= 0 and db != null and db.get_item_category(String((slots[raw_eq] as Dictionary).get("id", ""))) != "tool":
-		_import_errors.append("equipped_slot_not_tool")
 		equipped_slot = -1
 	else:
 		equipped_slot = raw_eq

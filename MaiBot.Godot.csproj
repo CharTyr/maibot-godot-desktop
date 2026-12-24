@@ -5,7 +5,7 @@
     <RootNamespace>MaiBot.Godot</RootNamespace>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <Nullable>enable</Nullable>
-    <DefaultItemExcludes>$(DefaultItemExcludes);MaiBot.Connection/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);MaiBot.Connection/**;MaiBot.Connection.Tests/**;valley/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="MaiBot.Connection/MaiBot.Connection.csproj" />

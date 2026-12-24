@@ -4,5 +4,18 @@
     <AssemblyName>MaiBot.Connection</AssemblyName>
     <RootNamespace>MaiBot.Connection</RootNamespace>
     <Nullable>enable</Nullable>
+    <Configurations>Debug;Release;ExportDebug;ExportRelease</Configurations>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'ExportDebug'">
+    <Optimize>false</Optimize>
+    <DefineConstants>$(DefineConstants);DEBUG;TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'ExportRelease'">
+    <Optimize>true</Optimize>
+    <DebugSymbols>false</DebugSymbols>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="MaiBot.Connection.Tests" />
+  </ItemGroup>
 </Project>

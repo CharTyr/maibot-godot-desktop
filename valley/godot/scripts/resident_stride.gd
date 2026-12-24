@@ -253,7 +253,7 @@ func _extract_rgba_image(source: Texture2D) -> Image:
 
 
 func _auto_rig_from_image(src: Image, profile_mode: bool) -> Vector3i:
-	var key := Vector2i(src.get_instance_id() & 0x7fffffff, int(profile_mode))
+	var key := "%d:%d" % [src.get_instance_id(), int(profile_mode)]
 	if _auto_rigs.has(key):
 		return _auto_rigs[key]
 	var w: int = src.get_width()
@@ -298,7 +298,7 @@ func frame_from_strip(strip_source: Texture2D, base_standing: Texture2D, frame_c
 	if not _active or strip_source == null or frame_count <= 0 or strip_source.get_height() != 46:
 		return base_standing
 	var idx: int = int(floorf(float(pose_index()) * float(frame_count) / float(POSES))) % frame_count
-	var key := Vector2i(strip_source.get_instance_id() & 0x7fffffff, idx)
+	var key := "%d:%d" % [strip_source.get_instance_id(), idx]
 	if _strip_frames.has(key):
 		return _strip_frames[key]
 	var strip_img := _extract_rgba_image(strip_source)
@@ -352,7 +352,7 @@ func frame(
 			return art_tex
 
 	var mode_tag: int = (_diag * 3) if using_dedicated_diag else ((_side * 2) if using_dedicated_side else _side)
-	var key := Vector3i(source.get_instance_id() & 0x7fffffff, mode_tag, pose)
+	var key := "%d:%d:%d" % [source.get_instance_id(), mode_tag, pose]
 	if _frames.has(key):
 		return _frames[key]
 	var src: Image = _extract_rgba_image(source)
@@ -369,7 +369,6 @@ func frame(
 			rig = arr[int(_back)]
 	else:
 		rig = _auto_rig_from_image(src, using_dedicated_side and _side != 0)
-		RIG[id] = [rig, rig, rig, rig, rig, rig]
 	# 防止 34px 旧角色全局 rig 误套在 48px 动态画布上产生错位鬼影脚
 	if maxi(rig.x, rig.y) + 5 > src.get_width() or absi((rig.x + rig.y + 5) - src.get_width()) > 9:
 		rig = _auto_rig_from_image(src, using_dedicated_side and _side != 0)

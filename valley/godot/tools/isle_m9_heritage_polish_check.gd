@@ -475,6 +475,7 @@ func _test_section_1_live_outfit_hats_designs(kernel: Node) -> void:
 	# First bake plain canvas_tee (no worn design) to prove chest emblem pixels truly change tex_front
 	kernel.closet.grant_garment("canvas_tee", 0)
 	kernel._on_wardrobe_apply({"outfit": "canvas_tee"}, {"outfit": 0})
+	kernel.ui_root.design_modal.setup(kernel.designs, kernel.closet)
 	var h_plain_tee := _img_hash(kernel.player_actor.tex_front)
 
 	kernel._on_design_wear("m9_chest_emblem")
@@ -483,9 +484,21 @@ func _test_section_1_live_outfit_hats_designs(kernel: Node) -> void:
 	_assert(h_design_tee != h_plain_tee and not h_design_tee.is_empty(), "1.19 Wearing custom design measurably baked chest emblem pixels onto player_actor.tex_front")
 	_assert_all_7_poses_zero_black(kernel.player_actor, "1.20 Custom design chest emblem")
 
-	# Validate styles[out_id].pixels structure directly on composed recipe
-	var composed: Dictionary = kernel.closet.apply_to_recipe(kernel._get_player_base_recipe(), kernel.designs)
-	var out_id := ValleyCharacterWardrobeScript.item(composed, "outfit")
+	# Validate BOTH (a) default fast-path 3D voxel styles[out_id].ugc AND (b) opt-in legacy 2D styles[out_id].pixels
+	var composed_fast: Dictionary = kernel.closet.apply_to_recipe(kernel._get_player_base_recipe(), kernel.designs)
+	var out_id := ValleyCharacterWardrobeScript.item(composed_fast, "outfit")
+	var fast_styles: Dictionary = composed_fast.get("styles", {}) as Dictionary
+	var st_fast: Dictionary = fast_styles.get(out_id, {}) as Dictionary
+	var ugc_d: Variant = st_fast.get("ugc", null)
+	_assert(
+		out_id == "canvas_tee"
+		and ugc_d is Dictionary
+		and String((ugc_d as Dictionary).get("kind", "")) == "s16"
+		and String((ugc_d as Dictionary).get("px", "")).length() == 256
+		and not st_fast.has("pixels"),
+		"1.20b Default apply_to_recipe fast path populates styles['%s'].ugc on live canvas_tee and skips legacy pixels" % out_id
+	)
+	var composed: Dictionary = kernel.closet.apply_to_recipe(kernel._get_player_base_recipe(), kernel.designs, true)
 	var styles_d: Dictionary = composed.get("styles", {}) as Dictionary
 	var st_out: Dictionary = styles_d.get(out_id, {}) as Dictionary
 	var px_poses: Variant = st_out.get("pixels", null)

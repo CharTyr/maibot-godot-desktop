@@ -26,13 +26,81 @@ const LAKE_FORAGE := [
 	"forage_driftwood", "forage_river_pebble",
 ]
 const BOTTLE_RECIPES := ["diy_stone_table", "diy_wooden_stool", "diy_log_bench", "diy_campfire_pot", "diy_garden_lantern"]
+const DAILY_PHENOMENA: Array[String] = ["rain", "meteor", "rare_flora", "fog"]
+const RARE_FLORA_COLORS: Array[String] = ["pink", "blue", "purple", "orange"]
+const PHENOMENON_DEFS: Dictionary = {
+	"none": {
+		"id": "none",
+		"label_zh": "晴朗常规",
+		"desc_zh": "风和日丽，适合自由采集、垂钓与寻宝。",
+		"icon": "sun",
+		"weather_override": "",
+		"flower_boost": false,
+		"meteor_shower": false,
+		"fog_mix": 0.0,
+	},
+	"rain": {
+		"id": "rain",
+		"label_zh": "细雨丰润",
+		"desc_zh": "细雨轻洒秘境，雨栖昆虫与大型鱼影格外活跃。",
+		"icon": "rain",
+		"weather_override": "rain",
+		"flower_boost": false,
+		"meteor_shower": false,
+		"fog_mix": 0.22,
+	},
+	"meteor": {
+		"id": "meteor",
+		"label_zh": "星雨秘夜",
+		"desc_zh": "澄澈星幕不时掠过流星，沿岸易遇星屑与夜行虫。",
+		"icon": "meteor",
+		"weather_override": "meteor",
+		"flower_boost": false,
+		"meteor_shower": true,
+		"fog_mix": 0.0,
+	},
+	"rare_flora": {
+		"id": "rare_flora",
+		"label_zh": "珍稀花簇",
+		"desc_zh": "山谷盛放罕见花色群落，喜花蝴蝶成群翩跹。",
+		"icon": "sakura",
+		"weather_override": "",
+		"flower_boost": true,
+		"meteor_shower": false,
+		"fog_mix": 0.0,
+	},
+	"fog": {
+		"id": "fog",
+		"label_zh": "晨岚轻雾",
+		"desc_zh": "轻岚浮于林岸水面，冷水性鱼类与林间菌菇更丰茂。",
+		"icon": "water",
+		"weather_override": "fog",
+		"flower_boost": false,
+		"meteor_shower": false,
+		"fog_mix": 0.68,
+	},
+}
+
+
+static func normalize_phenomenon(phenomenon: String) -> String:
+	var p := phenomenon.strip_edges().to_lower()
+	return p if PHENOMENON_DEFS.has(p) else "none"
+
+
+static func get_phenomenon_def(phenomenon: String) -> Dictionary:
+	var p := normalize_phenomenon(phenomenon)
+	return (PHENOMENON_DEFS[p] as Dictionary).duplicate(true)
+
+
+static func archetype_display_name(aid: String, is_lake_tour: bool = false) -> String:
+	return _archetype_name(aid, is_lake_tour)
 
 
 static func resolve_tour_biome(archetype_id: String, tour_seed: int, tour_seq: int = 1, force_biome: String = "") -> String:
 	## Deterministic Mystery Island biome selector, independent of Home biome.
 	if archetype_id == "coastal_reef_isle":
 		return "island"
-	if archetype_id == "pine_mist_lake_isle":
+	if archetype_id == "pine_mist_lake_isle" or archetype_id == "alpine_lake_isle":
 		return "lake"
 	var fb := force_biome.strip_edges().to_lower()
 	if fb == "island" or fb == "lake":
@@ -47,7 +115,8 @@ static func generate_tour_island(
 	native_fruit: String,
 	recruit_vid: String = "",
 	tour_seq: int = 1,
-	force_biome: String = ""
+	force_biome: String = "",
+	phenomenon: String = ""
 ) -> Dictionary:
 	var tm := IsleTileMapScript.new()
 	tm.clear()
@@ -55,6 +124,8 @@ static func generate_tour_island(
 
 	var biome := resolve_tour_biome(archetype_id, tour_seed, tour_seq, force_biome)
 	var is_lake_tour := (biome == "lake")
+	var phen := normalize_phenomenon(phenomenon)
+	var phen_def := get_phenomenon_def(phen)
 	tm.island_name = _archetype_name(archetype_id, is_lake_tour)
 
 	var rng := IsleRngScript.for_stream(tour_seed, "mystery_tour_%s" % archetype_id, maxi(1, tour_seq))
@@ -189,7 +260,25 @@ static func generate_tour_island(
 		"blocking": true,
 	})
 
-	# Keep reserved staging cells (spawn, partner, campfire, diy, money_rock_isle M4 drop test cell (56,60)/(56,59)) clear!
+	# Ocean tour dockside loaner wetsuit/snorkel rack (W0-7 / G7 — NEVER placed on freshwater Lake tours!)
+	var snorkel_rack_cell := Vector2i(-1, -1)
+	if not is_lake_tour:
+		snorkel_rack_cell = Vector2i(dock_c.x + 2, dock_c.y - 2) # (58, 68) dry beach east of dock landing!
+		tm.add_placement({
+			"id": "tour_snorkel_rack_%d" % tour_seq,
+			"kind": "furniture",
+			"item_id": "tour_snorkel_rack",
+			"def_id": "tour_snorkel_rack",
+			"cx": snorkel_rack_cell.x,
+			"cz": snorkel_rack_cell.y,
+			"w": 1,
+			"h": 1,
+			"rot": 0,
+			"blocking": true,
+			"meta": {"loaner_wetsuit_rack": true, "tour_only": true},
+		})
+
+	# Keep reserved staging cells (spawn, partner, snorkel_rack, campfire, diy, money_rock_isle M4 drop test cell (56,60)/(56,59)) clear!
 	var reserved: Dictionary = {}
 	for rz in range(dock_c.y - 6, dock_c.y + 4):
 		for rx in range(dock_c.x - 4, dock_c.x + 5):
@@ -206,35 +295,46 @@ static func generate_tour_island(
 		for rdx in range(-1, 2):
 			reserved[recruit_cell + Vector2i(rdx, rdz)] = true
 
-	# 7. Populate rich Home-grade ecology matching the rolled biome!
+	# 7. Populate rich Home-grade ecology matching the rolled biome & active phenomenon!
 	var rock_ids := _place_rocks(tm, archetype_id, tour_seq, reserved, rng)
 	_place_trees(tm, archetype_id, is_lake_tour, tour_fruit, norm_native, tour_seq, reserved, rng)
-	_place_biome_shore_and_forage(tm, archetype_id, is_lake_tour, tour_seq, dock_c, reserved, rng)
-	_place_flowers_and_weeds(tm, flower_species, is_lake_tour, tour_seq, reserved, rng)
+	_place_biome_shore_and_forage(tm, archetype_id, is_lake_tour, tour_seq, dock_c, reserved, rng, phen)
+	_place_flowers_and_weeds(tm, flower_species, is_lake_tour, tour_seq, reserved, rng, phen)
 	_place_message_bottle(tm, is_lake_tour, tour_seq, dock_c, reserved, rng)
 
-	tm.landmarks = {
+	var lm: Dictionary = {
 		"region": biome,
 		"biome": biome,
 		"tour_archetype": archetype_id,
+		"phenomenon": phen,
+		"allow_tour_swim": not is_lake_tour,
 		"airport_tile": [dock_c.x, dock_c.y],
 		"spawn_tile": [spawn_cell.x, spawn_cell.y],
 		"partner_cell": [partner_cell.x, partner_cell.y],
+		"tour_crate_cell": [partner_cell.x, partner_cell.y],
 		"plaza_origin": [camp_origin.x, camp_origin.y],
 		"recruit_cell": [recruit_cell.x, recruit_cell.y],
 		"recruit_vid": recruit_vid,
 	}
+	if snorkel_rack_cell.x >= 0:
+		lm["snorkel_rack_cell"] = [snorkel_rack_cell.x, snorkel_rack_cell.y]
+	tm.landmarks = lm
 	tm.end_bulk_edit()
 	return {
 		"tile_map": tm,
 		"archetype_id": archetype_id,
 		"biome": biome,
 		"is_lake": is_lake_tour,
+		"allow_tour_swim": not is_lake_tour,
+		"phenomenon": phen,
+		"phenomenon_info": phen_def,
 		"name": tm.island_name,
 		"tour_fruit": tour_fruit,
 		"rock_ids": rock_ids,
 		"spawn_cell": spawn_cell,
 		"partner_cell": partner_cell,
+		"tour_crate_cell": partner_cell,
+		"snorkel_rack_cell": snorkel_rack_cell,
 		"recruit_cell": recruit_cell,
 		"recruit_vid": recruit_vid,
 	}
@@ -250,7 +350,7 @@ static func _sculpt_archetype_terrain(
 	rng: IsleRngScript.StreamHandle
 ) -> void:
 	match archetype_id:
-		"pine_mist_lake_isle":
+		"pine_mist_lake_isle", "alpine_lake_isle":
 			# Dramatic alpine northern horseshoe L2 plateau + twin L3 scenic pine peaks
 			_raise_organic_plateau(tm, Vector2(56.0, 34.0), 18.0, 8.5, 2, ph1)
 			_raise_organic_plateau(tm, Vector2(44.0, 31.0), 7.5, 4.5, 3, ph2)
@@ -773,11 +873,13 @@ static func _place_biome_shore_and_forage(
 	tour_seq: int,
 	dock_c: Vector2i,
 	reserved: Dictionary,
-	rng: IsleRngScript.StreamHandle
+	rng: IsleRngScript.StreamHandle,
+	phenomenon: String = "none"
 ) -> void:
 	if is_lake_tour:
 		# Mossy woodland stumps + rich freshwater lake forageables (mushrooms, berries, pinecones, driftwood, jade pebbles)!
-		var stump_n := 5 if archetype_id == "pine_mist_lake_isle" else 4
+		var is_alpine_lake := archetype_id in ["pine_mist_lake_isle", "alpine_lake_isle"]
+		var stump_n := 5 if is_alpine_lake else 4
 		var stumps_placed := 0
 		for _st in range(120):
 			if stumps_placed >= stump_n:
@@ -804,7 +906,7 @@ static func _place_biome_shore_and_forage(
 			}):
 				stumps_placed += 1
 
-		var lf_target := 8 if archetype_id == "pine_mist_lake_isle" else 6
+		var lf_target := (8 if is_alpine_lake else 6) + (2 if phenomenon == "fog" else 0)
 		var lf_placed := 0
 		for _lf in range(160):
 			if lf_placed >= lf_target:
@@ -930,23 +1032,26 @@ static func _place_flowers_and_weeds(
 	is_lake_tour: bool,
 	tour_seq: int,
 	reserved: Dictionary,
-	rng: IsleRngScript.StreamHandle
+	rng: IsleRngScript.StreamHandle,
+	phenomenon: String = "none"
 ) -> void:
-	# Group wildflowers in scenic natural drifts (6-8 clusters of 3-4 blooms across L1 & L2!)
-	var base_cols := ["red", "orange", "white"] if species == "windflower" else ["red", "yellow", "white"]
+	# Group wildflowers in scenic natural drifts (rare_flora phenomenon blooms rare hybrid hues!)
+	var is_rare_flora := (phenomenon == "rare_flora")
+	var base_cols: Array = RARE_FLORA_COLORS if is_rare_flora else (["red", "orange", "white"] if species == "windflower" else ["red", "yellow", "white"])
+	var flower_cap := 34 if is_rare_flora else 24
 	var fl_placed := 0
-	var cluster_target := 7
+	var cluster_target := 10 if is_rare_flora else 7
 	for ci in range(cluster_target * 4):
-		if fl_placed >= 24:
+		if fl_placed >= flower_cap:
 			break
 		var cx := rng.randi_range(29, 83)
 		var cz := rng.randi_range(28, 63)
 		if reserved.has(Vector2i(cx, cz)) or tm.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS:
 			continue
-		var c_col: String = base_cols[ci % base_cols.size()]
+		var c_col: String = String(base_cols[ci % base_cols.size()])
 		var offsets := [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 1)]
 		for off: Vector2i in offsets:
-			if fl_placed >= 24:
+			if fl_placed >= flower_cap:
 				break
 			var fx := cx + off.x
 			var fz := cz + off.y
@@ -954,7 +1059,7 @@ static func _place_flowers_and_weeds(
 				continue
 			if tm.get_ground(fx, fz) != IsleTileMapScript.Ground.GRASS or not tm.get_any_placement_at(fx, fz).is_empty():
 				continue
-			var col_i: String = c_col if (fl_placed % 3 != 2) else base_cols[(ci + 1) % base_cols.size()]
+			var col_i: String = c_col if (fl_placed % 3 != 2) else String(base_cols[(ci + 1) % base_cols.size()])
 			if tm.add_placement({
 				"id": "tflower_%d_%d" % [tour_seq, fl_placed],
 				"def_id": "flower_%s_%s" % [species, col_i],
@@ -1053,4 +1158,5 @@ static func _archetype_name(aid: String, is_lake_tour: bool = false) -> String:
 		"tarantula_atoll": return "星夜秘湖洲" if is_lake_tour else "星夜狼蛛岛"
 		"coastal_reef_isle": return "晴海珊瑚湾"
 		"pine_mist_lake_isle": return "松岚秘湖洲"
+		"alpine_lake_isle": return "高山秘湖洲"
 		_: return "姊妹果林洲" if is_lake_tour else "姊妹果林岛"

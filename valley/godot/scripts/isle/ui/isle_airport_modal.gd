@@ -169,7 +169,7 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, pr, true, M.COL_PANEL)
 	var on_tour := (mystery_tour != null and mystery_tour.is_active)
-	var is_lake := (tile_map != null and tile_map.has_method("is_lake") and bool(tile_map.call("is_lake"))) or (villagers != null and villagers.cabin != null and bool(villagers.cabin.is_lake))
+	var is_lake: bool = (tile_map != null and tile_map.has_method("is_lake") and bool(tile_map.call("is_lake"))) or (villagers != null and villagers.cabin != null and bool(villagers.cabin.is_lake))
 	M.draw_module_header(self, pr, "湖畔渡船" if is_lake else "水上飞机", f, not is_large, close_r.position.x - 10.0, true, is_large)
 	M.draw_icon_keycap(self, close_r, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 

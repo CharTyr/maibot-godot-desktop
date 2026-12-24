@@ -810,7 +810,8 @@ func _sync_ghost_tint_state(valid: bool) -> void:
 		if is_instance_valid(st):
 			st.albedo_color.a = 0.84
 			st.emission_enabled = not valid
-			st.emission = Color(0.65, 0.18, 0.14) if not valid else Color.BLACK
+			if not valid:
+				st.emission = Color(0.65, 0.18, 0.14)
 	for sp in _ghost_sprites:
 		if is_instance_valid(sp):
 			sp.modulate = std_tint

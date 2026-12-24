@@ -184,8 +184,8 @@ func _clear_texture_caches() -> void:
 
 
 func _sync_kstate() -> void:
-	_kstate.hover_tag = _hover_tag
-	_kstate.pressed_tag = _pressed_tag
+	_kstate.hover_id = _hover_tag
+	_kstate.pressed_id = _pressed_tag
 
 
 func open_modal() -> void:

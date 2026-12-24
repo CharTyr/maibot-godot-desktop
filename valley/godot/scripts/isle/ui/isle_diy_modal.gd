@@ -61,6 +61,14 @@ var _pag_rects: Dictionary = {}
 var _is_compact: bool = false
 var _tier: int = M.TIER_DESKTOP
 var _kstate: M.KeycapState = M.KeycapState.new()
+var _pockets_has_peek: int = -1
+var _total_pages: int = 1
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
+var _recipe_cache_dirty: bool = true
+var _cached_filtered_recipes: Array[Dictionary] = []
+var _cached_can_craft: Dictionary = {} # recipe_id -> bool
+var _cached_pocket_counts: Dictionary = {} # item_id -> int
 
 
 func _ready() -> void:
@@ -68,11 +76,13 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	resized.connect(_on_resized)
 
 
 func _on_resized() -> void:
 	if is_open:
+		_layout_dirty = true
 		_compute_layout()
 		queue_redraw()
 
@@ -80,10 +90,82 @@ func _on_resized() -> void:
 func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_diy: IsleDiyScript, p_baker: Variant = null, p_catalog: ValleyCatalog = null) -> void:
 	db = p_db
 	pockets = p_pockets
+	_pockets_has_peek = -1
 	diy = p_diy
 	thumb_baker = p_baker
+	_recipe_cache_dirty = true
 	if p_catalog != null:
 		catalog = p_catalog
+
+
+func _peek_slot(idx: int) -> Dictionary:
+	if pockets == null:
+		return {}
+	if _pockets_has_peek < 0:
+		_pockets_has_peek = 1 if pockets.has_method("peek_slot") else 0
+	if _pockets_has_peek == 1:
+		return pockets.call("peek_slot", idx) as Dictionary
+	return pockets.get_slot(idx)
+
+
+static func _calc_pag_rects(r: Rect2, total_pages: int, compact: bool) -> Dictionary:
+	if total_pages <= 1:
+		return {"prev_rect": Rect2(), "mid_rect": Rect2(), "next_rect": Rect2()}
+	var btn_w := 22.0 if compact else 28.0
+	var mid_w := 48.0 if compact else 58.0
+	var total_w := btn_w * 2.0 + mid_w + 8.0
+	var x0 := roundf(r.position.x + (r.size.x - total_w) * 0.5)
+	var y0 := roundf(r.position.y)
+	var h := roundf(r.size.y)
+	return {
+		"prev_rect": Rect2(x0, y0, btn_w, h),
+		"mid_rect": Rect2(x0 + btn_w + 4.0, y0, mid_w, h),
+		"next_rect": Rect2(x0 + btn_w + 4.0 + mid_w + 4.0, y0, btn_w, h),
+	}
+
+
+func _invalidate_recipe_cache() -> void:
+	_recipe_cache_dirty = true
+	_layout_dirty = true
+
+
+func _rebuild_recipe_cache() -> void:
+	_recipe_cache_dirty = false
+	_cached_filtered_recipes.clear()
+	_cached_can_craft.clear()
+	_cached_pocket_counts.clear()
+	if pockets != null:
+		for si in range(pockets.capacity):
+			var sd := _peek_slot(si)
+			if sd.is_empty():
+				continue
+			var iid := String(sd.get("id", ""))
+			if not iid.is_empty():
+				_cached_pocket_counts[iid] = int(_cached_pocket_counts.get(iid, 0)) + maxi(1, int(sd.get("qty", 1)))
+	if db == null or diy == null:
+		return
+	var cur_st := "cooking" if station_mode == "stove" else "craft"
+	for rid in diy.learned_recipes:
+		var r := db.get_recipe(rid)
+		if r.is_empty():
+			continue
+		var rec_st := String(r.get("workbench_kind", "craft"))
+		var is_cook := (rec_st == "cooking")
+		if _cat_filter == "cooking":
+			if not is_cook:
+				continue
+		elif _cat_filter != "all":
+			if is_cook or String(r.get("category", "")) != _cat_filter:
+				continue
+		# Consistent station rule across both [可制] filter and card LED / craft CTA:
+		var check_st := cur_st if at_workbench else rec_st
+		var ok_mk := false
+		if pockets != null:
+			ok_mk = bool(diy.can_craft_on(rid, pockets, check_st, 1).get("ok", false))
+		_cached_can_craft[rid] = ok_mk
+		if _only_craftable and not ok_mk:
+			continue
+		_cached_filtered_recipes.append(r)
 
 
 func setup_custom_studio(p_onboarding: Variant, p_ugc_registry: Variant, p_catalog: ValleyCatalog = null, p_designs: Variant = null) -> void:
@@ -119,7 +201,9 @@ func open_modal(p_at_workbench: bool = true, initial_tab: String = "", p_station
 	_batch_qty = 1
 	_page = 0
 	_craft_anim_t = -1.0
+	set_process(false)
 	_kstate.reset(self)
+	_invalidate_recipe_cache()
 	_ensure_valid_selection()
 	_compute_layout()
 	IsleMotionScript.animate_modal_open(self)
@@ -132,6 +216,10 @@ func close_modal() -> void:
 		return
 	is_open = false
 	_craft_anim_t = -1.0
+	set_process(false)
+	_card_rects.clear()
+	_batch_rects.clear()
+	_pag_rects.clear()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -140,6 +228,7 @@ func close_modal() -> void:
 
 func refresh() -> void:
 	if is_open:
+		_invalidate_recipe_cache()
 		_ensure_valid_selection()
 		_compute_layout()
 		queue_redraw()
@@ -152,38 +241,25 @@ func get_panel_rect() -> Rect2:
 
 func _process(delta: float) -> void:
 	if not is_open or _craft_anim_t < 0.0:
+		set_process(false)
 		return
 	_craft_anim_t += delta
 	queue_redraw()
 	if _craft_anim_t >= 0.55:
 		_craft_anim_t = -1.0
+		set_process(false)
 		var rid := _pending_craft_id
 		var bq := _pending_craft_qty
 		_pending_craft_id = ""
 		craft_requested.emit(rid, bq)
+		_invalidate_recipe_cache()
 		queue_redraw()
 
 
 func _filtered_recipes() -> Array[Dictionary]:
-	var out: Array[Dictionary] = []
-	if db == null or diy == null:
-		return out
-	var st_filter := "cooking" if station_mode == "stove" else "craft"
-	for rid in diy.learned_recipes:
-		var r := db.get_recipe(rid)
-		if r.is_empty():
-			continue
-		var is_cook := (String(r.get("workbench_kind", "craft")) == "cooking")
-		if _cat_filter == "cooking":
-			if not is_cook:
-				continue
-		elif _cat_filter != "all":
-			if is_cook or String(r.get("category", "")) != _cat_filter:
-				continue
-		if _only_craftable and not bool(diy.can_craft_on(rid, pockets, "cooking" if is_cook else st_filter, 1).get("ok", false)):
-			continue
-		out.append(r)
-	return out
+	if _recipe_cache_dirty:
+		_rebuild_recipe_cache()
+	return _cached_filtered_recipes
 
 
 func _ensure_valid_selection() -> void:
@@ -257,8 +333,8 @@ func _compute_layout() -> void:
 	var ch := floorf((body_h - inner_pad * 2.0 - pag_h - M.SP_8 - gap * float(rows_vis - 1)) / float(rows_vis))
 
 	var list := _filtered_recipes()
-	var total_p := maxi(1, int(ceil(float(list.size()) / float(per_page))))
-	_page = clampi(_page, 0, total_p - 1)
+	_total_pages = maxi(1, int(ceil(float(list.size()) / float(per_page))))
+	_page = clampi(_page, 0, _total_pages - 1)
 	var s0 := _page * per_page
 	for k in range(mini(per_page, list.size() - s0)):
 		var r_i := k / cols
@@ -268,6 +344,8 @@ func _compute_layout() -> void:
 			"rect": Rect2(inner_x + float(c_i) * (cw + gap), inner_y + float(r_i) * (ch + gap), cw, ch),
 			"recipe_id": String(rec["id"]),
 		})
+	var pag_r := Rect2(px + pad + M.SP_8, body_y + body_h - pag_h - M.SP_4, left_w - M.SP_16, pag_h)
+	_pag_rects = _calc_pag_rects(pag_r, _total_pages, is_tiny)
 
 	var r_in_pad := M.SP_8 if is_tiny else M.SP_12
 	var cta_h := M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD
@@ -278,6 +356,8 @@ func _compute_layout() -> void:
 	var by := _craft_btn_rect.position.y - bh - M.SP_4
 	for bi in range(5):
 		_batch_rects.append(Rect2(right_x + r_in_pad + float(bi) * (bw + M.SP_4), by, bw, bh))
+	_layout_dirty = false
+	_layout_vp_size = vs
 
 
 func _hit_keycap_key(mp: Vector2) -> String:
@@ -299,13 +379,19 @@ func _hit_keycap_key(mp: Vector2) -> String:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not is_open:
+	if not is_open or not visible:
 		return
 	if event is InputEventKey:
+		var vp := get_viewport()
+		if vp != null:
+			var fo := vp.gui_get_focus_owner()
+			if fo is LineEdit or fo is TextEdit:
+				return
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE:
 			close_modal()
-			get_viewport().set_input_as_handled()
+			if vp != null:
+				vp.set_input_as_handled()
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -313,7 +399,10 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
-		if _kstate.set_hover(_hit_keycap_key(mm.position), self):
+		var dirty_m := _kstate.set_hover(_hit_keycap_key(mm.position), self)
+		if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0 and _kstate.set_pressed(""):
+			dirty_m = true
+		if dirty_m:
 			queue_redraw()
 		return
 	if event is InputEventMouseButton:
@@ -326,14 +415,17 @@ func _gui_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			if _page > 0:
 				_page -= 1
+				_compute_layout()
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			_page += 1
-			ValleyPocketUiTheme.play_sfx("tab", self)
-			queue_redraw()
+			if _page + 1 < _total_pages:
+				_page += 1
+				_compute_layout()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
@@ -357,7 +449,11 @@ func _gui_input(event: InputEvent) -> void:
 		if _filter_rect.has_point(mp):
 			_only_craftable = not _only_craftable
 			_page = 0
+			_card_rects.clear()
+			_pag_rects.clear()
+			_invalidate_recipe_cache()
 			_ensure_valid_selection()
+			_compute_layout()
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
 			accept_event()
@@ -369,6 +465,9 @@ func _gui_input(event: InputEvent) -> void:
 				if next_tab != _cat_filter:
 					_cat_filter = next_tab
 					_page = 0
+					_card_rects.clear()
+					_pag_rects.clear()
+					_invalidate_recipe_cache()
 					_ensure_valid_selection()
 					_compute_layout()
 					ValleyPocketUiTheme.play_sfx("tab", self)
@@ -381,14 +480,17 @@ func _gui_input(event: InputEvent) -> void:
 		if pr.has_area() and pr.has_point(mp):
 			if _page > 0:
 				_page -= 1
+				_compute_layout()
 				ValleyPocketUiTheme.play_sfx("tab", self)
-			queue_redraw()
+				queue_redraw()
 			accept_event()
 			return
 		if nr.has_area() and nr.has_point(mp):
-			_page += 1
-			ValleyPocketUiTheme.play_sfx("tab", self)
-			queue_redraw()
+			if _page + 1 < _total_pages:
+				_page += 1
+				_compute_layout()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
 			accept_event()
 			return
 
@@ -413,6 +515,7 @@ func _gui_input(event: InputEvent) -> void:
 				_pending_craft_id = _selected_recipe_id
 				_pending_craft_qty = _batch_qty
 				_craft_anim_t = 0.0
+				set_process(true)
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				queue_redraw()
 			accept_event()
@@ -421,7 +524,8 @@ func _gui_input(event: InputEvent) -> void:
 func _draw() -> void:
 	if not is_open or db == null or diy == null or pockets == null:
 		return
-	_compute_layout()
+	if _recipe_cache_dirty or _layout_dirty or _layout_vp_size != size:
+		_compute_layout()
 	var f := M.get_body_font()
 	if f == null:
 		return
@@ -471,8 +575,6 @@ func _draw() -> void:
 	var right_r := Rect2(right_x, body_y, px + pw - pad - right_x, body_h)
 	M.draw_lcd_screen(self, right_r, false, true)
 
-	var cols := 3 if is_tiny else 4
-	var per_page := cols * 3
 	var pag_h := 20.0 if _tier != M.TIER_DESKTOP else M.H_KEY_SM
 	var pag_r := Rect2(left_r.position.x + M.SP_8, left_r.end.y - pag_h - M.SP_4, left_r.size.x - M.SP_16, pag_h)
 
@@ -483,9 +585,7 @@ func _draw() -> void:
 		var rec := db.get_recipe(rid)
 		var out_id := String(rec.get("output", ""))
 		var is_sel := (rid == _selected_recipe_id)
-		var rec_st := String(rec.get("workbench_kind", "craft"))
-		var cur_st := "cooking" if station_mode == "stove" else "craft"
-		var can_mk := bool(diy.can_craft_on(rid, pockets, cur_st if at_workbench else rec_st, 1).get("ok", false))
+		var can_mk := bool(_cached_can_craft.get(rid, false))
 		var ck := "card_%d" % ci
 		var cf := M.draw_keycap(self, cr, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
 		if is_sel:
@@ -498,8 +598,7 @@ func _draw() -> void:
 		var short_nm := M.fit_text_px(db.get_item_name(out_id), cf.size.x - 6.0, 12)
 		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else (M.COL_INK_DEEP if can_mk else M.COL_SCREEN_DIM))
 
-	var total_p := maxi(1, int(ceil(float(_filtered_recipes().size()) / float(per_page))))
-	_pag_rects = M.draw_pagination_bar(self, pag_r, _page, total_p, is_tiny, _kstate)
+	M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 
 	if _selected_recipe_id.is_empty():
 		M.draw_empty_state(self, right_r, "diy_card", "暂无配方", "拾取漂流瓶或探索家园可学会新配方")
@@ -595,7 +694,7 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 		for idx_i in range(n_ing):
 			var iid := String(ing_keys[idx_i])
 			var need := int(ingr[iid]) * mult_qty
-			var have := pockets.count_item(iid)
+			var have := int(_cached_pocket_counts.get(iid, 0))
 			var ok_i := have >= need
 			var col_i := idx_i % 2
 			var row_i := idx_i / 2
@@ -621,7 +720,7 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 		for idx_i in range(n_ing):
 			var iid := String(ing_keys[idx_i])
 			var need := int(ingr[iid]) * mult_qty
-			var have := pockets.count_item(iid)
+			var have := int(_cached_pocket_counts.get(iid, 0))
 			var ok_i := have >= need
 			var ith: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if ith != null:

@@ -31,6 +31,14 @@ var _lcd_rect: Rect2 = Rect2()
 var _wrap_rect: Rect2 = Rect2()
 var _cta_rect: Rect2 = Rect2()
 var _slot_rects: Array[Rect2] = []
+var _pockets_has_peek: int = -1
+var _giftable_mask: PackedByteArray = PackedByteArray()
+var _any_giftable: bool = false
+var _has_wrapping_paper: bool = false
+var _hit_rects_cache: Dictionary = {}
+var _hit_rects_dirty: bool = true
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 
 
 func _ready() -> void:
@@ -38,11 +46,13 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	resized.connect(_on_resized)
 
 
 func _on_resized() -> void:
 	if is_open:
+		_layout_dirty = true
 		_compute_layout()
 		queue_redraw()
 
@@ -50,7 +60,37 @@ func _on_resized() -> void:
 func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_baker: Variant = null) -> void:
 	db = p_db
 	pockets = p_pockets
+	_pockets_has_peek = -1
 	thumb_baker = p_baker
+
+
+func _peek_slot(idx: int) -> Dictionary:
+	if pockets == null:
+		return {}
+	if _pockets_has_peek < 0:
+		_pockets_has_peek = 1 if pockets.has_method("peek_slot") else 0
+	if _pockets_has_peek == 1:
+		return pockets.call("peek_slot", idx) as Dictionary
+	return pockets.get_slot(idx)
+
+
+func _rebuild_giftable_cache() -> void:
+	_any_giftable = false
+	_has_wrapping_paper = false
+	var cap := pockets.capacity if pockets != null else 0
+	_giftable_mask.resize(cap)
+	for i in range(cap):
+		var st := _peek_slot(i)
+		var g := 0
+		if not st.is_empty():
+			var iid := String(st.get("id", ""))
+			if iid == "wrapping_paper":
+				_has_wrapping_paper = true
+			elif not iid.is_empty() and iid not in ["camp_tent_kit", "partner_cabin_kit"] and not iid.begins_with("bells_bag") and (db == null or db.get_item_category(iid) != "bells_bag"):
+				g = 1
+				_any_giftable = true
+		_giftable_mask[i] = g
+	_hit_rects_dirty = true
 
 
 func open_for_villager(vid: String, disp_name: String) -> void:
@@ -61,11 +101,13 @@ func open_for_villager(vid: String, disp_name: String) -> void:
 	_selected_slot = -1
 	_auto_wrap = false
 	_kstate.reset(self)
+	_rebuild_giftable_cache()
 	if pockets != null:
 		for i in range(pockets.capacity):
 			if _is_slot_giftable(i):
 				_selected_slot = i
 				break
+	_layout_dirty = true
 	_compute_layout()
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -76,6 +118,9 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	_slot_rects.clear()
+	_hit_rects_cache.clear()
+	_hit_rects_dirty = true
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -90,11 +135,15 @@ func get_panel_rect() -> Rect2:
 func _is_slot_giftable(idx: int) -> bool:
 	if pockets == null or idx < 0 or idx >= pockets.capacity:
 		return false
-	var st := pockets.get_slot(idx)
+	if idx < _giftable_mask.size():
+		return _giftable_mask[idx] != 0
+	var st := _peek_slot(idx)
 	if st.is_empty():
 		return false
 	var iid := String(st.get("id", ""))
-	if iid.is_empty() or iid in ["camp_tent_kit", "partner_cabin_kit", "wrapping_paper"]:
+	if iid.is_empty() or iid in ["camp_tent_kit", "partner_cabin_kit", "wrapping_paper"] or iid.begins_with("bells_bag"):
+		return false
+	if db != null and db.get_item_category(iid) == "bells_bag":
 		return false
 	return true
 
@@ -142,27 +191,30 @@ func _compute_layout() -> void:
 		var c := i % 10
 		var r := i / 10
 		_slot_rects.append(Rect2(gx0 + float(c) * (sw + gap), gy0 + float(r) * (sh + gap), sw, sh))
+	_layout_dirty = false
+	_layout_vp_size = vs
+	_hit_rects_dirty = true
 
 
 func _collect_hit_rects() -> Dictionary:
-	var hits: Dictionary = {"close": _close_rect}
+	if not _hit_rects_dirty:
+		return _hit_rects_cache
+	_hit_rects_cache.clear()
+	_hit_rects_cache["close"] = _close_rect
 	if _can_auto_wrap_selected():
-		hits["wrap"] = _wrap_rect
+		_hit_rects_cache["wrap"] = _wrap_rect
 	if _is_slot_giftable(_selected_slot):
-		hits["cta"] = _cta_rect
+		_hit_rects_cache["cta"] = _cta_rect
 	for i in range(_slot_rects.size()):
 		if _is_slot_giftable(i):
-			hits["slot_%d" % i] = _slot_rects[i]
-	return hits
+			_hit_rects_cache["slot_%d" % i] = _slot_rects[i]
+	_hit_rects_dirty = false
+	return _hit_rects_cache
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
-		if (event as InputEventKey).keycode == KEY_ESCAPE:
-			ValleyPocketUiTheme.play_sfx("close", self)
-			close_modal(); accept_event(); return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -181,6 +233,7 @@ func _gui_input(event: InputEvent) -> void:
 		for i in range(_slot_rects.size()):
 			if _slot_rects[i].has_point(mp) and _is_slot_giftable(i):
 				_selected_slot = i
+				_hit_rects_dirty = true
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 				accept_event()
@@ -203,13 +256,11 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _can_auto_wrap_selected() -> bool:
-	if pockets == null or not _is_slot_giftable(_selected_slot):
+	if pockets == null or not _has_wrapping_paper or not _is_slot_giftable(_selected_slot):
 		return false
-	var st := pockets.get_slot(_selected_slot)
+	var st := _peek_slot(_selected_slot)
 	var meta := st.get("meta", {}) as Dictionary
-	if bool(meta.get("wrapped", false)):
-		return false
-	return pockets.count_item("wrapping_paper") >= 1
+	return not bool(meta.get("wrapped", false))
 
 
 func _draw_ribbon_badge(top_right: Vector2) -> void:
@@ -224,7 +275,8 @@ func _draw_ribbon_badge(top_right: Vector2) -> void:
 func _draw() -> void:
 	if not is_open:
 		return
-	_compute_layout()
+	if _layout_dirty or _layout_vp_size != size:
+		_compute_layout()
 	var f := M.get_body_font()
 	if f == null:
 		return
@@ -238,12 +290,7 @@ func _draw() -> void:
 
 	M.draw_lcd_screen(self, _lcd_rect, false, true)
 	var cap := pockets.capacity if pockets != null else 20
-	var any_giftable := false
-	for ci in range(cap):
-		if _is_slot_giftable(ci):
-			any_giftable = true
-			break
-	if not any_giftable:
+	if not _any_giftable:
 		M.draw_empty_state(self, _lcd_rect, "gift", "暂无可赠送的物品", "口袋里放入小物、水果或服饰即可赠礼")
 	else:
 		for i in range(_slot_rects.size()):
@@ -252,7 +299,7 @@ func _draw() -> void:
 			if locked:
 				M._draw_round_box(self, sr, Color("#DDD6C4"), Color("#C4BCA8"), 1, 5)
 				continue
-			var st := pockets.get_slot(i) if pockets != null else {}
+			var st := _peek_slot(i)
 			var occ := not st.is_empty()
 			var giftable := _is_slot_giftable(i)
 			var is_sel := (i == _selected_slot)
@@ -285,7 +332,7 @@ func _draw() -> void:
 					_draw_ribbon_badge(Vector2(sr.end.x, sr.position.y))
 
 	# Footer: Selected item label + Auto-wrap toggle + Single Coral CTA
-	var sel_st := pockets.get_slot(_selected_slot) if (pockets != null and _selected_slot >= 0) else {}
+	var sel_st := _peek_slot(_selected_slot) if _selected_slot >= 0 else {}
 	var sel_name := db.get_item_name(String(sel_st.get("id", ""))) if (not sel_st.is_empty() and db != null) else ""
 	var already_wrapped := not sel_st.is_empty() and bool((sel_st.get("meta", {}) as Dictionary).get("wrapped", false))
 	var info_w := _wrap_rect.position.x - _lcd_rect.position.x - 8.0

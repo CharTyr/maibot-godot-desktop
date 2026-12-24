@@ -45,6 +45,7 @@ const HABITAT_ZH := {
 
 const FISH_MORPH_PILLS: Array[Dictionary] = [
 	{"label": "常规", "keys": ["classic", "normal"], "dot": Color("#7EA88E")},
+	{"label": "斑纹", "keys": ["spotted"], "dot": Color("#C98A5B")},
 	{"label": "月白", "keys": ["amber_sheen", "albino"], "dot": Color("#ECE7DA")},
 	{"label": "墨影", "keys": ["midnight_gleam", "melanistic"], "dot": Color("#5B5754")},
 	{"label": "流金", "keys": ["sakura_tint", "gold"], "dot": Color("#E4B64D")},
@@ -74,6 +75,56 @@ var _tab_rects: Array[Rect2] = []
 var _cell_rects: Array[Dictionary] = []
 var _morph_rects: Array[Dictionary] = []
 var _pag_rects: Dictionary = {}
+var _total_pages: int = 1
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
+var _sprite_cache: Dictionary = {} # cid -> Texture2D (time-sliced cold rasterization)
+var _pending_sprites: Array[String] = []
+
+
+static func _calc_pag_rects(r: Rect2, total_pages: int, compact: bool) -> Dictionary:
+	if total_pages <= 1:
+		return {"prev_rect": Rect2(), "mid_rect": Rect2(), "next_rect": Rect2()}
+	var btn_w := 22.0 if compact else 28.0
+	var mid_w := 48.0 if compact else 58.0
+	var total_w := btn_w * 2.0 + mid_w + 8.0
+	var x0 := roundf(r.position.x + (r.size.x - total_w) * 0.5)
+	var y0 := roundf(r.position.y)
+	var h := roundf(r.size.y)
+	return {
+		"prev_rect": Rect2(x0, y0, btn_w, h),
+		"mid_rect": Rect2(x0 + btn_w + 4.0, y0, mid_w, h),
+		"next_rect": Rect2(x0 + btn_w + 4.0 + mid_w + 4.0, y0, btn_w, h),
+	}
+
+
+func _needs_active_process() -> bool:
+	if not is_open or not visible or DisplayServer.get_name() == "headless":
+		return false
+	if _tab_anim_elapsed < IsleMotionScript.TAB_SWITCH_DUR_S:
+		return true
+	if not _pending_sprites.is_empty():
+		return true
+	if critterpedia != null and not _selected_id.is_empty() and critterpedia.has_caught(_selected_id):
+		return true
+	return false
+
+
+func _sync_process_state() -> void:
+	set_process(_needs_active_process())
+
+
+func _get_or_queue_sprite(cid: String) -> Texture2D:
+	if _sprite_cache.has(cid):
+		return _sprite_cache[cid] as Texture2D
+	if DisplayServer.get_name() == "headless":
+		var tex_h := IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
+		if tex_h != null:
+			_sprite_cache[cid] = tex_h
+		return tex_h
+	if not _pending_sprites.has(cid):
+		_pending_sprites.append(cid)
+	return null
 
 
 func _ready() -> void:
@@ -87,6 +138,7 @@ func _ready() -> void:
 
 func _on_resized() -> void:
 	if is_open:
+		_layout_dirty = true
 		_compute_layout()
 		queue_redraw()
 
@@ -109,8 +161,9 @@ func open_modal(initial_tab: String = "fish") -> void:
 	_tab_anim_elapsed = 0.0
 	_kstate.reset(self)
 	_ensure_selection()
+	_layout_dirty = true
 	_compute_layout()
-	set_process(DisplayServer.get_name() != "headless")
+	_sync_process_state()
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
@@ -121,6 +174,10 @@ func close_modal() -> void:
 		return
 	is_open = false
 	set_process(false)
+	_cell_rects.clear()
+	_morph_rects.clear()
+	_pag_rects.clear()
+	_pending_sprites.clear()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -140,15 +197,33 @@ func _process(delta: float) -> void:
 		set_process(false)
 		return
 	_anim_t += delta
+	var baked_any := false
+	var bake_budget := 3
+	while bake_budget > 0 and not _pending_sprites.is_empty():
+		var cid := String(_pending_sprites.pop_front())
+		if not _sprite_cache.has(cid):
+			var t := IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
+			if t != null:
+				_sprite_cache[cid] = t
+				baked_any = true
+		bake_budget -= 1
 	if _tab_anim_elapsed < IsleMotionScript.TAB_SWITCH_DUR_S:
 		_tab_anim_elapsed += delta
 		_idle_redraw_acc = 0.0
 		queue_redraw()
 		return
-	_idle_redraw_acc += delta
-	if _idle_redraw_acc >= 0.0416:
-		_idle_redraw_acc = 0.0
+	if baked_any:
 		queue_redraw()
+		if not _needs_active_process():
+			set_process(false)
+		return
+	if critterpedia != null and not _selected_id.is_empty() and critterpedia.has_caught(_selected_id):
+		_idle_redraw_acc += delta
+		if _idle_redraw_acc >= 0.0416:
+			_idle_redraw_acc = 0.0
+			queue_redraw()
+	else:
+		set_process(false)
 
 
 func _current_list() -> Array:
@@ -240,9 +315,10 @@ func _compute_layout() -> void:
 	var cols := 4 if _is_compact else (6 if is_large else 5)
 	var rows_vis := 5 if is_large else 4
 	var per_page := cols * rows_vis
-	var total_pages := maxi(1, int(ceil(float(list.size()) / float(per_page))))
-	_page = clampi(_page, 0, total_pages - 1)
-	var pag_reserve := (24.0 if not is_large else 28.0) if total_pages > 1 else 0.0
+	_total_pages = maxi(1, int(ceil(float(list.size()) / float(per_page))))
+	_page = clampi(_page, 0, _total_pages - 1)
+	var pag_h := 20.0 if not is_large else 24.0
+	var pag_reserve := (pag_h + 4.0) if _total_pages > 1 else 0.0
 	var gap := 4.0 if not is_large else 6.0
 	var lpad := 6.0 if not is_large else 8.0
 	var grid_w := left_w - lpad * 2.0
@@ -257,28 +333,32 @@ func _compute_layout() -> void:
 			"rect": Rect2(px + pad + lpad + float(c_i) * (cw + gap), body_y + lpad + float(r_i) * (ch + gap), cw, ch),
 			"id": String(cd["id"]),
 		})
+	var pag_r := Rect2(px + pad + 6.0, body_y + body_h - pag_h - 4.0, left_w - 12.0, pag_h)
+	_pag_rects = _calc_pag_rects(pag_r, _total_pages, _is_compact)
+	_layout_dirty = false
+	_layout_vp_size = vs
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
-		if (event as InputEventKey).keycode == KEY_ESCAPE:
-			close_modal(); accept_event(); return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			if _page > 0:
 				_page -= 1
+				_compute_layout()
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			_page += 1
-			ValleyPocketUiTheme.play_sfx("tab", self)
-			queue_redraw()
+			if _page + 1 < _total_pages:
+				_page += 1
+				_compute_layout()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
@@ -295,7 +375,12 @@ func _gui_input(event: InputEvent) -> void:
 		if _now_btn_rect.has_point(mp):
 			_only_now = not _only_now
 			_page = 0
+			_cell_rects.clear()
+			_morph_rects.clear()
+			_pag_rects.clear()
 			_ensure_selection()
+			_compute_layout()
+			_sync_process_state()
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
 			accept_event()
@@ -308,7 +393,12 @@ func _gui_input(event: InputEvent) -> void:
 					_page = 0
 					_preview_morph_idx = 0
 					_tab_anim_elapsed = 0.0
+					_cell_rects.clear()
+					_morph_rects.clear()
+					_pag_rects.clear()
 					_ensure_selection()
+					_compute_layout()
+					_sync_process_state()
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw()
 				accept_event()
@@ -318,14 +408,17 @@ func _gui_input(event: InputEvent) -> void:
 		if pr.has_area() and pr.has_point(mp):
 			if _page > 0:
 				_page -= 1
+				_compute_layout()
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 			accept_event()
 			return
 		if nr.has_area() and nr.has_point(mp):
-			_page += 1
-			ValleyPocketUiTheme.play_sfx("tab", self)
-			queue_redraw()
+			if _page + 1 < _total_pages:
+				_page += 1
+				_compute_layout()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
 			accept_event()
 			return
 		for md in _morph_rects:
@@ -341,6 +434,8 @@ func _gui_input(event: InputEvent) -> void:
 				if nid != _selected_id:
 					_selected_id = nid
 					_preview_morph_idx = 0
+					_morph_rects.clear()
+					_sync_process_state()
 				ValleyPocketUiTheme.play_sfx("press", self)
 				queue_redraw()
 				accept_event()
@@ -357,7 +452,8 @@ func _has_morph(collected: Array, keys: Array) -> bool:
 func _draw() -> void:
 	if not is_open or db == null or critterpedia == null:
 		return
-	_compute_layout()
+	if _layout_dirty or _layout_vp_size != size:
+		_compute_layout()
 	var f := M.get_body_font()
 	if f == null:
 		return
@@ -416,6 +512,7 @@ func _draw() -> void:
 		M.draw_empty_state(self, left_r, "clock", "此刻暂无出没", "切换时段或关闭「此刻可捕」查看全部")
 
 	# Specimen Grid: Real 32x32 Pixel Sprites (caught) & Authentic Warm Silhouettes (uncaught)!
+	var cold_budget := 3
 	for ci in range(_cell_rects.size()):
 		var c := _cell_rects[ci]
 		var cr := Rect2((c["rect"] as Rect2).position + Vector2(0.0, tab_dy), (c["rect"] as Rect2).size)
@@ -431,27 +528,43 @@ func _draw() -> void:
 		if caught:
 			var th: Texture2D = thumb_baker.get_thumb(cid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th == null:
-				th = IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
+				if _sprite_cache.has(cid):
+					th = _sprite_cache[cid] as Texture2D
+				elif cold_budget > 0 or DisplayServer.get_name() == "headless":
+					th = IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
+					if th != null:
+						_sprite_cache[cid] = th
+					cold_budget -= 1
+				else:
+					th = _get_or_queue_sprite(cid)
 			if th != null:
 				M.draw_pixel_thumb(self, th, trect)
 			if donated:
 				draw_rect(Rect2(cf.end.x - 9.0, cf.position.y + 3.0, 6.0, 6.0), M.COL_GOLD, true)
 				draw_rect(Rect2(cf.end.x - 8.0, cf.position.y + 4.0, 4.0, 4.0), M.COL_LINE, false, 1.0)
 		else:
-			var sil_tex := IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
+			var sil_tex: Texture2D = null
+			if _sprite_cache.has(cid):
+				sil_tex = _sprite_cache[cid] as Texture2D
+			elif cold_budget > 0 or DisplayServer.get_name() == "headless":
+				sil_tex = IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
+				if sil_tex != null:
+					_sprite_cache[cid] = sil_tex
+				cold_budget -= 1
+			else:
+				sil_tex = _get_or_queue_sprite(cid)
 			if sil_tex != null:
 				M.draw_pixel_thumb(self, sil_tex, trect, SILHOUETTE_MODULATE)
+	if not _pending_sprites.is_empty():
+		_sync_process_state()
 
 	# Unified Millennium Hardware Pagination Bar
-	var cols := 4 if _is_compact else (6 if is_large else 5)
-	var rows_vis := 5 if is_large else 4
-	var total_pages := maxi(1, int(ceil(float(_current_list().size()) / float(cols * rows_vis))))
 	var pag_h := 20.0 if not is_large else 24.0
-	_pag_rects = M.draw_pagination_bar(
+	M.draw_pagination_bar(
 		self,
 		Rect2(left_r.position.x + 6.0, left_r.end.y - pag_h - 4.0, left_r.size.x - 12.0, pag_h),
 		_page,
-		total_pages,
+		_total_pages,
 		_is_compact,
 		_kstate
 	)
@@ -548,15 +661,16 @@ func _draw() -> void:
 	var needle_x := roundf(rx + (float(cur_hour) + 0.5) * seg_w)
 	draw_rect(Rect2(needle_x - 1.0, hy - 2.0, 2.0, band_h + 4.0), M.COL_HOT, true)
 
-	# Interactive Clickable Fish Morph Pills (`常规 / 月白 / 墨影 / 流金`)
+	# Interactive Clickable Fish Morph Pills (`常规 / 斑纹 / 月白 / 墨影 / 流金`)
 	var next_y := hy + band_h + sec_gap
 	if caught_sel and _tab_id == "fish":
 		var pill_h := 20.0 if not is_large else 24.0
 		if next_y + pill_h <= right_r.end.y - rpad + 2.0:
 			var vars: Array = entry.get("variants", []) as Array
-			var pgap := 4.0 if not is_large else 6.0
-			var pw_m := floorf((rw - pgap * 3.0) / 4.0)
-			for vi in range(FISH_MORPH_PILLS.size()):
+			var p_cnt := FISH_MORPH_PILLS.size()
+			var pgap := 3.0 if not is_large else 5.0
+			var pw_m := floorf((rw - pgap * float(p_cnt - 1)) / float(p_cnt))
+			for vi in range(p_cnt):
 				var mp_d := FISH_MORPH_PILLS[vi]
 				var has_v := (vi == 0) or _has_morph(vars, mp_d["keys"] as Array)
 				var is_prev := (vi == _preview_morph_idx)

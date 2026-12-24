@@ -323,7 +323,8 @@ static func draw_pumpkin_view(host: Control, f: Font, _compact: bool) -> void:
 	var rx := right_r.position.x + r_pad
 	var ry := right_r.position.y + r_pad
 	var rw := right_r.size.x - r_pad * 2.0
-	var tier_c := int(sev.get("pumpkin_host_tier_claimed")) if sev != null else 0
+	var ev_p_v: Dictionary = host.call("_current_ev_info") as Dictionary
+	var tier_c: int = int(host.call("_effective_pumpkin_tier", ev_p_v))
 	M.draw_text(host, f, Vector2(rx, ry + (13.0 if not short_b else 11.0)), "南瓜爵", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_stat_tile(host, Rect2(rx, ry + (20.0 if not short_b else 16.0), rw, tile_h), "star", "回礼进度", "%d / 2" % tier_c, M.COL_HOT_SIDE, short_b)
 	if sec1.size.x > 0.0:
@@ -526,7 +527,10 @@ static func draw_winter_view(host: Control, f: Font, compact: bool) -> void:
 			if r_wi.end.x <= right_r.end.x - r_pad + 1.0:
 				host.call("_draw_thumb_box", r_wi, w_items[i_w])
 	var en_cta: bool = bool(host.call("_is_btn_enabled", "cta"))
-	var cta_w := "开启长袜" if is_d25 else ("已领礼物袋" if not en_cta else "领礼物袋")
+	var sev_w: Variant = host.get("seasonal_events")
+	var gy_w := int(ev_w.get("year", 2026))
+	var d25_claimed := sev_w != null and int(sev_w.get("winter_stocking_claimed_max_year")) >= gy_w
+	var cta_w := ("已领取" if d25_claimed else ("开启长袜" if en_cta else "未完成派礼")) if is_d25 else ("持有礼物袋" if has_sack else ("已领礼物袋" if not en_cta else "领礼物袋"))
 	M.draw_icon_keycap(host, cta_r, "gift", cta_w, "coral" if en_cta else "locked", en_cta and kstate.is_pressed("cta"), en_cta and kstate.is_hovered("cta"))
 
 

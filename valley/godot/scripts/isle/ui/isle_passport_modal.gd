@@ -152,6 +152,10 @@ var _active_book: RefCounted = null
 var _fallback_book: RefCounted = null
 var _headless_3d_tex: ImageTexture = null
 var _headless_yaw_cached: float = -999.0
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
+var _cached_life_visa: Dictionary = {}
+var _life_visa_dirty: bool = true
 
 
 func _ready() -> void:
@@ -170,9 +174,30 @@ func _ready() -> void:
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
 
-	_init_voxel_portrait_stage()
 	resized.connect(_on_resized)
 	set_process(false)
+
+
+func _exit_tree() -> void:
+	_teardown_voxel_portrait_stage()
+
+
+func _teardown_voxel_portrait_stage() -> void:
+	if _voxel_vp != null:
+		_voxel_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		if is_instance_valid(_voxel_vp):
+			_voxel_vp.queue_free()
+		_voxel_vp = null
+	_voxel_cam = null
+	_voxel_env = null
+	_voxel_plinth_mat = null
+	_voxel_rig = null
+	_active_book = null
+
+
+func _request_voxel_render() -> void:
+	if _voxel_vp != null and is_instance_valid(_voxel_vp):
+		_voxel_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 func _init_voxel_portrait_stage() -> void:
@@ -207,7 +232,8 @@ func _init_voxel_portrait_stage() -> void:
 	_voxel_cam.environment = _voxel_env
 	_voxel_vp.add_child(_voxel_cam)
 
-	if RenderingServer.get_current_rendering_method() in ["forward_plus", "gl_compatibility", "mobile"]:
+	var render_method := RenderingServer.get_current_rendering_method()
+	if render_method in ["forward_plus", "gl_compatibility", "mobile"]:
 		var outline_sh := load("res://shaders/outline_post.gdshader") as Shader
 		if outline_sh != null:
 			var post := MeshInstance3D.new()
@@ -219,6 +245,7 @@ func _init_voxel_portrait_stage() -> void:
 			var ink := ShaderMaterial.new()
 			ink.shader = outline_sh
 			ink.set_shader_parameter("hd2d_enabled", false)
+			ink.set_shader_parameter("turbo_mode", render_method == "gl_compatibility")
 			post.material_override = ink
 			_voxel_cam.add_child(post)
 
@@ -226,11 +253,7 @@ func _init_voxel_portrait_stage() -> void:
 	sun.rotation_degrees = Vector3(-46.0, -30.0, 0.0)
 	sun.light_color = Color("#FFF5EB")
 	sun.light_energy = 0.94
-	sun.shadow_enabled = true
-	sun.shadow_bias = 0.024
-	sun.shadow_normal_bias = 0.92
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-	sun.directional_shadow_max_distance = 32.0
+	sun.shadow_enabled = false
 	_voxel_vp.add_child(sun)
 
 	var plinth := MeshInstance3D.new()
@@ -283,8 +306,11 @@ func _sync_voxel_studio_actor(force_book: bool = false) -> void:
 			_voxel_rig.call("set_expression", 2)
 			_voxel_rig.call("set_pixel_perfect_mode", true, STUDIO_PITCH_DEG)
 			_voxel_rig.call("pose", 0.0)
+		var prev_yaw := _voxel_rig.rotation_degrees.y
 		_voxel_rig.rotation_degrees = Vector3(0.0, _yaw_deg, 0.0)
 		_update_voxel_studio_camera()
+		if book_changed or not is_equal_approx(prev_yaw, _yaw_deg):
+			_request_voxel_render()
 	elif DisplayServer.get_name() == "headless":
 		if book_changed or _headless_3d_tex == null or absf(_headless_yaw_cached - _yaw_deg) > 0.5:
 			_headless_yaw_cached = _yaw_deg
@@ -321,36 +347,32 @@ func _update_voxel_studio_camera() -> void:
 	_voxel_cam.size = ortho_h
 	var center := Vector3(0.0, focus_y, 0.0)
 	_voxel_cam.position = center + _voxel_cam.basis.z * 24.0
-
-
-var _studio_redraw_acc: float = 0.0
+	_request_voxel_render()
 
 
 func _process(delta: float) -> void:
 	if not is_open:
 		set_process(false)
 		return
-	var needs_redraw := false
 	if _title_pop_t > 0.0:
 		_title_pop_t = maxf(0.0, _title_pop_t - delta * 4.5)
-		needs_redraw = true
-	if _voxel_vp != null and _voxel_rig != null:
-		_voxel_rig.call("pose", delta)
-		_studio_redraw_acc += delta
-		if _studio_redraw_acc >= 0.0416:
-			_studio_redraw_acc = 0.0
-			needs_redraw = true
-	if needs_redraw:
 		queue_redraw()
+		if _title_pop_t <= 0.0:
+			set_process(false)
+	else:
+		set_process(false)
 
 
 func _trigger_title_pop() -> void:
 	_title_pop_t = 1.0
+	if is_open and DisplayServer.get_name() != "headless":
+		set_process(true)
 	queue_redraw()
 
 
 func _on_resized() -> void:
 	if is_open:
+		_layout_dirty = true
 		_compute_layout()
 		_update_voxel_studio_camera()
 		queue_redraw()
@@ -409,12 +431,14 @@ func open_modal() -> void:
 	_yaw_deg = SNAP_YAWS_DEG[0]
 	_dragging_portrait = false
 	_word_tray_open = false
+	_life_visa_dirty = true
+	_layout_dirty = true
+	_init_voxel_portrait_stage()
 	_compute_layout()
 	_sync_voxel_studio_actor(true)
-	if _voxel_vp != null:
-		_voxel_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_request_voxel_render()
 	_scroll_equipped_words_into_view()
-	set_process(true)
+	set_process(false)
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
@@ -426,8 +450,9 @@ func close_modal() -> void:
 	is_open = false
 	_dragging_portrait = false
 	set_process(false)
-	if _voxel_vp != null:
-		_voxel_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_teardown_voxel_portrait_stage()
+	_hit_rects.clear()
+	_chip_hits.clear()
 	if _kstate != null:
 		_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
@@ -445,6 +470,7 @@ func _toggle_word_tray() -> void:
 	_compute_layout()
 	if _word_tray_open:
 		_scroll_equipped_words_into_view()
+		_rebuild_interactive_hits()
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
 
@@ -555,20 +581,26 @@ func get_layout_audit() -> Dictionary:
 func _select_prefix_direct(word: String, idx: int) -> void:
 	if nook_miles == null or word.is_empty():
 		return
+	if word == nook_miles.equipped_prefix:
+		return
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	_trigger_title_pop()
 	title_changed.emit(word, nook_miles.equipped_suffix)
 	_scroll_word_into_view(true, idx)
+	_rebuild_interactive_hits()
 	queue_redraw()
 
 
 func _select_suffix_direct(word: String, idx: int) -> void:
 	if nook_miles == null or word.is_empty():
 		return
+	if word == nook_miles.equipped_suffix:
+		return
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	_trigger_title_pop()
 	title_changed.emit(nook_miles.equipped_prefix, word)
 	_scroll_word_into_view(false, idx)
+	_rebuild_interactive_hits()
 	queue_redraw()
 
 
@@ -731,6 +763,8 @@ func _compute_layout() -> void:
 		))
 
 	_rebuild_interactive_hits()
+	_layout_dirty = false
+	_layout_vp_size = vs
 
 
 func _rebuild_interactive_hits() -> void:
@@ -758,7 +792,7 @@ func _rebuild_interactive_hits() -> void:
 				var cy := roundf(lr.position.y + float(idx) * step - sc)
 				var cr := Rect2(lr.position.x, cy, chip_w, m.x)
 				var vis_r := cr.intersection(lr)
-				if vis_r.size.x >= 8.0 and vis_r.size.y >= 10.0:
+				if vis_r.size.x >= 8.0 and vis_r.size.y >= 14.0:
 					var hid := "%s_%d" % ["pref" if side == 0 else "suff", idx]
 					_hit_rects[hid] = vis_r
 					_chip_hits.append({
@@ -771,35 +805,43 @@ func _rebuild_interactive_hits() -> void:
 					})
 
 
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_open or not visible:
+		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		var vp := get_viewport()
+		if vp != null:
+			var fo := vp.gui_get_focus_owner()
+			if fo is LineEdit or fo is TextEdit:
+				return
+		if (event as InputEventKey).keycode == KEY_TAB:
+			_toggle_word_tray()
+			if vp != null:
+				vp.set_input_as_handled()
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
-		var kc := (event as InputEventKey).keycode
-		if kc == KEY_ESCAPE:
-			close_modal()
-			accept_event()
-			return
-		elif kc == KEY_TAB:
-			_toggle_word_tray()
-			accept_event()
-			return
 
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		if _dragging_portrait:
-			if not _drag_moved and absf(mm.position.x - _drag_start_x) >= 3.0:
-				_drag_moved = true
-			if _drag_moved:
-				var dx := mm.position.x - _drag_last_x
-				_yaw_deg = wrapf(_yaw_deg + dx * 1.15, -180.0, 180.0)
-				_drag_last_x = mm.position.x
-				_sync_voxel_studio_actor(false)
-				queue_redraw()
-				accept_event()
-				return
+			if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+				_dragging_portrait = false
+				_drag_moved = false
+			else:
+				if not _drag_moved and absf(mm.position.x - _drag_start_x) >= 3.0:
+					_drag_moved = true
+				if _drag_moved:
+					var dx := mm.position.x - _drag_last_x
+					_yaw_deg = wrapf(_yaw_deg + dx * 1.15, -180.0, 180.0)
+					_drag_last_x = mm.position.x
+					_sync_voxel_studio_actor(false)
+					queue_redraw()
+					accept_event()
+					return
 
-	_rebuild_interactive_hits()
 	if _kstate != null:
 		_kstate.update(self, event, _hit_rects)
 
@@ -939,8 +981,12 @@ func _get_flag_texture() -> Texture2D:
 
 
 func _get_life_mark_visa_summary() -> Dictionary:
+	if not _life_visa_dirty and not _cached_life_visa.is_empty():
+		return _cached_life_visa
+	_life_visa_dirty = false
 	if nook_miles == null:
-		return {"title": "安家首印", "sub": "生活手帐已开启", "icon": "nook_stamp", "stamped": true}
+		_cached_life_visa = {"title": "安家首印", "sub": "生活手帐已开启", "icon": "nook_stamp", "stamped": true}
+		return _cached_life_visa
 	var total_claimed := 0
 	var featured_name := ""
 	var featured_icon := "nook_stamp"
@@ -955,18 +1001,20 @@ func _get_life_mark_visa_summary() -> Dictionary:
 					featured_icon = String(md.get("icon", "nook_stamp"))
 	var words_n := nook_miles.unlocked_prefixes.size() + nook_miles.unlocked_suffixes.size()
 	if total_claimed > 0:
-		return {
+		_cached_life_visa = {
 			"title": featured_name if not featured_name.is_empty() else "生活足迹",
 			"sub": "已集%d印·%d词" % [total_claimed, words_n],
 			"icon": featured_icon,
 			"stamped": true,
 		}
-	return {
+		return _cached_life_visa
+	_cached_life_visa = {
 		"title": "初抵家园",
 		"sub": "已备 %d 枚称号词" % maxi(2, words_n),
 		"icon": "wax_seal",
 		"stamped": false,
 	}
+	return _cached_life_visa
 
 
 func _draw_pixel_stamp_disc(center: Vector2, radius_px: int, fill_col: Color, ring_col: Color, inner_accent: bool = true) -> void:
@@ -1002,8 +1050,8 @@ func _draw_pixel_stamp_disc(center: Vector2, radius_px: int, fill_col: Color, ri
 func _draw() -> void:
 	if not is_open:
 		return
-	_compute_layout()
-	_sync_voxel_studio_actor(false)
+	if _layout_dirty or _layout_vp_size != size:
+		_compute_layout()
 	var f := M.get_body_font()
 	if f == null:
 		return

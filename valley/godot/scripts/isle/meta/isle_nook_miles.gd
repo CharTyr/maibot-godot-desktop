@@ -61,6 +61,7 @@ var _bound_session = null
 
 var runtime_context: Dictionary = {} # Non-persisted live world context (is_lake, is_raining, manager_only, tools, cooking, crops)
 var harbor_identity: IsleHarborIdentityScript = IsleHarborIdentityScript.new()
+var harbor_escrow: Array[Dictionary] = [] # Crash-safe Harbor placed furniture & unclaimed ground drops (omitted from save when empty!)
 var _miles_plus_by_id: Dictionary = {} # Cached template lookup by id
 var _import_errors: Array[String] = []
 
@@ -114,6 +115,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	if harbor_identity == null:
 		harbor_identity = IsleHarborIdentityScript.new()
 	harbor_identity.reset_fresh()
+	harbor_escrow.clear()
 	_import_errors.clear()
 	setup(db)
 
@@ -1135,7 +1137,96 @@ func to_dict() -> Dictionary:
 	}
 	if harbor_identity != null and not harbor_identity.is_empty_state():
 		out["harbor_identity"] = harbor_identity.export_state()
+	if not harbor_escrow.is_empty():
+		out["harbor_escrow"] = harbor_escrow.duplicate(true)
 	return out
+
+
+func add_harbor_escrow(entry: Dictionary) -> void:
+	if entry.is_empty():
+		return
+	var eid := String(entry.get("escrow_id", "")).strip_edges()
+	if eid.is_empty():
+		return
+	var copy := entry.duplicate(true)
+	for i in range(harbor_escrow.size()):
+		if String(harbor_escrow[i].get("escrow_id", "")) == eid:
+			harbor_escrow[i] = copy
+			return
+	harbor_escrow.append(copy)
+
+
+func update_harbor_escrow(escrow_id: String, patch: Dictionary) -> bool:
+	var eid := escrow_id.strip_edges()
+	if eid.is_empty():
+		return false
+	for i in range(harbor_escrow.size()):
+		if String(harbor_escrow[i].get("escrow_id", "")) == eid:
+			var cur := (harbor_escrow[i] as Dictionary).duplicate(true)
+			for pk in patch.keys():
+				cur[pk] = patch[pk]
+			harbor_escrow[i] = cur
+			return true
+	return false
+
+
+func remove_harbor_escrow(escrow_id: String) -> Dictionary:
+	var eid := escrow_id.strip_edges()
+	if eid.is_empty():
+		return {}
+	for i in range(harbor_escrow.size()):
+		if String(harbor_escrow[i].get("escrow_id", "")) == eid:
+			var out := (harbor_escrow[i] as Dictionary).duplicate(true)
+			harbor_escrow.remove_at(i)
+			return out
+	return {}
+
+
+func remove_harbor_escrow_by_furn(furn_uid: String) -> Dictionary:
+	var uid := furn_uid.strip_edges()
+	if uid.is_empty():
+		return {}
+	for i in range(harbor_escrow.size()):
+		var e := harbor_escrow[i] as Dictionary
+		if String(e.get("kind", "")) == "placed" and (String(e.get("furn_uid", "")) == uid or String(e.get("escrow_id", "")) == uid):
+			var out := e.duplicate(true)
+			harbor_escrow.remove_at(i)
+			return out
+	return {}
+
+
+func remove_harbor_escrow_by_drop(client_drop_id: String, drop_uid: String = "") -> Dictionary:
+	var cid := client_drop_id.strip_edges()
+	var duid := drop_uid.strip_edges()
+	for i in range(harbor_escrow.size()):
+		var e := harbor_escrow[i] as Dictionary
+		if String(e.get("kind", "")) != "drop":
+			continue
+		var match_c := (not cid.is_empty()) and (String(e.get("client_drop_id", "")) == cid or String(e.get("escrow_id", "")) == cid)
+		var match_d := (not duid.is_empty()) and String(e.get("drop_uid", "")) == duid
+		if match_c or match_d:
+			var out := e.duplicate(true)
+			harbor_escrow.remove_at(i)
+			return out
+	return {}
+
+
+func pop_all_harbor_escrow() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for e in harbor_escrow:
+		out.append(e.duplicate(true))
+	harbor_escrow.clear()
+	return out
+
+
+func count_harbor_escrow(kind_filter: String = "") -> int:
+	if kind_filter.is_empty():
+		return harbor_escrow.size()
+	var n := 0
+	for e in harbor_escrow:
+		if String(e.get("kind", "")) == kind_filter:
+			n += 1
+	return n
 
 
 func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
@@ -1407,6 +1498,38 @@ func from_dict(d: Dictionary) -> void:
 			harbor_identity.import_state(raw_hi as Dictionary)
 		else:
 			_import_errors.append("invalid_harbor_identity_type")
+
+	harbor_escrow.clear()
+	if d.has("harbor_escrow"):
+		var raw_he: Variant = d.get("harbor_escrow")
+		if raw_he is Array:
+			var seen_eids: Dictionary = {}
+			for ev in (raw_he as Array):
+				if not (ev is Dictionary):
+					_import_errors.append("invalid_harbor_escrow_entry")
+					continue
+				var ed := ev as Dictionary
+				var eid := String(ed.get("escrow_id", "")).strip_edges()
+				var ekind := String(ed.get("kind", "")).strip_edges()
+				var snap_v: Variant = ed.get("slot_snapshot", null)
+				if eid.is_empty() or seen_eids.has(eid) or not (ekind in ["placed", "drop"]) or not (snap_v is Dictionary):
+					_import_errors.append("invalid_harbor_escrow_fields")
+					continue
+				var snap_d := (snap_v as Dictionary).duplicate(true)
+				if String(snap_d.get("id", "")).strip_edges().is_empty() or int(snap_d.get("qty", 0)) < 1:
+					_import_errors.append("invalid_harbor_escrow_snapshot")
+					continue
+				seen_eids[eid] = true
+				harbor_escrow.append({
+					"escrow_id": eid,
+					"kind": ekind,
+					"furn_uid": String(ed.get("furn_uid", "")).strip_edges(),
+					"drop_uid": String(ed.get("drop_uid", "")).strip_edges(),
+					"client_drop_id": String(ed.get("client_drop_id", "")).strip_edges(),
+					"slot_snapshot": snap_d,
+				})
+		else:
+			_import_errors.append("invalid_harbor_escrow_type")
 
 
 func validate_state() -> Array[String]:

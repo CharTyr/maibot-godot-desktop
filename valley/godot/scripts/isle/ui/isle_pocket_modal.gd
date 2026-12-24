@@ -15,6 +15,7 @@ const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IsleHarborSharedItemsScript = preload("res://scripts/isle/social/isle_harbor_shared_items.gd")
 
 signal action_requested(action: String, slot_idx: int, extra: Dictionary)
 signal closed()
@@ -231,7 +232,8 @@ static func _action_icon_for(aid: String) -> String:
 		"open_bag", "bury_bells", "redeem_voucher": return "bell_bag"
 		"open_airport": return "plane"
 		"eat": return "apple"
-		"place", "place_3d": return "sofa"
+		"place", "place_3d", "harbor_place": return "sofa"
+		"harbor_drop": return "gift"
 		"split_one", "split_pick": return "sort"
 		"toggle_lock": return "lock"
 		"drop": return "package"
@@ -391,6 +393,11 @@ func _open_slot_popover(slot_idx: int) -> void:
 			_popover_actions.append({"id": "place_3d", "label": "摆放", "icon": "sofa", "primary": not is_music_rec})
 	elif bool(IsleFoodEcologyScript.can_prep_live_critter(iid, db).get("ok", false)):
 		_popover_actions.append({"id": "prep_fresh", "label": "处理成生鲜"})
+	if on_harbor_mode:
+		if bool(IsleHarborSharedItemsScript.can_place_in_harbor(sd, db).get("ok", false)):
+			_popover_actions.append({"id": "harbor_place", "label": "在海港摆放", "icon": "sofa", "primary": not is_music_rec})
+		if bool(IsleHarborSharedItemsScript.can_drop_in_harbor(sd, slot_idx, pockets, db).get("ok", false)):
+			_popover_actions.append({"id": "harbor_drop", "label": "放在地上", "icon": "gift"})
 	if qty == 2:
 		_popover_actions.append({"id": "split_one", "label": "分出 1"})
 	elif qty > 2:
@@ -806,14 +813,26 @@ func _draw() -> void:
 			var nm := db.get_item_name(focus_iid) if db != null else focus_iid
 			var q := int(sd.get("qty", 1))
 			var nat_f := onboarding.native_fruit if onboarding != null else "fruit_apple"
-			var sp := db.get_sell_price(focus_iid, nat_f) if db != null else 0
+			var sd_meta: Dictionary = (sd.get("meta", {}) as Dictionary) if (sd.get("meta") is Dictionary) else {}
+			var is_hb_gift := bool(sd_meta.get("harbor_gift", false)) or (sd_meta.has("sell_price_override") and int(sd_meta.get("sell_price_override", -1)) == 0)
+			var sp := 0 if is_hb_gift else (db.get_sell_price(focus_iid, nat_f) if db != null else 0)
 			var fi_b := IsleFoodEcologyScript.get_slot_freshness_info(sd, db)
 			var fresh_s := ""
 			if bool(fi_b.get("perishable", false)):
 				fresh_s = " · %s%d%%" % [String(fi_b.get("state_zh", "新鲜")), int(fi_b.get("min_pct", 100))]
 			elif bool(fi_b.get("is_live", false)):
 				fresh_s = " · 活体"
-			var lock_s := " · 已锁定" if (sd.get("meta") is Dictionary and bool((sd.get("meta") as Dictionary).get("locked", false))) else ""
+			var lock_s := " · 已锁定" if bool(sd_meta.get("locked", false)) else ""
+			var gift_s := ""
+			if is_hb_gift:
+				var g_hm := String(sd_meta.get("gift_from_home", "")).strip_edges()
+				var g_nm := String(sd_meta.get("gift_from_name", "")).strip_edges()
+				if not g_hm.is_empty() and not g_nm.is_empty():
+					gift_s = " · 来自 %s · %s 的海港赠礼" % [g_hm, g_nm]
+				elif not g_nm.is_empty():
+					gift_s = " · 来自 %s 的海港赠礼" % g_nm
+				else:
+					gift_s = " · 海港赠礼"
 			var sign_s := ""
 			if db != null and focus_iid.begins_with("ugc_"):
 				var idef_u := db.get_item(focus_iid)
@@ -827,10 +846,10 @@ func _draw() -> void:
 				if not auth_u.is_empty():
 					sign_s = " · %s 造" % auth_u
 			if _is_compact:
-				item_banner = ("%s ×%d%s%s%s" % [nm, q, sign_s, fresh_s, lock_s]) if q > 1 else ("%s%s%s%s" % [nm, sign_s, fresh_s, lock_s])
+				item_banner = ("%s ×%d%s%s%s%s" % [nm, q, gift_s, sign_s, fresh_s, lock_s]) if q > 1 else ("%s%s%s%s%s" % [nm, gift_s, sign_s, fresh_s, lock_s])
 			else:
-				var price_s := (" · %s G" % IsleWalletScript.format_number(sp)) if sp > 0 else ""
-				item_banner = ("%s ×%d%s%s%s%s" % [nm, q, sign_s, fresh_s, price_s, lock_s]) if q > 1 else ("%s%s%s%s%s" % [nm, sign_s, fresh_s, price_s, lock_s])
+				var price_s := " · 0 G" if is_hb_gift else ((" · %s G" % IsleWalletScript.format_number(sp)) if sp > 0 else "")
+				item_banner = ("%s ×%d%s%s%s%s%s" % [nm, q, gift_s, sign_s, fresh_s, price_s, lock_s]) if q > 1 else ("%s%s%s%s%s%s" % [nm, gift_s, sign_s, fresh_s, price_s, lock_s])
 
 	var bub_h := 24.0 if not is_large else 34.0
 	var right_lim := _sort_btn.position.x - (8.0 if not is_large else 46.0)

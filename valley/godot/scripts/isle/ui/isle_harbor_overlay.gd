@@ -1,0 +1,893 @@
+extends Control
+class_name IsleHarborOverlay
+## Non-Modal Millennium Harbor Top Route Pill & Bottom Spatial Earshot Chat Bar.
+## - Mounted directly inside IsleUiRoot.ui_sub_viewport (NEVER registered in MODAL_DEFS!).
+## - Visible ONLY when on Harbor, outside Desktop Pet Mode, and not occluded by modals/dialogue/camera.
+## - Strict M1/M6 compliance: warm espresso ink (#2A211B / #422A2D), zero pure black, zero bracket keycaps,
+##   zero raw URLs/ports/engine jargon.
+## - Guaranteed zero-overflow & zero-overlap against all HUD chrome across 1320x828, 1280x720, 800x500, 540x360.
+
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const ValleyPocketUiThemeScript = preload("res://scripts/valley_pocket_ui_theme.gd")
+
+signal say_submitted(text: String, target_fp: String)
+signal player_typing_started()
+signal channel_switch_requested(channel_id: int)
+signal passcode_switch_requested(passcode: String)
+signal auto_route_requested()
+signal channels_refresh_requested()
+signal copy_passcode_requested(passcode: String)
+
+const COL_INK_WARM := Color("#2A211B")
+const COL_INK_WINE := Color("#422A2D")
+const COL_INK_MUTED := Color("#6D5B4E")
+const COL_PILL_BG := Color("#F7F0DF")
+const COL_PILL_BD := Color("#6E5D4F")
+const COL_PILL_HI := Color("#FFFDF6")
+const COL_LCD_FILL := Color("#FBF7EA")
+const COL_CHIP_BG := Color("#E9F2E4")
+const COL_CHIP_BD := Color("#5A8564")
+const COL_CHIP_INK := Color("#2D5638")
+const COL_ONLINE_DOT := Color("#59B36E")
+const COL_RECONN_DOT := Color("#E2A43B")
+const COL_OFFLINE_DOT := Color("#A89886")
+const MAX_EARSHOT_LOG: int = 24
+
+var harbor_active: bool = false
+var suppressed_by_ui: bool = false
+var hud_ref: Control = null
+
+var status_mode: String = "offline" # "offline" | "matching" | "connecting" | "handshaking" | "connected" | "reconnecting"
+var display_label: String = "单人漫步"
+var is_private_room: bool = false
+var current_channel_id: int = 0
+var current_passcode: String = ""
+var room_peer_count: int = 1
+var channels_list: Array[Dictionary] = []
+
+var target_fp: String = ""
+var target_name: String = ""
+var _route_panel_open: bool = false
+var _earshot_expanded: bool = false
+var _earshot_messages: Array[Dictionary] = [] # [{msg_id, from_fp, from_name, text, is_self, target_fp}]
+
+var _chat_input: LineEdit = null
+var _passcode_input: LineEdit = null
+var _route_pill_rect: Rect2 = Rect2()
+var _copy_code_rect: Rect2 = Rect2()
+var _route_panel_rect: Rect2 = Rect2()
+var _route_channel_rects: Array[Dictionary] = []
+var _route_btn_join_code: Rect2 = Rect2()
+var _route_btn_auto: Rect2 = Rect2()
+var _route_btn_refresh: Rect2 = Rect2()
+var _route_btn_copy_in_panel: Rect2 = Rect2()
+
+var _chat_bar_rect: Rect2 = Rect2()
+var _target_chip_rect: Rect2 = Rect2()
+var _send_btn_rect: Rect2 = Rect2()
+var _log_toggle_rect: Rect2 = Rect2()
+var _earshot_panel_rect: Rect2 = Rect2()
+var _earshot_row_rects: Array[Dictionary] = []
+
+var _kstate: M.KeycapState = M.KeycapState.new()
+var _layout_sig: String = ""
+var _simulated_focus_for_test: bool = false
+var _pending_focus_chat: bool = false
+
+
+func _ready() -> void:
+	visible = false
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	theme = ValleyPocketUiThemeScript.get_root_theme()
+	_build_line_edits()
+	resized.connect(_on_resized)
+
+
+func _build_line_edits() -> void:
+	var font := M.get_body_font()
+	var sb_norm := StyleBoxFlat.new()
+	sb_norm.bg_color = COL_LCD_FILL
+	sb_norm.border_color = COL_PILL_BD
+	sb_norm.set_border_width_all(1)
+	sb_norm.set_corner_radius_all(4)
+	sb_norm.content_margin_left = 6
+	sb_norm.content_margin_right = 6
+	sb_norm.content_margin_top = 2
+	sb_norm.content_margin_bottom = 2
+
+	var sb_focus := sb_norm.duplicate() as StyleBoxFlat
+	sb_focus.border_color = Color("#5A8564")
+	sb_focus.set_border_width_all(2)
+
+	_chat_input = LineEdit.new()
+	_chat_input.name = "HarborChatLineEdit"
+	_chat_input.placeholder_text = "向身边旅人说点什么…"
+	_chat_input.max_length = 100
+	_chat_input.visible = false
+	_chat_input.add_theme_stylebox_override("normal", sb_norm)
+	_chat_input.add_theme_stylebox_override("focus", sb_focus)
+	_chat_input.add_theme_color_override("font_color", COL_INK_WARM)
+	_chat_input.add_theme_color_override("font_placeholder_color", COL_INK_MUTED)
+	_chat_input.add_theme_color_override("caret_color", COL_INK_WINE)
+	if font != null:
+		_chat_input.add_theme_font_override("font", font)
+		_chat_input.add_theme_font_size_override("font_size", 12)
+	_chat_input.text_changed.connect(_on_chat_text_changed)
+	_chat_input.text_submitted.connect(_on_chat_text_submitted)
+	add_child(_chat_input)
+
+	_passcode_input = LineEdit.new()
+	_passcode_input.name = "HarborPasscodeLineEdit"
+	_passcode_input.placeholder_text = "输入航线暗号"
+	_passcode_input.max_length = 12
+	_passcode_input.visible = false
+	_passcode_input.add_theme_stylebox_override("normal", sb_norm)
+	_passcode_input.add_theme_stylebox_override("focus", sb_focus)
+	_passcode_input.add_theme_color_override("font_color", COL_INK_WARM)
+	_passcode_input.add_theme_color_override("font_placeholder_color", COL_INK_MUTED)
+	_passcode_input.add_theme_color_override("caret_color", COL_INK_WINE)
+	if font != null:
+		_passcode_input.add_theme_font_override("font", font)
+		_passcode_input.add_theme_font_size_override("font_size", 12)
+	_passcode_input.text_submitted.connect(func(_t: String) -> void: _submit_passcode_input())
+	add_child(_passcode_input)
+
+
+func _on_resized() -> void:
+	_layout_sig = ""
+	if visible:
+		_compute_layout()
+		queue_redraw()
+
+
+func set_harbor_active(active: bool) -> void:
+	harbor_active = active
+	if not active:
+		_route_panel_open = false
+		_earshot_expanded = false
+		_pending_focus_chat = false
+		_earshot_messages.clear()
+		clear_chat_target()
+		release_chat_focus()
+	_sync_visibility()
+
+
+func set_suppressed_by_ui(suppressed: bool) -> void:
+	suppressed_by_ui = suppressed
+	if suppressed:
+		release_chat_focus()
+	_sync_visibility()
+
+
+func _sync_visibility() -> void:
+	var want_vis := harbor_active and not suppressed_by_ui
+	visible = want_vis
+	if not want_vis:
+		if _chat_input != null:
+			_chat_input.visible = false
+		if _passcode_input != null:
+			_passcode_input.visible = false
+		return
+	_layout_sig = ""
+	_compute_layout()
+	queue_redraw()
+	if _pending_focus_chat:
+		_pending_focus_chat = false
+		if _chat_input != null and _chat_input.visible:
+			_chat_input.grab_focus()
+
+
+func update_route_status(p_state: String, p_label: String, p_is_private: bool, p_channel_id: int, p_passcode: String, p_total_count: int) -> void:
+	status_mode = p_state
+	display_label = p_label if not p_label.strip_edges().is_empty() else "单人漫步"
+	is_private_room = p_is_private
+	current_channel_id = p_channel_id
+	current_passcode = p_passcode.strip_edges().to_upper()
+	room_peer_count = maxi(1, p_total_count)
+	_layout_sig = ""
+	if visible:
+		_compute_layout()
+		queue_redraw()
+
+
+func update_channels_list(channels: Array) -> void:
+	channels_list.clear()
+	for cv in channels:
+		if cv is Dictionary:
+			channels_list.append((cv as Dictionary).duplicate(true))
+	_layout_sig = ""
+	if visible and _route_panel_open:
+		_compute_layout()
+		queue_redraw()
+
+
+func set_chat_target(p_fp: String, p_name: String, focus_input: bool = true) -> void:
+	target_fp = p_fp.strip_edges().to_lower()
+	target_name = p_name.strip_edges()
+	_layout_sig = ""
+	if visible:
+		_compute_layout()
+		queue_redraw()
+		if focus_input and _chat_input != null and _chat_input.visible:
+			_pending_focus_chat = false
+			_chat_input.grab_focus()
+		elif focus_input:
+			_pending_focus_chat = true
+	elif focus_input:
+		# P2-2: Passport modal emits peer_say_to_requested BEFORE closing; defer grab_focus until overlay becomes visible!
+		_pending_focus_chat = true
+
+
+func clear_chat_target() -> void:
+	target_fp = ""
+	target_name = ""
+	_layout_sig = ""
+	if visible:
+		_compute_layout()
+		queue_redraw()
+
+
+func append_earshot_message(msg: Dictionary, is_self: bool = false) -> void:
+	var txt := String(msg.get("text", "")).strip_edges()
+	if txt.is_empty():
+		return
+	var from_fp := String(msg.get("from_fp", "")).strip_edges().to_lower()
+	var from_nm := String(msg.get("from_name", "我" if is_self else "旅人")).strip_edges()
+	var mid := String(msg.get("msg_id", ""))
+	if not mid.is_empty():
+		for existing in _earshot_messages:
+			if String(existing.get("msg_id", "")) == mid:
+				return
+	_earshot_messages.append({
+		"msg_id": mid,
+		"from_fp": from_fp,
+		"from_name": from_nm,
+		"text": txt,
+		"is_self": is_self,
+		"target_fp": String(msg.get("target_fp", "")),
+	})
+	while _earshot_messages.size() > MAX_EARSHOT_LOG:
+		_earshot_messages.pop_front()
+	if visible:
+		_layout_sig = ""
+		_compute_layout()
+		queue_redraw()
+
+
+func purge_blocked_fp(fp_id: String) -> void:
+	var key := fp_id.strip_edges().to_lower()
+	if key.is_empty():
+		return
+	var kept: Array[Dictionary] = []
+	for m in _earshot_messages:
+		if String(m.get("from_fp", "")).to_lower() != key:
+			kept.append(m)
+	_earshot_messages = kept
+	if target_fp == key:
+		clear_chat_target()
+	if visible:
+		_layout_sig = ""
+		_compute_layout()
+		queue_redraw()
+
+
+func get_earshot_messages_copy() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for m in _earshot_messages:
+		out.append(m.duplicate(true))
+	return out
+
+
+func is_chat_input_focused() -> bool:
+	if _simulated_focus_for_test:
+		return true
+	if not visible:
+		return false
+	if _chat_input != null and _chat_input.visible and _chat_input.has_focus():
+		return true
+	if _passcode_input != null and _passcode_input.visible and _passcode_input.has_focus():
+		return true
+	return false
+
+
+func set_simulated_chat_focus_for_test(focused: bool) -> void:
+	_simulated_focus_for_test = focused
+	if focused and _chat_input != null and _chat_input.visible:
+		_chat_input.grab_focus()
+	elif not focused:
+		release_chat_focus()
+
+
+func release_chat_focus() -> void:
+	_simulated_focus_for_test = false
+	if _chat_input != null and _chat_input.has_focus():
+		_chat_input.release_focus()
+	if _passcode_input != null and _passcode_input.has_focus():
+		_passcode_input.release_focus()
+
+
+func set_route_panel_open(open_now: bool) -> void:
+	_route_panel_open = open_now
+	if open_now:
+		channels_refresh_requested.emit()
+	elif _passcode_input != null and _passcode_input.has_focus():
+		_passcode_input.release_focus()
+	_layout_sig = ""
+	if visible:
+		_compute_layout()
+		queue_redraw()
+
+
+func set_earshot_expanded(expanded: bool) -> void:
+	_earshot_expanded = expanded
+	_layout_sig = ""
+	if visible:
+		_compute_layout()
+		queue_redraw()
+
+
+func _on_chat_text_changed(new_text: String) -> void:
+	if not new_text.strip_edges().is_empty():
+		player_typing_started.emit()
+
+
+func _on_chat_text_submitted(_raw_text: String) -> void:
+	submit_current_chat()
+
+
+func submit_current_chat() -> void:
+	if _chat_input == null:
+		return
+	var txt := _chat_input.text.strip_edges()
+	if txt.is_empty():
+		return
+	_chat_input.text = ""
+	var tgt := target_fp
+	say_submitted.emit(txt, tgt)
+	ValleyPocketUiThemeScript.play_sfx("confirm", self)
+
+
+func _submit_passcode_input() -> void:
+	if _passcode_input == null:
+		return
+	var clean := _sanitize_passcode(_passcode_input.text)
+	if clean.length() < 3:
+		ValleyPocketUiThemeScript.play_sfx("deny", self)
+		return
+	_passcode_input.text = clean
+	_route_panel_open = false
+	_passcode_input.release_focus()
+	_layout_sig = ""
+	_compute_layout()
+	queue_redraw()
+	passcode_switch_requested.emit(clean)
+
+
+static func _sanitize_passcode(raw: String) -> String:
+	var up := raw.strip_edges().to_upper()
+	var out := ""
+	for i in range(up.length()):
+		var c := up.unicode_at(i)
+		var ok_ch := (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95 or c == 45
+		if ok_ch:
+			out += up.substr(i, 1)
+			if out.length() >= 12:
+				break
+	return out
+
+
+func _trigger_copy_passcode() -> void:
+	if current_passcode.is_empty():
+		return
+	if not OS.has_feature("web"):
+		DisplayServer.clipboard_set(current_passcode)
+	copy_passcode_requested.emit(current_passcode)
+	ValleyPocketUiThemeScript.play_sfx("confirm", self)
+
+
+func get_route_pill_text() -> String:
+	if status_mode == "connected":
+		return "海港 · %s · %d人" % [display_label, room_peer_count]
+	if status_mode == "reconnecting":
+		return "海港 · 重连中"
+	if status_mode in ["matching", "connecting", "handshaking"]:
+		return "海港 · 连接中"
+	return "海港 · 单人漫步"
+
+
+func hit_test_point(pt: Vector2) -> bool:
+	if not visible:
+		return false
+	_compute_layout()
+	if _route_pill_rect.has_point(pt) or _chat_bar_rect.has_point(pt):
+		return true
+	if _copy_code_rect.has_area() and _copy_code_rect.has_point(pt):
+		return true
+	if _route_panel_open and _route_panel_rect.has_point(pt):
+		return true
+	if _earshot_expanded and _earshot_panel_rect.has_point(pt):
+		return true
+	return false
+
+
+func get_obstacle_rects() -> Array[Rect2]:
+	var out: Array[Rect2] = []
+	if not visible:
+		return out
+	_compute_layout()
+	if _route_pill_rect.has_area():
+		out.append(_route_pill_rect)
+	if _copy_code_rect.has_area():
+		out.append(_copy_code_rect)
+	if _route_panel_open and _route_panel_rect.has_area():
+		out.append(_route_panel_rect)
+	if _chat_bar_rect.has_area():
+		out.append(_chat_bar_rect)
+	if _earshot_expanded and _earshot_panel_rect.has_area():
+		out.append(_earshot_panel_rect)
+	return out
+
+
+func _collect_hud_obstacles() -> Array[Rect2]:
+	var out: Array[Rect2] = []
+	if hud_ref != null and is_instance_valid(hud_ref) and hud_ref.visible and hud_ref.has_method("get_obstacle_rects"):
+		var raw: Array = hud_ref.call("get_obstacle_rects") as Array
+		for rv in raw:
+			if rv is Rect2 and (rv as Rect2).has_area():
+				out.append(rv as Rect2)
+	return out
+
+
+func _collect_hit_rects() -> Dictionary:
+	var h: Dictionary = {
+		"route_pill": _route_pill_rect,
+		"send_btn": _send_btn_rect,
+		"log_toggle": _log_toggle_rect,
+	}
+	if _copy_code_rect.has_area():
+		h["copy_top"] = _copy_code_rect
+	if _target_chip_rect.has_area():
+		h["target_chip"] = _target_chip_rect
+	if _route_panel_open:
+		h["join_code"] = _route_btn_join_code
+		h["auto_route"] = _route_btn_auto
+		h["refresh_ch"] = _route_btn_refresh
+		if _route_btn_copy_in_panel.has_area():
+			h["copy_panel"] = _route_btn_copy_in_panel
+		for i in range(_route_channel_rects.size()):
+			h["ch_%d" % i] = _route_channel_rects[i]["rect"] as Rect2
+	return h
+
+
+func _input(event: InputEvent) -> void:
+	if not visible:
+		return
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		_kstate.update(self, mm, _collect_hit_rects())
+		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		var mp := mb.position
+		_kstate.update(self, mb, _collect_hit_rects())
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			if _handle_left_click(mp):
+				var vp := get_viewport()
+				if vp != null:
+					vp.set_input_as_handled()
+		elif mb.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN, MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT]:
+			if hit_test_point(mp):
+				var vp_w := get_viewport()
+				if vp_w != null:
+					vp_w.set_input_as_handled()
+		return
+	if event is InputEventKey:
+		var ke := event as InputEventKey
+		if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE:
+			if is_chat_input_focused():
+				release_chat_focus()
+				var vp_e := get_viewport()
+				if vp_e != null:
+					vp_e.set_input_as_handled()
+			elif _route_panel_open:
+				set_route_panel_open(false)
+				var vp_r := get_viewport()
+				if vp_r != null:
+					vp_r.set_input_as_handled()
+
+
+func _handle_left_click(mp: Vector2) -> bool:
+	_compute_layout()
+	# Clicking outside inputs releases focus cleanly
+	var in_chat_le := _chat_input != null and _chat_input.visible and Rect2(_chat_input.position, _chat_input.size).has_point(mp)
+	var in_code_le := _passcode_input != null and _passcode_input.visible and Rect2(_passcode_input.position, _passcode_input.size).has_point(mp)
+	if in_chat_le or in_code_le:
+		return false # Let LineEdit receive focus & caret click natively!
+
+	if _copy_code_rect.has_area() and _copy_code_rect.has_point(mp):
+		_trigger_copy_passcode()
+		return true
+	if _route_pill_rect.has_point(mp):
+		ValleyPocketUiThemeScript.play_sfx("tab", self)
+		set_route_panel_open(not _route_panel_open)
+		return true
+	if _route_panel_open and _route_panel_rect.has_point(mp):
+		if _route_btn_refresh.has_point(mp):
+			ValleyPocketUiThemeScript.play_sfx("press", self)
+			channels_refresh_requested.emit()
+			return true
+		if _route_btn_copy_in_panel.has_area() and _route_btn_copy_in_panel.has_point(mp):
+			_trigger_copy_passcode()
+			return true
+		if _route_btn_join_code.has_point(mp):
+			_submit_passcode_input()
+			return true
+		if _route_btn_auto.has_point(mp):
+			ValleyPocketUiThemeScript.play_sfx("confirm", self)
+			set_route_panel_open(false)
+			auto_route_requested.emit()
+			return true
+		for ch_entry in _route_channel_rects:
+			var r: Rect2 = ch_entry["rect"] as Rect2
+			if r.has_point(mp):
+				var ch_id := int(ch_entry.get("channel_id", 1))
+				ValleyPocketUiThemeScript.play_sfx("confirm", self)
+				set_route_panel_open(false)
+				channel_switch_requested.emit(ch_id)
+				return true
+		return true
+	if _target_chip_rect.has_area() and _target_chip_rect.has_point(mp):
+		ValleyPocketUiThemeScript.play_sfx("close", self)
+		clear_chat_target()
+		return true
+	if _send_btn_rect.has_point(mp):
+		submit_current_chat()
+		return true
+	if _log_toggle_rect.has_point(mp):
+		ValleyPocketUiThemeScript.play_sfx("tab", self)
+		set_earshot_expanded(not _earshot_expanded)
+		return true
+	if _earshot_expanded and _earshot_panel_rect.has_point(mp):
+		for row_d in _earshot_row_rects:
+			var rr: Rect2 = row_d["rect"] as Rect2
+			if rr.has_point(mp):
+				var fp := String(row_d.get("from_fp", ""))
+				var nm := String(row_d.get("from_name", ""))
+				if not fp.is_empty() and not bool(row_d.get("is_self", false)):
+					set_chat_target(fp, nm, true)
+					ValleyPocketUiThemeScript.play_sfx("select", self)
+				return true
+		return true
+	if _chat_bar_rect.has_point(mp):
+		return true
+	if _route_panel_open:
+		set_route_panel_open(false)
+	if is_chat_input_focused():
+		release_chat_focus()
+	return false
+
+
+func _compute_layout() -> void:
+	var vs := size
+	if vs.x < 64.0 or vs.y < 64.0:
+		return
+	var hud_obs := _collect_hud_obstacles()
+	var is_compact := (vs.x <= 760.0 or vs.y <= 480.0)
+	var m := M.SP_8 if is_compact else M.SP_16
+
+	# --- 1. Top Route / Passcode Pill (avoiding top-left buttons/stamina & any top-right chrome) ---
+	var pill_h := 24.0 if is_compact else 28.0
+	var pill_txt := get_route_pill_text()
+	var txt_w := M.measure_text_px(pill_txt, 12)
+	var show_top_copy := is_private_room and not current_passcode.is_empty() and status_mode == "connected"
+	var copy_w := (58.0 if is_compact else 66.0) if show_top_copy else 0.0
+	var copy_gap := 4.0 if show_top_copy else 0.0
+	var pill_w := clampf(txt_w + 30.0, 124.0, minf(260.0, vs.x - m * 2.0 - copy_w - copy_gap))
+	var total_top_w := pill_w + copy_gap + copy_w
+
+	# Inspect HUD obstacles intersecting the top strip [0 .. m + pill_h + 10]
+	var top_strip_y1 := m + pill_h + 10.0
+	var left_block_end := m
+	var right_block_start := vs.x - m
+	for ob in hud_obs:
+		if ob.position.y < top_strip_y1 and ob.end.y > 0.0:
+			if ob.get_center().x < vs.x * 0.62:
+				left_block_end = maxf(left_block_end, ob.end.x + 8.0)
+			else:
+				right_block_start = minf(right_block_start, ob.position.x - 8.0)
+
+	var top_y := m
+	var avail_top_w := right_block_start - left_block_end
+	var top_x := roundf((vs.x - total_top_w) * 0.5)
+	if avail_top_w >= total_top_w:
+		top_x = roundf(clampf(top_x, left_block_end, right_block_start - total_top_w))
+	else:
+		# Extreme narrow fallback with stamina visible: shrink pill slightly or step cleanly below top bar!
+		var shrunk_pill_w := avail_top_w - copy_gap - copy_w
+		if shrunk_pill_w >= 112.0:
+			pill_w = floorf(shrunk_pill_w)
+			total_top_w = pill_w + copy_gap + copy_w
+			top_x = roundf(left_block_end)
+		else:
+			var max_top_bot := m + pill_h
+			for ob2 in hud_obs:
+				if ob2.position.y < top_strip_y1 + 20.0:
+					max_top_bot = maxf(max_top_bot, ob2.end.y)
+			top_y = roundf(max_top_bot + 6.0)
+			top_x = roundf(clampf((vs.x - total_top_w) * 0.5, m, maxf(m, vs.x - m - total_top_w)))
+
+	_route_pill_rect = Rect2(top_x, top_y, pill_w, pill_h)
+	if show_top_copy:
+		_copy_code_rect = Rect2(_route_pill_rect.end.x + copy_gap, top_y, copy_w, pill_h)
+	else:
+		_copy_code_rect = Rect2()
+
+	# --- 2. Bottom Spatial Chat Bar (centered in safe corridor between bottom-left clock & bottom-right pockets/tools/minimap) ---
+	var bar_h := 28.0 if is_compact else 32.0
+	var bar_y := roundf(vs.y - m - bar_h)
+	var bot_safe_l := m
+	var bot_safe_r := vs.x - m
+	# Query actual live HUD obstacles in the bottom corridor AND enforce conservative fallback bounds when hud_ref is null
+	if hud_obs.is_empty():
+		var est_clk_w := 148.0 if is_compact else 222.0
+		var est_r_w := 124.0 if is_compact else 176.0
+		bot_safe_l = m + est_clk_w + 8.0
+		bot_safe_r = vs.x - m - est_r_w - 8.0
+	else:
+		for ob3 in hud_obs:
+			if ob3.end.y > bar_y - 12.0 and ob3.position.y < vs.y:
+				if ob3.get_center().x < vs.x * 0.48:
+					bot_safe_l = maxf(bot_safe_l, ob3.end.x + 8.0)
+				else:
+					bot_safe_r = minf(bot_safe_r, ob3.position.x - 8.0)
+
+	var max_corridor_w := maxf(160.0, bot_safe_r - bot_safe_l)
+	var desired_bar_w := minf(max_corridor_w, 336.0 if is_compact else 460.0)
+	var bar_x := roundf(bot_safe_l + maxf(0.0, (max_corridor_w - desired_bar_w) * 0.42))
+	bar_x = clampf(bar_x, bot_safe_l, maxf(bot_safe_l, bot_safe_r - desired_bar_w))
+	_chat_bar_rect = Rect2(bar_x, bar_y, desired_bar_w, bar_h)
+
+	var pad_in := 4.0
+	var inner_y := _chat_bar_rect.position.y + pad_in
+	var inner_h := _chat_bar_rect.size.y - pad_in * 2.0
+	var send_w := 40.0 if is_compact else 48.0
+	var toggle_w := 56.0 if is_compact else 68.0
+	_log_toggle_rect = Rect2(_chat_bar_rect.end.x - pad_in - toggle_w, inner_y, toggle_w, inner_h)
+	_send_btn_rect = Rect2(_log_toggle_rect.position.x - 4.0 - send_w, inner_y, send_w, inner_h)
+
+	var cur_lx := _chat_bar_rect.position.x + pad_in
+	if not target_fp.is_empty():
+		var chip_lbl := "对 %s ×" % M.fit_text_px(target_name if not target_name.is_empty() else "旅人", 56.0, 12)
+		var chip_w := clampf(M.measure_text_px(chip_lbl, 12) + 12.0, 48.0, 96.0)
+		_target_chip_rect = Rect2(cur_lx, inner_y, chip_w, inner_h)
+		cur_lx = _target_chip_rect.end.x + 4.0
+	else:
+		_target_chip_rect = Rect2()
+
+	var input_w := maxf(64.0, _send_btn_rect.position.x - 4.0 - cur_lx)
+	if _chat_input != null:
+		_chat_input.visible = visible
+		_chat_input.position = Vector2(roundf(cur_lx), roundf(inner_y))
+		_chat_input.size = Vector2(roundf(input_w), roundf(inner_h))
+
+	# --- 3. Collapsible Earshot Log Drawer (strictly within chat bar horizontal corridor, lifting clear of any bottom-center HUD pills!) ---
+	_earshot_row_rects.clear()
+	if _earshot_expanded:
+		var ear_l := _chat_bar_rect.position.x
+		var ear_r := _chat_bar_rect.end.x
+		var ear_top_lim := _route_pill_rect.end.y + 8.0
+		var ear_bot_lim := _chat_bar_rect.position.y - 6.0
+		# Any HUD chrome in the lower half overlapping our X corridor lifts the drawer cleanly above it;
+		# any HUD chrome in the upper half lowers the ceiling cleanly below it.
+		for ob4 in hud_obs:
+			if ob4.end.x > ear_l - 2.0 and ob4.position.x < ear_r + 2.0 and ob4.position.y < _chat_bar_rect.position.y:
+				if ob4.get_center().y >= vs.y * 0.5:
+					ear_bot_lim = minf(ear_bot_lim, ob4.position.y - 6.0)
+				else:
+					ear_top_lim = maxf(ear_top_lim, ob4.end.y + 6.0)
+		var avail_ear_h := maxf(24.0, ear_bot_lim - ear_top_lim)
+		var max_ear_h := minf(118.0 if is_compact else 148.0, avail_ear_h)
+		var row_h := 18.0
+		var show_rows := clampi(maxi(1, _earshot_messages.size()), 1, maxi(1, int(floorf((max_ear_h - 24.0) / row_h))))
+		var ear_h := minf(max_ear_h, 24.0 + float(show_rows) * row_h)
+		_earshot_panel_rect = Rect2(ear_l, roundf(ear_bot_lim - ear_h), ear_r - ear_l, ear_h)
+		var start_idx := maxi(0, _earshot_messages.size() - show_rows)
+		var ry := _earshot_panel_rect.position.y + 20.0
+		for i in range(start_idx, _earshot_messages.size()):
+			var em := _earshot_messages[i]
+			_earshot_row_rects.append({
+				"rect": Rect2(_earshot_panel_rect.position.x + 6.0, ry, _earshot_panel_rect.size.x - 12.0, row_h),
+				"from_fp": String(em.get("from_fp", "")),
+				"from_name": String(em.get("from_name", "")),
+				"text": String(em.get("text", "")),
+				"is_self": bool(em.get("is_self", false)),
+			})
+			ry += row_h
+	else:
+		_earshot_panel_rect = Rect2()
+
+	# --- 4. Inline Route Switcher Dropdown Card (below top pill, safely bounded above chat bar & clear of HUD) ---
+	_route_channel_rects.clear()
+	if _route_panel_open:
+		var rp_w := clampf(228.0 if is_compact else 264.0, 196.0, vs.x - m * 2.0)
+		var rp_x := roundf(clampf(_route_pill_rect.get_center().x - rp_w * 0.5, m, maxf(m, vs.x - m - rp_w)))
+		var rp_y := roundf(_route_pill_rect.end.y + 6.0)
+		var ch_rows := _build_display_channels()
+		var max_show_ch := mini(3, ch_rows.size())
+		var row_btn_h := 22.0
+		var header_h := 22.0
+		var code_row_h := 24.0
+		var foot_row_h := 24.0
+		var rp_h := 8.0 + header_h + float(max_show_ch) * (row_btn_h + 4.0) + 6.0 + code_row_h + 6.0 + foot_row_h + 8.0
+		var bot_lim := (_earshot_panel_rect.position.y - 6.0) if _earshot_expanded else (_chat_bar_rect.position.y - 6.0)
+		rp_h = minf(rp_h, maxf(88.0, bot_lim - rp_y))
+		_route_panel_rect = Rect2(rp_x, rp_y, rp_w, rp_h)
+
+		var rx := rp_x + 8.0
+		var rw := rp_w - 16.0
+		_route_btn_refresh = Rect2(rp_x + rp_w - 8.0 - 40.0, rp_y + 6.0, 40.0, 18.0)
+
+		var cy := rp_y + 6.0 + header_h + 2.0
+		for ci in range(max_show_ch):
+			var ch_d := ch_rows[ci]
+			_route_channel_rects.append({
+				"rect": Rect2(rx, cy, rw, row_btn_h),
+				"channel_id": int(ch_d.get("channel_id", ci + 1)),
+				"display_label": String(ch_d.get("display_label", "公共 %d 线" % (ci + 1))),
+				"count": int(ch_d.get("count", 0)),
+				"cap": int(ch_d.get("cap", 24)),
+			})
+			cy += row_btn_h + 4.0
+
+		cy += 4.0
+		var join_w := 76.0 if is_compact else 86.0
+		_route_btn_join_code = Rect2(rx + rw - join_w, cy, join_w, code_row_h)
+		if _passcode_input != null:
+			_passcode_input.visible = true
+			_passcode_input.position = Vector2(roundf(rx), roundf(cy))
+			_passcode_input.size = Vector2(roundf(maxf(60.0, rw - join_w - 4.0)), roundf(code_row_h))
+
+		cy += code_row_h + 6.0
+		if is_private_room and not current_passcode.is_empty():
+			var half_w := floorf((rw - 6.0) * 0.5)
+			_route_btn_auto = Rect2(rx, cy, half_w, foot_row_h)
+			_route_btn_copy_in_panel = Rect2(rx + half_w + 6.0, cy, rw - half_w - 6.0, foot_row_h)
+		else:
+			_route_btn_auto = Rect2(rx, cy, rw, foot_row_h)
+			_route_btn_copy_in_panel = Rect2()
+	else:
+		_route_panel_rect = Rect2()
+		_route_btn_copy_in_panel = Rect2()
+		if _passcode_input != null:
+			_passcode_input.visible = false
+
+
+func _build_display_channels() -> Array[Dictionary]:
+	if not channels_list.is_empty():
+		return channels_list
+	return [
+		{"channel_id": 1, "display_label": "公共 1 线", "count": room_peer_count if (current_channel_id == 1 and status_mode == "connected") else 0, "cap": 24},
+		{"channel_id": 2, "display_label": "公共 2 线", "count": room_peer_count if (current_channel_id == 2 and status_mode == "connected") else 0, "cap": 24},
+	]
+
+
+func get_layout_audit() -> Array:
+	## Self-audit across any viewport size: returns [] when 0 overflows & 0 overlaps with viewport or HUD chrome!
+	_compute_layout()
+	var violations: Array[String] = []
+	var vp := Rect2(Vector2.ZERO, size)
+	var my_rects: Array[Dictionary] = [
+		{"name": "route_pill", "rect": _route_pill_rect},
+		{"name": "chat_bar", "rect": _chat_bar_rect},
+	]
+	if _copy_code_rect.has_area():
+		my_rects.append({"name": "copy_code", "rect": _copy_code_rect})
+	if _route_panel_open and _route_panel_rect.has_area():
+		my_rects.append({"name": "route_panel", "rect": _route_panel_rect})
+	if _earshot_expanded and _earshot_panel_rect.has_area():
+		my_rects.append({"name": "earshot_panel", "rect": _earshot_panel_rect})
+
+	for entry in my_rects:
+		var nm := String(entry["name"])
+		var r: Rect2 = entry["rect"] as Rect2
+		if not r.has_area():
+			violations.append("empty_rect:%s" % nm)
+			continue
+		if r.position.x < -0.5 or r.position.y < -0.5 or r.end.x > vp.end.x + 0.5 or r.end.y > vp.end.y + 0.5:
+			violations.append("overflow:%s:%s_vp_%s" % [nm, str(r), str(size)])
+
+	for i in range(my_rects.size()):
+		for j in range(i + 1, my_rects.size()):
+			var ra: Rect2 = my_rects[i]["rect"] as Rect2
+			var rb: Rect2 = my_rects[j]["rect"] as Rect2
+			if ra.intersects(rb):
+				violations.append("self_overlap:%s_vs_%s" % [String(my_rects[i]["name"]), String(my_rects[j]["name"])])
+
+	var hud_obs := _collect_hud_obstacles()
+	for entry in my_rects:
+		var nm := String(entry["name"])
+		var r: Rect2 = entry["rect"] as Rect2
+		for hi in range(hud_obs.size()):
+			if r.intersects(hud_obs[hi]):
+				violations.append("hud_overlap:%s_vs_hud_%d_%s" % [nm, hi, str(hud_obs[hi])])
+	return violations
+
+
+func _draw() -> void:
+	if not visible:
+		return
+	_compute_layout()
+	var f := M.get_body_font()
+	if f == null:
+		return
+
+	# 1. Top Route / Passcode Pill
+	var pill_hov := _kstate.is_hovered("route_pill")
+	var pill_prs := _kstate.is_pressed("route_pill")
+	M._draw_round_box(self, Rect2(_route_pill_rect.position + Vector2(1.0, 2.0), _route_pill_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 9)
+	M._draw_round_box(self, _route_pill_rect, COL_PILL_HI if pill_hov else COL_PILL_BG, COL_PILL_BD, 1, 9)
+	var dot_col := COL_ONLINE_DOT if status_mode == "connected" else (COL_RECONN_DOT if status_mode in ["reconnecting", "matching", "connecting", "handshaking"] else COL_OFFLINE_DOT)
+	var dot_pos := Vector2(roundf(_route_pill_rect.position.x + 10.0), roundf(_route_pill_rect.get_center().y))
+	draw_circle(dot_pos, 3.5, dot_col)
+	var p_txt := M.fit_text_px(get_route_pill_text(), _route_pill_rect.size.x - 28.0, 12)
+	M.draw_text(self, f, Vector2(roundf(_route_pill_rect.position.x + 18.0), M.text_baseline_y(_route_pill_rect.position.y, _route_pill_rect.size.y, 12)), p_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WARM, pill_prs)
+
+	if _copy_code_rect.has_area():
+		M.draw_keycap(self, _copy_code_rect, "mint", _kstate.is_pressed("copy_top"), _kstate.is_hovered("copy_top"))
+		M.draw_text(self, f, Vector2(_copy_code_rect.position.x, M.text_baseline_y(_copy_code_rect.position.y, _copy_code_rect.size.y, 12)), "复制暗号", HORIZONTAL_ALIGNMENT_CENTER, _copy_code_rect.size.x, 12, M.COL_ON_INK)
+
+	# 2. Inline Route Switcher Card
+	if _route_panel_open and _route_panel_rect.has_area():
+		M._draw_round_box(self, Rect2(_route_panel_rect.position + Vector2(2.0, 4.0), _route_panel_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
+		M.draw_cozy_card(self, _route_panel_rect, COL_PILL_BG, COL_PILL_BD, M.COL_LO, 4.0)
+		M.draw_text(self, f, Vector2(_route_panel_rect.position.x + 10.0, M.text_baseline_y(_route_panel_rect.position.y + 6.0, 18.0, 12)), "切换海港航线", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WINE, true)
+		M.draw_keycap(self, _route_btn_refresh, "normal", _kstate.is_pressed("refresh_ch"), _kstate.is_hovered("refresh_ch"))
+		M.draw_text(self, f, Vector2(_route_btn_refresh.position.x, M.text_baseline_y(_route_btn_refresh.position.y, _route_btn_refresh.size.y, 12)), "刷新", HORIZONTAL_ALIGNMENT_CENTER, _route_btn_refresh.size.x, 12, COL_INK_WARM)
+
+		for ci in range(_route_channel_rects.size()):
+			var ce := _route_channel_rects[ci]
+			var cr: Rect2 = ce["rect"] as Rect2
+			var is_cur := (not is_private_room and status_mode == "connected" and int(ce["channel_id"]) == current_channel_id)
+			var ck := "ch_%d" % ci
+			M.draw_keycap(self, cr, "mint" if is_cur else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+			var clbl := "%s  %d/%d" % [String(ce["display_label"]), int(ce["count"]), int(ce["cap"])]
+			M.draw_text(self, f, Vector2(cr.position.x + 8.0, M.text_baseline_y(cr.position.y, cr.size.y, 12)), M.fit_text_px(clbl, cr.size.x - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_cur else COL_INK_WARM)
+
+		M.draw_keycap(self, _route_btn_join_code, "coral", _kstate.is_pressed("join_code"), _kstate.is_hovered("join_code"))
+		M.draw_text(self, f, Vector2(_route_btn_join_code.position.x, M.text_baseline_y(_route_btn_join_code.position.y, _route_btn_join_code.size.y, 12)), "前往暗号", HORIZONTAL_ALIGNMENT_CENTER, _route_btn_join_code.size.x, 12, M.COL_ON_INK)
+
+		M.draw_keycap(self, _route_btn_auto, "normal", _kstate.is_pressed("auto_route"), _kstate.is_hovered("auto_route"))
+		M.draw_text(self, f, Vector2(_route_btn_auto.position.x, M.text_baseline_y(_route_btn_auto.position.y, _route_btn_auto.size.y, 12)), "回公共航线", HORIZONTAL_ALIGNMENT_CENTER, _route_btn_auto.size.x, 12, COL_INK_WARM)
+
+		if _route_btn_copy_in_panel.has_area():
+			M.draw_keycap(self, _route_btn_copy_in_panel, "mint", _kstate.is_pressed("copy_panel"), _kstate.is_hovered("copy_panel"))
+			M.draw_text(self, f, Vector2(_route_btn_copy_in_panel.position.x, M.text_baseline_y(_route_btn_copy_in_panel.position.y, _route_btn_copy_in_panel.size.y, 12)), "复制暗号", HORIZONTAL_ALIGNMENT_CENTER, _route_btn_copy_in_panel.size.x, 12, M.COL_ON_INK)
+
+	# 3. Collapsible Earshot Log Drawer
+	if _earshot_expanded and _earshot_panel_rect.has_area():
+		M._draw_round_box(self, Rect2(_earshot_panel_rect.position + Vector2(1.0, 2.0), _earshot_panel_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 8)
+		M._draw_round_box(self, _earshot_panel_rect, COL_LCD_FILL, COL_PILL_BD, 1, 8)
+		M.draw_text(self, f, Vector2(_earshot_panel_rect.position.x + 8.0, M.text_baseline_y(_earshot_panel_rect.position.y + 2.0, 16.0, 12)), "身边对话", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WINE, true)
+		if _earshot_row_rects.is_empty():
+			M.draw_text(self, f, Vector2(_earshot_panel_rect.position.x + 8.0, M.text_baseline_y(_earshot_panel_rect.position.y + 20.0, 18.0, 12)), "耳畔很安静，走近旅人就能听到交谈", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_MUTED)
+		else:
+			for rd in _earshot_row_rects:
+				var rr: Rect2 = rd["rect"] as Rect2
+				var line_s := "%s：%s" % [String(rd.get("from_name", "旅人")), String(rd.get("text", ""))]
+				var col_t := COL_CHIP_INK if bool(rd.get("is_self", false)) else COL_INK_WARM
+				M.draw_text(self, f, Vector2(rr.position.x, M.text_baseline_y(rr.position.y, rr.size.y, 12)), M.fit_text_px(line_s, rr.size.x, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col_t)
+
+	# 4. Bottom Spatial Chat Bar
+	M._draw_round_box(self, Rect2(_chat_bar_rect.position + Vector2(1.0, 2.0), _chat_bar_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 8)
+	M._draw_round_box(self, _chat_bar_rect, COL_PILL_BG, COL_PILL_BD, 1, 8)
+	if _target_chip_rect.has_area():
+		M._draw_round_box(self, _target_chip_rect, COL_CHIP_BG, COL_CHIP_BD, 1, 5)
+		var chip_s := "对 %s ×" % M.fit_text_px(target_name if not target_name.is_empty() else "旅人", _target_chip_rect.size.x - 24.0, 12)
+		M.draw_text(self, f, Vector2(_target_chip_rect.position.x, M.text_baseline_y(_target_chip_rect.position.y, _target_chip_rect.size.y, 12)), chip_s, HORIZONTAL_ALIGNMENT_CENTER, _target_chip_rect.size.x, 12, COL_CHIP_INK)
+	M.draw_keycap(self, _send_btn_rect, "coral", _kstate.is_pressed("send_btn"), _kstate.is_hovered("send_btn"))
+	M.draw_text(self, f, Vector2(_send_btn_rect.position.x, M.text_baseline_y(_send_btn_rect.position.y, _send_btn_rect.size.y, 12)), "发送", HORIZONTAL_ALIGNMENT_CENTER, _send_btn_rect.size.x, 12, M.COL_ON_INK)
+	M.draw_keycap(self, _log_toggle_rect, "mint" if _earshot_expanded else "normal", _kstate.is_pressed("log_toggle"), _kstate.is_hovered("log_toggle"))
+	var tog_lbl := "收起" if _earshot_expanded else ("身边 %d" % mini(99, _earshot_messages.size()) if not _earshot_messages.is_empty() else "身边对话")
+	M.draw_text(self, f, Vector2(_log_toggle_rect.position.x, M.text_baseline_y(_log_toggle_rect.position.y, _log_toggle_rect.size.y, 12)), M.fit_text_px(tog_lbl, _log_toggle_rect.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, _log_toggle_rect.size.x, 12, M.COL_ON_INK if _earshot_expanded else COL_INK_WARM)

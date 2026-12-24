@@ -264,8 +264,32 @@ func focus_world_pos(world_pos: Vector3, immediate: bool = false) -> void:
 		_check_camera_acre_change()
 
 
+func _has_text_input_focus() -> bool:
+	var vp := get_viewport()
+	if vp != null:
+		var fc := vp.gui_get_focus_owner()
+		if fc is LineEdit or fc is TextEdit:
+			return true
+	var ik: Variant = game.get("isle_kernel") if game != null else null
+	if ik == null:
+		ik = get_parent()
+	var uir: Variant = ik.get("ui_root") if ik != null else null
+	if uir != null:
+		if uir.has_method("is_harbor_chat_focused") and bool(uir.call("is_harbor_chat_focused")):
+			return true
+		if uir.has_method("get_ui_viewport"):
+			var uvp: Viewport = uir.call("get_ui_viewport") as Viewport
+			if uvp != null:
+				var ufc := uvp.gui_get_focus_owner()
+				if ufc is LineEdit or ufc is TextEdit:
+					return true
+	return false
+
+
 func pan_by_input(dir_xz: Vector2, fast: bool, delta: float) -> void:
 	if dir_xz.length_squared() < 0.0001 or delta <= 0.0:
+		return
+	if _has_text_input_focus():
 		return
 	_detach_follow_and_anchor_if_gliding(false)
 	var yaw_rad := deg_to_rad(base_yaw_deg + current_yaw_offset_deg)

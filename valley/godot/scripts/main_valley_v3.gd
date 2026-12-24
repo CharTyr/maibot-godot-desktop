@@ -174,6 +174,7 @@ func _extract_reusable_isle_args(u_args: PackedStringArray) -> PackedStringArray
 		if ua in ["--no-resident-gateway"] \
 				or ua.begins_with("--resident-port=") \
 				or ua.begins_with("--resident-ws=") \
+				or ua.begins_with("--harbor-url=") \
 				or ua.begins_with("--isle-sim-utc=") \
 				or ua.begins_with("--isle-hemi="):
 			out.append(ua)

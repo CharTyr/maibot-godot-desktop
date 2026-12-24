@@ -1,0 +1,1005 @@
+extends Node
+class_name IsleHarborNetClient
+## Public Harbor ("海港") Multiplayer Transport & Content-Addressed Blob Client.
+## - URL priority: CLI `--harbor-url=` -> env `MAIVALLEY_HARBOR_URL` -> `server_base_url` -> graceful offline solo stroll.
+## - Exact protocol parity with `valley/harbor-worker/src/room_do.ts`, `lobby_do.ts`, `blobs.ts`:
+##   * PUT/GET `/blob/:hash` with strict SHA-256 byte verification (<= 24 KB) & 128-entry LRU cache
+##   * POST `/match` (auto / channel / passcode) & GET `/channels`
+##   * WebSocketPeer `/ws/<room_id>` with RSA-2048 `hello` -> `welcome` (UTC+8 clock calibration)
+##   * Exact literal `{"t":"ping"}` every 20s (Cloudflare zero-wakeup auto-response)
+##   * 50s grace-period automatic in-place reconnect (1s -> 2s -> 4s -> 8s backoff)
+##   * Explicit `{"t":"bye"}` on intentional return home or room switch (zero ghost slots).
+
+const IsleHarborIdentityScript = preload("res://scripts/isle/social/isle_harbor_identity.gd")
+
+signal state_changed(new_state: String, display_label: String)
+signal channels_loaded(channels: Array)
+signal welcome_received(msg: Dictionary)
+signal peer_joined(peer: Dictionary)
+signal peer_resumed(peer: Dictionary)
+signal peer_grace(fp_id: String, grace_until_ms: int)
+signal peer_left(fp_id: String, removed_furn_uids: Array, removed_drop_uids: Array)
+signal peer_move(msg: Dictionary)
+signal peer_state(msg: Dictionary)
+signal state_ack(msg: Dictionary)
+signal peer_fish(msg: Dictionary)
+signal chat_received(msg: Dictionary)
+signal murmur_received(msg: Dictionary)
+signal furn_placed(furn: Dictionary)
+signal furn_stowed(uid: String, owner_fp: String)
+signal drop_spawned(drop: Dictionary)
+signal drop_claimed(msg: Dictionary)
+signal bye_acked(msg: Dictionary)
+signal server_error(msg: Dictionary)
+signal blob_ready(blob_hash: String, data: Dictionary)
+signal blob_failed(blob_hash: String, reason: String)
+
+const STATE_OFFLINE: String = "offline"
+const STATE_MATCHING: String = "matching"
+const STATE_CONNECTING: String = "connecting"
+const STATE_HANDSHAKING: String = "handshaking"
+const STATE_CONNECTED: String = "connected"
+const STATE_RECONNECTING: String = "reconnecting"
+
+const OFFLINE_DISPLAY_LABEL: String = "单人漫步"
+const PING_REQUEST_FRAME: String = "{\"t\":\"ping\"}"
+const PING_INTERVAL_SEC: float = 20.0
+const GRACE_RECONNECT_WINDOW_MS: int = 50000
+const RECONNECT_BACKOFF_STEPS: Array[float] = [1.0, 2.0, 4.0, 8.0]
+const MAX_BLOB_BYTES: int = 24576
+const MAX_BLUEPRINT_BLOB_BYTES: int = 8192
+const MAX_JSON_API_BYTES: int = 65536
+const MAX_BLOB_LRU: int = 128
+const HTTP_TIMEOUT_SEC: float = 8.0
+const WS_BUFFER_BYTES: int = 131072
+const MAX_CONCURRENT_BLOB_GETS: int = 4
+
+var server_base_url: String = "" # Injectable default / test URL (priority #3 after CLI & env)
+var cli_args_override: PackedStringArray = PackedStringArray()
+var harbor_identity: IsleHarborIdentityScript = null
+var harbor_excursion: Variant = null
+
+var net_state: String = STATE_OFFLINE
+var active_base_url: String = ""
+var current_mode: String = "auto" # "auto" | "channel" | "passcode"
+var current_room_id: String = ""
+var current_ws_path: String = ""
+var display_label: String = OFFLINE_DISPLAY_LABEL
+var is_private_room: bool = false
+var current_channel_id: int = 0
+var current_passcode: String = ""
+var last_resumed: bool = false
+var offline_reason: String = ""
+var last_channels: Array[Dictionary] = []
+
+var last_sent_cx: float = 56.0
+var last_sent_cz: float = 73.0
+var record_sent_for_test: bool = false
+var sent_frames_log: Array[Dictionary] = []
+
+var _ws: WebSocketPeer = null
+var _hello_sent: bool = false
+var _intentional_close: bool = false
+var _bye_acked_emitted: bool = false
+var _session_epoch: int = 0
+var _ping_acc: float = 0.0
+var _connect_started_ms: int = 0
+var _grace_deadline_ms: int = 0
+var _reconnect_attempt: int = 0
+var _reconnect_wait_s: float = 0.0
+var _pending_switch: Dictionary = {} # {mode, channel_id, passcode, profile_ctx}
+var _bye_flush_timer: float = 0.0
+var _self_profile_ctx: Dictionary = {}
+
+# Content-addressed blob cache (128-entry LRU) & dedup tracking
+var _blob_cache: Dictionary = {} # hash -> Dictionary
+var _blob_lru: Array[String] = [] # oldest .. newest
+var _uploaded_hashes: Dictionary = {} # "base_url|hash" -> true
+var _inflight_blob_gets: Dictionary = {} # hash -> true
+var _pending_blob_get_queue: Array[String] = []
+var _active_http_nodes: Array[HTTPRequest] = []
+
+
+func setup(p_identity: IsleHarborIdentityScript, p_excursion: Variant = null, p_cli_args: PackedStringArray = PackedStringArray()) -> void:
+	harbor_identity = p_identity
+	harbor_excursion = p_excursion
+	if not p_cli_args.is_empty():
+		cli_args_override = p_cli_args.duplicate()
+
+
+static func is_valid_sha256_hex(h: String) -> bool:
+	if h.length() != 64:
+		return false
+	for i in range(64):
+		var c := h.unicode_at(i)
+		var is_d := (c >= 48 and c <= 57)
+		var is_h := (c >= 97 and c <= 102)
+		if not (is_d or is_h):
+			return false
+	return true
+
+
+static func normalize_base_url(raw_url: String) -> String:
+	var s := raw_url.strip_edges()
+	while s.ends_with("/"):
+		s = s.substr(0, s.length() - 1)
+	if s.is_empty():
+		return ""
+	if s.begins_with("http://") or s.begins_with("https://"):
+		return s
+	return ""
+
+
+static func http_to_ws_base(http_base: String) -> String:
+	if http_base.begins_with("https://"):
+		return "wss://" + http_base.substr("https://".length())
+	if http_base.begins_with("http://"):
+		return "ws://" + http_base.substr("http://".length())
+	return ""
+
+
+static func parse_room_meta(room_id: String) -> Dictionary:
+	var rid := room_id.strip_edges()
+	if rid.begins_with("pub-"):
+		var ch_s := rid.substr(4)
+		if ch_s.is_valid_int():
+			var ch := int(ch_s)
+			if ch >= 1 and ch <= 99:
+				return {
+					"room_id": "pub-%d" % ch,
+					"display_label": "公共 %d 线" % ch,
+					"is_private": false,
+					"channel_id": ch,
+					"passcode": "",
+				}
+	elif rid.begins_with("code-"):
+		var code := rid.substr(5).strip_edges().to_upper()
+		if code.length() >= 3 and code.length() <= 20:
+			return {
+				"room_id": "code-%s" % code,
+				"display_label": "暗号 %s" % code,
+				"is_private": true,
+				"channel_id": 0,
+				"passcode": code,
+			}
+	return {}
+
+
+func resolve_server_base_url(extra_args: PackedStringArray = PackedStringArray()) -> String:
+	## Resolution priority: 1) --harbor-url= CLI arg; 2) MAIVALLEY_HARBOR_URL env; 3) server_base_url property; 4) "" (offline).
+	var arg_sources: Array[PackedStringArray] = [
+		extra_args,
+		cli_args_override,
+		OS.get_cmdline_user_args(),
+		OS.get_cmdline_args(),
+	]
+	for src in arg_sources:
+		for raw_a in src:
+			var a := String(raw_a).strip_edges()
+			if a.begins_with("--harbor-url="):
+				var norm := normalize_base_url(a.substr("--harbor-url=".length()))
+				if not norm.is_empty():
+					return norm
+	var env_u := normalize_base_url(OS.get_environment("MAIVALLEY_HARBOR_URL"))
+	if not env_u.is_empty():
+		return env_u
+	return normalize_base_url(server_base_url)
+
+
+func is_connected_online() -> bool:
+	return net_state == STATE_CONNECTED and _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
+
+
+func is_offline_stroll() -> bool:
+	return net_state == STATE_OFFLINE
+
+
+func get_status_snapshot() -> Dictionary:
+	return {
+		"state": net_state,
+		"connected": is_connected_online(),
+		"mode": current_mode,
+		"room_id": current_room_id,
+		"display_label": display_label,
+		"is_private": is_private_room,
+		"channel_id": current_channel_id,
+		"passcode": current_passcode,
+		"resumed": last_resumed,
+		"offline_reason": offline_reason,
+		"base_url_configured": not active_base_url.is_empty(),
+	}
+
+
+func get_cached_blob(blob_hash: String) -> Dictionary:
+	if _blob_cache.has(blob_hash):
+		_touch_blob_lru(blob_hash)
+		return (_blob_cache[blob_hash] as Dictionary).duplicate(true)
+	return {}
+
+
+func has_cached_blob(blob_hash: String) -> bool:
+	return _blob_cache.has(blob_hash)
+
+
+func inject_blob_for_test(blob_hash: String, data: Dictionary) -> void:
+	if is_valid_sha256_hex(blob_hash):
+		_store_blob_lru(blob_hash, data)
+
+
+func _touch_blob_lru(blob_hash: String) -> void:
+	var idx := _blob_lru.find(blob_hash)
+	if idx >= 0:
+		_blob_lru.remove_at(idx)
+	_blob_lru.append(blob_hash)
+
+
+func _store_blob_lru(blob_hash: String, data: Dictionary) -> void:
+	_blob_cache[blob_hash] = data.duplicate(true)
+	_touch_blob_lru(blob_hash)
+	while _blob_lru.size() > MAX_BLOB_LRU:
+		var evict_h: String = String(_blob_lru.pop_front())
+		_blob_cache.erase(evict_h)
+
+
+func compute_blob_hash_and_bytes(payload: Dictionary, max_bytes: int = MAX_BLOB_BYTES) -> Dictionary:
+	var json_str := JSON.stringify(payload)
+	var raw_bytes := json_str.to_utf8_buffer()
+	if raw_bytes.is_empty():
+		return {"ok": false, "reason": "empty_blob"}
+	if raw_bytes.size() > max_bytes:
+		return {"ok": false, "reason": "blob_too_large", "bytes": raw_bytes.size(), "max_bytes": max_bytes}
+	var hash_hex := IsleHarborIdentityScript.sha256_bytes(raw_bytes).hex_encode()
+	return {
+		"ok": true,
+		"hash": hash_hex,
+		"bytes": raw_bytes,
+		"byte_len": raw_bytes.size(),
+	}
+
+
+func upload_blob_dict(payload: Dictionary, max_bytes: int = MAX_BLOB_BYTES) -> Dictionary:
+	var pack := compute_blob_hash_and_bytes(payload, max_bytes)
+	if not bool(pack.get("ok", false)):
+		return pack
+	var hash_hex := String(pack["hash"])
+	var raw_bytes := pack["bytes"] as PackedByteArray
+	_store_blob_lru(hash_hex, payload)
+	var base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
+	if base.is_empty() or not is_inside_tree():
+		return {"ok": true, "hash": hash_hex, "bytes": raw_bytes.size(), "uploaded": false, "offline": true}
+	var dedup_key := "%s|%s" % [base, hash_hex]
+	if _uploaded_hashes.has(dedup_key):
+		return {"ok": true, "hash": hash_hex, "bytes": raw_bytes.size(), "uploaded": true, "cached": true}
+	_put_blob_bytes_async(base, hash_hex, raw_bytes, dedup_key)
+	return {"ok": true, "hash": hash_hex, "bytes": raw_bytes.size(), "uploaded": true, "cached": false}
+
+
+func fetch_blob(blob_hash: String) -> void:
+	var h := blob_hash.strip_edges().to_lower()
+	if not is_valid_sha256_hex(h):
+		blob_failed.emit(h, "invalid_hash")
+		return
+	if _blob_cache.has(h):
+		_touch_blob_lru(h)
+		var cached := (_blob_cache[h] as Dictionary).duplicate(true)
+		call_deferred("_emit_blob_ready_deferred", h, cached, _session_epoch)
+		return
+	var base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
+	if base.is_empty() or not is_inside_tree():
+		blob_failed.emit(h, "offline")
+		return
+	if _inflight_blob_gets.has(h) or _pending_blob_get_queue.has(h):
+		return
+	_pending_blob_get_queue.append(h)
+	_pump_blob_get_queue()
+
+
+func _emit_blob_ready_deferred(blob_hash: String, data: Dictionary, epoch: int) -> void:
+	if epoch != _session_epoch:
+		return
+	blob_ready.emit(blob_hash, data)
+
+
+func _pump_blob_get_queue() -> void:
+	var base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
+	if base.is_empty() or not is_inside_tree():
+		_pending_blob_get_queue.clear()
+		return
+	while _inflight_blob_gets.size() < MAX_CONCURRENT_BLOB_GETS and not _pending_blob_get_queue.is_empty():
+		var h: String = String(_pending_blob_get_queue.pop_front())
+		if _blob_cache.has(h):
+			_touch_blob_lru(h)
+			blob_ready.emit(h, (_blob_cache[h] as Dictionary).duplicate(true))
+			continue
+		if _inflight_blob_gets.has(h):
+			continue
+		_inflight_blob_gets[h] = true
+		_start_blob_get(base, h, _session_epoch)
+
+
+func _spawn_http_request(body_limit: int = MAX_JSON_API_BYTES) -> HTTPRequest:
+	var req := HTTPRequest.new()
+	req.timeout = HTTP_TIMEOUT_SEC
+	req.use_threads = false
+	req.body_size_limit = body_limit
+	add_child(req)
+	_active_http_nodes.append(req)
+	return req
+
+
+func _release_http_request(req: HTTPRequest) -> void:
+	_active_http_nodes.erase(req)
+	if is_instance_valid(req):
+		req.queue_free()
+
+
+func _cancel_all_http_requests() -> void:
+	var copy_reqs := _active_http_nodes.duplicate()
+	_active_http_nodes.clear()
+	for req in copy_reqs:
+		if req != null and is_instance_valid(req):
+			req.cancel_request()
+			req.queue_free()
+	_inflight_blob_gets.clear()
+	_pending_blob_get_queue.clear()
+
+
+func _exit_tree() -> void:
+	_cancel_all_http_requests()
+	_close_socket_immediately(false)
+
+
+func _put_blob_bytes_async(base: String, hash_hex: String, raw_bytes: PackedByteArray, dedup_key: String) -> void:
+	var epoch := _session_epoch
+	var req := _spawn_http_request(MAX_JSON_API_BYTES)
+	var url := "%s/blob/%s" % [base, hash_hex]
+	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+		_release_http_request(req)
+		if epoch != _session_epoch:
+			return
+		if result == HTTPRequest.RESULT_SUCCESS and (response_code == 200 or response_code == 201 or response_code == 304):
+			_uploaded_hashes[dedup_key] = true
+	)
+	var headers := PackedStringArray(["Content-Type: application/json; charset=utf-8"])
+	var err := req.request_raw(url, headers, HTTPClient.METHOD_PUT, raw_bytes)
+	if err != OK:
+		_release_http_request(req)
+
+
+func _start_blob_get(base: String, hash_hex: String, epoch: int) -> void:
+	var req := _spawn_http_request(MAX_BLOB_BYTES)
+	var url := "%s/blob/%s" % [base, hash_hex]
+	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+		_inflight_blob_gets.erase(hash_hex)
+		_release_http_request(req)
+		if epoch != _session_epoch:
+			return
+		if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+			blob_failed.emit(hash_hex, "http_%d" % response_code)
+			_pump_blob_get_queue()
+			return
+		if body.is_empty() or body.size() > MAX_BLOB_BYTES:
+			blob_failed.emit(hash_hex, "blob_size_invalid")
+			_pump_blob_get_queue()
+			return
+		var actual_hash := IsleHarborIdentityScript.sha256_bytes(body).hex_encode()
+		if actual_hash != hash_hex:
+			blob_failed.emit(hash_hex, "hash_mismatch")
+			_pump_blob_get_queue()
+			return
+		var text := body.get_string_from_utf8()
+		var parsed: Variant = JSON.parse_string(text)
+		if not (parsed is Dictionary):
+			blob_failed.emit(hash_hex, "invalid_json")
+			_pump_blob_get_queue()
+			return
+		var dict_val := parsed as Dictionary
+		_store_blob_lru(hash_hex, dict_val)
+		blob_ready.emit(hash_hex, dict_val.duplicate(true))
+		_pump_blob_get_queue()
+	)
+	var err := req.request(url, PackedStringArray(), HTTPClient.METHOD_GET)
+	if err != OK:
+		_inflight_blob_gets.erase(hash_hex)
+		_release_http_request(req)
+		if epoch == _session_epoch:
+			blob_failed.emit(hash_hex, "request_failed")
+			_pump_blob_get_queue()
+
+
+func connect_harbor(profile_ctx: Dictionary, mode: String = "auto", channel_id: int = 0, passcode: String = "") -> Dictionary:
+	## Starts matching & connecting to Harbor multiplayer, or gracefully enters offline solo stroll if unconfigured.
+	_self_profile_ctx = profile_ctx.duplicate(true)
+	_pending_switch.clear()
+	_bye_flush_timer = 0.0
+	_grace_deadline_ms = 0
+	_reconnect_attempt = 0
+	_reconnect_wait_s = 0.0
+	offline_reason = ""
+	current_mode = mode if mode in ["auto", "channel", "passcode"] else "auto"
+	current_channel_id = channel_id
+	current_passcode = passcode.strip_edges().to_upper()
+
+	if harbor_identity != null and not harbor_identity.has_identity():
+		harbor_identity.ensure_identity()
+
+	_session_epoch += 1
+	var epoch := _session_epoch
+	_cancel_all_http_requests()
+	_close_socket_immediately(false)
+
+	active_base_url = resolve_server_base_url()
+	if active_base_url.is_empty():
+		_enter_offline("no_server_configured")
+		return {"ok": true, "offline": true, "reason": "no_server_configured"}
+
+	# Upload Hero VoxelPaintBook blob if provided and <= 24 KB (bound to new _session_epoch!)
+	if _self_profile_ctx.has("paint_book_dict") and _self_profile_ctx["paint_book_dict"] is Dictionary:
+		var pb_dict := _self_profile_ctx["paint_book_dict"] as Dictionary
+		if not pb_dict.is_empty():
+			var up_r := upload_blob_dict(pb_dict, MAX_BLOB_BYTES)
+			if bool(up_r.get("ok", false)):
+				_self_profile_ctx["appearance_hash"] = String(up_r.get("hash", ""))
+
+	_set_state(STATE_MATCHING, "匹配航线中")
+	_start_match_request(epoch, current_mode, current_channel_id, current_passcode)
+	return {"ok": true, "offline": false, "base_url": active_base_url}
+
+
+func switch_room(mode: String, channel_id: int = 0, passcode: String = "", profile_ctx: Dictionary = {}) -> Dictionary:
+	## Cleanly sends `bye` to current room and awaits `bye_ack` (<= 0.6s fallback) BEFORE joining target room!
+	var next_ctx := profile_ctx.duplicate(true) if not profile_ctx.is_empty() else _self_profile_ctx.duplicate(true)
+	if is_connected_online():
+		_pending_switch = {
+			"mode": mode,
+			"channel_id": channel_id,
+			"passcode": passcode,
+			"profile_ctx": next_ctx,
+		}
+		_intentional_close = true
+		send_bye()
+		_bye_flush_timer = 0.60
+		return {"ok": true, "switching": true}
+	return connect_harbor(next_ctx, mode, channel_id, passcode)
+
+
+func leave_room_gracefully() -> void:
+	## Called on Return Home & shutdown/slot-switch: sends `bye` and flushes outbound WS frame immediately (0 ghost slot!).
+	_pending_switch.clear()
+	_bye_flush_timer = 0.0
+	_session_epoch += 1
+	_grace_deadline_ms = 0
+	_reconnect_attempt = 0
+	_reconnect_wait_s = 0.0
+	_intentional_close = true
+	if _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+		send_bye()
+		_ws.poll()
+		_ws.close(1000, "bye")
+		_ws.poll()
+		_ws = null
+		_hello_sent = false
+	_cancel_all_http_requests()
+	_close_socket_immediately(false)
+	current_room_id = ""
+	current_ws_path = ""
+	current_channel_id = 0
+	current_passcode = ""
+	is_private_room = false
+	last_resumed = false
+	_set_state(STATE_OFFLINE, OFFLINE_DISPLAY_LABEL)
+
+
+func request_channels() -> void:
+	var base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
+	if base.is_empty() or not is_inside_tree():
+		last_channels.clear()
+		channels_loaded.emit([])
+		return
+	var epoch := _session_epoch
+	var req := _spawn_http_request()
+	var url := "%s/channels" % base
+	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+		_release_http_request(req)
+		if epoch != _session_epoch:
+			return
+		if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+			channels_loaded.emit(last_channels.duplicate(true))
+			return
+		var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+		if parsed is Dictionary and (parsed as Dictionary).get("channels") is Array:
+			var arr: Array[Dictionary] = []
+			for ch_v in ((parsed as Dictionary)["channels"] as Array):
+				if ch_v is Dictionary:
+					arr.append((ch_v as Dictionary).duplicate(true))
+			last_channels = arr
+			channels_loaded.emit(last_channels.duplicate(true))
+	)
+	var err := req.request(url, PackedStringArray(), HTTPClient.METHOD_GET)
+	if err != OK:
+		_release_http_request(req)
+		channels_loaded.emit([])
+
+
+func _start_match_request(epoch: int, mode: String, channel_id: int, passcode: String) -> void:
+	if not is_inside_tree() or active_base_url.is_empty():
+		_enter_offline("not_in_tree")
+		return
+	var payload: Dictionary = {"mode": mode}
+	if harbor_identity != null and harbor_identity.has_identity():
+		payload["fp_id"] = harbor_identity.fp_id
+	if mode == "channel":
+		payload["channel_id"] = clampi(channel_id, 1, 99)
+	elif mode == "passcode":
+		payload["passcode"] = passcode.strip_edges().to_upper()
+	var body_bytes := JSON.stringify(payload).to_utf8_buffer()
+	var req := _spawn_http_request()
+	var url := "%s/match" % active_base_url
+	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+		_release_http_request(req)
+		if epoch != _session_epoch:
+			return
+		if result != HTTPRequest.RESULT_SUCCESS:
+			_enter_offline("server_unreachable")
+			return
+		var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+		if response_code != 200 or not (parsed is Dictionary) or not bool((parsed as Dictionary).get("ok", false)):
+			var err_code := String((parsed as Dictionary).get("error", "match_failed")) if (parsed is Dictionary) else "match_http_%d" % response_code
+			if err_code in ["room_full", "invalid_passcode", "invalid_channel_id"]:
+				server_error.emit({"t": "error", "code": err_code, "action": "match"})
+			_enter_offline(err_code)
+			return
+		var md := parsed as Dictionary
+		current_room_id = String(md.get("room_id", ""))
+		current_ws_path = String(md.get("ws_path", "/ws/%s" % current_room_id))
+		display_label = String(md.get("display_label", current_room_id))
+		is_private_room = bool(md.get("is_private", false))
+		current_channel_id = int(md.get("channel_id", 0))
+		current_passcode = String(md.get("passcode", ""))
+		_open_websocket(epoch)
+	)
+	var headers := PackedStringArray(["Content-Type: application/json; charset=utf-8"])
+	var err := req.request_raw(url, headers, HTTPClient.METHOD_POST, body_bytes)
+	if err != OK:
+		_release_http_request(req)
+		_enter_offline("match_request_failed")
+
+
+func _open_websocket(epoch: int) -> void:
+	if epoch != _session_epoch or active_base_url.is_empty() or current_ws_path.is_empty():
+		return
+	var ws_base := http_to_ws_base(active_base_url)
+	if ws_base.is_empty():
+		_enter_offline("invalid_ws_url")
+		return
+	_close_socket_immediately(false)
+	_intentional_close = false
+	_hello_sent = false
+	_ping_acc = 0.0
+	_connect_started_ms = Time.get_ticks_msec()
+
+	var peer := WebSocketPeer.new()
+	peer.outbound_buffer_size = WS_BUFFER_BYTES
+	peer.inbound_buffer_size = WS_BUFFER_BYTES
+	var ws_url := "%s%s" % [ws_base, current_ws_path]
+	var err := peer.connect_to_url(ws_url)
+	if err != OK:
+		_handle_unexpected_disconnect("ws_connect_failed")
+		return
+	_ws = peer
+	if net_state != STATE_RECONNECTING:
+		_set_state(STATE_CONNECTING, display_label if not display_label.is_empty() else "连接海港中")
+
+
+func _close_socket_immediately(send_code: bool = true) -> void:
+	if _ws != null:
+		var st := _ws.get_ready_state()
+		if send_code and (st == WebSocketPeer.STATE_OPEN or st == WebSocketPeer.STATE_CONNECTING):
+			_ws.close(1000, "client_close")
+		elif st != WebSocketPeer.STATE_CLOSED:
+			_ws.close(1000, "client_close")
+		_ws = null
+	_hello_sent = false
+
+
+func _enter_offline(reason: String) -> void:
+	offline_reason = reason
+	_grace_deadline_ms = 0
+	_reconnect_attempt = 0
+	_reconnect_wait_s = 0.0
+	_close_socket_immediately(false)
+	current_room_id = ""
+	current_ws_path = ""
+	current_channel_id = 0
+	current_passcode = ""
+	is_private_room = false
+	last_resumed = false
+	_set_state(STATE_OFFLINE, OFFLINE_DISPLAY_LABEL)
+
+
+func _set_state(next_st: String, next_lbl: String) -> void:
+	var changed := (net_state != next_st) or (display_label != next_lbl)
+	net_state = next_st
+	display_label = next_lbl
+	if changed:
+		state_changed.emit(net_state, display_label)
+
+
+func _process(delta: float) -> void:
+	if _bye_flush_timer > 0.0:
+		_bye_flush_timer -= delta
+		if _ws != null:
+			_ws.poll()
+			_drain_ws_packets()
+		if _bye_flush_timer <= 0.0 and not _pending_switch.is_empty():
+			if not _bye_acked_emitted:
+				_bye_acked_emitted = true
+				bye_acked.emit({"t": "bye_ack", "timed_out": true})
+			var sw := _pending_switch.duplicate(true)
+			_pending_switch.clear()
+			connect_harbor(sw.get("profile_ctx", {}) as Dictionary, String(sw.get("mode", "auto")), int(sw.get("channel_id", 0)), String(sw.get("passcode", "")))
+			return
+
+	if net_state == STATE_RECONNECTING and _ws == null:
+		var now_ms := Time.get_ticks_msec()
+		if _grace_deadline_ms > 0 and now_ms >= _grace_deadline_ms:
+			_enter_offline("grace_timeout")
+			return
+		_reconnect_wait_s -= delta
+		if _reconnect_wait_s <= 0.0:
+			_open_websocket(_session_epoch)
+		return
+
+	if _ws == null:
+		return
+
+	_ws.poll()
+	var st := _ws.get_ready_state()
+	if st == WebSocketPeer.STATE_CONNECTING:
+		if Time.get_ticks_msec() - _connect_started_ms > 9000:
+			_handle_unexpected_disconnect("connect_timeout")
+		return
+	if st == WebSocketPeer.STATE_OPEN:
+		if not _hello_sent:
+			_send_hello_handshake()
+		_drain_ws_packets()
+		if net_state == STATE_CONNECTED:
+			_ping_acc += delta
+			if _ping_acc >= PING_INTERVAL_SEC:
+				_ping_acc = 0.0
+				_send_raw_text(PING_REQUEST_FRAME)
+		elif net_state == STATE_HANDSHAKING and Time.get_ticks_msec() - _connect_started_ms > 11000:
+			_handle_unexpected_disconnect("handshake_timeout")
+		return
+	if st == WebSocketPeer.STATE_CLOSING:
+		_drain_ws_packets()
+		return
+	if st == WebSocketPeer.STATE_CLOSED:
+		_drain_ws_packets()
+		var close_code := _ws.get_close_code()
+		var close_reason := _ws.get_close_reason()
+		_ws = null
+		_hello_sent = false
+		if close_code == 1000 and close_reason == "bye" and not _bye_acked_emitted:
+			_bye_acked_emitted = true
+			bye_acked.emit({"t": "bye_ack", "close_code": close_code, "close_reason": close_reason})
+		if not _pending_switch.is_empty():
+			var sw2 := _pending_switch.duplicate(true)
+			_pending_switch.clear()
+			connect_harbor(sw2.get("profile_ctx", {}) as Dictionary, String(sw2.get("mode", "auto")), int(sw2.get("channel_id", 0)), String(sw2.get("passcode", "")))
+			return
+		if _intentional_close:
+			_intentional_close = false
+			return
+		if close_code == 4008 or close_code == 4003:
+			_enter_offline("server_rejected_%d" % close_code)
+			return
+		_handle_unexpected_disconnect("ws_closed_%d" % close_code)
+
+
+func _handle_unexpected_disconnect(reason: String) -> void:
+	_close_socket_immediately(false)
+	if _intentional_close or current_room_id.is_empty() or active_base_url.is_empty():
+		_enter_offline(reason)
+		return
+	var now_ms := Time.get_ticks_msec()
+	if _grace_deadline_ms <= 0:
+		_grace_deadline_ms = now_ms + GRACE_RECONNECT_WINDOW_MS
+		_reconnect_attempt = 0
+	if now_ms >= _grace_deadline_ms:
+		_enter_offline("grace_expired")
+		return
+	var step_idx := mini(_reconnect_attempt, RECONNECT_BACKOFF_STEPS.size() - 1)
+	_reconnect_wait_s = RECONNECT_BACKOFF_STEPS[step_idx]
+	_reconnect_attempt += 1
+	_set_state(STATE_RECONNECTING, "重连海港中")
+
+
+func _drain_ws_packets() -> void:
+	if _ws == null:
+		return
+	while _ws.get_available_packet_count() > 0:
+		var pkt := _ws.get_packet()
+		if not _ws.was_string_packet():
+			continue
+		var raw_s := pkt.get_string_from_utf8()
+		if raw_s == "{\"t\":\"pong\"}":
+			continue
+		var parsed: Variant = JSON.parse_string(raw_s)
+		if parsed is Dictionary:
+			handle_incoming_message(parsed as Dictionary)
+
+
+func _send_hello_handshake() -> void:
+	if harbor_identity == null:
+		_enter_offline("missing_identity")
+		return
+	var ts_ms := int(Time.get_unix_time_from_system() * 1000.0)
+	var crypto := Crypto.new()
+	var nonce := crypto.generate_random_bytes(16).hex_encode()
+	var signed := harbor_identity.sign_harbor_auth(current_room_id, ts_ms, nonce)
+	if not bool(signed.get("ok", false)):
+		_enter_offline("sign_failed")
+		return
+	var cx_v := float(_self_profile_ctx.get("cx", last_sent_cx))
+	var cz_v := float(_self_profile_ctx.get("cz", last_sent_cz))
+	last_sent_cx = cx_v
+	last_sent_cz = cz_v
+	var hello_msg: Dictionary = {
+		"t": "hello",
+		"fp_id": String(signed["fp_id"]),
+		"pub_spki_b64": String(signed["pub_spki_b64"]),
+		"room_code": current_room_id,
+		"ts_ms": ts_ms,
+		"nonce": nonce,
+		"sig_b64": String(signed["sig_b64"]),
+		"name": String(_self_profile_ctx.get("name", "旅人")),
+		"home": String(_self_profile_ctx.get("home", "麦谷")),
+		"title": String(_self_profile_ctx.get("title", "")),
+		"is_lake": bool(_self_profile_ctx.get("is_lake", false)),
+		"appearance_hash": String(_self_profile_ctx.get("appearance_hash", "")),
+		"profile": (_self_profile_ctx.get("profile", {}) as Dictionary).duplicate(true) if (_self_profile_ctx.get("profile") is Dictionary) else {},
+		"cx": snappedf(cx_v, 0.01),
+		"cz": snappedf(cz_v, 0.01),
+	}
+	_hello_sent = true
+	_set_state(STATE_HANDSHAKING, display_label)
+	_send_json_frame(hello_msg)
+
+
+func handle_incoming_message(msg: Dictionary) -> void:
+	var msg_t := String(msg.get("t", ""))
+	match msg_t:
+		"pong":
+			return
+		"welcome":
+			_handle_welcome(msg)
+		"peer_joined":
+			var p_j: Variant = msg.get("peer", null)
+			if p_j is Dictionary:
+				peer_joined.emit((p_j as Dictionary).duplicate(true))
+		"peer_resumed":
+			var p_r: Variant = msg.get("peer", null)
+			if p_r is Dictionary:
+				peer_resumed.emit((p_r as Dictionary).duplicate(true))
+		"peer_grace":
+			peer_grace.emit(String(msg.get("fp_id", "")), int(msg.get("grace_until_ms", 0)))
+		"peer_left":
+			var rf: Array = msg.get("removed_furn_uids", []) as Array if (msg.get("removed_furn_uids") is Array) else []
+			var rd: Array = msg.get("removed_drop_uids", []) as Array if (msg.get("removed_drop_uids") is Array) else []
+			peer_left.emit(String(msg.get("fp_id", "")), rf.duplicate(), rd.duplicate())
+		"peer_move":
+			peer_move.emit(msg.duplicate(true))
+		"peer_state":
+			peer_state.emit(msg.duplicate(true))
+		"state_ack":
+			state_ack.emit(msg.duplicate(true))
+		"peer_fish":
+			peer_fish.emit(msg.duplicate(true))
+		"chat":
+			chat_received.emit(msg.duplicate(true))
+		"murmur":
+			murmur_received.emit(msg.duplicate(true))
+		"furn_placed":
+			var fp_v: Variant = msg.get("furn", null)
+			if fp_v is Dictionary:
+				furn_placed.emit((fp_v as Dictionary).duplicate(true))
+		"furn_stowed":
+			furn_stowed.emit(String(msg.get("uid", "")), String(msg.get("owner_fp", "")))
+		"drop_spawned":
+			var dr_v: Variant = msg.get("drop", null)
+			if dr_v is Dictionary:
+				drop_spawned.emit((dr_v as Dictionary).duplicate(true))
+		"drop_claimed":
+			drop_claimed.emit(msg.duplicate(true))
+		"bye_ack":
+			_bye_acked_emitted = true
+			bye_acked.emit(msg.duplicate(true))
+			if not _pending_switch.is_empty():
+				_bye_flush_timer = 0.0
+				var sw := _pending_switch.duplicate(true)
+				_pending_switch.clear()
+				connect_harbor(sw.get("profile_ctx", {}) as Dictionary, String(sw.get("mode", "auto")), int(sw.get("channel_id", 0)), String(sw.get("passcode", "")))
+		"error":
+			server_error.emit(msg.duplicate(true))
+
+
+func _handle_welcome(msg: Dictionary) -> void:
+	_grace_deadline_ms = 0
+	_reconnect_attempt = 0
+	_reconnect_wait_s = 0.0
+	_ping_acc = 0.0
+	current_room_id = String(msg.get("room_id", current_room_id))
+	var parsed_meta := parse_room_meta(current_room_id)
+	display_label = String(msg.get("display_label", parsed_meta.get("display_label", current_room_id)))
+	is_private_room = bool(msg.get("is_private", parsed_meta.get("is_private", false)))
+	current_channel_id = int(parsed_meta.get("channel_id", 0))
+	current_passcode = String(parsed_meta.get("passcode", ""))
+	last_resumed = bool(msg.get("resumed", false))
+	var self_st: Variant = msg.get("self_state", null)
+	if self_st is Dictionary:
+		last_sent_cx = float((self_st as Dictionary).get("cx", last_sent_cx))
+		last_sent_cz = float((self_st as Dictionary).get("cz", last_sent_cz))
+
+	# Calibrate Harbor UTC+8 clock against authoritative server_utc_ms (unless deterministic sim_utc_override is active)
+	var srv_utc_ms := int(msg.get("server_utc_ms", 0))
+	if srv_utc_ms > 0 and harbor_excursion != null:
+		var sim_ov := int(harbor_excursion.get("sim_utc_override"))
+		if sim_ov < 0:
+			var srv_sec := int(srv_utc_ms / 1000)
+			var local_sec := int(Time.get_unix_time_from_system())
+			harbor_excursion.set("server_time_offset_sec", srv_sec - local_sec)
+
+	_set_state(STATE_CONNECTED, display_label)
+	welcome_received.emit(msg.duplicate(true))
+
+
+func _send_raw_text(text: String) -> bool:
+	if _ws == null or _ws.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		return false
+	return _ws.send_text(text) == OK
+
+
+func _send_json_frame(payload: Dictionary) -> bool:
+	if record_sent_for_test:
+		sent_frames_log.append(payload.duplicate(true))
+		if sent_frames_log.size() > 128:
+			sent_frames_log.pop_front()
+	return _send_raw_text(JSON.stringify(payload))
+
+
+func send_move(cx: float, cz: float, tx: float, tz: float, waypoints: Array = []) -> bool:
+	var c_cx := snappedf(clampf(cx, 0.0, 111.0), 0.01)
+	var c_cz := snappedf(clampf(cz, 0.0, 95.0), 0.01)
+	var c_tx := snappedf(clampf(tx, 0.0, 111.0), 0.01)
+	var c_tz := snappedf(clampf(tz, 0.0, 95.0), 0.01)
+	last_sent_cx = c_cx
+	last_sent_cz = c_cz
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var wps_out: Array = []
+	var cap := mini(waypoints.size(), 32)
+	for i in range(cap):
+		var wp_v: Variant = waypoints[i]
+		if wp_v is Array and (wp_v as Array).size() >= 2:
+			wps_out.append([snappedf(clampf(float((wp_v as Array)[0]), 0.0, 111.0), 0.01), snappedf(clampf(float((wp_v as Array)[1]), 0.0, 95.0), 0.01)])
+		elif wp_v is Vector2:
+			var v2 := wp_v as Vector2
+			wps_out.append([snappedf(clampf(v2.x, 0.0, 111.0), 0.01), snappedf(clampf(v2.y, 0.0, 95.0), 0.01)])
+		elif wp_v is Vector2i:
+			var v2i := wp_v as Vector2i
+			wps_out.append([clampi(v2i.x, 0, 111), clampi(v2i.y, 0, 95)])
+	return _send_json_frame({
+		"t": "move",
+		"cx": c_cx,
+		"cz": c_cz,
+		"tx": c_tx,
+		"tz": c_tz,
+		"waypoints": wps_out,
+	})
+
+
+func send_state(patch: Dictionary) -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var msg: Dictionary = {"t": "state"}
+	for k: String in ["seat_uid", "umbrella_id", "held_tool", "reaction", "appearance_hash"]:
+		if patch.has(k):
+			msg[k] = String(patch[k])
+	return _send_json_frame(msg)
+
+
+func send_fish(phase: String, wx: float, wz: float, fish_id: String = "", size_cm: float = 0.0) -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var wire_phase := phase.strip_edges().to_lower()
+	if wire_phase == "idle" or wire_phase == "ended" or wire_phase == "escaped":
+		wire_phase = "cancel"
+	if not (wire_phase in ["cast", "hook", "catch", "cancel"]):
+		return false
+	return _send_json_frame({
+		"t": "fish",
+		"phase": wire_phase,
+		"wx": snappedf(wx, 0.01),
+		"wz": snappedf(wz, 0.01),
+		"fish_id": fish_id.strip_edges().substr(0, 48),
+		"size_cm": snappedf(clampf(size_cm, 0.0, 5000.0), 0.1),
+	})
+
+
+func send_say(text: String, target_fp: String = "", gen: int = 0) -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var clean := text.replace("\r", " ").replace("\n", " ").replace("\t", " ").strip_edges()
+	if clean.is_empty():
+		return false
+	if clean.length() > 100:
+		clean = clean.substr(0, 100)
+	var msg: Dictionary = {
+		"t": "say",
+		"text": clean,
+		"gen": maxi(0, gen),
+	}
+	if IsleHarborIdentityScript.is_valid_fp_id(target_fp.strip_edges().to_lower()):
+		msg["target_fp"] = target_fp.strip_edges().to_lower()
+	return _send_json_frame(msg)
+
+
+func send_furn_place(item_id: String, bp_hash: String, variant: String, fp_w: int, fp_d: int, gx: int, gz: int, rot_idx: int) -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	return _send_json_frame({
+		"t": "furn_place",
+		"item_id": item_id.strip_edges().substr(0, 64),
+		"bp_hash": bp_hash if is_valid_sha256_hex(bp_hash) else "",
+		"variant": variant.strip_edges().substr(0, 32),
+		"fp_w": clampi(fp_w, 1, 6),
+		"fp_d": clampi(fp_d, 1, 6),
+		"gx": gx,
+		"gz": gz,
+		"rot": posmod(rot_idx, 4),
+	})
+
+
+func send_furn_stow(furn_uid: String) -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var clean_u := furn_uid.strip_edges()
+	if clean_u.is_empty():
+		return false
+	return _send_json_frame({
+		"t": "furn_stow",
+		"uid": clean_u,
+	})
+
+
+func send_item_drop(client_drop_id: String, item_payload: Dictionary, gx: float, gz: float) -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	return _send_json_frame({
+		"t": "item_drop",
+		"client_drop_id": client_drop_id.strip_edges().substr(0, 64),
+		"item": item_payload,
+		"gx": snappedf(gx, 0.01),
+		"gz": snappedf(gz, 0.01),
+	})
+
+
+func send_item_claim(drop_uid: String) -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var clean_d := drop_uid.strip_edges()
+	if clean_d.is_empty():
+		return false
+	return _send_json_frame({
+		"t": "item_claim",
+		"drop_uid": clean_d,
+	})
+
+
+func send_bye() -> bool:
+	_intentional_close = true
+	_bye_acked_emitted = false
+	if _ws == null or _ws.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		return false
+	return _send_json_frame({"t": "bye"})

@@ -7,9 +7,9 @@ using MaiBot.Connection.Host;
 
 namespace MaiBot.Godot.Desktop;
 
-[SupportedOSPlatform("windows")]
 internal static class WindowsSessionCache
 {
+	[SupportedOSPlatform("windows")]
 	public static string Protect(WebUiSessionCookie session, Uri address)
 	{
 		var bytes = JsonSerializer.SerializeToUtf8Bytes(session);
@@ -24,6 +24,7 @@ internal static class WindowsSessionCache
 		}
 	}
 
+	[SupportedOSPlatform("windows")]
 	public static WebUiSessionCookie? Unprotect(string encrypted, Uri address)
 	{
 		try
@@ -45,5 +46,5 @@ internal static class WindowsSessionCache
 		}
 	}
 
-	private static byte[] AddressEntropy(Uri address) => Encoding.UTF8.GetBytes(address.AbsoluteUri);
+	internal static byte[] AddressEntropy(Uri address) => Encoding.UTF8.GetBytes(address.AbsoluteUri);
 }

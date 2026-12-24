@@ -89,6 +89,14 @@ const STYLE_SWATCH := {
 	"guild": [Color("#B85058"), Color("#C87259")],
 }
 
+
+static func has_all_style_swatches() -> bool:
+	## W0-9 parity check: every Blueprint.STYLE_FAMILIES id MUST have a matching STYLE_SWATCH entry.
+	for fam in Blueprint.STYLE_FAMILIES:
+		if not STYLE_SWATCH.has(String(fam["id"])):
+			return false
+	return true
+
 const WING_ZH := {
 	"none": "无侧翼",
 	"left_l": "左L翼",
@@ -577,6 +585,19 @@ func _get_selected_draft() -> Dictionary:
 		if String((d as Dictionary).get("id", "")) == _selected_draft_id:
 			return d as Dictionary
 	return {}
+
+
+func get_selected_draft_critique_pins() -> Array[Dictionary]:
+	var dd := _get_selected_draft()
+	if dd.is_empty():
+		return []
+	var raw_pins: Variant = dd.get("critique_pins", [])
+	var out: Array[Dictionary] = []
+	if raw_pins is Array:
+		for pv in (raw_pins as Array):
+			if pv is Dictionary:
+				out.append((pv as Dictionary).duplicate(true))
+	return out
 
 
 func _compute_preview_blueprint() -> Dictionary:
@@ -1767,7 +1788,17 @@ func _handle_button(action: String, payload: Variant) -> void:
 			if not (payload is Array) or (payload as Array).size() < 2:
 				return
 			var pa := payload as Array
-			var res: Dictionary = kernel.call("renovation_review_draft_op", String(pa[0]), String(pa[1]), "")
+			var dec := String(pa[1])
+			var rev_comment := ""
+			if dec == "request_revision" and not _locks.is_empty():
+				var locked_keys: Array[String] = []
+				for lk in _locks.keys():
+					if bool(_locks[lk]):
+						locked_keys.append(String(lk))
+				locked_keys.sort()
+				if not locked_keys.is_empty():
+					rev_comment = ("保留:" + ",".join(locked_keys)).left(120)
+			var res: Dictionary = kernel.call("renovation_review_draft_op", String(pa[0]), dec, rev_comment)
 			_set_banner("已更新状态" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 			_layout_dirty = true
 			ValleyPocketUiTheme.play_sfx("press", self)
@@ -2374,6 +2405,17 @@ func _draw_drafts_info(f: Font, br: Rect2) -> void:
 	var dd := _get_selected_draft()
 	if not dd.is_empty():
 		var iy := br.end.y - 84.0
+		var pins := get_selected_draft_critique_pins()
+		if not pins.is_empty():
+			var latest_pin := pins[pins.size() - 1]
+			var pin_y := iy - 23.0
+			var p_auth := String(latest_pin.get("author", "player"))
+			var p_badge := "搭档" if p_auth == "starter_uchi" else ("主角" if p_auth == "clover" else "自拟")
+			var p_bg := Color("#FFF4DB") if p_auth == "starter_uchi" else (Color("#DFF2E4") if p_auth == "clover" else Color("#EFEADF"))
+			M._draw_round_box(self, Rect2(ix, pin_y, iw, 16.0), p_bg, M.COL_RULE, 1, 4)
+			var p_prefix := "%s建议%s·" % [p_badge, ("(%d)" % pins.size()) if pins.size() > 1 else ""]
+			var p_line := p_prefix + String(latest_pin.get("note", ""))
+			M.draw_text(self, f, Vector2(ix + 5.0, M.text_baseline_y(pin_y, 16.0, 12)), M.fit_text_px(p_line, iw - 10.0, 12), HORIZONTAL_ALIGNMENT_LEFT, iw - 10.0, 12, M.COL_INK_DEEP)
 		M.draw_hairline(self, ix, iy - 5.0, iw)
 		var note := String(dd.get("note", "")).strip_edges()
 		if not note.is_empty():

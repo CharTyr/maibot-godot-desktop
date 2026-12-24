@@ -717,3 +717,218 @@ static func animate_world_bug_2d(node: Node3D, t: float, phase: float, pitch_deg
 			mat.set_shader_parameter("sprite_tex", node.get_meta(t_key))
 	# Keep Z-roll at 0° so resident_sprite3d.gdshader's abs(quad_up_vs.x) < 0.001 integer pixel snap stays active!
 	sync_billboard_to_camera(node, pitch_deg, yaw_deg, 0.0)
+
+
+# ==============================================================================
+# G5 Multi-Critter Aquariums & Outdoor Koi Basins: 2D Sprite3D Billboards +
+# Bounded Lissajous Swimming Paths (Forward+ & gl_compatibility parity!)
+# ==============================================================================
+
+const _TANK_FREQ_X: Array[float] = [0.47, 0.39, 0.53, 0.43, 0.59, 0.36]
+const _TANK_FREQ_Y: Array[float] = [0.61, 0.73, 0.51, 0.67, 0.44, 0.57]
+const _TANK_FREQ_Z: Array[float] = [0.71, 0.58, 0.83, 0.63, 0.76, 0.49]
+const _TANK_PHASE_X: Array[float] = [0.00, 1.35, 2.72, 4.08, 5.14, 0.74]
+const _TANK_PHASE_Y: Array[float] = [0.62, 2.18, 3.84, 5.02, 1.46, 3.12]
+const _TANK_PHASE_Z: Array[float] = [1.57, 3.04, 4.61, 0.88, 2.42, 5.38]
+
+
+static func _tank_lissajous_params(idx: int) -> Dictionary:
+	var n := _TANK_FREQ_X.size()
+	var slot := posmod(idx, n)
+	var extra_cycle := float(maxi(0, idx) / n)
+	return {
+		"fx": _TANK_FREQ_X[slot] * (1.0 + extra_cycle * 0.07),
+		"fy": _TANK_FREQ_Y[slot] * (1.0 + extra_cycle * 0.05),
+		"fz": _TANK_FREQ_Z[slot] * (1.0 + extra_cycle * 0.09),
+		"px": _TANK_PHASE_X[slot] + extra_cycle * 1.13,
+		"py": _TANK_PHASE_Y[slot] + extra_cycle * 0.89,
+		"pz": _TANK_PHASE_Z[slot] + extra_cycle * 1.41,
+	}
+
+
+static func _tank_inner_extents(bounds: AABB) -> Dictionary:
+	var center := bounds.get_center()
+	var half := bounds.size * 0.5
+	var pad_x := minf(0.055, half.x * 0.24)
+	var pad_y := minf(0.032, half.y * 0.28)
+	var pad_z := minf(0.055, half.z * 0.24)
+	var amp := Vector3(
+		maxf(0.0, half.x - pad_x),
+		maxf(0.0, half.y - pad_y),
+		maxf(0.0, half.z - pad_z)
+	)
+	return {
+		"center": center,
+		"amp": amp,
+		"min_p": center - amp,
+		"max_p": center + amp,
+	}
+
+
+static func get_tank_swim_position(t: float, idx: int, bounds: AABB, speed_scale: float = 1.0) -> Vector3:
+	## Deterministic bounded 3D Lissajous swimming trajectory inside an aquarium or koi basin.
+	if bounds.size.length_squared() < 1e-6:
+		return bounds.position
+	var p := _tank_lissajous_params(idx)
+	var ext := _tank_inner_extents(bounds)
+	var center: Vector3 = ext["center"] as Vector3
+	var amp: Vector3 = ext["amp"] as Vector3
+	var min_p: Vector3 = ext["min_p"] as Vector3
+	var max_p: Vector3 = ext["max_p"] as Vector3
+	var sp := clampf(speed_scale, 0.15, 2.5)
+	var tu := t * sp
+	var raw := Vector3(
+		center.x + sin(tu * float(p["fx"]) + float(p["px"])) * amp.x,
+		center.y + sin(tu * float(p["fy"]) + float(p["py"])) * amp.y,
+		center.z + cos(tu * float(p["fz"]) + float(p["pz"])) * amp.z
+	)
+	return raw.clamp(min_p, max_p)
+
+
+static func get_tank_swim_velocity(t: float, idx: int, bounds: AABB, speed_scale: float = 1.0) -> Vector3:
+	## Analytic velocity tangent for get_tank_swim_position() to drive clean horizontal sprite facing.
+	if bounds.size.length_squared() < 1e-6:
+		return Vector3.RIGHT
+	var p := _tank_lissajous_params(idx)
+	var ext := _tank_inner_extents(bounds)
+	var amp: Vector3 = ext["amp"] as Vector3
+	var sp := clampf(speed_scale, 0.15, 2.5)
+	var tu := t * sp
+	var fx := float(p["fx"])
+	var fy := float(p["fy"])
+	var fz := float(p["fz"])
+	return Vector3(
+		cos(tu * fx + float(p["px"])) * fx * sp * amp.x,
+		cos(tu * fy + float(p["py"])) * fy * sp * amp.y,
+		-sin(tu * fz + float(p["pz"])) * fz * sp * amp.z
+	)
+
+
+static func get_tank_swim_state(t: float, idx: int, bounds: AABB, speed_scale: float = 1.0) -> Dictionary:
+	var pos := get_tank_swim_position(t, idx, bounds, speed_scale)
+	var vel := get_tank_swim_velocity(t, idx, bounds, speed_scale)
+	var roll := clampf(vel.y * 0.45, -0.14, 0.14)
+	return {
+		"position": pos,
+		"velocity": vel,
+		"facing_right": vel.x >= 0.0,
+		"bob_roll_rad": roll,
+	}
+
+
+static func _resolve_tank_fish_texture(
+	item_id: String,
+	db: IsleContentDBScript,
+	variant_override: String = "",
+	item_meta: Dictionary = {}
+) -> ImageTexture:
+	var v_norm := variant_override.strip_edges().to_lower()
+	if v_norm.is_empty() or v_norm == "default":
+		v_norm = String(item_meta.get("pattern_variant", "normal")).strip_edges().to_lower()
+	var cs_i := int(round(float(item_meta.get("color_shift", 0.0)) * 10000.0))
+	var bs_i := int(round(clampf(float(item_meta.get("body_scale_ratio", 1.0)), 0.84, 1.18) * 10000.0))
+	var fs_i := int(round(clampf(float(item_meta.get("fin_scale_ratio", 1.0)), 0.84, 1.24) * 10000.0))
+	var is_morph := (cs_i != 0 or bs_i != 10000 or fs_i != 10000)
+	var tkey := "tankfish|%s|%s|%d|%d|%d" % [item_id, v_norm, cs_i, bs_i, fs_i]
+	var hit := _get_cached_tex(tkey, is_morph)
+	if hit != null:
+		return hit
+	var imgs := _build_world_critter_images(item_id, db, v_norm, item_meta, false)
+	var tex := ImageTexture.create_from_image(imgs[0])
+	_put_cached_tex(tkey, tex, is_morph)
+	return tex
+
+
+static func build_tank_fish_sprite(
+	item_id: String,
+	db: IsleContentDBScript,
+	bounds: AABB,
+	variant_override: String = "",
+	item_meta: Dictionary = {},
+	idx: int = 0
+) -> Sprite3D:
+	## Builds a lightweight 2D Sprite3D billboard (direct texture, Forward+ & gl_compatibility parity)
+	## scaled cleanly inside a multi-critter aquarium or outdoor koi basin's CritterBounds AABB!
+	var tex := _resolve_tank_fish_texture(item_id, db, variant_override, item_meta)
+	var sp := Sprite3D.new()
+	sp.name = "TankFish_%d_%s" % [idx, item_id]
+	sp.texture = tex
+	sp.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sp.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
+	sp.alpha_scissor_threshold = 0.5
+	sp.shaded = false
+	sp.centered = true
+	sp.double_sided = true
+	sp.modulate = Color(0.96, 0.98, 1.0, 1.0)
+	sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	var tw := maxf(8.0, float(tex.get_width()))
+	var th := maxf(8.0, float(tex.get_height()))
+	var px_size := 0.014
+	if bounds.size.length_squared() > 1e-6:
+		var max_w := maxf(0.10, bounds.size.x * 0.36)
+		var max_h := maxf(0.08, bounds.size.y * 0.58)
+		px_size = clampf(minf(max_w / tw, max_h / th), 0.0045, 0.018)
+	sp.pixel_size = px_size
+
+	var speed_scale := 0.82 if ("koi" in item_id or "carp" in item_id) else (1.08 if tw <= 26.0 else 0.94)
+	var st := get_tank_swim_state(0.0, idx, bounds, speed_scale)
+	sp.position = st["position"] as Vector3
+	sp.flip_h = not bool(st["facing_right"])
+
+	sp.set_meta("tank_fish_sprite", true)
+	sp.set_meta("critter_id", item_id)
+	sp.set_meta("swim_idx", idx)
+	sp.set_meta("swim_bounds", bounds)
+	sp.set_meta("swim_speed", speed_scale)
+	return sp
+
+
+static func update_tank_fish_sprite(
+	sprite: Sprite3D,
+	t: float,
+	idx: int = -1,
+	bounds: AABB = AABB(),
+	speed_scale: float = -1.0
+) -> void:
+	## Smoothly advances a tank fish Sprite3D along its bounded Lissajous path with screen-aware flip_h!
+	if sprite == null or not is_instance_valid(sprite):
+		return
+	var use_idx := idx if idx >= 0 else int(sprite.get_meta("swim_idx", 0))
+	var use_bounds := bounds if bounds.size.length_squared() > 1e-6 else (sprite.get_meta("swim_bounds", AABB()) as AABB)
+	if use_bounds.size.length_squared() < 1e-6:
+		return
+	var base_speed := float(sprite.get_meta("swim_speed", 0.95))
+	var use_speed := speed_scale if speed_scale > 0.0 else base_speed
+	var st := get_tank_swim_state(t, use_idx, use_bounds, use_speed)
+	sprite.position = st["position"] as Vector3
+	var vel := st["velocity"] as Vector3
+	var horiz_dir := vel.x
+	if sprite.is_inside_tree():
+		var vp := sprite.get_viewport()
+		var cam := vp.get_camera_3d() if vp != null else null
+		var par := sprite.get_parent() as Node3D
+		if cam != null and par != null:
+			var world_vel := par.global_basis * vel
+			horiz_dir = world_vel.dot(cam.global_basis.x)
+	if absf(horiz_dir) > 0.012:
+		# Default FishArtScript pixel art faces +X (right), so flip_h when swimming left!
+		sprite.flip_h = horiz_dir < 0.0
+	var wiggle := sin(t * (5.2 * clampf(use_speed, 0.35, 1.8)) + float(use_idx) * 1.9)
+	sprite.scale = Vector3(1.0 + wiggle * 0.032, 1.0 - wiggle * 0.022, 1.0)
+
+
+static func update_tank_fish_group(
+	sprites: Array,
+	t: float,
+	bounds: AABB = AABB(),
+	activity_pct: int = 100
+) -> void:
+	var act_mult := lerpf(0.45, 1.05, clampf(float(activity_pct) / 100.0, 0.0, 1.0))
+	for i in range(sprites.size()):
+		var sp := sprites[i] as Sprite3D
+		if sp == null or not is_instance_valid(sp):
+			continue
+		var base_sp := float(sp.get_meta("swim_speed", 0.95))
+		update_tank_fish_sprite(sp, t, int(sp.get_meta("swim_idx", i)), bounds, base_sp * act_mult)

@@ -1698,15 +1698,16 @@ func barter_feast_ingredient(
 	var next_barter_n := harvest_barter_count + 1
 	var rng := IsleRngScript.for_stream(world_seed, "m8_barter_" + villager_id, int(ev["day_key"]) * 37 + harvest_courses_done.size() * 13 + next_barter_n)
 	var grant_iid := String(needed_pool[rng.randi_range(0, needed_pool.size() - 1)])
+	var gift_meta := IslePocketsScript.extract_preserved_harbor_gift_meta(sd.get("meta", {}))
 	# Exact slot-level conservation check: removing 1 from offer_slot frees a slot ONLY if qty == 1!
 	var slot_qty := int(sd.get("qty", 1))
-	var has_room := (slot_qty == 1) or pockets.can_add(grant_iid, 1)
+	var has_room := (slot_qty == 1) or pockets.can_add(grant_iid, 1, "", gift_meta)
 	if not has_room:
 		return {"ok": false, "reason": "pocket_full"}
 	var rm_r := pockets.remove_slot(offer_slot, 1)
 	if not bool(rm_r.get("ok", false)):
 		return rm_r
-	var add_r := pockets.add_item(grant_iid, 1)
+	var add_r := pockets.add_item(grant_iid, 1, -1, "", gift_meta)
 	if not bool(add_r.get("ok", false)):
 		return {"ok": false, "reason": "pocket_full"}
 	harvest_barter_count = next_barter_n
@@ -2230,8 +2231,11 @@ const VALID_BUG_VARIANTS: Array[String] = ["", "classic", "amber_sheen", "sakura
 const ALLOWED_FISH_META_KEYS: Array[String] = [
 	"cm", "length_mm", "seed", "size_class", "pattern_variant", "pattern_variant_label",
 	"is_rare_variant", "body_scale_ratio", "fin_scale_ratio", "pattern_density", "color_shift", "sell_price",
+	"harbor_gift", "gift_from_fp", "gift_from_name", "gift_from_home", "sell_price_override",
 ]
-const ALLOWED_BUG_META_KEYS: Array[String] = ["cm"]
+const ALLOWED_BUG_META_KEYS: Array[String] = [
+	"cm", "harbor_gift", "gift_from_fp", "gift_from_name", "gift_from_home", "sell_price_override",
+]
 
 
 static func _authoritative_box_sell_price(rec: Dictionary, expected_cat: String, db: IsleContentDBScript, native_fruit: String = "fruit_apple") -> int:
@@ -2291,6 +2295,20 @@ static func _validate_box_entry(rec: Dictionary, expected_cat: String, db: IsleC
 				return false
 		if md.has("cm") and not _is_finite_num_in(md["cm"], 0.1, 2500.0):
 			return false
+		if md.has("harbor_gift") and typeof(md["harbor_gift"]) != TYPE_BOOL:
+			return false
+		if md.has("gift_from_fp") and (typeof(md["gift_from_fp"]) != TYPE_STRING or String(md["gift_from_fp"]).length() > 64):
+			return false
+		if md.has("gift_from_name") and (typeof(md["gift_from_name"]) != TYPE_STRING or String(md["gift_from_name"]).length() > 64):
+			return false
+		if md.has("gift_from_home") and (typeof(md["gift_from_home"]) != TYPE_STRING or String(md["gift_from_home"]).length() > 64):
+			return false
+		if md.has("sell_price_override"):
+			var spo: Variant = md["sell_price_override"]
+			if not (spo is int or (spo is float and not is_nan(float(spo)) and not is_inf(float(spo)) and absf(float(spo)) <= 9007199254740991.0 and float(spo) == floor(float(spo)))):
+				return false
+			if int(spo) != 0:
+				return false
 		if expected_cat == "fish":
 			if md.has("length_mm"):
 				var raw_l: Variant = md["length_mm"]
@@ -2334,7 +2352,8 @@ static func _validate_box_entry(rec: Dictionary, expected_cat: String, db: IsleC
 				var msp: Variant = md["sell_price"]
 				if not (msp is int or (msp is float and not is_nan(float(msp)) and not is_inf(float(msp)) and absf(float(msp)) <= 9007199254740991.0 and float(msp) == floor(float(msp)))):
 					return false
-				if int(msp) < 1 or int(msp) > 500000:
+				var min_msp := 0 if IslePocketsScript.is_harbor_gift_meta(md) else 1
+				if int(msp) < min_msp or int(msp) > 500000:
 					return false
 	var raw_p: Variant = rec.get("sell_price", null)
 	if not (raw_p is int or raw_p is float):

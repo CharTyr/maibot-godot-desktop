@@ -29,6 +29,7 @@ extends SceneTree
 ##        `IsleHome.fridge_items` (incl. perishable fresh items & cross-sender gifts), plus placement/stow retention.
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
@@ -38,6 +39,8 @@ const IsleShopScript = preload("res://scripts/isle/facilities/isle_shop.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 const IsleSeasonalEventsScript = preload("res://scripts/isle/facilities/isle_seasonal_events.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IsleVisitorsScript = preload("res://scripts/isle/facilities/isle_visitors.gd")
+const IsleDiyScript = preload("res://scripts/isle/activities/isle_diy.gd")
 const IslePassportModalScript = preload("res://scripts/isle/ui/isle_passport_modal.gd")
 const IsleHarborWakeThrottlerScript = preload("res://scripts/isle/agents/isle_harbor_wake_throttler.gd")
 const IsleResidentGatewayScript = preload("res://scripts/isle/agents/isle_resident_gateway.gd")
@@ -300,6 +303,24 @@ func _test_passport_remote_peer_card(db: IsleContentDBScript) -> void:
 	_assert(modal._profile_btn.visible and not modal._say_to_btn.visible and not modal._block_btn.visible, "1.28 Local passport restores 个人档案 button and hides remote action buttons")
 	modal._toggle_word_tray()
 	_assert(modal._word_tray_open, "1.29 Local passport title word tray remains interactive after remote session")
+
+	# 1.8 [P1-1] update_remote_peer_card MUST be strict no-op when local passport is open or modal is closed!
+	modal.update_remote_peer_card(peer_lake)
+	_assert(not modal.is_remote_peer_mode() and modal._profile_btn.visible and not modal._say_to_btn.visible and not modal._block_btn.visible and String(modal.get_cover_theme().get("id", "")) == "island", "1.30 [P1-1] update_remote_peer_card is no-op while local passport is open")
+	modal.close_modal()
+	modal.update_remote_peer_card(peer_lake)
+	_assert(not modal.is_open and not modal.is_remote_peer_mode() and not modal._say_to_btn.visible and not modal._block_btn.visible, "1.31 [P1-1] update_remote_peer_card is no-op while modal is closed")
+
+	# 1.9 [P1-1] update_remote_peer_card rejects mismatched or empty fp_id while a remote card is open
+	modal.open_remote_peer_card(peer_lake)
+	modal.update_remote_peer_card({"fp_id": "hb_9999999999999999", "name": "冒充者", "home_biome": "island"})
+	modal.update_remote_peer_card({"name": "缺指纹冒充者", "home_biome": "island"})
+	_assert(modal.get_remote_peer_fp() == "hb_0123456789abcdef" and String(modal._remote_peer_info.get("name", "")) == "松子" and String(modal.get_cover_theme().get("id", "")) == "lake", "1.32 [P1-1] update_remote_peer_card ignores mismatched/empty fp_id")
+
+	# 1.10 [P2-1] clear_remote_peer_mode() while open immediately restores local 3D actor & layout
+	_assert(modal._active_book == custom_book, "1.33 Remote peer custom book active before clear_remote_peer_mode")
+	modal.clear_remote_peer_mode()
+	_assert(modal.is_open and not modal.is_remote_peer_mode() and modal._active_book != custom_book and modal._active_book != null and String(modal.get_cover_theme().get("id", "")) == "island", "1.34 [P2-1] clear_remote_peer_mode while open immediately restores local 3D book & island cover")
 	modal.close_modal()
 
 	modal.queue_free()
@@ -444,6 +465,37 @@ func _test_harbor_wake_throttler_and_gateway() -> void:
 	})
 	_assert(not bool(say_during_type.get("ok", true)) and String(say_during_type.get("reason", "")) == "preempted_by_player", "2.30 Agent say rejected with preempted_by_player during typing guard", say_during_type)
 
+	# [P3-1] Omitted speech_gen is STILL blocked during typing guard; negative speech_gen returns invalid_params!
+	var say_no_gen_type := gw.dispatch_in_process(agent_ctx, "action.submit", {
+		"lease_id": lease_a,
+		"request_id": "hb_say_type_nogen",
+		"epoch": gw.get_world_epoch(),
+		"verb": "say",
+		"args": {"text": "未传代次也应被抢占"},
+	})
+	_assert(not bool(say_no_gen_type.get("ok", true)) and String(say_no_gen_type.get("reason", "")) == "preempted_by_player", "2.30b [P3-1] Omitted speech_gen still preempted during player typing guard", say_no_gen_type)
+	var say_neg_gen := gw.dispatch_in_process(agent_ctx, "action.submit", {
+		"lease_id": lease_a,
+		"request_id": "hb_say_neg_gen",
+		"epoch": gw.get_world_epoch(),
+		"verb": "say",
+		"args": {"text": "负数代次绕过测试", "speech_gen": -1},
+	})
+	_assert(not bool(say_neg_gen.get("ok", true)) and String(say_neg_gen.get("reason", "")) == "invalid_params", "2.30c [P3-1] Negative speech_gen=-1 in action.submit(say) returns invalid_params", say_neg_gen)
+	var chat_neg_gen := gw.dispatch_in_process(agent_ctx, "chat.send", {
+		"lease_id": lease_a,
+		"text": "负数代次 chat.send",
+		"channel": "harbor",
+		"speech_gen": -1,
+	})
+	_assert(not bool(chat_neg_gen.get("ok", true)) and String(chat_neg_gen.get("reason", "")) == "invalid_params", "2.30d [P3-1] Negative speech_gen=-1 in chat.send returns invalid_params", chat_neg_gen)
+	var chat_bad_meta_tfp := gw.dispatch_in_process(agent_ctx, "chat.send", {
+		"lease_id": lease_a,
+		"text": "非法 meta.target_fp",
+		"meta": {"channel": "harbor", "target_fp": 12345},
+	})
+	_assert(not bool(chat_bad_meta_tfp.get("ok", true)) and String(chat_bad_meta_tfp.get("reason", "")) == "invalid_params", "2.30e [P3-1] Non-string meta.target_fp in chat.send returns invalid_params", chat_bad_meta_tfp)
+
 	# Player speaks -> increments speech_gen, pushes harbor_player_spoke event, rejects stale speech_gen permanently!
 	gw.harbor_wake_throttler.sim_now_sec = 402.0
 	var old_gen := gw.get_harbor_speech_gen()
@@ -508,21 +560,65 @@ func _test_harbor_wake_throttler_and_gateway() -> void:
 	_assert(String((hb_obs.get("status", {}) as Dictionary).get("room_id", "")) == "pub-1", "2.41 self.observe includes kernel get_harbor_status_snapshot()", hb_obs.get("status", {}))
 
 	# 2.7 Native maibot_companion stream bypasses double-debounce!
-	gw.dispatch_in_process(agent_ctx, "session.release", {"lease_id": lease_a, "reason": "switch_to_companion"})
+	# [P1-2] First test COEXISTENCE: leased generic Agent + live read-only maibot_companion socket in _clients_by_id!
 	gw.set_companion_permissions("clover", {"allow_observe": true, "allow_game_actions": true, "proactive_enabled": true})
 	var comp_tok := String(gw.issue_companion_credential("clover").get("token", ""))
+	var ro_comp_cd: Dictionary = {"id": 8201, "authenticated": false, "char_id": "", "lease_id": "", "credential_gen": -1}
+	gw._clients_by_id[8201] = ro_comp_cd
+	var ro_comp_auth := gw._execute_method(ro_comp_cd, "session.authenticate", {
+		"token": comp_tok, "char_id": "clover", "acquire_lease": false, "client_kind": "maibot_companion",
+	})
+	_assert(bool(ro_comp_auth.get("ok", false)), "2.42a [P1-2] Read-only maibot_companion socket joins alongside leased generic Agent")
+	var cur_before_coex := int(gw.resident_events.get_latest_cursor("clover"))
+	var wakes_before_coex := gw.get_wake_push_count("clover")
+	gw.harbor_wake_throttler.reset()
+	gw.harbor_wake_throttler.set_deterministic_rng_seed(hit_seed)
+	gw.harbor_wake_throttler.sim_now_sec = 415.0
+	gw.ingest_harbor_earshot_chat({"t": "chat", "msg_id": "m_coex_1", "from_fp": peer_a, "from_name": "松子", "from_home": "松岚湖", "text": "共存第一句"}, 415.0)
+	gw.ingest_harbor_earshot_chat({"t": "chat", "msg_id": "m_coex_2", "from_fp": peer_b, "from_name": "珊瑚", "from_home": "白鸥屿", "text": "共存第二句"}, 415.4)
+	var coex_evs: Array = (gw.dispatch_in_process(ro_comp_cd, "events.read", {"cursor": cur_before_coex, "limit": 16}).get("events", []) as Array)
+	var coex_passive_cnt := 0
+	for cev_v in coex_evs:
+		var cev := cev_v as Dictionary
+		if String(cev.get("kind", "")) == "harbor_earshot_chat" and String(cev.get("priority", "")) == "passive":
+			coex_passive_cnt += 1
+	_assert(coex_passive_cnt == 2, "2.42b [P1-2] Coexistence delivers BOTH passive harbor_earshot_chat events without coalescing loss", coex_evs)
+	_assert(gw.get_wake_push_count("clover") == wakes_before_coex, "2.42c [P1-2] Passive direct events for maibot_companion do NOT wake generic Agent prematurely")
+	_assert(gw.harbor_wake_throttler.get_pending_batch_count() == 2, "2.42d [P1-2] Coexistence simultaneously queues 2-msg debounce batch for generic Agent")
+	gw.harbor_wake_throttler.sim_now_sec = 421.0
+	var coex_due := gw.tick_harbor_wake_throttler(421.0)
+	_assert(coex_due.size() == 1 and String(coex_due[0].get("kind", "")) == "harbor_earshot_batch", "2.42e [P1-2] Generic Agent still receives merged high-priority harbor_earshot_batch on tick", coex_due)
+
+	# [P1-2] Stale batch cleanup & released-lease socket in _clients_by_id MUST NOT poison maibot_companion!
+	var live_gen_cd: Dictionary = {"id": 8202, "authenticated": false, "char_id": "", "lease_id": "", "credential_gen": -1}
+	gw._clients_by_id[8202] = live_gen_cd
+	var lg_auth := gw._execute_method(live_gen_cd, "session.authenticate", {
+		"token": tok_a, "char_id": "clover", "acquire_lease": true, "takeover": true, "client_kind": "agent", "lease_ttl_ms": 60000,
+	})
+	_assert(bool(lg_auth.get("ok", false)), "2.42f [P1-2] Live TCP/WS generic Agent registered in _clients_by_id with lease")
+	gw.harbor_wake_throttler.sim_now_sec = 422.0
+	gw.ingest_harbor_earshot_chat({"t": "chat", "from_fp": peer_a, "from_name": "松子", "text": "租约释放前的残余消息"}, 422.0)
+	_assert(gw.harbor_wake_throttler.has_pending_batch(), "2.42g Batch pending before generic Agent releases lease")
+	# Release lease while keeping socket live in _clients_by_id (authenticated=true, lease_id="")!
+	var rel_lg := gw._execute_method(live_gen_cd, "session.release", {"lease_id": String(lg_auth["lease_id"]), "reason": "done"})
+	_assert(bool(rel_lg.get("ok", false)) and gw._clients_by_id.has(8202) and not gw.harbor_wake_throttler.has_pending_batch(), "2.42h [P1-2] Dropping clover lease immediately wipes stale pending batch even while socket stays in _clients_by_id")
+	var cons_after_rel := gw._detect_harbor_clover_consumers()
+	_assert(not bool(cons_after_rel["has_generic"]) and bool(cons_after_rel["has_maibot"]), "2.42i [P1-2] Unleased idle generic socket in _clients_by_id does NOT poison has_generic", cons_after_rel)
+
 	var comp_ctx := {"id": 8102}
 	var comp_auth := gw.dispatch_in_process(comp_ctx, "session.authenticate", {
 		"token": comp_tok, "char_id": "clover", "acquire_lease": true, "client_kind": "maibot_companion", "lease_ttl_ms": 20000,
 	})
 	_assert(bool(comp_auth.get("ok", false)), "2.42 Native maibot_companion acquires clover lease")
 	var cur_before_mb := int(gw.resident_events.get_latest_cursor("clover"))
-	gw.harbor_wake_throttler.sim_now_sec = 420.0
-	gw.ingest_harbor_earshot_chat({"t": "chat", "from_fp": peer_b, "from_name": "珊瑚", "from_home": "白鸥屿", "text": "直通伴侣测试"}, 420.0)
+	gw.harbor_wake_throttler.sim_now_sec = 430.0
+	gw.ingest_harbor_earshot_chat({"t": "chat", "from_fp": peer_b, "from_name": "珊瑚", "from_home": "白鸥屿", "text": "直通伴侣测试"}, 430.0)
 	_assert(not gw.harbor_wake_throttler.has_pending_batch(), "2.43 Native maibot_companion NEVER enters double-debounce batch")
 	var mb_evs: Dictionary = gw.dispatch_in_process(comp_ctx, "events.read", {"cursor": cur_before_mb, "limit": 10})
 	var mb_arr: Array = mb_evs.get("events", []) as Array
-	_assert(mb_arr.size() == 1 and String((mb_arr[0] as Dictionary).get("kind", "")) == "harbor_earshot_chat", "2.44 Native maibot_companion immediately receives direct harbor_earshot_chat event", mb_arr)
+	_assert(mb_arr.size() == 1 and String((mb_arr[0] as Dictionary).get("kind", "")) == "harbor_earshot_chat" and String((mb_arr[0] as Dictionary).get("priority", "")) == "high", "2.44 Native maibot_companion immediately receives high-priority direct harbor_earshot_chat event", mb_arr)
+	gw._clients_by_id.erase(8201)
+	gw._clients_by_id.erase(8202)
 
 	gw.reset_harbor_session()
 	_assert(gw.get_harbor_speech_gen() == 0 and gw.get_harbor_acquaintances_summary().is_empty(), "2.45 reset_harbor_session cleanly resets throttler state")
@@ -583,11 +679,47 @@ func _test_harbor_gift_economy_and_anti_laundering(db: IsleContentDBScript) -> v
 	_assert(shop.quote_slot_sell(gift_gold_fish, db, "fruit_apple", false, town_hall) == 0, "3.7 Harbor gift gold trophy fish counter + Bell Boom == 0 G")
 	_assert(shop.quote_slot_sell(gift_gold_fish, db, "fruit_apple", true, town_hall) == 0, "3.8 Harbor gift gold trophy fish 24h dropoff box == 0 G")
 
-	# Seasonal Fishing Tourney 1.5x derby box check
-	sev.fish_derby_box.clear()
-	sev.fish_derby_box.append({"id": high_fish_id, "variant": "gold", "meta": gift_gold_fish_meta, "sell_price": 99999})
+	# Seasonal Fishing Tourney & Bug-Off derby box: [P1-3] record_derby_catch + validate_state + roundtrip!
+	var fish_tourney_clk := IsleClockScript.new()
+	# 2026-04-11 is 2nd Saturday of April -> Fishing Tourney (10:00 UTC+8)
+	var ft_utc := Time.get_unix_time_from_datetime_dict({"year": 2026, "month": 4, "day": 11, "hour": 2, "minute": 0, "second": 0})
+	fish_tourney_clk.timezone_offset_sec = 28800
+	fish_tourney_clk.sim_now_utc_override = ft_utc
+	fish_tourney_clk.high_water_day_key = fish_tourney_clk.get_current_day_key()
+	var ft_start := sev.start_derby("fish", fish_tourney_clk, wallet)
+	_assert(bool(ft_start.get("ok", false)), "3.9a Started Fishing Tourney derby for P1-3 check", ft_start)
+	var rec_f := sev.record_derby_catch("fish", high_fish_id, 99999, gift_gold_fish_meta, "gold", db)
+	_assert(bool(rec_f.get("ok", false)) and int((sev.fish_derby_box[0] as Dictionary).get("sell_price", -1)) == 0, "3.9b [P1-3] record_derby_catch records harbor_gift fish with sell_price == 0", sev.fish_derby_box)
+	_assert(sev.validate_state(null, db).is_empty(), "3.9c [P1-3] seasonal_events.validate_state() passes with harbor_gift fish in derby box", sev.validate_state(null, db))
+	sev.derby_active = false
+
+	# Bug-Off derby box with harbor_gift bug
+	var bug_id := String((db.bugs[0] as Dictionary).get("id", "bug_common_butterfly"))
+	var bug_off_clk := IsleClockScript.new()
+	# 2026-06-27 is 4th Saturday of June -> Bug-Off North (10:00 UTC+8)
+	var bo_utc := Time.get_unix_time_from_datetime_dict({"year": 2026, "month": 6, "day": 27, "hour": 2, "minute": 0, "second": 0})
+	bug_off_clk.timezone_offset_sec = 28800
+	bug_off_clk.sim_now_utc_override = bo_utc
+	bug_off_clk.high_water_day_key = bug_off_clk.get_current_day_key()
+	var bo_start := sev.start_derby("bug", bug_off_clk, wallet)
+	_assert(bool(bo_start.get("ok", false)), "3.9d Started Bug-Off derby for P1-3 check", bo_start)
+	var rec_b := sev.record_derby_catch("bug", bug_id, 5000, gift_meta_a, "", db)
+	_assert(bool(rec_b.get("ok", false)) and int((sev.bug_derby_box[0] as Dictionary).get("sell_price", -1)) == 0, "3.9e [P1-3] record_derby_catch records harbor_gift bug with sell_price == 0", sev.bug_derby_box)
+	var sev_rt := IsleSeasonalEventsScript.new()
+	sev_rt.from_dict(sev.to_dict())
+	_assert(sev_rt.validate_state(null, db).is_empty(), "3.9f [P1-3] seasonal_events to_dict/from_dict/validate_state passes cleanly with harbor_gift fish & bug", sev_rt.validate_state(null, db))
+	sev.derby_active = false
+
+	# Tampered non-zero sell_price_override in box entry MUST still fail validation!
+	var sev_bad := IsleSeasonalEventsScript.new()
+	sev_bad.from_dict(sev.to_dict())
+	(sev_bad.bug_derby_box[0]["meta"] as Dictionary)["sell_price_override"] = 999
+	_assert(not sev_bad.validate_state(null, db).is_empty(), "3.9g [P1-3] Non-zero sell_price_override in derby box rejected by validate_state")
+
 	var box_sell := sev.empty_derby_box("fish", "sell_premium", pockets, wallet, db, "fruit_apple", null)
 	_assert(bool(box_sell.get("ok", false)) and int(box_sell.get("bells", -1)) == 0 and wallet.pocket_bells == 0, "3.9 Seasonal derby box 1.5x sell pays 0 G for harbor_gift fish", box_sell)
+	sev.empty_derby_box("bug", "sell_premium", pockets, wallet, db, "fruit_apple", null)
+	_assert(wallet.pocket_bells == 0, "3.9h Seasonal bug derby box 1.5x sell pays 0 G for harbor_gift bug")
 
 	# 3.3 Non-native fruit (500 G -> 0 G)
 	var foreign_fruit := "fruit_peach" if db.has_item("fruit_peach") else "fruit_orange"
@@ -690,5 +822,190 @@ func _test_harbor_gift_economy_and_anti_laundering(db: IsleContentDBScript) -> v
 				found_back = sd_b
 				break
 		_assert(IslePocketsScript.is_harbor_gift_slot(found_back) and shop.quote_slot_sell(found_back, db, "fruit_apple", false, town_hall) == 0, "3.32 Stowed harbor_gift furniture retains provenance and 0 G price", found_back)
+
+	# 3.9 [P1-4] Harvest Feast barter_feast_ingredient() preserves harbor_gift & 0 G!
+	var barter_pockets := IslePocketsScript.new()
+	barter_pockets.setup(db, 20)
+	barter_pockets.add_item("fruit_apple", 1, -1, "", gift_meta_a.duplicate(true))
+	var harvest_clk := IsleClockScript.new()
+	# 2026-11-26 is 4th Thursday of November -> Harvest Feast (12:00 UTC+8)
+	var hf_utc := Time.get_unix_time_from_datetime_dict({"year": 2026, "month": 11, "day": 26, "hour": 4, "minute": 0, "second": 0})
+	harvest_clk.timezone_offset_sec = 28800
+	harvest_clk.sim_now_utc_override = hf_utc
+	harvest_clk.high_water_day_key = harvest_clk.get_current_day_key()
+	var bart_r := sev.barter_feast_ingredient("starter_uchi", 0, harvest_clk, 4242, barter_pockets, db)
+	_assert(bool(bart_r.get("ok", false)), "3.33 [P1-4] Harvest Feast barter succeeds with harbor_gift fruit", bart_r)
+	var bart_slot := barter_pockets.get_slot(0)
+	_assert(IslePocketsScript.is_harbor_gift_slot(bart_slot) and shop.quote_slot_sell(bart_slot, db, "fruit_apple", false, town_hall) == 0, "3.34 [P1-4] Bartered ingredient retains harbor_gift provenance and 0 G price", bart_slot)
+
+	# 3.10 [P1-5] IsleFoodEcology: prep_live_critter_from_pocket, spoilage -> spoiled_food, convert_spoiled_to_bait & compost!
+	var eco := IsleFoodEcologyScript.new()
+	var eco_pockets := IslePocketsScript.new()
+	eco_pockets.setup(db, 20)
+	eco_pockets.add_item(high_fish_id, 1, -1, "", gift_meta_a.duplicate(true))
+	var prep_r := IsleFoodEcologyScript.prep_live_critter_from_pocket(0, eco_pockets, db, "summer", 7, "north", false)
+	_assert(bool(prep_r.get("ok", false)) and String(prep_r.get("output_id", "")) == "ing_fresh_fish_fillet", "3.35 [P1-5] prep_live_critter_from_pocket succeeds for harbor_gift fish", prep_r)
+	var gift_fillet := eco_pockets.get_slot(0)
+	_assert(IslePocketsScript.is_harbor_gift_slot(gift_fillet) and shop.quote_slot_sell(gift_fillet, db, "fruit_apple", false, town_hall) == 0, "3.36 [P1-5] Prepped fillet from harbor_gift fish retains harbor_gift & quotes 0 G", gift_fillet)
+	# Add normal fillet next to it -> must NOT merge!
+	eco_pockets.add_item("ing_fresh_fish_fillet", 1, -1, "", IsleFoodEcologyScript.make_fresh_meta("ing_fresh_fish_fillet", 1, db, {}))
+	_assert(eco_pockets.count_used_slots() == 2, "3.37 [P1-5] Prepped harbor_gift fillet stays isolated from normal fillet")
+
+	# Spoil BOTH fillets in pockets -> spoiled_food stacks MUST stay strictly isolated (gift vs normal)!
+	var sp_res := eco.advance_running_freshness(float(IsleFoodEcologyScript.LIFE_RAW_SEC * 2), eco_pockets, null, db, false)
+	_assert(int(sp_res.get("spoiled_count", 0)) >= 2 and eco_pockets.count_used_slots() == 2, "3.38 [P1-5] Spoiling normal & harbor_gift fillets produces 2 isolated spoiled_food stacks", sp_res)
+	var gift_spoiled_idx := -1
+	var norm_spoiled_idx := -1
+	for si in range(eco_pockets.capacity):
+		var sdi := eco_pockets.get_slot(si)
+		if String(sdi.get("id", "")) == "spoiled_food":
+			if IslePocketsScript.is_harbor_gift_slot(sdi):
+				gift_spoiled_idx = si
+			else:
+				norm_spoiled_idx = si
+	_assert(gift_spoiled_idx >= 0 and norm_spoiled_idx >= 0, "3.39 [P1-5] Both harbor_gift spoiled_food and normal spoiled_food exist separately")
+	# Convert harbor_gift spoiled_food -> fish_bait (must stay 0 G and NOT merge with normal fish_bait!)
+	eco_pockets.add_item("fish_bait", 1)
+	var bait_r := IsleFoodEcologyScript.convert_spoiled_to_bait(gift_spoiled_idx, eco_pockets)
+	_assert(bool(bait_r.get("ok", false)), "3.40 [P1-5] convert_spoiled_to_bait succeeds on harbor_gift spoiled_food", bait_r)
+	var gift_bait_cnt := 0
+	var norm_bait_cnt := 0
+	for si in range(eco_pockets.capacity):
+		var sdb := eco_pockets.get_slot(si)
+		if String(sdb.get("id", "")) == "fish_bait":
+			if IslePocketsScript.is_harbor_gift_slot(sdb):
+				gift_bait_cnt += 1
+				_assert(shop.quote_slot_sell(sdb, db, "fruit_apple", false, town_hall) == 0, "3.41 [P1-5] fish_bait crafted from harbor_gift spoiled_food quotes 0 G", sdb)
+			else:
+				norm_bait_cnt += 1
+	_assert(gift_bait_cnt == 1 and norm_bait_cnt == 1, "3.42 [P1-5] harbor_gift fish_bait does not merge with normal fish_bait")
+
+	# Also verify storage/fridge spoilage isolation in IsleHome!
+	var eco_home := IsleHomeScript.new()
+	eco_home.bind_content_db(db)
+	eco_home.stage = 2
+	eco_home.storage_items.append({"id": "ing_fresh_fish_fillet", "qty": 1, "durability": 0, "variant": "", "meta": IsleFoodEcologyScript.make_fresh_meta("ing_fresh_fish_fillet", 1, db, {})})
+	eco_home.storage_items.append({"id": "ing_fresh_fish_fillet", "qty": 1, "durability": 0, "variant": "", "meta": IsleFoodEcologyScript.make_fresh_meta("ing_fresh_fish_fillet", 1, db, gift_meta_a)})
+	eco.advance_running_freshness(float(IsleFoodEcologyScript.LIFE_RAW_SEC * 2), null, eco_home, db, false)
+	_assert(eco_home.storage_items.size() == 2 and (IslePocketsScript.is_harbor_gift_slot(eco_home.storage_items[0]) != IslePocketsScript.is_harbor_gift_slot(eco_home.storage_items[1])), "3.43 [P1-5] Home storage spoilage keeps harbor_gift & normal spoiled_food separate", eco_home.storage_items)
+
+	# 3.11 [P1-5] IsleVisitors.commission_specimen() blocks 3x specimen laundering with harbor_gift critters!
+	var vis := IsleVisitorsScript.new()
+	var vis_dk := 20500
+	vis.active_plaza = {"visit_id": "v_langhua_1", "vid": "visitor_langhua", "dk": vis_dk, "commissioned": false}
+	var vis_pockets := IslePocketsScript.new()
+	vis_pockets.setup(db, 20)
+	vis_pockets.add_item(high_fish_id, 1, -1, "", gift_meta_a.duplicate(true))
+	vis_pockets.add_item(high_fish_id, 1, -1, "", gift_meta_a.duplicate(true))
+	vis_pockets.add_item(high_fish_id, 1, -1, "", gift_meta_a.duplicate(true))
+	var comm_3g := vis.commission_specimen("visitor_langhua", high_fish_id, vis_dk, vis_dk, vis_pockets, db, false)
+	_assert(not bool(comm_3g.get("ok", true)) and String(comm_3g.get("reason", "")) == "need_three_specimens", "3.44 [P1-5] commission_specimen rejects 3 harbor_gift fish", comm_3g)
+	vis_pockets.add_item(high_fish_id, 1)
+	vis_pockets.add_item(high_fish_id, 1)
+	var comm_2n := vis.commission_specimen("visitor_langhua", high_fish_id, vis_dk, vis_dk, vis_pockets, db, false)
+	_assert(not bool(comm_2n.get("ok", true)) and String(comm_2n.get("reason", "")) == "need_three_specimens", "3.45 [P1-5] commission_specimen rejects 2 normal + 3 harbor_gift fish", comm_2n)
+	vis_pockets.add_item(high_fish_id, 1)
+	var comm_3n := vis.commission_specimen("visitor_langhua", high_fish_id, vis_dk, vis_dk, vis_pockets, db, false)
+	_assert(bool(comm_3n.get("ok", false)) and vis_pockets.count_item(high_fish_id) == 3, "3.46 [P1-5] commission_specimen succeeds with 3 normal fish while leaving 3 harbor_gift fish untouched", comm_3n)
+
+	# 3.12 [P1-5] IsleDiy.craft_on() propagates harbor_gift & 0 G to crafted furniture, tools & cooked dishes!
+	var diy := IsleDiyScript.new()
+	diy.setup(db)
+	diy.cooking_unlocked = true
+	var diy_pockets := IslePocketsScript.new()
+	diy_pockets.setup(db, 30)
+
+	# Find 1 craft furniture recipe, 1 tool recipe, and 1 cooking dish recipe
+	var furn_rec := {}
+	var tool_rec := {}
+	var cook_rec := {}
+	for r_v in db.recipes:
+		var rd := r_v as Dictionary
+		var r_id := String(rd.get("id", ""))
+		var o_id := String(rd.get("output", ""))
+		var wk := String(rd.get("workbench_kind", "craft"))
+		var ings: Dictionary = rd.get("ingredients", {}) as Dictionary
+		if ings.is_empty() or db.get_sell_price(o_id) <= 0:
+			continue
+		if furn_rec.is_empty() and wk == "craft" and db.get_item_category(o_id) == "furniture":
+			furn_rec = rd
+		elif tool_rec.is_empty() and wk == "craft" and db.get_item_category(o_id) == "tool":
+			tool_rec = rd
+		elif cook_rec.is_empty() and wk == "cooking" and o_id.begins_with("dish_"):
+			cook_rec = rd
+	_assert(not furn_rec.is_empty() and not tool_rec.is_empty() and not cook_rec.is_empty(), "3.47 Found craft furniture, tool & cooking recipes for DIY taint tests")
+
+	# Craft furniture with harbor_gift ingredients
+	diy.learn_recipe(String(furn_rec["id"]))
+	for ik in (furn_rec["ingredients"] as Dictionary).keys():
+		diy_pockets.add_item(String(ik), int((furn_rec["ingredients"] as Dictionary)[ik]), -1, "", gift_meta_a.duplicate(true))
+	var cr_f := diy.craft_on(String(furn_rec["id"]), diy_pockets, "craft")
+	_assert(bool(cr_f.get("ok", false)), "3.48 [P1-5] DIY craft furniture with harbor_gift material succeeds", cr_f)
+	var crafted_furn := {}
+	for si in range(diy_pockets.capacity):
+		var sdi := diy_pockets.get_slot(si)
+		if String(sdi.get("id", "")) == String(furn_rec["output"]):
+			crafted_furn = sdi
+			break
+	_assert(IslePocketsScript.is_harbor_gift_slot(crafted_furn) and shop.quote_slot_sell(crafted_furn, db, "fruit_apple", false, town_hall) == 0, "3.49 [P1-5] Crafted furniture from harbor_gift material quotes 0 G", crafted_furn)
+
+	# Craft tool with harbor_gift ingredients -> equippable, valid, 0 G
+	diy.learn_recipe(String(tool_rec["id"]))
+	for ik in (tool_rec["ingredients"] as Dictionary).keys():
+		diy_pockets.add_item(String(ik), int((tool_rec["ingredients"] as Dictionary)[ik]), -1, "", gift_meta_a.duplicate(true))
+	var cr_t := diy.craft_on(String(tool_rec["id"]), diy_pockets, "craft")
+	_assert(bool(cr_t.get("ok", false)), "3.50 [P1-5] DIY craft tool with harbor_gift material succeeds", cr_t)
+	var tool_slot_i := -1
+	for si in range(diy_pockets.capacity):
+		var sdi := diy_pockets.get_slot(si)
+		if String(sdi.get("id", "")) == String(tool_rec["output"]):
+			tool_slot_i = si
+			break
+	_assert(tool_slot_i >= 0 and diy_pockets.equip_slot(tool_slot_i) and shop.quote_slot_sell(diy_pockets.get_slot(tool_slot_i), db, "fruit_apple", false, town_hall) == 0, "3.51 [P1-5] Crafted harbor_gift tool equips cleanly and quotes 0 G")
+
+	# Cook dish with harbor_gift ingredient -> 0 G and does NOT merge with normal dish!
+	diy.learn_recipe(String(cook_rec["id"]))
+	var cook_out := String(cook_rec["output"])
+	diy_pockets.add_item(cook_out, 1, -1, "", IsleFoodEcologyScript.make_fresh_meta(cook_out, 1, db, {}))
+	for ik in (cook_rec["ingredients"] as Dictionary).keys():
+		diy_pockets.add_item(String(ik), int((cook_rec["ingredients"] as Dictionary)[ik]), -1, "", gift_meta_a.duplicate(true))
+	var cr_c := diy.craft_on(String(cook_rec["id"]), diy_pockets, "cooking")
+	_assert(bool(cr_c.get("ok", false)), "3.52 [P1-5] Cooking dish with harbor_gift ingredient succeeds", cr_c)
+	var dish_gift_slots := 0
+	var dish_norm_slots := 0
+	for si in range(diy_pockets.capacity):
+		var sdi := diy_pockets.get_slot(si)
+		if String(sdi.get("id", "")) == cook_out:
+			if IslePocketsScript.is_harbor_gift_slot(sdi):
+				dish_gift_slots += 1
+				_assert(shop.quote_slot_sell(sdi, db, "fruit_apple", false, town_hall) == 0, "3.53 [P1-5] Cooked dish using harbor_gift ingredient quotes 0 G", sdi)
+			else:
+				dish_norm_slots += 1
+	_assert(dish_gift_slots == 1 and dish_norm_slots == 1, "3.54 [P1-5] Cooked harbor_gift dish stays isolated from normal cooked dish")
+
+	# 3.13 [P2-2] IslePockets.open_bells_bag() blocks opening harbor_gift bells bag!
+	var bag_pockets := IslePocketsScript.new()
+	bag_pockets.setup(db, 20)
+	bag_pockets.add_item("bells_bag_10000", 1, -1, "", gift_meta_a.duplicate(true))
+	var bag_wallet := IsleWalletScript.new()
+	var open_gbag := bag_pockets.open_bells_bag(0, bag_wallet)
+	_assert(not bool(open_gbag.get("ok", true)) and String(open_gbag.get("reason", "")) == "harbor_gift_not_cashable" and bag_wallet.pocket_bells == 0, "3.55 [P2-2] open_bells_bag rejects harbor_gift bells_bag with harbor_gift_not_cashable", open_gbag)
+
+	# 3.14 Save roundtrip & validate_state() across pockets, home, diy, visitors, seasonal_events!
+	var p_rt := IslePocketsScript.new()
+	p_rt.setup(db, 30)
+	p_rt.from_dict(diy_pockets.to_dict())
+	_assert(p_rt.validate_state().is_empty(), "3.56 Roundtripped pockets with harbor_gift tools/furniture/dishes pass validate_state()", p_rt.validate_state())
+	var h_rt := IsleHomeScript.new()
+	h_rt.bind_content_db(db)
+	h_rt.from_dict(eco_home.to_dict(), db)
+	_assert(h_rt.validate_state().is_empty(), "3.57 Roundtripped home with harbor_gift spoiled_food passes validate_state()", h_rt.validate_state())
+	var v_rt := IsleVisitorsScript.new()
+	v_rt.from_dict(vis.to_dict())
+	_assert(v_rt.validate_state().is_empty(), "3.58 Roundtripped visitors passes validate_state()", v_rt.validate_state())
+	var d_rt := IsleDiyScript.new()
+	d_rt.setup(db)
+	d_rt.from_dict(diy.to_dict())
+	_assert(d_rt.validate_state().is_empty(), "3.59 Roundtripped diy passes validate_state()", d_rt.validate_state())
 
 	_sections_done += 1

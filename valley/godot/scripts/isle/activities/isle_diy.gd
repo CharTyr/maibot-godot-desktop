@@ -189,6 +189,44 @@ func _build_outputs(recipe: Dictionary, batch_qty: int, out_meta: Dictionary = {
 	return list
 
 
+func _collect_harbor_gift_taint(req: Dictionary, pockets: IslePocketsScript, excluded: Dictionary) -> Dictionary:
+	## Scans exact slots to be consumed (matching IslePockets.consume_items reverse order):
+	## if ANY consumed ingredient carries harbor_gift, propagates 0 G harbor_gift provenance to crafted output!
+	var any_gift := false
+	var single_source: Dictionary = {}
+	var multi_source := false
+	var slot_n := pockets.slots.size()
+	for k in req.keys():
+		var item_id := String(k)
+		var rem := int(req[k])
+		if rem <= 0:
+			continue
+		for i in range(slot_n - 1, -1, -1):
+			if rem <= 0:
+				break
+			if excluded.has(i):
+				continue
+			var sd := _read_slot_ro(pockets, i)
+			if sd.is_empty() or String(sd.get("id", "")) != item_id:
+				continue
+			var take := mini(int(sd.get("qty", 0)), rem)
+			if take <= 0:
+				continue
+			rem -= take
+			if IslePocketsScript.is_harbor_gift_slot(sd):
+				any_gift = true
+				var prov := IslePocketsScript.extract_preserved_harbor_gift_meta(sd.get("meta", {}))
+				if single_source.is_empty():
+					single_source = prov
+				elif not IslePocketsScript.harbor_gift_metas_stack_compatible(single_source, prov):
+					multi_source = true
+	if not any_gift:
+		return {}
+	if not multi_source and not single_source.is_empty():
+		return single_source
+	return {"harbor_gift": true, "sell_price_override": 0}
+
+
 func _collect_cooking_provenance(req: Dictionary, pockets: IslePocketsScript, excluded: Dictionary, cook_ctx: Dictionary = {}) -> Dictionary:
 	## Collects terroir, rare_cut, and peak_season metadata from the exact pocket slots that will be consumed.
 	## Zero cooking XP or levels — strictly objective ingredient provenance!
@@ -302,12 +340,17 @@ func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: S
 	if free_slots >= needed_slots:
 		return {"ok": true, "station_kind": req_station}
 	var sim_meta: Dictionary = {}
+	var gift_taint_sim := _collect_harbor_gift_taint(req, pockets, eff_excl)
 	if req_station == "cooking":
 		var prov_sim := _collect_cooking_provenance(req, pockets, eff_excl, cook_ctx)
+		for gk in gift_taint_sim.keys():
+			prov_sim[gk] = gift_taint_sim[gk]
 		if IsleFoodEcologyScript.is_perishable(out_id, db):
 			sim_meta = IsleFoodEcologyScript.make_fresh_meta(out_id, out_qty, db, prov_sim)
 		else:
 			sim_meta = prov_sim
+	elif not gift_taint_sim.is_empty():
+		sim_meta = gift_taint_sim.duplicate(true)
 	var outs := _build_outputs(recipe, batch_qty, sim_meta)
 	if not pockets.can_replace_items(req, outs, eff_excl, true):
 		return {"ok": false, "reason": "pocket_full"}
@@ -331,14 +374,19 @@ func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: Strin
 	var is_cook := (String(recipe.get("workbench_kind", "craft")) == "cooking")
 	var out_id := String(recipe.get("output", ""))
 	var total_out_qty := maxi(1, int(recipe.get("qty", 1))) * batch_qty
+	var gift_taint := _collect_harbor_gift_taint(req, pockets, eff_excl)
 	var cook_prov: Dictionary = {}
+	var base_meta: Dictionary = {}
 	var out_meta: Dictionary = {}
 	if is_cook:
 		cook_prov = _collect_cooking_provenance(req, pockets, eff_excl, cook_ctx)
-		if IsleFoodEcologyScript.is_perishable(out_id, db):
-			out_meta = IsleFoodEcologyScript.make_fresh_meta(out_id, total_out_qty, db, cook_prov)
-		else:
-			out_meta = cook_prov.duplicate(true)
+		base_meta = cook_prov.duplicate(true)
+	for gk in gift_taint.keys():
+		base_meta[gk] = gift_taint[gk]
+	if is_cook and IsleFoodEcologyScript.is_perishable(out_id, db):
+		out_meta = IsleFoodEcologyScript.make_fresh_meta(out_id, total_out_qty, db, base_meta)
+	else:
+		out_meta = base_meta.duplicate(true)
 	var outs := _build_outputs(recipe, batch_qty, out_meta)
 	var c_res := pockets.consume_items(req, eff_excl, true)
 	if not bool(c_res.get("ok", false)):
@@ -347,8 +395,10 @@ func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: Strin
 		var od := o as Dictionary
 		var od_qty := int(od["qty"])
 		var add_meta: Dictionary = {}
-		if is_cook:
-			add_meta = IsleFoodEcologyScript.make_fresh_meta(String(od["id"]), od_qty, db, cook_prov) if IsleFoodEcologyScript.is_perishable(String(od["id"]), db) else cook_prov.duplicate(true)
+		if is_cook and IsleFoodEcologyScript.is_perishable(String(od["id"]), db):
+			add_meta = IsleFoodEcologyScript.make_fresh_meta(String(od["id"]), od_qty, db, base_meta)
+		elif not base_meta.is_empty():
+			add_meta = base_meta.duplicate(true)
 		var a_res := pockets.add_item(String(od["id"]), od_qty, int(od.get("durability", -1)), "", add_meta)
 		if not bool(a_res.get("ok", false)):
 			return {"ok": false, "reason": "unexpected_add_failed"}

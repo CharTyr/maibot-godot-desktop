@@ -781,6 +781,8 @@ func open_bells_bag(idx: int, wallet: IsleWalletScript) -> Dictionary:
 	var sd := slots[idx] as Dictionary
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
+	if is_harbor_gift_slot(sd):
+		return {"ok": false, "reason": "harbor_gift_not_cashable"}
 	var iid := String(sd.get("id", ""))
 	var def := db.get_item(iid) if db != null else {}
 	var val := int(def.get("bells_value", 0))

@@ -143,16 +143,18 @@ func _is_clover_on_harbor() -> bool:
 	return hb != null and bool(hb.get("is_active"))
 
 
-func _push_harbor_wake_event(ev: Dictionary) -> Dictionary:
+func _push_harbor_wake_event(ev: Dictionary, priority: String = "high") -> Dictionary:
 	var kind := String(ev.get("kind", "harbor_earshot_batch")).strip_edges()
 	if kind.is_empty():
 		kind = "harbor_earshot_batch"
-	return notify_resident_event("clover", kind, ev, "high")
+	var eff_prio := priority if (priority == "high" or priority == "passive") else "high"
+	return notify_resident_event("clover", kind, ev, eff_prio)
 
 
 func _detect_harbor_clover_consumers() -> Dictionary:
 	var has_maibot := false
 	var has_generic := false
+	# Only an ACTIVE non-companion lease counts as has_generic (released/idle TCP/WS sockets never poison!)
 	if is_agent_online("clover"):
 		var lease: Dictionary = _leases.get("clover", {}) as Dictionary
 		if String(lease.get("client_kind", "agent")) == "maibot_companion":
@@ -165,25 +167,27 @@ func _detect_harbor_clover_consumers() -> Dictionary:
 		var cd := cd_v as Dictionary
 		if not bool(cd.get("authenticated", false)) or String(cd.get("char_id", "")) != "clover":
 			continue
-		var ck := String(cd.get("client_kind", "agent"))
-		if ck == "maibot_companion":
+		if String(cd.get("client_kind", "agent")) == "maibot_companion":
 			has_maibot = true
-		elif not bool(cd.get("read_only_session", false)):
-			has_generic = true
-	if not has_generic and isle_kernel != null and isle_kernel.get("maibot_companion") != null:
+	if isle_kernel != null and isle_kernel.get("maibot_companion") != null:
 		var comp: Variant = isle_kernel.get("maibot_companion")
 		if String(comp.get("bound_resident_id")) == "clover" and bool(comp.get("signed_in")) and not String(comp.get("selected_bot_id")).is_empty():
 			has_maibot = true
 	return {
-		"has_maibot": has_maibot and not has_generic,
+		"has_maibot": has_maibot,
 		"has_generic": has_generic,
 	}
 
 
 func tick_harbor_wake_throttler(now_sec: float = -1.0) -> Array[Dictionary]:
+	var consumers := _detect_harbor_clover_consumers()
+	if not bool(consumers["has_generic"]):
+		if harbor_wake_throttler.has_pending_batch():
+			harbor_wake_throttler.clear_pending_batch()
+		return []
 	var due := harbor_wake_throttler.tick(now_sec)
 	for ev in due:
-		_push_harbor_wake_event(ev)
+		_push_harbor_wake_event(ev, "high")
 	return due
 
 
@@ -222,6 +226,8 @@ func ingest_harbor_earshot_chat(msg: Dictionary, now_sec: float = -1.0) -> void:
 			if not is_blocked and not from_fp.is_empty() and hid.has_method("is_blocked"):
 				is_blocked = bool(hid.call("is_blocked", from_fp))
 	var consumers := _detect_harbor_clover_consumers()
+	if not bool(consumers["has_generic"]) and harbor_wake_throttler.has_pending_batch():
+		harbor_wake_throttler.clear_pending_batch()
 	var res := harbor_wake_throttler.ingest_earshot_chat(
 		msg,
 		my_fp,
@@ -232,7 +238,7 @@ func ingest_harbor_earshot_chat(msg: Dictionary, now_sec: float = -1.0) -> void:
 		now_sec
 	)
 	if bool(res.get("maibot_direct", false)) and res.get("event") is Dictionary:
-		_push_harbor_wake_event(res["event"] as Dictionary)
+		_push_harbor_wake_event(res["event"] as Dictionary, String(res.get("maibot_priority", "high")))
 
 
 func get_harbor_heard_lines_for_peer(fp_id: String) -> Array:
@@ -295,17 +301,22 @@ func _handle_chat_send(cd: Dictionary, bound_cid: String, params: Dictionary, no
 		return _param_error("meta", "object")
 	if params.has("target_fp") and params["target_fp"] != null and typeof(params["target_fp"]) != TYPE_STRING:
 		return _param_error("target_fp", "string")
-	if params.has("speech_gen") and params["speech_gen"] != null and not _is_int_like(params["speech_gen"]):
-		return _param_error("speech_gen", "int")
-	if meta_d.has("speech_gen") and meta_d["speech_gen"] != null and not _is_int_like(meta_d["speech_gen"]):
-		return _param_error("speech_gen", "int")
+	if meta_d.has("target_fp") and meta_d["target_fp"] != null and typeof(meta_d["target_fp"]) != TYPE_STRING:
+		return _param_error("target_fp", "string")
+	if params.has("speech_gen") and params["speech_gen"] != null and (not _is_int_like(params["speech_gen"]) or int(params["speech_gen"]) < 0):
+		return _param_error("speech_gen", "non-negative int")
+	if meta_d.has("speech_gen") and meta_d["speech_gen"] != null and (not _is_int_like(meta_d["speech_gen"]) or int(meta_d["speech_gen"]) < 0):
+		return _param_error("speech_gen", "non-negative int")
 	var lease_chk := _validate_active_lease(cd, bound_cid, params, now_ms, false)
 	if not bool(lease_chk.get("ok", false)):
 		return lease_chk
 	var txt := String(params["text"]).strip_edges()
 	if txt.is_empty():
 		return {"ok": false, "reason": "empty_message"}
-	var target_fp := String(params.get("target_fp", meta_d.get("target_fp", ""))).strip_edges()
+	var raw_tfp: Variant = params.get("target_fp", null)
+	if raw_tfp == null:
+		raw_tfp = meta_d.get("target_fp", "")
+	var target_fp := String(raw_tfp).strip_edges() if raw_tfp is String else ""
 	var exp_gen := -1
 	if params.has("speech_gen") and params["speech_gen"] != null:
 		exp_gen = int(params["speech_gen"])
@@ -514,6 +525,8 @@ func reset_for_slot_change(new_slot: String = "") -> void:
 
 func _drop_lease(cid_l: String, reason: String) -> Dictionary:
 	vision.clear(cid_l)
+	if cid_l == "clover":
+		harbor_wake_throttler.clear_pending_batch()
 	var kept := super._drop_lease(cid_l, reason)
 	if isle_kernel != null and isle_kernel.villagers != null and isle_kernel.villagers.manager_only and isle_kernel.villagers.get("life") != null:
 		_offline_state[cid_l]["journal_cursor"] = isle_kernel.villagers.life.serial
@@ -1198,7 +1211,7 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 				return {"ok": false, "reason": "invalid_params"}
 			if args.has("target_fp") and args["target_fp"] != null and typeof(args["target_fp"]) != TYPE_STRING:
 				return {"ok": false, "reason": "invalid_params"}
-			if args.has("speech_gen") and args["speech_gen"] != null and not _is_int_like(args["speech_gen"]):
+			if args.has("speech_gen") and args["speech_gen"] != null and (not _is_int_like(args["speech_gen"]) or int(args["speech_gen"]) < 0):
 				return {"ok": false, "reason": "invalid_params"}
 			if cid == "clover" and _is_clover_on_harbor():
 				var exp_gen_s := int(args["speech_gen"]) if (args.has("speech_gen") and args["speech_gen"] != null) else -1

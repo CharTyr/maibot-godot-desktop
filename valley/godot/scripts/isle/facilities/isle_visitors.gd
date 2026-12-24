@@ -476,9 +476,20 @@ func commission_specimen(
 	var model_id := "model_%s" % critter_id
 	if not db.has_item(model_id) or not _is_valid_model_id(model_id):
 		return {"ok": false, "reason": "model_unavailable"}
-	if pockets.count_item(critter_id) < 3:
+	var excluded_gifts: Dictionary = {}
+	for i in range(pockets.slots.size()):
+		var sd_i := pockets.peek_slot(i)
+		if sd_i.is_empty():
+			continue
+		if IslePocketsScript.is_harbor_gift_slot(sd_i):
+			excluded_gifts[i] = true
+		else:
+			var md_i: Variant = sd_i.get("meta", {})
+			if md_i is Dictionary and not String((md_i as Dictionary).get("gift_from", "")).is_empty():
+				excluded_gifts[i] = true
+	if pockets.count_item(critter_id, excluded_gifts) < 3:
 		return {"ok": false, "reason": "need_three_specimens"}
-	var cons_r := pockets.consume_items({critter_id: 3})
+	var cons_r := pockets.consume_items({critter_id: 3}, excluded_gifts, true)
 	if not bool(cons_r.get("ok", false)):
 		return {"ok": false, "reason": "consume_failed"}
 	active_plaza["commissioned"] = true

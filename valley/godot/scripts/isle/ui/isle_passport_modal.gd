@@ -590,32 +590,39 @@ func open_remote_peer_card(peer_info: Dictionary) -> void:
 
 
 func update_remote_peer_card(peer_info: Dictionary) -> void:
-	if peer_info.is_empty():
+	if not is_open or not _remote_peer_mode or peer_info.is_empty():
 		return
 	var incoming_fp := String(peer_info.get("fp_id", "")).strip_edges()
-	if _remote_peer_mode and not incoming_fp.is_empty():
-		var cur_fp := get_remote_peer_fp()
-		if not cur_fp.is_empty() and incoming_fp != cur_fp:
-			return
-	_remote_peer_mode = true
+	var cur_fp := get_remote_peer_fp()
+	if not cur_fp.is_empty() and incoming_fp != cur_fp:
+		return
 	_remote_peer_info = _normalize_remote_peer_info(peer_info, _remote_peer_info)
 	_word_tray_open = false
 	_remote_peer_book = _resolve_remote_peer_book()
 	_sync_remote_buttons()
 	_layout_dirty = true
-	if is_open:
-		_compute_layout()
-		_sync_voxel_studio_actor(true)
-		_request_voxel_render()
-		queue_redraw()
+	_compute_layout()
+	_sync_voxel_studio_actor(true)
+	_request_voxel_render()
+	queue_redraw()
 
 
-func clear_remote_peer_mode() -> void:
+func _reset_remote_peer_state() -> void:
 	_remote_peer_mode = false
 	_remote_peer_info.clear()
 	_remote_peer_book = null
 	_sync_remote_buttons()
 	_layout_dirty = true
+
+
+func clear_remote_peer_mode() -> void:
+	var was_remote := _remote_peer_mode
+	_reset_remote_peer_state()
+	if is_open and was_remote:
+		_compute_layout()
+		_sync_voxel_studio_actor(true)
+		_request_voxel_render()
+		queue_redraw()
 
 
 func is_remote_peer_mode() -> bool:
@@ -653,7 +660,7 @@ func _on_block_toggle_pressed() -> void:
 
 
 func open_modal() -> void:
-	clear_remote_peer_mode()
+	_reset_remote_peer_state()
 	is_open = true
 	visible = true
 	_yaw_step_idx = 0
@@ -675,11 +682,11 @@ func open_modal() -> void:
 
 func close_modal() -> void:
 	if not is_open:
-		clear_remote_peer_mode()
+		_reset_remote_peer_state()
 		return
 	is_open = false
 	_dragging_portrait = false
-	clear_remote_peer_mode()
+	_reset_remote_peer_state()
 	set_process(false)
 	_teardown_voxel_portrait_stage()
 	_hit_rects.clear()

@@ -51,6 +51,7 @@ var _targeted_cooldown_until_sec: float = -1.0
 
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _deterministic_seeded: bool = false
+var _direct_event_seq: int = 0
 
 
 func _init() -> void:
@@ -92,6 +93,10 @@ func _clear_pending_batch() -> void:
 	_batch_due_sec = -1.0
 	_batch_is_targeted = false
 	_batch_speech_gen = speech_gen
+
+
+func clear_pending_batch() -> void:
+	_clear_pending_batch()
 
 
 func _decay_talk_debt(t: float) -> void:
@@ -295,21 +300,34 @@ func ingest_earshot_chat(
 		_acquaintances[from_fp] = acq
 
 	# Native maibot_companion stream bypasses double-debounce and receives direct earshot events!
+	# When coexisting with a leased generic external Agent, deliver a passive direct event for
+	# maibot_companion (with unique object_id to prevent passive coalescing loss) AND still queue
+	# the debounced view-lottery batch for the leased generic Agent!
+	var maibot_direct := false
+	var maibot_priority := "high"
+	var direct_ev: Dictionary = {}
 	if has_maibot_companion_stream:
-		var direct_ev := {
+		_direct_event_seq += 1
+		var unique_oid := msg_id if not msg_id.is_empty() else ("hb_earshot_%d" % _direct_event_seq)
+		direct_ev = {
 			"kind": "harbor_earshot_chat",
+			"object_id": unique_oid,
 			"speech_gen": speech_gen,
 			"is_targeted": is_targeted,
 			"message": entry.duplicate(true),
 		}
-		return {
-			"accepted": true,
-			"recorded": true,
-			"is_targeted": is_targeted,
-			"maibot_direct": true,
-			"queued": false,
-			"event": direct_ev,
-		}
+		maibot_direct = true
+		maibot_priority = "passive" if has_generic_agent else "high"
+		if not has_generic_agent:
+			return {
+				"accepted": true,
+				"recorded": true,
+				"is_targeted": is_targeted,
+				"maibot_direct": true,
+				"maibot_priority": maibot_priority,
+				"queued": false,
+				"event": direct_ev,
+			}
 
 	if not has_generic_agent:
 		return {
@@ -340,15 +358,19 @@ func ingest_earshot_chat(
 	var desired_due := minf(t + wait_sec, hard_cap_sec)
 	_batch_due_sec = maxf(desired_due, _player_guard_until_sec)
 
-	return {
+	var out_q := {
 		"accepted": true,
 		"recorded": true,
 		"is_targeted": is_targeted,
-		"maibot_direct": false,
+		"maibot_direct": maibot_direct,
+		"maibot_priority": maibot_priority,
 		"queued": true,
 		"batch_size": _pending_batch.size(),
 		"due_sec": _batch_due_sec,
 	}
+	if maibot_direct:
+		out_q["event"] = direct_ev
+	return out_q
 
 
 func tick(now_sec: float = -1.0) -> Array[Dictionary]:

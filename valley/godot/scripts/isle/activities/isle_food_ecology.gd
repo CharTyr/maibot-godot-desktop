@@ -638,6 +638,32 @@ static func can_prep_live_critter(item_id: String, db: IsleContentDBScript) -> D
 	return {"ok": false}
 
 
+static func _is_harbor_gift_meta(meta: Variant) -> bool:
+	if not (meta is Dictionary):
+		return false
+	var md := meta as Dictionary
+	if bool(md.get("harbor_gift", false)):
+		return true
+	if md.has("sell_price_override"):
+		var spo: Variant = md["sell_price_override"]
+		if (spo is int or spo is float) and is_finite(float(spo)) and int(spo) == 0:
+			return true
+	return false
+
+
+static func _extract_harbor_gift_meta(meta: Variant) -> Dictionary:
+	if not (meta is Dictionary) or not _is_harbor_gift_meta(meta):
+		return {}
+	var md := meta as Dictionary
+	var out: Dictionary = {}
+	for k in ["harbor_gift", "gift_from_fp", "gift_from_name", "gift_from_home", "sell_price_override"]:
+		if md.has(k):
+			out[k] = md[k]
+	out["harbor_gift"] = true
+	out["sell_price_override"] = 0
+	return out
+
+
 static func is_item_protected(slot: Dictionary) -> bool:
 	var md: Variant = slot.get("meta", {})
 	if not (md is Dictionary):
@@ -695,7 +721,7 @@ static func prep_live_critter_from_pocket(
 	var terroir := String(prov.get("terroir", ""))
 	var rare_cut := bool(prov.get("rare_cut", false))
 	var peak_season := rare_cut or is_ingredient_peak_season(iid, src_meta, current_season, current_month, hemisphere, false, db)
-	var extra_meta: Dictionary = {}
+	var extra_meta: Dictionary = _extract_harbor_gift_meta(src_meta)
 	if not terroir.is_empty():
 		extra_meta["terroir"] = terroir
 	if rare_cut:
@@ -749,15 +775,17 @@ static func convert_spoiled_to_bait(slot_idx: int, pockets: Variant) -> Dictiona
 	var sd: Dictionary = _peek_pocket_slot(pockets, slot_idx)
 	if sd.is_empty() or String(sd.get("id", "")) != "spoiled_food":
 		return {"ok": false, "reason": "not_spoiled_food"}
+	var src_meta: Dictionary = (sd.get("meta", {}) as Dictionary) if (sd.get("meta") is Dictionary) else {}
+	var bait_meta := _extract_harbor_gift_meta(src_meta)
 	var excl := _exclude_other_item_slots(pockets, slot_idx, "spoiled_food")
-	if not bool(pockets.can_replace_items({"spoiled_food": 1}, [{"id": "fish_bait", "qty": 1}], excl)):
+	if not bool(pockets.can_replace_items({"spoiled_food": 1}, [{"id": "fish_bait", "qty": 1, "meta": bait_meta}], excl)):
 		return {"ok": false, "reason": "pocket_full"}
 	var rm: Dictionary = pockets.remove_slot(slot_idx, 1) as Dictionary
 	if not bool(rm.get("ok", false)):
 		return rm
-	var ar: Dictionary = pockets.add_item("fish_bait", 1) as Dictionary
+	var ar: Dictionary = pockets.add_item("fish_bait", 1, -1, "", bait_meta) as Dictionary
 	if not bool(ar.get("ok", false)):
-		pockets.add_item("spoiled_food", 1)
+		pockets.add_item("spoiled_food", 1, -1, "", src_meta)
 		return ar
 	return {"ok": true, "output_id": "fish_bait", "qty": 1}
 
@@ -768,13 +796,29 @@ static func convert_spoiled_to_compost(slot_idx: int, pockets: Variant) -> Dicti
 	var sd: Dictionary = _peek_pocket_slot(pockets, slot_idx)
 	if sd.is_empty() or String(sd.get("id", "")) != "spoiled_food":
 		return {"ok": false, "reason": "not_spoiled_food"}
+	var src_meta: Dictionary = (sd.get("meta", {}) as Dictionary) if (sd.get("meta") is Dictionary) else {}
+	var compost_meta := _extract_harbor_gift_meta(src_meta)
 	var has_weed: bool = int(pockets.count_item("weed_clump")) >= 1
+	var weed_gift_meta: Dictionary = {}
+	if has_weed:
+		var locked_set: Dictionary = pockets.get_locked_slot_set() if pockets.has_method("get_locked_slot_set") else {}
+		for wi in range((pockets.slots as Array).size() - 1, -1, -1):
+			if locked_set.has(wi):
+				continue
+			var wsd := _peek_pocket_slot(pockets, wi)
+			if String(wsd.get("id", "")) == "weed_clump":
+				weed_gift_meta = _extract_harbor_gift_meta(wsd.get("meta", {}))
+				break
+	if compost_meta.is_empty() and not weed_gift_meta.is_empty():
+		compost_meta = weed_gift_meta
+	elif not compost_meta.is_empty() and not weed_gift_meta.is_empty():
+		compost_meta = {"harbor_gift": true, "sell_price_override": 0}
 	var out_qty := 2 if has_weed else 1
 	var req := {"spoiled_food": 1}
 	if has_weed:
 		req["weed_clump"] = 1
 	var excl := _exclude_other_item_slots(pockets, slot_idx, "spoiled_food")
-	if not bool(pockets.can_replace_items(req, [{"id": "compost_mulch", "qty": out_qty}], excl)):
+	if not bool(pockets.can_replace_items(req, [{"id": "compost_mulch", "qty": out_qty, "meta": compost_meta}], excl)):
 		return {"ok": false, "reason": "pocket_full"}
 	var rm: Dictionary = pockets.remove_slot(slot_idx, 1) as Dictionary
 	if not bool(rm.get("ok", false)):
@@ -782,13 +826,13 @@ static func convert_spoiled_to_compost(slot_idx: int, pockets: Variant) -> Dicti
 	if has_weed:
 		var cw: Dictionary = pockets.consume_items({"weed_clump": 1}) as Dictionary
 		if not bool(cw.get("ok", false)):
-			pockets.add_item("spoiled_food", 1)
+			pockets.add_item("spoiled_food", 1, -1, "", src_meta)
 			return cw
-	var ar: Dictionary = pockets.add_item("compost_mulch", out_qty) as Dictionary
+	var ar: Dictionary = pockets.add_item("compost_mulch", out_qty, -1, "", compost_meta) as Dictionary
 	if not bool(ar.get("ok", false)):
-		pockets.add_item("spoiled_food", 1)
+		pockets.add_item("spoiled_food", 1, -1, "", src_meta)
 		if has_weed:
-			pockets.add_item("weed_clump", 1)
+			pockets.add_item("weed_clump", 1, -1, "", weed_gift_meta)
 		return ar
 	return {"ok": true, "output_id": "compost_mulch", "qty": out_qty, "used_weed": has_weed}
 
@@ -1182,17 +1226,18 @@ func advance_running_freshness(
 	}
 
 
-static func _deposit_spoiled_safely(arr: Variant, qty: int, max_slots: int, overflow_arr: Variant) -> int:
+static func _deposit_spoiled_safely(arr: Variant, qty: int, max_slots: int, overflow_arr: Variant, spoiled_meta: Dictionary = {}) -> int:
 	if qty <= 0:
 		return 0
 	var rem := qty
+	var want_gift := _is_harbor_gift_meta(spoiled_meta)
 	if arr is Array:
 		var dst := arr as Array
 		for i in range(dst.size()):
 			if rem <= 0:
 				break
 			var st := dst[i] as Dictionary
-			if String(st.get("id", "")) == "spoiled_food":
+			if String(st.get("id", "")) == "spoiled_food" and _is_harbor_gift_meta(st.get("meta", {})) == want_gift:
 				var cur := int(st.get("qty", 0))
 				var add_n := mini(rem, maxi(0, 10 - cur))
 				if add_n > 0:
@@ -1201,7 +1246,7 @@ static func _deposit_spoiled_safely(arr: Variant, qty: int, max_slots: int, over
 					rem -= add_n
 		while rem > 0 and (max_slots <= 0 or dst.size() < max_slots):
 			var chunk := mini(rem, 10)
-			dst.append({"id": "spoiled_food", "qty": chunk, "durability": 0, "variant": "", "meta": {}})
+			dst.append({"id": "spoiled_food", "qty": chunk, "durability": 0, "variant": "", "meta": spoiled_meta.duplicate(true)})
 			rem -= chunk
 	if rem > 0 and overflow_arr is Array:
 		var ov := overflow_arr as Array
@@ -1209,7 +1254,7 @@ static func _deposit_spoiled_safely(arr: Variant, qty: int, max_slots: int, over
 			if rem <= 0:
 				break
 			var ost := ov[oi] as Dictionary
-			if String(ost.get("id", "")) == "spoiled_food":
+			if String(ost.get("id", "")) == "spoiled_food" and _is_harbor_gift_meta(ost.get("meta", {})) == want_gift:
 				var ocur := int(ost.get("qty", 0))
 				var oadd := mini(rem, maxi(0, 10 - ocur))
 				if oadd > 0:
@@ -1218,7 +1263,7 @@ static func _deposit_spoiled_safely(arr: Variant, qty: int, max_slots: int, over
 					rem -= oadd
 		while rem > 0:
 			var ochunk := mini(rem, 10)
-			ov.append({"id": "spoiled_food", "qty": ochunk, "durability": 0, "variant": "", "meta": {}})
+			ov.append({"id": "spoiled_food", "qty": ochunk, "durability": 0, "variant": "", "meta": spoiled_meta.duplicate(true)})
 			rem -= ochunk
 	return rem
 
@@ -1249,7 +1294,8 @@ static func _decay_tabletop_and_picnic_dishes(
 	overflow_arr: Variant
 ) -> Dictionary:
 	## Active-runtime-only decay for served tabletop & picnic dishes (served_portions > 0, non-keepsake).
-	var spoiled_cnt := 0
+	var spoiled_normal := 0
+	var spoiled_gift := 0
 	var spoiled_names: Array[String] = []
 	var changed := false
 	var state_changed := false
@@ -1283,7 +1329,10 @@ static func _decay_tabletop_and_picnic_dishes(
 				state_changed = state_changed or bool(d_res["state_changed"])
 				if bool(d_res["spoiled"]):
 					r_items.remove_at(i)
-					spoiled_cnt += 1
+					if _is_harbor_gift_meta(md):
+						spoiled_gift += 1
+					else:
+						spoiled_normal += 1
 					var nm := db.get_item_name(iid)
 					if not spoiled_names.has(nm):
 						spoiled_names.append(nm)
@@ -1325,7 +1374,10 @@ static func _decay_tabletop_and_picnic_dishes(
 					state_changed = state_changed or bool(dr["state_changed"])
 					if bool(dr["spoiled"]):
 						dishes.remove_at(di)
-						spoiled_cnt += 1
+						if _is_harbor_gift_meta(dmd):
+							spoiled_gift += 1
+						else:
+							spoiled_normal += 1
 						var dnm := db.get_item_name(diid)
 						if not spoiled_names.has(dnm):
 							spoiled_names.append(dnm)
@@ -1351,7 +1403,10 @@ static func _decay_tabletop_and_picnic_dishes(
 				state_changed = state_changed or bool(pr["state_changed"])
 				if bool(pr["spoiled"]):
 					remove_pids.append(String(pid_k))
-					spoiled_cnt += 1
+					if _is_harbor_gift_meta(pmd):
+						spoiled_gift += 1
+					else:
+						spoiled_normal += 1
 					var pnm := db.get_item_name(piid)
 					if not spoiled_names.has(pnm):
 						spoiled_names.append(pnm)
@@ -1364,10 +1419,14 @@ static func _decay_tabletop_and_picnic_dishes(
 			else:
 				pls.erase(rpid)
 
-	var overflow := _deposit_spoiled_safely(storage_arr, spoiled_cnt, storage_cap, overflow_arr) if spoiled_cnt > 0 else 0
+	var overflow := 0
+	if spoiled_normal > 0:
+		overflow += _deposit_spoiled_safely(storage_arr, spoiled_normal, storage_cap, overflow_arr, {})
+	if spoiled_gift > 0:
+		overflow += _deposit_spoiled_safely(storage_arr, spoiled_gift, storage_cap, overflow_arr, {"harbor_gift": true, "sell_price_override": 0})
 	return {
 		"changed": changed,
-		"spoiled_count": spoiled_cnt,
+		"spoiled_count": spoiled_normal + spoiled_gift,
 		"spoiled_names": spoiled_names,
 		"state_changed": state_changed,
 		"overflow_count": overflow,
@@ -1375,7 +1434,8 @@ static func _decay_tabletop_and_picnic_dishes(
 
 
 static func _decay_pocket_slots(pockets: Variant, step_sec: int, db: IsleContentDBScript) -> Dictionary:
-	var spoiled_to_add := 0
+	var spoiled_normal := 0
+	var spoiled_gift := 0
 	var spoiled_names: Array[String] = []
 	var changed := false
 	var state_changed := false
@@ -1401,7 +1461,10 @@ static func _decay_pocket_slots(pockets: Variant, step_sec: int, db: IsleContent
 				alive.append(next_u)
 		changed = true
 		if spo_here > 0:
-			spoiled_to_add += spo_here
+			if _is_harbor_gift_meta(cur_md):
+				spoiled_gift += spo_here
+			else:
+				spoiled_normal += spo_here
 			var nm := db.get_item_name(iid)
 			if not spoiled_names.has(nm):
 				spoiled_names.append(nm)
@@ -1422,19 +1485,22 @@ static func _decay_pocket_slots(pockets: Variant, step_sec: int, db: IsleContent
 			upd["meta"] = md
 			pockets.slots[i] = upd
 	var overflow := 0
-	if spoiled_to_add > 0:
-		overflow = _add_spoiled_to_pockets(pockets, spoiled_to_add)
-	return {"changed": changed, "spoiled_count": spoiled_to_add, "spoiled_names": spoiled_names, "state_changed": state_changed, "overflow_count": overflow}
+	if spoiled_normal > 0:
+		overflow += _add_spoiled_to_pockets(pockets, spoiled_normal, {})
+	if spoiled_gift > 0:
+		overflow += _add_spoiled_to_pockets(pockets, spoiled_gift, {"harbor_gift": true, "sell_price_override": 0})
+	return {"changed": changed, "spoiled_count": spoiled_normal + spoiled_gift, "spoiled_names": spoiled_names, "state_changed": state_changed, "overflow_count": overflow}
 
 
-static func _add_spoiled_to_pockets(pockets: Variant, qty: int) -> int:
+static func _add_spoiled_to_pockets(pockets: Variant, qty: int, spoiled_meta: Dictionary = {}) -> int:
 	var rem := qty
-	# First merge into existing spoiled_food stacks, then empty slots
+	var want_gift := _is_harbor_gift_meta(spoiled_meta)
+	# First merge into existing compatible spoiled_food stacks, then empty slots
 	for i in range(pockets.slots.size()):
 		if rem <= 0:
 			break
 		var sd := pockets.slots[i] as Dictionary
-		if not sd.is_empty() and String(sd.get("id", "")) == "spoiled_food":
+		if not sd.is_empty() and String(sd.get("id", "")) == "spoiled_food" and _is_harbor_gift_meta(sd.get("meta", {})) == want_gift:
 			var cur := int(sd.get("qty", 0))
 			var room := maxi(0, 10 - cur)
 			var add_n := mini(rem, room)
@@ -1447,7 +1513,7 @@ static func _add_spoiled_to_pockets(pockets: Variant, qty: int) -> int:
 			break
 		if (pockets.slots[i] as Dictionary).is_empty():
 			var add_n := mini(rem, 10)
-			pockets.slots[i] = {"id": "spoiled_food", "qty": add_n, "durability": 0, "variant": "", "meta": {}}
+			pockets.slots[i] = {"id": "spoiled_food", "qty": add_n, "durability": 0, "variant": "", "meta": spoiled_meta.duplicate(true)}
 			rem -= add_n
 	return rem
 
@@ -1461,7 +1527,8 @@ static func _decay_item_list(
 	overflow_arr: Variant = null,
 	tier_steps: Dictionary = {}
 ) -> Dictionary:
-	var spoiled_to_add := 0
+	var spoiled_normal := 0
+	var spoiled_gift := 0
 	var spoiled_names: Array[String] = []
 	var changed := false
 	var state_changed := false
@@ -1496,7 +1563,10 @@ static func _decay_item_list(
 				alive.append(next_u)
 		changed = true
 		if spo_here > 0:
-			spoiled_to_add += spo_here
+			if _is_harbor_gift_meta(cur_md):
+				spoiled_gift += spo_here
+			else:
+				spoiled_normal += spo_here
 			var nm := db.get_item_name(iid)
 			if not spoiled_names.has(nm):
 				spoiled_names.append(nm)
@@ -1515,44 +1585,8 @@ static func _decay_item_list(
 			upd["meta"] = md
 			arr[i] = upd
 	var overflow_count := 0
-	if spoiled_to_add > 0:
-		var rem := spoiled_to_add
-		# 1. Merge into existing spoiled_food stacks up to 10 first
-		for i in range(arr.size()):
-			if rem <= 0:
-				break
-			var st := arr[i] as Dictionary
-			if String(st.get("id", "")) == "spoiled_food":
-				var cur := int(st.get("qty", 0))
-				var add_n := mini(rem, maxi(0, 10 - cur))
-				if add_n > 0:
-					st["qty"] = cur + add_n
-					arr[i] = st
-					rem -= add_n
-		# 2. Append new spoiled_food slots strictly respecting max_slots cap
-		while rem > 0 and (max_slots <= 0 or arr.size() < max_slots):
-			var chunk := mini(rem, 10)
-			arr.append({"id": "spoiled_food", "qty": chunk, "durability": 0, "variant": "", "meta": {}})
-			rem -= chunk
-		# 3. Overflow safely without EVER exceeding max_slots!
-		if rem > 0:
-			if overflow_arr is Array:
-				var ov := overflow_arr as Array
-				for oi in range(ov.size()):
-					if rem <= 0:
-						break
-					var ost := ov[oi] as Dictionary
-					if String(ost.get("id", "")) == "spoiled_food":
-						var ocur := int(ost.get("qty", 0))
-						var oadd := mini(rem, maxi(0, 10 - ocur))
-						if oadd > 0:
-							ost["qty"] = ocur + oadd
-							ov[oi] = ost
-							rem -= oadd
-				while rem > 0:
-					var ochunk := mini(rem, 10)
-					ov.append({"id": "spoiled_food", "qty": ochunk, "durability": 0, "variant": "", "meta": {}})
-					rem -= ochunk
-			else:
-				overflow_count = rem
-	return {"changed": changed, "spoiled_count": spoiled_to_add, "spoiled_names": spoiled_names, "state_changed": state_changed, "overflow_count": overflow_count}
+	if spoiled_normal > 0:
+		overflow_count += _deposit_spoiled_safely(arr, spoiled_normal, max_slots, overflow_arr, {})
+	if spoiled_gift > 0:
+		overflow_count += _deposit_spoiled_safely(arr, spoiled_gift, max_slots, overflow_arr, {"harbor_gift": true, "sell_price_override": 0})
+	return {"changed": changed, "spoiled_count": spoiled_normal + spoiled_gift, "spoiled_names": spoiled_names, "state_changed": state_changed, "overflow_count": overflow_count}

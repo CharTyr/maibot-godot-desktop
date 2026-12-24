@@ -24,7 +24,7 @@ var last_report: Dictionary = {}
 var _import_errors: Array[String] = []
 
 
-func reset_fresh() -> void:
+func reset_fresh(_seed: int = 0) -> void:
 	last_scored_week_id = -1
 	last_score = 0
 	best_score = 0
@@ -62,6 +62,8 @@ func settle_sunday_if_due(
 
 func validate_state() -> Array[String]:
 	var errs: Array[String] = _import_errors.duplicate()
+	if last_scored_week_id < -1:
+		errs.append("invalid_last_scored_week_id")
 	if last_score < 0 or best_score < 0 or best_score < last_score:
 		errs.append("invalid_hha_score")
 	if not (last_rank in ["", "B", "A", "S"]):
@@ -74,7 +76,27 @@ func validate_state() -> Array[String]:
 			if awarded_tiers[i] != expected_tid:
 				errs.append("non_contiguous_trophy_tier_at_%d_got_%s_expected_%s" % [i, awarded_tiers[i], expected_tid])
 				break
+		if not awarded_tiers.is_empty():
+			var top_min := int(TROPHY_TIERS[awarded_tiers.size() - 1]["min_score"])
+			if best_score < top_min:
+				errs.append("trophy_tier_exceeds_best_score")
 	return errs
+
+
+func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
+	if not d.has(key):
+		return default_val
+	var raw: Variant = d[key]
+	if raw is int:
+		return int(raw)
+	if raw is float:
+		var fv := float(raw)
+		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+			_import_errors.append("non_integer_%s" % key)
+			return default_val
+		return int(fv)
+	_import_errors.append("invalid_type_%s" % key)
+	return default_val
 
 
 func to_dict() -> Dictionary:
@@ -88,16 +110,25 @@ func to_dict() -> Dictionary:
 
 
 func from_dict(d: Dictionary) -> void:
-	reset_fresh()
+	reset_fresh(0)
 	if d.is_empty():
 		return
-	last_scored_week_id = int(d.get("last_scored_week_id", -1))
-	last_score = int(d.get("last_score", 0))
-	best_score = int(d.get("best_score", last_score))
-	last_rank = String(d.get("last_rank", ""))
-	var at_v: Variant = d.get("awarded_tiers", [])
-	if at_v is Array:
-		for tv in (at_v as Array):
-			awarded_tiers.append(String(tv))
-	else:
-		_import_errors.append("invalid_awarded_tiers_type")
+	last_scored_week_id = _read_strict_int(d, "last_scored_week_id", -1)
+	last_score = _read_strict_int(d, "last_score", 0)
+	best_score = _read_strict_int(d, "best_score", last_score)
+	if d.has("last_rank"):
+		var lr_v: Variant = d["last_rank"]
+		if lr_v is String:
+			last_rank = String(lr_v)
+		else:
+			_import_errors.append("invalid_last_rank_type")
+	if d.has("awarded_tiers"):
+		var at_v: Variant = d["awarded_tiers"]
+		if at_v is Array:
+			for tv in (at_v as Array):
+				if tv is String:
+					awarded_tiers.append(String(tv))
+				else:
+					_import_errors.append("invalid_awarded_tier_entry")
+		else:
+			_import_errors.append("invalid_awarded_tiers_type")

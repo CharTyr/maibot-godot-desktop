@@ -18,24 +18,60 @@ public sealed class MaiBotHostClient : IDisposable
 {
 	private const string AuthCheckPath = "api/webui/auth/check";
 	private const string SessionCookiePrefix = "maibot_host_session_";
+	internal const int MaxResponseBytes = 4 * 1024 * 1024;
 	private readonly HttpClient _http;
 	private readonly CookieContainer _cookies = new();
 
 	public Uri Address { get; }
 
-	public MaiBotHostClient(string address)
+	public MaiBotHostClient(string address) : this(address, null)
 	{
-		if (!Uri.TryCreate(address.Trim(), UriKind.Absolute, out var uri) ||
+	}
+
+	internal MaiBotHostClient(string address, HttpMessageHandler? handler)
+	{
+		if (string.IsNullOrWhiteSpace(address) ||
+			!Uri.TryCreate(address.Trim(), UriKind.Absolute, out var uri) ||
 			uri.Scheme is not ("http" or "https") || uri.Host.Length == 0 ||
 			uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
 			throw new ArgumentException("请输入有效的 WebUI 地址，例如 http://127.0.0.1:8001");
 
+		if (uri.Scheme == Uri.UriSchemeHttp && !IsLoopbackHost(uri))
+			throw new ArgumentException("非本机地址必须使用 https://，仅 127.0.0.1、localhost 或 ::1 允许使用 http://");
+
 		Address = new Uri(uri.AbsoluteUri.TrimEnd('/') + "/");
-		_http = new HttpClient(new HttpClientHandler { CookieContainer = _cookies, AllowAutoRedirect = false })
+		var messageHandler = handler ?? new HttpClientHandler
+		{
+			CookieContainer = _cookies,
+			AllowAutoRedirect = false
+		};
+		_http = new HttpClient(messageHandler, disposeHandler: handler is null)
 		{
 			BaseAddress = Address,
-			Timeout = TimeSpan.FromSeconds(20)
+			Timeout = TimeSpan.FromSeconds(20),
+			MaxResponseContentBufferSize = MaxResponseBytes
 		};
+	}
+
+	internal static bool IsLoopbackHost(Uri uri)
+	{
+		var host = uri.DnsSafeHost;
+		if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+			return true;
+		return IPAddress.TryParse(host, out var ip) &&
+			(ip.Equals(IPAddress.Loopback) || ip.Equals(IPAddress.IPv6Loopback));
+	}
+
+	internal static bool IsValidConnectionId(string? value)
+	{
+		if (string.IsNullOrEmpty(value) || value.Length > 128)
+			return false;
+		foreach (var ch in value)
+		{
+			if (ch is < '\x21' or > '\x7E')
+				return false;
+		}
+		return true;
 	}
 
 	public WebUiSessionCookie? GetSessionCookie()
@@ -52,7 +88,7 @@ public sealed class MaiBotHostClient : IDisposable
 
 	public bool TryRestoreSessionCookie(WebUiSessionCookie session)
 	{
-		if (session.Name?.StartsWith(SessionCookiePrefix, StringComparison.Ordinal) != true ||
+		if (session is null || session.Name?.StartsWith(SessionCookiePrefix, StringComparison.Ordinal) != true ||
 			string.IsNullOrEmpty(session.Value) || session.ExpiresAt <= DateTimeOffset.UtcNow ||
 			(session.Secure && Address.Scheme != Uri.UriSchemeHttps))
 			return false;
@@ -91,9 +127,14 @@ public sealed class MaiBotHostClient : IDisposable
 
 		var result = await RequestAsync(HttpMethod.Get, "api/host/bots", null, null, cancellationToken)
 			.ConfigureAwait(false);
+		if (!result.TryGetProperty("bots", out var botsElement) || botsElement.ValueKind != JsonValueKind.Array)
+			throw new InvalidDataException("宿主返回的 Bot 列表格式无效");
+
 		var bots = new List<BotInstance>();
-		foreach (var row in result.GetProperty("bots").EnumerateArray())
+		foreach (var row in botsElement.EnumerateArray())
 		{
+			if (row.ValueKind != JsonValueKind.Object)
+				throw new InvalidDataException("宿主返回了无效的 Bot 数据");
 			var id = StringField(row, "bot_id");
 			if (!Guid.TryParseExact(id, "N", out _))
 				throw new InvalidDataException("宿主返回了无效的 Bot ID");
@@ -106,7 +147,7 @@ public sealed class MaiBotHostClient : IDisposable
 
 	internal Uri GetSocketAddress(string path) => new UriBuilder(new Uri(Address, path))
 	{
-		Scheme = Address.Scheme == "https" ? "wss" : "ws",
+		Scheme = Address.Scheme == Uri.UriSchemeHttps ? "wss" : "ws",
 		Port = Address.IsDefaultPort ? -1 : Address.Port
 	}.Uri;
 
@@ -117,31 +158,82 @@ public sealed class MaiBotHostClient : IDisposable
 		if (payload is not null)
 			request.Content = JsonContent.Create(payload);
 		if (connectionId is not null)
+		{
+			if (!IsValidConnectionId(connectionId))
+				throw new ArgumentException("无效的桌宠连接 ID", nameof(connectionId));
 			request.Headers.Add("X-Desktop-Pet-Connection", connectionId);
-		using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+		}
+		using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+			.ConfigureAwait(false);
 		if (response.StatusCode == HttpStatusCode.Unauthorized)
 			throw new UnauthorizedAccessException("WebUI 会话已过期，请重新登录");
 		if (!response.IsSuccessStatusCode)
 		{
 			var detail = $"MaiBot 返回 HTTP {(int)response.StatusCode}";
-			if (response.Content.Headers.ContentType?.MediaType == "application/json")
+			if (string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json",
+				StringComparison.OrdinalIgnoreCase))
 			{
-				using var error = await JsonDocument.ParseAsync(
-					await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false),
-					cancellationToken: cancellationToken).ConfigureAwait(false);
-				var message = StringField(error.RootElement, "detail");
-				if (message.Length > 0)
-					detail = message;
+				var errorBytes = await ReadBoundedAsync(response.Content, MaxResponseBytes, cancellationToken)
+					.ConfigureAwait(false);
+				if (errorBytes.Length > 0)
+				{
+					try
+					{
+						using var error = JsonDocument.Parse(errorBytes);
+						var message = StringField(error.RootElement, "detail");
+						if (message.Length > 0)
+							detail = message;
+					}
+					catch (JsonException)
+					{
+						// Keep default status detail when error body is empty or malformed JSON.
+					}
+				}
 			}
 			throw new HttpRequestException(detail, null, response.StatusCode);
 		}
 
-		using var data = await JsonDocument.ParseAsync(
-			await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false),
-			cancellationToken: cancellationToken).ConfigureAwait(false);
-		if (data.RootElement.ValueKind != JsonValueKind.Object)
-			throw new InvalidDataException("MaiBot 返回了无效的响应");
-		return data.RootElement.Clone();
+		var payloadBytes = await ReadBoundedAsync(response.Content, MaxResponseBytes, cancellationToken)
+			.ConfigureAwait(false);
+		if (payloadBytes.Length == 0)
+			throw new InvalidDataException("MaiBot 返回了空响应");
+		try
+		{
+			using var data = JsonDocument.Parse(payloadBytes);
+			if (data.RootElement.ValueKind != JsonValueKind.Object)
+				throw new InvalidDataException("MaiBot 返回了无效的响应");
+			return data.RootElement.Clone();
+		}
+		catch (JsonException exception)
+		{
+			throw new InvalidDataException("MaiBot 返回了无效的 JSON 响应", exception);
+		}
+	}
+
+	private static async Task<byte[]> ReadBoundedAsync(HttpContent content, int maxBytes,
+		CancellationToken cancellationToken)
+	{
+		if (content.Headers.ContentLength is { } contentLength && contentLength > maxBytes)
+			throw new InvalidDataException($"MaiBot 响应体超出 {maxBytes} 字节大小限制");
+
+		await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+		var initialCapacity = content.Headers.ContentLength is > 0 and <= 65536
+			? (int)content.Headers.ContentLength.Value
+			: 0;
+		using var buffer = new MemoryStream(initialCapacity);
+		var chunk = new byte[16 * 1024];
+		var total = 0;
+		while (true)
+		{
+			var read = await stream.ReadAsync(chunk.AsMemory(), cancellationToken).ConfigureAwait(false);
+			if (read == 0)
+				break;
+			total += read;
+			if (total > maxBytes)
+				throw new InvalidDataException($"MaiBot 响应体超出 {maxBytes} 字节大小限制");
+			buffer.Write(chunk, 0, read);
+		}
+		return buffer.ToArray();
 	}
 
 	internal static string StringField(JsonElement element, string name) =>
@@ -149,7 +241,8 @@ public sealed class MaiBotHostClient : IDisposable
 		value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
 
 	internal static bool IsTrue(JsonElement element, string name) =>
-		element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+		element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) &&
+		value.ValueKind == JsonValueKind.True;
 
 	public void Dispose() => _http.Dispose();
 }

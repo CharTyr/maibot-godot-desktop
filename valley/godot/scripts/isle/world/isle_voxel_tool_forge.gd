@@ -31,6 +31,29 @@ const VOXEL_TOOL_IDS: PackedStringArray = [
 ]
 
 static var _palette_ramps_cache: Dictionary = {}
+static var _tool_cache: Dictionary = {}
+static var _static_voxel_mat: ShaderMaterial = null
+const MAX_TOOL_CACHE: int = 128
+
+const _HAND_POSE_SPECS: Dictionary = {
+	"rod": {"mode": "rod", "rot_deg": Vector3(-6.0, 38.0, 14.0), "grip_nudge_v": Vector3(0.0, 0.0, 0.2)},
+	"watering_can": {"mode": "hang", "rot_deg": Vector3(4.0, 48.0, 0.0), "grip_nudge_v": Vector3(0.4, -0.3, 0.4)},
+	"gift_sack": {"mode": "hang", "rot_deg": Vector3(0.0, 20.0, 0.0), "grip_nudge_v": Vector3(0.5, -0.3, 0.3)},
+	"spring_lantern_hand": {"mode": "hang", "rot_deg": Vector3(6.0, 52.0, 0.0), "grip_nudge_v": Vector3(0.3, 0.2, 0.4)},
+	"bug_net": {"mode": "carry", "rot_deg": Vector3(14.0, 34.0, 26.0), "grip_nudge_v": Vector3(0.2, 0.0, 0.2)},
+	"camp_axe": {"mode": "carry", "rot_deg": Vector3(14.0, 58.0, 24.0), "grip_nudge_v": Vector3(0.2, 0.0, 0.2)},
+	"shovel": {"mode": "carry", "rot_deg": Vector3(14.0, 26.0, 24.0), "grip_nudge_v": Vector3(0.2, 0.0, 0.2)},
+	"vault_pole": {"mode": "carry", "rot_deg": Vector3(12.0, 18.0, 20.0), "grip_nudge_v": Vector3(0.3, 0.0, 0.2)},
+	"ladder": {"mode": "carry", "rot_deg": Vector3(8.0, 22.0, 14.0), "grip_nudge_v": Vector3(1.0, 0.0, 0.2)},
+	"umbrella": {"mode": "umbrella", "rot_deg": Vector3(-13.5, 0.0, -4.4), "grip_nudge_v": Vector3(0.30, 0.20, 0.35)},
+	"wand_small": {"mode": "carry", "rot_deg": Vector3(12.0, 12.0, 24.0), "grip_nudge_v": Vector3(0.2, 0.0, 0.2)},
+	"default": {"mode": "carry", "rot_deg": Vector3(14.0, 24.0, 22.0), "grip_nudge_v": Vector3.ZERO},
+}
+
+
+static func clear_cache() -> void:
+	_tool_cache.clear()
+	_static_voxel_mat = null
 
 
 class VoxelMeshBuilder extends RefCounted:
@@ -164,12 +187,18 @@ class VoxelMeshBuilder extends RefCounted:
 			emit_tri(ring_t[0], ring_t[i + 1], ring_t[i], Vector3.UP, c_top)
 			emit_tri(ring_b[0], ring_b[i], ring_b[i + 1], Vector3.DOWN, c_bot)
 
+	func commit_mesh() -> ArrayMesh:
+		if not has_verts:
+			return null
+		st.index()
+		return st.commit()
+
 	func commit_to(parent: Node3D, mat: Material, title: String) -> MeshInstance3D:
 		if not has_verts:
 			return null
 		var mi := MeshInstance3D.new()
 		mi.name = title
-		mi.mesh = st.commit()
+		mi.mesh = commit_mesh()
 		mi.material_override = mat
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		parent.add_child(mi)
@@ -189,6 +218,12 @@ static func _make_voxel_mat() -> ShaderMaterial:
 	return mat
 
 
+static func _get_static_voxel_mat() -> ShaderMaterial:
+	if _static_voxel_mat == null:
+		_static_voxel_mat = _make_voxel_mat()
+	return _static_voxel_mat
+
+
 static func sync_tool_shader(
 	tool_root: Node3D,
 	rig_world_origin: Vector3,
@@ -201,14 +236,26 @@ static func sync_tool_shader(
 	if tool_root == null or not is_instance_valid(tool_root):
 		return
 	var mat := tool_root.get_meta("voxel_tool_mat", null) as ShaderMaterial
-	if mat == null:
+	if mat == null or mat == _static_voxel_mat:
 		return
-	mat.set_shader_parameter("rig_world_origin", rig_world_origin)
-	mat.set_shader_parameter("night_ambient_floor", night_ambient_floor)
-	mat.set_shader_parameter("snap_to_pixel_grid", snap_to_pixel_grid)
-	mat.set_shader_parameter("swim_waterline_uv", swim_waterline_uv)
-	mat.set_shader_parameter("swim_waterline_world_y", swim_waterline_world_y)
-	mat.set_shader_parameter("swim_submerge_mix", swim_submerge_mix)
+	if not tool_root.has_meta("_sh_orig") or (tool_root.get_meta("_sh_orig") as Vector3).distance_squared_to(rig_world_origin) > 1e-8:
+		mat.set_shader_parameter("rig_world_origin", rig_world_origin)
+		tool_root.set_meta("_sh_orig", rig_world_origin)
+	if not tool_root.has_meta("_sh_nf") or not (tool_root.get_meta("_sh_nf") as Color).is_equal_approx(night_ambient_floor):
+		mat.set_shader_parameter("night_ambient_floor", night_ambient_floor)
+		tool_root.set_meta("_sh_nf", night_ambient_floor)
+	if not tool_root.has_meta("_sh_snap") or bool(tool_root.get_meta("_sh_snap")) != snap_to_pixel_grid:
+		mat.set_shader_parameter("snap_to_pixel_grid", snap_to_pixel_grid)
+		tool_root.set_meta("_sh_snap", snap_to_pixel_grid)
+	if not tool_root.has_meta("_sh_sw_uv") or absf(float(tool_root.get_meta("_sh_sw_uv")) - swim_waterline_uv) > 1e-4:
+		mat.set_shader_parameter("swim_waterline_uv", swim_waterline_uv)
+		tool_root.set_meta("_sh_sw_uv", swim_waterline_uv)
+	if not tool_root.has_meta("_sh_sw_y") or absf(float(tool_root.get_meta("_sh_sw_y")) - swim_waterline_world_y) > 1e-4:
+		mat.set_shader_parameter("swim_waterline_world_y", swim_waterline_world_y)
+		tool_root.set_meta("_sh_sw_y", swim_waterline_world_y)
+	if not tool_root.has_meta("_sh_sw_mix") or absf(float(tool_root.get_meta("_sh_sw_mix")) - swim_submerge_mix) > 1e-4:
+		mat.set_shader_parameter("swim_submerge_mix", swim_submerge_mix)
+		tool_root.set_meta("_sh_sw_mix", swim_submerge_mix)
 
 
 static func _paint_ramp_triad(paint_ramp: String, def_hi: Color, def_mid: Color, def_dk: Color) -> Array[Color]:
@@ -229,43 +276,30 @@ static func _paint_ramp_triad(paint_ramp: String, def_hi: Color, def_mid: Color,
 
 
 static func get_hand_pose_spec(prop_id: String) -> Dictionary:
-	## Per-tool hand-attachment posture specification used by ValleyResidentActor:
-	##   mode:
-	##     "carry" -> origin pinned to 3D voxel fist; shaft held proudly upward & leaned outward
-	##                away from head/hair so the FULL silhouette reads clearly in front, side & back views!
-	##     "hang"  -> origin pinned to 3D voxel fist; stays gravity-upright aligned to character yaw
-	##                (watering cans, gift sack, spring lantern)
-	##     "rod"   -> origin pinned to 3D voxel fist; high arched carry in idle/walk + water-aimed fishing choreography
-	##   rot_deg: (pitch_fwd_deg, yaw_side_deg, roll_outward_deg)
-	##            Note: positive roll_outward_deg leans +Y outward away from character's torso/head!
 	var pid := prop_id.strip_edges().to_lower()
 	if pid.begins_with("fishing_rod"):
-		return {"mode": "rod", "rot_deg": Vector3(-6.0, 38.0, 14.0), "grip_nudge_v": Vector3(0.0, 0.0, 0.2)}
+		return _HAND_POSE_SPECS["rod"] as Dictionary
 	if pid.begins_with("watering_can"):
-		return {"mode": "hang", "rot_deg": Vector3(4.0, 48.0, 0.0), "grip_nudge_v": Vector3(0.4, -0.3, 0.4)}
+		return _HAND_POSE_SPECS["watering_can"] as Dictionary
 	if pid == "gift_sack":
-		return {"mode": "hang", "rot_deg": Vector3(0.0, 20.0, 0.0), "grip_nudge_v": Vector3(0.5, -0.3, 0.3)}
+		return _HAND_POSE_SPECS["gift_sack"] as Dictionary
 	if pid == "spring_lantern_hand":
-		return {"mode": "hang", "rot_deg": Vector3(6.0, 52.0, 0.0), "grip_nudge_v": Vector3(0.3, 0.2, 0.4)}
+		return _HAND_POSE_SPECS["spring_lantern_hand"] as Dictionary
 	if pid.begins_with("bug_net"):
-		return {"mode": "carry", "rot_deg": Vector3(14.0, 34.0, 26.0), "grip_nudge_v": Vector3(0.2, 0.0, 0.2)}
+		return _HAND_POSE_SPECS["bug_net"] as Dictionary
 	if pid.begins_with("camp_axe"):
-		return {"mode": "carry", "rot_deg": Vector3(14.0, 58.0, 24.0), "grip_nudge_v": Vector3(0.2, 0.0, 0.2)}
+		return _HAND_POSE_SPECS["camp_axe"] as Dictionary
 	if pid.begins_with("shovel"):
-		return {"mode": "carry", "rot_deg": Vector3(14.0, 26.0, 24.0), "grip_nudge_v": Vector3(0.2, 0.0, 0.2)}
+		return _HAND_POSE_SPECS["shovel"] as Dictionary
 	if pid == "vault_pole":
-		return {"mode": "carry", "rot_deg": Vector3(12.0, 18.0, 20.0), "grip_nudge_v": Vector3(0.3, 0.0, 0.2)}
+		return _HAND_POSE_SPECS["vault_pole"] as Dictionary
 	if pid == "ladder":
-		return {"mode": "carry", "rot_deg": Vector3(8.0, 22.0, 14.0), "grip_nudge_v": Vector3(1.0, 0.0, 0.2)}
+		return _HAND_POSE_SPECS["ladder"] as Dictionary
 	if pid in ["umbrella", "rain_umbrella"]:
-		# Dedicated 3D umbrella shelter posture:
-		# - Origin locked inside the raised 3D voxel fist with curved walnut J-hook hanging below the palm
-		# - Tilts backward (-13.5 deg) over the crown & slightly inward (-2.8 deg) so the plump 8-rib dome
-		#   frames the face, beret & tall ahoge with generous headroom across all 360 deg facings!
-		return {"mode": "umbrella", "rot_deg": Vector3(-13.5, 0.0, -4.4), "grip_nudge_v": Vector3(0.30, 0.20, 0.35)}
+		return _HAND_POSE_SPECS["umbrella"] as Dictionary
 	if pid in ["star_wand", "glow_lightstick", "pinwheel", "uchiwa_fan"]:
-		return {"mode": "carry", "rot_deg": Vector3(12.0, 12.0, 24.0), "grip_nudge_v": Vector3(0.2, 0.0, 0.2)}
-	return {"mode": "carry", "rot_deg": Vector3(14.0, 24.0, 22.0), "grip_nudge_v": Vector3.ZERO}
+		return _HAND_POSE_SPECS["wand_small"] as Dictionary
+	return _HAND_POSE_SPECS["default"] as Dictionary
 
 
 static func _ensure_palette_ramps() -> void:
@@ -302,19 +336,34 @@ static func _get_palette_ramp_5(ramp_name: String) -> Dictionary:
 	return _palette_ramps_cache["fabric_coral"] as Dictionary
 
 
-static func build_voxel_tool(prop_id: String, paint_ramp: String = "", hand_side: int = 1) -> Node3D:
-	var pid := prop_id.strip_edges().to_lower()
-	if not has_voxel_tool(pid):
-		return null
+static func _tool_cache_key(pid: String, paint_ramp: String, hand_side: int) -> String:
+	var uses_paint := (pid in ["fishing_rod", "bug_net", "camp_axe_iron", "shovel", "watering_can", "vault_pole", "umbrella", "rain_umbrella"])
+	var p_key := paint_ramp.strip_edges().to_lower() if uses_paint else ""
+	var uses_hand := (pid in ["umbrella", "rain_umbrella", "ladder", "fishing_rod", "fishing_rod_golden"])
+	var h_key := (1 if hand_side >= 0 else -1) if uses_hand else 0
+	return "%s|%s|%d" % [pid, p_key, h_key]
 
-	var root := Node3D.new()
-	root.name = "VoxelTool_%s" % pid
-	var mat := _make_voxel_mat()
+
+static func _build_cached_tool_data(pid: String, paint_ramp: String, hand_side: int) -> Dictionary:
+	var ckey := _tool_cache_key(pid, paint_ramp, hand_side)
+	if _tool_cache.has(ckey):
+		return _tool_cache[ckey] as Dictionary
+
 	var b := VoxelMeshBuilder.new()
-
+	var data: Dictionary = {
+		"main_mesh": null,
+		"sub_node_name": "",
+		"sub_mesh_name": "",
+		"sub_pos": Vector3.ZERO,
+		"sub_mesh": null,
+		"anchor_name": "",
+		"anchor_pos": Vector3.ZERO,
+		"emissive_glow": false,
+		"light": {},
+	}
 	match pid:
 		"fishing_rod_flimsy", "fishing_rod", "fishing_rod_golden":
-			_build_fishing_rod(root, b, mat, pid, paint_ramp)
+			_build_fishing_rod_data(data, b, pid, paint_ramp, hand_side)
 		"bug_net_flimsy", "bug_net", "bug_net_golden":
 			_build_bug_net(b, pid, paint_ramp)
 		"camp_axe_flimsy", "camp_axe_stone", "camp_axe_iron", "camp_axe_golden":
@@ -322,19 +371,19 @@ static func build_voxel_tool(prop_id: String, paint_ramp: String = "", hand_side
 		"shovel_flimsy", "shovel", "shovel_golden":
 			_build_shovel(b, pid, paint_ramp)
 		"watering_can_flimsy", "watering_can", "watering_can_golden":
-			_build_watering_can(root, b, pid, paint_ramp)
+			_build_watering_can_data(data, b, pid, paint_ramp)
 		"vault_pole":
 			_build_vault_pole(b, paint_ramp)
 		"ladder":
-			_build_ladder(b)
+			_build_ladder(b, hand_side)
 		"star_wand":
-			_build_star_wand(root, b)
+			_build_star_wand_data(data, b)
 		"spring_lantern_hand":
-			_build_spring_lantern(root, b, mat)
+			_build_spring_lantern_data(data, b)
 		"glow_lightstick":
-			_build_glow_lightstick(root, b)
+			_build_glow_lightstick_data(data, b)
 		"pinwheel":
-			_build_pinwheel(root, b, mat)
+			_build_pinwheel_data(data, b)
 		"uchiwa_fan":
 			_build_uchiwa_fan(b)
 		"gift_sack":
@@ -342,7 +391,77 @@ static func build_voxel_tool(prop_id: String, paint_ramp: String = "", hand_side
 		"umbrella", "rain_umbrella":
 			_build_umbrella(b, paint_ramp, hand_side)
 
-	b.commit_to(root, mat, "ToolVoxelMesh")
+	data["main_mesh"] = b.commit_mesh()
+	if _tool_cache.size() >= MAX_TOOL_CACHE:
+		_tool_cache.erase(_tool_cache.keys()[0])
+	_tool_cache[ckey] = data
+	return data
+
+
+static func build_voxel_tool(
+	prop_id: String,
+	paint_ramp: String = "",
+	hand_side: int = 1,
+	include_light: bool = true,
+	shared_static_mat: bool = false
+) -> Node3D:
+	var pid := prop_id.strip_edges().to_lower()
+	if not has_voxel_tool(pid):
+		return null
+
+	var data: Dictionary = _build_cached_tool_data(pid, paint_ramp, hand_side)
+	var root := Node3D.new()
+	root.name = "VoxelTool_%s" % pid
+	var mat: ShaderMaterial = _get_static_voxel_mat() if shared_static_mat else _make_voxel_mat()
+
+	var main_mesh := data.get("main_mesh", null) as ArrayMesh
+	if main_mesh != null:
+		var mi := MeshInstance3D.new()
+		mi.name = "ToolVoxelMesh"
+		mi.mesh = main_mesh
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		root.add_child(mi)
+
+	var anchor_name := String(data.get("anchor_name", ""))
+	if not anchor_name.is_empty():
+		var anc := Node3D.new()
+		anc.name = anchor_name
+		anc.position = data.get("anchor_pos", Vector3.ZERO) as Vector3
+		root.add_child(anc)
+
+	var sub_node_name := String(data.get("sub_node_name", ""))
+	var sub_node: Node3D = null
+	if not sub_node_name.is_empty():
+		sub_node = Node3D.new()
+		sub_node.name = sub_node_name
+		sub_node.position = data.get("sub_pos", Vector3.ZERO) as Vector3
+		root.add_child(sub_node)
+		var sub_mesh := data.get("sub_mesh", null) as ArrayMesh
+		if sub_mesh != null:
+			var smi := MeshInstance3D.new()
+			smi.name = String(data.get("sub_mesh_name", "SubVoxelMesh"))
+			smi.mesh = sub_mesh
+			smi.material_override = mat
+			smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			sub_node.add_child(smi)
+
+	if bool(data.get("emissive_glow", false)):
+		root.set_meta("emissive_glow", true)
+	var lspec: Dictionary = data.get("light", {}) as Dictionary
+	if not lspec.is_empty() and include_light and RenderingServer.get_current_rendering_method() != "gl_compatibility":
+		var ol := OmniLight3D.new()
+		ol.name = String(lspec.get("name", "ToolGlow"))
+		ol.position = lspec.get("pos", Vector3.ZERO) as Vector3
+		ol.light_color = lspec.get("color", Color("#FFE084")) as Color
+		ol.light_energy = float(lspec.get("energy", 0.65))
+		ol.omni_range = float(lspec.get("range", 3.2))
+		ol.shadow_enabled = false
+		if bool(lspec.get("on_sub", false)) and sub_node != null:
+			sub_node.add_child(ol)
+		else:
+			root.add_child(ol)
+
 	root.set_meta("prop_id", pid)
 	root.set_meta("voxel_tool_3d", true)
 	root.set_meta("voxel_tool_mat", mat)
@@ -354,9 +473,10 @@ static func build_voxel_tool(prop_id: String, paint_ramp: String = "", hand_side
 #    Origin (0, 0, 0) = palm grip! Arches HIGH upward & forward (+Y, +Z) so full arch + bobber
 #    read clearly in front, side & back views AND RodTipAnchor projects > 1.5m out!
 # ==============================================================================
-static func _build_fishing_rod(root: Node3D, b: VoxelMeshBuilder, mat: ShaderMaterial, pid: String, paint_ramp: String) -> void:
+static func _build_fishing_rod_data(data: Dictionary, b: VoxelMeshBuilder, pid: String, paint_ramp: String, hand_side: int = 1) -> void:
 	var is_flimsy := pid.ends_with("_flimsy")
 	var is_golden := pid.ends_with("_golden")
+	var crank_sx: float = 1.0 if hand_side >= 0 else -1.0
 
 	var grip_hi := Color("#C98E54") if is_flimsy else (Color("#D84E48") if is_golden else Color("#BD8248"))
 	var grip_dk := Color("#6E442A") if is_flimsy else (Color("#822A2E") if is_golden else Color("#664028"))
@@ -409,18 +529,14 @@ static func _build_fishing_rod(root: Node3D, b: VoxelMeshBuilder, mat: ShaderMat
 		b.box(Vector3(0.0, 1.8, 2.8), Vector3(1.3, 2.4, 1.3), iron)
 		b.voxel_oct_cyl(Vector3(0.0, -0.2, 3.3), 1.85, 2.2, reel_c)
 		b.box(Vector3(0.0, -0.2, 3.3), Vector3(3.9, 0.9, 1.1), reel_trim)
-		b.box(Vector3(2.4, -0.2, 3.3), Vector3(1.3, 0.9, 0.9), iron)
-		b.box(Vector3(2.8, -1.4, 3.3), Vector3(1.0, 1.6, 1.0), grip_dk)
+		b.box(Vector3(2.4 * crank_sx, -0.2, 3.3), Vector3(1.3, 0.9, 0.9), iron)
+		b.box(Vector3(2.8 * crank_sx, -1.4, 3.3), Vector3(1.0, 1.6, 1.0), grip_dk)
 
-	var tip_anchor := Node3D.new()
-	tip_anchor.name = "RodTipAnchor"
-	tip_anchor.position = tip_v * V
-	root.add_child(tip_anchor)
-
-	var idle_lure := Node3D.new()
-	idle_lure.name = "IdleLure"
-	idle_lure.position = tip_v * V
-	root.add_child(idle_lure)
+	data["anchor_name"] = "RodTipAnchor"
+	data["anchor_pos"] = tip_v * V
+	data["sub_node_name"] = "IdleLure"
+	data["sub_mesh_name"] = "IdleLureMesh"
+	data["sub_pos"] = tip_v * V
 
 	var lb := VoxelMeshBuilder.new()
 	lb.box(Vector3(0.0, -3.6, 0.0), Vector3(0.75, 7.2, 0.75), Color("#DCE6EE"))
@@ -436,7 +552,7 @@ static func _build_fishing_rod(root: Node3D, b: VoxelMeshBuilder, mat: ShaderMat
 		lb.box(Vector3(0.0, -9.1, 0.0), Vector3(2.6, 1.5, 2.6), cream)
 		lb.box(Vector3(0.0, -6.5, 0.0), Vector3(1.5, 0.8, 1.5), coral.lightened(0.14))
 		lb.box(Vector3(0.0, -10.1, 0.0), Vector3(1.5, 0.7, 1.5), cream.darkened(0.10))
-	lb.commit_to(idle_lure, mat, "IdleLureMesh")
+	data["sub_mesh"] = lb.commit_mesh()
 
 
 # ==============================================================================
@@ -615,7 +731,7 @@ static func _build_shovel(b: VoxelMeshBuilder, pid: String, paint_ramp: String) 
 # 5. WATERING CANS (flimsy wood stave / standard sky-blue enamel / golden royal fluted)
 #    Origin (0, 0, 0) = EXACT TOP CARRYING HANDLE GRIP!
 # ==============================================================================
-static func _build_watering_can(root: Node3D, b: VoxelMeshBuilder, pid: String, paint_ramp: String) -> void:
+static func _build_watering_can_data(data: Dictionary, b: VoxelMeshBuilder, pid: String, paint_ramp: String) -> void:
 	var is_flimsy := pid.ends_with("_flimsy")
 	var is_golden := pid.ends_with("_golden")
 
@@ -657,10 +773,8 @@ static func _build_watering_can(root: Node3D, b: VoxelMeshBuilder, pid: String, 
 	b.rbox(spout_p1 + Vector3(0.0, 0.5, 0.6), Vector3(3.0, 3.0, 1.7), Vector3(-36.0, 0.0, 0.0), rose_c)
 	b.rbox(spout_p1 + Vector3(0.0, 1.0, 1.25), Vector3(3.4, 3.4, 0.75), Vector3(-36.0, 0.0, 0.0), rose_face)
 
-	var spout_anchor := Node3D.new()
-	spout_anchor.name = "SpoutTipAnchor"
-	spout_anchor.position = (spout_p1 + Vector3(0.0, 1.2, 1.7)) * V
-	root.add_child(spout_anchor)
+	data["anchor_name"] = "SpoutTipAnchor"
+	data["anchor_pos"] = (spout_p1 + Vector3(0.0, 1.2, 1.7)) * V
 
 
 # ==============================================================================
@@ -687,27 +801,28 @@ static func _build_vault_pole(b: VoxelMeshBuilder, paint_ramp: String) -> void:
 # ==============================================================================
 # 8. LADDER (wide twin cedar rails + 4 open honey-oak rungs + brass rivets)
 # ==============================================================================
-static func _build_ladder(b: VoxelMeshBuilder) -> void:
+static func _build_ladder(b: VoxelMeshBuilder, hand_side: int = 1) -> void:
 	var rail_c := Color("#9E6438")
 	var rail_dk := Color("#6A4026")
 	var rung_c := Color("#D8AA68")
 	var brass := Color("#E2AE36")
+	var out_sx: float = -1.0 if hand_side >= 0 else 1.0
 
-	# Right hand grips inner rail at x=0; outer rail extends outward to x=-6.8 so ladder clears the torso!
-	for rx in [0.0, -6.8]:
+	# Active hand grips inner rail at x=0; outer rail extends outward away from torso!
+	for rx in [0.0, 6.8 * out_sx]:
 		b.box(Vector3(rx, 4.5, 0.0), Vector3(1.5, 21.0, 1.6), rail_c)
 		b.box(Vector3(rx, -6.0, 0.0), Vector3(1.6, 1.0, 1.7), rail_dk)
 		b.box(Vector3(rx, 15.0, 0.0), Vector3(1.6, 1.0, 1.7), rail_dk)
 	for ry in [-3.0, 1.8, 6.6, 11.4]:
-		b.box(Vector3(-3.4, ry, 0.0), Vector3(6.2, 1.25, 1.25), rung_c)
-		b.box(Vector3(0.85, ry, 0.0), Vector3(0.45, 0.85, 0.85), brass)
-		b.box(Vector3(-7.65, ry, 0.0), Vector3(0.45, 0.85, 0.85), brass)
+		b.box(Vector3(3.4 * out_sx, ry, 0.0), Vector3(6.2, 1.25, 1.25), rung_c)
+		b.box(Vector3(-0.85 * out_sx, ry, 0.0), Vector3(0.45, 0.85, 0.85), brass)
+		b.box(Vector3(7.65 * out_sx, ry, 0.0), Vector3(0.45, 0.85, 0.85), brass)
 
 
 # ==============================================================================
 # 9. STAR WAND (mahogany-gold wand + big faceted 3D 5-point golden star + pastel ribbons + glow)
 # ==============================================================================
-static func _build_star_wand(root: Node3D, b: VoxelMeshBuilder) -> void:
+static func _build_star_wand_data(data: Dictionary, b: VoxelMeshBuilder) -> void:
 	var wand_c := Color("#744034")
 	var gold_hi := Color("#FCE88A")
 	var gold_mid := Color("#E8AE2E")
@@ -734,26 +849,23 @@ static func _build_star_wand(root: Node3D, b: VoxelMeshBuilder) -> void:
 	b.rbox(Vector3(-1.5, 6.8, -0.5), Vector3(0.95, 3.8, 0.75), Vector3(8.0, 0.0, -18.0), rib_sky)
 	b.rbox(Vector3(1.5, 6.5, 0.5), Vector3(0.95, 4.2, 0.75), Vector3(-8.0, 0.0, 18.0), rib_lav)
 
-	var star_anchor := Node3D.new()
-	star_anchor.name = "StarTipAnchor"
-	star_anchor.position = sc * V
-	root.add_child(star_anchor)
-
-	var glow := OmniLight3D.new()
-	glow.name = "StarWandGlow"
-	glow.position = sc * V
-	glow.light_color = Color("#FFE084")
-	glow.light_energy = 0.65
-	glow.omni_range = 3.2
-	glow.shadow_enabled = false
-	root.add_child(glow)
-	root.set_meta("emissive_glow", true)
+	data["anchor_name"] = "StarTipAnchor"
+	data["anchor_pos"] = sc * V
+	data["emissive_glow"] = true
+	data["light"] = {
+		"name": "StarWandGlow",
+		"pos": sc * V,
+		"color": Color("#FFE084"),
+		"energy": 0.65,
+		"range": 3.2,
+		"on_sub": false,
+	}
 
 
 # ==============================================================================
 # 10. SPRING FESTIVAL HANDHELD LANTERN
 # ==============================================================================
-static func _build_spring_lantern(root: Node3D, b: VoxelMeshBuilder, mat: ShaderMaterial) -> void:
+static func _build_spring_lantern_data(data: Dictionary, b: VoxelMeshBuilder) -> void:
 	var wood_dk := Color("#663C28")
 	var gold := Color("#E8B234")
 	var red_hi := Color("#EB4E42")
@@ -766,11 +878,6 @@ static func _build_spring_lantern(root: Node3D, b: VoxelMeshBuilder, mat: Shader
 	b.box(Vector3(0.0, -2.0, -1.6), Vector3(1.8, 1.2, 1.2), gold)
 	b.box(Vector3(0.0, 7.6, 8.2), Vector3(1.7, 1.5, 1.9), gold)
 
-	var drop := Node3D.new()
-	drop.name = "LanternDrop"
-	drop.position = Vector3(0.0, 7.2, 8.2) * V
-	root.add_child(drop)
-
 	var lb := VoxelMeshBuilder.new()
 	lb.box(Vector3(0.0, -1.1, 0.0), Vector3(0.6, 2.2, 0.6), gold)
 	lb.box(Vector3(0.0, -2.4, 0.0), Vector3(3.0, 1.0, 3.0), gold)
@@ -781,23 +888,26 @@ static func _build_spring_lantern(root: Node3D, b: VoxelMeshBuilder, mat: Shader
 	lb.box(Vector3(0.0, -7.7, 0.0), Vector3(3.0, 1.0, 3.0), gold)
 	lb.box(Vector3(0.0, -8.8, 0.0), Vector3(1.2, 1.4, 1.2), gold)
 	lb.box(Vector3(0.0, -10.6, 0.0), Vector3(1.5, 2.5, 1.5), red_dk)
-	lb.commit_to(drop, mat, "LanternBodyMesh")
 
-	var light := OmniLight3D.new()
-	light.name = "SpringLanternGlow"
-	light.position = Vector3(0.0, -5.2, 0.0) * V
-	light.light_color = Color("#FFBE68")
-	light.light_energy = 0.85
-	light.omni_range = 4.2
-	light.shadow_enabled = false
-	drop.add_child(light)
-	root.set_meta("emissive_glow", true)
+	data["sub_node_name"] = "LanternDrop"
+	data["sub_mesh_name"] = "LanternBodyMesh"
+	data["sub_pos"] = Vector3(0.0, 7.2, 8.2) * V
+	data["sub_mesh"] = lb.commit_mesh()
+	data["emissive_glow"] = true
+	data["light"] = {
+		"name": "SpringLanternGlow",
+		"pos": Vector3(0.0, -5.2, 0.0) * V,
+		"color": Color("#FFBE68"),
+		"energy": 0.85,
+		"range": 4.2,
+		"on_sub": true,
+	}
 
 
 # ==============================================================================
 # 11. GLOW LIGHTSTICK
 # ==============================================================================
-static func _build_glow_lightstick(root: Node3D, b: VoxelMeshBuilder) -> void:
+static func _build_glow_lightstick_data(data: Dictionary, b: VoxelMeshBuilder) -> void:
 	var grip_c := Color("#464E62")
 	var gold := Color("#E2AE36")
 	var mint_core := Color("#D8FFF0")
@@ -812,21 +922,21 @@ static func _build_glow_lightstick(root: Node3D, b: VoxelMeshBuilder) -> void:
 	b.box(Vector3(0.0, 7.8, 0.0), Vector3(1.3, 8.4, 2.6), mint_core)
 	b.box(Vector3(0.0, 13.1, 0.0), Vector3(2.1, 1.3, 2.1), mint_core)
 
-	var glow := OmniLight3D.new()
-	glow.name = "LightstickGlow"
-	glow.position = Vector3(0.0, 8.0, 0.0) * V
-	glow.light_color = Color("#72F0CC")
-	glow.light_energy = 0.78
-	glow.omni_range = 3.8
-	glow.shadow_enabled = false
-	root.add_child(glow)
-	root.set_meta("emissive_glow", true)
+	data["emissive_glow"] = true
+	data["light"] = {
+		"name": "LightstickGlow",
+		"pos": Vector3(0.0, 8.0, 0.0) * V,
+		"color": Color("#72F0CC"),
+		"energy": 0.78,
+		"range": 3.8,
+		"on_sub": false,
+	}
 
 
 # ==============================================================================
 # 12. PINWHEEL
 # ==============================================================================
-static func _build_pinwheel(root: Node3D, b: VoxelMeshBuilder, mat: ShaderMaterial) -> void:
+static func _build_pinwheel_data(data: Dictionary, b: VoxelMeshBuilder) -> void:
 	var stick_c := Color("#BA864C")
 	var brass := Color("#E2AE36")
 	var blades: Array[Color] = [
@@ -838,12 +948,6 @@ static func _build_pinwheel(root: Node3D, b: VoxelMeshBuilder, mat: ShaderMateri
 	b.box(Vector3(0.0, 4.2, 0.0), Vector3(1.45, 13.6, 1.45), stick_c)
 	b.box(Vector3(0.0, 10.8, 1.1), Vector3(1.7, 1.7, 1.5), brass)
 
-	# Separate rotating sub-node so the 4 origami blades genuinely spin in the breeze & on use!
-	var rotor := Node3D.new()
-	rotor.name = "PinwheelBlades"
-	rotor.position = Vector3(0.0, 10.8, 1.2) * V
-	root.add_child(rotor)
-
 	var rb := VoxelMeshBuilder.new()
 	var dirs: Array[Vector2] = [Vector2(1.0, 1.0), Vector2(-1.0, 1.0), Vector2(-1.0, -1.0), Vector2(1.0, -1.0)]
 	for i in range(4):
@@ -851,7 +955,10 @@ static func _build_pinwheel(root: Node3D, b: VoxelMeshBuilder, mat: ShaderMateri
 		var blade_pos := Vector3(d.x * 2.3, d.y * 2.3, 0.25)
 		rb.rbox(blade_pos, Vector3(3.7, 2.8, 0.8), Vector3(d.y * 14.0, -d.x * 16.0, float(i) * 90.0 + 18.0), blades[i])
 		rb.rbox(Vector3(d.x * 1.2, d.y * 1.2, 0.7), Vector3(1.7, 1.5, 0.7), Vector3(0.0, 0.0, float(i) * 90.0), blades[i].lightened(0.14))
-	rb.commit_to(rotor, mat, "PinwheelBladesMesh")
+	data["sub_node_name"] = "PinwheelBlades"
+	data["sub_mesh_name"] = "PinwheelBladesMesh"
+	data["sub_pos"] = Vector3(0.0, 10.8, 1.2) * V
+	data["sub_mesh"] = rb.commit_mesh()
 
 
 # ==============================================================================

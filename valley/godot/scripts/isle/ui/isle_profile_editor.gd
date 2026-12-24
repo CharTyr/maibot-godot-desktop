@@ -14,7 +14,11 @@ var apply := Key.new("check", "保存档案", "coral", Vector2(96, 28), false, "
 var title := ""
 var card := Rect2()
 var on_save: Callable
+var is_open: bool = false
 
+var _closing: bool = false
+var _discard_armed: bool = false
+var _save_err_hint: String = ""
 var _initial_text: String = ""
 var _ui_tier: int = M.TIER_DESKTOP
 var _header_h: float = 40.0
@@ -33,6 +37,7 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	close_btn.pressed.connect(_request_close)
 	cancel.pressed.connect(_request_close)
 	apply.pressed.connect(_try_save)
@@ -52,6 +57,8 @@ func _ready() -> void:
 
 
 func _on_text_changed() -> void:
+	_discard_armed = false
+	_save_err_hint = ""
 	var too_long := editor.text.length() > DOCUMENT_LIMIT
 	apply.disabled = too_long
 	apply.queue_redraw()
@@ -59,20 +66,62 @@ func _on_text_changed() -> void:
 
 
 func _try_save() -> void:
+	if not is_open or _closing:
+		return
 	if editor.text.length() > DOCUMENT_LIMIT:
-		ValleyPocketUiTheme.play_sfx("error", self)
+		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
 	if on_save.is_valid() and bool(on_save.call(editor.text)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		_initial_text = editor.text
-		hide()
+		_discard_armed = false
+		_save_err_hint = ""
+		close_immediate()
+	else:
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		_save_err_hint = "保存未完成，档案可能已更新，请重新打开"
+		queue_redraw()
+
+
+func close_immediate() -> void:
+	is_open = false
+	_closing = false
+	_discard_armed = false
+	_save_err_hint = ""
+	on_save = Callable()
+	if editor.has_focus():
+		editor.release_focus()
+	if has_meta("_isle_motion_tw"):
+		var tw: Variant = get_meta("_isle_motion_tw")
+		if tw is Tween and (tw as Tween).is_valid():
+			(tw as Tween).kill()
+	if has_meta("_isle_motion_prev_mf"):
+		mouse_filter = int(get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
+		remove_meta("_isle_motion_prev_mf")
+	scale = Vector2.ONE
+	modulate.a = 1.0
+	hide()
 
 
 func _request_close() -> void:
-	if not visible:
+	if not is_open or _closing:
 		return
+	if editor.text != _initial_text and not _discard_armed:
+		_discard_armed = true
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		queue_redraw()
+		return
+	is_open = false
+	_closing = true
+	_discard_armed = false
+	_save_err_hint = ""
+	on_save = Callable()
+	if editor.has_focus():
+		editor.release_focus()
 	ValleyPocketUiTheme.play_sfx("close", self)
-	IsleMotionScript.animate_modal_close(self)
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		_closing = false
+	)
 
 
 func _layout() -> void:
@@ -111,6 +160,10 @@ func _layout() -> void:
 func open(name_text: String, markdown: String, save: Callable) -> void:
 	title = name_text + "的档案"
 	on_save = save
+	is_open = true
+	_closing = false
+	_discard_armed = false
+	_save_err_hint = ""
 	_initial_text = markdown
 	editor.text = markdown
 	editor.clear_undo_history()
@@ -123,7 +176,7 @@ func open(name_text: String, markdown: String, save: Callable) -> void:
 
 
 func _gui_input(event: InputEvent) -> void:
-	if not visible:
+	if not is_open or _closing or not visible:
 		return
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -133,13 +186,15 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not visible:
+	if not is_open or _closing or not visible:
 		return
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var ek := event as InputEventKey
 		if ek.keycode == KEY_S and (ek.ctrl_pressed or ek.meta_pressed):
 			_try_save()
-			get_viewport().set_input_as_handled()
+			var vp := get_viewport()
+			if vp != null:
+				vp.set_input_as_handled()
 
 
 func _draw() -> void:
@@ -200,6 +255,6 @@ func _draw() -> void:
 	var mid_x0 := cancel.position.x + cancel.size.x + 10.0
 	var mid_w := apply.position.x - 10.0 - mid_x0
 	if mid_w >= 88.0:
-		var hint := "字数已超出上限，请精简后再保存" if over_lim else "支持 Markdown 分段，与伙伴同步查阅"
-		var h_col := M.COL_DANGER if over_lim else M.COL_SCREEN_DIM
+		var hint := "字数已超出上限，请精简后再保存" if over_lim else (_save_err_hint if not _save_err_hint.is_empty() else ("有未保存修改 · 再点一次放弃" if _discard_armed else "支持 Markdown 分段，与伙伴同步查阅"))
+		var h_col := M.COL_DANGER if (over_lim or _discard_armed or not _save_err_hint.is_empty()) else M.COL_SCREEN_DIM
 		M.draw_text(self, f, Vector2(mid_x0, M.text_baseline_y(cancel.position.y, cancel.size.y, 12)), M.fit_text_px(hint, mid_w, 12), HORIZONTAL_ALIGNMENT_CENTER, mid_w, 12, h_col)

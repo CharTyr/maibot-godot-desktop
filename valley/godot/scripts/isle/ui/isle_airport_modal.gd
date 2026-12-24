@@ -17,11 +17,14 @@ signal closed()
 var pockets: IslePocketsScript
 var mystery_tour: IsleMysteryTourScript
 var villagers: IsleVillagersScript
+var tile_map: Variant = null
 
 var is_open: bool = false
 var _tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
 var _kstate: M.KeycapState = M.KeycapState.new()
+var _layout_dirty: bool = true
+var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
@@ -34,26 +37,31 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	if not resized.is_connected(_on_resized):
 		resized.connect(_on_resized)
 
 
 func _on_resized() -> void:
 	if is_open:
+		_layout_dirty = true
 		_compute_layout()
 		queue_redraw()
 
 
-func setup(p_pockets: IslePocketsScript, p_tour: IsleMysteryTourScript, p_vil: IsleVillagersScript) -> void:
+func setup(p_pockets: IslePocketsScript, p_tour: IsleMysteryTourScript, p_vil: IsleVillagersScript, p_tile_map: Variant = null) -> void:
 	pockets = p_pockets
 	mystery_tour = p_tour
 	villagers = p_vil
+	if p_tile_map != null:
+		tile_map = p_tile_map
 
 
 func open_modal() -> void:
 	is_open = true
 	visible = true
 	_kstate.reset(self)
+	_layout_dirty = true
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
 	IsleMotionScript.animate_modal_open(self)
@@ -64,9 +72,10 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
-	visible = false
 	_kstate.reset(self)
-	closed.emit()
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		closed.emit()
+	)
 
 
 func get_panel_rect() -> Rect2:
@@ -105,17 +114,13 @@ func _compute_layout() -> void:
 	_lcd_rect = Rect2(px + pad, top_y, pw - pad * 2.0, foot_y - top_y - (8.0 if not is_large else 12.0))
 	var cta_w := 148.0 if _is_compact else (164.0 if not is_large else 184.0)
 	_cta_rect = Rect2(px + pw - pad - cta_w, foot_y, cta_w, foot_h)
+	_layout_dirty = false
+	_layout_vp_size = vs
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
-		if (event as InputEventKey).keycode == KEY_ESCAPE:
-			ValleyPocketUiTheme.play_sfx("close", self)
-			close_modal()
-			accept_event()
-			return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -150,7 +155,8 @@ func _gui_input(event: InputEvent) -> void:
 func _draw() -> void:
 	if not is_open:
 		return
-	_compute_layout()
+	if _layout_dirty or _layout_vp_size != size:
+		_compute_layout()
 	var f := M.get_body_font()
 	if f == null:
 		return
@@ -163,7 +169,7 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, pr, true, M.COL_PANEL)
 	var on_tour := (mystery_tour != null and mystery_tour.is_active)
-	var is_lake := (villagers != null and villagers.cabin != null and bool(villagers.cabin.is_lake))
+	var is_lake := (tile_map != null and tile_map.has_method("is_lake") and bool(tile_map.call("is_lake"))) or (villagers != null and villagers.cabin != null and bool(villagers.cabin.is_lake))
 	M.draw_module_header(self, pr, "湖畔渡船" if is_lake else "水上飞机", f, not is_large, close_r.position.x - 10.0, true, is_large)
 	M.draw_icon_keycap(self, close_r, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 

@@ -16,6 +16,8 @@ uniform float time_shade_bias = 0.0;
 uniform float rain_amount : hint_range(0.0, 1.0) = 0.0;
 uniform float rainbow_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float meteor_mix : hint_range(0.0, 1.0) = 0.0;
+uniform float tide_level = 0.0;
+uniform float moon_glow_mix = 0.0;
 uniform bool lake_mode = false;
 uniform bool lake_lily_enabled = false;
 
@@ -493,9 +495,10 @@ void fragment() {
 			: ((sin(q_xz.x * 0.36 - q_xz.y * 0.29 + 0.5) * 0.30 + cos(q_xz.x * 0.22 + q_xz.y * 0.41 + 1.7) * 0.20) * 1.2);
 		vec3 swash = is_ocean_surf ? eval_beach_swash(q_xz, TIME) : vec3(0.0);
 		float rawBankPx = bank_distance(q_xz, land_ext) + coastWavePx;
-		// On Ocean Island, shorePx advances smoothly landward with swash.x (0..+4.2px) and hands off seamlessly to meadow_grass sloped sand run-up!
+		float tideShiftPx = clamp(tide_level, -1.0, 1.0) * 2.2;
+		// On Ocean Island, shorePx advances smoothly landward with swash.x (0..+4.2px) + horizontal semidiurnal tide (±2.2px, WATER_SURFACE_Y invariant)!
 		float shorePx = is_ocean_surf
-			? (rawBankPx + 2.8 + swash.x * 4.2)
+			? (rawBankPx + 2.8 + tideShiftPx + swash.x * 4.2)
 			: (in_beach_tile ? (rawBankPx + 3.2) : (rawBankPx - 0.65));
 
 		// Pixel-snapped beach surf & river-mouth clip: landward of the crisp wave lip, reveal the real sloped wet beach mesh underneath!
@@ -864,6 +867,23 @@ void fragment() {
 							water = mix(water, stCol, clamp(env * tailFade * 0.96 * meteor_mix * openGate, 0.0, 0.96));
 						}
 					}
+				}
+			}
+			float moon_m = clamp(moon_glow_mix, 0.0, 1.0);
+			if (moon_m > 0.01) {
+				// Analytic lunar sheen & pixel-snapped moon-path sparkles (gl_compatibility safe, zero signed pow)
+				float moonWave = sin(wp.y * 0.24 - TIME * 1.45) * 0.014 + h0 * 0.012;
+				float pathDx = abs((SCREEN_UV.x + moonWave) - 0.52);
+				float pathMask = (1.0 - smoothstep(0.06, 0.24, pathDx)) * smoothstep(0.08, 0.42, 1.0 - SCREEN_UV.y);
+				vec2 moonCell = floor(wp / vec2(4.0, 2.0));
+				float moonH = hash21(moonCell + vec2(73.1, 29.7));
+				float moonTw = 0.5 + 0.5 * sin(TIME * 2.6 + moonH * 31.41 + wp.y * 0.19);
+				vec3 moonCol = mv_srgb_lit(lake_mode ? vec3(0.84, 0.93, 0.96) : vec3(0.88, 0.94, 1.00));
+				float sheenA = (0.14 + 0.22 * pathMask) * moon_m * openGate * (1.0 - rain_amount * 0.65);
+				water = mix(water, moonCol, clamp(sheenA, 0.0, 0.42));
+				if (moonH > 0.87 && moonTw > 0.72 && pathMask > 0.12 && rain_amount < 0.55) {
+					float spA = clamp((0.52 + 0.36 * pathMask) * moon_m * openGate, 0.0, 0.85);
+					water = mix(water, mv_srgb_lit(vec3(0.96, 0.98, 1.00)), spA);
 				}
 			}
 		}

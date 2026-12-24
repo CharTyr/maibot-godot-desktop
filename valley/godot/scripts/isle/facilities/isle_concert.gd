@@ -69,7 +69,7 @@ func is_xian_on_plaza(cur_dk: int, hw_dk: int, hour: int, clock_rolled_back: boo
 		return true
 	if debut_pending and not debut_played:
 		return true
-	if debut_played and debut_day_key == cur_dk and cur_dk == hw_dk:
+	if debut_played and debut_day_key == cur_dk and cur_dk >= hw_dk:
 		return true
 	var wd := IsleClockScript.get_game_day_weekday(cur_dk)
 	return wd == 6 and hour >= 5 and hour <= 23
@@ -80,7 +80,7 @@ func is_concert_window_open(cur_dk: int, hw_dk: int, hour: int, clock_rolled_bac
 		return false
 	if debut_pending and not debut_played:
 		return true
-	if debut_played and debut_day_key == cur_dk and cur_dk == hw_dk:
+	if debut_played and debut_day_key == cur_dk and cur_dk >= hw_dk:
 		return true
 	var wd := IsleClockScript.get_game_day_weekday(cur_dk)
 	return wd == 6 and hour >= 18 and hour <= 23
@@ -182,13 +182,11 @@ func perform_concert_request(
 	var song_def := resolved["song"] as Dictionary
 	var record_id := "music_%s" % song_id
 	var cur_wid := IsleClockScript.get_week_id_for_day_key(cur_dk)
-	var eligible_for_record := (cur_dk == hw_dk) and (cur_wid > last_record_week_id)
+	var eligible_for_record := (cur_dk >= hw_dk) and (not clock_rolled_back) and (cur_wid > last_record_week_id)
 	var record_granted := false
 	var delivered_to := ""
 
 	if eligible_for_record:
-		last_record_week_id = cur_wid
-		collected_songs[song_id] = true
 		if pockets != null and pockets.can_add(record_id, 1):
 			var ar := pockets.add_item(record_id, 1)
 			if bool(ar.get("ok", false)):
@@ -206,6 +204,8 @@ func perform_concert_request(
 			delivered_to = "mailbox"
 		if not record_granted:
 			return {"ok": false, "reason": "delivery_unavailable"}
+		last_record_week_id = cur_wid
+		collected_songs[song_id] = true
 
 	var unlocked_designer_now := false
 	if not debut_played:
@@ -270,26 +270,39 @@ func set_active_indoor_song(song_id: String) -> Dictionary:
 	return {"ok": true, "song_id": song_id}
 
 
-func validate_state() -> Array[String]:
+static func _is_valid_song_id(sid: String, db: IsleContentDBScript = null) -> bool:
+	if db != null and not db.songs_by_id.is_empty():
+		return db.songs_by_id.has(sid)
+	return VALID_SONG_IDS.has(sid)
+
+
+func validate_state(db: IsleContentDBScript = null) -> Array[String]:
 	var errs: Array[String] = _import_errors.duplicate()
 	if total_concerts_attended < 0:
 		errs.append("negative_concerts")
 	if debut_played and debut_pending:
 		errs.append("debut_both_played_and_pending")
-	if not last_song_id.is_empty() and not VALID_SONG_IDS.has(last_song_id):
+	if not unlocked:
+		if debut_pending or debut_played or total_concerts_attended > 0 or debut_day_key >= 0 or last_record_week_id >= 0 or not last_song_id.is_empty():
+			errs.append("locked_concert_has_progress")
+	if debut_played and debut_day_key < 0:
+		errs.append("debut_played_missing_day_key")
+	if not debut_played and (debut_day_key >= 0 or total_concerts_attended > 0):
+		errs.append("concert_progress_without_debut")
+	if not last_song_id.is_empty() and not _is_valid_song_id(last_song_id, db):
 		errs.append("unknown_last_song_%s" % last_song_id)
 	for ck in collected_songs.keys():
-		if not VALID_SONG_IDS.has(String(ck)):
+		if not _is_valid_song_id(String(ck), db):
 			errs.append("unknown_collected_song_%s" % String(ck))
 	var seen_jt: Dictionary = {}
 	for jt in jukebox_tracks:
-		if not VALID_SONG_IDS.has(jt):
+		if not _is_valid_song_id(jt, db):
 			errs.append("unknown_jukebox_track_%s" % jt)
 		elif seen_jt.has(jt):
 			errs.append("duplicate_jukebox_track_%s" % jt)
 		seen_jt[jt] = true
 	if not active_indoor_song_id.is_empty():
-		if not VALID_SONG_IDS.has(active_indoor_song_id):
+		if not _is_valid_song_id(active_indoor_song_id, db):
 			errs.append("unknown_active_indoor_song_%s" % active_indoor_song_id)
 		elif not jukebox_tracks.has(active_indoor_song_id):
 			errs.append("dangling_active_indoor_song")
@@ -319,7 +332,7 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
 		return int(raw)
 	if raw is float:
 		var fv := float(raw)
-		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+		if is_nan(fv) or is_inf(fv) or absf(fv) > 9007199254740991.0 or fv != floor(fv):
 			_import_errors.append("non_integer_%s" % key)
 			return default_val
 		return int(fv)
@@ -338,23 +351,23 @@ func from_dict(d: Dictionary) -> void:
 	last_record_week_id = _read_strict_int(d, "last_record_week_id", -1)
 	last_song_id = String(d.get("last_song_id", ""))
 	total_concerts_attended = _read_strict_int(d, "total_concerts_attended", 0)
-	var cs_v: Variant = d.get("collected_songs", {})
-	if cs_v is Dictionary:
-		for k in (cs_v as Dictionary).keys():
-			var ks := String(k)
-			var val: Variant = (cs_v as Dictionary)[k]
-			if not VALID_SONG_IDS.has(ks):
-				_import_errors.append("unknown_collected_song_%s" % ks)
-			elif not (val is bool) or not bool(val):
-				_import_errors.append("invalid_collected_song_flag_%s" % ks)
-			else:
-				collected_songs[ks] = true
-	else:
-		_import_errors.append("invalid_collected_songs_type")
-	var jt_v: Variant = d.get("jukebox_tracks", [])
-	if jt_v is Array:
-		for sv in (jt_v as Array):
-			jukebox_tracks.append(String(sv))
-	else:
-		_import_errors.append("invalid_jukebox_tracks_type")
+	if d.has("collected_songs"):
+		var cs_v: Variant = d.get("collected_songs")
+		if cs_v is Dictionary:
+			for k in (cs_v as Dictionary).keys():
+				var ks := String(k)
+				var val: Variant = (cs_v as Dictionary)[k]
+				if not (val is bool) or not bool(val):
+					_import_errors.append("invalid_collected_song_flag_%s" % ks)
+				else:
+					collected_songs[ks] = true
+		else:
+			_import_errors.append("invalid_collected_songs_type")
+	if d.has("jukebox_tracks"):
+		var jt_v: Variant = d.get("jukebox_tracks")
+		if jt_v is Array:
+			for sv in (jt_v as Array):
+				jukebox_tracks.append(String(sv))
+		else:
+			_import_errors.append("invalid_jukebox_tracks_type")
 	active_indoor_song_id = String(d.get("active_indoor_song_id", ""))

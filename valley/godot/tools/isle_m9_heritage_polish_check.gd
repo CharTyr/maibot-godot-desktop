@@ -1449,7 +1449,7 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 	kernel.pockets.unequip()
 	for si_fl in range(kernel.pockets.slots.size()):
 		kernel.pockets.slots[si_fl] = {}
-	kernel.pockets.add_item("flower_rose_red", 1)
+	kernel.pockets.add_item("flower_rose_red", 1, -1, "", {"locked": true})
 	kernel.pockets.add_item("flower_rose_yellow", 1)
 	kernel.pockets.add_item("flower_rose_blue", 1)
 	var red_s := -1
@@ -1460,8 +1460,7 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 			red_s = si_f2
 		elif fid_s == "flower_rose_yellow":
 			yel_s = si_f2
-	_assert(red_s >= 0 and yel_s >= 0, "6.36 Added red, yellow, and blue roses to pockets for flower scanner protection check")
-	kernel.pockets.set_slot_locked(red_s, true)
+	_assert(red_s >= 0 and yel_s >= 0 and kernel.pockets.is_slot_locked(red_s), "6.36 Added locked red, yellow, and blue roses to pockets for flower scanner protection check")
 	kernel.pockets.equipped_slot = yel_s
 	var fl_opts: Array[Dictionary] = IsleCustomWoodcraftScript.scan_pocket_flowers(kernel.pockets, kernel.db)
 	var fl_ids: Array[String] = []

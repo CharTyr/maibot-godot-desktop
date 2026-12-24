@@ -1554,37 +1554,63 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
             env["XDG_CONFIG_HOME"] = os.path.join(tmp_home, "cfg")
             env["XDG_CACHE_HOME"] = os.path.join(tmp_home, "cache")
 
-            sentinel_lines = ["extends SceneTree", ""]
-            for idx_s, res_p in enumerate(all_res_scripts):
-                sentinel_lines.append(f'const _S_{idx_s} = preload("{res_p}")')
-            sentinel_lines.extend(["", "func _init() -> void:", "\tquit(0)", ""])
-            sentinel_path = Path(tmp_home) / "lint_compile_all_sentinel.gd"
-            sentinel_path.write_text("\n".join(sentinel_lines), encoding="utf-8")
-
-            proc = subprocess.run(
-                [
-                    godot_bin,
-                    "--headless",
-                    "--audio-driver",
-                    "Dummy",
-                    "--path",
-                    str(godot_dir),
-                    "--check-only",
-                    "-s",
-                    str(sentinel_path),
-                ],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=90,
-            )
-            combined = (proc.stdout + "\n" + proc.stderr).strip()
-            matched_err = [ln.strip() for ln in combined.splitlines() if any(m in ln for m in bad_markers)]
-            if proc.returncode != 0 or matched_err:
-                detail = "; ".join(matched_err[:8]) if matched_err else combined[-400:]
-                errors.append(
-                    f"Godot 1-shot --check-only failed across {len(all_res_scripts)} scripts (rc={proc.returncode}): {detail}"
+            class_cache = godot_dir / ".godot" / "global_script_class_cache.cfg"
+            imp_failed = False
+            if not class_cache.is_file():
+                imp_proc = subprocess.run(
+                    [
+                        godot_bin,
+                        "--headless",
+                        "--audio-driver",
+                        "Dummy",
+                        "--path",
+                        str(godot_dir),
+                        "--import",
+                    ],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
                 )
+                if imp_proc.returncode != 0 and not class_cache.is_file():
+                    imp_combined = (imp_proc.stdout + "\n" + imp_proc.stderr).strip()
+                    errors.append(
+                        f"Godot cold-cache --import failed (rc={imp_proc.returncode}): {imp_combined[-400:]}"
+                    )
+                    imp_failed = True
+
+            if not imp_failed:
+                sentinel_lines = ["extends SceneTree", ""]
+                for idx_s, res_p in enumerate(all_res_scripts):
+                    sentinel_lines.append(f'const _S_{idx_s} = preload("{res_p}")')
+                sentinel_lines.extend(["", "func _init() -> void:", "\tquit(0)", ""])
+                sentinel_path = Path(tmp_home) / "lint_compile_all_sentinel.gd"
+                sentinel_path.write_text("\n".join(sentinel_lines), encoding="utf-8")
+
+                proc = subprocess.run(
+                    [
+                        godot_bin,
+                        "--headless",
+                        "--audio-driver",
+                        "Dummy",
+                        "--path",
+                        str(godot_dir),
+                        "--check-only",
+                        "-s",
+                        str(sentinel_path),
+                    ],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                combined = (proc.stdout + "\n" + proc.stderr).strip()
+                matched_err = [ln.strip() for ln in combined.splitlines() if any(m in ln for m in bad_markers)]
+                if proc.returncode != 0 or matched_err:
+                    detail = "; ".join(matched_err[:8]) if matched_err else combined[-400:]
+                    errors.append(
+                        f"Godot 1-shot --check-only failed across {len(all_res_scripts)} scripts (rc={proc.returncode}): {detail}"
+                    )
 
     # 4. Opus M5 Gate A: Every IsleKernel registered module MUST be covered by v1 baseline or registered IsleSave migrations!
     kernel_p = godot_dir / "scripts/isle/core/isle_kernel.gd"

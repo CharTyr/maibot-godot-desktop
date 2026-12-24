@@ -15,6 +15,16 @@ var home_rest := false
 var bed := {}
 var serial := 0
 var entries: Array = []
+var food_ecology: Variant = null # Runtime-only binding for G6 effort multiplier (never persisted)
+
+
+func bind_food_ecology(p_food_ecology: Variant) -> void:
+	food_ecology = p_food_ecology
+
+
+func _bind_eco_from_kernel(k: Node) -> void:
+	if food_ecology == null and k != null and k.get("food_ecology") != null:
+		food_ecology = k.get("food_ecology")
 
 
 func body() -> Dictionary:
@@ -32,23 +42,37 @@ func recent(cid: String, limit := HISTORY) -> Array:
 
 
 func record(k: Node, kind: String, summary: String, details := {}, participants := [HERO]) -> void:
+	_bind_eco_from_kernel(k)
 	if not k.villagers.manager_only:
 		return
+	var clean_parts: Array = []
+	for p_v in participants:
+		var ps := String(p_v)
+		if ps in [HERO, MANAGER] and not clean_parts.has(ps):
+			clean_parts.append(ps)
+	if clean_parts.is_empty():
+		clean_parts.append(HERO)
 	serial += 1
 	var dt: Dictionary = k.clock.get_datetime()
 	entries.append({"id": serial, "time": k.clock.get_effective_utc_sec(),
 		"stamp": "%02d/%02d  %02d:%02d" % [dt.month, dt.day, dt.hour, dt.minute],
-		"participants": participants.duplicate(), "kind": kind, "summary": summary, "details": details.duplicate(true)})
+		"participants": clean_parts, "kind": kind, "summary": summary, "details": details.duplicate(true)})
 	if entries.size() > HISTORY:
 		entries.pop_front()
 
 
-func effort(cost: float) -> void:
-	energy = maxf(0, energy - cost)
-	fullness = maxf(0, fullness - cost * 0.15)
+func effort(cost: float, food_eco_override: Variant = null) -> void:
+	var eco: Variant = food_eco_override if food_eco_override != null else food_ecology
+	var mult := 1.0
+	if eco != null and eco.has_method("get_effort_multiplier"):
+		mult = clampf(float(eco.call("get_effort_multiplier")), 0.5, 1.0)
+	var eff_cost := maxf(0.0, cost) * mult
+	energy = maxf(0.0, energy - eff_cost)
+	fullness = maxf(0.0, fullness - eff_cost * 0.15)
 
 
 func change_rest(k: Node, next: String, at_home := false, bed_location := {}) -> Dictionary:
+	_bind_eco_from_kernel(k)
 	if next not in ["sleep", "rest", "awake"] or next == mode:
 		return {"ok": false, "reason": "invalid_rest"}
 	var label := "醒来了" if mode == "sleep" else "结束休息"
@@ -75,6 +99,7 @@ func change_rest(k: Node, next: String, at_home := false, bed_location := {}) ->
 
 
 func advance(k: Node, seconds: float, loading := false) -> Dictionary:
+	_bind_eco_from_kernel(k)
 	if mode == "sleep":
 		var now: int = k.clock.get_effective_utc_sec()
 		var elapsed := maxf(0.0, now - sleep_at) if loading else seconds
@@ -112,6 +137,7 @@ static func _normalize_eat_snapshot(d: Dictionary) -> Dictionary:
 
 
 func eat(k: Node, slot: int, expected: Dictionary, automatic: bool) -> Dictionary:
+	_bind_eco_from_kernel(k)
 	var item: Dictionary = k.pockets.get_slot(slot)
 	if item.is_empty() or _normalize_eat_snapshot(item) != _normalize_eat_snapshot(expected):
 		return {"ok": false, "reason": "item_changed"}
@@ -132,6 +158,10 @@ func eat(k: Node, slot: int, expected: Dictionary, automatic: bool) -> Dictionar
 	if res.ok:
 		if automatic and k.nook_miles != null:
 			k.nook_miles.record_stat("fruit_eaten", 1)
+		if food_ecology != null and food_ecology.has_method("apply_eat_buff"):
+			var is_rain := bool(k.call("is_currently_raining")) if k.has_method("is_currently_raining") else false
+			var w_id := String(k.call("_resolve_live_weather_id")) if k.has_method("_resolve_live_weather_id") else ""
+			food_ecology.call("apply_eat_buff", id, item, k.db, w_id, is_rain)
 		fullness = minf(100, fullness + 24 + 8 * points)
 		energy = minf(100, energy + 3 * points)
 		var verb := "喝了一口" if k.db.get_item(id).get("max_sips", 0) > 1 else "吃了"

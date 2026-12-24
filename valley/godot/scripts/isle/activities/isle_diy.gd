@@ -7,6 +7,7 @@ class_name IsleDiy
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
+const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 
 const PROGRESSION_LOCKED_RECIPES: Array[String] = [
 	"diy_golden_watering_can",
@@ -153,20 +154,95 @@ func _scaled_ingredients(recipe: Dictionary, batch_qty: int) -> Dictionary:
 	return out
 
 
-func _build_outputs(recipe: Dictionary, batch_qty: int) -> Array:
+func get_g6_regional_recipe_ids(p_db: IsleContentDBScript = null) -> Array[String]:
+	var use_db := p_db if p_db != null else db
+	var out: Array[String] = []
+	if use_db == null:
+		return out
+	for r in use_db.recipes:
+		if not (r is Dictionary):
+			continue
+		var rd := r as Dictionary
+		var out_id := String(rd.get("output", ""))
+		var rid := String(rd.get("id", ""))
+		if not rid.is_empty() and IsleFoodEcologyScript.G6_REGIONAL_DISH_IDS.has(out_id):
+			out.append(rid)
+	return out
+
+
+func _build_outputs(recipe: Dictionary, batch_qty: int, out_meta: Dictionary = {}) -> Array:
 	var out_id := String(recipe.get("output", ""))
 	var out_qty := maxi(1, int(recipe.get("qty", 1))) * batch_qty
 	var lim := db.get_stack_limit(out_id) if db != null else 1
 	var list: Array = []
 	if lim <= 1:
 		for _i in range(out_qty):
-			list.append({"id": out_id, "qty": 1, "durability": -1})
+			var rec := {"id": out_id, "qty": 1, "durability": -1}
+			if not out_meta.is_empty():
+				rec["meta"] = out_meta.duplicate(true)
+			list.append(rec)
 	else:
-		list.append({"id": out_id, "qty": out_qty, "durability": -1})
+		var rec_m := {"id": out_id, "qty": out_qty, "durability": -1}
+		if not out_meta.is_empty():
+			rec_m["meta"] = out_meta.duplicate(true)
+		list.append(rec_m)
 	return list
 
 
-func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", batch_qty: int = 1, excluded := {}) -> Dictionary:
+func _collect_cooking_provenance(req: Dictionary, pockets: IslePocketsScript, excluded: Dictionary, cook_ctx: Dictionary = {}) -> Dictionary:
+	## Collects terroir, rare_cut, and peak_season metadata from the exact pocket slots that will be consumed.
+	## Zero cooking XP or levels — strictly objective ingredient provenance!
+	var terroir := ""
+	var rare_cut := false
+	var peak_season := false
+	var season_id := String(cook_ctx.get("season", ""))
+	var month_i := int(cook_ctx.get("month", 0))
+	var hemi := String(cook_ctx.get("hemisphere", "north"))
+	var is_lake := bool(cook_ctx.get("is_lake", false))
+	var slot_n := pockets.slots.size()
+	for k in req.keys():
+		var item_id := String(k)
+		var rem := int(req[k])
+		if rem <= 0:
+			continue
+		for i in range(slot_n - 1, -1, -1):
+			if rem <= 0:
+				break
+			if excluded.has(i):
+				continue
+			var sd := _read_slot_ro(pockets, i)
+			if sd.is_empty() or String(sd.get("id", "")) != item_id:
+				continue
+			var take := mini(int(sd.get("qty", 0)), rem)
+			if take <= 0:
+				continue
+			rem -= take
+			var smd: Dictionary = (sd.get("meta", {}) as Dictionary) if (sd.get("meta") is Dictionary) else {}
+			var st_t := String(smd.get("terroir", "")).strip_edges().to_lower()
+			if terroir.is_empty():
+				if not st_t.is_empty():
+					terroir = st_t
+				elif item_id in ["sea_wakame_kelp", "sea_sea_grapes", "manila_clam", "fruit_coconut"]:
+					terroir = "ocean"
+				elif item_id.find("lake") >= 0:
+					terroir = "lake"
+				elif db != null and db.get_item_category(item_id) in ["fish", "sea"]:
+					terroir = String(IsleFoodEcologyScript.infer_critter_terroir(item_id, smd, db, is_lake).get("terroir", ""))
+			if bool(smd.get("rare_cut", false)):
+				rare_cut = true
+			if IsleFoodEcologyScript.is_ingredient_peak_season(item_id, smd, season_id, month_i, hemi, false, db):
+				peak_season = true
+	var out: Dictionary = {}
+	if not terroir.is_empty():
+		out["terroir"] = terroir
+	if rare_cut:
+		out["rare_cut"] = true
+	if peak_season or rare_cut:
+		out["peak_season"] = true
+	return out
+
+
+func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}) -> Dictionary:
 	if db == null or pockets == null:
 		return {"ok": false, "reason": "missing_dep"}
 	if batch_qty < 1 or batch_qty > 5:
@@ -209,7 +285,14 @@ func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: S
 	var needed_slots := out_qty if lim <= 1 else int(ceil(float(out_qty) / float(lim)))
 	if free_slots >= needed_slots:
 		return {"ok": true, "station_kind": req_station}
-	var outs := _build_outputs(recipe, batch_qty)
+	var sim_meta: Dictionary = {}
+	if req_station == "cooking":
+		var prov_sim := _collect_cooking_provenance(req, pockets, excluded, cook_ctx)
+		if IsleFoodEcologyScript.is_perishable(out_id, db):
+			sim_meta = IsleFoodEcologyScript.make_fresh_meta(out_id, out_qty, db, prov_sim)
+		else:
+			sim_meta = prov_sim
+	var outs := _build_outputs(recipe, batch_qty, sim_meta)
 	if not pockets.can_replace_items(req, outs, excluded):
 		return {"ok": false, "reason": "pocket_full"}
 	return {"ok": true, "station_kind": req_station}
@@ -219,27 +302,40 @@ func can_craft(recipe_id: String, pockets: IslePocketsScript, batch_qty: int = 1
 	return can_craft_on(recipe_id, pockets, "craft", batch_qty)
 
 
-func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", nook_miles: IsleNookMilesScript = null, batch_qty: int = 1, excluded := {}) -> Dictionary:
-	var chk := can_craft_on(recipe_id, pockets, station_kind, batch_qty, excluded)
+func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", nook_miles: IsleNookMilesScript = null, batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}) -> Dictionary:
+	var chk := can_craft_on(recipe_id, pockets, station_kind, batch_qty, excluded, cook_ctx)
 	if not bool(chk.get("ok", false)):
 		return chk
 	var recipe := db.get_recipe(recipe_id)
 	var req := _scaled_ingredients(recipe, batch_qty)
-	var outs := _build_outputs(recipe, batch_qty)
+	var is_cook := (String(recipe.get("workbench_kind", "craft")) == "cooking")
+	var out_id := String(recipe.get("output", ""))
+	var total_out_qty := maxi(1, int(recipe.get("qty", 1))) * batch_qty
+	var cook_prov: Dictionary = {}
+	var out_meta: Dictionary = {}
+	if is_cook:
+		cook_prov = _collect_cooking_provenance(req, pockets, excluded, cook_ctx)
+		if IsleFoodEcologyScript.is_perishable(out_id, db):
+			out_meta = IsleFoodEcologyScript.make_fresh_meta(out_id, total_out_qty, db, cook_prov)
+		else:
+			out_meta = cook_prov.duplicate(true)
+	var outs := _build_outputs(recipe, batch_qty, out_meta)
 	var c_res := pockets.consume_items(req, excluded)
 	if not bool(c_res.get("ok", false)):
 		return c_res
 	for o in outs:
 		var od := o as Dictionary
-		var a_res := pockets.add_item(String(od["id"]), int(od["qty"]), int(od.get("durability", -1)))
+		var od_qty := int(od["qty"])
+		var add_meta: Dictionary = {}
+		if is_cook:
+			add_meta = IsleFoodEcologyScript.make_fresh_meta(String(od["id"]), od_qty, db, cook_prov) if IsleFoodEcologyScript.is_perishable(String(od["id"]), db) else cook_prov.duplicate(true)
+		var a_res := pockets.add_item(String(od["id"]), od_qty, int(od.get("durability", -1)), "", add_meta)
 		if not bool(a_res.get("ok", false)):
 			return {"ok": false, "reason": "unexpected_add_failed"}
-	var is_cook := (String(recipe.get("workbench_kind", "craft")) == "cooking")
 	crafted_count += batch_qty
 	if is_cook:
 		cooked_count += batch_qty
 	crafted_by_recipe[recipe_id] = int(crafted_by_recipe.get(recipe_id, 0)) + batch_qty
-	var out_id := String(recipe.get("output", ""))
 	if nook_miles != null:
 		nook_miles.record_stat("diy_crafted", batch_qty)
 		if is_cook:
@@ -247,7 +343,15 @@ func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: Strin
 		if db.get_item_category(out_id) == "tool":
 			nook_miles.record_stat("tools_crafted", batch_qty)
 			nook_miles.record_stat("tools_acquired", batch_qty)
-	return {"ok": true, "recipe_id": recipe_id, "output": out_id, "qty": maxi(1, int(recipe.get("qty", 1))) * batch_qty, "cooked": is_cook}
+	var res_out := {"ok": true, "recipe_id": recipe_id, "output": out_id, "qty": total_out_qty, "cooked": is_cook}
+	if is_cook:
+		if cook_prov.has("terroir"):
+			res_out["terroir"] = String(cook_prov["terroir"])
+		if bool(cook_prov.get("rare_cut", false)):
+			res_out["rare_cut"] = true
+		if bool(cook_prov.get("peak_season", false)):
+			res_out["peak_season"] = true
+	return res_out
 
 
 func craft(recipe_id: String, pockets: IslePocketsScript, nook_miles: IsleNookMilesScript = null, batch_qty: int = 1) -> Dictionary:

@@ -29,6 +29,75 @@ const STATE_FRESH := "fresh"
 const STATE_AGING := "aging"
 const STATE_STALE := "stale"
 
+const PEAK_SEASON_SHELF_MULT: float = 1.25
+const PEAK_SEASON_BUFF_MULT: float = 1.30
+const RAINY_COZY_BUFF_MULT: float = 1.15
+const BREEZY_PACE_FISHING_BONUS_SEC: float = 0.10
+const DEFAULT_SERVED_PORTIONS: int = 2
+const PICNIC_BASKET_MAX_DISHES: int = 2
+
+const G6_REGIONAL_DISH_IDS: Array[String] = [
+	"dish_kelp_dashi",
+	"dish_sea_grape_salad",
+	"dish_lake_lotus_stew",
+	"dish_chanterelle_risotto",
+	"dish_berry_coconut_parfait",
+	"dish_pumpkin_gnocchi",
+	"dish_rose_floral_tea",
+	"dish_mum_herbal_tea",
+	"dish_hyacinth_bloom_tea",
+	"dish_valley_surf_turf_pie",
+]
+
+const RAINY_COZY_DISH_IDS := {
+	"dish_kelp_dashi": true,
+	"dish_lake_lotus_stew": true,
+	"dish_chanterelle_risotto": true,
+	"dish_pumpkin_gnocchi": true,
+	"dish_rose_floral_tea": true,
+	"dish_mum_herbal_tea": true,
+	"dish_valley_surf_turf_pie": true,
+	"dish_carrot_potage": true,
+	"dish_pine_mushroom_potage": true,
+	"dish_seafood_chowder": true,
+	"dish_acorn_herb_tea": true,
+	"cafe_takeout_coffee": true,
+}
+
+const BREEZY_PACE_DISH_IDS := {
+	"dish_sea_grape_salad": true,
+	"dish_berry_coconut_parfait": true,
+	"dish_hyacinth_bloom_tea": true,
+	"dish_valley_surf_turf_pie": true,
+	"dish_pan_seared_fillet": true,
+	"dish_grilled_lake_trout": true,
+	"dish_seafood_ajillo": true,
+	"dish_fruit_tart": true,
+	"dish_wild_berry_tart": true,
+}
+
+const CROP_PEAK_SEASONS := {
+	"wheat": ["spring", "autumn"],
+	"carrot": ["spring", "winter"],
+	"tomato": ["summer"],
+	"sugarcane": ["summer"],
+	"pumpkin": ["autumn"],
+	"potato": ["spring", "autumn"],
+}
+
+const RAINY_WEATHER_IDS := {
+	"rain": true,
+	"light_rain": true,
+	"heavy_rain": true,
+	"shower": true,
+	"drizzle": true,
+	"storm": true,
+	"soft_snow": true,
+	"snow": true,
+	"fog": true,
+	"mist": true,
+}
+
 const RAW_ITEM_IDS := {
 	"ing_fresh_fish_fillet": true,
 	"ing_fresh_seafood_meat": true,
@@ -107,6 +176,107 @@ static func has_any_perishable(items: Array, db: IsleContentDBScript = null) -> 
 	return false
 
 
+static func is_dish_item(item_id: String, db: IsleContentDBScript = null) -> bool:
+	if item_id.is_empty():
+		return false
+	if item_id.begins_with("dish_") or G6_REGIONAL_DISH_IDS.has(item_id):
+		return true
+	if db != null and db.has_item(item_id) and db.item_has_tag(item_id, "dish"):
+		return true
+	return false
+
+
+static func is_served_tabletop_dish(item: Dictionary) -> bool:
+	if item.is_empty():
+		return false
+	var md: Variant = item.get("meta", {})
+	if not (md is Dictionary):
+		return false
+	return int((md as Dictionary).get("served_portions", 0)) > 0
+
+
+static func is_picnic_basket(item_id: String) -> bool:
+	return item_id == "furn_picnic_basket"
+
+
+static func get_picnic_dishes(basket_placement: Dictionary) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if basket_placement.is_empty():
+		return out
+	var md: Variant = basket_placement.get("meta", {})
+	if not (md is Dictionary):
+		return out
+	var raw_d: Variant = (md as Dictionary).get("picnic_dishes", [])
+	if raw_d is Array:
+		for dv in (raw_d as Array):
+			if dv is Dictionary and not (dv as Dictionary).is_empty():
+				out.append(dv as Dictionary)
+	return out
+
+
+static func has_picnic_dishes(basket_placement: Dictionary) -> bool:
+	return not get_picnic_dishes(basket_placement).is_empty()
+
+
+static func is_active_dining_lock(item: Dictionary) -> bool:
+	if is_served_tabletop_dish(item):
+		return true
+	var iid := String(item.get("id", item.get("item_id", "")))
+	if is_picnic_basket(iid) and has_picnic_dishes(item):
+		return true
+	return false
+
+
+static func has_any_perishable_tabletop(home: Variant, tile_map: Variant = null, db: IsleContentDBScript = null) -> bool:
+	if home != null:
+		var rooms_v: Variant = home.get("rooms")
+		if rooms_v is Dictionary:
+			for rv in (rooms_v as Dictionary).values():
+				if not (rv is Dictionary):
+					continue
+				var r_items: Variant = (rv as Dictionary).get("items", [])
+				if r_items is Array:
+					for it_v in (r_items as Array):
+						if it_v is Dictionary:
+							var it := it_v as Dictionary
+							var md: Variant = it.get("meta", {})
+							if is_served_tabletop_dish(it) and not (md is Dictionary and bool((md as Dictionary).get("keepsake", false))):
+								if is_perishable(String(it.get("id", "")), db):
+									return true
+	if tile_map != null:
+		var pls_v: Variant = tile_map.get("placements")
+		if pls_v is Dictionary:
+			for pv in (pls_v as Dictionary).values():
+				if not (pv is Dictionary):
+					continue
+				var pd := pv as Dictionary
+				var piid := String(pd.get("item_id", ""))
+				if is_picnic_basket(piid):
+					for dish_d in get_picnic_dishes(pd):
+						var dmd: Variant = dish_d.get("meta", {})
+						if is_served_tabletop_dish(dish_d) and not (dmd is Dictionary and bool((dmd as Dictionary).get("keepsake", false))):
+							if is_perishable(String(dish_d.get("id", "")), db):
+								return true
+				elif is_served_tabletop_dish(pd):
+					var pmd: Variant = pd.get("meta", {})
+					if not (pmd is Dictionary and bool((pmd as Dictionary).get("keepsake", false))) and is_perishable(piid, db):
+						return true
+	return false
+
+
+static func has_any_perishable_world(pockets: Variant, home: Variant, db: IsleContentDBScript = null, tile_map: Variant = null) -> bool:
+	if pockets != null and pockets.get("slots") is Array and has_any_perishable(pockets.slots as Array, db):
+		return true
+	if home != null:
+		var st_v: Variant = home.get("storage_items")
+		if st_v is Array and has_any_perishable(st_v as Array, db):
+			return true
+		var fr_v: Variant = home.get("fridge_items")
+		if fr_v is Array and has_any_perishable(fr_v as Array, db):
+			return true
+	return has_any_perishable_tabletop(home, tile_map, db)
+
+
 static func get_base_shelf_life_sec(item_id: String, db: IsleContentDBScript = null) -> int:
 	match get_freshness_tier(item_id, db):
 		TIER_RAW:
@@ -117,6 +287,15 @@ static func get_base_shelf_life_sec(item_id: String, db: IsleContentDBScript = n
 			return LIFE_PRODUCE_SEC
 		_:
 			return 0
+
+
+static func get_effective_shelf_life_sec(item_id: String, meta: Dictionary = {}, db: IsleContentDBScript = null) -> int:
+	var base_sec := get_base_shelf_life_sec(item_id, db)
+	if base_sec <= 0:
+		return 0
+	if bool(meta.get("peak_season", false)):
+		return int(round(float(base_sec) * PEAK_SEASON_SHELF_MULT))
+	return base_sec
 
 
 static func get_fridge_multiplier(item_id: String, db: IsleContentDBScript = null) -> float:
@@ -185,7 +364,8 @@ static func get_slot_freshness_info(slot: Dictionary, db: IsleContentDBScript = 
 			"max_pct": 100,
 			"units": [],
 		}
-	var base_sec := get_base_shelf_life_sec(iid, db)
+	var slot_md: Dictionary = (slot.get("meta", {}) as Dictionary) if (slot.get("meta") is Dictionary) else {}
+	var base_sec := get_effective_shelf_life_sec(iid, slot_md, db)
 	var qty := maxi(1, int(slot.get("qty", 1)))
 	var units: Array[int] = extract_unit_seconds(slot, base_sec)
 	var min_s: int = base_sec
@@ -209,6 +389,9 @@ static func get_slot_freshness_info(slot: Dictionary, db: IsleContentDBScript = 
 		"max_pct": max_pct,
 		"min_rem_sec": min_s,
 		"base_life_sec": base_sec,
+		"peak_season": bool(slot_md.get("peak_season", false)),
+		"terroir": String(slot_md.get("terroir", "")),
+		"rare_cut": bool(slot_md.get("rare_cut", false)),
 		"qty": qty,
 		"units": units,
 	}
@@ -233,7 +416,7 @@ static func extract_unit_seconds(slot: Dictionary, base_life_sec: int) -> Array[
 
 static func make_fresh_meta(item_id: String, qty: int, db: IsleContentDBScript = null, extra_meta: Dictionary = {}) -> Dictionary:
 	var md := extra_meta.duplicate(true)
-	var base_sec := get_base_shelf_life_sec(item_id, db)
+	var base_sec := get_effective_shelf_life_sec(item_id, md, db)
 	if base_sec <= 0:
 		return md
 	var units: Array[int] = []
@@ -267,7 +450,7 @@ static func can_merge_fresh_meta(item_id: String, meta_a: Dictionary, meta_b: Di
 
 
 static func merge_fresh_meta(item_id: String, meta_dst: Dictionary, qty_dst: int, meta_add: Dictionary, qty_add: int, db: IsleContentDBScript = null) -> Dictionary:
-	var base_sec := get_base_shelf_life_sec(item_id, db)
+	var base_sec := get_effective_shelf_life_sec(item_id, meta_dst, db)
 	if base_sec <= 0:
 		return meta_dst.duplicate(true)
 	if not meta_dst.has("fresh_u") and not meta_add.has("fresh_u"):
@@ -286,7 +469,7 @@ static func merge_fresh_meta(item_id: String, meta_dst: Dictionary, qty_dst: int
 static func pop_fifo_fresh_meta(item_id: String, meta_src: Dictionary, old_qty: int, take_qty: int, db: IsleContentDBScript = null) -> Dictionary:
 	## Splits FIFO unit freshness arrays when removing/splitting `take_qty` out of `old_qty`.
 	## Returns {"taken_meta": Dictionary, "remain_meta": Dictionary}.
-	var base_sec := get_base_shelf_life_sec(item_id, db)
+	var base_sec := get_effective_shelf_life_sec(item_id, meta_src, db)
 	if base_sec <= 0 or not meta_src.has("fresh_u"):
 		return {"taken_meta": meta_src.duplicate(true), "remain_meta": meta_src.duplicate(true)}
 	var units := extract_unit_seconds({"qty": old_qty, "meta": meta_src}, base_sec)
@@ -302,6 +485,138 @@ static func pop_fifo_fresh_meta(item_id: String, meta_src: Dictionary, old_qty: 
 		rem_m["fresh_u"] = rem_u
 		rem_m["fresh_state"] = compute_state_from_rem(rem_u[0], base_sec)
 	return {"taken_meta": taken_m, "remain_meta": rem_m}
+
+
+static func pop_single_portion_meta(item_id: String, meta_src: Dictionary, old_qty: int = 1, db: IsleContentDBScript = null) -> Dictionary:
+	var eff_old := maxi(1, old_qty)
+	if meta_src.has("fresh_u") and meta_src["fresh_u"] is Array:
+		eff_old = maxi(eff_old, (meta_src["fresh_u"] as Array).size())
+	return pop_fifo_fresh_meta(item_id, meta_src, eff_old, 1, db)
+
+
+static func make_served_dish_meta(
+	item_id: String,
+	base_meta: Dictionary = {},
+	cooked_by: String = "clover",
+	portions: int = DEFAULT_SERVED_PORTIONS,
+	db: IsleContentDBScript = null
+) -> Dictionary:
+	var taken: Dictionary
+	if base_meta.has("fresh_u"):
+		var sp := pop_single_portion_meta(item_id, base_meta, 1, db)
+		taken = (sp["taken_meta"] as Dictionary).duplicate(true)
+	elif is_perishable(item_id, db):
+		taken = make_fresh_meta(item_id, 1, db, base_meta)
+	else:
+		taken = base_meta.duplicate(true)
+	taken["served_portions"] = clampi(portions, 1, DEFAULT_SERVED_PORTIONS)
+	taken["cooked_by"] = cooked_by if not cooked_by.strip_edges().is_empty() else "clover"
+	return taken
+
+
+static func _is_critter_in_season(def: Dictionary, month: int, hemisphere: String = "north") -> bool:
+	if def.is_empty() or month < 1 or month > 12:
+		return false
+	var key := "months_s" if hemisphere == "south" else "months_n"
+	var raw_m: Variant = def.get(key, def.get("months_n", []))
+	if not (raw_m is Array):
+		return false
+	var arr := raw_m as Array
+	if arr.is_empty() or arr.size() >= 12:
+		return false
+	return arr.has(month)
+
+
+static func infer_critter_terroir(item_id: String, src_meta: Dictionary, db: IsleContentDBScript, is_lake_map: bool = false) -> Dictionary:
+	var existing_t := String(src_meta.get("terroir", "")).strip_edges().to_lower()
+	var rare_cut := bool(src_meta.get("rare_cut", false)) or bool(src_meta.get("is_rare_variant", false))
+	var cat := db.get_item_category(item_id) if db != null else ""
+	if cat == "fish":
+		var fdef := db.get_fish(item_id)
+		var hab := String(fdef.get("habitat", "")).strip_edges().to_lower()
+		var biome := String(fdef.get("biome", "both")).strip_edges().to_lower()
+		var price := int(fdef.get("price", db.get_sell_price(item_id)))
+		var terroir := existing_t
+		if terroir.is_empty():
+			if biome == "lake" or item_id.find("lake") >= 0 or (is_lake_map and hab in ["pond", "sea"]):
+				terroir = "lake"
+			elif hab == "clifftop":
+				terroir = "clifftop"
+			elif hab in ["sea", "pier", "river_mouth"]:
+				terroir = "ocean"
+			else:
+				terroir = "lake" if is_lake_map else "river"
+		rare_cut = rare_cut or price >= 2500 or int(fdef.get("shadow", 0)) >= 5
+		return {"terroir": terroir, "rare_cut": rare_cut, "def": fdef}
+	if cat == "sea":
+		var sdef := db.get_sea_creature(item_id)
+		var price_s := int(sdef.get("price", db.get_sell_price(item_id)))
+		var terroir_s := existing_t if not existing_t.is_empty() else "ocean"
+		rare_cut = rare_cut or price_s >= 2000
+		return {"terroir": terroir_s, "rare_cut": rare_cut, "def": sdef}
+	return {"terroir": existing_t, "rare_cut": rare_cut, "def": {}}
+
+
+static func is_ingredient_peak_season(
+	item_id: String,
+	meta: Dictionary = {},
+	season_id: String = "",
+	month: int = 0,
+	hemisphere: String = "north",
+	is_lush: bool = false,
+	db: IsleContentDBScript = null
+) -> bool:
+	if bool(meta.get("peak_season", false)) or bool(meta.get("rare_cut", false)):
+		return true
+	if is_lush or bool(meta.get("lush", false)) or String(meta.get("soil_quality", "")) == "lush":
+		return true
+	var season_l := season_id.strip_edges().to_lower()
+	if item_id.begins_with("crop_") and not season_l.is_empty():
+		var ct := "pumpkin" if item_id.begins_with("crop_pumpkin") else item_id.trim_prefix("crop_")
+		if CROP_PEAK_SEASONS.has(ct) and (CROP_PEAK_SEASONS[ct] as Array).has(season_l):
+			return true
+	if not season_l.is_empty():
+		if item_id in ["forage_pine_mushroom", "forage_chanterelle", "forage_moss_cap", "forage_acorn"] and season_l == "autumn":
+			return true
+		if item_id == "forage_wild_berry" and season_l in ["spring", "summer"]:
+			return true
+		if item_id in ["fruit_coconut", "sea_sea_grapes"] and season_l == "summer":
+			return true
+		if item_id == "sea_wakame_kelp" and season_l in ["spring", "winter"]:
+			return true
+	if db != null and month >= 1 and month <= 12:
+		var cat := db.get_item_category(item_id)
+		if cat == "fish":
+			return _is_critter_in_season(db.get_fish(item_id), month, hemisphere)
+		if cat == "sea":
+			return _is_critter_in_season(db.get_sea_creature(item_id), month, hemisphere)
+	return false
+
+
+static func stamp_peak_season_meta(
+	item_id: String,
+	meta: Dictionary = {},
+	season_id: String = "",
+	month: int = 0,
+	hemisphere: String = "north",
+	is_lush: bool = false,
+	db: IsleContentDBScript = null
+) -> Dictionary:
+	var out := meta.duplicate(true)
+	if not is_ingredient_peak_season(item_id, out, season_id, month, hemisphere, is_lush, db):
+		return out
+	var was_peak := bool(out.get("peak_season", false))
+	out["peak_season"] = true
+	if not was_peak and out.has("fresh_u") and out["fresh_u"] is Array:
+		var eff_sec := get_effective_shelf_life_sec(item_id, out, db)
+		var scaled: Array[int] = []
+		for u_v in (out["fresh_u"] as Array):
+			scaled.append(clampi(int(round(float(int(u_v)) * PEAK_SEASON_SHELF_MULT)), 1, maxi(1, eff_sec)))
+		scaled.sort()
+		out["fresh_u"] = scaled
+		if not scaled.is_empty():
+			out["fresh_state"] = compute_state_from_rem(scaled[0], eff_sec)
+	return out
 
 
 static func can_prep_live_critter(item_id: String, db: IsleContentDBScript) -> Dictionary:
@@ -353,8 +668,17 @@ static func _exclude_other_item_slots(pockets: Variant, keep_slot: int, item_id:
 	return excl
 
 
-static func prep_live_critter_from_pocket(slot_idx: int, pockets: Variant, db: IsleContentDBScript) -> Dictionary:
+static func prep_live_critter_from_pocket(
+	slot_idx: int,
+	pockets: Variant,
+	db: IsleContentDBScript,
+	current_season: String = "",
+	current_month: int = 0,
+	hemisphere: String = "north",
+	is_lake_map: bool = false
+) -> Dictionary:
 	## Processes a live caught fish or edible sea creature into fresh ingredients (starting shelf-life clock!).
+	## Preserves {terroir, rare_cut} and stamps peak_season:true on in-season/lush/rare_cut catches (+25% shelf life).
 	if pockets == null or db == null:
 		return {"ok": false, "reason": "missing_dep"}
 	var sd: Dictionary = _peek_pocket_slot(pockets, slot_idx)
@@ -366,9 +690,21 @@ static func prep_live_critter_from_pocket(slot_idx: int, pockets: Variant, db: I
 	var plan := can_prep_live_critter(iid, db)
 	if not bool(plan.get("ok", false)):
 		return {"ok": false, "reason": String(plan.get("reason", "not_preppable"))}
+	var src_meta: Dictionary = (sd.get("meta", {}) as Dictionary) if (sd.get("meta") is Dictionary) else {}
+	var prov := infer_critter_terroir(iid, src_meta, db, is_lake_map)
+	var terroir := String(prov.get("terroir", ""))
+	var rare_cut := bool(prov.get("rare_cut", false))
+	var peak_season := rare_cut or is_ingredient_peak_season(iid, src_meta, current_season, current_month, hemisphere, false, db)
+	var extra_meta: Dictionary = {}
+	if not terroir.is_empty():
+		extra_meta["terroir"] = terroir
+	if rare_cut:
+		extra_meta["rare_cut"] = true
+	if peak_season:
+		extra_meta["peak_season"] = true
 	var out_id := String(plan["output"])
 	var out_qty := int(plan["qty"])
-	var out_meta := make_fresh_meta(out_id, out_qty, db)
+	var out_meta := make_fresh_meta(out_id, out_qty, db, extra_meta)
 	var excl := _exclude_other_item_slots(pockets, slot_idx, iid)
 	var sim_ok: bool = bool(pockets.can_replace_items({iid: 1}, [{"id": out_id, "qty": out_qty, "meta": out_meta}], excl))
 	if not sim_ok:
@@ -388,6 +724,9 @@ static func prep_live_critter_from_pocket(slot_idx: int, pockets: Variant, db: I
 		"output_id": out_id,
 		"qty": out_qty,
 		"fresh_tier": TIER_RAW,
+		"terroir": terroir,
+		"rare_cut": rare_cut,
+		"peak_season": peak_season,
 	}
 
 
@@ -454,23 +793,64 @@ static func convert_spoiled_to_compost(slot_idx: int, pockets: Variant) -> Dicti
 	return {"ok": true, "output_id": "compost_mulch", "qty": out_qty, "used_weed": has_weed}
 
 
-func apply_eat_buff(item_id: String, consumed_slot: Dictionary, db: IsleContentDBScript) -> Dictionary:
+static func _is_rainy_weather(weather_id: String, is_raining: bool) -> bool:
+	if is_raining:
+		return true
+	var wl := weather_id.strip_edges().to_lower()
+	return RAINY_WEATHER_IDS.has(wl)
+
+
+func apply_eat_buff(
+	item_id: String,
+	consumed_slot: Dictionary,
+	db: IsleContentDBScript,
+	weather_id: String = "",
+	is_raining: bool = false
+) -> Dictionary:
 	## Grants a gentle temporary food buff when eating fresh dishes/produce (zero penalty on aging!).
+	## Peak-season/rare-cut dishes gain x1.30 buff duration; weather resonance grants "rainy_cozy" or "breezy_pace".
 	var info := get_slot_freshness_info(consumed_slot, db)
 	if bool(info.get("perishable", false)) and String(info.get("state", STATE_FRESH)) != STATE_FRESH:
 		return {"granted": false, "reason": "not_fresh"}
+	var slot_md: Dictionary = (consumed_slot.get("meta", {}) as Dictionary) if (consumed_slot.get("meta") is Dictionary) else {}
+	var peak := bool(slot_md.get("peak_season", false)) or bool(slot_md.get("rare_cut", false))
+	var terroir := String(slot_md.get("terroir", "")).strip_edges().to_lower()
 	var buff := {}
-	if item_id == "cafe_takeout_coffee" or "potage" in item_id or "chowder" in item_id or "tea" in item_id:
-		buff = {"id": "warm_stride", "label": "暖身轻步", "speed_mult": 1.08, "effort_mult": 0.75, "remaining_sec": 600.0}
+	if item_id == "cafe_takeout_coffee" or item_id in ["dish_kelp_dashi", "dish_lake_lotus_stew", "dish_rose_floral_tea", "dish_mum_herbal_tea", "dish_hyacinth_bloom_tea"] or "potage" in item_id or "chowder" in item_id or "tea" in item_id or "dashi" in item_id or "stew" in item_id:
+		buff = {"id": "warm_stride", "label": "暖身轻步", "speed_mult": 1.07, "effort_mult": 0.75, "remaining_sec": 600.0, "fishing_bite_bonus_sec": 0.0, "resonance": ""}
+	elif item_id == "dish_valley_surf_turf_pie" or item_id in ["dish_chanterelle_risotto", "dish_pumpkin_gnocchi", "dish_sea_grape_salad"]:
+		buff = {"id": "hearty_vigor", "label": "饱足元气", "speed_mult": 1.06, "effort_mult": 0.70, "remaining_sec": 720.0, "fishing_bite_bonus_sec": 0.0, "resonance": ""}
 	elif item_id.begins_with("dish_"):
-		if "tart" in item_id or "pie" in item_id or "pancake" in item_id or "cookie" in item_id or "shortbread" in item_id or "jam" in item_id or "jelly" in item_id:
-			buff = {"id": "sweet_cheer", "label": "甘甜提神", "speed_mult": 1.05, "effort_mult": 0.85, "remaining_sec": 480.0}
+		if "parfait" in item_id or "tart" in item_id or "pie" in item_id or "pancake" in item_id or "cookie" in item_id or "shortbread" in item_id or "jam" in item_id or "jelly" in item_id:
+			buff = {"id": "sweet_cheer", "label": "甘甜提神", "speed_mult": 1.05, "effort_mult": 0.85, "remaining_sec": 480.0, "fishing_bite_bonus_sec": 0.0, "resonance": ""}
 		else:
-			buff = {"id": "hearty_vigor", "label": "饱足元气", "speed_mult": 1.06, "effort_mult": 0.70, "remaining_sec": 720.0}
+			buff = {"id": "hearty_vigor", "label": "饱足元气", "speed_mult": 1.06, "effort_mult": 0.70, "remaining_sec": 720.0, "fishing_bite_bonus_sec": 0.0, "resonance": ""}
 	elif item_id.begins_with("fruit_") or item_id == "forage_wild_berry":
-		buff = {"id": "sweet_cheer", "label": "果香清爽", "speed_mult": 1.04, "effort_mult": 0.88, "remaining_sec": 300.0}
+		buff = {"id": "sweet_cheer", "label": "果香清爽", "speed_mult": 1.04, "effort_mult": 0.88, "remaining_sec": 300.0, "fishing_bite_bonus_sec": 0.0, "resonance": ""}
 	if buff.is_empty():
 		return {"granted": false}
+	var rainy := _is_rainy_weather(weather_id, is_raining)
+	var resonance := ""
+	if rainy and (RAINY_COZY_DISH_IDS.has(item_id) or "potage" in item_id or "chowder" in item_id or "stew" in item_id or "dashi" in item_id or "tea" in item_id or "risotto" in item_id):
+		resonance = "rainy_cozy"
+		buff["label"] = "雨日暖意"
+		buff["speed_mult"] = clampf(maxf(float(buff["speed_mult"]), 1.06), 1.04, 1.08)
+		buff["effort_mult"] = minf(float(buff["effort_mult"]), 0.72)
+		buff["remaining_sec"] = float(buff["remaining_sec"]) * RAINY_COZY_BUFF_MULT
+	elif not rainy and (BREEZY_PACE_DISH_IDS.has(item_id) or terroir in ["ocean", "lake", "river", "clifftop"] or "salad" in item_id or "parfait" in item_id):
+		resonance = "breezy_pace"
+		buff["label"] = "清风轻步"
+		buff["speed_mult"] = 1.08
+		buff["fishing_bite_bonus_sec"] = BREEZY_PACE_FISHING_BONUS_SEC
+	buff["resonance"] = resonance
+	if peak:
+		buff["remaining_sec"] = float(buff["remaining_sec"]) * PEAK_SEASON_BUFF_MULT
+		buff["peak_season"] = true
+	if not terroir.is_empty():
+		buff["terroir"] = terroir
+	if bool(slot_md.get("rare_cut", false)):
+		buff["rare_cut"] = true
+	buff["speed_mult"] = clampf(float(buff["speed_mult"]), 1.04, 1.08)
 	active_buff = buff
 	return {"granted": true, "buff": buff.duplicate(true)}
 
@@ -492,7 +872,7 @@ func has_active_buff() -> bool:
 func get_move_speed_multiplier() -> float:
 	if not has_active_buff():
 		return 1.0
-	return clampf(float(active_buff.get("speed_mult", 1.0)), 1.0, 1.25)
+	return clampf(float(active_buff.get("speed_mult", 1.0)), 1.0, 1.08)
 
 
 func get_effort_multiplier() -> float:
@@ -501,15 +881,207 @@ func get_effort_multiplier() -> float:
 	return clampf(float(active_buff.get("effort_mult", 1.0)), 0.5, 1.0)
 
 
+func get_buff_resonance() -> String:
+	if not has_active_buff():
+		return ""
+	return String(active_buff.get("resonance", ""))
+
+
+func get_fishing_bite_bonus_sec() -> float:
+	if not has_active_buff():
+		return 0.0
+	if get_buff_resonance() == "breezy_pace" or String(active_buff.get("id", "")) == "breezy_pace":
+		return BREEZY_PACE_FISHING_BONUS_SEC
+	return clampf(float(active_buff.get("fishing_bite_bonus_sec", 0.0)), 0.0, 0.25)
+
+
+func get_active_buff_summary() -> Dictionary:
+	if not has_active_buff():
+		return {}
+	return active_buff.duplicate(true)
+
+
+func consume_served_dish_portion(
+	dish_record: Dictionary,
+	eater_cid: String,
+	db: IsleContentDBScript,
+	weather_id: String = "",
+	is_raining: bool = false
+) -> Dictionary:
+	## Consumes 1 serving from a placed tabletop or picnic dish (served_portions 2 -> 1 -> 0).
+	if dish_record.is_empty():
+		return {"ok": false, "reason": "missing_dish"}
+	var md_v: Variant = dish_record.get("meta", {})
+	if not (md_v is Dictionary):
+		return {"ok": false, "reason": "not_served_dish"}
+	var md := md_v as Dictionary
+	if bool(md.get("keepsake", false)):
+		return {"ok": false, "reason": "keepsake_protected"}
+	var rem := int(md.get("served_portions", 0))
+	if rem <= 0:
+		return {"ok": false, "reason": "no_portions_left"}
+	var iid := String(dish_record.get("id", dish_record.get("item_id", "")))
+	var next_rem := rem - 1
+	md["served_portions"] = next_rem
+	md["last_eaten_by"] = eater_cid
+	dish_record["meta"] = md
+	var buff_res := {}
+	if eater_cid == "clover":
+		buff_res = apply_eat_buff(iid, dish_record, db, weather_id, is_raining)
+	return {
+		"ok": true,
+		"item_id": iid,
+		"eater": eater_cid,
+		"remaining_portions": next_rem,
+		"depleted": next_rem <= 0,
+		"buff": buff_res,
+	}
+
+
+static func can_serve_dish_to_picnic(
+	basket_placement: Dictionary,
+	slot_idx: int,
+	pockets: Variant,
+	db: IsleContentDBScript,
+	allow_protected: bool = false
+) -> Dictionary:
+	if basket_placement.is_empty() or pockets == null or db == null:
+		return {"ok": false, "reason": "missing_dep"}
+	var bid := String(basket_placement.get("item_id", basket_placement.get("id", "")))
+	if not is_picnic_basket(bid):
+		return {"ok": false, "reason": "not_picnic_basket"}
+	var cur := get_picnic_dishes(basket_placement)
+	if cur.size() >= PICNIC_BASKET_MAX_DISHES:
+		return {"ok": false, "reason": "picnic_full"}
+	var sd := _peek_pocket_slot(pockets, slot_idx)
+	if sd.is_empty():
+		return {"ok": false, "reason": "empty_slot"}
+	var iid := String(sd.get("id", ""))
+	if iid == "spoiled_food" or not is_dish_item(iid, db):
+		return {"ok": false, "reason": "not_dish"}
+	var smd: Dictionary = (sd.get("meta", {}) as Dictionary) if (sd.get("meta") is Dictionary) else {}
+	if bool(smd.get("locked", false)) or (not allow_protected and is_item_protected(sd)):
+		return {"ok": false, "reason": "item_protected"}
+	return {"ok": true, "item_id": iid, "next_index": cur.size()}
+
+
+static func serve_dish_to_picnic(
+	basket_placement: Dictionary,
+	slot_idx: int,
+	pockets: Variant,
+	db: IsleContentDBScript,
+	cooked_by: String = "clover",
+	allow_protected: bool = false
+) -> Dictionary:
+	var chk := can_serve_dish_to_picnic(basket_placement, slot_idx, pockets, db, allow_protected)
+	if not bool(chk.get("ok", false)):
+		return chk
+	var sd := _peek_pocket_slot(pockets, slot_idx)
+	var iid := String(sd.get("id", ""))
+	var var_s := String(sd.get("variant", ""))
+	var rm: Dictionary = pockets.remove_slot(slot_idx, 1) as Dictionary
+	if not bool(rm.get("ok", false)):
+		return rm
+	var rem_d: Dictionary = (rm.get("removed", {}) as Dictionary) if (rm.get("removed") is Dictionary) else {}
+	var taken_meta: Dictionary = (rem_d.get("meta", {}) as Dictionary) if (rem_d.get("meta") is Dictionary) else {}
+	var served_meta := make_served_dish_meta(iid, taken_meta, cooked_by, DEFAULT_SERVED_PORTIONS, db)
+	var bmd: Dictionary = (basket_placement.get("meta", {}) as Dictionary).duplicate(true) if (basket_placement.get("meta") is Dictionary) else {}
+	var dishes: Array = (bmd.get("picnic_dishes", []) as Array).duplicate(true) if (bmd.get("picnic_dishes") is Array) else []
+	var entry := {"id": iid, "variant": var_s, "meta": served_meta}
+	dishes.append(entry)
+	bmd["picnic_dishes"] = dishes
+	basket_placement["meta"] = bmd
+	return {
+		"ok": true,
+		"dish_index": dishes.size() - 1,
+		"dish": entry.duplicate(true),
+		"count": dishes.size(),
+	}
+
+
+func taste_picnic_dish(
+	basket_placement: Dictionary,
+	dish_index: int,
+	eater_cid: String,
+	db: IsleContentDBScript,
+	weather_id: String = "",
+	is_raining: bool = false
+) -> Dictionary:
+	if basket_placement.is_empty():
+		return {"ok": false, "reason": "missing_basket"}
+	var bmd: Dictionary = (basket_placement.get("meta", {}) as Dictionary).duplicate(true) if (basket_placement.get("meta") is Dictionary) else {}
+	var dishes: Array = (bmd.get("picnic_dishes", []) as Array).duplicate(true) if (bmd.get("picnic_dishes") is Array) else []
+	if dishes.is_empty():
+		return {"ok": false, "reason": "picnic_empty"}
+	var idx := dish_index
+	if idx < 0 or idx >= dishes.size():
+		idx = -1
+		for i in range(dishes.size()):
+			if dishes[i] is Dictionary and is_served_tabletop_dish(dishes[i] as Dictionary):
+				idx = i
+				break
+	if idx < 0:
+		return {"ok": false, "reason": "no_portions_left"}
+	var dish_d := (dishes[idx] as Dictionary).duplicate(true)
+	var res := consume_served_dish_portion(dish_d, eater_cid, db, weather_id, is_raining)
+	if not bool(res.get("ok", false)):
+		return res
+	if bool(res.get("depleted", false)):
+		dishes.remove_at(idx)
+	else:
+		dishes[idx] = dish_d
+	if dishes.is_empty():
+		bmd.erase("picnic_dishes")
+	else:
+		bmd["picnic_dishes"] = dishes
+	basket_placement["meta"] = bmd
+	res["dish_index"] = idx
+	res["remaining_dishes"] = dishes.size()
+	return res
+
+
+static func pack_up_picnic_dishes(basket_placement: Dictionary, pockets: Variant, _db: IsleContentDBScript = null) -> Dictionary:
+	if basket_placement.is_empty() or pockets == null:
+		return {"ok": false, "reason": "missing_dep"}
+	var bmd: Dictionary = (basket_placement.get("meta", {}) as Dictionary).duplicate(true) if (basket_placement.get("meta") is Dictionary) else {}
+	var dishes: Array = (bmd.get("picnic_dishes", []) as Array).duplicate(true) if (bmd.get("picnic_dishes") is Array) else []
+	if dishes.is_empty():
+		return {"ok": true, "packed": 0}
+	var sim_add: Array = []
+	var cleaned: Array[Dictionary] = []
+	for dv in dishes:
+		if not (dv is Dictionary):
+			continue
+		var dd := dv as Dictionary
+		var iid := String(dd.get("id", ""))
+		var var_s := String(dd.get("variant", ""))
+		var dm: Dictionary = (dd.get("meta", {}) as Dictionary).duplicate(true) if (dd.get("meta") is Dictionary) else {}
+		dm.erase("served_portions")
+		dm.erase("last_eaten_by")
+		sim_add.append({"id": iid, "qty": 1, "variant": var_s, "meta": dm})
+		cleaned.append({"id": iid, "variant": var_s, "meta": dm})
+	if not bool(pockets.can_replace_items({}, sim_add)):
+		return {"ok": false, "reason": "pocket_full"}
+	for cd in cleaned:
+		var ar: Dictionary = pockets.add_item(String(cd["id"]), 1, -1, String(cd["variant"]), cd["meta"] as Dictionary) as Dictionary
+		if not bool(ar.get("ok", false)):
+			return {"ok": false, "reason": "add_failed"}
+	bmd.erase("picnic_dishes")
+	basket_placement["meta"] = bmd
+	return {"ok": true, "packed": cleaned.size()}
+
+
 func advance_running_freshness(
 	dt_sec: float,
 	pockets: Variant,
 	home: Variant,
 	db: IsleContentDBScript,
 	has_powered_fridge: bool,
-	max_slots: int = 40
+	max_slots: int = 40,
+	tile_map: Variant = null
 ) -> Dictionary:
 	## Advances shelf life ONLY during active gameplay runtime (NEVER called for offline catchup!).
+	## Covers pockets, storage, fridge, and active-runtime served tabletop & picnic dishes (non-keepsake, served_portions > 0).
 	if is_nan(dt_sec) or not is_finite(dt_sec) or dt_sec <= 0.0 or db == null:
 		return {"changed": false, "spoiled_count": 0, "spoiled_names": [], "state_changed": false, "overflow_count": 0}
 	_accum_ambient_sec += dt_sec
@@ -555,16 +1127,18 @@ func advance_running_freshness(
 		any_changed = any_changed or bool(r_p["changed"])
 		any_state_changed = any_state_changed or bool(r_p["state_changed"])
 
+	var st_cap_resolved := max_slots
+	var overflow_arr_ref: Variant = null
+	var st_arr_ref: Variant = null
 	if home != null:
-		var overflow_arr: Variant = home.get("migration_overflow")
-		var st_arr: Variant = home.get("storage_items")
-		if st_arr is Array and amb_step > 0 and has_any_perishable(st_arr as Array, db):
-			var st_cap := max_slots
-			if home.has_method("get_storage_capacity"):
-				var hc := int(home.call("get_storage_capacity"))
-				if hc > 0:
-					st_cap = mini(hc, max_slots) if (max_slots > 0 and max_slots < 40) else hc
-			var r_s := _decay_item_list(st_arr as Array, amb_step, false, db, st_cap, overflow_arr)
+		overflow_arr_ref = home.get("migration_overflow")
+		st_arr_ref = home.get("storage_items")
+		if home.has_method("get_storage_capacity"):
+			var hc := int(home.call("get_storage_capacity"))
+			if hc > 0:
+				st_cap_resolved = mini(hc, max_slots) if (max_slots > 0 and max_slots < 40) else hc
+		if st_arr_ref is Array and amb_step > 0 and has_any_perishable(st_arr_ref as Array, db):
+			var r_s := _decay_item_list(st_arr_ref as Array, amb_step, false, db, st_cap_resolved, overflow_arr_ref)
 			total_spoiled += int(r_s["spoiled_count"])
 			total_overflow += int(r_s.get("overflow_count", 0))
 			for nm_s: String in (r_s["spoiled_names"] as Array[String]):
@@ -580,7 +1154,7 @@ func advance_running_freshness(
 				TIER_DISH: frg_dish_step,
 				TIER_PRODUCE: frg_prod_step,
 			}
-			var r_f := _decay_item_list(fr_arr as Array, maxi(frg_raw_step, maxi(frg_dish_step, frg_prod_step)), has_powered_fridge, db, fr_cap, overflow_arr, tier_steps)
+			var r_f := _decay_item_list(fr_arr as Array, maxi(frg_raw_step, maxi(frg_dish_step, frg_prod_step)), has_powered_fridge, db, fr_cap, overflow_arr_ref, tier_steps)
 			total_spoiled += int(r_f["spoiled_count"])
 			total_overflow += int(r_f.get("overflow_count", 0))
 			for nm_f: String in (r_f["spoiled_names"] as Array[String]):
@@ -589,12 +1163,214 @@ func advance_running_freshness(
 			any_changed = any_changed or bool(r_f["changed"])
 			any_state_changed = any_state_changed or bool(r_f["state_changed"])
 
+	if amb_step > 0 and has_any_perishable_tabletop(home, tile_map, db):
+		var r_tb := _decay_tabletop_and_picnic_dishes(home, tile_map, amb_step, db, st_arr_ref, st_cap_resolved, overflow_arr_ref)
+		total_spoiled += int(r_tb["spoiled_count"])
+		total_overflow += int(r_tb.get("overflow_count", 0))
+		for nm_tb: String in (r_tb["spoiled_names"] as Array[String]):
+			if not spoiled_names.has(nm_tb):
+				spoiled_names.append(nm_tb)
+		any_changed = any_changed or bool(r_tb["changed"])
+		any_state_changed = any_state_changed or bool(r_tb["state_changed"])
+
 	return {
 		"changed": any_changed,
 		"spoiled_count": total_spoiled,
 		"spoiled_names": spoiled_names,
 		"state_changed": any_state_changed,
 		"overflow_count": total_overflow,
+	}
+
+
+static func _deposit_spoiled_safely(arr: Variant, qty: int, max_slots: int, overflow_arr: Variant) -> int:
+	if qty <= 0:
+		return 0
+	var rem := qty
+	if arr is Array:
+		var dst := arr as Array
+		for i in range(dst.size()):
+			if rem <= 0:
+				break
+			var st := dst[i] as Dictionary
+			if String(st.get("id", "")) == "spoiled_food":
+				var cur := int(st.get("qty", 0))
+				var add_n := mini(rem, maxi(0, 10 - cur))
+				if add_n > 0:
+					st["qty"] = cur + add_n
+					dst[i] = st
+					rem -= add_n
+		while rem > 0 and (max_slots <= 0 or dst.size() < max_slots):
+			var chunk := mini(rem, 10)
+			dst.append({"id": "spoiled_food", "qty": chunk, "durability": 0, "variant": "", "meta": {}})
+			rem -= chunk
+	if rem > 0 and overflow_arr is Array:
+		var ov := overflow_arr as Array
+		for oi in range(ov.size()):
+			if rem <= 0:
+				break
+			var ost := ov[oi] as Dictionary
+			if String(ost.get("id", "")) == "spoiled_food":
+				var ocur := int(ost.get("qty", 0))
+				var oadd := mini(rem, maxi(0, 10 - ocur))
+				if oadd > 0:
+					ost["qty"] = ocur + oadd
+					ov[oi] = ost
+					rem -= oadd
+		while rem > 0:
+			var ochunk := mini(rem, 10)
+			ov.append({"id": "spoiled_food", "qty": ochunk, "durability": 0, "variant": "", "meta": {}})
+			rem -= ochunk
+	return rem
+
+
+static func _decay_single_served_dish_meta(iid: String, md: Dictionary, step_sec: int, db: IsleContentDBScript) -> Dictionary:
+	var eff_sec := get_effective_shelf_life_sec(iid, md, db)
+	if eff_sec <= 0:
+		return {"changed": false, "spoiled": false, "state_changed": false, "meta": md}
+	var old_state := String(md.get("fresh_state", STATE_FRESH))
+	var units := extract_unit_seconds({"qty": 1, "meta": md}, eff_sec)
+	var next_u := units[0] - step_sec
+	if next_u <= 0:
+		return {"changed": true, "spoiled": true, "state_changed": true, "meta": md}
+	var new_state := compute_state_from_rem(next_u, eff_sec)
+	var upd_m := md.duplicate(true)
+	upd_m["fresh_u"] = [next_u]
+	upd_m["fresh_state"] = new_state
+	return {"changed": true, "spoiled": false, "state_changed": new_state != old_state, "meta": upd_m}
+
+
+static func _decay_tabletop_and_picnic_dishes(
+	home: Variant,
+	tile_map: Variant,
+	step_sec: int,
+	db: IsleContentDBScript,
+	storage_arr: Variant,
+	storage_cap: int,
+	overflow_arr: Variant
+) -> Dictionary:
+	## Active-runtime-only decay for served tabletop & picnic dishes (served_portions > 0, non-keepsake).
+	var spoiled_cnt := 0
+	var spoiled_names: Array[String] = []
+	var changed := false
+	var state_changed := false
+
+	if home != null and home.get("rooms") is Dictionary:
+		var rooms_d := home.get("rooms") as Dictionary
+		for rk in rooms_d.keys():
+			var room_v: Variant = rooms_d[rk]
+			if not (room_v is Dictionary):
+				continue
+			var room_d := room_v as Dictionary
+			var r_items_v: Variant = room_d.get("items", [])
+			if not (r_items_v is Array):
+				continue
+			var r_items := r_items_v as Array
+			for i in range(r_items.size() - 1, -1, -1):
+				var it_v: Variant = r_items[i]
+				if not (it_v is Dictionary):
+					continue
+				var it := it_v as Dictionary
+				if not is_served_tabletop_dish(it):
+					continue
+				var md: Dictionary = it.get("meta", {}) as Dictionary
+				if bool(md.get("keepsake", false)):
+					continue
+				var iid := String(it.get("id", ""))
+				var d_res := _decay_single_served_dish_meta(iid, md, step_sec, db)
+				if not bool(d_res["changed"]):
+					continue
+				changed = true
+				state_changed = state_changed or bool(d_res["state_changed"])
+				if bool(d_res["spoiled"]):
+					r_items.remove_at(i)
+					spoiled_cnt += 1
+					var nm := db.get_item_name(iid)
+					if not spoiled_names.has(nm):
+						spoiled_names.append(nm)
+				else:
+					var upd_it := it.duplicate(false)
+					upd_it["meta"] = d_res["meta"]
+					r_items[i] = upd_it
+			room_d["items"] = r_items
+			rooms_d[rk] = room_d
+
+	if tile_map != null and not bool(tile_map.get("write_fence")) and tile_map.get("placements") is Dictionary:
+		var pls := tile_map.get("placements") as Dictionary
+		var remove_pids: Array[String] = []
+		for pid_k in pls.keys():
+			var pd_v: Variant = pls[pid_k]
+			if not (pd_v is Dictionary):
+				continue
+			var pd := pd_v as Dictionary
+			var piid := String(pd.get("item_id", ""))
+			if is_picnic_basket(piid) and has_picnic_dishes(pd):
+				var bmd: Dictionary = (pd.get("meta", {}) as Dictionary).duplicate(true)
+				var dishes: Array = (bmd.get("picnic_dishes", []) as Array).duplicate(true)
+				var basket_changed := false
+				for di in range(dishes.size() - 1, -1, -1):
+					if not (dishes[di] is Dictionary):
+						continue
+					var dd := dishes[di] as Dictionary
+					if not is_served_tabletop_dish(dd):
+						continue
+					var dmd: Dictionary = dd.get("meta", {}) as Dictionary
+					if bool(dmd.get("keepsake", false)):
+						continue
+					var diid := String(dd.get("id", ""))
+					var dr := _decay_single_served_dish_meta(diid, dmd, step_sec, db)
+					if not bool(dr["changed"]):
+						continue
+					changed = true
+					basket_changed = true
+					state_changed = state_changed or bool(dr["state_changed"])
+					if bool(dr["spoiled"]):
+						dishes.remove_at(di)
+						spoiled_cnt += 1
+						var dnm := db.get_item_name(diid)
+						if not spoiled_names.has(dnm):
+							spoiled_names.append(dnm)
+					else:
+						var upd_dd := dd.duplicate(false)
+						upd_dd["meta"] = dr["meta"]
+						dishes[di] = upd_dd
+				if basket_changed:
+					if dishes.is_empty():
+						bmd.erase("picnic_dishes")
+					else:
+						bmd["picnic_dishes"] = dishes
+					pd["meta"] = bmd
+					pls[pid_k] = pd
+			elif is_served_tabletop_dish(pd):
+				var pmd: Dictionary = pd.get("meta", {}) as Dictionary
+				if bool(pmd.get("keepsake", false)):
+					continue
+				var pr := _decay_single_served_dish_meta(piid, pmd, step_sec, db)
+				if not bool(pr["changed"]):
+					continue
+				changed = true
+				state_changed = state_changed or bool(pr["state_changed"])
+				if bool(pr["spoiled"]):
+					remove_pids.append(String(pid_k))
+					spoiled_cnt += 1
+					var pnm := db.get_item_name(piid)
+					if not spoiled_names.has(pnm):
+						spoiled_names.append(pnm)
+				else:
+					pd["meta"] = pr["meta"]
+					pls[pid_k] = pd
+		for rpid in remove_pids:
+			if tile_map.has_method("remove_placement"):
+				tile_map.call("remove_placement", rpid)
+			else:
+				pls.erase(rpid)
+
+	var overflow := _deposit_spoiled_safely(storage_arr, spoiled_cnt, storage_cap, overflow_arr) if spoiled_cnt > 0 else 0
+	return {
+		"changed": changed,
+		"spoiled_count": spoiled_cnt,
+		"spoiled_names": spoiled_names,
+		"state_changed": state_changed,
+		"overflow_count": overflow,
 	}
 
 
@@ -608,11 +1384,12 @@ static func _decay_pocket_slots(pockets: Variant, step_sec: int, db: IsleContent
 		if sd.is_empty():
 			continue
 		var iid := String(sd.get("id", ""))
-		var base_sec := get_base_shelf_life_sec(iid, db)
+		var raw_md: Variant = sd.get("meta", {})
+		var cur_md: Dictionary = (raw_md as Dictionary) if (raw_md is Dictionary) else {}
+		var base_sec := get_effective_shelf_life_sec(iid, cur_md, db)
 		if base_sec <= 0:
 			continue
-		var raw_md: Variant = sd.get("meta", {})
-		var old_state := String((raw_md as Dictionary).get("fresh_state", STATE_FRESH)) if raw_md is Dictionary else STATE_FRESH
+		var old_state := String(cur_md.get("fresh_state", STATE_FRESH))
 		var units := extract_unit_seconds(sd, base_sec)
 		var alive: Array[int] = []
 		var spo_here := 0
@@ -694,7 +1471,9 @@ static func _decay_item_list(
 			continue
 		var iid := String(sd.get("id", ""))
 		var tier := get_freshness_tier(iid, db)
-		var base_sec := get_base_shelf_life_sec(iid, db)
+		var raw_md: Variant = sd.get("meta", {})
+		var cur_md: Dictionary = (raw_md as Dictionary) if (raw_md is Dictionary) else {}
+		var base_sec := get_effective_shelf_life_sec(iid, cur_md, db)
 		if base_sec <= 0:
 			continue
 		var eff_step := step_sec
@@ -705,8 +1484,7 @@ static func _decay_item_list(
 			eff_step = int(floor(float(step_sec) / mult))
 		if eff_step <= 0:
 			continue
-		var raw_md: Variant = sd.get("meta", {})
-		var old_state := String((raw_md as Dictionary).get("fresh_state", STATE_FRESH)) if raw_md is Dictionary else STATE_FRESH
+		var old_state := String(cur_md.get("fresh_state", STATE_FRESH))
 		var units := extract_unit_seconds(sd, base_sec)
 		var alive: Array[int] = []
 		var spo_here := 0

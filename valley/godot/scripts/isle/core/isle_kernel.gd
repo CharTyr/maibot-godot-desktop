@@ -1435,6 +1435,12 @@ func _mount_ui() -> void:
 	)
 	thumb_baker.mark_ready_lazy()
 	ui_root.hud.villagers = villagers
+	ui_root.hud.setup_camera_follow(game, ui_root, player_actor, camera_rig, self)
+	if camera_rig != null:
+		camera_rig.auto_follow_suppressed_checker = Callable(self, "is_camera_auto_follow_suppressed")
+		if not camera_rig.follow_actor_changed.is_connected(ui_root.hud.set_camera_following):
+			camera_rig.follow_actor_changed.connect(ui_root.hud.set_camera_following)
+		ui_root.hud.set_camera_following(camera_rig.follow_actor)
 	ui_root.hud.book_pressed.connect(func() -> void:
 		if villagers.manager_only and not ui_root.is_input_blocked():
 			ui_root.daily_book.open(self)
@@ -1457,7 +1463,16 @@ func _mount_ui() -> void:
 	ui_root.context_menu.ticket_outside_clicked.connect(_on_ticket_outside_clicked)
 	ui_root.recenter_camera_requested.connect(func() -> void:
 		if camera_rig != null:
+			var was_following := camera_rig.follow_actor
 			camera_rig.recenter_on_player(true)
+			if camera_rig.follow_actor and not was_following:
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+			elif not camera_rig.follow_actor and was_following:
+				ValleyPocketUiTheme.play_sfx("select", self)
+	)
+	ui_root.offscreen_indicator_requested.connect(func() -> void:
+		if camera_rig != null:
+			camera_rig.fly_to_player_and_follow()
 	)
 	ui_root.pocket_action_requested.connect(_on_pocket_action)
 	ui_root.phone_app_requested.connect(_on_phone_app)
@@ -3603,7 +3618,7 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 		_stand_up_if_seated(false)
 		var dst: Vector3 = act.get("stand_pos", Vector3.ZERO) as Vector3
 		var run_f := Vector2(dst.x - player_actor.current_anchor_pos.x, dst.z - player_actor.current_anchor_pos.z).length() >= 9.0
-		player_controller.walk_to_world_point(dst, run_f, true)
+		player_controller.walk_to_world_point(dst, run_f, true, true)
 		if k == "swim_to" and swim_motor != null:
 			swim_motor.trigger_stroke_pulse()
 		return
@@ -3639,7 +3654,7 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 		stand_p = _find_indoor_talk_stand_pos(face_p, live_npc_act, player_actor.current_anchor_pos) if in_in_d else _find_outdoor_talk_stand_pos(_active_outdoor_map(), face_p, live_npc_act, player_actor.current_anchor_pos)
 		act["stand_pos"] = stand_p
 	var reach_m := 1.65 if k in ["cabin_sell", "cabin_catalog", "cabin_ledger", "partner_shop_menu", "plaza_bench_sit"] else ((0.65 if already_in_range else 0.30) if is_talk_act else (1.15 if k in ["diy_workbench", "nook_stop", "shop", "cabin_enter", "home_hub", "mailbox", "open_almanac", "place_partner_cabin_plaza", "visit_villager_house", "airport_counter"] else 0.78))
-	var ok := player_controller.walk_and_interact(stand_p, face_p, act, face_p, reach_m)
+	var ok := player_controller.walk_and_interact(stand_p, face_p, act, face_p, reach_m, true)
 	if not ok:
 		var dist_now := Vector2(player_actor.current_anchor_pos.x - stand_p.x, player_actor.current_anchor_pos.z - stand_p.z).length()
 		var face_now := Vector2(player_actor.current_anchor_pos.x - face_p.x, player_actor.current_anchor_pos.z - face_p.z).length()
@@ -3849,7 +3864,7 @@ func _on_rod_charge_released(_screen_pos: Vector2, hit: Dictionary) -> void:
 	var dt := clock.get_datetime()
 	var tip_w := _get_rod_tip_world_pos()
 	_play_world_foley("tool_whoosh")
-	var cr := fishing.cast_rod(pc, fdir, amap, pockets, db, clock.hemisphere, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc, target_w, tip_w)
+	var cr := fishing.cast_rod(pc, fdir, amap, pockets, db, clock.hemisphere, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc, target_w, tip_w, true)
 	if bool(cr.get("ok", false)):
 		player_actor.set_fishing_motion_phase("casting", target_w)
 	else:
@@ -3941,7 +3956,7 @@ func _execute_world_action(act: Dictionary) -> void:
 		if amap_v != null and amap_v.in_bounds(dst_v.x, dst_v.y) and amap_v.get_walkable_land(dst_v.x, dst_v.y):
 			var dst_wp := amap_v.cell_center_world(dst_v.x, dst_v.y)
 			if player_controller != null:
-				player_controller.start_river_vault(player_actor.current_anchor_pos, dst_wp, false)
+				player_controller.start_river_vault(player_actor.current_anchor_pos, dst_wp, false, true)
 			else:
 				var start_v := player_actor.current_anchor_pos
 				teleport_player_to_cell(dst_v)
@@ -4992,7 +5007,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		if k == "vault_river" and player_controller != null:
 			var amap_vc := _active_outdoor_map()
 			if amap_vc != null and amap_vc.in_bounds(dst.x, dst.y):
-				player_controller.start_river_vault(player_actor.current_anchor_pos, amap_vc.cell_center_world(dst.x, dst.y), false)
+				player_controller.start_river_vault(player_actor.current_anchor_pos, amap_vc.cell_center_world(dst.x, dst.y), false, true)
 				return
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		var start := player_actor.current_anchor_pos
@@ -5003,7 +5018,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		var dt := clock.get_datetime()
 		var wc_opt: Vector2i = _last_context_target.get("water_cell", Vector2i(-1, -1)) as Vector2i
 		_play_world_foley("tool_whoosh")
-		var cr := fishing.cast_rod(pc, fdir, _active_outdoor_map(), pockets, db, clock.hemisphere, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc_opt)
+		var cr := fishing.cast_rod(pc, fdir, _active_outdoor_map(), pockets, db, clock.hemisphere, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc_opt, Vector3.INF, Vector3.INF, true)
 		if bool(cr.get("ok", false)):
 			player_actor.set_fishing_motion_phase("casting", fishing.cast_bobber_pos)
 			_play_world_foley("water_plop")
@@ -6367,6 +6382,33 @@ func _find_partner_cabin_site_near_player(is_relocate: bool = false, search_radi
 
 func is_building_place_mode() -> bool:
 	return not _building_place_mode.is_empty()
+
+
+func is_camera_auto_follow_suppressed() -> bool:
+	if _startup_select_mode or is_desktop_pet_active():
+		return true
+	if interior_stage != null and interior_stage.is_active:
+		return true
+	if onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
+		return true
+	if is_building_place_mode():
+		return true
+	if _fish_charge_active:
+		return true
+	if fishing != null and String(fishing.cast_state) != "idle" and fishing.player_owned_cast:
+		return true
+	if player_controller != null and player_controller.is_moving() and player_controller.player_commanded_move:
+		return true
+	if ui_root != null:
+		if ui_root.is_modal_blocking():
+			return true
+		if ui_root.dialogue != null and ui_root.dialogue.is_open:
+			return true
+		if ui_root.context_menu != null and ui_root.context_menu.is_open:
+			return true
+		if ui_root.is_modal_open("camera_mode") or ui_root.is_modal_open("outdoor_decor_ui") or ui_root.is_modal_open("decor_ui"):
+			return true
+	return false
 
 
 func _explain_building_footprint_reason(

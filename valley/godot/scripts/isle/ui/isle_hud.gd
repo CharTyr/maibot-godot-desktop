@@ -32,6 +32,7 @@ signal home_storage_pressed()
 signal room_light_toggle_pressed()
 signal exit_interior_pressed()
 signal recenter_camera_pressed()
+signal offscreen_indicator_pressed()
 signal settings_pressed()
 signal saves_pressed()
 signal wake_requested()
@@ -127,6 +128,149 @@ var _cached_miles_led: bool = false
 var _top_left_next_x: float = 16.0
 var _banners_dirty: bool = true
 
+var game_ref: Node = null
+var ui_root_ref: Node = null
+var player_actor_ref: Node3D = null
+var camera_rig_ref: Node = null
+var kernel_ref: Node = null
+var camera_following: bool = false
+var _cached_camera_following: bool = false
+var _recenter_style_synced: bool = false
+
+const OFFSCREEN_ENTER_MARGIN_PX: float = 14.0
+const OFFSCREEN_EXIT_MARGIN_PX: float = 18.0
+const OFFSCREEN_IN_DUR_S: float = 0.14
+const OFFSCREEN_OUT_DUR_S: float = 0.10
+const OFFSCREEN_PRESS_DUR_S: float = 0.11
+const OFFSCREEN_CHIP_SZ_PX: float = 28.0
+var _offscreen_active: bool = false
+var _offscreen_vis_t: float = 0.0
+var _offscreen_pos: Vector2 = Vector2.ZERO
+var _offscreen_angle: float = 0.0
+var _offscreen_hit_rect: Rect2 = Rect2()
+var _offscreen_arrow_hit_poly: PackedVector2Array = PackedVector2Array()
+var _offscreen_arrow_tip_pos: Vector2 = Vector2.ZERO
+var _offscreen_hovered: bool = false
+var _offscreen_pressed: bool = false
+var _offscreen_press_t: float = 0.0
+var _offscreen_touch_idx: int = -1
+var _offscreen_touch_dragged: bool = false
+var _offscreen_touch_down_pos: Vector2 = Vector2.ZERO
+var _minimap_touch_idx: int = -1
+var _awaiting_emulated_release: bool = false
+
+
+func setup_camera_follow(p_game: Node, p_ui_root: Node, p_actor: Node3D, p_cam_rig: Node, p_kernel: Node = null) -> void:
+	game_ref = p_game
+	ui_root_ref = p_ui_root
+	player_actor_ref = p_actor
+	camera_rig_ref = p_cam_rig
+	kernel_ref = p_kernel
+	if camera_rig_ref != null and is_instance_valid(camera_rig_ref):
+		set_camera_following(bool(camera_rig_ref.get("follow_actor")))
+	else:
+		_sync_recenter_btn_state()
+
+
+func set_camera_following(following: bool) -> void:
+	camera_following = following
+	_sync_recenter_btn_state()
+
+
+func _sync_recenter_btn_state() -> void:
+	if _recenter_btn == null:
+		return
+	if _recenter_style_synced and _cached_camera_following == camera_following:
+		return
+	_recenter_style_synced = true
+	_cached_camera_following = camera_following
+	_recenter_btn.show_led = true
+	_recenter_btn.tone = "mint" if camera_following else "normal"
+	_recenter_btn.led_active = camera_following
+	_recenter_btn.tooltip_text = "跟随主角中" if camera_following else "定位并跟随"
+	_recenter_btn.queue_redraw()
+
+
+func is_offscreen_indicator_visible() -> bool:
+	return visible and _offscreen_vis_t > 0.01 and _offscreen_hit_rect.has_area()
+
+
+func is_offscreen_pill_hovered() -> bool:
+	return _offscreen_hovered and _is_offscreen_pill_interactive()
+
+
+func get_offscreen_indicator_rect() -> Rect2:
+	return _offscreen_hit_rect if is_offscreen_indicator_visible() else Rect2()
+
+
+func get_offscreen_indicator_center() -> Vector2:
+	return _offscreen_pos
+
+
+func get_offscreen_indicator_angle() -> float:
+	return _offscreen_angle
+
+
+func get_offscreen_arrow_tip_pos() -> Vector2:
+	return _offscreen_arrow_tip_pos
+
+
+func _compute_offscreen_arrow_geom(angle: float, y_sink: float = 0.0, skirt_d: float = 2.0) -> Dictionary:
+	var sz := OFFSCREEN_CHIP_SZ_PX
+	var half := sz * 0.5
+	var dir := Vector2(cos(angle), sin(angle))
+	var perp := Vector2(-dir.y, dir.x)
+	var ax := absf(dir.x)
+	var ay := absf(dir.y)
+	var half_y_eff := half + (skirt_d * 0.65 if dir.y > 0.0 else 0.0)
+	var box_r := minf(half / maxf(ax, 0.001), half_y_eff / maxf(ay, 0.001))
+	var oct_r := (sz - 2.5) / maxf(ax + ay, 0.001)
+	var rim_r := minf(box_r, oct_r) + 0.8
+	var arr_off := Vector2(0.0, y_sink * 0.5)
+	var tip_out := dir * (rim_r + 8.4) + arr_off
+	var left_out := dir * (rim_r + 0.6) + perp * 6.2 + arr_off
+	var right_out := dir * (rim_r + 0.6) - perp * 6.2 + arr_off
+	var tip_in := dir * (rim_r + 6.4) + arr_off
+	var left_in := dir * (rim_r + 1.8) + perp * 4.2 + arr_off
+	var right_in := dir * (rim_r + 1.8) - perp * 4.2 + arr_off
+	var tip_hit := dir * (rim_r + 10.8) + arr_off
+	var left_hit := dir * (rim_r - 2.0) + perp * 8.6 + arr_off
+	var right_hit := dir * (rim_r - 2.0) - perp * 8.6 + arr_off
+	return {
+		"tip_out": tip_out,
+		"left_out": left_out,
+		"right_out": right_out,
+		"tip_in": tip_in,
+		"left_in": left_in,
+		"right_in": right_in,
+		"hit_poly": PackedVector2Array([tip_hit, left_hit, right_hit]),
+	}
+
+
+func _hit_test_offscreen_indicator(pt: Vector2) -> bool:
+	if not _offscreen_hit_rect.has_point(pt):
+		return false
+	var lp := pt - _offscreen_pos
+	if absf(lp.x) <= 17.0 and absf(lp.y) <= 17.0:
+		return true
+	if _offscreen_arrow_hit_poly.size() >= 3:
+		return Geometry2D.is_point_in_polygon(lp, _offscreen_arrow_hit_poly)
+	return false
+
+
+func get_offscreen_safe_rect() -> Rect2:
+	var vs := size
+	var px_desk := _is_pixel_desktop()
+	var m := M.SP_8 if _is_compact else M.SP_16
+	var top_h := M.H_KEY_SM if px_desk else (M.H_KEY_MD if _is_compact else M.H_KEY_LG)
+	var bot_h := 40.0 if px_desk else (30.0 if _is_compact else 66.0)
+	var pad_x := m + 28.0
+	var pad_top := m + top_h + 32.0
+	var pad_bot := m + bot_h + 32.0
+	var w := maxf(24.0, vs.x - pad_x * 2.0)
+	var h := maxf(24.0, vs.y - pad_top - pad_bot)
+	return Rect2(roundf(pad_x), roundf(pad_top), roundf(w), roundf(h))
+
 
 func set_host_window_size(win_sz: Vector2, px_scale: int) -> void:
 	_host_window_size = win_sz
@@ -138,6 +282,9 @@ func set_mouse_outside_window(outside: bool) -> void:
 	_mouse_outside_window = outside
 	if outside:
 		_idle_sec = maxf(_idle_sec, 0.0)
+		_offscreen_hovered = false
+		if _offscreen_touch_idx < 0:
+			_offscreen_pressed = false
 	else:
 		_idle_sec = 0.0
 
@@ -224,6 +371,8 @@ func get_obstacle_rects() -> Array[Rect2]:
 		out.append(_last_fish_charge_rect)
 	if _last_autosave_rect.has_area():
 		out.append(_last_autosave_rect)
+	if _offscreen_vis_t > 0.15 and _offscreen_hit_rect.has_area():
+		out.append(_offscreen_hit_rect)
 	return out
 
 
@@ -313,10 +462,13 @@ func _ready() -> void:
 	_exit_in_btn.pressed.connect(func() -> void: exit_interior_pressed.emit())
 	add_child(_exit_in_btn)
 
-	_recenter_btn = MBtn.new("pin", "镜头居中角色", "normal", Vector2(36, 34), true, "")
+	_recenter_btn = MBtn.new("pin", "定位并跟随", "normal", Vector2(36, 34), true, "")
+	_recenter_btn.show_led = true
+	_recenter_btn.led_active = false
 	_recenter_btn.visible = false
 	_recenter_btn.pressed.connect(func() -> void: recenter_camera_pressed.emit())
 	add_child(_recenter_btn)
+	_sync_recenter_btn_state()
 
 	_settings_btn = MBtn.new("gear", "系统设置", "normal", Vector2(36, 34), true, "")
 	_settings_btn.visible = false
@@ -901,13 +1053,343 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_MOUSE_EXIT:
 		_mouse_outside_window = true
 		_idle_sec = maxf(_idle_sec, 0.0)
+		_offscreen_hovered = false
+		if _offscreen_touch_idx < 0:
+			_offscreen_pressed = false
 	elif what == NOTIFICATION_WM_MOUSE_ENTER:
 		_mouse_outside_window = false
 		_idle_sec = 0.0
 
 
+func _resolve_player_actor() -> Node3D:
+	if player_actor_ref != null and is_instance_valid(player_actor_ref):
+		return player_actor_ref
+	if kernel_ref != null and is_instance_valid(kernel_ref):
+		var pa: Variant = kernel_ref.get("player_actor")
+		if pa is Node3D and is_instance_valid(pa):
+			player_actor_ref = pa as Node3D
+			return player_actor_ref
+	return null
+
+
+func _can_show_offscreen_indicator() -> bool:
+	if not visible or in_interior or modal_blocking or dialogue_open:
+		return false
+	if onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
+		return false
+	if is_building_place_active():
+		return false
+	if kernel_ref != null and is_instance_valid(kernel_ref) and kernel_ref.has_method("is_building_place_mode") and bool(kernel_ref.call("is_building_place_mode")):
+		return false
+	if camera_rig_ref != null and is_instance_valid(camera_rig_ref) and bool(camera_rig_ref.get("desktop_pet_paused")):
+		return false
+	if ui_root_ref != null and is_instance_valid(ui_root_ref) and ui_root_ref.has_method("is_modal_open"):
+		if bool(ui_root_ref.call("is_modal_open", "camera_mode")) or bool(ui_root_ref.call("is_modal_open", "outdoor_decor_ui")) or bool(ui_root_ref.call("is_modal_open", "decor_ui")):
+			return false
+	if size.x < 64.0 or size.y < 64.0:
+		return false
+	return _resolve_player_actor() != null and game_ref != null and is_instance_valid(game_ref)
+
+
+func _is_offscreen_pill_interactive() -> bool:
+	return _can_show_offscreen_indicator() and (_offscreen_active or _offscreen_vis_t > 0.05) and _offscreen_hit_rect.has_area()
+
+
+func _project_hero_to_hud() -> Dictionary:
+	var act := _resolve_player_actor()
+	if act == null or game_ref == null or not is_instance_valid(game_ref):
+		return {"ok": false}
+	var anchor_v: Variant = act.get("current_anchor_pos")
+	var anchor_p: Vector3 = (anchor_v as Vector3) if (anchor_v is Vector3) else act.global_position
+	var world_p := anchor_p + Vector3(0.0, 0.9, 0.0)
+	var cam: Camera3D = game_ref.get("pixel_cam") as Camera3D
+	if cam == null:
+		return {"ok": false}
+	var hud_pt := Vector2.ZERO
+	if game_ref.has_method("_world_to_screen"):
+		var scr_pt: Vector2 = game_ref.call("_world_to_screen", world_p) as Vector2
+		if ui_root_ref != null and is_instance_valid(ui_root_ref) and ui_root_ref.has_method("screen_to_ui"):
+			hud_pt = ui_root_ref.call("screen_to_ui", scr_pt) as Vector2
+		else:
+			hud_pt = scr_pt / float(maxi(1, _ui_pixel_scale))
+	elif game_ref.has_method("sub_vp_to_screen"):
+		var scr_pt2: Vector2 = game_ref.call("sub_vp_to_screen", cam.unproject_position(world_p)) as Vector2
+		if ui_root_ref != null and is_instance_valid(ui_root_ref) and ui_root_ref.has_method("screen_to_ui"):
+			hud_pt = ui_root_ref.call("screen_to_ui", scr_pt2) as Vector2
+		else:
+			hud_pt = scr_pt2 / float(maxi(1, _ui_pixel_scale))
+	else:
+		var vp_pt := cam.unproject_position(world_p)
+		var cam_vp := cam.get_viewport()
+		var vp_sz := Vector2(cam_vp.get_visible_rect().size) if cam_vp != null else Vector2(442.0, 278.0)
+		hud_pt = Vector2((vp_pt.x / maxf(vp_sz.x, 1.0)) * size.x, (vp_pt.y / maxf(vp_sz.y, 1.0)) * size.y)
+	return {"ok": true, "pos": hud_pt}
+
+
+func _compute_onboarding_hint_rect() -> Rect2:
+	if dialogue_open or onboarding == null or onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE or onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
+		return Rect2()
+	var hint := onboarding.get_current_objective_hint(pockets)
+	if hint.is_empty():
+		return Rect2()
+	var f := ValleyPocketUiTheme.get_pixel_font()
+	var m := 8.0 if _is_compact else 16.0
+	var hw := roundf((f.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x if f != null else M.measure_text_px(hint, 12)) + 38.0)
+	return Rect2(roundf((size.x - hw) * 0.5), m, hw, 28.0)
+
+
+func _compute_fish_charge_rect() -> Rect2:
+	if not bool(_fish_charge_state.get("active", false)) or modal_blocking or dialogue_open:
+		return Rect2()
+	var m := 8.0 if _is_compact else 16.0
+	var fc_w := minf(size.x - m * 2.0, 266.0 if _is_compact else 304.0)
+	var fc_h := 30.0 if _is_compact else 34.0
+	var fc_y := (_place_banner_rect.end.y + 6.0) if _place_banner_rect.size.y > 0.0 else ((_sleep_pill_rect.end.y + 6.0) if _sleep_pill_rect.size.y > 0.0 else (m + 42.0 if not _is_compact else m + 36.0))
+	return Rect2(roundf((size.x - fc_w) * 0.5), roundf(fc_y), fc_w, fc_h)
+
+
+func _collect_offscreen_obstacles() -> Array[Rect2]:
+	var obstacles: Array[Rect2] = []
+	if _chrome_alpha > 0.15:
+		for b in [_phone_btn, book_btn, _focus_btn, _recenter_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _ctx_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn]:
+			if b != null and b.visible and b.size.x > 1.0 and b.size.y > 1.0:
+				obstacles.append(Rect2(b.position, b.size))
+		for nb in _nearby_btns:
+			if nb != null and nb.visible and nb.size.x > 1.0 and nb.size.y > 1.0:
+				obstacles.append(Rect2(nb.position, nb.size))
+		if stamina != null and stamina.current > 0 and not dialogue_open:
+			obstacles.append(_compute_stamina_rect())
+		if _should_draw_minimap() and _minimap_rect.has_area():
+			obstacles.append(_minimap_rect)
+	for b_always in [_wake_btn, _place_cancel_btn]:
+		if b_always != null and b_always.visible and b_always.size.x > 1.0 and b_always.size.y > 1.0:
+			obstacles.append(Rect2(b_always.position, b_always.size))
+	if not dialogue_open and clock != null:
+		var m := M.SP_8 if _is_compact else M.SP_16
+		if _is_pixel_desktop():
+			obstacles.append(Rect2(m, roundf(size.y - m - 40.0), 128.0, 40.0))
+		elif _is_compact:
+			obstacles.append(Rect2(m, roundf(size.y - m - 30.0), 176.0, 30.0))
+		else:
+			obstacles.append(Rect2(m, roundf(size.y - m - 66.0), 214.0, 66.0))
+	for r_dyn in [_derby_pill_rect, _sleep_pill_rect, _place_banner_rect, _last_catch_card_rect, _last_autosave_rect, _compute_onboarding_hint_rect(), _compute_fish_charge_rect()]:
+		if r_dyn.has_area():
+			obstacles.append(r_dyn)
+	if ui_root_ref != null and is_instance_valid(ui_root_ref) and ui_root_ref.has_method("has_modal_built") and bool(ui_root_ref.call("has_modal_built", "terraforming_bar")):
+		var tbar: Variant = ui_root_ref.get("terraforming_bar")
+		if tbar != null and is_instance_valid(tbar) and tbar.has_method("get_obstacle_rects"):
+			var tb_rects: Array = tbar.call("get_obstacle_rects") as Array
+			for tr_v in tb_rects:
+				if tr_v is Rect2 and (tr_v as Rect2).has_area():
+					obstacles.append(tr_v as Rect2)
+	return obstacles
+
+
+func _offscreen_union_rect_at(center_pt: Vector2, hero_hud_pos: Vector2) -> Rect2:
+	var to_h := hero_hud_pos - center_pt
+	var ang := to_h.angle() if to_h.length_squared() > 0.25 else _offscreen_angle
+	var arr_g := _compute_offscreen_arrow_geom(ang, 0.0, 2.0)
+	var poly := arr_g["hit_poly"] as PackedVector2Array
+	var b := Rect2(center_pt.x - 17.0, center_pt.y - 17.0, 34.0, 34.0)
+	for v in poly:
+		b = b.expand(center_pt + v)
+	return Rect2(floorf(b.position.x), floorf(b.position.y), ceilf(b.end.x) - floorf(b.position.x), ceilf(b.end.y) - floorf(b.position.y))
+
+
+func _avoid_offscreen_obstacles(pos: Vector2, safe_r: Rect2, hero_hud_pos: Vector2) -> Vector2:
+	var p := Vector2(clampf(pos.x, safe_r.position.x, safe_r.end.x), clampf(pos.y, safe_r.position.y, safe_r.end.y))
+	var obstacles := _collect_offscreen_obstacles()
+	if obstacles.is_empty():
+		return p
+	const BREATHING_GAP := 4.0
+	const MAX_EXTENT := 28.0
+	var push_r := MAX_EXTENT + BREATHING_GAP # 32px full outer radius (chip + arrow tip + hit slop + >=4px visual gap)
+	for _pass in range(4):
+		var cur_u := _offscreen_union_rect_at(p, hero_hud_pos)
+		var cur_hard := 0
+		var cur_soft := 0
+		for o0 in obstacles:
+			if cur_u.intersects(o0):
+				cur_hard += 1
+			if cur_u.grow(BREATHING_GAP).intersects(o0):
+				cur_soft += 1
+		if cur_hard == 0 and cur_soft == 0:
+			break
+		# Collect escape candidates across all violated and nearby obstacles (handles stacked bars like terraforming + swatches + minimap!)
+		var ext_left := maxf(17.0, p.x - cur_u.position.x)
+		var ext_right := maxf(17.0, cur_u.end.x - p.x)
+		var ext_top := maxf(17.0, p.y - cur_u.position.y)
+		var ext_bot := maxf(17.0, cur_u.end.y - p.y)
+		var near_box := cur_u.grow(push_r * 3.5)
+		var cands: Array[Vector2] = []
+		var cluster_u := Rect2()
+		var has_cluster := false
+		for obs in obstacles:
+			var violated := cur_u.grow(BREATHING_GAP).intersects(obs)
+			if not violated and not near_box.intersects(obs):
+				continue
+			if not has_cluster:
+				cluster_u = obs
+				has_cluster = true
+			else:
+				cluster_u = cluster_u.merge(obs)
+			var lx_exact := clampf(obs.position.x - ext_right - BREATHING_GAP - 1.0, safe_r.position.x, safe_r.end.x)
+			var rx_exact := clampf(obs.end.x + ext_left + BREATHING_GAP + 1.0, safe_r.position.x, safe_r.end.x)
+			var ty_exact := clampf(obs.position.y - ext_bot - BREATHING_GAP - 1.0, safe_r.position.y, safe_r.end.y)
+			var by_exact := clampf(obs.end.y + ext_top + BREATHING_GAP + 1.0, safe_r.position.y, safe_r.end.y)
+			var lx_wide := clampf(obs.position.x - push_r, safe_r.position.x, safe_r.end.x)
+			var rx_wide := clampf(obs.end.x + push_r, safe_r.position.x, safe_r.end.x)
+			var ty_wide := clampf(obs.position.y - push_r, safe_r.position.y, safe_r.end.y)
+			var by_wide := clampf(obs.end.y + push_r, safe_r.position.y, safe_r.end.y)
+			cands.append_array([
+				Vector2(lx_exact, p.y),
+				Vector2(rx_exact, p.y),
+				Vector2(p.x, ty_exact),
+				Vector2(p.x, by_exact),
+				Vector2(lx_wide, p.y),
+				Vector2(rx_wide, p.y),
+				Vector2(p.x, ty_wide),
+				Vector2(p.x, by_wide),
+				Vector2(lx_wide, ty_wide),
+				Vector2(lx_wide, by_wide),
+				Vector2(rx_wide, ty_wide),
+				Vector2(rx_wide, by_wide),
+			])
+		if has_cluster:
+			var cl_lx := clampf(cluster_u.position.x - push_r, safe_r.position.x, safe_r.end.x)
+			var cl_rx := clampf(cluster_u.end.x + push_r, safe_r.position.x, safe_r.end.x)
+			var cl_ty := clampf(cluster_u.position.y - push_r, safe_r.position.y, safe_r.end.y)
+			var cl_by := clampf(cluster_u.end.y + push_r, safe_r.position.y, safe_r.end.y)
+			cands.append_array([
+				Vector2(p.x, cl_ty),
+				Vector2(p.x, cl_by),
+				Vector2(cl_lx, p.y),
+				Vector2(cl_rx, p.y),
+				Vector2(cl_lx, cl_ty),
+				Vector2(cl_rx, cl_ty),
+			])
+		var best_p := p
+		var best_hard := cur_hard
+		var best_soft := cur_soft
+		var best_d := p.distance_squared_to(pos) if (cur_hard == 0 and cur_soft == 0) else 1e12
+		for cand in cands:
+			var cu := _offscreen_union_rect_at(cand, hero_hud_pos)
+			var hard_hits := 0
+			var soft_hits := 0
+			for o2 in obstacles:
+				if cu.intersects(o2):
+					hard_hits += 1
+				if cu.grow(BREATHING_GAP).intersects(o2):
+					soft_hits += 1
+			var d := cand.distance_squared_to(pos)
+			if (
+				hard_hits < best_hard
+				or (hard_hits == best_hard and soft_hits < best_soft)
+				or (hard_hits == best_hard and soft_hits == best_soft and d < best_d)
+			):
+				best_hard = hard_hits
+				best_soft = soft_hits
+				best_d = d
+				best_p = cand
+		if best_p == p:
+			break
+		p = best_p
+	return Vector2(clampf(p.x, safe_r.position.x, safe_r.end.x), clampf(p.y, safe_r.position.y, safe_r.end.y))
+
+
+func _update_offscreen_indicator(delta: float) -> void:
+	var was_hovered := _offscreen_hovered
+	if not _can_show_offscreen_indicator():
+		_offscreen_active = false
+		_offscreen_vis_t = 0.0
+		_offscreen_hovered = false
+		_offscreen_pressed = false
+		_offscreen_press_t = 0.0
+		_offscreen_hit_rect = Rect2()
+		_offscreen_arrow_hit_poly = PackedVector2Array()
+		_offscreen_arrow_tip_pos = Vector2.ZERO
+		if was_hovered:
+			DisplayServer.cursor_set_shape(DisplayServer.CURSOR_ARROW)
+		return
+	var proj := _project_hero_to_hud()
+	if not bool(proj.get("ok", false)):
+		_offscreen_active = false
+		_offscreen_vis_t = move_toward(_offscreen_vis_t, 0.0, delta / OFFSCREEN_OUT_DUR_S)
+		if _offscreen_vis_t <= 0.001:
+			_offscreen_vis_t = 0.0
+			_offscreen_hit_rect = Rect2()
+			_offscreen_arrow_hit_poly = PackedVector2Array()
+			_offscreen_arrow_tip_pos = Vector2.ZERO
+			_offscreen_hovered = false
+			_offscreen_pressed = false
+			_offscreen_press_t = 0.0
+		return
+	var hp: Vector2 = proj["pos"] as Vector2
+	if not _offscreen_active:
+		if (
+			hp.x < -OFFSCREEN_ENTER_MARGIN_PX
+			or hp.x > size.x + OFFSCREEN_ENTER_MARGIN_PX
+			or hp.y < -OFFSCREEN_ENTER_MARGIN_PX
+			or hp.y > size.y + OFFSCREEN_ENTER_MARGIN_PX
+		):
+			_offscreen_active = true
+	else:
+		if (
+			hp.x > OFFSCREEN_EXIT_MARGIN_PX
+			and hp.x < size.x - OFFSCREEN_EXIT_MARGIN_PX
+			and hp.y > OFFSCREEN_EXIT_MARGIN_PX
+			and hp.y < size.y - OFFSCREEN_EXIT_MARGIN_PX
+		):
+			_offscreen_active = false
+
+	if _offscreen_active:
+		_offscreen_vis_t = move_toward(_offscreen_vis_t, 1.0, delta / OFFSCREEN_IN_DUR_S)
+	else:
+		_offscreen_vis_t = move_toward(_offscreen_vis_t, 0.0, delta / OFFSCREEN_OUT_DUR_S)
+
+	var press_target := 1.0 if _offscreen_pressed else 0.0
+	_offscreen_press_t = move_toward(_offscreen_press_t, press_target, delta / OFFSCREEN_PRESS_DUR_S)
+
+	if _offscreen_vis_t <= 0.001 and not _offscreen_active:
+		_offscreen_vis_t = 0.0
+		_offscreen_press_t = 0.0
+		_offscreen_hit_rect = Rect2()
+		_offscreen_arrow_hit_poly = PackedVector2Array()
+		_offscreen_arrow_tip_pos = Vector2.ZERO
+		if _offscreen_hovered:
+			_offscreen_hovered = false
+			DisplayServer.cursor_set_shape(DisplayServer.CURSOR_ARROW)
+		_offscreen_pressed = false
+		return
+
+	var safe_r := get_offscreen_safe_rect()
+	var c0 := safe_r.get_center()
+	var dv := hp - c0
+	if dv.length_squared() < 1.0:
+		dv = Vector2(1.0, 0.0)
+	var hw := maxf(8.0, safe_r.size.x * 0.5)
+	var hh := maxf(8.0, safe_r.size.y * 0.5)
+	var tx := (hw / absf(dv.x)) if absf(dv.x) > 0.001 else 1e9
+	var ty := (hh / absf(dv.y)) if absf(dv.y) > 0.001 else 1e9
+	var edge_pt := c0 + dv * minf(tx, ty)
+	var placed := _avoid_offscreen_obstacles(edge_pt, safe_r, hp)
+	_offscreen_pos = Vector2(roundf(placed.x), roundf(placed.y))
+	var to_hero := hp - _offscreen_pos
+	if to_hero.length_squared() > 0.25:
+		_offscreen_angle = to_hero.angle()
+	var arr_g := _compute_offscreen_arrow_geom(_offscreen_angle, 0.0, 2.0)
+	_offscreen_arrow_hit_poly = arr_g["hit_poly"] as PackedVector2Array
+	_offscreen_arrow_tip_pos = _offscreen_pos + (arr_g["tip_out"] as Vector2)
+	var bounds := Rect2(_offscreen_pos.x - 17.0, _offscreen_pos.y - 17.0, 34.0, 34.0)
+	for v in _offscreen_arrow_hit_poly:
+		bounds = bounds.expand(_offscreen_pos + v)
+	_offscreen_hit_rect = Rect2(floorf(bounds.position.x), floorf(bounds.position.y), ceilf(bounds.end.x) - floorf(bounds.position.x), ceilf(bounds.end.y) - floorf(bounds.position.y))
+
+
 func _process(delta: float) -> void:
 	if not visible:
+		if _offscreen_vis_t > 0.0 or _offscreen_active or _offscreen_hovered or _offscreen_pressed:
+			_update_offscreen_indicator(delta)
 		return
 	if size != _last_layout_size or book_btn.visible != (book_enabled and _settings_btn.visible):
 		_layout_controls()
@@ -1015,6 +1497,13 @@ func _process(delta: float) -> void:
 	_exit_in_btn.visible = show_in
 	if tl_changed or nearby_vis_changed:
 		_layout_controls()
+	if camera_rig_ref != null and is_instance_valid(camera_rig_ref):
+		var rig_follow := bool(camera_rig_ref.get("follow_actor"))
+		if rig_follow != camera_following or not _recenter_style_synced:
+			set_camera_following(rig_follow)
+	elif not _recenter_style_synced:
+		_sync_recenter_btn_state()
+	_update_offscreen_indicator(delta)
 
 	# Include clock minute, season/band, room light, minimap ping, autosave LED, derby, fishing charge & posture in dirty sig!
 	var now_ms := Time.get_ticks_msec()
@@ -1034,9 +1523,23 @@ func _process(delta: float) -> void:
 	var rst_h: int = (String(rst_sig.get("mode", "")).hash() * 17) ^ int(rst_sig.get("energy", -1)) ^ (String(_place_banner.get("text", "")).hash() * 7) ^ (1 if bool(_place_banner.get("valid", false)) else 0)
 	var stam_cur: int = stamina.current if stamina != null else 0
 	var hint_h: int = onboarding.get_current_objective_hint(pockets).hash() if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) else 0
-	var anim_active: bool = (_autosave_vis_t > 0.001 and _autosave_vis_t < 0.999) or (_toast_vis_t > 0.001 and _toast_vis_t < 0.999) or (_catch_vis_t > 0.001 and _catch_vis_t < 0.999) or not is_equal_approx(_chrome_alpha, target_a)
+	var offscreen_vis: bool = _offscreen_vis_t > 0.001
+	var offscreen_anim: bool = offscreen_vis and ((_offscreen_vis_t < 0.999) or (_offscreen_press_t > 0.001 and _offscreen_press_t < 0.999))
+	var offscreen_h: int = 0
+	if offscreen_vis:
+		var ang_deg_i: int = int(roundf(rad_to_deg(_offscreen_angle)))
+		offscreen_h = (
+			(int(roundf(_offscreen_pos.x)) * 257)
+			^ (int(roundf(_offscreen_pos.y)) * 521)
+			^ (ang_deg_i * 1031)
+			^ (int(roundf(_offscreen_vis_t * 100.0)) * 2053)
+			^ (int(roundf(_offscreen_press_t * 100.0)) * 4099)
+			^ (32 if _offscreen_hovered else 0)
+			^ (64 if _offscreen_pressed else 0)
+		)
+	var anim_active: bool = offscreen_anim or (_autosave_vis_t > 0.001 and _autosave_vis_t < 0.999) or (_toast_vis_t > 0.001 and _toast_vis_t < 0.999) or (_catch_vis_t > 0.001 and _catch_vis_t < 0.999) or not is_equal_approx(_chrome_alpha, target_a)
 	var sig: int = (
-		(stam_cur * 31) ^ hint_h ^ rst_h ^ clock_sig ^ ping_bit ^ autosave_led_bit ^ derby_sig ^ fish_sig
+		(stam_cur * 31) ^ hint_h ^ rst_h ^ offscreen_h ^ clock_sig ^ ping_bit ^ autosave_led_bit ^ derby_sig ^ fish_sig
 		^ (int(roundf(_chrome_alpha * 100.0)) * 97)
 		^ (int(roundf(_autosave_vis_t * 100.0)) * 193)
 		^ (int(roundf(_toast_vis_t * 100.0)) * 389)
@@ -1053,13 +1556,180 @@ func _process(delta: float) -> void:
 		queue_redraw()
 
 
+func _trigger_offscreen_indicator_click() -> void:
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	offscreen_indicator_pressed.emit()
+
+
 func _input(event: InputEvent) -> void:
-	if modal_blocking or dialogue_open or (_is_compact and not _is_pixel_desktop()):
+	# 1. Always finish consuming an already-captured off-screen or minimap touch gesture (drag/release/cancel)
+	#    even if visibility or modal flags change mid-gesture, so IslePlayerController never receives orphaned drags!
+	if _offscreen_touch_idx >= 0:
+		if event is InputEventScreenDrag:
+			var sd_cap := event as InputEventScreenDrag
+			if sd_cap.index == _offscreen_touch_idx:
+				if sd_cap.position.distance_to(_offscreen_touch_down_pos) > 10.0:
+					_offscreen_touch_dragged = true
+				_offscreen_pressed = (not _offscreen_touch_dragged) or _hit_test_offscreen_indicator(sd_cap.position)
+				queue_redraw()
+				var vp_sd := get_viewport()
+				if vp_sd != null:
+					vp_sd.set_input_as_handled()
+				return
+		elif event is InputEventScreenTouch:
+			var st_cap := event as InputEventScreenTouch
+			if st_cap.index == _offscreen_touch_idx and not st_cap.pressed:
+				var was_canceled := bool(st_cap.canceled)
+				var clean_tap := (
+					not was_canceled
+					and not modal_blocking
+					and not dialogue_open
+					and visible
+					and _is_offscreen_pill_interactive()
+					and (
+						_hit_test_offscreen_indicator(st_cap.position)
+						or (not _offscreen_touch_dragged and st_cap.position.distance_to(_offscreen_touch_down_pos) <= 12.0)
+					)
+				)
+				_offscreen_touch_idx = -1
+				_offscreen_touch_dragged = false
+				_offscreen_pressed = false
+				if clean_tap:
+					_trigger_offscreen_indicator_click()
+				queue_redraw()
+				var vp_st_up := get_viewport()
+				if vp_st_up != null:
+					vp_st_up.set_input_as_handled()
+				return
+		elif event is InputEventMouseButton and event.device == InputEvent.DEVICE_ID_EMULATION:
+			var emb_cap := event as InputEventMouseButton
+			if emb_cap.pressed:
+				_awaiting_emulated_release = true
+			else:
+				_awaiting_emulated_release = false
+			var vp_em_cap := get_viewport()
+			if vp_em_cap != null:
+				vp_em_cap.set_input_as_handled()
+			return
+		elif event is InputEventMouseMotion and event.device == InputEvent.DEVICE_ID_EMULATION:
+			var vp_emm_cap := get_viewport()
+			if vp_emm_cap != null:
+				vp_emm_cap.set_input_as_handled()
+			return
+
+	if _minimap_touch_idx >= 0:
+		if event is InputEventScreenDrag and (event as InputEventScreenDrag).index == _minimap_touch_idx:
+			var vp_msd := get_viewport()
+			if vp_msd != null:
+				vp_msd.set_input_as_handled()
+			return
+		elif event is InputEventScreenTouch:
+			var mst := event as InputEventScreenTouch
+			if mst.index == _minimap_touch_idx and not mst.pressed:
+				_minimap_touch_idx = -1
+				var vp_mst := get_viewport()
+				if vp_mst != null:
+					vp_mst.set_input_as_handled()
+				return
+		elif event is InputEventMouseButton and event.device == InputEvent.DEVICE_ID_EMULATION:
+			var mmb := event as InputEventMouseButton
+			if mmb.pressed:
+				_awaiting_emulated_release = true
+			else:
+				_awaiting_emulated_release = false
+			var vp_mmb := get_viewport()
+			if vp_mmb != null:
+				vp_mmb.set_input_as_handled()
+			return
+		elif event is InputEventMouseMotion and event.device == InputEvent.DEVICE_ID_EMULATION:
+			var vp_mmm := get_viewport()
+			if vp_mmm != null:
+				vp_mmm.set_input_as_handled()
+			return
+
+	# Consume the single paired emulated mouse release matching an already-consumed emulated press (never blocks new taps!)
+	if _awaiting_emulated_release and event is InputEventMouseButton and event.device == InputEvent.DEVICE_ID_EMULATION:
+		var emb_rel := event as InputEventMouseButton
+		if not emb_rel.pressed:
+			_awaiting_emulated_release = false
+			var vp_er := get_viewport()
+			if vp_er != null:
+				vp_er.set_input_as_handled()
+			return
+		else:
+			_awaiting_emulated_release = false
+
+	if modal_blocking or dialogue_open or not visible:
+		return
+	if event is InputEventScreenTouch:
+		var st := event as InputEventScreenTouch
+		if st.pressed and _offscreen_touch_idx < 0 and _is_offscreen_pill_interactive() and _hit_test_offscreen_indicator(st.position):
+			_offscreen_touch_idx = st.index
+			_offscreen_touch_dragged = false
+			_offscreen_touch_down_pos = st.position
+			_offscreen_hovered = false
+			_offscreen_pressed = true
+			_offscreen_press_t = 1.0
+			queue_redraw()
+			var vp_st := get_viewport()
+			if vp_st != null:
+				vp_st.set_input_as_handled()
+			return
+		if st.pressed and _minimap_touch_idx < 0 and (not _is_compact or _is_pixel_desktop()) and _minimap_rect.size.x > 10.0 and _minimap_rect.has_point(st.position) and _should_draw_minimap():
+			_minimap_touch_idx = st.index
+			map_pressed.emit()
+			var vp_mst_d := get_viewport()
+			if vp_mst_d != null:
+				vp_mst_d.set_input_as_handled()
+			return
+	elif event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if mm.device == InputEvent.DEVICE_ID_EMULATION:
+			return
+		if _is_offscreen_pill_interactive():
+			var next_hov := _hit_test_offscreen_indicator(mm.position)
+			if next_hov != _offscreen_hovered:
+				_offscreen_hovered = next_hov
+				DisplayServer.cursor_set_shape(DisplayServer.CURSOR_POINTING_HAND if next_hov else DisplayServer.CURSOR_ARROW)
+				queue_redraw()
+		elif _offscreen_hovered:
+			_offscreen_hovered = false
+			DisplayServer.cursor_set_shape(DisplayServer.CURSOR_ARROW)
+			queue_redraw()
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.device == InputEvent.DEVICE_ID_EMULATION:
+			if mb.pressed and _is_offscreen_pill_interactive() and _hit_test_offscreen_indicator(mb.position):
+				_awaiting_emulated_release = true
+				var vp_emb := get_viewport()
+				if vp_emb != null:
+					vp_emb.set_input_as_handled()
+				return
+		elif mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed and _is_offscreen_pill_interactive() and _hit_test_offscreen_indicator(mb.position):
+				_offscreen_pressed = true
+				_offscreen_press_t = 1.0
+				_trigger_offscreen_indicator_click()
+				queue_redraw()
+				var vp_off := get_viewport()
+				if vp_off != null:
+					vp_off.set_input_as_handled()
+				return
+			elif not mb.pressed and _offscreen_pressed and _offscreen_touch_idx < 0:
+				_offscreen_pressed = false
+				queue_redraw()
+				var vp_off_up := get_viewport()
+				if vp_off_up != null:
+					vp_off_up.set_input_as_handled()
+				return
+	if _is_compact and not _is_pixel_desktop():
 		return
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
-		var mb := event as InputEventMouseButton
-		if mb.button_index == MOUSE_BUTTON_LEFT and _minimap_rect.size.x > 10.0 and _minimap_rect.has_point(mb.position):
+		var mb2 := event as InputEventMouseButton
+		if mb2.button_index == MOUSE_BUTTON_LEFT and _minimap_rect.size.x > 10.0 and _minimap_rect.has_point(mb2.position):
 			if _should_draw_minimap():
+				if mb2.device == InputEvent.DEVICE_ID_EMULATION:
+					_awaiting_emulated_release = true
 				map_pressed.emit()
 				var vp_in := get_viewport()
 				if vp_in != null:
@@ -1238,16 +1908,12 @@ func _draw() -> void:
 		M.draw_rich_text_line(self, f, Vector2(pb_in.position.x + 18.0, M.text_baseline_y(pb_in.position.y, pb_in.size.y, 12)), _place_banner_tokens, 12, pb_fg)
 
 	# 5d. Live Hold-to-Charge Fishing Rod Gauge Pill
-	_last_fish_charge_rect = Rect2()
-	if bool(_fish_charge_state.get("active", false)) and not modal_blocking and not dialogue_open:
+	var fc_rect := _compute_fish_charge_rect()
+	_last_fish_charge_rect = fc_rect
+	if fc_rect.has_area():
 		var fc_ok := bool(_fish_charge_state.get("valid", false))
 		var fc_r := clampf(float(_fish_charge_state.get("ratio", 0.0)), 0.0, 1.0)
 		var fc_d := float(_fish_charge_state.get("dist_m", 2.0))
-		var fc_w := minf(vs.x - m * 2.0, 266.0 if _is_compact else 304.0)
-		var fc_h := 30.0 if _is_compact else 34.0
-		var fc_y := (_place_banner_rect.end.y + 6.0) if _place_banner_rect.size.y > 0.0 else ((_sleep_pill_rect.end.y + 6.0) if _sleep_pill_rect.size.y > 0.0 else (m + 42.0 if not _is_compact else m + 36.0))
-		var fc_rect := Rect2(roundf((vs.x - fc_w) * 0.5), roundf(fc_y), fc_w, fc_h)
-		_last_fish_charge_rect = fc_rect
 		M.draw_chassis(self, fc_rect, true, M.COL_PANEL)
 		var fc_in := Rect2(fc_rect.position.x + 4.0, fc_rect.position.y + 4.0, fc_rect.size.x - 8.0, fc_rect.size.y - 8.0)
 		var fc_bg := Color("#EDF6EE") if fc_ok else Color("#FBECE9")
@@ -1371,3 +2037,72 @@ func _draw() -> void:
 		var ink_c := Color(M.COL_INK_DEEP.r, M.COL_INK_DEEP.g, M.COL_INK_DEEP.b, a_ease)
 		M.draw_text(self, f, Vector2(roundf(ar.position.x + 30.0), aty), _autosave_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink_c)
 		modulate = prev_mod
+
+	# 8. Restrained Off-Screen Hero Direction Indicator Pill ($animate 140ms ease-out / 100ms exit, zero text clutter!)
+	if _offscreen_vis_t > 0.001 and _can_show_offscreen_indicator():
+		_draw_offscreen_hero_indicator()
+
+
+func _draw_offscreen_hero_indicator() -> void:
+	var vis_k := IsleMotionScript.ease_out_ui(_offscreen_vis_t)
+	var alpha := clampf(vis_k, 0.0, 1.0)
+	if alpha <= 0.01:
+		return
+	var press_k := clampf(_offscreen_press_t, 0.0, 1.0)
+	var scale_k := lerpf(0.86, 1.0, vis_k) * lerpf(1.0, 0.93, press_k)
+	var pivot := Vector2(roundf(_offscreen_pos.x), roundf(_offscreen_pos.y))
+	var eff_scale := Vector2.ONE if absf(scale_k - 1.0) <= 0.002 else Vector2(scale_k, scale_k)
+	draw_set_transform(pivot, 0.0, eff_scale)
+
+	var sz := OFFSCREEN_CHIP_SZ_PX
+	var half := sz * 0.5
+	var y_sink := 1.0 if press_k > 0.35 else 0.0
+	var skirt_d := 1.0 if press_k > 0.35 else 2.0
+	var face_h := sz - skirt_d
+
+	var rim_base := Color("#7D5642") if _offscreen_hovered else Color("#422A2D")
+	var face_base := Color("#FFFDF7") if _offscreen_hovered else Color("#FAF6EE")
+	var skirt_base := Color("#D6C8AF") if _offscreen_hovered else Color("#C8BCA8")
+	var rim_c := Color(rim_base.r, rim_base.g, rim_base.b, alpha)
+	var face_c := Color(face_base.r, face_base.g, face_base.b, alpha)
+	var skirt_c := Color(skirt_base.r, skirt_base.g, skirt_base.b, alpha)
+	var shadow_c := Color(0.26, 0.16, 0.18, 0.22 * alpha)
+	var hi_c := Color(1.0, 0.99, 0.96, 0.92 * alpha)
+
+	# 1. Soft grounded contact shadow + molded 2px hardware skirt + warm-cream rounded chip face
+	M._draw_round_box(self, Rect2(-half + 1.0, -half + y_sink + skirt_d + 1.0, sz, face_h), shadow_c, Color(0, 0, 0, 0), 0, 9)
+	M._draw_round_box(self, Rect2(-half, -half + y_sink + skirt_d, sz, face_h), skirt_c, rim_c, 1, 9)
+	M._draw_round_box(self, Rect2(-half, -half + y_sink, sz, face_h), face_c, rim_c, 1, 9)
+	if press_k <= 0.35:
+		draw_rect(Rect2(-half + 3.0, -half + y_sink + 1.0, sz - 6.0, 1.0), hi_c, true)
+	else:
+		draw_rect(Rect2(-half + 3.0, -half + y_sink + 1.0, sz - 6.0, 1.0), Color(0.26, 0.16, 0.18, 0.14 * alpha), true)
+
+	# 2. Crisp hero signature icon centered on the chip face (duotone pin + warm coral-amber center dot)
+	var pin_tex := M.get_duotone_icon("pin", 12, false, Color("#422A2D"), Color("#F08A5D"))
+	var ic_x := roundf(-6.0)
+	var ic_y := roundf(-half + y_sink + (face_h - 12.0) * 0.5)
+	if pin_tex != null:
+		draw_texture(pin_tex, Vector2(ic_x, ic_y), Color(1.0, 1.0, 1.0, alpha))
+		# Warm coral-amber hero beacon core centered right in the pin's inner ring (row 3 + 1px optical offset = y+4)
+		draw_rect(Rect2(ic_x + 5.0, ic_y + 4.0, 2.0, 1.0), Color(0.94, 0.54, 0.36, alpha), true)
+	else:
+		M._draw_round_box(self, Rect2(-4.0, -4.0 + y_sink, 8.0, 8.0), Color(0.94, 0.54, 0.36, alpha), rim_c, 1, 4)
+
+	# 3. Crisp orbiting directional chevron/triangle pointing along exact angle toward off-screen hero
+	var arr_g := _compute_offscreen_arrow_geom(_offscreen_angle, y_sink, skirt_d)
+	var tip_out: Vector2 = arr_g["tip_out"] as Vector2
+	var left_out: Vector2 = arr_g["left_out"] as Vector2
+	var right_out: Vector2 = arr_g["right_out"] as Vector2
+	var sh_off := Vector2(0.0, 1.0)
+	draw_colored_polygon(PackedVector2Array([tip_out + sh_off, left_out + sh_off, right_out + sh_off]), shadow_c)
+	draw_colored_polygon(PackedVector2Array([tip_out, left_out, right_out]), rim_c)
+
+	var arr_fill_base := Color("#FA9B70") if _offscreen_hovered else Color("#F08A5D")
+	var arr_fill := Color(arr_fill_base.r, arr_fill_base.g, arr_fill_base.b, alpha)
+	var tip_in: Vector2 = arr_g["tip_in"] as Vector2
+	var left_in: Vector2 = arr_g["left_in"] as Vector2
+	var right_in: Vector2 = arr_g["right_in"] as Vector2
+	draw_colored_polygon(PackedVector2Array([tip_in, left_in, right_in]), arr_fill)
+
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

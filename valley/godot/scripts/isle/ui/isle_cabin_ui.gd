@@ -104,7 +104,7 @@ static func open(k: Node) -> void:
 	var bh := maxi(2, int(bld.get("h", 3)))
 	var porch: Vector3 = k._find_building_front_door_pos(k.tile_map, int(house[0]), int(house[1]), bw, bh)
 	var door: Vector3 = k.tile_map.cell_center_world(int(house[0]) + int(bw / 2), int(house[1]) + bh - 1)
-	if not k.player_controller.walk_and_interact(porch, door, {"kind": "cabin_enter"}):
+	if not k.player_controller.walk_and_interact(porch, door, {"kind": "cabin_enter"}, Vector3.ZERO, 0.55, true):
 		k.ui_root.show_toast("暂时走不到搭档小屋")
 
 

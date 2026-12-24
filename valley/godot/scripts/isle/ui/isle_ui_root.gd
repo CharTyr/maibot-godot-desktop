@@ -51,6 +51,7 @@ signal interact_requested()
 signal nearby_entry_selected(index: int, anchor_screen_pos: Vector2)
 signal world_context_action_selected(action: Dictionary)
 signal recenter_camera_requested()
+signal offscreen_indicator_requested()
 signal pocket_action_requested(action: String, slot_idx: int, extra: Dictionary)
 signal phone_app_requested(app_id: String)
 signal claim_plus_requested(slot_idx: int)
@@ -368,6 +369,8 @@ func set_nook_stop_residents(residents_ref: Variant) -> void:
 
 func set_player_actor_ref(actor_ref: Variant) -> void:
 	_ctx["actor"] = actor_ref
+	if hud != null and actor_ref is Node3D:
+		hud.player_actor_ref = actor_ref as Node3D
 	var du = _peek_modal("decor_ui")
 	if du != null:
 		du.player_actor = actor_ref
@@ -680,6 +683,7 @@ func _ensure_built() -> void:
 	hud.room_light_toggle_pressed.connect(func() -> void: room_ceiling_light_toggle_requested.emit())
 	hud.exit_interior_pressed.connect(func() -> void: exit_interior_requested.emit())
 	hud.recenter_camera_pressed.connect(func() -> void: recenter_camera_requested.emit())
+	hud.offscreen_indicator_pressed.connect(func() -> void: offscreen_indicator_requested.emit())
 	hud.settings_pressed.connect(func() -> void: open_settings())
 	hud.saves_pressed.connect(func() -> void: save_open_requested.emit())
 
@@ -1321,6 +1325,10 @@ func is_any_modal_open() -> bool:
 	return false
 
 
+func is_modal_blocking() -> bool:
+	return is_any_modal_open()
+
+
 func is_input_blocked() -> bool:
 	return _room_wipe_active or is_any_modal_open() or (dialogue != null and dialogue.is_open) or (context_menu != null and context_menu.is_open)
 
@@ -1352,7 +1360,7 @@ func close_context_menu() -> void:
 
 func set_world_hover(screen_pos: Vector2, label: String, icon_name: String = "") -> void:
 	if context_menu != null:
-		if is_input_blocked() or _hovering_blocking_ui:
+		if is_input_blocked() or _hovering_blocking_ui or (hud != null and hud.has_method("is_offscreen_pill_hovered") and bool(hud.call("is_offscreen_pill_hovered"))):
 			context_menu.clear_hover_hint()
 		else:
 			context_menu.set_hover_hint(screen_to_ui(screen_pos), label, icon_name)

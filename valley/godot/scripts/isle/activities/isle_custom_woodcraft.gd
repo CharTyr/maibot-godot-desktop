@@ -18,15 +18,15 @@ class_name IsleCustomWoodcraft
 ##     6-connected 3D flood-fill paint bucket, smart X/XZ symmetry with directional shape mirroring,
 ##     lossless 6-way whole-model 1-cell nudge, compact RLE codec, and 6 cozy-craft starter blueprints.
 
-const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 const IsleUgcValidatorScript = preload("res://scripts/isle/agents/isle_ugc_validator.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
-const UgcBuilder = preload("res://scripts/ugc_procedural_asset_builder.gd")
 
 const DIM_SMALL: int = 8
 const DIM_LARGE: int = 12
 const WALL_MAX_Z_CELLS: int = 6
+const MAX_WOODCRAFT_PRIMS: int = 72
+const MAX_WOODCRAFT_TRIANGLES: int = 1500
 
 const SHAPE_BOX: int = 0
 const SHAPE_CYL: int = 1
@@ -82,10 +82,6 @@ const STARTER_BLUEPRINTS: Array[Dictionary] = [
 	{"id": "lantern_zen", "name": "和风庭院石灯笼", "dim": 8, "mount_mode": "ground", "summary": "四坡斜楔石檐 · 夜间柔光灯芯"},
 	{"id": "wall_curio", "name": "壁挂花影置物架", "dim": 8, "mount_mode": "wall", "summary": "室内壁挂 · 圆拱托架 · 壁灯垂花"},
 ]
-
-
-static func _home_pkg():
-	return load("res://scripts/valley_home_package.gd")
 
 
 static func place_label_zh(place_mode: String) -> String:
@@ -160,16 +156,14 @@ static func unpack_rot(cell: int) -> int:
 
 
 static func get_material_def(mat_id: int) -> Dictionary:
-	for md in VOXEL_MATERIALS:
-		if int(md["id"]) == mat_id:
-			return md
+	if mat_id >= 1 and mat_id <= VOXEL_MATERIALS.size():
+		return VOXEL_MATERIALS[mat_id - 1]
 	return VOXEL_MATERIALS[0]
 
 
 static func get_shape_def(shape_id: int) -> Dictionary:
-	for sd in VOXEL_SHAPES:
-		if int(sd["id"]) == shape_id:
-			return sd
+	if shape_id >= 0 and shape_id < VOXEL_SHAPES.size():
+		return VOXEL_SHAPES[shape_id]
 	return VOXEL_SHAPES[0]
 
 
@@ -234,6 +228,8 @@ static func resize_grid_preserving_center(src: PackedInt32Array, src_dim: int, d
 
 
 static func clamp_grid_to_mount(src: PackedInt32Array, dim: int, mount_mode: String) -> PackedInt32Array:
+	if src.size() != dim * dim * dim:
+		return make_empty_grid(dim)
 	var out := src.duplicate()
 	if mount_mode != "wall":
 		return out
@@ -600,10 +596,12 @@ static func apply_pullblox_extrude(
 
 	var visited: Dictionary = {}
 	var queue: Array[Vector3i] = [seed_cell]
+	var q_head := 0
 	var region: Array[Vector3i] = []
 	visited[seed_cell] = true
-	while not queue.is_empty() and region.size() < 256:
-		var cur: Vector3i = queue.pop_front()
+	while q_head < queue.size() and region.size() < 256:
+		var cur: Vector3i = queue[q_head]
+		q_head += 1
 		region.append(cur)
 		for tg in tangents:
 			var nb := cur + tg
@@ -671,9 +669,11 @@ static func apply_flood_paint(
 	]
 	var visited: Dictionary = {seed_cell: true}
 	var queue: Array[Vector3i] = [seed_cell]
+	var q_head := 0
 	var changed := 0
-	while not queue.is_empty():
-		var cur: Vector3i = queue.pop_front()
+	while q_head < queue.size():
+		var cur: Vector3i = queue[q_head]
+		q_head += 1
 		var cidx := vox_idx_dim(cur.x, cur.y, cur.z, dim)
 		var cv := grid[cidx]
 		grid[cidx] = pack_voxel(new_mat_id, unpack_shape(cv), unpack_rot(cv))
@@ -774,7 +774,8 @@ static func _compile_voxel_assembly_internal(
 	mount_mode: String,
 	flower_id: String,
 	db: IsleContentDBScript,
-	auto_center: bool
+	auto_center: bool,
+	enforce_prim_cap: bool = true
 ) -> Dictionary:
 	var z_lim := active_z_limit(dim, mount_mode)
 	var min_ix := dim; var max_ix := -1
@@ -1080,9 +1081,17 @@ static func _compile_voxel_assembly_internal(
 						p_box["slot"] = slot_s
 					prims.append(p_box)
 
-	# Safety budget cap: keep <= 72 primitives so canonical JSON stays well below 8KB S0 cap & 3000-tri S4 cap!
-	if prims.size() > 72:
-		prims = prims.slice(0, 72)
+	# Hard primitive budget cap: reject > 72 prims explicitly instead of silently truncating while charging full cost!
+	var raw_prim_count := prims.size()
+	var over_prim_budget := raw_prim_count > MAX_WOODCRAFT_PRIMS
+	if over_prim_budget and enforce_prim_cap:
+		return {
+			"ok": false,
+			"reason": "voxel_budget_exceeded",
+			"filled_count": filled_n,
+			"prim_count": raw_prim_count,
+			"max_prims": MAX_WOODCRAFT_PRIMS,
+		}
 
 	# === Functional Soul-Voxel World Physics Extraction ===
 	var sockets: Array[Dictionary] = []
@@ -1159,13 +1168,17 @@ static func _compile_voxel_assembly_internal(
 						continue
 					# Flood-fill connected cushion pad on layer y
 					var comp: Array[Vector3i] = []
+					var comp_set: Dictionary = {}
 					var q: Array[Vector3i] = [k0]
+					var q_head := 0
 					seat_vis[k0] = true
 					var c_min_x := x; var c_max_x := x
 					var c_min_z := z; var c_max_z := z
-					while not q.is_empty():
-						var cur_s: Vector3i = q.pop_front()
+					while q_head < q.size():
+						var cur_s: Vector3i = q[q_head]
+						q_head += 1
 						comp.append(cur_s)
+						comp_set[Vector2i(cur_s.x, cur_s.z)] = true
 						c_min_x = mini(c_min_x, cur_s.x); c_max_x = maxi(c_max_x, cur_s.x)
 						c_min_z = mini(c_min_z, cur_s.z); c_max_z = maxi(c_max_z, cur_s.z)
 						for d2v: Vector3i in [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]:
@@ -1193,6 +1206,23 @@ static func _compile_voxel_assembly_internal(
 						var t_s := 0.0 if n_seats == 1 else lerpf(-bench_span * 0.28, bench_span * 0.28, float(si) / float(n_seats - 1))
 						var sx_off := mid_cx + (t_s if along_x else 0.0)
 						var sz_off := mid_cz + (0.0 if along_x else t_s)
+						# Snap L-shaped/cutout cushion seats strictly onto an occupied member cell so seats never float in air!
+						var gx_s := int(floor(sx_off / cell_x + mid_x))
+						var gz_s := int(floor(sz_off / cell_z + mid_z))
+						if not comp_set.has(Vector2i(gx_s, gz_s)):
+							var best_d2 := 1e12
+							var best_sx := sx_off
+							var best_sz := sz_off
+							for mc in comp:
+								var mcx := (float(mc.x) + 0.5 - mid_x) * cell_x
+								var mcz := (float(mc.z) + 0.5 - mid_z) * cell_z
+								var dd := (mcx - sx_off) * (mcx - sx_off) + (mcz - sz_off) * (mcz - sz_off)
+								if dd < best_d2:
+									best_d2 = dd
+									best_sx = mcx
+									best_sz = mcz
+							sx_off = best_sx
+							sz_off = best_sz
 						sockets.append({
 							"type": "seat",
 							"offset": [snappedf(sx_off, 0.01), snappedf(seat_top_m, 0.01), snappedf(sz_off, 0.01)],
@@ -1201,53 +1231,46 @@ static func _compile_voxel_assembly_internal(
 		if not sockets.is_empty():
 			tags_out.append("seat")
 
-	# 3. 台面格 -> Horizontal tabletop / multi-tier shelf planes + surface_y + "table" tag!
+	# 3. 台面格 -> Largest-inscribed-rectangle decomposition per layer so obstacles (desk_lamp) & L-shape cutouts are NEVER bridged!
 	if not is_wall:
-		var tbl_vis: Dictionary = {}
+		var bw_t := max_ix - min_ix + 1
+		var bh_t := max_iz - min_iz + 1
+		var avail_t := PackedByteArray()
+		avail_t.resize(bw_t * bh_t)
 		for y in range(min_iy, max_iy + 1):
+			if surface_planes.size() >= 5:
+				break
 			var plane_y := float(y + 1 - int(base_y)) * cell_y
 			if plane_y < 0.26 or plane_y > 1.65:
 				continue
+			avail_t.fill(0)
+			var clear_cnt := 0
 			for z in range(min_iz, max_iz + 1):
+				var row_off := (z - min_iz) * bw_t
 				for x in range(min_ix, max_ix + 1):
-					var kt := Vector3i(x, y, z)
-					if tbl_vis.has(kt) or unpack_mat(grid[vox_idx_dim(x, y, z, dim)]) != MAT_FUNC_TABLE:
-						continue
-					if not _has_vertical_headroom(grid, dim, x, y, z, 2):
-						continue
-					var comp_t: Array[Vector3i] = []
-					var qt: Array[Vector3i] = [kt]
-					tbl_vis[kt] = true
-					var t_min_x := x; var t_max_x := x
-					var t_min_z := z; var t_max_z := z
-					while not qt.is_empty():
-						var cur_t: Vector3i = qt.pop_front()
-						comp_t.append(cur_t)
-						t_min_x = mini(t_min_x, cur_t.x); t_max_x = maxi(t_max_x, cur_t.x)
-						t_min_z = mini(t_min_z, cur_t.z); t_max_z = maxi(t_max_z, cur_t.z)
-						for d2t: Vector3i in [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]:
-							var nbt: Vector3i = cur_t + d2t
-							if tbl_vis.has(nbt) or nbt.x < min_ix or nbt.x > max_ix or nbt.z < min_iz or nbt.z > max_iz:
-								continue
-							if unpack_mat(grid[vox_idx_dim(nbt.x, y, nbt.z, dim)]) == MAT_FUNC_TABLE and _has_vertical_headroom(grid, dim, nbt.x, y, nbt.z, 2):
-								tbl_vis[nbt] = true
-								qt.append(nbt)
-					if comp_t.size() < 4 or (t_max_x - t_min_x + 1) < 2 or (t_max_z - t_min_z + 1) < 2 or surface_planes.size() >= 5:
-						continue
-					var p_min_x := (float(t_min_x) - mid_x) * cell_x + 0.015
-					var p_max_x := (float(t_max_x + 1) - mid_x) * cell_x - 0.015
-					var p_min_z := (float(t_min_z) - mid_z) * cell_z + 0.015
-					var p_max_z := (float(t_max_z + 1) - mid_z) * cell_z - 0.015
-					if p_max_x - p_min_x >= 0.22 and p_max_z - p_min_z >= 0.22:
-						surface_planes.append({
-							"id": "top" if surface_planes.is_empty() else ("tier_%d" % surface_planes.size()),
-							"y": snappedf(plane_y, 0.005),
-							"min_x": snappedf(p_min_x, 0.005),
-							"max_x": snappedf(p_max_x, 0.005),
-							"min_z": snappedf(p_min_z, 0.005),
-							"max_z": snappedf(p_max_z, 0.005),
-						})
-						surface_y = maxf(surface_y, clampf(plane_y, 0.35, 1.65))
+					if unpack_mat(grid[vox_idx_dim(x, y, z, dim)]) == MAT_FUNC_TABLE and _has_vertical_headroom(grid, dim, x, y, z, 2):
+						avail_t[row_off + (x - min_ix)] = 1
+						clear_cnt += 1
+			if clear_cnt < 4:
+				continue
+			var rects := _extract_inscribed_surface_rects(avail_t, bw_t, bh_t, min_ix, min_iz, 5 - surface_planes.size())
+			for r_cell in rects:
+				if surface_planes.size() >= 5:
+					break
+				var p_min_x := (float(r_cell.position.x) - mid_x) * cell_x + 0.015
+				var p_max_x := (float(r_cell.end.x) - mid_x) * cell_x - 0.015
+				var p_min_z := (float(r_cell.position.y) - mid_z) * cell_z + 0.015
+				var p_max_z := (float(r_cell.end.y) - mid_z) * cell_z - 0.015
+				if p_max_x - p_min_x >= 0.22 and p_max_z - p_min_z >= 0.22:
+					surface_planes.append({
+						"id": "top" if surface_planes.is_empty() else ("tier_%d" % surface_planes.size()),
+						"y": snappedf(plane_y, 0.005),
+						"min_x": snappedf(p_min_x, 0.005),
+						"max_x": snappedf(p_max_x, 0.005),
+						"min_z": snappedf(p_min_z, 0.005),
+						"max_z": snappedf(p_max_z, 0.005),
+					})
+					surface_y = maxf(surface_y, clampf(plane_y, 0.35, 1.65))
 		if not surface_planes.is_empty():
 			tags_out.append("table")
 
@@ -1286,9 +1309,53 @@ static func _compile_voxel_assembly_internal(
 		"dominant_hex": dominant_hex,
 		"cost": cost,
 		"filled_count": filled_n,
-		"prim_count": prims.size(),
+		"prim_count": raw_prim_count,
+		"max_prims": MAX_WOODCRAFT_PRIMS,
+		"over_budget": over_prim_budget,
 		"extents": Vector3(ext_x, ext_y, ext_z),
 	}
+
+
+static func _extract_inscribed_surface_rects(avail: PackedByteArray, w: int, h: int, x_off: int, z_off: int, max_rects: int) -> Array[Rect2i]:
+	var out: Array[Rect2i] = []
+	if w < 2 or h < 2 or max_rects <= 0:
+		return out
+	var work := avail.duplicate()
+	var hist := PackedInt32Array()
+	hist.resize(w)
+	while out.size() < max_rects:
+		hist.fill(0)
+		var best_area := 0
+		var best_rect := Rect2i()
+		for rz in range(h):
+			var row_base := rz * w
+			for rx in range(w):
+				if int(work[row_base + rx]) != 0:
+					hist[rx] += 1
+				else:
+					hist[rx] = 0
+			for x0 in range(w):
+				var min_h := hist[x0]
+				if min_h < 2:
+					continue
+				for x1 in range(x0 + 1, w):
+					if hist[x1] < min_h:
+						min_h = hist[x1]
+					if min_h < 2:
+						break
+					var rw := x1 - x0 + 1
+					var area := rw * min_h
+					if area > best_area:
+						best_area = area
+						best_rect = Rect2i(x0, rz - min_h + 1, rw, min_h)
+		if best_area <= 0:
+			break
+		for cz_r in range(best_rect.position.y, best_rect.end.y):
+			var rb := cz_r * w
+			for cx_r in range(best_rect.position.x, best_rect.end.x):
+				work[rb + cx_r] = 0
+		out.append(Rect2i(x_off + best_rect.position.x, z_off + best_rect.position.y, best_rect.size.x, best_rect.size.y))
+	return out
 
 
 static func _has_vertical_headroom(grid: PackedInt32Array, dim: int, x: int, y: int, z: int, cells_needed: int) -> bool:
@@ -1333,7 +1400,7 @@ static func build_studio_stage_preview(
 	db: IsleContentDBScript = null
 ) -> Dictionary:
 	## Fast (<0.4 ms) live 3D editor preview in fixed studio grid coordinates so existing blocks NEVER jump while sculpting!
-	var res := _compile_voxel_assembly_internal(grid, dim, mount_mode, flower_id, db, false)
+	var res := _compile_voxel_assembly_internal(grid, dim, mount_mode, flower_id, db, false, false)
 	if not bool(res.get("ok", false)):
 		return res
 	var bp := {
@@ -1377,7 +1444,7 @@ static func compile_voxel_studio(
 	var expected := dim * dim * dim
 	if (dim != DIM_SMALL and dim != DIM_LARGE) or grid.size() != expected:
 		return {"ok": false, "reason": "bad_grid_dim"}
-	var asm := _compile_voxel_assembly_internal(grid, dim, mount_mode, flower_id, db, true)
+	var asm := _compile_voxel_assembly_internal(grid, dim, mount_mode, flower_id, db, true, true)
 	if not bool(asm.get("ok", false)):
 		return asm
 	var disp_name := sanitize_custom_name(raw_name, "手作木雕家具")
@@ -1409,11 +1476,78 @@ static func compile_voxel_studio(
 		lights,
 		tags_out,
 		String(asm["dominant_hex"]),
-		asm["cost"] as Dictionary
+		asm["cost"] as Dictionary,
+		asm.get("extents", Vector3.ONE) as Vector3
 	)
 	out["filled_count"] = int(asm["filled_count"])
 	out["prim_count"] = int(asm["prim_count"])
 	return out
+
+
+static func _estimate_prims_aabb(prims: Array, fallback_extents: Vector3) -> Dictionary:
+	var min_x := 1e9; var max_x := -1e9
+	var min_y := 1e9; var max_y := -1e9
+	var min_z := 1e9; var max_z := -1e9
+	for pv in prims:
+		if not (pv is Dictionary):
+			continue
+		var p := pv as Dictionary
+		var kind := String(p.get("kind", ""))
+		if kind == "limb":
+			var p0: Array = p.get("p0", [0.0, 0.0, 0.0]) as Array
+			var p1: Array = p.get("p1", [0.0, 0.0, 0.0]) as Array
+			var r := maxf(float(p.get("r_bot", 0.04)), float(p.get("r_top", 0.04)))
+			if p0.size() >= 3 and p1.size() >= 3:
+				min_x = minf(min_x, minf(float(p0[0]), float(p1[0])) - r)
+				max_x = maxf(max_x, maxf(float(p0[0]), float(p1[0])) + r)
+				min_y = minf(min_y, minf(float(p0[1]), float(p1[1])))
+				max_y = maxf(max_y, maxf(float(p0[1]), float(p1[1])))
+				min_z = minf(min_z, minf(float(p0[2]), float(p1[2])) - r)
+				max_z = maxf(max_z, maxf(float(p0[2]), float(p1[2])) + r)
+		elif kind == "foliage_puff":
+			var pos_f: Array = p.get("pos", [0.0, 0.0, 0.0]) as Array
+			var rad_f: Array = p.get("radii", [0.08, 0.08, 0.08]) as Array
+			if pos_f.size() >= 3 and rad_f.size() >= 3:
+				min_x = minf(min_x, float(pos_f[0]) - float(rad_f[0]))
+				max_x = maxf(max_x, float(pos_f[0]) + float(rad_f[0]))
+				min_y = minf(min_y, float(pos_f[1]) - float(rad_f[1]))
+				max_y = maxf(max_y, float(pos_f[1]) + float(rad_f[1]))
+				min_z = minf(min_z, float(pos_f[2]) - float(rad_f[2]))
+				max_z = maxf(max_z, float(pos_f[2]) + float(rad_f[2]))
+		elif kind == "arch":
+			var pos_a: Array = p.get("pos", [0.0, 0.0, 0.0]) as Array
+			var span_a := float(p.get("span", 0.3)) * 0.5
+			var rise_a := float(p.get("rise", 0.15))
+			var dep_a := float(p.get("depth", 0.15)) * 0.5
+			var rot_a: Array = p.get("rot_deg", [0.0, 0.0, 0.0]) as Array
+			var rot_y := float(rot_a[1]) if rot_a.size() >= 2 else 0.0
+			var hx_a := dep_a if absf(rot_y) > 45.0 else span_a
+			var hz_a := span_a if absf(rot_y) > 45.0 else dep_a
+			if pos_a.size() >= 3:
+				min_x = minf(min_x, float(pos_a[0]) - hx_a)
+				max_x = maxf(max_x, float(pos_a[0]) + hx_a)
+				min_y = minf(min_y, float(pos_a[1]))
+				max_y = maxf(max_y, float(pos_a[1]) + rise_a)
+				min_z = minf(min_z, float(pos_a[2]) - hz_a)
+				max_z = maxf(max_z, float(pos_a[2]) + hz_a)
+		else:
+			var pos_b: Array = p.get("pos", [0.0, 0.0, 0.0]) as Array
+			var sz_b: Array = p.get("size", [0.14, 0.14, 0.14]) as Array
+			if pos_b.size() >= 3 and sz_b.size() >= 3:
+				min_x = minf(min_x, float(pos_b[0]) - float(sz_b[0]) * 0.5)
+				max_x = maxf(max_x, float(pos_b[0]) + float(sz_b[0]) * 0.5)
+				min_y = minf(min_y, float(pos_b[1]) - float(sz_b[1]) * 0.5)
+				max_y = maxf(max_y, float(pos_b[1]) + float(sz_b[1]) * 0.5)
+				min_z = minf(min_z, float(pos_b[2]) - float(sz_b[2]) * 0.5)
+				max_z = maxf(max_z, float(pos_b[2]) + float(sz_b[2]) * 0.5)
+	if min_x > max_x:
+		var hx := fallback_extents.x * 0.5
+		var hz := fallback_extents.z * 0.5
+		return {"min": [-hx, 0.0, -hz], "max": [hx, fallback_extents.y, hz], "size": [fallback_extents.x, fallback_extents.y, fallback_extents.z]}
+	var sx := maxf(fallback_extents.x, maxf(max_x - min_x, maxf(absf(min_x), absf(max_x)) * 2.0))
+	var sy := maxf(fallback_extents.y, max_y - min_y)
+	var sz := maxf(fallback_extents.z, maxf(max_z - min_z, maxf(absf(min_z), absf(max_z)) * 2.0))
+	return {"min": [min_x, min_y, min_z], "max": [max_x, max_y, max_z], "size": [sx, sy, sz]}
 
 
 static func compute_half_cell_footprint(aabb_dict: Dictionary, place: String) -> Array[int]:
@@ -1432,7 +1566,7 @@ static func compute_half_cell_footprint(aabb_dict: Dictionary, place: String) ->
 
 static func _finalize_ugc_payload(
 	catalog: ValleyCatalog,
-	kind_prefix: String,
+	_kind_prefix: String,
 	disp_name: String,
 	author_name: String,
 	mount_mode: String,
@@ -1445,7 +1579,8 @@ static func _finalize_ugc_payload(
 	lights: Array,
 	tags_out: Array[String],
 	dom_hex: String,
-	cost: Dictionary
+	cost: Dictionary,
+	extents: Vector3 = Vector3.ONE
 ) -> Dictionary:
 	var bp_probe := {
 		"name": disp_name,
@@ -1468,11 +1603,10 @@ static func _finalize_ugc_payload(
 		"variants": {"default": {}},
 	}
 
-	var pkg: Dictionary = UgcBuilder.build_ugc_package(catalog, bp_probe, 101, {})
-	var aabb_d: Dictionary = pkg.get("aabb", {}) as Dictionary
+	var aabb_d := _estimate_prims_aabb(prims, extents)
 	var fp_arr := compute_half_cell_footprint(aabb_d, place)
 
-	# Validate strictly through IsleUgcValidator S0-S7 so player crafts share 100% safety & multiplayer HomeBundle parity!
+	# Validate strictly through IsleUgcValidator S0-S7 (fail-closed: ZERO fallback bypass!).
 	var val_args := {
 		"name": disp_name,
 		"place": place,
@@ -1481,77 +1615,42 @@ static func _finalize_ugc_payload(
 		"blueprint": bp_probe,
 	}
 	var val_res := IsleUgcValidatorScript.validate(catalog, val_args)
-	if bool(val_res.get("ok", false)):
-		var clean_bp := (val_res["bp"] as Dictionary).duplicate(true)
-		clean_bp["label"] = disp_name
-		clean_bp["author_name"] = author_name
-		if surface_y > 0.15:
-			clean_bp["surface_y"] = snappedf(surface_y, 0.01)
-		var bp_hash := IsleSaveScript.canonical_checksum(clean_bp)
+	if not bool(val_res.get("ok", false)):
 		return {
-			"ok": true,
-			"item_id": String(val_res["item_id"]),
-			"bp_hash": bp_hash,
-			"name": disp_name,
-			"author_name": author_name,
-			"place": place,
-			"fp": fp_arr,
-			"tags": tags_out,
-			"surface_y": surface_y,
-			"color": String(val_res.get("color", dom_hex)),
-			"bp": clean_bp,
-			"aabb": val_res.get("aabb", aabb_d),
-			"triangle_count": int(val_res.get("triangle_count", 0)),
+			"ok": false,
+			"reason": String(val_res.get("reason", "ugc_validation_failed")),
+			"detail": val_res,
 			"cost": cost,
 		}
 
-	# Fallback normalized hash if validator rejected only due to extreme custom span
-	var hash_input := {
-		"kind": kind_prefix,
-		"name": disp_name,
-		"author": author_name,
-		"mount": mount_mode,
-		"place": place,
-		"fp": fp_arr,
-		"tags": tags_out,
-		"prims": prims,
-		"sockets": sockets,
-		"surfaces": surface_planes,
-		"lights": lights,
-	}
-	var id_hash := IsleSaveScript.canonical_checksum(hash_input)
-	var item_id := "ugc_%s_%s" % [kind_prefix, id_hash.substr(0, 10)]
-	bp_probe["id"] = item_id
-	var clean_fb: Dictionary = _home_pkg()._sanitize_blueprint_dict(bp_probe, catalog)
-	clean_fb["id"] = item_id
-	clean_fb["name"] = disp_name
-	clean_fb["label"] = disp_name
-	clean_fb["place"] = place
-	clean_fb["fp"] = fp_arr.duplicate()
-	clean_fb["tags"] = tags_out.duplicate()
-	clean_fb["is_surface_host"] = is_tbl
-	clean_fb["sockets"] = sockets.duplicate(true)
-	clean_fb["declarative_sockets"] = sockets.duplicate(true)
-	clean_fb["surface_planes"] = surface_planes.duplicate(true)
-	clean_fb["lights"] = lights.duplicate(true)
-	clean_fb["declarative_lights"] = lights.duplicate(true)
-	clean_fb["author_name"] = author_name
-	if surface_y > 0.15:
-		clean_fb["surface_y"] = snappedf(surface_y, 0.01)
-	var fb_hash := IsleSaveScript.canonical_checksum(clean_fb)
+	var tri_cnt := int(val_res.get("triangle_count", 0))
+	if tri_cnt > MAX_WOODCRAFT_TRIANGLES:
+		return {
+			"ok": false,
+			"reason": "ugc_triangle_budget_exceeded",
+			"triangle_count": tri_cnt,
+			"max_triangles": MAX_WOODCRAFT_TRIANGLES,
+			"cost": cost,
+		}
+
+	# Keep clean_bp & bp_hash strictly immutable after validation so item_id <-> bp_hash NEVER diverges!
+	var clean_bp := (val_res["bp"] as Dictionary).duplicate(true)
+	var bp_hash := String(val_res["bp_hash"])
 	return {
 		"ok": true,
-		"item_id": item_id,
-		"bp_hash": fb_hash,
+		"item_id": String(val_res["item_id"]),
+		"bp_hash": bp_hash,
 		"name": disp_name,
 		"author_name": author_name,
 		"place": place,
 		"fp": fp_arr,
 		"tags": tags_out,
 		"surface_y": surface_y,
-		"color": dom_hex,
-		"bp": clean_fb,
-		"aabb": aabb_d,
+		"color": String(val_res.get("color", dom_hex)),
+		"bp": clean_bp,
+		"aabb": val_res.get("aabb", aabb_d),
+		"triangle_count": tri_cnt,
+		"max_triangles": MAX_WOODCRAFT_TRIANGLES,
 		"cost": cost,
 	}
 
@@ -1576,7 +1675,12 @@ static func can_craft_custom(
 	if ugc_registry != null:
 		var defs_d: Dictionary = ugc_registry.get("defs") as Dictionary
 		var iid := String(payload.get("item_id", ""))
-		if not defs_d.has(iid) and defs_d.size() >= 256:
+		if defs_d.has(iid):
+			var ex_meta := defs_d[iid] as Dictionary
+			var pay_hash := String(payload.get("bp_hash", ""))
+			if not pay_hash.is_empty() and String(ex_meta.get("bp_hash", "")) != pay_hash:
+				return {"ok": false, "reason": "ugc_id_collision"}
+		elif defs_d.size() >= 256:
 			return {"ok": false, "reason": "island_ugc_cap_reached"}
 	if not pockets.can_replace_items(cost, [{"id": "furn_wooden_chair", "qty": 1}]):
 		return {"ok": false, "reason": "pocket_full"}
@@ -1666,10 +1770,14 @@ static func make_starter_blueprint(preset_id: String) -> Dictionary:
 			g[vox_idx_dim(9, 9, 8, d)] = pack_voxel(MAT_BRASS, SHAPE_CYL)
 			g[vox_idx_dim(2, 8, 8, d)] = pack_voxel(MAT_FUNC_LIGHT, SHAPE_BOX)
 			g[vox_idx_dim(9, 8, 8, d)] = pack_voxel(MAT_FUNC_LIGHT, SHAPE_BOX)
-			for x in range(2, 10):
-				for z in [4, 5, 7]:
-					if (x + z) % 2 == 0:
-						g[vox_idx_dim(x, 11, z, d)] = pack_voxel(MAT_FUNC_PLANT, SHAPE_BOX)
+			for x in [2, 3, 4]:
+				for z in [4, 5]:
+					g[vox_idx_dim(x, 11, z, d)] = pack_voxel(MAT_FUNC_PLANT, SHAPE_BOX)
+			for x in [7, 8, 9]:
+				for z in [4, 5]:
+					g[vox_idx_dim(x, 11, z, d)] = pack_voxel(MAT_FUNC_PLANT, SHAPE_BOX)
+			for x in [4, 5, 6, 7]:
+				g[vox_idx_dim(x, 11, 7, d)] = pack_voxel(MAT_FUNC_PLANT, SHAPE_BOX)
 			return {"id": "bench_pergola", "name": "花廊双人庭院椅", "dim": d, "mount_mode": "ground", "grid": g}
 
 		"desk_lamp":

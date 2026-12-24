@@ -209,7 +209,7 @@ func _sync_private_chat_slot() -> void:
 
 
 func has_any_credentials() -> bool:
-	return not _cid_to_token_hash.is_empty()
+	return not _cid_to_token_hash.is_empty() or not _cid_to_companion_token_hash.is_empty()
 
 
 func _write_port_discovery(requested_port: int) -> void:
@@ -532,6 +532,32 @@ func import_state(data: Dictionary) -> void:
 			ok_live = _cid_to_token_hash.has(c_cid) and int(_credential_gen.get(c_cid, -2)) == c_gen
 		if not ok_live:
 			_close_client(cd_live, "credential_revoked", true, false)
+	# Re-apply restored companion permissions across any surviving live companion leases/sessions
+	# (including residents absent from imported companion_permissions whose defaults keep actions OFF).
+	var comp_cids: Dictionary = {}
+	for lk_c in _leases.keys():
+		if _leases[lk_c] is Dictionary and String((_leases[lk_c] as Dictionary).get("client_kind", "")) == "maibot_companion":
+			var lcid_c := _norm_cid(String(lk_c))
+			if not lcid_c.is_empty():
+				comp_cids[lcid_c] = true
+	for ck_c in _clients_by_id.keys():
+		if not _clients_by_id.has(ck_c):
+			continue
+		var cd_c: Dictionary = _clients_by_id[ck_c]
+		if bool(cd_c.get("authenticated", false)) and String(cd_c.get("client_kind", "")) == "maibot_companion":
+			var cc_id := _norm_cid(String(cd_c.get("char_id", "")))
+			if not cc_id.is_empty():
+				comp_cids[cc_id] = true
+	for cc_k in comp_cids.keys():
+		var ccid_s := String(cc_k)
+		if not is_companion_observe_allowed(ccid_s):
+			_disconnect_clients_for(ccid_s, -1, "maibot_companion", "", false, "companion_observe_revoked")
+			if _leases.has(ccid_s) and String((_leases[ccid_s] as Dictionary).get("client_kind", "")) == "maibot_companion":
+				_drop_lease(ccid_s, "companion_observe_revoked")
+		elif not is_companion_action_allowed(ccid_s):
+			_disconnect_clients_for(ccid_s, -1, "maibot_companion", "", true, "companion_action_revoked")
+			if _leases.has(ccid_s) and String((_leases[ccid_s] as Dictionary).get("client_kind", "")) == "maibot_companion":
+				_drop_lease(ccid_s, "companion_action_revoked")
 
 
 func _exit_tree() -> void:
@@ -1859,7 +1885,7 @@ func _handle_authenticate(cd: Dictionary, params: Dictionary, now_ms: int) -> Di
 		client_kind = "maibot_companion"
 
 	if client_kind == "maibot_companion":
-		if not acquire_lease and not is_companion_observe_allowed(bound_cid):
+		if not is_companion_observe_allowed(bound_cid):
 			return {"ok": false, "reason": "companion_observe_not_authorized", "char_id": bound_cid}
 		if acquire_lease and not is_companion_action_allowed(bound_cid):
 			return {"ok": false, "reason": "companion_action_not_authorized", "char_id": bound_cid}

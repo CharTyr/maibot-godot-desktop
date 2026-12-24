@@ -89,6 +89,7 @@ var _mb_open_chat_rect: Rect2 = Rect2()
 var _mb_open_pet_rect: Rect2 = Rect2()
 var _mb_read_screen_rect: Rect2 = Rect2()
 var _mb_token_rect: Rect2 = Rect2()
+var _mb_token_revoke_rect: Rect2 = Rect2()
 
 
 func _ready() -> void:
@@ -304,7 +305,7 @@ func get_layout_audit() -> Dictionary:
 			_mb_bot_prev_rect, _mb_bot_mid_rect, _mb_bot_next_rect, _mb_bind_rect, _mb_connect_rect, _mb_logout_rect,
 			_mb_perm_facts_rect, _mb_perm_actions_rect, _mb_perm_proactive_rect,
 			_mb_perm_screen_rect, _mb_perm_apps_rect, _mb_revoke_desktop_rect,
-			_mb_open_chat_rect, _mb_open_pet_rect, _mb_read_screen_rect, _mb_token_rect,
+			_mb_open_chat_rect, _mb_open_pet_rect, _mb_read_screen_rect, _mb_token_rect, _mb_token_revoke_rect,
 		]
 		check_rects.append_array(mb_rects)
 		overlap_rects.append_array(mb_rects)
@@ -574,6 +575,19 @@ func _issue_token_for_selected() -> void:
 	queue_redraw()
 
 
+func _bound_companion_resident_id() -> String:
+	var rid := String(maibot_companion.get("bound_resident_id")) if maibot_companion != null else _selected_resident_id()
+	if rid.strip_edges().is_empty():
+		rid = _selected_resident_id()
+	return rid
+
+
+func _resident_has_companion_cred(rid: String) -> bool:
+	if resident_gateway != null and resident_gateway.has_method("has_companion_credential"):
+		return bool(resident_gateway.call("has_companion_credential", rid))
+	return false
+
+
 func _issue_companion_token_for_bound() -> void:
 	if resident_gateway == null or not resident_gateway.has_method("issue_companion_credential"):
 		_feedback_text = "未连接"
@@ -584,9 +598,7 @@ func _issue_companion_token_for_bound() -> void:
 		ValleyPocketUiTheme.play_sfx("tab", self)
 		queue_redraw()
 		return
-	var rid := String(maibot_companion.get("bound_resident_id")) if maibot_companion != null else _selected_resident_id()
-	if rid.strip_edges().is_empty():
-		rid = _selected_resident_id()
+	var rid := _bound_companion_resident_id()
 	var res: Dictionary = resident_gateway.call("issue_companion_credential", rid) as Dictionary
 	if bool(res.get("ok", false)):
 		_ensure_gateway_listening_for_token()
@@ -609,6 +621,24 @@ func _issue_companion_token_for_bound() -> void:
 	else:
 		_feedback_text = "签发失败"
 		ValleyPocketUiTheme.play_sfx("tab", self)
+	queue_redraw()
+
+
+func _revoke_companion_token_for_bound() -> void:
+	if resident_gateway == null or not resident_gateway.has_method("revoke_companion_credential"):
+		return
+	if _is_session_read_only():
+		_feedback_text = "只读保护"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
+	var rid := _bound_companion_resident_id()
+	if not _resident_has_companion_cred(rid):
+		return
+	resident_gateway.call("revoke_companion_credential", rid, "user_revoked")
+	_feedback_text = "伴侣令牌已吊销"
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	gateway_token_revoked.emit(rid)
 	queue_redraw()
 
 
@@ -737,6 +767,8 @@ func _collect_hit_rects() -> Dictionary:
 		hits["mb_open_pet"] = _mb_open_pet_rect
 		hits["mb_read_screen"] = _mb_read_screen_rect
 		hits["mb_token"] = _mb_token_rect
+		if _resident_has_companion_cred(_bound_companion_resident_id()):
+			hits["mb_token_revoke"] = _mb_token_revoke_rect
 	return hits
 
 
@@ -872,13 +904,16 @@ func _compute_layout() -> void:
 	_mb_perm_apps_rect = Rect2(_mb_perm_screen_rect.end.x + gap_x, mb_y, p3_w, mb_row_h)
 	_mb_revoke_desktop_rect = Rect2(_mb_perm_apps_rect.end.x + gap_x, mb_y, iw - p3_w * 2.0 - gap_x * 2.0, mb_row_h)
 
-	# Row 5 (anchored neatly at bottom of body LCD): [岛内聊天] [进入桌宠] [看一眼屏] [签发令牌]
+	# Row 5 (anchored neatly at bottom of body LCD): [岛内聊天] [进入桌宠] [看一眼屏] [伴侣令牌] [吊销]
 	var bot_row_y := _body_rect.end.y - (10.0 if not is_large else 14.0) - mb_row_h
-	var q4_w := floorf((iw - gap_x * 3.0) / 4.0)
+	var rev_tok_w := 54.0 if not is_large else 64.0
+	var q4_w := floorf((iw - rev_tok_w - gap_x * 4.0) / 4.0)
 	_mb_open_chat_rect = Rect2(ix, bot_row_y, q4_w, mb_row_h)
 	_mb_open_pet_rect = Rect2(_mb_open_chat_rect.end.x + gap_x, bot_row_y, q4_w, mb_row_h)
 	_mb_read_screen_rect = Rect2(_mb_open_pet_rect.end.x + gap_x, bot_row_y, q4_w, mb_row_h)
-	_mb_token_rect = Rect2(_mb_read_screen_rect.end.x + gap_x, bot_row_y, iw - q4_w * 3.0 - gap_x * 3.0, mb_row_h)
+	var tok_w := iw - q4_w * 3.0 - rev_tok_w - gap_x * 4.0
+	_mb_token_rect = Rect2(_mb_read_screen_rect.end.x + gap_x, bot_row_y, tok_w, mb_row_h)
+	_mb_token_revoke_rect = Rect2(_mb_token_rect.end.x + gap_x, bot_row_y, rev_tok_w, mb_row_h)
 
 	if _host_edit != null:
 		_host_edit.position = _mb_host_rect.position
@@ -1044,6 +1079,9 @@ func _handle_maibot_tab_click(mp: Vector2) -> void:
 	if _mb_token_rect.has_point(mp):
 		# Issue companion-scoped token (mvc_...) for the bound resident WITHOUT rotating Tab 0's standalone Agent mvr_ token!
 		_issue_companion_token_for_bound()
+		return
+	if _mb_token_revoke_rect.has_point(mp):
+		_revoke_companion_token_for_bound()
 		return
 
 
@@ -1256,11 +1294,13 @@ func _draw_maibot_tab(f: Font, ix: float, iw: float, is_large: bool) -> void:
 	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y, 16.0, 12)), M.fit_text_px(cap_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	var fb_txt := _feedback_text if not _feedback_text.is_empty() else (String(mc.get("last_error")) if mc != null else "")
 	if not fb_txt.is_empty() and info_y + 18.0 < _mb_open_chat_rect.position.y - 4.0:
-		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y + 18.0, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ("成功" in fb_txt or "已复制" in fb_txt or "已请求复制" in fb_txt or "已存本地" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt) else M.COL_DANGER)
+		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y + 18.0, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ("成功" in fb_txt or "已复制" in fb_txt or "已请求复制" in fb_txt or "已存本地" in fb_txt or "已吊销" in fb_txt or "已撤回" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt) else M.COL_DANGER)
 
 	# Row 5: Quick actions
 	M.draw_icon_keycap(self, _mb_open_chat_rect, "chat", "岛内聊天", "mint", _kstate.is_pressed("mb_open_chat"), _kstate.is_hovered("mb_open_chat"))
 	M.draw_icon_keycap(self, _mb_open_pet_rect, "desktop_pet", "进入桌宠", "normal", _kstate.is_pressed("mb_open_pet"), _kstate.is_hovered("mb_open_pet"))
 	var can_rd_scr := ready and p_scr and mc != null and bool(mc.get("remote_screen_enabled")) and not bool(mc.get("reading_screen"))
 	M.draw_icon_keycap(self, _mb_read_screen_rect, "camera", "看一眼屏", "normal" if can_rd_scr else "locked", can_rd_scr and _kstate.is_pressed("mb_read_screen"), can_rd_scr and _kstate.is_hovered("mb_read_screen"))
-	M.draw_icon_keycap(self, _mb_token_rect, "copy", "网关令牌", "normal" if resident_gateway != null else "locked", resident_gateway != null and _kstate.is_pressed("mb_token"), resident_gateway != null and _kstate.is_hovered("mb_token"))
+	M.draw_icon_keycap(self, _mb_token_rect, "copy", "伴侣令牌", "normal" if resident_gateway != null else "locked", resident_gateway != null and _kstate.is_pressed("mb_token"), resident_gateway != null and _kstate.is_hovered("mb_token"))
+	var can_rev_comp := resident_gateway != null and _resident_has_companion_cred(_bound_companion_resident_id())
+	M.draw_icon_keycap(self, _mb_token_revoke_rect, "close", "吊销", "normal" if can_rev_comp else "locked", can_rev_comp and _kstate.is_pressed("mb_token_revoke"), can_rev_comp and _kstate.is_hovered("mb_token_revoke"))

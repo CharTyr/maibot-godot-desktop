@@ -38,7 +38,7 @@ ERROR_MESSAGES: Dict[str, str] = {
     "need_rod": "背包里没有钓竿，先准备一根钓竿再去钓鱼吧。",
     "no_bite": "等了一会儿，没有鱼咬钩。",
     "escaped": "鱼跑掉了。",
-    "missing_token": "尚未配置 MaiValley 伴侣令牌。请在游戏「掌机 → 系统设置 → 麦麦接入 → 网关令牌」生成伴侣令牌并填入插件配置或 MAIVALLEY_TOKEN_FILE。",
+    "missing_token": "尚未配置 MaiValley 伴侣令牌。请在游戏「掌机 → 系统设置 → 麦麦接入 → 伴侣令牌」生成伴侣令牌并填入插件配置或 MAIVALLEY_TOKEN_FILE。",
     "invalid_token": "伴侣网关令牌无效或已被吊销，请在游戏中重新生成令牌并更新配置。",
     "companion_token_scope_mismatch": "伴侣令牌仅可用于麦麦伴侣连接，无法以独立 Agent 身份登录。",
     "connection_refused": "当前无法连接到麦麦岛游戏客户端，请确认 MaiValley 正在运行且未禁用本地居民网关。",

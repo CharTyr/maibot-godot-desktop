@@ -278,7 +278,7 @@ func _run() -> void:
 	var post_imp_ag: Dictionary = gw.dispatch_in_process({"id": 9302}, "session.authenticate", {"token": tok, "char_id": "clover", "acquire_lease": false, "client_kind": "agent"})
 	_assert(bool(post_imp_ro.get("ok", false)) and bool(post_imp_ag.get("ok", false)), "3.16c import_state restores both companion mvc_ and agent mvr_ credentials cleanly")
 
-	# Settings Tab 1 (_issue_companion_token_for_bound) issues companion token without rotating Tab 0's Agent token!
+	# Settings Tab 1 (_issue_companion_token_for_bound / _revoke_companion_token_for_bound) + has_any_credentials()
 	var sm_tok: Variant = k.ui_root.settings_modal
 	sm_tok.open_modal("maibot")
 	var ag_gen_pre_ui: int = int(gw.get_credential_gen("clover"))
@@ -286,7 +286,56 @@ func _run() -> void:
 	sm_tok._issue_companion_token_for_bound()
 	_assert(int(gw.get_credential_gen("clover")) == ag_gen_pre_ui, "3.17a Settings Tab 1 companion token button does NOT rotate Tab 0 Agent credential")
 	_assert(int(gw.get_companion_credential_gen("clover")) == comp_gen_pre_ui + 1, "3.17b Settings Tab 1 companion token button rotates companion credential cleanly")
+
+	# P2-1: has_any_credentials() recognizes companion-only credentials, and Tab 1 UI revocation clears it & emits gateway_token_revoked
+	gw.revoke_resident("clover", "test_agent_only_revoke")
+	_assert(not gw.has_credential("clover") and gw.has_companion_credential("clover") and gw.has_any_credentials(), "3.17c has_any_credentials() stays true when only companion mvc_ token exists")
+	var revoked_sig := {"rid": ""}
+	var rev_cb := func(r: String) -> void: revoked_sig["rid"] = r
+	sm_tok.gateway_token_revoked.connect(rev_cb)
+	sm_tok._revoke_companion_token_for_bound()
+	sm_tok.gateway_token_revoked.disconnect(rev_cb)
+	_assert(not gw.has_companion_credential("clover") and not gw.has_any_credentials() and String(revoked_sig["rid"]) == "clover", "3.17d Settings Tab 1 UI revocation revokes companion mvc_ token, clears has_any_credentials(), and emits gateway_token_revoked")
 	sm_tok.close_modal()
+
+	# Re-issue mvc_ token for P2-2 tests: allow_observe=false blocking acquire_lease=true, WS virtual stream disconnect & import_state() pruning
+	var comp_tok2_res: Dictionary = gw.issue_companion_credential("clover")
+	var comp_tok2: String = String(comp_tok2_res.get("token", ""))
+	_assert(bool(comp_tok2_res.get("ok", false)) and comp_tok2.begins_with("mvc_"), "3.18a Re-issued mvc_ companion token for P2-2 checks")
+	gw.set_companion_permissions("clover", {"allow_observe": false, "allow_game_actions": true})
+	var obs_off_lease: Dictionary = gw.dispatch_in_process({"id": 9401}, "session.authenticate", {
+		"token": comp_tok2, "char_id": "clover", "acquire_lease": true, "lease_ttl_ms": 15000,
+	})
+	_assert(not bool(obs_off_lease.get("ok", true)) and String(obs_off_lease.get("reason", "")) == "companion_observe_not_authorized", "3.18b allow_observe=false blocks acquire_lease=true even when allow_game_actions=true")
+
+	# Outbound WS virtual stream (ws_stream_id) cleanly disconnected on allow_observe=false
+	gw.set_companion_permissions("clover", {"allow_observe": true, "allow_game_actions": true})
+	var ws_comp_cd: Dictionary = {"id": 9402, "ws_stream_id": "ws_stream_comp_ro", "authenticated": false, "char_id": "", "lease_id": "", "credential_gen": -1}
+	gw._clients_by_id[9402] = ws_comp_cd
+	gw._ws_clients_by_sid["ws_stream_comp_ro"] = 9402
+	var ws_comp_auth: Dictionary = gw._execute_method(ws_comp_cd, "session.authenticate", {"token": comp_tok2, "char_id": "clover", "acquire_lease": false})
+	_assert(bool(ws_comp_auth.get("ok", false)) and gw._ws_clients_by_sid.has("ws_stream_comp_ro"), "3.18c Authenticated companion outbound WS virtual stream")
+	gw.set_companion_permissions("clover", {"allow_observe": false, "allow_game_actions": true})
+	_assert(not gw._clients_by_id.has(9402) and not gw._ws_clients_by_sid.has("ws_stream_comp_ro"), "3.18d Turning allow_observe OFF disconnects companion outbound WS virtual stream cleanly")
+
+	# import_state() restoring allow_game_actions=false / allow_observe=false immediately prunes active companion lease & live sockets!
+	gw.set_companion_permissions("clover", {"allow_observe": true, "allow_game_actions": true})
+	var imp_act_cd: Dictionary = {"id": 9403, "authenticated": false, "char_id": "", "lease_id": "", "credential_gen": -1}
+	var imp_ro_cd: Dictionary = {"id": 9404, "authenticated": false, "char_id": "", "lease_id": "", "credential_gen": -1}
+	gw._clients_by_id[9403] = imp_act_cd
+	gw._clients_by_id[9404] = imp_ro_cd
+	_assert(bool(gw._execute_method(imp_act_cd, "session.authenticate", {"token": comp_tok2, "char_id": "clover", "acquire_lease": true, "lease_ttl_ms": 15000}).get("ok", false)), "3.19a Acquired live companion action lease before import_state() rollback")
+	_assert(bool(gw._execute_method(imp_ro_cd, "session.authenticate", {"token": comp_tok2, "char_id": "clover", "acquire_lease": false}).get("ok", false)), "3.19b Opened live companion read-only session before import_state() rollback")
+	var snap_no_act: Dictionary = gw.export_state()
+	(snap_no_act["companion_permissions"] as Dictionary)["clover"] = {"allow_observe": true, "allow_game_actions": false, "proactive_enabled": true}
+	gw.import_state(snap_no_act)
+	_assert(not gw.is_resident_ai_online("clover") and not gw._clients_by_id.has(9403) and gw._clients_by_id.has(9404), "3.19c import_state() with allow_game_actions=false prunes active companion lease & action socket while preserving read-only socket")
+	var snap_no_obs: Dictionary = gw.export_state()
+	(snap_no_obs["companion_permissions"] as Dictionary)["clover"] = {"allow_observe": false, "allow_game_actions": false, "proactive_enabled": true}
+	gw.import_state(snap_no_obs)
+	_assert(not gw._clients_by_id.has(9404), "3.19d import_state() with allow_observe=false prunes surviving read-only companion socket")
+	comp.set_share_game_facts(true)
+	comp.set_allow_game_actions(false)
 
 	# 5. Seamless Island <-> Desktop Pet Mode chat continuity & right-click drawer
 	k.desktop_pet_mode.allow_headless_sim_for_test = true
@@ -364,8 +413,8 @@ func _run() -> void:
 	comp.revoke_all_desktop_permissions()
 	_assert(not comp.is_screen_read_authorized_for_active_target() and not comp.is_app_read_authorized_for_active_target(), "6.5 Instant revocation clears all desktop permissions")
 
-	# 8. Tri-res UI layout audits + zero HUD clutter
-	for sz in [Vector2(1320, 828), Vector2(800, 500), Vector2(540, 360)]:
+	# 8. Multi-res UI layout audits + zero HUD clutter (including 1280x720 and Tab 1 revoke button)
+	for sz in [Vector2(1320, 828), Vector2(1280, 720), Vector2(800, 500), Vector2(540, 360)]:
 		var sm: Variant = k.ui_root.settings_modal
 		sm.size = sz
 		sm.open_modal("general")

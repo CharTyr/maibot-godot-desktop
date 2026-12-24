@@ -321,6 +321,7 @@ func restore_view_state(st: Dictionary) -> void:
 	is_open = true
 	visible = true
 	_kstate.reset(self)
+	_invalidate_recipe_cache()
 	_ensure_valid_selection()
 	_compute_layout()
 	IsleMotionScript.animate_modal_open(self)

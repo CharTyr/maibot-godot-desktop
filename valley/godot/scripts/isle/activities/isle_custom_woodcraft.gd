@@ -721,6 +721,8 @@ static func scan_pocket_flowers(pockets: IslePocketsScript, db: IsleContentDBScr
 		return out
 	var seen: Dictionary = {}
 	for si in range(pockets.slots.size()):
+		if pockets.is_slot_protected(si, true):
+			continue
 		var sd := pockets.get_slot(si)
 		if sd.is_empty():
 			continue

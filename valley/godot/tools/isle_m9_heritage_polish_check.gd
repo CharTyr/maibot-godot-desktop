@@ -18,6 +18,7 @@ const IsleTailorModalScript = preload("res://scripts/isle/ui/isle_tailor_modal.g
 const IsleCameraModeScript = preload("res://scripts/isle/ui/isle_camera_mode.gd")
 const IslePhotoAlbumModalScript = preload("res://scripts/isle/ui/isle_photo_album_modal.gd")
 const IsleSettingsModalScript = preload("res://scripts/isle/ui/isle_settings_modal.gd")
+const IsleCustomWoodcraftScript = preload("res://scripts/isle/activities/isle_custom_woodcraft.gd")
 const ValleyCharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ValleyCharacterWardrobeScript = preload("res://scripts/valley_character_wardrobe.gd")
 const ValleyCharacterInkScript = preload("res://scripts/valley_character_ink.gd")
@@ -1430,6 +1431,44 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 	kernel.pockets.unequip()
 	var cr_uneq: Dictionary = kernel.diy.craft_on("diy_stone_axe", kernel.pockets, "craft", kernel.nook_miles, 1)
 	_assert(bool(cr_uneq.get("ok", false)) and kernel.pockets.count_item("tool_flimsy_axe") == 0 and kernel.pockets.count_item("tool_stone_axe") == 2, "6.33 DIY craft_on succeeds cleanly once tool_flimsy_axe is unequipped")
+
+	# P2-3 Regression: IsleDiyModal.restore_view_state() invalidates & refreshes cached counts after woodcraft material consumption!
+	kernel.pockets.add_item("tool_flimsy_axe", 1)
+	kernel.pockets.add_item("wood_normal", 3)
+	diy_m.call("open_modal", true, "tools", "workbench")
+	var saved_diy_st: Dictionary = diy_m.call("export_view_state") as Dictionary
+	_assert(bool(diy_m.get("_cached_can_craft").get("diy_stone_axe", false)) and int(diy_m.get("_cached_unlocked_counts").get("wood_normal", 0)) >= 3, "6.34 Pre-woodcraft IsleDiyModal sees craftable diy_stone_axe with >=3 wood_normal")
+	diy_m.call("close_modal")
+	# Simulate consuming wood_normal inside WoodcraftStudioModal, then returning via restore_view_state()
+	kernel.pockets.consume_items({"wood_normal": 3})
+	diy_m.call("restore_view_state", saved_diy_st)
+	_assert(not bool(diy_m.get("_cached_can_craft").get("diy_stone_axe", true)) and int(diy_m.get("_cached_unlocked_counts").get("wood_normal", 0)) == 0, "6.35 IsleDiyModal.restore_view_state() invalidates recipe cache and reflects updated woodcraft material counts")
+	diy_m.call("close_modal")
+
+	# P3-1 Regression: IsleCustomWoodcraft.scan_pocket_flowers() skips locked and equipped flowers while keeping unprotected ones!
+	kernel.pockets.unequip()
+	for si_fl in range(kernel.pockets.slots.size()):
+		kernel.pockets.slots[si_fl] = {}
+	kernel.pockets.add_item("flower_rose_red", 1)
+	kernel.pockets.add_item("flower_rose_yellow", 1)
+	kernel.pockets.add_item("flower_rose_blue", 1)
+	var red_s := -1
+	var yel_s := -1
+	for si_f2 in range(kernel.pockets.slots.size()):
+		var fid_s := String((kernel.pockets.slots[si_f2] as Dictionary).get("id", ""))
+		if fid_s == "flower_rose_red":
+			red_s = si_f2
+		elif fid_s == "flower_rose_yellow":
+			yel_s = si_f2
+	_assert(red_s >= 0 and yel_s >= 0, "6.36 Added red, yellow, and blue roses to pockets for flower scanner protection check")
+	kernel.pockets.set_slot_locked(red_s, true)
+	kernel.pockets.equipped_slot = yel_s
+	var fl_opts: Array[Dictionary] = IsleCustomWoodcraftScript.scan_pocket_flowers(kernel.pockets, kernel.db)
+	var fl_ids: Array[String] = []
+	for fo in fl_opts:
+		fl_ids.append(String(fo.get("id", "")))
+	_assert(not fl_ids.has("flower_rose_red") and not fl_ids.has("flower_rose_yellow") and fl_ids.has("flower_rose_blue"), "6.37 IsleCustomWoodcraft.scan_pocket_flowers() skips locked & equipped flowers and returns only unprotected flower_rose_blue (%s)" % str(fl_ids))
+	kernel.pockets.unequip()
 	await process_frame
 
 

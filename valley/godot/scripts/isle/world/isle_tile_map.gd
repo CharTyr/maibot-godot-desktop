@@ -59,9 +59,32 @@ var landmarks: Dictionary = {} # plaza_origin, airport_tile, pier_tile, secret_b
 var _occ_by_cell: Dictionary = {} # cell_idx -> blocking placement_id
 var _ground_by_cell: Dictionary = {} # cell_idx -> non-blocking placement_id (ground item / weed / flower)
 var _bridge_cells: Dictionary = {} # cell_idx -> bridge_id
+var _bridge_abutment_cells: Dictionary = {} # cell_idx -> bridge_id (bridge deck + 1-tile bank abutments)
+var _ramp_by_idx: Dictionary = {} # cell_idx -> ramp Dictionary (O(1) lookup, zero String allocs)
+var _ramp_approach_cells: Dictionary = {} # cell_idx -> ramp_key (ramp + top/bottom approach cells)
+var _building_footprint_cells: Dictionary = {} # cell_idx -> Array[String] of building pids
+var _building_porch2_cells: Dictionary = {} # cell_idx -> Array[String] of building pids (footprint + 2-tile south porch)
 var terrain_revision: int = 0
-var nav_revision: int = 0 # Bumped on BOTH terrain edits and blocking placement edits so IsleTileNav NEVER goes stale!
-var semantic_revision: int = 0 # Bumped on path_arr & non-blocking flora edits so IsleTileNav._cost_buf updates incrementally!
+var nav_revision: int = 0 # Monotonic across clear(); bumped on terrain/blocking placement/ramp/bridge edits
+var semantic_revision: int = 0 # Monotonic across clear(); bumped on path_arr & non-blocking flora edits
+var ramp_revision: int = 0 # Monotonic across clear(); bumped ONLY on set_ramp/erase_ramp/clear/import_state
+var reset_epoch: int = 0 # Monotonic across clear()/import_state(); NEVER reset!
+var _ground_rev: int = 0
+var _height_rev: int = 0
+var _path_rev: int = 0
+var _chamfer_rev: int = 0
+var _ground_b64_cache: String = ""
+var _ground_b64_rev: int = -1
+var _height_b64_cache: String = ""
+var _height_b64_rev: int = -1
+var _path_b64_cache: String = ""
+var _path_b64_rev: int = -1
+var _chamfer_b64_cache: String = ""
+var _chamfer_b64_rev: int = -1
+var _bulk_edit_depth: int = 0
+var _bulk_nav_dirty: bool = false
+var _bulk_sem_dirty: bool = false
+var _bulk_ramp_dirty: bool = false
 var _acre_nav_revs: PackedInt32Array = PackedInt32Array()
 var _acre_sem_revs: PackedInt32Array = PackedInt32Array()
 var write_fence: bool = false # Opus Invariant #1: blocks ALL mutations to main island during Mystery Tours!
@@ -102,14 +125,59 @@ func clear() -> void:
 	_occ_by_cell.clear()
 	_ground_by_cell.clear()
 	_bridge_cells.clear()
+	_bridge_abutment_cells.clear()
+	_ramp_by_idx.clear()
+	_ramp_approach_cells.clear()
 	_building_apron_cells.clear()
+	_building_footprint_cells.clear()
+	_building_porch2_cells.clear()
+	reset_epoch += 1
 	terrain_revision = 0
-	nav_revision = 0
-	semantic_revision = 0
+	nav_revision += 1
+	semantic_revision += 1
+	ramp_revision += 1
+	_ground_rev += 1
+	_height_rev += 1
+	_path_rev += 1
+	_chamfer_rev += 1
+	_ground_b64_rev = -1
+	_height_b64_rev = -1
+	_path_b64_rev = -1
+	_chamfer_b64_rev = -1
+	_bulk_edit_depth = 0
+	_bulk_nav_dirty = false
+	_bulk_sem_dirty = false
+	_bulk_ramp_dirty = false
 	_acre_nav_revs.resize(ACRES_X * ACRES_Z)
-	_acre_nav_revs.fill(0)
+	_acre_nav_revs.fill(nav_revision)
 	_acre_sem_revs.resize(ACRES_X * ACRES_Z)
-	_acre_sem_revs.fill(0)
+	_acre_sem_revs.fill(semantic_revision)
+
+
+func begin_bulk_edit() -> void:
+	_bulk_edit_depth += 1
+
+
+func end_bulk_edit() -> void:
+	if _bulk_edit_depth <= 0:
+		return
+	_bulk_edit_depth -= 1
+	if _bulk_edit_depth > 0:
+		return
+	if _bulk_ramp_dirty:
+		ramp_revision += 1
+		_bulk_ramp_dirty = false
+	if _bulk_nav_dirty or _bulk_sem_dirty:
+		terrain_revision += 1
+		if _bulk_nav_dirty:
+			_mark_all_nav_dirty()
+		elif _bulk_sem_dirty:
+			semantic_revision += 1
+			if _acre_sem_revs.size() != ACRES_X * ACRES_Z:
+				_acre_sem_revs.resize(ACRES_X * ACRES_Z)
+			_acre_sem_revs.fill(semantic_revision)
+		_bulk_nav_dirty = false
+		_bulk_sem_dirty = false
 
 
 func _mark_sem_dirty_rect(cx0: int, cz0: int, cx1: int, cz1: int) -> void:
@@ -197,6 +265,10 @@ func set_ground(cx: int, cz: int, g: int) -> void:
 	var v := clampi(g, 0, 8)
 	if ground_arr[i] != v:
 		ground_arr[i] = v
+		_ground_rev += 1
+		if _bulk_edit_depth > 0:
+			_bulk_nav_dirty = true
+			return
 		terrain_revision += 1
 		_mark_nav_dirty_rect(cx, cz, cx, cz)
 
@@ -214,6 +286,10 @@ func set_height(cx: int, cz: int, h: int) -> void:
 	var v := clampi(h, 0, 3)
 	if height_arr[i] != v:
 		height_arr[i] = v
+		_height_rev += 1
+		if _bulk_edit_depth > 0:
+			_bulk_nav_dirty = true
+			return
 		terrain_revision += 1
 		_mark_nav_dirty_rect(cx, cz, cx, cz)
 
@@ -231,6 +307,10 @@ func set_path(cx: int, cz: int, p: int) -> void:
 	var v := clampi(p, 0, 8)
 	if path_arr[i] != v:
 		path_arr[i] = v
+		_path_rev += 1
+		if _bulk_edit_depth > 0:
+			_bulk_sem_dirty = true
+			return
 		terrain_revision += 1
 		_mark_sem_dirty_rect(cx, cz, cx, cz)
 
@@ -248,6 +328,9 @@ func set_chamfer(cx: int, cz: int, mask_val: int) -> void:
 	var v := clampi(mask_val, 0, 255)
 	if chamfer_arr[i] != v:
 		chamfer_arr[i] = v
+		_chamfer_rev += 1
+		if _bulk_edit_depth > 0:
+			return
 		terrain_revision += 1
 
 
@@ -268,10 +351,38 @@ func is_bridge_cell(cx: int, cz: int) -> bool:
 
 
 func get_ramp_at(cx: int, cz: int) -> Dictionary:
-	if ramps.is_empty():
+	if ramps.is_empty() or not in_bounds(cx, cz):
 		return {}
-	var key := "%d,%d" % [cx, cz]
-	return ramps.get(key, {}) as Dictionary
+	if _ramp_by_idx.size() != ramps.size():
+		_rebuild_ramp_index()
+	return _ramp_by_idx.get(idx(cx, cz), {}) as Dictionary
+
+
+func _rebuild_ramp_index() -> void:
+	_ramp_by_idx.clear()
+	_ramp_approach_cells.clear()
+	for rk in ramps.keys():
+		var rv: Variant = ramps[rk]
+		if not (rv is Dictionary):
+			continue
+		var rd := rv as Dictionary
+		var rx := int(rd.get("cx", -1))
+		var rz := int(rd.get("cz", -1))
+		if not in_bounds(rx, rz):
+			continue
+		var rci := idx(rx, rz)
+		_ramp_by_idx[rci] = rd
+		_ramp_approach_cells[rci] = String(rk)
+		var dv := Vector2i(0, -1)
+		match String(rd.get("dir", "north")):
+			"south": dv = Vector2i(0, 1)
+			"east": dv = Vector2i(1, 0)
+			"west": dv = Vector2i(-1, 0)
+			_: dv = Vector2i(0, -1)
+		if in_bounds(rx + dv.x, rz + dv.y):
+			_ramp_approach_cells[idx(rx + dv.x, rz + dv.y)] = String(rk)
+		if in_bounds(rx - dv.x, rz - dv.y):
+			_ramp_approach_cells[idx(rx - dv.x, rz - dv.y)] = String(rk)
 
 
 func set_ramp(cx: int, cz: int, dir: String, style: String = "stone") -> void:
@@ -279,6 +390,12 @@ func set_ramp(cx: int, cz: int, dir: String, style: String = "stone") -> void:
 		return
 	var key := "%d,%d" % [cx, cz]
 	ramps[key] = {"cx": cx, "cz": cz, "dir": dir, "style": style}
+	_rebuild_ramp_index()
+	if _bulk_edit_depth > 0:
+		_bulk_ramp_dirty = true
+		_bulk_nav_dirty = true
+		return
+	ramp_revision += 1
 	terrain_revision += 1
 	_mark_nav_dirty_rect(cx, cz, cx, cz)
 
@@ -288,20 +405,42 @@ func erase_ramp(cx: int, cz: int) -> void:
 		return
 	var key := "%d,%d" % [cx, cz]
 	if ramps.erase(key):
+		_rebuild_ramp_index()
+		if _bulk_edit_depth > 0:
+			_bulk_ramp_dirty = true
+			_bulk_nav_dirty = true
+			return
+		ramp_revision += 1
 		terrain_revision += 1
-		_mark_all_nav_dirty()
+		_mark_nav_dirty_rect(cx, cz, cx, cz)
 
 
 func add_bridge(bridge_id: String, cx: int, cz: int, dir: String, span: int = 3, style: String = "log_bridge") -> bool:
 	if write_fence or bridge_id.is_empty():
 		return false
+	var has_old := bridges.has(bridge_id)
+	var old_cx := 0
+	var old_cz := 0
+	var old_span := 3
+	if has_old and bridges[bridge_id] is Dictionary:
+		var ob: Dictionary = bridges[bridge_id] as Dictionary
+		old_cx = int(ob.get("cx", 0))
+		old_cz = int(ob.get("cz", 0))
+		old_span = clampi(int(ob.get("span", 3)), 2, 5)
 	# Opus G2: canonicalize direction ("east" or "south") & store clamped span 2..5 so visuals & nav match!
 	var c_dir := "east" if (dir == "east" or dir == "west") else "south"
 	var c_span := clampi(span, 2, 5)
 	bridges[bridge_id] = {"id": bridge_id, "cx": cx, "cz": cz, "dir": c_dir, "span": c_span, "style": style}
 	_rebuild_bridge_index()
+	if _bulk_edit_depth > 0:
+		_bulk_nav_dirty = true
+		return true
 	terrain_revision += 1
+	if has_old:
+		_mark_nav_dirty_rect(old_cx, old_cz, old_cx + old_span, old_cz + old_span)
+		_mark_sem_dirty_rect(old_cx, old_cz, old_cx + old_span, old_cz + old_span)
 	_mark_nav_dirty_rect(cx, cz, cx + c_span, cz + c_span)
+	_mark_sem_dirty_rect(cx, cz, cx + c_span, cz + c_span)
 	return true
 
 
@@ -316,20 +455,36 @@ func remove_bridge(bridge_id: String) -> void:
 
 func _rebuild_bridge_index() -> void:
 	_bridge_cells.clear()
+	_bridge_abutment_cells.clear()
 	for bid_k in bridges.keys():
 		var bd: Dictionary = bridges[bid_k] as Dictionary
 		var cx: int = int(bd.get("cx", 0))
 		var cz: int = int(bd.get("cz", 0))
 		var dir: String = String(bd.get("dir", "east"))
 		var span: int = clampi(int(bd.get("span", 3)), 2, 5)
-		var dx := 1 if (dir == "east" or dir == "west") else 0
-		var dz := 1 if (dir == "north" or dir == "south") else 0
+		var bid_s := String(bid_k)
+		var is_horiz := (dir == "east" or dir == "west")
+		var dx := 1 if is_horiz else 0
+		var dz := 0 if is_horiz else 1
 		for i in range(span):
 			for side in range(2): # 2 tiles wide (4m) ACNH bridge
-				var tx := cx + dx * i + (0 if dx != 0 else side)
-				var tz := cz + dz * i + (side if dx != 0 else 0)
+				var tx := cx + dx * i + (0 if is_horiz else side)
+				var tz := cz + dz * i + (side if is_horiz else 0)
 				if in_bounds(tx, tz):
-					_bridge_cells[idx(tx, tz)] = String(bid_k)
+					var ci := idx(tx, tz)
+					_bridge_cells[ci] = bid_s
+					_bridge_abutment_cells[ci] = bid_s
+		for side in range(2):
+			if is_horiz:
+				if in_bounds(cx - 1, cz + side):
+					_bridge_abutment_cells[idx(cx - 1, cz + side)] = bid_s
+				if in_bounds(cx + span, cz + side):
+					_bridge_abutment_cells[idx(cx + span, cz + side)] = bid_s
+			else:
+				if in_bounds(cx + side, cz - 1):
+					_bridge_abutment_cells[idx(cx + side, cz - 1)] = bid_s
+				if in_bounds(cx + side, cz + span):
+					_bridge_abutment_cells[idx(cx + side, cz + span)] = bid_s
 
 
 func cell_surface_y(cx: int, cz: int) -> float:
@@ -394,6 +549,21 @@ static func is_building_placement_kind(kind: String) -> bool:
 	return BUILDING_PLACEMENT_KINDS.has(kind)
 
 
+func _update_cell_pid_map(map_ref: Dictionary, ci: int, pid: String, is_add: bool) -> void:
+	if is_add:
+		var arr: Array = map_ref.get(ci, []) as Array
+		if not arr.has(pid):
+			arr.append(pid)
+			map_ref[ci] = arr
+	elif map_ref.has(ci):
+		var arr2: Array = map_ref[ci] as Array
+		arr2.erase(pid)
+		if arr2.is_empty():
+			map_ref.erase(ci)
+		else:
+			map_ref[ci] = arr2
+
+
 func _update_building_apron_index(pid: String, p: Dictionary, is_add: bool) -> void:
 	if pid.is_empty() or not is_building_placement_kind(String(p.get("kind", ""))):
 		return
@@ -401,27 +571,68 @@ func _update_building_apron_index(pid: String, p: Dictionary, is_add: bool) -> v
 	var bz := int(p.get("cz", 0))
 	var bw := clampi(int(p.get("w", 1)), 1, 16)
 	var bh := clampi(int(p.get("h", 1)), 1, 16)
-	var az := bz + bh
-	if az < 0 or az >= HEIGHT:
-		return
-	for dx in range(bw):
-		var ax := bx + dx
-		if ax < 0 or ax >= WIDTH:
+	# Maintain O(1) footprint + 2-tile south porch locked-cell index alongside 1-tile south doorway apron.
+	for dz in range(bh + 2):
+		var tz := bz + dz
+		if tz < 0 or tz >= HEIGHT:
 			continue
-		var ci := idx(ax, az)
-		if is_add:
-			var arr: Array = _building_apron_cells.get(ci, []) as Array
-			if not arr.has(pid):
-				arr.append(pid)
-				_building_apron_cells[ci] = arr
-		else:
-			if _building_apron_cells.has(ci):
-				var arr2: Array = _building_apron_cells[ci] as Array
-				arr2.erase(pid)
-				if arr2.is_empty():
-					_building_apron_cells.erase(ci)
-				else:
-					_building_apron_cells[ci] = arr2
+		var in_fp := dz < bh
+		var is_apron := dz == bh
+		for dx in range(bw):
+			var tx := bx + dx
+			if tx < 0 or tx >= WIDTH:
+				continue
+			var ci := idx(tx, tz)
+			_update_cell_pid_map(_building_porch2_cells, ci, pid, is_add)
+			if in_fp:
+				_update_cell_pid_map(_building_footprint_cells, ci, pid, is_add)
+			elif is_apron:
+				_update_cell_pid_map(_building_apron_cells, ci, pid, is_add)
+
+
+func is_bridge_or_abutment_cell(cx: int, cz: int) -> bool:
+	if _bridge_abutment_cells.is_empty() or not in_bounds(cx, cz):
+		return false
+	return _bridge_abutment_cells.has(idx(cx, cz))
+
+
+func is_ramp_or_approach_cell(cx: int, cz: int) -> bool:
+	if ramps.is_empty() or not in_bounds(cx, cz):
+		return false
+	if _ramp_by_idx.size() != ramps.size():
+		_rebuild_ramp_index()
+	return _ramp_approach_cells.has(idx(cx, cz))
+
+
+func is_building_terraform_locked_cell(cx: int, cz: int, include_porch: bool = true, ignore_pid: String = "") -> bool:
+	## O(1) incremental locked-cell lookup for building footprints (and optional 2-tile south porch apron).
+	if not in_bounds(cx, cz):
+		return false
+	var ci := idx(cx, cz)
+	var tbl := _building_porch2_cells if include_porch else _building_footprint_cells
+	if not tbl.has(ci):
+		return false
+	if ignore_pid.is_empty():
+		return true
+	for bpid in (tbl[ci] as Array):
+		if String(bpid) != ignore_pid:
+			return true
+	return false
+
+
+func is_terraform_locked_cell(cx: int, cz: int, op: String = "cliff_up") -> bool:
+	## O(1) incremental locked-cell index check covering bridges/abutments, ramps/approaches, buildings+porches, and placements.
+	if not in_bounds(cx, cz):
+		return true
+	var is_path := (op == "path")
+	if is_bridge_cell(cx, cz) or (not is_path and is_bridge_or_abutment_cell(cx, cz)):
+		return true
+	if not get_ramp_at(cx, cz).is_empty() or (not is_path and is_ramp_or_approach_cell(cx, cz)):
+		return true
+	if is_building_terraform_locked_cell(cx, cz, not is_path):
+		return true
+	var ci := idx(cx, cz)
+	return _occ_by_cell.has(ci) or _ground_by_cell.has(ci)
 
 
 func is_plaza_landmark_cell(cx: int, cz: int) -> bool:
@@ -526,18 +737,27 @@ func add_placement(entry: Dictionary) -> bool:
 				return false
 			if _ground_by_cell.has(ci) and String(_ground_by_cell[ci]) != pid:
 				return false
-	placements[pid] = entry.duplicate(true)
-	_update_building_apron_index(pid, placements[pid] as Dictionary, true)
+	var stored := entry.duplicate(true)
+	stored["w"] = w
+	stored["h"] = h
+	placements[pid] = stored
+	_update_building_apron_index(pid, stored, true)
 	if blocking:
 		for dz in range(h):
 			for dx in range(w):
 				_occ_by_cell[idx(cx + dx, cz + dz)] = pid
-		_mark_nav_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
+		if _bulk_edit_depth > 0:
+			_bulk_nav_dirty = true
+		else:
+			_mark_nav_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
 	else:
 		for dz in range(h):
 			for dx in range(w):
 				_ground_by_cell[idx(cx + dx, cz + dz)] = pid
-		_mark_sem_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
+		if _bulk_edit_depth > 0:
+			_bulk_sem_dirty = true
+		else:
+			_mark_sem_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
 	return true
 
 
@@ -548,13 +768,44 @@ func update_placement(pid: String, updated: Dictionary) -> bool:
 	var old := placements[pid] as Dictionary
 	var copy := updated.duplicate(true)
 	copy["id"] = pid
-	if String(old.get("kind", "")) != String(copy.get("kind", "")) or bool(old.get("blocking", true)) != bool(copy.get("blocking", true)) or int(old.get("cx", 0)) != int(copy.get("cx", 0)) or int(old.get("cz", 0)) != int(copy.get("cz", 0)) or int(old.get("w", 1)) != int(copy.get("w", 1)) or int(old.get("h", 1)) != int(copy.get("h", 1)):
+	var cx := int(copy.get("cx", 0))
+	var cz := int(copy.get("cz", 0))
+	var w := clampi(int(copy.get("w", 1)), 1, 16)
+	var h := clampi(int(copy.get("h", 1)), 1, 16)
+	copy["w"] = w
+	copy["h"] = h
+	var geometry_changed := (
+		String(old.get("kind", "")) != String(copy.get("kind", ""))
+		or bool(old.get("blocking", true)) != bool(copy.get("blocking", true))
+		or int(old.get("cx", 0)) != cx
+		or int(old.get("cz", 0)) != cz
+		or int(old.get("w", 1)) != w
+		or int(old.get("h", 1)) != h
+	)
+	if geometry_changed:
+		# Validate copy footprint BEFORE mutating indices so failed updates can never delete `old`!
+		var allow_infra := String(copy.get("kind", "")) == "construction_site"
+		for dz in range(h):
+			for dx in range(w):
+				if not in_bounds(cx + dx, cz + dz):
+					return false
+				if not allow_infra and (is_bridge_cell(cx + dx, cz + dz) or not get_ramp_at(cx + dx, cz + dz).is_empty()):
+					return false
+				var ci := idx(cx + dx, cz + dz)
+				if _occ_by_cell.has(ci) and String(_occ_by_cell[ci]) != pid:
+					return false
+				if _ground_by_cell.has(ci) and String(_ground_by_cell[ci]) != pid:
+					return false
 		remove_placement(pid)
 		if not add_placement(copy):
 			add_placement(old)
 			return false
 		return true
+	var old_def := String(old.get("def_id", ""))
+	var old_item := String(old.get("item_id", ""))
 	placements[pid] = copy
+	if not bool(copy.get("blocking", true)) and (old_def != String(copy.get("def_id", "")) or old_item != String(copy.get("item_id", ""))):
+		_mark_sem_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
 	return true
 
 
@@ -614,6 +865,8 @@ func rebuild_placement_indices() -> void:
 	_occ_by_cell.clear()
 	_ground_by_cell.clear()
 	_building_apron_cells.clear()
+	_building_footprint_cells.clear()
+	_building_porch2_cells.clear()
 	for pid_k in placements.keys():
 		var p: Dictionary = placements[pid_k] as Dictionary
 		var cx := int(p.get("cx", 0))
@@ -693,6 +946,34 @@ func _rebuild_occupancy_index() -> void:
 	rebuild_placement_indices()
 
 
+func _get_ground_b64() -> String:
+	if _ground_b64_rev != _ground_rev:
+		_ground_b64_cache = Marshalls.raw_to_base64(ground_arr)
+		_ground_b64_rev = _ground_rev
+	return _ground_b64_cache
+
+
+func _get_height_b64() -> String:
+	if _height_b64_rev != _height_rev:
+		_height_b64_cache = Marshalls.raw_to_base64(height_arr)
+		_height_b64_rev = _height_rev
+	return _height_b64_cache
+
+
+func _get_path_b64() -> String:
+	if _path_b64_rev != _path_rev:
+		_path_b64_cache = Marshalls.raw_to_base64(path_arr)
+		_path_b64_rev = _path_rev
+	return _path_b64_cache
+
+
+func _get_chamfer_b64() -> String:
+	if _chamfer_b64_rev != _chamfer_rev:
+		_chamfer_b64_cache = Marshalls.raw_to_base64(chamfer_arr)
+		_chamfer_b64_rev = _chamfer_rev
+	return _chamfer_b64_cache
+
+
 func export_state() -> Dictionary:
 	return {
 		"_v": 1,
@@ -702,10 +983,10 @@ func export_state() -> Dictionary:
 		"native_fruit": native_fruit,
 		"native_flower": native_flower,
 		"terrain_revision": terrain_revision,
-		"ground_b64": Marshalls.raw_to_base64(ground_arr),
-		"height_b64": Marshalls.raw_to_base64(height_arr),
-		"path_b64": Marshalls.raw_to_base64(path_arr),
-		"chamfer_b64": Marshalls.raw_to_base64(chamfer_arr),
+		"ground_b64": _get_ground_b64(),
+		"height_b64": _get_height_b64(),
+		"path_b64": _get_path_b64(),
+		"chamfer_b64": _get_chamfer_b64(),
 		"ramps": ramps.duplicate(true),
 		"bridges": bridges.duplicate(true),
 		"placements": placements.duplicate(true),
@@ -756,8 +1037,18 @@ func import_state(d: Dictionary) -> void:
 		if rp_v is Dictionary and String((rp_v as Dictionary).get("item_id", "")) in ["tool_slingshot", "tool_golden_slingshot"]:
 			placements.erase(retired_pk)
 	landmarks = (d.get("landmarks", {}) as Dictionary).duplicate(true) if (d.get("landmarks") is Dictionary) else {}
+	_ground_rev += 1
+	_height_rev += 1
+	_path_rev += 1
+	_chamfer_rev += 1
+	_ground_b64_rev = -1
+	_height_b64_rev = -1
+	_path_b64_rev = -1
+	_chamfer_b64_rev = -1
+	_rebuild_ramp_index()
 	_rebuild_bridge_index()
 	_rebuild_occupancy_index()
+	ramp_revision += 1
 	_mark_all_nav_dirty()
 
 

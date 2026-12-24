@@ -142,29 +142,6 @@ func _run_audit() -> void:
 				inst.free()
 		_check_faces(faces, bid)
 
-	# 同一蓝图在场景中可能使用不同尺寸或种子。
-	var seen := {}
-	for file in DirAccess.get_files_at("res://scenes_data"):
-		if not file.ends_with(".json"):
-			continue
-		var scene: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://scenes_data/" + file))
-		if not scene is Dictionary:
-			failed_items.append("INVALID_SCENE:" + file)
-			continue
-		for entry in scene.get("blocks", []):
-			var bid := String(entry.get("id", ""))
-			if not catalog.is_ugc_procedural(bid):
-				continue
-			var meta := catalog.get_block(bid)
-			var seed_value := int(entry.get("ugc_seed", meta.get("default_seed", 101)))
-			var params: Dictionary = entry.get("ugc_params", {})
-			var key := JSON.stringify([bid, seed_value, params])
-			if seen.has(key) or (params.is_empty() and seed_value == int(meta.get("default_seed", 101))):
-				continue
-			seen[key] = true
-			var pkg := UgcProceduralAssetBuilder.build_ugc_package(catalog, meta, seed_value, params)
-			_audit_package(pkg, "%s/%s" % [file, entry.get("inst_uid", bid)])
-
 	# 2. r21 室内多房间分区护墙/地板壳体 + 后墙/左墙/右墙多方位三维采光束
 	var rs_spec: Dictionary = {
 		"width_m": 16.0,

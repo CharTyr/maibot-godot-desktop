@@ -36,6 +36,9 @@ class NatureTestHost extends Node3D:
 	var workbench = null
 	var terrain_grid = null
 	var flora_scatter = null
+	var mat_ground_shared: ShaderMaterial = null
+	var upscaler_mat: ShaderMaterial = null
+	var isle_mode_active: bool = false
 	var solar_hour: float = 10.5
 	var cam_target_pos: Vector3 = Vector3.ZERO
 	var cam_pitch_deg: float = -28.5
@@ -64,6 +67,8 @@ class NatureTestHost extends Node3D:
 	func _sync_weather_and_lighting() -> void:
 		if weather_system != null and scene_loader != null:
 			weather_system.configure_weather(scene_loader.scene_weather, scene_loader.is_indoor_scene, scene_loader.outdoor_biome)
+		if catalog != null and scene_loader != null:
+			catalog.apply_continuous_lighting_state(0.0, 0.0, scene_loader.is_indoor_scene, scene_loader.scene_weather, scene_loader.outdoor_biome)
 
 
 func _initialize() -> void:
@@ -171,6 +176,7 @@ func run() -> void:
 	# Indoor sheltered roof rain vs outdoor wind/foliage restoration
 	n.rain = 1.0
 	sc.is_indoor_scene = true
+	game._sync_weather_and_lighting()
 	n.on_scene()
 	var leaves: ShaderMaterial = game.catalog.get_surface_material("foliage", "", {})
 	n._mix(3.0)
@@ -185,6 +191,7 @@ func run() -> void:
 
 	sc.is_indoor_scene = false
 	sc.scene_weather = "clear_pollen"
+	game._sync_weather_and_lighting()
 	n.on_scene()
 	n._mix(3.0)
 	check(leaves.get_shader_parameter("wind_sway") and leaves.get_shader_parameter("wind_amp") > 0.0, "foliage wind restored outside")

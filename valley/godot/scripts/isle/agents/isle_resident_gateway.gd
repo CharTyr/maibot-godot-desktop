@@ -3401,7 +3401,7 @@ func _exec_curate_space(cid: String, args: Dictionary) -> Dictionary:
 			var cab_t: Variant = k.villagers.get("cabin")
 			if cab_t == null:
 				return {"ok": false, "reason": "cabin_unavailable"}
-			var shop_occ := k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")) and String(k.interior_stage.get("site_id")) == k.Cabin.SITE
+			var shop_occ: bool = bool(k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")) and String(k.interior_stage.get("site_id")) == String(k.Cabin.SITE))
 			if shop_occ:
 				return {"ok": false, "reason": "shop_occupied"}
 			var is_lake_t := k.get("tile_map") != null and bool(k.tile_map.call("is_lake"))

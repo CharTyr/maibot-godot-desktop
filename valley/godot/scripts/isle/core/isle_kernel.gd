@@ -8916,7 +8916,7 @@ func _tick_running_food_freshness(delta: float) -> void:
 	if not _has_any_perishable_food():
 		return
 	var chilled := home != null and home.has_placed_fridge(db, tile_map)
-	var max_slots := home.storage_cap if home != null else 40
+	var max_slots: int = int(home.storage_cap) if home != null else 40
 	var fr_box := {"spoiled_count": 0, "state_changed": false}
 	var tx := session.commit_op("system", "tick_food_freshness", func() -> Dictionary:
 		var fr := food_ecology.advance_running_freshness(step_s, pockets, home, db, chilled, max_slots, tile_map)
@@ -14884,7 +14884,7 @@ func _find_first_exhibitable_pocket_slot() -> int:
 		if sd.is_empty():
 			continue
 		var iid := String(sd.get("id", ""))
-		if IsleContentDBScript.is_key_item(db.get_item(iid)):
+		if db.is_key_item(iid):
 			continue
 		var md: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
 		if bool(md.get("keepsake", false)) or iid.begins_with("ugc_"):

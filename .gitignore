@@ -9,3 +9,5 @@ obj/
 
 .idea/
 /dist/
+valley/dist/
+.DS_Store

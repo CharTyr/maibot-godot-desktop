@@ -4,6 +4,10 @@
 
 打包清单（`python3 valley/tools/build_resident_agent.py` → `valley/dist/MaiValley-Agent.zip`）：`mai_valley_mcp.py`、`mai_valley_resident_sdk.py`、`mai_valley_ws_relay.py`、`README.md`、`mcp.example.json`（均扁平放在 `MaiValley-Agent/` 下，不含任何凭证或存档）。
 
+切换到桌宠模式后，岛上的时间、居民活动和现有 Agent 连接继续运行。`look` 仍按需返回所控制居民看到的岛屿画面，桌面窗口不在取景范围内。
+
+> **MaiBot 伴随模式说明**：若通过 MaiBot 同步聊天并按权限短时执行岛上行动，推荐使用仓库配套的 [MaiBot 1.x 扩展插件](../maibot_plugin/maivalley_companion/README.md)，或在接入本 MCP 服务时设置 `MAIVALLEY_COMPANION_MODE=1`（`observe`/`shop`/`wait_action` 走 `acquire_lease=false, client_kind="maibot_companion"` 绝不占租约，`act` 短时申请 `<=15s` 伴随租约并在单次调用后立即释放，且需在游戏「掌机 → 系统设置 → 麦麦接入」显式开启行动授权）。
+
 ## 连接与鉴权
 
 1. 进入双人居住地存档，在游戏「设置 → 伙伴接入」选主角（`clover`）或搭档（`starter_uchi`），点「签发令牌」。令牌 SHA-256 哈希立即随当前存档原子落盘（重启游戏无需重签）；明文复制到剪贴板，无剪贴板或 headless 时写入 `user://issued_token_<角色>.txt`（Web 端禁用）。
@@ -41,7 +45,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 ```
 
    - **端口占用回退**：桌面端默认监听 `127.0.0.1:19780`，占用时顺序尝试 `+0..15` 并最终回退临时端口 `0`，同时写入 `user://resident_gateway_port.json`（停止时校验 PID 归属再清理；SDK 端口发现自动过滤已退出 PID）。可通过 `--resident-port=<port>` 或 `MAI_VALLEY_RESIDENT_PORT` 覆盖；网关限制并逐出空闲未认证连接。
-   - **Web / 远程 WebSocket 中继**：先运行 `python3 mai_valley_ws_relay.py --ws-port 19781 --tcp-port 19780`（默认均绑定 `127.0.0.1`）。游戏侧按 `--resident-ws=<ws://...>` → `MAI_VALLEY_RESIDENT_WS` → `user://audio_settings.json` 的 `resident_ws_url` 连接（仅 Isle 内核读取 `audio_settings.json`；切槽位时 `main_valley_v3.gd` 会自动透传 `--resident-ws=`）。走中继时桌面端须加 `--no-resident-gateway` 避免占端口。断线后 `2.5s` 自动重连；中继自身无鉴权、仅接受 1 条活跃游戏 WS，且 WS 断开会关闭全部本地 TCP 客户端；`54aa2f3` 起强制 `8 MiB` 分片帧与 SDK 单行上限、慢 TCP 隔离（`2 MiB` 缓冲 / `1.5s` 排空超时）、建流互斥锁及 MCP `waits_lock` 线程安全。
+   - **Web / 远程 WebSocket 中继**：先运行 `python3 mai_valley_ws_relay.py --ws-port 19781 --tcp-port 19780`（默认均绑定 `127.0.0.1`；支持 `--ws-token` 鉴权与 `Origin` CSWSH 校验，空 `Origin` 亦会被拦截）。游戏侧按 `--resident-ws=<ws://...>` → `MAI_VALLEY_RESIDENT_WS` → `user://audio_settings.json` 的 `resident_ws_url` 连接（仅 Isle 内核读取 `audio_settings.json`；切槽位时 `main_valley_v3.gd` 会自动透传 `--resident-ws=`）。走中继时桌面端可加 `--no-resident-gateway` 避免占本地 TCP 端口（PR #3 起出站 WS 中继与禁用本地 TCP 监听完全兼容）。断线后 `2.5s` 自动重连；中继仅接受 1 条活跃游戏 WS，且 WS 断开会关闭全部本地 TCP 客户端；强制 `8 MiB` 分片帧与 SDK 单行上限、慢 TCP 隔离（`2 MiB` 缓冲 / `1.5s` 排空超时）、建流互斥锁及 MCP `waits_lock` 线程安全。
 4. 启动服务并调用 `observe`。工具发现不占角色；首次调用自动连接，每 `4s` 心跳续租，默认租约 **`60s`**（范围 `400ms..180s`）。退出、`release` 或失效后由本地生活接续（搭档离场宽限 `30s`）。
 
 ## MCP 工具清单
@@ -53,14 +57,14 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 | `shop` | 全部 | 聚合 `observe["isle"]` 返回真实库存、价格、在途商品与搭档可用展位（注：Python SDK 无 `shop()` 方法，直接读 `observe()["isle"]`）。 |
 | `act` | 全部 | 提交动词 `{"verb", "args", "request_id?"}`；`both` 模式支持可选 `resident` 参数。 |
 | `release` | 全部 | 释放租约，交回本地自主生活。 |
-| `try_on` | `clover` | 在服装间传 `item_id` 与 `stock_id` 返回正/侧/背三视图，不扣款不改穿搭。`both` 模式允许附带可选 `resident`（仅支持 `clover`，传 `starter_uchi` 返回 `wrong_role`）。 |
-| `wait_action` | `clover` | 等到 `action_id` 结束或到达 `phase`（`seconds`: `0..60`，默认 `15`）。超时保留活动。`both` 模式允许附带可选 `resident`（仅支持 `clover`，传 `starter_uchi` 返回 `wrong_role`）。 |
+| `try_on` | `clover` | 在服装间传 `item_id` 与 `stock_id` 返回正/侧/背三视图，不扣款不改穿搭。`both` 模式下 `resident` 参数限制为 `enum: ["clover"]`（缺省 `clover`；传 `"starter_uchi"` 会直接返回 `wrong_role` 且不建立连接或获取租约，非法的 schema 参数仍返回 `-32602`）。 |
+| `wait_action` | `clover` | 等到 `action_id` 结束或到达 `phase`（`seconds`: `0..60`，默认 `15`）。超时保留活动。`both` 模式下 `resident` 参数限制为 `enum: ["clover"]`（缺省 `clover`；传 `"starter_uchi"` 会直接返回 `wrong_role` 且不建立连接或获取租约，非法的 schema 参数仍返回 `-32602`）。 |
 
 > **观察字段位置提醒**：网关原始 SDK `client.observe()` 将海岛数据放在 `obs["isle"]` 下（例如 `obs["isle"]["scene"]["conversation"]`、`obs["isle"]["cabin_pending"]`、`obs["isle"]["journal"]`）；MCP 的 `observe` 工具会自动将其拍平到顶层便于调用。
 
 ## 动词速查
 
-### 1. 共享动词（`SHARED_VERBS`，6 个）
+### 1. 共享动词（`SHARED_VERBS`，5 个）
 
 | 动词 | 参数 | 说明 |
 | --- | --- | --- |
@@ -69,7 +73,6 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 | `create_ugc_item` | `{name, place, fp, tags, blueprint, dry_run?}` | 声明式程序化创造 3D 家具（经 S0–S7 校验；与玩家 3D 体素木雕工坊共享 `IsleUgcRegistry`，每岛上限 256 件，Agent 每人每日 3 件；`dry_run` 不占配额；`preview` 不写入幂等回执）。主角成品入袋或家庭仓库，搭档入个人背包（上限 8）。 |
 | `react` | `{reaction}` | 触发气泡表情动作。 |
 | `post_letter` | `{body, title?}` | 投递信件（Isle 覆盖实现忽略 `item_id`，`body` ≤240 字，`title` ≤32 字）。 |
-| `celebrate_event` | `{style?}` | 参与当前节庆欢呼互动。 |
 
 ### 2. 主角动词（`HERO`，23 个，仅 `clover`）
 
@@ -93,7 +96,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
   - `wear`: `{slot, item}`（穿上背包衣物并收入衣橱）或 `{part, garment_id, dye}`（切换 `wardrobe.owned` 已有配色；空编号卸下配饰或回基础款）。
   - `wear_design`: `{design_id, garment_id?: "canvas_tee", slot?: ""}`（水中不可用）；`clear_design`: `{slot?: "outfit"}`。
 - **室内布置与活动编排**：
-  - `start_activity`: `{kind: "read"|"sit"|"rest"|"sleep"|"view"|"stroll"|"shop"|"decorate", room?, uid?, action_id?}`。不传 `room` 时由内核按活动选择默认房间（`shop` 默认 `"left"`，居家活动默认当前所在房间；Python SDK `start_activity()` 现已默认 `room=None` 透传内核默认值）。替换活动、逛店跨厅或买完直接回家布置时，均需带上当前 `action_id`。
+  - `start_activity`: `{kind: "read"|"sit"|"rest"|"sleep"|"view"|"stroll"|"shop"|"decorate", room?, uid?, action_id?}`。**默认房间**：内核与 Python SDK `start_activity()` 对 `shop` 均缺省 `"left"`（若需其他展厅请显式传 `room`；居家活动默认当前所在房间）。替换活动、逛店跨厅或买完直接回家布置时，均需带上当前 `action_id`。
   - `finish_activity` / `cancel_activity`: `{action_id}`（读书收尾请在 `read` 阶段调 `finish_activity` 让角色还书）。活动结果仅在本次运行内保留最近 12 条。
   - `decorate`: 需先进入 `decorate` 阶段并传当前 `room`：
     - `place`: `{room, kind: "place", source: "pocket"|"storage", slot, item, x2, z2, rot}`
@@ -106,7 +109,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
   - `propose_renovation`: `{blueprint, draft_id?, title?, note?, preferred_origin?}`（提交草案，需玩家审批，允许活动进行中）。
   - `contribute_renovation`: `{bells?|coins?|funds?, item_id?, qty?}`（仅筹备期可用）。
 
-### 3. 搭档动词（`MANAGER`，9 个，仅 `starter_uchi`）
+### 3. 搭档动词（`MANAGER`，10 个，仅 `starter_uchi`）
 
 - `order_display`: `{item_id, quantity}` — 预订次日晨船补货（共用船位 `24`，仓库上限 `32`）。
 - `arrange_display`: `{department, slot, expected_uid, stock_id}` — 调整展位（`slot` 从 0 开始；空位 `expected_uid` 传 `""`，下架 `stock_id` 传 `""`；店内有人时返回 `shop_occupied` 拒绝调整）。
@@ -116,6 +119,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 - `shake_tree`: `{cx?, cz?}` — 摇树（每棵每日上限 3 次）。
 - `place_item`: `{item_id, cx, cz}` — 户外空地摆放家具（禁止阻挡门廊 `blocks_doorway`）。
 - `gift_player`: `{item_id, note?}` — 赠送物品给主角。
+- `celebrate_event`: `{style?}` — 参与当前节庆欢呼互动。
 
 ### 4. 网关存在但 MCP 未暴露的动词
 

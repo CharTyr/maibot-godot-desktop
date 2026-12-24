@@ -15,11 +15,12 @@ from mai_valley_resident_sdk import MaiValleyResidentClient, MaiValleyResidentEr
 LEASE_TTL_MS = 60000
 SHARED_VERBS = (
     "edit_document", "talk", "create_ugc_item", "react", "post_letter",
+    "social_cue", "sketch_studio", "curate_space",
 )
 HERO = (
     "wear", "wear_design", "clear_design", "decorate", "set_light",
     "start_activity", "finish_activity", "cancel_activity", "walk", "eat_meal",
-    "set_rest", "buy_display", "sell_pocket", "tend", "cast_line",
+    "set_rest", "buy_display", "sell_pocket", "tend", "share_meal", "cast_line",
     "place_partner_cabin", "craft_diy", "store_item", "manage_pocket", "claim_mail",
     "preview_renovation", "propose_renovation", "contribute_renovation",
 )
@@ -27,6 +28,49 @@ MANAGER = (
     "order_display", "arrange_display", "walk", "fish", "water_flower",
     "water_crop", "shake_tree", "place_item", "gift_player", "celebrate_event",
 )
+VERB_SCHEMAS = {
+    "tend": {
+        "role": "hero",
+        "target_kinds": ["crop", "flower", "habitat", "gyroid"],
+        "ops": ["water", "feed", "clean", "tune"],
+        "pitch_semi": [-5, -3, 0, 2, 4, 7],
+        "pattern_idx_range": [0, 3],
+        "fields": ["pid", "task", "target_kind", "op", "target_uid", "pattern_idx", "pitch_semi", "muted", "room"],
+    },
+    "share_meal": {
+        "role": "hero",
+        "ops": ["serve", "eat", "invite"],
+        "required": ["op", "room", "slot_or_uid"],
+        "fields": ["op", "room", "slot_or_uid", "x2", "z2", "rot", "picnic_pid", "dish_index"],
+    },
+    "social_cue": {
+        "role": "shared",
+        "ops": ["show", "invite", "respond", "frame_photo"],
+        "required": ["op"],
+        "fields": ["op", "ref_uid", "accept", "note", "wall_mount"],
+        "role_by_op": {"frame_photo": "hero"},
+    },
+    "sketch_studio": {
+        "role": "shared",
+        "ops": ["inspect", "comment", "revise", "craft"],
+        "required": ["op", "sketch_id"],
+        "fields": ["op", "sketch_id", "expected_rev", "note", "delta"],
+        "role_by_op": {"craft": "hero"},
+    },
+    "curate_space": {
+        "role": "shared",
+        "ops": ["curate_exhibit", "admire_exhibit", "propose_room_layout", "advise_renovation", "set_cabin_theme"],
+        "required": ["op", "payload"],
+        "fields": ["op", "payload"],
+        "role_by_op": {
+            "set_cabin_theme": "manager",
+            "advise_renovation": "manager",
+            "propose_room_layout": "hero",
+            "curate_exhibit": "shared",
+            "admire_exhibit": "shared",
+        },
+    },
+}
 STRING = {"type": "string", "minLength": 1}
 RESIDENT_ENUM = {"type": "string", "enum": ["clover", "starter_uchi"]}
 
@@ -56,8 +100,9 @@ def tools_for(cid: str):
         "finish_activity 自然收尾，cancel_activity 立即停止，均需 {action_id}。"
         "walk 用 {destination: shore/fishing_spot/manager/home/shop/partner_cabin/plaza/dock}、{pid} 或 {cx,cz}。"
         "若 cabin_pending 为真，用 place_partner_cabin {prefer_plaza?:true, cx?, cz?} 安放搭档小屋。"
-        "找不到鱼影时先到岸边。步行和 cast_line {cx,cz} 返回 action_id，用 wait_action 等结果。摘果、农务、拾取用 tend {pid}。取木和采矿先 walk {pid}，到达后 tend {pid,task}，task 取 targets 的 chop_tree 或 hit_rock。"
-        "eat_meal / sell_pocket {slot,item} 传观察原值（跳过 locked 或变质食物）；manage_pocket {op:lock/unlock/split/move/sort, slot?, to_slot?, qty?} 管理口袋；"
+        "找不到鱼影时先到岸边。步行和 cast_line {cx,cz} 返回 action_id，用 wait_action 等结果。摘果、农务、拾取用 tend {pid}；取木和采矿先 walk {pid}，到达后 tend {pid,task}；生态缸照料与陶俑调音用 tend {target_kind:crop/flower/habitat/gyroid, op:water/feed/clean/tune, target_uid, pattern_idx?:0..3, pitch_semi?:-5/-3/0/2/4/7, muted?:bool}。"
+        "共餐仪式用 share_meal {op:serve/eat/invite, room, slot_or_uid}（遵守餐桌占用锁、W0-5 先进先出新鲜度与搭档作息）。"
+        "eat_meal / sell_pocket {slot,item} 传观察原值（跳过 locked 或变质食物）；manage_pocket {op:lock/split/move/sort, slot?, to_slot?, qty?} 管理口袋（unlock 仅玩家手动）；"
         "在家中可用 store_item {mode:deposit/withdraw/fridge_deposit/fridge_withdraw, slot, qty?} 存取家庭仓库或冰箱；工作台/炉灶旁可用 craft_diy {recipe_id, qty?} 制作与下厨；claim_mail {mail_id?} 领取信箱包裹。"
         "wear {slot,item} 穿上背包衣物，或 {part,garment_id,dye} 换装；wear_design {design_id,garment_id?,slot?} / clear_design {slot} 穿脱自制图案。"
         "decorate {room,kind:place,source:pocket/storage,slot,item,x2,z2,rot}，move 改传 uid 和坐标角度，stow 只需 room,kind,uid。"
@@ -70,6 +115,9 @@ def tools_for(cid: str):
     )
     shared_desc = (
         "create_ugc_item {name,place,fp,tags,blueprint,dry_run?} 程序化创造 3D 家具（每日配额3件）；"
+        "social_cue {op:show/invite/respond/frame_photo, ref_uid?, accept?, note?, wall_mount?}（show/invite/respond 纯运行时零存档；frame_photo 仅主角装裱 0G 纪念相框）；"
+        "sketch_studio {op:inspect/comment/revise/craft, sketch_id, expected_rev?, note?, delta?}（inspect 只读物理遥测；comment/revise 带 rev 乐观锁；craft 仅主角且需在工作台旁并消耗真实材料）；"
+        "curate_space {op:curate_exhibit/admire_exhibit/propose_room_layout/advise_renovation/set_cabin_theme, payload}（set_cabin_theme/advise_renovation 仅搭档；propose_room_layout 仅主角；展台仅写入 ugc_registry.exhibition）；"
         "react {reaction} 气泡表情，post_letter {body,title?} 投递信件；"
         "当 can_talk 为真，talk {text} 和身边的另一位常住角色当面说话（最多100字）；edit_document {text,revision} 更新自己的角色文档。重试同一请求沿用 request_id。"
     )
@@ -101,6 +149,96 @@ def tools_for(cid: str):
 
 def error(reason, **extra):
     return {"ok": False, "reason": reason, **extra}
+
+
+def validate_verb_args(cid: str, verb: str, args: dict):
+    """Validate consolidated singleplayer verb schemas and strict role fences before dispatch."""
+    if not isinstance(args, dict):
+        return error("invalid_params")
+    schema = VERB_SCHEMAS.get(verb)
+    if schema is None:
+        return None
+    role = schema.get("role")
+    if role == "hero" and cid != "clover":
+        return error("wrong_role")
+    if role == "manager" and cid != "starter_uchi":
+        return error("wrong_role")
+
+    if verb == "tend":
+        if "target_kind" not in args and "op" not in args and "target_uid" not in args:
+            return None
+        tk = args.get("target_kind")
+        op = args.get("op")
+        tuid = args.get("target_uid")
+        if not isinstance(tk, str) or tk not in schema["target_kinds"]:
+            return error("invalid_params")
+        if not isinstance(op, str) or op not in schema["ops"]:
+            return error("invalid_params")
+        if not isinstance(tuid, str) or not tuid.strip():
+            return error("invalid_params")
+        if (tk in ("crop", "flower") and op != "water") or (
+            tk == "habitat" and op not in ("feed", "clean")
+        ) or (tk == "gyroid" and op != "tune"):
+            return error("invalid_tend_op")
+        if tk == "gyroid":
+            if "pattern_idx" in args and args["pattern_idx"] is not None:
+                pv = args["pattern_idx"]
+                if type(pv) is not int or not (0 <= pv <= 3):
+                    return error("invalid_pattern_idx")
+            if "pitch_semi" in args and args["pitch_semi"] is not None:
+                sv = args["pitch_semi"]
+                if type(sv) is not int or sv not in schema["pitch_semi"]:
+                    return error("invalid_pitch_semi")
+            if "muted" in args and args["muted"] is not None and type(args["muted"]) is not bool:
+                return error("invalid_muted")
+        return None
+
+    op = args.get("op")
+    if not isinstance(op, str) or op not in schema["ops"]:
+        return error("invalid_params")
+    op_role = schema.get("role_by_op", {}).get(op)
+    if op_role == "hero" and cid != "clover":
+        return error("wrong_role")
+    if op_role == "manager" and cid != "starter_uchi":
+        return error("wrong_role")
+
+    if verb == "share_meal":
+        if not isinstance(args.get("room"), str):
+            return error("invalid_params")
+        raw_ref = args.get("slot_or_uid", "")
+        if isinstance(raw_ref, bool) or not isinstance(raw_ref, (str, int)):
+            return error("invalid_params")
+        if op in ("serve", "eat") and not str(raw_ref).strip():
+            return error("invalid_params")
+        return None
+
+    if verb == "social_cue":
+        if op == "respond" and type(args.get("accept")) is not bool:
+            return error("invalid_params")
+        if op == "frame_photo" and (not isinstance(args.get("ref_uid"), str) or not args["ref_uid"].strip()):
+            return error("invalid_photo_ref")
+        if "wall_mount" in args and args["wall_mount"] is not None and type(args["wall_mount"]) is not bool:
+            return error("invalid_params")
+        return None
+
+    if verb == "sketch_studio":
+        sk_id = args.get("sketch_id", "")
+        if not isinstance(sk_id, str) or (op != "inspect" and not sk_id.strip()):
+            return error("invalid_params")
+        if "expected_rev" in args and args["expected_rev"] is not None:
+            er = args["expected_rev"]
+            if type(er) is not int or er < 1:
+                return error("invalid_params")
+        if "delta" in args and args["delta"] is not None and not isinstance(args["delta"], dict):
+            return error("invalid_params")
+        return None
+
+    if verb == "curate_space":
+        if not isinstance(args.get("payload"), dict):
+            return error("invalid_params")
+        return None
+
+    return None
 
 
 def _resolve_token_for(cid: str, single_mode: bool) -> str:
@@ -198,7 +336,7 @@ class _SingleSlot:
             "inventory", "ugc_remaining_today", "ugc_crafted", "known_recipes",
             "cooking_unlocked", "mailbox", "unwatered_flowers_count", "unwatered_crops_count",
             "nearest_unwatered_flora", "document", "wallet", "targets", "fishing_spots",
-            "fishing_state", "renovation",
+            "fishing_state", "renovation", "environment", "exhibition", "sketches",
             "life_marks", "active_event", "day_key", "visitors_today", "starry_night", "player_away",
         ):
             if key in world and key not in view:
@@ -222,6 +360,12 @@ class _SingleSlot:
             return self.release()
         if name in ("try_on", "wait_action") and self.cid != "clover":
             return error("wrong_role")
+        if name == "act":
+            if args.get("verb") not in _verbs_for(self.cid):
+                return error("wrong_role")
+            v_err = validate_verb_args(self.cid, args["verb"], args["args"])
+            if v_err is not None:
+                return v_err
         request = args.get("request_id") or uuid.uuid4().hex
         with self.lock:
             # A lost acknowledgement may hide a completed purchase. Never retry a write here.

@@ -84,6 +84,27 @@ func make_wish(
 	}
 
 
+static func collect_washup_shore_cells(tile_map: IsleTileMapScript) -> Array[Vector2i]:
+	## Collects empty shore washup cells (ROCK_SHORE on Lakes, BEACH on Islands; NEVER placed as "shell"!).
+	var shore_cells: Array[Vector2i] = []
+	if tile_map == null:
+		return shore_cells
+	var want_ground: int = IsleTileMapScript.Ground.ROCK_SHORE if tile_map.is_lake() else IsleTileMapScript.Ground.BEACH
+	for cz in range(4, IsleTileMapScript.HEIGHT - 4):
+		for cx in range(4, IsleTileMapScript.WIDTH - 4):
+			if tile_map.get_ground(cx, cz) != want_ground:
+				continue
+			if tile_map.is_boundary_ridge(cx, cz) or tile_map.is_bridge_cell(cx, cz) or tile_map.is_gatehouse_cell(cx, cz):
+				continue
+			if tile_map.is_building_doorway_or_apron_cell(cx, cz):
+				continue
+			if not tile_map.get_ramp_at(cx, cz).is_empty():
+				continue
+			if tile_map.get_any_placement_at(cx, cz).is_empty():
+				shore_cells.append(Vector2i(cx, cz))
+	return shore_cells
+
+
 func payout_if_due(
 	dk: int,
 	tile_map: IsleTileMapScript,
@@ -92,28 +113,19 @@ func payout_if_due(
 	hw_dk: int = -1
 ) -> Dictionary:
 	## Settles unpaid wishes from `night_dk < dk` exactly once; total placed + mailed == `min(20, wished.size())`.
-	var out := {"ok": true, "settled": false, "total": 0, "beach_placed": 0, "mailed": 0}
+	var shore_kind := "rock_shore" if (tile_map != null and tile_map.is_lake()) else "beach"
+	var out := {"ok": true, "settled": false, "total": 0, "beach_placed": 0, "shore_placed": 0, "shore_ground": shore_kind, "mailed": 0}
 	if hw_dk >= 0 and dk < hw_dk:
+		return out
+	if tile_map != null and tile_map.write_fence:
 		return out
 	if night_dk < 0 or night_dk >= dk or night_dk <= paid_night_dk or wished.is_empty():
 		return out
 	var total_n := mini(MAX_WISHES_PER_NIGHT, wished.size())
 	var rng := IsleRngScript.for_stream(world_seed, "star_shards", night_dk)
 
-	# Collect empty shore washup cells (BEACH on islands, ROCK_SHORE on lakes; NEVER placed as "shell"!)
-	var shore_cells: Array[Vector2i] = []
-	if tile_map != null:
-		var want_ground: int = IsleTileMapScript.Ground.ROCK_SHORE if tile_map.is_lake() else IsleTileMapScript.Ground.BEACH
-		for cz in range(4, IsleTileMapScript.HEIGHT - 4):
-			for cx in range(4, IsleTileMapScript.WIDTH - 4):
-				if tile_map.get_ground(cx, cz) != want_ground:
-					continue
-				if tile_map.is_boundary_ridge(cx, cz) or tile_map.is_bridge_cell(cx, cz) or tile_map.is_gatehouse_cell(cx, cz):
-					continue
-				if not tile_map.get_ramp_at(cx, cz).is_empty():
-					continue
-				if tile_map.get_any_placement_at(cx, cz).is_empty():
-					shore_cells.append(Vector2i(cx, cz))
+	# Collect empty shore washup cells (BEACH on islands, ROCK_SHORE on lakes -> 0% mailbox overflow on Lakes!)
+	var shore_cells := collect_washup_shore_cells(tile_map)
 	rng.shuffle(shore_cells)
 
 	var overflow_counts: Dictionary = {} # item_id -> qty
@@ -157,6 +169,8 @@ func payout_if_due(
 			"settled": false,
 			"total": 0,
 			"beach_placed": 0,
+			"shore_placed": 0,
+			"shore_ground": shore_kind,
 			"mailed": 0,
 		}
 
@@ -185,6 +199,7 @@ func payout_if_due(
 	out["settled"] = true
 	out["total"] = total_n
 	out["beach_placed"] = beach_placed
+	out["shore_placed"] = beach_placed
 	out["mailed"] = mailed
 	return out
 

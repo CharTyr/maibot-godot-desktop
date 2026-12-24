@@ -53,14 +53,26 @@ static func get_weather_label(w_id: String) -> String:
 	return "晴午微尘"
 
 
+var _last_cam_angles := Vector2(NAN, NAN)
+var _last_tint_night: float = -1.0
+var _last_tint_dusk: float = -1.0
+var _last_tint_mode: String = ""
+
 func set_camera_angles(pitch_deg: float, yaw_deg: float) -> void:
-	cam_pitch_rad = deg_to_rad(pitch_deg)
-	cam_yaw_rad = deg_to_rad(yaw_deg)
+	var new_p := deg_to_rad(pitch_deg)
+	var new_y := deg_to_rad(yaw_deg)
+	if is_equal_approx(_last_cam_angles.x, new_p) and is_equal_approx(_last_cam_angles.y, new_y):
+		return
+	cam_pitch_rad = new_p
+	cam_yaw_rad = new_y
+	_last_cam_angles = Vector2(cam_pitch_rad, cam_yaw_rad)
 	if air_mat != null:
-		air_mat.set_shader_parameter("cam_angles", Vector2(cam_pitch_rad, cam_yaw_rad))
+		air_mat.set_shader_parameter("cam_angles", _last_cam_angles)
 
 
 func set_focus_origin(pos: Vector3) -> void:
+	if focus_origin.distance_squared_to(pos) < 1e-6 and _last_isle_ripple_origin.x < 90000.0:
+		return
 	focus_origin = pos
 	if air_mat != null:
 		air_mat.set_shader_parameter("focus_origin", focus_origin)
@@ -77,7 +89,7 @@ func set_focus_origin(pos: Vector3) -> void:
 		if ripple_mm_inst.multimesh != null:
 			ripple_mm_inst.multimesh.custom_aabb = rip_box
 	if isle_tile_map_ref != null and not is_indoor and current_weather_id == "summer_rain":
-		if focus_origin.distance_squared_to(_last_isle_ripple_origin) >= 64.0:
+		if focus_origin.distance_squared_to(_last_isle_ripple_origin) >= 36.0:
 			_rebuild_ripples()
 
 
@@ -166,14 +178,16 @@ func _under_eaves(point: Vector2) -> bool:
 	for i in range(_roof_count):
 		var rect := _roof_rects[i]
 		var axis := _roof_axes[i]
+		var z_axis := Vector2(-axis.y, axis.x)
 		var d := point - Vector2(rect.x, rect.y)
-		if absf(axis.dot(d)) < rect.z + 0.58 and absf(axis.orthogonal().dot(d)) < rect.w + 0.58:
+		if absf(axis.dot(d)) < rect.z + 0.58 and absf(z_axis.dot(d)) < rect.w + 0.58:
 			return true
 	for ci in range(_canopy_count):
 		var crect := _canopy_rects[ci]
 		var caxis := _canopy_axes[ci]
+		var cz_axis := Vector2(-caxis.y, caxis.x)
 		var cd := point - Vector2(crect.x, crect.y)
-		if absf(caxis.dot(cd)) < crect.z and absf(caxis.orthogonal().dot(cd)) < crect.w:
+		if absf(caxis.dot(cd)) < crect.z and absf(cz_axis.dot(cd)) < crect.w:
 			return true
 	return false
 
@@ -183,9 +197,7 @@ func _on_water(point: Vector2) -> bool:
 		var ic: Vector2i = isle_tile_map_ref.world_to_cell(point.x, point.y)
 		if not bool(isle_tile_map_ref.in_bounds(ic.x, ic.y)):
 			return true
-		var g: int = int(isle_tile_map_ref.get_ground(ic.x, ic.y))
-		# IsleTileMap.Ground: SEA=0, RIVER=3, POND=4
-		return g == 0 or g == 3 or g == 4
+		return bool(isle_tile_map_ref.is_water_cell(ic.x, ic.y))
 	if terrain_grid_ref != null and terrain_grid_ref.is_active:
 		var cell: Vector2i = terrain_grid_ref.world_to_cell(point.x, point.y)
 		return terrain_grid_ref.is_water(cell.x, cell.y)
@@ -198,7 +210,7 @@ func _on_water(point: Vector2) -> bool:
 
 func _rebuild_ripples() -> void:
 	var mm := ripple_mm_inst.multimesh
-	# Keep the instance budget fixed. Reserve two impact points per facade.
+	# Keep the instance budget fixed. Reserve two impact points per nearby facade.
 	const BUDGET := 96
 	if mm.instance_count != BUDGET:
 		mm.instance_count = BUDGET
@@ -206,6 +218,16 @@ func _rebuild_ripples() -> void:
 	var use_isle := (isle_tile_map_ref != null)
 	if use_isle:
 		_last_isle_ripple_origin = focus_origin
+	var nearby_roofs: PackedInt32Array = PackedInt32Array()
+	for i_r in range(_roof_count):
+		if nearby_roofs.size() >= 16:
+			break
+		if use_isle:
+			var rr := _roof_rects[i_r]
+			if absf(rr.x - focus_origin.x) > 18.0 + rr.z or absf(rr.y - focus_origin.z) > 14.0 + rr.w:
+				continue
+		nearby_roofs.append(i_r)
+	var runoff_slots := nearby_roofs.size() * 2
 	var used := 0
 	for ri in range(BUDGET):
 		var fr := float(ri)
@@ -214,12 +236,13 @@ func _rebuild_ripples() -> void:
 			point = Vector2(focus_origin.x - 16.0 + _hash(fr * 3.17 + 1.2) * 32.0, focus_origin.z - 12.0 + _hash(fr * 5.41 + 6.8) * 24.0)
 		else:
 			point = Vector2(-13.2 + _hash(fr * 3.17 + 1.2) * 26.4, -6.2 + _hash(fr * 5.41 + 6.8) * 16.8)
-		var runoff := ri < mini(_roof_count, 16) * 2
+		var runoff := ri < runoff_slots
 		if runoff:
-			var i := ri >> 1
+			var i := nearby_roofs[ri >> 1]
 			var rect := _roof_rects[i]
 			var axis := _roof_axes[i]
-			point = Vector2(rect.x, rect.y) + axis * (rect.z * (0.86 if ri % 2 else -0.86)) + axis.orthogonal() * (rect.w + 0.72)
+			var z_axis := Vector2(-axis.y, axis.x)
+			point = Vector2(rect.x, rect.y) + axis * (rect.z * (0.86 if ri % 2 else -0.86)) + z_axis * (rect.w + 0.72)
 		if _under_eaves(point) or _on_water(point):
 			continue
 		var y := 1.32 if point.y < -4.05 else 0.0
@@ -243,6 +266,7 @@ func configure_weather(weather_id: String, indoor_flag: bool, biome_id: String) 
 	current_weather_id = weather_id
 	is_indoor = indoor_flag
 	current_biome_id = biome_id
+	_last_tint_mode = ""
 	_rebuild_particle_pools()
 
 
@@ -251,6 +275,13 @@ func apply_time_of_day_tint(night_w: float, dusk_w: float = 0.0) -> void:
 	last_dusk_w = clampf(dusk_w, 0.0, 1.0)
 	if air_mat == null or is_indoor:
 		return
+	if current_weather_id != "falling_leaves":
+		return
+	if _last_tint_mode == current_weather_id and absf(_last_tint_night - last_night_w) <= 0.002 and absf(_last_tint_dusk - last_dusk_w) <= 0.002:
+		return
+	_last_tint_mode = current_weather_id
+	_last_tint_night = last_night_w
+	_last_tint_dusk = last_dusk_w
 	var palette_cols: Array[Color] = _get_tinted_mode_colors(current_weather_id, last_night_w, last_dusk_w)
 	air_mat.set_shader_parameter("pal_count", palette_cols.size())
 	for pi in range(5):
@@ -280,6 +311,9 @@ func _rebuild_particle_pools() -> void:
 		mode_idx = 4; count = 196
 
 	var palette_cols: Array[Color] = _get_tinted_mode_colors(effective_mode, last_night_w, last_dusk_w)
+	_last_tint_mode = effective_mode
+	_last_tint_night = last_night_w
+	_last_tint_dusk = last_dusk_w
 	air_mat.set_shader_parameter("weather_mode", mode_idx)
 	air_mat.set_shader_parameter("cam_angles", Vector2(cam_pitch_rad, cam_yaw_rad))
 	air_mat.set_shader_parameter("focus_origin", focus_origin)
@@ -291,9 +325,12 @@ func _rebuild_particle_pools() -> void:
 		air_mat.set_shader_parameter("pal_col_%d" % pi, c)
 
 	var mm_air: MultiMesh = air_mm_inst.multimesh
-	mm_air.instance_count = 0
-	mm_air.mesh = _leaf_mesh if effective_mode == "falling_leaves" else _quad_mesh
-	mm_air.instance_count = count
+	var want_mesh: Mesh = _leaf_mesh if effective_mode == "falling_leaves" else _quad_mesh
+	if mm_air.mesh != want_mesh:
+		mm_air.instance_count = 0
+		mm_air.mesh = want_mesh
+	if mm_air.instance_count != count:
+		mm_air.instance_count = count
 
 	for i in range(count):
 		var fi: float = float(i)

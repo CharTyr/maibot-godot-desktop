@@ -13,6 +13,7 @@ var pools := PackedVector3Array()
 var lights := PackedVector3Array()
 var glow := QuadMesh.new()
 var terrain_grid: Variant = null
+var _ground_sample_mode: int = 0 # 0=none, 1=terrain_grid, 2=isle_tile_map
 var building_boxes: Array[Dictionary] = []
 var catalog: ValleyCatalog = null
 @export var cam_pitch_deg: float = -28.5
@@ -74,6 +75,12 @@ func _resolve_camera_angles() -> Vector2:
 
 func set_environment_obstacles(p_grid: Variant, p_bldg_boxes: Array[Dictionary]) -> void:
 	terrain_grid = p_grid
+	_ground_sample_mode = 0
+	if terrain_grid != null:
+		if terrain_grid.has_method("get_surface_height_at"):
+			_ground_sample_mode = 1
+		elif terrain_grid.has_method("world_surface_y"):
+			_ground_sample_mode = 2
 	building_boxes = p_bldg_boxes
 
 
@@ -84,12 +91,12 @@ func has_perch_clearance(pt: Vector3, min_clear_m: float = 0.90) -> bool:
 		if top_y >= pt.y - 0.25 and pt.y >= min_y - 0.40:
 			var ctr: Vector2 = bx["center"]
 			var axis: Vector2 = bx["axis"]
-			var ortho: Vector2 = axis.orthogonal()
+			var z_axis: Vector2 = Vector2(-axis.y, axis.x)
 			var hw: float = float(bx["hw"])
 			var hd: float = float(bx["hd"])
 			var rel: Vector2 = Vector2(pt.x, pt.z) - ctr
 			var dx: float = maxf(absf(axis.dot(rel)) - hw, 0.0)
-			var dz: float = maxf(absf(ortho.dot(rel)) - hd, 0.0)
+			var dz: float = maxf(absf(z_axis.dot(rel)) - hd, 0.0)
 			if Vector2(dx, dz).length() < min_clear_m:
 				return false
 	return true
@@ -108,12 +115,12 @@ func _push_clear_of_buildings(p: Vector3, margin_m: float, taller_only: bool = f
 				continue
 		var ctr: Vector2 = bx["center"]
 		var axis: Vector2 = bx["axis"]
-		var ortho: Vector2 = axis.orthogonal()
+		var z_axis: Vector2 = Vector2(-axis.y, axis.x)
 		var hw: float = float(bx["hw"]) + margin_m
 		var hd: float = float(bx["hd"]) + margin_m
 		var rel: Vector2 = Vector2(out.x, out.z) - ctr
 		var lx: float = axis.dot(rel)
-		var lz: float = ortho.dot(rel)
+		var lz: float = z_axis.dot(rel)
 		if absf(lx) < hw and absf(lz) < hd:
 			var pen_x: float = hw - absf(lx)
 			var pen_z: float = hd - absf(lz)
@@ -121,25 +128,25 @@ func _push_clear_of_buildings(p: Vector3, margin_m: float, taller_only: bool = f
 				lx = hw if lx >= 0.0 else -hw
 			else:
 				lz = hd if lz >= 0.0 else -hd
-			var pushed_xz: Vector2 = ctr + axis * lx + ortho * lz
+			var pushed_xz: Vector2 = ctr + axis * lx + z_axis * lz
 			out.x = pushed_xz.x
 			out.z = pushed_xz.y
 	return out
 
 
 func _sample_ground_y(wx: float, wz: float, fallback_y: float) -> float:
-	if terrain_grid != null:
-		if terrain_grid.has_method("get_surface_height_at") and bool(terrain_grid.get("is_active")):
+	if _ground_sample_mode == 1 and terrain_grid != null:
+		if bool(terrain_grid.get("is_active")):
 			return float(terrain_grid.call("get_surface_height_at", wx, wz))
-		if terrain_grid.has_method("world_surface_y"):
-			return float(terrain_grid.call("world_surface_y", wx, wz))
+	elif _ground_sample_mode == 2 and terrain_grid != null:
+		return float(terrain_grid.call("world_surface_y", wx, wz))
 	return fallback_y
 
 
 func _keep_patrol_waypoint_clear(anchor: Vector3, offset: Vector3) -> Vector3:
 	var p := anchor + offset
-	if terrain_grid != null:
-		var has_h: bool = (terrain_grid.has_method("get_surface_height_at") and bool(terrain_grid.get("is_active"))) or terrain_grid.has_method("world_surface_y")
+	if _ground_sample_mode != 0 and terrain_grid != null:
+		var has_h: bool = (_ground_sample_mode == 2) or bool(terrain_grid.get("is_active"))
 		if has_h:
 			var anchor_gy := _sample_ground_y(anchor.x, anchor.z, anchor.y)
 			var gy := _sample_ground_y(p.x, p.z, anchor.y)
@@ -308,6 +315,9 @@ func animate(t: float, night: float, rain: float, wind: float, hide_insects: boo
 			var alt_f := sin(u_f * PI) * 3.4
 			var p_fl := perch_p + Vector3(fdir.x * out_d + fperp.x * arc_s, alt_f, fdir.y * out_d + fperp.y * arc_s)
 			p_fl = _push_clear_of_buildings(p_fl, MIN_BIRD_ROOF_CLEAR_M, true)
+			var gy_fl := _sample_ground_y(p_fl.x, p_fl.z, perch_p.y)
+			if p_fl.y < gy_fl + 0.45:
+				p_fl.y = gy_fl + 0.45
 			var prev_p: Vector3 = parts[0].position
 			parts[0].position = p_fl
 			var mv := Vector2(p_fl.x - prev_p.x, p_fl.z - prev_p.z)
@@ -342,7 +352,10 @@ func animate(t: float, night: float, rain: float, wind: float, hide_insects: boo
 			continue
 		var a := t * (0.64 + 0.06 * (i % 6)) + 2.4 * i
 		var blink := smoothstep(-0.81, 0.60, sin(a * 2.3)) * night
-		point.visible = blink > 0.12
+		if blink <= 0.12:
+			point.visible = false
+			continue
+		point.visible = true
 		var spark_anchor := lights[i % lights.size()]
 		var off_sp := Vector3(1.12 * sin(a), 0.79 + 0.42 * cos(a * 1.38), 0.87 * cos(a * 0.73))
 		point.position = _keep_patrol_waypoint_clear(spark_anchor, off_sp)

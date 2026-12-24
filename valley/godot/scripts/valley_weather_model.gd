@@ -45,6 +45,10 @@ const EDGE_RAMP_SEC: int = 360 # 6 min rain onset/fade edge
 const DAY_SECONDS: int = 86400
 const DAY_BOUNDARY_SEC: int = 18000 # 05:00:00 game-day boundary
 
+static var _day_plan_cache: Dictionary = {}
+static var _day_plan_cache_order: Array[String] = []
+const _DAY_PLAN_CACHE_MAX: int = 8
+
 
 static func month_from_day_key(day_key: int) -> int:
 	# civil_day_key = floor((local_sec - 18000) / 86400.0) -> midday of that game day is day_key * 86400 + 43200
@@ -137,6 +141,9 @@ static func _is_first_snow_of_early_winter(day_key: int, hemisphere: String, wea
 
 
 static func _compute_day_plan(day_key: int, hemisphere: String, weather_seed: int, month: int) -> Dictionary:
+	var cache_key := "%d|%s|%d|%d" % [day_key, hemisphere.strip_edges().to_lower(), weather_seed, month]
+	if _day_plan_cache.has(cache_key):
+		return _day_plan_cache[cache_key] as Dictionary
 	var season: String = season_for_month(month, hemisphere)
 	var biome_id: String = biome_for_season(season)
 	var base_w: String = base_weather_for_season(season)
@@ -186,7 +193,7 @@ static func _compute_day_plan(day_key: int, hemisphere: String, weather_seed: in
 	elif has_fireflies:
 		primary_phenom = "fireflies"
 
-	return {
+	var plan := {
 		"day_key": day_key,
 		"season": season,
 		"biome_id": biome_id,
@@ -207,6 +214,12 @@ static func _compute_day_plan(day_key: int, hemisphere: String, weather_seed: in
 		"has_meteor_shower": has_meteor_shower,
 		"primary_phenomenon": primary_phenom,
 	}
+	if _day_plan_cache_order.size() >= _DAY_PLAN_CACHE_MAX:
+		var evict_k: String = _day_plan_cache_order.pop_front()
+		_day_plan_cache.erase(evict_k)
+	_day_plan_cache[cache_key] = plan
+	_day_plan_cache_order.append(cache_key)
+	return plan
 
 
 static func _summary_from_plan(plan: Dictionary) -> Dictionary:
@@ -237,7 +250,7 @@ func day_has_rain(day_key: int, hemisphere: String, weather_seed: int, month: in
 
 
 func get_day_plan(day_key: int, hemisphere: String, weather_seed: int, month: int) -> Dictionary:
-	return _compute_day_plan(day_key, hemisphere, weather_seed, month)
+	return _compute_day_plan(day_key, hemisphere, weather_seed, month).duplicate()
 
 
 func get_forecast(day_key: int, hemisphere: String, weather_seed: int, month: int, days_ahead: int = 3) -> Array[Dictionary]:
@@ -286,9 +299,10 @@ func weather_at(day_key: int, second_of_day: int, hemisphere: String, weather_se
 
 		if bool(plan["is_rain"]):
 			var rain_env: float = _smoothstep(p_start, p_start + float(EDGE_RAMP_SEC), sec_f) * (1.0 - _smoothstep(p_end - float(EDGE_RAMP_SEC), p_end, sec_f))
-			if sec_f >= p_start and sec_f <= p_end:
-				rain = clampf(maxf(rain_env, 0.15) * float(plan["peak_rain"]), 0.0, 1.0)
-				weather_id = WEATHER_RAIN
+			if sec_f > p_start and sec_f < p_end:
+				rain = clampf(rain_env * float(plan["peak_rain"]), 0.0, 1.0)
+				if rain > 0.001:
+					weather_id = WEATHER_RAIN
 			else:
 				rain = 0.0
 			wet = clampf(_smoothstep(p_start, p_start + 900.0, sec_f) * (1.0 - _smoothstep(p_end, dry_end, sec_f)), 0.0, 1.0)
@@ -304,7 +318,7 @@ func weather_at(day_key: int, second_of_day: int, hemisphere: String, weather_se
 	var phenomenon: String = ""
 	if bool(plan["has_first_snow"]) and weather_id == WEATHER_SNOW:
 		phenomenon = "first_snow"
-	elif bool(plan["has_rainbow"]) and sec >= int(plan["rainbow_start_sec"]) and sec <= int(plan["rainbow_end_sec"]):
+	elif bool(plan["has_rainbow"]) and rain <= 0.01 and sec > int(plan["rainbow_start_sec"]) and sec <= int(plan["rainbow_end_sec"]):
 		phenomenon = "rainbow"
 	elif bool(plan["has_meteor_shower"]) and rain <= 0.01 and weather_id != WEATHER_SNOW and (sec >= 72000 or sec < 14400):
 		phenomenon = "meteor_shower"

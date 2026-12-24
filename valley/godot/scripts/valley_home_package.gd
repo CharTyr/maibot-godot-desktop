@@ -141,6 +141,8 @@ static func _sanitize_blueprint_dict(bp_in: Dictionary, catalog: ValleyCatalog) 
 
 	if bp.has("lights"):
 		bp["lights"] = _sanitize_lights_array(bp["lights"])
+	if bp.has("declarative_lights"):
+		bp["declarative_lights"] = _sanitize_lights_array(bp["declarative_lights"])
 
 	if bp.has("variants") and bp["variants"] is Dictionary:
 		var v_out: Dictionary = {"default": {}}
@@ -513,10 +515,40 @@ static func _estimate_blueprint_tris(bp: Dictionary, catalog: ValleyCatalog = nu
 	return tri_cnt
 
 
+static func _sanitize_char_id(raw_id: String) -> String:
+	var s: String = raw_id.strip_edges().to_lower()
+	var out: String = ""
+	for i in range(s.length()):
+		var ch: String = s.substr(i, 1)
+		var code: int = ch.unicode_at(0)
+		var is_az: bool = (code >= 97 and code <= 122)
+		var is_09: bool = (code >= 48 and code <= 57)
+		if is_az or is_09 or ch == "_":
+			out += ch
+		elif ch == "-" or ch == " ":
+			out += "_"
+	while "__" in out:
+		out = out.replace("__", "_")
+	out = out.trim_prefix("_").trim_suffix("_")
+	if out.length() > 36:
+		out = out.substr(0, 36)
+	return out
+
+
+static func _authoritative_bp_light_count(clean_bp: Dictionary) -> int:
+	var dl_v: Variant = clean_bp.get("declarative_lights", null)
+	if dl_v is Array and not (dl_v as Array).is_empty():
+		return (dl_v as Array).size()
+	var l_v: Variant = clean_bp.get("lights", null)
+	if l_v is Array:
+		return (l_v as Array).size()
+	return 0
+
+
 static func prepare_and_sanitize_guest_bundle(
 	payload: Dictionary,
 	catalog: ValleyCatalog,
-	capability_bus: ValleyCapabilityBus,
+	capability_bus: Variant = null,
 	persist_custom_bps: bool = false,
 	character_registry: ValleyCharacterRegistry = null,
 	defer_heavy_hydration: bool = false,
@@ -528,8 +560,7 @@ static func prepare_and_sanitize_guest_bundle(
 	var cas: ValleyCasStore = cas_store if cas_store != null else ValleyCasStore.get_shared()
 	var char_reg: ValleyCharacterRegistry = character_registry if character_registry != null else ValleyCharacterRegistry.get_shared(catalog)
 
-	if bool(payload.get("progressive_hydration", false)):
-		defer_heavy_hydration = true
+	# Security (S1-P0-49): NEVER let untrusted remote payload["progressive_hydration"] force deferred hydration!
 	var is_wrapped: bool = payload.has("scene") and (payload["scene"] is Dictionary)
 	var schema_str: String = String(payload.get("schema", SCHEMA_ID_V1)) if is_wrapped else "raw_scene"
 	var raw_scene: Dictionary = (payload["scene"] as Dictionary).duplicate(true) if is_wrapped else payload.duplicate(true)
@@ -553,6 +584,7 @@ static func prepare_and_sanitize_guest_bundle(
 	var cas_misses: int = 0
 	var rejected_cas_blobs: Dictionary = {}
 	var room_custom_tris_used: int = 0
+	var authoritative_light_counts: Dictionary = {} # block_id -> int (hydrated light count)
 	var budget_downgraded_meshes: int = 0
 	var budget_clamped_variants: int = 0
 	var budget_downgraded_lights: int = 0
@@ -579,7 +611,7 @@ static func prepare_and_sanitize_guest_bundle(
 				pre_cached_hashes[rch] = true
 
 	if not cas_blobs.is_empty():
-		var batch_put: Dictionary = cas.put_blobs_batch(cas_blobs, true)
+		var batch_put: Dictionary = cas.put_blobs_batch(cas_blobs, persist_custom_bps)
 		if batch_put.get("rejected", null) is Dictionary:
 			rejected_cas_blobs = (batch_put["rejected"] as Dictionary).duplicate()
 			sanitized_fixes += rejected_cas_blobs.size()
@@ -636,6 +668,7 @@ static func prepare_and_sanitize_guest_bundle(
 					proxy_bps.append(pid_bgt)
 				continue
 			room_custom_tris_used += est_tris
+			authoritative_light_counts[aid] = _authoritative_bp_light_count(clean_bp_v2)
 
 			if defer_heavy_hydration and not persist_custom_bps:
 				var stage0_proxy: Dictionary = synthesize_guest_proxy_blueprint(aid, m_entry, {}, catalog)
@@ -666,8 +699,10 @@ static func prepare_and_sanitize_guest_bundle(
 						v_clean[String(vk)] = _sanitize_remap_dict((meta_ov["variants"] as Dictionary)[vk], catalog)
 				meta_ov["variants"] = v_clean
 
-			var hint_tris: int = clampi(int(m_entry.get("tri_count", 400)), 1, MAX_TRIS_PER_CUSTOM_MESH + 1)
-			if hint_tris > MAX_TRIS_PER_CUSTOM_MESH or room_custom_tris_used + hint_tris > MAX_GUEST_ROOM_TOTAL_TRIS:
+			# Security (S1-P0-49): NEVER trust attacker-supplied m_entry.tri_count — decode mvpm_bytes authoritatively!
+			var decoded_pm: Dictionary = ValleyPaletteMesh.decode_surface_arrays(mvpm_bytes, catalog.ramp_row_to_name)
+			var actual_tris: int = int(decoded_pm.get("tri_count", 0)) if bool(decoded_pm.get("ok", false)) else (MAX_TRIS_PER_CUSTOM_MESH + 1)
+			if not bool(decoded_pm.get("ok", false)) or actual_tris <= 0 or actual_tris > MAX_TRIS_PER_CUSTOM_MESH or room_custom_tris_used + actual_tris > MAX_GUEST_ROOM_TOTAL_TRIS:
 				budget_downgraded_meshes += 1
 				sanitized_fixes += 1
 				var pm_bgt_proxy: Dictionary = synthesize_guest_proxy_blueprint(aid, m_entry, {}, catalog)
@@ -676,8 +711,10 @@ static func prepare_and_sanitize_guest_bundle(
 					proxy_bps.append(pid_pmb)
 				continue
 
+			room_custom_tris_used += actual_tris
+			authoritative_light_counts[aid] = (meta_ov["lights"] as Array).size()
+
 			if defer_heavy_hydration and not persist_custom_bps and not catalog._cas_mesh_cache.has(cas_hash):
-				room_custom_tris_used += hint_tris
 				var pm_stage0_proxy: Dictionary = synthesize_guest_proxy_blueprint(aid, m_entry, {}, catalog)
 				catalog.register_guest_blueprint(pm_stage0_proxy)
 				deferred_hydrations.append({
@@ -690,22 +727,12 @@ static func prepare_and_sanitize_guest_bundle(
 				})
 				registered_palette_meshes.append(aid)
 			else:
-				var decoded_pm: Dictionary = ValleyPaletteMesh.decode_surface_arrays(mvpm_bytes, catalog.ramp_row_to_name)
-				if not bool(decoded_pm.get("ok", false)) or int(decoded_pm.get("tri_count", 0)) > MAX_TRIS_PER_CUSTOM_MESH:
-					budget_downgraded_meshes += 1
-					sanitized_fixes += 1
-					var bad_pm_proxy: Dictionary = synthesize_guest_proxy_blueprint(aid, m_entry, {}, catalog)
-					var pid_bad: String = catalog.register_guest_blueprint(bad_pm_proxy)
-					if not pid_bad.is_empty():
-						proxy_bps.append(pid_bad)
-				else:
-					room_custom_tris_used += int(decoded_pm["tri_count"])
-					var reg_pm: String = catalog.register_palette_mesh_from_decoded(
-						aid, decoded_pm, mvpm_bytes, meta_ov, not persist_custom_bps, persist_custom_bps
-					)
-					if not reg_pm.is_empty():
-						registered_palette_meshes.append(reg_pm)
-						registered_bps.append(reg_pm)
+				var reg_pm: String = catalog.register_palette_mesh_from_decoded(
+					aid, decoded_pm, mvpm_bytes, meta_ov, not persist_custom_bps, persist_custom_bps
+				)
+				if not reg_pm.is_empty():
+					registered_palette_meshes.append(reg_pm)
+					registered_bps.append(reg_pm)
 
 	# 1B. 向下兼容 HomeBundle v1 内嵌自制 UGC 蓝图 (同样受内置写保护与三角面总预算约束!)
 	for bid_k in embedded_bps.keys():
@@ -730,6 +757,7 @@ static func prepare_and_sanitize_guest_bundle(
 					proxy_bps.append(pid_v1_p)
 				continue
 			room_custom_tris_used += est_t1
+			authoritative_light_counts[bid_v1] = _authoritative_bp_light_count(clean_bp)
 			var reg_id: String = catalog.register_ugc_blueprint(clean_bp, true) if persist_custom_bps else catalog.register_guest_blueprint(clean_bp)
 			if not reg_id.is_empty():
 				registered_bps.append(reg_id)
@@ -741,8 +769,12 @@ static func prepare_and_sanitize_guest_bundle(
 			if guest_char_cnt >= MAX_GUEST_RESIDENTS:
 				sanitized_fixes += 1
 				break
-			var c_alias: String = ValleyCharacterValidator.sanitize_char_id(String(c_alias_k))
-			if c_alias.is_empty() or char_reg.is_builtin(c_alias) or not (res_manifest[c_alias_k] is Dictionary):
+			var c_alias: String = _sanitize_char_id(String(c_alias_k))
+			if c_alias.is_empty() or not (res_manifest[c_alias_k] is Dictionary):
+				sanitized_fixes += 1
+				continue
+			if char_reg.is_builtin(c_alias):
+				blocked_builtin_overrides += 1
 				sanitized_fixes += 1
 				continue
 			var rm_entry: Dictionary = res_manifest[c_alias_k]
@@ -778,7 +810,7 @@ static func prepare_and_sanitize_guest_bundle(
 			if guest_char_cnt >= MAX_GUEST_RESIDENTS:
 				sanitized_fixes += 1
 				break
-			var cid_v1: String = ValleyCharacterValidator.sanitize_char_id(String(cid_k))
+			var cid_v1: String = _sanitize_char_id(String(cid_k))
 			if char_reg.is_builtin(cid_v1):
 				blocked_builtin_overrides += 1
 				sanitized_fixes += 1
@@ -897,7 +929,9 @@ static func prepare_and_sanitize_guest_bundle(
 				ed["custom_remap"] = safe_rm
 
 		var b_info: Dictionary = catalog.get_block(bid)
-		var l_cnt: int = (b_info.get("lights", []) as Array).size() if b_info.get("lights", null) is Array else 0
+		var l_cnt: int = _authoritative_bp_light_count(b_info)
+		if authoritative_light_counts.has(bid):
+			l_cnt = maxi(l_cnt, int(authoritative_light_counts[bid]))
 		if bid in ["porch_awning_2m", "awning_striped_cafe_3m", "in_window_curtains_large", "window_bay_oriel", "window_round_rose", "ugc_indoor_daylight_window"]:
 			l_cnt = maxi(l_cnt, 1)
 		if l_cnt > 0:

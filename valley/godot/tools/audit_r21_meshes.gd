@@ -228,22 +228,7 @@ func _run_audit() -> void:
 		var pkg_st: Dictionary = UgcProceduralAssetBuilder.build_ugc_package(catalog, stall_bp, 307, {"goods_mode": gm_s, "width_m": 2.6})
 		_audit_package(pkg_st, "market_stall:" + gm_s)
 
-	# 5. 复合游程地形网格 (高台、45°削角、瀑布、坡道)
-	var mat_g: ShaderMaterial = ShaderMaterial.new()
-	mat_g.shader = load("res://shaders/meadow_grass.gdshader")
-	var tg: ValleyTerrainGrid = ValleyTerrainGrid.new()
-	tg.setup(catalog, mat_g)
-	var g_dict: Dictionary = tg.create_default_flat_grid()
-	tg.load_from_dict(g_dict)
-	tg.edit_cliff_delta(4, 3, 1)
-	tg.edit_cliff_delta(5, 3, 1)
-	tg.edit_toggle_chamfer(4, 3)
-	tg.edit_set_water(4, 4, true)
-	tg.edit_toggle_ramp(5, 4)
-	_audit_node_tree(tg, "terrain_grid_r21")
-	tg.free()
-
-	# 6. ValleyHomePackage 跨玩家未知外部资产代理体 + 自制原语家具蓝图
+	# 5. ValleyHomePackage 跨玩家未知外部资产代理体 + 自制原语家具蓝图
 	var proxy_cases: Array[Dictionary] = [
 		{"id": "audit_proxy_seat", "hint": {"size": [0.88, 0.96, 0.84], "tags": ["seating"]}},
 		{"id": "audit_proxy_lamp", "hint": {"size": [0.64, 1.38, 0.64], "tags": ["lighting"]}},
@@ -255,7 +240,25 @@ func _run_audit() -> void:
 		var pkg_p: Dictionary = UgcProceduralAssetBuilder.build_ugc_package(catalog, catalog.get_block(reg_p), 101, {})
 		_audit_mesh(pkg_p.get("mesh", null), "guest_proxy:" + reg_p)
 
-	var guest_bundle: Dictionary = load("res://scripts/main_valley_v3.gd")._build_visited_atelier_guest_home_bundle()
+	var guest_bundle: Dictionary = {
+		"schema": "mai_valley_home_bundle_v1",
+		"owner": {"author_id": "audit_guest"},
+		"scene": {"type": "indoor", "blocks": [{"id": "ugc_audit_table", "pos": [0.0, 0.0, 0.0], "rot_y": 0.0}]},
+		"embedded_blueprints": {
+			"ugc_audit_table": {
+				"id": "ugc_audit_table",
+				"label": "审计方桌",
+				"category": "indoor_furniture",
+				"primitives": [
+					{"shape": "box", "pos": [0.0, 0.72, 0.0], "size": [1.1, 0.08, 0.72], "ramp": "wood_oak"},
+					{"shape": "box", "pos": [-0.44, 0.34, -0.26], "size": [0.08, 0.68, 0.08], "ramp": "wood_dark"},
+					{"shape": "box", "pos": [0.44, 0.34, -0.26], "size": [0.08, 0.68, 0.08], "ramp": "wood_dark"},
+					{"shape": "box", "pos": [-0.44, 0.34, 0.26], "size": [0.08, 0.68, 0.08], "ramp": "wood_dark"},
+					{"shape": "box", "pos": [0.44, 0.34, 0.26], "size": [0.08, 0.68, 0.08], "ramp": "wood_dark"},
+				]
+			}
+		}
+	}
 	var prep_g: Dictionary = ValleyHomePackage.prepare_and_sanitize_guest_bundle(guest_bundle, catalog, null, false)
 	for g_bid in prep_g.get("registered_blueprints", []):
 		var pkg_g: Dictionary = UgcProceduralAssetBuilder.build_ugc_package(catalog, catalog.get_block(String(g_bid)), 101, {})

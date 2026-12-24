@@ -308,9 +308,11 @@ func _run() -> void:
 	_assert(is_equal_approx(ValleyPocketUiThemeScript._ambience_target_cutoff_hz, 2750.0), "6.5 Starter camp tent selects warm 2750 Hz canvas acoustic cutoff")
 	kernel.exit_interior()
 
-	kernel.wallet.add_miles(10000)
 	var upg_res: Dictionary = kernel.session.commit_op("player", "upgrade_cottage_audio_test", func() -> Dictionary:
-		kernel.wallet.pocket_bells = maxi(kernel.wallet.pocket_bells, 120000)
+		kernel.wallet.add_miles(10000)
+		var bells_need := maxi(0, 120000 - (kernel.wallet.pocket_bells + kernel.wallet.abd_bells))
+		if bells_need > 0:
+			kernel.wallet.credit_bells(bells_need, false)
 		if not kernel.onboarding.relocation_paid:
 			var pr: Dictionary = kernel.home.pay_relocation_fee(kernel.onboarding, kernel.wallet, true, kernel.nook_miles)
 			if not bool(pr.get("ok", false)):

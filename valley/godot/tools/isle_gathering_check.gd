@@ -269,7 +269,7 @@ func _check_handhelds() -> void:
 		var mcell := k.tile_map.world_to_cell(mgr_actor.current_anchor_pos.x, mgr_actor.current_anchor_pos.z)
 		k.teleport_player_to_cell(mcell)
 		k._update_context_prompt(mcell)
-		check(k._last_context_target.get("kind") == "npc", "nearby npc keeps priority over holiday handheld", k._last_context_target)
+		check(String(k._last_context_target.get("kind", "")) in ["npc", "partner_chat"] and String(k._last_context_target.get("npc_id", "")) == "starter_uchi", "nearby npc keeps priority over holiday handheld", k._last_context_target)
 	else:
 		check(false, "skipped nearby npc priority assertion because starter_uchi actor was null")
 	k.teleport_player_to_cell(bank)

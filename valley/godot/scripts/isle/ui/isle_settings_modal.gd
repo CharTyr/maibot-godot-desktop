@@ -523,6 +523,21 @@ func _resident_is_online(rid: String) -> bool:
 	return false
 
 
+func _ensure_gateway_listening_for_token() -> void:
+	if not OS.has_feature("web") and not _gateway_tcp_disabled() and not _gateway_listening():
+		var pref_p := _gateway_port()
+		if resident_gateway.has_method("start_listening_from_kernel"):
+			if pref_p > 0:
+				resident_gateway.call("start_listening_from_kernel", pref_p)
+			else:
+				resident_gateway.call("start_listening_from_kernel")
+		elif resident_gateway.has_method("start_listening"):
+			if pref_p > 0:
+				resident_gateway.call("start_listening", pref_p)
+			else:
+				resident_gateway.call("start_listening")
+
+
 func _issue_token_for_selected() -> void:
 	if resident_gateway == null or not resident_gateway.has_method("issue_credential"):
 		_feedback_text = "未连接"
@@ -536,18 +551,7 @@ func _issue_token_for_selected() -> void:
 	var rid := _selected_resident_id()
 	var res: Dictionary = resident_gateway.call("issue_credential", rid) as Dictionary
 	if bool(res.get("ok", false)):
-		if not OS.has_feature("web") and not _gateway_tcp_disabled() and not _gateway_listening():
-			var pref_p := _gateway_port()
-			if resident_gateway.has_method("start_listening_from_kernel"):
-				if pref_p > 0:
-					resident_gateway.call("start_listening_from_kernel", pref_p)
-				else:
-					resident_gateway.call("start_listening_from_kernel")
-			elif resident_gateway.has_method("start_listening"):
-				if pref_p > 0:
-					resident_gateway.call("start_listening", pref_p)
-				else:
-					resident_gateway.call("start_listening")
+		_ensure_gateway_listening_for_token()
 		var tok := String(res.get("token", ""))
 		var copied := false
 		var is_web := OS.has_feature("web")
@@ -558,6 +562,44 @@ func _issue_token_for_selected() -> void:
 			_feedback_text = "已请求复制" if is_web else "已复制"
 		elif not tok.is_empty() and resident_gateway.has_method("save_local_token_fallback") and bool(resident_gateway.call("save_local_token_fallback", rid, tok)):
 			_feedback_text = "已存本地目录"
+		elif not tok.is_empty():
+			_feedback_text = "剪贴板受限"
+		else:
+			_feedback_text = "签发失败"
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		gateway_token_issued.emit(rid)
+	else:
+		_feedback_text = "签发失败"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+	queue_redraw()
+
+
+func _issue_companion_token_for_bound() -> void:
+	if resident_gateway == null or not resident_gateway.has_method("issue_companion_credential"):
+		_feedback_text = "未连接"
+		queue_redraw()
+		return
+	if _is_session_read_only():
+		_feedback_text = "只读保护"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
+	var rid := String(maibot_companion.get("bound_resident_id")) if maibot_companion != null else _selected_resident_id()
+	if rid.strip_edges().is_empty():
+		rid = _selected_resident_id()
+	var res: Dictionary = resident_gateway.call("issue_companion_credential", rid) as Dictionary
+	if bool(res.get("ok", false)):
+		_ensure_gateway_listening_for_token()
+		var tok := String(res.get("token", ""))
+		var copied := false
+		var is_web := OS.has_feature("web")
+		if not tok.is_empty() and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+			DisplayServer.clipboard_set(tok)
+			copied = is_web or DisplayServer.get_name() != "headless"
+		if copied:
+			_feedback_text = "伴侣令牌已请求复制" if is_web else "伴侣令牌已复制"
+		elif not tok.is_empty() and resident_gateway.has_method("save_local_companion_token_fallback") and bool(resident_gateway.call("save_local_companion_token_fallback", rid, tok)):
+			_feedback_text = "伴侣令牌已存本地目录"
 		elif not tok.is_empty():
 			_feedback_text = "剪贴板受限"
 		else:
@@ -1000,14 +1042,8 @@ func _handle_maibot_tab_click(mp: Vector2) -> void:
 		queue_redraw()
 		return
 	if _mb_token_rect.has_point(mp):
-		# Issue gateway token specifically for currently bound companion resident
-		if maibot_companion != null:
-			var bid_r := String(maibot_companion.get("bound_resident_id"))
-			var ids := _resident_ids()
-			var found_i := ids.find(bid_r)
-			if found_i >= 0:
-				_selected_resident_idx = found_i
-		_issue_token_for_selected()
+		# Issue companion-scoped token (mvc_...) for the bound resident WITHOUT rotating Tab 0's standalone Agent mvr_ token!
+		_issue_companion_token_for_bound()
 		return
 
 
@@ -1220,7 +1256,7 @@ func _draw_maibot_tab(f: Font, ix: float, iw: float, is_large: bool) -> void:
 	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y, 16.0, 12)), M.fit_text_px(cap_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	var fb_txt := _feedback_text if not _feedback_text.is_empty() else (String(mc.get("last_error")) if mc != null else "")
 	if not fb_txt.is_empty() and info_y + 18.0 < _mb_open_chat_rect.position.y - 4.0:
-		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y + 18.0, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ("成功" in fb_txt or "已复制" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt) else M.COL_DANGER)
+		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y + 18.0, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ("成功" in fb_txt or "已复制" in fb_txt or "已请求复制" in fb_txt or "已存本地" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt) else M.COL_DANGER)
 
 	# Row 5: Quick actions
 	M.draw_icon_keycap(self, _mb_open_chat_rect, "chat", "岛内聊天", "mint", _kstate.is_pressed("mb_open_chat"), _kstate.is_hovered("mb_open_chat"))

@@ -211,7 +211,7 @@ func _rebuild_recipe_cache() -> void:
 			if not iid.is_empty():
 				var q := maxi(1, int(sd.get("qty", 1)))
 				_cached_pocket_counts[iid] = int(_cached_pocket_counts.get(iid, 0)) + q
-				if not pockets.is_slot_locked(si):
+				if not pockets.is_slot_protected(si, true):
 					_cached_unlocked_counts[iid] = int(_cached_unlocked_counts.get(iid, 0)) + q
 	if db == null or diy == null:
 		return
@@ -416,7 +416,7 @@ func _empty_state_copy() -> Dictionary:
 				return {"title": "灶台仅支持料理", "sub": "切换至「料理」分类，或前往工作台制作"}
 			return {"title": "料理需在灶台制作", "sub": "前往料理灶台烹饪，或关闭「可制」浏览配方"}
 		if n_locked > 0:
-			return {"title": "所需材料已锁定", "sub": "有 %d 个配方因材料已锁定暂不可制，请先在口袋解锁" % n_locked}
+			return {"title": "材料锁定或装备中", "sub": "有 %d 个配方因材料已锁定或装备中暂不可制，请先解锁或卸下" % n_locked}
 		if n_full > 0 and n_missing == 0:
 			return {"title": "口袋空间不足", "sub": "清理口袋空位后再试，或关闭「可制」查看"}
 		return {"title": "当前材料不足", "sub": "已学会 %d 个配方，备齐材料或关闭「可制」查看" % cat_list.size()}
@@ -853,7 +853,7 @@ func _draw() -> void:
 			elif rsn == "pocket_full":
 				blbl = "口袋已满"
 			elif rsn == "materials_locked":
-				blbl = "材料已锁定"
+				blbl = "锁定/装备中"
 			else:
 				blbl = "材料不足"
 		M.draw_icon_keycap(self, _craft_btn_rect, "cooking_pot" if is_cook_rec else "hammer", blbl, "coral" if can_now else "locked", can_now and _kstate.is_pressed("cta"), can_now and _kstate.is_hovered("cta"))

@@ -402,6 +402,62 @@ class MaiValleyCompanionPluginTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_token_discovery_prefers_companion_fallback_file(self) -> None:
+        import os
+        from unittest import mock
+
+        tools_dir = PLUGIN_ROOT.parents[1]
+        if str(tools_dir) not in sys.path:
+            sys.path.insert(0, str(tools_dir))
+        import mai_valley_mcp  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td) / "home"
+            fake_xdg = Path(td) / "xdg"
+            proj_dir = fake_xdg / "godot" / "app_userdata" / "MaiValley"
+            proj_dir.mkdir(parents=True, exist_ok=True)
+            fake_home.mkdir(parents=True, exist_ok=True)
+
+            agent_file = proj_dir / "issued_token_clover.txt"
+            comp_file = proj_dir / "issued_companion_token_clover.txt"
+            agent_file.write_text("mvr_agent_fallback_token_0001\n", encoding="utf-8")
+
+            clean_env = {
+                "HOME": str(fake_home),
+                "XDG_DATA_HOME": str(fake_xdg),
+            }
+            with mock.patch.dict(os.environ, clean_env, clear=True):
+                # Without companion file, falls back to issued_token_clover.txt
+                self.assertEqual(
+                    BridgeConfig(resident_id="clover").resolve_token(),
+                    "mvr_agent_fallback_token_0001",
+                )
+                self.assertEqual(
+                    mai_valley_mcp._resolve_token_for("clover", True, companion_mode=True),
+                    "mvr_agent_fallback_token_0001",
+                )
+
+                # Once companion token exists, BOTH bridge and companion MCP strictly prefer issued_companion_token_clover.txt!
+                comp_file.write_text("mvc_companion_fallback_token_0002\n", encoding="utf-8")
+                self.assertEqual(
+                    BridgeConfig(resident_id="clover").resolve_token(),
+                    "mvc_companion_fallback_token_0002",
+                )
+                self.assertEqual(
+                    mai_valley_mcp._resolve_token_for("clover", True, companion_mode=True),
+                    "mvc_companion_fallback_token_0002",
+                )
+                # Explicit token env still wins over fallback files
+                with mock.patch.dict(os.environ, {"MAIVALLEY_TOKEN": "mvc_explicit_env_0003"}):
+                    self.assertEqual(
+                        BridgeConfig(resident_id="clover").resolve_token(),
+                        "mvc_explicit_env_0003",
+                    )
+                    self.assertEqual(
+                        mai_valley_mcp._resolve_token_for("clover", True, companion_mode=True),
+                        "mvc_explicit_env_0003",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -139,8 +139,8 @@ func peek_slot(idx: int) -> Dictionary:
 	return slots[idx] as Dictionary
 
 
-func count_unlocked_item(item_id: String) -> int:
-	return count_item(item_id, get_locked_slot_set())
+func count_unlocked_item(item_id: String, include_equipped: bool = false) -> int:
+	return count_item(item_id, get_protected_slot_set(include_equipped))
 
 
 func get_slot(idx: int) -> Dictionary:

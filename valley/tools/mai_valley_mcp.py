@@ -106,7 +106,55 @@ def error(reason, **extra):
     return {"ok": False, "reason": reason, **extra}
 
 
-def _resolve_token_for(cid: str, single_mode: bool) -> str:
+def _godot_userdata_roots() -> list[Path]:
+    home = Path.home()
+    roots: list[Path] = []
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data:
+        roots.append(Path(xdg_data) / "godot" / "app_userdata")
+    roots.extend(
+        [
+            home / "Library" / "Application Support" / "Godot" / "app_userdata",
+            home / ".local" / "share" / "godot" / "app_userdata",
+        ]
+    )
+    appdata = os.environ.get("APPDATA", "").strip()
+    if appdata:
+        roots.append(Path(appdata) / "Godot" / "app_userdata")
+    return roots
+
+
+def _discover_godot_fallback_token(cid: str, filenames: tuple[str, ...]) -> str:
+    safe_cid = "".join(ch for ch in cid.strip().lower() if ch.isalnum() or ch in ("_", "-"))
+    if not safe_cid:
+        return ""
+    roots = _godot_userdata_roots()
+    for tpl in filenames:
+        fname = tpl.format(cid=safe_cid)
+        best_tok = ""
+        best_mtime = -1.0
+        for base in roots:
+            if not base.is_dir():
+                continue
+            for p in base.glob(f"*/{fname}"):
+                if not p.is_file():
+                    continue
+                try:
+                    tok = p.read_text(encoding="utf-8").strip()
+                    if not tok:
+                        continue
+                    mt = p.stat().st_mtime
+                    if mt >= best_mtime:
+                        best_mtime = mt
+                        best_tok = tok
+                except OSError:
+                    continue
+        if best_tok:
+            return best_tok
+    return ""
+
+
+def _resolve_token_for(cid: str, single_mode: bool, companion_mode: bool = False) -> str:
     upper = cid.upper()
     role_file = os.environ.get(f"MAIVALLEY_TOKEN_FILE_{upper}")
     if role_file:
@@ -122,7 +170,24 @@ def _resolve_token_for(cid: str, single_mode: bool) -> str:
             p = Path(path).expanduser()
             if p.is_file():
                 return p.read_text(encoding="utf-8").strip()
-        return os.environ.get("MAIVALLEY_TOKEN", "").strip()
+        env_tok = os.environ.get("MAIVALLEY_TOKEN", "").strip()
+        if env_tok or not companion_mode:
+            return env_tok
+    if companion_mode:
+        comp_f = Path.home() / ".config" / "maivalley" / f"{cid}.companion.token"
+        if comp_f.is_file():
+            tok = comp_f.read_text(encoding="utf-8").strip()
+            if tok:
+                return tok
+        default_f = Path.home() / ".config" / "maivalley" / f"{cid}.token"
+        if default_f.is_file():
+            tok = default_f.read_text(encoding="utf-8").strip()
+            if tok:
+                return tok
+        return _discover_godot_fallback_token(
+            cid,
+            ("issued_companion_token_{cid}.txt", "issued_token_{cid}.txt"),
+        )
     default_f = Path.home() / ".config" / "maivalley" / f"{cid}.token"
     if default_f.is_file():
         return default_f.read_text(encoding="utf-8").strip()
@@ -155,7 +220,7 @@ class _SingleSlot:
                     self.disconnect()
 
     def connect(self, *, acquire_lease: bool = True, client_kind: str | None = None, lease_ttl_ms: int = LEASE_TTL_MS):
-        token = _resolve_token_for(self.cid, self.single_mode)
+        token = _resolve_token_for(self.cid, self.single_mode, self.companion_mode)
         if not token:
             return error("missing_token", char_id=self.cid)
         raw_port = os.environ.get("MAIVALLEY_PORT", "").strip()

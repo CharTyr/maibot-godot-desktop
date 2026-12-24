@@ -184,7 +184,7 @@ func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: S
 	if not learned_recipes.has(recipe_id):
 		return {"ok": false, "reason": "not_learned"}
 	var req := _scaled_ingredients(recipe, batch_qty)
-	var eff_excl: Dictionary = pockets.get_locked_slot_set()
+	var eff_excl: Dictionary = pockets.get_protected_slot_set(true)
 	var has_base_excluded := excluded is Dictionary and not (excluded as Dictionary).is_empty()
 	if has_base_excluded:
 		for k_ex in (excluded as Dictionary).keys():
@@ -242,7 +242,7 @@ func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: Strin
 	var recipe := db.get_recipe(recipe_id)
 	var req := _scaled_ingredients(recipe, batch_qty)
 	var outs := _build_outputs(recipe, batch_qty)
-	var eff_excl: Dictionary = pockets.get_locked_slot_set()
+	var eff_excl: Dictionary = pockets.get_protected_slot_set(true)
 	if excluded is Dictionary:
 		for k_ex in (excluded as Dictionary).keys():
 			eff_excl[int(k_ex)] = true

@@ -38,8 +38,9 @@ ERROR_MESSAGES: Dict[str, str] = {
     "need_rod": "背包里没有钓竿，先准备一根钓竿再去钓鱼吧。",
     "no_bite": "等了一会儿，没有鱼咬钩。",
     "escaped": "鱼跑掉了。",
-    "missing_token": "尚未配置 MaiValley 居民网关令牌。请在游戏「掌机 → 系统设置 → 伙伴接入」生成令牌并填入插件配置或 MAIVALLEY_TOKEN_FILE。",
-    "invalid_token": "居民网关令牌无效或已被吊销，请在游戏中重新生成令牌并更新配置。",
+    "missing_token": "尚未配置 MaiValley 伴侣令牌。请在游戏「掌机 → 系统设置 → 麦麦接入 → 网关令牌」生成伴侣令牌并填入插件配置或 MAIVALLEY_TOKEN_FILE。",
+    "invalid_token": "伴侣网关令牌无效或已被吊销，请在游戏中重新生成令牌并更新配置。",
+    "companion_token_scope_mismatch": "伴侣令牌仅可用于麦麦伴侣连接，无法以独立 Agent 身份登录。",
     "connection_refused": "当前无法连接到麦麦岛游戏客户端，请确认 MaiValley 正在运行且未禁用本地居民网关。",
     "companion_observe_not_authorized": "游戏内已关闭「共享岛上实况」授权，当前无法读取麦麦岛状态。",
     "companion_action_not_authorized": "游戏内尚未开启「允许 MaiBot 执行岛上行动」授权，请先在「系统设置 → 麦麦接入」中打开后再试。",
@@ -111,10 +112,18 @@ class BridgeConfig:
             tv = os.environ.get(env_key, "").strip()
             if tv:
                 return tv
-        default_f = Path.home() / ".config" / "maivalley" / f"{self.resident_id.strip().lower()}.token"
+        cid_l = self.resident_id.strip().lower()
+        comp_f = Path.home() / ".config" / "maivalley" / f"{cid_l}.companion.token"
+        if comp_f.is_file():
+            tok = comp_f.read_text(encoding="utf-8").strip()
+            if tok:
+                return tok
+        default_f = Path.home() / ".config" / "maivalley" / f"{cid_l}.token"
         if default_f.is_file():
-            return default_f.read_text(encoding="utf-8").strip()
-        return ""
+            tok = default_f.read_text(encoding="utf-8").strip()
+            if tok:
+                return tok
+        return discover_local_token(cid_l, prefer_companion=True)
 
     def resolve_port(self) -> int:
         if int(self.port) > 0:
@@ -125,15 +134,61 @@ class BridgeConfig:
         return discover_local_port(DEFAULT_PORT)
 
 
-def discover_local_port(default_port: int = DEFAULT_PORT) -> int:
+def _godot_userdata_roots() -> List[Path]:
     home = Path.home()
-    roots = [
-        home / "Library" / "Application Support" / "Godot" / "app_userdata",
-        home / ".local" / "share" / "godot" / "app_userdata",
-    ]
-    appdata = os.environ.get("APPDATA", "")
+    roots: List[Path] = []
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data:
+        roots.append(Path(xdg_data) / "godot" / "app_userdata")
+    roots.extend(
+        [
+            home / "Library" / "Application Support" / "Godot" / "app_userdata",
+            home / ".local" / "share" / "godot" / "app_userdata",
+        ]
+    )
+    appdata = os.environ.get("APPDATA", "").strip()
     if appdata:
         roots.append(Path(appdata) / "Godot" / "app_userdata")
+    return roots
+
+
+def discover_local_token(resident_id: str, prefer_companion: bool = True) -> str:
+    """Checks Godot app_userdata fallback token files, preferring issued_companion_token_<cid>.txt."""
+    safe_cid = "".join(ch for ch in resident_id.strip().lower() if ch.isalnum() or ch in ("_", "-"))
+    if not safe_cid:
+        return ""
+    patterns = (
+        (f"issued_companion_token_{safe_cid}.txt", f"issued_token_{safe_cid}.txt")
+        if prefer_companion
+        else (f"issued_token_{safe_cid}.txt",)
+    )
+    roots = _godot_userdata_roots()
+    for fname in patterns:
+        best_tok = ""
+        best_mtime = -1.0
+        for base in roots:
+            if not base.is_dir():
+                continue
+            for p in base.glob(f"*/{fname}"):
+                if not p.is_file():
+                    continue
+                try:
+                    tok = p.read_text(encoding="utf-8").strip()
+                    if not tok:
+                        continue
+                    mt = p.stat().st_mtime
+                    if mt >= best_mtime:
+                        best_mtime = mt
+                        best_tok = tok
+                except OSError:
+                    continue
+        if best_tok:
+            return best_tok
+    return ""
+
+
+def discover_local_port(default_port: int = DEFAULT_PORT) -> int:
+    roots = _godot_userdata_roots()
     best_port = default_port
     best_ts = -1
     for base in roots:

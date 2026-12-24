@@ -520,7 +520,8 @@ def main() -> int:
             assert ready_info is not None
             _check(int(ready_info.get("fail", 1)) == 0, f"1.2 Godot Part A assertions passed (fail={ready_info.get('fail')})", counters)
             gw_token = str(ready_info["token"])
-            tok_path.write_text(gw_token, encoding="utf-8")
+            comp_token = str(ready_info.get("companion_token", gw_token))
+            tok_path.write_text(comp_token, encoding="utf-8")
 
             # Verify Mock MaiBot Server observations from Part A
             _check(mock.ws_connect_count >= 3, f"1.3 WS negotiated initial, authorized & revoked sessions ({mock.ws_connect_count})", counters)
@@ -554,8 +555,19 @@ def main() -> int:
             _check(bool(ack_lr.get("login_required")) and not bool(ack_lr.get("has_cookie")), "1.13 WS close 4001 transitions to LOGIN_REQUIRED and clears cookie", counters)
 
             # --- PART B: Real Live Godot IsleResidentGateway + Bridge + Companion MCP ---
+            # Companion token (mvc_...) must NEVER escalate to regular Agent privileges over real TCP!
+            with MaiValleyResidentClient(port=gw_port, timeout=5.0) as esc_cli:
+                esc_def = esc_cli.authenticate(comp_token, char_id="clover", lease_ttl_ms=15000)
+                esc_exp = esc_cli.authenticate(comp_token, char_id="clover", lease_ttl_ms=15000, client_kind="agent")
+                _check(
+                    not esc_def.get("ok") and esc_def.get("reason") == "companion_action_not_authorized"
+                    and not esc_exp.get("ok") and esc_exp.get("reason") == "companion_token_scope_mismatch",
+                    f"2.0 Live TCP mvc_ token blocked from Agent escalation ({esc_def}, {esc_exp})",
+                    counters,
+                )
+
             bridge = MaiValleyCompanionBridge(
-                BridgeConfig(host="127.0.0.1", port=gw_port, resident_id="clover", token=gw_token)
+                BridgeConfig(host="127.0.0.1", port=gw_port, resident_id="clover", token=comp_token)
             )
             st = bridge.get_status()
             hv = bridge.get_harvest()
@@ -661,6 +673,22 @@ def main() -> int:
             seq += 1
             rev_act = bridge.do_activity("read", wait_seconds=1)
             _check(not rev_act.get("ok") and rev_act.get("reason") == "companion_action_not_authorized", "2.16 Revoking allow_game_actions blocks subsequent companion actions", counters)
+
+            # Live TCP read-only companion socket immediately disconnected when allow_observe is revoked!
+            with MaiValleyResidentClient(port=gw_port, timeout=3.0) as ro_tcp:
+                ro_auth_tcp = ro_tcp.authenticate(comp_token, char_id="clover", acquire_lease=False)
+                _check(bool(ro_auth_tcp.get("ok")) and ro_auth_tcp.get("client_kind") == "maibot_companion", "2.17 Live TCP read-only companion session opened", counters)
+                _send_control(ctrl_path, seq, {"op": "set_allow_observe", "value": False}, proc)
+                seq += 1
+                obs_disconnected = False
+                try:
+                    ro_obs_after = ro_tcp.observe()
+                    obs_disconnected = (not ro_obs_after.get("ok")) and ro_obs_after.get("reason") == "companion_observe_not_authorized"
+                except Exception:
+                    obs_disconnected = True
+                _check(obs_disconnected, "2.18 Revoking allow_observe live-disconnects/blocks active TCP companion socket", counters)
+            _send_control(ctrl_path, seq, {"op": "set_allow_observe", "value": True}, proc)
+            seq += 1
 
             # Clean quit
             ctrl_path.write_text(json.dumps({"seq": seq, "op": "quit"}), encoding="utf-8")

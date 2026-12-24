@@ -7493,7 +7493,7 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 		elif r_d == "cooking_locked":
 			ui_root.show_toast("尚未解锁料理")
 		elif r_d == "materials_locked":
-			ui_root.show_toast("部分材料已锁定，请先在口袋解锁")
+			ui_root.show_toast("部分材料已锁定或装备中，请先在口袋解锁或卸下")
 		else:
 			ui_root.show_toast("材料或空间不足")
 
@@ -7536,22 +7536,23 @@ func _on_diy_custom_craft(payload: Dictionary) -> void:
 				ui_root.show_toast("蓝图写入失败")
 			return
 	var res := session.commit_op("player", "craft_custom_ugc", func() -> Dictionary:
+		var prot_excl: Dictionary = pockets.get_protected_slot_set(true)
 		var locked_short := false
 		for mat_k in cost_d.keys():
 			var need_k := int(cost_d[mat_k])
-			if pockets.count_unlocked_item(String(mat_k)) < need_k:
+			if pockets.count_item(String(mat_k), prot_excl) < need_k:
 				if pockets.count_item(String(mat_k)) >= need_k:
 					locked_short = true
 				else:
 					return {"ok": false, "reason": "missing_materials"}
 		if locked_short:
 			return {"ok": false, "reason": "materials_locked"}
-		if not pockets.can_replace_items(cost_d, [{"id": "furn_wooden_chair", "qty": 1}], {}, true):
+		if not pockets.can_replace_items(cost_d, [{"id": "furn_wooden_chair", "qty": 1}], prot_excl, true):
 			return {"ok": false, "reason": "pocket_full"}
 		var reg_r := ugc_registry.register_validated_creation(payload, "clover", clock.get_current_day_key(), true)
 		if not bool(reg_r.get("ok", false)):
 			return reg_r
-		var c_r := pockets.consume_items(cost_d, {}, true)
+		var c_r := pockets.consume_items(cost_d, prot_excl, true)
 		if not bool(c_r.get("ok", false)):
 			return c_r
 		ugc_registry.publish_runtime_item(pre_iid)
@@ -7587,7 +7588,7 @@ func _on_diy_custom_craft(payload: Dictionary) -> void:
 			elif rsn == "island_ugc_cap_reached":
 				ui_root.show_toast("岛屿定制款式已达上限")
 			elif rsn == "materials_locked":
-				ui_root.show_toast("部分材料已锁定，请先在口袋解锁")
+				ui_root.show_toast("部分材料已锁定或装备中，请先在口袋解锁或卸下")
 			else:
 				ui_root.show_toast("所需材料不足")
 

@@ -145,7 +145,10 @@ func _run() -> void:
 
 	var tok_res: Dictionary = k.resident_gateway.issue_credential("clover")
 	var gw_token: String = String(tok_res.get("token", ""))
-	_assert(bool(tok_res.get("ok", false)) and not gw_token.is_empty(), "Issued live gateway token for clover")
+	_assert(bool(tok_res.get("ok", false)) and not gw_token.is_empty(), "Issued live gateway Agent token for clover")
+	var comp_tok_res: Dictionary = k.resident_gateway.issue_companion_credential("clover")
+	var comp_token: String = String(comp_tok_res.get("token", ""))
+	_assert(bool(comp_tok_res.get("ok", false)) and comp_token.begins_with("mvc_"), "Issued live companion-scoped mvc_ token for clover")
 
 	var comp: Variant = k.maibot_companion
 	comp.capture_provider = Callable(self, "_make_synthetic_screen_ack")
@@ -228,6 +231,7 @@ func _run() -> void:
 	print("E2E_READY " + JSON.stringify({
 		"gateway_port": _gateway_port,
 		"token": gw_token,
+		"companion_token": comp_token,
 		"pass": _pass,
 		"fail": _fail,
 	}))
@@ -250,6 +254,9 @@ func _run() -> void:
 						comp.set_allow_game_actions(bool(cd.get("value", false)))
 						Engine.time_scale = 4.0
 						print("E2E_ACK " + JSON.stringify({"seq": seq, "op": op, "allow_game_actions": comp.allow_game_actions}))
+					elif op == "set_allow_observe":
+						comp.set_share_game_facts(bool(cd.get("value", false)))
+						print("E2E_ACK " + JSON.stringify({"seq": seq, "op": op, "allow_observe": comp.share_game_facts}))
 					elif op == "wait_cast":
 						var finished := await _wait_until(func() -> bool: return not k.hero_life.angling, 9.0)
 						var result: Dictionary = {}

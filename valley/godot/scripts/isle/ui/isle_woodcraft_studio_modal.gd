@@ -621,7 +621,7 @@ func _get_saved_sketches() -> Array[Dictionary]:
 func _validate_flower_choice() -> void:
 	if _flower_id.is_empty():
 		return
-	if pockets == null or pockets.count_unlocked_item(_flower_id) <= 0:
+	if pockets == null or pockets.count_unlocked_item(_flower_id, true) <= 0:
 		_flower_id = ""
 
 
@@ -2410,7 +2410,7 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 		for ci in range(n_show):
 			var mk := String(ckeys[ci])
 			var need := int(cost_d[mk])
-			var have := pockets.count_unlocked_item(mk)
+			var have := pockets.count_unlocked_item(mk, true)
 			var ok_m := (have >= need)
 			var cc_x := rx + float(ci % c_cols) * (c_cw + 4.0)
 			var cc_y := cost_top + float(ci / c_cols) * (c_rh + 2.0)
@@ -2447,7 +2447,7 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 			elif rsn == "island_ugc_cap_reached":
 				cta_lbl = "款式已满"
 			elif rsn == "materials_locked":
-				cta_lbl = "材料已锁定"
+				cta_lbl = "锁定/装备中"
 			else:
 				cta_lbl = "材料不足"
 		M.draw_icon_keycap(self, _craft_btn_rect, "hammer", cta_lbl, "coral" if can_mk else "locked", can_mk and _kstate.is_pressed("craft_cta"), can_mk and _kstate.is_hovered("craft_cta"))

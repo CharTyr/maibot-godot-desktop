@@ -202,6 +202,92 @@ func _run() -> void:
 	comp.set_allow_game_actions(false)
 	_assert(not gw.is_resident_ai_online("clover"), "3.12 Revoking allow_game_actions immediately drops active companion lease")
 
+	# 3.13-3.19 Dedicated companion-scoped credential (mvc_...), anti-escalation, non-clobbering & live socket revocation
+	var agent_gen_before: int = int(gw.get_credential_gen("clover"))
+	_assert(bool(gw.save_local_token_fallback("clover", tok)), "3.13a Saved standalone Agent fallback token")
+	var comp_tok_res: Dictionary = gw.issue_companion_credential("clover")
+	var comp_tok: String = String(comp_tok_res.get("token", ""))
+	_assert(bool(comp_tok_res.get("ok", false)) and comp_tok.begins_with("mvc_"), "3.13b issue_companion_credential issues mvc_ companion-scoped token")
+	_assert(int(gw.get_credential_gen("clover")) == agent_gen_before and gw.has_credential("clover") and gw.has_companion_credential("clover"), "3.13c Issuing mvc_ companion token does NOT rotate or clobber standalone Agent mvr_ token")
+	_assert(bool(gw.save_local_companion_token_fallback("clover", comp_tok)), "3.13d Saved companion fallback token")
+	_assert(FileAccess.get_file_as_string("user://issued_token_clover.txt").strip_edges() == tok and FileAccess.get_file_as_string("user://issued_companion_token_clover.txt").strip_edges() == comp_tok, "3.13e Companion fallback file issued_companion_token_clover.txt does NOT clobber issued_token_clover.txt")
+
+	# mvc_ token NEVER elevates to agent privileges (explicit agent rejected; default client_kind server-forced to maibot_companion)
+	var esc_explicit_ctx: Dictionary = {"id": 9101}
+	var esc_explicit: Dictionary = gw.dispatch_in_process(esc_explicit_ctx, "session.authenticate", {
+		"token": comp_tok, "char_id": "clover", "acquire_lease": true, "client_kind": "agent",
+	})
+	_assert(not bool(esc_explicit.get("ok", true)) and String(esc_explicit.get("reason", "")) == "companion_token_scope_mismatch", "3.14a mvc_ token explicitly requesting client_kind='agent' is rejected")
+	var esc_default_ctx: Dictionary = {"id": 9102}
+	var esc_default: Dictionary = gw.dispatch_in_process(esc_default_ctx, "session.authenticate", {
+		"token": comp_tok, "char_id": "clover", "acquire_lease": true,
+	})
+	_assert(not bool(esc_default.get("ok", true)) and String(esc_default.get("reason", "")) == "companion_action_not_authorized", "3.14b mvc_ token omitting client_kind is server-forced to maibot_companion and blocked while allow_game_actions=false")
+	var comp_ro_ctx: Dictionary = {"id": 9103}
+	var comp_ro_auth: Dictionary = gw.dispatch_in_process(comp_ro_ctx, "session.authenticate", {
+		"token": comp_tok, "char_id": "clover", "acquire_lease": false,
+	})
+	_assert(bool(comp_ro_auth.get("ok", false)) and String(comp_ro_auth.get("client_kind", "")) == "maibot_companion" and String(comp_ro_auth.get("credential_scope", "")) == "companion", "3.14c mvc_ read-only auth server-forces client_kind='maibot_companion' & credential_scope='companion'")
+
+	# Live socket revocation: turning allow_game_actions OFF disconnects leased companion sockets (not read-only or Agent sockets);
+	# turning allow_observe OFF immediately disconnects ALL companion sockets (while leaving external Agent socket intact!)
+	comp.set_allow_game_actions(true)
+	var live_agent_cd: Dictionary = {"id": 9201, "authenticated": false, "char_id": "", "lease_id": "", "credential_gen": -1}
+	var live_comp_ro_cd: Dictionary = {"id": 9202, "authenticated": false, "char_id": "", "lease_id": "", "credential_gen": -1}
+	var live_comp_act_cd: Dictionary = {"id": 9203, "authenticated": false, "char_id": "", "lease_id": "", "credential_gen": -1}
+	gw._clients_by_id[9201] = live_agent_cd
+	gw._clients_by_id[9202] = live_comp_ro_cd
+	gw._clients_by_id[9203] = live_comp_act_cd
+	var la_res: Dictionary = gw._execute_method(live_agent_cd, "session.authenticate", {"token": tok, "char_id": "clover", "acquire_lease": false, "client_kind": "agent"})
+	var lro_res: Dictionary = gw._execute_method(live_comp_ro_cd, "session.authenticate", {"token": comp_tok, "char_id": "clover", "acquire_lease": false})
+	var lact_res: Dictionary = gw._execute_method(live_comp_act_cd, "session.authenticate", {"token": comp_tok, "char_id": "clover", "acquire_lease": true, "lease_ttl_ms": 15000})
+	_assert(bool(la_res.get("ok", false)) and bool(lro_res.get("ok", false)) and bool(lact_res.get("ok", false)), "3.15a Live Agent + read-only companion + leased companion sessions authenticated")
+	# Also verify mutating RPCs are blocked on companion session when allow_game_actions is revoked
+	var inproc_comp_act: Dictionary = {"id": 9204}
+	var ic_auth: Dictionary = gw.dispatch_in_process(inproc_comp_act, "session.authenticate", {"token": comp_tok, "char_id": "clover", "acquire_lease": true, "takeover": true, "lease_ttl_ms": 15000})
+	_assert(bool(ic_auth.get("ok", false)), "3.15b Companion takeover on another companion lease succeeded")
+	# Re-add live_comp_act_cd FIRST (takeover bumps companion gen), THEN open live_comp_ro_cd alongside it
+	live_comp_act_cd = {"id": 9206, "authenticated": false, "char_id": "", "lease_id": "", "credential_gen": -1}
+	live_comp_ro_cd = {"id": 9205, "authenticated": false, "char_id": "", "lease_id": "", "credential_gen": -1}
+	gw._clients_by_id[9206] = live_comp_act_cd
+	gw._clients_by_id[9205] = live_comp_ro_cd
+	_assert(bool(gw._execute_method(live_comp_act_cd, "session.authenticate", {"token": comp_tok, "char_id": "clover", "acquire_lease": true, "takeover": true, "lease_ttl_ms": 15000}).get("ok", false)), "3.15c Re-authed live leased companion socket")
+	_assert(bool(gw._execute_method(live_comp_ro_cd, "session.authenticate", {"token": comp_tok, "char_id": "clover", "acquire_lease": false}).get("ok", false)), "3.15d Re-authed live read-only companion socket alongside leased socket")
+	# Re-auth a second in-process leased companion context on same gen (read_only_session=false) to verify per-RPC mutating guard after allow_game_actions=false
+	inproc_comp_act = {"id": 9207, "authenticated": true, "char_id": "clover", "lease_id": "", "credential_gen": gw.get_companion_credential_gen("clover"), "credential_scope": "companion", "client_kind": "maibot_companion", "read_only_session": false}
+	gw.set_companion_permissions("clover", {"allow_observe": true, "allow_game_actions": false})
+	_assert(not gw._clients_by_id.has(9206) and not gw.is_resident_ai_online("clover"), "3.15e Turning allow_game_actions OFF drops companion lease and disconnects leased companion socket")
+	_assert(gw._clients_by_id.has(9205) and gw._clients_by_id.has(9201), "3.15f Turning allow_game_actions OFF keeps read-only companion socket and external Agent socket connected")
+	for mut_m in ["action.submit", "events.ack", "chat.send", "offer.respond", "session.heartbeat"]:
+		var m_blk: Dictionary = gw.dispatch_in_process(inproc_comp_act, mut_m, {"cursor": 0, "text": "hi", "offer_id": "o1", "accept": true, "verb": "react", "args": {"reaction": "wave"}})
+		_assert(not bool(m_blk.get("ok", true)) and String(m_blk.get("reason", "")) == "companion_action_not_authorized", "3.15g Revoking allow_game_actions blocks mutating RPC: " + mut_m)
+	# Now turn allow_observe OFF -> disconnects EVEN read-only companion socket while leaving Agent socket untouched!
+	gw.set_companion_permissions("clover", {"allow_observe": false, "allow_game_actions": false})
+	_assert(not gw._clients_by_id.has(9205), "3.15h Turning allow_observe OFF immediately disconnects live read-only companion socket")
+	_assert(gw._clients_by_id.has(9201), "3.15i Turning allow_observe OFF leaves external Agent socket untouched")
+	gw._close_client(live_agent_cd, "test_cleanup", false, true)
+	comp.set_share_game_facts(true)
+
+	# export_state / import_state preserves SHA-256 hashes (NEVER plaintext!) for both mvr_ and mvc_ credentials
+	var exp_gw: Dictionary = gw.export_state()
+	var exp_json := JSON.stringify(exp_gw)
+	_assert(exp_json.find(tok) < 0 and exp_json.find(comp_tok) < 0, "3.16a export_state never writes plaintext mvr_ or mvc_ tokens")
+	_assert((exp_gw.get("companion_token_hashes", {}) as Dictionary).has("clover"), "3.16b export_state persists companion_token_hashes")
+	gw.import_state(exp_gw)
+	var post_imp_ro: Dictionary = gw.dispatch_in_process({"id": 9301}, "session.authenticate", {"token": comp_tok, "char_id": "clover", "acquire_lease": false})
+	var post_imp_ag: Dictionary = gw.dispatch_in_process({"id": 9302}, "session.authenticate", {"token": tok, "char_id": "clover", "acquire_lease": false, "client_kind": "agent"})
+	_assert(bool(post_imp_ro.get("ok", false)) and bool(post_imp_ag.get("ok", false)), "3.16c import_state restores both companion mvc_ and agent mvr_ credentials cleanly")
+
+	# Settings Tab 1 (_issue_companion_token_for_bound) issues companion token without rotating Tab 0's Agent token!
+	var sm_tok: Variant = k.ui_root.settings_modal
+	sm_tok.open_modal("maibot")
+	var ag_gen_pre_ui: int = int(gw.get_credential_gen("clover"))
+	var comp_gen_pre_ui: int = int(gw.get_companion_credential_gen("clover"))
+	sm_tok._issue_companion_token_for_bound()
+	_assert(int(gw.get_credential_gen("clover")) == ag_gen_pre_ui, "3.17a Settings Tab 1 companion token button does NOT rotate Tab 0 Agent credential")
+	_assert(int(gw.get_companion_credential_gen("clover")) == comp_gen_pre_ui + 1, "3.17b Settings Tab 1 companion token button rotates companion credential cleanly")
+	sm_tok.close_modal()
+
 	# 5. Seamless Island <-> Desktop Pet Mode chat continuity & right-click drawer
 	k.desktop_pet_mode.allow_headless_sim_for_test = true
 	var ent: Dictionary = k.enter_desktop_pet_mode()

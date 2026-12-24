@@ -81,9 +81,52 @@ func count_free_slots() -> int:
 	return capacity - count_used_slots()
 
 
-func count_item(item_id: String) -> int:
+static func is_slot_dict_locked(sd: Dictionary) -> bool:
+	if sd.is_empty():
+		return false
+	var m: Variant = sd.get("meta", {})
+	if not (m is Dictionary):
+		return false
+	var md := m as Dictionary
+	return bool(md.get("locked", false)) or bool(md.get("protected", false)) or bool(md.get("keepsake", false))
+
+
+func is_slot_locked(idx: int) -> bool:
+	if idx < 0 or idx >= slots.size():
+		return false
+	var s: Variant = slots[idx]
+	return (s is Dictionary) and is_slot_dict_locked(s as Dictionary)
+
+
+func is_slot_protected(idx: int, include_equipped: bool = true) -> bool:
+	if idx < 0 or idx >= slots.size():
+		return false
+	if include_equipped and idx == equipped_slot:
+		return true
+	return is_slot_locked(idx)
+
+
+func get_locked_slot_set() -> Dictionary:
+	var out: Dictionary = {}
+	for i in range(slots.size()):
+		if is_slot_locked(i):
+			out[i] = true
+	return out
+
+
+func get_protected_slot_set(include_equipped: bool = true) -> Dictionary:
+	var out := get_locked_slot_set()
+	if include_equipped and equipped_slot >= 0 and equipped_slot < slots.size():
+		out[equipped_slot] = true
+	return out
+
+
+func count_item(item_id: String, excluded: Dictionary = {}) -> int:
 	var total := 0
-	for s in slots:
+	for i in range(slots.size()):
+		if not excluded.is_empty() and excluded.has(i):
+			continue
+		var s: Variant = slots[i]
 		if s is Dictionary and String((s as Dictionary).get("id", "")) == item_id:
 			total += int((s as Dictionary).get("qty", 0))
 	return total
@@ -94,6 +137,10 @@ func peek_slot(idx: int) -> Dictionary:
 	if idx < 0 or idx >= slots.size():
 		return {}
 	return slots[idx] as Dictionary
+
+
+func count_unlocked_item(item_id: String) -> int:
+	return count_item(item_id, get_locked_slot_set())
 
 
 func get_slot(idx: int) -> Dictionary:
@@ -286,17 +333,24 @@ func remove_slot(idx: int, qty: int = 1) -> Dictionary:
 	return {"ok": true, "removed": removed}
 
 
-func has_items(req_map: Dictionary) -> bool:
+func has_items(req_map: Dictionary, excluded: Dictionary = {}) -> bool:
 	for k in req_map.keys():
 		var need := int(req_map[k])
-		if need > 0 and count_item(String(k)) < need:
+		if need > 0 and count_item(String(k), excluded) < need:
 			return false
 	return true
 
 
-func can_replace_items(consume_map: Dictionary, produce_list: Array, excluded := {}) -> bool:
+func can_replace_items(consume_map: Dictionary, produce_list: Array, excluded := {}, protect_locked: bool = true) -> bool:
 	## Atomic capacity simulation: checks ingredient consumption BEFORE placing outputs.
 	## Zero-alloc O(capacity) fast path when free slots cover worst-case output slots!
+	var eff_excluded: Dictionary = {}
+	if excluded is Dictionary:
+		for k_ex in (excluded as Dictionary).keys():
+			eff_excluded[int(k_ex)] = true
+	if protect_locked:
+		for li in get_locked_slot_set().keys():
+			eff_excluded[int(li)] = true
 	var avail_by_id: Dictionary = {}
 	var free_cnt := 0
 	for i in range(slots.size()):
@@ -304,7 +358,7 @@ func can_replace_items(consume_map: Dictionary, produce_list: Array, excluded :=
 		if sd.is_empty():
 			free_cnt += 1
 			continue
-		if excluded.has(i):
+		if eff_excluded.has(i):
 			continue
 		var iid := String(sd.get("id", ""))
 		if consume_map.has(iid):
@@ -333,7 +387,7 @@ func can_replace_items(consume_map: Dictionary, produce_list: Array, excluded :=
 		if rem <= 0:
 			continue
 		for i in range(sim_slots.size() - 1, -1, -1):
-			if excluded.has(i):
+			if eff_excluded.has(i):
 				continue
 			var sd := sim_slots[i] as Dictionary
 			if String(sd.get("id", "")) == item_id:
@@ -398,13 +452,17 @@ func can_replace_items(consume_map: Dictionary, produce_list: Array, excluded :=
 	return true
 
 
-func consume_items(req_map: Dictionary, excluded := {}) -> Dictionary:
-	var available := req_map.duplicate()
-	for i in excluded:
-		var item := get_slot(i)
-		if not item.is_empty() and available.has(item.id):
-			available[item.id] += item.qty
-	if not has_items(available):
+func consume_items(req_map: Dictionary, excluded := {}, protect_locked: bool = true) -> Dictionary:
+	var eff_excluded: Dictionary = {}
+	if excluded is Dictionary:
+		for k_ex in (excluded as Dictionary).keys():
+			eff_excluded[int(k_ex)] = true
+	if protect_locked:
+		for li in get_locked_slot_set().keys():
+			eff_excluded[int(li)] = true
+	if not has_items(req_map, eff_excluded):
+		if protect_locked and has_items(req_map, excluded if excluded is Dictionary else {}):
+			return {"ok": false, "reason": "materials_locked"}
 		return {"ok": false, "reason": "insufficient_materials"}
 	for k in req_map.keys():
 		var item_id := String(k)
@@ -412,7 +470,7 @@ func consume_items(req_map: Dictionary, excluded := {}) -> Dictionary:
 		if rem <= 0:
 			continue
 		for i in range(slots.size() - 1, -1, -1):
-			if excluded.has(i):
+			if eff_excluded.has(i):
 				continue
 			var sd := slots[i] as Dictionary
 			if String(sd.get("id", "")) == item_id:

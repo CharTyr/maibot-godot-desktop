@@ -23,6 +23,8 @@ var _is_compact: bool = false
 var _tier: int = M.TIER_DESKTOP
 var _selected_slot: int = -1
 var _auto_wrap: bool = false
+var _hint_msg: String = ""
+var _hint_until_ms: int = 0
 var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _panel_rect: Rect2 = Rect2()
@@ -85,8 +87,9 @@ func _rebuild_giftable_cache() -> void:
 		if not st.is_empty():
 			var iid := String(st.get("id", ""))
 			if iid == "wrapping_paper":
-				_has_wrapping_paper = true
-			elif not iid.is_empty() and iid not in ["camp_tent_kit", "partner_cabin_kit"] and not iid.begins_with("bells_bag") and (db == null or db.get_item_category(iid) != "bells_bag"):
+				if not pockets.is_slot_locked(i):
+					_has_wrapping_paper = true
+			elif not pockets.is_slot_protected(i, true) and not iid.is_empty() and iid not in ["camp_tent_kit", "partner_cabin_kit"] and not iid.begins_with("bells_bag") and (db == null or db.get_item_category(iid) != "bells_bag"):
 				g = 1
 				_any_giftable = true
 		_giftable_mask[i] = g
@@ -100,6 +103,8 @@ func open_for_villager(vid: String, disp_name: String) -> void:
 	visible = true
 	_selected_slot = -1
 	_auto_wrap = false
+	_hint_msg = ""
+	_hint_until_ms = 0
 	_kstate.reset(self)
 	_rebuild_giftable_cache()
 	if pockets != null:
@@ -137,6 +142,8 @@ func _is_slot_giftable(idx: int) -> bool:
 		return false
 	if idx < _giftable_mask.size():
 		return _giftable_mask[idx] != 0
+	if pockets.is_slot_protected(idx, true):
+		return false
 	var st := _peek_slot(idx)
 	if st.is_empty():
 		return false
@@ -231,13 +238,28 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		for i in range(_slot_rects.size()):
-			if _slot_rects[i].has_point(mp) and _is_slot_giftable(i):
-				_selected_slot = i
-				_hit_rects_dirty = true
-				ValleyPocketUiTheme.play_sfx("tab", self)
-				queue_redraw()
-				accept_event()
-				return
+			if _slot_rects[i].has_point(mp):
+				if _is_slot_giftable(i):
+					_selected_slot = i
+					_hit_rects_dirty = true
+					_hint_msg = ""
+					_hint_until_ms = 0
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					queue_redraw()
+					accept_event()
+					return
+				elif pockets != null and i < pockets.capacity and not _peek_slot(i).is_empty():
+					ValleyPocketUiTheme.play_sfx("deny", self)
+					if pockets.is_slot_locked(i):
+						_hint_msg = "已锁定 · 不可赠礼"
+					elif i == pockets.equipped_slot:
+						_hint_msg = "装备中 · 不可赠礼"
+					else:
+						_hint_msg = "此物品不可赠礼"
+					_hint_until_ms = Time.get_ticks_msec() + 2200
+					queue_redraw()
+					accept_event()
+					return
 		if _wrap_rect.has_point(mp) and _can_auto_wrap_selected():
 			_auto_wrap = not _auto_wrap
 			ValleyPocketUiTheme.play_sfx("tab", self)
@@ -260,7 +282,9 @@ func _can_auto_wrap_selected() -> bool:
 		return false
 	var st := _peek_slot(_selected_slot)
 	var meta := st.get("meta", {}) as Dictionary
-	return not bool(meta.get("wrapped", false))
+	if bool(meta.get("wrapped", false)):
+		return false
+	return pockets.count_unlocked_item("wrapping_paper") >= 1
 
 
 func _draw_ribbon_badge(top_right: Vector2) -> void:
@@ -290,7 +314,12 @@ func _draw() -> void:
 
 	M.draw_lcd_screen(self, _lcd_rect, false, true)
 	var cap := pockets.capacity if pockets != null else 20
-	if not _any_giftable:
+	var any_occ := false
+	for ci in range(cap):
+		if pockets != null and not _peek_slot(ci).is_empty():
+			any_occ = true
+			break
+	if not any_occ:
 		M.draw_empty_state(self, _lcd_rect, "gift", "暂无可赠送的物品", "口袋里放入小物、水果或服饰即可赠礼")
 	else:
 		for i in range(_slot_rects.size()):
@@ -302,6 +331,8 @@ func _draw() -> void:
 			var st := _peek_slot(i)
 			var occ := not st.is_empty()
 			var giftable := _is_slot_giftable(i)
+			var is_item_locked := occ and pockets != null and pockets.is_slot_locked(i)
+			var is_eq := occ and pockets != null and i == pockets.equipped_slot
 			var is_sel := (i == _selected_slot)
 			var wrapped := occ and bool((st.get("meta", {}) as Dictionary).get("wrapped", false))
 			var sk := "slot_%d" % i
@@ -309,10 +340,12 @@ func _draw() -> void:
 			var is_prs := giftable and _kstate.is_pressed(sk)
 
 			var face: Rect2
-			if wrapped and not is_sel:
+			if wrapped and not is_sel and giftable:
 				face = M.draw_tinted_keycap(self, sr, Color("#FFF6DF"), is_prs, is_hov)
 			else:
-				face = M.draw_slot_keytile(self, sr, is_sel, false, is_hov, occ and giftable)
+				face = M.draw_slot_keytile(self, sr, is_sel, is_eq, is_hov, occ and giftable)
+			if is_item_locked:
+				M._draw_round_box(self, face.grow(-0.5), Color(0.95, 0.77, 0.30, 0.14), Color("#C98E2B"), 1, 5)
 			if is_sel:
 				M.draw_focus_brackets(self, sr, 0.0, M.COL_HOT)
 			if occ:
@@ -327,7 +360,16 @@ func _draw() -> void:
 						draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - 12.0) * 0.5), roundf(face.position.y + (face.size.y - 12.0) * 0.5)))
 				var qty := int(st.get("qty", 1))
 				if qty > 1:
-					M.draw_text(self, f, Vector2(face.end.x - 20.0, face.end.y - 2.0), str(qty), HORIZONTAL_ALIGNMENT_RIGHT, 18.0, 12, M.COL_INK_DEEP)
+					M.draw_text(self, f, Vector2(face.end.x - 20.0, face.end.y - 2.0), str(qty), HORIZONTAL_ALIGNMENT_RIGHT, 18.0, 12, M.COL_INK_DEEP if giftable else M.COL_SCREEN_DIM)
+				if is_eq:
+					M.draw_led(self, Vector2(roundf(face.position.x + 2.0), roundf(face.position.y + 2.0)), true)
+				if is_item_locked:
+					var lbx := roundf(face.position.x + 1.0)
+					var lby := roundf(face.end.y - 15.0) if is_eq else roundf(face.position.y + 1.0)
+					M._draw_round_box(self, Rect2(lbx, lby, 14.0, 14.0), Color("#FDF2CF"), Color("#9E6E22"), 1, 4)
+					var l_ic := M.get_duotone_icon("lock", 12, false)
+					if l_ic != null:
+						draw_texture(l_ic, Vector2(lbx + 1.0, lby + 1.0))
 				if wrapped or (is_sel and _auto_wrap):
 					_draw_ribbon_badge(Vector2(sr.end.x, sr.position.y))
 
@@ -336,8 +378,13 @@ func _draw() -> void:
 	var sel_name := db.get_item_name(String(sel_st.get("id", ""))) if (not sel_st.is_empty() and db != null) else ""
 	var already_wrapped := not sel_st.is_empty() and bool((sel_st.get("meta", {}) as Dictionary).get("wrapped", false))
 	var info_w := _wrap_rect.position.x - _lcd_rect.position.x - 8.0
-	if not sel_name.is_empty() and info_w >= 64.0:
+	var show_hint := (not _hint_msg.is_empty()) and Time.get_ticks_msec() <= _hint_until_ms
+	if show_hint and info_w >= 64.0:
+		M.draw_badge_pill(self, Rect2(_lcd_rect.position.x, _cta_rect.position.y, info_w, _cta_rect.size.y), "lock", _hint_msg, Color("#FDF2CF"), Color("#C98E2B"), Color("#7A5314"))
+	elif not sel_name.is_empty() and info_w >= 64.0:
 		M.draw_badge_pill(self, Rect2(_lcd_rect.position.x, _cta_rect.position.y, info_w, _cta_rect.size.y), "gift", sel_name, Color("#F3EFE2"), M.COL_RULE, M.COL_INK_DEEP)
+	elif any_occ and info_w >= 64.0:
+		M.draw_badge_pill(self, Rect2(_lcd_rect.position.x, _cta_rect.position.y, info_w, _cta_rect.size.y), "lock", "口袋物品已锁定或装备中", Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_DIM)
 
 	if already_wrapped:
 		M.draw_badge_pill(self, _wrap_rect, "sparkle", "已包装", Color("#FFF6DF"), M.COL_GOLD, Color("#5F4820"))

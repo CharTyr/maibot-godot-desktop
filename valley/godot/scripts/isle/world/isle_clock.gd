@@ -223,7 +223,8 @@ func advance_simulated_seconds(sec: int) -> void:
 func advance_to_next_morning(hour: int = 8) -> void:
 	## Advances fixed_offset_sec so the local clock lands at next game-day's morning (default 08:00).
 	var cur_dk := get_current_day_key()
-	var target_local := (cur_dk + 1) * SEC_PER_DAY + hour * 3600
+	var clamped_h := clampi(hour, 0, 23)
+	var target_local := (cur_dk + 1) * SEC_PER_DAY + clamped_h * 3600 + (SEC_PER_DAY if clamped_h < 5 else 0)
 	var cur_local := get_local_unix_sec()
 	if target_local <= cur_local:
 		target_local += SEC_PER_DAY

@@ -1,0 +1,28 @@
+# MaiValley 麦麦岛伴随桥接插件配置示例
+# 复制为 plugins/maivalley_companion/config.toml 后按需填写，切勿提交真实令牌！
+
+enabled = true
+
+# 工具只接受此私聊的请求。按宿主的实际平台和主人标识调整。
+tool_stream = "internal:private:owner"
+
+[gateway]
+# 游戏本地居民网关地址（默认仅监听本机回环）
+host = "127.0.0.1"
+# 0 = 自动从 Godot resident_gateway_port.json / MAIVALLEY_PORT 发现（默认 19780）
+port = 0
+# 绑定的游戏内居民身份："clover"（主角麦麦）或 "starter_uchi"（搭档）
+resident_id = "clover"
+# 推荐通过 token_file 或环境变量 MAIVALLEY_TOKEN_FILE 提供令牌，避免明文写入配置
+token = ""
+token_file = "~/.config/maivalley/clover.token"
+timeout_s = 8.0
+# 短时介入租约上限（毫秒，游戏网关强制 <= 30000ms）
+lease_ttl_ms = 15000
+
+[proactive]
+# 可选：是否轮询游戏被动经历事件（companion_moment）并经 maisaka.proactive.trigger 轻提醒
+enabled = false
+# 目标会话标识，格式：<platform>:<group|private>:<id>，例如 internal:private:owner
+target_stream = ""
+poll_interval_s = 25.0

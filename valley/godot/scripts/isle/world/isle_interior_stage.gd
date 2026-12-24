@@ -492,16 +492,16 @@ func apply_furniture_hearth(uid: String, next_lit: bool) -> Dictionary:
 
 
 func pick_indoor_npc_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
-	## Exact 3D upright-volume ray picking for indoor NPCs (zero vertical offset at -28.5 deg pitch!).
+	## Exact 3D upright/seated-volume ray picking for indoor NPCs (zero vertical offset at -28.5 deg pitch!).
 	var best_id := ""
 	var best_t := INF
 	var best_pos := Vector3.ZERO
 	for nid_v in _indoor_npc_actors.keys():
 		var act := _indoor_npc_actors[nid_v] as ValleyResidentActor
-		if act == null or not is_instance_valid(act):
+		if act == null or not is_instance_valid(act) or not act.visible:
 			continue
 		var p := act.current_anchor_pos
-		var aabb := AABB(Vector3(p.x - 0.80, p.y, p.z - 0.50), Vector3(1.60, 2.85, 1.00))
+		var aabb: AABB = act.get_pick_aabb() if act.has_method("get_pick_aabb") else AABB(Vector3(p.x - 0.78, p.y, p.z - 0.62), Vector3(1.56, 2.75, 1.24))
 		var pt: Variant = aabb.intersects_ray(ro, rd)
 		if pt != null:
 			var t := ((pt as Vector3) - ro).dot(rd)

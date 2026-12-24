@@ -1268,8 +1268,10 @@ func _process(delta: float) -> void:
 						var dist_wp := Vector2(last_wp.x - actor.current_anchor_pos.x, last_wp.z - actor.current_anchor_pos.z).length()
 						var dist_face := Vector2(fp_s.x - actor.current_anchor_pos.x, fp_s.z - actor.current_anchor_pos.z).length() if do_face_s else dist_wp
 						var ak_s := String(stuck_act.get("kind", ""))
-						var close_reach := 2.45 if ak_s in ["partner_chat", "npc", "manager_services", "gift_villager", "diy_workbench", "nook_stop", "shop", "cabin_enter", "cabin_sell", "cabin_catalog", "cabin_ledger", "home_hub", "mailbox", "place_partner_cabin_plaza", "airport_counter"] else 1.75
-						if dist_wp <= close_reach or dist_face <= close_reach:
+						var is_talk_s := ak_s in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site", "cafe_cameo_chat", "recruit_villager"]
+						var close_reach := 2.45 if (is_talk_s or ak_s in ["diy_workbench", "nook_stop", "shop", "cabin_enter", "cabin_sell", "cabin_catalog", "cabin_ledger", "home_hub", "mailbox", "place_partner_cabin_plaza", "airport_counter"]) else 1.75
+						var sep_ok_s := (not is_talk_s) or dist_face >= 1.00 or dist_wp <= 0.65
+						if sep_ok_s and (dist_wp <= close_reach or dist_face <= close_reach):
 							if do_face_s:
 								face_world_point(fp_s)
 							pending_action_arrived.emit(stuck_act)

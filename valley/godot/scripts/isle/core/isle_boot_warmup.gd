@@ -146,7 +146,14 @@ const LEAF_POST_ORDER: Array[String] = [
 	"res://scripts/isle/world/isle_interior_stage.gd",
 	"res://scripts/valley_resident_gateway.gd",
 	"res://scripts/isle/agents/isle_resident_gateway.gd",
+	"res://scripts/valley_desktop_caps.gd",
+	"res://scripts/valley_pet_state.gd",
+	"res://scripts/valley_pet_presenter.gd",
+	"res://scripts/isle/agents/isle_maibot_client.gd",
+	"res://scripts/isle/agents/isle_maibot_context.gd",
+	"res://scripts/isle/agents/isle_maibot_companion.gd",
 	"res://scripts/isle/ui/isle_ui_root.gd",
+	"res://scripts/isle/ui/isle_desktop_pet_mode.gd",
 	"res://scripts/isle/facilities/isle_seasonal_events.gd"
 ]
 

@@ -26,7 +26,7 @@ replacing unstructured prose rules with executable checks:
     (auto-skips cleanly once legacy scenes are purged).
   - M8 (isle_data_and_modal_registry_contract): Validates all assets/isle_data/*.json
     ID uniqueness, recipe FK integrity, tool durability_max == 0, MILES_CATALOG
-    sell_price == 0, zero retired items (tool_slingshot/turnip), MODAL_DEFS <= 33
+    sell_price == 0, zero retired items (tool_slingshot/turnip), MODAL_DEFS <= 34
     with valid paths, and APPS <= 16.
 """
 
@@ -2295,7 +2295,7 @@ def check_m7_scene_topology_and_budgets(valley_root: Path) -> List[str]:
 # =============================================================================
 # M8: isle_data_and_modal_registry_contract
 # =============================================================================
-M8_MAX_MODAL_DEFS = 33
+M8_MAX_MODAL_DEFS = 34
 M8_MAX_PHONE_APPS = 16
 M8_RETIRED_IDS: Set[str] = {"tool_slingshot", "turnip", "turnips"}
 # Known legacy cross-file ID overlaps pending Batch 2 IsleContentDB deduplication (`V-P1-09`):
@@ -2529,7 +2529,7 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
                 if mc_rid not in seen_recipe_ids:
                     errors.append(f"isle_nook_stop.gd: MILES_CATALOG recipe_id '{mc_rid}' missing from DIY recipes")
 
-    # 5. MODAL_DEFS <= 33 and every script path exists in isle_ui_root.gd
+    # 5. MODAL_DEFS <= 34 and every script path exists in isle_ui_root.gd
     ui_root_p = godot_dir / "scripts/isle/ui/isle_ui_root.gd"
     if not ui_root_p.is_file():
         errors.append("Missing scripts/isle/ui/isle_ui_root.gd")

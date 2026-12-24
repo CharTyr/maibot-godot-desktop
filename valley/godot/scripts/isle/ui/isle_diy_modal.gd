@@ -68,7 +68,8 @@ var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 var _recipe_cache_dirty: bool = true
 var _cached_filtered_recipes: Array[Dictionary] = []
 var _cached_can_craft: Dictionary = {} # recipe_id -> bool
-var _cached_pocket_counts: Dictionary = {} # item_id -> int
+var _cached_pocket_counts: Dictionary = {} # item_id -> int (all slots)
+var _cached_unlocked_counts: Dictionary = {} # item_id -> int (unlocked slots only)
 
 
 func _ready() -> void:
@@ -78,6 +79,72 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	set_process(false)
 	resized.connect(_on_resized)
+
+
+func _exit_tree() -> void:
+	if thumb_baker != null and is_instance_valid(thumb_baker) and thumb_baker.has_signal("thumbnails_ready"):
+		if thumb_baker.is_connected("thumbnails_ready", _on_thumbnails_ready):
+			thumb_baker.disconnect("thumbnails_ready", _on_thumbnails_ready)
+
+
+func _bind_thumb_signal() -> void:
+	if thumb_baker == null or not is_instance_valid(thumb_baker) or not thumb_baker.has_signal("thumbnails_ready"):
+		return
+	if not thumb_baker.is_connected("thumbnails_ready", _on_thumbnails_ready):
+		thumb_baker.connect("thumbnails_ready", _on_thumbnails_ready)
+
+
+func _on_thumbnails_ready(_stats: Variant = null) -> void:
+	## MV-20: a queued thumbnail just finished baking asynchronously -> repaint the visible page
+	## immediately so tiles pop in WITHOUT hover/click.
+	if is_open and visible:
+		queue_redraw()
+
+
+func _request_thumb(item_id: String, variant: String = "") -> void:
+	if item_id.is_empty() or thumb_baker == null or not is_instance_valid(thumb_baker):
+		return
+	if thumb_baker.has_method("prewarm_thumb"):
+		thumb_baker.call("prewarm_thumb", item_id, variant)
+	elif thumb_baker.has_method("queue_bake_item"):
+		thumb_baker.call("queue_bake_item", item_id, variant)
+
+
+func _request_visible_thumbs() -> void:
+	_bind_thumb_signal()
+	_prewarm_visible_thumbs.call_deferred()
+
+
+func _prewarm_visible_thumbs() -> void:
+	## MV-20: proactively front-queue every thumbnail visible on the current page/detail pane
+	## so the first open (and every tab/page switch) bakes them first.
+	if not is_open or not visible or db == null or thumb_baker == null or not is_instance_valid(thumb_baker):
+		return
+	_bind_thumb_signal()
+	for cd in _card_rects:
+		var rec := db.get_recipe(String(cd.get("recipe_id", "")))
+		_request_thumb(String(rec.get("output", "")))
+	if _selected_recipe_id.is_empty():
+		return
+	var srec := db.get_recipe(_selected_recipe_id)
+	_request_thumb(String(srec.get("output", "")))
+	var ingr := srec.get("ingredients", {}) as Dictionary
+	for k_var in ingr.keys():
+		_request_thumb(String(k_var))
+
+
+func _draw_thumb_placeholder(r: Rect2) -> void:
+	## MV-20: soft recessed Millennium loading badge instead of a blank empty square while baking.
+	if r.size.x < 8.0 or r.size.y < 8.0:
+		return
+	var s := floorf(minf(r.size.x, r.size.y))
+	var box := Rect2(roundf(r.position.x + (r.size.x - s) * 0.5), roundf(r.position.y + (r.size.y - s) * 0.5), s, s)
+	M._draw_round_box(self, box, Color("#EAE3D3"), Color("#D3CEC0"), 1, 5)
+	var c := box.get_center()
+	if s >= 20.0:
+		M.draw_pixel_ring(self, c, maxf(4.0, floorf(s * 0.2)), 2.0, Color("#DDD5C4"), Color("#BDB39C"))
+	var d := maxf(2.0, floorf(s * 0.12))
+	draw_rect(Rect2(roundf(c.x - d * 0.5), roundf(c.y - d * 0.5), d, d), Color("#A89E87"), true)
 
 
 func _on_resized() -> void:
@@ -134,6 +201,7 @@ func _rebuild_recipe_cache() -> void:
 	_cached_filtered_recipes.clear()
 	_cached_can_craft.clear()
 	_cached_pocket_counts.clear()
+	_cached_unlocked_counts.clear()
 	if pockets != null:
 		for si in range(pockets.capacity):
 			var sd := _peek_slot(si)
@@ -141,7 +209,10 @@ func _rebuild_recipe_cache() -> void:
 				continue
 			var iid := String(sd.get("id", ""))
 			if not iid.is_empty():
-				_cached_pocket_counts[iid] = int(_cached_pocket_counts.get(iid, 0)) + maxi(1, int(sd.get("qty", 1)))
+				var q := maxi(1, int(sd.get("qty", 1)))
+				_cached_pocket_counts[iid] = int(_cached_pocket_counts.get(iid, 0)) + q
+				if not pockets.is_slot_locked(si):
+					_cached_unlocked_counts[iid] = int(_cached_unlocked_counts.get(iid, 0)) + q
 	if db == null or diy == null:
 		return
 	var cur_st := "cooking" if station_mode == "stove" else "craft"
@@ -208,6 +279,7 @@ func open_modal(p_at_workbench: bool = true, initial_tab: String = "", p_station
 	_compute_layout()
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
+	_request_visible_thumbs()
 	queue_redraw()
 
 
@@ -226,11 +298,43 @@ func close_modal() -> void:
 	)
 
 
+func export_view_state() -> Dictionary:
+	return {
+		"at_workbench": at_workbench,
+		"station_mode": station_mode,
+		"cat_filter": _cat_filter,
+		"only_craftable": _only_craftable,
+		"selected_recipe_id": _selected_recipe_id,
+		"page": _page,
+	}
+
+
+func restore_view_state(st: Dictionary) -> void:
+	at_workbench = bool(st.get("at_workbench", true))
+	station_mode = String(st.get("station_mode", "workbench" if at_workbench else "book"))
+	_cat_filter = String(st.get("cat_filter", "all"))
+	_only_craftable = bool(st.get("only_craftable", false))
+	_selected_recipe_id = String(st.get("selected_recipe_id", ""))
+	_page = maxi(0, int(st.get("page", 0)))
+	_batch_qty = 1
+	_craft_anim_t = -1.0
+	is_open = true
+	visible = true
+	_kstate.reset(self)
+	_ensure_valid_selection()
+	_compute_layout()
+	IsleMotionScript.animate_modal_open(self)
+	ValleyPocketUiTheme.play_sfx("open", self)
+	_request_visible_thumbs()
+	queue_redraw()
+
+
 func refresh() -> void:
 	if is_open:
 		_invalidate_recipe_cache()
 		_ensure_valid_selection()
 		_compute_layout()
+		_request_visible_thumbs()
 		queue_redraw()
 
 
@@ -256,10 +360,67 @@ func _process(delta: float) -> void:
 		queue_redraw()
 
 
+func _category_recipes() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if db == null or diy == null:
+		return out
+	for rid in diy.learned_recipes:
+		var r := db.get_recipe(rid)
+		if r.is_empty():
+			continue
+		var is_cook := (String(r.get("workbench_kind", "craft")) == "cooking")
+		if _cat_filter == "cooking":
+			if not is_cook:
+				continue
+		elif _cat_filter != "all":
+			if is_cook or String(r.get("category", "")) != _cat_filter:
+				continue
+		out.append(r)
+	return out
+
+
 func _filtered_recipes() -> Array[Dictionary]:
 	if _recipe_cache_dirty:
 		_rebuild_recipe_cache()
 	return _cached_filtered_recipes
+
+
+func _empty_state_copy() -> Dictionary:
+	if db == null or diy == null:
+		return {"title": "暂无配方", "sub": "探索家园可学会新配方"}
+	var cat_list := _category_recipes()
+	if cat_list.is_empty():
+		if _cat_filter == "cooking" and not diy.cooking_unlocked:
+			return {"title": "尚未解锁料理", "sub": "在生活印记页兑换料理配方册后解锁"}
+		if diy.learned_recipes.is_empty():
+			return {"title": "暂无配方", "sub": "拾取漂流瓶或探索家园可学会新配方"}
+		return {"title": "此分类暂无配方", "sub": "切换其他分类，或探索收集更多配方"}
+	if _only_craftable:
+		var cur_st := "cooking" if station_mode == "stove" else "craft"
+		var n_wrong_station := 0
+		var n_locked := 0
+		var n_full := 0
+		var n_missing := 0
+		for r in cat_list:
+			var rid := String(r.get("id", ""))
+			var is_cook := (String(r.get("workbench_kind", "craft")) == "cooking")
+			var check_st := cur_st if at_workbench else ("cooking" if is_cook else "craft")
+			var rsn := String(diy.can_craft_on(rid, pockets, check_st, 1).get("reason", ""))
+			match rsn:
+				"wrong_station": n_wrong_station += 1
+				"materials_locked": n_locked += 1
+				"pocket_full": n_full += 1
+				_: n_missing += 1
+		if n_wrong_station == cat_list.size():
+			if station_mode == "stove":
+				return {"title": "灶台仅支持料理", "sub": "切换至「料理」分类，或前往工作台制作"}
+			return {"title": "料理需在灶台制作", "sub": "前往料理灶台烹饪，或关闭「可制」浏览配方"}
+		if n_locked > 0:
+			return {"title": "所需材料已锁定", "sub": "有 %d 个配方因材料已锁定暂不可制，请先在口袋解锁" % n_locked}
+		if n_full > 0 and n_missing == 0:
+			return {"title": "口袋空间不足", "sub": "清理口袋空位后再试，或关闭「可制」查看"}
+		return {"title": "当前材料不足", "sub": "已学会 %d 个配方，备齐材料或关闭「可制」查看" % cat_list.size()}
+	return {"title": "暂无配方", "sub": "拾取漂流瓶或探索家园可学会新配方"}
 
 
 func _ensure_valid_selection() -> void:
@@ -417,6 +578,8 @@ func _gui_input(event: InputEvent) -> void:
 				_page -= 1
 				_compute_layout()
 				ValleyPocketUiTheme.play_sfx("tab", self)
+				_compute_layout()
+				_request_visible_thumbs()
 				queue_redraw()
 			accept_event()
 			return
@@ -424,6 +587,7 @@ func _gui_input(event: InputEvent) -> void:
 			if _page + 1 < _total_pages:
 				_page += 1
 				_compute_layout()
+				_request_visible_thumbs()
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 			accept_event()
@@ -455,6 +619,7 @@ func _gui_input(event: InputEvent) -> void:
 			_ensure_valid_selection()
 			_compute_layout()
 			ValleyPocketUiTheme.play_sfx("tab", self)
+			_request_visible_thumbs()
 			queue_redraw()
 			accept_event()
 			return
@@ -471,6 +636,7 @@ func _gui_input(event: InputEvent) -> void:
 					_ensure_valid_selection()
 					_compute_layout()
 					ValleyPocketUiTheme.play_sfx("tab", self)
+					_request_visible_thumbs()
 					queue_redraw()
 				accept_event()
 				return
@@ -481,6 +647,7 @@ func _gui_input(event: InputEvent) -> void:
 			if _page > 0:
 				_page -= 1
 				_compute_layout()
+				_request_visible_thumbs()
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 			accept_event()
@@ -489,6 +656,7 @@ func _gui_input(event: InputEvent) -> void:
 			if _page + 1 < _total_pages:
 				_page += 1
 				_compute_layout()
+				_request_visible_thumbs()
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 			accept_event()
@@ -499,6 +667,7 @@ func _gui_input(event: InputEvent) -> void:
 				_selected_recipe_id = String(cd["recipe_id"])
 				_batch_qty = 1
 				ValleyPocketUiTheme.play_sfx("press", self)
+				_request_visible_thumbs()
 				queue_redraw()
 				accept_event()
 				return
@@ -592,8 +761,11 @@ func _draw() -> void:
 			M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
 		var thumb: Texture2D = thumb_baker.get_thumb(out_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 		var avail_h := maxf(24.0, cf.size.y - 16.0)
+		var th_rect := Rect2(cf.position.x + 2.0, cf.position.y + 1.0, cf.size.x - 4.0, avail_h)
 		if thumb != null:
-			M.draw_pixel_thumb(self, thumb, Rect2(cf.position.x + 2.0, cf.position.y + 1.0, cf.size.x - 4.0, avail_h))
+			M.draw_pixel_thumb(self, thumb, th_rect)
+		else:
+			_draw_thumb_placeholder(th_rect)
 		M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), can_mk)
 		var short_nm := M.fit_text_px(db.get_item_name(out_id), cf.size.x - 6.0, 12)
 		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else (M.COL_INK_DEEP if can_mk else M.COL_SCREEN_DIM))
@@ -601,7 +773,9 @@ func _draw() -> void:
 	M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 
 	if _selected_recipe_id.is_empty():
-		M.draw_empty_state(self, right_r, "diy_card", "暂无配方", "拾取漂流瓶或探索家园可学会新配方")
+		var es := _empty_state_copy()
+		M.draw_text(self, f, Vector2(left_r.position.x + 8.0, roundf(left_r.position.y + (left_r.size.y - pag_h) * 0.5)), String(es.get("title", "暂无匹配配方")), HORIZONTAL_ALIGNMENT_CENTER, left_r.size.x - 16.0, 12, M.COL_SCREEN_DIM)
+		M.draw_empty_state(self, right_r, "diy_card", String(es.get("title", "暂无配方")), String(es.get("sub", "")))
 		return
 
 	var srec := db.get_recipe(_selected_recipe_id)
@@ -617,6 +791,8 @@ func _draw() -> void:
 	var thumb_big: Texture2D = thumb_baker.get_thumb(sout) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 	if thumb_big != null:
 		M.draw_pixel_thumb(self, thumb_big, Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
+	else:
+		_draw_thumb_placeholder(Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
 	var ix0 := rx + pbox + 10.0
 	var tw_info := rx + rw - ix0
 	M.draw_text(self, f, Vector2(ix0, ry + 14.0), M.fit_text_px(db.get_item_name(sout), tw_info, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
@@ -676,6 +852,8 @@ func _draw() -> void:
 				blbl = "未解锁"
 			elif rsn == "pocket_full":
 				blbl = "口袋已满"
+			elif rsn == "materials_locked":
+				blbl = "材料已锁定"
 			else:
 				blbl = "材料不足"
 		M.draw_icon_keycap(self, _craft_btn_rect, "cooking_pot" if is_cook_rec else "hammer", blbl, "coral" if can_now else "locked", can_now and _kstate.is_pressed("cta"), can_now and _kstate.is_hovered("cta"))
@@ -694,7 +872,8 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 		for idx_i in range(n_ing):
 			var iid := String(ing_keys[idx_i])
 			var need := int(ingr[iid]) * mult_qty
-			var have := int(_cached_pocket_counts.get(iid, 0))
+			var have := int(_cached_unlocked_counts.get(iid, 0))
+			var locked_n := maxi(0, int(_cached_pocket_counts.get(iid, 0)) - have)
 			var ok_i := have >= need
 			var col_i := idx_i % 2
 			var row_i := idx_i / 2
@@ -704,13 +883,21 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 				break
 			var ith: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			var ic_s2 := 16.0
+			var ic_r2 := Rect2(cx_i, roundf(cy_i + (rh2 - ic_s2) * 0.5), ic_s2, ic_s2)
 			if ith != null:
-				M.draw_pixel_thumb(self, ith, Rect2(cx_i, roundf(cy_i + (rh2 - ic_s2) * 0.5), ic_s2, ic_s2))
+				M.draw_pixel_thumb(self, ith, ic_r2)
+			else:
+				_draw_thumb_placeholder(ic_r2)
 			var ty_r2 := M.text_baseline_y(cy_i, rh2, 12)
 			var cnt_t := "%d/%d" % [have, need]
 			var cnt_tw := M.measure_text_px(cnt_t, 12) + 4.0
-			var nm_w2 := maxf(24.0, cw2 - ic_s2 - cnt_tw - 6.0)
+			var lock_pad2 := 14.0 if locked_n > 0 else 0.0
+			var nm_w2 := maxf(24.0, cw2 - ic_s2 - cnt_tw - lock_pad2 - 6.0)
 			M.draw_text(self, f, Vector2(cx_i + ic_s2 + 4.0, ty_r2), M.fit_text_px(db.get_item_name(iid), nm_w2, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+			if locked_n > 0:
+				var l_ic2 := M.get_duotone_icon("lock", 12, false)
+				if l_ic2 != null:
+					draw_texture(l_ic2, Vector2(roundf(cx_i + cw2 - cnt_tw - 13.0), roundf(cy_i + (rh2 - 12.0) * 0.5)))
 			M.draw_text(self, f, Vector2(cx_i + cw2 - cnt_tw, ty_r2), cnt_t, HORIZONTAL_ALIGNMENT_RIGHT, cnt_tw, 12, M.COL_ACCENT_TEXT if ok_i else M.COL_DANGER)
 			M.draw_hairline(self, cx_i, cy_i + rh2, cw2)
 	else:
@@ -720,13 +907,22 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 		for idx_i in range(n_ing):
 			var iid := String(ing_keys[idx_i])
 			var need := int(ingr[iid]) * mult_qty
-			var have := int(_cached_pocket_counts.get(iid, 0))
+			var have := int(_cached_unlocked_counts.get(iid, 0))
+			var locked_n := maxi(0, int(_cached_pocket_counts.get(iid, 0)) - have)
 			var ok_i := have >= need
 			var ith: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+			var ic_r := Rect2(rx, roundf(iy + (row_h - ic_sz) * 0.5), ic_sz, ic_sz)
 			if ith != null:
-				M.draw_pixel_thumb(self, ith, Rect2(rx, roundf(iy + (row_h - ic_sz) * 0.5), ic_sz, ic_sz))
+				M.draw_pixel_thumb(self, ith, ic_r)
+			else:
+				_draw_thumb_placeholder(ic_r)
 			var ty_r := M.text_baseline_y(iy, row_h, 12)
-			M.draw_text(self, f, Vector2(rx + ic_sz + 8.0, ty_r), M.fit_text_px(db.get_item_name(iid), rw - ic_sz - 70.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+			var lock_pad := 16.0 if locked_n > 0 else 0.0
+			M.draw_text(self, f, Vector2(rx + ic_sz + 8.0, ty_r), M.fit_text_px(db.get_item_name(iid), rw - ic_sz - 70.0 - lock_pad, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+			if locked_n > 0:
+				var l_ic := M.get_duotone_icon("lock", 12, false)
+				if l_ic != null:
+					draw_texture(l_ic, Vector2(roundf(rx + rw - 74.0), roundf(iy + (row_h - 12.0) * 0.5)))
 			M.draw_text(self, f, Vector2(rx + rw - 60.0, ty_r), "%d / %d" % [have, need], HORIZONTAL_ALIGNMENT_RIGHT, 60.0, 12, M.COL_ACCENT_TEXT if ok_i else M.COL_DANGER)
 			M.draw_hairline(self, rx, iy + row_h, rw)
 			iy += row_h + 2.0

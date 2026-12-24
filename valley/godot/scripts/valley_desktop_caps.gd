@@ -16,15 +16,63 @@ const MAX_FIELD_LENGTH: int = 4096
 
 const ERR_SCREEN_UNSUPPORTED := "当前桌面不支持截屏"
 const ERR_SCREEN_EMPTY := "无法读取主屏画面"
+const ERR_SCREEN_MACOS_PERM := "无法读取主屏画面，请在 macOS 系统设置中授予录屏权限"
 const ERR_SCREEN_TOO_LARGE := "截图编码失败或超出 MaiBot 的大小限制"
+const ERR_APPS_UNSUPPORTED := "当前桌面不支持读取运行中的应用"
 const ERR_APPS_TOO_MANY := "运行中的进程数量超出 MaiBot 的查询限制"
 const PREFIX_CAPTURE := "截屏失败："
 const PREFIX_APPLICATIONS := "读取运行中的应用失败："
 
 
 static func is_screen_capture_supported() -> bool:
-	## Matches the desktop pet: only the native Windows display server is enabled for capture.
-	return OS.get_name() == "Windows" and DisplayServer.get_name() == "Windows"
+	## Supports native Windows and native macOS display servers when screen capture is available.
+	## Always returns false on web, mobile, headless, or unsupported display servers.
+	if OS.has_feature("web") or OS.has_feature("android") or OS.has_feature("ios"):
+		return false
+	var os_n := OS.get_name()
+	var ds_n := DisplayServer.get_name()
+	if os_n == "Windows" and ds_n == "Windows":
+		return true
+	if os_n == "macOS" and ds_n == "macOS":
+		return DisplayServer.has_feature(DisplayServer.FEATURE_SCREEN_CAPTURE)
+	return false
+
+
+static func is_applications_supported() -> bool:
+	if OS.has_feature("web") or OS.has_feature("android") or OS.has_feature("ios"):
+		return false
+	return OS.get_name() in ["Windows", "macOS", "Linux", "FreeBSD", "NetBSD", "OpenBSD"]
+
+
+static func get_platform_capabilities() -> Dictionary:
+	var os_n := OS.get_name()
+	var ds_n := DisplayServer.get_name()
+	var cap_ok := is_screen_capture_supported()
+	var app_ok := is_applications_supported()
+	var app_titles := (os_n == "Windows" and app_ok)
+	var screen_note := "当前平台不支持截屏"
+	if cap_ok:
+		if os_n == "macOS":
+			screen_note = "支持主屏截屏（需 macOS 录屏权限）"
+		else:
+			screen_note = "支持主屏截屏"
+	var app_note := "当前平台不支持读取应用"
+	if app_ok:
+		if app_titles:
+			app_note = "支持进程名与窗口标题"
+		elif os_n == "macOS":
+			app_note = "支持进程名（不含窗口标题）"
+		else:
+			app_note = "支持进程名"
+	return {
+		"os": os_n,
+		"display_server": ds_n,
+		"screen_capture_supported": cap_ok,
+		"screen_capture_note": screen_note,
+		"applications_supported": app_ok,
+		"app_titles_supported": app_titles,
+		"applications_note": app_note,
+	}
 
 
 static func capture_primary_screen() -> Dictionary:
@@ -33,7 +81,7 @@ static func capture_primary_screen() -> Dictionary:
 		return {"ok": false, "error": ERR_SCREEN_UNSUPPORTED}
 	var image: Image = DisplayServer.screen_get_image(DisplayServer.get_primary_screen())
 	if image == null or image.is_empty():
-		return {"ok": false, "error": ERR_SCREEN_EMPTY}
+		return {"ok": false, "error": ERR_SCREEN_MACOS_PERM if OS.get_name() == "macOS" else ERR_SCREEN_EMPTY}
 	return encode_screen_image(image)
 
 
@@ -108,7 +156,48 @@ static func _read_process_rows() -> Dictionary:
 		return {"ok": false, "error": "当前桌面不支持读取运行中的应用"}
 	if OS.get_name() == "Windows":
 		return _read_windows_process_rows()
+	if OS.get_name() == "Linux":
+		var proc_res := _read_linux_proc_rows()
+		if bool(proc_res.get("ok", false)):
+			return proc_res
 	return _read_ps_process_rows()
+
+
+static func _read_linux_proc_rows() -> Dictionary:
+	var da := DirAccess.open("/proc")
+	if da == null:
+		return {"ok": false, "error": "无法访问 /proc"}
+	var rows: Array = []
+	da.list_dir_begin()
+	var entry := da.get_next()
+	while not entry.is_empty():
+		if da.current_is_dir() and entry.is_valid_int():
+			var proc_dir := "/proc/" + entry
+			var pname := ""
+			var exe_target := da.read_link(proc_dir + "/exe")
+			if not exe_target.is_empty():
+				if exe_target.ends_with(" (deleted)"):
+					exe_target = exe_target.substr(0, exe_target.length() - 10)
+				pname = exe_target.get_file().strip_edges()
+			if pname.is_empty():
+				var cmd_bytes := FileAccess.get_file_as_bytes(proc_dir + "/cmdline")
+				if not cmd_bytes.is_empty():
+					var nul_i := cmd_bytes.find(0)
+					var arg0_bytes := cmd_bytes.slice(0, nul_i) if nul_i >= 0 else cmd_bytes
+					var arg0 := arg0_bytes.get_string_from_utf8().strip_edges()
+					if not arg0.is_empty():
+						pname = arg0.split(" ", false, 1)[0].get_file().strip_edges()
+			if pname.is_empty():
+				pname = FileAccess.get_file_as_string(proc_dir + "/comm").strip_edges()
+			if not pname.is_empty():
+				rows.append({"process": pname, "title": ""})
+				if rows.size() > MAX_APPLICATIONS:
+					break
+		entry = da.get_next()
+	da.list_dir_end()
+	if rows.is_empty():
+		return {"ok": false, "error": "/proc 未返回任何运行中进程"}
+	return {"ok": true, "rows": rows}
 
 
 static func _read_ps_process_rows() -> Dictionary:
@@ -130,7 +219,7 @@ static func _read_ps_process_rows() -> Dictionary:
 static func _read_windows_process_rows() -> Dictionary:
 	var script: String = (
 		"[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
-		+ "Get-Process | ForEach-Object { $_.ProcessName + [char]9 + $_.MainWindowTitle }"
+		+ "Get-Process | ForEach-Object { $_.ProcessName + [char]9 + ($_.MainWindowTitle -replace '[\r\n\t]+', ' ') }"
 	)
 	var out: Array = []
 	var code: int = OS.execute("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], out)

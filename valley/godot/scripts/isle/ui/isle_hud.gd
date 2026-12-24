@@ -1006,7 +1006,7 @@ func _process(delta: float) -> void:
 	if _focus_btn != null:
 		_focus_btn.visible = next_focus_vis
 	_pockets_btn.visible = not modal_blocking and not dialogue_open
-	_pockets_btn.led_active = (onboarding != null and onboarding.tent_pending)
+	_pockets_btn.led_active = (onboarding != null and onboarding.tent_pending) or (villagers != null and bool(villagers.get("manager_only")) and bool(villagers.get("cabin_pending")))
 	_tools_btn.visible = not modal_blocking and not dialogue_open
 	_decor_btn.visible = next_decor_vis
 	_storage_btn.visible = next_storage_vis

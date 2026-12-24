@@ -1669,9 +1669,16 @@ static func can_craft_custom(
 	if pockets == null:
 		return {"ok": false, "reason": "missing_pockets"}
 	var cost: Dictionary = payload.get("cost", {}) as Dictionary
+	var locked_short := false
 	for mat_id in cost.keys():
-		if pockets.count_item(String(mat_id)) < int(cost[mat_id]):
-			return {"ok": false, "reason": "missing_materials"}
+		var need := int(cost[mat_id])
+		if pockets.count_unlocked_item(String(mat_id)) < need:
+			if pockets.count_item(String(mat_id)) >= need:
+				locked_short = true
+			else:
+				return {"ok": false, "reason": "missing_materials"}
+	if locked_short:
+		return {"ok": false, "reason": "materials_locked"}
 	if ugc_registry != null:
 		var defs_d: Dictionary = ugc_registry.get("defs") as Dictionary
 		var iid := String(payload.get("item_id", ""))
@@ -1682,7 +1689,7 @@ static func can_craft_custom(
 				return {"ok": false, "reason": "ugc_id_collision"}
 		elif defs_d.size() >= 256:
 			return {"ok": false, "reason": "island_ugc_cap_reached"}
-	if not pockets.can_replace_items(cost, [{"id": "furn_wooden_chair", "qty": 1}]):
+	if not pockets.can_replace_items(cost, [{"id": "furn_wooden_chair", "qty": 1}], {}, true):
 		return {"ok": false, "reason": "pocket_full"}
 	return {"ok": true}
 

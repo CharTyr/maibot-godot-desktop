@@ -1191,8 +1191,8 @@ func _test_section_5_curtains_models_outdoor_decor_villagers(host: HeritageGameH
 # 6. Morning Almanac, Living Critterpedia, NookPhone 14 Apps & Tri-Res Audits
 # ==============================================================================
 func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
-	print("-- [6/6] Morning Almanac, Living Critterpedia, 14 Core Phone Apps & Tri-Res Layout Audits --")
-	_assert(IsleNookPhoneScript.APPS.size() == 14 and IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "saves") and not IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "guide") and not IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "shopping"), "6.1 Island Phone exposes 14 core apps including 'saves' with retired 'guide' & pure-UI 'shopping' apps removed (got %d)" % IsleNookPhoneScript.APPS.size())
+	print("-- [6/6] Morning Almanac, Living Critterpedia, 15 Core Phone Apps & Tri-Res Layout Audits --")
+	_assert(IsleNookPhoneScript.APPS.size() == 15 and IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "saves") and IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "desktop_pet") and not IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "guide") and not IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "shopping"), "6.1 Island Phone exposes 15 core apps including 'saves' & 'desktop_pet' with retired 'guide' & pure-UI 'shopping' apps removed (got %d)" % IsleNookPhoneScript.APPS.size())
 
 	# Phone app routing: journal, album, settings
 	kernel.ui_root.phone_app_requested.emit("journal")

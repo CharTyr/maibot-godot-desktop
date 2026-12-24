@@ -1,7 +1,7 @@
 extends CanvasLayer
 class_name IsleUiRoot
 ## Top-level UI coordinator for MaiValley Isle mode.
-## Mounts lightweight HUD overlays at boot and lazy-loads all 33 modal controllers on first access
+## Mounts lightweight HUD overlays at boot and lazy-loads all 34 modal controllers on first access
 ## with 100% signal/setup/layout parity.
 
 const IsleHudScript = preload("res://scripts/isle/ui/isle_hud.gd")
@@ -44,6 +44,7 @@ const MODAL_DEFS: Dictionary = {
 	"save_manager_modal": ["res://scripts/isle/ui/isle_save_manager_modal.gd", "IsleSaveManagerModal"],
 	"daily_book": ["res://scripts/isle/ui/isle_daily_book.gd", "IsleDailyBook"],
 	"profile_editor": ["res://scripts/isle/ui/isle_profile_editor.gd", "IsleProfileEditor"],
+	"companion_chat_modal": ["res://scripts/isle/ui/isle_companion_chat_modal.gd", "IsleCompanionChatModal"],
 }
 
 signal interact_requested()
@@ -155,6 +156,9 @@ signal room_ceiling_light_toggle_requested()
 signal settings_quality_changed(mode_id: String)
 signal gateway_token_issued(resident_id: String)
 signal gateway_token_revoked(resident_id: String)
+signal companion_chat_requested()
+signal companion_settings_requested()
+signal companion_desktop_pet_requested()
 signal save_open_requested()
 signal save_enter_slot_requested(slot_id: String)
 signal save_create_new_slot_requested()
@@ -243,6 +247,8 @@ var profile_editor:
 	get: return _ensure_modal("profile_editor")
 var daily_book:
 	get: return _ensure_modal("daily_book")
+var companion_chat_modal:
+	get: return _ensure_modal("companion_chat_modal")
 var _character_studio: Control = null
 var character_studio: Control:
 	get:
@@ -255,8 +261,10 @@ var root_viewport_size: Vector2 = Vector2(1320.0, 828.0)
 var ui_viewport_size: Vector2 = Vector2(1320.0, 828.0)
 
 var _player_cell_getter: Callable = Callable()
+var _woodcraft_return_diy_state: Dictionary = {}
 var _last_vp_size: Vector2 = Vector2.ZERO
 var _forwarding_input: bool = false
+var _desktop_pet_suspended: bool = false
 var _was_hovering_ui: bool = false
 var _hovering_blocking_ui: bool = false
 var _vp_mouse_inside: bool = false
@@ -395,6 +403,19 @@ func set_almanac_context(almanac_d: Dictionary) -> void:
 		mb.call("set_almanac_context", almanac_d)
 
 
+func set_maibot_companion(p_companion: Variant) -> void:
+	_ctx["maibot_companion"] = p_companion
+	var np = _peek_modal("nook_phone")
+	if np != null:
+		np.maibot_companion = p_companion
+	var sm = _peek_modal("settings_modal")
+	if sm != null and sm.has_method("set_maibot_companion"):
+		sm.call("set_maibot_companion", p_companion)
+	var cm = _peek_modal("companion_chat_modal")
+	if cm != null and cm.has_method("setup"):
+		cm.call("setup", p_companion)
+
+
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_MOUSE_EXIT:
 		_vp_mouse_inside = false
@@ -413,10 +434,30 @@ func _notification(what: int) -> void:
 
 
 func _process(_delta: float) -> void:
+	if _desktop_pet_suspended:
+		return
 	if get_viewport() != null:
 		var vs := get_viewport().get_visible_rect().size
 		if vs != _last_vp_size and vs.x >= 10.0 and vs.y >= 10.0:
 			_sync_viewport_sizes()
+
+
+func set_desktop_pet_suspended(suspended: bool) -> void:
+	if _desktop_pet_suspended == suspended:
+		return
+	_desktop_pet_suspended = suspended
+	visible = not suspended
+	if ui_sub_viewport != null and is_instance_valid(ui_sub_viewport):
+		ui_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if suspended else SubViewport.UPDATE_ALWAYS
+	if suspended:
+		_was_hovering_ui = false
+		_hovering_blocking_ui = false
+		if context_menu != null:
+			context_menu.clear_hover_hint()
+	else:
+		_last_vp_size = Vector2.ZERO
+		_sync_viewport_sizes()
+		_sync_hud_modal_flags()
 
 
 func _apply_ctrl_rect(c: Variant, vis_sz: Vector2) -> void:
@@ -429,7 +470,7 @@ func _apply_ctrl_rect(c: Variant, vis_sz: Vector2) -> void:
 
 
 func _sync_viewport_sizes() -> void:
-	if get_viewport() == null:
+	if _desktop_pet_suspended or get_viewport() == null:
 		return
 	var root_sz := get_viewport().get_visible_rect().size
 	if root_sz.x < 10.0 or root_sz.y < 10.0:
@@ -462,7 +503,7 @@ func _sync_viewport_sizes() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if _forwarding_input or ui_sub_viewport == null or event == null:
+	if _desktop_pet_suspended or _forwarding_input or ui_sub_viewport == null or event == null:
 		return
 	var ev_local: InputEvent = event
 	if event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag or event is InputEventGesture:
@@ -729,15 +770,33 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.custom_craft_requested.connect(func(pl: Dictionary) -> void: diy_custom_craft_requested.emit(pl))
 			m.open_design_requested.connect(func() -> void: diy_open_design_requested.emit())
 			m.closed.connect(_sync_hud_modal_flags)
-			m.open_woodcraft_studio_requested.connect(func(aw: bool, sm: String) -> void: open_woodcraft_studio(aw, sm))
+			m.open_woodcraft_studio_requested.connect(func(aw: bool, sm: String) -> void:
+				var ret_st: Dictionary = m.export_view_state() if (m.is_open and m.has_method("export_view_state")) else {}
+				open_woodcraft_studio(aw, sm, ret_st)
+			)
 		"woodcraft_studio_modal":
 			m.custom_craft_requested.connect(func(pl: Dictionary) -> void: diy_custom_craft_requested.emit(pl))
-			m.back_to_recipes_requested.connect(func() -> void: open_diy(bool(m.at_workbench), "all", String(m.station_mode)))
+			m.back_to_recipes_requested.connect(func() -> void:
+				var ret_st := _woodcraft_return_diy_state.duplicate(true)
+				_woodcraft_return_diy_state.clear()
+				if not ret_st.is_empty():
+					close_all_modals(true)
+					diy_modal.restore_view_state(ret_st)
+					_sync_hud_modal_flags()
+				else:
+					open_diy(bool(m.at_workbench), "all", String(m.station_mode))
+			)
 			if m.has_signal("sketch_save_requested"):
 				m.connect("sketch_save_requested", func(entry: Dictionary) -> void: woodcraft_sketch_save_requested.emit(entry))
 			if m.has_signal("sketch_delete_requested"):
 				m.connect("sketch_delete_requested", func(sid: String) -> void: woodcraft_sketch_delete_requested.emit(sid))
-			m.closed.connect(_sync_hud_modal_flags)
+			m.closed.connect(func() -> void:
+				if not _woodcraft_return_diy_state.is_empty():
+					var ret_st := _woodcraft_return_diy_state.duplicate(true)
+					_woodcraft_return_diy_state.clear()
+					diy_modal.restore_view_state(ret_st)
+				_sync_hud_modal_flags()
+			)
 		"critterpedia_modal":
 			m.closed.connect(_sync_hud_modal_flags)
 		"cabin_shelf_tray", "cabin_ledger_modal", "renovation_modal":
@@ -789,6 +848,12 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.quality_mode_changed.connect(func(mid: String) -> void: settings_quality_changed.emit(mid))
 			m.gateway_token_issued.connect(func(rid: String) -> void: gateway_token_issued.emit(rid))
 			m.gateway_token_revoked.connect(func(rid: String) -> void: gateway_token_revoked.emit(rid))
+			m.companion_chat_requested.connect(func() -> void: companion_chat_requested.emit())
+			m.companion_desktop_pet_requested.connect(func() -> void: companion_desktop_pet_requested.emit())
+			m.closed.connect(_sync_hud_modal_flags)
+		"companion_chat_modal":
+			m.open_settings_requested.connect(func() -> void: companion_settings_requested.emit())
+			m.enter_desktop_pet_requested.connect(func() -> void: companion_desktop_pet_requested.emit())
 			m.closed.connect(_sync_hud_modal_flags)
 		"save_manager_modal":
 			m.enter_slot_requested.connect(func(sid: String) -> void: save_enter_slot_requested.emit(sid))
@@ -817,6 +882,8 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 				open_gift_picker(vid, nm)
 			)
 			m.recruit_camper_requested.connect(func(vid: String) -> void: villager_recruit_requested.emit(vid))
+			m.companion_chat_requested.connect(func() -> void: companion_chat_requested.emit())
+			m.companion_settings_requested.connect(func() -> void: companion_settings_requested.emit())
 			m.closed.connect(_sync_hud_modal_flags)
 		"gift_picker_modal":
 			m.gift_confirmed.connect(func(vid: String, sl: int, aw: bool) -> void: villager_gift_requested.emit(vid, sl, aw))
@@ -871,6 +938,14 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.app_selected.connect(func(aid: String) -> void:
 				_sync_hud_modal_flags()
 				phone_app_requested.emit(aid)
+			)
+			m.companion_chat_requested.connect(func() -> void:
+				_sync_hud_modal_flags()
+				companion_chat_requested.emit()
+			)
+			m.companion_settings_requested.connect(func() -> void:
+				_sync_hud_modal_flags()
+				companion_settings_requested.emit()
 			)
 			m.closed.connect(_sync_hud_modal_flags)
 		"miles_modal":
@@ -938,9 +1013,11 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.allow_lock = bool(_ctx["pocket_allow_lock"])
 		"nook_phone":
 			if _ctx.has("clock"):
-				m.setup(_ctx.get("clock"), _ctx.get("nook_miles"), _ctx.get("onboarding"), _ctx.get("wallet"), _ctx.get("tile_map"))
+				m.setup(_ctx.get("clock"), _ctx.get("nook_miles"), _ctx.get("onboarding"), _ctx.get("wallet"), _ctx.get("active_tile_map", _ctx.get("tile_map")))
 			if _ctx.get("live_portrait_tex") != null and m.has_method("set_live_portrait"):
 				m.call("set_live_portrait", _ctx.get("live_portrait_tex"))
+			if _ctx.has("maibot_companion"):
+				m.maibot_companion = _ctx.get("maibot_companion")
 		"miles_modal":
 			if _ctx.has("db"):
 				m.setup(_ctx.get("db"), _ctx.get("nook_miles"), _ctx.get("wallet"))
@@ -961,7 +1038,8 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.call("set_live_portrait_texture", _ctx.get("live_portrait_tex"))
 		"map_modal":
 			if _ctx.has("tile_map"):
-				m.setup(_ctx.get("tile_map"), _ctx.get("onboarding"))
+				var active_tm: Variant = _ctx.get("active_tile_map", _ctx.get("tile_map"))
+				m.setup(active_tm, _ctx.get("onboarding"), bool(_ctx.get("is_tour_map", false)), String(_ctx.get("tour_island_name", "")))
 		"passport_modal":
 			if _ctx.has("db"):
 				m.setup(_ctx.get("db"), _ctx.get("onboarding"), _ctx.get("nook_miles"), _ctx.get("wallet"))
@@ -1022,7 +1100,12 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.setup(_ctx.get("pockets"), _ctx.get("mystery_tour"), _ctx.get("villagers"))
 		"settings_modal":
 			if _ctx.has("villagers"):
-				m.setup(_ctx.get("gateway"), _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"))
+				m.setup(_ctx.get("gateway"), _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"), _ctx.get("maibot_companion"))
+			elif _ctx.has("maibot_companion") and m.has_method("set_maibot_companion"):
+				m.call("set_maibot_companion", _ctx.get("maibot_companion"))
+		"companion_chat_modal":
+			if _ctx.has("maibot_companion"):
+				m.setup(_ctx.get("maibot_companion"))
 		"tailor_modal":
 			if _ctx.has("tailor"):
 				m.setup(_ctx.get("db"), _ctx.get("closet"), _ctx.get("tailor"), _ctx.get("wallet"), _ctx.get("town_hall"), _ctx.get("designs"))
@@ -1063,6 +1146,9 @@ func setup_all(db: Variant, tile_map: Variant, clock: Variant, stamina: Variant,
 	_player_cell_getter = cell_getter
 	_ctx["db"] = db
 	_ctx["tile_map"] = tile_map
+	_ctx["active_tile_map"] = tile_map
+	_ctx["is_tour_map"] = false
+	_ctx["tour_island_name"] = ""
 	_ctx["clock"] = clock
 	_ctx["stamina"] = stamina
 	_ctx["nook_miles"] = nook_miles
@@ -1189,6 +1275,9 @@ func setup_outdoor_decor(game: Node, catalog: ValleyCatalog, db: Variant, tile_m
 	_ctx["catalog"] = catalog
 	_ctx["db"] = db
 	_ctx["tile_map"] = tile_map
+	_ctx["active_tile_map"] = tile_map
+	_ctx["is_tour_map"] = false
+	_ctx["tour_island_name"] = ""
 	_ctx["outdoor_root"] = outdoor_root
 	_ctx["ctrl"] = ctrl
 	_ctx["actor"] = actor
@@ -1236,6 +1325,21 @@ func is_input_blocked() -> bool:
 	return _room_wipe_active or is_any_modal_open() or (dialogue != null and dialogue.is_open) or (context_menu != null and context_menu.is_open)
 
 
+func is_autonomy_blocked() -> bool:
+	## Companion chat is a pure observation/conversation overlay: it blocks world clicks
+	## while intentionally allowing hero_life autonomous life to continue uninterrupted.
+	if (dialogue != null and dialogue.is_open) or (context_menu != null and context_menu.is_open):
+		return true
+	if _character_studio != null and _character_studio.visible:
+		return true
+	for k in _modals.keys():
+		if k in ["terraforming_bar", "companion_chat_modal"]:
+			continue
+		if is_modal_open(k):
+			return true
+	return false
+
+
 func open_context_menu(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary = {}) -> void:
 	if context_menu != null:
 		context_menu.open_at(screen_to_ui(screen_pos), actions, ticket)
@@ -1254,7 +1358,23 @@ func set_world_hover(screen_pos: Vector2, label: String, icon_name: String = "")
 			context_menu.set_hover_hint(screen_to_ui(screen_pos), label, icon_name)
 
 
+func set_active_world_map(p_tile_map: Variant, is_tour: bool = false, tour_name: String = "") -> void:
+	_ctx["active_tile_map"] = p_tile_map
+	_ctx["is_tour_map"] = is_tour
+	_ctx["tour_island_name"] = tour_name
+	if hud != null:
+		hud.tile_map = p_tile_map
+		hud.rebuild_minimap_texture()
+	var mm = _peek_modal("map_modal")
+	if mm != null and mm.has_method("set_active_map"):
+		mm.call("set_active_map", p_tile_map, is_tour, tour_name)
+	var np = _peek_modal("nook_phone")
+	if np != null:
+		np.tile_map = p_tile_map
+
+
 func close_all_modals(immediate: bool = false) -> void:
+	_woodcraft_return_diy_state.clear()
 	var prev_imm := IsleMotionScript.force_immediate_close
 	if immediate:
 		IsleMotionScript.force_immediate_close = true
@@ -1333,10 +1453,19 @@ func open_almanac() -> void:
 	_sync_hud_modal_flags()
 
 
-func open_settings() -> void:
+func open_settings(initial_tab: String = "") -> void:
 	close_all_modals(true)
-	settings_modal.open_modal()
+	settings_modal.open_modal(initial_tab)
 	_animate_modal_open_if_idle(settings_modal, 0.165)
+	_sync_hud_modal_flags()
+
+
+func open_companion_chat() -> void:
+	close_all_modals(true)
+	if _ctx.has("maibot_companion"):
+		companion_chat_modal.setup(_ctx.get("maibot_companion"))
+	companion_chat_modal.open_modal()
+	IsleMotionScript.animate_modal_open(companion_chat_modal, 0.155)
 	_sync_hud_modal_flags()
 
 
@@ -1560,8 +1689,9 @@ func open_diy(at_workbench: bool = true, initial_tab: String = "", station_mode:
 	_sync_hud_modal_flags()
 
 
-func open_woodcraft_studio(at_workbench: bool = true, station_mode: String = "workbench") -> void:
+func open_woodcraft_studio(at_workbench: bool = true, station_mode: String = "workbench", return_diy_state: Dictionary = {}) -> void:
 	close_all_modals(true)
+	_woodcraft_return_diy_state = return_diy_state.duplicate(true)
 	_apply_modal_setup("woodcraft_studio_modal", woodcraft_studio_modal)
 	woodcraft_studio_modal.open_modal(at_workbench, station_mode)
 	_sync_hud_modal_flags()
@@ -1606,6 +1736,9 @@ func open_miles(initial_tab: String = "") -> void:
 
 func open_map() -> void:
 	close_all_modals(true)
+	var active_tm: Variant = _ctx.get("active_tile_map", _ctx.get("tile_map"))
+	if active_tm != null and map_modal.has_method("set_active_map"):
+		map_modal.call("set_active_map", active_tm, bool(_ctx.get("is_tour_map", false)), String(_ctx.get("tour_island_name", "")))
 	var pc: Vector2i = _player_cell_getter.call() if _player_cell_getter.is_valid() else Vector2i(56, 60)
 	map_modal.open_modal(pc)
 	_animate_modal_open_if_idle(map_modal)
@@ -1628,6 +1761,11 @@ func open_dialogue(pages: Array, on_done: Callable = Callable()) -> void:
 
 func show_toast(msg: String, duration: float = 2.6) -> void:
 	hud.show_toast(msg, duration)
+
+
+func clear_toast() -> void:
+	if hud != null and hud.has_method("clear_toast"):
+		hud.clear_toast()
 
 
 func refresh_all_views() -> void:
@@ -1664,7 +1802,7 @@ func refresh_all_views() -> void:
 func run_room_transition(swap_cb: Callable) -> void:
 	if not swap_cb.is_valid():
 		return
-	if room_wipe_rect == null or DisplayServer.get_name() == "headless" or not is_inside_tree():
+	if _desktop_pet_suspended or room_wipe_rect == null or DisplayServer.get_name() == "headless" or not is_inside_tree():
 		swap_cb.call()
 		return
 	if _room_wipe_active and not _room_wipe_swapped:
@@ -1699,7 +1837,7 @@ func run_room_transition(swap_cb: Callable) -> void:
 
 
 func pulse_room_reveal() -> void:
-	if room_wipe_rect == null or DisplayServer.get_name() == "headless" or not is_inside_tree() or _room_wipe_active:
+	if _desktop_pet_suspended or room_wipe_rect == null or DisplayServer.get_name() == "headless" or not is_inside_tree() or _room_wipe_active:
 		return
 	if is_instance_valid(_room_wipe_tw):
 		_room_wipe_tw.kill()
@@ -1734,7 +1872,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if get_viewport() != null:
 			get_viewport().set_input_as_handled()
 		return
-	if not (event is InputEventKey):
+	if _desktop_pet_suspended or not (event is InputEventKey):
 		return
 	var ke := event as InputEventKey
 	if not ke.pressed or ke.echo:
@@ -1760,6 +1898,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	if focus_ctrl == null and get_viewport() != null:
 		focus_ctrl = get_viewport().gui_get_focus_owner()
 	if focus_ctrl is LineEdit or focus_ctrl is TextEdit:
+		if ke.keycode == KEY_ESCAPE and (is_modal_open("companion_chat_modal") or is_modal_open("settings_modal")):
+			focus_ctrl.release_focus()
+			close_all_modals()
+			_play_close_sfx()
+			get_viewport().set_input_as_handled()
 		return
 	if is_modal_open("onboarding_ui") or (dialogue != null and dialogue.is_open) or (_character_studio != null and _character_studio.visible) or is_modal_open("save_manager_modal"):
 		if ke.keycode == KEY_ESCAPE and _character_studio != null and _character_studio.visible:

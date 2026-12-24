@@ -503,6 +503,8 @@ func give_gift(
 	var sd := pockets.get_slot(slot_idx)
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
+	if pockets.is_slot_protected(slot_idx, true):
+		return {"ok": false, "reason": "protected"}
 	var iid := String(sd.get("id", ""))
 	if iid in ["camp_tent_kit", "partner_cabin_kit", "wrapping_paper"] or iid.begins_with("bells_bag_"):
 		return {"ok": false, "reason": "ungiftable_item"}
@@ -511,7 +513,7 @@ func give_gift(
 	var use_wrap := already_wrapped
 	var consume_paper := false
 	if wrap_with_paper and not already_wrapped:
-		if pockets.count_item("wrapping_paper") < 1:
+		if pockets.count_unlocked_item("wrapping_paper") < 1:
 			return {"ok": false, "reason": "no_wrapping_paper"}
 		use_wrap = true
 		consume_paper = true

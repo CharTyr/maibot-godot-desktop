@@ -436,6 +436,37 @@ static func compute_outdoor_tile_footprint(iid: String, cdb: IsleContentDBScript
 	return get_tile_footprint_for_rot(raw_w, raw_h, posmod(rot_deg, 360))
 
 
+static func _explain_outdoor_block_reason(tm: IsleTileMapScript, cx: int, cz: int, w_t: int, h_t: int, ignore_pid: String = "") -> Dictionary:
+	if tm == null:
+		return {"reason": "not_ready", "label": "不可摆放"}
+	var base_lv := tm.get_height(cx, cz)
+	for dz in range(h_t):
+		for dx in range(w_t):
+			var tx := cx + dx
+			var tz := cz + dz
+			if not tm.in_bounds(tx, tz):
+				return {"reason": "out_of_bounds", "label": "超出家园范围"}
+			if tm.is_boundary_ridge(tx, tz) or tm.is_gatehouse_cell(tx, tz) or tm.is_plaza_landmark_cell(tx, tz):
+				return {"reason": "boundary", "label": "不可摆在此区域"}
+			if tm.is_plaza_curb_clearance_cell(tx, tz):
+				return {"reason": "plaza_curb", "label": "广场边缘不可摆放"}
+			var g := tm.get_ground(tx, tz)
+			if g == IsleTileMapScript.Ground.SEA or g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
+				return {"reason": "water", "label": "不能摆在水面"}
+			if g == IsleTileMapScript.Ground.AIRPORT_DOCK:
+				return {"reason": "dock", "label": "码头栈桥不可摆放"}
+			if tm.get_height(tx, tz) != base_lv:
+				return {"reason": "uneven", "label": "地面高低不平"}
+			if not tm.get_ramp_at(tx, tz).is_empty() or tm.is_bridge_cell(tx, tz):
+				return {"reason": "infra", "label": "不可挡住桥坡通道"}
+			if tm.is_building_doorway_or_apron_cell(tx, tz, ignore_pid):
+				return {"reason": "building_apron", "label": "不可挡住房屋门口"}
+			var occ := tm.get_any_placement_at(tx, tz)
+			if not occ.is_empty() and (ignore_pid.is_empty() or String(occ.get("id", "")) != ignore_pid):
+				return {"reason": "blocked", "label": "此处已有物件或障碍"}
+	return {"reason": "blocked", "label": "此处无法摆放"}
+
+
 func place_furniture_from_pocket(
 	slot_idx: int,
 	player_cell: Vector2i,
@@ -474,20 +505,15 @@ func place_furniture_from_pocket(
 		if facing_dir.y < 0 and h_t > 1:
 			target.y -= (h_t - 1)
 	if is_blocking and player_cell.x > -900 and Rect2i(target.x, target.y, w_t, h_t).has_point(player_cell):
-		return {"ok": false, "reason": "overlaps_player"}
+		return {"ok": false, "reason": "overlaps_player", "label": "不能压在角色位置"}
 	if is_blocking and not occupied_npc_cells.is_empty():
 		var f_rect := Rect2i(target.x, target.y, w_t, h_t)
 		for nc_v in occupied_npc_cells:
 			if nc_v is Vector2i and f_rect.has_point(nc_v as Vector2i):
-				return {"ok": false, "reason": "overlaps_npc", "label": "不能压在岛民位置"}
+				return {"ok": false, "reason": "overlaps_npc", "label": "不能压在居民位置"}
 	if not tile_map.can_place_footprint(target.x, target.y, w_t, h_t, true, false, "", true):
-		for dz_c in range(h_t):
-			for dx_c in range(w_t):
-				if tile_map.is_building_doorway_or_apron_cell(target.x + dx_c, target.y + dz_c):
-					return {"ok": false, "reason": "building_apron", "label": "不可挡住房屋门口/屋檐"}
-				if tile_map.is_plaza_curb_clearance_cell(target.x + dx_c, target.y + dz_c):
-					return {"ok": false, "reason": "plaza_curb", "label": "广场边缘不可摆放"}
-		return {"ok": false, "reason": "blocked", "label": "此处无法摆放"}
+		var br := _explain_outdoor_block_reason(tile_map, target.x, target.y, w_t, h_t)
+		return {"ok": false, "reason": String(br["reason"]), "label": String(br["label"])}
 	ground_seq += 1
 	var pid := "pf_%d_%d_%d" % [target.x, target.y, ground_seq]
 	var raw_fm_meta: Variant = sd.get("meta", {})
@@ -622,7 +648,8 @@ func move_placed_furniture(
 
 	# Validate destination footprint (ignoring self `pid`) BEFORE detaching so rejected moves cause zero nav_revision churn!
 	if not tm.can_place_footprint(new_cell.x, new_cell.y, w_t, h_t, true, false, pid, true):
-		return {"ok": false, "reason": "blocked", "label": "此处无法摆放"}
+		var br_m := _explain_outdoor_block_reason(tm, new_cell.x, new_cell.y, w_t, h_t, pid)
+		return {"ok": false, "reason": String(br_m["reason"]), "label": String(br_m["label"])}
 	var removed := tm.remove_placement(pid)
 	if removed.is_empty():
 		return {"ok": false, "reason": "remove_failed"}

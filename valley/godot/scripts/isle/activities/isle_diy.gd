@@ -184,8 +184,14 @@ func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: S
 	if not learned_recipes.has(recipe_id):
 		return {"ok": false, "reason": "not_learned"}
 	var req := _scaled_ingredients(recipe, batch_qty)
-	var has_excluded := not excluded.is_empty()
+	var eff_excl: Dictionary = pockets.get_locked_slot_set()
+	var has_base_excluded := excluded is Dictionary and not (excluded as Dictionary).is_empty()
+	if has_base_excluded:
+		for k_ex in (excluded as Dictionary).keys():
+			eff_excl[int(k_ex)] = true
+	var has_eff_excluded := not eff_excl.is_empty()
 	var counts: Dictionary = {}
+	var all_counts: Dictionary = {}
 	var free_slots := 0
 	var slot_n := pockets.slots.size()
 	for i in range(slot_n):
@@ -193,15 +199,25 @@ func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: S
 		if sd.is_empty():
 			free_slots += 1
 			continue
-		if has_excluded and excluded.has(i):
+		if has_base_excluded and (excluded as Dictionary).has(i):
 			continue
 		var sid := String(sd.get("id", ""))
 		if req.has(sid):
-			counts[sid] = int(counts.get(sid, 0)) + int(sd.get("qty", 0))
+			var q := int(sd.get("qty", 0))
+			all_counts[sid] = int(all_counts.get(sid, 0)) + q
+			if not (has_eff_excluded and eff_excl.has(i)):
+				counts[sid] = int(counts.get(sid, 0)) + q
+	var locked_short := false
 	for k in req.keys():
 		var need := int(req[k])
-		if need > 0 and int(counts.get(String(k), 0)) < need:
-			return {"ok": false, "reason": "insufficient_materials"}
+		var ks := String(k)
+		if need > 0 and int(counts.get(ks, 0)) < need:
+			if int(all_counts.get(ks, 0)) >= need:
+				locked_short = true
+			else:
+				return {"ok": false, "reason": "insufficient_materials"}
+	if locked_short:
+		return {"ok": false, "reason": "materials_locked"}
 	# Fast O(1) short-circuit avoiding full IslePockets clone when empty slots already cover all outputs!
 	var out_id := String(recipe.get("output", ""))
 	var out_qty := maxi(1, int(recipe.get("qty", 1))) * batch_qty
@@ -210,7 +226,7 @@ func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: S
 	if free_slots >= needed_slots:
 		return {"ok": true, "station_kind": req_station}
 	var outs := _build_outputs(recipe, batch_qty)
-	if not pockets.can_replace_items(req, outs, excluded):
+	if not pockets.can_replace_items(req, outs, eff_excl, true):
 		return {"ok": false, "reason": "pocket_full"}
 	return {"ok": true, "station_kind": req_station}
 
@@ -226,7 +242,11 @@ func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: Strin
 	var recipe := db.get_recipe(recipe_id)
 	var req := _scaled_ingredients(recipe, batch_qty)
 	var outs := _build_outputs(recipe, batch_qty)
-	var c_res := pockets.consume_items(req, excluded)
+	var eff_excl: Dictionary = pockets.get_locked_slot_set()
+	if excluded is Dictionary:
+		for k_ex in (excluded as Dictionary).keys():
+			eff_excl[int(k_ex)] = true
+	var c_res := pockets.consume_items(req, eff_excl, true)
 	if not bool(c_res.get("ok", false)):
 		return c_res
 	for o in outs:

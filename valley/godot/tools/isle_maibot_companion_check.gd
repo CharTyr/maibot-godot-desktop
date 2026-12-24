@@ -1,0 +1,314 @@
+extends SceneTree
+## Headless regression suite for MaiBot Companion (Stages 1-3):
+## 1. Identity & save-slot isolation + zero password/cookie persistence + desktop caps default OFF.
+## 2. Game-fact context injection & clean display stripping + non-blocking hero_life during island chat.
+## 3. Gateway read-only auth (acquire_lease=false) vs. permission-gated short-lived companion lease,
+##    other-Agent lease_held respect, and immediate lease drop on revocation.
+## 4. Seamless Island <-> Desktop Pet Mode conversation continuity, right-click chat drawer,
+##    Escape order, click/touch throttle, low-intrusion proactive island moments & desktop perception gates.
+## 5. Tri-res UI layout audits (1320x828, 800x500, 540x360) for Settings Tab 0/1, Companion Chat,
+##    NookPhone & HUD zero-clutter contract.
+
+const MainScript = preload("res://scripts/main_valley_v3.gd")
+const ContextScript = preload("res://scripts/isle/agents/isle_maibot_context.gd")
+const ClientScript = preload("res://scripts/isle/agents/isle_maibot_client.gd")
+const DesktopCapsScript = preload("res://scripts/valley_desktop_caps.gd")
+const IsleNookPhoneScript = preload("res://scripts/isle/ui/isle_nook_phone.gd")
+
+var _pass: int = 0
+var _fail: int = 0
+var _temp_save_dir: String = ""
+
+
+func _assert(cond: bool, msg: String) -> void:
+	if cond:
+		_pass += 1
+		print("[PASS] ", msg)
+	else:
+		_fail += 1
+		push_error("[FAIL] " + msg)
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _cleanup_temp_dir(path: String) -> void:
+	if path.is_empty() or not DirAccess.dir_exists_absolute(path):
+		return
+	var da := DirAccess.open(path)
+	if da == null:
+		return
+	da.list_dir_begin()
+	var fn := da.get_next()
+	while not fn.is_empty():
+		if fn != "." and fn != "..":
+			var full := path.path_join(fn)
+			if da.current_is_dir():
+				_cleanup_temp_dir(full)
+			else:
+				DirAccess.remove_absolute(full)
+		fn = da.get_next()
+	da.list_dir_end()
+	DirAccess.remove_absolute(path)
+
+
+func _boot_checked_in_kernel(game: Control, slot_id: String, hero_name: String) -> Node:
+	var boot_res: Dictionary = game.boot_isle_kernel(
+		PackedStringArray([
+			"--isle",
+			"--isle-slot=%s" % slot_id,
+			"--isle-seed=20261224",
+			"--no-startup-save-select",
+			"--no-resident-gateway",
+		]),
+		_temp_save_dir
+	)
+	_assert(bool(boot_res.get("ok", false)), "Booted isolated IsleKernel on %s" % slot_id)
+	var k: Node = game.isle_kernel
+	await process_frame
+	if k.onboarding.phase == "checkin":
+		k.ui_root.onboarding_ui.chosen_lake = false
+		k._on_checkin_completed(hero_name, "clover", "north", 0)
+		k.ui_root.dialogue.close_dialogue()
+		if k.villagers.cabin_pending:
+			k._do_place_partner_cabin(k.tile_map.get_plaza_cabin_cell(), false)
+		k.teleport_player_to_cell(k._get_initial_spawn_cell())
+		await process_frame
+	return k
+
+
+func _run() -> void:
+	_temp_save_dir = OS.get_temp_dir().path_join("maivalley_maibot_check_%d" % Time.get_ticks_usec())
+	DirAccess.make_dir_recursive_absolute(_temp_save_dir)
+
+	var game: Control = MainScript.new()
+	game.name = "MainValleyV3"
+	root.add_child(game)
+	await process_frame
+
+	var k: Node = await _boot_checked_in_kernel(game, "slot_1", "麦麦")
+	var comp: Variant = k.maibot_companion
+	_assert(comp != null, "1.1 IsleKernel mounted IsleMaiBotCompanion")
+	_assert(comp.bound_resident_id == "clover", "1.2 Default bound resident is clover")
+	_assert(not comp.allow_game_actions, "1.3 Game actions authorization defaults to OFF")
+	_assert(not comp.desktop_screen_read and not comp.desktop_app_read, "1.4 Desktop screen & app perception strictly default to OFF")
+
+	# 2. Identity & slot isolation + zero secret persistence
+	var fake_bot_1 := "11111111111111111111111111111111"
+	var fake_bot_2 := "22222222222222222222222222222222"
+	comp.select_bot(fake_bot_1)
+	comp._messages.append({"id": "m_clover_1", "who": "bot", "text": "麦麦专属对话", "timestamp_unix": 1700000001, "pending": false})
+	comp._seen_message_ids["m_clover_1"] = true
+	comp.set_allow_game_actions(true)
+	comp._save_resident_profile()
+
+	var clover_file: String = comp._storage_read_path_for("clover")
+	_assert(FileAccess.file_exists(clover_file), "1.5 Clover companion profile persisted inside slot_1 dir")
+	var raw_clover := FileAccess.get_file_as_string(clover_file)
+	_assert(raw_clover.find("cookie") < 0 and raw_clover.find("password") < 0, "1.6 Companion file never persists passwords or cookies")
+	var parsed_clover: Dictionary = JSON.parse_string(raw_clover) as Dictionary
+	var saved_perms: Dictionary = parsed_clover.get("permissions", {}) as Dictionary
+	_assert(not bool(saved_perms.get("desktop_screen_read", true)) and not bool(saved_perms.get("desktop_app_read", true)), "1.7 Persisted profile keeps desktop screen/app OFF")
+
+	# Switch identity to starter_uchi -> completely isolated
+	comp.login(comp.host_address, "test-only")
+	comp.set_bound_resident("starter_uchi")
+	_assert(comp.client._http_tasks.is_empty() and not comp.logging_in, "Switching residents cancels pending login requests")
+	_assert(not k.resident_gateway.is_companion_action_allowed("clover") and not k.resident_gateway.is_companion_observe_allowed("clover"), "Inactive resident is no longer shared with the companion")
+	_assert(comp.bound_resident_id == "starter_uchi", "1.8 Switched bound resident to starter_uchi")
+	_assert(comp.get_messages().is_empty(), "1.9 Partner resident does NOT see clover messages")
+	_assert(not comp.allow_game_actions, "1.10 Partner resident starts with its own default permissions")
+	comp.select_bot(fake_bot_2)
+	comp._messages.append({"id": "m_partner_1", "who": "bot", "text": "搭档专属对话", "timestamp_unix": 1700000002, "pending": false})
+	comp._save_resident_profile()
+
+	# Switch back to clover -> restores clover history & bot
+	comp.set_bound_resident("clover")
+	_assert(comp.selected_bot_id == fake_bot_1, "1.11 Switching back restores clover selected bot")
+	_assert(comp.get_messages().size() == 1 and String(comp.get_messages()[0].get("text", "")) == "麦麦专属对话", "1.12 Switching back restores clover isolated history")
+
+	# 3. Context snapshot & header stripping + non-blocking hero_life during island chat
+	var snap: Dictionary = ContextScript.build_snapshot(k, "clover")
+	_assert(String(snap.get("resident_name", "")) == "麦麦" and not String(snap.get("time", "")).is_empty(), "2.1 Context snapshot reads real resident name and time")
+	var wire := ContextScript.attach_context_to_wire_text("今天收获怎样？", snap)
+	_assert(wire.begins_with("[山谷实况]") and wire.ends_with("今天收获怎样？"), "2.2 Wire text includes compact [山谷实况] fact header")
+	_assert(ContextScript.strip_context_from_display_text(wire) == "今天收获怎样？", "2.3 Display stripper removes [山谷实况] cleanly")
+
+	# Open island chat modal -> world input blocked, hero_life NOT blocked!
+	k.ui_root.open_companion_chat()
+	await process_frame
+	_assert(k.ui_root.is_modal_open("companion_chat_modal"), "2.4 Island companion chat modal opens cleanly")
+	_assert(k.ui_root.is_input_blocked(), "2.5 Island companion chat blocks world click-through")
+	_assert(not k.ui_root.is_autonomy_blocked(), "2.6 Island companion chat does NOT block autonomy")
+	_assert(not k.hero_life.blocked(k), "2.7 hero_life continues unblocked while chatting on the island")
+	k.ui_root.companion_chat_modal.close_modal()
+	await process_frame
+
+	# 4. Gateway read-only auth vs. permission-gated companion lease & other-Agent respect
+	var gw: Variant = k.resident_gateway
+	var tok_res: Dictionary = gw.issue_credential("clover")
+	var tok: String = String(tok_res.get("token", ""))
+	_assert(bool(tok_res.get("ok", false)) and not tok.is_empty(), "3.1 Issued real gateway token for clover")
+
+	comp.set_allow_game_actions(false)
+	var ro_ctx: Dictionary = {"id": 9001}
+	var ro_auth: Dictionary = gw.dispatch_in_process(ro_ctx, "session.authenticate", {
+		"token": tok, "char_id": "clover", "acquire_lease": false, "client_kind": "maibot_companion",
+	})
+	_assert(bool(ro_auth.get("ok", false)) and String(ro_auth.get("lease_id", "")).is_empty() and bool(ro_auth.get("read_only_session", false)), "3.2 Read-only auth succeeds with empty lease_id")
+	_assert(not gw.is_resident_ai_online("clover"), "3.3 Read-only companion auth NEVER marks resident leased/online")
+	_assert(k.hero_life.local(k), "3.4 Read-only companion auth keeps hero_life strictly in local autonomous control")
+	var ro_obs: Dictionary = gw.dispatch_in_process(ro_ctx, "self.observe", {})
+	_assert(bool(ro_obs.get("ok", false)) and ro_obs.has("isle"), "3.5 Read-only companion can call self.observe")
+	var ro_scene: Dictionary = (ro_obs.get("isle", {}) as Dictionary).get("scene", {}) as Dictionary
+	_assert(ro_scene.get("activity") is Dictionary and (ro_scene.get("activity") as Dictionary).has("current") and ro_scene.get("activity_label") is String, "3.5b observe.isle.scene preserves structured activity Dict and exposes activity_label String")
+	var ro_act: Dictionary = gw.dispatch_in_process(ro_ctx, "action.submit", {"request_id": "ro_try", "epoch": gw.get_world_epoch(), "lease_id": "", "verb": "react", "args": {"reaction": "wave"}})
+	_assert(not bool(ro_act.get("ok", false)), "3.6 Read-only companion is blocked from action.submit")
+
+	var ro_ack: Dictionary = gw.dispatch_in_process(ro_ctx, "events.ack", {"cursor": 0})
+	_assert(not ro_ack.get("ok", false), "Read-only connections cannot acknowledge events for the resident")
+	comp.set_share_game_facts(false)
+	for method in ["self.observe", "events.read", "self.activity", "chat.history", "journal.personal"]:
+		var blocked: Dictionary = gw.dispatch_in_process(ro_ctx, method, {})
+		_assert(blocked.get("reason") == "companion_observe_not_authorized", "Revocation blocks existing connection: " + method)
+	comp.set_share_game_facts(true)
+
+	# Companion action auth rejected while allow_game_actions == false
+	var act_ctx: Dictionary = {"id": 9002}
+	var denied_auth: Dictionary = gw.dispatch_in_process(act_ctx, "session.authenticate", {
+		"token": tok, "char_id": "clover", "acquire_lease": true, "client_kind": "maibot_companion", "lease_ttl_ms": 15000,
+	})
+	_assert(not bool(denied_auth.get("ok", true)) and String(denied_auth.get("reason", "")) == "companion_action_not_authorized", "3.7 Gateway blocks companion lease when allow_game_actions is OFF")
+
+	# External Agent acquires lease -> read-only companion STILL works, companion action respects lease_held (no takeover!)
+	var ext_ctx: Dictionary = {"id": 9003}
+	var ext_auth: Dictionary = gw.dispatch_in_process(ext_ctx, "session.authenticate", {"token": tok, "char_id": "clover", "acquire_lease": true, "client_kind": "agent", "lease_ttl_ms": 30000})
+	_assert(bool(ext_auth.get("ok", false)), "3.8 Regular external Agent acquires clover lease")
+	comp.set_allow_game_actions(true)
+	var held_try: Dictionary = gw.dispatch_in_process(act_ctx, "session.authenticate", {
+		"token": tok, "char_id": "clover", "acquire_lease": true, "takeover": true, "client_kind": "maibot_companion", "lease_ttl_ms": 15000,
+	})
+	_assert(not bool(held_try.get("ok", true)) and String(held_try.get("reason", "")) == "lease_held", "3.9 Companion NEVER hijacks another Agent's lease even with takeover=true")
+	var ro_while_ext: Dictionary = gw.dispatch_in_process(ro_ctx, "self.observe", {})
+	_assert(bool(ro_while_ext.get("ok", false)), "3.10 Read-only observe succeeds while another Agent holds lease")
+
+	# Release external Agent -> companion acquires bounded lease (<=30s), revoking permission immediately drops it!
+	gw.dispatch_in_process(ext_ctx, "session.release", {"lease_id": String(ext_auth["lease_id"]), "reason": "done"})
+	var ok_comp_auth: Dictionary = gw.dispatch_in_process(act_ctx, "session.authenticate", {
+		"token": tok, "char_id": "clover", "acquire_lease": true, "client_kind": "maibot_companion", "lease_ttl_ms": 999999,
+	})
+	_assert(bool(ok_comp_auth.get("ok", false)) and int(ok_comp_auth.get("lease_ttl_ms", 0)) <= 30000, "3.11 Companion lease succeeds when authorized and clamps TTL <= 30s")
+	comp.set_allow_game_actions(false)
+	_assert(not gw.is_resident_ai_online("clover"), "3.12 Revoking allow_game_actions immediately drops active companion lease")
+
+	# 5. Seamless Island <-> Desktop Pet Mode chat continuity & right-click drawer
+	k.desktop_pet_mode.allow_headless_sim_for_test = true
+	var ent: Dictionary = k.enter_desktop_pet_mode()
+	_assert(bool(ent.get("ok", false)) and k.is_desktop_pet_active(), "4.1 Entered Desktop Pet Mode cleanly")
+	var compact_snap: Dictionary = k.desktop_pet_mode.get_debug_snapshot()
+	_assert(not bool(compact_snap.get("chat_open", true)), "4.2 Desktop Pet Mode starts with chat drawer collapsed")
+	k.desktop_pet_mode.open_chat_drawer()
+	await process_frame
+	var open_snap: Dictionary = k.desktop_pet_mode.get_debug_snapshot()
+	_assert(bool(open_snap.get("chat_open", false)) and int(open_snap.get("companion_message_count", 0)) == 1, "4.3 Desktop Pet chat drawer shares exact same conversation as Island")
+	_assert((open_snap.get("chat_rect", Rect2()) as Rect2).has_area(), "4.4 Desktop Pet chat drawer has valid geometry")
+
+	# Escape closes chat drawer first, NOT exiting Desktop Pet Mode immediately
+	var esc := InputEventKey.new()
+	esc.keycode = KEY_ESCAPE
+	esc.pressed = true
+	k.desktop_pet_mode._input(esc)
+	await process_frame
+	_assert(k.is_desktop_pet_active() and not k.desktop_pet_mode.is_chat_drawer_open(), "4.5 First Escape collapses desktop chat drawer while staying in Desktop Pet Mode")
+
+	# Click feedback records passive light_touch on gateway without breaking autonomy
+	var ev_before: int = int(gw.resident_events.get_latest_cursor("clover"))
+	var clk_res: Dictionary = k.desktop_pet_mode.trigger_desktop_click_feedback()
+	_assert(bool(clk_res.get("ok", false)), "4.6 Desktop click feedback still works")
+	var ev_after: int = int(gw.resident_events.get_latest_cursor("clover"))
+	_assert(ev_after > ev_before, "4.7 Desktop click records passive light_touch event on gateway")
+
+	# Second Escape exits Desktop Pet Mode back to Island
+	k.desktop_pet_mode._input(esc)
+	await process_frame
+	_assert(not k.is_desktop_pet_active(), "4.8 Second Escape returns cleanly to Island")
+
+	# 6. Low-intrusion proactive moment (dedup, cooldown, sleep suppression, zero fake user msg)
+	comp.proactive_cooldown_sec = 60.0
+	comp.proactive_after_chat_quiet_sec = 0.0
+	comp._last_proactive_sec = -999.0
+	comp._last_chat_activity_sec = -999.0
+	var msg_count_before: int = comp.get_messages().size()
+	k.villagers.life.record(k, "fish", "在海滩钓到一条红鲷鱼", {}, ["clover"])
+	comp._poll_real_island_moments()
+	_assert(comp.get_messages().size() == msg_count_before + 1, "5.1 Real island life event emits low-intrusion proactive moment")
+	var last_m: Dictionary = comp.get_messages()[comp.get_messages().size() - 1]
+	_assert(String(last_m.get("who", "")) == "moment", "5.2 Proactive moment is typed 'moment' (never faked as user 'me' message)")
+	# Cooldown suppresses immediate second moment
+	k.villagers.life.record(k, "harvest", "在果园摘了几个红苹果", {}, ["clover"])
+	comp._poll_real_island_moments()
+	_assert(comp.get_messages().size() == msg_count_before + 1, "5.3 Proactive cooldown suppresses rapid back-to-back moments")
+
+	# 7. Desktop perception consent, platform honesty & instant revocation (synthetic providers ONLY!)
+	comp.platform_caps_override = {
+		"platform": "macOS",
+		"screen_capture_supported": false,
+		"applications_supported": true,
+		"screen_capture_note": DesktopCapsScript.ERR_SCREEN_UNSUPPORTED,
+		"applications_note": "仅返回进程名",
+	}
+	var unsup_scr: Dictionary = comp.set_desktop_screen_read(true)
+	_assert(not bool(unsup_scr.get("ok", true)) and not comp.desktop_screen_read, "6.1 Unsupported screen capture rejects authorization truthfully")
+
+	comp.platform_caps_override["screen_capture_supported"] = true
+	var ok_scr: Dictionary = comp.set_desktop_screen_read(true)
+	var ok_app: Dictionary = comp.set_desktop_app_read(true)
+	_assert(bool(ok_scr.get("ok", false)) and comp.is_screen_read_authorized_for_active_target(), "6.2 Explicit screen consent binds to active (slot, resident, host, bot)")
+	_assert(bool(ok_app.get("ok", false)) and comp.is_app_read_authorized_for_active_target(), "6.3 Explicit app consent binds to active target")
+	comp.client.state = ClientScript.ConnState.READY
+	comp.client.connection_id = "old-test-connection"
+	comp.select_bot(fake_bot_2)
+	_assert(not comp.is_ready() and comp.client.connection_id.is_empty(), "Selecting a new Bot disconnects the previous Bot")
+	_assert(comp.get_messages().is_empty(), "Selecting a new Bot clears the previous conversation")
+	_assert(not comp.desktop_screen_read and not comp.desktop_app_read, "6.4 Switching Bot automatically revokes prior desktop permissions")
+	comp.select_bot(fake_bot_1)
+	comp.set_desktop_screen_read(true)
+	comp.set_desktop_app_read(true)
+	comp.revoke_all_desktop_permissions()
+	_assert(not comp.is_screen_read_authorized_for_active_target() and not comp.is_app_read_authorized_for_active_target(), "6.5 Instant revocation clears all desktop permissions")
+
+	# 8. Tri-res UI layout audits + zero HUD clutter
+	for sz in [Vector2(1320, 828), Vector2(800, 500), Vector2(540, 360)]:
+		var sm: Variant = k.ui_root.settings_modal
+		sm.size = sz
+		sm.open_modal("general")
+		var aud0: Dictionary = sm.get_layout_audit()
+		_assert(bool(aud0.get("ok", false)), "7.1 Settings Tab 0 layout clean at %s (%s)" % [str(sz), str(aud0.get("issues", []))])
+		sm.open_modal("maibot")
+		var aud1: Dictionary = sm.get_layout_audit()
+		_assert(bool(aud1.get("ok", false)), "7.2 Settings Tab 1 (麦麦接入) layout clean at %s (%s)" % [str(sz), str(aud1.get("issues", []))])
+		sm.close_modal()
+
+		var cm: Variant = k.ui_root.companion_chat_modal
+		cm.size = sz
+		cm.open_modal()
+		var audc: Dictionary = cm.get_layout_audit()
+		_assert(bool(audc.get("ok", false)), "7.3 Companion Chat modal layout clean at %s (%s)" % [str(sz), str(audc.get("issues", []))])
+		cm.close_modal()
+
+	_assert(IsleNookPhoneScript.APPS.size() == 15 and String(IsleNookPhoneScript.APPS[14].get("id", "")) == "desktop_pet", "7.4 NookPhone preserves 15 apps with desktop_pet at page 2 last slot")
+	_assert(k.ui_root.hud.get("_desktop_pet_rect") == null and k.ui_root.hud.get("_companion_chat_rect") == null, "7.5 Resting HUD adds zero companion/desktop-pet buttons")
+
+	# 9. Cross-slot isolation check (slot_2 must NOT see slot_1 messages or bot)
+	k.shutdown_kernel()
+	await process_frame
+	var k2: Node = await _boot_checked_in_kernel(game, "slot_2", "新麦麦")
+	_assert(k2.maibot_companion.get_messages().is_empty(), "8.1 Save slot_2 starts with isolated empty conversation")
+	_assert(k2.maibot_companion.selected_bot_id.is_empty(), "8.2 Save slot_2 does NOT inherit slot_1 selected bot")
+	k2.shutdown_kernel()
+	await process_frame
+
+	_cleanup_temp_dir(_temp_save_dir)
+	print("ISLE_MAIBOT_COMPANION_CHECK pass=%d fail=%d" % [_pass, _fail])
+	quit(0 if _fail == 0 else 1)

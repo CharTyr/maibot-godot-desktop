@@ -49,6 +49,7 @@ var _disk_dirty: bool = false
 var _disk_flush_scheduled: bool = false
 var _studio_teardown_token: int = 0
 var _persist_enabled: bool = true
+var _drain_scheduled: bool = false
 
 
 func _exit_tree() -> void:
@@ -67,8 +68,7 @@ func setup(p_db: IsleContentDBScript, p_catalog: ValleyCatalog) -> void:
 
 func mark_ready_lazy() -> void:
 	is_ready = true
-	if not _baking and not _bake_queue.is_empty():
-		_drain_bake_queue_async()
+	_schedule_drain()
 
 
 func _ensure_disk_cache_loaded() -> void:
@@ -210,6 +210,22 @@ func get_thumb(item_id: String, variant: String = "") -> Texture2D:
 
 func queue_bake_item(item_id: String, variant: String = "") -> void:
 	## Safe FIFO queue for on-demand UI slots, runtime UGC items & customized/rare variants.
+	_enqueue_bake(item_id, variant, false)
+
+
+func prewarm_thumb(item_id: String, variant: String = "") -> void:
+	## Priority UI request used by visible modal slots (shelf / catalog / ledger / DIY):
+	## - returns immediately when the tile is already baked or restored from the disk cache
+	## - otherwise FRONT-queues (or promotes) the request so on-screen slots bake first,
+	##   even while a long full-catalog bake is still running.
+	if db == null or item_id.is_empty():
+		return
+	if DisplayServer.get_name() == "headless":
+		return
+	_enqueue_bake(item_id, variant, true)
+
+
+func _enqueue_bake(item_id: String, variant: String, front: bool) -> void:
 	if db == null or item_id.is_empty():
 		return
 	var clean_v := variant.strip_edges()
@@ -224,11 +240,74 @@ func queue_bake_item(item_id: String, variant: String = "") -> void:
 		thumbnails_ready.emit()
 		return
 	if _queued_keys.has(key):
+		if front:
+			_promote_queued_key(key)
 		return
 	_queued_keys[key] = true
-	_bake_queue.append({"id": item_id, "variant": clean_v, "key": key})
-	if not _baking and is_ready:
-		_drain_bake_queue_async()
+	var req := {"id": item_id, "variant": clean_v, "key": key}
+	if front:
+		_bake_queue.push_front(req)
+	else:
+		_bake_queue.append(req)
+	_schedule_drain()
+
+
+func _promote_queued_key(key: String) -> void:
+	for i in range(_bake_queue.size()):
+		if String(_bake_queue[i].get("key", "")) == key:
+			if i > 0:
+				var req := _bake_queue[i]
+				_bake_queue.remove_at(i)
+				_bake_queue.push_front(req)
+			return
+
+
+func _schedule_drain() -> void:
+	## Starts the async baker on the next idle frame: queueing is normally triggered from inside a
+	## Control._draw() (get_thumb), so we never create SubViewport / model nodes mid-draw.
+	if _baking or _drain_scheduled or not is_ready or _bake_queue.is_empty():
+		return
+	_drain_scheduled = true
+	_begin_drain_deferred.call_deferred()
+
+
+func _begin_drain_deferred() -> void:
+	_drain_scheduled = false
+	if _baking or not is_inside_tree():
+		return
+	_drain_bake_queue_async()
+
+
+func _pop_micro_batch() -> Array[Dictionary]:
+	var batch: Array[Dictionary] = []
+	var restored_any := false
+	while batch.size() < MICRO_MAX_BATCH and not _bake_queue.is_empty():
+		var req := _bake_queue.pop_front() as Dictionary
+		var rk := String(req.get("key", ""))
+		_queued_keys.erase(rk)
+		if not rk.is_empty() and not textures.has(rk):
+			if _restore_from_disk_cache(rk) == null:
+				batch.append(req)
+			else:
+				restored_any = true
+	if restored_any:
+		thumbnails_ready.emit()
+	return batch
+
+
+func _drain_priority_batch_once() -> void:
+	## Bakes ONE micro-batch of on-demand UI requests without touching the _baking guard,
+	## so visible modal slots pop in immediately even while bake_all_async() is still running.
+	if _bake_queue.is_empty() or not is_inside_tree() or DisplayServer.get_name() == "headless":
+		return
+	var batch := _pop_micro_batch()
+	if batch.is_empty():
+		return
+	var cols := 4 if batch.size() >= 5 else (2 if batch.size() >= 2 else 1)
+	await _bake_grid_internal(batch, cols)
+	_schedule_disk_flush()
+	if is_inside_tree():
+		thumbnails_ready.emit()
 
 
 func _drain_bake_queue_async() -> void:
@@ -241,14 +320,7 @@ func _drain_bake_queue_async() -> void:
 	_baking = true
 	_studio_teardown_token += 1
 	while not _bake_queue.is_empty() and is_inside_tree():
-		var batch: Array[Dictionary] = []
-		while batch.size() < MICRO_MAX_BATCH and not _bake_queue.is_empty():
-			var req := _bake_queue.pop_front() as Dictionary
-			var rk := String(req.get("key", ""))
-			_queued_keys.erase(rk)
-			if not rk.is_empty() and not textures.has(rk):
-				if _restore_from_disk_cache(rk) == null:
-					batch.append(req)
+		var batch := _pop_micro_batch()
 		if not batch.is_empty():
 			var cols := 4 if batch.size() >= 5 else (2 if batch.size() >= 2 else 1)
 			await _bake_grid_internal(batch, cols)
@@ -260,6 +332,8 @@ func _drain_bake_queue_async() -> void:
 	if is_inside_tree():
 		thumbnails_ready.emit()
 		bake_idle.emit()
+	if not _bake_queue.is_empty():
+		_schedule_drain()
 
 
 func bake_variant_async(item_id: String, variant: String) -> void:
@@ -388,6 +462,8 @@ func bake_all_async() -> void:
 			batch.append({"id": iid, "variant": "", "key": iid})
 		offset = end_i
 		await _bake_grid_internal(batch, FULL_BATCH_COLS)
+		# Visible modal slots (prewarm_thumb) jump the queue between full-catalog chunks!
+		await _drain_priority_batch_once()
 	_baking = false
 	is_ready = true
 	_schedule_disk_flush()

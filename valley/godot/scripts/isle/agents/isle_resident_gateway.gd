@@ -493,6 +493,14 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 				sf_ids.append(String(sf["id"]))
 			ren_obs["style_families"] = sf_ids
 			isle_obs["renovation"] = ren_obs
+	if is_mgr_only and cid in ["clover", "starter_uchi"]:
+		var context := preload("res://scripts/isle/agents/isle_maibot_context.gd")
+		isle_obs.scene.place = context._describe_location(isle_kernel, cid)
+		isle_obs.scene["activity_label"] = context._describe_activity(isle_kernel, cid)
+		for slot in isle_obs.get("inventory", []):
+			if slot is Dictionary and slot.has("id"):
+				isle_obs.names[slot.id] = isle_kernel.db.get_item_name(slot.id)
+	isle_obs["companion_permissions"] = get_companion_permissions(cid)
 	base["isle"] = isle_obs
 	return base
 

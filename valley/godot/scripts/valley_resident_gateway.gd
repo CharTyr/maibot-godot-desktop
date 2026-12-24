@@ -31,6 +31,7 @@ const PORT_DISCOVERY_PATH: String = "user://resident_gateway_port.json"
 const MAX_RPC_BUFFER_BYTES: int = 1024 * 1024
 const MAX_OUTBOUND_BUFFER_BYTES: int = 4 * 1024 * 1024
 const DEFAULT_LEASE_TTL_MS: int = 60000
+const MAX_COMPANION_LEASE_TTL_MS: int = 30000
 const MIN_LEASE_TTL_MS: int = 400
 const MAX_LEASE_TTL_MS: int = 180000
 const WS_RECONNECT_BACKOFF_MS: int = 2500
@@ -114,8 +115,10 @@ var _token_hash_to_cid: Dictionary = {}
 var _cid_to_token_hash: Dictionary = {}
 var _credential_gen: Dictionary = {} # cid_lower -> int (monotonically increasing)
 
-# Active leases: cid_lower -> {lease_id, client_id, acquired_ms, expires_ms, ttl_ms, credential_gen}
+# Active leases: cid_lower -> {lease_id, client_id, acquired_ms, expires_ms, ttl_ms, credential_gen, client_kind}
 var _leases: Dictionary = {}
+# Per-resident companion bridge permissions (non-secret; actions strictly default OFF!)
+var _companion_permissions: Dictionary = {} # cid_lower -> {allow_observe, allow_game_actions, proactive_enabled}
 # Offline tracking: cid_lower -> {since_cursor, since_unix, last_reason, last_activity}
 var _offline_state: Dictionary = {}
 # Per-resident isolated deduplication receipts:
@@ -384,6 +387,7 @@ func reset_for_slot_change(new_slot: String = "") -> void:
 	_cid_to_token_hash.clear()
 	_credential_gen.clear()
 	_leases.clear()
+	_companion_permissions.clear()
 	_offline_state.clear()
 	_resident_receipts.clear()
 	_agent_queues.clear()
@@ -409,6 +413,7 @@ func export_state() -> Dictionary:
 		"world_epoch": get_world_epoch(),
 		"credential_gen": _credential_gen.duplicate(true),
 		"token_hashes": _cid_to_token_hash.duplicate(true),
+		"companion_permissions": _companion_permissions.duplicate(true),
 		"resident_receipts": _resident_receipts.duplicate(true),
 		"offline_state": _offline_state.duplicate(true),
 		"events": resident_events.export_state(),
@@ -435,6 +440,18 @@ func import_state(data: Dictionary) -> void:
 			if not cid_l2.is_empty() and h_s.length() == 64 and not _token_hash_to_cid.has(h_s):
 				_cid_to_token_hash[cid_l2] = h_s
 				_token_hash_to_cid[h_s] = cid_l2
+	_companion_permissions.clear()
+	if data.get("companion_permissions", null) is Dictionary:
+		for pk in (data["companion_permissions"] as Dictionary).keys():
+			var pcid := _norm_cid(String(pk))
+			var pv: Variant = (data["companion_permissions"] as Dictionary)[pk]
+			if not pcid.is_empty() and pv is Dictionary:
+				var pd := pv as Dictionary
+				_companion_permissions[pcid] = {
+					"allow_observe": bool(pd.get("allow_observe", true)),
+					"allow_game_actions": bool(pd.get("allow_game_actions", false)),
+					"proactive_enabled": bool(pd.get("proactive_enabled", true)),
+				}
 	_resident_receipts.clear()
 	if data.get("resident_receipts", null) is Dictionary:
 		for rk in (data["resident_receipts"] as Dictionary).keys():
@@ -517,6 +534,43 @@ func get_credential_gen(char_id: String) -> int:
 
 func has_credential(char_id: String) -> bool:
 	return _cid_to_token_hash.has(_norm_cid(char_id))
+
+
+func set_companion_permissions(char_id: String, perms: Dictionary) -> void:
+	var cid_l := _norm_cid(char_id)
+	if cid_l.is_empty():
+		return
+	var prev := get_companion_permissions(cid_l)
+	var next_p := {
+		"allow_observe": bool(perms.get("allow_observe", prev["allow_observe"])),
+		"allow_game_actions": bool(perms.get("allow_game_actions", prev["allow_game_actions"])),
+		"proactive_enabled": bool(perms.get("proactive_enabled", prev["proactive_enabled"])),
+	}
+	_companion_permissions[cid_l] = next_p
+	# Revoking companion actions immediately releases any active maibot_companion lease so autonomy resumes cleanly!
+	if not bool(next_p["allow_game_actions"]) and _leases.has(cid_l):
+		var cur_l: Dictionary = _leases[cid_l] as Dictionary
+		if String(cur_l.get("client_kind", "")) == "maibot_companion":
+			_drop_lease(cid_l, "companion_action_revoked")
+
+
+func get_companion_permissions(char_id: String) -> Dictionary:
+	var cid_l := _norm_cid(char_id)
+	if _companion_permissions.has(cid_l) and _companion_permissions[cid_l] is Dictionary:
+		return (_companion_permissions[cid_l] as Dictionary).duplicate(true)
+	return {
+		"allow_observe": true,
+		"allow_game_actions": false,
+		"proactive_enabled": true,
+	}
+
+
+func is_companion_observe_allowed(char_id: String) -> bool:
+	return bool(get_companion_permissions(char_id).get("allow_observe", true))
+
+
+func is_companion_action_allowed(char_id: String) -> bool:
+	return bool(get_companion_permissions(char_id).get("allow_game_actions", false))
 
 
 func save_local_token_fallback(char_id: String, token: String) -> bool:
@@ -1506,6 +1560,16 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary, now_ms:
 	if not bool(cross_chk.get("ok", false)):
 		return cross_chk
 
+	var observation := method in ["self.observe", "perceive", "self.activity", "events.read", "events.poll", "chat.history", "chat.list", "journal.personal", "journal.list"]
+	var companion := String(cd.get("client_kind", "")) == "maibot_companion"
+	if companion and (observation or method == "self.look") and not is_companion_observe_allowed(bound_cid):
+		return {"ok": false, "reason": "companion_observe_not_authorized"}
+	if bool(cd.get("read_only_session", false)):
+		if not observation or (method in ["chat.history", "chat.list"] and bool(params.get("mark_read", false))):
+			return {"ok": false, "reason": "read_only_session"}
+	if companion and method in ["action.submit", "action.cancel", "action.resume"] and not is_companion_action_allowed(bound_cid):
+		return {"ok": false, "reason": "companion_action_not_authorized"}
+
 	match method:
 		"session.heartbeat":
 			return _handle_heartbeat(cd, bound_cid, params, t_ms)
@@ -1581,6 +1645,10 @@ func _handle_authenticate(cd: Dictionary, params: Dictionary, now_ms: int) -> Di
 		return _param_error("lease_ttl_ms", "int")
 	if params.has("takeover") and params["takeover"] != null and not (params["takeover"] is bool):
 		return _param_error("takeover", "bool")
+	if params.has("acquire_lease") and params["acquire_lease"] != null and not (params["acquire_lease"] is bool):
+		return _param_error("acquire_lease", "bool")
+	if params.has("client_kind") and params["client_kind"] != null and typeof(params["client_kind"]) != TYPE_STRING:
+		return _param_error("client_kind", "string")
 
 	var tok := String(params["token"]).strip_edges()
 	var bound_cid := _resolve_token_cid(tok)
@@ -1591,17 +1659,62 @@ func _handle_authenticate(cd: Dictionary, params: Dictionary, now_ms: int) -> Di
 		if not claimed.is_empty() and claimed != bound_cid:
 			return {"ok": false, "reason": "identity_mismatch"}
 
+	var acquire_lease := bool(params.get("acquire_lease", true))
+	var client_kind := String(params.get("client_kind", "agent")).strip_edges().to_lower()
+	if client_kind.is_empty():
+		client_kind = "agent"
+	if not (client_kind in ["agent", "maibot_companion"]):
+		return _param_error("client_kind", "agent|maibot_companion")
+
+	if client_kind == "maibot_companion":
+		if not acquire_lease and not is_companion_observe_allowed(bound_cid):
+			return {"ok": false, "reason": "companion_observe_not_authorized", "char_id": bound_cid}
+		if acquire_lease and not is_companion_action_allowed(bound_cid):
+			return {"ok": false, "reason": "companion_action_not_authorized", "char_id": bound_cid}
+
+	var cur_gen := int(_credential_gen.get(bound_cid, 1))
+	# Read-only authentication: authenticates identity WITHOUT acquiring a lease or interrupting autonomy!
+	if not acquire_lease:
+		cd["authenticated"] = true
+		cd["char_id"] = bound_cid
+		cd["lease_id"] = ""
+		cd["credential_gen"] = cur_gen
+		cd["client_kind"] = client_kind
+		cd["read_only_session"] = true
+		return {
+			"ok": true,
+			"char_id": bound_cid,
+			"lease_id": "",
+			"lease_acquired": false,
+			"read_only_session": true,
+			"client_kind": client_kind,
+			"credential_gen": cur_gen,
+			"world_epoch": get_world_epoch(),
+			"cursor": resident_events.get_latest_cursor(bound_cid),
+		}
+
 	var takeover := bool(params.get("takeover", false))
 	var conn_id := int(cd.get("id", 0))
 	if _leases.has(bound_cid):
 		var cur_lease: Dictionary = _leases[bound_cid]
 		var rem_ms := int(cur_lease.get("expires_ms", 0)) - now_ms
 		if rem_ms > 0:
+			var holder_kind := String(cur_lease.get("client_kind", "agent"))
+			# Companion bridge NEVER hijacks an active external Agent's lease!
+			if client_kind == "maibot_companion" and holder_kind != "maibot_companion":
+				return {
+					"ok": false,
+					"reason": "lease_held",
+					"char_id": bound_cid,
+					"holder_kind": holder_kind,
+					"holder_lease_expires_in_ms": rem_ms,
+				}
 			if not takeover:
 				return {
 					"ok": false,
 					"reason": "lease_held",
 					"char_id": bound_cid,
+					"holder_kind": holder_kind,
 					"holder_lease_expires_in_ms": rem_ms,
 				}
 			# Takeover: bump credential_gen, disconnect all old sockets for this resident, drop old lease without snapping activity!
@@ -1609,9 +1722,11 @@ func _handle_authenticate(cd: Dictionary, params: Dictionary, now_ms: int) -> Di
 			_disconnect_clients_for(bound_cid, conn_id)
 			_drop_lease(bound_cid, "lease_takeover")
 
-	var ttl_ms := clampi(int(params.get("lease_ttl_ms", default_lease_ttl_ms)), MIN_LEASE_TTL_MS, MAX_LEASE_TTL_MS)
+	var max_ttl := MAX_COMPANION_LEASE_TTL_MS if client_kind == "maibot_companion" else MAX_LEASE_TTL_MS
+	var def_ttl := mini(default_lease_ttl_ms, max_ttl)
+	var ttl_ms := clampi(int(params.get("lease_ttl_ms", def_ttl)), MIN_LEASE_TTL_MS, max_ttl)
 	var offline_summary := _build_offline_summary(bound_cid)
-	var cur_gen := int(_credential_gen.get(bound_cid, 1))
+	cur_gen = int(_credential_gen.get(bound_cid, 1))
 	_lease_seq += 1
 	var lid := "lease_%s_%d" % [bound_cid, _lease_seq]
 	_leases[bound_cid] = {
@@ -1621,16 +1736,21 @@ func _handle_authenticate(cd: Dictionary, params: Dictionary, now_ms: int) -> Di
 		"expires_ms": now_ms + ttl_ms,
 		"ttl_ms": ttl_ms,
 		"credential_gen": cur_gen,
+		"client_kind": client_kind,
 	}
 	cd["authenticated"] = true
 	cd["char_id"] = bound_cid
 	cd["lease_id"] = lid
 	cd["credential_gen"] = cur_gen
+	cd["client_kind"] = client_kind
+	cd["read_only_session"] = false
 	lease_acquired.emit(bound_cid, lid)
 	return {
 		"ok": true,
 		"char_id": bound_cid,
 		"lease_id": lid,
+		"lease_acquired": true,
+		"client_kind": client_kind,
 		"credential_gen": cur_gen,
 		"world_epoch": get_world_epoch(),
 		"lease_ttl_ms": ttl_ms,

@@ -94,6 +94,7 @@ var _pair_social_cds: Dictionary = {} # "cid_a|cid_b" -> remaining_sec
 var _greet_cds: Dictionary = {} # cid -> remaining_sec
 var on_greet_player: Callable = Callable()
 var on_duo_game_player: Callable = Callable()
+var on_life_event: Callable = Callable()
 var _cached_nav: IsleTileNavScript = null
 var _bound_nav: IsleTileNavScript = null
 var _npc_passing: Dictionary = {} # cid -> ResidentPassing
@@ -502,6 +503,26 @@ static func _cabin_activity_for(room_id: String, clock_hour: int) -> Dictionary:
 	return {"id": "cabin_duty", "label": "搭档小屋 · 一楼前厅", "short": "搭档小屋", "bubble": "sparkle"}
 
 
+func _emit_life_event(cid: String, kind: String, summary: String, details: Dictionary = {}, participants: Array = [], cooldown_s: float = 180.0) -> void:
+	if summary.is_empty() or not on_life_event.is_valid():
+		return
+	var parts: Array = participants if not participants.is_empty() else [cid]
+	on_life_event.call(cid, kind, summary, details, parts, cooldown_s)
+
+
+func _resolve_seat_display_name(spid: String, tile_map: IsleTileMapScript) -> String:
+	if spid == "plaza_garden_bench":
+		return "长椅"
+	if tile_map != null and tile_map.placements.has(spid):
+		var bp: Dictionary = tile_map.placements[spid] as Dictionary
+		var iid := String(bp.get("item_id", ""))
+		if _bound_db != null and not iid.is_empty() and _bound_db.has_method("get_item_name"):
+			var nm := String(_bound_db.call("get_item_name", iid)).strip_edges()
+			if not nm.is_empty():
+				return nm
+	return "椅子"
+
+
 func place_partner_in_cabin(
 	vid: String,
 	villagers: Variant,
@@ -509,7 +530,8 @@ func place_partner_in_cabin(
 	world_props: Variant = null,
 	day_key: int = 0,
 	clock_hour: int = 10,
-	room_override: String = ""
+	room_override: String = "",
+	record_event: bool = true
 ) -> void:
 	var cid := vid.strip_edges().to_lower()
 	if villagers == null or tile_map == null or bool(villagers.get("cabin_pending")):
@@ -538,6 +560,9 @@ func place_partner_in_cabin(
 		target_room = "main"
 	var phase := "sleep" if (target_room == "upstairs" and is_partner_sleep_hours(clock_hour)) else ("relax" if target_room == "upstairs" else "duty")
 	var prev: Dictionary = plans.get(cid, {}) as Dictionary
+	var prev_mode := String(prev.get("mode", ""))
+	var prev_room := String(prev.get("cabin_room", ""))
+	var prev_phase := String(prev.get("cabin_phase", ""))
 	plans[cid] = {
 		"day_key": day_key,
 		"slot_hour": clock_hour,
@@ -562,6 +587,13 @@ func place_partner_in_cabin(
 		"weather_prop": String(prev.get("weather_prop", "")),
 		"replan_seq": int(prev.get("replan_seq", 0)) + 1,
 	}
+	if record_event and cid == "starter_uchi" and (prev_mode != "in_cabin" or prev_room != target_room or prev_phase != phase):
+		if target_room == "upstairs":
+			var kind_c := "sleep" if phase == "sleep" else "rest"
+			var sum_c := "回小屋二楼睡下了" if phase == "sleep" else "回小屋二楼歇了会儿"
+			_emit_life_event(cid, kind_c, sum_c, {"room": "upstairs", "phase": phase}, [cid], 240.0)
+		else:
+			_emit_life_event(cid, "shop", "回到小屋照看店面", {"room": "main", "phase": phase}, [cid], 240.0)
 
 
 var _cabin_duty_defer_rem: Dictionary = {} # cid -> remaining_sec (sim delta, never wall-clock!)
@@ -603,7 +635,7 @@ func sync_partner_schedule_on_boot_or_jump(
 	clear_cabin_duty_defer(cid)
 	var target_room := get_partner_target_cabin_room(clock_hour)
 	if not target_room.is_empty():
-		place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour, target_room)
+		place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour, target_room, false)
 	elif is_partner_in_cabin(cid):
 		emerge_partner_from_cabin(cid, world_props, 0.0)
 
@@ -1509,20 +1541,33 @@ func _decrement_cooldowns(delta: float) -> void:
 
 
 func pause_for_conversation(cid: String, actor: ValleyResidentActor, speaker: ValleyResidentActor) -> void:
-	if get_owner(cid) != "autonomy" or not plans.has(cid) or not is_instance_valid(actor):
+	if not is_instance_valid(actor):
+		return
+	if actor.is_seated_or_seating():
+		if is_instance_valid(speaker):
+			actor.look_at_curiosity(speaker.current_anchor_pos + Vector3(0.0, 1.35, 0.0), 6.0, true)
+		if plans.has(cid):
+			var sp: Dictionary = plans[cid]
+			sp["seat_timer"] = maxf(16.0, float(sp.get("seat_timer", 0.0)))
+			sp["wish_timer"] = maxf(14.0, float(sp.get("wish_timer", 0.0)))
+		return
+	if get_owner(cid) != "autonomy" or not plans.has(cid):
 		return
 	var plan: Dictionary = plans[cid]
 	var cur_m := String(plan.get("mode", ""))
-	if cur_m not in ["walk", "walk_to_cabin", "idle", "social"]:
+	if cur_m in ["seated", "sit", "sleep", "in_cabin"]:
 		return
+	if cur_m == "walk_to_seat":
+		_release_seat_booking_for(cid, false)
 	actor.end_driven_control()
-	actor.face_towards_world_pos(speaker.current_anchor_pos, 4.0)
+	if is_instance_valid(speaker):
+		actor.face_towards_world_pos(speaker.current_anchor_pos, 4.0)
 	if cur_m == "walk_to_cabin":
 		plan["resume_mode"] = "walk_to_cabin"
 		plan["path_dirty"] = true
 	plan.mode = "social"
 	plan.social_timer = 8.0 if cur_m == "walk_to_cabin" else 12.0
-	plan.wish_timer = maxf(14.0, plan.get("wish_timer", 0.0))
+	plan.wish_timer = maxf(14.0, float(plan.get("wish_timer", 0.0)))
 	_greet_cds[cid] = 45.0
 
 
@@ -1617,6 +1662,11 @@ func tick(
 					p["activity"] = _cabin_activity_for(desired_room, clock_hour)
 					if cur_c_room != desired_room:
 						p["cabin_stint_s"] = 0.0
+					if cid == "starter_uchi":
+						if desired_room == "upstairs":
+							_emit_life_event(cid, "sleep" if desired_phase == "sleep" else "rest", "上二楼睡下了" if desired_phase == "sleep" else "上二楼歇了会儿", {"room": "upstairs", "phase": desired_phase}, [cid], 240.0)
+						else:
+							_emit_life_event(cid, "shop", "下楼照看店面了", {"room": "main", "phase": desired_phase}, [cid], 240.0)
 				if desired_room == "main" and delta <= 0.5:
 					var stint_s := float(p.get("cabin_stint_s", 0.0)) + delta
 					p["cabin_stint_s"] = stint_s
@@ -1628,6 +1678,8 @@ func tick(
 						p = plans[cid] as Dictionary
 						actor.play_tool_action("stretch_yawn")
 						actor.show_pixel_bubble("coffee", "", 2.6)
+						if cid == "starter_uchi":
+							_emit_life_event(cid, "stroll", "走出小屋到户外透了透气", {"from_cabin": true}, [cid], 240.0)
 						mode = String(p.get("mode", "idle"))
 					else:
 						actor.visible = false
@@ -1985,9 +2037,16 @@ func tick(
 					p["seat_prop"] = cozy_p
 					p["seat_timer"] = srng.randf_range(22.0, 36.0) if co_now else srng.randf_range(14.0, 25.0)
 					p["seat_micro_cd"] = 2.2 if co_now else 4.5
+					if cid == "starter_uchi":
+						var spid_log := String(p.get("seat_pid", ""))
+						var seat_nm := _resolve_seat_display_name(spid_log, tile_map)
+						if co_now:
+							_emit_life_event(cid, "sit", "和{player}一起坐在%s上待了会儿" % seat_nm, {"seat_pid": spid_log, "co_sit": true}, ["clover", cid], 90.0)
+						else:
+							_emit_life_event(cid, "sit", "在%s上坐了会儿" % seat_nm, {"seat_pid": spid_log}, [cid], 180.0)
 				elif mode == "walk_to_cabin":
 					if is_partner_mgr and is_partner_cabin_hours(clock_hour):
-						place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
+						place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour, "", true)
 						continue
 					else:
 						actor.face_towards_world_pos(actor.current_anchor_pos + Vector3(0.0, 0.0, 2.0), 3.0)
@@ -2007,11 +2066,15 @@ func tick(
 							actor.look_at_curiosity(g_face + Vector3(0.0, 0.25, 0.0), 3.0, true)
 						actor.play_tool_action("interact_touch", g_face)
 						actor.show_pixel_bubble("flower", "", 2.4)
+						if cid == "starter_uchi":
+							_emit_life_event(cid, "water", "去照料了院子里的花草", {"activity": act_id_a}, [cid], 240.0)
 					elif act_id_a == "diy_tinker":
 						if g_face.is_finite():
 							actor.look_at_curiosity(g_face + Vector3(0.0, 0.85, 0.0), 3.0, false)
 						actor.play_tool_action("chin_think_eureka", g_face)
 						actor.show_pixel_bubble("lamp", "", 2.4)
+						if cid == "starter_uchi":
+							_emit_life_event(cid, "craft", "在工作台旁琢磨了会儿木工", {"activity": act_id_a}, [cid], 240.0)
 					elif act_id_a == "bulletin_read":
 						if g_face.is_finite():
 							actor.look_at_curiosity(g_face + Vector3(0.0, 1.05, 0.0), 3.0, false)
@@ -2024,17 +2087,26 @@ func tick(
 						if g_face.is_finite():
 							actor.look_at_curiosity(g_face, 3.4, false)
 						actor.show_pixel_bubble("fish", "", 2.4)
+						if cid == "starter_uchi":
+							_emit_life_event(cid, "view", "去水边看了会儿鱼影", {"activity": act_id_a}, [cid], 240.0)
 					elif act_id_a == "campfire_warm":
 						var cf_p: Vector3 = p.get("campfire_pos", Vector3.INF) as Vector3
 						if cf_p.is_finite():
 							actor.face_towards_world_pos(cf_p, 4.5)
 							actor.play_tool_action("warm_hands", cf_p)
 							actor.show_pixel_bubble("fire", "", 2.5)
+						if cid == "starter_uchi":
+							_emit_life_event(cid, "rest", "在篝火旁暖了暖手", {"activity": act_id_a}, [cid], 240.0)
 					elif act_id_a == "hum_tune":
 						actor.play_tool_action("hum_sway")
 					elif act_id_a == "gaze_sky":
 						actor.play_tool_action("sky_gaze_wish")
 						actor.show_pixel_bubble("star" if (clock_hour >= 19 or clock_hour < 6) else "sun", "", 2.4)
+						if cid == "starter_uchi":
+							var sky_s := "仰头看了会儿夜空" if (clock_hour >= 19 or clock_hour < 6) else "抬头望了会儿天空"
+							_emit_life_event(cid, "view", sky_s, {"activity": act_id_a}, [cid], 240.0)
+					elif act_id_a == "stroll_plaza" and cid == "starter_uchi":
+						_emit_life_event(cid, "stroll", "在广场附近散了会儿步", {"activity": act_id_a}, [cid], 240.0)
 			plans[cid] = p
 			continue
 

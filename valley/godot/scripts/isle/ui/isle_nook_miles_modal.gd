@@ -1238,8 +1238,8 @@ func _draw_pegboard_clipped(f: Font, w: float, h: float) -> void:
 		var pill_w := minf(cw - 12.0, 92.0)
 		var pill_r := Rect2(roundf(cr.position.x + (cw - pill_w) * 0.5), roundf(cr.end.y - 20.0), pill_w, 16.0)
 		if done:
-			M._draw_round_box(_left_clip, pill_r, Color("#FCECE9"), Color("#C84B3E"), 1, 4)
-			M.draw_text(_left_clip, f, Vector2(pill_r.position.x, M.text_baseline_y(pill_r.position.y, 16.0, 12)), "已收入", HORIZONTAL_ALIGNMENT_CENTER, pill_w, 12, Color("#C84B3E"))
+			M._draw_round_box(_left_clip, pill_r, Color("#EDF6EE"), Color("#A9D2B2"), 1, 4)
+			M.draw_text(_left_clip, f, Vector2(pill_r.position.x, M.text_baseline_y(pill_r.position.y, 16.0, 12)), "已收入", HORIZONTAL_ALIGNMENT_CENTER, pill_w, 12, M.COL_ACCENT_TEXT)
 		else:
 			M._draw_round_box(_left_clip, pill_r, Color("#3A3631"), Color("#26231F"), 1, 4)
 			var p_col := M.COL_ON if cur_miles >= cost else Color("#CFC7B8")
@@ -1525,6 +1525,29 @@ func _draw_right_stamp_inspector(f: Font, inner: Rect2) -> void:
 		M.draw_text(self, f, Vector2(bot_r.position.x, M.text_baseline_y(bot_r.position.y, bot_r.size.y, 12)), status_s, HORIZONTAL_ALIGNMENT_CENTER, cw, 12, M.COL_SCREEN_DIM)
 
 
+func _offer_unlocked_next_step(o: Dictionary) -> String:
+	var kind := String(o.get("kind", ""))
+	match kind:
+		"cooking_unlock":
+			return "在料理灶台制作"
+		"pocket_upgrade":
+			return "口袋已扩容"
+		"reaction_pack":
+			return "在动作轮盘使用"
+		"recipe", "recipe_pack":
+			return "在工作台查看制作"
+		"terraform_permit", "terraform_permit_pack":
+			return "在岛屿改造中使用"
+	var oid := String(o.get("id", ""))
+	if oid.find("chef") >= 0 or oid.find("cook") >= 0:
+		return "在料理灶台制作"
+	if oid.find("pocket") >= 0:
+		return "口袋已扩容"
+	if oid.find("diy") >= 0 or oid.find("recipe") >= 0:
+		return "在工作台查看制作"
+	return "已永久解锁生效"
+
+
 func _draw_right_redeem_counter(f: Font, inner: Rect2) -> void:
 	M.draw_cozy_card(self, inner, Color("#FFFDF7"), Color("#C9BEA7"), Color("#DFD5BF"), 2.5)
 	var offers := _get_visible_offers()
@@ -1570,12 +1593,18 @@ func _draw_right_redeem_counter(f: Font, inner: Rect2) -> void:
 	var info_r := Rect2(cx, info_y, cw, 44.0)
 	if info_r.end.y < inner.end.y - 40.0:
 		M._draw_round_box(self, info_r, Color("#F5EFE0"), Color("#DDD3BE"), 1, 7)
-		M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "所需印记", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "%s 印记" % IsleWalletScript.format_number(cost), HORIZONTAL_ALIGNMENT_RIGHT, cw - 16.0, 12, M.COL_INK_DEEP)
-		var rem_lbl := "兑后剩余" if cur_m >= cost else "目前还差"
-		var rem_col := Color("#246E44") if cur_m >= cost else Color("#C84B3E")
-		M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 34.0), rem_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 34.0), "%s 印记" % IsleWalletScript.format_number(absi(cur_m - cost)), HORIZONTAL_ALIGNMENT_RIGHT, cw - 16.0, 12, rem_col)
+		if done:
+			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "当前状态", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "已永久解锁", HORIZONTAL_ALIGNMENT_RIGHT, cw - 16.0, 12, Color("#246E44"))
+			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 34.0), "下一步", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 34.0), M.fit_text_px(_offer_unlocked_next_step(sel), cw - 68.0, 12), HORIZONTAL_ALIGNMENT_RIGHT, cw - 16.0, 12, M.COL_INK_DEEP)
+		else:
+			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "所需印记", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "%s 印记" % IsleWalletScript.format_number(cost), HORIZONTAL_ALIGNMENT_RIGHT, cw - 16.0, 12, M.COL_INK_DEEP)
+			var rem_lbl := "兑后剩余" if cur_m >= cost else "目前还差"
+			var rem_col := Color("#246E44") if cur_m >= cost else Color("#C84B3E")
+			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 34.0), rem_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 34.0), "%s 印记" % IsleWalletScript.format_number(absi(cur_m - cost)), HORIZONTAL_ALIGNMENT_RIGHT, cw - 16.0, 12, rem_col)
 
 	var buy_r := Rect2(cx, inner.end.y - 34.0, cw, 26.0)
 	if done:

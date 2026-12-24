@@ -14,6 +14,9 @@ const ICONS := {
 	"plant": "leaf", "read": "book", "sit": "sofa", "place_item": "sofa",
 	"wear_design": "sparkle", "renovation_draft": "hammer", "renovation_contribute": "coin",
 	"stroll": "leaf", "view": "sun", "shop": "shop",
+	# MV-16: memorable first catches & Mystery Tours (all names verified in isle_pixel_icon_atlas / millennium theme)
+	"bug": "butterfly", "sea": "snorkel", "tour": "plane",
+	"life_marks": "stamp", "focus": "heart",
 }
 const SCOPE_MODES: Array[String] = ["clover", "starter_uchi", "all"]
 const SCOPE_LABELS := {"clover": "主角", "starter_uchi": "搭档", "all": "全部"}

@@ -26,6 +26,7 @@ var follow_offset: Vector3 = Vector3(0.0, 1.15, 0.25)
 
 # Free-camera state (RimWorld style: free roaming by default, optional recenter/follow)
 var follow_actor: bool = false
+var desktop_pet_paused: bool = false
 var desired_target_pos: Vector3 = Vector3.ZERO
 var locked_target_pos: Vector3 = Vector3.ZERO
 var current_cam_acre: Vector2i = Vector2i(-1, -1)
@@ -460,10 +461,11 @@ func _target_for_actor() -> Vector3:
 			var need_z := maxf(0.0, ((span_h_m - vis_h_m) / pitch_sin) * 0.5)
 			var half_bw := maxf(1.0, follow_bounds_rect.size.x * 0.5)
 			var half_bz := maxf(1.0, follow_bounds_rect.size.y * 0.5)
-			var wx := 0.12 if need_x <= 0.08 else clampf((need_x + 0.55) / half_bw, 0.42, 1.0)
-			var wz := 0.12 if need_z <= 0.08 else clampf((need_z + 0.45) / half_bz, 0.38, 1.0)
-			anchor.x *= wx
-			anchor.z = (target_actor.current_anchor_pos.z * wz) + 0.15
+			var room_c := follow_bounds_rect.get_center()
+			var wx := lerpf(0.12, clampf((need_x + 0.55) / half_bw, 0.42, 1.0), smoothstep(0.0, 0.25, need_x))
+			var wz := lerpf(0.12, clampf((need_z + 0.45) / half_bz, 0.38, 1.0), smoothstep(0.0, 0.25, need_z))
+			anchor.x = room_c.x + (target_actor.current_anchor_pos.x - room_c.x) * wx
+			anchor.z = room_c.y + (target_actor.current_anchor_pos.z - room_c.y) * wz + 0.15
 		return _clamp_camera_target(anchor)
 	return _clamp_camera_target(target_actor.current_anchor_pos + follow_offset)
 
@@ -511,8 +513,19 @@ func _clamp_camera_target(p: Vector3) -> Vector3:
 	return out
 
 
+func resume_from_desktop_pet() -> void:
+	desktop_pet_paused = false
+	_last_base_pixel_scale = -1
+	_last_shop_win_w = -1
+	_last_indoor_win_sz = Vector2i(-1, -1)
+	_last_synced_yaw_deg = -999.0
+	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
+	_sync_zoom_scale_from_step()
+	_push_to_game(true, 0.016)
+
+
 func _process(delta: float) -> void:
-	if game == null:
+	if game == null or desktop_pet_paused:
 		return
 	delta = minf(maxf(0.0, delta), 0.1)
 	if not is_mouse_peeking and absf(drag_yaw_offset_deg) > 0.005:

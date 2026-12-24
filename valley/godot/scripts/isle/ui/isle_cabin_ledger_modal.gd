@@ -68,6 +68,7 @@ func _ready() -> void:
 		if is_open:
 			_layout_dirty = true
 			_compute_layout()
+			_request_visible_thumbs()
 			queue_redraw()
 	)
 
@@ -99,6 +100,63 @@ static func _calc_pag_rects(r: Rect2, total_pages: int, compact: bool) -> Dictio
 	}
 
 
+func _exit_tree() -> void:
+	if thumb_baker != null and is_instance_valid(thumb_baker) and thumb_baker.has_signal("thumbnails_ready"):
+		if thumb_baker.is_connected("thumbnails_ready", _on_thumbnails_ready):
+			thumb_baker.disconnect("thumbnails_ready", _on_thumbnails_ready)
+
+
+func _bind_thumb_signal() -> void:
+	if thumb_baker == null or not is_instance_valid(thumb_baker) or not thumb_baker.has_signal("thumbnails_ready"):
+		return
+	if not thumb_baker.is_connected("thumbnails_ready", _on_thumbnails_ready):
+		thumb_baker.connect("thumbnails_ready", _on_thumbnails_ready)
+
+
+func _on_thumbnails_ready(_stats: Variant = null) -> void:
+	## MV-20: a queued thumbnail finished baking -> repaint the open ledger page immediately.
+	if is_open and visible:
+		queue_redraw()
+
+
+func _request_thumb(item_id: String, variant: String = "") -> void:
+	if item_id.is_empty() or thumb_baker == null or not is_instance_valid(thumb_baker):
+		return
+	if thumb_baker.has_method("prewarm_thumb"):
+		thumb_baker.call("prewarm_thumb", item_id, variant)
+	elif thumb_baker.has_method("queue_bake_item"):
+		thumb_baker.call("queue_bake_item", item_id, variant)
+
+
+func _request_visible_thumbs() -> void:
+	_bind_thumb_signal()
+	_prewarm_visible_thumbs.call_deferred()
+
+
+func _prewarm_visible_thumbs() -> void:
+	## MV-20: front-queue the thumbnails of the currently visible tab page (sell / catalog / ledger).
+	if not is_open or not visible or thumb_baker == null or not is_instance_valid(thumb_baker):
+		return
+	_bind_thumb_signal()
+	for cd in _card_rects:
+		var en := cd["entry"] as Dictionary
+		_request_thumb(String(en.get("id", "")))
+
+
+func _draw_thumb_placeholder(r: Rect2) -> void:
+	## MV-20: soft recessed Millennium loading badge instead of a blank empty square while baking.
+	if r.size.x < 8.0 or r.size.y < 8.0:
+		return
+	var s := floorf(minf(r.size.x, r.size.y))
+	var box := Rect2(roundf(r.position.x + (r.size.x - s) * 0.5), roundf(r.position.y + (r.size.y - s) * 0.5), s, s)
+	M._draw_round_box(self, box, Color("#EAE3D3"), Color("#D3CEC0"), 1, 5)
+	var c := box.get_center()
+	if s >= 20.0:
+		M.draw_pixel_ring(self, c, maxf(4.0, floorf(s * 0.2)), 2.0, Color("#DDD5C4"), Color("#BDB39C"))
+	var d := maxf(2.0, floorf(s * 0.12))
+	draw_rect(Rect2(roundf(c.x - d * 0.5), roundf(c.y - d * 0.5), d, d), Color("#A89E87"), true)
+
+
 func setup(p_db: IsleContentDBScript, p_baker: Variant = null) -> void:
 	db = p_db
 	thumb_baker = p_baker
@@ -126,6 +184,7 @@ func open_modal(initial_tab: String, data: Dictionary, callbacks: Dictionary = {
 	_compute_layout()
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
+	_request_visible_thumbs()
 	queue_redraw()
 
 
@@ -142,6 +201,7 @@ func refresh_data(data: Dictionary) -> void:
 	_apply_data(data)
 	_layout_dirty = true
 	_compute_layout()
+	_request_visible_thumbs()
 	queue_redraw()
 
 
@@ -155,7 +215,8 @@ func _apply_data(data: Dictionary) -> void:
 				sell_entries.append(x as Dictionary)
 	var valid_slots: Dictionary = {}
 	for en in sell_entries:
-		valid_slots[int(en.get("slot", -1))] = true
+		if not bool(en.get("locked", false)):
+			valid_slots[int(en.get("slot", -1))] = true
 	for k_sl in _selected_sell_slots.keys():
 		if not valid_slots.has(k_sl):
 			_selected_sell_slots.erase(k_sl)
@@ -195,11 +256,21 @@ func close_modal() -> void:
 	)
 
 
+func _count_unlocked_sell_entries() -> int:
+	var n := 0
+	for en in sell_entries:
+		if not bool(en.get("locked", false)):
+			n += 1
+	return n
+
+
 func _selected_sell_payout() -> Dictionary:
 	var total := 0
 	var units := 0
 	var picked: Array[Dictionary] = []
 	for en in sell_entries:
+		if bool(en.get("locked", false)):
+			continue
 		if _selected_sell_slots.has(int(en.get("slot", -1))):
 			picked.append(en)
 			total += int(en.get("price", 0))
@@ -335,6 +406,7 @@ func _gui_input(event: InputEvent) -> void:
 				_page -= 1
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				_compute_layout()
+				_request_visible_thumbs()
 				queue_redraw()
 			accept_event()
 			return
@@ -343,6 +415,7 @@ func _gui_input(event: InputEvent) -> void:
 				_page += 1
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				_compute_layout()
+				_request_visible_thumbs()
 				queue_redraw()
 			accept_event()
 			return
@@ -371,6 +444,7 @@ func _gui_input(event: InputEvent) -> void:
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					_layout_dirty = true
 					_compute_layout()
+					_request_visible_thumbs()
 					queue_redraw()
 				accept_event()
 				return
@@ -380,6 +454,7 @@ func _gui_input(event: InputEvent) -> void:
 			_page -= 1
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			_compute_layout()
+			_request_visible_thumbs()
 			queue_redraw()
 			accept_event()
 			return
@@ -387,6 +462,7 @@ func _gui_input(event: InputEvent) -> void:
 			_page += 1
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			_compute_layout()
+			_request_visible_thumbs()
 			queue_redraw()
 			accept_event()
 			return
@@ -394,6 +470,11 @@ func _gui_input(event: InputEvent) -> void:
 			for cd in _card_rects:
 				if (cd["rect"] as Rect2).has_point(mp):
 					var en := cd["entry"] as Dictionary
+					if bool(en.get("locked", false)):
+						ValleyPocketUiTheme.play_sfx("deny", self)
+						set_feedback(false, "已锁定，请先在口袋解锁")
+						accept_event()
+						return
 					var sl := int(en.get("slot", -1))
 					if _selected_sell_slots.has(sl):
 						_selected_sell_slots.erase(sl)
@@ -404,11 +485,18 @@ func _gui_input(event: InputEvent) -> void:
 					accept_event()
 					return
 			if _aux_btn_rect.has_area() and _aux_btn_rect.has_point(mp):
-				if _selected_sell_slots.size() >= sell_entries.size():
+				var unlocked_n := _count_unlocked_sell_entries()
+				if unlocked_n <= 0:
+					ValleyPocketUiTheme.play_sfx("deny", self)
+					set_feedback(false, "可售物品均已锁定")
+					accept_event()
+					return
+				if _selected_sell_slots.size() >= unlocked_n:
 					_selected_sell_slots.clear()
 				else:
 					for en in sell_entries:
-						_selected_sell_slots[int(en.get("slot", -1))] = true
+						if not bool(en.get("locked", false)):
+							_selected_sell_slots[int(en.get("slot", -1))] = true
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 				accept_event()
@@ -517,6 +605,8 @@ func _draw() -> void:
 				var icon_box := Rect2(r.position.x + 4.0, r.position.y + 3.0, r.size.y - 6.0, r.size.y - 6.0)
 				if th != null:
 					M.draw_pixel_thumb(self, th, icon_box)
+				else:
+					_draw_thumb_placeholder(icon_box)
 				var ix := icon_box.end.x + 5.0
 				var iw := maxf(24.0, r.end.x - ix - 6.0)
 				var nm := db.get_item_name(iid) if db != null else iid
@@ -542,21 +632,38 @@ func _draw() -> void:
 				var iid := String(en.get("id", ""))
 				var sl := int(en.get("slot", -1))
 				var qty := int((en.get("item", {}) as Dictionary).get("qty", 1))
-				var is_sel := _selected_sell_slots.has(sl)
+				var is_locked := bool(en.get("locked", false))
+				var is_sel := (not is_locked) and _selected_sell_slots.has(sl)
 				var ck := "card_%d" % ci
-				var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
-				if is_sel:
+				var cf := M.draw_keycap(self, r, "locked" if is_locked else ("mint" if is_sel else "normal"), (not is_locked) and _kstate.is_pressed(ck), (not is_locked) and _kstate.is_hovered(ck))
+				if is_locked:
+					M._draw_round_box(self, cf.grow(-0.5), Color(0.95, 0.77, 0.30, 0.14), Color("#C98E2B"), 1, 5)
+				elif is_sel:
 					M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 					M.draw_led(self, Vector2(cf.end.x - 10.0, cf.position.y + 4.0), true)
 				var th: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 				var th_r := Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(24.0, cf.size.y - 30.0))
 				if th != null:
-					M.draw_pixel_thumb(self, th, th_r)
+					M.draw_pixel_thumb(self, th, th_r, Color(1.0, 1.0, 1.0, 0.45) if is_locked else Color.WHITE)
+				else:
+					_draw_thumb_placeholder(th_r)
+				if is_locked:
+					var lbx := roundf(cf.end.x - 15.0)
+					var lby := roundf(cf.position.y + 2.0)
+					M._draw_round_box(self, Rect2(lbx, lby, 14.0, 14.0), Color("#FDF2CF"), Color("#9E6E22"), 1, 4)
+					var l_ic := M.get_duotone_icon("lock", 12, false)
+					if l_ic != null:
+						draw_texture(l_ic, Vector2(lbx + 1.0, lby + 1.0))
 				if qty > 1:
-					M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.position.y + 12.0), "×%d" % qty, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
+					M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.position.y + 12.0), "×%d" % qty, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_SCREEN_DIM if is_locked else M.COL_INK_DEEP)
 				var nm := db.get_item_name(iid) if db != null else iid
-				M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 16.0), M.fit_text_px(nm, cf.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
-				M.draw_price_tag(self, Rect2(cf.position.x + 3.0, cf.end.y - 14.0, cf.size.x - 6.0, 13.0), "+%sG" % IsleWalletScript.format_number(int(en.get("price", 0))), true, false, false)
+				M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 16.0), M.fit_text_px(nm, cf.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_SCREEN_DIM if is_locked else (M.COL_ON_INK if is_sel else M.COL_INK_DEEP))
+				if is_locked:
+					var lp_r := Rect2(cf.position.x + 3.0, cf.end.y - 14.0, cf.size.x - 6.0, 13.0)
+					M._draw_round_box(self, lp_r, Color("#FDF2CF"), Color("#C98E2B"), 1, 3)
+					M.draw_text(self, f, Vector2(lp_r.position.x, M.text_baseline_y(lp_r.position.y, lp_r.size.y, 12)), "已锁定", HORIZONTAL_ALIGNMENT_CENTER, lp_r.size.x, 12, Color("#7A5314"))
+				else:
+					M.draw_price_tag(self, Rect2(cf.position.x + 3.0, cf.end.y - 14.0, cf.size.x - 6.0, 13.0), "+%sG" % IsleWalletScript.format_number(int(en.get("price", 0))), true, false, false)
 			if _total_pages > 1:
 				M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 
@@ -577,8 +684,9 @@ func _draw() -> void:
 		else:
 			M.draw_badge_pill(self, pay_r, "coin", "点选要卖出的物品", Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_DIM, false)
 		if _aux_btn_rect.has_area():
-			var all_sel := _selected_sell_slots.size() >= sell_entries.size()
-			M.draw_icon_keycap(self, _aux_btn_rect, "", "清空" if all_sel else "全选", "normal", _kstate.is_pressed("aux"), _kstate.is_hovered("aux"))
+			var unlocked_cnt := _count_unlocked_sell_entries()
+			var all_sel := unlocked_cnt > 0 and _selected_sell_slots.size() >= unlocked_cnt
+			M.draw_icon_keycap(self, _aux_btn_rect, "", "清空" if all_sel else "全选", "locked" if unlocked_cnt <= 0 else "normal", unlocked_cnt > 0 and _kstate.is_pressed("aux"), unlocked_cnt > 0 and _kstate.is_hovered("aux"))
 		var can_sell := cnt_s > 0
 		M.draw_icon_keycap(self, _cta_rect, "coin" if can_sell else "", ("卖出 %d 件" % units_s) if can_sell else "未选物品", "coral" if can_sell else "locked", can_sell and _kstate.is_pressed("cta"), can_sell and _kstate.is_hovered("cta"))
 		return
@@ -605,6 +713,8 @@ func _draw() -> void:
 		var th_r := Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(24.0, cf.size.y - 30.0))
 		if th != null:
 			M.draw_pixel_thumb(self, th, th_r)
+		else:
+			_draw_thumb_placeholder(th_r)
 		if in_stock:
 			M._draw_round_box(self, Rect2(cf.position.x + 2.0, cf.position.y + 2.0, 26.0, 12.0), M.COL_ON, M.COL_ON_SIDE, 1, 3)
 			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.position.y + 11.0), "现货", HORIZONTAL_ALIGNMENT_CENTER, 26.0, 12, M.COL_ON_INK)

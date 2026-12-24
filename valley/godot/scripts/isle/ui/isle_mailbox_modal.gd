@@ -257,6 +257,7 @@ func _get_almanac_snapshot() -> Dictionary:
 		return _almanac_cache
 	var w_today := IsleWeatherScript.day(world_seed, cur_dk, hemi)
 	var w_tomorrow := IsleWeatherScript.day(world_seed, cur_dk + 1, hemi)
+	var tomorrow_season := _season_id_for_day_key(cur_dk + 1, hemi, season_id)
 	var ev_name := ""
 	if seasonal_events != null and clock != null and seasonal_events.has_method("build_public_observation"):
 		var ev_obs: Dictionary = seasonal_events.call("build_public_observation", clock, db) as Dictionary
@@ -280,9 +281,10 @@ func _get_almanac_snapshot() -> Dictionary:
 	_almanac_cache = {
 		"dt": dt,
 		"iname": iname,
+		"season_id": season_id,
 		"w_today": w_today,
-		"wt_meta": _weather_meta(w_today),
-		"wtm_meta": _weather_meta(w_tomorrow),
+		"wt_meta": _weather_meta(w_today, season_id),
+		"wtm_meta": _weather_meta(w_tomorrow, tomorrow_season),
 		"sea_meta": _season_meta(season_id),
 		"ev_name": ev_name,
 		"feat_id": feat_id,
@@ -779,18 +781,76 @@ func _season_meta(season_id: String) -> Dictionary:
 			return {"icon": "sakura", "label": "暖春"}
 
 
-func _weather_meta(w_info: Dictionary) -> Dictionary:
+func _season_id_for_day_key(dk: int, hemi: String, fallback_season_id: String) -> String:
+	## Season of a specific 05:00 game-day (hemisphere-aware), so tomorrow's forecast season
+	## never inherits today's season on season-boundary days.
+	if dk <= 0:
+		return fallback_season_id
+	if clock != null and clock.has_method("get_season_id_for_day_key"):
+		var s := String(clock.call("get_season_id_for_day_key", dk))
+		if not s.is_empty():
+			return s
+	# Static fallback mirroring IsleClockScript._season_for_month (read-only, never mutates clock).
+	var dt := IsleClockScript.get_game_day_datetime(dk)
+	var m := int(dt.get("month", 6))
+	var north_season := "winter"
+	if m >= 3 and m <= 5:
+		north_season = "spring"
+	elif m >= 6 and m <= 8:
+		north_season = "summer"
+	elif m >= 9 and m <= 11:
+		north_season = "autumn"
+	if hemi == "south":
+		match north_season:
+			"spring":
+				return "autumn"
+			"summer":
+				return "winter"
+			"autumn":
+				return "spring"
+			"winter":
+				return "summer"
+	return north_season
+
+
+func _weather_meta(w_info: Dictionary, season_id: String = "") -> Dictionary:
+	## Live-consistent weather label: winter always renders ambient falling snow outdoors
+	## (see IsleKernel._resolve_live_weather_id -> "soft_snow"), so a clear/partly/cloudy
+	## winter day is reported as snowing instead of "晴间多云" with a sun icon.
 	var precip := String(w_info.get("precipitation", ""))
 	var sky := String(w_info.get("sky", "clear"))
+	var is_winter := (season_id == "winter")
 	if precip == "snow" or sky == "snow":
 		return {"icon": "snow", "label": "飘雪", "wet": true}
 	if precip == "rain" or sky == "rain":
 		return {"icon": "rain", "label": "细雨", "wet": true}
 	if sky == "cloudy":
+		if is_winter:
+			return {"icon": "snow", "label": "阴天飘雪", "wet": true}
 		return {"icon": "dawn", "label": "多云", "wet": false}
+	if is_winter:
+		# clear / partly in winter: bright sky, but snow is still falling outside.
+		return {"icon": "snow", "label": "晴间飘雪", "wet": true}
 	if sky == "partly":
 		return {"icon": "sun", "label": "晴间多云", "wet": false}
 	return {"icon": "sun", "label": "晴朗", "wet": false}
+
+
+func _editorial_line(w_info: Dictionary, season_id: String) -> String:
+	## Weather- & season-aware editorial filler (never claims calm weather while it snows/rains).
+	var precip := String(w_info.get("precipitation", ""))
+	var sky := String(w_info.get("sky", "clear"))
+	if precip == "snow" or sky == "snow":
+		return "冬雪纷飞，适合围炉叙旧"
+	if precip == "rain" or sky == "rain":
+		return "细雨润园，出门记得带伞"
+	if season_id == "winter":
+		return "瑞雪轻落，适合围炉叙旧"
+	if season_id == "autumn":
+		return "秋风送爽，适合打理家园"
+	if season_id == "summer":
+		return "夏日晴好，适合海边漫步"
+	return "春风和煦，适合打理家园"
 
 
 func _draw_almanac_tab(f: Font, area_r: Rect2, uncl_n: int, unrd_n: int) -> void:
@@ -806,6 +866,7 @@ func _draw_almanac_tab(f: Font, area_r: Rect2, uncl_n: int, unrd_n: int) -> void
 
 	var snap := _get_almanac_snapshot()
 	var dt := snap["dt"] as Dictionary
+	var season_id := String(snap.get("season_id", "spring"))
 	var w_today := snap["w_today"] as Dictionary
 	var wt_meta := snap["wt_meta"] as Dictionary
 	var wtm_meta := snap["wtm_meta"] as Dictionary
@@ -865,20 +926,27 @@ func _draw_almanac_tab(f: Font, area_r: Rect2, uncl_n: int, unrd_n: int) -> void
 	var meteor_tier := int(w_today.get("meteor", 0))
 	var c1_avail := c1_r.end.y - cp - (c1_div_y + 1.0)
 	var r1_top := roundf(c1_div_y + 1.0 + maxf(div_below * 0.5, (c1_avail - (row_stride + row_h)) * 0.5))
-	var today_txt := "今日 · %s" % String(wt_meta["label"])
+	var today_txt := "今日实况 · %s" % String(wt_meta["label"])
 	M.draw_icon(self, Vector2(c1_r.position.x + cp, roundf(r1_top + (row_h - 12.0) * 0.5)), String(wt_meta["icon"]), 12)
-	var r1_max_w := c1_r.size.x - cp * 2.0 - 18.0
+	var r1_full_max_w := c1_r.size.x - cp * 2.0 - 18.0
+	var r1_max_w := r1_full_max_w
 	if meteor_tier > 0:
 		var m_lbl := "流星雨"
-		var m_pw := maxf(82.0, M.measure_text_px(m_lbl, 12) + 46.0)
 		var m_ph := 18.0 if _tier != M.TIER_DESKTOP else 20.0
-		M.draw_badge_pill(self, Rect2(c1_r.end.x - cp - m_pw, roundf(r1_top + (row_h - m_ph) * 0.5), m_pw, m_ph), "meteor", m_lbl, Color("#ECE7F7"), Color("#B6A9DA"), Color("#46396E"))
-		r1_max_w = maxf(40.0, r1_max_w - m_pw - 6.0)
+		var m_full_w := maxf(82.0, M.measure_text_px(m_lbl, 12) + 46.0)
+		# Never let the meteor badge squeeze today's live-weather label into "..":
+		# fall back to an icon-only capsule when the full badge cannot coexist (tiny layouts).
+		var today_full_w := M.measure_text_px(today_txt, 12)
+		var use_text_badge := (today_full_w <= r1_full_max_w - m_full_w - 6.0)
+		var m_pw := m_full_w if use_text_badge else 28.0
+		var m_txt := m_lbl if use_text_badge else ""
+		M.draw_badge_pill(self, Rect2(c1_r.end.x - cp - m_pw, roundf(r1_top + (row_h - m_ph) * 0.5), m_pw, m_ph), "meteor", m_txt, Color("#ECE7F7"), Color("#B6A9DA"), Color("#46396E"))
+		r1_max_w = maxf(40.0, r1_full_max_w - m_pw - 6.0)
 	M.draw_text(self, f, Vector2(c1_r.position.x + cp + 18.0, M.text_baseline_y(r1_top, row_h, 12)), M.fit_text_px(today_txt, r1_max_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 
 	var r2_top := r1_top + row_stride
 	var tm_wet := bool(wtm_meta.get("wet", false))
-	var tm_txt := "明日 · %s" % String(wtm_meta["label"])
+	var tm_txt := "明日预报 · %s" % String(wtm_meta["label"])
 	M.draw_icon(self, Vector2(c1_r.position.x + cp, roundf(r2_top + (row_h - 12.0) * 0.5)), String(wtm_meta["icon"]), 12)
 	M.draw_text(self, f, Vector2(c1_r.position.x + cp + 18.0, M.text_baseline_y(r2_top, row_h, 12)), M.fit_text_px(tm_txt, c1_r.size.x - cp * 2.0 - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if tm_wet else M.COL_SCREEN_DIM)
 
@@ -900,7 +968,8 @@ func _draw_almanac_tab(f: Font, area_r: Rect2, uncl_n: int, unrd_n: int) -> void
 		M.draw_badge_pill(self, Rect2(c2_r.position.x + cp, v_row_top, c2_r.size.x - cp * 2.0, ev_h), "sparkle", "节庆 · %s" % ev_name, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE, false)
 	else:
 		M.draw_icon(self, Vector2(c2_r.position.x + cp, roundf(v_row_top + (row_h - 12.0) * 0.5)), "sparkle", 12)
-		M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(v_row_top, row_h, 12)), M.fit_text_px("今日微风和煦，适合打理家园", c2_r.size.x - cp * 2.0 - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		var ed_txt := _editorial_line(w_today, season_id)
+		M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(v_row_top, row_h, 12)), M.fit_text_px(ed_txt, c2_r.size.x - cp * 2.0 - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	# Right Card C: Today's Featured Cabin Item w/ Real Thumbnail
 	var foot_strip_h := 36.0 if _tier != M.TIER_DESKTOP else 40.0

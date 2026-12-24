@@ -251,6 +251,7 @@ const ICON_DUOTONE := {
 	"lock": [Color("#7A5224"), Color("#F2C44E")],
 	"unlock": [Color("#4E5B52"), Color("#8FD6A0")],
 	"status_heart": [Color("#D8525C"), Color("#FFE8D6")],
+	"desktop_pet": [Color("#35627A"), Color("#8FD6A0")],
 }
 
 ## Additional 12x12 duotone pixel UI icons ('#' primary, '+' accent, '.' transparent)

@@ -17,12 +17,64 @@ Usage:
 
 from __future__ import annotations
 
+from collections import deque
+import ctypes
+import errno
 import json
 import os
 import socket
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional
+
+MAX_LINE_BYTES = 8 * 1024 * 1024
+DEFAULT_MAX_PENDING_NOTIFICATIONS = 1024
+
+
+def _parse_valid_port(raw: str) -> Optional[int]:
+    s = raw.strip()
+    if s.isascii() and s.isdigit():
+        port_val = int(s)
+        if 1 <= port_val <= 65535:
+            return port_val
+    return None
+
+
+def _pid_alive(pid: int) -> bool:
+    """Cross-platform process liveness check (never sends CTRL_C_EVENT on Windows)."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not handle:
+                return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+            try:
+                exit_code = ctypes.c_ulong(0)
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return False
+                return int(exit_code.value) == STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError as exc:
+        if getattr(exc, "errno", None) == errno.ESRCH:
+            return False
+        if getattr(exc, "errno", None) == errno.EPERM:
+            return True
+        return False
 
 
 class MaiValleyResidentError(RuntimeError):
@@ -59,15 +111,22 @@ class MaiValleyResidentClient:
     @staticmethod
     def discover_local_port(default_port: int = 19780) -> int:
         """Reads `resident_gateway_port.json` from Godot app_userdata if present."""
-        env_p = os.environ.get("MAIVALLEY_PORT", os.environ.get("MAI_VALLEY_RESIDENT_PORT", "")).strip()
-        if env_p.isdigit() and int(env_p) > 0:
-            return int(env_p)
+        env_raw = (os.environ.get("MAIVALLEY_PORT") or os.environ.get("MAI_VALLEY_RESIDENT_PORT") or "").strip()
+        env_port = _parse_valid_port(env_raw)
+        if env_port is not None:
+            return env_port
         home = Path.home()
-        roots = [
-            home / "Library" / "Application Support" / "Godot" / "app_userdata",
-            home / ".local" / "share" / "godot" / "app_userdata",
-        ]
-        appdata = os.environ.get("APPDATA", "")
+        roots: List[Path] = []
+        xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+        if xdg_data:
+            roots.append(Path(xdg_data) / "godot" / "app_userdata")
+        roots.extend(
+            [
+                home / "Library" / "Application Support" / "Godot" / "app_userdata",
+                home / ".local" / "share" / "godot" / "app_userdata",
+            ]
+        )
+        appdata = os.environ.get("APPDATA", "").strip()
         if appdata:
             roots.append(Path(appdata) / "Godot" / "app_userdata")
         best_port = default_port
@@ -78,21 +137,14 @@ class MaiValleyResidentClient:
             for p in base.glob("*/resident_gateway_port.json"):
                 try:
                     data = json.loads(p.read_text(encoding="utf-8"))
+                    if not isinstance(data, dict):
+                        continue
                     cand_p = int(data.get("port", 0))
                     ts = int(data.get("updated_unix", 0))
                     pid = int(data.get("pid", 0))
-                    if pid > 0:
-                        try:
-                            os.kill(pid, 0)
-                        except ProcessLookupError:
-                            continue
-                        except PermissionError:
-                            pass
-                        except OSError as exc:
-                            import errno
-                            if getattr(exc, "errno", None) == errno.ESRCH:
-                                continue
-                    if cand_p > 0 and ts >= best_ts:
+                    if pid > 0 and not _pid_alive(pid):
+                        continue
+                    if 1 <= cand_p <= 65535 and ts >= best_ts:
                         best_ts = ts
                         best_port = cand_p
                 except Exception:
@@ -104,6 +156,8 @@ class MaiValleyResidentClient:
         host: str = "127.0.0.1",
         port: int = 19780,
         timeout: float = 10.0,
+        *,
+        max_pending_notifications: int = DEFAULT_MAX_PENDING_NOTIFICATIONS,
     ) -> None:
         self.host = host
         self.port = int(port) if int(port) > 0 else self.discover_local_port()
@@ -111,14 +165,18 @@ class MaiValleyResidentClient:
         self._sock: Optional[socket.socket] = None
         self._buf = bytearray()
         self._req_id = 0
-        self.pending_notifications: List[Dict[str, Any]] = []
+        self.pending_notifications: Deque[Dict[str, Any]] = deque(
+            maxlen=max(1, int(max_pending_notifications))
+        )
         self.char_id: str = ""
         self.lease_id: str = ""
         self.world_epoch: int = 1
 
     def connect(self, retries: int = 1, retry_delay: float = 0.2) -> "MaiValleyResidentClient":
+        self.close()
         last_err: Optional[Exception] = None
-        for _ in range(max(1, retries)):
+        attempts = max(1, retries)
+        for attempt in range(attempts):
             try:
                 sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
                 sock.settimeout(self.timeout)
@@ -127,7 +185,8 @@ class MaiValleyResidentClient:
                 return self
             except OSError as exc:
                 last_err = exc
-                time.sleep(retry_delay)
+                if attempt + 1 < attempts:
+                    time.sleep(retry_delay)
         raise ConnectionError(
             f"Failed to connect to Mai Valley Resident Gateway at {self.host}:{self.port}: {last_err}"
         )
@@ -139,6 +198,9 @@ class MaiValleyResidentClient:
             except OSError:
                 pass
             self._sock = None
+        self._buf.clear()
+        self.lease_id = ""
+        self.char_id = ""
 
     def __enter__(self) -> "MaiValleyResidentClient":
         if self._sock is None:
@@ -154,20 +216,27 @@ class MaiValleyResidentClient:
         if timeout is not None:
             self._sock.settimeout(timeout)
         try:
+            scan_from = 0
             while True:
-                nl = self._buf.find(b"\n")
+                nl = self._buf.find(b"\n", scan_from)
                 if nl != -1:
+                    if nl > MAX_LINE_BYTES:
+                        self._buf.clear()
+                        self.close()
+                        raise MaiValleyResidentError(-32700, "Resident RPC frame exceeded 8 MiB limit")
                     raw = bytes(self._buf[:nl])
                     del self._buf[: nl + 1]
                     return raw.decode("utf-8", errors="replace").strip()
-                chunk = self._sock.recv(65536)
-                if not chunk:
-                    raise ConnectionError("Resident Gateway closed the connection")
-                self._buf.extend(chunk)
-                if len(self._buf) > 8 * 1024 * 1024 and self._buf.find(b"\n") == -1:
+                if len(self._buf) > MAX_LINE_BYTES:
                     self._buf.clear()
                     self.close()
                     raise MaiValleyResidentError(-32700, "Resident RPC frame exceeded 8 MiB limit")
+                scan_from = len(self._buf)
+                chunk = self._sock.recv(65536)
+                if not chunk:
+                    self.close()
+                    raise ConnectionError("Resident Gateway closed the connection")
+                self._buf.extend(chunk)
         except socket.timeout:
             return None
         finally:
@@ -186,23 +255,47 @@ class MaiValleyResidentClient:
             "method": method,
             "params": params or {},
         }
-        raw = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
-        self._sock.sendall(raw)
+        raw = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+        try:
+            self._sock.sendall(raw)
+        except OSError:
+            self.close()
+            raise
 
         deadline = time.monotonic() + self.timeout
         while True:
-            rem = max(0.05, deadline - time.monotonic())
-            line = self._read_line(timeout=rem)
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                self.close()
+                raise TimeoutError(f"Timed out waiting for Resident RPC response to {method} (id={req_id})")
+            try:
+                line = self._read_line(timeout=rem)
+            except OSError:
+                self.close()
+                raise
             if line is None:
+                self.close()
                 raise TimeoutError(f"Timed out waiting for Resident RPC response to {method} (id={req_id})")
             if not line:
                 continue
             try:
                 msg = json.loads(line)
             except json.JSONDecodeError as exc:
+                self.close()
                 raise MaiValleyResidentError(-32700, f"Malformed JSON-RPC response from gateway: {exc}") from exc
             if not isinstance(msg, dict):
                 continue
+            # Handle JSON-RPC 2.0 parse/request errors (id: null + error) immediately instead of
+            # queuing them as notifications and hanging until timeout.
+            if msg.get("id") is None and msg.get("error") is not None:
+                err = msg["error"]
+                if isinstance(err, dict):
+                    raise MaiValleyResidentError(
+                        int(err.get("code", -32000)),
+                        str(err.get("message", "Unknown Resident RPC error")),
+                        err.get("data"),
+                    )
+                raise MaiValleyResidentError(-32000, str(err))
             if "id" not in msg or msg.get("id") is None:
                 self.pending_notifications.append(msg)
                 continue
@@ -220,8 +313,10 @@ class MaiValleyResidentClient:
         """Drain buffered and freshly arriving server-pushed wake notifications."""
         if self._sock is not None and wait_s > 0.0:
             deadline = time.monotonic() + wait_s
-            while time.monotonic() < deadline:
-                rem = max(0.005, deadline - time.monotonic())
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    break
                 line = self._read_line(timeout=rem)
                 if line is None:
                     break
@@ -304,9 +399,9 @@ class MaiValleyResidentClient:
             params["char_id"] = str(char_id)
         return self.call("self.observe", params)
 
-    def look(self) -> Dict[str, Any]:
+    def look(self, *, lease_id: Optional[str] = None) -> Dict[str, Any]:
         """Render the bound resident's view, returned as a base64 PNG with projected markers."""
-        params = {"lease_id": self.lease_id}
+        params: Dict[str, Any] = {"lease_id": str(lease_id if lease_id is not None else self.lease_id)}
         deadline = time.monotonic() + 3.5
         while True:
             result = self.call("self.look", params)
@@ -318,10 +413,15 @@ class MaiValleyResidentClient:
                 params["ticket"] = result["ticket"]
             time.sleep(min(0.7, max(0.04, result.get("retry_ms", 40) / 1000)))
 
-    def try_on(self, item_id: str, stock_id: str) -> Dict[str, Any]:
+    def try_on(self, item_id: str, stock_id: str, *, lease_id: Optional[str] = None) -> Dict[str, Any]:
         """Render the current stock on the resident without moving or buying it."""
-        return self.call("self.look", {"lease_id": self.lease_id,
-                                       "try_on": {"item_id": item_id, "stock_id": stock_id}})
+        return self.call(
+            "self.look",
+            {
+                "lease_id": str(lease_id if lease_id is not None else self.lease_id),
+                "try_on": {"item_id": item_id, "stock_id": stock_id},
+            },
+        )
 
     def activity(self, *, char_id: Optional[str] = None) -> Dict[str, Any]:
         params: Dict[str, Any] = {}
@@ -397,6 +497,8 @@ class MaiValleyResidentClient:
         count: Optional[int] = None,
         preferred_origin: Optional[List[int]] = None,
         request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         args: Dict[str, Any] = {}
         if blueprint is not None:
@@ -411,7 +513,9 @@ class MaiValleyResidentClient:
             args["count"] = int(count)
         if preferred_origin is not None:
             args["preferred_origin"] = list(preferred_origin)
-        return self.action_submit("preview_renovation", args, request_id=request_id)
+        return self.action_submit(
+            "preview_renovation", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
 
     def propose_renovation(
         self,
@@ -422,6 +526,8 @@ class MaiValleyResidentClient:
         draft_id: str = "",
         preferred_origin: Optional[List[int]] = None,
         request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         args: Dict[str, Any] = {
             "blueprint": dict(blueprint),
@@ -432,7 +538,9 @@ class MaiValleyResidentClient:
             args["draft_id"] = str(draft_id)
         if preferred_origin is not None:
             args["preferred_origin"] = list(preferred_origin)
-        return self.action_submit("propose_renovation", args, request_id=request_id)
+        return self.action_submit(
+            "propose_renovation", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
 
     def contribute_renovation(
         self,
@@ -442,6 +550,8 @@ class MaiValleyResidentClient:
         item_id: str = "",
         qty: int = 0,
         request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         args: Dict[str, Any] = {}
         amt = int(coins if coins > 0 else bells)
@@ -450,7 +560,9 @@ class MaiValleyResidentClient:
         if item_id and qty > 0:
             args["item_id"] = str(item_id)
             args["qty"] = int(qty)
-        return self.action_submit("contribute_renovation", args, request_id=request_id)
+        return self.action_submit(
+            "contribute_renovation", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
 
     # ---- Events ----
     def events_read(
@@ -686,38 +798,126 @@ class MaiValleyResidentClient:
         return self.action_submit("water_crop", args, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
 
     def start_activity(
-        self, kind: str, *, request_id: str, uid: str = "", action_id: str = "", room: Optional[str] = None,
+        self,
+        kind: str,
+        *,
+        request_id: str,
+        uid: str = "",
+        action_id: str = "",
+        room: Optional[str] = None,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Start leisure or replace the observed action_id. A receipt acknowledges the route."""
         args: Dict[str, Any] = {"kind": kind, "uid": uid, "action_id": action_id}
         if room is not None and room != "":
             args["room"] = room
-        return self.action_submit("start_activity", args, request_id=request_id)
+        return self.action_submit("start_activity", args, request_id=request_id, epoch=epoch, lease_id=lease_id)
 
-    def finish_activity(self, action_id: str, *, request_id: str) -> Dict[str, Any]:
+    def finish_activity(
+        self,
+        action_id: str,
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """End a pause naturally, including returning any borrowed book."""
-        return self.action_submit("finish_activity", {"action_id": action_id}, request_id=request_id)
+        return self.action_submit(
+            "finish_activity", {"action_id": action_id}, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
 
-    def cancel_activity(self, action_id: str, *, request_id: str) -> Dict[str, Any]:
-        return self.action_submit("cancel_activity", {"action_id": action_id}, request_id=request_id)
+    def cancel_activity(
+        self,
+        action_id: str,
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.action_submit(
+            "cancel_activity", {"action_id": action_id}, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
 
-    def talk(self, text: str, *, request_id: str) -> Dict[str, Any]:
+    def talk(
+        self,
+        text: str,
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Speak to the other resident in earshot. Observe scene.conversation for answers."""
-        return self.action_submit("talk", {"text": text}, request_id=request_id)
+        return self.action_submit("talk", {"text": text}, request_id=request_id, epoch=epoch, lease_id=lease_id)
 
-    def wear(self, slot: int, item: Dict[str, Any], *, request_id: str) -> Dict[str, Any]:
-        return self.action_submit("wear", {"slot": slot, "item": item}, request_id=request_id)
+    def wear(
+        self,
+        slot: int,
+        item: Dict[str, Any],
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.action_submit(
+            "wear", {"slot": slot, "item": item}, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
 
-    def change_outfit(self, part: str, garment_id: str, *, request_id: str, dye: int = 0) -> Dict[str, Any]:
-        return self.action_submit("wear", {"part": part, "garment_id": garment_id, "dye": dye}, request_id=request_id)
+    def change_outfit(
+        self,
+        part: str,
+        garment_id: str,
+        *,
+        request_id: str,
+        dye: int = 0,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.action_submit(
+            "wear",
+            {"part": part, "garment_id": garment_id, "dye": dye},
+            request_id=request_id,
+            epoch=epoch,
+            lease_id=lease_id,
+        )
 
-    def set_light(self, room: str, uid: str, on: bool, *, request_id: str) -> Dict[str, Any]:
+    def set_light(
+        self,
+        room: str,
+        uid: str,
+        on: bool,
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Set a lamp in the current home room to an explicit state."""
-        return self.action_submit("set_light", {"room": room, "uid": uid, "on": on}, request_id=request_id)
+        return self.action_submit(
+            "set_light",
+            {"room": room, "uid": uid, "on": on},
+            request_id=request_id,
+            epoch=epoch,
+            lease_id=lease_id,
+        )
 
-    def decorate(self, room: str, kind: str, *, request_id: str, **fields: Any) -> Dict[str, Any]:
+    def decorate(
+        self,
+        room: str,
+        kind: str,
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+        **fields: Any,
+    ) -> Dict[str, Any]:
         """Place a verified pocket/storage item, move or stow a specific furniture UID."""
-        return self.action_submit("decorate", {"room": room, "kind": kind, **fields}, request_id=request_id)
+        return self.action_submit(
+            "decorate",
+            {"room": room, "kind": kind, **fields},
+            request_id=request_id,
+            epoch=epoch,
+            lease_id=lease_id,
+        )
 
     def edit_document(
         self, text: str, revision: int, *, request_id: str,
@@ -730,13 +930,31 @@ class MaiValleyResidentClient:
         )
 
     def buy_display(
-        self, item_id: str, stock_id: str, *, request_id: str,
-        epoch: Optional[int] = None, lease_id: Optional[str] = None,
+        self,
+        item_id: str,
+        stock_id: str,
+        *,
+        request_id: str,
+        to_closet: Optional[bool] = None,
+        dye: Optional[int] = None,
+        wear_now: Optional[bool] = None,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Buy a specific physical display for the hero. Use isle.displays for its stock ID."""
+        args: Dict[str, Any] = {"item_id": item_id, "stock_id": stock_id}
+        if to_closet is not None:
+            args["to_closet"] = bool(to_closet)
+        if dye is not None:
+            args["dye"] = int(dye)
+        if wear_now is not None:
+            args["wear_now"] = bool(wear_now)
         return self.action_submit(
-            "buy_display", {"item_id": item_id, "stock_id": stock_id},
-            request_id=request_id, epoch=epoch, lease_id=lease_id,
+            "buy_display",
+            args,
+            request_id=request_id,
+            epoch=epoch,
+            lease_id=lease_id,
         )
 
     def sell_pocket(
@@ -770,9 +988,18 @@ class MaiValleyResidentClient:
             request_id=request_id, epoch=epoch, lease_id=lease_id,
         )
 
-    def walk_to(self, destination: str, *, request_id: str) -> Dict[str, Any]:
-        """Walk to shore, fishing_spot, manager, home or shop. Wait on the returned action_id."""
-        return self.action_submit("walk", {"destination": destination}, request_id=request_id)
+    def walk_to(
+        self,
+        destination: str = "",
+        *,
+        pid: str = "",
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Walk to shore, fishing_spot, manager, home, shop, partner_cabin, plaza, dock, or target `pid`."""
+        args: Dict[str, Any] = {"pid": str(pid)} if pid else {"destination": str(destination)}
+        return self.action_submit("walk", args, request_id=request_id, epoch=epoch, lease_id=lease_id)
 
     def walk_to_cell(
         self, cx: int, cz: int, *, request_id: str,
@@ -831,8 +1058,17 @@ class MaiValleyResidentClient:
             request_id=request_id, epoch=epoch, lease_id=lease_id,
         )
 
-    def shake_tree(self, *, request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
-        return self.action_submit("shake_tree", {}, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
+    def shake_tree(
+        self,
+        *,
+        cx: Optional[int] = None,
+        cz: Optional[int] = None,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = self._validate_optional_coords(cx, cz)
+        return self.action_submit("shake_tree", args, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
 
     def react(self, reaction: str, *, request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
         return self.action_submit("react", {"reaction": str(reaction)}, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")

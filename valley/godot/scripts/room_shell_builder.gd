@@ -155,6 +155,45 @@ const WALL_ZONE_KEYS: Array[String] = ["back_left", "back_center", "back_right",
 const SIDE_DOOR_OPEN_Z0_OFF: float = 0.29
 const SIDE_DOOR_OPEN_Z1_OFF: float = 1.74
 const SIDE_DOOR_OPEN_Y1: float = 2.24
+const MAX_WEB_SHELL_OMNI_LIGHTS: int = 7
+
+
+static func is_web_or_compat_renderer() -> bool:
+	if OS.has_feature("web"):
+		return true
+	return RenderingServer.get_current_rendering_method() == "gl_compatibility"
+
+
+static func max_shell_omni_lights() -> int:
+	return MAX_WEB_SHELL_OMNI_LIGHTS if is_web_or_compat_renderer() else 28
+
+
+static func enforce_shell_omni_light_budget(shell_root: Node, max_lights: int = -1) -> int:
+	if shell_root == null:
+		return 0
+	var limit: int = max_lights if max_lights >= 0 else max_shell_omni_lights()
+	var lights: Array[OmniLight3D] = []
+	for lv in shell_root.find_children("*", "OmniLight3D", true, false):
+		if lv is OmniLight3D:
+			var ol: OmniLight3D = lv as OmniLight3D
+			if ol.visible and ol.light_energy > 0.001:
+				lights.append(ol)
+	if lights.size() <= limit:
+		return lights.size()
+	lights.sort_custom(func(a: OmniLight3D, b: OmniLight3D) -> bool:
+		return (a.light_energy * maxf(a.omni_range, 1.0)) > (b.light_energy * maxf(b.omni_range, 1.0))
+	)
+	for i in range(limit, lights.size()):
+		lights[i].visible = false
+	return limit
+
+
+static func _finite_f(val: Variant, def_v: float, lo: float, hi: float) -> float:
+	if val is int or val is float:
+		var fv: float = float(val)
+		if is_finite(fv):
+			return clampf(fv, lo, hi)
+	return clampf(def_v, lo, hi)
 
 
 static func get_theme_by_id(theme_id: String) -> Dictionary:
@@ -186,6 +225,10 @@ static func floor_pattern_label_zh(pat: int) -> String:
 			return "书斋席纹拼花"
 		3:
 			return "倒角暖石方砖"
+		4:
+			return "双色棋盘"
+		5:
+			return "菱形嵌花"
 		_:
 			return "错缝木榫橡木"
 
@@ -283,7 +326,8 @@ static func doors(spec: Dictionary) -> Array[Dictionary]:
 
 static func has_front_exit(spec: Dictionary) -> bool:
 	var stairs_v: Variant = spec.get("stairs")
-	return String(spec.get("exit_side", "front")) == "front" and not (stairs_v is Dictionary and bool((stairs_v as Dictionary).get("down", false)))
+	var wants_front: bool = bool(spec.get("front_exit", String(spec.get("exit_side", "front")) == "front"))
+	return wants_front and not (stairs_v is Dictionary and bool((stairs_v as Dictionary).get("down", false)))
 
 
 static func room_door_center_for(spec: Dictionary, door: Dictionary) -> Vector3:
@@ -528,14 +572,14 @@ static func normalize_floor_zones(spec: Dictionary) -> Array[Dictionary]:
 		var max_z: float = 0.0
 		if zd.has("rect") and zd["rect"] is Array and (zd["rect"] as Array).size() >= 4:
 			var ra: Array = zd["rect"]
-			var cx: float = float(ra[0])
-			var cz: float = float(ra[1])
+			var rx: float = float(ra[0])
+			var rz: float = float(ra[1])
 			var rw: float = maxf(float(ra[2]), 0.5)
 			var rd: float = maxf(float(ra[3]), 0.5)
-			min_x = cx - rw * 0.5
-			max_x = cx + rw * 0.5
-			min_z = cz - rd * 0.5
-			max_z = cz + rd * 0.5
+			min_x = rx
+			max_x = rx + rw
+			min_z = rz
+			max_z = rz + rd
 		else:
 			min_x = float(zd.get("min_x", -2.0))
 			max_x = float(zd.get("max_x", 2.0))
@@ -951,10 +995,17 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 			if (hz - 0.02) - bb_cur > 0.03:
 				_st_add_box_bounds(st, wx + inward_x - 0.06, wx + inward_x + 0.06, 0.004, 0.194, bb_cur, hz - 0.02, trim_uv_main)
 
+		var seg_edges: Array[float] = [-hz, -hz + seg_d, -hz + 2.0 * seg_d, -hz + 3.0 * seg_d, hz]
+		for op_z: Vector2 in openings:
+			for bi in range(1, segs):
+				if seg_hs[bi] <= SIDE_DOOR_OPEN_Y1 + 0.08 and seg_hs[bi - 1] > SIDE_DOOR_OPEN_Y1 + 0.08:
+					if seg_edges[bi] > op_z.x - 0.07 and seg_edges[bi] < op_z.y + 0.14:
+						seg_edges[bi] = minf(seg_edges[bi + 1] - 0.18, op_z.y + 0.14)
+
 		for gi in range(segs):
 			var sh: float = seg_hs[gi]
-			var seg_z0: float = -hz + float(gi) * seg_d
-			var seg_z1: float = seg_z0 + seg_d
+			var seg_z0: float = seg_edges[gi]
+			var seg_z1: float = seg_edges[gi + 1]
 			var use_side_motif: bool = side_tid.is_empty()
 			var seg_pad_a: float = 0.02 if gi == 0 else 0.0
 			var seg_pad_b: float = 0.02 if gi == segs - 1 else 0.0
@@ -1169,10 +1220,11 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 			if (wf_r_x1 - wf_r_x0) > 0.10:
 				_add_collider(root, "FrontRightWall", Vector3(wf_r_x1 - wf_r_x0, 1.8, 0.36), Vector3((wf_r_x0 + wf_r_x1) * 0.5, 0.9, wfz), 1, {"surface_kind": "wall", "wall_face": "front"})
 
-	var exit_target: String = String(spec.get("exit_portal_to", "res://scenes_data/01_outdoor_village.json"))
+	var exit_target: String = String(spec.get("exit_portal_to", ""))
 	if front_exit:
 		_add_collider(root, "ExitMatPortal", Vector3(2.85, 0.42, 1.85), Vector3(door_x, 0.16, eff_front_z - 0.15), 16, {"portal_to": exit_target})
 
+	enforce_shell_omni_light_budget(root)
 	return root
 
 
@@ -1263,6 +1315,7 @@ static func build_indoor_window_lighting_rig(
 	var hz: float = depth_z * 0.5
 
 	var raw_sun: Vector3 = dir_to_sun.normalized() if dir_to_sun.length_squared() > 0.0001 else Vector3(0.34, 0.79, 0.51).normalized()
+	var real_sun_elev: float = raw_sun.y
 	if raw_sun.y < 0.24:
 		raw_sun = Vector3(raw_sun.x, 0.28, raw_sun.z).normalized()
 	# 室内剖切空间外天穹位于后立面 (-Z) 半球，太阳方位角随 raw_sun.x 自东向西连续横扫；
@@ -1282,6 +1335,7 @@ static func build_indoor_window_lighting_rig(
 
 	var packed_win_pos_rot: Array[Vector4] = []
 	var packed_win_size: Array[Vector4] = []
+	var open_win_count: int = 0
 
 	for w_rec_v in window_records:
 		if not (w_rec_v is Dictionary):
@@ -1289,6 +1343,7 @@ static func build_indoor_window_lighting_rig(
 		var w_rec: Dictionary = w_rec_v
 		if bool(w_rec.get("closed", false)):
 			continue
+		open_win_count += 1
 		var bid: String = String(w_rec.get("id", ""))
 		var wp: Vector3 = w_rec.get("pos", Vector3.ZERO)
 		var rot_y_deg: float = float(w_rec.get("rot_y", 0.0))
@@ -1345,7 +1400,10 @@ static func build_indoor_window_lighting_rig(
 			door_x,
 			indoor_sun_up,
 			packed_win_pos_rot,
-			packed_win_size
+			packed_win_size,
+			real_sun_elev,
+			open_win_count > 0,
+			has_front_exit(spec)
 		)
 
 	if has_shafts and shaft_mat != null:
@@ -1456,10 +1514,9 @@ static func _add_partition(st: SurfaceTool, root: Node3D, spec: Dictionary, cata
 	if not (spec.get("partition") is Dictionary):
 		return
 	var wall: Dictionary = spec["partition"]
-	var hpkg_sc: Variant = load("res://scripts/valley_home_package.gd")
-	var x: float = float(hpkg_sc.call("_finite_f", wall.get("x"), 0.0, -hx + 1.0, hx - 1.0))
-	var end_z: float = float(hpkg_sc.call("_finite_f", wall.get("end_z"), -1.5, -hz + 0.8, hz - 1.5))
-	var turn: float = float(hpkg_sc.call("_finite_f", wall.get("return_m"), 0.0, -hx - x, hx - x))
+	var x: float = _finite_f(wall.get("x"), 0.0, -hx + 1.0, hx - 1.0)
+	var end_z: float = _finite_f(wall.get("end_z"), -1.5, -hz + 0.8, hz - 1.5)
+	var turn: float = _finite_f(wall.get("return_m"), 0.0, -hx - x, hx - x)
 	var trim: Vector2 = catalog.get_ramp_uv(String(th["trim"]))
 	var panel: Vector2 = catalog.get_ramp_uv(String(th["dado"]))
 	var inset: Vector2 = catalog.get_ramp_uv(String(th["upper_wall"]))
@@ -1602,9 +1659,6 @@ static func build_camp_tent_node(spec: Dictionary, catalog: ValleyCatalog) -> No
 	var mid_zc: float = (mid_z0 + mid_z1) * 0.5
 
 	var front_z0: float = mid_z1 + 0.07
-	var front_z1: float = hz + 0.06
-	var front_d: float = front_z1 - front_z0
-	var front_zc: float = (front_z0 + front_z1) * 0.5
 
 	for side_s in [-1.0, 1.0]:
 		var wx_edge: float = side_s * (hx + 0.08)
@@ -1689,6 +1743,7 @@ static func build_camp_tent_node(spec: Dictionary, catalog: ValleyCatalog) -> No
 	_add_collider(root, "FrontLeftWall", Vector3(left_w, 1.4, 0.28), Vector3(-hx - 0.10 + left_w * 0.5, 0.7, fz), 1, {"surface_kind": "wall", "wall_face": "front"})
 	_add_collider(root, "FrontRightWall", Vector3(right_w, 1.4, 0.28), Vector3(door_x + gap_half + right_w * 0.5, 0.7, fz), 1, {"surface_kind": "wall", "wall_face": "front"})
 
-	var exit_target: String = String(spec.get("exit_portal_to", "res://starter_world/01_starter_island.json"))
+	var exit_target: String = String(spec.get("exit_portal_to", ""))
 	_add_collider(root, "ExitMatPortal", Vector3(2.45, 0.42, 1.55), Vector3(door_x, 0.16, hz - 0.10), 16, {"portal_to": exit_target})
+	enforce_shell_omni_light_budget(root)
 	return root

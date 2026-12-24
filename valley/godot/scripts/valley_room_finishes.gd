@@ -16,6 +16,18 @@ const MOTIFS := {"plain": "素面", "stripe": "细条纹", "diamond": "菱格", 
 const LAYING := {"planks": "错缝木板", "chevron": "人字拼花", "basket": "席纹拼花", "stone": "倒角石砖", "check": "双色棋盘", "diamond": "菱形嵌花"}
 
 
+static var _cached_room_themes: Array = []
+static var _cached_floor_choices: Dictionary = {}
+
+
+static func _room_themes() -> Array:
+	if _cached_room_themes.is_empty():
+		var rsb: Variant = load("res://scripts/room_shell_builder.gd")
+		if rsb != null:
+			_cached_room_themes = rsb.ROOM_THEMES
+	return _cached_room_themes
+
+
 static func choices(field: String) -> Dictionary:
 	match field:
 		"paper": return PAPER
@@ -23,18 +35,20 @@ static func choices(field: String) -> Dictionary:
 		"dado", "trim": return JOINERY
 		"laying": return LAYING
 		"floor":
-			var floors := {}
-			var r_themes: Array = (load("res://scripts/room_shell_builder.gd")).ROOM_THEMES
-			for th in r_themes:
-				floors[th.id] = th.label
-			return floors
+			if _cached_floor_choices.is_empty():
+				var floors := {}
+				for th in _room_themes():
+					floors[th.id] = th.label
+				floors.make_read_only()
+				_cached_floor_choices = floors
+			return _cached_floor_choices
 	return {}
 
 
 static func generate(seed_value: int) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value
-	var r_themes2: Array = (load("res://scripts/room_shell_builder.gd")).ROOM_THEMES
+	var r_themes2: Array = _room_themes()
 	var th: Dictionary = r_themes2[rng.randi_range(0, r_themes2.size() - 1)]
 	var papers := ["wall_cream", "wall_butter", "wall_blush"] if th.floor_a in ["wood_cedar", "wood_oak"] else ["wall_sage", "wall_sky", "wall_lavender"]
 	var patterns := ["check", "stone", "diamond"] if th.floor_pattern == 3 else ["basket", "chevron", "planks"]
@@ -62,6 +76,7 @@ static func read(spec: Dictionary) -> Dictionary:
 				if choices(field).has(raw[field]):
 					result[field] = raw[field]
 				elif raw[field] == "":
+					result.erase("seed")
 					result.erase(field)
 	return result
 

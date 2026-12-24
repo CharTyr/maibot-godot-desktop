@@ -8,7 +8,7 @@
 
 - [工程准则与门禁红线](../AGENTS.md) — 跨会话必须遵守的设计、交互、渲染、文案、存档与验证规范。
 - [MaiValley 原创玩法决定](maivalley-gameplay.md) — 双人常驻、「屏幕外的陪伴者」、海岛/湖区、住宅改建、搭档小屋、档案与成长规则。
-- [待讨论的玩法](maivalley-open-questions.md) — 两人相处、异地出行、公共广场（先做主角发言与 Agent 听见）与新手指南取舍。
+- [待讨论的玩法](maivalley-open-questions.md) — 两人相处、异地出行、海港（首版公共多人场景规则与四阶段规划）与新手指南取舍。
 - [实现进度与规格账本](acnh_phase_progress.md) — 现行系统数值、新开局、双人日常、主角自主生活、世界操作与表现（含 `c65c4e6`–`bf8a557`）以及性能/M0–M9 摘要。
 - [待办](TODO.md) — 审计发现的缺陷、接口差异与清理项。
 - [角色接入说明](../tools/resident_agent/README.md) · [MCP 配置示例](../tools/resident_agent/mcp.example.json) — 网关、SDK、MCP `1.4.0`（含 `MAIVALLEY_COMPANION_MODE=1`）与 WebSocket 中继（被 `build_resident_agent.py` 直接打包）。

@@ -10,6 +10,7 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const SOLID_CLEARANCE_M: float = 0.14
 const STRING_PULL_RADIUS_M: float = 0.36
 const WALL_COMFORT_BIAS: float = 0.06
+const INV_CELL_M: float = 1.0 / IsleRoomLayoutScript.CELL_M
 
 var mask_info: Dictionary = {}
 var _grid: PackedByteArray = PackedByteArray()
@@ -154,10 +155,22 @@ func _is_solid_blocked(wx: float, wz: float, r_eff: float) -> bool:
 func is_point_walkable(wx: float, wz: float, radius_m: float = 0.24) -> bool:
 	if _w <= 0 or _h <= 0:
 		return false
-	for off in [Vector2.ZERO, Vector2(radius_m, 0.0), Vector2(-radius_m, 0.0), Vector2(0.0, radius_m), Vector2(0.0, -radius_m)]:
-		var c := IsleRoomLayoutScript.world_to_cell2(wx + off.x, wz + off.y)
-		if not _is_cell_walkable(c.x, c.y):
-			return false
+	var cix := int(floor(wx * INV_CELL_M)) - _ox
+	var ciz := int(floor(wz * INV_CELL_M)) - _oz
+	if cix < 0 or ciz < 0 or cix >= _w or ciz >= _h or _grid[ciz * _w + cix] == 0:
+		return false
+	var rxp := int(floor((wx + radius_m) * INV_CELL_M)) - _ox
+	if rxp < 0 or rxp >= _w or _grid[ciz * _w + rxp] == 0:
+		return false
+	var rxn := int(floor((wx - radius_m) * INV_CELL_M)) - _ox
+	if rxn < 0 or rxn >= _w or _grid[ciz * _w + rxn] == 0:
+		return false
+	var rzp := int(floor((wz + radius_m) * INV_CELL_M)) - _oz
+	if rzp < 0 or rzp >= _h or _grid[rzp * _w + cix] == 0:
+		return false
+	var rzn := int(floor((wz - radius_m) * INV_CELL_M)) - _oz
+	if rzn < 0 or rzn >= _h or _grid[rzn * _w + cix] == 0:
+		return false
 	var r_eff := minf(SOLID_CLEARANCE_M, maxf(0.10, radius_m - 0.08))
 	if _is_solid_blocked(wx, wz, r_eff):
 		return false
@@ -252,33 +265,63 @@ func _heap_pop() -> int:
 
 
 func _can_shortcut_indoor(p_a: Vector3, p_b: Vector3) -> bool:
-	var d := Vector2(p_b.x - p_a.x, p_b.z - p_a.z).length()
+	var dx := p_b.x - p_a.x
+	var dz := p_b.z - p_a.z
+	var d := sqrt(dx * dx + dz * dz)
 	if d <= 0.04:
 		return true
 	var steps := maxi(2, int(ceilf(d / 0.12)))
+	# Early-reject midpoint & quarter-points before full linear sweep
+	if steps >= 3:
+		if not is_point_walkable(p_a.x + dx * 0.5, p_a.z + dz * 0.5, STRING_PULL_RADIUS_M):
+			return false
+		if steps >= 5:
+			if not is_point_walkable(p_a.x + dx * 0.25, p_a.z + dz * 0.25, STRING_PULL_RADIUS_M):
+				return false
+			if not is_point_walkable(p_a.x + dx * 0.75, p_a.z + dz * 0.75, STRING_PULL_RADIUS_M):
+				return false
+	var inv_steps := 1.0 / float(steps)
 	for s_i in range(1, steps):
-		var t := float(s_i) / float(steps)
-		if not is_point_walkable(lerpf(p_a.x, p_b.x, t), lerpf(p_a.z, p_b.z, t), STRING_PULL_RADIUS_M):
+		var t := float(s_i) * inv_steps
+		if not is_point_walkable(p_a.x + dx * t, p_a.z + dz * t, STRING_PULL_RADIUS_M):
 			return false
 	return true
 
 
 func _smooth_indoor_waypoints(raw: Array[Vector3]) -> Array[Vector3]:
+	## O(k log n) greedy forward string-puller (exponential gallop + binary search) instead of O(n^2) reverse scan.
 	var n := raw.size()
 	if n <= 2:
 		return raw
 	var out: Array[Vector3] = [raw[0]]
 	var cur := 0
-	while cur < n - 1:
-		var nxt := cur + 1
-		var try_j := n - 1
-		while try_j > cur + 1:
-			if _can_shortcut_indoor(raw[cur], raw[try_j]):
-				nxt = try_j
+	var last := n - 1
+	while cur < last:
+		# Fast path: single check straight to goal collapses open rooms in O(1)
+		if cur + 1 < last and _can_shortcut_indoor(raw[cur], raw[last]):
+			out.append(raw[last])
+			break
+		# Exponential gallop forward from cur + 1 to bound farthest visible waypoint
+		var lo := cur + 1
+		var step := 1
+		var hi := mini(last, lo + step)
+		while lo < last and hi <= last and _can_shortcut_indoor(raw[cur], raw[hi]):
+			lo = hi
+			if lo >= last:
 				break
-			try_j -= 1
-		out.append(raw[nxt])
-		cur = nxt
+			step <<= 1
+			hi = mini(last, cur + 1 + step)
+		# Binary search [lo, hi) for exact farthest reachable index
+		if lo < hi and hi <= last:
+			var r := hi - 1
+			while lo < r:
+				var mid := (lo + r + 1) >> 1
+				if _can_shortcut_indoor(raw[cur], raw[mid]):
+					lo = mid
+				else:
+					r = mid - 1
+		out.append(raw[lo])
+		cur = lo
 	return out
 
 

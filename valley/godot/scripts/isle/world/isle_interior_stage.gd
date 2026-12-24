@@ -14,10 +14,15 @@ const IsleInteriorWalkScript = preload("res://scripts/isle/world/isle_interior_w
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const ValleyCurtainsScript = preload("res://scripts/valley_curtains.gd")
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
-static func _critter_sprite_forge(): return load("res://scripts/isle/world/isle_critter_sprite_forge.gd")
-static func _bug_3d(): return load("res://scripts/isle/world/isle_critter_bug_3d.gd")
-static func _sea_3d(): return load("res://scripts/isle/world/isle_critter_sea_3d.gd")
-static func _chem_script(): return load("res://scripts/ugc_context_chemistry.gd")
+const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+const IsleCritterBug3DScript = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
+const IsleCritterSea3DScript = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
+const UgcContextChemistryScript = preload("res://scripts/ugc_context_chemistry.gd")
+const RoomShellBuilderScript = preload("res://scripts/room_shell_builder.gd")
+static func _critter_sprite_forge(): return IsleCritterSpriteForgeScript
+static func _bug_3d(): return IsleCritterBug3DScript
+static func _sea_3d(): return IsleCritterSea3DScript
+static func _chem_script(): return UgcContextChemistryScript
 
 signal exit_requested()
 signal room_switch_requested(target_room: String, entry: String)
@@ -26,6 +31,7 @@ signal interior_changed(is_active: bool, site_id: String, room_id: String)
 const VISUAL_PREVIEW_HOURS: Array[float] = [7.2, 11.5, 17.4, 21.5]
 const VISUAL_PREVIEW_LABELS: Array[String] = ["晨", "昼", "暮", "夜"]
 const INDOOR_FURN_SCALE: float = 1.14
+const WEB_MAX_OMNI_LIGHTS: int = 7
 
 var cabin_items: Callable
 var game: Node = null
@@ -56,6 +62,10 @@ var _indoor_npcs_holder: Node3D = null
 var _ambient_light: OmniLight3D = null
 var _window_records: Array[Dictionary] = []
 var _furniture_nodes: Dictionary = {} # uid -> Node3D
+var _billboard_nodes: Array[Node3D] = []
+var _live_sea_nodes: Array[Node3D] = []
+var _live_bug_nodes: Array[Node3D] = []
+var _furniture_lights: Array[Dictionary] = [] # [{uid, kind, light, pos}]
 var _indoor_npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
 var _lamp_states: Dictionary = {} # uid -> bool (light on/off toggle state!)
 var _hearth_states: Dictionary = {} # uid -> bool (hearth lit/unlit state!)
@@ -131,7 +141,7 @@ func enter(p_site_id: String, p_room_id: String = "main", entry: String = "front
 	_lamp_states.clear()
 	_hearth_states.clear()
 
-	_rebuild_room_scene(true)
+	_rebuild_room_scene(true, game != null)
 
 	# Place player safely on indoor walkable floor
 	var sp := IsleInteriorSpecsScript.get_spawn_pos(current_spec, current_mask_info, entry)
@@ -166,7 +176,7 @@ func switch_room(new_room_id: String, entry: String = "front") -> Dictionary:
 	_entry_cooldown_s = 0.68
 	_lamp_states.clear()
 	_hearth_states.clear()
-	_rebuild_room_scene(true)
+	_rebuild_room_scene(true, game != null)
 	var sp := walk.clamp_to_nearest_walkable(IsleInteriorSpecsScript.get_spawn_pos(current_spec, current_mask_info, entry))
 	if player_actor != null:
 		player_actor.clear_pixel_bubble()
@@ -467,6 +477,7 @@ func apply_furniture_light(uid: String, next_on: bool) -> Dictionary:
 		if ol != null:
 			ol.visible = next_on
 	_apply_lamp_visual_state(n, next_on)
+	_apply_indoor_light_budget()
 	return {"ok": true, "is_on": next_on}
 
 
@@ -476,6 +487,7 @@ func apply_furniture_hearth(uid: String, next_lit: bool) -> Dictionary:
 		return {"ok": false, "reason": "not_found"}
 	_hearth_states[uid] = next_lit
 	_apply_hearth_visual_state(n, next_lit)
+	_apply_indoor_light_budget()
 	return {"ok": true, "is_lit": next_lit}
 
 
@@ -612,31 +624,31 @@ func pick_placed_item_uid_at_world(wx: float, wz: float) -> String:
 
 
 func _sync_indoor_2d_billboards() -> void:
+	if _indoor_npc_actors.is_empty() and _billboard_nodes.is_empty():
+		return
 	var pitch_d := player_actor.cam_pitch_deg if player_actor != null else (float(game.get("cam_pitch_deg")) if game != null else -28.5)
 	var yaw_d := player_actor.cam_yaw_deg if player_actor != null else (float(game.get("cam_yaw_deg")) if game != null else 0.0)
 	for nid_v in _indoor_npc_actors.keys():
 		var act := _indoor_npc_actors[nid_v] as ValleyResidentActor
 		if act != null and is_instance_valid(act):
 			act.sync_to_camera(pitch_d, yaw_d)
-	for uid_v in _furniture_nodes.keys():
-		var fn := _furniture_nodes[uid_v] as Node3D
-		if fn != null and is_instance_valid(fn) and fn.has_meta("critter_2d_billboard"):
-			_critter_sprite_forge().sync_billboard_to_camera(fn, pitch_d, yaw_d)
+	for fn in _billboard_nodes:
+		if fn != null and is_instance_valid(fn):
+			IsleCritterSpriteForgeScript.sync_billboard_to_camera(fn, pitch_d, yaw_d)
 
 
 func _tick_indoor_3d_critters() -> void:
 	var c_idx := 0
-	for uid_v in _furniture_nodes.keys():
-		var fn := _furniture_nodes[uid_v] as Node3D
-		if fn == null or not is_instance_valid(fn):
-			continue
-		if fn.has_meta("live_sea_3d"):
-			_sea_3d().animate_sea_3d(fn.get_meta("live_sea_3d") as Node3D, _critter_anim_time, float(c_idx) * 1.41)
-		elif fn.has_meta("live_bug_3d"):
+	for fn in _live_sea_nodes:
+		if fn != null and is_instance_valid(fn):
+			IsleCritterSea3DScript.animate_sea_3d(fn.get_meta("live_sea_3d") as Node3D, _critter_anim_time, float(c_idx) * 1.41)
+		c_idx += 1
+	for fn in _live_bug_nodes:
+		if fn != null and is_instance_valid(fn):
 			var lb := fn.get_meta("live_bug_3d") as Node3D
 			var b_kind := String(lb.get_meta("critter_kind", "beetle")) if (lb != null and is_instance_valid(lb)) else "beetle"
 			var b_fly := (b_kind in ["butterfly", "dragonfly", "bee", "firefly"])
-			_bug_3d().animate_bug_3d(lb, _critter_anim_time, float(c_idx) * 1.41, NAN, b_fly, false, "idle")
+			IsleCritterBug3DScript.animate_bug_3d(lb, _critter_anim_time, float(c_idx) * 1.41, NAN, b_fly, false, "idle")
 		c_idx += 1
 
 
@@ -671,18 +683,25 @@ func pick_window_hit_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
 	return {"win_idx": best_idx, "closed": best_closed, "pos": best_pos, "t": best_t}
 
 
-func toggle_window_curtain(win_idx: int) -> Dictionary:
-	## Opens or closes the pleated ValleyCurtains on window `win_idx`, persists into IsleHome,
-	## toggles window daylight bounce OmniLight3D, and rebuilds volumetric sunbeams & floor patches live!
+func _resolve_session() -> Variant:
+	if game != null:
+		var k: Variant = game.get("isle_kernel")
+		if k != null:
+			return k.get("session")
+	return null
+
+
+func apply_window_curtain_visual(win_idx: int, next_closed: bool, play_sfx: bool = true) -> Dictionary:
 	var wins: Array = current_spec.get("windows", []) as Array
 	if win_idx < 0 or win_idx >= wins.size():
 		return {"ok": false, "reason": "invalid_window_index"}
-	var next_closed := not _is_window_closed(win_idx)
-	if site_id == "home:player" and home != null:
-		home.set_window_curtain(room_id, win_idx, next_closed)
+	var wpos := Vector3.ZERO
+	var found_rec := false
 	for rec in _window_records:
 		if int(rec.get("idx", -1)) == win_idx:
 			rec["closed"] = next_closed
+			wpos = rec.get("pos", Vector3.ZERO) as Vector3
+			found_rec = true
 			var curtains: Variant = rec.get("curtains", null)
 			if curtains != null and is_instance_valid(curtains) and curtains.has_method("set_closed"):
 				curtains.call("set_closed", next_closed, true)
@@ -690,7 +709,10 @@ func toggle_window_curtain(win_idx: int) -> Dictionary:
 			if wl != null and is_instance_valid(wl):
 				wl.visible = not next_closed
 			break
-	if game != null:
+	if not found_rec:
+		var wd := wins[win_idx] as Dictionary
+		wpos = _window_transform_for_spec(wd).get("pos", Vector3.ZERO) as Vector3
+	if play_sfx and game != null:
 		ValleyToyboxSfxScript.play("curtain_close" if next_closed else "curtain_open", game)
 	var h := _effective_render_hour()
 	_sync_room_lighting_override(true)
@@ -700,7 +722,32 @@ func toggle_window_curtain(win_idx: int) -> Dictionary:
 	_rebuild_window_lighting_rig()
 	_sync_indoor_fill_light(h)
 	_sync_indoor_motes(h)
-	return {"ok": true, "win_idx": win_idx, "closed": next_closed}
+	_apply_indoor_light_budget()
+	return {"ok": true, "win_idx": win_idx, "closed": next_closed, "world_pos": wpos}
+
+
+func toggle_window_curtain(win_idx: int) -> Dictionary:
+	## Opens or closes the pleated ValleyCurtains on window `win_idx`, persists commit-first into IsleHome,
+	## toggles window daylight bounce OmniLight3D, and rebuilds volumetric sunbeams & floor patches live!
+	var wins: Array = current_spec.get("windows", []) as Array
+	if win_idx < 0 or win_idx >= wins.size():
+		return {"ok": false, "reason": "invalid_window_index"}
+	var next_closed := not _is_window_closed(win_idx)
+	if site_id == "home:player" and home != null:
+		var sess: Variant = _resolve_session()
+		if sess != null and sess.has_method("commit_op"):
+			if bool(sess.get("read_only")) or bool(sess.get("commit_unknown_locked")) or bool(sess.get("is_ephemeral_scene")):
+				return {"ok": false, "reason": "read_only_session"}
+			var rid := room_id
+			var c_res: Dictionary = sess.call("commit_op", "player", "toggle_window_curtain", func() -> Dictionary:
+				home.set_window_curtain(rid, win_idx, next_closed)
+				return {"ok": true}
+			, "", {}, true) as Dictionary
+			if not bool(c_res.get("ok", false)):
+				return c_res
+		else:
+			home.set_window_curtain(room_id, win_idx, next_closed)
+	return apply_window_curtain_visual(win_idx, next_closed, true)
 
 
 func is_camp_tent() -> bool:
@@ -809,13 +856,26 @@ func apply_ceiling_light_visual(play_sfx: bool = true) -> void:
 	_sync_indoor_fill_light(h)
 	_sync_window_lights(h)
 	_sync_indoor_motes(h)
+	_apply_indoor_light_budget()
 
 
 func toggle_ceiling_light() -> Dictionary:
 	if not is_active or site_id != "home:player" or home == null:
 		return {"ok": false, "reason": "not_own_home"}
 	var next_on := not is_ceiling_light_on()
-	home.set_ceiling_light_on(room_id, next_on)
+	var sess: Variant = _resolve_session()
+	if sess != null and sess.has_method("commit_op"):
+		if bool(sess.get("read_only")) or bool(sess.get("commit_unknown_locked")) or bool(sess.get("is_ephemeral_scene")):
+			return {"ok": false, "reason": "read_only_session"}
+		var rid := room_id
+		var c_res: Dictionary = sess.call("commit_op", "player", "toggle_ceiling_light", func() -> Dictionary:
+			home.set_ceiling_light_on(rid, next_on)
+			return {"ok": true, "room_id": rid, "ceiling_light_on": next_on}
+		, "", {}, true) as Dictionary
+		if not bool(c_res.get("ok", false)):
+			return c_res
+	else:
+		home.set_ceiling_light_on(room_id, next_on)
 	apply_ceiling_light_visual(true)
 	return {"ok": true, "room_id": room_id, "ceiling_light_on": next_on}
 
@@ -914,19 +974,19 @@ func _resolve_current_spec() -> Dictionary:
 	return IsleInteriorSpecsScript.site_room_spec(site_id, room_id, _custom_site_ctx)
 
 
-func _rebuild_room_scene(rebuild_shell: bool) -> void:
+func _rebuild_room_scene(rebuild_shell: bool, defer_lighting_sync: bool = false) -> void:
 	current_spec = _resolve_current_spec()
 	current_mask_info = IsleInteriorSpecsScript.build_mask_info(current_spec)
 	var items := get_room_items()
-	walk.rebuild(current_mask_info, items, db)
 
 	if not is_inside_tree():
+		walk.rebuild(current_mask_info, items, db)
 		return
 
 	if rebuild_shell:
 		_teardown_interior_nodes()
 		if catalog != null:
-			_shell_node = (load("res://scripts/room_shell_builder.gd")).build_room_node(current_spec, catalog)
+			_shell_node = RoomShellBuilderScript.build_room_node(current_spec, catalog)
 			add_child(_shell_node)
 			if site_id == Cabin.SITE:
 				IsleItemModelForgeScript.dress_showroom(_shell_node, current_spec)
@@ -947,24 +1007,25 @@ func _rebuild_room_scene(rebuild_shell: bool) -> void:
 		_ambient_light.omni_range = maxf(float(current_spec.get("width_m", 9.6)), float(current_spec.get("depth_m", 7.2))) * 1.15
 		_ambient_light.shadow_enabled = false
 		add_child(_ambient_light)
-		var init_h := _effective_render_hour()
-		_last_lighting_hour = init_h
-		_sync_room_lighting_override(true)
-		if game != null and game.has_method("apply_visual_render_hour"):
-			game.call("apply_visual_render_hour", init_h)
-		_sync_indoor_fill_light(init_h)
-		_sync_window_lights(init_h)
 
 		_furniture_holder = Node3D.new()
 		_furniture_holder.name = "InteriorFurniture"
 		add_child(_furniture_holder)
-		_context_chemistry = _chem_script().new()
+		_context_chemistry = UgcContextChemistryScript.new()
 		_context_chemistry.name = "InteriorContextChemistry"
 		add_child(_context_chemistry)
 		_last_shell_signature = _compute_shell_signature(current_spec)
-		if catalog != null:
-			_rebuild_window_lighting_rig()
-		_sync_indoor_motes(init_h)
+		if not defer_lighting_sync:
+			var init_h := _effective_render_hour()
+			_last_lighting_hour = init_h
+			_sync_room_lighting_override(true)
+			if game != null and game.has_method("apply_visual_render_hour"):
+				game.call("apply_visual_render_hour", init_h)
+			_sync_indoor_fill_light(init_h)
+			_sync_window_lights(init_h)
+			if catalog != null:
+				_rebuild_window_lighting_rig()
+			_sync_indoor_motes(init_h)
 
 	_rebuild_furniture_nodes()
 	walk.rebuild(current_mask_info, items, db, _collect_indoor_solid_rects())
@@ -1243,7 +1304,7 @@ func _rebuild_window_lighting_rig() -> void:
 	# The builder also refreshes ambient light for windowless rooms, even without a shaft material.
 	var sun_light: DirectionalLight3D = game.get("sun_light") as DirectionalLight3D if game != null else null
 	var dir_to_sun := sun_light.basis.z.normalized() if sun_light != null else Vector3(0.32, 0.78, 0.54).normalized()
-	_window_rig = (load("res://scripts/room_shell_builder.gd")).build_indoor_window_lighting_rig(current_spec, win_recs, dir_to_sun, catalog, shaft_mat)
+	_window_rig = RoomShellBuilderScript.build_indoor_window_lighting_rig(current_spec, win_recs, dir_to_sun, catalog, shaft_mat)
 	_shell_node.add_child(_window_rig)
 
 
@@ -1254,12 +1315,31 @@ func _rebuild_furniture_nodes() -> void:
 		_furniture_holder.remove_child(c)
 		c.queue_free()
 	_furniture_nodes.clear()
+	_billboard_nodes.clear()
+	_live_sea_nodes.clear()
+	_live_bug_nodes.clear()
+	_furniture_lights.clear()
 	if site_id == "home:player":
 		_lamp_states.clear()
 		_hearth_states.clear()
 	_hearth_flames.clear()
 
 	var items := get_room_items()
+	var table_hosts: Array[Dictionary] = []
+	for host_v in items:
+		var hd := host_v as Dictionary
+		var hid := String(hd.get("id", ""))
+		if IsleRoomLayoutScript.item_is_table_host(hid, db):
+			var hfp := IsleRoomLayoutScript.get_item_footprint(hid, db, int(hd.get("rot", 0)))
+			var hsy := IsleRoomLayoutScript.get_table_surface_y(hid, db, catalog)
+			if site_id != Cabin.SITE:
+				hsy *= INDOOR_FURN_SCALE
+			table_hosts.append({
+				"uid": String(hd.get("uid", "")),
+				"rect": Rect2i(int(hd.get("x2", 0)), int(hd.get("z2", 0)), hfp.x, hfp.y),
+				"surf_y": hsy,
+			})
+
 	for it_v in items:
 		var it := it_v as Dictionary
 		var uid := String(it.get("uid", ""))
@@ -1278,21 +1358,22 @@ func _rebuild_furniture_nodes() -> void:
 		elif layer == "wall":
 			pos = IsleRoomLayoutScript.compute_wall_world_pos(x2, z2, fp, current_spec, rot)
 		elif layer == "surface":
-			# Check if mounted on a table host in same layout
+			# Prefer fully enclosing table host; fall back to intersecting host for pre-fix legacy saves
 			var surf_y := 0.0
 			var cand_r := Rect2i(x2, z2, fp.x, fp.y)
-			for host_v in items:
-				var hd := host_v as Dictionary
-				if String(hd.get("uid", "")) == uid:
+			var fallback_y := -1.0
+			for th in table_hosts:
+				if String(th["uid"]) == uid:
 					continue
-				var hid := String(hd.get("id", ""))
-				if IsleRoomLayoutScript.item_is_table_host(hid, db):
-					var hfp := IsleRoomLayoutScript.get_item_footprint(hid, db, int(hd.get("rot", 0)))
-					if cand_r.intersects(Rect2i(int(hd.get("x2", 0)), int(hd.get("z2", 0)), hfp.x, hfp.y)):
-						surf_y = IsleRoomLayoutScript.get_table_surface_y(hid, db, catalog)
-						if site_id != Cabin.SITE:
-							surf_y *= INDOOR_FURN_SCALE
-						break
+				var hrect: Rect2i = th["rect"] as Rect2i
+				if hrect.encloses(cand_r):
+					surf_y = float(th["surf_y"])
+					fallback_y = -1.0
+					break
+				if fallback_y < 0.0 and hrect.intersects(cand_r):
+					fallback_y = float(th["surf_y"])
+			if surf_y <= 0.0 and fallback_y > 0.0:
+				surf_y = fallback_y
 			pos.y = surf_y
 
 		var node: Node3D
@@ -1310,7 +1391,12 @@ func _rebuild_furniture_nodes() -> void:
 		if node.has_meta("critter_2d_billboard"):
 			var pitch_d := player_actor.cam_pitch_deg if player_actor != null else -28.5
 			var yaw_d := player_actor.cam_yaw_deg if player_actor != null else 0.0
-			_critter_sprite_forge().sync_billboard_to_camera(node, pitch_d, yaw_d)
+			IsleCritterSpriteForgeScript.sync_billboard_to_camera(node, pitch_d, yaw_d)
+			_billboard_nodes.append(node)
+		if node.has_meta("live_sea_3d"):
+			_live_sea_nodes.append(node)
+		elif node.has_meta("live_bug_3d"):
+			_live_bug_nodes.append(node)
 		# Add / bind cozy toggleable warm lamp glow & hearth flame on indoor fixtures (with persisted state!)
 		var idef_l: Dictionary = db.get_item(iid) if db != null else {}
 		var tags_l: Array = idef_l.get("tags", []) as Array
@@ -1339,6 +1425,7 @@ func _rebuild_furniture_nodes() -> void:
 				h_light.shadow_enabled = false
 				node.add_child(h_light)
 			_apply_hearth_visual_state(node, lit_h)
+			_furniture_lights.append({"uid": uid, "kind": "hearth", "light": h_light, "pos": pos})
 			_hearth_flames.append({
 				"uid": uid,
 				"flame": existing_flame,
@@ -1354,6 +1441,7 @@ func _rebuild_furniture_nodes() -> void:
 				var ol := ol_n as OmniLight3D
 				if ol != null:
 					ol.visible = on_l
+					_furniture_lights.append({"uid": uid, "kind": "lamp", "light": ol, "pos": pos})
 					found_light = true
 			if is_light_item and not found_light:
 				var glow := OmniLight3D.new()
@@ -1365,6 +1453,7 @@ func _rebuild_furniture_nodes() -> void:
 				glow.shadow_enabled = false
 				glow.visible = on_l
 				node.add_child(glow)
+				_furniture_lights.append({"uid": uid, "kind": "lamp", "light": glow, "pos": pos})
 				found_light = true
 			if found_light:
 				_lamp_states[uid] = on_l
@@ -1373,6 +1462,7 @@ func _rebuild_furniture_nodes() -> void:
 		_furniture_holder.add_child(node)
 		_furniture_nodes[uid] = node
 
+	_apply_indoor_light_budget()
 	if _context_chemistry != null and is_instance_valid(_context_chemistry):
 		_context_chemistry.rebuild_for_isle_indoor(items, catalog, db, current_spec)
 	if catalog != null and catalog.has_method("prune_unused_glb_cache"):
@@ -1432,6 +1522,10 @@ func _tick_indoor_hearths(delta: float) -> void:
 
 func _teardown_interior_nodes() -> void:
 	_furniture_nodes.clear()
+	_billboard_nodes.clear()
+	_live_sea_nodes.clear()
+	_live_bug_nodes.clear()
+	_furniture_lights.clear()
 	_hearth_flames.clear()
 	_indoor_npc_actors.clear()
 	_window_records.clear()
@@ -1485,11 +1579,10 @@ func _apply_indoor_camera_constraints(in_decor: bool) -> void:
 	var pitch_d := -31.5 if in_decor else (-30.0 if is_tent else -28.5)
 	var target_y := 1.02 if is_tent else (1.52 if float(current_spec.get("wall_height_m", 4.8)) >= 5.0 else 1.38)
 	if camera_rig.has_method("set_indoor_constraints"):
-		var rsb = load("res://scripts/room_shell_builder.gd")
 		var room_w_m := float(current_spec.get("width_m", 10.4))
 		var room_d_m := float(current_spec.get("depth_m", 8.0))
 		var wall_h_m := float(current_spec.get("wall_height_m", 4.8))
-		var fw_rect: Rect2 = rsb.front_wing(current_spec) if rsb != null else Rect2()
+		var fw_rect: Rect2 = RoomShellBuilderScript.front_wing(current_spec)
 		if fw_rect.has_area():
 			room_d_m += fw_rect.size.y
 		var left_door_extra := 0.0
@@ -1596,8 +1689,73 @@ func _sync_indoor_fill_light(hour_val: float) -> void:
 		_ambient_light.light_energy = 0.28
 
 
+func _is_compat_renderer() -> bool:
+	return OS.has_feature("web") or RenderingServer.get_current_rendering_method() == "gl_compatibility"
+
+
+func _apply_indoor_light_budget() -> void:
+	## Caps active indoor OmniLight3D nodes to WEB_MAX_OMNI_LIGHTS (7) under WebGL2 / gl_compatibility
+	## so OpenGL ES 3's 8-omni-per-mesh limit never causes lighting pop-in while emissive shades stay lit.
+	var compat := _is_compat_renderer()
+	var budget := WEB_MAX_OMNI_LIGHTS
+	var used := 0
+	if _ambient_light != null and is_instance_valid(_ambient_light):
+		var want_amb := is_ceiling_light_on()
+		_ambient_light.visible = want_amb and ((not compat) or used < budget)
+		if _ambient_light.visible:
+			used += 1
+	var focus := player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO
+	var ranked: Array[Dictionary] = []
+	for rec in _furniture_lights:
+		var ol := rec.get("light", null) as OmniLight3D
+		if ol == null or not is_instance_valid(ol):
+			continue
+		var uid := String(rec.get("uid", ""))
+		var kind := String(rec.get("kind", "lamp"))
+		var want_on := is_furniture_hearth_lit(uid) if kind == "hearth" else is_furniture_light_on(uid)
+		if not want_on:
+			ol.visible = false
+			continue
+		if not compat:
+			ol.visible = true
+			continue
+		var p := rec.get("pos", Vector3.ZERO) as Vector3
+		var prio := 0 if kind == "hearth" else 1
+		ranked.append({"light": ol, "prio": prio, "d2": (p - focus).length_squared()})
+	for wrec in _window_records:
+		var wl := wrec.get("light", null) as OmniLight3D
+		if wl == null or not is_instance_valid(wl):
+			continue
+		var want_w := not bool(wrec.get("closed", false))
+		if not want_w:
+			wl.visible = false
+			continue
+		if not compat:
+			wl.visible = true
+			continue
+		var wp := wrec.get("pos", Vector3.ZERO) as Vector3
+		ranked.append({"light": wl, "prio": 2, "d2": (wp - focus).length_squared()})
+	if not compat:
+		return
+	ranked.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var pa := int(a["prio"])
+		var pb := int(b["prio"])
+		if pa != pb:
+			return pa < pb
+		return float(a["d2"]) < float(b["d2"])
+	)
+	for entry in ranked:
+		var ol2 := entry["light"] as OmniLight3D
+		if used < budget:
+			ol2.visible = true
+			used += 1
+		else:
+			ol2.visible = false
+
+
 func _sync_window_lights(hour_val: float) -> void:
 	if _window_records.is_empty():
+		_apply_indoor_light_budget()
 		return
 	var is_night := (hour_val < 5.6 or hour_val >= 19.6)
 	var is_dusk := (not is_night) and (hour_val < 8.2 or hour_val >= 16.4)
@@ -1611,6 +1769,7 @@ func _sync_window_lights(hour_val: float) -> void:
 		wl.light_color = w_col
 		wl.light_energy = 0.0 if closed else w_energy
 		wl.visible = not closed
+	_apply_indoor_light_budget()
 
 
 func _sync_indoor_motes(hour_val: float) -> void:

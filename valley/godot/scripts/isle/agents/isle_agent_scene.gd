@@ -42,9 +42,20 @@ static func _layout(k: Node, stage) -> Dictionary:
 
 static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) -> Dictionary:
 	var life = k.villagers.life
+	var hero: bool = cid == "clover"
+	var on_harbor_global: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
+	var hero_on_harbor: bool = hero and on_harbor_global
+	var eff_dt: Dictionary = dt
+	var eff_weather: Dictionary = weather
+	if hero_on_harbor and k.get("harbor_excursion") != null:
+		eff_dt = k.harbor_excursion.get_harbor_datetime()
+		eff_weather = k.harbor_excursion.sample_harbor_weather()
+	var w_is_precip: bool = bool(eff_weather.get("is_precipitating_now", eff_weather.get("is_precipitating", false)))
+	var w_precip_s: String = String(eff_weather.get("precipitation", ""))
+	var w_sky_s: String = String(eff_weather.get("sky", "clear"))
 	var scene := {
-		"time": "%02d/%02d %02d:%02d" % [dt.month, dt.day, dt.hour, dt.minute],
-		"weather": weather.precipitation if weather.is_precipitating else weather.sky,
+		"time": "%02d/%02d %02d:%02d" % [int(eff_dt.get("month", 1)), int(eff_dt.get("day", 1)), int(eff_dt.get("hour", 10)), int(eff_dt.get("minute", 0))],
+		"weather": w_precip_s if (w_is_precip and not w_precip_s.is_empty()) else w_sky_s,
 		"people": [], "furniture": [],
 	}
 	scene.can_talk = Living.can_talk(k)
@@ -56,12 +67,11 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 				break
 	var stage = k.interior_stage
 	var inside: bool = stage != null and stage.is_active
-	var hero: bool = cid == "clover"
 	var partner_in_cabin: bool = (not hero) and k.autonomy != null and k.autonomy.is_partner_in_cabin(cid)
 	var partner_room: String = k.autonomy.get_partner_cabin_room(cid) if partner_in_cabin else ""
-	var manager = k.world_props.get_npc_actor("starter_uchi") if k.world_props != null else null
+	var manager = k.world_props.get_npc_actor("starter_uchi") if (k.world_props != null and not on_harbor_global) else null
 	var self_actor = k.player_actor if hero else manager
-	scene.site = "outdoors" if self_actor != null else "unknown"
+	scene.site = "harbor" if hero_on_harbor else ("outdoors" if self_actor != null else "unknown")
 	if hero and inside:
 		scene.site = stage.site_id
 		scene.room = stage.room_id
@@ -120,9 +130,10 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 					var o_dist: float = in_act.position.distance_to(ref_pos) if is_instance_valid(indoor_self) else 0.0
 					scene.people.append({"char_id": other_in, "name": k.db.get_npc_name(other_in), "distance_m": snappedf(o_dist, 0.1)})
 	elif self_actor != null:
-		var cell: Vector2i = k.tile_map.world_to_cell(self_actor.position.x, self_actor.position.z)
+		var active_tm = (k._active_outdoor_map() if k.has_method("_active_outdoor_map") else k.tile_map) if hero_on_harbor else k.tile_map
+		var cell: Vector2i = active_tm.world_to_cell(self_actor.position.x, self_actor.position.z)
 		scene.cell = [cell.x, cell.y]
-		if not k.mystery_tour.is_active:
+		if not k.mystery_tour.is_active and not hero_on_harbor:
 			scene.map = Navigation.describe(k, cell)
 		if k.world_props != null:
 			var outdoor_ids: Array = k.world_props._npc_actors.keys()

@@ -25,6 +25,7 @@
     "balloon_present": {"name": "天空礼物盒", "category": "gift", "stack_limit": 1, "sell_price": 0, "buy_price": 0, "icon": "gift", "color": "#E26C5C", "tags": ["gift", "openable"]},
     "customization_kit": {"name": "改造工具组", "category": "material", "stack_limit": 50, "sell_price": 150, "buy_price": 600, "icon": "diy_card", "color": "#E8B058", "tags": ["material", "customize"]},
     "nook_miles_ticket": {"name": "远行券", "category": "ticket", "stack_limit": 10, "sell_price": 0, "buy_price": 0, "icon": "passport", "color": "#64B48C", "tags": ["ticket", "nmt", "unsellable"]},
+    "harbor_pass": {"name": "海港航线通行证", "category": "ticket", "stack_limit": 1, "sell_price": 0, "buy_price": 0, "durability_max": 0, "icon": "passport", "color": "#5B92B4", "tags": ["ticket", "key_item", "harbor_pass", "unsellable"]},
     "bell_voucher": {"name": "金币兑换券", "category": "ticket", "stack_limit": 10, "sell_price": 3000, "buy_price": 0, "icon": "bell_bag", "color": "#E8C054", "tags": ["ticket", "voucher"]},
     "wrapping_paper": {"name": "包装纸", "category": "material", "stack_limit": 10, "sell_price": 40, "buy_price": 160, "icon": "gift", "color": "#E88E9A", "tags": ["material"]},
     "sapling_hardwood": {"name": "阔叶树苗", "category": "seed", "stack_limit": 10, "sell_price": 160, "buy_price": 640, "icon": "leaf", "color": "#6CA856", "tags": ["seed", "sapling"]},

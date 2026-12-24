@@ -17,7 +17,7 @@ static func _manager_actor(k: Node) -> Variant:
 
 
 static func can_talk(k: Node) -> bool:
-	if k.mystery_tour.is_active:
+	if k.mystery_tour.is_active or (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))):
 		return false
 	var actor = _manager_actor(k)
 	return is_instance_valid(actor) and actor.is_visible_in_tree() and k.player_actor.is_visible_in_tree() \

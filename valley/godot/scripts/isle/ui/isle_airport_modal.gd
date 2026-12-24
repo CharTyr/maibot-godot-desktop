@@ -10,21 +10,27 @@ const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleMysteryTourScript = preload("res://scripts/isle/facilities/isle_mystery_tour.gd")
 const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd")
+const IsleHarborExcursionScript = preload("res://scripts/isle/facilities/isle_harbor_excursion.gd")
 
 signal depart_tour_requested()
 signal depart_route_requested(route: Dictionary)
+signal depart_harbor_requested()
 signal return_home_requested()
 signal closed()
 
 var pockets: IslePocketsScript
 var mystery_tour: IsleMysteryTourScript
 var villagers: IsleVillagersScript
+var nook_stop: Variant = null
+var home_ref: Variant = null
+var harbor_excursion: Variant = null
 var tile_map: Variant = null
 var clock: Variant = null
 var world_seed: int = 20260501
 
 var is_open: bool = false
 var selected_route_idx: int = 0
+var harbor_selected: bool = false
 var _daily_routes: Array[Dictionary] = []
 var _routes_cache_key: String = ""
 
@@ -38,6 +44,8 @@ var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
 var _lcd_rect: Rect2 = Rect2()
 var _cta_rect: Rect2 = Rect2()
+var _harbor_rect: Rect2 = Rect2()
+var _harbor_btn_rect: Rect2 = Rect2()
 var _route_rects: Array[Rect2] = []
 var _desc_rect: Rect2 = Rect2()
 
@@ -77,6 +85,41 @@ func setup(
 	if p_world_seed != 0:
 		world_seed = p_world_seed
 	_routes_cache_key = ""
+
+
+func set_harbor_context(p_nook_stop: Variant, p_harbor_excursion: Variant = null, p_home: Variant = null) -> void:
+	nook_stop = p_nook_stop
+	harbor_excursion = p_harbor_excursion
+	if p_home != null:
+		home_ref = p_home
+	if is_open:
+		_layout_dirty = true
+		_compute_layout()
+		queue_redraw()
+
+
+func is_harbor_unlocked() -> bool:
+	return IsleHarborExcursionScript.is_harbor_pass_unlocked(nook_stop, pockets, home_ref)
+
+
+func _is_on_harbor() -> bool:
+	return harbor_excursion != null and bool(harbor_excursion.get("is_active"))
+
+
+func _is_away_excursion() -> bool:
+	return (mystery_tour != null and mystery_tour.is_active) or _is_on_harbor()
+
+
+func select_harbor_route() -> void:
+	harbor_selected = true
+	queue_redraw()
+
+
+func activate_harbor_departure() -> bool:
+	if _is_away_excursion() or not is_harbor_unlocked():
+		return false
+	_launch_harbor()
+	return true
 
 
 func set_expedition_context(p_tile_map: Variant, p_clock: Variant = null, p_world_seed: int = 0) -> void:
@@ -150,6 +193,7 @@ func select_route(index: int) -> Dictionary:
 	_refresh_daily_routes()
 	if _daily_routes.is_empty():
 		return {}
+	harbor_selected = false
 	selected_route_idx = clampi(index, 0, _daily_routes.size() - 1)
 	queue_redraw()
 	return get_selected_route()
@@ -158,6 +202,7 @@ func select_route(index: int) -> Dictionary:
 func open_modal() -> void:
 	is_open = true
 	visible = true
+	harbor_selected = false
 	_refresh_daily_routes()
 	_kstate.reset(self)
 	_layout_dirty = true
@@ -187,8 +232,11 @@ func _collect_hit_rects() -> Dictionary:
 		"close": _close_rect,
 		"cta": _cta_rect,
 	}
-	var on_tour: bool = (mystery_tour != null and mystery_tour.is_active)
-	if not on_tour:
+	if not _is_away_excursion():
+		if _harbor_rect.has_area():
+			hits["harbor_card"] = _harbor_rect
+		if _harbor_btn_rect.has_area():
+			hits["harbor_go"] = _harbor_btn_rect
 		for i in range(_route_rects.size()):
 			hits["route_%d" % i] = _route_rects[i]
 	return hits
@@ -201,8 +249,8 @@ func _compute_layout() -> void:
 	_tier = M.ui_tier(vs)
 	_is_compact = (_tier == M.TIER_TINY)
 	var is_large: bool = (_tier == M.TIER_DESKTOP and vs.x >= 860.0 and vs.y >= 520.0)
-	var pw := minf(vs.x - 16.0, 516.0 if _is_compact else (584.0 if _tier == M.TIER_WIDE_SHORT else (668.0 if is_large else 612.0)))
-	var ph := minf(vs.y - 16.0, 328.0 if _is_compact else (336.0 if _tier == M.TIER_WIDE_SHORT else (404.0 if is_large else 366.0)))
+	var pw := minf(vs.x - 16.0, 516.0 if _is_compact else (584.0 if _tier == M.TIER_WIDE_SHORT else (680.0 if is_large else 618.0)))
+	var ph := minf(vs.y - 16.0, 344.0 if _is_compact else (350.0 if _tier == M.TIER_WIDE_SHORT else (448.0 if is_large else 402.0)))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
@@ -212,24 +260,31 @@ func _compute_layout() -> void:
 	var ch := 24.0 if not is_large else 30.0
 	_close_rect = Rect2(px + pw - pad - cw, py + (8.0 if not is_large else 10.0), cw, ch)
 
-	var top_y := py + (42.0 if _is_compact else (44.0 if not is_large else 56.0))
+	var top_y := py + (40.0 if _is_compact else (42.0 if not is_large else 54.0))
 	var foot_h := 28.0 if not is_large else 34.0
 	var foot_y := py + ph - pad - foot_h
 	_lcd_rect = Rect2(px + pad, top_y, pw - pad * 2.0, foot_y - top_y - (8.0 if not is_large else 12.0))
 	var cta_w := 136.0 if _is_compact else (154.0 if not is_large else 176.0)
 	_cta_rect = Rect2(px + pw - pad - cta_w, foot_y, cta_w, foot_h)
 
-	# Compute 3 side-by-side daily route card rects + bottom route summary strip inside LCD
+	# Compute Harbor Route Banner + 3 side-by-side daily route cards + bottom summary strip inside LCD
 	var pad_x := 10.0 if _is_compact else (12.0 if not is_large else 16.0)
-	var top_in := 8.0 if not is_large else 10.0
-	var hdr_h := 22.0 if _is_compact else (24.0 if not is_large else 26.0)
-	var gap_y := 6.0 if not is_large else 8.0
-	var desc_h := 28.0 if _is_compact else (30.0 if not is_large else 34.0)
+	var top_in := 7.0 if not is_large else 9.0
+	var hdr_h := 20.0 if _is_compact else (22.0 if not is_large else 24.0)
+	var gap_y := 5.0 if not is_large else 7.0
+	var harbor_h := 36.0 if _is_compact else (38.0 if not is_large else 44.0)
+	var desc_h := 24.0 if _is_compact else (26.0 if not is_large else 30.0)
 	var rw := _lcd_rect.size.x - pad_x * 2.0
 	var px0 := _lcd_rect.position.x + pad_x
-	var cards_y := _lcd_rect.position.y + top_in + hdr_h + gap_y + 1.0 + gap_y
+	var harbor_y := _lcd_rect.position.y + top_in + hdr_h + gap_y + 1.0 + gap_y
+	_harbor_rect = Rect2(roundf(px0), roundf(harbor_y), roundf(rw), roundf(harbor_h))
+	var hb_w := 92.0 if _is_compact else (104.0 if not is_large else 112.0)
+	var hb_h := harbor_h - 10.0
+	_harbor_btn_rect = Rect2(roundf(_harbor_rect.end.x - 6.0 - hb_w), roundf(_harbor_rect.position.y + 5.0), roundf(hb_w), roundf(hb_h))
+
+	var cards_y := _harbor_rect.end.y + gap_y
 	var desc_y := _lcd_rect.end.y - top_in - desc_h
-	var card_h := maxf(84.0, desc_y - gap_y - cards_y)
+	var card_h := maxf(80.0, desc_y - gap_y - cards_y)
 	var card_gap := 7.0 if _is_compact else 10.0
 	var card_w := floorf((rw - card_gap * 2.0) / 3.0)
 	_route_rects.clear()
@@ -243,7 +298,19 @@ func _compute_layout() -> void:
 	_layout_vp_size = vs
 
 
+func _launch_harbor() -> void:
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	close_modal()
+	depart_harbor_requested.emit()
+
+
 func _launch_selected_route() -> void:
+	if harbor_selected:
+		if is_harbor_unlocked():
+			_launch_harbor()
+		else:
+			ValleyPocketUiTheme.play_sfx("deny", self)
+		return
 	var chosen: Dictionary = get_selected_route()
 	if mystery_tour != null:
 		mystery_tour.pending_charted_route = chosen.duplicate(true)
@@ -266,25 +333,44 @@ func _gui_input(event: InputEvent) -> void:
 			close_modal()
 			accept_event()
 			return
-		var on_tour_k: bool = (mystery_tour != null and mystery_tour.is_active)
-		if not on_tour_k:
+		var away_k: bool = _is_away_excursion()
+		if not away_k:
+			if kc == KEY_UP:
+				harbor_selected = true
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+				accept_event()
+				return
+			if kc == KEY_DOWN and harbor_selected:
+				harbor_selected = false
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+				accept_event()
+				return
 			if kc == KEY_LEFT:
+				harbor_selected = false
 				selected_route_idx = posmod(selected_route_idx - 1, 3)
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 				accept_event()
 				return
 			if kc == KEY_RIGHT:
+				harbor_selected = false
 				selected_route_idx = posmod(selected_route_idx + 1, 3)
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 				accept_event()
 				return
 		if kc == KEY_ENTER or kc == KEY_KP_ENTER:
-			if on_tour_k:
+			if away_k:
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				close_modal()
 				return_home_requested.emit()
+			elif harbor_selected:
+				if is_harbor_unlocked():
+					_launch_harbor()
+				else:
+					ValleyPocketUiTheme.play_sfx("deny", self)
 			elif pockets != null and pockets.count_item("nook_miles_ticket") >= 1:
 				_launch_selected_route()
 			else:
@@ -306,11 +392,32 @@ func _gui_input(event: InputEvent) -> void:
 			close_modal()
 			accept_event()
 			return
-		var on_tour: bool = (mystery_tour != null and mystery_tour.is_active)
-		if not on_tour:
+		var away: bool = _is_away_excursion()
+		if not away:
+			if _harbor_btn_rect.has_point(mp):
+				if is_harbor_unlocked():
+					_launch_harbor()
+				else:
+					harbor_selected = true
+					ValleyPocketUiTheme.play_sfx("deny", self)
+					queue_redraw()
+				accept_event()
+				return
+			if _harbor_rect.has_point(mp):
+				if not harbor_selected:
+					harbor_selected = true
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					queue_redraw()
+				elif is_harbor_unlocked():
+					_launch_harbor()
+				else:
+					ValleyPocketUiTheme.play_sfx("deny", self)
+				accept_event()
+				return
 			for i in range(_route_rects.size()):
 				if _route_rects[i].has_point(mp):
-					if selected_route_idx != i:
+					if harbor_selected or selected_route_idx != i:
+						harbor_selected = false
 						selected_route_idx = i
 						ValleyPocketUiTheme.play_sfx("tab", self)
 						queue_redraw()
@@ -319,10 +426,15 @@ func _gui_input(event: InputEvent) -> void:
 					accept_event()
 					return
 		if _cta_rect.has_point(mp):
-			if on_tour:
+			if away:
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				close_modal()
 				return_home_requested.emit()
+			elif harbor_selected:
+				if is_harbor_unlocked():
+					_launch_harbor()
+				else:
+					ValleyPocketUiTheme.play_sfx("deny", self)
 			elif pockets != null and pockets.count_item("nook_miles_ticket") >= 1:
 				_launch_selected_route()
 			else:
@@ -413,8 +525,9 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, pr, true, M.COL_PANEL)
 	var on_tour: bool = (mystery_tour != null and mystery_tour.is_active)
+	var on_harbor: bool = _is_on_harbor()
 	var is_lake: bool = _resolve_home_is_lake()
-	M.draw_module_header(self, pr, "湖畔渡船" if is_lake else "水上飞机", f, not is_large, close_r.position.x - 10.0, true, is_large)
+	M.draw_module_header(self, pr, "公共海港" if on_harbor else ("水上航站" if not is_lake else "湖畔航站"), f, not is_large, close_r.position.x - 10.0, true, is_large)
 	M.draw_icon_keycap(self, close_r, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	M.draw_lcd_screen(self, lcd_r, false, true)
@@ -423,10 +536,25 @@ func _draw() -> void:
 	var rw := lcd_r.size.x - pad_x * 2.0
 
 	var t_cnt: int = pockets.count_item("nook_miles_ticket") if pockets != null else 0
+	var harbor_ok: bool = is_harbor_unlocked()
 	var is_manager_only: bool = (villagers != null and villagers.manager_only)
 	var has_plot: bool = (not is_manager_only) and villagers != null and villagers.has_empty_plot()
 
-	if on_tour:
+	if on_harbor:
+		var med_sz_h := 42.0 if not is_large else 48.0
+		var stack_h_h := med_sz_h + 10.0 + 18.0 + 6.0 + 16.0
+		var sy0_h := roundf(lcd_r.position.y + (lcd_r.size.y - stack_h_h) * 0.5)
+		var med_r_h := Rect2(roundf(lcd_r.position.x + (lcd_r.size.x - med_sz_h) * 0.5), sy0_h, med_sz_h, med_sz_h)
+		M.draw_cozy_card(self, med_r_h, Color("#EAF4FA"), Color("#8FBDD8"), Color("#C5DFEE"), 4.0)
+		var ic_h := M.get_duotone_icon("passport", 24, false)
+		if ic_h != null:
+			draw_texture(ic_h, Vector2(roundf(med_r_h.position.x + (med_sz_h - 24.0) * 0.5), roundf(med_r_h.position.y + (med_sz_h - 24.0) * 0.5)))
+		M.draw_text(self, bf, Vector2(px0, M.text_baseline_y(med_r_h.end.y + 10.0, 18.0, 12)), "海港 · 公共海湾", HORIZONTAL_ALIGNMENT_CENTER, rw, 12, M.COL_INK_DEEP, true)
+		M.draw_text(self, f, Vector2(px0, M.text_baseline_y(med_r_h.end.y + 32.0, 16.0, 12)), "永久通行证免费往返", HORIZONTAL_ALIGNMENT_CENTER, rw, 12, M.COL_SCREEN_DIM)
+		var foot_pill_h := Rect2(lcd_r.position.x, cta_r.position.y, cta_r.position.x - lcd_r.position.x - 10.0, cta_r.size.y)
+		M.draw_badge_pill(self, foot_pill_h, "passport", "当前停靠：海港双泊位栈桥", Color("#EAF4FA"), Color("#94BFD8"), M.COL_INK_DEEP)
+		M.draw_icon_keycap(self, cta_r, "home", "返航回家", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+	elif on_tour:
 		var iname: String = String(mystery_tour.tour_info.get("name", "素材秘境"))
 		var crate_n: int = mystery_tour.get_tour_crate_count() if mystery_tour != null else 0
 		var med_sz := 42.0 if not is_large else 48.0
@@ -447,16 +575,16 @@ func _draw() -> void:
 		M.draw_badge_pill(self, foot_pill, "plane", "远行途中 · 可随时返航", Color("#EAF4FA"), Color("#94BFD8"), M.COL_INK_DEEP)
 		M.draw_icon_keycap(self, cta_r, "home", "返航", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 	else:
-		var top_in := 8.0 if not is_large else 10.0
-		var hdr_h := 22.0 if _is_compact else (24.0 if not is_large else 26.0)
-		var gap_y := 6.0 if not is_large else 8.0
+		var top_in := 7.0 if not is_large else 9.0
+		var hdr_h := 20.0 if _is_compact else (22.0 if not is_large else 24.0)
+		var gap_y := 5.0 if not is_large else 7.0
 		var sy0 := lcd_r.position.y + top_in
 
 		# Header Row: Title + Ticket Balance Pill (+ Optional Empty Plot Chip)
 		var ic_r := M.get_duotone_icon("map", 12, false)
 		if ic_r != null:
 			draw_texture(ic_r, Vector2(px0, roundf(sy0 + (hdr_h - 12.0) * 0.5)))
-		var hdr_title := "今日三航线 · 择一启程"
+		var hdr_title := "航线一览"
 		M.draw_text(self, bf, Vector2(px0 + 18.0, M.text_baseline_y(sy0, hdr_h, 12)), hdr_title, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP, true)
 
 		var tix_w := 104.0 if _is_compact else 118.0
@@ -478,20 +606,54 @@ func _draw() -> void:
 		var hl_y := sy0 + hdr_h + gap_y
 		M.draw_hairline(self, px0, hl_y, rw)
 
+		# Public Harbor Route Card (permanent free pass when unlocked, clear lock hint when locked)
+		var hb_hov := _kstate.is_hovered("harbor_card") or _kstate.is_hovered("harbor_go")
+		var hb_bg := Color("#FFF9EB") if harbor_selected else (Color("#EDF6FA") if (harbor_ok and hb_hov) else (Color("#F2F7F9") if harbor_ok else Color("#F3EFE4")))
+		var hb_bd := M.COL_HOT if harbor_selected else (Color("#7AA8C4") if harbor_ok else Color("#C9BFA9"))
+		var hb_sh := Color("#E7C6B6") if harbor_selected else (Color("#C5DCE8") if harbor_ok else Color("#DDD5C4"))
+		M.draw_cozy_card(self, _harbor_rect, hb_bg, hb_bd, hb_sh, 3.0)
+		if harbor_selected:
+			M._draw_round_box(self, _harbor_rect.grow(-1.0), Color(0, 0, 0, 0), M.COL_HOT, 1, 7)
+		var hb_ic := M.get_duotone_icon("passport", 12, not harbor_ok)
+		var hx0 := _harbor_rect.position.x + 10.0
+		if hb_ic != null:
+			draw_texture(hb_ic, Vector2(hx0, roundf(_harbor_rect.position.y + (_harbor_rect.size.y - 12.0) * 0.5)))
+		var hb_title := "前往海港" if harbor_ok else "公共海港"
+		M.draw_text(self, bf, Vector2(hx0 + 18.0, M.text_baseline_y(_harbor_rect.position.y, _harbor_rect.size.y, 12)), hb_title, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP if harbor_ok else M.COL_SCREEN_DIM, true)
+		var hb_title_w := M.measure_text_px(hb_title, 12) + 26.0
+		var hb_note_x := hx0 + hb_title_w
+		var hb_note_w := maxf(40.0, _harbor_btn_rect.position.x - hb_note_x - 8.0)
+		var hb_note := "永久免费 · 独自出行 · 双生态海湾" if harbor_ok else "需在印记目录兑换海港航线通行证"
+		M.draw_text(self, f, Vector2(hb_note_x, M.text_baseline_y(_harbor_rect.position.y, _harbor_rect.size.y, 12)), M.fit_text_px(hb_note, hb_note_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ACCENT_TEXT if harbor_ok else M.COL_SCREEN_DIM)
+		M.draw_icon_keycap(
+			self,
+			_harbor_btn_rect,
+			"plane" if harbor_ok else "lock",
+			"前往海港" if harbor_ok else "未解锁",
+			"mint" if harbor_ok else "locked",
+			_kstate.is_pressed("harbor_go"),
+			_kstate.is_hovered("harbor_go")
+		)
+
 		# 3 Daily Charted Route Cards
 		for i in range(mini(_route_rects.size(), _daily_routes.size())):
-			var is_sel: bool = (i == selected_route_idx)
+			var is_sel: bool = (not harbor_selected) and (i == selected_route_idx)
 			var is_hov: bool = _kstate.is_hovered("route_%d" % i)
 			_draw_route_card(_route_rects[i], _daily_routes[i], i, is_sel, is_hov, f, bf, is_large)
 
-		# Selected Route Description & Companion Camp Crate Strip
+		# Selected Route Description Strip
 		var sel_route: Dictionary = get_selected_route()
-		var sel_desc: String = String(sel_route.get("desc_zh", "选择航线并消耗 1 张远行券启程。"))
-		M.draw_badge_pill(self, _desc_rect, "package", sel_desc, Color("#F4EFE0"), M.COL_RULE, M.COL_SCREEN_INK, false)
+		var sel_desc: String = ("两面松林溪潭与两面潮汐海岸，永久通行证免券往返。" if harbor_ok else "需在印记目录兑换海港航线通行证（1,500 印记）。") if harbor_selected else String(sel_route.get("desc_zh", "选择航线并消耗 1 张远行券启程。"))
+		M.draw_badge_pill(self, _desc_rect, "passport" if harbor_selected else "package", sel_desc, Color("#F4EFE0"), M.COL_RULE, M.COL_SCREEN_INK, false)
 
-		# Footer: Uniform Ticket Info + Launch CTA
+		# Footer: Ticket / Pass Info + Single Accent Launch CTA
 		var foot_pill := Rect2(lcd_r.position.x, cta_r.position.y, cta_r.position.x - lcd_r.position.x - 10.0, cta_r.size.y)
-		var sel_title: String = String(sel_route.get("title_zh", "素材秘境"))
-		var tip_s := ("1 张远行券 · 启程前往%s" % sel_title) if t_cnt > 0 else "需持有 1 张远行券（1,200 印记兑换）"
-		M.draw_badge_pill(self, foot_pill, "ticket", tip_s, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK if t_cnt > 0 else M.COL_SCREEN_DIM, false)
-		M.draw_icon_keycap(self, cta_r, "plane", "出发", "coral" if t_cnt > 0 else "locked", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+		if harbor_selected:
+			var hb_foot := "海港航线通行证 · 0 券免费直达" if harbor_ok else "需在印记目录兑换海港航线通行证"
+			M.draw_badge_pill(self, foot_pill, "passport", hb_foot, Color("#EAF4FA") if harbor_ok else Color("#F3EFE2"), Color("#94BFD8") if harbor_ok else M.COL_RULE, M.COL_INK_DEEP if harbor_ok else M.COL_SCREEN_DIM, false)
+			M.draw_icon_keycap(self, cta_r, "plane", "前往海港", "coral" if harbor_ok else "locked", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+		else:
+			var sel_title: String = String(sel_route.get("title_zh", "素材秘境"))
+			var tip_s := ("1 张远行券 · 启程前往%s" % sel_title) if t_cnt > 0 else "需持有 1 张远行券（1,200 印记兑换）"
+			M.draw_badge_pill(self, foot_pill, "ticket", tip_s, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK if t_cnt > 0 else M.COL_SCREEN_DIM, false)
+			M.draw_icon_keycap(self, cta_r, "plane", "出发", "coral" if t_cnt > 0 else "locked", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))

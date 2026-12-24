@@ -314,6 +314,21 @@ func _get_top_left_buttons() -> Array[MBtn]:
 	return [_phone_btn, book_btn, _focus_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn]
 
 
+func _get_hud_clock_snapshot() -> Dictionary:
+	if kernel_ref != null and is_instance_valid(kernel_ref) and kernel_ref.has_method("get_display_clock_snapshot"):
+		var snap: Dictionary = kernel_ref.call("get_display_clock_snapshot") as Dictionary
+		if not snap.is_empty():
+			return snap
+	if clock == null:
+		return {}
+	return {
+		"datetime": clock.get_datetime(),
+		"hm": clock.get_time_hm_string(),
+		"season_id": clock.get_season_id(),
+		"time_band": clock.get_time_band(),
+	}
+
+
 func _compute_clock_rect() -> Rect2:
 	if clock == null:
 		return Rect2()
@@ -321,8 +336,9 @@ func _compute_clock_rect() -> Rect2:
 	if _is_pixel_desktop():
 		return Rect2(m, roundf(size.y - m - 40.0), 128.0, 40.0)
 	if _is_compact:
-		var dt := clock.get_datetime()
-		var hm := clock.get_time_hm_string()
+		var snap := _get_hud_clock_snapshot()
+		var dt: Dictionary = snap.get("datetime", {}) as Dictionary
+		var hm: String = String(snap.get("hm", "10:00"))
 		var mon := int(dt.get("month", 6))
 		var day_n := int(dt.get("day", 1))
 		var wd := db.get_weekday_zh(int(dt.get("weekday", 0))) if db != null else ""
@@ -517,7 +533,7 @@ func rebuild_minimap_texture(force: bool = false) -> void:
 	if tile_map == null:
 		return
 	var is_lk := tile_map.is_lake()
-	var season_id := clock.get_season_id() if clock != null else "summer"
+	var season_id := String(_get_hud_clock_snapshot().get("season_id", clock.get_season_id() if clock != null else "summer"))
 	var ver_sig := "%d|%d|%d|%d|%d|%d|%s" % [
 		tile_map.get_instance_id(),
 		tile_map.terrain_revision,
@@ -1509,8 +1525,11 @@ func _process(delta: float) -> void:
 	var now_ms := Time.get_ticks_msec()
 	var clock_sig: int = 0
 	if clock != null and not dialogue_open:
-		var dt_c := clock.get_datetime()
-		clock_sig = (int(dt_c.get("month", 1)) * 44640 + int(dt_c.get("day", 1)) * 1440 + int(dt_c.get("hour", 0)) * 60 + int(dt_c.get("minute", 0))) ^ (clock.get_season_id().hash() * 3) ^ (clock.get_time_band().hash() * 5)
+		var snap_c := _get_hud_clock_snapshot()
+		var dt_c: Dictionary = snap_c.get("datetime", {}) as Dictionary
+		var s_id_c: String = String(snap_c.get("season_id", "summer"))
+		var b_c: String = String(snap_c.get("time_band", "day"))
+		clock_sig = (int(dt_c.get("month", 1)) * 44640 + int(dt_c.get("day", 1)) * 1440 + int(dt_c.get("hour", 0)) * 60 + int(dt_c.get("minute", 0))) ^ (s_id_c.hash() * 3) ^ (b_c.hash() * 5)
 	var ping_bit: int = ((int(now_ms / 480) & 1) * 131071) if (cur_mm_drawn and _chrome_alpha > 0.05) else 0
 	var autosave_led_bit: int = ((int(now_ms / 220) & 1) * 262143) if (_autosave_vis_t > 0.02 and not dialogue_open) else 0
 	var derby_sig: int = 0
@@ -1789,13 +1808,14 @@ func _draw() -> void:
 
 	# 3. Bottom-left Warm Light Millennium Clock / Date / Weather Console (cozy daylight/snow harmony!)
 	if not dialogue_open and clock != null:
-		var dt := clock.get_datetime()
-		var hm := clock.get_time_hm_string()
+		var snap_d := _get_hud_clock_snapshot()
+		var dt: Dictionary = snap_d.get("datetime", {}) as Dictionary
+		var hm: String = String(snap_d.get("hm", "10:00"))
 		var mon := int(dt.get("month", 6))
 		var day_n := int(dt.get("day", 1))
 		var wd := db.get_weekday_zh(int(dt.get("weekday", 0))) if db != null else ""
-		var band := clock.get_time_band()
-		var is_winter := clock.get_season_id() == "winter"
+		var band: String = String(snap_d.get("time_band", "day"))
+		var is_winter := String(snap_d.get("season_id", "summer")) == "winter"
 		var w_icon := "rain" if (is_raining and not is_winter) else ("snow" if is_winter else ("moon" if band == "night" else "sun"))
 		if _is_pixel_desktop():
 			var cr := Rect2(m, roundf(vs.y - m - 40.0), 128.0, 40.0)

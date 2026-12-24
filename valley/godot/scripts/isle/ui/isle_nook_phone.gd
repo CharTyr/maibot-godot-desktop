@@ -52,6 +52,8 @@ const APPS := [
 ]
 
 var clock: IsleClockScript
+var kernel_ref: Variant = null
+var harbor_excursion: Variant = null
 var nook_miles: IsleNookMilesScript
 var onboarding: IsleOnboardingScript
 var wallet: IsleWalletScript
@@ -734,6 +736,18 @@ func _draw() -> void:
 	M.draw_text(self, f, Vector2(roundf(f_c.position.x + (f_c.size.x - c_tw) * 0.5), M.text_baseline_y(f_c.position.y, f_c.size.y, 12)), c_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 
+func _get_phone_clock_snapshot() -> Dictionary:
+	if kernel_ref != null and kernel_ref.has_method("get_display_clock_snapshot"):
+		var k_snap: Dictionary = kernel_ref.call("get_display_clock_snapshot") as Dictionary
+		if not k_snap.is_empty():
+			return k_snap
+	if harbor_excursion != null and bool(harbor_excursion.get("is_active")) and harbor_excursion.has_method("get_display_clock_snapshot"):
+		var h_snap: Dictionary = harbor_excursion.call("get_display_clock_snapshot") as Dictionary
+		if not h_snap.is_empty():
+			return h_snap
+	return {}
+
+
 func _draw_top_screen_content(f: Font) -> void:
 	var sb_h := 20.0 if _is_compact else 24.0
 	var sbar := Rect2(_top_lcd.position.x + 4.0, _top_lcd.position.y + 4.0, _top_lcd.size.x - 8.0, sb_h)
@@ -743,10 +757,13 @@ func _draw_top_screen_content(f: Font) -> void:
 		var bh := 4.0 + float(b) * 3.0
 		draw_rect(Rect2(sbar.position.x + 7.0 + float(b) * 4.0, bar_top + (10.0 - bh), 2.0, bh), M.COL_ON, true)
 	var iname := tile_map.island_name if (tile_map != null and not tile_map.island_name.is_empty()) else (onboarding.island_name if onboarding != null else "MaiValley")
-	var hm := clock.get_time_hm_string() if clock != null else "10:00"
+	var disp_snap := _get_phone_clock_snapshot()
+	var hm := String(disp_snap.get("hm", clock.get_time_hm_string() if clock != null else "10:00"))
+	var dt: Dictionary = disp_snap.get("datetime", clock.get_datetime() if clock != null else {}) as Dictionary
+	if bool(disp_snap.get("is_harbor", false)):
+		iname = "海港"
 	var status_s := "%s  %s" % [iname, hm]
-	if clock != null and not _is_compact:
-		var dt := clock.get_datetime()
+	if (not dt.is_empty()) and not _is_compact:
 		status_s = "%s  %d/%d %s" % [iname, int(dt.get("month", 1)), int(dt.get("day", 1)), hm]
 	var sw := M.measure_text_px(status_s, 12)
 	M.draw_text(self, f, Vector2(roundf(sbar.position.x + (sbar.size.x - sw) * 0.5), M.text_baseline_y(sbar.position.y, sb_h, 12)), status_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCOPE_INK)

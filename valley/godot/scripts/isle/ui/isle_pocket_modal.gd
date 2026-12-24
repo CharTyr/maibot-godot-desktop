@@ -27,6 +27,7 @@ var thumb_baker: Variant = null
 
 var is_open: bool = false
 var allow_lock := false
+var on_harbor_mode: bool = false
 var _selected_slot: int = -1
 var _hover_slot: int = -1
 var _popover_open: bool = false
@@ -325,11 +326,14 @@ func _open_slot_popover(slot_idx: int) -> void:
 	var qty := int(sd.get("qty", 1))
 	_popover_actions.clear()
 	if iid == "camp_tent_kit":
-		_popover_actions.append({"id": "pitch_tent", "label": "搭帐篷", "primary": true})
+		if not on_harbor_mode:
+			_popover_actions.append({"id": "pitch_tent", "label": "搭帐篷", "primary": true})
 	elif iid == "partner_cabin_kit":
-		_popover_actions.append({"id": "place_partner_cabin", "label": "安放搭档小屋", "primary": true})
+		if not on_harbor_mode:
+			_popover_actions.append({"id": "place_partner_cabin", "label": "安放搭档小屋", "primary": true})
 	elif iid == "tailor_kit":
-		_popover_actions.append({"id": "place_tailor_kit", "label": "建衣坊", "primary": true})
+		if not on_harbor_mode:
+			_popover_actions.append({"id": "place_tailor_kit", "label": "建衣坊", "primary": true})
 	elif iid == "wetsuit_stripe" or iid == "wetsuit_leaf":
 		_popover_actions.append({"id": "wear_wetsuit", "label": "穿上", "primary": true})
 	elif not String(db.get_item(iid).get("wearable_slot", "")).is_empty():
@@ -342,7 +346,8 @@ func _open_slot_popover(slot_idx: int) -> void:
 	elif iid == "fish_bait":
 		_popover_actions.append({"id": "scatter_bait", "label": "撒鱼饵", "primary": true})
 	elif iid == "compost_mulch":
-		_popover_actions.append({"id": "apply_compost", "label": "撒到花菜地", "primary": true})
+		if not on_harbor_mode:
+			_popover_actions.append({"id": "apply_compost", "label": "撒到花菜地", "primary": true})
 	elif iid == "spoiled_food":
 		_popover_actions.append({"id": "spoiled_to_compost", "label": "制成堆肥", "primary": true})
 		_popover_actions.append({"id": "spoiled_to_bait", "label": "做成鱼饵"})
@@ -350,9 +355,11 @@ func _open_slot_popover(slot_idx: int) -> void:
 	elif iid == "medicine":
 		_popover_actions.append({"id": "use_medicine", "label": "服药", "primary": true})
 	elif iid == "gyroid_fragment":
-		_popover_actions.append({"id": "plant", "label": "埋入", "primary": true})
+		if not on_harbor_mode:
+			_popover_actions.append({"id": "plant", "label": "埋入", "primary": true})
 	elif iid == "potted_tree" or cat == "seed" or cat == "flower":
-		_popover_actions.append({"id": "plant", "label": "栽种", "primary": true})
+		if not on_harbor_mode:
+			_popover_actions.append({"id": "plant", "label": "栽种", "primary": true})
 	elif cat == "tool":
 		if pockets.equipped_slot == slot_idx:
 			_popover_actions.append({"id": "unequip", "label": "收起"})
@@ -362,32 +369,41 @@ func _open_slot_popover(slot_idx: int) -> void:
 		_popover_actions.append({"id": "redeem_voucher", "label": "兑换 3,000 G", "primary": true})
 	elif iid == "nook_miles_ticket":
 		_popover_actions.append({"id": "open_airport", "label": "使用远行券", "primary": true})
+	elif iid == "harbor_pass":
+		if not on_harbor_mode:
+			_popover_actions.append({"id": "open_airport", "label": "前往海港", "primary": true})
 	elif cat == "bells_bag":
 		_popover_actions.append({"id": "open_bag", "label": "收入钱包", "primary": true})
-		_popover_actions.append({"id": "bury_bells", "label": "埋入"})
+		if not on_harbor_mode:
+			_popover_actions.append({"id": "bury_bells", "label": "埋入"})
 	elif iid == "cafe_takeout_coffee":
 		var sips := int((sd.get("meta", {}) as Dictionary).get("sips_left", 3)) if (sd.get("meta") is Dictionary) else 3
 		_popover_actions.append({"id": "eat", "label": "喝一口 (%d)" % clampi(sips, 1, 3), "primary": true})
 	elif db.get_edible_stamina(iid) > 0:
 		_popover_actions.append({"id": "eat", "label": "享用", "primary": true})
-		if iid in ["crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_pumpkin_white", "crop_pumpkin_green"]:
+		if not on_harbor_mode and iid in ["crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_pumpkin_white", "crop_pumpkin_green"]:
 			_popover_actions.append({"id": "plant", "label": "栽种"})
 	var is_music_rec := db.item_has_tag(iid, "music_record")
 	if is_music_rec:
 		_popover_actions.append({"id": "register_record", "label": "收录曲目", "icon": "music", "primary": true})
 	if cat == "furniture" or cat == "fence":
-		_popover_actions.append({"id": "place_3d", "label": "摆放", "icon": "sofa", "primary": not is_music_rec})
+		if not on_harbor_mode:
+			_popover_actions.append({"id": "place_3d", "label": "摆放", "icon": "sofa", "primary": not is_music_rec})
 	elif bool(IsleFoodEcologyScript.can_prep_live_critter(iid, db).get("ok", false)):
 		_popover_actions.append({"id": "prep_fresh", "label": "处理成生鲜"})
 	if qty == 2:
 		_popover_actions.append({"id": "split_one", "label": "分出 1"})
 	elif qty > 2:
 		_popover_actions.append({"id": "split_pick", "label": "拆分数量..."})
-	if iid not in ["camp_tent_kit", "partner_cabin_kit"]:
+	if iid not in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
 		if allow_lock:
 			var is_item_locked := bool((sd.get("meta", {}) as Dictionary).get("locked", false)) if (sd.get("meta") is Dictionary) else false
 			_popover_actions.append({"id": "toggle_lock", "label": "解除锁定" if is_item_locked else "锁定", "icon": "unlock" if is_item_locked else "lock"})
-		_popover_actions.append({"id": "drop", "label": "放下"})
+		if not on_harbor_mode:
+			_popover_actions.append({"id": "drop", "label": "放下"})
+	elif iid == "harbor_pass" and allow_lock:
+		var is_hp_locked := bool((sd.get("meta", {}) as Dictionary).get("locked", false)) if (sd.get("meta") is Dictionary) else false
+		_popover_actions.append({"id": "toggle_lock", "label": "解除锁定" if is_hp_locked else "锁定", "icon": "unlock" if is_hp_locked else "lock"})
 
 	var sr: Rect2 = _slot_rects[slot_idx]
 	var pop_w := 128.0 if _is_compact else 144.0

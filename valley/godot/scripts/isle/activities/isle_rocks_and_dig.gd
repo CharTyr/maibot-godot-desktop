@@ -457,6 +457,11 @@ static func resolve_flower_dig_item_id(p: Dictionary, db: IsleContentDBScript) -
 	return ""
 
 
+static func _is_harbor_builtin_placement(p: Dictionary) -> bool:
+	var md: Variant = p.get("meta", null)
+	return md is Dictionary and bool((md as Dictionary).get("harbor_builtin", false))
+
+
 func shovel_interact(
 	cell: Vector2i,
 	tile_map: IsleTileMapScript,
@@ -471,12 +476,16 @@ func shovel_interact(
 		return {"ok": false, "reason": "oob"}
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
+	if tile_map.is_harbor_bay():
+		return {"ok": false, "reason": "harbor_protected"}
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	if String(eq.get("tool_kind", "")) != "shovel":
 		return {"ok": false, "reason": "need_shovel"}
 
 	var existing := tile_map.get_any_placement_at(cell.x, cell.y)
 	if not existing.is_empty():
+		if _is_harbor_builtin_placement(existing):
+			return {"ok": false, "reason": "harbor_protected"}
 		var ex_copy := existing.duplicate(true)
 		var kind := String(ex_copy.get("kind", ""))
 		var pid := String(ex_copy.get("id", ""))
@@ -669,6 +678,8 @@ func plant_from_pocket(
 	## Replants uprooted trees, saplings, M7 Mendelian flower seeds/flowers, 2.0 crop starts/pumpkins, or buries gyroid fragments!
 	if tile_map == null or pockets == null or not tile_map.in_bounds(cell.x, cell.y):
 		return {"ok": false, "reason": "oob"}
+	if tile_map.is_harbor_bay():
+		return {"ok": false, "reason": "harbor_protected"}
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
 	var sd := pockets.get_slot(slot_idx)
@@ -919,7 +930,11 @@ func chop_tree(
 		return {"ok": false, "reason": "not_found"}
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
+	if tile_map.is_harbor_bay():
+		return {"ok": false, "reason": "harbor_protected"}
 	var tp := (tile_map.placements[tree_pid] as Dictionary).duplicate(true)
+	if _is_harbor_builtin_placement(tp):
+		return {"ok": false, "reason": "harbor_protected"}
 	if not IsleTreesScript.is_tree_kind(String(tp.get("kind", ""))):
 		return {"ok": false, "reason": "not_tree"}
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
@@ -1000,7 +1015,11 @@ func fell_tree(
 		return {"ok": false, "reason": "not_found"}
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
+	if tile_map.is_harbor_bay():
+		return {"ok": false, "reason": "harbor_protected"}
 	var tp := (tile_map.placements[tree_pid] as Dictionary).duplicate(true)
+	if _is_harbor_builtin_placement(tp):
+		return {"ok": false, "reason": "harbor_protected"}
 	if not IsleTreesScript.is_tree_kind(String(tp.get("kind", ""))):
 		return {"ok": false, "reason": "not_tree"}
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
@@ -1071,7 +1090,11 @@ func chop_stump(
 		return {"ok": false, "reason": "not_found"}
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
+	if tile_map.is_harbor_bay():
+		return {"ok": false, "reason": "harbor_protected"}
 	var sp := tile_map.placements[stump_pid] as Dictionary
+	if _is_harbor_builtin_placement(sp):
+		return {"ok": false, "reason": "harbor_protected"}
 	if String(sp.get("kind", "")) != "stump":
 		return {"ok": false, "reason": "not_stump"}
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)

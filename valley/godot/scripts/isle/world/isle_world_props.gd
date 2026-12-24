@@ -56,6 +56,7 @@ var _seaplane_node: Node3D
 var _seaplane_propeller: Node3D
 var _lake_boat_node: Node3D = null
 var _lake_boat_flag_pivot: Node3D = null
+var _harbor_return_bollard_pos: Vector3 = Vector3.INF
 var _was_tour_island_npcs: bool = false
 var _plaza_bench_info: Dictionary = {}
 var _harbor_windsock_pivot: Node3D = null
@@ -801,6 +802,7 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 	_seaplane_propeller = null
 	_lake_boat_node = null
 	_lake_boat_flag_pivot = null
+	_harbor_return_bollard_pos = Vector3.INF
 	_plaza_bench_info = {}
 	_harbor_windsock_pivot = null
 	_harbor_buoy_node = null
@@ -812,8 +814,13 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 	_clear_plaza_easel()
 	if tile_map == null:
 		return
+	var is_harbor_map: bool = tile_map.is_harbor_bay()
+	if _events_root != null and is_instance_valid(_events_root):
+		_events_root.visible = (not is_tour_island) and (not is_harbor_map)
 	var home_is_lake: bool = (home_is_lake_override == 1) if home_is_lake_override >= 0 else tile_map.is_lake()
-	if is_tour_island:
+	if is_harbor_map:
+		_build_harbor_bay_landmarks()
+	elif is_tour_island:
 		_build_tour_island_dock_and_camp(home_is_lake)
 	else:
 		if _town_hall_ref != null and int(_town_hall_ref.get("stage")) >= 1:
@@ -900,6 +907,7 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 	var map_z0 := IsleTileMapScript.ORIGIN_Z
 	var map_z1 := map_z0 + float(IsleTileMapScript.HEIGHT) * cs
 	var is_lake_b: bool = tile_map.is_lake()
+	var is_harbor_b: bool = tile_map.is_harbor_bay()
 	var has_north_ridge := is_lake_b and not tile_map.is_water_cell(IsleTileMapScript.WIDTH / 2, 0)
 	var is_winter := (_current_season_id == "winter")
 	var bounce_col: Color = _tree_ground_bounce_color(false)
@@ -951,7 +959,124 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 			var enc_w: float = float(st_code) + clampf((sc * WORLD_TREE_SCALE_BASE) * 0.5, 0.05, 0.95)
 			_boundary_tree_spots.append(Vector4(pos.x, pos.z, pos.y, enc_w))
 
-	if has_north_ridge:
+	if is_harbor_b:
+		var y3_hb := IsleTileMapScript.tier_y(3)
+		var y4_hb := y3_hb + IsleTileMapScript.LAYER_HEIGHT_M
+		var wz_bay_f := IsleTileMapScript.HEIGHT - 16
+		for cz_sb in range(32, IsleTileMapScript.HEIGHT):
+			if tile_map.is_water_cell(0, cz_sb):
+				wz_bay_f = cz_sb
+				break
+		var nx_bay_f := IsleTileMapScript.WIDTH - 16
+		for cx_sb in range(32, IsleTileMapScript.WIDTH):
+			if tile_map.is_water_cell(cx_sb, 0):
+				nx_bay_f = cx_sb
+				break
+		# 1. Inner North & West L3 alpine pine curtain (never blocks East coastal vistas or South ocean!)
+		for cz in range(0, wz_bay_f, 2):
+			for cx in range(0, nx_bay_f, 2):
+				var edge_nw := mini(cz, cx)
+				if edge_nw >= 9:
+					continue
+				if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS or tile_map.get_height(cx, cz) != 3:
+					continue
+				if not tile_map.get_any_placement_at(cx, cz).is_empty():
+					continue
+				var h_hb := absi(((cx * 374761393) + (cz * 668265263)) ^ ((cx * 17 + cz * 31) * 2654435761))
+				if edge_nw <= 2:
+					if ((h_hb >> 3) % 5) == 0:
+						continue
+				elif edge_nw <= 5:
+					if ((h_hb >> 3) % 2) != 0:
+						continue
+				else:
+					if ((h_hb >> 3) % 4) != 0:
+						continue
+				var wp_hb := tile_map.cell_center_world(cx, cz)
+				var jx_hb := (float((h_hb >> 6) % 15) - 7.0) * 0.17
+				var jz_hb := (float((h_hb >> 10) % 15) - 7.0) * 0.17
+				var sp_hb: int = (h_hb >> 5) % 10
+				var arch_hb: String = "lake_spruce" if sp_hb < 4 else ("lake_fir" if sp_hb < 6 else ("lake_scots_pine" if sp_hb < 8 else ("lake_birch" if sp_hb == 8 else "lake_maple")))
+				var sc_hb := 0.96 + float((h_hb >> 14) % 7) * 0.036
+				var rec_hb := clampf(float(5 - edge_nw) * 0.125, 0.0, 0.62)
+				queue_horizon_tree.call(Vector3(wp_hb.x + jx_hb, y3_hb, wp_hb.z + jz_hb), arch_hb, sc_hb, float(((h_hb >> 2) % 60) - 30), (h_hb >> 1) % 3, true, rec_hb)
+				if edge_nw >= 4 and (((h_hb >> 8) % 7) == 0):
+					_add_catalog_piece(root, "env_mossy_boulders", Vector3(wp_hb.x + jx_hb * 0.6 + 1.1, y3_hb, wp_hb.z + jz_hb * 0.6 + 0.9), float((h_hb * 13) % 360), Vector3.ONE * 1.16)
+
+		# 2. Outer North alpine pine rows (stopping cleanly west of eastern sea bay!)
+		for ix_hb in range(-14, maxi(10, nx_bay_f - 4), 2):
+			for row_hb in range(5):
+				var hn_hb := absi(((ix_hb + 31) * 83492791) ^ ((row_hb + 7) * 2971215073))
+				if row_hb >= 3 and ((hn_hb >> 2) % 4) == 0:
+					continue
+				var stag_x_hb := (cs * 0.5) if (row_hb % 2 == 1) else 0.0
+				var wx_hb := map_x0 + float(ix_hb) * cs + stag_x_hb + (float((hn_hb >> 8) % 15) - 7.0) * 0.21
+				var wz_hb := map_z0 - 1.2 - float(row_hb) * 3.7 + (float((hn_hb >> 4) % 15) - 7.0) * 0.20
+				var wy_hb := y4_hb if wz_hb <= map_z0 - 15.0 else y3_hb
+				var sc_n_hb := 0.96 + float(row_hb) * 0.055 + float(hn_hb % 7) * 0.032
+				var sp_n_hb := (hn_hb >> 1) % 10
+				var arch_n_hb: String = "lake_spruce" if sp_n_hb < 4 else ("lake_fir" if sp_n_hb < 7 else ("lake_scots_pine" if sp_n_hb < 9 else "lake_birch"))
+				var rec_n_hb := clampf(0.68 + float(row_hb) * 0.085, 0.0, 0.98)
+				queue_horizon_tree.call(Vector3(wx_hb, wy_hb, wz_hb), arch_n_hb, sc_n_hb, float((hn_hb % 60) - 30), hn_hb % 3, false, rec_n_hb)
+
+		# 3. Outer West alpine pine columns (stopping cleanly above southern ocean bay!)
+		for iz_hb in range(0, maxi(8, wz_bay_f - 4), 2):
+			for col_hb in range(5):
+				var hw_hb := absi(((iz_hb + 19) * 49979687) ^ ((col_hb + 5) * 15485863))
+				if col_hb >= 4 and ((hw_hb >> 2) % 3) == 0:
+					continue
+				var stag_z_hb := (cs * 0.5) if (col_hb % 2 == 1) else 0.0
+				var wz_w_hb := map_z0 + float(iz_hb) * cs + stag_z_hb + (float((hw_hb >> 7) % 15) - 7.0) * 0.21
+				var wx_w_hb := map_x0 - 1.2 - float(col_hb) * 3.6 + (float((hw_hb >> 3) % 15) - 7.0) * 0.20
+				var sc_w_hb := 0.96 + float(col_hb) * 0.055 + float(hw_hb % 7) * 0.032
+				var sp_w_hb := (hw_hb >> 1) % 10
+				var arch_w_hb: String = "lake_spruce" if sp_w_hb < 4 else ("lake_fir" if sp_w_hb < 7 else ("lake_scots_pine" if sp_w_hb < 9 else "lake_birch"))
+				var rec_w_hb := clampf(0.68 + float(col_hb) * 0.085, 0.0, 0.98)
+				queue_horizon_tree.call(Vector3(wx_w_hb, y3_hb, wz_w_hb), arch_w_hb, sc_w_hb, float((hw_hb % 60) - 30), hw_hb % 3, false, rec_w_hb)
+
+		# 4. Coastal pines on distant East bay sea-stacks + tasteful harbor buoys along South/East waterlines
+		var bay_stack_trees: Array[Array] = [
+			[map_x1 + 32.0, -28.0, 1.25],
+			[map_x1 + 28.0,  34.0, 1.10],
+		]
+		for bsi in range(bay_stack_trees.size()):
+			var bstk: Array = bay_stack_trees[bsi]
+			var bsx := float(bstk[0])
+			var bsz := float(bstk[1])
+			var bsh := float(bstk[2])
+			queue_horizon_tree.call(Vector3(bsx - 2.0, bsh, bsz - 0.8), "island_black_pine", 0.98, float(((bsi * 67) % 50) - 25), bsi % 2, false)
+			queue_horizon_tree.call(Vector3(bsx + 2.2, bsh, bsz + 0.9), "island_cedar", 0.90, float(((bsi * 113 + 35) % 50) - 25), (bsi + 1) % 2, false)
+			_add_catalog_piece(root, "env_mossy_boulders", Vector3(bsx, bsh, bsz + 2.0), float((bsi * 41) % 360), Vector3.ONE * 1.20)
+
+		var wy_bay_sea := IsleTileMapScript.tier_y(0) - 0.22
+		var dock_hb := tile_map.get_airport_tile()
+		var bay_buoy_xfs: Array[Transform3D] = []
+		for cx_bb in range(10, IsleTileMapScript.WIDTH - 4, 8):
+			if absi(cx_bb - dock_hb.x) > 10 and tile_map.get_ground(cx_bb, IsleTileMapScript.HEIGHT - 3) == IsleTileMapScript.Ground.SEA:
+				var wpb := tile_map.cell_center_world(cx_bb, IsleTileMapScript.HEIGHT - 3)
+				bay_buoy_xfs.append(Transform3D(Basis.IDENTITY, Vector3(wpb.x, wy_bay_sea, wpb.z)))
+		for cz_bb in range(10, IsleTileMapScript.HEIGHT - 8, 8):
+			if tile_map.get_ground(IsleTileMapScript.WIDTH - 3, cz_bb) == IsleTileMapScript.Ground.SEA:
+				var wpe := tile_map.cell_center_world(IsleTileMapScript.WIDTH - 3, cz_bb)
+				bay_buoy_xfs.append(Transform3D(Basis.IDENTITY, Vector3(wpe.x, wy_bay_sea, wpe.z)))
+		if not bay_buoy_xfs.is_empty():
+			var bay_b_mesh := _build_palette_composite_mesh([
+				{"sz": Vector3(0.44, 0.22, 0.44), "pos": Vector3(0.0, 0.08, 0.0), "ramp": "roof_terracotta"},
+				{"sz": Vector3(0.28, 0.20, 0.28), "pos": Vector3(0.0, 0.26, 0.0), "ramp": "wall_cream"},
+			])
+			if bay_b_mesh != null:
+				var mm_hb := MultiMesh.new()
+				mm_hb.transform_format = MultiMesh.TRANSFORM_3D
+				mm_hb.mesh = bay_b_mesh
+				mm_hb.instance_count = bay_buoy_xfs.size()
+				for bi_h in range(bay_buoy_xfs.size()):
+					mm_hb.set_instance_transform(bi_h, bay_buoy_xfs[bi_h])
+				var mmi_hb := MultiMeshInstance3D.new()
+				mmi_hb.name = "HorizonBayBuoysMM"
+				mmi_hb.multimesh = mm_hb
+				mmi_hb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				root.add_child(mmi_hb)
+	elif has_north_ridge:
 		var y3 := IsleTileMapScript.tier_y(3)
 		var y4 := y3 + IsleTileMapScript.LAYER_HEIGHT_M
 		# 1. Dense staggered alpine spruce/fir/scots-pine/birch/maple curtain across the L3 boundary ridge (including cx=0 / cz=0 rim!)
@@ -1862,12 +1987,17 @@ func get_plaza_bench_info() -> Dictionary:
 	return _plaza_bench_info
 
 
+func get_harbor_return_bollard_world_pos() -> Vector3:
+	return _harbor_return_bollard_pos
+
+
 func get_dock_landmark_info() -> Dictionary:
 	## Unified dock/pier landmark geometry & region contract for camera, X-Ray occlusion & agent framing.
 	if tile_map == null:
 		return {}
 	var at := tile_map.get_airport_tile()
 	var wp := tile_map.cell_center_world(at.x, at.y)
+	var is_hb := tile_map.is_harbor_bay()
 	var is_lk := tile_map.is_lake()
 	return {
 		"dock_tile": at,
@@ -1875,9 +2005,193 @@ func get_dock_landmark_info() -> Dictionary:
 		"has_gatehouse": false,
 		"gatehouse_center": wp,
 		"gatehouse_half_extents": Vector3.ZERO,
-		"region": "lake" if is_lk else "island",
-		"landmark_name": "LakesideFerryDock" if is_lk else "AirportSeaplaneDock",
+		"region": "harbor_bay" if is_hb else ("lake" if is_lk else "island"),
+		"landmark_name": "HarborTwinBerthPier" if is_hb else ("LakesideFerryDock" if is_lk else "AirportSeaplaneDock"),
 	}
+
+
+func _build_harbor_bay_landmarks() -> void:
+	## Public Harbor ("海港") Signature Waterfront:
+	## - Twin-berth wooden harbor pier (双泊位栈桥) welcoming both Ocean Seaplanes (West Berth)
+	##   and Alpine Lake Ferries (East Berth), with return mooring bollard, warm harbor lamps,
+	##   striped windsock, lifebuoy post & bobbing channel bell buoy.
+	var at := tile_map.get_airport_tile()
+	var wp := tile_map.cell_center_world(at.x, at.y)
+	var root := Node3D.new()
+	root.name = "HarborTwinBerthPier"
+	root.position = Vector3(wp.x, wp.y, wp.z)
+	_landmarks_root.add_child(root)
+
+	# 1. Wide Central Timber Promenade Pier (8.6m wide, z = -1.2 .. 7.4)
+	var pier_z0 := -1.20
+	var pier_z1 := 7.40
+	var pz := pier_z0
+	var plank_idx := 0
+	while pz <= pier_z1:
+		var p_ramp := "wood_oak" if (plank_idx % 3 != 1) else "wood_cedar"
+		var plank := _make_palette_box(Vector3(8.60, 0.09, 0.48), p_ramp)
+		plank.position = Vector3(0.0, 0.045, pz)
+		root.add_child(plank)
+		pz += 0.56
+		plank_idx += 1
+
+	# Smooth beveled shore approach ramp & staggered sleeper planks
+	var entry_ramp := _make_palette_box(Vector3(8.32, 0.08, 0.62), "wood_cedar")
+	entry_ramp.position = Vector3(0.0, 0.02, pier_z0 - 0.46)
+	entry_ramp.rotation.x = 0.08
+	root.add_child(entry_ramp)
+	for sl_v in [
+		{"pos": Vector3(-0.12, 0.0, pier_z0 - 1.06), "sz": Vector3(7.20, 0.07, 0.40), "ry": 0.018, "ramp": "wood_oak"},
+		{"pos": Vector3(0.14, 0.0, pier_z0 - 1.66), "sz": Vector3(6.10, 0.07, 0.38), "ry": -0.022, "ramp": "wood_cedar"},
+	]:
+		var sl := sl_v as Dictionary
+		var sp_p: Vector3 = sl["pos"] as Vector3
+		var sy_loc := (tile_map.world_surface_y(wp.x + sp_p.x, wp.z + sp_p.z) - wp.y) if tile_map != null else 0.0
+		var sp_m := _make_palette_box(sl["sz"] as Vector3, String(sl["ramp"]))
+		sp_m.position = Vector3(sp_p.x, sy_loc + 0.025, sp_p.z)
+		sp_m.rotation.y = float(sl["ry"])
+		root.add_child(sp_m)
+
+	# 2. Twin Berth Side Fingers (West Seaplane Berth x = -9.6..-4.3, East Ferry Berth x = +4.3..+9.6)
+	for side_s in [-1.0, 1.0]:
+		var fx_c: float = side_s * 7.05
+		for bi in range(9):
+			var b_x: float = side_s * (4.55 + float(bi) * 0.62)
+			var f_plank := _make_palette_box(Vector3(0.52, 0.08, 3.60), "wood_oak" if (bi % 2 == 0) else "wood_cedar")
+			f_plank.position = Vector3(b_x, 0.02, 4.55)
+			root.add_child(f_plank)
+		var f_curb_n := _make_palette_box(Vector3(5.65, 0.14, 0.18), "wood_dark")
+		f_curb_n.position = Vector3(fx_c, 0.08, 2.75)
+		root.add_child(f_curb_n)
+		var f_curb_s := _make_palette_box(Vector3(5.65, 0.14, 0.18), "wood_dark")
+		f_curb_s.position = Vector3(fx_c, 0.08, 6.35)
+		root.add_child(f_curb_s)
+		for px_f in [side_s * 5.2, side_s * 9.55]:
+			for pz_f in [2.80, 6.30]:
+				var pile_f := _make_palette_box(Vector3(0.30, 1.12, 0.30), "wood_dark")
+				pile_f.position = Vector3(px_f, -0.10, pz_f)
+				root.add_child(pile_f)
+				var pcap_f := _make_palette_box(Vector3(0.34, 0.08, 0.34), "brass_gold")
+				pcap_f.position = Vector3(px_f, 0.48, pz_f)
+				root.add_child(pcap_f)
+
+	# Central pier curbs & brass-capped mooring pilings
+	for side_x in [-4.34, 4.34]:
+		var curb_n := _make_palette_box(Vector3(0.18, 0.14, 3.95), "wood_dark")
+		curb_n.position = Vector3(side_x, 0.08, 0.78)
+		root.add_child(curb_n)
+		for pile_z in [-0.85, 1.65, 6.85]:
+			var piling := _make_palette_box(Vector3(0.32, 1.14, 0.32), "wood_dark")
+			piling.position = Vector3(side_x * 0.99, -0.08, pile_z)
+			root.add_child(piling)
+			var cap := _make_palette_box(Vector3(0.36, 0.09, 0.36), "brass_gold")
+			cap.position = Vector3(side_x * 0.99, 0.50, pile_z)
+			root.add_child(cap)
+
+	# Prominent Return Mooring Bollard & Harbor Departure Post at south-center pier head (interactive!)
+	var bol_local := Vector3(-1.85, 0.0, 6.45)
+	var bol_base := _make_palette_box(Vector3(0.54, 0.16, 0.54), "stone_warm")
+	bol_base.position = bol_local + Vector3(0.0, 0.12, 0.0)
+	root.add_child(bol_base)
+	var bol_post := _make_palette_box(Vector3(0.36, 0.86, 0.36), "wood_dark")
+	bol_post.position = bol_local + Vector3(0.0, 0.56, 0.0)
+	root.add_child(bol_post)
+	var bol_rope := _make_palette_box(Vector3(0.42, 0.18, 0.42), "wood_drift")
+	bol_rope.position = bol_local + Vector3(0.0, 0.64, 0.0)
+	root.add_child(bol_rope)
+	var bol_cap := _make_palette_box(Vector3(0.44, 0.12, 0.44), "brass_gold")
+	bol_cap.position = bol_local + Vector3(0.0, 1.04, 0.0)
+	root.add_child(bol_cap)
+	_add_solid_box_collider(root, "HarborReturnBollardSolid", Vector3(0.56, 1.16, 0.56), bol_local + Vector3(0.0, 0.58, 0.0))
+	_harbor_return_bollard_pos = wp + bol_local
+
+	# Twin warm pier beacon lanterns welcoming arriving & returning travelers
+	for lx_s in [-3.92, 3.92]:
+		if catalog != null:
+			_add_catalog_piece(root, "lantern_pole_wood", Vector3(lx_s, 0.08, 6.85), 8.0 if lx_s < 0.0 else -8.0, Vector3.ONE * 1.04)
+			_add_solid_box_collider(root, "HarborPierLamp_%d" % (0 if lx_s < 0.0 else 1), Vector3(0.34, 2.05, 0.34), Vector3(lx_s, 1.08, 6.85))
+		var h_lt := OmniLight3D.new()
+		h_lt.position = Vector3(lx_s, 2.28, 6.85)
+		h_lt.light_color = Color("#FFBA62")
+		h_lt.light_energy = 0.58
+		h_lt.omni_range = 5.4
+		h_lt.omni_attenuation = 1.65
+		root.add_child(h_lt)
+
+	# Fluttering striped harbor windsock mast on west pier shoulder
+	var ws_mast := _make_palette_box(Vector3(0.12, 3.45, 0.12), "wood_oak")
+	ws_mast.position = Vector3(-4.15, 1.76, 0.45)
+	root.add_child(ws_mast)
+	var ws_top := _make_palette_box(Vector3(0.20, 0.16, 0.20), "brass_gold")
+	ws_top.position = Vector3(-4.15, 3.52, 0.45)
+	root.add_child(ws_top)
+	var ws_piv := Node3D.new()
+	ws_piv.name = "HarborWindsockPivot"
+	ws_piv.position = Vector3(-4.15, 3.34, 0.45)
+	ws_piv.rotation.y = -0.32
+	root.add_child(ws_piv)
+	_harbor_windsock_pivot = ws_piv
+	for wi in range(4):
+		var w_sz := lerpf(0.30, 0.16, float(wi) / 3.0)
+		var w_seg := _make_palette_box(Vector3(0.30, w_sz, w_sz), "roof_terracotta" if (wi % 2 == 0) else "wall_cream")
+		w_seg.position = Vector3(0.22 + float(wi) * 0.28, -float(wi) * 0.025, 0.0)
+		ws_piv.add_child(w_seg)
+
+	# Coral-and-cream harbor lifebuoy post on east pier shoulder
+	var buoy_post := _make_palette_box(Vector3(0.18, 1.24, 0.18), "wood_oak")
+	buoy_post.position = Vector3(4.12, 0.66, 0.55)
+	root.add_child(buoy_post)
+	var ring_root := Node3D.new()
+	ring_root.position = Vector3(4.24, 0.92, 0.55)
+	root.add_child(ring_root)
+	for ri in range(4):
+		var is_h := (ri % 2 == 0)
+		var seg := _make_palette_box(Vector3(0.10, 0.14 if is_h else 0.44, 0.44 if is_h else 0.14), "roof_terracotta" if is_h else "wall_cream")
+		seg.position = Vector3(0.0, 0.22 if ri == 0 else (-0.22 if ri == 2 else 0.0), 0.22 if ri == 1 else (-0.22 if ri == 3 else 0.0))
+		ring_root.add_child(seg)
+
+	# 3. Twin Moored Travel Craft:
+	#    West Berth -> Ocean Seaplane (_seaplane_node); East Berth -> Alpine Lake Ferry Boat (_lake_boat_node)
+	var plane := _build_seaplane_craft_node("HarborWestBerthSeaplane")
+	plane.position = Vector3(-7.45, -0.14, 9.15)
+	plane.rotation.y = 0.36
+	root.add_child(plane)
+	var ferry := _build_lake_ferry_craft_node("HarborEastBerthFerry")
+	ferry.position = Vector3(7.65, -0.12, 8.95)
+	ferry.rotation.y = -0.22
+	root.add_child(ferry)
+
+	# 4. Bobbing Channel Bell Buoy out in the eastern bay entrance
+	var buoy_pos := Vector3(17.2, -0.14, 9.20)
+	var b_cell := IsleTileMapScript.world_to_cell(wp.x + buoy_pos.x, wp.z + buoy_pos.z)
+	if tile_map.in_bounds(b_cell.x, b_cell.y) and tile_map.get_ground(b_cell.x, b_cell.y) == IsleTileMapScript.Ground.SEA:
+		var buoy := Node3D.new()
+		buoy.name = "HarborChannelBuoy"
+		buoy.position = buoy_pos
+		root.add_child(buoy)
+		_harbor_buoy_node = buoy
+		var b_float := _make_palette_box(Vector3(0.76, 0.34, 0.76), "roof_terracotta")
+		b_float.position = Vector3(0.0, 0.14, 0.0)
+		buoy.add_child(b_float)
+		var b_collar := _make_palette_box(Vector3(0.56, 0.16, 0.56), "wall_cream")
+		b_collar.position = Vector3(0.0, 0.38, 0.0)
+		buoy.add_child(b_collar)
+		var b_tower := _make_palette_box(Vector3(0.24, 0.72, 0.24), "roof_terracotta")
+		b_tower.position = Vector3(0.0, 0.80, 0.0)
+		buoy.add_child(b_tower)
+		var b_lamp := _make_box_mesh(Vector3(0.22, 0.22, 0.22), Color("#FFE49C"), true)
+		b_lamp.position = Vector3(0.0, 1.24, 0.0)
+		buoy.add_child(b_lamp)
+		_merge_static_landmark_meshes(buoy, "HarborBuoyStatic")
+
+	if _harbor_windsock_pivot != null:
+		_merge_static_landmark_meshes(_harbor_windsock_pivot, "WindsockStatic")
+	var excl_hb: Array[Node] = []
+	if _harbor_windsock_pivot != null: excl_hb.append(_harbor_windsock_pivot)
+	if _harbor_buoy_node != null: excl_hb.append(_harbor_buoy_node)
+	if plane != null: excl_hb.append(plane)
+	if ferry != null: excl_hb.append(ferry)
+	_merge_static_landmark_meshes(root, "HarborPierStatic", excl_hb)
 
 
 func _build_airport_dock_and_seaplane() -> void:
@@ -2745,8 +3059,15 @@ func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villag
 	var po := tile_map.get_plaza_origin()
 	var at := tile_map.get_airport_tile()
 	var layout_spots: Dictionary = {}
-	var tour_mode := is_tour_island or not tour_recruit_vid.is_empty()
-	if tour_mode:
+	var is_harbor_npcs := tile_map.is_harbor_bay()
+	var tour_mode := (not is_harbor_npcs) and (is_tour_island or not tour_recruit_vid.is_empty())
+	if is_harbor_npcs:
+		# Public Harbor: Hero visits solo (starter_uchi NEVER spawns on Harbor!).
+		# Only spawn Harbor pier attendant (pilot_haiyan) beside the twin-berth entrance for return assistance.
+		var att_raw: Variant = tile_map.landmarks.get("attendant_cell", [at.x + 3, at.y - 2])
+		var att_c := Vector2i(int((att_raw as Array)[0]), int((att_raw as Array)[1])) if (att_raw is Array and (att_raw as Array).size() >= 2) else Vector2i(at.x + 3, at.y - 2)
+		layout_spots["pilot_haiyan"] = _resolve_safe_npc_dry_cell(att_c, at + Vector2i(2, -2))
+	elif tour_mode:
 		# Mystery Island mode: spawn the player's Partner ("starter_uchi") on verified dry ground beside the dock
 		# (NEVER pilot_haiyan!) + optional recruitable villager on dry ground!
 		var p_raw: Variant = tile_map.landmarks.get("partner_cell", [at.x - 2, at.y - 2])

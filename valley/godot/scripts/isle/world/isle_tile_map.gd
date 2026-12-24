@@ -644,6 +644,8 @@ func is_plaza_landmark_cell(cx: int, cz: int) -> bool:
 	## When landmarks["open_plaza_center"] is enabled (partner mode), only the flanking terminal (po.x+1)
 	## and workbench (po.x+4) columns are blocked, leaving the center 2x2 (po.x+2..3, po.y..po.y+1) open
 	## so the player can either place Partner's Cabin right on the plaza center or keep it an open square!
+	if is_harbor_bay():
+		return false
 	if not landmarks.has("layout_name") or not landmarks.has("plaza_origin"):
 		return false
 	if get_ground(cx, cz) != Ground.PLAZA:
@@ -663,6 +665,8 @@ func get_plaza_cabin_cell() -> Vector2i:
 
 func is_plaza_curb_clearance_cell(cx: int, cz: int) -> bool:
 	## Keeps outdoor furniture/trees off the 1-tile north stone curb & eave strip directly behind Resident Services!
+	if is_harbor_bay():
+		return false
 	if not landmarks.has("layout_name") or not landmarks.has("plaza_origin"):
 		return false
 	if bool(landmarks.get("plaza_props_movable", false)):
@@ -906,8 +910,21 @@ func is_lake() -> bool:
 	return landmarks.get("region", "") == "lake"
 
 
+func is_harbor_bay() -> bool:
+	return String(landmarks.get("region", "")) == "harbor_bay" or String(landmarks.get("archetype", "")) == "harbor_bay"
+
+
 func is_boundary_ridge(cx: int, cz: int) -> bool:
-	return is_lake() and mini(cz, mini(cx, WIDTH - 1 - cx)) < 6
+	if is_lake():
+		return mini(cz, mini(cx, WIDTH - 1 - cx)) < 6
+	if is_harbor_bay():
+		var wz_lim := int(landmarks.get("bay_west_shore_z", HEIGHT - 18))
+		var nx_lim := int(landmarks.get("bay_north_shore_x", WIDTH - 18))
+		if cz < 6 and cx < nx_lim and not is_water_cell(cx, cz):
+			return true
+		if cx < 6 and cz < wz_lim and not is_water_cell(cx, cz):
+			return true
+	return false
 
 
 func is_gatehouse_cell(cx: int, cz: int) -> bool:

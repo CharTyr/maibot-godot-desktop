@@ -90,7 +90,8 @@ static func _default_shop_dye(k: Node, id: String) -> int:
 
 
 static func open(k: Node) -> void:
-	if k.interior_stage.is_active or k.mystery_tour.is_active:
+	var away_main: bool = bool(k.call("is_away_from_main_island")) if k.has_method("is_away_from_main_island") else bool(k.mystery_tour.is_active)
+	if k.interior_stage.is_active or away_main:
 		return
 	if bool(k.villagers.get("cabin_pending")):
 		if k.has_method("_open_partner_cabin_placement"):
@@ -109,7 +110,8 @@ static func open(k: Node) -> void:
 
 
 static func enter(k: Node) -> void:
-	if not k.villagers.manager_only or k.mystery_tour.is_active or k.interior_stage.is_active:
+	var away_main: bool = bool(k.call("is_away_from_main_island")) if k.has_method("is_away_from_main_island") else bool(k.mystery_tour.is_active)
+	if not k.villagers.manager_only or away_main or k.interior_stage.is_active:
 		return
 	k._manage_cabin()
 	k.ui_root.close_all_modals(true)

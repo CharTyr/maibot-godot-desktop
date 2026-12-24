@@ -220,8 +220,9 @@ func interrupt(k: Node, player := false) -> void:
 
 func blocked(k: Node, waking := false) -> bool:
 	var ui_blk: bool = k.ui_root == null or (bool(k.ui_root.call("is_autonomy_blocked")) if k.ui_root.has_method("is_autonomy_blocked") else bool(k.ui_root.is_input_blocked()))
+	var on_harbor: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
 	return k.onboarding.phase != "active" or ui_blk \
-		or k.mystery_tour.is_active or k.swim_state.is_in_water() or k.terraforming.helmet_on \
+		or k.mystery_tour.is_active or on_harbor or k.swim_state.is_in_water() or k.terraforming.helmet_on \
 		or (not waking and k.player_actor.is_seated_or_seating() and activity not in ["read", "sit", "stroll", "vignette", "micro_stroll"]) or player_hold > 0.0
 
 
@@ -280,7 +281,8 @@ func request_rest(k: Node, mode: String, auto_home := false, bed_uid := "", hint
 	var placing_bld: bool = k.has_method("is_building_place_mode") and bool(k.call("is_building_place_mode"))
 	var helmet_on: bool = k.terraforming != null and bool(k.terraforming.helmet_on)
 	var seated_or_hop: bool = bool(k.get("_outdoor_seated")) or bool(k.get("_indoor_seated")) or bool(k.player_actor.is_seated_or_seating()) or bool(k.player_actor.is_getting_up()) or (k.player_controller != null and bool(k.player_controller.is_cliff_hopping()))
-	if mode != "awake" and (k.mystery_tour.is_active or k.swim_state.is_in_water() or k.fishing.cast_state != "idle" or charging_rod or placing_bld or helmet_on or (k.interior_stage.is_active and not at_home) or seated_or_hop):
+	var on_harbor_r: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
+	if mode != "awake" and (k.mystery_tour.is_active or on_harbor_r or k.swim_state.is_in_water() or k.fishing.cast_state != "idle" or charging_rod or placing_bld or helmet_on or (k.interior_stage.is_active and not at_home) or seated_or_hop):
 		return {"ok": false, "reason": "busy"}
 	var seat := {}
 	var bed := {}

@@ -49,6 +49,8 @@ const POLAROID_FADE_OUT_DUR: float = 0.24
 var camera_rig: Variant = null
 var onboarding: Variant = null
 var clock: Variant = null
+var kernel_ref: Variant = null
+var harbor_excursion: Variant = null
 var hud_ref: Control = null
 var force_fail_for_test: bool = false
 var subject_context_provider: Callable = Callable()
@@ -388,6 +390,18 @@ func _collect_capture_context(cap_vp: Viewport, native_svp: SubViewport) -> Dict
 		"room": room,
 		"weather": weather,
 	}
+
+
+func _get_camera_clock_snapshot() -> Dictionary:
+	if kernel_ref != null and kernel_ref.has_method("get_display_clock_snapshot"):
+		var k_snap: Dictionary = kernel_ref.call("get_display_clock_snapshot") as Dictionary
+		if not k_snap.is_empty():
+			return k_snap
+	if harbor_excursion != null and bool(harbor_excursion.get("is_active")) and harbor_excursion.has_method("get_display_clock_snapshot"):
+		var h_snap: Dictionary = harbor_excursion.call("get_display_clock_snapshot") as Dictionary
+		if not h_snap.is_empty():
+			return h_snap
+	return {}
 
 
 func open_mode() -> void:
@@ -730,14 +744,17 @@ func _capture_polaroid_async() -> void:
 	var cap_site: String = String(cap_ctx.get("site", "outdoor"))
 	var cap_room: String = String(cap_ctx.get("room", ""))
 	var cap_weather: String = String(cap_ctx.get("weather", "clear"))
-	var dt_local: Dictionary = clock.call("get_datetime") as Dictionary if (clock != null and clock.has_method("get_datetime")) else Time.get_datetime_dict_from_system(false)
+	var disp_snap := _get_camera_clock_snapshot()
+	var dt_local: Dictionary = (disp_snap["datetime"] as Dictionary) if (disp_snap.get("datetime") is Dictionary and not (disp_snap["datetime"] as Dictionary).is_empty()) else (clock.call("get_datetime") as Dictionary if (clock != null and clock.has_method("get_datetime")) else Time.get_datetime_dict_from_system(false))
 	var yr := int(dt_local.get("year", 2026))
 	var mon := int(dt_local.get("month", 1))
 	var day := int(dt_local.get("day", 1))
 	var hr := int(dt_local.get("hour", 10))
 	var mn := int(dt_local.get("minute", 0))
-	var hm_str := String(clock.call("get_time_hm_string")) if (clock != null and clock.has_method("get_time_hm_string")) else ("%02d:%02d" % [hr, mn])
-	var island_nm := String(onboarding.island_name) if (onboarding != null and not String(onboarding.island_name).is_empty()) else "MaiValley"
+	var hm_str := String(disp_snap.get("hm", ""))
+	if hm_str.is_empty():
+		hm_str = String(clock.call("get_time_hm_string")) if (clock != null and clock.has_method("get_time_hm_string")) else ("%02d:%02d" % [hr, mn])
+	var island_nm := "海港" if bool(disp_snap.get("is_harbor", false)) else (String(onboarding.island_name) if (onboarding != null and not String(onboarding.island_name).is_empty()) else "MaiValley")
 	if img != null and not img.is_empty():
 		# Bake active film tone filter using 256-entry RGB LUTs (zero per-pixel float math, pure_black_px == 0!)
 		var f_tint: Color = FILTER_PRESETS[_filter_idx]["tint"] as Color

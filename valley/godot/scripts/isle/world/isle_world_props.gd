@@ -2671,11 +2671,7 @@ func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, dis
 	var maker := CharacterMakerScript.new()
 	var gen := maker.generate(recipe, cid, display_name)
 	if not gen.is_empty():
-		var reg_res: Dictionary
-		if reg.has_method("register_runtime_character"):
-			reg_res = reg.call("register_runtime_character", gen["spec"] as Dictionary, gen["images"] as Dictionary, true) as Dictionary
-		else:
-			reg_res = reg.register_custom_from_images(gen["spec"] as Dictionary, gen["images"] as Dictionary, false, false, true)
+		var reg_res: Dictionary = reg.register_runtime_character(gen["spec"] as Dictionary, gen["images"] as Dictionary, true)
 		if bool(reg_res.get("ok", false)):
 			return reg.get_character_record(cid, false)
 	return reg.get_character_record("clover", true)

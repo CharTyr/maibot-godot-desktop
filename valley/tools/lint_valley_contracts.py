@@ -2289,10 +2289,6 @@ M8_LEGACY_CROSS_FILE_OVERLAPS: Set[str] = {
     "seed_tulip_yellow",
     "seed_windflower_red",
 }
-# Known Batch-1 sibling (`fix-data-assets`) in-flight fix (`V-P0-02`) tolerated on pre-merge base only:
-M8_BATCH1_PENDING_RECIPE_FKS: Set[Tuple[str, str]] = {
-    ("diy_harvest_chair", "wood_regular"),
-}
 
 
 def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[str]:
@@ -2470,10 +2466,9 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
                 if isinstance(qty, (int, float)) and qty <= 0:
                     errors.append(f"assets/isle_data/{r_fname}: recipe '{rid}' ingredient '{ing_s}' has non-positive qty={qty}")
                 if ing_s not in all_item_ids:
-                    if (rid, ing_s) not in M8_BATCH1_PENDING_RECIPE_FKS:
-                        errors.append(
-                            f"assets/isle_data/{r_fname}: recipe '{rid}' references unknown ingredient '{ing_s}'"
-                        )
+                    errors.append(
+                        f"assets/isle_data/{r_fname}: recipe '{rid}' references unknown ingredient '{ing_s}'"
+                    )
 
     # Check retired IDs in raw JSON keys/values of miles & shops
     for fname in ("nook_miles.json", "items_core.json", "recipes_diy.json"):

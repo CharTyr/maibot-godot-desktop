@@ -186,7 +186,7 @@ fi
 
 echo "=== [6/7] Running 7-Gate Mechanical Contract Linter & Pure-Python Tool Unit Tests ==="
 GODOT_BIN="$GODOT_BIN" python3 "$ROOT_DIR/tools/lint_valley_contracts.py" --with-godot
-python3 -m unittest "$ROOT_DIR/tools/test_ws_relay_and_sdk.py"
+python3 -m unittest discover -s "$ROOT_DIR/tools" -p "test_ws_relay_and_sdk.py"
 
 echo "=== [7/7] Running Mai Valley Isle Headless Verification Suite & Agent Bundle ==="
 CORE_ISLE_CHECKS=(

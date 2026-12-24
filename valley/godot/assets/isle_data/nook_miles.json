@@ -385,6 +385,44 @@
       ]
     },
     {
+      "id": "ms_seasonal_exhibition",
+      "name": "应季手作展亭帖",
+      "icon": "star",
+      "stat": "seasonal_exhibitions_entered",
+      "desc": "把心爱的手作器物或画作陈列在应季展亭，盖下一枚四季共赏纪念章。",
+      "tiers": [
+        {"target": 1, "reward": 200, "prefix": "策展的", "suffix": "手作人"},
+        {"target": 4, "reward": 200, "prefix": "四季展亭的", "suffix": "布展人"},
+        {"target": 8, "reward": 200, "prefix": "温润藏品的", "suffix": "鉴赏客"},
+        {"target": 12, "reward": 200, "prefix": "时光留痕的", "suffix": "展亭主"}
+      ]
+    },
+    {
+      "id": "ms_cabin_themes",
+      "name": "小屋季风橱窗帖",
+      "icon": "shop",
+      "stat": "cabin_themes_visited",
+      "desc": "推门逛逛搭档小屋随风物轮换的快闪主题橱窗，留住每一次偶遇的惊喜。",
+      "tiers": [
+        {"target": 1, "reward": 200, "prefix": "爱逛橱窗的", "suffix": "常客"},
+        {"target": 4, "reward": 400, "prefix": "懂风物的", "suffix": "挑物人"},
+        {"target": 8, "reward": 800, "prefix": "快闪季风的", "suffix": "寻宝客"}
+      ]
+    },
+    {
+      "id": "ms_living_habitats",
+      "name": "微景生态相伴帖",
+      "icon": "fish",
+      "stat": "living_habitat_moments",
+      "desc": "在水族箱与生态缸里照料游鱼虫鸣，共尝风土料理与静心相伴的慢时光。",
+      "tiers": [
+        {"target": 1, "reward": 200, "prefix": "细心照料的", "suffix": "造景人"},
+        {"target": 5, "reward": 400, "prefix": "亲近自然的", "suffix": "生态客"},
+        {"target": 15, "reward": 800, "prefix": "微景山谷的", "suffix": "养护师"},
+        {"target": 40, "reward": 1500, "prefix": "万物共生的", "suffix": "守望者"}
+      ]
+    },
+    {
       "id": "ms_naming",
       "name": "篝火命名之夜",
       "icon": "flag",
@@ -415,6 +453,10 @@
     {"id": "mp_harvest_2", "title": "去菜畦收点熟透的果蔬", "place": "菜畦", "stat": "crops_harvested", "target": 1, "reward": 200, "icon": "crop_wheat", "pip_icon": "crop_wheat", "pips_max": 1, "biome": "any", "requires_crops": true, "weather_pref": "clear"},
     {"id": "mp_water_3", "title": "提水壶润润花草", "place": "庭院", "stat": "flowers_watered", "target": 2, "reward": 200, "icon": "water", "pip_icon": "water", "pips_max": 2, "biome": "any", "requires_tool": "can", "weather_pref": "clear"},
     {"id": "mp_cook_1", "title": "站在灶台前做顿热乎饭", "place": "厨房", "stat": "dishes_cooked", "target": 1, "reward": 200, "icon": "cooking_pot", "pip_icon": "cooking_pot", "pips_max": 1, "biome": "any", "requires_cooking": true, "weather_pref": "rain"},
-    {"id": "mp_chop_3", "title": "进林子备点木料", "place": "树林", "stat": "wood_chopped", "target": 2, "reward": 200, "icon": "diy_card", "pip_icon": "diy_card", "pips_max": 2, "biome": "any", "requires_tool": "axe", "weather_pref": "clear"}
+    {"id": "mp_chop_3", "title": "进林子备点木料", "place": "树林", "stat": "wood_chopped", "target": 2, "reward": 200, "icon": "diy_card", "pip_icon": "diy_card", "pips_max": 2, "biome": "any", "requires_tool": "axe", "weather_pref": "clear"},
+    {"id": "mp_habitat_care_1", "title": "照料生态缸里的小家伙", "place": "生态缸", "stat": "habitat_care_actions", "target": 1, "reward": 200, "icon": "fish", "pip_icon": "fish", "pips_max": 1, "biome": "any", "weather_pref": "rain"},
+    {"id": "mp_pollinate_flora_1", "title": "迎蝶蜂停花润泽花圃", "place": "花圃", "stat": "pollinated_flowers", "target": 1, "reward": 200, "icon": "butterfly", "pip_icon": "sparkle", "pips_max": 1, "biome": "any", "requires_tool": "can", "weather_pref": "clear"},
+    {"id": "mp_share_meal_1", "title": "端道热菜上桌共享美味", "place": "餐桌", "stat": "shared_meals", "target": 1, "reward": 200, "icon": "cooking_pot", "pip_icon": "cooking_pot", "pips_max": 1, "biome": "any", "requires_cooking": true, "weather_pref": "rain"},
+    {"id": "mp_acoustic_jam_1", "title": "拨响乐器或调调陶俑节拍", "place": "乐声", "stat": "acoustic_jams", "target": 1, "reward": 200, "icon": "music", "pip_icon": "music", "pips_max": 1, "biome": "any", "weather_pref": "any"}
   ]
 }

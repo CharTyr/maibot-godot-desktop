@@ -32,6 +32,9 @@ const CURIOSITY_RADIUS_M: float = 6.80 # Nearby fish slowly sense floating bobbe
 const APPROACH_SPEED_MPS: float = 1.95
 const RIVER_DRIFT_MPS: float = 0.0
 const RUN_SCARE_RADIUS_M: float = 3.1
+const LURE_ATTRACT_INTERVAL_S: float = 0.20
+const APPROACH_BACKUP_TIMEOUT_S: float = 1.20
+const DIRS_4: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 
 const FISH_QUIPS_ZH := {
 	"fish_crucian_carp": "钓到了鲫鱼！今天也「鲫」极向上地生活吧～",
@@ -84,6 +87,11 @@ var cast_flight_t: float = 0.0
 var cast_flight_dur: float = 0.26
 var _float_elapsed: float = 0.0
 var _phase_elapsed: float = 0.0
+var _approach_backup_elapsed: float = 0.0
+var _attract_poll_acc: float = 0.0
+var _swim_clock: float = 0.0
+var _catch_seq: int = 0
+var _unreachable_lure_memo: Dictionary = {} # uid -> Vector3i(bobber_cx, bobber_cz, shadow_cell_idx)
 var _last_catch_pos: Vector3 = Vector3.INF
 var _last_catch_cooldown: float = 0.0
 var cast_is_golden_rod: bool = false
@@ -134,6 +142,8 @@ func reset_runtime() -> void:
 	fleeing_shadows.clear()
 	_last_catch_pos = Vector3.INF
 	_last_catch_cooldown = 0.0
+	_swim_clock = 0.0
+	_catch_seq = 0
 	daily_spawn_day_key = -1
 	daily_spawn_count = 0
 	tour_spawn_count = 0
@@ -244,10 +254,28 @@ func cancel_cast() -> void:
 	cast_flight_t = 0.0
 	_float_elapsed = 0.0
 	_phase_elapsed = 0.0
+	_approach_backup_elapsed = 0.0
+	_attract_poll_acc = 0.0
+	_unreachable_lure_memo.clear()
+
+
+static func _is_navigable_water(tile_map: IsleTileMapScript, cx: int, cz: int, req_h: int = -1) -> bool:
+	if tile_map == null or not tile_map.in_bounds(cx, cz):
+		return false
+	if tile_map.is_bridge_cell(cx, cz):
+		return false
+	var g := tile_map.get_ground(cx, cz)
+	if g != IsleTileMapScript.Ground.SEA and g != IsleTileMapScript.Ground.POND and g != IsleTileMapScript.Ground.RIVER:
+		return false
+	if req_h >= 0 and tile_map.get_height(cx, cz) != req_h:
+		return false
+	return true
 
 
 static func detect_water_habitat(tile_map: IsleTileMapScript, cell: Vector2i) -> String:
 	if tile_map == null or not tile_map.in_bounds(cell.x, cell.y):
+		return ""
+	if tile_map.is_bridge_cell(cell.x, cell.y):
 		return ""
 	var g := tile_map.get_ground(cell.x, cell.y)
 	if g == IsleTileMapScript.Ground.SEA:
@@ -570,7 +598,12 @@ func scatter_bait(
 	var target_water := target_water_cell if (target_water_cell.x >= 0 and not detect_water_habitat(tile_map, target_water_cell).is_empty()) else find_water_cell_ahead(player_cell, facing_dir, tile_map)
 	if target_water.x < 0:
 		return {"ok": false, "reason": "no_water_ahead"}
-	pockets.consume_items({"fish_bait": 1})
+	var hab_b := detect_water_habitat(tile_map, target_water)
+	if hab_b.is_empty() or get_eligible_fish(db, hab_b, hemisphere, month, hour, is_raining, is_deep_lake_cell(tile_map, target_water)).is_empty():
+		return {"ok": false, "reason": "no_eligible_fish"}
+	var cr_b := pockets.consume_items({"fish_bait": 1})
+	if not bool(cr_b.get("ok", false)):
+		return cr_b
 	# Clear any existing non-hooked shadow within 2.6m of target cell (authentic ACNH bait replaces nearby shadow!)
 	var target_w := tile_map.cell_center_world(target_water.x, target_water.y)
 	var to_clear: Array[String] = []
@@ -722,9 +755,8 @@ func cast_rod(
 
 
 static func _water_path_clear(tile_map: IsleTileMapScript, p0: Vector3, p1: Vector3) -> bool:
-	## Exact Amanatides-Woo 2D grid DDA supercover traversal:
-	## Checks EVERY intersected cell AND BOTH orthogonal corner neighbors whenever crossing a grid vertex
-	## (t_max_x == t_max_z within epsilon) so fish can NEVER cut across a dry land corner!
+	## Exact Amanatides-Woo 2D grid DDA supercover traversal using O(1) height-matched navigable water checks:
+	## Blocks dry land corners, bridges, AND cross-cliff horizontal swimming!
 	if tile_map == null:
 		return true
 	var ts := IsleTileMapScript.TILE_SIZE_M
@@ -736,7 +768,10 @@ static func _water_path_clear(tile_map: IsleTileMapScript, p0: Vector3, p1: Vect
 	var cz := int(floor(gz0))
 	var tx := int(floor(gx1))
 	var tz := int(floor(gz1))
-	if detect_water_habitat(tile_map, Vector2i(cx, cz)).is_empty() or detect_water_habitat(tile_map, Vector2i(tx, tz)).is_empty():
+	if not _is_navigable_water(tile_map, cx, cz):
+		return false
+	var req_h := tile_map.get_height(cx, cz)
+	if not _is_navigable_water(tile_map, tx, tz, req_h):
 		return false
 	if cx == tx and cz == tz:
 		return true
@@ -756,10 +791,10 @@ static func _water_path_clear(tile_map: IsleTileMapScript, p0: Vector3, p1: Vect
 		if t_next > 1.0 + EPS:
 			break
 		if absf(t_max_x - t_max_z) <= EPS and sx != 0 and sz != 0:
-			# Exact grid vertex crossing: BOTH orthogonal flank cells AND diagonal target MUST be water!
-			if detect_water_habitat(tile_map, Vector2i(cx + sx, cz)).is_empty():
+			# Exact grid vertex crossing: BOTH orthogonal flank cells AND diagonal target MUST be same-tier navigable water!
+			if not _is_navigable_water(tile_map, cx + sx, cz, req_h):
 				return false
-			if detect_water_habitat(tile_map, Vector2i(cx, cz + sz)).is_empty():
+			if not _is_navigable_water(tile_map, cx, cz + sz, req_h):
 				return false
 			cx += sx
 			cz += sz
@@ -771,7 +806,7 @@ static func _water_path_clear(tile_map: IsleTileMapScript, p0: Vector3, p1: Vect
 		else:
 			cz += sz
 			t_max_z += t_dz
-		if detect_water_habitat(tile_map, Vector2i(cx, cz)).is_empty():
+		if not _is_navigable_water(tile_map, cx, cz, req_h):
 			return false
 		if t_next >= 1.0 - EPS:
 			break
@@ -779,8 +814,7 @@ static func _water_path_clear(tile_map: IsleTileMapScript, p0: Vector3, p1: Vect
 
 
 static func _find_water_path(tile_map: IsleTileMapScript, p0: Vector3, p1: Vector3, max_steps: int = 12) -> Array[Vector3]:
-	## 4-connected water-only BFS so a fish around a river bend or cove corner can still swim naturally to the bobber
-	## WITHOUT ever crossing a dry land tile or diagonal dry vertex!
+	## 4-connected O(1) same-tier water BFS around river bends/coves without crossing land, bridges, or cliffs!
 	var out: Array[Vector3] = []
 	if tile_map == null:
 		return [p1]
@@ -788,7 +822,10 @@ static func _find_water_path(tile_map: IsleTileMapScript, p0: Vector3, p1: Vecto
 		return [p1]
 	var s := IsleTileMapScript.world_to_cell(p0.x, p0.z)
 	var g := IsleTileMapScript.world_to_cell(p1.x, p1.z)
-	if detect_water_habitat(tile_map, s).is_empty() or detect_water_habitat(tile_map, g).is_empty():
+	if not _is_navigable_water(tile_map, s.x, s.y):
+		return out
+	var req_h := tile_map.get_height(s.x, s.y)
+	if not _is_navigable_water(tile_map, g.x, g.y, req_h):
 		return out
 	if s == g:
 		return [p1]
@@ -806,11 +843,11 @@ static func _find_water_path(tile_map: IsleTileMapScript, p0: Vector3, p1: Vecto
 			break
 		if cd >= max_steps:
 			continue
-		for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+		for d: Vector2i in DIRS_4:
 			var nxt := cur + d
 			if came_from.has(nxt):
 				continue
-			if detect_water_habitat(tile_map, nxt).is_empty():
+			if not _is_navigable_water(tile_map, nxt.x, nxt.y, req_h):
 				continue
 			came_from[nxt] = cur
 			dist_map[nxt] = cd + 1
@@ -852,8 +889,13 @@ func _try_attract_shadow(world_seed: int, on_landing_splash: bool = false, tile_
 		var in_curiosity := allow_curiosity and d <= CURIOSITY_RADIUS_M
 		if not (in_cone or in_splash or in_curiosity):
 			continue
+		var sc: Vector2i = sh.get("cell", Vector2i(-1, -1)) as Vector2i
+		var memo_key := Vector3i(cast_bobber_cell.x, cast_bobber_cell.y, IsleTileMapScript.idx(sc.x, sc.y) if (sc.x >= 0 and sc.y >= 0) else -1)
+		if _unreachable_lure_memo.has(uid) and (_unreachable_lure_memo[uid] as Vector3i) == memo_key:
+			continue
 		var wpath := _find_water_path(tile_map, sp, cast_bobber_pos, 10)
 		if wpath.is_empty():
+			_unreachable_lure_memo[uid] = memo_key
 			continue
 		best_d = d
 		best_uid = String(uid)
@@ -891,8 +933,10 @@ static func bite_window_for_fish(price: int, shadow_sz: int, golden_rod: bool) -
 func tick_shadows(delta: float, world_seed: int = 101, tile_map: IsleTileMapScript = null) -> void:
 	## Drives habitat-authentic ambient fish cruising (DDA-verified water paths!),
 	## pond turning, river current station-keeping, shark/sea patrolling, and fleeing dashes!
-	if delta > 0.0 and _last_catch_cooldown > 0.0:
-		_last_catch_cooldown = maxf(0.0, _last_catch_cooldown - delta)
+	if delta > 0.0:
+		_swim_clock += delta
+		if _last_catch_cooldown > 0.0:
+			_last_catch_cooldown = maxf(0.0, _last_catch_cooldown - delta)
 	if delta > 0.0 and not fleeing_shadows.is_empty():
 		var keep_fs: Array[Dictionary] = []
 		for fs in fleeing_shadows:
@@ -955,8 +999,8 @@ func tick_shadows(delta: float, world_seed: int = 101, tile_map: IsleTileMapScri
 						sh["cruise_timer"] = 1.2
 			else:
 				if hab in ["river", "clifftop", "river_mouth"]:
-					# River fish hold gently upstream with subtle current sway!
-					sh["target_facing"] = PI + sin(float(_tick_seq) * 0.15 + float(uid.hash() % 17)) * 0.18
+					# River fish hold gently upstream with smooth continuous current sway!
+					sh["target_facing"] = PI + sin(_swim_clock * 1.4 + float(uid.hash() % 17)) * 0.18
 				if ct <= 0.0:
 					_tick_seq += 1
 					var rng_w := IsleRngScript.for_stream(world_seed, "fish_cruise", _tick_seq * 29 + uid.hash())
@@ -968,7 +1012,7 @@ func tick_shadows(delta: float, world_seed: int = 101, tile_map: IsleTileMapScri
 						if hab in ["river", "clifftop", "river_mouth"]:
 							# Gentle upstream/cross-current micro-patrol keeping within river channel!
 							ang = PI + rng_w.randf_range(-0.9, 0.9) if wp.z >= hp.z else rng_w.randf_range(-0.9, 0.9)
-						var cand := Vector3(hp.x + cos(ang) * rad, wp.y, hp.z + sin(ang) * rad)
+						var cand := Vector3(hp.x + sin(ang) * rad, wp.y, hp.z + cos(ang) * rad)
 						if _water_path_clear(tile_map, wp, cand):
 							sh["cruise_target"] = cand
 							sh["is_cruising"] = true
@@ -1017,11 +1061,14 @@ func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int
 			return {"event": "landed_splash", "noticed": noticed_l, "shadow_uid": hooked_shadow_uid}
 		return {"event": "none"}
 
-	# 1. Floating on water: stay anchored in place (zero runaway downstream drift!) & draw nearby fish shadows!
+	# 1. Floating on water: stay anchored & poll attraction at 5 Hz (0.20s) to eliminate 60 Hz BFS storms!
 	if cast_state == "floating":
 		_float_elapsed += delta
-		if _try_attract_shadow(world_seed, false, tile_map, _float_elapsed >= 0.45):
-			return {"event": "notice", "shadow_uid": hooked_shadow_uid}
+		_attract_poll_acc += delta
+		if _attract_poll_acc >= LURE_ATTRACT_INTERVAL_S:
+			_attract_poll_acc = fmod(_attract_poll_acc, LURE_ATTRACT_INTERVAL_S)
+			if _try_attract_shadow(world_seed, false, tile_map, _float_elapsed >= 0.45):
+				return {"event": "notice", "shadow_uid": hooked_shadow_uid}
 		return {"event": "none"}
 
 	# Ensure hooked shadow still exists
@@ -1042,6 +1089,7 @@ func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int
 		if state_timer <= 0.0:
 			cast_state = "approaching"
 			sh["ai_state"] = "approaching"
+			_approach_backup_elapsed = 0.0
 		return {"event": "none"}
 
 	# 3. Approaching: fish physically glides along water path right up to snout-poise distance from bobber!
@@ -1072,24 +1120,35 @@ func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int
 		var min_poise := poise_d - 0.08
 		var max_poise := poise_d + 0.06
 		if dist < min_poise:
-			var back_dir := Vector2(-sin(float(sh.get("facing", 0.0))), -cos(float(sh.get("facing", 0.0))))
-			if dist > 0.05:
-				back_dir = -to_b.normalized()
-			var step_b := minf(poise_d - dist, APPROACH_SPEED_MPS * delta)
-			var moved_b := false
-			for cd in [back_dir, Vector2(0.0, 1.0), Vector2(0.0, -1.0), Vector2(1.0, 0.0), Vector2(-1.0, 0.0)]:
-				var backed := Vector3(sp.x + cd.x * step_b, sp.y, sp.z + cd.y * step_b)
-				if tile_map == null or _water_path_clear(tile_map, sp, backed):
-					sp = backed
-					sh["world_pos"] = sp
-					sh["cell"] = IsleTileMapScript.world_to_cell(sp.x, sp.z)
-					var face_b := Vector2(cast_bobber_pos.x - sp.x, cast_bobber_pos.z - sp.z)
-					if face_b.length_squared() > 0.01:
-						sh["target_facing"] = atan2(face_b.x, face_b.y)
-					moved_b = true
-					break
-			if moved_b and Vector2(cast_bobber_pos.x - sp.x, cast_bobber_pos.z - sp.z).length() < min_poise:
-				return {"event": "none"}
+			_approach_backup_elapsed += delta
+			if _approach_backup_elapsed < APPROACH_BACKUP_TIMEOUT_S:
+				var back_dir := Vector2(-sin(float(sh.get("facing", 0.0))), -cos(float(sh.get("facing", 0.0))))
+				if dist > 0.05:
+					back_dir = -to_b.normalized()
+				var perp_l := Vector2(-back_dir.y, back_dir.x)
+				var perp_r := Vector2(back_dir.y, -back_dir.x)
+				var diag_l := (back_dir + perp_l).normalized()
+				var diag_r := (back_dir + perp_r).normalized()
+				var step_b := minf(poise_d - dist, APPROACH_SPEED_MPS * delta)
+				var moved_b := false
+				var new_dist := dist
+				for cd: Vector2 in [back_dir, diag_l, diag_r, perp_l, perp_r]:
+					var backed := Vector3(sp.x + cd.x * step_b, sp.y, sp.z + cd.y * step_b)
+					var cand_dist := Vector2(cast_bobber_pos.x - backed.x, cast_bobber_pos.z - backed.z).length()
+					if cand_dist <= dist + 1e-4:
+						continue
+					if tile_map == null or _water_path_clear(tile_map, sp, backed):
+						sp = backed
+						new_dist = cand_dist
+						sh["world_pos"] = sp
+						sh["cell"] = IsleTileMapScript.world_to_cell(sp.x, sp.z)
+						var face_b := Vector2(cast_bobber_pos.x - sp.x, cast_bobber_pos.z - sp.z)
+						if face_b.length_squared() > 0.01:
+							sh["target_facing"] = atan2(face_b.x, face_b.y)
+						moved_b = true
+						break
+				if moved_b and new_dist < min_poise:
+					return {"event": "none"}
 		elif dist > max_poise:
 			var dir2 := to_b.normalized()
 			var step := minf(dist - poise_d, APPROACH_SPEED_MPS * delta)
@@ -1240,8 +1299,10 @@ func reel_in(
 
 	var fid := String(sh.get("fish_id", "fish_crucian_carp"))
 	var fdef := db.get_fish(fid)
-	# Reuse MaiValley's deterministic procedural fish generator (3 decoupled streams: bell-curve mm, 5 variants, morph & price)!
-	var fish_seed := absi(int(world_seed * 1103515245 + _spawn_seq * 12345 + fid.hash())) & 0x7FFFFFFF
+	# Reuse MaiValley's deterministic procedural fish generator keyed on unique caught_uid (never clones same-wave catches!)
+	_catch_seq += 1
+	var uid_salt := ("%s|%s|%d" % [caught_uid, fid, _catch_seq]).hash()
+	var fish_seed := absi(int(world_seed * 1103515245 + uid_salt * 12345 + fid.hash())) & 0x7FFFFFFF
 	var fgen := _ensure_fish_gen()
 	var spec := fgen.generate_specimen_from_spec(fdef, fish_seed, true)
 	var cm_val := float(spec.get("length_cm", snappedf(float(fdef.get("cm_min", 20.0)), 0.1)))
@@ -1268,7 +1329,7 @@ func reel_in(
 	cast_streak += 1
 	best_cast_streak = maxi(best_cast_streak, cast_streak)
 	if nook_miles != null:
-		nook_miles.record_stat("cast_streak_best", best_cast_streak)
+		nook_miles.set_stat_max("cast_streak_best", best_cast_streak)
 
 	var kept_in_pocket := false
 	if not skip_pocket_add and pockets.can_add(fid, 1, variant, fish_meta):

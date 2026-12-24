@@ -12,9 +12,9 @@ uniform float wind_amp = 0.032;
 uniform float time_of_day_shade_bias : hint_range(-1.0, 2.0) = 0.0;
 uniform float shadow_floor : hint_range(0.20, 0.85) = 0.35;
 uniform vec3 night_tint : source_color = vec3(1.0, 1.0, 1.0);
-// Per-instance deep-woods border atmospheric recession (index 0 in BOTH toon_palette & toon_palette_opaque -> zero slot mismatch!)
+// Material-level deep-woods border atmospheric recession (strictly zero instance uniforms for WebGL2 parity)
 uniform float border_recede = 0.0;
-// Per-instance lower-trunk ground-albedo bounce & tier-independent root crevice anchor (alpha=0 on non-trees -> zero side effects)
+// Material-level lower-trunk ground-albedo bounce & tier-independent root crevice anchor (alpha=0 on non-trees -> zero side effects)
 uniform vec4 ground_bounce = vec4(0.0, 0.0, 0.0, 0.0);
 
 uniform vec4 remap_src = vec4(-1.0, -1.0, -1.0, -1.0);
@@ -28,6 +28,7 @@ uniform bool indoor_gi_active = false;
 uniform vec3 indoor_room_extent = vec3(9.3, 5.85, 5.7); // x: hx, y: wall_h, z: hz
 uniform float indoor_door_x = 0.0;
 uniform vec3 indoor_sun_ray = vec3(-0.38, 0.68, -0.62);
+uniform float indoor_sun_vis = -1.0; // >= 0.0 uses explicit outdoor solar visibility; < 0.0 falls back safely
 uniform int indoor_win_count = 0;
 uniform vec4 indoor_win_pos_rot[16];
 uniform vec4 indoor_win_size[16];
@@ -85,17 +86,6 @@ float bayer2x2_norm(ivec2 sp) {
 	return 0.375;
 }
 
-float bayer4x4_unit(ivec2 sp) {
-	int x = sp.x & 3;
-	int y = sp.y & 3;
-	int x0 = x & 1;
-	int x1 = (x >> 1) & 1;
-	int y0 = y & 1;
-	int y1 = (y >> 1) & 1;
-	int idx = ((((x0 ^ y0) << 1) | y0) << 2) | (((x1 ^ y1) << 1) | y1);
-	return (float(idx) + 0.5) / 16.0;
-}
-
 int eval_xray_focus_rank(vec3 world_p, vec3 focus_p, vec3 cam_f) {
 	vec3 rel = world_p - focus_p;
 	float depth_ahead = -dot(rel, cam_f);
@@ -116,35 +106,35 @@ int eval_xray_focus_rank(vec3 world_p, vec3 focus_p, vec3 cam_f) {
 	return 0;
 }
 
-vec2 evalIndoorFurnitureDaylight(vec3 world_p) {
+vec2 evalIndoorFurnitureDaylight(vec3 world_p, bool need_direct_sun) {
 	vec3 s_up = normalize(vec3(indoor_sun_ray.x, max(indoor_sun_ray.y, 0.26), indoor_sun_ray.z));
 	vec2 sun_into_room_xz = normalize(vec2(-s_up.x, max(abs(s_up.z), 0.001)));
+	float throw_scale = clamp(1.08 / max(s_up.y, 0.34), 0.88, 1.95);
+	float hd_scale = clamp(throw_scale * 0.74, 0.88, 1.48);
 	float direct_sun = 0.0;
 	float sky_gi = 0.0;
 
+	int win_n = min(indoor_win_count, 16);
 	for (int i = 0; i < 16; i++) {
-		if (i >= indoor_win_count) {
+		if (i >= win_n) {
 			break;
 		}
 		vec3 wp = indoor_win_pos_rot[i].xyz;
 		float wyaw = indoor_win_pos_rot[i].w;
-		vec3 wn = vec3(sin(wyaw), 0.0, cos(wyaw));
-		vec3 wt = vec3(wn.z, 0.0, -wn.x);
+		vec2 wn_xz = vec2(sin(wyaw), cos(wyaw));
+		vec2 wt_xz = vec2(wn_xz.y, -wn_xz.x);
 		vec4 wsz = indoor_win_size[i];
 
-		vec3 to_p = world_p - wp;
-		float forward_d = max(0.0, dot(vec3(to_p.x, 0.0, to_p.z), wn));
-		float lateral_d = abs(dot(vec3(to_p.x, 0.0, to_p.z), wt));
+		vec2 to_xz = world_p.xz - wp.xz;
+		float forward_d = max(0.0, dot(to_xz, wn_xz));
+		float lateral_d = abs(dot(to_xz, wt_xz));
 		float gi_ellip = length(vec2(lateral_d / max(wsz.x * 2.55, 1.3), forward_d / 6.4));
 		sky_gi = max(sky_gi, (1.0 - smoothstep(0.10, 1.22, gi_ellip)) * wsz.w);
 
 		// 全墙位向量化 3D 窗框光线投射: 仅朝向太阳来光一侧的窗户向室内家具与隔断投射 4 格十字窗框光斑
-		if (wsz.y > 0.08 && s_up.y > 0.16 && world_p.y < wp.y + wsz.y + 0.35) {
-			vec2 wt_xz = vec2(wt.x, wt.z);
-			vec2 wn_xz = vec2(wn.x, wn.z);
+		if (need_direct_sun && wsz.y > 0.08 && s_up.y > 0.16 && world_p.y < wp.y + wsz.y + 0.35) {
 			float win_facing = smoothstep(0.0, 0.22, dot(sun_into_room_xz, wn_xz));
 			if (win_facing > 0.001) {
-				float throw_scale = clamp(1.08 / max(s_up.y, 0.34), 0.88, 1.95);
 				float sun_lat = -dot(vec2(s_up.x, s_up.z), wt_xz);
 				float h_factor = clamp((wp.y - world_p.y) / max(wp.y - 0.05, 0.6), 0.15, 1.25);
 				vec2 raw_c = wp.xz + wn_xz * (1.92 * throw_scale * h_factor) + wt_xz * (sun_lat * 2.15 * h_factor);
@@ -153,10 +143,10 @@ vec2 evalIndoorFurnitureDaylight(vec3 world_p) {
 					clamp(raw_c.y, -indoor_room_extent.z + 0.25, indoor_room_extent.z - 0.45)
 				);
 				vec2 rel = world_p.xz - patch_c;
-				float skew_u = dot(rel, wt_xz) - dot(rel, wn_xz) * (sun_lat * 0.38);
 				float skew_v = dot(rel, wn_xz);
+				float skew_u = dot(rel, wt_xz) - skew_v * (sun_lat * 0.38);
 				float hw = wsz.x * 1.02;
-				float hd = wsz.y * clamp(throw_scale * 0.74, 0.88, 1.48);
+				float hd = wsz.y * hd_scale;
 				if (abs(skew_u) < hw && abs(skew_v) < hd) {
 					bool blocked_by_muntin = (wsz.z > 0.5) && (abs(skew_u) < 0.12 || abs(skew_v) < 0.11);
 					if (!blocked_by_muntin) {
@@ -207,7 +197,7 @@ void vertex() {
 
 void fragment() {
 	if (alpha_dither < 0.999) {
-		float bayer_val = bayer4x4_unit(ivec2(FRAGCOORD.xy));
+		float bayer_val = mv_bayer4x4_unit(ivec2(FRAGCOORD.xy));
 		if (bayer_val >= alpha_dither) {
 			discard;
 		}
@@ -219,39 +209,43 @@ void fragment() {
 		v_paper_tint = wallpaper_tint(abs(v_paper), wall);
 	}
 	int xray_rank = 0;
-	if ((xray_active || xray_front_cutaway) && ghost_mix < 0.01 && VIEWPORT_SIZE.y < 900.0 && v_world_pos.y > xray_floor_y + 0.24) {
-		if (xray_active) {
-			vec3 cam_f = normalize(xray_cam_fwd);
-			xray_rank = eval_xray_focus_rank(v_world_pos, xray_focus_world, cam_f);
-			if (xray_extra_count >= 1) {
-				xray_rank = max(xray_rank, eval_xray_focus_rank(v_world_pos, xray_focus_world_1, cam_f));
+	if ((xray_active || xray_front_cutaway) && ghost_mix < 0.01 && v_world_pos.y > xray_floor_y + 0.24) {
+		float fwd_len = length(xray_cam_fwd);
+		vec3 cam_f = (fwd_len > 0.001) ? (xray_cam_fwd / fwd_len) : vec3(0.0, -0.47, -0.88);
+		vec3 view_fwd = normalize(-INV_VIEW_MATRIX[2].xyz);
+		if (dot(view_fwd, cam_f) > 0.995) {
+			if (xray_active) {
+				xray_rank = eval_xray_focus_rank(v_world_pos, xray_focus_world, cam_f);
+				if (xray_extra_count >= 1) {
+					xray_rank = max(xray_rank, eval_xray_focus_rank(v_world_pos, xray_focus_world_1, cam_f));
+				}
+				if (xray_extra_count >= 2) {
+					xray_rank = max(xray_rank, eval_xray_focus_rank(v_world_pos, xray_focus_world_2, cam_f));
+				}
+				if (xray_extra_count >= 3) {
+					xray_rank = max(xray_rank, eval_xray_focus_rank(v_world_pos, xray_focus_world_3, cam_f));
+				}
 			}
-			if (xray_extra_count >= 2) {
-				xray_rank = max(xray_rank, eval_xray_focus_rank(v_world_pos, xray_focus_world_2, cam_f));
+			if (xray_front_cutaway && v_world_pos.z > xray_front_z && v_world_pos.y > xray_floor_y + 0.52) {
+				xray_rank = max(xray_rank, 2);
 			}
-			if (xray_extra_count >= 3) {
-				xray_rank = max(xray_rank, eval_xray_focus_rank(v_world_pos, xray_focus_world_3, cam_f));
-			}
-		}
-		if (xray_front_cutaway && v_world_pos.z > xray_front_z && v_world_pos.y > xray_floor_y + 0.52) {
-			xray_rank = max(xray_rank, 2);
-		}
 
-		if (xray_rank == 4) {
-			discard;
-		} else if (xray_rank > 0) {
-			ivec2 bxy = ivec2(FRAGCOORD.xy) & ivec2(1, 1);
-			if (xray_rank == 3) {
-				if (bxy.x != 0 || bxy.y != 0) {
-					discard;
-				}
-			} else if (xray_rank == 2) {
-				if (((bxy.x + bxy.y) & 1) == 1) {
-					discard;
-				}
-			} else if (xray_rank == 1) {
-				if (bxy.x == 1 && bxy.y == 1) {
-					discard;
+			if (xray_rank == 4) {
+				discard;
+			} else if (xray_rank > 0) {
+				ivec2 bxy = ivec2(FRAGCOORD.xy) & ivec2(1, 1);
+				if (xray_rank == 3) {
+					if (bxy.x != 0 || bxy.y != 0) {
+						discard;
+					}
+				} else if (xray_rank == 2) {
+					if (((bxy.x + bxy.y) & 1) == 1) {
+						discard;
+					}
+				} else if (xray_rank == 1) {
+					if (bxy.x == 1 && bxy.y == 1) {
+						discard;
+					}
 				}
 			}
 		}
@@ -265,7 +259,12 @@ void fragment() {
 	SPECULAR = 0.0;
 	if (emissive_strength > 0.01 || ghost_mix > 0.01) {
 		vec3 lit_col = texelFetch(palette_tex, ivec2(0, v_ramp_row), 0).rgb;
-		EMISSION = lit_col * emissive_strength + ghost_tint * (ghost_mix * 0.34);
+		vec3 g_tint = ghost_tint;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		lit_col = mv_srgb_to_lin(lit_col);
+		g_tint = mv_srgb_to_lin(g_tint);
+#endif
+		EMISSION = lit_col * emissive_strength + g_tint * (ghost_mix * 0.34);
 	}
 }
 
@@ -278,7 +277,13 @@ void light() {
 		ivec3 w_cell = ivec3(floor(v_world_pos * 16.0 + 0.001));
 		ivec2 w_bayer = ivec2(w_cell.x ^ w_cell.z, w_cell.y ^ w_cell.z) & ivec2(1, 1);
 		if (indoor_gi_active) {
-			vec2 dl = evalIndoorFurnitureDaylight(v_world_pos);
+			float sun_vis = (indoor_sun_vis >= 0.0)
+				? clamp(indoor_sun_vis, 0.0, 1.0)
+				: ((indoor_win_count > 0)
+					? ((1.0 - smoothstep(0.32, 0.56, time_of_day_shade_bias)) * smoothstep(0.02, 0.16, indoor_sun_ray.y))
+					: 0.0);
+			sun_vis *= (1.0 - mv_climate.x * 0.84);
+			vec2 dl = evalIndoorFurnitureDaylight(v_world_pos, sun_vis > 0.01);
 			float win_sun = dl.x * clean_att;
 			float sky_gi = dl.y;
 
@@ -291,7 +296,6 @@ void light() {
 
 			float base_unshadowed = 0.77 + sky_gi * 0.08 - room_vignette * 0.14 + bayer_gi;
 			float shadow_f = mix(0.46 - room_vignette * 0.06, base_unshadowed, clean_att);
-			float sun_vis = 1.0 - smoothstep(0.42, 0.66, time_of_day_shade_bias);
 			float sun_lift = win_sun * 0.28 * sun_vis;
 			lit_score = ndl * shadow_f + sun_lift - time_of_day_shade_bias * 0.19;
 		} else {
@@ -324,8 +328,9 @@ void light() {
 			float loc_h = max(v_local_y, 0.0);
 			float crevice = (1.0 - smoothstep(0.0, 0.20, loc_h)) * ground_bounce.a;
 			float bounce = (1.0 - smoothstep(0.02, 0.64, loc_h)) * ground_bounce.a;
+			vec3 gb_lin = mv_srgb_to_lin(ground_bounce.rgb);
 			ramp_col *= mix(vec3(1.0), vec3(0.76, 0.79, 0.84), crevice * 0.64);
-			ramp_col = mix(ramp_col, ramp_col * 0.62 + ground_bounce.rgb * 0.46, bounce * 0.50);
+			ramp_col = mix(ramp_col, ramp_col * 0.62 + gb_lin * 0.46, bounce * 0.50);
 		} else if (ghost_mix < 0.01 && emissive_strength < 0.05 && v_world_y >= -0.02 && v_world_y < 0.16) {
 			float ground_anchor = 1.0 - smoothstep(0.0, 0.16, v_world_y);
 			ramp_col *= mix(vec3(1.0), vec3(0.90, 0.91, 0.96), ground_anchor * 0.36);
@@ -355,8 +360,7 @@ void light() {
 		float ndl = 0.30 + 0.70 * max(dot(NORMAL, LIGHT), 0.0);
 		float a = clamp(ATTENUATION, 0.0, 1.0);
 		float raw_i = (a * a * (3.0 - 2.0 * a)) * ndl;
-		ivec2 sp = ivec2(FRAGCOORD.xy) & ivec2(1, 1);
-		float bayer = (float((sp.x + sp.y * 2) % 4) - 1.5) * 0.028;
+		float bayer = mv_bayer4x4_norm(ivec2(FRAGCOORD.xy)) * 0.075;
 		float qi = raw_i + bayer;
 
 		float band = 0.0;
@@ -377,8 +381,10 @@ void light() {
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 			warm_pal = mv_srgb_to_lin(warm_pal);
 #endif
-			vec3 raw_e = (warm_pal * v_paper_tint / max(ALBEDO, vec3(0.02))) * LIGHT_COLOR * (band * 0.76);
-			DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.88);
+			// Apply soft-knee Reinhard in reflected radiance BEFORE dividing by ALBEDO so dark palette rows never shift blue/magenta!
+			vec3 rad = warm_pal * v_paper_tint * LIGHT_COLOR * (band * 0.76);
+			vec3 rolled = rad / (vec3(1.0) + rad * 0.88);
+			DIFFUSE_LIGHT += rolled / max(ALBEDO, vec3(0.02));
 		}
 	}
 }

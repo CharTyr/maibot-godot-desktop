@@ -10,7 +10,32 @@ vec3 mv_srgb_to_lin(vec3 c) {
 
 vec3 mv_lin_to_srgb(vec3 c) {
 	vec3 cl = max(c, vec3(0.0));
-	return mix(cl * 12.92, 1.055 * pow(cl, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), cl));
+	return mix(cl * 12.92, 1.055 * pow(max(cl, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), cl));
+}
+
+// Converts an sRGB color constant/uniform into ALBEDO's shading space:
+// Linear on Forward+/Mobile, raw sRGB on gl_compatibility (which auto-converts ALBEDO).
+vec3 mv_srgb_lit(vec3 c) {
+#if CURRENT_RENDERER != RENDERER_COMPATIBILITY
+	return mv_srgb_to_lin(c);
+#else
+	return c;
+#endif
+}
+
+float mv_bayer4x4_unit(ivec2 sp) {
+	int x = sp.x & 3;
+	int y = sp.y & 3;
+	int x0 = x & 1;
+	int x1 = (x >> 1) & 1;
+	int y0 = y & 1;
+	int y1 = (y >> 1) & 1;
+	int idx = ((((x0 ^ y0) << 1) | y0) << 2) | (((x1 ^ y1) << 1) | y1);
+	return (float(idx) + 0.5) / 16.0;
+}
+
+float mv_bayer4x4_norm(ivec2 sp) {
+	return mv_bayer4x4_unit(sp) - 0.5;
 }
 
 
@@ -76,8 +101,12 @@ vec3 eval_beach_swash(vec2 q_xz, float t) {
 	return vec3(clamp(surge, 0.0, 1.0), clamp(max(surge, wet_trail * 0.92), 0.0, 1.0), cyc1);
 }
 
-float mv_hash1(float n) {
-	return fract(sin(n * 127.1 + 311.7) * 43758.5453123);
+// Sine-free FP16-safe hash (avoids mobile WebGL2 mediump sin(127.1*n)*43758 overflow & eliminates 32-64 sin()/px!)
+float mv_hash1(float p) {
+	p = fract(p * 0.1031);
+	p *= p + 33.33;
+	p *= p + p;
+	return fract(p);
 }
 
 // Non-periodic smooth 1D terrain octave (irregular hillside & forest-crown contour — never circular, never spiky!)
@@ -98,51 +127,69 @@ float alpine_massif_1d(float u, float center, float w_neg, float w_pos, float h)
 }
 
 // Natural 4-octave irregular forested mountain-ridge silhouette (broad shoulders + rocky outcrops + pine treeline clusters)
-float alpine_ridge_sculpt(float u, float seed, float base_h) {
+// Tightly bounded early-reject / early-accept avoids all 4 noise octaves unless ray_y sits near the silhouette crest band!
+float alpine_ridge_over(float u, float seed, float base_h, float ray_y) {
 	if (base_h <= 0.5) {
-		return 0.0;
+		return -10.0;
+	}
+	// Sum of half-amplitudes: (16.5 + 10.5 + 5.2 + 2.2) * 0.5 = 17.2m
+	if (base_h + 17.3 < ray_y - 0.10) {
+		return -10.0;
+	}
+	if (base_h - 17.3 > ray_y + 0.10) {
+		return 1.0;
 	}
 	float shoulder = (mv_noise1(u * 0.044, seed) - 0.5) * 16.5;
 	float outcrop  = (mv_noise1(u * 0.105 + 7.3, seed + 3.1) - 0.5) * 10.5;
 	float grove    = (mv_noise1(u * 0.235 - 4.1, seed + 8.7) - 0.5) * 5.2;
 	float crown    = (mv_noise1(u * 0.490 + 2.9, seed + 14.3) - 0.5) * 2.2;
 	float flank_w  = smoothstep(1.0, 10.0, base_h);
-	return max(0.0, base_h + (shoulder + outcrop + grove + crown) * flank_w);
+	float ridge_h  = max(0.0, base_h + (shoulder + outcrop + grove + crown) * flank_w);
+	return ridge_h - ray_y;
 }
 
 // Exact organic forested mountain-ridge silhouette profiles encircling Lake District's valley
 // Placed cleanly behind the outer horizon pine forest (±126m/±146m, +112m/+130m) so NO straight shadow cutoff ever enters border camera views!
-float lake_west_ridge_h(float z, bool back_layer) {
+float lake_west_ridge_over(float z, bool back_layer, float ray_y) {
+	if (ray_y > (back_layer ? 116.0 : 98.0)) {
+		return -10.0;
+	}
 	float h = 0.0;
 	if (!back_layer) {
 		h = max(h, alpine_massif_1d(z, -60.0, 34.0, 30.0, 72.0));
 		h = max(h, alpine_massif_1d(z, -8.0,  30.0, 36.0, 78.0));
 		h = max(h, alpine_massif_1d(z,  42.0, 34.0, 28.0, 80.0));
 		h = max(h, alpine_massif_1d(z,  90.0, 30.0, 32.0, 74.0));
-		return alpine_ridge_sculpt(z, 1.1, h);
+		return alpine_ridge_over(z, 1.1, h, ray_y);
 	}
 	h = max(h, alpine_massif_1d(z, -34.0, 36.0, 42.0, 92.0));
 	h = max(h, alpine_massif_1d(z,  22.0, 32.0, 40.0, 98.0));
 	h = max(h, alpine_massif_1d(z,  72.0, 38.0, 32.0, 94.0));
-	return alpine_ridge_sculpt(z, 2.3, h);
+	return alpine_ridge_over(z, 2.3, h, ray_y);
 }
 
-float lake_east_ridge_h(float z, bool back_layer) {
+float lake_east_ridge_over(float z, bool back_layer, float ray_y) {
+	if (ray_y > (back_layer ? 122.0 : 106.0)) {
+		return -10.0;
+	}
 	float h = 0.0;
 	if (!back_layer) {
 		h = max(h, alpine_massif_1d(z, -54.0, 32.0, 34.0, 76.0));
 		h = max(h, alpine_massif_1d(z, -4.0,  36.0, 28.0, 84.0));
 		h = max(h, alpine_massif_1d(z,  46.0, 30.0, 36.0, 88.0));
 		h = max(h, alpine_massif_1d(z,  92.0, 34.0, 30.0, 82.0));
-		return alpine_ridge_sculpt(z, 3.7, h);
+		return alpine_ridge_over(z, 3.7, h, ray_y);
 	}
 	h = max(h, alpine_massif_1d(z, -28.0, 40.0, 34.0, 98.0));
 	h = max(h, alpine_massif_1d(z,  26.0, 38.0, 32.0, 104.0));
 	h = max(h, alpine_massif_1d(z,  76.0, 32.0, 38.0, 100.0));
-	return alpine_ridge_sculpt(z, 4.9, h);
+	return alpine_ridge_over(z, 4.9, h, ray_y);
 }
 
-float lake_south_ridge_h(float x, bool back_layer) {
+float lake_south_ridge_over(float x, bool back_layer, float ray_y) {
+	if (ray_y > (back_layer ? 110.0 : 98.0)) {
+		return -10.0;
+	}
 	float h = 0.0;
 	if (!back_layer) {
 		// SW & SE fjord massifs with gentler undulating hillsides framing the sunlit central ferry pass (x in [-20, +20] open!)
@@ -150,13 +197,13 @@ float lake_south_ridge_h(float x, bool back_layer) {
 		h = max(h, alpine_massif_1d(x, -50.0, 36.0, 28.0, 72.0));
 		h = max(h, alpine_massif_1d(x,  48.0, 28.0, 34.0, 74.0));
 		h = max(h, alpine_massif_1d(x,  94.0, 36.0, 32.0, 80.0));
-		return alpine_ridge_sculpt(x, 6.2, h);
+		return alpine_ridge_over(x, 6.2, h, ray_y);
 	}
 	h = max(h, alpine_massif_1d(x, -76.0, 40.0, 36.0, 90.0));
 	h = max(h, alpine_massif_1d(x, -42.0, 26.0, 22.0, 74.0));
 	h = max(h, alpine_massif_1d(x,  44.0, 24.0, 28.0, 78.0));
 	h = max(h, alpine_massif_1d(x,  78.0, 34.0, 40.0, 92.0));
-	return alpine_ridge_sculpt(x, 7.8, h);
+	return alpine_ridge_over(x, 7.8, h, ray_y);
 }
 
 // Analytical multi-layer ridge-plane intersection casting crisp, organic forested mountain shadows (0.0 cost elsewhere!).
@@ -171,54 +218,62 @@ float valley_mountain_shadow(vec3 world_pos) {
 
 	// 1. West sierra (active whenever sun is in western sky; planes sit beyond outer horizon pines!)
 	if (sdir.x < -0.025) {
+		float inv_sx = 1.0 / sdir.x;
 		if (qpos.x > -126.0) {
-			float t1 = (-126.0 - qpos.x) / sdir.x;
+			float t1 = (-126.0 - qpos.x) * inv_sx;
 			float rz1 = qpos.z + sdir.z * t1;
 			if (rz1 > -130.0 && rz1 < 135.0) {
-				max_over = max(max_over, lake_west_ridge_h(rz1, false) - (qpos.y + sdir.y * t1));
+				max_over = max(max_over, lake_west_ridge_over(rz1, false, qpos.y + sdir.y * t1));
+				if (max_over >= 0.08) return str;
 			}
 		}
 		if (qpos.x > -146.0) {
-			float t2 = (-146.0 - qpos.x) / sdir.x;
+			float t2 = (-146.0 - qpos.x) * inv_sx;
 			float rz2 = qpos.z + sdir.z * t2;
 			if (rz2 > -135.0 && rz2 < 140.0) {
-				max_over = max(max_over, lake_west_ridge_h(rz2, true) - (qpos.y + sdir.y * t2));
+				max_over = max(max_over, lake_west_ridge_over(rz2, true, qpos.y + sdir.y * t2));
+				if (max_over >= 0.08) return str;
 			}
 		}
 	}
 
 	// 2. East massif (active whenever sun is in eastern sky; planes sit beyond outer horizon pines!)
 	if (sdir.x > 0.025) {
+		float inv_sx = 1.0 / sdir.x;
 		if (qpos.x < 126.0) {
-			float t1 = (126.0 - qpos.x) / sdir.x;
+			float t1 = (126.0 - qpos.x) * inv_sx;
 			float rz1 = qpos.z + sdir.z * t1;
 			if (rz1 > -130.0 && rz1 < 135.0) {
-				max_over = max(max_over, lake_east_ridge_h(rz1, false) - (qpos.y + sdir.y * t1));
+				max_over = max(max_over, lake_east_ridge_over(rz1, false, qpos.y + sdir.y * t1));
+				if (max_over >= 0.08) return str;
 			}
 		}
 		if (qpos.x < 146.0) {
-			float t2 = (146.0 - qpos.x) / sdir.x;
+			float t2 = (146.0 - qpos.x) * inv_sx;
 			float rz2 = qpos.z + sdir.z * t2;
 			if (rz2 > -135.0 && rz2 < 140.0) {
-				max_over = max(max_over, lake_east_ridge_h(rz2, true) - (qpos.y + sdir.y * t2));
+				max_over = max(max_over, lake_east_ridge_over(rz2, true, qpos.y + sdir.y * t2));
+				if (max_over >= 0.08) return str;
 			}
 		}
 	}
 
 	// 3. South fjord flanking massifs (active across daytime since southern sun sweeps SW -> S -> SE)
 	if (sdir.z > 0.025) {
+		float inv_sz = 1.0 / sdir.z;
 		if (qpos.z < 112.0) {
-			float t1 = (112.0 - qpos.z) / sdir.z;
+			float t1 = (112.0 - qpos.z) * inv_sz;
 			float rx1 = qpos.x + sdir.x * t1;
 			if (rx1 > -140.0 && rx1 < 140.0) {
-				max_over = max(max_over, lake_south_ridge_h(rx1, false) - (qpos.y + sdir.y * t1));
+				max_over = max(max_over, lake_south_ridge_over(rx1, false, qpos.y + sdir.y * t1));
+				if (max_over >= 0.08) return str;
 			}
 		}
 		if (qpos.z < 130.0) {
-			float t2 = (130.0 - qpos.z) / sdir.z;
+			float t2 = (130.0 - qpos.z) * inv_sz;
 			float rx2 = qpos.x + sdir.x * t2;
 			if (rx2 > -145.0 && rx2 < 145.0) {
-				max_over = max(max_over, lake_south_ridge_h(rx2, true) - (qpos.y + sdir.y * t2));
+				max_over = max(max_over, lake_south_ridge_over(rx2, true, qpos.y + sdir.y * t2));
 			}
 		}
 	}

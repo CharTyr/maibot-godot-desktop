@@ -1,9 +1,10 @@
 shader_type spatial;
 render_mode unshaded, depth_draw_never, depth_test_disabled, cull_back;
+#include "res://shaders/nature.gdshaderinc"
 
 // 3D Voxel Character Occlusion Soft Shadow Silhouette (renders a subtle translucent shadow when behind architecture/trees).
 uniform sampler2D paint : filter_nearest, repeat_disable;
-uniform sampler2D scene_depth : hint_depth_texture, filter_nearest;
+uniform sampler2D scene_depth : hint_depth_texture, repeat_disable, filter_nearest;
 uniform bool solid = false;
 uniform vec3 shadow_tint : source_color = vec3(0.14, 0.13, 0.19);
 uniform float shadow_alpha : hint_range(0.05, 0.55) = 0.22;
@@ -15,20 +16,26 @@ uniform bool snap_to_pixel_grid = true;
 uniform vec3 rig_world_origin = vec3(0.0);
 
 void vertex() {
-	if (snap_to_pixel_grid && PROJECTION_MATRIX[3][3] > 0.5 && VIEWPORT_SIZE.x < 1024.0) {
+	if (snap_to_pixel_grid && PROJECTION_MATRIX[3][3] > 0.5 && VIEWPORT_SIZE.x > 1.0 && VIEWPORT_SIZE.y > 1.0 && VIEWPORT_SIZE.x < 1024.0) {
 		vec3 cam_horiz = INV_VIEW_MATRIX[2].xyz;
 		cam_horiz.y = 0.0;
 		float ch_len = length(cam_horiz);
 		vec3 face_ref_ws = rig_world_origin + ((ch_len > 0.001) ? (cam_horiz / ch_len) * 0.50 : vec3(0.0, 0.0, 0.50));
 		vec4 orig_clip = PROJECTION_MATRIX * (VIEW_MATRIX * vec4(face_ref_ws, 1.0));
-		vec2 orig_px = (orig_clip.xy / max(orig_clip.w, 0.0001) * 0.5 + 0.5) * VIEWPORT_SIZE;
+		vec2 orig_px = (orig_clip.xy / max(abs(orig_clip.w), 0.0001) * 0.5 + 0.5) * VIEWPORT_SIZE;
 		vec2 snap_delta_px = round(orig_px) - orig_px;
 		vec3 delta_vs = vec3(
 			snap_delta_px.x * 2.0 * INV_PROJECTION_MATRIX[0][0] / VIEWPORT_SIZE.x,
 			snap_delta_px.y * 2.0 * INV_PROJECTION_MATRIX[1][1] / VIEWPORT_SIZE.y,
 			0.0
 		);
-		VERTEX += inverse(mat3(MODELVIEW_MATRIX)) * delta_vs;
+		mat3 mv3 = mat3(MODELVIEW_MATRIX);
+		vec3 inv_scale2 = vec3(
+			1.0 / max(dot(mv3[0], mv3[0]), 1e-6),
+			1.0 / max(dot(mv3[1], mv3[1]), 1e-6),
+			1.0 / max(dot(mv3[2], mv3[2]), 1e-6)
+		);
+		VERTEX += (transpose(mv3) * delta_vs) * inv_scale2;
 	}
 }
 
@@ -44,7 +51,7 @@ void fragment() {
 	float depth = raw_d;
 #endif
 	vec4 front = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
-	vec3 front_vs = front.xyz / max(front.w, 0.0001);
+	vec3 front_vs = front.xyz / max(abs(front.w), 0.0001);
 	float gap = front_vs.z - VERTEX.z;
 	if (gap < 0.36) {
 		discard;
@@ -58,6 +65,7 @@ void fragment() {
 	if (all(greaterThanEqual(front_local, actor_aabb_min)) && all(lessThanEqual(front_local, actor_aabb_max))) {
 		discard;
 	}
-	ALBEDO = max(shadow_tint, vec3(0.09, 0.08, 0.11));
+	vec3 occ_floor = mv_srgb_lit(vec3(0.09, 0.08, 0.11));
+	ALBEDO = max(shadow_tint, occ_floor);
 	ALPHA = shadow_alpha * smoothstep(0.36, 0.90, gap);
 }

@@ -6,8 +6,8 @@ render_mode unshaded, depth_draw_never, depth_test_disabled, cull_disabled;
 // Eliminates Godot Forward+ PASS_MODE_DEPTH_NORMAL_ROUGHNESS (0 normal_tex fetches!) and executes HD-2D halation,
 // horizon air, velvet shadow floor, split-toning, and vignette at native 442x278 (9x fewer pixels than 1320x828).
 
-uniform sampler2D screen_tex : hint_screen_texture, filter_nearest;
-uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
+uniform sampler2D screen_tex : hint_screen_texture, repeat_disable, filter_nearest;
+uniform sampler2D depth_tex : hint_depth_texture, repeat_disable, filter_nearest;
 
 uniform vec3 outline_color : source_color = vec3(0.2588, 0.1647, 0.1765);
 uniform float depth_threshold = 0.42;
@@ -28,6 +28,9 @@ uniform float night_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float rain_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float indoor_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float underwater_mix : hint_range(0.0, 1.0) = 0.0;
+uniform float sunbeam_strength : hint_range(0.0, 1.0) = 0.0;
+uniform vec2 cam_pan_px = vec2(0.0, 0.0);
+uniform float cam_zoom_scale = 1.0;
 uniform bool hd2d_enabled = true;
 uniform bool turbo_mode = false;
 
@@ -56,13 +59,6 @@ const vec2 HALO_RING_8[8] = {
 
 const float HALO_WEIGHT_8[8] = {
 	1.0, 0.52, 1.0, 0.52, 1.0, 0.52, 1.0, 0.52
-};
-
-const vec2 HALO_DAY_4[4] = {
-	vec2( 2.30,  0.95),
-	vec2(-0.95,  2.30),
-	vec2(-2.30, -0.95),
-	vec2( 0.95, -2.30)
 };
 
 float hash21_mist(vec2 p) {
@@ -127,12 +123,11 @@ bool is_in_single_xray_cone(vec3 world_p, vec3 focus_p, vec3 cam_f) {
 	return false;
 }
 
-bool is_world_pos_in_xray_occluder_zone(vec3 world_p) {
+bool is_world_pos_in_xray_occluder_zone(vec3 world_p, vec3 cam_f) {
 	if ((!xray_active && !xray_front_cutaway) || world_p.y <= xray_floor_y + 0.22) {
 		return false;
 	}
 	if (xray_active) {
-		vec3 cam_f = normalize(xray_cam_fwd);
 		if (is_in_single_xray_cone(world_p, xray_focus_world, cam_f)) {
 			return true;
 		}
@@ -152,7 +147,7 @@ bool is_world_pos_in_xray_occluder_zone(vec3 world_p) {
 	return false;
 }
 
-float eval_cavity_analytic(vec3 p_c, vec3 n_c, vec3 p_s, vec3 n_s, mat4 inv_view, float max_dz, bool has_xray) {
+float eval_cavity_analytic(vec3 p_c, vec3 n_c, vec3 p_s, vec3 n_s, mat4 inv_view, float max_dz, bool has_xray, vec3 cam_f) {
 	if (abs(p_s.z - p_c.z) > max_dz) {
 		return 0.0;
 	}
@@ -171,7 +166,7 @@ float eval_cavity_analytic(vec3 p_c, vec3 n_c, vec3 p_s, vec3 n_s, mat4 inv_view
 	}
 	if (has_xray) {
 		vec3 w_s = (inv_view * vec4(p_s, 1.0)).xyz;
-		if (is_world_pos_in_xray_occluder_zone(w_s)) {
+		if (is_world_pos_in_xray_occluder_zone(w_s, cam_f)) {
 			return 0.0;
 		}
 	}
@@ -181,14 +176,23 @@ float eval_cavity_analytic(vec3 p_c, vec3 n_c, vec3 p_s, vec3 n_s, mat4 inv_view
 	return clamp((concave - 0.18) * 1.85, 0.0, 1.0) * smoothstep(0.14, 0.55, plane_angle) * prox;
 }
 
-vec3 lin_to_srgb(vec3 c) {
-	vec3 cl = max(c, vec3(0.0));
-	return mix(cl * 12.92, 1.055 * pow(cl, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), cl));
+float fast_wave01_post(float x) {
+	float u = abs(fract(x * 0.15915494 + 0.25) * 2.0 - 1.0);
+	return u * u * (3.0 - 2.0 * u);
 }
 
-vec3 srgb_to_lin(vec3 c) {
-	vec3 cl = max(c, vec3(0.0));
-	return mix(cl / 12.92, pow((cl + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), cl));
+vec3 evalLowResSunbeams(vec2 suv, vec2 vp_sz, float att) {
+	float inv_zoom = 1.0 / max(0.25, cam_zoom_scale);
+	vec2 world_uv = (suv - vec2(0.5) + cam_pan_px / max(vp_sz, vec2(1.0))) * inv_zoom + vec2(0.5);
+	float diag = dot(world_uv, vec2(0.82, -0.58));
+	float drift = 0.042 * (fast_wave01_post(TIME * 0.28) * 2.0 - 1.0);
+	float shaft1 = smoothstep(0.34, 0.88, fast_wave01_post((diag + drift) * 18.0));
+	float shaft2 = smoothstep(0.44, 0.94, fast_wave01_post((diag - drift * 0.7) * 30.0 + 1.7));
+	float beamWave = 0.83 + 0.17 * (fast_wave01_post(diag * 8.4 + world_uv.y * 2.2 + TIME * 0.11) * 2.0 - 1.0);
+	float topLeftOrigin = smoothstep(1.06, 0.04, suv.y * 0.84 + suv.x * 0.32);
+	float shafts = (shaft1 * 0.68 + shaft2 * 0.32) * beamWave * topLeftOrigin;
+	vec3 rayCol = mix(vec3(1.00, 0.94, 0.74), vec3(1.00, 0.75, 0.44), dusk_mix);
+	return rayCol * shafts * att * mix(0.17, 0.25, dusk_mix);
 }
 
 vec3 sampleWarmHalation442(vec2 center_uv, vec2 texel) {
@@ -200,6 +204,7 @@ vec3 sampleWarmHalation442(vec2 center_uv, vec2 texel) {
 		return vec3(0.0);
 	}
 	float thresh = mix(0.92, 0.68, envMix);
+	float thresh_lin = pow((thresh + 0.055) / 1.055, 2.4);
 	float invRange = 1.0 / max(1.0 - thresh, 0.10);
 	vec3 acc = vec3(0.0);
 
@@ -207,11 +212,14 @@ vec3 sampleWarmHalation442(vec2 center_uv, vec2 texel) {
 		vec2 suv = clamp(center_uv + HALO_RING_8[i] * texel, vec2(0.0), vec2(1.0));
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 		vec3 c = textureLod(screen_tex, suv, 0.0).rgb;
-#else
-		vec3 c = lin_to_srgb(textureLod(screen_tex, suv, 0.0).rgb);
-#endif
 		float maxC = max(c.r, max(c.g, c.b));
 		if (maxC > thresh) {
+#else
+		vec3 c_lin = textureLod(screen_tex, suv, 0.0).rgb;
+		if (max(c_lin.r, max(c_lin.g, c_lin.b)) > thresh_lin) {
+			vec3 c = mv_lin_to_srgb(c_lin);
+			float maxC = max(c.r, max(c.g, c.b));
+#endif
 			float warmth = clamp((c.r - c.b) * 1.38 + (c.g - c.b) * 0.42, 0.0, 1.0);
 			float e = (maxC - thresh) * invRange;
 			acc += mix(vec3(1.0, 0.82, 0.50), c, 0.48) * (e * smoothstep(0.24, 0.54, warmth) * HALO_WEIGHT_8[i]);
@@ -222,11 +230,11 @@ vec3 sampleWarmHalation442(vec2 center_uv, vec2 texel) {
 }
 
 void fragment() {
-	vec2 texel = 1.0 / VIEWPORT_SIZE;
+	vec2 texel = 1.0 / max(VIEWPORT_SIZE, vec2(1.0));
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	vec3 base_col = srgb_to_lin(textureLod(screen_tex, SCREEN_UV, 0.0).rgb);
-	vec3 outline_col_lin = srgb_to_lin(outline_color);
-	vec3 mist_col_lin = srgb_to_lin(mist_color);
+	vec3 base_col = mv_srgb_to_lin(textureLod(screen_tex, SCREEN_UV, 0.0).rgb);
+	vec3 outline_col_lin = mv_srgb_to_lin(outline_color);
+	vec3 mist_col_lin = mv_srgb_to_lin(mist_color);
 #else
 	vec3 base_col = textureLod(screen_tex, SCREEN_UV, 0.0).rgb;
 	vec3 outline_col_lin = outline_color;
@@ -240,171 +248,181 @@ void fragment() {
 	vec3 p_scale = vec3(INV_PROJECTION_MATRIX[0][0], INV_PROJECTION_MATRIX[1][1], INV_PROJECTION_MATRIX[2][2]);
 	vec3 p_bias = vec3(INV_PROJECTION_MATRIX[3][0], INV_PROJECTION_MATRIX[3][1], INV_PROJECTION_MATRIX[3][2]);
 	bool has_xray = xray_active || xray_front_cutaway;
+	float fwd_len = length(xray_cam_fwd);
+	vec3 cam_fwd = (fwd_len > 0.001) ? (xray_cam_fwd / fwd_len) : vec3(0.0, -0.47, -0.88);
 
-	vec3 final_col = base_col;
-	if (turbo_mode) {
-		vec3 p_tc = get_view_pos_fast(SCREEN_UV, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-		vec3 p_tl = get_view_pos_fast(SCREEN_UV + vec2(-texel.x, 0.0), is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-		vec3 p_tr = get_view_pos_fast(SCREEN_UV + vec2( texel.x, 0.0), is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-		vec3 p_tu = get_view_pos_fast(SCREEN_UV + vec2(0.0, -texel.y), is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-		vec3 p_td = get_view_pos_fast(SCREEN_UV + vec2(0.0,  texel.y), is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-		float dc = -p_tc.z;
-		float dl = -p_tl.z;
-		float dr = -p_tr.z;
-		float du = -p_tu.z;
-		float dd = -p_td.z;
-		int t_bg_cards = int(dl - dc > eff_depth_threshold) + int(dr - dc > eff_depth_threshold)
-			+ int(du - dc > eff_depth_threshold) + int(dd - dc > eff_depth_threshold);
-		bool t_xray_skip = has_xray && (t_bg_cards >= 3 || is_world_pos_in_xray_occluder_zone((INV_VIEW_MATRIX * vec4(p_tc, 1.0)).xyz));
-		if (!t_xray_skip && dc < 280.0) {
-			vec3 nt = reconstruct_view_normal(p_tc, p_tl, p_tr, p_tu, p_td);
-			bool t_thin = ((dl - dc > eff_depth_threshold) && (dr - dc > eff_depth_threshold))
-				|| ((du - dc > eff_depth_threshold) && (dd - dc > eff_depth_threshold));
-			bool t_edge = t_thin
-				|| is_depth_edge(nt, p_tl - p_tc, eff_depth_threshold * 1.12)
-				|| is_depth_edge(nt, p_tr - p_tc, eff_depth_threshold * 1.12)
-				|| is_depth_edge(nt, p_tu - p_tc, eff_depth_threshold * 1.12)
-				|| is_depth_edge(nt, p_td - p_tc, eff_depth_threshold * 1.12);
-			if (t_edge) {
-				final_col = mix(base_col * 0.45, outline_col_lin, 0.88);
-			}
-		}
-	} else {
-	vec3 p_c  = get_view_pos_fast(SCREEN_UV, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_c = get_view_pos_fast(SCREEN_UV, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
 	float z_c = -p_c.z;
-	if (z_c < 180.0) {
-	vec2 uv_l  = SCREEN_UV + vec2(-texel.x, 0.0);
-	vec2 uv_r  = SCREEN_UV + vec2( texel.x, 0.0);
-	vec2 uv_u  = SCREEN_UV + vec2(0.0, -texel.y);
-	vec2 uv_d  = SCREEN_UV + vec2(0.0,  texel.y);
-	vec2 uv_ul = SCREEN_UV + vec2(-texel.x, -texel.y);
-	vec2 uv_ur = SCREEN_UV + vec2( texel.x, -texel.y);
-	vec2 uv_dl = SCREEN_UV + vec2(-texel.x,  texel.y);
-	vec2 uv_dr = SCREEN_UV + vec2( texel.x,  texel.y);
-	vec2 uv_l2 = SCREEN_UV + vec2(-texel.x * 2.0, 0.0);
-	vec2 uv_r2 = SCREEN_UV + vec2( texel.x * 2.0, 0.0);
-	vec2 uv_u2 = SCREEN_UV + vec2(0.0, -texel.y * 2.0);
-	vec2 uv_d2 = SCREEN_UV + vec2(0.0,  texel.y * 2.0);
-
-	vec3 p_l  = get_view_pos_fast(uv_l,  is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-	vec3 p_r  = get_view_pos_fast(uv_r,  is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-	vec3 p_u  = get_view_pos_fast(uv_u,  is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-	vec3 p_d  = get_view_pos_fast(uv_d,  is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-	vec3 p_ul = get_view_pos_fast(uv_ul, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-	vec3 p_ur = get_view_pos_fast(uv_ur, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-	vec3 p_dl = get_view_pos_fast(uv_dl, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-	vec3 p_dr = get_view_pos_fast(uv_dr, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-	vec3 p_l2 = get_view_pos_fast(uv_l2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-	vec3 p_r2 = get_view_pos_fast(uv_r2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-	vec3 p_u2 = get_view_pos_fast(uv_u2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-	vec3 p_d2 = get_view_pos_fast(uv_d2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
-
-	float z_l = -p_l.z;
-	float z_r = -p_r.z;
-	float z_u = -p_u.z;
-	float z_d = -p_d.z;
-	float z_ul = -p_ul.z;
-	float z_ur = -p_ur.z;
-	float z_dl = -p_dl.z;
-	float z_dr = -p_dr.z;
-	float z_l2 = -p_l2.z;
-	float z_r2 = -p_r2.z;
-	float z_u2 = -p_u2.z;
-	float z_d2 = -p_d2.z;
-
-	bool has_border_fade = (border_woods_fade.w > 0.005) && (indoor_mix < 0.5);
-	bool need_world_c = has_xray || (((mist_far_strength > 0.002 || mist_basin_strength > 0.002) || has_border_fade) && z_c < 280.0);
+	bool has_mist = (mist_far_strength > 0.002 || mist_basin_strength > 0.002);
+	bool has_border_fade = (!turbo_mode) && (border_woods_fade.w > 0.005) && (indoor_mix < 0.5);
+	bool need_world_c = (z_c < 280.0) && (has_xray || has_mist || has_border_fade);
 	vec3 world_c = need_world_c ? (INV_VIEW_MATRIX * vec4(p_c, 1.0)).xyz : vec3(0.0);
 
-	// Subtle impassable deep-woods outline softening (strictly crisp pixel art — NO blur, NO bright white fog!)
-	float bfade = 0.0;
-	if (has_border_fade && z_c < 175.0) {
-		float pen_w = border_woods_fade.x - world_c.x;
-		float pen_e = world_c.x - border_woods_fade.y;
-		float pen_n = border_woods_fade.z - world_c.z;
-		float pen = max(pen_w, max(pen_e, pen_n));
-		if (pen > 0.0) {
-			float out_phys = max(max(-112.0 - world_c.x, world_c.x - 112.0), -96.0 - world_c.z);
-			float height_gate = max(smoothstep(3.4, 4.75, world_c.y), smoothstep(-1.0, 2.0, out_phys));
-			bfade = smoothstep(0.0, 14.0, pen) * height_gate * border_woods_fade.w;
+	vec3 final_col = base_col;
+	bool is_silhouette = false;
+
+	if (z_c < 180.0) {
+		vec2 uv_l = SCREEN_UV + vec2(-texel.x, 0.0);
+		vec2 uv_r = SCREEN_UV + vec2( texel.x, 0.0);
+		vec2 uv_u = SCREEN_UV + vec2(0.0, -texel.y);
+		vec2 uv_d = SCREEN_UV + vec2(0.0,  texel.y);
+		vec3 p_l = get_view_pos_fast(uv_l, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+		vec3 p_r = get_view_pos_fast(uv_r, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+		vec3 p_u = get_view_pos_fast(uv_u, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+		vec3 p_d = get_view_pos_fast(uv_d, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+		float z_l = -p_l.z;
+		float z_r = -p_r.z;
+		float z_u = -p_u.z;
+		float z_d = -p_d.z;
+
+		// 4-way depth-diff & 2nd-order linearity early-out: skips 8 extra taps + 5 normal reconstructions on flat ground/water/walls (3-4x faster!)
+		float max_dz4 = max(max(abs(z_l - z_c), abs(z_r - z_c)), max(abs(z_u - z_c), abs(z_d - z_c)));
+		float ddx = abs((z_r - z_c) - (z_c - z_l));
+		float ddy = abs((z_d - z_c) - (z_c - z_u));
+		bool flat_surface = (max_dz4 < eff_depth_threshold * 0.5) && (ddx < 0.0015) && (ddy < 0.0015);
+
+		if (!flat_surface) {
+			if (turbo_mode) {
+				int t_bg_cards = int(z_l - z_c > eff_depth_threshold) + int(z_r - z_c > eff_depth_threshold)
+					+ int(z_u - z_c > eff_depth_threshold) + int(z_d - z_c > eff_depth_threshold);
+				bool t_xray_skip = has_xray && (t_bg_cards >= 3 || is_world_pos_in_xray_occluder_zone(world_c, cam_fwd));
+				if (!t_xray_skip) {
+					vec3 nt = reconstruct_view_normal(p_c, p_l, p_r, p_u, p_d);
+					bool t_thin = ((z_l - z_c > eff_depth_threshold) && (z_r - z_c > eff_depth_threshold))
+						|| ((z_u - z_c > eff_depth_threshold) && (z_d - z_c > eff_depth_threshold));
+					is_silhouette = t_thin
+						|| is_depth_edge(nt, p_l - p_c, eff_depth_threshold * 1.12)
+						|| is_depth_edge(nt, p_r - p_c, eff_depth_threshold * 1.12)
+						|| is_depth_edge(nt, p_u - p_c, eff_depth_threshold * 1.12)
+						|| is_depth_edge(nt, p_d - p_c, eff_depth_threshold * 1.12);
+					if (is_silhouette) {
+						final_col = mix(base_col * 0.45, outline_col_lin, 0.88);
+					}
+				}
+			} else {
+				vec2 uv_ul = SCREEN_UV + vec2(-texel.x, -texel.y);
+				vec2 uv_ur = SCREEN_UV + vec2( texel.x, -texel.y);
+				vec2 uv_dl = SCREEN_UV + vec2(-texel.x,  texel.y);
+				vec2 uv_dr = SCREEN_UV + vec2( texel.x,  texel.y);
+				vec2 uv_l2 = SCREEN_UV + vec2(-texel.x * 2.0, 0.0);
+				vec2 uv_r2 = SCREEN_UV + vec2( texel.x * 2.0, 0.0);
+				vec2 uv_u2 = SCREEN_UV + vec2(0.0, -texel.y * 2.0);
+				vec2 uv_d2 = SCREEN_UV + vec2(0.0,  texel.y * 2.0);
+
+				vec3 p_ul = get_view_pos_fast(uv_ul, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+				vec3 p_ur = get_view_pos_fast(uv_ur, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+				vec3 p_dl = get_view_pos_fast(uv_dl, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+				vec3 p_dr = get_view_pos_fast(uv_dr, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+				vec3 p_l2 = get_view_pos_fast(uv_l2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+				vec3 p_r2 = get_view_pos_fast(uv_r2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+				vec3 p_u2 = get_view_pos_fast(uv_u2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+				vec3 p_d2 = get_view_pos_fast(uv_d2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+
+				float z_ul = -p_ul.z;
+				float z_ur = -p_ur.z;
+				float z_dl = -p_dl.z;
+				float z_dr = -p_dr.z;
+				float z_l2 = -p_l2.z;
+				float z_r2 = -p_r2.z;
+				float z_u2 = -p_u2.z;
+				float z_d2 = -p_d2.z;
+
+				// Subtle impassable deep-woods outline softening (strictly crisp pixel art — NO blur, NO bright white fog!)
+				float bfade = 0.0;
+				if (has_border_fade && z_c < 175.0) {
+					float pen_w = border_woods_fade.x - world_c.x;
+					float pen_e = world_c.x - border_woods_fade.y;
+					float pen_n = border_woods_fade.z - world_c.z;
+					float pen = max(pen_w, max(pen_e, pen_n));
+					if (pen > 0.0) {
+						float out_phys = max(max(-112.0 - world_c.x, world_c.x - 112.0), -96.0 - world_c.z);
+						float height_gate = max(smoothstep(3.4, 4.75, world_c.y), smoothstep(-1.0, 2.0, out_phys));
+						bfade = smoothstep(0.0, 14.0, pen) * height_gate * border_woods_fade.w;
+					}
+				}
+
+				int near_bg_cardinals = int(z_l - z_c > eff_depth_threshold)
+					+ int(z_r - z_c > eff_depth_threshold)
+					+ int(z_u - z_c > eff_depth_threshold)
+					+ int(z_d - z_c > eff_depth_threshold);
+				int same_fg_diags = int(abs(z_ul - z_c) < eff_depth_threshold)
+					+ int(abs(z_ur - z_c) < eff_depth_threshold)
+					+ int(abs(z_dl - z_c) < eff_depth_threshold)
+					+ int(abs(z_dr - z_c) < eff_depth_threshold);
+				int same_fg_step2 = int(abs(z_l2 - z_c) < eff_depth_threshold)
+					+ int(abs(z_r2 - z_c) < eff_depth_threshold)
+					+ int(abs(z_u2 - z_c) < eff_depth_threshold)
+					+ int(abs(z_d2 - z_c) < eff_depth_threshold);
+				bool is_dither_checker = (near_bg_cardinals >= 3) && (same_fg_diags >= 2) && (same_fg_step2 >= 2);
+				bool is_xray_dither_dot = ((has_xray && (near_bg_cardinals >= 3)) || is_dither_checker || (has_xray && is_world_pos_in_xray_occluder_zone(world_c, cam_fwd)));
+
+				bool pinhole_l = (abs(z_l2 - z_c) < eff_depth_threshold) && (abs(z_ul - z_c) < eff_depth_threshold) && (abs(z_dl - z_c) < eff_depth_threshold);
+				bool pinhole_r = (abs(z_r2 - z_c) < eff_depth_threshold) && (abs(z_ur - z_c) < eff_depth_threshold) && (abs(z_dr - z_c) < eff_depth_threshold);
+				bool pinhole_u = (abs(z_u2 - z_c) < eff_depth_threshold) && (abs(z_ul - z_c) < eff_depth_threshold) && (abs(z_ur - z_c) < eff_depth_threshold);
+				bool pinhole_d = (abs(z_d2 - z_c) < eff_depth_threshold) && (abs(z_dl - z_c) < eff_depth_threshold) && (abs(z_dr - z_c) < eff_depth_threshold);
+
+				vec3 n_c = reconstruct_view_normal(p_c, p_l, p_r, p_u, p_d);
+				bool is_thin_1px = ((!pinhole_l && !pinhole_r) && (z_l - z_c > eff_depth_threshold) && (z_r - z_c > eff_depth_threshold))
+					|| ((!pinhole_u && !pinhole_d) && (z_u - z_c > eff_depth_threshold) && (z_d - z_c > eff_depth_threshold));
+				is_silhouette = !is_xray_dither_dot && (
+					is_thin_1px ||
+					(!pinhole_l && is_depth_edge(n_c, p_l - p_c, eff_depth_threshold)) ||
+					(!pinhole_r && is_depth_edge(n_c, p_r - p_c, eff_depth_threshold)) ||
+					(!pinhole_u && is_depth_edge(n_c, p_u - p_c, eff_depth_threshold)) ||
+					(!pinhole_d && is_depth_edge(n_c, p_d - p_c, eff_depth_threshold))
+				);
+
+				if (is_silhouette) {
+					float base_luma = dot(base_col, vec3(0.299, 0.587, 0.114));
+					vec3 tinted_ink = mix(outline_col_lin, base_col * 0.36 + outline_col_lin * 0.52, 0.28);
+					vec3 ink_col = mix(base_col * 0.45, tinted_ink, mix(0.86, 0.94, smoothstep(0.15, 0.65, base_luma)));
+					// Gently soften dark foreground ink outlines on unreachable deep-woods trees into muted pine-toned outlines
+					vec3 soft_ink = mix(base_col * 0.72, ink_col, 0.32);
+					final_col = mix(ink_col, soft_ink, smoothstep(0.05, 0.85, bfade));
+				} else if (!is_xray_dither_dot) {
+					vec3 n_u = reconstruct_view_normal(p_u, p_ul, p_ur, p_u2, p_c);
+					vec3 n_l = reconstruct_view_normal(p_l, p_l2, p_c, p_ul, p_dl);
+					float dn = distance(n_c, n_u) * 0.65 + distance(n_c, n_l) * 0.55;
+					float convex_check = min(dot(n_c, p_u - p_c), dot(n_c, p_l - p_c));
+					bool is_inner_crease = (dn > normal_threshold) && (convex_check < 0.04) && (abs(z_c - z_u) < eff_depth_threshold * 0.65) && (abs(z_c - z_l) < eff_depth_threshold * 0.65);
+
+					float cav = 0.0;
+					if (cavity_ao_strength > 0.01 && z_c < 160.0) {
+						vec3 n_r = reconstruct_view_normal(p_r, p_c, p_r2, p_ur, p_dr);
+						vec3 n_d = reconstruct_view_normal(p_d, p_dl, p_dr, p_c, p_d2);
+						cav += eval_cavity_analytic(p_c, n_c, p_l, n_l, INV_VIEW_MATRIX, eff_depth_threshold, has_xray, cam_fwd);
+						cav += eval_cavity_analytic(p_c, n_c, p_r, n_r, INV_VIEW_MATRIX, eff_depth_threshold, has_xray, cam_fwd);
+						cav += eval_cavity_analytic(p_c, n_c, p_u, n_u, INV_VIEW_MATRIX, eff_depth_threshold, has_xray, cam_fwd);
+						cav += eval_cavity_analytic(p_c, n_c, p_d, n_d, INV_VIEW_MATRIX, eff_depth_threshold, has_xray, cam_fwd);
+						cav *= cavity_ao_strength * 1.42 * (1.0 - bfade * 0.65);
+					}
+
+					if (cav > 0.68) {
+						final_col = base_col * vec3(0.84, 0.85, 0.91);
+					} else if (cav > 0.30) {
+						final_col = base_col * vec3(0.92, 0.93, 0.96);
+					} else if (is_inner_crease) {
+						float luma = dot(base_col, vec3(0.299, 0.587, 0.114));
+						float sun_facing = clamp(n_c.y * 0.65 - n_c.x * 0.35 + 0.32, 0.22, 1.12);
+						float lum_gate = smoothstep(0.18, 0.40, luma) * (1.0 - smoothstep(0.82, 0.96, luma) * 0.78);
+						float bev = relief_highlight * sun_facing * lum_gate * (1.0 - bfade * 0.75);
+						final_col = clamp(base_col + vec3(bev * 1.05, bev * 0.98, bev * 0.82), 0.0, 1.0);
+					}
+				}
+			}
 		}
 	}
 
-	int near_bg_cardinals = int(z_l - z_c > eff_depth_threshold)
-		+ int(z_r - z_c > eff_depth_threshold)
-		+ int(z_u - z_c > eff_depth_threshold)
-		+ int(z_d - z_c > eff_depth_threshold);
-	int same_fg_diags = int(abs(z_ul - z_c) < eff_depth_threshold)
-		+ int(abs(z_ur - z_c) < eff_depth_threshold)
-		+ int(abs(z_dl - z_c) < eff_depth_threshold)
-		+ int(abs(z_dr - z_c) < eff_depth_threshold);
-	int same_fg_step2 = int(abs(z_l2 - z_c) < eff_depth_threshold)
-		+ int(abs(z_r2 - z_c) < eff_depth_threshold)
-		+ int(abs(z_u2 - z_c) < eff_depth_threshold)
-		+ int(abs(z_d2 - z_c) < eff_depth_threshold);
-	bool is_dither_checker = (near_bg_cardinals >= 3) && (same_fg_diags >= 2) && (same_fg_step2 >= 2);
-	bool is_xray_dither_dot = ((has_xray && (near_bg_cardinals >= 3)) || is_dither_checker || (has_xray && is_world_pos_in_xray_occluder_zone(world_c)));
-
-	bool pinhole_l = (abs(z_l2 - z_c) < eff_depth_threshold) && (abs(z_ul - z_c) < eff_depth_threshold) && (abs(z_dl - z_c) < eff_depth_threshold);
-	bool pinhole_r = (abs(z_r2 - z_c) < eff_depth_threshold) && (abs(z_ur - z_c) < eff_depth_threshold) && (abs(z_dr - z_c) < eff_depth_threshold);
-	bool pinhole_u = (abs(z_u2 - z_c) < eff_depth_threshold) && (abs(z_ul - z_c) < eff_depth_threshold) && (abs(z_ur - z_c) < eff_depth_threshold);
-	bool pinhole_d = (abs(z_d2 - z_c) < eff_depth_threshold) && (abs(z_dl - z_c) < eff_depth_threshold) && (abs(z_dr - z_c) < eff_depth_threshold);
-
-	vec3 n_c = reconstruct_view_normal(p_c, p_l, p_r, p_u, p_d);
-	bool is_thin_1px = ((!pinhole_l && !pinhole_r) && (z_l - z_c > eff_depth_threshold) && (z_r - z_c > eff_depth_threshold))
-		|| ((!pinhole_u && !pinhole_d) && (z_u - z_c > eff_depth_threshold) && (z_d - z_c > eff_depth_threshold));
-	bool is_silhouette = !is_xray_dither_dot && z_c < 180.0 && (
-		is_thin_1px ||
-		(!pinhole_l && is_depth_edge(n_c, p_l - p_c, eff_depth_threshold)) ||
-		(!pinhole_r && is_depth_edge(n_c, p_r - p_c, eff_depth_threshold)) ||
-		(!pinhole_u && is_depth_edge(n_c, p_u - p_c, eff_depth_threshold)) ||
-		(!pinhole_d && is_depth_edge(n_c, p_d - p_c, eff_depth_threshold))
-	);
-
-	if (is_silhouette) {
-		float base_luma = dot(base_col, vec3(0.299, 0.587, 0.114));
-		vec3 tinted_ink = mix(outline_col_lin, base_col * 0.36 + outline_col_lin * 0.52, 0.28);
-		vec3 ink_col = mix(base_col * 0.45, tinted_ink, mix(0.86, 0.94, smoothstep(0.15, 0.65, base_luma)));
-		// Gently soften dark foreground ink outlines on unreachable deep-woods trees into muted pine-toned outlines
-		vec3 soft_ink = mix(base_col * 0.72, ink_col, 0.32);
-		final_col = mix(ink_col, soft_ink, smoothstep(0.05, 0.85, bfade));
-	} else if (!is_xray_dither_dot && z_c < 180.0) {
-		vec3 n_u = reconstruct_view_normal(p_u, p_ul, p_ur, p_u2, p_c);
-		vec3 n_l = reconstruct_view_normal(p_l, p_l2, p_c, p_ul, p_dl);
-		float dn = distance(n_c, n_u) * 0.65 + distance(n_c, n_l) * 0.55;
-		float convex_check = min(dot(n_c, p_u - p_c), dot(n_c, p_l - p_c));
-		bool is_inner_crease = (dn > normal_threshold) && (convex_check < 0.04) && (abs(z_c - z_u) < eff_depth_threshold * 0.65) && (abs(z_c - z_l) < eff_depth_threshold * 0.65);
-
-		float cav = 0.0;
-		if (cavity_ao_strength > 0.01 && z_c < 160.0) {
-			vec3 n_r = reconstruct_view_normal(p_r, p_c, p_r2, p_ur, p_dr);
-			vec3 n_d = reconstruct_view_normal(p_d, p_dl, p_dr, p_c, p_d2);
-			cav += eval_cavity_analytic(p_c, n_c, p_l, n_l, INV_VIEW_MATRIX, eff_depth_threshold, has_xray);
-			cav += eval_cavity_analytic(p_c, n_c, p_r, n_r, INV_VIEW_MATRIX, eff_depth_threshold, has_xray);
-			cav += eval_cavity_analytic(p_c, n_c, p_u, n_u, INV_VIEW_MATRIX, eff_depth_threshold, has_xray);
-			cav += eval_cavity_analytic(p_c, n_c, p_d, n_d, INV_VIEW_MATRIX, eff_depth_threshold, has_xray);
-			cav *= cavity_ao_strength * 1.42 * (1.0 - bfade * 0.65);
-		}
-
-		if (cav > 0.68) {
-			final_col = base_col * vec3(0.84, 0.85, 0.91);
-		} else if (cav > 0.30) {
-			final_col = base_col * vec3(0.92, 0.93, 0.96);
-		} else if (is_inner_crease) {
-			float luma = dot(base_col, vec3(0.299, 0.587, 0.114));
-			float sun_facing = clamp(n_c.y * 0.65 - n_c.x * 0.35 + 0.32, 0.22, 1.12);
-			float lum_gate = smoothstep(0.18, 0.40, luma) * (1.0 - smoothstep(0.82, 0.96, luma) * 0.78);
-			float bev = relief_highlight * sun_facing * lum_gate * (1.0 - bfade * 0.75);
-			final_col = clamp(base_col + vec3(bev * 1.05, bev * 0.98, bev * 0.82), 0.0, 1.0);
-		}
-	}
-
-	if ((mist_far_strength > 0.002 || mist_basin_strength > 0.002) && z_c < 280.0) {
+	// Valley mist runs across ALL non-sky distances [0, 280m) and is preserved in turbo_mode (no 180m mist cliff!).
+	if (has_mist && z_c < 280.0) {
 		float rel_depth = z_c - mist_focus_depth;
 		if (rel_depth > 1.6) {
 			float rel_y = world_c.y - mist_base_y;
-			vec2 w_drift = floor(world_c.xz * 8.0) / 8.0 + vec2(mv_climate.w * 0.08, mv_climate.w * 0.025);
-			float wisp = 0.74 + 0.26 * (vnoise_mist(w_drift * 0.22) * 0.68 + vnoise_mist(w_drift * 0.52 + 11.3) * 0.32);
+			float wisp = 1.0;
+			if (!turbo_mode) {
+				vec2 w_drift = floor(world_c.xz * 8.0) / 8.0 + vec2(mv_climate.w * 0.08, mv_climate.w * 0.025);
+				wisp = 0.74 + 0.26 * (vnoise_mist(w_drift * 0.22) * 0.68 + vnoise_mist(w_drift * 0.52 + 11.3) * 0.32);
+			}
 			float far_env = smoothstep(3.8, 22.5, rel_depth) * mix(1.0, 0.44, smoothstep(0.65, 5.80, rel_y));
 			float basin_env = smoothstep(1.6, 8.8, rel_depth) * (1.0 - smoothstep(-0.32, 1.42, rel_y)) * wisp;
 			float mist_amt = clamp(far_env * mist_far_strength + basin_env * mist_basin_strength, 0.0, 0.54);
@@ -416,12 +434,10 @@ void fragment() {
 		}
 	}
 
-	}
-
 	// Fused 442x278 HD-2D Halation, Horizon Air, Velvet Shadow Floor, Split Toning & Vignette
 	// Evaluated in sRGB space so masks, curves, split-toning, and warm halation thresholds stay lossless.
-	if (hd2d_enabled) {
-		vec3 col = lin_to_srgb(final_col);
+	if (!turbo_mode && hd2d_enabled) {
+		vec3 col = mv_lin_to_srgb(final_col);
 		float indoorRoomMask = (indoor_mix > 0.5)
 			? smoothstep(0.014, 0.046, length(col - vec3(0.0902, 0.0706, 0.0627)))
 			: 1.0;
@@ -436,6 +452,12 @@ void fragment() {
 				vec3 airDay = mix(vec3(1.00, 0.96, 0.85), vec3(0.86, 0.91, 0.96), rain_mix);
 				vec3 airCol = mix(mix(airDay, vec3(0.98, 0.80, 0.58), dusk_mix), vec3(0.18, 0.27, 0.48), night_mix);
 				col = mix(col, airCol, horizonDepth * mix(0.022, 0.048, max(dusk_mix, rain_mix * 0.5)));
+			}
+			if (sunbeam_strength > 0.005 && night_mix <= 0.92) {
+				float att_sb = sunbeam_strength * (1.0 - night_mix) * (1.0 - rain_mix * 0.85);
+				if (att_sb > 0.004) {
+					col = min(col + evalLowResSunbeams(SCREEN_UV, VIEWPORT_SIZE, att_sb), vec3(1.0));
+				}
 			}
 		}
 
@@ -457,22 +479,24 @@ void fragment() {
 			col = mix(col, col * indoorTint, indoorRoomMask);
 		}
 
-		if (underwater_mix > 0.005) {
-			vec3 uwTint = mix(vec3(0.76, 0.92, 0.99), vec3(0.54, 0.78, 0.93), smoothstep(0.05, 0.88, length(SCREEN_UV - vec2(0.5))));
-			col = mix(col, col * uwTint + vec3(0.024, 0.062, 0.092), underwater_mix * 0.56);
-		}
-
 		vec2 vd = (SCREEN_UV - vec2(0.5)) * vec2(1.02, 1.12);
 		float vig = smoothstep(1.12, 0.08, dot(vd, vd));
 		float vigFactor = mix(indoor_mix > 0.5 ? 0.90 : 0.92, 1.012, vig);
 		col = clamp(mix(col, col * vigFactor, indoor_mix > 0.5 ? indoorRoomMask : 1.0), vec3(0.0), vec3(1.0));
-		final_col = srgb_to_lin(col);
+		final_col = mv_srgb_to_lin(col);
 	}
 
+	// Preserve underwater diving feedback across normal, turbo_mode, and hd2d_enabled == false!
+	if (underwater_mix > 0.005) {
+		vec3 col_uw = mv_lin_to_srgb(final_col);
+		vec3 uwTint = mix(vec3(0.76, 0.92, 0.99), vec3(0.54, 0.78, 0.93), smoothstep(0.05, 0.88, length(SCREEN_UV - vec2(0.5))));
+		col_uw = mix(col_uw, col_uw * uwTint + vec3(0.024, 0.062, 0.092), underwater_mix * 0.56);
+		final_col = mv_srgb_to_lin(clamp(col_uw, vec3(0.0), vec3(1.0)));
 	}
+
 	vec3 out_lin = max(final_col, vec3(0.0086, 0.0060, 0.0052));
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	ALBEDO = lin_to_srgb(out_lin);
+	ALBEDO = mv_lin_to_srgb(out_lin);
 #else
 	ALBEDO = out_lin;
 #endif

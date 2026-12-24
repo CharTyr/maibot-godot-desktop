@@ -15,7 +15,7 @@ uniform float dusk_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float night_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float rain_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float indoor_mix : hint_range(0.0, 1.0) = 0.0;
-uniform float sunbeam_strength : hint_range(0.0, 1.0) = 0.36;
+uniform float sunbeam_strength : hint_range(0.0, 1.0) = 0.0;
 uniform bool hd2d_enabled = true;
 
 float fast_wave01(float x) {
@@ -23,9 +23,8 @@ float fast_wave01(float x) {
 	return u * u * (3.0 - 2.0 * u);
 }
 
-vec3 evalDiagonalSunbeamsFast(vec2 snapped_uv, float strength) {
+vec3 evalDiagonalSunbeamsFast(vec2 snapped_uv, vec2 safe_vp, float att) {
 	float inv_zoom = 1.0 / max(0.25, cam_zoom_scale);
-	vec2 safe_vp = max(vp_res, vec2(1.0));
 	vec2 world_uv = (snapped_uv - vec2(0.5) + cam_pan_px / safe_vp) * inv_zoom + vec2(0.5);
 	float diag = dot(world_uv, vec2(0.82, -0.58));
 	float drift = 0.042 * (fast_wave01(TIME * 0.28) * 2.0 - 1.0);
@@ -36,7 +35,6 @@ vec3 evalDiagonalSunbeamsFast(vec2 snapped_uv, float strength) {
 	float shafts = (shaft1 * 0.68 + shaft2 * 0.32) * beamWave * topLeftOrigin;
 
 	vec3 rayCol = mix(vec3(1.00, 0.94, 0.74), vec3(1.00, 0.75, 0.44), dusk_mix);
-	float att = strength * (1.0 - night_mix) * (1.0 - rain_mix * 0.85);
 	return rayCol * shafts * att * mix(0.17, 0.25, dusk_mix);
 }
 
@@ -48,7 +46,10 @@ void fragment() {
 	vec3 col = texture(TEXTURE, snapped_uv).rgb;
 
 	if (hd2d_enabled && indoor_mix < 0.5 && sunbeam_strength > 0.005 && night_mix <= 0.92) {
-		col = min(col + evalDiagonalSunbeamsFast(snapped_uv, sunbeam_strength), vec3(1.0));
+		float att = sunbeam_strength * (1.0 - night_mix) * (1.0 - rain_mix * 0.85);
+		if (att > 0.004) {
+			col = min(col + evalDiagonalSunbeamsFast(snapped_uv, safe_vp, att), vec3(1.0));
+		}
 	}
 
 	COLOR = vec4(max(col, vec3(0.045, 0.035, 0.032)), 1.0);

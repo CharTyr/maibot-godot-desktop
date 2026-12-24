@@ -403,7 +403,7 @@ func _reanchor_room_wall_items(rid: String, out_items: Array, db_ref: IsleConten
 					"variant": String(it.get("variant", "")),
 					"meta": evac_meta,
 				}
-				if get_storage_capacity() > 0 and get_storage_used_count() < get_storage_capacity():
+				if stage >= 1 and get_storage_used_count() < get_storage_capacity():
 					storage_items.append(evac)
 				else:
 					migration_overflow.append(evac)
@@ -771,10 +771,13 @@ const SWITCHES := {"lamp_states": "lamp_on", "hearth_states": "hearth_lit"}
 
 
 static func _packed_meta(room: Dictionary, item: Dictionary) -> Dictionary:
-	var meta: Dictionary = item.get("meta", {}).duplicate(true)
-	for key in SWITCHES:
-		if not room.get(key, {}).get(item.uid, true):
-			meta[SWITCHES[key]] = false
+	var raw_meta: Variant = item.get("meta", {})
+	var meta: Dictionary = (raw_meta as Dictionary).duplicate(true) if (raw_meta is Dictionary) else {}
+	var uid := String(item.get("uid", ""))
+	if not uid.is_empty():
+		for key in SWITCHES:
+			if not room.get(key, {}).get(uid, true):
+				meta[SWITCHES[key]] = false
 	return meta
 
 
@@ -1406,7 +1409,7 @@ func from_dict(d: Dictionary, db_ref: IsleContentDBScript = null) -> void:
 									"variant": String(it.get("variant", "")),
 									"meta": _packed_meta(rd_out, it),
 								}
-								if get_storage_capacity() > 0 and get_storage_used_count() < get_storage_capacity():
+								if stage >= 1 and get_storage_used_count() < get_storage_capacity():
 									storage_items.append(evac)
 								else:
 									migration_overflow.append(evac)

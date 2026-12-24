@@ -415,13 +415,18 @@ class MaiValleyResidentClient:
 
     def try_on(self, item_id: str, stock_id: str, *, lease_id: Optional[str] = None) -> Dict[str, Any]:
         """Render the current stock on the resident without moving or buying it."""
-        return self.call(
-            "self.look",
-            {
-                "lease_id": str(lease_id if lease_id is not None else self.lease_id),
-                "try_on": {"item_id": item_id, "stock_id": stock_id},
-            },
-        )
+        params: Dict[str, Any] = {
+            "lease_id": str(lease_id if lease_id is not None else self.lease_id),
+            "try_on": {"item_id": item_id, "stock_id": stock_id},
+        }
+        deadline = time.monotonic() + 3.5
+        while True:
+            result = self.call("self.look", params)
+            if not isinstance(result, dict) or result.get("reason") != "camera_cooling":
+                return result
+            if time.monotonic() >= deadline:
+                return {"ok": False, "reason": "render_timeout"}
+            time.sleep(min(0.7, max(0.04, result.get("retry_ms", 40) / 1000)))
 
     def activity(self, *, char_id: Optional[str] = None) -> Dict[str, Any]:
         params: Dict[str, Any] = {}

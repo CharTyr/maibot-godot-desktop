@@ -168,21 +168,21 @@ func setup(
 			should_listen = true
 			if env_p.is_valid_int():
 				req_port = int(env_p)
-		for arg in OS.get_cmdline_user_args():
-			if arg.begins_with("--resident-port="):
-				should_listen = true
-				var p_str: String = arg.substr("--resident-port=".length())
-				if p_str.is_valid_int():
-					req_port = int(p_str)
-			elif arg == "--resident-gateway":
-				should_listen = true
-			elif arg.begins_with("--resident-ws="):
-				ws_relay_url = arg.substr("--resident-ws=".length()).strip_edges()
-		if ws_relay_url.is_empty():
-			ws_relay_url = OS.get_environment("MAI_VALLEY_RESIDENT_WS").strip_edges()
+	for arg in OS.get_cmdline_user_args():
+		if not tcp_disabled_by_flag and arg.begins_with("--resident-port="):
+			should_listen = true
+			var p_str: String = arg.substr("--resident-port=".length())
+			if p_str.is_valid_int():
+				req_port = int(p_str)
+		elif not tcp_disabled_by_flag and arg == "--resident-gateway":
+			should_listen = true
+		elif arg.begins_with("--resident-ws="):
+			ws_relay_url = arg.substr("--resident-ws=".length()).strip_edges()
+	if ws_relay_url.is_empty() and not tcp_disabled_by_flag:
+		ws_relay_url = OS.get_environment("MAI_VALLEY_RESIDENT_WS").strip_edges()
 	if should_listen and not tcp_disabled_by_flag:
 		start_listening(req_port)
-	if not ws_relay_url.is_empty() and not tcp_disabled_by_flag:
+	if not ws_relay_url.is_empty():
 		connect_ws_relay(ws_relay_url)
 
 
@@ -263,9 +263,6 @@ func start_listening(base_port: int = DEFAULT_PORT) -> bool:
 
 
 func connect_ws_relay(url: String) -> bool:
-	if tcp_disabled_by_flag:
-		disconnect_ws_relay()
-		return false
 	var clean_url := url.strip_edges()
 	if clean_url.is_empty():
 		disconnect_ws_relay()
@@ -472,6 +469,10 @@ func import_state(data: Dictionary) -> void:
 
 func _exit_tree() -> void:
 	stop_listening()
+	world_session = null
+	main_ctrl = null
+	scene_loader = null
+	autonomy_director = null
 
 
 func _process(_delta: float) -> void:
@@ -1013,7 +1014,7 @@ func _ensure_ws_client(stream_id: String) -> Dictionary:
 
 
 func _poll_ws_relay() -> void:
-	if ws_relay_url.is_empty() or tcp_disabled_by_flag:
+	if ws_relay_url.is_empty():
 		return
 	var now_ms := Time.get_ticks_msec()
 	if ws_peer == null:

@@ -230,6 +230,11 @@ func stop_listening() -> void:
 	super.stop_listening()
 
 
+func _exit_tree() -> void:
+	super._exit_tree()
+	isle_kernel = null
+
+
 func reset_for_slot_change(new_slot: String = "") -> void:
 	vision.dispose_all()
 	super.reset_for_slot_change(new_slot)
@@ -266,10 +271,22 @@ func _handle_look(cid: String, lease: String, params: Dictionary) -> Dictionary:
 			return {"ok": false, "reason": "wrong_role"}
 		if not params.try_on is Dictionary:
 			return {"ok": false, "reason": "invalid_params"}
+		var stage = isle_kernel.interior_stage
+		if stage == null or not stage.is_active or stage.site_id != isle_kernel.Cabin.SITE or stage.room_id != "clothes":
+			return {"ok": false, "reason": "wrong_shop_room", "required_room": "clothes"}
+		var try_args: Dictionary = params.try_on as Dictionary
+		if not (try_args.get("item_id") is String) or not (try_args.get("stock_id") is String):
+			return {"ok": false, "reason": "invalid_params"}
+		var item_id := String(try_args["item_id"])
+		var cabin = isle_kernel.villagers.cabin
+		if cabin.stock.get(item_id) != String(try_args["stock_id"]):
+			return {"ok": false, "reason": "sold"}
+		if Living.Closet.slot_for_garment(item_id).is_empty() or cabin.sales_room(item_id) != "clothes":
+			return {"ok": false, "reason": "not_wearable"}
 		var cd_chk: Dictionary = vision.check_and_mark_cooldown(cid)
 		if not bool(cd_chk.get("ok", false)):
 			return cd_chk
-		return Living.preview(isle_kernel, params.try_on)
+		return Living.preview(isle_kernel, try_args)
 	return vision.look(isle_kernel, cid, lease, params)
 
 

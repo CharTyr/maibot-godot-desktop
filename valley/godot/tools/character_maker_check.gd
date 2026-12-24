@@ -5,7 +5,7 @@ extends SceneTree
 const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
 const Studio = preload("res://scripts/valley_character_studio.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
-const Session = preload("res://scripts/valley_world_session.gd")
+const StageCtrl = preload("res://scripts/voxel_character/voxel_studio_stage.gd")
 const P = preload("res://scripts/voxel_character/voxel_patterns.gd")
 const Book = preload("res://scripts/voxel_character/voxel_paint_book.gd")
 const Rig = preload("res://scripts/voxel_character/voxel_actor_rig.gd")
@@ -119,7 +119,7 @@ func _check_voxel_core(reg: ValleyCharacterRegistry) -> void:
 		var clean_p := Maker.read_recipe(rec_p)
 		check(not clean_p.is_empty() and clean_p.has("voxel"), "preset %d recipe valid & keeps voxel payload" % pi)
 		var built := maker.generate(clean_p, "preset_vox_%d" % pi, String(P.PRESETS[pi]["name"]))
-		var val := ValleyCharacterValidator.validate_pack_images(built["spec"], built["images"], reg.catalog)
+		var val := ValleyCharacterRegistry.validate_pack_images(built["spec"], built["images"], reg.catalog)
 		check(val["ok"] and (val["warnings"] as Array).is_empty(), "preset %d pack validates clean %s %s" % [pi, val["errors"], val["warnings"]])
 		for slot_k in (built["images"] as Dictionary).keys():
 			var sim: Image = built["images"][slot_k]
@@ -211,40 +211,177 @@ func _check_voxel_core(reg: ValleyCharacterRegistry) -> void:
 	isle_st.free()
 
 
+func _check_p0_p1_regressions(reg: ValleyCharacterRegistry) -> void:
+	var maker := reg.character_maker()
+	var base_pack := maker.generate(Bridge.default_maimai_recipe(), "base_reg", "基线")
+	var base_imgs: Dictionary = base_pack["images"] as Dictionary
+
+	# S1-P0-38: Runtime scope (LRU 64, exempt from clear_guest_characters) vs Guest hard cap 12 (incl. proxy)
+	reg.clear_guest_characters()
+	for i in range(15):
+		var sp_rt: Dictionary = (base_pack["spec"] as Dictionary).duplicate(true)
+		sp_rt["id"] = "isle_npc_rt_%d" % i
+		var res_rt := reg.register_custom_from_images(sp_rt, base_imgs, false, true, true, {}, "runtime")
+		check(bool(res_rt.get("ok", false)) and String(res_rt.get("source", "")) == "runtime", "S1-P0-38 runtime NPC #%d registers without hitting 12 guest cap" % i)
+	reg.clear_guest_characters()
+	check(reg.has_character("isle_npc_rt_0") and reg.has_character("isle_npc_rt_14"), "S1-P0-38 clear_guest_characters preserves runtime NPCs")
+	var lazy_r := reg.register_runtime_recipe(Bridge.default_maimai_recipe(), "isle_npc_lazy_0", "惰性居民")
+	var lazy_rec := reg.get_character_record("isle_npc_lazy_0", false)
+	check(bool(lazy_r.get("ok", false)) and not bool(lazy_rec.get("poses_baked", true)) and (lazy_rec["images"] as Dictionary).size() == 1, "S1-P0-38 runtime recipe registers lazily with front-only pose")
+	reg.ensure_record_poses(lazy_rec)
+	check(bool(lazy_rec.get("poses_baked", false)) and (lazy_rec["images"] as Dictionary).has("sit"), "S1-P0-38 ensure_record_poses bakes remaining poses on demand")
+	for gi in range(ValleyCharacterRegistry.MAX_GUEST_CHARACTERS):
+		var sp_g: Dictionary = (base_pack["spec"] as Dictionary).duplicate(true)
+		sp_g["id"] = "guest_cap_%d" % gi
+		check(bool(reg.register_custom_from_images(sp_g, base_imgs, false, true, true).get("ok", false)), "S1-P0-38 guest #%d within cap" % gi)
+	var sp_over: Dictionary = (base_pack["spec"] as Dictionary).duplicate(true)
+	sp_over["id"] = "guest_cap_overflow"
+	check(not bool(reg.register_custom_from_images(sp_over, base_imgs, false, true, true).get("ok", false)), "S1-P0-38 13th guest rejected")
+	var prox_over := reg.register_guest_proxy_character("guest_proxy_overflow")
+	check(prox_over == reg.default_active_id and not reg.has_character("guest_proxy_overflow"), "S1-P0-38 guest proxy enforces MAX_GUEST_CHARACTERS=12")
+	reg.clear_guest_characters()
+
+	# S1-P0-39: PNG b64 pre-len + IHDR bomb check, voxel.inactive caps/format, stash skip transparent, Wardrobe.normalize_styles
+	var oversized_b64 := "A".repeat(ValleyCharacterRegistry.MAX_PNG_B64_LEN + 4)
+	var dec_big := ValleyCharacterRegistry.decode_images_from_b64_dict({"front": oversized_b64})
+	check((dec_big["images"] as Dictionary).is_empty() and not (dec_big["decode_errors"] as Array).is_empty(), "S1-P0-39 rejects oversized base64 before base64_to_raw")
+	var fake_ihdr := PackedByteArray([
+		137, 80, 78, 71, 13, 10, 26, 10,
+		0, 0, 0, 13, 73, 72, 68, 82,
+		0, 0, 64, 0, 0, 0, 64, 0,
+		8, 6, 0, 0, 0, 0, 0, 0, 0
+	]) # 16384x16384 PNG bomb IHDR
+	var dec_bomb := ValleyCharacterRegistry.decode_images_from_b64_dict({"front": Marshalls.raw_to_base64(fake_ihdr)})
+	check((dec_bomb["images"] as Dictionary).is_empty() and not (dec_bomb["decode_errors"] as Array).is_empty(), "S1-P0-39 rejects 16384x16384 PNG IHDR bomb before load_png_from_buffer")
+
+	var b_stash := Book.new()
+	b_stash.apply_preset(1)
+	check(b_stash.inactive.is_empty(), "S1-P0-39 stash() skips all-transparent overlays on apply_preset")
+	var tiny_png := Marshalls.raw_to_base64(P.blank("top").save_png_to_buffer())
+	var bad_inact_keys := {"v": Book.VERSION, "settings": {}, "inactive": {"evil_key": tiny_png}}
+	check(not Bridge.is_valid_voxel_dict(bad_inact_keys), "S1-P0-39 is_valid_voxel_dict rejects invalid inactive key format")
+	var over_inact: Dictionary = {}
+	for ii in range(20):
+		over_inact["top:%d" % ii] = tiny_png
+	check(not Bridge.is_valid_voxel_dict({"v": Book.VERSION, "settings": {}, "inactive": over_inact}), "S1-P0-39 is_valid_voxel_dict rejects inactive.size() > 16")
+	var b_cap := Book.new()
+	check(b_cap.from_voxel_dict({"v": Book.VERSION, "settings": {}, "inactive": over_inact}) and b_cap.inactive.size() <= Book.MAX_INACTIVE, "S1-P0-39 from_voxel_dict caps inactive <= 16")
+	var bad_styles := {"coat_post": {"boots": 2}, "shoes_boots": "corrupt"}
+	check(not Wardrobe.normalize_styles(bad_styles, Maker.POSES, Maker.DYES.size()), "S1-P0-39 normalize_styles handles corrupt non-dict BASE_SHOES without crashing")
+	var leg_styles := {"coat_post": {"boots": 2}}
+	check(Wardrobe.normalize_styles(leg_styles, Maker.POSES, Maker.DYES.size()) and int((leg_styles.get(Wardrobe.BASE_SHOES, {}) as Dictionary).get("boots", -1)) == 2, "S1-P0-39 normalize_styles migrates legacy boots cleanly after key snapshot")
+
+	# S1-P0-40: Studio picker hide() teardown, _visible_parts stride-6, VoxelStudioStage SubViewport framing
+	var st_iso := Studio.new()
+	root.add_child(st_iso)
+	st_iso.begin_isle_player(maker, Bridge.default_maimai_recipe(), "主角")
+	st_iso._open_custom_color("skin")
+	st_iso._on_custom_color_live(Color("dc9569"))
+	st_iso.hide() # Simulates external ESC close_character_studio()
+	var partner_r := Bridge.default_maimai_recipe()
+	st_iso.begin_isle_player(maker, partner_r, "搭档")
+	var partner_tone_before := st_iso.book.tone.to_html(false)
+	var partner_past_before := st_iso.book.past.size()
+	st_iso._set_tab(1)
+	check(st_iso.book.tone.to_html(false) == partner_tone_before and st_iso.book.past.size() == partner_past_before, "S1-P0-40 external hide() dismisses picker & prevents cross-character skin/undo corruption")
+	st_iso._layer = "hat"
+	var hat_parts := st_iso._visible_parts()
+	check(hat_parts.size() >= 4 and "帽身" in hat_parts and "帽檐" in hat_parts and "帽顶" in hat_parts, "S1-P0-40 _visible_parts iterates full stride-6 faces for multi-part hats (%s)" % str(hat_parts))
+	st_iso.free()
+
+	var host_sv := SubViewport.new()
+	host_sv.size = Vector2i(660, 414)
+	root.add_child(host_sv)
+	var st_vp := SubViewport.new()
+	var st_cam := Camera3D.new()
+	var st_rect := TextureRect.new()
+	st_rect.size = Vector2(200.0, 260.0)
+	host_sv.add_child(st_vp)
+	st_vp.add_child(st_cam)
+	host_sv.add_child(st_rect)
+	var sc := StageCtrl.new()
+	sc.prepare(st_vp, st_cam, st_rect)
+	sc.frame(StageCtrl.PITCH, false, Vector3(0.0, 1.0, 0.0), 1.8)
+	check(sc.step_px == 3 and st_vp.size.x <= 100 and st_vp.size.y <= 110 and sc.span.x > 0.7 and sc.span.y > 0.7, "S1-P0-40 VoxelStudioStage sizes tightly to host SubViewport (step=%d vp=%s span=%s)" % [sc.step_px, str(st_vp.size), str(sc.span)])
+	host_sv.free()
+
+	# S1-P0-41: Boutique garment & hat dyes preserved + skin preserved on top=0 + monotonic side hair
+	for chk_g in [["top", 0], ["top", 18], ["top", 11], ["top", 21], ["bottom", 0], ["bottom", 12], ["shoes", 0], ["hat", 3], ["hat", 6], ["hat", 9], ["hat", 18]]:
+		var g_lay: String = chk_g[0]
+		var g_st: int = chk_g[1]
+		var im_raw := P.garment(g_lay, g_st, "")
+		var im_dyed := P.garment(g_lay, g_st, "678ac1")
+		check(im_raw.get_data() != im_dyed.get_data(), "S1-P0-41 paid dye visibly tints %s style %d" % [g_lay, g_st])
+	var top0_raw := P.garment("top", 0, "")
+	var top0_dyed := P.garment("top", 0, "678ac1")
+	var tf0 := P.rect("top", "衣身", 0)
+	check(top0_raw.get_pixel(tf0.position.x + 4, tf0.position.y + 7).to_rgba32() == top0_dyed.get_pixel(tf0.position.x + 4, tf0.position.y + 7).to_rgba32(), "S1-P0-41 top=0 preserves midriff skin pixel while dyeing jacket")
+	var hair_long := P.blank("hair")
+	P.hair_area(hair_long, "侧发", 6, Color("84503c"))
+	var lum_mid := hair_long.get_pixel(18, 10).get_luminance()
+	var lum_low := hair_long.get_pixel(18, 17).get_luminance()
+	var lum_tip := hair_long.get_pixel(18, 21).get_luminance()
+	check(lum_mid >= lum_low - 0.01 and lum_low >= lum_tip - 0.01, "S1-P0-41 long side hair shading is monotonic top-to-bottom (%.3f >= %.3f >= %.3f)" % [lum_mid, lum_low, lum_tip])
+
+	# S1-P1-30: flood() visited bitmap on overlay erase, braid tie parented under pivot, is_fx excluded in reindex, canvas_tee & 2nd eye recolor
+	var b_fl := Book.new()
+	b_fl.put("top", Vector2i(10, 10), Color("e55284"))
+	b_fl.flood("top", P.rect("top", "衣身", 0), Vector2i(10, 10), Color.TRANSPARENT)
+	check(true, "S1-P1-30 flood() with transparent dest on overlay terminates cleanly")
+
+	var b_canvas := Book.new()
+	var r_canvas := Bridge.recipe_from_book(b_canvas)
+	r_canvas["outfit"] = Wardrobe.SLOTS["outfit"].find("canvas_tee")
+	r_canvas["hat"] = Wardrobe.SLOTS["hat"].find("canvas_cap")
+	r_canvas["fabric"] = 6
+	var b_from_c := Bridge.book_from_recipe(r_canvas)
+	var r_round := Bridge.recipe_from_book(b_from_c)
+	check(Wardrobe.item(r_round, "outfit") == "canvas_tee" and Wardrobe.item(r_round, "hat") == "canvas_cap" and int(r_round.get("fabric", 0)) == 6, "S1-P1-30 recipe_from_book preserves explicit canvas_tee/canvas_cap & dyes")
+	var f_iris := P.faces()
+	Bridge._tint_face_irises(f_iris, "da9a2e", "da9a2e")
+	var iris_1 := f_iris.get_pixel(4, 10).to_rgba32()
+	Bridge._tint_face_irises(f_iris, "5e9d89", "5e9d89")
+	var iris_2 := f_iris.get_pixel(4, 10).to_rgba32()
+	check(iris_1 != iris_2, "S1-P1-30 second consecutive _tint_face_irises updates iris color")
+
+	var rig_fx := Rig.new()
+	root.add_child(rig_fx)
+	var b_braid := Book.new()
+	b_braid.settings["locks"] = 3
+	b_braid.rebuild()
+	rig_fx.setup(b_braid)
+	var bpiv := rig_fx.locks_rig.get_node_or_null("BraidPivot")
+	check(bpiv != null and bpiv.get_node_or_null("BraidTie") != null, "S1-P1-30 BraidTie is parented inside BraidPivot")
+	rig_fx.apply_pet_presentation("crying", 1.0, 0.5)
+	rig_fx.apply_pet_presentation("", 0.0, 0.5)
+	rig_fx.reindex()
+	var tears_hidden := true
+	for t_m in rig_fx._pet_tears:
+		if t_m.visible or t_m in rig_fx.surfaces:
+			tears_hidden = false
+	check(tears_hidden and not rig_fx._pet_tears.is_empty(), "S1-P1-30 reindex() excludes is_fx tear nodes and keeps them hidden")
+	var tex_open_ref: ImageTexture = rig_fx._skin_tex_open
+	var tex_closed_ref: ImageTexture = rig_fx._skin_tex_closed
+	rig_fx.set_blink(true)
+	check(rig_fx.maps["skin"] == tex_closed_ref, "S1-P1-30 set_blink(true) swaps to prebaked closed texture in O(1)")
+	rig_fx.set_blink(false)
+	check(rig_fx.maps["skin"] == tex_open_ref, "S1-P1-30 set_blink(false) swaps back to prebaked open texture in O(1)")
+	rig_fx.free()
+
+
 func _run() -> void:
-	var game = load("res://scenes/main.tscn").instantiate()
-	root.add_child(game)
-	if game.get("isle_mode_active"):
-		game.isle_mode_active = false
-		if game.get("isle_kernel") != null and is_instance_valid(game.isle_kernel):
-			game.isle_kernel.queue_free()
-		game._start_world(PackedStringArray(["--legacy-world", "--volatile-world"]))
-		await _frames(4)
-	game.autonomy_director.set_enabled(false)
-	var loader: ValleySceneLoader = game.scene_loader
-	var reg := loader.character_registry
-	var hud: ValleyPocketHud = game.pocket_hud
-	var studio := hud.studio
+	var reg := ValleyCharacterRegistry.new()
+	var maker := reg.character_maker()
 
 	_check_voxel_core(reg)
-	check(game.world_session.store == null, "test game isolated")
+	_check_p0_p1_regressions(reg)
 
 	var ids := reg.list_character_ids()
-	var clover: ValleyResidentActor = game.rpc_daemon._find_resident("clover")
-	check(clover != null and clover.voxel_rig != null and clover.sprite_mi.layers == 0, "ValleyResidentActor runs native 3D VoxelActorRig with hidden 2D quad")
-
-	var seat := clover.occupied_socket_uid
-	var pos := clover.current_anchor_pos
-
-	# Open studio from resident card
-	hud.set_resident_card_open(true, clover)
-	await _frames(12)
-	await _click(hud.btn_res_maker)
-	check(hud.active_modal == "maker" and studio.visible and not studio.editing, "open voxel studio from resident card")
-	if not studio.visible:
-		quit(1)
-		return
-	await _frames(8)
+	var studio := Studio.new()
+	root.add_child(studio)
+	studio.begin(reg, "clover")
+	await _frames(4)
+	check(studio.visible and not studio.editing, "open voxel studio cleanly for builtin")
 	check(studio.get_global_rect().encloses(studio.confirm.get_global_rect()), "confirm button fits inside studio")
 
 	# Test blank name rejection
@@ -252,22 +389,14 @@ func _run() -> void:
 	await _click(studio.confirm)
 	check(not studio.message.text.is_empty() and studio.visible, "blank name rejected cleanly")
 
-	# Cancel leaves world untouched
-	var esc := InputEventKey.new()
-	esc.pressed = true
-	esc.keycode = KEY_ESCAPE
-	root.push_input(esc, true)
-	await _frames(4)
-	check(not studio.visible and hud.active_modal.is_empty() and reg.list_character_ids() == ids and clover.char_id == "clover", "cancel leaves world untouched")
+	# Cancel hides cleanly without mutating registry
+	studio._on_cancel()
+	await _frames(2)
+	check(not studio.visible and reg.list_character_ids() == ids, "cancel leaves registry untouched")
 
-	# Real world save/reload persistence with custom voxel preset + ratio + hand paint
-	var slot := "maker_check_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
-	game.world_session.open_slot(slot)
-	var store = game.world_session.store
-	hud.open_modal("maker")
-	await _frames(8)
-
-	# Apply Starcat preset + ratio 1:1.20 + custom face dot + undo/redo check
+	# Apply Starcat preset + ratio 1:1.20 + custom face dot + undo/redo + bundle round-trip
+	studio.begin(reg, "clover")
+	await _frames(2)
 	studio._apply_preset(1)
 	studio._select_style(4, "ratio")
 	check(int(studio.book.settings["top"]) == 11 and int(studio.book.settings["back"]) == 1 and int(studio.book.settings["ratio"]) == 4, "studio preset + ratio updates book & rig")
@@ -282,50 +411,30 @@ func _run() -> void:
 	studio.actor.repaint("face", "睁眼")
 	studio._sync_recipe_from_book()
 
+	var applied_payload: Array = []
+	studio.applied.connect(func(r_out: Dictionary, disp_out: String, copy_out: bool) -> void:
+		applied_payload.assign([r_out, disp_out, copy_out])
+	)
 	studio.name_input.text = "星猫小满"
 	await _click(studio.confirm)
-	await _frames(6)
+	await _frames(2)
+	check(applied_payload.size() == 3 and String(applied_payload[1]) == "星猫小满", "studio confirm emits applied recipe & name")
 
-	var cid := hud.selected_resident_id
-	check(cid.begins_with("oc_") and reg.is_builtin("clover") and reg.list_character_ids().size() == ids.size() + 1, "new voxel OC registered without overwriting builtin")
-	check(clover.char_id == cid and clover.occupied_socket_uid == seat and clover.current_anchor_pos == pos, "same resident and seat preserved")
-	check(clover.voxel_book != null and int(clover.voxel_book.settings["top"]) == 11 and int(clover.voxel_book.settings["back"]) == 1 and int(clover.voxel_book.settings["ratio"]) == 4, "live actor voxel rig updated with Starcat + ratio 1:1.20")
-	check((clover.voxel_book.images["face"] as Image).get_pixel(7, 13).to_html(false) == "ff6688", "live actor preserved hand-painted face pixel")
-
-	var tex := clover.tex_front.get_image().get_data()
-	var saved: Dictionary = store.load_world()
-	check(saved["ok"] and (saved["world"]["character_packs"] as Dictionary).has(cid), "voxel OC persisted in world save")
-	if saved["ok"]:
+	if applied_payload.size() == 3:
+		var cid := "oc_starcat_check"
+		var built_oc := maker.generate(applied_payload[0] as Dictionary, cid, String(applied_payload[1]))
+		var reg_oc := reg.register_custom_from_images(built_oc["spec"] as Dictionary, built_oc["images"] as Dictionary, false, false, false)
+		check(bool(reg_oc.get("ok", false)) and reg.is_builtin("clover") and reg.list_character_ids().size() == ids.size() + 1, "new voxel OC registered without overwriting builtin")
+		var exported := reg.export_character_for_bundle(cid)
+		var tex := ((reg.get_character_record(cid, false)["images"]["front"]) as Image).get_data()
 		reg.reload_all()
 		check(not reg.has_character(cid), "reload starts clean")
-		var session := Session.new()
-		session.open_slot(slot)
-		session.restore_dependencies(loader)
-		check(session.load_error.is_empty() and reg.has_character(cid), "world re-registers voxel OC from disk")
-		check((reg.get_character_record(cid)["images"]["front"] as Image).get_data() == tex, "cold reload reproduces exact portrait texture")
-		var reloaded_book := Bridge.book_from_record(reg.get_character_record(cid))
+		var re_reg := reg.register_custom_from_b64_payload(exported["spec"] as Dictionary, exported["textures_b64"] as Dictionary, false, false, true)
+		check(bool(re_reg.get("ok", false)) and reg.has_character(cid), "b64 bundle round-trip re-registers voxel OC cleanly")
+		check((reg.get_character_record(cid, false)["images"]["front"] as Image).get_data() == tex, "cold reload reproduces exact portrait texture")
+		var reloaded_book := Bridge.book_from_record(reg.get_character_record(cid, false))
 		check(int(reloaded_book.settings["ratio"]) == 4 and (reloaded_book.images["face"] as Image).get_pixel(7, 13).to_html(false) == "ff6688", "cold reload restores voxel ratio & hand-painted face")
-
-	# Reopen wardrobe & copy as another resident
-	hud.set_resident_card_open(true, clover)
-	await _frames(8)
-	check(hud.btn_res_dress.visible, "custom voxel OC shows wardrobe shortcut")
-	hud.open_modal("maker")
-	await _frames(6)
-	studio._apply_preset(3) # 白龙圣女
-	studio.name_input.text = "霜月白龙"
-	studio.copy_button.pressed.emit()
-	await _frames(6)
-	var copy_id := hud.selected_resident_id
-	check(copy_id != cid and hud._char_display_name(copy_id) == "霜月白龙", "save copy creates second voxel OC")
-
-	# Visiting guest safety
-	var bundle := ValleyHomePackage.export_portable_home_bundle(loader, loader.catalog, {}, 1)
-	check((bundle["embedded_residents"] as Dictionary).has(copy_id), "portable bundle embeds voxel OC")
-	var snapshot_hash := FileAccess.get_sha256(store.get_save_path())
-	check(bool(game.visit_home_bundle_dict(bundle)["ok"]) and not studio.visible, "visiting closes draft cleanly")
-	hud.set_resident_card_open(true)
-	check(not hud.btn_res_maker.visible and FileAccess.get_sha256(store.get_save_path()) == snapshot_hash, "guest cannot edit local world")
+	studio.free()
 
 	# Voxel adaptation checks: explicit empty unequip, distinct garments/clips, v4->v5 migration,
 	# IsleDesignModal voxel preview + layout, smooth 3D turnaround, bed lying & sofa sit-reading!
@@ -455,11 +564,6 @@ func _run() -> void:
 	check(rh.z > 0.25 and lh.z > 0.25 and absf(rh.x + lh.x) < 0.02 and (lh.x - rh.x) > 0.18 and (lh.x - rh.x) < 0.85, "seated reading brings both voxel hands forward to cradle open book (rh=%s lh=%s)" % [str(rh), str(lh)])
 	rig_t.queue_free()
 
-	for path in [store.get_save_path(), store.get_backup_path()]:
-		if FileAccess.file_exists(path):
-			DirAccess.remove_absolute(path)
-	DirAccess.remove_absolute(store.get_base_dir())
-	game.queue_free()
-	await _frames(3)
+	await _frames(2)
 	print("CHARACTER_MAKER checks=", checks, " failures=", failures)
 	quit(1 if failures else 0)

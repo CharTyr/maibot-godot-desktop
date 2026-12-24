@@ -17,11 +17,38 @@ const HEX_CHARS := "0123456789abcdef"
 
 var slots: Array[Dictionary] = [] # [{id, kind:"s16"|"p32", name, px, rev}]
 var ground: Dictionary = {} # "cx,cz" -> design_id
+var _next_design_seq: int = 1
+var _slot_by_id: Dictionary = {} # design_id -> index in slots
+var _dirty_validation: bool = true
+var _cached_validation_errs: Array[String] = []
+var _validated_slots_size: int = -1
+var _validated_ground_size: int = -1
+var _import_errors: Array[String] = []
+static var _palette_rgba_lut: PackedByteArray = PackedByteArray()
+
+
+func _rebuild_slot_index() -> void:
+	_slot_by_id.clear()
+	for i in range(slots.size()):
+		var sid := String(slots[i].get("id", ""))
+		if not sid.is_empty():
+			_slot_by_id[sid] = i
+
+
+func _mark_dirty() -> void:
+	_dirty_validation = true
 
 
 func reset_fresh() -> void:
 	slots.clear()
 	ground.clear()
+	_slot_by_id.clear()
+	_next_design_seq = 1
+	_import_errors.clear()
+	_cached_validation_errs.clear()
+	_validated_slots_size = -1
+	_validated_ground_size = -1
+	_dirty_validation = true
 
 
 func ensure_presets() -> void:
@@ -31,6 +58,8 @@ func ensure_presets() -> void:
 	slots.append({"id": "des_preset_1", "kind": "s16", "name": "碧海波纹", "px": _make_preset_wave(), "rev": 1})
 	slots.append({"id": "des_preset_2", "kind": "s16", "name": "红果田园", "px": _make_preset_apple(), "rev": 1})
 	slots.append({"id": "des_preset_3", "kind": "s16", "name": "星月夜曲", "px": _make_preset_star_moon(), "rev": 1})
+	_rebuild_slot_index()
+	_mark_dirty()
 
 
 static func _px_arr_to_hex(pixels: PackedInt32Array, dim: int) -> String:
@@ -39,7 +68,7 @@ static func _px_arr_to_hex(pixels: PackedInt32Array, dim: int) -> String:
 	buf.resize(n)
 	for i in range(n):
 		var ci := clampi(int(pixels[i]) if i < pixels.size() else 0, 0, 15)
-		buf[i] = HEX_CHARS.unicode_at(ci)
+		buf[i] = (48 + ci) if ci < 10 else (87 + ci)
 	return buf.get_string_from_ascii()
 
 
@@ -47,11 +76,19 @@ static func hex_to_px_arr(hex_s: String, dim: int) -> PackedInt32Array:
 	var n := dim * dim
 	var out := PackedInt32Array()
 	out.resize(n)
-	var clean := hex_s.to_lower()
+	var bytes := hex_s.to_ascii_buffer()
+	var blen := bytes.size()
 	for i in range(n):
-		if i < clean.length():
-			var idx := HEX_CHARS.find(clean.substr(i, 1))
-			out[i] = clampi(idx if idx >= 0 else 0, 0, 15)
+		if i < blen:
+			var b := int(bytes[i])
+			if b >= 48 and b <= 57:
+				out[i] = b - 48
+			elif b >= 97 and b <= 102:
+				out[i] = b - 87
+			elif b >= 65 and b <= 70:
+				out[i] = b - 55
+			else:
+				out[i] = 0
 		else:
 			out[i] = 0
 	return out
@@ -59,11 +96,15 @@ static func hex_to_px_arr(hex_s: String, dim: int) -> PackedInt32Array:
 
 static func is_valid_hex_px(hex_s: String, kind: String) -> bool:
 	var dim := 32 if kind == "p32" else 16
-	if hex_s.length() != dim * dim:
+	var expected := dim * dim
+	if hex_s.length() != expected:
 		return false
-	var low := hex_s.to_lower()
-	for i in range(low.length()):
-		if HEX_CHARS.find(low.substr(i, 1)) < 0:
+	var bytes := hex_s.to_ascii_buffer()
+	if bytes.size() != expected:
+		return false
+	for i in range(expected):
+		var b := int(bytes[i])
+		if not ((b >= 48 and b <= 57) or (b >= 97 and b <= 102) or (b >= 65 and b <= 70)):
 			return false
 	return true
 
@@ -81,31 +122,50 @@ static func upscale_16_to_32(px16: PackedInt32Array) -> PackedInt32Array:
 
 
 static func downsample_32_to_16(px32: PackedInt32Array) -> PackedInt32Array:
-	## 2x2 mode pooling so 32x32 designs cleanly pool down to 16x16 (also used when setting island flag!).
+	## 2x2 mode pooling with zero Dictionary allocations (also used when setting island flag!).
 	var out := PackedInt32Array()
 	out.resize(256)
+	var sz := px32.size()
 	for y in range(16):
+		var r0 := (y * 2) * 32
+		var r1 := r0 + 32
+		var dst_row := y * 16
 		for x in range(16):
-			var counts: Dictionary = {}
-			var best_c := 0
-			var best_n := -1
-			for dy in range(2):
-				for dx in range(2):
-					var si := (y * 2 + dy) * 32 + (x * 2 + dx)
-					var ci := clampi(int(px32[si]) if si < px32.size() else 0, 0, 15)
-					var cn := int(counts.get(ci, 0)) + 1
-					counts[ci] = cn
-					if cn > best_n:
-						best_n = cn
-						best_c = ci
-			out[y * 16 + x] = best_c
+			var x2 := x * 2
+			var i0 := r0 + x2
+			var i1 := i0 + 1
+			var i2 := r1 + x2
+			var i3 := i2 + 1
+			var c0 := clampi(int(px32[i0]) if i0 < sz else 0, 0, 15)
+			var c1 := clampi(int(px32[i1]) if i1 < sz else 0, 0, 15)
+			var c2 := clampi(int(px32[i2]) if i2 < sz else 0, 0, 15)
+			var c3 := clampi(int(px32[i3]) if i3 < sz else 0, 0, 15)
+			var best_c := c0
+			var best_n := 1 + (1 if c1 == c0 else 0) + (1 if c2 == c0 else 0) + (1 if c3 == c0 else 0)
+			if best_n < 3:
+				var n1 := 1 + (1 if c2 == c1 else 0) + (1 if c3 == c1 else 0)
+				if n1 > best_n:
+					best_n = n1
+					best_c = c1
+				var n2 := 1 + (1 if c3 == c2 else 0)
+				if n2 > best_n:
+					best_c = c2
+			out[dst_row + x] = best_c
 	return out
 
 
 func get_slot_by_id(design_id: String) -> Dictionary:
-	for s in slots:
-		if String(s.get("id", "")) == design_id:
-			return s
+	if design_id.is_empty():
+		return {}
+	if _slot_by_id.size() != slots.size():
+		_rebuild_slot_index()
+	if _slot_by_id.has(design_id):
+		var idx := int(_slot_by_id[design_id])
+		if idx >= 0 and idx < slots.size() and String(slots[idx].get("id", "")) == design_id:
+			return slots[idx]
+		_rebuild_slot_index()
+		if _slot_by_id.has(design_id):
+			return slots[int(_slot_by_id[design_id])]
 	return {}
 
 
@@ -118,67 +178,94 @@ func count_by_kind(kind: String) -> int:
 
 
 func save_slot(design_id: String, kind: String, design_name: String, pixels: PackedInt32Array) -> Dictionary:
-	## Saves or updates a 16x16 or 32x32 design slot. Return dict strips raw pixels (Opus §5 #8).
+	## Saves or updates a 16x16 or 32x32 design slot with monotonic collision-free IDs. Return dict strips raw pixels.
 	var k := "p32" if kind == "p32" else "s16"
 	var dim := 32 if k == "p32" else 16
 	var hex_s := _px_arr_to_hex(pixels, dim)
 	var clean_name := design_name.strip_edges().left(16)
 	if clean_name.is_empty():
 		clean_name = "自制图案"
-	for i in range(slots.size()):
-		if String(slots[i].get("id", "")) == design_id:
-			var old_k := String(slots[i].get("kind", "s16"))
-			if old_k != k:
-				var lim := MAX_P32_SLOTS if k == "p32" else MAX_S16_SLOTS
-				if count_by_kind(k) >= lim:
-					return {"ok": false, "reason": "slot_limit_reached"}
-			var rev := int(slots[i].get("rev", 1)) + 1
-			slots[i] = {"id": design_id, "kind": k, "name": clean_name, "px": hex_s, "rev": rev}
-			return {"ok": true, "id": design_id, "kind": k, "rev": rev}
+	var clean_id := design_id.strip_edges()
+	if not clean_id.is_empty():
+		if _slot_by_id.size() != slots.size():
+			_rebuild_slot_index()
+		if _slot_by_id.has(clean_id):
+			var i := int(_slot_by_id[clean_id])
+			if i >= 0 and i < slots.size() and String(slots[i].get("id", "")) == clean_id:
+				var old_k := String(slots[i].get("kind", "s16"))
+				if old_k != k:
+					var lim := MAX_P32_SLOTS if k == "p32" else MAX_S16_SLOTS
+					if count_by_kind(k) >= lim:
+						return {"ok": false, "reason": "slot_limit_reached"}
+				var rev := int(slots[i].get("rev", 1)) + 1
+				slots[i] = {"id": clean_id, "kind": k, "name": clean_name, "px": hex_s, "rev": rev}
+				_mark_dirty()
+				return {"ok": true, "id": clean_id, "kind": k, "rev": rev}
 	var lim_new := MAX_P32_SLOTS if k == "p32" else MAX_S16_SLOTS
 	if count_by_kind(k) >= lim_new:
 		return {"ok": false, "reason": "slot_limit_reached"}
-	var new_id := design_id.strip_edges()
+	var new_id := clean_id
 	if new_id.is_empty():
-		new_id = "des_%s_%d" % [k, slots.size() + 1]
+		if _slot_by_id.size() != slots.size():
+			_rebuild_slot_index()
+		new_id = "des_%s_%d" % [k, _next_design_seq]
+		_next_design_seq += 1
+		while _slot_by_id.has(new_id):
+			new_id = "des_%s_%d" % [k, _next_design_seq]
+			_next_design_seq += 1
 	slots.append({"id": new_id, "kind": k, "name": clean_name, "px": hex_s, "rev": 1})
+	_slot_by_id[new_id] = slots.size() - 1
+	_mark_dirty()
 	return {"ok": true, "id": new_id, "kind": k, "rev": 1}
 
 
 func delete_slot(design_id: String, closet: IsleClosetScript = null, tile_map: IsleTileMapScript = null) -> Dictionary:
 	## Deletes a design slot and cascades cleanup across `ground` tiles, CUSTOM path tiles AND `closet.worn_design`!
+	var clean_id := design_id.strip_edges()
 	var idx := -1
 	for i in range(slots.size()):
-		if String(slots[i].get("id", "")) == design_id:
+		if String(slots[i].get("id", "")) == clean_id:
 			idx = i
 			break
 	if idx < 0:
 		return {"ok": false, "reason": "not_found"}
-	slots.remove_at(idx)
-	var cleared_ground := 0
+	# Refuse deleting a slot painted on the main map while tile_map.write_fence is active (prevents orphaned CUSTOM tiles!)
+	var ground_keys_to_clear: Array[String] = []
 	for gk in ground.keys():
-		if String(ground[gk]) == design_id:
-			ground.erase(gk)
-			cleared_ground += 1
-			if tile_map != null and not tile_map.write_fence:
-				var parts := String(gk).split(",")
-				if parts.size() == 2:
-					var gcx := int(parts[0])
-					var gcz := int(parts[1])
-					if tile_map.in_bounds(gcx, gcz) and tile_map.get_path(gcx, gcz) == IsleTileMapScript.PathKind.CUSTOM:
-						tile_map.set_path(gcx, gcz, IsleTileMapScript.PathKind.NONE)
-	var cleared_closet := closet.clear_design_references(design_id) if closet != null else 0
-	return {"ok": true, "id": design_id, "removed_idx": idx, "cleared_ground": cleared_ground, "cleared_closet": cleared_closet}
+		if String(ground[gk]) == clean_id:
+			ground_keys_to_clear.append(String(gk))
+	if tile_map != null and tile_map.write_fence and not ground_keys_to_clear.is_empty():
+		return {"ok": false, "reason": "map_write_fenced"}
+	slots.remove_at(idx)
+	_rebuild_slot_index()
+	var cleared_ground := 0
+	for gk in ground_keys_to_clear:
+		ground.erase(gk)
+		cleared_ground += 1
+		if tile_map != null and not tile_map.write_fence:
+			var parts := gk.split(",")
+			if parts.size() == 2:
+				var gcx := int(parts[0])
+				var gcz := int(parts[1])
+				if tile_map.in_bounds(gcx, gcz) and tile_map.get_path(gcx, gcz) == IsleTileMapScript.PathKind.CUSTOM:
+					tile_map.set_path(gcx, gcz, IsleTileMapScript.PathKind.NONE)
+	var cleared_closet := closet.clear_design_references(clean_id) if closet != null else 0
+	_mark_dirty()
+	return {"ok": true, "id": clean_id, "removed_idx": idx, "cleared_ground": cleared_ground, "cleared_closet": cleared_closet}
 
 
 func apply_to_ground(tile_map: IsleTileMapScript, cx: int, cz: int, design_id: String) -> Dictionary:
 	## Places a custom design mat on grass/beach overlay WITHOUT touching `tile_map.path_arr` (Opus §5 #11)!
 	if tile_map == null:
 		return {"ok": false, "reason": "no_tile_map"}
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "map_write_fenced"}
 	if get_slot_by_id(design_id).is_empty():
 		return {"ok": false, "reason": "design_not_found"}
 	if not tile_map.in_bounds(cx, cz):
 		return {"ok": false, "reason": "out_of_bounds"}
+	if tile_map.is_boundary_ridge(cx, cz) or tile_map.is_gatehouse_cell(cx, cz):
+		return {"ok": false, "reason": "protected_cell"}
 	var g := tile_map.get_ground(cx, cz)
 	if g != IsleTileMapScript.Ground.GRASS and g != IsleTileMapScript.Ground.BEACH:
 		return {"ok": false, "reason": "invalid_ground"}
@@ -186,8 +273,11 @@ func apply_to_ground(tile_map: IsleTileMapScript, cx: int, cz: int, design_id: S
 		return {"ok": false, "reason": "path_occupied"}
 	if tile_map.is_bridge_cell(cx, cz) or not tile_map.get_ramp_at(cx, cz).is_empty():
 		return {"ok": false, "reason": "structure_occupied"}
+	if not tile_map.get_any_placement_at(cx, cz).is_empty():
+		return {"ok": false, "reason": "cell_occupied"}
 	var key := "%d,%d" % [cx, cz]
 	ground[key] = design_id
+	_mark_dirty()
 	return {"ok": true, "cell": [cx, cz], "design_id": design_id}
 
 
@@ -195,6 +285,7 @@ func erase_from_ground(cx: int, cz: int) -> bool:
 	var key := "%d,%d" % [cx, cz]
 	if ground.has(key):
 		ground.erase(key)
+		_mark_dirty()
 		return true
 	return false
 
@@ -215,6 +306,19 @@ func copy_to_island_flag(town_hall: IsleTownHallScript, design_id: String) -> Di
 	return town_hall.set_flag_pixels(px16)
 
 
+static func _ensure_palette_rgba_lut() -> PackedByteArray:
+	if _palette_rgba_lut.is_empty():
+		var pal := IsleTownHallScript.FLAG_PALETTE_HEX
+		_palette_rgba_lut.resize(pal.size() * 4)
+		for i in range(pal.size()):
+			var c := Color(pal[i])
+			_palette_rgba_lut[i * 4] = clampi(int(round(c.r * 255.0)), 0, 255)
+			_palette_rgba_lut[i * 4 + 1] = clampi(int(round(c.g * 255.0)), 0, 255)
+			_palette_rgba_lut[i * 4 + 2] = clampi(int(round(c.b * 255.0)), 0, 255)
+			_palette_rgba_lut[i * 4 + 3] = 255
+	return _palette_rgba_lut
+
+
 func build_texture_image(design_id: String) -> Image:
 	var sl := get_slot_by_id(design_id)
 	if sl.is_empty():
@@ -222,13 +326,19 @@ func build_texture_image(design_id: String) -> Image:
 	var k := String(sl.get("kind", "s16"))
 	var dim := 32 if k == "p32" else 16
 	var px := hex_to_px_arr(String(sl.get("px", "")), dim)
-	var pal := IsleTownHallScript.FLAG_PALETTE_HEX
-	var img := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
-	for y in range(dim):
-		for x in range(dim):
-			var ci := clampi(int(px[y * dim + x]), 0, pal.size() - 1)
-			img.set_pixel(x, y, Color(pal[ci]))
-	return img
+	var lut := _ensure_palette_rgba_lut()
+	var pal_max := (lut.size() / 4) - 1
+	var n := dim * dim
+	var rgba := PackedByteArray()
+	rgba.resize(n * 4)
+	for i in range(n):
+		var ci := clampi(int(px[i]), 0, pal_max) * 4
+		var dst := i * 4
+		rgba[dst] = lut[ci]
+		rgba[dst + 1] = lut[ci + 1]
+		rgba[dst + 2] = lut[ci + 2]
+		rgba[dst + 3] = lut[ci + 3]
+	return Image.create_from_data(dim, dim, false, Image.FORMAT_RGBA8, rgba)
 
 
 static func _make_preset_wheat() -> String:
@@ -298,7 +408,9 @@ static func _make_preset_star_moon() -> String:
 
 
 func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+	if not _dirty_validation and _validated_slots_size == slots.size() and _validated_ground_size == ground.size():
+		return _cached_validation_errs.duplicate()
+	var errs: Array[String] = _import_errors.duplicate()
 	var ids: Dictionary = {}
 	var n16 := 0
 	var n32 := 0
@@ -322,7 +434,11 @@ func validate_state() -> Array[String]:
 	for gk in ground.keys():
 		if not ids.has(String(ground[gk])):
 			errs.append("dangling_ground_ref_%s" % String(gk))
-	return errs
+	_cached_validation_errs = errs
+	_validated_slots_size = slots.size()
+	_validated_ground_size = ground.size()
+	_dirty_validation = false
+	return errs.duplicate()
 
 
 func to_dict() -> Dictionary:
@@ -332,6 +448,7 @@ func to_dict() -> Dictionary:
 	return {
 		"slots": sl_out,
 		"ground": ground.duplicate(true),
+		"next_design_seq": _next_design_seq,
 	}
 
 
@@ -339,24 +456,48 @@ func from_dict(d: Dictionary) -> void:
 	reset_fresh()
 	if d.is_empty():
 		return
+	var raw_seq: Variant = d.get("next_design_seq", 1)
+	if raw_seq is int:
+		_next_design_seq = maxi(1, int(raw_seq))
+	elif raw_seq is float and is_finite(float(raw_seq)) and float(raw_seq) == floor(float(raw_seq)):
+		_next_design_seq = maxi(1, int(raw_seq))
 	var sl_v: Variant = d.get("slots", [])
 	if sl_v is Array:
 		for sv in (sl_v as Array):
-			if sv is Dictionary:
-				var sd := sv as Dictionary
-				var k := "p32" if String(sd.get("kind", "s16")) == "p32" else "s16"
-				var px_s := String(sd.get("px", ""))
-				if is_valid_hex_px(px_s, k):
-					slots.append({
-						"id": String(sd.get("id", "")),
-						"kind": k,
-						"name": String(sd.get("name", "自制图案")),
-						"px": px_s.to_lower(),
-						"rev": maxi(1, int(sd.get("rev", 1))),
-					})
+			if not (sv is Dictionary):
+				_import_errors.append("bad_design_slot_entry")
+				continue
+			var sd := sv as Dictionary
+			var raw_k := String(sd.get("kind", "s16"))
+			if raw_k != "s16" and raw_k != "p32":
+				_import_errors.append("bad_design_kind")
+				continue
+			var px_s := String(sd.get("px", ""))
+			var sid := String(sd.get("id", ""))
+			if not is_valid_hex_px(px_s, raw_k):
+				_import_errors.append("bad_design_pixels_%s" % sid)
+				continue
+			slots.append({
+				"id": sid,
+				"kind": raw_k,
+				"name": String(sd.get("name", "自制图案")),
+				"px": px_s.to_lower(),
+				"rev": maxi(1, int(sd.get("rev", 1))),
+			})
+			_slot_by_id[sid] = slots.size() - 1
+			var parts := sid.split("_")
+			if parts.size() >= 3 and parts[0] == "des" and parts[parts.size() - 1].is_valid_int():
+				_next_design_seq = maxi(_next_design_seq, int(parts[parts.size() - 1]) + 1)
+	else:
+		_import_errors.append("invalid_design_slots_type")
 	var gr_v: Variant = d.get("ground", {})
 	if gr_v is Dictionary:
 		for gk in (gr_v as Dictionary).keys():
 			var did := String((gr_v as Dictionary)[gk])
-			if not get_slot_by_id(did).is_empty():
+			if _slot_by_id.has(did):
 				ground[String(gk)] = did
+			else:
+				_import_errors.append("dangling_ground_ref_%s" % String(gk))
+	else:
+		_import_errors.append("invalid_design_ground_type")
+	_mark_dirty()

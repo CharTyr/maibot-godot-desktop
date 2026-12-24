@@ -17,6 +17,21 @@ const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 
 const MAX_ACTIVE_BUGS: int = 4
 const MIN_BUG_SPACING_CELLS: float = 6.5
+const FULL_MOON_NOCTURNAL_MULT: float = 1.45
+
+# G7 Biome-Exclusive Bugs (4 Lake + 4 Island; enforced via biome_filter == "lake"|"island")
+const LAKE_EXCLUSIVE_BUG_IDS: Array[String] = [
+	"bug_lake_damselfly",
+	"bug_lotus_skipper",
+	"bug_reed_katydid",
+	"bug_mist_firefly",
+]
+const ISLAND_EXCLUSIVE_BUG_IDS: Array[String] = [
+	"bug_coral_tiger_beetle",
+	"bug_sea_breeze_swallowtail",
+	"bug_dune_cicada",
+	"bug_palm_weevil",
+]
 
 const BUG_QUIPS_ZH := {
 	"bug_common_butterfly": "抓到了纹白蝶！春风里最轻盈的小白手帕～",
@@ -49,11 +64,20 @@ const BUG_QUIPS_ZH := {
 	"bug_snail": "抓到了蜗牛！雨天才肯慢吞吞探出头来散步呢～",
 	"bug_pill_bug": "抓到了鼠妇！吓了一跳立刻滚成小圆球啦！",
 	"bug_tarantula": "抓到了狼蛛！！心跳加速，幸好一二三木头人稳住了！！",
+	"bug_lake_damselfly": "抓到了湖蓝豆娘！像一抹停在芦苇尖的晴空呢～",
+	"bug_lotus_skipper": "抓到了荷叶弄蝶！在莲叶间轻巧跃动真灵动！",
+	"bug_reed_katydid": "抓到了芦苇螽斯！湖畔晚风里的清脆提琴手～",
+	"bug_mist_firefly": "抓到了松雾萤火虫！雾气里拎着琥珀灯笼的小精灵！",
+	"bug_coral_tiger_beetle": "抓到了珊瑚虎甲！沙滩上飞奔也逃不过我的网！",
+	"bug_sea_breeze_swallowtail": "抓到了海风凤蝶！翅膀带着潮汐般柔美的蓝金纹！",
+	"bug_dune_cicada": "抓到了沙丘蝉！海滨椰影下最热情的夏日吟唱！",
+	"bug_palm_weevil": "抓到了棕榈象甲！紧抱椰树干差一点就藏过去啦！",
 }
 
 var active_bugs: Dictionary = {} # uid -> {uid, bug_id, habitat, cell, world_pos, flight_center, phase, ai_state, state_timer, chase_ttl, skittish, threat_cooldown, is_swarm, ethology, ...}
 var fleeing_bugs: Array[Dictionary] = [] # Visual-only fleeing bugs (non-catchable, smooth flight/hop escape before despawn!)
 var player_stung: bool = false
+var active_is_full_moon: bool = false # G8 nocturnal bug spawn weight boost (1.45x)
 var _spawn_seq: int = 0
 var _eth_seq: int = 0
 var _catch_seq: int = 0
@@ -63,7 +87,16 @@ func reset_runtime() -> void:
 	active_bugs.clear()
 	fleeing_bugs.clear()
 	player_stung = false
+	active_is_full_moon = false
 	_catch_seq = 0
+
+
+func set_full_moon(is_full_moon: bool) -> void:
+	active_is_full_moon = is_full_moon
+
+
+func set_environment_modifiers(env_sample: Dictionary) -> void:
+	active_is_full_moon = bool(env_sample.get("is_full_moon", false))
 
 
 static func _classify_ethology(bug_id: String, bdef: Dictionary) -> String:
@@ -73,21 +106,21 @@ static func _classify_ethology(bug_id: String, bdef: Dictionary) -> String:
 		return "tarantula"
 	if bug_id == "bug_wasp":
 		return "wasp"
-	if bug_id == "bug_firefly":
+	if bug_id == "bug_firefly" or "firefly" in bug_id or mk == "firefly":
 		return "firefly_drift"
-	if bug_id == "bug_honeybee":
+	if bug_id == "bug_honeybee" or mk == "bee":
 		return "bee_forage"
-	if mk == "dragonfly" or "dragonfly" in bug_id:
+	if mk == "dragonfly" or "dragonfly" in bug_id or "damselfly" in bug_id:
 		return "dragonfly_dart"
-	if bug_id in ["bug_cricket", "bug_bell_cricket"]:
+	if bug_id in ["bug_cricket", "bug_bell_cricket", "bug_reed_katydid"] or "katydid" in bug_id:
 		return "cricket_hop"
-	if bug_id in ["bug_snail", "bug_pill_bug", "bug_ladybug"]:
+	if bug_id in ["bug_snail", "bug_pill_bug", "bug_ladybug", "bug_coral_tiger_beetle"]:
 		return "crawler_slow"
 	if mk == "mantis" or "mantis" in bug_id:
 		return "mantis_ambush"
-	if hab in ["trees", "stumps"]:
+	if hab in ["trees", "stumps"] or "cicada" in bug_id or "weevil" in bug_id:
 		return "tree_perch"
-	if mk == "butterfly" or hab == "flying":
+	if mk == "butterfly" or hab == "flying" or "skipper" in bug_id or "swallowtail" in bug_id:
 		return "butterfly_flutter"
 	return "crawler_slow"
 
@@ -148,31 +181,62 @@ static func _classify_skittish(bug_id: String, bdef: Dictionary) -> int:
 	return 0
 
 
-static func biome_weight_for_bug(bdef: Dictionary, is_lake: bool) -> float:
+static func matches_biome_filter(bdef: Dictionary, is_lake: bool) -> bool:
+	## Strict G7 biome_filter gate ("lake" | "island") for the 8 biome-exclusive bugs.
+	var bf := String(bdef.get("biome_filter", "")).strip_edges().to_lower()
+	if bf.is_empty():
+		var bid := String(bdef.get("id", ""))
+		if bid in LAKE_EXCLUSIVE_BUG_IDS:
+			bf = "lake"
+		elif bid in ISLAND_EXCLUSIVE_BUG_IDS:
+			bf = "island"
+	if bf == "lake":
+		return is_lake
+	if bf == "island":
+		return not is_lake
+	return true
+
+
+static func is_nocturnal_bug(bdef: Dictionary) -> bool:
+	var hrs: Variant = bdef.get("hours", [0, 24])
+	if not (hrs is Array) or (hrs as Array).size() < 2:
+		return false
+	var h0 := int((hrs as Array)[0])
+	var h1 := int((hrs as Array)[1])
+	if h0 == 0 and h1 >= 24:
+		return false
+	return (h0 > h1) or (h0 >= 18)
+
+
+static func biome_weight_for_bug(bdef: Dictionary, is_lake: bool, is_full_moon: bool = false) -> float:
+	if not matches_biome_filter(bdef, is_lake):
+		return 0.0
 	var bid := String(bdef.get("id", ""))
 	var biome := String(bdef.get("biome", "both"))
+	var bf := String(bdef.get("biome_filter", "")).strip_edges().to_lower()
 	var price := maxf(120.0, float(bdef.get("price", 200)))
 	var rarity_w := clampf(1600.0 / price, 0.24, 5.2)
 	var biome_mult := 1.0
 	if is_lake:
-		if bid == "bug_firefly":
+		if bid == "bug_firefly" or bid == "bug_mist_firefly":
 			biome_mult = 3.2
 		elif bid == "bug_tarantula":
 			biome_mult = 0.28
-		elif biome == "lake":
+		elif bf == "lake" or biome == "lake":
 			biome_mult = 2.6
 		elif biome == "island":
 			biome_mult = 0.42
 		else:
 			biome_mult = 1.1
 	else:
-		if biome == "island":
+		if bf == "island" or biome == "island":
 			biome_mult = 2.35
 		elif biome == "lake":
 			biome_mult = 0.48
 		else:
 			biome_mult = 1.15
-	return rarity_w * biome_mult
+	var moon_mult := FULL_MOON_NOCTURNAL_MULT if (is_full_moon and is_nocturnal_bug(bdef)) else 1.0
+	return rarity_w * biome_mult * moon_mult
 
 
 static func get_eligible_bugs(db: IsleContentDBScript, habitat: String, hemisphere: String, month: int, hour: int, is_raining: bool, is_lake: bool = false) -> Array[Dictionary]:
@@ -183,6 +247,8 @@ static func get_eligible_bugs(db: IsleContentDBScript, habitat: String, hemisphe
 		var bd := b as Dictionary
 		# Wasps ONLY emerge when shaking a wasp tree, never randomly idle on bark!
 		if String(bd.get("id", "")) == "bug_wasp":
+			continue
+		if not matches_biome_filter(bd, is_lake):
 			continue
 		if not habitat.is_empty() and String(bd.get("habitat", "")) != habitat:
 			continue
@@ -204,7 +270,8 @@ func refresh_nearby_bugs(
 	hour: int,
 	is_raining: bool,
 	world_seed: int,
-	keep_cell: Vector2i = Vector2i(-1, -1)
+	keep_cell: Vector2i = Vector2i(-1, -1),
+	is_full_moon: bool = false
 ) -> void:
 	if tile_map == null or db == null:
 		return
@@ -233,10 +300,11 @@ func refresh_nearby_bugs(
 	if all_active.is_empty():
 		return
 
+	var eff_full_moon := is_full_moon or active_is_full_moon
 	var weights: Array[float] = []
 	var total_w := 0.0
 	for bd_w in all_active:
-		var w := biome_weight_for_bug(bd_w, is_lake)
+		var w := biome_weight_for_bug(bd_w, is_lake, eff_full_moon)
 		weights.append(w)
 		total_w += w
 
@@ -286,22 +354,27 @@ func spawn_bug_at(bug_id: String, cell: Vector2i, tile_map: IsleTileMapScript, d
 	else:
 		wp.y += 0.12
 	var eth := _classify_ethology(bug_id, bdef)
-	# For fluttering butterflies, locate a nearby flower blossom so they periodically land & sip nectar!
+	# G9 Pollinators: butterflies & bees locate a nearby flower blossom so perching returns a candidate pollination cell!
 	var perch_pos := Vector3.INF
-	if eth == "butterfly_flutter":
+	var perch_cell := Vector2i(-1, -1)
+	if eth == "butterfly_flutter" or eth == "bee_forage":
 		if hab == "flowers":
 			perch_pos = Vector3(wp.x, tile_map.world_surface_y(wp.x, wp.z) + 0.38, wp.z)
+			perch_cell = cell
 		else:
 			var best_fd := 4.8
 			for pv in tile_map.placements.values():
 				var pd := pv as Dictionary
 				if String(pd.get("kind", "")) != "flower":
 					continue
-				var fwp := tile_map.cell_center_world(int(pd.get("cx", 0)), int(pd.get("cz", 0)))
+				var fcx := int(pd.get("cx", 0))
+				var fcz := int(pd.get("cz", 0))
+				var fwp := tile_map.cell_center_world(fcx, fcz)
 				var fd := Vector2(fwp.x - wp.x, fwp.z - wp.z).length()
 				if fd < best_fd:
 					best_fd = fd
 					perch_pos = Vector3(fwp.x, tile_map.world_surface_y(fwp.x, fwp.z) + 0.38, fwp.z)
+					perch_cell = Vector2i(fcx, fcz)
 	var rec := {
 		"uid": uid,
 		"bug_id": bug_id,
@@ -311,6 +384,8 @@ func spawn_bug_at(bug_id: String, cell: Vector2i, tile_map: IsleTileMapScript, d
 		"world_pos": wp,
 		"flight_center": wp,
 		"perch_pos": perch_pos,
+		"perch_cell": perch_cell,
+		"pollination_emitted": false,
 		"wp_target": wp,
 		"hop_start": wp,
 		"hop_t": 0.0,
@@ -386,6 +461,7 @@ func tick_bugs(
 	tile_map: IsleTileMapScript = null
 ) -> Dictionary:
 	var events: Array[Dictionary] = []
+	var pollinated_cells: Array[Vector2i] = []
 	var remove_uids: Array[String] = []
 	var has_live_player := (delta > 0.0 and player_world_pos.is_finite())
 
@@ -563,13 +639,23 @@ func tick_bugs(
 
 		if eth == "butterfly_flutter":
 			var ppos: Vector3 = rec.get("perch_pos", Vector3.INF) as Vector3
+			var pcell: Vector2i = rec.get("perch_cell", Vector2i(-1, -1)) as Vector2i
+			if pcell.x < 0 and ppos.is_finite():
+				pcell = IsleTileMapScript.world_to_cell(ppos.x, ppos.z)
+				rec["perch_cell"] = pcell
 			var is_glider := bid in ["bug_paper_kite", "bug_queen_alexandra"]
-			var is_brisk := bid in ["bug_emperor_butterfly", "bug_tiger_butterfly"]
+			var is_brisk := bid in ["bug_emperor_butterfly", "bug_tiger_butterfly", "bug_sea_breeze_swallowtail"]
 			var spd_m := 0.68 if is_glider else (1.24 if is_brisk else 1.0)
 			if ai == "perch_flower" and ppos.is_finite():
 				wp = wp.lerp(ppos, clampf(dt_eff * 3.8, 0.0, 1.0))
+				if not bool(rec.get("pollination_emitted", false)) and pcell.x >= 0:
+					rec["pollination_emitted"] = true
+					if not pollinated_cells.has(pcell):
+						pollinated_cells.append(pcell)
+					events.append({"kind": "pollinate_flower", "uid": uid, "bug_id": bid, "cell": pcell})
 				if bt <= 0.0:
 					rec["ai_state"] = "idle"
+					rec["pollination_emitted"] = false
 					ai = "idle"
 					_eth_seq += 1
 					rec["behavior_timer"] = 4.8 + _eth_hash(_eth_seq * 29 + int(ph * 50.0)) * 4.5
@@ -589,9 +675,15 @@ func tick_bugs(
 				wp = wp.lerp(target_p, clampf(dt_eff * (2.6 * spd_m), 0.0, 1.0))
 				if bt <= 0.0 and ppos.is_finite():
 					rec["ai_state"] = "perch_flower"
+					rec["pollination_emitted"] = false
 					ai = "perch_flower"
 					_eth_seq += 1
 					rec["behavior_timer"] = 2.4 + _eth_hash(_eth_seq * 41 + int(ph * 50.0)) * 2.0
+					if pcell.x >= 0:
+						rec["pollination_emitted"] = true
+						if not pollinated_cells.has(pcell):
+							pollinated_cells.append(pcell)
+						events.append({"kind": "pollinate_flower", "uid": uid, "bug_id": bid, "cell": pcell})
 				else:
 					rec["behavior_timer"] = bt
 			rec["world_pos"] = wp
@@ -636,15 +728,49 @@ func tick_bugs(
 			rec["world_pos"] = wp
 
 		elif eth == "bee_forage":
-			# Tight figure-8 lemniscate foraging over flowers with periodic brief nectar dips!
-			var u_b := time_sec * 1.85 + ph
-			var dip := pow(maxf(0.0, sin(u_b * 0.42)), 6.0)
-			var target_b := fc + Vector3(
-				sin(u_b) * 0.62 * (1.0 - dip * 0.72),
-				0.24 - dip * 0.26 + sin(u_b * 3.4) * 0.07,
-				sin(u_b * 2.0) * 0.34 * (1.0 - dip * 0.72)
-			)
-			wp = wp.lerp(target_b, clampf(dt_eff * 5.2, 0.0, 1.0))
+			# Tight figure-8 lemniscate foraging over flowers with periodic perch_flower nectar stops (G9 pollination!)
+			var ppos_b: Vector3 = rec.get("perch_pos", Vector3.INF) as Vector3
+			var pcell_b: Vector2i = rec.get("perch_cell", Vector2i(-1, -1)) as Vector2i
+			if pcell_b.x < 0 and ppos_b.is_finite():
+				pcell_b = IsleTileMapScript.world_to_cell(ppos_b.x, ppos_b.z)
+				rec["perch_cell"] = pcell_b
+			if ai == "perch_flower" and ppos_b.is_finite():
+				wp = wp.lerp(ppos_b, clampf(dt_eff * 5.2, 0.0, 1.0))
+				if not bool(rec.get("pollination_emitted", false)) and pcell_b.x >= 0:
+					rec["pollination_emitted"] = true
+					if not pollinated_cells.has(pcell_b):
+						pollinated_cells.append(pcell_b)
+					events.append({"kind": "pollinate_flower", "uid": uid, "bug_id": bid, "cell": pcell_b})
+				if bt <= 0.0:
+					rec["ai_state"] = "idle"
+					rec["pollination_emitted"] = false
+					ai = "idle"
+					_eth_seq += 1
+					rec["behavior_timer"] = 3.2 + _eth_hash(_eth_seq * 31 + int(ph * 50.0)) * 2.8
+				else:
+					rec["behavior_timer"] = bt
+			else:
+				var u_b := time_sec * 1.85 + ph
+				var dip := pow(maxf(0.0, sin(u_b * 0.42)), 6.0)
+				var target_b := fc + Vector3(
+					sin(u_b) * 0.62 * (1.0 - dip * 0.72),
+					0.24 - dip * 0.26 + sin(u_b * 3.4) * 0.07,
+					sin(u_b * 2.0) * 0.34 * (1.0 - dip * 0.72)
+				)
+				wp = wp.lerp(target_b, clampf(dt_eff * 5.2, 0.0, 1.0))
+				if bt <= 0.0 and ppos_b.is_finite():
+					rec["ai_state"] = "perch_flower"
+					rec["pollination_emitted"] = false
+					ai = "perch_flower"
+					_eth_seq += 1
+					rec["behavior_timer"] = 1.6 + _eth_hash(_eth_seq * 37 + int(ph * 50.0)) * 1.4
+					if pcell_b.x >= 0:
+						rec["pollination_emitted"] = true
+						if not pollinated_cells.has(pcell_b):
+							pollinated_cells.append(pcell_b)
+						events.append({"kind": "pollinate_flower", "uid": uid, "bug_id": bid, "cell": pcell_b})
+				else:
+					rec["behavior_timer"] = bt
 			rec["world_pos"] = wp
 
 		elif eth == "firefly_drift":
@@ -755,7 +881,27 @@ func tick_bugs(
 
 	for ru in remove_uids:
 		active_bugs.erase(ru)
-	return {"events": events}
+	return {"events": events, "pollinated_cells": pollinated_cells}
+
+
+func get_perched_pollination_cells() -> Array[Vector2i]:
+	## Returns candidate flower cells where a live butterfly or bee is currently in `perch_flower`.
+	var out: Array[Vector2i] = []
+	for bv in active_bugs.values():
+		var rec := bv as Dictionary
+		if String(rec.get("ai_state", "")) != "perch_flower":
+			continue
+		var eth := String(rec.get("ethology", ""))
+		if eth != "butterfly_flutter" and eth != "bee_forage":
+			continue
+		var pcell: Vector2i = rec.get("perch_cell", Vector2i(-1, -1)) as Vector2i
+		if pcell.x < 0:
+			var ppos: Vector3 = rec.get("perch_pos", Vector3.INF) as Vector3
+			if ppos.is_finite():
+				pcell = IsleTileMapScript.world_to_cell(ppos.x, ppos.z)
+		if pcell.x >= 0 and not out.has(pcell):
+			out.append(pcell)
+	return out
 
 
 func use_medicine(slot_idx: int, pockets: IslePocketsScript) -> Dictionary:

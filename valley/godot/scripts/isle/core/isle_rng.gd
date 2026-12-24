@@ -54,14 +54,16 @@ static func pick_weighted(rng: RandomNumberGenerator, entries: Array, weight_key
 		return entries[0]
 	var roll: float = rng.randf() * total
 	var acc: float = 0.0
+	var last_positive: Variant = null
 	for e in entries:
 		var w: float = float((e as Dictionary).get(weight_key, 1.0)) if (e is Dictionary) else 1.0
 		if w <= 0.0:
 			continue
+		last_positive = e
 		acc += w
 		if roll <= acc:
 			return e
-	return entries[entries.size() - 1]
+	return last_positive if last_positive != null else entries[0]
 
 
 static func shuffle_deterministic(rng: RandomNumberGenerator, arr: Array) -> Array:

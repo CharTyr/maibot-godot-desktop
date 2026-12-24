@@ -16,8 +16,11 @@ const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 signal closed()
 signal photo_deleted(photo_path: String)
 signal photo_exported(export_path: String, ok: bool)
+signal photo_frame_requested(frame_item: Dictionary)
 
 const DEFAULT_PHOTOS_DIR := "user://isles/photos"
+const FRAME_ITEM_TABLETOP := "furn_keepsake_photo_frame"
+const FRAME_ITEM_WALL := "furn_keepsake_wall_frame"
 const MAX_TEX_CACHE: int = 16
 const CARD_TILTS_DEG: Array[float] = [-1.8, 1.5, -1.2, 1.7, -1.5, 1.3]
 const PIN_COLORS: Array[Color] = [
@@ -101,10 +104,12 @@ var _page_next_rect: Rect2 = Rect2()
 # Lightbox hitboxes
 var _lb_frame_rect: Rect2 = Rect2()
 var _lb_prev_rect: Rect2 = Rect2()
+var _lb_frame_btn_rect: Rect2 = Rect2()
 var _lb_export_rect: Rect2 = Rect2()
 var _lb_del_rect: Rect2 = Rect2()
 var _lb_back_rect: Rect2 = Rect2()
 var _lb_next_rect: Rect2 = Rect2()
+var _frame_as_wall: bool = false
 
 
 func _get_photo_shader_material() -> ShaderMaterial:
@@ -312,6 +317,13 @@ static func _parse_photo_meta(full_path: String, fn: String = "") -> Dictionary:
 	var island_name := ""
 	var pixel_w := 0
 	var pixel_h := 0
+	var schema_ver := "mai_valley_photo_v1"
+	var subjects: Array[String] = []
+	var is_duo_shot := false
+	var site := ""
+	var room := ""
+	var weather := ""
+	var filter_id := "natural"
 
 	var sidecar_path := full_path.get_basename() + ".json"
 	if FileAccess.file_exists(sidecar_path):
@@ -321,6 +333,9 @@ static func _parse_photo_meta(full_path: String, fn: String = "") -> Dictionary:
 			sf.close()
 			if parsed is Dictionary:
 				var sd := parsed as Dictionary
+				var side_schema := String(sd.get("schema", "")).strip_edges()
+				if not side_schema.is_empty():
+					schema_ver = side_schema
 				var side_unix := int(sd.get("unix_utc", 0))
 				if unix_ts <= 0 and side_unix > 0:
 					unix_ts = side_unix
@@ -341,10 +356,25 @@ static func _parse_photo_meta(full_path: String, fn: String = "") -> Dictionary:
 				island_name = String(sd.get("island_name", "")).strip_edges()
 				pixel_w = int(sd.get("pixel_w", 0))
 				pixel_h = int(sd.get("pixel_h", 0))
+				var raw_subj: Variant = sd.get("subjects", [])
+				if raw_subj is Array:
+					for sv in (raw_subj as Array):
+						var s_id := String(sv).strip_edges()
+						if not s_id.is_empty() and not subjects.has(s_id):
+							subjects.append(s_id)
+				is_duo_shot = bool(sd.get("is_duo_shot", false))
+				site = String(sd.get("site", "")).strip_edges()
+				room = String(sd.get("room", "")).strip_edges()
+				weather = String(sd.get("weather", "")).strip_edges()
+				var flt := String(sd.get("filter_id", "")).strip_edges()
+				if not flt.is_empty():
+					filter_id = flt
 
 	return {
 		"path": full_path,
 		"filename": use_fn,
+		"photo_file": "%s/%s" % [DEFAULT_PHOTOS_DIR, use_fn],
+		"schema": schema_ver,
 		"unix_ts": unix_ts,
 		"usec": usec,
 		"pixel_w": pixel_w,
@@ -355,6 +385,12 @@ static func _parse_photo_meta(full_path: String, fn: String = "") -> Dictionary:
 		"date_short": "%02d/%02d %s" % [mo, dy, local_hm],
 		"date_full": "%s · %s" % [local_date, local_hm],
 		"stamp_code": "%02d.%02d" % [mo, dy],
+		"subjects": subjects,
+		"is_duo_shot": is_duo_shot,
+		"site": site,
+		"room": room,
+		"weather": weather,
+		"filter_id": filter_id,
 	}
 
 
@@ -621,6 +657,55 @@ func _request_export_selected_photo() -> void:
 	photo_exported.emit(String(res_fb.get("path", "")), ok_fb)
 
 
+func set_frame_style_wall(wall_mount: bool) -> void:
+	_frame_as_wall = wall_mount
+
+
+static func build_keepsake_frame_item(photo_meta: Dictionary, wall_mount: bool = false) -> Dictionary:
+	## Creates a 0G keepsake frame item descriptor (furn_keepsake_photo_frame or furn_keepsake_wall_frame, NO "unsellable").
+	var fn := String(photo_meta.get("filename", "")).strip_edges()
+	var pfile := String(photo_meta.get("photo_file", "")).strip_edges()
+	if pfile.is_empty() and not fn.is_empty():
+		pfile = "%s/%s" % [DEFAULT_PHOTOS_DIR, fn]
+	var compact_meta := {
+		"schema": String(photo_meta.get("schema", "mai_valley_photo_v2")),
+		"local_date": String(photo_meta.get("local_date", "")),
+		"local_hm": String(photo_meta.get("local_hm", "")),
+		"island_name": String(photo_meta.get("island_name", "")),
+		"subjects": (photo_meta.get("subjects", []) as Array).duplicate(true) if (photo_meta.get("subjects") is Array) else [],
+		"is_duo_shot": bool(photo_meta.get("is_duo_shot", false)),
+		"site": String(photo_meta.get("site", "")),
+		"room": String(photo_meta.get("room", "")),
+		"weather": String(photo_meta.get("weather", "")),
+	}
+	return {
+		"item_id": FRAME_ITEM_WALL if wall_mount else FRAME_ITEM_TABLETOP,
+		"qty": 1,
+		"price_g": 0,
+		"variant": "",
+		"meta": {
+			"photo_file": pfile,
+			"photo_meta": compact_meta,
+			"keepsake": true,
+		},
+	}
+
+
+func request_frame_selected_photo(wall_mount: Variant = null) -> Dictionary:
+	## Lightbox "装裱" action: creates furn_keepsake_photo_frame (tabletop) or furn_keepsake_wall_frame (wall) at 0G.
+	if _selected_idx < 0 or _selected_idx >= _photos.size():
+		return {"ok": false, "reason": "no_photo_selected"}
+	var use_wall: bool = bool(wall_mount) if (wall_mount is bool) else _frame_as_wall
+	var frame_item := build_keepsake_frame_item(_photos[_selected_idx], use_wall)
+	if not photos_dir_override.strip_edges().is_empty():
+		var p_override := String(_photos[_selected_idx].get("path", ""))
+		if not p_override.is_empty():
+			(frame_item["meta"] as Dictionary)["photo_file"] = p_override
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	photo_frame_requested.emit(frame_item)
+	return {"ok": true, "frame_item": frame_item}
+
+
 func _delete_selected_photo() -> void:
 	if _selected_idx < 0 or _selected_idx >= _photos.size():
 		return
@@ -666,9 +751,9 @@ func get_layout_audit() -> Dictionary:
 	var rects: Array[Rect2] = [_panel_rect, _close_rect, _count_pill_rect, _cork_rect]
 	var interactive: Array[Rect2] = [_close_rect]
 	if _selected_idx >= 0 and _selected_idx < _photos.size():
-		for lr in [_lb_frame_rect, _lb_prev_rect, _lb_export_rect, _lb_del_rect, _lb_back_rect, _lb_next_rect]:
+		for lr in [_lb_frame_rect, _lb_prev_rect, _lb_frame_btn_rect, _lb_export_rect, _lb_del_rect, _lb_back_rect, _lb_next_rect]:
 			rects.append(lr)
-		for lbi in [_lb_prev_rect, _lb_export_rect, _lb_del_rect, _lb_back_rect, _lb_next_rect]:
+		for lbi in [_lb_prev_rect, _lb_frame_btn_rect, _lb_export_rect, _lb_del_rect, _lb_back_rect, _lb_next_rect]:
 			interactive.append(lbi)
 	else:
 		for ce in _card_entries:
@@ -809,13 +894,15 @@ func _compute_layout() -> void:
 	var lb_btn_h := 26.0 if not is_large else 34.0
 	var lb_btn_y := roundf(_cork_rect.end.y - lb_btn_h - (8.0 if not is_large else 12.0))
 	var lb_gap := 6.0 if not is_large else 10.0
-	var w_nav := 30.0 if not is_large else 42.0
-	var w_exp := 68.0 if not is_large else 88.0
-	var w_del := (86.0 if _confirm_delete else 68.0) if not is_large else (112.0 if _confirm_delete else 88.0)
-	var w_back := 64.0 if not is_large else 88.0
-	var tot_lb_w := w_nav * 2.0 + w_exp + w_del + w_back + lb_gap * 4.0
+	var w_nav := 28.0 if not is_large else 42.0
+	var w_frame := 64.0 if not is_large else 86.0
+	var w_exp := 64.0 if not is_large else 86.0
+	var w_del := (84.0 if _confirm_delete else 64.0) if not is_large else (112.0 if _confirm_delete else 86.0)
+	var w_back := 60.0 if not is_large else 86.0
+	var tot_lb_w := w_nav * 2.0 + w_frame + w_exp + w_del + w_back + lb_gap * 5.0
 	var lx := roundf(_cork_rect.position.x + (_cork_rect.size.x - tot_lb_w) * 0.5)
 	_lb_prev_rect = Rect2(lx, lb_btn_y, w_nav, lb_btn_h); lx += w_nav + lb_gap
+	_lb_frame_btn_rect = Rect2(lx, lb_btn_y, w_frame, lb_btn_h); lx += w_frame + lb_gap
 	_lb_export_rect = Rect2(lx, lb_btn_y, w_exp, lb_btn_h); lx += w_exp + lb_gap
 	_lb_del_rect = Rect2(lx, lb_btn_y, w_del, lb_btn_h); lx += w_del + lb_gap
 	_lb_back_rect = Rect2(lx, lb_btn_y, w_back, lb_btn_h); lx += w_back + lb_gap
@@ -851,6 +938,7 @@ func _hit_test_tag(mp: Vector2) -> String:
 		return "close"
 	if _selected_idx >= 0 and _selected_idx < _photos.size():
 		if _lb_prev_rect.has_point(mp): return "lb_prev"
+		if _lb_frame_btn_rect.has_point(mp): return "lb_frame"
 		if _lb_export_rect.has_point(mp): return "lb_export"
 		if _lb_del_rect.has_point(mp): return "lb_del"
 		if _lb_back_rect.has_point(mp): return "lb_back"
@@ -906,6 +994,15 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if _selected_idx >= 0 and _selected_idx < _photos.size() and _lb_frame_btn_rect.has_point(mb.position):
+				if _confirm_delete:
+					_confirm_delete = false
+					_layout_dirty = true
+					_compute_layout()
+				request_frame_selected_photo(true)
+				_request_redraw()
+				accept_event()
+				return
 			if _selected_idx >= 0:
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				_set_selected_idx(-1)
@@ -931,6 +1028,14 @@ func _gui_input(event: InputEvent) -> void:
 				if _selected_idx + 1 < _photos.size():
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					_set_selected_idx(_selected_idx + 1)
+				accept_event(); return
+			if _lb_frame_btn_rect.has_point(mp):
+				if _confirm_delete:
+					_confirm_delete = false
+					_layout_dirty = true
+					_compute_layout()
+				request_frame_selected_photo()
+				_request_redraw()
 				accept_event(); return
 			if _lb_export_rect.has_point(mp):
 				if _confirm_delete:
@@ -1190,6 +1295,7 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(_lb_frame_rect.position.x + 10.0, lb_chin_y), M.fit_text_px(cap_txt, _lb_frame_rect.size.x - 20.0, 12), HORIZONTAL_ALIGNMENT_CENTER, _lb_frame_rect.size.x - 20.0, 12, M.COL_INK_DEEP)
 
 		M.draw_icon_keycap(self, _lb_prev_rect, "chevron_left", "", "normal" if _selected_idx > 0 else "locked", _pressed_tag == "lb_prev", _hover_tag == "lb_prev")
+		M.draw_icon_keycap(self, _lb_frame_btn_rect, "camera_album", "装裱", "coral" if not _confirm_delete else "normal", _pressed_tag == "lb_frame", _hover_tag == "lb_frame")
 		M.draw_icon_keycap(self, _lb_export_rect, "save", "导出", "mint", _pressed_tag == "lb_export", _hover_tag == "lb_export")
 		M.draw_icon_keycap(self, _lb_del_rect, "trash", "确认删除" if _confirm_delete else "删除", "coral" if _confirm_delete else "danger", _pressed_tag == "lb_del", _hover_tag == "lb_del")
 		M.draw_icon_keycap(self, _lb_back_rect, "undo", "返回", "normal", _pressed_tag == "lb_back", _hover_tag == "lb_back")

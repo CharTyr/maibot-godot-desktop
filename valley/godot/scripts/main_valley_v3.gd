@@ -96,6 +96,9 @@ var solar_hour: float = 10.5
 var _free_cam_zoom_factor: float = 1.0
 var performance_tier: String = "quality" # "quality" | "turbo"
 var _unfocused_fps_throttled: bool = false
+var desktop_pet_mode_active: bool = false
+var _desktop_pet_saved_win_size: Vector2 = Vector2(1320.0, 828.0)
+var _desktop_pet_saved_subvp_mode: int = SubViewport.UPDATE_ALWAYS
 var _turbo_last_sig: int = -1
 var _turbo_ambient_accum: float = 0.0
 var _turbo_force_frames: int = 2
@@ -606,6 +609,8 @@ func _notice(message: String, reason: String) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_IN or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		ValleyPocketUiTheme.set_background_companion_mode(false)
+		if desktop_pet_mode_active:
+			return
 		if _unfocused_fps_throttled:
 			_unfocused_fps_throttled = false
 			Engine.max_fps = 0
@@ -614,7 +619,7 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		if DisplayServer.get_name() != "headless":
 			ValleyPocketUiTheme.set_background_companion_mode(true)
-			if not _unfocused_fps_throttled:
+			if not desktop_pet_mode_active and not _unfocused_fps_throttled:
 				_unfocused_fps_throttled = true
 				Engine.max_fps = 18
 		return
@@ -684,12 +689,35 @@ func _sync_root_content_scale() -> void:
 
 
 func _get_active_window_size() -> Vector2:
+	if desktop_pet_mode_active and _desktop_pet_saved_win_size.x > 64.0 and _desktop_pet_saved_win_size.y > 64.0:
+		return _desktop_pet_saved_win_size
 	if get_tree() != null and get_tree().root != null:
 		var rs: Vector2i = get_tree().root.size
 		if rs.x > 64 and rs.y > 64:
 			var int_scale: int = _get_root_int_scale()
 			return Vector2(float(rs.x) / float(int_scale), float(rs.y) / float(int_scale))
 	return get_viewport_rect().size
+
+
+func set_desktop_pet_mode(active: bool) -> void:
+	if desktop_pet_mode_active == active:
+		return
+	if active:
+		_desktop_pet_saved_win_size = _get_active_window_size()
+		if sub_viewport != null:
+			_desktop_pet_saved_subvp_mode = sub_viewport.render_target_update_mode
+			sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		if upscaler_rect != null:
+			upscaler_rect.visible = false
+		desktop_pet_mode_active = true
+	else:
+		desktop_pet_mode_active = false
+		if upscaler_rect != null:
+			upscaler_rect.visible = true
+		if sub_viewport != null:
+			sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE if performance_tier == "turbo" else _desktop_pet_saved_subvp_mode
+		sync_viewport_aspect()
+		request_3d_frame(3)
 
 
 func get_base_pixel_scale(win_sz: Vector2 = Vector2.ZERO) -> int:
@@ -728,6 +756,8 @@ func set_pixel_scale(next_scale: int, clear_override: bool = false) -> void:
 
 
 func request_3d_frame(count: int = 2) -> void:
+	if desktop_pet_mode_active:
+		return
 	_turbo_force_frames = maxi(_turbo_force_frames, count)
 	if sub_viewport != null and performance_tier == "turbo":
 		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
@@ -801,7 +831,7 @@ func effective_ortho_size(zoom_factor: float = cam_zoom_scale) -> float:
 
 
 func sync_viewport_aspect() -> void:
-	if sub_viewport == null:
+	if sub_viewport == null or desktop_pet_mode_active:
 		return
 	var root_win := get_tree().root.size if (get_tree() != null and get_tree().root != null) else Vector2i.ZERO
 	if DisplayServer.get_name() == "headless" and root_win.x <= 64 and root_win.y <= 64:
@@ -1369,6 +1399,8 @@ func set_meadow_mouse_world_pos(world_xz: Vector2) -> void:
 
 
 func _process(delta: float) -> void:
+	if desktop_pet_mode_active:
+		return
 	if performance_tier == "turbo" and sub_viewport != null:
 		_turbo_ambient_accum += delta
 		var cur_sig: int = _compute_turbo_scene_sig()

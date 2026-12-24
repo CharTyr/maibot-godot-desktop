@@ -190,6 +190,21 @@ func get_panel_rect() -> Rect2:
 	return _bar_rect
 
 
+func get_obstacle_rects() -> Array[Rect2]:
+	var out: Array[Rect2] = []
+	if not is_active or not visible:
+		return out
+	_compute_layout()
+	if _bar_rect.has_area():
+		out.append(_bar_rect)
+	if _swatch_open and _swatch_pop_rect.has_area():
+		out.append(_swatch_pop_rect)
+		if not _hover_swatch_name.is_empty():
+			var tw_t := roundf(M.measure_text_px(_hover_swatch_name, 12) + 22.0)
+			out.append(Rect2(roundf(_swatch_pop_rect.position.x + (_swatch_pop_rect.size.x - tw_t) * 0.5), _swatch_pop_rect.position.y - 24.0, tw_t, 20.0))
+	return out
+
+
 func get_button_rect(btn_id: String) -> Rect2:
 	_compute_layout()
 	match btn_id:

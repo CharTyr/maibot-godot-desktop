@@ -174,8 +174,13 @@ var recent_perceptions: Array[Dictionary] = []
 var prop_socket: Node3D
 var equipped_prop_id: String = ""
 var held_item_id: String = ""
+var equipped_prop_paint_ramp: String = ""
 var equipped_prop_node: Node3D = null
 var prop_hand_side: int = 1
+var appearance_revision: int = 0
+var fishing_trophy_prop_id: String = ""
+var _mirrored_appearance_rev: int = -1
+var _mirrored_trophy_prop_id: String = ""
 
 # --- r18: 多航点 3D 寻路状态 ---
 var active_nav_waypoints: Array[Vector3] = []
@@ -378,6 +383,7 @@ func apply_character_record(rec: Dictionary, refresh_visuals_now: bool = true) -
 		voxel_rig.apply_book(voxel_book)
 	_rig_dirty = true
 	_rig_pose_synced_once = false
+	appearance_revision += 1
 
 	if refresh_visuals_now and sprite_mi != null:
 		if not _is_2d_sprite_hidden():
@@ -672,6 +678,20 @@ func is_seated_or_seating() -> bool:
 	return state == State.SITTING or state == State.HOPPING_TO_SEAT
 
 
+func get_pick_aabb() -> AABB:
+	## Accurate 3D click volume matching visual body in both standing and seated/napping poses.
+	## When seated, extends down to dangling feet/legs and slightly forward along seat_facing_deg
+	## so clicking the seated resident's head, torso, or legs reliably hits the actor before the bench.
+	var p := current_anchor_pos
+	if is_seated_or_seating() or active_activity_posture == "napping":
+		var rad := deg_to_rad(seat_facing_deg)
+		var fwd := Vector3(sin(rad), 0.0, cos(rad)) * 0.22
+		var cx := p.x + fwd.x
+		var cz := p.z + fwd.z
+		return AABB(Vector3(cx - 0.72, p.y - 0.72, cz - 0.68), Vector3(1.44, 2.54, 1.36))
+	return AABB(Vector3(p.x - 0.78, p.y, p.z - 0.62), Vector3(1.56, 2.75, 1.24))
+
+
 func get_state_name() -> String:
 	match state:
 		State.STANDING:
@@ -863,6 +883,7 @@ func _clear_fishing_trophy() -> void:
 		_fishing_trophy_node.queue_free()
 	_fishing_trophy_node = null
 	_fishing_trophy_timer = 0.0
+	fishing_trophy_prop_id = ""
 
 
 func _spawn_fishing_trophy(extra: Dictionary) -> void:
@@ -901,6 +922,7 @@ func _spawn_fishing_trophy(extra: Dictionary) -> void:
 		add_child(built)
 		_fishing_trophy_node = built
 		_fishing_trophy_timer = 1.25
+		fishing_trophy_prop_id = trophy_prop
 
 
 func _face_fishing_water_stance(water_pos: Vector3, hold_sec: float = 14.0) -> void:
@@ -1635,6 +1657,7 @@ func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_over
 	prop_hand_side = target_hand_side
 	equipped_prop_id = clean_id
 	held_item_id = ""
+	equipped_prop_paint_ramp = paint_ramp
 	equipped_prop_node = built_node
 	set_meta("auto_rain_umbrella", false)
 	set_meta("auto_activity_prop", false)
@@ -1663,6 +1686,7 @@ func unequip_handheld_prop(emit_ev: bool = true) -> void:
 	var had_prop: bool = not equipped_prop_id.is_empty() or not held_item_id.is_empty()
 	equipped_prop_id = ""
 	held_item_id = ""
+	equipped_prop_paint_ramp = ""
 	set_meta("auto_rain_umbrella", false)
 	set_meta("auto_activity_prop", false)
 	if is_instance_valid(prop_socket):
@@ -3699,3 +3723,294 @@ func _sync_voxel_tool_attachment(stride_bob: float = 0.0) -> void:
 		voxel_rig.get_swim_waterline_world_y(),
 		voxel_rig.get_swim_submerge_mix()
 	)
+
+
+static func _disable_shadows_recursive(node: Node) -> void:
+	if node is GeometryInstance3D:
+		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for ch in node.get_children():
+		_disable_shadows_recursive(ch)
+
+
+func configure_as_desktop_pet_mirror(p_cam_pitch_deg: float = -12.0, p_pixel_perfect: bool = true) -> void:
+	## Turns this actor instance into a pure read-only visual mirror for Desktop Pet Mode:
+	## zero simulation ticks, zero footsteps, zero physics picking, zero ground shadow, zero occlusion ghost.
+	_ensure_scene_nodes_built()
+	set_process(false)
+	set_physics_process(false)
+	cam_pitch_deg = p_cam_pitch_deg
+	cam_yaw_deg = 0.0
+	if shadow_mi != null:
+		shadow_mi.layers = 0
+		shadow_mi.visible = false
+	if selection_ring_mi != null:
+		selection_ring_mi.visible = false
+	if bubble_mi != null:
+		bubble_mi.visible = false
+	if pick_body != null:
+		pick_body.collision_layer = 0
+		pick_body.collision_mask = 0
+	set_occlusion_hint(false)
+	if voxel_rig != null:
+		voxel_rig.set_cast_shadow_enabled(false)
+		voxel_rig.set_occlusion_overlay(false, 0.0)
+		voxel_rig.set_pixel_perfect_mode(p_pixel_perfect, p_cam_pitch_deg)
+
+
+func sync_desktop_pet_mirror_from(
+	src: ValleyResidentActor,
+	dt: float,
+	catalog: ValleyCatalog,
+	pet_state_override: int = PetStateScript.State.IDLE,
+	pet_weight_override: float = 0.0,
+	pet_clock_override: float = 0.0,
+	local_hop_t: float = 0.0,
+	local_hop_dur: float = 0.24,
+	local_blink_bonus: bool = false,
+	p_cam_pitch_deg: float = -12.0,
+	instant: bool = false,
+	pixel_perfect: bool = true
+) -> void:
+	## Mirrors live appearance, wardrobe/decals, handheld props, fishing/reading/sleeping/tool poses,
+	## and companion reactions directly from the authoritative Isle player_actor without mutating it.
+	if src == null or not is_instance_valid(src):
+		return
+	_ensure_scene_nodes_built()
+	_anim_time += maxf(dt, 0.0)
+	cam_pitch_deg = p_cam_pitch_deg
+	cam_yaw_deg = 0.0
+
+	# 1. Sync appearance, clothes, dyes, accessories & custom pattern decals whenever revised
+	if _mirrored_appearance_rev != src.appearance_revision or voxel_book == null:
+		_mirrored_appearance_rev = src.appearance_revision
+		char_id = src.char_id
+		character_spec = src.character_spec.duplicate(true)
+		umbrella_ramp = src.umbrella_ramp
+		blink_offset = src.blink_offset
+		blink_period = src.blink_period
+		anchor_sit_hip_m = src.anchor_sit_hip_m
+		_stand_h_m = src._stand_h_m
+		_sit_torso_bias = src._sit_torso_bias
+		_sit_leg_adv = src._sit_leg_adv
+		if src.voxel_book != null:
+			var cloned_book := VoxelPaintBook.new()
+			cloned_book.restore(src.voxel_book.snapshot())
+			voxel_book = cloned_book
+		else:
+			voxel_book = VoxelBridge.book_for_builtin(char_id)
+		if voxel_rig != null:
+			voxel_rig.apply_book(voxel_book)
+			voxel_rig.set_cast_shadow_enabled(false)
+			voxel_rig.set_occlusion_overlay(false, 0.0)
+
+	# 2. Sync live handheld prop/tool (books, fishing rods, umbrellas, tools, lanterns, drinks, painted variants)
+	if equipped_prop_id != src.equipped_prop_id or prop_hand_side != src.prop_hand_side or equipped_prop_paint_ramp != src.equipped_prop_paint_ramp:
+		if src.equipped_prop_id.is_empty():
+			unequip_handheld_prop(false)
+			prop_hand_side = src.prop_hand_side
+		elif catalog != null:
+			equip_handheld_prop(catalog, src.equipped_prop_id, src.prop_hand_side, src.equipped_prop_paint_ramp)
+			if equipped_prop_node != null and is_instance_valid(equipped_prop_node):
+				_disable_shadows_recursive(equipped_prop_node)
+
+	# 3. Sync fishing catch trophy node when celebrating a real catch
+	if src._fishing_trophy_timer > 0.0 and not src.fishing_trophy_prop_id.is_empty():
+		if _mirrored_trophy_prop_id != src.fishing_trophy_prop_id or _fishing_trophy_node == null or not is_instance_valid(_fishing_trophy_node):
+			_clear_fishing_trophy()
+			_mirrored_trophy_prop_id = src.fishing_trophy_prop_id
+			if catalog != null:
+				var built_t: Node3D = _prop_forge().build_handheld_prop_node(catalog, src.fishing_trophy_prop_id, "fabric_coral", prop_hand_side)
+				if built_t != null:
+					built_t.name = "PetMirrorFishingTrophy"
+					_disable_shadows_recursive(built_t)
+					add_child(built_t)
+					_fishing_trophy_node = built_t
+					_fishing_trophy_timer = src._fishing_trophy_timer
+					fishing_trophy_prop_id = src.fishing_trophy_prop_id
+		else:
+			_fishing_trophy_timer = src._fishing_trophy_timer
+	elif _fishing_trophy_node != null or not _mirrored_trophy_prop_id.is_empty():
+		_clear_fishing_trophy()
+		_mirrored_trophy_prop_id = ""
+
+	# 4. Copy read-only visual animation & activity state from authoritative Isle actor
+	state = src.state
+	active_activity_posture = src.active_activity_posture
+	_driven_moving = src._driven_moving
+	_voxel_moving_now = src._voxel_moving_now
+	_voxel_stride_phase = src._voxel_stride_phase
+	_voxel_run_ratio = src._voxel_run_ratio
+	_voxel_seat_weight = src._voxel_seat_weight
+	_sit_torso_bias = src._sit_torso_bias
+	_fishing_phase = src._fishing_phase
+	_fishing_phase_t = src._fishing_phase_t
+	_fishing_charge_ratio = src._fishing_charge_ratio
+	_fishing_pulse_timer = src._fishing_pulse_timer
+	_fishing_bite_hop_timer = src._fishing_bite_hop_timer
+	_fishing_celebrate_timer = src._fishing_celebrate_timer
+	_fishing_water_pos = Vector3.ZERO
+	_tool_action_kind = src._tool_action_kind
+	_tool_action_t = src._tool_action_t
+	_tool_action_dur = src._tool_action_dur
+	_pinwheel_spin_rad = src._pinwheel_spin_rad
+	var resting_on_bed := bool(src.get_meta("resting_on_bed", false)) and (active_activity_posture == "napping" or src._uses_sitting_pose())
+	set_meta("resting_on_bed", resting_on_bed)
+
+	var in_water := false
+	if src.sprite_mat != null:
+		var wl_v: Variant = src.sprite_mat.get_shader_parameter("swim_waterline_uv")
+		var sm_v: Variant = src.sprite_mat.get_shader_parameter("swim_submerge_mix")
+		var wl := float(wl_v) if (wl_v is float or wl_v is int) else 1.0
+		var sm := float(sm_v) if (sm_v is float or sm_v is int) else 0.0
+		in_water = (wl < 0.99 or sm > 0.01)
+
+	var seated := src._uses_sitting_pose()
+	var napping_ground := (state == State.DRIVEN and not _driven_moving and active_activity_posture == "napping")
+	var seat_w := _voxel_seat_weight
+	if resting_on_bed:
+		seat_w = 0.0
+	elif state == State.SITTING or napping_ground:
+		seat_w = 1.0
+	elif state != State.HOPPING_TO_SEAT and state != State.HOPPING_TO_STAND:
+		seat_w = 0.0
+	var lying_w := 1.0 if resting_on_bed else 0.0
+	var moving_flag := (state == State.WALKING and _voxel_moving_now) or (state == State.DRIVEN and _driven_moving)
+	var reading_book := (equipped_prop_id == "book" and seated and not resting_on_bed and (active_activity_posture == "reading" or is_getting_up()))
+
+	# Combine desktop dragging override vs authoritative actor presentation
+	var eff_pet_state := src.pet_presentation_state
+	var eff_pet_weight := src.pet_presentation_weight
+	var eff_pet_clock := src._pet_presentation_clock
+	if pet_state_override != PetStateScript.State.IDLE and pet_weight_override > 0.001:
+		eff_pet_state = pet_state_override
+		eff_pet_weight = pet_weight_override
+		eff_pet_clock = pet_clock_override
+
+	# Flattering desktop orientation: always keeps the protagonist readable and expressive!
+	var desk_yaw_deg := 0.0
+	var profile_head_yaw := VoxelRigScript.FRONT_HEAD_YAW_DEG
+	if eff_pet_state == PetStateScript.State.DRAGGING and eff_pet_weight > 0.15:
+		desk_yaw_deg = 0.0
+		profile_head_yaw = 0.0
+	elif resting_on_bed:
+		# Sideways cozy sleeping profile so face, closed eyes, and breathing are clearly visible
+		desk_yaw_deg = 62.0
+		profile_head_yaw = 0.0
+	elif not _fishing_phase.is_empty():
+		var side_f := 1.0 if prop_hand_side >= 0 else -1.0
+		desk_yaw_deg = 34.0 * side_f
+		profile_head_yaw = -10.0 * side_f
+	elif reading_book:
+		desk_yaw_deg = 16.0
+		profile_head_yaw = -6.0
+	elif moving_flag and src._has_world_facing and src._world_facing_xz.length_squared() > 0.0004:
+		var wf := src._world_facing_xz.normalized()
+		if absf(wf.x) > 0.22:
+			var sgn := 1.0 if wf.x >= 0.0 else -1.0
+			desk_yaw_deg = sgn * lerpf(24.0, 56.0, clampf(absf(wf.x), 0.0, 1.0))
+			profile_head_yaw = -sgn * 10.0
+		elif wf.y < -0.25:
+			# Walking north on the island: show lively 3/4 view instead of only the back of the head
+			desk_yaw_deg = 32.0
+			profile_head_yaw = -10.0
+		else:
+			desk_yaw_deg = 0.0
+			profile_head_yaw = VoxelRigScript.FRONT_HEAD_YAW_DEG
+	elif seated:
+		desk_yaw_deg = 14.0
+		profile_head_yaw = -4.0
+
+	var hop_y := 0.0
+	var greet_w := 0.0
+	if src._greet_hop_timer > 0.0 and src._greet_hop_dur > 0.001:
+		var gt_s := 1.0 - clampf(src._greet_hop_timer / src._greet_hop_dur, 0.0, 1.0)
+		greet_w = maxf(greet_w, sin(gt_s * PI))
+		hop_y = maxf(hop_y, sin(gt_s * PI) * 0.28)
+	if local_hop_t > 0.0 and local_hop_dur > 0.001:
+		var gt_l := 1.0 - clampf(local_hop_t / local_hop_dur, 0.0, 1.0)
+		greet_w = maxf(greet_w, sin(gt_l * PI))
+		hop_y = maxf(hop_y, sin(gt_l * PI) * 0.30)
+	if _fishing_bite_hop_timer > 0.0:
+		var bt_m := 1.0 - clampf(_fishing_bite_hop_timer / 0.22, 0.0, 1.0)
+		hop_y = maxf(hop_y, sin(bt_m * PI) * 0.22)
+	if _fishing_celebrate_timer > 0.0:
+		var ct_m := 1.0 - clampf(_fishing_celebrate_timer / 0.56, 0.0, 1.0)
+		hop_y = maxf(hop_y, absf(sin(ct_m * PI * 2.0)) * 0.28)
+	if seated or resting_on_bed:
+		hop_y = 0.0
+
+	current_anchor_pos = Vector3.ZERO
+	position = Vector3(0.0, hop_y, 0.0)
+	if sprite_mi != null:
+		sprite_mi.position = Vector3.ZERO
+		sprite_mi.scale = Vector3.ONE
+		sprite_mi.visible = true
+
+	var blink_now := src._is_blinking_now() or local_blink_bonus
+	if seated or napping_ground or resting_on_bed:
+		if active_activity_posture == "napping" or resting_on_bed:
+			blink_now = true
+		elif active_activity_posture == "sitting" and fposmod(src._anim_time + blink_offset, 38.0) < 2.4:
+			blink_now = true
+	if eff_pet_state == PetStateScript.State.CRYING and eff_pet_weight > 0.35:
+		blink_now = true
+
+	var hold_m := _active_arm_hold_mode()
+	var hold_k_now := 0 if prop_hand_side >= 0 else 1
+	var has_handheld_prop := not equipped_prop_id.is_empty() and equipped_prop_node != null and is_instance_valid(equipped_prop_node)
+	var is_holding_umb := equipped_prop_id in ["umbrella", "rain_umbrella"]
+	var tool_act_rig: Dictionary = {}
+	if is_tool_action_active():
+		var u_act := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
+		tool_act_rig = IsleVoxelToolMotionScript.eval_rig_pose(_tool_action_kind, u_act, hold_k_now, has_handheld_prop, is_holding_umb)
+
+	if voxel_rig != null:
+		voxel_rig.visible = true
+		voxel_rig.position = Vector3.ZERO
+		# Keep bright cozy desktop illumination (never crushed dark at island night) & zero world-Y water clip
+		voxel_rig.set_night_ambient_floor(Color(0.97, 0.96, 0.95, 1.0))
+		voxel_rig.set_swim_shader_params(1.0, -999.0, 0.0)
+		voxel_rig.set_pixel_perfect_mode(pixel_perfect, p_cam_pitch_deg)
+		voxel_rig.apply_game_pose(dt, {
+			"moving": moving_flag,
+			"stride_phase": _voxel_stride_phase,
+			"run_ratio": _voxel_run_ratio,
+			"seat_weight": seat_w,
+			"seat_z_bias": _sit_torso_bias if (seated and not resting_on_bed) else 0.0,
+			"lying_weight": lying_w,
+			"reading": reading_book,
+			"swim_active": in_water,
+			"blinking": blink_now,
+			"arm_hold_mode": hold_m,
+			"holding_umbrella": is_holding_umb,
+			"umbrella_side_open": (
+				sin(clampf((desk_yaw_deg * float(prop_hand_side) - 8.0) / 72.0, 0.0, 1.0) * PI)
+				if is_holding_umb else 0.0
+			),
+			"hand_side": prop_hand_side,
+			"fishing_phase": _fishing_phase,
+			"fishing_phase_t": _fishing_phase_t,
+			"tool_action": tool_act_rig,
+			"greet_weight": greet_w,
+			"yaw_rad": deg_to_rad(desk_yaw_deg),
+			"profile_head_yaw_deg": profile_head_yaw,
+			"gaze_yaw_deg": 0.0,
+			"gaze_pitch_deg": 0.0,
+			"instant": instant,
+		})
+		voxel_rig.apply_pet_presentation(
+			PetStateScript.state_name(eff_pet_state),
+			eff_pet_weight,
+			eff_pet_clock
+		)
+	if equipped_prop_id == "pinwheel" and equipped_prop_node != null and is_instance_valid(equipped_prop_node):
+		var rotor := equipped_prop_node.get_node_or_null("PinwheelBlades") as Node3D
+		if rotor != null:
+			rotor.rotation.z = _pinwheel_spin_rad
+	if equipped_prop_node != null and is_instance_valid(equipped_prop_node):
+		if equipped_prop_node.has_meta("voxel_tool_3d"):
+			_sync_voxel_tool_attachment(0.0)
+		else:
+			_sync_attachments_transform(0.0)
+	if _fishing_trophy_node != null and is_instance_valid(_fishing_trophy_node):
+		_sync_attachments_transform(0.0)

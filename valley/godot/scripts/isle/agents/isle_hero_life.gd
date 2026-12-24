@@ -219,7 +219,8 @@ func interrupt(k: Node, player := false) -> void:
 
 
 func blocked(k: Node, waking := false) -> bool:
-	return k.onboarding.phase != "active" or k.ui_root == null or k.ui_root.is_input_blocked() \
+	var ui_blk: bool = k.ui_root == null or (bool(k.ui_root.call("is_autonomy_blocked")) if k.ui_root.has_method("is_autonomy_blocked") else bool(k.ui_root.is_input_blocked()))
+	return k.onboarding.phase != "active" or ui_blk \
 		or k.mystery_tour.is_active or k.swim_state.is_in_water() or k.terraforming.helmet_on \
 		or (not waking and k.player_actor.is_seated_or_seating() and activity not in ["read", "sit", "stroll", "vignette", "micro_stroll"]) or player_hold > 0.0
 

@@ -15,6 +15,8 @@ const Maker = preload("res://scripts/valley_character_maker.gd")
 
 signal gift_villager_requested(vid: String)
 signal recruit_camper_requested(vid: String)
+signal companion_chat_requested()
+signal companion_settings_requested()
 signal closed()
 
 const PERSONALITY_ZH := {
@@ -55,6 +57,8 @@ var _close_rect: Rect2 = Rect2()
 var _lcd_rect: Rect2 = Rect2()
 var _left_w: float = 176.0
 var _cta_rect: Rect2 = Rect2()
+var _chat_rect: Rect2 = Rect2()
+var _cfg_rect: Rect2 = Rect2()
 var _tile_hits: Array[Dictionary] = []
 var _kstate: M.KeycapState = M.KeycapState.new()
 var _maker: Maker = null
@@ -220,8 +224,21 @@ func _compute_layout() -> void:
 	var rw := _lcd_rect.end.x - rx0 - r_pad
 	var btn_h := 28.0 if not is_desk else 30.0
 	var by := _lcd_rect.end.y - btn_h - (10.0 if not is_desk else 12.0)
-	var cta_w := minf(124.0 if is_desk else 108.0, rw)
+	var cta_w := minf(110.0 if is_desk else 96.0, rw)
 	_cta_rect = Rect2(roundf(rx0 + rw - cta_w), roundf(by), cta_w, btn_h)
+	if dual:
+		var rem_f := maxf(0.0, _cta_rect.position.x - rx0 - 6.0)
+		var chat_w := floorf((rem_f - 4.0) * 0.52)
+		var cfg_w := maxf(40.0, rem_f - chat_w - 4.0)
+		if chat_w >= 44.0 and cfg_w >= 44.0:
+			_chat_rect = Rect2(roundf(rx0), roundf(by), chat_w, btn_h)
+			_cfg_rect = Rect2(roundf(_chat_rect.end.x + 4.0), roundf(by), cfg_w, btn_h)
+		else:
+			_chat_rect = Rect2(roundf(rx0), roundf(by), maxf(44.0, rem_f), btn_h)
+			_cfg_rect = Rect2()
+	else:
+		_chat_rect = Rect2()
+		_cfg_rect = Rect2()
 	_layout_dirty = false
 	_layout_vp_size = vs
 
@@ -234,6 +251,10 @@ func _collect_hit_rects() -> Dictionary:
 		hits["ugc_%d" % i] = _ugc_hits[i]["rect"]
 	if not _selected_vid.is_empty():
 		hits["cta"] = _cta_rect
+	if _chat_rect.has_area():
+		hits["chat"] = _chat_rect
+	if _cfg_rect.has_area():
+		hits["cfg"] = _cfg_rect
 	return hits
 
 
@@ -271,6 +292,18 @@ func _gui_input(event: InputEvent) -> void:
 				queue_redraw()
 				accept_event()
 				return
+		if _chat_rect.has_area() and _chat_rect.has_point(mp):
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			close_modal()
+			companion_chat_requested.emit()
+			accept_event()
+			return
+		if _cfg_rect.has_area() and _cfg_rect.has_point(mp):
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			close_modal()
+			companion_settings_requested.emit()
+			accept_event()
+			return
 		if not _selected_vid.is_empty():
 			var is_camper := (villagers != null and not villagers.roster.has(_selected_vid))
 			if _cta_rect.has_point(mp):
@@ -378,7 +411,11 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 		M.draw_colored_led(self, Vector2(st_r.position.x + 9.0, roundf(st_r.position.y + (pill_h - 6.0) * 0.5)), true, M.COL_GOLD, Color("#FFF7CC"))
 	M.draw_text(self, f, Vector2(st_r.position.x + 21.0, M.text_baseline_y(st_r.position.y, pill_h, 12)), M.fit_text_px(loc_lbl, rw - 28.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ai_live else Color("#6C4F1A"))
 
-	# Footer Action
+	# Footer Actions (Island Chat + Companion Settings + Gift)
+	if _chat_rect.has_area():
+		M.draw_icon_keycap(self, _chat_rect, "chat", "聊天", "mint", _kstate.is_pressed("chat"), _kstate.is_hovered("chat"))
+	if _cfg_rect.has_area():
+		M.draw_icon_keycap(self, _cfg_rect, "gear", "接入", "normal", _kstate.is_pressed("cfg"), _kstate.is_hovered("cfg"))
 	M.draw_icon_keycap(self, _cta_rect, "gift", "赠送礼物", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 
 

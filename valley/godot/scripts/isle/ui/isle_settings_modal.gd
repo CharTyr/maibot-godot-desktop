@@ -15,6 +15,8 @@ signal quality_mode_changed(mode_id: String)
 signal audio_settings_changed(ambience_level: String, sfx_level: String)
 signal gateway_token_issued(resident_id: String)
 signal gateway_token_revoked(resident_id: String)
+signal companion_chat_requested()
+signal companion_desktop_pet_requested()
 signal closed()
 
 const SETTINGS_FILE_PATH := "user://audio_settings.json"
@@ -35,8 +37,10 @@ var resident_gateway: Variant = null
 var villagers: Variant = null
 var db: Variant = null
 var onboarding: Variant = null
+var maibot_companion: Variant = null
 
 var is_open: bool = false
+var _active_tab: int = 0 # 0 = 常规设置 & 网关令牌, 1 = 麦麦接入 & 陪伴授权
 var ambience_level: String = "medium"
 var sfx_level: String = "medium"
 var quality_mode: String = "quality"
@@ -49,6 +53,8 @@ var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
+var _tab_general_rect: Rect2 = Rect2()
+var _tab_maibot_rect: Rect2 = Rect2()
 var _body_rect: Rect2 = Rect2()
 var _amb_rects: Array[Dictionary] = []
 var _sfx_rects: Array[Dictionary] = []
@@ -60,14 +66,79 @@ var _revoke_rect: Rect2 = Rect2()
 var _layout_dirty: bool = true
 var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 
+# Tab 1: MaiBot Host login, Bot selector, resident binding & capability authorizations
+var _host_edit: LineEdit = null
+var _pass_edit: LineEdit = null
+var _mb_host_rect: Rect2 = Rect2()
+var _mb_pass_rect: Rect2 = Rect2()
+var _mb_login_rect: Rect2 = Rect2()
+var _mb_status_rect: Rect2 = Rect2()
+var _mb_bot_prev_rect: Rect2 = Rect2()
+var _mb_bot_mid_rect: Rect2 = Rect2()
+var _mb_bot_next_rect: Rect2 = Rect2()
+var _mb_bind_rect: Rect2 = Rect2()
+var _mb_connect_rect: Rect2 = Rect2()
+var _mb_logout_rect: Rect2 = Rect2()
+var _mb_perm_facts_rect: Rect2 = Rect2()
+var _mb_perm_actions_rect: Rect2 = Rect2()
+var _mb_perm_proactive_rect: Rect2 = Rect2()
+var _mb_perm_screen_rect: Rect2 = Rect2()
+var _mb_perm_apps_rect: Rect2 = Rect2()
+var _mb_revoke_desktop_rect: Rect2 = Rect2()
+var _mb_open_chat_rect: Rect2 = Rect2()
+var _mb_open_pet_rect: Rect2 = Rect2()
+var _mb_read_screen_rect: Rect2 = Rect2()
+var _mb_token_rect: Rect2 = Rect2()
+var _mb_token_revoke_rect: Rect2 = Rect2()
+
 
 func _ready() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_ensure_maibot_inputs()
 	_load_saved_settings(true)
 	resized.connect(_on_resized)
+
+
+func _ensure_maibot_inputs() -> void:
+	if _host_edit != null:
+		return
+	var pf := M.get_body_font()
+	_host_edit = LineEdit.new()
+	_host_edit.name = "MaiBotHostEdit"
+	_host_edit.visible = false
+	_host_edit.max_length = 160
+	_host_edit.placeholder_text = "输入 WebUI 地址"
+	_host_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	if pf != null:
+		_host_edit.add_theme_font_override("font", pf)
+	_host_edit.add_theme_font_size_override("font_size", 12)
+	_host_edit.add_theme_color_override("font_color", M.COL_SCREEN_INK)
+	_host_edit.add_theme_color_override("font_placeholder_color", M.COL_SCREEN_DIM)
+	_host_edit.add_theme_color_override("caret_color", M.COL_INK_DEEP)
+	_host_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FCF9F1"), 6, 3))
+	_host_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FCF9F1"), 6, 3))
+	add_child(_host_edit)
+
+	_pass_edit = LineEdit.new()
+	_pass_edit.name = "MaiBotPassEdit"
+	_pass_edit.visible = false
+	_pass_edit.secret = true
+	_pass_edit.max_length = 160
+	_pass_edit.placeholder_text = "WebUI 密码"
+	_pass_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	if pf != null:
+		_pass_edit.add_theme_font_override("font", pf)
+	_pass_edit.add_theme_font_size_override("font_size", 12)
+	_pass_edit.add_theme_color_override("font_color", M.COL_SCREEN_INK)
+	_pass_edit.add_theme_color_override("font_placeholder_color", M.COL_SCREEN_DIM)
+	_pass_edit.add_theme_color_override("caret_color", M.COL_INK_DEEP)
+	_pass_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FCF9F1"), 6, 3))
+	_pass_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FCF9F1"), 6, 3))
+	_pass_edit.text_submitted.connect(func(_t: String) -> void: _trigger_maibot_login())
+	add_child(_pass_edit)
 
 
 func _on_resized() -> void:
@@ -76,27 +147,113 @@ func _on_resized() -> void:
 		queue_redraw()
 
 
-func setup(p_gateway: Variant = null, p_villagers: Variant = null, p_db: Variant = null, p_onboarding: Variant = null) -> void:
+func setup(p_gateway: Variant = null, p_villagers: Variant = null, p_db: Variant = null, p_onboarding: Variant = null, p_companion: Variant = null) -> void:
 	resident_gateway = p_gateway
 	villagers = p_villagers
 	db = p_db
 	onboarding = p_onboarding
+	if p_companion != null:
+		set_maibot_companion(p_companion)
 	if is_open:
 		_compute_layout()
 		queue_redraw()
 
 
-func open_modal() -> void:
+func set_maibot_companion(p_companion: Variant) -> void:
+	if maibot_companion == p_companion:
+		return
+	maibot_companion = p_companion
+	if maibot_companion != null:
+		if maibot_companion.has_signal("status_changed") and not maibot_companion.status_changed.is_connected(_on_maibot_changed):
+			maibot_companion.status_changed.connect(_on_maibot_changed)
+		if maibot_companion.has_signal("bots_changed") and not maibot_companion.bots_changed.is_connected(_on_maibot_bots_changed):
+			maibot_companion.bots_changed.connect(_on_maibot_bots_changed)
+		if maibot_companion.has_signal("permissions_changed") and not maibot_companion.permissions_changed.is_connected(_on_maibot_simple_changed):
+			maibot_companion.permissions_changed.connect(_on_maibot_simple_changed)
+		if maibot_companion.has_signal("login_finished") and not maibot_companion.login_finished.is_connected(_on_maibot_login_finished):
+			maibot_companion.login_finished.connect(_on_maibot_login_finished)
+		if maibot_companion.has_signal("screen_state_changed") and not maibot_companion.screen_state_changed.is_connected(_on_maibot_screen_changed):
+			maibot_companion.screen_state_changed.connect(_on_maibot_screen_changed)
+
+
+func _on_maibot_changed(_s: Variant = null, _d: Variant = null) -> void:
+	if is_open:
+		_sync_maibot_input_visibility()
+		queue_redraw()
+
+
+func _on_maibot_bots_changed(_b: Variant = null) -> void:
+	if is_open:
+		queue_redraw()
+
+
+func _on_maibot_simple_changed() -> void:
+	if is_open:
+		queue_redraw()
+
+
+func _on_maibot_login_finished(ok: bool, err_text: String) -> void:
+	_feedback_text = "登录成功" if ok else err_text
+	if is_open:
+		_sync_maibot_input_visibility()
+		queue_redraw()
+
+
+func _on_maibot_screen_changed(_en: Variant = null, _rd: Variant = null, err_text: String = "") -> void:
+	if not err_text.is_empty():
+		_feedback_text = err_text
+	if is_open:
+		queue_redraw()
+
+
+func open_modal(initial_tab: String = "") -> void:
+	_ensure_maibot_inputs()
 	_load_saved_settings(false)
 	_sync_from_live_theme()
 	_feedback_text = ""
+	_active_tab = 1 if initial_tab == "maibot" else 0
 	is_open = true
 	visible = true
 	_kstate.reset(self)
+	if _host_edit != null and maibot_companion != null:
+		_host_edit.text = String(maibot_companion.get("host_address"))
+	if _pass_edit != null:
+		_pass_edit.clear()
 	_compute_layout()
+	_sync_maibot_input_visibility()
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
+
+
+func set_active_tab(tab_idx: int) -> void:
+	var next_t := 1 if tab_idx == 1 else 0
+	if _active_tab == next_t:
+		return
+	_active_tab = next_t
+	_feedback_text = ""
+	if _active_tab == 1 and _host_edit != null and maibot_companion != null and _host_edit.text.strip_edges().is_empty():
+		_host_edit.text = String(maibot_companion.get("host_address"))
+	_compute_layout()
+	_sync_maibot_input_visibility()
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	queue_redraw()
+
+
+func _sync_maibot_input_visibility() -> void:
+	var show_inputs := is_open and _active_tab == 1
+	var can_edit := true
+	if maibot_companion != null:
+		var logging := bool(maibot_companion.get("logging_in"))
+		var cli: Variant = maibot_companion.get("client")
+		var active_conn := cli != null and bool(cli.call("is_connecting_or_active"))
+		can_edit = (not logging) and (not active_conn)
+	if _host_edit != null:
+		_host_edit.visible = show_inputs
+		_host_edit.editable = can_edit
+	if _pass_edit != null:
+		_pass_edit.visible = show_inputs
+		_pass_edit.editable = can_edit
 
 
 func close_modal() -> void:
@@ -104,6 +261,13 @@ func close_modal() -> void:
 		return
 	is_open = false
 	_kstate.reset(self)
+	if _host_edit != null:
+		_host_edit.release_focus()
+		_host_edit.visible = false
+	if _pass_edit != null:
+		_pass_edit.clear()
+		_pass_edit.release_focus()
+		_pass_edit.visible = false
 	ValleyPocketUiTheme.play_sfx("close", self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -121,20 +285,47 @@ func get_layout_audit() -> Dictionary:
 	var vp := size
 	if _panel_rect.position.x < 0.0 or _panel_rect.position.y < 0.0 or _panel_rect.end.x > vp.x + 0.5 or _panel_rect.end.y > vp.y + 0.5:
 		issues.append("panel_overflow:%s_in_%s" % [str(_panel_rect), str(vp)])
-	var check_rects: Array[Rect2] = [_close_rect, _body_rect, _res_prev_rect, _res_next_rect, _issue_rect, _revoke_rect]
-	for a in _amb_rects:
-		check_rects.append(a["rect"] as Rect2)
-	for s in _sfx_rects:
-		check_rects.append(s["rect"] as Rect2)
-	for q in _qual_rects:
-		check_rects.append(q["rect"] as Rect2)
+	var check_rects: Array[Rect2] = [_close_rect, _tab_general_rect, _tab_maibot_rect, _body_rect]
+	var overlap_rects: Array[Rect2] = [_close_rect, _tab_general_rect, _tab_maibot_rect]
+	if _active_tab == 0:
+		check_rects.append_array([_res_prev_rect, _res_next_rect, _issue_rect, _revoke_rect])
+		overlap_rects.append_array([_res_prev_rect, _res_next_rect, _issue_rect, _revoke_rect])
+		for a in _amb_rects:
+			check_rects.append(a["rect"] as Rect2)
+			overlap_rects.append(a["rect"] as Rect2)
+		for s in _sfx_rects:
+			check_rects.append(s["rect"] as Rect2)
+			overlap_rects.append(s["rect"] as Rect2)
+		for q in _qual_rects:
+			check_rects.append(q["rect"] as Rect2)
+			overlap_rects.append(q["rect"] as Rect2)
+	else:
+		var mb_rects: Array[Rect2] = [
+			_mb_host_rect, _mb_pass_rect, _mb_login_rect, _mb_status_rect,
+			_mb_bot_prev_rect, _mb_bot_mid_rect, _mb_bot_next_rect, _mb_bind_rect, _mb_connect_rect, _mb_logout_rect,
+			_mb_perm_facts_rect, _mb_perm_actions_rect, _mb_perm_proactive_rect,
+			_mb_perm_screen_rect, _mb_perm_apps_rect, _mb_revoke_desktop_rect,
+			_mb_open_chat_rect, _mb_open_pet_rect, _mb_read_screen_rect, _mb_token_rect, _mb_token_revoke_rect,
+		]
+		check_rects.append_array(mb_rects)
+		overlap_rects.append_array(mb_rects)
 	for r in check_rects:
 		if r.has_area():
 			if r.position.x < _panel_rect.position.x - 0.5 or r.position.y < _panel_rect.position.y - 0.5 or r.end.x > _panel_rect.end.x + 0.5 or r.end.y > _panel_rect.end.y + 0.5:
 				issues.append("child_overflow:%s" % str(r))
+	var overlaps := 0
+	for i in range(overlap_rects.size()):
+		if not overlap_rects[i].has_area():
+			continue
+		for j in range(i + 1, overlap_rects.size()):
+			if overlap_rects[j].has_area() and overlap_rects[i].grow(-0.5).intersects(overlap_rects[j].grow(-0.5)):
+				overlaps += 1
+				issues.append("overlap:%d_%d" % [i, j])
 	return {
-		"ok": issues.is_empty(),
+		"ok": issues.is_empty() and overlaps == 0,
 		"overflow_count": issues.size(),
+		"internal_overlaps": overlaps,
+		"active_tab": _active_tab,
 		"panel_rect": _panel_rect,
 		"viewport_size": vp,
 		"is_compact": _is_compact,
@@ -333,6 +524,21 @@ func _resident_is_online(rid: String) -> bool:
 	return false
 
 
+func _ensure_gateway_listening_for_token() -> void:
+	if not OS.has_feature("web") and not _gateway_tcp_disabled() and not _gateway_listening():
+		var pref_p := _gateway_port()
+		if resident_gateway.has_method("start_listening_from_kernel"):
+			if pref_p > 0:
+				resident_gateway.call("start_listening_from_kernel", pref_p)
+			else:
+				resident_gateway.call("start_listening_from_kernel")
+		elif resident_gateway.has_method("start_listening"):
+			if pref_p > 0:
+				resident_gateway.call("start_listening", pref_p)
+			else:
+				resident_gateway.call("start_listening")
+
+
 func _issue_token_for_selected() -> void:
 	if resident_gateway == null or not resident_gateway.has_method("issue_credential"):
 		_feedback_text = "未连接"
@@ -346,18 +552,7 @@ func _issue_token_for_selected() -> void:
 	var rid := _selected_resident_id()
 	var res: Dictionary = resident_gateway.call("issue_credential", rid) as Dictionary
 	if bool(res.get("ok", false)):
-		if not OS.has_feature("web") and not _gateway_tcp_disabled() and not _gateway_listening():
-			var pref_p := _gateway_port()
-			if resident_gateway.has_method("start_listening_from_kernel"):
-				if pref_p > 0:
-					resident_gateway.call("start_listening_from_kernel", pref_p)
-				else:
-					resident_gateway.call("start_listening_from_kernel")
-			elif resident_gateway.has_method("start_listening"):
-				if pref_p > 0:
-					resident_gateway.call("start_listening", pref_p)
-				else:
-					resident_gateway.call("start_listening")
+		_ensure_gateway_listening_for_token()
 		var tok := String(res.get("token", ""))
 		var copied := false
 		var is_web := OS.has_feature("web")
@@ -380,6 +575,73 @@ func _issue_token_for_selected() -> void:
 	queue_redraw()
 
 
+func _bound_companion_resident_id() -> String:
+	var rid := String(maibot_companion.get("bound_resident_id")) if maibot_companion != null else _selected_resident_id()
+	if rid.strip_edges().is_empty():
+		rid = _selected_resident_id()
+	return rid
+
+
+func _resident_has_companion_cred(rid: String) -> bool:
+	if resident_gateway != null and resident_gateway.has_method("has_companion_credential"):
+		return bool(resident_gateway.call("has_companion_credential", rid))
+	return false
+
+
+func _issue_companion_token_for_bound() -> void:
+	if resident_gateway == null or not resident_gateway.has_method("issue_companion_credential"):
+		_feedback_text = "未连接"
+		queue_redraw()
+		return
+	if _is_session_read_only():
+		_feedback_text = "只读保护"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
+	var rid := _bound_companion_resident_id()
+	var res: Dictionary = resident_gateway.call("issue_companion_credential", rid) as Dictionary
+	if bool(res.get("ok", false)):
+		_ensure_gateway_listening_for_token()
+		var tok := String(res.get("token", ""))
+		var copied := false
+		var is_web := OS.has_feature("web")
+		if not tok.is_empty() and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+			DisplayServer.clipboard_set(tok)
+			copied = is_web or DisplayServer.get_name() != "headless"
+		if copied:
+			_feedback_text = "伴侣令牌已请求复制" if is_web else "伴侣令牌已复制"
+		elif not tok.is_empty() and resident_gateway.has_method("save_local_companion_token_fallback") and bool(resident_gateway.call("save_local_companion_token_fallback", rid, tok)):
+			_feedback_text = "伴侣令牌已存本地目录"
+		elif not tok.is_empty():
+			_feedback_text = "剪贴板受限"
+		else:
+			_feedback_text = "签发失败"
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		gateway_token_issued.emit(rid)
+	else:
+		_feedback_text = "签发失败"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+	queue_redraw()
+
+
+func _revoke_companion_token_for_bound() -> void:
+	if resident_gateway == null or not resident_gateway.has_method("revoke_companion_credential"):
+		return
+	if _is_session_read_only():
+		_feedback_text = "只读保护"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
+	var rid := _bound_companion_resident_id()
+	if not _resident_has_companion_cred(rid):
+		return
+	resident_gateway.call("revoke_companion_credential", rid, "user_revoked")
+	_feedback_text = "伴侣令牌已吊销"
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	gateway_token_revoked.emit(rid)
+	queue_redraw()
+
+
 func _revoke_token_for_selected() -> void:
 	if resident_gateway == null or not resident_gateway.has_method("revoke_resident"):
 		return
@@ -398,22 +660,115 @@ func _revoke_token_for_selected() -> void:
 	queue_redraw()
 
 
+func _trigger_maibot_login() -> void:
+	if maibot_companion == null or _host_edit == null or _pass_edit == null:
+		return
+	var addr := _host_edit.text.strip_edges()
+	var pwd := _pass_edit.text
+	_pass_edit.clear()
+	_feedback_text = "正在登录"
+	var res: Dictionary = maibot_companion.call("login", addr, pwd) as Dictionary
+	if not bool(res.get("ok", false)):
+		_feedback_text = String(res.get("error", "登录失败"))
+		ValleyPocketUiTheme.play_sfx("deny", self)
+	else:
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+	_sync_maibot_input_visibility()
+	queue_redraw()
+
+
+func _cycle_maibot_bot(step: int) -> void:
+	if maibot_companion == null:
+		return
+	var blist: Array = maibot_companion.get("bots") as Array
+	if blist.is_empty():
+		return
+	var cur_id := String(maibot_companion.get("selected_bot_id"))
+	var idx := 0
+	for i in range(blist.size()):
+		if String((blist[i] as Dictionary).get("id", "")) == cur_id:
+			idx = i
+			break
+	var next_idx := posmod(idx + step, blist.size())
+	var next_id := String((blist[next_idx] as Dictionary).get("id", ""))
+	maibot_companion.call("select_bot", next_id)
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	queue_redraw()
+
+
+func _toggle_maibot_bind_resident() -> void:
+	if maibot_companion == null:
+		return
+	var cur_r := String(maibot_companion.get("bound_resident_id"))
+	var next_r := "starter_uchi" if cur_r == "clover" else "clover"
+	maibot_companion.call("set_bound_resident", next_r)
+	if _host_edit != null:
+		_host_edit.text = String(maibot_companion.get("host_address"))
+	_feedback_text = "已切换绑定角色"
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	_sync_maibot_input_visibility()
+	queue_redraw()
+
+
+func _toggle_maibot_connection() -> void:
+	if maibot_companion == null:
+		return
+	var cli: Variant = maibot_companion.get("client")
+	var active := cli != null and bool(cli.call("is_connecting_or_active"))
+	if active:
+		maibot_companion.call("disconnect_companion")
+		_feedback_text = "已断开连接"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+	else:
+		var res: Dictionary = maibot_companion.call("connect_companion") as Dictionary
+		if bool(res.get("ok", false)):
+			_feedback_text = "正在连接"
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+		else:
+			_feedback_text = String(res.get("error", "连接失败"))
+			ValleyPocketUiTheme.play_sfx("deny", self)
+	_sync_maibot_input_visibility()
+	queue_redraw()
+
+
 func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {
 		"close": _close_rect,
-		"res_prev": _res_prev_rect,
-		"res_next": _res_next_rect,
+		"tab_general": _tab_general_rect,
+		"tab_maibot": _tab_maibot_rect,
 	}
-	for a in _amb_rects:
-		hits["amb_%s" % String(a["id"])] = a["rect"] as Rect2
-	for s in _sfx_rects:
-		hits["sfx_%s" % String(s["id"])] = s["rect"] as Rect2
-	for q in _qual_rects:
-		hits["qual_%s" % String(q["id"])] = q["rect"] as Rect2
-	if resident_gateway != null:
-		hits["issue"] = _issue_rect
-		if _resident_has_cred(_selected_resident_id()):
-			hits["revoke"] = _revoke_rect
+	if _active_tab == 0:
+		hits["res_prev"] = _res_prev_rect
+		hits["res_next"] = _res_next_rect
+		for a in _amb_rects:
+			hits["amb_%s" % String(a["id"])] = a["rect"] as Rect2
+		for s in _sfx_rects:
+			hits["sfx_%s" % String(s["id"])] = s["rect"] as Rect2
+		for q in _qual_rects:
+			hits["qual_%s" % String(q["id"])] = q["rect"] as Rect2
+		if resident_gateway != null:
+			hits["issue"] = _issue_rect
+			if _resident_has_cred(_selected_resident_id()):
+				hits["revoke"] = _revoke_rect
+	else:
+		hits["mb_login"] = _mb_login_rect
+		hits["mb_bot_prev"] = _mb_bot_prev_rect
+		hits["mb_bot_next"] = _mb_bot_next_rect
+		hits["mb_bind"] = _mb_bind_rect
+		hits["mb_connect"] = _mb_connect_rect
+		hits["mb_logout"] = _mb_logout_rect
+		hits["mb_perm_facts"] = _mb_perm_facts_rect
+		hits["mb_perm_actions"] = _mb_perm_actions_rect
+		hits["mb_perm_proactive"] = _mb_perm_proactive_rect
+		hits["mb_perm_screen"] = _mb_perm_screen_rect
+		hits["mb_perm_apps"] = _mb_perm_apps_rect
+		hits["mb_revoke_desktop"] = _mb_revoke_desktop_rect
+		hits["mb_open_chat"] = _mb_open_chat_rect
+		hits["mb_open_pet"] = _mb_open_pet_rect
+		hits["mb_read_screen"] = _mb_read_screen_rect
+		hits["mb_token"] = _mb_token_rect
+		if _resident_has_companion_cred(_bound_companion_resident_id()):
+			hits["mb_token_revoke"] = _mb_token_revoke_rect
 	return hits
 
 
@@ -437,6 +792,10 @@ func _compute_layout() -> void:
 	var hdr_h := M.H_KEY_SM if not is_large else M.SP_32
 	var close_w := 24.0 if _tier == M.TIER_TINY else (32.0 if is_large else 28.0)
 	_close_rect = Rect2(px + pw - pad - close_w, hdr_y, close_w, hdr_h)
+	var tab_mb_w := 94.0 if not is_large else 106.0
+	var tab_gen_w := 54.0 if not is_large else 62.0
+	_tab_maibot_rect = Rect2(_close_rect.position.x - M.SP_8 - tab_mb_w, hdr_y, tab_mb_w, hdr_h)
+	_tab_general_rect = Rect2(_tab_maibot_rect.position.x - M.SP_4 - tab_gen_w, hdr_y, tab_gen_w, hdr_h)
 
 	var body_y := hdr_y + hdr_h + (M.SP_8 if not is_large else M.SP_12)
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, py + ph - pad - body_y)
@@ -501,6 +860,68 @@ func _compute_layout() -> void:
 	_revoke_rect = Rect2(ix + iw - rev_w, y_cur, rev_w, act_h)
 	_issue_rect = Rect2(_revoke_rect.position.x - iss_w - M.SP_8, y_cur, iss_w, act_h)
 
+	# === Tab 1: MaiBot Host Login, Bot Binding, Capability Authorizations & Quick Actions ===
+	var mb_row_h := M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD
+	var mb_gap := 6.0 if not is_large else 10.0
+	var mb_y := _body_rect.position.y + (8.0 if not is_large else 14.0)
+	var gap_x := 6.0
+
+	# Row 1: [WebUI Address LineEdit] [Password LineEdit] [登录] [Status Pill]
+	var st_w := 88.0 if not is_large else 104.0
+	var log_w := 56.0 if not is_large else 64.0
+	var rem_r1 := iw - st_w - log_w - gap_x * 3.0
+	var host_w := floorf(rem_r1 * 0.60)
+	var pass_w := rem_r1 - host_w
+	_mb_host_rect = Rect2(ix, mb_y, host_w, mb_row_h)
+	_mb_pass_rect = Rect2(_mb_host_rect.end.x + gap_x, mb_y, pass_w, mb_row_h)
+	_mb_login_rect = Rect2(_mb_pass_rect.end.x + gap_x, mb_y, log_w, mb_row_h)
+	_mb_status_rect = Rect2(_mb_login_rect.end.x + gap_x, mb_y + 1.0, st_w, mb_row_h - 2.0)
+	mb_y += mb_row_h + mb_gap
+
+	# Row 2: [◀ Bot ▶] [绑定角色] [连接/断开] [登出]
+	var lo_w := 50.0 if not is_large else 56.0
+	var conn_w := 64.0 if not is_large else 72.0
+	var bind_w := 102.0 if not is_large else 120.0
+	var bot_area_w := iw - lo_w - conn_w - bind_w - gap_x * 3.0
+	var b_arr := 22.0 if not is_large else 26.0
+	_mb_bot_prev_rect = Rect2(ix, mb_y, b_arr, mb_row_h)
+	_mb_bot_mid_rect = Rect2(_mb_bot_prev_rect.end.x + 2.0, mb_y, maxf(48.0, bot_area_w - b_arr * 2.0 - 4.0), mb_row_h - 3.0)
+	_mb_bot_next_rect = Rect2(ix + bot_area_w - b_arr, mb_y, b_arr, mb_row_h)
+	_mb_bind_rect = Rect2(ix + bot_area_w + gap_x, mb_y, bind_w, mb_row_h)
+	_mb_connect_rect = Rect2(_mb_bind_rect.end.x + gap_x, mb_y, conn_w, mb_row_h)
+	_mb_logout_rect = Rect2(_mb_connect_rect.end.x + gap_x, mb_y, lo_w, mb_row_h)
+	mb_y += mb_row_h + (22.0 if not is_large else 30.0)
+
+	# Row 3: Island capabilities [岛上实况] [行动授权] [主动分享]
+	var p3_w := floorf((iw - gap_x * 2.0) / 3.0)
+	_mb_perm_facts_rect = Rect2(ix, mb_y, p3_w, mb_row_h)
+	_mb_perm_actions_rect = Rect2(_mb_perm_facts_rect.end.x + gap_x, mb_y, p3_w, mb_row_h)
+	_mb_perm_proactive_rect = Rect2(_mb_perm_actions_rect.end.x + gap_x, mb_y, iw - p3_w * 2.0 - gap_x * 2.0, mb_row_h)
+	mb_y += mb_row_h + mb_gap
+
+	# Row 4: Desktop perception [屏幕感知] [应用感知] [撤回桌面权限]
+	_mb_perm_screen_rect = Rect2(ix, mb_y, p3_w, mb_row_h)
+	_mb_perm_apps_rect = Rect2(_mb_perm_screen_rect.end.x + gap_x, mb_y, p3_w, mb_row_h)
+	_mb_revoke_desktop_rect = Rect2(_mb_perm_apps_rect.end.x + gap_x, mb_y, iw - p3_w * 2.0 - gap_x * 2.0, mb_row_h)
+
+	# Row 5 (anchored neatly at bottom of body LCD): [岛内聊天] [进入桌宠] [看一眼屏] [伴侣令牌] [吊销]
+	var bot_row_y := _body_rect.end.y - (10.0 if not is_large else 14.0) - mb_row_h
+	var rev_tok_w := 54.0 if not is_large else 64.0
+	var q4_w := floorf((iw - rev_tok_w - gap_x * 4.0) / 4.0)
+	_mb_open_chat_rect = Rect2(ix, bot_row_y, q4_w, mb_row_h)
+	_mb_open_pet_rect = Rect2(_mb_open_chat_rect.end.x + gap_x, bot_row_y, q4_w, mb_row_h)
+	_mb_read_screen_rect = Rect2(_mb_open_pet_rect.end.x + gap_x, bot_row_y, q4_w, mb_row_h)
+	var tok_w := iw - q4_w * 3.0 - rev_tok_w - gap_x * 4.0
+	_mb_token_rect = Rect2(_mb_read_screen_rect.end.x + gap_x, bot_row_y, tok_w, mb_row_h)
+	_mb_token_revoke_rect = Rect2(_mb_token_rect.end.x + gap_x, bot_row_y, rev_tok_w, mb_row_h)
+
+	if _host_edit != null:
+		_host_edit.position = _mb_host_rect.position
+		_host_edit.size = _mb_host_rect.size
+	if _pass_edit != null:
+		_pass_edit.position = _mb_pass_rect.position
+		_pass_edit.size = _mb_pass_rect.size
+
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
@@ -517,6 +938,18 @@ func _gui_input(event: InputEvent) -> void:
 		var mp := mb.position
 		if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
 			close_modal()
+			accept_event()
+			return
+		if _tab_general_rect.has_point(mp):
+			set_active_tab(0)
+			accept_event()
+			return
+		if _tab_maibot_rect.has_point(mp):
+			set_active_tab(1)
+			accept_event()
+			return
+		if _active_tab == 1:
+			_handle_maibot_tab_click(mp)
 			accept_event()
 			return
 		for a in _amb_rects:
@@ -558,6 +991,100 @@ func _gui_input(event: InputEvent) -> void:
 			return
 
 
+func _handle_maibot_tab_click(mp: Vector2) -> void:
+	if _mb_login_rect.has_point(mp):
+		_trigger_maibot_login()
+		return
+	if _mb_bot_prev_rect.has_point(mp):
+		_cycle_maibot_bot(-1)
+		return
+	if _mb_bot_next_rect.has_point(mp):
+		_cycle_maibot_bot(1)
+		return
+	if _mb_bind_rect.has_point(mp):
+		_toggle_maibot_bind_resident()
+		return
+	if _mb_connect_rect.has_point(mp):
+		_toggle_maibot_connection()
+		return
+	if _mb_logout_rect.has_point(mp):
+		if maibot_companion != null:
+			maibot_companion.call("logout")
+			_feedback_text = "已登出并清除会话"
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			_sync_maibot_input_visibility()
+			queue_redraw()
+		return
+	if _mb_perm_facts_rect.has_point(mp) and maibot_companion != null:
+		maibot_companion.call("set_share_game_facts", not bool(maibot_companion.get("share_game_facts")))
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
+	if _mb_perm_actions_rect.has_point(mp) and maibot_companion != null:
+		var next_a := not bool(maibot_companion.get("allow_game_actions"))
+		maibot_companion.call("set_allow_game_actions", next_a)
+		_feedback_text = "已授权岛上行动" if next_a else "已撤回岛上行动授权"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
+	if _mb_perm_proactive_rect.has_point(mp) and maibot_companion != null:
+		maibot_companion.call("set_proactive_enabled", not bool(maibot_companion.get("proactive_enabled")))
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
+	if _mb_perm_screen_rect.has_point(mp) and maibot_companion != null:
+		var next_s := not bool(maibot_companion.get("desktop_screen_read"))
+		var sr: Dictionary = maibot_companion.call("set_desktop_screen_read", next_s) as Dictionary
+		if not bool(sr.get("ok", false)):
+			_feedback_text = String(sr.get("error", "不支持屏幕感知"))
+			ValleyPocketUiTheme.play_sfx("deny", self)
+		else:
+			_feedback_text = "已允许主屏感知" if next_s else "已关闭主屏感知"
+			ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
+	if _mb_perm_apps_rect.has_point(mp) and maibot_companion != null:
+		var next_ap := not bool(maibot_companion.get("desktop_app_read"))
+		var ar: Dictionary = maibot_companion.call("set_desktop_app_read", next_ap) as Dictionary
+		if not bool(ar.get("ok", false)):
+			_feedback_text = String(ar.get("error", "不支持应用感知"))
+			ValleyPocketUiTheme.play_sfx("deny", self)
+		else:
+			_feedback_text = "已允许运行应用感知" if next_ap else "已关闭运行应用感知"
+			ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
+	if _mb_revoke_desktop_rect.has_point(mp) and maibot_companion != null:
+		maibot_companion.call("revoke_all_desktop_permissions")
+		_feedback_text = "已撤回全部桌面感知授权"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
+	if _mb_open_chat_rect.has_point(mp):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		close_modal()
+		companion_chat_requested.emit()
+		return
+	if _mb_open_pet_rect.has_point(mp):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		close_modal()
+		companion_desktop_pet_requested.emit()
+		return
+	if _mb_read_screen_rect.has_point(mp) and maibot_companion != null:
+		var rsr: Dictionary = maibot_companion.call("trigger_screen_read") as Dictionary
+		_feedback_text = "已发送读屏请求" if bool(rsr.get("ok", false)) else String(rsr.get("error", "当前不可读屏"))
+		ValleyPocketUiTheme.play_sfx("confirm" if bool(rsr.get("ok", false)) else "deny", self)
+		queue_redraw()
+		return
+	if _mb_token_rect.has_point(mp):
+		# Issue companion-scoped token (mvc_...) for the bound resident WITHOUT rotating Tab 0's standalone Agent mvr_ token!
+		_issue_companion_token_for_bound()
+		return
+	if _mb_token_revoke_rect.has_point(mp):
+		_revoke_companion_token_for_bound()
+		return
+
+
 func _draw() -> void:
 	if not is_open:
 		return
@@ -575,18 +1102,26 @@ func _draw() -> void:
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 
-	# Clean Header: Rainbow emblem + 8px gap + title + close button on ONE centerline
+	# Clean Header: Rainbow emblem + 8px gap + title + [常规][麦麦接入] tabs + close button on ONE centerline
 	var hdr_y := py + pad
 	var hdr_h := M.H_KEY_SM if not is_large else M.SP_32
 	var emb_h := 10.0 if not is_large else 14.0
 	var ew := M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(hdr_y + (hdr_h - (emb_h + 4.0)) * 0.5)), emb_h)
 	M.draw_text(self, f, Vector2(px + pad + ew + M.SP_8, M.text_baseline_y(hdr_y, hdr_h, 12)), "系统设置", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_icon_keycap(self, _tab_general_rect, "", "常规", "mint" if _active_tab == 0 else "normal", _kstate.is_pressed("tab_general"), _kstate.is_hovered("tab_general"))
+	var mb_ready := maibot_companion != null and bool(maibot_companion.call("is_ready"))
+	M.draw_icon_keycap(self, _tab_maibot_rect, "chat", "麦麦接入", "mint" if _active_tab == 1 else "normal", _kstate.is_pressed("tab_maibot"), _kstate.is_hovered("tab_maibot"))
+	if mb_ready:
+		M.draw_led(self, Vector2(_tab_maibot_rect.end.x - 8.0, _tab_maibot_rect.position.y + 3.0), true)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	M.draw_lcd_screen(self, _body_rect, false, true)
 	var lpad := M.SP_12 if not is_large else M.SP_16
 	var ix := _body_rect.position.x + lpad
 	var iw := _body_rect.size.x - lpad * 2.0
+	if _active_tab == 1:
+		_draw_maibot_tab(f, ix, iw, is_large)
+		return
 	var sec_gap := M.SP_20 if _tier != M.TIER_DESKTOP else (M.SP_32 if is_large else M.SP_24)
 
 	# === Section 1: Audio ===
@@ -685,3 +1220,87 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _issue_rect, "copy", "签发令牌", "coral" if can_issue else "locked", can_issue and _kstate.is_pressed("issue"), can_issue and _kstate.is_hovered("issue"))
 	var can_rev := resident_gateway != null and has_cred
 	M.draw_icon_keycap(self, _revoke_rect, "close", "吊销", "normal" if can_rev else "locked", can_rev and _kstate.is_pressed("revoke"), can_rev and _kstate.is_hovered("revoke"))
+
+
+func _draw_maibot_tab(f: Font, ix: float, iw: float, is_large: bool) -> void:
+	var mc: Variant = maibot_companion
+	var signed := mc != null and bool(mc.get("signed_in"))
+	var logging := mc != null and bool(mc.get("logging_in"))
+	var cli: Variant = mc.get("client") if mc != null else null
+	var active_conn := cli != null and bool(cli.call("is_connecting_or_active"))
+	var ready := mc != null and bool(mc.call("is_ready"))
+	var can_conn := mc != null and bool(mc.call("can_connect"))
+	var st_lbl := String(mc.call("get_status_label")) if (mc != null and mc.has_method("get_status_label")) else "未连接"
+
+	# Row 1: Login button + Status Pill (LineEdits sit over _mb_host_rect & _mb_pass_rect)
+	var can_login := mc != null and not logging and not active_conn
+	M.draw_icon_keycap(self, _mb_login_rect, "", "登录中" if logging else "登录", "coral" if can_login else "locked", can_login and _kstate.is_pressed("mb_login"), can_login and _kstate.is_hovered("mb_login"))
+	M._draw_round_box(self, _mb_status_rect, Color("#EDF6EE") if ready else Color("#F3EFE2"), Color("#A9D2B2") if ready else M.COL_RULE, 1, 8)
+	M.draw_led(self, Vector2(_mb_status_rect.position.x + 7.0, roundf(_mb_status_rect.position.y + (_mb_status_rect.size.y - 6.0) * 0.5)), ready)
+	M.draw_text(self, f, Vector2(_mb_status_rect.position.x + 17.0, M.text_baseline_y(_mb_status_rect.position.y, _mb_status_rect.size.y, 12)), M.fit_text_px(st_lbl, _mb_status_rect.size.x - 22.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ready else M.COL_SCREEN_DIM)
+
+	# Row 2: Bot Picker + Bound Resident + Connect/Disconnect + Logout
+	var blist: Array = mc.get("bots") as Array if mc != null else []
+	var sel_bot: Dictionary = mc.call("get_selected_bot") as Dictionary if (mc != null and mc.has_method("get_selected_bot")) else {}
+	var bot_lbl := "请先登录选 Bot"
+	if not sel_bot.is_empty():
+		var b_run := String(sel_bot.get("status", "")) == "running"
+		bot_lbl = String(sel_bot.get("name", "")) + ("" if b_run else "（未运行）")
+	elif not blist.is_empty():
+		bot_lbl = String((blist[0] as Dictionary).get("name", "Bot"))
+	var can_pick := blist.size() > 1 and not active_conn
+	M.draw_icon_keycap(self, _mb_bot_prev_rect, "chevron_left", "", "normal" if can_pick else "locked", can_pick and _kstate.is_pressed("mb_bot_prev"), can_pick and _kstate.is_hovered("mb_bot_prev"))
+	M.draw_cozy_card(self, _mb_bot_mid_rect, Color("#FAF6EA"), M.COL_RULE, Color(0, 0, 0, 0), 2.0)
+	M.draw_text(self, f, Vector2(_mb_bot_mid_rect.position.x + 6.0, M.text_baseline_y(_mb_bot_mid_rect.position.y, _mb_bot_mid_rect.size.y, 12)), M.fit_text_px(bot_lbl, _mb_bot_mid_rect.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if not sel_bot.is_empty() else M.COL_SCREEN_DIM)
+	M.draw_icon_keycap(self, _mb_bot_next_rect, "chevron_right", "", "normal" if can_pick else "locked", can_pick and _kstate.is_pressed("mb_bot_next"), can_pick and _kstate.is_hovered("mb_bot_next"))
+
+	var bind_rid := String(mc.get("bound_resident_id")) if mc != null else "clover"
+	var bind_nm := _resident_display_name(bind_rid)
+	M.draw_icon_keycap(self, _mb_bind_rect, "users", "绑定:%s" % bind_nm, "normal", _kstate.is_pressed("mb_bind"), _kstate.is_hovered("mb_bind"))
+
+	var conn_en := active_conn or can_conn
+	M.draw_icon_keycap(self, _mb_connect_rect, "", "断开" if active_conn else "连接", "coral" if (not active_conn and can_conn) else ("normal" if active_conn else "locked"), conn_en and _kstate.is_pressed("mb_connect"), conn_en and _kstate.is_hovered("mb_connect"))
+	var lo_en := signed or active_conn
+	M.draw_icon_keycap(self, _mb_logout_rect, "", "登出", "normal" if lo_en else "locked", lo_en and _kstate.is_pressed("mb_logout"), lo_en and _kstate.is_hovered("mb_logout"))
+
+	# Hairline + Permissions header
+	var hl_y := roundf(_mb_bot_prev_rect.end.y + (6.0 if not is_large else 9.0))
+	M.draw_hairline(self, ix, hl_y, iw)
+	var ph_y := hl_y + 2.0
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ph_y, 14.0, 12)), "能力与桌面感知授权（桌面项默认关闭）", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+
+	# Row 3: Island permissions
+	var p_facts := mc != null and bool(mc.get("share_game_facts"))
+	var p_acts := mc != null and bool(mc.get("allow_game_actions"))
+	var p_pro := mc != null and bool(mc.get("proactive_enabled"))
+	M.draw_icon_keycap(self, _mb_perm_facts_rect, "", "岛上实况:" + ("开" if p_facts else "关"), "mint" if p_facts else "normal", _kstate.is_pressed("mb_perm_facts"), _kstate.is_hovered("mb_perm_facts"))
+	M.draw_icon_keycap(self, _mb_perm_actions_rect, "", "行动授权:" + ("开" if p_acts else "关"), "mint" if p_acts else "normal", _kstate.is_pressed("mb_perm_actions"), _kstate.is_hovered("mb_perm_actions"))
+	M.draw_icon_keycap(self, _mb_perm_proactive_rect, "", "主动分享:" + ("开" if p_pro else "关"), "mint" if p_pro else "normal", _kstate.is_pressed("mb_perm_proactive"), _kstate.is_hovered("mb_perm_proactive"))
+
+	# Row 4: Desktop perception (default OFF, explicit opt-in & instant revoke)
+	var p_scr := mc != null and bool(mc.get("desktop_screen_read"))
+	var p_app := mc != null and bool(mc.get("desktop_app_read"))
+	var scr_sup := mc != null and bool(mc.call("is_screen_capture_supported"))
+	var app_sup := mc != null and bool(mc.call("is_applications_supported"))
+	M.draw_icon_keycap(self, _mb_perm_screen_rect, "", "屏幕感知:" + ("开" if p_scr else ("关" if scr_sup else "不支持")), "mint" if p_scr else ("normal" if scr_sup else "locked"), scr_sup and _kstate.is_pressed("mb_perm_screen"), scr_sup and _kstate.is_hovered("mb_perm_screen"))
+	M.draw_icon_keycap(self, _mb_perm_apps_rect, "", "应用感知:" + ("开" if p_app else ("关" if app_sup else "不支持")), "mint" if p_app else ("normal" if app_sup else "locked"), app_sup and _kstate.is_pressed("mb_perm_apps"), app_sup and _kstate.is_hovered("mb_perm_apps"))
+	var has_desk := p_scr or p_app
+	M.draw_icon_keycap(self, _mb_revoke_desktop_rect, "close", "撤回桌面", "normal" if has_desk else "locked", has_desk and _kstate.is_pressed("mb_revoke_desktop"), has_desk and _kstate.is_hovered("mb_revoke_desktop"))
+
+	# Platform capability note & feedback line
+	var info_y := _mb_perm_screen_rect.end.y + (6.0 if not is_large else 10.0)
+	var caps: Dictionary = mc.call("get_platform_capabilities") as Dictionary if (mc != null and mc.has_method("get_platform_capabilities")) else {}
+	var cap_txt := "平台：%s · %s" % [String(caps.get("screen_capture_note", "不支持截屏")), String(caps.get("applications_note", "不支持应用读取"))]
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y, 16.0, 12)), M.fit_text_px(cap_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	var fb_txt := _feedback_text if not _feedback_text.is_empty() else (String(mc.get("last_error")) if mc != null else "")
+	if not fb_txt.is_empty() and info_y + 18.0 < _mb_open_chat_rect.position.y - 4.0:
+		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y + 18.0, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ("成功" in fb_txt or "已复制" in fb_txt or "已请求复制" in fb_txt or "已存本地" in fb_txt or "已吊销" in fb_txt or "已撤回" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt) else M.COL_DANGER)
+
+	# Row 5: Quick actions
+	M.draw_icon_keycap(self, _mb_open_chat_rect, "chat", "岛内聊天", "mint", _kstate.is_pressed("mb_open_chat"), _kstate.is_hovered("mb_open_chat"))
+	M.draw_icon_keycap(self, _mb_open_pet_rect, "desktop_pet", "进入桌宠", "normal", _kstate.is_pressed("mb_open_pet"), _kstate.is_hovered("mb_open_pet"))
+	var can_rd_scr := ready and p_scr and mc != null and bool(mc.get("remote_screen_enabled")) and not bool(mc.get("reading_screen"))
+	M.draw_icon_keycap(self, _mb_read_screen_rect, "camera", "看一眼屏", "normal" if can_rd_scr else "locked", can_rd_scr and _kstate.is_pressed("mb_read_screen"), can_rd_scr and _kstate.is_hovered("mb_read_screen"))
+	M.draw_icon_keycap(self, _mb_token_rect, "copy", "伴侣令牌", "normal" if resident_gateway != null else "locked", resident_gateway != null and _kstate.is_pressed("mb_token"), resident_gateway != null and _kstate.is_hovered("mb_token"))
+	var can_rev_comp := resident_gateway != null and _resident_has_companion_cred(_bound_companion_resident_id())
+	M.draw_icon_keycap(self, _mb_token_revoke_rect, "close", "吊销", "normal" if can_rev_comp else "locked", can_rev_comp and _kstate.is_pressed("mb_token_revoke"), can_rev_comp and _kstate.is_hovered("mb_token_revoke"))

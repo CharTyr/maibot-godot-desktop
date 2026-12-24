@@ -12,12 +12,17 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 
 signal camera_moved_acre(acre: Vector2i)
 signal camera_zoom_changed(pixel_scale_step: int, zoom_scale: float)
+signal follow_actor_changed(following: bool)
 
 const TEXEL_STEP_M: float = 1.0 / 16.0
 const BASE_PITCH_DEG: float = -28.5
 const MAX_PEEK_YAW_DEG: float = 18.0
 const PAN_SPEED_MPS: float = 15.5
 const PAN_FAST_MPS: float = 26.0
+const AUTO_FOLLOW_IDLE_SEC: float = 12.0
+const AUTO_RETURN_LERP_SPEED: float = 4.5
+const NORMAL_LERP_SPEED: float = 12.0
+const AUTO_RETURN_HANDOFF_DIST_M: float = 0.15
 
 var game: Node = null
 var target_actor: ValleyResidentActor = null
@@ -25,7 +30,22 @@ var world_props: Node = null
 var follow_offset: Vector3 = Vector3(0.0, 1.15, 0.25)
 
 # Free-camera state (RimWorld style: free roaming by default, optional recenter/follow)
-var follow_actor: bool = false
+var follow_actor: bool = false:
+	set(v):
+		var changed := (follow_actor != v)
+		follow_actor = v
+		if not v:
+			_auto_returning = false
+		else:
+			idle_free_cam_sec = 0.0
+		if changed:
+			follow_actor_changed.emit(follow_actor)
+var desktop_pet_paused: bool = false
+var auto_follow_idle_sec: float = AUTO_FOLLOW_IDLE_SEC
+var idle_free_cam_sec: float = 0.0
+var _auto_returning: bool = false
+var _recenter_gliding: bool = false
+var auto_follow_suppressed_checker: Callable = Callable()
 var desired_target_pos: Vector3 = Vector3.ZERO
 var locked_target_pos: Vector3 = Vector3.ZERO
 var current_cam_acre: Vector2i = Vector2i(-1, -1)
@@ -90,6 +110,9 @@ func setup(p_game: Node, p_actor: ValleyResidentActor, p_world_props: Node = nul
 	game = p_game
 	target_actor = p_actor
 	world_props = p_world_props
+	_auto_returning = false
+	_recenter_gliding = false
+	idle_free_cam_sec = 0.0
 	follow_actor = false
 	base_yaw_deg = 0.0
 	latched_yaw_offset_deg = 0.0
@@ -175,23 +198,64 @@ func set_move_direction_xz(_dir_xz: Vector2) -> void:
 	pass
 
 
+func notify_user_activity() -> void:
+	idle_free_cam_sec = 0.0
+
+
+func is_auto_returning() -> bool:
+	return _auto_returning
+
+
+func _detach_follow_and_anchor_if_gliding(always_anchor: bool = false) -> void:
+	var was_gliding := follow_actor or _auto_returning or _recenter_gliding
+	_auto_returning = false
+	_recenter_gliding = false
+	idle_free_cam_sec = 0.0
+	follow_actor = false
+	if always_anchor or was_gliding:
+		desired_target_pos = locked_target_pos
+
+
 func set_follow_actor(enabled: bool) -> void:
+	_auto_returning = false
+	_recenter_gliding = enabled
+	idle_free_cam_sec = 0.0
 	follow_actor = enabled
 	if enabled and target_actor != null and is_instance_valid(target_actor):
 		desired_target_pos = _target_for_actor()
 
 
+func fly_to_player_and_follow() -> void:
+	if target_actor == null or not is_instance_valid(target_actor):
+		return
+	_auto_returning = false
+	_recenter_gliding = true
+	idle_free_cam_sec = 0.0
+	follow_actor = true
+	desired_target_pos = _target_for_actor()
+
+
 func recenter_on_player(toggle_follow: bool = false) -> void:
 	if target_actor == null or not is_instance_valid(target_actor):
 		return
+	_auto_returning = false
+	idle_free_cam_sec = 0.0
 	if toggle_follow:
-		follow_actor = not follow_actor
+		if follow_actor:
+			_recenter_gliding = false
+			follow_actor = false
+			desired_target_pos = locked_target_pos
+			return
+		follow_actor = true
+	_recenter_gliding = true
 	desired_target_pos = _target_for_actor()
 
 
 func focus_world_pos(world_pos: Vector3, immediate: bool = false) -> void:
 	## Smoothly pans (or snaps) the free camera to frame a world position (e.g. building placement preview).
+	idle_free_cam_sec = 0.0
 	follow_actor = false
+	_recenter_gliding = not immediate
 	var t := Vector3(world_pos.x, follow_offset.y, world_pos.z + follow_offset.z)
 	desired_target_pos = _clamp_camera_target(t)
 	if immediate:
@@ -203,7 +267,7 @@ func focus_world_pos(world_pos: Vector3, immediate: bool = false) -> void:
 func pan_by_input(dir_xz: Vector2, fast: bool, delta: float) -> void:
 	if dir_xz.length_squared() < 0.0001 or delta <= 0.0:
 		return
-	follow_actor = false
+	_detach_follow_and_anchor_if_gliding(false)
 	var yaw_rad := deg_to_rad(base_yaw_deg + current_yaw_offset_deg)
 	var right_v := Vector2(cos(yaw_rad), -sin(yaw_rad))
 	var fwd_v := Vector2(sin(yaw_rad), cos(yaw_rad))
@@ -219,12 +283,16 @@ func pan_by_input(dir_xz: Vector2, fast: bool, delta: float) -> void:
 
 func begin_mouse_pan() -> void:
 	is_mouse_panning = true
-	follow_actor = false
+	_detach_follow_and_anchor_if_gliding(true)
 
 
 func update_mouse_pan(rel_px: Vector2) -> void:
 	if not is_mouse_panning:
 		return
+	if follow_actor or _auto_returning or _recenter_gliding:
+		_detach_follow_and_anchor_if_gliding(true)
+	else:
+		idle_free_cam_sec = 0.0
 	var yaw_rad := deg_to_rad(base_yaw_deg + current_yaw_offset_deg)
 	var right_v := Vector2(cos(yaw_rad), -sin(yaw_rad))
 	var fwd_v := Vector2(sin(yaw_rad), cos(yaw_rad))
@@ -239,6 +307,7 @@ func update_mouse_pan(rel_px: Vector2) -> void:
 
 func end_mouse_pan() -> void:
 	is_mouse_panning = false
+	idle_free_cam_sec = 0.0
 
 
 func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_target: float = 1.0, pitch_deg: float = BASE_PITCH_DEG, target_y: float = 1.25, p_shop_framing: bool = false, p_shop_min_w_px: float = 496.0, p_fit_w_px: float = 0.0, p_fit_h_px: float = 0.0) -> void:
@@ -247,6 +316,7 @@ func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_t
 	indoor_fit_w_px = maxf(0.0, p_fit_w_px)
 	indoor_fit_h_px = maxf(0.0, p_fit_h_px)
 	indoor_mode = true
+	idle_free_cam_sec = 0.0
 	follow_actor = false
 	follow_bounds_rect = bounds_rect
 	max_peek_limit_deg = clampf(peek_limit, 6.0, MAX_PEEK_YAW_DEG)
@@ -268,6 +338,7 @@ func clear_indoor_constraints(restore_zoom: float = DEFAULT_OUTDOOR_ZOOM_REF, re
 	indoor_fit_w_px = 0.0
 	indoor_fit_h_px = 0.0
 	indoor_mode = false
+	idle_free_cam_sec = 0.0
 	follow_actor = false
 	follow_bounds_rect = Rect2()
 	max_peek_limit_deg = MAX_PEEK_YAW_DEG
@@ -284,6 +355,7 @@ func clear_indoor_constraints(restore_zoom: float = DEFAULT_OUTDOOR_ZOOM_REF, re
 
 func step_peek_yaw(dir_step: int, fine: bool = true) -> void:
 	## Step MaiValley left/right oblique peek angle: -1 (left), +1 (right), 0 (re-center).
+	idle_free_cam_sec = 0.0
 	var limit_deg := minf(15.0 if fine else MAX_PEEK_YAW_DEG, max_peek_limit_deg)
 	var step_deg := 5.0 if fine else minf(15.0, max_peek_limit_deg)
 	if dir_step == 0:
@@ -298,6 +370,7 @@ func step_peek_yaw(dir_step: int, fine: bool = true) -> void:
 
 
 func set_peek_yaw_immediate(offset_deg: float) -> void:
+	idle_free_cam_sec = 0.0
 	var c := clampf(offset_deg, -max_peek_limit_deg, max_peek_limit_deg)
 	latched_yaw_offset_deg = c
 	drag_yaw_offset_deg = 0.0
@@ -306,6 +379,7 @@ func set_peek_yaw_immediate(offset_deg: float) -> void:
 
 
 func begin_mouse_peek(btn: int) -> void:
+	idle_free_cam_sec = 0.0
 	is_mouse_peeking = true
 	mouse_peek_button = btn
 
@@ -313,6 +387,7 @@ func begin_mouse_peek(btn: int) -> void:
 func update_mouse_peek_dx(rel_x: float) -> void:
 	if not is_mouse_peeking:
 		return
+	idle_free_cam_sec = 0.0
 	var edge_ratio := absf(latched_yaw_offset_deg + drag_yaw_offset_deg) / maxf(max_peek_limit_deg, 1.0)
 	var soft_gain := lerpf(0.11, 0.035, clampf(edge_ratio, 0.0, 1.0))
 	drag_yaw_offset_deg = clampf(
@@ -325,6 +400,7 @@ func update_mouse_peek_dx(rel_x: float) -> void:
 func end_mouse_peek(latch_shift: bool = false) -> void:
 	if not is_mouse_peeking:
 		return
+	idle_free_cam_sec = 0.0
 	is_mouse_peeking = false
 	mouse_peek_button = 0
 	if latch_shift:
@@ -335,6 +411,7 @@ func end_mouse_peek(latch_shift: bool = false) -> void:
 
 func step_zoom(dir_step: int) -> void:
 	# dir_step = -1 (wheel up / zoom in) increments integer pixel_scale_step; +1 (wheel down / zoom out) decrements it.
+	idle_free_cam_sec = 0.0
 	var next_step := clampi(pixel_scale_step - dir_step, _min_pixel_scale(), _max_pixel_scale())
 	if next_step == pixel_scale_step:
 		return
@@ -352,6 +429,7 @@ func apply_magnify_gesture(factor: float) -> int:
 	## Coalesces multi-step pinches into a single SubViewport resize!
 	if factor <= 0.001 or is_equal_approx(factor, 1.0):
 		return 0
+	idle_free_cam_sec = 0.0
 	var now_ms := Time.get_ticks_msec()
 	if _last_magnify_ms > 0 and now_ms - _last_magnify_ms > MAGNIFY_RESET_MS:
 		_magnify_accum = 0.0
@@ -379,6 +457,7 @@ func apply_pan_zoom_gesture(delta_y: float) -> int:
 	## Returns net integer zoom steps taken (+1 zoom in, -1 zoom out, 0 if accumulating/cooldown/clamped).
 	if absf(delta_y) <= 0.0005:
 		return 0
+	idle_free_cam_sec = 0.0
 	var now_ms := Time.get_ticks_msec()
 	if _last_magnify_ms > 0 and now_ms - _last_magnify_ms < PAN_AFTER_MAGNIFY_GUARD_MS:
 		_pan_zoom_accum = 0.0
@@ -409,6 +488,7 @@ func apply_pan_zoom_gesture(delta_y: float) -> int:
 
 
 func set_zoom_target(z: float, _immediate: bool = false) -> void:
+	idle_free_cam_sec = 0.0
 	var prev_step := pixel_scale_step
 	var prev_zoom := zoom_scale
 	_desired_zoom_ref = clampf(z, _min_zoom_ref(), _max_zoom_ref())
@@ -425,6 +505,9 @@ func get_current_yaw_deg() -> float:
 
 
 func snap_immediate(anchor_pos: Vector3) -> void:
+	_auto_returning = false
+	_recenter_gliding = false
+	idle_free_cam_sec = 0.0
 	if indoor_mode:
 		desired_target_pos = _clamp_camera_target(Vector3(anchor_pos.x, indoor_target_y, anchor_pos.z + 0.15))
 	else:
@@ -460,10 +543,11 @@ func _target_for_actor() -> Vector3:
 			var need_z := maxf(0.0, ((span_h_m - vis_h_m) / pitch_sin) * 0.5)
 			var half_bw := maxf(1.0, follow_bounds_rect.size.x * 0.5)
 			var half_bz := maxf(1.0, follow_bounds_rect.size.y * 0.5)
-			var wx := 0.12 if need_x <= 0.08 else clampf((need_x + 0.55) / half_bw, 0.42, 1.0)
-			var wz := 0.12 if need_z <= 0.08 else clampf((need_z + 0.45) / half_bz, 0.38, 1.0)
-			anchor.x *= wx
-			anchor.z = (target_actor.current_anchor_pos.z * wz) + 0.15
+			var room_c := follow_bounds_rect.get_center()
+			var wx := lerpf(0.12, clampf((need_x + 0.55) / half_bw, 0.42, 1.0), smoothstep(0.0, 0.25, need_x))
+			var wz := lerpf(0.12, clampf((need_z + 0.45) / half_bz, 0.38, 1.0), smoothstep(0.0, 0.25, need_z))
+			anchor.x = room_c.x + (target_actor.current_anchor_pos.x - room_c.x) * wx
+			anchor.z = room_c.y + (target_actor.current_anchor_pos.z - room_c.y) * wz + 0.15
 		return _clamp_camera_target(anchor)
 	return _clamp_camera_target(target_actor.current_anchor_pos + follow_offset)
 
@@ -511,8 +595,50 @@ func _clamp_camera_target(p: Vector3) -> Vector3:
 	return out
 
 
+func resume_from_desktop_pet() -> void:
+	desktop_pet_paused = false
+	_last_base_pixel_scale = -1
+	_last_shop_win_w = -1
+	_last_indoor_win_sz = Vector2i(-1, -1)
+	_last_synced_yaw_deg = -999.0
+	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
+	_sync_zoom_scale_from_step()
+	_push_to_game(true, 0.016)
+
+
+func _is_external_auto_follow_suppressed() -> bool:
+	if indoor_mode or desktop_pet_paused or is_mouse_panning or is_mouse_peeking:
+		return true
+	if target_actor == null or not is_instance_valid(target_actor):
+		return true
+	if auto_follow_suppressed_checker.is_valid():
+		return bool(auto_follow_suppressed_checker.call())
+	return false
+
+
+func _is_auto_follow_suppressed() -> bool:
+	return follow_actor or _is_external_auto_follow_suppressed()
+
+
+func _begin_auto_follow_return() -> void:
+	if target_actor == null or not is_instance_valid(target_actor):
+		return
+	idle_free_cam_sec = 0.0
+	_auto_returning = true
+	_recenter_gliding = true
+	follow_actor = true
+	desired_target_pos = _target_for_actor()
+
+
 func _process(delta: float) -> void:
-	if game == null:
+	if game == null or desktop_pet_paused:
+		if desktop_pet_paused:
+			idle_free_cam_sec = 0.0
+			if _auto_returning:
+				_auto_returning = false
+				_recenter_gliding = false
+				follow_actor = false
+				desired_target_pos = locked_target_pos
 		return
 	delta = minf(maxf(0.0, delta), 0.1)
 	if not is_mouse_peeking and absf(drag_yaw_offset_deg) > 0.005:
@@ -538,14 +664,34 @@ func _process(delta: float) -> void:
 		_sync_zoom_scale_from_step()
 		resize_zoom_changed = (pixel_scale_step != prev_step) or not is_equal_approx(zoom_scale, prev_zoom)
 
+	var ext_suppressed := _is_external_auto_follow_suppressed()
+	if _auto_returning and ext_suppressed:
+		_auto_returning = false
+		_recenter_gliding = false
+		idle_free_cam_sec = 0.0
+		follow_actor = false
+		desired_target_pos = locked_target_pos
+	if follow_actor or ext_suppressed or auto_follow_idle_sec <= 0.0:
+		idle_free_cam_sec = 0.0
+	else:
+		idle_free_cam_sec += delta
+		if idle_free_cam_sec >= auto_follow_idle_sec:
+			_begin_auto_follow_return()
+
 	if follow_actor and target_actor != null and is_instance_valid(target_actor):
 		desired_target_pos = _target_for_actor()
 	desired_target_pos = _clamp_camera_target(desired_target_pos)
 
-	var k := 1.0 - exp(-12.0 * delta)
+	var lerp_spd := AUTO_RETURN_LERP_SPEED if (_auto_returning and follow_actor) else NORMAL_LERP_SPEED
+	var k := 1.0 - exp(-lerp_spd * delta)
 	# Smooth continuous float so main_valley_v3._snap_camera_to_texel_grid() performs
 	# exact camera-space texel locking + 3x subpixel compensation with ZERO shimmer/blur!
 	locked_target_pos = locked_target_pos.lerp(desired_target_pos, k)
+	var rem_dist := locked_target_pos.distance_to(desired_target_pos)
+	if _auto_returning and rem_dist <= AUTO_RETURN_HANDOFF_DIST_M:
+		_auto_returning = false
+	if _recenter_gliding and rem_dist <= AUTO_RETURN_HANDOFF_DIST_M:
+		_recenter_gliding = false
 	if locked_target_pos.distance_squared_to(desired_target_pos) <= 0.000016:
 		locked_target_pos = desired_target_pos
 	_push_to_game(resize_zoom_changed, delta)

@@ -1312,6 +1312,20 @@ const PIXEL_ICONS_12: Dictionary = {
 		"..########..",
 		"............"
 	],
+	"desktop_pet": [
+		".##########.",
+		"##++++++++##",
+		"##++####++##",
+		"##+#++++#+##",
+		"##+#+##+#+##",
+		"##++####++##",
+		"##+######+##",
+		"##++++++++##",
+		".##########.",
+		"....####....",
+		"..########..",
+		"............"
+	],
 	"nook_stamp": [
 		"...######...",
 		".##########.",
@@ -2370,10 +2384,13 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 	if not _sfx_streams.has(kind):
 		_sfx_streams[kind] = _build_sfx_wav(kind)
 
-	var root_vp := ctx.get_tree().root
+	var root_vp: Node = ctx.get_tree().root
+	if root_vp == null or not is_instance_valid(root_vp):
+		return
 	var valid_players: Array[AudioStreamPlayer] = []
 	for p in _sfx_players:
-		if is_instance_valid(p) and p.is_inside_tree():
+		# Keep pending (deferred-attached) players too so cold-boot slots are not orphaned/leaked.
+		if is_instance_valid(p):
 			valid_players.append(p)
 	_sfx_players = valid_players
 
@@ -2383,11 +2400,27 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 			pl.name = "PocketUiSfx_%d" % idx
 			pl.bus = "SFX"
 			pl.volume_db = -12.0
-			root_vp.add_child(pl)
+			if root_vp.is_node_ready():
+				root_vp.add_child(pl)
+			if pl.get_parent() == null:
+				# root_vp is busy setting up children (cold boot / deferred tree insertion):
+				# attach on the next idle frame, NEVER play() before the node is inside the SceneTree!
+				pl.set_meta("sfx_attach_pending", true)
+				root_vp.add_child.call_deferred(pl)
 			_sfx_players.append(pl)
 
-	var player := _sfx_players[_sfx_ring_idx % _sfx_players.size()]
-	_sfx_ring_idx += 1
+	# Prefer a player that is ALREADY inside the SceneTree; fall back to a pending one only for deferred play.
+	var player: AudioStreamPlayer = null
+	var base_idx := maxi(0, _sfx_ring_idx)
+	for attempt in range(_sfx_players.size()):
+		var cand := _sfx_players[(base_idx + attempt) % _sfx_players.size()]
+		if cand.is_inside_tree():
+			player = cand
+			_sfx_ring_idx = base_idx + attempt + 1
+			break
+	if player == null:
+		player = _sfx_players[base_idx % _sfx_players.size()]
+		_sfx_ring_idx = base_idx + 1
 	player.bus = "SFX"
 	player.stream = _sfx_streams[kind]
 	if kind == "blip":
@@ -2415,6 +2448,38 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 			target_db = -13.0
 		_:
 			target_db = -12.0
+	player.volume_db = target_db
+	if player.is_inside_tree():
+		player.play()
+		_last_ui_sfx_ms = now_ms
+		_last_ui_sfx_kind = kind
+		_last_ui_sfx_player = player
+	else:
+		# Cold-start guard: the ring slot could not be attached yet (busy root_vp / deferred tree insertion).
+		# Defer BOTH attach and play; play() is only ever called once the node entered the SceneTree.
+		_attach_and_play_sfx_later(player, root_vp, kind, target_db, now_ms)
+
+
+static func _attach_and_play_sfx_later(player: AudioStreamPlayer, root_vp: Node, kind: String, target_db: float, now_ms: int) -> void:
+	if player == null or not is_instance_valid(player) or root_vp == null or not is_instance_valid(root_vp):
+		return
+	if player.get_parent() == null and not bool(player.get_meta("sfx_attach_pending", false)):
+		player.set_meta("sfx_attach_pending", true)
+		root_vp.add_child.call_deferred(player)
+	var play_cb := _deferred_sfx_play.bind(player, kind, target_db, now_ms)
+	if not player.tree_entered.is_connected(play_cb):
+		player.tree_entered.connect(play_cb, CONNECT_ONE_SHOT)
+
+
+static func _deferred_sfx_play(player: AudioStreamPlayer, kind: String, target_db: float, now_ms: int) -> void:
+	if player == null or not is_instance_valid(player) or not player.is_inside_tree():
+		return
+	player.set_meta("sfx_attach_pending", false)
+	if sfx_muted or _sfx_audio_allowed == 0:
+		return
+	var now := Time.get_ticks_msec()
+	if _last_ui_sfx_ms > 0 and (now - _last_ui_sfx_ms) < 55:
+		return
 	player.volume_db = target_db
 	player.play()
 	_last_ui_sfx_ms = now_ms

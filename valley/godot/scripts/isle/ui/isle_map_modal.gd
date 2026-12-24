@@ -16,6 +16,8 @@ signal closed()
 
 var tile_map: IsleTileMapScript
 var onboarding: IsleOnboardingScript
+var is_tour_map: bool = false
+var custom_island_name: String = ""
 var player_cell: Vector2i = Vector2i(56, 60)
 var minimap_mode: int = 0
 var is_open: bool = false
@@ -66,10 +68,21 @@ func _ready() -> void:
 	)
 
 
-func setup(p_map: IsleTileMapScript, p_onb: IsleOnboardingScript) -> void:
+func setup(p_map: IsleTileMapScript, p_onb: IsleOnboardingScript, p_is_tour: bool = false, p_custom_name: String = "") -> void:
 	tile_map = p_map
 	onboarding = p_onb
+	is_tour_map = p_is_tour
+	custom_island_name = p_custom_name
 	_sync_mode_label()
+
+
+func set_active_map(p_map: IsleTileMapScript, p_is_tour: bool = false, p_custom_name: String = "") -> void:
+	tile_map = p_map
+	is_tour_map = p_is_tour
+	custom_island_name = p_custom_name
+	if is_open:
+		rebuild_texture()
+		queue_redraw()
 
 
 func _sync_mode_label() -> void:
@@ -315,14 +328,23 @@ func _draw() -> void:
 	var is_lk := tile_map != null and tile_map.is_lake()
 	var pad := 10.0 if not is_desk else 14.0
 	var hdr_h := 36.0 if not is_desk else 40.0
-	var iname := onboarding.island_name if onboarding != null else "MaiValley"
+	var iname := custom_island_name
+	if iname.is_empty():
+		if is_tour_map and tile_map != null and not tile_map.island_name.is_empty():
+			iname = tile_map.island_name
+		elif onboarding != null and not onboarding.island_name.is_empty():
+			iname = onboarding.island_name
+		elif tile_map != null and not tile_map.island_name.is_empty():
+			iname = tile_map.island_name
+		else:
+			iname = "MaiValley"
 
 	# Biome tag pill right of title
-	var bio_txt := "湖区地貌" if is_lk else "海岛地貌"
+	var bio_txt := ("素材离岛" if is_tour_map else ("湖区地貌" if is_lk else "海岛地貌"))
 	var bio_w := roundf(M.measure_text_px(bio_txt, 12) + 46.0)
 	var bio_h := 20.0 if not is_desk else 22.0
 	var bio_r := Rect2(roundf(_close_btn.position.x - 8.0 - bio_w), roundf(_panel_rect.position.y + (hdr_h - bio_h) * 0.5), bio_w, bio_h)
-	M.draw_badge_pill(self, bio_r, "water" if is_lk else "sun", bio_txt, Color("#EBF5F2") if is_lk else Color("#FDF5DF"), Color("#7DB5A8") if is_lk else Color("#DEC27A"), Color("#2E645A") if is_lk else Color("#7A591E"))
+	M.draw_badge_pill(self, bio_r, "plane" if is_tour_map else ("water" if is_lk else "sun"), bio_txt, Color("#EBF5F2") if (is_lk or is_tour_map) else Color("#FDF5DF"), Color("#7DB5A8") if (is_lk or is_tour_map) else Color("#DEC27A"), Color("#2E645A") if (is_lk or is_tour_map) else Color("#7A591E"))
 
 	# Header left: Rainbow emblem + title + groove
 	var hx := roundf(_panel_rect.position.x + pad)
@@ -337,10 +359,11 @@ func _draw() -> void:
 	M.draw_lcd_screen(self, _map_rect, true, false)
 	var scope_footer := 18.0
 	var inner := Rect2(_map_rect.position + Vector2(5.0, 5.0), Vector2(_map_rect.size.x - 10.0, _map_rect.size.y - 10.0 - scope_footer))
+	var clamped_pc := Vector2i(clampi(player_cell.x, 0, IsleTileMapScript.WIDTH - 1), clampi(player_cell.y, 0, IsleTileMapScript.HEIGHT - 1))
 	if _map_tex != null:
 		draw_texture_rect(_map_tex, inner, false)
-		var px := roundf(inner.position.x + (float(player_cell.x) / float(IsleTileMapScript.WIDTH)) * inner.size.x)
-		var py := roundf(inner.position.y + (float(player_cell.y) / float(IsleTileMapScript.HEIGHT)) * inner.size.y)
+		var px := roundf(inner.position.x + (float(clamped_pc.x) / float(IsleTileMapScript.WIDTH)) * inner.size.x)
+		var py := roundf(inner.position.y + (float(clamped_pc.y) / float(IsleTileMapScript.HEIGHT)) * inner.size.y)
 		var pulse_on := (int(floor(_pulse_t * 2.4)) % 2) == 0
 		if pulse_on:
 			M._draw_round_box(self, Rect2(px - 7.0, py - 7.0, 14.0, 14.0), Color("#FFFDF4", 0.35), Color("#FFFDF4", 0.72), 1, 7)
@@ -350,27 +373,37 @@ func _draw() -> void:
 	# Bottom oscilloscope coordinate bar
 	var foot_y := inner.end.y + 2.0
 	M.draw_led(self, Vector2(inner.position.x + 2.0, roundf(foot_y + 5.0)), true)
-	var coord_s := "坐标 %02d, %02d" % [player_cell.x, player_cell.y]
+	var coord_s := "坐标 %02d, %02d" % [clamped_pc.x, clamped_pc.y]
 	M.draw_text(self, f, Vector2(inner.position.x + 12.0, M.text_baseline_y(foot_y, 16.0, 12)), coord_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#9AE0AE"))
 	M.draw_text(self, f, Vector2(inner.position.x, M.text_baseline_y(foot_y, 16.0, 12)), "N ↑", HORIZONTAL_ALIGNMENT_RIGHT, inner.size.x - 2.0, 12, M.COL_SCOPE_INK)
 
 	# Right Recessed Dot-Matrix LCD Legend Panel
 	M.draw_lcd_screen(self, _legend_rect, false, true)
-	var has_cabin := false
-	if tile_map != null:
-		for pv in tile_map.placements.values():
-			var kk := String((pv as Dictionary).get("kind", ""))
-			if kk == "shop_t1" or kk == "cabin":
-				has_cabin = true
-				break
-	var entries: Array[Dictionary] = [
-		{"c": M.COL_HOT, "t": "当前位置"},
-		{"c": Color("#C9A688") if is_lk else Color("#D8A886"), "t": "家园广场"},
-		{"c": Color("#9E7B56") if is_lk else Color("#B89268"), "t": "湖畔渡口" if is_lk else "海湾码头"},
-		{"c": Color("#F08A5D"), "t": "我的住所"},
-		{"c": Color("#5F8EA8") if (has_cabin or is_lk) else Color("#E4A876"), "t": "搭档小屋" if (has_cabin or is_lk) else "伙伴住所"},
-		{"c": Color("#567465") if is_lk else Color("#72A860"), "t": "林地山脊" if is_lk else "台地高崖"},
-	]
+	var entries: Array[Dictionary] = []
+	if is_tour_map:
+		entries = [
+			{"c": M.COL_HOT, "t": "当前位置"},
+			{"c": Color("#9E7B56") if is_lk else Color("#B89268"), "t": "返航渡口" if is_lk else "停靠码头"},
+			{"c": Color("#B8B8A4") if is_lk else Color("#E8D8A8"), "t": "湖岸浅滩" if is_lk else "海湾沙滩"},
+			{"c": Color("#6CB4A8") if is_lk else Color("#7BBFD6"), "t": "河道湖泊"},
+			{"c": Color("#567465") if is_lk else Color("#72A860"), "t": "林地山脊" if is_lk else "台地高崖"},
+		]
+	else:
+		var has_cabin := false
+		if tile_map != null:
+			for pv in tile_map.placements.values():
+				var kk := String((pv as Dictionary).get("kind", ""))
+				if kk == "shop_t1" or kk == "cabin":
+					has_cabin = true
+					break
+		entries = [
+			{"c": M.COL_HOT, "t": "当前位置"},
+			{"c": Color("#C9A688") if is_lk else Color("#D8A886"), "t": "家园广场"},
+			{"c": Color("#9E7B56") if is_lk else Color("#B89268"), "t": "湖畔渡口" if is_lk else "海湾码头"},
+			{"c": Color("#F08A5D"), "t": "我的住所"},
+			{"c": Color("#5F8EA8") if (has_cabin or is_lk) else Color("#E4A876"), "t": "搭档小屋" if (has_cabin or is_lk) else "伙伴住所"},
+			{"c": Color("#567465") if is_lk else Color("#72A860"), "t": "林地山脊" if is_lk else "台地高崖"},
+		]
 	var lx := _legend_rect.position.x
 	var ly := _legend_rect.position.y
 	var lw := _legend_rect.size.x

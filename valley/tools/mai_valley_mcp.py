@@ -13,6 +13,7 @@ from pathlib import Path
 from mai_valley_resident_sdk import MaiValleyResidentClient, MaiValleyResidentError
 
 LEASE_TTL_MS = 60000
+COMPANION_LEASE_TTL_MS = 15000
 SHARED_VERBS = (
     "edit_document", "talk", "create_ugc_item", "react", "post_letter",
     "social_cue", "sketch_studio", "curate_space",
@@ -137,12 +138,14 @@ def tools_for(cid: str):
         tool("release", "释放控制权。由本地生活继续当前活动。", dict(opt_res)),
     ]
     if cid in ("clover", "both"):
-        result.append(tool("try_on", "仅主角 clover 可用：在服装间按 offers 试穿，返回三视图，不消费。",
-                           {"item_id": STRING, "stock_id": STRING, **opt_res}, ("item_id", "stock_id")))
-        result.append(tool("wait_action", "仅主角 clover 可用：等到活动结束或进入指定阶段。超时返回当前进度，活动继续。",
+        role_note = "（仅主角 clover 支持）" if cid == "both" else ""
+        hero_opt_res = {"resident": {"type": "string", "enum": ["clover"]}} if cid == "both" else {}
+        result.append(tool("try_on", f"在服装间按 offers 试穿，返回三视图，不消费。{role_note}",
+                           {"item_id": STRING, "stock_id": STRING, **hero_opt_res}, ("item_id", "stock_id")))
+        result.append(tool("wait_action", f"等到活动结束或进入指定阶段。超时返回当前进度，活动继续。{role_note}",
                            {"action_id": STRING, "phase": STRING,
                             "seconds": {"type": "integer", "minimum": 0, "maximum": 60, "default": 15},
-                            **opt_res},
+                            **hero_opt_res},
                            ("action_id",)))
     return {t["name"]: t for t in result}
 
@@ -241,7 +244,55 @@ def validate_verb_args(cid: str, verb: str, args: dict):
     return None
 
 
-def _resolve_token_for(cid: str, single_mode: bool) -> str:
+def _godot_userdata_roots() -> list[Path]:
+    home = Path.home()
+    roots: list[Path] = []
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data:
+        roots.append(Path(xdg_data) / "godot" / "app_userdata")
+    roots.extend(
+        [
+            home / "Library" / "Application Support" / "Godot" / "app_userdata",
+            home / ".local" / "share" / "godot" / "app_userdata",
+        ]
+    )
+    appdata = os.environ.get("APPDATA", "").strip()
+    if appdata:
+        roots.append(Path(appdata) / "Godot" / "app_userdata")
+    return roots
+
+
+def _discover_godot_fallback_token(cid: str, filenames: tuple[str, ...]) -> str:
+    safe_cid = "".join(ch for ch in cid.strip().lower() if ch.isalnum() or ch in ("_", "-"))
+    if not safe_cid:
+        return ""
+    roots = _godot_userdata_roots()
+    for tpl in filenames:
+        fname = tpl.format(cid=safe_cid)
+        best_tok = ""
+        best_mtime = -1.0
+        for base in roots:
+            if not base.is_dir():
+                continue
+            for p in base.glob(f"*/{fname}"):
+                if not p.is_file():
+                    continue
+                try:
+                    tok = p.read_text(encoding="utf-8").strip()
+                    if not tok:
+                        continue
+                    mt = p.stat().st_mtime
+                    if mt >= best_mtime:
+                        best_mtime = mt
+                        best_tok = tok
+                except OSError:
+                    continue
+        if best_tok:
+            return best_tok
+    return ""
+
+
+def _resolve_token_for(cid: str, single_mode: bool, companion_mode: bool = False) -> str:
     upper = cid.upper()
     role_file = os.environ.get(f"MAIVALLEY_TOKEN_FILE_{upper}")
     if role_file:
@@ -257,7 +308,24 @@ def _resolve_token_for(cid: str, single_mode: bool) -> str:
             p = Path(path).expanduser()
             if p.is_file():
                 return p.read_text(encoding="utf-8").strip()
-        return os.environ.get("MAIVALLEY_TOKEN", "").strip()
+        env_tok = os.environ.get("MAIVALLEY_TOKEN", "").strip()
+        if env_tok or not companion_mode:
+            return env_tok
+    if companion_mode:
+        comp_f = Path.home() / ".config" / "maivalley" / f"{cid}.companion.token"
+        if comp_f.is_file():
+            tok = comp_f.read_text(encoding="utf-8").strip()
+            if tok:
+                return tok
+        default_f = Path.home() / ".config" / "maivalley" / f"{cid}.token"
+        if default_f.is_file():
+            tok = default_f.read_text(encoding="utf-8").strip()
+            if tok:
+                return tok
+        return _discover_godot_fallback_token(
+            cid,
+            ("issued_companion_token_{cid}.txt", "issued_token_{cid}.txt"),
+        )
     default_f = Path.home() / ".config" / "maivalley" / f"{cid}.token"
     if default_f.is_file():
         return default_f.read_text(encoding="utf-8").strip()
@@ -265,9 +333,10 @@ def _resolve_token_for(cid: str, single_mode: bool) -> str:
 
 
 class _SingleSlot:
-    def __init__(self, cid: str, single_mode: bool):
+    def __init__(self, cid: str, single_mode: bool, companion_mode: bool = False):
         self.cid = cid
         self.single_mode = single_mode
+        self.companion_mode = companion_mode
         self.lock = threading.RLock()
         self.client: MaiValleyResidentClient | None = None
         self.recap = None
@@ -279,7 +348,7 @@ class _SingleSlot:
 
     def heartbeat_once(self):
         with self.lock:
-            if self.client:
+            if self.client and self.client.lease_id:
                 try:
                     if not self.client.heartbeat(lease_ttl_ms=LEASE_TTL_MS).get("ok"):
                         self.disconnect()
@@ -288,8 +357,8 @@ class _SingleSlot:
                 except (OSError, MaiValleyResidentError, ValueError):
                     self.disconnect()
 
-    def connect(self):
-        token = _resolve_token_for(self.cid, self.single_mode)
+    def connect(self, *, acquire_lease: bool = True, client_kind: str | None = None, lease_ttl_ms: int = LEASE_TTL_MS):
+        token = _resolve_token_for(self.cid, self.single_mode, self.companion_mode)
         if not token:
             return error("missing_token", char_id=self.cid)
         raw_port = os.environ.get("MAIVALLEY_PORT", "").strip()
@@ -299,7 +368,13 @@ class _SingleSlot:
             port = MaiValleyResidentClient.discover_local_port(19780)
         client = MaiValleyResidentClient(port=port, timeout=6)
         try:
-            auth = client.authenticate(token, char_id=self.cid, lease_ttl_ms=LEASE_TTL_MS)
+            auth = client.authenticate(
+                token,
+                char_id=self.cid,
+                lease_ttl_ms=lease_ttl_ms if acquire_lease else None,
+                acquire_lease=acquire_lease,
+                client_kind=client_kind,
+            )
             if not auth.get("ok"):
                 return error(auth.get("reason", "authentication_failed"))
             if client.char_id != self.cid:
@@ -314,11 +389,56 @@ class _SingleSlot:
     def release(self):
         with self.lock:
             try:
-                return self.client.release() if self.client else {"ok": True, "released": False}
+                if self.client and self.client.lease_id:
+                    return self.client.release()
+                return {"ok": True, "released": False}
             except (OSError, MaiValleyResidentError, ValueError):
                 return error("connection_lost")
             finally:
                 self.disconnect()
+
+    def _call_companion(self, name: str, args: dict, request: str):
+        """Short-lived companion mode: read-only calls NEVER acquire a resident lease;
+        action/render calls acquire a bounded lease (<=15s, takeover=False) and release immediately."""
+        read_only = name in ("observe", "shop", "wait_action")
+        with self.lock:
+            sent = False
+            for attempt in range(2):
+                # Always ensure clean mode match (never reuse a leased socket for read-only or vice-versa)
+                self.disconnect()
+                try:
+                    failure = self.connect(
+                        acquire_lease=not read_only,
+                        client_kind="maibot_companion",
+                        lease_ttl_ms=COMPANION_LEASE_TTL_MS,
+                    )
+                    if failure:
+                        return failure
+                    assert self.client is not None
+                    if name == "act":
+                        sent = True
+                        return self.client.action_submit(args["verb"], args["args"], request_id=request)
+                    if name == "wait_action":
+                        return self.client.activity()
+                    if name == "try_on":
+                        return self.client.try_on(args["item_id"], args["stock_id"])
+                    return self.read(name)
+                except MaiValleyResidentError as exc:
+                    reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
+                    return error(reason or "gateway_error", request_id=request)
+                except (OSError, ValueError, OverflowError):
+                    if sent:
+                        return error("outcome_unknown", request_id=request)
+                    if attempt:
+                        return error("check_game_port_and_token_file")
+                finally:
+                    if self.client is not None:
+                        if self.client.lease_id:
+                            try:
+                                self.client.release(reason="companion_short_turn_done")
+                            except Exception:
+                                pass
+                        self.disconnect()
 
     def read(self, name: str):
         assert self.client is not None
@@ -367,6 +487,8 @@ class _SingleSlot:
             if v_err is not None:
                 return v_err
         request = args.get("request_id") or uuid.uuid4().hex
+        if self.companion_mode:
+            return self._call_companion(name, args, request)
         with self.lock:
             # A lost acknowledgement may hide a completed purchase. Never retry a write here.
             sent = False
@@ -402,9 +524,10 @@ class Resident:
         self.mode = os.environ.get("MAIVALLEY_RESIDENT", "clover").strip().lower()
         if self.mode not in ("clover", "starter_uchi", "both"):
             raise SystemExit("MAIVALLEY_RESIDENT must be clover, starter_uchi, or both")
+        self.companion_mode = os.environ.get("MAIVALLEY_COMPANION_MODE", "").strip().lower() in ("1", "true", "yes", "on")
         self.tools = tools_for(self.mode)
         cids = ("clover", "starter_uchi") if self.mode == "both" else (self.mode,)
-        self.slots = {c: _SingleSlot(c, self.mode != "both") for c in cids}
+        self.slots = {c: _SingleSlot(c, self.mode != "both", companion_mode=self.companion_mode) for c in cids}
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self.heartbeat, daemon=True)
         self.worker.start()
@@ -448,7 +571,7 @@ class Resident:
             if cancel.wait(min(left, 0.5)):
                 return error("cancelled")
             with sl.lock:
-                if session is not sl.client:
+                if (not self.companion_mode) and session is not sl.client:
                     return error("session_ended")
                 result = sl.call("wait_action", args)
         return result
@@ -533,7 +656,16 @@ def main():
                 name = params.get("name")
                 raw_args = params.get("arguments")
                 args = {} if raw_args is None else raw_args
-                if not isinstance(name, str) or name not in resident.tools or not valid(resident.tools[name]["inputSchema"], args):
+                if not isinstance(name, str) or name not in resident.tools or not isinstance(args, dict):
+                    send(rid, error={"code": -32602, "message": "Invalid tool or arguments"})
+                elif (
+                    resident.mode == "both"
+                    and name in ("try_on", "wait_action")
+                    and args.get("resident") == "starter_uchi"
+                    and valid(resident.tools[name]["inputSchema"], {**args, "resident": "clover"})
+                ):
+                    answer(rid, error("wrong_role"))
+                elif not valid(resident.tools[name]["inputSchema"], args):
                     send(rid, error={"code": -32602, "message": "Invalid tool or arguments"})
                 elif name == "wait_action":
                     with waits_lock:

@@ -14,6 +14,8 @@ const ICONS := {
 	"plant": "leaf", "read": "book", "sit": "sofa", "place_item": "sofa",
 	"wear_design": "sparkle", "renovation_draft": "hammer", "renovation_contribute": "coin",
 	"stroll": "leaf", "view": "sun", "shop": "shop",
+	# MV-16: memorable first catches & Mystery Tours + G1/G2/G4 icons (verified in atlas / theme)
+	"bug": "butterfly", "sea": "snorkel", "tour": "plane", "life_marks": "stamp",
 	"focus": "clock", "dine": "cooking_pot", "photo": "camera", "keepsake": "star",
 }
 const SCOPE_MODES: Array[String] = ["clover", "starter_uchi", "all"]

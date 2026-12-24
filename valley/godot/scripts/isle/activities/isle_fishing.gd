@@ -100,7 +100,12 @@ const FISH_QUIPS_ZH := {
 
 var active_shadows: Dictionary = {} # uid -> {uid, fish_id, habitat, cell, shadow, price, world_pos, home_pos, facing, target_facing, turn_timer, ai_state, nibble_lunge, cruise_target, cruise_timer}
 var fleeing_shadows: Array[Dictionary] = [] # Visual-only startled/escaped fish shadows dashing away before fade!
-var cast_state: String = "idle" # idle, casting_flight, floating, noticing, approaching, waiting, nibbling, biting
+var player_owned_cast: bool = false
+var cast_state: String = "idle": # idle, casting_flight, floating, noticing, approaching, waiting, nibbling, biting
+	set(v):
+		cast_state = v
+		if cast_state == "idle":
+			player_owned_cast = false
 var cast_habitat: String = ""
 var cast_bobber_cell: Vector2i = Vector2i(-1, -1)
 var cast_bobber_pos: Vector3 = Vector3.ZERO
@@ -345,6 +350,7 @@ func cancel_cast() -> void:
 		sh["nibble_lunge"] = 0.0
 		sh.erase("approach_path")
 	cast_state = "idle"
+	player_owned_cast = false
 	cast_habitat = ""
 	hooked_shadow_uid = ""
 	state_timer = 0.0
@@ -757,7 +763,8 @@ func cast_rod(
 	world_seed: int,
 	target_water_cell: Vector2i = Vector2i(-1, -1),
 	exact_bobber_world: Vector3 = Vector3.INF,
-	caster_tip_world: Vector3 = Vector3.INF
+	caster_tip_world: Vector3 = Vector3.INF,
+	p_player_owned: bool = false
 ) -> Dictionary:
 	## Authentic cast: drops bobber into water (with optional charged landing spot & parabolic flight),
 	## NEVER invents a phantom fish! Nearby fish gradually discover the bobber, turn, swim over, nibble, then bite!
@@ -775,6 +782,7 @@ func cast_rod(
 		return {"ok": false, "reason": "no_water_ahead"}
 
 	cancel_cast()
+	player_owned_cast = p_player_owned
 	cast_habitat = detect_water_habitat(tile_map, wcell)
 	cast_bobber_cell = wcell
 	if exact_bobber_world.is_finite():

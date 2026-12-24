@@ -5,6 +5,7 @@ const Layout = preload("res://scripts/isle/world/isle_room_layout.gd")
 const Wallet = preload("res://scripts/isle/player/isle_wallet.gd")
 const Shop = preload("res://scripts/isle/facilities/isle_shop.gd")
 const Forge = preload("res://scripts/isle/world/isle_item_model_forge.gd")
+const Pockets = preload("res://scripts/isle/player/isle_pockets.gd")
 
 const SLOT_LABELS_ZH := {
 	"outfit": "上装",
@@ -103,7 +104,7 @@ static func open(k: Node) -> void:
 	var bh := maxi(2, int(bld.get("h", 3)))
 	var porch: Vector3 = k._find_building_front_door_pos(k.tile_map, int(house[0]), int(house[1]), bw, bh)
 	var door: Vector3 = k.tile_map.cell_center_world(int(house[0]) + int(bw / 2), int(house[1]) + bh - 1)
-	if not k.player_controller.walk_and_interact(porch, door, {"kind": "cabin_enter"}):
+	if not k.player_controller.walk_and_interact(porch, door, {"kind": "cabin_enter"}, Vector3.ZERO, 0.55, true):
 		k.ui_root.show_toast("暂时走不到搭档小屋")
 
 
@@ -325,11 +326,21 @@ static func _counter_data(k: Node) -> Dictionary:
 	var sell_list: Array[Dictionary] = []
 	var has_peek: bool = k.pockets.has_method("peek_slot")
 	for slot in k.pockets.capacity:
+		if slot == k.pockets.equipped_slot:
+			continue
 		var item: Dictionary = (k.pockets.call("peek_slot", slot) as Dictionary) if has_peek else k.pockets.get_slot(slot)
 		var unit_price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
 		if unit_price > 0 and String(item.get("id", "")) not in ["camp_tent_kit", "partner_cabin_kit"]:
 			var q := maxi(1, int(item.get("qty", 1)))
-			sell_list.append({"slot": slot, "item": item.duplicate(true), "id": item.id, "qty": q, "unit_price": unit_price, "price": unit_price * q})
+			sell_list.append({
+				"slot": slot,
+				"item": item.duplicate(true),
+				"id": item.id,
+				"qty": q,
+				"unit_price": unit_price,
+				"price": unit_price * q,
+				"locked": Pockets.is_slot_dict_locked(item),
+			})
 	var cat_list: Array[Dictionary] = []
 	for id in cabin.known:
 		var buy_p := int(k.db.get_item(id).get("buy_price", 0))
@@ -418,7 +429,7 @@ static func sell_batch(k: Node, entries_arr: Array) -> void:
 	else:
 		refresh(k)
 		ValleyPocketUiTheme.play_sfx("deny", k)
-		var messages := {"insufficient_funds": "余额不足", "pocket_full": "口袋已满", "sold": "已售出", "boat_full": "明早补给位已满", "item_changed": "物品状态已刷新，请再点一次", "read_only_session": "当前存档为只读模式", "cannot_sell": "这件物品暂不能出售"}
+		var messages := {"insufficient_funds": "余额不足", "pocket_full": "口袋已满", "sold": "已售出", "boat_full": "明早补给位已满", "item_changed": "物品状态已刷新，请再点一次", "read_only_session": "当前存档为只读模式", "cannot_sell": "这件物品暂不能出售", "protected": "已锁定或装备中的物品不可出售"}
 		var err_msg := String(messages.get(String(result.get("reason", "")), "交易未完成"))
 		if ledger_m != null and ledger_m.is_open and ledger_m.has_method("set_feedback"):
 			ledger_m.call("set_feedback", false, err_msg)
@@ -506,13 +517,22 @@ static func trade(k: Node, entry: Dictionary) -> void:
 		refresh(k)
 		k._sync_player_handheld_prop()
 		k.ui_root.refresh_all_views()
+		if not selling and k.ui_root != null:
+			var bought_nm: String = String(k.db.get_item_name(String(entry.get("id", ""))))
+			var ok_msg := ("已订购 %s · 明早送达" % bought_nm) if order else ("已购入 %s" % bought_nm)
+			if k.ui_root.has_modal_built("cabin_shelf_tray") and k.ui_root.cabin_shelf_tray.is_open and k.ui_root.cabin_shelf_tray.has_method("set_purchase_feedback"):
+				k.ui_root.cabin_shelf_tray.call("set_purchase_feedback", true, ok_msg)
+			elif k.ui_root.has_modal_built("cabin_ledger_modal") and k.ui_root.cabin_ledger_modal.is_open and k.ui_root.cabin_ledger_modal.has_method("set_feedback"):
+				k.ui_root.cabin_ledger_modal.call("set_feedback", true, ok_msg)
 		ValleyPocketUiTheme.play_sfx("confirm", k)
 	else:
 		refresh(k)
 		ValleyPocketUiTheme.play_sfx("deny", k)
-		var messages := {"insufficient_funds": "余额不足", "pocket_full": "口袋已满", "sold": "已售出", "already_owned": "已拥有此配色", "illegal_dye": "无此配色", "boat_full": "明早补给位已满", "item_changed": "物品已变动"}
+		var messages := {"insufficient_funds": "余额不足", "pocket_full": "口袋已满", "sold": "已售出", "already_owned": "已拥有此配色", "illegal_dye": "无此配色", "boat_full": "明早补给位已满", "item_changed": "物品已变动", "protected": "已锁定或装备中的物品不可出售"}
 		var err_s := String(messages.get(String(result.get("reason", "")), "交易未完成"))
-		if k.ui_root != null and k.ui_root.has_modal_built("cabin_ledger_modal") and k.ui_root.cabin_ledger_modal.is_open and k.ui_root.cabin_ledger_modal.has_method("set_feedback"):
+		if k.ui_root != null and k.ui_root.has_modal_built("cabin_shelf_tray") and k.ui_root.cabin_shelf_tray.is_open and k.ui_root.cabin_shelf_tray.has_method("set_purchase_feedback"):
+			k.ui_root.cabin_shelf_tray.call("set_purchase_feedback", false, err_s)
+		elif k.ui_root != null and k.ui_root.has_modal_built("cabin_ledger_modal") and k.ui_root.cabin_ledger_modal.is_open and k.ui_root.cabin_ledger_modal.has_method("set_feedback"):
 			k.ui_root.cabin_ledger_modal.call("set_feedback", false, err_s)
 		elif k.ui_root != null:
 			k.ui_root.show_toast(err_s)

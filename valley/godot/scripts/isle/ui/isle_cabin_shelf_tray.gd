@@ -36,6 +36,9 @@ var _anchor_ui: Vector2 = Vector2.ZERO
 var _on_buy_cb: Callable = Callable()
 var _kstate: M.KeycapState = M.KeycapState.new()
 var _ui_tier: int = M.TIER_DESKTOP
+var _feedback_text: String = ""
+var _feedback_ok: bool = true
+var _feedback_until_ms: int = 0
 
 var _panel_rect: Rect2 = Rect2()
 var _fitting_rect: Rect2 = Rect2()
@@ -59,8 +62,66 @@ func _ready() -> void:
 	resized.connect(func() -> void:
 		if is_open:
 			_compute_layout()
+			_request_visible_thumbs()
 			queue_redraw()
 	)
+
+
+func _exit_tree() -> void:
+	if thumb_baker != null and is_instance_valid(thumb_baker) and thumb_baker.has_signal("thumbnails_ready"):
+		if thumb_baker.is_connected("thumbnails_ready", _on_thumbnails_ready):
+			thumb_baker.disconnect("thumbnails_ready", _on_thumbnails_ready)
+
+
+func _bind_thumb_signal() -> void:
+	if thumb_baker == null or not is_instance_valid(thumb_baker) or not thumb_baker.has_signal("thumbnails_ready"):
+		return
+	if not thumb_baker.is_connected("thumbnails_ready", _on_thumbnails_ready):
+		thumb_baker.connect("thumbnails_ready", _on_thumbnails_ready)
+
+
+func _on_thumbnails_ready(_stats: Variant = null) -> void:
+	## MV-20: a queued thumbnail finished baking -> repaint immediately (no hover/click needed).
+	if is_open and visible:
+		queue_redraw()
+
+
+func _request_thumb(item_id: String, variant: String = "") -> void:
+	if item_id.is_empty() or thumb_baker == null or not is_instance_valid(thumb_baker):
+		return
+	if thumb_baker.has_method("prewarm_thumb"):
+		thumb_baker.call("prewarm_thumb", item_id, variant)
+	elif thumb_baker.has_method("queue_bake_item"):
+		thumb_baker.call("queue_bake_item", item_id, variant)
+
+
+func _request_visible_thumbs() -> void:
+	_bind_thumb_signal()
+	_prewarm_visible_thumbs.call_deferred()
+
+
+func _prewarm_visible_thumbs() -> void:
+	## MV-20: front-queue every cubby thumbnail of the visible shelf page so the very first open bakes first.
+	if not is_open or not visible or thumb_baker == null or not is_instance_valid(thumb_baker):
+		return
+	_bind_thumb_signal()
+	for cd in _cubby_rects:
+		var en := cd["entry"] as Dictionary
+		_request_thumb(String(en.get("id", "")))
+
+
+func _draw_thumb_placeholder(r: Rect2) -> void:
+	## MV-20: soft recessed Millennium loading badge instead of a blank empty square while baking.
+	if r.size.x < 8.0 or r.size.y < 8.0:
+		return
+	var s := floorf(minf(r.size.x, r.size.y))
+	var box := Rect2(roundf(r.position.x + (r.size.x - s) * 0.5), roundf(r.position.y + (r.size.y - s) * 0.5), s, s)
+	M._draw_round_box(self, box, Color("#EAE3D3"), Color("#D3CEC0"), 1, 5)
+	var c := box.get_center()
+	if s >= 20.0:
+		M.draw_pixel_ring(self, c, maxf(4.0, floorf(s * 0.2)), 2.0, Color("#DDD5C4"), Color("#BDB39C"))
+	var d := maxf(2.0, floorf(s * 0.12))
+	draw_rect(Rect2(roundf(c.x - d * 0.5), roundf(c.y - d * 0.5), d, d), Color("#A89E87"), true)
 
 
 func setup(p_db: IsleContentDBScript, p_baker: Variant = null) -> void:
@@ -91,6 +152,9 @@ func open_tray(
 	_on_buy_cb = p_on_buy
 	_page = 0
 	selected_index = _first_available_index()
+	_feedback_text = ""
+	_feedback_ok = true
+	_feedback_until_ms = 0
 	_kstate.reset(self)
 	var vs := size
 	if vs.x < 64.0:
@@ -101,14 +165,29 @@ func open_tray(
 	_compute_layout()
 	IsleMotionScript.animate_modal_open(self, 0.145)
 	ValleyPocketUiTheme.play_sfx("open", self)
+	_request_visible_thumbs()
 	queue_redraw()
+
+
+func set_purchase_feedback(ok: bool, text: String, duration_ms: int = 3200) -> void:
+	_feedback_ok = ok
+	_feedback_text = text
+	_feedback_until_ms = Time.get_ticks_msec() + maxi(900, duration_ms)
+	queue_redraw()
+
+
+func _clear_feedback() -> void:
+	_feedback_text = ""
+	_feedback_until_ms = 0
 
 
 func refresh_entries(p_entries: Array[Dictionary], p_wallet_total: int) -> void:
 	entries = p_entries
 	wallet_total = p_wallet_total
-	if selected_index >= entries.size():
-		selected_index = maxi(0, entries.size() - 1)
+	if entries.is_empty():
+		selected_index = -1
+	elif selected_index < 0 or selected_index >= entries.size():
+		selected_index = maxi(0, mini(selected_index, entries.size() - 1))
 	if selected_index >= 0 and selected_index < entries.size() and bool(entries[selected_index].get("sold", false)):
 		var alt := _first_available_index()
 		if alt >= 0:
@@ -119,6 +198,7 @@ func refresh_entries(p_entries: Array[Dictionary], p_wallet_total: int) -> void:
 		_page = 0
 	_layout_dirty = true
 	_compute_layout()
+	_request_visible_thumbs()
 	queue_redraw()
 
 
@@ -323,8 +403,10 @@ func _select_index(idx: int) -> void:
 		return
 	selected_index = clampi(idx, 0, entries.size() - 1)
 	_page = selected_index / _per_page()
+	_clear_feedback()
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("tab", self)
+	_request_visible_thumbs()
 	queue_redraw()
 
 
@@ -371,8 +453,10 @@ func _gui_input(event: InputEvent) -> void:
 			if _page > 0:
 				_page -= 1
 				selected_index = _page * _per_page()
+				_clear_feedback()
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				_compute_layout()
+				_request_visible_thumbs()
 				queue_redraw()
 			accept_event()
 			return
@@ -380,8 +464,10 @@ func _gui_input(event: InputEvent) -> void:
 			if _page + 1 < _total_pages:
 				_page += 1
 				selected_index = _page * _per_page()
+				_clear_feedback()
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				_compute_layout()
+				_request_visible_thumbs()
 				queue_redraw()
 			accept_event()
 			return
@@ -403,8 +489,10 @@ func _gui_input(event: InputEvent) -> void:
 			if _page > 0:
 				_page -= 1
 				selected_index = _page * _per_page()
+				_clear_feedback()
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				_compute_layout()
+				_request_visible_thumbs()
 				queue_redraw()
 			accept_event()
 			return
@@ -412,8 +500,10 @@ func _gui_input(event: InputEvent) -> void:
 			if _page + 1 < _total_pages:
 				_page += 1
 				selected_index = _page * _per_page()
+				_clear_feedback()
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				_compute_layout()
+				_request_visible_thumbs()
 				queue_redraw()
 			accept_event()
 			return
@@ -425,8 +515,10 @@ func _gui_input(event: InputEvent) -> void:
 					_trigger_buy_selected()
 				else:
 					selected_index = idx
+					_clear_feedback()
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					_compute_layout()
+					_request_visible_thumbs()
 					queue_redraw()
 				accept_event()
 				return
@@ -562,6 +654,8 @@ func _draw() -> void:
 			var th: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th != null:
 				M.draw_pixel_thumb(self, th, thumb_r, Color(0.75, 0.72, 0.68, 0.55) if sold else Color.WHITE)
+			else:
+				_draw_thumb_placeholder(thumb_r)
 
 		# Corner "新到" dot if new today & unsold
 		if not sold and String(en.get("badge", "")) == "新到":
@@ -599,15 +693,29 @@ func _draw() -> void:
 		var price_s := "%s G" % IsleWalletScript.format_number(s_price)
 		var price_w := clampf(M.measure_text_px(price_s, 12) + 30.0, 72.0, 118.0)
 		var price_r := Rect2(left_cta_x - price_w - 6.0, foot_y + 3.0, price_w, foot_h - 6.0)
-		M.draw_price_tag(self, price_r, price_s, s_aff and not s_sold, true, true)
-
 		var nm_w := maxf(36.0, price_r.position.x - (px + pad) - 6.0)
-		var sub_tag := "已售罄" if s_sold else ("已拥有" if s_owned else ("余额不足" if not s_aff else ""))
-		var full_lbl := ("%s · %s" % [s_name, sub_tag]) if not sub_tag.is_empty() else s_name
-		M.draw_text(self, f, Vector2(px + pad, M.text_baseline_y(foot_y, foot_h, 12)), M.fit_text_px(full_lbl, nm_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_DANGER if (s_sold or not s_aff) else M.COL_INK_DEEP)
+		var has_fb := (not _feedback_text.is_empty()) and Time.get_ticks_msec() <= _feedback_until_ms
+		if has_fb:
+			var fb_r := Rect2(px + pad, foot_y + 2.0, maxf(72.0, left_cta_x - (px + pad) - 6.0), foot_h - 4.0)
+			M.draw_badge_pill(
+				self,
+				fb_r,
+				"check" if _feedback_ok else "alert",
+				_feedback_text,
+				Color("#EDF6EE") if _feedback_ok else Color("#FCECE8"),
+				Color("#A9D2B2") if _feedback_ok else Color("#DDA092"),
+				M.COL_ACCENT_TEXT if _feedback_ok else M.COL_DANGER,
+				false
+			)
+		else:
+			M.draw_price_tag(self, price_r, price_s, s_aff and not s_sold, true, true)
+			var sub_tag := "已售罄" if s_sold else ("已拥有" if s_owned else ("余额不足" if not s_aff else ""))
+			var full_lbl := ("%s · %s" % [s_name, sub_tag]) if not sub_tag.is_empty() else s_name
+			var lbl_col := M.COL_SCREEN_DIM if (s_sold or s_owned) else (M.COL_DANGER if not s_aff else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(px + pad, M.text_baseline_y(foot_y, foot_h, 12)), M.fit_text_px(full_lbl, nm_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, lbl_col)
 
 		if is_wear_t:
 			var st_lbl := "入柜" if _store_cta_rect.size.x < 64.0 else "收入衣柜"
 			M.draw_icon_keycap(self, _store_cta_rect, "", st_lbl, "normal" if can_buy else "locked", can_buy and _kstate.is_pressed("store_cta"), can_buy and _kstate.is_hovered("store_cta"))
-		var cta_lbl := "已售罄" if s_sold else ("已拥有" if s_owned else ("余额不足" if not s_aff else ("穿上买下" if is_wear_t else "买下")))
-		M.draw_icon_keycap(self, _cta_rect, ("shirt" if is_wear_t else "bag") if can_buy else "", cta_lbl, "coral" if can_buy else "locked", can_buy and _kstate.is_pressed("cta"), can_buy and _kstate.is_hovered("cta"))
+		var cta_lbl := ("已购入" if (has_fb and _feedback_ok) else "已售罄") if s_sold else ("已拥有" if s_owned else ("余额不足" if not s_aff else ("穿上买下" if is_wear_t else "买下")))
+		M.draw_icon_keycap(self, _cta_rect, ("shirt" if is_wear_t else "bag") if can_buy else ("check" if (s_sold and has_fb and _feedback_ok) else ""), cta_lbl, "coral" if can_buy else ("mint" if (s_sold and has_fb and _feedback_ok) else "locked"), can_buy and _kstate.is_pressed("cta"), can_buy and _kstate.is_hovered("cta"))

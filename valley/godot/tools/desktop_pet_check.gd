@@ -126,17 +126,26 @@ func _run() -> void:
 	)
 
 	# 3. Platform gate and capture ack payload
-	var expected_support: bool = OS.get_name() == "Windows" and DisplayServer.get_name() == "Windows"
+	var expected_support: bool = (
+		(OS.get_name() == "Windows" and DisplayServer.get_name() == "Windows")
+		or (OS.get_name() == "macOS" and DisplayServer.get_name() == "macOS" and DisplayServer.has_feature(DisplayServer.FEATURE_SCREEN_CAPTURE))
+	)
 	_assert(
 		DesktopCapsScript.is_screen_capture_supported() == expected_support,
-		"3.1 Screen capture support matches the Windows-only gate (%s)" % str(expected_support)
+		"3.1 Screen capture support matches platform gate (%s)" % str(expected_support)
+	)
+	var caps: Dictionary = DesktopCapsScript.get_platform_capabilities()
+	_assert(
+		bool(caps.get("screen_capture_supported", false)) == expected_support and not String(caps.get("os", "")).is_empty(),
+		"3.1b Platform capability summary reports truthfully (%s)" % String(caps.get("os", ""))
 	)
 	var ack: Dictionary = DesktopCapsScript.capture_screen_ack()
 	if expected_support:
-		_assert(
-			ack.has("result") and String((ack["result"] as Dictionary).get("base64", "")).length() > 0,
-			"3.2 capture_screen ack carries base64 PNG"
+		var ok_or_perm: bool = (
+			(ack.has("result") and String((ack["result"] as Dictionary).get("base64", "")).length() > 0)
+			or (OS.get_name() == "macOS" and String(ack.get("error", "")).find(DesktopCapsScript.ERR_SCREEN_MACOS_PERM) >= 0)
 		)
+		_assert(ok_or_perm, "3.2 capture_screen ack carries base64 PNG or reports macOS permission prompt")
 	else:
 		_assert(
 			not ack.has("result")
@@ -226,6 +235,13 @@ func _run() -> void:
 	_assert(
 		fake.presentation == PetStateScript.State.IDLE and other_fake.presentation == PetStateScript.State.THINKING,
 		"5.8 Switching actors releases the previous actor's presentation"
+	)
+	presenter.show_reply(other_fake, "   ")
+	_assert(
+		presenter.machine.state == PetStateScript.State.IDLE
+		and other_fake.presentation == PetStateScript.State.IDLE
+		and other_fake.active_bubble_info.is_empty(),
+		"5.9 Empty/whitespace reply cleanly cancels thinking state without freezing"
 	)
 	presenter.reset()
 

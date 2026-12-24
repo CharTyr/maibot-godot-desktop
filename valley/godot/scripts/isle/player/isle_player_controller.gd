@@ -57,6 +57,7 @@ var _nav_rem_dist: PackedFloat32Array = PackedFloat32Array()
 var _nav_wp_idx: int = 0
 var _nav_running: bool = false
 var _nav_sneaking: bool = false
+var player_commanded_move: bool = false
 var _stuck_timer_s: float = 0.0
 var _last_step_pos: Vector3 = Vector3.ZERO
 var _wp_best_dist: float = INF
@@ -237,10 +238,14 @@ func _hide_dest_ring() -> void:
 		_dest_ring_node.visible = false
 
 
-func set_scripted_input(dir_xz: Vector2, running: bool = false) -> void:
+func set_scripted_input(dir_xz: Vector2, running: bool = false, p_player_commanded: bool = false) -> void:
 	## Reserved strictly for headless automated motion tests.
 	_forced_input_xz = dir_xz
 	_forced_running = running
+	if dir_xz.length_squared() > 0.001:
+		player_commanded_move = p_player_commanded
+	elif _nav_waypoints.is_empty() and not _cliff_hop_active and not _river_vault_active:
+		player_commanded_move = false
 
 
 func get_player_cell() -> Vector2i:
@@ -279,6 +284,7 @@ func cancel_click_walk(clear_pending: bool = true) -> void:
 	_nav_wp_idx = 0
 	_nav_running = false
 	_nav_sneaking = false
+	player_commanded_move = false
 	_stuck_timer_s = 0.0
 	_wp_best_dist = INF
 	_wp_best_idx = -1
@@ -363,7 +369,7 @@ func _start_cliff_hop(from_pos: Vector3, to_pos: Vector3, advances_wp: bool) -> 
 	ValleyPocketUiTheme.play_sfx("select", self)
 
 
-func start_river_vault(from_pos: Vector3, to_pos: Vector3, advances_wp: bool = false) -> void:
+func start_river_vault(from_pos: Vector3, to_pos: Vector3, advances_wp: bool = false, p_player_commanded: bool = false) -> void:
 	if actor == null:
 		return
 	_cliff_hop_active = false
@@ -372,6 +378,8 @@ func start_river_vault(from_pos: Vector3, to_pos: Vector3, advances_wp: bool = f
 	_river_vault_dur = 0.56
 	_river_vault_to = to_pos
 	_river_vault_advances_wp = advances_wp
+	if not advances_wp:
+		player_commanded_move = p_player_commanded
 	var d_xz := Vector2(to_pos.x - from_pos.x, to_pos.z - from_pos.z)
 	if d_xz.length_squared() > 0.0004:
 		_river_vault_facing = d_xz.normalized()
@@ -432,7 +440,7 @@ func set_swim_context(p_sea_field: IsleSeaFieldScript, p_swim_motor: IsleSwimMot
 	cancel_click_walk(true)
 
 
-func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pending: bool = true) -> bool:
+func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pending: bool = true, p_player_commanded: bool = false) -> bool:
 	if actor == null:
 		return false
 	if clear_pending:
@@ -452,6 +460,7 @@ func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pendin
 		_rebuild_nav_rem_dist()
 		_nav_wp_idx = 1 if _nav_waypoints.size() > 1 else 0
 		_nav_running = run_fast
+		player_commanded_move = p_player_commanded and not _nav_waypoints.is_empty()
 		_stuck_timer_s = 0.0
 		_wp_best_dist = INF
 		_wp_best_idx = -1
@@ -469,6 +478,7 @@ func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pendin
 		_rebuild_nav_rem_dist()
 		_nav_wp_idx = 0
 		_nav_running = run_fast
+		player_commanded_move = p_player_commanded
 		_stuck_timer_s = 0.0
 		_wp_best_dist = INF
 		_wp_best_idx = -1
@@ -508,6 +518,7 @@ func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pendin
 		if first_d.length_squared() > 0.0004 and motor.current_velocity_xz.dot(first_d.normalized()) < 0.0:
 			motor.reset()
 	_nav_running = run_fast
+	player_commanded_move = p_player_commanded and not _nav_waypoints.is_empty()
 	_stuck_timer_s = 0.0
 	_wp_best_dist = INF
 	_wp_best_idx = -1
@@ -517,7 +528,7 @@ func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pendin
 	return not _nav_waypoints.is_empty()
 
 
-func walk_and_interact(stand_pos: Vector3, face_pos: Vector3, action: Dictionary, ring_pos: Vector3 = Vector3.ZERO, reach_m: float = 0.55) -> bool:
+func walk_and_interact(stand_pos: Vector3, face_pos: Vector3, action: Dictionary, ring_pos: Vector3 = Vector3.ZERO, reach_m: float = 0.55, p_player_commanded: bool = false) -> bool:
 	## RimWorld core verb: walk Clover cleanly to stand_pos, face face_pos, and auto-trigger action on arrival!
 	if actor == null:
 		return false
@@ -528,6 +539,7 @@ func walk_and_interact(stand_pos: Vector3, face_pos: Vector3, action: Dictionary
 			# Deliver even a zero-distance follow-up only after both feet are down.
 			_nav_waypoints.append(actor.current_anchor_pos)
 			_rebuild_nav_rem_dist()
+			player_commanded_move = p_player_commanded
 			_pending_action = action.duplicate(true)
 			_pending_face_pos = face_pos
 			_has_pending_face = true
@@ -540,7 +552,7 @@ func walk_and_interact(stand_pos: Vector3, face_pos: Vector3, action: Dictionary
 	_has_pending_face = true
 	var do_sneak := bool(action.get("sneak", false))
 	var run_fast := (not do_sneak) and dist_now >= 9.0
-	var ok := walk_to_world_point(stand_pos, run_fast, false)
+	var ok := walk_to_world_point(stand_pos, run_fast, false, p_player_commanded)
 	if not ok:
 		_pending_action.clear()
 		_has_pending_face = false
@@ -655,6 +667,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 
 	if event is InputEventScreenTouch:
+		if camera_rig != null:
+			camera_rig.notify_user_activity()
 		var st := event as InputEventScreenTouch
 		if st.pressed:
 			_touch_points[st.index] = st.position
@@ -689,6 +703,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_touch_multi_gesture = false
 		return
 	elif event is InputEventScreenDrag:
+		if camera_rig != null:
+			camera_rig.notify_user_activity()
 		var sd := event as InputEventScreenDrag
 		_touch_points[sd.index] = sd.position
 		if _touch_points.size() >= 2 and camera_rig != null:
@@ -715,6 +731,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _has_text_input_focus():
 			return
 		var ke := event as InputEventKey
+		if ke.pressed and camera_rig != null:
+			camera_rig.notify_user_activity()
 		if ke.keycode == KEY_ESCAPE and ke.pressed and not ke.echo and (_rod_charge_active or _lmb_hold_pending):
 			cancel_rod_charge(true)
 			_mark_input_handled()
@@ -776,6 +794,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				vp_pg.set_input_as_handled()
 		return
 	elif event is InputEventMouseButton:
+		if camera_rig != null:
+			camera_rig.notify_user_activity()
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed and camera_rig != null:
 			camera_rig.step_zoom(-1)
@@ -850,6 +870,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					return
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
+		if camera_rig != null and (mm.button_mask != 0 or _lmb_hold_pending or _rod_charge_active or _rmb_pressed):
+			camera_rig.notify_user_activity()
 		if camera_rig != null and camera_rig.is_mouse_panning:
 			camera_rig.update_mouse_pan(mm.relative)
 			return
@@ -995,6 +1017,8 @@ func _process(delta: float) -> void:
 				cur_h = _lmb_down_hit
 			rod_charge_started.emit(m_pos, cur_h)
 	elif _rod_charge_active:
+		if camera_rig != null:
+			camera_rig.notify_user_activity()
 		if _rod_key_charging:
 			if not Input.is_key_pressed(KEY_SPACE):
 				_rod_charge_active = false
@@ -1065,6 +1089,8 @@ func _process(delta: float) -> void:
 						face_world_point(fp_h)
 					if not done_act_h.is_empty():
 						pending_action_arrived.emit(done_act_h)
+			elif _nav_waypoints.is_empty():
+				player_commanded_move = false
 		if interior_walk == null:
 			_update_current_acre(actor.current_anchor_pos)
 		return
@@ -1092,6 +1118,8 @@ func _process(delta: float) -> void:
 						face_world_point(fp_v)
 					if not done_act_v.is_empty():
 						pending_action_arrived.emit(done_act_v)
+			elif _nav_waypoints.is_empty():
+				player_commanded_move = false
 		if interior_walk == null:
 			_update_current_acre(actor.current_anchor_pos)
 		return
@@ -1102,7 +1130,9 @@ func _process(delta: float) -> void:
 	var running := false
 	var nav_speed_scale := 1.0
 	if not input_blocked and _forced_input_xz.length_squared() > 0.001:
+		var keep_cmd := player_commanded_move
 		cancel_click_walk(true)
+		player_commanded_move = keep_cmd
 		var yaw_rad := deg_to_rad(float(game.get("cam_yaw_deg"))) if game != null else 0.0
 		var n := _forced_input_xz.normalized()
 		var r_v := Vector2(cos(yaw_rad), -sin(yaw_rad))
@@ -1268,8 +1298,10 @@ func _process(delta: float) -> void:
 						var dist_wp := Vector2(last_wp.x - actor.current_anchor_pos.x, last_wp.z - actor.current_anchor_pos.z).length()
 						var dist_face := Vector2(fp_s.x - actor.current_anchor_pos.x, fp_s.z - actor.current_anchor_pos.z).length() if do_face_s else dist_wp
 						var ak_s := String(stuck_act.get("kind", ""))
-						var close_reach := 2.45 if ak_s in ["partner_chat", "npc", "manager_services", "gift_villager", "diy_workbench", "nook_stop", "shop", "cabin_enter", "cabin_sell", "cabin_catalog", "cabin_ledger", "home_hub", "mailbox", "place_partner_cabin_plaza", "airport_counter"] else 1.75
-						if dist_wp <= close_reach or dist_face <= close_reach:
+						var is_talk_s := ak_s in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site", "cafe_cameo_chat", "recruit_villager"]
+						var close_reach := 2.45 if (is_talk_s or ak_s in ["diy_workbench", "nook_stop", "shop", "cabin_enter", "cabin_sell", "cabin_catalog", "cabin_ledger", "home_hub", "mailbox", "place_partner_cabin_plaza", "airport_counter"]) else 1.75
+						var sep_ok_s := (not is_talk_s) or dist_face >= 1.00 or dist_wp <= 0.65
+						if sep_ok_s and (dist_wp <= close_reach or dist_face <= close_reach):
 							if do_face_s:
 								face_world_point(fp_s)
 							pending_action_arrived.emit(stuck_act)

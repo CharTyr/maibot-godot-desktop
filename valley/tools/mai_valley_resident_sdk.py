@@ -398,6 +398,8 @@ class MaiValleyResidentClient:
         char_id: Optional[str] = None,
         lease_ttl_ms: Optional[int] = None,
         takeover: bool = False,
+        acquire_lease: bool = True,
+        client_kind: Optional[str] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {"token": str(token)}
         if char_id is not None:
@@ -406,6 +408,10 @@ class MaiValleyResidentClient:
             params["lease_ttl_ms"] = int(lease_ttl_ms)
         if takeover:
             params["takeover"] = True
+        if not acquire_lease:
+            params["acquire_lease"] = False
+        if client_kind is not None:
+            params["client_kind"] = str(client_kind)
         res = self.call("session.authenticate", params)
         if isinstance(res, dict) and res.get("ok"):
             self.char_id = str(res.get("char_id", ""))
@@ -878,6 +884,8 @@ class MaiValleyResidentClient:
         args: Dict[str, Any] = {"kind": kind, "uid": uid, "action_id": action_id}
         if room is not None and room != "":
             args["room"] = room
+        elif kind == "shop":
+            args["room"] = "left"
         return self.action_submit("start_activity", args, request_id=request_id, epoch=epoch, lease_id=lease_id)
 
     def finish_activity(

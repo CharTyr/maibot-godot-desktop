@@ -18,7 +18,7 @@
       "step": 2,
       "title": "进帐篷摆好床铺和提灯",
       "place": "小窝",
-      "stat": "decor_placed_peak",
+      "stat": "home_bed_lamp_placed",
       "target": 2,
       "reward": 300,
       "icon": "lamp",

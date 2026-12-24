@@ -887,6 +887,28 @@ func count_total_placed_furniture() -> int:
 	return n
 
 
+func count_placed_bed_and_light(db: IsleContentDBScript = null) -> int:
+	var has_bed := false
+	var has_light := false
+	for rv in rooms.values():
+		if not (rv is Dictionary):
+			continue
+		var it_v: Variant = (rv as Dictionary).get("items", [])
+		if not (it_v is Array):
+			continue
+		for item_v in it_v as Array:
+			if not (item_v is Dictionary):
+				continue
+			var iid := String((item_v as Dictionary).get("id", ""))
+			if iid == "camp_cot" or (db != null and db.item_has_tag(iid, "bed")) or iid.find("bed") >= 0:
+				has_bed = true
+			if iid == "camp_lantern" or (db != null and db.item_has_tag(iid, "light")) or iid.find("lamp") >= 0 or iid.find("lantern") >= 0:
+				has_light = true
+			if has_bed and has_light:
+				return 2
+	return (1 if has_bed else 0) + (1 if has_light else 0)
+
+
 func apply_interior_op(
 	op: Dictionary,
 	pockets: IslePocketsScript,
@@ -1065,6 +1087,9 @@ func apply_interior_op(
 					if pv_o is Dictionary and String((pv_o as Dictionary).get("kind", "")) in ["furniture", "fence"]:
 						total_decor += 1
 			nook_miles.set_stat_max("decor_placed_peak", total_decor)
+			var bed_lamp_n := count_placed_bed_and_light(db)
+			if bed_lamp_n > 0:
+				nook_miles.set_stat_max("home_bed_lamp_placed", bed_lamp_n)
 		return {"ok": true, "placed": rec, "layer": check.get("layer", "floor"), "host_uid": check.get("host_uid", "")}
 
 	if kind == "move":

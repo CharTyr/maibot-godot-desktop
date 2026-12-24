@@ -342,14 +342,20 @@ class MaiValleyWsRelayHub:
         self.idle_ping_s = max(0.0, float(idle_ping_s))
 
         self._game_writer: Optional[asyncio.StreamWriter] = None
-        self._game_lock = asyncio.Lock()
+        self._game_lock: Optional[asyncio.Lock] = None
         self._tcp_clients: Dict[str, asyncio.StreamWriter] = {}
         self._opened_streams: set[str] = set()
         self._seq = 0
         self._ws_server: Optional[asyncio.AbstractServer] = None
         self._tcp_server: Optional[asyncio.AbstractServer] = None
 
+    def _lock(self) -> asyncio.Lock:
+        if self._game_lock is None:
+            self._game_lock = asyncio.Lock()
+        return self._game_lock
+
     async def start(self) -> None:
+        self._game_lock = asyncio.Lock()
         self._ws_server = await asyncio.start_server(
             self._on_ws_conn,
             self.ws_host,
@@ -369,7 +375,7 @@ class MaiValleyWsRelayHub:
 
     async def close(self) -> None:
         writers_to_close: List[asyncio.StreamWriter] = []
-        async with self._game_lock:
+        async with self._lock():
             writers_to_close.extend(self._tcp_clients.values())
             self._tcp_clients.clear()
             self._opened_streams.clear()
@@ -399,7 +405,7 @@ class MaiValleyWsRelayHub:
         *,
         target_writer: Optional[asyncio.StreamWriter] = None,
     ) -> bool:
-        async with self._game_lock:
+        async with self._lock():
             w = self._game_writer if target_writer is None else target_writer
             if w is None or w is not self._game_writer or w.is_closing():
                 return False
@@ -433,7 +439,7 @@ class MaiValleyWsRelayHub:
             return
 
         stale_writers: List[asyncio.StreamWriter] = []
-        async with self._game_lock:
+        async with self._lock():
             if self._game_writer is not None and not self._game_writer.is_closing():
                 stale_writers.append(self._game_writer)
                 self._game_writer.close()
@@ -517,7 +523,7 @@ class MaiValleyWsRelayHub:
             pass
         finally:
             to_close_tcp: List[asyncio.StreamWriter] = []
-            async with self._game_lock:
+            async with self._lock():
                 # Gate ALL shared-hub cleanup strictly on ownership so an evicted connection's
                 # finally block can NEVER wipe the replacement connection's active streams/clients.
                 if self._game_writer is writer:
@@ -535,7 +541,7 @@ class MaiValleyWsRelayHub:
         self._seq += 1
         sid = f"s{self._seq}"
         accepted = False
-        async with self._game_lock:
+        async with self._lock():
             if (
                 self._game_writer is not None
                 and not self._game_writer.is_closing()
@@ -605,7 +611,7 @@ class MaiValleyWsRelayHub:
             pass
         finally:
             removed = False
-            async with self._game_lock:
+            async with self._lock():
                 if self._tcp_clients.get(sid) is writer:
                     self._tcp_clients.pop(sid, None)
                     self._opened_streams.discard(sid)

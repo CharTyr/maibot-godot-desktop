@@ -290,8 +290,8 @@ func _test_g3_gyroids_midi_concert_pentatonic(k: IsleKernelScript) -> void:
 	var bad_path_res := concert.set_active_custom_midi("../escape.mid")
 	_assert(not bool(bad_path_res.get("ok", true)), "1.23 Path traversal rejected by set_active_custom_midi", bad_path_res)
 
-	# 1.5 IslePentatonicBar quantizes to root_hz & stays outside MODAL_DEFS (<= 33)
-	_assert(IsleUiRootScript.MODAL_DEFS.size() <= 33, "1.24 IsleUiRoot.MODAL_DEFS.size() <= 33", IsleUiRootScript.MODAL_DEFS.size())
+	# 1.5 IslePentatonicBar quantizes to root_hz & stays outside MODAL_DEFS (<= 34)
+	_assert(IsleUiRootScript.MODAL_DEFS.size() <= 34, "1.24 IsleUiRoot.MODAL_DEFS.size() <= 34", IsleUiRootScript.MODAL_DEFS.size())
 	var penta_in_modals := IsleUiRootScript.MODAL_DEFS.has("pentatonic_bar")
 	for mv in IsleUiRootScript.MODAL_DEFS.values():
 		if mv is Array and (mv as Array).size() > 0 and String((mv as Array)[0]).find("isle_pentatonic_bar") >= 0:

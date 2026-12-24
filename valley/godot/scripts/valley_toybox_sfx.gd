@@ -503,33 +503,47 @@ static func _acquire_from_pool(
 	var i := pool.size() - 1
 	while i >= 0:
 		var p := pool[i]
-		if not is_instance_valid(p) or not p.is_inside_tree():
+		if not is_instance_valid(p):
 			pool.remove_at(i)
 		i -= 1
+	var ready_now := root_vp.is_node_ready()
 	while pool.size() < target_size:
 		var pl := AudioStreamPlayer.new()
 		pl.name = "%s_%d" % [name_prefix, pool.size()]
 		pl.bus = "SFX"
 		pl.volume_db = default_db
-		root_vp.add_child(pl)
+		if ready_now:
+			root_vp.add_child(pl)
+		if pl.get_parent() == null:
+			root_vp.add_child.call_deferred(pl)
 		pool.append(pl)
 	var n := pool.size()
+	if n <= 0:
+		return null
 	var start_i: int = (_footstep_ring_idx if is_footstep else _ring_idx) % n
+	var first_in_tree: AudioStreamPlayer = null
+	var first_in_tree_idx: int = -1
 	for off in range(n):
 		var idx := (start_i + off) % n
 		var cand := pool[idx]
+		if not cand.is_inside_tree():
+			continue
+		if first_in_tree == null:
+			first_in_tree = cand
+			first_in_tree_idx = idx
 		if not cand.playing:
 			if is_footstep:
 				_footstep_ring_idx = (idx + 1) % n
 			else:
 				_ring_idx = (idx + 1) % n
 			return cand
-	var stolen := pool[start_i]
+	if first_in_tree == null:
+		return null
 	if is_footstep:
-		_footstep_ring_idx = (start_i + 1) % n
+		_footstep_ring_idx = (first_in_tree_idx + 1) % n
 	else:
-		_ring_idx = (start_i + 1) % n
-	return stolen
+		_ring_idx = (first_in_tree_idx + 1) % n
+	return first_in_tree
 
 
 static func _acquire_player(root_vp: Window) -> AudioStreamPlayer:

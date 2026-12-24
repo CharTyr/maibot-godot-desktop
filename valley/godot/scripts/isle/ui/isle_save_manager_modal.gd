@@ -7,6 +7,9 @@ class_name IsleSaveManagerModal
 ##   alongside biome (`海岛` / `湖区`), season, days lived, total bells, UGC count & timestamp.
 ## - Enforces two-step inline delete confirmation, zero-overwrite backup recovery promotion (`一键恢复存档`),
 ##   and portable `.mvsave.json` bundle export/import (including all referenced `ugc/*.json` blueprints).
+## - Strictly ONE Coral primary CTA per view (MV-06): with zero saves the single `新建家园` keycap is primary;
+##   once any save exists the selected save's `继续` CTA owns Coral and `新建家园` drops to a neutral secondary
+##   (locked when all 3 fixed slots are taken). Empty slot cards carry descriptive copy only, never a 2nd CTA label.
 ## - Strictly `<= 2` container layers (`Chassis -> Recessed LCD`), zero pure-black pixels, zero keycap shortcut clutter,
 ##   and zero overflow/overlap across `1320x828` (`660x414`), `1920x1080` (`640x360`), `800x500`, and `540x360`.
 
@@ -256,7 +259,7 @@ func refresh_slots(prefer_slot_id: String = "") -> void:
 				if not replaced:
 					slots.push_front(sum_live)
 
-	selected_index = 0
+	selected_index = _preferred_slot_index()
 	if not prev_id.is_empty():
 		for i in range(slots.size()):
 			if String(slots[i].get("slot_id", "")) == prev_id:
@@ -524,9 +527,14 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 		var pri_w := 120.0 if _tier == M.TIER_TINY else 128.0
 		var exp_w := 64.0 if _tier == M.TIER_TINY else 72.0
 		var del_w := 64.0 if _tier == M.TIER_TINY else 72.0
-		_btn_primary_rect = Rect2(roundf(right_x - pri_w), footer_y, pri_w, footer_h)
-		_btn_export_rect = Rect2(roundf(_btn_primary_rect.position.x - M.SP_8 - exp_w), footer_y, exp_w, footer_h)
-		# Nintendo Destructive Action Quarantine: 12px spatial detent separating [删除] from [导出 / 进入家园]
+		var right_cursor := right_x
+		# MV-06: the right-side Coral CTA exists ONLY for a real save. An empty selected slot keeps the
+		# single `新建家园` keycap on the left as the one primary action (never two `新建家园` buttons).
+		if bool(sel.get("exists", false)):
+			_btn_primary_rect = Rect2(roundf(right_cursor - pri_w), footer_y, pri_w, footer_h)
+			right_cursor = _btn_primary_rect.position.x - M.SP_8
+		_btn_export_rect = Rect2(roundf(right_cursor - exp_w), footer_y, exp_w, footer_h)
+		# Nintendo Destructive Action Quarantine: 12px spatial detent separating [删除] from [导出 / 继续游戏]
 		_btn_delete_rect = Rect2(roundf(_btn_export_rect.position.x - M.SP_12 - del_w), footer_y, del_w, footer_h)
 
 
@@ -614,6 +622,32 @@ func get_layout_audit() -> Dictionary:
 	}
 
 
+func _saved_slot_count() -> int:
+	var n := 0
+	for s in slots:
+		if bool(s.get("exists", false)):
+			n += 1
+	return n
+
+
+func _has_saved_slot() -> bool:
+	return _saved_slot_count() > 0
+
+
+func _preferred_slot_index() -> int:
+	## MV-06: default selection lands on a REAL save (last active first), so `继续` is the single
+	## primary CTA the moment any save exists; falls back to the first fixed slot when all are empty.
+	if slots.is_empty():
+		return -1
+	for i in range(slots.size()):
+		if bool(slots[i].get("exists", false)) and bool(slots[i].get("is_last_active", false)):
+			return i
+	for i in range(slots.size()):
+		if bool(slots[i].get("exists", false)):
+			return i
+	return 0
+
+
 func _primary_cta_spec(sel: Dictionary) -> Dictionary:
 	if sel.is_empty():
 		return {"label": "进入家园", "icon": "check", "tone": "locked", "enabled": false, "action": "none"}
@@ -627,7 +661,7 @@ func _primary_cta_spec(sel: Dictionary) -> Dictionary:
 	if st == "corrupt":
 		return {"label": "存档损坏", "icon": "alert", "tone": "locked", "enabled": false, "action": "none"}
 	if mode == "startup":
-		var lbl_s := "继续登记" if String(sel.get("phase", "")) == "checkin" else "进入家园"
+		var lbl_s := "继续登记" if String(sel.get("phase", "")) == "checkin" else "继续游戏"
 		return {"label": lbl_s, "icon": "plane" if lbl_s == "继续登记" else "home", "tone": "coral", "enabled": true, "action": "enter"}
 	if sid == active_slot_id and not active_volatile:
 		if active_recovered_backup:
@@ -640,6 +674,8 @@ func _primary_cta_spec(sel: Dictionary) -> Dictionary:
 
 func _can_delete_slot(sel: Dictionary) -> bool:
 	if sel.is_empty() or not bool(sel.get("exists", false)):
+		return false
+	if not bool(sel.get("exists", false)):
 		return false
 	var sid := String(sel.get("slot_id", ""))
 	if mode == "ingame" and not active_volatile and sid == active_slot_id:
@@ -892,6 +928,12 @@ func _activate_hit(hit_id: String) -> void:
 				var changed := (selected_index != idx)
 				selected_index = idx
 				_confirm_delete_slot = ""
+				if not bool(slots[idx].get("exists", false)):
+					_compute_layout()
+					queue_redraw()
+					ValleyPocketUiTheme.play_sfx("confirm", self)
+					create_new_slot_requested.emit()
+					return
 				if changed:
 					ValleyPocketUiTheme.play_sfx("cursor", self)
 					_emit_selected_biome_preview()
@@ -954,9 +996,9 @@ func _activate_hit(hit_id: String) -> void:
 			if not _has_free_slot():
 				ValleyPocketUiTheme.play_sfx("deny", self)
 				set_feedback("3 个存档槽已满，请先删除一个空位再新建", true)
-			else:
-				ValleyPocketUiTheme.play_sfx("confirm", self)
-				create_new_slot_requested.emit()
+				return
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			create_new_slot_requested.emit()
 		"open_import":
 			_sub_mode = "import"
 			_confirm_delete_slot = ""
@@ -1157,7 +1199,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 		KEY_ENTER, KEY_KP_ENTER:
 			if _sub_mode == "slots" and _confirm_delete_slot.is_empty():
-				if slots.is_empty():
+				var sel_e := get_selected_slot()
+				if sel_e.is_empty() or not bool(sel_e.get("exists", false)):
 					_activate_hit("new_slot")
 				else:
 					_activate_hit("primary_cta")
@@ -1275,7 +1318,7 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 			_lcd_rect,
 			"save_card",
 			"暂无家园存档",
-			""
+			"点击下方按钮开启新家园"
 		)
 		return
 
@@ -1293,14 +1336,26 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 		var st := String(s.get("status", "ok"))
 		var is_active_live := (mode == "ingame" and not active_volatile and sid == active_slot_id)
 		if not bool(s.get("exists", false)):
-			var empty_fill := Color("#F7F2E8") if not is_sel else Color("#FFFDF7")
-			var empty_bd := M.COL_HOT if is_sel else Color("#D6CCB8")
+			var empty_fill := Color("#FFFDF7") if (is_sel or is_hov) else Color("#F7F2E8")
+			var empty_bd := M.COL_HOT if is_sel else (Color("#D8A684") if is_hov else Color("#D6CCB8"))
 			M._draw_round_box(self, r, empty_fill, empty_bd, 1, 9)
-			if is_sel:
+			if is_sel or is_hov:
 				M.draw_focus_brackets(self, r, _cursor_phase_s, M.COL_HOT)
-			var empty_title := "存档 %d · 空槽" % (idx + 1)
-			M.draw_text(self, f, Vector2(r.position.x + 16.0, M.text_baseline_y(r.position.y + 16.0, 22.0, 14)), empty_title, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, M.COL_INK_DEEP, true)
-			M.draw_text(self, f, Vector2(r.position.x + 16.0, M.text_baseline_y(r.position.y + 42.0, 18.0, 12)), "新建家园", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+			var empty_tx := roundf(r.position.x + 16.0)
+			var badge_reserve := 0.0
+			if r.size.x >= 260.0:
+				var pill_lbl := "开启新家园"
+				var pill_w := roundf(maxf(112.0, M.measure_text_px(pill_lbl, 12) + 50.0))
+				var pill_h := 22.0 if r.size.y >= 60.0 else 20.0
+				var pill_r := Rect2(roundf(r.end.x - 14.0 - pill_w), roundf(r.position.y + (r.size.y - pill_h) * 0.5), pill_w, pill_h)
+				var pill_bg := Color("#FDF2EA") if (is_sel or is_hov) else Color("#EFE9DC")
+				var pill_bd := Color("#E3B398") if (is_sel or is_hov) else Color("#D6CCB8")
+				var pill_fg := M.COL_HOT_SIDE if (is_sel or is_hov) else M.COL_SCREEN_DIM
+				M.draw_badge_pill(self, pill_r, "sparkle", pill_lbl, pill_bg, pill_bd, pill_fg, false)
+				badge_reserve = pill_w + 22.0
+			var empty_title := "存档 %d · 空存档槽" % (idx + 1)
+			var empty_avail := maxf(48.0, r.end.x - 16.0 - badge_reserve - empty_tx)
+			M.draw_text(self, f, Vector2(empty_tx, M.text_baseline_y(r.position.y, r.size.y, 14)), M.fit_text_px(empty_title, empty_avail, 14), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, M.COL_INK_DEEP, true)
 			continue
 
 		var fill_c := Color("#FFFDF7") if is_sel else (Color("#FBF7EC") if is_hov else Color("#F5EFE1"))
@@ -1502,16 +1557,20 @@ func _draw_slots_footer(f: Font) -> void:
 		)
 		return
 
-	var can_new := _has_free_slot()
-	var empty_highlight := can_new and slots.all(func(s: Dictionary) -> bool: return not bool(s.get("exists", false)))
+	# MV-06: strictly ONE Coral primary CTA per view.
+	# - No saves at all  -> `新建家园` is the single Coral primary.
+	# - Saves exist      -> `新建家园` drops to a neutral secondary (locked when all 3 slots are taken)
+	#                       and the selected save's `继续` CTA owns the Coral role.
+	var can_create := _has_free_slot()
+	var create_is_primary := can_create and not _has_saved_slot()
 	M.draw_icon_keycap(
 		self,
 		_btn_new_rect,
 		"sparkle",
 		"新建家园",
-		("coral" if empty_highlight else "mint") if can_new else "locked",
-		can_new and _kstate.is_pressed("new_slot"),
-		can_new and _kstate.is_hovered("new_slot")
+		"coral" if create_is_primary else ("normal" if can_create else "locked"),
+		can_create and _kstate.is_pressed("new_slot"),
+		can_create and _kstate.is_hovered("new_slot")
 	)
 	M.draw_icon_keycap(
 		self,
@@ -1525,36 +1584,40 @@ func _draw_slots_footer(f: Font) -> void:
 
 	if not sel.is_empty():
 		var can_del := _can_delete_slot(sel)
-		M.draw_icon_keycap(
-			self,
-			_btn_delete_rect,
-			"trash",
-			"删除",
-			"normal" if can_del else "locked",
-			can_del and _kstate.is_pressed("delete_slot"),
-			can_del and _kstate.is_hovered("delete_slot")
-		)
+		if _btn_delete_rect.has_area():
+			M.draw_icon_keycap(
+				self,
+				_btn_delete_rect,
+				"trash",
+				"删除",
+				"normal" if can_del else "locked",
+				can_del and _kstate.is_pressed("delete_slot"),
+				can_del and _kstate.is_hovered("delete_slot")
+			)
 		var can_exp := _can_export_slot(sel)
-		M.draw_icon_keycap(
-			self,
-			_btn_export_rect,
-			"package",
-			"导出",
-			"normal" if can_exp else "locked",
-			can_exp and _kstate.is_pressed("export_slot"),
-			can_exp and _kstate.is_hovered("export_slot")
-		)
-		var cta := _primary_cta_spec(sel)
-		var cta_ok := bool(cta.get("enabled", false))
-		M.draw_icon_keycap(
-			self,
-			_btn_primary_rect,
-			String(cta.get("icon", "home")),
-			String(cta.get("label", "进入家园")),
-			String(cta.get("tone", "coral")),
-			cta_ok and _kstate.is_pressed("primary_cta"),
-			cta_ok and _kstate.is_hovered("primary_cta")
-		)
+		if _btn_export_rect.has_area():
+			M.draw_icon_keycap(
+				self,
+				_btn_export_rect,
+				"package",
+				"导出",
+				"normal" if can_exp else "locked",
+				can_exp and _kstate.is_pressed("export_slot"),
+				can_exp and _kstate.is_hovered("export_slot")
+			)
+		# MV-06: right-side CTA is drawn ONLY for a real (existing) selected save.
+		if _btn_primary_rect.has_area() and bool(sel.get("exists", false)):
+			var cta := _primary_cta_spec(sel)
+			var cta_ok := bool(cta.get("enabled", false))
+			M.draw_icon_keycap(
+				self,
+				_btn_primary_rect,
+				String(cta.get("icon", "home")),
+				String(cta.get("label", "继续游戏")),
+				String(cta.get("tone", "coral")),
+				cta_ok and _kstate.is_pressed("primary_cta"),
+				cta_ok and _kstate.is_hovered("primary_cta")
+			)
 
 
 func _draw_import_lcd(f: Font, y_off: float) -> void:

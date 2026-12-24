@@ -787,7 +787,8 @@ func buy(k: Node, id: String, uid: String, customer_order: bool = false, from_ca
 		orders.append({"id": id, "uid": uid, "due": day + 1})
 	else:
 		var added: Dictionary = k.pockets.add_item(id, 1, -1, "", {"stock_id": uid})
-		if not added.ok:
+		if not bool(added.get("ok", false)):
+			k.wallet.credit_bells(price, false)
 			return added
 		if stored:
 			warehouse.erase(uid)
@@ -1036,8 +1037,9 @@ static func sell(k: Node, slot: int, expected: Dictionary, automatic: bool, harv
 	# JSON-RPC turns integer quantities into floats; also tolerate volatile fresh_u timer ticks on the exact same slot item.
 	if item.is_empty() or (item != expected and _normalize_sell_snapshot(item) != _normalize_sell_snapshot(expected)):
 		return {"ok": false, "reason": "item_changed"}
-	var meta: Dictionary = item.get("meta", {})
-	if automatic and (slot == k.pockets.equipped_slot or meta.get("protected", false) or meta.has("gift_from") or meta.get("locked", false) or meta.get("keepsake", false)):
+	var meta: Dictionary = item.get("meta", {}) if (item.get("meta") is Dictionary) else {}
+	var is_locked_meta := bool(meta.get("protected", false)) or bool(meta.get("locked", false)) or bool(meta.get("keepsake", false))
+	if slot == k.pockets.equipped_slot or is_locked_meta or (automatic and meta.has("gift_from")):
 		return {"ok": false, "reason": "protected"}
 	var unit_price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
 	var sell_qty := clampi(qty, 1, maxi(1, int(item.get("qty", 1))))

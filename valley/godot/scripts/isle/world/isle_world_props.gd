@@ -26,13 +26,20 @@ const WORLD_TREE_SCALE_BASE: float = 1.40
 const WORLD_TENT_SCALE: float = 1.48
 const WORLD_PAVILION_SCALE: float = 1.56
 const WORLD_OUTDOOR_FURN_SCALE: float = 1.18
-const WORLD_PROP_DECOR_SCALE: float = 1.14
+
+const _DIRS_4: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+const _DIRS_8: Array[Vector2i] = [
+	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+	Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1),
+]
+const _DIRS_LANE: Array[Vector2i] = [Vector2i(1, 0), Vector2i(0, 1)]
 
 var tile_map: IsleTileMapScript
 var catalog: ValleyCatalog
 var db: IsleContentDBScript
 
 var _landmarks_root: Node3D
+var _events_root: Node3D
 var _props_root: Node3D
 var _bridges_root: Node3D
 var _flora_root: Node3D
@@ -45,15 +52,13 @@ var _seaplane_node: Node3D
 var _seaplane_propeller: Node3D
 var _lake_boat_node: Node3D = null
 var _lake_boat_flag_pivot: Node3D = null
-var _last_home_is_lake: bool = false
 var _was_tour_island_npcs: bool = false
 var _plaza_bench_info: Dictionary = {}
 var _harbor_windsock_pivot: Node3D = null
 var _harbor_buoy_node: Node3D = null
 var _campfire_flame: Node3D
 var _campfire_light: OmniLight3D
-var _island_flag_pivot: Node3D = null
-var _island_flag_mi: MeshInstance3D = null
+var _island_flag_rigs: Array[Dictionary] = [] # [{pivot: Node3D, mi: MeshInstance3D}]
 var _bridge_nodes: Dictionary = {} # bridge_id -> Node3D
 var _town_hall_ref: Variant = null
 var _villagers_ref: Variant = null
@@ -65,8 +70,6 @@ var _fish_aim_ring: MeshInstance3D = null
 var _fish_aim_dots: Array[MeshInstance3D] = []
 var _fish_aim_mat_ok: StandardMaterial3D = null
 var _fish_aim_mat_bad: StandardMaterial3D = null
-var _balloon_node: Node3D
-var _balloon_shadow: Node3D
 var _mailbox_flag_pivot: Node3D = null
 var _mailbox_holder: Node3D = null
 var _mailbox_flag_raised: bool = false
@@ -118,6 +121,7 @@ var _last_cam_pitch: float = -28.5
 var _last_cam_yaw: float = 0.0
 var _concert_stage_root: Node3D = null
 var _concert_stage_light: OmniLight3D = null
+var _concert_stage_light_glow_scale: float = 1.0
 var _concert_notes: Array[Dictionary] = []
 var _concert_bokeh: Array[Dictionary] = []
 var _concert_note_acc: float = 0.0
@@ -130,7 +134,7 @@ var _terraform_cursor: Node3D = null
 var _terraform_cursor_target: Vector3 = Vector3.ZERO
 var _terraform_cursor_shake_t: float = 0.0
 var _terraform_cursor_state: String = ""
-var _terraform_cursor_cmask: int = -1
+var _managed_outdoor_lights: Array[Dictionary] = [] # [{light: OmniLight3D, pid: String, base_e: float}]
 var _m8_festival_root: Node3D = null
 var _m8_festival_sig: String = ""
 var _m8_led_tex: ImageTexture = null
@@ -203,6 +207,9 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleCo
 	_landmarks_root = Node3D.new()
 	_landmarks_root.name = "IsleLandmarks"
 	add_child(_landmarks_root)
+	_events_root = Node3D.new()
+	_events_root.name = "IsleEvents"
+	add_child(_events_root)
 	_props_root = Node3D.new()
 	_props_root.name = "IsleDynamicProps"
 	add_child(_props_root)
@@ -222,6 +229,31 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleCo
 	_fx_root.name = "IsleWorldFx"
 	add_child(_fx_root)
 	_context_chemistry = null
+
+
+func _exit_tree() -> void:
+	_managed_outdoor_lights.clear()
+	_animated_sea_props.clear()
+	_animated_bug_props.clear()
+	_billboard_props.clear()
+	_billboard_bugs.clear()
+	_island_flag_rigs.clear()
+	_tree_spots_by_acre.clear()
+	_fish_shadow_mesh_cache.clear()
+	_shared_box_meshes.clear()
+	_shared_box_mats.clear()
+	_shared_merged_std_mats.clear()
+	_chimney_smoke_quads.clear()
+	_m8_fw_design_tex_cache.clear()
+	_design_mat_cache.clear()
+	_design_mm_nodes.clear()
+	IslePlant3D.clear_cache()
+	IsleTree3D.clear_cache()
+	IsleCritterBug3D.clear_cache()
+	IsleCritterSea3DScript.clear_cache()
+	CritterSpriteForgeScript.clear_caches()
+	IsleItemModelForgeScript.clear_cache()
+	IsleCritter3DSculpt.clear_catalog()
 
 
 func sync_npcs_to_camera(pitch_deg: float, yaw_deg: float) -> void:
@@ -421,7 +453,7 @@ func spawn_action_puff(world_pos: Vector3, kind: String = "dust") -> void:
 
 func spawn_building_ceremony_fx(world_pos: Vector3) -> void:
 	## Plinth sawdust dust bursts + 4 staggered curling hearth chimney smoke puffs for house/shop upgrades!
-	if _fx_root == null:
+	if _fx_root == null or DisplayServer.get_name() == "headless":
 		return
 	var base_offsets: Array[Vector3] = [
 		Vector3(-2.1, 0.18, 1.6), Vector3(0.0, 0.16, 1.85), Vector3(2.1, 0.18, 1.6),
@@ -716,8 +748,21 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 		_town_hall_ref = town_hall
 	if villagers != null:
 		_villagers_ref = villagers
+	# Prune only _landmarks_root-descended campfires (preserve _props_root campfires & campsite fire!)
+	for cfi in range(_campfire_nodes.size() - 1, -1, -1):
+		var cfn: Node3D = _campfire_nodes[cfi]
+		if cfn == null or not is_instance_valid(cfn) or _landmarks_root.is_ancestor_of(cfn):
+			_campfire_nodes.remove_at(cfi)
 	for ch in _landmarks_root.get_children():
 		ch.free()
+	# Prune invalid flag rigs & lights from freed landmarks (preserve movable _props_root flagpoles & _events_root!)
+	for fri in range(_island_flag_rigs.size() - 1, -1, -1):
+		var fr: Dictionary = _island_flag_rigs[fri]
+		if not is_instance_valid(fr.get("pivot")) or not is_instance_valid(fr.get("mi")):
+			_island_flag_rigs.remove_at(fri)
+	_prune_managed_outdoor_lights()
+	if _events_root != null and is_instance_valid(_events_root):
+		_events_root.visible = not is_tour_island
 	_seaplane_node = null
 	_seaplane_propeller = null
 	_lake_boat_node = null
@@ -727,17 +772,9 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 	_harbor_buoy_node = null
 	_campfire_flame = null
 	_campfire_light = null
-	_campfire_nodes.clear()
-	_island_flag_pivot = null
-	_island_flag_mi = null
-	_m8_festival_root = null
-	_m8_festival_sig = ""
-	_m8_led_tex = null
-	_m8_led_last_txt = ""
 	if tile_map == null:
 		return
 	var home_is_lake: bool = (home_is_lake_override == 1) if home_is_lake_override >= 0 else tile_map.is_lake()
-	_last_home_is_lake = home_is_lake
 	if is_tour_island:
 		_build_tour_island_dock_and_camp(home_is_lake)
 	else:
@@ -746,6 +783,7 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 		else:
 			_build_resident_services_tent(onboarding)
 		_build_airport_dock_and_seaplane()
+	_register_subtree_outdoor_lights(_landmarks_root, "")
 	sync_bridges()
 	_build_boundary_horizon_framing(is_tour_island)
 	_rebuild_building_footprint_cache()
@@ -1307,7 +1345,7 @@ void fragment() {
 	return sh
 
 
-func _build_island_flag_rig(parent: Node3D, local_pos: Vector3, town_hall: Variant) -> void:
+func _build_island_flag_rig(parent: Node3D, local_pos: Vector3, town_hall: Variant) -> Node3D:
 	var flag_root := Node3D.new()
 	flag_root.name = "IslandFlagRig"
 	flag_root.position = local_pos
@@ -1331,26 +1369,34 @@ func _build_island_flag_rig(parent: Node3D, local_pos: Vector3, town_hall: Varia
 	fmi.mesh = qm
 	fmi.position = Vector3(1.05, 0.0, 0.0)
 	fpiv.add_child(fmi)
-	_island_flag_pivot = fpiv
-	_island_flag_mi = fmi
+	_island_flag_rigs.append({"pivot": fpiv, "mi": fmi})
 	refresh_island_flag(town_hall)
+	return fpiv
 
 
 func refresh_island_flag(town_hall: Variant) -> void:
 	if town_hall != null:
 		_town_hall_ref = town_hall
-	if _island_flag_mi == null or not is_instance_valid(_island_flag_mi) or _town_hall_ref == null:
+	if _town_hall_ref == null or _island_flag_rigs.is_empty():
 		return
+	var smat: ShaderMaterial = null
 	if _town_hall_ref.has_method("build_flag_image"):
 		var img: Image = _town_hall_ref.call("build_flag_image") as Image
 		if img != null:
 			var tex := ImageTexture.create_from_image(img)
-			var smat := ShaderMaterial.new()
+			smat = ShaderMaterial.new()
 			smat.shader = _get_island_flag_shader()
 			smat.set_shader_parameter("flag_tex", tex)
 			smat.set_shader_parameter("wind_speed", 4.6)
 			smat.set_shader_parameter("wave_amp", 0.14)
-			_island_flag_mi.material_override = smat
+	for i in range(_island_flag_rigs.size() - 1, -1, -1):
+		var rig: Dictionary = _island_flag_rigs[i]
+		var fmi: Variant = rig.get("mi", null)
+		var fpiv: Variant = rig.get("pivot", null)
+		if fmi == null or not is_instance_valid(fmi) or fpiv == null or not is_instance_valid(fpiv):
+			_island_flag_rigs.remove_at(i)
+		elif smat != null:
+			(fmi as MeshInstance3D).material_override = smat
 
 
 static func _add_solid_box_collider(parent: Node3D, cname: String, size: Vector3, center: Vector3) -> StaticBody3D:
@@ -1414,13 +1460,22 @@ static func _attach_model_solid_collider(parent: Node3D, model_node: Node3D, cna
 	return _add_solid_box_collider(parent, cname, Vector3(sx, sy, sz), Vector3((mn.x + mx.x) * 0.5, y_lo + sy * 0.5, (mn.z + mx.z) * 0.5))
 
 
-func _add_catalog_piece(parent: Node3D, bid: String, pos: Vector3, rot_y_deg: float = 0.0, scale_v: Vector3 = Vector3.ONE, variant: String = "default") -> Node3D:
-	var inst := _instantiate_catalog_block(bid, variant)
+static func _disable_shadows_recursive(node: Node) -> void:
+	if node is GeometryInstance3D:
+		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for ch in node.get_children():
+		_disable_shadows_recursive(ch)
+
+
+func _add_catalog_piece(parent: Node3D, bid: String, pos: Vector3, rot_y_deg: float = 0.0, scale_v: Vector3 = Vector3.ONE, variant: String = "default", is_ghost: bool = false) -> Node3D:
+	var inst := _instantiate_catalog_block(bid, variant, is_ghost)
 	if inst == null:
 		return null
 	inst.position = pos
 	inst.rotation_degrees.y = rot_y_deg
 	inst.scale = scale_v
+	if is_ghost:
+		_disable_shadows_recursive(inst)
 	parent.add_child(inst)
 	return inst
 
@@ -1428,22 +1483,9 @@ func _add_catalog_piece(parent: Node3D, bid: String, pos: Vector3, rot_y_deg: fl
 func _add_remapped_catalog_piece(parent: Node3D, bid: String, pos: Vector3, rot_y_deg: float, scale_v: Vector3, custom_remap: Dictionary) -> Node3D:
 	if catalog == null or bid.is_empty():
 		return null
-	var blk := catalog.get_block(bid)
-	if blk.is_empty():
-		return null
-	var glass_mode := String(blk.get("glass_mode", "warm"))
-	var inst: Node3D = null
-	if catalog.is_ugc_procedural(bid):
-		var ugc_pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, custom_remap, false)
-		inst = ugc_pkg.get("node", null) as Node3D
-	else:
-		var packed := catalog.get_cached_glb_scene(bid)
-		if packed != null:
-			inst = packed.instantiate() as Node3D
+	var inst := IsleItemModelForgeScript.instantiate_catalog_block(catalog, bid, "default", custom_remap, true)
 	if inst == null:
 		return null
-	if not catalog.is_ugc_procedural(bid):
-		ValleySceneLoader.bind_block_materials_with_catalog(catalog, inst, glass_mode, custom_remap, false, false)
 	inst.position = pos
 	inst.rotation_degrees.y = rot_y_deg
 	inst.scale = scale_v
@@ -1602,7 +1644,7 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 		_add_solid_box_collider(root, "PlazaDiyBenchSolid", Vector3(0.76, 0.62, 0.76), Vector3(diy_x, 0.31, diy_z))
 
 	# Live cloth-waving 16x16 IslandFlagRig standing proudly on the north-right corner of the Plaza!
-	_build_island_flag_rig(root, Vector3(3.85, 0.0, -1.35), _town_hall_ref)
+	var tent_flag_piv := _build_island_flag_rig(root, Vector3(3.85, 0.0, -1.35), _town_hall_ref)
 
 	# Crafted wooden island bulletin board w/ pitched shingle roof, notes & warm fairy-light bulbs
 	_build_dressed_bulletin_board(root, Vector3(board_x, 0.0, 0.90))
@@ -1621,7 +1663,7 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 	var atm_canopy := _make_box_mesh(Vector3(0.90, 0.16, 0.78), Color(0.38, 0.66, 0.50))
 	atm_canopy.position = Vector3(atm_x, 1.74, -0.56); root.add_child(atm_canopy)
 	_add_solid_box_collider(root, "PlazaAtmSolid", Vector3(0.94, 1.82, 0.80), Vector3(atm_x, 0.91, -0.56))
-	_merge_static_landmark_meshes(root, "PlazaTentStatic", [_island_flag_pivot] if _island_flag_pivot != null else [])
+	_merge_static_landmark_meshes(root, "PlazaTentStatic", [tent_flag_piv] if tent_flag_piv != null else [])
 
 	# Warm Plaza Campfire: in partner mode place on southwest plaza corner so the center doorway stays 100% open!
 	var fire_root := Node3D.new()
@@ -1810,21 +1852,21 @@ func _build_airport_dock_and_seaplane() -> void:
 	var pz := pier_z0
 	var plank_idx := 0
 	while pz <= pier_z1:
-		var p_ramp := "wood_oak" if (plank_idx % 3 != 1) else "wood_warm"
+		var p_ramp := "wood_oak" if (plank_idx % 3 != 1) else "wood_cedar"
 		var plank := _make_palette_box(Vector3(4.24, 0.08, 0.46), p_ramp)
 		plank.position = Vector3(0.0, 0.04, pz)
 		root.add_child(plank)
 		pz += 0.54
 		plank_idx += 1
 	# Smooth beveled timber ramp lip descending gently into beach sand (eliminates harsh vertical step!)
-	var entry_ramp := _make_palette_box(Vector3(4.06, 0.07, 0.56), "wood_warm")
+	var entry_ramp := _make_palette_box(Vector3(4.06, 0.07, 0.56), "wood_cedar")
 	entry_ramp.position = Vector3(0.0, 0.02, pier_z0 - 0.44)
 	entry_ramp.rotation.x = 0.09
 	root.add_child(entry_ramp)
 	# Staggered half-buried coastal driftwood sleeper planks grounded cleanly onto sloping beach sand
 	var sand_sleepers := [
 		{"pos": Vector3(-0.08, 0.0, pier_z0 - 0.98), "sz": Vector3(3.52, 0.07, 0.38), "ry": 0.025, "ramp": "wood_oak"},
-		{"pos": Vector3(0.14, 0.0, pier_z0 - 1.54), "sz": Vector3(2.88, 0.07, 0.36), "ry": -0.04, "ramp": "wood_warm"},
+		{"pos": Vector3(0.14, 0.0, pier_z0 - 1.54), "sz": Vector3(2.88, 0.07, 0.36), "ry": -0.04, "ramp": "wood_cedar"},
 		{"pos": Vector3(-0.12, 0.0, pier_z0 - 2.12), "sz": Vector3(2.26, 0.06, 0.32), "ry": 0.035, "ramp": "wood_oak"},
 	]
 	for sl_v in sand_sleepers:
@@ -1840,7 +1882,7 @@ func _build_airport_dock_and_seaplane() -> void:
 		var entry_post := _make_palette_box(Vector3(0.28, 0.66, 0.28), "wood_dark")
 		entry_post.position = Vector3(bx_s, 0.28, pier_z0 - 0.48)
 		root.add_child(entry_post)
-		var rope_wrap := _make_palette_box(Vector3(0.32, 0.14, 0.32), "wood_warm")
+		var rope_wrap := _make_palette_box(Vector3(0.32, 0.14, 0.32), "wood_drift")
 		rope_wrap.position = Vector3(bx_s, 0.44, pier_z0 - 0.48)
 		root.add_child(rope_wrap)
 		var post_cap := _make_palette_box(Vector3(0.30, 0.07, 0.30), "brass_gold")
@@ -2629,10 +2671,23 @@ func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, dis
 	var maker := CharacterMakerScript.new()
 	var gen := maker.generate(recipe, cid, display_name)
 	if not gen.is_empty():
-		var reg_res := reg.register_custom_from_images(gen["spec"] as Dictionary, gen["images"] as Dictionary, false, true, true)
+		var reg_res: Dictionary
+		if reg.has_method("register_runtime_character"):
+			reg_res = reg.call("register_runtime_character", gen["spec"] as Dictionary, gen["images"] as Dictionary, true) as Dictionary
+		else:
+			reg_res = reg.register_custom_from_images(gen["spec"] as Dictionary, gen["images"] as Dictionary, false, false, true)
 		if bool(reg_res.get("ok", false)):
 			return reg.get_character_record(cid, false)
 	return reg.get_character_record("clover", true)
+
+
+func _resolve_npc_display_name(nid: String) -> String:
+	var disp := db.get_npc_name(nid) if db != null else nid
+	if nid == "starter_uchi" and _villagers_ref != null:
+		var custom_nm := String(_villagers_ref.manager_name).strip_edges()
+		if not custom_nm.is_empty():
+			return custom_nm
+	return disp
 
 
 func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villagers: Variant = null, town_hall: Variant = null, tour_recruit_vid: String = "", is_tour_island: bool = false, visitors_today: Array = []) -> void:
@@ -2671,41 +2726,60 @@ func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villag
 			layout_spots.clear()
 		elif _town_hall_ref != null and int(_town_hall_ref.get("stage")) >= 1:
 			layout_spots["secretary_kui"] = Vector2i(po.x + 4, po.y + 3)
-		# M5 Weekly Rotating Visitors + Night Starlight Scholar!
+		# M5 Weekly Rotating Visitors + Night Starlight Scholar + Festival Hosts (deduplicated slots!)
+		var used_vis_cells: Dictionary = {}
+		for ek in layout_spots.values():
+			used_vis_cells[ek] = true
 		for vis_id in _visitors_today_cache:
+			var vcell := Vector2i(-1, -1)
 			if vis_id in ["tailor_fangsha", "visitor_rongsha", "visitor_chanming", "visitor_langhua"]:
-				layout_spots[vis_id] = Vector2i(po.x + 5, po.y + 5)
+				vcell = Vector2i(po.x + 5, po.y + 5)
 			elif vis_id == "visitor_xingyu":
-				layout_spots[vis_id] = Vector2i(po.x + 1, po.y + 5)
+				vcell = Vector2i(po.x + 1, po.y + 5)
 			elif vis_id == "musician_xian":
-				layout_spots[vis_id] = Vector2i(po.x + 3, po.y + 4)
+				vcell = Vector2i(po.x + 3, po.y + 4)
 			elif vis_id in ["host_yanhuo", "host_nanguajue", "chef_maixiang", "host_xueling", "host_fuyuan"]:
-				layout_spots[vis_id] = Vector2i(po.x + 5, po.y + 5)
+				vcell = Vector2i(po.x + 3, po.y + 5)
 			elif vis_id == "visitor_ouming":
 				# Place Captain 鸥鸣 cleanly on the sunny south beach west of the airport
 				var b_cell := Vector2i(clampi(at.x - 10, 12, IsleTileMapScript.WIDTH - 12), clampi(at.y - 2, 12, IsleTileMapScript.HEIGHT - 8))
+				var found_beach := false
 				for bx in range(at.x - 16, at.x - 5):
 					for bz in range(IsleTileMapScript.HEIGHT - 14, IsleTileMapScript.HEIGHT - 6):
-						if tile_map.get_ground(bx, bz) == IsleTileMapScript.Ground.BEACH and tile_map.get_walkable_land(bx, bz):
-							b_cell = Vector2i(bx, bz); break
-				layout_spots[vis_id] = b_cell
+						if tile_map.in_bounds(bx, bz) and tile_map.get_ground(bx, bz) == IsleTileMapScript.Ground.BEACH and tile_map.get_walkable_land(bx, bz):
+							b_cell = Vector2i(bx, bz)
+							found_beach = true
+							break
+					if found_beach:
+						break
+				vcell = _resolve_safe_npc_dry_cell(b_cell, at + Vector2i(-2, -1))
+			if vcell.x >= 0:
+				if used_vis_cells.has(vcell):
+					for alt_v in [Vector2i(po.x + 3, po.y + 5), Vector2i(po.x + 4, po.y + 5), Vector2i(po.x + 2, po.y + 5), Vector2i(po.x + 5, po.y + 4), Vector2i(po.x + 1, po.y + 4)]:
+						if not used_vis_cells.has(alt_v) and tile_map.in_bounds(alt_v.x, alt_v.y) and tile_map.get_walkable_land(alt_v.x, alt_v.y):
+							vcell = alt_v
+							break
+				used_vis_cells[vcell] = true
+				layout_spots[vis_id] = vcell
 		if _villagers_ref != null:
 			var ros: Dictionary = _villagers_ref.get("roster") as Dictionary
 			for vid_k in ros.keys():
 				var vid := String(vid_k)
 				var vr := ros[vid] as Dictionary
 				var hc: Array = vr.get("house_cell", [-1, -1]) as Array
-				var stand_c := Vector2i(po.x + 2, po.y + 3) if (_villagers_ref.manager_only and bool(_villagers_ref.get("cabin_pending"))) else Vector2i(po.x + 1, po.y + 5)
+				var fallback_sc := Vector2i(po.x + 2, po.y + 3) if (_villagers_ref.manager_only and bool(_villagers_ref.get("cabin_pending"))) else Vector2i(po.x + 1, po.y + 5)
+				var stand_c := fallback_sc
 				if hc.size() == 2 and int(hc[0]) >= 0:
 					var hbld := tile_map.get_placement_at(int(hc[0]), int(hc[1]))
 					var hbh := maxi(2, int(hbld.get("h", 3)))
 					stand_c = Vector2i(int(hc[0]) + 1, int(hc[1]) + hbh + 1)
-					if not tile_map.get_placement_at(stand_c.x, stand_c.y).is_empty():
+					if not tile_map.in_bounds(stand_c.x, stand_c.y) or not tile_map.get_walkable_land(stand_c.x, stand_c.y) or not tile_map.get_placement_at(stand_c.x, stand_c.y).is_empty():
 						for alt_dx in [0, 2, -1, 3]:
 							var ac := Vector2i(int(hc[0]) + alt_dx, int(hc[1]) + hbh + 1)
-							if tile_map.in_bounds(ac.x, ac.y) and tile_map.get_walkable_land(ac.x, ac.y):
+							if tile_map.in_bounds(ac.x, ac.y) and tile_map.get_walkable_land(ac.x, ac.y) and tile_map.get_placement_at(ac.x, ac.y).is_empty():
 								stand_c = ac
 								break
+					stand_c = _resolve_safe_npc_dry_cell(stand_c, fallback_sc)
 				if _villagers_ref.manager_only and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK:
 					stand_c = at + Vector2i(1, 0)
 				layout_spots[vid] = stand_c
@@ -2740,9 +2814,7 @@ func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villag
 	for nid in layout_spots.keys():
 		var cell: Vector2i = layout_spots[nid] as Vector2i
 		var wp := tile_map.cell_center_world(cell.x, cell.y)
-		var disp := db.get_npc_name(String(nid))
-		if nid == "starter_uchi" and _villagers_ref != null and not String(_villagers_ref.manager_name).strip_edges().is_empty():
-			disp = String(_villagers_ref.manager_name).strip_edges()
+		var disp := _resolve_npc_display_name(String(nid))
 		var is_live_partner: bool = (nid == "starter_uchi" and _villagers_ref != null and not (_villagers_ref.manager_recipe as Dictionary).is_empty())
 		var partner_sig: String = ("%s|%s" % [disp, JSON.stringify(_villagers_ref.manager_recipe)]) if is_live_partner else ""
 		if _npc_actors.has(nid) and is_instance_valid(_npc_actors[nid]):
@@ -2826,7 +2898,7 @@ func get_nearest_npc(world_pos: Vector3, max_dist_m: float = 3.2) -> Dictionary:
 			best_pos = a.current_anchor_pos
 	if best_id.is_empty():
 		return {}
-	return {"npc_id": best_id, "name": db.get_npc_name(best_id) if db != null else best_id, "dist": best_d, "pos": best_pos}
+	return {"npc_id": best_id, "name": _resolve_npc_display_name(best_id), "dist": best_d, "pos": best_pos}
 
 
 func get_nearby_npcs(world_pos: Vector3, max_dist_m: float = 3.2) -> Array[Dictionary]:
@@ -2837,7 +2909,7 @@ func get_nearby_npcs(world_pos: Vector3, max_dist_m: float = 3.2) -> Array[Dicti
 			continue
 		var d := Vector2(a.current_anchor_pos.x - world_pos.x, a.current_anchor_pos.z - world_pos.z).length()
 		if d <= max_dist_m:
-			out.append({"npc_id": String(nid), "name": db.get_npc_name(String(nid)) if db != null else String(nid), "dist": d, "pos": a.current_anchor_pos})
+			out.append({"npc_id": String(nid), "name": _resolve_npc_display_name(String(nid)), "dist": d, "pos": a.current_anchor_pos})
 	out.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return float(x.get("dist", 99.0)) < float(y.get("dist", 99.0)))
 	return out
 
@@ -2848,8 +2920,20 @@ func clear_dynamic_props() -> void:
 		if n != null and is_instance_valid(n):
 			n.queue_free()
 	_prop_nodes.clear()
+	_animated_sea_props.clear()
+	_animated_bug_props.clear()
+	_billboard_props.clear()
+	_lily_pivots.clear()
+	hidden_edit_pid = ""
+	_spinning_wheel_pivot = null
+	_cafe_sign_pivot = null
 	_mailbox_flag_pivot = null
 	_mailbox_holder = null
+	_clear_design_ground_batches()
+	for cfi in range(_campfire_nodes.size() - 1, -1, -1):
+		var cfn: Node3D = _campfire_nodes[cfi]
+		if cfn == null or not is_instance_valid(cfn) or (_props_root != null and _props_root.is_ancestor_of(cfn)):
+			_campfire_nodes.remove_at(cfi)
 	for ak in _acre_flora_nodes.keys():
 		var fn: Node3D = _acre_flora_nodes[ak] as Node3D
 		if fn != null and is_instance_valid(fn):
@@ -2869,6 +2953,9 @@ func clear_dynamic_props() -> void:
 	if _context_chemistry != null and is_instance_valid(_context_chemistry):
 		_context_chemistry.queue_free()
 		_context_chemistry = null
+	_last_chemistry_sig = ""
+	_tree_spots_cache_sig = ""
+	_prune_managed_outdoor_lights()
 	_last_center_acre = Vector2i(-99, -99)
 	_last_center_radius = -1
 
@@ -2926,9 +3013,9 @@ func _build_3d_bridge_node(b: Dictionary) -> Node3D:
 	if not is_ew:
 		root.rotation_degrees.y = -90.0 # Local +X = along span, Local Z = across width (±2.0m)!
 
-	# Side-rail physical colliders (Layer 1) so walking across never slips into river while ends remain 100% open!
+	# Side-rail physical colliders (LAYER_WORLD_SOLID) so walking across never slips into river while ends remain 100% open!
 	var rail_body := StaticBody3D.new()
-	rail_body.collision_layer = 1
+	rail_body.collision_layer = ValleyPhysicsContract.LAYER_WORLD_SOLID
 	rail_body.collision_mask = 0
 	for rz in [-width_m * 0.5 + 0.08, width_m * 0.5 - 0.08]:
 		var sh := CollisionShape3D.new()
@@ -3089,7 +3176,7 @@ func _rebuild_building_footprint_cache() -> void:
 	var pcz := (float(po.y) + 1.0) * IsleTileMapScript.TILE_SIZE_M + IsleTileMapScript.ORIGIN_Z
 	var is_hall := (_town_hall_ref != null and int(_town_hall_ref.get("stage")) >= 1)
 	var is_partner_open_plaza := (_villagers_ref != null and bool(_villagers_ref.get("manager_only")) and not is_hall)
-	if not is_partner_open_plaza:
+	if not _last_is_tour_island and not is_partner_open_plaza:
 		_building_footprints.append(Vector4(pcx, pcz, 4.1 if is_hall else 3.2, 2.5 if is_hall else 2.6))
 	var dock_info := get_dock_landmark_info()
 	if not dock_info.is_empty() and bool(dock_info.get("has_gatehouse", false)):
@@ -3166,11 +3253,13 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		var rc_now := String(p.get("roof_color", ""))
 		var bp_rev_now := int(p.get("blueprint_rev", 0))
 		var uc_now := 1 if bool(p.get("under_construction", false)) else 0
-		var bp_sig := "%d|%d|%d|%d|%d|%d" % [bp_rev_now, uc_now, cx, cz, int(p.get("w", 1)), int(p.get("h", 1))]
+		var hs_style_now := int(p.get("house_style_idx", p.get("style_idx", 0)))
+		var on_plaza_now := 1 if bool(p.get("on_plaza", false)) else 0
+		var bp_sig := "%d|%d|%d|%d|%d|%d|%d|%d" % [bp_rev_now, uc_now, cx, cz, int(p.get("w", 1)), int(p.get("h", 1)), hs_style_now, on_plaza_now]
 		var cs_vis := String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")) if (pk_now == "campsite" and _villagers_ref != null) else ""
 		var m_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
 		var pl_d: Dictionary = m_d.get("planted", {}) as Dictionary if (m_d.get("planted") is Dictionary) else {}
-		var m7_sig := "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%s" % [
+		var m7_sig := "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%s|%s|%s|%s" % [
 			String(p.get("item_id", "")),
 			int(m_d.get("stage", 3)),
 			1 if bool(m_d.get("watered_today", false)) else 0,
@@ -3189,6 +3278,9 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 			1 if bool(m_d.get("mulched", false)) else 0,
 			1 if bool(m_d.get("ornamental", false)) else 0,
 			String(pl_d.get("item_id", "")),
+			String(m_d.get("crop_type", "")),
+			String(m_d.get("species", "")),
+			String(m_d.get("color", "")),
 		]
 		wanted[pid] = true
 		var need_spawn := (not _prop_nodes.has(pid)) or (not is_instance_valid(_prop_nodes[pid]))
@@ -3205,6 +3297,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		if need_spawn:
 			var node := _spawn_prop_node(p)
 			if node != null:
+				node.set_meta("placement_id", pid)
 				node.set_meta("prop_kind", pk_now)
 				node.set_meta("house_stage", hs_now)
 				node.set_meta("roof_color", rc_now)
@@ -3216,6 +3309,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 				_props_root.add_child(node)
 				_prop_nodes[pid] = node
 				_register_prop_hotlists(pid, node)
+				_register_subtree_outdoor_lights(node, pid)
 		else:
 			var keep_n: Node3D = _prop_nodes[pid] as Node3D
 			if not hidden_edit_pid.is_empty() and pid == hidden_edit_pid:
@@ -3283,28 +3377,37 @@ func _unregister_prop_hotlists(pid: String) -> void:
 
 func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
 	## Deterministically scatters subtle MaiValley waterside reeds & wildflowers (NEVER on paths!).
+	## Invalidates cached acres on terrain/nav/season changes and cleanly exits both loops at placed >= 14.
 	if tile_map == null or _flora_root == null or catalog == null:
 		return
 	var want_acres: Dictionary = {}
+	var flora_rev_sig := "%d|%d|%d|%s" % [tile_map.get_instance_id(), tile_map.terrain_revision, tile_map.nav_revision, _current_season_id]
 	for az in range(maxi(0, center_acre.y - radius), mini(IsleTileMapScript.ACRES_Z, center_acre.y + radius + 1)):
 		for ax in range(maxi(0, center_acre.x - radius), mini(IsleTileMapScript.ACRES_X, center_acre.x + radius + 1)):
 			var key := Vector2i(ax, az)
 			want_acres[key] = true
 			if _acre_flora_nodes.has(key) and is_instance_valid(_acre_flora_nodes[key]):
-				continue
+				var ex_h := _acre_flora_nodes[key] as Node3D
+				if String(ex_h.get_meta("flora_sig", "")) == flora_rev_sig:
+					continue
+				ex_h.queue_free()
+				_acre_flora_nodes.erase(key)
 			var holder := Node3D.new()
 			holder.name = "FloraAcre_%d_%d" % [ax, az]
+			holder.set_meta("flora_sig", flora_rev_sig)
 			_flora_root.add_child(holder)
 			var x0 := ax * IsleTileMapScript.ACRE_SIZE
 			var z0 := az * IsleTileMapScript.ACRE_SIZE
 			var placed := 0
+			var is_lk_flora := tile_map.is_lake()
 			for cz in range(z0, mini(IsleTileMapScript.HEIGHT, z0 + IsleTileMapScript.ACRE_SIZE)):
+				if placed >= 14:
+					break
 				for cx in range(x0, mini(IsleTileMapScript.WIDTH, x0 + IsleTileMapScript.ACRE_SIZE)):
 					if placed >= 14:
 						break
 					var h := absi((cx * 92821) ^ (cz * 68917) ^ 1337)
 					var cg := tile_map.get_ground(cx, cz)
-					var is_lk_flora := tile_map.is_lake()
 					if cg != IsleTileMapScript.Ground.GRASS and not (is_lk_flora and cg == IsleTileMapScript.Ground.ROCK_SHORE):
 						continue
 					if tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
@@ -3314,7 +3417,7 @@ func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
 					var near_water := false
 					var near_cliff := false
 					var cur_h := tile_map.get_height(cx, cz)
-					for d4: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					for d4: Vector2i in _DIRS_4:
 						var nx_w: int = cx + d4.x
 						var nz_w: int = cz + d4.y
 						if not tile_map.in_bounds(nx_w, nz_w):
@@ -3479,17 +3582,17 @@ func _populate_villager_house_visual(vh_piv: Node3D, st: Dictionary, bldg_id: St
 	var is_fr := (door_bid == "door_double_glass_french")
 	var door_sc := 0.90 if is_fr else 1.00
 	var door_hw := (1.34 * door_sc) if is_fr else (0.983 * door_sc)
-	_add_catalog_piece(vh_piv, door_bid, Vector3(0.0, 0.68, fz), 0.0, Vector3.ONE * door_sc, String(st.get("door_var", "default")))
-	_add_catalog_piece(vh_piv, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.56), 0.0, Vector3(0.92, 0.70, 0.54))
+	_add_catalog_piece(vh_piv, door_bid, Vector3(0.0, 0.68, fz), 0.0, Vector3.ONE * door_sc, String(st.get("door_var", "default")), is_ghost_preview)
+	_add_catalog_piece(vh_piv, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.56), 0.0, Vector3(0.92, 0.70, 0.54), "default", is_ghost_preview)
 	var awn := String(st.get("awning", ""))
 	if not awn.is_empty():
 		if awn == "awning_striped_cafe_3m":
 			var awn_sx := clampf((door_hw * 2.02) / 3.24, 0.64, 0.84)
-			_add_catalog_piece(vh_piv, awn, Vector3(0.0, 3.52, fz + 0.03), 0.0, Vector3(awn_sx, 0.98, 1.00), String(st.get("awning_var", "default")))
+			_add_catalog_piece(vh_piv, awn, Vector3(0.0, 3.52, fz + 0.03), 0.0, Vector3(awn_sx, 0.98, 1.00), String(st.get("awning_var", "default")), is_ghost_preview)
 		else:
 			var p_sx := 0.92 if is_fr else 0.86
 			door_hw = maxf(door_hw, 1.334 * p_sx + 0.03)
-			_add_catalog_piece(vh_piv, awn, Vector3(0.0, 0.68, fz + 0.03), 0.0, Vector3(p_sx, 0.98, 1.00), String(st.get("awning_var", "default")))
+			_add_catalog_piece(vh_piv, awn, Vector3(0.0, 0.68, fz + 0.03), 0.0, Vector3(p_sx, 0.98, 1.00), String(st.get("awning_var", "default")), is_ghost_preview)
 	var win := String(st.get("window", "window_shutters_flowerbox"))
 	var win_v := String(st.get("window_var", "default"))
 	var raw_hw := 1.157 if win == "window_bay_oriel" else (0.92 if win == "window_shutters_flowerbox" else (0.815 if win == "window_round_rose" else 0.60))
@@ -3500,23 +3603,23 @@ func _populate_villager_house_visual(vh_piv: Node3D, st: Dictionary, bldg_id: St
 	var win_sc_y := 0.76 if win == "window_round_rose" else (0.84 if win == "window_bay_oriel" else 0.94)
 	var win_sc_x := clampf(avail_hw / maxf(raw_hw, 0.35), 0.50, win_sc_y)
 	var win_y := 2.38 if win == "window_bay_oriel" else 2.52
-	_add_catalog_piece(vh_piv, win, Vector3(-wx_abs, win_y, fz), 0.0, Vector3(win_sc_x, win_sc_y, win_sc_y), win_v)
-	_add_catalog_piece(vh_piv, win, Vector3(wx_abs, win_y, fz), 0.0, Vector3(win_sc_x, win_sc_y, win_sc_y), win_v)
+	_add_catalog_piece(vh_piv, win, Vector3(-wx_abs, win_y, fz), 0.0, Vector3(win_sc_x, win_sc_y, win_sc_y), win_v, is_ghost_preview)
+	_add_catalog_piece(vh_piv, win, Vector3(wx_abs, win_y, fz), 0.0, Vector3(win_sc_x, win_sc_y, win_sc_y), win_v, is_ghost_preview)
 	var rear_win := "window_shutters_flowerbox" if win == "window_bay_oriel" else win
 	var rear_var := "default" if win == "window_bay_oriel" else win_v
-	_add_catalog_piece(vh_piv, rear_win, Vector3(0.0, 2.52, -fz), 180.0, Vector3.ONE * 0.86, rear_var)
+	_add_catalog_piece(vh_piv, rear_win, Vector3(0.0, 2.52, -fz), 180.0, Vector3.ONE * 0.86, rear_var, is_ghost_preview)
 	var crown := String(st.get("crown", "chimney_stone"))
 	if not crown.is_empty():
 		var crn_sc := 1.08 if crown != "roof_dormer_gable" else 0.94
 		var crn_p := OutdoorBuildingBuilder.compute_crown_placement(v_spec, crown, crn_sc)
 		var crn_pos: Vector3 = crn_p["pos"] as Vector3
 		var crn_rot_y: float = float(crn_p["rot_y"])
-		_add_catalog_piece(vh_piv, crown, crn_pos, crn_rot_y, Vector3.ONE * crn_sc, String(st.get("crown_var", "default")))
+		_add_catalog_piece(vh_piv, crown, crn_pos, crn_rot_y, Vector3.ONE * crn_sc, String(st.get("crown_var", "default")), is_ghost_preview)
 		if crown == "chimney_stone" and not is_ghost_preview:
 			_attach_chimney_smoke(vh_piv, crn_pos, crn_sc)
 	var yp := "" if on_plaza_vh else String(st.get("yard_prop", "prop_flowerpots"))
 	if not yp.is_empty():
-		var yp_n := _add_catalog_piece(vh_piv, yp, Vector3(2.12, 0.0, fz + 0.60), -18.0, Vector3.ONE * 1.00)
+		var yp_n := _add_catalog_piece(vh_piv, yp, Vector3(2.12, 0.0, fz + 0.60), -18.0, Vector3.ONE * 1.00, "default", is_ghost_preview)
 		if yp_n != null and not is_ghost_preview:
 			_attach_model_solid_collider(vh_piv, yp_n, "VhYardPropSolid", 0.05, 1.40)
 
@@ -3616,7 +3719,7 @@ func _process(delta: float) -> void:
 	if _campfire_flame != null and is_instance_valid(_campfire_flame) and _campfire_flame.visible:
 		var s := 0.92 + sin(_time_acc * 9.5) * 0.12
 		_campfire_flame.scale = Vector3(1.0, s, 1.0)
-		if _campfire_light != null:
+		if _campfire_light != null and is_instance_valid(_campfire_light):
 			_campfire_light.light_energy = 0.72 + sin(_time_acc * 7.2) * 0.10
 	# Rising warm campfire ember sparks & distance-attenuated (<= 12m) crackle foley
 	if not _campfire_nodes.is_empty():
@@ -3687,9 +3790,16 @@ func _process(delta: float) -> void:
 			else:
 				var wu := 1.0 - (_mailbox_wobble_t / 0.45)
 				_mailbox_holder.rotation.z = sin(wu * 26.0) * 0.14 * (1.0 - wu)
-	if _island_flag_pivot != null and is_instance_valid(_island_flag_pivot):
-		_island_flag_pivot.rotation_degrees.y = -10.0 + sin(_time_acc * 1.85) * 14.0
-		_island_flag_pivot.rotation_degrees.z = sin(_time_acc * 2.90 + 0.5) * 2.4
+	if not _island_flag_rigs.is_empty():
+		var fy := -10.0 + sin(_time_acc * 1.85) * 14.0
+		var fz := sin(_time_acc * 2.90 + 0.5) * 2.4
+		for fri in range(_island_flag_rigs.size() - 1, -1, -1):
+			var fp_v: Variant = (_island_flag_rigs[fri] as Dictionary).get("pivot", null)
+			if fp_v != null and is_instance_valid(fp_v):
+				(fp_v as Node3D).rotation_degrees.y = fy
+				(fp_v as Node3D).rotation_degrees.z = fz
+			else:
+				_island_flag_rigs.remove_at(fri)
 	if _spinning_wheel_pivot != null and is_instance_valid(_spinning_wheel_pivot):
 		_spinning_wheel_pivot.rotation.z += delta * 0.65
 	if _cafe_sign_pivot != null and is_instance_valid(_cafe_sign_pivot):
@@ -3715,8 +3825,9 @@ func _process(delta: float) -> void:
 			else:
 				_lily_pivots.remove_at(li)
 	# M6: Saturday Concert Stage warm breathing glow, floating pixel 8th-notes & bokeh motes (static-safe in headless!)
-	if _concert_active and _concert_stage_light != null and is_instance_valid(_concert_stage_light):
-		_concert_stage_light.light_energy = 0.62 + (sin(_time_acc * 4.2) * 0.05 if _concert_playing else 0.0)
+	if _concert_active and _concert_stage_light != null and is_instance_valid(_concert_stage_light) and _concert_stage_light.visible:
+		var cl_base := float(_concert_stage_light.get_meta("_mv_base_energy", 0.62))
+		_concert_stage_light.light_energy = (cl_base + (sin(_time_acc * 4.2) * 0.05 if _concert_playing else 0.0)) * _concert_stage_light_glow_scale
 	if _concert_active and _concert_playing and DisplayServer.get_name() != "headless":
 		_concert_note_acc += delta
 		if _concert_note_acc >= 0.55 and _concert_notes.size() < 6 and _concert_stage_root != null and is_instance_valid(_concert_stage_root):
@@ -4777,13 +4888,16 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			model.scale = Vector3.ONE * WORLD_OUTDOOR_FURN_SCALE
 		root.add_child(model)
 		if iid == "furn_campfire":
+			root.name = "PlacedCampfire_%s" % String(p.get("id", "%d_%d" % [cx, cz]))
 			var cf_l := OmniLight3D.new()
 			cf_l.position = Vector3(0.0, 0.95, 0.0)
 			cf_l.light_color = Color("#FFAA4A")
 			cf_l.light_energy = 0.72
 			cf_l.omni_range = 5.2
 			cf_l.omni_attenuation = 1.65
+			cf_l.set_meta("always_on_fire", true)
 			root.add_child(cf_l)
+			_campfire_nodes.append(root)
 		if bool(p.get("blocking", true)) and not model.has_meta("critter_2d_billboard"):
 			_attach_model_solid_collider(root, model, "FurnSolidBody", 0.06, 2.25, 0.28)
 		# Living contained flowers inside Cedar Planter Box or Terracotta Flowerpots (NEVER spreads outside!)
@@ -4822,6 +4936,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 func _instantiate_catalog_block(bid: String, variant: String = "default", is_ghost: bool = false) -> Node3D:
 	if catalog == null or bid.is_empty():
 		return null
+	if not is_ghost:
+		return IsleItemModelForgeScript.instantiate_catalog_block(catalog, bid, variant, {}, true)
 	var blk := catalog.get_block(bid)
 	if blk.is_empty():
 		return null
@@ -4829,14 +4945,25 @@ func _instantiate_catalog_block(bid: String, variant: String = "default", is_gho
 	var glass_mode := String(blk.get("glass_mode", "warm"))
 	var inst: Node3D = null
 	if catalog.is_ugc_procedural(bid):
-		var ugc_pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, remap, is_ghost)
+		var ugc_pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, remap, true)
 		inst = ugc_pkg.get("node", null) as Node3D
+	elif catalog.has_method("is_palette_mesh") and catalog.is_palette_mesh(bid):
+		var pm: Mesh = catalog.get_palette_array_mesh(bid)
+		if pm != null:
+			inst = Node3D.new()
+			inst.name = bid
+			var pmi := MeshInstance3D.new()
+			pmi.name = "PaletteMesh"
+			pmi.mesh = pm
+			inst.add_child(pmi)
 	else:
 		var packed := catalog.get_cached_glb_scene(bid)
 		if packed != null:
 			inst = packed.instantiate() as Node3D
 	if inst != null and not catalog.is_ugc_procedural(bid):
-		ValleySceneLoader.bind_block_materials_with_catalog(catalog, inst, glass_mode, remap, is_ghost, false)
+		IsleCritter3DSculpt.bind_catalog_materials(catalog, inst, glass_mode, remap, true, false)
+	if inst != null:
+		_disable_shadows_recursive(inst)
 	return inst
 
 
@@ -5124,12 +5251,6 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 			if is_instance_valid(_bug_nodes[old_b]): (_bug_nodes[old_b] as Node3D).queue_free()
 			_bug_nodes.erase(old_b)
 			_billboard_bugs.erase(old_b)
-
-	# 3. Sky balloons retired — ensure any stale balloon nodes stay hidden.
-	if _balloon_node != null and is_instance_valid(_balloon_node):
-		_balloon_node.visible = false
-	if _balloon_shadow != null and is_instance_valid(_balloon_shadow):
-		_balloon_shadow.visible = false
 
 
 func _build_flat_shadow_poly_array_mesh(pts_xz: Array, y_thick: float = 0.04) -> ArrayMesh:
@@ -5813,14 +5934,6 @@ func _clear_design_ground_batches() -> void:
 	_design_ground_sig = ""
 
 
-func _build_sea_otter_node() -> Node3D:
-	## Deferred: sea otter visual is intentionally omitted from world rendering for now.
-	var root := Node3D.new()
-	root.name = "SeaOtterLangzhe"
-	root.visible = false
-	return root
-
-
 func spawn_sky_meteor_streak(player_pos: Vector3) -> void:
 	## Carbon §3.1: Upper 26% sky-band diagonal warm-gold pixel meteor streak + grazing OmniLight3D!
 	if _fx_root == null:
@@ -5837,6 +5950,7 @@ func spawn_sky_meteor_streak(player_pos: Vector3) -> void:
 		rig.add_child(seg)
 	var ml := OmniLight3D.new()
 	ml.light_color = Color("#FFE694"); ml.light_energy = 0.38; ml.omni_range = 9.0; ml.omni_attenuation = 1.5
+	ml.set_meta("meteor_light", true)
 	rig.add_child(ml)
 	var p0 := player_pos + Vector3(6.5, 6.6, -7.2)
 	var p1 := player_pos + Vector3(-6.5, 5.0, -4.0)
@@ -5885,12 +5999,17 @@ func sync_m6_concert_stage(concert_active: bool, is_playing: bool, villagers: Va
 			fire_n.position = Vector3(3.15, 0.0, 4.55) if concert_active else (Vector3(-4.25, 0.0, 3.65) if is_partner_m else Vector3(0.0, 0.0, 4.10))
 
 	if not concert_active:
+		for prev_cid in _concert_spectator_ids:
+			var prev_act := get_npc_actor(prev_cid)
+			if prev_act != null and prev_act.is_seated_or_seating() and prev_act.occupied_socket_uid.begins_with("concert_seat_"):
+				prev_act.stand_up_to(prev_act.last_stand_pos, true)
 		_concert_spectator_ids.clear()
 		if _concert_stage_root != null and is_instance_valid(_concert_stage_root):
 			_concert_stage_root.queue_free()
 			_concert_stage_root = null
 			_concert_stage_light = null
 		_concert_bokeh.clear()
+		_prune_managed_outdoor_lights()
 		return
 
 	if _concert_stage_root == null or not is_instance_valid(_concert_stage_root):
@@ -5899,7 +6018,8 @@ func sync_m6_concert_stage(concert_active: bool, is_playing: bool, villagers: Va
 		var po := tile_map.get_plaza_origin()
 		var hall_w := tile_map.cell_center_world(po.x + 3, po.y + 2)
 		st.position = Vector3(hall_w.x, hall_w.y, hall_w.z)
-		_landmarks_root.add_child(st)
+		var ev_parent := _events_root if (_events_root != null and is_instance_valid(_events_root)) else _landmarks_root
+		ev_parent.add_child(st)
 		_concert_stage_root = st
 
 		# Central woven rug & sage trim
@@ -5959,6 +6079,7 @@ func sync_m6_concert_stage(concert_active: bool, is_playing: bool, villagers: Va
 		sl.omni_attenuation = 1.55
 		st.add_child(sl)
 		_concert_stage_light = sl
+		_register_subtree_outdoor_lights(st, "")
 
 		# 4 Wide-Arc Audience Chairs (leaves central x in [-1.6, +1.6] 100% open so Xian's face & guitar are NEVER occluded!)
 		var seats := [
@@ -5997,23 +6118,36 @@ func sync_m6_concert_stage(concert_active: bool, is_playing: bool, villagers: Va
 			st.add_child(mote)
 			_concert_bokeh.append({"node": mote, "base": bp, "phase": float(mi) * 0.9})
 
-	# Position up to 3 autonomy-owned resident spectators on the wide outer wings (respects Agent leases & NEVER blocks Xian's face!)
+	# Seat up to 3 autonomy-owned resident spectators cleanly ON the audience chair cushions (never clipping inside chairs at y=0!)
 	_concert_spectator_ids.clear()
 	if villagers != null and _concert_stage_root != null:
 		var ros: Dictionary = villagers.get("roster") as Dictionary
-		var seat_offsets := [Vector3(-3.05, 0.0, 5.15), Vector3(3.05, 0.0, 5.15), Vector3(-2.15, 0.0, 6.25)]
+		var seat_specs := [
+			{"off": Vector3(-3.05, 0.0, 5.15), "ry": 146.0},
+			{"off": Vector3(3.05, 0.0, 5.15), "ry": -146.0},
+			{"off": Vector3(-2.15, 0.0, 6.25), "ry": 160.0},
+		]
 		var placed_s := 0
 		for vid_k in ros.keys():
-			if placed_s >= seat_offsets.size():
+			if placed_s >= seat_specs.size():
 				break
 			var cid := String(vid_k).strip_edges().to_lower()
 			if autonomy_ref != null and autonomy_ref.has_method("get_owner") and String(autonomy_ref.call("get_owner", cid)) != "autonomy":
 				continue
 			var act := get_npc_actor(cid)
 			if act != null:
-				var target_p: Vector3 = _concert_stage_root.position + (seat_offsets[placed_s] as Vector3)
-				act.current_anchor_pos = target_p
-				act.position = target_p
+				var sp_d: Dictionary = seat_specs[placed_s]
+				var base_p: Vector3 = _concert_stage_root.position + (sp_d["off"] as Vector3)
+				var s_ry := float(sp_d["ry"])
+				var fwd := Vector3(sin(deg_to_rad(s_ry)), 0.0, cos(deg_to_rad(s_ry)))
+				var sock_id := "concert_seat_%d" % placed_s
+				if not act.is_seated_or_seating() or act.occupied_socket_uid != sock_id:
+					act.sit_at_socket({
+						"socket_uid": sock_id,
+						"anchor_pos": base_p + Vector3(0.0, 0.38, 0.0),
+						"facing_deg": s_ry,
+						"stand_front_pos": base_p + fwd * 0.72,
+					}, true)
 				_concert_spectator_ids.append(cid)
 				placed_s += 1
 	if is_playing and _concert_stage_root != null and _concert_notes.is_empty() and DisplayServer.get_name() != "headless":
@@ -6131,30 +6265,42 @@ func spawn_terraform_puff(world_pos: Vector3, is_water: bool = false) -> void:
 
 static func pulse_gyroid_node(node: Node3D, beat_idx: int) -> void:
 	## Carbon M7 §2.3C: Volume-preserving squash & stretch + alternating arm percussion beat!
+	## Resolves nested BodyPivot (outdoor root -> model -> BodyPivot) and kills stacked tweens cleanly.
 	if node == null or not is_instance_valid(node):
 		return
-	var body := node.get_node_or_null("BodyPivot") as Node3D
+	var body: Node3D = null
+	var cached_b: Variant = node.get_meta("_gyroid_body_pivot", null)
+	if cached_b is Node3D and is_instance_valid(cached_b):
+		body = cached_b as Node3D
+	else:
+		body = node.get_node_or_null("BodyPivot") as Node3D
+		if body == null:
+			body = node.find_child("BodyPivot", true, false) as Node3D
+		if body != null:
+			node.set_meta("_gyroid_body_pivot", body)
 	if body == null:
 		return
+	var prev_tw: Variant = body.get_meta("_gyroid_tw", null)
+	if prev_tw is Tween and is_instance_valid(prev_tw):
+		(prev_tw as Tween).kill()
+	var la := body.get_node_or_null("LeftArmPivot") as Node3D
+	var ra := body.get_node_or_null("RightArmPivot") as Node3D
 	var tw := body.create_tween()
+	body.set_meta("_gyroid_tw", tw)
 	tw.set_parallel(true)
 	tw.tween_property(body, "scale", Vector3(0.92, 1.14, 0.92), 0.075).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
 	tw.tween_property(body, "position:y", 0.115, 0.075).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
 	tw.tween_property(body, "rotation:z", 0.085 if (beat_idx % 2 == 0) else -0.085, 0.075)
+	if la != null and ra != null:
+		tw.tween_property(la, "rotation_degrees:x", -34.0 if (beat_idx % 2 == 0) else 20.0, 0.07)
+		tw.tween_property(ra, "rotation_degrees:x", 20.0 if (beat_idx % 2 == 0) else -34.0, 0.07)
 	tw.chain().set_parallel(true)
 	tw.tween_property(body, "scale", Vector3.ONE, 0.11).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
 	tw.tween_property(body, "position:y", 0.04, 0.11).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
 	tw.tween_property(body, "rotation:z", 0.0, 0.11)
-	var la := body.get_node_or_null("LeftArmPivot") as Node3D
-	var ra := body.get_node_or_null("RightArmPivot") as Node3D
 	if la != null and ra != null:
-		var tw_a := body.create_tween()
-		tw_a.set_parallel(true)
-		tw_a.tween_property(la, "rotation_degrees:x", -34.0 if (beat_idx % 2 == 0) else 20.0, 0.07)
-		tw_a.tween_property(ra, "rotation_degrees:x", 20.0 if (beat_idx % 2 == 0) else -34.0, 0.07)
-		tw_a.chain().set_parallel(true)
-		tw_a.tween_property(la, "rotation_degrees:x", 0.0, 0.11)
-		tw_a.tween_property(ra, "rotation_degrees:x", 0.0, 0.11)
+		tw.tween_property(la, "rotation_degrees:x", 0.0, 0.11)
+		tw.tween_property(ra, "rotation_degrees:x", 0.0, 0.11)
 
 
 func sync_m8_festival_props(ev_info: Dictionary, sev: Variant, designs: Variant = null, season_id: String = "") -> void:
@@ -6180,8 +6326,10 @@ func sync_m8_festival_props(ev_info: Dictionary, sev: Variant, designs: Variant 
 			_m8_festival_root = Node3D.new()
 			_m8_festival_root.name = "M8FestivalStage_%s" % booth
 			_m8_festival_root.position = Vector3(pcw.x, IsleTileMapScript.tier_y(1), pcw.z)
-			_landmarks_root.add_child(_m8_festival_root)
+			var ev_parent := _events_root if (_events_root != null and is_instance_valid(_events_root)) else _landmarks_root
+			ev_parent.add_child(_m8_festival_root)
 			_build_m8_plaza_booth(_m8_festival_root, booth, courses_done)
+			_register_subtree_outdoor_lights(_m8_festival_root, "")
 	if booth == "countdown_board" and _m8_led_tex != null and cd_txt != _m8_led_last_txt:
 		_m8_led_last_txt = cd_txt
 		if _m8_led_img == null:
@@ -6210,8 +6358,10 @@ func set_season_id(season_id: String) -> void:
 
 
 func _refresh_seasonal_hardwood_trees() -> void:
-	## Refreshes ALL outdoor trees, stumps, and boundary horizon forest on season/sakura changes
-	## so winter snow-crowned boughs, autumn crimson maples/leaf-litter collars, and spring sakura stay synced!
+	## Refreshes ALL outdoor trees, stumps, ambient flora, and boundary horizon forest on season/sakura changes
+	## via sync_active_props so prop metadata signatures stay 100% consistent (zero double-rebuild!).
+	if tile_map == null:
+		return
 	var to_respawn: Array[String] = []
 	for pid_k in _prop_nodes.keys():
 		var pd: Dictionary = tile_map.placements.get(pid_k, {}) as Dictionary
@@ -6223,13 +6373,10 @@ func _refresh_seasonal_hardwood_trees() -> void:
 		if old_n != null and is_instance_valid(old_n):
 			old_n.queue_free()
 		_prop_nodes.erase(pid_s)
-		var pd2: Dictionary = tile_map.placements.get(pid_s, {}) as Dictionary
-		if not pd2.is_empty() and _props_root != null:
-			var fresh_n := _spawn_prop_node(pd2)
-			if fresh_n != null:
-				fresh_n.set_meta("prop_kind", String(pd2.get("kind", "")))
-				_props_root.add_child(fresh_n)
-				_prop_nodes[pid_s] = fresh_n
+		_unregister_prop_hotlists(pid_s)
+	_tree_spots_cache_sig = ""
+	if _last_center_acre.x >= 0:
+		sync_active_props(_last_center_acre, maxi(1, _last_center_radius), true)
 	if _landmarks_root != null and _landmarks_root.get_node_or_null("BoundaryHorizonFraming") != null:
 		_build_boundary_horizon_framing(_last_is_tour_island)
 	if _mat_ground_ref != null:
@@ -6578,8 +6725,8 @@ func tick_m8_festival_fx(_delta: float, sev: Variant, designs: Variant = null) -
 			_m8_firework_nodes.erase(old_b)
 
 
-func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> Dictionary:
-	## Scans the active 3x3 acres around center_acre to feed ValleyNature.sync_isle_spatial_anchors()
+func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1, include_fish_lanes: bool = true) -> Dictionary:
+	## Scans the active acres around center_acre to feed ValleyNature.sync_isle_spatial_anchors()
 	## and IsleTerrainChunks.sync_water_anchors() with blossoms, perches, bank, water, falls, buildings, crowns & fish_lanes!
 	var blossoms := PackedVector3Array()
 	var perches := PackedVector3Array()
@@ -6599,7 +6746,7 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 			"buildings": buildings, "crowns": crowns, "fish_lanes": fish_lanes, "tile_map": null,
 		}
 
-	var r := maxi(1, radius)
+	var r := maxi(0, radius)
 	var min_x := maxi(0, (center_acre.x - r) * IsleTileMapScript.ACRE_SIZE)
 	var max_x := mini(IsleTileMapScript.WIDTH - 1, (center_acre.x + r + 1) * IsleTileMapScript.ACRE_SIZE - 1)
 	var min_z := maxi(0, (center_acre.y - r) * IsleTileMapScript.ACRE_SIZE)
@@ -6609,7 +6756,7 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 	var center_xz := Vector2(center_wx, center_wz)
 	var is_lake_map := tile_map.is_lake()
 
-	# 1. Scan active 3x3 cells for true surf/lakeshore edges, inland water, waterfalls, bank reeds & fish lanes
+	# 1. Scan active cells for true surf/lakeshore edges, inland water, waterfalls, bank reeds & fish lanes
 	var lane_candidates: Array[Vector4] = []
 	for cz in range(min_z, max_z + 1):
 		for cx in range(min_x, max_x + 1):
@@ -6617,8 +6764,7 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 			var lv := tile_map.get_height(cx, cz)
 			if g == IsleTileMapScript.Ground.SEA:
 				var near_shore := false
-				for ds_v in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
-					var ds: Vector2i = ds_v as Vector2i
+				for ds: Vector2i in _DIRS_8:
 					var sx: int = cx + ds.x
 					var sz: int = cz + ds.y
 					if tile_map.in_bounds(sx, sz) and tile_map.get_ground(sx, sz) != IsleTileMapScript.Ground.SEA:
@@ -6633,35 +6779,33 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 			elif g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
 				var here := tile_map.cell_center_world(cx, cz)
 				water.append(here)
-				for d_step_v in [Vector2i(1, 0), Vector2i(0, 1)]:
-					var d_step: Vector2i = d_step_v as Vector2i
-					var nx: int = cx + d_step.x
-					var nz: int = cz + d_step.y
-					if nx <= max_x and nz <= max_z:
-						var ng := tile_map.get_ground(nx, nz)
-						if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND:
-							var nlv := tile_map.get_height(nx, nz)
-							var other := tile_map.cell_center_world(nx, nz)
-							if nlv == lv:
-								lane_candidates.append(Vector4(here.x, here.z, other.x, other.z))
-				for d4_v in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-					var d4: Vector2i = d4_v as Vector2i
+				if include_fish_lanes and g != IsleTileMapScript.Ground.WATERFALL:
+					for d_step: Vector2i in _DIRS_LANE:
+						var nx: int = cx + d_step.x
+						var nz: int = cz + d_step.y
+						if nx <= max_x and nz <= max_z:
+							var ng := tile_map.get_ground(nx, nz)
+							if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND:
+								if tile_map.get_height(nx, nz) == lv:
+									var other := tile_map.cell_center_world(nx, nz)
+									lane_candidates.append(Vector4(here.x, here.z, other.x, other.z))
+				for d4: Vector2i in _DIRS_4:
 					var fx: int = cx + d4.x
 					var fz: int = cz + d4.y
-					if tile_map.in_bounds(fx, fz) and tile_map.get_height(fx, fz) < lv:
+					if tile_map.in_bounds(fx, fz) and tile_map.get_height(fx, fz) < lv and tile_map.is_water_cell(fx, fz):
 						var f_other := tile_map.cell_center_world(fx, fz)
 						falls.append((here + f_other) * 0.5)
 			elif g == IsleTileMapScript.Ground.GRASS:
 				var h_cell := absi((cx * 92821) ^ (cz * 68917) ^ 1337)
-				if bank.size() < 48 and (h_cell % 3 == 0) and tile_map.get_height(cx, cz) <= 1:
+				if bank.size() < 48 and (h_cell % 3 == 0) and lv <= 1:
 					var near_w := false
-					for d4b: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					for d4b: Vector2i in _DIRS_4:
 						var bx_w: int = cx + d4b.x
 						var bz_w: int = cz + d4b.y
 						if not tile_map.in_bounds(bx_w, bz_w):
 							continue
 						var bg := tile_map.get_ground(bx_w, bz_w)
-						if bg == IsleTileMapScript.Ground.RIVER or bg == IsleTileMapScript.Ground.POND or (tile_map.is_lake() and bg == IsleTileMapScript.Ground.SEA):
+						if bg == IsleTileMapScript.Ground.RIVER or bg == IsleTileMapScript.Ground.POND or (is_lake_map and bg == IsleTileMapScript.Ground.SEA):
 							near_w = true
 							break
 					if near_w:
@@ -6669,8 +6813,10 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 				elif blossoms.size() < 24 and (h_cell % 47 == 0) and tile_map.get_path(cx, cz) == IsleTileMapScript.PathKind.NONE:
 					blossoms.append(tile_map.cell_center_world(cx, cz) + Vector3(0.0, 0.35, 0.0))
 
-	# 2. Scan active 3x3 placements for flowers & trees (perches + water-reflection crowns)
+	# 2. Scan active placements for flowers & trees (perches + water-reflection crowns)
 	var tree_candidates: Array[Dictionary] = []
+	var w_step := maxi(1, water.size() / 64)
+	var ls_step := maxi(1, lake_shore.size() / 64)
 	for pv in tile_map.placements.values():
 		var p := pv as Dictionary
 		var cx := int(p.get("cx", 0))
@@ -6686,12 +6832,17 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 			if perches.size() < 32:
 				perches.append(tp + Vector3(0.0, 4.35, 0.0))
 			var min_wd2 := 9999.0
-			var crown_water := water if not water.is_empty() else lake_shore
-			for wi in range(0, crown_water.size(), maxi(1, crown_water.size() / 64)):
-				var wpt := crown_water[wi]
+			for wi in range(0, water.size(), w_step):
+				var wpt := water[wi]
 				var wd2 := Vector2(tp.x - wpt.x, tp.z - wpt.z).length_squared()
 				if wd2 < min_wd2:
 					min_wd2 = wd2
+			if is_lake_map:
+				for li in range(0, lake_shore.size(), ls_step):
+					var lpt := lake_shore[li]
+					var ld2 := Vector2(tp.x - lpt.x, tp.z - lpt.z).length_squared()
+					if ld2 < min_wd2:
+						min_wd2 = ld2
 			if min_wd2 <= 64.0:
 				tree_candidates.append({
 					"dist2": min_wd2 + Vector2(tp.x - center_wx, tp.z - center_wz).length_squared() * 0.08,
@@ -6705,24 +6856,25 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 		crowns.append(tree_candidates[ti]["crown"])
 
 	# 3. Pick up to 4 well-separated flat swim lanes closest to center_acre
-	lane_candidates.sort_custom(func(a: Vector4, b: Vector4) -> bool:
-		var ma := Vector2((a.x + a.z) * 0.5, (a.y + a.w) * 0.5)
-		var mb := Vector2((b.x + b.z) * 0.5, (b.y + b.w) * 0.5)
-		return ma.distance_squared_to(center_xz) < mb.distance_squared_to(center_xz)
-	)
-	for cand in lane_candidates:
-		var free := true
-		var cmid := Vector2((cand.x + cand.z) * 0.5, (cand.y + cand.w) * 0.5)
-		for existing in fish_lanes:
-			var ev := existing as Vector4
-			var emid := Vector2((ev.x + ev.z) * 0.5, (ev.y + ev.w) * 0.5)
-			if cmid.distance_to(emid) < 6.5:
-				free = false
+	if include_fish_lanes and not lane_candidates.is_empty():
+		lane_candidates.sort_custom(func(a: Vector4, b: Vector4) -> bool:
+			var ma := Vector2((a.x + a.z) * 0.5, (a.y + a.w) * 0.5)
+			var mb := Vector2((b.x + b.z) * 0.5, (b.y + b.w) * 0.5)
+			return ma.distance_squared_to(center_xz) < mb.distance_squared_to(center_xz)
+		)
+		for cand in lane_candidates:
+			var free := true
+			var cmid := Vector2((cand.x + cand.z) * 0.5, (cand.y + cand.w) * 0.5)
+			for existing in fish_lanes:
+				var ev := existing as Vector4
+				var emid := Vector2((ev.x + ev.z) * 0.5, (ev.y + ev.w) * 0.5)
+				if cmid.distance_to(emid) < 6.5:
+					free = false
+					break
+			if free:
+				fish_lanes.append(cand)
+			if fish_lanes.size() >= 4:
 				break
-		if free:
-			fish_lanes.append(cand)
-		if fish_lanes.size() >= 4:
-			break
 
 	# 4. Export building OBB obstacle dictionaries for ValleyFauna flight/perch clearance
 	for fp in _building_footprints:
@@ -6753,58 +6905,73 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 
 
 const MAX_OUTDOOR_CLUSTER_LIGHTS: int = 28
+const MAX_OUTDOOR_CLUSTER_LIGHTS_WEB: int = 6
+
+
+func _register_subtree_outdoor_lights(subtree: Node, pid: String) -> void:
+	if subtree == null or not is_instance_valid(subtree):
+		return
+	for lv in subtree.find_children("*", "OmniLight3D", true, false):
+		var ol := lv as OmniLight3D
+		if ol == null or not is_instance_valid(ol) or ol.has_meta("_mv_light_reg"):
+			continue
+		if ol == _campfire_light or ol.has_meta("always_on_fire") or ol.has_meta("meteor_light"):
+			continue
+		var pname: String = ol.get_parent().name if ol.get_parent() != null else ""
+		if "Campfire" in pname or "campfire" in pname or "Meteor" in pname:
+			continue
+		var base_e := maxf(ol.light_energy, 0.1)
+		ol.set_meta("_mv_base_energy", base_e)
+		ol.set_meta("_mv_light_reg", true)
+		_managed_outdoor_lights.append({"light": ol, "pid": pid, "base_e": base_e})
+
+
+func _prune_managed_outdoor_lights() -> void:
+	for i in range(_managed_outdoor_lights.size() - 1, -1, -1):
+		var ol_v: Variant = (_managed_outdoor_lights[i] as Dictionary).get("light", null)
+		if ol_v == null or not is_instance_valid(ol_v):
+			_managed_outdoor_lights.remove_at(i)
 
 
 func sync_outdoor_light_budget(focus_pos: Vector3, dusk_w: float, night_w: float, is_rain: bool, manual_off_pids: Dictionary = {}) -> void:
-	## Daytime lamp sleep + distance-prioritized 28-OmniLight3D Forward+ cluster budget (preserving live campfires).
+	## Daytime lamp sleep + distance-prioritized cluster budget (Web/gl_compatibility <= 6+2=8 OmniLights, desktop <= 28).
+	## Uses compact _managed_outdoor_lights registry (0 find_children tree walks!) & respects placement_id manual toggle!
 	var glow_fac := clampf(maxf(night_w, maxf(dusk_w * 0.72, 0.34 if is_rain else 0.0)), 0.0, 1.0)
-	var roots: Array[Node] = []
-	if _landmarks_root != null and is_instance_valid(_landmarks_root):
-		roots.append(_landmarks_root)
-	if _props_root != null and is_instance_valid(_props_root):
-		roots.append(_props_root)
-	if _m8_festival_root != null and is_instance_valid(_m8_festival_root):
-		roots.append(_m8_festival_root)
+	var is_web_gl := OS.has_feature("web") or RenderingServer.get_current_rendering_method() == "gl_compatibility"
+	var max_lights := MAX_OUTDOOR_CLUSTER_LIGHTS_WEB if is_web_gl else MAX_OUTDOOR_CLUSTER_LIGHTS
+	_concert_stage_light_glow_scale = 0.0
 
 	var candidates: Array[Dictionary] = []
-	for rt in roots:
-		for lv in rt.find_children("*", "OmniLight3D", true, false):
-			var ol := lv as OmniLight3D
-			if ol == null or not is_instance_valid(ol):
-				continue
-			if ol == _campfire_light or ol.has_meta("always_on_fire") or ol.has_meta("meteor_light"):
-				continue
-			var pname: String = ol.get_parent().name if ol.get_parent() != null else ""
-			if "Campfire" in pname or "campfire" in pname or "Meteor" in pname:
-				continue
-			if not ol.has_meta("_mv_base_energy"):
-				ol.set_meta("_mv_base_energy", maxf(ol.light_energy, 0.1))
-			var base_e := float(ol.get_meta("_mv_base_energy", ol.light_energy))
-			# Respect player manually toggled-off outdoor placed lamps
-			var manually_off := false
-			var cur_n: Node = ol
-			while cur_n != null and cur_n != rt:
-				if cur_n.has_meta("placement_id") and manual_off_pids.has(String(cur_n.get_meta("placement_id"))):
-					manually_off = true
-					break
-				cur_n = cur_n.get_parent()
-			if manually_off or glow_fac <= 0.02:
-				ol.visible = false
-				ol.light_energy = 0.0
-				continue
-			var d2 := ol.global_position.distance_squared_to(focus_pos)
-			candidates.append({"lt": ol, "d2": d2, "base_e": base_e})
+	for i in range(_managed_outdoor_lights.size() - 1, -1, -1):
+		var rec: Dictionary = _managed_outdoor_lights[i]
+		var ol_v: Variant = rec.get("light", null)
+		if ol_v == null or not is_instance_valid(ol_v):
+			_managed_outdoor_lights.remove_at(i)
+			continue
+		var ol := ol_v as OmniLight3D
+		if not ol.is_inside_tree():
+			continue
+		var pid := String(rec.get("pid", ""))
+		var manually_off := (not pid.is_empty() and manual_off_pids.has(pid))
+		if manually_off or glow_fac <= 0.02 or (_events_root != null and not _events_root.visible and _events_root.is_ancestor_of(ol)):
+			ol.visible = false
+			ol.light_energy = 0.0
+			continue
+		var d2 := ol.global_position.distance_squared_to(focus_pos)
+		candidates.append({"lt": ol, "d2": d2, "base_e": float(rec.get("base_e", 0.45))})
 
-	if candidates.size() > MAX_OUTDOOR_CLUSTER_LIGHTS:
+	if candidates.size() > max_lights:
 		candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 			return float(a["d2"]) < float(b["d2"])
 		)
 	for i in range(candidates.size()):
 		var entry := candidates[i]
 		var ol := entry["lt"] as OmniLight3D
-		if i < MAX_OUTDOOR_CLUSTER_LIGHTS:
+		if i < max_lights:
 			ol.light_energy = float(entry["base_e"]) * glow_fac
 			ol.visible = true
+			if ol == _concert_stage_light:
+				_concert_stage_light_glow_scale = glow_fac
 		else:
 			ol.light_energy = 0.0
 			ol.visible = false

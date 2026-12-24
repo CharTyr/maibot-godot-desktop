@@ -65,6 +65,7 @@ var raffle_draws_total: int = 0
 # 5. Pumpkin Night
 var candy_shop_hw_dk: int = -1
 var candy_trades_count: int = 0
+var pumpkin_villager_trades_count: int = 0
 var pumpkin_villager_cycle_rem: Array[String] = []
 var pumpkin_host_tier_year: int = -1
 var pumpkin_host_tier_claimed: int = 0
@@ -74,10 +75,12 @@ var harvest_year: int = -1
 var harvest_max_year_done: int = -1
 var harvest_courses_done: Array[String] = []
 var harvest_secrets_done: Array[String] = []
+var harvest_barter_count: int = 0
 
 # 7. Winter Gift Eve & Dec 25 Stocking
 var winter_delivery_year: int = -1
 var winter_sack_claimed_year: int = -1
+var winter_stocking_awarded_year: int = -1
 var winter_delivered_vids: Array[String] = []
 var winter_completed_max_year: int = -1
 var winter_completed_dk: int = -1
@@ -100,6 +103,15 @@ var spring_fair_cycle_rem: Array[String] = []
 var spring_fair_draws_total: int = 0
 
 var _import_errors: Array[String] = []
+
+# === 1-Minute Calendar Evaluation Cache (120x speedup on 60Hz _process + tick_runtime) ===
+var _ev_cache_minute: int = -1
+var _ev_cache_hemi: String = ""
+var _ev_cache_rb: bool = false
+var _ev_cache_last_sec: int = -1
+var _ev_cache_mid_sec: int = 0
+var _ev_cache_end_sec: int = 0
+var _ev_cache_dict: Dictionary = {}
 
 # === Ephemeral Runtime State (transactional rollback via IsleSession.register_ephemeral_module!) ===
 var derby_active: bool = false
@@ -135,6 +147,7 @@ func reset_fresh(_world_seed: int = 0) -> void:
 	raffle_draws_total = 0
 	candy_shop_hw_dk = -1
 	candy_trades_count = 0
+	pumpkin_villager_trades_count = 0
 	pumpkin_villager_cycle_rem.clear()
 	pumpkin_host_tier_year = -1
 	pumpkin_host_tier_claimed = 0
@@ -142,8 +155,10 @@ func reset_fresh(_world_seed: int = 0) -> void:
 	harvest_max_year_done = -1
 	harvest_courses_done.clear()
 	harvest_secrets_done.clear()
+	harvest_barter_count = 0
 	winter_delivery_year = -1
 	winter_sack_claimed_year = -1
+	winter_stocking_awarded_year = -1
 	winter_delivered_vids.clear()
 	winter_completed_max_year = -1
 	winter_completed_dk = -1
@@ -161,6 +176,9 @@ func reset_fresh(_world_seed: int = 0) -> void:
 	spring_fair_cycle_rem.clear()
 	spring_fair_draws_total = 0
 	_import_errors.clear()
+	_ev_cache_minute = -1
+	_ev_cache_last_sec = -1
+	_ev_cache_dict = {}
 	reset_ephemeral()
 
 
@@ -280,7 +298,12 @@ const LUNAR_NEW_YEAR_DATES := {
 	2028: [1, 26], 2029: [2, 13], 2030: [2, 3], 2031: [1, 23],
 	2032: [2, 11], 2033: [1, 31], 2034: [2, 19], 2035: [2, 8],
 	2036: [1, 28], 2037: [2, 15], 2038: [2, 4], 2039: [1, 24],
-	2040: [2, 12],
+	2040: [2, 12], 2041: [2, 1], 2042: [1, 22], 2043: [2, 10],
+	2044: [1, 30], 2045: [2, 17], 2046: [2, 6], 2047: [1, 26],
+	2048: [2, 14], 2049: [2, 2], 2050: [1, 23], 2051: [2, 11],
+	2052: [2, 1], 2053: [2, 19], 2054: [2, 8], 2055: [1, 28],
+	2056: [2, 15], 2057: [2, 4], 2058: [1, 24], 2059: [2, 12],
+	2060: [2, 2],
 }
 
 
@@ -346,7 +369,7 @@ static func evaluate_event_for_local_sec(local_sec: int, hemisphere: String, rol
 		"hour_29": h29,
 		"sec_to_midnight": int(info["sec_to_midnight"]),
 		"countdown_text": format_hms(int(info["sec_to_midnight"])),
-		"celebration_year": gy + 1 if (gm == 12 and gd == 31 and h29 == 24) else gy,
+		"celebration_year": gy + 1 if (gm == 12 and gd == 31 and h29 >= 5 and h29 <= 24) else gy,
 		"ends_in_sec": 0,
 		"cherry_blossom_active": cherry_on and not rolled_back,
 		"cherry_blossom_visual": cherry_on,
@@ -469,19 +492,26 @@ static func evaluate_event_for_local_sec(local_sec: int, hemisphere: String, rol
 		out["ends_in_sec"] = maxi(0, end_s2 - local_sec)
 		return out
 
-	# 3. Bug-Off: 4th Sat Jun-Sep (North) / 3rd Sat Nov-Feb (South), 09:00-17:59 derby, 18:00-19:59 redeem!
+	# 3. Bug-Off: 4th Sat Jun-Sep (North) / 3rd Sat Nov-Feb (South, shifted to 4th Sat if colliding w/ Lunar New Year), 09:00-17:59 derby, 18:00-19:59 redeem!
 	var bug_months := [11, 12, 1, 2] if hemisphere == "south" else [6, 7, 8, 9]
 	var bug_nth := 3 if hemisphere == "south" else 4
-	if gm in bug_months and gd == nth_weekday_of_month(gy, gm, 6, bug_nth) and h29 >= 9 and h29 <= 19:
-		out["active"] = true
-		out["id"] = "bug_off"
-		out["name"] = "盛夏捕虫大会"
-		out["phase"] = "derby" if h29 <= 17 else "redeem_only"
-		out["host_id"] = "visitor_chanming"
-		out["plaza_booth"] = "bug_tent"
-		var end_s3 := dk * 86400 + (18 if h29 <= 17 else 20) * 3600
-		out["ends_in_sec"] = maxi(0, end_s3 - local_sec)
-		return out
+	if gm in bug_months and h29 >= 9 and h29 <= 19:
+		var bug_day := nth_weekday_of_month(gy, gm, 6, bug_nth)
+		if hemisphere == "south" and gm in [1, 2]:
+			var lny_dk := lunar_new_year_day_key(gy)
+			var bug_dk := civil_day_key(gy, gm, bug_day)
+			if bug_dk >= lny_dk - 1 and bug_dk <= lny_dk + 2:
+				bug_day = nth_weekday_of_month(gy, gm, 6, 4)
+		if gd == bug_day:
+			out["active"] = true
+			out["id"] = "bug_off"
+			out["name"] = "盛夏捕虫大会"
+			out["phase"] = "derby" if h29 <= 17 else "redeem_only"
+			out["host_id"] = "visitor_chanming"
+			out["plaza_booth"] = "bug_tent"
+			var end_s3 := dk * 86400 + (18 if h29 <= 17 else 20) * 3600
+			out["ends_in_sec"] = maxi(0, end_s3 - local_sec)
+			return out
 
 	# 1. Cherry Blossom Season (all day Apr 1-10 N / Oct 1-10 S)
 	if cherry_on:
@@ -500,9 +530,31 @@ static func evaluate_event_for_local_sec(local_sec: int, hemisphere: String, rol
 func evaluate_active_event(clock: IsleClockScript, db: IsleContentDBScript = null) -> Dictionary:
 	if clock == null:
 		return {"active": false, "id": "", "name": "", "phase": "none", "host_id": "", "plaza_booth": "none", "cherry_blossom_active": false, "rolled_back": false}
+	var local_sec := clock.get_local_unix_sec()
 	var cur_dk := clock.get_current_day_key()
 	var rb := clock.is_clock_rolled_back() or (cur_dk < clock.high_water_day_key)
-	return evaluate_event_for_local_sec(clock.get_local_unix_sec(), clock.hemisphere, rb, db)
+	var hemi := clock.hemisphere
+	var min_bucket := int(floor(float(local_sec) / 60.0))
+	if min_bucket == _ev_cache_minute and hemi == _ev_cache_hemi and rb == _ev_cache_rb and not _ev_cache_dict.is_empty():
+		if local_sec != _ev_cache_last_sec:
+			_ev_cache_last_sec = local_sec
+			var is_nye_celeb := (String(_ev_cache_dict.get("id", "")) == "nye_countdown" and String(_ev_cache_dict.get("phase", "")) == "celebration")
+			if not is_nye_celeb:
+				var s_mid := maxi(0, _ev_cache_mid_sec - local_sec)
+				_ev_cache_dict["sec_to_midnight"] = s_mid
+				_ev_cache_dict["countdown_text"] = format_hms(s_mid)
+			_ev_cache_dict["ends_in_sec"] = maxi(0, _ev_cache_end_sec - local_sec) if _ev_cache_end_sec > 0 else 0
+		return _ev_cache_dict
+	var ev := evaluate_event_for_local_sec(local_sec, hemi, rb, db)
+	_ev_cache_minute = min_bucket
+	_ev_cache_hemi = hemi
+	_ev_cache_rb = rb
+	_ev_cache_last_sec = local_sec
+	_ev_cache_mid_sec = (int(ev.get("day_key", cur_dk)) + 1) * 86400
+	var ends_in := int(ev.get("ends_in_sec", 0))
+	_ev_cache_end_sec = (local_sec + ends_in) if ends_in > 0 else 0
+	_ev_cache_dict = ev
+	return ev
 
 
 func is_cherry_blossom_active(clock: IsleClockScript) -> bool:
@@ -567,6 +619,40 @@ func build_public_observation(clock: IsleClockScript, db: IsleContentDBScript = 
 # Universal Full-Pocket Safe Reward Delivery Helper
 # ==============================================================================
 
+static func _mailbox_unclaimed_count(mailbox: IsleMailboxScript) -> int:
+	if mailbox == null:
+		return 0
+	var n := 0
+	for lv in mailbox.letters:
+		if lv is Dictionary and not bool((lv as Dictionary).get("claimed", false)):
+			n += 1
+	return n
+
+
+func _can_deliver_rewards(item_ids: Array[String], pockets: IslePocketsScript, mailbox: IsleMailboxScript, force_mail: bool = false) -> Dictionary:
+	if item_ids.is_empty():
+		return {"ok": true}
+	var overflow := 0
+	if force_mail or pockets == null:
+		overflow = item_ids.size()
+	else:
+		var free_slots := 0
+		for sv in pockets.slots:
+			if sv is Dictionary and (sv as Dictionary).is_empty():
+				free_slots += 1
+		if item_ids.size() == 1:
+			overflow = 0 if pockets.can_add(item_ids[0], 1) else 1
+		else:
+			overflow = maxi(0, item_ids.size() - free_slots)
+	if overflow <= 0:
+		return {"ok": true}
+	if mailbox == null:
+		return {"ok": false, "reason": "pocket_and_mailbox_unavailable"}
+	if _mailbox_unclaimed_count(mailbox) + overflow > IsleMailboxScript.MAX_LETTERS:
+		return {"ok": false, "reason": "mailbox_full"}
+	return {"ok": true}
+
+
 func _deliver_reward_item(
 	item_id: String,
 	qty: int,
@@ -585,6 +671,8 @@ func _deliver_reward_item(
 		if bool(ar.get("ok", false)):
 			return {"ok": true, "item_id": item_id, "qty": qty, "delivered_to": "pockets"}
 	if mailbox != null:
+		if _mailbox_unclaimed_count(mailbox) >= IsleMailboxScript.MAX_LETTERS:
+			return {"ok": false, "reason": "mailbox_full"}
 		var mail := mailbox.deliver_letter(sender_name, subject, body, cur_dk, {
 			"item_id": item_id,
 			"qty": qty,
@@ -671,7 +759,7 @@ func get_unlearned_cherry_blossom_diys(diy: IsleDiyScript, db: IsleContentDBScri
 	return out
 
 
-func tick_runtime(delta: float, clock: IsleClockScript, player_world_pos: Vector3, plaza_center_world: Vector3, designs: Variant = null) -> Dictionary:
+func tick_runtime(delta: float, clock: IsleClockScript, player_world_pos: Vector3, plaza_center_world: Vector3, designs: Variant = null, pre_eval_ev: Dictionary = {}) -> Dictionary:
 	## Advances ephemeral active derby countdown, swirling cherry blossom petals, and live sky fireworks!
 	var res := {"derby_expired": false, "burst_spawned": false}
 	var dt := clampf(delta, 0.0, 0.25)
@@ -680,7 +768,7 @@ func tick_runtime(delta: float, clock: IsleClockScript, player_world_pos: Vector
 		if derby_time_left_s <= 0.0:
 			res["derby_expired"] = true
 
-	var ev := evaluate_active_event(clock)
+	var ev := pre_eval_ev if not pre_eval_ev.is_empty() else evaluate_active_event(clock)
 	if bool(ev.get("cherry_blossom_active", false)) and not bool(ev.get("rolled_back", false)):
 		for i in range(active_petals.size() - 1, -1, -1):
 			var p := active_petals[i]
@@ -917,7 +1005,6 @@ func settle_derby_round(
 			var req_pts := int(tr.get("pts", 100))
 			var tiid := String(tr.get("item_id", ""))
 			if lifetime >= req_pts and not awarded.has(tier) and not tiid.is_empty():
-				awarded.append(tier)
 				var t_nm := db.get_item_name(tiid)
 				var deliv := _deliver_reward_item(
 					tiid, 1, host_nm,
@@ -925,7 +1012,9 @@ func settle_derby_round(
 					"恭喜累计突破 %d 赛会积分！这是专属于你的荣誉奖杯，已妥善送达。" % req_pts,
 					cur_dk, pockets, mailbox
 				)
-				new_trophies.append({"tier": tier, "item_id": tiid, "delivered_to": String(deliv.get("delivered_to", ""))})
+				if bool(deliv.get("ok", false)):
+					awarded.append(tier)
+					new_trophies.append({"tier": tier, "item_id": tiid, "delivered_to": String(deliv.get("delivered_to", ""))})
 
 	return {
 		"ok": true,
@@ -964,14 +1053,15 @@ func redeem_derby_swag(
 		return {"ok": false, "reason": "empty_swag_pool"}
 	var cur_dk := int(ev["day_key"])
 	var rem := fish_swag_cycle_rem if kind == "fish" else bug_swag_cycle_rem
+	var rem_backup := rem.duplicate()
 	var salt := cur_dk * 37 + (fish_pts_lifetime if kind == "fish" else bug_pts_lifetime) + bal
 	var picked := _draw_from_cycle(rem, pool, world_seed, "m8_swag_" + kind, salt)
 	if picked.is_empty():
 		return {"ok": false, "reason": "draw_failed"}
-	if kind == "fish":
-		fish_pts_balance -= 10
-	else:
-		bug_pts_balance -= 10
+	var pre_chk := _can_deliver_rewards([picked], pockets, mailbox)
+	if not bool(pre_chk.get("ok", false)):
+		rem.assign(rem_backup)
+		return pre_chk
 	var host_nm := "浪花" if kind == "fish" else "蝉鸣"
 	var deliv := _deliver_reward_item(
 		picked, 1, host_nm,
@@ -980,7 +1070,12 @@ func redeem_derby_swag(
 		cur_dk, pockets, mailbox
 	)
 	if not bool(deliv.get("ok", false)):
+		rem.assign(rem_backup)
 		return deliv
+	if kind == "fish":
+		fish_pts_balance -= 10
+	else:
+		bug_pts_balance -= 10
 	return {
 		"ok": true,
 		"kind": kind,
@@ -1057,15 +1152,22 @@ func draw_firework_raffle(
 		return {"ok": false, "reason": "clock_rolled_back"}
 	if String(ev.get("id", "")) != "fireworks_show":
 		return {"ok": false, "reason": "fireworks_not_active"}
-	if wallet == null or not wallet.spend_any(500):
-		return {"ok": false, "reason": "insufficient_bells"}
 	var ev_def := db.get_seasonal_event("fireworks_show") if db != null else {}
 	var pool: Array = ev_def.get("raffle_pool", []) as Array
+	if pool.is_empty():
+		return {"ok": false, "reason": "empty_raffle_pool"}
 	var cur_dk := int(ev["day_key"])
+	var rem_backup := raffle_cycle_rem.duplicate()
 	var picked := _draw_from_cycle(raffle_cycle_rem, pool, world_seed, "m8_firework_raffle", cur_dk * 41 + raffle_draws_total)
 	if picked.is_empty():
 		return {"ok": false, "reason": "empty_raffle_pool"}
-	raffle_draws_total += 1
+	var pre_chk := _can_deliver_rewards([picked], pockets, mailbox)
+	if not bool(pre_chk.get("ok", false)):
+		raffle_cycle_rem.assign(rem_backup)
+		return pre_chk
+	if wallet == null or not wallet.spend_any(500):
+		raffle_cycle_rem.assign(rem_backup)
+		return {"ok": false, "reason": "insufficient_bells"}
 	var deliv := _deliver_reward_item(
 		picked, 1, "阿灿",
 		"仲夏花火抽签奖品：%s" % (db.get_item_name(picked) if db != null else picked),
@@ -1073,7 +1175,9 @@ func draw_firework_raffle(
 		cur_dk, pockets, mailbox
 	)
 	if not bool(deliv.get("ok", false)):
+		raffle_cycle_rem.assign(rem_backup)
 		return deliv
+	raffle_draws_total += 1
 	return {
 		"ok": true,
 		"item_id": picked,
@@ -1150,8 +1254,8 @@ func buy_october_candy(clock: IsleClockScript, wallet: IsleWalletScript, pockets
 	if cur_dk <= candy_shop_hw_dk:
 		return {"ok": false, "reason": "daily_candy_limit_reached"}
 	var price := 120
-	if town_hall != null and town_hall.has_method("get_buy_price_adjusted"):
-		price = int(town_hall.call("get_buy_price_adjusted", price))
+	if town_hall != null:
+		price = town_hall.apply_buy_price(price)
 	if not pockets.can_add("item_candy", 1):
 		return {"ok": false, "reason": "pocket_full"}
 	if not wallet.spend_any(price):
@@ -1178,57 +1282,109 @@ func trade_pumpkin_candy(
 		return {"ok": false, "reason": "pumpkin_night_not_active"}
 	if give_item_id != "item_candy" and give_item_id != "item_lollipop":
 		return {"ok": false, "reason": "need_candy_or_lollipop"}
+	if target_id.strip_edges().is_empty():
+		return {"ok": false, "reason": "invalid_target"}
+	if target_id != "host_nanguajue":
+		if give_item_id == "item_lollipop":
+			return {"ok": false, "reason": "lollipop_for_host_only"}
+		if villagers_ref != null and villagers_ref.get("roster") is Dictionary:
+			var ros_chk := villagers_ref.get("roster") as Dictionary
+			if not ros_chk.is_empty() and not ros_chk.has(target_id):
+				return {"ok": false, "reason": "invalid_villager"}
 	if pockets == null or pockets.count_item(give_item_id) < 1:
 		return {"ok": false, "reason": "missing_treat"}
 	var gy := int(ev["year"])
 	var cur_dk := int(ev["day_key"])
 	var ev_def := db.get_seasonal_event("pumpkin_night") if db != null else {}
-	if not bool(pockets.consume_items({give_item_id: 1}).get("ok", false)):
-		return {"ok": false, "reason": "consume_failed"}
-	candy_trades_count += 1
+	var v_rewards_pool: Array = ev_def.get("villager_rewards", []) as Array
+	var rem_backup := pumpkin_villager_cycle_rem.duplicate()
 	var reaction_unlocked := ""
 
 	if target_id == "host_nanguajue":
-		if pumpkin_host_tier_year != gy:
-			pumpkin_host_tier_year = gy
-			pumpkin_host_tier_claimed = 0
+		var next_tier_claimed := pumpkin_host_tier_claimed if pumpkin_host_tier_year == gy else 0
 		var reward_iid := ""
+		var will_advance_tier := false
 		if give_item_id == "item_lollipop":
 			var tiers: Array = ev_def.get("host_lollipop_tiers", []) as Array
-			if pumpkin_host_tier_claimed < tiers.size():
-				var td := tiers[pumpkin_host_tier_claimed] as Dictionary
+			if next_tier_claimed < tiers.size():
+				var td := tiers[next_tier_claimed] as Dictionary
 				reward_iid = String(td.get("item_id", "furn_spooky_carriage"))
 				reaction_unlocked = String(td.get("reaction_id", ""))
-				pumpkin_host_tier_claimed += 1
+				will_advance_tier = true
 			else:
-				reward_iid = _draw_from_cycle(pumpkin_villager_cycle_rem, ev_def.get("villager_rewards", []) as Array, world_seed, "m8_pumpkin_vil", cur_dk * 19 + candy_trades_count)
+				if v_rewards_pool.is_empty():
+					return {"ok": false, "reason": "empty_reward_pool"}
+				reward_iid = _draw_from_cycle(pumpkin_villager_cycle_rem, v_rewards_pool, world_seed, "m8_pumpkin_vil", cur_dk * 19 + candy_trades_count + 1)
 		else:
-			reward_iid = _draw_from_cycle(pumpkin_villager_cycle_rem, ev_def.get("villager_rewards", []) as Array, world_seed, "m8_pumpkin_vil", cur_dk * 19 + candy_trades_count)
-			if candy_trades_count == 1:
+			if v_rewards_pool.is_empty():
+				return {"ok": false, "reason": "empty_reward_pool"}
+			reward_iid = _draw_from_cycle(pumpkin_villager_cycle_rem, v_rewards_pool, world_seed, "m8_pumpkin_vil", cur_dk * 19 + candy_trades_count + 1)
+			if candy_trades_count == 0:
 				reaction_unlocked = "haunt"
-		if not reaction_unlocked.is_empty() and villagers_ref != null and villagers_ref.has_method("unlock_reaction"):
-			villagers_ref.call("unlock_reaction", reaction_unlocked)
+		if reward_iid.is_empty():
+			pumpkin_villager_cycle_rem.assign(rem_backup)
+			return {"ok": false, "reason": "empty_reward_pool"}
+		var pre_h := _can_deliver_rewards([reward_iid], pockets, mailbox)
+		if not bool(pre_h.get("ok", false)):
+			pumpkin_villager_cycle_rem.assign(rem_backup)
+			return pre_h
+		if not bool(pockets.consume_items({give_item_id: 1}).get("ok", false)):
+			pumpkin_villager_cycle_rem.assign(rem_backup)
+			return {"ok": false, "reason": "consume_failed"}
 		var deliv := _deliver_reward_item(
 			reward_iid, 1, "南瓜爵",
 			"秋夜南瓜节回礼：%s" % (db.get_item_name(reward_iid) if db != null else reward_iid),
 			"嘻嘻，多谢你的甜蜜贡品！这件秋夜珍藏家具已送达。",
 			cur_dk, pockets, mailbox
 		)
+		if not bool(deliv.get("ok", false)):
+			pumpkin_villager_cycle_rem.assign(rem_backup)
+			return deliv
+		candy_trades_count += 1
+		if pumpkin_host_tier_year != gy:
+			pumpkin_host_tier_year = gy
+			pumpkin_host_tier_claimed = 0
+		if will_advance_tier:
+			pumpkin_host_tier_claimed += 1
+		if not reaction_unlocked.is_empty() and villagers_ref != null and villagers_ref.has_method("unlock_reaction"):
+			villagers_ref.call("unlock_reaction", reaction_unlocked)
 		return {"ok": true, "target": target_id, "reward_item": reward_iid, "reaction_unlocked": reaction_unlocked, "delivered_to": String(deliv.get("delivered_to", ""))}
 
-	# Villager trade: grants spooky furniture + alternating lollipop!
-	var give_lollipop := (candy_trades_count % 2 == 1)
-	var reward_v := "item_lollipop" if give_lollipop else _draw_from_cycle(pumpkin_villager_cycle_rem, ev_def.get("villager_rewards", []) as Array, world_seed, "m8_pumpkin_vil", cur_dk * 19 + candy_trades_count)
-	if candy_trades_count == 1:
-		reaction_unlocked = "haunt"
-		if villagers_ref != null and villagers_ref.has_method("unlock_reaction"):
-			villagers_ref.call("unlock_reaction", "haunt")
+	# Villager trade: grants spooky furniture + alternating lollipop using dedicated villager trade parity!
+	var next_vil_cnt := pumpkin_villager_trades_count + 1
+	var give_lollipop := (next_vil_cnt % 2 == 1)
+	var reward_v := ""
+	if give_lollipop:
+		reward_v = "item_lollipop"
+	else:
+		if v_rewards_pool.is_empty():
+			return {"ok": false, "reason": "empty_reward_pool"}
+		reward_v = _draw_from_cycle(pumpkin_villager_cycle_rem, v_rewards_pool, world_seed, "m8_pumpkin_vil", cur_dk * 19 + candy_trades_count + 1)
+	if reward_v.is_empty():
+		pumpkin_villager_cycle_rem.assign(rem_backup)
+		return {"ok": false, "reason": "empty_reward_pool"}
+	var pre_v := _can_deliver_rewards([reward_v], pockets, mailbox)
+	if not bool(pre_v.get("ok", false)):
+		pumpkin_villager_cycle_rem.assign(rem_backup)
+		return pre_v
+	if not bool(pockets.consume_items({give_item_id: 1}).get("ok", false)):
+		pumpkin_villager_cycle_rem.assign(rem_backup)
+		return {"ok": false, "reason": "consume_failed"}
 	var deliv_v := _deliver_reward_item(
 		reward_v, 1, db.get_npc_name(target_id) if db != null else "海岛伙伴",
 		"秋夜南瓜节回礼",
 		"谢谢你的水果糖！这是我珍藏的秋夜小礼物。",
 		cur_dk, pockets, mailbox
 	)
+	if not bool(deliv_v.get("ok", false)):
+		pumpkin_villager_cycle_rem.assign(rem_backup)
+		return deliv_v
+	candy_trades_count += 1
+	pumpkin_villager_trades_count = next_vil_cnt
+	if candy_trades_count == 1:
+		reaction_unlocked = "haunt"
+		if villagers_ref != null and villagers_ref.has_method("unlock_reaction"):
+			villagers_ref.call("unlock_reaction", "haunt")
 	return {"ok": true, "target": target_id, "reward_item": reward_v, "reaction_unlocked": reaction_unlocked, "delivered_to": String(deliv_v.get("delivered_to", ""))}
 
 
@@ -1254,6 +1410,27 @@ func _find_course_def(course_id: String, db: IsleContentDBScript) -> Dictionary:
 	return {}
 
 
+const RARE_FISH_PROTECT_PRICE_G: int = 5000
+
+
+static func _is_protected_or_rare_critter_slot(sd: Dictionary, db: IsleContentDBScript) -> bool:
+	var meta_v: Variant = sd.get("meta", {})
+	if meta_v is Dictionary:
+		var md := meta_v as Dictionary
+		if bool(md.get("locked", false)) or bool(md.get("protected", false)) or bool(md.get("keepsake", false)) or not String(md.get("gift_from", "")).is_empty():
+			return true
+		if bool(md.get("is_rare_variant", false)):
+			return true
+	var var_s := String(sd.get("variant", "")).strip_edges().to_lower()
+	if var_s in ["gold", "albino", "melanistic", "spotted", "midnight_gleam"]:
+		return true
+	var iid := String(sd.get("id", ""))
+	var cat := db.get_item_category(iid) if db != null else ""
+	if (cat == "fish" or cat == "sea") and db.get_sell_price(iid) >= RARE_FISH_PROTECT_PRICE_G:
+		return true
+	return false
+
+
 func submit_harvest_course(
 	course_id: String,
 	clock: IsleClockScript,
@@ -1261,7 +1438,8 @@ func submit_harvest_course(
 	diy: IsleDiyScript,
 	mailbox: IsleMailboxScript,
 	db: IsleContentDBScript,
-	nook_miles: Variant = null
+	nook_miles: Variant = null,
+	use_secret: bool = false
 ) -> Dictionary:
 	var ev := evaluate_active_event(clock, db)
 	if bool(ev.get("rolled_back", false)):
@@ -1286,6 +1464,8 @@ func submit_harvest_course(
 		var k_s := String(ik)
 		req_map[k_s] = int(req_map.get(k_s, 0)) + int(base_ings[ik])
 
+	var secret_iid := String(cdef.get("secret_item", ""))
+
 	# Optional dynamic ingredient constraints (`any_of`, `any_category`, `any_fish_min_price`)
 	if cdef.has("any_of"):
 		var found_any := ""
@@ -1300,55 +1480,98 @@ func submit_harvest_course(
 
 	if cdef.has("any_category"):
 		var want_cat := String(cdef["any_category"])
-		var found_cat_id := ""
+		var best_iid := ""
+		var best_price := 1 << 30
+		var fallback_secret_iid := ""
 		for s in pockets.slots:
 			if s is Dictionary and not (s as Dictionary).is_empty():
-				var iid := String((s as Dictionary).get("id", ""))
-				if db.get_item_category(iid) == want_cat and pockets.count_item(iid) >= int(req_map.get(iid, 0)) + 1:
-					found_cat_id = iid
-					break
-		if found_cat_id.is_empty():
+				var sd := s as Dictionary
+				var iid := String(sd.get("id", ""))
+				if db.get_item_category(iid) != want_cat:
+					continue
+				if _is_protected_or_rare_critter_slot(sd, db):
+					continue
+				if pockets.count_item(iid) < int(req_map.get(iid, 0)) + 1:
+					continue
+				var sp := db.get_sell_price(iid)
+				if iid == secret_iid:
+					if fallback_secret_iid.is_empty():
+						fallback_secret_iid = iid
+					continue
+				if sp < best_price:
+					best_price = sp
+					best_iid = iid
+		var chosen_cat := best_iid if not best_iid.is_empty() else fallback_secret_iid
+		if chosen_cat.is_empty():
 			return {"ok": false, "reason": "missing_ingredients"}
-		req_map[found_cat_id] = int(req_map.get(found_cat_id, 0)) + 1
+		req_map[chosen_cat] = int(req_map.get(chosen_cat, 0)) + 1
 
 	if cdef.has("any_fish_min_price"):
 		var min_p := int(cdef["any_fish_min_price"])
-		var found_fp := ""
+		var best_fp := ""
+		var best_fp_price := 1 << 30
+		var fallback_fp := ""
 		for s in pockets.slots:
 			if s is Dictionary and not (s as Dictionary).is_empty():
-				var iid := String((s as Dictionary).get("id", ""))
-				if db.get_item_category(iid) == "fish" and db.get_sell_price(iid) >= min_p and pockets.count_item(iid) >= int(req_map.get(iid, 0)) + 1:
-					found_fp = iid
-					break
-		if found_fp.is_empty():
+				var sd := s as Dictionary
+				var iid := String(sd.get("id", ""))
+				if db.get_item_category(iid) != "fish":
+					continue
+				if _is_protected_or_rare_critter_slot(sd, db):
+					continue
+				var sp := db.get_sell_price(iid)
+				if sp < min_p or pockets.count_item(iid) < int(req_map.get(iid, 0)) + 1:
+					continue
+				if iid == secret_iid:
+					if fallback_fp.is_empty():
+						fallback_fp = iid
+					continue
+				if sp < best_fp_price:
+					best_fp_price = sp
+					best_fp = iid
+		var chosen_fp := best_fp if not best_fp.is_empty() else fallback_fp
+		if chosen_fp.is_empty():
 			return {"ok": false, "reason": "missing_ingredients"}
-		req_map[found_fp] = int(req_map.get(found_fp, 0)) + 1
+		req_map[chosen_fp] = int(req_map.get(chosen_fp, 0)) + 1
 
 	for rk in req_map.keys():
 		if pockets.count_item(String(rk)) < int(req_map[rk]):
 			return {"ok": false, "reason": "missing_ingredients", "missing": String(rk)}
 
-	# Optional secret ingredient enhancement
-	var secret_iid := String(cdef.get("secret_item", ""))
+	# Opt-in secret ingredient enhancement (never silently confiscates rare secret items unless opted in!)
 	var used_secret := false
-	if not secret_iid.is_empty() and pockets.count_item(secret_iid) >= int(req_map.get(secret_iid, 0)) + 1:
+	if use_secret and not secret_iid.is_empty() and pockets.count_item(secret_iid) >= int(req_map.get(secret_iid, 0)) + 1:
 		req_map[secret_iid] = int(req_map.get(secret_iid, 0)) + 1
 		used_secret = true
+
+	var r_iid := String(cdef.get("reward_item", ""))
+	var will_grand_complete := (harvest_courses_done.size() + 1 >= VALID_HARVEST_COURSES.size())
+	var g_cdef := _find_course_def("course_grand_meuniere", db) if will_grand_complete else {}
+	var bonus_iid := String(g_cdef.get("grand_bonus_item", "furn_harvest_feast_table")) if will_grand_complete else ""
+	var expected_rewards: Array[String] = []
+	if not r_iid.is_empty():
+		expected_rewards.append(r_iid)
+	if will_grand_complete and not bonus_iid.is_empty():
+		expected_rewards.append(bonus_iid)
+	var pre_chk := _can_deliver_rewards(expected_rewards, pockets, mailbox)
+	if not bool(pre_chk.get("ok", false)):
+		return pre_chk
 
 	if not bool(pockets.consume_items(req_map).get("ok", false)):
 		return {"ok": false, "reason": "consume_failed"}
 
-	harvest_courses_done.append(course_id)
-	if used_secret and not harvest_secrets_done.has(course_id):
-		harvest_secrets_done.append(course_id)
-
 	var rewards_given: Array[String] = []
-	var r_iid := String(cdef.get("reward_item", ""))
 	var r_delivered_to := "pockets"
 	if not r_iid.is_empty():
 		var del_r := _deliver_reward_item(r_iid, 1, "麦香", "丰收感恩宴佳肴谢礼：%s" % db.get_item_name(r_iid), "谢谢你帮忙备齐这道丰收菜品！", cur_dk, pockets, mailbox)
+		if not bool(del_r.get("ok", false)):
+			return del_r
 		r_delivered_to = String(del_r.get("delivered_to", "pockets"))
 		rewards_given.append(r_iid)
+
+	harvest_courses_done.append(course_id)
+	if used_secret and not harvest_secrets_done.has(course_id):
+		harvest_secrets_done.append(course_id)
 
 	var grand_complete := (harvest_courses_done.size() >= VALID_HARVEST_COURSES.size())
 	var recipes_learned: Array[String] = []
@@ -1356,10 +1579,10 @@ func submit_harvest_course(
 	var grand_bonus_delivered_to := ""
 	if grand_complete:
 		harvest_max_year_done = maxi(harvest_max_year_done, gy)
-		var g_cdef := _find_course_def("course_grand_meuniere", db)
-		var bonus_iid := String(g_cdef.get("grand_bonus_item", "furn_harvest_feast_table"))
 		if not bonus_iid.is_empty():
 			var del_b := _deliver_reward_item(bonus_iid, 1, "麦香", "丰收感恩宴全席圆桌礼", "四道主菜齐聚一堂！这是主厨麦香赠予你的丰收感恩长宴桌！", cur_dk, pockets, mailbox)
+			if not bool(del_b.get("ok", false)):
+				return del_b
 			grand_bonus_item = bonus_iid
 			grand_bonus_delivered_to = String(del_b.get("delivered_to", "pockets"))
 			rewards_given.append(bonus_iid)
@@ -1367,8 +1590,11 @@ func submit_harvest_course(
 			for ur_v in (g_cdef.get("unlock_recipes", []) as Array):
 				var ur := String(ur_v)
 				if not diy.is_learned(ur):
-					diy.learn_recipe(ur, nook_miles)
-					recipes_learned.append(ur)
+					var lr_res: Variant = diy.learn_recipe(ur, nook_miles)
+					if lr_res is Dictionary and bool((lr_res as Dictionary).get("ok", false)):
+						recipes_learned.append(ur)
+					elif lr_res is bool and bool(lr_res):
+						recipes_learned.append(ur)
 
 	return {
 		"ok": true,
@@ -1391,7 +1617,8 @@ func barter_feast_ingredient(
 	clock: IsleClockScript,
 	world_seed: int,
 	pockets: IslePocketsScript,
-	db: IsleContentDBScript
+	db: IsleContentDBScript,
+	villagers_ref: Variant = null
 ) -> Dictionary:
 	var ev := evaluate_active_event(clock, db)
 	if bool(ev.get("rolled_back", false)):
@@ -1400,6 +1627,12 @@ func barter_feast_ingredient(
 		return {"ok": false, "reason": "harvest_feast_not_active"}
 	if pockets == null or db == null:
 		return {"ok": false, "reason": "unavailable"}
+	if villager_id.strip_edges().is_empty():
+		return {"ok": false, "reason": "invalid_villager"}
+	if villagers_ref != null and villagers_ref.get("roster") is Dictionary:
+		var ros_b := villagers_ref.get("roster") as Dictionary
+		if not ros_b.is_empty() and not ros_b.has(villager_id):
+			return {"ok": false, "reason": "invalid_villager"}
 	var sd := pockets.get_slot(offer_slot)
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
@@ -1407,10 +1640,16 @@ func barter_feast_ingredient(
 	var cat := db.get_item_category(offer_iid)
 	if not (cat in ["fish", "sea", "fruit", "crop"]):
 		return {"ok": false, "reason": "need_ingredient_offer"}
+	if _is_protected_or_rare_critter_slot(sd, db):
+		return {"ok": false, "reason": "rare_fish_protected"}
 	var gy := int(ev["year"])
 	_sync_harvest_year(gy)
-	var needed_pool := ["manila_clam", "crop_potato", "crop_pumpkin_yellow", "crop_carrot", "crop_tomato", "crop_wheat"]
-	var rng := IsleRngScript.for_stream(world_seed, "m8_barter_" + villager_id, int(ev["day_key"]) + harvest_courses_done.size())
+	var needed_pool: Array[String] = []
+	for cand in ["manila_clam", "crop_potato", "crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_carrot", "crop_tomato", "crop_wheat"]:
+		if cand != offer_iid:
+			needed_pool.append(cand)
+	var next_barter_n := harvest_barter_count + 1
+	var rng := IsleRngScript.for_stream(world_seed, "m8_barter_" + villager_id, int(ev["day_key"]) * 37 + harvest_courses_done.size() * 13 + next_barter_n)
 	var grant_iid := String(needed_pool[rng.randi_range(0, needed_pool.size() - 1)])
 	# Exact slot-level conservation check: removing 1 from offer_slot frees a slot ONLY if qty == 1!
 	var slot_qty := int(sd.get("qty", 1))
@@ -1423,6 +1662,7 @@ func barter_feast_ingredient(
 	var add_r := pockets.add_item(grant_iid, 1)
 	if not bool(add_r.get("ok", false)):
 		return {"ok": false, "reason": "pocket_full"}
+	harvest_barter_count = next_barter_n
 	return {"ok": true, "villager_id": villager_id, "received_item": grant_iid, "tip": "听说用扇贝或白南瓜能让主厨麦香的料理更加惊艳！"}
 
 
@@ -1466,8 +1706,11 @@ func claim_winter_gift_sack(clock: IsleClockScript, pockets: IslePocketsScript, 
 		return {"ok": false, "reason": "winter_delivery_already_completed"}
 	if winter_sack_claimed_year >= gy or (pockets != null and pockets.count_item("item_magic_gift_sack") >= 1):
 		return {"ok": false, "reason": "sack_already_claimed"}
+	var deliv := _deliver_reward_item("item_magic_gift_sack", 1, "雪铃", "雪铃星夜礼物袋", "请背上礼物袋，把这份温暖送到岛上每位伙伴手中吧！", int(ev["day_key"]), pockets, mailbox)
+	if not bool(deliv.get("ok", false)):
+		return deliv
 	winter_sack_claimed_year = gy
-	return _deliver_reward_item("item_magic_gift_sack", 1, "雪铃", "雪铃星夜礼物袋", "请背上礼物袋，把这份温暖送到岛上每位伙伴手中吧！", int(ev["day_key"]), pockets, mailbox)
+	return deliv
 
 
 static func _max_roster_join_seq(roster_dict: Dictionary) -> int:
@@ -1503,23 +1746,42 @@ func deliver_winter_gift_to_villager(
 	_sync_winter_year(gy)
 	if winter_delivered_vids.has(vid):
 		return {"ok": false, "reason": "already_delivered_to_villager"}
-	winter_delivered_vids.append(vid)
 
 	var total_target := maxi(1, roster_dict.size() if not roster_dict.is_empty() else roster_size)
 	var half_target := maxi(1, int(ceil(float(total_target) * 0.5)))
+	var next_cnt := winter_delivered_vids.size() + 1
+	var planned_rewards: Array[String] = []
+	if next_cnt == 1:
+		planned_rewards.append("furn_festive_wreath")
+	if next_cnt >= half_target and winter_stocking_awarded_year < gy:
+		planned_rewards.append("furn_festive_stocking")
+	if next_cnt >= total_target and winter_completed_max_year < gy:
+		planned_rewards.append("furn_festive_sleigh")
+	var pre_w := _can_deliver_rewards(planned_rewards, pockets, mailbox)
+	if not bool(pre_w.get("ok", false)):
+		return pre_w
+
+	winter_delivered_vids.append(vid)
 	var cnt := winter_delivered_vids.size()
 	var rewards: Array[String] = []
 	if cnt == 1:
-		_deliver_reward_item("furn_festive_wreath", 1, "雪铃", "冬夜初递谢礼：松果彩铃花环", "第一份冬夜礼物已经温暖送达！", cur_dk, pockets, mailbox)
+		var dw1 := _deliver_reward_item("furn_festive_wreath", 1, "雪铃", "冬夜初递谢礼：松果彩铃花环", "第一份冬夜礼物已经温暖送达！", cur_dk, pockets, mailbox)
+		if not bool(dw1.get("ok", false)):
+			return dw1
 		rewards.append("furn_festive_wreath")
-	if cnt == half_target:
-		_deliver_reward_item("furn_festive_stocking", 1, "雪铃", "冬夜壁挂长袜", "请把长袜挂好，明天（12月25日）清晨再来看看惊喜吧！", cur_dk, pockets, mailbox)
+	if cnt >= half_target and winter_stocking_awarded_year < gy:
+		var dw2 := _deliver_reward_item("furn_festive_stocking", 1, "雪铃", "冬夜壁挂长袜", "请把长袜挂好，明天（12月25日）清晨再来看看惊喜吧！", cur_dk, pockets, mailbox)
+		if not bool(dw2.get("ok", false)):
+			return dw2
+		winter_stocking_awarded_year = gy
 		rewards.append("furn_festive_stocking")
 	if cnt >= total_target and winter_completed_max_year < gy:
+		var dw3 := _deliver_reward_item("furn_festive_sleigh", 1, "雪铃", "冬夜满载雪橇大奖", "你把温暖送给了全岛每一位伙伴！这架雕木雪橇归你啦！", cur_dk, pockets, mailbox)
+		if not bool(dw3.get("ok", false)):
+			return dw3
 		winter_completed_max_year = gy
 		winter_completed_dk = cur_dk
 		winter_completed_join_seq = _max_roster_join_seq(roster_dict)
-		_deliver_reward_item("furn_festive_sleigh", 1, "雪铃", "冬夜满载雪橇大奖", "你把温暖送给了全岛每一位伙伴！这架雕木雪橇归你啦！", cur_dk, pockets, mailbox)
 		rewards.append("furn_festive_sleigh")
 		if diy != null and not diy.is_learned("diy_gift_pile"):
 			diy.learn_recipe("diy_gift_pile", nook_miles)
@@ -1552,9 +1814,16 @@ func claim_dec25_stocking(clock: IsleClockScript, pockets: IslePocketsScript, ma
 		return {"ok": false, "reason": "winter_delivery_incomplete"}
 	if winter_stocking_claimed_max_year >= gy:
 		return {"ok": false, "reason": "stocking_already_claimed"}
-	winter_stocking_claimed_max_year = gy
+	var pre_d25 := _can_deliver_rewards(["photo_xueling", "toy_winter_music_box"], pockets, mailbox)
+	if not bool(pre_d25.get("ok", false)):
+		return pre_d25
 	var d1 := _deliver_reward_item("photo_xueling", 1, "雪铃", "冬夜星铃回礼：纪念相框", "晨安！壁挂长袜里藏着雪铃为你留下的纪念相框与星铃八音雪花球。", cur_dk, pockets, mailbox)
+	if not bool(d1.get("ok", false)):
+		return d1
 	var d2 := _deliver_reward_item("toy_winter_music_box", 1, "雪铃", "冬夜星铃回礼：八音雪花球", "摇一摇听见冬日星铃旋律，祝你新岁平安喜乐！", cur_dk, pockets, mailbox)
+	if not bool(d2.get("ok", false)):
+		return d2
+	winter_stocking_claimed_max_year = gy
 	return {
 		"ok": true,
 		"items": ["photo_xueling", "toy_winter_music_box"],
@@ -1575,10 +1844,17 @@ func claim_nye_party_pack(clock: IsleClockScript, pockets: IslePocketsScript, ma
 	var gy := int(ev["year"])
 	if nye_lightstick_max_year >= gy:
 		return {"ok": false, "reason": "party_pack_already_claimed"}
-	nye_lightstick_max_year = gy
+	var pre_pp := _can_deliver_rewards(["item_glow_lightstick", "item_sparkling_cider"], pockets, mailbox)
+	if not bool(pre_pp.get("ok", false)):
+		return pre_pp
 	var cur_dk := int(ev["day_key"])
 	var d1 := _deliver_reward_item("item_glow_lightstick", 1, "小葵", "跨年荧光应援棒", "一起在中心广场挥舞荧光棒迎接零点吧！", cur_dk, pockets, mailbox)
+	if not bool(d1.get("ok", false)):
+		return d1
 	var d2 := _deliver_reward_item("item_sparkling_cider", 1, "麦叔", "跨年气泡苹果饮", "零点钟声敲响时记得与岛上伙伴举杯同庆呀！", cur_dk, pockets, mailbox)
+	if not bool(d2.get("ok", false)):
+		return d2
+	nye_lightstick_max_year = gy
 	return {
 		"ok": true,
 		"items": ["item_glow_lightstick", "item_sparkling_cider"],
@@ -1592,9 +1868,14 @@ func buy_nye_silk_hat(clock: IsleClockScript, wallet: IsleWalletScript, pockets:
 		return {"ok": false, "reason": "clock_rolled_back"}
 	if String(ev.get("id", "")) != "nye_countdown":
 		return {"ok": false, "reason": "nye_not_active"}
+	var pre_hat := _can_deliver_rewards(["hat_nye_silk_top"], pockets, mailbox)
+	if not bool(pre_hat.get("ok", false)):
+		return pre_hat
 	if wallet == null or not wallet.spend_any(500):
 		return {"ok": false, "reason": "insufficient_bells"}
 	var deliv := _deliver_reward_item("hat_nye_silk_top", 1, "麦叔", "跨年星辰丝绸礼帽", "祝你在新的一年里闪闪发光！", int(ev["day_key"]), pockets, mailbox)
+	if not bool(deliv.get("ok", false)):
+		return deliv
 	return {"ok": true, "item_id": "hat_nye_silk_top", "delivered_to": String(deliv.get("delivered_to", ""))}
 
 
@@ -1615,17 +1896,22 @@ func claim_midnight_new_year_toast(
 		return {"ok": false, "reason": "toast_already_claimed"}
 	if wallet != null and wallet.miles > IsleWalletScript.MILES_CAP - 1000:
 		return {"ok": false, "reason": "miles_cap_reached"}
-	if wallet != null and not wallet.add_miles(1000):
-		return {"ok": false, "reason": "miles_cap_reached"}
-	nye_toast_max_year = celeb_y
-	if villagers_ref != null and villagers_ref.has_method("unlock_reaction"):
-		villagers_ref.call("unlock_reaction", "cheers")
+	var pre_t := _can_deliver_rewards(["furn_new_year_arch"], pockets, mailbox)
+	if not bool(pre_t.get("ok", false)):
+		return pre_t
 	var deliv := _deliver_reward_item(
 		"furn_new_year_arch", 1, "麦叔",
 		"%d 新年快乐！" % celeb_y,
 		"祝MaiValley迎来璀璨的 %d 年！送上 1,000 印记与「新年金色拱门」留念！" % celeb_y,
 		int(ev["day_key"]), pockets, mailbox
 	)
+	if not bool(deliv.get("ok", false)):
+		return deliv
+	if wallet != null and not wallet.add_miles(1000):
+		return {"ok": false, "reason": "miles_cap_reached"}
+	nye_toast_max_year = celeb_y
+	if villagers_ref != null and villagers_ref.has_method("unlock_reaction"):
+		villagers_ref.call("unlock_reaction", "cheers")
 	return {
 		"ok": true,
 		"celebration_year": celeb_y,
@@ -1663,14 +1949,21 @@ func claim_spring_red_envelope(
 		return {"ok": false, "reason": "red_envelope_already_claimed"}
 	if wallet == null or not wallet.can_credit_bells(1688):
 		return {"ok": false, "reason": "wallet_and_abd_full"}
+	var pre_re := _can_deliver_rewards(["item_red_envelope", "item_spring_lantern_hand"], pockets, mailbox)
+	if not bool(pre_re.get("ok", false)):
+		return pre_re
+	var cur_dk := int(ev["day_key"])
+	var lbl := String(ev.get("lunar_label", "%d年" % ly))
+	var d1 := _deliver_reward_item("item_red_envelope", 1, "福圆", "%s新春压岁红封" % lbl, "岁岁平安，大吉大利！送上 1,688 G 与新春压岁红封！", cur_dk, pockets, mailbox)
+	if not bool(d1.get("ok", false)):
+		return d1
+	var d2 := _deliver_reward_item("item_spring_lantern_hand", 1, "福圆", "%s红金宫灯提灯" % lbl, "提上红金宫灯，一起在中心广场赏灯看烟花吧！", cur_dk, pockets, mailbox)
+	if not bool(d2.get("ok", false)):
+		return d2
 	var cr := wallet.credit_bells(1688, true)
 	if not bool(cr.get("ok", false)):
 		return {"ok": false, "reason": String(cr.get("reason", "wallet_and_abd_full"))}
 	spring_envelope_max_year = ly
-	var cur_dk := int(ev["day_key"])
-	var lbl := String(ev.get("lunar_label", "%d年" % ly))
-	var d1 := _deliver_reward_item("item_red_envelope", 1, "福圆", "%s新春压岁红封" % lbl, "岁岁平安，大吉大利！送上 1,688 G 与新春压岁红封！", cur_dk, pockets, mailbox)
-	var d2 := _deliver_reward_item("item_spring_lantern_hand", 1, "福圆", "%s红金宫灯提灯" % lbl, "提上红金宫灯，一起在中心广场赏灯看烟花吧！", cur_dk, pockets, mailbox)
 	return {
 		"ok": true,
 		"lunar_year": ly,
@@ -1710,26 +2003,41 @@ func greet_spring_villager(
 	if will_complete and wallet != null and wallet.miles > IsleWalletScript.MILES_CAP - 1000:
 		return {"ok": false, "reason": "miles_cap_reached"}
 
-	spring_greeted_vids.append(vid)
-	# Boost friendship cleanly on island resident
-	if villagers_ref != null and villagers_ref.get("roster") is Dictionary:
-		var ros_m: Dictionary = villagers_ref.get("roster") as Dictionary
-		if ros_m.has(vid) and ros_m[vid] is Dictionary:
-			var vr := ros_m[vid] as Dictionary
-			if vr.has("friendship"):
-				vr["friendship"] = mini(255, int(vr["friendship"]) + 4)
-				ros_m[vid] = vr
-
 	var ev_def := db.get_seasonal_event("spring_festival") if db != null else {}
 	var gift_pool: Array = ev_def.get("villager_gifts", ["furn_spring_dumpling_platter", "furn_spring_kumquat_tree", "furn_spring_couplet_screen", "furn_spring_rice_cake_box"]) as Array
-	var gift_iid := _draw_from_cycle(spring_gift_cycle_rem, gift_pool, world_seed, "m8_spring_gift", cur_dk * 31 + spring_greeted_vids.size())
+	if gift_pool.is_empty():
+		return {"ok": false, "reason": "empty_gift_pool"}
+	var rem_backup := spring_gift_cycle_rem.duplicate()
+	var gift_iid := _draw_from_cycle(spring_gift_cycle_rem, gift_pool, world_seed, "m8_spring_gift", cur_dk * 31 + spring_greeted_vids.size() + 1)
+	if gift_iid.is_empty():
+		spring_gift_cycle_rem.assign(rem_backup)
+		return {"ok": false, "reason": "empty_gift_pool"}
+	var planned_sp: Array[String] = [gift_iid]
+	if will_complete:
+		planned_sp.append("furn_spring_lion_arch")
+	var pre_sp := _can_deliver_rewards(planned_sp, pockets, mailbox)
+	if not bool(pre_sp.get("ok", false)):
+		spring_gift_cycle_rem.assign(rem_backup)
+		return pre_sp
+
 	var vnm := db.get_npc_name(vid) if db != null else vid
 	var del_g := _deliver_reward_item(gift_iid, 1, vnm, "新春拜年回礼：%s" % (db.get_item_name(gift_iid) if db != null else gift_iid), "新春大吉！谢谢你专程来拜年，这份年礼请收下呀！", cur_dk, pockets, mailbox)
+	if not bool(del_g.get("ok", false)):
+		spring_gift_cycle_rem.assign(rem_backup)
+		return del_g
 
 	var rewards: Array[String] = [gift_iid]
 	var miles_awarded := 0
 	var reaction_unlocked := ""
 	if will_complete:
+		var del_arch := _deliver_reward_item(
+			"furn_spring_lion_arch", 1, "福圆",
+			"全岛拜年圆满大礼：新春迎福大牌楼",
+			"你已向岛上每一位伙伴送上新春祝福！敬赠「新春迎福大牌楼」、1,000 印记与「拱手作揖」新表情！",
+			cur_dk, pockets, mailbox
+		)
+		if not bool(del_arch.get("ok", false)):
+			return del_arch
 		if wallet != null:
 			wallet.add_miles(1000)
 			miles_awarded = 1000
@@ -1739,13 +2047,17 @@ func greet_spring_villager(
 		if villagers_ref != null and villagers_ref.has_method("unlock_reaction"):
 			villagers_ref.call("unlock_reaction", "bow_new_year")
 			reaction_unlocked = "bow_new_year"
-		_deliver_reward_item(
-			"furn_spring_lion_arch", 1, "福圆",
-			"全岛拜年圆满大礼：新春迎福大牌楼",
-			"你已向岛上每一位伙伴送上新春祝福！敬赠「新春迎福大牌楼」、1,000 印记与「拱手作揖」新表情！",
-			cur_dk, pockets, mailbox
-		)
 		rewards.append("furn_spring_lion_arch")
+
+	spring_greeted_vids.append(vid)
+	# Boost friendship cleanly on island resident
+	if villagers_ref != null and villagers_ref.get("roster") is Dictionary:
+		var ros_m: Dictionary = villagers_ref.get("roster") as Dictionary
+		if ros_m.has(vid) and ros_m[vid] is Dictionary:
+			var vr := ros_m[vid] as Dictionary
+			if vr.has("friendship"):
+				vr["friendship"] = mini(255, int(vr["friendship"]) + 4)
+				ros_m[vid] = vr
 
 	return {
 		"ok": true,
@@ -1774,21 +2086,33 @@ func draw_spring_fair(
 		return {"ok": false, "reason": "clock_rolled_back"}
 	if String(ev.get("id", "")) != "spring_festival":
 		return {"ok": false, "reason": "spring_festival_not_active"}
-	if wallet == null or not wallet.spend_any(500):
-		return {"ok": false, "reason": "insufficient_bells"}
 	var ev_def := db.get_seasonal_event("spring_festival") if db != null else {}
 	var pool: Array = ev_def.get("fair_pool", ["item_spring_lantern_hand", "furn_spring_kumquat_tree", "furn_spring_dumpling_platter", "furn_spring_couplet_screen", "hat_lion_dance_hood", "furn_spring_rice_cake_box"]) as Array
 	if pool.is_empty():
 		return {"ok": false, "reason": "empty_fair_pool"}
 	var cur_dk := int(ev["day_key"])
+	var rem_backup := spring_fair_cycle_rem.duplicate()
 	var picked := _draw_from_cycle(spring_fair_cycle_rem, pool, world_seed, "m8_spring_fair", cur_dk * 29 + spring_fair_draws_total)
-	spring_fair_draws_total += 1
+	if picked.is_empty():
+		spring_fair_cycle_rem.assign(rem_backup)
+		return {"ok": false, "reason": "empty_fair_pool"}
+	var pre_sf := _can_deliver_rewards([picked], pockets, mailbox)
+	if not bool(pre_sf.get("ok", false)):
+		spring_fair_cycle_rem.assign(rem_backup)
+		return pre_sf
+	if wallet == null or not wallet.spend_any(500):
+		spring_fair_cycle_rem.assign(rem_backup)
+		return {"ok": false, "reason": "insufficient_bells"}
 	var deliv := _deliver_reward_item(
 		picked, 1, "福圆",
 		"新春灯会年货好礼：%s" % (db.get_item_name(picked) if db != null else picked),
 		"祝岛主新岁红红火火！年货好礼已送达！",
 		cur_dk, pockets, mailbox
 	)
+	if not bool(deliv.get("ok", false)):
+		spring_fair_cycle_rem.assign(rem_backup)
+		return deliv
+	spring_fair_draws_total += 1
 	return {
 		"ok": true,
 		"item_id": picked,
@@ -1809,7 +2133,7 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
 		return int(raw)
 	if raw is float:
 		var fv := float(raw)
-		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+		if is_nan(fv) or is_inf(fv) or absf(fv) > 9007199254740991.0 or fv != floor(fv):
 			_import_errors.append("non_integer_%s" % key)
 			return default_val
 		return int(fv)
@@ -1884,6 +2208,13 @@ static func _authoritative_box_sell_price(rec: Dictionary, expected_cat: String,
 	return unit
 
 
+static func _is_finite_num_in(v: Variant, lo: float, hi: float) -> bool:
+	if not (v is int or v is float):
+		return false
+	var fv := float(v)
+	return not is_nan(fv) and not is_inf(fv) and fv >= lo and fv <= hi
+
+
 static func _validate_box_entry(rec: Dictionary, expected_cat: String, db: IsleContentDBScript) -> bool:
 	var iid := String(rec.get("id", ""))
 	if iid.is_empty() or db.get_item_category(iid) != expected_cat:
@@ -1899,6 +2230,7 @@ static func _validate_box_entry(rec: Dictionary, expected_cat: String, db: IsleC
 		var allowed_v := VALID_FISH_VARIANTS if expected_cat == "fish" else VALID_BUG_VARIANTS
 		if not allowed_v.has(var_s):
 			return false
+	var auth_p := _authoritative_box_sell_price(rec, expected_cat, db)
 	if rec.has("meta"):
 		if not (rec["meta"] is Dictionary):
 			return false
@@ -1907,34 +2239,60 @@ static func _validate_box_entry(rec: Dictionary, expected_cat: String, db: IsleC
 		for mk_v in md.keys():
 			if not allowed_mk.has(String(mk_v)):
 				return false
-		if expected_cat == "fish" and md.has("length_mm"):
-			var raw_l: Variant = md["length_mm"]
-			if not (raw_l is int or raw_l is float):
+		if md.has("cm") and not _is_finite_num_in(md["cm"], 0.1, 2500.0):
+			return false
+		if expected_cat == "fish":
+			if md.has("length_mm"):
+				var raw_l: Variant = md["length_mm"]
+				if not (raw_l is int or raw_l is float):
+					return false
+				var lf := float(raw_l)
+				if is_nan(lf) or is_inf(lf) or absf(lf) > 9007199254740991.0 or lf != floor(lf):
+					return false
+				var fdef := db.get_fish(iid)
+				var min_mm := maxi(10, int(roundf(float(fdef.get("cm_min", 15.0)) * 10.0)))
+				var max_mm := maxi(min_mm + 20, int(roundf(float(fdef.get("cm_max", 35.0)) * 10.0)))
+				if int(lf) < min_mm or int(lf) > max_mm:
+					return false
+			if md.has("pattern_variant"):
+				if typeof(md["pattern_variant"]) != TYPE_STRING:
+					return false
+				var mpv := String(md["pattern_variant"]).to_lower()
+				if not VALID_FISH_VARIANTS.has(mpv):
+					return false
+				if not var_s.is_empty() and mpv != var_s:
+					return false
+			if md.has("seed"):
+				var sv: Variant = md["seed"]
+				if not (sv is int or (sv is float and not is_nan(float(sv)) and not is_inf(float(sv)) and absf(float(sv)) <= 9007199254740991.0 and float(sv) == floor(float(sv)))):
+					return false
+			if md.has("size_class") and (typeof(md["size_class"]) != TYPE_STRING or String(md["size_class"]).length() > 32):
 				return false
-			var lf := float(raw_l)
-			if is_nan(lf) or is_inf(lf) or lf != floor(lf):
+			if md.has("pattern_variant_label") and (typeof(md["pattern_variant_label"]) != TYPE_STRING or String(md["pattern_variant_label"]).length() > 32):
 				return false
-			var fdef := db.get_fish(iid)
-			var min_mm := maxi(10, int(roundf(float(fdef.get("cm_min", 15.0)) * 10.0)))
-			var max_mm := maxi(min_mm + 20, int(roundf(float(fdef.get("cm_max", 35.0)) * 10.0)))
-			if int(lf) < min_mm or int(lf) > max_mm:
+			if md.has("is_rare_variant") and typeof(md["is_rare_variant"]) != TYPE_BOOL:
 				return false
-		if expected_cat == "fish" and md.has("pattern_variant"):
-			if typeof(md["pattern_variant"]) != TYPE_STRING:
+			if md.has("body_scale_ratio") and not _is_finite_num_in(md["body_scale_ratio"], 0.4, 2.5):
 				return false
-			var mpv := String(md["pattern_variant"]).to_lower()
-			if not VALID_FISH_VARIANTS.has(mpv):
+			if md.has("fin_scale_ratio") and not _is_finite_num_in(md["fin_scale_ratio"], 0.4, 2.5):
 				return false
-			if not var_s.is_empty() and mpv != var_s:
+			if md.has("pattern_density") and not _is_finite_num_in(md["pattern_density"], 0.0, 2.5):
 				return false
+			if md.has("color_shift") and not _is_finite_num_in(md["color_shift"], -1.0, 1.0):
+				return false
+			if md.has("sell_price"):
+				var msp: Variant = md["sell_price"]
+				if not (msp is int or (msp is float and not is_nan(float(msp)) and not is_inf(float(msp)) and absf(float(msp)) <= 9007199254740991.0 and float(msp) == floor(float(msp)))):
+					return false
+				if int(msp) < 1 or int(msp) > 500000:
+					return false
 	var raw_p: Variant = rec.get("sell_price", null)
 	if not (raw_p is int or raw_p is float):
 		return false
 	var pf := float(raw_p)
-	if is_nan(pf) or is_inf(pf) or pf != floor(pf):
+	if is_nan(pf) or is_inf(pf) or absf(pf) > 9007199254740991.0 or pf != floor(pf):
 		return false
 	var pi := int(pf)
-	var auth_p := _authoritative_box_sell_price(rec, expected_cat, db)
 	if pi != auth_p:
 		return false
 	return true
@@ -2016,7 +2374,7 @@ func validate_state(designs: Variant = null, db: IsleContentDBScript = null, vil
 		if idx < 0 or (slots_n >= 0 and idx >= slots_n):
 			errs.append("invalid_firework_queue_slot")
 			break
-	if raffle_draws_total < 0 or candy_trades_count < 0 or spring_fair_draws_total < 0:
+	if raffle_draws_total < 0 or candy_trades_count < 0 or pumpkin_villager_trades_count < 0 or harvest_barter_count < 0 or spring_fair_draws_total < 0:
 		errs.append("negative_event_counters")
 	if pumpkin_host_tier_claimed < 0 or pumpkin_host_tier_claimed > 2:
 		errs.append("invalid_pumpkin_host_tier")
@@ -2027,6 +2385,7 @@ func validate_state(designs: Variant = null, db: IsleContentDBScript = null, vil
 		["harvest_max_year_done", harvest_max_year_done],
 		["winter_delivery_year", winter_delivery_year],
 		["winter_sack_claimed_year", winter_sack_claimed_year],
+		["winter_stocking_awarded_year", winter_stocking_awarded_year],
 		["winter_completed_max_year", winter_completed_max_year],
 		["winter_stocking_claimed_max_year", winter_stocking_claimed_max_year],
 		["nye_lightstick_max_year", nye_lightstick_max_year],
@@ -2049,6 +2408,12 @@ func validate_state(designs: Variant = null, db: IsleContentDBScript = null, vil
 			errs.append("invalid_harvest_course_%s" % cid)
 			break
 		seen_c[cid] = true
+	var seen_sec: Dictionary = {}
+	for scid in harvest_secrets_done:
+		if not VALID_HARVEST_COURSES.has(scid) or seen_sec.has(scid) or not seen_c.has(scid):
+			errs.append("invalid_harvest_secret_%s" % scid)
+			break
+		seen_sec[scid] = true
 	var ros_v: Dictionary = {}
 	var has_ros := (villagers_ref != null and villagers_ref.get("roster") is Dictionary and not (villagers_ref.get("roster") as Dictionary).is_empty())
 	if has_ros:
@@ -2057,19 +2422,32 @@ func validate_state(designs: Variant = null, db: IsleContentDBScript = null, vil
 
 	if clock_ref != null and clock_ref.get("high_water_day_key") != null:
 		var hw_dk := int(clock_ref.get("high_water_day_key"))
-		if hw_dk >= 18260:
-			var hw_dt := IsleClockScript.get_game_day_datetime(hw_dk)
+		var cur_dk_clk := int(clock_ref.call("get_current_day_key")) if clock_ref.has_method("get_current_day_key") else hw_dk
+		var is_rb_clk := bool(clock_ref.call("is_clock_rolled_back")) if clock_ref.has_method("is_clock_rolled_back") else false
+		var eff_hw_dk := maxi(hw_dk, cur_dk_clk) if not is_rb_clk else hw_dk
+		if eff_hw_dk >= 18260:
+			var hw_dt := IsleClockScript.get_game_day_datetime(eff_hw_dk)
 			var hw_y := int(hw_dt["year"])
-			var hw_ly := hw_y + 1 if hw_dk >= lunar_new_year_day_key(hw_y + 1) - 1 else hw_y
-			if winter_delivery_year > hw_y or winter_completed_max_year > hw_y or winter_sack_claimed_year > hw_y or winter_stocking_claimed_max_year > hw_y:
+			var hw_ly := hw_y + 1 if eff_hw_dk >= lunar_new_year_day_key(hw_y + 1) - 1 else hw_y
+			if fish_free_entry_hw_dk > eff_hw_dk:
+				errs.append("future_fish_free_entry_hw_dk")
+			if bug_free_entry_hw_dk > eff_hw_dk:
+				errs.append("future_bug_free_entry_hw_dk")
+			if candy_shop_hw_dk > eff_hw_dk:
+				errs.append("future_candy_shop_hw_dk")
+			if sakura_picnic_max_year > hw_y:
+				errs.append("future_sakura_picnic_max_year")
+			if pumpkin_host_tier_year > hw_y:
+				errs.append("future_pumpkin_host_tier_year")
+			if winter_delivery_year > hw_y or winter_completed_max_year > hw_y or winter_sack_claimed_year > hw_y or winter_stocking_awarded_year > hw_y or winter_stocking_claimed_max_year > hw_y:
 				errs.append("future_winter_year")
-			if winter_completed_dk > hw_dk:
+			if winter_completed_dk > eff_hw_dk:
 				errs.append("future_winter_completed_dk")
 			if harvest_year > hw_y or harvest_max_year_done > hw_y:
 				errs.append("future_harvest_year")
 			if spring_year > hw_ly or spring_completed_max_year > hw_ly or spring_envelope_max_year > hw_ly:
 				errs.append("future_spring_year")
-			if spring_completed_dk > hw_dk:
+			if spring_completed_dk > eff_hw_dk:
 				errs.append("future_spring_completed_dk")
 			if nye_lightstick_max_year > hw_y or nye_toast_max_year > hw_y + 1:
 				errs.append("future_nye_year")
@@ -2169,6 +2547,7 @@ func to_dict() -> Dictionary:
 		"raffle_draws_total": raffle_draws_total,
 		"candy_shop_hw_dk": candy_shop_hw_dk,
 		"candy_trades_count": candy_trades_count,
+		"pumpkin_villager_trades_count": pumpkin_villager_trades_count,
 		"pumpkin_villager_cycle_rem": pumpkin_villager_cycle_rem.duplicate(),
 		"pumpkin_host_tier_year": pumpkin_host_tier_year,
 		"pumpkin_host_tier_claimed": pumpkin_host_tier_claimed,
@@ -2176,8 +2555,10 @@ func to_dict() -> Dictionary:
 		"harvest_max_year_done": harvest_max_year_done,
 		"harvest_courses_done": harvest_courses_done.duplicate(),
 		"harvest_secrets_done": harvest_secrets_done.duplicate(),
+		"harvest_barter_count": harvest_barter_count,
 		"winter_delivery_year": winter_delivery_year,
 		"winter_sack_claimed_year": winter_sack_claimed_year,
+		"winter_stocking_awarded_year": winter_stocking_awarded_year,
 		"winter_delivered_vids": winter_delivered_vids.duplicate(),
 		"winter_completed_max_year": winter_completed_max_year,
 		"winter_completed_dk": winter_completed_dk,
@@ -2238,6 +2619,7 @@ func from_dict(d: Dictionary) -> void:
 	raffle_draws_total = _read_strict_int(d, "raffle_draws_total", 0)
 	candy_shop_hw_dk = _read_strict_int(d, "candy_shop_hw_dk", -1)
 	candy_trades_count = _read_strict_int(d, "candy_trades_count", 0)
+	pumpkin_villager_trades_count = _read_strict_int(d, "pumpkin_villager_trades_count", 0)
 	pumpkin_villager_cycle_rem = _read_str_array(d, "pumpkin_villager_cycle_rem")
 	pumpkin_host_tier_year = _read_strict_int(d, "pumpkin_host_tier_year", -1)
 	pumpkin_host_tier_claimed = _read_strict_int(d, "pumpkin_host_tier_claimed", 0)
@@ -2245,8 +2627,10 @@ func from_dict(d: Dictionary) -> void:
 	harvest_max_year_done = _read_strict_int(d, "harvest_max_year_done", -1)
 	harvest_courses_done = _read_str_array(d, "harvest_courses_done")
 	harvest_secrets_done = _read_str_array(d, "harvest_secrets_done")
+	harvest_barter_count = _read_strict_int(d, "harvest_barter_count", 0)
 	winter_delivery_year = _read_strict_int(d, "winter_delivery_year", -1)
 	winter_sack_claimed_year = _read_strict_int(d, "winter_sack_claimed_year", -1)
+	winter_stocking_awarded_year = _read_strict_int(d, "winter_stocking_awarded_year", -1)
 	winter_delivered_vids = _read_str_array(d, "winter_delivered_vids")
 	winter_completed_max_year = _read_strict_int(d, "winter_completed_max_year", -1)
 	winter_completed_dk = _read_strict_int(d, "winter_completed_dk", -1)

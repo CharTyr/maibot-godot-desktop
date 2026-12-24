@@ -7,7 +7,8 @@ class_name IsleCritter3DSculpt
 
 const UgcBuilder = preload("res://scripts/ugc_procedural_asset_builder.gd")
 
-static var _shared_catalog: ValleyCatalog = null
+static var _shared_catalog_ref: WeakRef = null
+static var _fallback_loaded: bool = false
 static var _fallback_ramp_colors: Dictionary = {}
 static var _fallback_mat_palette: StandardMaterial3D = null
 static var _fallback_mat_glass: StandardMaterial3D = null
@@ -15,18 +16,30 @@ static var _fallback_mat_glass: StandardMaterial3D = null
 
 static func register_catalog(cat: ValleyCatalog) -> void:
 	if cat != null:
-		_shared_catalog = cat
+		_shared_catalog_ref = weakref(cat)
+
+
+static func clear_catalog() -> void:
+	_shared_catalog_ref = null
 
 
 static func resolve_catalog(cat: ValleyCatalog = null) -> ValleyCatalog:
 	if cat != null:
-		_shared_catalog = cat
+		_shared_catalog_ref = weakref(cat)
 		return cat
-	return _shared_catalog
+	if _shared_catalog_ref != null:
+		var obj: Variant = _shared_catalog_ref.get_ref()
+		if obj != null and obj is ValleyCatalog:
+			return obj as ValleyCatalog
+		_shared_catalog_ref = null
+	return null
 
 
 static func _ensure_fallback_colors() -> void:
-	if not _fallback_ramp_colors.is_empty():
+	if _fallback_loaded:
+		return
+	_fallback_loaded = true
+	if not FileAccess.file_exists("res://assets/palette/palette_lookup.json"):
 		return
 	var pal_txt := FileAccess.get_file_as_string("res://assets/palette/palette_lookup.json")
 	var parsed: Variant = JSON.parse_string(pal_txt)
@@ -37,6 +50,8 @@ static func _ensure_fallback_colors() -> void:
 			var info := r_dict[rn_v] as Dictionary
 			var cols: Array = info.get("colors", []) as Array
 			if cols.size() >= 3:
+				_fallback_ramp_colors[rn] = Color.html(String(cols[2]))
+			elif cols.size() >= 2:
 				_fallback_ramp_colors[rn] = Color.html(String(cols[1]))
 
 
@@ -93,11 +108,6 @@ class SculptCtx extends RefCounted:
 		emit_tri(slot_k, v0, v1, v2, n0, n1, n2, ramp_name, step_col)
 		emit_tri(slot_k, v0, v2, v3, n0, n2, n3, ramp_name, step_col)
 
-	func has_geometry() -> bool:
-		if ugc_ctx != null:
-			return int(ugc_ctx.counts["palette"]) + int(ugc_ctx.counts["glass"]) + int(ugc_ctx.counts["foliage"]) > 0
-		return int(fb_counts["palette"]) + int(fb_counts["glass"]) + int(fb_counts["foliage"]) > 0
-
 	func commit_mesh() -> ArrayMesh:
 		var mesh := ArrayMesh.new()
 		var slot_names := {"palette": "mat_palette", "glass": "mat_glass_emissive", "foliage": "mat_foliage_wind"}
@@ -105,11 +115,10 @@ class SculptCtx extends RefCounted:
 			for sk in ["palette", "glass", "foliage"]:
 				if int(ugc_ctx.counts[sk]) > 0:
 					var st: SurfaceTool = ugc_ctx.sts[sk] as SurfaceTool
+					st.index()
 					var s_idx := mesh.get_surface_count()
 					st.commit(mesh)
-					var tm := StandardMaterial3D.new()
-					tm.resource_name = String(slot_names[sk])
-					mesh.surface_set_material(s_idx, tm)
+					mesh.surface_set_name(s_idx, String(slot_names[sk]))
 		else:
 			if IsleCritter3DSculpt._fallback_mat_palette == null:
 				var mp := StandardMaterial3D.new()
@@ -130,20 +139,51 @@ class SculptCtx extends RefCounted:
 			for sk in ["palette", "glass", "foliage"]:
 				if int(fb_counts[sk]) > 0:
 					var st: SurfaceTool = fb_sts[sk] as SurfaceTool
+					st.index()
 					var s_idx := mesh.get_surface_count()
 					st.commit(mesh)
+					mesh.surface_set_name(s_idx, String(slot_names[sk]))
 					mesh.surface_set_material(s_idx, IsleCritter3DSculpt._fallback_mat_glass if sk == "glass" else IsleCritter3DSculpt._fallback_mat_palette)
 		return mesh
 
 
-static func commit_mesh_instance(sctx: SculptCtx, node_name: String = "PartMesh", glass_mode: String = "warm", cast_shadow: bool = true) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	mi.name = node_name
-	mi.mesh = sctx.commit_mesh()
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	if sctx.catalog != null:
-		(load("res://scripts/valley_scene_loader.gd")).call("bind_block_materials_with_catalog", sctx.catalog, mi, glass_mode, {}, false, false)
-	return mi
+static func bind_catalog_materials(
+	catalog_ref: ValleyCatalog,
+	node: Node,
+	glass_mode: String = "warm",
+	remap_dict: Dictionary = {},
+	is_ghost: bool = false,
+	lamp_off: bool = false
+) -> void:
+	if catalog_ref == null or node == null:
+		return
+	if node is MeshInstance3D:
+		var mi: MeshInstance3D = node as MeshInstance3D
+		if mi.mesh != null:
+			for s_idx in range(mi.mesh.get_surface_count()):
+				var m_name: String = ""
+				if mi.mesh is ArrayMesh:
+					m_name = (mi.mesh as ArrayMesh).surface_get_name(s_idx)
+				var orig_mat: Material = mi.mesh.surface_get_material(s_idx)
+				if m_name.is_empty() and orig_mat != null:
+					m_name = orig_mat.resource_name
+				if orig_mat is BaseMaterial3D and (orig_mat as BaseMaterial3D).albedo_texture != null:
+					(orig_mat as BaseMaterial3D).albedo_texture = null
+				var slot_kind: String = "palette"
+				if "glass" in m_name:
+					slot_kind = "glass"
+				elif "foliage" in m_name:
+					slot_kind = "foliage"
+				elif "shadow_gobo" in m_name:
+					slot_kind = "shadow_gobo"
+				var override_mat: ShaderMaterial
+				if lamp_off and slot_kind == "glass":
+					override_mat = catalog_ref.get_surface_material("palette", "warm", {"window_night": "stone_warm", "window_day": "stone_warm"})
+				else:
+					override_mat = catalog_ref.get_surface_material(slot_kind, glass_mode, remap_dict, is_ghost)
+				mi.set_surface_override_material(s_idx, override_mat)
+	for child in node.get_children():
+		bind_catalog_materials(catalog_ref, child, glass_mode, remap_dict, is_ghost, lamp_off)
 
 
 static func bind_mesh_instance(mesh: ArrayMesh, catalog: ValleyCatalog, node_name: String = "PartMesh", glass_mode: String = "warm", cast_shadow: bool = true) -> MeshInstance3D:
@@ -153,7 +193,7 @@ static func bind_mesh_instance(mesh: ArrayMesh, catalog: ValleyCatalog, node_nam
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var cat := resolve_catalog(catalog)
 	if cat != null:
-		(load("res://scripts/valley_scene_loader.gd")).call("bind_block_materials_with_catalog", cat, mi, glass_mode, {}, false, false)
+		bind_catalog_materials(cat, mi, glass_mode, {}, false, false)
 	return mi
 
 
@@ -176,8 +216,8 @@ static func add_ellipsoid(
 ) -> void:
 	## Smooth organic 3D ellipsoid with optional flattened underside (squash_bot < 1.0).
 	var b := _basis_from_deg(rot_deg)
-	var r_cnt := maxi(rings, 4)
-	var s_cnt := maxi(segs, 6)
+	var r_cnt := maxi(rings, 2)
+	var s_cnt := maxi(segs, 4)
 	var inv_r := Vector3(1.0 / maxf(radii.x, 0.002), 1.0 / maxf(radii.y, 0.002), 1.0 / maxf(radii.z, 0.002))
 	var grid_p: Array = []
 	var grid_n: Array = []
@@ -461,18 +501,19 @@ static func add_wing_plate(
 		sctx.emit_tri(slot, top_v[i0], top_v[i1], top_v[i2], n_up, n_up, n_up, ramp)
 		sctx.emit_tri(slot, bot_v[i0], bot_v[i2], bot_v[i1], n_dn, n_dn, n_dn, ramp)
 
-	# Perimeter side rim
+	# Perimeter side rim — orient strictly outward via 2D signed polygon area so concave notches (Swallowtail) never invert under cull_back!
+	var area2: float = 0.0
 	for i in range(n_pts):
 		var ni := (i + 1) % n_pts
-		var edge := top_v[ni] - top_v[i]
-		var side_n := edge.cross(n_up).normalized()
+		area2 += p2[i].x * p2[ni].y - p2[ni].x * p2[i].y
+	var area_sign: float = 1.0 if area2 >= 0.0 else -1.0
+	for i in range(n_pts):
+		var ni := (i + 1) % n_pts
+		var e2 := p2[ni] - p2[i]
+		var out_2d := Vector2(e2.y * area_sign, -e2.x * area_sign)
+		var side_n := (xform.basis * Vector3(out_2d.x, 0.0, out_2d.y)).normalized()
 		if side_n.length_squared() < 0.01:
 			side_n = n_up
-		# Ensure side_n points outward from centroid
-		var mid := (top_v[i] + top_v[ni]) * 0.5
-		var ctr_w := xform * Vector3(ctr.x, 0.0, ctr.y)
-		if side_n.dot(mid - ctr_w) < 0.0:
-			side_n = -side_n
 		sctx.emit_quad(slot, top_v[i], bot_v[i], bot_v[ni], top_v[ni], side_n, side_n, side_n, side_n, ramp)
 
 
@@ -482,25 +523,68 @@ static func add_wing_mark(
 	y_offset: float,
 	ramp: String,
 	xform: Transform3D = Transform3D.IDENTITY,
-	slot: String = "palette"
+	slot: String = "palette",
+	wing_poly_xz: Array = [],
+	wing_thickness: float = 0.0,
+	wing_camber: float = 0.0,
+	wing_smooth_iters: int = 0
 ) -> void:
-	## Double-sided crisp 3D color pattern inlay mounted slightly proud of both top & bottom wing faces!
+	## Double-sided crisp 3D color pattern inlay conforming to the parent wing plate's camber & post-Chaikin silhouette!
 	if poly_xz.size() < 3:
 		return
-	var p2 := PackedVector2Array()
+	var mark_p2 := PackedVector2Array()
 	for pv in poly_xz:
-		p2.append(pv as Vector2)
-	var tris := Geometry2D.triangulate_polygon(p2)
-	if tris.is_empty():
-		return
+		mark_p2.append(pv as Vector2)
+
+	var polys_to_emit: Array[PackedVector2Array] = []
+	var has_plate: bool = (wing_poly_xz.size() >= 3)
+	var plate_ctr := Vector2.ZERO
+	var plate_max_d := 0.001
+	var plate_ht := maxf(wing_thickness * 0.5, 0.004)
+	if has_plate:
+		var src_w := _chaikin_closed(wing_poly_xz, wing_smooth_iters) if wing_smooth_iters > 0 else wing_poly_xz
+		var wing_p2 := PackedVector2Array()
+		for wv in src_w:
+			var v2 := wv as Vector2
+			wing_p2.append(v2)
+			plate_ctr += v2
+		plate_ctr /= float(wing_p2.size())
+		for v2 in wing_p2:
+			plate_max_d = maxf(plate_max_d, v2.distance_to(plate_ctr))
+		var clipped: Array[PackedVector2Array] = Geometry2D.intersect_polygons(mark_p2, wing_p2)
+		for cp in clipped:
+			if cp.size() >= 3 and not Geometry2D.is_polygon_clockwise(cp):
+				polys_to_emit.append(cp)
+			elif cp.size() >= 3:
+				polys_to_emit.append(cp)
+		if polys_to_emit.is_empty():
+			return
+	else:
+		polys_to_emit.append(mark_p2)
+
 	var n_up := (xform.basis * Vector3.UP).normalized()
 	var n_dn := -n_up
-	for ti in range(0, tris.size(), 3):
-		var v0 := p2[tris[ti]]
-		var v1 := p2[tris[ti + 1]]
-		var v2 := p2[tris[ti + 2]]
-		sctx.emit_tri(slot, xform * Vector3(v0.x, y_offset, v0.y), xform * Vector3(v1.x, y_offset, v1.y), xform * Vector3(v2.x, y_offset, v2.y), n_up, n_up, n_up, ramp)
-		sctx.emit_tri(slot, xform * Vector3(v0.x, -y_offset, v0.y), xform * Vector3(v2.x, -y_offset, v2.y), xform * Vector3(v1.x, -y_offset, v1.y), n_dn, n_dn, n_dn, ramp)
+	const MARK_EPS: float = 0.0045
+	for p2 in polys_to_emit:
+		var tris := Geometry2D.triangulate_polygon(p2)
+		if tris.is_empty():
+			continue
+		for ti in range(0, tris.size(), 3):
+			var v0 := p2[tris[ti]]
+			var v1 := p2[tris[ti + 1]]
+			var v2 := p2[tris[ti + 2]]
+			if has_plate:
+				var d0 := clampf(v0.distance_to(plate_ctr) / plate_max_d, 0.0, 1.0)
+				var d1 := clampf(v1.distance_to(plate_ctr) / plate_max_d, 0.0, 1.0)
+				var d2 := clampf(v2.distance_to(plate_ctr) / plate_max_d, 0.0, 1.0)
+				var a0 := wing_camber * (1.0 - d0 * d0)
+				var a1 := wing_camber * (1.0 - d1 * d1)
+				var a2 := wing_camber * (1.0 - d2 * d2)
+				sctx.emit_tri(slot, xform * Vector3(v0.x, plate_ht + a0 + MARK_EPS, v0.y), xform * Vector3(v1.x, plate_ht + a1 + MARK_EPS, v1.y), xform * Vector3(v2.x, plate_ht + a2 + MARK_EPS, v2.y), n_up, n_up, n_up, ramp)
+				sctx.emit_tri(slot, xform * Vector3(v0.x, -plate_ht + a0 * 0.5 - MARK_EPS, v0.y), xform * Vector3(v2.x, -plate_ht + a2 * 0.5 - MARK_EPS, v2.y), xform * Vector3(v1.x, -plate_ht + a1 * 0.5 - MARK_EPS, v1.y), n_dn, n_dn, n_dn, ramp)
+			else:
+				sctx.emit_tri(slot, xform * Vector3(v0.x, y_offset, v0.y), xform * Vector3(v1.x, y_offset, v1.y), xform * Vector3(v2.x, y_offset, v2.y), n_up, n_up, n_up, ramp)
+				sctx.emit_tri(slot, xform * Vector3(v0.x, -y_offset, v0.y), xform * Vector3(v2.x, -y_offset, v2.y), xform * Vector3(v1.x, -y_offset, v1.y), n_dn, n_dn, n_dn, ramp)
 
 
 static func add_spot_dome(
@@ -579,17 +663,22 @@ static func add_fluted_shell(
 		for ai in range(a_steps):
 			var use_r := alt_ramp if (not alt_ramp.is_empty() and ((ai / 2) % 2 == 1) and ri >= 1) else ramp
 			var p00 := t0[ai] as Vector3; var p10 := t1[ai] as Vector3; var p11 := t1[ai + 1] as Vector3; var p01 := t0[ai + 1] as Vector3
-			var fn := (p01 - p00).cross(p10 - p00)
+			var fn := (p11 - p00).cross(p10 - p00) if ri == 0 else (p01 - p00).cross(p10 - p00)
 			if fn.length_squared() < 1e-8:
 				fn = up_dir
 			else:
 				fn = fn.normalized()
 				if fn.dot(up_dir) < 0.0:
 					fn = -fn
-			sctx.emit_quad(slot, p00, p10, p11, p01, fn, fn, fn, fn, use_r)
-
-			var q00 := b0[ai] as Vector3; var q10 := b1[ai] as Vector3; var q11 := b1[ai + 1] as Vector3; var q01 := b0[ai + 1] as Vector3
-			sctx.emit_quad(slot, q00, q01, q11, q10, -fn, -fn, -fn, -fn, ramp)
+			if ri == 0:
+				# Umbo fan triangles (zero degenerate collapsed quads at ur == 0!)
+				sctx.emit_tri(slot, p00, p10, p11, fn, fn, fn, use_r)
+				var q00 := b0[ai] as Vector3; var q10 := b1[ai] as Vector3; var q11 := b1[ai + 1] as Vector3
+				sctx.emit_tri(slot, q00, q11, q10, -fn, -fn, -fn, ramp)
+			else:
+				sctx.emit_quad(slot, p00, p10, p11, p01, fn, fn, fn, fn, use_r)
+				var q00 := b0[ai] as Vector3; var q10 := b1[ai] as Vector3; var q11 := b1[ai + 1] as Vector3; var q01 := b0[ai + 1] as Vector3
+				sctx.emit_quad(slot, q00, q01, q11, q10, -fn, -fn, -fn, -fn, ramp)
 
 	# Close outer scalloped rim wall so the shell is 100% solid & watertight!
 	var rim_t: Array = top_p[r_steps]
@@ -599,6 +688,19 @@ static func add_fluted_shell(
 		var rb0 := rim_b[ai] as Vector3; var rb1 := rim_b[ai + 1] as Vector3
 		var out_n := ((rt0 + rt1) * 0.5 - center).normalized()
 		sctx.emit_quad(slot, rt0, rb0, rb1, rt1, out_n, out_n, out_n, out_n, ramp)
+
+	# Close both radial hinge flanks (ai == 0 and ai == a_steps) so zero cull_back holes appear on valve sides!
+	var ang_l: float = -arc_rad * 0.5
+	var ang_r: float = arc_rad * 0.5
+	var flank_nl: Vector3 = (b * Vector3(-cos(ang_l), 0.0, sin(ang_l))).normalized()
+	var flank_nr: Vector3 = (b * Vector3(cos(ang_r), 0.0, -sin(ang_r))).normalized()
+	for ri in range(r_steps):
+		var lt0 := (top_p[ri] as Array)[0] as Vector3; var lt1 := (top_p[ri + 1] as Array)[0] as Vector3
+		var lb0 := (bot_p[ri] as Array)[0] as Vector3; var lb1 := (bot_p[ri + 1] as Array)[0] as Vector3
+		sctx.emit_quad(slot, lt0, lb0, lb1, lt1, flank_nl, flank_nl, flank_nl, flank_nl, ramp)
+		var rt_0 := (top_p[ri] as Array)[a_steps] as Vector3; var rt_1 := (top_p[ri + 1] as Array)[a_steps] as Vector3
+		var rb_0 := (bot_p[ri] as Array)[a_steps] as Vector3; var rb_1 := (bot_p[ri + 1] as Array)[a_steps] as Vector3
+		sctx.emit_quad(slot, rt_0, rt_1, rb_1, rb_0, flank_nr, flank_nr, flank_nr, flank_nr, ramp)
 
 
 static func add_spiral_shell(
@@ -647,7 +749,7 @@ static func add_eye(
 	if with_sclera:
 		add_ellipsoid(sctx, pos, Vector3.ONE * r_eye, sclera_ramp, Vector3.ZERO, 5, 8)
 		add_ellipsoid(sctx, pos + ld * (r_eye * 0.52), Vector3.ONE * (r_eye * 0.62), pupil_ramp, Vector3.ZERO, 4, 6)
-		add_ellipsoid(sctx, pos + (ld + Vector3(-0.35, 0.45, 0.0)).normalized() * (r_eye * 0.85), Vector3.ONE * (r_eye * 0.24), "fabric_cream", Vector3.ZERO, 3, 5)
+		add_ellipsoid(sctx, pos + (ld + Vector3(-0.35, 0.45, 0.0)).normalized() * (r_eye * 0.85), Vector3.ONE * (r_eye * 0.24), "fabric_cream", Vector3.ZERO, 2, 4)
 	else:
 		add_ellipsoid(sctx, pos, Vector3.ONE * r_eye, pupil_ramp, Vector3.ZERO, 5, 8)
-		add_ellipsoid(sctx, pos + (ld + Vector3(-0.32, 0.48, 0.0)).normalized() * (r_eye * 0.68), Vector3.ONE * (r_eye * 0.30), "fabric_cream", Vector3.ZERO, 3, 5)
+		add_ellipsoid(sctx, pos + (ld + Vector3(-0.32, 0.48, 0.0)).normalized() * (r_eye * 0.68), Vector3.ONE * (r_eye * 0.30), "fabric_cream", Vector3.ZERO, 2, 4)

@@ -8,7 +8,8 @@ class_name IsleCritterSea3D
 
 const S = preload("res://scripts/isle/world/isle_critter_3d_sculpt.gd")
 
-static var _mesh_cache: Dictionary = {} # cache_key -> Dictionary {body, parts, anim_kind, scale, glow_color, glow_pos}
+static var _mesh_cache: Dictionary = {}
+const MAX_MESH_CACHE: int = 128 # cache_key -> Dictionary {body, parts, anim_kind, scale, glow_color, glow_pos}
 
 
 static func clear_cache() -> void:
@@ -171,9 +172,9 @@ static func _build_urchin(cat: ValleyCatalog, is_pencil: bool) -> Dictionary:
 	var core_r := "terracotta_pot" if is_pencil else "roof_lavender"
 	var spine_r := "roof_berry_red" if is_pencil else "outline"
 	var bctx := S.SculptCtx.new(cat)
-	S.add_ellipsoid(bctx, Vector3(0.0, 0.24, 0.0), Vector3(0.22, 0.19, 0.22), core_r, Vector3.ZERO, 8, 12)
+	S.add_ellipsoid(bctx, Vector3(0.0, 0.195, 0.0), Vector3(0.22, 0.19, 0.22), core_r, Vector3.ZERO, 8, 12)
 
-	var piv := Vector3(0.0, 0.24, 0.0)
+	var piv := Vector3(0.0, 0.195, 0.0)
 	var sa_ctx := S.SculptCtx.new(cat)
 	var sb_ctx := S.SculptCtx.new(cat)
 	var lat_rings := [
@@ -281,8 +282,8 @@ static func _build_spiral(cat: ValleyCatalog, sea_id: String) -> Dictionary:
 	var parts: Array = []
 	match sea_id:
 		"sea_whelk":
-			S.add_spiral_shell(bctx, Vector3(0.0, 0.14, 0.0), 3.3, 0.015, 0.22, 0.018, 0.145, 0.56, "roof_honey_thatch", "wood_cedar", Vector3(6.0, 18.0, 0.0), 36, 8)
-			S.add_ellipsoid(bctx, Vector3(0.14, 0.19, 0.14), Vector3(0.085, 0.115, 0.055), "wood_dark", Vector3(0, 42.0, 0), 5, 8)
+			S.add_spiral_shell(bctx, Vector3(0.0, 0.175, 0.0), 3.3, 0.015, 0.22, 0.018, 0.145, 0.56, "roof_honey_thatch", "wood_cedar", Vector3(6.0, 18.0, 0.0), 36, 8)
+			S.add_ellipsoid(bctx, Vector3(0.14, 0.225, 0.14), Vector3(0.085, 0.115, 0.055), "wood_dark", Vector3(0, 42.0, 0), 5, 8)
 			return {"body": bctx.commit_mesh(), "parts": parts, "anim_kind": "benthic"}
 		"sea_abalone":
 			var ay := 0.055
@@ -682,11 +683,11 @@ static func _build_jellyfish_or_eel(cat: ValleyCatalog, sea_id: String) -> Dicti
 
 static func _get_or_build_spec(sea_id: String, sdef: Dictionary, catalog: ValleyCatalog) -> Dictionary:
 	var cat := S.resolve_catalog(catalog)
-	var ckey := "%s|%d" % [sea_id, 1 if cat != null else 0]
+	var sid := sea_id.strip_edges().to_lower()
+	var ckey := "%s|%d" % [sid, 1 if cat != null else 0]
 	if _mesh_cache.has(ckey):
 		return _mesh_cache[ckey] as Dictionary
 
-	var sid := sea_id.strip_edges().to_lower()
 	var kind := String(sdef.get("mesh_kind", ""))
 	var built: Dictionary
 
@@ -721,11 +722,13 @@ static func _get_or_build_spec(sea_id: String, sdef: Dictionary, catalog: Valley
 	if sid == "sea_firefly_squid":
 		built["glow_color"] = Color("#7EE8F8")
 		built["glow_pos"] = Vector3(0.0, 0.14, 0.04)
+	if _mesh_cache.size() >= MAX_MESH_CACHE:
+		_mesh_cache.erase(_mesh_cache.keys()[0])
 	_mesh_cache[ckey] = built
 	return built
 
 
-static func build_sea_node(sea_id: String, sdef: Dictionary = {}, catalog: ValleyCatalog = null, cast_shadow: bool = true) -> Node3D:
+static func build_sea_node(sea_id: String, sdef: Dictionary = {}, catalog: ValleyCatalog = null, cast_shadow: bool = true, include_light: bool = true) -> Node3D:
 	## Instantiates a sculpted articulated 3D procedural sea creature bound to ValleyCatalog toon_palette.gdshader!
 	var cat := S.resolve_catalog(catalog)
 	var spec := _get_or_build_spec(sea_id, sdef, cat)
@@ -756,14 +759,14 @@ static func build_sea_node(sea_id: String, sdef: Dictionary = {}, catalog: Valle
 		rig.add_child(piv)
 		pivots_map[pname] = piv
 
-	if spec.has("glow_color"):
+	if spec.has("glow_color") and include_light and RenderingServer.get_current_rendering_method() != "gl_compatibility":
 		var ol := OmniLight3D.new()
 		ol.name = "BioGlowLight"
 		ol.light_color = spec["glow_color"] as Color
 		ol.light_energy = 0.52
 		ol.omni_range = 2.0
-		ol.position = spec["glow_pos"] as Vector3
-		rig.add_child(ol)
+		ol.position = (spec["glow_pos"] as Vector3) * sc
+		root.add_child(ol)
 		root.set_meta("glow_light", ol)
 
 	root.set_meta("critter_3d", true)
@@ -774,6 +777,11 @@ static func build_sea_node(sea_id: String, sdef: Dictionary = {}, catalog: Valle
 	root.set_meta("base_scale", sc)
 	root.set_meta("sea_pivots", pivots_map)
 	return root
+
+
+static func _piv(pivs: Dictionary, key: String) -> Node3D:
+	var n := pivs.get(key, null) as Node3D
+	return n if (n != null and is_instance_valid(n)) else null
 
 
 static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
@@ -794,10 +802,10 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 	match kind:
 		"crab":
 			# Playful alternating crab claw waving + cozy sideways scuttle leg shift!
-			var cl_l := pivs.get("LeftClawPivot", null) as Node3D
-			var cl_r := pivs.get("RightClawPivot", null) as Node3D
-			var la := pivs.get("LegsAPivot", null) as Node3D
-			var lb := pivs.get("LegsBPivot", null) as Node3D
+			var cl_l := _piv(pivs, "LeftClawPivot")
+			var cl_r := _piv(pivs, "RightClawPivot")
+			var la := _piv(pivs, "LegsAPivot")
+			var lb := _piv(pivs, "LegsBPivot")
 			var w_l := sin(u * 3.6)
 			var w_r := sin(u * 3.6 + 1.4)
 			if cl_l != null:
@@ -818,7 +826,7 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 
 		"bivalve":
 			# Rhythmic shell valve breathing (opens gracefully to reveal pearl / turquoise mantle, then gently closes!)
-			var tv := pivs.get("TopValvePivot", null) as Node3D
+			var tv := _piv(pivs, "TopValvePivot")
 			var breath := 0.5 + 0.5 * sin(u * 1.9)
 			var cid := String(node.get_meta("critter_id", ""))
 			if tv != null:
@@ -837,8 +845,8 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 
 		"jellyfish":
 			# Volume-preserving translucent saucer bell pulsation + buoyant float + trailing oral arms!
-			var bell := pivs.get("BellPivot", null) as Node3D
-			var tent := pivs.get("TentaclesPivot", null) as Node3D
+			var bell := _piv(pivs, "BellPivot")
+			var tent := _piv(pivs, "TentaclesPivot")
 			var pulse := sin(u * 2.6)
 			var float_y := (0.04 + sin(u * 2.6 - 0.85) * 0.065) * base_sc
 			rig.position.y = float_y
@@ -853,9 +861,9 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 
 		"octopus":
 			# Expressive breathing mantle head + counter-undulating curled tentacles!
-			var hp := pivs.get("HeadPivot", null) as Node3D
-			var ta := pivs.get("TentaclesAPivot", null) as Node3D
-			var tb := pivs.get("TentaclesBPivot", null) as Node3D
+			var hp := _piv(pivs, "HeadPivot")
+			var ta := _piv(pivs, "TentaclesAPivot")
+			var tb := _piv(pivs, "TentaclesBPivot")
 			var br := sin(u * 2.8)
 			if hp != null:
 				hp.scale = Vector3(1.0 + br * 0.06, 1.0 - br * 0.05, 1.0 + br * 0.06)
@@ -867,9 +875,9 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 
 		"dumbo":
 			# Adorable flapping dumbo/vampire ear-fins + billowing cloak skirt + gentle hover!
-			var fl := pivs.get("LeftFinPivot", null) as Node3D
-			var fr := pivs.get("RightFinPivot", null) as Node3D
-			var sk := pivs.get("SkirtPivot", null) as Node3D
+			var fl := _piv(pivs, "LeftFinPivot")
+			var fr := _piv(pivs, "RightFinPivot")
+			var sk := _piv(pivs, "SkirtPivot")
 			var flap := sin(u * 5.2) * 0.44
 			if fl != null: fl.rotation.z = flap
 			if fr != null: fr.rotation.z = -flap
@@ -882,8 +890,8 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 
 		"firefly_squid":
 			# Hovering bioluminescent squid with fluttering diamond fins, trailing tentacles & pulsing glow!
-			var fp := pivs.get("FinPivot", null) as Node3D
-			var tp := pivs.get("TentaclesPivot", null) as Node3D
+			var fp := _piv(pivs, "FinPivot")
+			var tp := _piv(pivs, "TentaclesPivot")
 			rig.position.y = (0.04 + sin(u * 3.0) * 0.045) * base_sc
 			rig.rotation = Vector3(sin(u * 2.2) * 0.10, sin(u * 1.1) * 0.14, cos(u * 2.0) * 0.06)
 			if fp != null:
@@ -891,12 +899,12 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 			if tp != null:
 				tp.rotation = Vector3(sin(u * 3.0 - 1.1) * 0.16, 0.0, cos(u * 3.0 - 0.8) * 0.14)
 			var gl := node.get_meta("glow_light", null) as OmniLight3D if node.has_meta("glow_light") else null
-			if gl != null:
+			if gl != null and is_instance_valid(gl) and gl.visible:
 				gl.light_energy = 0.55 + 0.75 * (0.5 + 0.5 * sin(u * 3.4))
 
 		"nautilus":
 			# Buoyant bobbing planispiral shell + probing coral tentacles!
-			var tp := pivs.get("TentaclesPivot", null) as Node3D
+			var tp := _piv(pivs, "TentaclesPivot")
 			rig.position.y = (0.02 + sin(u * 2.0) * 0.028) * base_sc
 			rig.rotation.x = sin(u * 2.0 - 0.6) * 0.10
 			if tp != null:
@@ -904,11 +912,11 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 
 		"shrimp", "mantis_shrimp":
 			# Sweeping golden/translucent whiskers (or snappy mantis clubs!), fanning tail & fluttering swimmerets!
-			var tail := pivs.get("TailPivot", null) as Node3D
-			var al := pivs.get("LeftAntPivot", null) as Node3D
-			var ar := pivs.get("RightAntPivot", null) as Node3D
-			var la := pivs.get("LegsAPivot", null) as Node3D
-			var lb := pivs.get("LegsBPivot", null) as Node3D
+			var tail := _piv(pivs, "TailPivot")
+			var al := _piv(pivs, "LeftAntPivot")
+			var ar := _piv(pivs, "RightAntPivot")
+			var la := _piv(pivs, "LegsAPivot")
+			var lb := _piv(pivs, "LegsBPivot")
 			if tail != null:
 				tail.rotation.x = sin(u * 4.4) * 0.22
 			if kind == "mantis_shrimp":
@@ -925,10 +933,10 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 			rig.position.y = (0.01 + absf(sin(u * 2.2)) * 0.015) * base_sc
 
 		"isopod":
-			var la := pivs.get("LegsAPivot", null) as Node3D
-			var lb := pivs.get("LegsBPivot", null) as Node3D
-			var al := pivs.get("LeftAntPivot", null) as Node3D
-			var ar := pivs.get("RightAntPivot", null) as Node3D
+			var la := _piv(pivs, "LegsAPivot")
+			var lb := _piv(pivs, "LegsBPivot")
+			var al := _piv(pivs, "LeftAntPivot")
+			var ar := _piv(pivs, "RightAntPivot")
 			var shuf := sin(u * 6.8)
 			if la != null: la.rotation.x = shuf * 0.18
 			if lb != null: lb.rotation.x = -shuf * 0.18
@@ -937,14 +945,14 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 			rig.rotation.z = sin(u * 3.4) * 0.05
 
 		"horseshoe":
-			var tail := pivs.get("TailPivot", null) as Node3D
+			var tail := _piv(pivs, "TailPivot")
 			if tail != null:
 				tail.rotation = Vector3(sin(u * 2.2) * 0.10, sin(u * 2.8) * 0.20, 0.0)
 			rig.rotation.z = sin(u * 2.0) * 0.045
 
 		"garden_eel":
 			# Iconic graceful swaying spotted garden eel + periodic shy peek-a-boo dip into sand!
-			var np := pivs.get("NeckPivot", null) as Node3D
+			var np := _piv(pivs, "NeckPivot")
 			if np != null:
 				var bp := np.get_meta("base_pos", Vector3(0.0, 0.06, 0.0)) as Vector3
 				np.rotation = Vector3(sin(u * 1.9) * 0.14, sin(u * 1.15) * 0.34, cos(u * 1.6) * 0.16)
@@ -953,8 +961,8 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 				np.position.y = bp.y - dip * 0.22
 
 		"anemone":
-			var oc := pivs.get("OuterCrownPivot", null) as Node3D
-			var ic := pivs.get("InnerCrownPivot", null) as Node3D
+			var oc := _piv(pivs, "OuterCrownPivot")
+			var ic := _piv(pivs, "InnerCrownPivot")
 			var br := sin(u * 2.2)
 			if oc != null:
 				oc.rotation = Vector3(sin(u * 1.8) * 0.10, sin(u * 0.9) * 0.12, cos(u * 1.6) * 0.10)
@@ -964,13 +972,13 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 				ic.scale = Vector3(1.0 - br * 0.05, 1.0 + br * 0.09, 1.0 - br * 0.05)
 
 		"kelp":
-			var fp := pivs.get("FrondPivot", null) as Node3D
+			var fp := _piv(pivs, "FrondPivot")
 			if fp != null:
 				fp.rotation = Vector3(sin(u * 1.7) * 0.14, sin(u * 0.8) * 0.12, cos(u * 1.45) * 0.18)
 
 		"urchin":
-			var sa := pivs.get("SpinesAPivot", null) as Node3D
-			var sb := pivs.get("SpinesBPivot", null) as Node3D
+			var sa := _piv(pivs, "SpinesAPivot")
+			var sb := _piv(pivs, "SpinesBPivot")
 			if sa != null: sa.rotation = Vector3(sin(u * 2.4) * 0.06, sin(u * 1.2) * 0.08, cos(u * 2.1) * 0.06)
 			if sb != null: sb.rotation = Vector3(-sin(u * 2.4 + 0.6) * 0.06, -sin(u * 1.2) * 0.08, -cos(u * 2.1 + 0.6) * 0.06)
 			rig.scale = Vector3.ONE * base_sc * (1.0 + sin(u * 2.2) * 0.03)

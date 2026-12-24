@@ -26,8 +26,18 @@ static func _world_scale_for(species_id: String) -> float:
 			return 0.52
 		"bug_darner_dragonfly", "bug_red_dragonfly", "bug_tiger_butterfly", "bug_peacock_butterfly", "bug_emperor_butterfly", "bug_monarch_butterfly", "bug_paper_kite", "bug_mantis", "bug_orchid_mantis", "bug_citrus_longhorned":
 			return 0.44
-		"bug_common_butterfly", "bug_yellow_butterfly", "bug_brown_cicada", "bug_evening_cicada", "bug_jewel_beetle", "bug_cricket", "bug_bell_cricket":
+		"bug_sea_breeze_swallowtail":
+			return 0.48
+		"bug_reed_katydid", "bug_palm_weevil":
+			return 0.42
+		"bug_coral_tiger_beetle", "bug_dune_cicada":
+			return 0.40
+		"bug_common_butterfly", "bug_yellow_butterfly", "bug_brown_cicada", "bug_evening_cicada", "bug_jewel_beetle", "bug_cricket", "bug_bell_cricket", "bug_lake_damselfly":
 			return 0.38
+		"bug_lotus_skipper":
+			return 0.36
+		"bug_mist_firefly":
+			return 0.34
 		"bug_honeybee", "bug_wasp", "bug_ladybug", "bug_firefly", "bug_snail", "bug_pill_bug":
 			return 0.32
 		"ambient_songbird_robin", "ambient_songbird_bluebird", "ambient_songbird_sparrow", "ambient_songbird_owl":
@@ -51,7 +61,9 @@ static func _mirror_poly_x(poly: Array) -> Array:
 static func _build_butterfly_or_moth_spec(bug_id: String, cat: ValleyCatalog) -> Dictionary:
 	var is_moth := (bug_id == "bug_atlas_moth")
 	var is_birdwing := (bug_id == "bug_queen_alexandra")
-	var is_swallow := (bug_id in ["bug_tiger_butterfly", "bug_peacock_butterfly"])
+	var is_sea_swallow := (bug_id == "bug_sea_breeze_swallowtail")
+	var is_swallow := (bug_id in ["bug_tiger_butterfly", "bug_peacock_butterfly", "bug_sea_breeze_swallowtail"])
+	var is_skipper := (bug_id == "bug_lotus_skipper")
 	var is_emperor := (bug_id == "bug_emperor_butterfly")
 	var is_monarch := (bug_id == "bug_monarch_butterfly")
 	var is_paper := (bug_id == "bug_paper_kite")
@@ -61,7 +73,7 @@ static func _build_butterfly_or_moth_spec(bug_id: String, cat: ValleyCatalog) ->
 	var wing_r := "fabric_cream"
 	var mark_r := "outline"
 	var accent_r := "fabric_ochre"
-	var body_r := "wood_dark" if is_moth else "outline"
+	var body_r := "wood_dark" if is_moth else ("wood_oak" if is_skipper else ("fabric_navy" if is_sea_swallow else "outline"))
 	if is_common:
 		wing_r = "fabric_cream"; mark_r = "iron_dark"; accent_r = "iron_dark"
 	elif is_yellow:
@@ -70,6 +82,10 @@ static func _build_butterfly_or_moth_spec(bug_id: String, cat: ValleyCatalog) ->
 		wing_r = "fabric_ochre"; mark_r = "outline"; accent_r = "sky_water"
 	elif bug_id == "bug_peacock_butterfly":
 		wing_r = "foliage_pine"; mark_r = "fabric_teal"; accent_r = "wall_blush"
+	elif is_sea_swallow:
+		wing_r = "sky_water"; mark_r = "fabric_navy"; accent_r = "fabric_teal"
+	elif is_skipper:
+		wing_r = "wall_blush"; mark_r = "wood_cedar"; accent_r = "fabric_ochre"
 	elif is_emperor:
 		wing_r = "fabric_navy"; mark_r = "sky_water"; accent_r = "outline"
 	elif is_monarch:
@@ -89,7 +105,7 @@ static func _build_butterfly_or_moth_spec(bug_id: String, cat: ValleyCatalog) ->
 
 	# 1. Sculpted 3D Body (slender thorax/abdomen + head + eyes + gracefully curved antennae!)
 	var bctx := S.SculptCtx.new(cat)
-	var br := 0.105 if is_moth else 0.068
+	var br := 0.105 if is_moth else (0.088 if is_skipper else 0.068)
 	S.add_tube_path(bctx, [
 		Vector3(0.0, 0.24, -0.34),
 		Vector3(0.0, 0.26, -0.14),
@@ -99,17 +115,21 @@ static func _build_butterfly_or_moth_spec(bug_id: String, cat: ValleyCatalog) ->
 	if is_moth:
 		# Plush cream furry moth collar
 		S.add_ellipsoid(bctx, Vector3(0.0, 0.30, 0.14), Vector3(0.11, 0.09, 0.09), "fabric_cream", Vector3.ZERO, 6, 10)
-	S.add_eye(bctx, Vector3(0.055, 0.31, 0.27), 0.032, Vector3(0.5, 0.2, 0.8), "fabric_cream", "outline", false)
-	S.add_eye(bctx, Vector3(-0.055, 0.31, 0.27), 0.032, Vector3(-0.5, 0.2, 0.8), "fabric_cream", "outline", false)
-	# Sweeping curved antennae (feathered golden antennae on Atlas Moth!)
+	elif is_skipper:
+		# Fuzzy golden-blush lotus skipper thorax tuft
+		S.add_ellipsoid(bctx, Vector3(0.0, 0.30, 0.12), Vector3(0.10, 0.085, 0.095), "fabric_ochre", Vector3.ZERO, 6, 10)
+	var eye_x := 0.072 if is_skipper else 0.055
+	S.add_eye(bctx, Vector3(eye_x, 0.31, 0.27), 0.034 if is_skipper else 0.032, Vector3(0.5, 0.2, 0.8), "fabric_cream", "outline", false)
+	S.add_eye(bctx, Vector3(-eye_x, 0.31, 0.27), 0.034 if is_skipper else 0.032, Vector3(-0.5, 0.2, 0.8), "fabric_cream", "outline", false)
+	# Sweeping curved antennae (feathered golden antennae on Atlas Moth, hooked tips on Lotus Skipper!)
 	for side in [-1.0, 1.0]:
 		var ar0 := 0.030 if is_moth else 0.014
-		var ar1 := 0.018 if is_moth else 0.010
+		var ar1 := 0.018 if is_moth else (0.015 if is_skipper else 0.010)
 		S.add_tube_path(bctx, [
 			Vector3(side * 0.035, 0.31, 0.26),
 			Vector3(side * 0.12, 0.40, 0.38),
-			Vector3(side * 0.20, 0.44, 0.48),
-		], [ar0, ar0 * 0.85, ar1], "fabric_ochre" if is_moth else body_r, 5, 2)
+			Vector3(side * (0.24 if is_skipper else 0.20), 0.44, 0.46 if is_skipper else 0.48),
+		], [ar0, ar0 * 0.85, ar1], "fabric_ochre" if (is_moth or is_skipper) else body_r, 5, 2)
 
 	# 2. Sculpted Left & Right Wing Meshes (in local space with hinge at x=0!)
 	var fw_l: Array = []
@@ -133,6 +153,16 @@ static func _build_butterfly_or_moth_spec(bug_id: String, cat: ValleyCatalog) ->
 		hw_l = [
 			Vector2(0.02, -0.02), Vector2(0.50, -0.04), Vector2(0.46, -0.34),
 			Vector2(0.18, -0.42), Vector2(0.02, -0.18),
+		]
+	elif is_skipper:
+		# Compact dart-shaped triangular skipper forewing + snug rounded lotus-petal hindwing!
+		fw_l = [
+			Vector2(0.02, 0.14), Vector2(0.28, 0.38), Vector2(0.60, 0.34),
+			Vector2(0.48, 0.04), Vector2(0.02, -0.02),
+		]
+		hw_l = [
+			Vector2(0.02, -0.02), Vector2(0.42, -0.06), Vector2(0.38, -0.28),
+			Vector2(0.16, -0.36), Vector2(0.02, -0.18),
 		]
 	elif is_swallow:
 		# Authentic Swallowtail with graceful hindwing tail streamer!
@@ -188,6 +218,20 @@ static func _build_butterfly_or_moth_spec(bug_id: String, cat: ValleyCatalog) ->
 			mk.call([Vector2(0.16, 0.26), Vector2(0.54, 0.30), Vector2(0.48, 0.08), Vector2(0.16, 0.04)], mark_r, true)
 			mk.call([Vector2(0.14, -0.12), Vector2(0.40, -0.12), Vector2(0.34, -0.30), Vector2(0.14, -0.26)], mark_r, false)
 			mk.call([Vector2(0.26, -0.24), Vector2(0.36, -0.24), Vector2(0.34, -0.34), Vector2(0.24, -0.32)], accent_r, false)
+		elif is_sea_swallow:
+			# Sea Breeze Swallowtail: coastal navy border + sea-teal shimmer sash + warm coral-gold tail ocellus!
+			mk.call([Vector2(0.50, 0.38), Vector2(0.68, 0.34), Vector2(0.58, 0.04), Vector2(0.46, 0.08)], mark_r, true)
+			mk.call([Vector2(0.14, 0.24), Vector2(0.44, 0.30), Vector2(0.40, 0.12), Vector2(0.14, 0.08)], accent_r, true)
+			mk.call([Vector2(0.12, -0.08), Vector2(0.42, -0.10), Vector2(0.36, -0.28), Vector2(0.12, -0.24)], accent_r, false)
+			mk.call([Vector2(0.24, -0.24), Vector2(0.36, -0.24), Vector2(0.34, -0.34), Vector2(0.22, -0.32)], "fabric_coral", false)
+			mk.call([Vector2(0.54, 0.28), Vector2(0.62, 0.26), Vector2(0.60, 0.18), Vector2(0.52, 0.20)], "wall_butter", true)
+		elif is_skipper:
+			# Lotus Skipper: rich cedar outer rim + honey-ochre chevron + crisp lotus-cream pearl spots!
+			mk.call([Vector2(0.38, 0.34), Vector2(0.58, 0.32), Vector2(0.46, 0.06), Vector2(0.34, 0.10)], mark_r, true)
+			mk.call([Vector2(0.14, 0.22), Vector2(0.34, 0.26), Vector2(0.30, 0.10), Vector2(0.14, 0.08)], accent_r, true)
+			mk.call([Vector2(0.28, 0.24), Vector2(0.38, 0.24), Vector2(0.36, 0.16), Vector2(0.26, 0.16)], "fabric_cream", true)
+			mk.call([Vector2(0.12, -0.10), Vector2(0.36, -0.12), Vector2(0.30, -0.28), Vector2(0.12, -0.26)], accent_r, false)
+			mk.call([Vector2(0.20, -0.18), Vector2(0.30, -0.18), Vector2(0.28, -0.26), Vector2(0.18, -0.24)], "fabric_cream", false)
 		elif is_emperor:
 			mk.call([Vector2(0.10, 0.24), Vector2(0.46, 0.32), Vector2(0.44, 0.06), Vector2(0.10, 0.02)], mark_r, true)
 			mk.call([Vector2(0.52, 0.36), Vector2(0.68, 0.34), Vector2(0.60, 0.02), Vector2(0.48, 0.04)], accent_r, true)
@@ -220,7 +264,7 @@ static func _build_butterfly_or_moth_spec(bug_id: String, cat: ValleyCatalog) ->
 		"wing_r": build_wing.call(-1.0),
 		"wing_l_pos": Vector3(0.04, 0.29, 0.06),
 		"wing_r_pos": Vector3(-0.04, 0.29, 0.06),
-		"default_wing_deg": 40.0,
+		"default_wing_deg": 48.0 if is_skipper else 40.0,
 		"default_pitch_deg": -16.0,
 		"kind": "butterfly",
 		"scale": _world_scale_for(bug_id),
@@ -228,61 +272,75 @@ static func _build_butterfly_or_moth_spec(bug_id: String, cat: ValleyCatalog) ->
 
 
 static func _build_dragonfly_spec(bug_id: String, cat: ValleyCatalog) -> Dictionary:
+	var is_damselfly := (bug_id == "bug_lake_damselfly")
 	var is_banded := (bug_id == "bug_banded_dragonfly")
 	var is_red := (bug_id == "bug_red_dragonfly")
 	var is_darner := (bug_id == "bug_darner_dragonfly")
 
-	var thor_r := "outline" if is_banded else ("roof_berry_red" if is_red else ("roof_moss_green" if is_darner else "fabric_teal"))
-	var tail_r := "outline" if is_banded else ("roof_berry_red" if is_red else ("sky_water" if is_darner else "sky_water"))
-	var stripe_r := "fabric_ochre" if is_banded else ("fabric_coral" if is_red else "fabric_navy")
-	var eye_r := "foliage_meadow" if is_banded else ("fabric_coral" if is_red else "fabric_teal")
+	var thor_r := "fabric_teal" if is_damselfly else ("outline" if is_banded else ("roof_berry_red" if is_red else ("roof_moss_green" if is_darner else "fabric_teal")))
+	var tail_r := "sky_water" if is_damselfly else ("outline" if is_banded else ("roof_berry_red" if is_red else "sky_water"))
+	var stripe_r := "fabric_navy" if is_damselfly else ("fabric_ochre" if is_banded else ("fabric_coral" if is_red else "fabric_navy"))
+	var eye_r := "sky_water" if is_damselfly else ("foliage_meadow" if is_banded else ("fabric_coral" if is_red else "fabric_teal"))
 
 	var bctx := S.SculptCtx.new(cat)
-	# Long sleek tapered segmented abdomen stretching cleanly along -Z!
+	# Long sleek tapered segmented abdomen stretching cleanly along -Z (extra needle-thin on Lake Damselfly)!
+	var tail_rads: Array = [0.028, 0.034, 0.040, 0.052] if is_damselfly else [0.048, 0.060, 0.068, 0.080]
 	S.add_tube_path(bctx, [
-		Vector3(0.0, 0.27, -0.78),
-		Vector3(0.0, 0.28, -0.46),
+		Vector3(0.0, 0.27, -0.82 if is_damselfly else -0.78),
+		Vector3(0.0, 0.28, -0.48 if is_damselfly else -0.46),
 		Vector3(0.0, 0.29, -0.16),
 		Vector3(0.0, 0.30, 0.06),
-	], [0.048, 0.060, 0.068, 0.080], tail_r, 8, 3, true, true, Vector2.ONE, "palette", stripe_r, 1)
+	], tail_rads, tail_r, 8, 3, true, true, Vector2.ONE, "palette", stripe_r, 1)
 	# Compact muscular thorax + tiny tucked legs
-	S.add_ellipsoid(bctx, Vector3(0.0, 0.31, 0.16), Vector3(0.11, 0.11, 0.14), thor_r, Vector3.ZERO, 7, 10)
+	var thor_sz := Vector3(0.082, 0.086, 0.115) if is_damselfly else Vector3(0.11, 0.11, 0.14)
+	S.add_ellipsoid(bctx, Vector3(0.0, 0.31, 0.16), thor_sz, thor_r, Vector3.ZERO, 7, 10)
 	if is_banded:
 		S.add_spot_dome(bctx, Vector3(0.0, 0.41, 0.16), Vector3.UP, 0.065, 0.025, "fabric_ochre")
+	elif is_damselfly:
+		S.add_spot_dome(bctx, Vector3(0.0, 0.39, 0.16), Vector3.UP, 0.048, 0.020, "wall_sky")
 	for side in [-1.0, 1.0]:
 		for lz in [0.10, 0.18, 0.24]:
 			S.add_tube_path(bctx, [
-				Vector3(side * 0.06, 0.23, lz),
-				Vector3(side * 0.11, 0.14, lz + 0.05),
-				Vector3(side * 0.08, 0.10, lz + 0.12),
-			], [0.015, 0.012, 0.008], "outline", 5)
-	# Iconic giant twin compound eyes wrapping the head!
-	S.add_ellipsoid(bctx, Vector3(0.065, 0.33, 0.33), Vector3(0.078, 0.086, 0.082), eye_r, Vector3.ZERO, 7, 10)
-	S.add_ellipsoid(bctx, Vector3(-0.065, 0.33, 0.33), Vector3(0.078, 0.086, 0.082), eye_r, Vector3.ZERO, 7, 10)
-	S.add_spot_dome(bctx, Vector3(0.095, 0.37, 0.37), Vector3(0.4, 0.5, 0.7), 0.024, 0.012, "fabric_cream")
-	S.add_spot_dome(bctx, Vector3(-0.095, 0.37, 0.37), Vector3(-0.4, 0.5, 0.7), 0.024, 0.012, "fabric_cream")
+				Vector3(side * (0.045 if is_damselfly else 0.06), 0.23, lz),
+				Vector3(side * 0.10, 0.14, lz + 0.05),
+				Vector3(side * 0.075, 0.10, lz + 0.12),
+			], [0.012 if is_damselfly else 0.015, 0.010 if is_damselfly else 0.012, 0.007 if is_damselfly else 0.008], "fabric_navy" if is_damselfly else "outline", 5)
+	# Iconic giant twin compound eyes (widely spaced hammer-head eyes on Lake Damselfly!)
+	if is_damselfly:
+		S.add_ellipsoid(bctx, Vector3(0.0, 0.32, 0.30), Vector3(0.085, 0.048, 0.048), "fabric_teal", Vector3.ZERO, 6, 8)
+		S.add_ellipsoid(bctx, Vector3(0.090, 0.33, 0.31), Vector3(0.055, 0.060, 0.056), eye_r, Vector3.ZERO, 7, 10)
+		S.add_ellipsoid(bctx, Vector3(-0.090, 0.33, 0.31), Vector3(0.055, 0.060, 0.056), eye_r, Vector3.ZERO, 7, 10)
+		S.add_spot_dome(bctx, Vector3(0.112, 0.36, 0.34), Vector3(0.4, 0.5, 0.7), 0.020, 0.010, "fabric_cream")
+		S.add_spot_dome(bctx, Vector3(-0.112, 0.36, 0.34), Vector3(-0.4, 0.5, 0.7), 0.020, 0.010, "fabric_cream")
+	else:
+		S.add_ellipsoid(bctx, Vector3(0.065, 0.33, 0.33), Vector3(0.078, 0.086, 0.082), eye_r, Vector3.ZERO, 7, 10)
+		S.add_ellipsoid(bctx, Vector3(-0.065, 0.33, 0.33), Vector3(0.078, 0.086, 0.082), eye_r, Vector3.ZERO, 7, 10)
+		S.add_spot_dome(bctx, Vector3(0.095, 0.37, 0.37), Vector3(0.4, 0.5, 0.7), 0.024, 0.012, "fabric_cream")
+		S.add_spot_dome(bctx, Vector3(-0.095, 0.37, 0.37), Vector3(-0.4, 0.5, 0.7), 0.024, 0.012, "fabric_cream")
 
-	# Sculpted translucent twin dragonfly wings (fore + hind) on Left & Right pivots!
+	# Sculpted translucent twin wings (graceful narrow paddle wings on Lake Damselfly!)
 	var build_df_wing := func(sign_x: float) -> ArrayMesh:
 		var wctx := S.SculptCtx.new(cat)
-		var fw := [Vector2(0.02, 0.08), Vector2(0.44, 0.16), Vector2(0.84, 0.12), Vector2(0.76, 0.01), Vector2(0.02, 0.00)]
-		var hw := [Vector2(0.02, -0.02), Vector2(0.40, -0.04), Vector2(0.72, -0.14), Vector2(0.56, -0.22), Vector2(0.02, -0.10)]
+		var fw: Array = [Vector2(0.02, 0.06), Vector2(0.34, 0.12), Vector2(0.72, 0.09), Vector2(0.68, 0.00), Vector2(0.02, 0.01)] if is_damselfly else [Vector2(0.02, 0.08), Vector2(0.44, 0.16), Vector2(0.84, 0.12), Vector2(0.76, 0.01), Vector2(0.02, 0.00)]
+		var hw: Array = [Vector2(0.02, -0.02), Vector2(0.32, -0.04), Vector2(0.64, -0.10), Vector2(0.56, -0.17), Vector2(0.02, -0.06)] if is_damselfly else [Vector2(0.02, -0.02), Vector2(0.40, -0.04), Vector2(0.72, -0.14), Vector2(0.56, -0.22), Vector2(0.02, -0.10)]
 		if sign_x < 0.0:
 			fw = _mirror_poly_x(fw)
 			hw = _mirror_poly_x(hw)
-		S.add_wing_plate(wctx, fw, 0.020, "sky_water", Transform3D(Basis.IDENTITY, Vector3(0, 0.014, 0.04)), 0.008, "palette", 1)
-		S.add_wing_plate(wctx, hw, 0.020, "sky_water", Transform3D(Basis.IDENTITY, Vector3(0, -0.006, -0.04)), 0.008, "palette", 1)
+		var wing_ramp := "wall_sky" if is_damselfly else "sky_water"
+		S.add_wing_plate(wctx, fw, 0.018 if is_damselfly else 0.020, wing_ramp, Transform3D(Basis.IDENTITY, Vector3(0, 0.014, 0.04)), 0.008, "palette", 1)
+		S.add_wing_plate(wctx, hw, 0.018 if is_damselfly else 0.020, wing_ramp, Transform3D(Basis.IDENTITY, Vector3(0, -0.006, -0.04)), 0.008, "palette", 1)
 		# Crisp leading-edge vein rib
-		S.add_tube_path(wctx, [Vector3(sign_x * 0.02, 0.018, 0.10), Vector3(sign_x * 0.76, 0.018, 0.15)], [0.010, 0.007], "roof_slate_blue", 4)
+		S.add_tube_path(wctx, [Vector3(sign_x * 0.02, 0.018, 0.08 if is_damselfly else 0.10), Vector3(sign_x * (0.68 if is_damselfly else 0.76), 0.018, 0.11 if is_damselfly else 0.15)], [0.009, 0.006], "fabric_teal" if is_damselfly else "roof_slate_blue", 4)
 		return wctx.commit_mesh()
 
 	return {
 		"body": bctx.commit_mesh(),
 		"wing_l": build_df_wing.call(1.0),
 		"wing_r": build_df_wing.call(-1.0),
-		"wing_l_pos": Vector3(0.07, 0.38, 0.16),
-		"wing_r_pos": Vector3(-0.07, 0.38, 0.16),
-		"default_wing_deg": 10.0,
+		"wing_l_pos": Vector3(0.055 if is_damselfly else 0.07, 0.37 if is_damselfly else 0.38, 0.16),
+		"wing_r_pos": Vector3(-0.055 if is_damselfly else -0.07, 0.37 if is_damselfly else 0.38, 0.16),
+		"default_wing_deg": 28.0 if is_damselfly else 10.0,
+		"default_wing_yaw_deg": -14.0 if is_damselfly else 0.0,
 		"kind": "dragonfly",
 		"scale": _world_scale_for(bug_id),
 	}
@@ -345,27 +403,37 @@ static func _build_bee_or_wasp_spec(bug_id: String, cat: ValleyCatalog) -> Dicti
 	}
 
 
-static func _build_firefly_spec(cat: ValleyCatalog) -> Dictionary:
+static func _build_firefly_spec(bug_id: String, cat: ValleyCatalog) -> Dictionary:
+	var is_mist := (bug_id == "bug_mist_firefly")
 	var bctx := S.SculptCtx.new(cat)
-	# Luminous glowing golden-chartreuse lantern abdomen (-Z) in emissive glass slot!
-	S.add_ellipsoid(bctx, Vector3(0.0, 0.25, -0.24), Vector3(0.115, 0.095, 0.165), "window_night", Vector3.ZERO, 7, 10, 1.0, "glass")
-	# Dark plum mid-body + coral-rose pronotum collar + cute head & antennae
-	S.add_ellipsoid(bctx, Vector3(0.0, 0.27, 0.02), Vector3(0.11, 0.09, 0.16), "iron_dark", Vector3.ZERO, 6, 10)
-	S.add_dome(bctx, Vector3(0.0, 0.26, 0.19), Vector3(0.115, 0.095, 0.105), "fabric_coral", Vector3(8.0, 0.0, 0.0), 5, 10)
-	S.add_ellipsoid(bctx, Vector3(0.0, 0.27, 0.30), Vector3(0.075, 0.072, 0.072), "outline", Vector3.ZERO, 5, 8)
+	# Luminous glowing lantern abdomen (-Z) in emissive glass slot (warm soft lantern tip on Mist Firefly, zero pure black)!
+	var lantern_sz := Vector3(0.125, 0.105, 0.175) if is_mist else Vector3(0.115, 0.095, 0.165)
+	S.add_ellipsoid(bctx, Vector3(0.0, 0.25, -0.25 if is_mist else -0.24), lantern_sz, "window_night", Vector3.ZERO, 7, 10, 1.0, "glass")
+	if is_mist:
+		# Warm golden lantern collar band separating misty lake thorax & glowing lantern tip
+		S.add_ellipsoid(bctx, Vector3(0.0, 0.26, -0.10), Vector3(0.108, 0.092, 0.055), "fabric_ochre", Vector3.ZERO, 6, 10)
+	# Mid-body + pronotum collar + cute head & antennae
+	var mid_r := "stone_slate" if is_mist else "iron_dark"
+	var collar_r := "fabric_teal" if is_mist else "fabric_coral"
+	var head_r := "stone_slate" if is_mist else "outline"
+	S.add_ellipsoid(bctx, Vector3(0.0, 0.27, 0.03 if is_mist else 0.02), Vector3(0.11, 0.09, 0.15 if is_mist else 0.16), mid_r, Vector3.ZERO, 6, 10)
+	S.add_dome(bctx, Vector3(0.0, 0.26, 0.19), Vector3(0.118 if is_mist else 0.115, 0.098 if is_mist else 0.095, 0.108 if is_mist else 0.105), collar_r, Vector3(8.0, 0.0, 0.0), 5, 10)
+	if is_mist:
+		S.add_spot_dome(bctx, Vector3(0.0, 0.35, 0.20), Vector3.UP, 0.052, 0.018, "wall_sky")
+	S.add_ellipsoid(bctx, Vector3(0.0, 0.27, 0.30), Vector3(0.075, 0.072, 0.072), head_r, Vector3.ZERO, 5, 8)
 	S.add_eye(bctx, Vector3(0.055, 0.29, 0.34), 0.028, Vector3(0.4, 0.2, 0.8), "fabric_cream", "outline", false)
 	S.add_eye(bctx, Vector3(-0.055, 0.29, 0.34), 0.028, Vector3(-0.4, 0.2, 0.8), "fabric_cream", "outline", false)
 	for side in [-1.0, 1.0]:
-		S.add_tube_path(bctx, [Vector3(side * 0.03, 0.30, 0.34), Vector3(side * 0.11, 0.38, 0.46)], [0.014, 0.008], "outline", 5)
+		S.add_tube_path(bctx, [Vector3(side * 0.03, 0.30, 0.34), Vector3(side * 0.11, 0.38, 0.46)], [0.014, 0.008], "fabric_ochre" if is_mist else "outline", 5)
 
 	var build_fw := func(sign_x: float) -> ArrayMesh:
 		var wctx := S.SculptCtx.new(cat)
-		var ely := [Vector2(0.02, 0.06), Vector2(0.36, -0.02), Vector2(0.42, -0.26), Vector2(0.16, -0.32), Vector2(0.02, -0.10)]
-		var und := [Vector2(0.02, 0.02), Vector2(0.48, 0.10), Vector2(0.42, -0.14), Vector2(0.02, -0.08)]
+		var ely: Array = [Vector2(0.02, 0.06), Vector2(0.40 if is_mist else 0.36, -0.02), Vector2(0.44 if is_mist else 0.42, -0.28 if is_mist else -0.26), Vector2(0.16, -0.32), Vector2(0.02, -0.10)]
+		var und: Array = [Vector2(0.02, 0.02), Vector2(0.52 if is_mist else 0.48, 0.12 if is_mist else 0.10), Vector2(0.46 if is_mist else 0.42, -0.14), Vector2(0.02, -0.08)]
 		if sign_x < 0.0:
 			ely = _mirror_poly_x(ely)
 			und = _mirror_poly_x(und)
-		S.add_wing_plate(wctx, ely, 0.018, "iron_dark", Transform3D(Basis.IDENTITY, Vector3(0, 0.02, 0)), 0.01)
+		S.add_wing_plate(wctx, ely, 0.018, "stone_slate" if is_mist else "iron_dark", Transform3D(Basis.IDENTITY, Vector3(0, 0.02, 0)), 0.01)
 		S.add_wing_plate(wctx, und, 0.012, "wall_sky", Transform3D(Basis.IDENTITY, Vector3(0, -0.01, 0)), 0.005)
 		return wctx.commit_mesh()
 
@@ -375,25 +443,29 @@ static func _build_firefly_spec(cat: ValleyCatalog) -> Dictionary:
 		"wing_r": build_fw.call(-1.0),
 		"wing_l_pos": Vector3(0.07, 0.34, 0.10),
 		"wing_r_pos": Vector3(-0.07, 0.34, 0.10),
-		"default_wing_deg": 22.0,
+		"default_wing_deg": 24.0 if is_mist else 22.0,
 		"kind": "firefly",
-		"glow_color": Color("#E8FF7A"),
-		"glow_pos": Vector3(0.0, 0.25, -0.26),
-		"scale": _world_scale_for("bug_firefly"),
+		"glow_color": Color("#FFD884") if is_mist else Color("#E8FF7A"),
+		"glow_pos": Vector3(0.0, 0.25, -0.27 if is_mist else -0.26),
+		"scale": _world_scale_for(bug_id),
 	}
 
 
 static func _build_cicada_spec(bug_id: String, cat: ValleyCatalog) -> Dictionary:
 	var is_evening := (bug_id == "bug_evening_cicada")
-	var thor_r := "foliage_pine" if is_evening else "wood_oak"
-	var body_r := "wood_cedar" if is_evening else "wood_dark"
-	var wing_r := "wall_sky" if is_evening else "stone_warm"
-	var eye_r := "fabric_ochre" if is_evening else "roof_berry_red"
+	var is_dune := (bug_id == "bug_dune_cicada")
+	var thor_r := "stone_warm" if is_dune else ("foliage_pine" if is_evening else "wood_oak")
+	var body_r := "wood_drift" if is_dune else ("wood_cedar" if is_evening else "wood_dark")
+	var wing_r := "wall_cream" if is_dune else ("wall_sky" if is_evening else "stone_warm")
+	var eye_r := "brass_gold" if is_dune else ("fabric_ochre" if is_evening else "roof_berry_red")
+	var leg_r := "wood_oak" if is_dune else "wood_dark"
 
 	var bctx := S.SculptCtx.new(cat)
 	# Stout tapered body + broad hunched thorax + wide blunt head with bulging eyes!
-	S.add_ellipsoid(bctx, Vector3(0.0, 0.20, -0.14), Vector3(0.14, 0.12, 0.26), body_r, Vector3(-6.0, 0.0, 0.0), 7, 10, 0.78)
+	S.add_ellipsoid(bctx, Vector3(0.0, 0.20, -0.14), Vector3(0.14, 0.12, 0.26), "terracotta_pot" if is_dune else body_r, Vector3(-6.0, 0.0, 0.0), 7, 10, 0.78)
 	S.add_ellipsoid(bctx, Vector3(0.0, 0.24, 0.14), Vector3(0.18, 0.14, 0.18), thor_r, Vector3.ZERO, 7, 10, 0.80)
+	if is_dune:
+		S.add_spot_dome(bctx, Vector3(0.0, 0.36, 0.14), Vector3.UP, 0.075, 0.022, "wall_butter")
 	S.add_ellipsoid(bctx, Vector3(0.0, 0.23, 0.30), Vector3(0.17, 0.11, 0.095), body_r, Vector3.ZERO, 6, 10)
 	S.add_ellipsoid(bctx, Vector3(0.155, 0.25, 0.32), Vector3(0.055, 0.058, 0.058), eye_r, Vector3.ZERO, 6, 8)
 	S.add_ellipsoid(bctx, Vector3(-0.155, 0.25, 0.32), Vector3(0.055, 0.058, 0.058), eye_r, Vector3.ZERO, 6, 8)
@@ -404,7 +476,7 @@ static func _build_cicada_spec(bug_id: String, cat: ValleyCatalog) -> Dictionary
 				Vector3(side * 0.12, 0.14, lz),
 				Vector3(side * 0.24, 0.10, lz + 0.04),
 				Vector3(side * 0.28, 0.01, lz + 0.06),
-			], [0.024, 0.018, 0.012], "wood_dark", 5)
+			], [0.024, 0.018, 0.012], leg_r, 5)
 
 	# Roof-folded translucent veined cicada wings hugging snugly backward over flanks!
 	var build_cw := func(sign_x: float) -> ArrayMesh:
@@ -413,8 +485,11 @@ static func _build_cicada_spec(bug_id: String, cat: ValleyCatalog) -> Dictionary
 		if sign_x < 0.0:
 			wp = _mirror_poly_x(wp)
 		S.add_wing_plate(wctx, wp, 0.022, wing_r, Transform3D.IDENTITY, 0.014, "palette", 1)
-		S.add_tube_path(wctx, [Vector3(sign_x * 0.03, 0.018, 0.04), Vector3(sign_x * 0.14, 0.018, -0.44)], [0.012, 0.008], "fabric_teal" if is_evening else "wood_dark", 4)
-		if not is_evening:
+		var vein_r := "fabric_ochre" if is_dune else ("fabric_teal" if is_evening else "wood_dark")
+		S.add_tube_path(wctx, [Vector3(sign_x * 0.03, 0.018, 0.04), Vector3(sign_x * 0.14, 0.018, -0.44)], [0.012, 0.008], vein_r, 4)
+		if is_dune:
+			S.add_wing_mark(wctx, [Vector2(sign_x * 0.05, -0.14), Vector2(sign_x * 0.16, -0.16), Vector2(sign_x * 0.14, -0.32), Vector2(sign_x * 0.05, -0.28)], 0.024, "wood_drift", Transform3D.IDENTITY, "palette", wp, 0.022, 0.014, 1)
+		elif not is_evening:
 			S.add_wing_mark(wctx, [Vector2(sign_x * 0.05, -0.14), Vector2(sign_x * 0.17, -0.16), Vector2(sign_x * 0.15, -0.34), Vector2(sign_x * 0.05, -0.30)], 0.024, "wood_oak", Transform3D.IDENTITY, "palette", wp, 0.022, 0.014, 1)
 		return wctx.commit_mesh()
 
@@ -618,6 +693,63 @@ static func _build_cricket_spec(is_bell: bool, cat: ValleyCatalog) -> Dictionary
 	}
 
 
+static func _build_katydid_spec(cat: ValleyCatalog) -> Dictionary:
+	## Sculpted Lake Reed Katydid: lush leaf-mimic emerald arch, long sweeping antennae & high jumping legs!
+	var bctx := S.SculptCtx.new(cat)
+	S.add_tube_path(bctx, [
+		Vector3(0.0, 0.20, -0.40),
+		Vector3(0.0, 0.24, -0.10),
+		Vector3(0.0, 0.26, 0.18),
+		Vector3(0.0, 0.27, 0.36),
+	], [0.058, 0.115, 0.108, 0.095], "foliage_meadow", 8, 2)
+	S.add_spot_dome(bctx, Vector3(0.0, 0.35, 0.14), Vector3.UP, 0.082, 0.026, "wall_sage")
+	S.add_eye(bctx, Vector3(0.072, 0.30, 0.40), 0.032, Vector3(0.4, 0.2, 0.9), "fabric_cream", "outline", false)
+	S.add_eye(bctx, Vector3(-0.072, 0.30, 0.40), 0.032, Vector3(-0.4, 0.2, 0.9), "fabric_cream", "outline", false)
+
+	var lpiv := Vector3(0.0, 0.20, 0.04)
+	var la_ctx := S.SculptCtx.new(cat)
+	var lb_ctx := S.SculptCtx.new(cat)
+	for side in [-1.0, 1.0]:
+		# Extra-long graceful thread-like katydid antennae sweeping far past the tail
+		S.add_tube_path(bctx, [
+			Vector3(side * 0.035, 0.32, 0.42),
+			Vector3(side * 0.16, 0.50, 0.50),
+			Vector3(side * 0.26, 0.54, 0.12),
+			Vector3(side * 0.22, 0.44, -0.44),
+		], [0.012, 0.009, 0.007, 0.005], "wall_butter", 5, 2)
+		var f_ctx := la_ctx if side > 0.0 else lb_ctx
+		var m_ctx := lb_ctx if side > 0.0 else la_ctx
+		S.add_tube_path(f_ctx, _shift_pts([Vector3(side * 0.075, 0.19, 0.24), Vector3(side * 0.18, 0.14, 0.32), Vector3(side * 0.23, 0.01, 0.38)], lpiv), [0.020, 0.014, 0.009], "foliage_pine", 5)
+		S.add_tube_path(m_ctx, _shift_pts([Vector3(side * 0.085, 0.19, 0.06), Vector3(side * 0.20, 0.14, 0.05), Vector3(side * 0.25, 0.01, 0.02)], lpiv), [0.020, 0.014, 0.009], "foliage_pine", 5)
+		# Tall slender emerald reed-jumping hind legs!
+		S.add_tube_path(bctx, [Vector3(side * 0.09, 0.22, -0.06), Vector3(side * 0.19, 0.54, -0.32)], [0.046, 0.026], "foliage_meadow", 6)
+		S.add_tube_path(bctx, [Vector3(side * 0.19, 0.54, -0.32), Vector3(side * 0.24, 0.01, -0.52), Vector3(side * 0.26, 0.01, -0.40)], [0.024, 0.014, 0.010], "foliage_pine", 5)
+
+	# Broad leaf-like reed katydid forewings with pale central leaf vein!
+	var build_kw := func(sign_x: float) -> ArrayMesh:
+		var wctx := S.SculptCtx.new(cat)
+		var wp := [Vector2(0.01, 0.08), Vector2(0.18, 0.00), Vector2(0.24, -0.24), Vector2(0.14, -0.52), Vector2(0.02, -0.46), Vector2(0.01, -0.08)]
+		if sign_x < 0.0:
+			wp = _mirror_poly_x(wp)
+		S.add_wing_plate(wctx, wp, 0.022, "foliage_meadow", Transform3D.IDENTITY, 0.014, "palette", 1)
+		S.add_tube_path(wctx, [Vector3(sign_x * 0.03, 0.018, 0.02), Vector3(sign_x * 0.14, 0.018, -0.42)], [0.011, 0.007], "wall_sage", 4)
+		return wctx.commit_mesh()
+
+	return {
+		"body": bctx.commit_mesh(),
+		"wing_l": build_kw.call(1.0),
+		"wing_r": build_kw.call(-1.0),
+		"wing_l_pos": Vector3(0.04, 0.34, 0.14),
+		"wing_r_pos": Vector3(-0.04, 0.34, 0.14),
+		"legs_a": la_ctx.commit_mesh(),
+		"legs_b": lb_ctx.commit_mesh(),
+		"legs_pos": lpiv,
+		"default_wing_deg": -26.0,
+		"kind": "cricket",
+		"scale": _world_scale_for("bug_reed_katydid"),
+	}
+
+
 static func _build_beetle_spec(bug_id: String, cat: ValleyCatalog) -> Dictionary:
 	var is_dynastid := (bug_id == "bug_horned_dynastid")
 	var is_rainbow := (bug_id == "bug_rainbow_stag")
@@ -625,6 +757,8 @@ static func _build_beetle_spec(bug_id: String, cat: ValleyCatalog) -> Dictionary
 	var is_stag := (is_rainbow or is_golden)
 	var is_longhorn := (bug_id == "bug_citrus_longhorned")
 	var is_jewel := (bug_id == "bug_jewel_beetle")
+	var is_tiger := (bug_id == "bug_coral_tiger_beetle")
+	var is_weevil := (bug_id == "bug_palm_weevil")
 
 	var ely_r := "wood_cedar"
 	var pron_r := "wood_dark"
@@ -638,17 +772,24 @@ static func _build_beetle_spec(bug_id: String, cat: ValleyCatalog) -> Dictionary
 		ely_r = "fabric_navy"; pron_r = "iron_dark"; horn_r = "iron_dark"; leg_r = "iron_dark"
 	elif is_jewel:
 		ely_r = "foliage_pine"; pron_r = "fabric_teal"; horn_r = "brass_gold"; leg_r = "foliage_pine"
+	elif is_tiger:
+		ely_r = "fabric_coral"; pron_r = "fabric_teal"; horn_r = "fabric_cream"; leg_r = "wood_cedar"
+	elif is_weevil:
+		ely_r = "terracotta_pot"; pron_r = "wood_cedar"; horn_r = "wood_dark"; leg_r = "wood_dark"
 
 	var bctx := S.SculptCtx.new(cat)
 
 	# 6 sturdy jointed beetle legs split into alternating tripod gait LegsAPivot & LegsBPivot!
-	var lpiv := Vector3(0.0, 0.16, 0.0)
+	var lpiv := Vector3(0.0, 0.20 if is_tiger else 0.16, 0.0)
 	var la_ctx := S.SculptCtx.new(cat)
 	var lb_ctx := S.SculptCtx.new(cat)
 	for side in [-1.0, 1.0]:
-		var leg_zs := [-0.22, -0.02, 0.18]
-		var leg_outs := [0.36, 0.40, 0.34]
-		var leg_z_tips := [-0.36, -0.04, 0.30]
+		var leg_zs: Array = [-0.24, -0.02, 0.18] if is_tiger else [-0.22, -0.02, 0.18]
+		var leg_outs: Array = [0.46, 0.48, 0.42] if is_tiger else [0.36, 0.40, 0.34]
+		var leg_z_tips: Array = [-0.42, -0.04, 0.36] if is_tiger else [-0.36, -0.04, 0.30]
+		var leg_rad0 := 0.024 if is_tiger else 0.036
+		var leg_rad1 := 0.018 if is_tiger else 0.028
+		var leg_rad2 := 0.011 if is_tiger else 0.016
 		for li in range(3):
 			var lz: float = float(leg_zs[li])
 			var lo: float = float(leg_outs[li])
@@ -656,14 +797,61 @@ static func _build_beetle_spec(bug_id: String, cat: ValleyCatalog) -> Dictionary
 			var use_a: bool = ((li % 2 == 0) == (float(side) > 0.0))
 			var lctx := la_ctx if use_a else lb_ctx
 			S.add_tube_path(lctx, _shift_pts([
-				Vector3(side * 0.14, 0.16, lz),
-				Vector3(side * (lo * 0.78), 0.19, lerpf(lz, lzt, 0.45)),
+				Vector3(side * (0.12 if is_tiger else 0.14), 0.20 if is_tiger else 0.16, lz),
+				Vector3(side * (lo * 0.78), 0.26 if is_tiger else 0.19, lerpf(lz, lzt, 0.45)),
 				Vector3(side * lo, 0.015, lzt),
-			], lpiv), [0.036, 0.028, 0.016], leg_r, 6)
+			], lpiv), [leg_rad0, leg_rad1, leg_rad2], leg_r, 6)
 
 	var hctx := S.SculptCtx.new(cat)
 	var hpiv := Vector3(0.0, 0.18, 0.34)
-	if is_jewel:
+	if is_tiger:
+		# Sleek agile beach Coral Tiger Beetle: coral elytra + cream spots + turquoise pronotum + big eyes & ivory mandibles!
+		S.add_ellipsoid(bctx, Vector3(0.0, 0.22, -0.08), Vector3(0.18, 0.12, 0.34), ely_r, Vector3.ZERO, 8, 12, 0.78)
+		S.add_tube_path(bctx, [Vector3(0.0, 0.33, 0.12), Vector3(0.0, 0.34, -0.08), Vector3(0.0, 0.26, -0.38)], [0.014, 0.014, 0.011], "roof_berry_red", 5)
+		for sp_t in [
+			[Vector3(0.09, 0.32, 0.06), Vector3(0.4, 0.9, 0.1)],
+			[Vector3(-0.09, 0.32, 0.06), Vector3(-0.4, 0.9, 0.1)],
+			[Vector3(0.12, 0.30, -0.10), Vector3(0.6, 0.8, -0.1)],
+			[Vector3(-0.12, 0.30, -0.10), Vector3(-0.6, 0.8, -0.1)],
+			[Vector3(0.08, 0.28, -0.26), Vector3(0.4, 0.7, -0.5)],
+			[Vector3(-0.08, 0.28, -0.26), Vector3(-0.4, 0.7, -0.5)],
+		]:
+			S.add_spot_dome(bctx, sp_t[0] as Vector3, sp_t[1] as Vector3, 0.042, 0.016, "fabric_cream")
+		S.add_ellipsoid(bctx, Vector3(0.0, 0.23, 0.24), Vector3(0.125, 0.105, 0.12), pron_r, Vector3.ZERO, 7, 10)
+		hpiv = Vector3(0.0, 0.23, 0.34)
+		S.add_ellipsoid(hctx, Vector3(0.0, 0.0, 0.04), Vector3(0.145, 0.105, 0.10), pron_r, Vector3.ZERO, 6, 10)
+		S.add_eye(hctx, Vector3(0.115, 0.04, 0.07), 0.044, Vector3(0.6, 0.25, 0.8), "fabric_ochre", "outline", false)
+		S.add_eye(hctx, Vector3(-0.115, 0.04, 0.07), 0.044, Vector3(-0.6, 0.25, 0.8), "fabric_ochre", "outline", false)
+		for side in [-1.0, 1.0]:
+			# Sharp curved ivory predator mandibles + fine antennae
+			S.add_tube_path(hctx, [Vector3(side * 0.055, -0.02, 0.11), Vector3(side * 0.095, -0.02, 0.20), Vector3(side * 0.02, -0.01, 0.25)], [0.024, 0.018, 0.008], horn_r, 5)
+			S.add_tube_path(hctx, [Vector3(side * 0.06, 0.05, 0.10), Vector3(side * 0.22, 0.14, 0.24), Vector3(side * 0.30, 0.12, 0.36)], [0.012, 0.009, 0.006], "wood_cedar", 4)
+	elif is_weevil:
+		# Tropical Palm Weevil: terracotta-mahogany ribbed dome + golden ochre chevrons + long downward-curved rostrum snout!
+		S.add_dome(bctx, Vector3(0.0, 0.14, -0.10), Vector3(0.24, 0.20, 0.34), ely_r, Vector3.ZERO, 8, 14)
+		S.add_tube_path(bctx, [Vector3(0.0, 0.33, 0.10), Vector3(0.0, 0.34, -0.10), Vector3(0.0, 0.24, -0.40)], [0.014, 0.014, 0.011], "wood_dark", 5)
+		for side in [-1.0, 1.0]:
+			S.add_tube_path(bctx, [Vector3(side * 0.09, 0.30, 0.06), Vector3(side * 0.14, 0.28, -0.12), Vector3(side * 0.09, 0.25, -0.30)], [0.020, 0.024, 0.016], "fabric_ochre", 5)
+		S.add_dome(bctx, Vector3(0.0, 0.14, 0.22), Vector3(0.19, 0.17, 0.16), pron_r, Vector3(10.0, 0.0, 0.0), 7, 12)
+		S.add_spot_dome(bctx, Vector3(0.0, 0.30, 0.22), Vector3.UP, 0.068, 0.020, "fabric_ochre")
+		hpiv = Vector3(0.0, 0.20, 0.34)
+		S.add_ellipsoid(hctx, Vector3(0.0, 0.0, 0.03), Vector3(0.11, 0.095, 0.095), horn_r, Vector3.ZERO, 6, 10)
+		S.add_eye(hctx, Vector3(0.082, 0.025, 0.065), 0.028, Vector3(0.5, 0.2, 0.8), "fabric_cream", "outline", false)
+		S.add_eye(hctx, Vector3(-0.082, 0.025, 0.065), 0.028, Vector3(-0.5, 0.2, 0.8), "fabric_cream", "outline", false)
+		# Iconic slender curved weevil rostrum (snout) + elbowed clubbed antennae midway down snout!
+		S.add_tube_path(hctx, [
+			Vector3(0.0, -0.01, 0.08),
+			Vector3(0.0, -0.04, 0.24),
+			Vector3(0.0, -0.11, 0.38),
+			Vector3(0.0, -0.16, 0.44),
+		], [0.042, 0.030, 0.022, 0.016], horn_r, 6, 2)
+		for side in [-1.0, 1.0]:
+			S.add_tube_path(hctx, [
+				Vector3(side * 0.02, -0.04, 0.24),
+				Vector3(side * 0.14, -0.01, 0.28),
+				Vector3(side * 0.18, 0.02, 0.36),
+			], [0.012, 0.011, 0.020], "fabric_ochre", 5)
+	elif is_jewel:
 		S.add_ellipsoid(bctx, Vector3(0.0, 0.20, -0.04), Vector3(0.18, 0.13, 0.44), ely_r, Vector3.ZERO, 8, 12, 0.72)
 		for side in [-1.0, 1.0]:
 			S.add_tube_path(bctx, [
@@ -975,14 +1163,26 @@ static func _get_or_build_spec(species_id: String, bdef: Dictionary, catalog: Va
 			else:
 				kind = "beetle"
 
-		if kind == "butterfly":
+		if sid == "bug_lake_damselfly":
+			spec = _build_dragonfly_spec(sid, cat)
+		elif sid in ["bug_lotus_skipper", "bug_sea_breeze_swallowtail"]:
+			spec = _build_butterfly_or_moth_spec(sid, cat)
+		elif sid == "bug_reed_katydid":
+			spec = _build_katydid_spec(cat)
+		elif sid == "bug_mist_firefly":
+			spec = _build_firefly_spec(sid, cat)
+		elif sid == "bug_dune_cicada":
+			spec = _build_cicada_spec(sid, cat)
+		elif sid in ["bug_coral_tiger_beetle", "bug_palm_weevil"]:
+			spec = _build_beetle_spec(sid, cat)
+		elif kind == "butterfly":
 			spec = _build_butterfly_or_moth_spec(sid, cat)
 		elif kind == "dragonfly":
 			spec = _build_dragonfly_spec(sid, cat)
 		elif kind == "bee":
 			spec = _build_bee_or_wasp_spec(sid, cat)
 		elif kind == "firefly":
-			spec = _build_firefly_spec(cat)
+			spec = _build_firefly_spec(sid, cat)
 		elif kind == "cicada":
 			spec = _build_cicada_spec(sid, cat)
 		elif kind == "mantis":

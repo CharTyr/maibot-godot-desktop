@@ -51,14 +51,25 @@ func _find_open_grass_cell(tmap: IsleTileMapScript) -> Vector2i:
 	return Vector2i(-1, -1)
 
 
+func _dispose_kernel(k: Node) -> void:
+	if k == null or not is_instance_valid(k):
+		return
+	if k.has_method("shutdown_kernel"):
+		k.call("shutdown_kernel")
+	if k.get_parent() != null:
+		k.get_parent().remove_child(k)
+	k.free()
+
+
 func _run() -> void:
 	print("=== MaiValley ACNH M7 Gyroids, Seaside Café, v6->v7 Migration & AI Gateway Check ===")
+	const FIXED_SIM_UTC: int = 1781494200
 	var tmp_root := "user://isle_m7_gc_test_%d_%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id()]
 
 	# 1. Real v6-on-disk Save -> Live Boot Auto-Migration -> v7 Reload + Legacy Flower Gene Backfill!
 	var k_seed := IsleKernelScript.new()
 	root.add_child(k_seed)
-	var b0 := k_seed.boot(null, PackedStringArray(["--isle-slot=v6_mig", "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
+	var b0 := k_seed.boot(null, PackedStringArray(["--isle-slot=v6_mig", "--isle-seed=20260707", "--isle-sim-utc=%d" % FIXED_SIM_UTC, "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
 	_assert(bool(b0.get("ok", false)), "Seed kernel booted cleanly")
 	var legacy_fc := _find_open_grass_cell(k_seed.tile_map)
 	k_seed.tile_map.add_placement({"id": "legacy_fl_1", "kind": "flower", "def_id": "flower_hyacinth_yellow", "cx": legacy_fc.x, "cz": legacy_fc.y, "w": 1, "h": 1, "blocking": false})
@@ -72,26 +83,26 @@ func _run() -> void:
 	var f_v6 := FileAccess.open(sv.primary_path("v6_mig"), FileAccess.WRITE)
 	f_v6.store_string(JSON.stringify(v6_env))
 	f_v6.close()
-	k_seed.queue_free()
+	_dispose_kernel(k_seed)
 
 	var k_mig := IsleKernelScript.new()
 	root.add_child(k_mig)
-	var b_mig := k_mig.boot(null, PackedStringArray(["--isle-slot=v6_mig", "--no-resident-gateway"]), tmp_root)
+	var b_mig := k_mig.boot(null, PackedStringArray(["--isle-slot=v6_mig", "--isle-sim-utc=%d" % FIXED_SIM_UTC, "--no-resident-gateway"]), tmp_root)
 	_assert(bool(b_mig.get("ok", false)) and not k_mig.session.read_only, "Real v6-on-disk save migrated cleanly to v7 & booted read-write")
 	var mig_fl := k_mig.tile_map.get_ground_placement_at(legacy_fc.x, legacy_fc.y)
 	var mig_md := mig_fl.get("meta", {}) as Dictionary
 	_assert(mig_md.has("genes") and String(mig_md.get("species", "")) == "hyacinth" and String(mig_md.get("color", "")) == "yellow", "Legacy v6 flower without genes automatically backfilled (hyacinth/yellow/int genes)")
-	# P1-02: Even after cafe.bootstrapped == true on <3★ island, reaching 3★ later retries café opening cleanly via ensure_m7_bootstrap!
-	_assert(k_mig.cafe.bootstrapped and not k_mig.cafe.is_open, "P1-02: 1★ island completes m7_bootstrap with cafe.bootstrapped=true, is_open=false")
-	k_mig.island_eval.cached_stars = 3
+	# P1-02: Even after cafe.bootstrapped == true on unsettled tent island, reaching formal home (home.stage >= 1) retries café opening cleanly via ensure_m7_bootstrap!
+	_assert(k_mig.cafe.bootstrapped and not k_mig.cafe.is_open, "P1-02: Unsettled tent island completes m7_bootstrap with cafe.bootstrapped=true, is_open=false")
+	k_mig.home.stage = 1
 	var retry_cf := IsleDayRolloverScript.ensure_m7_bootstrap(k_mig.clock, k_mig.db, k_mig._m3_bundle(), k_mig.tile_map, k_mig.get_player_cell(), k_mig._collect_active_npc_cells())
-	_assert(bool(retry_cf.get("ok", false)) and k_mig.cafe.is_open and k_mig.tile_map.placements.has("cafe_cabin"), "P1-02: 3★ island retries & opens cafe_cabin even when cafe.bootstrapped was already true")
-	k_mig.queue_free()
+	_assert(bool(retry_cf.get("ok", false)) and k_mig.cafe.is_open and k_mig.tile_map.placements.has("cafe_cabin"), "P1-02: Settled home (home.stage>=1) retries & opens cafe_cabin even when cafe.bootstrapped was already true")
+	_dispose_kernel(k_mig)
 
 	# 2. Boot main M7 test kernel
 	var kernel := IsleKernelScript.new()
 	root.add_child(kernel)
-	var bres := kernel.boot(null, PackedStringArray(["--isle-slot=m7_gc", "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
+	var bres := kernel.boot(null, PackedStringArray(["--isle-slot=m7_gc", "--isle-seed=20260707", "--isle-sim-utc=%d" % FIXED_SIM_UTC, "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
 	_assert(bool(bres.get("ok", false)), "Main M7 Gyroid/Café kernel booted cleanly")
 	var cur_dk := kernel.clock.get_current_day_key()
 
@@ -243,26 +254,22 @@ func _run() -> void:
 	_assert(IsleBuildingSitesScript.is_clearable_wild({"kind": "ground_item", "item_id": "tree_branch", "player_dropped": false}), "P1-01: Wild clear permits genuine wild tree_branch")
 	_assert(not IsleBuildingSitesScript.is_clearable_wild({"kind": "ground_item", "item_id": "tree_branch", "player_dropped": true}), "P1-01: Wild clear protects player-dropped tree_branch")
 	# P1-01c: Non-no_4x3_site cafe auto-open failure propagates through REAL kernel.check_and_apply_day_rollover() and atomically rolls back clock & session!
-	var prev_eval_ref: Variant = kernel.island_eval
+	# Uses real settled-home eligibility (`home.stage >= 1`) with ZERO fake dynamic `recompute()` stub!
+	var prev_home_stage: int = kernel.home.stage
 	var prev_cafe_open: bool = kernel.cafe.is_open
 	var prev_cafe_cell: Vector2i = kernel.cafe.building_cell
 	var prev_sim_ro: int = kernel.clock.sim_now_utc_override
 	var pre_ro_last_dk: int = kernel.clock.last_day_key
 	var pre_ro_hw_dk: int = kernel.clock.high_water_day_key
 	var pre_ro_seq: int = kernel.session.next_seq
-	var eval_stub_scr := GDScript.new()
-	eval_stub_scr.source_code = "extends \"res://scripts/isle/meta/isle_island_eval.gd\"\nfunc recompute(_a = null, _b = null, _c = null, _d = null, _e = null) -> Dictionary:\n\tcached_stars = 4\n\treturn {\"stars\": 4}\n"
-	eval_stub_scr.reload()
-	var eval_stub: Variant = eval_stub_scr.new()
-	eval_stub.cached_stars = 4
-	kernel.island_eval = eval_stub
+	kernel.home.stage = maxi(1, kernel.home.stage)
 	kernel.cafe.is_open = false
 	kernel.cafe.building_cell = Vector2i(-1, -1)
 	kernel.tile_map.write_fence = true
 	kernel.clock.sim_now_utc_override = (pre_ro_hw_dk + 2) * 86400 + 43200 - kernel.clock.timezone_offset_sec
 	var real_ro_res := kernel.check_and_apply_day_rollover()
 	kernel.tile_map.write_fence = false
-	kernel.island_eval = prev_eval_ref
+	kernel.home.stage = prev_home_stage
 	kernel.cafe.is_open = prev_cafe_open
 	kernel.cafe.building_cell = prev_cafe_cell
 	kernel.clock.sim_now_utc_override = prev_sim_ro
@@ -299,6 +306,7 @@ func _run() -> void:
 	for wd in range(20454, 20510): # Jan-Feb northern hemisphere winter
 		if not IsleWeatherScript.is_precipitating(kernel.session.world_seed, wd, "north"):
 			sunny_winter_dk = wd; break
+	_assert(sunny_winter_dk > 0, "P2-06 setup: found sunny winter day key")
 	if sunny_winter_dk > 0:
 		var saved_sim_utc: int = kernel.clock.sim_now_utc_override
 		kernel.clock.sim_now_utc_override = sunny_winter_dk * 86400 + 43200 - kernel.clock.timezone_offset_sec
@@ -374,7 +382,7 @@ func _run() -> void:
 	var wf_md := wf_out.get("meta", {}) as Dictionary
 	_assert(String(wf_out.get("item_id", "")) == "flower_windflower_orange" and String(wf_out.get("def_id", "")) == "flower_windflower_orange" and String(wf_md.get("color", "")) == "orange" and int(wf_md.get("genes", -1)) == kernel.flora_genetics.pack_genes(0, 2, 0), "Legacy windflower_yellow migrates strictly to authentic windflower_orange (genes=020)")
 
-	kernel.queue_free()
+	_dispose_kernel(kernel)
 	_cleanup_dir(ProjectSettings.globalize_path(tmp_root))
 	print("M7_GYROIDS_CAFE_CHECK_RESULT pass=%d fail=%d" % [_pass, _fail])
 	quit(0 if _fail == 0 else 1)

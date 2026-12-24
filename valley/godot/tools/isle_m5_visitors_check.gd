@@ -26,8 +26,39 @@ func _init() -> void:
 	call_deferred("_run")
 
 
+func _dispose_kernel(k: Node) -> void:
+	if k == null or not is_instance_valid(k):
+		return
+	if k.has_method("shutdown_kernel"):
+		k.call("shutdown_kernel")
+	if k.get_parent() != null:
+		k.get_parent().remove_child(k)
+	k.free()
+
+
+func _cleanup_dir(abs_path: String) -> void:
+	if abs_path.is_empty() or not DirAccess.dir_exists_absolute(abs_path):
+		return
+	var d := DirAccess.open(abs_path)
+	if d == null:
+		return
+	d.list_dir_begin()
+	var fn := d.get_next()
+	while not fn.is_empty():
+		if fn != "." and fn != "..":
+			var p := abs_path.path_join(fn)
+			if d.current_is_dir():
+				_cleanup_dir(p)
+			else:
+				DirAccess.remove_absolute(p)
+		fn = d.get_next()
+	d.list_dir_end()
+	DirAccess.remove_absolute(abs_path)
+
+
 func _run() -> void:
 	print("=== MaiValley ACNH M5 Visitors, 120-Day Anti-Drought & Starlight Check ===")
+	const FIXED_SIM_UTC: int = 1781494200
 	var tmp_root := "user://isle_m5_visitors_test_%d_%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id()]
 
 	# 1. 120-Day Multi-Seed Two-Week Anti-Drought & Determinism Simulation (Opus §4 Invariant #2)
@@ -38,6 +69,7 @@ func _run() -> void:
 		var prev_pw: Dictionary = {}
 		var prev_b := false
 		var prev_bw := -1
+		var star_nights_seen := 0
 		var base_wid := IsleClockScript.get_week_id_for_day_key(20500)
 		for w_i in range(18): # 18 weeks = 126 days!
 			var wid := base_wid + w_i * 7
@@ -55,6 +87,7 @@ func _run() -> void:
 			# Verify star_night_dk (if >= 0) is genuinely a meteor night in IsleWeather!
 			var s_dk := int(pl.get("star_night_dk", -1))
 			if s_dk >= 0:
+				star_nights_seen += 1
 				var wi := IsleWeatherScript.day(test_seed, s_dk, "north")
 				_assert(int(wi.get("meteor", 0)) > 0, "visitor_xingyu scheduled strictly on meteor night (dk=%d)" % s_dk)
 			# Update prev trackers
@@ -95,24 +128,34 @@ func _run() -> void:
 					weekday_clash = true
 		_assert(not beach_drought, "Seed %d passes beach visitor 2-week anti-drought guarantee" % test_seed)
 		_assert(not weekday_clash, "Seed %d guarantees ZERO consecutive-week weekday repeat across all 18 weeks" % test_seed)
+		_assert(star_nights_seen > 0, "Seed %d scheduled at least one visitor_xingyu meteor night across 18 weeks" % test_seed)
 
 	# 2. Boot Full Kernel for Live Starlight, Rollback Immunity, Visitors Economy & Gateway Check
 	var kernel := IsleKernelScript.new()
 	root.add_child(kernel)
-	var bres := kernel.boot(null, PackedStringArray(["--isle-skip-onboarding", "--no-resident-gateway", "--isle-slot=vis_s1", "--isle-seed=20260501"]), tmp_root)
+	var bres := kernel.boot(null, PackedStringArray(["--isle-skip-onboarding", "--no-resident-gateway", "--isle-slot=vis_s1", "--isle-seed=20260501", "--isle-sim-utc=%d" % FIXED_SIM_UTC]), tmp_root)
 	_assert(bool(bres.get("ok", false)), "Kernel boots cleanly for M5 visitors test")
 	if not bool(bres.get("ok", false)):
-		_finish(kernel)
+		_finish(kernel, tmp_root)
 		return
+	kernel.clock.timezone_offset_sec = 28800
+	kernel.clock.sim_now_utc_override = FIXED_SIM_UTC
+	var init_dk := kernel.clock.get_current_day_key()
+	kernel.clock.high_water_day_key = init_dk
+	kernel.clock.last_day_key = init_dk
+	kernel.clock.last_observed_utc_sec = FIXED_SIM_UTC
 
-	# Find a real meteor night dk >= current_day_key
+	# Find a real meteor night dk >= current_day_key (180-day scan prevents 40-day 3.49% miss OOB)
 	var cur_dk := kernel.clock.get_current_day_key()
 	var met_dk := cur_dk
-	for off in range(40):
+	var found_heavy_meteor := false
+	for off in range(180):
 		var wi := IsleWeatherScript.day(kernel.session.world_seed, cur_dk + off, kernel.clock.hemisphere)
 		if int(wi.get("meteor", 0)) == 2:
 			met_dk = cur_dk + off
+			found_heavy_meteor = true
 			break
+	_assert(found_heavy_meteor, "Found heavy meteor night within deterministic 180-day scan")
 	var met_list := IsleWeatherScript.meteors(kernel.session.world_seed, met_dk, kernel.clock.hemisphere)
 	_assert(met_list.size() >= 25, "Heavy meteor shower generates abundant stars (got %d)" % met_list.size())
 
@@ -122,7 +165,7 @@ func _run() -> void:
 	kernel.clock.high_water_day_key = live_met_dk
 	kernel.clock.last_day_key = live_met_dk
 	var live_meteors := IsleWeatherScript.meteors(kernel.session.world_seed, live_met_dk, kernel.clock.hemisphere)
-	_assert(not live_meteors.is_empty(), "Active meteor night has live timestamps")
+	_assert(live_meteors.size() >= 7, "Active meteor night has >= 7 live timestamps (got %d)" % live_meteors.size())
 
 	# Make 5 valid wishes bare-handed + test duplicate meteor_idx rejected!
 	kernel.pockets.unequip()
@@ -167,6 +210,7 @@ func _run() -> void:
 				first_shard_cell = Vector2i(int(pd2.get("cx", -1)), int(pd2.get("cz", -1)))
 	_assert(shells_after == shells_before and shards_on_beach == int(pay1.get("beach_placed", 0)), "Star shards use kind='star_shard', NEVER 'shell'")
 	# Verify settled beach star_shard is genuinely pickable via IsleTrees.pickup_at()!
+	_assert(int(pay1.get("beach_placed", 0)) > 0 and first_shard_cell.x >= 0, "At least one settled star_shard landed on beach for pickup verification")
 	if first_shard_cell.x >= 0:
 		var pick_sh := kernel.session.commit_op("player", "pickup_star_shard", func() -> Dictionary:
 			return kernel.trees.pickup_at(first_shard_cell.x, first_shard_cell.y)
@@ -185,6 +229,7 @@ func _run() -> void:
 	for i in range(kernel.pockets.slots.size()):
 		if String(kernel.pockets.get_slot(i).get("id", "")) == "bug_common_butterfly":
 			b_slot = i; break
+	_assert(b_slot >= 0, "Located bug_common_butterfly in pockets for visitor_chanming sale")
 	var unit_q := IsleShopScript.quote_single_unit_sell(kernel.pockets.get_slot(b_slot), kernel.db, kernel.onboarding.native_fruit)
 	var exp_15 := int((unit_q * 3) / 2)
 	var bells_v0 := kernel.wallet.pocket_bells
@@ -267,11 +312,12 @@ func _run() -> void:
 	for secret_k in ["meteors", "wished", "otter", "rug_tickets", "ledger", "swimming", "swim_state"]:
 		_assert(not isle_obs.has(secret_k), "Gateway observe does NOT leak secret field '%s'" % secret_k)
 
-	_finish(kernel)
+	_finish(kernel, tmp_root)
 
 
-func _finish(kernel: Node) -> void:
-	if kernel != null:
-		kernel.queue_free()
+func _finish(kernel: Node, tmp_root: String = "") -> void:
+	_dispose_kernel(kernel)
+	if not tmp_root.is_empty():
+		_cleanup_dir(ProjectSettings.globalize_path(tmp_root))
 	print("ISLE_M5_VISITORS_%s pass=%d fail=%d" % ["PASS" if _fail == 0 else "FAIL", _pass, _fail])
 	quit(0 if _fail == 0 else 1)

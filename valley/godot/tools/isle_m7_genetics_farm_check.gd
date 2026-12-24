@@ -54,12 +54,23 @@ func _find_open_grass_strip(tmap: IsleTileMapScript, w: int, h: int) -> Vector2i
 	return Vector2i(-1, -1)
 
 
+func _dispose_kernel(k: Node) -> void:
+	if k == null or not is_instance_valid(k):
+		return
+	if k.has_method("shutdown_kernel"):
+		k.call("shutdown_kernel")
+	if k.get_parent() != null:
+		k.get_parent().remove_child(k)
+	k.free()
+
+
 func _run() -> void:
 	print("=== MaiValley ACNH M7 Mendelian Genetics, 2.0 Farming & Cooking Verification ===")
+	const FIXED_SIM_UTC: int = 1781494200
 	var tmp_root := "user://isle_m7_gf_test_%d_%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id()]
 	var kernel := IsleKernelScript.new()
 	root.add_child(kernel)
-	var bres := kernel.boot(null, PackedStringArray(["--isle-slot=m7_gf", "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
+	var bres := kernel.boot(null, PackedStringArray(["--isle-slot=m7_gf", "--isle-seed=20260707", "--isle-sim-utc=%d" % FIXED_SIM_UTC, "--isle-skip-onboarding", "--no-resident-gateway"]), tmp_root)
 	_assert(bool(bres.get("ok", false)), "M7 Genetics/Farm kernel boot succeeds")
 
 	# 1. 8-bit integer gene packing & Blue Rose 2220 == 42 exact verification
@@ -203,18 +214,33 @@ func _run() -> void:
 		var lr := kernel.flora_genetics.on_day_rollover(lily_map, kernel.db, 500, 100 + lday, true, true, false, false)
 		lily_bred += int(lr.get("bred", 0))
 	_assert(lily_bred == 0 and lily_map.placements.size() == 1, "Lily-of-the-Valley is strictly sterile (even legacy saves without sterile flag NEVER breed roses)")
-	# Verify weekly spawned Lily from IsleIslandEval carries `sterile: true`!
+	# Verify weekly spawned Lily from IsleIslandEval uses real thriving flora ecology (>=90 bloomed flowers, NO retired cached_stars=5 backdoor!) and stamps `sterile: true`!
 	var cliff_map := IsleTileMapScript.new()
-	for gx in range(18, 25):
-		for gz in range(18, 25):
+	for gx in range(18, 28):
+		for gz in range(18, 40):
 			cliff_map.set_ground(gx, gz, IsleTileMapScript.Ground.GRASS)
 			cliff_map.set_height(gx, gz, 2 if gz <= 21 else 1)
-	var saved_ev_stars: int = kernel.island_eval.cached_stars
 	var saved_ev_lily: int = kernel.island_eval.last_lily_spawn_day_key
-	kernel.island_eval.cached_stars = 5
 	kernel.island_eval.last_lily_spawn_day_key = -1
+	var ev_l_bare := kernel.island_eval.try_spawn_weekly_lily(cliff_map, 999, 500, 500)
+	_assert(not bool(ev_l_bare.get("spawned", true)), "Non-thriving island (0 bloomed flowers) does NOT spawn weekly Lily-of-the-Valley")
+	var planted_thriving := 0
+	for gz_t in range(25, 34):
+		for gx_t in range(18, 28):
+			cliff_map.add_placement({
+				"id": "thrive_fl_%d" % planted_thriving,
+				"kind": "flower",
+				"item_id": "flower_rose_red",
+				"cx": gx_t,
+				"cz": gz_t,
+				"w": 1,
+				"h": 1,
+				"blocking": false,
+				"meta": {"species": "rose", "color": "red", "genes": 2, "stage": 3},
+			})
+			planted_thriving += 1
+	_assert(planted_thriving >= 90 and kernel.island_eval.is_flora_thriving(cliff_map), "Real flora ecology reports thriving with %d bloomed flowers and tidy map" % planted_thriving)
 	var ev_l := kernel.island_eval.try_spawn_weekly_lily(cliff_map, 999, 500, 500)
-	kernel.island_eval.cached_stars = saved_ev_stars
 	kernel.island_eval.last_lily_spawn_day_key = saved_ev_lily
 	var sp_lily := cliff_map.placements.get(String(ev_l.get("pid", "")), {}) as Dictionary
 	_assert(bool(ev_l.get("spawned", false)) and bool((sp_lily.get("meta", {}) as Dictionary).get("sterile", false)), "Weekly spawned Lily-of-the-Valley stamps `meta.sterile = true`")
@@ -308,6 +334,7 @@ func _run() -> void:
 			off_seed = cand_s; break
 	kernel.wallet.add_pocket_bells(5000, false)
 	kernel.pockets.slots[0] = {}
+	_assert(not off_seed.is_empty(), "P2-04 setup: found off-rotation flower seed not in today's garden cabinet")
 	if not off_seed.is_empty():
 		var bad_seed_buy := kernel.shop.buy_cabinet(off_seed, 1, kernel.pockets, kernel.wallet, kernel.db, kernel.nook_stop, kernel.nook_miles, 10, cur_dk, [], kernel.session.world_seed, kernel._get_native_flower_species())
 		_assert(not bool(bad_seed_buy.get("ok", false)) and String(bad_seed_buy.get("reason", "")) == "invalid_item", "P2-04: buy_cabinet rejects off-rotation seed '%s'" % off_seed)
@@ -340,9 +367,10 @@ func _run() -> void:
 		_assert(pr.position.x >= 0.0 and pr.position.y >= 0.0 and pr.end.x <= vp_sz.x and pr.end.y <= vp_sz.y, "7-tab IsleDiyModal zero overflow at %dx%d (rect=%s)" % [int(vp_sz.x), int(vp_sz.y), str(pr)])
 		for tr in diy_m._tab_rects:
 			_assert(tr.end.x <= pr.end.x and tr.position.x >= pr.position.x, "IsleDiyModal tab fits strictly inside panel at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
-	diy_m.queue_free()
+	root.remove_child(diy_m)
+	diy_m.free()
 
-	kernel.queue_free()
+	_dispose_kernel(kernel)
 	_cleanup_dir(ProjectSettings.globalize_path(tmp_root))
 	print("M7_GENETICS_FARM_CHECK_RESULT pass=%d fail=%d" % [_pass, _fail])
 	quit(0 if _fail == 0 else 1)

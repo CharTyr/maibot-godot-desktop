@@ -340,16 +340,17 @@ def main():
             archive.extractall(root)
         ready = root / "ready.json"
         log_path = root / "game.log"
+        test_port = _free_port()
         env = _isolated_godot_env(
             root,
-            {"MV_TEST_READY": str(ready), "MV_TEST_PORT": str(_free_port())},
+            {"MV_TEST_READY": str(ready), "MV_TEST_PORT": str(test_port)},
         )
         godot = os.environ.get("GODOT_BIN") or shutil.which("godot") or "/Applications/Godot.app/Contents/MacOS/Godot"
         with log_path.open("w+", encoding="utf-8", errors="replace") as log:
             display = ["--max-fps", "45"] if args.rendered else ["--headless"]
             proc = subprocess.Popen([godot, *display, "--audio-driver", "Dummy",
                                      "--path", str(GODOT_DIR), "-s", "tools/isle_agent_live.gd", "--",
-                                     "--volatile-world", "--no-resident-gateway", "--isle-seed=20260404",
+                                     "--volatile-world", f"--resident-port={test_port}", "--isle-seed=20260404",
                                      "--isle-sim-utc=1781488800"],
                                     env=env, stdout=log, stderr=subprocess.STDOUT)
             primary_exc = None

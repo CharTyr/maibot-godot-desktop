@@ -39,7 +39,7 @@ sys.path.insert(0, str(VALLEY_DIR / "tools"))
 from mai_valley_resident_sdk import MaiValleyResidentClient  # noqa: E402
 from mai_valley_ws_relay import MaiValleyWsRelayHub  # noqa: E402
 
-GODOT_ERROR_MARKERS = ("SCRIPT ERROR", "Parse Error", "ERROR:")
+GODOT_ERROR_MARKERS = ("SCRIPT ERROR", "Parse Error", "Compile Error", "[FAIL]", "ERROR:")
 
 
 def _free_port() -> int:
@@ -58,6 +58,14 @@ def _isolated_env(tmp_dir: Path, extra: Optional[dict[str, str]] = None) -> dict
     for d in (home_dir, xdg_data, xdg_config, xdg_cache, appdata, localappdata):
         d.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
+    for leaked_var in (
+        "MAI_VALLEY_RESIDENT_PORT",
+        "MAI_VALLEY_RESIDENT_WS",
+        "MAIVALLEY_PORT",
+        "MAIVALLEY_RELAY_TOKEN",
+        "MAIVALLEY_RELAY_ALLOW_ORIGINS",
+    ):
+        env.pop(leaked_var, None)
     env["HOME"] = str(home_dir)
     env["XDG_DATA_HOME"] = str(xdg_data)
     env["XDG_CONFIG_HOME"] = str(xdg_config)
@@ -117,6 +125,12 @@ def _wait_json(
         time.sleep(0.1)
     tail = _read_log_tail(log_path) if log_path is not None else ""
     raise RuntimeError(f"Timed out waiting for {path}\n{tail}")
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
 
 
 def _read_mcp_line(mcp_proc: subprocess.Popen[str], timeout_s: float = 20.0) -> str:
@@ -215,6 +229,7 @@ var k: Node = null
 var _stop_path: String = ""
 var _cmd_path: String = ""
 var _ack_path: String = ""
+var _quitting: bool = false
 
 func _init() -> void:
 \tcall_deferred("_boot")
@@ -317,36 +332,67 @@ func _boot() -> void:
 \t\tbook._cycle_scope() # -> all
 \t\tvar all_cnt: int = book.records.size()
 \t\tinfo["book_counts"] = {"clover": hero_cnt, "starter_uchi": uchi_cnt, "all": all_cnt}
-\tfor _w in range(25):
-\t\tawait process_frame
+\tvar ws_deadline := Time.get_ticks_msec() + 3000
+\twhile not k.resident_gateway.ws_connected and Time.get_ticks_msec() < ws_deadline:
 \t\tk.resident_gateway.poll_once()
+\t\tif k.resident_gateway.ws_connected:
+\t\t\tbreak
+\t\tOS.delay_msec(10)
+\t\tawait process_frame
 \tinfo["ws_connected"] = k.resident_gateway.ws_connected
 \tvar f := FileAccess.open(ready_path, FileAccess.WRITE)
 \tf.store_string(JSON.stringify(info))
 \tf.close()
 
+func _shutdown_and_quit() -> void:
+\tif k != null and is_instance_valid(k):
+\t\tif k.resident_gateway != null:
+\t\t\tk.resident_gateway.stop_listening()
+\t\tif k.interior_stage != null:
+\t\t\tk.interior_stage.catalog = null
+\t\tk.shutdown_kernel()
+\t\tif k.nook_miles != null and k.nook_miles.has_method("bind_session"):
+\t\t\tk.nook_miles.call("bind_session", null)
+\t\tif k.ugc_registry != null:
+\t\t\tk.ugc_registry.catalog = null
+\t\tif k.session != null:
+\t\t\tk.session._modules.clear()
+\t\t\tk.session._ephemeral_modules.clear()
+\t\tif k.get_parent() != null:
+\t\t\tk.get_parent().remove_child(k)
+\t\tk.free()
+\tk = null
+\tawait process_frame
+\tquit(0)
+
 func _process(_delta: float) -> bool:
+\tif _quitting:
+\t\treturn false
 \tif k != null and k.resident_gateway != null:
 \t\tk.resident_gateway.poll_once()
 \tif not _cmd_path.is_empty() and FileAccess.file_exists(_cmd_path):
 \t\tvar cmd := FileAccess.get_file_as_string(_cmd_path).strip_edges()
+\t\tif cmd.is_empty():
+\t\t\treturn false
 \t\tDirAccess.remove_absolute(_cmd_path)
 \t\tif cmd == "at_workbench":
 \t\t\tvar wb_c: Vector2i = k.tile_map.get_plaza_origin() + Vector2i(5, 2)
 \t\t\tk.teleport_player_to_cell(wb_c)
-\t\t\tvar wf := FileAccess.open(_ack_path, FileAccess.WRITE)
+\t\t\tvar ack_tmp := _ack_path + ".tmp"
+\t\t\tvar wf := FileAccess.open(ack_tmp, FileAccess.WRITE)
 \t\t\twf.store_string(JSON.stringify({"ok": true, "cell": [wb_c.x, wb_c.y]}))
 \t\t\twf.close()
+\t\t\tDirAccess.rename_absolute(ack_tmp, _ack_path)
 \t\telif cmd == "enter_home":
 \t\t\tvar er: Dictionary = k.enter_player_home()
-\t\t\tvar af := FileAccess.open(_ack_path, FileAccess.WRITE)
+\t\t\tvar ack_tmp2 := _ack_path + ".tmp"
+\t\t\tvar af := FileAccess.open(ack_tmp2, FileAccess.WRITE)
 \t\t\taf.store_string(JSON.stringify(er))
 \t\t\taf.close()
+\t\t\tDirAccess.rename_absolute(ack_tmp2, _ack_path)
 \tif not _stop_path.is_empty() and FileAccess.file_exists(_stop_path):
-\t\tif k != null and k.resident_gateway != null:
-\t\t\tk.resident_gateway.stop_listening()
-\t\tquit(0)
-\t\treturn true
+\t\t_quitting = true
+\t\tcall_deferred("_shutdown_and_quit")
 \treturn false
 """
     harness_gd.write_text(harness_src, encoding="utf-8")
@@ -456,8 +502,8 @@ func _process(_delta: float) -> bool:
         far_diy = hero.craft_diy(rod_rec, qty=1, request_id="diy_far")
         assert (not far_diy["ok"]) and far_diy["reason"] == "station_not_nearby", far_diy
         ack1.unlink(missing_ok=True)
-        cmd1.write_text("at_workbench", encoding="utf-8")
-        assert _wait_json(ack1).get("ok")
+        _atomic_write_text(cmd1, "at_workbench")
+        assert _wait_json(ack1, proc=p1, log_path=log1_path).get("ok")
         ack1.unlink(missing_ok=True)
         diy_r = hero.craft_diy(rod_rec, qty=1, request_id="diy_1")
         assert diy_r["ok"], diy_r
@@ -465,8 +511,8 @@ func _process(_delta: float) -> bool:
         assert mail_r["ok"], mail_r
 
         # Enter home via harness command and test store_item deposit + withdraw (#7)
-        cmd1.write_text("enter_home", encoding="utf-8")
-        enter_ack = _wait_json(ack1)
+        _atomic_write_text(cmd1, "enter_home")
+        enter_ack = _wait_json(ack1, proc=p1, log_path=log1_path)
         assert enter_ack.get("ok"), enter_ack
         lantern_entry = next(e for e in hero.observe()["isle"]["scene"]["inventory"] if e["item"]["id"] == "camp_lantern")
         dep_r = hero.store_item("deposit", lantern_entry["slot"], request_id="store_dep_1")

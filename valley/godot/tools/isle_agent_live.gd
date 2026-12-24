@@ -33,7 +33,10 @@ func _run() -> void:
 		await process_frame
 	k.ui_root.close_all_modals()
 	var gw := k.resident_gateway
-	check(gw.start_listening_from_kernel(int(OS.get_environment("MV_TEST_PORT"))), "loopback")
+	var test_port := int(OS.get_environment("MV_TEST_PORT"))
+	if test_port > 0 and gw.tcp_disabled_by_flag:
+		gw.tcp_disabled_by_flag = false
+	check(gw.start_listening_from_kernel(test_port), "loopback")
 	var f := FileAccess.open(ready, FileAccess.WRITE)
 	f.store_string(JSON.stringify({"port": gw.active_port, "clover": gw.issue_credential("clover").token,
 		"starter_uchi": gw.issue_credential("starter_uchi").token}))
@@ -52,4 +55,21 @@ func _run() -> void:
 			file.close()
 			signalled = true
 	gw.stop_listening()
+	if k != null and is_instance_valid(k):
+		k.shutdown_kernel()
+		if k.nook_miles != null and k.nook_miles.has_method("bind_session"):
+			k.nook_miles.call("bind_session", null)
+		if k.ugc_registry != null:
+			k.ugc_registry.catalog = null
+		if k.session != null:
+			k.session._modules.clear()
+			k.session._ephemeral_modules.clear()
+	k = null
+	if is_instance_valid(game):
+		if game.get_parent() != null:
+			game.get_parent().remove_child(game)
+		game.free()
+	game = null
+	catalog = null
+	await process_frame
 	quit(1 if failed else 0)

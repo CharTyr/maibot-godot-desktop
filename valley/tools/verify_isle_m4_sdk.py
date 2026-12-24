@@ -32,7 +32,7 @@ sys.path.insert(0, str(VALLEY_DIR / "tools"))
 
 from mai_valley_resident_sdk import MaiValleyResidentClient  # noqa: E402
 
-GODOT_ERROR_MARKERS = ("SCRIPT ERROR", "Parse Error", "ERROR:")
+GODOT_ERROR_MARKERS = ("SCRIPT ERROR", "Parse Error", "Compile Error", "[FAIL]", "ERROR:")
 
 
 def _free_port() -> int:
@@ -51,6 +51,14 @@ def _isolated_godot_env(tmp_dir: Path, extra: Optional[dict[str, str]] = None) -
     for d in (home_dir, xdg_data, xdg_config, xdg_cache, appdata, localappdata):
         d.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
+    for leaked_var in (
+        "MAI_VALLEY_RESIDENT_PORT",
+        "MAI_VALLEY_RESIDENT_WS",
+        "MAIVALLEY_PORT",
+        "MAIVALLEY_RELAY_TOKEN",
+        "MAIVALLEY_RELAY_ALLOW_ORIGINS",
+    ):
+        env.pop(leaked_var, None)
     env["HOME"] = str(home_dir)
     env["XDG_DATA_HOME"] = str(xdg_data)
     env["XDG_CONFIG_HOME"] = str(xdg_config)
@@ -128,6 +136,7 @@ def main() -> int:
 const IsleKernelScript = preload("res://scripts/isle/core/isle_kernel.gd")
 var k: Node = null
 var _stop_path: String = ""
+var _quitting: bool = false
 func _init() -> void:
 \tcall_deferred("_boot")
 func _boot() -> void:
@@ -183,12 +192,28 @@ func _boot() -> void:
 \tvar f := FileAccess.open(ready_path, FileAccess.WRITE)
 \tf.store_string(JSON.stringify(info))
 \tf.close()
-func _process(_delta: float) -> bool:
-\tif not _stop_path.is_empty() and FileAccess.file_exists(_stop_path):
-\t\tif k != null and k.resident_gateway != null:
+func _shutdown_and_quit() -> void:
+\tif k != null and is_instance_valid(k):
+\t\tif k.resident_gateway != null:
 \t\t\tk.resident_gateway.stop_listening()
-\t\tquit(0)
-\t\treturn true
+\t\tk.shutdown_kernel()
+\t\tif k.nook_miles != null and k.nook_miles.has_method("bind_session"):
+\t\t\tk.nook_miles.call("bind_session", null)
+\t\tif k.ugc_registry != null:
+\t\t\tk.ugc_registry.catalog = null
+\t\tif k.session != null:
+\t\t\tk.session._modules.clear()
+\t\t\tk.session._ephemeral_modules.clear()
+\t\tif k.get_parent() != null:
+\t\t\tk.get_parent().remove_child(k)
+\t\tk.free()
+\tk = null
+\tawait process_frame
+\tquit(0)
+func _process(_delta: float) -> bool:
+\tif not _quitting and not _stop_path.is_empty() and FileAccess.file_exists(_stop_path):
+\t\t_quitting = true
+\t\tcall_deferred("_shutdown_and_quit")
 \treturn false
 """
     harness_gd.write_text(harness_src, encoding="utf-8")

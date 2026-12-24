@@ -417,6 +417,8 @@ func buy_cabinet(item_id: String, qty: int, pockets: IslePocketsScript, wallet: 
 static func quote_single_unit_sell(sd: Dictionary, db: IsleContentDBScript, native_fruit: String) -> int:
 	if sd.is_empty() or db == null:
 		return 0
+	if IslePocketsScript.is_harbor_gift_slot(sd):
+		return 0
 	var iid := String(sd.get("id", ""))
 	if db.item_has_tag(iid, "unsellable") or db.item_has_tag(iid, "ugc") or db.get_item_category(iid) == "bells_bag":
 		return 0

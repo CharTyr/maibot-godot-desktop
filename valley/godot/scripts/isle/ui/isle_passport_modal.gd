@@ -25,6 +25,8 @@ const StudioThumbsScript = preload("res://scripts/isle/ui/isle_character_studio_
 signal title_changed(prefix: String, suffix: String)
 signal profile_requested()
 signal closed()
+signal peer_block_toggled(fp_id: String, blocked: bool)
+signal peer_say_to_requested(fp_id: String, display_name: String)
 
 const SNAP_YAWS_DEG: Array[float] = [10.0, 38.0, 74.0, 180.0, -34.0]
 const SNAP_YAW_LABELS: Array[String] = ["正面", "右前", "侧面", "背面", "左前"]
@@ -123,6 +125,13 @@ var _is_compact: bool = false
 var _tier: int = M.TIER_DESKTOP
 var _close_btn: MBtn
 var _profile_btn: MBtn
+var _say_to_btn: MBtn
+var _block_btn: MBtn
+
+var _remote_peer_mode: bool = false
+var _remote_peer_info: Dictionary = {}
+var _remote_peer_book: RefCounted = null
+var _remote_plain_book: RefCounted = null
 
 var _left_hdr_rect: Rect2 = Rect2()
 var _portrait_rect: Rect2 = Rect2()
@@ -133,6 +142,9 @@ var _title_plaque_rect: Rect2 = Rect2()
 var _info_card_rects: Array[Rect2] = []
 var _word_col_rects: Array[Rect2] = []
 var _word_list_rects: Array[Rect2] = []
+var _remote_origin_card_rect: Rect2 = Rect2()
+var _remote_heard_card_rect: Rect2 = Rect2()
+var _remote_actions_rect: Rect2 = Rect2()
 
 var _hit_rects: Dictionary = {}
 var _chip_hits: Array[Dictionary] = []
@@ -173,6 +185,16 @@ func _ready() -> void:
 	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(32, 30), true, "")
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
+
+	_say_to_btn = MBtn.new("chat", "对这位旅人说话", "mint", Vector2(124, 30), false, "对 Ta 说话")
+	_say_to_btn.visible = false
+	_say_to_btn.pressed.connect(_on_say_to_pressed)
+	add_child(_say_to_btn)
+
+	_block_btn = MBtn.new("lock", "屏蔽该旅人的发言与自定义装扮", "coral", Vector2(116, 30), false, "屏蔽此人")
+	_block_btn.visible = false
+	_block_btn.pressed.connect(_on_block_toggle_pressed)
+	add_child(_block_btn)
 
 	resized.connect(_on_resized)
 	set_process(false)
@@ -274,20 +296,47 @@ func _init_voxel_portrait_stage() -> void:
 	_voxel_vp.add_child(_voxel_rig)
 
 
+func _get_remote_plain_book() -> RefCounted:
+	if _remote_plain_book == null:
+		_remote_plain_book = VoxelBridgeScript.book_for_builtin("clover")
+	return _remote_plain_book
+
+
+func _resolve_remote_peer_book() -> RefCounted:
+	if bool(_remote_peer_info.get("blocked", false)):
+		return _get_remote_plain_book()
+	var pb_v: Variant = _remote_peer_info.get("paint_book", null)
+	if pb_v is RefCounted and (pb_v as RefCounted).has_method("to_voxel_dict"):
+		return pb_v as RefCounted
+	if pb_v is Dictionary and not (pb_v as Dictionary).is_empty():
+		var pb := VoxelPaintBookScript.new(false)
+		if pb.from_voxel_dict(pb_v as Dictionary, true):
+			return pb
+	var rec_v: Variant = _remote_peer_info.get("recipe", {})
+	if rec_v is Dictionary and not (rec_v as Dictionary).is_empty():
+		return VoxelBridgeScript.book_from_recipe(rec_v as Dictionary, "clover")
+	return _get_remote_plain_book()
+
+
 func _sync_voxel_studio_actor(force_book: bool = false) -> void:
 	var target_book: RefCounted = null
-	if player_actor != null and is_instance_valid(player_actor) and player_actor.get("voxel_book") != null:
-		target_book = player_actor.get("voxel_book") as RefCounted
-	if target_book == null:
-		if _fallback_book == null or force_book:
-			var rec := player_base_recipe
-			if rec.is_empty() and onboarding != null:
-				rec = onboarding.get_effective_player_recipe()
-			if not rec.is_empty():
-				_fallback_book = VoxelBridgeScript.book_from_recipe(rec, "clover")
-			else:
-				_fallback_book = VoxelBridgeScript.book_for_builtin("clover")
-		target_book = _fallback_book
+	if _remote_peer_mode:
+		if _remote_peer_book == null or force_book:
+			_remote_peer_book = _resolve_remote_peer_book()
+		target_book = _remote_peer_book
+	else:
+		if player_actor != null and is_instance_valid(player_actor) and player_actor.get("voxel_book") != null:
+			target_book = player_actor.get("voxel_book") as RefCounted
+		if target_book == null:
+			if _fallback_book == null or force_book:
+				var rec := player_base_recipe
+				if rec.is_empty() and onboarding != null:
+					rec = onboarding.get_effective_player_recipe()
+				if not rec.is_empty():
+					_fallback_book = VoxelBridgeScript.book_from_recipe(rec, "clover")
+				else:
+					_fallback_book = VoxelBridgeScript.book_for_builtin("clover")
+			target_book = _fallback_book
 
 	if target_book == null:
 		return
@@ -424,7 +473,187 @@ func set_live_portrait_texture(tex: Texture2D) -> void:
 		queue_redraw()
 
 
+static func _short_fp_suffix(fp_id: String) -> String:
+	var clean := fp_id.strip_edges()
+	if clean.is_empty():
+		return "远行客"
+	var body := clean.trim_prefix("hb_")
+	if body.is_empty():
+		body = clean
+	return body.right(6) if body.length() > 6 else body
+
+
+static func _normalize_heard_lines(raw_v: Variant) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if not (raw_v is Array):
+		return out
+	for item in (raw_v as Array):
+		if item is String:
+			var txt := String(item).strip_edges()
+			if not txt.is_empty():
+				out.append({"text": txt, "time_hm": ""})
+		elif item is Dictionary:
+			var d := item as Dictionary
+			var txt_d := String(d.get("text", "")).strip_edges()
+			if not txt_d.is_empty():
+				out.append({
+					"text": txt_d,
+					"time_hm": String(d.get("time_hm", "")).strip_edges(),
+				})
+	return out
+
+
+func _normalize_remote_peer_info(peer_info: Dictionary, base: Dictionary = {}) -> Dictionary:
+	var fp_s := String(peer_info.get("fp_id", base.get("fp_id", ""))).strip_edges()
+	var nm_s := String(peer_info.get("name", base.get("name", ""))).strip_edges()
+	if nm_s.is_empty():
+		nm_s = "海港旅人"
+	var hm_s := String(peer_info.get("home_name", peer_info.get("home", base.get("home_name", "")))).strip_edges()
+	if hm_s.is_empty():
+		hm_s = "远方家园"
+	var biome_s := String(base.get("home_biome", "island")).strip_edges().to_lower()
+	if peer_info.has("home_biome") and not String(peer_info.get("home_biome", "")).strip_edges().is_empty():
+		var rb := String(peer_info["home_biome"]).strip_edges().to_lower()
+		biome_s = "lake" if rb == "lake" else "island"
+	elif peer_info.has("is_lake"):
+		biome_s = "lake" if bool(peer_info["is_lake"]) else "island"
+	var ttl_s := String(peer_info.get("title", base.get("title", ""))).strip_edges()
+	if ttl_s.is_empty():
+		ttl_s = "吹海风的旅人"
+	var pb_v: Variant = peer_info["paint_book"] if peer_info.has("paint_book") else base.get("paint_book", null)
+	if pb_v is Dictionary:
+		pb_v = (pb_v as Dictionary).duplicate(true)
+	var rec_d: Dictionary = {}
+	if peer_info.has("recipe") and peer_info["recipe"] is Dictionary:
+		rec_d = (peer_info["recipe"] as Dictionary).duplicate(true)
+	elif base.get("recipe") is Dictionary:
+		rec_d = (base["recipe"] as Dictionary).duplicate(true)
+	var blk := bool(peer_info.get("blocked", base.get("blocked", false)))
+	var lines: Array[Dictionary] = _normalize_heard_lines(peer_info["heard_lines"]) if peer_info.has("heard_lines") else _normalize_heard_lines(base.get("heard_lines", []))
+	return {
+		"fp_id": fp_s,
+		"name": nm_s,
+		"home_name": hm_s,
+		"home_biome": biome_s,
+		"is_lake": (biome_s == "lake"),
+		"title": ttl_s,
+		"paint_book": pb_v,
+		"recipe": rec_d,
+		"blocked": blk,
+		"heard_lines": lines,
+	}
+
+
+func _sync_remote_buttons() -> void:
+	if _profile_btn != null:
+		_profile_btn.visible = not _remote_peer_mode
+	if _say_to_btn == null or _block_btn == null:
+		return
+	_say_to_btn.visible = _remote_peer_mode
+	_block_btn.visible = _remote_peer_mode
+	if not _remote_peer_mode:
+		return
+	var blk := bool(_remote_peer_info.get("blocked", false))
+	_say_to_btn.disabled = blk
+	_say_to_btn.tone = "locked" if blk else "mint"
+	_say_to_btn.display_label = "对 Ta 说话"
+	_say_to_btn.tooltip_text = "已屏蔽该旅人" if blk else "对这位旅人说话"
+	_say_to_btn.queue_redraw()
+	_block_btn.disabled = false
+	_block_btn.icon_name = "unlock" if blk else "lock"
+	_block_btn.tone = "normal" if blk else "coral"
+	_block_btn.display_label = "取消屏蔽" if blk else "屏蔽此人"
+	_block_btn.tooltip_text = "恢复展示该旅人的发言与自定义装扮" if blk else "屏蔽该旅人的发言与自定义装扮"
+	_block_btn.queue_redraw()
+
+
+func open_remote_peer_card(peer_info: Dictionary) -> void:
+	_remote_peer_mode = true
+	_remote_peer_info = _normalize_remote_peer_info(peer_info, {})
+	_remote_peer_book = _resolve_remote_peer_book()
+	is_open = true
+	visible = true
+	_yaw_step_idx = 0
+	_yaw_deg = SNAP_YAWS_DEG[0]
+	_dragging_portrait = false
+	_word_tray_open = false
+	_layout_dirty = true
+	_sync_remote_buttons()
+	_init_voxel_portrait_stage()
+	_compute_layout()
+	_sync_voxel_studio_actor(true)
+	_request_voxel_render()
+	set_process(false)
+	IsleMotionScript.animate_modal_open(self)
+	ValleyPocketUiTheme.play_sfx("open", self)
+	queue_redraw()
+
+
+func update_remote_peer_card(peer_info: Dictionary) -> void:
+	if peer_info.is_empty():
+		return
+	var incoming_fp := String(peer_info.get("fp_id", "")).strip_edges()
+	if _remote_peer_mode and not incoming_fp.is_empty():
+		var cur_fp := get_remote_peer_fp()
+		if not cur_fp.is_empty() and incoming_fp != cur_fp:
+			return
+	_remote_peer_mode = true
+	_remote_peer_info = _normalize_remote_peer_info(peer_info, _remote_peer_info)
+	_word_tray_open = false
+	_remote_peer_book = _resolve_remote_peer_book()
+	_sync_remote_buttons()
+	_layout_dirty = true
+	if is_open:
+		_compute_layout()
+		_sync_voxel_studio_actor(true)
+		_request_voxel_render()
+		queue_redraw()
+
+
+func clear_remote_peer_mode() -> void:
+	_remote_peer_mode = false
+	_remote_peer_info.clear()
+	_remote_peer_book = null
+	_sync_remote_buttons()
+	_layout_dirty = true
+
+
+func is_remote_peer_mode() -> bool:
+	return _remote_peer_mode
+
+
+func get_remote_peer_fp() -> String:
+	if not _remote_peer_mode:
+		return ""
+	return String(_remote_peer_info.get("fp_id", ""))
+
+
+func _on_say_to_pressed() -> void:
+	if not _remote_peer_mode or bool(_remote_peer_info.get("blocked", false)):
+		return
+	var fp := get_remote_peer_fp()
+	var disp := String(_remote_peer_info.get("name", "海港旅人"))
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	peer_say_to_requested.emit(fp, disp)
+	close_modal()
+
+
+func _on_block_toggle_pressed() -> void:
+	if not _remote_peer_mode:
+		return
+	var new_blocked := not bool(_remote_peer_info.get("blocked", false))
+	_remote_peer_info["blocked"] = new_blocked
+	_remote_peer_book = _resolve_remote_peer_book()
+	_sync_remote_buttons()
+	_sync_voxel_studio_actor(true)
+	_request_voxel_render()
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	queue_redraw()
+	peer_block_toggled.emit(get_remote_peer_fp(), new_blocked)
+
+
 func open_modal() -> void:
+	clear_remote_peer_mode()
 	is_open = true
 	visible = true
 	_yaw_step_idx = 0
@@ -446,9 +675,11 @@ func open_modal() -> void:
 
 func close_modal() -> void:
 	if not is_open:
+		clear_remote_peer_mode()
 		return
 	is_open = false
 	_dragging_portrait = false
+	clear_remote_peer_mode()
 	set_process(false)
 	_teardown_voxel_portrait_stage()
 	_hit_rects.clear()
@@ -466,6 +697,8 @@ func _on_profile_pressed() -> void:
 
 
 func _toggle_word_tray() -> void:
+	if _remote_peer_mode:
+		return
 	_word_tray_open = not _word_tray_open
 	_compute_layout()
 	if _word_tray_open:
@@ -522,6 +755,10 @@ func get_layout_audit() -> Dictionary:
 	]
 	if _profile_btn != null and _profile_btn.visible:
 		btn_rects.append(Rect2(_profile_btn.position, _profile_btn.size))
+	if _say_to_btn != null and _say_to_btn.visible:
+		btn_rects.append(Rect2(_say_to_btn.position, _say_to_btn.size))
+	if _block_btn != null and _block_btn.visible:
+		btn_rects.append(Rect2(_block_btn.position, _block_btn.size))
 
 	var content_rects: Array[Rect2] = [
 		_left_hdr_rect,
@@ -530,7 +767,10 @@ func get_layout_audit() -> Dictionary:
 		_arrival_pill_rect,
 		_hero_card_rect,
 	]
-	if _word_tray_open:
+	if _remote_peer_mode:
+		content_rects.append(_remote_origin_card_rect)
+		content_rects.append(_remote_heard_card_rect)
+	elif _word_tray_open:
 		for wc in _word_col_rects:
 			content_rects.append(wc)
 	else:
@@ -570,6 +810,8 @@ func get_layout_audit() -> Dictionary:
 	return {
 		"compact": _is_compact,
 		"biome": "lake" if _is_lake_biome() else "island",
+		"remote_peer_mode": _remote_peer_mode,
+		"remote_blocked": bool(_remote_peer_info.get("blocked", false)) if _remote_peer_mode else false,
 		"word_tray_open": _word_tray_open,
 		"overflow": overflow,
 		"internal_overlaps": internal_overlaps,
@@ -674,6 +916,7 @@ func _compute_layout() -> void:
 	_profile_btn.display_label = "档案" if _is_compact else "个人档案"
 	_profile_btn.set_key_size(Vector2(prof_w, close_h))
 	_profile_btn.position = Vector2(roundf(_close_btn.position.x - (M.SP_8 if _is_compact else M.SP_12) - prof_w), _close_btn.position.y)
+	_profile_btn.visible = not _remote_peer_mode
 
 	# Open Two-Page Cotton-Paper Spread inside Leather Cover
 	var spread_x := roundf(px + cover_pad)
@@ -762,6 +1005,25 @@ func _compute_layout() -> void:
 			maxf(24.0, col_r.size.y - col_hdr_h - 6.0)
 		))
 
+	# Remote Traveler Right Page Layout: Origin Plaque + Nearby Heard Chat Card + Action Keycaps
+	var r_gap := 6.0 if (_is_compact or is_wide_short) else 8.0
+	var origin_h := 44.0 if (_is_compact or is_wide_short) else (56.0 if is_large else 48.0)
+	var act_h := M.H_KEY_SM if not is_large else M.H_KEY_MD
+	_remote_origin_card_rect = Rect2(rx, mid_top, rw, origin_h)
+	_remote_actions_rect = Rect2(rx, roundf(ry_bot - act_h), rw, act_h)
+	var heard_top := roundf(_remote_origin_card_rect.end.y + r_gap)
+	var heard_h := maxf(54.0, roundf(_remote_actions_rect.position.y - r_gap - heard_top))
+	_remote_heard_card_rect = Rect2(rx, heard_top, rw, heard_h)
+	if _say_to_btn != null and _block_btn != null:
+		var btn_gap := M.SP_8
+		var w_say := floorf((rw - btn_gap) * 0.52)
+		var w_blk := rw - btn_gap - w_say
+		_say_to_btn.set_key_size(Vector2(w_say, act_h))
+		_say_to_btn.position = Vector2(rx, _remote_actions_rect.position.y)
+		_block_btn.set_key_size(Vector2(w_blk, act_h))
+		_block_btn.position = Vector2(roundf(rx + w_say + btn_gap), _remote_actions_rect.position.y)
+		_sync_remote_buttons()
+
 	_rebuild_interactive_hits()
 	_layout_dirty = false
 	_layout_vp_size = vs
@@ -770,9 +1032,10 @@ func _compute_layout() -> void:
 func _rebuild_interactive_hits() -> void:
 	_hit_rects.clear()
 	_chip_hits.clear()
-	_hit_rects["title_plaque"] = _title_plaque_rect
+	if not _remote_peer_mode:
+		_hit_rects["title_plaque"] = _title_plaque_rect
 	_hit_rects["portrait_pose"] = _portrait_rect
-	if _word_tray_open and nook_miles != null and _word_list_rects.size() >= 2:
+	if not _remote_peer_mode and _word_tray_open and nook_miles != null and _word_list_rects.size() >= 2:
 		var m := _word_chip_metrics()
 		var step := m.x + m.y
 		for side in range(2):
@@ -815,7 +1078,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if fo is LineEdit or fo is TextEdit:
 				return
 		if (event as InputEventKey).keycode == KEY_TAB:
-			_toggle_word_tray()
+			if not _remote_peer_mode:
+				_toggle_word_tray()
 			if vp != null:
 				vp.set_input_as_handled()
 
@@ -902,7 +1166,7 @@ func _gui_input(event: InputEvent) -> void:
 					close_modal()
 					accept_event()
 					return
-				if _title_plaque_rect.has_point(mb.position):
+				if not _remote_peer_mode and _title_plaque_rect.has_point(mb.position):
 					_toggle_word_tray()
 					accept_event()
 					return
@@ -913,7 +1177,7 @@ func _gui_input(event: InputEvent) -> void:
 					_drag_last_x = mb.position.x
 					accept_event()
 					return
-				if _word_tray_open:
+				if not _remote_peer_mode and _word_tray_open:
 					for ch in _chip_hits:
 						var hid := String(ch["id"])
 						var vr: Rect2 = _hit_rects.get(hid, Rect2()) as Rect2
@@ -930,6 +1194,8 @@ func _gui_input(event: InputEvent) -> void:
 # Live World Context Helpers (Biome, Flag, Season, Stamps)
 # =============================================================================
 func _is_lake_biome() -> bool:
+	if _remote_peer_mode:
+		return String(_remote_peer_info.get("home_biome", "island")) == "lake"
 	if biome_override == "lake":
 		return true
 	if biome_override == "island":
@@ -1144,7 +1410,7 @@ func _draw_leather_passport_cover(f: Font, is_large: bool, ct: Dictionary) -> vo
 		draw_texture(crest_ic, Vector2(roundf(crest_r.position.x + (crest_sz - 12.0) * 0.5), roundf(crest_r.position.y + (crest_sz - 12.0) * 0.5)))
 
 	var tx := roundf(crest_r.end.x + 8.0)
-	var title_s := "住民护照"
+	var title_s := "旅人名片" if _remote_peer_mode else "住民护照"
 	var ty := M.text_baseline_y(y + 1.0, header_h, 12)
 	draw_string(f, Vector2(tx, ty + 1.0), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col_dark)
 	M.draw_text(self, f, Vector2(tx, ty), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, foil_cream)
@@ -1152,8 +1418,8 @@ func _draw_leather_passport_cover(f: Font, is_large: bool, ct: Dictionary) -> vo
 
 	var biome_word := "湖区" if is_lake else "海岛"
 	var days_n := _get_days_settled()
-	var sub_s := "%s卷·定居第 %d 天" % [biome_word, days_n]
-	var right_lim := _profile_btn.position.x - 10.0
+	var sub_s := ("%s旅人" if _is_compact else "%s旅人·公开名片") % biome_word if _remote_peer_mode else ("%s卷·定居第 %d 天" % [biome_word, days_n])
+	var right_lim := (_close_btn.position.x - 10.0) if _remote_peer_mode else (_profile_btn.position.x - 10.0)
 	var filigree_start_x := tx
 	if right_lim - tx >= 72.0:
 		var pill_txt := M.fit_text_px(sub_s, right_lim - tx - 16.0, 12)
@@ -1254,36 +1520,53 @@ func _draw_open_paper_spread(is_large: bool, ct: Dictionary) -> void:
 
 
 func _draw_left_identity_page(f: Font, is_large: bool, ct: Dictionary) -> void:
-	# 1. Left Top Micro-Header: Page Title + Birthday Pill
-	var b_m := onboarding.birth_month if onboarding != null else 5
-	var b_d := onboarding.birth_day if onboarding != null else 1
-	var bday_s := "%d月%d日生" % [b_m, b_d]
-
+	# 1. Left Top Micro-Header: Page Title + Birthday Pill (or Remote Traveler Tag)
+	var left_hdr_title := "旅人留影" if _remote_peer_mode else "身份登记"
 	M.draw_text(
 		self,
 		f,
 		Vector2(_left_hdr_rect.position.x + 1.0, M.text_baseline_y(_left_hdr_rect.position.y, _left_hdr_rect.size.y, 12)),
-		"身份登记",
+		left_hdr_title,
 		HORIZONTAL_ALIGNMENT_LEFT,
 		-1,
 		12,
 		M.COL_PRINT
 	)
-	var b_ic := M.get_duotone_icon("gift", 12, false)
-	var bw_txt := M.measure_text_px(bday_s, 12)
-	var bx := roundf(_left_hdr_rect.end.x - bw_txt)
-	if b_ic != null and bx - 16.0 >= _left_hdr_rect.position.x + 56.0:
-		draw_texture(b_ic, Vector2(bx - 15.0, roundf(_left_hdr_rect.position.y + (_left_hdr_rect.size.y - 12.0) * 0.5)))
-	M.draw_text(
-		self,
-		f,
-		Vector2(bx, M.text_baseline_y(_left_hdr_rect.position.y, _left_hdr_rect.size.y, 12)),
-		bday_s,
-		HORIZONTAL_ALIGNMENT_LEFT,
-		-1,
-		12,
-		Color("#A84E3A")
-	)
+	if _remote_peer_mode:
+		var r_blk := bool(_remote_peer_info.get("blocked", false))
+		var r_tag := "已屏蔽" if r_blk else "海港偶遇"
+		var r_col := Color("#A84E3A") if r_blk else (ct["biome_ink"] as Color)
+		var r_tw := M.measure_text_px(r_tag, 12)
+		var rx_tag := roundf(_left_hdr_rect.end.x - r_tw)
+		M.draw_text(
+			self,
+			f,
+			Vector2(rx_tag, M.text_baseline_y(_left_hdr_rect.position.y, _left_hdr_rect.size.y, 12)),
+			r_tag,
+			HORIZONTAL_ALIGNMENT_LEFT,
+			-1,
+			12,
+			r_col
+		)
+	else:
+		var b_m := onboarding.birth_month if onboarding != null else 5
+		var b_d := onboarding.birth_day if onboarding != null else 1
+		var bday_s := "%d月%d日生" % [b_m, b_d]
+		var b_ic := M.get_duotone_icon("gift", 12, false)
+		var bw_txt := M.measure_text_px(bday_s, 12)
+		var bx := roundf(_left_hdr_rect.end.x - bw_txt)
+		if b_ic != null and bx - 16.0 >= _left_hdr_rect.position.x + 56.0:
+			draw_texture(b_ic, Vector2(bx - 15.0, roundf(_left_hdr_rect.position.y + (_left_hdr_rect.size.y - 12.0) * 0.5)))
+		M.draw_text(
+			self,
+			f,
+			Vector2(bx, M.text_baseline_y(_left_hdr_rect.position.y, _left_hdr_rect.size.y, 12)),
+			bday_s,
+			HORIZONTAL_ALIGNMENT_LEFT,
+			-1,
+			12,
+			Color("#A84E3A")
+		)
 
 	# 2. Mounted Archival Live 3D Voxel Studio Portrait Frame
 	var pose_hov := (_kstate != null and _kstate.is_hovered("portrait_pose")) or _dragging_portrait
@@ -1337,27 +1620,49 @@ func _draw_left_identity_page(f: Font, is_large: bool, ct: Dictionary) -> void:
 		flag_sz + 4.0
 	)
 	M._draw_round_box(self, flag_box, Color("#FFFDF7"), Color("#B99B58"), 1, 4)
-	var flag_tex := _get_flag_texture()
-	if flag_tex != null:
-		draw_texture_rect(flag_tex, Rect2(flag_box.position.x + 2.0, flag_box.position.y + 2.0, flag_sz, flag_sz), false)
-
 	var is_lake := (String(ct["id"]) == "lake")
-	var i_name := onboarding.island_name if onboarding != null else "麦麦谷"
-	var hemi_s := "南半球" if (onboarding != null and onboarding.hemisphere == "south") else "北半球"
 	var biome_s := "湖区" if is_lake else "海岛"
-	var ftx := roundf(flag_box.end.x + 8.0)
-	var ftw := maxf(24.0, _island_tag_rect.end.x - ftx - 6.0)
-	var r1_y := _island_tag_rect.position.y + (4.0 if _island_tag_rect.size.y < 48.0 else 6.0)
-	var r2_y := _island_tag_rect.end.y - (19.0 if _island_tag_rect.size.y < 48.0 else 22.0)
-	M.draw_text(self, f, Vector2(ftx, M.text_baseline_y(r1_y, 16.0, 12)), M.fit_text_px(i_name, ftw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-	M.draw_text(self, f, Vector2(ftx, M.text_baseline_y(r2_y, 15.0, 12)), M.fit_text_px("%s·%s" % [biome_s, hemi_s], ftw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ct["biome_ink"] as Color)
+	if _remote_peer_mode:
+		var rc_center := flag_box.position + flag_box.size * 0.5
+		_draw_pixel_stamp_disc(rc_center, int(floorf(flag_sz * 0.44)), ct["studio_bg"] as Color, ct["biome_ink"] as Color, false)
+		var rc_ic := M.get_duotone_icon(String(ct["crest_icon"]), 12 if flag_sz < 24.0 else 24, false)
+		if rc_ic != null:
+			var rsz := rc_ic.get_size()
+			draw_texture(rc_ic, Vector2(roundf(rc_center.x - rsz.x * 0.5), roundf(rc_center.y - rsz.y * 0.5)))
+		var r_home := String(_remote_peer_info.get("home_name", "远方家园"))
+		var ftx_r := roundf(flag_box.end.x + 8.0)
+		var ftw_r := maxf(24.0, _island_tag_rect.end.x - ftx_r - 6.0)
+		var rr1_y := _island_tag_rect.position.y + (4.0 if _island_tag_rect.size.y < 48.0 else 6.0)
+		var rr2_y := _island_tag_rect.end.y - (19.0 if _island_tag_rect.size.y < 48.0 else 22.0)
+		M.draw_text(self, f, Vector2(ftx_r, M.text_baseline_y(rr1_y, 16.0, 12)), M.fit_text_px(r_home, ftw_r, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+		M.draw_text(self, f, Vector2(ftx_r, M.text_baseline_y(rr2_y, 15.0, 12)), M.fit_text_px("%s家园" % biome_s, ftw_r, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ct["biome_ink"] as Color)
 
-	# 4. Clean Arrival Date Capsule Pill (_arrival_pill_rect — zero co-living partner box, zero 2D faces!)
-	var arr_s := onboarding.arrival_date if onboarding != null else "2026-12-17"
-	M.draw_badge_pill(self, _arrival_pill_rect, "ticket", "%s 抵达" % arr_s, Color("#F5EFE0"), Color("#D2C7B0"), M.COL_SCREEN_DIM)
+		# 4. Short Public Imprint Capsule Pill (last 6 chars of fp_id)
+		var fp_s := _short_fp_suffix(String(_remote_peer_info.get("fp_id", "")))
+		M.draw_badge_pill(self, _arrival_pill_rect, "wax_seal", "印记 · %s" % fp_s, Color("#F5EFE0"), Color("#D2C7B0"), M.COL_SCREEN_DIM)
+	else:
+		var flag_tex := _get_flag_texture()
+		if flag_tex != null:
+			draw_texture_rect(flag_tex, Rect2(flag_box.position.x + 2.0, flag_box.position.y + 2.0, flag_sz, flag_sz), false)
+
+		var i_name := onboarding.island_name if onboarding != null else "麦麦谷"
+		var hemi_s := "南半球" if (onboarding != null and onboarding.hemisphere == "south") else "北半球"
+		var ftx := roundf(flag_box.end.x + 8.0)
+		var ftw := maxf(24.0, _island_tag_rect.end.x - ftx - 6.0)
+		var r1_y := _island_tag_rect.position.y + (4.0 if _island_tag_rect.size.y < 48.0 else 6.0)
+		var r2_y := _island_tag_rect.end.y - (19.0 if _island_tag_rect.size.y < 48.0 else 22.0)
+		M.draw_text(self, f, Vector2(ftx, M.text_baseline_y(r1_y, 16.0, 12)), M.fit_text_px(i_name, ftw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+		M.draw_text(self, f, Vector2(ftx, M.text_baseline_y(r2_y, 15.0, 12)), M.fit_text_px("%s·%s" % [biome_s, hemi_s], ftw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ct["biome_ink"] as Color)
+
+		# 4. Clean Arrival Date Capsule Pill (_arrival_pill_rect — zero co-living partner box, zero 2D faces!)
+		var arr_s := onboarding.arrival_date if onboarding != null else "2026-12-17"
+		M.draw_badge_pill(self, _arrival_pill_rect, "ticket", "%s 抵达" % arr_s, Color("#F5EFE0"), Color("#D2C7B0"), M.COL_SCREEN_DIM)
 
 
 func _draw_right_title_and_visas(f: Font, is_large: bool, ct: Dictionary) -> void:
+	if _remote_peer_mode:
+		_draw_remote_peer_right_page(f, is_large, ct)
+		return
 	var p_name := onboarding.player_name if onboarding != null else "麦麦"
 	var title_s := nook_miles.get_full_title() if nook_miles != null else "初来乍到的住民"
 	var bells_s := IsleWalletScript.format_number(wallet.pocket_bells + wallet.abd_bells) if wallet != null else "0"
@@ -1454,6 +1759,188 @@ func _draw_right_title_and_visas(f: Font, is_large: bool, ct: Dictionary) -> voi
 		_draw_word_picker_tray(f, is_large, ct)
 	else:
 		_draw_visa_stamps_grid(f, is_large, ct)
+
+
+func _draw_remote_peer_right_page(f: Font, is_large: bool, ct: Dictionary) -> void:
+	var r_name := String(_remote_peer_info.get("name", "海港旅人"))
+	var r_home := String(_remote_peer_info.get("home_name", "远方家园"))
+	var r_title := String(_remote_peer_info.get("title", "吹海风的旅人"))
+	var r_fp_short := _short_fp_suffix(String(_remote_peer_info.get("fp_id", "")))
+	var r_blocked := bool(_remote_peer_info.get("blocked", false))
+	var is_lake := (String(ct["id"]) == "lake")
+	var is_wide_short := (_tier == M.TIER_WIDE_SHORT)
+
+	# 1. Hero Traveler Name & Read-Only Gold-Foil Title Plaque (_hero_card_rect)
+	M.draw_cozy_card(self, _hero_card_rect, Color("#FFFDF7"), Color("#CFC4AC"), Color("#E2D9C5"), 4.0)
+	var h_pad := _title_plaque_rect.position.x - _hero_card_rect.position.x
+	var top_y := _hero_card_rect.position.y + (4.0 if not is_large else 6.0)
+	var top_h := maxf(16.0, _title_plaque_rect.position.y - top_y - 3.0)
+
+	var status_s := "已屏蔽" if r_blocked else "海港旅人"
+	var status_w := M.measure_text_px(status_s, 12) + 16.0
+	var status_x := roundf(_hero_card_rect.end.x - h_pad - status_w)
+	var st_ic := M.get_duotone_icon("lock" if r_blocked else "users", 12, false)
+	if st_ic != null:
+		draw_texture(st_ic, Vector2(status_x, roundf(top_y + (top_h - 12.0) * 0.5)))
+	M.draw_text(
+		self,
+		f,
+		Vector2(status_x + 15.0, M.text_baseline_y(top_y, top_h, 12)),
+		status_s,
+		HORIZONTAL_ALIGNMENT_LEFT,
+		-1,
+		12,
+		Color("#A84E3A") if r_blocked else (ct["biome_ink"] as Color)
+	)
+
+	var u_ic := M.get_duotone_icon("crown", 12, false)
+	var nx := _hero_card_rect.position.x + h_pad
+	if u_ic != null:
+		draw_texture(u_ic, Vector2(nx, roundf(top_y + (top_h - 12.0) * 0.5)))
+		nx += 16.0
+	var name_avail := maxf(36.0, status_x - nx - 8.0)
+	M.draw_text(
+		self,
+		f,
+		Vector2(nx, M.text_baseline_y(top_y, top_h, 12)),
+		M.fit_text_px(r_name, name_avail, 12),
+		HORIZONTAL_ALIGNMENT_LEFT,
+		-1,
+		12,
+		M.COL_INK_DEEP,
+		true
+	)
+
+	# Strictly Read-Only Gold-Foil Title Plaque
+	var plq_r := _title_plaque_rect
+	M._draw_round_box(self, plq_r, Color("#FBF0CC"), Color("#D3AE58"), 1, 6)
+	draw_rect(Rect2(plq_r.position.x + 4.0, plq_r.position.y + 1.0, plq_r.size.x - 8.0, 1.0), Color("#FFFDF2", 0.9), true)
+	for rpt: Vector2 in [
+		Vector2(plq_r.position.x + 3.0, plq_r.position.y + 3.0),
+		Vector2(plq_r.end.x - 5.0, plq_r.position.y + 3.0),
+		Vector2(plq_r.position.x + 3.0, plq_r.end.y - 5.0),
+		Vector2(plq_r.end.x - 5.0, plq_r.end.y - 5.0),
+	]:
+		draw_rect(Rect2(rpt.x, rpt.y, 2.0, 2.0), Color("#C49A42"), true)
+
+	var ro_lbl := "头衔" if _is_compact else "公开头衔"
+	var ro_w := M.measure_text_px(ro_lbl, 12) + 12.0
+	var ro_r := Rect2(roundf(plq_r.end.x - ro_w - 6.0), roundf(plq_r.position.y + (plq_r.size.y - 16.0) * 0.5), ro_w, 16.0)
+	M._draw_round_box(self, ro_r, Color("#F3E5BE"), Color("#D2B165"), 1, 4)
+	M.draw_text(self, f, Vector2(ro_r.position.x, M.text_baseline_y(ro_r.position.y, 16.0, 12)), ro_lbl, HORIZONTAL_ALIGNMENT_CENTER, ro_w, 12, Color("#7A5B20"))
+
+	var sp_ic := M.get_duotone_icon("sparkle", 12, false)
+	var tx_plq := plq_r.position.x + 9.0
+	if sp_ic != null:
+		draw_texture(sp_ic, Vector2(tx_plq, roundf(plq_r.position.y + (plq_r.size.y - 12.0) * 0.5)))
+		tx_plq += 16.0
+	var title_avail := maxf(36.0, ro_r.position.x - tx_plq - 6.0)
+	M.draw_text(
+		self,
+		f,
+		Vector2(tx_plq, M.text_baseline_y(plq_r.position.y, plq_r.size.y, 12)),
+		M.fit_text_px(r_title, title_avail, 12),
+		HORIZONTAL_ALIGNMENT_LEFT,
+		-1,
+		12,
+		M.COL_INK_DEEP,
+		true
+	)
+
+	# 2. Traveler Origin Plaque (_remote_origin_card_rect): Home Name + Lake/Island Stamp + Short Imprint
+	var org_r := _remote_origin_card_rect
+	var ink: Color = ct["biome_ink"] as Color
+	var wash := Color("#EFF7F1") if is_lake else Color("#EEF4F9")
+	var bd := ink.lerp(Color("#D5CAB4"), 0.56)
+	M._draw_round_box(self, org_r, wash, bd, 1, 6)
+	var in_bd := Color(ink.r, ink.g, ink.b, 0.22)
+	draw_rect(Rect2(org_r.position.x + 6.0, org_r.position.y + 3.0, org_r.size.x - 12.0, 1.0), in_bd, true)
+	draw_rect(Rect2(org_r.position.x + 6.0, org_r.end.y - 4.0, org_r.size.x - 12.0, 1.0), in_bd, true)
+
+	var med_sz := 30.0 if (_is_compact or is_wide_short) else (38.0 if is_large else 34.0)
+	var med_r := Rect2(roundf(org_r.position.x + 8.0), roundf(org_r.position.y + (org_r.size.y - med_sz) * 0.5), med_sz, med_sz)
+	var mc := med_r.position + med_r.size * 0.5
+	_draw_pixel_stamp_disc(mc, int(floorf(med_sz * 0.5)), Color(1.0, 0.99, 0.96, 0.88), ink, true)
+	var org_ic := M.get_duotone_icon(String(ct["port_icon"]), 24 if med_sz >= 36.0 else 12, false)
+	if org_ic != null:
+		var osz := org_ic.get_size()
+		draw_texture(org_ic, Vector2(roundf(mc.x - osz.x * 0.5), roundf(mc.y - osz.y * 0.5)))
+
+	var imp_s := "印记 · %s" % r_fp_short
+	var imp_w := M.measure_text_px(imp_s, 12) + 14.0
+	var imp_h := 18.0
+	var imp_r := Rect2(roundf(org_r.end.x - imp_w - 8.0), roundf(org_r.position.y + (org_r.size.y - imp_h) * 0.5), imp_w, imp_h)
+	M._draw_round_box(self, imp_r, Color("#FFFDF7"), bd, 1, 4)
+	M.draw_text(self, f, Vector2(imp_r.position.x, M.text_baseline_y(imp_r.position.y, imp_h, 12)), imp_s, HORIZONTAL_ALIGNMENT_CENTER, imp_w, 12, M.COL_PRINT)
+
+	var otx := roundf(med_r.end.x + 8.0)
+	var otw := maxf(24.0, imp_r.position.x - otx - 6.0)
+	var oy1 := org_r.position.y + (5.0 if org_r.size.y < 50.0 else 9.0)
+	var oy2 := org_r.end.y - (20.0 if org_r.size.y < 50.0 else 23.0)
+	M.draw_text(self, f, Vector2(otx, M.text_baseline_y(oy1, 15.0, 12)), M.fit_text_px("来自 %s" % r_home, otw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	var stamp_sub := "湖区栈桥签发" if is_lake else "海岛港口签发"
+	M.draw_text(self, f, Vector2(otx, M.text_baseline_y(oy2, 15.0, 12)), M.fit_text_px(stamp_sub, otw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
+
+	# 3. Nearby Heard Dialogue Card (_remote_heard_card_rect)
+	var cr := _remote_heard_card_rect
+	M._draw_round_box(self, cr, Color("#FCF8EC"), Color("#CFC4AC"), 1, 6)
+	var hdr_h := 20.0 if (_is_compact or is_wide_short) else 24.0
+	draw_rect(Rect2(cr.position.x + 6.0, cr.position.y + hdr_h, cr.size.x - 12.0, 1.0), Color("#E3DAC6"), true)
+
+	var chat_ic := M.get_duotone_icon("chat", 12, false)
+	var htx := cr.position.x + 8.0
+	if chat_ic != null:
+		draw_texture(chat_ic, Vector2(htx, roundf(cr.position.y + (hdr_h - 12.0) * 0.5)))
+		htx += 16.0
+	M.draw_text(self, f, Vector2(htx, M.text_baseline_y(cr.position.y + 1.0, hdr_h, 12)), "近处听到的对话", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+
+	var lines: Array = _remote_peer_info.get("heard_lines", []) as Array
+	var cnt_s := "已屏蔽" if r_blocked else ("%d 条" % lines.size())
+	var cnt_col := Color("#A84E3A") if r_blocked else ink
+	var cnt_w := M.measure_text_px(cnt_s, 12)
+	M.draw_text(self, f, Vector2(cr.end.x - cnt_w - 8.0, M.text_baseline_y(cr.position.y + 1.0, hdr_h, 12)), cnt_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, cnt_col)
+
+	var body_r := Rect2(cr.position.x + 8.0, cr.position.y + hdr_h + 5.0, cr.size.x - 16.0, maxf(18.0, cr.size.y - hdr_h - 10.0))
+	if r_blocked:
+		var msg_h := minf(body_r.size.y, 44.0)
+		var msg_r := Rect2(body_r.position.x, roundf(body_r.position.y + (body_r.size.y - msg_h) * 0.5), body_r.size.x, msg_h)
+		M._draw_round_box(self, msg_r, Color("#FBF1EE"), Color("#D9A69A"), 1, 5)
+		var blk_msg := M.fit_text_px("已屏蔽该旅人的发言与自定义装扮", msg_r.size.x - 16.0, 12)
+		M.draw_text(self, f, Vector2(msg_r.position.x + 8.0, M.text_baseline_y(msg_r.position.y, msg_r.size.y, 12)), blk_msg, HORIZONTAL_ALIGNMENT_CENTER, msg_r.size.x - 16.0, 12, Color("#8E3B2B"))
+	elif lines.is_empty():
+		var empty_s := M.fit_text_px("暂未在近处听到对方说话", body_r.size.x - 8.0, 12)
+		M.draw_text(self, f, Vector2(body_r.position.x + 4.0, M.text_baseline_y(body_r.position.y, body_r.size.y, 12)), empty_s, HORIZONTAL_ALIGNMENT_CENTER, body_r.size.x - 8.0, 12, M.COL_SCREEN_DIM)
+	else:
+		var row_gap := 3.0 if (_is_compact or is_wide_short) else 4.0
+		var max_cap := 4 if is_large else 3
+		var max_fit := maxi(1, mini(max_cap, int(floorf((body_r.size.y + row_gap) / (18.0 + row_gap)))))
+		var start_i := maxi(0, lines.size() - max_fit)
+		var shown_n := lines.size() - start_i
+		var row_h := minf(30.0 if is_large else 22.0, floorf((body_r.size.y - row_gap * float(maxi(0, shown_n - 1))) / float(maxi(1, shown_n))))
+		for idx in range(shown_n):
+			var entry: Dictionary = lines[start_i + idx] as Dictionary
+			var ltxt := String(entry.get("text", ""))
+			var lhm := String(entry.get("time_hm", ""))
+			var ry := roundf(body_r.position.y + float(idx) * (row_h + row_gap))
+			var rr := Rect2(body_r.position.x, ry, body_r.size.x, row_h)
+			M._draw_round_box(self, rr, Color("#FFFDF7"), Color("#E2D9C5"), 1, 4)
+			draw_rect(Rect2(rr.position.x + 3.0, rr.position.y + 4.0, 2.0, maxf(4.0, rr.size.y - 8.0)), ink, true)
+			var right_pad := 6.0
+			if not lhm.is_empty():
+				var hmw := M.measure_text_px(lhm, 12)
+				M.draw_text(self, f, Vector2(rr.end.x - hmw - 6.0, M.text_baseline_y(rr.position.y, rr.size.y, 12)), lhm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+				right_pad = hmw + 12.0
+			var l_avail := maxf(24.0, rr.size.x - 10.0 - right_pad)
+			M.draw_text(
+				self,
+				f,
+				Vector2(rr.position.x + 9.0, M.text_baseline_y(rr.position.y, rr.size.y, 12)),
+				M.fit_text_px(ltxt, l_avail, 12),
+				HORIZONTAL_ALIGNMENT_LEFT,
+				-1,
+				12,
+				M.COL_INK_DEEP
+			)
 
 
 func _draw_visa_stamps_grid(f: Font, is_large: bool, ct: Dictionary) -> void:

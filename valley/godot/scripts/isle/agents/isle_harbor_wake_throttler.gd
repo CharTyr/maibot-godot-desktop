@@ -1,0 +1,464 @@
+extends RefCounted
+class_name IsleHarborWakeThrottler
+## Phase 3 Spatial Earshot MaiBot-Style Agent Wake Throttler & Speech-Generation Preemption.
+##   - Tracks player speech_gen counter for strict mutual exclusion between player typing/speaking
+##     and in-flight external Agent replies (stale expected_gen -> preempted_by_player).
+##   - Maintains 48-entry earshot context ring, per-peer recent heard lines (5/peer for IslePassportModal),
+##     and acquaintance summaries (for Harbor return IsleDailyLife facts & Agent recognition).
+##   - Implements MaiBot-aligned debounce batching (2.5-6.0s adaptive, <=10.0s hard cap),
+##     view-lottery (base 0.38 * 0.45^talk_debt -> 0 LLM tokens on miss), 8.0s post-speech cooldown,
+##     45s natural talk-debt decay, targeted priority (1.2s bypass w/ 3-in-15s burst guard -> 6.0s cooldown),
+##     and native maibot_companion zero-double-debounce direct pass-through.
+
+const MAX_HEARD_RING: int = 48
+const MAX_PEER_HEARD_LINES: int = 5
+const PLAYER_TYPING_GUARD_SEC: float = 3.5
+const PLAYER_SPOKE_GUARD_SEC: float = 2.0
+const DEBOUNCE_MIN_SEC: float = 2.5
+const DEBOUNCE_MAX_SEC: float = 6.0
+const DEBOUNCE_HARD_CAP_SEC: float = 10.0
+const TARGETED_DEBOUNCE_SEC: float = 1.2
+const AGENT_POST_SPEECH_COOLDOWN_SEC: float = 8.0
+const TALK_DEBT_DECAY_SEC: float = 45.0
+const VIEW_LOTTERY_BASE_PROB: float = 0.38
+const VIEW_LOTTERY_DEBT_FACTOR: float = 0.45
+const TARGETED_BURST_WINDOW_SEC: float = 15.0
+const TARGETED_BURST_LIMIT: int = 3
+const TARGETED_BURST_COOLDOWN_SEC: float = 6.0
+
+var speech_gen: int = 0
+var sim_now_sec: float = -1.0 # Deterministic test/simulation clock override (< 0 uses engine ticks)
+
+var _player_typing_until_sec: float = -1.0
+var _player_guard_until_sec: float = -1.0
+
+var _heard_ring: Array[Dictionary] = []
+var _peer_heard_lines: Dictionary = {} # fp_id -> Array[Dictionary]
+var _acquaintances: Dictionary = {} # fp_id -> {fp_id, name, home_name, heard_count}
+
+var _pending_batch: Array[Dictionary] = []
+var _batch_first_sec: float = -1.0
+var _batch_last_sec: float = -1.0
+var _batch_due_sec: float = -1.0
+var _batch_is_targeted: bool = false
+var _batch_speech_gen: int = 0
+
+var _talk_debt: int = 0
+var _last_debt_decay_sec: float = -1.0
+var _agent_cooldown_until_sec: float = -1.0
+var _agent_recent_speech_times: Array[float] = []
+var _targeted_cooldown_until_sec: float = -1.0
+
+var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+var _deterministic_seeded: bool = false
+
+
+func _init() -> void:
+	_rng.randomize()
+
+
+func set_deterministic_rng_seed(p_seed: int) -> void:
+	_rng.seed = p_seed
+	_deterministic_seeded = true
+
+
+func reset() -> void:
+	speech_gen = 0
+	_player_typing_until_sec = -1.0
+	_player_guard_until_sec = -1.0
+	_heard_ring.clear()
+	_peer_heard_lines.clear()
+	_acquaintances.clear()
+	_clear_pending_batch()
+	_talk_debt = 0
+	_last_debt_decay_sec = -1.0
+	_agent_cooldown_until_sec = -1.0
+	_agent_recent_speech_times.clear()
+	_targeted_cooldown_until_sec = -1.0
+
+
+func _resolve_now(now_sec: float) -> float:
+	if now_sec >= 0.0:
+		return now_sec
+	if sim_now_sec >= 0.0:
+		return sim_now_sec
+	return float(Time.get_ticks_msec()) * 0.001
+
+
+func _clear_pending_batch() -> void:
+	_pending_batch.clear()
+	_batch_first_sec = -1.0
+	_batch_last_sec = -1.0
+	_batch_due_sec = -1.0
+	_batch_is_targeted = false
+	_batch_speech_gen = speech_gen
+
+
+func _decay_talk_debt(t: float) -> void:
+	if _talk_debt <= 0:
+		_last_debt_decay_sec = t
+		return
+	if _last_debt_decay_sec < 0.0:
+		_last_debt_decay_sec = t
+		return
+	var elapsed := t - _last_debt_decay_sec
+	if elapsed >= TALK_DEBT_DECAY_SEC:
+		var steps := int(floor(elapsed / TALK_DEBT_DECAY_SEC))
+		_talk_debt = maxi(0, _talk_debt - steps)
+		_last_debt_decay_sec += float(steps) * TALK_DEBT_DECAY_SEC
+
+
+func _prune_agent_burst_window(t: float) -> void:
+	var cutoff := t - TARGETED_BURST_WINDOW_SEC
+	var kept: Array[float] = []
+	for ts in _agent_recent_speech_times:
+		if ts >= cutoff and ts <= t + 0.001:
+			kept.append(ts)
+	_agent_recent_speech_times = kept
+
+
+func _count_recent_peer_heard(t: float, window_sec: float) -> int:
+	var cnt := 0
+	var cutoff := t - window_sec
+	for i in range(_heard_ring.size() - 1, -1, -1):
+		var ev: Dictionary = _heard_ring[i]
+		if float(ev.get("ts_sec", -999999.0)) < cutoff:
+			break
+		if not bool(ev.get("is_self", false)):
+			cnt += 1
+	return cnt
+
+
+static func _format_utc8_hm_from_ms(ts_ms: int) -> String:
+	if ts_ms <= 0:
+		return ""
+	var local_sec := int(ts_ms / 1000) + 28800
+	var dt := Time.get_datetime_dict_from_unix_time(local_sec)
+	return "%02d:%02d" % [int(dt.get("hour", 0)), int(dt.get("minute", 0))]
+
+
+static func _is_message_targeted_to_me(text: String, target_fp: String, my_fp_id: String, my_name: String) -> bool:
+	var clean_my_fp := my_fp_id.strip_edges()
+	if not clean_my_fp.is_empty() and target_fp == clean_my_fp:
+		return true
+	var clean_nm := my_name.strip_edges()
+	if clean_nm.is_empty():
+		return false
+	var txt_l := text.to_lower()
+	var nm_l := clean_nm.to_lower()
+	if ("@" + nm_l) in txt_l or ("＠" + nm_l) in txt_l:
+		return true
+	if txt_l.begins_with(nm_l):
+		return true
+	if nm_l in txt_l:
+		for cue: String in ["?", "？", "吗", "呢", "呀", "啊", "吧", "你好", "嗨", "哈喽", "在吗", "一起", "请问", "：", ":", "，", ","]:
+			if cue in txt_l:
+				return true
+	return false
+
+
+func notify_player_typing(now_sec: float = -1.0) -> Dictionary:
+	var t := _resolve_now(now_sec)
+	speech_gen += 1
+	_clear_pending_batch()
+	_player_typing_until_sec = t + PLAYER_TYPING_GUARD_SEC
+	_player_guard_until_sec = maxf(_player_guard_until_sec, _player_typing_until_sec)
+	return {
+		"ok": true,
+		"speech_gen": speech_gen,
+		"guard_until_sec": _player_guard_until_sec,
+	}
+
+
+func notify_player_spoke(text: String, target_fp: String = "", now_sec: float = -1.0) -> Dictionary:
+	var t := _resolve_now(now_sec)
+	speech_gen += 1
+	_clear_pending_batch()
+	_player_typing_until_sec = -1.0
+	_player_guard_until_sec = t + PLAYER_SPOKE_GUARD_SEC
+	return {
+		"kind": "harbor_player_spoke",
+		"speech_gen": speech_gen,
+		"text": text.strip_edges(),
+		"target_fp": target_fp.strip_edges(),
+	}
+
+
+func validate_agent_speech(expected_gen: int = -1, now_sec: float = -1.0) -> Dictionary:
+	var t := _resolve_now(now_sec)
+	if t < _player_typing_until_sec or t < _player_guard_until_sec:
+		return {"ok": false, "reason": "preempted_by_player", "speech_gen": speech_gen}
+	if expected_gen >= 0 and expected_gen != speech_gen:
+		return {"ok": false, "reason": "preempted_by_player", "speech_gen": speech_gen}
+	return {"ok": true, "speech_gen": speech_gen}
+
+
+func notify_agent_spoke(now_sec: float = -1.0) -> void:
+	var t := _resolve_now(now_sec)
+	_decay_talk_debt(t)
+	_talk_debt += 1
+	_last_debt_decay_sec = t
+	_agent_cooldown_until_sec = maxf(_agent_cooldown_until_sec, t + AGENT_POST_SPEECH_COOLDOWN_SEC)
+	_agent_recent_speech_times.append(t)
+	_prune_agent_burst_window(t)
+	if _agent_recent_speech_times.size() >= TARGETED_BURST_LIMIT:
+		_targeted_cooldown_until_sec = maxf(_targeted_cooldown_until_sec, t + TARGETED_BURST_COOLDOWN_SEC)
+
+
+func ingest_earshot_chat(
+	msg: Dictionary,
+	my_fp_id: String,
+	my_name: String,
+	is_blocked: bool,
+	has_maibot_companion_stream: bool,
+	has_generic_agent: bool,
+	now_sec: float = -1.0
+) -> Dictionary:
+	if is_blocked:
+		return {"accepted": false, "reason": "blocked", "maibot_direct": false, "queued": false}
+	var msg_t := String(msg.get("t", "chat")).strip_edges().to_lower()
+	if msg_t == "murmur" or (not msg_t.is_empty() and msg_t != "chat"):
+		return {"accepted": false, "reason": "murmur_ignored", "maibot_direct": false, "queued": false}
+	var text := String(msg.get("text", "")).strip_edges()
+	if text.is_empty():
+		return {"accepted": false, "reason": "empty_text", "maibot_direct": false, "queued": false}
+
+	var t := _resolve_now(now_sec)
+	var from_fp := String(msg.get("from_fp", "")).strip_edges()
+	var from_name := String(msg.get("from_name", msg.get("name", ""))).strip_edges()
+	var from_home := String(msg.get("from_home", msg.get("home_name", msg.get("home", "")))).strip_edges()
+	var target_fp := String(msg.get("target_fp", "")).strip_edges()
+	var msg_id := String(msg.get("msg_id", "")).strip_edges()
+	var time_hm := String(msg.get("time_hm", "")).strip_edges()
+	if time_hm.is_empty() and msg.has("ts_ms"):
+		var raw_ts: Variant = msg["ts_ms"]
+		if raw_ts is int or raw_ts is float:
+			time_hm = _format_utc8_hm_from_ms(int(raw_ts))
+
+	var clean_my_fp := my_fp_id.strip_edges()
+	var is_self := (not clean_my_fp.is_empty() and from_fp == clean_my_fp)
+	var disp_name := from_name
+	if disp_name.is_empty():
+		disp_name = my_name.strip_edges() if (is_self and not my_name.strip_edges().is_empty()) else "海港旅人"
+	var is_targeted := false if is_self else _is_message_targeted_to_me(text, target_fp, clean_my_fp, my_name)
+
+	var entry := {
+		"msg_id": msg_id,
+		"from_fp": from_fp,
+		"from_name": disp_name,
+		"from_home": from_home,
+		"text": text,
+		"target_fp": target_fp,
+		"time_hm": time_hm,
+		"ts_sec": t,
+		"is_self": is_self,
+		"is_targeted": is_targeted,
+	}
+
+	_heard_ring.append(entry)
+	while _heard_ring.size() > MAX_HEARD_RING:
+		_heard_ring.pop_front()
+
+	# Self-echo is recorded into context ring ONLY — never wakes self or pollutes peer cards!
+	if is_self:
+		return {
+			"accepted": true,
+			"self_echo": true,
+			"recorded": true,
+			"is_targeted": false,
+			"maibot_direct": false,
+			"queued": false,
+		}
+
+	if not from_fp.is_empty():
+		var peer_lines: Array = _peer_heard_lines.get(from_fp, []) as Array
+		peer_lines.append({
+			"text": text,
+			"time_hm": time_hm,
+			"ts_sec": t,
+		})
+		while peer_lines.size() > MAX_PEER_HEARD_LINES:
+			peer_lines.pop_front()
+		_peer_heard_lines[from_fp] = peer_lines
+
+		var acq: Dictionary = _acquaintances.get(from_fp, {
+			"fp_id": from_fp,
+			"name": disp_name,
+			"home_name": from_home,
+			"heard_count": 0,
+		}) as Dictionary
+		if not from_name.is_empty():
+			acq["name"] = from_name
+		if not from_home.is_empty():
+			acq["home_name"] = from_home
+		acq["heard_count"] = int(acq.get("heard_count", 0)) + 1
+		_acquaintances[from_fp] = acq
+
+	# Native maibot_companion stream bypasses double-debounce and receives direct earshot events!
+	if has_maibot_companion_stream:
+		var direct_ev := {
+			"kind": "harbor_earshot_chat",
+			"speech_gen": speech_gen,
+			"is_targeted": is_targeted,
+			"message": entry.duplicate(true),
+		}
+		return {
+			"accepted": true,
+			"recorded": true,
+			"is_targeted": is_targeted,
+			"maibot_direct": true,
+			"queued": false,
+			"event": direct_ev,
+		}
+
+	if not has_generic_agent:
+		return {
+			"accepted": true,
+			"recorded": true,
+			"is_targeted": is_targeted,
+			"maibot_direct": false,
+			"queued": false,
+		}
+
+	# Generic external Agent: adaptive debounce batching (2.5-6.0s, <=10.0s hard cap; targeted 1.2s)
+	if _pending_batch.is_empty():
+		_batch_first_sec = t
+		_batch_is_targeted = is_targeted
+		_batch_speech_gen = speech_gen
+	else:
+		_batch_is_targeted = _batch_is_targeted or is_targeted
+		_batch_speech_gen = speech_gen
+
+	_pending_batch.append(entry)
+	_batch_last_sec = t
+
+	var hard_cap_sec := _batch_first_sec + DEBOUNCE_HARD_CAP_SEC
+	var wait_sec := TARGETED_DEBOUNCE_SEC
+	if not _batch_is_targeted:
+		var recent_n := _count_recent_peer_heard(t, 12.0)
+		wait_sec = clampf(DEBOUNCE_MIN_SEC + float(maxi(0, recent_n - 1)) * 0.7, DEBOUNCE_MIN_SEC, DEBOUNCE_MAX_SEC)
+	var desired_due := minf(t + wait_sec, hard_cap_sec)
+	_batch_due_sec = maxf(desired_due, _player_guard_until_sec)
+
+	return {
+		"accepted": true,
+		"recorded": true,
+		"is_targeted": is_targeted,
+		"maibot_direct": false,
+		"queued": true,
+		"batch_size": _pending_batch.size(),
+		"due_sec": _batch_due_sec,
+	}
+
+
+func tick(now_sec: float = -1.0) -> Array[Dictionary]:
+	var t := _resolve_now(now_sec)
+	_decay_talk_debt(t)
+	_prune_agent_burst_window(t)
+
+	if _pending_batch.is_empty():
+		return []
+	if t < _batch_due_sec or t < _player_guard_until_sec or t < _player_typing_until_sec:
+		return []
+
+	var batch: Array[Dictionary] = []
+	for item in _pending_batch:
+		batch.append((item as Dictionary).duplicate(true))
+	var is_targeted := _batch_is_targeted
+	var batch_gen := _batch_speech_gen
+	_clear_pending_batch()
+
+	if batch_gen != speech_gen:
+		return []
+
+	if is_targeted:
+		if t < _targeted_cooldown_until_sec:
+			return []
+	else:
+		if t < _agent_cooldown_until_sec:
+			return []
+		var prob := get_view_lottery_probability(t)
+		var roll := _rng.randf()
+		if roll >= prob:
+			return []
+
+	var seen_speakers: Dictionary = {}
+	var speakers: Array[Dictionary] = []
+	for m in batch:
+		var sfp := String(m.get("from_fp", ""))
+		if not sfp.is_empty() and not seen_speakers.has(sfp):
+			seen_speakers[sfp] = true
+			speakers.append({
+				"fp_id": sfp,
+				"name": String(m.get("from_name", "")),
+				"home_name": String(m.get("from_home", "")),
+			})
+
+	var ev := {
+		"kind": "harbor_earshot_batch",
+		"speech_gen": speech_gen,
+		"is_targeted": is_targeted,
+		"message_count": batch.size(),
+		"messages": batch,
+		"speakers": speakers,
+		"ts_sec": t,
+	}
+	return [ev]
+
+
+func get_speech_gen() -> int:
+	return speech_gen
+
+
+func get_talk_debt(now_sec: float = -1.0) -> int:
+	if now_sec >= 0.0:
+		_decay_talk_debt(now_sec)
+	return _talk_debt
+
+
+func get_view_lottery_probability(now_sec: float = -1.0) -> float:
+	if now_sec >= 0.0:
+		_decay_talk_debt(now_sec)
+	return VIEW_LOTTERY_BASE_PROB * pow(VIEW_LOTTERY_DEBT_FACTOR, float(_talk_debt))
+
+
+func has_pending_batch() -> bool:
+	return not _pending_batch.is_empty()
+
+
+func get_pending_batch_count() -> int:
+	return _pending_batch.size()
+
+
+func get_batch_due_sec() -> float:
+	return _batch_due_sec
+
+
+func get_heard_ring(limit: int = MAX_HEARD_RING) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var n := _heard_ring.size()
+	var start_i := maxi(0, n - maxi(1, limit))
+	for i in range(start_i, n):
+		out.append((_heard_ring[i] as Dictionary).duplicate(true))
+	return out
+
+
+func get_heard_lines_for_peer(fp_id: String, limit: int = MAX_PEER_HEARD_LINES) -> Array[Dictionary]:
+	var clean_fp := fp_id.strip_edges()
+	var out: Array[Dictionary] = []
+	if clean_fp.is_empty() or not _peer_heard_lines.has(clean_fp):
+		return out
+	var arr: Array = _peer_heard_lines[clean_fp] as Array
+	var start_i := maxi(0, arr.size() - maxi(1, limit))
+	for i in range(start_i, arr.size()):
+		out.append((arr[i] as Dictionary).duplicate(true))
+	return out
+
+
+func get_acquaintances_summary() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var keys := _acquaintances.keys()
+	keys.sort()
+	for k in keys:
+		out.append((_acquaintances[k] as Dictionary).duplicate(true))
+	return out

@@ -945,11 +945,12 @@ func record_derby_catch(kind: String, item_id: String, sell_price: int, meta: Di
 	var box := fish_derby_box if kind == "fish" else bug_derby_box
 	if box.size() >= MAX_DERBY_BOX:
 		return {"ok": false, "reason": "derby_box_full"}
+	var is_hg := IslePocketsScript.is_harbor_gift_meta(meta)
 	var rec := {
 		"id": item_id,
 		"variant": variant,
 		"meta": meta.duplicate(true),
-		"sell_price": maxi(1, sell_price),
+		"sell_price": 0 if is_hg else maxi(1, sell_price),
 	}
 	if db != null:
 		rec["sell_price"] = _authoritative_box_sell_price(rec, kind, db)
@@ -1107,8 +1108,9 @@ func empty_derby_box(
 		var total_bells := 0
 		var sold_n := box.size()
 		for rec in box:
-			var unit_p := _authoritative_box_sell_price(rec, kind, db, native_fruit) if db != null else maxi(1, int(rec.get("sell_price", 1)))
-			total_bells += int((maxi(1, unit_p) * 3) / 2)
+			var unit_p := _authoritative_box_sell_price(rec, kind, db, native_fruit) if db != null else (0 if IslePocketsScript.is_harbor_gift_slot(rec) else maxi(1, int(rec.get("sell_price", 1))))
+			if unit_p > 0:
+				total_bells += int((unit_p * 3) / 2)
 		if wallet == null:
 			return {"ok": false, "reason": "no_wallet"}
 		var cr := wallet.credit_bells(total_bells, true)
@@ -2233,6 +2235,8 @@ const ALLOWED_BUG_META_KEYS: Array[String] = ["cm"]
 
 
 static func _authoritative_box_sell_price(rec: Dictionary, expected_cat: String, db: IsleContentDBScript, native_fruit: String = "fruit_apple") -> int:
+	if IslePocketsScript.is_harbor_gift_slot(rec):
+		return 0
 	if db == null:
 		return maxi(1, int(rec.get("sell_price", 1)))
 	var iid := String(rec.get("id", ""))

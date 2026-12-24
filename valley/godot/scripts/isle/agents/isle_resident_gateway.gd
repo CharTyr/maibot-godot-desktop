@@ -20,6 +20,7 @@ const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_e
 const IsleCustomWoodcraftScript = preload("res://scripts/isle/activities/isle_custom_woodcraft.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 const IsleCompanionMomentScript = preload("res://scripts/isle/agents/isle_companion_moment.gd")
+const IsleHarborWakeThrottlerScript = preload("res://scripts/isle/agents/isle_harbor_wake_throttler.gd")
 const IslePhotoAlbumModalScript = preload("res://scripts/isle/ui/isle_photo_album_modal.gd")
 const Living = preload("res://scripts/isle/agents/isle_agent_living.gd")
 const Navigation = preload("res://scripts/isle/agents/isle_agent_navigation.gd")
@@ -120,10 +121,207 @@ const ISLE_VERB_SCHEMAS: Dictionary = {
 }
 
 var vision := preload("res://scripts/isle/agents/isle_agent_vision.gd").new()
+var harbor_wake_throttler: IsleHarborWakeThrottlerScript = IsleHarborWakeThrottlerScript.new()
 var isle_kernel: Node = null
 var _allow_kernel_listen: bool = false
 var _place_seq: int = 0
 var _fallback_companion_moment: IsleCompanionMomentScript = null
+
+
+func _process(delta: float) -> void:
+	super._process(delta)
+	if _is_clover_on_harbor():
+		tick_harbor_wake_throttler()
+
+
+func _is_clover_on_harbor() -> bool:
+	if isle_kernel == null:
+		return false
+	if isle_kernel.has_method("is_on_harbor"):
+		return bool(isle_kernel.call("is_on_harbor"))
+	var hb: Variant = isle_kernel.get("harbor_excursion")
+	return hb != null and bool(hb.get("is_active"))
+
+
+func _push_harbor_wake_event(ev: Dictionary) -> Dictionary:
+	var kind := String(ev.get("kind", "harbor_earshot_batch")).strip_edges()
+	if kind.is_empty():
+		kind = "harbor_earshot_batch"
+	return notify_resident_event("clover", kind, ev, "high")
+
+
+func _detect_harbor_clover_consumers() -> Dictionary:
+	var has_maibot := false
+	var has_generic := false
+	if is_agent_online("clover"):
+		var lease: Dictionary = _leases.get("clover", {}) as Dictionary
+		if String(lease.get("client_kind", "agent")) == "maibot_companion":
+			has_maibot = true
+		else:
+			has_generic = true
+	for cd_v in _clients_by_id.values():
+		if not (cd_v is Dictionary):
+			continue
+		var cd := cd_v as Dictionary
+		if not bool(cd.get("authenticated", false)) or String(cd.get("char_id", "")) != "clover":
+			continue
+		var ck := String(cd.get("client_kind", "agent"))
+		if ck == "maibot_companion":
+			has_maibot = true
+		elif not bool(cd.get("read_only_session", false)):
+			has_generic = true
+	if not has_generic and isle_kernel != null and isle_kernel.get("maibot_companion") != null:
+		var comp: Variant = isle_kernel.get("maibot_companion")
+		if String(comp.get("bound_resident_id")) == "clover" and bool(comp.get("signed_in")) and not String(comp.get("selected_bot_id")).is_empty():
+			has_maibot = true
+	return {
+		"has_maibot": has_maibot and not has_generic,
+		"has_generic": has_generic,
+	}
+
+
+func tick_harbor_wake_throttler(now_sec: float = -1.0) -> Array[Dictionary]:
+	var due := harbor_wake_throttler.tick(now_sec)
+	for ev in due:
+		_push_harbor_wake_event(ev)
+	return due
+
+
+func reset_harbor_session() -> void:
+	harbor_wake_throttler.reset()
+
+
+func notify_harbor_player_typing(now_sec: float = -1.0) -> void:
+	harbor_wake_throttler.notify_player_typing(now_sec)
+
+
+func notify_harbor_player_spoke(text: String, target_fp: String = "", now_sec: float = -1.0) -> int:
+	var payload := harbor_wake_throttler.notify_player_spoke(text, target_fp, now_sec)
+	_push_harbor_wake_event(payload)
+	return int(payload.get("speech_gen", harbor_wake_throttler.get_speech_gen()))
+
+
+func validate_harbor_agent_speech(expected_gen: int = -1, now_sec: float = -1.0) -> Dictionary:
+	return harbor_wake_throttler.validate_agent_speech(expected_gen, now_sec)
+
+
+func ingest_harbor_earshot_chat(msg: Dictionary, now_sec: float = -1.0) -> void:
+	var my_fp := ""
+	var my_name := "麦麦"
+	var is_blocked := bool(msg.get("blocked", false))
+	var from_fp := String(msg.get("from_fp", "")).strip_edges()
+	if isle_kernel != null:
+		var ob: Variant = isle_kernel.get("onboarding")
+		if ob != null and not String(ob.get("player_name")).strip_edges().is_empty():
+			my_name = String(ob.get("player_name")).strip_edges()
+		var hid: Variant = isle_kernel.get("harbor_identity")
+		if hid == null and isle_kernel.get("nook_miles") != null:
+			hid = isle_kernel.get("nook_miles").get("harbor_identity")
+		if hid != null:
+			my_fp = String(hid.get("fp_id")).strip_edges()
+			if not is_blocked and not from_fp.is_empty() and hid.has_method("is_blocked"):
+				is_blocked = bool(hid.call("is_blocked", from_fp))
+	var consumers := _detect_harbor_clover_consumers()
+	var res := harbor_wake_throttler.ingest_earshot_chat(
+		msg,
+		my_fp,
+		my_name,
+		is_blocked,
+		bool(consumers["has_maibot"]),
+		bool(consumers["has_generic"]),
+		now_sec
+	)
+	if bool(res.get("maibot_direct", false)) and res.get("event") is Dictionary:
+		_push_harbor_wake_event(res["event"] as Dictionary)
+
+
+func get_harbor_heard_lines_for_peer(fp_id: String) -> Array:
+	return harbor_wake_throttler.get_heard_lines_for_peer(fp_id)
+
+
+func get_harbor_acquaintances_summary() -> Array:
+	return harbor_wake_throttler.get_acquaintances_summary()
+
+
+func get_harbor_speech_gen() -> int:
+	return harbor_wake_throttler.get_speech_gen()
+
+
+func _dispatch_harbor_agent_say(text: String, target_fp: String, expected_gen: int, now_sec: float = -1.0) -> Dictionary:
+	var clean_txt := sanitize_speech_text(text, 100)
+	if clean_txt.is_empty():
+		return {"ok": false, "reason": "empty_text"}
+	var val_r := validate_harbor_agent_speech(expected_gen, now_sec)
+	if not bool(val_r.get("ok", false)):
+		return val_r
+	var cur_gen := int(val_r.get("speech_gen", harbor_wake_throttler.get_speech_gen()))
+	var clean_target := target_fp.strip_edges()
+	if isle_kernel != null and isle_kernel.has_method("harbor_agent_say"):
+		var kernel_r: Variant = isle_kernel.call("harbor_agent_say", clean_txt, clean_target, cur_gen)
+		if kernel_r is Dictionary and not bool((kernel_r as Dictionary).get("ok", true)):
+			return (kernel_r as Dictionary).duplicate(true)
+	else:
+		var act_hb := _find_actor("clover")
+		if act_hb != null:
+			act_hb.show_dialogue_bubble(clean_txt.left(18), 3.0)
+	harbor_wake_throttler.notify_agent_spoke(now_sec)
+	return {
+		"ok": true,
+		"harbor": true,
+		"text": clean_txt,
+		"target_fp": clean_target,
+		"speech_gen": cur_gen,
+	}
+
+
+func _handle_chat_send(cd: Dictionary, bound_cid: String, params: Dictionary, now_ms: int) -> Dictionary:
+	var meta_v: Variant = params.get("meta", null)
+	var meta_d: Dictionary = (meta_v as Dictionary) if (meta_v is Dictionary) else {}
+	var wants_harbor := (bound_cid == "clover") and _is_clover_on_harbor() and (
+		bool(params.get("harbor", false))
+		or String(params.get("channel", "")).strip_edges().to_lower() == "harbor"
+		or params.has("speech_gen")
+		or params.has("target_fp")
+		or bool(meta_d.get("harbor", false))
+		or String(meta_d.get("channel", "")).strip_edges().to_lower() == "harbor"
+		or meta_d.has("speech_gen")
+		or meta_d.has("target_fp")
+	)
+	if not wants_harbor:
+		return super._handle_chat_send(cd, bound_cid, params, now_ms)
+	if not params.has("text") or typeof(params["text"]) != TYPE_STRING:
+		return _param_error("text", "string")
+	if params.has("meta") and params["meta"] != null and not (params["meta"] is Dictionary):
+		return _param_error("meta", "object")
+	if params.has("target_fp") and params["target_fp"] != null and typeof(params["target_fp"]) != TYPE_STRING:
+		return _param_error("target_fp", "string")
+	if params.has("speech_gen") and params["speech_gen"] != null and not _is_int_like(params["speech_gen"]):
+		return _param_error("speech_gen", "int")
+	if meta_d.has("speech_gen") and meta_d["speech_gen"] != null and not _is_int_like(meta_d["speech_gen"]):
+		return _param_error("speech_gen", "int")
+	var lease_chk := _validate_active_lease(cd, bound_cid, params, now_ms, false)
+	if not bool(lease_chk.get("ok", false)):
+		return lease_chk
+	var txt := String(params["text"]).strip_edges()
+	if txt.is_empty():
+		return {"ok": false, "reason": "empty_message"}
+	var target_fp := String(params.get("target_fp", meta_d.get("target_fp", ""))).strip_edges()
+	var exp_gen := -1
+	if params.has("speech_gen") and params["speech_gen"] != null:
+		exp_gen = int(params["speech_gen"])
+	elif meta_d.has("speech_gen") and meta_d["speech_gen"] != null:
+		exp_gen = int(meta_d["speech_gen"])
+	var idem := _check_optional_request_id(bound_cid, "chat.send", params, [txt, meta_d, target_fp, exp_gen])
+	if not bool(idem.get("ok", false)):
+		return idem["response"]
+	var res := _dispatch_harbor_agent_say(txt, target_fp, exp_gen)
+	res["char_id"] = bound_cid
+	res["replayed"] = false
+	if bool(res.get("ok", false)) and bool(idem.get("has_id", false)):
+		res["request_id"] = String(idem["req_id"])
+		res["epoch"] = int(idem["epoch"])
+		_record_receipt(bound_cid, int(idem["epoch"]), String(idem["req_id"]), "chat.send", String(idem["fingerprint"]), res)
+	return res
 
 
 func setup_isle(p_kernel: Node) -> void:
@@ -308,6 +506,7 @@ func _exit_tree() -> void:
 
 func reset_for_slot_change(new_slot: String = "") -> void:
 	vision.dispose_all()
+	harbor_wake_throttler.reset()
 	if _fallback_companion_moment != null:
 		_fallback_companion_moment.reset_runtime()
 	super.reset_for_slot_change(new_slot)
@@ -316,14 +515,14 @@ func reset_for_slot_change(new_slot: String = "") -> void:
 func _drop_lease(cid_l: String, reason: String) -> Dictionary:
 	vision.clear(cid_l)
 	var kept := super._drop_lease(cid_l, reason)
-	if isle_kernel != null and isle_kernel.villagers != null and isle_kernel.villagers.manager_only:
+	if isle_kernel != null and isle_kernel.villagers != null and isle_kernel.villagers.manager_only and isle_kernel.villagers.get("life") != null:
 		_offline_state[cid_l]["journal_cursor"] = isle_kernel.villagers.life.serial
 	return kept
 
 
 func _build_offline_summary(cid_l: String) -> Dictionary:
 	var result := super._build_offline_summary(cid_l)
-	if isle_kernel == null or isle_kernel.villagers == null or not isle_kernel.villagers.manager_only:
+	if isle_kernel == null or isle_kernel.villagers == null or not isle_kernel.villagers.manager_only or isle_kernel.villagers.get("life") == null:
 		return result
 	var life = isle_kernel.villagers.life
 	var since := int(_offline_state.get(cid_l, {}).get("journal_cursor", -1))
@@ -456,7 +655,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var ev_host_o := String(active_ev_o.get("host_id", ""))
 	if bool(active_ev_o.get("active", false)) and not bool(active_ev_o.get("rolled_back", false)) and not ev_host_o.is_empty() and not (ev_host_o in ["steward_mai", "secretary_kui"]) and not vis_today.has(ev_host_o):
 		vis_today.append(ev_host_o)
-	var clover_on_harbor: bool = (cid == "clover") and bool(harbor != null and bool(harbor.get("is_active")))
+	var clover_on_harbor: bool = (cid == "clover") and _is_clover_on_harbor()
 	var env_dk_o := dk
 	var env_dt_o := dt_o
 	var winfo_o := IsleWeatherScript.day(wseed_o, dk, hemi_o)
@@ -464,7 +663,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var is_lake_o: bool = bool(tm_o.call("is_lake")) if (tm_o != null and tm_o.has_method("is_lake")) else false
 	var env_sample_o: Dictionary = IsleWeatherScript.sample_at(wseed_o, local_sec_o, hemi_o, is_lake_o)
 	var forecast_3d_o: Array[Dictionary] = IsleWeatherScript.forecast_3d(wseed_o, local_sec_o, hemi_o)
-	if clover_on_harbor:
+	if clover_on_harbor and harbor != null:
 		env_dt_o = harbor.call("get_harbor_datetime") as Dictionary
 		env_dk_o = int(harbor.call("get_harbor_day_key"))
 		env_sample_o = harbor.call("sample_harbor_weather") as Dictionary
@@ -539,7 +738,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			isle_obs["inventory"] = (vr.get("inventory", []) as Array).duplicate(true)
 			isle_obs["ugc_crafted"] = (vr.get("ugc_crafted", []) as Array).duplicate(true)
 			isle_obs["favor"] = (vr.get("favor", {}) as Dictionary).duplicate(true)
-	if is_mgr_only and cid in ["clover", "starter_uchi"]:
+	if is_mgr_only and cid in ["clover", "starter_uchi"] and vil.get("life") != null and vil.get("cabin") != null and isle_kernel.get("tile_map") != null:
 		isle_obs["cabin_pending"] = bool(vil.get("cabin_pending"))
 		isle_obs["tent_pending"] = bool(isle_kernel.onboarding.tent_pending) if isle_kernel.get("onboarding") != null else false
 		var scene_obs: Dictionary = AgentScene.snapshot(isle_kernel, cid, winfo_o, env_dt_o)
@@ -640,7 +839,19 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 				sf_ids.append(String(sf["id"]))
 			ren_obs["style_families"] = sf_ids
 			isle_obs["renovation"] = ren_obs
-	if is_mgr_only and cid in ["clover", "starter_uchi"]:
+	if clover_on_harbor:
+		var hb_status: Dictionary = {}
+		if isle_kernel.has_method("get_harbor_status_snapshot"):
+			var hb_st_v: Variant = isle_kernel.call("get_harbor_status_snapshot")
+			if hb_st_v is Dictionary:
+				hb_status = (hb_st_v as Dictionary).duplicate(true)
+		isle_obs["harbor"] = {
+			"speech_gen": harbor_wake_throttler.get_speech_gen(),
+			"earshot_recent": harbor_wake_throttler.get_heard_ring(16),
+			"acquaintances": harbor_wake_throttler.get_acquaintances_summary(),
+			"status": hb_status,
+		}
+	if is_mgr_only and cid in ["clover", "starter_uchi"] and isle_obs.has("scene") and isle_kernel.get("db") != null:
 		var context := preload("res://scripts/isle/agents/isle_maibot_context.gd")
 		isle_obs.scene.place = context._describe_location(isle_kernel, cid)
 		isle_obs.scene["activity_label"] = context._describe_activity(isle_kernel, cid)
@@ -931,7 +1142,8 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 		if not bool(g_chk.get("ok", false)):
 			return g_chk
 	if cid == "clover" and isle_kernel.villagers.manager_only and not route_command and verb not in hero_direct_verbs:
-		if isle_kernel.hero_life.busy(isle_kernel) or isle_kernel.player_controller.is_moving():
+		var allow_harbor_say := (verb == "say" and _is_clover_on_harbor())
+		if not allow_harbor_say and (isle_kernel.hero_life.busy(isle_kernel) or isle_kernel.player_controller.is_moving()):
 			return {"ok": false, "reason": "player_priority_active"}
 		if verb in ["walk", "move_to"]:
 			var target := Navigation.destination(isle_kernel, args, _parse_optional_cell_coords(args, isle_kernel.tile_map))
@@ -984,6 +1196,14 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 		"say":
 			if args.has("text") and args["text"] != null and typeof(args["text"]) != TYPE_STRING:
 				return {"ok": false, "reason": "invalid_params"}
+			if args.has("target_fp") and args["target_fp"] != null and typeof(args["target_fp"]) != TYPE_STRING:
+				return {"ok": false, "reason": "invalid_params"}
+			if args.has("speech_gen") and args["speech_gen"] != null and not _is_int_like(args["speech_gen"]):
+				return {"ok": false, "reason": "invalid_params"}
+			if cid == "clover" and _is_clover_on_harbor():
+				var exp_gen_s := int(args["speech_gen"]) if (args.has("speech_gen") and args["speech_gen"] != null) else -1
+				var target_fp_s := String(args.get("target_fp", "")).strip_edges()
+				return _dispatch_harbor_agent_say(String(args.get("text", "")), target_fp_s, exp_gen_s)
 			var txt := sanitize_speech_text(String(args.get("text", "")), 60)
 			if txt.is_empty():
 				return {"ok": false, "reason": "empty_text"}

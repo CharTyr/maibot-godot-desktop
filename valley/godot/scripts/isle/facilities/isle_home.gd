@@ -221,7 +221,9 @@ func calc_storage_slots_needed(iid: String, qty: int, variant: String, meta: Dic
 	for st in storage_items:
 		var st_m_raw: Dictionary = st.get("meta", {}) as Dictionary if (st.get("meta") is Dictionary) else {}
 		var st_m := IslePocketsScript.normalize_item_meta(iid, st_m_raw)
-		if String(st.get("id", "")) == iid and String(st.get("variant", "")) == variant and IsleFoodEcologyScript.can_merge_fresh_meta(iid, st_m, norm_meta, db):
+		if String(st.get("id", "")) == iid and String(st.get("variant", "")) == variant \
+			and IslePocketsScript.harbor_gift_metas_stack_compatible(st_m, norm_meta) \
+			and IsleFoodEcologyScript.can_merge_fresh_meta(iid, st_m, norm_meta, db):
 			return 0
 	return 1
 
@@ -541,7 +543,9 @@ func _append_or_merge_storage(iid: String, qty: int, durability: int, variant: S
 			var st := storage_items[i]
 			var st_m_raw: Dictionary = st.get("meta", {}) as Dictionary if (st.get("meta") is Dictionary) else {}
 			var st_m := IslePocketsScript.normalize_item_meta(iid, st_m_raw)
-			if String(st.get("id", "")) == iid and String(st.get("variant", "")) == variant and IsleFoodEcologyScript.can_merge_fresh_meta(iid, st_m, norm_meta, db):
+			if String(st.get("id", "")) == iid and String(st.get("variant", "")) == variant \
+				and IslePocketsScript.harbor_gift_metas_stack_compatible(st_m, norm_meta) \
+				and IsleFoodEcologyScript.can_merge_fresh_meta(iid, st_m, norm_meta, db):
 				st["meta"] = IsleFoodEcologyScript.merge_fresh_meta(iid, st_m, int(st.get("qty", 1)), norm_meta, qty, db)
 				st["qty"] = int(st.get("qty", 1)) + qty
 				storage_items[i] = st
@@ -573,12 +577,16 @@ func calc_fridge_slots_needed(iid: String, qty: int, variant: String, meta: Dict
 		return 0
 	var lim := maxi(1, db.get_stack_limit(iid) if db != null else 1)
 	var rem := qty
+	var norm_meta := IslePocketsScript.normalize_item_meta(iid, meta)
 	if lim > 1:
 		for ft in fridge_items:
 			if rem <= 0:
 				break
-			var ft_m: Dictionary = ft.get("meta", {}) as Dictionary if (ft.get("meta") is Dictionary) else {}
-			if String(ft.get("id", "")) == iid and String(ft.get("variant", "")) == variant and IsleFoodEcologyScript.can_merge_fresh_meta(iid, ft_m, meta, db):
+			var ft_m_raw: Dictionary = ft.get("meta", {}) as Dictionary if (ft.get("meta") is Dictionary) else {}
+			var ft_m := IslePocketsScript.normalize_item_meta(iid, ft_m_raw)
+			if String(ft.get("id", "")) == iid and String(ft.get("variant", "")) == variant \
+				and IslePocketsScript.harbor_gift_metas_stack_compatible(ft_m, norm_meta) \
+				and IsleFoodEcologyScript.can_merge_fresh_meta(iid, ft_m, norm_meta, db):
 				var room := maxi(0, lim - int(ft.get("qty", 1)))
 				rem = maxi(0, rem - room)
 	if rem <= 0:
@@ -622,14 +630,17 @@ static func is_fridge_eligible_item(iid: String, db: IsleContentDBScript) -> boo
 func _append_or_merge_fridge(iid: String, qty: int, durability: int, variant: String, meta: Dictionary, db: IsleContentDBScript) -> void:
 	var lim := db.get_stack_limit(iid) if db != null else 1
 	var rem := qty
-	var cur_meta := meta.duplicate(true)
+	var cur_meta := IslePocketsScript.normalize_item_meta(iid, meta)
 	if lim > 1:
 		for i in range(fridge_items.size()):
 			if rem <= 0:
 				break
 			var ft := fridge_items[i]
-			var ft_m: Dictionary = ft.get("meta", {}) as Dictionary if (ft.get("meta") is Dictionary) else {}
-			if String(ft.get("id", "")) == iid and String(ft.get("variant", "")) == variant and IsleFoodEcologyScript.can_merge_fresh_meta(iid, ft_m, cur_meta, db):
+			var ft_m_raw: Dictionary = ft.get("meta", {}) as Dictionary if (ft.get("meta") is Dictionary) else {}
+			var ft_m := IslePocketsScript.normalize_item_meta(iid, ft_m_raw)
+			if String(ft.get("id", "")) == iid and String(ft.get("variant", "")) == variant \
+				and IslePocketsScript.harbor_gift_metas_stack_compatible(ft_m, cur_meta) \
+				and IsleFoodEcologyScript.can_merge_fresh_meta(iid, ft_m, cur_meta, db):
 				var cur_q := int(ft.get("qty", 1))
 				var room := maxi(0, lim - cur_q)
 				var add_n := mini(rem, room)

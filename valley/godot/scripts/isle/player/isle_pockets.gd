@@ -42,6 +42,54 @@ func _default_durability(item_id: String) -> int:
 	return 0
 
 
+static func is_harbor_gift_meta(meta: Variant) -> bool:
+	if not (meta is Dictionary):
+		return false
+	var md := meta as Dictionary
+	if bool(md.get("harbor_gift", false)):
+		return true
+	if md.has("sell_price_override"):
+		var spo: Variant = md["sell_price_override"]
+		if (spo is int or spo is float) and is_finite(float(spo)) and int(spo) == 0:
+			return true
+	return false
+
+
+static func is_harbor_gift_slot(sd: Dictionary) -> bool:
+	if sd.is_empty():
+		return false
+	return is_harbor_gift_meta(sd.get("meta", {}))
+
+
+static func extract_preserved_harbor_gift_meta(meta: Variant) -> Dictionary:
+	if not (meta is Dictionary):
+		return {}
+	var md := meta as Dictionary
+	if not is_harbor_gift_meta(md):
+		return {}
+	var out: Dictionary = {}
+	for k in ["harbor_gift", "gift_from_fp", "gift_from_name", "gift_from_home", "sell_price_override"]:
+		if md.has(k):
+			out[k] = md[k]
+	out["harbor_gift"] = true
+	out["sell_price_override"] = 0
+	return out
+
+
+static func harbor_gift_metas_stack_compatible(meta_a: Variant, meta_b: Variant) -> bool:
+	var a_gift := is_harbor_gift_meta(meta_a)
+	var b_gift := is_harbor_gift_meta(meta_b)
+	if a_gift != b_gift:
+		return false
+	if not a_gift:
+		return true
+	var da := (meta_a as Dictionary) if (meta_a is Dictionary) else {}
+	var db_m := (meta_b as Dictionary) if (meta_b is Dictionary) else {}
+	return String(da.get("gift_from_fp", "")) == String(db_m.get("gift_from_fp", "")) \
+		and String(da.get("gift_from_name", "")) == String(db_m.get("gift_from_name", "")) \
+		and String(da.get("gift_from_home", "")) == String(db_m.get("gift_from_home", ""))
+
+
 static func normalize_item_meta(item_id: String, meta: Dictionary) -> Dictionary:
 	if meta.is_empty():
 		return {}
@@ -64,6 +112,9 @@ func _stack_compatible(slot: Dictionary, item_id: String, variant: String, meta:
 	var sm_raw: Dictionary = slot.get("meta", {}) as Dictionary if (slot.get("meta") is Dictionary) else {}
 	var sm := normalize_item_meta(item_id, sm_raw)
 	var nm := normalize_item_meta(item_id, meta)
+	# Strict Harbor gift isolation BEFORE freshness merge to prevent 0 G stack laundering!
+	if not harbor_gift_metas_stack_compatible(sm, nm):
+		return false
 	if sm == nm:
 		return true
 	return IsleFoodEcologyScript.can_merge_fresh_meta(item_id, sm, nm, db)

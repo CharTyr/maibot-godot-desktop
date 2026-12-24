@@ -69,7 +69,9 @@ def decode_mono_audio(path: Path, sr: int = SR) -> np.ndarray:
         check=True,
     )
     y = np.frombuffer(proc.stdout, dtype=np.float32).copy()
-    peak = float(np.max(np.abs(y))) if len(y) > 0 else 1.0
+    if len(y) == 0:
+        raise ValueError(f"Decoded audio is empty: {path}")
+    peak = float(np.max(np.abs(y)))
     if peak > 1e-6:
         y /= peak
     return y
@@ -77,15 +79,17 @@ def decode_mono_audio(path: Path, sr: int = SR) -> np.ndarray:
 
 def compute_analytic_cqt(y: np.ndarray, sr: int = SR, hop: int = HOP) -> np.ndarray:
     """Computes semitone-accurate analytic Hilbert envelopes for MIDI 28..96."""
+    if len(y) == 0:
+        raise ValueError("Cannot compute CQT on empty audio buffer")
     n_frames = 1 + max(0, (len(y) - 1) // hop)
     n_fft = 1 << int(np.ceil(np.log2(max(4096, len(y)))))
     y_rfft = np.fft.rfft(y, n=n_fft)
     freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr)
     m_env = 1 << int(np.ceil(np.log2(max(256, n_frames))))
     frame_pos = np.arange(n_frames, dtype=np.float64) * hop * m_env / n_fft
-    idx0 = np.floor(frame_pos).astype(np.int32)
-    frac = (frame_pos - idx0).astype(np.float32)
-    idx1 = np.minimum(m_env - 1, idx0 + 1)
+    idx0_base = np.floor(frame_pos).astype(np.int32)
+    frac_base = (frame_pos - idx0_base).astype(np.float32)
+    idx1_base = np.minimum(m_env - 1, idx0_base + 1)
 
     cqt = np.zeros((N_NOTES, n_frames), dtype=np.float32)
     for i in range(N_NOTES):
@@ -96,14 +100,28 @@ def compute_analytic_cqt(y: np.ndarray, sr: int = SR, hop: int = HOP) -> np.ndar
         lo_b = max(1, int(np.floor((f0 - 3.8 * sigma_f) * n_fft / sr)))
         hi_b = min(len(freqs) - 1, int(np.ceil((f0 + 3.8 * sigma_f) * n_fft / sr)))
         span = hi_b - lo_b + 1
-        if span <= 0 or span >= m_env:
+        if span <= 0:
             continue
+        # Dynamically widen envelope IFFT size when high-register bandwidth span >= m_env
+        # (prevents MIDI 83..96 from being zeroed on clips > 2.97s).
+        if span >= m_env:
+            m_env_band = 1 << int(np.ceil(np.log2(span + 1)))
+            pos_b = frame_pos * (m_env_band / m_env)
+            idx0 = np.floor(pos_b).astype(np.int32)
+            frac = (pos_b - idx0).astype(np.float32)
+            idx1 = np.minimum(m_env_band - 1, idx0 + 1)
+        else:
+            m_env_band = m_env
+            idx0 = idx0_base
+            frac = frac_base
+            idx1 = idx1_base
+
         w = (2.0 * np.exp(-0.5 * ((freqs[lo_b : hi_b + 1] - f0) / sigma_f) ** 2)).astype(np.float32)
         center_b = int(round(f0 * n_fft / sr))
-        buf = np.zeros(m_env, dtype=np.complex64)
+        buf = np.zeros(m_env_band, dtype=np.complex64)
         bins = np.arange(lo_b, hi_b + 1)
-        buf[(bins - center_b) % m_env] = y_rfft[lo_b : hi_b + 1] * w
-        env = (np.abs(np.fft.ifft(buf)) * (m_env / n_fft)).astype(np.float32)
+        buf[(bins - center_b) % m_env_band] = y_rfft[lo_b : hi_b + 1] * w
+        env = (np.abs(np.fft.ifft(buf)) * (m_env_band / n_fft)).astype(np.float32)
         raw = env[idx0] * (1.0 - frac) + env[idx1] * frac
         cqt[i] = gaussian_filter1d(raw, sigma=1.6)
     return cqt
@@ -119,12 +137,12 @@ def deconvolve_harmonics(cqt: np.ndarray) -> np.ndarray:
         for semi, weight in overtones:
             if i + semi < N_NOTES:
                 fund[i + semi] = np.maximum(0.0, fund[i + semi] - weight * base)
-    for i in range(N_NOTES):
-        left = fund[i - 1] if i > 0 else 0.0
-        right = fund[i + 1] if i + 1 < N_NOTES else 0.0
-        neigh = np.maximum(left, right)
-        mask = np.where(fund[i] < neigh * 0.72, 0.12, 1.0).astype(np.float32)
-        fund[i] *= mask
+    # Symmetric vectorized neighbor suppression against an immutable padded snapshot
+    # (prevents upward in-place scan bias that left bin i+2 8.33x louder than i-2).
+    padded = np.pad(fund, ((1, 1), (0, 0)), mode="constant")
+    neigh = np.maximum(padded[:-2], padded[2:])
+    mask = np.where(fund < neigh * 0.72, 0.12, 1.0).astype(np.float32)
+    fund *= mask
     return fund
 
 
@@ -156,21 +174,51 @@ def detect_key_and_beat_grid(
 
     # Vibrato-invariant broadband onset envelope: pool 3 adjacent semitones first so violin vibrato stays flat!
     vib_inv = maximum_filter1d(cqt, size=3, axis=0)
-    trail_min = minimum_filter1d(vib_inv, size=int(round(0.14 * fps)), axis=1)
+    trail_min = minimum_filter1d(vib_inv, size=max(1, int(round(0.14 * fps))), axis=1)
+    if vib_inv.shape[1] <= 3:
+        return best_key_root, key_scale, 75.0, 0.0
     sharp_rise = np.maximum(0.0, vib_inv[:, 3:] - np.maximum(vib_inv[:, :-3], trail_min[:, :-3] * 1.35))
-    onset = np.sum(sharp_rise[12:58, :], axis=0)
+    onset = np.sum(sharp_rise[12:58, :], axis=0).astype(np.float64)
+    if len(onset) == 0 or float(np.max(onset)) <= 0.0:
+        return best_key_root, key_scale, 75.0, 0.0
     times = np.arange(len(onset), dtype=np.float64) / fps
+
+    # Zero-padded rfft BPM scan (~50x-100x faster than 1,320-step np.exp() DFT loop) + exact local zoom.
+    n_fft_bpm = 1 << int(np.ceil(np.log2(max(16384, len(onset) * 8))))
+    onset_spec = np.abs(np.fft.rfft(onset, n=n_fft_bpm))
+    df = fps / float(n_fft_bpm)
+    coarse_bpms = np.arange(66.0, 132.0, 0.05)
+    idx1 = np.clip(np.round((coarse_bpms / 60.0) / df).astype(np.int64), 0, len(onset_spec) - 1)
+    idx2 = np.clip(np.round((coarse_bpms / 30.0) / df).astype(np.int64), 0, len(onset_spec) - 1)
+    coarse_coh = onset_spec[idx1] + 1.30 * onset_spec[idx2]
+
+    # Pick top 3 separated coarse peaks and refine with exact DFT at 0.05 BPM resolution.
+    seed_bpms: List[float] = []
+    for k_idx in np.argsort(coarse_coh)[::-1]:
+        cand_b = float(coarse_bpms[k_idx])
+        if all(abs(cand_b - sb) >= 0.45 for sb in seed_bpms):
+            seed_bpms.append(cand_b)
+            if len(seed_bpms) >= 3:
+                break
 
     best_bpm = 75.0
     best_coh = -1.0
-    for bpm in np.arange(66.0, 132.0, 0.05):
-        bs = 60.0 / bpm
-        e1 = np.abs(np.sum(onset * np.exp(-1j * 2.0 * np.pi * times / bs)))
-        e2 = np.abs(np.sum(onset * np.exp(-1j * 2.0 * np.pi * times / (bs * 0.5))))
-        coh = float(e1 + 1.30 * e2)
-        if coh > best_coh:
-            best_coh = coh
-            best_bpm = round(float(bpm), 2)
+    evaluated_bpms: Set[float] = set()
+    for center_b in seed_bpms:
+        lo_b = max(66.0, round((center_b - 0.25) * 20.0) / 20.0)
+        hi_b = min(131.95, round((center_b + 0.25) * 20.0) / 20.0)
+        for bpm in np.arange(lo_b, hi_b + 0.001, 0.05):
+            bpm_r = round(float(bpm), 2)
+            if bpm_r in evaluated_bpms:
+                continue
+            evaluated_bpms.add(bpm_r)
+            bs = 60.0 / bpm_r
+            e1 = np.abs(np.sum(onset * np.exp(-1j * 2.0 * np.pi * times / bs)))
+            e2 = np.abs(np.sum(onset * np.exp(-1j * 2.0 * np.pi * times / (bs * 0.5))))
+            coh = float(e1 + 1.30 * e2)
+            if coh > best_coh:
+                best_coh = coh
+                best_bpm = bpm_r
 
     beat_s = 60.0 / best_bpm
     eighth_s = beat_s * 0.5
@@ -295,17 +343,29 @@ def decode_bar_harmonies(
     path.reverse()
 
     out: List[BarHarmony] = []
+    # Scale degree 1 (tonic) and scale degree 7 (leading tone) transposed cleanly to detected `key_root`
+    tonic_m4 = 60 + (key_root % 12)
+    tonic_m5 = tonic_m4 + 12
+    lead_m3 = tonic_m4 - 1
+    lead_m4 = tonic_m5 - 1
     for b, ci in enumerate(path):
         t0, t1, swell = bar_spans[b]
         lbl, tones, root_pc, is_min = chords[ci]
-        # Note: if iii (Em) has a strong C (scale degree 1) melody/inner voice and weak B, treat triad as C/E {E, G, C} so B never clashes with C!
+        # Note: if iii has a strong tonic (scale degree 1) melody/inner voice and weak leading tone (degree 7),
+        # treat triad as I/3 {degree 3, degree 5, degree 1} so degree 7 never clashes with degree 1 in ANY key!
         f0 = clamp_idx(int(round(t0 * fps)), n_frames)
         f1 = max(f0 + 2, clamp_idx(int(round(t1 * fps)), n_frames))
-        c_energy = float(np.mean(fund[60 - MIDI_MIN, f0:f1]) + np.mean(fund[72 - MIDI_MIN, f0:f1]))
-        b_energy = float(np.mean(fund[59 - MIDI_MIN, f0:f1]) + np.mean(fund[71 - MIDI_MIN, f0:f1]))
+        tonic_energy = 0.0
+        lead_energy = 0.0
+        for m_t in (tonic_m4, tonic_m5):
+            if MIDI_MIN <= m_t <= MIDI_MAX:
+                tonic_energy += float(np.mean(fund[m_t - MIDI_MIN, f0:f1]))
+        for m_l in (lead_m3, lead_m4):
+            if MIDI_MIN <= m_l <= MIDI_MAX:
+                lead_energy += float(np.mean(fund[m_l - MIDI_MIN, f0:f1]))
         eff_tones = set(tones)
-        if lbl == "iii" and c_energy > b_energy * 1.15:
-            eff_tones = {(key_root + 4) % 12, (key_root + 7) % 12, key_root % 12}  # C/E!
+        if lbl == "iii" and tonic_energy > lead_energy * 1.15:
+            eff_tones = {(key_root + 4) % 12, (key_root + 7) % 12, key_root % 12}  # I/3!
         out.append(BarHarmony(b, t0, t1, lbl, root_pc, eff_tones, is_min, swell))
     return out
 
@@ -344,17 +404,27 @@ def transcribe_notes_and_pedals(
     y: np.ndarray,
     cqt: np.ndarray,
     fps: float,
+    *,
+    high_coda_after_s: Optional[float] = None,
+    strings_start_s: float = 0.0,
+    strings_end_s: Optional[float] = None,
 ) -> Tuple[List[NoteEvent], List[Tuple[float, int]], float]:
     fund = deconvolve_harmonics(cqt)
     n_frames = fund.shape[1]
 
-    hop_samples = int(round(SR / fps))
+    hop_samples = max(1, int(round(SR / fps)))
+    # O(N) vectorized windowed RMS via prefix sum of squares
+    y_sq_csum = np.empty(len(y) + 1, dtype=np.float64)
+    y_sq_csum[0] = 0.0
+    np.cumsum(y.astype(np.float64) ** 2, out=y_sq_csum[1:])
+    s0 = np.arange(n_frames, dtype=np.int64) * hop_samples
+    s1 = np.minimum(len(y), s0 + hop_samples * 4)
+    lens = np.maximum(1, s1 - s0)
+    valid_mask = s1 > s0
     frame_rms = np.zeros(n_frames, dtype=np.float32)
-    for f in range(n_frames):
-        s0 = f * hop_samples
-        s1 = min(len(y), s0 + hop_samples * 4)
-        if s1 > s0:
-            frame_rms[f] = float(np.sqrt(np.mean(y[s0:s1] ** 2)))
+    frame_rms[valid_mask] = np.sqrt(
+        np.maximum(0.0, (y_sq_csum[s1[valid_mask]] - y_sq_csum[s0[valid_mask]]) / lens[valid_mask])
+    ).astype(np.float32)
     smooth_rms = gaussian_filter1d(frame_rms, sigma=fps * 1.1)
     rms_base = float(np.percentile(smooth_rms[smooth_rms > 0.015], 40)) if np.any(smooth_rms > 0.015) else 0.14
 
@@ -471,8 +541,8 @@ def transcribe_notes_and_pedals(
             _t, m, amp, vel = item
             if m < 60:
                 continue
-            # Before the 2:20 high celesta coda (t < 139s), piano melody lives in C4..F5 (60..77); penalize stray G5+ ghosts
-            if t_g < 139.0 and m > 77:
+            # Optional register cap before a late high celesta coda (disabled by default for general inputs)
+            if high_coda_after_s is not None and t_g < high_coda_after_s and m > 77:
                 continue
             prox_pen = 0.0
             if prev_lead_pitch is not None and (t_g - prev_lead_time) < 2.2:
@@ -546,10 +616,7 @@ def transcribe_notes_and_pedals(
             pedal_events.append((max(0.0, bh.start_s - 0.035), 0))
             pedal_events.append((bh.start_s + 0.012, 127))
 
-        # Upright Bass root in warm E2..C3 (MIDI 40..48)
-        bass_midi = 36 + bh.root_pc
-        if bass_midi < 40:
-            bass_midi += 12  # C3(48) / D3(50) -> wait: C2(36) is warm and clear on acoustic bass! Keep >= 36!
+        # Upright Bass root in warm D2..C3 (MIDI 38..49)
         bass_midi = 36 + bh.root_pc
         if bass_midi < 38:
             bass_midi += 12  # C3 (48) so it doesn't sound muddy, F2(41), G2(43), E2(40), A2(45), D2->D3(50)
@@ -592,7 +659,8 @@ def transcribe_notes_and_pedals(
                     accomp_notes.append(NoteEvent(t_arp, bh.end_s - 0.04, p_arp, base_arp_vel, 1))
 
         # Voice-Led Pure Triad Chamber Strings (Ch 2) in orchestral swell sections
-        if bh.swell_ratio >= 1.26 and bh.start_s >= 35.0 and bh.end_s <= 141.0:
+        in_str_window = bh.start_s >= strings_start_s and (strings_end_s is None or bh.end_s <= strings_end_s)
+        if bh.swell_ratio >= 1.26 and in_str_window:
             voicing = voice_lead_triad(prev_str_voicing, bh.triad_pcs, center_midi=62)
             prev_str_voicing = voicing
             s_vel = int(np.clip(round(44 + min(1.0, (bh.swell_ratio - 1.15) / 0.85) * 38), 42, 82))
@@ -731,12 +799,22 @@ def main() -> None:
     ap.add_argument("input_audio", type=Path)
     ap.add_argument("output_mid", type=Path)
     ap.add_argument("--title", default="Sunlight Through The Pines")
+    ap.add_argument("--high-coda-after", type=float, default=None, help="Optional seconds before which melody caps at F5 (MIDI 77)")
+    ap.add_argument("--strings-start", type=float, default=0.0, help="Earliest time (s) for chamber string swells")
+    ap.add_argument("--strings-end", type=float, default=None, help="Optional latest time (s) for chamber string swells")
     args = ap.parse_args()
 
     y = decode_mono_audio(args.input_audio)
     fps = SR / HOP
     cqt = compute_analytic_cqt(y, SR, HOP)
-    notes, pedals, bpm = transcribe_notes_and_pedals(y, cqt, fps)
+    notes, pedals, bpm = transcribe_notes_and_pedals(
+        y,
+        cqt,
+        fps,
+        high_coda_after_s=args.high_coda_after,
+        strings_start_s=args.strings_start,
+        strings_end_s=args.strings_end,
+    )
     n_bytes = write_standard_midi(args.output_mid, notes, pedals, bpm, title=args.title)
 
     src_bytes = args.input_audio.stat().st_size

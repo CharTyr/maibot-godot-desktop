@@ -68,7 +68,8 @@ static func _period_label(hour: int) -> String:
 static func _weather_label(winfo: Dictionary) -> String:
 	var precip := String(winfo.get("precipitation", "none"))
 	var sky := String(winfo.get("sky", "clear"))
-	var base := String(WEATHER_ZH.get(precip if bool(winfo.get("is_precipitating", false)) else sky, "微风晴朗"))
+	var is_precip := bool(winfo.get("is_precipitating", false)) or bool(winfo.get("is_precipitating_now", false))
+	var base := String(WEATHER_ZH.get(precip if is_precip else sky, "微风晴朗"))
 	if int(winfo.get("meteor", 0)) > 0:
 		return base + "（今晚有流星雨）"
 	return base
@@ -218,11 +219,14 @@ static func build_snapshot(k: Node, resident_id: String = "clover") -> Dictionar
 	var db: Variant = k.get("db")
 	var wl: Variant = k.get("wallet")
 
-	var dt: Dictionary = clk.call("get_datetime") as Dictionary if clk != null else {"month": 6, "day": 15, "hour": 10, "minute": 0}
-	var dk := int(clk.call("get_current_day_key")) if clk != null else 0
+	var clover_on_harbor := (cid == "clover") and k.has_method("is_on_harbor") and bool(k.call("is_on_harbor")) and k.get("harbor_excursion") != null
+	var hb_exc: Variant = k.get("harbor_excursion") if clover_on_harbor else null
+	var home_dt: Dictionary = clk.call("get_datetime") as Dictionary if clk != null else {"month": 6, "day": 15, "hour": 10, "minute": 0}
+	var dt: Dictionary = (hb_exc.call("get_harbor_datetime") as Dictionary) if hb_exc != null else home_dt
+	var dk := int(hb_exc.call("get_harbor_day_key")) if hb_exc != null else (int(clk.call("get_current_day_key")) if clk != null else 0)
 	var hemi := String(clk.get("hemisphere")) if clk != null else "north"
 	var wseed := int(sess.get("world_seed")) if sess != null else 101
-	var winfo := IsleWeatherScript.day(wseed, dk, hemi)
+	var winfo: Dictionary = (hb_exc.call("sample_harbor_weather") as Dictionary) if hb_exc != null else IsleWeatherScript.day(wseed, dk, hemi)
 	var hr := int(dt.get("hour", 10))
 	var time_zh := "%d月%d日 %s%02d:%02d" % [int(dt.get("month", 1)), int(dt.get("day", 1)), _period_label(hr), hr, int(dt.get("minute", 0))]
 	var weather_zh := _weather_label(winfo)
@@ -247,7 +251,7 @@ static func build_snapshot(k: Node, resident_id: String = "clover") -> Dictionar
 	var today_harvest: Array[String] = []
 	if vil != null and vil.get("life") != null:
 		var rec_list: Array = vil.life.recent(cid, 8)
-		var today_stamp := "%02d/%02d" % [int(dt.get("month", 1)), int(dt.get("day", 1))]
+		var today_stamp := "%02d/%02d" % [int(home_dt.get("month", 1)), int(home_dt.get("day", 1))]
 		for ev_v in rec_list:
 			if not (ev_v is Dictionary):
 				continue

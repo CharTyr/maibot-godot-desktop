@@ -546,6 +546,10 @@ func _test_live_kernel_harbor_lifecycle(db: IsleContentDBScript) -> void:
 	_assert(String(sc_partner.get("site", "")) != "harbor", "4.29s P1-4 AgentScene for starter_uchi stays on main island (not 'harbor')", sc_partner.get("site", ""))
 	_assert(IsleMaiBotContextScript._describe_location(k, "clover") == "海港", "4.29t P1-4 MaiBotContext reports '海港' for clover", IsleMaiBotContextScript._describe_location(k, "clover"))
 	_assert(IsleMaiBotContextScript._describe_location(k, "starter_uchi") != "海港", "4.29u P1-4 MaiBotContext keeps starter_uchi on main island", IsleMaiBotContextScript._describe_location(k, "starter_uchi"))
+	var mb_cl := IsleMaiBotContextScript.build_snapshot(k, "clover")
+	var mb_pt := IsleMaiBotContextScript.build_snapshot(k, "starter_uchi")
+	_assert(int(mb_cl.get("day_key", -1)) == k.harbor_excursion.get_harbor_day_key() and String(mb_cl.get("time", "")).ends_with("14:30") and String(mb_cl.get("location", "")) == "海港", "4.29u1 P1-4 MaiBotContext.build_snapshot('clover') uses Harbor UTC+8 day_key/time/weather", mb_cl)
+	_assert(int(mb_pt.get("day_key", -1)) == dk_today and String(mb_pt.get("location", "")) != "海港", "4.29u2 P1-4 MaiBotContext.build_snapshot('starter_uchi') stays on main-island day_key/location", mb_pt)
 	var gw_chk := IsleResidentGatewayScript.new()
 	gw_chk.isle_kernel = k
 	var obs_cl := gw_chk._handle_observe("clover")

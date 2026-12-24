@@ -1,22 +1,27 @@
 extends RefCounted
 class_name IsleDesigns
 ## Custom Pixel Pattern Studio (我的设计 · 16x16 & 32x32) (Opus M5 §1.3 & Carbon §4.2).
-## - Up to 50 `s16` (16x16) + 10 `p32` (32x32) slots stored as compact hex 4-bit palette index strings (0..15).
+## - Up to 50 `s16` (16x16) + 10 (expandable to 20 via `pattern_pro_slots`) `p32` (32x32) slots stored as compact hex 4-bit palette index strings (0..15).
 ## - Strict zero-black palette (reuses `IsleTownHall.FLAG_PALETTE_HEX` 16 warm shades).
 ## - Ground mats live in `ground` overlay dict ("cx,cz" -> design_id) WITHOUT mutating `tile_map.path_arr`!
-## - Deleting a slot cascades cleanly to clear ALL `ground` & `closet.worn_design` references.
+## - Deleting a slot cascades cleanly to clear ALL `ground`, `closet.worn_design`, AND `exhibition["plaza_easel"]` references.
 ## - Op return dicts NEVER include pixel payloads (keeps persistent receipts compact!).
 
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
 
+signal slot_deleted(design_id: String)
+
 const MAX_S16_SLOTS: int = 50
 const MAX_P32_SLOTS: int = 10
+const MAX_P32_SLOTS_EXPANDED: int = 20
 const HEX_CHARS := "0123456789abcdef"
 
 var slots: Array[Dictionary] = [] # [{id, kind:"s16"|"p32", name, px, rev}]
 var ground: Dictionary = {} # "cx,cz" -> design_id
+var max_p32_slots: int = MAX_P32_SLOTS
+var _ugc_registry_ref: Variant = null
 var _next_design_seq: int = 1
 var _slot_by_id: Dictionary = {} # design_id -> index in slots
 var _dirty_validation: bool = true
@@ -25,6 +30,24 @@ var _validated_slots_size: int = -1
 var _validated_ground_size: int = -1
 var _import_errors: Array[String] = []
 static var _palette_rgba_lut: PackedByteArray = PackedByteArray()
+
+
+func bind_ugc_registry(ugc_registry: Variant) -> void:
+	_ugc_registry_ref = ugc_registry
+
+
+func get_max_p32_slots() -> int:
+	return max_p32_slots
+
+
+func expand_p32_slots(target_cap: int = MAX_P32_SLOTS_EXPANDED) -> Dictionary:
+	if target_cap != MAX_P32_SLOTS_EXPANDED:
+		return {"ok": false, "reason": "invalid_p32_cap"}
+	if max_p32_slots >= target_cap:
+		return {"ok": false, "reason": "already_expanded", "max_p32_slots": max_p32_slots}
+	max_p32_slots = target_cap
+	_mark_dirty()
+	return {"ok": true, "max_p32_slots": max_p32_slots}
 
 
 func _rebuild_slot_index() -> void:
@@ -42,6 +65,7 @@ func _mark_dirty() -> void:
 func reset_fresh() -> void:
 	slots.clear()
 	ground.clear()
+	max_p32_slots = MAX_P32_SLOTS
 	_slot_by_id.clear()
 	_next_design_seq = 1
 	_import_errors.clear()
@@ -201,14 +225,14 @@ func save_slot(design_id: String, kind: String, design_name: String, pixels: Pac
 			if i >= 0 and i < slots.size() and String(slots[i].get("id", "")) == clean_id:
 				var old_k := String(slots[i].get("kind", "s16"))
 				if old_k != k:
-					var lim := MAX_P32_SLOTS if k == "p32" else MAX_S16_SLOTS
+					var lim := max_p32_slots if k == "p32" else MAX_S16_SLOTS
 					if count_by_kind(k) >= lim:
 						return {"ok": false, "reason": "slot_limit_reached"}
 				var rev := int(slots[i].get("rev", 1)) + 1
 				slots[i] = {"id": clean_id, "kind": k, "name": clean_name, "px": hex_s, "rev": rev}
 				_mark_dirty()
 				return {"ok": true, "id": clean_id, "kind": k, "rev": rev}
-	var lim_new := MAX_P32_SLOTS if k == "p32" else MAX_S16_SLOTS
+	var lim_new := max_p32_slots if k == "p32" else MAX_S16_SLOTS
 	if count_by_kind(k) >= lim_new:
 		return {"ok": false, "reason": "slot_limit_reached"}
 	var new_id := clean_id
@@ -230,8 +254,9 @@ func save_slot(design_id: String, kind: String, design_name: String, pixels: Pac
 	return {"ok": true, "id": new_id, "kind": k, "rev": 1}
 
 
-func delete_slot(design_id: String, closet: IsleClosetScript = null, tile_map: IsleTileMapScript = null) -> Dictionary:
-	## Deletes a design slot and cascades cleanup across `ground` tiles, CUSTOM path tiles AND `closet.worn_design`!
+func delete_slot(design_id: String, closet: IsleClosetScript = null, tile_map: IsleTileMapScript = null, ugc_registry: Variant = null) -> Dictionary:
+	## Deletes a design slot and cascades cleanup across `ground` tiles, CUSTOM path tiles, `closet.worn_design`
+	## AND `ugc_registry.exhibition["plaza_easel"]` (plus emits `slot_deleted`)!
 	var clean_id := design_id.strip_edges()
 	var idx := -1
 	for i in range(slots.size()):
@@ -261,8 +286,29 @@ func delete_slot(design_id: String, closet: IsleClosetScript = null, tile_map: I
 				if tile_map.in_bounds(gcx, gcz) and tile_map.get_path(gcx, gcz) == IsleTileMapScript.PathKind.CUSTOM:
 					tile_map.set_path(gcx, gcz, IsleTileMapScript.PathKind.NONE)
 	var cleared_closet := closet.clear_design_references(clean_id) if closet != null else 0
+	var cleared_exhibition := 0
+	var reg_use: Variant = ugc_registry if ugc_registry != null else _ugc_registry_ref
+	if reg_use != null:
+		if reg_use.has_method("clear_exhibited_design"):
+			cleared_exhibition = int(reg_use.call("clear_exhibited_design", clean_id))
+		elif reg_use.get("exhibition") is Dictionary:
+			var ex_d := reg_use.get("exhibition") as Dictionary
+			if ex_d.get("slots") is Dictionary:
+				var ex_slots := ex_d["slots"] as Dictionary
+				var pe_v: Variant = ex_slots.get("plaza_easel", {})
+				if pe_v is Dictionary and String((pe_v as Dictionary).get("kind", "")) == "design" and String((pe_v as Dictionary).get("design_id", "")) == clean_id:
+					ex_slots["plaza_easel"] = {}
+					cleared_exhibition = 1
 	_mark_dirty()
-	return {"ok": true, "id": clean_id, "removed_idx": idx, "cleared_ground": cleared_ground, "cleared_closet": cleared_closet}
+	slot_deleted.emit(clean_id)
+	return {
+		"ok": true,
+		"id": clean_id,
+		"removed_idx": idx,
+		"cleared_ground": cleared_ground,
+		"cleared_closet": cleared_closet,
+		"cleared_exhibition": cleared_exhibition,
+	}
 
 
 func apply_to_ground(tile_map: IsleTileMapScript, cx: int, cz: int, design_id: String) -> Dictionary:
@@ -440,7 +486,9 @@ func validate_state() -> Array[String]:
 			n32 += 1
 		else:
 			n16 += 1
-	if n16 > MAX_S16_SLOTS or n32 > MAX_P32_SLOTS:
+	if not (max_p32_slots in [MAX_P32_SLOTS, MAX_P32_SLOTS_EXPANDED]):
+		errs.append("invalid_p32_cap")
+	if n16 > MAX_S16_SLOTS or n32 > max_p32_slots:
 		errs.append("slot_cap_exceeded")
 	for gk in ground.keys():
 		if not ids.has(String(ground[gk])):
@@ -456,17 +504,31 @@ func to_dict() -> Dictionary:
 	var sl_out: Array = []
 	for s in slots:
 		sl_out.append(s.duplicate(true))
-	return {
+	var out := {
 		"slots": sl_out,
 		"ground": ground.duplicate(true),
 		"next_design_seq": _next_design_seq,
 	}
+	if max_p32_slots != MAX_P32_SLOTS:
+		out["max_p32_slots"] = max_p32_slots
+	return out
 
 
 func from_dict(d: Dictionary) -> void:
 	reset_fresh()
 	if d.is_empty():
 		return
+	if d.has("max_p32_slots"):
+		var raw_cap: Variant = d["max_p32_slots"]
+		var cap_ok: bool = (raw_cap is int) or (raw_cap is float and is_finite(float(raw_cap)) and float(raw_cap) == floor(float(raw_cap)))
+		if not cap_ok:
+			_import_errors.append("invalid_p32_cap_type")
+		else:
+			var cap_i := int(raw_cap)
+			if cap_i in [MAX_P32_SLOTS, MAX_P32_SLOTS_EXPANDED]:
+				max_p32_slots = cap_i
+			else:
+				_import_errors.append("invalid_p32_cap")
 	var raw_seq: Variant = d.get("next_design_seq", 1)
 	if raw_seq is int:
 		_next_design_seq = maxi(1, int(raw_seq))

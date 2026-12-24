@@ -7,7 +7,10 @@ class_name IsleUgcRegistry
 ##   - Blueprint bodies live in content-addressed side files `user://isles/<slot>/ugc/<bp_hash>.json` (volatile keeps in RAM)
 ##   - Never calls catalog.register_ugc_blueprint(..., persist_to_user=true) (prevents cross-slot bleed G6!)
 ##   - Missing/corrupt side files quarantine cleanly into a neutral crate stand-in via synthesize_guest_proxy_blueprint (ZERO item loss!)
-##   - Optional `sketches` array persists up to 24 compact RLE voxel blueprints for the player's 3D Woodcraft Sketchbook.
+##   - Optional `sketches` array persists up to `sketch_cap` (24 -> 48 with sketchbook_expand) compact RLE voxel
+##     blueprints with optimistic `rev`, `co_authors`, `parent_sketch_id`, `status`, and capped `critique_notes` (<= 8).
+##   - Additive `exhibition` sub-dict holds seasonal non-commercial escrow exhibition state (`exhibit_plinth_0` Hero,
+##     `exhibit_plinth_1` Partner, `plaza_easel`), strictly isolated from `IsleCabin.stock` and `IsleCabin.rooms`!
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
@@ -17,6 +20,28 @@ static func _home_pkg(): return load("res://scripts/valley_home_package.gd")
 const MAX_DEFS_PER_ISLAND: int = 256
 const MAX_CREATIONS_PER_DAY: int = 3
 const MAX_SKETCHES_PER_ISLAND: int = 24
+const MAX_SKETCHES_EXPANDED: int = 48
+const MAX_SKETCH_CRITIQUE_NOTES: int = 8
+const MAX_CHILD_REVISIONS_PER_PARENT: int = 2
+const MAX_CO_AUTHORS: int = 3
+const MAX_EXHIBITION_STAMPED_SEASONS: int = 64
+const EXHIBITION_SEASON_STAMP_MILES: int = 200
+
+const VALID_SKETCH_AUTHORS: Array[String] = ["player", "clover", "starter_uchi"]
+const VALID_SKETCH_STATUSES: Array[String] = ["wip", "critique_requested", "proposed_revision", "ready"]
+const VALID_CRITIQUE_PIN_KINDS: Array[String] = ["general", "cell", "soul", "silhouette"]
+const EXHIBITION_SLOTS: Array[String] = ["exhibit_plinth_0", "exhibit_plinth_1", "plaza_easel"]
+const EXHIBITION_SLOT_OWNERS := {
+	"exhibit_plinth_0": "clover",
+	"exhibit_plinth_1": "starter_uchi",
+	"plaza_easel": "clover",
+}
+const EXHIBITION_SEASON_THEMES := {
+	"spring": "spring_sprout_craft",
+	"summer": "summer_breeze_craft",
+	"autumn": "autumn_warm_wood_light",
+	"winter": "winter_hearth_glow",
+}
 
 var db: IsleContentDBScript = null
 var catalog: ValleyCatalog = null
@@ -26,11 +51,97 @@ var is_volatile: bool = true
 
 var defs: Dictionary = {} # item_id -> {id, name, creator, created_day, place, fp, tags, color, bp_hash, status}
 var daily_counts: Dictionary = {} # creator_id -> {by_day: {str(day_key): count}, day_key: int, count: int}
-var sketches: Array[Dictionary] = [] # [{id, name, dim, mount_mode, rle, flower_id, updated_day}]
+var sketch_cap: int = MAX_SKETCHES_PER_ISLAND
+var sketches: Array[Dictionary] = [] # [{id, name, dim, mount_mode, rle, flower_id, updated_day, rev, author, co_authors, parent_sketch_id, status, critique_notes}]
+var exhibition: Dictionary = _default_exhibition_dict()
 var _mem_blobs: Dictionary = {} # bp_hash -> Dictionary (used in volatile mode & RAM cache)
 var _registered_in_catalog: Dictionary = {} # item_id -> true
 var _registered_bp_hashes: Dictionary = {} # item_id -> bp_hash (or "__quarantined__")
 var _read_only_guard: bool = false
+var _import_errors: Array[String] = []
+
+
+static func _default_exhibition_dict() -> Dictionary:
+	return {
+		"season_key": "",
+		"theme_id": "",
+		"slots": {
+			"exhibit_plinth_0": {},
+			"exhibit_plinth_1": {},
+			"plaza_easel": {},
+		},
+		"stamped_seasons": [],
+	}
+
+
+static func _sanitize_single_line(raw: String, max_len: int) -> String:
+	var s := raw.strip_edges()
+	var out := ""
+	for i in range(s.length()):
+		var code := s.unicode_at(i)
+		if code < 32 or code == 127:
+			continue
+		if (code >= 0x202A and code <= 0x202E) or (code >= 0x2066 and code <= 0x2069):
+			continue
+		out += s.substr(i, 1)
+		if out.length() >= max_len:
+			break
+	return out.strip_edges()
+
+
+static func _sanitize_co_authors(raw_v: Variant) -> Array[String]:
+	var out: Array[String] = []
+	if not (raw_v is Array):
+		return out
+	for av in (raw_v as Array):
+		var nm := _sanitize_single_line(String(av), 16)
+		if not nm.is_empty() and not out.has(nm):
+			out.append(nm)
+			if out.size() >= MAX_CO_AUTHORS:
+				break
+	return out
+
+
+static func _sanitize_pin_ref(raw_v: Variant) -> Variant:
+	if raw_v is Array:
+		var arr := raw_v as Array
+		if arr.size() == 3:
+			return [int(arr[0]), int(arr[1]), int(arr[2])]
+		return ""
+	return _sanitize_single_line(String(raw_v), 24)
+
+
+static func _sanitize_critique_notes(raw_v: Variant) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if not (raw_v is Array):
+		return out
+	for nv in (raw_v as Array):
+		if not (nv is Dictionary):
+			continue
+		var nd := nv as Dictionary
+		var auth := String(nd.get("author", "player")).strip_edges()
+		if not VALID_SKETCH_AUTHORS.has(auth):
+			auth = "player"
+		var txt := _sanitize_single_line(String(nd.get("text", "")), 120)
+		if txt.is_empty():
+			continue
+		var pk := String(nd.get("pin_kind", "general")).strip_edges()
+		if not VALID_CRITIQUE_PIN_KINDS.has(pk):
+			pk = "general"
+		var nid := _sanitize_single_line(String(nd.get("id", "cn_%d" % (out.size() + 1))), 32)
+		if nid.is_empty():
+			nid = "cn_%d" % (out.size() + 1)
+		out.append({
+			"id": nid,
+			"author": auth,
+			"day": maxi(0, int(nd.get("day", 0))),
+			"pin_kind": pk,
+			"pin_ref": _sanitize_pin_ref(nd.get("pin_ref", "")),
+			"text": txt,
+		})
+	while out.size() > MAX_SKETCH_CRITIQUE_NOTES:
+		out.remove_at(0)
+	return out
 
 
 func set_read_only_guard(ro: bool) -> void:
@@ -49,10 +160,28 @@ func reset_fresh(_seed: int = 0) -> void:
 	_revoke_stale_runtime_items({})
 	defs.clear()
 	daily_counts.clear()
+	sketch_cap = MAX_SKETCHES_PER_ISLAND
 	sketches.clear()
+	exhibition = _default_exhibition_dict()
 	_mem_blobs.clear()
 	_registered_in_catalog.clear()
 	_registered_bp_hashes.clear()
+	_import_errors.clear()
+
+
+func get_sketch_cap() -> int:
+	return sketch_cap
+
+
+func expand_sketchbook_capacity(target_cap: int = MAX_SKETCHES_EXPANDED) -> Dictionary:
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	if target_cap != MAX_SKETCHES_EXPANDED:
+		return {"ok": false, "reason": "invalid_sketch_cap"}
+	if sketch_cap >= target_cap:
+		return {"ok": false, "reason": "already_expanded", "sketch_cap": sketch_cap}
+	sketch_cap = target_cap
+	return {"ok": true, "sketch_cap": sketch_cap}
 
 
 func list_woodcraft_sketches() -> Array[Dictionary]:
@@ -60,6 +189,46 @@ func list_woodcraft_sketches() -> Array[Dictionary]:
 	for sk in sketches:
 		out.append(sk.duplicate(true))
 	return out
+
+
+func get_woodcraft_sketch(sketch_id: String) -> Dictionary:
+	var clean_id := sketch_id.strip_edges()
+	if clean_id.is_empty():
+		return {}
+	for sk in sketches:
+		if String(sk.get("id", "")) == clean_id:
+			return sk.duplicate(true)
+	return {}
+
+
+func count_child_revisions(parent_sketch_id: String, pending_only: bool = false) -> int:
+	var pid := parent_sketch_id.strip_edges()
+	if pid.is_empty():
+		return 0
+	var n := 0
+	for sk in sketches:
+		if String(sk.get("parent_sketch_id", "")) == pid:
+			if not pending_only or String(sk.get("status", "")) == "proposed_revision":
+				n += 1
+	return n
+
+
+func list_child_revisions(parent_sketch_id: String) -> Array[Dictionary]:
+	var pid := parent_sketch_id.strip_edges()
+	var out: Array[Dictionary] = []
+	if pid.is_empty():
+		return out
+	for sk in sketches:
+		if String(sk.get("parent_sketch_id", "")) == pid:
+			out.append(sk.duplicate(true))
+	return out
+
+
+func _find_sketch_index(sketch_id: String) -> int:
+	for i in range(sketches.size()):
+		if String(sketches[i].get("id", "")) == sketch_id:
+			return i
+	return -1
 
 
 func save_woodcraft_sketch(entry: Dictionary) -> Dictionary:
@@ -70,15 +239,45 @@ func save_woodcraft_sketch(entry: Dictionary) -> Dictionary:
 		return {"ok": false, "reason": "invalid_sketch_rle"}
 	var dim_v := 12 if int(entry.get("dim", 8)) == 12 else 8
 	var mount_s := "wall" if String(entry.get("mount_mode", "ground")) == "wall" else "ground"
-	var nm_s := String(entry.get("name", "木工图纸")).strip_edges().substr(0, 16)
+	var nm_s := _sanitize_single_line(String(entry.get("name", "木工图纸")), 16)
 	if nm_s.is_empty():
 		nm_s = "木工图纸"
-	var flw_s := String(entry.get("flower_id", "")).strip_edges().substr(0, 40)
+	var flw_s := _sanitize_single_line(String(entry.get("flower_id", "")), 40)
 	var day_v := maxi(0, int(entry.get("updated_day", 0)))
-	var sid := String(entry.get("id", "")).strip_edges().substr(0, 32)
+	var sid := _sanitize_single_line(String(entry.get("id", "")), 32)
 	if sid.is_empty():
 		var h := IsleSaveScript.canonical_checksum({"n": nm_s, "r": rle_s, "t": Time.get_ticks_usec(), "c": sketches.size()})
 		sid = "sk_%s" % h.substr(0, 10)
+
+	var existing_idx := _find_sketch_index(sid)
+	var existing: Dictionary = sketches[existing_idx] if existing_idx >= 0 else {}
+
+	if existing_idx >= 0 and entry.has("expected_rev"):
+		var cur_rev := maxi(1, int(existing.get("rev", 1)))
+		if int(entry.get("expected_rev", -1)) != cur_rev:
+			return {"ok": false, "reason": "sketch_changed", "current_rev": cur_rev}
+
+	var parent_id := _sanitize_single_line(String(entry.get("parent_sketch_id", existing.get("parent_sketch_id", ""))), 32)
+	if parent_id == sid:
+		return {"ok": false, "reason": "invalid_parent_sketch"}
+	if existing_idx < 0 and not parent_id.is_empty():
+		if _find_sketch_index(parent_id) < 0:
+			return {"ok": false, "reason": "parent_sketch_not_found"}
+		if count_child_revisions(parent_id, false) >= MAX_CHILD_REVISIONS_PER_PARENT:
+			return {"ok": false, "reason": "parent_revision_limit_reached"}
+
+	var auth_s := String(entry.get("author", existing.get("author", "player"))).strip_edges()
+	if not VALID_SKETCH_AUTHORS.has(auth_s):
+		auth_s = "player"
+
+	var status_s := String(entry.get("status", existing.get("status", "proposed_revision" if not parent_id.is_empty() else "wip"))).strip_edges()
+	if not VALID_SKETCH_STATUSES.has(status_s):
+		status_s = "wip"
+
+	var co_authors := _sanitize_co_authors(entry.get("co_authors", existing.get("co_authors", [])))
+	var notes := _sanitize_critique_notes(entry.get("critique_notes", existing.get("critique_notes", [])))
+	var next_rev := (maxi(1, int(existing.get("rev", 1))) + 1) if existing_idx >= 0 else maxi(1, int(entry.get("rev", 1)))
+
 	var clean_rec := {
 		"id": sid,
 		"name": nm_s,
@@ -87,15 +286,561 @@ func save_woodcraft_sketch(entry: Dictionary) -> Dictionary:
 		"rle": rle_s,
 		"flower_id": flw_s,
 		"updated_day": day_v,
+		"rev": next_rev,
+		"author": auth_s,
+		"co_authors": co_authors,
+		"parent_sketch_id": parent_id,
+		"status": status_s,
+		"critique_notes": notes,
 	}
-	for i in range(sketches.size()):
-		if String(sketches[i].get("id", "")) == sid:
-			sketches[i] = clean_rec
-			return {"ok": true, "id": sid, "updated": true}
-	if sketches.size() >= MAX_SKETCHES_PER_ISLAND:
-		return {"ok": false, "reason": "sketchbook_full"}
+	if existing_idx >= 0:
+		sketches[existing_idx] = clean_rec
+		return {"ok": true, "id": sid, "updated": true, "rev": next_rev}
+	if sketches.size() >= sketch_cap:
+		return {"ok": false, "reason": "sketchbook_full", "sketch_cap": sketch_cap}
 	sketches.insert(0, clean_rec)
-	return {"ok": true, "id": sid, "updated": false}
+	return {"ok": true, "id": sid, "updated": false, "rev": next_rev}
+
+
+func set_sketch_status(sketch_id: String, new_status: String, expected_rev: int = -1) -> Dictionary:
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	if not VALID_SKETCH_STATUSES.has(new_status):
+		return {"ok": false, "reason": "invalid_sketch_status"}
+	var idx := _find_sketch_index(sketch_id.strip_edges())
+	if idx < 0:
+		return {"ok": false, "reason": "sketch_not_found"}
+	var sk := sketches[idx]
+	var cur_rev := maxi(1, int(sk.get("rev", 1)))
+	if expected_rev >= 0 and cur_rev != expected_rev:
+		return {"ok": false, "reason": "sketch_changed", "current_rev": cur_rev}
+	sk["status"] = new_status
+	sk["rev"] = cur_rev + 1
+	sketches[idx] = sk
+	return {"ok": true, "id": String(sk["id"]), "status": new_status, "rev": int(sk["rev"])}
+
+
+func add_sketch_critique_note(
+	sketch_id: String,
+	author: String,
+	text: String,
+	expected_rev: int = -1,
+	day_key: int = 0,
+	pin_kind: String = "general",
+	pin_ref: Variant = ""
+) -> Dictionary:
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	if not VALID_SKETCH_AUTHORS.has(author):
+		return {"ok": false, "reason": "unauthorized_author"}
+	var clean_text := _sanitize_single_line(text, 120)
+	if clean_text.is_empty():
+		return {"ok": false, "reason": "empty_critique_note"}
+	var idx := _find_sketch_index(sketch_id.strip_edges())
+	if idx < 0:
+		return {"ok": false, "reason": "sketch_not_found"}
+	var sk := sketches[idx]
+	var cur_rev := maxi(1, int(sk.get("rev", 1)))
+	if expected_rev >= 0 and cur_rev != expected_rev:
+		return {"ok": false, "reason": "sketch_changed", "current_rev": cur_rev}
+	var pk := pin_kind.strip_edges()
+	if not VALID_CRITIQUE_PIN_KINDS.has(pk):
+		pk = "general"
+	var notes: Array[Dictionary] = _sanitize_critique_notes(sk.get("critique_notes", []))
+	var next_rev := cur_rev + 1
+	var note_rec := {
+		"id": "cn_%d_%d" % [maxi(0, day_key), next_rev],
+		"author": author,
+		"day": maxi(0, day_key),
+		"pin_kind": pk,
+		"pin_ref": _sanitize_pin_ref(pin_ref),
+		"text": clean_text,
+	}
+	notes.append(note_rec)
+	while notes.size() > MAX_SKETCH_CRITIQUE_NOTES:
+		notes.remove_at(0)
+	sk["critique_notes"] = notes
+	sk["rev"] = next_rev
+	sketches[idx] = sk
+	return {"ok": true, "id": String(sk["id"]), "rev": next_rev, "note": note_rec.duplicate(true), "notes_count": notes.size()}
+
+
+func adopt_sketch_revision(child_sketch_id: String, adopter_display_name: String = "", day_key: int = 0) -> Dictionary:
+	## Player adopts a non-destructive child revision into its parent sketch while preserving co_authors.
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	var c_idx := _find_sketch_index(child_sketch_id.strip_edges())
+	if c_idx < 0:
+		return {"ok": false, "reason": "sketch_not_found"}
+	var child := sketches[c_idx].duplicate(true)
+	var parent_id := String(child.get("parent_sketch_id", ""))
+	if parent_id.is_empty():
+		return {"ok": false, "reason": "not_a_child_revision"}
+	var p_idx := _find_sketch_index(parent_id)
+	if p_idx < 0:
+		return {"ok": false, "reason": "parent_sketch_not_found"}
+	var parent := sketches[p_idx].duplicate(true)
+	var merged_co: Array[String] = _sanitize_co_authors(parent.get("co_authors", []))
+	for ca in _sanitize_co_authors(child.get("co_authors", [])):
+		if not merged_co.has(ca) and merged_co.size() < MAX_CO_AUTHORS:
+			merged_co.append(ca)
+	var clean_adopter := _sanitize_single_line(adopter_display_name, 16)
+	if not clean_adopter.is_empty() and not merged_co.has(clean_adopter) and merged_co.size() < MAX_CO_AUTHORS:
+		merged_co.append(clean_adopter)
+	parent["dim"] = int(child.get("dim", parent.get("dim", 8)))
+	parent["mount_mode"] = String(child.get("mount_mode", parent.get("mount_mode", "ground")))
+	parent["rle"] = String(child.get("rle", parent.get("rle", "")))
+	parent["flower_id"] = String(child.get("flower_id", parent.get("flower_id", "")))
+	parent["updated_day"] = maxi(int(parent.get("updated_day", 0)), maxi(0, day_key))
+	parent["co_authors"] = merged_co
+	parent["status"] = "ready"
+	parent["rev"] = maxi(1, int(parent.get("rev", 1))) + 1
+	sketches[p_idx] = parent
+	var drop_idx := _find_sketch_index(child_sketch_id.strip_edges())
+	if drop_idx >= 0:
+		sketches.remove_at(drop_idx)
+	return {"ok": true, "parent_id": parent_id, "adopted_child_id": child_sketch_id.strip_edges(), "rev": int(parent["rev"]), "co_authors": merged_co}
+
+
+# ==============================================================================
+# G10 Seasonal Non-Commercial Exhibition Escrow (Strictly Outside IsleCabin!)
+# ==============================================================================
+static func is_valid_exhibition_slot(slot_id: String) -> bool:
+	return EXHIBITION_SLOTS.has(slot_id)
+
+
+static func get_exhibition_slot_owner(slot_id: String) -> String:
+	return String(EXHIBITION_SLOT_OWNERS.get(slot_id, ""))
+
+
+static func compute_season_key(year: int, season_id: String) -> String:
+	var s_clean := season_id.strip_edges().to_lower()
+	if not EXHIBITION_SEASON_THEMES.has(s_clean):
+		s_clean = "spring"
+	return "%d_%s" % [maxi(1970, year), s_clean]
+
+
+func sync_exhibition_season(season_key: String, season_id: String = "") -> void:
+	var sk := _sanitize_single_line(season_key, 24)
+	if sk.is_empty():
+		return
+	exhibition["season_key"] = sk
+	var sid := season_id.strip_edges().to_lower()
+	if sid.is_empty() and "_" in sk:
+		sid = sk.get_slice("_", 1)
+	if EXHIBITION_SEASON_THEMES.has(sid):
+		exhibition["theme_id"] = String(EXHIBITION_SEASON_THEMES[sid])
+
+
+func get_exhibition_snapshot() -> Dictionary:
+	return exhibition.duplicate(true)
+
+
+func get_exhibition_slot(slot_id: String) -> Dictionary:
+	if not is_valid_exhibition_slot(slot_id):
+		return {}
+	var slots_d: Dictionary = exhibition.get("slots", {}) as Dictionary
+	var entry: Variant = slots_d.get(slot_id, {})
+	return (entry as Dictionary).duplicate(true) if entry is Dictionary else {}
+
+
+static func _can_actor_curate_slot(slot_id: String, actor: String) -> bool:
+	var owner := get_exhibition_slot_owner(slot_id)
+	if owner == "clover":
+		return actor in ["player", "clover"]
+	if owner == "starter_uchi":
+		return actor == "starter_uchi"
+	return false
+
+
+func _is_exhibitable_item(item_id: String) -> bool:
+	if item_id.is_empty():
+		return false
+	if db == null:
+		return true
+	if not db.has_item(item_id):
+		return false
+	var cat := db.get_item_category(item_id)
+	if cat == "bells_bag":
+		return false
+	if db.item_has_tag(item_id, "key_item"):
+		return false
+	return true
+
+
+func _maybe_award_season_stamp(season_key: String, wallet: Variant, nook_miles: Variant) -> Dictionary:
+	## Awards max 1 commemorative stamp per season (+200 印记, ZERO G!).
+	var sk := _sanitize_single_line(season_key, 24)
+	if sk.is_empty():
+		sk = String(exhibition.get("season_key", ""))
+	if sk.is_empty():
+		return {"stamp_awarded": false, "miles_awarded": 0, "bells_awarded": 0}
+	sync_exhibition_season(sk)
+	var stamped: Array = exhibition.get("stamped_seasons", []) as Array
+	if stamped.has(sk):
+		return {"stamp_awarded": false, "miles_awarded": 0, "bells_awarded": 0}
+	stamped.append(sk)
+	while stamped.size() > MAX_EXHIBITION_STAMPED_SEASONS:
+		stamped.remove_at(0)
+	exhibition["stamped_seasons"] = stamped
+	if wallet != null and wallet.has_method("add_miles"):
+		wallet.call("add_miles", EXHIBITION_SEASON_STAMP_MILES)
+	if nook_miles != null and nook_miles.has_method("record_stat"):
+		nook_miles.call("record_stat", "seasons_exhibited", 1)
+	return {"stamp_awarded": true, "miles_awarded": EXHIBITION_SEASON_STAMP_MILES, "bells_awarded": 0}
+
+
+func curate_exhibit_item(
+	slot_id: String,
+	actor: String,
+	source: String,
+	source_ref: Variant,
+	containers: Dictionary = {},
+	placard_title: String = "",
+	placard_note: String = "",
+	day_key: int = 0,
+	season_key: String = "",
+	is_offline_partner: bool = false,
+	nook_miles: Variant = null,
+	wallet: Variant = null
+) -> Dictionary:
+	## Atomic escrow move of a physical item onto an exhibition plinth/easel (ZERO duplication, preserves full meta!).
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	if not is_valid_exhibition_slot(slot_id):
+		return {"ok": false, "reason": "invalid_exhibition_slot"}
+	if not _can_actor_curate_slot(slot_id, actor):
+		return {"ok": false, "reason": "wrong_exhibit_owner"}
+	var slots_d: Dictionary = exhibition.get("slots", {}) as Dictionary
+	var existing_slot: Dictionary = slots_d.get(slot_id, {}) as Dictionary if slots_d.get(slot_id) is Dictionary else {}
+	if not existing_slot.is_empty():
+		return {"ok": false, "reason": "slot_occupied"}
+
+	var extracted: Dictionary = {}
+	var owner := get_exhibition_slot_owner(slot_id)
+	match source:
+		"pocket":
+			if owner != "clover":
+				return {"ok": false, "reason": "wrong_exhibit_source"}
+			var pockets: Variant = containers.get("pockets", null)
+			if pockets == null or not pockets.has_method("remove_slot"):
+				return {"ok": false, "reason": "missing_pockets"}
+			var sidx := int(source_ref)
+			var peek_d: Dictionary = (pockets.call("peek_slot", sidx) as Dictionary) if pockets.has_method("peek_slot") else (pockets.call("get_slot", sidx) as Dictionary)
+			if peek_d.is_empty():
+				return {"ok": false, "reason": "empty_slot"}
+			var piid := String(peek_d.get("id", ""))
+			if not _is_exhibitable_item(piid):
+				return {"ok": false, "reason": "item_not_exhibitable"}
+			var rm_r: Dictionary = pockets.call("remove_slot", sidx, 1) as Dictionary
+			if not bool(rm_r.get("ok", false)):
+				return rm_r
+			extracted = (rm_r.get("removed", {}) as Dictionary).duplicate(true)
+		"storage":
+			if owner != "clover":
+				return {"ok": false, "reason": "wrong_exhibit_source"}
+			var home: Variant = containers.get("home", null)
+			if home == null or not (home.get("storage_items") is Array):
+				return {"ok": false, "reason": "missing_storage"}
+			var st_arr: Array = home.get("storage_items") as Array
+			var hidx := int(source_ref)
+			if hidx < 0 or hidx >= st_arr.size() or not (st_arr[hidx] is Dictionary):
+				return {"ok": false, "reason": "invalid_storage_index"}
+			var st_d := (st_arr[hidx] as Dictionary).duplicate(true)
+			var siid := String(st_d.get("id", ""))
+			if not _is_exhibitable_item(siid):
+				return {"ok": false, "reason": "item_not_exhibitable"}
+			var sq := maxi(1, int(st_d.get("qty", 1)))
+			extracted = st_d.duplicate(true)
+			extracted["qty"] = 1
+			if sq <= 1:
+				st_arr.remove_at(hidx)
+			else:
+				if st_d.get("meta") is Dictionary and (st_d["meta"] as Dictionary).get("fresh_u") is Array:
+					var fu_all: Array = ((st_d["meta"] as Dictionary)["fresh_u"] as Array).duplicate()
+					if fu_all.size() > 1:
+						var ex_m: Dictionary = (extracted.get("meta", {}) as Dictionary).duplicate(true)
+						ex_m["fresh_u"] = [fu_all[0]]
+						extracted["meta"] = ex_m
+						var rem_m: Dictionary = (st_d["meta"] as Dictionary).duplicate(true)
+						rem_m["fresh_u"] = fu_all.slice(1)
+						st_d["meta"] = rem_m
+				st_d["qty"] = sq - 1
+				st_arr[hidx] = st_d
+			home.set("storage_items", st_arr)
+		"villager_inv":
+			if owner != "starter_uchi":
+				return {"ok": false, "reason": "wrong_exhibit_source"}
+			var villagers: Variant = containers.get("villagers", null)
+			if villagers == null or not (villagers.get("roster") is Dictionary):
+				return {"ok": false, "reason": "missing_villagers"}
+			var roster_d: Dictionary = villagers.get("roster") as Dictionary
+			if not roster_d.has("starter_uchi") or not (roster_d["starter_uchi"] is Dictionary):
+				return {"ok": false, "reason": "missing_partner"}
+			var p_rec := (roster_d["starter_uchi"] as Dictionary).duplicate(true)
+			var inv_arr: Array = (p_rec.get("inventory", []) as Array).duplicate(true)
+			var vidx := int(source_ref)
+			if vidx < 0 or vidx >= inv_arr.size() or not (inv_arr[vidx] is Dictionary):
+				return {"ok": false, "reason": "invalid_villager_inv_index"}
+			var vi_d := (inv_arr[vidx] as Dictionary).duplicate(true)
+			var viid := String(vi_d.get("id", ""))
+			if not _is_exhibitable_item(viid):
+				return {"ok": false, "reason": "item_not_exhibitable"}
+			var vq := maxi(1, int(vi_d.get("qty", 1)))
+			extracted = vi_d.duplicate(true)
+			extracted["qty"] = 1
+			if vq <= 1:
+				inv_arr.remove_at(vidx)
+			else:
+				vi_d["qty"] = vq - 1
+				inv_arr[vidx] = vi_d
+			p_rec["inventory"] = inv_arr
+			roster_d["starter_uchi"] = p_rec
+		"direct_entry":
+			if not (source_ref is Dictionary):
+				return {"ok": false, "reason": "invalid_item_entry"}
+			var di_d := (source_ref as Dictionary).duplicate(true)
+			var diid := String(di_d.get("id", ""))
+			if not _is_exhibitable_item(diid):
+				return {"ok": false, "reason": "item_not_exhibitable"}
+			extracted = {
+				"id": diid,
+				"qty": 1,
+				"durability": int(di_d.get("durability", 0)),
+				"variant": String(di_d.get("variant", "")),
+				"meta": (di_d.get("meta", {}) as Dictionary).duplicate(true) if di_d.get("meta") is Dictionary else {},
+			}
+		_:
+			return {"ok": false, "reason": "invalid_exhibit_source"}
+
+	var item_id := String(extracted.get("id", ""))
+	if item_id.is_empty():
+		return {"ok": false, "reason": "invalid_item_entry"}
+	var entry_snap := {
+		"id": item_id,
+		"qty": 1,
+		"durability": int(extracted.get("durability", 0)),
+		"variant": String(extracted.get("variant", "")),
+		"meta": (extracted.get("meta", {}) as Dictionary).duplicate(true) if extracted.get("meta") is Dictionary else {},
+	}
+	var default_title := db.get_item_name(item_id) if (db != null and db.has_method("get_item_name")) else item_id
+	var clean_title := _sanitize_single_line(placard_title, 24)
+	if clean_title.is_empty():
+		clean_title = _sanitize_single_line(default_title, 24)
+	# G10 Offline Parity Fence: Offline Partner NEVER invents prose placard notes!
+	var clean_note := "" if (is_offline_partner and actor == "starter_uchi") else _sanitize_single_line(placard_note, 80)
+
+	slots_d[slot_id] = {
+		"kind": "item",
+		"item_entry": entry_snap,
+		"owner": owner,
+		"placard_title": clean_title,
+		"placard_note": clean_note,
+		"placed_day": maxi(0, day_key),
+		"reactions_seen": [],
+	}
+	exhibition["slots"] = slots_d
+	var stamp_r := _maybe_award_season_stamp(season_key, wallet, nook_miles)
+	return {
+		"ok": true,
+		"slot_id": slot_id,
+		"kind": "item",
+		"item_id": item_id,
+		"owner": owner,
+		"placard_title": clean_title,
+		"placard_note": clean_note,
+		"stamp_awarded": bool(stamp_r["stamp_awarded"]),
+		"miles_awarded": int(stamp_r["miles_awarded"]),
+		"bells_awarded": 0,
+	}
+
+
+func curate_exhibit_design(
+	slot_id: String,
+	actor: String,
+	design_id: String,
+	designs: Variant,
+	placard_title: String = "",
+	placard_note: String = "",
+	day_key: int = 0,
+	season_key: String = "",
+	is_offline_partner: bool = false,
+	nook_miles: Variant = null,
+	wallet: Variant = null
+) -> Dictionary:
+	## Exhibits an IsleDesigns canvas on `plaza_easel` (cascade-cleared by IsleDesigns.delete_slot!).
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	if slot_id != "plaza_easel":
+		return {"ok": false, "reason": "design_requires_plaza_easel"}
+	if not _can_actor_curate_slot(slot_id, actor):
+		return {"ok": false, "reason": "wrong_exhibit_owner"}
+	var clean_did := design_id.strip_edges()
+	if clean_did.is_empty() or designs == null or not designs.has_method("get_slot_by_id"):
+		return {"ok": false, "reason": "design_not_found"}
+	var d_slot: Dictionary = designs.call("get_slot_by_id", clean_did) as Dictionary
+	if d_slot.is_empty():
+		return {"ok": false, "reason": "design_not_found"}
+	var slots_d: Dictionary = exhibition.get("slots", {}) as Dictionary
+	var existing_slot: Dictionary = slots_d.get(slot_id, {}) as Dictionary if slots_d.get(slot_id) is Dictionary else {}
+	if not existing_slot.is_empty() and String(existing_slot.get("kind", "")) == "item":
+		return {"ok": false, "reason": "slot_occupied"}
+
+	var clean_title := _sanitize_single_line(placard_title, 24)
+	if clean_title.is_empty():
+		clean_title = _sanitize_single_line(String(d_slot.get("name", "自制图案")), 24)
+	var clean_note := "" if (is_offline_partner and actor == "starter_uchi") else _sanitize_single_line(placard_note, 80)
+	var owner := get_exhibition_slot_owner(slot_id)
+	slots_d[slot_id] = {
+		"kind": "design",
+		"design_id": clean_did,
+		"owner": owner,
+		"placard_title": clean_title,
+		"placard_note": clean_note,
+		"placed_day": maxi(0, day_key),
+		"reactions_seen": [],
+	}
+	exhibition["slots"] = slots_d
+	var stamp_r := _maybe_award_season_stamp(season_key, wallet, nook_miles)
+	return {
+		"ok": true,
+		"slot_id": slot_id,
+		"kind": "design",
+		"design_id": clean_did,
+		"owner": owner,
+		"placard_title": clean_title,
+		"placard_note": clean_note,
+		"stamp_awarded": bool(stamp_r["stamp_awarded"]),
+		"miles_awarded": int(stamp_r["miles_awarded"]),
+		"bells_awarded": 0,
+	}
+
+
+func reclaim_exhibit(
+	slot_id: String,
+	actor: String,
+	containers: Dictionary = {},
+	prefer_storage: bool = false
+) -> Dictionary:
+	## Atomic escrow reclaim restoring exact item_entry (full meta intact) to owner's container before clearing slot!
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	if not is_valid_exhibition_slot(slot_id):
+		return {"ok": false, "reason": "invalid_exhibition_slot"}
+	if not _can_actor_curate_slot(slot_id, actor):
+		return {"ok": false, "reason": "wrong_exhibit_owner"}
+	var slots_d: Dictionary = exhibition.get("slots", {}) as Dictionary
+	var cur: Dictionary = slots_d.get(slot_id, {}) as Dictionary if slots_d.get(slot_id) is Dictionary else {}
+	if cur.is_empty():
+		return {"ok": false, "reason": "slot_empty"}
+	var kind := String(cur.get("kind", ""))
+	if kind == "design":
+		var old_did := String(cur.get("design_id", ""))
+		slots_d[slot_id] = {}
+		exhibition["slots"] = slots_d
+		return {"ok": true, "slot_id": slot_id, "kind": "design", "design_id": old_did}
+	if kind != "item" or not (cur.get("item_entry") is Dictionary):
+		return {"ok": false, "reason": "invalid_exhibit_slot_entry"}
+
+	var entry := (cur["item_entry"] as Dictionary).duplicate(true)
+	var iid := String(entry.get("id", ""))
+	var dur := int(entry.get("durability", 0))
+	var var_s := String(entry.get("variant", ""))
+	var meta_d: Dictionary = (entry.get("meta", {}) as Dictionary).duplicate(true) if entry.get("meta") is Dictionary else {}
+	var owner := get_exhibition_slot_owner(slot_id)
+	var dest := ""
+
+	if owner == "starter_uchi":
+		var villagers: Variant = containers.get("villagers", null)
+		if villagers == null or not (villagers.get("roster") is Dictionary):
+			return {"ok": false, "reason": "missing_destination_container"}
+		var roster_d: Dictionary = villagers.get("roster") as Dictionary
+		if not roster_d.has("starter_uchi") or not (roster_d["starter_uchi"] is Dictionary):
+			return {"ok": false, "reason": "missing_partner"}
+		var p_rec := (roster_d["starter_uchi"] as Dictionary).duplicate(true)
+		var inv_arr: Array = (p_rec.get("inventory", []) as Array).duplicate(true)
+		var inv_cap := int(villagers.get("MAX_VILLAGER_INVENTORY")) if villagers.get("MAX_VILLAGER_INVENTORY") != null else 8
+		if inv_arr.size() >= inv_cap:
+			return {"ok": false, "reason": "villager_inventory_full"}
+		inv_arr.append({
+			"id": iid,
+			"qty": 1,
+			"durability": dur,
+			"variant": var_s,
+			"meta": meta_d,
+		})
+		p_rec["inventory"] = inv_arr
+		roster_d["starter_uchi"] = p_rec
+		dest = "villager_inv"
+	else:
+		var pockets: Variant = containers.get("pockets", null)
+		var home: Variant = containers.get("home", null)
+		var has_storage_cap: bool = home != null and home.has_method("get_storage_capacity") and int(home.call("get_storage_capacity")) > 0
+		var can_st: bool = has_storage_cap and home.has_method("can_store_item") and bool(home.call("can_store_item", iid, 1, var_s, meta_d, db))
+		var can_pk: bool = pockets != null and pockets.has_method("can_add") and bool(pockets.call("can_add", iid, 1, var_s, meta_d))
+		if prefer_storage and can_st:
+			home.call("_append_or_merge_storage", iid, 1, dur, var_s, meta_d, db)
+			dest = "storage"
+		elif can_pk:
+			var add_r: Dictionary = pockets.call("add_item", iid, 1, dur if dur > 0 else -1, var_s, meta_d) as Dictionary
+			if not bool(add_r.get("ok", false)):
+				return add_r
+			dest = "pocket"
+		elif can_st:
+			home.call("_append_or_merge_storage", iid, 1, dur, var_s, meta_d, db)
+			dest = "storage"
+		else:
+			if pockets == null and home == null:
+				return {"ok": false, "reason": "missing_destination_container"}
+			return {"ok": false, "reason": "storage_and_pocket_full"}
+
+	slots_d[slot_id] = {}
+	exhibition["slots"] = slots_d
+	return {"ok": true, "slot_id": slot_id, "kind": "item", "item_entry": entry, "dest": dest}
+
+
+func clear_exhibited_design(design_id: String) -> int:
+	## Cascade-clears any exhibition slot (e.g. `plaza_easel`) referencing a deleted IsleDesigns pattern.
+	var clean_id := design_id.strip_edges()
+	if clean_id.is_empty():
+		return 0
+	var slots_d: Dictionary = exhibition.get("slots", {}) as Dictionary
+	var cleared := 0
+	for sk in EXHIBITION_SLOTS:
+		var sl: Variant = slots_d.get(sk, {})
+		if sl is Dictionary:
+			var sld := sl as Dictionary
+			if String(sld.get("kind", "")) == "design" and String(sld.get("design_id", "")) == clean_id:
+				slots_d[sk] = {}
+				cleared += 1
+	exhibition["slots"] = slots_d
+	return cleared
+
+
+func record_exhibit_admire(slot_id: String, actor: String) -> Dictionary:
+	if not is_valid_exhibition_slot(slot_id):
+		return {"ok": false, "reason": "invalid_exhibition_slot"}
+	var slots_d: Dictionary = exhibition.get("slots", {}) as Dictionary
+	var sl: Variant = slots_d.get(slot_id, {})
+	if not (sl is Dictionary) or (sl as Dictionary).is_empty():
+		return {"ok": false, "reason": "slot_empty"}
+	var sld := (sl as Dictionary).duplicate(true)
+	var seen: Array = (sld.get("reactions_seen", []) as Array).duplicate() if sld.get("reactions_seen") is Array else []
+	var first_admire := not seen.has(actor)
+	if first_admire:
+		seen.append(actor)
+		while seen.size() > 8:
+			seen.remove_at(0)
+		sld["reactions_seen"] = seen
+		slots_d[slot_id] = sld
+		exhibition["slots"] = slots_d
+	return {
+		"ok": true,
+		"slot_id": slot_id,
+		"first_admire": first_admire,
+		"placard_title": String(sld.get("placard_title", "")),
+		"owner": String(sld.get("owner", "")),
+	}
 
 
 func delete_woodcraft_sketch(sketch_id: String) -> bool:
@@ -203,6 +948,7 @@ func register_validated_creation(val_res: Dictionary, creator_id: String, day_ke
 			"name": String(val_res.get("name", iid)),
 			"creator": creator_id,
 			"author_name": String(val_res.get("author_name", "")),
+			"co_authors": _sanitize_co_authors(val_res.get("co_authors", [])),
 			"created_day": day_key,
 			"place": String(val_res.get("place", "floor")),
 			"fp": (val_res.get("fp", [2, 2]) as Array).duplicate(true),
@@ -270,6 +1016,14 @@ func _sync_single_def_into_db_and_catalog(rec: Dictionary, force_rebuild: bool =
 	var place := String(rec.get("place", "floor"))
 	var fp_arr: Array = rec.get("fp", [2, 2]) as Array
 	var tags_in: Array = rec.get("tags", []) as Array
+	var clean_tags: Array = []
+	for tv in tags_in:
+		var ts := String(tv)
+		# Never attach "unsellable" (overloaded as key_item); sell_price == 0 + "ugc" guarantees zero G!
+		if ts != "unsellable" and not clean_tags.has(ts):
+			clean_tags.append(ts)
+	if not clean_tags.has("ugc"):
+		clean_tags.append("ugc")
 	var item_def := {
 		"name": String(rec.get("name", iid)),
 		"category": "furniture",
@@ -281,9 +1035,10 @@ func _sync_single_def_into_db_and_catalog(rec: Dictionary, force_rebuild: bool =
 		"place": place,
 		"icon": "leaf_item",
 		"color": String(rec.get("color", "#C99862")),
-		"tags": tags_in.duplicate(true),
+		"tags": clean_tags,
 		"ugc_creator": String(rec.get("creator", "")),
 		"ugc_author_name": String(rec.get("author_name", "")),
+		"ugc_co_authors": _sanitize_co_authors(rec.get("co_authors", [])),
 	}
 	if float(rec.get("surface_y", 0.0)) > 0.15:
 		item_def["surface_y"] = float(rec.get("surface_y", 0.0))
@@ -346,21 +1101,52 @@ func sync_all_to_runtime(allow_sweep: bool = false) -> void:
 		save_store.sweep_orphan_ugc_blobs(slot_name, keep)
 
 
+func _has_nondefault_exhibition() -> bool:
+	if not String(exhibition.get("season_key", "")).is_empty():
+		return true
+	if not (exhibition.get("stamped_seasons", []) as Array).is_empty():
+		return true
+	var slots_d: Dictionary = exhibition.get("slots", {}) as Dictionary
+	for sk in EXHIBITION_SLOTS:
+		var sv: Variant = slots_d.get(sk, {})
+		if sv is Dictionary and not (sv as Dictionary).is_empty():
+			return true
+	return false
+
+
 func to_dict() -> Dictionary:
 	var out := {
 		"_v": 1,
 		"defs": defs.duplicate(true),
 		"daily": daily_counts.duplicate(true),
 	}
+	if sketch_cap != MAX_SKETCHES_PER_ISLAND:
+		out["sketch_cap"] = sketch_cap
 	if not sketches.is_empty():
 		out["sketches"] = sketches.duplicate(true)
+	if _has_nondefault_exhibition():
+		out["exhibition"] = exhibition.duplicate(true)
 	return out
 
 
 func from_dict(d: Dictionary) -> void:
 	defs.clear()
 	daily_counts.clear()
+	sketch_cap = MAX_SKETCHES_PER_ISLAND
 	sketches.clear()
+	exhibition = _default_exhibition_dict()
+	_import_errors.clear()
+	if d.has("sketch_cap"):
+		var raw_cap: Variant = d["sketch_cap"]
+		var cap_ok: bool = (raw_cap is int) or (raw_cap is float and is_finite(float(raw_cap)) and float(raw_cap) == floor(float(raw_cap)))
+		if not cap_ok:
+			_import_errors.append("invalid_sketch_cap_type")
+		else:
+			var cap_i := int(raw_cap)
+			if cap_i in [MAX_SKETCHES_PER_ISLAND, MAX_SKETCHES_EXPANDED]:
+				sketch_cap = cap_i
+			else:
+				_import_errors.append("invalid_sketch_cap_value")
 	var d_in: Variant = d.get("defs", {})
 	if d_in is Dictionary:
 		for k in (d_in as Dictionary).keys():
@@ -388,25 +1174,81 @@ func from_dict(d: Dictionary) -> void:
 	var sk_in: Variant = d.get("sketches", [])
 	if sk_in is Array:
 		for sv in (sk_in as Array):
-			if sketches.size() >= MAX_SKETCHES_PER_ISLAND:
+			if sketches.size() >= sketch_cap:
 				break
 			if sv is Dictionary:
 				var sd := sv as Dictionary
 				var rle_s := String(sd.get("rle", "")).strip_edges()
 				if rle_s.is_empty() or rle_s.length() > 3600:
 					continue
-				var sid := String(sd.get("id", "")).strip_edges().substr(0, 32)
+				var sid := _sanitize_single_line(String(sd.get("id", "")), 32)
 				if sid.is_empty():
 					sid = "sk_%d" % sketches.size()
+				var auth_s := String(sd.get("author", "player")).strip_edges()
+				if not VALID_SKETCH_AUTHORS.has(auth_s):
+					auth_s = "player"
+				var parent_s := _sanitize_single_line(String(sd.get("parent_sketch_id", "")), 32)
+				var status_s := String(sd.get("status", "proposed_revision" if not parent_s.is_empty() else "wip")).strip_edges()
+				if not VALID_SKETCH_STATUSES.has(status_s):
+					status_s = "wip"
 				sketches.append({
 					"id": sid,
-					"name": String(sd.get("name", "木工图纸")).strip_edges().substr(0, 16),
+					"name": _sanitize_single_line(String(sd.get("name", "木工图纸")), 16),
 					"dim": 12 if int(sd.get("dim", 8)) == 12 else 8,
 					"mount_mode": "wall" if String(sd.get("mount_mode", "ground")) == "wall" else "ground",
 					"rle": rle_s,
-					"flower_id": String(sd.get("flower_id", "")).strip_edges().substr(0, 40),
+					"flower_id": _sanitize_single_line(String(sd.get("flower_id", "")), 40),
 					"updated_day": maxi(0, int(sd.get("updated_day", 0))),
+					"rev": maxi(1, int(sd.get("rev", 1))),
+					"author": auth_s,
+					"co_authors": _sanitize_co_authors(sd.get("co_authors", [])),
+					"parent_sketch_id": parent_s,
+					"status": status_s,
+					"critique_notes": _sanitize_critique_notes(sd.get("critique_notes", [])),
 				})
+	elif d.has("sketches"):
+		_import_errors.append("invalid_sketches_type")
+	if d.has("exhibition"):
+		var ex_v: Variant = d["exhibition"]
+		if ex_v is Dictionary:
+			var ex_d := ex_v as Dictionary
+			exhibition["season_key"] = _sanitize_single_line(String(ex_d.get("season_key", "")), 24)
+			exhibition["theme_id"] = _sanitize_single_line(String(ex_d.get("theme_id", "")), 40)
+			var st_in: Variant = ex_d.get("stamped_seasons", [])
+			var st_clean: Array = []
+			if st_in is Array:
+				for sv2 in (st_in as Array):
+					var ss := _sanitize_single_line(String(sv2), 24)
+					if not ss.is_empty() and not st_clean.has(ss) and st_clean.size() < MAX_EXHIBITION_STAMPED_SEASONS:
+						st_clean.append(ss)
+			elif ex_d.has("stamped_seasons"):
+				_import_errors.append("invalid_exhibition_stamped_seasons")
+			exhibition["stamped_seasons"] = st_clean
+			var slots_in: Variant = ex_d.get("slots", {})
+			var slots_clean: Dictionary = {
+				"exhibit_plinth_0": {},
+				"exhibit_plinth_1": {},
+				"plaza_easel": {},
+			}
+			if slots_in is Dictionary:
+				var sl_dict := slots_in as Dictionary
+				for sk_k in sl_dict.keys():
+					var sk_s := String(sk_k)
+					if not is_valid_exhibition_slot(sk_s):
+						_import_errors.append("invalid_exhibition_slot_%s" % sk_s)
+						continue
+					var entry_v: Variant = sl_dict[sk_k]
+					if entry_v is Dictionary:
+						var ed := entry_v as Dictionary
+						if not ed.is_empty():
+							slots_clean[sk_s] = ed.duplicate(true)
+					else:
+						_import_errors.append("invalid_exhibition_slot_entry_%s" % sk_s)
+			elif ex_d.has("slots"):
+				_import_errors.append("invalid_exhibition_slots_type")
+			exhibition["slots"] = slots_clean
+		else:
+			_import_errors.append("invalid_exhibition_type")
 	if not is_volatile:
 		_mem_blobs.clear()
 	else:
@@ -425,11 +1267,69 @@ func from_dict(d: Dictionary) -> void:
 
 
 func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+	var errs: Array[String] = _import_errors.duplicate()
 	if defs.size() > MAX_DEFS_PER_ISLAND:
 		errs.append("ugc_defs_exceed_cap")
 	for k in defs.keys():
 		if not String(k).begins_with("ugc_"):
 			errs.append("invalid_ugc_id")
 			break
+	if not (sketch_cap in [MAX_SKETCHES_PER_ISLAND, MAX_SKETCHES_EXPANDED]):
+		errs.append("invalid_sketch_cap")
+	if sketches.size() > sketch_cap:
+		errs.append("ugc_sketches_exceed_cap")
+	var child_counts: Dictionary = {}
+	for sk in sketches:
+		if int(sk.get("rev", 0)) < 1:
+			errs.append("invalid_sketch_rev")
+			break
+		var st_s := String(sk.get("status", "wip"))
+		if not VALID_SKETCH_STATUSES.has(st_s):
+			errs.append("invalid_sketch_status")
+			break
+		var cn_v: Variant = sk.get("critique_notes", [])
+		if not (cn_v is Array) or (cn_v as Array).size() > MAX_SKETCH_CRITIQUE_NOTES:
+			errs.append("sketch_critique_notes_exceed_cap")
+			break
+		var pid := String(sk.get("parent_sketch_id", ""))
+		if not pid.is_empty():
+			child_counts[pid] = int(child_counts.get(pid, 0)) + 1
+			if int(child_counts[pid]) > MAX_CHILD_REVISIONS_PER_PARENT:
+				errs.append("sketch_child_revisions_exceed_cap")
+				break
+	if exhibition is Dictionary:
+		var slots_v: Variant = exhibition.get("slots", {})
+		if slots_v is Dictionary:
+			for sk_k in (slots_v as Dictionary).keys():
+				var sk_s := String(sk_k)
+				if not is_valid_exhibition_slot(sk_s):
+					errs.append("invalid_exhibition_slot")
+					break
+				var sl_v: Variant = (slots_v as Dictionary)[sk_k]
+				if not (sl_v is Dictionary):
+					errs.append("invalid_exhibition_slot_entry")
+					break
+				var sl_d := sl_v as Dictionary
+				if sl_d.is_empty():
+					continue
+				var ek := String(sl_d.get("kind", ""))
+				if ek == "item":
+					var ie_v: Variant = sl_d.get("item_entry", null)
+					if not (ie_v is Dictionary) or String((ie_v as Dictionary).get("id", "")).is_empty():
+						errs.append("invalid_exhibition_item_entry")
+						break
+				elif ek == "design":
+					if String(sl_d.get("design_id", "")).is_empty():
+						errs.append("invalid_exhibition_design_id")
+						break
+				else:
+					errs.append("invalid_exhibition_kind")
+					break
+		else:
+			errs.append("invalid_exhibition_slots")
+		var st_s_v: Variant = exhibition.get("stamped_seasons", [])
+		if not (st_s_v is Array) or (st_s_v as Array).size() > MAX_EXHIBITION_STAMPED_SEASONS:
+			errs.append("exhibition_stamped_seasons_exceed_cap")
+	else:
+		errs.append("invalid_exhibition_state")
 	return errs

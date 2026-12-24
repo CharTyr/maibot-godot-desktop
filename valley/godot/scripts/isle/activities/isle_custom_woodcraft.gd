@@ -48,6 +48,25 @@ const MAT_FUNC_SEAT: int = 11
 const MAT_FUNC_TABLE: int = 12
 const MAT_FUNC_LIGHT: int = 13
 const MAT_FUNC_PLANT: int = 14
+const MAT_GLAZE_DRIFT: int = 15
+const MAT_GLAZE_BLUSH: int = 16
+const MAT_GLAZE_LAVENDER: int = 17
+const MAT_GLAZE_TEAL: int = 18
+const MAX_VOXEL_MAT_ID: int = 18
+
+const GLAZE_PACK_RAMPS: PackedStringArray = [
+	"wood_drift",
+	"wall_blush",
+	"wall_lavender",
+	"fabric_teal",
+]
+
+const GLAZE_PACK_MATERIALS: Array[Dictionary] = [
+	{"id": MAT_GLAZE_DRIFT, "label": "浮木", "ramp": "wood_drift", "hex": "#B8A894", "slot": "palette", "mat": "wood_soft", "role": "struct", "badge": "木釉", "glaze_pack": true},
+	{"id": MAT_GLAZE_BLUSH, "label": "粉陶", "ramp": "wall_blush", "hex": "#EED1C6", "slot": "palette", "mat": "clay", "role": "struct", "badge": "木釉", "glaze_pack": true},
+	{"id": MAT_GLAZE_LAVENDER, "label": "紫藤", "ramp": "wall_lavender", "hex": "#DCD3EA", "slot": "palette", "mat": "clay", "role": "struct", "badge": "木釉", "glaze_pack": true},
+	{"id": MAT_GLAZE_TEAL, "label": "青瓷布", "ramp": "fabric_teal", "hex": "#68AEA8", "slot": "palette", "mat": "wood_soft", "role": "struct", "badge": "木釉", "glaze_pack": true},
+]
 
 const VOXEL_SHAPES: Array[Dictionary] = [
 	{"id": SHAPE_BOX, "key": "box", "label": "方木", "icon": "cube_plus", "rotatable": false},
@@ -135,7 +154,7 @@ static func sanitize_custom_name(raw_name: String, fallback_name: String) -> Str
 static func pack_voxel(mat_id: int, shape_id: int = 0, rot_q: int = 0) -> int:
 	if mat_id <= 0:
 		return 0
-	var m := clampi(mat_id, 1, 14)
+	var m := clampi(mat_id, 1, MAX_VOXEL_MAT_ID)
 	var sh := clampi(shape_id, 0, 4)
 	var rq := posmod(rot_q, 4)
 	if sh in [SHAPE_BOX, SHAPE_CYL]:
@@ -155,9 +174,33 @@ static func unpack_rot(cell: int) -> int:
 	return (cell >> 9) & 0x03
 
 
+static func is_glaze_pack_material(mat_id: int) -> bool:
+	return mat_id >= MAT_GLAZE_DRIFT and mat_id <= MAT_GLAZE_TEAL
+
+
+static func grid_uses_glaze_pack(grid: PackedInt32Array) -> bool:
+	for i in range(grid.size()):
+		var v := int(grid[i])
+		if v > 0 and is_glaze_pack_material(unpack_mat(v)):
+			return true
+	return false
+
+
+static func get_available_materials(glaze_unlocked: bool = false) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for md in VOXEL_MATERIALS:
+		out.append(md)
+	if glaze_unlocked:
+		for gmd in GLAZE_PACK_MATERIALS:
+			out.append(gmd)
+	return out
+
+
 static func get_material_def(mat_id: int) -> Dictionary:
 	if mat_id >= 1 and mat_id <= VOXEL_MATERIALS.size():
 		return VOXEL_MATERIALS[mat_id - 1]
+	if is_glaze_pack_material(mat_id):
+		return GLAZE_PACK_MATERIALS[mat_id - MAT_GLAZE_DRIFT]
 	return VOXEL_MATERIALS[0]
 
 
@@ -1685,6 +1728,378 @@ static func can_craft_custom(
 	if not pockets.can_replace_items(cost, [{"id": "furn_wooden_chair", "qty": 1}]):
 		return {"ok": false, "reason": "pocket_full"}
 	return {"ok": true}
+
+
+# ==============================================================================
+# 4B. G11 Objective Physical Telemetry, Non-Destructive Revisions & Workbench Crafting
+# ==============================================================================
+static func analyze_sketch_telemetry(sketch: Dictionary, db: IsleContentDBScript = null) -> Dictionary:
+	## Purely objective physical telemetry for woodcraft sketches (seat/table clearance, bounding extents,
+	## voxel/primitive budgets, and real material costs — STRICTLY ZERO numeric aesthetic/beauty scores!).
+	var dim_v := DIM_LARGE if int(sketch.get("dim", DIM_SMALL)) == DIM_LARGE else DIM_SMALL
+	var mount_s := "wall" if String(sketch.get("mount_mode", "ground")) == "wall" else "ground"
+	var flower_id := String(sketch.get("flower_id", "")).strip_edges()
+	var grid: PackedInt32Array
+	if sketch.get("grid") is PackedInt32Array:
+		grid = (sketch["grid"] as PackedInt32Array).duplicate()
+	else:
+		grid = decode_grid_rle(String(sketch.get("rle", "")), dim_v)
+	if grid.size() != dim_v * dim_v * dim_v:
+		return {"ok": false, "reason": "bad_grid_dim"}
+
+	var asm := _compile_voxel_assembly_internal(grid, dim_v, mount_s, flower_id, db, true, false)
+	if not bool(asm.get("ok", false)):
+		return {
+			"ok": false,
+			"reason": String(asm.get("reason", "voxel_empty")),
+			"filled_count": int(asm.get("filled_count", 0)),
+		}
+
+	var z_lim := active_z_limit(dim_v, mount_s)
+	var cm := studio_cell_m(dim_v)
+	var min_iy := dim_v
+	var ramp_counts: Dictionary = {}
+	var seat_cells := 0
+	var blocked_seat_cells := 0
+	var table_cells := 0
+	var blocked_table_cells := 0
+	var uses_glaze := false
+
+	for y in range(dim_v):
+		for z in range(z_lim):
+			for x in range(dim_v):
+				var v := int(grid[vox_idx_dim(x, y, z, dim_v)])
+				if v > 0:
+					min_iy = mini(min_iy, y)
+
+	var is_wall := (mount_s == "wall")
+	for y in range(dim_v):
+		var top_m := float(y + 1 - min_iy) * cm
+		for z in range(z_lim):
+			for x in range(dim_v):
+				var v := int(grid[vox_idx_dim(x, y, z, dim_v)])
+				if v <= 0:
+					continue
+				var mid := unpack_mat(v)
+				if is_glaze_pack_material(mid):
+					uses_glaze = true
+				var mdef := get_material_def(mid)
+				var rmp := String(mdef.get("ramp", "wood_oak"))
+				ramp_counts[rmp] = int(ramp_counts.get(rmp, 0)) + 1
+				if mid == MAT_FUNC_SEAT:
+					seat_cells += 1
+					if is_wall or top_m < 0.22 or top_m > 1.16 or not _has_vertical_headroom(grid, dim_v, x, y, z, 3):
+						blocked_seat_cells += 1
+				elif mid == MAT_FUNC_TABLE:
+					table_cells += 1
+					if is_wall or top_m < 0.26 or top_m > 1.65 or not _has_vertical_headroom(grid, dim_v, x, y, z, 2):
+						blocked_table_cells += 1
+
+	var rmp_keys := ramp_counts.keys()
+	rmp_keys.sort_custom(func(a: Variant, b: Variant) -> bool:
+		var ca := int(ramp_counts[a])
+		var cb := int(ramp_counts[b])
+		if ca != cb:
+			return ca > cb
+		return String(a) < String(b)
+	)
+	var dom_mats: Array[String] = []
+	for rk in rmp_keys:
+		dom_mats.append(String(rk))
+		if dom_mats.size() >= 3:
+			break
+
+	var ext: Vector3 = asm.get("extents", Vector3.ZERO) as Vector3
+	var place := String(asm.get("place", "floor"))
+	var aabb_d := _estimate_prims_aabb(asm.get("prims", []) as Array, ext)
+	var fp_arr := compute_half_cell_footprint(aabb_d, place)
+	var sockets_a: Array = asm.get("sockets", []) as Array
+	var planes_a: Array = asm.get("surface_planes", []) as Array
+	var lights_a: Array = asm.get("lights", []) as Array
+	var tags_a: Array[String] = []
+	for tv in (asm.get("tags", []) as Array):
+		tags_a.append(String(tv))
+
+	return {
+		"ok": true,
+		"dim": dim_v,
+		"mount_mode": mount_s,
+		"filled_count": int(asm.get("filled_count", 0)),
+		"prim_count": int(asm.get("prim_count", 0)),
+		"prim_cap": MAX_WOODCRAFT_PRIMS,
+		"over_budget": bool(asm.get("over_budget", false)),
+		"extents_m": [snappedf(ext.x, 0.01), snappedf(ext.y, 0.01), snappedf(ext.z, 0.01)],
+		"place": place,
+		"fp": fp_arr,
+		"tags": tags_a,
+		"seat_sockets": sockets_a.size(),
+		"seat_cells": seat_cells,
+		"blocked_seat_cells": blocked_seat_cells,
+		"seat_clearance_ok": seat_cells == 0 or (blocked_seat_cells == 0 and sockets_a.size() > 0),
+		"surface_planes": planes_a.size(),
+		"table_cells": table_cells,
+		"blocked_table_cells": blocked_table_cells,
+		"table_clearance_ok": table_cells == 0 or (blocked_table_cells == 0 and planes_a.size() > 0),
+		"light_clusters": lights_a.size(),
+		"has_plant": tags_a.has("plant"),
+		"dominant_materials": dom_mats,
+		"uses_glaze_pack": uses_glaze,
+		"material_cost": (asm.get("cost", {}) as Dictionary).duplicate(true),
+	}
+
+
+static func revise_sketch(
+	parent_id: String,
+	delta: Dictionary,
+	author: String,
+	ugc_registry: Variant,
+	catalog: ValleyCatalog,
+	day_key: int = 0,
+	db: IsleContentDBScript = null,
+	author_display_name: String = "",
+	glaze_unlocked: bool = false
+) -> Dictionary:
+	## Creates a non-destructive child revision of `parent_id` (S0-S7 gated, max 2 children/parent,
+	## NEVER mutates parent sketch and NEVER auto-crafts or consumes materials/daily UGC quota!).
+	if ugc_registry == null or catalog == null:
+		return {"ok": false, "reason": "missing_dep"}
+	if bool(ugc_registry.get("_read_only_guard")):
+		return {"ok": false, "reason": "read_only_session"}
+	if not (author in ["player", "clover", "starter_uchi"]):
+		return {"ok": false, "reason": "unauthorized_author"}
+	var pid := parent_id.strip_edges()
+	var parent: Dictionary = ugc_registry.call("get_woodcraft_sketch", pid) as Dictionary
+	if parent.is_empty():
+		return {"ok": false, "reason": "parent_sketch_not_found"}
+	if delta.has("expected_rev"):
+		var cur_rev := maxi(1, int(parent.get("rev", 1)))
+		if int(delta.get("expected_rev", -1)) != cur_rev:
+			return {"ok": false, "reason": "sketch_changed", "current_rev": cur_rev}
+	var max_children := int(ugc_registry.get("MAX_CHILD_REVISIONS_PER_PARENT")) if ugc_registry.get("MAX_CHILD_REVISIONS_PER_PARENT") != null else 2
+	if int(ugc_registry.call("count_child_revisions", pid, false)) >= max_children:
+		return {"ok": false, "reason": "parent_revision_limit_reached"}
+
+	var parent_dim := DIM_LARGE if int(parent.get("dim", DIM_SMALL)) == DIM_LARGE else DIM_SMALL
+	var parent_mount := "wall" if String(parent.get("mount_mode", "ground")) == "wall" else "ground"
+	var new_dim := DIM_LARGE if int(delta.get("dim", parent_dim)) == DIM_LARGE else DIM_SMALL
+	var new_mount := "wall" if String(delta.get("mount_mode", parent_mount)) == "wall" else "ground"
+	var new_flower := String(delta.get("flower_id", parent.get("flower_id", ""))).strip_edges().substr(0, 40)
+	var new_name := sanitize_custom_name(String(delta.get("name", parent.get("name", "木工图纸"))), String(parent.get("name", "木工图纸")))
+
+	var grid: PackedInt32Array
+	var raw_rle := String(delta.get("rle", "")).strip_edges()
+	if not raw_rle.is_empty():
+		if raw_rle.length() > 3600:
+			return {"ok": false, "reason": "invalid_sketch_rle"}
+		grid = decode_grid_rle(raw_rle, new_dim)
+	else:
+		grid = decode_grid_rle(String(parent.get("rle", "")), parent_dim)
+		if new_dim != parent_dim:
+			grid = resize_grid_preserving_center(grid, parent_dim, new_dim, new_mount)
+		if new_mount != parent_mount:
+			grid = clamp_grid_to_mount(grid, new_dim, new_mount)
+
+	if delta.get("erase_voxels") is Array:
+		for ev in (delta["erase_voxels"] as Array):
+			var ec := _parse_delta_cell(ev)
+			if in_studio_bounds(ec, new_dim, new_mount):
+				grid[vox_idx_dim(ec.x, ec.y, ec.z, new_dim)] = 0
+
+	if delta.get("set_voxels") is Array:
+		for sv in (delta["set_voxels"] as Array):
+			if not (sv is Dictionary):
+				continue
+			var sd := sv as Dictionary
+			var sc := Vector3i(int(sd.get("x", -1)), int(sd.get("y", -1)), int(sd.get("z", -1)))
+			if not in_studio_bounds(sc, new_dim, new_mount):
+				continue
+			var mid := int(sd.get("mat_id", 0))
+			if mid <= 0:
+				grid[vox_idx_dim(sc.x, sc.y, sc.z, new_dim)] = 0
+			else:
+				if is_glaze_pack_material(mid) and not glaze_unlocked:
+					return {"ok": false, "reason": "glaze_pack_locked"}
+				grid[vox_idx_dim(sc.x, sc.y, sc.z, new_dim)] = pack_voxel(mid, int(sd.get("shape_id", SHAPE_BOX)), int(sd.get("rot_q", 0)))
+
+	if delta.has("nudge") and delta["nudge"] != null:
+		var nv := _parse_delta_cell(delta["nudge"])
+		if nv != Vector3i.ZERO:
+			var nres := nudge_grid_lossless(grid, new_dim, new_mount, nv)
+			if not bool(nres.get("ok", false)):
+				return {"ok": false, "reason": String(nres.get("reason", "edge_blocked"))}
+			grid = nres["grid"] as PackedInt32Array
+
+	if not glaze_unlocked and grid_uses_glaze_pack(grid):
+		return {"ok": false, "reason": "glaze_pack_locked"}
+
+	var disp_author := sanitize_custom_name(author_display_name, author)
+	# Strictly S0-S7 gated via compile_voxel_studio -> _finalize_ugc_payload (fail-closed!)
+	var compiled := compile_voxel_studio(catalog, grid, new_dim, new_mount, new_name, disp_author, new_flower, db)
+	if not bool(compiled.get("ok", false)):
+		return {
+			"ok": false,
+			"reason": String(compiled.get("reason", "ugc_validation_failed")),
+			"detail": compiled,
+		}
+
+	var encoded_rle := encode_grid_rle(grid)
+	if encoded_rle.is_empty() or encoded_rle.length() > 3600:
+		return {"ok": false, "reason": "invalid_sketch_rle"}
+
+	var co_authors: Array[String] = []
+	if parent.get("co_authors") is Array:
+		for ca in (parent["co_authors"] as Array):
+			var cs := sanitize_custom_name(String(ca), "")
+			if not cs.is_empty() and not co_authors.has(cs):
+				co_authors.append(cs)
+	if not disp_author.is_empty() and not co_authors.has(disp_author) and co_authors.size() < 3:
+		co_authors.append(disp_author)
+
+	var note_list: Array[Dictionary] = []
+	var rev_note := String(delta.get("note", "")).strip_edges().replace("\n", " ").replace("\r", " ").substr(0, 120)
+	if not rev_note.is_empty():
+		note_list.append({
+			"id": "cn_rev_1",
+			"author": author,
+			"day": maxi(0, day_key),
+			"pin_kind": "general",
+			"pin_ref": "",
+			"text": rev_note,
+		})
+
+	var child_entry := {
+		"name": new_name,
+		"dim": new_dim,
+		"mount_mode": new_mount,
+		"rle": encoded_rle,
+		"flower_id": new_flower,
+		"updated_day": maxi(0, day_key),
+		"author": author,
+		"co_authors": co_authors,
+		"parent_sketch_id": pid,
+		"status": "proposed_revision",
+		"critique_notes": note_list,
+	}
+	var saved: Dictionary = ugc_registry.call("save_woodcraft_sketch", child_entry) as Dictionary
+	if not bool(saved.get("ok", false)):
+		return saved
+
+	var telemetry := analyze_sketch_telemetry({"dim": new_dim, "mount_mode": new_mount, "grid": grid, "flower_id": new_flower}, db)
+	return {
+		"ok": true,
+		"sketch_id": String(saved.get("id", "")),
+		"parent_sketch_id": pid,
+		"rev": int(saved.get("rev", 1)),
+		"status": "proposed_revision",
+		"co_authors": co_authors,
+		"telemetry": telemetry,
+		"validated_item_id": String(compiled.get("item_id", "")),
+	}
+
+
+static func _parse_delta_cell(raw: Variant) -> Vector3i:
+	if raw is Vector3i:
+		return raw as Vector3i
+	if raw is Array:
+		var a := raw as Array
+		if a.size() >= 3:
+			return Vector3i(int(a[0]), int(a[1]), int(a[2]))
+	if raw is Dictionary:
+		var d := raw as Dictionary
+		return Vector3i(int(d.get("x", -1)), int(d.get("y", -1)), int(d.get("z", -1)))
+	return Vector3i(-1, -1, -1)
+
+
+static func craft_sketch_item(
+	sketch_id: String,
+	ugc_registry: Variant,
+	catalog: ValleyCatalog,
+	pockets: IslePocketsScript,
+	db: IsleContentDBScript,
+	at_workbench: bool,
+	station_mode: String = "workbench",
+	creator_id: String = "clover",
+	author_name: String = "麦麦",
+	day_key: int = 0,
+	override_name: String = "",
+	bypass_daily_quota: bool = false,
+	glaze_unlocked: bool = false,
+	nook_miles: Variant = null
+) -> Dictionary:
+	## Hero workbench crafting of a saved woodcraft sketch: strictly verifies workbench proximity,
+	## S0-S7 validation, glaze pack unlock, and consumes real materials from pockets!
+	if not at_workbench or station_mode == "stove":
+		return {"ok": false, "reason": "wrong_station"}
+	if ugc_registry == null or catalog == null or pockets == null:
+		return {"ok": false, "reason": "missing_dep"}
+	if bool(ugc_registry.get("_read_only_guard")):
+		return {"ok": false, "reason": "read_only_session"}
+	var sid := sketch_id.strip_edges()
+	var sk: Dictionary = ugc_registry.call("get_woodcraft_sketch", sid) as Dictionary
+	if sk.is_empty():
+		return {"ok": false, "reason": "sketch_not_found"}
+
+	var dim_v := DIM_LARGE if int(sk.get("dim", DIM_SMALL)) == DIM_LARGE else DIM_SMALL
+	var mount_s := "wall" if String(sk.get("mount_mode", "ground")) == "wall" else "ground"
+	var flw_s := String(sk.get("flower_id", "")).strip_edges()
+	var grid := decode_grid_rle(String(sk.get("rle", "")), dim_v)
+	if not glaze_unlocked and grid_uses_glaze_pack(grid):
+		return {"ok": false, "reason": "glaze_pack_locked"}
+
+	var target_name := override_name.strip_edges()
+	if target_name.is_empty():
+		target_name = String(sk.get("name", "手作木雕家具"))
+	var payload := compile_voxel_studio(catalog, grid, dim_v, mount_s, target_name, author_name, flw_s, db)
+	if not bool(payload.get("ok", false)):
+		return payload
+
+	var co_authors: Array = (sk.get("co_authors", []) as Array).duplicate(true) if sk.get("co_authors") is Array else []
+	payload["co_authors"] = co_authors
+	var chk := can_craft_custom(payload, pockets, ugc_registry, at_workbench, station_mode)
+	if not bool(chk.get("ok", false)):
+		return chk
+
+	var iid := String(payload.get("item_id", ""))
+	var bp_hash := String(payload.get("bp_hash", ""))
+	var bp_dict: Dictionary = payload.get("bp", {}) as Dictionary
+	var cost: Dictionary = payload.get("cost", {}) as Dictionary
+	var defs_d: Dictionary = ugc_registry.get("defs") as Dictionary
+	if not defs_d.has(iid):
+		var sf_r: Dictionary = ugc_registry.call("write_blueprint_side_file", bp_hash, bp_dict) as Dictionary
+		if not bool(sf_r.get("ok", false)):
+			return sf_r
+
+	var reg_r: Dictionary = ugc_registry.call("register_validated_creation", payload, creator_id, day_key, bypass_daily_quota) as Dictionary
+	if not bool(reg_r.get("ok", false)):
+		return reg_r
+
+	var c_r := pockets.consume_items(cost)
+	if not bool(c_r.get("ok", false)):
+		return c_r
+
+	ugc_registry.call("publish_runtime_item", iid)
+	var item_meta := {
+		"author_name": String(payload.get("author_name", author_name)),
+		"co_authors": co_authors,
+		"sketch_id": sid,
+	}
+	var add_r := pockets.add_item(iid, 1, -1, "", item_meta)
+	if not bool(add_r.get("ok", false)):
+		return add_r
+
+	if nook_miles != null and nook_miles.has_method("record_stat"):
+		nook_miles.call("record_stat", "diy_crafted", 1)
+		nook_miles.call("record_stat", "ugc_crafted", 1)
+
+	return {
+		"ok": true,
+		"item_id": iid,
+		"bp_hash": bp_hash,
+		"name": String(payload.get("name", target_name)),
+		"cost": cost.duplicate(true),
+		"sketch_id": sid,
+		"co_authors": co_authors,
+	}
 
 
 # ==============================================================================

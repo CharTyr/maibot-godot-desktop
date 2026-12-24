@@ -861,16 +861,27 @@ class _ModuleAdapter extends RefCounted:
 		return []
 
 
+var _in_clock_guard: bool = false
+
+
 func _guard_clock_before_economic_op() -> void:
-	## Enforces DST-immune UTC rollback detection before ANY economic op (even same-day rollback!).
-	if clock == null or session == null or session.read_only:
+	## Enforces DST-immune UTC rollback detection AND 05:00 forward day-rollover before ANY economic op.
+	if _in_clock_guard or clock == null or session == null or session.read_only or session.commit_unknown_locked:
 		return
+	_in_clock_guard = true
+	var can_rollover := (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and (mystery_tour == null or not mystery_tour.is_active)
 	if clock.observe_now():
-		var ev_rb := clock.evaluate_rollover()
-		session.commit_op("system", "utc_rollback_guard", func() -> Dictionary:
-			clock.apply_rollover_evaluation(ev_rb)
-			return {"ok": true}
-		)
+		if can_rollover:
+			check_and_apply_day_rollover()
+		else:
+			var ev_rb := clock.evaluate_rollover()
+			session.commit_op("system", "utc_rollback_guard", func() -> Dictionary:
+				clock.apply_rollover_evaluation(ev_rb)
+				return {"ok": true}
+			)
+	elif can_rollover and clock.get_current_day_key() > clock.high_water_day_key:
+		check_and_apply_day_rollover()
+	_in_clock_guard = false
 
 
 func check_and_apply_day_rollover(is_offline_boot: bool = false) -> Dictionary:
@@ -879,7 +890,9 @@ func check_and_apply_day_rollover(is_offline_boot: bool = false) -> Dictionary:
 		return {"ok": true, "rolled": false}
 	if mystery_tour != null and mystery_tour.is_active:
 		return {"ok": true, "rolled": false, "deferred_on_tour": true}
-	_guard_clock_before_economic_op()
+	if clock == null or session == null or session.read_only or session.commit_unknown_locked:
+		return {"ok": true, "rolled": false}
+	clock.observe_now()
 	var ev := clock.evaluate_rollover()
 	if not bool(ev.get("needs_commit", false)):
 		return {"ok": true, "rolled": false}
@@ -1359,6 +1372,10 @@ func _mount_ui() -> void:
 	ui_root.diy_craft_requested.connect(_on_diy_craft)
 	ui_root.diy_customize_requested.connect(_on_diy_customize)
 	ui_root.diy_custom_craft_requested.connect(_on_diy_custom_craft)
+	if ui_root.has_signal("woodcraft_sketch_save_requested"):
+		ui_root.connect("woodcraft_sketch_save_requested", func(entry: Dictionary) -> void: save_woodcraft_sketch_op(entry))
+	if ui_root.has_signal("woodcraft_sketch_delete_requested"):
+		ui_root.connect("woodcraft_sketch_delete_requested", func(sketch_id: String) -> void: delete_woodcraft_sketch_op(sketch_id))
 	ui_root.diy_open_design_requested.connect(func() -> void:
 		if ui_root != null:
 			ui_root.open_design_studio(_get_player_base_recipe())
@@ -6290,6 +6307,11 @@ func _on_camera_photo_saved(_photo_path: String) -> void:
 	ui_root.refresh_all_views()
 
 
+func _notify_miles_claim_modal(kind: String) -> void:
+	if ui_root != null and ui_root.is_modal_open("nook_miles_modal") and ui_root.nook_miles_modal != null and ui_root.nook_miles_modal.has_method("notify_claim_succeeded"):
+		ui_root.nook_miles_modal.call("notify_claim_succeeded", kind)
+
+
 func _on_claim_plus(slot_idx: int) -> void:
 	var ctx := _build_miles_context()
 	var res := session.commit_op("player", "claim_miles_plus", func() -> Dictionary:
@@ -6297,6 +6319,7 @@ func _on_claim_plus(slot_idx: int) -> void:
 	)
 	if bool(res.get("ok", false)):
 		_last_miles_claimable_n = nook_miles.count_claimable_total()
+		_notify_miles_claim_modal("plus")
 		ui_root.refresh_all_views()
 
 
@@ -6307,6 +6330,7 @@ func _on_claim_arrival_step(step_id: String) -> void:
 	)
 	if bool(res.get("ok", false)):
 		_last_miles_claimable_n = nook_miles.count_claimable_total()
+		_notify_miles_claim_modal("arrival")
 		ui_root.refresh_all_views()
 
 
@@ -6342,6 +6366,7 @@ func _on_claim_milestone(mid: String, tier_idx: int) -> void:
 	)
 	if bool(res.get("ok", false)):
 		_last_miles_claimable_n = nook_miles.count_claimable_total()
+		_notify_miles_claim_modal("milestone")
 		ui_root.refresh_all_views()
 
 
@@ -6390,6 +6415,7 @@ func _on_claim_all_miles() -> void:
 	)
 	if bool(res.get("ok", false)):
 		_last_miles_claimable_n = nook_miles.count_claimable_total()
+		_notify_miles_claim_modal("all")
 		ui_root.refresh_all_views()
 
 
@@ -7452,6 +7478,8 @@ func _on_interior_op(op: Dictionary) -> void:
 		var lbl := String(res.get("label", ""))
 		if not lbl.is_empty():
 			ui_root.show_toast(lbl)
+	if ui_root != null and ui_root.is_modal_open("decor_ui") and ui_root.decor_ui != null and ui_root.decor_ui.has_method("notify_interior_op_result"):
+		ui_root.decor_ui.call("notify_interior_op_result", op, res)
 
 
 func _on_home_roof_color(rc: String) -> void:
@@ -7990,6 +8018,52 @@ func renovation_withdraw_escrow_op(idx: int, to_storage: bool = true) -> Diction
 	return res
 
 
+func renovation_pay_loan_op(amount: int) -> Dictionary:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "renovation_pay_loan", func() -> Dictionary:
+		if home.has_method("pay_loan_any"):
+			return home.call("pay_loan_any", amount, wallet, nook_miles) as Dictionary
+		var r_abd := home.pay_loan(amount, wallet, true, nook_miles)
+		if bool(r_abd.get("ok", false)):
+			return r_abd
+		return home.pay_loan(amount, wallet, false, nook_miles)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		if ui_root != null:
+			ui_root.refresh_all_views()
+	return res
+
+
+func save_woodcraft_sketch_op(entry: Dictionary) -> Dictionary:
+	if ugc_registry == null or session == null:
+		return {"ok": false, "reason": "no_registry"}
+	var entry_c := entry.duplicate(true)
+	if String(entry_c.get("id", "")).strip_edges().is_empty():
+		entry_c["id"] = session.alloc_id("sk")
+	if int(entry_c.get("updated_day", 0)) <= 0 and clock != null:
+		entry_c["updated_day"] = clock.get_current_day_key()
+	var res := session.commit_op("player", "woodcraft_save_sketch", func() -> Dictionary:
+		return ugc_registry.save_woodcraft_sketch(entry_c)
+	, "", {}, true)
+	if ui_root != null and ui_root.has_modal_built("woodcraft_studio_modal") and ui_root.woodcraft_studio_modal != null and ui_root.woodcraft_studio_modal.has_method("notify_sketch_save_result"):
+		ui_root.woodcraft_studio_modal.call("notify_sketch_save_result", res)
+	return res
+
+
+func delete_woodcraft_sketch_op(sketch_id: String) -> Dictionary:
+	if ugc_registry == null or session == null:
+		return {"ok": false, "reason": "no_registry"}
+	var clean_id := sketch_id.strip_edges()
+	var res := session.commit_op("player", "woodcraft_delete_sketch", func() -> Dictionary:
+		var ok_del := ugc_registry.delete_woodcraft_sketch(clean_id)
+		return {"ok": ok_del, "id": clean_id, "reason": "" if ok_del else "not_found"}
+	, "", {}, true)
+	if ui_root != null and ui_root.has_modal_built("woodcraft_studio_modal") and ui_root.woodcraft_studio_modal != null and ui_root.woodcraft_studio_modal.has_method("notify_sketch_delete_result"):
+		ui_root.woodcraft_studio_modal.call("notify_sketch_delete_result", clean_id, bool(res.get("ok", false)))
+	return res
+
+
 func _on_home_deposit(pocket_slot: int) -> void:
 	var res := session.commit_op("player", "home_deposit", func() -> Dictionary:
 		return home.deposit_from_pocket(pocket_slot, pockets, db)
@@ -8330,37 +8404,52 @@ func _on_mailbox_claim_all() -> void:
 	_guard_clock_before_economic_op()
 	if mailbox == null:
 		return
-	var pending_ids: Array[String] = []
-	for lv in mailbox.letters:
-		var ld := lv as Dictionary
-		var att_v: Variant = ld.get("attachment", ld.get("attachments", {}))
-		var has_att := (att_v is Dictionary and not (att_v as Dictionary).is_empty()) or (att_v is Array and not (att_v as Array).is_empty())
-		if has_att and not bool(ld.get("claimed", false)):
-			pending_ids.append(String(ld.get("id", "")))
-	if pending_ids.is_empty():
-		return
-	var claimed_cnt := 0
-	var stopped_reason := ""
-	for mid in pending_ids:
-		var r := session.commit_op("player", "claim_mail", func() -> Dictionary:
-			return mailbox.claim_attachment(mid, pockets, wallet)
-		)
-		if bool(r.get("ok", false)):
-			claimed_cnt += 1
-		else:
-			stopped_reason = String(r.get("reason", ""))
-			break
-	if claimed_cnt > 0:
+	var res := session.commit_op("player", "claim_all_mail", func() -> Dictionary:
+		if mailbox.has_method("claim_all_attachments"):
+			return mailbox.call("claim_all_attachments", pockets, wallet, home) as Dictionary
+		# Pre-merge single-transaction batch fallback (continues past pocket-full items to claim Bells/stackables)
+		var claimed_cnt := 0
+		var skipped_cnt := 0
+		var last_skip_reason := ""
+		var pending_ids: Array[String] = []
+		for lv in mailbox.letters:
+			var ld := lv as Dictionary
+			var att_v: Variant = ld.get("attachment", ld.get("attachments", {}))
+			var has_att := (att_v is Dictionary and not (att_v as Dictionary).is_empty()) or (att_v is Array and not (att_v as Array).is_empty())
+			if has_att and not bool(ld.get("claimed", false)):
+				pending_ids.append(String(ld.get("id", "")))
+		if pending_ids.is_empty():
+			return {"ok": false, "reason": "nothing_to_claim", "claimed_count": 0, "skipped_count": 0}
+		for mid in pending_ids:
+			var r := mailbox.claim_attachment(mid, pockets, wallet)
+			if bool(r.get("ok", false)):
+				claimed_cnt += 1
+			else:
+				skipped_cnt += 1
+				if last_skip_reason.is_empty():
+					last_skip_reason = String(r.get("reason", ""))
+		if claimed_cnt <= 0:
+			return {"ok": false, "reason": last_skip_reason if not last_skip_reason.is_empty() else "nothing_to_claim", "claimed_count": 0, "skipped_count": skipped_cnt, "skip_reason": last_skip_reason}
+		return {"ok": true, "claimed_count": claimed_cnt, "skipped_count": skipped_cnt, "skip_reason": last_skip_reason}
+	)
+	var claimed_n := int(res.get("claimed_count", int(res.get("claimed", 0))))
+	var skipped_n := int(res.get("skipped_count", int(res.get("skipped", 0))))
+	var fail_r := String(res.get("skip_reason", res.get("reason", "")))
+	if bool(res.get("ok", false)) and claimed_n > 0:
 		play_actor_interaction(player_actor, "pickup_surface")
 		ValleyPocketUiTheme.play_sfx("success", self)
 		if world_props != null:
 			world_props.wobble_mailbox()
 		_sync_world_visual_hooks()
-		ui_root.refresh_all_views()
-	elif stopped_reason == "pocket_full":
-		ui_root.show_toast("口袋已满")
-	elif stopped_reason == "wallet_and_abd_full":
-		ui_root.show_toast("钱包与存款已满")
+		if ui_root != null:
+			if skipped_n > 0:
+				ui_root.show_toast("已领取 %d 封附件，%d 封因口袋或钱包已满暂留邮箱" % [claimed_n, skipped_n])
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		if fail_r == "pocket_full":
+			ui_root.show_toast("口袋已满")
+		elif fail_r == "wallet_and_abd_full":
+			ui_root.show_toast("钱包与存款已满")
 
 
 func _get_facing_cell_dir() -> Vector2i:
@@ -11254,6 +11343,22 @@ func cafe_order_takeout_op(brew_id: String = "cafe_blend_tide") -> Dictionary:
 # Milestone M8: Year-Round 8 Seasonal Events Transactional Operations & Runtime
 # ==============================================================================
 
+var _derby_settle_retry_s: float = 0.0
+var _derby_settle_failures: int = 0
+var _derby_hud_last_sec: int = -1
+
+
+func _clear_transient_derby_state() -> void:
+	if seasonal_events != null:
+		seasonal_events.derby_active = false
+		seasonal_events.derby_kind = ""
+		seasonal_events.derby_time_left_s = 0.0
+		seasonal_events.derby_catches_round = 0
+	_derby_settle_retry_s = 0.0
+	_derby_settle_failures = 0
+	_derby_hud_last_sec = -1
+
+
 func _tick_m8_seasonal_runtime(delta: float, on_tour_live: bool) -> void:
 	if seasonal_events == null or clock == null or on_tour_live:
 		return
@@ -11263,12 +11368,49 @@ func _tick_m8_seasonal_runtime(delta: float, on_tour_live: bool) -> void:
 	var ppos := player_actor.current_anchor_pos if player_actor != null else pcw
 	var tr := seasonal_events.tick_runtime(delta, clock, ppos, pcw, designs)
 	if bool(tr.get("derby_expired", false)):
-		settle_seasonal_derby_op()
+		if _derby_settle_retry_s > 0.0:
+			_derby_settle_retry_s = maxf(0.0, _derby_settle_retry_s - delta)
+		if _derby_settle_retry_s <= 0.0:
+			var sr := settle_seasonal_derby_op()
+			if bool(sr.get("ok", false)):
+				_derby_settle_failures = 0
+				_derby_settle_retry_s = 0.0
+				_derby_hud_last_sec = -1
+			else:
+				var sr_r := String(sr.get("reason", ""))
+				var non_retryable := sr_r.begins_with("read_only") or sr_r in [
+					"commit_unknown_locked", "validation_failed", "clock_rolled_back",
+					"not_active", "must_be_main_island", "ephemeral_scene_read_only",
+				]
+				if non_retryable:
+					_clear_transient_derby_state()
+					if ui_root != null:
+						ui_root.show_toast("当前存档处于只读或受限状态，本轮计时赛已结束")
+						ui_root.refresh_all_views()
+				else:
+					_derby_settle_failures += 1
+					if _derby_settle_failures >= 3:
+						_clear_transient_derby_state()
+						if ui_root != null:
+							ui_root.show_toast("赛会结算暂未成功，已结束本轮计时赛")
+							ui_root.refresh_all_views()
+					else:
+						_derby_settle_retry_s = pow(2.0, float(_derby_settle_failures - 1))
+	else:
+		_derby_settle_retry_s = 0.0
+		_derby_settle_failures = 0
 	if world_props != null:
 		world_props.sync_m8_festival_props(ev, seasonal_events, designs, clock.get_season_id())
 		world_props.tick_m8_festival_fx(delta, seasonal_events, designs)
-	if ui_root != null and ui_root.hud != null and seasonal_events.derby_active:
-		ui_root.hud.queue_redraw()
+	if ui_root != null and ui_root.hud != null:
+		if seasonal_events.derby_active:
+			var cur_sec := int(ceilf(seasonal_events.derby_time_left_s))
+			if cur_sec != _derby_hud_last_sec:
+				_derby_hud_last_sec = cur_sec
+				ui_root.hud.queue_redraw()
+		elif _derby_hud_last_sec >= 0:
+			_derby_hud_last_sec = -1
+			ui_root.hud.queue_redraw()
 
 
 func _is_main_island_outdoor() -> bool:
@@ -12397,11 +12539,16 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 		if world_props != null:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
 		_refresh_fauna_and_water_anchors(IsleTileMapScript.cell_to_acre(cell.x, cell.y))
-		if ui_root != null and ui_root.is_modal_open("outdoor_decor_ui") and ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
-			ui_root.outdoor_decor_ui.call("notify_operation_committed", "place", res)
+		if ui_root != null and ui_root.is_modal_open("outdoor_decor_ui"):
+			if ui_root.outdoor_decor_ui.has_method("notify_outdoor_op_result"):
+				ui_root.outdoor_decor_ui.call("notify_outdoor_op_result", "place", res)
+			elif ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
+				ui_root.outdoor_decor_ui.call("notify_operation_committed", "place", res)
 		if ui_root != null:
 			ui_root.refresh_all_views()
 	elif ui_root != null:
+		if ui_root.is_modal_open("outdoor_decor_ui") and ui_root.outdoor_decor_ui.has_method("notify_outdoor_op_result"):
+			ui_root.outdoor_decor_ui.call("notify_outdoor_op_result", "place", res)
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		ui_root.show_toast("这里放不下")
 
@@ -12456,14 +12603,19 @@ func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> vo
 			world_props.set_hidden_edit_prop("")
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
 		_refresh_fauna_and_water_anchors(IsleTileMapScript.cell_to_acre(cell.x, cell.y))
-		if ui_root != null and ui_root.is_modal_open("outdoor_decor_ui") and ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
-			ui_root.outdoor_decor_ui.call("notify_operation_committed", "move", res)
+		if ui_root != null and ui_root.is_modal_open("outdoor_decor_ui"):
+			if ui_root.outdoor_decor_ui.has_method("notify_outdoor_op_result"):
+				ui_root.outdoor_decor_ui.call("notify_outdoor_op_result", "move", res)
+			elif ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
+				ui_root.outdoor_decor_ui.call("notify_operation_committed", "move", res)
 		if ui_root != null:
 			ui_root.refresh_all_views()
 	else:
 		if world_props != null:
 			world_props.set_hidden_edit_prop("")
 		if ui_root != null:
+			if ui_root.is_modal_open("outdoor_decor_ui") and ui_root.outdoor_decor_ui.has_method("notify_outdoor_op_result"):
+				ui_root.outdoor_decor_ui.call("notify_outdoor_op_result", "move", res)
 			ValleyPocketUiTheme.play_sfx("deny", self)
 			ui_root.show_toast("这里放不下")
 
@@ -12510,14 +12662,19 @@ func _on_outdoor_stow_committed(pid: String) -> void:
 			world_props.set_hidden_edit_prop("")
 			var pc_s := get_player_cell()
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc_s.x, pc_s.y), 1, true)
-		if ui_root != null and ui_root.is_modal_open("outdoor_decor_ui") and ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
-			ui_root.outdoor_decor_ui.call("notify_operation_committed", "stow", res)
+		if ui_root != null and ui_root.is_modal_open("outdoor_decor_ui"):
+			if ui_root.outdoor_decor_ui.has_method("notify_outdoor_op_result"):
+				ui_root.outdoor_decor_ui.call("notify_outdoor_op_result", "stow", res)
+			elif ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
+				ui_root.outdoor_decor_ui.call("notify_operation_committed", "stow", res)
 		if ui_root != null:
 			ui_root.refresh_all_views()
 	else:
 		if world_props != null:
 			world_props.set_hidden_edit_prop("")
 		if ui_root != null:
+			if ui_root.is_modal_open("outdoor_decor_ui") and ui_root.outdoor_decor_ui.has_method("notify_outdoor_op_result"):
+				ui_root.outdoor_decor_ui.call("notify_outdoor_op_result", "stow", res)
 			ValleyPocketUiTheme.play_sfx("deny", self)
 			var rsn := String(res.get("reason", ""))
 			ui_root.show_toast("口袋已满" if rsn in ["pocket_full", "pockets_full"] else "无法收起")

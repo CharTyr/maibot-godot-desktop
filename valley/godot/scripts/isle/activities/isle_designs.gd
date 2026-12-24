@@ -177,6 +177,13 @@ func count_by_kind(kind: String) -> int:
 	return n
 
 
+static func _extract_seq_from_id(sid: String) -> int:
+	var parts := sid.split("_")
+	if parts.size() == 3 and parts[0] == "des" and (parts[1] == "s16" or parts[1] == "p32") and parts[2].is_valid_int():
+		return int(parts[2])
+	return -1
+
+
 func save_slot(design_id: String, kind: String, design_name: String, pixels: PackedInt32Array) -> Dictionary:
 	## Saves or updates a 16x16 or 32x32 design slot with monotonic collision-free IDs. Return dict strips raw pixels.
 	var k := "p32" if kind == "p32" else "s16"
@@ -213,6 +220,10 @@ func save_slot(design_id: String, kind: String, design_name: String, pixels: Pac
 		while _slot_by_id.has(new_id):
 			new_id = "des_%s_%d" % [k, _next_design_seq]
 			_next_design_seq += 1
+	else:
+		var sid_seq := _extract_seq_from_id(new_id)
+		if sid_seq >= 0:
+			_next_design_seq = maxi(_next_design_seq, sid_seq + 1)
 	slots.append({"id": new_id, "kind": k, "name": clean_name, "px": hex_s, "rev": 1})
 	_slot_by_id[new_id] = slots.size() - 1
 	_mark_dirty()
@@ -485,9 +496,9 @@ func from_dict(d: Dictionary) -> void:
 				"rev": maxi(1, int(sd.get("rev", 1))),
 			})
 			_slot_by_id[sid] = slots.size() - 1
-			var parts := sid.split("_")
-			if parts.size() >= 3 and parts[0] == "des" and parts[parts.size() - 1].is_valid_int():
-				_next_design_seq = maxi(_next_design_seq, int(parts[parts.size() - 1]) + 1)
+			var sid_seq := _extract_seq_from_id(sid)
+			if sid_seq >= 0:
+				_next_design_seq = maxi(_next_design_seq, sid_seq + 1)
 	else:
 		_import_errors.append("invalid_design_slots_type")
 	var gr_v: Variant = d.get("ground", {})

@@ -1341,8 +1341,8 @@ func from_dict(d: Dictionary) -> void:
 	if plus_bonus_claimed and not is_all_plus_cards_claimed():
 		plus_bonus_claimed = false
 
-	if not runtime_context.is_empty():
-		sanitize_active_cards_for_context(0, runtime_context)
+	# Keep from_dict() pure and deterministic for Export -> Import -> Export and IsleSession rollback;
+	# live biome/context sanitization runs transactionally via _sync_nook_miles_context() / refresh_daily_plus_cards().
 
 	# Re-derive unlocked title words strictly from starter set + claimed milestones!
 	unlocked_prefixes.clear()

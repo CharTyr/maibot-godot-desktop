@@ -401,7 +401,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	session.register_module("home", _wrap_module(home))
 	session.register_module("shop", _wrap_module(shop))
 	session.register_module("nook_stop", _wrap_module(nook_stop))
-	session.register_module("villagers", _wrap_module(villagers, clock))
+	session.register_module("villagers", _wrap_module(villagers, clock, tile_map))
 	session.register_module("town_hall", _wrap_module(town_hall))
 	session.register_module("construction", _wrap_module(construction))
 	session.register_module("mystery_tour", _wrap_module(mystery_tour))
@@ -426,6 +426,10 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	session.register_ephemeral_module("diving_runtime", diving.export_runtime_ephemeral, diving.import_runtime_ephemeral)
 	session.register_ephemeral_module("seasonal_events_rt", seasonal_events.export_ephemeral, seasonal_events.import_ephemeral)
 	session.world_imported.connect(_on_session_world_imported)
+	if session.has_signal("world_rolled_back"):
+		session.connect("world_rolled_back", _on_session_world_rolled_back)
+	if nook_miles != null and nook_miles.has_method("bind_session"):
+		nook_miles.call("bind_session", session)
 
 	var open_res := session.open_or_create(slot, seed_v)
 	if not bool(open_res.get("ok", false)):
@@ -629,6 +633,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	if game != null and game.get("catalog") != null and game.get("catalog").has_method("prune_unused_glb_cache"):
 		game.get("catalog").call("prune_unused_glb_cache")
 	_is_booted = true
+	if not _startup_select_mode and session != null and not session.volatile_mode and get_tree() != null:
+		get_tree().auto_accept_quit = false
 	hero_life.resume(self)
 	if interior_stage == null or not interior_stage.is_active:
 		_trigger_critter_refresh(true)
@@ -787,6 +793,22 @@ func _on_session_world_imported() -> void:
 	_sync_almanac_context()
 
 
+func _on_session_world_rolled_back() -> void:
+	_cancel_fell_tree_sequence()
+	if sky_gifts != null:
+		sky_gifts.balloon_active = false
+	if diving != null and clock != null and sea_field != null:
+		var anchor := player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO
+		diving.restore_otter_if_pending(clock.get_current_day_key(), clock.high_water_day_key, sea_field, anchor)
+		if world_props != null:
+			world_props.sync_m5_world_effects(diving, designs)
+	if db != null and villagers != null and villagers.manager_only and not villagers.manager_name.is_empty():
+		if db.npcs.has(IsleVillagersScript.MANAGER_ID):
+			db.npcs[IsleVillagersScript.MANAGER_ID]["name"] = villagers.manager_name
+	_refresh_player_closet_appearance()
+	_sync_almanac_context()
+
+
 func _tag_fruit_trees(fruit_id: String) -> void:
 	for pid_k in tile_map.placements.keys():
 		var p: Dictionary = tile_map.placements[pid_k] as Dictionary
@@ -820,6 +842,11 @@ class _ModuleAdapter extends RefCounted:
 		return target.call("to_dict") as Dictionary
 	func import_state(d: Dictionary) -> void:
 		target.call("from_dict", d)
+	func reset_fresh() -> void:
+		if target.has_method("reset_fresh"):
+			target.call("reset_fresh")
+		else:
+			target.call("from_dict", {})
 	func validate_state() -> Array[String]:
 		if target.has_method("validate_state"):
 			if map_ref != null and db_ref != null and extra_ref != null and extra2_ref != null:
@@ -3841,12 +3868,22 @@ func _process(delta: float) -> void:
 			_sync_ground_actor_contacts(delta)
 			_update_context_prompt(pc)
 	if _is_booted and not _startup_select_mode and session != null and session.dirty_unflushed:
+		var flush_wait: float = AUTOSAVE_FLUSH_INTERVAL_S
+		if _autosave_fail_streak > 0:
+			flush_wait = minf(60.0, AUTOSAVE_FLUSH_INTERVAL_S * pow(2.0, float(mini(_autosave_fail_streak, 4))))
 		_autosave_flush_acc += delta
-		if _autosave_flush_acc >= AUTOSAVE_FLUSH_INTERVAL_S:
+		if _autosave_flush_acc >= flush_wait:
 			_autosave_flush_acc = 0.0
-			session.flush_pending_save(false, "autosave_flush")
+			var fl_r: Dictionary = session.flush_pending_save(false, "autosave_flush")
+			if bool(fl_r.get("ok", false)):
+				_autosave_fail_streak = 0
+			else:
+				_autosave_fail_streak += 1
+				if _autosave_fail_streak == 1 and ui_root != null:
+					ui_root.show_toast("自动保存暂未成功，稍后将自动重试")
 	else:
 		_autosave_flush_acc = 0.0
+		_autosave_fail_streak = 0
 	_last_rollover_check_s += delta
 	if _last_rollover_check_s >= 15.0:
 		_last_rollover_check_s = 0.0
@@ -6415,6 +6452,10 @@ func _tick_pomodoro_focus(delta: float) -> void:
 	if onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
 		return
 	if not nook_miles.tick_focus(delta, true):
+		if nook_miles.has_method("consume_focus_dirty") and bool(nook_miles.call("consume_focus_dirty")):
+			session.commit_op("system", "pomodoro_focus_sync", func() -> Dictionary:
+				return {"ok": true}
+			, "", {}, true)
 		return
 	var cur_dk := clock.get_current_day_key() if clock != null else 0
 	var res := session.commit_op("system", "complete_focus_pomodoro", func() -> Dictionary:
@@ -8002,25 +8043,59 @@ func _on_home_fridge_withdraw(fridge_idx: int) -> void:
 		ui_root.show_toast("口袋已满")
 
 
+func _has_any_perishable_food() -> bool:
+	if db == null:
+		return false
+	if pockets != null:
+		for sd_v in pockets.slots:
+			if sd_v is Dictionary and not (sd_v as Dictionary).is_empty():
+				if IsleFoodEcologyScript.is_perishable(String((sd_v as Dictionary).get("id", "")), db):
+					return true
+	if home != null:
+		for st_v in home.storage_items:
+			if st_v is Dictionary and not (st_v as Dictionary).is_empty():
+				if IsleFoodEcologyScript.is_perishable(String((st_v as Dictionary).get("id", "")), db):
+					return true
+		for fr_v in home.fridge_items:
+			if fr_v is Dictionary and not (fr_v as Dictionary).is_empty():
+				if IsleFoodEcologyScript.is_perishable(String((fr_v as Dictionary).get("id", "")), db):
+					return true
+	return false
+
+
 func _tick_running_food_freshness(delta: float) -> void:
 	if food_ecology == null or db == null or onboarding == null:
 		return
 	food_ecology.tick_buff(delta)
-	if onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
+	if _startup_select_mode or onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
+		return
+	if session == null or session.read_only or session.commit_unknown_locked or session.is_ephemeral_scene:
 		return
 	_freshness_tick_acc += delta
 	if _freshness_tick_acc < 15.0:
 		return
 	var step_s := _freshness_tick_acc
 	_freshness_tick_acc = 0.0
+	if not _has_any_perishable_food():
+		return
 	var chilled := home != null and home.has_placed_fridge(db, tile_map)
-	var fr := food_ecology.advance_running_freshness(step_s, pockets, home, db, chilled)
-	if int(fr.get("spoiled_count", 0)) > 0:
+	var fr_box := {"spoiled_count": 0, "state_changed": false}
+	var tx := session.commit_op("system", "tick_food_freshness", func() -> Dictionary:
+		var fr := food_ecology.advance_running_freshness(step_s, pockets, home, db, chilled)
+		if not bool(fr.get("changed", false)):
+			return {"ok": false, "reason": "no_freshness_change"}
+		fr_box["spoiled_count"] = int(fr.get("spoiled_count", 0))
+		fr_box["state_changed"] = bool(fr.get("state_changed", false))
+		return {"ok": true, "spoiled_count": fr_box["spoiled_count"], "state_changed": fr_box["state_changed"]}
+	, "", {}, true)
+	if not bool(tx.get("ok", false)):
+		return
+	if int(fr_box["spoiled_count"]) > 0:
 		if ui_root != null:
-			ui_root.show_toast("有 %d 份食材变质了，可制成堆肥或鱼饵" % int(fr["spoiled_count"]))
+			ui_root.show_toast("有 %d 份食材变质了，可制成堆肥或鱼饵" % int(fr_box["spoiled_count"]))
 			CabinUi.refresh(self)
 			ui_root.refresh_all_views()
-	elif bool(fr.get("state_changed", false)) and ui_root != null:
+	elif bool(fr_box["state_changed"]) and ui_root != null:
 		CabinUi.refresh(self)
 		ui_root.refresh_all_views()
 
@@ -8821,14 +8896,16 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 # M4: Town Hall, Island Tune/Flag, Ordinances, Bridges/Inclines, Villagers,
 # Reactions, Cozy AI Roster & Mystery Island Tours (write_fence Protected!)
 # =============================================================================
-const AUTOSAVE_FLUSH_INTERVAL_S: float = 45.0
+const AUTOSAVE_FLUSH_INTERVAL_S: float = 10.0
 const AUTOSAVE_HUD_COOLDOWN_S: float = 25.0
 const SILENT_AUTOSAVE_OPS: Array[String] = [
 	"manual_save", "init_new_isle", "daily_needs", "sleep_recovery", "manage_cabin",
 	"miles_biome_sanitize", "visit_cabin", "toggle_window_curtain", "toggle_ceiling_light",
-	"exit_flush", "shutdown_flush", "save_manager_flush",
+	"exit_flush", "shutdown_flush", "save_manager_flush", "tick_food_freshness",
+	"pomodoro_focus_sync",
 ]
 var _autosave_flush_acc: float = 0.0
+var _autosave_fail_streak: int = 0
 var _last_autosave_hud_s: float = -999.0
 
 
@@ -8837,6 +8914,19 @@ func _flush_deferred_autosave_on_transition() -> void:
 		return
 	_autosave_flush_acc = 0.0
 	session.flush_pending_save(false, "autosave_flush")
+
+
+func flush_for_quit() -> Dictionary:
+	_tick_pomodoro_focus(0.0)
+	if not _is_booted or _startup_select_mode or session == null:
+		return {"ok": true, "noop": true}
+	if session.read_only or session.volatile_mode or session.is_ephemeral_scene:
+		return {"ok": true, "noop": true}
+	if villagers != null and villagers.manager_only:
+		hero_life.advance(self)
+	if session.dirty_unflushed:
+		return session.flush_pending_save(false, "exit_flush")
+	return {"ok": true, "clean": true}
 
 
 func _notification(what: int) -> void:
@@ -8979,7 +9069,11 @@ func request_switch_to_slot(slot_id: String) -> Dictionary:
 			ui_root.save_manager_modal.close_modal()
 		return {"ok": true, "slot": clean, "noop": true}
 	if not _startup_select_mode and session != null and not session.volatile_mode and not session.read_only and not session.is_ephemeral_scene:
-		manual_save_now()
+		var sv_r := manual_save_now()
+		if not bool(sv_r.get("ok", false)) and session.dirty_unflushed:
+			if ui_root != null and ui_root.is_modal_open("save_manager_modal"):
+				ui_root.save_manager_modal.set_feedback("当前存档保存失败，已取消切换以防丢失进度", true)
+			return sv_r
 	if game != null and game.has_method("switch_isle_slot"):
 		return game.call("switch_isle_slot", clean, PackedStringArray(), _custom_save_root) as Dictionary
 	return {"ok": false, "reason": "host_switch_unavailable"}
@@ -8987,7 +9081,11 @@ func request_switch_to_slot(slot_id: String) -> Dictionary:
 
 func request_create_new_slot() -> Dictionary:
 	if not _startup_select_mode and session != null and not session.volatile_mode and not session.read_only and not session.is_ephemeral_scene:
-		manual_save_now()
+		var sv_r := manual_save_now()
+		if not bool(sv_r.get("ok", false)) and session.dirty_unflushed:
+			if ui_root != null and ui_root.is_modal_open("save_manager_modal"):
+				ui_root.save_manager_modal.set_feedback("当前存档保存失败，已取消新建以防丢失进度", true)
+			return sv_r
 	if game != null and game.has_method("create_and_boot_new_isle_slot"):
 		var requested := ""
 		if ui_root != null and ui_root.save_manager_modal != null:
@@ -8999,7 +9097,11 @@ func request_create_new_slot() -> Dictionary:
 func request_return_to_startup() -> Dictionary:
 	var focus_s := session.slot_name if (session != null and not session.volatile_mode and not _startup_select_mode) else ""
 	if not _startup_select_mode and session != null and not session.volatile_mode and not session.read_only and not session.is_ephemeral_scene:
-		manual_save_now()
+		var sv_r := manual_save_now()
+		if not bool(sv_r.get("ok", false)) and session.dirty_unflushed:
+			if ui_root != null and ui_root.is_modal_open("save_manager_modal"):
+				ui_root.save_manager_modal.set_feedback("当前存档保存失败，已取消返回标题页以防丢失进度", true)
+			return sv_r
 	if game != null and game.has_method("open_isle_startup_save_select"):
 		return game.call("open_isle_startup_save_select", focus_s, _custom_save_root) as Dictionary
 	return {"ok": false, "reason": "host_startup_unavailable"}

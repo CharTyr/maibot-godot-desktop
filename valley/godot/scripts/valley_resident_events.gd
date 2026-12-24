@@ -79,6 +79,7 @@ func _ensure_stream(cid_l: String) -> Dictionary:
 		_streams[cid_l] = {
 			"latest_cursor": 0,
 			"acked_cursor": 0,
+			"last_polled_cursor": 0,
 			"events": [],
 		}
 	return _streams[cid_l]
@@ -138,13 +139,18 @@ func import_state(data: Dictionary) -> void:
 						var k_s := String(ev_d.get("kind", "")).strip_edges().to_lower()
 						var pl_d: Dictionary = ev_d.get("payload", {}) if ev_d.get("payload", null) is Dictionary else {}
 						ev_d["_coalesce_key"] = _extract_coalesce_key(k_s, pl_d)
+						# S1-P0-48: Reset persisted process-uptime timestamp so ticks_msec restart wrap can NEVER coalesce into prior-session events!
+						ev_d["last_timestamp_ms"] = -1
+						ev_d["_coalesce_blocked"] = true
 						latest = maxi(latest, int(ev_d.get("cursor", 0)))
 						restored_evs.append(ev_d)
 			if restored_evs.size() > cap:
 				restored_evs = restored_evs.slice(restored_evs.size() - cap)
+			var clamped_ack := clampi(acked, 0, latest)
 			_streams[cid_l] = {
 				"latest_cursor": latest,
-				"acked_cursor": clampi(acked, 0, latest),
+				"acked_cursor": clamped_ack,
+				"last_polled_cursor": clamped_ack,
 				"events": restored_evs,
 			}
 
@@ -169,19 +175,27 @@ func push_event(
 	var coal_key := _extract_coalesce_key(kind_l, payload)
 
 	# Short-window coalescing for repeated passive perceptions on the same object
+	# S1-P0-48: Never coalesce across restarts (last_timestamp_ms < 0 / negative delta) or into already-polled/acked cursors!
+	var min_coalesce_cursor := maxi(int(stream.get("last_polled_cursor", 0)), int(stream.get("acked_cursor", 0)))
 	if prio == "passive" and coalesce_window_ms > 0 and not evs.is_empty():
 		for i in range(evs.size() - 1, -1, -1):
 			var prev: Dictionary = evs[i]
-			var prev_last_ms := int(prev.get("last_timestamp_ms", prev.get("timestamp_ms", 0)))
-			if ts_ms - prev_last_ms > coalesce_window_ms:
+			if int(prev.get("cursor", 0)) <= min_coalesce_cursor:
+				break
+			if bool(prev.get("_coalesce_blocked", false)):
+				break
+			var prev_last_ms := int(prev.get("last_timestamp_ms", prev.get("timestamp_ms", -1)))
+			var delta_ms := ts_ms - prev_last_ms
+			if prev_last_ms < 0 or delta_ms < 0 or delta_ms > coalesce_window_ms:
 				break
 			if String(prev.get("priority", "")) == "passive" and String(prev.get("_coalesce_key", "")) == coal_key:
 				prev["coalesced_count"] = int(prev.get("coalesced_count", 1)) + 1
 				prev["last_timestamp_ms"] = ts_ms
 				prev["last_timestamp_unix"] = ts_unix
 				var merged_pl: Dictionary = (prev.get("payload", {}) as Dictionary).duplicate(true)
-				for pk in payload.keys():
-					merged_pl[pk] = payload[pk]
+				var pl_copy: Dictionary = payload.duplicate(true)
+				for pk in pl_copy.keys():
+					merged_pl[pk] = pl_copy[pk]
 				prev["payload"] = merged_pl
 				evs[i] = prev
 				return {
@@ -230,6 +244,7 @@ func push_event(
 static func _strip_internal_fields(ev: Dictionary) -> Dictionary:
 	var out: Dictionary = ev.duplicate(true)
 	out.erase("_coalesce_key")
+	out.erase("_coalesce_blocked")
 	return out
 
 
@@ -271,6 +286,7 @@ func read_since(cid: String, cursor: int = 0, limit: int = 64) -> Dictionary:
 		next_cursor = int(matched[matched.size() - 1].get("cursor", cursor))
 	elif cursor_gap and earliest_avail > 0:
 		next_cursor = maxi(cursor, latest)
+	stream["last_polled_cursor"] = maxi(int(stream.get("last_polled_cursor", 0)), next_cursor)
 	return {
 		"ok": true,
 		"char_id": cid_l,
@@ -293,6 +309,7 @@ func ack_cursor(cid: String, cursor: int) -> Dictionary:
 	var cur_ack := int(stream.get("acked_cursor", 0))
 	var next_ack := maxi(cur_ack, mini(maxi(0, cursor), latest))
 	stream["acked_cursor"] = next_ack
+	stream["last_polled_cursor"] = maxi(int(stream.get("last_polled_cursor", 0)), next_ack)
 	return {
 		"ok": true,
 		"char_id": cid_l,

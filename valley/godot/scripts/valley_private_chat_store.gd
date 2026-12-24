@@ -14,8 +14,11 @@ extends RefCounted
 
 const MAX_MESSAGES_PER_RESIDENT: int = 300
 const SCHEMA_VERSION: int = 2
+const DEFAULT_STORAGE_ROOT: String = "user://worlds"
+const ISLE_STORAGE_ROOT: String = "user://isles"
 
 var _slot: String = ""
+var _storage_root: String = DEFAULT_STORAGE_ROOT
 # resident_key -> {"messages": Array[Dictionary], "unread_for_player": int, "unread_for_resident": int, "next_seq": int}
 var _buckets: Dictionary = {}
 
@@ -35,15 +38,53 @@ static func sanitize_resident_key(cid: String) -> String:
 
 
 static func sanitize_slot(raw_slot: String) -> String:
+	## S1-P1-06: Match IsleSave slot rules ([A-Za-z0-9_-]{1,64}) so hyphenated or digit-leading Isle slots persist cleanly.
 	var s := raw_slot.strip_edges()
-	if s.is_empty():
+	if s.is_empty() or s.length() > 64:
 		return ""
-	if not s.is_valid_ascii_identifier() or s.length() > 64:
-		return ""
+	for i in range(s.length()):
+		var ch := s.unicode_at(i)
+		var is_upper := (ch >= 65 and ch <= 90)
+		var is_lower := (ch >= 97 and ch <= 122)
+		var is_digit := (ch >= 48 and ch <= 57)
+		var is_sep := (ch == 95 or ch == 45)
+		if not (is_upper or is_lower or is_digit or is_sep):
+			return ""
 	return s
 
 
-func set_slot(slot: String) -> void:
+static func sanitize_storage_root(raw_root: String) -> String:
+	var r := raw_root.strip_edges().replace("\\", "/").trim_suffix("/")
+	if r.is_empty():
+		return ""
+	var rl := r.to_lower()
+	if rl == "isle" or rl == "isles":
+		return ISLE_STORAGE_ROOT
+	if rl == "world" or rl == "worlds":
+		return DEFAULT_STORAGE_ROOT
+	if ".." in r:
+		return ""
+	if r.begins_with("user://") or r.begins_with("/") or (r.length() >= 3 and r.substr(1, 2) == ":/"):
+		return r
+	return ""
+
+
+func set_storage_root(root_dir: String) -> void:
+	var clean := sanitize_storage_root(root_dir)
+	if clean.is_empty():
+		clean = DEFAULT_STORAGE_ROOT
+	if clean != _storage_root:
+		_storage_root = clean
+		_buckets.clear()
+
+
+func get_storage_root() -> String:
+	return _storage_root
+
+
+func set_slot(slot: String, storage_root: String = "") -> void:
+	if not storage_root.strip_edges().is_empty():
+		set_storage_root(storage_root)
 	var clean := sanitize_slot(slot)
 	if clean != _slot:
 		_slot = clean
@@ -64,7 +105,7 @@ func get_storage_path(cid: String) -> String:
 	var rkey := sanitize_resident_key(cid)
 	if rkey.is_empty():
 		return ""
-	return "user://worlds/%s/private_chat/%s.json" % [_slot, rkey]
+	return "%s/%s/private_chat/%s.json" % [_storage_root, _slot, rkey]
 
 
 func _ensure_bucket(rkey: String) -> Dictionary:
@@ -79,9 +120,12 @@ func _ensure_bucket(rkey: String) -> Dictionary:
 	var path := get_storage_path(rkey)
 	if not path.is_empty() and FileAccess.file_exists(path):
 		var raw_txt := FileAccess.get_file_as_string(path)
-		var parsed: Variant = JSON.parse_string(raw_txt)
-		if parsed is Dictionary:
-			var pd: Dictionary = parsed
+		var parser := JSON.new()
+		var perr := parser.parse(raw_txt)
+		if perr != OK or not (parser.data is Dictionary):
+			push_error("ValleyPrivateChatStore: corrupt JSON in %s (line %d): %s" % [path, parser.get_error_line(), parser.get_error_message()])
+		else:
+			var pd: Dictionary = parser.data as Dictionary
 			if String(pd.get("resident_key", rkey)) == rkey:
 				var raw_msgs: Variant = pd.get("messages", [])
 				var inferred_res_unread := 0
@@ -108,6 +152,23 @@ func _ensure_bucket(rkey: String) -> Dictionary:
 	return bucket
 
 
+static func _atomic_replace_file(abs_src: String, abs_dst: String) -> Error:
+	var err := DirAccess.rename_absolute(abs_src, abs_dst)
+	if err == OK:
+		return OK
+	if FileAccess.file_exists(abs_dst):
+		var abs_prev := "%s.prev" % abs_dst
+		if FileAccess.file_exists(abs_prev):
+			DirAccess.remove_absolute(abs_prev)
+		if DirAccess.rename_absolute(abs_dst, abs_prev) == OK:
+			err = DirAccess.rename_absolute(abs_src, abs_dst)
+			if err == OK:
+				DirAccess.remove_absolute(abs_prev)
+				return OK
+			DirAccess.rename_absolute(abs_prev, abs_dst)
+	return err
+
+
 func _persist_bucket(rkey: String, bucket: Dictionary) -> bool:
 	var path := get_storage_path(rkey)
 	if path.is_empty():
@@ -127,18 +188,23 @@ func _persist_bucket(rkey: String, bucket: Dictionary) -> bool:
 		"next_seq": int(bucket.get("next_seq", 1)),
 		"messages": bucket.get("messages", []),
 	}
+	var expected_bytes := (JSON.stringify(payload, "  ", false) + "\n").to_utf8_buffer()
 	var tmp_abs := abs_path + ".tmp"
 	var fa := FileAccess.open(tmp_abs, FileAccess.WRITE)
 	if fa == null:
 		return false
-	fa.store_string(JSON.stringify(payload, "  ", false) + "\n")
+	fa.store_buffer(expected_bytes)
+	var w_err := fa.get_error()
+	fa.flush()
 	fa.close()
-	var rn_err := DirAccess.rename_absolute(tmp_abs, abs_path)
+	if w_err != OK or FileAccess.get_file_as_bytes(tmp_abs) != expected_bytes:
+		DirAccess.remove_absolute(tmp_abs)
+		return false
+	var rn_err := _atomic_replace_file(tmp_abs, abs_path)
 	if rn_err != OK:
-		if FileAccess.file_exists(abs_path):
-			DirAccess.remove_absolute(abs_path)
-		rn_err = DirAccess.rename_absolute(tmp_abs, abs_path)
-	return rn_err == OK
+		DirAccess.remove_absolute(tmp_abs)
+		return false
+	return true
 
 
 func append_message(cid: String, sender: String, text: String, meta: Dictionary = {}) -> Dictionary:

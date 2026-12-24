@@ -9,6 +9,7 @@ const IsleWorldBubbleOverlayScript = preload("res://scripts/isle/ui/isle_world_b
 const IsleDialogueBoxScript = preload("res://scripts/isle/ui/isle_dialogue_box.gd")
 const IsleContextMenuScript = preload("res://scripts/isle/ui/isle_context_menu.gd")
 const IslePentatonicBarScript = preload("res://scripts/isle/ui/isle_pentatonic_bar.gd")
+const IsleHarborOverlayScript = preload("res://scripts/isle/ui/isle_harbor_overlay.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 const MODAL_DEFS: Dictionary = {
@@ -73,6 +74,15 @@ signal focus_cancel_requested()
 signal focus_preset_selected(minutes: int)
 signal title_changed(prefix: String, suffix: String)
 signal passport_profile_requested()
+signal passport_peer_block_toggled(fp_id: String, blocked: bool)
+signal passport_peer_say_to_requested(fp_id: String, peer_name: String)
+signal harbor_say_submitted(text: String, target_fp: String)
+signal harbor_player_typing()
+signal harbor_channel_switch_requested(channel_id: int)
+signal harbor_passcode_switch_requested(passcode: String)
+signal harbor_auto_route_requested()
+signal harbor_channels_refresh_requested()
+signal harbor_copy_passcode_requested(passcode: String)
 signal checkin_completed(player_name: String, preset_id: String, hemisphere: String, layout_idx: int)
 signal checkin_opened()
 signal checkin_closed()
@@ -186,6 +196,7 @@ signal onboarding_return_to_saves_requested()
 var hud: IsleHudScript
 var world_bubble_overlay: IsleWorldBubbleOverlayScript
 var pentatonic_bar: IslePentatonicBarScript
+var harbor_overlay: IsleHarborOverlayScript
 var context_menu: IsleContextMenuScript
 var dialogue: IsleDialogueBoxScript
 var room_wipe_rect: ColorRect
@@ -381,6 +392,32 @@ func is_pentatonic_bar_hit(screen_pos: Vector2) -> bool:
 	return pentatonic_bar != null and pentatonic_bar.hit_test_point(screen_to_ui(screen_pos))
 
 
+func is_harbor_chat_focused() -> bool:
+	return harbor_overlay != null and harbor_overlay.visible and harbor_overlay.is_chat_input_focused()
+
+
+func is_harbor_overlay_hit(screen_pos: Vector2) -> bool:
+	return harbor_overlay != null and harbor_overlay.visible and harbor_overlay.hit_test_point(screen_to_ui(screen_pos))
+
+
+func open_remote_peer_passport(peer_info: Dictionary) -> bool:
+	if peer_info.is_empty():
+		return false
+	close_all_modals(true)
+	_apply_modal_setup("passport_modal", passport_modal)
+	if passport_modal != null and passport_modal.has_method("open_remote_peer_card"):
+		passport_modal.call("open_remote_peer_card", peer_info)
+		_animate_modal_open_if_idle(passport_modal)
+		_sync_hud_modal_flags()
+		return true
+	# Graceful fallback when W2-A remote passport card method is absent: show gentle summary toast
+	var p_nm := String(peer_info.get("name", "旅人"))
+	var p_hm := String(peer_info.get("home_name", ""))
+	var lbl := ("%s · %s" % [p_hm, p_nm]) if not p_hm.is_empty() else p_nm
+	show_toast("旅人名片：%s" % lbl, 2.4)
+	return false
+
+
 func set_camera_capture_context(provider: Callable) -> void:
 	_ctx["camera_capture_ctx_fn"] = provider
 	var cm = _peek_modal("camera_mode")
@@ -508,6 +545,8 @@ func set_desktop_pet_suspended(suspended: bool) -> void:
 		_hovering_blocking_ui = false
 		if context_menu != null:
 			context_menu.clear_hover_hint()
+		if harbor_overlay != null:
+			harbor_overlay.set_suppressed_by_ui(true)
 	else:
 		_last_vp_size = Vector2.ZERO
 		_sync_viewport_sizes()
@@ -544,7 +583,7 @@ func _sync_viewport_sizes() -> void:
 	if ui_blit_rect != null:
 		ui_blit_rect.position = Vector2.ZERO
 		ui_blit_rect.size = Vector2(float(vp_w * ui_pixel_scale), float(vp_h * ui_pixel_scale))
-	for c in [world_bubble_overlay, hud, pentatonic_bar, context_menu, dialogue, room_wipe_rect]:
+	for c in [world_bubble_overlay, hud, pentatonic_bar, harbor_overlay, context_menu, dialogue, room_wipe_rect]:
 		_apply_ctrl_rect(c, vis_sz)
 	for k in _modals.keys():
 		_apply_ctrl_rect(_modals[k], vis_sz)
@@ -705,6 +744,19 @@ func _ensure_built() -> void:
 	pentatonic_bar.closed.connect(func() -> void: pentatonic_bar_closed.emit())
 	ui_sub_viewport.add_child(pentatonic_bar)
 
+	# Lightweight non-modal Harbor route pill & spatial chat bar (NEVER registered in MODAL_DEFS!)
+	harbor_overlay = IsleHarborOverlayScript.new()
+	harbor_overlay.name = "IsleHarborOverlay"
+	harbor_overlay.hud_ref = hud
+	harbor_overlay.say_submitted.connect(func(txt: String, tfp: String) -> void: harbor_say_submitted.emit(txt, tfp))
+	harbor_overlay.player_typing_started.connect(func() -> void: harbor_player_typing.emit())
+	harbor_overlay.channel_switch_requested.connect(func(ch_id: int) -> void: harbor_channel_switch_requested.emit(ch_id))
+	harbor_overlay.passcode_switch_requested.connect(func(code: String) -> void: harbor_passcode_switch_requested.emit(code))
+	harbor_overlay.auto_route_requested.connect(func() -> void: harbor_auto_route_requested.emit())
+	harbor_overlay.channels_refresh_requested.connect(func() -> void: harbor_channels_refresh_requested.emit())
+	harbor_overlay.copy_passcode_requested.connect(func(code: String) -> void: harbor_copy_passcode_requested.emit(code))
+	ui_sub_viewport.add_child(harbor_overlay)
+
 	context_menu = IsleContextMenuScript.new()
 	context_menu.name = "IsleContextMenu"
 	context_menu.dining_action_selected.connect(func(aid: String, payload: Dictionary) -> void: context_dining_action_selected.emit(aid, payload))
@@ -771,6 +823,8 @@ func _reorder_ui_layers() -> void:
 		ordered.append(tb)
 	if pentatonic_bar != null and pentatonic_bar.get_parent() == ui_sub_viewport:
 		ordered.append(pentatonic_bar)
+	if harbor_overlay != null and harbor_overlay.get_parent() == ui_sub_viewport:
+		ordered.append(harbor_overlay)
 	for k in _modals.keys():
 		if k == "terraforming_bar":
 			continue
@@ -1059,6 +1113,10 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.title_changed.connect(func(p: String, s: String) -> void: title_changed.emit(p, s))
 			if m.has_signal("profile_requested"):
 				m.profile_requested.connect(func() -> void: passport_profile_requested.emit())
+			if m.has_signal("peer_block_toggled"):
+				m.connect("peer_block_toggled", func(fp_id: String, blocked: bool) -> void: passport_peer_block_toggled.emit(fp_id, blocked))
+			if m.has_signal("peer_say_to_requested"):
+				m.connect("peer_say_to_requested", func(fp_id: String, peer_name: String) -> void: passport_peer_say_to_requested.emit(fp_id, peer_name))
 			m.closed.connect(_sync_hud_modal_flags)
 		"onboarding_ui":
 			m.checkin_completed.connect(func(pn: String, pr: String, hm: String, li: int) -> void:
@@ -1987,6 +2045,9 @@ func _sync_hud_modal_flags() -> void:
 	hud.modal_blocking = is_any_modal_open()
 	hud.dialogue_open = dialogue != null and dialogue.is_open
 	hud.visible = (not is_modal_open("camera_mode")) and (not is_modal_open("decor_ui")) and (not is_modal_open("outdoor_decor_ui")) and (_character_studio == null or not _character_studio.visible)
+	if harbor_overlay != null:
+		var sup_hb := is_any_modal_open() or (dialogue != null and dialogue.is_open) or is_modal_open("camera_mode") or is_modal_open("decor_ui") or is_modal_open("outdoor_decor_ui") or (_character_studio != null and _character_studio.visible) or _desktop_pet_suspended
+		harbor_overlay.set_suppressed_by_ui(sup_hb)
 	hud._layout_controls()
 	hud.queue_redraw()
 
@@ -2021,6 +2082,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				IsleMotionScript.cancel_motion(profile_editor)
 				profile_editor.hide()
 				_play_close_sfx()
+			get_viewport().set_input_as_handled()
+		return
+	if is_harbor_chat_focused():
+		if ke.keycode == KEY_ESCAPE and harbor_overlay != null:
+			harbor_overlay.release_chat_focus()
 			get_viewport().set_input_as_handled()
 		return
 	var ui_vp := get_ui_viewport()

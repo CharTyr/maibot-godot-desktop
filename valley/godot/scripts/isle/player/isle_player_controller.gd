@@ -124,10 +124,14 @@ func _has_text_input_focus() -> bool:
 		var fc := vp.gui_get_focus_owner()
 		if fc is LineEdit or fc is TextEdit:
 			return true
-	if game != null:
-		var ik: Variant = game.get("isle_kernel")
-		var uir: Variant = ik.get("ui_root") if ik != null else null
-		if uir != null and uir.has_method("get_ui_viewport"):
+	var ik: Variant = game.get("isle_kernel") if game != null else null
+	if ik == null:
+		ik = get_parent()
+	var uir: Variant = ik.get("ui_root") if ik != null else null
+	if uir != null:
+		if uir.has_method("is_harbor_chat_focused") and bool(uir.call("is_harbor_chat_focused")):
+			return true
+		if uir.has_method("get_ui_viewport"):
 			var uvp: Viewport = uir.call("get_ui_viewport") as Viewport
 			if uvp != null:
 				var ufc := uvp.gui_get_focus_owner()

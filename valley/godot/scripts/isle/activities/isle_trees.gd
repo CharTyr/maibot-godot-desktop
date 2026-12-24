@@ -172,6 +172,23 @@ static func _is_harbor_builtin_placement(p: Dictionary) -> bool:
 	return md is Dictionary and bool((md as Dictionary).get("harbor_builtin", false))
 
 
+static func preserve_harbor_gift_meta(src_meta: Dictionary, dst_meta: Dictionary) -> Dictionary:
+	## Preserves Harbor gift provenance & 0 G anti-laundering override across place/move/drop/pickup cycles.
+	var out := dst_meta.duplicate(true)
+	if src_meta.is_empty():
+		return out
+	var is_gift := bool(src_meta.get("harbor_gift", false)) or (src_meta.has("sell_price_override") and int(src_meta.get("sell_price_override", -1)) == 0)
+	if not is_gift:
+		return out
+	if bool(src_meta.get("harbor_gift", false)):
+		out["harbor_gift"] = true
+	for gk: String in ["gift_from_fp", "gift_from_name", "gift_from_home"]:
+		if src_meta.has(gk) and not String(src_meta.get(gk, "")).is_empty():
+			out[gk] = String(src_meta.get(gk, ""))
+	out["sell_price_override"] = 0
+	return out
+
+
 func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionary:
 	if tile_map == null:
 		return {"ok": false, "reason": "no_map"}
@@ -306,7 +323,7 @@ func pickup_at(cx: int, cz: int) -> Dictionary:
 	var gp_var := String(gp.get("variant", ""))
 	# World weeds carry visual growth-stage metadata ("stage": 1|2); never leak it into inventory stacks!
 	var raw_gp_meta: Variant = gp.get("meta", {})
-	var gp_meta: Dictionary = {} if (kind == "weed" or not (raw_gp_meta is Dictionary)) else (raw_gp_meta as Dictionary).duplicate(true)
+	var gp_meta: Dictionary = {} if (kind == "weed" or not (raw_gp_meta is Dictionary)) else preserve_harbor_gift_meta(raw_gp_meta as Dictionary, (raw_gp_meta as Dictionary).duplicate(true))
 	if gp.has("bells_amount") and wallet != null:
 		var bamt := int(gp.get("bells_amount", 0))
 		if bamt > 0:
@@ -411,7 +428,7 @@ func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i
 	if drop_cell.x < 0:
 		return {"ok": false, "reason": "no_space_around"}
 	var raw_sd_meta: Variant = sd.get("meta", {})
-	var sd_meta: Dictionary = (raw_sd_meta as Dictionary).duplicate(true) if raw_sd_meta is Dictionary else {}
+	var sd_meta: Dictionary = preserve_harbor_gift_meta(raw_sd_meta as Dictionary, (raw_sd_meta as Dictionary).duplicate(true)) if raw_sd_meta is Dictionary else {}
 	var entry := spawn_ground_item(drop_cell.x, drop_cell.y, String(sd.get("id", "")), int(sd.get("qty", 1)), "ground_item", {
 		"durability": int(sd.get("durability", -1)),
 		"variant": String(sd.get("variant", "")),
@@ -534,7 +551,7 @@ func place_furniture_from_pocket(
 	ground_seq += 1
 	var pid := "pf_%d_%d_%d" % [target.x, target.y, ground_seq]
 	var raw_fm_meta: Variant = sd.get("meta", {})
-	var fm_meta: Dictionary = (raw_fm_meta as Dictionary).duplicate(true) if raw_fm_meta is Dictionary else {}
+	var fm_meta: Dictionary = preserve_harbor_gift_meta(raw_fm_meta as Dictionary, (raw_fm_meta as Dictionary).duplicate(true)) if raw_fm_meta is Dictionary else {}
 	var entry := {
 		"id": pid,
 		"kind": "fence" if cat == "fence" else "furniture",
@@ -595,7 +612,7 @@ func pickup_placed_furniture(
 	var iid := String(entry.get("item_id", ""))
 	var var_s := String(entry.get("variant", ""))
 	var raw_em: Variant = entry.get("meta", {})
-	var meta_d: Dictionary = (raw_em as Dictionary).duplicate(true) if raw_em is Dictionary else {}
+	var meta_d: Dictionary = preserve_harbor_gift_meta(raw_em as Dictionary, (raw_em as Dictionary).duplicate(true)) if raw_em is Dictionary else {}
 	if iid.is_empty():
 		return {"ok": false, "reason": "invalid_item"}
 	if not pk.can_add(iid, 1, var_s, meta_d):
@@ -616,6 +633,7 @@ func pickup_placed_furniture(
 		"pid": pid,
 		"item_id": iid,
 		"variant": var_s,
+		"meta": meta_d,
 		"cell": Vector2i(cx, cz),
 		"touched_acres": _collect_touched_acres(cx, cz, w_t, h_t),
 	}

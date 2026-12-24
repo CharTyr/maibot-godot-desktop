@@ -1,0 +1,1007 @@
+extends Node
+class_name IsleHarborPeers
+## Remote Traveler Actor Pool & Performance Manager for Public Harbor ("海港").
+## - Manages up to 23 remote peers (ValleyResidentActor + VoxelActorRig) under a dedicated HarborPeersRoot.
+## - Instant lightweight spawn with plain default preset appearance (0 frame hiccup),
+##   followed by nearest-to-camera frame-sliced VoxelPaintBook hydration (<= 2 peers/frame).
+## - Off-screen animation sleep: suspends bone/blink/rig updates for peers outside active camera frustum
+##   while keeping lightweight logical waypoint interpolation ticking.
+## - Real-time local blocklist enforcement: immediately strips custom VoxelPaintBook back to plain default,
+##   clears & suppresses speech/murmur bubbles, and prevents future hydration until unblocked.
+## - Synchronizes low-frequency pathfinding movement, side-by-side fishing (cast/hook/catch/cancel),
+##   shared bench & furniture co-sitting, umbrellas, held tools, reactions, and click-to-passport cards.
+
+const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleHarborIdentityScript = preload("res://scripts/isle/social/isle_harbor_identity.gd")
+const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
+const Seating = preload("res://scripts/isle/world/isle_seating.gd")
+const VoxelPaintBookScript = preload("res://scripts/voxel_character/voxel_paint_book.gd")
+const VoxelBridgeScript = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
+const ValleyResidentActorScript = preload("res://scripts/valley_resident_actor.gd")
+
+const MAX_REMOTE_PEERS: int = 23
+const MAX_HYDRATIONS_PER_FRAME: int = 2
+const MAX_HEARD_LINES_PER_PEER: int = 16
+const WALK_SPEED_MPS: float = 3.9
+const CATCHUP_SPEED_MPS: float = 5.8
+const OFFSCREEN_MARGIN_M: float = 3.5
+
+var kernel: Node = null
+var net_client: Variant = null
+var harbor_identity: IsleHarborIdentityScript = null
+var harbor_excursion: Variant = null
+var db: Variant = null
+var catalog: ValleyCatalog = null
+
+var peers_root: Node3D = null
+var _peers: Dictionary = {} # fp_id -> Dictionary state
+var _hydration_queue: Array[String] = [] # fp_id waiting to apply downloaded VoxelPaintBook
+var _plain_template_book: RefCounted = null
+var _plain_template_recipe: Dictionary = {}
+var _cam_pitch_deg: float = -28.5
+var _cam_yaw_deg: float = 0.0
+
+# Observability counters for automated performance regression checks
+var last_frame_hydrated_count: int = 0
+var max_single_frame_hydrated: int = 0
+var hydration_order_log: Array[Dictionary] = []
+
+
+func setup(p_kernel: Node, p_net: Variant, p_identity: IsleHarborIdentityScript, p_excursion: Variant, p_db: Variant, p_catalog: ValleyCatalog = null) -> void:
+	kernel = p_kernel
+	net_client = p_net
+	harbor_identity = p_identity
+	harbor_excursion = p_excursion
+	db = p_db
+	catalog = p_catalog
+
+
+func ensure_peers_root(parent_node: Node3D) -> Node3D:
+	if peers_root != null and is_instance_valid(peers_root):
+		if parent_node != null and peers_root.get_parent() != parent_node:
+			if peers_root.get_parent() != null:
+				peers_root.get_parent().remove_child(peers_root)
+			parent_node.add_child(peers_root)
+		return peers_root
+	peers_root = Node3D.new()
+	peers_root.name = "HarborPeersRoot"
+	if parent_node != null:
+		parent_node.add_child(peers_root)
+	else:
+		add_child(peers_root)
+	return peers_root
+
+
+func clear_all_peers() -> void:
+	for fp_k in _peers.keys():
+		var pd := _peers[fp_k] as Dictionary
+		_dispose_peer_visuals(pd)
+	_peers.clear()
+	_hydration_queue.clear()
+	last_frame_hydrated_count = 0
+	max_single_frame_hydrated = 0
+	hydration_order_log.clear()
+
+
+func get_peer_count() -> int:
+	return _peers.size()
+
+
+func has_peer(fp_id: String) -> bool:
+	return _peers.has(fp_id.strip_edges().to_lower())
+
+
+func get_peer_state(fp_id: String) -> Dictionary:
+	var key := fp_id.strip_edges().to_lower()
+	if not _peers.has(key):
+		return {}
+	var pd := _peers[key] as Dictionary
+	return {
+		"fp_id": String(pd["fp_id"]),
+		"name": String(pd["name"]),
+		"home": String(pd["home"]),
+		"title": String(pd["title"]),
+		"is_lake": bool(pd["is_lake"]),
+		"appearance_hash": String(pd["appearance_hash"]),
+		"hydrated_hash": String(pd["hydrated_hash"]),
+		"is_custom_hydrated": bool(pd["is_custom_hydrated"]),
+		"cx": float(pd["cx"]),
+		"cz": float(pd["cz"]),
+		"seat_uid": String(pd["seat_uid"]),
+		"umbrella_id": String(pd["umbrella_id"]),
+		"held_tool": String(pd["held_tool"]),
+		"in_grace": bool(pd["in_grace"]),
+		"sleeping": bool(pd["sleeping"]),
+		"fish_phase": String(pd["fish_phase"]),
+	}
+
+
+func get_all_peer_actors() -> Array[ValleyResidentActor]:
+	var out: Array[ValleyResidentActor] = []
+	for pd_v in _peers.values():
+		var pd := pd_v as Dictionary
+		var act := pd.get("actor", null) as ValleyResidentActor
+		if act != null and is_instance_valid(act):
+			out.append(act)
+	return out
+
+
+func get_awake_peer_count() -> int:
+	var n := 0
+	for pd_v in _peers.values():
+		if not bool((pd_v as Dictionary).get("sleeping", false)):
+			n += 1
+	return n
+
+
+func get_sleeping_peer_count() -> int:
+	var n := 0
+	for pd_v in _peers.values():
+		if bool((pd_v as Dictionary).get("sleeping", false)):
+			n += 1
+	return n
+
+
+func is_peer_sleeping(fp_id: String) -> bool:
+	var key := fp_id.strip_edges().to_lower()
+	if not _peers.has(key):
+		return false
+	return bool((_peers[key] as Dictionary).get("sleeping", false))
+
+
+func is_seat_occupied_by_peer(seat_uid: String) -> bool:
+	if seat_uid.is_empty():
+		return false
+	for pd_v in _peers.values():
+		if String((pd_v as Dictionary).get("seat_uid", "")) == seat_uid:
+			return true
+	return false
+
+
+func sync_camera_angles(pitch_deg: float, yaw_deg: float) -> void:
+	_cam_pitch_deg = pitch_deg
+	_cam_yaw_deg = yaw_deg
+	for pd_v in _peers.values():
+		var pd := pd_v as Dictionary
+		if bool(pd.get("sleeping", false)):
+			continue
+		var act := pd.get("actor", null) as ValleyResidentActor
+		if act != null and is_instance_valid(act):
+			act.sync_to_camera(pitch_deg, yaw_deg)
+
+
+static func grid_to_world(amap: Variant, gx: float, gz: float) -> Vector3:
+	var wx := IsleTileMapScript.ORIGIN_X + (gx + 0.5) * IsleTileMapScript.TILE_SIZE_M
+	var wz := IsleTileMapScript.ORIGIN_Z + (gz + 0.5) * IsleTileMapScript.TILE_SIZE_M
+	var wy := 0.0
+	if amap != null and amap.has_method("world_surface_y"):
+		wy = float(amap.call("world_surface_y", wx, wz))
+	return Vector3(wx, wy, wz)
+
+
+static func world_to_grid(wp: Vector3) -> Vector2:
+	var gx := clampf((wp.x - IsleTileMapScript.ORIGIN_X) / IsleTileMapScript.TILE_SIZE_M - 0.5, 0.0, float(IsleTileMapScript.WIDTH - 1))
+	var gz := clampf((wp.z - IsleTileMapScript.ORIGIN_Z) / IsleTileMapScript.TILE_SIZE_M - 0.5, 0.0, float(IsleTileMapScript.HEIGHT - 1))
+	return Vector2(gx, gz)
+
+
+func _is_blocked(fp_id: String) -> bool:
+	return harbor_identity != null and harbor_identity.is_blocked(fp_id)
+
+
+func _get_harbor_map() -> IsleTileMapScript:
+	if harbor_excursion != null:
+		return harbor_excursion.get("harbor_map") as IsleTileMapScript
+	return null
+
+
+func _get_harbor_nav() -> RefCounted:
+	if harbor_excursion != null:
+		return harbor_excursion.get("harbor_nav") as RefCounted
+	return null
+
+
+func _ensure_plain_default_book() -> RefCounted:
+	if _plain_template_book == null:
+		_plain_template_book = VoxelBridgeScript.book_for_builtin("clover")
+		_plain_template_recipe = VoxelBridgeScript.default_maimai_recipe()
+	return _plain_template_book
+
+
+func _clone_plain_default_book() -> RefCounted:
+	var tmpl := _ensure_plain_default_book()
+	var fresh := VoxelPaintBookScript.new(false)
+	fresh.restore(tmpl.call("snapshot") as Dictionary)
+	return fresh
+
+
+func _apply_plain_default_book(pd: Dictionary) -> void:
+	var act := pd.get("actor", null) as ValleyResidentActor
+	var plain := _clone_plain_default_book()
+	pd["hydrated_hash"] = ""
+	pd["is_custom_hydrated"] = false
+	pd["paint_book_dict"] = {}
+	if act != null and is_instance_valid(act):
+		act.voxel_book = plain
+		if act.voxel_rig != null:
+			act.voxel_rig.apply_book(plain)
+		act.appearance_revision += 1
+
+
+func sync_initial_peers(peers_list: Array) -> void:
+	clear_all_peers()
+	var my_fp := harbor_identity.fp_id if harbor_identity != null else ""
+	for pv in peers_list:
+		if pv is Dictionary:
+			var p_dict := pv as Dictionary
+			var fp := String(p_dict.get("fp_id", "")).strip_edges().to_lower()
+			if fp.is_empty() or fp == my_fp:
+				continue
+			add_or_update_peer(p_dict)
+
+
+func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
+	var fp := String(p_dict.get("fp_id", "")).strip_edges().to_lower()
+	if fp.is_empty():
+		return {}
+	if harbor_identity != null and fp == harbor_identity.fp_id:
+		return {}
+	var is_new := not _peers.has(fp)
+	if is_new and _peers.size() >= MAX_REMOTE_PEERS:
+		return {}
+
+	var amap := _get_harbor_map()
+	var cx := float(p_dict.get("cx", 56.0))
+	var cz := float(p_dict.get("cz", 73.0))
+	var tx := float(p_dict.get("tx", cx))
+	var tz := float(p_dict.get("tz", cz))
+	var wp := grid_to_world(amap, cx, cz)
+
+	var pd: Dictionary
+	if is_new:
+		var act := _spawn_peer_actor(fp, wp)
+		pd = {
+			"fp_id": fp,
+			"name": String(p_dict.get("name", "旅人")),
+			"home": String(p_dict.get("home", "麦谷")),
+			"title": String(p_dict.get("title", "")),
+			"is_lake": bool(p_dict.get("is_lake", false)),
+			"appearance_hash": String(p_dict.get("appearance_hash", "")),
+			"profile": (p_dict.get("profile", {}) as Dictionary).duplicate(true) if (p_dict.get("profile") is Dictionary) else {},
+			"cx": cx,
+			"cz": cz,
+			"tx": tx,
+			"tz": tz,
+			"world_pos": wp,
+			"waypoints": [] as Array[Vector3],
+			"wp_idx": 0,
+			"facing_xz": Vector2(0.0, 1.0),
+			"seat_uid": String(p_dict.get("seat_uid", "")),
+			"umbrella_id": String(p_dict.get("umbrella_id", "")),
+			"held_tool": String(p_dict.get("held_tool", "")),
+			"in_grace": bool(p_dict.get("in_grace", false)),
+			"grace_until_ms": int(p_dict.get("grace_until_ms", 0)),
+			"sleeping": false,
+			"hydrated_hash": "",
+			"is_custom_hydrated": false,
+			"paint_book_dict": {},
+			"actor": act,
+			"bobber_node": null,
+			"fish_line_mi": null,
+			"fish_phase": "idle",
+			"fish_water_pos": Vector3.ZERO,
+			"heard_lines": [] as Array[Dictionary],
+		}
+		_peers[fp] = pd
+	else:
+		pd = _peers[fp] as Dictionary
+		pd["name"] = String(p_dict.get("name", pd["name"]))
+		pd["home"] = String(p_dict.get("home", pd["home"]))
+		pd["title"] = String(p_dict.get("title", pd["title"]))
+		pd["is_lake"] = bool(p_dict.get("is_lake", pd["is_lake"]))
+		pd["in_grace"] = bool(p_dict.get("in_grace", false))
+		pd["grace_until_ms"] = int(p_dict.get("grace_until_ms", 0))
+		if p_dict.has("appearance_hash"):
+			pd["appearance_hash"] = String(p_dict.get("appearance_hash", ""))
+		if p_dict.has("seat_uid"):
+			pd["seat_uid"] = String(p_dict.get("seat_uid", ""))
+		if p_dict.has("umbrella_id"):
+			pd["umbrella_id"] = String(p_dict.get("umbrella_id", ""))
+		if p_dict.has("held_tool"):
+			pd["held_tool"] = String(p_dict.get("held_tool", ""))
+
+	# Apply initial seat, umbrella, and held tool
+	_apply_peer_equipment_and_seat(pd)
+
+	# Handle appearance hydration or blocklist stripping
+	var ahash := String(pd.get("appearance_hash", "")).strip_edges().to_lower()
+	if _is_blocked(fp):
+		_apply_plain_default_book(pd)
+	elif not ahash.is_empty() and String(pd.get("hydrated_hash", "")) != ahash:
+		_request_or_enqueue_hydration(fp, ahash)
+
+	# Record encounter objectively in Harbor excursion (without writing to villagers.documents)
+	if harbor_excursion != null and harbor_excursion.has_method("record_harbor_acquaintance") and not _is_blocked(fp):
+		harbor_excursion.call("record_harbor_acquaintance", fp, String(pd["name"]), String(pd["home"]), bool(pd["is_lake"]), false)
+
+	return pd
+
+
+func _spawn_peer_actor(fp_id: String, world_pos: Vector3) -> ValleyResidentActor:
+	var act: ValleyResidentActor = ValleyResidentActorScript.new()
+	act.name = "HarborPeer_%s" % fp_id
+	act.char_id = fp_id
+	act.hud_bubble_delegate = false # Native 3D pixel speech bubbles render crisply right over each peer!
+	var parent_r: Node = peers_root if (peers_root != null and is_instance_valid(peers_root)) else self
+	parent_r.add_child(act)
+	act._ensure_scene_nodes_built()
+	var plain_book := _clone_plain_default_book()
+	act.voxel_book = plain_book
+	if act.voxel_rig != null:
+		act.voxel_rig.apply_book(plain_book)
+	act._finalize_initial_pose(world_pos, {}, _cam_pitch_deg, _cam_yaw_deg, false)
+	act.begin_driven_control()
+	act.apply_driven_motion(world_pos, Vector2(0.0, 1.0), 0.0, 0.0)
+	return act
+
+
+func _dispose_peer_visuals(pd: Dictionary) -> void:
+	_clear_peer_fishing_visuals(pd)
+	var act := pd.get("actor", null) as ValleyResidentActor
+	if act != null and is_instance_valid(act):
+		act.queue_free()
+	pd["actor"] = null
+
+
+func mark_peer_grace(fp_id: String, grace_until_ms: int) -> void:
+	var key := fp_id.strip_edges().to_lower()
+	if not _peers.has(key):
+		return
+	var pd := _peers[key] as Dictionary
+	pd["in_grace"] = true
+	pd["grace_until_ms"] = grace_until_ms
+	(pd["waypoints"] as Array).clear()
+
+
+func remove_peer(fp_id: String) -> void:
+	var key := fp_id.strip_edges().to_lower()
+	_hydration_queue.erase(key)
+	if not _peers.has(key):
+		return
+	var pd := _peers[key] as Dictionary
+	_dispose_peer_visuals(pd)
+	_peers.erase(key)
+
+
+func apply_peer_move(msg: Dictionary) -> void:
+	var fp := String(msg.get("fp_id", "")).strip_edges().to_lower()
+	if not _peers.has(fp):
+		return
+	var pd := _peers[fp] as Dictionary
+	var amap := _get_harbor_map()
+	var hnav := _get_harbor_nav()
+	var cur_wp: Vector3 = pd["world_pos"] as Vector3
+	var tx := float(msg.get("tx", msg.get("cx", pd["cx"])))
+	var tz := float(msg.get("tz", msg.get("cz", pd["cz"])))
+	pd["cx"] = float(msg.get("cx", pd["cx"]))
+	pd["cz"] = float(msg.get("cz", pd["cz"]))
+	pd["tx"] = tx
+	pd["tz"] = tz
+	pd["in_grace"] = false
+
+	# Leaving a seat automatically clears seated posture
+	if not String(pd.get("seat_uid", "")).is_empty():
+		var dst_wp_chk := grid_to_world(amap, tx, tz)
+		if Vector2(dst_wp_chk.x - cur_wp.x, dst_wp_chk.z - cur_wp.z).length() > 0.65:
+			pd["seat_uid"] = ""
+			var act_s := pd.get("actor", null) as ValleyResidentActor
+			if act_s != null and is_instance_valid(act_s) and act_s.is_seated_or_seating():
+				act_s.clear_activity_posture()
+				act_s.stand_up_to(cur_wp, true)
+				act_s.begin_driven_control()
+
+	# Build smooth walkable waypoint path via Harbor navmesh (fallback to wire waypoints)
+	var target_wp := grid_to_world(amap, tx, tz)
+	var path_wps: Array[Vector3] = []
+	if hnav != null and hnav.has_method("find_path_world"):
+		var nav_r: Dictionary = hnav.call("find_path_world", cur_wp, target_wp, false, true) as Dictionary
+		if bool(nav_r.get("ok", false)):
+			var raw_wps: Array = nav_r.get("waypoints", []) as Array
+			for wv in raw_wps:
+				if wv is Vector3:
+					path_wps.append(wv as Vector3)
+	if path_wps.is_empty():
+		var wire_wps: Variant = msg.get("waypoints", [])
+		if wire_wps is Array and not (wire_wps as Array).is_empty():
+			for item in (wire_wps as Array):
+				if item is Array and (item as Array).size() >= 2:
+					path_wps.append(grid_to_world(amap, float((item as Array)[0]), float((item as Array)[1])))
+		if path_wps.is_empty():
+			path_wps.append(target_wp)
+	pd["waypoints"] = path_wps
+	pd["wp_idx"] = 1 if path_wps.size() > 1 else 0
+
+
+func apply_peer_state(msg: Dictionary) -> void:
+	var fp := String(msg.get("fp_id", "")).strip_edges().to_lower()
+	if not _peers.has(fp):
+		return
+	var pd := _peers[fp] as Dictionary
+	if msg.has("seat_uid"):
+		pd["seat_uid"] = String(msg.get("seat_uid", ""))
+	if msg.has("umbrella_id"):
+		pd["umbrella_id"] = String(msg.get("umbrella_id", ""))
+	if msg.has("held_tool"):
+		pd["held_tool"] = String(msg.get("held_tool", ""))
+	if msg.has("appearance_hash"):
+		var next_ah := String(msg.get("appearance_hash", "")).strip_edges().to_lower()
+		if next_ah != String(pd.get("appearance_hash", "")):
+			pd["appearance_hash"] = next_ah
+			if not _is_blocked(fp) and not next_ah.is_empty():
+				_request_or_enqueue_hydration(fp, next_ah)
+	_apply_peer_equipment_and_seat(pd)
+	var reaction := String(msg.get("reaction", "")).strip_edges()
+	if not reaction.is_empty() and not _is_blocked(fp):
+		var act := pd.get("actor", null) as ValleyResidentActor
+		if act != null and is_instance_valid(act):
+			act.show_pixel_bubble(reaction, "", 2.4)
+
+
+func _apply_peer_equipment_and_seat(pd: Dictionary) -> void:
+	var act := pd.get("actor", null) as ValleyResidentActor
+	if act == null or not is_instance_valid(act):
+		return
+	var seat_uid := String(pd.get("seat_uid", "")).strip_edges()
+	if not seat_uid.is_empty():
+		var seat_info := _resolve_harbor_seat_uid(seat_uid)
+		if not seat_info.is_empty():
+			(pd["waypoints"] as Array).clear()
+			var anc: Vector3 = seat_info.get("anchor_pos", pd["world_pos"]) as Vector3
+			pd["world_pos"] = anc
+			act.sit_at_socket(seat_info, true)
+			act.set_activity_posture("sitting")
+	elif act.is_seated_or_seating():
+		act.clear_activity_posture()
+		act.stand_up_to(pd["world_pos"] as Vector3, true)
+		act.begin_driven_control()
+
+	# Equip umbrella or held tool
+	if catalog != null:
+		var umb := String(pd.get("umbrella_id", "")).strip_edges()
+		var held := String(pd.get("held_tool", "")).strip_edges()
+		var want_prop := ""
+		if not umb.is_empty():
+			want_prop = "umbrella"
+		elif not held.is_empty():
+			want_prop = IsleItemModelForgeScript.resolve_handheld_prop_id(held, db)
+			if want_prop.is_empty():
+				want_prop = held
+		if act.equipped_prop_id != want_prop:
+			act.equip_handheld_prop(catalog, want_prop)
+
+
+func _resolve_harbor_seat_uid(seat_uid: String) -> Dictionary:
+	var amap := _get_harbor_map()
+	if amap == null:
+		return {}
+	var placements: Dictionary = amap.get("placements") as Dictionary
+	if placements.is_empty():
+		return {}
+	# Expected formats: "furn:<uid>:<slot>" or "hb:<pid>:<slot>" or "<pid>:<slot>"
+	var parts := seat_uid.split(":")
+	var pid_cand := ""
+	var slot_idx := 0
+	if parts.size() >= 3 and parts[0] == "furn":
+		var furn_uid := parts[1]
+		slot_idx = int(parts[2]) if parts[2].is_valid_int() else 0
+		pid_cand = "hb_sh_%s" % furn_uid
+		if not placements.has(pid_cand):
+			pid_cand = furn_uid
+	elif parts.size() >= 3 and parts[0] == "hb":
+		pid_cand = parts[1]
+		slot_idx = int(parts[2]) if parts[2].is_valid_int() else 0
+	elif parts.size() >= 2:
+		pid_cand = parts[0]
+		slot_idx = int(parts[1]) if parts[1].is_valid_int() else 0
+	else:
+		pid_cand = seat_uid
+	if not placements.has(pid_cand):
+		return {}
+	var pl := placements[pid_cand] as Dictionary
+	var center: Vector3 = amap.call("cell_center_world", int(pl.get("cx", 0)), int(pl.get("cz", 0))) as Vector3
+	center += Vector3(maxi(1, int(pl.get("w", 1))) - 1, 0, maxi(1, int(pl.get("h", 1))) - 1) * IsleTileMapScript.TILE_SIZE_M * 0.5
+	center.y = float(amap.call("world_surface_y", center.x, center.z))
+	return Seating.resolve(db, catalog, String(pl.get("item_id", "")), pid_cand, center, float(pl.get("rot", 0)), center, slot_idx, 1.18)
+
+
+func apply_peer_fish(msg: Dictionary) -> void:
+	var fp := String(msg.get("fp_id", "")).strip_edges().to_lower()
+	if not _peers.has(fp):
+		return
+	var pd := _peers[fp] as Dictionary
+	var act := pd.get("actor", null) as ValleyResidentActor
+	if act == null or not is_instance_valid(act):
+		return
+	var phase := String(msg.get("phase", "idle")).strip_edges().to_lower()
+	if phase == "cancel":
+		phase = "idle"
+	pd["fish_phase"] = phase
+	var amap := _get_harbor_map()
+	var wx := float(msg.get("wx", pd["cx"]))
+	var wz := float(msg.get("wz", pd["cz"]))
+	var water_wp := grid_to_world(amap, wx, wz)
+	water_wp.y = IsleTileMapScript.WATER_SURFACE_Y
+	pd["fish_water_pos"] = water_wp
+	var fish_id := String(msg.get("fish_id", "")).strip_edges()
+	var size_cm := float(msg.get("size_cm", 0.0))
+
+	if phase == "cast":
+		if catalog != null and act.equipped_prop_id != "fishing_rod":
+			act.equip_handheld_prop(catalog, "fishing_rod")
+		act.set_fishing_motion_phase("casting", water_wp)
+		_ensure_peer_bobber_visual(pd, water_wp)
+	elif phase == "hook":
+		if catalog != null and act.equipped_prop_id != "fishing_rod":
+			act.equip_handheld_prop(catalog, "fishing_rod")
+		act.set_fishing_motion_phase("biting", water_wp)
+		_ensure_peer_bobber_visual(pd, water_wp)
+		if not _is_blocked(fp):
+			act.show_pixel_bubble("alert", "", 1.4)
+		if kernel != null and kernel.get("terrain_chunks") != null:
+			var tc: Variant = kernel.get("terrain_chunks")
+			if tc.has_method("push_water_ripple"):
+				tc.call("push_water_ripple", Vector2(water_wp.x, water_wp.z), 1.45)
+	elif phase == "catch":
+		_clear_peer_fishing_visuals(pd)
+		act.set_fishing_motion_phase("landed", water_wp, {"fish_id": fish_id, "size_cm": size_cm})
+		act.trigger_greet_hop()
+		if not _is_blocked(fp):
+			act.show_pixel_bubble("sparkle", "", 2.2)
+	else:
+		_clear_peer_fishing_visuals(pd)
+		act.set_fishing_motion_phase("ended")
+		_apply_peer_equipment_and_seat(pd)
+
+
+func _ensure_peer_bobber_visual(pd: Dictionary, water_wp: Vector3) -> void:
+	var bob: Node3D = pd.get("bobber_node", null) as Node3D
+	if bob == null or not is_instance_valid(bob):
+		bob = Node3D.new()
+		bob.name = "PeerBobber_%s" % String(pd["fp_id"])
+		var mi := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.11
+		sm.height = 0.22
+		sm.radial_segments = 8
+		sm.rings = 4
+		mi.mesh = sm
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color("#E0644F")
+		mat.roughness = 0.75
+		mi.material_override = mat
+		bob.add_child(mi)
+		var parent_r: Node = peers_root if (peers_root != null and is_instance_valid(peers_root)) else self
+		parent_r.add_child(bob)
+		pd["bobber_node"] = bob
+	bob.position = Vector3(water_wp.x, IsleTileMapScript.WATER_SURFACE_Y + 0.04, water_wp.z)
+	bob.visible = not bool(pd.get("sleeping", false))
+
+
+func _clear_peer_fishing_visuals(pd: Dictionary) -> void:
+	var bob := pd.get("bobber_node", null) as Node3D
+	if bob != null and is_instance_valid(bob):
+		bob.queue_free()
+	pd["bobber_node"] = null
+	var fl := pd.get("fish_line_mi", null) as MeshInstance3D
+	if fl != null and is_instance_valid(fl):
+		fl.queue_free()
+	pd["fish_line_mi"] = null
+
+
+func apply_peer_chat(msg: Dictionary) -> bool:
+	## Displays warm overhead dialogue bubble & records earshot line (strictly returns false if sender is blocked!).
+	var fp := String(msg.get("from_fp", "")).strip_edges().to_lower()
+	if fp.is_empty() or _is_blocked(fp):
+		return false
+	var text := String(msg.get("text", "")).strip_edges()
+	if text.is_empty():
+		return false
+	if not _peers.has(fp):
+		return true
+	var pd := _peers[fp] as Dictionary
+	var lines: Array = pd["heard_lines"] as Array
+	lines.append({
+		"msg_id": String(msg.get("msg_id", "")),
+		"from_fp": fp,
+		"from_name": String(msg.get("from_name", pd["name"])),
+		"text": text,
+		"target_fp": String(msg.get("target_fp", "")),
+		"ts_ms": int(msg.get("ts_ms", int(Time.get_unix_time_from_system() * 1000.0))),
+	})
+	while lines.size() > MAX_HEARD_LINES_PER_PEER:
+		lines.pop_front()
+	var act := pd.get("actor", null) as ValleyResidentActor
+	if act != null and is_instance_valid(act):
+		act.show_dialogue_bubble(text, 5.2)
+	if harbor_excursion != null and harbor_excursion.has_method("record_harbor_acquaintance"):
+		harbor_excursion.call("record_harbor_acquaintance", fp, String(pd["name"]), String(pd["home"]), bool(pd["is_lake"]), true)
+	return true
+
+
+func apply_peer_murmur(msg: Dictionary) -> bool:
+	## Out-of-earshot (> 14 tiles) restrained "..." bubble with ZERO text leakage!
+	var fp := String(msg.get("from_fp", "")).strip_edges().to_lower()
+	if fp.is_empty() or _is_blocked(fp):
+		return false
+	if not _peers.has(fp):
+		return false
+	var pd := _peers[fp] as Dictionary
+	var act := pd.get("actor", null) as ValleyResidentActor
+	if act != null and is_instance_valid(act):
+		act.show_pixel_bubble("", "…", 2.4)
+	return true
+
+
+func apply_block_state(fp_id: String, blocked: bool) -> void:
+	var key := fp_id.strip_edges().to_lower()
+	if not _peers.has(key):
+		return
+	var pd := _peers[key] as Dictionary
+	if blocked:
+		_hydration_queue.erase(key)
+		_apply_plain_default_book(pd)
+		var act := pd.get("actor", null) as ValleyResidentActor
+		if act != null and is_instance_valid(act):
+			act.clear_pixel_bubble()
+	else:
+		var ahash := String(pd.get("appearance_hash", "")).strip_edges().to_lower()
+		if not ahash.is_empty():
+			_request_or_enqueue_hydration(key, ahash)
+
+
+func on_blob_ready(blob_hash: String, data: Dictionary) -> void:
+	var h := blob_hash.strip_edges().to_lower()
+	if h.is_empty() or data.is_empty():
+		return
+	for fp_k in _peers.keys():
+		var fp := String(fp_k)
+		if _is_blocked(fp):
+			continue
+		var pd := _peers[fp] as Dictionary
+		if String(pd.get("appearance_hash", "")).to_lower() == h and String(pd.get("hydrated_hash", "")) != h:
+			if not _hydration_queue.has(fp):
+				_hydration_queue.append(fp)
+
+
+func _request_or_enqueue_hydration(fp_id: String, ahash: String) -> void:
+	if _is_blocked(fp_id) or ahash.is_empty():
+		return
+	if net_client != null and net_client.has_method("has_cached_blob") and bool(net_client.call("has_cached_blob", ahash)):
+		if not _hydration_queue.has(fp_id):
+			_hydration_queue.append(fp_id)
+		return
+	if net_client != null and net_client.has_method("fetch_blob"):
+		net_client.call("fetch_blob", ahash)
+
+
+func step_hydration_budget(cam_world_pos: Vector3) -> int:
+	## Hydrates at most MAX_HYDRATIONS_PER_FRAME (2) nearest waiting peers per frame!
+	last_frame_hydrated_count = 0
+	if _hydration_queue.is_empty() or net_client == null:
+		return 0
+	# Sort waiting peers nearest-to-camera first
+	_hydration_queue.sort_custom(func(a_fp: String, b_fp: String) -> bool:
+		var pa := _peers.get(a_fp, {}) as Dictionary
+		var pb := _peers.get(b_fp, {}) as Dictionary
+		var wa: Vector3 = pa.get("world_pos", Vector3.ZERO) as Vector3
+		var wb: Vector3 = pb.get("world_pos", Vector3.ZERO) as Vector3
+		var da := Vector2(wa.x - cam_world_pos.x, wa.z - cam_world_pos.z).length_squared()
+		var db_d := Vector2(wb.x - cam_world_pos.x, wb.z - cam_world_pos.z).length_squared()
+		if absf(da - db_d) > 0.001:
+			return da < db_d
+		return a_fp < b_fp
+	)
+	var hydrated_now := 0
+	var frame_i := Engine.get_process_frames()
+	while hydrated_now < MAX_HYDRATIONS_PER_FRAME and not _hydration_queue.is_empty():
+		var fp: String = String(_hydration_queue.pop_front())
+		if not _peers.has(fp) or _is_blocked(fp):
+			continue
+		var pd := _peers[fp] as Dictionary
+		var ahash := String(pd.get("appearance_hash", "")).strip_edges().to_lower()
+		if ahash.is_empty() or String(pd.get("hydrated_hash", "")) == ahash:
+			continue
+		var blob_d: Dictionary = net_client.call("get_cached_blob", ahash) as Dictionary
+		if blob_d.is_empty():
+			continue
+		var book := VoxelPaintBookScript.new(false)
+		if not book.from_voxel_dict(blob_d, true):
+			pd["hydrated_hash"] = ahash # Mark bad blob handled so we don't spin forever
+			continue
+		var act := pd.get("actor", null) as ValleyResidentActor
+		if act != null and is_instance_valid(act):
+			act.voxel_book = book
+			if act.voxel_rig != null:
+				act.voxel_rig.apply_book(book)
+			act.appearance_revision += 1
+		pd["hydrated_hash"] = ahash
+		pd["is_custom_hydrated"] = true
+		pd["paint_book_dict"] = blob_d.duplicate(true)
+		hydrated_now += 1
+		var wp_h: Vector3 = pd.get("world_pos", Vector3.ZERO) as Vector3
+		hydration_order_log.append({
+			"frame": frame_i,
+			"fp_id": fp,
+			"dist_sq": Vector2(wp_h.x - cam_world_pos.x, wp_h.z - cam_world_pos.z).length_squared(),
+		})
+		if hydration_order_log.size() > 64:
+			hydration_order_log.pop_front()
+	last_frame_hydrated_count = hydrated_now
+	if hydrated_now > max_single_frame_hydrated:
+		max_single_frame_hydrated = hydrated_now
+	return hydrated_now
+
+
+func _get_active_camera() -> Camera3D:
+	if kernel != null:
+		var g: Node = kernel.get("game") as Node
+		if g != null:
+			var pcam := g.get("pixel_cam") as Camera3D
+			if pcam != null and is_instance_valid(pcam):
+				return pcam
+	var vp := get_viewport()
+	return vp.get_camera_3d() if vp != null else null
+
+
+func _get_camera_focus_pos() -> Vector3:
+	if kernel != null:
+		var cr: Variant = kernel.get("camera_rig")
+		if cr != null:
+			var ltp: Variant = cr.get("locked_target_pos")
+			if ltp is Vector3:
+				return ltp as Vector3
+		var pa := kernel.get("player_actor") as ValleyResidentActor
+		if pa != null and is_instance_valid(pa):
+			return pa.current_anchor_pos
+	var cam := _get_active_camera()
+	return cam.global_position if cam != null else Vector3.ZERO
+
+
+func _is_world_pos_on_screen(cam: Camera3D, wp: Vector3) -> bool:
+	if cam == null or not is_instance_valid(cam):
+		# Headless fallback without a Camera3D: compare against camera focus point (~16m view box)
+		var focus := _get_camera_focus_pos()
+		return absf(wp.x - focus.x) <= 18.0 and absf(wp.z - focus.z) <= 14.0
+	if cam.projection == Camera3D.PROJECTION_ORTHOGONAL:
+		var local_p := cam.global_transform.affine_inverse() * wp
+		var half_h := cam.size * 0.5 + OFFSCREEN_MARGIN_M
+		var aspect := 1.59
+		var vp := cam.get_viewport()
+		if vp != null:
+			var vr := vp.get_visible_rect().size
+			if vr.y > 1.0:
+				aspect = vr.x / vr.y
+		var half_w := cam.size * 0.5 * aspect + OFFSCREEN_MARGIN_M
+		return absf(local_p.x) <= half_w and absf(local_p.y) <= half_h and local_p.z <= 12.0 and local_p.z >= -cam.far
+	if cam.is_position_behind(wp):
+		return false
+	return cam.is_position_in_frustum(wp)
+
+
+func update_visibility_sleep(cam_override: Camera3D = null) -> void:
+	var cam := cam_override if cam_override != null else _get_active_camera()
+	for pd_v in _peers.values():
+		var pd := pd_v as Dictionary
+		var wp: Vector3 = pd["world_pos"] as Vector3
+		var on_scr := _is_world_pos_on_screen(cam, wp)
+		var want_sleep := not on_scr
+		var was_sleep := bool(pd.get("sleeping", false))
+		pd["sleeping"] = want_sleep
+		var act := pd.get("actor", null) as ValleyResidentActor
+		if act != null and is_instance_valid(act):
+			if want_sleep:
+				if not was_sleep or act.is_processing():
+					act.set_process(false)
+					act.set_meta("harbor_sleeping", true)
+					if act.voxel_rig != null:
+						act.voxel_rig.visible = false
+			else:
+				if was_sleep or not act.is_processing():
+					act.set_process(true)
+					act.set_meta("harbor_sleeping", false)
+					if act.voxel_rig != null:
+						act.voxel_rig.visible = true
+					act.sync_to_camera(_cam_pitch_deg, _cam_yaw_deg)
+					if not act.is_seated_or_seating():
+						act.apply_driven_motion(wp, pd["facing_xz"] as Vector2, 0.0, 0.0)
+		var bob := pd.get("bobber_node", null) as Node3D
+		if bob != null and is_instance_valid(bob):
+			bob.visible = not want_sleep
+
+
+func tick_peers(delta: float, cam_override: Camera3D = null) -> void:
+	if _peers.is_empty():
+		last_frame_hydrated_count = 0
+		return
+	var dt := clampf(delta, 0.0, 0.1)
+	var amap := _get_harbor_map()
+
+	# 1. Lightweight logical waypoint interpolation for all peers (even sleeping ones)
+	for pd_v in _peers.values():
+		var pd := pd_v as Dictionary
+		var act := pd.get("actor", null) as ValleyResidentActor
+		var sleeping := bool(pd.get("sleeping", false))
+		var moved_m := 0.0
+		var run_ratio := 0.0
+		if not bool(pd.get("in_grace", false)) and String(pd.get("seat_uid", "")).is_empty():
+			var wps: Array = pd["waypoints"] as Array
+			var wp_idx := int(pd.get("wp_idx", 0))
+			if wp_idx < wps.size():
+				var cur_p: Vector3 = pd["world_pos"] as Vector3
+				var tgt_p: Vector3 = wps[wp_idx] as Vector3
+				var to_xz := Vector2(tgt_p.x - cur_p.x, tgt_p.z - cur_p.z)
+				var rem_d := to_xz.length()
+				var spd := CATCHUP_SPEED_MPS if (wps.size() - wp_idx > 4 or rem_d > 5.0) else WALK_SPEED_MPS
+				var step_m := spd * dt
+				if rem_d <= maxf(0.08, step_m):
+					cur_p = tgt_p
+					wp_idx += 1
+					moved_m = rem_d
+				else:
+					var dir_xz := to_xz / rem_d
+					cur_p.x += dir_xz.x * step_m
+					cur_p.z += dir_xz.y * step_m
+					if amap != null and amap.has_method("world_surface_y"):
+						cur_p.y = float(amap.call("world_surface_y", cur_p.x, cur_p.z))
+					pd["facing_xz"] = dir_xz
+					moved_m = step_m
+				run_ratio = 1.0 if spd > WALK_SPEED_MPS + 0.5 else 0.45
+				pd["world_pos"] = cur_p
+				pd["wp_idx"] = wp_idx
+				var gc := world_to_grid(cur_p)
+				pd["cx"] = gc.x
+				pd["cz"] = gc.y
+				if wp_idx >= wps.size():
+					wps.clear()
+					pd["wp_idx"] = 0
+		if act != null and is_instance_valid(act):
+			var wp_now: Vector3 = pd["world_pos"] as Vector3
+			if sleeping:
+				act.position = wp_now
+				act.current_anchor_pos = wp_now
+			elif not act.is_seated_or_seating():
+				act.apply_driven_motion(wp_now, pd["facing_xz"] as Vector2, moved_m, run_ratio)
+
+	# 2. Update off-screen sleep state from live camera frustum
+	update_visibility_sleep(cam_override)
+
+	# 3. Frame-sliced nearest-first VoxelPaintBook hydration (<= 2 peers/frame!)
+	step_hydration_budget(_get_camera_focus_pos())
+
+
+func _process(delta: float) -> void:
+	if harbor_excursion == null or not bool(harbor_excursion.get("is_active")):
+		return
+	tick_peers(delta)
+
+
+static func _ray_aabb_t(ro: Vector3, rd: Vector3, box: AABB) -> float:
+	var tmin := -INF
+	var tmax := INF
+	for axis in range(3):
+		var o := ro[axis]
+		var d := rd[axis]
+		var mn := box.position[axis]
+		var mx := box.end[axis]
+		if absf(d) < 0.00001:
+			if o < mn or o > mx:
+				return -1.0
+		else:
+			var t1 := (mn - o) / d
+			var t2 := (mx - o) / d
+			if t1 > t2:
+				var tmp := t1
+				t1 = t2
+				t2 = tmp
+			tmin = maxf(tmin, t1)
+			tmax = minf(tmax, t2)
+			if tmin > tmax:
+				return -1.0
+	return tmin if tmin >= 0.0 else (tmax if tmax >= 0.0 else -1.0)
+
+
+func pick_peer_by_ray(ro: Vector3, rd: Vector3, fallback_world: Vector3, has_ray: bool = true) -> Dictionary:
+	var best_fp := ""
+	var best_t := INF
+	var best_pos := Vector3.ZERO
+	if has_ray:
+		for fp_k in _peers.keys():
+			var pd := _peers[fp_k] as Dictionary
+			var act := pd.get("actor", null) as ValleyResidentActor
+			if act == null or not is_instance_valid(act):
+				continue
+			var box: AABB = act.get_pick_aabb().grow(0.18)
+			var t := _ray_aabb_t(ro, rd, box)
+			if t >= 0.0 and t < best_t:
+				best_t = t
+				best_fp = String(fp_k)
+				best_pos = pd["world_pos"] as Vector3
+	if best_fp.is_empty():
+		var best_d := 1.45
+		for fp_k in _peers.keys():
+			var pd := _peers[fp_k] as Dictionary
+			var wp: Vector3 = pd["world_pos"] as Vector3
+			var d := Vector2(wp.x - fallback_world.x, wp.z - fallback_world.z).length()
+			if d < best_d:
+				best_d = d
+				best_fp = String(fp_k)
+				best_pos = wp
+	if best_fp.is_empty():
+		return {}
+	var hit_pd := _peers[best_fp] as Dictionary
+	return {
+		"fp_id": best_fp,
+		"name": String(hit_pd["name"]),
+		"pos": best_pos,
+		"t": best_t,
+	}
+
+
+func get_heard_lines_for_peer(fp_id: String, gateway_ref: Variant = null) -> Array[Dictionary]:
+	var key := fp_id.strip_edges().to_lower()
+	if _is_blocked(key):
+		return []
+	var out: Array[Dictionary] = []
+	var seen_ids: Dictionary = {}
+	if gateway_ref != null and gateway_ref.has_method("get_harbor_heard_lines_for_peer"):
+		var gw_lines: Variant = gateway_ref.call("get_harbor_heard_lines_for_peer", key)
+		if gw_lines is Array:
+			for gl in (gw_lines as Array):
+				if gl is Dictionary:
+					var gld := (gl as Dictionary).duplicate(true)
+					var mid := String(gld.get("msg_id", ""))
+					if mid.is_empty() or not seen_ids.has(mid):
+						if not mid.is_empty():
+							seen_ids[mid] = true
+						out.append(gld)
+	if _peers.has(key):
+		var local_lines: Array = (_peers[key] as Dictionary).get("heard_lines", []) as Array
+		for ll in local_lines:
+			if ll is Dictionary:
+				var lld := (ll as Dictionary).duplicate(true)
+				var mid := String(lld.get("msg_id", ""))
+				if mid.is_empty() or not seen_ids.has(mid):
+					if not mid.is_empty():
+						seen_ids[mid] = true
+					out.append(lld)
+	return out
+
+
+func build_peer_passport_info(fp_id: String, gateway_ref: Variant = null) -> Dictionary:
+	var key := fp_id.strip_edges().to_lower()
+	if not _peers.has(key):
+		return {}
+	var pd := _peers[key] as Dictionary
+	var blocked := _is_blocked(key)
+	var act := pd.get("actor", null) as ValleyResidentActor
+	var pb: RefCounted = null
+	if blocked:
+		pb = _clone_plain_default_book()
+	elif act != null and is_instance_valid(act) and act.voxel_book != null:
+		pb = act.voxel_book
+	else:
+		pb = _clone_plain_default_book()
+	var is_lk := bool(pd.get("is_lake", false))
+	var recipe_d := VoxelBridgeScript.recipe_from_book(pb) if pb != null else _plain_template_recipe.duplicate(true)
+	return {
+		"fp_id": key,
+		"name": String(pd.get("name", "旅人")),
+		"home_name": String(pd.get("home", "麦谷")),
+		"home_biome": "lake" if is_lk else "island",
+		"is_lake": is_lk,
+		"title": String(pd.get("title", "")),
+		"paint_book": pb,
+		"recipe": recipe_d,
+		"blocked": blocked,
+		"heard_lines": get_heard_lines_for_peer(key, gateway_ref),
+	}

@@ -35,6 +35,7 @@ var server_time_offset_sec: int = 0 # Calibration offset for Phase 2 room handsh
 var sim_utc_override: int = -1 # Deterministic test hook (>= 0 overrides OS wall clock)
 var departed_utc_sec: int = 0
 var session_catches: Array[Dictionary] = [] # [{fish_id, name, cm}]
+var session_acquaintances: Dictionary = {} # fp_id -> {fp_id, name, home, is_lake, chatted}
 
 var _main_tile_map: IsleTileMapScript = null
 var _departure_checksum: String = ""
@@ -53,6 +54,7 @@ func reset_runtime() -> void:
 	last_return_write_fence_ok = false
 	departed_utc_sec = 0
 	session_catches.clear()
+	session_acquaintances.clear()
 	_main_tile_map = null
 	_departure_checksum = ""
 	_departure_snapshot = {}
@@ -162,6 +164,7 @@ func depart(
 	deferred_rollover_pending = false
 	last_return_write_fence_ok = false
 	session_catches.clear()
+	session_acquaintances.clear()
 	departed_utc_sec = get_harbor_utc_sec()
 
 	harbor_info = IsleHarborGenScript.generate_harbor_map(db)
@@ -192,6 +195,27 @@ func record_harbor_catch(fish_id: String, fish_name: String, cm_val: float = 0.0
 	})
 
 
+func record_harbor_acquaintance(fp_id: String, peer_name: String, peer_home: String = "", is_lake: bool = false, chatted: bool = false) -> void:
+	if not is_active:
+		return
+	var clean_fp := fp_id.strip_edges().to_lower()
+	if clean_fp.is_empty():
+		return
+	var clean_nm := peer_name.strip_edges()
+	if clean_nm.is_empty():
+		clean_nm = "旅人"
+	var clean_hm := peer_home.strip_edges()
+	var prev: Dictionary = session_acquaintances.get(clean_fp, {}) as Dictionary
+	var had_chat := bool(prev.get("chatted", false))
+	session_acquaintances[clean_fp] = {
+		"fp_id": clean_fp,
+		"name": clean_nm,
+		"home": clean_hm if not clean_hm.is_empty() else String(prev.get("home", "")),
+		"is_lake": is_lake or bool(prev.get("is_lake", false)),
+		"chatted": had_chat or chatted,
+	}
+
+
 func build_return_life_summary() -> Dictionary:
 	## Builds ONE concise objective fact summary for IsleDailyLife (never mutates villagers.documents!).
 	var catch_n := session_catches.size()
@@ -204,10 +228,43 @@ func build_return_life_summary() -> Dictionary:
 			fish_ids.append(fid)
 		if not nm.is_empty() and not species_names.has(nm):
 			species_names.append(nm)
+
+	var acq_keys: Array[String] = []
+	for fk in session_acquaintances.keys():
+		acq_keys.append(String(fk))
+	acq_keys.sort()
+	var acq_list: Array[Dictionary] = []
+	var chatted_names: Array[String] = []
+	var met_names: Array[String] = []
+	for fk in acq_keys:
+		var rec := (session_acquaintances[fk] as Dictionary).duplicate(true)
+		acq_list.append(rec)
+		var anm := String(rec.get("name", "旅人"))
+		if bool(rec.get("chatted", false)) and not chatted_names.has(anm):
+			chatted_names.append(anm)
+		if not met_names.has(anm):
+			met_names.append(anm)
+
+	var acq_clause := ""
+	if not chatted_names.is_empty():
+		var c_prev: Array[String] = []
+		for i in range(mini(2, chatted_names.size())):
+			c_prev.append(chatted_names[i])
+		var c_tail := "等 %d 位旅人" % chatted_names.size() if chatted_names.size() > 2 else ""
+		acq_clause = "和%s%s聊了几句" % ["、".join(c_prev), c_tail]
+	elif not met_names.is_empty():
+		var m_prev: Array[String] = []
+		for i in range(mini(2, met_names.size())):
+			m_prev.append(met_names[i])
+		var m_tail := "等 %d 位旅人" % met_names.size() if met_names.size() > 2 else ""
+		acq_clause = "遇见了%s%s" % ["、".join(m_prev), m_tail]
+
 	var summary := "去海港逛了一圈平安返航"
 	if catch_n == 1:
 		var one_nm := species_names[0] if not species_names.is_empty() else "一条鱼"
 		summary = "去了海港吹风垂钓，带回了%s" % one_nm
+		if not acq_clause.is_empty():
+			summary += "，还" + acq_clause
 	elif catch_n > 1:
 		var preview: Array[String] = []
 		for i in range(mini(2, species_names.size())):
@@ -215,15 +272,23 @@ func build_return_life_summary() -> Dictionary:
 		var tail := "等" if species_names.size() > 2 else ""
 		var list_s := "、".join(preview) + tail
 		summary = "去了海港吹风垂钓，带回了 %d 条鱼（%s）" % [catch_n, list_s]
+		if not acq_clause.is_empty():
+			summary += "，还" + acq_clause
+	elif not acq_clause.is_empty():
+		summary = "去了海港漫步，%s后平安返航" % acq_clause
+
+	var details: Dictionary = {
+		"place": "harbor",
+		"event": "return",
+		"fish_count": catch_n,
+		"fish_ids": fish_ids,
+		"species": species_names,
+	}
+	if not acq_list.is_empty():
+		details["acquaintances"] = acq_list
 	return {
 		"summary": summary,
-		"details": {
-			"place": "harbor",
-			"event": "return",
-			"fish_count": catch_n,
-			"fish_ids": fish_ids,
-			"species": species_names,
-		},
+		"details": details,
 	}
 
 

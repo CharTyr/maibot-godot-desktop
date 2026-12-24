@@ -1,0 +1,1242 @@
+extends Node
+class_name IsleHarborSharedItems
+## Phase 4 Crash-Safe Harbor Shared Furniture & Atomic Ground Gift Drops Manager.
+## - Crash-safe escrow persisted inside existing v8 module `IsleNookMiles.harbor_escrow`
+##   (omitted from save when empty for 0 diff; reconciled automatically on boot, return home, & room switch).
+## - Shared Furniture (`harbor_place` / `harbor_stow`):
+##   * <= 2 furniture per player, strictly enforces `IsleHarborGen.is_harbor_no_place_cell`
+##   * Uploads custom `ugc_*` blueprints (<= 8 KB) via `/blob/:hash`
+##   * Re-validates every remote blueprint locally via `IsleUgcValidator` (S0-S7) & caps remote blueprints at <= 256
+##   * Invalid/over-cap remote blueprints safely fall back to plain wooden stool (`furn_camp_stool`)
+##   * Co-sit via `"furn:<uid>:<slot>"`, owner-only stow (non-owners never see stow).
+## - Ground Gift Drops (`harbor_drop` / `item_claim` -> `drop_claimed`):
+##   * Strictly bans currency, vouchers, tickets, harbor_pass, kits, unsellable/key_item, equipped & locked items
+##   * Atomic server-authoritative claim reconciles owner escrow & delivers signed 0 G `harbor_gift` to winner.
+
+const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleHarborGenScript = preload("res://scripts/isle/world/isle_harbor_gen.gd")
+const IsleHarborIdentityScript = preload("res://scripts/isle/social/isle_harbor_identity.gd")
+const IsleTreesScript = preload("res://scripts/isle/activities/isle_trees.gd")
+const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
+const IsleUgcValidatorScript = preload("res://scripts/isle/agents/isle_ugc_validator.gd")
+const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
+
+const MAX_FURN_PER_PLAYER: int = 2
+const MAX_DROPS_PER_PLAYER: int = 5
+const MAX_REMOTE_HARBOR_BLUEPRINTS: int = 256
+const MAX_INTERACT_DIST_TILES: float = 5.0
+const FALLBACK_FURN_ITEM_ID: String = "furn_camp_stool"
+
+const BANNED_DROP_EXACT_IDS: PackedStringArray = [
+	"bell_bag",
+	"bells_bag",
+	"bell_voucher",
+	"coins_voucher",
+	"nook_miles_ticket",
+	"harbor_pass",
+	"camp_tent_kit",
+	"partner_cabin_kit",
+	"tailor_kit",
+]
+const BANNED_DROP_CATEGORIES: PackedStringArray = [
+	"bell_bag",
+	"bells_bag",
+	"currency",
+	"voucher",
+	"pass",
+	"ticket",
+	"kit",
+]
+const BANNED_PLACE_IDS: PackedStringArray = [
+	"camp_tent_kit",
+	"partner_cabin_kit",
+	"tailor_kit",
+	"harbor_pass",
+	"nook_miles_ticket",
+	"bell_voucher",
+	"coins_voucher",
+]
+
+var kernel: Node = null
+var net_client: Variant = null
+var harbor_identity: IsleHarborIdentityScript = null
+var harbor_excursion: Variant = null
+var db: Variant = null
+var catalog: ValleyCatalog = null
+var ugc_registry: Variant = null
+var pockets: Variant = null
+var home: Variant = null
+var nook_miles: Variant = null
+var session: Variant = null
+
+var drops_root: Node3D = null
+var _placed_furniture: Dictionary = {} # furn_uid -> Dictionary (wire furn + pid + render_item_id)
+var _ground_drops: Dictionary = {} # drop_uid -> Dictionary (wire drop + visual_node)
+var _pending_place_escrows: Array[Dictionary] = [] # [{escrow_id, item_id, gx, gz}]
+var _pending_drop_escrows: Array[Dictionary] = [] # [{escrow_id, client_drop_id}]
+var _seq: int = 0
+
+# Ephemeral Harbor remote blueprint cache (capped at 256, purged cleanly on Harbor exit)
+var _remote_bp_item_ids: Dictionary = {} # bp_hash -> ephemeral item_id
+var _remote_bp_rejected: Dictionary = {} # bp_hash -> reject_reason
+var _pending_furn_bp_uids: Dictionary = {} # bp_hash -> Array[String furn_uid]
+var _pending_gift_bp_claims: Dictionary = {} # bp_hash -> Array[Dictionary claim_ctx]
+
+
+func setup(
+	p_kernel: Node,
+	p_net: Variant,
+	p_identity: IsleHarborIdentityScript,
+	p_excursion: Variant,
+	p_db: Variant,
+	p_catalog: ValleyCatalog,
+	p_ugc: Variant,
+	p_pockets: Variant,
+	p_home: Variant,
+	p_nook_miles: Variant,
+	p_session: Variant
+) -> void:
+	kernel = p_kernel
+	net_client = p_net
+	harbor_identity = p_identity
+	harbor_excursion = p_excursion
+	db = p_db
+	catalog = p_catalog
+	ugc_registry = p_ugc
+	pockets = p_pockets
+	home = p_home
+	nook_miles = p_nook_miles
+	session = p_session
+
+
+func ensure_drops_root(parent_node: Node3D) -> Node3D:
+	if drops_root != null and is_instance_valid(drops_root):
+		if parent_node != null and drops_root.get_parent() != parent_node:
+			if drops_root.get_parent() != null:
+				drops_root.get_parent().remove_child(drops_root)
+			parent_node.add_child(drops_root)
+		return drops_root
+	drops_root = Node3D.new()
+	drops_root.name = "HarborDropsRoot"
+	if parent_node != null:
+		parent_node.add_child(drops_root)
+	else:
+		add_child(drops_root)
+	return drops_root
+
+
+func clear_runtime_scene(purge_ephemeral_bps: bool = true) -> void:
+	var hmap := _get_harbor_map()
+	for uid_k in _placed_furniture.keys():
+		var rec := _placed_furniture[uid_k] as Dictionary
+		var pid := String(rec.get("pid", ""))
+		if hmap != null and not pid.is_empty() and hmap.placements.has(pid):
+			hmap.remove_placement(pid)
+	_placed_furniture.clear()
+
+	for d_k in _ground_drops.keys():
+		var drec := _ground_drops[d_k] as Dictionary
+		var vn := drec.get("visual_node", null) as Node3D
+		if vn != null and is_instance_valid(vn):
+			vn.queue_free()
+	_ground_drops.clear()
+	_pending_place_escrows.clear()
+	_pending_drop_escrows.clear()
+	_pending_furn_bp_uids.clear()
+	_pending_gift_bp_claims.clear()
+	if purge_ephemeral_bps:
+		_purge_ephemeral_remote_blueprints()
+
+
+func _purge_ephemeral_remote_blueprints() -> void:
+	for h_k in _remote_bp_item_ids.keys():
+		var iid := String(_remote_bp_item_ids[h_k])
+		# Only unregister ephemeral harbor remote IDs (never remove permanent island UGC items!)
+		if ugc_registry != null and ugc_registry.defs.has(iid):
+			continue
+		if db != null and db.has_method("unregister_runtime_item"):
+			db.call("unregister_runtime_item", iid)
+		if catalog != null and catalog.blocks.has(iid) and not catalog.is_builtin_block(iid):
+			catalog.blocks.erase(iid)
+	_remote_bp_item_ids.clear()
+	_remote_bp_rejected.clear()
+
+
+func get_remote_blueprint_count() -> int:
+	return _remote_bp_item_ids.size()
+
+
+func get_remote_blueprint_reject_reason(bp_hash: String) -> String:
+	return String(_remote_bp_rejected.get(bp_hash.strip_edges().to_lower(), ""))
+
+
+func get_placed_furniture_count() -> int:
+	return _placed_furniture.size()
+
+
+func get_my_placed_count() -> int:
+	var my_fp := _my_fp_id()
+	var n := 0
+	for rec_v in _placed_furniture.values():
+		if String((rec_v as Dictionary).get("owner_fp", "")) == my_fp:
+			n += 1
+	return n + _pending_place_escrows.size()
+
+
+func get_ground_drops_copy() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for d_v in _ground_drops.values():
+		var d := d_v as Dictionary
+		var clean := d.duplicate(true)
+		clean.erase("visual_node")
+		out.append(clean)
+	return out
+
+
+func get_placed_furniture_by_uid(furn_uid: String) -> Dictionary:
+	if _placed_furniture.has(furn_uid):
+		return (_placed_furniture[furn_uid] as Dictionary).duplicate(true)
+	return {}
+
+
+func _my_fp_id() -> String:
+	return harbor_identity.fp_id if (harbor_identity != null and harbor_identity.has_identity()) else "local_solo"
+
+
+func _get_harbor_map() -> IsleTileMapScript:
+	if harbor_excursion != null:
+		return harbor_excursion.get("harbor_map") as IsleTileMapScript
+	return null
+
+
+func _get_harbor_nav() -> RefCounted:
+	if harbor_excursion != null:
+		return harbor_excursion.get("harbor_nav") as RefCounted
+	return null
+
+
+func _refresh_harbor_world_visuals(cell: Vector2i) -> void:
+	if kernel == null:
+		return
+	var hnav := _get_harbor_nav()
+	var acre := IsleTileMapScript.cell_to_acre(cell.x, cell.y)
+	if hnav != null and hnav.has_method("patch_acres"):
+		hnav.call("patch_acres", [acre])
+	var wp: Variant = kernel.get("world_props")
+	if wp != null and wp.has_method("sync_active_props"):
+		var pc: Vector2i = kernel.call("get_player_cell") as Vector2i if kernel.has_method("get_player_cell") else cell
+		wp.call("sync_active_props", IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
+
+
+# =============================================================================
+# Crash-Safe Escrow Reconciliation
+# =============================================================================
+func _deliver_snapshot_to_pockets_or_storage(snap: Dictionary) -> Dictionary:
+	var iid := String(snap.get("id", "")).strip_edges()
+	var qty := maxi(1, int(snap.get("qty", 1)))
+	var dur := int(snap.get("durability", -1))
+	var var_s := String(snap.get("variant", ""))
+	var raw_m: Variant = snap.get("meta", {})
+	var meta_d: Dictionary = (raw_m as Dictionary).duplicate(true) if (raw_m is Dictionary) else {}
+	meta_d = IsleTreesScript.preserve_harbor_gift_meta(meta_d, meta_d)
+	if iid.is_empty():
+		return {"ok": false, "reason": "empty_item"}
+	if db != null and not db.has_item(iid):
+		# Safety fallback if an unknown item somehow entered escrow
+		return {"ok": false, "reason": "unknown_item"}
+	if pockets != null and pockets.can_add(iid, qty, var_s, meta_d):
+		var add_r: Dictionary = pockets.add_item(iid, qty, dur, var_s, meta_d) as Dictionary
+		if bool(add_r.get("ok", false)):
+			return {"ok": true, "dest": "pockets", "item_id": iid, "qty": qty}
+	if home != null and home.has_method("_append_or_merge_storage"):
+		home.call("_append_or_merge_storage", iid, qty, dur, var_s, meta_d, db)
+		return {"ok": true, "dest": "storage", "item_id": iid, "qty": qty}
+	return {"ok": false, "reason": "no_destination"}
+
+
+func reconcile_harbor_escrow(show_toast_on_overflow: bool = true) -> Dictionary:
+	## Atomically restores ALL unclaimed Harbor escrow items (placed furniture + unclaimed ground drops)
+	## back to pockets, overflowing safely to home.storage if pockets are full!
+	if nook_miles == null or nook_miles.harbor_escrow.is_empty():
+		return {"ok": true, "returned_count": 0, "to_pockets": 0, "to_storage": 0}
+	if session != null and (bool(session.get("read_only")) or bool(session.get("commit_unknown_locked"))):
+		return {"ok": false, "reason": "session_read_only"}
+
+	var do_reconcile := func() -> Dictionary:
+		var entries: Array[Dictionary] = nook_miles.pop_all_harbor_escrow()
+		var to_pockets := 0
+		var to_storage := 0
+		var failed_back: Array[Dictionary] = []
+		for entry in entries:
+			var snap: Dictionary = entry.get("slot_snapshot", {}) as Dictionary
+			var dr := _deliver_snapshot_to_pockets_or_storage(snap)
+			if bool(dr.get("ok", false)):
+				if String(dr.get("dest", "")) == "storage":
+					to_storage += 1
+				else:
+					to_pockets += 1
+			else:
+				failed_back.append(entry)
+		for fb in failed_back:
+			nook_miles.add_harbor_escrow(fb)
+		return {
+			"ok": true,
+			"returned_count": to_pockets + to_storage,
+			"to_pockets": to_pockets,
+			"to_storage": to_storage,
+			"remaining_escrow": failed_back.size(),
+		}
+
+	var res: Dictionary
+	if session != null:
+		res = session.commit_op("system", "reconcile_harbor_escrow", do_reconcile) as Dictionary
+	else:
+		res = do_reconcile.call()
+
+	if show_toast_on_overflow and int(res.get("to_storage", 0)) > 0 and kernel != null:
+		var uir: Variant = kernel.get("ui_root")
+		if uir != null and uir.has_method("show_toast"):
+			uir.call("show_toast", "口袋已满，海港携回物品已存入家中收纳箱")
+	return res
+
+
+# =============================================================================
+# Eligibility Rules (Shared by IslePocketModal & Runtime Execution)
+# =============================================================================
+static func can_place_in_harbor(slot_dict: Dictionary, p_db: Variant) -> Dictionary:
+	if slot_dict.is_empty() or p_db == null:
+		return {"ok": false, "reason": "empty_slot"}
+	var iid := String(slot_dict.get("id", "")).strip_edges()
+	if iid.is_empty() or BANNED_PLACE_IDS.has(iid):
+		return {"ok": false, "reason": "banned_item"}
+	var raw_meta: Variant = slot_dict.get("meta", {})
+	var meta_d: Dictionary = raw_meta as Dictionary if (raw_meta is Dictionary) else {}
+	if bool(meta_d.get("locked", false)):
+		return {"ok": false, "reason": "locked"}
+	var cat := String(p_db.call("get_item_category", iid))
+	if cat != "furniture":
+		return {"ok": false, "reason": "not_furniture"}
+	var idef: Dictionary = p_db.call("get_item", iid) as Dictionary
+	var place_s := String(idef.get("place", "floor")).strip_edges().to_lower()
+	if place_s in ["wall", "rug"]:
+		return {"ok": false, "reason": "wall_or_rug_unsupported"}
+	var tags: Array = idef.get("tags", []) as Array if (idef.get("tags") is Array) else []
+	if tags.has("rug") or tags.has("mat") or tags.has("key_item"):
+		return {"ok": false, "reason": "non_placeable_tag"}
+	if IsleHabitatsScript.is_enclosure_item(iid, p_db) and IsleHabitatsScript.is_habitat_non_empty(meta_d):
+		return {"ok": false, "reason": "habitat_not_empty"}
+	return {"ok": true}
+
+
+static func can_drop_in_harbor(slot_dict: Dictionary, slot_idx: int, p_pockets: Variant, p_db: Variant) -> Dictionary:
+	if slot_dict.is_empty() or p_db == null:
+		return {"ok": false, "reason": "empty_slot"}
+	if p_pockets != null and int(p_pockets.get("equipped_slot")) == slot_idx:
+		return {"ok": false, "reason": "equipped_slot"}
+	var raw_meta: Variant = slot_dict.get("meta", {})
+	var meta_d: Dictionary = raw_meta as Dictionary if (raw_meta is Dictionary) else {}
+	if bool(meta_d.get("locked", false)):
+		return {"ok": false, "reason": "locked"}
+	var iid := String(slot_dict.get("id", "")).strip_edges()
+	var lower_id := iid.to_lower()
+	if lower_id.is_empty() or BANNED_DROP_EXACT_IDS.has(lower_id) or lower_id.begins_with("bell_") or lower_id.begins_with("bells_"):
+		return {"ok": false, "reason": "banned_drop_item"}
+	var cat := String(p_db.call("get_item_category", iid)).to_lower()
+	if BANNED_DROP_CATEGORIES.has(cat):
+		return {"ok": false, "reason": "banned_drop_category"}
+	if bool(p_db.call("item_has_tag", iid, "unsellable")) or bool(p_db.call("item_has_tag", iid, "key_item")):
+		return {"ok": false, "reason": "key_or_unsellable"}
+	if IsleHabitatsScript.is_enclosure_item(iid, p_db) and IsleHabitatsScript.is_habitat_non_empty(meta_d):
+		return {"ok": false, "reason": "habitat_not_empty"}
+	return {"ok": true}
+
+
+# =============================================================================
+# Harbor Tile Search & Validation
+# =============================================================================
+func _can_place_harbor_footprint(hmap: Variant, gx: int, gz: int, fp_w: int, fp_d: int, rot_idx: int, player_cell: Vector2i) -> Dictionary:
+	if hmap == null:
+		return {"ok": false, "reason": "no_map"}
+	var r := posmod(rot_idx, 4)
+	var eff_w := fp_d if (r % 2 == 1) else fp_w
+	var eff_d := fp_w if (r % 2 == 1) else fp_d
+	var base_h := -1
+	for dz in range(eff_d):
+		for dx in range(eff_w):
+			var tx := gx + dx
+			var tz := gz + dz
+			if not IsleTileMapScript.in_bounds(tx, tz):
+				return {"ok": false, "reason": "out_of_bounds"}
+			if IsleHarborGenScript.is_harbor_no_place_cell(tx, tz):
+				return {"ok": false, "reason": "no_place_zone"}
+			if not bool(hmap.call("get_walkable_land", tx, tz)):
+				return {"ok": false, "reason": "not_walkable_land"}
+			if bool(hmap.call("is_bridge_cell", tx, tz)) or not (hmap.call("get_ramp_at", tx, tz) as Dictionary).is_empty():
+				return {"ok": false, "reason": "no_place_zone"}
+			if tx == player_cell.x and tz == player_cell.y:
+				return {"ok": false, "reason": "overlaps_player"}
+			if not (hmap.call("get_any_placement_at", tx, tz) as Dictionary).is_empty():
+				return {"ok": false, "reason": "tile_occupied"}
+			var th := int(hmap.call("get_height", tx, tz))
+			if base_h < 0:
+				base_h = th
+			elif th != base_h:
+				return {"ok": false, "reason": "uneven_terrain"}
+	return {"ok": true, "eff_w": eff_w, "eff_d": eff_d}
+
+
+func _find_nearby_place_cell(hmap: Variant, player_cell: Vector2i, facing_dir: Vector2i, fp_w: int, fp_d: int, rot_idx: int) -> Vector2i:
+	var cands: Array[Vector2i] = []
+	if facing_dir != Vector2i.ZERO:
+		cands.append(player_cell + facing_dir)
+		cands.append(player_cell + facing_dir * 2)
+	for rad in range(1, 5):
+		for dz in range(-rad, rad + 1):
+			for dx in range(-rad, rad + 1):
+				if absi(dx) != rad and absi(dz) != rad:
+					continue
+				if float(dx * dx + dz * dz) > MAX_INTERACT_DIST_TILES * MAX_INTERACT_DIST_TILES:
+					continue
+				cands.append(Vector2i(player_cell.x + dx, player_cell.y + dz))
+	var seen: Dictionary = {}
+	for c in cands:
+		if seen.has(c):
+			continue
+		seen[c] = true
+		var chk := _can_place_harbor_footprint(hmap, c.x, c.y, fp_w, fp_d, rot_idx, player_cell)
+		if bool(chk.get("ok", false)):
+			return c
+	return Vector2i(-1, -1)
+
+
+func _can_drop_at_harbor_cell(hmap: Variant, gx: int, gz: int) -> bool:
+	if hmap == null or not IsleTileMapScript.in_bounds(gx, gz):
+		return false
+	if IsleHarborGenScript.is_harbor_no_place_cell(gx, gz):
+		return false
+	if not bool(hmap.call("get_walkable_land", gx, gz)):
+		return false
+	if bool(hmap.call("is_bridge_cell", gx, gz)) or not (hmap.call("get_ramp_at", gx, gz) as Dictionary).is_empty():
+		return false
+	if not (hmap.call("get_any_placement_at", gx, gz) as Dictionary).is_empty():
+		return false
+	for d_v in _ground_drops.values():
+		var dd := d_v as Dictionary
+		if int(round(float(dd.get("gx", -99)))) == gx and int(round(float(dd.get("gz", -99)))) == gz:
+			return false
+	return true
+
+
+func _find_nearby_drop_cell(hmap: Variant, player_cell: Vector2i, facing_dir: Vector2i) -> Vector2i:
+	var cands: Array[Vector2i] = []
+	if facing_dir != Vector2i.ZERO:
+		cands.append(player_cell + facing_dir)
+	cands.append(player_cell)
+	for rad in range(1, 5):
+		for dz in range(-rad, rad + 1):
+			for dx in range(-rad, rad + 1):
+				if absi(dx) != rad and absi(dz) != rad:
+					continue
+				if float(dx * dx + dz * dz) > MAX_INTERACT_DIST_TILES * MAX_INTERACT_DIST_TILES:
+					continue
+				cands.append(Vector2i(player_cell.x + dx, player_cell.y + dz))
+	for c in cands:
+		if _can_drop_at_harbor_cell(hmap, c.x, c.y):
+			return c
+	return Vector2i(-1, -1)
+
+
+# =============================================================================
+# Branch 1: Shared Furniture Place & Stow
+# =============================================================================
+func _prepare_ugc_blueprint_blob_hash(iid: String) -> String:
+	if not iid.begins_with("ugc_") or ugc_registry == null or net_client == null:
+		return ""
+	if not ugc_registry.defs.has(iid):
+		return ""
+	var rec: Dictionary = ugc_registry.defs[iid] as Dictionary
+	var local_hash := String(rec.get("bp_hash", ""))
+	if local_hash.is_empty():
+		return ""
+	var bp_raw: Dictionary = {}
+	if ugc_registry._mem_blobs.has(local_hash):
+		bp_raw = (ugc_registry._mem_blobs[local_hash] as Dictionary).duplicate(true)
+	elif not ugc_registry.is_volatile and ugc_registry.save_store != null:
+		var r_blob: Dictionary = ugc_registry.save_store.read_blob_verified(ugc_registry.slot_name, local_hash) as Dictionary
+		if bool(r_blob.get("ok", false)):
+			bp_raw = (r_blob["data"] as Dictionary).duplicate(true)
+	if bp_raw.is_empty():
+		return ""
+	# Build portable validator-compatible wrapper payload (<= 8 KB) for remote IsleUgcValidator.validate()
+	var portable: Dictionary = {
+		"name": String(rec.get("name", iid)),
+		"place": String(rec.get("place", "floor")),
+		"fp": (rec.get("fp", [2, 2]) as Array).duplicate(true),
+		"tags": (rec.get("tags", []) as Array).duplicate(true),
+		"blueprint": bp_raw,
+	}
+	var up_r: Dictionary = net_client.call("upload_blob_dict", portable, 8192) as Dictionary
+	if bool(up_r.get("ok", false)):
+		return String(up_r.get("hash", ""))
+	return ""
+
+
+func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999), rot_idx: int = 0) -> Dictionary:
+	if harbor_excursion == null or not bool(harbor_excursion.get("is_active")):
+		return {"ok": false, "reason": "not_at_harbor"}
+	if pockets == null or nook_miles == null or db == null:
+		return {"ok": false, "reason": "not_ready"}
+	var sd: Dictionary = pockets.get_slot(slot_idx) as Dictionary
+	var elig := can_place_in_harbor(sd, db)
+	if not bool(elig.get("ok", false)):
+		return elig
+	if get_my_placed_count() >= MAX_FURN_PER_PLAYER:
+		return {"ok": false, "reason": "furn_limit_reached", "toast": "海港每人最多同时摆放 2 件家具"}
+
+	var hmap := _get_harbor_map()
+	var iid := String(sd.get("id", ""))
+	var var_s := String(sd.get("variant", ""))
+	var fp_base := IsleTreesScript.compute_outdoor_tile_footprint(iid, db, 0)
+	var fp_w := clampi(fp_base.x, 1, 6)
+	var fp_d := clampi(fp_base.y, 1, 6)
+	var norm_rot := posmod(rot_idx, 4)
+
+	var target_cell := explicit_cell
+	if target_cell.x < -90000:
+		target_cell = _find_nearby_place_cell(hmap, player_cell, facing_dir, fp_w, fp_d, norm_rot)
+		if target_cell.x < 0:
+			return {"ok": false, "reason": "no_place_zone", "toast": "附近无可用空地（栈桥、主干道与海面禁摆）"}
+	else:
+		var chk := _can_place_harbor_footprint(hmap, target_cell.x, target_cell.y, fp_w, fp_d, norm_rot, player_cell)
+		if not bool(chk.get("ok", false)):
+			var r_s := String(chk.get("reason", "no_place_zone"))
+			return {"ok": false, "reason": r_s, "toast": "此处不可摆放（栈桥、主干道与海面禁摆）"}
+
+	var bp_hash := _prepare_ugc_blueprint_blob_hash(iid)
+	_seq += 1
+	var escrow_id := "hp_%d_%d" % [Time.get_ticks_usec(), _seq]
+	var snap := sd.duplicate(true)
+	snap["qty"] = 1
+
+	var escrow_op := func() -> Dictionary:
+		var rm: Dictionary = pockets.remove_slot(slot_idx, 1) as Dictionary
+		if not bool(rm.get("ok", false)):
+			return rm
+		nook_miles.add_harbor_escrow({
+			"escrow_id": escrow_id,
+			"kind": "placed",
+			"furn_uid": "",
+			"drop_uid": "",
+			"client_drop_id": "",
+			"slot_snapshot": snap,
+		})
+		return {"ok": true}
+
+	var tx_r: Dictionary = session.commit_op("player", "harbor_furn_place_escrow", escrow_op) as Dictionary if session != null else escrow_op.call()
+	if not bool(tx_r.get("ok", false)):
+		return tx_r
+
+	if net_client != null and bool(net_client.call("is_connected_online")):
+		_pending_place_escrows.append({
+			"escrow_id": escrow_id,
+			"item_id": iid,
+			"gx": target_cell.x,
+			"gz": target_cell.y,
+		})
+		net_client.call("send_furn_place", iid, bp_hash, var_s, fp_w, fp_d, target_cell.x, target_cell.y, norm_rot)
+		return {"ok": true, "pending": true, "escrow_id": escrow_id, "cell": target_cell}
+
+	# Offline solo stroll: directly render locally with temporary UID (still backed by harbor_escrow!)
+	var offline_uid := "offline_f_%d" % _seq
+	nook_miles.update_harbor_escrow(escrow_id, {"furn_uid": offline_uid})
+	var owner_nm := "旅人"
+	if kernel != null and kernel.get("onboarding") != null:
+		owner_nm = String(kernel.get("onboarding").get("player_name"))
+	on_furn_placed({
+		"uid": offline_uid,
+		"owner_fp": _my_fp_id(),
+		"owner_name": owner_nm,
+		"item_id": iid,
+		"bp_hash": bp_hash,
+		"variant": var_s,
+		"fp_w": fp_w,
+		"fp_d": fp_d,
+		"gx": target_cell.x,
+		"gz": target_cell.y,
+		"rot": norm_rot,
+		"placed_ms": int(Time.get_unix_time_from_system() * 1000.0),
+	})
+	return {"ok": true, "offline": true, "uid": offline_uid, "escrow_id": escrow_id, "cell": target_cell}
+
+
+func sync_initial_placed_furniture(list: Array) -> void:
+	for fv in list:
+		if fv is Dictionary:
+			on_furn_placed(fv as Dictionary)
+
+
+func on_furn_placed(furn: Dictionary) -> void:
+	var uid := String(furn.get("uid", "")).strip_edges()
+	var hmap := _get_harbor_map()
+	if uid.is_empty() or hmap == null:
+		return
+	var owner_fp := String(furn.get("owner_fp", "")).strip_edges().to_lower()
+	var owner_name := String(furn.get("owner_name", "旅人")).strip_edges()
+	var orig_iid := String(furn.get("item_id", "")).strip_edges()
+	var bp_hash := String(furn.get("bp_hash", "")).strip_edges().to_lower()
+	var variant := String(furn.get("variant", "")).strip_edges()
+	var fp_w := clampi(int(furn.get("fp_w", 1)), 1, 6)
+	var fp_d := clampi(int(furn.get("fp_d", 1)), 1, 6)
+	var gx := int(furn.get("gx", 56))
+	var gz := int(furn.get("gz", 60))
+	var rot_idx := posmod(int(furn.get("rot", 0)), 4)
+	var rot_deg := rot_idx * 90
+	var eff_w := fp_d if (rot_idx % 2 == 1) else fp_w
+	var eff_d := fp_w if (rot_idx % 2 == 1) else fp_d
+
+	# Link server-assigned UID back to our pending harbor_escrow entry
+	if owner_fp == _my_fp_id():
+		for i in range(_pending_place_escrows.size()):
+			var pe := _pending_place_escrows[i] as Dictionary
+			if String(pe.get("item_id", "")) == orig_iid and int(pe.get("gx", -1)) == gx and int(pe.get("gz", -1)) == gz:
+				var eid := String(pe["escrow_id"])
+				_pending_place_escrows.remove_at(i)
+				if nook_miles != null:
+					nook_miles.update_harbor_escrow(eid, {"furn_uid": uid})
+				break
+
+	var render_iid := _resolve_render_item_id(orig_iid, bp_hash, uid)
+	var pid := "hb_sh_%s" % uid
+	if hmap.placements.has(pid):
+		hmap.remove_placement(pid)
+
+	var entry := {
+		"id": pid,
+		"kind": "furniture",
+		"item_id": render_iid,
+		"def_id": render_iid,
+		"cx": gx,
+		"cz": gz,
+		"w": eff_w,
+		"h": eff_d,
+		"rot": rot_deg,
+		"variant": variant,
+		"blocking": true,
+		"meta": {
+			"harbor_shared_furn": true,
+			"harbor_furn_uid": uid,
+			"owner_fp": owner_fp,
+			"owner_name": owner_name,
+			"orig_item_id": orig_iid,
+			"bp_hash": bp_hash,
+		},
+	}
+	hmap.add_placement(entry)
+	var rec := furn.duplicate(true)
+	rec["pid"] = pid
+	rec["render_item_id"] = render_iid
+	rec["rot_deg"] = rot_deg
+	rec["eff_w"] = eff_w
+	rec["eff_d"] = eff_d
+	_placed_furniture[uid] = rec
+	_refresh_harbor_world_visuals(Vector2i(gx, gz))
+
+
+func _resolve_render_item_id(orig_iid: String, bp_hash: String, furn_uid: String) -> String:
+	if db != null and bool(db.call("has_item", orig_iid)):
+		return orig_iid
+	if bp_hash.length() == 64:
+		if _remote_bp_item_ids.has(bp_hash):
+			return String(_remote_bp_item_ids[bp_hash])
+		if _remote_bp_rejected.has(bp_hash):
+			return FALLBACK_FURN_ITEM_ID
+		if net_client != null and bool(net_client.call("has_cached_blob", bp_hash)):
+			var cached_d: Dictionary = net_client.call("get_cached_blob", bp_hash) as Dictionary
+			var vr := validate_and_register_remote_blueprint(bp_hash, cached_d)
+			if bool(vr.get("ok", false)):
+				return String(vr["item_id"])
+			return FALLBACK_FURN_ITEM_ID
+		var waiting: Array = _pending_furn_bp_uids.get(bp_hash, []) as Array
+		if not waiting.has(furn_uid):
+			waiting.append(furn_uid)
+		_pending_furn_bp_uids[bp_hash] = waiting
+		if net_client != null and net_client.has_method("fetch_blob"):
+			net_client.call("fetch_blob", bp_hash)
+	return FALLBACK_FURN_ITEM_ID
+
+
+func validate_and_register_remote_blueprint(bp_hash: String, blob_dict: Dictionary) -> Dictionary:
+	## Runs local IsleUgcValidator (S0-S7) on untrusted remote Harbor furniture blueprint
+	## AND strictly enforces MAX_REMOTE_HARBOR_BLUEPRINTS (256)!
+	var h := bp_hash.strip_edges().to_lower()
+	if _remote_bp_item_ids.has(h):
+		return {"ok": true, "item_id": String(_remote_bp_item_ids[h]), "cached": true}
+	if _remote_bp_rejected.has(h):
+		return {"ok": false, "reason": String(_remote_bp_rejected[h])}
+	if _remote_bp_item_ids.size() >= MAX_REMOTE_HARBOR_BLUEPRINTS:
+		_remote_bp_rejected[h] = "remote_bp_cap_256"
+		return {"ok": false, "reason": "remote_bp_cap_256"}
+	if catalog == null:
+		_remote_bp_rejected[h] = "catalog_missing"
+		return {"ok": false, "reason": "catalog_missing"}
+
+	# Normalize incoming blueprint JSON into IsleUgcValidator.validate(catalog, args) shape
+	var v_args: Dictionary
+	if blob_dict.has("blueprint") and blob_dict["blueprint"] is Dictionary:
+		v_args = blob_dict.duplicate(true)
+	else:
+		v_args = {
+			"name": String(blob_dict.get("name", "海港摆件")).substr(0, 16),
+			"place": String(blob_dict.get("place", "floor")),
+			"fp": blob_dict.get("fp", [2, 2]),
+			"tags": blob_dict.get("tags", []),
+			"blueprint": blob_dict.duplicate(true),
+		}
+
+	var val_res: Dictionary = IsleUgcValidatorScript.validate(catalog, v_args)
+	if not bool(val_res.get("ok", false)):
+		var bad_r := String(val_res.get("reason", "ugc_validation_failed"))
+		_remote_bp_rejected[h] = bad_r
+		return {"ok": false, "reason": bad_r, "detail": val_res}
+
+	var iid := String(val_res["item_id"])
+	var clean_bp := (val_res["bp"] as Dictionary).duplicate(true)
+	if db != null and not bool(db.call("has_item", iid)):
+		var item_def := {
+			"name": String(val_res.get("name", iid)),
+			"category": "furniture",
+			"stack_limit": 1,
+			"sell_price": 0,
+			"buy_price": 0,
+			"block_id": iid,
+			"fp": (val_res.get("fp", [2, 2]) as Array).duplicate(true),
+			"place": String(val_res.get("place", "floor")),
+			"icon": "leaf_item",
+			"color": String(val_res.get("color", "#C99862")),
+			"tags": (val_res.get("tags", []) as Array).duplicate(true),
+		}
+		db.call("register_runtime_item", iid, item_def)
+	if catalog != null and not catalog.blocks.has(iid):
+		clean_bp["id"] = iid
+		catalog.register_ugc_blueprint(clean_bp, false)
+	_remote_bp_item_ids[h] = iid
+	return {"ok": true, "item_id": iid, "val_res": val_res}
+
+
+func stow_furniture(furn_uid: String) -> Dictionary:
+	var uid := furn_uid.strip_edges()
+	if not _placed_furniture.has(uid):
+		return {"ok": false, "reason": "furn_not_found"}
+	var rec := _placed_furniture[uid] as Dictionary
+	if String(rec.get("owner_fp", "")) != _my_fp_id():
+		return {"ok": false, "reason": "not_owner", "toast": "这是其他旅人摆放的家具，只能欣赏或一起坐下哦"}
+	if net_client != null and bool(net_client.call("is_connected_online")):
+		net_client.call("send_furn_stow", uid)
+		return {"ok": true, "pending": true, "uid": uid}
+	on_furn_stowed(uid, _my_fp_id())
+	return {"ok": true, "offline": true, "uid": uid}
+
+
+func on_furn_stowed(furn_uid: String, owner_fp: String) -> void:
+	var uid := furn_uid.strip_edges()
+	var hmap := _get_harbor_map()
+	var cell := Vector2i(56, 60)
+	if _placed_furniture.has(uid):
+		var rec := _placed_furniture[uid] as Dictionary
+		var pid := String(rec.get("pid", ""))
+		cell = Vector2i(int(rec.get("gx", 56)), int(rec.get("gz", 60)))
+		if hmap != null and not pid.is_empty() and hmap.placements.has(pid):
+			hmap.remove_placement(pid)
+		_placed_furniture.erase(uid)
+		_refresh_harbor_world_visuals(cell)
+
+	# Stand up local player if seated on this furniture
+	if kernel != null and kernel.has_method("_on_harbor_furniture_removed"):
+		kernel.call("_on_harbor_furniture_removed", uid)
+
+	# Restore owner's item from harbor_escrow back to pockets!
+	if owner_fp.strip_edges().to_lower() == _my_fp_id() and nook_miles != null:
+		var restore_op := func() -> Dictionary:
+			var entry: Dictionary = nook_miles.remove_harbor_escrow_by_furn(uid)
+			if entry.is_empty():
+				return {"ok": false, "reason": "escrow_not_found"}
+			var dr := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+			if not bool(dr.get("ok", false)):
+				nook_miles.add_harbor_escrow(entry)
+				return dr
+			return dr
+		var r_st: Dictionary = session.commit_op("player", "harbor_furn_stow_restore", restore_op) as Dictionary if session != null else restore_op.call()
+		if bool(r_st.get("ok", false)) and kernel != null and kernel.get("ui_root") != null:
+			var uir: Variant = kernel.get("ui_root")
+			if String(r_st.get("dest", "")) == "storage":
+				uir.call("show_toast", "口袋已满，收回的家具已存入家中收纳箱")
+			else:
+				uir.call("show_toast", "已将家具收回口袋")
+			uir.call("refresh_all_views")
+
+
+func on_peer_left_cleanup(removed_furn_uids: Array, removed_drop_uids: Array) -> void:
+	for f_v in removed_furn_uids:
+		on_furn_stowed(String(f_v), "")
+	for d_v in removed_drop_uids:
+		_remove_ground_drop_visual(String(d_v))
+
+
+# =============================================================================
+# Branch 2: Ground Gift Drops & Server-Authoritative Atomic Claim
+# =============================================================================
+static func _sanitize_drop_meta_for_wire(raw_meta: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for k_v in raw_meta.keys():
+		var k := String(k_v)
+		var kl := k.to_lower()
+		if kl in ["sell_price", "bells_value", "sell_price_override", "harbor_gift", "locked", "__proto__", "constructor", "prototype"] or kl.begins_with("gift_from_"):
+			continue
+		var v: Variant = raw_meta[k_v]
+		if v is bool or v is int or v is String:
+			out[k] = v
+		elif v is float and is_finite(float(v)):
+			out[k] = float(v)
+	return out
+
+
+func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999)) -> Dictionary:
+	if harbor_excursion == null or not bool(harbor_excursion.get("is_active")):
+		return {"ok": false, "reason": "not_at_harbor"}
+	if net_client == null or not bool(net_client.call("is_connected_online")):
+		return {"ok": false, "reason": "offline_no_drop", "toast": "连入海港在线航线后，才可将礼物放在地上赠予其他旅人"}
+	if pockets == null or nook_miles == null or db == null:
+		return {"ok": false, "reason": "not_ready"}
+	var sd: Dictionary = pockets.get_slot(slot_idx) as Dictionary
+	var elig := can_drop_in_harbor(sd, slot_idx, pockets, db)
+	if not bool(elig.get("ok", false)):
+		return {"ok": false, "reason": String(elig.get("reason", "banned_drop_item")), "toast": "该物品不可放在海港地面赠人"}
+
+	var my_drop_cnt := 0
+	for d_v in _ground_drops.values():
+		if String((d_v as Dictionary).get("owner_fp", "")) == _my_fp_id():
+			my_drop_cnt += 1
+	if my_drop_cnt + _pending_drop_escrows.size() >= MAX_DROPS_PER_PLAYER:
+		return {"ok": false, "reason": "drop_limit_reached", "toast": "海港同时放置的地面礼物已达上限"}
+
+	var hmap := _get_harbor_map()
+	var target_cell := explicit_cell
+	if target_cell.x < -90000:
+		target_cell = _find_nearby_drop_cell(hmap, player_cell, facing_dir)
+		if target_cell.x < 0:
+			return {"ok": false, "reason": "no_place_zone", "toast": "附近无可用空地放下礼物"}
+	elif not _can_drop_at_harbor_cell(hmap, target_cell.x, target_cell.y):
+		return {"ok": false, "reason": "no_place_zone", "toast": "此处不可放下礼物（栈桥、主干道与海面禁摆）"}
+
+	var iid := String(sd.get("id", ""))
+	var drop_qty := clampi(int(sd.get("qty", 1)), 1, 99)
+	var var_s := String(sd.get("variant", ""))
+	var raw_meta: Variant = sd.get("meta", {})
+	var wire_meta := _sanitize_drop_meta_for_wire(raw_meta as Dictionary if (raw_meta is Dictionary) else {})
+	var bp_hash := _prepare_ugc_blueprint_blob_hash(iid)
+
+	_seq += 1
+	var client_drop_id := "hd_%d_%d" % [Time.get_ticks_usec(), _seq]
+	var snap := sd.duplicate(true)
+	snap["qty"] = drop_qty
+
+	var escrow_op := func() -> Dictionary:
+		var rm: Dictionary = pockets.remove_slot(slot_idx, drop_qty) as Dictionary
+		if not bool(rm.get("ok", false)):
+			return rm
+		nook_miles.add_harbor_escrow({
+			"escrow_id": client_drop_id,
+			"kind": "drop",
+			"furn_uid": "",
+			"drop_uid": "",
+			"client_drop_id": client_drop_id,
+			"slot_snapshot": snap,
+		})
+		return {"ok": true}
+
+	var tx_r: Dictionary = session.commit_op("player", "harbor_drop_escrow", escrow_op) as Dictionary if session != null else escrow_op.call()
+	if not bool(tx_r.get("ok", false)):
+		return tx_r
+
+	# Ensure server knows our exact current grid coords before checking <= 5.0 tile proximity
+	var pcx := float(player_cell.x)
+	var pcz := float(player_cell.y)
+	if Vector2(pcx - float(net_client.get("last_sent_cx")), pcz - float(net_client.get("last_sent_cz"))).length() > 0.25:
+		net_client.call("send_move", pcx, pcz, pcx, pcz, [])
+
+	var wire_item: Dictionary = {
+		"id": iid.to_lower(),
+		"qty": drop_qty,
+		"name": String(db.call("get_item_name", iid)),
+		"category": String(db.call("get_item_category", iid)).to_lower(),
+	}
+	if not bp_hash.is_empty():
+		wire_item["bp_hash"] = bp_hash
+	if not var_s.is_empty():
+		wire_item["variant"] = var_s
+	if not wire_meta.is_empty():
+		wire_item["meta"] = wire_meta
+
+	_pending_drop_escrows.append({"escrow_id": client_drop_id, "client_drop_id": client_drop_id})
+	net_client.call("send_item_drop", client_drop_id, wire_item, float(target_cell.x), float(target_cell.y))
+	return {"ok": true, "pending": true, "client_drop_id": client_drop_id, "cell": target_cell}
+
+
+func sync_initial_ground_drops(list: Array) -> void:
+	for dv in list:
+		if dv is Dictionary:
+			on_drop_spawned(dv as Dictionary)
+
+
+func on_drop_spawned(drop: Dictionary) -> void:
+	var drop_uid := String(drop.get("drop_uid", "")).strip_edges()
+	if drop_uid.is_empty():
+		return
+	var owner_fp := String(drop.get("owner_fp", "")).strip_edges().to_lower()
+	var client_drop_id := String(drop.get("client_drop_id", "")).strip_edges()
+	if owner_fp == _my_fp_id() and not client_drop_id.is_empty():
+		for i in range(_pending_drop_escrows.size()):
+			if String((_pending_drop_escrows[i] as Dictionary).get("client_drop_id", "")) == client_drop_id:
+				_pending_drop_escrows.remove_at(i)
+				break
+		if nook_miles != null:
+			nook_miles.update_harbor_escrow(client_drop_id, {"drop_uid": drop_uid})
+
+	_remove_ground_drop_visual(drop_uid)
+	var rec := drop.duplicate(true)
+	rec["visual_node"] = _spawn_ground_drop_visual(drop_uid, rec)
+	_ground_drops[drop_uid] = rec
+
+
+func _spawn_ground_drop_visual(drop_uid: String, drop_rec: Dictionary) -> Node3D:
+	var hmap := _get_harbor_map()
+	var gx := float(drop_rec.get("gx", 56.0))
+	var gz := float(drop_rec.get("gz", 60.0))
+	var wx := IsleTileMapScript.ORIGIN_X + (gx + 0.5) * IsleTileMapScript.TILE_SIZE_M
+	var wz := IsleTileMapScript.ORIGIN_Z + (gz + 0.5) * IsleTileMapScript.TILE_SIZE_M
+	var wy := float(hmap.call("world_surface_y", wx, wz)) if (hmap != null and hmap.has_method("world_surface_y")) else 0.0
+
+	var root_n := Node3D.new()
+	root_n.name = "HarborDrop_%s" % drop_uid
+	root_n.position = Vector3(wx, wy, wz)
+
+	# Cozy wrapped gift box parcel (warm cream box + coral ribbon cross, zero pure black)
+	var box_mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.56, 0.44, 0.56)
+	box_mi.mesh = bm
+	box_mi.position = Vector3(0.0, 0.22, 0.0)
+	var box_mat := StandardMaterial3D.new()
+	box_mat.albedo_color = Color("#FAF0D6")
+	box_mat.roughness = 0.85
+	box_mi.material_override = box_mat
+	root_n.add_child(box_mi)
+
+	var rib_mat := StandardMaterial3D.new()
+	rib_mat.albedo_color = Color("#E06E54")
+	rib_mat.roughness = 0.65
+	for r_sz: Vector3 in [Vector3(0.60, 0.46, 0.12), Vector3(0.12, 0.46, 0.60)]:
+		var r_mi := MeshInstance3D.new()
+		var rm := BoxMesh.new()
+		rm.size = r_sz
+		r_mi.mesh = rm
+		r_mi.position = Vector3(0.0, 0.23, 0.0)
+		r_mi.material_override = rib_mat
+		root_n.add_child(r_mi)
+
+	var parent_r: Node = drops_root if (drops_root != null and is_instance_valid(drops_root)) else self
+	parent_r.add_child(root_n)
+	return root_n
+
+
+func _remove_ground_drop_visual(drop_uid: String) -> void:
+	if not _ground_drops.has(drop_uid):
+		return
+	var rec := _ground_drops[drop_uid] as Dictionary
+	var vn := rec.get("visual_node", null) as Node3D
+	if vn != null and is_instance_valid(vn):
+		vn.queue_free()
+	_ground_drops.erase(drop_uid)
+
+
+func pick_ground_drop_near(world_pos: Vector3, max_radius_m: float = 1.6) -> Dictionary:
+	var best_uid := ""
+	var best_d := max_radius_m
+	for d_k in _ground_drops.keys():
+		var rec := _ground_drops[d_k] as Dictionary
+		var vn := rec.get("visual_node", null) as Node3D
+		var dp: Vector3
+		if vn != null and is_instance_valid(vn):
+			dp = vn.global_position
+		else:
+			var gx := float(rec.get("gx", 56.0))
+			var gz := float(rec.get("gz", 60.0))
+			dp = Vector3(IsleTileMapScript.ORIGIN_X + (gx + 0.5) * IsleTileMapScript.TILE_SIZE_M, 0.0, IsleTileMapScript.ORIGIN_Z + (gz + 0.5) * IsleTileMapScript.TILE_SIZE_M)
+		var dist := Vector2(dp.x - world_pos.x, dp.z - world_pos.z).length()
+		if dist < best_d:
+			best_d = dist
+			best_uid = String(d_k)
+	if best_uid.is_empty():
+		return {}
+	var hit := (_ground_drops[best_uid] as Dictionary).duplicate(true)
+	hit.erase("visual_node")
+	return hit
+
+
+func claim_ground_drop(drop_uid: String, player_cell: Vector2i) -> Dictionary:
+	var uid := drop_uid.strip_edges()
+	if not _ground_drops.has(uid):
+		return {"ok": false, "reason": "already_claimed"}
+	if net_client == null or not bool(net_client.call("is_connected_online")):
+		return {"ok": false, "reason": "offline"}
+	var rec := _ground_drops[uid] as Dictionary
+	var gx := float(rec.get("gx", 0.0))
+	var gz := float(rec.get("gz", 0.0))
+	var dist_tiles := Vector2(float(player_cell.x) - gx, float(player_cell.y) - gz).length()
+	if dist_tiles > MAX_INTERACT_DIST_TILES:
+		return {"ok": false, "reason": "too_far", "toast": "请走近一点再拾取礼物"}
+
+	# Pre-check local pocket space BEFORE sending item_claim!
+	if pockets != null and int(pockets.call("count_free_slots")) <= 0:
+		var item_d: Dictionary = rec.get("item", {}) as Dictionary
+		var iid := String(item_d.get("id", ""))
+		var qty := maxi(1, int(item_d.get("qty", 1)))
+		var var_s := String(item_d.get("variant", ""))
+		if db == null or not bool(db.call("has_item", iid)) or not bool(pockets.call("can_add", iid, qty, var_s, {})):
+			return {"ok": false, "reason": "pocket_full", "toast": "口袋已满，请先腾出空位再拾取海港礼物"}
+
+	# Flush live position before item_claim so server proximity check agrees
+	var pcx := float(player_cell.x)
+	var pcz := float(player_cell.y)
+	if Vector2(pcx - float(net_client.get("last_sent_cx")), pcz - float(net_client.get("last_sent_cz"))).length() > 0.25:
+		net_client.call("send_move", pcx, pcz, pcx, pcz, [])
+
+	net_client.call("send_item_claim", uid)
+	return {"ok": true, "pending": true, "drop_uid": uid}
+
+
+func on_drop_claimed(msg: Dictionary) -> void:
+	var drop_uid := String(msg.get("drop_uid", "")).strip_edges()
+	var client_drop_id := String(msg.get("client_drop_id", "")).strip_edges()
+	var owner_fp := String(msg.get("owner_fp", "")).strip_edges().to_lower()
+	var claimer_fp := String(msg.get("claimer_fp", "")).strip_edges().to_lower()
+	var reclaimed := bool(msg.get("reclaimed", owner_fp == claimer_fp))
+	var granted_v: Variant = msg.get("granted_item", {})
+	var granted_item: Dictionary = (granted_v as Dictionary).duplicate(true) if (granted_v is Dictionary) else {}
+
+	_remove_ground_drop_visual(drop_uid)
+	var my_fp := _my_fp_id()
+
+	# Case 1: My drop was claimed by SOMEONE ELSE -> permanently clear from harbor_escrow!
+	if owner_fp == my_fp and claimer_fp != my_fp:
+		if nook_miles != null:
+			var clear_op := func() -> Dictionary:
+				nook_miles.remove_harbor_escrow_by_drop(client_drop_id, drop_uid)
+				return {"ok": true}
+			if session != null:
+				session.commit_op("player", "harbor_gift_given_settled", clear_op)
+			else:
+				clear_op.call()
+		if kernel != null and kernel.get("ui_root") != null:
+			kernel.get("ui_root").call("show_toast", "你放下的海港礼物已被旅人收下")
+			kernel.get("ui_root").call("refresh_all_views")
+		return
+
+	# Case 2: I reclaimed my OWN unclaimed drop -> restore exact original slot_snapshot from harbor_escrow!
+	if owner_fp == my_fp and claimer_fp == my_fp and reclaimed:
+		if nook_miles != null:
+			var reclaim_op := func() -> Dictionary:
+				var entry: Dictionary = nook_miles.remove_harbor_escrow_by_drop(client_drop_id, drop_uid)
+				if entry.is_empty():
+					return {"ok": false, "reason": "escrow_missing"}
+				var dr := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+				if not bool(dr.get("ok", false)):
+					nook_miles.add_harbor_escrow(entry)
+					return dr
+				return dr
+			if session != null:
+				session.commit_op("player", "harbor_gift_reclaimed", reclaim_op)
+			else:
+				reclaim_op.call()
+		if kernel != null and kernel.get("ui_root") != null:
+			kernel.get("ui_root").call("show_toast", "已收回自己的礼物")
+			kernel.get("ui_root").call("refresh_all_views")
+		return
+
+	# Case 3: I won the atomic claim for SOMEONE ELSE's gift!
+	if claimer_fp == my_fp and owner_fp != my_fp:
+		_accept_won_harbor_gift(granted_item)
+
+
+func _accept_won_harbor_gift(granted_item: Dictionary) -> void:
+	if granted_item.is_empty():
+		return
+	var iid := String(granted_item.get("id", "")).strip_edges()
+	var qty := clampi(int(granted_item.get("qty", 1)), 1, 99)
+	var var_s := String(granted_item.get("variant", "")).strip_edges()
+	var bp_hash := String(granted_item.get("bp_hash", "")).strip_edges().to_lower()
+	var raw_m: Variant = granted_item.get("meta", {})
+	var meta_d: Dictionary = (raw_m as Dictionary).duplicate(true) if (raw_m is Dictionary) else {}
+	# Enforce anti-laundering gift signature unconditionally
+	meta_d["harbor_gift"] = true
+	meta_d["sell_price_override"] = 0
+
+	# If gift is a custom UGC item with bp_hash not yet registered permanently in local ugc_registry:
+	if iid.begins_with("ugc_") and bp_hash.length() == 64 and (ugc_registry == null or not ugc_registry.defs.has(iid)):
+		if net_client != null and bool(net_client.call("has_cached_blob", bp_hash)):
+			var blob_d: Dictionary = net_client.call("get_cached_blob", bp_hash) as Dictionary
+			iid = _register_permanent_gifted_ugc(bp_hash, blob_d, meta_d)
+		elif net_client != null and net_client.has_method("fetch_blob"):
+			var pending_list: Array = _pending_gift_bp_claims.get(bp_hash, []) as Array
+			pending_list.append({
+				"item_id": iid,
+				"qty": qty,
+				"variant": var_s,
+				"meta": meta_d,
+			})
+			_pending_gift_bp_claims[bp_hash] = pending_list
+			net_client.call("fetch_blob", bp_hash)
+			return
+		else:
+			iid = FALLBACK_FURN_ITEM_ID
+
+	_commit_received_harbor_gift(iid, qty, var_s, meta_d)
+
+
+func _register_permanent_gifted_ugc(bp_hash: String, blob_dict: Dictionary, gift_meta: Dictionary) -> String:
+	if catalog == null or ugc_registry == null:
+		return FALLBACK_FURN_ITEM_ID
+	var v_args: Dictionary = blob_dict.duplicate(true) if (blob_dict.has("blueprint") and blob_dict["blueprint"] is Dictionary) else {
+		"name": String(blob_dict.get("name", "海港赠礼")).substr(0, 16),
+		"place": String(blob_dict.get("place", "floor")),
+		"fp": blob_dict.get("fp", [2, 2]),
+		"tags": blob_dict.get("tags", []),
+		"blueprint": blob_dict.duplicate(true),
+	}
+	var val_res: Dictionary = IsleUgcValidatorScript.validate(catalog, v_args)
+	if not bool(val_res.get("ok", false)):
+		return FALLBACK_FURN_ITEM_ID
+	val_res["author_name"] = String(gift_meta.get("gift_from_name", ""))
+	var out_iid := String(val_res["item_id"])
+	var clean_bp := (val_res["bp"] as Dictionary).duplicate(true)
+	var clean_hash := String(val_res["bp_hash"])
+	ugc_registry.write_blueprint_side_file(clean_hash, clean_bp)
+	var dk := int(kernel.clock.get_current_day_key()) if (kernel != null and kernel.get("clock") != null) else 0
+	var reg_op := func() -> Dictionary:
+		return ugc_registry.register_validated_creation(val_res, "harbor_gift", dk, true)
+	var rr: Dictionary = session.commit_op("player", "harbor_gift_register_ugc", reg_op) as Dictionary if session != null else reg_op.call()
+	if bool(rr.get("ok", false)):
+		ugc_registry.publish_runtime_item(out_iid)
+		return out_iid
+	return FALLBACK_FURN_ITEM_ID
+
+
+func _commit_received_harbor_gift(iid: String, qty: int, var_s: String, meta_d: Dictionary) -> void:
+	var final_iid := iid
+	if db != null and not bool(db.call("has_item", final_iid)):
+		final_iid = FALLBACK_FURN_ITEM_ID
+	var snap := {
+		"id": final_iid,
+		"qty": qty,
+		"durability": -1,
+		"variant": var_s,
+		"meta": meta_d,
+	}
+	var grant_op := func() -> Dictionary:
+		return _deliver_snapshot_to_pockets_or_storage(snap)
+	var res: Dictionary = session.commit_op("player", "harbor_gift_received", grant_op) as Dictionary if session != null else grant_op.call()
+	if bool(res.get("ok", false)) and kernel != null and kernel.get("ui_root") != null:
+		var uir: Variant = kernel.get("ui_root")
+		var from_hm := String(meta_d.get("gift_from_home", "")).strip_edges()
+		var from_nm := String(meta_d.get("gift_from_name", "旅人")).strip_edges()
+		var from_lbl := ("%s · %s" % [from_hm, from_nm]) if not from_hm.is_empty() else from_nm
+		if String(res.get("dest", "")) == "storage":
+			uir.call("show_toast", "收下来自 %s 的海港赠礼（口袋已满，已存入家中收纳箱）" % from_lbl)
+		else:
+			uir.call("show_toast", "收下来自 %s 的海港赠礼" % from_lbl)
+		uir.call("refresh_all_views")
+
+
+func on_blob_ready(blob_hash: String, data: Dictionary) -> void:
+	var h := blob_hash.strip_edges().to_lower()
+	if _pending_furn_bp_uids.has(h):
+		var uids: Array = _pending_furn_bp_uids[h] as Array
+		_pending_furn_bp_uids.erase(h)
+		var vr := validate_and_register_remote_blueprint(h, data)
+		if bool(vr.get("ok", false)):
+			var resolved_iid := String(vr["item_id"])
+			var hmap := _get_harbor_map()
+			for u_v in uids:
+				var fuid := String(u_v)
+				if not _placed_furniture.has(fuid):
+					continue
+				var rec := _placed_furniture[fuid] as Dictionary
+				var pid := String(rec.get("pid", ""))
+				rec["render_item_id"] = resolved_iid
+				if hmap != null and hmap.placements.has(pid):
+					var upd := (hmap.placements[pid] as Dictionary).duplicate(true)
+					upd["item_id"] = resolved_iid
+					upd["def_id"] = resolved_iid
+					hmap.update_placement(pid, upd)
+					_refresh_harbor_world_visuals(Vector2i(int(upd.get("cx", 56)), int(upd.get("cz", 60))))
+	if _pending_gift_bp_claims.has(h):
+		var claims: Array = _pending_gift_bp_claims[h] as Array
+		_pending_gift_bp_claims.erase(h)
+		for cl_v in claims:
+			var cl := cl_v as Dictionary
+			var perm_iid := _register_permanent_gifted_ugc(h, data, cl.get("meta", {}) as Dictionary)
+			_commit_received_harbor_gift(perm_iid, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary)
+
+
+func on_blob_failed(blob_hash: String, reason: String) -> void:
+	var h := blob_hash.strip_edges().to_lower()
+	_pending_furn_bp_uids.erase(h)
+	_remote_bp_rejected[h] = reason
+	if _pending_gift_bp_claims.has(h):
+		var claims: Array = _pending_gift_bp_claims[h] as Array
+		_pending_gift_bp_claims.erase(h)
+		for cl_v in claims:
+			var cl := cl_v as Dictionary
+			_commit_received_harbor_gift(FALLBACK_FURN_ITEM_ID, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary)
+
+
+func on_server_error(msg: Dictionary) -> void:
+	var code := String(msg.get("code", "")).strip_edges()
+	var action := String(msg.get("action", "")).strip_edges()
+	# Refund pending furn_place escrow on rejection
+	if (action == "furn_place" or code in ["furn_limit_reached", "no_place_zone", "tile_occupied", "out_of_bounds", "invalid_item_id", "invalid_bp_hash", "invalid_rotation"]) and not _pending_place_escrows.is_empty():
+		var pe := _pending_place_escrows.pop_front() as Dictionary
+		var eid := String(pe.get("escrow_id", ""))
+		_refund_single_escrow_id(eid)
+		if kernel != null and kernel.get("ui_root") != null:
+			var toast_p := "海港每人最多同时摆放 2 件家具" if code == "furn_limit_reached" else "此处无法摆放家具，已退回随身口袋"
+			kernel.get("ui_root").call("show_toast", toast_p)
+			kernel.get("ui_root").call("refresh_all_views")
+		return
+	# Refund pending item_drop escrow on rejection
+	if (action == "item_drop" or code in ["banned_drop_item", "invalid_item", "invalid_item_qty", "item_too_large", "drop_limit_reached", "too_far", "invalid_coords"]) and not _pending_drop_escrows.is_empty():
+		var de := _pending_drop_escrows.pop_front() as Dictionary
+		var eid_d := String(de.get("escrow_id", ""))
+		_refund_single_escrow_id(eid_d)
+		if kernel != null and kernel.get("ui_root") != null:
+			kernel.get("ui_root").call("show_toast", "该物品无法放在地上，已退回随身口袋")
+			kernel.get("ui_root").call("refresh_all_views")
+		return
+	if code == "already_claimed" and kernel != null and kernel.get("ui_root") != null:
+		kernel.get("ui_root").call("show_toast", "这份礼物刚刚已被其他旅人抢先领走啦")
+	elif code == "seat_occupied" and kernel != null and kernel.get("ui_root") != null:
+		kernel.get("ui_root").call("show_toast", "这个座位已经有人坐着啦")
+
+
+func _refund_single_escrow_id(escrow_id: String) -> void:
+	if escrow_id.is_empty() or nook_miles == null:
+		return
+	var refund_op := func() -> Dictionary:
+		var entry: Dictionary = nook_miles.remove_harbor_escrow(escrow_id)
+		if entry.is_empty():
+			return {"ok": false, "reason": "escrow_not_found"}
+		return _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+	if session != null:
+		session.commit_op("player", "harbor_escrow_refund", refund_op)
+	else:
+		refund_op.call()

@@ -95,6 +95,10 @@ func plant_crop_at(
 		return {"ok": false, "reason": "must_be_grass"}
 	if tile_map.get_path(cell.x, cell.y) != IsleTileMapScript.PathKind.NONE:
 		return {"ok": false, "reason": "path_blocks_planting"}
+	if tile_map.is_boundary_ridge(cell.x, cell.y) or tile_map.is_gatehouse_cell(cell.x, cell.y) \
+		or tile_map.is_plaza_curb_clearance_cell(cell.x, cell.y) or tile_map.is_building_doorway_or_apron_cell(cell.x, cell.y) \
+		or tile_map.is_bridge_cell(cell.x, cell.y) or not tile_map.get_ramp_at(cell.x, cell.y).is_empty():
+		return {"ok": false, "reason": "protected_cell"}
 	if not tile_map.get_any_placement_at(cell.x, cell.y).is_empty():
 		return {"ok": false, "reason": "cell_occupied"}
 
@@ -204,11 +208,9 @@ func harvest_crop_at(
 	var qty := base_qty + lush_bonus
 	if not pockets.can_add(prod_id, qty):
 		return {"ok": false, "reason": "pocket_full"}
-	var ar := pockets.add_item(prod_id, qty)
-	if not bool(ar.get("ok", false)):
-		return ar
 
-	# Authentic 2.0 regrowth: resets in-place to stage 1 (2 days to regrow without replanting!)
+	# Authentic 2.0 regrowth: update placement FIRST, then grant produce (with rollback if add fails)!
+	var orig_gp := gp.duplicate(true)
 	md["stage"] = 1
 	md["watered_days"] = 0
 	md["grow_span"] = 2
@@ -219,6 +221,10 @@ func harvest_crop_at(
 	upd["meta"] = md
 	if not tile_map.update_placement(pid, upd):
 		return {"ok": false, "reason": "map_write_fenced"}
+	var ar := pockets.add_item(prod_id, qty)
+	if not bool(ar.get("ok", false)):
+		tile_map.update_placement(pid, orig_gp)
+		return ar
 	total_harvested += qty
 	harvested_by_crop[ct] = int(harvested_by_crop.get(ct, 0)) + qty
 	if nook_miles != null and nook_miles.has_method("record_stat"):
@@ -306,7 +312,7 @@ func on_day_rollover(
 		md["watered_today"] = auto_wet
 		md["waterers"] = []
 		upd["meta"] = md
-		tile_map.placements[pid] = upd
+		tile_map.update_placement(pid, upd)
 
 	var out_ac: Array[Vector2i] = []
 	for ak in touched.keys():
@@ -322,12 +328,24 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
 		return int(raw)
 	if raw is float:
 		var fv := float(raw)
-		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+		if not is_finite(fv) or absf(fv) > 9007199254740991.0 or fv != floor(fv):
 			_import_errors.append("non_integer_%s" % key)
 			return default_val
 		return int(fv)
 	_import_errors.append("invalid_type_%s" % key)
 	return default_val
+
+
+static func _parse_finite_int_in_range(raw: Variant, lo: int, hi: int) -> int:
+	if raw is int:
+		var iv := int(raw)
+		return iv if (iv >= lo and iv <= hi) else (lo - 1)
+	if raw is float:
+		var fv := float(raw)
+		if is_finite(fv) and absf(fv) <= 9007199254740991.0 and fv == floor(fv):
+			var iv2 := int(fv)
+			return iv2 if (iv2 >= lo and iv2 <= hi) else (lo - 1)
+	return lo - 1
 
 
 func validate_state(tile_map: IsleTileMapScript = null) -> Array[String]:
@@ -350,37 +368,22 @@ func validate_state(tile_map: IsleTileMapScript = null) -> Array[String]:
 				if derive_valid_produce_id(ct, stored_p).is_empty():
 					errs.append("invalid_crop_produce_%s" % stored_p)
 			var raw_stg: Variant = md.get("stage", -1)
-			var stg := -1
-			if raw_stg is int:
-				stg = int(raw_stg)
-			elif raw_stg is float and not is_nan(float(raw_stg)) and not is_inf(float(raw_stg)) and float(raw_stg) == floor(float(raw_stg)):
-				stg = int(raw_stg)
-			if stg < 0 or stg > 3:
+			if _parse_finite_int_in_range(raw_stg, 0, 3) < 0:
 				errs.append("invalid_crop_stage_%s" % str(raw_stg))
 			var raw_yc: Variant = md.get("yield_count", 0)
-			var yc := 0
-			if raw_yc is int:
-				yc = int(raw_yc)
-			elif raw_yc is float and not is_nan(float(raw_yc)) and not is_inf(float(raw_yc)) and float(raw_yc) == floor(float(raw_yc)):
-				yc = int(raw_yc)
-			if yc < 1 or yc > 3:
+			if _parse_finite_int_in_range(raw_yc, 1, 3) < 1:
 				errs.append("invalid_crop_yield_%s" % str(raw_yc))
 			var raw_wd: Variant = md.get("watered_days", 0)
-			var wd := -1
-			if raw_wd is int:
-				wd = int(raw_wd)
-			elif raw_wd is float and not is_nan(float(raw_wd)) and not is_inf(float(raw_wd)) and float(raw_wd) == floor(float(raw_wd)):
-				wd = int(raw_wd)
-			if wd < 0 or wd > 10:
+			if _parse_finite_int_in_range(raw_wd, 0, 10) < 0:
 				errs.append("invalid_crop_watered_days_%s" % str(raw_wd))
 			if md.has("dry_days"):
-				var dd := int(md.get("dry_days", 0))
-				if dd < 0 or dd > 7:
-					errs.append("invalid_crop_dry_days_%d" % dd)
+				var raw_dd: Variant = md["dry_days"]
+				if _parse_finite_int_in_range(raw_dd, 0, 7) < 0:
+					errs.append("invalid_crop_dry_days_%s" % str(raw_dd))
 			if md.has("lush_bonus"):
-				var lb := int(md.get("lush_bonus", 0))
-				if lb < 0 or lb > 1:
-					errs.append("invalid_crop_lush_bonus_%d" % lb)
+				var raw_lb: Variant = md["lush_bonus"]
+				if _parse_finite_int_in_range(raw_lb, 0, 1) < 0:
+					errs.append("invalid_crop_lush_bonus_%s" % str(raw_lb))
 	return errs
 
 
@@ -406,8 +409,12 @@ func from_dict(d: Dictionary) -> void:
 				var rv: Variant = (hc_v as Dictionary)[k]
 				if rv is int and int(rv) >= 0:
 					harvested_by_crop[ks] = int(rv)
-				elif rv is float and float(rv) == floor(float(rv)) and int(rv) >= 0:
-					harvested_by_crop[ks] = int(rv)
+				elif rv is float:
+					var fv := float(rv)
+					if is_finite(fv) and fv == floor(fv) and fv >= 0.0 and fv <= 9007199254740991.0:
+						harvested_by_crop[ks] = int(fv)
+					else:
+						_import_errors.append("invalid_harvested_count_%s" % ks)
 				else:
 					_import_errors.append("invalid_harvested_count_%s" % ks)
 	else:

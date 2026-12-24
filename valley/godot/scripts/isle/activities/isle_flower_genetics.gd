@@ -158,25 +158,32 @@ func backfill_legacy_flowers(tile_map: IsleTileMapScript, db: IsleContentDBScrip
 	if tile_map == null or db == null:
 		bootstrapped = true
 		return 0
+	if tile_map.write_fence:
+		return 0
 	var fixed := 0
 	var keys := tile_map.placements.keys()
 	for pid_v in keys:
 		var pid := String(pid_v)
-		var p: Dictionary = (tile_map.placements[pid] as Dictionary).duplicate(true)
-		if String(p.get("kind", "")) != "flower":
+		var p_ro: Dictionary = tile_map.placements[pid] as Dictionary
+		if String(p_ro.get("kind", "")) != "flower":
 			continue
-		var iid := String(p.get("item_id", ""))
-		var md: Dictionary = (p.get("meta", {}) as Dictionary).duplicate(true) if (p.get("meta") is Dictionary) else {}
+		var iid := String(p_ro.get("item_id", ""))
+		var raw_md: Variant = p_ro.get("meta", {})
+		var md_ro: Dictionary = (raw_md as Dictionary) if raw_md is Dictionary else {}
 		if iid == "flower_lily_of_valley":
-			if not bool(md.get("sterile", false)):
-				md["sterile"] = true
-				md["trample_immune"] = true
-				p["meta"] = md
-				tile_map.placements[pid] = p
-				fixed += 1
+			if not bool(md_ro.get("sterile", false)):
+				var p_l := p_ro.duplicate(true)
+				var md_l: Dictionary = (p_l.get("meta", {}) as Dictionary) if (p_l.get("meta") is Dictionary) else {}
+				md_l["sterile"] = true
+				md_l["trample_immune"] = true
+				p_l["meta"] = md_l
+				if tile_map.update_placement(pid, p_l):
+					fixed += 1
 			continue
-		if md.has("genes") and md.has("species") and md.has("color"):
+		if md_ro.has("genes") and md_ro.has("species") and md_ro.has("color"):
 			continue
+		var p: Dictionary = p_ro.duplicate(true)
+		var md: Dictionary = md_ro.duplicate(true)
 		var sp := String(md.get("species", "")).strip_edges().to_lower()
 		var col := String(md.get("color", "")).strip_edges().to_lower()
 		var src := iid if not iid.is_empty() else (String(p.get("def_id", "")) if not String(p.get("def_id", "")).is_empty() else String(p.get("seed_id", "")))
@@ -216,9 +223,9 @@ func backfill_legacy_flowers(tile_map: IsleTileMapScript, db: IsleContentDBScrip
 		if p.has("seed_id"):
 			p.erase("seed_id")
 		p["meta"] = md
-		tile_map.placements[pid] = p
-		discovered_flowers[String(p["item_id"])] = true
-		fixed += 1
+		if tile_map.update_placement(pid, p):
+			discovered_flowers[String(p["item_id"])] = true
+			fixed += 1
 	bootstrapped = true
 	return fixed
 
@@ -249,6 +256,8 @@ func plant_flower_from_item(
 		return {"ok": false, "reason": "must_be_grass"}
 	if tile_map.get_path(cell.x, cell.y) != IsleTileMapScript.PathKind.NONE:
 		return {"ok": false, "reason": "path_blocks_planting"}
+	if _is_flower_cell_protected(tile_map, cell.x, cell.y):
+		return {"ok": false, "reason": "protected_cell"}
 	if not tile_map.get_any_placement_at(cell.x, cell.y).is_empty():
 		return {"ok": false, "reason": "cell_occupied"}
 
@@ -391,7 +400,7 @@ func count_unwatered_for_resident(tile_map: IsleTileMapScript, cid: String) -> i
 			if String((pv as Dictionary).get("item_id", "")) == "flower_lily_of_valley":
 				continue
 			var md: Dictionary = ((pv as Dictionary).get("meta", {}) as Dictionary) if ((pv as Dictionary).get("meta") is Dictionary) else {}
-			if bool(md.get("sterile", false)):
+			if bool(md.get("sterile", false)) or bool(md.get("gold_rose", false)) or bool(md.get("sterile_gold", false)) or is_contained_flower(md):
 				continue
 			var ws: Array = md.get("waterers", []) as Array if (md.get("waterers") is Array) else []
 			if not ws.has(clean) and ws.size() < 5:
@@ -414,13 +423,13 @@ func peek_nearest_garden_target(tile_map: IsleTileMapScript, from_cell: Vector2i
 			continue
 		var md: Dictionary = (p.get("meta", {}) as Dictionary) if (p.get("meta") is Dictionary) else {}
 		if k == "flower":
-			if String(p.get("item_id", "")) == "flower_lily_of_valley" or bool(md.get("sterile", false)):
+			if String(p.get("item_id", "")) == "flower_lily_of_valley" or bool(md.get("sterile", false)) or bool(md.get("gold_rose", false)) or bool(md.get("sterile_gold", false)) or is_contained_flower(md):
 				continue
 			var ws: Array = md.get("waterers", []) as Array if (md.get("waterers") is Array) else []
 			if ws.has(clean) or ws.size() >= 5:
 				continue
 		else:
-			if bool(md.get("watered_today", false)) or int(md.get("stage", 0)) >= 3:
+			if bool(md.get("watered_today", false)) or (int(md.get("stage", 0)) >= 3 and not bool(md.get("wilted", false))):
 				continue
 		var cx := int(p.get("cx", 0))
 		var cz := int(p.get("cz", 0))
@@ -436,25 +445,62 @@ func peek_nearest_garden_target(tile_map: IsleTileMapScript, from_cell: Vector2i
 	return best
 
 
-static func _can_spawn_offspring_at(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+static func _is_flower_cell_protected(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+	if tile_map.is_boundary_ridge(cx, cz) or tile_map.is_gatehouse_cell(cx, cz):
+		return true
+	if tile_map.is_plaza_curb_clearance_cell(cx, cz) or tile_map.is_building_doorway_or_apron_cell(cx, cz):
+		return true
+	if tile_map.is_bridge_cell(cx, cz) or not tile_map.get_ramp_at(cx, cz).is_empty():
+		return true
+	return false
+
+
+static func _build_building_block_mask(tile_map: IsleTileMapScript) -> Dictionary:
+	var mask: Dictionary = {}
+	for pv in tile_map.placements.values():
+		if not (pv is Dictionary):
+			continue
+		var p := pv as Dictionary
+		var pk := String(p.get("kind", ""))
+		if IsleTileMapScript.is_building_placement_kind(pk) or pk == "construction_site" or IsleBuildingSitesScript.BUILDING_KINDS.has(pk):
+			var bx := int(p.get("cx", 0))
+			var bz := int(p.get("cz", 0))
+			var bw := maxi(1, int(p.get("w", 1)))
+			var bh := maxi(1, int(p.get("h", 1))) + 2
+			for dz in range(bh):
+				var tz := bz + dz
+				if tz < 0 or tz >= IsleTileMapScript.HEIGHT:
+					continue
+				for dx in range(bw):
+					var tx := bx + dx
+					if tx >= 0 and tx < IsleTileMapScript.WIDTH:
+						mask[IsleTileMapScript.idx(tx, tz)] = true
+	return mask
+
+
+static func _can_spawn_offspring_at(tile_map: IsleTileMapScript, cx: int, cz: int, building_blocked: Variant = null) -> bool:
 	if not tile_map.in_bounds(cx, cz):
 		return false
 	if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS:
 		return false
 	if tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
 		return false
-	if not tile_map.get_any_placement_at(cx, cz).is_empty():
+	if _is_flower_cell_protected(tile_map, cx, cz):
 		return false
-	if not tile_map.get_ramp_at(cx, cz).is_empty():
+	if not tile_map.get_any_placement_at(cx, cz).is_empty():
 		return false
 	var po := tile_map.get_plaza_origin()
 	if Rect2i(po.x - 1, po.y - 1, 10, 8).has_point(Vector2i(cx, cz)):
 		return false
+	if building_blocked is Dictionary:
+		return not (building_blocked as Dictionary).has(IsleTileMapScript.idx(cx, cz))
 	for pv in tile_map.placements.values():
-		if pv is Dictionary and IsleBuildingSitesScript.BUILDING_KINDS.has(String((pv as Dictionary).get("kind", ""))):
+		if pv is Dictionary:
 			var p := pv as Dictionary
-			if Rect2i(int(p.get("cx", 0)), int(p.get("cz", 0)), maxi(1, int(p.get("w", 1))), maxi(1, int(p.get("h", 1))) + 2).has_point(Vector2i(cx, cz)):
-				return false
+			var pk := String(p.get("kind", ""))
+			if IsleTileMapScript.is_building_placement_kind(pk) or pk == "construction_site" or IsleBuildingSitesScript.BUILDING_KINDS.has(pk):
+				if Rect2i(int(p.get("cx", 0)), int(p.get("cz", 0)), maxi(1, int(p.get("w", 1))), maxi(1, int(p.get("h", 1))) + 2).has_point(Vector2i(cx, cz)):
+					return false
 	return true
 
 
@@ -507,6 +553,8 @@ func on_day_rollover(
 	)
 
 	var total_flowers := all_flowers.size()
+	var building_blocked := _build_building_block_mask(tile_map)
+	var newly_spawned_pids: Dictionary = {}
 
 	# 1. Advance immature flowers (stage 1 -> 2 -> 3) & collect eligible watered adults for breeding
 	var eligible_pids: Array[String] = []
@@ -578,7 +626,7 @@ func on_day_rollover(
 					if String(pb.get("item_id", "")) == "flower_lily_of_valley":
 						continue
 					var mdb: Dictionary = (pb.get("meta", {}) as Dictionary) if (pb.get("meta") is Dictionary) else {}
-					if bool(mdb.get("sterile", false)) or bool(mdb.get("gold_rose", false)) or String(mdb.get("color", "")) == "gold" or is_contained_flower(mdb):
+					if bool(mdb.get("sterile", false)) or bool(mdb.get("gold_rose", false)) or bool(mdb.get("sterile_gold", false)) or String(mdb.get("color", "")) == "gold" or is_contained_flower(mdb) or bool(mdb.get("wilted", false)):
 						continue
 					if int(mdb.get("stage", 0)) < 3 or String(mdb.get("species", "")) != sp:
 						continue
@@ -588,6 +636,7 @@ func on_day_rollover(
 						dry_partners.append(pid_b)
 
 			var partner_pool := watered_partners if not watered_partners.is_empty() else dry_partners
+			var partner_was_watered := not watered_partners.is_empty()
 			var pid_b_sel := ""
 			if not partner_pool.is_empty():
 				pid_b_sel = partner_pool[rng.randi_range(0, partner_pool.size() - 1)]
@@ -603,13 +652,14 @@ func on_day_rollover(
 				var pb_d := tile_map.placements[pid_b_sel] as Dictionary
 				mdb_sel = (pb_d.get("meta", {}) as Dictionary).duplicate(true) if (pb_d.get("meta") is Dictionary) else {}
 				cb = Vector2i(int(pb_d.get("cx", 0)), int(pb_d.get("cz", 0)))
-				var p_b := compute_breed_chance_pct(int(mdb_sel.get("pity_days", 0)), int(mdb_sel.get("visitor_water_count", 0)))
-				var eco_b := (10 if is_flower_in_season(sp, season_id) else 0) + (15 if bool(mdb_sel.get("mulched", false)) else 0)
-				chance = mini(95, maxi(p_a + eco_bonus, p_b + eco_b))
+				if partner_was_watered:
+					var p_b := compute_breed_chance_pct(int(mdb_sel.get("pity_days", 0)), int(mdb_sel.get("visitor_water_count", 0)))
+					var eco_b := (10 if is_flower_in_season(sp, season_id) else 0) + (15 if bool(mdb_sel.get("mulched", false)) else 0)
+					chance = mini(95, maxi(p_a + eco_bonus, p_b + eco_b))
 			else:
 				paired[pid_a] = true
 
-			# Collect union of empty 8-neighborhood spawn tiles
+			# Collect union of empty 8-neighborhood spawn tiles (O(1) prebuilt building mask!)
 			var free_spots: Array[Vector2i] = []
 			var seen_spots: Dictionary = {}
 			var parents_c: Array[Vector2i] = [ca]
@@ -621,7 +671,7 @@ func on_day_rollover(
 						if dx2 == 0 and dz2 == 0:
 							continue
 						var sc := Vector2i(pc.x + dx2, pc.y + dz2)
-						if not seen_spots.has(sc) and _can_spawn_offspring_at(tile_map, sc.x, sc.y):
+						if not seen_spots.has(sc) and _can_spawn_offspring_at(tile_map, sc.x, sc.y, building_blocked):
 							seen_spots[sc] = true
 							free_spots.append(sc)
 
@@ -672,6 +722,7 @@ func on_day_rollover(
 					bred += 1
 					total_flowers += 1
 					hybrids_bred_count += 1
+					newly_spawned_pids[child_pid] = true
 					discovered_flowers[child_iid] = true
 					flower_by_cell[spot] = child_pid
 					touched[IsleTileMapScript.cell_to_acre(spot.x, spot.y)] = true
@@ -687,7 +738,7 @@ func on_day_rollover(
 				mda["pity_days"] = mini(20, int(mda.get("pity_days", 0)) + 1)
 				pa["meta"] = mda
 				tile_map.update_placement(pid_a, pa)
-				if not pid_b_sel.is_empty():
+				if not pid_b_sel.is_empty() and partner_was_watered:
 					var pb_u2 := (tile_map.placements[pid_b_sel] as Dictionary).duplicate(true)
 					mdb_sel["pity_days"] = mini(20, int(mdb_sel.get("pity_days", 0)) + 1)
 					pb_u2["meta"] = mdb_sel
@@ -723,7 +774,7 @@ func on_day_rollover(
 				for d_cl: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 					var nx_c := base_x + d_cl.x
 					var nz_c := base_z + d_cl.y
-					if _can_spawn_offspring_at(tile_map, nx_c, nz_c):
+					if _can_spawn_offspring_at(tile_map, nx_c, nz_c, building_blocked):
 						c_spots.append(Vector2i(nx_c, nz_c))
 				if c_spots.is_empty() or rng_cl.randi_range(1, 100) > (35 if rained_yesterday else 20):
 					continue
@@ -745,10 +796,12 @@ func on_day_rollover(
 					bred += 1
 					wild_clumped += 1
 					total_flowers += 1
+					newly_spawned_pids[pid_c] = true
 					discovered_flowers[iid_c] = true
 					touched[IsleTileMapScript.cell_to_acre(sc_c.x, sc_c.y)] = true
 
 	# 3. Reset new-day watering flags, gentle wilting (never dies!) & seasonal lushness AFTER breeding!
+	# Skip dry_days increment on newborn seedlings so they never wilt after 1 day!
 	var auto_wet := is_beautiful or raining_today
 	for pid_r_v in tile_map.placements.keys():
 		var pid_r := String(pid_r_v)
@@ -760,17 +813,19 @@ func on_day_rollover(
 		var mdr: Dictionary = (pr.get("meta", {}) as Dictionary).duplicate(true) if (pr.get("meta") is Dictionary) else {}
 		if bool(mdr.get("sterile", false)):
 			continue
+		var is_newborn := newly_spawned_pids.has(pid_r)
 		var was_w := bool(mdr.get("watered_today", false)) or rained_yesterday or is_beautiful
 		var was_m := bool(mdr.get("mulched", false))
-		var dry_f := clampi(int(mdr.get("dry_days", 0)), 0, 7)
-		if is_forward_hw:
-			if was_w or auto_wet:
+		var dry_f := 0 if is_newborn else clampi(int(mdr.get("dry_days", 0)), 0, 7)
+		if not is_newborn:
+			if is_forward_hw:
+				if was_w or auto_wet:
+					dry_f = 0
+				else:
+					dry_f = mini(7, dry_f + 1)
+			elif auto_wet:
 				dry_f = 0
-			else:
-				dry_f = mini(7, dry_f + 1)
-		elif auto_wet:
-			dry_f = 0
-		var is_wilt_f := (dry_f >= 2) and (not auto_wet)
+		var is_wilt_f := (not is_newborn) and (dry_f >= 2) and (not auto_wet)
 		var sp_r := String(mdr.get("species", ""))
 		var is_lush_f := (not is_wilt_f) and (is_flower_in_season(sp_r, season_id) or was_m)
 		if bool(mdr.get("wilted", false)) != is_wilt_f or bool(mdr.get("lush", false)) != is_lush_f:
@@ -788,7 +843,7 @@ func on_day_rollover(
 		mdr["visitor_water_count"] = 0
 		var pr_u := pr.duplicate(true)
 		pr_u["meta"] = mdr
-		tile_map.placements[pid_r] = pr_u
+		tile_map.update_placement(pid_r, pr_u)
 
 	var out_ac: Array[Vector2i] = []
 	for ak in touched.keys():
@@ -804,7 +859,7 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
 		return int(raw)
 	if raw is float:
 		var fv := float(raw)
-		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+		if not is_finite(fv) or absf(fv) > 9007199254740991.0 or fv != floor(fv):
 			_import_errors.append("non_integer_%s" % key)
 			return default_val
 		return int(fv)

@@ -115,10 +115,12 @@ func dig_gyroid_spot(
 	var var_s := String(md.get("variant", ""))
 	if not pockets.can_add(fam, 1, var_s):
 		return {"ok": false, "reason": "pocket_full"}
-	if not tile_map.remove_placement(pid):
+	var removed := tile_map.remove_placement(pid)
+	if removed.is_empty():
 		return {"ok": false, "reason": "map_write_fenced"}
 	var ar := pockets.add_item(fam, 1, -1, var_s)
 	if not bool(ar.get("ok", false)):
+		tile_map.add_placement(removed)
 		return ar
 	total_dug += 1
 	discovered_families[fam] = true
@@ -136,6 +138,20 @@ static func _pick_wild_family_and_variant(db: IsleContentDBScript, rng: Variant)
 		if not vars.is_empty():
 			var_s = String(vars[int(rng.call("randi_range", 0, vars.size() - 1))])
 	return {"family_id": fam, "variant": var_s}
+
+
+static func _is_valid_gyroid_spawn_cell(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+	if not tile_map.in_bounds(cx, cz):
+		return false
+	if not tile_map.get_any_placement_at(cx, cz).is_empty():
+		return false
+	if tile_map.is_bridge_cell(cx, cz) or not tile_map.get_ramp_at(cx, cz).is_empty():
+		return false
+	if tile_map.is_boundary_ridge(cx, cz) or tile_map.is_gatehouse_cell(cx, cz):
+		return false
+	if tile_map.is_plaza_curb_clearance_cell(cx, cz) or tile_map.is_building_doorway_or_apron_cell(cx, cz):
+		return false
+	return true
 
 
 func on_day_rollover(
@@ -164,7 +180,7 @@ func on_day_rollover(
 		var k := String(p.get("kind", ""))
 		if k == "gyroid_spot":
 			existing_spots += 1
-		elif k == "ground_item" and String(p.get("item_id", "")) == "gyroid_fragment":
+		elif k == "ground_item" and String(p.get("item_id", "")) == "gyroid_fragment" and not bool(p.get("player_dropped", false)):
 			existing_beach_frag = true
 		elif k == "gyroid_buried_fragment":
 			var md: Dictionary = (p.get("meta", {}) as Dictionary) if (p.get("meta") is Dictionary) else {}
@@ -174,10 +190,10 @@ func on_day_rollover(
 				upd["kind"] = "gyroid_spot"
 				upd["item_id"] = String(pick["family_id"])
 				upd["meta"] = {"family_id": String(pick["family_id"]), "variant": String(pick["variant"]), "from_fragment": true}
-				tile_map.update_placement(pid, upd)
-				matured += 1
-				existing_spots += 1
-				touched[IsleTileMapScript.cell_to_acre(int(p.get("cx", 0)), int(p.get("cz", 0)))] = true
+				if tile_map.update_placement(pid, upd):
+					matured += 1
+					existing_spots += 1
+					touched[IsleTileMapScript.cell_to_acre(int(p.get("cx", 0)), int(p.get("cz", 0)))] = true
 
 	# 2. Rainy-day next-morning wild gyroid spawns (1-2 spots on open grass, cap 4 un-dug spots!)
 	if rained_yesterday and existing_spots < MAX_WILD_GYROID_SPOTS:
@@ -198,7 +214,7 @@ func on_day_rollover(
 			for cx in range(14, IsleTileMapScript.WIDTH - 14, 2):
 				if reserved_rect.has_area() and reserved_rect.has_point(Vector2i(cx, cz)):
 					continue
-				if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.GRASS and tile_map.get_path(cx, cz) == IsleTileMapScript.PathKind.NONE and tile_map.get_any_placement_at(cx, cz).is_empty():
+				if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.GRASS and tile_map.get_path(cx, cz) == IsleTileMapScript.PathKind.NONE and _is_valid_gyroid_spawn_cell(tile_map, cx, cz):
 					grass_spots.append(Vector2i(cx, cz))
 		for si in range(want):
 			if grass_spots.is_empty():
@@ -216,13 +232,32 @@ func on_day_rollover(
 				wild_spawned += 1
 				touched[IsleTileMapScript.cell_to_acre(sc.x, sc.y)] = true
 
-	# 3. 35% daily beach gyroid_fragment wash-up
+	# 3. 35% daily beach gyroid_fragment wash-up (with Lake District ROCK_SHORE / lakeside fallback!)
 	if not existing_beach_frag and rng.randi_range(1, 100) <= 35:
 		var beach_spots: Array[Vector2i] = []
 		for cz in range(12, IsleTileMapScript.HEIGHT - 6):
 			for cx in range(8, IsleTileMapScript.WIDTH - 8):
-				if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.BEACH and tile_map.get_any_placement_at(cx, cz).is_empty():
+				if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.BEACH and _is_valid_gyroid_spawn_cell(tile_map, cx, cz):
 					beach_spots.append(Vector2i(cx, cz))
+		if beach_spots.is_empty():
+			# Lake District has 0 BEACH tiles: wash up on walkable ROCK_SHORE first, else lakeside L1 GRASS banks!
+			var lake_grass_fallback: Array[Vector2i] = []
+			for cz in range(62, IsleTileMapScript.HEIGHT - 3):
+				for cx in range(10, IsleTileMapScript.WIDTH - 10):
+					if tile_map.get_height(cx, cz) > 1 or not tile_map.get_walkable_land(cx, cz):
+						continue
+					if not _is_valid_gyroid_spawn_cell(tile_map, cx, cz):
+						continue
+					var g_sh := tile_map.get_ground(cx, cz)
+					if g_sh == IsleTileMapScript.Ground.ROCK_SHORE:
+						beach_spots.append(Vector2i(cx, cz))
+					elif g_sh == IsleTileMapScript.Ground.GRASS:
+						for nb: Vector2i in [Vector2i(cx, cz + 1), Vector2i(cx, cz - 1), Vector2i(cx - 1, cz), Vector2i(cx + 1, cz)]:
+							if tile_map.in_bounds(nb.x, nb.y) and tile_map.get_ground(nb.x, nb.y) == IsleTileMapScript.Ground.SEA:
+								lake_grass_fallback.append(Vector2i(cx, cz))
+								break
+			if beach_spots.is_empty():
+				beach_spots = lake_grass_fallback
 		if not beach_spots.is_empty():
 			var bc := beach_spots[rng.randi_range(0, beach_spots.size() - 1)]
 			var fpid := "gfrag_d%d_%d_%d" % [dk, bc.x, bc.y]
@@ -254,6 +289,7 @@ func evaluate_music_step(
 	var step16 := posmod(step_idx, 16)
 	var root_hz := float(song_def.get("root_hz", 261.63))
 	var semitone_shift := int(roundf(12.0 * log(maxf(root_hz, 80.0) / 261.63) / log(2.0)))
+	var pitch_mult := pow(2.0, float(semitone_shift) / 12.0)
 
 	for it_v in room_items:
 		if not (it_v is Dictionary):
@@ -269,7 +305,7 @@ func evaluate_music_step(
 		var smask := int(gdef.get("step_mask", 21845))
 		if ((smask >> step16) & 1) == 1:
 			var timbre := String(gdef.get("timbre", "bubble_pop"))
-			var hz := float(gdef.get("base_hz", 440.0)) * pow(2.0, float(semitone_shift) / 12.0)
+			var hz := float(gdef.get("base_hz", 440.0)) * pitch_mult
 			if audio_ctx != null and audio_ctx.is_inside_tree():
 				ValleyToyboxSfxScript.play_gyroid_percussion(timbre, hz, audio_ctx)
 			triggered.append({
@@ -289,7 +325,7 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
 		return int(raw)
 	if raw is float:
 		var fv := float(raw)
-		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+		if not is_finite(fv) or absf(fv) > 9007199254740991.0 or fv != floor(fv):
 			_import_errors.append("non_integer_%s" % key)
 			return default_val
 		return int(fv)

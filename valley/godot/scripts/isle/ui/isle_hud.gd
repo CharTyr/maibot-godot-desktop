@@ -1075,11 +1075,21 @@ func _layout_controls() -> void:
 			var tw := M.measure_text_px(fit_lbl, 12)
 			var cw := roundf(clampf(tw + pad_w, n_min_w, n_max_w))
 			var cy := roundf(cur_y_bot - n_ch)
-			nb.icon_name = String(ent.get("icon", "sparkle"))
-			nb.display_label = fit_lbl
-			nb.show_more_dots = is_multi
-			nb.disabled = bool(ent.get("disabled", false))
-			nb.tone = "mint"
+			var next_icon := String(ent.get("icon", "sparkle"))
+			var next_dis := bool(ent.get("disabled", false))
+			if (
+				nb.icon_name != next_icon
+				or nb.display_label != fit_lbl
+				or nb.show_more_dots != is_multi
+				or nb.disabled != next_dis
+				or nb.tone != "mint"
+			):
+				nb.icon_name = next_icon
+				nb.display_label = fit_lbl
+				nb.show_more_dots = is_multi
+				nb.disabled = next_dis
+				nb.tone = "mint"
+				nb.queue_redraw()
 			nb.set_key_size(Vector2(cw, n_ch))
 			nb.position = Vector2(roundf(vs.x - m - cw), cy)
 			nb.visible = true

@@ -245,7 +245,7 @@ func _test_data_and_legacy_hydration() -> void:
 	var c2 := nm.active_plus_cards[2] as Dictionary
 	_assert(String(c0.get("title", "")) == "在户外拔除 3 丛地面杂草" and String(c0.get("place", "")) == "草地", "import_save_dict_hydrates_mp_weeds_5", c0)
 	_assert(String(c1.get("title", "")) == "在树下捡起 3 根掉落的树枝" and String(c1.get("place", "")) == "树林", "import_save_dict_hydrates_mp_branches_5", c1)
-	_assert(String(c2.get("title", "")) == "出售果物、渔获等累计赚取 100 G" and String(c2.get("place", "")) == "管理小屋", "import_save_dict_hydrates_mp_sell_500", c2)
+	_assert(String(c2.get("title", "")) == "出售物品累计赚取 100 G" and String(c2.get("place", "")) == "管理小屋", "import_save_dict_hydrates_mp_sell_500", c2)
 
 	# Verify sanitize_active_cards_for_context also refreshes stale titles directly
 	c0["title"] = "随手理理草坪"

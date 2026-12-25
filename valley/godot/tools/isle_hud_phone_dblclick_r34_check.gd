@@ -546,6 +546,44 @@ func _test_3_hud_cleanup_hover_and_nook_phone(k: Node) -> void:
 	)
 	hud._input(mm_out)
 
+	# 3.2e Same-width nearby pill transition ("铲除野花" -> "挖起幼苗") updates display_label and triggers redraw without idle redraws
+	var prev_k_proc := k.is_processing()
+	k.set_process(false)
+	hud.set_host_window_size(Vector2(1320, 828), 2)
+	hud.size = Vector2(660, 414)
+	var nearby_wildflower: Array[Dictionary] = [{"key": "wildflower_0", "label": "铲除野花", "icon": "shovel", "multi": false, "disabled": false}]
+	var nearby_sprout: Array[Dictionary] = [{"key": "sprout_0", "label": "挖起幼苗", "icon": "shovel", "multi": false, "disabled": false}]
+	var nearby_clear: Array[Dictionary] = []
+	hud.set_nearby_entries(nearby_wildflower)
+	await process_frame
+	await process_frame
+	var nb0 = hud._nearby_btns[0]
+	var w_before: float = nb0.size.x
+	var nb0_draws := {"count": 0}
+	var nb0_draw_cb := func() -> void:
+		nb0_draws["count"] = int(nb0_draws["count"]) + 1
+	nb0.draw.connect(nb0_draw_cb)
+	hud.set_nearby_entries(nearby_sprout)
+	await process_frame
+	await process_frame
+	var draws_after_change: int = int(nb0_draws["count"])
+	hud._layout_controls()
+	await process_frame
+	await process_frame
+	var draws_after_noop: int = int(nb0_draws["count"])
+	nb0.draw.disconnect(nb0_draw_cb)
+	_assert(
+		is_equal_approx(nb0.size.x, w_before)
+		and nb0.display_label == "挖起幼苗"
+		and draws_after_change >= 1
+		and draws_after_noop == draws_after_change,
+		"3.2e Same-width nearby pill transition ('铲除野花' -> '挖起幼苗') updates display_label and triggers redraw cleanly without idle redraws",
+		{"w_before": w_before, "w_after": nb0.size.x, "lbl": nb0.display_label, "draws_change": draws_after_change, "draws_noop": draws_after_noop}
+	)
+	hud.set_nearby_entries(nearby_clear)
+	k.set_process(prev_k_proc)
+	await process_frame
+
 	# 3.3 NookPhone 16 apps ("focus" on Page 2 before "desktop_pet"), single centered "聊天" bottom button, Escape close
 	var phone: IsleNookPhoneScript = k.ui_root.nook_phone
 	var focus_idx := IsleNookPhoneScript.APPS.find_custom(func(a): return String(a.get("id", "")) == "focus")

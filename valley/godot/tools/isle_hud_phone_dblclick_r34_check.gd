@@ -1,0 +1,749 @@
+extends SceneTree
+## r34 Worktree A UX & Performance Overhaul Headless Regression Suite:
+## 1. Stationary FPS stability in both "quality" and "turbo" modes + unfocused/Desktop Pet Engine.max_fps hygiene
+##    + Desktop Pet chat drawer scrollbar drag.
+## 2. Zero button truncation audit across HUD, Harbor overlay, DailyBook, Settings, Pockets, SaveManager,
+##    Home, DIY (incl. 440x276 batch buttons), Tailor, Airport, and ContextMenu fitting ticket across
+##    1320x828 (2x=660x414 & 1x), 800x500, 540x360, and 440x276.
+## 3. Top-left HUD cleanup (_focus_btn hidden, book_btn icon-only w/ instant hover chip, zero OS tooltip_text)
+##    + NookPhone 16 apps ("focus" on Page 2 before "desktop_pet"), centered single "聊天" bottom button, Escape close.
+## 4. Tool Ring UI central hub removes redundant "轻巧工具" / "常用工具" / "金色工坊" filler copy.
+## 5. Fast double-click world object directly executes first interaction (Tree -> 取木), 4th double-click after
+##    3 chops gently toasts without felling the tree, and Cabin showroom tickets / confirm_menu never auto-dispatch.
+
+const MainScript = preload("res://scripts/main_valley_v3.gd")
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMillenniumButtonScript = preload("res://scripts/isle/ui/isle_millennium_button.gd")
+const IsleNookPhoneScript = preload("res://scripts/isle/ui/isle_nook_phone.gd")
+const IsleHomeModalScript = preload("res://scripts/isle/ui/isle_home_modal.gd")
+const IsleDiyModalScript = preload("res://scripts/isle/ui/isle_diy_modal.gd")
+const IsleTreesScript = preload("res://scripts/isle/activities/isle_trees.gd")
+
+var _pass: int = 0
+var _fail: int = 0
+var _temp_save_dir: String = ""
+
+
+func _assert(cond: bool, msg: String, detail: Variant = null) -> void:
+	if cond:
+		_pass += 1
+		print("[PASS] ", msg)
+	else:
+		_fail += 1
+		var extra := (" :: " + str(detail)) if detail != null else ""
+		push_error("[FAIL] " + msg + extra)
+
+
+func _cleanup_temp_dir(path: String) -> void:
+	if path.is_empty() or not DirAccess.dir_exists_absolute(path):
+		return
+	var da := DirAccess.open(path)
+	if da == null:
+		return
+	da.list_dir_begin()
+	var fn := da.get_next()
+	while not fn.is_empty():
+		if fn != "." and fn != "..":
+			var full := path.path_join(fn)
+			if da.current_is_dir():
+				_cleanup_temp_dir(full)
+			else:
+				DirAccess.remove_absolute(full)
+		fn = da.get_next()
+	da.list_dir_end()
+	DirAccess.remove_absolute(path)
+
+
+func _check_keycap_fit(surface: String, tag: String, nm: String, r: Rect2, icon: String, label: String) -> bool:
+	if label.is_empty() or not r.has_area():
+		return true
+	var face_w := maxf(6.0, roundf(r.size.x) - 2.0)
+	var ic_gap := 16.0 if not icon.is_empty() else 0.0
+	var avail := maxf(8.0, face_w - ic_gap - M.SP_4 * 2.0)
+	var fitted := M.fit_text_px(label, avail, 12)
+	if fitted != label:
+		push_error("[TRUNC] %s @ %s | %s: '%s' -> '%s' (w=%.1f avail=%.1f need=%.1f icon=%s)" % [
+			surface, tag, nm, label, fitted, r.size.x, avail, M.measure_text_px(label, 12), icon
+		])
+		return false
+	return true
+
+
+func _check_mbtn_subtree_fit(surface: String, tag: String, node: Node) -> bool:
+	var ok := true
+	for ch in node.get_children():
+		if ch is IsleMillenniumButtonScript:
+			var b := ch as IsleMillenniumButtonScript
+			if b.visible and not b.icon_only and not b.display_label.is_empty():
+				var fitted := b.get_fitted_label()
+				if fitted != b.display_label:
+					push_error("[TRUNC-MBTN] %s @ %s | %s: '%s' -> '%s' (w=%.1f icon=%s led=%s)" % [
+						surface, tag, b.display_label, b.display_label, fitted, b.size.x, b.icon_name, str(b.show_led)
+					])
+					ok = false
+		if not _check_mbtn_subtree_fit(surface, tag, ch):
+			ok = false
+	return ok
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	_temp_save_dir = OS.get_temp_dir().path_join("maivalley_r34_ux_perf_%d" % Time.get_ticks_usec())
+	DirAccess.make_dir_recursive_absolute(_temp_save_dir)
+
+	var game: Control = MainScript.new()
+	game.name = "MainValleyV3"
+	root.add_child(game)
+	await process_frame
+
+	var boot_res: Dictionary = game.boot_isle_kernel(
+		PackedStringArray([
+			"--isle",
+			"--isle-slot=slot_1",
+			"--isle-seed=20261226",
+			"--no-startup-save-select",
+			"--no-resident-gateway",
+		]),
+		_temp_save_dir
+	)
+	_assert(bool(boot_res.get("ok", false)), "0.1 Isolated MainValleyV3 + IsleKernel booted cleanly")
+	var k: Node = game.isle_kernel
+	await process_frame
+	if k.onboarding.phase == "checkin":
+		k.ui_root.onboarding_ui.chosen_lake = false
+		k._on_checkin_completed("麦麦", "clover", "north", 0)
+		k.ui_root.dialogue.close_dialogue()
+		if k.villagers.cabin_pending:
+			k._do_place_partner_cabin(k.tile_map.get_plaza_cabin_cell(), false)
+		k.teleport_player_to_cell(k._get_initial_spawn_cell())
+		await process_frame
+
+	await _test_1_stationary_fps_and_focus_pet_hygiene(game, k)
+	await _test_2_button_truncation_audit(k)
+	await _test_3_hud_cleanup_hover_and_nook_phone(k)
+	await _test_4_tool_ring_clean_copy(k)
+	await _test_5_fast_double_click_and_tree_safety(k)
+
+	k.shutdown_kernel()
+	game.queue_free()
+	await process_frame
+	_cleanup_temp_dir(_temp_save_dir)
+	print("ISLE_HUD_PHONE_DBLCLICK_R34_CHECK pass=%d fail=%d" % [_pass, _fail])
+	quit(0 if _fail == 0 else 1)
+
+
+func _test_1_stationary_fps_and_focus_pet_hygiene(game: Control, k: Node) -> void:
+	# 1.1 Quality mode keeps SubViewport.UPDATE_ALWAYS while stationary
+	game.set_performance_tier("quality")
+	for _i in range(6):
+		game._process(0.016)
+	_assert(
+		game.sub_viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS
+		and game.sun_light.shadow_enabled,
+		"1.1 Quality mode maintains UPDATE_ALWAYS while stationary and keeps sun shadows enabled"
+	)
+
+	# 1.2 Turbo mode keeps real GPU savings BUT NEVER freezes 3D SubViewport to UPDATE_DISABLED/UPDATE_ONCE!
+	game.set_performance_tier("turbo")
+	for _j in range(12):
+		game._process(0.016)
+	var ground_turbo: bool = bool(game.mat_ground_shared.get_shader_parameter("turbo_mode")) if game.mat_ground_shared != null else true
+	var hd2d_off: bool = (not bool(game.upscaler_mat.get_shader_parameter("hd2d_enabled"))) if game.upscaler_mat != null else true
+	_assert(
+		game.sub_viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS
+		and not game.sun_light.shadow_enabled
+		and ground_turbo
+		and hd2d_off
+		and (game.world_env == null or game.world_env.environment == null or not game.world_env.environment.glow_enabled),
+		"1.2 Turbo mode keeps GPU shader/shadow/glow savings while keeping SubViewport.UPDATE_ALWAYS when stationary"
+	)
+
+	# 1.3 Unfocused window -> Desktop Pet -> Focus returns during Pet -> Exit Pet restores Engine.max_fps == 0 & UPDATE_ALWAYS!
+	game._unfocused_fps_throttled = true
+	Engine.max_fps = game.UNFOCUSED_BG_MAX_FPS
+	_assert(game.UNFOCUSED_BG_MAX_FPS == 30, "1.3a Unfocused background FPS cap raised to 30 FPS")
+	var pet: Variant = k.desktop_pet_mode
+	pet.allow_headless_sim_for_test = true
+	var ent: Dictionary = k.enter_desktop_pet_mode() as Dictionary
+	_assert(
+		bool(ent.get("ok", false))
+		and game.sub_viewport.render_target_update_mode == SubViewport.UPDATE_DISABLED
+		and int(pet._saved_win.get("max_fps", -1)) == 0,
+		"1.3b Desktop Pet stops island 3D SubViewport and saves baseline max_fps=0 instead of transient unfocused cap",
+		pet._saved_win
+	)
+
+	# Focus returns while in Desktop Pet Mode -> clears _unfocused_fps_throttled immediately without overwriting pet FPS
+	game._notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	_assert(not game._unfocused_fps_throttled, "1.3c FOCUS_IN during Desktop Pet clears _unfocused_fps_throttled")
+
+	# 1.3d Desktop Pet chat drawer scrollbar drag moves scroll offset without triggering window drag
+	var comp: Variant = k.maibot_companion
+	for mi in range(18):
+		comp._messages.append({"id": "r34_sb_%d" % mi, "who": "bot" if (mi % 2 == 0) else "me", "text": "桌宠滚动条测试消息 #%d 确认长对话可以流畅拖动查看" % mi, "timestamp_unix": 1700001000 + mi, "pending": false})
+	pet.open_chat_drawer()
+	await process_frame
+	pet._update_chat_scrollbar_metrics()
+	var sb_track: Rect2 = pet._chat_sb_track_ui
+	var sb_thumb: Rect2 = pet._chat_sb_thumb_ui
+	var scroll_before: float = pet._chat_scroll_offset
+	var sb_ok: bool = sb_track.has_area() and sb_thumb.has_area() and float(pet._chat_max_scroll) > 10.0
+	if sb_ok:
+		var mb_down := InputEventMouseButton.new()
+		mb_down.button_index = MOUSE_BUTTON_LEFT
+		mb_down.pressed = true
+		mb_down.position = sb_thumb.get_center() * pet._ui_scale_f
+		pet._on_overlay_gui_input(mb_down)
+		var mm_up := InputEventMouseMotion.new()
+		mm_up.button_mask = MOUSE_BUTTON_MASK_LEFT
+		mm_up.position = Vector2(sb_track.get_center().x, sb_track.position.y + 2.0) * pet._ui_scale_f
+		pet._on_overlay_gui_input(mm_up)
+		var mb_up := InputEventMouseButton.new()
+		mb_up.button_index = MOUSE_BUTTON_LEFT
+		mb_up.pressed = false
+		mb_up.position = mm_up.position
+		pet._on_overlay_gui_input(mb_up)
+	_assert(
+		sb_ok and pet._chat_scroll_offset < scroll_before - 5.0 and not pet._chat_sb_dragging and not pet._dragging,
+		"1.3d Desktop Pet chat drawer scrollbar drags smoothly without starting window drag",
+		{"max_scroll": pet._chat_max_scroll, "before": scroll_before, "after": pet._chat_scroll_offset}
+	)
+	pet.close_chat_drawer()
+
+	# Exit Desktop Pet while focused -> restores Engine.max_fps == 0 AND UPDATE_ALWAYS even in turbo mode!
+	k.exit_desktop_pet_mode(true)
+	await process_frame
+	_assert(
+		Engine.max_fps == 0
+		and not game._unfocused_fps_throttled
+		and game.sub_viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS,
+		"1.4 Exiting Desktop Pet while focused restores Engine.max_fps=0 and SubViewport.UPDATE_ALWAYS in turbo mode",
+		{"max_fps": Engine.max_fps, "unfocused": game._unfocused_fps_throttled, "mode": game.sub_viewport.render_target_update_mode}
+	)
+
+	# 1.5 If still unfocused when exiting Desktop Pet, restores 30 FPS cap until FOCUS_IN returns it to 0
+	game._unfocused_fps_throttled = true
+	k.enter_desktop_pet_mode()
+	k.exit_desktop_pet_mode(true)
+	var unfocused_exit_fps := Engine.max_fps
+	game._notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	_assert(
+		unfocused_exit_fps == 30 and Engine.max_fps == 0 and not game._unfocused_fps_throttled,
+		"1.5 Exiting Desktop Pet while genuinely unfocused restores 30 FPS until FOCUS_IN resets to 0",
+		{"exit_fps": unfocused_exit_fps, "after_focus_fps": Engine.max_fps}
+	)
+	game.set_performance_tier("quality")
+
+
+func _test_2_button_truncation_audit(k: Node) -> void:
+	k.pockets.add_item("fruit_apple", 5)
+	k.pockets.add_item("tool_flimsy_axe", 1)
+	k.home.stage = 1
+	k.diy.learn_recipe("diy_stone_axe")
+
+	var cases := [
+		{"tag": "1320x828(2x=660x414)", "ui": Vector2(660, 414), "win": Vector2(1320, 828), "sc": 2},
+		{"tag": "1320x828(1x)", "ui": Vector2(1320, 828), "win": Vector2(1320, 828), "sc": 1},
+		{"tag": "800x500", "ui": Vector2(800, 500), "win": Vector2(800, 500), "sc": 1},
+		{"tag": "540x360", "ui": Vector2(540, 360), "win": Vector2(540, 360), "sc": 1},
+		{"tag": "440x276", "ui": Vector2(440, 276), "win": Vector2(440, 276), "sc": 1},
+	]
+	var all_hud_ok := true
+	var all_harbor_ok := true
+	var all_modals_ok := true
+
+	for c in cases:
+		var tag := String(c["tag"])
+		var sz := c["ui"] as Vector2
+		var hud = k.ui_root.hud
+		hud.set_host_window_size(c["win"] as Vector2, int(c["sc"]))
+		hud.size = sz
+		hud.book_enabled = true
+		hud.modal_blocking = false
+		hud.dialogue_open = false
+		hud.in_interior = false
+		hud._layout_controls()
+		if not _check_mbtn_subtree_fit("IsleHud(out)", tag, hud):
+			all_hud_ok = false
+		if tag == "1320x828(2x=660x414)":
+			var pk_fit: String = hud._pockets_btn.get_fitted_label()
+			var tl_fit: String = hud._tools_btn.get_fitted_label()
+			var flush_ok := (
+				is_equal_approx(hud._minimap_rect.position.x, hud._pockets_btn.position.x)
+				and is_equal_approx(hud._minimap_rect.end.x, hud._tools_btn.position.x + hud._tools_btn.size.x)
+			)
+			_assert(
+				pk_fit == "口袋" and tl_fit == "工具" and hud._pockets_btn.size.x == 64.0 and flush_ok,
+				"2.1 1320x828 (2x) HUD [口袋] & [工具] render untruncated at 64px flush with minimap (132px)",
+				{"pk": pk_fit, "tl": tl_fit, "pk_w": hud._pockets_btn.size.x, "mm_r": hud._minimap_rect}
+			)
+
+		hud.in_interior = true
+		hud.interior_editable = true
+		hud.home_stage = 1
+		hud._layout_controls()
+		if not _check_mbtn_subtree_fit("IsleHud(in)", tag, hud):
+			all_hud_ok = false
+		hud.in_interior = false
+		var empty_nearby: Array[Dictionary] = []
+		hud.set_nearby_entries(empty_nearby)
+		hud._layout_controls()
+
+		# Harbor overlay zero-overlap with widened [口袋][工具] + button fit
+		var ho = k.ui_root.harbor_overlay
+		ho.hud_ref = hud
+		ho.size = sz
+		ho.harbor_active = true
+		ho.suppressed_by_ui = false
+		ho.visible = true
+		ho.is_private_room = true
+		ho.current_passcode = "SUNNY88"
+		ho.status_mode = "connected"
+		ho.on_photo_stage = true
+		ho._route_panel_open = true
+		ho._compute_layout()
+		var ho_v: Array = ho.get_layout_audit()
+		if not ho_v.is_empty():
+			push_error("[OVERLAP] IsleHarborOverlay @ %s: %s" % [tag, str(ho_v)])
+			all_harbor_ok = false
+		if M.measure_text_px("复制暗号", 12) > ho._copy_code_rect.size.x - 4.0:
+			all_harbor_ok = false
+		if M.fit_text_px("身边对话", ho._log_toggle_rect.size.x - 4.0, 12) != "身边对话":
+			all_harbor_ok = false
+		ho.set_harbor_active(false)
+
+		# DailyBook
+		var dbk = k.ui_root.daily_book
+		dbk.size = sz
+		dbk.open(k)
+		dbk._layout()
+		if not _check_mbtn_subtree_fit("IsleDailyBook", tag, dbk):
+			all_modals_ok = false
+		dbk.close_immediate()
+
+		# SettingsModal (Tab 0 & Tab 1)
+		var sm = k.ui_root.settings_modal
+		sm.size = sz
+		sm.dev_free_wardrobe = true
+		sm.open_modal("general")
+		sm._compute_layout()
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings", tag, "tab_gen", sm._tab_general_rect, "", "常规")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings", tag, "tab_mb", sm._tab_maibot_rect, "chat", "麦麦接入")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings", tag, "quick_wardrobe", sm._quick_wardrobe_rect, "shirt", "立即换装")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings", tag, "issue", sm._issue_rect, "copy", "签发令牌")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings", tag, "revoke", sm._revoke_rect, "close", "吊销")
+		sm.open_modal("maibot")
+		sm._compute_layout()
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "open_chat", sm._mb_open_chat_rect, "chat", "岛内聊天")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "open_pet", sm._mb_open_pet_rect, "desktop_pet", "进入桌宠")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "read_screen", sm._mb_read_screen_rect, "camera", "看一眼屏")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "token", sm._mb_token_rect, "copy", "伴侣令牌")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "revoke_desk", sm._mb_revoke_desktop_rect, "close", "撤回桌面")
+		sm.close_modal()
+
+		# PocketModal popovers
+		var pm = k.ui_root.pocket_modal
+		pm.size = sz
+		pm.open_modal()
+		pm._open_slot_popover(0)
+		for pi in range(pm._popover_btn_rects.size()):
+			var pad := pm._popover_actions[pi] as Dictionary
+			all_modals_ok = all_modals_ok and _check_keycap_fit("Pocket", tag, String(pad.get("id", "")), pm._popover_btn_rects[pi], "pin", String(pad.get("label", "")))
+		pm._open_split_popover(0)
+		if pm._split_btn_rects.has("confirm"):
+			all_modals_ok = all_modals_ok and _check_keycap_fit("Pocket", tag, "split_ok", pm._split_btn_rects["confirm"] as Rect2, "check", "确认拆分")
+		pm.close_modal()
+
+		# SaveManagerModal
+		var svm = k.ui_root.save_manager_modal
+		svm.size = sz
+		svm.setup(k.save_store)
+		svm.open_ingame(k.session.slot_name, false, false, Callable(), k.session.volatile_mode)
+		svm._compute_layout()
+		all_modals_ok = all_modals_ok and _check_keycap_fit("SaveMgr", tag, "hdr_save", svm._header_save_rect, "save_card", "立即保存")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("SaveMgr", tag, "hdr_ret", svm._header_title_return_rect, "logout", "选档页")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("SaveMgr", tag, "new", svm._btn_new_rect, "sparkle", "新建家园")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("SaveMgr", tag, "import", svm._btn_import_rect, "folder", "导入存档")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("SaveMgr", tag, "primary", svm._btn_primary_rect, "home", "继续游戏")
+		svm.close_modal()
+
+		# HomeModal
+		var hm = k.ui_root.home_modal
+		hm.size = sz
+		hm.open_modal("storage")
+		hm._compute_layout()
+		for ti in range(IsleHomeModalScript.TABS.size()):
+			var tl := String(IsleHomeModalScript.TABS[ti]["short"]) if hm._is_compact else String(IsleHomeModalScript.TABS[ti]["label"])
+			all_modals_ok = all_modals_ok and _check_keycap_fit("Home", tag, "tab_%d" % ti, hm._tab_rects[ti], String(IsleHomeModalScript.TABS[ti]["icon"]), tl)
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Home", tag, "enter_3d", hm._enter_3d_rect, "sofa", "布置" if hm._is_compact else "布置房间")
+		hm.open_modal("upgrade")
+		hm._compute_layout()
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Home", tag, "cta", hm._cta_rect, "house_edit", "打开改建工坊")
+		hm.close_modal()
+
+		# DiyModal (incl. batch x1..x5 at 440x276!)
+		var dm = k.ui_root.diy_modal
+		dm.size = sz
+		dm.open_modal(true, "tools", "workbench")
+		dm._compute_layout()
+		var is_tiny := (M.ui_tier(sz) == M.TIER_TINY)
+		all_modals_ok = all_modals_ok and _check_keycap_fit("DIY", tag, "studio", dm._studio_btn_rect, "cube_plus", "木雕" if is_tiny else "自由木雕")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("DIY", tag, "filter", dm._filter_rect, "check", "" if is_tiny else "可制")
+		for bi in range(dm._batch_rects.size()):
+			all_modals_ok = all_modals_ok and _check_keycap_fit("DIY", tag, "batch_%d" % bi, dm._batch_rects[bi], "", "×%d" % (bi + 1))
+		all_modals_ok = all_modals_ok and _check_keycap_fit("DIY", tag, "craft", dm._craft_btn_rect, "hammer", "制作")
+		dm.close_modal()
+
+		# TailorModal
+		var tm = k.ui_root.tailor_modal
+		tm.size = sz
+		tm.open_modal("fitting", k._get_player_base_recipe())
+		tm._compute_layout()
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Tailor", tag, "undo", tm._undo_rect, "undo", "还原")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Tailor", tag, "sec_cta", tm._secondary_cta_rect, "package", "收入衣柜")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Tailor", tag, "cta", tm._cta_rect, "check", "换上买下")
+		tm.close_modal()
+
+		# AirportModal
+		var am = k.ui_root.airport_modal
+		am.size = sz
+		am.open_modal()
+		am._compute_layout()
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Airport", tag, "cta", am._cta_rect, "plane", "前往海港")
+		am.close_modal()
+
+		# ContextMenu fitting ticket (穿上买下 at 82..88px)
+		var cm = k.ui_root.context_menu
+		cm.size = sz
+		var tk_acts: Array[Dictionary] = [{"kind": "cabin_buy", "label": "穿上买下"}, {"kind": "cabin_buy", "label": "入柜"}]
+		cm.open_at(sz * 0.5, tk_acts, {
+			"name": "新到 · 小雏菊连衣裙",
+			"price": "1,200 G",
+			"balance": "持有 5,000 G",
+			"views": [],
+			"dyes": [0, 1, 2],
+			"on_open_fitting": func(_d): pass,
+		})
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Ticket", tag, "prim", cm._row_rects[0], "shirt", "穿上买下")
+		cm.close_menu()
+
+	_assert(all_hud_ok, "2.2 All HUD buttons have zero '..' truncation across all 5 resolution profiles")
+	_assert(all_harbor_ok, "2.3 IsleHarborOverlay has zero overlap with widened [口袋][工具] and zero button truncation")
+	_assert(all_modals_ok, "2.4 All audited modals (DailyBook/Settings/Pocket/SaveMgr/Home/DIY/Tailor/Airport/Ticket) have zero static button truncation")
+
+
+func _test_3_hud_cleanup_hover_and_nook_phone(k: Node) -> void:
+	var hud = k.ui_root.hud
+	hud.set_host_window_size(Vector2(1320, 828), 2)
+	hud.size = Vector2(660, 414)
+	hud.book_enabled = true
+	hud.modal_blocking = false
+	hud.dialogue_open = false
+	hud.in_interior = false
+	hud._chrome_alpha = 1.0
+	hud._process(0.016)
+	hud._layout_controls()
+
+	# 3.1 Top-left HUD hides _focus_btn, makes book_btn square icon-only, clears OS tooltip_text
+	var no_os_tooltips := true
+	for hb in [hud._phone_btn, hud._settings_btn, hud.book_btn, hud._recenter_btn, hud._exit_in_btn, hud._pockets_btn, hud._tools_btn, hud._decor_btn, hud._storage_btn, hud._room_light_btn]:
+		if hb != null and not hb.tooltip_text.is_empty():
+			no_os_tooltips = false
+	_assert(
+		not hud._focus_btn.visible
+		and hud.book_btn.visible
+		and hud.book_btn.icon_only
+		and hud.book_btn.display_label.is_empty()
+		and is_equal_approx(hud.book_btn.size.x, hud.book_btn.size.y)
+		and no_os_tooltips,
+		"3.1 Top-left HUD permanently hides _focus_btn, renders book_btn icon-only square, and clears OS tooltip_text"
+	)
+
+	# 3.2 Hovering book_btn displays instant "状态" hover chip; moving away clears it
+	_assert(hud.get_active_hover_label_info().is_empty(), "3.2a Resting HUD displays no hover label chip")
+	var mm_book := InputEventMouseMotion.new()
+	mm_book.position = Rect2(hud.book_btn.position, hud.book_btn.size).get_center()
+	hud._input(mm_book)
+	var hov_book: Dictionary = hud.get_active_hover_label_info()
+	var hov_book_r: Rect2 = hov_book.get("rect", Rect2()) as Rect2
+	_assert(
+		String(hov_book.get("label", "")) == "状态"
+		and hov_book_r.has_area()
+		and hov_book_r.position.y >= hud.book_btn.position.y + hud.book_btn.size.y
+		and Rect2(Vector2.ZERO, hud.size).encloses(hov_book_r),
+		"3.2b Hovering book_btn displays crisp '状态' hover chip cleanly below button",
+		hov_book
+	)
+
+	# Hover _phone_btn, _settings_btn, _recenter_btn
+	var mm_ph := InputEventMouseMotion.new()
+	mm_ph.position = Rect2(hud._phone_btn.position, hud._phone_btn.size).get_center()
+	hud._input(mm_ph)
+	var lbl_ph := String(hud.get_active_hover_label_info().get("label", ""))
+	var mm_set := InputEventMouseMotion.new()
+	mm_set.position = Rect2(hud._settings_btn.position, hud._settings_btn.size).get_center()
+	hud._input(mm_set)
+	var lbl_set := String(hud.get_active_hover_label_info().get("label", ""))
+	var mm_out := InputEventMouseMotion.new()
+	mm_out.position = Vector2(330, 207)
+	hud._input(mm_out)
+	_assert(
+		lbl_ph == "掌机" and lbl_set == "设置" and hud.get_active_hover_label_info().is_empty(),
+		"3.2c Hover chips switch cleanly for 掌机 / 设置 and disappear when cursor leaves",
+		{"ph": lbl_ph, "set": lbl_set}
+	)
+
+	# Compact mode bottom button hover chip flips cleanly ABOVE button inside viewport
+	hud.set_host_window_size(Vector2(540, 360), 1)
+	hud.size = Vector2(540, 360)
+	hud._layout_controls()
+	var mm_pk := InputEventMouseMotion.new()
+	mm_pk.position = Rect2(hud._pockets_btn.position, hud._pockets_btn.size).get_center()
+	hud._input(mm_pk)
+	var hov_pk: Dictionary = hud.get_active_hover_label_info()
+	var hov_pk_r: Rect2 = hov_pk.get("rect", Rect2()) as Rect2
+	_assert(
+		hud._pockets_btn.icon_only
+		and String(hov_pk.get("label", "")) == "口袋"
+		and hov_pk_r.end.y <= hud._pockets_btn.position.y
+		and Rect2(Vector2.ZERO, hud.size).encloses(hov_pk_r),
+		"3.2d Compact icon-only bottom button hover chip places '口袋' cleanly ABOVE button without clipping",
+		hov_pk
+	)
+	hud._input(mm_out)
+
+	# 3.3 NookPhone 16 apps ("focus" on Page 2 before "desktop_pet"), single centered "聊天" bottom button, Escape close
+	var phone: IsleNookPhoneScript = k.ui_root.nook_phone
+	var focus_idx := IsleNookPhoneScript.APPS.find_custom(func(a): return String(a.get("id", "")) == "focus")
+	var pet_idx := IsleNookPhoneScript.APPS.find_custom(func(a): return String(a.get("id", "")) == "desktop_pet")
+	_assert(
+		IsleNookPhoneScript.APPS.size() == 16
+		and focus_idx == 14
+		and pet_idx == 15
+		and phone._is_app_unlocked("focus"),
+		"3.3 NookPhone has 16 apps with unlocked 'focus' at Page 2 slot 7 (idx 14) right before 'desktop_pet' (idx 15)"
+	)
+
+	phone.size = Vector2(660, 414)
+	phone.open_phone()
+	phone.finish_open_animation_immediately()
+	_assert(
+		phone._pill_chat_rect.has_area()
+		and absf(phone._pill_chat_rect.get_center().x - phone._bot_lcd.get_center().x) <= 1.5
+		and not phone._pill_miles_rect.has_area()
+		and not phone._pill_mute_rect.has_area()
+		and not phone._pill_close_rect.has_area()
+		and not phone._collect_hit_rects().has("pill_miles")
+		and not phone._collect_hit_rects().has("pill_mute")
+		and not phone._collect_hit_rects().has("pill_close"),
+		"3.4 NookPhone bottom bar removes 印记/音效/合盖 and centers single 聊天 button"
+	)
+
+	# Escape closes NookPhone reliably
+	var esc := InputEventKey.new()
+	esc.keycode = KEY_ESCAPE
+	esc.pressed = true
+	phone._unhandled_input(esc)
+	await process_frame
+	_assert(not phone.is_open, "3.5 Pressing Escape closes IsleNookPhone cleanly")
+
+	# Launching "focus" app opens miles_modal on "today" tab
+	phone.open_phone()
+	phone._launch_idx(focus_idx)
+	await process_frame
+	_assert(
+		not phone.is_open
+		and k.ui_root.miles_modal.is_open
+		and k.ui_root.miles_modal.active_tab == "today",
+		"3.6 Launching NookPhone 'focus' app opens Life Marks 'today' tab with Pomodoro focus card"
+	)
+	k.ui_root.miles_modal.close_modal()
+	await process_frame
+
+
+func _test_4_tool_ring_clean_copy(k: Node) -> void:
+	k.pockets.unequip()
+	for i in range(k.pockets.slots.size()):
+		k.pockets.slots[i] = {}
+	k.pockets.add_item("tool_flimsy_axe", 1)
+	k.pockets.add_item("tool_stone_axe", 1)
+	k.pockets.add_item("tool_golden_axe", 1)
+	# Clear durability fields to test pure tier-label absence
+	for s_i in range(3):
+		var sd: Dictionary = k.pockets.get_slot(s_i) as Dictionary
+		sd.erase("durability")
+		k.pockets.slots[s_i] = sd
+	k.pockets.equip_slot(0)
+
+	var ring = k.ui_root.tool_ring_ui
+	ring.size = Vector2(660, 414)
+	ring.open_ring()
+
+	# Locate the ring slot corresponding to pockets.equipped_slot and the unequipped ring slots
+	var eq_ring_idx := -1
+	var uneq_ring_idxs: Array[int] = []
+	for ri in range(8):
+		var ps_i: int = k.tool_ring.resolve_pocket_slot_for_ring(ri, k.pockets)
+		if ps_i == k.pockets.equipped_slot:
+			eq_ring_idx = ri
+		elif ps_i >= 0:
+			uneq_ring_idxs.append(ri)
+
+	# Equipped slot -> shows "当前手持", never tier filler
+	ring._hover_idx = eq_ring_idx
+	var eq_lines: Dictionary = ring.get_hub_display_lines()
+	_assert(
+		eq_ring_idx >= 0 and String(eq_lines.get("subtitle", "")) == "当前手持",
+		"4.1 Tool ring hub shows '当前手持' for equipped tool without durability",
+		{"eq_ring_idx": eq_ring_idx, "lines": eq_lines}
+	)
+
+	# Unequipped tools -> empty subtitle (ZERO "轻巧工具" / "常用工具" / "金色工坊"!)
+	var banned := ["轻巧工具", "常用工具", "金色工坊"]
+	var clean_subs := not uneq_ring_idxs.is_empty()
+	for r_idx in uneq_ring_idxs:
+		ring._hover_idx = r_idx
+		var lines: Dictionary = ring.get_hub_display_lines()
+		var sub := String(lines.get("subtitle", ""))
+		if not sub.is_empty():
+			clean_subs = false
+		for b_txt in banned:
+			if b_txt in sub:
+				clean_subs = false
+	# Also unequip slot 0 and verify flimsy tool has empty subtitle
+	k.pockets.unequip()
+	ring._hover_idx = eq_ring_idx
+	var flimsy_lines: Dictionary = ring.get_hub_display_lines()
+	_assert(
+		clean_subs and String(flimsy_lines.get("subtitle", "")).is_empty(),
+		"4.2 Tool ring hub completely removes redundant '轻巧工具' / '常用工具' / '金色工坊' copy for unequipped tools",
+		flimsy_lines
+	)
+	ring.close_ring()
+
+
+func _test_5_fast_double_click_and_tree_safety(k: Node) -> void:
+	# Equip stone axe (non-felling wood-harvesting axe: 3 chops harvest wood, 4th must NEVER fall through to fell_tree!)
+	k.pockets.unequip()
+	for i in range(k.pockets.slots.size()):
+		k.pockets.slots[i] = {}
+	k.pockets.add_item("tool_stone_axe", 1)
+	k.pockets.equip_slot(0)
+
+	# Find a live tree on the island with a walkable adjacent tile
+	var tree_pid := ""
+	var tree_cell := Vector2i(-1, -1)
+	var stand_cell := Vector2i(-1, -1)
+	for pid_k in k.tile_map.placements.keys():
+		var pd := k.tile_map.placements[pid_k] as Dictionary
+		if not IsleTreesScript.is_tree_kind(String(pd.get("kind", ""))):
+			continue
+		var tc := Vector2i(int(pd.get("cx", 0)), int(pd.get("cz", 0)))
+		for off in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
+			var sc: Vector2i = tc + off
+			if k.tile_map.in_bounds(sc.x, sc.y) and k.tile_map.get_walkable_land(sc.x, sc.y):
+				tree_pid = String(pid_k)
+				tree_cell = tc
+				stand_cell = sc
+				break
+		if not tree_pid.is_empty():
+			break
+
+	_assert(not tree_pid.is_empty(), "5.0 Located live island tree (%s) with walkable adjacent tile" % tree_pid)
+	if tree_pid.is_empty():
+		return
+
+	k.teleport_player_to_cell(stand_cell)
+	k.rocks_dig.tree_chops_today.erase(tree_pid)
+	var tree_wp: Vector3 = k.tile_map.cell_center_world(tree_cell.x, tree_cell.y)
+	var hit := {"ok": true, "indoor": false, "cell": tree_cell, "pos": tree_wp}
+	var cm = k.ui_root.context_menu
+	cm.size = Vector2(660, 414)
+	var screen_pt := Vector2(330.0, 207.0)
+	var ui_pt: Vector2 = k.ui_root.screen_to_ui(screen_pt)
+
+	# Helper: perform fast double-click on tree (Click #1 opens menu, Click #2 within 400ms at anchor executes first action)
+	for chop_n in range(1, 4):
+		k._on_world_left_clicked(screen_pt, hit)
+		_assert(cm.is_open and cm._actions.size() >= 2 and String(cm._actions[0].get("kind", "")) == "chop_tree", "5.%da Click #1 on tree opens multi-option menu with 取木 first" % chop_n)
+		var mb2 := InputEventMouseButton.new()
+		mb2.button_index = MOUSE_BUTTON_LEFT
+		mb2.pressed = true
+		mb2.double_click = true
+		mb2.position = ui_pt
+		cm._input(mb2)
+		await process_frame
+		var chops_now: int = int(k.rocks_dig.tree_chops_today.get(tree_pid, 0))
+		_assert(
+			not cm.is_open
+			and chops_now == chop_n
+			and k.tile_map.placements.has(tree_pid)
+			and IsleTreesScript.is_tree_kind(String((k.tile_map.placements[tree_pid] as Dictionary).get("kind", ""))),
+			"5.%db Fast double-click #%d directly executes 取木 without felling tree (chops=%d)" % [chop_n, chop_n, chops_now]
+		)
+
+	# 4th fast double-click after 3 wood harvests MUST NOT fell the tree; instead toasts "这棵树今天已经取满木材了"!
+	k.ui_root.hud.clear_toast()
+	k._on_world_left_clicked(screen_pt, hit)
+	var a0_4th: Dictionary = cm._actions[0] if not cm._actions.is_empty() else {}
+	var a1_4th: Dictionary = cm._actions[1] if cm._actions.size() >= 2 else {}
+	_assert(
+		cm.is_open
+		and bool(a0_4th.get("disabled", false))
+		and String(a0_4th.get("label", "")) == "今日已取满"
+		and String(a1_4th.get("kind", "")) == "fell_tree"
+		and bool(a1_4th.get("no_double_click", false)),
+		"5.4a After 3 chops, actions[0] is disabled '今日已取满' and '砍断' carries no_double_click=true",
+		{"a0": a0_4th, "a1": a1_4th}
+	)
+	var mb4 := InputEventMouseButton.new()
+	mb4.button_index = MOUSE_BUTTON_LEFT
+	mb4.pressed = true
+	mb4.double_click = true
+	mb4.position = ui_pt
+	cm._input(mb4)
+	await process_frame
+	_assert(
+		not cm.is_open
+		and k.ui_root.hud._toast_text == "这棵树今天已经取满木材了"
+		and k.tile_map.placements.has(tree_pid)
+		and IsleTreesScript.is_tree_kind(String((k.tile_map.placements[tree_pid] as Dictionary).get("kind", ""))),
+		"5.4b 4th fast double-click gently toasts depletion message and protects the tree from being felled",
+		{"toast": k.ui_root.hud._toast_text, "kind": String((k.tile_map.placements.get(tree_pid, {}) as Dictionary).get("kind", ""))}
+	)
+
+	# 5.5 Cabin showroom price ticket MUST NEVER auto-buy on fast double-click!
+	var ticket_dispatched := {"count": 0}
+	var td_cb := func(_act: Dictionary) -> void: ticket_dispatched["count"] += 1
+	cm.action_selected.connect(td_cb)
+	var tk_buy_acts: Array[Dictionary] = [{"kind": "cabin_buy", "label": "买下"}]
+	cm.open_at(Vector2(300, 220), tk_buy_acts, {
+		"name": "复古台灯",
+		"price": "800 G",
+		"balance": "持有 5,000 G",
+		"footprint": Vector2i(1, 1),
+	})
+	var mb_tk := InputEventMouseButton.new()
+	mb_tk.button_index = MOUSE_BUTTON_LEFT
+	mb_tk.pressed = true
+	mb_tk.double_click = true
+	mb_tk.position = Vector2(300, 220)
+	cm._input(mb_tk)
+	_assert(
+		int(ticket_dispatched["count"]) == 0,
+		"5.5 Fast double-click on Cabin showroom price ticket NEVER auto-buys"
+	)
+	cm.close_menu()
+
+	# 5.6 confirm_menu actions (e.g. return_from_harbor) MUST NOT auto-dispatch on fast double-click!
+	var conf_acts: Array[Dictionary] = [{"kind": "return_from_harbor", "label": "返航回家", "confirm_menu": true}]
+	cm.open_at(Vector2(300, 220), conf_acts)
+	cm._input(mb_tk)
+	cm.action_selected.disconnect(td_cb)
+	_assert(
+		int(ticket_dispatched["count"]) == 0 and not cm.is_open,
+		"5.6 Fast double-click on confirm_menu action never auto-dispatches"
+	)

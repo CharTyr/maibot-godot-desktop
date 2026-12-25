@@ -233,6 +233,41 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 
 
+func get_hub_display_lines() -> Dictionary:
+	if tool_ring == null or pockets == null or db == null:
+		return {"title": "", "subtitle": "", "equipped": false}
+	var eq := pockets.get_equipped_item()
+	var eq_id := String(eq.get("id", ""))
+	var active_idx := _hover_idx if _hover_idx >= 0 else _focus_idx
+	var preview_id := eq_id
+	var preview_slot := pockets.equipped_slot
+	if active_idx >= 0 and active_idx < IsleToolRingScript.RING_SIZE:
+		var ps := tool_ring.resolve_pocket_slot_for_ring(active_idx, pockets)
+		if ps >= 0:
+			preview_slot = ps
+			preview_id = tool_ring.ring_slots[active_idx]
+		else:
+			preview_slot = -1
+			preview_id = ""
+	var has_any_tool := false
+	for ti in range(IsleToolRingScript.RING_SIZE):
+		if tool_ring.resolve_pocket_slot_for_ring(ti, pockets) >= 0:
+			has_any_tool = true
+			break
+	if not preview_id.is_empty():
+		var is_eq := (preview_slot == pockets.equipped_slot)
+		var sub := "当前手持" if is_eq else ""
+		var sdata := _peek_pocket_slot(preview_slot) if preview_slot >= 0 else {}
+		var dur_i := int(sdata.get("durability", -1))
+		var max_d := int(db.get_item(preview_id).get("durability", 0))
+		if dur_i >= 0 and max_d > 0:
+			sub = "耐久 %d/%d" % [dur_i, max_d]
+		return {"title": db.get_item_name(preview_id), "subtitle": sub, "equipped": is_eq, "has_any_tool": has_any_tool}
+	if not has_any_tool:
+		return {"title": "暂无工具", "subtitle": "工作台制作", "equipped": false, "has_any_tool": false}
+	return {"title": "点此收起" if not eq_id.is_empty() else "工具轮盘", "subtitle": "", "equipped": false, "has_any_tool": true}
+
+
 func _draw() -> void:
 	if not is_open or tool_ring == null or pockets == null or db == null:
 		return
@@ -254,45 +289,28 @@ func _draw() -> void:
 	var lcd_r := Rect2(_hub_rect.position + Vector2(5.0, 5.0 + (1.0 if hub_prs else 0.0)), _hub_rect.size - Vector2(10.0, 10.0))
 	M.draw_lcd_screen(self, lcd_r, false, true)
 
-	var eq := pockets.get_equipped_item()
-	var eq_id := String(eq.get("id", ""))
 	var active_idx := _hover_idx if _hover_idx >= 0 else _focus_idx
-	var preview_id := eq_id
-	var preview_slot := pockets.equipped_slot
-	if active_idx >= 0 and active_idx < IsleToolRingScript.RING_SIZE:
-		var ps := tool_ring.resolve_pocket_slot_for_ring(active_idx, pockets)
-		if ps >= 0:
-			preview_slot = ps
-			preview_id = tool_ring.ring_slots[active_idx]
-		else:
-			preview_slot = -1
-			preview_id = ""
+	var hub_info := get_hub_display_lines()
+	var has_any_tool := bool(hub_info.get("has_any_tool", false))
+	var hub_title := String(hub_info.get("title", ""))
+	var hub_sub := String(hub_info.get("subtitle", ""))
+	var hub_eq := bool(hub_info.get("equipped", false))
 
-	var has_any_tool := false
-	for ti in range(IsleToolRingScript.RING_SIZE):
-		if tool_ring.resolve_pocket_slot_for_ring(ti, pockets) >= 0:
-			has_any_tool = true
-			break
-
-	if not preview_id.is_empty():
-		var nm := M.fit_text_px(db.get_item_name(preview_id), lcd_r.size.x - 8.0, 12)
-		var r1_h := floorf(lcd_r.size.y * 0.52)
-		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y + 2.0, r1_h, 12)), nm, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_SCREEN_INK)
-		var tier_s := String(db.get_item(preview_id).get("tier", "standard"))
-		var sub := "当前手持" if (preview_slot == pockets.equipped_slot) else ("金色工坊" if tier_s == "golden" else ("轻巧工具" if tier_s == "flimsy" else "常用工具"))
-		var sdata := _peek_pocket_slot(preview_slot) if preview_slot >= 0 else {}
-		var dur_i := int(sdata.get("durability", -1))
-		var max_d := int(db.get_item(preview_id).get("durability", 0))
-		if dur_i >= 0 and max_d > 0:
-			sub = "耐久 %d/%d" % [dur_i, max_d]
-		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y + r1_h, lcd_r.size.y - r1_h - 2.0, 12)), M.fit_text_px(sub, lcd_r.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_ACCENT_TEXT if preview_slot == pockets.equipped_slot else M.COL_SCREEN_DIM)
-	elif not has_any_tool:
-		var r1_e := floorf(lcd_r.size.y * 0.50)
-		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y + 2.0, r1_e, 12)), "暂无工具", HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_INK_DEEP)
-		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y + r1_e, lcd_r.size.y - r1_e - 2.0, 12)), "工作台制作", HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_ACCENT_TEXT)
+	if not hub_sub.is_empty():
+		var top_pad := 4.0
+		var bot_pad := 4.0
+		var usable_h := maxf(28.0, lcd_r.size.y - top_pad - bot_pad)
+		var r1_h := floorf(usable_h * 0.5)
+		var r2_h := usable_h - r1_h
+		var nm := M.fit_text_px(hub_title, lcd_r.size.x - 8.0, 12)
+		var title_col := M.COL_INK_DEEP if not has_any_tool else M.COL_SCREEN_INK
+		var sub_col := M.COL_ACCENT_TEXT if (hub_eq or not has_any_tool) else M.COL_SCREEN_DIM
+		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y + top_pad, r1_h, 12)), nm, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, title_col)
+		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y + top_pad + r1_h, r2_h, 12)), M.fit_text_px(hub_sub, lcd_r.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, sub_col)
 	else:
-		var lbl := "点此收起" if not eq_id.is_empty() else "工具轮盘"
-		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y, lcd_r.size.y, 12)), M.fit_text_px(lbl, lcd_r.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_INK_DEEP if hub_hov else M.COL_SCREEN_DIM)
+		var nm_single := M.fit_text_px(hub_title, lcd_r.size.x - 8.0, 12)
+		var single_col := M.COL_SCREEN_INK if (active_idx >= 0 and tool_ring.resolve_pocket_slot_for_ring(active_idx, pockets) >= 0) else (M.COL_INK_DEEP if hub_hov else M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y, lcd_r.size.y, 12)), nm_single, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, single_col)
 
 	# 8 radial tool keycaps with durability bars & KeycapState feedback
 	for i in range(IsleToolRingScript.RING_SIZE):

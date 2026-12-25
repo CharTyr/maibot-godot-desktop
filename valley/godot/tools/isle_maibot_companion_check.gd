@@ -609,7 +609,7 @@ func _run() -> void:
 	comp.revoke_all_desktop_permissions()
 	_assert(not comp.is_screen_read_authorized_for_active_target() and not comp.is_app_read_authorized_for_active_target(), "6.5 Instant revocation clears all desktop permissions")
 
-	_assert(IsleNookPhoneScript.APPS.size() == 15 and String(IsleNookPhoneScript.APPS[14].get("id", "")) == "desktop_pet", "7.4 NookPhone preserves 15 apps with desktop_pet at page 2 last slot")
+	_assert(IsleNookPhoneScript.APPS.size() == 16 and String(IsleNookPhoneScript.APPS[15].get("id", "")) == "desktop_pet", "7.4 NookPhone preserves 16 apps with desktop_pet at page 2 last slot")
 	_assert(k.ui_root.hud.get("_desktop_pet_rect") == null and k.ui_root.hud.get("_companion_chat_rect") == null, "7.5 Resting HUD adds zero companion/desktop-pet buttons")
 
 	# 9. Cross-slot isolation check (slot_2 must NOT see slot_1 messages or bot)

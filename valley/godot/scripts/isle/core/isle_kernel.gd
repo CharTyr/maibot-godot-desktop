@@ -3576,10 +3576,20 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 			"face_pos": bpos,
 		}
 		var chop_act := {"kind": "chop_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "取木", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos}
-		var fell_act := {"kind": "fell_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "砍断", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos}
+		var fell_act := {"kind": "fell_tree", "pid": tpid_a, "cell": cell, "require_tool": "axe", "label": "砍断", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos, "no_double_click": true}
 		if has_ax:
 			if can_harvest_wood:
 				actions.append(chop_act)
+			else:
+				actions.append({
+					"kind": "chop_tree",
+					"pid": tpid_a,
+					"cell": cell,
+					"label": "今日已取满",
+					"icon": "hammer",
+					"disabled": true,
+					"disabled_toast": "这棵树今天已经取满木材了",
+				})
 			actions.append(fell_act)
 			if can_shake:
 				actions.append(shake_act)
@@ -8132,6 +8142,9 @@ func _on_phone_app(app_id: String) -> void:
 		"nook_miles":
 			_sync_nook_miles_context(false)
 			ui_root.open_miles()
+		"focus":
+			_sync_nook_miles_context(false)
+			ui_root.open_miles("today")
 		"critterpedia": ui_root.open_critterpedia()
 		"diy": ui_root.open_diy(false)
 		"designs": ui_root.open_design_studio(_get_player_base_recipe())

@@ -23,6 +23,8 @@ signal exhibition_action_selected(action_id: String, payload: Dictionary)
 
 const POP_ITEM_DUR_S: float = 0.145
 const POP_STAGGER_S: float = 0.028
+const DOUBLE_CLICK_MS: int = 400
+const DOUBLE_CLICK_RADIUS_UI: float = 24.0
 const POSE_TAGS: Array[String] = ["正面", "侧面", "背面"]
 
 const GYROID_PITCH_STEPS: Array[int] = [-5, -3, 0, 2, 4, 7]
@@ -54,6 +56,7 @@ var _ticket_close_rect: Rect2 = Rect2()
 var _ticket_fit_rect: Rect2 = Rect2()
 var _ticket_dye_rects: Array[Dictionary] = []
 var _hover_row: int = -1
+var _open_msec: int = 0
 var _pop_elapsed: float = 0.0
 var _pop_animating: bool = false
 var _ui_tier: int = M.TIER_DESKTOP
@@ -651,6 +654,7 @@ func open_at(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary
 		_layout_ticket(vs)
 	_pop_elapsed = 0.0
 	_pop_animating = true
+	_open_msec = Time.get_ticks_msec()
 	is_open = true
 	mouse_filter = Control.MOUSE_FILTER_PASS
 	set_process(true)
@@ -1081,6 +1085,38 @@ func _input(event: InputEvent) -> void:
 					close_menu(false)
 					ticket_outside_clicked.emit(_ui_to_screen(mp))
 				return
+			# Fast double-click near anchor directly executes first non-confirmation world interaction (e.g. Tree -> 取木)!
+			if _ticket.is_empty() and not _actions.is_empty():
+				var elapsed_ms := Time.get_ticks_msec() - _open_msec
+				if (mb.double_click or (elapsed_ms >= 0 and elapsed_ms <= DOUBLE_CLICK_MS)) and mp.distance_to(_anchor_pos) <= DOUBLE_CLICK_RADIUS_UI:
+					var first_act := _actions[0]
+					var k0 := String(first_act.get("kind", ""))
+					var is_confirm := bool(first_act.get("confirm_menu", false)) or k0 == "trade_otter"
+					if not is_confirm:
+						if bool(first_act.get("no_double_click", false)):
+							ValleyPocketUiTheme.play_sfx("deny", self)
+							var blk_toast := String(first_act.get("double_click_blocked_toast", ""))
+							close_menu(false)
+							if not blk_toast.is_empty():
+								_dispatch_chosen_action({"kind": "double_click_blocked", "disabled": true, "disabled_toast": blk_toast})
+							_consume_event()
+							return
+						if bool(first_act.get("disabled", false)):
+							ValleyPocketUiTheme.play_sfx("deny", self)
+							var dis_grp := String(first_act.get("pill_group", ""))
+							var dis_toast := String(first_act.get("disabled_toast", ""))
+							close_menu(false)
+							if dis_grp.is_empty():
+								_dispatch_chosen_action(first_act)
+							elif not dis_toast.is_empty():
+								action_selected.emit({"kind": "disabled_toast", "disabled": true, "disabled_toast": dis_toast})
+							_consume_event()
+							return
+						ValleyPocketUiTheme.play_sfx("confirm", self)
+						close_menu(false)
+						_dispatch_chosen_action(first_act)
+						_consume_event()
+						return
 		close_menu(true)
 		if mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
 			_consume_event()

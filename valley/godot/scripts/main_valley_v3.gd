@@ -95,6 +95,7 @@ var solar_hour: float = 10.5
 
 var _free_cam_zoom_factor: float = 1.0
 var performance_tier: String = "quality" # "quality" | "turbo"
+const UNFOCUSED_BG_MAX_FPS: int = 30
 var _unfocused_fps_throttled: bool = false
 var desktop_pet_mode_active: bool = false
 var _desktop_pet_saved_win_size: Vector2 = Vector2(1320.0, 828.0)
@@ -611,10 +612,11 @@ func _notice(message: String, reason: String) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_IN or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		ValleyPocketUiTheme.set_background_companion_mode(false)
+		var was_throttled: bool = _unfocused_fps_throttled
+		_unfocused_fps_throttled = false
 		if desktop_pet_mode_active:
 			return
-		if _unfocused_fps_throttled:
-			_unfocused_fps_throttled = false
+		if was_throttled:
 			Engine.max_fps = 0
 			request_3d_frame(3)
 		return
@@ -623,7 +625,7 @@ func _notification(what: int) -> void:
 			ValleyPocketUiTheme.set_background_companion_mode(true)
 			if not desktop_pet_mode_active and not _unfocused_fps_throttled:
 				_unfocused_fps_throttled = true
-				Engine.max_fps = 18
+				Engine.max_fps = UNFOCUSED_BG_MAX_FPS
 		return
 	if what != NOTIFICATION_WM_CLOSE_REQUEST or get_tree().auto_accept_quit:
 		return
@@ -726,7 +728,7 @@ func set_desktop_pet_mode(active: bool) -> void:
 		if sub_viewport != null:
 			if _desktop_pet_saved_subvp_size.x >= 16 and _desktop_pet_saved_subvp_size.y >= 16:
 				sub_viewport.size = _desktop_pet_saved_subvp_size
-			sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE if performance_tier == "turbo" else _desktop_pet_saved_subvp_mode
+			sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 		sync_viewport_aspect()
 		request_3d_frame(3)
 
@@ -770,8 +772,8 @@ func request_3d_frame(count: int = 2) -> void:
 	if desktop_pet_mode_active:
 		return
 	_turbo_force_frames = maxi(_turbo_force_frames, count)
-	if sub_viewport != null and performance_tier == "turbo":
-		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	if sub_viewport != null and sub_viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
+		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 
 
 func set_performance_tier(tier: String) -> void:
@@ -788,8 +790,8 @@ func set_performance_tier(tier: String) -> void:
 		world_env.environment.glow_enabled = (not is_turbo) and uses_forward_plus()
 	if sun_light != null:
 		sun_light.shadow_enabled = not is_turbo
-	if sub_viewport != null:
-		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE if is_turbo else SubViewport.UPDATE_ALWAYS
+	if sub_viewport != null and not desktop_pet_mode_active:
+		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_turbo_force_frames = 3
 	_turbo_last_sig = -1
 
@@ -1412,40 +1414,8 @@ func set_meadow_mouse_world_pos(world_xz: Vector2) -> void:
 func _process(delta: float) -> void:
 	if desktop_pet_mode_active:
 		return
-	if performance_tier == "turbo" and sub_viewport != null:
-		_turbo_ambient_accum += delta
-		var cur_sig: int = _compute_turbo_scene_sig()
-		var has_live_fx: bool = is_mouse_peeking
-		if not has_live_fx and isle_mode_active and isle_kernel != null and is_instance_valid(isle_kernel):
-			if isle_kernel.has_method("has_live_turbo_fx"):
-				has_live_fx = bool(isle_kernel.call("has_live_turbo_fx"))
-			else:
-				var iu: Variant = isle_kernel.get("ui_root")
-				if iu != null:
-					var du: Variant = iu.call("peek_modal", "decor_ui") if iu.has_method("peek_modal") else (iu.get("decor_ui") if iu.has_method("has_modal_built") and bool(iu.call("has_modal_built", "decor_ui")) else null)
-					var odu: Variant = iu.call("peek_modal", "outdoor_decor_ui") if iu.has_method("peek_modal") else (iu.get("outdoor_decor_ui") if iu.has_method("has_modal_built") and bool(iu.call("has_modal_built", "outdoor_decor_ui")) else null)
-					if (du != null and bool(du.get("is_open"))) or (odu != null and bool(odu.get("is_open"))):
-						has_live_fx = true
-				var pc_i: Variant = isle_kernel.get("player_controller")
-				if not has_live_fx and pc_i != null and pc_i.has_method("is_moving") and bool(pc_i.call("is_moving")):
-					has_live_fx = true
-				var wp_fx: Variant = isle_kernel.get("world_props")
-				if not has_live_fx and wp_fx != null:
-					if (wp_fx.get("_drop_arcs") is Array and not (wp_fx.get("_drop_arcs") as Array).is_empty()) or (wp_fx.get("_action_puffs") is Array and not (wp_fx.get("_action_puffs") as Array).is_empty()):
-						has_live_fx = true
-					elif wp_fx.get("_m8_fireworks_root") != null:
-						has_live_fx = true
-		var need_draw: bool = _turbo_force_frames > 0 or has_live_fx or cur_sig != _turbo_last_sig or _turbo_ambient_accum >= 0.16
-		if not need_draw:
-			need_draw = not RenderingServer.frame_post_draw.get_connections().is_empty()
-		if need_draw:
-			if _turbo_force_frames > 0:
-				_turbo_force_frames -= 1
-			_turbo_last_sig = cur_sig
-			_turbo_ambient_accum = 0.0
-			sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		else:
-			sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	if sub_viewport != null and sub_viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
+		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 
 	var cam_dirty: bool = false
 	if not is_mouse_peeking and absf(cam_drag_yaw_offset_deg) > 0.001:

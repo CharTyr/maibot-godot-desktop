@@ -11087,6 +11087,15 @@ func _stand_up_if_seated(instant := true) -> void:
 			player_actor.begin_driven_control()
 		return
 	if not (_indoor_seated or _outdoor_seated):
+		if player_actor.is_seated_or_seating():
+			_harbor_active_seat_uid = ""
+			_harbor_seat_pending_ack = false
+			if player_actor.active_activity_posture == "sitting":
+				player_actor.clear_activity_posture()
+			player_actor.stand_up_to(player_actor.current_anchor_pos, instant)
+			if instant:
+				player_actor.begin_driven_control()
+			_sync_player_handheld_prop()
 		return
 	var floor_pos := _indoor_stand_pos if _indoor_seated else _outdoor_stand_pos
 	var prev_seat_room := _indoor_seat_room
@@ -12431,6 +12440,7 @@ func return_from_harbor() -> Dictionary:
 func _connect_harbor_net_signals() -> void:
 	if harbor_net == null:
 		return
+	harbor_net.live_profile_provider = Callable(self, "_build_harbor_live_pose_ctx")
 	harbor_net.state_changed.connect(_on_harbor_net_state_changed)
 	harbor_net.channels_loaded.connect(func(ch_list: Array) -> void:
 		if ui_root != null and ui_root.harbor_overlay != null:
@@ -12517,6 +12527,22 @@ func _connect_harbor_net_signals() -> void:
 		)
 
 
+func _build_harbor_live_pose_ctx() -> Dictionary:
+	var in_cf := is_in_harbor_cafe()
+	var z_id := "cafe" if in_cf else "outdoors"
+	var cx_v := 0.0
+	var cz_v := 4.35
+	if in_cf:
+		if player_actor != null and is_instance_valid(player_actor):
+			cx_v = player_actor.current_anchor_pos.x
+			cz_v = player_actor.current_anchor_pos.z
+	else:
+		var gc := IsleHarborPeersScript.world_to_grid(player_actor.current_anchor_pos) if (player_actor != null and is_instance_valid(player_actor)) else Vector2(56.0, 73.0)
+		cx_v = gc.x
+		cz_v = gc.y
+	return {"zone": z_id, "cx": cx_v, "cz": cz_v}
+
+
 func _build_harbor_self_profile() -> Dictionary:
 	var p_nm := onboarding.player_name.strip_edges() if (onboarding != null and not onboarding.player_name.strip_edges().is_empty()) else "麦麦"
 	var h_nm := onboarding.island_name.strip_edges() if (onboarding != null and not onboarding.island_name.strip_edges().is_empty()) else "麦谷"
@@ -12588,6 +12614,11 @@ func _sync_harbor_local_move(dst_override: Vector3 = Vector3.INF, include_waypoi
 
 func _tick_harbor_local_move_sync(delta: float) -> void:
 	if harbor_net == null or player_actor == null or not is_instance_valid(player_actor) or not harbor_net.is_connected_online():
+		return
+	# Never emit drift `move` frames while seated or hopping onto a seat (would auto-clear server seat_uid!)
+	if _indoor_seated or _outdoor_seated or player_actor.is_seated_or_seating():
+		_harbor_was_moving = false
+		_harbor_move_sync_acc = 0.0
 		return
 	var moving_now := player_controller != null and player_controller.is_moving()
 	_harbor_move_sync_acc += delta
@@ -12722,27 +12753,49 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 		return
 	var resumed := bool(msg.get("resumed", false))
 	_harbor_seat_pending_ack = false
-	if not resumed and (_outdoor_seated or _indoor_seated) and not _harbor_active_seat_uid.is_empty():
-		_harbor_active_seat_uid = ""
-		_stand_up_if_seated(false)
 	var self_st_v: Variant = msg.get("self_state", null)
-	if resumed and self_st_v is Dictionary:
-		var ssd := self_st_v as Dictionary
-		var srv_zone := IsleHarborNetClientScript.normalize_zone(String(ssd.get("zone", "outdoors")))
-		if srv_zone == "cafe" and is_in_harbor_cafe() and interior_stage != null:
-			var r_seat := String(ssd.get("seat_uid", "")).strip_edges()
-			if not r_seat.is_empty() and r_seat.begins_with("cafe:"):
-				var sparts := r_seat.split(":")
-				if sparts.size() >= 3:
-					var f_ent := interior_stage.get_furniture_entry(sparts[1])
-					if not f_ent.is_empty():
-						var sl_i := int(sparts[2]) if sparts[2].is_valid_int() else 0
-						var s_res := _indoor_seat(f_ent, f_ent.get("world_pos", Vector3.ZERO), sl_i)
-						if not s_res.is_empty():
-							_harbor_suppress_held_sync = true
-							_take_seat(s_res, true, true)
-							_harbor_suppress_held_sync = false
-							_harbor_active_seat_uid = r_seat
+	var ssd: Dictionary = (self_st_v as Dictionary) if (self_st_v is Dictionary) else {}
+	var srv_zone := IsleHarborNetClientScript.normalize_zone(String(ssd.get("zone", "outdoors")))
+	var local_zone := "cafe" if is_in_harbor_cafe() else "outdoors"
+	var zone_mismatch := (srv_zone != local_zone)
+	var locally_seated := _outdoor_seated or _indoor_seated or (player_actor != null and player_actor.is_seated_or_seating())
+
+	if zone_mismatch:
+		# P1-2 Case 1: Hero crossed cafe door while disconnected/reconnecting, or non-resumed reconnect while in cafe_shop
+		if locally_seated or not _harbor_active_seat_uid.is_empty():
+			_harbor_active_seat_uid = ""
+			_stand_up_if_seated(false)
+	elif not resumed:
+		if locally_seated or not _harbor_active_seat_uid.is_empty():
+			_harbor_active_seat_uid = ""
+			_stand_up_if_seated(false)
+	else:
+		# P1-2 Case 2: srv_zone == local_zone and resumed == true -> reconcile stolen/cleared seat!
+		var srv_seat := String(ssd.get("seat_uid", "")).strip_edges()
+		if srv_seat.is_empty():
+			if locally_seated or not _harbor_active_seat_uid.is_empty():
+				_harbor_active_seat_uid = ""
+				_stand_up_if_seated(false)
+		elif srv_zone == "cafe" and is_in_harbor_cafe() and interior_stage != null:
+			if srv_seat.begins_with("cafe:"):
+				if _indoor_seated and _harbor_active_seat_uid == srv_seat and player_actor != null and player_actor.is_seated_or_seating():
+					pass
+				else:
+					var sparts := srv_seat.split(":")
+					if sparts.size() >= 3:
+						var f_ent := interior_stage.get_furniture_entry(sparts[1])
+						if not f_ent.is_empty():
+							var sl_i := int(sparts[2]) if sparts[2].is_valid_int() else 0
+							var s_res := _indoor_seat(f_ent, f_ent.get("world_pos", Vector3.ZERO), sl_i)
+							if not s_res.is_empty():
+								_harbor_active_seat_uid = ""
+								_harbor_suppress_held_sync = true
+								_take_seat(s_res, true, true)
+								_harbor_suppress_held_sync = false
+								_harbor_active_seat_uid = srv_seat
+		elif srv_zone == "outdoors" and not srv_seat.is_empty() and srv_seat != _harbor_active_seat_uid:
+			_harbor_active_seat_uid = srv_seat
+
 	var peers_arr: Array = msg.get("peers", []) as Array if (msg.get("peers") is Array) else []
 	var furn_arr: Array = msg.get("placed_furniture", []) as Array if (msg.get("placed_furniture") is Array) else []
 	var drops_arr: Array = msg.get("ground_drops", []) as Array if (msg.get("ground_drops") is Array) else []
@@ -12758,6 +12811,16 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 		harbor_peers.refresh_for_local_zone()
 	if harbor_shared_items != null:
 		harbor_shared_items.reconcile_against_welcome(resumed, furn_arr, drops_arr)
+	if zone_mismatch and harbor_net != null:
+		var live_pose := _build_harbor_live_pose_ctx()
+		var live_x := float(live_pose.get("cx", 0.0 if local_zone == "cafe" else 56.0))
+		var live_z := float(live_pose.get("cz", 4.35 if local_zone == "cafe" else 73.0))
+		if player_actor != null and is_instance_valid(player_actor):
+			_sync_harbor_local_move(player_actor.current_anchor_pos, false)
+		else:
+			harbor_net.send_move(live_x, live_z, live_x, live_z, [], local_zone)
+		var umb_push := "" if local_zone == "cafe" else _harbor_last_sync_umbrella
+		harbor_net.send_state({"zone": local_zone, "cx": live_x, "cz": live_z, "seat_uid": "", "umbrella_id": umb_push})
 	_sync_harbor_overlay_route()
 	_sync_harbor_cafe_outdoor_presence()
 	_apply_season_visuals()
@@ -12767,7 +12830,8 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 func _on_harbor_state_ack(msg: Dictionary) -> void:
 	if not is_on_harbor():
 		return
-	if (_outdoor_seated or _indoor_seated) and not _harbor_active_seat_uid.is_empty() and msg.has("seat_uid"):
+	var locally_seated := _outdoor_seated or _indoor_seated or (player_actor != null and player_actor.is_seated_or_seating())
+	if locally_seated and not _harbor_active_seat_uid.is_empty() and msg.has("seat_uid"):
 		var ack_seat := String(msg.get("seat_uid", ""))
 		if ack_seat == _harbor_active_seat_uid:
 			_harbor_seat_pending_ack = false
@@ -12777,9 +12841,10 @@ func _on_harbor_state_ack(msg: Dictionary) -> void:
 
 
 func _on_harbor_seat_rejected() -> void:
-	## P1-4: Server rejected optimistic seat claim (`seat_occupied`) -> stand local hero up smoothly.
+	## P1-4 / P2-8: Server rejected optimistic seat claim (`seat_occupied` / `invalid_seat_zone` / `rate_limited`) -> stand local hero up smoothly (outdoors & indoors).
 	_harbor_seat_pending_ack = false
-	if (_outdoor_seated or _indoor_seated) and not _harbor_active_seat_uid.is_empty():
+	var locally_seated := _outdoor_seated or _indoor_seated or (player_actor != null and player_actor.is_seated_or_seating())
+	if locally_seated and not _harbor_active_seat_uid.is_empty():
 		_harbor_active_seat_uid = ""
 		_stand_up_if_seated(false)
 
@@ -14726,9 +14791,11 @@ func _greet_cafe_visitor(npc_id: String) -> void:
 func _sync_cafe_cameo_npc() -> void:
 	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "cafe_shop" or cafe == null or clock == null:
 		return
-	# Clear any existing non-barista cameo NPC first so lease takeovers remove them immediately!
+	# Clear any existing non-barista cameo NPC first so lease takeovers & Harbor cafe stay barista-only!
 	if interior_stage.has_method("remove_indoor_npcs_except"):
 		interior_stage.call("remove_indoor_npcs_except", ["barista_beidou"])
+	if is_on_harbor():
+		return
 	var hr_c := int(clock.get_datetime().get("hour", 10))
 	var cameo_vid := cafe.get_cameo_villager_id(villagers, autonomy, session.world_seed, clock.get_current_day_key(), hr_c)
 	if cameo_vid.is_empty():
@@ -14741,7 +14808,14 @@ func _sync_cafe_cameo_npc() -> void:
 			_spawn_cafe_visitor(cameo_vid, c_rec)
 
 
-func cafe_order_dine_in_op(brew_id: String = "cafe_blend_tide", cool_choice: String = "hot") -> Dictionary:
+func cafe_order_dine_in_op(
+	brew_id: String = "cafe_blend_tide",
+	cool_choice: String = "hot",
+	actor_id: String = "player",
+	request_id: String = "",
+	request_args: Dictionary = {},
+	op_name: String = "cafe_dine_in"
+) -> Dictionary:
 	if mystery_tour != null and mystery_tour.is_active:
 		return {"ok": false, "reason": "not_in_cafe"}
 	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "cafe_shop":
@@ -14751,9 +14825,11 @@ func cafe_order_dine_in_op(brew_id: String = "cafe_blend_tide", cool_choice: Str
 	var hw_dk := clock.high_water_day_key
 	var rb := clock.is_clock_rolled_back()
 	var allow_harbor := is_on_harbor()
-	var res := session.commit_op("player", "cafe_dine_in", func() -> Dictionary:
+	var res := session.commit_op(actor_id, op_name, func() -> Dictionary:
 		return cafe.order_dine_in_coffee(brew_id, wallet, stamina, pockets, diy, mailbox, cur_dk, hw_dk, rb, nook_miles, allow_harbor)
-	)
+	, request_id, request_args)
+	if bool(res.get("replayed", false)):
+		return res
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		_active_cafe_dine_in_prop = String(res.get("brew_id", brew_id))
@@ -14784,7 +14860,13 @@ func cafe_order_dine_in_op(brew_id: String = "cafe_blend_tide", cool_choice: Str
 
 
 
-func cafe_order_takeout_op(brew_id: String = "cafe_blend_tide") -> Dictionary:
+func cafe_order_takeout_op(
+	brew_id: String = "cafe_blend_tide",
+	actor_id: String = "player",
+	request_id: String = "",
+	request_args: Dictionary = {},
+	op_name: String = "cafe_takeout"
+) -> Dictionary:
 	if mystery_tour != null and mystery_tour.is_active:
 		return {"ok": false, "reason": "not_in_cafe"}
 	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "cafe_shop":
@@ -14794,14 +14876,16 @@ func cafe_order_takeout_op(brew_id: String = "cafe_blend_tide") -> Dictionary:
 	var hw_dk := clock.high_water_day_key
 	var rb := clock.is_clock_rolled_back()
 	var allow_harbor := is_on_harbor()
-	var res := session.commit_op("player", "cafe_takeout", func() -> Dictionary:
+	var res := session.commit_op(actor_id, op_name, func() -> Dictionary:
 		var out_r := cafe.order_takeout_coffee(brew_id, wallet, pockets, cur_dk, hw_dk, rb, allow_harbor, diy, mailbox, nook_miles)
 		if bool(out_r.get("ok", false)):
 			var s_idx := int(out_r.get("slot_idx", -1))
 			if s_idx >= 0 and pockets != null:
 				pockets.equip_slot(s_idx)
 		return out_r
-	)
+	, request_id, request_args)
+	if bool(res.get("replayed", false)):
+		return res
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		_active_cafe_dine_in_prop = ""
@@ -14811,8 +14895,16 @@ func cafe_order_takeout_op(brew_id: String = "cafe_blend_tide") -> Dictionary:
 			player_actor.show_pixel_bubble("coffee", "", 2.4)
 		if thumb_baker != null and thumb_baker.has_method("queue_bake_item"):
 			thumb_baker.call("queue_bake_item", "cafe_takeout_coffee", "")
+		var ms_list: Array = res.get("milestones", []) as Array
+		for mv in ms_list:
+			var md := mv as Dictionary
+			if thumb_baker != null and thumb_baker.has_method("queue_bake_item") and not String(md.get("item_id", "")).is_empty():
+				thumb_baker.call("queue_bake_item", String(md.get("item_id", "")), "")
 		if ui_root != null:
 			var msg := "已打包一杯现磨外带咖啡（共 3 口，每口 +1 体力，今日余 %d 杯）" % int(res.get("remaining_today", 0))
+			if not ms_list.is_empty():
+				var first_m := ms_list[0] as Dictionary
+				msg = "达成常客里程碑！「%s」已发放！" % String(first_m.get("title", ""))
 			ui_root.show_toast(msg)
 			ui_root.refresh_all_views()
 	elif ui_root != null:

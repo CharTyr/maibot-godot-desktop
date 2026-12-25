@@ -1728,4 +1728,158 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
       aliceResumed.client.drainJson();
     }
   });
+
+  it("Phase 5 P3: live takeover inside cafe, invalid grace/takeover coord fallbacks, cross-zone invalid_coords, exact 7.2m earshot & (0,0) isolation", async () => {
+    const h = createRoomHarness({ envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1" } });
+    const [idA, idB, idC, idCorrupt] = await Promise.all([
+      generateTestIdentity(),
+      generateTestIdentity(),
+      generateTestIdentity(),
+      generateTestIdentity(),
+    ]);
+
+    // (a) Live takeoverSockets (replacedAtt) reconnection while inside "cafe"
+    const alice1 = await h.connectPeer(idA, { name: "麦麦", zone: "cafe", cx: -6.4, cz: -1.8 });
+    const bob = await h.connectPeer(idB, { name: "阿树", zone: "cafe", cx: 0.0, cz: 0.0 });
+    alice1.client.drainJson();
+    bob.client.drainJson();
+
+    await h.sendFrom(alice1.server, {
+      t: "state",
+      zone: "cafe",
+      cx: -6.4,
+      cz: -1.8,
+      seat_uid: "cafe:cf_booth_w:0",
+      held_tool: "cafe_takeout_oat",
+    });
+    expect(alice1.client.drainJson()[0]).toMatchObject({
+      t: "state_ack",
+      zone: "cafe",
+      cx: -6.4,
+      cz: -1.8,
+      seat_uid: "cafe:cf_booth_w:0",
+      held_tool: "cafe_takeout_oat",
+    });
+    bob.client.drainJson();
+
+    // Open a second socket for Alice while alice1 is still live (replacedAtt takeover)
+    const alice2 = await h.connectPeer(idA, { name: "麦麦", cx: 56, cz: 73 });
+    expect(alice2.welcome.resumed).toBe(true);
+    expect(alice2.welcome.self_state).toMatchObject({
+      zone: "cafe",
+      cx: -6.4,
+      cz: -1.8,
+      seat_uid: "cafe:cf_booth_w:0",
+      held_tool: "cafe_takeout_oat",
+    });
+    expect(alice1.server.closed).toBe(true);
+    expect(alice1.server.closeCode).toBe(4001);
+    expect(
+      bob.client.drainJson().find((m) => m.t === "peer_resumed")?.peer,
+    ).toMatchObject({
+      fp_id: idA.fp_id,
+      zone: "cafe",
+      cx: -6.4,
+      cz: -1.8,
+      seat_uid: "cafe:cf_booth_w:0",
+      held_tool: "cafe_takeout_oat",
+    });
+
+    // Defense-in-depth: corrupt out-of-bounds grace row falls back cleanly in BOTH graceRowToPeer and resume
+    h.roomState.sql.exec(
+      `INSERT INTO grace_sessions
+        (fp_id, name, home, title, is_lake, appearance_hash, profile_json, zone, cx, cz, seat_uid, umbrella_id, held_tool, grace_until_ms)
+       VALUES (?, '坏坐标旅人', '青草岛', '', 0, '', '{}', 'cafe', 56, 73, 'furn:outdoor_bench:0', '', 'cafe_takeout_tide', ?)`,
+      idCorrupt.fp_id,
+      h.getNow() + 50_000,
+    );
+    const carol = await h.connectPeer(idC, { name: "小屿", zone: "outdoors", cx: 0, cz: 0 });
+    const corruptPeerInWelcome = (carol.welcome.peers as Array<Record<string, unknown>>).find(
+      (p) => p.fp_id === idCorrupt.fp_id,
+    );
+    expect(corruptPeerInWelcome).toMatchObject({
+      zone: "cafe",
+      cx: DEFAULT_CAFE_SPAWN.cx,
+      cz: DEFAULT_CAFE_SPAWN.cz,
+      seat_uid: "",
+      in_grace: true,
+    });
+
+    const corruptResumed = await h.connectPeer(idCorrupt, { name: "坏坐标旅人" });
+    expect(corruptResumed.welcome.resumed).toBe(true);
+    expect(corruptResumed.welcome.self_state).toMatchObject({
+      zone: "cafe",
+      cx: DEFAULT_CAFE_SPAWN.cx,
+      cz: DEFAULT_CAFE_SPAWN.cz,
+      seat_uid: "",
+      held_tool: "cafe_takeout_tide",
+    });
+
+    // Defense-in-depth: corrupt replacedAtt coordinates fall back cleanly on takeover
+    const badAtt = corruptResumed.server.deserializeAttachment() as WsAttachment;
+    badAtt.zn = "cafe";
+    badAtt.cx = 88;
+    badAtt.cz = 88;
+    badAtt.st = "furn:bad_outdoor_seat:0";
+    corruptResumed.server.serializeAttachment(badAtt);
+    const corruptTakeover = await h.connectPeer(idCorrupt, { name: "坏坐标旅人" });
+    expect(corruptTakeover.welcome.resumed).toBe(true);
+    expect(corruptTakeover.welcome.self_state).toMatchObject({
+      zone: "cafe",
+      cx: DEFAULT_CAFE_SPAWN.cx,
+      cz: DEFAULT_CAFE_SPAWN.cz,
+      seat_uid: "",
+    });
+
+    // (b) Partial / mismatched cross-zone move & state coordinate rejection -> invalid_coords
+    h.advanceMs(2000);
+    alice2.client.drainJson();
+    carol.client.drainJson();
+
+    // Carol is outdoors (0, 0): partial cx-only when switching to cafe -> invalid_coords
+    await h.sendFrom(carol.server, { t: "move", zone: "cafe", cx: 0.0 });
+    expect(carol.client.drainJson()[0]).toEqual({ t: "error", code: "invalid_coords" });
+
+    // Carol tries switching to cafe with outdoor coordinates (56, 55) -> invalid_coords
+    await h.sendFrom(carol.server, { t: "move", zone: "cafe", cx: 56, cz: 55 });
+    expect(carol.client.drainJson()[0]).toEqual({ t: "error", code: "invalid_coords" });
+
+    // Alice is in cafe: partial cx-only state update -> invalid_coords
+    await h.sendFrom(alice2.server, { t: "state", zone: "outdoors", cx: 56 });
+    expect(alice2.client.drainJson()[0]).toEqual({ t: "error", code: "invalid_coords" });
+
+    // Alice tries switching to outdoors with negative cafe coordinates -> invalid_coords
+    await h.sendFrom(alice2.server, { t: "state", zone: "outdoors", cx: -2.5, cz: 1.0 });
+    expect(alice2.client.drainJson()[0]).toEqual({ t: "error", code: "invalid_coords" });
+
+    // (c) Exact 7.2m cafe earshot boundary + cross-zone (0, 0) isolation
+    h.advanceMs(2000);
+    // Position Alice at cafe (0, 0), Bob at cafe (7.2, 0) [exact 7.2m], Carol at outdoors (0, 0) [same coords, different zone!]
+    await h.sendFrom(alice2.server, { t: "move", zone: "cafe", cx: 0, cz: 0, tx: 0, tz: 0 });
+    await h.sendFrom(bob.server, { t: "move", zone: "cafe", cx: 7.2, cz: 0, tx: 7.2, tz: 0 });
+    await h.sendFrom(carol.server, { t: "move", zone: "outdoors", cx: 0, cz: 0, tx: 0, tz: 0 });
+    await h.sendFrom(corruptTakeover.server, { t: "move", zone: "cafe", cx: 7.21, cz: 0, tx: 7.21, tz: 0 });
+    alice2.client.drainJson();
+    bob.client.drainJson();
+    carol.client.drainJson();
+    corruptTakeover.client.drainJson();
+
+    await h.sendFrom(alice2.server, { t: "say", text: "正好七点二米边界测试" });
+    expect(alice2.client.drainJson()[0]).toMatchObject({ t: "chat", zone: "cafe", text: "正好七点二米边界测试" });
+    // Bob at exact 7.20m receives full chat
+    expect(bob.client.drainJson()[0]).toMatchObject({ t: "chat", zone: "cafe", text: "正好七点二米边界测试" });
+    // Peer at 7.21m receives ONLY murmur (zero text leak)
+    const outsideRaw = corruptTakeover.client.drainRaw();
+    expect(outsideRaw).toHaveLength(1);
+    expect(outsideRaw[0]).not.toContain("边界");
+    expect(JSON.parse(outsideRaw[0]!)).toMatchObject({ t: "murmur", from_fp: idA.fp_id, zone: "cafe" });
+    // Carol at outdoors (0, 0) receives ZERO chat and ZERO murmur!
+    expect(carol.client.drainJson()).toEqual([]);
+
+    // Reverse: Carol speaks at outdoors (0, 0) -> Alice at cafe (0, 0) receives ZERO chat and ZERO murmur!
+    await h.sendFrom(carol.server, { t: "say", text: "户外零点说话室内听不见" });
+    expect(carol.client.drainJson()[0]).toMatchObject({ t: "chat", zone: "outdoors" });
+    expect(alice2.client.drainJson()).toEqual([]);
+    expect(bob.client.drainJson()).toEqual([]);
+  });
 });

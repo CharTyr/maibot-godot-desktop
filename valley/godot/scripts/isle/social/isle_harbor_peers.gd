@@ -159,7 +159,7 @@ func _parent_root_for_zone(zone_id: String) -> Node:
 
 func _zone_coords_to_world(zone_id: String, cx: float, cz: float) -> Vector3:
 	if zone_id == "cafe":
-		var wp := Vector3(clampf(cx, -12.0, 12.0), 0.0, clampf(cz, -8.0, 8.0))
+		var wp := Vector3(clampf(cx, -11.0, 11.0), 0.0, clampf(cz, -7.5, 7.5))
 		if get_local_zone() == "cafe" and kernel != null and is_instance_valid(kernel):
 			var ist: Variant = kernel.get("interior_stage")
 			if ist != null and is_instance_valid(ist) and bool(ist.get("is_active")):
@@ -639,8 +639,10 @@ func apply_peer_move(msg: Dictionary) -> void:
 	if move_dist_m > 0.65 and String(pd.get("fish_phase", "idle")) not in ["", "idle"]:
 		_clear_peer_fishing_visuals(pd)
 		pd["fish_phase"] = "idle"
-	if not String(pd.get("seat_uid", "")).is_empty():
-		if move_dist_m > 0.65:
+	var explicit_clear_seat := msg.has("seat_uid") and String(msg.get("seat_uid", "")).strip_edges().is_empty()
+	var stand_thresh_m := 0.35 if next_zone == "cafe" else 0.65
+	if not String(pd.get("seat_uid", "")).is_empty() or explicit_clear_seat:
+		if explicit_clear_seat or move_dist_m > stand_thresh_m:
 			pd["seat_uid"] = ""
 			var act_s := _safe_actor(pd.get("actor", null))
 			if act_s != null and act_s.is_seated_or_seating():
@@ -677,8 +679,8 @@ func apply_peer_move(msg: Dictionary) -> void:
 			var ist: Variant = kernel.get("interior_stage")
 			if ist != null and bool(ist.get("is_active")):
 				var walk_v: Variant = ist.get("walk")
-				if walk_v != null and walk_v.has_method("find_path"):
-					var ir: Dictionary = walk_v.call("find_path", cur_wp, target_wp) as Dictionary
+				if walk_v != null and walk_v.has_method("find_path_world"):
+					var ir: Dictionary = walk_v.call("find_path_world", cur_wp, target_wp) as Dictionary
 					if bool(ir.get("ok", false)):
 						for wv_i in (ir.get("waypoints", []) as Array):
 							if wv_i is Vector3:

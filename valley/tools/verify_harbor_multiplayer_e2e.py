@@ -172,21 +172,31 @@ class TempWranglerServer:
             self.worker_dir,
             ignore=shutil.ignore_patterns("node_modules", ".wrangler", "dist"),
         )
-        npm_env = _worker_env(self.tmp_root, for_npm_ci=True)
-        npm_bin = shutil.which("npm", path=npm_env["PATH"])
-        if not npm_bin:
-            raise RuntimeError("npm not found even with /opt/zerobrew/bin in PATH")
+        src_nm = WORKER_SRC / "node_modules"
+        dst_nm = self.worker_dir / "node_modules"
+        if (src_nm / ".bin" / "wrangler").is_file():
+            cp_ok = False
+            if sys.platform == "darwin":
+                cp_r = subprocess.run(["cp", "-cR", str(src_nm), str(dst_nm)], capture_output=True)
+                cp_ok = cp_r.returncode == 0
+            if not cp_ok:
+                shutil.copytree(src_nm, dst_nm, symlinks=True)
+        else:
+            npm_env = _worker_env(self.tmp_root, for_npm_ci=True)
+            npm_bin = shutil.which("npm", path=npm_env["PATH"])
+            if not npm_bin:
+                raise RuntimeError("npm not found even with /opt/zerobrew/bin in PATH")
 
-        inst = subprocess.run(
-            [npm_bin, "ci", "--prefer-offline", "--no-audit", "--no-fund"],
-            cwd=str(self.worker_dir),
-            env=npm_env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        if inst.returncode != 0:
-            raise RuntimeError(f"npm ci failed ({inst.returncode}):\n{inst.stdout}\n{inst.stderr}")
+            inst = subprocess.run(
+                [npm_bin, "ci", "--prefer-offline", "--no-audit", "--no-fund"],
+                cwd=str(self.worker_dir),
+                env=npm_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if inst.returncode != 0:
+                raise RuntimeError(f"npm ci failed ({inst.returncode}):\n{inst.stdout}\n{inst.stderr}")
 
         run_env = _worker_env(self.tmp_root, for_npm_ci=False)
         wrangler_bin = self.worker_dir / "node_modules" / ".bin" / "wrangler"
@@ -394,6 +404,61 @@ def _pocket_count(pockets: List[Dict[str, Any]], item_id: str, gift_only: Option
             continue
         total += int(s.get("qty", 1))
     return total
+
+
+def _compute_worker_no_place_mask(worker_dir: Path, tmp_root: Path) -> str:
+    """Evaluates harbor_map_bounds.ts findBlockingNoPlaceZone over all 112x96 (10,752) tiles."""
+    env = _worker_env(tmp_root, for_npm_ci=False)
+    node_bin = shutil.which("node", path=env["PATH"])
+    esbuild_bin = worker_dir / "node_modules" / ".bin" / "esbuild"
+    if not node_bin:
+        raise RuntimeError("node binary not found for 10,752-tile parity check")
+    if esbuild_bin.is_file():
+        bundle_out = tmp_root / "harbor_map_bounds.cjs"
+        b_res = subprocess.run(
+            [
+                str(esbuild_bin),
+                "src/harbor_map_bounds.ts",
+                "--bundle",
+                "--format=cjs",
+                "--platform=node",
+                f"--outfile={bundle_out}",
+            ],
+            cwd=str(worker_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if b_res.returncode != 0:
+            raise RuntimeError(f"esbuild failed ({b_res.returncode}): {b_res.stderr}")
+        eval_js = (
+            f'const {{ findBlockingNoPlaceZone }} = require({json.dumps(str(bundle_out))});'
+            'let out = "";'
+            'for (let z = 0; z < 96; z++) {'
+            '  for (let x = 0; x < 112; x++) {'
+            '    out += findBlockingNoPlaceZone(x, z) ? "1" : "0";'
+            '  }'
+            '}'
+            'process.stdout.write(out);'
+        )
+        res = subprocess.run([node_bin, "-e", eval_js], cwd=str(worker_dir), env=env, capture_output=True, text=True, timeout=30)
+    else:
+        eval_esm = (
+            'import("./src/harbor_map_bounds.ts").then(({ findBlockingNoPlaceZone }) => {'
+            '  let out = "";'
+            '  for (let z = 0; z < 96; z++) {'
+            '    for (let x = 0; x < 112; x++) {'
+            '      out += findBlockingNoPlaceZone(x, z) ? "1" : "0";'
+            '    }'
+            '  }'
+            '  process.stdout.write(out);'
+            '});'
+        )
+        res = subprocess.run([node_bin, "-e", eval_esm], cwd=str(worker_dir), env=env, capture_output=True, text=True, timeout=30)
+    if res.returncode != 0 or len(res.stdout) != 112 * 96:
+        raise RuntimeError(f"Parity mask eval failed (rc={res.returncode}, len={len(res.stdout)}): {res.stderr}")
+    return res.stdout
 
 
 def _check(cond: bool, label: str, counters: Dict[str, int], detail: Any = None) -> None:
@@ -851,6 +916,215 @@ def main() -> int:
             )
 
             agent_cli.release()
+
+        # =====================================================================
+        # 4B. Phase 5: 3 Outdoor Landmarks, 10,752-Tile Parity, Cafe Zone Isolation,
+        #     Outdoor Presence, 7.2m Indoor Earshot, Co-Sitting, Indoor Redlines,
+        #     Day-1 300G Takeout Cup Sync & 50s Grace Reconnect Inside Cafe
+        # =====================================================================
+        print("-- 4B. Phase 5: Landmarks Walk-Through, 10,752 Parity, Cafe Zone Isolation, 7.2m Earshot, Coffee Cup Sync & Grace Reconnect --")
+        # 4B.1 3 Outdoor Landmarks, A* walk-through of port arch & hill pavilion, 10,752/10,752 parity, & harbor_cafe_plaza no_place_zone
+        lm_info = client_a.call("inspect_phase5_landmarks")
+        has_b = lm_info.get("has_buildings") or {}
+        godot_mask = str(lm_info.get("no_place_mask_10752", ""))
+        ts_mask = _compute_worker_no_place_mask(wrangler.worker_dir, wrangler.tmp_root)
+        parity_matches = sum(1 for a_ch, b_ch in zip(godot_mask, ts_mask) if a_ch == b_ch) if len(godot_mask) == 10752 and len(ts_mask) == 10752 else -1
+        _check(
+            all(bool(has_b.get(k)) for k in ("harbor_cafe", "harbor_port_arch", "harbor_hill_pavilion", "harbor_grand_lighthouse"))
+            and int(lm_info.get("no_place_rect_count", 0)) == 15
+            and parity_matches == 10752,
+            f"4B.1 All 4 Phase 5 landmarks placed & Godot↔TS no-place parity == {parity_matches}/10,752",
+            counters,
+            (has_b, lm_info.get("no_place_rect_count"), parity_matches),
+        )
+
+        # Client A walks straight through 港务拱门门楼 (56,73)->(56,60) with cx in [55..57] & under 山坡木凉亭 (70,31)
+        client_a.call("move_to_cell", cx=56, cz=73)
+        walk_arch = client_a.call("walk_to", cx=56, cz=60, timeout_s=10.0)
+        arch_cells = walk_arch.get("path_cells") or []
+        arch_z_cells = [c for c in arch_cells if 67 <= int(c[1]) <= 71]
+        arch_straight = len(arch_z_cells) > 0 and all(55 <= int(c[0]) <= 57 for c in arch_z_cells)
+        client_a.call("move_to_cell", cx=67, cz=36)
+        walk_pav = client_a.call("walk_to", cx=70, cz=31, timeout_s=10.0)
+        _check(
+            bool(walk_arch.get("ok")) and arch_straight and bool(walk_pav.get("ok")) and walk_pav.get("cell") == [70, 31],
+            "4B.2 Client A walked straight through 港务拱门门楼 (cx in 55..57) & under 山坡木凉亭 (70, 31)",
+            counters,
+            (walk_arch.get("cell"), arch_z_cells, walk_pav.get("cell")),
+        )
+
+        # Direct WS furn_place inside harbor_cafe_plaza (56, 52) rejected by live Worker with no_place_zone!
+        raw_plaza = client_a.call("raw_ws_test", kind="furn_place", item_id="furn_camp_stool", gx=56, gz=52)
+        plaza_errs = raw_plaza.get("errors") or []
+        _check(
+            bool(raw_plaza.get("ok"))
+            and any(e.get("code") == "no_place_zone" and e.get("zone") == "harbor_cafe_plaza" for e in plaza_errs),
+            "4B.3 Live Worker rejects furn_place on harbor_cafe_plaza (56, 52) with no_place_zone",
+            counters,
+            plaza_errs,
+        )
+
+        # 4B.2 Client A & B enter 潮音咖啡馆 while Client C stays outdoors at (56, 55)
+        client_c.call("move_to_cell", cx=56, cz=55)
+        ent_a = client_a.call("enter_cafe")
+        ent_b = client_b.call("enter_cafe")
+        occ_c = client_c.call("inspect_outdoor_cafe_presence", expect_count=2, force_daytime=True, timeout_s=8.0)
+        occ_st = occ_c.get("occupancy_state") or {}
+        pvis_c = occ_c.get("peer_visibility") or {}
+        _check(
+            bool(ent_a.get("ok")) and bool(ent_b.get("ok")) and bool(occ_c.get("ok"))
+            and int(occ_c.get("cafe_occupant_count", -1)) == 2
+            and bool(occ_st.get("plaque_visible"))
+            and occ_st.get("label_text") == "屋内 2 人"
+            and int(occ_st.get("lit_window_lights", 0)) >= 1
+            and int(occ_st.get("lit_window_panes", 0)) >= 1
+            and not bool((pvis_c.get(fp_a) or {}).get("visible", True))
+            and not bool((pvis_c.get(fp_b) or {}).get("visible", True)),
+            "4B.4 Client C outdoors sees '屋内 2 人' + daytime warm window glow while indoor A & B actors are hidden",
+            counters,
+            (occ_st, pvis_c),
+        )
+
+        # Cross-zone silence: A speaks indoors -> B hears chat, C outdoors gets 0 chat & 0 murmur!
+        c_pre = client_c.call("state")
+        c_chats_0, c_murmurs_0 = int(c_pre.get("chats_count", 0)), int(c_pre.get("murmurs_count", 0))
+        client_a.call("say", text="咖啡馆里手冲飘香")
+        b_heard_in = client_b.call("wait_chat", substr="咖啡馆里手冲飘香", from_fp=fp_a, timeout_s=6.0)
+        time.sleep(0.35)
+        c_post_in = client_c.call("state")
+        _check(
+            bool(b_heard_in.get("ok"))
+            and int(c_post_in.get("chats_count", -1)) == c_chats_0
+            and int(c_post_in.get("murmurs_count", -1)) == c_murmurs_0,
+            "4B.5 Indoor Client A speech reached indoor B and stayed 100% silent (0 chat, 0 murmur) to outdoor C at (56, 55)",
+            counters,
+            (b_heard_in.get("ok"), c_chats_0, c_post_in.get("chats_count"), c_murmurs_0, c_post_in.get("murmurs_count")),
+        )
+
+        # Reverse cross-zone silence: C speaks outdoors -> indoor A & B get 0 chat & 0 murmur!
+        a_pre_out = client_a.call("state")
+        b_pre_out = client_b.call("state")
+        a_c0, a_m0 = int(a_pre_out.get("chats_count", 0)), int(a_pre_out.get("murmurs_count", 0))
+        b_c0, b_m0 = int(b_pre_out.get("chats_count", 0)), int(b_pre_out.get("murmurs_count", 0))
+        client_c.call("say", text="屋外海鸥飞过北广场")
+        c_self_echo = client_c.call("wait_chat", substr="屋外海鸥飞过北广场", from_fp=fp_c, timeout_s=5.0)
+        time.sleep(0.35)
+        a_post_out = client_a.call("state")
+        b_post_out = client_b.call("state")
+        _check(
+            bool(c_self_echo.get("ok"))
+            and int(a_post_out.get("chats_count", -1)) == a_c0 and int(a_post_out.get("murmurs_count", -1)) == a_m0
+            and int(b_post_out.get("chats_count", -1)) == b_c0 and int(b_post_out.get("murmurs_count", -1)) == b_m0,
+            "4B.6 Outdoor Client C speech stayed 100% silent (0 chat, 0 murmur) to indoor A & B",
+            counters,
+        )
+
+        # 4B.3 Client C enters 潮音咖啡馆 (3 indoors): West Booth (A) vs Center Bar (B, <7.2m) vs East Hearth (C, >13.5m)
+        ent_c = client_c.call("enter_cafe")
+        sit_a = client_a.call("sit_cafe_seat", uid="cf_west_chair4")
+        sit_c = client_c.call("sit_cafe_seat", uid="cf_east_arm2")
+        seat_a_uid = str(sit_a.get("active_seat_uid", ""))
+        seat_c_uid = str(sit_c.get("active_seat_uid", ""))
+        # Client B attempts to claim Client A's exact cafe seat via wire -> rejected with seat_occupied, then sits on barstool cf_stool2!
+        steal_b = client_b.call("raw_ws_test", kind="state", patch={"zone": "cafe", "seat_uid": seat_a_uid})
+        sit_b = client_b.call("sit_cafe_seat", uid="cf_stool2")
+        _check(
+            bool(ent_c.get("ok"))
+            and bool(sit_a.get("ok")) and seat_a_uid == "cafe:cf_west_chair4:0"
+            and bool(sit_c.get("ok")) and seat_c_uid == "cafe:cf_east_arm2:0"
+            and any(e.get("code") == "seat_occupied" for e in (steal_b.get("errors") or []))
+            and bool(sit_b.get("ok")) and sit_b.get("active_seat_uid") == "cafe:cf_stool2:0",
+            "4B.7 3 players indoors claimed West/Center/East fixed cafe seats & live Worker rejected stolen seat with seat_occupied",
+            counters,
+            (seat_a_uid, seat_c_uid, steal_b.get("errors"), sit_b.get("active_seat_uid")),
+        )
+
+        # Indoor 7.2m earshot circles: A speaks at West Booth -> B at Center Bar (<7.2m) gets full chat; C at East Hearth (>13.5m) gets ONLY murmur!
+        c_pre_ear = client_c.call("state")
+        c_ear_c0, c_ear_m0 = int(c_pre_ear.get("chats_count", 0)), int(c_pre_ear.get("murmurs_count", 0))
+        client_a.call("say", text="西侧窗边的小桌真安静")
+        b_ear_chat = client_b.call("wait_chat", substr="西侧窗边的小桌真安静", from_fp=fp_a, timeout_s=6.0)
+        c_ear_mur = client_c.call("wait_murmur", from_fp=fp_a, after_index=c_ear_m0, min_count=1, timeout_s=6.0)
+        c_post_ear = client_c.call("state")
+        c_new_murs = (c_ear_mur.get("murmurs_log") or [])[c_ear_m0:]
+        _check(
+            bool(b_ear_chat.get("ok"))
+            and bool(c_ear_mur.get("ok"))
+            and int(c_post_ear.get("chats_count", -1)) == c_ear_c0
+            and len(c_new_murs) >= 1 and all("text" not in m and m.get("zone") == "cafe" for m in c_new_murs),
+            "4B.8 Indoor 7.2m multi-circle earshot: Center Bar B heard full chat, East Hearth C received text-free cafe murmur",
+            counters,
+            (b_ear_chat.get("ok"), c_post_ear.get("chats_count"), c_ear_c0, c_new_murs),
+        )
+
+        # Indoor redlines: Client A place & drop rejected locally AND on live Worker with indoor_no_place!
+        red_a = client_a.call("test_indoor_redlines")
+        ws_red_codes = [e.get("code") for e in (red_a.get("ws_errors") or [])]
+        _check(
+            bool(red_a.get("ok"))
+            and (red_a.get("client_place") or {}).get("reason") == "indoor_no_place"
+            and (red_a.get("client_drop") or {}).get("reason") == "indoor_no_place"
+            and ws_red_codes.count("indoor_no_place") >= 2,
+            "4B.9 Indoor redlines rejected harbor_place & harbor_drop both locally and on live Worker with indoor_no_place",
+            counters,
+            red_a,
+        )
+
+        # Day-1 300G takeout coffee (home cafe closed!) -> wallet -300G, patron_days==1, validate_state==0 errs, B & C see 3D cafe_takeout_oat cup!
+        ord_a = client_a.call("order_cafe_takeout", brew_id="cafe_oat_latte")
+        ht_b = client_b.call("wait_peer_held_tool", fp_id=fp_a, held_tool="cafe_takeout_oat", timeout_s=6.0)
+        ht_c = client_c.call("wait_peer_held_tool", fp_id=fp_a, held_tool="cafe_takeout_oat", timeout_s=6.0)
+        _check(
+            bool(ord_a.get("ok"))
+            and ord_a.get("home_cafe_is_open_before") is False
+            and int(ord_a.get("wallet_delta", 0)) == -300
+            and int(ord_a.get("patron_days", 0)) == 1
+            and len(ord_a.get("validate_errors") or []) == 0
+            and ord_a.get("equipped_prop_id") == "cafe_takeout_oat"
+            and bool(ht_b.get("ok")) and bool(ht_c.get("ok")),
+            "4B.10 Day-1 300G takeout (home cafe closed) succeeded, validate_state=0 errs, & B/C synced 3D cafe_takeout_oat cup",
+            counters,
+            (ord_a, ht_b.get("actor_equipped_prop_id"), ht_c.get("actor_equipped_prop_id")),
+        )
+
+        # 50s flash-disconnect grace reconnect inside cafe preserving zone="cafe", seat_uid & cafe_takeout_oat cup!
+        rec_a = client_a.call("simulate_ws_drop_and_wait_resume", timeout_s=14.0)
+        rec_ss = rec_a.get("self_state") or {}
+        _check(
+            bool(rec_a.get("ok"))
+            and bool(rec_a.get("resumed"))
+            and rec_ss.get("zone") == "cafe"
+            and rec_ss.get("seat_uid") == "cafe:cf_west_chair4:0"
+            and rec_ss.get("held_tool") == "cafe_takeout_oat"
+            and bool(rec_a.get("is_in_harbor_cafe"))
+            and bool(rec_a.get("indoor_seated"))
+            and rec_a.get("active_seat_uid") == "cafe:cf_west_chair4:0"
+            and rec_a.get("equipped_prop_id") == "cafe_takeout_oat",
+            "4B.11 Flash-disconnect inside cafe resumed within 50s grace with zone='cafe', fixed seat & 3D oat cup intact",
+            counters,
+            rec_a,
+        )
+
+        # Exit cafe back to North Plaza still holding cafe_takeout_oat -> outdoor occupancy drops 2 -> 0 cleanly!
+        ex_a = client_a.call("exit_cafe")
+        occ_a2 = client_a.call("inspect_outdoor_cafe_presence", expect_count=2, force_daytime=True, timeout_s=6.0)
+        ex_b = client_b.call("exit_cafe")
+        ex_c = client_c.call("exit_cafe")
+        occ_a0 = client_a.call("inspect_outdoor_cafe_presence", expect_count=0, force_daytime=True, timeout_s=6.0)
+        _check(
+            bool(ex_a.get("ok")) and ex_a.get("equipped_prop_id") == "cafe_takeout_oat"
+            and bool(occ_a2.get("ok")) and (occ_a2.get("occupancy_state") or {}).get("label_text") == "屋内 2 人"
+            and bool(ex_b.get("ok")) and bool(ex_c.get("ok"))
+            and bool(occ_a0.get("ok")) and int(occ_a0.get("cafe_occupant_count", -1)) == 0
+            and not bool((occ_a0.get("occupancy_state") or {}).get("plaque_visible", True)),
+            "4B.12 Exiting cafe kept 3D takeout cup outdoors & updated occupancy plaque cleanly (屋内 2 人 -> hidden at 0)",
+            counters,
+            (ex_a, occ_a2.get("occupancy_state"), occ_a0.get("occupancy_state")),
+        )
+        # Re-position A, B, C outdoors near North Plaza for Section 5 shared furniture & atomic gift checks
+        client_a.call("move_to_cell", cx=51, cz=56)
+        client_b.call("move_to_cell", cx=53, cz=56)
+        client_c.call("move_to_cell", cx=53, cz=57)
 
         # =====================================================================
         # 5. Side-by-Side Fishing + Shared Furniture Co-Sit + Concurrent Atomic

@@ -339,6 +339,15 @@ function graceRowToPeer(row: GraceSessionRow): PeerWireState {
   } catch {
     profile = {};
   }
+  const zone: HarborZone = normalizeHarborZone(row.zone) ?? "outdoors";
+  const fallback = zone === "cafe" ? DEFAULT_CAFE_SPAWN : DEFAULT_HARBOR_SPAWN;
+  const rawCx = Number(row.cx);
+  const rawCz = Number(row.cz);
+  const posOk = isValidZonePos(zone, rawCx, rawCz);
+  const cx = posOk ? roundCoord(rawCx) : fallback.cx;
+  const cz = posOk ? roundCoord(rawCz) : fallback.cz;
+  const rawSeat = sanitizeIdToken(row.seat_uid, 48);
+  const seatUid = isValidSeatForZone(zone, rawSeat) ? rawSeat : "";
   return {
     fp_id: row.fp_id,
     name: row.name,
@@ -347,12 +356,12 @@ function graceRowToPeer(row: GraceSessionRow): PeerWireState {
     is_lake: Boolean(row.is_lake),
     appearance_hash: row.appearance_hash,
     profile,
-    zone: normalizeHarborZone(row.zone) ?? "outdoors",
-    cx: Number(row.cx),
-    cz: Number(row.cz),
-    tx: Number(row.cx),
-    tz: Number(row.cz),
-    seat_uid: row.seat_uid,
+    zone,
+    cx,
+    cz,
+    tx: cx,
+    tz: cz,
+    seat_uid: seatUid,
     umbrella_id: row.umbrella_id,
     held_tool: row.held_tool,
     active_ms: 0,
@@ -1311,8 +1320,16 @@ export class RoomDO implements DurableObject {
       if (graceRow) {
         resumed = true;
         zn = normalizeHarborZone(graceRow.zone) ?? "outdoors";
-        cx = roundCoord(Number(graceRow.cx));
-        cz = roundCoord(Number(graceRow.cz));
+        const fallback = zn === "cafe" ? DEFAULT_CAFE_SPAWN : DEFAULT_HARBOR_SPAWN;
+        const rawCx = Number(graceRow.cx);
+        const rawCz = Number(graceRow.cz);
+        if (isValidZonePos(zn, rawCx, rawCz)) {
+          cx = roundCoord(rawCx);
+          cz = roundCoord(rawCz);
+        } else {
+          cx = fallback.cx;
+          cz = fallback.cz;
+        }
         const candidateSeat = sanitizeIdToken(graceRow.seat_uid, 48);
         if (
           candidateSeat.length > 0 &&
@@ -1328,11 +1345,20 @@ export class RoomDO implements DurableObject {
       } else if (replacedAtt) {
         resumed = true;
         zn = normalizeHarborZone(replacedAtt.zn) ?? "outdoors";
-        cx = replacedAtt.cx;
-        cz = replacedAtt.cz;
+        const fallback = zn === "cafe" ? DEFAULT_CAFE_SPAWN : DEFAULT_HARBOR_SPAWN;
+        const rawCx = Number(replacedAtt.cx);
+        const rawCz = Number(replacedAtt.cz);
+        if (isValidZonePos(zn, rawCx, rawCz)) {
+          cx = roundCoord(rawCx);
+          cz = roundCoord(rawCz);
+        } else {
+          cx = fallback.cx;
+          cz = fallback.cz;
+        }
+        const candidateSeat = sanitizeIdToken(replacedAtt.st, 48);
         st =
-          replacedAtt.st && isValidSeatForZone(zn, replacedAtt.st)
-            ? replacedAtt.st
+          candidateSeat.length > 0 && isValidSeatForZone(zn, candidateSeat)
+            ? candidateSeat
             : "";
         um = replacedAtt.um;
         tlId = replacedAtt.tl_id;

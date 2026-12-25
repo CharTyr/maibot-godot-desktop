@@ -75,6 +75,7 @@ var last_channels: Array[Dictionary] = []
 var last_sent_cx: float = 56.0
 var last_sent_cz: float = 73.0
 var last_sent_zone: String = "outdoors"
+var live_profile_provider: Callable = Callable()
 var record_sent_for_test: bool = false
 var sent_frames_log: Array[Dictionary] = []
 
@@ -752,9 +753,19 @@ func _send_hello_handshake() -> void:
 	if not bool(signed.get("ok", false)):
 		_enter_offline("sign_failed")
 		return
+	if live_profile_provider.is_valid():
+		var live_v: Variant = live_profile_provider.call()
+		if live_v is Dictionary:
+			var live_d := live_v as Dictionary
+			for lk: String in ["name", "home", "title", "is_lake", "zone", "cx", "cz"]:
+				if live_d.has(lk):
+					_self_profile_ctx[lk] = live_d[lk]
 	var zone_v := normalize_zone(String(_self_profile_ctx.get("zone", last_sent_zone)))
-	var cx_v := float(_self_profile_ctx.get("cx", last_sent_cx))
-	var cz_v := float(_self_profile_ctx.get("cz", last_sent_cz))
+	var cx_v := _clamp_zone_coord_x(float(_self_profile_ctx.get("cx", last_sent_cx)), zone_v)
+	var cz_v := _clamp_zone_coord_z(float(_self_profile_ctx.get("cz", last_sent_cz)), zone_v)
+	_self_profile_ctx["zone"] = zone_v
+	_self_profile_ctx["cx"] = cx_v
+	_self_profile_ctx["cz"] = cz_v
 	last_sent_zone = zone_v
 	last_sent_cx = cx_v
 	last_sent_cz = cz_v
@@ -856,6 +867,9 @@ func _handle_welcome(msg: Dictionary) -> void:
 		last_sent_zone = normalize_zone(String(ssd.get("zone", last_sent_zone)))
 		last_sent_cx = float(ssd.get("cx", last_sent_cx))
 		last_sent_cz = float(ssd.get("cz", last_sent_cz))
+		_self_profile_ctx["zone"] = last_sent_zone
+		_self_profile_ctx["cx"] = last_sent_cx
+		_self_profile_ctx["cz"] = last_sent_cz
 
 	# Calibrate Harbor UTC+8 clock against authoritative server_utc_ms (unless deterministic sim_utc_override is active)
 	var srv_utc_ms := int(msg.get("server_utc_ms", 0))
@@ -886,13 +900,13 @@ func _send_json_frame(payload: Dictionary) -> bool:
 
 func _clamp_zone_coord_x(v: float, zone_id: String) -> float:
 	if zone_id == "cafe":
-		return snappedf(clampf(v, -12.0, 12.0), 0.01)
+		return snappedf(clampf(v, -11.0, 11.0), 0.01)
 	return snappedf(clampf(v, 0.0, 111.0), 0.01)
 
 
 func _clamp_zone_coord_z(v: float, zone_id: String) -> float:
 	if zone_id == "cafe":
-		return snappedf(clampf(v, -8.0, 8.0), 0.01)
+		return snappedf(clampf(v, -7.5, 7.5), 0.01)
 	return snappedf(clampf(v, 0.0, 95.0), 0.01)
 
 
@@ -905,6 +919,9 @@ func send_move(cx: float, cz: float, tx: float, tz: float, waypoints: Array = []
 	last_sent_zone = eff_zone
 	last_sent_cx = c_cx
 	last_sent_cz = c_cz
+	_self_profile_ctx["zone"] = eff_zone
+	_self_profile_ctx["cx"] = c_cx
+	_self_profile_ctx["cz"] = c_cz
 	if not is_connected_online() and not record_sent_for_test:
 		return false
 	var wps_out: Array = []
@@ -931,22 +948,25 @@ func send_move(cx: float, cz: float, tx: float, tz: float, waypoints: Array = []
 
 
 func send_state(patch: Dictionary) -> bool:
-	if not is_connected_online() and not record_sent_for_test:
-		return false
 	var msg: Dictionary = {"t": "state"}
 	var eff_zone := last_sent_zone
 	if patch.has("zone"):
 		eff_zone = normalize_zone(String(patch["zone"]))
 		last_sent_zone = eff_zone
+		_self_profile_ctx["zone"] = eff_zone
 		msg["zone"] = eff_zone
 	if patch.has("cx"):
 		var ccx := _clamp_zone_coord_x(float(patch["cx"]), eff_zone)
 		last_sent_cx = ccx
+		_self_profile_ctx["cx"] = ccx
 		msg["cx"] = ccx
 	if patch.has("cz"):
 		var ccz := _clamp_zone_coord_z(float(patch["cz"]), eff_zone)
 		last_sent_cz = ccz
+		_self_profile_ctx["cz"] = ccz
 		msg["cz"] = ccz
+	if not is_connected_online() and not record_sent_for_test:
+		return false
 	for k: String in ["seat_uid", "umbrella_id", "held_tool", "reaction", "appearance_hash"]:
 		if patch.has(k):
 			msg[k] = String(patch[k])

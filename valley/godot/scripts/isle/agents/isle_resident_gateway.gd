@@ -366,35 +366,65 @@ func _exec_harbor_clover_walk(args: Dictionary) -> Dictionary:
 	return {"ok": true, "zone": "outdoors", "destination_cell": [cell.x, cell.y], "state": "running"}
 
 
-func _exec_harbor_clover_activity(verb: String, args: Dictionary) -> Dictionary:
+func _exec_harbor_clover_activity(cid: String, verb: String, args: Dictionary) -> Dictionary:
 	var k := isle_kernel
+	var kind := String(args.get("kind", "")).strip_edges().to_lower()
+	var order_mode := String(args.get("order", "")).strip_edges().to_lower()
+	var ctx := _extract_req_ctx(args)
+	if String(ctx.get("request_id", "")).strip_edges().is_empty() and args.has("request_id") and typeof(args["request_id"]) == TYPE_STRING:
+		ctx["request_id"] = String(args["request_id"]).strip_edges()
+	var payload := args.duplicate(true)
+	payload.erase("__req_ctx")
+	var op_name := "cafe_dine_in" if order_mode == "dine_in" else ("cafe_takeout" if order_mode == "takeout" else "agent_harbor_cafe_order")
+
+	# P1-3: Check persisted IsleSession receipt BEFORE mutable state/location guards on transactional cafe orders!
+	if verb == "start_activity" and kind == "cafe" and not order_mode.is_empty():
+		var prior := _precheck_persisted_receipt(k.session, cid, op_name, ctx, payload)
+		if bool(prior.get("found", false)):
+			if bool(prior.get("conflict", false)):
+				return {"ok": false, "reason": "request_id_conflict"}
+			var rep_ord: Dictionary = (prior.get("result", {}) as Dictionary).duplicate(true)
+			rep_ord["replayed"] = true
+			return {
+				"ok": true,
+				"kind": "cafe",
+				"zone": "cafe" if bool(k.call("is_in_harbor_cafe")) else "outdoors",
+				"order": rep_ord,
+				"replayed": true,
+			}
+
+	var g_chk := _guard_state_for_verb(cid, verb)
+	if not bool(g_chk.get("ok", false)):
+		return g_chk
+
 	if verb in ["cancel_activity", "finish_activity"]:
 		if k.has_method("is_in_harbor_cafe") and bool(k.call("is_in_harbor_cafe")):
 			k.call("exit_interior")
 		elif bool(k.get("_outdoor_seated")):
 			k.call("_stand_up_if_seated", true)
 		return {"ok": true, "zone": "outdoors"}
-	var kind := String(args.get("kind", "")).strip_edges().to_lower()
 	if kind == "cafe":
+		if not order_mode.is_empty() and order_mode not in ["dine_in", "takeout"]:
+			return {"ok": false, "reason": "invalid_order_mode"}
 		if not bool(k.call("is_in_harbor_cafe")):
 			var ent_r: Dictionary = k.call("enter_cafe_shop") as Dictionary
 			if not bool(ent_r.get("ok", false)):
 				return ent_r
 		var out_r: Dictionary = {"ok": true, "kind": "cafe", "zone": "cafe"}
-		var order_mode := String(args.get("order", "")).strip_edges().to_lower()
 		if not order_mode.is_empty():
 			var brew_id := String(args.get("brew_id", "cafe_blend_tide")).strip_edges()
 			var cool_c := String(args.get("cool_choice", "hot")).strip_edges()
+			var commit_rid := _commit_req_id_for(cid, ctx)
 			var ord_r: Dictionary
 			if order_mode == "dine_in":
-				ord_r = k.call("cafe_order_dine_in_op", brew_id, cool_c) as Dictionary
-			elif order_mode == "takeout":
-				ord_r = k.call("cafe_order_takeout_op", brew_id) as Dictionary
+				ord_r = k.call("cafe_order_dine_in_op", brew_id, cool_c, cid, commit_rid, payload, op_name) as Dictionary
 			else:
-				return {"ok": false, "reason": "invalid_order_mode"}
+				ord_r = k.call("cafe_order_takeout_op", brew_id, cid, commit_rid, payload, op_name) as Dictionary
 			if not bool(ord_r.get("ok", false)):
 				return ord_r
 			out_r["order"] = ord_r
+			if bool(ord_r.get("replayed", false)):
+				out_r["replayed"] = true
 		var sit_uid := String(args.get("uid", "")).strip_edges()
 		if not sit_uid.is_empty():
 			var sr := _sit_clover_in_harbor_cafe(sit_uid)
@@ -1322,6 +1352,7 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 	]
 	# Transactional verbs check persisted receipts inside their handlers BEFORE mutable state guards.
 	var self_guarded_verbs := [
+		"start_activity",
 		"talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation",
 		"propose_renovation", "contribute_renovation", "buy_display", "sell_pocket",
 		"order_display", "arrange_display", "tend", "share_meal", "social_cue",
@@ -1355,7 +1386,11 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			if cid != "clover":
 				return {"ok": false, "reason": "wrong_role"}
 			if _is_clover_on_harbor():
-				return _exec_harbor_clover_activity(verb, args)
+				return _exec_harbor_clover_activity(cid, verb, args)
+			if verb == "start_activity":
+				var g_sa := _guard_state_for_verb(cid, verb)
+				if not bool(g_sa.get("ok", false)):
+					return g_sa
 			return isle_kernel.hero_life.direct(isle_kernel, verb, args)
 		"talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation", "propose_renovation", "contribute_renovation", "buy_display", "sell_pocket", "order_display", "arrange_display", "eat_meal", "set_rest", "cast_line":
 			return _household_verb(cid, verb, args)

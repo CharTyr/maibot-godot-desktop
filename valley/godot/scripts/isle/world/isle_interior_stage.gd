@@ -1148,6 +1148,15 @@ func _rebuild_room_scene(rebuild_shell: bool, defer_lighting_sync: bool = false)
 
 	_rebuild_furniture_nodes()
 	walk.rebuild(current_mask_info, items, db, _collect_indoor_solid_rects())
+	if rebuild_shell and is_active and site_id == "cafe_shop":
+		var k_re: Variant = _resolve_kernel()
+		if k_re != null and is_instance_valid(k_re) and k_re.has_method("is_on_harbor") and bool(k_re.call("is_on_harbor")):
+			var hp_re: Variant = k_re.get("harbor_peers")
+			if hp_re != null and is_instance_valid(hp_re):
+				if hp_re.has_method("ensure_indoor_peers_root"):
+					hp_re.call("ensure_indoor_peers_root", self)
+				if hp_re.has_method("refresh_for_local_zone"):
+					hp_re.call("refresh_for_local_zone")
 
 
 static func _accum_indoor_mesh_xz(node: Node, rel_xf: Transform3D, out_st: Dictionary) -> void:
@@ -1680,9 +1689,17 @@ func _teardown_interior_nodes() -> void:
 	_ambient_light = null
 	_last_lighting_hour = -99.0
 	_motes_active = false
+	# P0-1 SAFETY: Evacuate Harbor indoor remote peer actors BEFORE tearing down children on ANY shell rebuild/exit!
+	var k_td: Variant = _resolve_kernel()
+	if k_td != null and is_instance_valid(k_td):
+		var hp_td: Variant = k_td.get("harbor_peers")
+		if hp_td != null and is_instance_valid(hp_td) and hp_td.has_method("detach_indoor_peers_before_interior_exit"):
+			hp_td.call("detach_indoor_peers_before_interior_exit")
 	# Opus's strict ordering rule: remove_child BEFORE queue_free so colliders detach same frame!
 	for c in get_children():
 		remove_child(c)
+		if c.name == "HarborIndoorPeersRoot":
+			continue
 		c.queue_free()
 
 

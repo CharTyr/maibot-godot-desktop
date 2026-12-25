@@ -149,6 +149,7 @@ func _run_all() -> void:
 			_section_4_indoor_no_place_redline(k)
 			_section_5_coffee_econ_and_3d_cups(k, cat)
 			_section_6_external_agent_and_maibot(k)
+			await _section_7_review_fix_regressions(k)
 		_free_kernel(k)
 
 	print("=== Phase 5 Summary: %d PASSED, %d FAILED ===" % [_pass, _fail])
@@ -585,3 +586,259 @@ func _section_6_external_agent_and_maibot(k: IsleKernel) -> void:
 	# 5. Agent exits cafe back to Harbor plaza via walk(destination="plaza")
 	var walk_r: Dictionary = gw._execute_resident_verb("clover", "walk", {"destination": "plaza"})
 	_assert(bool(walk_r.get("ok", false)) and not k.is_in_harbor_cafe() and String(walk_r.get("zone", "")) == "outdoors", "agent walk(destination='plaza') exits cafe cleanly to Harbor outdoors", walk_r)
+
+
+func _section_7_review_fix_regressions(k: IsleKernel) -> void:
+	print("[7/7] Regression tests for all 10 P5-B code review findings (P0-1 .. P3-10)...")
+
+	# [P0-1] interior_stage.reconcile(true) MUST NOT free HarborIndoorPeersRoot or remote cafe peer actors!
+	var p_reconcile_fp := "a1a2b3b4c5c6d7d8"
+	k.harbor_peers.add_or_update_peer({
+		"fp_id": p_reconcile_fp,
+		"name": "重建测试旅人",
+		"home": "晴屿",
+		"zone": "cafe",
+		"cx": -2.5,
+		"cz": 1.2,
+	})
+	var ent_r := k.enter_cafe_shop()
+	_assert(bool(ent_r.get("ok", false)) and k.is_in_harbor_cafe(), "[P0-1] entered Harbor cafe for reconcile test", ent_r)
+	var peer_act_before: ValleyResidentActor = (k.harbor_peers._peers[p_reconcile_fp] as Dictionary)["actor"] as ValleyResidentActor
+	_assert(is_instance_valid(peer_act_before) and peer_act_before.visible, "[P0-1] cafe peer actor valid & visible before reconcile(true)")
+	k.interior_stage.reconcile(true)
+	await process_frame
+	await process_frame
+	_assert(is_instance_valid(peer_act_before), "[P0-1] peer_actor stays valid after interior_stage.reconcile(true) + frames")
+	_assert(is_instance_valid(k.harbor_peers.indoor_peers_root), "[P0-1] indoor_peers_root stays valid after reconcile(true)")
+	if is_instance_valid(peer_act_before) and is_instance_valid(k.harbor_peers.indoor_peers_root):
+		_assert(peer_act_before.visible and peer_act_before.get_parent() == k.harbor_peers.indoor_peers_root, "[P0-1] peer_actor remains visible & parented under HarborIndoorPeersRoot after reconcile(true)")
+
+	# [P1-4] Indoor remote peer A* pathfinding uses IsleInteriorWalk.find_path_world (not nonexistent find_path)
+	k.harbor_peers.apply_peer_move({
+		"fp_id": p_reconcile_fp,
+		"zone": "cafe",
+		"cx": -5.5,
+		"cz": -3.2,
+		"tx": 5.5,
+		"tz": 2.4,
+		"waypoints": [],
+	})
+	var pd_nav: Dictionary = k.harbor_peers._peers[p_reconcile_fp] as Dictionary
+	var computed_wps: Array = pd_nav.get("waypoints", []) as Array
+	_assert(computed_wps.size() >= 2, "[P1-4] indoor peer_move without wire waypoints builds A* path via find_path_world", computed_wps.size())
+
+	# [P1-5] Indoor peer_move respects 0.35m stand-up threshold AND explicit seat_uid == ""
+	k.harbor_peers.apply_peer_state({
+		"fp_id": p_reconcile_fp,
+		"zone": "cafe",
+		"cx": -2.5,
+		"cz": -1.5,
+		"seat_uid": "cafe:cf_stool1:0",
+	})
+	var st_seated := k.harbor_peers.get_peer_state(p_reconcile_fp)
+	_assert(String(st_seated.get("seat_uid", "")) == "cafe:cf_stool1:0", "[P1-5] cafe peer seated on cf_stool1:0", st_seated)
+	var seat_wp: Vector3 = (k.harbor_peers._peers[p_reconcile_fp] as Dictionary)["world_pos"] as Vector3
+	# 0.45m step indoors (> 0.35m, < 0.65m) MUST stand peer up and clear seat_uid!
+	k.harbor_peers.apply_peer_move({
+		"fp_id": p_reconcile_fp,
+		"zone": "cafe",
+		"cx": seat_wp.x,
+		"cz": seat_wp.z,
+		"tx": seat_wp.x + 0.45,
+		"tz": seat_wp.z,
+	})
+	_assert(String(k.harbor_peers.get_peer_state(p_reconcile_fp).get("seat_uid", "x")).is_empty(), "[P1-5] 0.45m indoor step releases cafe seat (> 0.35m)")
+	_assert(not peer_act_before.is_seated_or_seating(), "[P1-5] peer actor stands up after 0.45m indoor step")
+	# Explicit seat_uid == "" with tiny 0.05m move ALSO releases cafe seat!
+	k.harbor_peers.apply_peer_state({
+		"fp_id": p_reconcile_fp,
+		"zone": "cafe",
+		"cx": -2.5,
+		"cz": -1.5,
+		"seat_uid": "cafe:cf_stool1:0",
+	})
+	var seat_wp2: Vector3 = (k.harbor_peers._peers[p_reconcile_fp] as Dictionary)["world_pos"] as Vector3
+	k.harbor_peers.apply_peer_move({
+		"fp_id": p_reconcile_fp,
+		"zone": "cafe",
+		"cx": seat_wp2.x,
+		"cz": seat_wp2.z,
+		"tx": seat_wp2.x + 0.05,
+		"tz": seat_wp2.z,
+		"seat_uid": "",
+	})
+	_assert(String(k.harbor_peers.get_peer_state(p_reconcile_fp).get("seat_uid", "x")).is_empty() and not peer_act_before.is_seated_or_seating(), "[P1-5] explicit seat_uid='' on peer_move clears seat even for 0.05m step")
+
+	# [P2-6] Client "cafe" coordinate clamps aligned 1:1 to server [-11.0..11.0, -7.5..7.5]
+	k.harbor_net.sent_frames_log.clear()
+	k.harbor_net.send_move(-12.0, -8.0, 12.0, 8.0, [[-12.0, 8.0], [12.0, -8.0]], "cafe")
+	var last_mv: Dictionary = k.harbor_net.sent_frames_log.back() as Dictionary
+	_assert(is_equal_approx(float(last_mv.get("cx", 0.0)), -11.0) and is_equal_approx(float(last_mv.get("cz", 0.0)), -7.5), "[P2-6] net_client clamps cafe min coords to [-11.0, -7.5]", last_mv)
+	_assert(is_equal_approx(float(last_mv.get("tx", 0.0)), 11.0) and is_equal_approx(float(last_mv.get("tz", 0.0)), 7.5), "[P2-6] net_client clamps cafe max coords to [11.0, 7.5]", last_mv)
+	var peer_clamped_wp: Vector3 = k.harbor_peers._zone_coords_to_world("cafe", 12.0, 8.0)
+	_assert(peer_clamped_wp.x <= 11.001 and peer_clamped_wp.z <= 7.501, "[P2-6] harbor_peers clamps cafe world pos within [-11..11, -7.5..7.5]", peer_clamped_wp)
+
+	# [P2-7] _sync_cafe_cameo_npc() NEVER spawns home-island cameos on Harbor even when home cafe.is_open == true
+	var prev_cafe_open := k.cafe.is_open
+	k.cafe.is_open = true
+	k._sync_cafe_cameo_npc()
+	var npc_keys_after_sync: Array = k.interior_stage._indoor_npc_actors.keys()
+	_assert(npc_keys_after_sync.size() <= 1 and (npc_keys_after_sync.is_empty() or npc_keys_after_sync.has("barista_beidou")), "[P2-7] _sync_cafe_cameo_npc spawns 0 home cameos on Harbor when home cafe.is_open=true", npc_keys_after_sync)
+	k.cafe.is_open = prev_cafe_open
+
+	# [P1-2] Reconnect hello sends live cafe zone + welcome reconciles stolen seat & zone mismatch
+	# Sub-case 1: Stale _self_profile_ctx overridden by live_profile_provider on _send_hello_handshake()
+	k.harbor_net._self_profile_ctx["zone"] = "outdoors"
+	k.harbor_net._self_profile_ctx["cx"] = 56.0
+	k.harbor_net._self_profile_ctx["cz"] = 73.0
+	k.harbor_net.current_room_id = "pub-1"
+	k.harbor_net.sent_frames_log.clear()
+	k.harbor_net._send_hello_handshake()
+	var hello_fr := {}
+	for fr_h in k.harbor_net.sent_frames_log:
+		if String((fr_h as Dictionary).get("t", "")) == "hello":
+			hello_fr = fr_h as Dictionary
+	_assert(String(hello_fr.get("zone", "")) == "cafe", "[P1-2] _send_hello_handshake queries live cafe zone instead of stale outdoors", hello_fr)
+	_assert(absf(float(hello_fr.get("cx", 99.0))) <= 11.0 and absf(float(hello_fr.get("cz", 99.0))) <= 7.5, "[P1-2] _send_hello_handshake sends live cafe coordinates", hello_fr)
+
+	# Sub-case 2a: Resumed welcome preserving SAME cafe seat MUST NOT emit spurious seat_uid=""!
+	var stool2_ent := k.interior_stage.get_furniture_entry("cf_stool2")
+	k._handle_indoor_furniture_interact({"uid": "cf_stool2", "sub": "sit", "item_id": "furn_cafe_barstool", "seat_hint": stool2_ent["world_pos"]})
+	_assert(k._indoor_seated and k._harbor_active_seat_uid == "cafe:cf_stool2:0", "[P1-2] Hero seated on cf_stool2:0 before welcome", k._harbor_active_seat_uid)
+	k.harbor_net.sent_frames_log.clear()
+	k._on_harbor_welcome({
+		"t": "welcome",
+		"room_id": "pub-1",
+		"resumed": true,
+		"self_state": {"zone": "cafe", "cx": -1.5, "cz": -1.5, "seat_uid": "cafe:cf_stool2:0"},
+		"peers": [],
+		"placed_furniture": [],
+		"ground_drops": [],
+	})
+	var cleared_seat_on_resume := false
+	for fr_r in k.harbor_net.sent_frames_log:
+		var frd := fr_r as Dictionary
+		if String(frd.get("t", "")) == "state" and frd.has("seat_uid") and String(frd.get("seat_uid", "")).is_empty():
+			cleared_seat_on_resume = true
+	_assert(not cleared_seat_on_resume and k._indoor_seated and k._harbor_active_seat_uid == "cafe:cf_stool2:0", "[E2E-FIX] resumed welcome preserving same cafe seat does NOT emit seat_uid='' or stand Hero up", k.harbor_net.sent_frames_log)
+
+	# Sub-case 2b: Stolen cafe seat on welcome(resumed=true, self_state={zone:"cafe", seat_uid:""}) stands Hero up indoors
+	k._on_harbor_welcome({
+		"t": "welcome",
+		"room_id": "pub-1",
+		"resumed": true,
+		"self_state": {"zone": "cafe", "cx": 0.0, "cz": 2.0, "seat_uid": ""},
+		"peers": [],
+		"placed_furniture": [],
+		"ground_drops": [],
+	})
+	_assert(not k._indoor_seated and k._harbor_active_seat_uid.is_empty() and not k.player_actor.is_seated_or_seating(), "[P1-2] welcome(resumed=true, seat_uid='') stands Hero up from stolen indoor cafe seat")
+
+	# Sub-case 3: Door crossing during reconnect (srv_zone="outdoors" while local_zone="cafe") pushes authoritative cafe zone
+	k._handle_indoor_furniture_interact({"uid": "cf_stool2", "sub": "sit", "item_id": "furn_cafe_barstool", "seat_hint": stool2_ent["world_pos"]})
+	k.harbor_net.sent_frames_log.clear()
+	k._on_harbor_welcome({
+		"t": "welcome",
+		"room_id": "pub-1",
+		"resumed": true,
+		"self_state": {"zone": "outdoors", "cx": 56.0, "cz": 55.2, "seat_uid": ""},
+		"peers": [],
+		"placed_furniture": [],
+		"ground_drops": [],
+	})
+	var pushed_mv_cafe := false
+	var pushed_st_cafe := false
+	for fr_w in k.harbor_net.sent_frames_log:
+		var fwd := fr_w as Dictionary
+		if String(fwd.get("t", "")) == "move" and String(fwd.get("zone", "")) == "cafe":
+			pushed_mv_cafe = true
+		if String(fwd.get("t", "")) == "state" and String(fwd.get("zone", "")) == "cafe" and String(fwd.get("seat_uid", "x")).is_empty():
+			pushed_st_cafe = true
+	_assert(not k._indoor_seated and pushed_mv_cafe and pushed_st_cafe, "[P1-2] welcome zone mismatch (srv=outdoors, local=cafe) stands Hero up & pushes cafe zone to server", k.harbor_net.sent_frames_log)
+
+	# [P2-8] invalid_seat_zone error stands Hero up cleanly indoors + seated hop never emits drift move!
+	k._handle_indoor_furniture_interact({"uid": "cf_stool2", "sub": "sit", "item_id": "furn_cafe_barstool", "seat_hint": stool2_ent["world_pos"]})
+	_assert(k._indoor_seated and k._harbor_active_seat_uid == "cafe:cf_stool2:0", "[P2-8] Hero seated indoors before invalid_seat_zone")
+	k._harbor_was_moving = true
+	k.harbor_net.sent_frames_log.clear()
+	k._tick_harbor_local_move_sync(0.30)
+	var drift_moves_while_seated := 0
+	for fr_sd in k.harbor_net.sent_frames_log:
+		if String((fr_sd as Dictionary).get("t", "")) == "move":
+			drift_moves_while_seated += 1
+	_assert(drift_moves_while_seated == 0, "[E2E-FIX] _tick_harbor_local_move_sync emits 0 move frames while seated/hopping to seat", drift_moves_while_seated)
+	k.harbor_shared_items.on_server_error({"t": "error", "code": "invalid_seat_zone", "zone": "outdoors", "seat_uid": "cafe:cf_stool2:0"})
+	_assert(not k._indoor_seated and k._harbor_active_seat_uid.is_empty() and not k.player_actor.is_seated_or_seating(), "[P2-8] invalid_seat_zone error stands Hero up indoors cleanly")
+
+	# [P1-3] External Agent start_activity(kind="cafe", order="takeout") persisted IsleSession request_id idempotency across restarts!
+	k.cafe.takeout_count_today = 0
+	var gw := k.resident_gateway
+	var bells_pre_idem: int = k.wallet.pocket_bells + k.wallet.abd_bells
+	var r_idem1: Dictionary = gw._dispatch_verb_with_ctx("clover", "start_activity", {
+		"kind": "cafe",
+		"order": "takeout",
+		"brew_id": "cafe_oat_latte",
+	}, "req-idem-cafe-1", 1)
+	_assert(bool(r_idem1.get("ok", false)), "[P1-3] initial agent start_activity(cafe, takeout) succeeds", r_idem1)
+	var bells_after_first: int = k.wallet.pocket_bells + k.wallet.abd_bells
+	_assert(bells_after_first == bells_pre_idem - 300, "[P1-3] first order charged exactly 300 G", [bells_pre_idem, bells_after_first])
+	# Simulate process restart: wipe in-memory gateway receipts while persisted IsleSession receipts remain!
+	gw._resident_receipts.clear()
+	var r_idem2: Dictionary = gw._dispatch_verb_with_ctx("clover", "start_activity", {
+		"kind": "cafe",
+		"order": "takeout",
+		"brew_id": "cafe_oat_latte",
+	}, "req-idem-cafe-1", 1)
+	_assert(bool(r_idem2.get("ok", false)) and bool(r_idem2.get("replayed", false)), "[P1-3] post-restart replay returns ok=true, replayed=true", r_idem2)
+	_assert((k.wallet.pocket_bells + k.wallet.abd_bells) == bells_after_first, "[P1-3] post-restart replay did NOT double-charge 300 G", [bells_after_first, k.wallet.pocket_bells + k.wallet.abd_bells])
+	var r_idem_conflict: Dictionary = gw._dispatch_verb_with_ctx("clover", "start_activity", {
+		"kind": "cafe",
+		"order": "takeout",
+		"brew_id": "cafe_cane_mocha",
+	}, "req-idem-cafe-1", 1)
+	_assert(not bool(r_idem_conflict.get("ok", true)) and String(r_idem_conflict.get("reason", "")) == "request_id_conflict", "[P1-3] same request_id with altered payload rejected with request_id_conflict", r_idem_conflict)
+
+	# [P3-9] cafe_order_takeout_op surfaces milestone toast notification & queues thumb_baker on milestone unlock!
+	k.cafe.patron_days = 2
+	k.cafe.high_water_coffee_day_key = 0
+	k.cafe.last_coffee_day_key = 0
+	k.cafe.takeout_count_today = 0
+	k.cafe.claimed_milestones.clear()
+	k.cafe.takeout_unlocked = false
+	var tk_ms := k.cafe_order_takeout_op("cafe_blend_tide")
+	var ms_arr: Array = tk_ms.get("milestones", []) as Array
+	_assert(bool(tk_ms.get("ok", false)) and not ms_arr.is_empty() and k.cafe.takeout_unlocked, "[P3-9] takeout triggers 3-day milestone reward", tk_ms)
+	if k.ui_root != null and k.ui_root.hud != null:
+		var toast_v: Variant = k.ui_root.hud.get("_toast_text")
+		var last_toast := str(toast_v) if toast_v != null else ""
+		_assert(last_toast.contains("里程碑"), "[P3-9] takeout milestone updates HUD toast", last_toast)
+
+	# [P1-2] Sub-case 4: Reverse door crossing (srv_zone="cafe" while local_zone="outdoors") pushes outdoors zone
+	k.exit_interior()
+	k.harbor_net.sent_frames_log.clear()
+	k._on_harbor_welcome({
+		"t": "welcome",
+		"room_id": "pub-1",
+		"resumed": true,
+		"self_state": {"zone": "cafe", "cx": 0.0, "cz": 4.0, "seat_uid": ""},
+		"peers": [],
+		"placed_furniture": [],
+		"ground_drops": [],
+	})
+	var pushed_mv_out := false
+	var pushed_st_out := false
+	for fr_wo in k.harbor_net.sent_frames_log:
+		var fwod := fr_wo as Dictionary
+		if String(fwod.get("t", "")) == "move" and String(fwod.get("zone", "")) == "outdoors":
+			pushed_mv_out = true
+		if String(fwod.get("t", "")) == "state" and String(fwod.get("zone", "")) == "outdoors":
+			pushed_st_out = true
+	_assert(pushed_mv_out and pushed_st_out, "[P1-2] welcome zone mismatch (srv=cafe, local=outdoors) pushes outdoors zone to server", k.harbor_net.sent_frames_log)
+
+	# [P3-10] Pre-action send_move in IsleHarborSharedItems explicitly sends zone="outdoors"
+	k.harbor_net.last_sent_zone = "cafe" # Force stale zone
+	k.harbor_net.last_sent_cx = 0.0
+	k.harbor_net.last_sent_cz = 0.0
+	k.harbor_net.sent_frames_log.clear()
+	var pre_mv_ok := k.harbor_net.send_move(50.0, 54.0, 50.0, 54.0, [], "outdoors")
+	_assert(pre_mv_ok and k.harbor_net.last_sent_zone == "outdoors" and String(k.harbor_net._self_profile_ctx.get("zone", "")) == "outdoors", "[P3-10] explicit outdoors send_move updates both last_sent_zone and _self_profile_ctx")

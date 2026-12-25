@@ -1170,6 +1170,7 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.allow_lock = bool(_ctx["pocket_allow_lock"])
 			var atm_p: Variant = _ctx.get("active_tile_map", _ctx.get("tile_map"))
 			m.on_harbor_mode = (atm_p != null and atm_p.has_method("is_harbor_bay") and bool(atm_p.call("is_harbor_bay")))
+			m.in_harbor_interior = bool(_ctx.get("in_harbor_interior", false))
 		"nook_phone":
 			if _ctx.has("clock"):
 				m.setup(_ctx.get("clock"), _ctx.get("nook_miles"), _ctx.get("onboarding"), _ctx.get("wallet"), _ctx.get("active_tile_map", _ctx.get("tile_map")))
@@ -1551,10 +1552,20 @@ func set_active_world_map(p_tile_map: Variant, is_tour: bool = false, tour_name:
 	var pm = _peek_modal("pocket_modal")
 	if pm != null:
 		pm.on_harbor_mode = (p_tile_map != null and p_tile_map.has_method("is_harbor_bay") and bool(p_tile_map.call("is_harbor_bay")))
+		pm.in_harbor_interior = bool(_ctx.get("in_harbor_interior", false)) and pm.on_harbor_mode
 	var cm = _peek_modal("camera_mode")
 	if cm != null:
 		cm.harbor_excursion = _ctx.get("harbor_excursion", null)
 		cm.kernel_ref = _ctx.get("kernel", null)
+
+
+func set_harbor_interior_active(active: bool) -> void:
+	_ctx["in_harbor_interior"] = active
+	var pm = _peek_modal("pocket_modal")
+	if pm != null:
+		pm.in_harbor_interior = active and pm.on_harbor_mode
+		if pm.is_open:
+			pm.queue_redraw()
 
 
 func close_all_modals(immediate: bool = false) -> void:

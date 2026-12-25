@@ -4082,6 +4082,123 @@
         "cafe_reward",
         "lucky"
       ]
+    },
+    "furn_cafe_barstool": {
+      "id": "furn_cafe_barstool",
+      "name": "吧台高脚凳",
+      "category": "furniture",
+      "place": "floor",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 0,
+      "buy_price": 0,
+      "icon": "chair",
+      "color": "#38645E",
+      "tags": [
+        "furniture",
+        "seat",
+        "unsellable"
+      ]
+    },
+    "furn_cafe_curved_counter": {
+      "id": "furn_cafe_curved_counter",
+      "name": "胡桃木吧台",
+      "category": "furniture",
+      "place": "floor",
+      "fp": [
+        9,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 0,
+      "buy_price": 0,
+      "icon": "coffee_cup",
+      "color": "#6E4834",
+      "tags": [
+        "furniture",
+        "table",
+        "unsellable"
+      ]
+    },
+    "furn_cafe_back_shelf": {
+      "id": "furn_cafe_back_shelf",
+      "name": "咖啡杯架墙柜",
+      "category": "furniture",
+      "place": "floor",
+      "fp": [
+        6,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 0,
+      "buy_price": 0,
+      "icon": "coffee_cup",
+      "color": "#4E3226",
+      "tags": [
+        "furniture",
+        "unsellable"
+      ]
+    },
+    "furn_cafe_siphon_rig": {
+      "id": "furn_cafe_siphon_rig",
+      "name": "双头虹吸壶组",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        1,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 0,
+      "buy_price": 0,
+      "icon": "coffee_cup",
+      "color": "#EAC465",
+      "tags": [
+        "furniture",
+        "unsellable"
+      ]
+    },
+    "furn_cafe_vintage_grinder": {
+      "id": "furn_cafe_vintage_grinder",
+      "name": "复古手摇磨豆机",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        1,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 0,
+      "buy_price": 0,
+      "icon": "coffee_cup",
+      "color": "#A64446",
+      "tags": [
+        "furniture",
+        "unsellable"
+      ]
+    },
+    "furn_cafe_pendant_trio": {
+      "id": "furn_cafe_pendant_trio",
+      "name": "咖啡馆三连吊灯",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        1,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 0,
+      "buy_price": 0,
+      "icon": "sun",
+      "color": "#FFCA68",
+      "tags": [
+        "furniture",
+        "light",
+        "unsellable"
+      ]
     }
   }
 }

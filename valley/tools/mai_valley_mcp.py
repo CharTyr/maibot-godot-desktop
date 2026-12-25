@@ -97,9 +97,9 @@ def tools_for(cid: str):
     verbs = _verbs_for(cid)
     opt_res = {"resident": RESIDENT_ENUM} if cid == "both" else {}
     hero_desc = (
-        "start_activity {kind: read/sit/rest/sleep/view/stroll/shop/decorate, uid?: 家具编号, room?: main前厅收银台/left家具厅/clothes服装间/right工具种子间/upstairs搭档二楼, action_id?: 替换活动或换房时传当前编号}。买完直接传当前 action_id 和 kind:decorate，角色会自己出店回家。"
+        "start_activity {kind: read/sit/rest/sleep/view/stroll/shop/decorate/cafe, uid?: 家具编号或any, room?: main前厅收银台/left家具厅/clothes服装间/right工具种子间/upstairs搭档二楼, order?: dine_in/takeout, brew_id?: cafe_blend_tide/cafe_oat_latte/cafe_citrus_brew/cafe_cane_mocha, cool_choice?: hot/cool, action_id?: 替换活动或换房时传当前编号}。在海港时 kind:cafe 进入潮音咖啡馆并可点单落座，kind:stroll 走出咖啡馆；买完直接传当前 action_id 和 kind:decorate，角色会自己出店回家。"
         "finish_activity 自然收尾，cancel_activity 立即停止，均需 {action_id}。"
-        "walk 用 {destination: shore/fishing_spot/manager/home/shop/partner_cabin/plaza/dock}、{pid} 或 {cx,cz}。"
+        "walk 用 {destination: shore/fishing_spot/manager/home/shop/partner_cabin/plaza/dock/harbor_cafe/harbor_port_arch/harbor_hill_pavilion/harbor_grand_lighthouse/outdoors}、{pid} 或 {cx,cz}。"
         "若 cabin_pending 为真，用 place_partner_cabin {prefer_plaza?:true, cx?, cz?} 安放搭档小屋。"
         "找不到鱼影时先到岸边。步行和 cast_line {cx,cz} 返回 action_id，用 wait_action 等结果。摘果、农务、拾取用 tend {pid}；取木和采矿先 walk {pid}，到达后 tend {pid,task}；生态缸照料与陶俑调音用 tend {target_kind:crop/flower/habitat/gyroid, op:water/feed/clean/tune, target_uid, pattern_idx?:0..3, pitch_semi?:-5/-3/0/2/4/7, muted?:bool}。"
         "共餐仪式用 share_meal {op:serve/eat/invite, room, slot_or_uid}（遵守餐桌占用锁、W0-5 先进先出新鲜度与搭档作息）。"

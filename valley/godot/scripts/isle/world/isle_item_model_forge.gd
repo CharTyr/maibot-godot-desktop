@@ -37,7 +37,43 @@ static func clear_cache() -> void:
 	SeasonalForgeScript.clear_cache()
 
 
+const CAFE_HANDHELD_CUP_IDS: PackedStringArray = [
+	"cafe_takeout_coffee",
+	"cafe_takeout_tide",
+	"cafe_takeout_oat",
+	"cafe_takeout_citrus",
+	"cafe_takeout_mocha",
+	"cafe_blend_tide",
+	"cafe_oat_latte",
+	"cafe_citrus_brew",
+	"cafe_cane_mocha",
+]
+
+
+static func is_cafe_cup_prop(prop_id: String) -> bool:
+	return CAFE_HANDHELD_CUP_IDS.has(prop_id.strip_edges())
+
+
+static func resolve_handheld_prop_id_for_slot(slot: Dictionary, db: IsleContentDBScript = null) -> String:
+	if slot.is_empty():
+		return ""
+	var iid := String(slot.get("id", "")).strip_edges()
+	if iid == "cafe_takeout_coffee":
+		var raw_meta: Variant = slot.get("meta", {})
+		var brew_id := String((raw_meta as Dictionary).get("brew_id", "")).strip_edges() if (raw_meta is Dictionary) else ""
+		match brew_id:
+			"cafe_oat_latte": return "cafe_takeout_oat"
+			"cafe_citrus_brew": return "cafe_takeout_citrus"
+			"cafe_cane_mocha": return "cafe_takeout_mocha"
+			_: return "cafe_takeout_tide"
+	return resolve_handheld_prop_id(iid, db)
+
+
 static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = null) -> String:
+	if item_id == "cafe_takeout_coffee":
+		return "cafe_takeout_tide"
+	if CAFE_HANDHELD_CUP_IDS.has(item_id):
+		return item_id
 	if db != null and db.has_item(item_id):
 		var pid := String(db.get_item(item_id).get("prop_id", "")).strip_edges()
 		if not pid.is_empty():
@@ -743,7 +779,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			_build_rug(root)
 		elif item_id.begins_with("dish_"):
 			_build_cooked_dish(root, item_id)
-		elif item_id.begins_with("cafe_") or item_id in ["furn_coffee_beans", "furn_bone_china_cup", "furn_siphon_brewer", "furn_cafe_curved_counter", "furn_cafe_siphon_rig", "furn_cafe_vintage_grinder", "furn_cafe_barstool", "furn_cafe_back_shelf"]:
+		elif item_id.begins_with("cafe_") or item_id in ["furn_coffee_beans", "furn_bone_china_cup", "furn_siphon_brewer", "furn_cafe_curved_counter", "furn_cafe_siphon_rig", "furn_cafe_vintage_grinder", "furn_cafe_barstool", "furn_cafe_back_shelf", "furn_cafe_pendant_trio"]:
 			_build_cafe_item_or_prop(root, item_id, catalog, spawn_lights)
 		else:
 			var col_s := String(idef.get("color", "#D4A876")) if not idef.is_empty() else "#D4A876"

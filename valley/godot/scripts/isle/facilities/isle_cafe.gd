@@ -153,9 +153,10 @@ func order_dine_in_coffee(
 	cur_dk: int,
 	hw_dk: int,
 	clock_rolled_back: bool = false,
-	nook_miles: Variant = null
+	nook_miles: Variant = null,
+	allow_harbor_venue: bool = false
 ) -> Dictionary:
-	if not is_open:
+	if not is_open and not allow_harbor_venue:
 		return {"ok": false, "reason": "cafe_closed"}
 	if wallet == null:
 		return {"ok": false, "reason": "missing_wallet"}
@@ -260,11 +261,15 @@ func order_takeout_coffee(
 	pockets: IslePocketsScript,
 	cur_dk: int,
 	hw_dk: int,
-	clock_rolled_back: bool = false
+	clock_rolled_back: bool = false,
+	allow_harbor_venue: bool = false,
+	diy: Variant = null,
+	mailbox: IsleMailboxScript = null,
+	nook_miles: Variant = null
 ) -> Dictionary:
-	if not is_open:
+	if not is_open and not allow_harbor_venue:
 		return {"ok": false, "reason": "cafe_closed"}
-	if not takeout_unlocked:
+	if not takeout_unlocked and not allow_harbor_venue:
 		return {"ok": false, "reason": "takeout_locked"}
 	if clock_rolled_back or cur_dk < hw_dk:
 		return {"ok": false, "reason": "clock_rolled_back"}
@@ -286,12 +291,26 @@ func order_takeout_coffee(
 		return ar
 	takeout_count_today += 1
 	total_cups_served += 1
+	var patron_incremented := false
+	var granted_milestones: Array[Dictionary] = []
+	if allow_harbor_venue and not clock_rolled_back and cur_dk >= hw_dk and cur_dk > high_water_coffee_day_key:
+		high_water_coffee_day_key = cur_dk
+		last_coffee_day_key = cur_dk
+		patron_days += 1
+		patron_incremented = true
+		granted_milestones = _check_and_grant_milestones(pockets, diy, mailbox, cur_dk, nook_miles)
+	var touched: Array = ar.get("touched_slots", []) as Array if (ar.get("touched_slots") is Array) else []
+	var slot_idx := int(touched[0]) if not touched.is_empty() else -1
 	return {
 		"ok": true,
 		"mode": "takeout",
 		"brew_id": use_brew,
 		"cost": TAKEOUT_PRICE,
+		"slot_idx": slot_idx,
 		"remaining_today": MAX_TAKEOUT_PER_DAY - takeout_count_today,
+		"patron_days": patron_days,
+		"patron_incremented": patron_incremented,
+		"milestones": granted_milestones,
 	}
 
 
@@ -358,9 +377,8 @@ func validate_state(tile_map: IsleTileMapScript = null) -> Array[String]:
 		errs.append("negative_cafe_counters")
 	if total_cups_served < patron_days:
 		errs.append("cafe_cups_below_patron_days")
-	if not is_open:
-		if patron_days > 0 or total_cups_served > 0 or takeout_unlocked or not claimed_milestones.is_empty() or opened_day_key >= 0 or high_water_coffee_day_key >= 0 or last_coffee_day_key >= 0 or takeout_day_key >= 0 or takeout_count_today > 0:
-			errs.append("closed_cafe_has_active_progress")
+	if not is_open and opened_day_key >= 0:
+		errs.append("closed_cafe_unexpected_opened_day")
 	if patron_days > 0:
 		if high_water_coffee_day_key < 0 or last_coffee_day_key < 0:
 			errs.append("patron_days_missing_coffee_day_keys")

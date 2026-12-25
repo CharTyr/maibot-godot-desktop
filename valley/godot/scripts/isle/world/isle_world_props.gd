@@ -5360,8 +5360,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				cush.position = Vector3(bench_sx, 0.65, -3.70)
 				pav_piv.add_child(cush)
 
-			# Solid 3D StaticBody3D blocking the entire northern covered half (cz=28..30, local z in [-4.85, -1.05])
-			_add_solid_box_collider(pav_piv, "PavilionBackdropSolid", Vector3(10.0, 3.6, 3.80), Vector3(0.0, 1.80, -2.95))
+			# Solid 3D StaticBody3D aligned 1:1 with the 5x3 (10m x 6m) harbor_hill_pavilion_backdrop nav block (cz=28..30, local z in [-6.95, -1.05])
+			_add_solid_box_collider(pav_piv, "PavilionBackdropSolid", Vector3(10.0, 3.6, 5.90), Vector3(0.0, 1.80, -4.00))
 			_merge_static_landmark_meshes(pav_piv, "HarborHillPavilionBackdropStatic", [pav_node])
 		return root
 

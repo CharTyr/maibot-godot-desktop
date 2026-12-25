@@ -286,6 +286,9 @@ func reindex() -> void:
 			surfaces.append(mi)
 	show_layers()
 	_recompute_local_aabb()
+	if _occlusion_enabled:
+		_ensure_occlusion_materials()
+		_sync_occlusion_xform(true)
 	_sync_surface_render_flags()
 
 

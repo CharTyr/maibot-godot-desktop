@@ -201,7 +201,7 @@ static func generate_harbor_map(db: Variant = null) -> Dictionary:
 			# South & East curved sandy beaches (wider warm golden sand along South & SE cove; rocky headland accents on far W/NE flanks)
 			var d_east := ex - cx
 			var d_south := sz - cz
-			var beach_w_east := 5 if (cz >= 54 and cz <= 63) else 6
+			var beach_w_east := 4 if (cz >= 25 and cz <= 36) else (5 if (cz >= 54 and cz <= 63) else 6)
 			var beach_w_south := 5 if absi(cx - PIER_ORIGIN.x) <= 8 else 6
 			if d_east <= beach_w_east or d_south <= beach_w_south:
 				var is_rock_flank := (cx < 14 and cz >= sz - 4) or (cz < 14 and cx >= ex - 5) or (cx >= ex - 2 and cz >= 54 and cz <= 61)
@@ -225,6 +225,11 @@ static func generate_harbor_map(db: Variant = null) -> Dictionary:
 				var d_ne_p := Vector2((float(cx) - 69.0) / 7.2, (float(cz) - 32.5) / 6.2).length()
 				if d_ne_p <= 1.06:
 					tm.set_height(cx, cz, 2)
+	# Guarantee the full NE Hill Pavilion L2 terrace pad (cx=67..72, cz=27..35) stays uniformly L2 after cliff smoothing
+	for cz in range(27, 36):
+		for cx in range(67, 73):
+			if tm.get_ground(cx, cz) == IsleTileMapScript.Ground.GRASS and tm.get_height(cx, cz) < 2:
+				tm.set_height(cx, cz, 2)
 
 	# Smooth all cliff tiers BEFORE carving waters so |dh| <= 1 holds everywhere!
 	_smooth_cliff_tiers(tm)

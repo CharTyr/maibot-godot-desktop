@@ -5,9 +5,9 @@ extends SceneTree
 ##      through the South Pier arch (cx in 55..57) and under the NE hill pavilion, + 3D meshes/lights.
 ##   2. Outdoor "潮音咖啡馆" Presence Awareness: 0 occupants hidden -> 1 & 3 simulated "cafe" peers
 ##      light warm window glow + display "屋内 1 人" / "屋内 3 人".
-##   3. Spacious 19.2m x 12.0m Harbor "潮音咖啡馆" Interior: 14 reachable fixed seats across 3 zones,
-##      3-wall interactive curtains & Harbor weather lighting, barista "焙豆", "cafe:<uid>:<slot>"
-##      co-sitting & seat_occupied rejection, indoor peer rendering & ray-pick, and P0-safe exit
+##   3. Spacious 26.0m x 20.0m Harbor "潮音咖啡馆" Interior: 28 reachable fixed seats across 4 areas,
+##      single-screen shop_framing, 3-wall interactive curtains & Harbor weather lighting, barista "焙豆",
+##      "cafe:<uid>:<slot>" co-sitting & seat_occupied rejection, indoor peer rendering & ray-pick, and P0-safe exit
 ##      without freeing any IsleHarborPeers ValleyResidentActor.
 ##   4. Strict indoor no-place / no-drop enforcement (IslePocketModal + IsleHarborSharedItems).
 ##   5. Local-wallet 200 G dine-in & Harbor Day-1 300 G takeout (with home cafe.is_open == false,
@@ -28,6 +28,8 @@ const IsleShopScript = preload("res://scripts/isle/facilities/isle_shop.gd")
 const IsleKernelScript = preload("res://scripts/isle/core/isle_kernel.gd")
 const ValleyPropForgeScript = preload("res://scripts/valley_prop_forge.gd")
 const ValleyCatalogScript = preload("res://scripts/valley_catalog.gd")
+const SeatingScript = preload("res://scripts/isle/world/isle_seating.gd")
+const VoxelBridgeScript = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 
 var _pass: int = 0
 var _fail: int = 0
@@ -150,6 +152,7 @@ func _run_all() -> void:
 			_section_5_coffee_econ_and_3d_cups(k, cat)
 			_section_6_external_agent_and_maibot(k)
 			await _section_7_review_fix_regressions(k)
+			await _section_8_rework_review_regressions(k, cat)
 		_free_kernel(k)
 
 	print("=== Phase 5 Summary: %d PASSED, %d FAILED ===" % [_pass, _fail])
@@ -217,6 +220,14 @@ func _section_1_map_and_landmarks(_cat: ValleyCatalog) -> void:
 	_assert(hm.placements.has("hb_ne_tea_bench") and hm.placements.has("hb_ne_tea_bench_e") and hm.placements.has("hb_ne_stool_w") and hm.placements.has("hb_ne_stool_e") and hm.placements.has("hb_ne_stone_table"), "south-facing NE pavilion benches (cz=31) & front stone stools/table (cz=33) present")
 	_assert(int((hm.placements["hb_ne_tea_bench"] as Dictionary).get("cz", -1)) == 31 and int((hm.placements["hb_ne_tea_bench"] as Dictionary).get("rot", -1)) == 0, "hb_ne_tea_bench sits on south eave row cz=31 facing South (rot=0)")
 	_assert(int((hm.placements["hb_ne_tea_bench_e"] as Dictionary).get("cz", -1)) == 31 and int((hm.placements["hb_ne_tea_bench_e"] as Dictionary).get("rot", -1)) == 0, "hb_ne_tea_bench_e sits on south eave row cz=31 facing South (rot=0)")
+	# [P1-1] Uniform L2 terrace elevation across entire NE Hill Pavilion terrace (cx=67..72, cz=28..34)
+	var pav_l2_bad: Array[String] = []
+	for pcz in range(28, 35):
+		for pcx in range(67, 73):
+			if hm.get_height(pcx, pcz) != 2:
+				pav_l2_bad.append("(%d,%d)=h%d" % [pcx, pcz, hm.get_height(pcx, pcz)])
+	_assert(pav_l2_bad.is_empty(), "[P1-1] NE pavilion terrace (cx=67..72, cz=28..34) uniformly L2 (h=2)", pav_l2_bad)
+	_assert(hm.placements.has("hb_ne_bush_2") and hm.get_ground(74, 30) == IsleTileMapScript.Ground.GRASS and hm.get_height(74, 30) >= 1, "[P1-1] hb_ne_bush_2 at (74,30) sits cleanly on valid grass")
 	# Open-air cafe patio south of awning (cz=54) with clear central doorway approach (cx=55..57)!
 	for pat_id in ["hb_cafe_patio_chair_wl", "hb_cafe_patio_table_w", "hb_cafe_patio_chair_wr", "hb_cafe_patio_chair_el", "hb_cafe_patio_table_e", "hb_cafe_patio_chair_er"]:
 		_assert(hm.placements.has(pat_id) and int((hm.placements[pat_id] as Dictionary).get("cz", -1)) == 54, "open-air cafe patio prop %s sits south of awning at cz=54" % pat_id)
@@ -888,3 +899,222 @@ func _section_7_review_fix_regressions(k: IsleKernel) -> void:
 	k.harbor_net.sent_frames_log.clear()
 	var pre_mv_ok := k.harbor_net.send_move(50.0, 54.0, 50.0, 54.0, [], "outdoors")
 	_assert(pre_mv_ok and k.harbor_net.last_sent_zone == "outdoors" and String(k.harbor_net._self_profile_ctx.get("zone", "")) == "outdoors", "[P3-10] explicit outdoors send_move updates both last_sent_zone and _self_profile_ctx")
+
+
+func _section_8_rework_review_regressions(k: IsleKernel, cat: ValleyCatalog) -> void:
+	print("[8/8] Regression tests for Harbor Phase 5 Rework review fixes (P1-1, P1-2, P2-1, P3-1)...")
+	var hm: IsleTileMap = k._active_outdoor_map()
+	var wp := k.world_props
+	var pitch_rad := deg_to_rad(28.5)
+	var cam_rd := Vector3(0.0, -sin(pitch_rad), -cos(pitch_rad)).normalized()
+
+	# =========================================================================
+	# [P1-1] NE Hill Pavilion L2 elevation for ALL furniture, seat anchors & -28.5 deg ray-click resolution
+	# =========================================================================
+	if k.is_in_harbor_cafe():
+		k.exit_interior()
+	k.harbor_peers.clear_all_peers()
+	k.teleport_player_to_cell(Vector2i(70, 34))
+	var pav_acre := IsleTileMapScript.cell_to_acre(70, 31)
+	wp.set_camera_view_acre(pav_acre, 1, true)
+	await process_frame
+
+	for pcz in range(28, 34):
+		for pcx in range(68, 73):
+			_assert(hm.get_height(pcx, pcz) == 2, "[P1-1] live harbor_map height(%d,%d) == 2" % [pcx, pcz], hm.get_height(pcx, pcz))
+
+	var pav_furn_ids: Array[String] = [
+		"hb_ne_tea_bench",
+		"hb_ne_tea_bench_e",
+		"hb_ne_stone_table",
+		"hb_ne_stool_w",
+		"hb_ne_stool_e",
+	]
+	for pfid in pav_furn_ids:
+		var pnode: Node3D = wp._prop_nodes.get(pfid, null) as Node3D
+		_assert(pnode != null and is_instance_valid(pnode), "[P1-1] spawned NE pavilion furniture node: %s" % pfid)
+		if pnode != null and is_instance_valid(pnode):
+			_assert(absf(pnode.global_position.y - IsleTileMapScript.LAYER_HEIGHT_M) < 0.05, "[P1-1] %s sits at L2 elevation y~=1.32m" % pfid, pnode.global_position.y)
+
+	var pav_seat_specs: Array[Array] = [
+		["hb_ne_tea_bench", Vector3(-0.6, 0.0, 0.0)],
+		["hb_ne_tea_bench", Vector3(0.6, 0.0, 0.0)],
+		["hb_ne_tea_bench_e", Vector3(-0.6, 0.0, 0.0)],
+		["hb_ne_tea_bench_e", Vector3(0.6, 0.0, 0.0)],
+		["hb_ne_stool_w", Vector3.ZERO],
+		["hb_ne_stool_e", Vector3.ZERO],
+	]
+	for ps in pav_seat_specs:
+		var spid := String(ps[0])
+		var hoff: Vector3 = ps[1] as Vector3
+		var pl := hm.placements.get(spid, {}) as Dictionary
+		var pnode_s: Node3D = wp._prop_nodes.get(spid, null) as Node3D
+		var base_c: Vector3 = pnode_s.global_position if (pnode_s != null and is_instance_valid(pnode_s)) else hm.cell_center_world(int(pl.get("cx", 70)), int(pl.get("cz", 31)))
+		var seat_d := SeatingScript.outdoor(k.db, cat, hm, pl, base_c + hoff)
+		var anc: Vector3 = seat_d.get("anchor_pos", Vector3.ZERO) as Vector3
+		_assert(anc.y > 1.7, "[P1-1] Seating.outdoor(%s) anchor_pos.y > 1.7m" % spid, anc)
+		var aim_p := anc + Vector3(0.0, 0.20, 0.0)
+		var ro := aim_p - cam_rd * 26.0
+		var hit_cell := IsleTileMapScript.world_to_cell(aim_p.x, aim_p.z)
+		var acts := k.resolve_world_actions({
+			"ok": true,
+			"pos": hm.cell_center_world(hit_cell.x, hit_cell.y),
+			"cell": hit_cell,
+			"ray_origin": ro,
+			"ray_dir": cam_rd,
+		}, false)
+		var got_sit := false
+		for a in acts:
+			if String(a.get("kind", "")) == "outdoor_sit" and String(a.get("pid", "")) == spid:
+				got_sit = true
+				break
+		_assert(got_sit, "[P1-1] -28.5 deg camera ray resolves outdoor_sit for %s" % spid, acts)
+
+	# =========================================================================
+	# [P3-1] PavilionBackdropSolid 3D collider aligned 1:1 with 5x3 (cz=28..30) nav block
+	# =========================================================================
+	var pav_node: Node3D = wp._prop_nodes.get("harbor_hill_pavilion", null) as Node3D
+	var backdrop_body: StaticBody3D = pav_node.find_child("PavilionBackdropSolid", true, false) as StaticBody3D if pav_node != null else null
+	_assert(backdrop_body != null and is_instance_valid(backdrop_body), "[P3-1] PavilionBackdropSolid exists")
+	if backdrop_body != null:
+		var cs: CollisionShape3D = backdrop_body.find_child("*", true, false) as CollisionShape3D
+		var bshape: BoxShape3D = cs.shape as BoxShape3D if cs != null else null
+		_assert(bshape != null, "[P3-1] PavilionBackdropSolid has BoxShape3D")
+		if bshape != null:
+			var cz_center := backdrop_body.position.z + cs.position.z
+			var z_min := cz_center - bshape.size.z * 0.5
+			var z_max := cz_center + bshape.size.z * 0.5
+			_assert(bshape.size.x >= 9.8 and bshape.size.x <= 10.2, "[P3-1] PavilionBackdropSolid X width covers cx=68..72 (10.0m)", bshape.size.x)
+			_assert(z_min >= -7.01 and z_min <= -6.85 and z_max >= -1.15 and z_max <= -0.99, "[P3-1] PavilionBackdropSolid Z span covers cz=28..30 [-7..-1] 1:1 without encroaching cz=27 or cz=31", [z_min, z_max])
+
+	# =========================================================================
+	# [P2-1] Immediate actor_aabb_max occlusion uniform update & seated pose sync on hydration & block toggle
+	# =========================================================================
+	k.teleport_player_to_cell(Vector2i(56, 60))
+	var plaza_acre := IsleTileMapScript.cell_to_acre(56, 60)
+	wp.set_camera_view_acre(plaza_acre, 1, true)
+	var p2_fp := "d1d2d3d4e5e6f7f8"
+	k.harbor_peers.add_or_update_peer({
+		"fp_id": p2_fp,
+		"name": "高帽旅人",
+		"home": "云台岛",
+		"zone": "outdoors",
+		"cx": 52.5,
+		"cz": 57.0,
+		"seat_uid": "hb:hb_plaza_bench_w:0",
+	})
+	k.harbor_peers.update_visibility_sleep()
+	var p2_act: ValleyResidentActor = (k.harbor_peers._peers[p2_fp] as Dictionary)["actor"] as ValleyResidentActor
+	_assert(p2_act != null and p2_act.voxel_rig != null and bool(p2_act.voxel_rig.get("_occlusion_enabled")), "[P2-1] seated awake outdoor peer has occlusion enabled")
+	_assert(p2_act.is_seated_or_seating(), "[P2-1] peer is seated before hydration")
+	p2_act._sync_voxel_rig(0.0, true)
+	var occ_max_before: Vector3 = p2_act.voxel_rig.solid_occ.get_shader_parameter("actor_aabb_max") as Vector3
+	var leg_rot_before: float = absf((p2_act.voxel_rig.joints["右腿"] as Node3D).rotation_degrees.x)
+	_assert(leg_rot_before > 45.0, "[P2-1] seated peer right leg flexed (>45 deg) before hydration", leg_rot_before)
+
+	# Hydrate with a tall hat (hat=7, ratio=5) and verify IMMEDIATE solid_occ actor_aabb_max & seated pose update (0 extra frames!)
+	var tall_rec := VoxelBridgeScript.default_maimai_recipe()
+	var tall_book := VoxelBridgeScript.book_from_recipe(tall_rec)
+	tall_book.settings["hat"] = 7
+	tall_book.settings["ratio"] = 5
+	var tall_dict: Dictionary = tall_book.to_voxel_dict(false)
+	var tall_hash := "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+	k.harbor_net._blob_cache[tall_hash] = tall_dict.duplicate(true)
+	k.harbor_peers.apply_peer_state({"fp_id": p2_fp, "appearance_hash": tall_hash})
+	k.harbor_peers.on_blob_ready(tall_hash, tall_dict)
+	var hyd_n := k.harbor_peers.step_hydration_budget(k.player_actor.current_anchor_pos)
+	_assert(hyd_n == 1, "[P2-1] step_hydration_budget hydrated tall-hat peer immediately", hyd_n)
+	var occ_max_after: Vector3 = p2_act.voxel_rig.solid_occ.get_shader_parameter("actor_aabb_max") as Vector3
+	var leg_rot_after: float = absf((p2_act.voxel_rig.joints["右腿"] as Node3D).rotation_degrees.x)
+	_assert(occ_max_after.y > occ_max_before.y + 0.15, "[P2-1] solid_occ actor_aabb_max.y increased immediately on tall-hat hydration", [occ_max_before, occ_max_after])
+	_assert(p2_act.is_seated_or_seating() and leg_rot_after > 45.0, "[P2-1] seated bone pose re-applied immediately after apply_book() hydration", leg_rot_after)
+
+	# Block toggle reverts to plain default book -> immediately updates solid_occ actor_aabb_max AND preserves seated pose!
+	k.harbor_peers.apply_block_state(p2_fp, true)
+	var occ_max_blocked: Vector3 = p2_act.voxel_rig.solid_occ.get_shader_parameter("actor_aabb_max") as Vector3
+	var leg_rot_blocked: float = absf((p2_act.voxel_rig.joints["右腿"] as Node3D).rotation_degrees.x)
+	_assert(occ_max_blocked.y < occ_max_after.y - 0.15, "[P2-1] solid_occ actor_aabb_max.y reverted immediately on block toggle", [occ_max_after, occ_max_blocked])
+	_assert(p2_act.is_seated_or_seating() and leg_rot_blocked > 45.0, "[P2-1] seated bone pose preserved immediately after block-revert apply_book()", leg_rot_blocked)
+	k.harbor_peers.remove_peer(p2_fp)
+
+	# =========================================================================
+	# [P1-2] 28/28 Harbor Cafe seats + barista_beidou / cf_counter pass -28.5 deg 1320x828 shop_framing ray-click resolution
+	# =========================================================================
+	k.harbor_peers.clear_all_peers()
+	var ent_cf := k.enter_cafe_shop()
+	_assert(bool(ent_cf.get("ok", false)) and k.is_in_harbor_cafe(), "[P1-2] entered Harbor cafe for 28/28 ray-click audit", ent_cf)
+	await process_frame
+	_assert(k.camera_rig != null and bool(k.camera_rig.shop_framing), "[P1-2] Harbor cafe uses single-screen shop_framing")
+
+	# Real 1320x828 shop_framing (pixel_scale_step=2 -> 41.25m x 25.875m ortho span) at -28.5 deg pitch, yaw=0
+	var half_w_1320 := (1320.0 / (2.0 * 16.0)) * 0.5
+	var half_h_828 := (828.0 / (2.0 * 16.0)) * 0.5
+	var cam_focus := Vector3(0.0, 1.52, 0.15)
+	var cam_up_proj := Vector3(0.0, cos(pitch_rad), -sin(pitch_rad)).normalized()
+
+	var total_seats := 0
+	var passed_seats := 0
+	var failed_seats: Array[String] = []
+	for it_v in k.interior_stage.get_room_items():
+		var it := it_v as Dictionary
+		var uid := String(it.get("uid", ""))
+		var iid := String(it.get("id", ""))
+		if not k.db.item_has_tag(iid, "seat"):
+			continue
+		var fent := k.interior_stage.get_furniture_entry(uid)
+		var seen_sl := {}
+		for sl_i in range(4):
+			var sd := k._indoor_seat(fent, fent.get("world_pos", Vector3.ZERO), sl_i)
+			if sd.is_empty():
+				continue
+			var actual_sl := int(sd.get("slot", 0))
+			if seen_sl.has(actual_sl):
+				continue
+			seen_sl[actual_sl] = true
+			total_seats += 1
+			var ap: Vector3 = sd["anchor_pos"] as Vector3
+			var aim := ap + Vector3(0.0, 0.45, 0.0)
+			# Verify inside real 1320x828 shop_framing ortho viewport
+			var rel_v := aim - cam_focus
+			var in_vp := absf(rel_v.x) <= half_w_1320 and absf(rel_v.dot(cam_up_proj)) <= half_h_828
+			var ro_s := aim - cam_rd * 32.0
+			var t_floor := -ro_s.y / cam_rd.y
+			var wp_floor := ro_s + cam_rd * t_floor
+			var s_acts := k.resolve_world_actions({
+				"ok": true,
+				"indoor": true,
+				"pos": wp_floor,
+				"ray_origin": ro_s,
+				"ray_dir": cam_rd,
+			}, false)
+			var ok_seat := false
+			for sa in s_acts:
+				if String(sa.get("kind", "")) == "indoor_furniture" and String(sa.get("sub", "")) == "sit" and String(sa.get("uid", "")) == uid:
+					ok_seat = true
+					break
+			if in_vp and ok_seat:
+				passed_seats += 1
+			else:
+				failed_seats.append("%s:%d(vp=%s,acts=%s)" % [uid, actual_sl, str(in_vp), str(s_acts)])
+	_assert(total_seats == 28, "[P1-2] enumerated all 28 Harbor cafe seat slots", total_seats)
+	_assert(passed_seats == 28, "[P1-2] 28/28 Harbor cafe seats resolve sit action under -28.5 deg 1320x828 camera ray", "%d/28 failed=%s" % [passed_seats, str(failed_seats)])
+
+	# Also verify barista_beidou & cf_counter resolve cafe_barista_order under the same -28.5 deg camera ray!
+	var b_act: ValleyResidentActor = k.interior_stage._indoor_npc_actors.get("barista_beidou", null) as ValleyResidentActor
+	_assert(b_act != null and is_instance_valid(b_act), "[P1-2] barista_beidou actor exists")
+	if b_act != null:
+		var b_aim := b_act.current_anchor_pos + Vector3(0.0, 1.15, 0.0)
+		var b_ro := b_aim - cam_rd * 32.0
+		var b_wp := b_ro + cam_rd * (-b_ro.y / cam_rd.y)
+		var b_acts := k.resolve_world_actions({"ok": true, "indoor": true, "pos": b_wp, "ray_origin": b_ro, "ray_dir": cam_rd}, false)
+		var b_ok := not b_acts.is_empty() and String(b_acts[0].get("kind", "")) == "cafe_barista_order"
+		_assert(b_ok, "[P1-2] -28.5 deg camera ray on barista_beidou resolves cafe_barista_order", b_acts)
+	var cnt_ent := k.interior_stage.get_furniture_entry("cf_counter")
+	var cnt_pos: Vector3 = cnt_ent.get("world_pos", Vector3.ZERO) as Vector3
+	var c_aim := cnt_pos + Vector3(0.0, 0.90, 0.0)
+	var c_ro := c_aim - cam_rd * 32.0
+	var c_wp := c_ro + cam_rd * (-c_ro.y / cam_rd.y)
+	var c_acts := k.resolve_world_actions({"ok": true, "indoor": true, "pos": c_wp, "ray_origin": c_ro, "ray_dir": cam_rd}, false)
+	var c_ok := not c_acts.is_empty() and String(c_acts[0].get("kind", "")) == "cafe_barista_order"
+	_assert(c_ok, "[P1-2] -28.5 deg camera ray on cf_counter resolves cafe_barista_order", c_acts)
+	k.exit_interior()

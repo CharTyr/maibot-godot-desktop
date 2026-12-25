@@ -6,7 +6,7 @@ headless Godot peer clients ("阿树"·松岚湖, "小风"·白鸥屿, "云朵"�
 non-headless Metal Forward+ Godot showcase client ("麦麦"·青草岛) in isolated HOME/XDG,
 choreographs all 4 Harbor Phase 5 shots (South Pier Port Arch walk-through, East Grand
 Lighthouse + NE L2 Hill Pavilion, North Plaza Cafe exterior occupancy plaque + warm window
-glow + outdoor 3D takeout cup, and spacious 19.2m x 12.0m Cafe multi-group interior with
+glow + outdoor 3D takeout cup, and spacious 26.0m x 20.0m (28-seat) Cafe multi-group interior with
 Barista "焙豆", 3-wall curtains/light shafts, indoor chat bubbles & 4 distinct 3D cups),
 audits 1320x828 dimensions + PURE_BLACK_PX == 0 + visual variance across EVERY frame,
 encodes H.264 yuv420p `.mp4`, exports keyframe PNGs, and guarantees zero orphan processes.

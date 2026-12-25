@@ -432,7 +432,11 @@ func _apply_plain_default_book(pd: Dictionary) -> void:
 		act.voxel_book = plain
 		if act.voxel_rig != null:
 			act.voxel_rig.apply_book(plain)
+		act._rig_dirty = true
+		act._rig_pose_synced_once = false
 		act.appearance_revision += 1
+		if act.is_seated_or_seating() or not bool(pd.get("sleeping", false)):
+			act._sync_voxel_rig(0.0, true)
 
 
 func sync_initial_peers(peers_list: Array) -> void:
@@ -1120,7 +1124,11 @@ func step_hydration_budget(cam_world_pos: Vector3) -> int:
 			act.voxel_book = book
 			if act.voxel_rig != null:
 				act.voxel_rig.apply_book(book)
+			act._rig_dirty = true
+			act._rig_pose_synced_once = false
 			act.appearance_revision += 1
+			if act.is_seated_or_seating() or not bool(pd.get("sleeping", false)):
+				act._sync_voxel_rig(0.0, true)
 		pd["hydrated_hash"] = ahash
 		pd["is_custom_hydrated"] = true
 		pd["paint_book_dict"] = blob_d.duplicate(true)

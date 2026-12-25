@@ -11,7 +11,7 @@ extends SceneTree
 ##      under the open 4-pillar `hip_pavilion` timber roof in the terraced flower garden.
 ##   3. North Plaza "潮音咖啡馆" Exterior Presence: warm amber glowing windows, readable
 ##      entrance occupancy plaque "屋内 3 人", and Hero holding a 3D takeout coffee cup outdoors.
-##   4. Spacious 19.2m x 12.0m "潮音咖啡馆" Multi-Group Interior: Barista "焙豆" behind the
+##   4. Spacious 26.0m x 20.0m (28-seat) "潮音咖啡馆" Multi-Group Interior: Barista "焙豆" behind the
 ##      walnut siphon bar, 3-wall curtains & afternoon window light shafts, and 4 hydrated 3D
 ##      voxel travelers co-sitting across barstools, west window bistro booths, and east hearth
 ##      sofa lounge with indoor chat bubbles & 4 distinct 3D coffee cups

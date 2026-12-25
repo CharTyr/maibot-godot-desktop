@@ -6,6 +6,7 @@ import {
   DEFAULT_HARBOR_SPAWN,
   EARSHOT_RADIUS_SQ,
   MAX_DROP_INTERACT_DIST_TILES,
+  STAGE_SEAT_UID_RE,
   checkDropTileAllowed,
   checkFurniturePlacementBounds,
   getFootprintTiles,
@@ -24,11 +25,11 @@ import {
   DEFAULT_LOBBY_ACTIVE_THROTTLE_MS,
   DEFAULT_LOBBY_HEARTBEAT_MS,
   DEFAULT_MAX_CONNS_PER_IP,
+  DEFAULT_PHOTO_CUE_COOLDOWN_MS,
   type DropItemPayload,
   type Env,
   FP_ID_RE,
   type GroundDrop,
-  HARBOR_HARD_CAP,
   HARBOR_UTC_OFFSET_SEC,
   HARBOR_WEATHER_SEED,
   type HarborZone,
@@ -36,8 +37,11 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_DROPS_PER_PLAYER,
   MAX_FURN_PER_PLAYER,
+  MAX_HARBOR_HARD_CAP,
   MAX_ITEM_JSON_BYTES,
   MAX_SAY_LENGTH,
+  MIN_HARBOR_HARD_CAP,
+  PHOTO_COUNTDOWN_LEAD_MS,
   PING_REQUEST_FRAME,
   PONG_RESPONSE_FRAME,
   type ParsedRoomMeta,
@@ -46,10 +50,12 @@ import {
   SHA256_HEX_RE,
   type WsAttachment,
   attachmentToPeerWire,
+  defaultSoftCapForHardCap,
   extractClientIp,
   jsonResponse,
   normalizeHarborZone,
   parseRoomId,
+  resolveHarborCaps,
   safeDecodeURIComponent,
 } from "./protocol";
 
@@ -80,6 +86,7 @@ const MAX_HELLO_BUCKET_ENTRIES = 4096;
 const ROOM_FULL_REPORT_THROTTLE_MS = 10_000;
 
 const FISH_PHASES = new Set(["cast", "hook", "catch", "cancel"]);
+const PHOTO_CUE_ID_RE = /^[A-Za-z0-9_.:-]{1,32}$/;
 
 interface TokenBucket {
   tokens: number;
@@ -140,6 +147,9 @@ export interface RoomDOOptions {
   helloIpBucketCapacity?: number;
   helloFpBucketCapacity?: number;
   maxUsedNonces?: number;
+  hardCap?: number;
+  softCap?: number;
+  photoCueCooldownMs?: number;
 }
 
 function roundCoord(v: number): number {
@@ -394,9 +404,13 @@ export class RoomDO implements DurableObject {
   private readonly helloIpBucketCapacityOverride?: number;
   private readonly helloFpBucketCapacity: number;
   private readonly maxUsedNonces: number;
+  private readonly hardCap: number;
+  private readonly softCap: number;
+  private readonly photoCueCooldownMs: number;
 
   // Pure in-memory state (zero SQLite write cost, rebuilt cleanly after hibernation)
   private cachedRoomMeta: ParsedRoomMeta | null = null;
+  private lastPhotoCueMs: number | null = null;
   private readonly sayBuckets = new Map<string, TokenBucket>();
   private readonly actionBuckets = new Map<string, TokenBucket>();
   private readonly worldBuckets = new Map<string, TokenBucket>();
@@ -437,6 +451,29 @@ export class RoomDO implements DurableObject {
     this.helloFpBucketCapacity =
       options?.helloFpBucketCapacity ?? DEFAULT_HELLO_FP_BUCKET_CAPACITY;
     this.maxUsedNonces = options?.maxUsedNonces ?? DEFAULT_MAX_USED_NONCES;
+
+    const resolvedCaps = resolveHarborCaps(env);
+    const hardOverride =
+      typeof options?.hardCap === "number" && Number.isFinite(options.hardCap)
+        ? Math.max(MIN_HARBOR_HARD_CAP, Math.min(MAX_HARBOR_HARD_CAP, Math.trunc(options.hardCap)))
+        : undefined;
+    this.hardCap = hardOverride ?? resolvedCaps.hardCap;
+    const softOverride =
+      typeof options?.softCap === "number" && Number.isFinite(options.softCap)
+        ? Math.max(1, Math.min(this.hardCap, Math.trunc(options.softCap)))
+        : undefined;
+    if (softOverride !== undefined) {
+      this.softCap = softOverride;
+    } else if (hardOverride !== undefined) {
+      this.softCap = defaultSoftCapForHardCap(this.hardCap);
+    } else {
+      this.softCap = Math.max(1, Math.min(this.hardCap, resolvedCaps.softCap));
+    }
+
+    this.photoCueCooldownMs =
+      typeof options?.photoCueCooldownMs === "number" && Number.isFinite(options.photoCueCooldownMs)
+        ? Math.max(0, Math.trunc(options.photoCueCooldownMs))
+        : DEFAULT_PHOTO_CUE_COOLDOWN_MS;
 
     this.initSchema();
 
@@ -993,7 +1030,7 @@ export class RoomDO implements DurableObject {
     }
 
     // Hard anti-flood guard on unauthenticated raw socket count
-    if (allSockets.length >= HARBOR_HARD_CAP + 8) {
+    if (allSockets.length >= this.hardCap + 8) {
       return jsonResponse({ ok: false, error: "room_busy" }, 503);
     }
 
@@ -1128,6 +1165,9 @@ export class RoomDO implements DurableObject {
         return;
       case "item_claim":
         this.handleItemClaim(ws, att, msg);
+        return;
+      case "photo_cue":
+        this.handlePhotoCue(ws, att, msg);
         return;
       case "bye":
         await this.handleBye(ws, att);
@@ -1280,7 +1320,7 @@ export class RoomDO implements DurableObject {
       let graceRow: GraceSessionRow | null = graceRows[0] ?? null;
 
       // P1-3: If grace already expired before alarm() ran, purge FIRST so player falls through
-      // to fresh-join branch and strictly obeys HARBOR_HARD_CAP = 24!
+      // to fresh-join branch and strictly obeys the room's runtime hardCap!
       if (graceRow && Number(graceRow.grace_until_ms) <= now) {
         this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id = ?", fpId);
         const purged = this.purgeOwnerAssets(fpId);
@@ -1363,9 +1403,9 @@ export class RoomDO implements DurableObject {
         um = replacedAtt.um;
         tlId = replacedAtt.tl_id;
       } else {
-        // Fresh join: strictly enforce 24-player hard cap (connected + valid grace sessions)
+        // Fresh join: strictly enforce runtime hardCap (connected + valid grace sessions)
         const { count } = this.computeRoomCounts(now);
-        if (count >= HARBOR_HARD_CAP) {
+        if (count >= this.hardCap) {
           // Refresh LobbyDO so a previously expired full shard never becomes a match black hole
           this.maybeScheduleThrottledLobbyReport(
             now,
@@ -1374,8 +1414,8 @@ export class RoomDO implements DurableObject {
           await this.rejectAndCloseUnauth(ws, 4008, "room_full", {
             t: "error",
             code: "room_full",
-            cap: HARBOR_HARD_CAP,
-            message: "Room is at maximum capacity (24)",
+            cap: this.hardCap,
+            message: `Room is at maximum capacity (${this.hardCap})`,
           });
           return;
         }
@@ -1519,6 +1559,8 @@ export class RoomDO implements DurableObject {
         room_id: meta.room_id,
         display_label: meta.display_label,
         is_private: meta.is_private,
+        cap: this.hardCap,
+        soft_cap: this.softCap,
         server_utc_ms: now,
         utc_offset_sec: HARBOR_UTC_OFFSET_SEC,
         weather_seed: HARBOR_WEATHER_SEED,
@@ -2420,6 +2462,67 @@ export class RoomDO implements DurableObject {
       granted_item: grantedItem,
     });
     this.maybeScheduleThrottledLobbyReport(now);
+  }
+
+  /**
+   * Phase 6 synchronized "3-2-1" group photo shutter cue.
+   * Pure in-memory validation & cooldown (strictly zero SQLite reads or writes).
+   */
+  private handlePhotoCue(ws: WebSocket, att: WsAttachment, msg: Record<string, unknown>): void {
+    const curZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+    if (curZone !== "outdoors" || !STAGE_SEAT_UID_RE.test(att.st)) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "not_on_photo_stage",
+        message: "Stand on the photo stage to start a group photo countdown",
+      });
+      return;
+    }
+
+    const now = this.nowFn();
+    if (
+      this.lastPhotoCueMs !== null &&
+      now - this.lastPhotoCueMs < this.photoCueCooldownMs
+    ) {
+      const elapsed = Math.max(0, now - this.lastPhotoCueMs);
+      this.sendJson(ws, {
+        t: "error",
+        code: "photo_cue_cooldown",
+        retry_after_ms: Math.max(1, this.photoCueCooldownMs - elapsed),
+        message: "Photo countdown is on cooldown",
+      });
+      return;
+    }
+
+    this.lastPhotoCueMs = now;
+    att.act_ms = now;
+    serializeAttachmentChecked(ws, att);
+
+    const rawCueId = sanitizeIdToken(msg.cue_id, 32);
+    const cueId =
+      rawCueId.length > 0 && PHOTO_CUE_ID_RE.test(rawCueId)
+        ? rawCueId
+        : `cue_${now.toString(36)}`;
+
+    const countdownFrame = JSON.stringify({
+      t: "photo_countdown",
+      cue_id: cueId,
+      from_fp: att.fp,
+      from_name: att.nm,
+      server_utc_ms: now,
+      capture_utc_ms: now + PHOTO_COUNTDOWN_LEAD_MS,
+    });
+
+    for (const { ws: peerWs, att: peerAtt } of this.getAuthenticatedSockets()) {
+      if ((normalizeHarborZone(peerAtt.zn) ?? "outdoors") !== "outdoors") {
+        continue;
+      }
+      try {
+        peerWs.send(countdownFrame);
+      } catch {
+        // Ignore broken sockets
+      }
+    }
   }
 
   private async handleBye(ws: WebSocket, att: WsAttachment): Promise<void> {

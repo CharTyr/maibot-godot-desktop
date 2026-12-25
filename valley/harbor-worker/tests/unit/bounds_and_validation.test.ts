@@ -12,6 +12,7 @@ import {
   EARSHOT_RADIUS_SQ,
   EARSHOT_RADIUS_TILES,
   HARBOR_NO_PLACE_ZONES,
+  STAGE_SEAT_UID_RE,
   checkDropTileAllowed,
   checkFurniturePlacementBounds,
   findBlockingNoPlaceZone,
@@ -20,9 +21,14 @@ import {
   isValidSeatForZone,
   isValidZonePos,
 } from "../../src/harbor_map_bounds";
-import { normalizeHarborZone } from "../../src/protocol";
+import {
+  DEFAULT_HARBOR_AUTO_SOFT_CAP,
+  DEFAULT_HARBOR_HARD_CAP,
+  normalizeHarborZone,
+  resolveHarborCaps,
+} from "../../src/protocol";
 
-describe("Phase 5 Harbor zones, dual coordinate bounds, seat validation & 15 no-place rectangles", () => {
+describe("Phase 5 & 6 Harbor zones, caps, dual bounds, 48 stage seats & 16 no-place rectangles", () => {
   it("normalizes canonical HarborZone values strictly", () => {
     expect(normalizeHarborZone("outdoors")).toBe("outdoors");
     expect(normalizeHarborZone("cafe")).toBe("cafe");
@@ -110,11 +116,108 @@ describe("Phase 5 Harbor zones, dual coordinate bounds, seat validation & 15 no-
     expect(isValidSeatForZone("outdoors", "a".repeat(49))).toBe(false);
   });
 
-  it("keeps all 11 existing no-place zones and appends all 4 Phase 5 architectural footprints", () => {
-    expect(HARBOR_NO_PLACE_ZONES).toHaveLength(15);
+  it("validates all 48 Phase 6 photo stage seats (stage:<w|e>:<0..2>:<0..7>) and rejects invalid or indoor stage seats", () => {
+    let validCount = 0;
+    for (const wing of ["w", "e"]) {
+      for (let tier = 0; tier <= 2; tier++) {
+        for (let slot = 0; slot <= 7; slot++) {
+          const seatUid = `stage:${wing}:${tier}:${slot}`;
+          expect(STAGE_SEAT_UID_RE.test(seatUid), seatUid).toBe(true);
+          expect(isValidSeatForZone("outdoors", seatUid), `outdoors ${seatUid}`).toBe(true);
+          expect(isValidSeatForZone("cafe", seatUid), `cafe rejects ${seatUid}`).toBe(false);
+          validCount += 1;
+        }
+      }
+    }
+    expect(validCount).toBe(48);
 
-    const last4 = HARBOR_NO_PLACE_ZONES.slice(-4);
-    expect(last4).toEqual([
+    for (const invalidStageSeat of [
+      "stage:",
+      "stage:w",
+      "stage:w:0",
+      "stage:w:3:0",
+      "stage:e:0:8",
+      "stage:n:0:0",
+      "stage:s:1:2",
+      "stage:W:0:0",
+      "stage:E:2:7",
+      "stage:w:-1:0",
+      "stage:w:0:-1",
+      "stage:w:00:0",
+      "stage:w:0:0:extra",
+      "stage:w:0:0 ",
+    ]) {
+      expect(STAGE_SEAT_UID_RE.test(invalidStageSeat), invalidStageSeat).toBe(false);
+      expect(isValidSeatForZone("outdoors", invalidStageSeat), `outdoors rejects ${invalidStageSeat}`).toBe(false);
+      expect(isValidSeatForZone("cafe", invalidStageSeat), `cafe rejects ${invalidStageSeat}`).toBe(false);
+    }
+  });
+
+  it("resolves HARBOR_HARD_CAP and HARBOR_AUTO_SOFT_CAP with clamping, auto-scaling, and safe fallbacks", () => {
+    // Defaults
+    expect(resolveHarborCaps()).toEqual({
+      hardCap: DEFAULT_HARBOR_HARD_CAP,
+      softCap: DEFAULT_HARBOR_AUTO_SOFT_CAP,
+    });
+    expect(resolveHarborCaps({})).toEqual({ hardCap: 24, softCap: 18 });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "24", HARBOR_AUTO_SOFT_CAP: "18" })).toEqual({
+      hardCap: 24,
+      softCap: 18,
+    });
+
+    // Small & large custom hard caps auto-scale softCap when omitted
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "4" })).toEqual({ hardCap: 4, softCap: 3 });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "60" })).toEqual({ hardCap: 60, softCap: 45 });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "2" })).toEqual({ hardCap: 2, softCap: 2 });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "99" })).toEqual({ hardCap: 99, softCap: 74 });
+
+    // Explicit softCap honored and clamped to 1..hardCap
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "60", HARBOR_AUTO_SOFT_CAP: "50" })).toEqual({
+      hardCap: 60,
+      softCap: 50,
+    });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "4", HARBOR_AUTO_SOFT_CAP: "18" })).toEqual({
+      hardCap: 4,
+      softCap: 4,
+    });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "4", HARBOR_AUTO_SOFT_CAP: "0" })).toEqual({
+      hardCap: 4,
+      softCap: 1,
+    });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "4", HARBOR_AUTO_SOFT_CAP: "-10" })).toEqual({
+      hardCap: 4,
+      softCap: 1,
+    });
+    expect(resolveHarborCaps({ HARBOR_AUTO_SOFT_CAP: "30" })).toEqual({ hardCap: 24, softCap: 24 });
+
+    // Out-of-range clamping (2..99)
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "1" })).toEqual({ hardCap: 2, softCap: 2 });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "0" })).toEqual({ hardCap: 2, softCap: 2 });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "-5" })).toEqual({ hardCap: 2, softCap: 2 });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "100" })).toEqual({ hardCap: 99, softCap: 74 });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "9999" })).toEqual({ hardCap: 99, softCap: 74 });
+
+    // Invalid / non-integer values fall back cleanly
+    for (const bad of ["", "   ", "abc", "NaN", "Infinity", "12.5", "24px"]) {
+      expect(resolveHarborCaps({ HARBOR_HARD_CAP: bad })).toEqual({ hardCap: 24, softCap: 18 });
+      expect(resolveHarborCaps({ HARBOR_HARD_CAP: "40", HARBOR_AUTO_SOFT_CAP: bad })).toEqual({
+        hardCap: 40,
+        softCap: 30,
+      });
+    }
+
+    // Whitespace around valid integers is trimmed
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: " 48 ", HARBOR_AUTO_SOFT_CAP: " 36 " })).toEqual({
+      hardCap: 48,
+      softCap: 36,
+    });
+  });
+
+  it("keeps all 11 existing no-place zones, 4 Phase 5 architectural footprints, and appends the 16th harbor_photo_stage zone", () => {
+    expect(HARBOR_NO_PLACE_ZONES).toHaveLength(16);
+
+    const last5 = HARBOR_NO_PLACE_ZONES.slice(-5);
+    expect(last5).toEqual([
       {
         name: "harbor_cafe_plaza",
         min_x: 51,
@@ -147,33 +250,50 @@ describe("Phase 5 Harbor zones, dual coordinate bounds, seat validation & 15 no-
         max_z: 58,
         reason: "building",
       },
+      {
+        name: "harbor_photo_stage",
+        min_x: 50,
+        max_x: 62,
+        min_z: 55,
+        max_z: 58,
+        reason: "photo_stage",
+      },
     ]);
 
-    // Corners & interior of all 4 Phase 5 architectural rectangles block both furn_place and item_drop
-    const phase5BlockedSamples: Array<[number, number, string]> = [
+    // Corners & interior of all 4 Phase 5 architectural rectangles + 16th harbor_photo_stage block both furn_place and item_drop
+    const phase5And6BlockedSamples: Array<[number, number, string, string]> = [
       // harbor_cafe_plaza (51..61, 48..55)
-      [51, 48, "harbor_cafe_plaza"],
-      [56, 52, "harbor_cafe_plaza"],
-      [61, 55, "harbor_cafe_plaza"],
+      [51, 48, "harbor_cafe_plaza", "building"],
+      [56, 52, "harbor_cafe_plaza", "building"],
+      [61, 55, "harbor_cafe_plaza", "building"],
       // harbor_port_arch wings outside arrival_promenade (51..52 and 60..61, 67..71)
-      [51, 67, "harbor_port_arch"],
-      [52, 69, "harbor_port_arch"],
-      [60, 70, "harbor_port_arch"],
-      [61, 71, "harbor_port_arch"],
+      [51, 67, "harbor_port_arch", "building"],
+      [52, 69, "harbor_port_arch", "building"],
+      [60, 70, "harbor_port_arch", "building"],
+      [61, 71, "harbor_port_arch", "building"],
       // harbor_hill_pavilion (68..73, 28..33)
-      [68, 28, "harbor_hill_pavilion"],
-      [70, 30, "harbor_hill_pavilion"],
-      [73, 33, "harbor_hill_pavilion"],
+      [68, 28, "harbor_hill_pavilion", "building"],
+      [70, 30, "harbor_hill_pavilion", "building"],
+      [73, 33, "harbor_hill_pavilion", "building"],
       // harbor_grand_lighthouse (75..78, 55..58)
-      [75, 55, "harbor_grand_lighthouse"],
-      [77, 56, "harbor_grand_lighthouse"],
-      [78, 58, "harbor_grand_lighthouse"],
+      [75, 55, "harbor_grand_lighthouse", "building"],
+      [77, 56, "harbor_grand_lighthouse", "building"],
+      [78, 58, "harbor_grand_lighthouse", "building"],
+      // harbor_photo_stage (50..62, 55..58) west & east wings outside cafe_plaza / plaza_ns_artery
+      [50, 55, "harbor_photo_stage", "photo_stage"],
+      [50, 58, "harbor_photo_stage", "photo_stage"],
+      [52, 56, "harbor_photo_stage", "photo_stage"],
+      [53, 57, "harbor_photo_stage", "photo_stage"],
+      [59, 56, "harbor_photo_stage", "photo_stage"],
+      [61, 57, "harbor_photo_stage", "photo_stage"],
+      [62, 55, "harbor_photo_stage", "photo_stage"],
+      [62, 58, "harbor_photo_stage", "photo_stage"],
     ];
 
-    for (const [gx, gz, expectedName] of phase5BlockedSamples) {
+    for (const [gx, gz, expectedName, expectedReason] of phase5And6BlockedSamples) {
       const zone = findBlockingNoPlaceZone(gx, gz);
       expect(zone?.name, `blocking zone at (${gx},${gz})`).toBe(expectedName);
-      expect(zone?.reason).toBe("building");
+      expect(zone?.reason).toBe(expectedReason);
 
       const furnRes = checkFurniturePlacementBounds(gx, gz, 1, 1, 0);
       expect(furnRes.ok, `furn blocked at (${gx},${gz})`).toBe(false);
@@ -192,19 +312,29 @@ describe("Phase 5 Harbor zones, dual coordinate bounds, seat validation & 15 no-
 
     // Center of arrival_promenade (56, 69) still matches arrival_promenade first (existing order preserved)
     expect(findBlockingNoPlaceZone(56, 69)?.name).toBe("arrival_promenade");
+    // Center aisle of stage (56, 56) still blocked (matched by earlier plaza_ns_artery)
+    expect(findBlockingNoPlaceZone(56, 56)?.name).toBe("plaza_ns_artery");
 
-    // Multi-tile footprint touching harbor_hill_pavilion edge is blocked
+    // Multi-tile footprint touching harbor_hill_pavilion or harbor_photo_stage edge is blocked
     const overlapCheck = checkFurniturePlacementBounds(67, 28, 2, 1, 0);
     expect(overlapCheck).toEqual({
       ok: false,
       code: "no_place_zone",
       zone: "harbor_hill_pavilion",
     });
+    const stageOverlapCheck = checkFurniturePlacementBounds(49, 58, 2, 1, 0);
+    expect(stageOverlapCheck).toEqual({
+      ok: false,
+      code: "no_place_zone",
+      zone: "harbor_photo_stage",
+    });
 
-    // Adjacent open meadow/plaza-side tiles right outside each of the 4 new buildings remain allowed
+    // Adjacent open meadow/plaza-side tiles right outside each of the Phase 5 buildings & Phase 6 stage remain allowed
     const adjacentAllowed: Array<[number, number]> = [
-      [50, 54], // west of harbor_cafe_plaza (east of arterial_nw_bridge)
-      [62, 54], // east of harbor_cafe_plaza (west of arterial_ne_bridge)
+      [50, 54], // north of harbor_photo_stage west edge / west of harbor_cafe_plaza
+      [62, 54], // north of harbor_photo_stage east edge / east of harbor_cafe_plaza
+      [49, 58], // west of harbor_photo_stage (south of arterial_nw_bridge, north of arterial_west)
+      [63, 58], // east of harbor_photo_stage (south of arterial_ne_bridge, north of arterial_east)
       [50, 69], // west of harbor_port_arch
       [62, 69], // east of harbor_port_arch
       [67, 30], // west of harbor_hill_pavilion

@@ -876,6 +876,7 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
         count: 1,
         active_count: 0,
         cap: 24,
+        soft_cap: 18,
       },
     ]);
     expect(h.roomState.alarmAtMs).not.toBeNull();
@@ -1881,5 +1882,336 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
     expect(carol.client.drainJson()[0]).toMatchObject({ t: "chat", zone: "outdoors" });
     expect(alice2.client.drainJson()).toEqual([]);
     expect(bob.client.drainJson()).toEqual([]);
+  });
+
+  it("Phase 6: enforces runtime HARBOR_HARD_CAP / HARBOR_AUTO_SOFT_CAP (small cap=4, dynamic error, flood guard, welcome caps & large cap=60 >24 peers)", async () => {
+    // 1. Small cap via env (HARBOR_HARD_CAP=4, auto-scaled softCap=3)
+    const hSmall = createRoomHarness({
+      envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1", HARBOR_HARD_CAP: "4" },
+    });
+    const smallIds = await Promise.all(Array.from({ length: 5 }, () => generateTestIdentity()));
+    const connectedSmall: ConnectedPeer[] = [];
+    for (let i = 0; i < 4; i++) {
+      const p = await hSmall.connectPeer(smallIds[i]!, { name: `跨年旅人${i}` });
+      expect(p.welcome.cap).toBe(4);
+      expect(p.welcome.soft_cap).toBe(3);
+      connectedSmall.push(p);
+    }
+
+    // 5th fresh join rejected with dynamic cap & message ("Room is at maximum capacity (4)")
+    const fifthOpen = await hSmall.openSocket("127.0.0.1");
+    expect(fifthOpen.status).toBe(200);
+    await hSmall.sendFrom(
+      fifthOpen.server!,
+      await buildHelloMessage(smallIds[4]!, hSmall.roomId, { ts_ms: hSmall.getNow() }),
+    );
+    expect(fifthOpen.client!.drainJson()[0]).toEqual({
+      t: "error",
+      code: "room_full",
+      cap: 4,
+      message: "Room is at maximum capacity (4)",
+    });
+    expect(fifthOpen.client!.closed).toBe(true);
+    expect(fifthOpen.client!.closeCode).toBe(4008);
+
+    // Raw socket flood guard scales dynamically to hardCap + 8 = 12 (4 connected + 8 unauth ok, 13th -> 503 room_busy)
+    for (let i = 0; i < 8; i++) {
+      expect((await hSmall.openSocket("127.0.0.1")).status).toBe(200);
+    }
+    const floodBlocked = await hSmall.openSocket("127.0.0.1");
+    expect(floodBlocked.status).toBe(503);
+    expect(((await floodBlocked.res.json()) as Record<string, unknown>).error).toBe("room_busy");
+    expect(connectedSmall).toHaveLength(4);
+
+    // 2. Large cap via env (HARBOR_HARD_CAP=60, auto-scaled softCap=45): admits >24 (26) concurrent peers cleanly!
+    const hLarge = createRoomHarness({
+      envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1", HARBOR_HARD_CAP: "60" },
+      roomOptions: {
+        // Fast deterministic verifier so connecting 26 peers runs in milliseconds
+        verifyAuthFn: async (input) => ({ ok: true, fp_id: String(input.fp_id) }),
+      },
+    });
+    for (let i = 0; i < 26; i++) {
+      const fp = `hb_${i.toString(16).padStart(16, "0")}`;
+      const sock = await hLarge.openSocket("127.0.0.1");
+      expect(sock.status).toBe(200);
+      await hLarge.sendFrom(sock.server!, {
+        t: "hello",
+        fp_id: fp,
+        pub_spki_b64: "mock",
+        room_code: hLarge.roomId,
+        ts_ms: hLarge.getNow(),
+        nonce: `large_cap_nonce_${i.toString().padStart(4, "0")}`,
+        sig_b64: "mock",
+        name: `庆典旅人${i}`,
+      });
+      await hLarge.roomState.flushWaitUntil();
+      const welcome = sock.client!.drainJson().find((m) => m.t === "welcome");
+      expect(welcome).toBeDefined();
+      expect(welcome?.cap).toBe(60);
+      expect(welcome?.soft_cap).toBe(45);
+    }
+
+    const chLarge = (await (
+      await hLarge.lobby.fetch(new Request("https://lobby.internal/channels"))
+    ).json()) as { ok: boolean; cap: number; soft_cap: number; channels: Array<Record<string, unknown>> };
+    expect(chLarge).toEqual({
+      ok: true,
+      cap: 60,
+      soft_cap: 45,
+      channels: [
+        {
+          channel_id: 1,
+          room_id: "pub-1",
+          display_label: "公共 1 线",
+          count: 26,
+          active_count: 26,
+          cap: 60,
+          soft_cap: 45,
+        },
+      ],
+    });
+  });
+
+  it("Phase 6: enforces 16th no-place zone harbor_photo_stage, 48 stage seats (mutual exclusion, move/zone clear & 50s grace), and zero-SQLite photo_cue -> photo_countdown broadcast with 8s cooldown", async () => {
+    const h = createRoomHarness({ envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1" } });
+    const [idA, idB, idC, idD] = await Promise.all([
+      generateTestIdentity(),
+      generateTestIdentity(),
+      generateTestIdentity(),
+      generateTestIdentity(),
+    ]);
+
+    const alice = await h.connectPeer(idA, { name: "麦麦", cx: 52, cz: 57 });
+    const bob = await h.connectPeer(idB, { name: "阿树", cx: 60, cz: 57 });
+    const carol = await h.connectPeer(idC, { name: "小风", cx: 56, cz: 62 }); // outdoors, off-stage
+    const dave = await h.connectPeer(idD, { name: "焙友", zone: "cafe", cx: 0, cz: 2 }); // indoors cafe
+
+    // Default caps reflected on welcome
+    expect(alice.welcome.cap).toBe(24);
+    expect(alice.welcome.soft_cap).toBe(18);
+
+    alice.client.drainJson();
+    bob.client.drainJson();
+    carol.client.drainJson();
+    dave.client.drainJson();
+
+    // 1. 16th no-place zone harbor_photo_stage (50..62 x 55..58) blocks furn_place & item_drop, while adjacent (49, 58) & (63, 58) pass
+    await h.sendFrom(alice.server, { t: "furn_place", item_id: "stool", gx: 52, gz: 57 });
+    expect(alice.client.drainJson()[0]).toEqual({ t: "error", code: "no_place_zone", zone: "harbor_photo_stage" });
+    await h.sendFrom(alice.server, { t: "item_drop", item: { id: "apple", qty: 1 }, gx: 50, gz: 56 });
+    expect(alice.client.drainJson()[0]).toEqual({ t: "error", code: "no_place_zone", zone: "harbor_photo_stage" });
+    await h.sendFrom(bob.server, { t: "furn_place", item_id: "stool", gx: 62, gz: 58 });
+    expect(bob.client.drainJson()[0]).toEqual({ t: "error", code: "no_place_zone", zone: "harbor_photo_stage" });
+
+    await h.sendFrom(alice.server, { t: "furn_place", item_id: "stool", gx: 49, gz: 58 });
+    const placedOutside = alice.client.drainJson().find((m) => m.t === "furn_placed");
+    expect(placedOutside).toBeDefined();
+    await h.sendFrom(alice.server, { t: "furn_stow", uid: (placedOutside!.furn as Record<string, unknown>).uid });
+    alice.client.drainJson();
+    bob.client.drainJson();
+    carol.client.drainJson();
+    dave.client.drainJson();
+
+    // 2. Stage seat validation, all 48 valid stage seats, mutual exclusion, invalid stage rejection, cafe rejection & 50s grace seat reservation
+    await h.sendFrom(alice.server, { t: "state", seat_uid: "stage:w:3:0" });
+    expect(alice.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "invalid_seat_zone",
+      zone: "outdoors",
+      seat_uid: "stage:w:3:0",
+    });
+    await h.sendFrom(alice.server, { t: "state", seat_uid: "stage:n:0:0" });
+    expect(alice.client.drainJson()[0]).toMatchObject({ code: "invalid_seat_zone" });
+    await h.sendFrom(dave.server, { t: "state", seat_uid: "stage:w:0:0" });
+    expect(dave.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "invalid_seat_zone",
+      zone: "cafe",
+      seat_uid: "stage:w:0:0",
+    });
+
+    // Verify all 48 stage seats stage:<w|e>:<0..2>:<0..7> are accepted by RoomDO state handler
+    let acceptedStageSeats = 0;
+    for (const wing of ["w", "e"]) {
+      for (let tier = 0; tier <= 2; tier++) {
+        for (let slot = 0; slot <= 7; slot++) {
+          h.advanceMs(200);
+          const seatUid = `stage:${wing}:${tier}:${slot}`;
+          await h.sendFrom(alice.server, { t: "state", seat_uid: seatUid });
+          expect(alice.client.drainJson()[0]).toMatchObject({ t: "state_ack", seat_uid: seatUid });
+          acceptedStageSeats += 1;
+        }
+      }
+    }
+    expect(acceptedStageSeats).toBe(48);
+
+    // Alice claims stage:w:1:3; Bob cannot take the same spot; Bob claims stage:e:2:7
+    h.advanceMs(1000);
+    await h.sendFrom(alice.server, { t: "state", seat_uid: "stage:w:1:3" });
+    expect(alice.client.drainJson()[0]).toMatchObject({ t: "state_ack", seat_uid: "stage:w:1:3" });
+    bob.client.drainJson();
+    carol.client.drainJson();
+    dave.client.drainJson();
+
+    await h.sendFrom(bob.server, { t: "state", seat_uid: "stage:w:1:3" });
+    expect(bob.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "seat_occupied",
+      seat_uid: "stage:w:1:3",
+    });
+
+    await h.sendFrom(bob.server, { t: "state", seat_uid: "stage:e:2:7" });
+    expect(bob.client.drainJson()[0]).toMatchObject({ t: "state_ack", seat_uid: "stage:e:2:7" });
+    alice.client.drainJson();
+    carol.client.drainJson();
+    dave.client.drainJson();
+
+    // Grace reconnect preserves Alice's stage:w:1:3 seat & blocks Carol from claiming it while Alice is in grace
+    alice.server.close(1006, "net_blip");
+    await h.room.webSocketClose(alice.server as unknown as WebSocket, 1006, "net_blip", false);
+    await h.roomState.flushWaitUntil();
+    carol.client.drainJson();
+
+    await h.sendFrom(carol.server, { t: "state", seat_uid: "stage:w:1:3" });
+    expect(carol.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "seat_occupied",
+      seat_uid: "stage:w:1:3",
+    });
+
+    h.advanceMs(15_000);
+    const aliceBack = await h.connectPeer(idA, { name: "麦麦", cx: 56, cz: 73 });
+    expect(aliceBack.welcome.resumed).toBe(true);
+    expect(aliceBack.welcome.self_state).toMatchObject({
+      zone: "outdoors",
+      seat_uid: "stage:w:1:3",
+    });
+
+    // 3. photo_cue -> photo_countdown validation, outdoor-only broadcast, zero SQLite reads/writes & 8s cooldown
+    // Unauthenticated socket gets auth_required
+    const unauth = await h.openSocket("127.0.0.1");
+    await h.sendFrom(unauth.server!, { t: "photo_cue" });
+    expect(unauth.client!.drainJson()[0]).toEqual({ t: "error", code: "auth_required" });
+    unauth.server!.close(1000, "done");
+
+    // Seat indoor Dave on a cafe stool BEFORE measuring SQLite reads/writes for photo_cue
+    await h.sendFrom(dave.server, { t: "state", seat_uid: "cafe:cf_stool1:0" });
+    aliceBack.client.drainJson();
+    bob.client.drainJson();
+    carol.client.drainJson();
+    dave.client.drainJson();
+
+    const readsBeforeCue = h.roomState.sql.readStatements;
+    const writesBeforeCue = h.roomState.sql.writeStatements;
+
+    // Off-stage outdoor Carol rejected with not_on_photo_stage (stays connected, does NOT consume cooldown!)
+    await h.sendFrom(carol.server, { t: "photo_cue", cue_id: "should_fail_1" });
+    expect(carol.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "not_on_photo_stage",
+      message: "Stand on the photo stage to start a group photo countdown",
+    });
+    expect(carol.client.closed).toBe(false);
+
+    // Indoor cafe Dave (even seated on cafe:*) rejected with not_on_photo_stage (stays connected!)
+    await h.sendFrom(dave.server, { t: "photo_cue" });
+    expect(dave.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "not_on_photo_stage",
+      message: "Stand on the photo stage to start a group photo countdown",
+    });
+    expect(dave.client.closed).toBe(false);
+
+    // Alice on stage:w:1:3 starts countdown with custom valid cue_id (>32 chars gets truncated to 32!)
+    const cue1At = h.getNow();
+    const longCueId = "nye2027_harbor_group_shot_0123456789_extra";
+    await h.sendFrom(aliceBack.server, { t: "photo_cue", cue_id: longCueId });
+
+    const expectedCue1 = {
+      t: "photo_countdown",
+      cue_id: longCueId.slice(0, 32),
+      from_fp: idA.fp_id,
+      from_name: "麦麦",
+      server_utc_ms: cue1At,
+      capture_utc_ms: cue1At + 3200,
+    };
+    // All outdoor peers (sender Alice, stage Bob, off-stage outdoor Carol) receive photo_countdown; indoor Dave receives NOTHING!
+    expect(aliceBack.client.drainJson()).toEqual([expectedCue1]);
+    expect(bob.client.drainJson()).toEqual([expectedCue1]);
+    expect(carol.client.drainJson()).toEqual([expectedCue1]);
+    expect(dave.client.drainJson()).toEqual([]);
+
+    // Room-wide 8s cooldown rejects Bob on stage:e:2:7 at +3000ms with retry_after_ms=5000
+    h.advanceMs(3000);
+    await h.sendFrom(bob.server, { t: "photo_cue", cue_id: "too_soon" });
+    expect(bob.client.drainJson()).toEqual([
+      {
+        t: "error",
+        code: "photo_cue_cooldown",
+        retry_after_ms: 5000,
+        message: "Photo countdown is on cooldown",
+      },
+    ]);
+    expect(aliceBack.client.drainJson()).toEqual([]);
+
+    // After 8000ms total elapsed, Bob succeeds; invalid cue_id falls back to `cue_${now.toString(36)}`
+    h.advanceMs(5000);
+    const cue2At = h.getNow();
+    await h.sendFrom(bob.server, { t: "photo_cue", cue_id: "bad cue with spaces!" });
+    const expectedCue2 = {
+      t: "photo_countdown",
+      cue_id: `cue_${cue2At.toString(36)}`,
+      from_fp: idB.fp_id,
+      from_name: "阿树",
+      server_utc_ms: cue2At,
+      capture_utc_ms: cue2At + 3200,
+    };
+    expect(aliceBack.client.drainJson()).toEqual([expectedCue2]);
+    expect(bob.client.drainJson()).toEqual([expectedCue2]);
+    expect(carol.client.drainJson()).toEqual([expectedCue2]);
+    expect(dave.client.drainJson()).toEqual([]);
+
+    // Moving away from stage automatically clears stage seat, so Alice can no longer trigger photo_cue
+    h.advanceMs(9000);
+    await h.sendFrom(aliceBack.server, { t: "move", cx: 52, cz: 60, tx: 52, tz: 60 });
+    aliceBack.client.drainJson();
+    await h.sendFrom(aliceBack.server, { t: "photo_cue" });
+    expect(aliceBack.client.drainJson()[0]).toMatchObject({ code: "not_on_photo_stage" });
+
+    // Switching zone outdoors -> cafe while on stage:e:2:7 automatically clears stage seat
+    await h.sendFrom(bob.server, { t: "move", zone: "cafe" });
+    expect((bob.server.deserializeAttachment() as WsAttachment).st).toBe("");
+    bob.client.drainJson();
+    await h.sendFrom(bob.server, { t: "photo_cue" });
+    expect(bob.client.drainJson()[0]).toMatchObject({ code: "not_on_photo_stage" });
+
+    // Strictly ZERO SQLite reads and ZERO SQLite writes across the entire photo_cue sequence!
+    expect(h.roomState.sql.readStatements).toBe(readsBeforeCue);
+    expect(h.roomState.sql.writeStatements).toBe(writesBeforeCue);
+
+    // 4. Custom RoomDOOptions.photoCueCooldownMs injection (2500ms) + explicit hardCap/softCap option override
+    const hCustom = createRoomHarness({
+      envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1" },
+      roomOptions: { hardCap: 12, softCap: 9, photoCueCooldownMs: 2500 },
+    });
+    const pCustom = await hCustom.connectPeer(idA, { name: "麦麦", cx: 52, cz: 57 });
+    expect(pCustom.welcome.cap).toBe(12);
+    expect(pCustom.welcome.soft_cap).toBe(9);
+    await hCustom.sendFrom(pCustom.server, { t: "state", seat_uid: "stage:w:0:0" });
+    pCustom.client.drainJson();
+
+    await hCustom.sendFrom(pCustom.server, { t: "photo_cue" });
+    expect(pCustom.client.drainJson()[0]?.t).toBe("photo_countdown");
+    hCustom.advanceMs(1500);
+    await hCustom.sendFrom(pCustom.server, { t: "photo_cue" });
+    expect(pCustom.client.drainJson()[0]).toMatchObject({
+      t: "error",
+      code: "photo_cue_cooldown",
+      retry_after_ms: 1000,
+    });
+    hCustom.advanceMs(1000);
+    await hCustom.sendFrom(pCustom.server, { t: "photo_cue" });
+    expect(pCustom.client.drainJson()[0]?.t).toBe("photo_countdown");
   });
 });

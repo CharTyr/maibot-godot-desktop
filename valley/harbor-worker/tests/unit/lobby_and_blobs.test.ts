@@ -11,6 +11,8 @@ function makeLobbyHarness(opts?: {
   maxBlobs?: number;
   maxBlobTotalBytes?: number;
   blobWriteCapacity?: number;
+  hardCap?: number;
+  softCap?: number;
   envOverrides?: Partial<Env>;
 }) {
   let now = 1_766_600_000_000;
@@ -22,6 +24,8 @@ function makeLobbyHarness(opts?: {
     maxBlobs: opts?.maxBlobs,
     maxBlobTotalBytes: opts?.maxBlobTotalBytes,
     blobWriteCapacity: opts?.blobWriteCapacity,
+    hardCap: opts?.hardCap,
+    softCap: opts?.softCap,
   });
 
   const env: Env = {
@@ -56,7 +60,15 @@ function makeLobbyHarness(opts?: {
 
   async function channels() {
     const res = await lobby.fetch(new Request("https://lobby.internal/channels"));
-    return { status: res.status, data: (await res.json()) as { ok: boolean; channels: Array<Record<string, unknown>> } };
+    return {
+      status: res.status,
+      data: (await res.json()) as {
+        ok: boolean;
+        cap: number;
+        soft_cap: number;
+        channels: Array<Record<string, unknown>>;
+      },
+    };
   }
 
   return {
@@ -110,13 +122,113 @@ describe("LobbyDO sharding, matchmaking, grace routing & stale cleanup", () => {
     expect(full2.status).toBe(409);
     expect(full2.data.error).toBe("room_full");
 
-    // GET /channels returns public shards ordered by channel_id with cap=24
+    // GET /channels returns public shards ordered by channel_id with cap=24 & soft_cap=18
     const list = await h.channels();
     expect(list.status).toBe(200);
+    expect(list.data.cap).toBe(24);
+    expect(list.data.soft_cap).toBe(18);
     expect(list.data.channels).toEqual([
-      { channel_id: 1, room_id: "pub-1", display_label: "公共 1 线", count: 18, active_count: 15, cap: 24 },
-      { channel_id: 2, room_id: "pub-2", display_label: "公共 2 线", count: 24, active_count: 24, cap: 24 },
+      { channel_id: 1, room_id: "pub-1", display_label: "公共 1 线", count: 18, active_count: 15, cap: 24, soft_cap: 18 },
+      { channel_id: 2, room_id: "pub-2", display_label: "公共 2 线", count: 24, active_count: 24, cap: 24, soft_cap: 18 },
     ]);
+  });
+
+  it("honors runtime HARBOR_HARD_CAP / HARBOR_AUTO_SOFT_CAP env vars and LobbyOptions overrides across /match, /channels & /internal/report", async () => {
+    // 1. Small cap via env (HARBOR_HARD_CAP=4 -> auto-scaled softCap=3)
+    const hSmall = makeLobbyHarness({ envOverrides: { HARBOR_HARD_CAP: "4" } });
+    const emptySmall = await hSmall.match({ mode: "auto" });
+    expect(emptySmall.status).toBe(200);
+    expect(emptySmall.data).toMatchObject({ room_id: "pub-1", cap: 4, soft_cap: 3 });
+
+    // Report pub-1 at count=2 (< softCap 3) -> auto stays on pub-1
+    await hSmall.report({ room_id: "pub-1", channel_id: 1, is_private: false, display_label: "公共 1 线", count: 2, active_count: 2 });
+    expect((await hSmall.match({ mode: "auto" })).data).toMatchObject({ room_id: "pub-1", cap: 4, soft_cap: 3 });
+
+    // Report pub-1 at count=3 (== softCap 3) -> auto opens pub-2, while manual channel join to pub-1 still succeeds (< 4)
+    await hSmall.report({ room_id: "pub-1", channel_id: 1, is_private: false, display_label: "公共 1 线", count: 3, active_count: 3 });
+    expect((await hSmall.match({ mode: "auto" })).data).toMatchObject({ room_id: "pub-2", cap: 4, soft_cap: 3 });
+    expect((await hSmall.match({ mode: "channel", channel_id: 1 })).status).toBe(200);
+
+    // Report pub-1 & passcode room at count=4 -> rejected with 409 room_full & cap=4
+    await hSmall.report({ room_id: "pub-1", channel_id: 1, is_private: false, display_label: "公共 1 线", count: 4, active_count: 4 });
+    const fullChannel = await hSmall.match({ mode: "channel", channel_id: 1 });
+    expect(fullChannel.status).toBe(409);
+    expect(fullChannel.data).toMatchObject({ error: "room_full", cap: 4, count: 4 });
+
+    await hSmall.report({ room_id: "code-NYE", channel_id: null, is_private: true, display_label: "暗号 NYE", count: 4, active_count: 4 });
+    const fullPasscode = await hSmall.match({ mode: "passcode", passcode: "NYE" });
+    expect(fullPasscode.status).toBe(409);
+    expect(fullPasscode.data).toMatchObject({ error: "room_full", cap: 4, count: 4 });
+
+    const smallChannels = await hSmall.channels();
+    expect(smallChannels.data).toEqual({
+      ok: true,
+      cap: 4,
+      soft_cap: 3,
+      channels: [
+        { channel_id: 1, room_id: "pub-1", display_label: "公共 1 线", count: 4, active_count: 4, cap: 4, soft_cap: 3 },
+      ],
+    });
+
+    // Fill all 99 channels to count=4 -> auto returns 503 all_rooms_full with cap=4
+    for (let ch = 1; ch <= 99; ch++) {
+      await hSmall.report({ room_id: `pub-${ch}`, channel_id: ch, is_private: false, display_label: `公共 ${ch} 线`, count: 4, active_count: 4 });
+    }
+    const allFull = await hSmall.match({ mode: "auto" });
+    expect(allFull.status).toBe(503);
+    expect(allFull.data).toEqual({ ok: false, error: "all_rooms_full", cap: 4 });
+
+    // Drop pub-42 to count=3 (< hardCap 4) while all 99 >= softCap 3 -> fallback picks pub-42
+    await hSmall.report({ room_id: "pub-42", channel_id: 42, is_private: false, display_label: "公共 42 线", count: 3, active_count: 3 });
+    expect((await hSmall.match({ mode: "auto" })).data).toMatchObject({
+      room_id: "pub-42",
+      count: 3,
+      cap: 4,
+      soft_cap: 3,
+    });
+
+    // 2. Large cap via env (HARBOR_HARD_CAP=60 -> auto-scaled softCap=45), supporting >24 reports!
+    const hLarge = makeLobbyHarness({ envOverrides: { HARBOR_HARD_CAP: "60" } });
+    await hLarge.report({ room_id: "pub-1", channel_id: 1, is_private: false, display_label: "公共 1 线", count: 44, active_count: 40 });
+    expect((await hLarge.match({ mode: "auto" })).data).toMatchObject({
+      room_id: "pub-1",
+      count: 44,
+      cap: 60,
+      soft_cap: 45,
+    });
+
+    await hLarge.report({ room_id: "pub-1", channel_id: 1, is_private: false, display_label: "公共 1 线", count: 45, active_count: 42 });
+    expect((await hLarge.match({ mode: "auto" })).data).toMatchObject({
+      room_id: "pub-2",
+      count: 0,
+      cap: 60,
+      soft_cap: 45,
+    });
+
+    await hLarge.report({ room_id: "pub-1", channel_id: 1, is_private: false, display_label: "公共 1 线", count: 59, active_count: 55 });
+    expect((await hLarge.match({ mode: "channel", channel_id: 1 })).data).toMatchObject({
+      room_id: "pub-1",
+      count: 59,
+      cap: 60,
+      soft_cap: 45,
+    });
+    expect((await hLarge.channels()).data).toEqual({
+      ok: true,
+      cap: 60,
+      soft_cap: 45,
+      channels: [
+        { channel_id: 1, room_id: "pub-1", display_label: "公共 1 线", count: 59, active_count: 55, cap: 60, soft_cap: 45 },
+      ],
+    });
+
+    // 3. LobbyOptions explicit override takes precedence over env
+    const hOverride = makeLobbyHarness({
+      envOverrides: { HARBOR_HARD_CAP: "24", HARBOR_AUTO_SOFT_CAP: "18" },
+      hardCap: 40,
+      softCap: 32,
+    });
+    expect((await hOverride.match({ mode: "auto" })).data).toMatchObject({ cap: 40, soft_cap: 32 });
+    expect((await hOverride.channels()).data).toMatchObject({ cap: 40, soft_cap: 32 });
   });
 
   it("routes a player with an active grace seat straight back to their existing shard even when >= 18 or at 24", async () => {

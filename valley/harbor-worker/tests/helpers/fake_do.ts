@@ -7,6 +7,8 @@ export interface FakeSqlCursor {
 export class FakeSqlStorage {
   readonly db: DatabaseSync;
   writeStatements = 0;
+  readStatements = 0;
+  totalStatements = 0;
 
   constructor() {
     this.db = new DatabaseSync(":memory:");
@@ -24,6 +26,7 @@ export class FakeSqlStorage {
       return { toArray: () => [] };
     }
 
+    this.totalStatements += 1;
     if (
       upper.startsWith("INSERT") ||
       upper.startsWith("UPDATE") ||
@@ -31,6 +34,8 @@ export class FakeSqlStorage {
       upper.startsWith("REPLACE")
     ) {
       this.writeStatements += 1;
+    } else if (upper.startsWith("SELECT") || upper.startsWith("PRAGMA")) {
+      this.readStatements += 1;
     }
 
     const stmt = this.db.prepare(trimmed);

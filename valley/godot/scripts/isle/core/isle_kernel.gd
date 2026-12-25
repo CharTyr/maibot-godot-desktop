@@ -1436,6 +1436,8 @@ func _sync_harbor_cafe_outdoor_presence() -> void:
 	if not is_on_harbor() or world_props == null or not world_props.has_method("set_harbor_cafe_occupancy"):
 		return
 	world_props.call("set_harbor_cafe_occupancy", get_harbor_cafe_occupant_count(), _get_effective_isle_render_hour())
+	if ui_root != null and ui_root.world_bubble_overlay != null and ui_root.world_bubble_overlay.has_method("notify_actors_changed"):
+		ui_root.world_bubble_overlay.notify_actors_changed()
 
 
 func _sync_exhibition_season_runtime() -> void:

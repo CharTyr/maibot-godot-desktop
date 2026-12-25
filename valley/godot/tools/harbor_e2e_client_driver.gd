@@ -382,6 +382,32 @@ func _execute_op(k: Node, op: String, cmd: Dictionary, pre_map_cs: String, pre_d
 			"peers": _summarize_peers(k),
 		}
 
+	if op == "start_walk":
+		var cx := int(cmd.get("cx", 56))
+		var cz := int(cmd.get("cz", 65))
+		var hmap: Variant = k.harbor_excursion.harbor_map
+		var hnav: Variant = k.harbor_excursion.harbor_nav
+		var start_c: Vector2i = k.get_player_cell()
+		var path_cells_out: Array = []
+		if hnav != null and hnav.has_method("find_path_cells"):
+			var pr: Dictionary = hnav.call("find_path_cells", start_c, Vector2i(cx, cz)) as Dictionary
+			for cv in (pr.get("cells", []) as Array):
+				var v2i := cv as Vector2i
+				path_cells_out.append([v2i.x, v2i.y])
+		k._stand_up_if_seated(true)
+		var dst: Vector3 = hmap.cell_center_world(cx, cz) as Vector3
+		k._dispatch_rimworld_action({"kind": "walk", "stand_pos": dst, "face_pos": dst})
+		for _i in range(4):
+			await process_frame
+		k._sync_harbor_local_move(k.player_actor.current_anchor_pos, true)
+		return {"ok": true, "path_cells": path_cells_out, "moving": bool(k.player_controller.is_moving())}
+
+	if op == "stand_up":
+		k._stand_up_if_seated(true)
+		for _i in range(4):
+			await process_frame
+		return {"ok": true, "outdoor_seated": bool(k._outdoor_seated), "indoor_seated": bool(k._indoor_seated)}
+
 	if op == "walk_to":
 		var cx := int(cmd.get("cx", 50))
 		var cz := int(cmd.get("cz", 56))
@@ -649,6 +675,34 @@ func _execute_op(k: Node, op: String, cmd: Dictionary, pre_map_cs: String, pre_d
 		for a_v in acts:
 			kinds.append(String((a_v as Dictionary).get("kind", "")))
 		return {"ok": not pl.is_empty(), "kinds": kinds, "placement_id": String(pl.get("id", ""))}
+
+	if op == "sit_builtin_furniture":
+		var pid := String(cmd.get("pid", ""))
+		var iid := String(cmd.get("item_id", "furn_garden_bench"))
+		var hmap: Variant = k.harbor_excursion.harbor_map
+		var seat_hint: Vector3 = k.player_actor.current_anchor_pos
+		if cmd.has("hint_cx") and cmd.has("hint_cz") and hmap != null:
+			seat_hint = hmap.cell_center_world(int(cmd["hint_cx"]), int(cmd["hint_cz"])) as Vector3
+		k._stand_up_if_seated(true)
+		var before_ack := _state_acks_log.size()
+		var before_err := _server_errors_log.size()
+		k._handle_outdoor_furniture_interact({
+			"kind": "outdoor_sit",
+			"pid": pid,
+			"item_id": iid,
+			"seat_hint": seat_hint,
+		})
+		var settled := await _wait_until(func() -> bool:
+			return _state_acks_log.size() > before_ack or _server_errors_log.size() > before_err
+		, float(cmd.get("timeout_s", 5.0)))
+		for _i in range(4):
+			await process_frame
+		return {
+			"ok": settled and bool(k._outdoor_seated) and not String(k._harbor_active_seat_uid).is_empty(),
+			"outdoor_seated": bool(k._outdoor_seated),
+			"active_seat_uid": String(k._harbor_active_seat_uid),
+			"errors": _server_errors_log.slice(before_err),
+		}
 
 	if op == "sit_furniture":
 		var uid := String(cmd.get("furn_uid", ""))
@@ -1005,6 +1059,22 @@ func _execute_op(k: Node, op: String, cmd: Dictionary, pre_map_cs: String, pre_d
 			"pos": [ap.x, ap.z],
 			"acks": _state_acks_log.slice(before_ack),
 			"errors": _server_errors_log.slice(before_err),
+		}
+
+	if op == "order_cafe_dine_in":
+		var brew_id := String(cmd.get("brew_id", "cafe_blend_tide"))
+		var cool_choice := String(cmd.get("cool_choice", "hot"))
+		var before_ack := _state_acks_log.size()
+		var ord: Dictionary = k.cafe_order_dine_in_op(brew_id, cool_choice)
+		await _wait_until(func() -> bool:
+			return _state_acks_log.size() > before_ack
+		, float(cmd.get("timeout_s", 5.0)))
+		for _i in range(4):
+			await process_frame
+		return {
+			"ok": bool(ord.get("ok", false)),
+			"ord": ord,
+			"equipped_prop_id": String(k.player_actor.equipped_prop_id),
 		}
 
 	if op == "order_cafe_takeout":

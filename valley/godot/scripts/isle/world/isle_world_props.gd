@@ -7724,6 +7724,14 @@ func set_harbor_cafe_occupancy(count: int, render_hour: float = -1.0) -> void:
 				wlt.light_energy = 0.0
 
 
+func get_harbor_cafe_plaque_anchor_world() -> Variant:
+	if _harbor_cafe_occ_plaque == null or not is_instance_valid(_harbor_cafe_occ_plaque) or not _harbor_cafe_occ_plaque.visible:
+		return null
+	if not _harbor_cafe_occ_plaque.is_inside_tree():
+		return null
+	return _harbor_cafe_occ_plaque.global_position
+
+
 func get_harbor_cafe_occupancy_state() -> Dictionary:
 	var plaque_vis := _harbor_cafe_occ_plaque != null and is_instance_valid(_harbor_cafe_occ_plaque) and _harbor_cafe_occ_plaque.visible
 	var label_txt := _harbor_cafe_occ_label.text if (_harbor_cafe_occ_label != null and is_instance_valid(_harbor_cafe_occ_label)) else ""

@@ -133,6 +133,9 @@ func _hook_actor_containers() -> void:
 		var proot_v: Variant = hpeers.get("peers_root")
 		if is_instance_valid(proot_v) and proot_v is Node:
 			_hook_container(proot_v as Node)
+		var in_proot_v: Variant = hpeers.get("indoor_peers_root")
+		if is_instance_valid(in_proot_v) and in_proot_v is Node:
+			_hook_container(in_proot_v as Node)
 
 
 func _bind_actor(act: ValleyResidentActor) -> void:
@@ -157,7 +160,7 @@ func _on_container_child_entered(node: Node) -> void:
 			set_process(true)
 		return
 	var nm := String(node.name)
-	if nm == "InteriorNpcs" or nm == "NpcsRoot" or nm == "HarborPeersRoot" or nm.find("Npc") >= 0:
+	if nm == "InteriorNpcs" or nm == "NpcsRoot" or nm == "HarborPeersRoot" or nm == "HarborIndoorPeersRoot" or nm.find("Npc") >= 0:
 		_hook_container(node)
 		for ch in node.get_children():
 			if ch is ValleyResidentActor:
@@ -166,7 +169,37 @@ func _on_container_child_entered(node: Node) -> void:
 			set_process(true)
 
 
+func _get_harbor_cafe_plaque_info() -> Dictionary:
+	if kernel == null or not is_instance_valid(kernel):
+		return {}
+	if not (kernel.has_method("is_on_harbor") and bool(kernel.call("is_on_harbor"))):
+		return {}
+	var istage: Node = kernel.get("interior_stage") as Node
+	if istage != null and (istage.get("is_active") == true):
+		return {}
+	var wp: Node = kernel.get("world_props") as Node
+	if wp == null or not is_instance_valid(wp) or not wp.has_method("get_harbor_cafe_occupancy_state"):
+		return {}
+	var st: Dictionary = wp.call("get_harbor_cafe_occupancy_state") as Dictionary
+	var cnt := int(st.get("count", 0))
+	if cnt < 1:
+		return {}
+	var anc_v: Variant = wp.call("get_harbor_cafe_plaque_anchor_world") if wp.has_method("get_harbor_cafe_plaque_anchor_world") else null
+	var has_anchor := (anc_v is Vector3) and bool(st.get("plaque_visible", false))
+	var label_s := String(st.get("label_text", ""))
+	if label_s.is_empty():
+		label_s = "屋内 %d 人" % cnt
+	return {
+		"count": cnt,
+		"text": label_s,
+		"has_anchor": has_anchor,
+		"anchor_world": (anc_v as Vector3) if has_anchor else Vector3.ZERO,
+	}
+
+
 func _has_any_active_bubble_quick() -> bool:
+	if not _get_harbor_cafe_plaque_info().is_empty():
+		return true
 	for act in _collect_live_actors():
 		if not act.active_bubble_info.is_empty() and act.bubble_mi != null and act.bubble_mi.visible:
 			return true
@@ -198,15 +231,15 @@ func _collect_live_actors() -> Array[ValleyResidentActor]:
 					var act := act_v as ValleyResidentActor
 					if act != null and is_instance_valid(act):
 						out.append(act)
-		var hpeers_v: Variant = kernel.get("harbor_peers")
-		if is_instance_valid(hpeers_v) and hpeers_v is Node and (hpeers_v as Node).has_method("get_all_peer_actors"):
-			var p_acts: Variant = (hpeers_v as Node).call("get_all_peer_actors")
-			if p_acts is Array:
-				for pact_v in (p_acts as Array):
-					if is_instance_valid(pact_v) and pact_v is ValleyResidentActor:
-						var pact := pact_v as ValleyResidentActor
-						if not bool(pact.get_meta("harbor_sleeping", false)):
-							out.append(pact)
+	var hpeers_v: Variant = kernel.get("harbor_peers")
+	if is_instance_valid(hpeers_v) and hpeers_v is Node and (hpeers_v as Node).has_method("get_all_peer_actors"):
+		var p_acts: Variant = (hpeers_v as Node).call("get_all_peer_actors")
+		if p_acts is Array:
+			for pact_v in (p_acts as Array):
+				if is_instance_valid(pact_v) and pact_v is ValleyResidentActor:
+					var pact := pact_v as ValleyResidentActor
+					if pact.visible and not bool(pact.get_meta("harbor_sleeping", false)):
+						out.append(pact)
 	return out
 
 
@@ -504,6 +537,15 @@ func _process(delta: float) -> void:
 			if not _scratch_live_cids.has(k_cid):
 				_anim_states.erase(k_cid)
 
+	var plaque_info := _get_harbor_cafe_plaque_info()
+	if not plaque_info.is_empty():
+		has_active = true
+		if bool(plaque_info.get("has_anchor", false)):
+			var pa_w: Vector3 = plaque_info["anchor_world"] as Vector3
+			frame_sig ^= (int(plaque_info["count"]) * 4099) ^ (int(roundf(pa_w.x * 16.0)) * 733) ^ (int(roundf(pa_w.z * 16.0)) * 1511)
+		else:
+			frame_sig ^= (int(plaque_info["count"]) * 8191)
+
 	if has_active:
 		var obs := _collect_open_ui_obstacles(size)
 		_frame_actors = actors
@@ -738,6 +780,51 @@ func _draw() -> void:
 			speaker_xs[iid] = head_sp.x
 			speakers.append(act)
 
+	var placed_bubbles: Array[Rect2] = []
+	var tier := M.ui_tier(win_sz)
+	var is_compact: bool = (tier != M.TIER_DESKTOP)
+	var cam_m: Control = _peek_ui_modal("camera_mode")
+	var is_cam_m: bool = (cam_m != null and is_instance_valid(cam_m) and (cam_m.get("is_open") == true))
+	var top_safe_y := 22.0 if is_cam_m else (36.0 if is_compact else 46.0)
+	var bot_safe_y := (win_sz.y - 38.0) if is_compact else (win_sz.y - 54.0)
+	var wrap_max_w := 124.0 if tier == M.TIER_TINY else 148.0
+	var side_margin := 10.0 if is_compact else 14.0
+
+	# Harbor Phase 5: Crisp native-resolution outdoor entrance occupancy plaque ("屋内 N 人") anchored to CafeOccupancyPlaque
+	var plaque_info := _get_harbor_cafe_plaque_info()
+	if not plaque_info.is_empty() and bool(plaque_info.get("has_anchor", false)):
+		var p_anc: Vector3 = plaque_info["anchor_world"] as Vector3
+		var p_sp := _world_to_hud(game_c, cam, p_anc, win_sz)
+		if p_sp.x > -60.0 and p_sp.x < win_sz.x + 60.0 and p_sp.y > -24.0 and p_sp.y < win_sz.y + 24.0:
+			var p_txt := String(plaque_info.get("text", ""))
+			var pfsize := 12
+			var p_tw := font.get_string_size(p_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, pfsize).x
+			var pw := roundf(maxf(66.0, p_tw + 26.0))
+			if int(pw) % 2 == 1:
+				pw += 1.0
+			var ph := 22.0
+			var px := roundf(clampf(p_sp.x - pw * 0.5, side_margin, maxf(side_margin, win_sz.x - pw - side_margin)))
+			var py := roundf(clampf(p_sp.y - ph * 0.5, top_safe_y, maxf(top_safe_y, bot_safe_y - ph)))
+			var p_rect := Rect2(px, py, pw, ph)
+			var p_drop := Color(0.20, 0.14, 0.10, 0.28)
+			var p_border := Color("#3A2A22")
+			var p_fill := Color("#5B3F30")
+			var p_hi := Color("#7A5844")
+			var p_dot := Color("#FFB85C")
+			var p_dot_hi := Color("#FFE69A")
+			var p_ink := Color("#FAF3E3")
+			M._draw_round_box(self, Rect2(px + 1.0, py + 2.0, pw, ph), p_drop, Color(0, 0, 0, 0), 0, 4)
+			M._draw_round_box(self, p_rect, p_fill, p_border, 1, 4)
+			draw_rect(Rect2(px + 2.0, py + 1.0, pw - 4.0, 1.0), p_hi, true)
+			# Glowing warm amber occupancy pip
+			draw_rect(Rect2(px + 7.0, py + roundf((ph - 6.0) * 0.5), 6.0, 6.0), p_dot, true)
+			draw_rect(Rect2(px + 8.0, py + roundf((ph - 6.0) * 0.5) + 1.0, 2.0, 2.0), p_dot_hi, true)
+			var p_asc := font.get_ascent(pfsize)
+			var p_ty := roundf(py + (ph - 12.0) * 0.5 + p_asc - 1.0)
+			M.draw_text(self, font, Vector2(roundf(px + 17.0), p_ty), p_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, pfsize, p_ink)
+			placed_bubbles.append(p_rect)
+			last_placed_rects.append(p_rect)
+
 	if speakers.is_empty():
 		return
 
@@ -763,16 +850,6 @@ func _draw() -> void:
 			return ax < bx
 		return a.char_id < b.char_id
 	)
-
-	var placed_bubbles: Array[Rect2] = []
-	var tier := M.ui_tier(win_sz)
-	var is_compact: bool = (tier != M.TIER_DESKTOP)
-	var cam_m: Control = _peek_ui_modal("camera_mode")
-	var is_cam_m: bool = (cam_m != null and is_instance_valid(cam_m) and (cam_m.get("is_open") == true))
-	var top_safe_y := 22.0 if is_cam_m else (36.0 if is_compact else 46.0)
-	var bot_safe_y := (win_sz.y - 38.0) if is_compact else (win_sz.y - 54.0)
-	var wrap_max_w := 124.0 if tier == M.TIER_TINY else 148.0
-	var side_margin := 10.0 if is_compact else 14.0
 
 	for act in speakers:
 		var info: Dictionary = act.active_bubble_info

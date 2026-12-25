@@ -1,21 +1,27 @@
 extends SceneTree
-## Live macOS Metal Forward+ (1320x828 @ 30fps) Multiplayer Harbor QA Showcase Recorder.
+## Live macOS Metal Forward+ (1320x828 @ 30fps) Harbor Phase 5 Multiplayer Showcase Recorder.
 ## Connects a real graphical MainValleyV3 + IsleKernel to a local Cloudflare `wrangler dev --local`
-## Harbor room alongside real background Godot peer processes, captures 270 crisp 1320x828 PNG frames
-## across 3 choreographed shots:
-##   1. Twin-Berth Wooden Pier -> Lantern Promenade -> Central Gathering Plaza (3 hydrated travelers,
-##      top non-modal "海港 · 公共 1 线 · 3人" pill, bottom spatial chat bar & expanded "身边对话条").
-##   2. Lake Traveler Public Passport Card (pine-green leather cover, live 3D voxel portrait,
-##      "近处听到的对话", "对 Ta 说话" & "屏蔽此人" buttons).
-##   3. NW Pine Waterfall Freshwater Pond Fishing Deck (shared 2-seat bench co-sit, side-by-side
-##      fishing rod casts with bobbers & ripples, and wrapped Harbor gift box parcel in frame).
+## Harbor room alongside 3 real background Godot peer processes, captures crisp 1320x828 PNG frames
+## across ALL 4 Phase 5 architectural & multiplayer shots:
+##   1. South Pier Walk-Through "港务拱门门楼" (`harbor_port_arch`): travelers arriving from the
+##      twin-berth pier walking straight through the open stone archway (cantilevered eaves,
+##      lanterns & weathervane clearly visible).
+##   2. East Coastal Headland "海港大灯塔" (`harbor_grand_lighthouse`) overlooking the swash
+##      shoreline + NE L2 "山坡木凉亭" (`harbor_hill_pavilion`) with 4 travelers co-sitting
+##      under the open 4-pillar `hip_pavilion` timber roof in the terraced flower garden.
+##   3. North Plaza "潮音咖啡馆" Exterior Presence: warm amber glowing windows, readable
+##      entrance occupancy plaque "屋内 3 人", and Hero holding a 3D takeout coffee cup outdoors.
+##   4. Spacious 19.2m x 12.0m "潮音咖啡馆" Multi-Group Interior: Barista "焙豆" behind the
+##      walnut siphon bar, 3-wall curtains & afternoon window light shafts, and 4 hydrated 3D
+##      voxel travelers co-sitting across barstools, west window bistro booths, and east hearth
+##      sofa lounge with indoor chat bubbles & 4 distinct 3D coffee cups
+##      (`cafe_takeout_oat`, `cafe_takeout_mocha`, `cafe_blend_tide`, `cafe_citrus_brew`).
 
 const MainScript = preload("res://scripts/main_valley_v3.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleHarborExcursionScript = preload("res://scripts/isle/facilities/isle_harbor_excursion.gd")
-const IsleHarborPeersScript = preload("res://scripts/isle/social/isle_harbor_peers.gd")
 
 var _harbor_url: String = ""
 var _frames_dir: String = ""
@@ -23,7 +29,9 @@ var _save_dir: String = ""
 var _sync_dir: String = ""
 var _peer1_fp: String = ""
 var _peer2_fp: String = ""
+var _peer3_fp: String = ""
 var _frames_saved: int = 0
+var _keyframes: Dictionary = {}
 
 
 func _initialize() -> void:
@@ -41,6 +49,8 @@ func _initialize() -> void:
 			_peer1_fp = a.substr("--peer1-fp=".length()).strip_edges().to_lower()
 		elif a.begins_with("--peer2-fp="):
 			_peer2_fp = a.substr("--peer2-fp=".length()).strip_edges().to_lower()
+		elif a.begins_with("--peer3-fp="):
+			_peer3_fp = a.substr("--peer3-fp=".length()).strip_edges().to_lower()
 	call_deferred("_run")
 
 
@@ -75,7 +85,7 @@ func _sync_stage(stage_name: String, extra: Dictionary = {}) -> Dictionary:
 	payload["stage"] = stage_name
 	_write_json_atomic(_sync_dir.path_join("req_%s.json" % stage_name), payload)
 	var ack_path := _sync_dir.path_join("ack_%s.json" % stage_name)
-	await _wait_until(func() -> bool: return FileAccess.file_exists(ack_path), 15.0)
+	await _wait_until(func() -> bool: return FileAccess.file_exists(ack_path), 20.0)
 	if FileAccess.file_exists(ack_path):
 		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(ack_path))
 		if parsed is Dictionary:
@@ -89,7 +99,8 @@ func _capture_frame(idx: int) -> void:
 	if img == null or img.is_empty():
 		return
 	if img.get_width() != 1320 or img.get_height() != 828:
-		img.resize(1320, 828, Image.INTERPOLATE_NEAREST)
+		# Convex bilinear box downsample from Retina 2640x1656 -> 1320x828 (never undershoots to #000000!)
+		img.resize(1320, 828, Image.INTERPOLATE_BILINEAR)
 	img.save_png(_frames_dir.path_join("frame_%04d.png" % idx))
 	_frames_saved += 1
 
@@ -105,24 +116,59 @@ func _unix_utc8(y: int, m: int, d: int, hh: int, mm: int = 0) -> int:
 	}) - IsleHarborExcursionScript.HARBOR_UTC_PLUS_8_SEC
 
 
-func _find_clear_sunny_harbor_utc() -> int:
-	# Pick a guaranteed sunny summer afternoon (15:15 UTC+8) under HARBOR_WEATHER_SEED (20261225)
+func _find_clear_harbor_utc(hour_utc8: int = 15, minute_utc8: int = 15) -> int:
 	for day_i in range(1, 29):
-		var utc := _unix_utc8(2026, 6, day_i, 15, 15)
+		var utc := _unix_utc8(2026, 6, day_i, hour_utc8, minute_utc8)
 		var local_sec := utc + IsleHarborExcursionScript.HARBOR_UTC_PLUS_8_SEC
 		var w := IsleWeatherScript.sample_at(IsleHarborExcursionScript.HARBOR_WEATHER_SEED, local_sec, "north", false)
 		if not bool(w.get("is_raining", false)) and float(w.get("rain_intensity", 0.0)) <= 0.01:
 			var cond := String(w.get("condition", ""))
 			if cond in ["clear", "sunny", "partly_cloudy"]:
 				return utc
-	return _unix_utc8(2026, 6, 15, 15, 15)
+	return _unix_utc8(2026, 6, 15, hour_utc8, minute_utc8)
 
 
-func _find_pocket_slot(k: Node, iid: String) -> int:
-	for si in range(int(k.pockets.capacity)):
-		if String((k.pockets.get_slot(si) as Dictionary).get("id", "")) == iid:
-			return si
-	return -1
+func _apply_harbor_time(game: Control, k: Node, utc_sec: int) -> void:
+	k.harbor_excursion.sim_utc_override = utc_sec
+	k._apply_season_visuals()
+	k._sync_isle_atmosphere(true)
+	if game.has_method("set_solar_hour"):
+		game.call("set_solar_hour", k.harbor_excursion.get_harbor_hour_float())
+	if k.is_in_harbor_cafe() and k.interior_stage != null:
+		k.interior_stage._apply_indoor_environment(true)
+		k.interior_stage._rebuild_window_lighting_rig()
+	else:
+		k._sync_harbor_cafe_outdoor_presence()
+
+
+func _clear_all_bubbles(k: Node) -> void:
+	if k.player_actor != null and is_instance_valid(k.player_actor):
+		k.player_actor.clear_pixel_bubble()
+	if k.harbor_peers != null and k.harbor_peers.has_method("get_all_peer_actors"):
+		for pact in k.harbor_peers.get_all_peer_actors():
+			if pact != null and is_instance_valid(pact):
+				pact.clear_pixel_bubble()
+	if k.ui_root != null and k.ui_root.world_bubble_overlay != null:
+		k.ui_root.world_bubble_overlay.queue_redraw()
+
+
+func _clear_hud_noise(k: Node) -> void:
+	k.ui_root.hud.clear_toast()
+	if k.ui_root.hud.get("_autosave_badge_timer") != null:
+		k.ui_root.hud.set("_autosave_badge_timer", 0.0)
+		k.ui_root.hud.set("_last_autosave_rect", Rect2())
+		k.ui_root.hud.queue_redraw()
+	if k.ui_root.harbor_overlay != null:
+		k.ui_root.harbor_overlay._layout_sig = ""
+		k.ui_root.harbor_overlay._compute_layout()
+		k.ui_root.harbor_overlay.queue_redraw()
+
+
+func _stream_outdoor_area(k: Node, cx: int, cz: int) -> void:
+	var acre := IsleTileMapScript.cell_to_acre(cx, cz)
+	k.terrain_chunks.set_active_window(acre, 2, true)
+	k.world_props.set_camera_view_acre(acre, 2, true)
+	k._refresh_fauna_and_water_anchors(acre)
 
 
 func _run() -> void:
@@ -165,7 +211,7 @@ func _run() -> void:
 	root.size = Vector2i(1320, 828)
 	await _wait_frames(3)
 
-	# Setup Hero "麦麦" from "青草岛" with stylish outfit + harbor pass + shared bench + rod + gift apple
+	# Setup Hero "麦麦" from "青草岛" with stylish outfit + harbor pass + Bells for Day-1 cafe takeout!
 	k.ui_root.onboarding_ui.chosen_lake = false
 	k._on_checkin_completed("麦麦", "clover", "north", 1)
 	if k.ui_root != null and k.ui_root.dialogue != null:
@@ -181,7 +227,6 @@ func _run() -> void:
 	if k.villagers.cabin_pending:
 		var cab_r: Dictionary = k._do_place_partner_cabin(k.tile_map.get_plaza_cabin_cell(), false)
 		if not bool(cab_r.get("ok", false)):
-			print("HARBOR_QA_CABIN_PLAZA_RETRY res=%s" % str(cab_r))
 			var placed_c := false
 			for cz_c in range(16, 76):
 				for cx_c in range(16, 94):
@@ -193,7 +238,6 @@ func _run() -> void:
 							break
 				if placed_c:
 					break
-		print("HARBOR_QA_CABIN_RES ok=%s pending=%s res=%s" % [str(cab_r.get("ok", false)), str(k.villagers.cabin_pending), str(cab_r)])
 	if k.onboarding.tent_pending:
 		var ok_t := false
 		for tz in range(16, 76):
@@ -204,7 +248,6 @@ func _run() -> void:
 						break
 			if ok_t:
 				break
-		print("HARBOR_QA_TENT_RES ok=%s pending=%s" % [str(ok_t), str(k.onboarding.tent_pending)])
 	if not k.closet.bootstrapped:
 		k.closet.bootstrap_from_recipe(k._get_player_base_recipe())
 	k.closet.grant_garment("dress_whale", 4)
@@ -213,255 +256,352 @@ func _run() -> void:
 	k.closet.equip_garment("hat", "beret_clover", 0)
 	k._refresh_player_closet_appearance()
 
-	k.session.commit_op("qa", "seed_harbor_showcase", func() -> Dictionary:
+	k.session.commit_op("qa", "seed_harbor_phase5_showcase", func() -> Dictionary:
 		k.wallet.add_miles(3000)
+		k.wallet.credit_bells(3000, true)
 		k.pockets.add_item("tool_flimsy_rod", 1)
-		k.pockets.add_item("furn_garden_bench", 1)
-		k.pockets.add_item("fruit_apple", 2)
 		return {"ok": true}
 	)
 	k._on_stop_redeem_miles("harbor_pass")
 
-	# Anchor sunny golden-afternoon UTC+8 time BEFORE depart so Harbor sun, turquoise sea & shadows shine!
-	var sunny_utc := _find_clear_sunny_harbor_utc()
+	var sunny_utc := _find_clear_harbor_utc(15, 15)
+	var golden_dusk_utc := _find_clear_harbor_utc(17, 42)
 	k.harbor_excursion.sim_utc_override = sunny_utc
 	var dep: Dictionary = k.depart_to_harbor(true)
 	if not bool(dep.get("ok", false)):
-		push_error("[HARBOR_QA] depart_to_harbor failed: %s (cabin_pending=%s tent_pending=%s)" % [str(dep), str(k.villagers.cabin_pending), str(k.onboarding.tent_pending)])
+		push_error("[HARBOR_QA] depart_to_harbor failed: %s" % str(dep))
 		k.shutdown_kernel()
 		await _wait_frames(2)
 		quit(4)
 		return
 
-	# Wait for online connection & both real remote peers hydrated from /blob/:hash!
+	# Wait for online connection & all 3 real remote peers hydrated from /blob/:hash!
+	var want_fps: Array[String] = []
+	for fp_s in [_peer1_fp, _peer2_fp, _peer3_fp]:
+		if not fp_s.is_empty():
+			want_fps.append(fp_s)
 	await _wait_until(func() -> bool:
 		if not k.harbor_net.is_connected_online():
 			return false
-		if k.harbor_peers.get_peer_count() < 2:
+		if k.harbor_peers.get_peer_count() < want_fps.size():
 			return false
-		var p1_ok := _peer1_fp.is_empty() or bool(k.harbor_peers.get_peer_state(_peer1_fp).get("is_custom_hydrated", false))
-		var p2_ok := _peer2_fp.is_empty() or bool(k.harbor_peers.get_peer_state(_peer2_fp).get("is_custom_hydrated", false))
-		return p1_ok and p2_ok
-	, 15.0)
-	k.harbor_excursion.sim_utc_override = sunny_utc
-	k._apply_season_visuals()
-	k._sync_isle_atmosphere(true)
-	if game.has_method("set_solar_hour"):
-		game.call("set_solar_hour", k.harbor_excursion.get_harbor_hour_float())
-	k.ui_root.hud.clear_toast()
-	await _wait_frames(10)
+		for fp_s in want_fps:
+			if not bool(k.harbor_peers.get_peer_state(fp_s).get("is_custom_hydrated", false)):
+				return false
+		return true
+	, 18.0)
+	print("HARBOR_QA_PEERS_HYDRATED count=%d" % int(k.harbor_peers.get_peer_count()))
+
+	_apply_harbor_time(game, k, sunny_utc)
+	_clear_hud_noise(k)
+	k.camera_rig.set_follow_actor(false)
+	await _wait_frames(8)
 
 	var hmap: IsleTileMapScript = k.harbor_excursion.harbor_map
-	var pier_w: Vector3 = hmap.cell_center_world(56, 77)
-	var plaza_w: Vector3 = hmap.cell_center_world(56, 61)
 	var frame_idx := 0
 
 	# =========================================================================
-	# SHOT 1 (Frames 0..99, 3.33s): Twin-Berth Wooden Pier -> Central Gathering Plaza
-	#   - Top non-modal "海港 · 公共 1 线 · 3人" route capsule
-	#   - Bottom compact spatial chat bar + expanded "身边对话条"
-	#   - 3 real hydrated travelers strolling & exchanging crisp HUD speech bubbles
+	# SHOT 1 (90 frames, 3.0s): South Pier Walk-Through "港务拱门门楼" (`harbor_port_arch`)
+	#   - Travelers arriving from the twin-berth pier & walking straight through the
+	#     open stone archway (`pass_through_arch`, cantilevered eaves, lanterns & weathervane).
 	# =========================================================================
-	k.teleport_player_to_cell(Vector2i(56, 63))
-	k.player_actor.apply_driven_motion(k.player_actor.current_anchor_pos, Vector2(0.0, 1.0), 0.0, 0.0)
-	k._sync_harbor_local_move(k.player_actor.current_anchor_pos, false)
-	await _sync_stage("shot1_setup", {"hero_fp": String(k.harbor_identity.fp_id)})
-	# Wait cleanly for any initial autosave badge / arrival toast to expire so top pill stays rock-steady centered!
-	k.ui_root.hud.clear_toast()
-	if k.ui_root.hud.get("_autosave_badge_timer") != null:
-		k.ui_root.hud.set("_autosave_badge_timer", 0.0)
-		k.ui_root.hud.set("_last_autosave_rect", Rect2())
-		k.ui_root.hud.queue_redraw()
-	k.ui_root.harbor_overlay._layout_sig = ""
-	k.ui_root.harbor_overlay._compute_layout()
-	k.ui_root.harbor_overlay.queue_redraw()
-	await _wait_frames(12)
-
-	# Frames 0..34: Smooth scenic pan from Twin-Berth Wooden Pier (Seaplane + Ferry) up promenade to Central Plaza
-	k.camera_rig.set_zoom_target(1.12, true)
-	k.camera_rig.set_peek_yaw_immediate(-4.0)
-	for i in range(35):
-		var u := float(i) / 34.0
-		var su := u * u * (3.0 - 2.0 * u)
-		var cam_p := pier_w.lerp(plaza_w + Vector3(0.0, 0.0, 1.6), su)
-		k.camera_rig.snap_immediate(cam_p)
-		k.camera_rig.set_zoom_target(lerpf(1.12, 0.96, su), true)
-		k.camera_rig.set_peek_yaw_immediate(lerpf(-4.0, 2.0, su))
-		if i == 24:
-			await _sync_stage("shot1_chat_p1")
-		await _capture_frame(frame_idx)
-		frame_idx += 1
-
-	# Frames 35..99: Plaza social moment with all 3 travelers + crisp HUD bubbles + expanded "身边对话条"!
-	k.camera_rig.set_zoom_target(0.96, true)
-	k.camera_rig.snap_immediate(plaza_w + Vector3(0.0, 0.0, 1.8))
-	for i in range(65):
-		var u := float(i) / 64.0
-		k.camera_rig.set_peek_yaw_immediate(lerpf(2.0, -3.0, u))
-		if i == 5:
-			await _sync_stage("shot1_chat_p2")
-		elif i == 16:
-			k.harbor_player_say("海风真舒服呀，一起去松瀑钓台吧！", _peer1_fp)
-		elif i == 22:
-			k.ui_root.harbor_overlay.set_earshot_expanded(true)
-			k.ui_root.harbor_overlay.queue_redraw()
-		await _capture_frame(frame_idx)
-		frame_idx += 1
-
-	# =========================================================================
-	# SHOT 2 (Frames 100..169, 2.33s): Lake Traveler Public Passport Card (Pine-Green Cover)
-	#   - Live 3D voxel portrait (gently rotated to prove live 3D SubViewport!)
-	#   - "近处听到的对话" + "对 Ta 说话" & "屏蔽此人" buttons
-	# =========================================================================
-	k.ui_root.harbor_overlay.set_earshot_expanded(false)
-	k.ui_root.hud.clear_toast()
-	k._dispatch_rimworld_action({"kind": "harbor_peer_card", "fp_id": _peer1_fp})
-	await _wait_frames(12)
-	var pm: Variant = k.ui_root.passport_modal
-	if pm != null:
-		var paud: Dictionary = pm.get_layout_audit()
-		print("HARBOR_QA_PASSPORT_AUDIT overflow=%d overlaps=%d theme=%s remote=%s" % [
-			int(paud.get("overflow", -1)),
-			int(paud.get("internal_overlaps", -1)),
-			String(pm.get_cover_theme().get("id", "")),
-			str(pm.is_remote_peer_mode()),
-		])
-	for i in range(70):
-		if pm != null and (i == 22 or i == 46):
-			if pm.has_method("_step_portrait_angle"):
-				pm.call("_step_portrait_angle", 1)
-		await _capture_frame(frame_idx)
-		frame_idx += 1
-	k.ui_root.close_all_modals()
-	await _wait_frames(6)
-
-	# =========================================================================
-	# SHOT 3 (Frames 170..269, 3.33s): NW Pine Waterfall Freshwater Pond Fishing Deck
-	#   - Shared 2-seat bench placed by Hero at EMPTY deck cell (29, 37) (clear of built-in (26..27, 37)!)
-	#   - Hero & Peer 1 co-sit together on Hero's shared placed bench!
-	#   - Wrapped Harbor Gift Box Parcel dropped on wooden deck at (28, 36)!
-	#   - Peer 2 casts fishing rod at (32, 35) into waterfall pond (32, 32) -> Hero joins side-by-side!
-	# =========================================================================
-	var deck_focus: Vector3 = hmap.cell_center_world(30, 34)
-	k.teleport_player_to_cell(Vector2i(28, 35))
-	k._sync_harbor_local_move(k.player_actor.current_anchor_pos, false)
-	var acre_nw := IsleTileMapScript.cell_to_acre(30, 35)
-	k.terrain_chunks.set_active_window(acre_nw, 2, true)
-	k.world_props.set_camera_view_acre(acre_nw, 2, true)
-	k._refresh_fauna_and_water_anchors(acre_nw)
-	k.camera_rig.set_zoom_target(0.98, true)
-	k.camera_rig.snap_immediate(deck_focus + Vector3(0.2, 0.0, 1.2))
-	await _wait_frames(4)
-
-	# Place Hero's shared 2-seat garden bench on EMPTY deck cell (29, 37) [occupies 29..30, 37]
-	var bench_slot := _find_pocket_slot(k, "furn_garden_bench")
-	var placed_bench_uid := ""
-	if bench_slot >= 0:
-		var b_before: int = k.harbor_shared_items.get_placed_furniture_count()
-		var bp_r: Dictionary = k.harbor_shared_items.place_furniture_from_pocket(bench_slot, Vector2i(28, 35), Vector2i(0, 1), Vector2i(29, 37), 0)
-		print("HARBOR_QA_BENCH_PLACE res=%s" % str(bp_r))
-		await _wait_until(func() -> bool: return k.harbor_shared_items.get_placed_furniture_count() > b_before, 6.0)
-		for f_uid_k in k.harbor_shared_items._placed_furniture.keys():
-			var rec: Dictionary = k.harbor_shared_items._placed_furniture[f_uid_k] as Dictionary
-			if String(rec.get("item_id", "")) == "furn_garden_bench":
-				placed_bench_uid = String(f_uid_k)
-				break
-
-	var apple_slot := _find_pocket_slot(k, "fruit_apple")
-	if apple_slot >= 0:
-		k.harbor_shared_items.drop_gift_from_pocket(apple_slot, Vector2i(28, 35), Vector2i(0, 1), Vector2i(28, 36))
-		await _wait_until(func() -> bool: return not k.harbor_shared_items.get_ground_drops_copy().is_empty(), 5.0)
-
-	# Ask Peer 1 to snap to deck & sit on Hero's shared bench slot 0, and Peer 2 to cast rod at (32, 35) into pond (32, 32)!
-	await _sync_stage("shot3_deck_setup", {"bench_uid": placed_bench_uid})
-	await _wait_until(func() -> bool:
-		var p1_s: Dictionary = k.harbor_peers.get_peer_state(_peer1_fp)
-		var p2_s: Dictionary = k.harbor_peers.get_peer_state(_peer2_fp)
-		var p1_seated := not placed_bench_uid.is_empty() and String(p1_s.get("seat_uid", "")).begins_with("furn:%s:" % placed_bench_uid)
-		var p2_casting := String(p2_s.get("fish_phase", "")) == "cast" and float(p2_s.get("cx", 99.0)) < 40.0
-		return p1_seated and p2_casting
-	, 8.0)
-	print("HARBOR_QA_SHOT3_PEERS bench=%s p1=%s p2=%s" % [
-		placed_bench_uid,
-		str(k.harbor_peers.get_peer_state(_peer1_fp).get("seat_uid", "")),
-		str(k.harbor_peers.get_peer_state(_peer2_fp).get("fish_phase", "")),
-	])
-
-	# Hero co-sits on slot 1 of the SAME shared bench right beside Peer 1!
-	if not placed_bench_uid.is_empty():
-		k._handle_outdoor_furniture_interact({
-			"kind": "outdoor_sit",
-			"pid": "hb_sh_%s" % placed_bench_uid,
-			"item_id": "furn_garden_bench",
-			"seat_hint": hmap.cell_center_world(30, 37),
-		})
-	await _wait_frames(10)
-	k.ui_root.hud.clear_toast()
-	if k.ui_root.hud.get("_autosave_badge_timer") != null:
-		k.ui_root.hud.set("_autosave_badge_timer", 0.0)
-		k.ui_root.hud.set("_last_autosave_rect", Rect2())
-	k.camera_rig.set_zoom_target(0.98, true)
-	k.camera_rig.snap_immediate(deck_focus + Vector3(0.2, 0.0, 1.2))
-	k.camera_rig.set_peek_yaw_immediate(-5.0)
-
-	# Frames 170..219: Hero & Peer 1 co-sitting on shared bench, wrapped gift parcel beside them, Peer 2 fishing in waterfall pond!
-	for i in range(50):
-		var u := float(i) / 49.0
-		k.camera_rig.set_peek_yaw_immediate(lerpf(-5.0, 2.0, u))
-		if i == 15:
-			var w_p2 := IsleHarborPeersScript.grid_to_world(hmap, 32.0, 32.0)
-			k.terrain_chunks.push_water_ripple(Vector2(w_p2.x, w_p2.z), 1.35)
-		await _capture_frame(frame_idx)
-		frame_idx += 1
-
-	# Hero stands up, steps to pond edge (30, 35) right beside Peer 2 (32, 35), equips rod & casts side-by-side!
-	k._stand_up_if_seated(true)
-	k.teleport_player_to_cell(Vector2i(30, 35))
+	print("HARBOR_QA_SHOT1_BEGIN")
+	_stream_outdoor_area(k, 56, 70)
+	k.teleport_player_to_cell(Vector2i(56, 73))
 	k.player_actor.apply_driven_motion(k.player_actor.current_anchor_pos, Vector2(0.0, -1.0), 0.0, 0.0)
-	var rod_slot := _find_pocket_slot(k, "tool_flimsy_rod")
-	if rod_slot >= 0:
-		k.pockets.equip_slot(rod_slot)
-		k._sync_player_handheld_prop()
 	k._sync_harbor_local_move(k.player_actor.current_anchor_pos, false)
-	var hero_water_w: Vector3 = hmap.cell_center_world(30, 32)
-	var dt_h: Dictionary = k.harbor_excursion.get_harbor_datetime()
-	var cast_r: Dictionary = k.fishing.cast_rod(
-		Vector2i(30, 35),
-		Vector2i(0, -1),
-		hmap,
-		k.pockets,
-		k.db,
-		"north",
-		int(dt_h.get("month", 6)),
-		int(dt_h.get("hour", 15)),
-		false,
-		k.session.world_seed,
-		Vector2i(30, 32),
-		hero_water_w,
-		k._get_rod_tip_world_pos(),
-		true
-	)
-	if bool(cast_r.get("ok", false)):
-		k.player_actor.set_fishing_motion_phase("casting", k.fishing.cast_bobber_pos)
-		k.harbor_net.send_fish("cast", 30.0, 32.0)
-		k.terrain_chunks.push_water_ripple(Vector2(hero_water_w.x, hero_water_w.z), 1.4)
-	k.ui_root.hud.clear_toast()
+	await _sync_stage("shot1_arch_setup", {"hero_fp": String(k.harbor_identity.fp_id)})
+	await _wait_until(func() -> bool:
+		var ok_all := true
+		for fp_s in want_fps:
+			var pst: Dictionary = k.harbor_peers.get_peer_state(fp_s)
+			if float(pst.get("cz", 0.0)) < 69.5:
+				ok_all = false
+		return ok_all
+	, 6.0)
+	_clear_hud_noise(k)
 	await _wait_frames(8)
 
-	# Frames 220..269: Side-by-side fishing (Hero + Peer 2) while Peer 1 relaxes on shared bench beside gift box!
-	for i in range(50):
-		var u := float(i) / 49.0
-		k.camera_rig.set_peek_yaw_immediate(lerpf(2.0, 7.0, u))
-		if i == 14:
-			await _sync_stage("shot3_peer2_hook")
-		elif i == 30:
-			await _sync_stage("shot3_peer2_catch")
+	var arch_cam_start: Vector3 = hmap.cell_center_world(56, 70) + Vector3(0.0, 0.0, 0.2)
+	var arch_cam_end: Vector3 = hmap.cell_center_world(56, 66) + Vector3(0.0, 0.0, 0.2)
+	# zoom 1.40 resolves to medium scenic pixel_scale_step (3x -> full arch + weathervane + pier in frame!)
+	k.camera_rig.set_zoom_target(1.40, true)
+	k.camera_rig.set_peek_yaw_immediate(-5.0)
+	k.camera_rig.snap_immediate(arch_cam_start)
+	await _wait_frames(2)
+
+	# Launch synchronized walk-through straight through the open archway (cx=55..57, cz=68..69)!
+	var hero_walk_dst: Vector3 = hmap.cell_center_world(56, 65)
+	var shot1_kf := -1
+	for i in range(90):
+		var u := float(i) / 89.0
+		var su := u * u * (3.0 - 2.0 * u)
+		k.camera_rig.snap_immediate(arch_cam_start.lerp(arch_cam_end, su))
+		k.camera_rig.set_peek_yaw_immediate(lerpf(-5.0, 4.0, su))
+		if i == 5:
+			await _sync_stage("shot1_arch_walk")
+			k._dispatch_rimworld_action({"kind": "walk", "stand_pos": hero_walk_dst, "face_pos": hero_walk_dst})
+		elif i == 24:
+			await _sync_stage("shot1_arch_chat")
+		elif i == 38:
+			k.harbor_player_say("穿过大拱门就是海港广场啦！", _peer1_fp)
+		await _capture_frame(frame_idx)
+		var h_cell: Vector2i = k.get_player_cell()
+		if shot1_kf < 0 and i >= 30 and (h_cell.y <= 69 or i == 46):
+			shot1_kf = frame_idx
+		frame_idx += 1
+	if shot1_kf < 0:
+		shot1_kf = frame_idx - 42
+	_keyframes["shot1_arch"] = shot1_kf
+	print("HARBOR_QA_SHOT1_DONE kf=%d hero_cell=%s" % [shot1_kf, str(k.get_player_cell())])
+
+	# =========================================================================
+	# SHOT 2A (70 frames, 2.33s): East Coastal Headland "海港大灯塔" (`harbor_grand_lighthouse`)
+	#   - Tall 10.8m stone-plinth coastal lighthouse overlooking the turquoise swash shoreline
+	#     with travelers relaxing on the coastal outlook bench & stool.
+	# =========================================================================
+	print("HARBOR_QA_SHOT2A_BEGIN")
+	k._stand_up_if_seated(true)
+	_clear_all_bubbles(k)
+	_stream_outdoor_area(k, 76, 56)
+	k.teleport_player_to_cell(Vector2i(74, 59))
+	k._sync_harbor_local_move(k.player_actor.current_anchor_pos, false)
+	await _sync_stage("shot2a_lighthouse_setup")
+	await _wait_until(func() -> bool:
+		var p1s: Dictionary = k.harbor_peers.get_peer_state(_peer1_fp)
+		var p2s: Dictionary = k.harbor_peers.get_peer_state(_peer2_fp)
+		return String(p1s.get("seat_uid", "")).begins_with("hb:hb_east_bench:") \
+			and String(p2s.get("seat_uid", "")).begins_with("hb:hb_east_stool:")
+	, 8.0)
+	# Hero co-sits on the remaining slot of hb_east_bench facing the East Ocean swash!
+	k._handle_outdoor_furniture_interact({
+		"kind": "outdoor_sit",
+		"pid": "hb_east_bench",
+		"item_id": "furn_garden_bench",
+		"seat_hint": hmap.cell_center_world(74, 59),
+	})
+	_clear_all_bubbles(k)
+	_clear_hud_noise(k)
+	await _wait_frames(10)
+
+	# Wide scenic zoom (4.0 -> step 2) shifted slightly north so ALL 10.8m of lighthouse + finial + swash waves fit cleanly!
+	var lh_cam_p: Vector3 = hmap.cell_center_world(77, 54) + Vector3(0.5, 2.4, 0.2)
+	k.camera_rig.set_zoom_target(4.0, true)
+	k.camera_rig.set_peek_yaw_immediate(-7.0)
+	k.camera_rig.snap_immediate(lh_cam_p)
+	await _wait_frames(3)
+	var shot2_lh_kf := frame_idx + 38
+	for i in range(70):
+		var u := float(i) / 69.0
+		var su := u * u * (3.0 - 2.0 * u)
+		k.camera_rig.snap_immediate(lh_cam_p + Vector3(lerpf(-0.3, 0.4, su), 0.0, lerpf(0.2, -0.2, su)))
+		k.camera_rig.set_peek_yaw_immediate(lerpf(-7.0, 5.0, su))
+		if i == 18:
+			await _sync_stage("shot2a_lighthouse_chat")
 		await _capture_frame(frame_idx)
 		frame_idx += 1
+	_keyframes["shot2_lighthouse"] = shot2_lh_kf
+	print("HARBOR_QA_SHOT2A_DONE kf=%d" % shot2_lh_kf)
 
-	# Final overlay layout audit on live 1320x828 window
+	# =========================================================================
+	# SHOT 2B (75 frames, 2.50s): NE L2 "山坡木凉亭" (`harbor_hill_pavilion`)
+	#   - 4 travelers co-sitting under the open 4-pillar `hip_pavilion` moss-green timber roof
+	#     around the stone tea table in the terraced wildflower garden!
+	# =========================================================================
+	print("HARBOR_QA_SHOT2B_BEGIN")
+	k._stand_up_if_seated(true)
+	_clear_all_bubbles(k)
+	_stream_outdoor_area(k, 70, 31)
+	k.teleport_player_to_cell(Vector2i(68, 32))
+	k._sync_harbor_local_move(k.player_actor.current_anchor_pos, false)
+	await _sync_stage("shot2b_pavilion_setup")
+	await _wait_until(func() -> bool:
+		var p1s: Dictionary = k.harbor_peers.get_peer_state(_peer1_fp)
+		var p2s: Dictionary = k.harbor_peers.get_peer_state(_peer2_fp)
+		var p3s: Dictionary = k.harbor_peers.get_peer_state(_peer3_fp)
+		return String(p1s.get("seat_uid", "")).begins_with("hb:hb_ne_tea_bench:") \
+			and String(p2s.get("seat_uid", "")).begins_with("hb:hb_ne_stool_e:") \
+			and String(p3s.get("seat_uid", "")).begins_with("hb:hb_ne_tea_bench:")
+	, 8.0)
+	k._handle_outdoor_furniture_interact({
+		"kind": "outdoor_sit",
+		"pid": "hb_ne_stool_w",
+		"item_id": "furn_stone_stool",
+		"seat_hint": hmap.cell_center_world(68, 32),
+	})
+	_clear_all_bubbles(k)
+	_clear_hud_noise(k)
+	await _wait_frames(10)
+
+	var pav_cam_p: Vector3 = hmap.cell_center_world(70, 30) + Vector3(0.0, 0.2, 0.5)
+	k.camera_rig.set_zoom_target(1.40, true)
+	k.camera_rig.set_peek_yaw_immediate(-8.0)
+	k.camera_rig.snap_immediate(pav_cam_p)
+	await _wait_frames(3)
+	var shot2_pav_kf := frame_idx + 30
+	for i in range(75):
+		var u := float(i) / 74.0
+		var su := u * u * (3.0 - 2.0 * u)
+		k.camera_rig.snap_immediate(pav_cam_p)
+		k.camera_rig.set_peek_yaw_immediate(lerpf(-8.0, 8.0, su))
+		if i == 18:
+			k.harbor_player_say("山坡木凉亭里吹风喝茶真惬意~", _peer2_fp)
+		await _capture_frame(frame_idx)
+		frame_idx += 1
+	_keyframes["shot2_pavilion"] = shot2_pav_kf
+	print("HARBOR_QA_SHOT2B_DONE kf=%d" % shot2_pav_kf)
+
+	# =========================================================================
+	# SHOT 3 (85 frames, 2.83s): North Plaza "潮音咖啡馆" Exterior Presence
+	#   - Warm amber glowing windows + crisp readable entrance occupancy plaque "屋内 3 人"
+	#   - Hero holding a real 3D takeout coffee cup (`cafe_takeout_oat`) outdoors in forecourt!
+	# =========================================================================
+	print("HARBOR_QA_SHOT3_BEGIN")
+	k._stand_up_if_seated(true)
+	_clear_all_bubbles(k)
+	_stream_outdoor_area(k, 56, 53)
+	k.teleport_player_to_cell(Vector2i(56, 55))
+	k._sync_harbor_local_move(k.player_actor.current_anchor_pos, false)
+	await _wait_frames(4)
+
+	# Hero enters cafe briefly to buy real Day-1 300 G takeout (`cafe_oat_latte` -> `cafe_takeout_oat`)
+	# then exits back onto the North Plaza cobblestone forecourt holding the 3D cup outdoors!
+	var tmp_ent: Dictionary = k.enter_cafe_shop()
+	var tk_res: Dictionary = k.cafe_order_takeout_op("cafe_oat_latte")
+	await _wait_frames(4)
+	var tmp_ext: Dictionary = k.exit_interior()
+	print("HARBOR_QA_SHOT3_TAKEOUT enter=%s ord=%s exit=%s prop=%s" % [
+		str(tmp_ent.get("ok", false)),
+		str(tk_res.get("ok", false)),
+		str(tmp_ext.get("ok", false)),
+		String(k.player_actor.equipped_prop_id),
+	])
+
+	# Send all 3 remote peers inside "cafe" so outdoor occupancy reaches 3 -> plaque "屋内 3 人"!
+	await _sync_stage("shot3_cafe_exterior_setup")
+	await _wait_until(func() -> bool:
+		k._sync_harbor_cafe_outdoor_presence()
+		return int(k.get_harbor_cafe_occupant_count()) >= 3
+	, 10.0)
+
+	# Golden twilight hour (17:42 UTC+8) boosts warm amber window glow & OmniLights while keeping crisp readability!
+	_apply_harbor_time(game, k, golden_dusk_utc)
+	_stream_outdoor_area(k, 56, 53)
+	k.teleport_player_to_cell(Vector2i(55, 55))
+	# Three-quarter left-front stance shows Hero's right hand holding the 3D takeout cup cleanly against the cobblestone!
+	k.player_actor.apply_driven_motion(k.player_actor.current_anchor_pos, Vector2(-0.78, 0.62).normalized(), 0.0, 0.0)
+	k._sync_player_handheld_prop()
+	k._sync_harbor_local_move(k.player_actor.current_anchor_pos, false)
+	k._sync_harbor_cafe_outdoor_presence()
+	_clear_all_bubbles(k)
+	_clear_hud_noise(k)
+	await _wait_frames(12)
+
+	var occ_st: Dictionary = k.world_props.get_harbor_cafe_occupancy_state()
+	print("HARBOR_QA_SHOT3_OCC state=%s prop=%s" % [str(occ_st), String(k.player_actor.equipped_prop_id)])
+
+	# Medium scenic framing (zoom 1.40 -> step 3) showing full cafe roof, warm windows, "屋内 3 人" badge & Hero's 3D cup!
+	var cafe_ext_cam: Vector3 = hmap.cell_center_world(56, 51) + Vector3(-0.1, 0.25, 1.35)
+	k.camera_rig.set_follow_actor(false)
+	k.camera_rig.set_zoom_target(1.40, true)
+	k.camera_rig.set_peek_yaw_immediate(-4.0)
+	k.camera_rig.snap_immediate(cafe_ext_cam)
+	await _wait_frames(3)
+	var shot3_kf := frame_idx + 44
+	for i in range(85):
+		var u := float(i) / 84.0
+		var su := u * u * (3.0 - 2.0 * u)
+		k.camera_rig.snap_immediate(cafe_ext_cam + Vector3(0.0, 0.0, lerpf(0.20, -0.15, su)))
+		k.camera_rig.set_peek_yaw_immediate(lerpf(-4.0, 4.0, su))
+		await _capture_frame(frame_idx)
+		frame_idx += 1
+	_keyframes["shot3_cafe_exterior"] = shot3_kf
+	print("HARBOR_QA_SHOT3_DONE kf=%d" % shot3_kf)
+
+	# =========================================================================
+	# SHOT 4 (110 frames, 3.67s): Spacious 19.2m x 12.0m "潮音咖啡馆" Multi-Group Interior
+	#   - Barista "焙豆" behind the walnut siphon bar
+	#   - 3-wall curtains & crisp sunny afternoon volumetric window light shafts
+	#   - 4 hydrated 3D voxel travelers co-sitting across ALL 3 seating zones:
+	#       * Walnut Siphon Bar: Hero ("麦麦", `cafe_takeout_oat`) on `cf_stool3`
+	#                            + Peer 1 ("阿树", `cafe_takeout_mocha`) on `cf_stool2`
+	#       * West Window Bistro: Peer 2 ("小风", `cafe_blend_tide`) on `cf_west_chair3` (facing east so 3D cup pops!)
+	#       * East Hearth Sofa Lounge: Peer 3 ("云朵", `cafe_citrus_brew`) on `cf_east_sofa`
+	#   - Live multi-cluster indoor chat bubbles!
+	# =========================================================================
+	print("HARBOR_QA_SHOT4_BEGIN")
+	# Restore sunny afternoon (15:15 UTC+8) BEFORE entering so bright golden afternoon window light shafts shine!
+	_apply_harbor_time(game, k, sunny_utc)
+	var ent_in: Dictionary = k.enter_cafe_shop()
+	print("HARBOR_QA_SHOT4_ENTER res=%s in_cafe=%s" % [str(ent_in.get("ok", false)), str(k.is_in_harbor_cafe())])
+	k.interior_stage._apply_indoor_environment(true)
+	k.interior_stage._rebuild_window_lighting_rig()
+	await _wait_frames(6)
+
+	# Coordinate all 3 remote peers to take their 3 cluster seats & order their 3 distinct 3D cups!
+	await _sync_stage("shot4_cafe_interior_setup")
+	await _wait_until(func() -> bool:
+		var p1s: Dictionary = k.harbor_peers.get_peer_state(_peer1_fp)
+		var p2s: Dictionary = k.harbor_peers.get_peer_state(_peer2_fp)
+		var p3s: Dictionary = k.harbor_peers.get_peer_state(_peer3_fp)
+		var ok_seats := String(p1s.get("seat_uid", "")) == "cafe:cf_stool2:0" \
+			and String(p2s.get("seat_uid", "")) == "cafe:cf_west_chair4:0" \
+			and String(p3s.get("seat_uid", "")).begins_with("cafe:cf_east_sofa:")
+		var ok_cups := String(p1s.get("held_tool", "")) == "cafe_takeout_mocha" \
+			and String(p2s.get("held_tool", "")) == "cafe_blend_tide" \
+			and String(p3s.get("held_tool", "")) == "cafe_citrus_brew"
+		return ok_seats and ok_cups
+	, 12.0)
+
+	# Hero sits on `cf_stool3` right beside Peer 1 across from Barista "焙豆", holding `cafe_takeout_oat`!
+	var s3_ent: Dictionary = k.interior_stage.get_furniture_entry("cf_stool3")
+	k._handle_indoor_furniture_interact({
+		"uid": "cf_stool3",
+		"sub": "sit",
+		"item_id": "furn_cafe_barstool",
+		"seat_hint": s3_ent.get("world_pos", Vector3.ZERO),
+	})
+	k._sync_player_handheld_prop()
+	_clear_all_bubbles(k)
+	_clear_hud_noise(k)
+	await _wait_frames(12)
+
+	print("HARBOR_QA_SHOT4_CUPS hero=%s p1=%s p2=%s p3=%s occ=%d" % [
+		String(k.player_actor.equipped_prop_id),
+		String(k.harbor_peers.get_peer_state(_peer1_fp).get("held_tool", "")),
+		String(k.harbor_peers.get_peer_state(_peer2_fp).get("held_tool", "")),
+		String(k.harbor_peers.get_peer_state(_peer3_fp).get("held_tool", "")),
+		int(k.get_harbor_cafe_occupant_count()),
+	])
+
+	# Frame the full 19.2m x 12.0m interior showing all 3 seating clusters, Barista "焙豆", 3-wall curtains & light shafts!
+	k.camera_rig.set_follow_actor(false)
+	k.camera_rig.set_zoom_target(1.0, true)
+	k.camera_rig.set_peek_yaw_immediate(-5.0)
+	k.camera_rig.snap_immediate(Vector3(0.0, 0.0, 0.15))
+	await _wait_frames(3)
+
+	var shot4_kf := frame_idx + 60
+	for i in range(110):
+		var u := float(i) / 109.0
+		var su := u * u * (3.0 - 2.0 * u)
+		k.camera_rig.snap_immediate(Vector3(lerpf(-0.35, 0.35, su), 0.0, lerpf(0.25, -0.05, su)))
+		k.camera_rig.set_peek_yaw_immediate(lerpf(-5.0, 5.0, su))
+		if i == 34:
+			await _sync_stage("shot4_cafe_chat_1")
+		elif i == 44:
+			await _sync_stage("shot4_cafe_chat_2")
+		elif i == 50:
+			k.harbor_player_say("焙豆老板的燕麦拿铁外带超顺口！", _peer1_fp)
+		await _capture_frame(frame_idx)
+		frame_idx += 1
+	_keyframes["shot4_cafe_interior"] = shot4_kf
+	print("HARBOR_QA_SHOT4_DONE kf=%d" % shot4_kf)
+
+	# Write keyframe manifest & final overlay layout audit
+	_write_json_atomic(_frames_dir.path_join("keyframes.json"), _keyframes)
 	var ov_audit: Array = k.ui_root.harbor_overlay.get_layout_audit()
-	print("HARBOR_QA_DONE frames=%d overlay_violations=%s" % [_frames_saved, str(ov_audit)])
+	print("HARBOR_QA_DONE frames=%d keyframes=%s overlay_violations=%s" % [_frames_saved, str(_keyframes), str(ov_audit)])
 	k.shutdown_kernel()
 	await _wait_frames(3)
 	quit(0)

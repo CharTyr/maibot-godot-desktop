@@ -68,6 +68,7 @@ var _feedback_is_error: bool = false
 var _tab_anim_s: float = 1.0
 var _cursor_phase_s: float = 0.0
 var _web_upload_cb: Variant = null
+var _web_upload_owner_id: int = 0
 var force_web_ui_for_test: bool = false
 
 var _tier: int = M.TIER_DESKTOP
@@ -126,7 +127,9 @@ func _ensure_web_import_bridge() -> void:
 	var win := JavaScriptBridge.get_interface("window")
 	if win == null:
 		return
+	_web_upload_owner_id = get_instance_id()
 	win._mvSaveImportCb = _web_upload_cb
+	win._mvSaveImportOwner = _web_upload_owner_id
 	JavaScriptBridge.eval("""
 		(function(maxBytes){
 			if (!window._mvReadSaveFile) {
@@ -171,13 +174,19 @@ func _ensure_web_import_bridge() -> void:
 			if (!window._mvSaveDropBound) {
 				window._mvSaveDropBound = true;
 				window.addEventListener('dragover', function(ev){
-					if (!window._mvSaveDropEnabled) return;
 					ev.preventDefault();
+					if (!window._mvSaveDropEnabled) {
+						if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'none';
+						return;
+					}
 					if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
 				});
 				window.addEventListener('drop', function(ev){
-					if (!window._mvSaveDropEnabled) return;
 					ev.preventDefault();
+					if (!window._mvSaveDropEnabled) {
+						if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'none';
+						return;
+					}
 					var files = ev.dataTransfer && ev.dataTransfer.files;
 					var f = files && files[0];
 					if (window._mvReadSaveFile) window._mvReadSaveFile(f || null);
@@ -191,18 +200,40 @@ func _enable_web_drop_zone() -> void:
 	if not OS.has_feature("web") or DisplayServer.get_name() == "headless":
 		return
 	_ensure_web_import_bridge()
-	var win := JavaScriptBridge.get_interface("window")
-	if win != null:
-		win._mvSaveDropEnabled = true
+	JavaScriptBridge.eval("""
+		(function(){
+			if (typeof window._mvSetSaveDropEnabled === 'function') {
+				window._mvSetSaveDropEnabled(true);
+			} else {
+				window._mvSaveDropEnabled = true;
+			}
+		})();
+	""", true)
 
 
 func _cleanup_web_import() -> void:
+	var prev_cb: Variant = _web_upload_cb
+	var owner_id := _web_upload_owner_id
 	_web_upload_cb = null
-	if OS.has_feature("web"):
+	_web_upload_owner_id = 0
+	if OS.has_feature("web") and (prev_cb != null or owner_id != 0):
 		var win := JavaScriptBridge.get_interface("window")
 		if win != null:
-			win._mvSaveDropEnabled = false
-			win._mvSaveImportCb = null
+			var cur_owner: Variant = win._mvSaveImportOwner
+			var same_owner: bool = (owner_id != 0 and cur_owner != null and int(cur_owner) == owner_id)
+			var same_cb: bool = (prev_cb != null and bool(win._mvSaveImportCb == prev_cb))
+			if same_owner or same_cb:
+				JavaScriptBridge.eval("""
+					(function(){
+						if (typeof window._mvSetSaveDropEnabled === 'function') {
+							window._mvSetSaveDropEnabled(false);
+						} else {
+							window._mvSaveDropEnabled = false;
+						}
+					})();
+				""", true)
+				win._mvSaveImportCb = null
+				win._mvSaveImportOwner = 0
 	var tmp_path := "user://web_upload_bundle.mvsave.json"
 	if FileAccess.file_exists(tmp_path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_path))
@@ -816,10 +847,7 @@ func trigger_export_selected(dest_path: String = "") -> Dictionary:
 	return res
 
 
-func trigger_import_path(src_path: String) -> Dictionary:
-	if save_store == null:
-		save_store = IsleSaveScript.new()
-	var res := save_store.import_slot_bundle(src_path)
+func _finish_import_result(res: Dictionary, src_label: String) -> Dictionary:
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("slot_id", ""))
 		_portrait_cache.clear()
@@ -830,12 +858,19 @@ func trigger_import_path(src_path: String) -> Dictionary:
 		var sum_d: Dictionary = res.get("summary", {}) as Dictionary
 		set_feedback("已导入「%s · %s」为独立新档" % [String(sum_d.get("player_name", "麦麦")), String(sum_d.get("island_name", new_id))], false)
 		_emit_selected_biome_preview()
-		slot_imported.emit(new_id, src_path)
+		slot_imported.emit(new_id, src_label)
 	else:
 		ValleyPocketUiTheme.play_sfx("cancel", self)
 		var imp_reason := String(res.get("reason", "invalid_bundle"))
 		set_feedback("3 个存档槽已满，请先删除一个空位" if imp_reason == "slots_full" else ("导入校验未通过：%s" % imp_reason), true)
 	return res
+
+
+func trigger_import_path(src_path: String) -> Dictionary:
+	if save_store == null:
+		save_store = IsleSaveScript.new()
+	var res := save_store.import_slot_bundle(src_path)
+	return _finish_import_result(res, src_path)
 
 
 func trigger_recover_selected() -> Dictionary:
@@ -924,18 +959,10 @@ func import_web_bundle_json(raw_json: String) -> Dictionary:
 	if raw_bytes.size() > WEB_MAX_IMPORT_BYTES:
 		set_feedback("存档文件超过 16 MB 上限，无法导入", true)
 		return {"ok": false, "reason": "file_too_large"}
-	var tmp_path := "user://web_upload_bundle.mvsave.json"
-	var wf := FileAccess.open(tmp_path, FileAccess.WRITE)
-	if wf == null:
-		set_feedback("无法写入浏览器暂存区", true)
-		return {"ok": false, "reason": "tmp_write_failed"}
-	wf.store_buffer(raw_bytes)
-	wf.flush()
-	wf.close()
-	var res := trigger_import_path(tmp_path)
-	if FileAccess.file_exists(tmp_path):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_path))
-	return res
+	if save_store == null:
+		save_store = IsleSaveScript.new()
+	var res := save_store.import_slot_bundle_json(raw_json)
+	return _finish_import_result(res, "memory://web_upload.mvsave.json")
 
 
 func _on_web_bundle_uploaded(args: Array) -> void:
@@ -1301,19 +1328,19 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 		KEY_ENTER, KEY_KP_ENTER:
 			if _sub_mode == "slots" and _confirm_delete_slot.is_empty():
+				var vp_e := get_viewport()
+				if vp_e != null:
+					vp_e.set_input_as_handled()
 				var sel_e := get_selected_slot()
 				if sel_e.is_empty() or not bool(sel_e.get("exists", false)):
 					_activate_hit("new_slot")
 				else:
 					_activate_hit("primary_cta")
-				var vp_e := get_viewport()
-				if vp_e != null:
-					vp_e.set_input_as_handled()
 			elif _sub_mode == "import" and _selected_bundle_idx >= 0:
-				_activate_hit("imp_apply")
 				var vp_i := get_viewport()
 				if vp_i != null:
 					vp_i.set_input_as_handled()
+				_activate_hit("imp_apply")
 
 
 func _draw() -> void:

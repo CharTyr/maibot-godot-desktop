@@ -141,26 +141,166 @@ static func is_valid_sha256_hex(h: String) -> bool:
 	return true
 
 
+static func _is_valid_port_str(port_str: String) -> bool:
+	if port_str.is_empty() or port_str.length() > 5 or port_str.begins_with("0"):
+		return false
+	for i in range(port_str.length()):
+		var c := port_str.unicode_at(i)
+		if c < 48 or c > 57:
+			return false
+	var port_num := int(port_str)
+	return port_num >= 1 and port_num <= 65535
+
+
+static func _is_valid_ipv6_literal(inner: String) -> bool:
+	if inner.length() < 2 or inner.find(":") < 0 or inner.find(":::") >= 0:
+		return false
+	if (inner.begins_with(":") and not inner.begins_with("::")) or (inner.ends_with(":") and not inner.ends_with("::")):
+		return false
+	var double_colon_count := 0
+	var pos := inner.find("::")
+	while pos >= 0:
+		double_colon_count += 1
+		if double_colon_count > 1:
+			return false
+		pos = inner.find("::", pos + 2)
+	for i in range(inner.length()):
+		var c := inner.unicode_at(i)
+		var is_hex := (c >= 48 and c <= 57) or (c >= 65 and c <= 70) or (c >= 97 and c <= 102)
+		if not (is_hex or c == 58 or c == 46): # ':' or '.'
+			return false
+	return true
+
+
+static func _is_valid_host_or_ipv4(host: String) -> bool:
+	if host.is_empty() or host.length() > 253:
+		return false
+	if host.begins_with(".") or host.ends_with(".") or host.begins_with("-") or host.ends_with("-") or host.find("..") >= 0:
+		return false
+	var labels := host.split(".", true)
+	var all_numeric := true
+	for lbl in labels:
+		if lbl.is_empty() or lbl.begins_with("-") or lbl.ends_with("-"):
+			return false
+		var lbl_digits := true
+		for i in range(lbl.length()):
+			var c := lbl.unicode_at(i)
+			var is_d := (c >= 48 and c <= 57)
+			var is_a := (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+			if not (is_d or is_a or c == 45):
+				return false
+			if not is_d:
+				lbl_digits = false
+		if not lbl_digits:
+			all_numeric = false
+	if all_numeric:
+		if labels.size() != 4:
+			return false
+		for oct in labels:
+			if oct.length() > 3 or (oct.length() > 1 and oct.begins_with("0")) or int(oct) > 255:
+				return false
+	return true
+
+
+static func _hex_val(c: int) -> int:
+	if c >= 48 and c <= 57:
+		return c - 48
+	if c >= 65 and c <= 70:
+		return 10 + (c - 65)
+	if c >= 97 and c <= 102:
+		return 10 + (c - 97)
+	return -1
+
+
+static func _percent_decode_ascii(seg: String) -> String:
+	var out := ""
+	var i := 0
+	var n := seg.length()
+	while i < n:
+		var ch := seg.unicode_at(i)
+		if ch == 37 and i + 2 < n: # '%'
+			var hi := _hex_val(seg.unicode_at(i + 1))
+			var lo := _hex_val(seg.unicode_at(i + 2))
+			if hi >= 0 and lo >= 0:
+				var byte_v := (hi << 4) | lo
+				out += char(byte_v)
+				i += 3
+				continue
+		out += seg.substr(i, 1)
+		i += 1
+	return out
+
+
 static func normalize_base_url(raw_url: String) -> String:
+	# Reject non-whitespace control characters even at string boundaries before strip_edges() can trim them.
+	for i in range(raw_url.length()):
+		var rc := raw_url.unicode_at(i)
+		if (rc < 32 and rc != 9 and rc != 10 and rc != 13) or rc == 127:
+			return ""
 	var s := raw_url.strip_edges()
-	while s.ends_with("/"):
-		s = s.substr(0, s.length() - 1)
 	if s.is_empty():
 		return ""
 	for i in range(s.length()):
 		var c := s.unicode_at(i)
 		if c <= 32 or c == 127:
 			return ""
+		if c == 63 or c == 35 or c == 92 or c == 64: # '?', '#', '\\', '@'
+			return ""
+	var scheme := ""
 	var rest := ""
 	if s.begins_with("http://"):
+		scheme = "http://"
 		rest = s.substr("http://".length())
 	elif s.begins_with("https://"):
+		scheme = "https://"
 		rest = s.substr("https://".length())
 	else:
 		return ""
 	if rest.is_empty() or rest.begins_with("/"):
 		return ""
-	return s
+	var slash_pos := rest.find("/")
+	var authority := rest.substr(0, slash_pos) if slash_pos >= 0 else rest
+	var path := rest.substr(slash_pos) if slash_pos >= 0 else ""
+	if authority.is_empty():
+		return ""
+	if authority.begins_with("["):
+		var rb := authority.find("]")
+		if rb <= 1:
+			return ""
+		var inner_v6 := authority.substr(1, rb - 1)
+		if not _is_valid_ipv6_literal(inner_v6):
+			return ""
+		var tail := authority.substr(rb + 1)
+		if not tail.is_empty():
+			if not tail.begins_with(":"):
+				return ""
+			if not _is_valid_port_str(tail.substr(1)):
+				return ""
+	else:
+		if authority.find("[") >= 0 or authority.find("]") >= 0:
+			return ""
+		var colon := authority.find(":")
+		var host := authority
+		if colon >= 0:
+			if authority.find(":", colon + 1) >= 0:
+				return ""
+			host = authority.substr(0, colon)
+			var port_s := authority.substr(colon + 1)
+			if not _is_valid_port_str(port_s):
+				return ""
+		if not _is_valid_host_or_ipv4(host):
+			return ""
+	while path.ends_with("/"):
+		path = path.substr(0, path.length() - 1)
+	if not path.is_empty():
+		var segs := path.substr(1).split("/", true)
+		for seg in segs:
+			if seg.is_empty() or seg == "..":
+				return ""
+			var dec := _percent_decode_ascii(seg)
+			if dec == ".." or dec.find("/") >= 0 or dec.find("\\") >= 0:
+				return ""
+	return scheme + authority + path
 
 
 static func _parse_query_params(raw_search: String) -> Dictionary:
@@ -187,21 +327,25 @@ static func _parse_query_params(raw_search: String) -> Dictionary:
 
 
 static func _extract_url_host(norm_url: String) -> String:
+	var s := norm_url.strip_edges()
 	var rest := ""
-	if norm_url.begins_with("https://"):
-		rest = norm_url.substr("https://".length())
-	elif norm_url.begins_with("http://"):
-		rest = norm_url.substr("http://".length())
+	if s.begins_with("https://"):
+		rest = s.substr("https://".length())
+	elif s.begins_with("http://"):
+		rest = s.substr("http://".length())
 	else:
 		return ""
-	var slash_pos := rest.find("/")
-	var authority := rest.substr(0, slash_pos) if slash_pos >= 0 else rest
-	var at_pos := authority.rfind("@")
-	if at_pos >= 0:
-		authority = authority.substr(at_pos + 1)
+	var end_pos := rest.length()
+	for delim in ["/", "?", "#", "\\"]:
+		var d_pos := rest.find(delim)
+		if d_pos >= 0 and d_pos < end_pos:
+			end_pos = d_pos
+	var authority := rest.substr(0, end_pos)
+	if authority.is_empty() or authority.find("@") >= 0:
+		return ""
 	if authority.begins_with("["):
 		var rb := authority.find("]")
-		return authority.substr(0, rb + 1).to_lower() if rb > 0 else authority.to_lower()
+		return authority.substr(0, rb + 1).to_lower() if rb > 1 else ""
 	var colon := authority.find(":")
 	return (authority.substr(0, colon) if colon >= 0 else authority).to_lower()
 

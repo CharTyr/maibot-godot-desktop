@@ -10,6 +10,7 @@ class_name IsleSettingsModal
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
+const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 
 signal quality_mode_changed(mode_id: String)
 signal audio_settings_changed(ambience_level: String, sfx_level: String)
@@ -389,11 +390,14 @@ static func has_free_wardrobe_launch_flag(extra_args: PackedStringArray = Packed
 			(function(){
 				try {
 					var sp = new URLSearchParams((window.location && window.location.search) ? window.location.search : '');
-					var q = String(sp.get('free_wardrobe') || '').trim().toLowerCase();
-					if (q === '1' || q === 'true') return '1';
+					if (sp.has('free_wardrobe')) {
+						var q = String(sp.get('free_wardrobe') || '').trim().toLowerCase();
+						if (q === '1' || q === 'true' || q === 'yes' || q === 'on') return '1';
+						if (q === '0' || q === 'false' || q === 'no' || q === 'off') return '0';
+					}
 					var cfg = (window.MAIVALLEY_CONFIG && typeof window.MAIVALLEY_CONFIG === 'object') ? window.MAIVALLEY_CONFIG : {};
 					var c = cfg.freeWardrobe !== undefined ? cfg.freeWardrobe : cfg.free_wardrobe;
-					if (c === true || c === 1 || String(c || '').trim().toLowerCase() === 'true' || String(c || '').trim() === '1') return '1';
+					if (c === true || c === 1 || String(c || '').trim().toLowerCase() === 'true' || String(c || '').trim().toLowerCase() === '1') return '1';
 					return '0';
 				} catch (_e) {
 					return '0';
@@ -430,6 +434,7 @@ static func persist_free_wardrobe_setting(enabled: bool) -> void:
 	if fa != null:
 		fa.store_string(JSON.stringify(payload, "\t"))
 		fa.close()
+		IsleSaveScript.sync_web_idbfs("audio_settings")
 
 
 func sync_free_wardrobe_state(enabled: bool, persisted_sync: bool = false) -> void:
@@ -505,6 +510,7 @@ func _save_settings(write_free_wardrobe: bool = false) -> void:
 	if fa != null:
 		fa.store_string(JSON.stringify(payload, "\t"))
 		fa.close()
+		IsleSaveScript.sync_web_idbfs("audio_settings")
 
 
 func set_free_wardrobe_enabled(enabled: bool, emit_change: bool = true) -> void:

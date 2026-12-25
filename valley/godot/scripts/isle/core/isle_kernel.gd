@@ -132,6 +132,7 @@ var harbor_shared_items: IsleHarborSharedItemsScript = null
 var _harbor_boot_args: PackedStringArray = PackedStringArray()
 var web_config_override: Dictionary = {} # Test-injectable Web bridge ({search, config, free_wardrobe, freeWardrobe})
 var _web_lifecycle_cb: Variant = null
+var _web_lifecycle_owner_id: int = 0
 var _dev_free_wardrobe: bool = false
 var _harbor_speech_gen: int = 0
 var _harbor_active_seat_uid: String = ""
@@ -11496,7 +11497,9 @@ func _install_web_lifecycle_hooks() -> void:
 	var win := JavaScriptBridge.get_interface("window")
 	if win == null:
 		return
+	_web_lifecycle_owner_id = get_instance_id()
 	win._mvKernelLifecycleCb = _web_lifecycle_cb
+	win._mvKernelLifecycleOwner = _web_lifecycle_owner_id
 	JavaScriptBridge.eval("""
 		(function(){
 			if (window._mvKernelLifecycleBound) return;
@@ -11516,11 +11519,19 @@ func _install_web_lifecycle_hooks() -> void:
 
 
 func _cleanup_web_lifecycle_hooks() -> void:
+	var prev_cb: Variant = _web_lifecycle_cb
+	var owner_id := _web_lifecycle_owner_id
 	_web_lifecycle_cb = null
-	if OS.has_feature("web"):
+	_web_lifecycle_owner_id = 0
+	if OS.has_feature("web") and (prev_cb != null or owner_id != 0):
 		var win := JavaScriptBridge.get_interface("window")
 		if win != null:
-			win._mvKernelLifecycleCb = null
+			var cur_owner: Variant = win._mvKernelLifecycleOwner
+			var same_owner: bool = (owner_id != 0 and cur_owner != null and int(cur_owner) == owner_id)
+			var same_cb: bool = (prev_cb != null and bool(win._mvKernelLifecycleCb == prev_cb))
+			if same_owner or same_cb:
+				win._mvKernelLifecycleCb = null
+				win._mvKernelLifecycleOwner = 0
 
 
 func _on_web_lifecycle_flush(args: Array) -> void:
@@ -17077,42 +17088,73 @@ static func _is_truthy_web_flag(val: Variant) -> bool:
 	return false
 
 
-static func read_web_free_wardrobe_flag(web_override: Dictionary = {}) -> bool:
+static func _is_falsy_web_flag(val: Variant) -> bool:
+	if val is bool:
+		return not bool(val)
+	if val is int or val is float:
+		return int(val) == 0
+	if val is String:
+		return String(val).strip_edges().to_lower() in ["0", "false", "no", "off"]
+	return false
+
+
+static func read_web_free_wardrobe_override(web_override: Dictionary = {}) -> int:
+	## Tri-state Web free-wardrobe resolver: 1 = enabled, 0 = explicitly disabled by URL ?free_wardrobe=0/false, -1 = unset.
 	if not web_override.is_empty():
 		if web_override.has("search"):
 			var qp := IsleHarborNetClientScript._parse_query_params(String(web_override.get("search", "")))
-			if _is_truthy_web_flag(qp.get("free_wardrobe", "")):
-				return true
+			if qp.has("free_wardrobe"):
+				var qv: Variant = qp.get("free_wardrobe", "")
+				if _is_truthy_web_flag(qv):
+					return 1
+				if _is_falsy_web_flag(qv):
+					return 0
 		if web_override.get("query_params") is Dictionary:
 			var qpd := web_override["query_params"] as Dictionary
-			if _is_truthy_web_flag(qpd.get("free_wardrobe", "")):
-				return true
+			if qpd.has("free_wardrobe"):
+				var qdv: Variant = qpd.get("free_wardrobe", "")
+				if _is_truthy_web_flag(qdv):
+					return 1
+				if _is_falsy_web_flag(qdv):
+					return 0
 		var cfg_v: Variant = web_override.get("maivalley_config", web_override.get("config", null))
 		if cfg_v is Dictionary:
 			var cfg_d := cfg_v as Dictionary
 			if _is_truthy_web_flag(cfg_d.get("freeWardrobe", cfg_d.get("free_wardrobe", false))):
-				return true
+				return 1
 		if _is_truthy_web_flag(web_override.get("freeWardrobe", web_override.get("free_wardrobe", false))):
-			return true
-		return false
+			return 1
+		return -1
 	if not OS.has_feature("web"):
-		return false
+		return -1
 	var raw_res: Variant = JavaScriptBridge.eval("""
 		(function(){
 			try {
 				var sp = new URLSearchParams((window.location && window.location.search) ? window.location.search : '');
-				var q = String(sp.get('free_wardrobe') || '').trim().toLowerCase();
-				if (q === '1' || q === 'true') return '1';
+				if (sp.has('free_wardrobe')) {
+					var q = String(sp.get('free_wardrobe') || '').trim().toLowerCase();
+					if (q === '1' || q === 'true' || q === 'yes' || q === 'on') return '1';
+					if (q === '0' || q === 'false' || q === 'no' || q === 'off') return '0';
+				}
 				var cfg = (window.MAIVALLEY_CONFIG && typeof window.MAIVALLEY_CONFIG === 'object') ? window.MAIVALLEY_CONFIG : {};
 				var c = cfg.freeWardrobe !== undefined ? cfg.freeWardrobe : cfg.free_wardrobe;
-				if (c === true || c === 1 || String(c || '').trim().toLowerCase() === 'true' || String(c || '').trim() === '1') return '1';
-				return '0';
+				if (c === true || c === 1 || String(c || '').trim().toLowerCase() === 'true' || String(c || '').trim().toLowerCase() === '1') return '1';
+				return '-1';
 			} catch (_e) {
-				return '0';
+				return '-1';
 			}
 		})();
 	""", true)
-	return _is_truthy_web_flag(raw_res)
+	var s := String(raw_res).strip_edges().to_lower()
+	if s == "1" or s == "true":
+		return 1
+	if s == "0" or s == "false":
+		return 0
+	return -1
+
+
+static func read_web_free_wardrobe_flag(web_override: Dictionary = {}) -> bool:
+	return read_web_free_wardrobe_override(web_override) == 1
 
 
 func _resolve_initial_free_wardrobe(extra_args: PackedStringArray = PackedStringArray()) -> bool:
@@ -17136,8 +17178,11 @@ func _resolve_initial_free_wardrobe(extra_args: PackedStringArray = PackedString
 	var env_v := OS.get_environment("MAIVALLEY_FREE_WARDROBE").strip_edges().to_lower()
 	if env_v in ["1", "true"]:
 		return true
-	if read_web_free_wardrobe_flag(web_config_override):
+	var web_ov := read_web_free_wardrobe_override(web_config_override)
+	if web_ov == 1:
 		return true
+	if web_ov == 0:
+		return false
 	return enabled
 
 
@@ -17154,6 +17199,7 @@ func _persist_free_wardrobe_setting(enabled: bool) -> void:
 	if fa != null:
 		fa.store_string(JSON.stringify(payload, "\t"))
 		fa.close()
+		IsleSaveScript.sync_web_idbfs("audio_settings")
 
 
 func is_free_wardrobe_enabled() -> bool:

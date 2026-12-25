@@ -710,9 +710,32 @@ static func sync_web_idbfs(reason: String = "") -> void:
 				}
 				var fs = (window.Module && window.Module.FS) || window.FS || (typeof FS !== 'undefined' ? FS : null);
 				if (fs && typeof fs.syncfs === 'function') {
-					fs.syncfs(false, function(_err){});
+					if (window._mvFallbackSyncing) {
+						window._mvFallbackQueued = true;
+						return;
+					}
+					var runFallback = function() {
+						window._mvFallbackSyncing = true;
+						try {
+							fs.syncfs(false, function(_err){
+								if (window._mvFallbackQueued) {
+									window._mvFallbackQueued = false;
+									runFallback();
+								} else {
+									window._mvFallbackSyncing = false;
+								}
+							});
+						} catch (_e2) {
+							window._mvFallbackSyncing = false;
+							window._mvFallbackQueued = false;
+						}
+					};
+					runFallback();
 				}
-			} catch (_e) {}
+			} catch (_e) {
+				window._mvFallbackSyncing = false;
+				window._mvFallbackQueued = false;
+			}
 		})(%s);
 	""" % reason_js, true)
 
@@ -1351,18 +1374,7 @@ func export_slot_bundle(slot_name: String, dest_path: String = "", live_world_ov
 	}
 
 
-func inspect_bundle_file(src_path: String) -> Dictionary:
-	var clean_p := src_path.strip_edges()
-	if clean_p.is_empty():
-		return {"ok": false, "reason": "empty_path"}
-	var abs_p := ProjectSettings.globalize_path(clean_p) if clean_p.begins_with("user://") or clean_p.begins_with("res://") else clean_p
-	if not FileAccess.file_exists(abs_p):
-		return {"ok": false, "reason": "missing"}
-	var f := FileAccess.open(abs_p, FileAccess.READ)
-	if f == null:
-		return {"ok": false, "reason": "open_failed"}
-	var raw := f.get_as_text()
-	f.close()
+func inspect_bundle_text(raw: String, clean_p: String = "", abs_p: String = "") -> Dictionary:
 	if raw.strip_edges().is_empty():
 		return {"ok": false, "reason": "empty_file"}
 	var parser := JSON.new()
@@ -1415,7 +1427,7 @@ func inspect_bundle_file(src_path: String) -> Dictionary:
 		"ok": true,
 		"path": clean_p,
 		"abs_path": abs_p,
-		"filename": abs_p.get_file(),
+		"filename": abs_p.get_file() if not abs_p.is_empty() else "web_upload.mvsave.json",
 		"exported_at_unix": exp_ts,
 		"source_slot": String(payload.get("source_slot", "imported")),
 		"world": world_d,
@@ -1425,10 +1437,22 @@ func inspect_bundle_file(src_path: String) -> Dictionary:
 	}
 
 
-func import_slot_bundle(src_path: String, target_slot: String = "") -> Dictionary:
-	## Verifies a .mvsave.json bundle (outer bundle checksum + inner world envelope checksum + all UGC SHA-256 blobs)
-	## and imports it into a fresh isolated writable homestead slot without overwriting any existing save!
-	var chk := inspect_bundle_file(src_path)
+func inspect_bundle_file(src_path: String) -> Dictionary:
+	var clean_p := src_path.strip_edges()
+	if clean_p.is_empty():
+		return {"ok": false, "reason": "empty_path"}
+	var abs_p := ProjectSettings.globalize_path(clean_p) if clean_p.begins_with("user://") or clean_p.begins_with("res://") else clean_p
+	if not FileAccess.file_exists(abs_p):
+		return {"ok": false, "reason": "missing"}
+	var f := FileAccess.open(abs_p, FileAccess.READ)
+	if f == null:
+		return {"ok": false, "reason": "open_failed"}
+	var raw := f.get_as_text()
+	f.close()
+	return inspect_bundle_text(raw, clean_p, abs_p)
+
+
+func _import_validated_bundle(chk: Dictionary, target_slot: String = "") -> Dictionary:
 	if not bool(chk.get("ok", false)):
 		return chk
 	var dst := target_slot.strip_edges().to_lower()
@@ -1463,9 +1487,23 @@ func import_slot_bundle(src_path: String, target_slot: String = "") -> Dictionar
 	}
 
 
-func prune_exported_bundles(keep_latest: int = 3, dir_path: String = "") -> int:
-	## Keeps only the newest `keep_latest` exported bundle JSONs in `dir_path` (default `user://save_exports/`)
+func import_slot_bundle(src_path: String, target_slot: String = "") -> Dictionary:
+	## Verifies a .mvsave.json bundle (outer bundle checksum + inner world envelope checksum + all UGC SHA-256 blobs)
+	## and imports it into a fresh isolated writable homestead slot without overwriting any existing save!
+	return _import_validated_bundle(inspect_bundle_file(src_path), target_slot)
+
+
+func import_slot_bundle_json(raw_json: String, target_slot: String = "") -> Dictionary:
+	## Verifies & imports an in-memory .mvsave.json string directly without writing transient temp files into user://.
+	return _import_validated_bundle(inspect_bundle_text(raw_json, "memory://web_upload.mvsave.json", ""), target_slot)
+
+
+func prune_exported_bundles(keep_latest: int = 3, dir_path: String = "", force_non_web: bool = false) -> int:
+	## Keeps only the newest `keep_latest` validated `.mvsave.json` bundles in `dir_path` (default `user://save_exports/`)
 	## so browser IndexedDB storage is never exhausted by repeated exports.
+	## Desktop backup directories are protected by default unless `force_non_web` is explicitly true.
+	if not OS.has_feature("web") and not force_non_web:
+		return 0
 	var limit := maxi(0, keep_latest)
 	var scan_p := dir_path.strip_edges() if not dir_path.strip_edges().is_empty() else default_export_dir()
 	var abs_dir := ProjectSettings.globalize_path(scan_p) if (scan_p.begins_with("user://") or scan_p.begins_with("res://")) else scan_p
@@ -1476,19 +1514,18 @@ func prune_exported_bundles(keep_latest: int = 3, dir_path: String = "") -> int:
 	d.list_dir_begin()
 	var fn := d.get_next()
 	while not fn.is_empty():
-		if not d.current_is_dir() and not fn.begins_with(".") and fn.ends_with(".json"):
+		if not d.current_is_dir() and not fn.begins_with(".") and fn.to_lower().ends_with(".mvsave.json"):
 			var full_p := "%s/%s" % [abs_dir.trim_suffix("/"), fn]
-			var mtime := int(FileAccess.get_modified_time(full_p))
-			var exp_ts := mtime
 			var info := inspect_bundle_file(full_p)
 			if bool(info.get("ok", false)):
-				exp_ts = int(info.get("exported_at_unix", mtime))
-			entries.append({
-				"abs_path": full_p,
-				"filename": fn,
-				"exported_at_unix": exp_ts,
-				"mtime": mtime,
-			})
+				var mtime := int(FileAccess.get_modified_time(full_p))
+				var exp_ts := int(info.get("exported_at_unix", mtime))
+				entries.append({
+					"abs_path": full_p,
+					"filename": fn,
+					"exported_at_unix": exp_ts,
+					"mtime": mtime,
+				})
 		fn = d.get_next()
 	d.list_dir_end()
 	if entries.size() <= limit:

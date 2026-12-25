@@ -147,9 +147,48 @@ func _run_all() -> void:
 	var u_off := net.resolve_server_base_url()
 	_assert(u_off.is_empty(), "1.7 Unconfigured Harbor resolves to empty string (solo stroll)", u_off)
 
-	# 7) Protocol sanitization rejects unsafe schemes & falls through safely
-	for bad_u in ["javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd", "ws://bad.example.com", "http://", "https://", "https://bad host.com"]:
-		_assert(IsleHarborNetClientScript.normalize_base_url(bad_u).is_empty(), "1.8 Rejects unsafe URL: %s" % bad_u)
+	# 7) Strict URL authority / port / path sanitization rejects unsafe & malformed inputs and falls through safely
+	var bad_urls: Array[String] = [
+		"javascript:alert(1)",
+		"data:text/html,hi",
+		"file:///etc/passwd",
+		"ws://bad.example.com",
+		"http://",
+		"https://",
+		"https://bad host.com",
+		"https://example.com/\tfoo",
+		"https://ex\nample.com",
+		"https://example.com\u0007",
+		"https://example.com?foo=1",
+		"https://example.com#frag",
+		"https://example.com\\foo",
+		"https://user@example.com",
+		"http://evil.com?x=@localhost",
+		"https://:8787",
+		"https:///foo",
+		"https://example.com:",
+		"https://example.com:0",
+		"https://example.com:080",
+		"https://example.com:99999",
+		"https://example.com:abc",
+		"https://example.com/../secret",
+		"https://example.com/api/../admin",
+		"https://example.com/api/%2e%2e/admin",
+		"https://example.com/..",
+		"https://[::1]:",
+		"https://[::1]:0",
+		"https://[::1]:70000",
+		"https://[]",
+		"https://[::1]extra",
+		"https://a..b.com",
+		"https://-bad.com",
+	]
+	for bad_u in bad_urls:
+		_assert(IsleHarborNetClientScript.normalize_base_url(bad_u).is_empty(), "1.8 Rejects unsafe/malformed URL: %s" % bad_u)
+	_assert(IsleHarborNetClientScript.normalize_base_url("http://[::1]:8787/") == "http://[::1]:8787", "1.8b Accepts valid bracketed IPv6 + port")
+	_assert(IsleHarborNetClientScript.normalize_base_url("https://harbor.example.com:8443/v1/") == "https://harbor.example.com:8443/v1", "1.8c Accepts valid host + port + clean path")
+	_assert(IsleHarborNetClientScript._extract_url_host("http://evil.com?x=@localhost") == "evil.com", "1.8d _extract_url_host resists ?x=@localhost spoofing")
+	_assert(IsleHarborNetClientScript._extract_url_host("http://user@localhost") == "", "1.8e _extract_url_host rejects userinfo@ authority")
 	net.web_config_override = {
 		"search": "?harbor_url=javascript:alert(1)",
 		"maivalley_config": {"harborUrl": "https://safe-cfg.example.com"},
@@ -197,6 +236,8 @@ func _run_all() -> void:
 	_assert(IsleKernelScript.read_web_free_wardrobe_flag({"search": "?a=1&free_wardrobe=true"}), "2.3 Parses ?free_wardrobe=true")
 	_assert(IsleKernelScript.read_web_free_wardrobe_flag({"maivalley_config": {"freeWardrobe": true}}), "2.4 Parses MAIVALLEY_CONFIG.freeWardrobe=true")
 	_assert(not IsleKernelScript.read_web_free_wardrobe_flag({"search": "?free_wardrobe=0", "maivalley_config": {"freeWardrobe": false}}), "2.5 False/0 stays disabled")
+	_assert(not IsleKernelScript.read_web_free_wardrobe_flag({"search": "?free_wardrobe=0", "maivalley_config": {"freeWardrobe": true}}), "2.5b ?free_wardrobe=0 overrides MAIVALLEY_CONFIG.freeWardrobe=true off")
+	_assert(not IsleKernelScript.read_web_free_wardrobe_flag({"search": "?free_wardrobe=false", "maivalley_config": {"freeWardrobe": true}}), "2.5c ?free_wardrobe=false overrides MAIVALLEY_CONFIG.freeWardrobe=true off")
 
 	var k_fw := IsleKernelScript.new()
 	k_fw.web_config_override = {"search": "?free_wardrobe=1"}
@@ -216,7 +257,10 @@ func _run_all() -> void:
 	)
 	sm_fw.close_modal()
 	k_fw.shutdown_kernel()
+	if k_fw.get_parent() != null:
+		k_fw.get_parent().remove_child(k_fw)
 	k_fw.queue_free()
+	await process_frame
 	await process_frame
 
 	# =========================================================================
@@ -306,7 +350,10 @@ func _run_all() -> void:
 	var exported_json_str := FileAccess.get_file_as_string(desktop_bundle_path)
 	_assert(not exported_json_str.is_empty(), "3.6 Exported .mvsave.json text non-empty")
 
+	if game_desk.get_parent() != null:
+		game_desk.get_parent().remove_child(game_desk)
 	game_desk.queue_free()
+	await process_frame
 	await process_frame
 
 	# Boot fresh Web save root in startup 3-slot selector
@@ -402,11 +449,33 @@ func _run_all() -> void:
 		var ep := prune_dir.path_join("slot_1_20261231_00000%d.mvsave.json" % i)
 		var pr_e := kw.save_store.export_slot_bundle(imported_slot_id, ep)
 		_assert(bool(pr_e.get("ok", false)), "3.20 Seed export cache file %d" % i)
-	var removed_n := kw.save_store.prune_exported_bundles(3, prune_dir)
+	var plain_json_p := prune_dir.path_join("notes.json")
+	var fake_bundle_p := prune_dir.path_join("not_a_save.mvsave.json")
+	var f_plain := FileAccess.open(plain_json_p, FileAccess.WRITE)
+	if f_plain != null:
+		f_plain.store_string("{\"hello\":\"keep\"}")
+		f_plain.close()
+	var f_fake := FileAccess.open(fake_bundle_p, FileAccess.WRITE)
+	if f_fake != null:
+		f_fake.store_string("{\"schema\":\"foreign\"}")
+		f_fake.close()
+	var desktop_guard_n := kw.save_store.prune_exported_bundles(3, prune_dir)
+	_assert(desktop_guard_n == 0 and kw.save_store.list_exported_bundles(prune_dir).size() == 5, "3.20b prune_exported_bundles protects non-web desktop dir by default", desktop_guard_n)
+	var removed_n := kw.save_store.prune_exported_bundles(3, prune_dir, true)
 	var remain_list := kw.save_store.list_exported_bundles(prune_dir)
-	_assert(removed_n == 2 and remain_list.size() == 3, "3.21 prune_exported_bundles(3) removes oldest 2 and retains latest 3", {"removed": removed_n, "remain": remain_list.size()})
+	_assert(
+		removed_n == 2
+		and remain_list.size() == 3
+		and FileAccess.file_exists(plain_json_p)
+		and FileAccess.file_exists(fake_bundle_p),
+		"3.21 prune_exported_bundles(3, dir, true) removes oldest 2 valid .mvsave.json bundles and never touches non-save JSONs",
+		{"removed": removed_n, "remain": remain_list.size(), "plain": FileAccess.file_exists(plain_json_p), "fake": FileAccess.file_exists(fake_bundle_p)}
+	)
 
+	if game_web.get_parent() != null:
+		game_web.get_parent().remove_child(game_web)
 	game_web.queue_free()
+	await process_frame
 	await process_frame
 
 	# =========================================================================
@@ -437,7 +506,10 @@ func _run_all() -> void:
 	album._process(0.016)
 	_assert(album._tex_cache.size() == 3 and album._web_decode_queue.is_empty(), "4.7 Frame 3 completes final thumbnail with empty queue", album._tex_cache.size())
 	album.close_modal()
+	if album.get_parent() != null:
+		album.get_parent().remove_child(album)
 	album.queue_free()
+	await process_frame
 	await process_frame
 
 	# Restore environment & audio_settings.json cleanly

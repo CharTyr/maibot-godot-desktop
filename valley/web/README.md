@@ -13,7 +13,7 @@ python3 valley/tools/build_web_pages.py
 ```
 
 构建脚本会自动：
-1. 通过 HTTP 206 Range 仅从 Godot `4.7.2-stable` 官方导出模板包中提取 ~9.8 MiB 的 `web_nothreads_release.zip` 到 `.web-build-cache/`；
+1. 通过 HTTP 206 Range 仅从 Godot `4.7.2-stable` 官方导出模板包中提取约 `~20 MiB` 的 Web 单线程导出模板（`web_nothreads_release.zip` + `web_nothreads_debug.zip` + `version.txt`）到 `.web-build-cache/`；
 2. 临时生成单线程无 COOP/COEP 依赖的 Web 导出配置，构建完成后自动清理 `valley/godot/export_presets.cfg`；
 3. 将 `valley/web-dist/` 中大于 `20 MiB` 的 `index.wasm` / `index.pck` 切分为 `18 MiB` 的 `.part00` / `.part01` ... 并写入 `chunks-manifest.json`（硬断言所有文件 `< 24 MiB`，满足 Cloudflare Pages `25 MiB` 单文件上限），由 `shell.html` 在浏览器侧通过 `ReadableStream` 透明流式重组；
 4. 生成 `maivalley-config.js` 与 Cloudflare Pages `_headers`。
@@ -42,4 +42,4 @@ python3 -m http.server 8080 --directory valley/web-dist
 无需重新构建，也可直接通过链接参数覆盖单次会话配置：
 
 - `?harbor_url=https://...`（或 `?harbor=https://...`）：优先于构建期 `MAIVALLEY_HARBOR_URL`；
-- `?free_wardrobe=1`（或 `true`）：仅本次会话开启 120 服饰 + 9 染色 + 23 发型自由选搭，不改写本地 `audio_settings.json`。
+- `?free_wardrobe=1`（或 `true`）：仅本次会话开启 120 服饰 + 9 染色 + 23 发型自由选搭，不改写本地 `audio_settings.json`；当构建期已开启 `MAIVALLEY_FREE_WARDROBE=1` 时，也可显式传 `?free_wardrobe=0`（或 `false`）在本次会话覆盖关闭。

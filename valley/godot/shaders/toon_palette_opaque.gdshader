@@ -171,12 +171,7 @@ void fragment() {
 	SPECULAR = 0.0;
 	if (emissive_strength > 0.01 || ghost_mix > 0.01) {
 		vec3 lit_col = texelFetch(palette_tex, ivec2(0, v_ramp_row), 0).rgb;
-		vec3 g_tint = ghost_tint;
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-		lit_col = mv_srgb_to_lin(lit_col);
-		g_tint = mv_srgb_to_lin(g_tint);
-#endif
-		EMISSION = lit_col * emissive_strength + g_tint * (ghost_mix * 0.34);
+		EMISSION = lit_col * emissive_strength + ghost_tint * (ghost_mix * 0.34);
 	}
 }
 

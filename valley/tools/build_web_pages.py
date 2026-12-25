@@ -3,8 +3,9 @@
 
 Works identically on local macOS dev machines and Cloudflare Pages Linux build containers:
   1. Locates Godot 4.7.2 (or downloads official Linux binary when CF_PAGES=1 / --install-godot-if-missing).
-  2. Fetches ONLY `version.txt` + `web_nothreads_release.zip` (~9.8 MiB) from Godot's 1.28 GB `.tpz`
-     via HTTP 206 Range ZIP/ZIP64 Central Directory extraction (with full-stream fallback if Range unavailable).
+  2. Fetches ONLY `version.txt` + `web_nothreads_release.zip` + `web_nothreads_debug.zip` (~20 MiB total)
+     from Godot's 1.28 GB `.tpz` via HTTP 206 Range ZIP/ZIP64 Central Directory extraction (with automatic
+     cleanup & full-stream fallback on any Range/ZIP error).
   3. Temporarily writes deterministic `valley/godot/export_presets.cfg` (threads=false, custom shell,
      exclude_filter="tools/*") and restores/removes it in `finally` so git working tree stays spotless.
   4. Exports to `valley/web-dist/` (or `--out-dir`), wires safe `Module["syncFS"]` into `index.js`,
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import platform
@@ -156,69 +158,79 @@ def _extract_tpz_members_via_range(
     wanted: Dict[str, Path],
 ) -> bool:
     """Extracts specific ZIP members from a remote `.tpz` via HTTP 206 Range requests."""
-    ok_range, total_size, final_url = _probe_range_support(tpz_url)
-    if not ok_range or total_size <= 22:
-        return False
+    tmp_paths: List[Path] = []
+    try:
+        ok_range, total_size, final_url = _probe_range_support(tpz_url)
+        if not ok_range or total_size <= 22:
+            return False
 
-    print(f"  [Templates] HTTP 206 Range active on TPZ ({total_size / 1048576:.1f} MiB total); reading ZIP Central Directory...")
-    tail_len = min(65558, total_size)
-    tail, status, _ = _http_range_get(final_url, total_size - tail_len, total_size - 1)
-    if status != 206:
-        return False
+        print(f"  [Templates] HTTP 206 Range active on TPZ ({total_size / 1048576:.1f} MiB total); reading ZIP Central Directory...")
+        tail_len = min(65558, total_size)
+        tail, status, _ = _http_range_get(final_url, total_size - tail_len, total_size - 1)
+        if status != 206:
+            return False
 
-    eocd_pos = tail.rfind(b"PK\x05\x06")
-    if eocd_pos < 0:
-        return False
-    _, _, _, _, _, cd_size, cd_offset, _ = struct.unpack_from("<IHHHHIIH", tail, eocd_pos)
-    if cd_size == 0xFFFFFFFF or cd_offset == 0xFFFFFFFF:
-        loc_pos = tail.rfind(b"PK\x06\x07", 0, eocd_pos)
-        if loc_pos < 0:
+        eocd_pos = tail.rfind(b"PK\x05\x06")
+        if eocd_pos < 0:
             return False
-        _, _, z64_eocd_off, _ = struct.unpack_from("<IIQI", tail, loc_pos)
-        z64_buf, z_st, _ = _http_range_get(final_url, z64_eocd_off, z64_eocd_off + 55)
-        if z_st != 206 or z64_buf[:4] != b"PK\x06\x06":
-            return False
-        cd_size, cd_offset = struct.unpack_from("<QQ", z64_buf, 40)
+        _, _, _, _, _, cd_size, cd_offset, _ = struct.unpack_from("<IHHHHIIH", tail, eocd_pos)
+        if cd_size == 0xFFFFFFFF or cd_offset == 0xFFFFFFFF:
+            loc_pos = tail.rfind(b"PK\x06\x07", 0, eocd_pos)
+            if loc_pos < 0:
+                return False
+            _, _, z64_eocd_off, _ = struct.unpack_from("<IIQI", tail, loc_pos)
+            z64_buf, z_st, _ = _http_range_get(final_url, z64_eocd_off, z64_eocd_off + 55)
+            if z_st != 206 or z64_buf[:4] != b"PK\x06\x06":
+                return False
+            cd_size, cd_offset = struct.unpack_from("<QQ", z64_buf, 40)
 
-    cd_bytes, cd_st, _ = _http_range_get(final_url, cd_offset, cd_offset + cd_size - 1)
-    if cd_st != 206:
-        return False
-    entries = _parse_central_directory(cd_bytes)
+        cd_bytes, cd_st, _ = _http_range_get(final_url, cd_offset, cd_offset + cd_size - 1)
+        if cd_st != 206:
+            return False
+        entries = _parse_central_directory(cd_bytes)
 
-    for member_name, dst_path in wanted.items():
-        if member_name not in entries:
-            print(f"  [Templates] Member '{member_name}' not found in TPZ central directory.")
-            return False
-        meta = entries[member_name]
-        if dst_path.is_file() and dst_path.stat().st_size == meta["usize"]:
-            print(f"  [Templates] Reusing cached {dst_path.name} ({meta['usize'] / 1048576:.2f} MiB)")
-            continue
-        lhoff = meta["lhoff"]
-        lh, lh_st, _ = _http_range_get(final_url, lhoff, lhoff + 29)
-        if lh_st != 206 or lh[:4] != b"PK\x03\x04":
-            return False
-        _, _, _, _, _, _, _, _, _, lnlen, lelen = struct.unpack_from("<IHHHHHIIIHH", lh, 0)
-        data_start = lhoff + 30 + lnlen + lelen
-        data_end = data_start + meta["csize"] - 1
-        print(f"  [Templates] Range-fetching {member_name} ({meta['csize'] / 1048576:.2f} MiB)...")
-        raw, d_st, _ = _http_range_get(final_url, data_start, data_end, timeout=240.0)
-        if d_st != 206 or len(raw) != meta["csize"]:
-            return False
-        if meta["comp"] == 0:
-            payload = raw
-        elif meta["comp"] == 8:
-            payload = zlib.decompress(raw, -zlib.MAX_WBITS)
-        else:
-            raise RuntimeError(f"Unsupported ZIP compression method {meta['comp']} for {member_name}")
-        actual_crc = zlib.crc32(payload) & 0xFFFFFFFF
-        if actual_crc != meta["crc"]:
-            raise RuntimeError(f"CRC mismatch extracting {member_name}: got {actual_crc:#x}, expected {meta['crc']:#x}")
-        dst_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = dst_path.with_suffix(dst_path.suffix + ".tmp")
-        tmp_path.write_bytes(payload)
-        os.replace(tmp_path, dst_path)
-        print(f"  [Templates] Extracted {dst_path.name} ({len(payload) / 1048576:.2f} MiB, CRC OK)")
-    return True
+        for member_name, dst_path in wanted.items():
+            if member_name not in entries:
+                print(f"  [Templates] Member '{member_name}' not found in TPZ central directory.")
+                return False
+            meta = entries[member_name]
+            if dst_path.is_file() and dst_path.stat().st_size == meta["usize"]:
+                print(f"  [Templates] Reusing cached {dst_path.name} ({meta['usize'] / 1048576:.2f} MiB)")
+                continue
+            lhoff = meta["lhoff"]
+            lh, lh_st, _ = _http_range_get(final_url, lhoff, lhoff + 29)
+            if lh_st != 206 or lh[:4] != b"PK\x03\x04":
+                return False
+            _, _, _, _, _, _, _, _, _, lnlen, lelen = struct.unpack_from("<IHHHHHIIIHH", lh, 0)
+            data_start = lhoff + 30 + lnlen + lelen
+            data_end = data_start + meta["csize"] - 1
+            print(f"  [Templates] Range-fetching {member_name} ({meta['csize'] / 1048576:.2f} MiB)...")
+            raw, d_st, _ = _http_range_get(final_url, data_start, data_end, timeout=240.0)
+            if d_st != 206 or len(raw) != meta["csize"]:
+                return False
+            if meta["comp"] == 0:
+                payload = raw
+            elif meta["comp"] == 8:
+                payload = zlib.decompress(raw, -zlib.MAX_WBITS)
+            else:
+                raise RuntimeError(f"Unsupported ZIP compression method {meta['comp']} for {member_name}")
+            actual_crc = zlib.crc32(payload) & 0xFFFFFFFF
+            if actual_crc != meta["crc"]:
+                raise RuntimeError(f"CRC mismatch extracting {member_name}: got {actual_crc:#x}, expected {meta['crc']:#x}")
+            dst_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = dst_path.with_suffix(dst_path.suffix + ".tmp")
+            tmp_paths.append(tmp_path)
+            tmp_path.write_bytes(payload)
+            os.replace(tmp_path, dst_path)
+            print(f"  [Templates] Extracted {dst_path.name} ({len(payload) / 1048576:.2f} MiB, CRC OK)")
+        return True
+    except Exception as exc:
+        print(f"  [Templates] Range extraction failed ({exc}); cleaning partials and falling back to full TPZ download.")
+        for tp in tmp_paths:
+            tp.unlink(missing_ok=True)
+        for dst_path in wanted.values():
+            dst_path.with_suffix(dst_path.suffix + ".tmp").unlink(missing_ok=True)
+        return False
 
 
 def _extract_tpz_members_fallback_full(tpz_url: str, wanted: Dict[str, Path], cache_dir: Path) -> None:
@@ -257,18 +269,14 @@ def _native_godot_template_dirs(tpl_ver: str) -> List[Path]:
 def ensure_web_templates(
     godot_version: str,
     cache_dir: Path,
-    *,
-    need_debug: bool = True,
 ) -> Path:
-    """Ensures `version.txt`, `web_nothreads_release.zip`, and `web_nothreads_debug.zip` exist in cache."""
+    """Ensures `version.txt`, `web_nothreads_release.zip`, and `web_nothreads_debug.zip` (~20 MiB) exist in cache."""
     tpl_ver = _template_version_dir(godot_version)
     tpl_dir = cache_dir / "templates" / tpl_ver
     tpl_dir.mkdir(parents=True, exist_ok=True)
 
     # Godot 4.7 Web preset validator checks both debug & release template existence even on --export-release.
     required_files = ["version.txt", "web_nothreads_release.zip", "web_nothreads_debug.zip"]
-    if not need_debug:
-        required_files = ["version.txt", "web_nothreads_release.zip", "web_nothreads_debug.zip"]
 
     # Copy from native system install if already present locally
     for native_dir in _native_godot_template_dirs(tpl_ver):
@@ -317,21 +325,24 @@ def resolve_or_install_godot(
     if mac_app.is_file():
         return str(mac_app)
 
-    cached_linux_bin = cache_dir / "godot" / godot_version / f"Godot_v{godot_version}_linux.x86_64"
-    if cached_linux_bin.is_file():
-        return str(cached_linux_bin)
+    linux_suffix = ""
+    if sys.platform.startswith("linux"):
+        arch = platform.machine().lower()
+        if arch in ("x86_64", "amd64"):
+            linux_suffix = "linux.x86_64"
+        elif arch in ("aarch64", "arm64"):
+            linux_suffix = "linux.arm64"
+        if linux_suffix:
+            cached_linux_bin = cache_dir / "godot" / godot_version / f"Godot_v{godot_version}_{linux_suffix}"
+            if cached_linux_bin.is_file():
+                return str(cached_linux_bin)
 
     is_cf_pages = os.environ.get("CF_PAGES", "").strip().lower() in ("1", "true", "yes")
     if (install_if_missing or is_cf_pages) and sys.platform.startswith("linux"):
-        arch = platform.machine().lower()
-        if arch in ("x86_64", "amd64"):
-            zip_name = f"Godot_v{godot_version}_linux.x86_64.zip"
-            inner_name = f"Godot_v{godot_version}_linux.x86_64"
-        elif arch in ("aarch64", "arm64"):
-            zip_name = f"Godot_v{godot_version}_linux.arm64.zip"
-            inner_name = f"Godot_v{godot_version}_linux.arm64"
-        else:
-            raise RuntimeError(f"Unsupported Linux arch for automatic Godot download: {arch}")
+        if not linux_suffix:
+            raise RuntimeError(f"Unsupported Linux arch for automatic Godot download: {platform.machine()}")
+        zip_name = f"Godot_v{godot_version}_{linux_suffix}.zip"
+        inner_name = f"Godot_v{godot_version}_{linux_suffix}"
 
         dl_dir = cache_dir / "godot" / godot_version
         dl_dir.mkdir(parents=True, exist_ok=True)
@@ -360,15 +371,122 @@ def resolve_or_install_godot(
     )
 
 
+def _is_valid_port_str(port_s: str) -> bool:
+    if not port_s or len(port_s) > 5 or port_s.startswith("0") or not port_s.isascii() or not port_s.isdigit():
+        return False
+    port_n = int(port_s)
+    return 1 <= port_n <= 65535
+
+
+def _is_valid_host_or_ipv4(host: str) -> bool:
+    if not host or len(host) > 253 or not host.isascii():
+        return False
+    if host.startswith((".", "-")) or host.endswith((".", "-")) or ".." in host:
+        return False
+    labels = host.split(".")
+    all_numeric = True
+    for lbl in labels:
+        if not lbl or lbl.startswith("-") or lbl.endswith("-"):
+            return False
+        if not all(ch.isalnum() or ch == "-" for ch in lbl):
+            return False
+        if not lbl.isdigit():
+            all_numeric = False
+    if all_numeric:
+        if len(labels) != 4:
+            return False
+        for oct_s in labels:
+            if len(oct_s) > 3 or (len(oct_s) > 1 and oct_s.startswith("0")) or int(oct_s) > 255:
+                return False
+    return True
+
+
 def _normalize_http_url(raw: str) -> str:
-    s = raw.strip().rstrip("/")
+    for ch in raw:
+        o = ord(ch)
+        if (o < 32 and o not in (9, 10, 13)) or o == 127:
+            print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (control character)")
+            return ""
+    s = raw.strip()
     if not s:
         return ""
-    parsed = urllib.parse.urlsplit(s)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    for ch in s:
+        o = ord(ch)
+        if o <= 32 or o == 127 or ch in "?#\\@":
+            print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (forbidden character/whitespace)")
+            return ""
+    if s.startswith("http://"):
+        scheme = "http://"
+        rest = s[len("http://") :]
+    elif s.startswith("https://"):
+        scheme = "https://"
+        rest = s[len("https://") :]
+    else:
         print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (expected http:// or https://)")
         return ""
-    return s
+    if not rest or rest.startswith("/"):
+        print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (missing host)")
+        return ""
+    slash_pos = rest.find("/")
+    authority = rest[:slash_pos] if slash_pos >= 0 else rest
+    path = rest[slash_pos:] if slash_pos >= 0 else ""
+    if not authority:
+        print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (empty authority)")
+        return ""
+    if authority.startswith("["):
+        rb = authority.find("]")
+        if rb <= 1:
+            print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (malformed IPv6 host)")
+            return ""
+        inner_v6 = authority[1:rb]
+        try:
+            ipaddress.IPv6Address(inner_v6)
+        except ValueError:
+            print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (invalid IPv6 literal)")
+            return ""
+        tail = authority[rb + 1 :]
+        if tail:
+            if not tail.startswith(":") or not _is_valid_port_str(tail[1:]):
+                print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (invalid port)")
+                return ""
+    else:
+        if "[" in authority or "]" in authority:
+            print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (invalid bracket in host)")
+            return ""
+        if ":" in authority:
+            if authority.count(":") > 1:
+                print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (ambiguous colon in authority)")
+                return ""
+            host, port_s = authority.split(":", 1)
+            if not _is_valid_port_str(port_s):
+                print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (invalid port)")
+                return ""
+        else:
+            host = authority
+        if not _is_valid_host_or_ipv4(host):
+            print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (invalid host)")
+            return ""
+    clean_path = path.rstrip("/")
+    if clean_path:
+        for seg in clean_path[1:].split("/"):
+            dec = urllib.parse.unquote(seg)
+            if not seg or seg == ".." or dec == ".." or "/" in dec or "\\" in dec:
+                print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (forbidden path segment)")
+                return ""
+    normalized = scheme + authority + clean_path
+    parsed = urllib.parse.urlsplit(normalized)
+    try:
+        port_val = parsed.port
+    except ValueError:
+        print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (port parse error)")
+        return ""
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username is not None or parsed.password is not None:
+        print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (invalid parsed URL)")
+        return ""
+    if port_val is not None and not (1 <= port_val <= 65535):
+        print(f"  [Config] WARNING: Ignoring invalid Harbor URL '{raw}' (port out of range)")
+        return ""
+    return normalized
 
 
 def _parse_bool_env(raw: str) -> bool:
@@ -472,11 +590,11 @@ def _prepare_isolated_export_env(tpl_dir: Path, tpl_ver: str, iso_root: Path) ->
 
 
 def _patch_exported_index_js(index_js_path: Path) -> bool:
-    """Exposes a safe coalesced `Module["syncFS"]` wrapper right next to `Module["initFS"]`."""
+    """Wraps `GodotFS.sync` in a single coalescing sync queue and exposes `Module["syncFS"]`."""
     if not index_js_path.is_file():
         return False
     src = index_js_path.read_text(encoding="utf-8")
-    if 'Module["syncFS"]=' in src:
+    if "GodotFS._mvCoalescedSync" in src:
         return True
     anchor = 'Module["initFS"]=GodotFS.init;'
     if anchor not in src:
@@ -484,9 +602,48 @@ def _patch_exported_index_js(index_js_path: Path) -> bool:
         return False
     hook = (
         'Module["initFS"]=GodotFS.init;'
-        'Module["syncFS"]=function(){'
-        'return GodotFS._syncing?(GodotOS._fs_sync_promise||Promise.resolve()):GodotFS.sync();'
+        '(function(){'
+        'if(GodotFS._mvCoalescedSync)return;'
+        'GodotFS._mvCoalescedSync=true;'
+        'var origSync=GodotFS.sync;'
+        'var activePass=null;'
+        'var queuedPass=null;'
+        'var queuedResolve=null;'
+        'var startPass=function(){'
+        'return new Promise(function(resolve){'
+        'var settled=false;'
+        'var done=function(err){'
+        'if(settled)return;'
+        'settled=true;'
+        'if(queuedPass){'
+        'var qResolve=queuedResolve;'
+        'queuedPass=null;'
+        'queuedResolve=null;'
+        'activePass=startPass();'
+        'GodotOS._fs_sync_promise=activePass;'
+        'activePass.then(qResolve);'
+        '}else{'
+        'activePass=null;'
+        '}'
+        'resolve(err);'
         '};'
+        'try{Promise.resolve().then(function(){return origSync.call(GodotFS);}).then(done,done);}catch(e){done(e);}'
+        '});'
+        '};'
+        'GodotFS.sync=function(){'
+        'if(!activePass){'
+        'activePass=startPass();'
+        'GodotOS._fs_sync_promise=activePass;'
+        'return activePass;'
+        '}'
+        'if(!queuedPass){'
+        'queuedPass=new Promise(function(resolve){queuedResolve=resolve;});'
+        'GodotOS._fs_sync_promise=queuedPass;'
+        '}'
+        'return queuedPass;'
+        '};'
+        'Module["syncFS"]=GodotFS.sync;'
+        '})();'
     )
     index_js_path.write_text(src.replace(anchor, hook, 1), encoding="utf-8")
     return True
@@ -560,10 +717,11 @@ def _write_runtime_config(out_dir: Path, harbor_url: str, free_wardrobe: bool) -
         "freeWardrobe": bool(free_wardrobe),
         "buildTimeUtc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    cfg_json = json.dumps(cfg, indent=2, ensure_ascii=True).replace("</", r"<\/")
     js = (
         "// Generated at build time by valley/tools/build_web_pages.py\n"
         "window.MAIVALLEY_CONFIG = Object.assign({}, window.MAIVALLEY_CONFIG || {}, "
-        + json.dumps(cfg, indent=2, ensure_ascii=False)
+        + cfg_json
         + ");\n"
     )
     (out_dir / "maivalley-config.js").write_text(js, encoding="utf-8")
@@ -656,7 +814,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"[MaiValley Web Build] Godot: {godot_bin} ({ver_res.stdout.strip()})")
 
     tpl_ver = _template_version_dir(args.godot_version)
-    tpl_dir = ensure_web_templates(args.godot_version, cache_dir, need_debug=args.debug)
+    tpl_dir = ensure_web_templates(args.godot_version, cache_dir)
 
     # Clean output dir
     if out_dir.exists():

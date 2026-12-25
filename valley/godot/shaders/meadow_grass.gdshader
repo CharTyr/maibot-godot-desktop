@@ -1456,7 +1456,7 @@ void fragment() {
 	}
 	if (sunnyDayLift > 0.02 && cloudMask < 0.01) {
 		float lumD = dot(grassCol, vec3(0.299, 0.587, 0.114));
-		float hiProt = 1.0 - smoothstep(0.70, 0.90, lumD) * 0.80;
+		float hiProt = (1.0 - smoothstep(0.70, 0.90, lumD) * 0.80) * (1.0 - snow_cover * 0.65);
 		grassCol = grassCol * mix(vec3(1.0), vec3(1.035, 1.022, 0.975), sunnyDayLift * hiProt * (1.0 - v_mtn_sh));
 	}
 
@@ -1578,7 +1578,7 @@ void light() {
 		cool_shadow_tint = mix(cool_shadow_tint, vec3(0.84, 0.80, 0.96), dawn_mix * 0.55);
 		vec3 shadow_col = cool_shadow_tint * shadow_floor_eff;
 		float clean_sh = smoothstep(0.40, 0.60, sh);
-		vec3 lit_mul = mix(shadow_col, mix(vec3(1.00, 0.995, 0.98), vec3(1.05, 1.02, 0.95), snow_cover * 0.65), clean_sh);
+		vec3 lit_mul = mix(shadow_col, mix(vec3(1.00, 0.995, 0.98), vec3(0.90, 0.915, 0.95), snow_cover * 0.72), clean_sh);
 		lit_mul *= max(1.0 - time_shade_bias * 0.21, 0.45);
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 		DIFFUSE_LIGHT += lit_mul * mv_srgb_to_lin(night_tint);

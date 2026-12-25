@@ -48,7 +48,17 @@ void fragment() {
 	if (hd2d_enabled && indoor_mix < 0.5 && sunbeam_strength > 0.005 && night_mix <= 0.92) {
 		float att = sunbeam_strength * (1.0 - night_mix) * (1.0 - rain_mix * 0.85);
 		if (att > 0.004) {
-			col = min(col + evalDiagonalSunbeamsFast(snapped_uv, safe_vp, att), vec3(1.0));
+			float luma = dot(col, vec3(0.299, 0.587, 0.114));
+			float shoulder_guard = 1.0 - smoothstep(0.76, 0.94, luma) * 0.84;
+			vec3 beams = evalDiagonalSunbeamsFast(snapped_uv, safe_vp, att) * shoulder_guard;
+			col += beams;
+			float post_luma = dot(col, vec3(0.299, 0.587, 0.114));
+			if (post_luma > 0.80) {
+				float excess = post_luma - 0.80;
+				float comp = 0.80 + (excess * 0.20) / (excess + 0.20);
+				col *= mix(1.0, comp / max(post_luma, 1e-4), smoothstep(0.80, 0.96, post_luma));
+			}
+			col = min(col, vec3(1.0));
 		}
 	}
 

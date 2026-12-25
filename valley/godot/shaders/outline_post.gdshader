@@ -456,7 +456,9 @@ void fragment() {
 			if (sunbeam_strength > 0.005 && night_mix <= 0.92) {
 				float att_sb = sunbeam_strength * (1.0 - night_mix) * (1.0 - rain_mix * 0.85);
 				if (att_sb > 0.004) {
-					col = min(col + evalLowResSunbeams(SCREEN_UV, VIEWPORT_SIZE, att_sb), vec3(1.0));
+					float sb_luma = dot(col, vec3(0.299, 0.587, 0.114));
+					float sb_guard = 1.0 - smoothstep(0.76, 0.96, sb_luma) * 0.82;
+					col = min(col + evalLowResSunbeams(SCREEN_UV, VIEWPORT_SIZE, att_sb) * sb_guard, vec3(1.0));
 				}
 			}
 		}
@@ -470,9 +472,11 @@ void fragment() {
 		col += shadowFloor * deepShadowMask;
 
 		if (dayWeight > 0.01) {
+			float hiProt = 1.0 - smoothstep(0.76, 0.94, luma) * 0.72;
 			vec3 sCurve = col * col * (3.0 - 2.0 * col);
-			vec3 sunny = mix(col, sCurve, 0.09 * dayWeight);
-			vec3 splitTint = mix(vec3(0.945, 0.985, 1.055), vec3(1.048, 1.024, 0.955), smoothstep(0.20, 0.66, luma));
+			vec3 sunny = mix(col, sCurve, 0.09 * dayWeight * hiProt);
+			vec3 hiTint = mix(vec3(1.00, 1.00, 1.00), vec3(1.048, 1.024, 0.955), hiProt);
+			vec3 splitTint = mix(vec3(0.945, 0.985, 1.055), hiTint, smoothstep(0.20, 0.66, luma));
 			col = sunny * mix(vec3(1.0), splitTint, dayWeight * (1.0 - rain_mix * 0.55));
 		} else if (indoor_mix > 0.5) {
 			vec3 indoorTint = mix(vec3(0.965, 0.955, 1.028), vec3(1.035, 1.010, 0.965), smoothstep(0.24, 0.72, luma));
@@ -482,7 +486,15 @@ void fragment() {
 		vec2 vd = (SCREEN_UV - vec2(0.5)) * vec2(1.02, 1.12);
 		float vig = smoothstep(1.12, 0.08, dot(vd, vd));
 		float vigFactor = mix(indoor_mix > 0.5 ? 0.90 : 0.92, 1.012, vig);
-		col = clamp(mix(col, col * vigFactor, indoor_mix > 0.5 ? indoorRoomMask : 1.0), vec3(0.0), vec3(1.0));
+		col = mix(col, col * vigFactor, indoor_mix > 0.5 ? indoorRoomMask : 1.0);
+		// Soft highlight shoulder above 0.80 sRGB preserves crisp snow, stone & timber detail in 8-bit WebGL2 buffers.
+		float post_luma = dot(col, vec3(0.299, 0.587, 0.114));
+		if (post_luma > 0.80) {
+			float excess = post_luma - 0.80;
+			float comp = 0.80 + (excess * 0.22) / (excess + 0.22);
+			col *= comp / max(post_luma, 1e-4);
+		}
+		col = clamp(col, vec3(0.0), vec3(1.0));
 		final_col = mv_srgb_to_lin(col);
 	}
 

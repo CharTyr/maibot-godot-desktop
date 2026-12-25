@@ -338,21 +338,50 @@
 		}
 	});
 
-	// Show a gentle drop indicator while dragging a .mvsave.json file over the Save Manager modal.
+	// Show a gentle drop indicator while dragging a .mvsave.json file over the Save Manager modal,
+	// and always prevent browser file-navigation jumps when files are dropped during gameplay.
 	let dragDepth = 0;
+	window._mvSetSaveDropEnabled = function (on) {
+		window._mvSaveDropEnabled = !!on;
+		if (!on) {
+			dragDepth = 0;
+			if (dropBannerEl) dropBannerEl.classList.remove('is-active');
+		}
+	};
 	window.addEventListener('dragenter', function (ev) {
-		if (!window._mvSaveDropEnabled) return;
+		ev.preventDefault();
+		if (!window._mvSaveDropEnabled) {
+			if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'none';
+			return;
+		}
 		dragDepth += 1;
 		if (dropBannerEl) dropBannerEl.classList.add('is-active');
 	});
+	window.addEventListener('dragover', function (ev) {
+		ev.preventDefault();
+		if (!window._mvSaveDropEnabled) {
+			if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'none';
+			return;
+		}
+		if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+	});
 	window.addEventListener('dragleave', function () {
-		if (!window._mvSaveDropEnabled) return;
+		if (!window._mvSaveDropEnabled) {
+			dragDepth = 0;
+			if (dropBannerEl) dropBannerEl.classList.remove('is-active');
+			return;
+		}
 		dragDepth = Math.max(0, dragDepth - 1);
 		if (dragDepth === 0 && dropBannerEl) dropBannerEl.classList.remove('is-active');
 	});
-	window.addEventListener('drop', function () {
+	window.addEventListener('drop', function (ev) {
+		ev.preventDefault();
 		dragDepth = 0;
 		if (dropBannerEl) dropBannerEl.classList.remove('is-active');
+		if (!window._mvSaveDropEnabled) {
+			if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'none';
+			return;
+		}
 	});
 
 	// Track WebAudio AudioContexts and auto-resume on first user gesture.
@@ -454,7 +483,16 @@
 
 	function resolveRelativeAssetKey(input) {
 		try {
-			const rawUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+			let rawUrl = '';
+			if (typeof input === 'string') {
+				rawUrl = input;
+			} else if (typeof URL !== 'undefined' && input instanceof URL) {
+				rawUrl = input.href;
+			} else if (input && typeof input.url === 'string') {
+				rawUrl = input.url;
+			} else if (input && typeof input.href === 'string') {
+				rawUrl = input.href;
+			}
 			if (!rawUrl) return null;
 			const resolved = new URL(rawUrl, window.location.href);
 			if (resolved.origin !== pageBaseUrl.origin) return null;
@@ -465,13 +503,45 @@
 		}
 	}
 
-	function createChunkedResponse(entry, init) {
+	function createChunkedResponse(entry, init, reqInput) {
 		const parts = Array.isArray(entry.parts) ? entry.parts : [];
 		const mime = entry.mime || 'application/octet-stream';
 		const totalBytes = Number(entry.totalBytes || 0);
+		const isRequest = (typeof Request !== 'undefined') && (reqInput instanceof Request);
 		let partIdx = 0;
 		let activeReader = null;
 		let cancelled = false;
+
+		function buildPartInit() {
+			const partInit = {};
+			if (isRequest) {
+				if (reqInput.credentials) partInit.credentials = reqInput.credentials;
+				if (reqInput.signal) partInit.signal = reqInput.signal;
+				if (reqInput.cache) partInit.cache = reqInput.cache;
+				if (reqInput.mode && reqInput.mode !== 'navigate') partInit.mode = reqInput.mode;
+				if (reqInput.redirect) partInit.redirect = reqInput.redirect;
+				if (reqInput.referrerPolicy) partInit.referrerPolicy = reqInput.referrerPolicy;
+				if (reqInput.headers) {
+					const hdrs = new Headers(reqInput.headers);
+					hdrs.delete('range');
+					partInit.headers = hdrs;
+				}
+			}
+			if (init) {
+				if (init.credentials !== undefined) partInit.credentials = init.credentials;
+				if (init.signal !== undefined) partInit.signal = init.signal;
+				if (init.cache !== undefined) partInit.cache = init.cache;
+				if (init.mode !== undefined) partInit.mode = init.mode;
+				if (init.redirect !== undefined) partInit.redirect = init.redirect;
+				if (init.referrerPolicy !== undefined) partInit.referrerPolicy = init.referrerPolicy;
+				if (init.headers !== undefined) {
+					const hdrs = new Headers(init.headers);
+					hdrs.delete('range');
+					partInit.headers = hdrs;
+				}
+			}
+			return partInit;
+		}
 
 		const stream = new ReadableStream({
 			async pull(controller) {
@@ -484,10 +554,7 @@
 							}
 							const partUrl = new URL(parts[partIdx], pageBaseUrl).toString();
 							partIdx += 1;
-							const partInit = {};
-							if (init && init.credentials) partInit.credentials = init.credentials;
-							if (init && init.signal) partInit.signal = init.signal;
-							const resp = await nativeFetch(partUrl, partInit);
+							const resp = await nativeFetch(partUrl, buildPartInit());
 							if (!resp.ok) {
 								throw new Error('资源分片加载失败：' + parts[partIdx - 1] + ' (HTTP ' + resp.status + ')');
 							}
@@ -495,9 +562,10 @@
 								activeReader = resp.body.getReader();
 							} else {
 								const buf = new Uint8Array(await resp.arrayBuffer());
-								if (buf.byteLength > 0) {
-									controller.enqueue(buf);
+								if (buf.byteLength === 0) {
+									continue;
 								}
+								controller.enqueue(buf);
 								return;
 							}
 						}
@@ -559,7 +627,7 @@
 				if (method === 'GET') {
 					const relKey = resolveRelativeAssetKey(input);
 					if (relKey && Object.prototype.hasOwnProperty.call(files, relKey)) {
-						return Promise.resolve(createChunkedResponse(files[relKey], init));
+						return Promise.resolve(createChunkedResponse(files[relKey], init, input));
 					}
 				}
 				return nativeFetch(input, init);
@@ -577,37 +645,39 @@
 	window._mvEngine = engine;
 
 	// Coalesced IDBFS sync bridge used by IsleSave.sync_web_idbfs() & browser lifecycle flush hooks.
+	// Separates activeWaiters (current sync pass) from queuedWaiters (guaranteed follow-up pass) so
+	// callers awaiting a write never resolve on an older in-flight pass that started before their write.
 	let syncInFlight = false;
 	let syncQueued = false;
-	const syncWaiters = [];
+	let activeWaiters = [];
+	let queuedWaiters = [];
 
-	function resolveSyncWaiters(ok, errMsg) {
-		const list = syncWaiters.splice(0, syncWaiters.length);
+	function settleWaiters(list, ok, errMsg) {
 		for (let i = 0; i < list.length; i++) {
 			try { list[i](ok, errMsg); } catch (_e) {}
 		}
 	}
 
-	window._mvSyncIdbfs = function (reason, cb) {
-		if (typeof cb === 'function') {
-			syncWaiters.push(cb);
-		}
-		if (syncInFlight) {
-			syncQueued = true;
-			return true;
-		}
+	function startSyncPass(reason, batchWaiters) {
 		const rtenv = engine && engine.rtenv;
 		const finish = function (ok, errMsg) {
-			syncInFlight = false;
-			resolveSyncWaiters(ok, errMsg);
+			const completed = activeWaiters;
+			activeWaiters = [];
 			if (syncQueued) {
 				syncQueued = false;
-				window._mvSyncIdbfs('coalesced');
+				const nextBatch = queuedWaiters;
+				queuedWaiters = [];
+				syncInFlight = false;
+				startSyncPass('coalesced', nextBatch);
+			} else {
+				syncInFlight = false;
 			}
+			settleWaiters(completed, ok, errMsg);
 		};
 		try {
 			if (rtenv && typeof rtenv.syncFS === 'function') {
 				syncInFlight = true;
+				activeWaiters = batchWaiters;
 				Promise.resolve(rtenv.syncFS()).then(function (err) {
 					if (err) console.warn('[MaiValley Web] IDBFS sync error (' + (reason || '') + '):', err);
 					finish(!err, err ? String(err) : '');
@@ -620,6 +690,7 @@
 			const fs = (rtenv && rtenv.FS) || window.FS || (window.Module && window.Module.FS);
 			if (fs && typeof fs.syncfs === 'function') {
 				syncInFlight = true;
+				activeWaiters = batchWaiters;
 				fs.syncfs(false, function (err) {
 					if (err) console.warn('[MaiValley Web] FS.syncfs error (' + (reason || '') + '):', err);
 					finish(!err, err ? String(err) : '');
@@ -629,8 +700,22 @@
 		} catch (e) {
 			console.warn('[MaiValley Web] IDBFS sync skipped:', e);
 		}
-		resolveSyncWaiters(false, 'unavailable');
+		syncInFlight = false;
+		activeWaiters = [];
+		settleWaiters(batchWaiters, false, 'unavailable');
 		return false;
+	}
+
+	window._mvSyncIdbfs = function (reason, cb) {
+		if (syncInFlight) {
+			syncQueued = true;
+			if (typeof cb === 'function') {
+				queuedWaiters.push(cb);
+			}
+			return true;
+		}
+		const batch = (typeof cb === 'function') ? [cb] : [];
+		return startSyncPass(reason || '', batch);
 	};
 
 	window._mvSyncIdbfsAsync = function (reason) {

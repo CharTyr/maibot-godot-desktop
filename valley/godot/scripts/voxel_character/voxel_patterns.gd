@@ -362,7 +362,7 @@ static func _paint_strand_detail(img: Image, r: Rect2i, mid: Color, tip: Color, 
 
 
 static func hair_rows_rear(style: int) -> int:
-	var table: Array[int] = [16, 24, 24, 20, 16, 18, 24, 24, 24, 24, 24, 24, 19, 18, 20, 13, 16, 22]
+	var table: Array[int] = [16, 24, 24, 20, 16, 18, 24, 24, 24, 24, 24, 24, 19, 18, 20, 11, 16, 22]
 	return table[clampi(style, 0, table.size() - 1)]
 
 
@@ -618,15 +618,24 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 					img.set_pixel(hx2, 3, hi)
 				return
 			15:
-				# 眉上齐刘海：短俏眉上碎齐刘海（露出额头与眉眼，清甜活泼）
+				# 眉上齐刘海：短俏柔和眉上齐刘海（带细腻发缕微缝与柔弧光泽，露出眉眼清爽活泼）
+				var micro_g := Atlas.sanitize_non_black(mid.lerp(tip, 0.34))
+				var micro_hi := Atlas.sanitize_non_black(mid.lerp(hi, 0.72))
 				img.fill_rect(Rect2i(0, 0, 16, 4), mid)
-				for x in [0, 1, 2, 3, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15]:
-					img.set_pixel(x, 4, tip)
+				for x in [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15]:
+					img.set_pixel(x, 4, micro_g if x in [3, 6, 9, 12] else mid)
+				for x in [0, 1, 2, 5, 6, 8, 9, 13, 14, 15]:
+					img.set_pixel(x, 5, tip if x in [0, 1, 14, 15] else micro_g)
 				img.fill_rect(Rect2i(0, 5, 2, 5), mid)
 				img.fill_rect(Rect2i(14, 5, 2, 5), mid)
-				img.fill_rect(Rect2i(0, 9, 2, 2), tip)
-				img.fill_rect(Rect2i(14, 9, 2, 2), tip)
-				img.fill_rect(Rect2i(3, 1, 10, 1), hi)
+				img.fill_rect(Rect2i(0, 8, 2, 2), tip)
+				img.fill_rect(Rect2i(14, 8, 2, 2), tip)
+				for gx in [4, 7, 11]:
+					img.set_pixel(gx, 3, micro_g)
+				for hx in [2, 3, 4, 5, 6, 9, 10, 11, 12, 13]:
+					img.set_pixel(hx, 1, micro_hi)
+				for hx2 in [5, 6, 9, 10]:
+					img.set_pixel(hx2, 2, micro_hi)
 				return
 			16:
 				# 括号逗号发：三七分清爽逗号刘海（左侧饱满C弯弧度，右侧挑高露眉）
@@ -642,62 +651,81 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 					img.set_pixel(hx, 2, hi)
 				return
 			17:
-				# 清爽大背头：额前利落向后梳拢的蓬松发际线，完整露出饱满额头与双眉
+				# 清爽大背头：额前利落向后梳拢的顺滑发际线与柔和后梳发丝高光
+				var pomp_g := Atlas.sanitize_non_black(mid.lerp(tip, 0.30))
+				var pomp_hi := Atlas.sanitize_non_black(mid.lerp(hi, 0.62))
 				img.fill_rect(Rect2i(0, 0, 16, 2), mid)
 				img.fill_rect(Rect2i(0, 2, 4, 2), mid)
 				img.fill_rect(Rect2i(12, 2, 4, 2), mid)
 				img.fill_rect(Rect2i(0, 4, 2, 4), tip)
 				img.fill_rect(Rect2i(14, 4, 2, 4), tip)
-				for hx in range(2, 14, 2):
-					img.set_pixel(hx, 0, hi)
-					img.set_pixel(hx, 1, tip)
+				for hx in [2, 3, 5, 6, 7, 8, 9, 10, 12, 13]:
+					img.set_pixel(hx, 0, pomp_hi)
+				for gx in [4, 8, 11]:
+					img.set_pixel(gx, 1, pomp_g)
 				return
 			18:
-				# 绵羊卷刘海：蓬松波浪云朵小卷刘海（圆润波浪下缘与绵密绒卷点状高光）
+				# 绵羊卷刘海：柔绵云朵小卷刘海（柔弧月牙高光与浅影，零生硬点洞感）
+				var wool_hi := Atlas.sanitize_non_black(mid.lerp(hi, 0.56))
+				var wool_sh := Atlas.sanitize_non_black(mid.lerp(tip, 0.26))
 				img.fill_rect(Rect2i(0, 0, 16, 5), mid)
-				for x in [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 15]:
+				for x in [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 13, 14, 15]:
 					img.set_pixel(x, 5, mid)
-				for x in [1, 5, 9, 13, 14]:
-					img.set_pixel(x, 6, tip)
+				for x in [1, 2, 5, 6, 9, 10, 13, 14]:
+					img.set_pixel(x, 6, wool_sh)
 				img.fill_rect(Rect2i(0, 6, 2, 6), mid)
 				img.fill_rect(Rect2i(14, 6, 2, 6), mid)
 				img.fill_rect(Rect2i(0, 10, 2, 2), tip)
 				img.fill_rect(Rect2i(14, 10, 2, 2), tip)
-				var wool_g := _strand_groove(mid, tip)
-				for cy in [1, 3]:
-					for cx in range(1, 15, 3):
-						img.set_pixel(cx, cy, hi)
-						img.set_pixel(cx + 1, cy + 1, wool_g)
+				for cx in [1, 5, 9, 13]:
+					img.set_pixel(cx, 1, wool_hi)
+					img.set_pixel(cx + 1, 1, wool_hi)
+					img.set_pixel(cx + 1, 2, wool_sh)
+				for cx2 in [3, 7, 11]:
+					img.set_pixel(cx2, 3, wool_hi)
+					img.set_pixel(cx2 + 1, 3, wool_hi)
+					img.set_pixel(cx2, 4, wool_sh)
 				return
 			19:
-				# 编发额际线：额前横向法式编发发带纹理 + 清透细碎小刘海与颊侧轻柔发丝
+				# 编发额际线：柔顺连续法式编发发带斜纹（柔光交织，无棋盘锯齿）+ 清透碎发
+				var br_hi := Atlas.sanitize_non_black(mid.lerp(hi, 0.52))
+				var br_sh := Atlas.sanitize_non_black(mid.lerp(tip, 0.32))
 				img.fill_rect(Rect2i(0, 0, 16, 4), mid)
-				var braid_g := _strand_groove(mid, tip)
-				for bx in range(16):
-					img.set_pixel(bx, 1, hi if (bx % 3 == 0) else (braid_g if (bx % 3 == 2) else mid))
-					img.set_pixel(bx, 2, hi if ((bx + 1) % 3 == 0) else (braid_g if ((bx + 1) % 3 == 2) else mid))
-				img.fill_rect(Rect2i(0, 3, 16, 1), braid_g)
-				for wx in [0, 1, 2, 6, 9, 13, 14, 15]:
+				for bx in range(0, 16, 4):
+					img.set_pixel(bx, 1, br_hi)
+					img.set_pixel(bx + 1, 1, br_hi)
+					img.set_pixel(bx + 3, 1, br_sh)
+					img.set_pixel(bx + 1, 2, br_hi)
+					img.set_pixel(bx + 2, 2, br_hi)
+					img.set_pixel(bx, 2, br_sh)
+				img.fill_rect(Rect2i(0, 3, 16, 1), br_sh)
+				for wx in [0, 1, 2, 5, 6, 9, 10, 13, 14, 15]:
 					img.set_pixel(wx, 4, mid)
-					img.set_pixel(wx, 5, tip)
+				for wx2 in [0, 1, 5, 10, 14, 15]:
+					img.set_pixel(wx2, 5, tip)
 				img.fill_rect(Rect2i(0, 6, 2, 6), mid)
 				img.fill_rect(Rect2i(14, 6, 2, 6), mid)
 				img.fill_rect(Rect2i(0, 10, 2, 2), tip)
 				img.fill_rect(Rect2i(14, 10, 2, 2), tip)
 				return
 			20:
-				# 凌乱翘碎发：活力不对称锯齿挑碎刘海（少年/元气短发必备）
-				img.fill_rect(Rect2i(0, 0, 16, 4), mid)
-				for x in [0, 1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15]:
-					img.set_pixel(x, 4, mid)
-				for x in [0, 1, 3, 6, 7, 10, 13, 14, 15]:
+				# 凌乱翘碎发：干脆利落的饱满锯齿碎发束（连续色块无零星 alpha 噪点）
+				var ts_g := Atlas.sanitize_non_black(mid.lerp(tip, 0.42))
+				var ts_hi := Atlas.sanitize_non_black(mid.lerp(hi, 0.68))
+				img.fill_rect(Rect2i(0, 0, 16, 5), mid)
+				for x in [0, 1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 15]:
 					img.set_pixel(x, 5, mid)
-				for x in [0, 3, 6, 10, 14, 15]:
-					img.set_pixel(x, 6, tip)
-				img.fill_rect(Rect2i(0, 6, 2, 4), tip)
-				img.fill_rect(Rect2i(14, 6, 2, 4), tip)
-				for hx in [2, 5, 8, 11, 13]:
-					img.set_pixel(hx, 2, hi)
+				for x in [0, 1, 2, 3, 7, 8, 12, 13, 14, 15]:
+					img.set_pixel(x, 6, ts_g)
+				for x in [0, 1, 7, 13, 14, 15]:
+					img.set_pixel(x, 7, tip)
+				img.fill_rect(Rect2i(0, 7, 2, 3), tip)
+				img.fill_rect(Rect2i(14, 7, 2, 3), tip)
+				for gx in [5, 10]:
+					for gy in range(2, 5):
+						img.set_pixel(gx, gy, ts_g)
+				for hx in [2, 3, 4, 7, 8, 11, 12, 13]:
+					img.set_pixel(hx, 2, ts_hi)
 				return
 		_paint_strand_detail(img, Rect2i(0, 0, 16, 16), mid, tip, hi, [3, 7, 12], 2, 1)
 		return
@@ -739,15 +767,20 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 			_paint_strand_detail(img, Rect2i(16, 0, 14, rows), mid, tip, hi, [4, 9], 2, 2)
 			return
 		if style == 13:
-			# 绵羊蓬蓬卷侧：圆润绵密卷云质感
-			var w_gr := _strand_groove(mid, tip)
+			# 绵羊蓬蓬卷侧：柔云错落月牙绒卷质感（柔和层次，零孔洞噪点）
+			var ws_hi := Atlas.sanitize_non_black(mid.lerp(hi, 0.56))
+			var ws_sh := Atlas.sanitize_non_black(mid.lerp(tip, 0.26))
+			var ws_tip := Atlas.sanitize_non_black(mid.lerp(tip, 0.62))
 			img.fill_rect(Rect2i(16, 0, 16, 8), mid)
 			img.fill_rect(Rect2i(16, 8, 14, rows - 8), mid)
-			img.fill_rect(Rect2i(16, rows - 3, 14, 3), tip)
-			for wy in range(2, rows - 2, 3):
-				for wx in range(1, 13, 3):
-					img.set_pixel(16 + wx, wy, hi)
-					img.set_pixel(16 + wx + 1, wy + 1, w_gr)
+			img.fill_rect(Rect2i(16, rows - 2, 14, 2), ws_tip)
+			for row_i in range(0, (rows - 3) / 3):
+				var wy := 2 + row_i * 3
+				var x_off := 1 if (row_i % 2 == 0) else 3
+				for wx in range(x_off, 12, 4):
+					img.set_pixel(16 + wx, wy, ws_hi)
+					img.set_pixel(16 + wx + 1, wy, ws_hi)
+					img.set_pixel(16 + wx + 1, wy + 1, ws_sh)
 			return
 		var tip_rows := 4 if style == 0 else 3
 		var mid_rows := maxi(6, rows - tip_rows)
@@ -785,23 +818,50 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 					img.set_pixel(32 + gx, gy, soft_r if gy < 14 else cool_r)
 			return
 		if style == 14:
-			# 蓬松绵羊卷后发：饱满卷云层次纹理
-			var wr_g := _strand_groove(mid, tip)
+			# 蓬松绵羊卷后发：柔和交错云朵月牙绒卷质感（零生硬暗点网格）
+			var wr_hi := Atlas.sanitize_non_black(mid.lerp(hi, 0.56))
+			var wr_sh := Atlas.sanitize_non_black(mid.lerp(tip, 0.26))
+			var wr_tip := Atlas.sanitize_non_black(mid.lerp(tip, 0.62))
 			img.fill_rect(Rect2i(32, 0, 16, rows), mid)
-			img.fill_rect(Rect2i(32, rows - 3, 16, 3), tip)
-			for wy in range(2, rows - 2, 3):
-				for wx in range(1, 15, 3):
-					img.set_pixel(32 + wx, wy, hi)
-					img.set_pixel(32 + wx + 1, wy + 1, wr_g)
+			img.fill_rect(Rect2i(32, rows - 2, 16, 2), wr_tip)
+			for row_i in range(0, (rows - 3) / 3):
+				var wy := 2 + row_i * 3
+				var x_off := 1 if (row_i % 2 == 0) else 3
+				for wx in range(x_off, 14, 4):
+					img.set_pixel(32 + wx, wy, wr_hi)
+					img.set_pixel(32 + wx + 1, wy, wr_hi)
+					img.set_pixel(32 + wx + 1, wy + 1, wr_sh)
+			return
+		if style == 15:
+			# 精灵超短发后发：清爽羽化收颈短发线（消除硬边深色横条，自然收束贴合后颈）
+			var px_g := Atlas.sanitize_non_black(mid.lerp(tip, 0.36))
+			var px_tip := Atlas.sanitize_non_black(mid.lerp(tip, 0.58))
+			img.fill_rect(Rect2i(32, 0, 16, rows - 2), mid)
+			img.fill_rect(Rect2i(33, 2, 14, 1), hi)
+			for x in range(16):
+				if x in [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15]:
+					img.set_pixel(32 + x, rows - 2, mid if x in [0, 1, 14, 15] else px_g)
+				if x in [0, 1, 2, 6, 9, 13, 14, 15]:
+					img.set_pixel(32 + x, rows - 1, px_tip)
+			for gx in [4, 8, 11]:
+				for gy in range(4, rows - 2):
+					img.set_pixel(32 + gx, gy, px_g)
 			return
 		if style == 17:
-			# 复古水波纹后发：横向交替高光与深谷水波纹层次
-			var wv_g := _strand_groove(mid, tip)
+			# 复古水波纹后发：丝滑柔光 S 形水波光泽（带纵向发束分隔，温润流畅无条纹感）
+			var wv_hi := Atlas.sanitize_non_black(mid.lerp(hi, 0.48))
+			var wv_sh := Atlas.sanitize_non_black(mid.lerp(tip, 0.30))
+			var wv_part := Atlas.sanitize_non_black(mid.lerp(tip, 0.42))
 			img.fill_rect(Rect2i(32, 0, 16, rows), mid)
-			img.fill_rect(Rect2i(32, rows - 3, 16, 3), tip)
+			img.fill_rect(Rect2i(32, rows - 2, 16, 2), tip)
 			for wy in range(2, rows - 3, 4):
-				img.fill_rect(Rect2i(33, wy, 14, 1), hi)
-				img.fill_rect(Rect2i(32, wy + 2, 16, 1), wv_g)
+				for wx in range(1, 15):
+					if wx not in [4, 8, 12]:
+						img.set_pixel(32 + wx, wy, wv_hi)
+					img.set_pixel(32 + wx, wy + 2, wv_sh)
+			for px in [4, 8, 12]:
+				for py in range(3, rows - 2, 2):
+					img.set_pixel(32 + px, py, wv_part)
 			return
 		img.fill_rect(Rect2i(32, 0, 16, rows), tip)
 		img.fill_rect(Rect2i(32, 0, 16, mini(12 if style == 0 else 13, rows)), mid)

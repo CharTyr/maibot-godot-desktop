@@ -442,8 +442,8 @@ static func _emit_bangs_geom(out_quads: Array, head_xf: Transform3D, style: int,
 			_emit_lock(out_quads, head_xf, part, "MicroMid", Vector3(5.90, 2.38, 0.96), Vector3(0.0, 6.72, 4.24), Vector3(-5.0, 0.0, 0.0), sides_style, rear_style)
 			for sx: float in [-1.0, 1.0]:
 				var t: String = "R" if sx < 0.0 else "L"
-				_emit_lock(out_quads, head_xf, part, "MicroCorner_%s" % t, Vector3(1.56, 2.52, 0.94), Vector3(sx * 3.42, 6.66, 4.16), Vector3(-4.0, sx * 10.0, 0.0), sides_style, rear_style)
-				_emit_lock(out_quads, head_xf, part, "MicroCheek_%s" % t, Vector3(1.18, 3.85, 0.90), Vector3(sx * 3.74, 4.48, 4.08), Vector3(0.0, sx * 12.0, sx * 4.5), sides_style, rear_style)
+				_emit_lock(out_quads, head_xf, part, "MicroCorner_%s" % t, Vector3(1.52, 2.48, 0.94), Vector3(sx * 3.40, 6.66, 4.16), Vector3(-4.0, sx * 10.0, 0.0), sides_style, rear_style)
+				_emit_lock(out_quads, head_xf, part, "MicroCheek_%s" % t, Vector3(1.12, 3.65, 0.90), Vector3(sx * 3.66, 4.42, 4.10), Vector3(2.0, sx * 15.0, sx * 7.5), sides_style, rear_style)
 		16:
 			_emit_lock(out_quads, head_xf, part, "CommaUp", Vector3(3.15, 3.25, 1.02), Vector3(-2.12, 6.26, 4.26), Vector3(-4.0, -6.0, 12.0), sides_style, rear_style)
 			_emit_lock(out_quads, head_xf, part, "CommaHook", Vector3(1.88, 2.28, 1.06), Vector3(-0.92, 4.74, 4.34), Vector3(-6.0, -8.0, -28.0), sides_style, rear_style)
@@ -452,11 +452,12 @@ static func _emit_bangs_geom(out_quads: Array, head_xf: Transform3D, style: int,
 				var t: String = "R" if sx < 0.0 else "L"
 				_emit_lock(out_quads, head_xf, part, "CommaSide_%s" % t, Vector3(1.15, 3.68, 0.90), Vector3(sx * 3.74, 4.65, 4.08), Vector3(0.0, sx * 12.0, sx * 4.0), sides_style, rear_style)
 		17:
-			_emit_lock(out_quads, head_xf, part, "PompCenter", Vector3(5.45, 1.92, 1.95), Vector3(0.0, 7.98, 3.55), Vector3(-28.0, 0.0, 0.0), sides_style, rear_style)
+			_emit_lock(out_quads, head_xf, part, "PompFront", Vector3(6.10, 1.48, 1.38), Vector3(0.0, 7.62, 3.88), Vector3(-12.0, 0.0, 0.0), sides_style, rear_style)
+			_emit_lock(out_quads, head_xf, part, "PompSweep", Vector3(6.25, 0.96, 3.05), Vector3(0.0, 8.22, 2.25), Vector3(-8.0, 0.0, 0.0), sides_style, rear_style)
 			for sx: float in [-1.0, 1.0]:
 				var t: String = "R" if sx < 0.0 else "L"
-				_emit_lock(out_quads, head_xf, part, "PompWave_%s" % t, Vector3(2.35, 1.80, 1.55), Vector3(sx * 2.85, 7.56, 3.85), Vector3(-18.0, sx * 14.0, sx * -10.0), sides_style, rear_style)
-				_emit_lock(out_quads, head_xf, part, "PompTemple_%s" % t, Vector3(1.12, 2.85, 0.92), Vector3(sx * 3.82, 5.56, 3.92), Vector3(0.0, sx * 14.0, sx * 3.0), sides_style, rear_style)
+				_emit_lock(out_quads, head_xf, part, "PompWave_%s" % t, Vector3(2.15, 1.65, 1.55), Vector3(sx * 2.95, 7.48, 3.72), Vector3(-10.0, sx * 16.0, sx * -8.0), sides_style, rear_style)
+				_emit_lock(out_quads, head_xf, part, "PompTemple_%s" % t, Vector3(1.12, 2.85, 0.92), Vector3(sx * 3.82, 5.56, 3.90), Vector3(0.0, sx * 14.0, sx * 3.0), sides_style, rear_style)
 		18:
 			var wx18: Array[float] = [-2.95, -1.52, 0.0, 1.52, 2.95]
 			var wy18: Array[float] = [6.36, 5.96, 6.26, 5.96, 6.36]
@@ -465,29 +466,30 @@ static func _emit_bangs_geom(out_quads: Array, head_xf: Transform3D, style: int,
 				_emit_lock(out_quads, head_xf, part, "WoolBang_%d" % i, Vector3(1.92, 2.55, 1.38), Vector3(wx18[i], wy18[i], wz18[i]), Vector3(-6.0 if (i % 2 == 0) else 5.0, 0.0, (float(i) - 2.0) * -6.0), sides_style, rear_style)
 			for sx: float in [-1.0, 1.0]:
 				var t: String = "R" if sx < 0.0 else "L"
-				_emit_lock(out_quads, head_xf, part, "WoolCheekA_%s" % t, Vector3(1.68, 2.45, 1.36), Vector3(sx * 3.84, 4.15, 4.14), Vector3(4.0, sx * 12.0, sx * -8.0), sides_style, rear_style)
-				_emit_lock(out_quads, head_xf, part, "WoolCheekB_%s" % t, Vector3(1.56, 2.18, 1.28), Vector3(sx * 3.72, 2.28, 4.10), Vector3(-4.0, sx * 14.0, sx * 12.0), sides_style, rear_style)
+				_emit_lock(out_quads, head_xf, part, "WoolCheekA_%s" % t, Vector3(1.66, 2.38, 1.34), Vector3(sx * 3.82, 4.25, 4.14), Vector3(4.0, sx * 12.0, sx * -8.0), sides_style, rear_style)
+				_emit_lock(out_quads, head_xf, part, "WoolCheekB_%s" % t, Vector3(1.52, 2.08, 1.24), Vector3(sx * 3.68, 2.62, 4.10), Vector3(-4.0, sx * 14.0, sx * 12.0), sides_style, rear_style)
 		19:
-			for i in 5:
-				var sgn := 1.0 if (i % 2 == 0) else -1.0
-				var bx := (-2.0 + float(i)) * 1.52
-				_emit_lock(out_quads, head_xf, part, "FrontBraid_%d" % i, Vector3(1.66, 1.38, 1.20), Vector3(bx, 7.12 + 0.14 * sgn, 4.38), Vector3(-6.0, 0.0, 26.0 * sgn), sides_style, rear_style)
-			_emit_lock(out_quads, head_xf, part, "BraidWispL", Vector3(1.15, 2.35, 0.86), Vector3(-1.85, 5.75, 4.20), Vector3(-4.0, 0.0, 10.0), sides_style, rear_style)
-			_emit_lock(out_quads, head_xf, part, "BraidWispR", Vector3(1.15, 2.35, 0.86), Vector3(1.85, 5.75, 4.20), Vector3(-4.0, 0.0, -10.0), sides_style, rear_style)
-			for sx: float in [-1.0, 1.0]:
-				var t: String = "R" if sx < 0.0 else "L"
-				_emit_lock(out_quads, head_xf, part, "BraidCheek_%s" % t, Vector3(1.22, 4.45, 0.92), Vector3(sx * 3.74, 3.92, 4.10), Vector3(2.0, sx * 14.0, sx * 5.0), sides_style, rear_style)
-		20:
-			_emit_lock(out_quads, head_xf, part, "TousleRoot", Vector3(6.85, 2.15, 0.94), Vector3(0.0, 7.12, 4.18), Vector3(-4.0, 0.0, 0.0), sides_style, rear_style)
-			var xs20: Array[float] = [-3.05, -1.85, -0.55, 0.72, 1.95, 3.05]
-			var hs20: Array[float] = [2.95, 3.65, 3.15, 3.82, 3.05, 2.88]
-			var rzs20: Array[float] = [20.0, 10.0, -12.0, 14.0, -10.0, -22.0]
-			var rxs20: Array[float] = [-10.0, -8.0, -12.0, -9.0, -11.0, -10.0]
+			_emit_lock(out_quads, head_xf, part, "FrontBraidBase", Vector3(7.45, 1.32, 0.98), Vector3(0.0, 7.22, 4.16), Vector3(-4.0, 0.0, 0.0), sides_style, rear_style)
 			for i in 6:
-				_emit_lock(out_quads, head_xf, part, "Tousle_%d" % i, Vector3(1.42, hs20[i], 1.02), Vector3(xs20[i], 7.82 - hs20[i] * 0.48, 4.26 + (0.12 if (i % 2 == 1) else 0.0)), Vector3(rxs20[i], 0.0, rzs20[i]), sides_style, rear_style)
+				var sgn := 1.0 if (i % 2 == 0) else -1.0
+				var bx := (-2.5 + float(i)) * 1.24
+				_emit_lock(out_quads, head_xf, part, "FrontBraid_%d" % i, Vector3(1.32, 1.12, 0.92), Vector3(bx, 7.26 + 0.05 * sgn, 4.28), Vector3(-4.0, 0.0, 14.0 * sgn), sides_style, rear_style)
+			_emit_lock(out_quads, head_xf, part, "BraidWispL", Vector3(1.12, 2.22, 0.86), Vector3(-1.75, 5.95, 4.20), Vector3(-4.0, 0.0, 10.0), sides_style, rear_style)
+			_emit_lock(out_quads, head_xf, part, "BraidWispR", Vector3(1.12, 2.22, 0.86), Vector3(1.75, 5.95, 4.20), Vector3(-4.0, 0.0, -10.0), sides_style, rear_style)
 			for sx: float in [-1.0, 1.0]:
 				var t: String = "R" if sx < 0.0 else "L"
-				_emit_lock(out_quads, head_xf, part, "TousleFlick_%s" % t, Vector3(1.24, 2.85, 0.96), Vector3(sx * 3.90, 5.05, 4.06), Vector3(-6.0, sx * 14.0, sx * -18.0), sides_style, rear_style)
+				_emit_lock(out_quads, head_xf, part, "BraidCheek_%s" % t, Vector3(1.20, 4.35, 0.92), Vector3(sx * 3.72, 3.95, 4.10), Vector3(2.0, sx * 14.0, sx * 5.0), sides_style, rear_style)
+		20:
+			_emit_lock(out_quads, head_xf, part, "TousleRoot", Vector3(6.90, 2.15, 0.96), Vector3(0.0, 7.12, 4.18), Vector3(-4.0, 0.0, 0.0), sides_style, rear_style)
+			var xs20: Array[float] = [-2.78, -1.42, 0.05, 1.48, 2.82]
+			var hs20: Array[float] = [3.15, 3.85, 3.05, 3.75, 3.20]
+			var rzs20: Array[float] = [18.0, 9.0, -11.0, 12.0, -19.0]
+			var rxs20: Array[float] = [-9.0, -7.0, -11.0, -8.0, -10.0]
+			for i in 5:
+				_emit_lock(out_quads, head_xf, part, "Tousle_%d" % i, Vector3(1.62, hs20[i], 1.02), Vector3(xs20[i], 7.82 - hs20[i] * 0.48, 4.26 + (0.10 if (i % 2 == 1) else 0.0)), Vector3(rxs20[i], 0.0, rzs20[i]), sides_style, rear_style)
+			for sx: float in [-1.0, 1.0]:
+				var t: String = "R" if sx < 0.0 else "L"
+				_emit_lock(out_quads, head_xf, part, "TousleFlick_%s" % t, Vector3(1.26, 2.85, 0.96), Vector3(sx * 3.92, 5.08, 4.06), Vector3(-6.0, sx * 14.0, sx * -20.0), sides_style, rear_style)
 
 
 static func _emit_sides_geom(out_quads: Array, head_xf: Transform3D, style: int, sides_style: int, rear_style: int) -> void:
@@ -542,17 +544,21 @@ static func _emit_sides_geom(out_quads: Array, head_xf: Transform3D, style: int,
 				_emit_lock(out_quads, head_xf, part, "FlipSideA_%s" % t, Vector3(1.38, 4.08, 3.85), Vector3(sx * 0.06, -2.04, -0.30), Vector3(0.0, 0.0, sx * -2.0), sides_style, rear_style)
 				_emit_lock(out_quads, head_xf, part, "FlipSideB_%s" % t, Vector3(1.58, 2.68, 3.75), Vector3(sx * 0.64, -4.96, -0.18), Vector3(2.0, 0.0, sx * -28.0), sides_style, rear_style)
 			15:
-				_emit_lock(out_quads, head_xf, part, "BraidSideTop_%s" % t, Vector3(1.28, 3.45, 3.55), Vector3(sx * 0.05, -1.72, -0.45), Vector3(0.0, 0.0, sx * -3.0), sides_style, rear_style)
-				for bi in 4:
+				_emit_lock(out_quads, head_xf, part, "BraidSideTop_%s" % t, Vector3(1.16, 3.15, 2.55), Vector3(sx * 0.04, -1.58, 0.15), Vector3(0.0, 0.0, sx * -3.0), sides_style, rear_style)
+				for bi in 5:
 					var sgn := 1.0 if (bi % 2 == 0) else -1.0
-					_emit_lock(out_quads, head_xf, part, "BraidSide_%d_%s" % [bi, t], Vector3(1.26 - float(bi) * 0.05, 1.72, 1.34), Vector3(sx * (0.14 - float(bi) * 0.04), -3.55 - float(bi) * 1.30, 0.88), Vector3(10.0 * sgn, 0.0, sx * (9.0 * sgn)), sides_style, rear_style)
-				_emit_lock(out_quads, head_xf, part, "BraidTip_%s" % t, Vector3(0.92, 1.25, 0.96), Vector3(sx * -0.02, -8.55, 0.92), Vector3(4.0, 0.0, sx * 4.0), sides_style, rear_style)
+					var bw := 1.22 - float(bi) * 0.05
+					_emit_lock(out_quads, head_xf, part, "BraidSide_%d_%s" % [bi, t], Vector3(bw, 1.44, bw + 0.06), Vector3(sx * (0.12 - float(bi) * 0.03), -3.22 - float(bi) * 1.12, 0.96), Vector3(8.0 * sgn, 26.0 * sgn, sx * (7.0 * sgn)), sides_style, rear_style)
+				_emit_lock(out_quads, head_xf, part, "BraidTip_%s" % t, Vector3(1.06, 1.38, 1.06), Vector3(sx * -0.02, -8.72, 0.96), Vector3(5.0, 0.0, sx * -8.0), sides_style, rear_style)
 			16:
-				_emit_lock(out_quads, head_xf, part, "RingSideTop_%s" % t, Vector3(1.36, 3.55, 3.65), Vector3(sx * 0.08, -1.72, -0.35), Vector3(0.0, 0.0, sx * -3.0), sides_style, rear_style)
-				for ri in 4:
+				_emit_lock(out_quads, head_xf, part, "RingSideTop_%s" % t, Vector3(1.24, 3.15, 2.75), Vector3(sx * 0.06, -1.58, -0.05), Vector3(0.0, 0.0, sx * -3.0), sides_style, rear_style)
+				var rws16: Array[float] = [1.62, 2.08, 1.88, 1.48, 1.06]
+				var rxs16: Array[float] = [0.28, 0.44, 0.36, 0.46, 0.38]
+				var rzs16: Array[float] = [0.22, -0.06, 0.24, -0.04, 0.12]
+				for ri in 5:
 					var sgn := 1.0 if (ri % 2 == 0) else -1.0
-					var rw := 1.78 - float(ri) * 0.14
-					_emit_lock(out_quads, head_xf, part, "RingSide_%d_%s" % [ri, t], Vector3(rw, 1.88, rw), Vector3(sx * (0.34 + float(ri) * 0.08), -3.35 - float(ri) * 1.38, 0.08), Vector3(4.0, 26.0 * sgn, sx * -7.0), sides_style, rear_style)
+					var rw := rws16[ri]
+					_emit_lock(out_quads, head_xf, part, "RingSide_%d_%s" % [ri, t], Vector3(rw, 1.54, rw), Vector3(sx * rxs16[ri], -3.12 - float(ri) * 1.18, rzs16[ri]), Vector3(6.0 * sgn, 34.0 * sgn, sx * -6.0), sides_style, rear_style)
 
 
 static func _emit_rear_geom(out_quads: Array, head_xf: Transform3D, style: int, sides_style: int, rear_style: int) -> void:
@@ -692,14 +698,20 @@ static func _emit_rear_geom(out_quads: Array, head_xf: Transform3D, style: int, 
 			var zs15: Array[float] = [-4.15, -4.46, -4.46, -4.15]
 			var rzs15: Array[float] = [4.0, 1.5, -1.5, -4.0]
 			for i in 4:
-				_emit_lock(out_quads, head_xf, part, "PixieRear_%d" % i, Vector3(1.96, 3.85, 1.68), Vector3(xs15[i], 4.72, zs15[i]), Vector3(-10.0, 0.0, rzs15[i]), sides_style, rear_style)
+				_emit_lock(out_quads, head_xf, part, "PixieRear_%d" % i, Vector3(1.96, 3.45, 1.66), Vector3(xs15[i], 4.88, zs15[i]), Vector3(-8.0, 0.0, rzs15[i]), sides_style, rear_style)
+				_emit_lock(out_quads, head_xf, part, "PixieNape_%d" % i, Vector3(1.88, 2.15, 1.42), Vector3(xs15[i] * 0.96, 2.88, zs15[i] + 0.38), Vector3(-18.0, 0.0, rzs15[i] * 0.8), sides_style, rear_style)
 		16:
 			var xs16: Array[float] = [-2.75, -0.95, 0.95, 2.75]
 			var zs16: Array[float] = [-4.45, -4.85, -4.85, -4.45]
 			var rzs16: Array[float] = [14.0, 5.0, -5.0, -14.0]
+			var hu16: Array[float] = [2.95, 3.35, 3.10, 2.85]
+			var hl16: Array[float] = [2.65, 3.05, 2.95, 2.55]
+			var rxu16: Array[float] = [20.0, 28.0, 24.0, 18.0]
+			var rxl16: Array[float] = [26.0, 34.0, 30.0, 22.0]
 			for i in 4:
-				_emit_lock(out_quads, head_xf, part, "SpikeUp_%d" % i, Vector3(1.95, 3.05, 2.08), Vector3(xs16[i], 4.65, zs16[i] - 0.15), Vector3(22.0, 0.0, rzs16[i]), sides_style, rear_style)
-				_emit_lock(out_quads, head_xf, part, "SpikeLo_%d" % i, Vector3(1.75, 2.85, 1.95), Vector3(xs16[i] * 1.10, 2.15, zs16[i] - 0.42), Vector3(28.0, 0.0, rzs16[i] * 1.35), sides_style, rear_style)
+				_emit_lock(out_quads, head_xf, part, "SpikeUp_%d" % i, Vector3(1.94, hu16[i], 2.08), Vector3(xs16[i], 4.68, zs16[i] - 0.16), Vector3(rxu16[i], 0.0, rzs16[i]), sides_style, rear_style)
+				_emit_lock(out_quads, head_xf, part, "SpikeLo_%d" % i, Vector3(1.74, hl16[i], 1.94), Vector3(xs16[i] * 1.10, 2.15, zs16[i] - 0.44), Vector3(rxl16[i], 0.0, rzs16[i] * 1.35), sides_style, rear_style)
+			_emit_lock(out_quads, head_xf, part, "SpikeCrownMid", Vector3(2.15, 2.25, 1.92), Vector3(0.18, 6.28, -4.78), Vector3(32.0, 0.0, -6.0), sides_style, rear_style)
 			for sxs: float in [-1.0, 1.0]:
 				_emit_lock(out_quads, head_xf, part, "SpikeTuft_%s" % ("R" if sxs < 0.0 else "L"), Vector3(1.72, 2.35, 1.85), Vector3(sxs * 4.42, 3.25, -3.28), Vector3(14.0, sxs * -18.0, sxs * -28.0), sides_style, rear_style)
 		17:
@@ -829,47 +841,57 @@ static func _emit_locks_geom(out_quads: Array, head_xf: Transform3D, id: int, hi
 				_emit_hair_box(out_quads, head_xf, Vector3(1.04, 1.58, 1.04), lr, Vector3(sxt * 6.20, 1.05, -0.40), Vector3(4.0, 0.0, sxt * -24.0))
 		14:
 			if not hide_crown:
-				_emit_solid(out_quads, head_xf, Vector3(2.45, 0.85, 2.45), "#C45D6E", Vector3(0.0, 8.22, -0.55))
-				_emit_hair_box(out_quads, head_xf, Vector3(3.68, 2.05, 3.05), lr, Vector3(0.0, 9.52, -0.55))
-				_emit_hair_box(out_quads, head_xf, Vector3(3.05, 2.05, 3.68), lr, Vector3(0.0, 9.52, -0.55))
-				_emit_hair_box(out_quads, head_xf, Vector3(2.65, 2.95, 2.65), lr, Vector3(0.0, 9.68, -0.55))
+				_emit_solid(out_quads, head_xf, Vector3(2.96, 0.72, 2.96), "#D66374", Vector3(0.0, 8.36, -0.52))
+				_emit_solid(out_quads, head_xf, Vector3(1.65, 0.76, 0.62), "#F6E6D0", Vector3(0.0, 8.38, -2.02))
+				_emit_hair_box(out_quads, head_xf, Vector3(3.82, 2.12, 3.12), lr, Vector3(0.0, 9.62, -0.52))
+				_emit_hair_box(out_quads, head_xf, Vector3(3.12, 2.12, 3.82), lr, Vector3(0.0, 9.62, -0.52))
+				_emit_hair_box(out_quads, head_xf, Vector3(2.78, 3.02, 2.78), lr, Vector3(0.0, 9.78, -0.52))
 		15:
-			_emit_hair_box(out_quads, head_xf, Vector3(3.52, 2.38, 2.35), lr, Vector3(0.0, 2.25, -5.56))
-			_emit_hair_box(out_quads, head_xf, Vector3(2.72, 2.86, 2.22), lr, Vector3(0.0, 2.25, -5.56))
-			_emit_hair_box(out_quads, head_xf, Vector3(2.55, 2.15, 2.85), lr, Vector3(0.0, 2.25, -5.72))
-			_emit_solid(out_quads, head_xf, Vector3(5.20, 0.62, 0.62), "#B67A48", Vector3(0.0, 2.45, -5.88), Vector3(0.0, 0.0, 18.0))
-			_emit_solid(out_quads, head_xf, Vector3(1.08, 1.08, 1.08), "#FFF6E0", Vector3(2.46, 3.24, -5.88))
+			_emit_hair_box(out_quads, head_xf, Vector3(2.35, 1.65, 1.55), lr, Vector3(0.0, 2.35, -5.18))
+			_emit_hair_box(out_quads, head_xf, Vector3(3.56, 2.42, 2.36), lr, Vector3(0.0, 2.25, -6.00))
+			_emit_hair_box(out_quads, head_xf, Vector3(2.76, 2.88, 2.24), lr, Vector3(0.0, 2.25, -6.00))
+			_emit_hair_box(out_quads, head_xf, Vector3(2.58, 2.18, 2.88), lr, Vector3(0.0, 2.25, -6.16))
+			_emit_solid(out_quads, head_xf, Vector3(5.25, 0.62, 0.62), "#B67A48", Vector3(0.0, 2.45, -6.30), Vector3(0.0, 0.0, 18.0))
+			_emit_solid(out_quads, head_xf, Vector3(1.12, 1.12, 1.12), "#FFF6E0", Vector3(2.48, 3.26, -6.30))
 		16:
-			_emit_solid(out_quads, head_xf, Vector3(1.38, 1.22, 1.38), "#D66A78", Vector3(4.25, 6.25, -0.55), Vector3(0.0, 0.0, -18.0))
-			_emit_hair_box(out_quads, head_xf, Vector3(1.92, 2.65, 1.92), lr, Vector3(4.92, 5.58, -0.68), Vector3(6.0, 0.0, -42.0))
-			_emit_hair_box(out_quads, head_xf, Vector3(2.15, 3.15, 2.05), lr, Vector3(5.68, 3.68, -0.82), Vector3(8.0, 0.0, -18.0))
-			_emit_hair_box(out_quads, head_xf, Vector3(2.05, 3.25, 1.92), lr, Vector3(6.02, 1.25, -0.96), Vector3(7.0, 0.0, -8.0))
-			_emit_hair_box(out_quads, head_xf, Vector3(1.48, 2.55, 1.48), lr, Vector3(6.14, -1.05, -1.08), Vector3(5.0, 0.0, -2.0))
+			_emit_solid(out_quads, head_xf, Vector3(1.56, 1.28, 1.52), "#D86274", Vector3(4.46, 6.28, -0.45), Vector3(0.0, 0.0, -18.0))
+			_emit_solid(out_quads, head_xf, Vector3(0.58, 1.68, 0.44), "#F2A2AE", Vector3(4.68, 5.12, 0.34), Vector3(-12.0, 0.0, -16.0))
+			_emit_solid(out_quads, head_xf, Vector3(0.54, 1.48, 0.42), "#D86274", Vector3(4.86, 5.24, -1.24), Vector3(14.0, 0.0, -24.0))
+			_emit_hair_box(out_quads, head_xf, Vector3(1.92, 2.65, 1.92), Rect2i(48, 16, 16, 4), Vector3(4.92, 5.58, -0.68), Vector3(6.0, 0.0, -42.0))
+			_emit_hair_box(out_quads, head_xf, Vector3(2.15, 3.15, 2.05), Rect2i(48, 17, 16, 3), Vector3(5.68, 3.68, -0.82), Vector3(8.0, 0.0, -18.0))
+			_emit_hair_box(out_quads, head_xf, Vector3(2.05, 3.25, 1.92), Rect2i(48, 17, 16, 3), Vector3(6.02, 1.25, -0.96), Vector3(7.0, 0.0, -8.0))
+			_emit_hair_box(out_quads, head_xf, Vector3(1.48, 2.55, 1.48), Rect2i(48, 18, 16, 4), Vector3(6.14, -1.05, -1.08), Vector3(5.0, 0.0, -2.0))
 		17:
-			_emit_solid(out_quads, head_xf, Vector3(2.05, 1.05, 1.28), "#586E9A", Vector3(0.0, 2.48, -5.05))
+			_emit_solid(out_quads, head_xf, Vector3(2.12, 1.05, 1.32), "#586E9A", Vector3(0.0, 2.26, -5.45))
 			for sxb: float in [-1.0, 1.0]:
-				_emit_solid(out_quads, head_xf, Vector3(0.62, 1.55, 0.42), "#7C92BE", Vector3(sxb * 0.72, 1.55, -5.45), Vector3(16.0, 0.0, sxb * 14.0))
-			_emit_hair_box(out_quads, head_xf, Vector3(2.55, 2.85, 2.05), lr, Vector3(0.0, 1.18, -5.65), Vector3(22.0, 0.0, 0.0))
-			_emit_hair_box(out_quads, head_xf, Vector3(2.82, 3.35, 2.02), lr, Vector3(0.0, -1.15, -6.28), Vector3(12.0, 0.0, 0.0))
-			_emit_hair_box(out_quads, head_xf, Vector3(1.92, 2.75, 1.52), lr, Vector3(0.0, -3.45, -6.48), Vector3(4.0, 0.0, 0.0))
+				_emit_solid(out_quads, head_xf, Vector3(1.32, 0.96, 0.56), "#7894C4", Vector3(sxb * 1.02, 2.30, -5.90), Vector3(8.0, sxb * -16.0, sxb * 16.0))
+				_emit_solid(out_quads, head_xf, Vector3(0.60, 1.78, 0.42), "#A4BCE6", Vector3(sxb * 0.72, 1.18, -6.14), Vector3(18.0, 0.0, sxb * 16.0))
+			_emit_hair_box(out_quads, head_xf, Vector3(2.38, 2.75, 1.96), Rect2i(48, 16, 16, 4), Vector3(0.0, 1.02, -5.82), Vector3(22.0, 0.0, 0.0))
+			_emit_hair_box(out_quads, head_xf, Vector3(2.68, 3.25, 1.92), Rect2i(48, 17, 16, 3), Vector3(0.0, -1.24, -6.42), Vector3(12.0, 0.0, 0.0))
+			_emit_hair_box(out_quads, head_xf, Vector3(2.08, 3.15, 2.28), Rect2i(48, 17, 16, 3), Vector3(0.0, -1.24, -6.42), Vector3(12.0, 0.0, 0.0))
+			_emit_hair_box(out_quads, head_xf, Vector3(1.76, 2.68, 1.48), Rect2i(48, 18, 16, 4), Vector3(0.0, -3.52, -6.60), Vector3(4.0, 0.0, 0.0))
 		18:
 			for sxl: float in [-1.0, 1.0]:
-				_emit_solid(out_quads, head_xf, Vector3(1.28, 0.92, 1.18), "#E6B866", Vector3(sxl * 4.45, 3.15, -0.58))
-				_emit_hair_box(out_quads, head_xf, Vector3(1.24, 3.35, 1.26), lr, Vector3(sxl * 5.52, 1.48, -0.65), Vector3(4.0, 0.0, sxl * -12.0))
-				_emit_hair_box(out_quads, head_xf, Vector3(1.18, 2.95, 1.22), lr, Vector3(sxl * 3.96, 1.52, -0.62), Vector3(4.0, 0.0, sxl * 8.0))
-				_emit_hair_box(out_quads, head_xf, Vector3(2.12, 1.16, 1.26), lr, Vector3(sxl * 4.78, -0.22, -0.68), Vector3(4.0, 0.0, sxl * -4.0))
+				_emit_solid(out_quads, head_xf, Vector3(1.32, 0.92, 1.18), "#E6B866", Vector3(sxl * 4.52, 3.15, -0.58))
+				_emit_solid(out_quads, head_xf, Vector3(0.56, 1.38, 0.44), "#F2CE7E", Vector3(sxl * 4.68, 2.42, -1.08), Vector3(14.0, 0.0, sxl * -12.0))
+				_emit_hair_box(out_quads, head_xf, Vector3(1.22, 3.38, 1.24), lr, Vector3(sxl * 5.66, 1.46, -0.65), Vector3(4.0, 0.0, sxl * -12.0))
+				_emit_hair_box(out_quads, head_xf, Vector3(1.06, 2.95, 1.16), lr, Vector3(sxl * 3.92, 1.52, -0.62), Vector3(4.0, 0.0, sxl * 8.0))
+				_emit_hair_box(out_quads, head_xf, Vector3(2.26, 1.14, 1.24), lr, Vector3(sxl * 4.82, -0.26, -0.68), Vector3(4.0, 0.0, sxl * -4.0))
 		19:
 			if not hide_crown:
 				for sxa: float in [-1.0, 1.0]:
-					_emit_hair_box(out_quads, head_xf, Vector3(0.86, 1.92, 0.82), lr, Vector3(sxa * 0.42, 9.08, 0.48), Vector3(-8.0, 0.0, sxa * -22.0))
-					_emit_hair_box(out_quads, head_xf, Vector3(1.36, 0.86, 0.80), lr, Vector3(sxa * 1.38, 10.12, 0.52), Vector3(-8.0, 0.0, sxa * -32.0))
-					_emit_hair_box(out_quads, head_xf, Vector3(0.86, 1.08, 0.78), lr, Vector3(sxa * 2.02, 9.76, 0.54), Vector3(-6.0, 0.0, sxa * 24.0))
+					var lift := 0.26 if sxa < 0.0 else 0.0
+					var spread := 0.0 if sxa < 0.0 else 0.16
+					_emit_hair_box(out_quads, head_xf, Vector3(0.86, 1.96 + lift, 0.82), lr, Vector3(sxa * 0.42, 9.08 + lift * 0.5, 0.48), Vector3(-8.0, 0.0, sxa * (-20.0 if sxa < 0.0 else -26.0)))
+					_emit_hair_box(out_quads, head_xf, Vector3(1.38, 0.86, 0.80), lr, Vector3(sxa * (1.36 + spread), 10.18 + lift, 0.52), Vector3(-8.0, 0.0, sxa * (-28.0 if sxa < 0.0 else -36.0)))
+					_emit_hair_box(out_quads, head_xf, Vector3(0.86, 1.12, 0.78), lr, Vector3(sxa * (2.02 + spread), 9.80 + lift, 0.54), Vector3(-6.0, 0.0, sxa * 24.0))
 		20:
 			if not hide_crown:
-				_emit_solid(out_quads, head_xf, Vector3(1.62, 0.84, 1.62), "#E87886", Vector3(0.0, 8.48, 0.65))
-				_emit_hair_box(out_quads, head_xf, Vector3(1.35, 2.08, 1.32), lr, Vector3(0.0, 9.68, 0.65), Vector3(-6.0, 0.0, 0.0))
+				_emit_solid(out_quads, head_xf, Vector3(1.66, 0.78, 1.66), "#F08090", Vector3(0.0, 8.46, 0.62))
+				_emit_solid(out_quads, head_xf, Vector3(1.76, 0.32, 1.76), "#FFF4DF", Vector3(0.0, 8.46, 0.62))
+				_emit_hair_box(out_quads, head_xf, Vector3(1.38, 2.32, 1.34), lr, Vector3(0.0, 9.86, 0.62), Vector3(-6.0, 0.0, 0.0))
 				for sxs: float in [-1.0, 1.0]:
-					_emit_hair_box(out_quads, head_xf, Vector3(1.22, 1.72, 1.12), lr, Vector3(sxs * 0.92, 9.85, 0.68), Vector3(-8.0, 0.0, sxs * -34.0))
+					_emit_hair_box(out_quads, head_xf, Vector3(1.24, 1.92, 1.14), lr, Vector3(sxs * 1.02, 10.02, 0.66), Vector3(-8.0, 0.0, sxs * -38.0))
 
 
 static func _emit_accessories_geom(out_quads: Array, joints: Dictionary, pin: int, clip_id: String, clip_dye: String, glasses_id: String = "glasses_round") -> void:

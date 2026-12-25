@@ -44,6 +44,7 @@ var is_private_room: bool = false
 var current_channel_id: int = 0
 var current_passcode: String = ""
 var room_peer_count: int = 1
+var room_cap: int = 24
 var channels_list: Array[Dictionary] = []
 
 var target_fp: String = ""
@@ -190,13 +191,15 @@ func _sync_visibility() -> void:
 			_chat_input.grab_focus()
 
 
-func update_route_status(p_state: String, p_label: String, p_is_private: bool, p_channel_id: int, p_passcode: String, p_total_count: int) -> void:
+func update_route_status(p_state: String, p_label: String, p_is_private: bool, p_channel_id: int, p_passcode: String, p_total_count: int, p_room_cap: int = -1) -> void:
 	status_mode = p_state
 	display_label = p_label if not p_label.strip_edges().is_empty() else "单人漫步"
 	is_private_room = p_is_private
 	current_channel_id = p_channel_id
 	current_passcode = p_passcode.strip_edges().to_upper()
 	room_peer_count = maxi(1, p_total_count)
+	if p_room_cap >= 2:
+		room_cap = p_room_cap
 	_layout_sig = ""
 	if visible:
 		_compute_layout()
@@ -715,10 +718,24 @@ func _compute_layout() -> void:
 				else:
 					bot_safe_r = minf(bot_safe_r, ob3.position.x - 8.0)
 
-	var max_corridor_w := maxf(160.0, bot_safe_r - bot_safe_l)
-	var desired_bar_w := minf(max_corridor_w, 336.0 if is_compact else 460.0)
-	var bar_x := roundf(bot_safe_l + maxf(0.0, (max_corridor_w - desired_bar_w) * 0.42))
-	bar_x = clampf(bar_x, bot_safe_l, maxf(bot_safe_l, bot_safe_r - desired_bar_w))
+	var raw_corridor_w := bot_safe_r - bot_safe_l
+	var desired_bar_w := 0.0
+	var bar_x := 0.0
+	if raw_corridor_w < 164.0:
+		# Extreme narrow viewport (e.g. 440x276): lift chat bar cleanly above bottom HUD chrome so it never overflows or overlaps!
+		var lift_bot := bar_y - 6.0
+		for ob3b in hud_obs:
+			if ob3b.end.y > bar_y - 12.0 and ob3b.position.y < vs.y:
+				lift_bot = minf(lift_bot, ob3b.position.y - 6.0)
+		if hud_obs.is_empty():
+			lift_bot = vs.y - m - 38.0
+		bar_y = roundf(maxf(_route_pill_rect.end.y + 8.0, lift_bot - bar_h))
+		desired_bar_w = minf(vs.x - m * 2.0, 336.0 if is_compact else 460.0)
+		bar_x = roundf((vs.x - desired_bar_w) * 0.5)
+	else:
+		desired_bar_w = minf(raw_corridor_w, 336.0 if is_compact else 460.0)
+		bar_x = roundf(bot_safe_l + maxf(0.0, (raw_corridor_w - desired_bar_w) * 0.42))
+		bar_x = clampf(bar_x, bot_safe_l, maxf(bot_safe_l, bot_safe_r - desired_bar_w))
 	_chat_bar_rect = Rect2(bar_x, bar_y, desired_bar_w, bar_h)
 
 	var pad_in := 4.0
@@ -780,21 +797,24 @@ func _compute_layout() -> void:
 	else:
 		_earshot_panel_rect = Rect2()
 
-	# --- 4. Inline Route Switcher Dropdown Card (below top pill, safely bounded above chat bar & clear of HUD) ---
+	# --- 4. Inline Route Switcher Dropdown Card (below top pill or countdown capsule, safely bounded above chat bar & clear of HUD) ---
 	_route_channel_rects.clear()
 	if _route_panel_open:
 		var rp_w := clampf(228.0 if is_compact else 264.0, 196.0, vs.x - m * 2.0)
 		var rp_x := roundf(clampf(_route_pill_rect.get_center().x - rp_w * 0.5, m, maxf(m, vs.x - m - rp_w)))
-		var rp_y := roundf(_route_pill_rect.end.y + 6.0)
+		var rp_anchor_bot := _photo_cd_pill_rect.end.y if _photo_cd_pill_rect.has_area() else _route_pill_rect.end.y
+		var rp_y := roundf(rp_anchor_bot + 6.0)
 		var ch_rows := _build_display_channels()
-		var max_show_ch := mini(3, ch_rows.size())
-		var row_btn_h := 22.0
-		var header_h := 22.0
-		var code_row_h := 24.0
-		var foot_row_h := 24.0
-		var rp_h := 8.0 + header_h + float(max_show_ch) * (row_btn_h + 4.0) + 6.0 + code_row_h + 6.0 + foot_row_h + 8.0
+		var row_btn_h := 20.0 if (vs.y < 320.0) else 22.0
+		var header_h := 20.0 if (vs.y < 320.0) else 22.0
+		var code_row_h := 22.0 if (vs.y < 320.0) else 24.0
+		var foot_row_h := 22.0 if (vs.y < 320.0) else 24.0
 		var bot_lim := (_earshot_panel_rect.position.y - 6.0) if _earshot_expanded else (_chat_bar_rect.position.y - 6.0)
-		rp_h = minf(rp_h, maxf(88.0, bot_lim - rp_y))
+		var avail_rp_h := maxf(88.0, bot_lim - rp_y)
+		var base_chrome_h := 8.0 + header_h + 6.0 + code_row_h + 6.0 + foot_row_h + 8.0
+		var fit_rows := clampi(int(floorf((avail_rp_h - base_chrome_h) / (row_btn_h + 4.0))), 1, 3)
+		var max_show_ch := mini(fit_rows, ch_rows.size())
+		var rp_h := minf(avail_rp_h, base_chrome_h + float(max_show_ch) * (row_btn_h + 4.0))
 		_route_panel_rect = Rect2(rp_x, rp_y, rp_w, rp_h)
 
 		var rx := rp_x + 8.0
@@ -809,7 +829,7 @@ func _compute_layout() -> void:
 				"channel_id": int(ch_d.get("channel_id", ci + 1)),
 				"display_label": String(ch_d.get("display_label", "公共 %d 线" % (ci + 1))),
 				"count": int(ch_d.get("count", 0)),
-				"cap": int(ch_d.get("cap", 24)),
+				"cap": int(ch_d.get("cap", room_cap)),
 			})
 			cy += row_btn_h + 4.0
 
@@ -839,9 +859,10 @@ func _compute_layout() -> void:
 func _build_display_channels() -> Array[Dictionary]:
 	if not channels_list.is_empty():
 		return channels_list
+	var cap_v := maxi(2, room_cap)
 	return [
-		{"channel_id": 1, "display_label": "公共 1 线", "count": room_peer_count if (current_channel_id == 1 and status_mode == "connected") else 0, "cap": 24},
-		{"channel_id": 2, "display_label": "公共 2 线", "count": room_peer_count if (current_channel_id == 2 and status_mode == "connected") else 0, "cap": 24},
+		{"channel_id": 1, "display_label": "公共 1 线", "count": room_peer_count if (current_channel_id == 1 and status_mode == "connected") else 0, "cap": cap_v},
+		{"channel_id": 2, "display_label": "公共 2 线", "count": room_peer_count if (current_channel_id == 2 and status_mode == "connected") else 0, "cap": cap_v},
 	]
 
 

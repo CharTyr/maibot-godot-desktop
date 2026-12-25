@@ -39,6 +39,8 @@ var _drops_claimed_log: Array[Dictionary] = []
 var _server_errors_log: Array[Dictionary] = []
 var _state_acks_log: Array[Dictionary] = []
 var _welcome_log: Array[Dictionary] = []
+var _photo_countdowns_log: Array[Dictionary] = []
+var _polaroids_captured_log: Array[Dictionary] = []
 
 
 func _initialize() -> void:
@@ -264,6 +266,9 @@ func _run() -> void:
 		k.harbor_net.server_error.connect(func(m: Dictionary) -> void: _server_errors_log.append(m.duplicate(true)))
 		k.harbor_net.state_ack.connect(func(m: Dictionary) -> void: _state_acks_log.append(m.duplicate(true)))
 		k.harbor_net.welcome_received.connect(func(m: Dictionary) -> void: _welcome_log.append(m.duplicate(true)))
+		k.harbor_net.photo_countdown_received.connect(func(m: Dictionary) -> void: _photo_countdowns_log.append(m.duplicate(true)))
+	if k.ui_root != null:
+		k.ui_root.camera_polaroid_captured.connect(func(pi: Dictionary) -> void: _polaroids_captured_log.append(pi.duplicate(true)))
 
 	var ready_payload := {
 		"ok": true,
@@ -334,6 +339,9 @@ func _execute_op(k: Node, op: String, cmd: Dictionary, pre_map_cs: String, pre_d
 			"server_time_offset_sec": int(k.harbor_excursion.server_time_offset_sec),
 			"uploaded_hashes": k.harbor_net._uploaded_hashes.size(),
 			"peer_count": int(k.harbor_peers.get_peer_count()),
+			"room_cap": int(k.harbor_net.room_cap),
+			"room_soft_cap": int(k.harbor_net.room_soft_cap),
+			"max_remote_peers": int(k.harbor_peers.max_remote_peers),
 			"overlay_pill": String(k.ui_root.harbor_overlay.get_route_pill_text()),
 			"net_state": String(k.harbor_net.net_state),
 		}
@@ -901,7 +909,7 @@ func _execute_op(k: Node, op: String, cmd: Dictionary, pre_map_cs: String, pre_d
 		var hmap: Variant = k.harbor_excursion.harbor_map
 		var hnav: Variant = k.harbor_excursion.harbor_nav
 		var has_buildings := {}
-		for bid: String in ["harbor_cafe", "harbor_port_arch", "harbor_hill_pavilion", "harbor_grand_lighthouse"]:
+		for bid: String in ["harbor_cafe", "harbor_clock_tower", "harbor_port_arch", "harbor_hill_pavilion", "harbor_grand_lighthouse"]:
 			has_buildings[bid] = hmap != null and hmap.placements.has(bid)
 		# Compute full 112x96 (10,752 cells) no-place parity mask matching harbor_map_bounds.ts
 		var mask_chars := PackedStringArray()
@@ -1165,19 +1173,187 @@ func _execute_op(k: Node, op: String, cmd: Dictionary, pre_map_cs: String, pre_d
 			"equipped_prop_id": String(k.player_actor.equipped_prop_id),
 		}
 
+	if op == "enter_photo_stage":
+		var suid := String(cmd.get("seat_uid", "stage:w:0:2")).strip_edges()
+		var sinfo := IsleHarborGenScript.resolve_photo_stage_slot(suid)
+		if sinfo.is_empty():
+			return {"ok": false, "reason": "invalid_stage_seat_uid", "seat_uid": suid}
+		var before_ack := _state_acks_log.size()
+		var before_err := _server_errors_log.size()
+		var ok_ent: bool = k.enter_harbor_photo_stage(sinfo, true)
+		var settled := await _wait_until(func() -> bool:
+			return _state_acks_log.size() > before_ack or _server_errors_log.size() > before_err
+		, float(cmd.get("timeout_s", 5.0)))
+		for _i in range(4):
+			await process_frame
+		var ap: Vector3 = k.player_actor.current_anchor_pos
+		return {
+			"ok": ok_ent and settled and bool(k.is_on_harbor_photo_stage()),
+			"on_stage": bool(k.is_on_harbor_photo_stage()),
+			"active_seat_uid": String(k._harbor_active_seat_uid),
+			"is_seated": bool(k.player_actor.is_seated_or_seating()),
+			"world_pos": [ap.x, ap.y, ap.z],
+			"errors": _server_errors_log.slice(before_err),
+		}
+
+	if op == "leave_photo_stage":
+		k.leave_harbor_photo_stage(true, true)
+		for _i in range(4):
+			await process_frame
+		var pc_l: Vector2i = k.get_player_cell()
+		return {
+			"ok": not bool(k.is_on_harbor_photo_stage()),
+			"on_stage": bool(k.is_on_harbor_photo_stage()),
+			"cell": [pc_l.x, pc_l.y],
+		}
+
+	if op == "inspect_peer_stage_pose":
+		var fp := String(cmd.get("fp_id", "")).strip_edges().to_lower()
+		var want_suid := String(cmd.get("seat_uid", "")).strip_edges()
+		var ok_st := await _wait_until(func() -> bool:
+			if not k.harbor_peers.has_peer(fp):
+				return false
+			if not want_suid.is_empty():
+				return String(k.harbor_peers.get_peer_state(fp).get("seat_uid", "")) == want_suid
+			return true
+		, float(cmd.get("timeout_s", 6.0)))
+		var actor_pos := [0.0, 0.0, 0.0]
+		var actor_seated := false
+		var facing_xz := [0.0, 0.0]
+		if k.harbor_peers._peers.has(fp):
+			var pd: Dictionary = k.harbor_peers._peers[fp] as Dictionary
+			var act: Variant = pd.get("actor", null)
+			if act != null and is_instance_valid(act):
+				var ap3: Vector3 = act.position
+				actor_pos = [ap3.x, ap3.y, ap3.z]
+				actor_seated = bool(act.is_seated_or_seating())
+			var fxz: Vector2 = pd.get("facing_xz", Vector2.ZERO) as Vector2
+			facing_xz = [fxz.x, fxz.y]
+		return {
+			"ok": ok_st,
+			"peer_state": k.harbor_peers.get_peer_state(fp),
+			"actor_pos": actor_pos,
+			"actor_seated": actor_seated,
+			"facing_xz": facing_xz,
+		}
+
+	if op == "enable_headless_photo_capture":
+		var cm: Variant = k.ui_root.prepare_camera_mode_for_auto_capture(true, bool(k.is_on_harbor_photo_stage()), float(k._harbor_photo_cue_cooldown_s))
+		if cm != null:
+			cm.allow_headless_capture_for_test = true
+		return {
+			"ok": cm != null,
+			"polaroids_count": _polaroids_captured_log.size(),
+			"photo_countdown_count": _photo_countdowns_log.size(),
+		}
+
+	if op == "request_photo_cue":
+		k._harbor_photo_cue_cooldown_s = 0.0
+		var r_cue: Dictionary = k.request_harbor_photo_cue()
+		return r_cue
+
+	if op == "set_harbor_debug_clock":
+		var yr := int(cmd.get("year", 2026))
+		var mo := int(cmd.get("month", 12))
+		var dy := int(cmd.get("day", 31))
+		var hr := int(cmd.get("hour", 23))
+		var mn := int(cmd.get("minute", 59))
+		var sc := int(cmd.get("second", 57))
+		var auto_adv := bool(cmd.get("auto_advance", true))
+		var local_unix := Time.get_unix_time_from_datetime_dict({"year": yr, "month": mo, "day": dy, "hour": hr, "minute": mn, "second": sc})
+		var utc_sec := float(local_unix - 28800)
+		if k.world_props != null:
+			k.world_props.set_camera_view_acre(IsleTileMapScript.cell_to_acre(56, 54), 1, true)
+		k.harbor_excursion.set_debug_harbor_utc_override(utc_sec, auto_adv)
+		k._tick_harbor_nye_and_photo_runtime(0.016)
+		for _i in range(2):
+			await process_frame
+		return {
+			"ok": true,
+			"clock_tower_state": k.world_props.get_harbor_clock_tower_state() if k.world_props != null else {},
+			"nye_eval": k.harbor_excursion.evaluate_harbor_nye_event(),
+			"polaroids_count": _polaroids_captured_log.size(),
+		}
+
+	if op == "clear_harbor_debug_clock":
+		k.harbor_excursion.clear_debug_harbor_utc_override()
+		k._tick_harbor_nye_and_photo_runtime(0.016)
+		return {"ok": true}
+
+	if op == "wait_photo_capture":
+		var after_idx := int(cmd.get("after_index", 0))
+		var want_src := String(cmd.get("trigger_source", "")).strip_edges()
+		var ok_cap := await _wait_until(func() -> bool:
+			for i in range(maxi(0, after_idx), _polaroids_captured_log.size()):
+				var pi := _polaroids_captured_log[i]
+				if want_src.is_empty() or String(pi.get("trigger_source", "")) == want_src:
+					return true
+			return false
+		, float(cmd.get("timeout_s", 10.0)))
+		var found_pi: Dictionary = {}
+		for i in range(maxi(0, after_idx), _polaroids_captured_log.size()):
+			var pi := _polaroids_captured_log[i]
+			if want_src.is_empty() or String(pi.get("trigger_source", "")) == want_src:
+				found_pi = pi.duplicate(true)
+				break
+		var png_path := String(found_pi.get("path", ""))
+		var png_exists := (not png_path.is_empty()) and FileAccess.file_exists(png_path)
+		var pure_black_px := -1
+		var img_w := 0
+		var img_h := 0
+		if png_exists:
+			var img := Image.load_from_file(png_path)
+			if img != null and not img.is_empty():
+				if img.get_format() != Image.FORMAT_RGBA8:
+					img.convert(Image.FORMAT_RGBA8)
+				img_w = img.get_width()
+				img_h = img.get_height()
+				var raw := img.get_data()
+				var n_b := img_w * img_h * 4
+				pure_black_px = 0
+				var bi := 0
+				while bi < n_b:
+					if raw[bi] == 0 and raw[bi + 1] == 0 and raw[bi + 2] == 0 and raw[bi + 3] > 0:
+						pure_black_px += 1
+					bi += 4
+		var sidecar: Dictionary = {}
+		var j_path := png_path.get_basename() + ".json" if not png_path.is_empty() else ""
+		if not j_path.is_empty() and FileAccess.file_exists(j_path):
+			var parsed_sc: Variant = JSON.parse_string(FileAccess.get_file_as_string(j_path))
+			if parsed_sc is Dictionary:
+				sidecar = parsed_sc as Dictionary
+		return {
+			"ok": ok_cap and png_exists,
+			"photo_info": found_pi,
+			"png_exists": png_exists,
+			"img_w": img_w,
+			"img_h": img_h,
+			"pure_black_px": pure_black_px,
+			"sidecar": sidecar,
+			"photo_countdown_count": _photo_countdowns_log.size(),
+			"polaroids_count": _polaroids_captured_log.size(),
+			"clock_tower_state": k.world_props.get_harbor_clock_tower_state() if k.world_props != null else {},
+		}
+
 	if op == "state":
 		return {
 			"ok": true,
 			"fp_id": String(k.harbor_identity.fp_id) if k.harbor_identity != null else "",
 			"is_on_harbor": bool(k.is_on_harbor()),
 			"is_in_harbor_cafe": bool(k.is_in_harbor_cafe()),
+			"on_photo_stage": bool(k.is_on_harbor_photo_stage()),
 			"room_id": String(k.harbor_net.current_room_id),
+			"room_cap": int(k.harbor_net.room_cap),
+			"room_soft_cap": int(k.harbor_net.room_soft_cap),
+			"max_remote_peers": int(k.harbor_peers.max_remote_peers),
 			"display_label": String(k.harbor_net.display_label),
 			"peer_count": int(k.harbor_peers.get_peer_count()),
 			"peers": _summarize_peers(k),
 			"earshot_overlay": k.ui_root.harbor_overlay.get_earshot_messages_copy(),
 			"chats_count": _chats_log.size(),
 			"murmurs_count": _murmurs_log.size(),
+			"photo_countdown_count": _photo_countdowns_log.size(),
+			"polaroids_count": _polaroids_captured_log.size(),
 			"chats_tail": _chats_log.slice(maxi(0, _chats_log.size() - 5)),
 			"murmurs_tail": _murmurs_log.slice(maxi(0, _murmurs_log.size() - 5)),
 			"placed_count": int(k.harbor_shared_items.get_placed_furniture_count()),

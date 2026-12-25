@@ -12437,6 +12437,8 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 func return_from_harbor() -> Dictionary:
 	if not is_on_harbor():
 		return {"ok": false, "reason": "not_at_harbor"}
+	if ui_root != null and ui_root.has_modal_built("camera_mode"):
+		ui_root.camera_mode.cancel_pending_auto_capture(false)
 	if is_in_harbor_cafe():
 		exit_interior()
 	if ui_root != null:
@@ -12595,6 +12597,7 @@ func _connect_harbor_net_signals() -> void:
 	)
 	harbor_net.bye_acked.connect(_on_harbor_bye_acked)
 	harbor_net.server_error.connect(func(msg: Dictionary) -> void:
+		_on_harbor_server_error(msg)
 		if harbor_shared_items != null:
 			harbor_shared_items.on_server_error(msg)
 	)
@@ -12790,6 +12793,8 @@ func _stop_harbor_multiplayer_session() -> void:
 func switch_harbor_route(mode: String, channel_id: int = 0, passcode: String = "") -> Dictionary:
 	if not is_on_harbor() or harbor_net == null:
 		return {"ok": false, "reason": "not_at_harbor"}
+	if ui_root != null and ui_root.has_modal_built("camera_mode"):
+		ui_root.camera_mode.cancel_pending_auto_capture(false)
 	if is_in_harbor_cafe():
 		exit_interior()
 	_stand_up_if_seated(true)
@@ -12846,7 +12851,8 @@ func _sync_harbor_overlay_route() -> void:
 	var priv := harbor_net.is_private_room if harbor_net != null else false
 	var ch := harbor_net.current_channel_id if harbor_net != null else 0
 	var code := harbor_net.current_passcode if harbor_net != null else ""
-	ui_root.harbor_overlay.update_route_status(st, lbl, priv, ch, code, 1 + peer_n)
+	var cap_v := harbor_net.room_cap if harbor_net != null else 24
+	ui_root.harbor_overlay.update_route_status(st, lbl, priv, ch, code, 1 + peer_n, cap_v)
 
 
 func _on_harbor_welcome(msg: Dictionary) -> void:
@@ -12987,7 +12993,44 @@ func _clear_harbor_photo_countdown() -> void:
 			ui_root.camera_mode.set_harbor_photo_countdown(false, 3, "")
 
 
+const HARBOR_PHOTO_CUE_COOLDOWN_SEC: float = 8.0
+
+
+func _on_harbor_server_error(msg: Dictionary) -> void:
+	if not is_on_harbor():
+		return
+	var code := String(msg.get("code", "")).strip_edges()
+	var action := String(msg.get("action", "")).strip_edges()
+	var sync_photo_ui := false
+	if code == "photo_cue_cooldown":
+		var retry_ms := maxi(0, int(msg.get("retry_after_ms", 0)))
+		var retry_s := clampf(float(retry_ms) / 1000.0, 0.5, 30.0) if retry_ms > 0 else HARBOR_PHOTO_CUE_COOLDOWN_SEC
+		_harbor_photo_cue_cooldown_s = retry_s
+		sync_photo_ui = true
+		if ui_root != null:
+			ui_root.show_toast("合影倒计时冷却中，请 %d 秒后再试" % maxi(1, int(ceilf(retry_s))))
+	elif code == "not_on_photo_stage":
+		_harbor_photo_cue_cooldown_s = 0.0
+		sync_photo_ui = true
+		if ui_root != null:
+			ui_root.show_toast("请先站上合影台再发起 3-2-1 合影")
+	elif code == "rate_limited" and action == "photo_cue":
+		var rl_ms := maxi(0, int(msg.get("retry_after_ms", 0)))
+		_harbor_photo_cue_cooldown_s = clampf(float(rl_ms) / 1000.0, 0.0, 30.0) if rl_ms > 0 else 0.0
+		sync_photo_ui = true
+		if ui_root != null:
+			ui_root.show_toast("操作太快啦，请稍后再发起合影")
+	if sync_photo_ui and ui_root != null:
+		var outdoors_now := is_on_harbor() and not is_in_harbor_cafe()
+		if ui_root.harbor_overlay != null:
+			ui_root.harbor_overlay.update_photo_stage_state(is_on_harbor_photo_stage(), _harbor_photo_cue_cooldown_s)
+		if ui_root.has_modal_built("camera_mode"):
+			ui_root.camera_mode.set_harbor_photo_context(outdoors_now, is_on_harbor_photo_stage(), _harbor_photo_cue_cooldown_s)
+
+
 func _reset_harbor_phase6_runtime() -> void:
+	if ui_root != null and ui_root.has_modal_built("camera_mode"):
+		ui_root.camera_mode.cancel_pending_auto_capture(false)
 	_harbor_on_photo_stage = false
 	_harbor_stage_stand_pos = Vector3.ZERO
 	_harbor_nye_prev_local_sec = harbor_excursion.get_harbor_local_sec() if (harbor_excursion != null and is_on_harbor()) else -1
@@ -13023,13 +13066,30 @@ func enter_harbor_photo_stage(slot_info: Dictionary, send_net: bool = true) -> b
 		if player_controller.motor != null:
 			player_controller.motor.reset()
 	var amap := _active_outdoor_map()
+	var approach_pos: Vector3 = slot_info.get("approach_pos", Vector3.INF) as Vector3
 	var stand_floor := prev_pos
 	if amap != null:
 		var prev_c := IsleTileMapScript.world_to_cell(prev_pos.x, prev_pos.z)
-		if not amap.in_bounds(prev_c.x, prev_c.y) or not amap.get_walkable_land(prev_c.x, prev_c.y) or prev_c.y < 58:
-			var app_cx := clampi(int(roundf((wp.x - IsleTileMapScript.ORIGIN_X) / IsleTileMapScript.TILE_SIZE_M)), 51, 61)
-			var app_c := _find_nearest_walkable_dry_cell(amap, Vector2i(app_cx, 58), 4)
-			stand_floor = amap.cell_center_world(app_c.x, app_c.y)
+		var dist_to_front := Vector2(prev_pos.x - approach_pos.x, prev_pos.z - approach_pos.z).length() if approach_pos.is_finite() else Vector2(prev_pos.x - wp.x, prev_pos.z - wp.z).length()
+		var unsafe_prev := (
+			not amap.in_bounds(prev_c.x, prev_c.y)
+			or not amap.get_walkable_land(prev_c.x, prev_c.y)
+			or prev_c.y < 58
+			or prev_c.y > 59
+			or dist_to_front > 3.5
+		)
+		if unsafe_prev:
+			if approach_pos.is_finite():
+				var ac := IsleTileMapScript.world_to_cell(approach_pos.x, approach_pos.z)
+				if amap.in_bounds(ac.x, ac.y) and amap.get_walkable_land(ac.x, ac.y):
+					stand_floor = Vector3(approach_pos.x, float(amap.world_surface_y(approach_pos.x, approach_pos.z)), approach_pos.z)
+				else:
+					var app_c2 := _find_nearest_walkable_dry_cell(amap, Vector2i(clampi(ac.x, 51, 61), 58), 4)
+					stand_floor = amap.cell_center_world(app_c2.x, app_c2.y)
+			else:
+				var app_cx := clampi(int(roundf((wp.x - IsleTileMapScript.ORIGIN_X) / IsleTileMapScript.TILE_SIZE_M)), 51, 61)
+				var app_c := _find_nearest_walkable_dry_cell(amap, Vector2i(app_cx, 58), 4)
+				stand_floor = amap.cell_center_world(app_c.x, app_c.y)
 	_harbor_stage_stand_pos = stand_floor
 	_harbor_on_photo_stage = true
 	_harbor_active_seat_uid = uid
@@ -13104,7 +13164,7 @@ func request_harbor_photo_cue() -> Dictionary:
 		if ui_root != null:
 			ui_root.show_toast("请稍等 %d 秒再发起合影倒计时" % int(ceilf(_harbor_photo_cue_cooldown_s)))
 		return {"ok": false, "reason": "cooldown"}
-	_harbor_photo_cue_cooldown_s = 10.0
+	_harbor_photo_cue_cooldown_s = HARBOR_PHOTO_CUE_COOLDOWN_SEC
 	if harbor_net != null and (harbor_net.is_connected_online() or (harbor_net.record_sent_for_test and harbor_net.net_state == IsleHarborNetClientScript.STATE_CONNECTED)):
 		if harbor_net.send_photo_cue():
 			return {"ok": true, "mode": "online"}
@@ -13145,6 +13205,7 @@ func _pose_harbor_stage_participants() -> void:
 				player_controller.face_world_point(south_pt)
 			player_actor.apply_driven_motion(player_actor.current_anchor_pos, Vector2(0.0, 1.0), 0.0, 0.0)
 			player_actor.trigger_greet_hop()
+			player_actor.play_tool_action("fourth_wall_wave")
 			player_actor.show_pixel_bubble("happy", "", 1.8)
 	if harbor_peers != null:
 		harbor_peers.trigger_stage_peers_camera_pose()
@@ -15092,8 +15153,8 @@ func enter_cafe_shop() -> Dictionary:
 		"depth_m": 7.6,
 		"wall_height_m": 4.9,
 		"items": [
-			{"uid": "cf_shelf", "id": "furn_cafe_back_shelf", "x2": -1, "z2": -7, "rot": 0},
-			{"uid": "cf_counter", "id": "furn_cafe_curved_counter", "x2": -1, "z2": -2, "rot": 0},
+			{"uid": "cf_shelf", "id": "furn_cafe_back_shelf", "x2": -3, "z2": -7, "rot": 0},
+			{"uid": "cf_counter", "id": "furn_cafe_curved_counter", "x2": -4, "z2": -2, "rot": 0},
 			{"uid": "cf_siphon", "id": "furn_cafe_siphon_rig", "x2": -4, "z2": -2, "rot": 0},
 			{"uid": "cf_grinder", "id": "furn_cafe_vintage_grinder", "x2": 2, "z2": -2, "rot": 0},
 			{"uid": "cf_stool1", "id": "furn_cafe_barstool", "x2": -3, "z2": 1, "rot": 0},
@@ -15104,6 +15165,8 @@ func enter_cafe_shop() -> Dictionary:
 		],
 	}
 	if ui_root != null:
+		if ui_root.has_modal_built("camera_mode"):
+			ui_root.camera_mode.cancel_pending_auto_capture(false)
 		ui_root.close_all_modals()
 	var res := interior_stage.enter_custom_room("cafe_shop", room_title, room_dict, false)
 	if bool(res.get("ok", false)):

@@ -18,12 +18,12 @@ const TEXEL_STEP_M: float = 1.0 / 16.0
 const BASE_PITCH_DEG: float = -28.5
 const MAX_PEEK_YAW_DEG: float = 18.0
 const HARBOR_GROUP_PHOTO_MIN_W_M: float = 26.5
-const HARBOR_GROUP_PHOTO_MIN_H_M: float = 17.0
+const HARBOR_GROUP_PHOTO_MIN_H_M: float = 17.2
 const HARBOR_GROUP_PHOTO_TARGET: Vector3 = Vector3(
 	IsleTileMapScript.ORIGIN_X + 113.0,
 	1.15,
-	IsleTileMapScript.ORIGIN_Z + 100.80
-) # World (1.0, 1.15, 4.80): frames all 48 stage slots + Tidewater Cafe + Clock Tower + 8..10.8m fireworks!
+	IsleTileMapScript.ORIGIN_Z + 100.65
+) # World (1.0, 1.15, 4.65): frames all 48 stage slots + Tidewater Cafe + Clock Tower + 7.6..9.0m fireworks crowns!
 const HARBOR_GROUP_PHOTO_PITCH_DEG: float = -28.5
 const HARBOR_GROUP_PHOTO_YAW_DEG: float = 0.0
 const PAN_SPEED_MPS: float = 15.5
@@ -74,6 +74,7 @@ var follow_bounds_rect: Rect2 = Rect2()
 var outdoor_bounds_rect: Rect2 = Rect2()
 var pitch_override_deg: float = BASE_PITCH_DEG
 var indoor_mode: bool = false
+var harbor_group_photo_framing: bool = false
 var shop_framing := false
 var shop_framing_min_w_px: float = 496.0
 var indoor_fit_w_px: float = 0.0
@@ -344,6 +345,7 @@ func end_mouse_pan() -> void:
 
 
 func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_target: float = 1.0, pitch_deg: float = BASE_PITCH_DEG, target_y: float = 1.25, p_shop_framing: bool = false, p_shop_min_w_px: float = 496.0, p_fit_w_px: float = 0.0, p_fit_h_px: float = 0.0) -> void:
+	harbor_group_photo_framing = false
 	shop_framing = p_shop_framing
 	shop_framing_min_w_px = maxf(240.0, p_shop_min_w_px)
 	indoor_fit_w_px = maxf(0.0, p_fit_w_px)
@@ -367,6 +369,7 @@ func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_t
 
 
 func clear_indoor_constraints(restore_zoom: float = DEFAULT_OUTDOOR_ZOOM_REF, restore_peek: float = 0.0) -> void:
+	harbor_group_photo_framing = false
 	shop_framing = false
 	indoor_fit_w_px = 0.0
 	indoor_fit_h_px = 0.0
@@ -444,6 +447,7 @@ func end_mouse_peek(latch_shift: bool = false) -> void:
 
 func step_zoom(dir_step: int) -> void:
 	# dir_step = -1 (wheel up / zoom in) increments integer pixel_scale_step; +1 (wheel down / zoom out) decrements it.
+	harbor_group_photo_framing = false
 	idle_free_cam_sec = 0.0
 	var next_step := clampi(pixel_scale_step - dir_step, _min_pixel_scale(), _max_pixel_scale())
 	if next_step == pixel_scale_step:
@@ -521,6 +525,7 @@ func apply_pan_zoom_gesture(delta_y: float) -> int:
 
 
 func set_zoom_target(z: float, _immediate: bool = false) -> void:
+	harbor_group_photo_framing = false
 	idle_free_cam_sec = 0.0
 	var prev_step := pixel_scale_step
 	var prev_zoom := zoom_scale
@@ -538,18 +543,19 @@ func get_current_yaw_deg() -> float:
 
 
 func compute_harbor_group_photo_pixel_scale(win_sz_override: Vector2 = Vector2.ZERO) -> int:
-	## Picks the tightest integer pixel_scale_step fitting >= 26.5m x 17.0m:
+	## Picks the tightest integer pixel_scale_step strictly fitting >= 26.5m x 17.2m:
 	##   - 1320x828 -> 3 (covers 27.5m x 17.25m active)
-	##   - 800x500  -> 2 (covers 25.0m x 15.625m active)
+	##   - 800x500  -> 1 (scale=2 only covers 15.625m vertical < 17.2m, so gracefully steps down to 1!)
 	var ws := win_sz_override if (win_sz_override.x > 64.0 and win_sz_override.y > 64.0) else _active_window_size()
 	var s_w := ws.x / (HARBOR_GROUP_PHOTO_MIN_W_M * 16.0)
 	var s_h := ws.y / (HARBOR_GROUP_PHOTO_MIN_H_M * 16.0)
-	return clampi(int(floorf(minf(s_w, s_h))), _min_pixel_scale(), _max_pixel_scale())
+	return clampi(int(floorf(minf(s_w, s_h))), 1, _max_pixel_scale())
 
 
 func capture_camera_state_snapshot() -> Dictionary:
 	return {
 		"follow_actor": follow_actor,
+		"harbor_group_photo_framing": harbor_group_photo_framing,
 		"desired_target_pos": desired_target_pos,
 		"locked_target_pos": locked_target_pos,
 		"base_yaw_deg": base_yaw_deg,
@@ -568,6 +574,7 @@ func restore_camera_state_snapshot(snap: Dictionary, immediate: bool = false) ->
 		return
 	idle_free_cam_sec = 0.0
 	_auto_returning = false
+	harbor_group_photo_framing = bool(snap.get("harbor_group_photo_framing", false))
 	var was_follow := bool(snap.get("follow_actor", false))
 	follow_actor = was_follow
 	_recenter_gliding = not immediate
@@ -581,11 +588,13 @@ func restore_camera_state_snapshot(snap: Dictionary, immediate: bool = false) ->
 		desired_target_pos = _clamp_camera_target(snap["desired_target_pos"] as Vector3)
 	if snap.has("pixel_scale_step"):
 		var prev_s := pixel_scale_step
-		pixel_scale_step = clampi(int(snap["pixel_scale_step"]), _min_pixel_scale(), _max_pixel_scale())
+		var min_s := 1 if harbor_group_photo_framing else _min_pixel_scale()
+		pixel_scale_step = clampi(int(snap["pixel_scale_step"]), min_s, _max_pixel_scale())
 		_sync_zoom_scale_from_step()
 		_desired_zoom_ref = float(snap.get("desired_zoom_ref", zoom_scale))
 		if pixel_scale_step != prev_s:
 			camera_zoom_changed.emit(pixel_scale_step, zoom_scale)
+	_last_base_pixel_scale = _get_base_scale()
 	if immediate:
 		current_yaw_offset_deg = latched_yaw_offset_deg
 		locked_target_pos = desired_target_pos
@@ -596,10 +605,11 @@ func restore_camera_state_snapshot(snap: Dictionary, immediate: bool = false) ->
 
 func apply_harbor_group_photo_preset(immediate: bool = false, win_sz_override: Vector2 = Vector2.ZERO) -> Dictionary:
 	## Locks the unified Harbor Group Photo camera preset ("合影机位"):
-	## yaw = 0.0 deg, pitch = -28.5 deg, anchor = HARBOR_GROUP_PHOTO_TARGET, best integer pixel scale for 26.5m x 17.0m.
+	## yaw = 0.0 deg, pitch = -28.5 deg, anchor = HARBOR_GROUP_PHOTO_TARGET, best integer pixel scale for 26.5m x 17.2m.
 	idle_free_cam_sec = 0.0
 	_auto_returning = false
 	follow_actor = false
+	harbor_group_photo_framing = true
 	_recenter_gliding = not immediate
 	base_yaw_deg = HARBOR_GROUP_PHOTO_YAW_DEG
 	latched_yaw_offset_deg = 0.0
@@ -609,6 +619,9 @@ func apply_harbor_group_photo_preset(immediate: bool = false, win_sz_override: V
 	pixel_scale_step = compute_harbor_group_photo_pixel_scale(win_sz_override)
 	_sync_zoom_scale_from_step()
 	_desired_zoom_ref = zoom_scale
+	_last_base_pixel_scale = _get_base_scale()
+	var win_eff := win_sz_override if (win_sz_override.x > 64.0 and win_sz_override.y > 64.0) else _active_window_size()
+	_last_indoor_win_sz = Vector2i(int(roundf(win_eff.x)), int(roundf(win_eff.y)))
 	desired_target_pos = _clamp_camera_target(HARBOR_GROUP_PHOTO_TARGET)
 	if immediate:
 		current_yaw_offset_deg = 0.0
@@ -776,13 +789,13 @@ func _process(delta: float) -> void:
 	var cur_win_sz := Vector2i(int(roundf(win_now.x)), int(roundf(win_now.y)))
 	var cur_win_w := cur_win_sz.x
 	var resize_zoom_changed := false
-	if cur_base_s != _last_base_pixel_scale or (shop_framing and cur_win_w != _last_shop_win_w) or (indoor_mode and cur_win_sz != _last_indoor_win_sz):
+	if cur_base_s != _last_base_pixel_scale or (shop_framing and cur_win_w != _last_shop_win_w) or ((indoor_mode or harbor_group_photo_framing) and cur_win_sz != _last_indoor_win_sz):
 		var prev_step := pixel_scale_step
 		var prev_zoom := zoom_scale
 		_last_base_pixel_scale = cur_base_s
 		_last_shop_win_w = cur_win_w
 		_last_indoor_win_sz = cur_win_sz
-		pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
+		pixel_scale_step = compute_harbor_group_photo_pixel_scale() if (harbor_group_photo_framing and not indoor_mode) else _resolve_step_for_zoom(_desired_zoom_ref)
 		_sync_zoom_scale_from_step()
 		resize_zoom_changed = (pixel_scale_step != prev_step) or not is_equal_approx(zoom_scale, prev_zoom)
 

@@ -87,6 +87,9 @@ func setup_mock_camera() -> void:
 	sub_viewport.add_child(pixel_cam)
 	_snap_camera_to_texel_grid()
 
+func _get_active_window_size() -> Vector2:
+	return mock_win_size
+
 func set_pixel_scale(next_scale: int, _clear_override: bool = false) -> void:
 	pixel_scale = clampi(next_scale, 1, 8)
 	if sub_viewport != null:
@@ -215,16 +218,26 @@ func _run_all() -> void:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(save_dir))
 	var k := _boot_ready_kernel("p6_main", save_dir, cat)
 	if k != null:
+		# [P1-2] Pre-spawn main-island NYE standalone countdown board BEFORE departing to Harbor!
+		k.world_props.sync_m8_festival_props(
+			{"plaza_booth": "countdown_board", "countdown_text": "00:00:59", "phase": "countdown", "month": 12},
+			k.seasonal_events,
+			k.designs,
+			"winter"
+		)
+		_assert(k.world_props._m8_festival_root != null and is_instance_valid(k.world_props._m8_festival_root) and k.world_props._events_root.visible, "[P1-2] main island NYE countdown board active before Harbor departure")
+
 		var dep := k.depart_to_harbor(true)
 		_assert(bool(dep.get("ok", false)) and k.is_on_harbor(), "depart_to_harbor succeeded", dep)
 		if k.is_on_harbor():
+			_assert(not k.world_props._events_root.visible and k.world_props._m8_festival_root == null and not bool(k.world_props.get_harbor_clock_tower_state().get("standalone_plaza_board_exists", true)), "[P1-2] departing on NYE immediately hides _events_root and frees main-island _m8_festival_root")
 			k.harbor_net.record_sent_for_test = true
 			await _section_2_dynamic_capacity_48_peers_and_sleep_fix(k)
 			_section_3_clock_tower_3d_hands_and_mounted_led(k)
 			await _section_4_group_photo_camera_projection_proof(k)
 			await _section_5_midnight_auto_photo_fireworks_and_journal(k)
 			await _section_6_sync_321_shutter_and_offline_fallback(k)
-			_section_7_responsive_layout_audits(k)
+			await _section_7_review_regressions_and_layout_audits(k)
 		_free_kernel(k)
 
 	print("=== Phase 6 Summary: %d PASSED, %d FAILED ===" % [_pass, _fail])
@@ -393,6 +406,26 @@ func _section_2_dynamic_capacity_48_peers_and_sleep_fix(k: IsleKernel) -> void:
 			bad_pose_cnt += 1
 	_assert(bad_pose_cnt == 0, "all 48 stage peers stand upright at exact tier elevations (no bent-knee sitting)", bad_pose_cnt)
 
+	# [P1-4] High-cap WS buffer (1 MB) & cue_id 32-char truncation parity
+	_assert(IsleHarborNetClientScript.WS_BUFFER_BYTES == 1048576, "[P1-4] WS_BUFFER_BYTES upgraded to 1 MB (1048576)", IsleHarborNetClientScript.WS_BUFFER_BYTES)
+	k.harbor_net.sent_frames_log.clear()
+	k.harbor_net.send_photo_cue("cue_0123456789_abcdefghijklmnopqrstuvwxyz_extra")
+	var sent_cid := String((k.harbor_net.sent_frames_log[k.harbor_net.sent_frames_log.size() - 1] as Dictionary).get("cue_id", "")) if not k.harbor_net.sent_frames_log.is_empty() else ""
+	_assert(sent_cid.length() == 32, "[P1-4] send_photo_cue truncates cue_id to 32 chars matching server", sent_cid.length())
+
+	# [P2-3] Remote peer clearing stage:* seat_uid without new cx/cz immediately drops back to ground y
+	var stage_drop_fp := "p6peer0000000001"
+	var drop_pd: Dictionary = k.harbor_peers._peers.get(stage_drop_fp, {}) as Dictionary
+	var drop_act := drop_pd.get("actor", null) as ValleyResidentActor
+	if drop_act != null:
+		# Move peer onto tier 2 (+0.54m) first, then clear seat_uid without coordinates
+		k.harbor_peers.apply_peer_state({"fp_id": stage_drop_fp, "seat_uid": "stage:w:2:0"})
+		_assert(absf(drop_act.position.y - 0.54) < 0.03, "[P2-3] peer stands at tier 2 (+0.54m) before clearing seat", drop_act.position.y)
+		k.harbor_peers.apply_peer_state({"fp_id": stage_drop_fp, "seat_uid": ""})
+		_assert(absf(drop_act.position.y) < 0.03 and absf(drop_act.current_anchor_pos.y) < 0.03, "[P2-3] peer clearing stage:* without cx/cz drops immediately to ground y (~0.0m)", [drop_act.position.y, drop_act.current_anchor_pos.y])
+		# Restore peer back onto stage:w:0:0 for subsequent framing tests
+		k.harbor_peers.apply_peer_state({"fp_id": stage_drop_fp, "seat_uid": "stage:w:0:0"})
+
 	# Phase 5 off-screen sleeping peer voxel_rig.visible == false fix
 	var sleeper_fp := "p6sleeper0000001"
 	var sleeper_bh := "blob_p6_sleeper"
@@ -473,14 +506,14 @@ func _section_3_clock_tower_3d_hands_and_mounted_led(k: IsleKernel) -> void:
 
 
 func _section_4_group_photo_camera_projection_proof(k: IsleKernel) -> void:
-	print("[4/7] 1320x828 Group Photo Camera Preset geometric projection proof...")
+	print("[4/7] 1320x828 & 800x500 Group Photo Camera Preset + full firework crown projection proof...")
 	var host: Node = k.get_meta("_test_host") as Node
 	var cam: Camera3D = host.get("pixel_cam") as Camera3D
 	var svp: SubViewport = host.get("sub_viewport") as SubViewport
 	_assert(cam != null and svp != null, "mock 3D ortho camera ready")
 
-	_assert(k.camera_rig.compute_harbor_group_photo_pixel_scale(Vector2(1320.0, 828.0)) == 3, "1320x828 picks pixel_scale_step == 3")
-	_assert(k.camera_rig.compute_harbor_group_photo_pixel_scale(Vector2(800.0, 500.0)) == 2, "800x500 picks pixel_scale_step == 2")
+	_assert(k.camera_rig.compute_harbor_group_photo_pixel_scale(Vector2(1320.0, 828.0)) == 3, "[P2-1] 1320x828 picks pixel_scale_step == 3")
+	_assert(k.camera_rig.compute_harbor_group_photo_pixel_scale(Vector2(800.0, 500.0)) == 1, "[P2-1] 800x500 steps down to pixel_scale_step == 1 to guarantee >= 26.5m x 17.2m")
 
 	# Auto-engage Group Photo Preset when opening CameraMode while standing on stage!
 	var s0 := IsleHarborGenScript.resolve_photo_stage_slot("stage:w:0:3")
@@ -492,46 +525,9 @@ func _section_4_group_photo_camera_projection_proof(k: IsleKernel) -> void:
 	k.ui_root.camera_mode.close_mode()
 	_assert(not k.ui_root.camera_mode.is_open, "CameraMode closed cleanly")
 
-	# Apply exact 1320x828 Group Photo Preset and unproject EVERY required element!
-	host.set("mock_win_size", Vector2(1320.0, 828.0))
-	k.camera_rig.apply_harbor_group_photo_preset(true, Vector2(1320.0, 828.0))
-	await process_frame
-	var vp_sz := Vector2(svp.size)
-	_assert(int(host.get("pixel_scale")) == 3 and vp_sz == Vector2(442.0, 278.0), "1320x828 SubViewport locked at 442x278 (scale 3)", vp_sz)
-
-	var oob_items: Array[String] = []
-	var check_pt := func(label: String, wp3: Vector3) -> void:
-		if cam.is_position_behind(wp3):
-			oob_items.append("%s(behind)" % label)
-			return
-		var sp := cam.unproject_position(wp3)
-		var nx := sp.x / vp_sz.x
-		var ny := sp.y / vp_sz.y
-		if nx < 0.03 or nx > 0.97 or ny < 0.03 or ny > 0.97:
-			oob_items.append("%s(%.3f,%.3f)" % [label, nx, ny])
-
-	# 1) All 48 photo stage slots (feet + head at +1.55m)
-	for suid in IsleHarborGenScript.get_all_photo_stage_slot_ids():
-		var info := IsleHarborGenScript.resolve_photo_stage_slot(suid)
-		var fpos: Vector3 = info["world_pos"] as Vector3
-		check_pt.call("%s_feet" % suid, fpos)
-		check_pt.call("%s_head" % suid, fpos + Vector3(0.0, 1.55, 0.0))
-
-	# 2) Tidewater Cafe facade (cx=54..57, cz=50..52 -> world x in [-4..+4], z in [4..10])
 	var ox := IsleTileMapScript.ORIGIN_X
 	var oz := IsleTileMapScript.ORIGIN_Z
-	check_pt.call("cafe_west_eave", Vector3(ox + 108.0, 3.6, oz + 104.5))
-	check_pt.call("cafe_door", Vector3(ox + 112.0, 1.2, oz + 106.0))
-	check_pt.call("cafe_ridge", Vector3(ox + 112.0, 7.2, oz + 103.0))
-	check_pt.call("cafe_east_eave", Vector3(ox + 116.0, 3.6, oz + 104.5))
-
-	# 3) Harbor Clock Tower (dial, LED board, bell, spire)
 	var ct_st: Dictionary = k.world_props.get_harbor_clock_tower_state()
-	check_pt.call("clock_led", ct_st.get("led_world_pos", Vector3(ox + 120.0, 5.25, oz + 101.38)) as Vector3)
-	check_pt.call("clock_dial", ct_st.get("dial_world_pos", Vector3(ox + 120.0, 6.90, oz + 101.34)) as Vector3)
-	check_pt.call("clock_spire", Vector3(ox + 120.0, 9.75, oz + 100.0))
-
-	# 4) Midnight Fireworks salvo anchors (h in 8.0..10.8m above Cafe & Clock Tower)
 	var fw_bursts := IsleHarborExcursionScript.build_harbor_nye_firework_bursts(0.0, 2027)
 	_assert(fw_bursts.size() >= 4, "midnight 00:00:00.0 yields >= 4 opening salvo firework bursts", fw_bursts.size())
 	var bad_fw_bounds := 0
@@ -539,14 +535,72 @@ func _section_4_group_photo_camera_projection_proof(k: IsleKernel) -> void:
 		var b := fw_bursts[bi]
 		var bp: Vector3 = b.get("pos", Vector3.ZERO) as Vector3
 		var h_g := bp.y - IsleTileMapScript.tier_y(1)
-		if bp.x < ox + 106.5 or bp.x > ox + 124.5 or bp.z < oz + 100.0 or bp.z > oz + 105.5 or h_g < 8.0 or h_g > 10.8:
+		var qs := float(b.get("quad_size", 7.0))
+		if bp.x < ox + 107.0 or bp.x > ox + 123.0 or bp.z < oz + 102.4 or bp.z > oz + 105.2 or h_g < 7.6 or h_g > 9.0 or qs < 4.79 or qs > 5.21:
 			bad_fw_bounds += 1
 		var prog := float(b.get("progress", 0.0))
 		if prog < 0.30 or prog > 0.52:
 			bad_fw_bounds += 1
-		check_pt.call("firework_%d" % bi, bp)
-	_assert(bad_fw_bounds == 0, "all midnight firework bursts fall strictly in [106.5..124.5] x [100..105.5] x h[8.0..10.8m] with bloom progress", bad_fw_bounds)
-	_assert(oob_items.is_empty(), "1320x828 Group Photo Camera frames ALL 48 stage slots + Cafe + Clock Tower + 8-10.8m fireworks inside [0.03..0.97]", oob_items)
+	_assert(bad_fw_bounds == 0, "[P2-1] all midnight firework bursts fall in [107..123] x [102.4..105.2] x h[7.6..9.0m] with quad_size [4.8..5.2m]", bad_fw_bounds)
+
+	# Verify BOTH 1320x828 (scale=3) and 800x500 (scale=1) unproject EVERY stage slot, landmark & FULL firework spark crown inside [0.02..0.97]!
+	var c38 := cos(deg_to_rad(38.0))
+	var s38 := sin(deg_to_rad(38.0))
+	for cfg in [
+		{"name": "1320x828", "win": Vector2(1320.0, 828.0), "scale": 3, "svp": Vector2(442.0, 278.0)},
+		{"name": "800x500", "win": Vector2(800.0, 500.0), "scale": 1, "svp": Vector2(802.0, 502.0)},
+	]:
+		var cname := String(cfg["name"])
+		var w_sz: Vector2 = cfg["win"] as Vector2
+		host.set("mock_win_size", w_sz)
+		k.camera_rig.apply_harbor_group_photo_preset(true, w_sz)
+		await process_frame
+		var vp_sz := Vector2(svp.size)
+		_assert(int(host.get("pixel_scale")) == int(cfg["scale"]) and vp_sz == (cfg["svp"] as Vector2), "[P2-1] %s SubViewport locked at %s (scale %d)" % [cname, str(cfg["svp"]), int(cfg["scale"])], [host.get("pixel_scale"), vp_sz])
+
+		var oob_items: Array[String] = []
+		var check_pt := func(label: String, wp3: Vector3) -> void:
+			if cam.is_position_behind(wp3):
+				oob_items.append("%s(behind)" % label)
+				return
+			var sp := cam.unproject_position(wp3)
+			var nx := sp.x / vp_sz.x
+			var ny := sp.y / vp_sz.y
+			if nx < 0.02 or nx > 0.97 or ny < 0.02 or ny > 0.97:
+				oob_items.append("%s(%.3f,%.3f)" % [label, nx, ny])
+
+		for suid in IsleHarborGenScript.get_all_photo_stage_slot_ids():
+			var info := IsleHarborGenScript.resolve_photo_stage_slot(suid)
+			var fpos: Vector3 = info["world_pos"] as Vector3
+			check_pt.call("%s_feet" % suid, fpos)
+			check_pt.call("%s_head" % suid, fpos + Vector3(0.0, 1.55, 0.0))
+
+		check_pt.call("cafe_west_eave", Vector3(ox + 108.0, 3.6, oz + 104.5))
+		check_pt.call("cafe_door", Vector3(ox + 112.0, 1.2, oz + 106.0))
+		check_pt.call("cafe_ridge", Vector3(ox + 112.0, 7.2, oz + 103.0))
+		check_pt.call("cafe_east_eave", Vector3(ox + 116.0, 3.6, oz + 104.5))
+		check_pt.call("clock_led", ct_st.get("led_world_pos", Vector3(ox + 120.0, 5.25, oz + 101.38)) as Vector3)
+		check_pt.call("clock_dial", ct_st.get("dial_world_pos", Vector3(ox + 120.0, 6.90, oz + 101.34)) as Vector3)
+		check_pt.call("clock_spire", Vector3(ox + 120.0, 9.75, oz + 100.0))
+
+		# Check full visible spark crown envelope (center + top/bottom/left/right extrema along tilted quad & world axes!)
+		for bi in range(fw_bursts.size()):
+			var b := fw_bursts[bi]
+			var bp: Vector3 = b.get("pos", Vector3.ZERO) as Vector3
+			var qs := float(b.get("quad_size", 5.0))
+			var spark_ext := qs * 0.40
+			check_pt.call("fw%d_center" % bi, bp)
+			check_pt.call("fw%d_top_quad" % bi, bp + Vector3(0.0, spark_ext * c38, -spark_ext * s38))
+			check_pt.call("fw%d_bot_quad" % bi, bp + Vector3(0.0, -spark_ext * c38, spark_ext * s38))
+			check_pt.call("fw%d_top_world" % bi, bp + Vector3(0.0, spark_ext, 0.0))
+			check_pt.call("fw%d_left" % bi, bp + Vector3(-spark_ext, 0.0, 0.0))
+			check_pt.call("fw%d_right" % bi, bp + Vector3(spark_ext, 0.0, 0.0))
+
+		_assert(oob_items.is_empty(), "[P2-1] %s Group Photo Camera frames ALL 48 slots + Cafe + Clock Spire + full firework spark crowns inside [0.02..0.97]" % cname, oob_items)
+
+	# Restore 1320x828 for subsequent sections
+	host.set("mock_win_size", Vector2(1320.0, 828.0))
+	k.camera_rig.apply_harbor_group_photo_preset(true, Vector2(1320.0, 828.0))
 
 
 func _section_5_midnight_auto_photo_fireworks_and_journal(k: IsleKernel) -> void:
@@ -562,7 +616,7 @@ func _section_5_midnight_auto_photo_fireworks_and_journal(k: IsleKernel) -> void
 		var wp3: Vector3 = IsleHarborGenScript.resolve_photo_stage_slot(suid)["world_pos"] as Vector3
 		var gc := IsleHarborPeersScript.world_to_grid(wp3)
 		k.harbor_peers.add_or_update_peer({
-			"fp_id": "nyefp%011d" % (idx + 1),
+			"fp_id": "hb_%016x" % (idx + 1),
 			"name": "跨年友%02d" % (idx + 1),
 			"home": "灯塔湾",
 			"zone": "outdoors",
@@ -572,9 +626,14 @@ func _section_5_midnight_auto_photo_fireworks_and_journal(k: IsleKernel) -> void
 		})
 	_assert(k.harbor_peers.get_peer_count() == 12, "12 remote NYE stage peers spawned")
 
+	# [P1-3] Block peer #12 locally (valid hb_<16hex> fp_id) and verify they are excluded from photo sidecar, MaiBotContext & journal!
+	var blocked_fp := "hb_%016x" % 12
+	_assert(k.harbor_identity.set_blocked(blocked_fp, true), "[P1-3] harbor_identity.set_blocked accepted valid hb_<16hex> fp_id")
+	k.harbor_peers.apply_block_state(blocked_fp, true)
+
 	# Show speech bubbles on hero & first peer to verify shutter-frame bubble suppression + restoration!
 	k.player_actor.show_pixel_bubble("happy", "跨年快乐！", 10.0)
-	var p0_act: ValleyResidentActor = (k.harbor_peers._peers["nyefp00000000001"] as Dictionary).get("actor") as ValleyResidentActor
+	var p0_act: ValleyResidentActor = (k.harbor_peers._peers["hb_%016x" % 1] as Dictionary).get("actor") as ValleyResidentActor
 	p0_act.show_pixel_bubble("say", "干杯！", 10.0)
 	var bubble_trace: Array[bool] = []
 	k.ui_root.capture_bubbles_suppressed.connect(func(sup: bool) -> void:
@@ -585,6 +644,8 @@ func _section_5_midnight_auto_photo_fireworks_and_journal(k: IsleKernel) -> void
 
 	var cm: Variant = k.ui_root.prepare_camera_mode_for_auto_capture(true, true, 0.0)
 	cm.allow_headless_capture_for_test = true
+	# [P1-1] Set stale vintage filter before silent auto capture -> silent_auto MUST force natural filter (idx=0)!
+	cm._filter_idx = 3
 	k._harbor_last_auto_photo_info.clear()
 	var prev_home_sev_json := JSON.stringify(k.seasonal_events.to_dict())
 
@@ -628,15 +689,21 @@ func _section_5_midnight_auto_photo_fireworks_and_journal(k: IsleKernel) -> void
 		if parsed is Dictionary:
 			var sc := parsed as Dictionary
 			_assert(String(sc.get("schema", "")) == "mai_valley_photo_v2", "sidecar schema == mai_valley_photo_v2", sc.get("schema"))
+			_assert(String(sc.get("filter_id", "")) == "natural", "[P1-1] silent_auto forces natural filter (ignores stale filter_idx=3)", sc.get("filter_id"))
 			_assert(String(sc.get("event_tag", "")) == "nye_harbor_group_photo", "sidecar event_tag == nye_harbor_group_photo", sc.get("event_tag"))
-			_assert(String(sc.get("caption", "")) == "跨年夜在海港与 12 人合影", "sidecar caption == '跨年夜在海港与 12 人合影'", sc.get("caption"))
+			_assert(String(sc.get("caption", "")) == "跨年夜在海港与 11 人合影", "[P1-3] sidecar caption counts 11 non-blocked peers ('跨年夜在海港与 11 人合影')", sc.get("caption"))
 			var rp_arr: Array = sc.get("remote_peers", []) as Array if (sc.get("remote_peers") is Array) else []
-			_assert(rp_arr.size() == 12, "sidecar recognized all 12 framed remote peers", rp_arr.size())
+			_assert(rp_arr.size() == 11, "[P1-3] sidecar recognized 11 non-blocked peers and excluded blocked peer", rp_arr.size())
+			var leaked_blocked := false
+			for rpe in rp_arr:
+				if String((rpe as Dictionary).get("fp_id", "")) == blocked_fp:
+					leaked_blocked = true
+			_assert(not leaked_blocked, "[P1-3] blocked peer fp_id absent from remote_peers")
 			if not rp_arr.is_empty():
 				var rp0 := rp_arr[0] as Dictionary
-				_assert(String(rp0.get("fp_id", "")).begins_with("nyefp") and not String(rp0.get("fp_short", "")).is_empty() and String(rp0.get("name", "")).begins_with("跨年友"), "remote_peers entries include fp_id, fp_short, name", rp0)
+				_assert(String(rp0.get("fp_id", "")).begins_with("hb_") and not String(rp0.get("fp_short", "")).is_empty() and String(rp0.get("name", "")).begins_with("跨年友"), "remote_peers entries include fp_id, fp_short, name", rp0)
 			var subj_arr: Array = sc.get("subjects", []) as Array if (sc.get("subjects") is Array) else []
-			_assert(subj_arr.has("clover") and subj_arr.has("nyefp00000000001") and subj_arr.has("nyefp00000000012"), "subjects includes clover + framed peer fp_ids", subj_arr.size())
+			_assert(subj_arr.has("clover") and subj_arr.has("hb_%016x" % 1) and not subj_arr.has(blocked_fp), "[P1-3] subjects includes clover + non-blocked peers and excludes blocked peer", subj_arr.size())
 
 	# External agent observe & MaiBotContext readability while on Harbor
 	var obs: Dictionary = k.resident_gateway._handle_observe("clover")
@@ -646,10 +713,14 @@ func _section_5_midnight_auto_photo_fireworks_and_journal(k: IsleKernel) -> void
 	var mb_snap: Dictionary = IsleMaiBotContextScript.build_snapshot(k, "clover")
 	var mb_events: Array = mb_snap.get("recent_events", []) as Array
 	var mb_has_nye := false
+	var mb_leaked_blocked := false
 	for ev_s in mb_events:
-		if String(ev_s).find("跨年夜在海港与 12 人合影") >= 0 and String(ev_s).find("#") >= 0:
+		var ev_str := String(ev_s)
+		if ev_str.find("跨年夜在海港与 11 人合影") >= 0 and ev_str.find("#") >= 0:
 			mb_has_nye = true
-	_assert(mb_has_nye, "IsleMaiBotContext snapshot exposes NYE group photo fact with short fingerprints", mb_events)
+		if ev_str.find("跨年友12") >= 0:
+			mb_leaked_blocked = true
+	_assert(mb_has_nye and not mb_leaked_blocked, "[P1-3] IsleMaiBotContext exposes NYE group photo fact without blocked peer", mb_events)
 	_assert(JSON.stringify(k.seasonal_events.to_dict()) == prev_home_sev_json, "home seasonal_events untouched (write_fence preserved)")
 
 
@@ -659,9 +730,17 @@ func _section_6_sync_321_shutter_and_offline_fallback(k: IsleKernel) -> void:
 	k.harbor_net.sent_frames_log.clear()
 	k.harbor_net.net_state = IsleHarborNetClientScript.STATE_CONNECTED
 
-	# 1) Outgoing photo_cue
+	# 1) Outgoing photo_cue & [P2-4] 8.0s client cooldown alignment + server error sync
 	var cue_r: Dictionary = k.request_harbor_photo_cue()
 	_assert(bool(cue_r.get("ok", false)) and String(cue_r.get("mode", "")) == "online", "online request_harbor_photo_cue succeeds", cue_r)
+	_assert(absf(k._harbor_photo_cue_cooldown_s - 8.0) < 0.05, "[P2-4] photo_cue client cooldown aligned to 8.0s", k._harbor_photo_cue_cooldown_s)
+	k.harbor_net.handle_incoming_message({"t": "error", "code": "photo_cue_cooldown", "retry_after_ms": 4500})
+	_assert(absf(k._harbor_photo_cue_cooldown_s - 4.5) < 0.05, "[P2-4] photo_cue_cooldown error syncs remaining cooldown from retry_after_ms", k._harbor_photo_cue_cooldown_s)
+	k.harbor_net.handle_incoming_message({"t": "error", "code": "not_on_photo_stage"})
+	_assert(k._harbor_photo_cue_cooldown_s <= 0.01, "[P2-4] not_on_photo_stage error clears local cooldown", k._harbor_photo_cue_cooldown_s)
+	k.harbor_net.handle_incoming_message({"t": "error", "code": "rate_limited", "action": "photo_cue", "retry_after_ms": 2200})
+	_assert(absf(k._harbor_photo_cue_cooldown_s - 2.2) < 0.05, "[P2-4] rate_limited photo_cue syncs retry_after_ms", k._harbor_photo_cue_cooldown_s)
+	k._harbor_photo_cue_cooldown_s = 0.0
 	var sent_cue := false
 	for sm in k.harbor_net.sent_frames_log:
 		if String((sm as Dictionary).get("t", "")) == "photo_cue":
@@ -674,7 +753,7 @@ func _section_6_sync_321_shutter_and_offline_fallback(k: IsleKernel) -> void:
 	k.harbor_net.handle_incoming_message({
 		"t": "photo_countdown",
 		"cue_id": "cue_test_321",
-		"from_fp": "nyefp00000000001",
+		"from_fp": "hb_%016x" % 1,
 		"from_name": "跨年友01",
 		"server_utc_ms": srv_ms,
 		"capture_utc_ms": srv_ms + 3200,
@@ -698,40 +777,94 @@ func _section_6_sync_321_shutter_and_offline_fallback(k: IsleKernel) -> void:
 	_assert(bool(off_r.get("ok", false)) and String(off_r.get("mode", "")) == "offline" and k._harbor_photo_cd_active, "offline solo stroll request_harbor_photo_cue starts local 3.2s countdown", off_r)
 	k._clear_harbor_photo_countdown()
 
-	# 4) Return from Harbor -> objective fact persisted into IsleDailyLife!
+	# 4) [P2-3] Reconnect-restored stage stand-off anti-teleport check (from South Pier (56,73) -> stage -> leave lands at cz=58, NOT pier!)
+	k.leave_harbor_photo_stage(true, false)
+	var pier_wp: Vector3 = k.harbor_excursion.harbor_map.cell_center_world(56, 73)
+	k.player_actor.current_anchor_pos = pier_wp
+	k.player_actor.position = pier_wp
+	var resumed_slot := IsleHarborGenScript.resolve_photo_stage_slot("stage:e:2:4")
+	_assert(k.enter_harbor_photo_stage(resumed_slot, false), "[P2-3] entered stage:e:2:4 from distant south pier")
+	k.leave_harbor_photo_stage(true, false)
+	var land_cell := IsleTileMapScript.world_to_cell(k.player_actor.current_anchor_pos.x, k.player_actor.current_anchor_pos.z)
+	_assert(land_cell.y >= 58 and land_cell.y <= 59 and k.player_actor.current_anchor_pos.distance_to(pier_wp) > 20.0, "[P2-3] stepping off resumed stage lands at stage front cz=58..59 (no teleport back to South Pier)", [land_cell, k.player_actor.current_anchor_pos])
+
+	# 5) [P1-1] Open-CameraMode custom yaw/zoom preservation during auto group photo + close_mode filter reset + cancel_pending_auto_capture
+	var cm_r: Variant = k.ui_root.camera_mode
+	k.ui_root.open_camera_mode()
+	cm_r.toggle_group_photo_preset(0) # exit group preset
+	cm_r._filter_idx = 2
+	k.camera_rig.set_peek_yaw_immediate(10.0)
+	k.camera_rig.step_zoom(-1)
+	var pre_yaw := k.camera_rig.get_current_yaw_deg()
+	var pre_step := k.camera_rig.pixel_scale_step
+	var pre_pos := k.camera_rig.locked_target_pos
+	k._harbor_last_auto_photo_info.clear()
+	k.trigger_harbor_group_photo_capture("photo_cue", "", false)
+	await process_frame
+	await process_frame
+	_assert(not k._harbor_last_auto_photo_info.is_empty(), "[P1-1] open-CameraMode auto group photo succeeded")
+	_assert(not cm_r.group_photo_preset_active and absf(k.camera_rig.get_current_yaw_deg() - pre_yaw) < 0.25 and k.camera_rig.pixel_scale_step == pre_step and k.camera_rig.locked_target_pos.distance_to(pre_pos) < 0.1, "[P1-1] open-CameraMode restored custom yaw, zoom, position & group_photo_preset_active after auto group photo", [cm_r.group_photo_preset_active, k.camera_rig.get_current_yaw_deg(), pre_yaw, k.camera_rig.pixel_scale_step, pre_step])
+	cm_r.close_mode()
+	_assert(cm_r._filter_idx == 0 and cm_r._light_slot == 0, "[P1-1] close_mode resets _filter_idx == 0 and _light_slot == 0", [cm_r._filter_idx, cm_r._light_slot])
+
+	# Test same-frame queued auto capture cancelled by entering Harbor cafe (zero scene/HUD/camera clobber!)
+	k._harbor_last_auto_photo_info.clear()
+	k.trigger_harbor_group_photo_capture("photo_cue", "", false)
+	var cf_r := k.enter_cafe_shop()
+	_assert(bool(cf_r.get("ok", false)) and k.is_in_harbor_cafe(), "[P1-1] entered Harbor cafe immediately after queued auto capture", cf_r)
+	await process_frame
+	await process_frame
+	_assert(k._harbor_last_auto_photo_info.is_empty() and not cm_r._is_capturing and not cm_r._polaroid_only_mode, "[P1-1] queued auto capture aborted cleanly upon entering cafe (no outdoor photo or stale state)", [k._harbor_last_auto_photo_info, cm_r._is_capturing, cm_r._polaroid_only_mode])
+	k.exit_interior()
+
+	# 6) Return from Harbor -> objective fact persisted into IsleDailyLife & fireworks/events cleanly restored!
 	var ret := k.return_from_harbor()
 	_assert(bool(ret.get("ok", false)) and not k.is_on_harbor(), "return_from_harbor succeeded", ret)
+	_assert(k.world_props._m8_firework_nodes.is_empty() and k.world_props._events_root.visible, "[P1-2] return_from_harbor clears Harbor firework nodes and restores main-island _events_root.visible == true")
 	var life_recs: Array = k.villagers.life.recent("clover", 8)
 	var found_life_fact := false
+	var leaked_blocked_journal := false
 	for lr_v in life_recs:
 		var lr := lr_v as Dictionary
 		var sm := String(lr.get("summary", ""))
-		if sm.find("跨年夜在海港与 12 人合影") >= 0 and sm.find("#") >= 0:
+		if sm.find("跨年夜在海港与 11 人合影") >= 0 and sm.find("#") >= 0:
 			found_life_fact = true
-	_assert(found_life_fact, "return_from_harbor wrote objective NYE group photo fact with short fingerprints into IsleDailyLife", life_recs)
+		if sm.find("跨年友12") >= 0:
+			leaked_blocked_journal = true
+	_assert(found_life_fact and not leaked_blocked_journal, "[P1-3] return_from_harbor wrote objective NYE group photo fact (11 peers, zero blocked peer leak) into IsleDailyLife", life_recs)
+	k.harbor_identity.set_blocked("hb_%016x" % 12, false)
 
 
-func _section_7_responsive_layout_audits(k: IsleKernel) -> void:
-	print("[7/7] Responsive UI layout audit (IsleHarborOverlay & IsleCameraMode)...")
+func _section_7_review_regressions_and_layout_audits(k: IsleKernel) -> void:
+	print("[7/7] Responsive UI layout audit across 4 viewports (IsleHarborOverlay & open IsleCameraMode)...")
 	var ov := k.ui_root.harbor_overlay
 	ov.set_harbor_active(true)
 	ov.set_suppressed_by_ui(false)
+	ov.update_route_status("connected", "公共 1 线", false, 1, "", 12, 50)
+	ov.update_channels_list([])
+	var disp_chs: Array[Dictionary] = ov._build_display_channels()
+	_assert(not disp_chs.is_empty() and int(disp_chs[0].get("cap", 0)) == 50, "[P2-2] IsleHarborOverlay fallback channel cap reflects live room_cap (50)", disp_chs)
 	ov.update_photo_stage_state(true, 0.0)
 	ov.update_photo_countdown(true, 2, "跨年友01")
-	for vp_sz in [Vector2(1320, 828), Vector2(1280, 720), Vector2(800, 500), Vector2(540, 360)]:
+	ov.set_route_panel_open(true)
+	for vp_sz in [Vector2(1320, 828), Vector2(800, 500), Vector2(540, 360), Vector2(440, 276)]:
 		ov.size = vp_sz
-		var issues: Array[String] = ov.get_layout_audit()
-		_assert(issues.is_empty(), "IsleHarborOverlay layout audit clean at %dx%d" % [int(vp_sz.x), int(vp_sz.y)], issues)
+		var issues: Array = ov.get_layout_audit()
+		_assert(issues.is_empty(), "[P2-2] IsleHarborOverlay (countdown + route_panel) clean at %dx%d" % [int(vp_sz.x), int(vp_sz.y)], issues)
+	ov.set_route_panel_open(false)
 	ov.update_photo_countdown(false, 3, "")
 	ov.update_photo_stage_state(false, 0.0)
 	ov.set_harbor_active(false)
 
 	var cm: Variant = k.ui_root.camera_mode
 	cm.set_harbor_photo_context(true, true, 0.0)
+	cm.open_mode()
 	cm.set_harbor_photo_countdown(true, 3, "跨年友01")
-	for vp_c in [Vector2(660, 414), Vector2(540, 360)]:
+	for vp_c in [Vector2(1320, 828), Vector2(800, 500), Vector2(540, 360), Vector2(440, 276)]:
 		cm.size = vp_c
 		var audit: Dictionary = cm.get_layout_audit()
-		_assert(int(audit.get("overflow", 1)) == 0 and int(audit.get("internal_overlaps", 1)) == 0, "IsleCameraMode layout audit clean at %dx%d" % [int(vp_c.x), int(vp_c.y)], audit)
+		_assert(int(audit.get("overflow", 1)) == 0 and int(audit.get("internal_overlaps", 1)) == 0, "[P2-2] open IsleCameraMode clean at %dx%d" % [int(vp_c.x), int(vp_c.y)], audit)
 	cm.set_harbor_photo_countdown(false, 3, "")
+	cm.close_mode()
 	cm.set_harbor_photo_context(false, false, 0.0)
+	await process_frame

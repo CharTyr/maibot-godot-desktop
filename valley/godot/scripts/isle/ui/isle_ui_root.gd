@@ -1690,7 +1690,13 @@ func close_all_modals(immediate: bool = false) -> void:
 		elif k == "tool_ring_ui":
 			if m.is_open:
 				m.close_ring()
-		elif k in ["camera_mode", "decor_ui", "outdoor_decor_ui"]:
+		elif k == "camera_mode":
+			if m.is_open:
+				m.close_mode()
+			elif bool(m.get("_polaroid_only_mode")) or bool(m.get("_is_capturing")):
+				if m.has_method("cancel_pending_auto_capture"):
+					m.call("cancel_pending_auto_capture", false)
+		elif k in ["decor_ui", "outdoor_decor_ui"]:
 			if m.is_open:
 				m.close_mode()
 		elif k == "reactions_ui":
@@ -2180,11 +2186,13 @@ func pulse_room_reveal() -> void:
 func _sync_hud_modal_flags() -> void:
 	if hud == null:
 		return
+	var cm_p = _peek_modal("camera_mode")
+	var cm_capturing := cm_p != null and bool(cm_p.get("_is_capturing"))
 	hud.modal_blocking = is_any_modal_open()
 	hud.dialogue_open = dialogue != null and dialogue.is_open
-	hud.visible = (not is_modal_open("camera_mode")) and (not is_modal_open("decor_ui")) and (not is_modal_open("outdoor_decor_ui")) and (_character_studio == null or not _character_studio.visible)
+	hud.visible = (not cm_capturing) and (not is_modal_open("camera_mode")) and (not is_modal_open("decor_ui")) and (not is_modal_open("outdoor_decor_ui")) and (_character_studio == null or not _character_studio.visible)
 	if harbor_overlay != null:
-		var sup_hb := is_any_modal_open() or (dialogue != null and dialogue.is_open) or is_modal_open("camera_mode") or is_modal_open("decor_ui") or is_modal_open("outdoor_decor_ui") or (_character_studio != null and _character_studio.visible) or _desktop_pet_suspended
+		var sup_hb := cm_capturing or is_any_modal_open() or (dialogue != null and dialogue.is_open) or is_modal_open("camera_mode") or is_modal_open("decor_ui") or is_modal_open("outdoor_decor_ui") or (_character_studio != null and _character_studio.visible) or _desktop_pet_suspended
 		harbor_overlay.set_suppressed_by_ui(sup_hb)
 	hud._layout_controls()
 	hud.queue_redraw()

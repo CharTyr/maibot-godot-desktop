@@ -53,7 +53,7 @@ const MAX_BLUEPRINT_BLOB_BYTES: int = 8192
 const MAX_JSON_API_BYTES: int = 65536
 const MAX_BLOB_LRU: int = 128
 const HTTP_TIMEOUT_SEC: float = 8.0
-const WS_BUFFER_BYTES: int = 131072
+const WS_BUFFER_BYTES: int = 1048576
 const MAX_CONCURRENT_BLOB_GETS: int = 4
 const DEFAULT_ROOM_CAP: int = 24
 const DEFAULT_ROOM_SOFT_CAP: int = 18
@@ -412,11 +412,11 @@ func _put_blob_bytes_async(base: String, hash_hex: String, raw_bytes: PackedByte
 	var req := _spawn_http_request(MAX_JSON_API_BYTES)
 	var url := "%s/blob/%s" % [base, hash_hex]
 	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
-		var cbs: Array = _inflight_blob_put_callbacks.get(dedup_key, []) as Array
-		_inflight_blob_put_callbacks.erase(dedup_key)
 		_release_http_request(req)
 		if epoch != _session_epoch:
 			return
+		var cbs: Array = _inflight_blob_put_callbacks.get(dedup_key, []) as Array
+		_inflight_blob_put_callbacks.erase(dedup_key)
 		if result == HTTPRequest.RESULT_SUCCESS and (response_code == 200 or response_code == 201 or response_code == 304):
 			_uploaded_hashes[dedup_key] = true
 			if String(_self_profile_ctx.get("appearance_hash", "")) == hash_hex:
@@ -1282,9 +1282,9 @@ func send_item_claim(drop_uid: String) -> bool:
 func send_photo_cue(cue_id: String = "") -> bool:
 	if not is_connected_online() and not record_sent_for_test:
 		return false
-	var clean_id := cue_id.strip_edges().substr(0, 48)
+	var clean_id := cue_id.strip_edges().substr(0, 32)
 	if clean_id.is_empty():
-		clean_id = "cue_%d" % Time.get_ticks_msec()
+		clean_id = ("cue_%d" % Time.get_ticks_msec()).substr(0, 32)
 	return _send_json_frame({
 		"t": "photo_cue",
 		"cue_id": clean_id,

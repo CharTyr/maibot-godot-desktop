@@ -78,7 +78,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 - **搭档小屋与外出**：
   - `place_partner_cabin`: `{prefer_plaza?: true, cx?, cz?}` — 首日 `cabin_pending` 为真时安放小屋。
-  - `walk`: `{destination: "shore"|"fishing_spot"|"manager"|"home"|"shop"|"partner_cabin"|"partner_cabin_plaza"|"diy_workbench"|"plaza"|"dock"|"harbor_cafe"|"harbor_port_arch"|"harbor_hill_pavilion"|"harbor_grand_lighthouse"|"outdoors"}`、资源 `{pid}` 或坐标 `{cx, cz}`（返回 `action_id`，用 `wait_action` 等待；`manager` 会唤出白昼值守搭档并给 `45s` 宽限；在海港咖啡馆内传 `"plaza"`/`"outdoors"` 等户外目的地会自动推门离店）。
+  - `walk`: `{destination: "shore"|"fishing_spot"|"manager"|"home"|"shop"|"partner_cabin"|"partner_cabin_plaza"|"diy_workbench"|"plaza"|"dock"|"harbor_cafe"|"harbor_clock_tower"|"harbor_photo_stage"|"harbor_port_arch"|"harbor_hill_pavilion"|"harbor_grand_lighthouse"|"outdoors"}`、资源 `{pid}` 或坐标 `{cx, cz}`（返回 `action_id`，用 `wait_action` 等待；`manager` 会唤出白昼值守搭档并给 `45s` 宽限；在海港咖啡馆内传 `"plaza"`/`"outdoors"` 等户外目的地会自动推门离店）。
   - `cast_line`: `{cx, cz}` — 取 `fishing_spot` 到达结果中的 `water` 坐标抛竿；返回 `catch`、`no_bite` 或 `escaped`。
   - `tend`: `{pid, task?}` — 摘果/农务/拾取可只传 `pid`；取木传 `task: "chop_tree"`（需非砍树斧头，每树每日 3 次），采矿传 `task: "hit_rock"`（仅铲子，10s 内最多 8 次，有碎石力气或钱石时跳过）。
 - **商店交易（须在对应展厅）**：
@@ -125,10 +125,13 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 - `donate_project`（每日预算上限 `2000`）、`say`（Isle 覆盖为 60 字截断、气泡显前 18 字停留 3s、不写入 `conversation` 与听觉记录，不同于 `talk`）、`emote`、`offer_item`（转发到 `gift_player`）以及基类兼容动词（`move_to`、`idle`、`stop`、`wait`、`stand` 等）。
 
-## 公共海港（海港）联机与发言节流
+## 公共海港（海港）联机、跨年合影与发言节流
 
 - **严格仅限玩家手动出发**：前往公共海港必须由玩家在码头「水上航站」手动点击出发（`depart_to_harbor(true)`），外部 Agent、MaiBot 伴随与本地自主模拟均不得自行联网出海。主角独行在海港期间，搭档（`starter_uchi`）留守家园继续日常与经营。
-- **耳畔上下文（`observe.isle.harbor`）**：主角在海港时，`observe` 在 `isle.harbor` 下暴露当前区域 `zone`（`"outdoors"` 或 `"cafe"`）、当前房间状态 `status`（分线/人数/在线态）、咖啡馆在屋人数 `cafe_occupant_count`（进屋后另附 `cafe_seats` 28 座列表与 `cafe_brews` 4 款饮品列表）、当前发言代次 `speech_gen`、严格位于同 `zone` 听觉圈内（户外 `14.0` 格、咖啡馆室内 `7.2m`）的最近发言 `earshot_recent` 与已遇见/搭话的旅人摘要 `acquaintances`（已拉黑对象、跨区与圈外无字 `murmur` 均不进入上下文；角色本地 Markdown 档案绝不外传）。在咖啡馆内可直接通过 `start_activity(kind="cafe", ...)` 幂等点单落座（消费走 `IsleSession` `request_id` 持久防重放），并通过 `eat_meal` 品尝外带咖啡（3 口）。
+- **地标、弹性上限与 16 块禁摆区**：海港共设 5 座建筑地标（可进屋 28 座「潮音咖啡馆」`harbor_cafe`、南栈桥「港务拱门门楼」`harbor_port_arch`、东北「山坡木凉亭」`harbor_hill_pavilion`、东岸「海港大灯塔」`harbor_grand_lighthouse` 与咖啡馆东侧实时 `UTC+8`「港务钟楼」`harbor_clock_tower`）以及分翼 3 级 48 席「合影台」（`harbor_photo_stage`，纳入双端 16 块禁摆区保护）。单房上限由服务端 `HARBOR_HARD_CAP`（默认 `24`，合法 `2..99`）与 `HARBOR_AUTO_SOFT_CAP="auto"` 弹性配置，客户端动态跟随房间上限。
+- **跨年合影与照片认人**：12-31 跨年窗零点 `00:00:00 UTC+8` 自动敲钟放礼花并静默抓拍合影（台上亦支持 `8.0s` 冷却「3-2-1 合影」户外同步快门，隔离咖啡馆室内）。相册照片 sidecar（`mai_valley_photo_v2`）自动识别画面内未被拉黑的远端旅人名字与防伪公钥短指纹，同步进入返航后的客观「事实手帐」与 `IsleMaiBotContext` 供 Agent 回看认人。
+- **开发选项「全服饰选搭（开发）」**：默认关闭，可通过启动参数 `--free-wardrobe` 或游戏「系统设置 → 全服饰选搭（开发）」开启，便于联调或跨年试装全目录 3D 服饰与 23 款新发型；关闭后不损坏既有衣橱存档。
+- **耳畔上下文（`observe.isle.harbor`）**：主角在海港时，`observe` 在 `isle.harbor` 下暴露当前区域 `zone`（`"outdoors"` 或 `"cafe"`）、当前房间状态 `status`（分线/人数/实时上限/在线态）、咖啡馆在屋人数 `cafe_occupant_count`（进屋后另附 `cafe_seats` 28 座列表与 `cafe_brews` 4 款饮品列表）、当前发言代次 `speech_gen`、严格位于同 `zone` 听觉圈内（户外 `14.0` 格、咖啡馆室内 `7.2m`）的最近发言 `earshot_recent` 与已遇见/搭话的旅人摘要 `acquaintances`（已拉黑对象、跨区与圈外无字 `murmur` 均不进入上下文；角色本地 Markdown 档案绝不外传）。在咖啡馆内可直接通过 `start_activity(kind="cafe", ...)` 幂等点单落座（消费走 `IsleSession` `request_id` 持久防重放），并通过 `eat_meal` 品尝外带咖啡（3 口）。
 - **MaiBot 风格唤醒节流（`IsleHarborWakeThrottler`）**：
   - 通用外部 Agent 持有 `clover` 租约时，身边普通闲聊经自适应 `2.5–6.0s` 防抖合批（整批硬上限 `10.0s`），到期后执行查看频率抽签（基础概率 `0.38 × 0.45^talk_debt`，未抽中静默留存缓存、零唤醒零 Token，命中则推送单条合并 `harbor_earshot_batch` 事件），发言后进入 `8.0s` 冷却且 `talk_debt` 每 `45s` 自然衰减 1 档。
   - 他人指向本人的 `target_fp` 或含 `@主角名` 的定向搭话缩短至 `1.2s` 并绕过抽签优先唤醒（15s 内连续 3 次回复触发 `6.0s` 防刷冷却）。

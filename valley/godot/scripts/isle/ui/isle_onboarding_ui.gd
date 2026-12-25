@@ -756,7 +756,7 @@ func _sync_controls() -> void:
 	_region_btn.visible = mode == "checkin" and step == 3
 	_sync_region_button_label()
 	if mode == "checkin":
-		var dev_w := 142.0 if is_desk else (112.0 if is_tight_footer else 130.0)
+		var dev_w := 148.0 if is_desk else (112.0 if is_tight_footer else 130.0)
 		if step == 3:
 			var mid_left := cx + pad + back_w + f_gap
 			var mid_right := cx + cw - pad - next_w - f_gap
@@ -1005,7 +1005,7 @@ func _draw() -> void:
 	_draw_dashed_stub_rule(cx + 12.0, stub_y, cw - 24.0)
 
 	if mode == "checkin" and _dev_wardrobe_rect.has_area():
-		var dw_lbl := ("开发：全服饰 开启" if dev_free_wardrobe else "开发：全服饰 关闭") if _dev_wardrobe_rect.size.x >= 134.0 else (("全服饰 开启" if dev_free_wardrobe else "全服饰 关闭") if _dev_wardrobe_rect.size.x >= 96.0 else ("全服饰开" if dev_free_wardrobe else "全服饰关"))
+		var dw_lbl := ("开发：全服饰 开启" if dev_free_wardrobe else "开发：全服饰 关闭") if _dev_wardrobe_rect.size.x >= 144.0 else (("全服饰 开启" if dev_free_wardrobe else "全服饰 关闭") if _dev_wardrobe_rect.size.x >= 96.0 else ("全服饰开" if dev_free_wardrobe else "全服饰关"))
 		M.draw_icon_keycap(
 			self,
 			_dev_wardrobe_rect,

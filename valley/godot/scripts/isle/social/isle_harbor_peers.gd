@@ -827,8 +827,18 @@ func _apply_peer_equipment_and_seat(pd: Dictionary) -> void:
 			if bool(pd.get("sleeping", false)) and act.voxel_rig != null:
 				act.voxel_rig.visible = false
 	else:
-		if act.occupied_socket_uid.begins_with("stage:"):
+		var was_on_stage := act.occupied_socket_uid.begins_with("stage:")
+		if was_on_stage:
 			act.occupied_socket_uid = ""
+			var ground_wp := _zone_coords_to_world(pz, float(pd.get("cx", 56.0)), float(pd.get("cz", 58.0)))
+			pd["world_pos"] = ground_wp
+			act.position = ground_wp
+			act.current_anchor_pos = ground_wp
+			if not act.is_seated_or_seating():
+				act.begin_driven_control()
+				act.apply_driven_motion(ground_wp, pd.get("facing_xz", Vector2(0.0, 1.0)) as Vector2, 0.0, 0.0)
+				if bool(pd.get("sleeping", false)) and act.voxel_rig != null:
+					act.voxel_rig.visible = false
 		if act.is_seated_or_seating():
 			act.clear_activity_posture()
 			act.stand_up_to(pd["world_pos"] as Vector3, true)
@@ -1296,12 +1306,13 @@ func trigger_stage_peers_camera_pose() -> int:
 			if not act.is_seated_or_seating():
 				act.apply_driven_motion(wp, Vector2(0.0, 1.0), 0.0, 0.0)
 			act.trigger_greet_hop()
+			act.play_tool_action("fourth_wall_wave")
 			posed += 1
 	return posed
 
 
 func get_visible_same_zone_peer_records() -> Array[Dictionary]:
-	## Returns structured metadata for every visible peer in the local zone (used by CameraMode photo recognition).
+	## Returns structured metadata for every visible non-blocked peer in the local zone (used by CameraMode photo recognition).
 	var local_z := get_local_zone()
 	var out: Array[Dictionary] = []
 	for fp_k in _peers.keys():
@@ -1312,6 +1323,8 @@ func get_visible_same_zone_peer_records() -> Array[Dictionary]:
 		if act == null or not act.visible:
 			continue
 		var fp_s := String(pd.get("fp_id", fp_k)).strip_edges().to_lower()
+		if _is_blocked(fp_s):
+			continue
 		var short_fp := fp_s.substr(3, 8) if fp_s.begins_with("hb_") else fp_s.substr(0, 8)
 		out.append({
 			"id": fp_s,

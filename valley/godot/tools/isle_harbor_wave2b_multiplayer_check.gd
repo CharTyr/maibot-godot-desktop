@@ -674,7 +674,7 @@ func _test_live_wrangler_multi_client(live_url: String) -> void:
 		"is_lake": false,
 		"paint_book_dict": pb_a,
 		"cx": 50.0,
-		"cz": 56.0,
+		"cz": 64.0,
 	}, "passcode", 0, code_room)
 	var a_ok := await _wait_until(func() -> bool: return cli_a.is_connected_online() and not (st["a_welcome"] as Dictionary).is_empty(), 8.0)
 	_assert(a_ok, "4.2 Client A completes live POST /match + RSA-2048 hello -> welcome", cli_a.net_state)
@@ -693,7 +693,7 @@ func _test_live_wrangler_multi_client(live_url: String) -> void:
 		"title": "垂钓者",
 		"is_lake": true,
 		"cx": 52.0,
-		"cz": 56.0,
+		"cz": 64.0,
 	}, "passcode", 0, code_room)
 	var b_ok := await _wait_until(func() -> bool: return cli_b.is_connected_online() and not (st["b_welcome"] as Dictionary).is_empty(), 8.0)
 	_assert(b_ok, "4.6 Client B connects to same live Harbor room", cli_b.net_state)
@@ -710,7 +710,7 @@ func _test_live_wrangler_multi_client(live_url: String) -> void:
 	)
 
 	# 4) Movement & 14-tile spatial earshot chat vs >14-tile murmur
-	cli_a.send_move(50.0, 56.0, 51.0, 56.0, [[51.0, 56.0]])
+	cli_a.send_move(50.0, 64.0, 51.0, 64.0, [[51.0, 64.0]])
 	var mv_ok := await _wait_until(func() -> bool: return not (st["b_move"] as Dictionary).is_empty(), 4.0)
 	_assert(mv_ok and String((st["b_move"] as Dictionary).get("fp_id", "")) == id_a.fp_id, "4.8 live peer_move delivered to Client B")
 
@@ -719,7 +719,7 @@ func _test_live_wrangler_multi_client(live_url: String) -> void:
 	_assert(chat_ok and String(((st["b_chats"] as Array)[0] as Dictionary).get("text", "")) == "近处你好呀", "4.9 live <=14-tile chat delivered verbatim to Client B")
 
 	# Move Client B 30 tiles away -> Client A speaks -> Client B MUST receive murmur with ZERO text!
-	cli_b.send_move(82.0, 56.0, 82.0, 56.0, [])
+	cli_b.send_move(82.0, 64.0, 82.0, 64.0, [])
 	for _w in range(6):
 		await process_frame
 	cli_a.send_say("远处的悄悄话", "", 2)
@@ -728,7 +728,7 @@ func _test_live_wrangler_multi_client(live_url: String) -> void:
 	_assert(mur_ok and not mur_msg.has("text"), "4.10 live >14-tile speech downgraded to text-free murmur", mur_msg)
 
 	# Move Client B back next to Client A for fishing, co-sit & gift claim
-	cli_b.send_move(52.0, 56.0, 52.0, 56.0, [])
+	cli_b.send_move(52.0, 64.0, 52.0, 64.0, [])
 	for _w2 in range(6):
 		await process_frame
 
@@ -738,8 +738,8 @@ func _test_live_wrangler_multi_client(live_url: String) -> void:
 	var fish_ok := await _wait_until(func() -> bool: return (st["b_fish"] as Array).size() >= 2, 4.0)
 	_assert(fish_ok, "4.11 live peer_fish cast & catch delivered", (st["b_fish"] as Array).size())
 
-	# 6) Shared furniture place (at valid plaza-side land 51, 56 outside arterial_nw_bridge) + co-sit seat collision + stow
-	cli_a.send_furn_place("furn_camp_stool", "", "", 1, 1, 51, 56, 0)
+	# 6) Shared furniture place (at valid south-plaza land 51, 64 outside all 16 NO_PLACE_RECTS) + co-sit seat collision + stow
+	cli_a.send_furn_place("furn_camp_stool", "", "", 1, 1, 51, 64, 0)
 	var fp_ok := await _wait_until(func() -> bool: return not (st["b_furn_placed"] as Dictionary).is_empty(), 4.0)
 	var live_fuid := String((st["b_furn_placed"] as Dictionary).get("uid", ""))
 	_assert(fp_ok and not live_fuid.is_empty(), "4.12 live furn_placed broadcast received", live_fuid)
@@ -756,7 +756,7 @@ func _test_live_wrangler_multi_client(live_url: String) -> void:
 	_assert(stow_ok, "4.15 live furn_stowed broadcast received", {"expected": live_fuid, "got": st["b_furn_stowed"]})
 
 	# 7) Atomic ground gift drop & claim -> signed 0 G harbor_gift!
-	cli_a.send_item_drop("live_drop_1", {"id": "furn_wooden_chair", "qty": 1, "name": "木椅", "category": "furniture"}, 51.0, 56.0)
+	cli_a.send_item_drop("live_drop_1", {"id": "furn_wooden_chair", "qty": 1, "name": "木椅", "category": "furniture"}, 51.0, 64.0)
 	var dr_ok := await _wait_until(func() -> bool: return not (st["b_drop"] as Dictionary).is_empty(), 4.0)
 	var live_duid := String((st["b_drop"] as Dictionary).get("drop_uid", ""))
 	_assert(dr_ok and not live_duid.is_empty(), "4.16 live drop_spawned broadcast received", live_duid)

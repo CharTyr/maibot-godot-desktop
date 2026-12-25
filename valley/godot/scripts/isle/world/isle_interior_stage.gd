@@ -604,7 +604,7 @@ func _is_item_pickable_in_current_mode(uid: String, iid: String) -> bool:
 	if site_id == "cafe_shop" and not decor_mode:
 		if db != null and db.item_has_tag(iid, "seat"):
 			return true
-		if uid in ["cf_counter", "cf_siphon", "cf_grinder"] or iid in ["furn_cafe_curved_counter", "furn_cafe_siphon_rig", "furn_cafe_vintage_grinder"]:
+		if uid == "cf_counter" or iid == "furn_cafe_curved_counter":
 			return true
 		return false
 	return true

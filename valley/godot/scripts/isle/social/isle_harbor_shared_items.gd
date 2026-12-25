@@ -1487,6 +1487,10 @@ func on_server_error(msg: Dictionary) -> void:
 			kernel.get("ui_root").call("show_toast", "当前区域无法坐在这个座位上")
 		return
 
+	# P2-4: Photo countdown errors are handled by IsleKernel._on_harbor_server_error (never refund escrow!).
+	if code in ["photo_cue_cooldown", "not_on_photo_stage"]:
+		return
+
 	# P0-4: Errors explicitly attributed to non-mutation actions (say/move/state/fish/furn_stow/hello) MUST NEVER refund escrow!
 	if not action.is_empty() and action not in ["furn_place", "item_drop"]:
 		return

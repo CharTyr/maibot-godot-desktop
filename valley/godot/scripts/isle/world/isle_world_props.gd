@@ -217,6 +217,7 @@ var _tf_mat_corner: StandardMaterial3D = null
 var _tf_mat_fill: StandardMaterial3D = null
 var _m8_led_img: Image = null
 var _m8_fw_quad: QuadMesh = null
+var _m8_fw_quads: Dictionary = {} # "%.2f" -> QuadMesh
 var _m8_fw_design_tex_cache: Dictionary = {} # "did|rev" -> {tex, dim}
 var _design_plane_mesh: PlaneMesh = null
 var _design_mat_cache: Dictionary = {} # "did|rev" -> StandardMaterial3D
@@ -818,8 +819,11 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 		if not is_instance_valid(fr.get("pivot")) or not is_instance_valid(fr.get("mi")):
 			_island_flag_rigs.remove_at(fri)
 	_prune_managed_outdoor_lights()
+	var is_harbor_map: bool = (tile_map != null and tile_map.is_harbor_bay())
 	if _events_root != null and is_instance_valid(_events_root):
-		_events_root.visible = not is_tour_island
+		_events_root.visible = (not is_tour_island) and (not is_harbor_map)
+	if is_harbor_map:
+		_clear_m8_festival_stage_nodes()
 	_seaplane_node = null
 	_seaplane_propeller = null
 	_lake_boat_node = null
@@ -836,9 +840,6 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 	_clear_plaza_easel()
 	if tile_map == null:
 		return
-	var is_harbor_map: bool = tile_map.is_harbor_bay()
-	if _events_root != null and is_instance_valid(_events_root):
-		_events_root.visible = not is_tour_island
 	var home_is_lake: bool = (home_is_lake_override == 1) if home_is_lake_override >= 0 else tile_map.is_lake()
 	if is_harbor_map:
 		_build_harbor_bay_landmarks()
@@ -3355,6 +3356,8 @@ func clear_dynamic_props() -> void:
 		_context_chemistry = null
 	_last_chemistry_sig = ""
 	_tree_spots_cache_sig = ""
+	_clear_m8_festival_stage_nodes()
+	_clear_m8_firework_nodes()
 	_prune_managed_outdoor_lights()
 	_last_center_acre = Vector2i(-99, -99)
 	_last_center_radius = -1
@@ -7579,6 +7582,43 @@ func get_harbor_clock_tower_state() -> Dictionary:
 	}
 
 
+func _clear_m8_festival_stage_nodes() -> void:
+	if _m8_festival_root != null and is_instance_valid(_m8_festival_root):
+		if _m8_festival_root.get_parent() != null:
+			_m8_festival_root.get_parent().remove_child(_m8_festival_root)
+		_m8_festival_root.queue_free()
+	_m8_festival_root = null
+	_m8_festival_sig = ""
+	_m8_led_tex = null
+	_m8_led_last_txt = ""
+
+
+func _clear_m8_firework_nodes() -> void:
+	for fw_k in _m8_firework_nodes.keys():
+		var fn: Node3D = _m8_firework_nodes[fw_k] as Node3D
+		if fn != null and is_instance_valid(fn):
+			if fn.get_parent() != null:
+				fn.get_parent().remove_child(fn)
+			fn.queue_free()
+	_m8_firework_nodes.clear()
+
+
+func _get_m8_fw_quad(quad_size: float) -> QuadMesh:
+	var qsz := clampf(quad_size, 2.5, 9.0)
+	if is_equal_approx(qsz, 7.0):
+		if _m8_fw_quad == null:
+			_m8_fw_quad = QuadMesh.new()
+			_m8_fw_quad.size = Vector2(7.0, 7.0)
+		return _m8_fw_quad
+	var key := "%.2f" % qsz
+	var cached: QuadMesh = _m8_fw_quads.get(key, null) as QuadMesh
+	if cached == null:
+		cached = QuadMesh.new()
+		cached.size = Vector2(qsz, qsz)
+		_m8_fw_quads[key] = cached
+	return cached
+
+
 func sync_m8_festival_props(ev_info: Dictionary, sev: Variant, designs: Variant = null, season_id: String = "") -> void:
 	## Synchronizes M8 Plaza Festival Stage (Tourney Tent, Raffle Stall, Feast Kitchen, Pumpkin Arch,
 	## Winter Sleigh, Glowing LED Countdown Board) and Cherry Blossom pink canopy accents!
@@ -7586,12 +7626,7 @@ func sync_m8_festival_props(ev_info: Dictionary, sev: Variant, designs: Variant 
 		return
 	if tile_map.is_harbor_bay():
 		# On Harbor, NEVER spawn the standalone main-island plaza booth (countdown LED is mounted on Harbor Clock Tower!).
-		if _m8_festival_root != null and is_instance_valid(_m8_festival_root):
-			_m8_festival_root.queue_free()
-			_m8_festival_root = null
-		_m8_festival_sig = ""
-		_m8_led_tex = null
-		_m8_led_last_txt = ""
+		_clear_m8_festival_stage_nodes()
 		return
 	var booth := String(ev_info.get("plaza_booth", "none"))
 	var courses_done := (sev.get("harvest_courses_done") as Array).size() if (sev != null and sev.get("harvest_courses_done") is Array) else 0
@@ -7965,10 +8000,8 @@ func tick_m8_festival_fx(_delta: float, sev: Variant, designs: Variant = null, b
 		var bn: MeshInstance3D = _m8_firework_nodes.get(buid, null) as MeshInstance3D
 		if bn == null or not is_instance_valid(bn):
 			bn = MeshInstance3D.new()
-			if _m8_fw_quad == null:
-				_m8_fw_quad = QuadMesh.new()
-				_m8_fw_quad.size = Vector2(7.0, 7.0)
-			bn.mesh = _m8_fw_quad
+			var qsz := float(bd.get("quad_size", 7.0))
+			bn.mesh = _get_m8_fw_quad(qsz)
 			bn.rotation_degrees.x = -38.0
 			bn.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			if _m8_fw_shader != null:

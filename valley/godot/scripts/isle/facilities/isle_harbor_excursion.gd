@@ -26,15 +26,18 @@ const HARBOR_PASS_ITEM_ID: String = "harbor_pass"
 const HARBOR_PASS_MILES_COST: int = 1500
 
 # Deterministic Harbor NYE Fireworks sky bounding volume directly above "潮音咖啡馆" & "港务钟楼":
-#   world_x in [ORIGIN_X + 106.5, ORIGIN_X + 124.5] = [-5.5 .. +12.5]
-#   world_z in [ORIGIN_Z + 100.0, ORIGIN_Z + 105.5] = [+4.0 .. +9.5]
-#   world_y = tier_y(1) + h_above_ground, h in [8.0 .. 10.8] m
-const HARBOR_FW_X_MIN: float = IsleTileMapScript.ORIGIN_X + 106.5
-const HARBOR_FW_X_MAX: float = IsleTileMapScript.ORIGIN_X + 124.5
-const HARBOR_FW_Z_MIN: float = IsleTileMapScript.ORIGIN_Z + 100.0
-const HARBOR_FW_Z_MAX: float = IsleTileMapScript.ORIGIN_Z + 105.5
-const HARBOR_FW_H_MIN: float = 8.0
-const HARBOR_FW_H_MAX: float = 10.8
+#   world_x in [ORIGIN_X + 107.0, ORIGIN_X + 123.0] = [-5.0 .. +11.0]
+#   world_z in [ORIGIN_Z + 102.4, ORIGIN_Z + 105.2] = [+6.4 .. +9.2]
+#   world_y = tier_y(1) + h_above_ground, h in [7.6 .. 9.0] m
+#   quad_size in [4.8 .. 5.2] m (crisp visible spark crown radius ~1.8..2.0 m, 100% unclipped in 1320x828 & 800x500!)
+const HARBOR_FW_X_MIN: float = IsleTileMapScript.ORIGIN_X + 107.0
+const HARBOR_FW_X_MAX: float = IsleTileMapScript.ORIGIN_X + 123.0
+const HARBOR_FW_Z_MIN: float = IsleTileMapScript.ORIGIN_Z + 102.4
+const HARBOR_FW_Z_MAX: float = IsleTileMapScript.ORIGIN_Z + 105.2
+const HARBOR_FW_H_MIN: float = 7.6
+const HARBOR_FW_H_MAX: float = 9.0
+const HARBOR_FW_QUAD_SIZE_MIN: float = 4.8
+const HARBOR_FW_QUAD_SIZE_MAX: float = 5.2
 
 # Pure-runtime excursion state (NEVER persisted to isle.json!)
 var is_active: bool = false
@@ -182,9 +185,9 @@ static func _det_hash_unit(seed_val: int, salt: int) -> float:
 
 static func build_harbor_nye_firework_bursts(since_midnight_s: float, celebration_year: int) -> Array[Dictionary]:
 	## Pure zero-traffic deterministic Harbor NYE fireworks strictly above "潮音咖啡馆" & "港务钟楼"
-	## (world_x in [-5.5..+12.5], world_z in [+4.0..+9.5], h_above_ground in [8.0..10.8] m).
+	## (world_x in [-5.0..+11.0], world_z in [+6.4..+9.2], h_above_ground in [7.6..9.0] m, quad_size in [4.8..5.2] m).
 	## At 00:00:00.0 (since_midnight_s == 0.0), immediately yields 4 lush staggered bursts (progress in 0.35..0.46)
-	## guaranteeing a vivid sky in the midnight auto-shutter frame!
+	## guaranteeing a vivid, crisp, 100%-unclipped sky in both 1320x828 & 800x500 midnight auto-shutter frames!
 	var out: Array[Dictionary] = []
 	if since_midnight_s < 0.0 or since_midnight_s >= 3600.0:
 		return out
@@ -193,10 +196,10 @@ static func build_harbor_nye_firework_bursts(since_midnight_s: float, celebratio
 	# 1. Instant Midnight Opening Salvo (active during 0.0 .. ~2.0s after 00:00:00.0)
 	if since_midnight_s <= 2.2:
 		const SALVO := [
-			{"id": "salvo_0", "ox": 107.8, "h": 8.9, "oz": 103.8, "p0": 0.44, "col": 0},
-			{"id": "salvo_1", "ox": 112.4, "h": 9.8, "oz": 102.6, "p0": 0.38, "col": 1},
-			{"id": "salvo_2", "ox": 116.8, "h": 9.1, "oz": 103.5, "p0": 0.46, "col": 2},
-			{"id": "salvo_3", "ox": 123.0, "h": 9.4, "oz": 102.8, "p0": 0.35, "col": 3},
+			{"id": "salvo_0", "ox": 107.8, "h": 7.9, "oz": 104.2, "p0": 0.44, "col": 0, "qs": 5.0},
+			{"id": "salvo_1", "ox": 112.4, "h": 8.7, "oz": 103.2, "p0": 0.38, "col": 1, "qs": 4.8},
+			{"id": "salvo_2", "ox": 116.8, "h": 8.2, "oz": 103.8, "p0": 0.46, "col": 2, "qs": 5.0},
+			{"id": "salvo_3", "ox": 122.4, "h": 8.5, "oz": 103.4, "p0": 0.35, "col": 3, "qs": 4.8},
 		]
 		for sv in SALVO:
 			var prog := float(sv["p0"]) + since_midnight_s * 0.34
@@ -206,6 +209,7 @@ static func build_harbor_nye_firework_bursts(since_midnight_s: float, celebratio
 					"slot_idx": 0,
 					"mode": 0,
 					"progress": prog,
+					"quad_size": float(sv["qs"]),
 					"pos": Vector3(
 						IsleTileMapScript.ORIGIN_X + float(sv["ox"]),
 						base_y + float(sv["h"]),
@@ -229,14 +233,18 @@ static func build_harbor_nye_firework_bursts(since_midnight_s: float, celebratio
 		var ux := _det_hash_unit(seed_base, k * 17 + 3)
 		var uh := _det_hash_unit(seed_base, k * 31 + 7)
 		var uz := _det_hash_unit(seed_base, k * 47 + 13)
-		var wx := lerpf(HARBOR_FW_X_MIN + 0.5, HARBOR_FW_X_MAX - 0.5, ux)
-		var wy := base_y + lerpf(HARBOR_FW_H_MIN + 0.2, HARBOR_FW_H_MAX - 0.4, uh)
-		var wz := lerpf(HARBOR_FW_Z_MIN + 1.2, HARBOR_FW_Z_MAX - 0.5, uz)
+		var wx := lerpf(HARBOR_FW_X_MIN, HARBOR_FW_X_MAX, ux)
+		var h_cur := lerpf(HARBOR_FW_H_MIN, HARBOR_FW_H_MAX, uh)
+		var wy := base_y + h_cur
+		var wz := lerpf(HARBOR_FW_Z_MIN, HARBOR_FW_Z_MAX, uz)
+		# Higher bursts use crisp 4.8m crowns; lower bursts bloom up to 5.2m — 100% inside top margin!
+		var qsz := snappedf(lerpf(HARBOR_FW_QUAD_SIZE_MAX, HARBOR_FW_QUAD_SIZE_MIN, uh), 0.1)
 		out.append({
 			"uid": "hfw_%d_%d" % [celebration_year, k],
 			"slot_idx": 0,
 			"mode": 0,
 			"progress": prog,
+			"quad_size": qsz,
 			"pos": Vector3(wx, wy, wz),
 			"color_idx": posmod(k + celebration_year, 4),
 		})

@@ -67,6 +67,10 @@ var _is_compact: bool = false
 var _tier: int = M.TIER_DESKTOP
 var _is_capturing: bool = false
 var _capture_token: int = 0
+var _auto_capture_saved_cam_snap: Dictionary = {}
+var _auto_capture_borrowed_cam: bool = false
+var _auto_capture_saved_group_flag: bool = false
+var _auto_capture_is_harbor: bool = false
 var _zoom_idx: int = 0
 var _pre_open_zoom: float = -1.0
 var _pre_open_cam_snap: Dictionary = {}
@@ -499,15 +503,87 @@ func _get_camera_clock_snapshot() -> Dictionary:
 	return {}
 
 
+func _request_sync_hud_modal_flags() -> void:
+	if kernel_ref != null and is_instance_valid(kernel_ref):
+		var uir_k: Variant = kernel_ref.get("ui_root")
+		if uir_k != null and is_instance_valid(uir_k) and uir_k.has_method("_sync_hud_modal_flags"):
+			uir_k.call("_sync_hud_modal_flags")
+			return
+	var par := get_parent()
+	while par != null:
+		if par.has_method("_sync_hud_modal_flags"):
+			par.call("_sync_hud_modal_flags")
+			return
+		par = par.get_parent()
+
+
+func _is_harbor_outdoors_safe() -> bool:
+	if kernel_ref == null or not is_instance_valid(kernel_ref):
+		return true
+	var on_hb: bool = (not bool(kernel_ref.has_method("is_on_harbor"))) or bool(kernel_ref.call("is_on_harbor"))
+	var in_cf: bool = bool(kernel_ref.has_method("is_in_harbor_cafe")) and bool(kernel_ref.call("is_in_harbor_cafe"))
+	return on_hb and not in_cf
+
+
+func cancel_pending_auto_capture(restore_camera: bool = false) -> void:
+	## Safely aborts any queued/in-flight silent or auto group photo capture and clears polaroid-only display
+	## without overwriting main-island/cafe camera snapshots or clobbering IsleUiRoot HUD ownership.
+	_capture_token += 1
+	var was_capturing := _is_capturing
+	var had_borrowed := _auto_capture_borrowed_cam
+	var saved_snap := _auto_capture_saved_cam_snap.duplicate(true)
+	var saved_group := _auto_capture_saved_group_flag
+	var was_harbor_auto := _auto_capture_is_harbor
+	_is_capturing = false
+	_auto_capture_borrowed_cam = false
+	_auto_capture_saved_cam_snap.clear()
+	_auto_capture_saved_group_flag = false
+	_auto_capture_is_harbor = false
+	_polaroid_only_mode = false
+	if was_capturing:
+		capture_bubbles_suppressed.emit(false)
+		if restore_camera and had_borrowed and not saved_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
+			if (not was_harbor_auto) or _is_harbor_outdoors_safe():
+				camera_rig.call("restore_camera_state_snapshot", saved_snap, true)
+				if is_open:
+					group_photo_preset_active = saved_group
+					_sync_zoom_idx_from_rig()
+	if not is_open:
+		_polaroid_visible = false
+		_polaroid_tex = null
+		_polaroid_elapsed = 0.0
+		_flash_alpha = 0.0
+		mouse_filter = Control.MOUSE_FILTER_PASS
+		visible = false
+		set_process(false)
+	else:
+		visible = true
+		queue_redraw()
+	_request_sync_hud_modal_flags()
+
+
 func open_mode() -> void:
 	if is_open:
 		return
+	var inherited_cam_snap: Dictionary = {}
+	var had_inflight_borrow := _is_capturing and _auto_capture_borrowed_cam and not _auto_capture_saved_cam_snap.is_empty()
+	if had_inflight_borrow:
+		inherited_cam_snap = _auto_capture_saved_cam_snap.duplicate(true)
+	var was_capturing := _is_capturing
 	_capture_token += 1
+	_is_capturing = false
+	_auto_capture_borrowed_cam = false
+	_auto_capture_saved_cam_snap.clear()
+	_auto_capture_saved_group_flag = false
+	_auto_capture_is_harbor = false
+	if was_capturing:
+		capture_bubbles_suppressed.emit(false)
+	if had_inflight_borrow and not (harbor_group_photo_available and harbor_on_stage) and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
+		camera_rig.call("restore_camera_state_snapshot", inherited_cam_snap, true)
 	is_open = true
 	_polaroid_only_mode = false
 	mouse_filter = Control.MOUSE_FILTER_PASS
 	visible = true
-	_is_capturing = false
 	_zoom_idx = 0
 	_light_slot = 0
 	_filter_idx = 0
@@ -520,8 +596,12 @@ func open_mode() -> void:
 	_pressed_tag = ""
 	set_process(false)
 	ValleyPocketUiTheme.play_sfx("drawer", self)
-	_pre_open_zoom = float(camera_rig.get("zoom_scale")) if (camera_rig != null and camera_rig.get("zoom_scale") != null) else -1.0
-	_pre_open_cam_snap = camera_rig.call("capture_camera_state_snapshot") as Dictionary if (camera_rig != null and camera_rig.has_method("capture_camera_state_snapshot")) else {}
+	if not inherited_cam_snap.is_empty():
+		_pre_open_cam_snap = inherited_cam_snap
+		_pre_open_zoom = float(inherited_cam_snap.get("zoom_scale", -1.0))
+	else:
+		_pre_open_zoom = float(camera_rig.get("zoom_scale")) if (camera_rig != null and camera_rig.get("zoom_scale") != null) else -1.0
+		_pre_open_cam_snap = camera_rig.call("capture_camera_state_snapshot") as Dictionary if (camera_rig != null and camera_rig.has_method("capture_camera_state_snapshot")) else {}
 	group_photo_preset_active = false
 	if harbor_group_photo_available and harbor_on_stage and camera_rig != null and camera_rig.has_method("apply_harbor_group_photo_preset"):
 		camera_rig.call("apply_harbor_group_photo_preset", true)
@@ -543,16 +623,21 @@ func close_mode() -> void:
 		return
 	_capture_token += 1
 	var was_capturing := _is_capturing
-	var was_group_cam := group_photo_preset_active
+	var was_group_cam := group_photo_preset_active or _auto_capture_borrowed_cam
 	is_open = false
 	_polaroid_only_mode = false
 	visible = false
 	_is_capturing = false
+	_auto_capture_borrowed_cam = false
+	_auto_capture_saved_cam_snap.clear()
+	_auto_capture_saved_group_flag = false
+	_auto_capture_is_harbor = false
 	_polaroid_visible = false
 	_polaroid_tex = null
 	_flash_alpha = 0.0
 	_pose_flash_t = 0.0
 	_light_slot = 0
+	_filter_idx = 0
 	group_photo_preset_active = false
 	_hover_tag = ""
 	_pressed_tag = ""
@@ -670,7 +755,7 @@ func trigger_pose() -> void:
 func trigger_shutter() -> void:
 	if not is_open or _is_capturing:
 		return
-	call_deferred("_capture_polaroid_async", {})
+	call_deferred("_capture_polaroid_async", {"_expected_token": _capture_token})
 
 
 func trigger_auto_group_photo(opts: Dictionary = {}) -> void:
@@ -678,7 +763,9 @@ func trigger_auto_group_photo(opts: Dictionary = {}) -> void:
 	## borrowing the unified Group Photo camera preset ("合影机位") while CameraMode is closed!
 	if _is_capturing:
 		return
-	call_deferred("_capture_polaroid_async", opts.duplicate(true))
+	var packed := opts.duplicate(true)
+	packed["_expected_token"] = _capture_token
+	call_deferred("_capture_polaroid_async", packed)
 
 
 static func _sanitize_near_black_rgba8(img: Image) -> Image:
@@ -815,10 +902,15 @@ static func _build_headless_harbor_fallback_image(w: int = 440, h: int = 276) ->
 
 
 func _capture_polaroid_async(opts: Dictionary = {}) -> void:
+	if opts.has("_expected_token") and int(opts["_expected_token"]) != _capture_token:
+		return
 	var silent_auto := not is_open
 	if _is_capturing:
 		return
 	if silent_auto and not bool(opts.get("silent_auto", false)):
+		return
+	var is_harbor_auto := silent_auto or bool(opts.get("use_group_cam", false)) or String(opts.get("trigger_source", "")) in ["nye_midnight", "photo_cue"]
+	if is_harbor_auto and not _is_harbor_outdoors_safe():
 		return
 	var tree := get_tree()
 	if tree == null:
@@ -827,79 +919,92 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 	var tok := _capture_token
 	_is_capturing = true
 	ValleyPocketUiTheme.play_sfx("shutter", self)
-	# HUD visibility is owned exclusively by IsleUiRoot._sync_hud_modal_flags() (never clobbered from stale snapshots).
+	# HUD & IsleHarborOverlay visibility is owned exclusively by IsleUiRoot._sync_hud_modal_flags() (zero manual snapshot clobbering!).
 	capture_bubbles_suppressed.emit(true)
 	var saved_cam_snap: Dictionary = {}
+	var saved_group_flag := group_photo_preset_active
 	var borrowed_group_cam := false
-	var saved_hud_vis := true
-	var saved_overlay_vis := false
-	var hb_overlay: Control = null
-	if silent_auto:
-		if bool(opts.get("use_group_cam", true)) and camera_rig != null and camera_rig.has_method("apply_harbor_group_photo_preset"):
-			if camera_rig.has_method("capture_camera_state_snapshot"):
-				saved_cam_snap = camera_rig.call("capture_camera_state_snapshot") as Dictionary
-			camera_rig.call("apply_harbor_group_photo_preset", true)
-			borrowed_group_cam = true
-			if kernel_ref != null and kernel_ref.has_method("_wake_harbor_peers_for_active_camera"):
-				kernel_ref.call("_wake_harbor_peers_for_active_camera")
-		if hud_ref != null and is_instance_valid(hud_ref):
-			saved_hud_vis = hud_ref.visible
-			hud_ref.visible = false
-		if get_parent() != null:
-			hb_overlay = get_parent().get_node_or_null("IsleHarborOverlay") as Control
-			if hb_overlay != null:
-				saved_overlay_vis = hb_overlay.visible
-				hb_overlay.visible = false
-	elif bool(opts.get("use_group_cam", false)) and not group_photo_preset_active and harbor_group_photo_available and camera_rig != null and camera_rig.has_method("apply_harbor_group_photo_preset"):
+	var want_group_cam := bool(opts.get("use_group_cam", true)) if silent_auto else (bool(opts.get("use_group_cam", false)) and harbor_group_photo_available)
+	if want_group_cam and camera_rig != null and camera_rig.has_method("apply_harbor_group_photo_preset"):
+		if camera_rig.has_method("capture_camera_state_snapshot"):
+			saved_cam_snap = camera_rig.call("capture_camera_state_snapshot") as Dictionary
 		camera_rig.call("apply_harbor_group_photo_preset", true)
-		group_photo_preset_active = true
-		_sync_zoom_idx_from_rig()
+		borrowed_group_cam = true
+		if not silent_auto:
+			group_photo_preset_active = true
+			_sync_zoom_idx_from_rig()
 		if kernel_ref != null and kernel_ref.has_method("_wake_harbor_peers_for_active_camera"):
 			kernel_ref.call("_wake_harbor_peers_for_active_camera")
+	_auto_capture_saved_cam_snap = saved_cam_snap.duplicate(true)
+	_auto_capture_borrowed_cam = borrowed_group_cam
+	_auto_capture_saved_group_flag = saved_group_flag
+	_auto_capture_is_harbor = is_harbor_auto
 	visible = false
+	_request_sync_hud_modal_flags()
 
 	# Strict headless / forced-fail guard: NEVER fake photo capture or increment stats unless test explicitly opts in!
 	var cap_vp := _get_capture_viewport()
 	var is_headless := DisplayServer.get_name() == "headless"
 	if force_fail_for_test or (is_headless and not allow_headless_capture_for_test) or (not is_headless and (cap_vp == null or cap_vp.get_texture() == null)):
 		capture_bubbles_suppressed.emit(false)
-		if silent_auto:
-			if hud_ref != null and is_instance_valid(hud_ref):
-				hud_ref.visible = saved_hud_vis
-			if hb_overlay != null and is_instance_valid(hb_overlay):
-				hb_overlay.visible = saved_overlay_vis
-			if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
-				camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, false)
-		else:
-			visible = true
+		if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
+			if (not is_harbor_auto) or _is_harbor_outdoors_safe():
+				camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, true)
+				if not silent_auto:
+					group_photo_preset_active = saved_group_flag
+					_sync_zoom_idx_from_rig()
+		_auto_capture_borrowed_cam = false
+		_auto_capture_saved_cam_snap.clear()
+		_auto_capture_saved_group_flag = false
+		_auto_capture_is_harbor = false
 		_is_capturing = false
+		if not silent_auto and is_open:
+			visible = true
+		_request_sync_hud_modal_flags()
 		queue_redraw()
 		return
 
 	if not is_headless:
 		await tree.process_frame
-		if not is_instance_valid(self) or not is_inside_tree() or tok != _capture_token or (not silent_auto and not is_open):
+		if not is_instance_valid(self) or not is_inside_tree():
+			return
+		if tok != _capture_token:
+			# Preempted by cancel_pending_auto_capture / open_mode / close_mode: new owner holds state & camera!
+			return
+		if (not silent_auto and not is_open) or (is_harbor_auto and not _is_harbor_outdoors_safe()):
 			capture_bubbles_suppressed.emit(false)
-			if silent_auto:
-				if hud_ref != null and is_instance_valid(hud_ref):
-					hud_ref.visible = saved_hud_vis
-				if hb_overlay != null and is_instance_valid(hb_overlay):
-					hb_overlay.visible = saved_overlay_vis
-				if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
-					camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, false)
+			if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
+				if (not is_harbor_auto) or _is_harbor_outdoors_safe():
+					camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, true)
+					if not silent_auto and is_open:
+						group_photo_preset_active = saved_group_flag
+						_sync_zoom_idx_from_rig()
+			_auto_capture_borrowed_cam = false
+			_auto_capture_saved_cam_snap.clear()
+			_auto_capture_saved_group_flag = false
+			_auto_capture_is_harbor = false
 			_is_capturing = false
+			_request_sync_hud_modal_flags()
 			return
 		await RenderingServer.frame_post_draw
-		if not is_instance_valid(self) or not is_inside_tree() or tok != _capture_token or (not silent_auto and not is_open):
+		if not is_instance_valid(self) or not is_inside_tree():
+			return
+		if tok != _capture_token:
+			return
+		if (not silent_auto and not is_open) or (is_harbor_auto and not _is_harbor_outdoors_safe()):
 			capture_bubbles_suppressed.emit(false)
-			if silent_auto:
-				if hud_ref != null and is_instance_valid(hud_ref):
-					hud_ref.visible = saved_hud_vis
-				if hb_overlay != null and is_instance_valid(hb_overlay):
-					hb_overlay.visible = saved_overlay_vis
-				if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
-					camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, false)
+			if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
+				if (not is_harbor_auto) or _is_harbor_outdoors_safe():
+					camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, true)
+					if not silent_auto and is_open:
+						group_photo_preset_active = saved_group_flag
+						_sync_zoom_idx_from_rig()
+			_auto_capture_borrowed_cam = false
+			_auto_capture_saved_cam_snap.clear()
+			_auto_capture_saved_group_flag = false
+			_auto_capture_is_harbor = false
 			_is_capturing = false
+			_request_sync_hud_modal_flags()
 			return
 
 	var native_svp := _get_native_pixel_subviewport()
@@ -971,9 +1076,11 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 	if hm_str.is_empty():
 		hm_str = String(clock.call("get_time_hm_string")) if (clock != null and clock.has_method("get_time_hm_string")) else ("%02d:%02d" % [hr, mn])
 	var island_nm := "海港" if is_harbor_shot else (String(onboarding.island_name) if (onboarding != null and not String(onboarding.island_name).is_empty()) else "MaiValley")
+	# Silent auto captures ALWAYS use natural filter (idx = 0) so stale filter selection never tints NYE/sync group photos!
+	var eff_filter_idx := 0 if silent_auto else clampi(_filter_idx, 0, FILTER_PRESETS.size() - 1)
 	if img != null and not img.is_empty():
 		# Bake active film tone filter using 256-entry RGB LUTs (zero per-pixel float math, pure_black_px == 0!)
-		var f_tint: Color = FILTER_PRESETS[_filter_idx]["tint"] as Color
+		var f_tint: Color = FILTER_PRESETS[eff_filter_idx]["tint"] as Color
 		if f_tint.a > 0.01:
 			var tinted := img.duplicate() as Image
 			tinted.convert(Image.FORMAT_RGBA8)
@@ -1018,7 +1125,7 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 			photo_path = "%s/%s" % [pdir, fname]
 			if img.save_png(photo_path) == OK:
 				saved_ok = true
-				var active_filter_id := String(FILTER_PRESETS[_filter_idx]["id"])
+				var active_filter_id := String(FILTER_PRESETS[eff_filter_idx]["id"])
 				var lighting_idx := int(LIGHT_PRESETS[_light_slot]["idx"])
 				var sidecar_meta := {
 					"schema": "mai_valley_photo_v2",
@@ -1059,17 +1166,23 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 				if not toast_override.is_empty():
 					photo_info["toast_msg"] = toast_override
 
+	if tok != _capture_token:
+		return
 	capture_bubbles_suppressed.emit(false)
-	if silent_auto:
-		if hud_ref != null and is_instance_valid(hud_ref):
-			hud_ref.visible = saved_hud_vis
-		if hb_overlay != null and is_instance_valid(hb_overlay):
-			hb_overlay.visible = saved_overlay_vis
-		if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
-			camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, false)
-	else:
-		visible = true
+	if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
+		if (not is_harbor_auto) or _is_harbor_outdoors_safe():
+			camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, true)
+			if not silent_auto and is_open:
+				group_photo_preset_active = saved_group_flag
+				_sync_zoom_idx_from_rig()
+	_auto_capture_borrowed_cam = false
+	_auto_capture_saved_cam_snap.clear()
+	_auto_capture_saved_group_flag = false
+	_auto_capture_is_harbor = false
 	_is_capturing = false
+	if not silent_auto and is_open:
+		visible = true
+	_request_sync_hud_modal_flags()
 
 	if not saved_ok:
 		queue_redraw()
@@ -1127,25 +1240,26 @@ func _compute_layout() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_tier = M.ui_tier(vs)
-	_is_compact = (_tier == M.TIER_TINY)
+	_is_compact = (_tier == M.TIER_TINY or vs.x < 520.0)
+	var is_ultra_compact := (vs.x < 480.0)
 	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 860.0)
-	var pad := 6.0 if not is_large else 8.0
-	var gap := 4.0 if not is_large else 6.0
-	var kh := 28.0 if not is_large else 34.0
+	var pad := 4.0 if is_ultra_compact else (6.0 if not is_large else 8.0)
+	var gap := 3.0 if is_ultra_compact else (4.0 if not is_large else 6.0)
+	var kh := 26.0 if is_ultra_compact else (28.0 if not is_large else 34.0)
 	var bh := kh + pad * 2.0
 
-	var w_ang := 26.0 if not is_large else 34.0
-	var w_zm := 42.0 if _is_compact else (50.0 if not is_large else 64.0)
-	var w_lt := 58.0 if _is_compact else (62.0 if not is_large else 72.0)
-	var w_fl := 58.0 if _is_compact else (62.0 if not is_large else 72.0)
-	var w_pose := 60.0 if _is_compact else (80.0 if not is_large else 88.0)
-	var w_sh := 62.0 if _is_compact else (66.0 if not is_large else 92.0)
-	var w_alb := 58.0 if _is_compact else (62.0 if not is_large else 72.0)
-	var w_cl := 26.0 if not is_large else 34.0
+	var w_ang := 22.0 if is_ultra_compact else (26.0 if not is_large else 34.0)
+	var w_zm := 46.0 if is_ultra_compact else (42.0 if _is_compact else (50.0 if not is_large else 64.0))
+	var w_lt := 52.0 if is_ultra_compact else (58.0 if _is_compact else (62.0 if not is_large else 72.0))
+	var w_fl := 52.0 if is_ultra_compact else (58.0 if _is_compact else (62.0 if not is_large else 72.0))
+	var w_pose := 54.0 if is_ultra_compact else (60.0 if _is_compact else (80.0 if not is_large else 88.0))
+	var w_sh := 56.0 if is_ultra_compact else (62.0 if _is_compact else (66.0 if not is_large else 92.0))
+	var w_alb := 52.0 if is_ultra_compact else (58.0 if _is_compact else (62.0 if not is_large else 72.0))
+	var w_cl := 22.0 if is_ultra_compact else (26.0 if not is_large else 34.0)
 
 	var bw := pad * 2.0 + w_ang * 2.0 + w_zm + w_lt + w_fl + w_pose + w_sh + w_alb + w_cl + gap * 8.0
 	var bx := roundf((vs.x - bw) * 0.5)
-	var by := roundf(vs.y - bh - (10.0 if not is_large else 16.0))
+	var by := roundf(vs.y - bh - (8.0 if is_ultra_compact else (10.0 if not is_large else 16.0)))
 	_bar_rect = Rect2(bx, by, bw, bh)
 
 	var ky := by + pad
@@ -1163,13 +1277,13 @@ func _compute_layout() -> void:
 	# Harbor Group Photo top-right viewfinder pills ("合影机位" & optional "3-2-1 合影")
 	if harbor_group_photo_available and is_open:
 		var m_vf := 16.0 if _tier != M.TIER_DESKTOP else 24.0
-		var pill_h := 26.0 if not is_large else 28.0
+		var pill_h := 24.0 if is_ultra_compact else (26.0 if not is_large else 28.0)
 		var pill_y := roundf(m_vf + 10.0)
 		var rx_edge := roundf(vs.x - m_vf - 14.0)
-		var w_gc := 78.0 if not is_large else 88.0
+		var w_gc := 74.0 if is_ultra_compact else (78.0 if not is_large else 88.0)
 		_btn_group_cam_rect = Rect2(rx_edge - w_gc, pill_y, w_gc, pill_h)
 		if harbor_on_stage and not photo_cd_active:
-			var w_sc := 92.0 if not is_large else 104.0
+			var w_sc := 86.0 if is_ultra_compact else (92.0 if not is_large else 104.0)
 			_btn_sync_shutter_rect = Rect2(_btn_group_cam_rect.position.x - 6.0 - w_sc, pill_y, w_sc, pill_h)
 		else:
 			_btn_sync_shutter_rect = Rect2()

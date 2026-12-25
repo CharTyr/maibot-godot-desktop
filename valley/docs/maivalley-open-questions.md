@@ -24,12 +24,12 @@
 
 ## 3. 海港（公共多人场景）
 
-2026-12-25 · **已全量落地验收（Phase 1–5 完结）** · 公共多人场景**「海港」**五阶段（含 Phase 5 唯一可进屋「潮音咖啡馆」与 3 处户外建筑地标）服务端与客户端闭环均已实现并通过真实多 Godot 进程 × 本地 Cloudflare Wrangler 端到端及 Metal `Forward+` 实机视频核验，正式玩法已同步写入 [maivalley-gameplay.md](maivalley-gameplay.md#公共海港多人联机场景) 与 [acnh_phase_progress.md](acnh_phase_progress.md#世界操作与表现)。好友家园参观、持久留言板和实时串门仍按原计划留待后续版本。
+2026-12-25 · **已全量落地验收（Phase 1–6 完结）** · 公共多人场景**「海港」**六阶段（含 Phase 5 唯一可进屋「潮音咖啡馆」与 3 处户外地标，以及 Phase 6 `12-31` 海港跨年合影活动、弹性房间上限、港务钟楼、48 席合影台与照片认人）服务端与客户端闭环均已实现并通过真实多 Godot 进程 × 本地 Cloudflare Wrangler 端到端及 Metal `Forward+` 实机视频核验，正式玩法已同步写入 [maivalley-gameplay.md](maivalley-gameplay.md#公共海港多人联机场景) 与 [acnh_phase_progress.md](acnh_phase_progress.md#世界操作与表现)。好友家园参观、持久留言板和实时串门仍按原计划留待后续版本。
 
 - **已落地核心模块**：
-  - 服务端：`valley/harbor-worker/`（`LobbyDO`、`RoomDO`、`blobs.ts`、`crypto.ts`、`harbor_map_bounds.ts` 15 块禁摆区与 `zone: "cafe"` 隔离、`protocol.ts`）。
-  - 客户端：`IsleHarborGen`（固定海湾+松瀑溪潭地图、4 处地标/咖啡馆与 15 块禁摆规则）、`IsleHarborIdentity`（v8 `nook_miles` 惰性 RSA-2048 身份与黑名单）、`IsleHarborExcursion`（独行出航、`write_fence`、延迟跨日与 `UTC+8` 统一天时）、`IsleHarborNetClient`（HTTP/WS + `/blob/:hash` + 50s 保区重连 + 单人漫步降级）、`IsleHarborPeers`（23 人分帧水合、屏外/跨区休眠、P0 安全 `indoor_peers_root`、`IsleWorldBubbleOverlay` 室内外统一气泡、并排钓鱼、3D 咖啡杯与共坐）、`IsleHarborSharedItems`（崩溃安全 `harbor_escrow`、户外限摆 2 件共享家具、室内严格禁摆禁丢与原子 `0 G` 署名赠礼）、`IsleHarborOverlay`（非模态顶栏胶囊与底部听觉聊天条，保持 `MODAL_DEFS = 34`）、`IslePassportModal`（海岛/湖区双皮面公开名片与一键屏蔽）及 `IsleHarborWakeThrottler`（MaiBot 式防抖抽签节流与 `speech_gen` 玩家抢占）。
-- **验收入口**：`isle_harbor_phase1_check.gd`、`isle_harbor_wave2a_social_econ_check.gd`、`isle_harbor_wave2b_multiplayer_check.gd`、`isle_harbor_phase5_buildings_check.gd`、`valley/harbor-worker`（`npm run typecheck && npm test`）、`python3 valley/tools/verify_harbor_multiplayer_e2e.py` 与 `python3 valley/tools/record_harbor_multiplayer_qa.py`。
+  - 服务端：`valley/harbor-worker/`（`LobbyDO`、`RoomDO`、`blobs.ts`、`crypto.ts`、`harbor_map_bounds.ts` **16 块禁摆区**与 `zone: "cafe"` 隔离、`wrangler.jsonc` `HARBOR_HARD_CAP` / `HARBOR_AUTO_SOFT_CAP="auto"` 弹性容量、`photo_cue` → `photo_countdown` 户外同步快门、`protocol.ts`）。
+  - 客户端：`IsleHarborGen`（固定海湾+松瀑溪潭地图、5 处建筑地标/咖啡馆/港务钟楼、分翼 3 级 48 席合影台与 16 块禁摆规则）、`IsleHarborIdentity`（v8 `nook_miles` 惰性 RSA-2048 身份与黑名单）、`IsleHarborExcursion`（独行出航、`write_fence`、延迟跨日、`UTC+8` 统一天时与跨年零点确定性烟花）、`IsleHarborNetClient`（HTTP/WS + `1 MB` 入站缓冲 + `/blob/:hash` + 50s 保区重连 + 单人漫步降级）、`IsleHarborPeers`（动态容量 `max_remote_peers = cap - 1` 分帧水合、屏外/跨区休眠、P0 安全 `indoor_peers_root`、`IsleWorldBubbleOverlay` 室内外统一气泡、并排钓鱼、3D 咖啡杯、合影台直立朝南站姿与共坐）、`IsleHarborSharedItems`（崩溃安全 `harbor_escrow`、户外限摆 2 件共享家具、室内严格禁摆禁丢与原子 `0 G` 署名赠礼）、`IsleCameraMode` / `IsleCameraRig`（统一「合影机位」、零点自动静默合影与原色滤镜隔离、防伪短指纹远端玩家识别与事实手帐）、`IsleHarborOverlay`（非模态顶栏胶囊与底部听觉聊天条，保持 `MODAL_DEFS = 34`）、`IslePassportModal`（海岛/湖区双皮面公开名片与一键屏蔽）及 `IsleHarborWakeThrottler`（MaiBot 式防抖抽签节流与 `speech_gen` 玩家抢占）。
+- **验收入口**：`isle_harbor_phase1_check.gd`、`isle_harbor_wave2a_social_econ_check.gd`、`isle_harbor_wave2b_multiplayer_check.gd`、`isle_harbor_phase5_buildings_check.gd`、`isle_harbor_phase6_nye_photo_check.gd`、`valley/harbor-worker`（`npm run typecheck && npm test`）、`python3 valley/tools/verify_harbor_multiplayer_e2e.py`、`python3 valley/tools/record_harbor_multiplayer_qa.py` 与 `python3 valley/tools/record_harbor_phase6_nye_qa.py`。
 
 ### 已确认玩法规则（均已实装）
 
@@ -84,19 +84,18 @@
 5. **远端玩家同步启用 `voxel_occlusion.gdshader` 遮挡轮廓**：`IsleHarborPeers` 仅对处于 `"outdoors"` 且在镜头视锥内唤醒的远端旅人调用 `act.set_occlusion_hint(true)`（走过不同海拔与建筑后实时同步 `actor_floor_y`），屏外休眠或处于室内时立即 `set_occlusion_hint(false)` 归零叠加绘制开销，并补充 `forward_plus` 与 `gl_compatibility` 双端多旅人实测 FPS 基准。
 6. **「潮音咖啡馆」室内扩容至 `26.0m × 20.0m`、`28` 座与单屏全景**：前后端坐标范围 1:1 同步至 `x ∈ [-14.5, +14.5], z ∈ [-11.5, +11.5]`、`DEFAULT_CAFE_SPAWN = (0.0, 8.6)`（保持 `7.2m` 室内听觉半径）；室内通过 `shop_framing` 在 `1320×828` 下默认 `pixel_scale = 2` 一屏完整呈现四面墙、10 扇三面交互窗帘与四大区域——北中胡桃木虹吸吧台 `6` 座（店员「焙豆」在吧台后）、中央长条公共木桌 `8` 座、西侧窗边小桌与窗边卡座 `8` 座、东侧石砌壁炉沙发角与东南窗边卡座 `6` 座，合计 **`28` 个全部可达固定座位**（`observe.isle.harbor.cafe_seats.size() == 28`）。
 
-### 跨年合影活动（Phase 6 · 12-31 海港跨年）
+### 跨年合影活动（Phase 6 · 12-31 海港跨年 · 已落地验收，Phase 1–6 完结）
 
-2026-12-25 · 开发组计划 12-31 在海港跨年并合影。排在 Phase 5 合流验收之后实现，**建议 12-29 冻结功能、12-30 实机彩排一次零点流程**。当前在线者基本是开发组成员，不额外加活动房、版本门槛或付费档防护。
+2026-12-25 · **已全量落地验收（Phase 1–6 完结）**（`isle_harbor_phase6_nye_photo_check.gd` + `valley/harbor-worker` `41/41` 单测 + 多 Godot × 实机 Cloudflare Wrangler `HARBOR_HARD_CAP=30` 跨年彩排 E2E + `1320×828` Metal `Forward+` 跨年零点实机录屏核验全绿）。不额外加活动房、版本门槛或付费档防护，按以下已实装规格运行：
 
-- **人数上限可配置**：
-  - 服务端：`HARBOR_HARD_CAP` / `HARBOR_AUTO_SOFT_CAP` 由常量改为 `wrangler.jsonc` 的 `vars`（沿用 `MAX_CONNS_PER_IP` 的 `parseEnvInt` 写法，默认仍为 `24` / `18`，合法范围建议 `2..99`），`RoomDO` 与 `LobbyDO` 全部读取运行时值（含 `allSockets.length >= cap + 8` 等派生守卫与拒绝消息文案），Cloudflare 面板改变量即可生效。
-  - 客户端：`IsleHarborPeers.MAX_REMOTE_PEERS = 23` 不再写死，改为跟随 `/match` 返回的 `cap`（`cap - 1`，并设本地安全上限）；否则服务端调高后客户端会静默丢弃超出的同伴，导致各人合影人数不一致。
-- **跨年倒计时与烟花进海港**：复用单机 `IsleSeasonalEvents` 的 `nye_countdown`（12-31 05:00 至 1-1 00:59，倒计时牌、零点 `celebration` 与天空烟花），解除海港地图对节日层的隐藏（`isle_world_props.gd` 中 `_events_root.visible` 对 `is_harbor_map` 的排除），计时使用海港 `UTC+8` 校准时钟而非主岛时钟。倒计时牌挂在港务钟楼钟面下方。烟花由各客户端按共享时钟与固定种子本地生成，零网络流量。**烟花须在咖啡馆与钟楼上方约 `8～11 m` 高处绽放**：镜头为朝北斜俯视（`-28.5°`，仅 `±18°` 偏转），合影机位在 `1320×828` 下纵向只覆盖约 `17 m`（画面高度 ≈ 纵深 × `0.477` + 高度 × `0.879`），站位身后的咖啡馆已占约 `13 m`，溪流以北与北山上空的烟花都会出画，南侧海面上空则在镜头背后。
-- **港务钟楼**：紧贴咖啡馆东侧（约 `cx 59..60, cz 49..50`，`2×2` 格，位于既有 `harbor_cafe_plaza` 禁摆矩形内，不挡路、无需新增禁摆区），高约 `10 m`，略高于咖啡馆屋脊（约 `7.4 m`），使钟面落在合影画面上部。平时指针显示海港 `UTC+8` 时间；跨年窗口钟面下挂倒计时牌，零点敲钟（复用 `valley_toybox_sfx`）并同时触发烟花与自动合影。不可进入，仅作地标，需同步碰撞与寻路阻挡。原先设想放在溪流北侧（`cz≈38`）会出合影画面，已弃用。
-- **合影台**：中心广场北半边（背靠咖啡馆与钟楼，正面朝南向镜头）设 `3` 级阶梯合影台，中间留出通往咖啡馆门口 `(56, 54)` 的过道，左右两翼每排各 `8` 个站位（三排共 `48` 位，人数更多时可站台前空地）。每个站位即一个可同步的 `seat_uid`。站上合影台后打开相机自动切到统一的「合影机位」预设，保证所有客户端拍出同一构图。
-- **零点自动合影**：00:00:00（海港 `UTC+8`）合影台上所有角色自动触发「看镜头」姿势，各客户端同时自动按快门并存入相册；快门帧打开 `IsleWorldBubbleOverlay.suppressed_for_capture` 隐藏发言气泡。此步仅依赖共享时钟，**无需改协议**。
-- **随时同步快门（可选）**：站在合影台上的人可发起「3-2-1 合影」，`RoomDO` 新增一条限频广播（携带服务端目标时间戳），同房客户端到点同时摆姿势并按快门。
-- **照片认得出远端玩家**：`IsleCameraMode.detect_framed_subjects` 目前只识别 `clover` / `starter_uchi`，需扩展识别画面内的远端同伴（记录名字与公钥短指纹），照片与事实手帐记为「跨年夜在海港与 N 人合影」，Agent 回看时能认出是谁。
+- **人数上限可配置（服务端 + 客户端 1:1 联动）**：
+  - 服务端：`wrangler.jsonc` `vars` 实装 `HARBOR_HARD_CAP = "24"` 与 `HARBOR_AUTO_SOFT_CAP = "auto"`（`parseEnvInt` 合法范围 `2..99`；`"auto"` 自动按 `Math.ceil(cap * 0.75)` 推导分流线，如 `24→18`、`30→23`、`50→38`），`RoomDO`、`LobbyDO` 与过载守卫（`cap + 8`）全部读取运行时值，Cloudflare 面板改变量即刻生效。
+  - 客户端：`IsleHarborPeers` 保留 `MAX_REMOTE_PEERS = 23` 默认常量并新增运行时 `max_remote_peers = clampi(cap - 1, 1, 98)`，随 `/match` 与 `welcome` 实时同步，同时 `IsleHarborNetClient.WS_BUFFER_BYTES` 扩容至 `1048576`（`1 MB`）确保 `60..99` 人极限 `welcome` 帧不爆缓冲；`IsleHarborOverlay` 同步展示实时 `room_cap`。
+- **港务钟楼（`harbor_clock_tower`，`cx=59..60, cz=49..50`）**：紧贴潮音咖啡馆东侧 `2×2` 格（位于既有 `harbor_cafe_plaza` 禁摆矩形内、原东侧灌木顺移至 `(61, 51)`，同步 3D 碰撞与寻路阻挡），塔高约 `9.8 m`，略高于咖啡馆 `7.4 m` 屋脊使钟面稳落合影画面上部；日常指针实时指示海港 `UTC+8` 时间，12-31 跨年窗（`12-31 05:00` 至 `01-01 00:59`）钟面下方亮起挂式 LED 倒计时牌（严格隐藏并释放主岛广场 `_events_root` / `_m8_festival_root` 独立倒计时架防止泄漏进海港），零点亮起新年年份、敲响黄铜钟（复用 `valley_toybox_sfx`）并触发全员欢庆与自动合影。
+- **咖啡馆与钟楼上空 `7.6–9.0m` 确定性烟花**：由各客户端按海港 `UTC+8` 校准时钟与固定种子 `20261225` 本地零流量生成（`IsleHarborExcursion.build_harbor_nye_firework_bursts`），零点首波立现 4 朵礼花并衔接持续波次；单朵花冠 `quad_size = 4.8–5.2 m`、绽放高度 `7.6–9.0 m`（居中于咖啡馆屋脊上方与钟楼两侧夜空），在 `1320×828`（`scale=3`）与 `800×500`（`scale=1`）统一合影机位下完整火花外包络 100% 不切顶、不出边。
+- **16 块禁摆区与分翼 3 级 48 席「合影台」**：中心广场北半边（背靠咖啡馆与钟楼、正面朝南向镜头）建成分翼 3 级阶梯合影台（`harbor_photo_stage_w/e`，高程 `+0.14 / +0.34 / +0.54 m`），中央留出 `cx=55..57` 咖啡馆大道零阻挡，左右两翼各 3 排×8 席共 `48` 个直立朝南同步站位（`stage:w/e:0..2:0..7`，不曲膝入座；重连恢复站位后下台强制落回台前 `cz=58` 杜绝瞬移；远端离台立即落回地面高度）。双端 1:1 同步第 `16` 块禁摆区 `harbor_photo_stage`（`50..62 × 55..58`，全图 `10,752/10,752` 格 0 偏差）。
+- **统一「合影机位」、零点自动合影与「3-2-1 合影」**：站上合影台后打开相机自动切入 `IsleCameraRig.apply_harbor_group_photo_preset`（`1320×828` 下 `scale=3` 覆盖 `27.5×17.25m`、`800×500` 自动降 `scale=1` 保障横 `>=26.5m` 且纵 `>=17.2m`），同时支持已开相机状态下拍完完整还原用户视角/机位标志与静默自动抓拍强制原色滤镜（`idx=0`）、切场景/进屋并发安全取消。零点 `00:00:00 UTC+8` 自动触发全员朝镜头双手挥手（`fourth_wall_wave`）+ 抑制气泡 + 静默保存跨年合影；站在合影台上亦可随时发起「3-2-1 合影」（客户端与服务端 `8.0s` 冷却对齐，`RoomDO` 广播 `photo_countdown` 严格隔离咖啡馆室内，离线单人漫步亦支持本地倒数回退）。
+- **远端玩家防伪短指纹照片识别与事实手帐**：`IsleCameraMode.detect_framed_subjects` 扩展识别同区未拉黑的画面内远端同伴（过滤 `IsleHarborPeers._is_blocked`），在 `mai_valley_photo_v2` `.json` sidecar 写入 `remote_peers`（含 `fp_id`、`fp_short`、`name`、`home`）与 `caption == "跨年夜在海港与 N 人合影"`，同步暴露给 `observe` 与 `IsleMaiBotContext`，返航时写入 `IsleDailyLife` 客观事实手帐以便 Agent 回看认人。
 
 ## 可以沿用或留到具体玩法时处理
 

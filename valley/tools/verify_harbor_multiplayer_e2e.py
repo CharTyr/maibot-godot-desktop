@@ -155,13 +155,14 @@ def _isolated_godot_env(root_dir: Path) -> Dict[str, str]:
 class TempWranglerServer:
     """Runs `wrangler dev --local` in an isolated temp copy so git worktree stays spotless."""
 
-    def __init__(self) -> None:
+    def __init__(self, extra_vars: Optional[List[str]] = None) -> None:
         self.tmp_root = Path(tempfile.mkdtemp(prefix="maivalley_harbor_wrangler_"))
         self.worker_dir = self.tmp_root / "worker"
         self.persist_dir = self.tmp_root / "persist"
         self.persist_dir.mkdir(parents=True, exist_ok=True)
         self.port = _find_free_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
+        self.extra_vars = list(extra_vars or [])
         self.proc: Optional[subprocess.Popen[str]] = None
         self.logs: List[str] = []
         self._log_thread: Optional[threading.Thread] = None
@@ -214,6 +215,8 @@ class TempWranglerServer:
             "ALLOW_LOCAL_MULTI_CLIENT:1",
             "--show-interactive-dev-session=false",
         ]
+        for v_item in self.extra_vars:
+            cmd.extend(["--var", str(v_item)])
         self.proc = subprocess.Popen(
             cmd,
             cwd=str(self.worker_dir),
@@ -513,7 +516,7 @@ def main() -> int:
     counters = {"pass": 0, "fail": 0}
     godot_bin = _find_godot_bin()
     _ensure_godot_class_cache(godot_bin)
-    wrangler = TempWranglerServer()
+    wrangler = TempWranglerServer(extra_vars=["HARBOR_HARD_CAP:30", "HARBOR_AUTO_SOFT_CAP:auto"])
     clients: List[GodotHarborClient] = []
     client_c_reboot: Optional[GodotHarborClient] = None
 
@@ -639,6 +642,28 @@ def main() -> int:
             "1.3 All 3 clients matched into shared public channel pub-1",
             counters,
             (dep_a.get("room_id"), dep_b.get("room_id"), dep_c.get("room_id")),
+        )
+        # Phase 6: Non-24 custom room capacity end-to-end sync (HARBOR_HARD_CAP=30, HARBOR_AUTO_SOFT_CAP=auto -> 23, max_remote_peers=29!)
+        match_req = urllib.request.Request(
+            f"{wrangler.base_url}/match",
+            data=json.dumps({"mode": "auto", "fp_id": fp_a}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(match_req, timeout=5.0) as m_resp:
+            match_json = json.loads(m_resp.read().decode("utf-8"))
+        _check(
+            int(match_json.get("cap", 0)) == 30
+            and int(match_json.get("soft_cap", 0)) == 23
+            and all(
+                int(d.get("room_cap", 0)) == 30
+                and int(d.get("room_soft_cap", 0)) == 23
+                and int(d.get("max_remote_peers", 0)) == 29
+                for d in (dep_a, dep_b, dep_c)
+            ),
+            "1.3b Non-24 dynamic room capacity synced end-to-end (/match & welcome cap=30, soft_cap=23, max_remote_peers=29)",
+            counters,
+            (match_json, [(d.get("room_cap"), d.get("room_soft_cap"), d.get("max_remote_peers")) for d in (dep_a, dep_b, dep_c)]),
         )
         _check(
             abs(int(dep_a.get("server_time_offset_sec", 999))) <= 10 and abs(int(dep_b.get("server_time_offset_sec", 999))) <= 10,
@@ -930,10 +955,10 @@ def main() -> int:
         ts_mask = _compute_worker_no_place_mask(wrangler.worker_dir, wrangler.tmp_root)
         parity_matches = sum(1 for a_ch, b_ch in zip(godot_mask, ts_mask) if a_ch == b_ch) if len(godot_mask) == 10752 and len(ts_mask) == 10752 else -1
         _check(
-            all(bool(has_b.get(k)) for k in ("harbor_cafe", "harbor_port_arch", "harbor_hill_pavilion", "harbor_grand_lighthouse"))
-            and int(lm_info.get("no_place_rect_count", 0)) == 15
+            all(bool(has_b.get(k)) for k in ("harbor_cafe", "harbor_clock_tower", "harbor_port_arch", "harbor_hill_pavilion", "harbor_grand_lighthouse"))
+            and int(lm_info.get("no_place_rect_count", 0)) == 16
             and parity_matches == 10752,
-            f"4B.1 All 4 Phase 5 landmarks placed & Godot↔TS no-place parity == {parity_matches}/10,752",
+            f"4B.1 All 5 Harbor landmarks placed, 16 NO_PLACE_RECTS & Godot↔TS no-place parity == {parity_matches}/10,752",
             counters,
             (has_b, lm_info.get("no_place_rect_count"), parity_matches),
         )
@@ -1121,10 +1146,144 @@ def main() -> int:
             counters,
             (ex_a, occ_a2.get("occupancy_state"), occ_a0.get("occupancy_state")),
         )
-        # Re-position A, B, C outdoors near North Plaza for Section 5 shared furniture & atomic gift checks
-        client_a.call("move_to_cell", cx=51, cz=56)
-        client_b.call("move_to_cell", cx=53, cz=56)
-        client_c.call("move_to_cell", cx=53, cz=57)
+        # =====================================================================
+        # 4C. Phase 6: 16th No-Place Zone (harbor_photo_stage), Split-Wing 48-Slot
+        #     Photo Stage Co-Standing, Synced "3-2-1" Shutter + Cafe Isolation,
+        #     & Live 12-31 Midnight NYE Fireworks / Photo Recognition Rehearsal!
+        # =====================================================================
+        print("-- 4C. Phase 6: Photo Stage No-Place Guard, 3-2-1 Sync Shutter (Cafe Isolated) & Live NYE Midnight Rehearsal --")
+        # 4C.1 Dual-side rejection of furn_place & item_drop inside 16th no-place zone harbor_photo_stage (50..62 x 55..58)
+        client_a.call("move_to_cell", cx=52, cz=59)
+        bad_stage_furn_cli = client_a.call("place_furniture", item_id="furn_camp_stool", gx=52, gz=56, rot=0)
+        bad_stage_drop_cli = client_a.call("drop_gift", item_id="fruit_apple", gx=60, gz=57)
+        bad_stage_furn_ws = client_a.call("raw_ws_test", kind="furn_place", item_id="furn_camp_stool", gx=52, gz=56)
+        bad_stage_drop_ws = client_a.call("raw_ws_test", kind="item_drop", gx=60, gz=57)
+        _check(
+            not bool(bad_stage_furn_cli.get("ok"))
+            and not bool(bad_stage_drop_cli.get("ok"))
+            and any(e.get("code") == "no_place_zone" and e.get("zone") == "harbor_photo_stage" for e in (bad_stage_furn_ws.get("errors") or []))
+            and any(e.get("code") == "no_place_zone" and e.get("zone") == "harbor_photo_stage" for e in (bad_stage_drop_ws.get("errors") or [])),
+            "4C.1 16th no-place zone harbor_photo_stage (50..62 x 55..58) rejected furn_place & item_drop on both client and live Worker",
+            counters,
+            (bad_stage_furn_cli, bad_stage_drop_cli, bad_stage_furn_ws.get("errors"), bad_stage_drop_ws.get("errors")),
+        )
+
+        # 4C.2 Client A ("stage:w:0:2", +0.14m) & Client B ("stage:e:1:5", +0.34m) stand on photo stage while Client C enters Cafe!
+        st_a_ent = client_a.call("enter_photo_stage", seat_uid="stage:w:0:2")
+        st_b_ent = client_b.call("enter_photo_stage", seat_uid="stage:e:1:5")
+        c_in_cf = client_c.call("enter_cafe")
+        b_on_a = client_a.call("inspect_peer_stage_pose", fp_id=fp_b, seat_uid="stage:e:1:5", timeout_s=6.0)
+        a_on_b = client_b.call("inspect_peer_stage_pose", fp_id=fp_a, seat_uid="stage:w:0:2", timeout_s=6.0)
+        b_pos = b_on_a.get("actor_pos") or [0.0, -1.0, 0.0]
+        a_pos = a_on_b.get("actor_pos") or [0.0, -1.0, 0.0]
+        _check(
+            bool(st_a_ent.get("ok")) and not bool(st_a_ent.get("is_seated"))
+            and bool(st_b_ent.get("ok")) and not bool(st_b_ent.get("is_seated"))
+            and bool(c_in_cf.get("ok"))
+            and bool(b_on_a.get("ok")) and not bool(b_on_a.get("actor_seated")) and abs(float(b_pos[1]) - 0.34) < 0.03 and float((b_on_a.get("facing_xz") or [0, 0])[1]) > 0.9
+            and bool(a_on_b.get("ok")) and not bool(a_on_b.get("actor_seated")) and abs(float(a_pos[1]) - 0.14) < 0.03 and float((a_on_b.get("facing_xz") or [0, 0])[1]) > 0.9,
+            "4C.2 Client A (stage:w:0:2, +0.14m) & Client B (stage:e:1:5, +0.34m) see each other standing upright South-facing while C is indoors in Cafe",
+            counters,
+            (st_a_ent, st_b_ent, b_on_a, a_on_b),
+        )
+
+        # 4C.3 Client A triggers "3-2-1 合影" photo_cue -> real RoomDO broadcasts photo_countdown -> outdoor A & B capture; indoor C isolated!
+        cap_a0 = client_a.call("enable_headless_photo_capture")
+        cap_b0 = client_b.call("enable_headless_photo_capture")
+        cap_c0 = client_c.call("enable_headless_photo_capture")
+        cue_res = client_a.call("request_photo_cue")
+        w_cue_a: Dict[str, Any] = {}
+        w_cue_b: Dict[str, Any] = {}
+
+        def _wait_cue_a() -> None:
+            w_cue_a.update(client_a.call("wait_photo_capture", after_index=int(cap_a0.get("polaroids_count", 0)), trigger_source="photo_cue", timeout_s=10.0))
+
+        def _wait_cue_b() -> None:
+            w_cue_b.update(client_b.call("wait_photo_capture", after_index=int(cap_b0.get("polaroids_count", 0)), trigger_source="photo_cue", timeout_s=10.0))
+
+        t_ca = threading.Thread(target=_wait_cue_a)
+        t_cb = threading.Thread(target=_wait_cue_b)
+        t_ca.start()
+        t_cb.start()
+        t_ca.join()
+        t_cb.join()
+        time.sleep(0.35)
+        st_c_after_cue = client_c.call("state")
+        _check(
+            bool(cue_res.get("ok")) and cue_res.get("mode") == "online"
+            and bool(w_cue_a.get("ok")) and int(w_cue_a.get("pure_black_px", -1)) == 0
+            and bool(w_cue_b.get("ok")) and int(w_cue_b.get("pure_black_px", -1)) == 0
+            and int(w_cue_a.get("photo_countdown_count", 0)) > int(cap_a0.get("photo_countdown_count", 0))
+            and int(w_cue_b.get("photo_countdown_count", 0)) > int(cap_b0.get("photo_countdown_count", 0))
+            and int(st_c_after_cue.get("photo_countdown_count", -1)) == int(cap_c0.get("photo_countdown_count", 0))
+            and int(st_c_after_cue.get("polaroids_count", -1)) == int(cap_c0.get("polaroids_count", 0)),
+            "4C.3 Live Worker photo_cue broadcast synced 3-2-1 auto-capture to outdoor A & B (pure_black_px==0) with 0 leakage to indoor Cafe C",
+            counters,
+            (cue_res, w_cue_a.get("ok"), w_cue_a.get("pure_black_px"), w_cue_b.get("ok"), w_cue_b.get("pure_black_px"), st_c_after_cue.get("photo_countdown_count"), st_c_after_cue.get("polaroids_count")),
+        )
+
+        # 4C.4 Live 12-31 Midnight NYE Rehearsal (2026-12-31 23:59:57 -> 2027-01-01 00:00:00 UTC+8) across A & B!
+        clk_a0 = client_a.call("set_harbor_debug_clock", year=2026, month=12, day=31, hour=23, minute=59, second=57, auto_advance=True)
+        clk_b0 = client_b.call("set_harbor_debug_clock", year=2026, month=12, day=31, hour=23, minute=59, second=57, auto_advance=True)
+        ct_pre_a = clk_a0.get("clock_tower_state") or {}
+        _check(
+            bool(ct_pre_a.get("board_visible")) and str(ct_pre_a.get("board_text", "")).startswith("00:00:0"),
+            f"4C.4a Pre-midnight Harbor Clock Tower LED visible & counting down ({ct_pre_a.get('board_text')})",
+            counters,
+            ct_pre_a,
+        )
+
+        w_nye_a: Dict[str, Any] = {}
+        w_nye_b: Dict[str, Any] = {}
+
+        def _wait_nye_a() -> None:
+            w_nye_a.update(client_a.call("wait_photo_capture", after_index=int(clk_a0.get("polaroids_count", 0)), trigger_source="nye_midnight", timeout_s=12.0))
+
+        def _wait_nye_b() -> None:
+            w_nye_b.update(client_b.call("wait_photo_capture", after_index=int(clk_b0.get("polaroids_count", 0)), trigger_source="nye_midnight", timeout_s=12.0))
+
+        t_na = threading.Thread(target=_wait_nye_a)
+        t_nb = threading.Thread(target=_wait_nye_b)
+        t_na.start()
+        t_nb.start()
+        t_na.join()
+        t_nb.join()
+
+        ct_post_a = w_nye_a.get("clock_tower_state") or {}
+        sc_nye_a = w_nye_a.get("sidecar") or {}
+        rp_nye_a = sc_nye_a.get("remote_peers") or []
+        fp_b_short = fp_b[3:11] if fp_b.startswith("hb_") else fp_b[:8]
+        has_b_in_sc = any(
+            str(r.get("fp_id", "")).lower() == fp_b.lower()
+            and str(r.get("fp_short", "")).lower() == fp_b_short.lower()
+            and str(r.get("name", "")) == "阿树"
+            for r in rp_nye_a
+        )
+        _check(
+            bool(w_nye_a.get("ok")) and int(w_nye_a.get("pure_black_px", -1)) == 0
+            and bool(w_nye_b.get("ok")) and int(w_nye_b.get("pure_black_px", -1)) == 0
+            and str(ct_post_a.get("board_text", "")) == "2027"
+            and int(ct_post_a.get("live_firework_node_count", 0)) >= 4
+            and sc_nye_a.get("schema") == "mai_valley_photo_v2"
+            and sc_nye_a.get("event_tag") == "nye_harbor_group_photo"
+            and sc_nye_a.get("caption") == "跨年夜在海港与 1 人合影"
+            and has_b_in_sc,
+            "4C.4b Live midnight crossing spawned fireworks (>=4), LED '2027', saved pure_black==0 PNGs & Client A mai_valley_photo_v2 sidecar recognized Client B (阿树)",
+            counters,
+            (ct_post_a, w_nye_a.get("pure_black_px"), w_nye_b.get("pure_black_px"), sc_nye_a),
+        )
+
+        # Clean up stage, debug clocks & cafe before Section 5 shared-item & return tests
+        client_a.call("leave_photo_stage")
+        client_b.call("leave_photo_stage")
+        client_a.call("clear_harbor_debug_clock")
+        client_b.call("clear_harbor_debug_clock")
+        client_c.call("exit_cafe")
+
+        # Re-position A, B, C outdoors near South-West Plaza (valid placeable tiles at cz=64) for Section 5 shared furniture & atomic gift checks
+        client_a.call("move_to_cell", cx=52, cz=62)
+        client_b.call("move_to_cell", cx=53, cz=62)
+        client_c.call("move_to_cell", cx=54, cz=64)
 
         # =====================================================================
         # 5. Side-by-Side Fishing + Shared Furniture Co-Sit + Concurrent Atomic
@@ -1153,9 +1312,9 @@ def main() -> int:
             (bad_pier, bad_sea),
         )
 
-        p1 = client_a.call("place_furniture", item_id="furn_camp_stool", gx=52, gz=58, rot=0)
-        p2 = client_a.call("place_furniture", item_id="furn_wooden_chair", gx=53, gz=58, rot=0)
-        p3 = client_a.call("place_furniture", item_id="furn_bookshelf", gx=59, gz=58, rot=0)
+        p1 = client_a.call("place_furniture", item_id="furn_camp_stool", gx=52, gz=64, rot=0)
+        p2 = client_a.call("place_furniture", item_id="furn_wooden_chair", gx=53, gz=64, rot=0)
+        p3 = client_a.call("place_furniture", item_id="furn_bookshelf", gx=59, gz=64, rot=0)
         f1_uid = str(p1.get("uid", ""))
         f2_uid = str(p2.get("uid", ""))
         _check(
@@ -1168,8 +1327,8 @@ def main() -> int:
 
         wf_b1 = client_b.call("wait_furn", uid=f1_uid, present=True, timeout_s=6.0)
         wf_b2 = client_b.call("wait_furn", uid=f2_uid, present=True, timeout_s=6.0)
-        acts_owner = client_a.call("inspect_furn_actions", gx=52, gz=58)
-        acts_guest = client_b.call("inspect_furn_actions", gx=52, gz=58)
+        acts_owner = client_a.call("inspect_furn_actions", gx=52, gz=64)
+        acts_guest = client_b.call("inspect_furn_actions", gx=52, gz=64)
         _check(
             bool(wf_b1.get("ok")) and bool(wf_b2.get("ok"))
             and "harbor_stow_furn" in acts_owner.get("kinds", [])
@@ -1204,10 +1363,10 @@ def main() -> int:
         )
 
         # 5c. Concurrent atomic ground gift claim race (Client B vs Client C <= 5.0 tiles)
-        client_c.call("move_to_cell", cx=53, cz=57)  # Walk/position within 5.0 tiles of (52, 58)!
-        client_b.call("move_to_cell", cx=51, cz=58)
+        client_c.call("move_to_cell", cx=54, cz=64)  # Walk/position within 5.0 tiles of (52, 64)!
+        client_b.call("move_to_cell", cx=53, cz=62)
         apples_a_before = _pocket_count(client_a.call("state").get("pockets", []), "fruit_apple")
-        drop_a = client_a.call("drop_gift", item_id="fruit_apple", gx=52, gz=58)
+        drop_a = client_a.call("drop_gift", item_id="fruit_apple", gx=52, gz=64)
         drop_uid = str(drop_a.get("drop_uid", ""))
         wd_b = client_b.call("wait_drop", drop_uid=drop_uid, timeout_s=6.0)
         wd_c = client_c.call("wait_drop", drop_uid=drop_uid, timeout_s=6.0)
@@ -1313,8 +1472,9 @@ def main() -> int:
         _check(
             len(daily_harbor_entries) >= 1
             and int(lsum_det.get("fish_count", 0)) >= 1
-            and len(lsum_det.get("acquaintances", [])) >= 1,
-            "5.13 Client A IsleDailyLife recorded single objective Harbor entry with acquaintances & fish catches",
+            and len(lsum_det.get("acquaintances", [])) >= 1
+            and any(f"阿树#{fp_b_short}" in str(e.get("summary", "")) and "跨年夜在海港与 1 人合影" in str(e.get("summary", "")) for e in daily_harbor_entries),
+            f"5.13 Client A IsleDailyLife recorded single objective Harbor entry with acquaintances, fish catch & NYE group photo (阿树#{fp_b_short})",
             counters,
             (lsum_det, daily_harbor_entries),
         )
@@ -1331,8 +1491,8 @@ def main() -> int:
         # 5e. Real SIGKILL crash-safe escrow recovery on Loser (still on Harbor or re-departing)
         if not bool(loser_cl.call("state").get("is_on_harbor")):
             loser_cl.call("depart_harbor")
-        loser_cl.call("move_to_cell", cx=50, cz=56)
-        crash_p = loser_cl.call("place_furniture", item_id="furn_camp_stool", gx=52, gz=58, rot=0)
+        loser_cl.call("move_to_cell", cx=52, cz=62)
+        crash_p = loser_cl.call("place_furniture", item_id="furn_camp_stool", gx=52, gz=64, rot=0)
         crash_fl = loser_cl.call("flush_save")
         _check(
             bool(crash_p.get("ok")) and bool(crash_fl.get("ok")) and int(crash_fl.get("escrow_count", 0)) == 1

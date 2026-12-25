@@ -8,6 +8,7 @@ class_name IsleDesktopConfirmOverlay
 ## - Zero-overflow & zero-overlap across 1320x828, 1280x720, 800x500, and 540x360.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 var companion: Variant = null
 var is_open: bool = false
@@ -35,7 +36,7 @@ func _ready() -> void:
 
 
 func _on_resized() -> void:
-	if is_open:
+	if is_open or (visible and not _pending.is_empty()):
 		_compute_layout()
 		queue_redraw()
 
@@ -61,14 +62,25 @@ func _on_desktop_confirm_changed(pending: Dictionary) -> void:
 
 
 func _apply_pending(pending: Dictionary) -> void:
+	var was_open := is_open
 	if pending.is_empty():
 		is_open = false
-		visible = false
-		_pending = {}
-		_preview_tex = null
-		_preview_sig = ""
 		_kstate.reset(self)
 		set_process(false)
+		if not visible:
+			IsleMotionScript.cancel_motion(self, true, false)
+			_pending = {}
+			_preview_tex = null
+			_preview_sig = ""
+			return
+		if not IsleMotionScript.force_immediate_close and String(get_meta("_isle_motion_dir", "")) == "close":
+			return
+		IsleMotionScript.animate_modal_close(self, func() -> void:
+			if not is_open:
+				_pending = {}
+				_preview_tex = null
+				_preview_sig = ""
+		)
 		return
 	_pending = pending.duplicate(true)
 	if String(_pending.get("kind", "")) == "screen":
@@ -91,6 +103,10 @@ func _apply_pending(pending: Dictionary) -> void:
 	set_process(float(_pending.get("timeout_sec", 0.0)) > 0.0)
 	_compute_layout()
 	queue_redraw()
+	if not was_open:
+		IsleMotionScript.animate_modal_open(self, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
+	else:
+		IsleMotionScript.cancel_motion(self, true, false)
 
 
 static func _decode_png_texture(raw_v: Variant) -> ImageTexture:
@@ -235,7 +251,7 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _draw() -> void:
-	if not is_open:
+	if not visible or _pending.is_empty():
 		return
 	_compute_layout()
 	var f := M.get_body_font()

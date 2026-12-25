@@ -13,6 +13,7 @@ const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 
 signal quality_mode_changed(mode_id: String)
+signal reduced_motion_changed(enabled: bool)
 signal audio_settings_changed(ambience_level: String, sfx_level: String)
 signal free_wardrobe_toggled(enabled: bool)
 signal quick_wardrobe_requested()
@@ -36,6 +37,11 @@ const QUALITY_MODES: Array[Dictionary] = [
 	{"id": "turbo", "label": "轻快"},
 ]
 
+const MOTION_MODES: Array[Dictionary] = [
+	{"id": "standard", "label": "标准"},
+	{"id": "reduced", "label": "减弱"},
+]
+
 const FREE_WARDROBE_MODES: Array[Dictionary] = [
 	{"id": "off", "label": "关闭"},
 	{"id": "on", "label": "开启"},
@@ -52,6 +58,7 @@ var _active_tab: int = 0 # 0 = 常规设置 & 网关令牌, 1 = 麦麦接入 & �
 var ambience_level: String = "medium"
 var sfx_level: String = "medium"
 var quality_mode: String = "quality"
+var reduced_motion: bool = false
 var dev_free_wardrobe: bool = false
 var _persisted_dev_free_wardrobe: bool = false
 var _free_wardrobe_synced_externally: bool = false
@@ -70,7 +77,10 @@ var _body_rect: Rect2 = Rect2()
 var _amb_rects: Array[Dictionary] = []
 var _sfx_rects: Array[Dictionary] = []
 var _qual_rects: Array[Dictionary] = []
+var _motion_rects: Array[Dictionary] = []
 var _free_ward_rects: Array[Dictionary] = []
+var _qual_lbl_x: float = 0.0
+var _motion_lbl_x: float = 0.0
 var _quick_wardrobe_rect: Rect2 = Rect2()
 var _sec1_y: float = 0.0
 var _sec1_h: float = 16.0
@@ -321,6 +331,9 @@ func get_layout_audit() -> Dictionary:
 		for q in _qual_rects:
 			check_rects.append(q["rect"] as Rect2)
 			overlap_rects.append(q["rect"] as Rect2)
+		for mr in _motion_rects:
+			check_rects.append(mr["rect"] as Rect2)
+			overlap_rects.append(mr["rect"] as Rect2)
 		for fw in _free_ward_rects:
 			check_rects.append(fw["rect"] as Rect2)
 			overlap_rects.append(fw["rect"] as Rect2)
@@ -453,6 +466,7 @@ func _can_show_quick_wardrobe() -> bool:
 
 func _load_saved_settings(apply_buses: bool = true) -> void:
 	var has_saved_fw := false
+	var has_saved_rm := false
 	if FileAccess.file_exists(SETTINGS_FILE_PATH):
 		var txt := FileAccess.get_file_as_string(SETTINGS_FILE_PATH)
 		if not txt.is_empty():
@@ -472,11 +486,21 @@ func _load_saved_settings(apply_buses: bool = true) -> void:
 				var q_md := String(d.get("quality_mode", "quality")).strip_edges().to_lower()
 				if q_md in ["quality", "turbo"]:
 					quality_mode = q_md
+				if d.has("reduced_motion"):
+					has_saved_rm = true
+					reduced_motion = bool(d.get("reduced_motion", false))
 				if d.has("dev_free_wardrobe"):
 					has_saved_fw = true
 					_persisted_dev_free_wardrobe = bool(d.get("dev_free_wardrobe", false))
 					if not _free_wardrobe_synced_externally:
 						dev_free_wardrobe = _persisted_dev_free_wardrobe
+	if has_saved_rm:
+		IsleMotionScript.reduced_motion = reduced_motion
+	elif apply_buses:
+		reduced_motion = IsleMotionScript.reduced_motion or IsleMotionScript.detect_system_reduced_motion()
+		IsleMotionScript.reduced_motion = reduced_motion
+	else:
+		reduced_motion = IsleMotionScript.reduced_motion
 	if not has_saved_fw:
 		_persisted_dev_free_wardrobe = false
 		if apply_buses and not _free_wardrobe_synced_externally:
@@ -502,6 +526,7 @@ func _save_settings(write_free_wardrobe: bool = false) -> void:
 	payload["ambience_muted"] = ambience_level == "off"
 	payload["sfx_muted"] = sfx_level == "off"
 	payload["quality_mode"] = quality_mode
+	payload["reduced_motion"] = reduced_motion
 	if write_free_wardrobe:
 		payload["dev_free_wardrobe"] = _persisted_dev_free_wardrobe
 	else:
@@ -562,6 +587,15 @@ func _set_quality_mode(mode_id: String) -> void:
 	_save_settings()
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	quality_mode_changed.emit(quality_mode)
+	queue_redraw()
+
+
+func _set_reduced_motion(enabled: bool) -> void:
+	reduced_motion = enabled
+	IsleMotionScript.reduced_motion = reduced_motion
+	_save_settings()
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	reduced_motion_changed.emit(reduced_motion)
 	queue_redraw()
 
 
@@ -883,6 +917,8 @@ func _collect_hit_rects() -> Dictionary:
 			hits["sfx_%s" % String(s["id"])] = s["rect"] as Rect2
 		for q in _qual_rects:
 			hits["qual_%s" % String(q["id"])] = q["rect"] as Rect2
+		for mr in _motion_rects:
+			hits["mot_%s" % String(mr["id"])] = mr["rect"] as Rect2
 		for fw in _free_ward_rects:
 			hits["fw_%s" % String(fw["id"])] = fw["rect"] as Rect2
 		if _quick_wardrobe_rect.has_area():
@@ -953,13 +989,13 @@ func _compute_layout() -> void:
 	var pill_area_w := iw - lbl_w
 
 	# Section 1: Audio (Ambience & SFX 4-tier pills) — strict t_gap < row_gap < sec_gap, zero overflow across 1320x828..440x276!
-	var top_pad := 4.0 if is_ultra_compact else (8.0 if _tier != M.TIER_DESKTOP else (16.0 if is_large else 12.0))
+	var top_pad := 4.0 if is_ultra_compact else (8.0 if _tier != M.TIER_DESKTOP else (16.0 if is_large else 10.0))
 	_sec1_y = _body_rect.position.y + top_pad
 	_sec1_h = 14.0 if is_ultra_compact else (16.0 if not is_large else 20.0)
 	var y_cur := _sec1_y + _sec1_h + (2.0 if is_ultra_compact else (4.0 if not is_large else 6.0))
-	var tier_h := 22.0 if is_ultra_compact else (M.H_KEY_SM if _tier != M.TIER_DESKTOP else (M.SP_32 if is_large else M.H_KEY_MD))
-	var row_gap := 4.0 if is_ultra_compact else (6.0 if _tier != M.TIER_DESKTOP else (10.0 if is_large else 8.0))
-	var sec_gap := 8.0 if is_ultra_compact else (16.0 if _tier != M.TIER_DESKTOP else (24.0 if is_large else 20.0))
+	var tier_h := 22.0 if is_ultra_compact else (M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD)
+	var row_gap := 4.0 if is_ultra_compact else (6.0 if not is_large else 10.0)
+	var sec_gap := 8.0 if is_ultra_compact else (14.0 if _tier != M.TIER_DESKTOP else (22.0 if is_large else 16.0))
 	var t_gap := M.SP_4 if not is_large else M.SP_8
 	var tw := floorf((pill_area_w - t_gap * 3.0) / 4.0)
 
@@ -982,17 +1018,50 @@ func _compute_layout() -> void:
 	_hl1_y = roundf(y_cur + tier_h + sec_gap * 0.5)
 	y_cur += tier_h + sec_gap
 
-	# Section 2: Visual quality mode (2 pills) + Developer Free Wardrobe row
+	# Section 2: Visual quality mode (2 pills), Motion preference (2 pills) & Developer Free Wardrobe row
 	var qh := tier_h
-	var qw := floorf((pill_area_w - t_gap) * 0.5)
 	_qual_rects.clear()
-	for i in range(QUALITY_MODES.size()):
-		_qual_rects.append({
-			"id": String(QUALITY_MODES[i]["id"]),
-			"label": String(QUALITY_MODES[i]["label"]),
-			"rect": Rect2(pill_x0 + float(i) * (qw + t_gap), y_cur, qw, qh),
-		})
-	y_cur += qh + row_gap
+	_motion_rects.clear()
+	if is_ultra_compact:
+		var mid_split_gap := 10.0
+		var half_w := floorf((iw - mid_split_gap) * 0.5)
+		var sub_lbl_w := 44.0
+		var sub_pw := floorf((half_w - sub_lbl_w - t_gap) * 0.5)
+		_qual_lbl_x = ix
+		var q_px0 := _qual_lbl_x + sub_lbl_w
+		for i in range(QUALITY_MODES.size()):
+			_qual_rects.append({
+				"id": String(QUALITY_MODES[i]["id"]),
+				"label": String(QUALITY_MODES[i]["label"]),
+				"rect": Rect2(q_px0 + float(i) * (sub_pw + t_gap), y_cur, sub_pw, qh),
+			})
+		_motion_lbl_x = ix + half_w + mid_split_gap
+		var m_px0 := _motion_lbl_x + sub_lbl_w
+		for i in range(MOTION_MODES.size()):
+			_motion_rects.append({
+				"id": String(MOTION_MODES[i]["id"]),
+				"label": String(MOTION_MODES[i]["label"]),
+				"rect": Rect2(m_px0 + float(i) * (sub_pw + t_gap), y_cur, sub_pw, qh),
+			})
+		y_cur += qh + row_gap
+	else:
+		var qw := floorf((pill_area_w - t_gap) * 0.5)
+		_qual_lbl_x = ix
+		for i in range(QUALITY_MODES.size()):
+			_qual_rects.append({
+				"id": String(QUALITY_MODES[i]["id"]),
+				"label": String(QUALITY_MODES[i]["label"]),
+				"rect": Rect2(pill_x0 + float(i) * (qw + t_gap), y_cur, qw, qh),
+			})
+		y_cur += qh + row_gap
+		_motion_lbl_x = ix
+		for i in range(MOTION_MODES.size()):
+			_motion_rects.append({
+				"id": String(MOTION_MODES[i]["id"]),
+				"label": String(MOTION_MODES[i]["label"]),
+				"rect": Rect2(pill_x0 + float(i) * (qw + t_gap), y_cur, qw, qh),
+			})
+		y_cur += qh + row_gap
 
 	_free_ward_rects.clear()
 	var show_quick := _can_show_quick_wardrobe()
@@ -1020,7 +1089,7 @@ func _compute_layout() -> void:
 
 	# Section 3: AI Resident Gateway (header + resident selector + token controls)
 	_sec3_y = y_cur
-	_sec3_h = 16.0 if is_ultra_compact else (20.0 if not is_large else 24.0)
+	_sec3_h = 16.0 if is_ultra_compact else (18.0 if not is_large else 22.0)
 	y_cur = _sec3_y + _sec3_h + (2.0 if is_ultra_compact else (4.0 if not is_large else 6.0))
 	var sel_h := tier_h
 	var arr_w := 22.0 if is_ultra_compact else (24.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0))
@@ -1145,6 +1214,11 @@ func _gui_input(event: InputEvent) -> void:
 		for q in _qual_rects:
 			if (q["rect"] as Rect2).has_point(mp):
 				_set_quality_mode(String(q["id"]))
+				accept_event()
+				return
+		for mr in _motion_rects:
+			if (mr["rect"] as Rect2).has_point(mp):
+				_set_reduced_motion(String(mr["id"]) == "reduced")
 				accept_event()
 				return
 		for fw in _free_ward_rects:
@@ -1376,17 +1450,30 @@ func _draw() -> void:
 			M.draw_icon_keycap(self, s["rect"] as Rect2, "", String(s["label"]), "mint" if active else "normal", _kstate.is_pressed(sk), _kstate.is_hovered(sk))
 		M.draw_hairline(self, ix, _hl1_y, iw)
 
-	# === Section 2: Visual Quality & Dev Free Wardrobe ===
+	# === Section 2: Visual Quality, Motion Preference & Dev Free Wardrobe ===
 	if not _qual_rects.is_empty():
 		var qr0 := _qual_rects[0]["rect"] as Rect2
 		var q_face_h := qr0.size.y - 3.0
-		M.draw_icon(self, Vector2(ix, roundf(qr0.position.y + (q_face_h - 12.0) * 0.5)), "sparkle", 12)
-		M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(qr0.position.y, q_face_h, 12)), "画质", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		var q_lbl_gap := 15.0 if is_ultra_compact else 18.0
+		M.draw_icon(self, Vector2(_qual_lbl_x, roundf(qr0.position.y + (q_face_h - 12.0) * 0.5)), "sparkle", 12)
+		M.draw_text(self, f, Vector2(_qual_lbl_x + q_lbl_gap, M.text_baseline_y(qr0.position.y, q_face_h, 12)), "画质", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		for q in _qual_rects:
 			var qid := String(q["id"])
 			var active := (qid == quality_mode)
 			var qk := "qual_%s" % qid
 			M.draw_icon_keycap(self, q["rect"] as Rect2, "", String(q["label"]), "mint" if active else "normal", _kstate.is_pressed(qk), _kstate.is_hovered(qk))
+
+	if not _motion_rects.is_empty():
+		var mr0 := _motion_rects[0]["rect"] as Rect2
+		var m_face_h := mr0.size.y - 3.0
+		var m_lbl_gap := 15.0 if is_ultra_compact else 18.0
+		M.draw_icon(self, Vector2(_motion_lbl_x, roundf(mr0.position.y + (m_face_h - 12.0) * 0.5)), "sliders", 12)
+		M.draw_text(self, f, Vector2(_motion_lbl_x + m_lbl_gap, M.text_baseline_y(mr0.position.y, m_face_h, 12)), "动态", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		for mr in _motion_rects:
+			var mid := String(mr["id"])
+			var active := (reduced_motion if mid == "reduced" else not reduced_motion)
+			var mk := "mot_%s" % mid
+			M.draw_icon_keycap(self, mr["rect"] as Rect2, "", String(mr["label"]), "mint" if active else "normal", _kstate.is_pressed(mk), _kstate.is_hovered(mk))
 
 	if not _free_ward_rects.is_empty():
 		var fr0 := _free_ward_rects[0]["rect"] as Rect2

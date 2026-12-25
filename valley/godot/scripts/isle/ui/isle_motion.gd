@@ -1,23 +1,35 @@
 extends RefCounted
 class_name IsleMotion
 ## Shared $animate Motion Primitives for MaiValley UI & World Feedback.
-## Enforces Emil Kowalski's animation discipline:
-## - NEVER scale(0): modals enter from scale(0.95) + opacity 0 + 6px settle
-## - Strong ease-out (TRANS_QUINT / EASE_OUT ≈ cubic-bezier(0.23, 1, 0.32, 1)), NEVER ease-in
-## - All UI transitions stay crisp under 220ms and retarget cleanly on interruption
-## - Zero animation on 100+/day rapid keyboard actions; headless/zero-size safe.
+## Crisp Pixel-Locked Modals + Toybox Radial Pop:
+## - Modals lock scale = Vector2.ONE throughout with integer roundf Y micro-settle so pixel fonts stay 100% razor sharp
+## - Strong ease-out (TRANS_QUINT / EASE_OUT ≈ cubic-bezier(0.23, 1, 0.32, 1)), NEVER EASE_IN;
+##   ease_out_toybox_pop provides lively spring overshoot for radial wheels (Tool Ring & Reactions)
+## - Smooth mid-flight interruption & retargeting, synchronous headless fast-path, calm opacity-only reduced_motion fallback.
 
-const MODAL_OPEN_DUR_S: float = 0.185
+const MODAL_OPEN_DUR_S: float = 0.200
+const MODAL_COMPACT_OPEN_DUR_S: float = 0.165
 const POPOVER_DUR_S: float = 0.130
-const EXIT_DUR_S: float = 0.115
-const TAB_SWITCH_DUR_S: float = 0.120
+const EXIT_DUR_S: float = 0.120
+const TAB_SWITCH_DUR_S: float = 0.145
 const PRESS_DUR_S: float = 0.11
 const TERRAFORM_BAR_IN_DUR_S: float = 0.175
 const TERRAFORM_BAR_OUT_DUR_S: float = 0.130
 const SWATCH_POPOVER_DUR_S: float = 0.145
-const CAFE_STAMP_POP_DUR_S: float = 0.210
 
 static var force_immediate_close: bool = false
+static var reduced_motion: bool = false
+
+
+static func is_reduced_motion() -> bool:
+	return reduced_motion
+
+
+static func detect_system_reduced_motion() -> bool:
+	if OS.has_feature("web"):
+		var res: Variant = JavaScriptBridge.eval("Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)", true)
+		return bool(res)
+	return false
 
 
 static func ease_out_ui(t: float) -> float:
@@ -28,17 +40,35 @@ static func ease_out_ui(t: float) -> float:
 
 
 static func ease_out_gentle_back(t: float) -> float:
-	## Playful yet restrained overshoot (~1.035 peak) strictly for world bouncy popups & celebrations
+	## Crisp hardware detent overshoot (~4.5%-5.5% peak) for clamshell hinges, pagers & tactile pops
 	var u := clampf(t, 0.0, 1.0)
-	var c1 := 1.15
+	var c1 := 1.25
 	var c3 := c1 + 1.0
 	var x := u - 1.0
 	return 1.0 + c3 * x * x * x + c1 * x * x
 
 
-static func calc_tab_switch_offset_y(elapsed_s: float, duration_s: float = TAB_SWITCH_DUR_S, max_px: float = 4.0) -> float:
-	## Smooth 120ms tab/page content micro-settle (4px -> 0px); zero offset in headless mode.
-	if DisplayServer.get_name() == "headless" or duration_s <= 0.001 or elapsed_s >= duration_s:
+static func ease_out_game_pop(t: float) -> float:
+	## Vivid Nintendo spring overshoot (~10% peak) for world bubbles, app tile waves & celebrations
+	var u := clampf(t, 0.0, 1.0)
+	var c1 := 1.70
+	var c3 := c1 + 1.0
+	var x := u - 1.0
+	return 1.0 + c3 * x * x * x + c1 * x * x
+
+
+static func ease_out_toybox_pop(t: float) -> float:
+	## Lively Nintendo toybox spring overshoot (~15% peak) for radial starbursts & playful bounces
+	var u := clampf(t, 0.0, 1.0)
+	var c1 := 2.05
+	var c3 := 3.05
+	var x := u - 1.0
+	return 1.0 + c3 * x * x * x + c1 * x * x
+
+
+static func calc_tab_switch_offset_y(elapsed_s: float, duration_s: float = TAB_SWITCH_DUR_S, max_px: float = 7.0) -> float:
+	## Crisp tab/page content micro-settle (7px -> 0px); zero offset in headless or reduced-motion mode.
+	if reduced_motion or DisplayServer.get_name() == "headless" or duration_s <= 0.001 or elapsed_s >= duration_s:
 		return 0.0
 	var k := ease_out_ui(clampf(elapsed_s / duration_s, 0.0, 1.0))
 	return roundf(max_px * (1.0 - k))
@@ -61,8 +91,17 @@ static func _flush_pending_close_cb(ctrl: Control) -> void:
 		(pending_v as Callable).call()
 
 
-static func cancel_motion(ctrl: Control, reset_visuals: bool = true) -> void:
-	## Cleanly cancels any active open/close motion tween, flushes pending close callbacks,
+static func is_opening(ctrl: Control) -> bool:
+	if ctrl == null or not is_instance_valid(ctrl):
+		return false
+	if not ctrl.has_meta("_isle_motion_tw"):
+		return false
+	var tw_v: Variant = ctrl.get_meta("_isle_motion_tw")
+	return (tw_v is Tween and (tw_v as Tween).is_valid() and (tw_v as Tween).is_running() and String(ctrl.get_meta("_isle_motion_dir", "")) == "open")
+
+
+static func cancel_motion(ctrl: Control, reset_visuals: bool = true, flush_close_cb: bool = true) -> void:
+	## Cleanly cancels any active open/close motion tween, optionally flushes pending close callbacks,
 	## restores mouse_filter, and cleans up transient motion metadata.
 	if ctrl == null or not is_instance_valid(ctrl):
 		return
@@ -71,6 +110,8 @@ static func cancel_motion(ctrl: Control, reset_visuals: bool = true) -> void:
 		ctrl.remove_meta("_isle_motion_tw")
 		if old_tw is Tween and (old_tw as Tween).is_valid():
 			(old_tw as Tween).kill()
+	if ctrl.has_meta("_isle_motion_dir"):
+		ctrl.remove_meta("_isle_motion_dir")
 	if ctrl.has_meta("_isle_motion_prev_mf"):
 		ctrl.mouse_filter = int(ctrl.get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
 		ctrl.remove_meta("_isle_motion_prev_mf")
@@ -83,17 +124,25 @@ static func cancel_motion(ctrl: Control, reset_visuals: bool = true) -> void:
 		ctrl.modulate.a = 1.0
 		if has_base:
 			ctrl.position.y = base_y
-	_flush_pending_close_cb(ctrl)
+	if flush_close_cb:
+		_flush_pending_close_cb(ctrl)
+	elif ctrl.has_meta("_isle_motion_close_cb"):
+		ctrl.remove_meta("_isle_motion_close_cb")
 
 
 static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR_S) -> void:
-	## Pixel-locked Nintendo modal entrance: zero fractional scale blur!
-	## Crisp 8px upward spring-settle (+8 -> -1 -> 0px) + snappy fade-in (100% pixel-grid aligned on every frame).
+	## Crisp 2-beat pixel-locked modal entrance with scale locked to Vector2.ONE throughout:
+	## Beat 1 (parallel): fade-in + integer Y rise (+12px -> -2px); Beat 2: settle (-2px -> base_y).
+	## Degrades to calm opacity-only fade (scale = Vector2.ONE, 0px displacement) when reduced_motion is active.
+	## Retargets smoothly from current opacity/position if interrupting an in-flight close tween.
 	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree():
 		return
 	var has_base := ctrl.has_meta("_isle_motion_base_y")
 	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if has_base else ctrl.position.y
-	cancel_motion(ctrl, false)
+	var was_closing := String(ctrl.get_meta("_isle_motion_dir", "")) == "close"
+	var cur_a := ctrl.modulate.a
+	var cur_y := ctrl.position.y
+	cancel_motion(ctrl, false, not was_closing)
 	if DisplayServer.get_name() == "headless":
 		ctrl.scale = Vector2.ONE
 		ctrl.modulate.a = 1.0
@@ -105,29 +154,46 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 		ctrl.modulate.a = 1.0
 		ctrl.position.y = base_y
 		return
+	var retargeting := was_closing and cur_a > 0.02
+	var start_a: float = 0.0
+	var eff_dur: float = duration_s
+	if retargeting:
+		start_a = clampf(cur_a, 0.0, 0.99)
+		eff_dur = clampf(duration_s * (1.0 - start_a * 0.5), 0.085, duration_s)
 	ctrl.set_meta("_isle_motion_base_y", base_y)
+	ctrl.set_meta("_isle_motion_dir", "open")
 	ctrl.scale = Vector2.ONE
-	ctrl.modulate.a = 0.0
-	ctrl.position.y = roundf(base_y + 8.0)
-	var t_rise := maxf(0.08, duration_s * 0.68)
-	var t_settle := maxf(0.04, duration_s * 0.32)
+	ctrl.modulate.a = start_a
 	var tw := ctrl.create_tween()
-	tw.set_parallel(true)
-	tw.set_trans(Tween.TRANS_QUINT)
-	tw.set_ease(Tween.EASE_OUT)
-	tw.tween_property(ctrl, "modulate:a", 1.0, duration_s * 0.72)
-	tw.tween_method(func(v: float) -> void:
-		if is_instance_valid(ctrl):
-			ctrl.position.y = roundf(v)
-	, base_y + 8.0, base_y - 1.0, t_rise)
-	tw.chain().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT).tween_method(func(v: float) -> void:
-		if is_instance_valid(ctrl):
-			ctrl.position.y = roundf(v)
-	, base_y - 1.0, base_y, t_settle)
+	if reduced_motion:
+		ctrl.position.y = base_y
+		var rm_dur := minf(eff_dur, 0.14)
+		tw.set_trans(Tween.TRANS_SINE)
+		tw.set_ease(Tween.EASE_OUT)
+		tw.tween_property(ctrl, "modulate:a", 1.0, rm_dur)
+	else:
+		var start_y: float = roundf(cur_y) if retargeting else roundf(base_y + 12.0)
+		ctrl.position.y = start_y
+		var t_alpha := maxf(0.065, eff_dur * 0.50)
+		var t_rise := maxf(0.08, eff_dur * 0.58)
+		var t_settle := maxf(0.045, eff_dur * 0.42)
+		# Beat 1 (parallel): crisp fade-in + pixel-locked integer rise to base_y - 2px
+		tw.tween_property(ctrl, "modulate:a", 1.0, t_alpha).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		tw.parallel().tween_method(func(v: float) -> void:
+			if is_instance_valid(ctrl):
+				ctrl.position.y = roundf(v)
+		, start_y, base_y - 2.0, t_rise).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		# Beat 2 (chained): crisp pixel-locked settle to integer base_y
+		tw.tween_method(func(v: float) -> void:
+			if is_instance_valid(ctrl):
+				ctrl.position.y = roundf(v)
+		, base_y - 2.0, base_y, t_settle).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	tw.finished.connect(func() -> void:
 		if is_instance_valid(ctrl):
 			if ctrl.has_meta("_isle_motion_tw") and ctrl.get_meta("_isle_motion_tw") == tw:
 				ctrl.remove_meta("_isle_motion_tw")
+				if ctrl.has_meta("_isle_motion_dir"):
+					ctrl.remove_meta("_isle_motion_dir")
 			if ctrl.has_meta("_isle_motion_base_y"):
 				ctrl.remove_meta("_isle_motion_base_y")
 			ctrl.position.y = base_y
@@ -138,7 +204,8 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 
 
 static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), duration_s: float = EXIT_DUR_S) -> void:
-	## Snappy pixel-locked exit (+6px soft drop + fade-out, zero scale blur);
+	## Crisp pixel-locked exit (+10px integer tuck + fade-out over 120ms, scale locked to Vector2.ONE);
+	## degrades to gentle opacity-only fade (scale = Vector2.ONE, 0px drop) when reduced_motion is active;
 	## ALWAYS completes immediately/synchronously in headless mode or when outside scene tree!
 	if ctrl == null or not is_instance_valid(ctrl):
 		if on_done.is_valid():
@@ -156,24 +223,33 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 			on_done.call()
 		return
 	ctrl.set_meta("_isle_motion_base_y", base_y)
+	ctrl.set_meta("_isle_motion_dir", "close")
 	ctrl.set_meta("_isle_motion_prev_mf", int(ctrl.mouse_filter))
 	if on_done.is_valid():
 		ctrl.set_meta("_isle_motion_close_cb", on_done)
 	ctrl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ctrl.scale = Vector2.ONE
 	var tw := ctrl.create_tween()
-	tw.set_parallel(true)
-	tw.set_trans(Tween.TRANS_QUINT)
-	tw.set_ease(Tween.EASE_OUT)
-	tw.tween_method(func(v: float) -> void:
-		if is_instance_valid(ctrl):
-			ctrl.position.y = roundf(v)
-	, ctrl.position.y, base_y + 6.0, duration_s)
-	tw.tween_property(ctrl, "modulate:a", 0.0, duration_s)
+	if reduced_motion:
+		ctrl.position.y = base_y
+		tw.set_trans(Tween.TRANS_SINE)
+		tw.set_ease(Tween.EASE_OUT)
+		tw.tween_property(ctrl, "modulate:a", 0.0, minf(duration_s, 0.10))
+	else:
+		tw.set_parallel(true)
+		tw.set_trans(Tween.TRANS_QUINT)
+		tw.set_ease(Tween.EASE_OUT)
+		tw.tween_method(func(v: float) -> void:
+			if is_instance_valid(ctrl):
+				ctrl.position.y = roundf(v)
+		, ctrl.position.y, base_y + 10.0, duration_s)
+		tw.tween_property(ctrl, "modulate:a", 0.0, duration_s)
 	tw.finished.connect(func() -> void:
 		if is_instance_valid(ctrl):
 			if ctrl.has_meta("_isle_motion_tw") and ctrl.get_meta("_isle_motion_tw") == tw:
 				ctrl.remove_meta("_isle_motion_tw")
+				if ctrl.has_meta("_isle_motion_dir"):
+					ctrl.remove_meta("_isle_motion_dir")
 			if ctrl.has_meta("_isle_motion_base_y"):
 				ctrl.remove_meta("_isle_motion_base_y")
 			if ctrl.has_meta("_isle_motion_prev_mf"):

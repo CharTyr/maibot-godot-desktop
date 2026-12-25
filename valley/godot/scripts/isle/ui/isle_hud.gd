@@ -103,6 +103,7 @@ var _toast_text: String = ""
 var _toast_tokens: Array = []
 var _toast_ttl: float = 0.0
 var _toast_vis_t: float = 0.0
+var _toast_proxy: Control = null
 var _autosave_label: String = "已自动保存"
 var _autosave_ttl: float = 0.0
 var _autosave_vis_t: float = 0.0
@@ -110,9 +111,12 @@ var _last_autosave_rect: Rect2 = Rect2()
 var _catch_card: Dictionary = {}
 var _catch_card_ttl: float = 0.0
 var _catch_vis_t: float = 0.0
+var _catch_celebrate_t: float = 1.0
+var _catch_proxy: Control = null
 var _thumb_baker_ref: Variant = null
 var _idle_sec: float = 0.0
 var _mouse_outside_window: bool = false
+var _chrome_vis_t: float = 1.0
 var _chrome_alpha: float = 1.0
 var _last_mouse_pos: Vector2 = Vector2.ZERO
 var _is_compact: bool = false
@@ -141,7 +145,6 @@ const OFFSCREEN_ENTER_MARGIN_PX: float = 14.0
 const OFFSCREEN_EXIT_MARGIN_PX: float = 18.0
 const OFFSCREEN_IN_DUR_S: float = 0.14
 const OFFSCREEN_OUT_DUR_S: float = 0.10
-const OFFSCREEN_PRESS_DUR_S: float = 0.11
 const OFFSCREEN_CHIP_SZ_PX: float = 28.0
 var _offscreen_active: bool = false
 var _offscreen_vis_t: float = 0.0
@@ -516,6 +519,25 @@ func _ready() -> void:
 	_place_cancel_btn.pressed.connect(func() -> void: cancel_building_place_requested.emit())
 	add_child(_place_cancel_btn)
 
+	_catch_proxy = Control.new()
+	_catch_proxy.name = "CatchCardProxy"
+	_catch_proxy.visible = false
+	_catch_proxy.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_catch_proxy.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_catch_proxy.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_catch_proxy.draw.connect(_draw_catch_proxy)
+	add_child(_catch_proxy)
+
+	_toast_proxy = Control.new()
+	_toast_proxy.name = "ToastProxy"
+	_toast_proxy.visible = false
+	_toast_proxy.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toast_proxy.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_toast_proxy.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_toast_proxy.draw.connect(_draw_toast_proxy)
+	add_child(_toast_proxy)
+	_sync_banner_proxies(false)
+
 
 func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_clock: IsleClockScript, p_stamina: IsleStaminaScript, p_miles: IsleNookMilesScript, p_onb: IsleOnboardingScript, p_pockets: IslePocketsScript) -> void:
 	db = p_db
@@ -671,12 +693,39 @@ func is_autosave_visible() -> bool:
 	return _autosave_ttl > 0.0 or _autosave_vis_t > 0.02
 
 
+func _sync_banner_proxies(redraw: bool = true) -> void:
+	if _catch_proxy != null and is_instance_valid(_catch_proxy):
+		var show_catch := (not modal_blocking) and (_catch_vis_t > 0.02) and (not _catch_card.is_empty()) and _last_catch_card_rect.size.y > 0.0
+		_catch_proxy.visible = show_catch
+		if show_catch:
+			_catch_proxy.modulate.a = clampf(IsleMotionScript.ease_out_ui(_catch_vis_t), 0.0, 1.0)
+			if redraw:
+				_catch_proxy.queue_redraw()
+		else:
+			_catch_proxy.modulate.a = 0.0
+	if _toast_proxy != null and is_instance_valid(_toast_proxy):
+		var show_toast_p := (not modal_blocking) and (_toast_vis_t > 0.02) and (not _toast_text.is_empty()) and _last_toast_rect.size.y > 0.0
+		_toast_proxy.visible = show_toast_p
+		if show_toast_p:
+			_toast_proxy.modulate.a = clampf(IsleMotionScript.ease_out_ui(_toast_vis_t), 0.0, 1.0)
+			if redraw:
+				_toast_proxy.queue_redraw()
+		else:
+			_toast_proxy.modulate.a = 0.0
+
+
 func show_toast(msg: String, duration: float = 2.6) -> void:
 	if _toast_text != msg:
 		_toast_text = msg
 		_toast_tokens = M.tokenize_rich_text(msg) if not msg.is_empty() else []
-	_toast_ttl = duration
+	_toast_ttl = duration if not _toast_text.is_empty() else 0.0
+	if DisplayServer.get_name() == "headless":
+		_toast_vis_t = 1.0 if (not _toast_text.is_empty() and _toast_ttl > 0.0) else 0.0
 	_banners_dirty = true
+	if size.x >= 10.0 and size.y >= 10.0:
+		_compute_top_banners()
+	else:
+		_sync_banner_proxies(true)
 	queue_redraw()
 
 
@@ -684,11 +733,15 @@ func clear_toast() -> void:
 	_toast_text = ""
 	_toast_tokens.clear()
 	_toast_ttl = 0.0
+	_toast_vis_t = 0.0
 	_last_toast_rect = Rect2()
 	_catch_card.clear()
 	_catch_card_ttl = 0.0
+	_catch_vis_t = 0.0
+	_catch_celebrate_t = 1.0
 	_last_catch_card_rect = Rect2()
 	_banners_dirty = true
+	_sync_banner_proxies(true)
 	queue_redraw()
 
 
@@ -706,11 +759,22 @@ func show_catch_card(item_id: String, disp_name: String, cm_val: float, quip: St
 		"variant": variant,
 	}
 	_catch_card_ttl = 4.0
+	var has_sheen := is_new or streak >= 2 or not variant_badge.is_empty()
+	if DisplayServer.get_name() == "headless":
+		_catch_vis_t = 1.0
+		_catch_celebrate_t = 1.0
+	else:
+		_catch_celebrate_t = 0.0 if (has_sheen and not IsleMotionScript.is_reduced_motion()) else 1.0
 	_toast_text = ""
 	_toast_tokens.clear()
 	_toast_ttl = 0.0
+	_toast_vis_t = 0.0
 	_last_toast_rect = Rect2()
 	_banners_dirty = true
+	if size.x >= 10.0 and size.y >= 10.0:
+		_compute_top_banners()
+	else:
+		_sync_banner_proxies(true)
 	queue_redraw()
 
 
@@ -984,7 +1048,7 @@ func _get_rest_state() -> Dictionary:
 	return {"mode": mode, "energy": clampi(roundi(float(body.get("energy", 100.0))), 0, 100)}
 
 
-func _compute_top_banners() -> void:
+func _compute_top_banners(redraw_proxies: bool = true) -> void:
 	_banners_dirty = false
 	var vs := size
 	var m := M.SP_8 if _is_compact else M.SP_16
@@ -1051,18 +1115,46 @@ func _compute_top_banners() -> void:
 		_place_cancel_btn.visible = false
 
 	_last_catch_card_rect = Rect2()
-	if _catch_card_ttl > 0.0 and not _catch_card.is_empty():
-		var c_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _catch_vis_t))
-		var c_slide := roundf((1.0 - c_ease) * (8.0 if _derby_pill_rect.size.y > 0.0 else -14.0))
+	if _catch_vis_t > 0.02 and not _catch_card.is_empty():
+		var c_ease := IsleMotionScript.ease_out_ui(_catch_vis_t)
+		var c_slide := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - c_ease) * (8.0 if _derby_pill_rect.size.y > 0.0 else -14.0))
 		var has_sub_c := bool(_catch_card.get("full_pocket", false))
 		var cw_c := (312.0 if _is_compact else 380.0) if not has_sub_c else (336.0 if _is_compact else 412.0)
 		var ch_c := (52.0 if _is_compact else 58.0) if not has_sub_c else (62.0 if _is_compact else 70.0)
-		var c_rect := Rect2(roundf((vs.x - cw_c) * 0.5), top_banner_base + c_slide, cw_c, ch_c)
+		var cx_c := roundf((vs.x - cw_c) * 0.5)
+		var cy_base := top_banner_base
+		var c_settled := Rect2(cx_c, cy_base, cw_c, ch_c)
 		if not dialogue_open and stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
 			var sr_st := _compute_stamina_rect()
-			if c_rect.intersects(sr_st.grow(4.0)):
-				c_rect.position.y = roundf(sr_st.end.y + 6.0) + c_slide
-		_last_catch_card_rect = c_rect
+			if c_settled.intersects(sr_st.grow(4.0)):
+				cy_base = roundf(sr_st.end.y + 6.0)
+		_last_catch_card_rect = Rect2(cx_c, roundf(cy_base + c_slide), cw_c, ch_c)
+
+	_last_toast_rect = Rect2()
+	if _toast_vis_t > 0.02 and not _toast_text.is_empty() and _last_catch_card_rect.size.y <= 0.0:
+		var t_ease := IsleMotionScript.ease_out_ui(_toast_vis_t)
+		var t_slide := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - t_ease) * -8.0)
+		var toast_base := (_place_banner_rect.end.y + 6.0) if _place_banner_rect.size.y > 0.0 else ((_sleep_pill_rect.end.y + 6.0) if _sleep_pill_rect.size.y > 0.0 else ((_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0)))
+		var tw := roundf(M.measure_rich_tokens_px(_toast_tokens, 12) + 32.0)
+		var th := 24.0 if _is_pixel_desktop() else 30.0
+		var tx_t := roundf((vs.x - tw) * 0.5)
+		var ty_base := maxf(toast_base, m + (30.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0))
+		var tr_settled := Rect2(tx_t, ty_base, tw, th)
+		# Keep long toast banners cleanly below ALL top-left toolbar buttons so nothing overlaps!
+		var top_clear_y := ty_base
+		for tb in top_btns:
+			if tb != null and tb.visible:
+				var tb_r := Rect2(tb.position, tb.size).grow(4.0)
+				if tr_settled.intersects(tb_r):
+					top_clear_y = maxf(top_clear_y, roundf(tb.position.y + tb.size.y + 6.0))
+		tr_settled.position.y = top_clear_y
+		if not dialogue_open and stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
+			var sr_st_t := _compute_stamina_rect()
+			if tr_settled.intersects(sr_st_t.grow(4.0)):
+				tr_settled.position.y = maxf(tr_settled.position.y, roundf(sr_st_t.end.y + 6.0))
+		_last_toast_rect = Rect2(tx_t, roundf(tr_settled.position.y + t_slide), tw, th)
+
+	_sync_banner_proxies(redraw_proxies)
 
 
 func _notification(what: int) -> void:
@@ -1364,7 +1456,7 @@ func _update_offscreen_indicator(delta: float) -> void:
 		_offscreen_vis_t = move_toward(_offscreen_vis_t, 0.0, delta / OFFSCREEN_OUT_DUR_S)
 
 	var press_target := 1.0 if _offscreen_pressed else 0.0
-	_offscreen_press_t = move_toward(_offscreen_press_t, press_target, delta / OFFSCREEN_PRESS_DUR_S)
+	_offscreen_press_t = move_toward(_offscreen_press_t, press_target, delta / IsleMotionScript.PRESS_DUR_S)
 
 	if _offscreen_vis_t <= 0.001 and not _offscreen_active:
 		_offscreen_vis_t = 0.0
@@ -1416,23 +1508,58 @@ func _process(delta: float) -> void:
 		_autosave_vis_t = move_toward(_autosave_vis_t, 0.0, delta / 0.14)
 		if _autosave_vis_t <= 0.01:
 			_last_autosave_rect = Rect2()
+	var is_headless := DisplayServer.get_name() == "headless"
 	if _toast_ttl > 0.0:
 		_toast_ttl = maxf(0.0, _toast_ttl - delta)
-		_toast_vis_t = move_toward(_toast_vis_t, 1.0, delta / 0.17)
-		if _toast_ttl <= 0.0:
+		if is_headless:
+			if _toast_ttl <= 0.0:
+				_toast_vis_t = 0.0
+				_toast_text = ""
+				_toast_tokens.clear()
+				_last_toast_rect = Rect2()
+				_banners_dirty = true
+			else:
+				_toast_vis_t = 1.0 if not _toast_text.is_empty() else 0.0
+		else:
+			_toast_vis_t = move_toward(_toast_vis_t, 1.0, delta / 0.17)
+	else:
+		_toast_vis_t = 0.0 if is_headless else move_toward(_toast_vis_t, 0.0, delta / 0.12)
+		if _toast_vis_t <= 0.01:
+			var cleared_toast := (_toast_vis_t > 0.0) or (not _toast_text.is_empty()) or _last_toast_rect.has_area()
+			_toast_vis_t = 0.0
 			_toast_text = ""
 			_toast_tokens.clear()
 			_last_toast_rect = Rect2()
-	else:
-		_toast_vis_t = move_toward(_toast_vis_t, 0.0, delta / 0.13)
+			if cleared_toast:
+				_banners_dirty = true
 	if _catch_card_ttl > 0.0:
 		_catch_card_ttl = maxf(0.0, _catch_card_ttl - delta)
-		_catch_vis_t = move_toward(_catch_vis_t, 1.0, delta / 0.19)
-		if _catch_card_ttl <= 0.0:
+		if is_headless:
+			if _catch_card_ttl <= 0.0:
+				_catch_vis_t = 0.0
+				_catch_celebrate_t = 1.0
+				_catch_card.clear()
+				_last_catch_card_rect = Rect2()
+				_banners_dirty = true
+			else:
+				_catch_vis_t = 1.0 if not _catch_card.is_empty() else 0.0
+				_catch_celebrate_t = 1.0
+		else:
+			_catch_vis_t = move_toward(_catch_vis_t, 1.0, delta / 0.19)
+			if _catch_celebrate_t < 1.0:
+				_catch_celebrate_t = 1.0 if IsleMotionScript.is_reduced_motion() else minf(1.0, _catch_celebrate_t + delta / 0.50)
+	else:
+		_catch_vis_t = 0.0 if is_headless else move_toward(_catch_vis_t, 0.0, delta / 0.13)
+		if not is_headless and _catch_celebrate_t < 1.0 and _catch_vis_t > 0.02:
+			_catch_celebrate_t = 1.0 if IsleMotionScript.is_reduced_motion() else minf(1.0, _catch_celebrate_t + delta / 0.50)
+		if _catch_vis_t <= 0.01:
+			var cleared_catch := (_catch_vis_t > 0.0) or (not _catch_card.is_empty()) or _last_catch_card_rect.has_area()
+			_catch_vis_t = 0.0
+			_catch_celebrate_t = 1.0
 			_catch_card.clear()
 			_last_catch_card_rect = Rect2()
-	else:
-		_catch_vis_t = move_toward(_catch_vis_t, 0.0, delta / 0.14)
+			if cleared_catch:
+				_banners_dirty = true
 	var vp_hud := get_viewport()
 	var mp := vp_hud.get_mouse_position() if vp_hud != null else _last_mouse_pos
 	if (not _mouse_outside_window and mp.distance_to(_last_mouse_pos) > 8.0) or modal_blocking or dialogue_open or player_moving:
@@ -1444,7 +1571,8 @@ func _process(delta: float) -> void:
 	var target_a := 1.0
 	if _is_tiny_window and _is_compact and _idle_sec >= quiet_threshold and not modal_blocking and not dialogue_open:
 		target_a = 0.0
-	_chrome_alpha = move_toward(_chrome_alpha, target_a, delta * (4.0 if target_a > _chrome_alpha else 2.4))
+	_chrome_vis_t = move_toward(_chrome_vis_t, target_a, delta / (0.20 if target_a > _chrome_vis_t else 0.26))
+	_chrome_alpha = IsleMotionScript.ease_out_ui(_chrome_vis_t)
 	_phone_btn.led_active = false
 	var cur_f_act := (nook_miles != null and nook_miles.focus_active)
 	var cur_f_rem := nook_miles.get_focus_remaining_sec() if cur_f_act else 0
@@ -1556,7 +1684,7 @@ func _process(delta: float) -> void:
 			^ (32 if _offscreen_hovered else 0)
 			^ (64 if _offscreen_pressed else 0)
 		)
-	var anim_active: bool = offscreen_anim or (_autosave_vis_t > 0.001 and _autosave_vis_t < 0.999) or (_toast_vis_t > 0.001 and _toast_vis_t < 0.999) or (_catch_vis_t > 0.001 and _catch_vis_t < 0.999) or not is_equal_approx(_chrome_alpha, target_a)
+	var anim_active: bool = offscreen_anim or (_autosave_vis_t > 0.001 and _autosave_vis_t < 0.999) or (_toast_vis_t > 0.001 and _toast_vis_t < 0.999) or (_catch_vis_t > 0.001 and _catch_vis_t < 0.999) or (_catch_celebrate_t < 0.999 and _catch_vis_t > 0.02) or not is_equal_approx(_chrome_vis_t, target_a)
 	var sig: int = (
 		(stam_cur * 31) ^ hint_h ^ rst_h ^ offscreen_h ^ clock_sig ^ ping_bit ^ autosave_led_bit ^ derby_sig ^ fish_sig
 		^ (int(roundf(_chrome_alpha * 100.0)) * 97)
@@ -1564,6 +1692,7 @@ func _process(delta: float) -> void:
 		^ (int(roundf(_toast_vis_t * 100.0)) * 389)
 		^ _toast_text.hash()
 		^ (int(roundf(_catch_vis_t * 100.0)) * 769)
+		^ (int(roundf(_catch_celebrate_t * 100.0)) * 24593)
 		^ (player_cell.x * 1543) ^ (player_cell.y * 3079)
 		^ (1 if player_moving else 0) ^ (2 if is_raining else 0) ^ (4 if in_interior else 0)
 		^ (8 if modal_blocking else 0) ^ (16 if dialogue_open else 0) ^ (32 if room_light_on else 0)
@@ -1956,94 +2085,17 @@ func _draw() -> void:
 		var fill_col := (Color("#59C97E").lerp(Color("#E6A93B"), fc_r)) if fc_ok else Color("#E27D6D")
 		M._draw_round_box(self, Rect2(bar_x + 2.0, bar_y + 2.0, fill_w, bar_h - 4.0), fill_col, Color(0, 0, 0, 0), 0, 2)
 
-	# 6. Top-center ACNH Catch Showcase Card OR Millennium LCD Toast Notification ($animate smooth ease-out glide!)
-	var top_banner_base := (_place_banner_rect.end.y + 6.0) if _place_banner_rect.size.y > 0.0 else ((_sleep_pill_rect.end.y + 6.0) if _sleep_pill_rect.size.y > 0.0 else ((_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0)))
-	if _last_catch_card_rect.size.y > 0.0:
-		var cr_c := _last_catch_card_rect
-		var full_pk_c := bool(_catch_card.get("full_pocket", false))
-		M.draw_chassis(self, cr_c, true, M.COL_PANEL)
-		var lcd_c := Rect2(cr_c.position.x + 6.0, cr_c.position.y + 6.0, cr_c.size.x - 12.0, cr_c.size.y - 12.0)
-		M.draw_lcd_screen(self, lcd_c, false, true)
-		var tsz_c := (34.0 if _is_compact else 40.0) if not full_pk_c else (42.0 if _is_compact else 50.0)
-		var tx_c := lcd_c.position.x + 6.0
-		var ty_c := roundf(lcd_c.position.y + (lcd_c.size.y - tsz_c) * 0.5)
-		var is_new_c := bool(_catch_card.get("is_new", false))
-		M._draw_round_box(self, Rect2(tx_c, ty_c, tsz_c, tsz_c), Color("#FCF5E2") if is_new_c else Color("#F5F0E2"), M.COL_GOLD if is_new_c else M.COL_RULE, 1, 9)
-		var c_iid := String(_catch_card.get("item_id", ""))
-		var c_var := String(_catch_card.get("variant", ""))
-		var c_th: Texture2D = _thumb_baker_ref.get_thumb(c_iid, c_var) if (_thumb_baker_ref != null and _thumb_baker_ref.has_method("get_thumb")) else null
-		if c_th != null:
-			M.draw_pixel_thumb(self, c_th, Rect2(tx_c + 2.0, ty_c + 2.0, tsz_c - 4.0, tsz_c - 4.0))
-		var ix_c := tx_c + tsz_c + 10.0
-		var avail_c := lcd_c.end.x - ix_c - 8.0
-		var title_c := "%s · %.1fcm" % [String(_catch_card.get("name", "")), float(_catch_card.get("cm", 0.0))]
-		var v_badge := String(_catch_card.get("variant_badge", ""))
-		var badge_txt := ""
-		var badge_ic := "sparkle"
-		var badge_bg := Color("#FDF4DF")
-		var badge_bd := Color("#DFB553")
-		var badge_fg := Color("#845E18")
-		if not v_badge.is_empty():
-			badge_txt = v_badge
-		elif is_new_c:
-			badge_txt = "新图鉴"
-			badge_bg = Color("#FDF3E7")
-			badge_bd = Color("#E6B08E")
-			badge_fg = M.COL_HOT_SIDE
-		elif int(_catch_card.get("streak", 0)) >= 2:
-			badge_txt = "连钓 %d" % int(_catch_card.get("streak", 0))
-			badge_ic = "fish"
-			badge_bg = Color("#EDF6EE")
-			badge_bd = Color("#A9D2B2")
-			badge_fg = M.COL_ACCENT_TEXT
-		var badge_w := roundf(M.measure_text_px(badge_txt, 12) + 46.0) if not badge_txt.is_empty() else 0.0
-		if full_pk_c:
-			M.draw_text(self, f, Vector2(ix_c, lcd_c.position.y + (18.0 if _is_compact else 21.0)), M.fit_text_px(title_c, avail_c - (badge_w + 8.0 if badge_w > 0.0 else 4.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-			if badge_w > 0.0:
-				M.draw_badge_pill(self, Rect2(lcd_c.end.x - badge_w - 6.0, lcd_c.position.y + 5.0, badge_w, 18.0), badge_ic, badge_txt, badge_bg, badge_bd, badge_fg)
-			M.draw_text(self, f, Vector2(ix_c, lcd_c.end.y - (8.0 if _is_compact else 12.0)), M.fit_text_px("口袋已满，已收录图鉴并放生", avail_c, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		else:
-			var title_y := M.text_baseline_y(lcd_c.position.y, lcd_c.size.y, 12)
-			M.draw_text(self, f, Vector2(ix_c, title_y), M.fit_text_px(title_c, avail_c - (badge_w + 8.0 if badge_w > 0.0 else 4.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-			if badge_w > 0.0:
-				M.draw_badge_pill(self, Rect2(lcd_c.end.x - badge_w - 6.0, roundf(lcd_c.position.y + (lcd_c.size.y - 20.0) * 0.5), badge_w, 20.0), badge_ic, badge_txt, badge_bg, badge_bd, badge_fg)
-	elif _toast_ttl > 0.0 and not _toast_text.is_empty():
-		var t_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _toast_vis_t))
-		var t_slide := roundf((1.0 - t_ease) * -8.0)
-		var tw := roundf(M.measure_rich_tokens_px(_toast_tokens, 12) + 32.0)
-		var th := 24.0 if _is_pixel_desktop() else 30.0
-		var ty_top := maxf(top_banner_base, m + (30.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0)) + t_slide
-		var tr := Rect2(roundf((vs.x - tw) * 0.5), ty_top, tw, th)
-		# Keep long toast banners cleanly below ALL top-left toolbar buttons so nothing overlaps!
-		var top_clear_y := ty_top
-		for tb in _get_top_left_buttons():
-			if tb != null and tb.visible:
-				var tb_r := Rect2(tb.position, tb.size).grow(4.0)
-				if tr.intersects(tb_r):
-					top_clear_y = maxf(top_clear_y, roundf(tb.position.y + tb.size.y + 6.0) + t_slide)
-		tr.position.y = top_clear_y
-		if not dialogue_open and stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
-			var sr_st := _compute_stamina_rect()
-			if tr.intersects(sr_st.grow(4.0)):
-				tr.position.y = maxf(tr.position.y, roundf(sr_st.end.y + 6.0) + t_slide)
-		_last_toast_rect = tr
-		M.draw_chassis(self, tr, true, M.COL_PANEL)
-		M.draw_led(self, Vector2(tr.position.x + 8.0, roundf(tr.position.y + (th - 6.0) * 0.5)), true)
-		var base_y := M.text_baseline_y(tr.position.y, th, 12)
-		M.draw_rich_text_line(self, f, Vector2(roundf(tr.position.x + 19.0), base_y), _toast_tokens, 12, M.COL_INK_DEEP)
-	else:
-		_last_toast_rect = Rect2()
+	# 6. Top-center ACNH Catch Showcase Card & Millennium LCD Toast Notification render via _catch_proxy / _toast_proxy for group opacity fade.
 
 	# 7. Quiet Top-Right Millennium Auto-Save Whisper Pill ($animate 140ms retargetable ease-out, zero input blocking!)
 	_last_autosave_rect = Rect2()
 	if _autosave_vis_t > 0.02 and not dialogue_open:
 		var a_ease := IsleMotionScript.ease_out_ui(_autosave_vis_t)
-		var a_slide := roundf((1.0 - a_ease) * -3.0)
+		var a_slide := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - a_ease) * -3.0)
 		var aw := roundf(M.measure_text_px(_autosave_label, 12) + 34.0)
 		var ah := 22.0 if (_is_pixel_desktop() or _is_compact) else 26.0
 		var ar := Rect2(roundf(vs.x - m - aw), roundf(m + a_slide), aw, ah)
 		_last_autosave_rect = ar
-		var prev_mod := modulate
 		var bg_c := Color(0.96, 0.94, 0.88, 0.94 * a_ease)
 		var bd_c := Color(0.42, 0.39, 0.34, 0.88 * a_ease)
 		M._draw_round_box(self, ar, bg_c, bd_c, 1, 7)
@@ -2056,11 +2108,117 @@ func _draw() -> void:
 		var aty := M.text_baseline_y(ar.position.y, ah, 12)
 		var ink_c := Color(M.COL_INK_DEEP.r, M.COL_INK_DEEP.g, M.COL_INK_DEEP.b, a_ease)
 		M.draw_text(self, f, Vector2(roundf(ar.position.x + 30.0), aty), _autosave_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink_c)
-		modulate = prev_mod
 
 	# 8. Restrained Off-Screen Hero Direction Indicator Pill ($animate 140ms ease-out / 100ms exit, zero text clutter!)
 	if _offscreen_vis_t > 0.001 and _can_show_offscreen_indicator():
 		_draw_offscreen_hero_indicator()
+
+
+func _draw_catch_proxy() -> void:
+	if _catch_proxy == null or not is_instance_valid(_catch_proxy):
+		return
+	if modal_blocking or _catch_vis_t <= 0.02 or _catch_card.is_empty():
+		return
+	if _banners_dirty:
+		_compute_top_banners(false)
+	var cr_c := _last_catch_card_rect
+	if cr_c.size.y <= 0.0:
+		return
+	var f := ValleyPocketUiTheme.get_pixel_font()
+	if f == null:
+		return
+	var ci := _catch_proxy
+	var full_pk_c := bool(_catch_card.get("full_pocket", false))
+	M.draw_chassis(ci, cr_c, true, M.COL_PANEL)
+	var lcd_c := Rect2(cr_c.position.x + 6.0, cr_c.position.y + 6.0, cr_c.size.x - 12.0, cr_c.size.y - 12.0)
+	M.draw_lcd_screen(ci, lcd_c, false, true)
+	var tsz_c := (34.0 if _is_compact else 40.0) if not full_pk_c else (42.0 if _is_compact else 50.0)
+	var tx_c := lcd_c.position.x + 6.0
+	var ty_c := roundf(lcd_c.position.y + (lcd_c.size.y - tsz_c) * 0.5)
+	var is_new_c := bool(_catch_card.get("is_new", false))
+	M._draw_round_box(ci, Rect2(tx_c, ty_c, tsz_c, tsz_c), Color("#FCF5E2") if is_new_c else Color("#F5F0E2"), M.COL_GOLD if is_new_c else M.COL_RULE, 1, 9)
+	var c_iid := String(_catch_card.get("item_id", ""))
+	var c_var := String(_catch_card.get("variant", ""))
+	var c_th: Texture2D = _thumb_baker_ref.get_thumb(c_iid, c_var) if (_thumb_baker_ref != null and _thumb_baker_ref.has_method("get_thumb")) else null
+	if c_th != null:
+		M.draw_pixel_thumb(ci, c_th, Rect2(tx_c + 2.0, ty_c + 2.0, tsz_c - 4.0, tsz_c - 4.0))
+	var ix_c := tx_c + tsz_c + 10.0
+	var avail_c := lcd_c.end.x - ix_c - 8.0
+	var title_c := "%s · %.1fcm" % [String(_catch_card.get("name", "")), float(_catch_card.get("cm", 0.0))]
+	var v_badge := String(_catch_card.get("variant_badge", ""))
+	var badge_txt := ""
+	var badge_ic := "sparkle"
+	var badge_bg := Color("#FDF4DF")
+	var badge_bd := Color("#DFB553")
+	var badge_fg := Color("#845E18")
+	if not v_badge.is_empty():
+		badge_txt = v_badge
+	elif is_new_c:
+		badge_txt = "新图鉴"
+		badge_bg = Color("#FDF3E7")
+		badge_bd = Color("#E6B08E")
+		badge_fg = M.COL_HOT_SIDE
+	elif int(_catch_card.get("streak", 0)) >= 2:
+		badge_txt = "连钓 %d" % int(_catch_card.get("streak", 0))
+		badge_ic = "fish"
+		badge_bg = Color("#EDF6EE")
+		badge_bd = Color("#A9D2B2")
+		badge_fg = M.COL_ACCENT_TEXT
+	var badge_w := roundf(M.measure_text_px(badge_txt, 12) + 46.0) if not badge_txt.is_empty() else 0.0
+	if full_pk_c:
+		M.draw_text(ci, f, Vector2(ix_c, lcd_c.position.y + (18.0 if _is_compact else 21.0)), M.fit_text_px(title_c, avail_c - (badge_w + 8.0 if badge_w > 0.0 else 4.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		if badge_w > 0.0:
+			M.draw_badge_pill(ci, Rect2(lcd_c.end.x - badge_w - 6.0, lcd_c.position.y + 5.0, badge_w, 18.0), badge_ic, badge_txt, badge_bg, badge_bd, badge_fg)
+		M.draw_text(ci, f, Vector2(ix_c, lcd_c.end.y - (8.0 if _is_compact else 12.0)), M.fit_text_px("口袋已满，已收录图鉴并放生", avail_c, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	else:
+		var title_y := M.text_baseline_y(lcd_c.position.y, lcd_c.size.y, 12)
+		M.draw_text(ci, f, Vector2(ix_c, title_y), M.fit_text_px(title_c, avail_c - (badge_w + 8.0 if badge_w > 0.0 else 4.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		if badge_w > 0.0:
+			M.draw_badge_pill(ci, Rect2(lcd_c.end.x - badge_w - 6.0, roundf(lcd_c.position.y + (lcd_c.size.y - 20.0) * 0.5), badge_w, 20.0), badge_ic, badge_txt, badge_bg, badge_bd, badge_fg)
+
+	# Subtle single warm-gold LCD sheen for milestone/special catches (0.50s, low alpha, strictly inside lcd_c; 0 idle redraws once settled)
+	var show_sheen := is_new_c or int(_catch_card.get("streak", 0)) >= 2 or not v_badge.is_empty()
+	if show_sheen and _catch_celebrate_t < 0.999 and not IsleMotionScript.is_reduced_motion():
+		var sheen_u := clampf(_catch_celebrate_t, 0.0, 1.0)
+		var sheen_a := sin(sheen_u * PI)
+		if sheen_a > 0.01:
+			var lead_x := lerpf(lcd_c.position.x - 10.0, lcd_c.end.x + 28.0, IsleMotionScript.ease_out_ui(sheen_u))
+			var min_x := roundf(lcd_c.position.x + 2.0)
+			var max_x := roundf(lcd_c.end.x - 2.0)
+			var min_y := roundf(lcd_c.position.y + 2.0)
+			var max_y := roundf(lcd_c.end.y - 2.0)
+			var col_sheen := Color(1.0, 0.96, 0.80, 0.24 * sheen_a)
+			var sy := min_y
+			while sy < max_y:
+				var sh_row := minf(2.0, max_y - sy)
+				var slant := floorf((sy - min_y) * 0.45)
+				var s_l := maxf(min_x, roundf(lead_x - slant))
+				var s_r := minf(max_x, roundf(lead_x - slant + 10.0))
+				if s_r > s_l:
+					ci.draw_rect(Rect2(s_l, sy, s_r - s_l, sh_row), col_sheen, true)
+				sy += 2.0
+
+
+func _draw_toast_proxy() -> void:
+	if _toast_proxy == null or not is_instance_valid(_toast_proxy):
+		return
+	if modal_blocking or _toast_vis_t <= 0.02 or _toast_text.is_empty():
+		return
+	if _banners_dirty:
+		_compute_top_banners(false)
+	if _last_catch_card_rect.size.y > 0.0:
+		return
+	var tr := _last_toast_rect
+	if tr.size.y <= 0.0:
+		return
+	var f := ValleyPocketUiTheme.get_pixel_font()
+	if f == null:
+		return
+	var ci := _toast_proxy
+	M.draw_chassis(ci, tr, true, M.COL_PANEL)
+	M.draw_led(ci, Vector2(tr.position.x + 8.0, roundf(tr.position.y + (tr.size.y - 6.0) * 0.5)), true)
+	var base_y := M.text_baseline_y(tr.position.y, tr.size.y, 12)
+	M.draw_rich_text_line(ci, f, Vector2(roundf(tr.position.x + 19.0), base_y), _toast_tokens, 12, M.COL_INK_DEEP)
 
 
 func _draw_offscreen_hero_indicator() -> void:
@@ -2068,8 +2226,8 @@ func _draw_offscreen_hero_indicator() -> void:
 	var alpha := clampf(vis_k, 0.0, 1.0)
 	if alpha <= 0.01:
 		return
-	var press_k := clampf(_offscreen_press_t, 0.0, 1.0)
-	var scale_k := lerpf(0.86, 1.0, vis_k) * lerpf(1.0, 0.93, press_k)
+	var press_k := IsleMotionScript.ease_out_ui(clampf(_offscreen_press_t, 0.0, 1.0))
+	var scale_k := 1.0 if IsleMotionScript.is_reduced_motion() else (lerpf(0.92, 1.0, vis_k) * lerpf(1.0, 0.96, press_k))
 	var pivot := Vector2(roundf(_offscreen_pos.x), roundf(_offscreen_pos.y))
 	var eff_scale := Vector2.ONE if absf(scale_k - 1.0) <= 0.002 else Vector2(scale_k, scale_k)
 	draw_set_transform(pivot, 0.0, eff_scale)

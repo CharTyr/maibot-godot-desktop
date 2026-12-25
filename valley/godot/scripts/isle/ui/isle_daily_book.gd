@@ -101,7 +101,7 @@ func open(k: Node) -> void:
 	show()
 	_refresh(true)
 	set_process(DisplayServer.get_name() != "headless")
-	IsleMotionScript.animate_modal_open(self, 0.165)
+	IsleMotionScript.animate_modal_open(self, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	ValleyPocketUiTheme.play_sfx("open", self)
 
 
@@ -109,15 +109,7 @@ func close_immediate() -> void:
 	is_open = false
 	_closing = false
 	set_process(false)
-	if has_meta("_isle_motion_tw"):
-		var tw: Variant = get_meta("_isle_motion_tw")
-		if tw is Tween and (tw as Tween).is_valid():
-			(tw as Tween).kill()
-	if has_meta("_isle_motion_prev_mf"):
-		mouse_filter = int(get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
-		remove_meta("_isle_motion_prev_mf")
-	scale = Vector2.ONE
-	modulate.a = 1.0
+	IsleMotionScript.cancel_motion(self, true, false)
 	hide()
 
 

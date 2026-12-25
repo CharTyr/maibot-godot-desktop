@@ -13,6 +13,25 @@ const IsleHarborOverlayScript = preload("res://scripts/isle/ui/isle_harbor_overl
 const IsleDesktopConfirmOverlayScript = preload("res://scripts/isle/ui/isle_desktop_confirm_overlay.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
+const ROOM_WIPE_IRIS_SHADER_CODE := """
+shader_type canvas_item;
+uniform float iris_radius = 1.2;
+uniform float iris_mode = 0.0;
+uniform float aspect = 1.6;
+uniform float pixel_steps = 90.0;
+
+void fragment() {
+	if (iris_mode > 0.5) {
+		vec2 grid = max(vec2(1.0), vec2(pixel_steps * aspect, pixel_steps));
+		vec2 p = (floor(UV * grid) + 0.5) / grid;
+		vec2 d = (p - vec2(0.5)) * vec2(aspect, 1.0);
+		if (length(d) < iris_radius) {
+			COLOR = vec4(COLOR.rgb, 0.0);
+		}
+	}
+}
+"""
+
 const MODAL_DEFS: Dictionary = {
 	"terraforming_bar": ["res://scripts/isle/ui/isle_terraforming_bar.gd", "IsleTerraformingBar"],
 	"cabin_shelf_tray": ["res://scripts/isle/ui/isle_cabin_shelf_tray.gd", "IsleCabinShelfTray"],
@@ -206,9 +225,12 @@ var context_menu: IsleContextMenuScript
 var dialogue: IsleDialogueBoxScript
 var desktop_confirm_overlay: IsleDesktopConfirmOverlayScript
 var room_wipe_rect: ColorRect
+var _room_wipe_mat: ShaderMaterial = null
 var _room_wipe_tw: Tween = null
 var _room_wipe_active: bool = false
 var _room_wipe_swapped: bool = false
+var _room_wipe_iris_radius: float = 1.2
+var _room_wipe_iris_mode: float = 0.0
 var _pending_room_swap_cb: Callable = Callable()
 
 var _modals: Dictionary = {}
@@ -669,6 +691,7 @@ func _sync_viewport_sizes() -> void:
 		ui_blit_rect.size = Vector2(float(vp_w * ui_pixel_scale), float(vp_h * ui_pixel_scale))
 	for c in [world_bubble_overlay, hud, pentatonic_bar, harbor_overlay, context_menu, dialogue, desktop_confirm_overlay, room_wipe_rect]:
 		_apply_ctrl_rect(c, vis_sz)
+	_sync_room_wipe_aspect()
 	for k in _modals.keys():
 		_apply_ctrl_rect(_modals[k], vis_sz)
 	if _character_studio != null and _character_studio.has_method("adapt_to_viewport"):
@@ -877,6 +900,15 @@ func _ensure_built() -> void:
 	room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.0)
 	room_wipe_rect.visible = false
+	var wipe_sh := Shader.new()
+	wipe_sh.code = ROOM_WIPE_IRIS_SHADER_CODE
+	_room_wipe_mat = ShaderMaterial.new()
+	_room_wipe_mat.shader = wipe_sh
+	_room_wipe_mat.set_shader_parameter("iris_radius", 1.2)
+	_room_wipe_mat.set_shader_parameter("iris_mode", 0.0)
+	_room_wipe_mat.set_shader_parameter("aspect", 1.6)
+	_room_wipe_mat.set_shader_parameter("pixel_steps", 90.0)
+	room_wipe_rect.material = _room_wipe_mat
 	ui_sub_viewport.add_child(room_wipe_rect)
 	_bind_idle_process_gate(room_wipe_rect)
 	_reorder_ui_layers()
@@ -1708,7 +1740,7 @@ func close_all_modals(immediate: bool = false) -> void:
 			if m.is_open:
 				m.close_modal()
 	if _character_studio != null and _character_studio.visible:
-		_character_studio.hide()
+		close_character_studio(immediate)
 	IsleMotionScript.force_immediate_close = prev_imm
 	_sync_hud_modal_flags()
 
@@ -1716,10 +1748,8 @@ func close_all_modals(immediate: bool = false) -> void:
 func _animate_modal_open_if_idle(ctrl: Control, duration_s: float = IsleMotionScript.MODAL_OPEN_DUR_S) -> void:
 	if ctrl == null or not is_instance_valid(ctrl):
 		return
-	if ctrl.has_meta("_isle_motion_tw"):
-		var tw_v: Variant = ctrl.get_meta("_isle_motion_tw")
-		if tw_v is Tween and (tw_v as Tween).is_valid():
-			return
+	if IsleMotionScript.is_opening(ctrl):
+		return
 	IsleMotionScript.animate_modal_open(ctrl, duration_s)
 
 
@@ -1751,7 +1781,7 @@ func open_almanac() -> void:
 func open_settings(initial_tab: String = "") -> void:
 	close_all_modals(true)
 	settings_modal.open_modal(initial_tab)
-	_animate_modal_open_if_idle(settings_modal, 0.165)
+	_animate_modal_open_if_idle(settings_modal, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	_sync_hud_modal_flags()
 
 
@@ -1760,7 +1790,7 @@ func open_companion_chat() -> void:
 	if _ctx.has("maibot_companion"):
 		companion_chat_modal.setup(_ctx.get("maibot_companion"))
 	companion_chat_modal.open_modal()
-	IsleMotionScript.animate_modal_open(companion_chat_modal, 0.155)
+	_animate_modal_open_if_idle(companion_chat_modal, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	_sync_hud_modal_flags()
 
 
@@ -1811,12 +1841,25 @@ func open_character_studio(maker: Variant, initial_recipe: Dictionary, display_n
 		if vs.x >= 10.0 and vs.y >= 10.0 and character_studio.has_method("adapt_to_viewport"):
 			character_studio.call("adapt_to_viewport", vs)
 		character_studio.call("begin_isle_player", maker, initial_recipe, display_name, wardrobe_access != null, wardrobe_access if wardrobe_access != null else {}, source_tag, allow_full_wardrobe)
+		IsleMotionScript.animate_modal_open(character_studio, IsleMotionScript.MODAL_OPEN_DUR_S)
 	_sync_hud_modal_flags()
 
 
-func close_character_studio() -> void:
+func close_character_studio(immediate: bool = false) -> void:
 	if _character_studio != null and _character_studio.visible:
-		_character_studio.hide()
+		if immediate or IsleMotionScript.force_immediate_close:
+			IsleMotionScript.cancel_motion(_character_studio, true)
+			_character_studio.hide()
+			_sync_hud_modal_flags()
+		else:
+			if String(_character_studio.get_meta("_isle_motion_dir", "")) == "close":
+				return
+			IsleMotionScript.animate_modal_close(_character_studio, func() -> void:
+				_sync_hud_modal_flags()
+			)
+		return
+	if _character_studio != null and is_instance_valid(_character_studio):
+		IsleMotionScript.cancel_motion(_character_studio, true, false)
 	_sync_hud_modal_flags()
 
 
@@ -1870,28 +1913,28 @@ func open_visitor(_p_visitor_id: String, _p_native_fruit: String = "fruit_apple"
 func open_town_hall(tab: String = "tune") -> void:
 	close_all_modals(true)
 	town_hall_modal.open_modal(tab)
-	_animate_modal_open_if_idle(town_hall_modal, 0.185)
+	_animate_modal_open_if_idle(town_hall_modal, IsleMotionScript.MODAL_OPEN_DUR_S)
 	_sync_hud_modal_flags()
 
 
-func toggle_reactions() -> void:
+func toggle_reactions(instant_close_only: bool = false) -> void:
 	if is_modal_open("onboarding_ui") or dialogue.is_open:
 		return
 	if _is_player_resting():
 		show_toast("需先起身")
 		return
 	if is_modal_open("reactions_ui"):
-		reactions_ui.close_wheel()
+		reactions_ui.close_wheel(instant_close_only)
 	else:
 		close_all_modals(true)
-		reactions_ui.open_wheel()
+		reactions_ui.open_wheel(false)
 	_sync_hud_modal_flags()
 
 
 func open_villagers(focus_vid: String = "") -> void:
 	close_all_modals(true)
 	villager_modal.open_modal(focus_vid)
-	_animate_modal_open_if_idle(villager_modal, 0.185)
+	_animate_modal_open_if_idle(villager_modal, IsleMotionScript.MODAL_OPEN_DUR_S)
 	_sync_hud_modal_flags()
 
 
@@ -1900,7 +1943,7 @@ func open_gift_picker(vid: String, disp_name: String) -> void:
 	gift_picker_modal.open_for_villager(vid, disp_name)
 	gift_picker_opened.emit(vid)
 	if gift_picker_modal.is_open:
-		_animate_modal_open_if_idle(gift_picker_modal, 0.165)
+		_animate_modal_open_if_idle(gift_picker_modal, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	_sync_hud_modal_flags()
 
 
@@ -1916,7 +1959,7 @@ func open_airport() -> void:
 	if airport_modal.has_method("set_harbor_context"):
 		airport_modal.call("set_harbor_context", _ctx.get("nook_stop"), _ctx.get("harbor_excursion"), _ctx.get("home"))
 	airport_modal.open_modal()
-	_animate_modal_open_if_idle(airport_modal, 0.185)
+	_animate_modal_open_if_idle(airport_modal, IsleMotionScript.MODAL_OPEN_DUR_S)
 	_sync_hud_modal_flags()
 
 
@@ -1994,18 +2037,17 @@ func open_mailbox() -> void:
 	_sync_hud_modal_flags()
 
 
-func toggle_tool_ring() -> void:
+func toggle_tool_ring(instant_close_only: bool = false) -> void:
 	if is_modal_open("onboarding_ui") or dialogue.is_open:
 		return
 	if _is_player_resting() and not is_modal_open("tool_ring_ui"):
 		show_toast("需先起身")
 		return
 	if is_modal_open("tool_ring_ui"):
-		tool_ring_ui.close_ring()
+		tool_ring_ui.close_ring(instant_close_only)
 	else:
 		close_all_modals(true)
-		tool_ring_ui.open_ring()
-		_animate_modal_open_if_idle(tool_ring_ui, 0.15)
+		tool_ring_ui.open_ring(false)
 	_sync_hud_modal_flags()
 
 
@@ -2043,7 +2085,7 @@ func toggle_pockets() -> void:
 	else:
 		close_all_modals(true)
 		pocket_modal.open_modal()
-		_animate_modal_open_if_idle(pocket_modal, 0.165)
+		_animate_modal_open_if_idle(pocket_modal, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	_sync_hud_modal_flags()
 
 
@@ -2134,6 +2176,39 @@ func refresh_all_views() -> void:
 				m.queue_redraw()
 
 
+static func _is_reduced_motion() -> bool:
+	var ms: Script = IsleMotionScript
+	if ms.has_method("is_reduced_motion"):
+		return bool(ms.call("is_reduced_motion"))
+	return bool(ms.get("reduced_motion"))
+
+
+func _room_wipe_aspect() -> float:
+	var sz := ui_viewport_size
+	if (sz.x < 10.0 or sz.y < 10.0) and room_wipe_rect != null and room_wipe_rect.size.x >= 10.0 and room_wipe_rect.size.y >= 10.0:
+		sz = room_wipe_rect.size
+	return maxf(0.25, sz.x / maxf(1.0, sz.y))
+
+
+func _sync_room_wipe_aspect() -> float:
+	var asp := _room_wipe_aspect()
+	if _room_wipe_mat != null:
+		_room_wipe_mat.set_shader_parameter("aspect", asp)
+	return asp
+
+
+func _set_room_wipe_iris_mode(mode_v: float) -> void:
+	_room_wipe_iris_mode = mode_v
+	if _room_wipe_mat != null:
+		_room_wipe_mat.set_shader_parameter("iris_mode", mode_v)
+
+
+func _set_room_wipe_iris_radius(radius_v: float) -> void:
+	_room_wipe_iris_radius = radius_v
+	if _room_wipe_mat != null:
+		_room_wipe_mat.set_shader_parameter("iris_radius", radius_v)
+
+
 func run_room_transition(swap_cb: Callable) -> void:
 	if not swap_cb.is_valid():
 		return
@@ -2144,6 +2219,8 @@ func run_room_transition(swap_cb: Callable) -> void:
 		# Replace queued swap cleanly instead of running out-of-order synchronously before midpoint!
 		_pending_room_swap_cb = swap_cb
 		return
+	var was_visible := room_wipe_rect.visible
+	var prev_mode := _room_wipe_iris_mode
 	_room_wipe_active = true
 	_room_wipe_swapped = false
 	_pending_room_swap_cb = swap_cb
@@ -2151,24 +2228,54 @@ func run_room_transition(swap_cb: Callable) -> void:
 		_room_wipe_tw.kill()
 	room_wipe_rect.visible = true
 	room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_STOP
-	if room_wipe_rect.color.a <= 0.01:
-		room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.0)
-	_room_wipe_tw = create_tween()
-	_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.90, 0.09).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	_room_wipe_tw.tween_callback(func() -> void:
-		_room_wipe_swapped = true
-		var cb := _pending_room_swap_cb
-		_pending_room_swap_cb = Callable()
-		if cb.is_valid():
-			cb.call()
-	)
-	_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.0, 0.15).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
-	_room_wipe_tw.tween_callback(func() -> void:
-		room_wipe_rect.visible = false
-		room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_room_wipe_active = false
-		_room_wipe_swapped = false
-	)
+	var reduced := _is_reduced_motion()
+	if not reduced and _room_wipe_mat != null:
+		var asp := _sync_room_wipe_aspect()
+		var open_r := maxf(1.15, 0.5 * sqrt(asp * asp + 1.0) + 0.06)
+		var start_r := clampf(_room_wipe_iris_radius, 0.0, open_r) if (was_visible and prev_mode > 0.5) else open_r
+		_set_room_wipe_iris_mode(1.0)
+		_set_room_wipe_iris_radius(start_r)
+		room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.95)
+		_room_wipe_tw = create_tween()
+		_room_wipe_tw.tween_method(_set_room_wipe_iris_radius, start_r, 0.0, 0.15).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		_room_wipe_tw.tween_callback(func() -> void:
+			_room_wipe_swapped = true
+			var cb := _pending_room_swap_cb
+			_pending_room_swap_cb = Callable()
+			if cb.is_valid():
+				cb.call()
+		)
+		_room_wipe_tw.tween_interval(0.025)
+		_room_wipe_tw.tween_method(_set_room_wipe_iris_radius, 0.0, open_r, 0.22).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		_room_wipe_tw.tween_callback(func() -> void:
+			room_wipe_rect.visible = false
+			room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			room_wipe_rect.color.a = 0.0
+			_set_room_wipe_iris_radius(open_r)
+			_room_wipe_active = false
+			_room_wipe_swapped = false
+		)
+	else:
+		_set_room_wipe_iris_mode(0.0)
+		_set_room_wipe_iris_radius(1.2)
+		if (not was_visible) or prev_mode > 0.5 or room_wipe_rect.color.a <= 0.01:
+			room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.0)
+		_room_wipe_tw = create_tween()
+		_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.90, 0.09).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		_room_wipe_tw.tween_callback(func() -> void:
+			_room_wipe_swapped = true
+			var cb := _pending_room_swap_cb
+			_pending_room_swap_cb = Callable()
+			if cb.is_valid():
+				cb.call()
+		)
+		_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.0, 0.15).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		_room_wipe_tw.tween_callback(func() -> void:
+			room_wipe_rect.visible = false
+			room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_room_wipe_active = false
+			_room_wipe_swapped = false
+		)
 
 
 func pulse_room_reveal() -> void:
@@ -2178,12 +2285,29 @@ func pulse_room_reveal() -> void:
 		_room_wipe_tw.kill()
 	room_wipe_rect.visible = true
 	room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.88)
-	_room_wipe_tw = create_tween()
-	_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.0, 0.17).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	_room_wipe_tw.tween_callback(func() -> void:
-		room_wipe_rect.visible = false
-	)
+	var reduced := _is_reduced_motion()
+	if not reduced and _room_wipe_mat != null:
+		var asp := _sync_room_wipe_aspect()
+		var open_r := maxf(1.15, 0.5 * sqrt(asp * asp + 1.0) + 0.06)
+		_set_room_wipe_iris_mode(1.0)
+		_set_room_wipe_iris_radius(0.0)
+		room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.94)
+		_room_wipe_tw = create_tween()
+		_room_wipe_tw.tween_method(_set_room_wipe_iris_radius, 0.0, open_r, 0.22).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		_room_wipe_tw.tween_callback(func() -> void:
+			room_wipe_rect.visible = false
+			room_wipe_rect.color.a = 0.0
+			_set_room_wipe_iris_radius(open_r)
+		)
+	else:
+		_set_room_wipe_iris_mode(0.0)
+		_set_room_wipe_iris_radius(1.2)
+		room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.88)
+		_room_wipe_tw = create_tween()
+		_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.0, 0.16).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		_room_wipe_tw.tween_callback(func() -> void:
+			room_wipe_rect.visible = false
+		)
 
 
 func _sync_hud_modal_flags() -> void:
@@ -2308,11 +2432,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 		KEY_T, KEY_R:
 			if not any_modal or is_modal_open("tool_ring_ui"):
-				toggle_tool_ring()
+				toggle_tool_ring(true)
 				get_viewport().set_input_as_handled()
 		KEY_Z:
 			if not any_modal or is_modal_open("reactions_ui"):
-				toggle_reactions()
+				toggle_reactions(true)
 				get_viewport().set_input_as_handled()
 		KEY_H:
 			if hud.in_interior and hud.interior_editable and not any_modal:

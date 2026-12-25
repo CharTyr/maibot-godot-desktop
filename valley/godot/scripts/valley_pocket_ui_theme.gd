@@ -1893,7 +1893,27 @@ static var _cached_font: Font = null
 static var _icon_cache: Dictionary = {}
 static var _face_cache: Dictionary = {}
 static var _nine_slice_cache: Dictionary = {}
-static var _sfx_streams: Dictionary = {}
+const UI_SOUNDS := {
+	"hover": preload("res://assets/interactions/hover.wav"),
+	"select": preload("res://assets/interactions/select.wav"),
+	"press": preload("res://assets/interactions/press.wav"),
+	"confirm": preload("res://assets/interactions/confirm.wav"),
+	"close": preload("res://assets/interactions/close.wav"),
+	"cancel": preload("res://assets/interactions/cancel.wav"),
+	"deny": preload("res://assets/interactions/deny.wav"),
+	"blip": preload("res://assets/interactions/blip.wav"),
+	"bite": preload("res://assets/interactions/bite.wav"),
+	"cursor": preload("res://assets/interactions/cursor.wav"),
+	"tab": preload("res://assets/interactions/tab.wav"),
+	"open": preload("res://assets/interactions/open.wav"),
+	"pocket_open": preload("res://assets/interactions/pocket_open.wav"),
+	"drawer": preload("res://assets/interactions/drawer.wav"),
+	"shutter": preload("res://assets/interactions/shutter.wav"),
+	"coin": preload("res://assets/interactions/coin.wav"),
+	"success": preload("res://assets/interactions/success.wav"),
+	"fanfare": preload("res://assets/interactions/fanfare.wav"),
+}
+
 static var _sfx_players: Array[AudioStreamPlayer] = []
 static var _sfx_ring_idx: int = 0
 static var _sfx_audio_allowed: int = -1 # -1 unknown, 0 muted/headless, 1 active
@@ -2211,167 +2231,21 @@ static func _is_audio_enabled(ctx: Node = null) -> bool:
 
 
 static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
-	var sr := 44100
-	var dur := 0.042
-	match kind:
-		"hover":
-			dur = 0.018
-		"press":
-			dur = 0.036
-		"tab":
-			dur = 0.056
-		"drawer":
-			dur = 0.078
-		"shutter":
-			dur = 0.092
-		"success":
-			dur = 0.145
-		"bite":
-			dur = 0.175
-		"coin":
-			dur = 0.130
-		"close":
-			dur = 0.062
-		"confirm":
-			dur = 0.088
-		"open":
-			dur = 0.082
-		"cancel":
-			dur = 0.068
-		"deny":
-			dur = 0.112
-		"blip":
-			dur = 0.032
-		"select":
-			dur = 0.024
-		"fanfare":
-			dur = 0.240
-	var n_samples := int(float(sr) * dur)
-	var pcm := PackedByteArray()
-	pcm.resize(n_samples * 2)
-	var inv_sr := 1.0 / float(sr)
-	var ph1 := 0.0
-	var ph2 := 0.0
-
-	for i in range(n_samples):
-		var t := float(i) * inv_sr
-		var atk := minf(1.0, t / 0.0035)
-		var rel := clampf((dur - t) / 0.006, 0.0, 1.0)
-		var s := 0.0
-		match kind:
-			"hover":
-				var f_h := lerpf(380.0, 310.0, t / dur)
-				ph1 += TAU * f_h * inv_sr
-				s = sin(ph1) * exp(-t * 170.0) * 0.14
-			"press":
-				var f_p := lerpf(320.0, 210.0, clampf(t / dur, 0.0, 1.0))
-				ph1 += TAU * f_p * inv_sr
-				s = sin(ph1) * exp(-t * 115.0) * 0.28
-			"tab":
-				var f_tab := 392.00 if t < 0.026 else 493.88
-				var lt_t := t if t < 0.026 else (t - 0.026)
-				var env_t := minf(1.0, lt_t / 0.003) * exp(-lt_t * 78.0)
-				s = sin(TAU * f_tab * lt_t) * env_t * 0.26
-			"drawer":
-				var f_dr := lerpf(210.0, 310.0, clampf(t / dur, 0.0, 1.0))
-				ph1 += TAU * f_dr * inv_sr
-				var env_d := sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 22.0)
-				s = sin(ph1) * env_d * 0.24
-			"shutter":
-				if t < 0.028:
-					var e1 := minf(1.0, t / 0.0025) * exp(-t * 125.0)
-					s = (sin(TAU * 680.0 * t) * 0.55 + sin(TAU * 360.0 * t) * 0.45) * e1 * 0.28
-				elif t >= 0.042:
-					var t2 := t - 0.042
-					var e2 := minf(1.0, t2 / 0.0025) * exp(-t2 * 115.0)
-					s = (sin(TAU * 520.0 * t2) * 0.55 + sin(TAU * 290.0 * t2) * 0.45) * e2 * 0.26
-			"success":
-				var f_ok := 523.25 if t < 0.062 else 659.25
-				var lt := t if t < 0.062 else (t - 0.062)
-				var e_ok := minf(1.0, lt / 0.0035) * exp(-lt * 34.0)
-				s = (sin(TAU * f_ok * lt) * 0.80 + sin(TAU * f_ok * 2.0 * lt) * 0.14) * e_ok * 0.28
-			"bite":
-				var f_bi := 659.25 if t < 0.072 else 880.00
-				var lt_b := t if t < 0.072 else (t - 0.072)
-				var e_bi := minf(1.0, lt_b / 0.003) * exp(-lt_b * 28.0)
-				s = (sin(TAU * f_bi * lt_b) * 0.78 + sin(TAU * f_bi * 1.5 * lt_b) * 0.16) * e_bi * 0.34
-			"coin":
-				var f_co := 587.33 if t < 0.052 else 880.00
-				var lt_c := t if t < 0.052 else (t - 0.052)
-				var e_co := minf(1.0, lt_c / 0.003) * exp(-lt_c * 38.0)
-				s = (sin(TAU * f_co * lt_c) * 0.82 + sin(TAU * f_co * 2.0 * lt_c) * 0.12) * e_co * 0.26
-			"close":
-				var f_cl := 392.00 if t < 0.028 else 293.66
-				var lt_cl := t if t < 0.028 else (t - 0.028)
-				var e_cl := minf(1.0, lt_cl / 0.003) * exp(-lt_cl * 74.0)
-				s = sin(TAU * f_cl * lt_cl) * e_cl * 0.24
-			"confirm":
-				# Gentle warm wood-marimba double-tick (G4 -> C5)
-				var f_cf := 392.00 if t < 0.036 else 523.25
-				var lt_cf := t if t < 0.036 else (t - 0.036)
-				var e_cf := minf(1.0, lt_cf / 0.003) * exp(-lt_cf * 54.0)
-				s = (sin(TAU * f_cf * lt_cf) * 0.82 + sin(TAU * f_cf * 2.0 * lt_cf) * 0.14) * e_cf * 0.27
-			"open":
-				# Soft ascending drawer/page open glide
-				var u_op := clampf(t / dur, 0.0, 1.0)
-				var f_op := lerpf(260.0, 430.0, u_op)
-				ph1 += TAU * f_op * inv_sr
-				var e_op := sin(u_op * PI) * exp(-t * 18.0)
-				s = (sin(ph1) * 0.84 + sin(ph1 * 2.0) * 0.12) * e_op * 0.25
-			"cancel":
-				# Soft descending close wood tap
-				var f_ca := 370.00 if t < 0.030 else 277.18
-				var lt_ca := t if t < 0.030 else (t - 0.030)
-				var e_ca := minf(1.0, lt_ca / 0.003) * exp(-lt_ca * 68.0)
-				s = (sin(TAU * f_ca * lt_ca) * 0.86 + sin(TAU * f_ca * 2.0 * lt_ca) * 0.10) * e_ca * 0.24
-			"deny":
-				# Gentle muted low double-tap nudge (never a harsh buzzer)
-				if t < 0.044:
-					var e_d1 := minf(1.0, t / 0.0035) * exp(-t * 62.0)
-					s = (sin(TAU * 220.0 * t) * 0.85 + sin(TAU * 330.0 * t) * 0.12) * e_d1 * 0.26
-				elif t >= 0.056:
-					var t_d2 := t - 0.056
-					var e_d2 := minf(1.0, t_d2 / 0.0035) * exp(-t_d2 * 58.0)
-					s = (sin(TAU * 185.0 * t_d2) * 0.86 + sin(TAU * 277.5 * t_d2) * 0.10) * e_d2 * 0.25
-			"blip":
-				# Soft Animal Crossing wood-marimba dialogue syllable pop
-				var f_bl := lerpf(510.0, 620.0, clampf(t / dur, 0.0, 1.0))
-				ph1 += TAU * f_bl * inv_sr
-				var e_bl := minf(1.0, t / 0.0025) * exp(-t * 110.0)
-				s = (sin(ph1) * 0.82 + sin(ph1 * 2.0) * 0.15) * e_bl * 0.20
-			"select":
-				# Crisp ceramic-wood slot selection tick
-				var f_sl := lerpf(620.0, 480.0, clampf(t / dur, 0.0, 1.0))
-				ph1 += TAU * f_sl * inv_sr
-				s = sin(ph1) * exp(-t * 150.0) * 0.21
-			"fanfare":
-				# Cozy 3-note Nintendo pentatonic celebration chime (C5 -> E5 -> G5)
-				var f_fa := 523.25 if t < 0.068 else (659.25 if t < 0.136 else 783.99)
-				var lt_fa := t if t < 0.068 else (t - 0.068 if t < 0.136 else t - 0.136)
-				var e_fa := minf(1.0, lt_fa / 0.003) * exp(-lt_fa * 26.0)
-				s = (sin(TAU * f_fa * lt_fa) * 0.78 + sin(TAU * f_fa * 2.0 * lt_fa) * 0.16) * e_fa * 0.28
-		s *= atk * rel
-
-		var q := clampi(int(roundf(s * 32767.0)), -32767, 32767)
-		var u := q & 0xFFFF
-		pcm[i * 2] = u & 0xFF
-		pcm[i * 2 + 1] = (u >> 8) & 0xFF
-
-	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = sr
-	wav.stereo = false
-	wav.data = pcm
-	return wav
+	return UI_SOUNDS.get(kind) as AudioStreamWAV
 
 
 static func play_sfx(kind: String, ctx: Node) -> void:
 	if ctx == null or not ctx.is_inside_tree() or not _is_audio_enabled(ctx):
 		return
-	if kind == "hover":
+	var stream := _build_sfx_wav(kind)
+	if stream == null:
 		return
-	ensure_audio_buses()
 	var now_ms := Time.get_ticks_msec()
+	if kind == "hover":
+		if now_ms - _last_hover_sfx_ms < 120:
+			return
+		_last_hover_sfx_ms = now_ms
+	ensure_audio_buses()
 	# Deduplicate overlapping button-down "press" + immediate semantic callback sound ("tab"/"drawer"/"coin"/"success"/"close")
 	if _last_ui_sfx_ms > 0 and (now_ms - _last_ui_sfx_ms) < 55:
 		if kind == "press":
@@ -2380,9 +2254,6 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 			_last_ui_sfx_player.stop()
 		elif kind == _last_ui_sfx_kind:
 			return
-
-	if not _sfx_streams.has(kind):
-		_sfx_streams[kind] = _build_sfx_wav(kind)
 
 	var root_vp: Node = ctx.get_tree().root
 	if root_vp == null or not is_instance_valid(root_vp):
@@ -2422,7 +2293,7 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 		player = _sfx_players[base_idx % _sfx_players.size()]
 		_sfx_ring_idx = base_idx + 1
 	player.bus = "SFX"
-	player.stream = _sfx_streams[kind]
+	player.stream = stream
 	if kind == "blip":
 		var blip_pitches := [0.94, 1.00, 1.08, 1.14, 1.02]
 		player.pitch_scale = float(blip_pitches[_sfx_ring_idx % blip_pitches.size()])
@@ -2442,9 +2313,11 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 			target_db = -11.5
 		"blip":
 			target_db = -15.0
+		"hover", "cursor":
+			target_db = -16.0
 		"select":
 			target_db = -13.5
-		"close", "drawer", "open", "cancel":
+		"close", "drawer", "open", "pocket_open", "cancel":
 			target_db = -13.0
 		_:
 			target_db = -12.0

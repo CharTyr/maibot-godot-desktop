@@ -108,6 +108,30 @@ func _rm_rf(dir_path: String) -> void:
 	DirAccess.remove_absolute(dir_path)
 
 
+func _check_interactions() -> void:
+	var seen := {}
+	for is_ui in [false, true]:
+		var bank := ValleyPocketUiThemeScript.UI_SOUNDS if is_ui else ValleyToyboxSfxScript.INTERACTION_SOUNDS
+		for kind in bank:
+			var wav := ValleyPocketUiThemeScript._build_sfx_wav(kind) if is_ui else ValleyToyboxSfxScript._build_toybox_wav(kind)
+			var valid := wav != null and wav.format == AudioStreamWAV.FORMAT_16_BITS and not wav.stereo \
+				and wav.mix_rate == 44100 and wav.loop_mode == AudioStreamWAV.LOOP_DISABLED
+			if valid:
+				var pcm := wav.data
+				var peak := 0
+				for offset in range(0, pcm.size(), 2):
+					peak = maxi(peak, absi(pcm.decode_s16(offset)))
+				var fingerprint := hash(pcm)
+				valid = peak > 500 and peak < 30000 and not seen.has(fingerprint) \
+					and absi(pcm.decode_s16(0)) < 40 and absi(pcm.decode_s16(pcm.size() - 2)) < 40
+				seen[fingerprint] = true
+			_assert(valid, "%s has distinct audible PCM, headroom and quiet edges" % kind)
+	for kind in ["bait_scatter", "rod_cast", "water_plop", "fish_notice", "fish_nibble", "fish_bite", "fish_escape", "reel_splash"]:
+		_assert(ValleyToyboxSfxScript.INTERACTION_SOUNDS.has(kind), "Fishing cue present: " + kind)
+	for kind in ["cursor", "pocket_open", "hover"]:
+		_assert(ValleyPocketUiThemeScript.UI_SOUNDS.has(kind), "UI cue present: " + kind)
+
+
 func _check_step_bank(surface: String) -> void:
 	var bank: AudioStreamWAV = ValleyToyboxSfxScript.FOOTSTEP_BANKS[surface]
 	var valid := bank.format == AudioStreamWAV.FORMAT_16_BITS and not bank.stereo \
@@ -287,6 +311,14 @@ func _run() -> void:
 	)
 	_assert(nat.owl_bank.size() == 3, "2.4 Distant nocturnal owl bank loaded with 3 non-looping phrases")
 
+	_check_interactions()
+	for kind in ValleyNatureScript.CALL_COUNTS:
+		var clips: Array = nat._ensure_call_bank(kind)
+		var valid_bank: bool = clips.size() == ValleyNatureScript.CALL_COUNTS[kind]
+		for clip in clips:
+			valid_bank = valid_bank and not clip.loop and clip.get_length() > 0.3
+		_assert(valid_bank, "Complete non-looping ambience bank: " + kind)
+
 	# 3. Boot IsleKernel on Ocean Island & Verify Free-Roaming Camera Spatial Listening
 	var kernel := IsleKernelScript.new()
 	host.add_child(kernel)
@@ -432,6 +464,22 @@ func _run() -> void:
 		night_heard.has("crickets") and night_heard.has("owl"),
 		"5.2 Deep clear night weaves warm bell-crickets and rare distant woodland owl hoots"
 	)
+	nat.apply_isle_climate("clear_pollen", "summer", false, 12.0)
+	nat._mix(4.0)
+	var calm := true
+	for tick in 120:
+		nat._mix(0.25)
+		calm = calm and nat.pink_bed_player.volume_db < -85.0 and nat.players["canopy"].volume_db < -85.0
+	_assert(calm, "Clear weather leaves both wind tracks silent")
+	nat.apply_isle_climate("soft_snow", "winter", false, 23.0)
+	var snow_peak := -100.0
+	var quiet_after := 0
+	for tick in 80:
+		nat._mix(0.25)
+		snow_peak = maxf(snow_peak, nat.pink_bed_player.volume_db)
+		if snow_peak > -65.0 and nat.pink_bed_player.volume_db < -85.0 and nat.players["canopy"].volume_db < -85.0:
+			quiet_after += 1
+	_assert(snow_peak > -65.0 and snow_peak < -45.0 and quiet_after >= 12, "Snow night has a soft gust followed by quiet")
 	nat.playback = prev_pb
 
 	# 6. Nintendo Cutaway Indoor Sanctuary: Open vs Closed Window Curtains & Lit Hearth Purr

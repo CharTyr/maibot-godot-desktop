@@ -360,12 +360,17 @@ func _process(delta: float) -> void:
 
 
 func _trigger_celebration(_msg: String, from_global_pt: Vector2) -> void:
+	if IsleMotionScript.is_reduced_motion():
+		_bump_t = 0.0
+		_odo_pop_t = 1.0
+		return
 	_bump_t = 1.0
+	_odo_pop_t = 1.0
 	if DisplayServer.get_name() == "headless" or _odometer_rect.size.x <= 1.0:
 		return
 	var dst := _odometer_rect.position + _odometer_rect.size * 0.5
-	for i in range(6):
-		var angle := float(i) * 1.047 + 0.3
+	for i in range(5):
+		var angle := float(i) * (TAU / 5.0) + 0.3
 		var jitter := Vector2(cos(angle) * 14.0, sin(angle) * 10.0)
 		_fx_stars.append({
 			"from": from_global_pt + jitter,
@@ -512,7 +517,7 @@ func _compute_layout() -> void:
 	var pw := minf(vs.x - 10.0, 524.0 if _is_compact else 824.0)
 	var ph := minf(vs.y - 10.0, 348.0 if _is_compact else 540.0)
 	var px := roundf((vs.x - pw) * 0.5)
-	var bump_y := roundf(sin(_bump_t * PI) * 2.0) if _bump_t > 0.01 else 0.0
+	var bump_y := 0.0 if IsleMotionScript.is_reduced_motion() else (roundf(sin(_bump_t * PI) * 2.0) if _bump_t > 0.01 else 0.0)
 	var py := clampf(roundf((vs.y - ph) * 0.5) + bump_y, 2.0, maxf(2.0, vs.y - ph - 2.0))
 	_panel_rect = Rect2(px, py, pw, ph)
 	_split_two_pages = (pw >= 590.0 and ph >= 330.0)
@@ -723,7 +728,7 @@ func _dispatch_hit_action(item: Dictionary, click_pt: Vector2) -> void:
 		_switch_tab(String(item.get("tab", "redeem")))
 	elif kind == "redeem_offer":
 		var roid := String(item.get("offer_id", ""))
-		_bump_t = 1.0
+		_bump_t = 0.0 if IsleMotionScript.is_reduced_motion() else 1.0
 		_sync_process_state()
 		redeem_miles_requested.emit(roid)
 	elif kind == "focus_preset":
@@ -741,7 +746,7 @@ func _dispatch_hit_action(item: Dictionary, click_pt: Vector2) -> void:
 			_redraw_all()
 	elif kind == "focus_start":
 		var s_mins := int(item.get("minutes", nook_miles.preferred_focus_minutes if nook_miles != null else 25))
-		_bump_t = 1.0
+		_bump_t = 0.0 if IsleMotionScript.is_reduced_motion() else 1.0
 		_sync_process_state()
 		focus_start_requested.emit(s_mins)
 	elif kind == "focus_cancel":
@@ -850,7 +855,7 @@ func _draw() -> void:
 	for st in _fx_stars:
 		var t := IsleMotionScript.ease_out_ui(float(st.get("t", 0.0)))
 		var p0: Vector2 = st["from"] as Vector2
-		var p1: Vector2 = st["to"] as Vector2
+		var p1: Vector2 = _odometer_rect.position + _odometer_rect.size * 0.5 if _odometer_rect.size.x > 1.0 else (st["to"] as Vector2)
 		var pos := p0.lerp(p1, t) + Vector2(0.0, -sin(t * PI) * 26.0)
 		var alpha := 1.0 - maxf(0.0, (t - 0.72) / 0.28)
 		var sr := Rect2(roundf(pos.x - 4.0), roundf(pos.y - 4.0), 8.0, 8.0)

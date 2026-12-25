@@ -480,18 +480,22 @@ func _process(delta: float) -> void:
 		set_process(false)
 		return
 	var cam_dirty := false
+	var damp_k := 1.0 - exp(-12.0 * clampf(delta, 0.0, 0.1))
 	if _yaw_animating and not _dragging:
 		var diff := rad_to_deg(angle_difference(deg_to_rad(yaw_deg), deg_to_rad(_target_yaw_deg)))
 		if absf(diff) <= 0.6:
 			yaw_deg = _target_yaw_deg
 			_yaw_animating = false
 		else:
-			yaw_deg = wrapf(yaw_deg + diff * clampf(delta * 12.0, 0.0, 1.0), -180.0, 180.0)
+			yaw_deg = wrapf(yaw_deg + diff * damp_k, -180.0, 180.0)
 		_sync_actor_yaw()
 		yaw_changed.emit(yaw_deg)
 		cam_dirty = true
 	if absf(_focus_y - _target_focus_y) > 0.004:
-		_focus_y = lerpf(_focus_y, _target_focus_y, clampf(delta * 12.0, 0.0, 1.0))
+		_focus_y = lerpf(_focus_y, _target_focus_y, damp_k)
+		cam_dirty = true
+	elif _focus_y != _target_focus_y:
+		_focus_y = _target_focus_y
 		cam_dirty = true
 	var need_render := cam_dirty or _needs_render
 	if _reaction_timer > 0.0:

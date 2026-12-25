@@ -136,7 +136,7 @@ func open_modal() -> void:
 		companion.call("set_chat_view_open", true)
 	_compute_layout()
 	_sync_composer_state()
-	IsleMotionScript.animate_modal_open(self, 0.16)
+	IsleMotionScript.animate_modal_open(self, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	if _composer != null and _composer.editable:
 		_composer.grab_focus()

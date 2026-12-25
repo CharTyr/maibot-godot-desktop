@@ -11,6 +11,7 @@ class_name IsleWorldBubbleOverlay
 ##   - Zero lazy modal instantiation (uses IsleUiRoot.peek_modal) & set_process(false) when idle.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
 
 const KINSOKU_HEAD_FORBIDDEN: String = "。，！？、：；》）」』】”’…—～·.,!?;:)]}"
@@ -524,7 +525,10 @@ func _process(delta: float) -> void:
 				animating = true
 			var cur_p := float(st.get("pop", 1.0))
 			if cur_p < 1.0:
-				cur_p = minf(1.0, cur_p + delta / 0.14)
+				if DisplayServer.get_name() == "headless":
+					cur_p = 1.0
+				else:
+					cur_p = minf(1.0, cur_p + delta / 0.15)
 				st["pop"] = cur_p
 				animating = true
 			_anim_states[cid] = st
@@ -552,7 +556,7 @@ func _process(delta: float) -> void:
 		_frame_obstacles = obs
 		_frame_cache_tick = Engine.get_process_frames()
 		frame_sig ^= _hash_obstacles(obs)
-		if has_wish:
+		if has_wish and not IsleMotionScript.is_reduced_motion():
 			frame_sig ^= int(Time.get_ticks_msec() / 120) * 19937
 		if animating or not _had_active_last_frame or frame_sig != _last_settled_sig:
 			_last_settled_sig = frame_sig
@@ -955,10 +959,11 @@ func _draw() -> void:
 			elif final_rect.end.x <= anchor_sp.x - 8.0:
 				side_tail_dir = 1
 
+		var rm := IsleMotionScript.is_reduced_motion()
 		if is_wish_bubble:
 			# Stage 8 soft stepped cloud thought-bubble with 2 detached thought dots & integer +-1px bob
 			var w_alpha := clampf(float(st_d.get("pop", 1.0)), 0.0, 1.0)
-			var bob_y := roundf(sin(float(Time.get_ticks_msec()) * 0.0026 + float(absi(act.char_id.hash()) % 17)) * 1.0)
+			var bob_y := 0.0 if rm else roundf(sin(float(Time.get_ticks_msec()) * 0.0026 + float(absi(act.char_id.hash()) % 17)) * 1.0)
 			var wrx := roundf(final_rect.position.x)
 			var wry := roundf(final_rect.position.y + bob_y)
 			var wrw := final_rect.size.x
@@ -1005,16 +1010,13 @@ func _draw() -> void:
 				draw_texture(w_ic_tex, Vector2(roundf(wrx + (wrw - 12.0) * 0.5), roundf(wry + (wrh - 12.0) * 0.5)), Color(1.0, 1.0, 1.0, w_alpha))
 			continue
 
-		# 140ms pixel-locked vertical spring pop-in (strictly integer offset, ZERO fractional scale blur!)
+		# 150ms pixel-locked vertical spring pop-in (strictly integer offset, ZERO fractional scale blur!)
 		var raw_t := clampf(float(st_d.get("pop", 1.0)), 0.0, 1.0)
 		var alpha := clampf(raw_t * 1.45, 0.0, 1.0)
 		var bounce_y := 0.0
-		if raw_t < 1.0:
-			var c1 := 1.45
-			var c3 := c1 + 1.0
-			var tm1 := raw_t - 1.0
-			var k_pop := clampf(1.0 + c3 * tm1 * tm1 * tm1 + c1 * tm1 * tm1, 0.0, 1.12)
-			bounce_y = roundf(6.0 * (1.0 - k_pop))
+		if not rm and raw_t < 1.0:
+			var k_pop := IsleMotionScript.ease_out_gentle_back(raw_t)
+			bounce_y = roundf((10.0 if is_bang_badge else 8.0) * (1.0 - k_pop))
 
 		var tail_tip_x := clampf(roundf(anchor_sp.x), final_rect.position.x + 11.0, final_rect.end.x - 11.0)
 		var pivot := Vector2(tail_tip_x, final_rect.end.y + 6.0)

@@ -10,6 +10,7 @@ class_name IsleContextMenu
 ## - Uses M.KeycapState + mouse_default_cursor_shape (zero cursor stomping by IsleUiRoot!).
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
 
 signal action_selected(action: Dictionary)
@@ -142,6 +143,7 @@ func clear_hover_hint() -> void:
 func finish_animation_immediately() -> void:
 	_pop_elapsed = 2.0
 	_pop_animating = false
+	modulate.a = 1.0
 	set_process(false)
 	queue_redraw()
 
@@ -649,11 +651,19 @@ func open_at(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary
 		_layout_bouncy_pills(vs)
 	else:
 		_layout_ticket(vs)
-	_pop_elapsed = 0.0
-	_pop_animating = true
 	is_open = true
 	mouse_filter = Control.MOUSE_FILTER_PASS
-	set_process(true)
+	if DisplayServer.get_name() == "headless":
+		_pop_elapsed = 2.0
+		_pop_animating = false
+		modulate.a = 1.0
+		set_process(false)
+	else:
+		_pop_elapsed = 0.0
+		_pop_animating = true
+		var rm_open := IsleMotionScript.is_reduced_motion()
+		modulate.a = 0.25 if not _ticket.is_empty() else (0.0 if rm_open else 1.0)
+		set_process(true)
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
 
@@ -733,7 +743,9 @@ func _draw_ticket(f: Font) -> void:
 	var x := r.position.x
 	var y := r.position.y
 	var t := clampf(_pop_elapsed / POP_ITEM_DUR_S, 0.0, 1.0)
-	var dy_pop := roundf(6.0 * pow(1.0 - t, 3.0))
+	var ease_k := IsleMotionScript.ease_out_ui(t)
+	var pop_dir := -1.0 if (_panel_rect.get_center().y >= _anchor_pos.y) else 1.0
+	var dy_pop := 0.0 if IsleMotionScript.is_reduced_motion() else roundf(pop_dir * 6.0 * (1.0 - ease_k))
 	draw_set_transform(Vector2(0.0, dy_pop), 0.0)
 
 	# Layer 1: Molded Millennium Hardware Chassis
@@ -935,11 +947,13 @@ func _layout_bouncy_pills(vs: Vector2) -> void:
 
 func close_menu(play_sfx: bool = false) -> void:
 	if not is_open:
+		modulate.a = 1.0
 		return
 	if play_sfx:
 		ValleyPocketUiTheme.play_sfx("close", self)
 	is_open = false
 	_pop_animating = false
+	modulate.a = 1.0
 	set_process(false)
 	_kstate.reset(self)
 	if not _ticket.is_empty():
@@ -959,13 +973,23 @@ func close_menu(play_sfx: bool = false) -> void:
 
 func _process(delta: float) -> void:
 	if not is_open or not _pop_animating:
+		if not is_equal_approx(modulate.a, 1.0):
+			modulate.a = 1.0
 		set_process(false)
 		return
 	_pop_elapsed += delta
-	var total_dur := POP_ITEM_DUR_S + float(maxi(0, _actions.size() - 1)) * POP_STAGGER_S + 0.04
+	var reduced := IsleMotionScript.is_reduced_motion()
+	var is_ticket := not _ticket.is_empty()
+	var total_dur := POP_ITEM_DUR_S if (is_ticket or reduced) else (POP_ITEM_DUR_S + float(maxi(0, _actions.size() - 1)) * POP_STAGGER_S + 0.04)
 	if _pop_elapsed >= total_dur:
 		_pop_animating = false
 		set_process(false)
+	if is_ticket or reduced:
+		if not _pop_animating:
+			modulate.a = 1.0
+		else:
+			var tk := IsleMotionScript.ease_out_ui(clampf(_pop_elapsed / POP_ITEM_DUR_S, 0.0, 1.0))
+			modulate.a = clampf(lerpf(0.25 if is_ticket else 0.0, 1.0, tk), 0.0, 1.0)
 	queue_redraw()
 
 
@@ -1086,13 +1110,6 @@ func _input(event: InputEvent) -> void:
 			_consume_event()
 
 
-static func _ease_out_back(t: float) -> float:
-	var c1 := 1.85
-	var c3 := c1 + 1.0
-	var x := clampf(t, 0.0, 1.0) - 1.0
-	return 1.0 + c3 * x * x * x + c1 * x * x
-
-
 func _draw() -> void:
 	var f := M.get_body_font()
 	if f == null:
@@ -1129,10 +1146,11 @@ func _draw() -> void:
 		return
 
 	# 2. Crisp warm click-origin beacon dot right at the clicked object
-	var dot_u := clampf(_pop_elapsed / 0.12, 0.0, 1.0)
-	var dot_r := roundf(4.0 * _ease_out_back(dot_u))
+	var reduced := IsleMotionScript.is_reduced_motion()
+	var a := _anchor_pos
+	var dot_u := 1.0 if reduced else clampf(_pop_elapsed / 0.12, 0.0, 1.0)
+	var dot_r := 4.0 if reduced else roundf(4.0 * IsleMotionScript.ease_out_gentle_back(dot_u))
 	if dot_r >= 2.0:
-		var a := _anchor_pos
 		draw_rect(Rect2(a.x - dot_r + 1.0, a.y - dot_r + 1.0, dot_r * 2.0, dot_r * 2.0), M.COL_FLOAT_SHADOW, true)
 		M._draw_chamfer_rect(self, a.x - dot_r, a.y - dot_r, dot_r * 2.0, dot_r * 2.0, 1.0, M.COL_HOT)
 		draw_rect(Rect2(a.x - dot_r + 2.0, a.y - dot_r + 2.0, maxf(2.0, dot_r * 2.0 - 4.0), maxf(2.0, dot_r * 2.0 - 4.0)), M.COL_SCREEN, true)
@@ -1141,19 +1159,19 @@ func _draw() -> void:
 	for i in range(_actions.size()):
 		var act := _actions[i]
 		var target_r := _row_rects[i]
-		var raw_u := clampf((_pop_elapsed - float(i) * POP_STAGGER_S) / POP_ITEM_DUR_S, 0.0, 1.0)
+		var raw_u := 1.0 if reduced else clampf((_pop_elapsed - float(i) * POP_STAGGER_S) / POP_ITEM_DUR_S, 0.0, 1.0)
 		if raw_u <= 0.001:
 			continue
-		var is_settled := (raw_u >= 1.0)
-		var b_val := 1.0 if is_settled else _ease_out_back(raw_u)
+		var is_settled := reduced or (raw_u >= 1.0)
+		var b_val := 1.0 if is_settled else IsleMotionScript.ease_out_gentle_back(raw_u)
 		var is_dis := bool(act.get("disabled", false))
 		var rk := "row_%d" % i
 		var is_hov := (not is_dis) and (_kstate.is_hovered(rk) or i == _hover_row)
 		var is_prs := (not is_dis) and _kstate.is_pressed(rk)
-		var hov_lift := (-2.0 if not _flip_below else 2.0) if (is_hov and not is_prs and is_settled) else 0.0
+		var hov_lift := 0.0 if reduced else ((-2.0 if not _flip_below else 2.0) if (is_hov and not is_prs and is_settled) else 0.0)
 
 		var tgt_c := target_r.get_center() + Vector2(0.0, hov_lift)
-		var cur_c := tgt_c if is_settled else _anchor_pos.lerp(tgt_c, clampf(b_val, 0.0, 1.08))
+		var cur_c := tgt_c if is_settled else _anchor_pos.lerp(tgt_c, clampf(b_val, 0.0, 1.05))
 		var r := Rect2(roundf(cur_c.x - target_r.size.x * 0.5), roundf(cur_c.y - target_r.size.y * 0.5), target_r.size.x, target_r.size.y)
 
 		var is_capsule := bool(act.get("capsule", false))

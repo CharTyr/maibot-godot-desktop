@@ -24,6 +24,8 @@
 			--mv-danger-bg: #FCECE7;
 			--mv-danger-bd: #DF9E8E;
 			--mv-danger-ink: #8E3120;
+			--mv-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+			--mv-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
 		}
 
 		* {
@@ -74,7 +76,7 @@
 			background-color: var(--mv-linen);
 			background-image:
 				radial-gradient(circle at 50% 32%, #F7F1E4 0%, var(--mv-linen) 65%, var(--mv-linen-deep) 100%);
-			transition: opacity 280ms ease-out, visibility 280ms ease-out;
+			transition: opacity 240ms var(--mv-ease-out), visibility 240ms var(--mv-ease-out);
 		}
 
 		#mv-loader.is-hidden {
@@ -186,16 +188,19 @@
 		}
 
 		#mv-bar-fill {
-			width: 4%;
+			width: 100%;
 			height: 100%;
 			border-radius: 999px;
 			background: linear-gradient(180deg, var(--mv-coral-hi) 0%, var(--mv-coral) 58%, var(--mv-coral-deep) 100%);
-			transition: width 140ms ease-out;
+			transform-origin: left center;
+			transform: scaleX(0.04);
+			transition: transform 140ms var(--mv-ease-out);
 		}
 
 		#mv-bar-fill.is-indeterminate {
 			width: 34%;
-			animation: mv-slide 1.15s ease-in-out infinite alternate;
+			transform: none;
+			animation: mv-slide 1.15s var(--mv-ease-in-out) infinite alternate;
 		}
 
 		@keyframes mv-slide {
@@ -233,14 +238,21 @@
 			font-weight: 700;
 			cursor: pointer;
 			box-shadow: 0 2px 0 var(--mv-coral-deep);
+			transition: transform 160ms var(--mv-ease-out), box-shadow 160ms var(--mv-ease-out);
 		}
 
 		#mv-retry-btn.is-visible {
 			display: inline-block;
 		}
 
+		@media (hover: hover) and (pointer: fine) {
+			#mv-retry-btn:hover {
+				filter: brightness(1.04);
+			}
+		}
+
 		#mv-retry-btn:active {
-			transform: translateY(1px);
+			transform: translateY(1px) scale(0.97);
 			box-shadow: 0 1px 0 var(--mv-coral-deep);
 		}
 
@@ -262,6 +274,31 @@
 
 		.mv-drop-banner.is-active {
 			display: flex;
+		}
+
+		@media (prefers-reduced-motion: reduce) {
+			#mv-loader {
+				transition: opacity 180ms ease, visibility 180ms ease;
+			}
+			#mv-bar-fill {
+				transition: none;
+			}
+			#mv-bar-fill.is-indeterminate {
+				width: 100%;
+				animation: mv-pulse-opacity 1.6s ease-in-out infinite alternate;
+			}
+			#mv-retry-btn {
+				transition: opacity 160ms ease;
+			}
+			#mv-retry-btn:active {
+				transform: none;
+				opacity: 0.9;
+			}
+		}
+
+		@keyframes mv-pulse-opacity {
+			from { opacity: 0.45; }
+			to { opacity: 0.92; }
 		}
 	</style>
 	$GODOT_HEAD_INCLUDE
@@ -440,12 +477,13 @@
 			const clamped = Math.min(bestLoaded, bestTotal);
 			const pct = Math.max(3, Math.min(100, (clamped / bestTotal) * 100));
 			barFillEl.classList.remove('is-indeterminate');
-			barFillEl.style.width = pct.toFixed(1) + '%';
+			barFillEl.style.transform = 'scaleX(' + (pct / 100).toFixed(4) + ')';
 			statusBytesEl.textContent = formatMb(clamped) + ' / ' + formatMb(bestTotal);
 			if (clamped >= bestTotal && statusTextEl) {
 				statusTextEl.textContent = '正在唤醒 3D 海湾与选档台…';
 			}
 		} else {
+			barFillEl.style.transform = '';
 			barFillEl.classList.add('is-indeterminate');
 			statusBytesEl.textContent = bestLoaded > 0 ? formatMb(bestLoaded) : '准备中';
 		}
@@ -474,7 +512,7 @@
 			if (loaderEl && loaderEl.parentNode) {
 				loaderEl.parentNode.removeChild(loaderEl);
 			}
-		}, 320);
+		}, 280);
 	}
 
 	// Transparent streaming chunk reassembler for Cloudflare Pages (< 25 MiB per file).

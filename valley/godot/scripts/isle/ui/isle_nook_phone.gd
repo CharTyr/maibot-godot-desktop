@@ -86,12 +86,29 @@ var _hover_idx: int = -1
 var _page: int = 0
 var _page_slide_t: float = 1.0
 var _page_slide_dir: float = 1.0
+var _tile_hop_t: float = 1.0
 var _is_compact: bool = false
 var _bezel_x: float = 26.0
 var _card_sz: float = 36.0
-var _open_anim_t: float = 1.0 # 0.0 -> 1.0 over 0.28s (clamshell hinge open + LCD backlight wake!)
+var _open_anim_t: float = 1.0 # 0.0 -> 1.0 over 0.38s (dramatic clamshell hinge snap + double-stripe LCD wake + tile wave!)
 var _animating_open: bool = false
+var _layout_vp_size: Vector2 = Vector2.ZERO
 var _kstate: M.KeycapState = M.KeycapState.new()
+
+
+static func _pop_back(t: float, c1: float = 2.05) -> float:
+	var u := clampf(t, 0.0, 1.0)
+	var c3 := c1 + 1.0
+	var x := u - 1.0
+	return 1.0 + c3 * x * x * x + c1 * x * x
+
+
+func _trigger_tile_hop() -> void:
+	if DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion():
+		_tile_hop_t = 1.0
+		return
+	_tile_hop_t = 0.0
+	set_process(true)
 
 
 func _ready() -> void:
@@ -140,9 +157,8 @@ func set_live_portrait(tex: Texture2D) -> void:
 
 func open_phone() -> void:
 	# Kill any in-flight close tween & restore input/visuals before reopening (prevents S1-P0-33 invisible deadlock!)
-	IsleMotionScript.cancel_motion(self, true)
+	IsleMotionScript.cancel_motion(self, true, false)
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	modulate.a = 1.0
 	scale = Vector2.ONE
 	position.y = 0.0
 	is_open = true
@@ -150,9 +166,12 @@ func open_phone() -> void:
 	_hover_idx = -1
 	_page = clampi(_focus_idx / APPS_PER_PAGE, 0, _page_count() - 1)
 	_page_slide_t = 1.0
+	_tile_hop_t = 1.0
 	_kstate.reset(self)
-	_open_anim_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
-	_animating_open = (DisplayServer.get_name() != "headless")
+	var is_hl := DisplayServer.get_name() == "headless"
+	_open_anim_t = 1.0 if is_hl else 0.0
+	_animating_open = not is_hl
+	modulate.a = 0.0 if (_animating_open and IsleMotionScript.is_reduced_motion()) else 1.0
 	set_process(_animating_open)
 	ValleyPocketUiTheme.play_sfx("drawer", self)
 	_compute_layout()
@@ -169,7 +188,7 @@ func _set_page(new_page: int) -> void:
 		return
 	_page_slide_dir = 1.0 if (np > _page or (_page == _page_count() - 1 and np == 0)) else -1.0
 	_page = np
-	_page_slide_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+	_page_slide_t = 1.0 if (DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion()) else 0.0
 	if _page_slide_t < 1.0:
 		set_process(true)
 	_hover_idx = -1
@@ -177,6 +196,7 @@ func _set_page(new_page: int) -> void:
 	var p_end := mini(APPS.size() - 1, p_start + APPS_PER_PAGE - 1)
 	if _focus_idx < p_start or _focus_idx > p_end:
 		_focus_idx = p_start
+		_trigger_tile_hop()
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	_compute_layout()
 	queue_redraw()
@@ -186,6 +206,8 @@ func finish_open_animation_immediately() -> void:
 	_open_anim_t = 1.0
 	_animating_open = false
 	_page_slide_t = 1.0
+	_tile_hop_t = 1.0
+	modulate.a = 1.0
 	set_process(false)
 	queue_redraw()
 
@@ -195,14 +217,31 @@ func _process(delta: float) -> void:
 		set_process(false)
 		return
 	var dirty := false
+	var rm := IsleMotionScript.is_reduced_motion()
 	if _animating_open:
-		_open_anim_t = minf(1.0, _open_anim_t + delta / 0.28)
+		if rm:
+			_open_anim_t = minf(1.0, _open_anim_t + delta / 0.16)
+			modulate.a = IsleMotionScript.ease_out_ui(_open_anim_t)
+		else:
+			_open_anim_t = minf(1.0, _open_anim_t + delta / 0.38)
+			if modulate.a < 1.0:
+				modulate.a = 1.0
 		if _open_anim_t >= 1.0:
 			_open_anim_t = 1.0
 			_animating_open = false
+			modulate.a = 1.0
 		dirty = true
 	if _page_slide_t < 1.0:
-		_page_slide_t = minf(1.0, _page_slide_t + delta / 0.13)
+		if rm:
+			_page_slide_t = 1.0
+		else:
+			_page_slide_t = minf(1.0, _page_slide_t + delta / 0.21)
+		dirty = true
+	if _tile_hop_t < 1.0:
+		if rm:
+			_tile_hop_t = 1.0
+		else:
+			_tile_hop_t = minf(1.0, _tile_hop_t + delta / 0.15)
 		dirty = true
 	if dirty:
 		queue_redraw()
@@ -215,9 +254,11 @@ func close_phone() -> void:
 		return
 	is_open = false
 	_animating_open = false
+	_tile_hop_t = 1.0
 	set_process(false)
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
+		modulate.a = 1.0
 		closed.emit()
 	)
 
@@ -282,14 +323,18 @@ func _move_cursor(dx: int, dy: int) -> void:
 	if next_page != _page:
 		_page_slide_dir = 1.0 if dx > 0 else -1.0
 		_page = next_page
-		_page_slide_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+		_page_slide_t = 1.0 if (DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion()) else 0.0
 		if _page_slide_t < 1.0:
 			set_process(true)
 		ValleyPocketUiTheme.play_sfx("tab", self)
 	else:
 		ValleyPocketUiTheme.play_sfx("select", self)
-	_focus_idx = clampi(cand, 0, APPS.size() - 1)
+	var next_focus := clampi(cand, 0, APPS.size() - 1)
+	var focus_changed := (next_focus != _focus_idx)
+	_focus_idx = next_focus
 	_hover_idx = -1
+	if focus_changed:
+		_trigger_tile_hop()
 	_compute_layout()
 	queue_redraw()
 
@@ -436,6 +481,7 @@ func _compute_layout() -> void:
 	var dot_step := dots_span / float(maxi(1, p_cnt_pages))
 	for pi in range(p_cnt_pages):
 		_page_dot_rects.append(Rect2(roundf(dot_area_x + float(pi) * dot_step), py_pg, roundf(dot_step), pager_h))
+	_layout_vp_size = vs
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -454,6 +500,7 @@ func _gui_input(event: InputEvent) -> void:
 			_hover_idx = hi
 			if hi >= 0:
 				_focus_idx = hi
+				_trigger_tile_hop()
 			queue_redraw()
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -562,7 +609,8 @@ func _unhandled_input(event: InputEvent) -> void:
 func _draw() -> void:
 	if not is_open:
 		return
-	_compute_layout()
+	if _app_rects.is_empty() or _layout_vp_size != size:
+		_compute_layout()
 	if _app_rects.is_empty():
 		return
 	var f := ValleyPocketUiTheme.get_pixel_font()
@@ -570,22 +618,40 @@ func _draw() -> void:
 		return
 
 	var t := clampf(_open_anim_t, 0.0, 1.0)
-	var lid_t := 1.0 - pow(1.0 - clampf(t / 0.68, 0.0, 1.0), 3.0) # Snappy 190ms ease-out cubic lid unfold
-	var max_slide := maxf(0.0, size.y - _bot_shell.end.y - 6.0)
-	var slide_y := minf(max_slide, roundf((1.0 - lid_t) * (8.0 if _is_compact else 16.0)))
-	var lcd_wake := clampf((t - 0.45) / 0.55, 0.0, 1.0) # 140ms->280ms crisp LCD backlight wake!
+	var rm := IsleMotionScript.is_reduced_motion()
+	var lid_t := 1.0
+	var lid_h_scale := 1.0
+	var slide_y := 0.0
+	var lcd_wake := 1.0
+	var lcd_flash_active := false
+	if not rm:
+		var lid_u := clampf(t / 0.58, 0.0, 1.0)
+		var lid_back := _pop_back(lid_u, 1.65)
+		lid_t = clampf(lid_back, 0.0, 1.07)
+		lid_h_scale = clampf(0.08 + 0.92 * lid_back, 0.08, 1.07)
+		var sweep_u := clampf(t / 0.62, 0.0, 1.0)
+		var sweep_k := _pop_back(sweep_u, 2.05)
+		var rise_px := 34.0 if _is_compact else 56.0
+		var min_slide_y := maxf(-6.0, 2.0 - _top_shell.position.y)
+		slide_y = clampf(roundf((1.0 - sweep_k) * rise_px), min_slide_y, rise_px)
+		if t >= 0.42:
+			lcd_wake = clampf((t - 0.42) / 0.30, 0.0, 1.0)
+			lcd_flash_active = (t < 0.72)
+		else:
+			lcd_wake = 0.0
 
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0.18, 0.16, 0.14, 0.36 * lid_t), true)
+	draw_rect(Rect2(Vector2.ZERO, size), Color(0.18, 0.16, 0.14, 0.36 * clampf(lid_t, 0.0, 1.0)), true)
 
 	# Compute animated clamshell lid rect unfolding upward around central hinge barrel!
 	var hinge_r := Rect2(_hinge_rect.position + Vector2(0.0, slide_y), _hinge_rect.size)
 	var bot_r := Rect2(_bot_shell.position + Vector2(0.0, slide_y), _bot_shell.size)
-	var cur_top_h := roundf(maxf(20.0, _top_shell.size.y * (0.14 + 0.86 * lid_t)))
+	var max_top_h := maxf(_top_shell.size.y, hinge_r.position.y)
+	var cur_top_h := minf(max_top_h, roundf(maxf(14.0, _top_shell.size.y * lid_h_scale)))
 	var top_r := Rect2(_top_shell.position.x, hinge_r.position.y + 2.0 - cur_top_h, _top_shell.size.x, cur_top_h)
 
 	# === 1. UPPER CLAMSHELL LID (Unfolds from central hinge!) ===
 	M.draw_chassis(self, top_r, true, M.COL_PANEL)
-	if lid_t >= 0.88:
+	if lid_h_scale >= 0.90:
 		var spk_y := roundf(_top_lcd.position.y + slide_y + _top_lcd.size.y * 0.5 - 6.0)
 		var spk_lx := roundf(top_r.position.x + maxf(6.0, (_bezel_x - 6.0) * 0.5))
 		var spk_rx := roundf(top_r.end.x - maxf(12.0, (_bezel_x + 6.0) * 0.5))
@@ -596,13 +662,22 @@ func _draw() -> void:
 			M.draw_vent_louvers(self, _top_lcd.end.x, top_r.position.y + 6.0, 5, 8.0)
 		var anim_top_lcd := Rect2(_top_lcd.position + Vector2(0.0, slide_y), _top_lcd.size)
 		M.draw_lcd_screen(self, anim_top_lcd, false, true)
-		if slide_y == 0.0:
+		if rm or t >= 0.42:
+			if slide_y != 0.0:
+				draw_set_transform(Vector2(0.0, slide_y), 0.0, Vector2.ONE)
 			_draw_top_screen_content(f)
-		if lcd_wake < 1.0:
-			var flash_a := (1.0 - lcd_wake) * 0.72
-			draw_rect(Rect2(anim_top_lcd.position + Vector2(3.0, 3.0), anim_top_lcd.size - Vector2(6.0, 6.0)), Color(0.98, 0.97, 0.92, flash_a), true)
-			var scan_y := roundf(anim_top_lcd.position.y + 4.0 + (anim_top_lcd.size.y - 10.0) * lcd_wake)
-			draw_rect(Rect2(anim_top_lcd.position.x + 4.0, scan_y, anim_top_lcd.size.x - 8.0, 3.0), Color(0.56, 0.84, 0.63, 0.75 * (1.0 - lcd_wake)), true)
+			if slide_y != 0.0:
+				draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		elif not rm:
+			draw_rect(Rect2(anim_top_lcd.position + Vector2(3.0, 3.0), anim_top_lcd.size - Vector2(6.0, 6.0)), Color(0.89, 0.92, 0.87, 0.84), true)
+		if lcd_flash_active:
+			var flash_a := pow(1.0 - lcd_wake, 1.35) * 0.86
+			draw_rect(Rect2(anim_top_lcd.position + Vector2(3.0, 3.0), anim_top_lcd.size - Vector2(6.0, 6.0)), Color(0.93, 0.99, 0.94, flash_a), true)
+			var scan_prog := IsleMotionScript.ease_out_ui(lcd_wake)
+			var scan_y1 := roundf(anim_top_lcd.position.y + 4.0 + (anim_top_lcd.size.y - 12.0) * scan_prog)
+			var scan_y2 := maxf(anim_top_lcd.position.y + 4.0, scan_y1 - 7.0)
+			draw_rect(Rect2(anim_top_lcd.position.x + 4.0, scan_y1, anim_top_lcd.size.x - 8.0, 3.0), Color(0.46, 0.92, 0.62, 0.88 * (1.0 - lcd_wake)), true)
+			draw_rect(Rect2(anim_top_lcd.position.x + 4.0, scan_y2, anim_top_lcd.size.x - 8.0, 2.0), Color(0.68, 0.98, 0.78, 0.62 * (1.0 - lcd_wake)), true)
 
 	# === 2. LOWER TOUCH DECK (Exact matching width + subtle embossed DS tactile D-Pad / ABXY!) ===
 	M.draw_chassis(self, bot_r, true, M.COL_SHELL)
@@ -631,80 +706,135 @@ func _draw() -> void:
 	draw_rect(Rect2(hinge_r.end.x - 30.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), M.COL_LINE, true)
 	draw_rect(Rect2(hinge_r.end.x - 29.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), Color("#F6F1E3", 0.72), true)
 	draw_rect(Rect2(roundf(hinge_r.position.x + hinge_r.size.x * 0.5 - 2.0), roundf(hinge_r.position.y + hinge_r.size.y * 0.5 - 1.0), 4.0, 2.0), M.COL_LINE, true)
-	M.draw_led(self, Vector2(hinge_r.end.x - 20.0, roundf(hinge_r.position.y + (hinge_r.size.y - 6.0) * 0.5)), t > 0.15)
+	var led_pos := Vector2(hinge_r.end.x - 20.0, roundf(hinge_r.position.y + (hinge_r.size.y - 6.0) * 0.5))
+	if not rm and t > 0.14 and t < 0.48:
+		var halo_u := sin(clampf((t - 0.14) / 0.34, 0.0, 1.0) * PI)
+		draw_rect(Rect2(led_pos - Vector2(3.0, 3.0), Vector2(12.0, 12.0)), Color(0.42, 0.94, 0.58, 0.32 * halo_u), true)
+		draw_rect(Rect2(led_pos - Vector2(1.0, 1.0), Vector2(8.0, 8.0)), Color(0.75, 1.0, 0.82, 0.58 * halo_u), true)
+	M.draw_led(self, led_pos, rm or t > 0.14)
 
 	# === 4. LOWER TOUCH-SCREEN LCD (Exact same width as Upper Screen!) ===
 	var anim_bot_lcd := Rect2(_bot_lcd.position + Vector2(0.0, slide_y), _bot_lcd.size)
 	M.draw_lcd_screen(self, anim_bot_lcd, false, true)
-	if slide_y > 0.0:
-		draw_rect(Rect2(anim_bot_lcd.position + Vector2(3.0, 3.0), anim_bot_lcd.size - Vector2(6.0, 6.0)), Color(0.98, 0.97, 0.92, 0.85), true)
-		return
-	var active_i := _active_idx()
-	var p_start_d := _page * APPS_PER_PAGE
-	var slide_dx := 0.0 if _page_slide_t >= 1.0 else roundf((1.0 - IsleMotionScript.ease_out_ui(_page_slide_t)) * 10.0 * _page_slide_dir)
-	for li in range(_app_rects.size()):
-		var i := p_start_d + li
-		if i >= APPS.size():
-			break
-		var ad: Dictionary = APPS[i] as Dictionary
-		var aid := String(ad["id"])
-		var unlocked := _is_app_unlocked(aid)
-		var r := Rect2(_app_rects[li].position + Vector2(slide_dx, 0.0), _app_rects[li].size)
-		var is_act := (i == active_i)
-		var ak := "app_%d" % i
-		var is_down := _kstate.is_pressed(ak)
-		var card_sz := _card_sz
-		var lbl_h := 13.0
-		var unit_h := card_sz + 1.0 + lbl_h
-		var unit_y := roundf(r.position.y + maxf(1.0, floorf((r.size.y - unit_h) * 0.5)))
-		var cr := Rect2(roundf(r.position.x + (r.size.x - card_sz) * 0.5), unit_y, card_sz, card_sz)
-		var face: Rect2
-		if not unlocked:
-			face = M.draw_keycap(self, cr, "locked", false, false)
-		elif is_act:
-			face = M.draw_keycap(self, cr, "mint", is_down, true)
-			M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
-		else:
-			face = M.draw_tinted_keycap(self, cr, Color.html(String(ad["bg"])), is_down, _kstate.is_hovered(ak))
-		var ic_px := 24
-		var ic := M.get_duotone_icon(String(ad["icon"]), ic_px, not unlocked)
-		if ic != null:
-			draw_texture(ic, Vector2(floorf(face.position.x + (face.size.x - float(ic_px)) * 0.5), floorf(face.position.y + (face.size.y - float(ic_px)) * 0.5)))
-		if aid == "nook_miles" and unlocked and nook_miles != null and nook_miles.focus_active:
-			M.draw_led(self, Vector2(cr.end.x - 7.0, cr.position.y - 2.0), true)
-		var lbl := String(ad["short"])
-		var lw := M.measure_text_px(lbl, 12)
-		var lbl_band_y := cr.end.y + 1.0
-		M.draw_text(self, f, Vector2(roundf(r.position.x + (r.size.x - lw) * 0.5), M.text_baseline_y(lbl_band_y, lbl_h, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if unlocked else M.COL_SCREEN_DIM)
+	if not rm and t < 0.42:
+		draw_rect(Rect2(anim_bot_lcd.position + Vector2(3.0, 3.0), anim_bot_lcd.size - Vector2(6.0, 6.0)), Color(0.89, 0.92, 0.87, 0.84), true)
+	else:
+		var active_i := _active_idx()
+		var p_start_d := _page * APPS_PER_PAGE
+		var slide_dx := 0.0
+		if not rm and _page_slide_t < 1.0:
+			var page_k := _pop_back(_page_slide_t, 1.85)
+			slide_dx = clampf(roundf((1.0 - page_k) * 48.0), -5.0, 48.0) * _page_slide_dir
+		var active_hop_y := 0.0
+		if not rm and not _animating_open and _tile_hop_t < 1.0:
+			if _tile_hop_t < 0.38:
+				active_hop_y = -roundf(IsleMotionScript.ease_out_ui(_tile_hop_t / 0.38) * 4.0)
+			else:
+				var settle_u := (_tile_hop_t - 0.38) / 0.62
+				active_hop_y = roundf(-4.0 * (1.0 - _pop_back(settle_u, 2.05)))
+		var lcd_inner_l := anim_bot_lcd.position.x + 4.0
+		var lcd_inner_r := anim_bot_lcd.end.x - 4.0
+		var lcd_off := Vector2(0.0, slide_y)
+		for li in range(_app_rects.size()):
+			var i := p_start_d + li
+			if i >= APPS.size():
+				break
+			var tile_dy := 0.0
+			var tile_u := 1.0
+			if not rm and t < 1.0:
+				var col_i := li % GRID_COLS
+				var row_i := li / GRID_COLS
+				var diag := col_i + row_i
+				var delay := float(diag) * 0.042
+				tile_u = clampf((t - 0.44 - delay) / 0.38, 0.0, 1.0)
+				if tile_u <= 0.001:
+					continue
+				tile_dy = roundf((1.0 - _pop_back(tile_u, 2.05)) * 20.0)
+			var ad: Dictionary = APPS[i] as Dictionary
+			var aid := String(ad["id"])
+			var unlocked := _is_app_unlocked(aid)
+			var base_r := _app_rects[li]
+			var card_sz := _card_sz
+			var lbl_h := 13.0
+			var unit_h := card_sz + 1.0 + lbl_h
+			var is_act := (i == active_i)
+			var hop_dy := active_hop_y if is_act else 0.0
+			var base_unit_y := roundf(base_r.position.y + slide_y + maxf(1.0, floorf((base_r.size.y - unit_h) * 0.5)))
+			var total_dy := tile_dy + hop_dy
+			if total_dy > 0.0:
+				var max_tile_dy := maxf(0.0, anim_bot_lcd.end.y - 4.0 - (base_unit_y + unit_h))
+				total_dy = minf(total_dy, max_tile_dy)
+			elif total_dy < 0.0:
+				var min_tile_dy := minf(0.0, (anim_bot_lcd.position.y + 3.0) - base_unit_y)
+				total_dy = maxf(total_dy, min_tile_dy)
+			var r := Rect2(base_r.position + Vector2(slide_dx, slide_y + total_dy), base_r.size)
+			var unit_y := roundf(r.position.y + maxf(1.0, floorf((r.size.y - unit_h) * 0.5)))
+			var cr := Rect2(roundf(r.position.x + (r.size.x - card_sz) * 0.5), unit_y, card_sz, card_sz)
+			var lbl := String(ad["short"])
+			var lw := M.measure_text_px(lbl, 12)
+			var lbl_x := roundf(r.position.x + (r.size.x - lw) * 0.5)
+			# Strict horizontal clip against lower LCD bezel edges during bold 48px carousel page flips
+			var tile_min_x := minf(cr.position.x - (2.0 if is_act else 0.0), lbl_x)
+			var tile_max_x := maxf(cr.end.x + (2.0 if is_act else 0.0), lbl_x + lw)
+			if tile_min_x < lcd_inner_l or tile_max_x > lcd_inner_r:
+				continue
+			var ak := "app_%d" % i
+			var is_down := _kstate.is_pressed(ak)
+			var face: Rect2
+			if not unlocked:
+				face = M.draw_keycap(self, cr, "locked", false, false)
+			elif is_act:
+				face = M.draw_keycap(self, cr, "mint", is_down, true)
+				M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
+			else:
+				face = M.draw_tinted_keycap(self, cr, Color.html(String(ad["bg"])), is_down, _kstate.is_hovered(ak))
+			var ic_px := 24
+			var ic := M.get_duotone_icon(String(ad["icon"]), ic_px, not unlocked)
+			if ic != null:
+				draw_texture(ic, Vector2(floorf(face.position.x + (face.size.x - float(ic_px)) * 0.5), floorf(face.position.y + (face.size.y - float(ic_px)) * 0.5)))
+			if not rm and t < 1.0 and tile_u > 0.75 and tile_u < 0.98:
+				var glint_u := sin(((tile_u - 0.75) / 0.23) * PI)
+				draw_rect(Rect2(face.position + Vector2(1.0, 1.0), face.size - Vector2(2.0, 2.0)), Color(1.0, 0.99, 0.94, 0.42 * glint_u), true)
+				draw_rect(Rect2(face.position.x + 2.0, face.position.y + 1.0, maxf(2.0, face.size.x - 4.0), 2.0), Color(1.0, 1.0, 0.97, 0.78 * glint_u), true)
+			if aid == "nook_miles" and unlocked and nook_miles != null and nook_miles.focus_active:
+				M.draw_led(self, Vector2(cr.end.x - 7.0, cr.position.y - 2.0), true)
+			var lbl_band_y := cr.end.y + 1.0
+			M.draw_text(self, f, Vector2(lbl_x, M.text_baseline_y(lbl_band_y, lbl_h, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if unlocked else M.COL_SCREEN_DIM)
 
-	# Tactile Nintendo Page Strip ([◀]  ● ○  [▶]) inside bottom of lower touch LCD
-	var prev_hov := _kstate.is_hovered("page_prev")
-	var next_hov := _kstate.is_hovered("page_next")
-	M._draw_round_box(self, _page_prev_rect, Color("#FFFBF0") if prev_hov else Color("#EFE9DA"), Color("#C6BBA4"), 1, 5)
-	M._draw_round_box(self, _page_next_rect, Color("#FFFBF0") if next_hov else Color("#EFE9DA"), Color("#C6BBA4"), 1, 5)
-	var ic_l := M.get_duotone_icon("chevron_left", 12, false)
-	var ic_r := M.get_duotone_icon("chevron_right", 12, false)
-	if ic_l != null:
-		draw_texture(ic_l, Vector2(roundf(_page_prev_rect.position.x + (_page_prev_rect.size.x - 12.0) * 0.5), roundf(_page_prev_rect.position.y + (_page_prev_rect.size.y - 12.0) * 0.5)))
-	if ic_r != null:
-		draw_texture(ic_r, Vector2(roundf(_page_next_rect.position.x + (_page_next_rect.size.x - 12.0) * 0.5), roundf(_page_next_rect.position.y + (_page_next_rect.size.y - 12.0) * 0.5)))
-	for pi in range(_page_dot_rects.size()):
-		var dr := _page_dot_rects[pi]
-		var is_cur_p := (pi == _page)
-		var dw_d := 12.0 if is_cur_p else 6.0
-		var dh_d := 6.0
-		var dot_r := Rect2(roundf(dr.position.x + (dr.size.x - dw_d) * 0.5), roundf(dr.position.y + (dr.size.y - dh_d) * 0.5), dw_d, dh_d)
-		M._draw_round_box(self, dot_r, M.COL_HOT if is_cur_p else Color("#C8BEA8"), M.COL_HOT_SIDE if is_cur_p else Color("#ACA28C"), 1, 3)
-	if lcd_wake < 1.0:
-		var flash_b := (1.0 - lcd_wake) * 0.72
-		draw_rect(Rect2(anim_bot_lcd.position + Vector2(3.0, 3.0), anim_bot_lcd.size - Vector2(6.0, 6.0)), Color(0.98, 0.97, 0.92, flash_b), true)
-		var scan_yb := roundf(anim_bot_lcd.position.y + 4.0 + (anim_bot_lcd.size.y - 10.0) * lcd_wake)
-		draw_rect(Rect2(anim_bot_lcd.position.x + 4.0, scan_yb, anim_bot_lcd.size.x - 8.0, 3.0), Color(0.56, 0.84, 0.63, 0.75 * (1.0 - lcd_wake)), true)
+		# Tactile Nintendo Page Strip ([◀]  ● ○  [▶]) inside bottom of lower touch LCD
+		var prev_hov := _kstate.is_hovered("page_prev")
+		var next_hov := _kstate.is_hovered("page_next")
+		var prev_r := Rect2(_page_prev_rect.position + lcd_off, _page_prev_rect.size)
+		var next_r := Rect2(_page_next_rect.position + lcd_off, _page_next_rect.size)
+		M._draw_round_box(self, prev_r, Color("#FFFBF0") if prev_hov else Color("#EFE9DA"), Color("#C6BBA4"), 1, 5)
+		M._draw_round_box(self, next_r, Color("#FFFBF0") if next_hov else Color("#EFE9DA"), Color("#C6BBA4"), 1, 5)
+		var ic_l := M.get_duotone_icon("chevron_left", 12, false)
+		var ic_r := M.get_duotone_icon("chevron_right", 12, false)
+		if ic_l != null:
+			draw_texture(ic_l, Vector2(roundf(prev_r.position.x + (prev_r.size.x - 12.0) * 0.5), roundf(prev_r.position.y + (prev_r.size.y - 12.0) * 0.5)))
+		if ic_r != null:
+			draw_texture(ic_r, Vector2(roundf(next_r.position.x + (next_r.size.x - 12.0) * 0.5), roundf(next_r.position.y + (next_r.size.y - 12.0) * 0.5)))
+		for pi in range(_page_dot_rects.size()):
+			var dr := Rect2(_page_dot_rects[pi].position + lcd_off, _page_dot_rects[pi].size)
+			var is_cur_p := (pi == _page)
+			var dw_d := 12.0 if is_cur_p else 6.0
+			var dh_d := 6.0
+			var dot_r := Rect2(roundf(dr.position.x + (dr.size.x - dw_d) * 0.5), roundf(dr.position.y + (dr.size.y - dh_d) * 0.5), dw_d, dh_d)
+			M._draw_round_box(self, dot_r, M.COL_HOT if is_cur_p else Color("#C8BEA8"), M.COL_HOT_SIDE if is_cur_p else Color("#ACA28C"), 1, 3)
+		if lcd_flash_active:
+			var flash_b := pow(1.0 - lcd_wake, 1.35) * 0.86
+			draw_rect(Rect2(anim_bot_lcd.position + Vector2(3.0, 3.0), anim_bot_lcd.size - Vector2(6.0, 6.0)), Color(0.93, 0.99, 0.94, flash_b), true)
+			var scan_prog_b := IsleMotionScript.ease_out_ui(lcd_wake)
+			var scan_yb1 := roundf(anim_bot_lcd.position.y + 4.0 + (anim_bot_lcd.size.y - 12.0) * scan_prog_b)
+			var scan_yb2 := maxf(anim_bot_lcd.position.y + 4.0, scan_yb1 - 7.0)
+			draw_rect(Rect2(anim_bot_lcd.position.x + 4.0, scan_yb1, anim_bot_lcd.size.x - 8.0, 3.0), Color(0.46, 0.92, 0.62, 0.88 * (1.0 - lcd_wake)), true)
+			draw_rect(Rect2(anim_bot_lcd.position.x + 4.0, scan_yb2, anim_bot_lcd.size.x - 8.0, 2.0), Color(0.68, 0.98, 0.78, 0.62 * (1.0 - lcd_wake)), true)
 
-	# === 5. SLEEK BOTTOM HARDWARE MICRO-BUTTONS (Island Chat / Quick Miles / Real SFX Toggle / Close Lid) ===
+	# === 5. SLEEK BOTTOM HARDWARE MICRO-BUTTONS (Ride smoothly with bot_r from frame 1 — zero mid-unfold pop-in!) ===
+	var pill_off := Vector2(0.0, slide_y)
 	var mb_ready := maibot_companion != null and bool(maibot_companion.call("is_ready"))
 	var mb_unread := int(maibot_companion.get("unread_count")) if maibot_companion != null else 0
-	var f_ch := M.draw_keycap(self, _pill_chat_rect, "mint" if mb_ready else "normal", _kstate.is_pressed("pill_chat"), _kstate.is_hovered("pill_chat"))
+	var f_ch := M.draw_keycap(self, Rect2(_pill_chat_rect.position + pill_off, _pill_chat_rect.size), "mint" if mb_ready else "normal", _kstate.is_pressed("pill_chat"), _kstate.is_hovered("pill_chat"))
 	var ch_txt := "聊天"
 	var ch_tw := M.measure_text_px(ch_txt, 12)
 	var ch_led := mb_ready or mb_unread > 0
@@ -715,13 +845,13 @@ func _draw() -> void:
 		ch_ux += 10.0
 	M.draw_text(self, f, Vector2(ch_ux, M.text_baseline_y(f_ch.position.y, f_ch.size.y, 12)), ch_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if mb_ready else M.COL_INK_DEEP)
 
-	var f_m := M.draw_keycap(self, _pill_miles_rect, "normal", _kstate.is_pressed("pill_miles"), _kstate.is_hovered("pill_miles"))
+	var f_m := M.draw_keycap(self, Rect2(_pill_miles_rect.position + pill_off, _pill_miles_rect.size), "normal", _kstate.is_pressed("pill_miles"), _kstate.is_hovered("pill_miles"))
 	var m_txt := "印记"
 	var m_tw := M.measure_text_px(m_txt, 12)
 	M.draw_text(self, f, Vector2(roundf(f_m.position.x + (f_m.size.x - m_tw) * 0.5), M.text_baseline_y(f_m.position.y, f_m.size.y, 12)), m_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	var is_muted := ValleyPocketUiTheme.sfx_muted
-	var f_s := M.draw_keycap(self, _pill_mute_rect, "locked" if is_muted else "normal", _kstate.is_pressed("pill_mute"), _kstate.is_hovered("pill_mute"))
+	var f_s := M.draw_keycap(self, Rect2(_pill_mute_rect.position + pill_off, _pill_mute_rect.size), "locked" if is_muted else "normal", _kstate.is_pressed("pill_mute"), _kstate.is_hovered("pill_mute"))
 	var s_txt := "静音" if is_muted else "音效"
 	var s_led_sz := 6.0
 	var s_gap := 5.0
@@ -730,7 +860,7 @@ func _draw() -> void:
 	M.draw_led(self, Vector2(s_ux, roundf(f_s.position.y + (f_s.size.y - s_led_sz) * 0.5)), not is_muted)
 	M.draw_text(self, f, Vector2(s_ux + s_led_sz + s_gap, M.text_baseline_y(f_s.position.y, f_s.size.y, 12)), s_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM if is_muted else M.COL_INK_DEEP)
 
-	var f_c := M.draw_keycap(self, _pill_close_rect, "normal", _kstate.is_pressed("pill_close"), _kstate.is_hovered("pill_close"))
+	var f_c := M.draw_keycap(self, Rect2(_pill_close_rect.position + pill_off, _pill_close_rect.size), "normal", _kstate.is_pressed("pill_close"), _kstate.is_hovered("pill_close"))
 	var c_txt := "合盖"
 	var c_tw := M.measure_text_px(c_txt, 12)
 	M.draw_text(self, f, Vector2(roundf(f_c.position.x + (f_c.size.x - c_tw) * 0.5), M.text_baseline_y(f_c.position.y, f_c.size.y, 12)), c_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)

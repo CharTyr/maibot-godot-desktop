@@ -28,9 +28,9 @@ var current_phenomenon_label := ""
 var last_weather_sample: Dictionary = {}
 var players := {}
 var audio_rng := RandomNumberGenerator.new()
-var gust := 0.0
-var gust_target := 0.0
-var gust_wait := 0.0
+var gust_wait := 6.0
+var gust_duration := 0.0
+var gust_strength := 0.0
 
 var call_player := AudioStreamPlayer.new()
 var room_player := AudioStreamPlayer.new()
@@ -112,7 +112,6 @@ const BIOME_BG_HEX := {
 }
 var _last_atmo_sync_sig: int = 0
 var _has_atmo_sync_sig: bool = false
-var _last_pink_pitch_scale: float = -1.0
 var _last_acoustic_profile_sig: int = -1
 var _isle_climate_active: bool = false
 var _isle_weather_id: String = CLEAR
@@ -1203,6 +1202,26 @@ func _proximity_and_pan(points: PackedVector3Array, near_m: float, far_m: float,
 	return Vector2(prox, pan)
 
 
+func _wind_envelope(dt: float, breeze: float) -> float:
+	if breeze <= 0.0:
+		gust_wait = 6.0
+		gust_duration = 0.0
+		return 0.0
+	# Positive time counts down the lull, negative time tracks the gust.
+	gust_wait -= dt
+	if gust_wait > 0.0:
+		return 0.0
+	if gust_duration == 0.0:
+		gust_duration = audio_rng.randf_range(4.0, 8.0)
+		gust_strength = audio_rng.randf_range(0.55, 1.0)
+	var phase := -gust_wait / gust_duration
+	if phase >= 1.0:
+		gust_duration = 0.0
+		gust_wait = audio_rng.randf_range(9.0, 21.0)
+		return 0.0
+	return sin(PI * phase) ** 2 * gust_strength * sqrt(breeze)
+
+
 func _mix(dt: float) -> void:
 	timer -= dt
 	if timer <= 0.0:
@@ -1250,16 +1269,17 @@ func _mix(dt: float) -> void:
 	var tent_bleed: float = 0.24 if (_isle_climate_active and is_in and _indoor_is_tent) else 0.0
 	var shelter_bleed: float = maxf(win_bleed, tent_bleed)
 
-	gust_wait -= dt
-	if gust_wait <= 0.0:
-		gust_wait = audio_rng.randf_range(9.5, 22.0)
-		gust_target = audio_rng.randf()
-	gust = lerpf(gust, gust_target, 1.0 - exp(-dt * 0.20))
-
-	var canopy_mul: float = 0.42 if is_snow_out else 1.0
-	var night_calm: float = 1.0 - 0.18 * _night()
-	var canopy_base: float = (0.048 + gust * 0.026 + wind * 0.058) * canopy_mul * night_calm
-	var canopy_target: float = canopy_base * outdoors + (0.026 + gust * 0.014) * win_bleed
+	# Clear weather still moves the foliage visually (wind = 0.14).
+	# Both audio layers need a silent interval, including between snow gusts.
+	var breeze := smoothstep(0.15, 0.40, wind)
+	if is_in and shelter_bleed > 0.0:
+		breeze = 0.6 if outdoor_rain_held or w_now == AUTUMN else 0.0
+	var gust := _wind_envelope(dt, breeze)
+	var exposure := outdoors + shelter_bleed
+	var wind_level := gust * exposure * (1.0 - 0.40 * _night())
+	if is_snow_out:
+		wind_level *= 0.55
+	var canopy_target := wind_level * 0.055
 	_gain("canopy", canopy_target, dt, is_in and win_bleed <= 0.001)
 
 	var brook_target: float = water_gain * (outdoors + win_bleed * 0.85)
@@ -1280,24 +1300,7 @@ func _mix(dt: float) -> void:
 	var room_target: float = (0.040 + roof * 0.016 + (0.008 if _indoor_lit_hearth else 0.0)) if is_in else 0.0
 	_gain_player(room_player, room_target, dt, false)
 
-	var pink_target: float = 0.0
-	var want_pink_pitch: float = _last_pink_pitch_scale
-	if not is_in:
-		if is_snow_out:
-			want_pink_pitch = 0.82
-			pink_target = 0.050 + gust * 0.015
-		elif rain >= 0.01:
-			want_pink_pitch = 1.02
-			pink_target = 0.040 + rain * 0.058
-		else:
-			want_pink_pitch = 0.96
-			pink_target = (0.034 + gust * 0.015 + wind * 0.026) * night_calm
-	elif shelter_bleed > 0.001:
-		want_pink_pitch = 0.90
-		pink_target = (0.022 + gust * 0.010 + out_rain_amt * 0.024) * shelter_bleed
-	if want_pink_pitch > 0.0 and not is_equal_approx(want_pink_pitch, _last_pink_pitch_scale):
-		_last_pink_pitch_scale = want_pink_pitch
-		pink_bed_player.pitch_scale = want_pink_pitch
+	var pink_target := wind_level * 0.025
 	_gain_player(pink_bed_player, pink_target, dt, is_in and shelter_bleed <= 0.001)
 
 	# Ocean Island 47s polyrhythmic surf wash vs Lake District 34s alpine cedar-dock water lapping

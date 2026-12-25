@@ -10,6 +10,7 @@ class_name IsleCameraMode
 ##   - Indoor void auto-crop + Stage 8 authentic 2-stage Polaroid ejection (-5.0° -> -2.4° & #4B3B32 -> #D8C5AA -> 0)!
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 signal photo_saved(photo_path: String)
 signal polaroid_captured(photo_info: Dictionary)
@@ -1600,13 +1601,14 @@ func _draw() -> void:
 		M.draw_icon_keycap(self, _btn_album_rect, "book", "相册", "normal", _pressed_tag == "album", _hover_tag == "album")
 		M.draw_icon_keycap(self, _btn_close_rect, "close", "", "normal", _pressed_tag == "close", _hover_tag == "close")
 
-	# 4. Stage 8 Authentic 2-Stage Developing Polaroid Print Card (-5.0° -> -2.4° & #4B3B32 -> #D8C5AA -> 0!)
+	# 4. Stage 8 Authentic 2-Stage Developing Polaroid Print Card (-7.5° -> -2.4° & #4B3B32 -> #D8C5AA -> 0!)
+	var rm := IsleMotionScript.is_reduced_motion()
 	if _polaroid_visible and _polaroid_tex != null:
 		var cw := 152.0 if _is_compact else 210.0
 		var ch := 118.0 if _is_compact else 160.0
 		var eject_u := _ease_out_cubic(_polaroid_elapsed / POLAROID_EJECT_DUR)
-		var rot_deg := lerpf(-5.0, -2.4, eject_u)
-		var slide_y := (1.0 - eject_u) * 26.0
+		var rot_deg := -2.4 if rm else lerpf(-7.5, -2.4, eject_u)
+		var slide_y := 0.0 if rm else roundf((1.0 - eject_u) * 34.0)
 		var card_alpha := clampf(_polaroid_elapsed / 0.22, 0.0, 1.0)
 		if _polaroid_elapsed > POLAROID_TOTAL_DUR - POLAROID_FADE_OUT_DUR:
 			card_alpha = clampf((POLAROID_TOTAL_DUR - _polaroid_elapsed) / POLAROID_FADE_OUT_DUR, 0.0, 1.0)
@@ -1642,4 +1644,5 @@ func _draw() -> void:
 
 	# 5. Mechanical Shutter Flash Wash
 	if _flash_alpha > 0.005:
-		draw_rect(Rect2(Vector2.ZERO, size), Color(1.0, 0.992, 0.968, _flash_alpha), true)
+		var flash_a := minf(_flash_alpha, 0.18) if rm else _flash_alpha
+		draw_rect(Rect2(Vector2.ZERO, size), Color(1.0, 0.992, 0.968, flash_a), true)

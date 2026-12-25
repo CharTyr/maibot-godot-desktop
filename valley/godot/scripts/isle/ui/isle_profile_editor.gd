@@ -91,15 +91,7 @@ func close_immediate() -> void:
 	on_save = Callable()
 	if editor.has_focus():
 		editor.release_focus()
-	if has_meta("_isle_motion_tw"):
-		var tw: Variant = get_meta("_isle_motion_tw")
-		if tw is Tween and (tw as Tween).is_valid():
-			(tw as Tween).kill()
-	if has_meta("_isle_motion_prev_mf"):
-		mouse_filter = int(get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
-		remove_meta("_isle_motion_prev_mf")
-	scale = Vector2.ONE
-	modulate.a = 1.0
+	IsleMotionScript.cancel_motion(self, true, false)
 	hide()
 
 
@@ -170,7 +162,7 @@ func open(name_text: String, markdown: String, save: Callable) -> void:
 	apply.disabled = markdown.length() > DOCUMENT_LIMIT
 	show()
 	_layout()
-	IsleMotionScript.animate_modal_open(self, 0.165)
+	IsleMotionScript.animate_modal_open(self, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	editor.grab_focus()
 

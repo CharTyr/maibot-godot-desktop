@@ -281,7 +281,7 @@ func open_startup(focus_slot_id: String = "") -> void:
 	_compute_layout()
 	_enable_web_drop_zone()
 	set_process(DisplayServer.get_name() != "headless")
-	IsleMotionScript.animate_modal_open(self, 0.185)
+	IsleMotionScript.animate_modal_open(self, IsleMotionScript.MODAL_OPEN_DUR_S)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	_emit_selected_biome_preview()
 	queue_redraw()
@@ -313,7 +313,7 @@ func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_b
 	_compute_layout()
 	_enable_web_drop_zone()
 	set_process(DisplayServer.get_name() != "headless")
-	IsleMotionScript.animate_modal_open(self, 0.175)
+	IsleMotionScript.animate_modal_open(self, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 

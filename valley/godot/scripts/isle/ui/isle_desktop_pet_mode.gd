@@ -11,6 +11,7 @@ class_name IsleDesktopPetMode
 ##   external Agent gateway/look, and deferred autosave continuously alive.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
 const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const ActorScript = preload("res://scripts/valley_resident_actor.gd")
@@ -43,6 +44,12 @@ const PET_IDLE_MAX_FPS: int = 12
 const PET_IDLE_HOLD_SEC: float = 1.8
 const CHAT_DRAWER_BASE_W: int = 276
 const CHAT_DRAWER_PAD_RIGHT: int = 12
+const TOOLBAR_ENTER_DUR_S: float = 0.135
+const TOOLBAR_EXIT_DUR_S: float = 0.110
+const MENU_ENTER_DUR_S: float = 0.125
+const MENU_EXIT_DUR_S: float = 0.090
+const CHAT_ENTER_DUR_S: float = 0.155
+const CHAT_EXIT_DUR_S: float = 0.110
 const KINSOKU_HEAD_FORBIDDEN: String = "。，！？、：；》）」』】”’…—～·.,!?;:)]}"
 const KINSOKU_TAIL_FORBIDDEN: String = "「『（【《“‘([{"
 
@@ -87,6 +94,14 @@ var _stage_mat: ShaderMaterial = null
 var _pet_trim_uv: Vector2 = Vector2.ZERO
 var _pet_span_uv: Vector2 = Vector2.ONE
 var _overlay_ctrl: Control = null
+var _toolbar_layer: Control = null
+var _chat_layer: Control = null
+var _menu_layer: Control = null
+var _toolbar_vis_t: float = 0.0
+var _menu_vis_t: float = 0.0
+var _chat_vis_t: float = 0.0
+var _chat_composer_base_pos: Vector2 = Vector2.ZERO
+var _chat_shrink_pending: bool = false
 var _pet_presenter = PetPresenterScript.new()
 
 # Drag, hover, click & zoom state
@@ -169,6 +184,61 @@ static func is_platform_supported(p_allow_headless_sim: bool = false) -> bool:
 	if DisplayServer.get_name() == "headless":
 		return p_allow_headless_sim
 	return DisplayServer.is_window_transparency_available()
+
+
+func _queue_chrome_layers_redraw() -> void:
+	if _toolbar_layer != null and _toolbar_layer.visible:
+		_toolbar_layer.queue_redraw()
+	if _chat_layer != null and _chat_layer.visible:
+		_chat_layer.queue_redraw()
+	if _menu_layer != null and _menu_layer.visible:
+		_menu_layer.queue_redraw()
+
+
+func _queue_overlay_redraw() -> void:
+	if _overlay_ctrl != null:
+		_overlay_ctrl.queue_redraw()
+	_queue_chrome_layers_redraw()
+
+
+func _sync_chrome_layers() -> void:
+	var reduced := IsleMotionScript.is_reduced_motion()
+	var k_tb := clampf(IsleMotionScript.ease_out_ui(_toolbar_vis_t), 0.0, 1.0)
+	if _toolbar_layer != null:
+		_toolbar_layer.visible = is_active and (_toolbar_vis_t > 0.02) and _toolbar_rect_ui.has_area()
+		_toolbar_layer.modulate = Color(1.0, 1.0, 1.0, k_tb)
+
+	var k_mn := clampf(IsleMotionScript.ease_out_ui(_menu_vis_t), 0.0, 1.0)
+	if _menu_layer != null:
+		_menu_layer.visible = is_active and (_menu_vis_t > 0.02) and _menu_rect_ui.has_area()
+		_menu_layer.modulate = Color(1.0, 1.0, 1.0, k_mn)
+
+	var k_ch := clampf(IsleMotionScript.ease_out_ui(_chat_vis_t), 0.0, 1.0)
+	var dx_ch := 0.0 if reduced else roundf((1.0 - k_ch) * -6.0)
+	var has_cf := _has_desktop_confirm() and _confirm_rect_ui.has_area()
+	var has_ch_area := has_cf or _chat_rect_ui.has_area()
+	if _chat_layer != null:
+		_chat_layer.visible = is_active and (_chat_vis_t > 0.02) and has_ch_area
+		_chat_layer.modulate = Color(1.0, 1.0, 1.0, k_ch)
+	if _chat_composer != null:
+		var show_comp := is_active and _chat_open and not _has_desktop_confirm()
+		_chat_composer.visible = show_comp
+		if show_comp:
+			_chat_composer.position = Vector2(roundf(_chat_composer_base_pos.x + dx_ch * _ui_scale_f), _chat_composer_base_pos.y)
+			_chat_composer.modulate = Color(1.0, 1.0, 1.0, k_ch)
+		else:
+			_chat_composer.modulate = Color(1.0, 1.0, 1.0, 1.0)
+
+
+func _clear_chat_layout_rects() -> void:
+	_chat_rect_ui = Rect2()
+	_chat_close_rect_ui = Rect2()
+	_chat_settings_rect_ui = Rect2()
+	_chat_log_rect_ui = Rect2()
+	_chat_composer_rect_ui = Rect2()
+	_chat_screen_rect_ui = Rect2()
+	_chat_apps_rect_ui = Rect2()
+	_chat_send_rect_ui = Rect2()
 
 
 func _ready() -> void:
@@ -270,6 +340,24 @@ func _ensure_stage_built() -> void:
 	_overlay_ctrl.mouse_exited.connect(_on_overlay_mouse_exited)
 	add_child(_overlay_ctrl)
 
+	_toolbar_layer = Control.new()
+	_toolbar_layer.name = "DesktopPetToolbarLayer"
+	_toolbar_layer.visible = false
+	_toolbar_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toolbar_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_toolbar_layer.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_toolbar_layer.draw.connect(_draw_toolbar_layer)
+	_overlay_ctrl.add_child(_toolbar_layer)
+
+	_chat_layer = Control.new()
+	_chat_layer.name = "DesktopPetChatLayer"
+	_chat_layer.visible = false
+	_chat_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_chat_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_chat_layer.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_chat_layer.draw.connect(_draw_chat_layer)
+	_overlay_ctrl.add_child(_chat_layer)
+
 	_chat_composer = LineEdit.new()
 	_chat_composer.name = "DesktopPetChatComposer"
 	_chat_composer.visible = false
@@ -287,10 +375,19 @@ func _ensure_stage_built() -> void:
 	_chat_composer.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FCF9F1"), 8, 4))
 	_chat_composer.text_submitted.connect(_on_chat_composer_submitted)
 	_chat_composer.text_changed.connect(func(_t: String) -> void:
-		if _overlay_ctrl != null:
-			_overlay_ctrl.queue_redraw()
+		_queue_overlay_redraw()
 	)
 	_overlay_ctrl.add_child(_chat_composer)
+
+	_menu_layer = Control.new()
+	_menu_layer.name = "DesktopPetMenuLayer"
+	_menu_layer.visible = false
+	_menu_layer.z_index = 2
+	_menu_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_menu_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_menu_layer.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_menu_layer.draw.connect(_draw_menu_layer)
+	_overlay_ctrl.add_child(_menu_layer)
 
 
 func _get_root_window() -> Window:
@@ -502,6 +599,11 @@ func enter_mode() -> Dictionary:
 	var comp_ent: Variant = _get_companion()
 	if comp_ent != null and comp_ent.has_method("get_pending_desktop_confirm"):
 		_sync_confirm_texture(comp_ent.call("get_pending_desktop_confirm") as Dictionary)
+	var is_headless_ent := DisplayServer.get_name() == "headless"
+	_toolbar_vis_t = 1.0 if (_toolbar_visible and is_headless_ent) else 0.0
+	_menu_vis_t = 0.0
+	_chat_vis_t = 1.0 if (_has_desktop_confirm() and is_headless_ent) else 0.0
+	_chat_shrink_pending = false
 	if _has_desktop_confirm():
 		_resize_for_chat_drawer_toggle()
 	_kstate.reset(_overlay_ctrl)
@@ -521,11 +623,11 @@ func enter_mode() -> Dictionary:
 	visible = true
 	is_active = true
 	_transitioning = false
+	_sync_chrome_layers()
 	set_process(true)
 	set_process_input(true)
 	_request_passthrough_refresh(3)
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 	mode_entered.emit()
 	return {"ok": true, "size": pet_sz, "position": target_pos, "zoom_index": zoom_index}
 
@@ -570,6 +672,14 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 	_dragging = false
 	_menu_open = false
 	_toolbar_visible = false
+	_toolbar_vis_t = 0.0
+	_menu_vis_t = 0.0
+	_chat_vis_t = 0.0
+	_chat_shrink_pending = false
+	_menu_items_ui.clear()
+	_menu_rect_ui = Rect2()
+	_clear_chat_layout_rects()
+	_sync_chrome_layers()
 	_confirm_tex = null
 	_confirm_sig = ""
 	_pet_presenter.reset()
@@ -675,6 +785,13 @@ func step_zoom(delta_step: int) -> bool:
 	var scr := root_win.current_screen if (root_win != null and _is_graphical_host()) else 0
 	_screen_scale_i = _compute_screen_scale_for_screen(scr)
 	_ui_scale_f = float(_screen_scale_i)
+	_menu_open = false
+	_menu_vis_t = 0.0
+	_menu_items_ui.clear()
+	_menu_rect_ui = Rect2()
+	if not _chat_open and not _has_desktop_confirm():
+		_chat_vis_t = 0.0
+		_chat_shrink_pending = false
 	var next_compact_sz := _resolve_pet_window_size(zoom_index, scr)
 	var next_sz := _resolve_active_window_size(next_compact_sz)
 	if root_win != null and _is_graphical_host():
@@ -686,11 +803,9 @@ func step_zoom(delta_step: int) -> bool:
 		_remembered_pet_pos = root_win.position
 		_has_remembered_pet_pos = true
 	_apply_stage_geometry(next_compact_sz)
-	_menu_open = false
 	_request_passthrough_refresh(3)
 	ValleyPocketUiTheme.play_sfx("tab", self)
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 	return true
 
 
@@ -746,10 +861,17 @@ func _on_companion_desktop_confirm_changed(pending: Dictionary) -> void:
 	if not is_active:
 		return
 	_confirm_tick_acc = 0.0
+	var has_cf := _has_desktop_confirm()
+	if has_cf:
+		_chat_shrink_pending = false
+		if DisplayServer.get_name() == "headless":
+			_chat_vis_t = 1.0
+	elif not _chat_open:
+		_chat_vis_t = 0.0
+		_chat_shrink_pending = false
 	_resize_for_chat_drawer_toggle()
 	_request_passthrough_refresh(1)
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 
 
 func _on_companion_changed() -> void:
@@ -757,22 +879,21 @@ func _on_companion_changed() -> void:
 		return
 	if _chat_stick_to_bottom:
 		_chat_scroll_offset = 1e9
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 
 
 func _on_companion_status_changed(_st: int, _detail: String) -> void:
-	if is_active and _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	if is_active:
+		_queue_overlay_redraw()
 
 
 func _on_companion_activity_changed(_thinking: bool, _caption: String) -> void:
-	if is_active and _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	if is_active:
+		_queue_overlay_redraw()
 
 
 func _resolve_active_window_size(compact_sz: Vector2i) -> Vector2i:
-	if not _chat_open and not _has_desktop_confirm():
+	if not _chat_open and not _has_desktop_confirm() and _chat_vis_t <= 0.01:
 		return compact_sz
 	var extra_w := int(roundf(float(CHAT_DRAWER_BASE_W + CHAT_DRAWER_PAD_RIGHT) * maxf(1.0, _ui_scale_f)))
 	return Vector2i(compact_sz.x + extra_w, compact_sz.y)
@@ -786,21 +907,24 @@ func open_chat_drawer() -> void:
 	if not is_active or _chat_open:
 		return
 	_chat_open = true
+	_chat_shrink_pending = false
 	_chat_feedback_text = ""
 	_chat_stick_to_bottom = true
 	_chat_scroll_offset = 1e9
+	if DisplayServer.get_name() == "headless":
+		_chat_vis_t = 1.0
 	var comp: Variant = _get_companion()
 	if comp != null and comp.has_method("set_chat_view_open"):
 		comp.call("set_chat_view_open", true)
 	_resize_for_chat_drawer_toggle()
 	if _chat_composer != null:
-		_chat_composer.visible = true
-		if _is_graphical_host():
+		_chat_composer.visible = not _has_desktop_confirm()
+		if _is_graphical_host() and _chat_composer.visible:
 			_chat_composer.grab_focus()
+	_sync_chrome_layers()
 	_request_passthrough_refresh(1)
 	ValleyPocketUiTheme.play_sfx("open", self)
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 
 
 func close_chat_drawer() -> void:
@@ -810,16 +934,23 @@ func close_chat_drawer() -> void:
 	_chat_feedback_text = ""
 	if _chat_composer != null:
 		_chat_composer.visible = false
+		_chat_composer.modulate = Color(1.0, 1.0, 1.0, 1.0)
 		_chat_composer.release_focus()
 	var comp: Variant = _get_companion()
 	if comp != null and comp.has_method("set_chat_view_open"):
 		comp.call("set_chat_view_open", false)
 	if is_active:
-		_resize_for_chat_drawer_toggle()
+		if DisplayServer.get_name() == "headless" or _has_desktop_confirm() or not _chat_rect_ui.has_area():
+			if not _has_desktop_confirm():
+				_chat_vis_t = 0.0
+			_chat_shrink_pending = false
+			_resize_for_chat_drawer_toggle()
+		else:
+			_chat_shrink_pending = true
+			_sync_chrome_layers()
 		_request_passthrough_refresh(1)
 		ValleyPocketUiTheme.play_sfx("close", self)
-		if _overlay_ctrl != null:
-			_overlay_ctrl.queue_redraw()
+		_queue_overlay_redraw()
 
 
 func toggle_chat_drawer() -> void:
@@ -856,8 +987,7 @@ func _submit_desktop_chat() -> void:
 	var comp: Variant = _get_companion()
 	if comp == null or not comp.has_method("send_user_message"):
 		_chat_feedback_text = "陪伴模块尚未就绪"
-		if _overlay_ctrl != null:
-			_overlay_ctrl.queue_redraw()
+		_queue_overlay_redraw()
 		return
 	var res: Dictionary = comp.call("send_user_message", txt) as Dictionary
 	if bool(res.get("ok", false)):
@@ -869,8 +999,7 @@ func _submit_desktop_chat() -> void:
 	else:
 		_chat_feedback_text = String(res.get("error", "发送失败"))
 		ValleyPocketUiTheme.play_sfx("deny", self)
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 
 
 func set_pixelation_enabled(enabled: bool) -> void:
@@ -893,8 +1022,7 @@ func set_pixelation_enabled(enabled: bool) -> void:
 			)
 		_update_pet_camera(0.0, true)
 		_request_passthrough_refresh(2)
-		if _overlay_ctrl != null:
-			_overlay_ctrl.queue_redraw()
+		_queue_overlay_redraw()
 
 
 func set_outline_enabled(enabled: bool) -> void:
@@ -904,8 +1032,7 @@ func set_outline_enabled(enabled: bool) -> void:
 	_sync_pixel_pipeline_materials()
 	if is_active:
 		_request_passthrough_refresh(2)
-		if _overlay_ctrl != null:
-			_overlay_ctrl.queue_redraw()
+		_queue_overlay_redraw()
 
 
 func _compute_pet_pixel_metrics(compact_sz: Vector2i) -> Dictionary:
@@ -1013,6 +1140,7 @@ func _apply_stage_geometry(compact_sz: Vector2i) -> void:
 	if _pet_cam != null and _mirror_actor != null:
 		_update_pet_camera(0.0, true)
 	_compute_control_layout()
+	_sync_chrome_layers()
 
 
 func _get_pet_stage_ui_size() -> Vector2:
@@ -1107,28 +1235,30 @@ func _compute_control_layout() -> void:
 		var log_h := maxf(80.0, foot_y - 6.0 - log_y)
 		_chat_log_rect_ui = Rect2(cx + pad, log_y, cw - pad * 2.0, log_h)
 		if _chat_composer != null:
-			_chat_composer.position = _chat_composer_rect_ui.position * _ui_scale_f
+			_chat_composer_base_pos = Vector2(roundf(_chat_composer_rect_ui.position.x * _ui_scale_f), roundf(_chat_composer_rect_ui.position.y * _ui_scale_f))
+			var k_ch := clampf(IsleMotionScript.ease_out_ui(_chat_vis_t), 0.0, 1.0)
+			var dx_ch := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - k_ch) * -6.0)
+			_chat_composer.position = Vector2(roundf(_chat_composer_base_pos.x + dx_ch * _ui_scale_f), _chat_composer_base_pos.y)
 			_chat_composer.size = _chat_composer_rect_ui.size * _ui_scale_f
 			_chat_composer.add_theme_font_size_override("font_size", int(roundf(12.0 * _ui_scale_f)))
-			_chat_composer.visible = not has_confirm
+			_chat_composer.visible = is_active and not has_confirm
+			_chat_composer.modulate = Color(1.0, 1.0, 1.0, k_ch if (is_active and not has_confirm) else 1.0)
 	else:
-		_chat_rect_ui = Rect2()
-		_chat_close_rect_ui = Rect2()
-		_chat_settings_rect_ui = Rect2()
-		_chat_log_rect_ui = Rect2()
-		_chat_composer_rect_ui = Rect2()
-		_chat_screen_rect_ui = Rect2()
-		_chat_apps_rect_ui = Rect2()
-		_chat_send_rect_ui = Rect2()
+		if _chat_vis_t <= 0.01:
+			_clear_chat_layout_rects()
 		if _chat_composer != null:
 			_chat_composer.visible = false
+			_chat_composer.modulate = Color(1.0, 1.0, 1.0, 1.0)
 
 
 func _build_context_menu_layout() -> void:
+	if not _menu_open:
+		if _menu_vis_t <= 0.01:
+			_menu_items_ui.clear()
+			_menu_rect_ui = Rect2()
+		return
 	_menu_items_ui.clear()
 	_menu_rect_ui = Rect2()
-	if not _menu_open:
-		return
 	var vs := _get_overlay_size()
 	var comp: Variant = _get_companion()
 	var can_read_scr := comp != null and bool(comp.call("is_ready")) and bool(comp.call("is_screen_read_authorized_for_active_target")) and bool(comp.get("remote_screen_enabled"))
@@ -1237,8 +1367,7 @@ func trigger_desktop_click_feedback() -> Dictionary:
 	var comp: Variant = _get_companion()
 	if comp != null and comp.has_method("notify_pet_clicked"):
 		comp.call("notify_pet_clicked", is_sleeping)
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 	return {"ok": true, "emote": emote, "combo": _local_click_combo, "sleeping": is_sleeping}
 
 
@@ -1265,8 +1394,7 @@ func _on_overlay_mouse_entered() -> void:
 	if not _toolbar_visible:
 		_toolbar_visible = true
 		_request_passthrough_refresh(0)
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 
 
 func _on_overlay_mouse_exited() -> void:
@@ -1274,8 +1402,7 @@ func _on_overlay_mouse_exited() -> void:
 	_kstate.reset(_overlay_ctrl)
 	# Leaving the silhouette also happens on the way to the toolbar.
 	# The global cursor check in _process owns its visibility.
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 
 
 func _in_hover_area(point: Vector2) -> bool:
@@ -1302,8 +1429,7 @@ func _on_root_focus_exited() -> void:
 	if _menu_open:
 		_menu_open = false
 		_request_passthrough_refresh(1)
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 
 
 func _wake_pet_fps() -> void:
@@ -1339,7 +1465,12 @@ func _is_pet_motion_active(pa: ValleyResidentActor) -> bool:
 
 
 func _sync_pet_dynamic_fps(delta: float, pa: ValleyResidentActor) -> void:
-	if _is_pet_motion_active(pa):
+	var ui_anim := (
+		(_toolbar_vis_t > 0.001 and _toolbar_vis_t < 0.999)
+		or (_menu_vis_t > 0.001 and _menu_vis_t < 0.999)
+		or (_chat_vis_t > 0.001 and _chat_vis_t < 0.999)
+	)
+	if ui_anim or _is_pet_motion_active(pa):
 		_wake_pet_fps()
 		return
 	_idle_throttle_acc += maxf(delta, 0.0)
@@ -1365,8 +1496,7 @@ func _input(event: InputEvent) -> void:
 					elif _menu_open:
 						_menu_open = false
 						_request_passthrough_refresh(1)
-						if _overlay_ctrl != null:
-							_overlay_ctrl.queue_redraw()
+						_queue_overlay_redraw()
 					elif _chat_open:
 						close_chat_drawer()
 					else:
@@ -1404,7 +1534,8 @@ func _on_overlay_gui_input(event: InputEvent) -> void:
 	var ev_ui: InputEvent = event
 	if event is InputEventMouse or event is InputEventGesture:
 		ev_ui = event.xformed_by(Transform2D(0.0, Vector2(inv_s, inv_s), 0.0, Vector2.ZERO))
-	_kstate.update(_overlay_ctrl, ev_ui, _collect_hit_rects())
+	if _kstate.update(_overlay_ctrl, ev_ui, _collect_hit_rects()):
+		_queue_chrome_layers_redraw()
 
 	if ev_ui is InputEventMagnifyGesture:
 		var mg := ev_ui as InputEventMagnifyGesture
@@ -1447,7 +1578,7 @@ func _on_overlay_gui_input(event: InputEvent) -> void:
 			if _chat_open and _chat_rect_ui.has_point(mp):
 				_chat_stick_to_bottom = false
 				_chat_scroll_offset = maxf(0.0, _chat_scroll_offset - 26.0)
-				_overlay_ctrl.queue_redraw()
+				_queue_overlay_redraw()
 			else:
 				step_zoom(1)
 			_overlay_ctrl.accept_event()
@@ -1456,7 +1587,7 @@ func _on_overlay_gui_input(event: InputEvent) -> void:
 			if _chat_open and _chat_rect_ui.has_point(mp):
 				_chat_scroll_offset = minf(_chat_max_scroll, _chat_scroll_offset + 26.0)
 				_chat_stick_to_bottom = (_chat_scroll_offset >= _chat_max_scroll - 4.0)
-				_overlay_ctrl.queue_redraw()
+				_queue_overlay_redraw()
 			else:
 				step_zoom(-1)
 			_overlay_ctrl.accept_event()
@@ -1464,9 +1595,12 @@ func _on_overlay_gui_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
 			_menu_open = not _menu_open
 			_menu_anchor_ui = mp
+			if DisplayServer.get_name() == "headless":
+				_menu_vis_t = 1.0 if _menu_open else 0.0
 			_build_context_menu_layout()
+			_sync_chrome_layers()
 			_request_passthrough_refresh(1)
-			_overlay_ctrl.queue_redraw()
+			_queue_overlay_redraw()
 			_overlay_ctrl.accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_LEFT:
@@ -1477,13 +1611,19 @@ func _on_overlay_gui_input(event: InputEvent) -> void:
 						if (it["rect"] as Rect2).has_point(mp) and bool(it.get("enabled", true)):
 							var act_id := String(it["id"])
 							_menu_open = false
+							if DisplayServer.get_name() == "headless":
+								_menu_vis_t = 0.0
+							_sync_chrome_layers()
 							_request_passthrough_refresh(1)
 							_execute_menu_action(act_id)
 							_overlay_ctrl.accept_event()
 							return
 					_menu_open = false
+					if DisplayServer.get_name() == "headless":
+						_menu_vis_t = 0.0
+					_sync_chrome_layers()
 					_request_passthrough_refresh(1)
-					_overlay_ctrl.queue_redraw()
+					_queue_overlay_redraw()
 				# 1a. Desktop pre-send confirmation card takes top priority
 				if _has_desktop_confirm() and _confirm_rect_ui.has_point(mp):
 					if _confirm_approve_rect_ui.has_point(mp):
@@ -1525,7 +1665,7 @@ func _on_overlay_gui_input(event: InputEvent) -> void:
 								var mres: Dictionary = comp_m.call("send_moment_chat", String(mh.get("summary", ""))) as Dictionary
 								_chat_feedback_text = "" if bool(mres.get("ok", false)) else String(mres.get("error", "请先连接 MaiBot"))
 								ValleyPocketUiTheme.play_sfx("confirm" if bool(mres.get("ok", false)) else "deny", self)
-								_overlay_ctrl.queue_redraw()
+								_queue_overlay_redraw()
 							_overlay_ctrl.accept_event()
 							return
 					_overlay_ctrl.accept_event()
@@ -1594,8 +1734,7 @@ func _trigger_desktop_screen_read() -> void:
 	var sr: Dictionary = comp.call("trigger_screen_read") as Dictionary
 	_chat_feedback_text = "正在准备截图预览…" if bool(sr.get("pending_async", false)) else ("请预览截图并确认发送" if bool(sr.get("pending_confirm", false)) else ("已请求看一眼屏幕" if bool(sr.get("ok", false)) else String(sr.get("error", "无法读取屏幕"))))
 	ValleyPocketUiTheme.play_sfx("confirm" if bool(sr.get("ok", false)) else "deny", self)
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 
 
 func _trigger_desktop_apps_share() -> void:
@@ -1605,8 +1744,7 @@ func _trigger_desktop_apps_share() -> void:
 	var ar: Dictionary = comp.call("trigger_apps_share") as Dictionary
 	_chat_feedback_text = "正在读取运行中的应用…" if bool(ar.get("pending_async", false)) else ("请确认要分享的应用列表" if bool(ar.get("pending_confirm", false)) else ("已分享当前运行应用" if bool(ar.get("ok", false)) else String(ar.get("error", "无法分享应用"))))
 	ValleyPocketUiTheme.play_sfx("confirm" if bool(ar.get("ok", false)) else "deny", self)
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 
 
 func _approve_desktop_confirm() -> void:
@@ -1616,8 +1754,7 @@ func _approve_desktop_confirm() -> void:
 	var res: Dictionary = comp.call("approve_pending_desktop_confirm") as Dictionary
 	_chat_feedback_text = "已确认发送" if bool(res.get("ok", false)) else String(res.get("error", "发送失败"))
 	ValleyPocketUiTheme.play_sfx("confirm" if bool(res.get("ok", false)) else "deny", self)
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 
 
 func _reject_desktop_confirm() -> void:
@@ -1627,8 +1764,7 @@ func _reject_desktop_confirm() -> void:
 	comp.call("reject_pending_desktop_confirm", "用户取消了本次发送")
 	_chat_feedback_text = "已取消发送"
 	ValleyPocketUiTheme.play_sfx("close", self)
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 
 
 func _finish_pointer_release(allow_click: bool) -> void:
@@ -1648,8 +1784,7 @@ func _finish_pointer_release(allow_click: bool) -> void:
 		_request_passthrough_refresh(2)
 	elif allow_click:
 		trigger_desktop_click_feedback()
-	if _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	_queue_overlay_redraw()
 
 
 func _request_passthrough_refresh(wait_frames: int = 2) -> void:
@@ -1830,6 +1965,49 @@ func _process(delta: float) -> void:
 		_request_passthrough_refresh(0)
 		overlay_dirty = true
 
+	var want_tb := 1.0 if _toolbar_visible else 0.0
+	var want_mn := 1.0 if _menu_open else 0.0
+	var want_ch := 1.0 if (_chat_open or _has_desktop_confirm()) else 0.0
+	var prev_tb := _toolbar_vis_t
+	var prev_mn := _menu_vis_t
+	var prev_ch := _chat_vis_t
+	if DisplayServer.get_name() == "headless":
+		_toolbar_vis_t = want_tb
+		_menu_vis_t = want_mn
+		_chat_vis_t = want_ch
+	else:
+		var dt := maxf(delta, 0.0)
+		var tb_dur := TOOLBAR_ENTER_DUR_S if want_tb > _toolbar_vis_t else TOOLBAR_EXIT_DUR_S
+		var mn_dur := MENU_ENTER_DUR_S if want_mn > _menu_vis_t else MENU_EXIT_DUR_S
+		var ch_dur := CHAT_ENTER_DUR_S if want_ch > _chat_vis_t else CHAT_EXIT_DUR_S
+		_toolbar_vis_t = move_toward(_toolbar_vis_t, want_tb, dt / tb_dur)
+		_menu_vis_t = move_toward(_menu_vis_t, want_mn, dt / mn_dur)
+		_chat_vis_t = move_toward(_chat_vis_t, want_ch, dt / ch_dur)
+
+	if not _menu_open and _menu_vis_t <= 0.01 and (_menu_rect_ui.has_area() or not _menu_items_ui.is_empty()):
+		_menu_items_ui.clear()
+		_menu_rect_ui = Rect2()
+		overlay_dirty = true
+
+	if not _chat_open and not _has_desktop_confirm() and _chat_vis_t <= 0.01:
+		if _chat_rect_ui.has_area():
+			_clear_chat_layout_rects()
+			overlay_dirty = true
+		if _chat_shrink_pending and not _dragging:
+			_chat_shrink_pending = false
+			_resize_for_chat_drawer_toggle()
+			_request_passthrough_refresh(1)
+			overlay_dirty = true
+
+	if (
+		not is_equal_approx(prev_tb, _toolbar_vis_t)
+		or not is_equal_approx(prev_mn, _menu_vis_t)
+		or not is_equal_approx(prev_ch, _chat_vis_t)
+	):
+		overlay_dirty = true
+
+	_sync_chrome_layers()
+
 	if _has_desktop_confirm():
 		_confirm_tick_acc += maxf(delta, 0.0)
 		if _confirm_tick_acc >= 0.25:
@@ -1898,8 +2076,8 @@ func _process(delta: float) -> void:
 			_passthrough_dirty = false
 			_rebuild_passthrough_polygon()
 
-	if overlay_dirty and _overlay_ctrl != null:
-		_overlay_ctrl.queue_redraw()
+	if overlay_dirty:
+		_queue_overlay_redraw()
 
 
 func _rebuild_passthrough_polygon() -> void:
@@ -2189,32 +2367,70 @@ func _draw_overlay() -> void:
 	var binfo := _resolve_active_bubble_info(pa)
 	if not binfo.is_empty() and not _dragging:
 		_draw_pet_bubble(ci, f, binfo)
+	ci.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
+
+func _draw_toolbar_layer() -> void:
+	if not is_active or _toolbar_layer == null or _toolbar_vis_t <= 0.02 or not _toolbar_rect_ui.has_area():
+		return
+	var f := M.get_body_font()
+	if f == null:
+		return
+	var k_pos := IsleMotionScript.ease_out_ui(_toolbar_vis_t)
+	var dy := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - k_pos) * 4.0)
+	var ci := _toolbar_layer
+	ci.draw_set_transform(Vector2(0.0, dy) * _ui_scale_f, 0.0, Vector2(_ui_scale_f, _ui_scale_f))
 	# 2. Compact hover control bar ([返回小岛] [-] [+]) right below the protagonist
-	if _toolbar_visible and _toolbar_rect_ui.has_area():
-		M.draw_chassis(ci, _toolbar_rect_ui, true, M.COL_PANEL)
-		M.draw_icon_keycap(ci, _btn_return_ui, "home", "返回小岛", "mint", _kstate.is_pressed("return"), _kstate.is_hovered("return"))
-		var can_out := zoom_index > 0
-		var can_in := zoom_index < BASE_SIZES.size() - 1
-		M.draw_icon_keycap(ci, _btn_zoom_out_ui, "", "-", "normal" if can_out else "locked", can_out and _kstate.is_pressed("zoom_out"), can_out and _kstate.is_hovered("zoom_out"))
-		M.draw_icon_keycap(ci, _btn_zoom_in_ui, "", "+", "normal" if can_in else "locked", can_in and _kstate.is_pressed("zoom_in"), can_in and _kstate.is_hovered("zoom_in"))
+	M.draw_chassis(ci, _toolbar_rect_ui, true, M.COL_PANEL)
+	M.draw_icon_keycap(ci, _btn_return_ui, "home", "返回小岛", "mint", _kstate.is_pressed("return"), _kstate.is_hovered("return"))
+	var can_out := zoom_index > 0
+	var can_in := zoom_index < BASE_SIZES.size() - 1
+	M.draw_icon_keycap(ci, _btn_zoom_out_ui, "", "-", "normal" if can_out else "locked", can_out and _kstate.is_pressed("zoom_out"), can_out and _kstate.is_hovered("zoom_out"))
+	M.draw_icon_keycap(ci, _btn_zoom_in_ui, "", "+", "normal" if can_in else "locked", can_in and _kstate.is_pressed("zoom_in"), can_in and _kstate.is_hovered("zoom_in"))
+	ci.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
+
+func _draw_chat_layer() -> void:
+	if not is_active or _chat_layer == null or _chat_vis_t <= 0.02:
+		return
+	var f := M.get_body_font()
+	if f == null:
+		return
+	var has_cf := _has_desktop_confirm() and _confirm_rect_ui.has_area()
+	var has_ch := (not has_cf) and _chat_rect_ui.has_area()
+	if not has_cf and not has_ch:
+		return
+	var k_pos := IsleMotionScript.ease_out_ui(_chat_vis_t)
+	var dx := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - k_pos) * -6.0)
+	var ci := _chat_layer
+	ci.draw_set_transform(Vector2(dx, 0.0) * _ui_scale_f, 0.0, Vector2(_ui_scale_f, _ui_scale_f))
 	# 2b. Lightweight floating desktop chat drawer (same session as island chat)
-	if _has_desktop_confirm() and _confirm_rect_ui.has_area():
+	if has_cf:
 		_draw_desktop_confirm_card(ci, f)
-	elif _chat_open and _chat_rect_ui.has_area():
+	elif has_ch:
 		_draw_desktop_chat_drawer(ci, f)
+	ci.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
+
+func _draw_menu_layer() -> void:
+	if not is_active or _menu_layer == null or _menu_vis_t <= 0.02 or not _menu_rect_ui.has_area():
+		return
+	var f := M.get_body_font()
+	if f == null:
+		return
+	var k_pos := IsleMotionScript.ease_out_ui(_menu_vis_t)
+	var dy := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - k_pos) * 5.0)
+	var ci := _menu_layer
+	ci.draw_set_transform(Vector2(0.0, dy) * _ui_scale_f, 0.0, Vector2(_ui_scale_f, _ui_scale_f))
 	# 3. Right-click mini context menu
-	if _menu_open and _menu_rect_ui.has_area():
-		M.draw_chassis(ci, _menu_rect_ui, true, M.COL_PANEL)
-		for it in _menu_items_ui:
-			var r := it["rect"] as Rect2
-			var aid := String(it["id"])
-			var en := bool(it.get("enabled", true))
-			var tone := String(it.get("tone", "normal")) if en else "locked"
-			var mk := "menu_%s" % aid
-			M.draw_icon_keycap(ci, r, String(it.get("icon", "")), String(it.get("label", "")), tone, en and _kstate.is_pressed(mk), en and _kstate.is_hovered(mk))
+	M.draw_chassis(ci, _menu_rect_ui, true, M.COL_PANEL)
+	for it in _menu_items_ui:
+		var r := it["rect"] as Rect2
+		var aid := String(it["id"])
+		var en := bool(it.get("enabled", true))
+		var tone := String(it.get("tone", "normal")) if en else "locked"
+		var mk := "menu_%s" % aid
+		M.draw_icon_keycap(ci, r, String(it.get("icon", "")), String(it.get("label", "")), tone, en and _kstate.is_pressed(mk), en and _kstate.is_hovered(mk))
 	ci.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 

@@ -134,7 +134,7 @@ func open_modal() -> void:
 	_layout_dirty = true
 	_compute_layout()
 	IsleMotionScript.animate_modal_open(self)
-	ValleyPocketUiTheme.play_sfx("open", self)
+	ValleyPocketUiTheme.play_sfx("pocket_open", self)
 	queue_redraw()
 
 
@@ -205,7 +205,10 @@ func _process(delta: float) -> void:
 		set_process(false)
 		return
 	_pop_elapsed += delta
-	if _pop_elapsed >= IsleMotionScript.POPOVER_DUR_S + 0.06:
+	var item_cnt := _popover_actions.size() if _popover_open else (_bells_btn_rects.size() if _bells_pop_open else 1)
+	var stagger_s := 0.018 if _popover_open else (0.020 if _bells_pop_open else 0.0)
+	var max_dur := IsleMotionScript.POPOVER_DUR_S + (0.0 if IsleMotionScript.is_reduced_motion() else float(maxi(0, item_cnt - 1)) * stagger_s + 0.02)
+	if _pop_elapsed >= max_dur:
 		_pop_animating = false
 		set_process(false)
 	queue_redraw()
@@ -987,24 +990,22 @@ func _draw() -> void:
 
 	# Floating Rounded Bouncy Action Pills matching IsleContextMenu (130ms pop-in!)
 	if _popover_open:
+		var reduced_p := IsleMotionScript.is_reduced_motion()
 		for i in range(_popover_actions.size()):
 			var ad: Dictionary = _popover_actions[i] as Dictionary
 			var target_r := _popover_btn_rects[i]
-			var raw_u := 1.0 if not _pop_animating else clampf((_pop_elapsed - float(i) * 0.018) / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
+			var raw_u := 1.0 if (not _pop_animating or reduced_p) else clampf((_pop_elapsed - float(i) * 0.018) / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
 			if raw_u <= 0.001:
 				continue
 			var b_val := 1.0 if raw_u >= 1.0 else IsleMotionScript.ease_out_gentle_back(raw_u)
-			var sc := 1.0 if raw_u >= 1.0 else clampf(0.84 + 0.16 * b_val, 0.80, 1.04)
 			var pk := "pop_%d" % i
 			var is_hov := _kstate.is_hovered(pk)
 			var is_prs := _kstate.is_pressed(pk)
-			var lift := -1.5 if (is_hov and not is_prs and raw_u >= 1.0) else 0.0
+			var lift := 0.0 if reduced_p else (-2.0 if (is_hov and not is_prs and raw_u >= 1.0) else 0.0)
 			var cur_c := target_r.get_center() + Vector2(0.0, lift)
-			if raw_u < 1.0:
-				cur_c = _pop_anchor.lerp(target_r.get_center(), clampf(0.70 + 0.30 * b_val, 0.0, 1.05))
-			var dw := roundf(target_r.size.x * sc)
-			var dh := roundf(target_r.size.y * sc)
-			var rr := Rect2(roundf(cur_c.x - dw * 0.5), roundf(cur_c.y - dh * 0.5), dw, dh)
+			if not reduced_p and raw_u < 1.0:
+				cur_c = _pop_anchor.lerp(target_r.get_center(), clampf(0.70 + 0.30 * b_val, 0.0, 1.04))
+			var rr := Rect2(roundf(cur_c.x - target_r.size.x * 0.5), roundf(cur_c.y - target_r.size.y * 0.5), target_r.size.x, target_r.size.y)
 			M._draw_round_box(self, Rect2(rr.position + Vector2(1.0, 3.0), rr.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
 			var is_prim := bool(ad.get("primary", false))
 			var tone := "coral" if is_prim else ("mint" if is_hov else "normal")
@@ -1016,31 +1017,34 @@ func _draw() -> void:
 
 	# Floating Rounded Bouncy Bells Split Pills matching IsleContextMenu (130ms pop-in!)
 	if _bells_pop_open:
+		var reduced_b := IsleMotionScript.is_reduced_motion()
 		for i in range(_bells_btn_rects.size()):
 			var b := _bells_btn_rects[i]
 			var target_r: Rect2 = b["rect"] as Rect2
-			var raw_u := 1.0 if not _pop_animating else clampf((_pop_elapsed - float(i) * 0.020) / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
+			var raw_u := 1.0 if (not _pop_animating or reduced_b) else clampf((_pop_elapsed - float(i) * 0.020) / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
 			if raw_u <= 0.001:
 				continue
 			var b_val := 1.0 if raw_u >= 1.0 else IsleMotionScript.ease_out_gentle_back(raw_u)
-			var sc := 1.0 if raw_u >= 1.0 else clampf(0.84 + 0.16 * b_val, 0.80, 1.04)
 			var ok := wallet != null and wallet.pocket_bells >= int(b["amount"])
 			var bk := "bell_%d" % i
 			var is_hov := ok and _kstate.is_hovered(bk)
 			var is_prs := ok and _kstate.is_pressed(bk)
-			var lift := -1.5 if (is_hov and not is_prs and raw_u >= 1.0) else 0.0
+			var lift := 0.0 if reduced_b else (-2.0 if (is_hov and not is_prs and raw_u >= 1.0) else 0.0)
 			var cur_c := target_r.get_center() + Vector2(0.0, lift)
-			if raw_u < 1.0:
-				cur_c = _pop_anchor.lerp(target_r.get_center(), clampf(0.70 + 0.30 * b_val, 0.0, 1.05))
-			var dw := roundf(target_r.size.x * sc)
-			var dh := roundf(target_r.size.y * sc)
-			var rr := Rect2(roundf(cur_c.x - dw * 0.5), roundf(cur_c.y - dh * 0.5), dw, dh)
+			if not reduced_b and raw_u < 1.0:
+				cur_c = _pop_anchor.lerp(target_r.get_center(), clampf(0.70 + 0.30 * b_val, 0.0, 1.04))
+			var rr := Rect2(roundf(cur_c.x - target_r.size.x * 0.5), roundf(cur_c.y - target_r.size.y * 0.5), target_r.size.x, target_r.size.y)
 			M._draw_round_box(self, Rect2(rr.position + Vector2(1.0, 3.0), rr.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
 			var tone := ("mint" if is_hov else "normal") if ok else "locked"
 			M.draw_icon_keycap(self, rr, "bell_bag", String(b["label"]), tone, is_prs, is_hov)
 
 	# Multi-quantity Split Popover Card
 	if _split_pop_open and _split_slot >= 0 and pockets != null:
+		var sp_u := 1.0 if not _pop_animating else clampf(_pop_elapsed / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
+		var sp_k := IsleMotionScript.ease_out_ui(sp_u)
+		var sp_dir := -1.0 if (_split_pop_rect.get_center().x >= _pop_anchor.x) else 1.0
+		var sp_dx := 0.0 if IsleMotionScript.is_reduced_motion() else roundf(sp_dir * 6.0 * (1.0 - sp_k))
+		draw_set_transform(Vector2(sp_dx, 0.0), 0.0, Vector2.ONE)
 		var sp_sd := _peek_slot(_split_slot)
 		var sp_tot := int(sp_sd.get("qty", 1))
 		var sp_nm := db.get_item_name(String(sp_sd.get("id", ""))) if db != null else ""
@@ -1081,6 +1085,7 @@ func _draw() -> void:
 
 		var r_ok := _split_btn_rects.get("confirm", Rect2()) as Rect2
 		M.draw_icon_keycap(self, r_ok, "check", "确认拆分", "coral", _kstate.is_pressed("sp_confirm"), _kstate.is_hovered("sp_confirm"))
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	# Floating Lifted Item Ghost Following Cursor While Dragging!
 	if _drag_active and _drag_press_slot >= 0 and pockets != null:

@@ -9,6 +9,7 @@ class_name IsleInteriorDecorUi
 ## - Centered bottom merged Storage + Pocket 48x48 3D-thumb shelf w/ category tabs & pagination (1320 & 540 zero-overflow!).
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
@@ -2002,7 +2003,7 @@ func _draw() -> void:
 func _draw_3d_placement_overlay(f: Font) -> void:
 	var fp := IsleRoomLayoutScript.get_item_footprint(_active_item_id, db, _cand_rot)
 	var wc := IsleRoomLayoutScript.cell_to_world_center(_cand_x2, _cand_z2, fp)
-	var shake_px := sin(_shake_t * 52.0) * (_shake_t / 0.24) * 3.0 if _shake_t > 0.0 else 0.0
+	var shake_px := 0.0 if IsleMotionScript.is_reduced_motion() else (sin(_shake_t * 52.0) * (_shake_t / 0.24) * 4.0 if _shake_t > 0.0 else 0.0)
 	var shake_v := Vector2(roundf(shake_px), 0.0)
 
 	# 1. Local 2.4m Warm-Sand 0.5m Ruler Grid (radial alpha fade, never noisy full-room checkerboard!)

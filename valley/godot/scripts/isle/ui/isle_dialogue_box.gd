@@ -74,7 +74,7 @@ func open_pages(pages: Array, on_complete: Callable = Callable()) -> void:
 	visible = true
 	_kstate.reset(self)
 	_load_current_page()
-	IsleMotionScript.animate_modal_open(self, 0.150)
+	IsleMotionScript.animate_modal_open(self, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 
 
 func close_dialogue(choice_id: String = "") -> void:

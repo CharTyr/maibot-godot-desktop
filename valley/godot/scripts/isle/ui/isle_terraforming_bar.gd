@@ -38,6 +38,8 @@ var target_valid: bool = true
 var is_active: bool = false
 
 var _swatch_open: bool = false
+var _swatch_vis_t: float = 0.0
+var _swatch_proxy: Control = null
 var _ui_tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
 var _show_labels: bool = true
@@ -68,7 +70,87 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	resized.connect(_compute_layout)
+	set_process(false)
+	_swatch_proxy = Control.new()
+	_swatch_proxy.name = "SwatchPopoverProxy"
+	_swatch_proxy.visible = false
+	_swatch_proxy.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_swatch_proxy.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_swatch_proxy.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_swatch_proxy.draw.connect(_draw_swatch_proxy)
+	add_child(_swatch_proxy)
+	resized.connect(_on_resized)
+
+
+static func _toybox_pop(t: float, c1: float = 2.05) -> float:
+	var u := clampf(t, 0.0, 1.0)
+	var c3 := c1 + 1.0
+	var x := u - 1.0
+	return 1.0 + c3 * x * x * x + c1 * x * x
+
+
+static func _is_reduced_motion() -> bool:
+	var motion_obj: Object = IsleMotionScript
+	var v: Variant = motion_obj.get("reduced_motion")
+	return (v is bool) and (v as bool)
+
+
+func _on_resized() -> void:
+	_compute_layout()
+	if _swatch_proxy != null and is_instance_valid(_swatch_proxy) and _swatch_proxy.visible:
+		_swatch_proxy.queue_redraw()
+
+
+func _queue_redraw_all() -> void:
+	queue_redraw()
+	if _swatch_proxy != null and is_instance_valid(_swatch_proxy) and _swatch_proxy.visible:
+		_swatch_proxy.queue_redraw()
+
+
+func _sync_swatch_proxy() -> void:
+	if _swatch_proxy == null or not is_instance_valid(_swatch_proxy):
+		return
+	var show_p := (_swatch_vis_t > 0.02) and is_active and visible
+	_swatch_proxy.visible = show_p
+	if show_p:
+		_swatch_proxy.modulate.a = clampf(IsleMotionScript.ease_out_ui(_swatch_vis_t), 0.0, 1.0)
+		_swatch_proxy.queue_redraw()
+	else:
+		_swatch_proxy.modulate.a = 0.0
+
+
+func _set_swatch_open(open_now: bool) -> void:
+	_swatch_open = open_now
+	_hover_swatch_name = ""
+	if DisplayServer.get_name() == "headless":
+		_swatch_vis_t = 1.0 if open_now else 0.0
+		set_process(false)
+	else:
+		set_process(true)
+	_sync_swatch_proxy()
+	queue_redraw()
+
+
+func _process(delta: float) -> void:
+	if not is_active or not visible:
+		_swatch_vis_t = 0.0
+		_sync_swatch_proxy()
+		set_process(false)
+		return
+	var target_t := 1.0 if _swatch_open else 0.0
+	if DisplayServer.get_name() == "headless":
+		_swatch_vis_t = target_t
+		_sync_swatch_proxy()
+		set_process(false)
+		return
+	var dur := 0.190 if _swatch_open else 0.115
+	_swatch_vis_t = move_toward(_swatch_vis_t, target_t, delta / dur)
+	if is_equal_approx(_swatch_vis_t, target_t):
+		_swatch_vis_t = target_t
+		_sync_swatch_proxy()
+		set_process(false)
+		return
+	_sync_swatch_proxy()
 
 
 func setup(p_terraforming: Variant, p_designs: Variant = null) -> void:
@@ -125,7 +207,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		var mp := mm.position
-		_kstate.update(self, mm, _collect_hit_rects())
+		var k_changed := _kstate.update(self, mm, _collect_hit_rects())
 		var next_tip := ""
 		if _swatch_open:
 			for sw in _swatch_rects:
@@ -140,12 +222,16 @@ func _input(event: InputEvent) -> void:
 						break
 		if next_tip != _hover_swatch_name:
 			_hover_swatch_name = next_tip
-			queue_redraw()
+			_queue_redraw_all()
+		elif k_changed and _swatch_proxy != null and is_instance_valid(_swatch_proxy) and _swatch_proxy.visible:
+			_swatch_proxy.queue_redraw()
 		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		var mp := mb.position
-		_kstate.update(self, mb, _collect_hit_rects())
+		var k_changed := _kstate.update(self, mb, _collect_hit_rects())
+		if k_changed and _swatch_proxy != null and is_instance_valid(_swatch_proxy) and _swatch_proxy.visible:
+			_swatch_proxy.queue_redraw()
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 			if hit_test_point(mp):
 				if handle_click(mp):
@@ -153,9 +239,7 @@ func _input(event: InputEvent) -> void:
 					if vp != null:
 						vp.set_input_as_handled()
 			elif _swatch_open:
-				_swatch_open = false
-				_hover_swatch_name = ""
-				queue_redraw()
+				_set_swatch_open(false)
 
 
 func set_bar_state(active: bool, target_ok: bool) -> void:
@@ -172,9 +256,12 @@ func set_bar_active(active: bool) -> void:
 		return
 	is_active = active
 	_swatch_open = false
+	_swatch_vis_t = 0.0
 	_hover_swatch_name = ""
 	_layout_sig = ""
 	_kstate.reset(self)
+	set_process(false)
+	_sync_swatch_proxy()
 	if active:
 		visible = true
 		_compute_layout()
@@ -278,23 +365,21 @@ func handle_click(mp: Vector2) -> bool:
 			if _design_page > 0:
 				_design_page -= 1
 				ValleyPocketUiTheme.play_sfx("tab", self)
-				queue_redraw()
+				_queue_redraw_all()
 			return true
 		if _btn_design_next.size.x > 0.0 and _btn_design_next.has_point(mp):
 			if _design_page + 1 < _design_total_pages:
 				_design_page += 1
 				ValleyPocketUiTheme.play_sfx("tab", self)
-				queue_redraw()
+				_queue_redraw_all()
 			return true
 		for ds in _custom_slot_rects:
 			if (ds["rect"] as Rect2).has_point(mp):
 				if _has_permit("permit_path_custom"):
 					var slot_i := int(ds["slot_idx"])
 					path_kind_selected.emit(IsleTileMapScript.PathKind.CUSTOM, slot_i)
-					_swatch_open = false
-					_hover_swatch_name = ""
+					_set_swatch_open(false)
 					ValleyPocketUiTheme.play_sfx("confirm", self)
-					queue_redraw()
 				else:
 					ValleyPocketUiTheme.play_sfx("cancel", self)
 					permit_locked_clicked.emit("自制图案砖")
@@ -307,18 +392,16 @@ func handle_click(mp: Vector2) -> bool:
 					var cur_slot := _selected_design_slot()
 					path_kind_selected.emit(pk, cur_slot)
 					if pk != IsleTileMapScript.PathKind.CUSTOM or _get_design_slots().size() <= 1:
-						_swatch_open = false
-						_hover_swatch_name = ""
+						_set_swatch_open(false)
+					else:
+						_queue_redraw_all()
 					ValleyPocketUiTheme.play_sfx("confirm", self)
-					queue_redraw()
 				else:
 					ValleyPocketUiTheme.play_sfx("cancel", self)
 					permit_locked_clicked.emit(String(sw.get("name", "此路面材质")))
 				return true
 		if not _bar_rect.has_point(mp):
-			_swatch_open = false
-			_hover_swatch_name = ""
-			queue_redraw()
+			_set_swatch_open(false)
 			return false
 
 	if not _bar_rect.has_point(mp):
@@ -330,41 +413,36 @@ func handle_click(mp: Vector2) -> bool:
 	if _btn_road.has_point(mp):
 		mode_selected.emit("path")
 		ValleyPocketUiTheme.play_sfx("tab", self)
-		queue_redraw()
+		_queue_redraw_all()
 		return true
 	if _btn_mat.has_point(mp):
 		if _active_mode() == "path":
-			_swatch_open = not _swatch_open
-			_hover_swatch_name = ""
+			_set_swatch_open(not _swatch_open)
 			ValleyPocketUiTheme.play_sfx("tab", self)
-			queue_redraw()
 		return true
 	if _btn_water.has_point(mp):
 		if _has_permit("permit_waterscaping"):
-			_swatch_open = false
+			_set_swatch_open(false)
 			mode_selected.emit("water")
 			ValleyPocketUiTheme.play_sfx("tab", self)
-			queue_redraw()
 		else:
 			ValleyPocketUiTheme.play_sfx("cancel", self)
 			permit_locked_clicked.emit("水域改造")
 		return true
 	if _btn_cliff.has_point(mp):
 		if _has_permit("permit_cliff"):
-			_swatch_open = false
+			_set_swatch_open(false)
 			mode_selected.emit("cliff")
 			ValleyPocketUiTheme.play_sfx("tab", self)
-			queue_redraw()
 		else:
 			ValleyPocketUiTheme.play_sfx("cancel", self)
 			permit_locked_clicked.emit("悬崖改造")
 		return true
 	if _btn_chamfer.has_point(mp):
 		if _has_permit("permit_cliff") or _has_permit("permit_waterscaping"):
-			_swatch_open = false
+			_set_swatch_open(false)
 			mode_selected.emit("chamfer")
 			ValleyPocketUiTheme.play_sfx("tab", self)
-			queue_redraw()
 		else:
 			ValleyPocketUiTheme.play_sfx("cancel", self)
 			permit_locked_clicked.emit("圆角修边")
@@ -616,59 +694,76 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _btn_apply, "hammer", "动工" if _show_labels else "", "coral" if target_valid else "locked", target_valid and _kstate.is_pressed("apply"), target_valid and _kstate.is_hovered("apply"))
 	M.draw_icon_keycap(self, _btn_exit, "close", "", "normal", _kstate.is_pressed("exit"), _kstate.is_hovered("exit"))
 
-	# Conditional 9-path swatch popover anchored cleanly above!
-	if _swatch_open:
-		M.draw_chassis(self, _swatch_pop_rect, true, M.COL_PANEL)
-		var sel_ds := _selected_design_slot()
-		if _btn_design_prev.has_area():
-			var can_p := _design_page > 0
-			M.draw_icon_keycap(self, _btn_design_prev, "chevron_left", "", "normal" if can_p else "locked", can_p and _kstate.is_pressed("d_prev"), can_p and _kstate.is_hovered("d_prev"))
-		if _btn_design_next.has_area():
-			var can_n := (_design_page + 1 < _design_total_pages)
-			M.draw_icon_keycap(self, _btn_design_next, "chevron_right", "", "normal" if can_n else "locked", can_n and _kstate.is_pressed("d_next"), can_n and _kstate.is_hovered("d_next"))
-		for di in range(_custom_slot_rects.size()):
-			var ds := _custom_slot_rects[di]
-			var dr := ds["rect"] as Rect2
-			var si := int(ds["slot_idx"])
-			var is_ds_sel := (si == sel_ds)
-			var dk := "ds_%d" % di
-			var df := M.draw_keycap(self, dr, "mint" if is_ds_sel else "normal", is_ds_sel or _kstate.is_pressed(dk), _kstate.is_hovered(dk))
-			var sd := ds["slot"] as Dictionary
-			var d_tex := _get_design_thumb(sd)
-			var tx_d := df.position.x + 3.0
-			if d_tex != null and df.size.y >= 18.0:
-				var th_sz := 16.0
-				var tr_d := Rect2(roundf(df.position.x + 3.0), roundf(df.position.y + (df.size.y - th_sz) * 0.5), th_sz, th_sz)
-				draw_texture_rect(d_tex, tr_d, false)
-				draw_rect(tr_d, M.COL_LINE, false, 1.0)
-				tx_d = tr_d.end.x + 4.0
-			var lbl := M.fit_text_px(String(sd.get("name", "图案%d" % (si + 1))), maxf(12.0, df.end.x - tx_d - 2.0), 12)
-			M.draw_text(self, f, Vector2(tx_d, M.text_baseline_y(df.position.y, df.size.y, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_ds_sel else M.COL_INK_DEEP)
-		for swi in range(_swatch_rects.size()):
-			var sw := _swatch_rects[swi]
-			var r := sw["rect"] as Rect2
-			var pk := int(sw["kind"])
-			var ok_p := _has_permit(String(sw["permit"]))
-			var is_sel := (pk == sel_pk)
-			var sk := "sw_%d" % swi
-			var sf := M.draw_keycap(self, r, "mint" if is_sel else ("normal" if ok_p else "locked"), is_sel or (ok_p and _kstate.is_pressed(sk)), ok_p and _kstate.is_hovered(sk))
-			if is_sel:
-				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
-			var c1 := Color(String(sw["c1"]))
-			var c2 := Color(String(sw["c2"]))
-			if not ok_p:
-				c1 = c1.lerp(M.COL_PANEL, 0.55)
-				c2 = c2.lerp(M.COL_PANEL, 0.55)
-			var sw_in := 3.0
-			var sw_r := Rect2(sf.position.x + sw_in, sf.position.y + sw_in, maxf(8.0, sf.size.x - sw_in * 2.0), maxf(8.0, sf.size.y - sw_in * 2.0))
-			var half_w := floorf(sw_r.size.x * 0.5)
-			draw_rect(Rect2(sw_r.position.x, sw_r.position.y, half_w, sw_r.size.y), c1, true)
-			draw_rect(Rect2(sw_r.position.x + half_w, sw_r.position.y, sw_r.size.x - half_w, sw_r.size.y), c2, true)
-			M._draw_round_box(self, sw_r, Color(0, 0, 0, 0), M.COL_LINE, 1, 4)
 
-		# Live hover swatch tooltip capsule centered cleanly above swatch popover
-		if not _hover_swatch_name.is_empty():
-			var tw_t := roundf(M.measure_text_px(_hover_swatch_name, 12) + 22.0)
-			var tip_r := Rect2(roundf(_swatch_pop_rect.position.x + (_swatch_pop_rect.size.x - tw_t) * 0.5), _swatch_pop_rect.position.y - 24.0, tw_t, 20.0)
-			M.draw_lcd_screen(self, tip_r, true, false)
-			M.draw_text(self, f, Vector2(tip_r.position.x, M.text_baseline_y(tip_r.position.y, tip_r.size.y, 12)), _hover_swatch_name, HORIZONTAL_ALIGNMENT_CENTER, tip_r.size.x, 12, M.COL_SCOPE_INK)
+func _draw_swatch_proxy() -> void:
+	if _swatch_proxy == null or not is_instance_valid(_swatch_proxy):
+		return
+	if not is_active or not visible or _swatch_vis_t <= 0.02:
+		return
+	_compute_layout()
+	var f := M.get_body_font()
+	if f == null:
+		return
+	var p := _swatch_proxy
+	var k_pos := _toybox_pop(_swatch_vis_t, 1.85) if _swatch_open else IsleMotionScript.ease_out_ui(_swatch_vis_t)
+	var dy := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - k_pos) * 22.0)
+	var sel_pk := _selected_path_kind()
+	p.draw_set_transform(Vector2(0.0, dy), 0.0, Vector2.ONE)
+
+	# Conditional 9-path swatch popover anchored cleanly above!
+	M.draw_chassis(p, _swatch_pop_rect, true, M.COL_PANEL)
+	var sel_ds := _selected_design_slot()
+	if _btn_design_prev.has_area():
+		var can_p := _design_page > 0
+		M.draw_icon_keycap(p, _btn_design_prev, "chevron_left", "", "normal" if can_p else "locked", can_p and _kstate.is_pressed("d_prev"), can_p and _kstate.is_hovered("d_prev"))
+	if _btn_design_next.has_area():
+		var can_n := (_design_page + 1 < _design_total_pages)
+		M.draw_icon_keycap(p, _btn_design_next, "chevron_right", "", "normal" if can_n else "locked", can_n and _kstate.is_pressed("d_next"), can_n and _kstate.is_hovered("d_next"))
+	for di in range(_custom_slot_rects.size()):
+		var ds := _custom_slot_rects[di]
+		var dr := ds["rect"] as Rect2
+		var si := int(ds["slot_idx"])
+		var is_ds_sel := (si == sel_ds)
+		var dk := "ds_%d" % di
+		var df := M.draw_keycap(p, dr, "mint" if is_ds_sel else "normal", is_ds_sel or _kstate.is_pressed(dk), _kstate.is_hovered(dk))
+		var sd := ds["slot"] as Dictionary
+		var d_tex := _get_design_thumb(sd)
+		var tx_d := df.position.x + 3.0
+		if d_tex != null and df.size.y >= 18.0:
+			var th_sz := 16.0
+			var tr_d := Rect2(roundf(df.position.x + 3.0), roundf(df.position.y + (df.size.y - th_sz) * 0.5), th_sz, th_sz)
+			p.draw_texture_rect(d_tex, tr_d, false)
+			p.draw_rect(tr_d, M.COL_LINE, false, 1.0)
+			tx_d = tr_d.end.x + 4.0
+		var lbl := M.fit_text_px(String(sd.get("name", "图案%d" % (si + 1))), maxf(12.0, df.end.x - tx_d - 2.0), 12)
+		M.draw_text(p, f, Vector2(tx_d, M.text_baseline_y(df.position.y, df.size.y, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_ds_sel else M.COL_INK_DEEP)
+	for swi in range(_swatch_rects.size()):
+		var sw := _swatch_rects[swi]
+		var r := sw["rect"] as Rect2
+		var pk := int(sw["kind"])
+		var ok_p := _has_permit(String(sw["permit"]))
+		var is_sel := (pk == sel_pk)
+		var sk := "sw_%d" % swi
+		var sf := M.draw_keycap(p, r, "mint" if is_sel else ("normal" if ok_p else "locked"), is_sel or (ok_p and _kstate.is_pressed(sk)), ok_p and _kstate.is_hovered(sk))
+		if is_sel:
+			M.draw_focus_brackets(p, r, 0.0, M.COL_HOT)
+		var c1 := Color(String(sw["c1"]))
+		var c2 := Color(String(sw["c2"]))
+		if not ok_p:
+			c1 = c1.lerp(M.COL_PANEL, 0.55)
+			c2 = c2.lerp(M.COL_PANEL, 0.55)
+		var sw_in := 3.0
+		var sw_r := Rect2(sf.position.x + sw_in, sf.position.y + sw_in, maxf(8.0, sf.size.x - sw_in * 2.0), maxf(8.0, sf.size.y - sw_in * 2.0))
+		var half_w := floorf(sw_r.size.x * 0.5)
+		p.draw_rect(Rect2(sw_r.position.x, sw_r.position.y, half_w, sw_r.size.y), c1, true)
+		p.draw_rect(Rect2(sw_r.position.x + half_w, sw_r.position.y, sw_r.size.x - half_w, sw_r.size.y), c2, true)
+		M._draw_round_box(p, sw_r, Color(0, 0, 0, 0), M.COL_LINE, 1, 4)
+
+	# Live hover swatch tooltip capsule centered cleanly above swatch popover
+	if not _hover_swatch_name.is_empty():
+		var tw_t := roundf(M.measure_text_px(_hover_swatch_name, 12) + 22.0)
+		var tip_r := Rect2(roundf(_swatch_pop_rect.position.x + (_swatch_pop_rect.size.x - tw_t) * 0.5), _swatch_pop_rect.position.y - 24.0, tw_t, 20.0)
+		M.draw_lcd_screen(p, tip_r, true, false)
+		M.draw_text(p, f, Vector2(tip_r.position.x, M.text_baseline_y(tip_r.position.y, tip_r.size.y, 12)), _hover_swatch_name, HORIZONTAL_ALIGNMENT_CENTER, tip_r.size.x, 12, M.COL_SCOPE_INK)
+
+	p.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

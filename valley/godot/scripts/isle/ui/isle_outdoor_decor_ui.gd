@@ -14,6 +14,7 @@ class_name IsleOutdoorDecorUi
 ## - Zero pure black, crisp pixel-stepped Millennium chrome, 1320x828 (660x414 @2x) & 540x360 zero-overflow!
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
@@ -1482,7 +1483,7 @@ func _draw() -> void:
 		var fp := _get_tile_footprint(_rot_deg)
 		var wc := _footprint_world_center()
 		var wy := wc.y
-		var shake_px := sin(_shake_t * 52.0) * (_shake_t / 0.24) * 3.0 if _shake_t > 0.0 else 0.0
+		var shake_px := 0.0 if IsleMotionScript.is_reduced_motion() else (sin(_shake_t * 52.0) * (_shake_t / 0.24) * 4.0 if _shake_t > 0.0 else 0.0)
 		var shake_v := Vector2(roundf(shake_px), 0.0)
 
 		var x_min := maxi(0, _cand_cell.x - 2)

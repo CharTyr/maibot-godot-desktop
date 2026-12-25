@@ -8,6 +8,7 @@ class_name IsleHarborOverlay
 ## - Guaranteed zero-overflow & zero-overlap against all HUD chrome across 1320x828, 1280x720, 800x500, 540x360.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const ValleyPocketUiThemeScript = preload("res://scripts/valley_pocket_ui_theme.gd")
 
 signal say_submitted(text: String, target_fp: String)
@@ -33,6 +34,8 @@ const COL_ONLINE_DOT := Color("#59B36E")
 const COL_RECONN_DOT := Color("#E2A43B")
 const COL_OFFLINE_DOT := Color("#A89886")
 const MAX_EARSHOT_LOG: int = 24
+const PANEL_ENTER_DUR_S: float = 0.140
+const PANEL_EXIT_DUR_S: float = 0.100
 
 var harbor_active: bool = false
 var suppressed_by_ui: bool = false
@@ -83,6 +86,11 @@ var _kstate: M.KeycapState = M.KeycapState.new()
 var _layout_sig: String = ""
 var _simulated_focus_for_test: bool = false
 var _pending_focus_chat: bool = false
+var _route_vis_t: float = 0.0
+var _earshot_vis_t: float = 0.0
+var _passcode_base_pos: Vector2 = Vector2.ZERO
+var _route_panel_proxy: Control = null
+var _earshot_panel_proxy: Control = null
 
 
 func _ready() -> void:
@@ -91,8 +99,30 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiThemeScript.get_root_theme()
+	_build_panel_proxies()
 	_build_line_edits()
+	set_process(false)
 	resized.connect(_on_resized)
+
+
+func _build_panel_proxies() -> void:
+	_earshot_panel_proxy = Control.new()
+	_earshot_panel_proxy.name = "HarborEarshotPanelProxy"
+	_earshot_panel_proxy.visible = false
+	_earshot_panel_proxy.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_earshot_panel_proxy.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_earshot_panel_proxy.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_earshot_panel_proxy.draw.connect(_draw_earshot_panel_proxy)
+	add_child(_earshot_panel_proxy)
+
+	_route_panel_proxy = Control.new()
+	_route_panel_proxy.name = "HarborRoutePanelProxy"
+	_route_panel_proxy.visible = false
+	_route_panel_proxy.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_route_panel_proxy.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_route_panel_proxy.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_route_panel_proxy.draw.connect(_draw_route_panel_proxy)
+	add_child(_route_panel_proxy)
 
 
 func _build_line_edits() -> void:
@@ -145,11 +175,130 @@ func _build_line_edits() -> void:
 	add_child(_passcode_input)
 
 
+func _hide_panel_proxies() -> void:
+	if _route_panel_proxy != null:
+		_route_panel_proxy.visible = false
+		_route_panel_proxy.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	if _earshot_panel_proxy != null:
+		_earshot_panel_proxy.visible = false
+		_earshot_panel_proxy.modulate = Color(1.0, 1.0, 1.0, 0.0)
+
+
+func _queue_panel_proxies_redraw() -> void:
+	if _route_panel_proxy != null and _route_panel_proxy.visible:
+		_route_panel_proxy.queue_redraw()
+	if _earshot_panel_proxy != null and _earshot_panel_proxy.visible:
+		_earshot_panel_proxy.queue_redraw()
+
+
+func _queue_all_redraw() -> void:
+	queue_redraw()
+	_queue_panel_proxies_redraw()
+
+
+func _sync_panel_proxies() -> void:
+	var reduced := IsleMotionScript.is_reduced_motion()
+	var k_route := clampf(IsleMotionScript.ease_out_ui(_route_vis_t), 0.0, 1.0)
+	var dy_route := 0.0 if reduced else roundf((1.0 - k_route) * -6.0)
+	if _route_panel_proxy != null:
+		var show_route := visible and _route_vis_t > 0.02 and _route_panel_rect.has_area()
+		_route_panel_proxy.visible = show_route
+		_route_panel_proxy.modulate = Color(1.0, 1.0, 1.0, k_route)
+	if _passcode_input != null:
+		var show_pc := visible and _route_panel_open
+		_passcode_input.visible = show_pc
+		if show_pc:
+			_passcode_input.position = Vector2(_passcode_base_pos.x, roundf(_passcode_base_pos.y + dy_route))
+			_passcode_input.modulate = Color(1.0, 1.0, 1.0, k_route)
+		else:
+			_passcode_input.modulate = Color(1.0, 1.0, 1.0, 1.0)
+
+	var k_ear_a := clampf(IsleMotionScript.ease_out_ui(_earshot_vis_t), 0.0, 1.0)
+	if _earshot_panel_proxy != null:
+		var show_ear := visible and _earshot_vis_t > 0.02 and _earshot_panel_rect.has_area()
+		_earshot_panel_proxy.visible = show_ear
+		_earshot_panel_proxy.modulate = Color(1.0, 1.0, 1.0, k_ear_a)
+
+
+func _kick_panel_transition() -> void:
+	var route_tgt := 1.0 if _route_panel_open else 0.0
+	var ear_tgt := 1.0 if _earshot_expanded else 0.0
+	if DisplayServer.get_name() == "headless":
+		_route_vis_t = route_tgt
+		_earshot_vis_t = ear_tgt
+		set_process(false)
+		return
+	if not visible:
+		_route_vis_t = 0.0
+		_earshot_vis_t = 0.0
+		set_process(false)
+		_hide_panel_proxies()
+		return
+	var need_proc := (absf(_route_vis_t - route_tgt) > 0.001) or (absf(_earshot_vis_t - ear_tgt) > 0.001)
+	set_process(need_proc)
+
+
+func _process(delta: float) -> void:
+	if not visible:
+		_route_vis_t = 0.0
+		_earshot_vis_t = 0.0
+		_hide_panel_proxies()
+		set_process(false)
+		return
+	var dt := maxf(delta, 0.0)
+	var route_tgt := 1.0 if _route_panel_open else 0.0
+	var ear_tgt := 1.0 if _earshot_expanded else 0.0
+	var prev_route := _route_vis_t
+	var prev_ear := _earshot_vis_t
+
+	if absf(_route_vis_t - route_tgt) > 0.001:
+		var r_dur := PANEL_ENTER_DUR_S if route_tgt > _route_vis_t else PANEL_EXIT_DUR_S
+		_route_vis_t = move_toward(_route_vis_t, route_tgt, dt / r_dur)
+	else:
+		_route_vis_t = route_tgt
+
+	if absf(_earshot_vis_t - ear_tgt) > 0.001:
+		var e_dur := PANEL_ENTER_DUR_S if ear_tgt > _earshot_vis_t else PANEL_EXIT_DUR_S
+		_earshot_vis_t = move_toward(_earshot_vis_t, ear_tgt, dt / e_dur)
+	else:
+		_earshot_vis_t = ear_tgt
+
+	if not _route_panel_open and _route_vis_t <= 0.01:
+		_route_panel_rect = Rect2()
+		_route_channel_rects.clear()
+		_route_btn_copy_in_panel = Rect2()
+	if not _earshot_expanded and _earshot_vis_t <= 0.01:
+		_earshot_panel_rect = Rect2()
+		_earshot_row_rects.clear()
+
+	_sync_panel_proxies()
+
+	if not is_equal_approx(prev_route, _route_vis_t) and _route_panel_proxy != null and _route_panel_proxy.visible:
+		_route_panel_proxy.queue_redraw()
+	if not is_equal_approx(prev_ear, _earshot_vis_t) and _earshot_panel_proxy != null and _earshot_panel_proxy.visible:
+		_earshot_panel_proxy.queue_redraw()
+
+	if absf(_route_vis_t - route_tgt) <= 0.001 and absf(_earshot_vis_t - ear_tgt) <= 0.001:
+		_route_vis_t = route_tgt
+		_earshot_vis_t = ear_tgt
+		if not _route_panel_open:
+			_route_panel_rect = Rect2()
+			_route_channel_rects.clear()
+			_route_btn_copy_in_panel = Rect2()
+		if not _earshot_expanded:
+			_earshot_panel_rect = Rect2()
+			_earshot_row_rects.clear()
+		_sync_panel_proxies()
+		_queue_panel_proxies_redraw()
+		set_process(false)
+
+
 func _on_resized() -> void:
 	_layout_sig = ""
 	if visible:
 		_compute_layout()
-		queue_redraw()
+		_sync_panel_proxies()
+		_queue_all_redraw()
 
 
 func set_harbor_active(active: bool) -> void:
@@ -157,6 +306,15 @@ func set_harbor_active(active: bool) -> void:
 	if not active:
 		_route_panel_open = false
 		_earshot_expanded = false
+		_route_vis_t = 0.0
+		_earshot_vis_t = 0.0
+		_route_panel_rect = Rect2()
+		_route_channel_rects.clear()
+		_route_btn_copy_in_panel = Rect2()
+		_earshot_panel_rect = Rect2()
+		_earshot_row_rects.clear()
+		set_process(false)
+		_hide_panel_proxies()
 		_pending_focus_chat = false
 		on_photo_stage = false
 		polaroid_reveal_active = false
@@ -171,6 +329,10 @@ func set_harbor_active(active: bool) -> void:
 func set_suppressed_by_ui(suppressed: bool) -> void:
 	suppressed_by_ui = suppressed
 	if suppressed:
+		_route_vis_t = 0.0
+		_earshot_vis_t = 0.0
+		set_process(false)
+		_hide_panel_proxies()
 		release_chat_focus()
 	_sync_visibility()
 
@@ -179,14 +341,18 @@ func _sync_visibility() -> void:
 	var want_vis := harbor_active and not suppressed_by_ui
 	visible = want_vis
 	if not want_vis:
+		set_process(false)
+		_hide_panel_proxies()
 		if _chat_input != null:
 			_chat_input.visible = false
 		if _passcode_input != null:
 			_passcode_input.visible = false
 		return
+	_kick_panel_transition()
 	_layout_sig = ""
 	_compute_layout()
-	queue_redraw()
+	_sync_panel_proxies()
+	_queue_all_redraw()
 	if _pending_focus_chat:
 		_pending_focus_chat = false
 		if _chat_input != null and _chat_input.visible:
@@ -205,7 +371,8 @@ func update_route_status(p_state: String, p_label: String, p_is_private: bool, p
 	_layout_sig = ""
 	if visible:
 		_compute_layout()
-		queue_redraw()
+		_sync_panel_proxies()
+		_queue_all_redraw()
 
 
 func update_channels_list(channels: Array) -> void:
@@ -216,7 +383,8 @@ func update_channels_list(channels: Array) -> void:
 	_layout_sig = ""
 	if visible and _route_panel_open:
 		_compute_layout()
-		queue_redraw()
+		_sync_panel_proxies()
+		_queue_all_redraw()
 
 
 func update_photo_stage_state(p_on_stage: bool, p_cooldown_sec: float = 0.0) -> void:
@@ -228,7 +396,8 @@ func update_photo_stage_state(p_on_stage: bool, p_cooldown_sec: float = 0.0) -> 
 	if changed and visible:
 		_layout_sig = ""
 		_compute_layout()
-		queue_redraw()
+		_sync_panel_proxies()
+		_queue_all_redraw()
 
 
 func set_polaroid_reveal_active(active: bool) -> void:
@@ -238,7 +407,8 @@ func set_polaroid_reveal_active(active: bool) -> void:
 	_layout_sig = ""
 	if visible:
 		_compute_layout()
-		queue_redraw()
+		_sync_panel_proxies()
+		_queue_all_redraw()
 
 
 func update_photo_countdown(p_active: bool, p_count_num: int = 3, p_from_name: String = "") -> void:
@@ -251,7 +421,8 @@ func update_photo_countdown(p_active: bool, p_count_num: int = 3, p_from_name: S
 	if changed and visible:
 		_layout_sig = ""
 		_compute_layout()
-		queue_redraw()
+		_sync_panel_proxies()
+		_queue_all_redraw()
 
 
 func set_chat_target(p_fp: String, p_name: String, focus_input: bool = true) -> void:
@@ -260,7 +431,8 @@ func set_chat_target(p_fp: String, p_name: String, focus_input: bool = true) -> 
 	_layout_sig = ""
 	if visible:
 		_compute_layout()
-		queue_redraw()
+		_sync_panel_proxies()
+		_queue_all_redraw()
 		if focus_input and _chat_input != null and _chat_input.visible:
 			_pending_focus_chat = false
 			_chat_input.grab_focus()
@@ -277,7 +449,8 @@ func clear_chat_target() -> void:
 	_layout_sig = ""
 	if visible:
 		_compute_layout()
-		queue_redraw()
+		_sync_panel_proxies()
+		_queue_all_redraw()
 
 
 func append_earshot_message(msg: Dictionary, is_self: bool = false) -> void:
@@ -304,7 +477,8 @@ func append_earshot_message(msg: Dictionary, is_self: bool = false) -> void:
 	if visible:
 		_layout_sig = ""
 		_compute_layout()
-		queue_redraw()
+		_sync_panel_proxies()
+		_queue_all_redraw()
 
 
 func purge_blocked_fp(fp_id: String) -> void:
@@ -321,7 +495,8 @@ func purge_blocked_fp(fp_id: String) -> void:
 	if visible:
 		_layout_sig = ""
 		_compute_layout()
-		queue_redraw()
+		_sync_panel_proxies()
+		_queue_all_redraw()
 
 
 func get_earshot_messages_copy() -> Array[Dictionary]:
@@ -365,18 +540,22 @@ func set_route_panel_open(open_now: bool) -> void:
 		channels_refresh_requested.emit()
 	elif _passcode_input != null and _passcode_input.has_focus():
 		_passcode_input.release_focus()
+	_kick_panel_transition()
 	_layout_sig = ""
 	if visible:
 		_compute_layout()
-		queue_redraw()
+		_sync_panel_proxies()
+		_queue_all_redraw()
 
 
 func set_earshot_expanded(expanded: bool) -> void:
 	_earshot_expanded = expanded
+	_kick_panel_transition()
 	_layout_sig = ""
 	if visible:
 		_compute_layout()
-		queue_redraw()
+		_sync_panel_proxies()
+		_queue_all_redraw()
 
 
 func _on_chat_text_changed(new_text: String) -> void:
@@ -410,9 +589,11 @@ func _submit_passcode_input() -> void:
 	_passcode_input.text = clean
 	_route_panel_open = false
 	_passcode_input.release_focus()
+	_kick_panel_transition()
 	_layout_sig = ""
 	_compute_layout()
-	queue_redraw()
+	_sync_panel_proxies()
+	_queue_all_redraw()
 	passcode_switch_requested.emit(clean)
 
 
@@ -537,12 +718,14 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
-		_kstate.update(self, mm, _collect_hit_rects())
+		if _kstate.update(self, mm, _collect_hit_rects()):
+			_queue_panel_proxies_redraw()
 		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		var mp := mb.position
-		_kstate.update(self, mb, _collect_hit_rects())
+		if _kstate.update(self, mb, _collect_hit_rects()):
+			_queue_panel_proxies_redraw()
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 			if _handle_left_click(mp):
 				var vp := get_viewport()
@@ -811,8 +994,8 @@ func _compute_layout() -> void:
 		_chat_input.size = Vector2(roundf(input_w), roundf(inner_h))
 
 	# --- 3. Collapsible Earshot Log Drawer (strictly within chat bar horizontal corridor, lifting clear of any bottom-center HUD pills!) ---
-	_earshot_row_rects.clear()
 	if _earshot_expanded:
+		_earshot_row_rects.clear()
 		var ear_l := _chat_bar_rect.position.x
 		var ear_r := _chat_bar_rect.end.x
 		var ear_top_lim := _route_pill_rect.end.y + 8.0
@@ -847,12 +1030,13 @@ func _compute_layout() -> void:
 				"is_self": bool(em.get("is_self", false)),
 			})
 			ry += row_h
-	else:
+	elif _earshot_vis_t <= 0.01:
+		_earshot_row_rects.clear()
 		_earshot_panel_rect = Rect2()
 
 	# --- 4. Inline Route Switcher Dropdown Card (below top pill or countdown capsule, safely bounded above chat bar & clear of HUD) ---
-	_route_channel_rects.clear()
 	if _route_panel_open:
+		_route_channel_rects.clear()
 		var rp_w := clampf(228.0 if is_compact else 264.0, 196.0, vs.x - m * 2.0)
 		var rp_x := roundf(clampf(_route_pill_rect.get_center().x - rp_w * 0.5, m, maxf(m, vs.x - m - rp_w)))
 		var rp_anchor_bot := maxf(_route_pill_rect.end.y, _photo_cd_pill_rect.end.y) if _photo_cd_pill_rect.has_area() else _route_pill_rect.end.y
@@ -890,9 +1074,13 @@ func _compute_layout() -> void:
 		var join_w := 76.0 if is_compact else 86.0
 		_route_btn_join_code = Rect2(rx + rw - join_w, cy, join_w, code_row_h)
 		if _passcode_input != null:
-			_passcode_input.visible = true
-			_passcode_input.position = Vector2(roundf(rx), roundf(cy))
+			_passcode_base_pos = Vector2(roundf(rx), roundf(cy))
+			var k_r := clampf(IsleMotionScript.ease_out_ui(_route_vis_t), 0.0, 1.0)
+			var dy_r := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - k_r) * -6.0)
+			_passcode_input.visible = visible
+			_passcode_input.position = Vector2(_passcode_base_pos.x, roundf(_passcode_base_pos.y + dy_r))
 			_passcode_input.size = Vector2(roundf(maxf(60.0, rw - join_w - 4.0)), roundf(code_row_h))
+			_passcode_input.modulate = Color(1.0, 1.0, 1.0, k_r)
 
 		cy += code_row_h + 6.0
 		if is_private_room and not current_passcode.is_empty():
@@ -903,10 +1091,13 @@ func _compute_layout() -> void:
 			_route_btn_auto = Rect2(rx, cy, rw, foot_row_h)
 			_route_btn_copy_in_panel = Rect2()
 	else:
-		_route_panel_rect = Rect2()
-		_route_btn_copy_in_panel = Rect2()
+		if _route_vis_t <= 0.01:
+			_route_channel_rects.clear()
+			_route_panel_rect = Rect2()
+			_route_btn_copy_in_panel = Rect2()
 		if _passcode_input != null:
 			_passcode_input.visible = false
+			_passcode_input.modulate = Color(1.0, 1.0, 1.0, 1.0)
 
 
 func _build_display_channels() -> Array[Dictionary]:
@@ -1004,46 +1195,7 @@ func _draw() -> void:
 		var cd_title := "%s 发起合影" % (photo_cd_from_name if not photo_cd_from_name.is_empty() else "旅人")
 		M.draw_text(self, f, Vector2(badge_r.end.x + 7.0, M.text_baseline_y(_photo_cd_pill_rect.position.y, _photo_cd_pill_rect.size.y, 12)), M.fit_text_px(cd_title, _photo_cd_pill_rect.size.x - 40.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WINE, true)
 
-	# 2. Inline Route Switcher Card
-	if _route_panel_open and _route_panel_rect.has_area():
-		M._draw_round_box(self, Rect2(_route_panel_rect.position + Vector2(2.0, 4.0), _route_panel_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
-		M.draw_cozy_card(self, _route_panel_rect, COL_PILL_BG, COL_PILL_BD, M.COL_LO, 4.0)
-		M.draw_text(self, f, Vector2(_route_panel_rect.position.x + 10.0, M.text_baseline_y(_route_panel_rect.position.y + 6.0, 18.0, 12)), "切换海港航线", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WINE, true)
-		M.draw_keycap(self, _route_btn_refresh, "normal", _kstate.is_pressed("refresh_ch"), _kstate.is_hovered("refresh_ch"))
-		M.draw_text(self, f, Vector2(_route_btn_refresh.position.x, M.text_baseline_y(_route_btn_refresh.position.y, _route_btn_refresh.size.y, 12)), "刷新", HORIZONTAL_ALIGNMENT_CENTER, _route_btn_refresh.size.x, 12, COL_INK_WARM)
-
-		for ci in range(_route_channel_rects.size()):
-			var ce := _route_channel_rects[ci]
-			var cr: Rect2 = ce["rect"] as Rect2
-			var is_cur := (not is_private_room and status_mode == "connected" and int(ce["channel_id"]) == current_channel_id)
-			var ck := "ch_%d" % ci
-			M.draw_keycap(self, cr, "mint" if is_cur else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
-			var clbl := "%s  %d/%d" % [String(ce["display_label"]), int(ce["count"]), int(ce["cap"])]
-			M.draw_text(self, f, Vector2(cr.position.x + 8.0, M.text_baseline_y(cr.position.y, cr.size.y, 12)), M.fit_text_px(clbl, cr.size.x - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_cur else COL_INK_WARM)
-
-		M.draw_keycap(self, _route_btn_join_code, "coral", _kstate.is_pressed("join_code"), _kstate.is_hovered("join_code"))
-		M.draw_text(self, f, Vector2(_route_btn_join_code.position.x, M.text_baseline_y(_route_btn_join_code.position.y, _route_btn_join_code.size.y, 12)), "前往暗号", HORIZONTAL_ALIGNMENT_CENTER, _route_btn_join_code.size.x, 12, M.COL_ON_INK)
-
-		M.draw_keycap(self, _route_btn_auto, "normal", _kstate.is_pressed("auto_route"), _kstate.is_hovered("auto_route"))
-		M.draw_text(self, f, Vector2(_route_btn_auto.position.x, M.text_baseline_y(_route_btn_auto.position.y, _route_btn_auto.size.y, 12)), "回公共航线", HORIZONTAL_ALIGNMENT_CENTER, _route_btn_auto.size.x, 12, COL_INK_WARM)
-
-		if _route_btn_copy_in_panel.has_area():
-			M.draw_keycap(self, _route_btn_copy_in_panel, "mint", _kstate.is_pressed("copy_panel"), _kstate.is_hovered("copy_panel"))
-			M.draw_text(self, f, Vector2(_route_btn_copy_in_panel.position.x, M.text_baseline_y(_route_btn_copy_in_panel.position.y, _route_btn_copy_in_panel.size.y, 12)), "复制暗号", HORIZONTAL_ALIGNMENT_CENTER, _route_btn_copy_in_panel.size.x, 12, M.COL_ON_INK)
-
-	# 3. Collapsible Earshot Log Drawer
-	if _earshot_expanded and _earshot_panel_rect.has_area():
-		M._draw_round_box(self, Rect2(_earshot_panel_rect.position + Vector2(1.0, 2.0), _earshot_panel_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 8)
-		M._draw_round_box(self, _earshot_panel_rect, COL_LCD_FILL, COL_PILL_BD, 1, 8)
-		M.draw_text(self, f, Vector2(_earshot_panel_rect.position.x + 8.0, M.text_baseline_y(_earshot_panel_rect.position.y + 2.0, 16.0, 12)), "身边对话", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WINE, true)
-		if _earshot_row_rects.is_empty():
-			M.draw_text(self, f, Vector2(_earshot_panel_rect.position.x + 8.0, M.text_baseline_y(_earshot_panel_rect.position.y + 20.0, 18.0, 12)), "耳畔很安静，走近旅人就能听到交谈", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_MUTED)
-		else:
-			for rd in _earshot_row_rects:
-				var rr: Rect2 = rd["rect"] as Rect2
-				var line_s := "%s：%s" % [String(rd.get("from_name", "旅人")), String(rd.get("text", ""))]
-				var col_t := COL_CHIP_INK if bool(rd.get("is_self", false)) else COL_INK_WARM
-				M.draw_text(self, f, Vector2(rr.position.x, M.text_baseline_y(rr.position.y, rr.size.y, 12)), M.fit_text_px(line_s, rr.size.x, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col_t)
+	# 2 & 3 are rendered via _route_panel_proxy and _earshot_panel_proxy for clean group opacity & origin-anchored transitions.
 
 	# 4. Bottom Spatial Chat Bar
 	M._draw_round_box(self, Rect2(_chat_bar_rect.position + Vector2(1.0, 2.0), _chat_bar_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 8)
@@ -1057,3 +1209,68 @@ func _draw() -> void:
 	M.draw_keycap(self, _log_toggle_rect, "mint" if _earshot_expanded else "normal", _kstate.is_pressed("log_toggle"), _kstate.is_hovered("log_toggle"))
 	var tog_lbl := "收起" if _earshot_expanded else ("身边 %d" % mini(99, _earshot_messages.size()) if not _earshot_messages.is_empty() else "身边对话")
 	M.draw_text(self, f, Vector2(_log_toggle_rect.position.x, M.text_baseline_y(_log_toggle_rect.position.y, _log_toggle_rect.size.y, 12)), M.fit_text_px(tog_lbl, _log_toggle_rect.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, _log_toggle_rect.size.x, 12, M.COL_ON_INK if _earshot_expanded else COL_INK_WARM)
+
+
+func _draw_route_panel_proxy() -> void:
+	if not visible or _route_panel_proxy == null or _route_vis_t <= 0.02 or not _route_panel_rect.has_area():
+		return
+	var f := M.get_body_font()
+	if f == null:
+		return
+	var k_pos := IsleMotionScript.ease_out_ui(_route_vis_t)
+	var dy := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - k_pos) * -6.0)
+	var ci := _route_panel_proxy
+	ci.draw_set_transform(Vector2(0.0, dy), 0.0, Vector2.ONE)
+
+	M._draw_round_box(ci, Rect2(_route_panel_rect.position + Vector2(2.0, 4.0), _route_panel_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
+	M.draw_cozy_card(ci, _route_panel_rect, COL_PILL_BG, COL_PILL_BD, M.COL_LO, 4.0)
+	M.draw_text(ci, f, Vector2(_route_panel_rect.position.x + 10.0, M.text_baseline_y(_route_panel_rect.position.y + 6.0, 18.0, 12)), "切换海港航线", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WINE, true)
+	M.draw_keycap(ci, _route_btn_refresh, "normal", _kstate.is_pressed("refresh_ch"), _kstate.is_hovered("refresh_ch"))
+	M.draw_text(ci, f, Vector2(_route_btn_refresh.position.x, M.text_baseline_y(_route_btn_refresh.position.y, _route_btn_refresh.size.y, 12)), "刷新", HORIZONTAL_ALIGNMENT_CENTER, _route_btn_refresh.size.x, 12, COL_INK_WARM)
+
+	for i in range(_route_channel_rects.size()):
+		var ce := _route_channel_rects[i]
+		var cr: Rect2 = ce["rect"] as Rect2
+		var is_cur := (not is_private_room and status_mode == "connected" and int(ce["channel_id"]) == current_channel_id)
+		var ck := "ch_%d" % i
+		M.draw_keycap(ci, cr, "mint" if is_cur else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+		var clbl := "%s  %d/%d" % [String(ce["display_label"]), int(ce["count"]), int(ce["cap"])]
+		M.draw_text(ci, f, Vector2(cr.position.x + 8.0, M.text_baseline_y(cr.position.y, cr.size.y, 12)), M.fit_text_px(clbl, cr.size.x - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_cur else COL_INK_WARM)
+
+	M.draw_keycap(ci, _route_btn_join_code, "coral", _kstate.is_pressed("join_code"), _kstate.is_hovered("join_code"))
+	M.draw_text(ci, f, Vector2(_route_btn_join_code.position.x, M.text_baseline_y(_route_btn_join_code.position.y, _route_btn_join_code.size.y, 12)), "前往暗号", HORIZONTAL_ALIGNMENT_CENTER, _route_btn_join_code.size.x, 12, M.COL_ON_INK)
+
+	M.draw_keycap(ci, _route_btn_auto, "normal", _kstate.is_pressed("auto_route"), _kstate.is_hovered("auto_route"))
+	M.draw_text(ci, f, Vector2(_route_btn_auto.position.x, M.text_baseline_y(_route_btn_auto.position.y, _route_btn_auto.size.y, 12)), "回公共航线", HORIZONTAL_ALIGNMENT_CENTER, _route_btn_auto.size.x, 12, COL_INK_WARM)
+
+	if _route_btn_copy_in_panel.has_area():
+		M.draw_keycap(ci, _route_btn_copy_in_panel, "mint", _kstate.is_pressed("copy_panel"), _kstate.is_hovered("copy_panel"))
+		M.draw_text(ci, f, Vector2(_route_btn_copy_in_panel.position.x, M.text_baseline_y(_route_btn_copy_in_panel.position.y, _route_btn_copy_in_panel.size.y, 12)), "复制暗号", HORIZONTAL_ALIGNMENT_CENTER, _route_btn_copy_in_panel.size.x, 12, M.COL_ON_INK)
+
+	ci.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+func _draw_earshot_panel_proxy() -> void:
+	if not visible or _earshot_panel_proxy == null or _earshot_vis_t <= 0.02 or not _earshot_panel_rect.has_area():
+		return
+	var f := M.get_body_font()
+	if f == null:
+		return
+	var k_pos := IsleMotionScript.ease_out_ui(_earshot_vis_t)
+	var dy := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - k_pos) * 6.0)
+	var ci := _earshot_panel_proxy
+	ci.draw_set_transform(Vector2(0.0, dy), 0.0, Vector2.ONE)
+
+	M._draw_round_box(ci, Rect2(_earshot_panel_rect.position + Vector2(1.0, 2.0), _earshot_panel_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 8)
+	M._draw_round_box(ci, _earshot_panel_rect, COL_LCD_FILL, COL_PILL_BD, 1, 8)
+	M.draw_text(ci, f, Vector2(_earshot_panel_rect.position.x + 8.0, M.text_baseline_y(_earshot_panel_rect.position.y + 2.0, 16.0, 12)), "身边对话", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WINE, true)
+	if _earshot_row_rects.is_empty():
+		M.draw_text(ci, f, Vector2(_earshot_panel_rect.position.x + 8.0, M.text_baseline_y(_earshot_panel_rect.position.y + 20.0, 18.0, 12)), "耳畔很安静，走近旅人就能听到交谈", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_MUTED)
+	else:
+		for rd in _earshot_row_rects:
+			var rr: Rect2 = rd["rect"] as Rect2
+			var line_s := "%s：%s" % [String(rd.get("from_name", "旅人")), String(rd.get("text", ""))]
+			var col_t := COL_CHIP_INK if bool(rd.get("is_self", false)) else COL_INK_WARM
+			M.draw_text(ci, f, Vector2(rr.position.x, M.text_baseline_y(rr.position.y, rr.size.y, 12)), M.fit_text_px(line_s, rr.size.x, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col_t)
+
+	ci.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

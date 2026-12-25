@@ -4520,7 +4520,7 @@ func _on_rod_charge_released(_screen_pos: Vector2, hit: Dictionary) -> void:
 	var dt := harbor_excursion.get_harbor_datetime() if on_harbor_cast else clock.get_datetime()
 	var hemi_cast := IsleHarborExcursionScript.HARBOR_HEMISPHERE if on_harbor_cast else clock.hemisphere
 	var tip_w := _get_rod_tip_world_pos()
-	_play_world_foley("tool_whoosh")
+	_play_world_foley("rod_cast")
 	var cr := fishing.cast_rod(pc, fdir, amap, pockets, db, hemi_cast, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc, target_w, tip_w, true)
 	if bool(cr.get("ok", false)):
 		player_actor.set_fishing_motion_phase("casting", target_w)
@@ -4808,7 +4808,7 @@ func _execute_world_action(act: Dictionary) -> void:
 		if bool(bres.get("ok", false)):
 			var bait_wp := amap_b.cell_center_world(wc_b.x, wc_b.y) if amap_b.in_bounds(wc_b.x, wc_b.y) else Vector3.ZERO
 			play_actor_interaction(player_actor, "drop_item", bait_wp, "fish_bait", "", "drop")
-			_play_world_foley("water_plop")
+			_play_world_foley("bait_scatter")
 			player_actor.show_pixel_bubble("sparkle", "", 1.5)
 			ui_root.refresh_all_views()
 		else:
@@ -5003,7 +5003,7 @@ func _process(delta: float) -> void:
 						if not on_tour_f and critterpedia != null and fishing.daily_spawn_day_key >= 0:
 							critterpedia.daily_fish_spawn_day_key = fishing.daily_spawn_day_key
 							critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
-						_play_world_foley("water_plop")
+						_play_world_foley("fish_escape")
 				var fev := fishing.tick_cast(delta, amap_tick, session.world_seed)
 				var evk := String(fev.get("event", "none"))
 				if evk == "landed_splash":
@@ -5011,7 +5011,7 @@ func _process(delta: float) -> void:
 					if terrain_chunks != null:
 						terrain_chunks.push_water_ripple(Vector2(fishing.cast_bobber_pos.x, fishing.cast_bobber_pos.z), 1.40)
 				elif evk == "notice":
-					_play_world_foley("water_plop")
+					_play_world_foley("fish_notice")
 					if terrain_chunks != null:
 						terrain_chunks.push_water_ripple(Vector2(fishing.cast_bobber_pos.x, fishing.cast_bobber_pos.z), 0.90)
 				elif evk == "nibble":
@@ -5033,7 +5033,7 @@ func _process(delta: float) -> void:
 						critterpedia.daily_fish_spawn_day_key = fishing.daily_spawn_day_key
 						critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 					player_actor.set_fishing_motion_phase("escaped", fishing.cast_bobber_pos)
-					_play_world_foley("water_plop")
+					_play_world_foley("fish_escape")
 					if is_on_harbor() and harbor_net != null:
 						var wg_e := IsleHarborPeersScript.world_to_grid(fishing.cast_bobber_pos)
 						harbor_net.send_fish("cancel", wg_e.x, wg_e.y)
@@ -5861,7 +5861,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		var dt := harbor_excursion.get_harbor_datetime() if on_harbor_c else clock.get_datetime()
 		var hemi_c := IsleHarborExcursionScript.HARBOR_HEMISPHERE if on_harbor_c else clock.hemisphere
 		var wc_opt: Vector2i = _last_context_target.get("water_cell", Vector2i(-1, -1)) as Vector2i
-		_play_world_foley("tool_whoosh")
+		_play_world_foley("rod_cast")
 		var cr := fishing.cast_rod(pc, fdir, _active_outdoor_map(), pockets, db, hemi_c, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc_opt, Vector3.INF, Vector3.INF, true)
 		if bool(cr.get("ok", false)):
 			player_actor.set_fishing_motion_phase("casting", fishing.cast_bobber_pos)
@@ -5947,7 +5947,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			if bool(r_res.get("escaped", false)) and not (mystery_tour != null and mystery_tour.is_active) and critterpedia != null and fishing.daily_spawn_day_key >= 0:
 				critterpedia.daily_fish_spawn_day_key = fishing.daily_spawn_day_key
 				critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
-			_play_world_foley("water_plop")
+			_play_world_foley("fish_escape" if r_res.get("escaped", false) else "water_plop")
 			player_actor.set_fishing_motion_phase("escaped" if r_res.get("escaped", false) else "ended")
 			if on_harbor_rf and harbor_net != null:
 				var wg_rc := IsleHarborPeersScript.world_to_grid(fishing.cast_bobber_pos)
@@ -8062,7 +8062,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			ui_root.show_toast("已收录唱片：%s" % String(sdef_r.get("title", "新曲目")))
 		elif action == "scatter_bait":
 			play_actor_interaction(player_actor, "drop_item", front_wp, "fish_bait", "", "drop")
-			_play_world_foley("water_plop")
+			_play_world_foley("bait_scatter")
 		elif action == "use_medicine":
 			play_actor_interaction(player_actor, "eat_item", Vector3.ZERO, act_iid, "", "eat")
 			ValleyPocketUiTheme.play_sfx("success", self)
@@ -10673,7 +10673,7 @@ func planter_water_op(pid: String) -> Dictionary:
 		return {"ok": true, "cell": Vector2i(int(p.get("cx", 0)), int(p.get("cz", 0)))}
 	)
 	if bool(res.get("ok", false)):
-		_play_world_foley("water_plop")
+		_play_world_foley("water_pour")
 		var c_p: Vector2i = res.get("cell", get_player_cell()) as Vector2i
 		if player_actor != null:
 			if not player_actor.equipped_prop_id.begins_with("watering_can"):

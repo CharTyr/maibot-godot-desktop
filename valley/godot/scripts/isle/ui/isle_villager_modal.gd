@@ -118,16 +118,8 @@ func close_modal(immediate: bool = false) -> void:
 	_ugc_hits.clear()
 	_kstate.reset(self)
 	if immediate:
-		if has_meta("_isle_motion_tw"):
-			var tw: Variant = get_meta("_isle_motion_tw")
-			if tw is Tween and (tw as Tween).is_valid():
-				(tw as Tween).kill()
-		if has_meta("_isle_motion_prev_mf"):
-			mouse_filter = int(get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
-			remove_meta("_isle_motion_prev_mf")
+		IsleMotionScript.cancel_motion(self, true, false)
 		visible = false
-		scale = Vector2.ONE
-		modulate.a = 1.0
 		closed.emit()
 		return
 	IsleMotionScript.animate_modal_close(self, func() -> void:

@@ -36,6 +36,8 @@ var _page: int = 0
 var _selected_idx: int = 0
 var _open_t: float = 1.0
 var _animating: bool = false
+var _hover_pop: Array[float] = []
+var _layout_vp_size: Vector2 = Vector2.ZERO
 var _kstate: M.KeycapState = M.KeycapState.new()
 var _cached_all_reactions: Array[String] = []
 var _cached_page_reactions: Array[String] = []
@@ -47,8 +49,21 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_reset_hover_pop()
 	set_process(false)
 	resized.connect(_compute_layout)
+
+
+func _reset_hover_pop() -> void:
+	_hover_pop.resize(PAGE_SIZE)
+	for i in range(PAGE_SIZE):
+		_hover_pop[i] = 0.0
+
+
+func _wake_hover_spring() -> void:
+	if not is_open or DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion():
+		return
+	set_process(true)
 
 
 func setup(p_db: IsleContentDBScript, p_villagers: IsleVillagersScript) -> void:
@@ -72,14 +87,22 @@ func _rebuild_page_slice() -> void:
 		_cached_page_reactions.append(_cached_all_reactions[i])
 
 
-func open_wheel() -> void:
+func open_wheel(instant: bool = false) -> void:
+	IsleMotionScript.cancel_motion(self, true, false)
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	scale = Vector2.ONE
+	position = Vector2.ZERO
 	is_open = true
 	visible = true
 	_hover_idx = -1
 	_refresh_reaction_cache()
 	_selected_idx = 0
-	_open_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
-	_animating = DisplayServer.get_name() != "headless"
+	_reset_hover_pop()
+	var skip_anim := instant or DisplayServer.get_name() == "headless"
+	var reduced := IsleMotionScript.is_reduced_motion()
+	_open_t = 1.0 if skip_anim else 0.0
+	_animating = not skip_anim
+	modulate.a = 0.0 if (reduced and not skip_anim) else 1.0
 	set_process(_animating)
 	_kstate.reset(self)
 	_compute_layout()
@@ -90,21 +113,28 @@ func open_wheel() -> void:
 func finish_open_immediately() -> void:
 	_open_t = 1.0
 	_animating = false
+	modulate.a = 1.0
+	_reset_hover_pop()
 	set_process(false)
 	_compute_layout()
 	queue_redraw()
 
 
-func close_wheel() -> void:
+func close_wheel(instant: bool = false) -> void:
 	if not is_open:
 		return
 	is_open = false
 	_animating = false
+	_reset_hover_pop()
 	set_process(false)
 	_kstate.reset(self)
+	var prev_imm := IsleMotionScript.force_immediate_close
+	if instant:
+		IsleMotionScript.force_immediate_close = true
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
 	)
+	IsleMotionScript.force_immediate_close = prev_imm
 
 
 func get_panel_rect() -> Rect2:
@@ -114,16 +144,44 @@ func get_panel_rect() -> Rect2:
 
 
 func _process(delta: float) -> void:
-	if not is_open or not _animating:
+	if not is_open:
 		set_process(false)
 		return
-	_open_t = minf(1.0, _open_t + delta / 0.15)
-	if _open_t >= 1.0:
-		_open_t = 1.0
-		_animating = false
+	var reduced := IsleMotionScript.is_reduced_motion()
+	var dirty := false
+	if _animating:
+		var open_dur := 0.14 if reduced else 0.170
+		_open_t = minf(1.0, _open_t + delta / open_dur)
+		if _open_t >= 1.0:
+			_open_t = 1.0
+			_animating = false
+		dirty = true
+	if _hover_pop.size() != PAGE_SIZE:
+		_reset_hover_pop()
+	var eq := _equipped_list()
+	var active_i := clampi(_hover_idx if _hover_idx >= 0 else _selected_idx, 0, eq.size() - 1) if not eq.is_empty() else -1
+	var k_pop := 1.0 - exp(-22.0 * delta)
+	var any_pop_moving := false
+	for i in range(PAGE_SIZE):
+		var target := 1.0 if ((not reduced) and i == active_i) else 0.0
+		var cur := _hover_pop[i]
+		if absf(target - cur) > 0.002:
+			var nxt := lerpf(cur, target, k_pop)
+			if absf(target - nxt) <= 0.002:
+				nxt = target
+			else:
+				any_pop_moving = true
+			_hover_pop[i] = nxt
+			dirty = true
+		elif cur != target:
+			_hover_pop[i] = target
+			dirty = true
+	if reduced:
+		modulate.a = IsleMotionScript.ease_out_ui(_open_t)
+	if dirty:
+		queue_redraw()
+	if not _animating and not any_pop_moving:
 		set_process(false)
-	_compute_layout()
-	queue_redraw()
 
 
 func _build_all_wheel_reactions() -> Array[String]:
@@ -173,6 +231,7 @@ func next_page() -> void:
 	_selected_idx = 0
 	_hover_idx = -1
 	_compute_layout()
+	_wake_hover_spring()
 	queue_redraw()
 
 
@@ -185,6 +244,7 @@ func prev_page() -> void:
 	_selected_idx = 0
 	_hover_idx = -1
 	_compute_layout()
+	_wake_hover_spring()
 	queue_redraw()
 
 
@@ -222,15 +282,14 @@ func _compute_layout() -> void:
 		_slot_radius = 24.0
 		_center_radius = 52.0
 	_center_pos = Vector2(roundf(vs.x * 0.5), roundf(vs.y * 0.5))
-	var ease_f := IsleMotionScript.ease_out_ui(_open_t)
-	var cur_rad := _ring_radius * lerpf(0.84, 1.0, ease_f)
+	# Resting hitboxes are ALWAYS active on frame 1 (zero input delay during starburst!)
 	_slot_centers.clear()
 	_slot_rects.clear()
 	for i in range(PAGE_SIZE):
 		var ang := -PI * 0.5 + float(i) * TAU / float(PAGE_SIZE)
 		var sc := Vector2(
-			roundf(_center_pos.x + cos(ang) * cur_rad),
-			roundf(_center_pos.y + sin(ang) * cur_rad)
+			roundf(_center_pos.x + cos(ang) * _ring_radius),
+			roundf(_center_pos.y + sin(ang) * _ring_radius)
 		)
 		_slot_centers.append(sc)
 		_slot_rects.append(Rect2(roundf(sc.x - _slot_radius), roundf(sc.y - _slot_radius), roundf(_slot_radius * 2.0), roundf(_slot_radius * 2.0)))
@@ -252,6 +311,7 @@ func _compute_layout() -> void:
 		_prev_rect = Rect2()
 		_next_rect = Rect2()
 		_cta_rect = Rect2(_hub_rect.position.x + 8.0, cta_y, _hub_rect.size.x - 16.0, cta_h)
+	_layout_vp_size = vs
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -283,6 +343,7 @@ func _gui_input(event: InputEvent) -> void:
 			if hi >= 0:
 				_selected_idx = hi
 				ValleyPocketUiTheme.play_sfx("select", self)
+			_wake_hover_spring()
 			queue_redraw()
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -325,7 +386,7 @@ func _gui_input(event: InputEvent) -> void:
 			var pick_i := clampi(_hover_idx if _hover_idx >= 0 else _selected_idx, 0, eq.size() - 1)
 			var rid_c := eq[pick_i]
 			ValleyPocketUiTheme.play_sfx("confirm", self)
-			close_wheel()
+			close_wheel(true)
 			reaction_triggered.emit(rid_c)
 			accept_event()
 			return
@@ -334,7 +395,7 @@ func _gui_input(event: InputEvent) -> void:
 				_selected_idx = i
 				var rid := eq[i]
 				ValleyPocketUiTheme.play_sfx("confirm", self)
-				close_wheel()
+				close_wheel(true)
 				reaction_triggered.emit(rid)
 				accept_event()
 				return
@@ -354,7 +415,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if idx < eq.size():
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				var rid := eq[idx]
-				close_wheel()
+				close_wheel(true)
 				reaction_triggered.emit(rid)
 			get_viewport().set_input_as_handled()
 			return
@@ -363,6 +424,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_selected_idx = posmod(_selected_idx + 1, eq.size())
 				_hover_idx = _selected_idx
 				ValleyPocketUiTheme.play_sfx("select", self)
+				_wake_hover_spring()
 				queue_redraw()
 			get_viewport().set_input_as_handled()
 			return
@@ -371,6 +433,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_selected_idx = posmod(_selected_idx - 1, eq.size())
 				_hover_idx = _selected_idx
 				ValleyPocketUiTheme.play_sfx("select", self)
+				_wake_hover_spring()
 				queue_redraw()
 			get_viewport().set_input_as_handled()
 			return
@@ -378,7 +441,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if not eq.is_empty():
 				var rid2 := eq[clampi(_selected_idx, 0, eq.size() - 1)]
 				ValleyPocketUiTheme.play_sfx("confirm", self)
-				close_wheel()
+				close_wheel(true)
 				reaction_triggered.emit(rid2)
 			get_viewport().set_input_as_handled()
 			return
@@ -387,45 +450,51 @@ func _unhandled_input(event: InputEvent) -> void:
 func _draw() -> void:
 	if not is_open:
 		return
-	if _slot_rects.is_empty():
+	if _slot_rects.is_empty() or _layout_vp_size != size:
 		_compute_layout()
+	if _slot_rects.is_empty():
+		return
 	var f := M.get_body_font()
 	if f == null:
 		return
-	var ease_f := IsleMotionScript.ease_out_ui(_open_t)
-	var alpha_f := clampf(_open_t / 0.80, 0.0, 1.0)
+	var reduced := IsleMotionScript.is_reduced_motion()
+	var alpha_f := 1.0 if reduced else clampf(_open_t / 0.78, 0.0, 1.0)
+	if _hover_pop.size() != PAGE_SIZE:
+		_reset_hover_pop()
 	var is_desk := (_ui_tier == M.TIER_DESKTOP)
 	var eq := _equipped_list()
 	var pages := get_page_count()
+	var active_i := clampi(_hover_idx if _hover_idx >= 0 else _selected_idx, 0, maxi(0, eq.size() - 1))
 
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.18, 0.16, 0.14, 0.30 * alpha_f), true)
 	var track_w := 18.0 if is_desk else 15.0
-	var cur_rad := _ring_radius * lerpf(0.84, 1.0, ease_f)
+	var cur_rad := _ring_radius
+	if not reduced and _open_t < 0.999:
+		var track_u := clampf(_open_t / 0.80, 0.0, 1.0)
+		cur_rad = _ring_radius * lerpf(0.48, 1.0, IsleMotionScript.ease_out_toybox_pop(track_u))
 	M.draw_pixel_ring(self, _center_pos, cur_rad, track_w, Color(0.92, 0.89, 0.82, 0.84 * alpha_f), Color(0.35, 0.33, 0.29, 0.70 * alpha_f))
 
-	# Central Hub Chassis (drawn BEFORE pointer so pointer is NEVER occluded!)
-	M.draw_chassis(self, _hub_rect, true, M.COL_SHELL)
-	var lcd_r := Rect2(_hub_rect.position.x + 6.0, _close_rect.end.y + 4.0, _hub_rect.size.x - 12.0, maxf(24.0, _cta_rect.position.y - (_close_rect.end.y + 8.0)))
-	M.draw_lcd_screen(self, lcd_r, false, true)
-	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
-
-	var active_i := clampi(_hover_idx if _hover_idx >= 0 else _selected_idx, 0, maxi(0, eq.size() - 1))
-	var title_s := "表情动作"
-	if active_i < eq.size() and db != null:
-		var rdef: Dictionary = db.get_reaction_def(eq[active_i])
-		title_s = String(rdef.get("name", eq[active_i]))
-	var hdr_lbl := ("表情 %d/%d" % [_page + 1, pages]) if pages > 1 else "表情轮盘"
-	M.draw_text(self, f, Vector2(_hub_rect.position.x + 8.0, M.text_baseline_y(_close_rect.position.y, _close_rect.size.y, 12)), M.fit_text_px(hdr_lbl, _close_rect.position.x - _hub_rect.position.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-	M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y, lcd_r.size.y, 12)), M.fit_text_px(title_s, lcd_r.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_SCREEN_INK)
-	if _prev_rect.has_area():
-		M.draw_icon_keycap(self, _prev_rect, "chevron_left", "", "normal", _kstate.is_pressed("prev"), _kstate.is_hovered("prev"))
-	if _next_rect.has_area():
-		M.draw_icon_keycap(self, _next_rect, "chevron_right", "", "normal", _kstate.is_pressed("next"), _kstate.is_hovered("next"))
-	M.draw_icon_keycap(self, _cta_rect, "sparkle", "释放" if (pages > 1 or not is_desk) else "释放表情", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
-
-	# 8 Radial Native 20x20 Multi-Color Reaction Keycaps
+	# 8 Radial Native 20x20 Multi-Color Reaction Keycaps (staggered starburst 0.42x -> 1.08x -> 1.0x + +6px spoke pop)
+	# Drawn before hub chassis so tucked slots burst cleanly outward from behind the hub!
 	for i in range(PAGE_SIZE):
-		var sr := _slot_rects[i]
+		var ang := -PI * 0.5 + float(i) * TAU / float(PAGE_SIZE)
+		var spoke := Vector2(cos(ang), sin(ang))
+		var r_mult := 1.0
+		if not reduced and _open_t < 0.999:
+			var slot_u := clampf((_open_t - float(i) * 0.055) / 0.62, 0.0, 1.0)
+			r_mult = lerpf(0.42, 1.0, IsleMotionScript.ease_out_toybox_pop(slot_u))
+		var pop_px := 0.0 if reduced else (_hover_pop[i] * 6.0)
+		var draw_dist := _ring_radius * r_mult + pop_px
+		var sc_draw := Vector2(
+			roundf(_center_pos.x + spoke.x * draw_dist),
+			roundf(_center_pos.y + spoke.y * draw_dist)
+		)
+		var sr := Rect2(
+			roundf(sc_draw.x - _slot_radius),
+			roundf(sc_draw.y - _slot_radius),
+			roundf(_slot_radius * 2.0),
+			roundf(_slot_radius * 2.0)
+		)
 		if i >= eq.size():
 			M.draw_slot_keytile(self, sr, false, false, false, false)
 			continue
@@ -442,8 +511,33 @@ func _draw() -> void:
 		if ic != null:
 			draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - 24.0) * 0.5), roundf(face.position.y + (face.size.y - 24.0) * 0.5)))
 
+	# Central Hub Chassis (drawn AFTER slots so starburst emerges cleanly, BEFORE pointer so pointer is NEVER occluded!)
+	M.draw_chassis(self, _hub_rect, true, M.COL_SHELL)
+	var lcd_r := Rect2(_hub_rect.position.x + 6.0, _close_rect.end.y + 4.0, _hub_rect.size.x - 12.0, maxf(24.0, _cta_rect.position.y - (_close_rect.end.y + 8.0)))
+	M.draw_lcd_screen(self, lcd_r, false, true)
+	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
+
+	var title_s := "表情动作"
+	if active_i < eq.size() and db != null:
+		var rdef_h: Dictionary = db.get_reaction_def(eq[active_i])
+		title_s = String(rdef_h.get("name", eq[active_i]))
+	var hdr_lbl := ("表情 %d/%d" % [_page + 1, pages]) if pages > 1 else "表情轮盘"
+	M.draw_text(self, f, Vector2(_hub_rect.position.x + 8.0, M.text_baseline_y(_close_rect.position.y, _close_rect.size.y, 12)), M.fit_text_px(hdr_lbl, _close_rect.position.x - _hub_rect.position.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, M.text_baseline_y(lcd_r.position.y, lcd_r.size.y, 12)), M.fit_text_px(title_s, lcd_r.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_SCREEN_INK)
+	if _prev_rect.has_area():
+		M.draw_icon_keycap(self, _prev_rect, "chevron_left", "", "normal", _kstate.is_pressed("prev"), _kstate.is_hovered("prev"))
+	if _next_rect.has_area():
+		M.draw_icon_keycap(self, _next_rect, "chevron_right", "", "normal", _kstate.is_pressed("next"), _kstate.is_hovered("next"))
+	M.draw_icon_keycap(self, _cta_rect, "sparkle", "释放" if (pages > 1 or not is_desk) else "释放表情", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+
 	# Unoccluded Coral diamond pointer rendered cleanly in the channel between hub & active slot!
 	if active_i >= 0 and active_i < mini(eq.size(), _slot_centers.size()):
 		var dir_p := (_slot_centers[active_i] - _center_pos).normalized()
-		var ptr_dist := cur_rad - _slot_radius - 6.0
-		M.draw_pixel_pointer(self, _center_pos, dir_p, ptr_dist, M.COL_HOT, M.COL_LINE)
+		var ptr_r_mult := 1.0
+		if not reduced and _open_t < 0.999:
+			var ptr_u := clampf((_open_t - float(active_i) * 0.055) / 0.62, 0.0, 1.0)
+			ptr_r_mult = lerpf(0.42, 1.0, IsleMotionScript.ease_out_toybox_pop(ptr_u))
+		var ptr_pop := 0.0 if reduced else (_hover_pop[active_i] * 4.0)
+		var ptr_dist := _ring_radius * ptr_r_mult - _slot_radius - 6.0 + ptr_pop
+		if ptr_dist > 18.0:
+			M.draw_pixel_pointer(self, _center_pos, dir_p, ptr_dist, M.COL_HOT, M.COL_LINE)

@@ -533,20 +533,25 @@ static func update_pointer_state(ctrl: Control, event: InputEvent, hit_rects: Di
 	var st := state if state != null else get_keycap_state(ctrl)
 	var prev_h := st.hover_id
 	var prev_p := st.pressed_id
+	var is_touch_emu := (event.device == InputEvent.DEVICE_ID_EMULATION)
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
-		st.hover_id = _hit_test_rects(mm.position, hit_rects)
+		if is_touch_emu and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			st.hover_id = ""
+		else:
+			st.hover_id = _hit_test_rects(mm.position, hit_rects)
 		if not st.pressed_id.is_empty() and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
 			st.pressed_id = ""
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			var hid := _hit_test_rects(mb.position, hit_rects)
-			st.hover_id = hid
 			if mb.pressed:
 				st.pressed_id = hid
+				st.hover_id = "" if is_touch_emu else hid
 			else:
 				st.pressed_id = ""
+				st.hover_id = "" if is_touch_emu else hid
 	var want_cursor := Control.CURSOR_POINTING_HAND if not st.hover_id.is_empty() else Control.CURSOR_ARROW
 	if ctrl.mouse_default_cursor_shape != want_cursor:
 		ctrl.mouse_default_cursor_shape = want_cursor

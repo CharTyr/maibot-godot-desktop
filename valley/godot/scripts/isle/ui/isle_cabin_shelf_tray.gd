@@ -163,7 +163,7 @@ func open_tray(
 	is_open = true
 	visible = true
 	_compute_layout()
-	IsleMotionScript.animate_modal_open(self, 0.145)
+	IsleMotionScript.animate_modal_open(self, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	_request_visible_thumbs()
 	queue_redraw()

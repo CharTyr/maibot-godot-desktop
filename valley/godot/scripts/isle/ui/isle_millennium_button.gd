@@ -5,6 +5,7 @@ class_name IsleMillenniumButton
 ## physical 2px press sink, optional green status LED, and crisp 12px integer pixel text.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 var icon_name: String = ""
 var display_label: String = ""
@@ -15,6 +16,9 @@ var show_led: bool = false
 var led_active: bool = false
 var show_more_dots: bool = false
 
+var _anim_tw: Tween = null
+var _is_hovered_ptr: bool = false
+
 
 func _init(p_icon: String = "", p_tip: String = "", p_tone: String = "normal", p_size: Vector2 = Vector2(72, 32), p_icon_only: bool = false, p_label: String = "") -> void:
 	icon_name = p_icon
@@ -24,6 +28,7 @@ func _init(p_icon: String = "", p_tip: String = "", p_tone: String = "normal", p
 	display_label = p_label
 	custom_minimum_size = p_size
 	size = p_size
+	pivot_offset = (p_size * 0.5).round()
 	focus_mode = Control.FOCUS_NONE
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -35,21 +40,118 @@ func _init(p_icon: String = "", p_tip: String = "", p_tone: String = "normal", p
 	var trans := Color(0.2, 0.2, 0.2, 0.0)
 	for ck in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_disabled_color"]:
 		add_theme_color_override(ck, trans)
-	button_down.connect(func() -> void:
-		if not disabled:
-			ValleyPocketUiTheme.play_sfx("press", self)
+	resized.connect(_sync_pivot)
+	mouse_entered.connect(_on_mouse_entered)
+	mouse_exited.connect(_on_mouse_exited)
+	button_down.connect(_on_button_down)
+	button_up.connect(_on_button_up)
+	visibility_changed.connect(_on_visibility_changed)
+
+
+func _ready() -> void:
+	_sync_pivot()
+
+
+func _sync_pivot() -> void:
+	pivot_offset = (size * 0.5).round()
+
+
+func _is_touch_emulated() -> bool:
+	return Input.is_emulating_touch_from_mouse() or OS.has_feature("mobile") or OS.has_feature("web_android") or OS.has_feature("web_ios")
+
+
+func _kill_anim_tw() -> void:
+	if _anim_tw != null and _anim_tw.is_valid():
+		_anim_tw.kill()
+	_anim_tw = null
+
+
+func _on_visibility_changed() -> void:
+	if not visible:
+		_is_hovered_ptr = false
+		_kill_anim_tw()
+		scale = Vector2.ONE
+
+
+func _on_mouse_entered() -> void:
+	if disabled or _is_touch_emulated():
+		_is_hovered_ptr = false
+		scale = Vector2.ONE
+		return
+	_is_hovered_ptr = true
+	if DisplayServer.get_name() == "headless" or not is_inside_tree() or IsleMotionScript.is_reduced_motion():
+		scale = Vector2.ONE
+		return
+	if button_pressed:
+		return
+	_sync_pivot()
+	_kill_anim_tw()
+	_anim_tw = create_tween()
+	_anim_tw.tween_property(self, "scale", Vector2(1.03, 1.03), 0.09).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+
+
+func _on_mouse_exited() -> void:
+	_is_hovered_ptr = false
+	if DisplayServer.get_name() == "headless" or disabled or not is_inside_tree() or IsleMotionScript.is_reduced_motion() or _is_touch_emulated():
+		_kill_anim_tw()
+		scale = Vector2.ONE
+		return
+	_kill_anim_tw()
+	_sync_pivot()
+	_anim_tw = create_tween()
+	_anim_tw.tween_property(self, "scale", Vector2.ONE, 0.10).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+	_anim_tw.finished.connect(func() -> void:
+		if not _is_hovered_ptr:
+			scale = Vector2.ONE
+	)
+
+
+func _on_button_down() -> void:
+	if disabled:
+		return
+	ValleyPocketUiTheme.play_sfx("press", self)
+	if DisplayServer.get_name() == "headless" or not is_inside_tree() or IsleMotionScript.is_reduced_motion():
+		scale = Vector2.ONE
+		return
+	_sync_pivot()
+	_kill_anim_tw()
+	_anim_tw = create_tween()
+	_anim_tw.tween_property(self, "scale", Vector2(0.96, 0.96), 0.045).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+
+
+func _on_button_up() -> void:
+	if DisplayServer.get_name() == "headless" or disabled or not is_inside_tree() or IsleMotionScript.is_reduced_motion():
+		_kill_anim_tw()
+		scale = Vector2.ONE
+		return
+	_sync_pivot()
+	_kill_anim_tw()
+	var hover_ok := _is_hovered_ptr and (not _is_touch_emulated()) and (not disabled)
+	var rest_scale := Vector2(1.03, 1.03) if hover_ok else Vector2.ONE
+	_anim_tw = create_tween()
+	_anim_tw.tween_property(self, "scale", Vector2(1.02, 1.02), 0.065).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+	_anim_tw.tween_property(self, "scale", rest_scale, 0.07).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	_anim_tw.finished.connect(func() -> void:
+		var hov_now := _is_hovered_ptr and (not _is_touch_emulated()) and (not disabled)
+		scale = Vector2(1.03, 1.03) if hov_now else Vector2.ONE
 	)
 
 
 func set_key_size(sz: Vector2) -> void:
 	if custom_minimum_size == sz and size == sz:
+		_sync_pivot()
 		return
 	custom_minimum_size = sz
 	size = sz
+	_sync_pivot()
 	queue_redraw()
 
 
 func _draw() -> void:
+	if disabled and scale != Vector2.ONE:
+		_is_hovered_ptr = false
+		_kill_anim_tw()
+		scale = Vector2.ONE
 	var want_cursor := Control.CURSOR_ARROW if disabled else Control.CURSOR_POINTING_HAND
 	if mouse_default_cursor_shape != want_cursor:
 		mouse_default_cursor_shape = want_cursor

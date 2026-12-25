@@ -139,6 +139,8 @@ var _harbor_last_sync_tool: String = ""
 var _harbor_was_moving: bool = false
 var _harbor_move_sync_acc: float = 0.0
 var _harbor_last_net_state: String = "offline"
+var _active_cafe_dine_in_prop: String = ""
+var _active_cafe_dine_in_timer: float = 0.0
 var closet: IsleClosetScript
 var tailor: IsleTailorScript
 var designs: IsleDesignsScript
@@ -1378,11 +1380,26 @@ func _sync_player_handheld_prop(temporary_slot: int = -1) -> void:
 		if player_actor.equipped_prop_id != hero_life.micro_prop:
 			player_actor.equip_handheld_prop(cat, hero_life.micro_prop)
 		return
-	if _outdoor_seated or (interior_stage != null and interior_stage.is_active) or (swim_state != null and swim_state.is_in_water()) or (villagers.manager_only and villagers.life.mode != "awake"):
+	var in_water_now := swim_state != null and swim_state.is_in_water()
+	var awake_now := not (villagers.manager_only and villagers.life.mode != "awake")
+	var in_cafe_now := interior_stage != null and interior_stage.is_active and interior_stage.site_id == "cafe_shop"
+	var eq := pockets.get_slot(temporary_slot) if temporary_slot >= 0 else pockets.get_equipped_item()
+	var eq_prop := IsleItemModelForgeScript.resolve_handheld_prop_id_for_slot(eq, db) if not eq.is_empty() else ""
+	if not in_water_now and awake_now:
+		if in_cafe_now and not _active_cafe_dine_in_prop.is_empty():
+			if player_actor.equipped_prop_id != _active_cafe_dine_in_prop:
+				player_actor.equip_handheld_prop(cat, _active_cafe_dine_in_prop)
+			_sync_harbor_held_state()
+			return
+		if IsleItemModelForgeScript.is_cafe_cup_prop(eq_prop) and (in_cafe_now or (interior_stage == null or not interior_stage.is_active)):
+			if player_actor.equipped_prop_id != eq_prop:
+				player_actor.equip_handheld_prop(cat, eq_prop)
+			_sync_harbor_held_state()
+			return
+	if _outdoor_seated or (interior_stage != null and interior_stage.is_active) or in_water_now or not awake_now:
 		player_actor.equip_handheld_prop(cat, "")
 		_sync_harbor_held_state()
 		return
-	var eq := pockets.get_slot(temporary_slot) if temporary_slot >= 0 else pockets.get_equipped_item()
 	if eq.is_empty():
 		var ambient_prop := ""
 		if temporary_slot < 0 and villagers != null and villagers.manager_only and onboarding != null and onboarding.phase == "active" and hero_life.local(self) and hero_life.player_hold <= 0.0 and not hero_life.angling:
@@ -1398,11 +1415,27 @@ func _sync_player_handheld_prop(temporary_slot: int = -1) -> void:
 				player_actor.set_meta("auto_rain_umbrella", true)
 		_sync_harbor_held_state()
 		return
-	var prop_id := IsleItemModelForgeScript.resolve_handheld_prop_id(String(eq.get("id", "")), db)
 	var paint_r := IsleItemModelForgeScript.tool_paint_ramp_for_variant(String(eq.get("variant", "")))
-	player_actor.equip_handheld_prop(cat, prop_id, 0, paint_r)
+	player_actor.equip_handheld_prop(cat, eq_prop, 0, paint_r)
 	_temporary_tool_visible = temporary_slot >= 0 and temporary_slot != pockets.equipped_slot
 	_sync_harbor_held_state()
+
+
+func is_in_harbor_cafe() -> bool:
+	return is_on_harbor() and interior_stage != null and interior_stage.is_active and interior_stage.site_id == "cafe_shop"
+
+
+func get_harbor_cafe_occupant_count() -> int:
+	if not is_on_harbor():
+		return 0
+	var peer_cnt := harbor_peers.get_zone_peer_count("cafe") if harbor_peers != null else 0
+	return peer_cnt + (1 if is_in_harbor_cafe() else 0)
+
+
+func _sync_harbor_cafe_outdoor_presence() -> void:
+	if not is_on_harbor() or world_props == null or not world_props.has_method("set_harbor_cafe_occupancy"):
+		return
+	world_props.call("set_harbor_cafe_occupancy", get_harbor_cafe_occupant_count(), _get_effective_isle_render_hour())
 
 
 func _sync_exhibition_season_runtime() -> void:
@@ -2769,6 +2802,13 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 				best_t = tcf
 				best = {"type": "cafe"}
 
+	if on_harbor_v and amap != null and amap.placements.has("harbor_cafe"):
+		var hcf := amap.placements["harbor_cafe"] as Dictionary
+		var thcf := _ray_aabb_t(ro, rd, _building_world_aabb(amap, int(hcf.get("cx", 54)), int(hcf.get("cz", 50)), maxi(4, int(hcf.get("w", 4))), maxi(3, int(hcf.get("h", 3))), 6.55, 0.35))
+		if thcf >= 0.0 and thcf < best_t:
+			best_t = thcf
+			best = {"type": "cafe"}
+
 	# 4b. Waterfront Travel Craft & Harbor Pier Return Bollard (home, mystery tour & twin-berth Harbor!)
 	if world_props != null and (away_v or (onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE)):
 		var sp_node: Node3D = world_props.get("_seaplane_node") as Node3D
@@ -2891,6 +2931,8 @@ func _build_indoor_npc_actions(in_npc: Dictionary, fast_nearby: bool = false, ov
 		return actions
 	var in_stand := from_p if fast_nearby else _find_indoor_talk_stand_pos(in_npos, in_act, from_p)
 	if in_nid == "barista_beidou":
+		var bar_stand := from_p if fast_nearby else interior_stage.walk.clamp_to_nearest_walkable(Vector3(in_npos.x, 0.0, in_npos.z + 2.35), from_p)
+		actions.append({"kind": "cafe_barista_order", "npc_id": in_nid, "label": "和焙豆点单", "icon": "coffee", "stand_pos": bar_stand, "face_pos": in_npos})
 		return actions
 	actions.append({"kind": "cafe_cameo_chat", "npc_id": in_nid, "label": "打招呼" if villagers.manager_only else "和%s闲聊" % db.get_npc_name(in_nid).substr(0, 2), "icon": "chat", "stand_pos": in_stand, "face_pos": in_npos})
 	if not fast_nearby and not overlap_seat_fent.is_empty():
@@ -2922,7 +2964,19 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 	var fname := db.get_item_name(fiid)
 	var fpos: Vector3 = fent.get("world_pos", seat_hint) as Vector3
 	var frect := _indoor_furniture_rect(fent)
-	if interior_stage.site_id == "cafe_shop" or interior_stage.site_id == "shop_t2":
+	if interior_stage.site_id == "shop_t2":
+		return actions
+	if interior_stage.site_id == "cafe_shop":
+		if db.item_has_tag(fiid, "seat"):
+			var free_cf := _resolve_free_indoor_seat(fent, seat_hint)
+			if not free_cf.is_empty():
+				var cf_seat_a: Vector3 = free_cf.get("anchor_pos", seat_hint) as Vector3
+				var cf_stand := player_actor.current_anchor_pos if fast_nearby else _seat_approach(fent, cf_seat_a)
+				actions.append({"kind": "indoor_furniture", "sub": "sit", "uid": f_uid, "seat_hint": cf_seat_a, "item_id": fiid, "label": "坐下", "icon": "chair", "stand_pos": cf_stand, "face_pos": fpos})
+		elif f_uid in ["cf_counter", "cf_siphon", "cf_grinder"] or fiid in ["furn_cafe_curved_counter", "furn_cafe_siphon_rig", "furn_cafe_vintage_grinder"]:
+			var b_stand := player_actor.current_anchor_pos if fast_nearby else interior_stage.walk.clamp_to_nearest_walkable(Vector3(fpos.x, 0.0, fpos.z + 1.35), player_actor.current_anchor_pos)
+			actions.append({"kind": "cafe_barista_order", "label": "点咖啡", "icon": "coffee", "stand_pos": b_stand, "face_pos": fpos})
+		_tag_actions_interact_rect(actions, frect)
 		return actions
 	if interior_stage.site_id == Cabin.SITE and interior_stage.room_id != "upstairs":
 		var stand_cab := player_actor.current_anchor_pos if fast_nearby else _indoor_furniture_approach(fent, player_actor.current_anchor_pos)
@@ -3502,8 +3556,16 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 		var exit_r: Rect2 = interior_stage.current_mask_info.get("exit_rect", Rect2()) as Rect2
 		if exit_r.has_area() and exit_r.grow(0.45).has_point(p2):
 			var ec := exit_r.get_center()
-			actions.append({"kind": "exit_interior", "label": "离开小屋" if interior_stage.site_id == Cabin.SITE else "走出家门", "icon": "logout", "stand_pos": Vector3(ec.x, 0.0, ec.y - 0.15), "face_pos": Vector3(ec.x, 0.0, ec.y + 0.4)})
+			var exit_lbl := "离开咖啡馆" if interior_stage.site_id == "cafe_shop" else ("离开小屋" if interior_stage.site_id == Cabin.SITE else "走出家门")
+			actions.append({"kind": "exit_interior", "label": exit_lbl, "icon": "logout", "stand_pos": Vector3(ec.x, 0.0, ec.y - 0.15), "face_pos": Vector3(ec.x, 0.0, ec.y + 0.4)})
 			return actions
+		if is_in_harbor_cafe() and harbor_peers != null:
+			var in_peer_hit: Dictionary = harbor_peers.pick_peer_by_ray(ro, rd, wp, has_ray)
+			if not in_peer_hit.is_empty():
+				var ip_fp := String(in_peer_hit.get("fp_id", ""))
+				var ip_nm := String(in_peer_hit.get("name", "旅人"))
+				actions.append({"kind": "harbor_peer_card", "fp_id": ip_fp, "name": ip_nm, "label": "查看 %s 的护照" % ip_nm, "icon": "passport", "immediate": true})
+				return actions
 		var link_hit: Dictionary = {}
 		var link_t := INF
 		for lk_v in (interior_stage.current_mask_info.get("links", []) as Array):
@@ -3795,6 +3857,31 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 				var face_t := amap.cell_center_world(tc_s.x + 2, tc_s.y + 2)
 				actions.append({"kind": "enter_tailor_shop", "label": "进入：云锦衣坊" if open_t else "衣坊已打烊", "icon": "scissors", "disabled": not open_t, "stand_pos": stand_t, "face_pos": face_t})
 				return actions
+
+		if cafe != null and cafe.is_open and cafe.building_cell.x >= 0:
+			var hcf_c := cafe.building_cell
+			var hcf_r := Rect2i(hcf_c.x, hcf_c.y, 4, 3)
+			var hcf_door_r := Rect2i(hcf_c.x + 1, hcf_c.y + 3, 2, 1)
+			if vol_type == "cafe" or (vol_type.is_empty() and (hcf_r.has_point(cell) or hcf_door_r.has_point(cell))):
+				var stand_hcf := _find_building_front_door_pos(amap, hcf_c.x, hcf_c.y, 4, 3)
+				var face_hcf := amap.cell_center_world(hcf_c.x + 2, hcf_c.y + 2)
+				actions.append({"kind": "enter_cafe_shop", "label": "进入潮音咖啡角", "icon": "coffee", "stand_pos": stand_hcf, "face_pos": face_hcf})
+				return actions
+
+	# 5b. Harbor North Plaza "潮音咖啡馆" (Always enterable on Harbor!)
+	if on_harbor and amap.placements.has("harbor_cafe"):
+		var cf_pl := amap.placements["harbor_cafe"] as Dictionary
+		var cf_cx := int(cf_pl.get("cx", 54))
+		var cf_cz := int(cf_pl.get("cz", 50))
+		var cf_w := maxi(4, int(cf_pl.get("w", 4)))
+		var cf_h := maxi(3, int(cf_pl.get("h", 3)))
+		var cf_rect := Rect2i(cf_cx, cf_cz, cf_w, cf_h)
+		var cf_door_row := Rect2i(cf_cx + 1, cf_cz + cf_h, 2, 1)
+		if vol_type == "cafe" or (vol_type.is_empty() and (cf_rect.has_point(cell) or cf_door_row.has_point(cell))):
+			var stand_cf := _find_building_front_door_pos(amap, cf_cx, cf_cz, cf_w, cf_h)
+			var face_cf := amap.cell_center_world(cf_cx + int(cf_w / 2), cf_cz + cf_h - 1)
+			actions.append({"kind": "enter_cafe_shop", "label": "进入潮音咖啡馆", "icon": "coffee", "stand_pos": stand_cf, "face_pos": face_cf})
+			return actions
 
 	# 5c. Waterfront Travel Craft & Harbor Return Bollard
 	if on_harbor and (vol_type == "airport_craft" or vol_type == "harbor_return_bollard"):
@@ -4426,6 +4513,9 @@ func _execute_world_action(act: Dictionary) -> void:
 	if k == "enter_cafe_shop":
 		enter_cafe_shop()
 		return
+	if k == "cafe_barista_order":
+		_open_cafe_barista_dialogue()
+		return
 	if k == "cafe_cameo_chat":
 		_greet_cafe_visitor(String(act.get("npc_id", "")))
 		return
@@ -4791,6 +4881,11 @@ func _process(delta: float) -> void:
 		player_controller.input_blocked = blocked or pet_active
 		player_controller.camera_framing_only = framing_only
 	_tick_live_atmosphere_and_shaders(delta)
+	if _active_cafe_dine_in_timer > 0.0:
+		_active_cafe_dine_in_timer = maxf(0.0, _active_cafe_dine_in_timer - delta)
+		if _active_cafe_dine_in_timer <= 0.0 and not _active_cafe_dine_in_prop.is_empty():
+			_active_cafe_dine_in_prop = ""
+			_sync_player_handheld_prop()
 	if ui_root != null and player_actor != null:
 		if ui_root.hud != null:
 			ui_root.hud.is_raining = is_currently_raining_liquid()
@@ -4805,6 +4900,10 @@ func _process(delta: float) -> void:
 			_sync_room_draft_preview_to_stage()
 			if interior_stage.has_method("tick_lighting"):
 				interior_stage.call("tick_lighting", _get_effective_isle_render_hour())
+			if is_in_harbor_cafe():
+				if harbor_peers != null and game != null:
+					harbor_peers.sync_camera_angles(float(game.get("cam_pitch_deg")) if game.get("cam_pitch_deg") != null else -28.5, float(game.get("cam_yaw_deg")))
+				_tick_harbor_local_move_sync(delta)
 			_update_indoor_context_prompt(delta)
 			_tick_indoor_jukebox_audio(delta)
 			_tick_raindrop_chime_echo(delta, true)
@@ -5312,8 +5411,21 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 						cr_acts.append({"kind": "tour_crate_withdraw", "label": "从木箱取出", "icon": "package", "stand_pos": p, "face_pos": cr_wp})
 					entries.append(_make_nearby_entry("tour_crate", "远行木箱", cr_acts, d_cr2, 22, "package"))
 
-		# Waterfront Travel Craft / Harbor Twin-Berth Pier Return Pill
+		# Waterfront Travel Craft / Harbor North Plaza Cafe & Twin-Berth Pier Return Pill
 		var setup_pending := (not away_ctx) and ((villagers != null and villagers.manager_only and villagers.cabin_pending) or (onboarding != null and onboarding.tent_pending))
+		if on_harbor and amap.placements.has("harbor_cafe"):
+			var hcf_pl := amap.placements["harbor_cafe"] as Dictionary
+			var hcf_cx := int(hcf_pl.get("cx", 54))
+			var hcf_cz := int(hcf_pl.get("cz", 50))
+			var hcf_w := maxi(4, int(hcf_pl.get("w", 4)))
+			var hcf_h := maxi(3, int(hcf_pl.get("h", 3)))
+			var hcf_door := _find_building_front_door_pos(amap, hcf_cx, hcf_cz, hcf_w, hcf_h)
+			var hcf_face := amap.cell_center_world(hcf_cx + int(hcf_w / 2), hcf_cz + hcf_h - 1)
+			var d_hcf := Vector2(p.x - hcf_door.x, p.z - hcf_door.z).length()
+			var edge_hcf := _dist_to_rect2(p2, _outdoor_placement_rect(amap, hcf_pl))
+			if d_hcf <= 3.10 or edge_hcf <= 1.65:
+				var cf_a := {"kind": "enter_cafe_shop", "label": "进入潮音咖啡馆", "icon": "coffee", "stand_pos": hcf_door, "face_pos": hcf_face}
+				entries.append(_make_nearby_entry("harbor_cafe", "潮音咖啡馆", [cf_a], minf(d_hcf, edge_hcf), 16, "coffee", "进入潮音咖啡馆", {"kind": "enter_cafe_shop"}))
 		if on_harbor and world_props != null:
 			var dock_sp_h := _find_dock_stand_pos(amap, false)
 			var bol_wp_h: Vector3 = world_props.call("get_harbor_return_bollard_world_pos") as Vector3 if world_props.has_method("get_harbor_return_bollard_world_pos") else dock_sp_h
@@ -5566,6 +5678,9 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		return
 	if k == "enter_cafe_shop":
 		enter_cafe_shop()
+		return
+	if k == "cafe_barista_order":
+		_open_cafe_barista_dialogue()
 		return
 	if k == "cafe_cameo_chat":
 		_greet_cafe_visitor(String(_last_context_target.get("npc_id", "")))
@@ -7687,11 +7802,17 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				pockets.sort_pockets()
 				return {"ok": true}
 			"equip":
+				_active_cafe_dine_in_prop = ""
+				_active_cafe_dine_in_timer = 0.0
 				return {"ok": pockets.equip_slot(slot_idx)}
 			"unequip":
+				_active_cafe_dine_in_prop = ""
+				_active_cafe_dine_in_timer = 0.0
 				pockets.unequip()
 				return {"ok": true}
 			"eat":
+				_active_cafe_dine_in_prop = ""
+				_active_cafe_dine_in_timer = 0.0
 				if villagers.manager_only:
 					return villagers.life.eat(self, slot_idx, pockets.get_slot(slot_idx), false)
 				return trees.eat_from_pocket(slot_idx)
@@ -9053,20 +9174,34 @@ func switch_interior_room(target_room: String, entry: String = "front") -> Dicti
 func exit_interior() -> Dictionary:
 	if interior_stage == null or not interior_stage.is_active:
 		return {"ok": false, "reason": "not_in_interior"}
+	var was_harbor_cafe := is_in_harbor_cafe()
 	if hero_life.indoors or not hero_life.activity.is_empty():
 		hero_life.interrupt(self, true)
 	if villagers.manager_only and villagers.life.mode != "awake":
 		if not hero_life.request_rest(self, "awake").ok:
 			return {"ok": false, "reason": "wake_failed"}
 	_stand_up_if_seated()
+	_active_cafe_dine_in_prop = ""
+	_active_cafe_dine_in_timer = 0.0
 	if ui_root != null and ui_root.is_modal_open("decor_ui"):
 		ui_root.decor_ui.close_mode()
+	# P0 SAFETY: Evacuate all remote peer actors out of interior_stage BEFORE _teardown_interior_nodes() frees children!
+	if was_harbor_cafe and harbor_peers != null:
+		harbor_peers.detach_indoor_peers_before_interior_exit()
 	var res := interior_stage.exit()
 	if bool(res.get("ok", false)):
 		play_actor_interaction(player_actor, "interact_touch")
 		_flush_deferred_autosave_on_transition()
 		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
+		if was_harbor_cafe:
+			var out_g := IsleHarborPeersScript.world_to_grid(player_actor.current_anchor_pos) if player_actor != null else Vector2(56.0, 54.0)
+			if harbor_net != null:
+				harbor_net.send_move(out_g.x, out_g.y, out_g.x, out_g.y, [], "outdoors")
+				harbor_net.send_state({"zone": "outdoors", "cx": out_g.x, "cz": out_g.y, "seat_uid": ""})
+			if harbor_peers != null:
+				harbor_peers.refresh_for_local_zone()
+			_sync_harbor_cafe_outdoor_presence()
 		_apply_season_visuals()
 		_sync_world_visual_hooks()
 		_sync_player_handheld_prop()
@@ -9089,6 +9224,8 @@ func _on_interior_changed(active: bool, _site_id: String, _room_id: String) -> v
 		_mark_cabin_theme_browsed_if_active()
 	if ui_root == null:
 		return
+	if ui_root.has_method("set_harbor_interior_active"):
+		ui_root.call("set_harbor_interior_active", active and is_on_harbor())
 	ui_root.hud.in_interior = active
 	ui_root.hud.interior_editable = active and bool(interior_stage.current_spec.get("editable", false))
 	ui_root.hud.room_light_on = interior_stage.is_ceiling_light_on() if (active and interior_stage != null) else true
@@ -9144,7 +9281,7 @@ func _update_indoor_context_prompt(delta_s: float = 0.016) -> void:
 
 	# 1. Nearby indoor NPCs (Partner in Partner Cabin lobby/upstairs or visiting player home, cafe guests)
 	if interior_stage.site_id in ["cafe_shop", Cabin.SITE, "home:player"]:
-		var npc_near_r := 4.85 if (interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main") else 3.05
+		var npc_near_r := 4.85 if (interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main") else (4.20 if interior_stage.site_id == "cafe_shop" else 3.05)
 		for in_npc in interior_stage.get_nearby_indoor_npcs(p, npc_near_r):
 			var nid := String(in_npc.get("npc_id", ""))
 			var n_acts := _build_indoor_npc_actions(in_npc, true)
@@ -10950,11 +11087,20 @@ func _stand_up_if_seated(instant := true) -> void:
 			player_actor.begin_driven_control()
 		return
 	if not (_indoor_seated or _outdoor_seated):
+		if player_actor.is_seated_or_seating():
+			_harbor_active_seat_uid = ""
+			_harbor_seat_pending_ack = false
+			if player_actor.active_activity_posture == "sitting":
+				player_actor.clear_activity_posture()
+			player_actor.stand_up_to(player_actor.current_anchor_pos, instant)
+			if instant:
+				player_actor.begin_driven_control()
+			_sync_player_handheld_prop()
 		return
 	var floor_pos := _indoor_stand_pos if _indoor_seated else _outdoor_stand_pos
 	var prev_seat_room := _indoor_seat_room
 	var prev_seat_uid := _indoor_seat_uid
-	var was_harbor_seat := _outdoor_seated and not _harbor_active_seat_uid.is_empty()
+	var was_harbor_seat := (_outdoor_seated or _indoor_seated) and not _harbor_active_seat_uid.is_empty()
 	_indoor_seated = false
 	_indoor_seat_room = ""
 	_indoor_seat_uid = ""
@@ -11014,21 +11160,30 @@ func _is_indoor_socket_occupied_by_npc(socket_uid: String) -> bool:
 	return false
 
 
-func _resolve_free_indoor_seat(entry: Dictionary, hint: Vector3) -> Dictionary:
+func _is_indoor_socket_occupied_by_harbor_peer(f_uid: String, slot_idx: int) -> bool:
+	if not is_in_harbor_cafe() or harbor_peers == null or f_uid.is_empty():
+		return false
+	return harbor_peers.is_seat_occupied_by_peer("cafe:%s:%d" % [f_uid, slot_idx])
+
+
+func _resolve_free_indoor_seat(entry: Dictionary, hint: Vector3, preferred_slot: int = -1) -> Dictionary:
 	## Resolves the nearest UNOCCUPIED indoor seat socket (prevents sitting on an indoor partner's lap
-	## and enables "一起坐下" when a 2-seat sofa/bench has a free slot beside the partner!).
+	## or a remote Harbor peer's cafe seat, and enables "一起坐下" on 2-seat sofas/benches!).
 	if entry.is_empty() or interior_stage == null:
 		return {}
-	var pref := _indoor_seat(entry, hint, -1)
-	if not pref.is_empty() and not _is_indoor_socket_occupied_by_npc(String(pref.get("socket_uid", ""))):
-		return pref
+	var f_uid := String(entry.get("uid", ""))
+	var pref := _indoor_seat(entry, hint, preferred_slot)
+	if not pref.is_empty():
+		var pref_slot := int(pref.get("slot", 0))
+		if not _is_indoor_socket_occupied_by_npc(String(pref.get("socket_uid", ""))) and not _is_indoor_socket_occupied_by_harbor_peer(f_uid, pref_slot):
+			return pref
 	var best_s: Dictionary = {}
 	var best_d := INF
 	for sl_i in range(4):
 		var cand := _indoor_seat(entry, hint, sl_i)
 		if cand.is_empty() or int(cand.get("slot", -1)) != sl_i:
 			continue
-		if _is_indoor_socket_occupied_by_npc(String(cand.get("socket_uid", ""))):
+		if _is_indoor_socket_occupied_by_npc(String(cand.get("socket_uid", ""))) or _is_indoor_socket_occupied_by_harbor_peer(f_uid, sl_i):
 			continue
 		var ap: Vector3 = cand.get("anchor_pos", Vector3.ZERO) as Vector3
 		var d2 := Vector2(ap.x - hint.x, ap.z - hint.z).length_squared()
@@ -11144,7 +11299,33 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 		var free_seat_in := _resolve_free_indoor_seat(fent, act.get("seat_hint", player_actor.current_anchor_pos))
 		if free_seat_in.is_empty():
 			if ui_root != null:
-				ui_root.show_toast("已有伙伴坐着")
+				ui_root.show_toast("这个座位已经有人坐着啦" if is_in_harbor_cafe() else "已有伙伴坐着")
+			return
+		if is_in_harbor_cafe():
+			var cf_slot := int(free_seat_in.get("slot", 0))
+			var cf_seat_uid := "cafe:%s:%d" % [fuid, cf_slot]
+			var cf_anchor: Vector3 = free_seat_in.get("anchor_pos", fent.get("world_pos", Vector3.ZERO)) as Vector3
+			_harbor_suppress_held_sync = true
+			_take_seat(free_seat_in, true)
+			_harbor_suppress_held_sync = false
+			_harbor_active_seat_uid = cf_seat_uid
+			var tool_now := String(player_actor.equipped_prop_id)
+			if tool_now == "umbrella":
+				tool_now = ""
+			_harbor_last_sync_umbrella = ""
+			_harbor_last_sync_tool = tool_now
+			if harbor_net != null:
+				var sent_cf := harbor_net.send_state({
+					"zone": "cafe",
+					"cx": cf_anchor.x,
+					"cz": cf_anchor.z,
+					"seat_uid": cf_seat_uid,
+					"umbrella_id": "",
+					"held_tool": tool_now,
+				})
+				_harbor_seat_pending_ack = sent_cf and harbor_net.is_connected_online()
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			player_actor.show_pixel_bubble("coffee", "", 2.4)
 			return
 		_take_seat(free_seat_in, true)
 		ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -12171,6 +12352,8 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 func return_from_harbor() -> Dictionary:
 	if not is_on_harbor():
 		return {"ok": false, "reason": "not_at_harbor"}
+	if is_in_harbor_cafe():
+		exit_interior()
 	if ui_root != null:
 		ui_root.close_all_modals()
 	if swim_state != null:
@@ -12257,6 +12440,7 @@ func return_from_harbor() -> Dictionary:
 func _connect_harbor_net_signals() -> void:
 	if harbor_net == null:
 		return
+	harbor_net.live_profile_provider = Callable(self, "_build_harbor_live_pose_ctx")
 	harbor_net.state_changed.connect(_on_harbor_net_state_changed)
 	harbor_net.channels_loaded.connect(func(ch_list: Array) -> void:
 		if ui_root != null and ui_root.harbor_overlay != null:
@@ -12338,6 +12522,25 @@ func _connect_harbor_net_signals() -> void:
 			if ui_root != null and harbor_peers != null:
 				ui_root.update_remote_peer_passport(harbor_peers.build_peer_passport_info(fp_id, resident_gateway))
 		)
+		harbor_peers.zone_counts_changed.connect(func(_cafe_cnt: int) -> void:
+			_sync_harbor_cafe_outdoor_presence()
+		)
+
+
+func _build_harbor_live_pose_ctx() -> Dictionary:
+	var in_cf := is_in_harbor_cafe()
+	var z_id := "cafe" if in_cf else "outdoors"
+	var cx_v := 0.0
+	var cz_v := 4.35
+	if in_cf:
+		if player_actor != null and is_instance_valid(player_actor):
+			cx_v = player_actor.current_anchor_pos.x
+			cz_v = player_actor.current_anchor_pos.z
+	else:
+		var gc := IsleHarborPeersScript.world_to_grid(player_actor.current_anchor_pos) if (player_actor != null and is_instance_valid(player_actor)) else Vector2(56.0, 73.0)
+		cx_v = gc.x
+		cz_v = gc.y
+	return {"zone": z_id, "cx": cx_v, "cz": cz_v}
 
 
 func _build_harbor_self_profile() -> Dictionary:
@@ -12352,7 +12555,18 @@ func _build_harbor_self_profile() -> Dictionary:
 	var pb_dict: Dictionary = {}
 	if player_actor != null and is_instance_valid(player_actor) and player_actor.voxel_book != null and player_actor.voxel_book.has_method("to_voxel_dict"):
 		pb_dict = player_actor.voxel_book.call("to_voxel_dict", false) as Dictionary
-	var gc := IsleHarborPeersScript.world_to_grid(player_actor.current_anchor_pos) if player_actor != null else Vector2(56.0, 73.0)
+	var in_cf := is_in_harbor_cafe()
+	var z_id := "cafe" if in_cf else "outdoors"
+	var cx_v := 0.0
+	var cz_v := 4.35
+	if in_cf:
+		if player_actor != null:
+			cx_v = player_actor.current_anchor_pos.x
+			cz_v = player_actor.current_anchor_pos.z
+	else:
+		var gc := IsleHarborPeersScript.world_to_grid(player_actor.current_anchor_pos) if player_actor != null else Vector2(56.0, 73.0)
+		cx_v = gc.x
+		cz_v = gc.y
 	return {
 		"name": p_nm,
 		"home": h_nm,
@@ -12360,8 +12574,9 @@ func _build_harbor_self_profile() -> Dictionary:
 		"is_lake": is_lk,
 		"paint_book_dict": pb_dict,
 		"profile": {},
-		"cx": gc.x,
-		"cz": gc.y,
+		"zone": z_id,
+		"cx": cx_v,
+		"cz": cz_v,
 	}
 
 
@@ -12376,6 +12591,15 @@ func _sync_harbor_local_move(dst_override: Vector3 = Vector3.INF, include_waypoi
 		return
 	var cur_p := player_actor.current_anchor_pos
 	var tgt_p := dst_override if dst_override.is_finite() else cur_p
+	if is_in_harbor_cafe():
+		var wire_in: Array = []
+		if include_waypoints and player_controller != null and player_controller.has_method("get_nav_waypoints"):
+			var raw_in: Array[Vector3] = player_controller.get_nav_waypoints()
+			for wp_in in raw_in:
+				wire_in.append([wp_in.x, wp_in.z])
+		harbor_net.send_move(cur_p.x, cur_p.z, tgt_p.x, tgt_p.z, wire_in, "cafe")
+		_harbor_move_sync_acc = 0.0
+		return
 	var cur_g := IsleHarborPeersScript.world_to_grid(cur_p)
 	var dst_g := IsleHarborPeersScript.world_to_grid(tgt_p)
 	var wire_wps: Array = []
@@ -12384,19 +12608,30 @@ func _sync_harbor_local_move(dst_override: Vector3 = Vector3.INF, include_waypoi
 		for wp_v in raw_path:
 			var wg := IsleHarborPeersScript.world_to_grid(wp_v)
 			wire_wps.append([wg.x, wg.y])
-	harbor_net.send_move(cur_g.x, cur_g.y, dst_g.x, dst_g.y, wire_wps)
+	harbor_net.send_move(cur_g.x, cur_g.y, dst_g.x, dst_g.y, wire_wps, "outdoors")
 	_harbor_move_sync_acc = 0.0
 
 
 func _tick_harbor_local_move_sync(delta: float) -> void:
 	if harbor_net == null or player_actor == null or not is_instance_valid(player_actor) or not harbor_net.is_connected_online():
 		return
+	# Never emit drift `move` frames while seated or hopping onto a seat (would auto-clear server seat_uid!)
+	if _indoor_seated or _outdoor_seated or player_actor.is_seated_or_seating():
+		_harbor_was_moving = false
+		_harbor_move_sync_acc = 0.0
+		return
 	var moving_now := player_controller != null and player_controller.is_moving()
 	_harbor_move_sync_acc += delta
-	var cur_g := IsleHarborPeersScript.world_to_grid(player_actor.current_anchor_pos)
-	var drift := Vector2(cur_g.x - harbor_net.last_sent_cx, cur_g.y - harbor_net.last_sent_cz).length()
 	var just_stopped := _harbor_was_moving and not moving_now
 	_harbor_was_moving = moving_now
+	if is_in_harbor_cafe():
+		var cur_in := player_actor.current_anchor_pos
+		var drift_in := Vector2(cur_in.x - harbor_net.last_sent_cx, cur_in.z - harbor_net.last_sent_cz).length()
+		if (just_stopped and drift_in >= 0.35) or (drift_in >= 1.2 and _harbor_move_sync_acc >= 0.25):
+			_sync_harbor_local_move(cur_in, false)
+		return
+	var cur_g := IsleHarborPeersScript.world_to_grid(player_actor.current_anchor_pos)
+	var drift := Vector2(cur_g.x - harbor_net.last_sent_cx, cur_g.y - harbor_net.last_sent_cz).length()
 	if (just_stopped and drift >= 0.35) or (drift >= 1.8 and _harbor_move_sync_acc >= 0.25):
 		_sync_harbor_local_move(player_actor.current_anchor_pos, false)
 
@@ -12428,6 +12663,7 @@ func _start_harbor_multiplayer_session() -> void:
 		harbor_net.harbor_identity = harbor_identity
 		harbor_net.connect_harbor(_build_harbor_self_profile(), "auto")
 	_sync_harbor_overlay_route()
+	_sync_harbor_cafe_outdoor_presence()
 
 
 func _stop_harbor_multiplayer_session() -> void:
@@ -12454,6 +12690,8 @@ func _stop_harbor_multiplayer_session() -> void:
 func switch_harbor_route(mode: String, channel_id: int = 0, passcode: String = "") -> Dictionary:
 	if not is_on_harbor() or harbor_net == null:
 		return {"ok": false, "reason": "not_at_harbor"}
+	if is_in_harbor_cafe():
+		exit_interior()
 	_stand_up_if_seated(true)
 	_reset_gateway_harbor_session()
 	if harbor_peers != null:
@@ -12485,7 +12723,7 @@ func _on_harbor_net_state_changed(new_state: String, _label: String) -> void:
 	_harbor_last_net_state = new_state
 	# P0-2: Dropping from online/reconnecting back to offline (e.g. >50s grace_timeout) MUST clean peers/scene & reconcile escrow!
 	if is_on_harbor() and new_state == IsleHarborNetClientScript.STATE_OFFLINE and prev_state != IsleHarborNetClientScript.STATE_OFFLINE:
-		if _outdoor_seated and not _harbor_active_seat_uid.is_empty():
+		if (_outdoor_seated or _indoor_seated) and not _harbor_active_seat_uid.is_empty():
 			_harbor_active_seat_uid = ""
 			_harbor_seat_pending_ack = false
 			_stand_up_if_seated(false)
@@ -12494,6 +12732,7 @@ func _on_harbor_net_state_changed(new_state: String, _label: String) -> void:
 		if harbor_shared_items != null:
 			harbor_shared_items.clear_runtime_scene(false)
 			harbor_shared_items.reconcile_harbor_escrow(true)
+		_sync_harbor_cafe_outdoor_presence()
 	_sync_harbor_overlay_route()
 
 
@@ -12514,9 +12753,49 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 		return
 	var resumed := bool(msg.get("resumed", false))
 	_harbor_seat_pending_ack = false
-	if not resumed and _outdoor_seated and not _harbor_active_seat_uid.is_empty():
-		_harbor_active_seat_uid = ""
-		_stand_up_if_seated(false)
+	var self_st_v: Variant = msg.get("self_state", null)
+	var ssd: Dictionary = (self_st_v as Dictionary) if (self_st_v is Dictionary) else {}
+	var srv_zone := IsleHarborNetClientScript.normalize_zone(String(ssd.get("zone", "outdoors")))
+	var local_zone := "cafe" if is_in_harbor_cafe() else "outdoors"
+	var zone_mismatch := (srv_zone != local_zone)
+	var locally_seated := _outdoor_seated or _indoor_seated or (player_actor != null and player_actor.is_seated_or_seating())
+
+	if zone_mismatch:
+		# P1-2 Case 1: Hero crossed cafe door while disconnected/reconnecting, or non-resumed reconnect while in cafe_shop
+		if locally_seated or not _harbor_active_seat_uid.is_empty():
+			_harbor_active_seat_uid = ""
+			_stand_up_if_seated(false)
+	elif not resumed:
+		if locally_seated or not _harbor_active_seat_uid.is_empty():
+			_harbor_active_seat_uid = ""
+			_stand_up_if_seated(false)
+	else:
+		# P1-2 Case 2: srv_zone == local_zone and resumed == true -> reconcile stolen/cleared seat!
+		var srv_seat := String(ssd.get("seat_uid", "")).strip_edges()
+		if srv_seat.is_empty():
+			if locally_seated or not _harbor_active_seat_uid.is_empty():
+				_harbor_active_seat_uid = ""
+				_stand_up_if_seated(false)
+		elif srv_zone == "cafe" and is_in_harbor_cafe() and interior_stage != null:
+			if srv_seat.begins_with("cafe:"):
+				if _indoor_seated and _harbor_active_seat_uid == srv_seat and player_actor != null and player_actor.is_seated_or_seating():
+					pass
+				else:
+					var sparts := srv_seat.split(":")
+					if sparts.size() >= 3:
+						var f_ent := interior_stage.get_furniture_entry(sparts[1])
+						if not f_ent.is_empty():
+							var sl_i := int(sparts[2]) if sparts[2].is_valid_int() else 0
+							var s_res := _indoor_seat(f_ent, f_ent.get("world_pos", Vector3.ZERO), sl_i)
+							if not s_res.is_empty():
+								_harbor_active_seat_uid = ""
+								_harbor_suppress_held_sync = true
+								_take_seat(s_res, true, true)
+								_harbor_suppress_held_sync = false
+								_harbor_active_seat_uid = srv_seat
+		elif srv_zone == "outdoors" and not srv_seat.is_empty() and srv_seat != _harbor_active_seat_uid:
+			_harbor_active_seat_uid = srv_seat
+
 	var peers_arr: Array = msg.get("peers", []) as Array if (msg.get("peers") is Array) else []
 	var furn_arr: Array = msg.get("placed_furniture", []) as Array if (msg.get("placed_furniture") is Array) else []
 	var drops_arr: Array = msg.get("ground_drops", []) as Array if (msg.get("ground_drops") is Array) else []
@@ -12526,10 +12805,24 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 		harbor_shared_items.sync_initial_placed_furniture(furn_arr)
 		harbor_shared_items.sync_initial_ground_drops(drops_arr)
 	if harbor_peers != null:
+		if is_in_harbor_cafe() and interior_stage != null:
+			harbor_peers.ensure_indoor_peers_root(interior_stage)
 		harbor_peers.sync_initial_peers(peers_arr)
+		harbor_peers.refresh_for_local_zone()
 	if harbor_shared_items != null:
 		harbor_shared_items.reconcile_against_welcome(resumed, furn_arr, drops_arr)
+	if zone_mismatch and harbor_net != null:
+		var live_pose := _build_harbor_live_pose_ctx()
+		var live_x := float(live_pose.get("cx", 0.0 if local_zone == "cafe" else 56.0))
+		var live_z := float(live_pose.get("cz", 4.35 if local_zone == "cafe" else 73.0))
+		if player_actor != null and is_instance_valid(player_actor):
+			_sync_harbor_local_move(player_actor.current_anchor_pos, false)
+		else:
+			harbor_net.send_move(live_x, live_z, live_x, live_z, [], local_zone)
+		var umb_push := "" if local_zone == "cafe" else _harbor_last_sync_umbrella
+		harbor_net.send_state({"zone": local_zone, "cx": live_x, "cz": live_z, "seat_uid": "", "umbrella_id": umb_push})
 	_sync_harbor_overlay_route()
+	_sync_harbor_cafe_outdoor_presence()
 	_apply_season_visuals()
 	_sync_harbor_held_state()
 
@@ -12537,7 +12830,8 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 func _on_harbor_state_ack(msg: Dictionary) -> void:
 	if not is_on_harbor():
 		return
-	if _outdoor_seated and not _harbor_active_seat_uid.is_empty() and msg.has("seat_uid"):
+	var locally_seated := _outdoor_seated or _indoor_seated or (player_actor != null and player_actor.is_seated_or_seating())
+	if locally_seated and not _harbor_active_seat_uid.is_empty() and msg.has("seat_uid"):
 		var ack_seat := String(msg.get("seat_uid", ""))
 		if ack_seat == _harbor_active_seat_uid:
 			_harbor_seat_pending_ack = false
@@ -12547,9 +12841,10 @@ func _on_harbor_state_ack(msg: Dictionary) -> void:
 
 
 func _on_harbor_seat_rejected() -> void:
-	## P1-4: Server rejected optimistic seat claim (`seat_occupied`) -> stand local hero up smoothly.
+	## P1-4 / P2-8: Server rejected optimistic seat claim (`seat_occupied` / `invalid_seat_zone` / `rate_limited`) -> stand local hero up smoothly (outdoors & indoors).
 	_harbor_seat_pending_ack = false
-	if _outdoor_seated and not _harbor_active_seat_uid.is_empty():
+	var locally_seated := _outdoor_seated or _indoor_seated or (player_actor != null and player_actor.is_seated_or_seating())
+	if locally_seated and not _harbor_active_seat_uid.is_empty():
 		_harbor_active_seat_uid = ""
 		_stand_up_if_seated(false)
 
@@ -14283,16 +14578,69 @@ func toggle_indoor_gyroid_mute_op(uid: String) -> Dictionary:
 	return res
 
 
+static func _build_harbor_cafe_room_dict() -> Dictionary:
+	## Phase 5 Spacious Harbor "潮音咖啡馆" (19.2m x 12.0m x 5.2m, 14 fixed seats across 3 acoustic zones):
+	## 1. Center North Walnut Siphon Bar (4 barstools: cf_stool1..cf_stool4)
+	## 2. West Window Bistro Tables (3 tables x 2 chairs = 6 seats: cf_west_chair1..cf_west_chair6, x ~ -8.5..-5.0)
+	## 3. East Stone Hearth & Plush Sofa Lounge (1 two-seat sofa + 2 armchairs = 4 seats, x ~ +4.5..+8.5)
+	return {
+		"theme": "walnut_cafe",
+		"width_m": 19.2,
+		"depth_m": 12.0,
+		"wall_height_m": 5.2,
+		"items": [
+			# Cluster 1: Center North Walnut Siphon Bar (4 seats)
+			{"uid": "cf_shelf", "id": "furn_cafe_back_shelf", "x2": -3, "z2": -11, "rot": 0},
+			{"uid": "cf_counter", "id": "furn_cafe_curved_counter", "x2": -4, "z2": -7, "rot": 0},
+			{"uid": "cf_siphon", "id": "furn_cafe_siphon_rig", "x2": -3, "z2": -7, "rot": 0},
+			{"uid": "cf_grinder", "id": "furn_cafe_vintage_grinder", "x2": 3, "z2": -7, "rot": 0},
+			{"uid": "cf_pendant", "id": "furn_cafe_pendant_trio", "x2": 0, "z2": -7, "rot": 0},
+			{"uid": "cf_stool1", "id": "furn_cafe_barstool", "x2": -6, "z2": -3, "rot": 180},
+			{"uid": "cf_stool2", "id": "furn_cafe_barstool", "x2": -3, "z2": -3, "rot": 180},
+			{"uid": "cf_stool3", "id": "furn_cafe_barstool", "x2": 1, "z2": -3, "rot": 180},
+			{"uid": "cf_stool4", "id": "furn_cafe_barstool", "x2": 4, "z2": -3, "rot": 180},
+			{"uid": "cf_books", "id": "furn_bookshelf", "x2": -11, "z2": -11, "rot": 0},
+			# Cluster 2: West Window Bistro Tables (3 tables x 2 = 6 seats)
+			{"uid": "cf_w_plant", "id": "furn_coffee_plant", "x2": -18, "z2": -11, "rot": 0},
+			{"uid": "cf_w_tbl1", "id": "furn_stone_table", "x2": -15, "z2": -8, "rot": 0},
+			{"uid": "cf_w_cup1", "id": "furn_bone_china_cup", "x2": -14, "z2": -7, "rot": 0},
+			{"uid": "cf_west_chair1", "id": "furn_wooden_chair", "x2": -18, "z2": -7, "rot": 90},
+			{"uid": "cf_west_chair2", "id": "furn_wooden_chair", "x2": -11, "z2": -7, "rot": 270},
+			{"uid": "cf_w_tbl2", "id": "furn_stone_table", "x2": -15, "z2": -1, "rot": 0},
+			{"uid": "cf_w_cup2", "id": "furn_bone_china_cup", "x2": -14, "z2": 0, "rot": 0},
+			{"uid": "cf_west_chair3", "id": "furn_wooden_chair", "x2": -18, "z2": 0, "rot": 90},
+			{"uid": "cf_west_chair4", "id": "furn_wooden_chair", "x2": -11, "z2": 0, "rot": 270},
+			{"uid": "cf_w_tbl3", "id": "furn_stone_table", "x2": -15, "z2": 6, "rot": 0},
+			{"uid": "cf_w_cup3", "id": "furn_bone_china_cup", "x2": -14, "z2": 7, "rot": 0},
+			{"uid": "cf_west_chair5", "id": "furn_wooden_chair", "x2": -18, "z2": 7, "rot": 90},
+			{"uid": "cf_west_chair6", "id": "furn_wooden_chair", "x2": -11, "z2": 7, "rot": 270},
+			# Cluster 3: East Stone Hearth & Plush Sofa Lounge (2-seat sofa + 2 armchairs = 4 seats)
+			{"uid": "cf_rec", "id": "furn_record_player", "x2": 8, "z2": -11, "rot": 0},
+			{"uid": "cf_hearth", "id": "furn_harvest_hearth", "x2": 11, "z2": -11, "rot": 0},
+			{"uid": "cf_lamp", "id": "furn_floor_lamp", "x2": 17, "z2": -10, "rot": 0},
+			{"uid": "cf_east_rug", "id": "rug_harbor_mosaic", "x2": 12, "z2": -4, "rot": 0},
+			{"uid": "cf_east_coffee_tbl", "id": "furn_stone_table", "x2": 12, "z2": -4, "rot": 0},
+			{"uid": "cf_east_cup", "id": "furn_bone_china_cup", "x2": 13, "z2": -3, "rot": 0},
+			{"uid": "cf_east_sofa", "id": "furn_plush_sofa", "x2": 11, "z2": 2, "rot": 180},
+			{"uid": "cf_east_arm1", "id": "furn_harvest_chair", "x2": 8, "z2": -3, "rot": 90},
+			{"uid": "cf_east_arm2", "id": "furn_harvest_chair", "x2": 16, "z2": -3, "rot": 270},
+		],
+	}
+
+
 func enter_cafe_shop() -> Dictionary:
-	var lm := _require_land_mode(false, false)
+	var on_harbor_now := is_on_harbor()
+	var lm := _require_land_mode(false, on_harbor_now)
 	if not bool(lm.get("ok", false)):
 		return lm
-	if cafe == null or not cafe.is_open:
+	if not on_harbor_now and (cafe == null or not cafe.is_open):
 		return {"ok": false, "reason": "cafe_not_open"}
 	if interior_stage == null:
 		return {"ok": false, "reason": "no_interior_stage"}
 	_deactivate_terraforming_helmet()
-	var room_dict := {
+	_stand_up_if_seated(true)
+	var room_title := "潮音咖啡馆" if on_harbor_now else "潮音咖啡角"
+	var room_dict := _build_harbor_cafe_room_dict() if on_harbor_now else {
 		"theme": "walnut_cafe",
 		"width_m": 11.2,
 		"depth_m": 7.6,
@@ -14311,33 +14659,113 @@ func enter_cafe_shop() -> Dictionary:
 	}
 	if ui_root != null:
 		ui_root.close_all_modals()
-	var res := interior_stage.enter_custom_room("cafe_shop", "潮音咖啡角", room_dict, false)
+	var res := interior_stage.enter_custom_room("cafe_shop", room_title, room_dict, false)
 	if bool(res.get("ok", false)):
 		play_actor_interaction(player_actor, "interact_touch")
 		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
-		_apply_season_visuals()
-		_sync_player_handheld_prop()
-		if ui_root != null:
-			ui_root.pulse_room_reveal()
-		# Elevate counter-top coffee gear cleanly onto the walnut bar surface!
+		# Elevate counter-top coffee gear & tabletop cups cleanly!
 		for top_uid in ["cf_siphon", "cf_grinder"]:
 			var tn := interior_stage.get_furniture_node(top_uid)
 			if tn != null:
 				tn.position.y = 1.06
+		if on_harbor_now:
+			for cup_uid in ["cf_w_cup1", "cf_w_cup2", "cf_w_cup3", "cf_east_cup"]:
+				var cn := interior_stage.get_furniture_node(cup_uid)
+				if cn != null:
+					cn.position.y = 0.78
 		var cat_cf: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 		var reg_cf := ValleyCharacterRegistry.get_shared(cat_cf)
 		if world_props != null and reg_cf != null:
 			var b_rec := world_props._ensure_unique_npc_record(reg_cf, "barista_beidou", "焙豆")
 			if not b_rec.is_empty():
-				interior_stage.spawn_indoor_npc("barista_beidou", Vector3(0.15, 0.0, -1.72), Vector2(0.0, 1.0), b_rec, "焙豆")
-		var hr_c := int(clock.get_datetime().get("hour", 10))
-		var cameo_vid := cafe.get_cameo_villager_id(villagers, autonomy, session.world_seed, clock.get_current_day_key(), hr_c)
-		if not cameo_vid.is_empty() and world_props != null and reg_cf != null:
-			var c_rec := world_props._ensure_unique_npc_record(reg_cf, cameo_vid, db.get_npc_name(cameo_vid))
-			if not c_rec.is_empty():
-				_spawn_cafe_visitor(cameo_vid, c_rec)
+				var barista_pos := Vector3(0.25, 0.0, -4.15) if on_harbor_now else Vector3(0.15, 0.0, -1.72)
+				interior_stage.spawn_indoor_npc("barista_beidou", barista_pos, Vector2(0.0, 1.0), b_rec, "焙豆")
+		if on_harbor_now:
+			if harbor_peers != null:
+				harbor_peers.ensure_indoor_peers_root(interior_stage)
+				harbor_peers.refresh_for_local_zone()
+			var sp_in := player_actor.current_anchor_pos if player_actor != null else Vector3(0.0, 0.0, 4.35)
+			if harbor_net != null:
+				harbor_net.send_move(sp_in.x, sp_in.z, sp_in.x, sp_in.z, [], "cafe")
+				harbor_net.send_state({"zone": "cafe", "cx": sp_in.x, "cz": sp_in.z, "seat_uid": "", "umbrella_id": ""})
+			_sync_harbor_cafe_outdoor_presence()
+		else:
+			var hr_c := int(clock.get_datetime().get("hour", 10))
+			var cameo_vid := cafe.get_cameo_villager_id(villagers, autonomy, session.world_seed, clock.get_current_day_key(), hr_c)
+			if not cameo_vid.is_empty() and world_props != null and reg_cf != null:
+				var c_rec := world_props._ensure_unique_npc_record(reg_cf, cameo_vid, db.get_npc_name(cameo_vid))
+				if not c_rec.is_empty():
+					_spawn_cafe_visitor(cameo_vid, c_rec)
+		_apply_season_visuals()
+		_sync_player_handheld_prop()
+		if ui_root != null:
+			ui_root.pulse_room_reveal()
 	return res
+
+
+func _open_cafe_barista_dialogue() -> void:
+	if ui_root == null or interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "cafe_shop":
+		return
+	var on_harbor_now := is_on_harbor()
+	var p_days := cafe.patron_days if cafe != null else 0
+	var takeout_ok := on_harbor_now or (cafe != null and cafe.takeout_unlocked)
+	var greet_txt := "欢迎光临潮音咖啡馆。海风吹得正舒服，今天想喝点什么？（累计常客 %d 天 · 海港首日即开放外带）" % p_days if on_harbor_now else ("欢迎光临潮音咖啡角，刚磨好的豆子正香着呢。（累计常客 %d 天）" % p_days)
+	var takeout_lbl := "打包外带杯（300 G · 3 口）" if takeout_ok else "打包外带杯（满 3 天常客解锁）"
+	ui_root.open_dialogue([{
+		"speaker_id": "barista_beidou",
+		"speaker_name": "焙豆",
+		"text": greet_txt,
+		"choices": [
+			{"id": "dine_in", "label": "堂食现冲（200 G · +1 体力）"},
+			{"id": "takeout", "label": takeout_lbl},
+			{"id": "close", "label": "再坐坐"},
+		],
+	}], func(mode_choice: String) -> void:
+		if mode_choice == "dine_in":
+			_open_cafe_brew_picker("dine_in")
+		elif mode_choice == "takeout":
+			if not takeout_ok:
+				ui_root.show_toast("光临满 3 天即可解锁外带服务")
+				return
+			_open_cafe_brew_picker("takeout")
+	)
+
+
+func _open_cafe_brew_picker(order_mode: String) -> void:
+	if ui_root == null:
+		return
+	var prompt_txt := "堂食现冲需要 200 G，请挑一款今天的豆子吧。" if order_mode == "dine_in" else "打包外带杯需要 300 G（共 3 口），请挑一款风味吧。"
+	ui_root.open_dialogue([{
+		"speaker_id": "barista_beidou",
+		"speaker_name": "焙豆",
+		"text": prompt_txt,
+		"choices": [
+			{"id": "cafe_blend_tide", "label": "潮音深烘拼配"},
+			{"id": "cafe_oat_latte", "label": "海盐燕麦拿铁"},
+			{"id": "cafe_citrus_brew", "label": "蜜柑手冲"},
+			{"id": "cafe_cane_mocha", "label": "蔗香琥珀摩卡"},
+			{"id": "cancel", "label": "先不点了"},
+		],
+	}], func(brew_choice: String) -> void:
+		if not IsleCafeScript.VALID_BREW_IDS.has(brew_choice):
+			return
+		if order_mode == "takeout":
+			cafe_order_takeout_op(brew_choice)
+			return
+		ui_root.open_dialogue([{
+			"speaker_id": "barista_beidou",
+			"speaker_name": "焙豆",
+			"text": "刚萃好的咖啡正冒着热气，要趁热喝还是稍微晾温？",
+			"choices": [
+				{"id": "hot", "label": "趁热喝"},
+				{"id": "cool", "label": "稍微晾温"},
+			],
+		}], func(cool_c: String) -> void:
+			if cool_c in ["hot", "cool"]:
+				cafe_order_dine_in_op(brew_choice, cool_c)
+		)
+	)
 
 
 func _spawn_cafe_visitor(cameo_vid: String, c_rec: Dictionary) -> void:
@@ -14363,9 +14791,11 @@ func _greet_cafe_visitor(npc_id: String) -> void:
 func _sync_cafe_cameo_npc() -> void:
 	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "cafe_shop" or cafe == null or clock == null:
 		return
-	# Clear any existing non-barista cameo NPC first so lease takeovers remove them immediately!
+	# Clear any existing non-barista cameo NPC first so lease takeovers & Harbor cafe stay barista-only!
 	if interior_stage.has_method("remove_indoor_npcs_except"):
 		interior_stage.call("remove_indoor_npcs_except", ["barista_beidou"])
+	if is_on_harbor():
+		return
 	var hr_c := int(clock.get_datetime().get("hour", 10))
 	var cameo_vid := cafe.get_cameo_villager_id(villagers, autonomy, session.world_seed, clock.get_current_day_key(), hr_c)
 	if cameo_vid.is_empty():
@@ -14378,8 +14808,15 @@ func _sync_cafe_cameo_npc() -> void:
 			_spawn_cafe_visitor(cameo_vid, c_rec)
 
 
-func cafe_order_dine_in_op(brew_id: String = "cafe_blend_tide", cool_choice: String = "hot") -> Dictionary:
-	if is_away_from_main_island():
+func cafe_order_dine_in_op(
+	brew_id: String = "cafe_blend_tide",
+	cool_choice: String = "hot",
+	actor_id: String = "player",
+	request_id: String = "",
+	request_args: Dictionary = {},
+	op_name: String = "cafe_dine_in"
+) -> Dictionary:
+	if mystery_tour != null and mystery_tour.is_active:
 		return {"ok": false, "reason": "not_in_cafe"}
 	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "cafe_shop":
 		return {"ok": false, "reason": "not_in_cafe"}
@@ -14387,11 +14824,19 @@ func cafe_order_dine_in_op(brew_id: String = "cafe_blend_tide", cool_choice: Str
 	var cur_dk := clock.get_current_day_key()
 	var hw_dk := clock.high_water_day_key
 	var rb := clock.is_clock_rolled_back()
-	var res := session.commit_op("player", "cafe_dine_in", func() -> Dictionary:
-		return cafe.order_dine_in_coffee(brew_id, wallet, stamina, pockets, diy, mailbox, cur_dk, hw_dk, rb, nook_miles)
-	)
+	var allow_harbor := is_on_harbor()
+	var res := session.commit_op(actor_id, op_name, func() -> Dictionary:
+		return cafe.order_dine_in_coffee(brew_id, wallet, stamina, pockets, diy, mailbox, cur_dk, hw_dk, rb, nook_miles, allow_harbor)
+	, request_id, request_args)
+	if bool(res.get("replayed", false)):
+		return res
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
+		_active_cafe_dine_in_prop = String(res.get("brew_id", brew_id))
+		_active_cafe_dine_in_timer = 12.0
+		_sync_player_handheld_prop()
+		if player_actor != null:
+			player_actor.show_pixel_bubble("coffee", "", 2.4)
 		var ms_list: Array = res.get("milestones", []) as Array
 		for mv in ms_list:
 			var md := mv as Dictionary
@@ -14409,14 +14854,20 @@ func cafe_order_dine_in_op(brew_id: String = "cafe_blend_tide", cool_choice: Str
 			ui_root.refresh_all_views()
 	elif ui_root != null:
 		var rr := String(res.get("reason", ""))
-		var emsg := "不足 200 G" if rr == "insufficient_bells" else "咖啡角暂未开业"
+		var emsg := "不足 200 G" if rr == "insufficient_bells" else "咖啡馆暂未营业"
 		ui_root.show_toast(emsg)
 	return res
 
 
 
-func cafe_order_takeout_op(brew_id: String = "cafe_blend_tide") -> Dictionary:
-	if is_away_from_main_island():
+func cafe_order_takeout_op(
+	brew_id: String = "cafe_blend_tide",
+	actor_id: String = "player",
+	request_id: String = "",
+	request_args: Dictionary = {},
+	op_name: String = "cafe_takeout"
+) -> Dictionary:
+	if mystery_tour != null and mystery_tour.is_active:
 		return {"ok": false, "reason": "not_in_cafe"}
 	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "cafe_shop":
 		return {"ok": false, "reason": "not_in_cafe"}
@@ -14424,15 +14875,36 @@ func cafe_order_takeout_op(brew_id: String = "cafe_blend_tide") -> Dictionary:
 	var cur_dk := clock.get_current_day_key()
 	var hw_dk := clock.high_water_day_key
 	var rb := clock.is_clock_rolled_back()
-	var res := session.commit_op("player", "cafe_takeout", func() -> Dictionary:
-		return cafe.order_takeout_coffee(brew_id, wallet, pockets, cur_dk, hw_dk, rb)
-	)
+	var allow_harbor := is_on_harbor()
+	var res := session.commit_op(actor_id, op_name, func() -> Dictionary:
+		var out_r := cafe.order_takeout_coffee(brew_id, wallet, pockets, cur_dk, hw_dk, rb, allow_harbor, diy, mailbox, nook_miles)
+		if bool(out_r.get("ok", false)):
+			var s_idx := int(out_r.get("slot_idx", -1))
+			if s_idx >= 0 and pockets != null:
+				pockets.equip_slot(s_idx)
+		return out_r
+	, request_id, request_args)
+	if bool(res.get("replayed", false)):
+		return res
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
+		_active_cafe_dine_in_prop = ""
+		_active_cafe_dine_in_timer = 0.0
+		_sync_player_handheld_prop()
+		if player_actor != null:
+			player_actor.show_pixel_bubble("coffee", "", 2.4)
 		if thumb_baker != null and thumb_baker.has_method("queue_bake_item"):
 			thumb_baker.call("queue_bake_item", "cafe_takeout_coffee", "")
+		var ms_list: Array = res.get("milestones", []) as Array
+		for mv in ms_list:
+			var md := mv as Dictionary
+			if thumb_baker != null and thumb_baker.has_method("queue_bake_item") and not String(md.get("item_id", "")).is_empty():
+				thumb_baker.call("queue_bake_item", String(md.get("item_id", "")), "")
 		if ui_root != null:
 			var msg := "已打包一杯现磨外带咖啡（共 3 口，每口 +1 体力，今日余 %d 杯）" % int(res.get("remaining_today", 0))
+			if not ms_list.is_empty():
+				var first_m := ms_list[0] as Dictionary
+				msg = "达成常客里程碑！「%s」已发放！" % String(first_m.get("title", ""))
 			ui_root.show_toast(msg)
 			ui_root.refresh_all_views()
 	elif ui_root != null:
@@ -15231,6 +15703,8 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 			interior_stage.call("tick_lighting", eff_h)
 		if interior_stage.has_method("refresh_indoor_motes"):
 			interior_stage.call("refresh_indoor_motes")
+	if is_on_harbor():
+		_sync_harbor_cafe_outdoor_presence()
 
 	var night_ev := smoothstep(18.25, 20.10, eff_h)
 	var night_mo := 1.0 - smoothstep(5.05, 6.65, eff_h)

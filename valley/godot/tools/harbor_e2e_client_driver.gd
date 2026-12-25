@@ -9,6 +9,7 @@ const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboard
 const IsleMysteryTourScript = preload("res://scripts/isle/facilities/isle_mystery_tour.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleHarborGenScript = preload("res://scripts/isle/world/isle_harbor_gen.gd")
 const IsleHarborPeersScript = preload("res://scripts/isle/social/isle_harbor_peers.gd")
 const VoxelBridgeScript = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 
@@ -36,6 +37,8 @@ var _furn_stowed_log: Array[Dictionary] = []
 var _drops_spawned_log: Array[Dictionary] = []
 var _drops_claimed_log: Array[Dictionary] = []
 var _server_errors_log: Array[Dictionary] = []
+var _state_acks_log: Array[Dictionary] = []
+var _welcome_log: Array[Dictionary] = []
 
 
 func _initialize() -> void:
@@ -202,9 +205,10 @@ func _run() -> void:
 			if not pitched:
 				k._do_pitch_tent(base_c)
 
-		# Give starter Harbor pass miles + rod + furniture + apples (for concurrent gift & anti-laundering checks!)
+		# Give starter Harbor pass miles + bells (for Phase 5 cafe takeout) + rod + furniture + apples
 		k.session.commit_op("e2e", "seed_harbor_kit", func() -> Dictionary:
 			k.wallet.add_miles(3000)
+			k.wallet.credit_bells(2500, true)
 			k.pockets.add_item("tool_flimsy_rod", 1)
 			k.pockets.add_item("furn_camp_stool", 1)
 			k.pockets.add_item("furn_armchair_coral", 1)
@@ -258,6 +262,8 @@ func _run() -> void:
 		k.harbor_net.drop_spawned.connect(func(d: Dictionary) -> void: _drops_spawned_log.append(d.duplicate(true)))
 		k.harbor_net.drop_claimed.connect(func(m: Dictionary) -> void: _drops_claimed_log.append(m.duplicate(true)))
 		k.harbor_net.server_error.connect(func(m: Dictionary) -> void: _server_errors_log.append(m.duplicate(true)))
+		k.harbor_net.state_ack.connect(func(m: Dictionary) -> void: _state_acks_log.append(m.duplicate(true)))
+		k.harbor_net.welcome_received.connect(func(m: Dictionary) -> void: _welcome_log.append(m.duplicate(true)))
 
 	var ready_payload := {
 		"ok": true,
@@ -380,6 +386,14 @@ func _execute_op(k: Node, op: String, cmd: Dictionary, pre_map_cs: String, pre_d
 		var cx := int(cmd.get("cx", 50))
 		var cz := int(cmd.get("cz", 56))
 		var hmap: Variant = k.harbor_excursion.harbor_map
+		var hnav: Variant = k.harbor_excursion.harbor_nav
+		var start_c: Vector2i = k.get_player_cell()
+		var path_cells_out: Array = []
+		if hnav != null and hnav.has_method("find_path_cells"):
+			var pr: Dictionary = hnav.call("find_path_cells", start_c, Vector2i(cx, cz)) as Dictionary
+			for cv in (pr.get("cells", []) as Array):
+				var v2i := cv as Vector2i
+				path_cells_out.append([v2i.x, v2i.y])
 		var dst: Vector3 = hmap.cell_center_world(cx, cz) as Vector3
 		var prev_scale := Engine.time_scale
 		Engine.time_scale = 3.0
@@ -392,7 +406,7 @@ func _execute_op(k: Node, op: String, cmd: Dictionary, pre_map_cs: String, pre_d
 		for _i in range(4):
 			await process_frame
 		var pc: Vector2i = k.get_player_cell()
-		return {"ok": ok_w, "cell": [pc.x, pc.y], "last_sent": [k.harbor_net.last_sent_cx, k.harbor_net.last_sent_cz]}
+		return {"ok": ok_w, "cell": [pc.x, pc.y], "path_cells": path_cells_out, "last_sent": [k.harbor_net.last_sent_cx, k.harbor_net.last_sent_cz]}
 
 	if op == "move_to_cell":
 		var cx := int(cmd.get("cx", 50))
@@ -437,9 +451,11 @@ func _execute_op(k: Node, op: String, cmd: Dictionary, pre_map_cs: String, pre_d
 	if op == "wait_murmur":
 		var from_fp := String(cmd.get("from_fp", "")).strip_edges().to_lower()
 		var min_cnt := int(cmd.get("min_count", 1))
+		var after_idx := int(cmd.get("after_index", 0))
 		var ok_m := await _wait_until(func() -> bool:
 			var cnt := 0
-			for m in _murmurs_log:
+			for i in range(maxi(0, after_idx), _murmurs_log.size()):
+				var m := _murmurs_log[i]
 				if from_fp.is_empty() or String(m.get("from_fp", "")).strip_edges().to_lower() == from_fp:
 					cnt += 1
 			return cnt >= min_cnt
@@ -827,11 +843,264 @@ func _execute_op(k: Node, op: String, cmd: Dictionary, pre_map_cs: String, pre_d
 			"normal_self_quote": norm_q,
 		}
 
+	if op == "inspect_phase5_landmarks":
+		var hmap: Variant = k.harbor_excursion.harbor_map
+		var hnav: Variant = k.harbor_excursion.harbor_nav
+		var has_buildings := {}
+		for bid: String in ["harbor_cafe", "harbor_port_arch", "harbor_hill_pavilion", "harbor_grand_lighthouse"]:
+			has_buildings[bid] = hmap != null and hmap.placements.has(bid)
+		# Compute full 112x96 (10,752 cells) no-place parity mask matching harbor_map_bounds.ts
+		var mask_chars := PackedStringArray()
+		mask_chars.resize(IsleTileMapScript.WIDTH * IsleTileMapScript.HEIGHT)
+		var idx_m := 0
+		for gz in range(IsleTileMapScript.HEIGHT):
+			for gx in range(IsleTileMapScript.WIDTH):
+				mask_chars[idx_m] = "1" if IsleHarborGenScript.is_harbor_no_place_cell(gx, gz) else "0"
+				idx_m += 1
+		var arch_path: Dictionary = hnav.call("find_path_cells", Vector2i(56, 73), Vector2i(56, 60)) as Dictionary if hnav != null else {}
+		var arch_cells: Array = []
+		for cv in (arch_path.get("cells", []) as Array):
+			var c2 := cv as Vector2i
+			arch_cells.append([c2.x, c2.y])
+		var pav_path: Dictionary = hnav.call("find_path_cells", Vector2i(56, 60), Vector2i(70, 31)) as Dictionary if hnav != null else {}
+		return {
+			"ok": true,
+			"has_buildings": has_buildings,
+			"no_place_rect_count": IsleHarborGenScript.NO_PLACE_RECTS.size(),
+			"no_place_mask_10752": "".join(mask_chars),
+			"arch_path_ok": bool(arch_path.get("ok", false)),
+			"arch_path_cells": arch_cells,
+			"pav_path_ok": bool(pav_path.get("ok", false)),
+		}
+
+	if op == "raw_ws_test":
+		var kind := String(cmd.get("kind", ""))
+		var before_err := _server_errors_log.size()
+		var before_ack := _state_acks_log.size()
+		var sent := false
+		if kind == "furn_place":
+			sent = k.harbor_net.send_furn_place(String(cmd.get("item_id", "furn_camp_stool")), "", "", 1, 1, int(cmd.get("gx", 56)), int(cmd.get("gz", 52)), 0)
+		elif kind == "item_drop":
+			sent = k.harbor_net.send_item_drop("raw_drop_test", {"id": "fruit_apple", "qty": 1, "category": "fruit"}, float(cmd.get("gx", 56.0)), float(cmd.get("gz", 52.0)))
+		elif kind == "state":
+			sent = k.harbor_net.send_state(cmd.get("patch", {}) as Dictionary)
+		var got := await _wait_until(func() -> bool:
+			return _server_errors_log.size() > before_err or _state_acks_log.size() > before_ack
+		, float(cmd.get("timeout_s", 5.0)))
+		return {
+			"ok": sent and got,
+			"sent": sent,
+			"errors": _server_errors_log.slice(before_err),
+			"acks": _state_acks_log.slice(before_ack),
+		}
+
+	if op == "enter_cafe":
+		var before_ack := _state_acks_log.size()
+		var ent: Dictionary = k.enter_cafe_shop()
+		await _wait_until(func() -> bool:
+			return _state_acks_log.size() > before_ack
+		, float(cmd.get("timeout_s", 5.0)))
+		for _i in range(4):
+			await process_frame
+		return {
+			"ok": bool(ent.get("ok", false)) and bool(k.is_in_harbor_cafe()),
+			"enter_res": ent,
+			"is_in_harbor_cafe": bool(k.is_in_harbor_cafe()),
+			"last_sent_zone": String(k.harbor_net.last_sent_zone),
+			"home_cafe_is_open": bool(k.cafe.is_open),
+			"cafe_occupant_count": int(k.get_harbor_cafe_occupant_count()),
+			"indoor_peers_root_valid": k.harbor_peers.indoor_peers_root != null and is_instance_valid(k.harbor_peers.indoor_peers_root),
+		}
+
+	if op == "exit_cafe":
+		var before_ack := _state_acks_log.size()
+		var ex: Dictionary = k.exit_interior()
+		await _wait_until(func() -> bool:
+			return _state_acks_log.size() > before_ack
+		, float(cmd.get("timeout_s", 5.0)))
+		for _i in range(4):
+			await process_frame
+		return {
+			"ok": bool(ex.get("ok", false)) and not bool(k.is_in_harbor_cafe()),
+			"exit_res": ex,
+			"is_in_harbor_cafe": bool(k.is_in_harbor_cafe()),
+			"last_sent_zone": String(k.harbor_net.last_sent_zone),
+			"equipped_prop_id": String(k.player_actor.equipped_prop_id),
+			"cafe_occupant_count": int(k.get_harbor_cafe_occupant_count()),
+		}
+
+	if op == "inspect_outdoor_cafe_presence":
+		var want_cnt := int(cmd.get("expect_count", -1))
+		if bool(cmd.get("force_daytime", true)):
+			k.harbor_excursion.sim_utc_override = 1782360000 # 12:00 UTC+8 midday
+		if k.world_props != null:
+			k.world_props.set_camera_view_acre(IsleTileMapScript.cell_to_acre(56, 52), 1, true)
+		var ok_cnt := true
+		if want_cnt >= 0:
+			ok_cnt = await _wait_until(func() -> bool:
+				k._sync_harbor_cafe_outdoor_presence()
+				return int(k.get_harbor_cafe_occupant_count()) == want_cnt
+			, float(cmd.get("timeout_s", 6.0)))
+		k._sync_harbor_cafe_outdoor_presence()
+		for _i in range(3):
+			await process_frame
+		var occ_st: Dictionary = k.world_props.get_harbor_cafe_occupancy_state() if k.world_props != null else {}
+		var peer_vis: Dictionary = {}
+		for fp_k in k.harbor_peers._peers.keys():
+			var fp := String(fp_k)
+			var pd: Dictionary = k.harbor_peers._peers[fp] as Dictionary
+			var act: Variant = pd.get("actor", null)
+			peer_vis[fp] = {
+				"zone": String(pd.get("zone", "outdoors")),
+				"visible": act != null and is_instance_valid(act) and bool(act.visible),
+				"sleeping": bool(pd.get("sleeping", false)),
+			}
+		return {
+			"ok": ok_cnt,
+			"cafe_occupant_count": int(k.get_harbor_cafe_occupant_count()),
+			"occupancy_state": occ_st,
+			"peer_visibility": peer_vis,
+		}
+
+	if op == "move_in_cafe":
+		var tx := float(cmd.get("x", 0.0))
+		var tz := float(cmd.get("z", 2.0))
+		var wp := Vector3(tx, 0.0, tz)
+		if k.interior_stage != null and k.interior_stage.walk != null:
+			wp = k.interior_stage.walk.clamp_to_nearest_walkable(wp)
+		k._stand_up_if_seated(true)
+		k.player_actor.current_anchor_pos = wp
+		k.player_actor.position = wp
+		k._sync_harbor_local_move(wp, false)
+		for _i in range(4):
+			await process_frame
+		return {"ok": bool(k.is_in_harbor_cafe()), "pos": [wp.x, wp.z], "last_sent": [k.harbor_net.last_sent_cx, k.harbor_net.last_sent_cz]}
+
+	if op == "sit_cafe_seat":
+		var uid := String(cmd.get("uid", "cf_stool2"))
+		var fend: Dictionary = k.interior_stage.get_furniture_entry(uid)
+		if fend.is_empty():
+			return {"ok": false, "reason": "seat_not_found", "uid": uid}
+		var before_ack := _state_acks_log.size()
+		var before_err := _server_errors_log.size()
+		k._handle_indoor_furniture_interact({
+			"uid": uid,
+			"sub": "sit",
+			"item_id": String(fend.get("id", "")),
+			"seat_hint": fend.get("world_pos", Vector3.ZERO),
+		})
+		var settled := await _wait_until(func() -> bool:
+			return _state_acks_log.size() > before_ack or _server_errors_log.size() > before_err
+		, float(cmd.get("timeout_s", 5.0)))
+		await _wait_until(func() -> bool:
+			return not bool(k._indoor_seated) or k.player_actor.get_state_name() == "sitting"
+		, 1.0)
+		for _i in range(4):
+			await process_frame
+		var ap: Vector3 = k.player_actor.current_anchor_pos
+		return {
+			"ok": settled and bool(k._indoor_seated) and not String(k._harbor_active_seat_uid).is_empty(),
+			"indoor_seated": bool(k._indoor_seated),
+			"active_seat_uid": String(k._harbor_active_seat_uid),
+			"pos": [ap.x, ap.z],
+			"acks": _state_acks_log.slice(before_ack),
+			"errors": _server_errors_log.slice(before_err),
+		}
+
+	if op == "order_cafe_takeout":
+		var brew_id := String(cmd.get("brew_id", "cafe_oat_latte"))
+		var wallet_before: int = int(k.wallet.pocket_bells) + int(k.wallet.abd_bells)
+		var home_open_before := bool(k.cafe.is_open)
+		var before_ack := _state_acks_log.size()
+		var ord: Dictionary = k.cafe_order_takeout_op(brew_id)
+		await _wait_until(func() -> bool:
+			return _state_acks_log.size() > before_ack
+		, float(cmd.get("timeout_s", 5.0)))
+		for _i in range(4):
+			await process_frame
+		var wallet_after: int = int(k.wallet.pocket_bells) + int(k.wallet.abd_bells)
+		return {
+			"ok": bool(ord.get("ok", false)),
+			"ord": ord,
+			"wallet_before": wallet_before,
+			"wallet_after": wallet_after,
+			"wallet_delta": wallet_after - wallet_before,
+			"home_cafe_is_open_before": home_open_before,
+			"patron_days": int(k.cafe.patron_days),
+			"validate_errors": k.cafe.validate_state(k.tile_map),
+			"equipped_prop_id": String(k.player_actor.equipped_prop_id),
+		}
+
+	if op == "wait_peer_held_tool":
+		var fp := String(cmd.get("fp_id", "")).strip_edges().to_lower()
+		var want_tool := String(cmd.get("held_tool", ""))
+		var ok_ht := await _wait_until(func() -> bool:
+			var pst: Dictionary = k.harbor_peers.get_peer_state(fp)
+			if String(pst.get("held_tool", "")) != want_tool:
+				return false
+			if k.harbor_peers._peers.has(fp):
+				var act: Variant = (k.harbor_peers._peers[fp] as Dictionary).get("actor", null)
+				if act != null and is_instance_valid(act):
+					return String(act.equipped_prop_id) == want_tool
+			return false
+		, float(cmd.get("timeout_s", 6.0)))
+		var act_prop := ""
+		if k.harbor_peers._peers.has(fp):
+			var act2: Variant = (k.harbor_peers._peers[fp] as Dictionary).get("actor", null)
+			if act2 != null and is_instance_valid(act2):
+				act_prop = String(act2.equipped_prop_id)
+		return {
+			"ok": ok_ht,
+			"peer_state": k.harbor_peers.get_peer_state(fp),
+			"actor_equipped_prop_id": act_prop,
+		}
+
+	if op == "test_indoor_redlines":
+		var stool_slot := _find_pocket_slot(k, "furn_camp_stool")
+		var apple_slot := _find_pocket_slot(k, "fruit_apple")
+		var r_place: Dictionary = k.harbor_shared_items.request_place_from_pocket(stool_slot, Vector2i(56, 54), Vector2i(0, 1))
+		var r_drop: Dictionary = k.harbor_shared_items.request_drop_from_pocket(apple_slot, Vector2i(56, 54), Vector2i(0, 1))
+		var err0 := _server_errors_log.size()
+		k.harbor_net.send_furn_place("furn_camp_stool", "", "", 1, 1, 50, 54, 0)
+		k.harbor_net.send_item_drop("raw_indoor_drop", {"id": "fruit_apple", "qty": 1, "category": "fruit"}, 50.0, 54.0)
+		var got_both := await _wait_until(func() -> bool:
+			return _server_errors_log.size() >= err0 + 2
+		, float(cmd.get("timeout_s", 5.0)))
+		return {
+			"ok": got_both,
+			"client_place": r_place,
+			"client_drop": r_drop,
+			"ws_errors": _server_errors_log.slice(err0),
+		}
+
+	if op == "simulate_ws_drop_and_wait_resume":
+		var w_before := _welcome_log.size()
+		if k.harbor_net._ws != null:
+			# Unexpected drop (no bye, _intentional_close stays false) -> server 50s grace -> 1s auto reconnect!
+			k.harbor_net._intentional_close = false
+			k.harbor_net._ws.close(1001, "sim_drop")
+		var ok_res := await _wait_until(func() -> bool:
+			return _welcome_log.size() > w_before and k.harbor_net.is_connected_online()
+		, float(cmd.get("timeout_s", 12.0)))
+		for _i in range(4):
+			await process_frame
+		var last_w: Dictionary = _welcome_log.back() if _welcome_log.size() > w_before else {}
+		return {
+			"ok": ok_res,
+			"resumed": bool(last_w.get("resumed", false)),
+			"self_state": last_w.get("self_state", {}),
+			"is_in_harbor_cafe": bool(k.is_in_harbor_cafe()),
+			"indoor_seated": bool(k._indoor_seated),
+			"active_seat_uid": String(k._harbor_active_seat_uid),
+			"equipped_prop_id": String(k.player_actor.equipped_prop_id),
+		}
+
 	if op == "state":
 		return {
 			"ok": true,
 			"fp_id": String(k.harbor_identity.fp_id) if k.harbor_identity != null else "",
 			"is_on_harbor": bool(k.is_on_harbor()),
+			"is_in_harbor_cafe": bool(k.is_in_harbor_cafe()),
 			"room_id": String(k.harbor_net.current_room_id),
 			"display_label": String(k.harbor_net.display_label),
 			"peer_count": int(k.harbor_peers.get_peer_count()),
@@ -839,11 +1108,16 @@ func _execute_op(k: Node, op: String, cmd: Dictionary, pre_map_cs: String, pre_d
 			"earshot_overlay": k.ui_root.harbor_overlay.get_earshot_messages_copy(),
 			"chats_count": _chats_log.size(),
 			"murmurs_count": _murmurs_log.size(),
+			"chats_tail": _chats_log.slice(maxi(0, _chats_log.size() - 5)),
+			"murmurs_tail": _murmurs_log.slice(maxi(0, _murmurs_log.size() - 5)),
 			"placed_count": int(k.harbor_shared_items.get_placed_furniture_count()),
 			"ground_drops": k.harbor_shared_items.get_ground_drops_copy(),
 			"escrow_count": int(k.nook_miles.count_harbor_escrow()),
 			"outdoor_seated": bool(k._outdoor_seated),
+			"indoor_seated": bool(k._indoor_seated),
 			"active_seat_uid": String(k._harbor_active_seat_uid),
+			"equipped_prop_id": String(k.player_actor.equipped_prop_id),
+			"cafe_occupant_count": int(k.get_harbor_cafe_occupant_count()),
 			"speech_gen": int(k.resident_gateway.get_harbor_speech_gen()) if k.resident_gateway != null else 0,
 			"pockets": _summarize_pockets(k),
 		}

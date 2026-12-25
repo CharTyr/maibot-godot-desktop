@@ -393,12 +393,12 @@ func _test_phase4_escrow_shared_items_and_gifts(cat: ValleyCatalog) -> void:
 	_assert(not bool(bad_sea.get("ok", false)), "3.4 ocean no-place zone rejected", bad_sea)
 
 	# Place 2 furniture items on valid Harbor land -> 3rd blocked by <= 2 limit!
-	k.teleport_player_to_cell(Vector2i(50, 56))
-	var p1 := sh.place_furniture_from_pocket(_find_pocket_slot(k, "furn_camp_stool"), Vector2i(50, 56), Vector2i(1, 0))
+	k.teleport_player_to_cell(Vector2i(42, 55))
+	var p1 := sh.place_furniture_from_pocket(_find_pocket_slot(k, "furn_camp_stool"), Vector2i(42, 55), Vector2i(1, 0))
 	_assert(bool(p1.get("ok", false)), "3.5 1st Harbor furniture placed cleanly", p1)
-	var p2 := sh.place_furniture_from_pocket(_find_pocket_slot(k, "furn_armchair_coral"), Vector2i(50, 56), Vector2i(0, -1))
+	var p2 := sh.place_furniture_from_pocket(_find_pocket_slot(k, "furn_armchair_coral"), Vector2i(42, 55), Vector2i(0, -1))
 	_assert(bool(p2.get("ok", false)), "3.6 2nd Harbor furniture placed cleanly", p2)
-	var p3 := sh.place_furniture_from_pocket(_find_pocket_slot(k, "furn_bookshelf"), Vector2i(50, 56), Vector2i(-1, 0))
+	var p3 := sh.place_furniture_from_pocket(_find_pocket_slot(k, "furn_bookshelf"), Vector2i(42, 55), Vector2i(-1, 0))
 	_assert(not bool(p3.get("ok", false)) and String(p3.get("reason", "")) == "furn_limit_reached", "3.7 3rd Harbor furniture rejected by <=2 limit", p3)
 	_assert(k.nook_miles.count_harbor_escrow() == 2, "3.8 2 placed furniture items backed by harbor_escrow", k.nook_miles.count_harbor_escrow())
 

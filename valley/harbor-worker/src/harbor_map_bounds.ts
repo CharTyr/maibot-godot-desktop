@@ -1,4 +1,4 @@
-import type { DropItemPayload } from "./protocol";
+import type { DropItemPayload, HarborZone } from "./protocol";
 
 export const GRID_MIN_X = 0;
 export const GRID_MAX_X = 111;
@@ -10,6 +10,16 @@ export const DEFAULT_HARBOR_SPAWN = { cx: 56, cz: 73 } as const;
 
 export const EARSHOT_RADIUS_TILES = 14.0;
 export const EARSHOT_RADIUS_SQ = EARSHOT_RADIUS_TILES * EARSHOT_RADIUS_TILES; // 196.0
+
+// Phase 5 "潮音咖啡馆" indoor zone (19.2m x 12.0m centered at (0, 0), padded validation bounds)
+export const CAFE_MIN_X = -11.0;
+export const CAFE_MAX_X = 11.0;
+export const CAFE_MIN_Z = -7.5;
+export const CAFE_MAX_Z = 7.5;
+export const DEFAULT_CAFE_SPAWN = { cx: 0.0, cz: 4.6 } as const;
+export const CAFE_DOOR_OUTDOOR_POS = { cx: 56.0, cz: 55.2 } as const;
+export const CAFE_EARSHOT_RADIUS_M = 7.2;
+export const CAFE_EARSHOT_RADIUS_SQ = CAFE_EARSHOT_RADIUS_M * CAFE_EARSHOT_RADIUS_M; // 51.84
 
 export const MAX_DROP_INTERACT_DIST_TILES = 5.0;
 export const MAX_DROP_INTERACT_DIST_SQ =
@@ -123,6 +133,39 @@ export const HARBOR_NO_PLACE_ZONES: readonly HarborNoPlaceZone[] = [
     max_z: 95,
     reason: "edge_margin",
   },
+  // Phase 5 architectural footprints (1:1 aligned with Godot IsleHarborGen.NO_PLACE_RECTS)
+  {
+    name: "harbor_cafe_plaza",
+    min_x: 51,
+    max_x: 61,
+    min_z: 48,
+    max_z: 55,
+    reason: "building",
+  },
+  {
+    name: "harbor_port_arch",
+    min_x: 51,
+    max_x: 61,
+    min_z: 67,
+    max_z: 71,
+    reason: "building",
+  },
+  {
+    name: "harbor_hill_pavilion",
+    min_x: 68,
+    max_x: 73,
+    min_z: 28,
+    max_z: 33,
+    reason: "building",
+  },
+  {
+    name: "harbor_grand_lighthouse",
+    min_x: 75,
+    max_x: 78,
+    min_z: 55,
+    max_z: 58,
+    reason: "building",
+  },
 ];
 
 /**
@@ -182,6 +225,34 @@ export function isValidGridPos(cx: number, cz: number): boolean {
     cz >= GRID_MIN_Z &&
     cz <= GRID_MAX_Z
   );
+}
+
+export function isValidCafePos(x: number, z: number): boolean {
+  return (
+    Number.isFinite(x) &&
+    Number.isFinite(z) &&
+    x >= CAFE_MIN_X &&
+    x <= CAFE_MAX_X &&
+    z >= CAFE_MIN_Z &&
+    z <= CAFE_MAX_Z
+  );
+}
+
+export function isValidZonePos(zone: HarborZone, x: number, z: number): boolean {
+  return zone === "cafe" ? isValidCafePos(x, z) : isValidGridPos(x, z);
+}
+
+export function isValidSeatForZone(zone: HarborZone, seatUid: string): boolean {
+  if (seatUid === "") {
+    return true;
+  }
+  if (seatUid.length > 48) {
+    return false;
+  }
+  if (zone === "cafe") {
+    return seatUid.startsWith("cafe:") && seatUid.length > "cafe:".length;
+  }
+  return !seatUid.startsWith("cafe:");
 }
 
 export function isValidFishCastPos(wx: number, wz: number): boolean {

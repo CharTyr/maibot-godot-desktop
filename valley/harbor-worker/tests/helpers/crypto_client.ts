@@ -66,6 +66,7 @@ export async function buildHelloMessage(
     is_lake?: boolean;
     appearance_hash?: string;
     profile?: Record<string, unknown>;
+    zone?: string;
     cx?: number;
     cz?: number;
     usePem?: boolean;
@@ -94,6 +95,7 @@ export async function buildHelloMessage(
     is_lake: opts?.is_lake ?? false,
     appearance_hash: opts?.appearance_hash ?? "",
     ...(opts?.profile ? { profile: opts.profile } : {}),
+    ...(opts?.zone !== undefined ? { zone: opts.zone } : {}),
     ...(opts?.cx !== undefined ? { cx: opts.cx } : {}),
     ...(opts?.cz !== undefined ? { cz: opts.cz } : {}),
   };

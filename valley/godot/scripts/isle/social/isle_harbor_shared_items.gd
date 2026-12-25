@@ -676,9 +676,42 @@ func _prepare_ugc_blueprint_blob_hash(iid: String) -> String:
 	return ""
 
 
+func is_in_harbor_interior() -> bool:
+	if kernel != null and kernel.has_method("is_in_harbor_cafe") and bool(kernel.call("is_in_harbor_cafe")):
+		return true
+	if kernel != null:
+		var ist: Variant = kernel.get("interior_stage")
+		if ist != null and bool(ist.get("is_active")):
+			return true
+	return false
+
+
+static func convert_to_claimed_gift(slot_dict: Dictionary, owner_fp: String = "", owner_name: String = "", owner_home: String = "") -> Dictionary:
+	var out := slot_dict.duplicate(true)
+	var raw_m: Variant = out.get("meta", {})
+	var meta_d: Dictionary = (raw_m as Dictionary).duplicate(true) if (raw_m is Dictionary) else {}
+	meta_d["harbor_gift"] = true
+	meta_d["sell_price_override"] = 0
+	meta_d.erase("locked")
+	if not owner_fp.strip_edges().is_empty():
+		meta_d["gift_from_fp"] = owner_fp.strip_edges().to_lower()
+	if not owner_name.strip_edges().is_empty():
+		meta_d["gift_from_name"] = owner_name.strip_edges()
+	if not owner_home.strip_edges().is_empty():
+		meta_d["gift_from_home"] = owner_home.strip_edges()
+	out["meta"] = meta_d
+	return out
+
+
+func request_place_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999), rot_idx: int = 0) -> Dictionary:
+	return place_furniture_from_pocket(slot_idx, player_cell, facing_dir, explicit_cell, rot_idx)
+
+
 func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999), rot_idx: int = 0) -> Dictionary:
 	if harbor_excursion == null or not bool(harbor_excursion.get("is_active")):
 		return {"ok": false, "reason": "not_at_harbor"}
+	if is_in_harbor_interior():
+		return {"ok": false, "reason": "indoor_no_place", "toast": "咖啡馆室内不能摆放或丢放私人物品，请到户外空地操作"}
 	if pockets == null or nook_miles == null or db == null:
 		return {"ok": false, "reason": "not_ready"}
 	var sd: Dictionary = pockets.get_slot(slot_idx) as Dictionary
@@ -732,6 +765,10 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 		return tx_r
 
 	if net_client != null and bool(net_client.call("is_connected_online")):
+		var p_cx := float(player_cell.x)
+		var p_cz := float(player_cell.y)
+		if String(net_client.get("last_sent_zone")) != "outdoors" or Vector2(p_cx - float(net_client.get("last_sent_cx")), p_cz - float(net_client.get("last_sent_cz"))).length() > 0.25:
+			net_client.call("send_move", p_cx, p_cz, p_cx, p_cz, [], "outdoors")
 		_pending_mutations.append({
 			"op": "furn_place",
 			"escrow_id": escrow_id,
@@ -997,9 +1034,15 @@ static func _sanitize_drop_meta_for_wire(raw_meta: Dictionary) -> Dictionary:
 	return out
 
 
+func request_drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999)) -> Dictionary:
+	return drop_gift_from_pocket(slot_idx, player_cell, facing_dir, explicit_cell)
+
+
 func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999)) -> Dictionary:
 	if harbor_excursion == null or not bool(harbor_excursion.get("is_active")):
 		return {"ok": false, "reason": "not_at_harbor"}
+	if is_in_harbor_interior():
+		return {"ok": false, "reason": "indoor_no_place", "toast": "咖啡馆室内不能摆放或丢放私人物品，请到户外空地操作"}
 	if net_client == null or not bool(net_client.call("is_connected_online")):
 		return {"ok": false, "reason": "offline_no_drop", "toast": "连入海港在线航线后，才可将礼物放在地上赠予其他旅人"}
 	if pockets == null or nook_miles == null or db == null:
@@ -1058,8 +1101,8 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 	# Ensure server knows our exact current grid coords before checking <= 5.0 tile proximity
 	var pcx := float(player_cell.x)
 	var pcz := float(player_cell.y)
-	if Vector2(pcx - float(net_client.get("last_sent_cx")), pcz - float(net_client.get("last_sent_cz"))).length() > 0.25:
-		net_client.call("send_move", pcx, pcz, pcx, pcz, [])
+	if String(net_client.get("last_sent_zone")) != "outdoors" or Vector2(pcx - float(net_client.get("last_sent_cx")), pcz - float(net_client.get("last_sent_cz"))).length() > 0.25:
+		net_client.call("send_move", pcx, pcz, pcx, pcz, [], "outdoors")
 
 	var wire_item: Dictionary = {
 		"id": iid.to_lower(),
@@ -1213,8 +1256,8 @@ func claim_ground_drop(drop_uid: String, player_cell: Vector2i) -> Dictionary:
 	# Flush live position before item_claim so server proximity check agrees
 	var pcx := float(player_cell.x)
 	var pcz := float(player_cell.y)
-	if Vector2(pcx - float(net_client.get("last_sent_cx")), pcz - float(net_client.get("last_sent_cz"))).length() > 0.25:
-		net_client.call("send_move", pcx, pcz, pcx, pcz, [])
+	if String(net_client.get("last_sent_zone")) != "outdoors" or Vector2(pcx - float(net_client.get("last_sent_cx")), pcz - float(net_client.get("last_sent_cz"))).length() > 0.25:
+		net_client.call("send_move", pcx, pcz, pcx, pcz, [], "outdoors")
 
 	net_client.call("send_item_claim", uid)
 	return {"ok": true, "pending": true, "drop_uid": uid}
@@ -1433,13 +1476,15 @@ func on_server_error(msg: Dictionary) -> void:
 				kernel.get("ui_root").call("show_toast", "请走近一点再拾取海港礼物")
 		return
 
-	# P1-4: Seat rejection or rate-limited state while seat ack pending -> stand up local hero cleanly from optimistic sit!
-	if code == "seat_occupied" or (code == "rate_limited" and action == "state"):
+	# P1-4 / P2-8: Seat rejection (`seat_occupied` / `invalid_seat_zone`) or rate-limited state while seat ack pending -> stand up local hero cleanly from optimistic sit!
+	if code in ["seat_occupied", "invalid_seat_zone"] or (code == "rate_limited" and action == "state"):
 		if kernel != null and kernel.has_method("_on_harbor_seat_rejected"):
-			if code == "seat_occupied" or bool(kernel.get("_harbor_seat_pending_ack")):
+			if code in ["seat_occupied", "invalid_seat_zone"] or bool(kernel.get("_harbor_seat_pending_ack")):
 				kernel.call("_on_harbor_seat_rejected")
 		if code == "seat_occupied" and kernel != null and kernel.get("ui_root") != null:
 			kernel.get("ui_root").call("show_toast", "这个座位已经有人坐着啦")
+		elif code == "invalid_seat_zone" and kernel != null and kernel.get("ui_root") != null:
+			kernel.get("ui_root").call("show_toast", "当前区域无法坐在这个座位上")
 		return
 
 	# P0-4: Errors explicitly attributed to non-mutation actions (say/move/state/fish/furn_stow/hello) MUST NEVER refund escrow!

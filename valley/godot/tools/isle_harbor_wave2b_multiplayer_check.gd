@@ -1051,14 +1051,14 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 	_assert(got_move_wps, "5.19 P1-3 Harbor walk sends REAL non-empty _nav_waypoints", k.harbor_net.sent_frames_log)
 
 	# === P1-4: Furniture removal stands up remote peers + seat_occupied stands up local hero ===
-	sh.on_furn_placed({"uid": "f_sit_test", "owner_fp": my_fp, "owner_name": "青芽", "item_id": "furn_camp_stool", "gx": 51, "gz": 56, "fp_w": 1, "fp_d": 1, "rot": 0})
-	peers.add_or_update_peer({"fp_id": "hb_2222222222222222", "name": "云朵", "home": "云岛", "cx": 51.0, "cz": 56.0, "seat_uid": "furn:f_sit_test:0"})
+	sh.on_furn_placed({"uid": "f_sit_test", "owner_fp": my_fp, "owner_name": "青芽", "item_id": "furn_camp_stool", "gx": 35, "gz": 58, "fp_w": 1, "fp_d": 1, "rot": 0})
+	peers.add_or_update_peer({"fp_id": "hb_2222222222222222", "name": "云朵", "home": "云岛", "cx": 35.0, "cz": 58.0, "seat_uid": "furn:f_sit_test:0"})
 	_assert(String(peers.get_peer_state("hb_2222222222222222").get("seat_uid", "")) == "furn:f_sit_test:0", "5.20a P1-4 peer seated on shared furniture")
 	sh.on_furn_stowed("f_sit_test", my_fp)
 	_assert(String(peers.get_peer_state("hb_2222222222222222").get("seat_uid", "")) == "", "5.20b P1-4 stowing shared furniture stands up seated remote peer")
 
 	# Optimistic local sit rejected by server `seat_occupied` -> local hero stands up!
-	sh.on_furn_placed({"uid": "f_sit_rej", "owner_fp": "hb_2222222222222222", "owner_name": "云朵", "item_id": "furn_camp_stool", "gx": 52, "gz": 56, "fp_w": 1, "fp_d": 1, "rot": 0})
+	sh.on_furn_placed({"uid": "f_sit_rej", "owner_fp": "hb_2222222222222222", "owner_name": "云朵", "item_id": "furn_camp_stool", "gx": 36, "gz": 58, "fp_w": 1, "fp_d": 1, "rot": 0})
 	k._handle_outdoor_furniture_interact({"kind": "outdoor_sit", "pid": "hb_sh_f_sit_rej", "item_id": "furn_camp_stool", "seat_hint": k.player_actor.current_anchor_pos})
 	_assert(k._outdoor_seated and k._harbor_active_seat_uid == "furn:f_sit_rej:0", "5.21a P1-4 local hero optimistically seated on Harbor shared furniture")
 	# Wave 3 regression: stale pre-sit state_ack (e.g. from held_tool/lantern before sit) MUST NOT knock hero off pending seat, while post-confirm eviction DOES!

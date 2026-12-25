@@ -13,6 +13,8 @@ class_name IsleHarborNetClient
 const IsleHarborIdentityScript = preload("res://scripts/isle/social/isle_harbor_identity.gd")
 
 signal state_changed(new_state: String, display_label: String)
+signal room_capacity_changed(cap: int, soft_cap: int)
+signal photo_countdown_received(payload: Dictionary)
 signal channels_loaded(channels: Array)
 signal welcome_received(msg: Dictionary)
 signal peer_joined(peer: Dictionary)
@@ -53,6 +55,10 @@ const MAX_BLOB_LRU: int = 128
 const HTTP_TIMEOUT_SEC: float = 8.0
 const WS_BUFFER_BYTES: int = 131072
 const MAX_CONCURRENT_BLOB_GETS: int = 4
+const DEFAULT_ROOM_CAP: int = 24
+const DEFAULT_ROOM_SOFT_CAP: int = 18
+const MIN_ROOM_CAP: int = 2
+const MAX_ROOM_CAP: int = 99
 
 var server_base_url: String = "" # Injectable default / test URL (priority #3 after CLI & env)
 var cli_args_override: PackedStringArray = PackedStringArray()
@@ -68,6 +74,8 @@ var display_label: String = OFFLINE_DISPLAY_LABEL
 var is_private_room: bool = false
 var current_channel_id: int = 0
 var current_passcode: String = ""
+var room_cap: int = DEFAULT_ROOM_CAP
+var room_soft_cap: int = DEFAULT_ROOM_SOFT_CAP
 var last_resumed: bool = false
 var offline_reason: String = ""
 var last_channels: Array[Dictionary] = []
@@ -205,6 +213,30 @@ func is_offline_stroll() -> bool:
 	return net_state == STATE_OFFLINE
 
 
+func _update_room_capacity(raw_cap: Variant, raw_soft_cap: Variant = null) -> void:
+	var next_cap := room_cap
+	if raw_cap is int or raw_cap is float:
+		next_cap = clampi(int(raw_cap), MIN_ROOM_CAP, MAX_ROOM_CAP)
+	var next_soft := room_soft_cap
+	if raw_soft_cap is int or raw_soft_cap is float:
+		next_soft = clampi(int(raw_soft_cap), 1, next_cap)
+	else:
+		next_soft = clampi(next_soft, 1, next_cap)
+	var changed := (next_cap != room_cap) or (next_soft != room_soft_cap)
+	room_cap = next_cap
+	room_soft_cap = next_soft
+	if changed:
+		room_capacity_changed.emit(room_cap, room_soft_cap)
+
+
+func _reset_room_capacity() -> void:
+	var changed := (room_cap != DEFAULT_ROOM_CAP) or (room_soft_cap != DEFAULT_ROOM_SOFT_CAP)
+	room_cap = DEFAULT_ROOM_CAP
+	room_soft_cap = DEFAULT_ROOM_SOFT_CAP
+	if changed:
+		room_capacity_changed.emit(room_cap, room_soft_cap)
+
+
 func get_status_snapshot() -> Dictionary:
 	return {
 		"state": net_state,
@@ -215,6 +247,8 @@ func get_status_snapshot() -> Dictionary:
 		"is_private": is_private_room,
 		"channel_id": current_channel_id,
 		"passcode": current_passcode,
+		"room_cap": room_cap,
+		"room_soft_cap": room_soft_cap,
 		"resumed": last_resumed,
 		"offline_reason": offline_reason,
 		"base_url_configured": not active_base_url.is_empty(),
@@ -606,6 +640,7 @@ func leave_room_gracefully() -> void:
 	last_sent_zone = "outdoors"
 	_last_hello_appearance_hash = ""
 	_last_announced_appearance_hash = ""
+	_reset_room_capacity()
 	_set_state(STATE_OFFLINE, OFFLINE_DISPLAY_LABEL)
 
 
@@ -675,6 +710,8 @@ func _start_match_request(epoch: int, mode: String, channel_id: int, passcode: S
 		is_private_room = bool(md.get("is_private", false))
 		current_channel_id = int(md.get("channel_id", 0))
 		current_passcode = String(md.get("passcode", ""))
+		if md.has("cap") or md.has("soft_cap"):
+			_update_room_capacity(md.get("cap", null), md.get("soft_cap", null))
 		_open_websocket(epoch)
 	)
 	var headers := PackedStringArray(["Content-Type: application/json; charset=utf-8"])
@@ -738,6 +775,7 @@ func _enter_offline(reason: String) -> void:
 	last_sent_zone = "outdoors"
 	_last_hello_appearance_hash = ""
 	_last_announced_appearance_hash = ""
+	_reset_room_capacity()
 	_set_state(STATE_OFFLINE, OFFLINE_DISPLAY_LABEL)
 
 
@@ -969,6 +1007,22 @@ func handle_incoming_message(msg: Dictionary) -> void:
 				drop_spawned.emit((dr_v as Dictionary).duplicate(true))
 		"drop_claimed":
 			drop_claimed.emit(msg.duplicate(true))
+		"photo_countdown":
+			var pc_msg := msg.duplicate(true)
+			var pc_srv_ms := int(pc_msg.get("server_utc_ms", 0))
+			var pc_cap_ms := int(pc_msg.get("capture_utc_ms", 0))
+			if pc_srv_ms > 0 and harbor_excursion != null:
+				if harbor_excursion.has_method("calibrate_server_utc_ms"):
+					harbor_excursion.call("calibrate_server_utc_ms", pc_srv_ms)
+				elif int(harbor_excursion.get("sim_utc_override")) < 0:
+					var srv_s_pc := int(pc_srv_ms / 1000)
+					var loc_s_pc := int(Time.get_unix_time_from_system())
+					harbor_excursion.set("server_time_offset_sec", srv_s_pc - loc_s_pc)
+			var delay_ms := (pc_cap_ms - pc_srv_ms) if (pc_cap_ms > 0 and pc_srv_ms > 0) else 3200
+			delay_ms = clampi(delay_ms, 300, 15000)
+			pc_msg["delay_ms"] = delay_ms
+			pc_msg["local_capture_ticks_ms"] = Time.get_ticks_msec() + delay_ms
+			photo_countdown_received.emit(pc_msg)
 		"bye_ack":
 			_bye_acked_emitted = true
 			bye_acked.emit(msg.duplicate(true))
@@ -993,6 +1047,8 @@ func _handle_welcome(msg: Dictionary) -> void:
 	current_channel_id = int(parsed_meta.get("channel_id", 0))
 	current_passcode = String(parsed_meta.get("passcode", ""))
 	last_resumed = bool(msg.get("resumed", false))
+	if msg.has("cap") or msg.has("soft_cap"):
+		_update_room_capacity(msg.get("cap", null), msg.get("soft_cap", null))
 	var self_st: Variant = msg.get("self_state", null)
 	var server_has_ah := false
 	var server_ahash := ""
@@ -1011,11 +1067,14 @@ func _handle_welcome(msg: Dictionary) -> void:
 	# Calibrate Harbor UTC+8 clock against authoritative server_utc_ms (unless deterministic sim_utc_override is active)
 	var srv_utc_ms := int(msg.get("server_utc_ms", 0))
 	if srv_utc_ms > 0 and harbor_excursion != null:
-		var sim_ov := int(harbor_excursion.get("sim_utc_override"))
-		if sim_ov < 0:
-			var srv_sec := int(srv_utc_ms / 1000)
-			var local_sec := int(Time.get_unix_time_from_system())
-			harbor_excursion.set("server_time_offset_sec", srv_sec - local_sec)
+		if harbor_excursion.has_method("calibrate_server_utc_ms"):
+			harbor_excursion.call("calibrate_server_utc_ms", srv_utc_ms)
+		else:
+			var sim_ov := int(harbor_excursion.get("sim_utc_override"))
+			if sim_ov < 0:
+				var srv_sec := int(srv_utc_ms / 1000)
+				var local_sec := int(Time.get_unix_time_from_system())
+				harbor_excursion.set("server_time_offset_sec", srv_sec - local_sec)
 
 	_set_state(STATE_CONNECTED, display_label)
 	var confirmed_ahash := server_ahash if server_has_ah else _last_hello_appearance_hash
@@ -1217,6 +1276,18 @@ func send_item_claim(drop_uid: String) -> bool:
 	return _send_json_frame({
 		"t": "item_claim",
 		"drop_uid": clean_d,
+	})
+
+
+func send_photo_cue(cue_id: String = "") -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var clean_id := cue_id.strip_edges().substr(0, 48)
+	if clean_id.is_empty():
+		clean_id = "cue_%d" % Time.get_ticks_msec()
+	return _send_json_frame({
+		"t": "photo_cue",
+		"cue_id": clean_id,
 	})
 
 

@@ -84,6 +84,8 @@ signal harbor_passcode_switch_requested(passcode: String)
 signal harbor_auto_route_requested()
 signal harbor_channels_refresh_requested()
 signal harbor_copy_passcode_requested(passcode: String)
+signal harbor_photo_cue_requested()
+signal camera_harbor_sync_shutter_requested()
 signal checkin_completed(player_name: String, preset_id: String, hemisphere: String, layout_idx: int)
 signal checkin_opened()
 signal checkin_closed()
@@ -837,6 +839,7 @@ func _ensure_built() -> void:
 	harbor_overlay.auto_route_requested.connect(func() -> void: harbor_auto_route_requested.emit())
 	harbor_overlay.channels_refresh_requested.connect(func() -> void: harbor_channels_refresh_requested.emit())
 	harbor_overlay.copy_passcode_requested.connect(func(code: String) -> void: harbor_copy_passcode_requested.emit(code))
+	harbor_overlay.photo_cue_requested.connect(func() -> void: harbor_photo_cue_requested.emit())
 	ui_sub_viewport.add_child(harbor_overlay)
 
 	context_menu = IsleContextMenuScript.new()
@@ -1071,6 +1074,8 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.open_album_requested.connect(func() -> void: open_photo_album())
 			if m.has_signal("capture_bubbles_suppressed"):
 				m.capture_bubbles_suppressed.connect(func(s: bool) -> void: capture_bubbles_suppressed.emit(s))
+			if m.has_signal("harbor_sync_shutter_requested"):
+				m.harbor_sync_shutter_requested.connect(func() -> void: camera_harbor_sync_shutter_requested.emit())
 			m.mode_closed.connect(_sync_hud_modal_flags)
 		"settings_modal":
 			m.quality_mode_changed.connect(func(mid: String) -> void: settings_quality_changed.emit(mid))
@@ -1919,6 +1924,21 @@ func open_decor_mode() -> void:
 	_sync_hud_modal_flags()
 
 
+func prepare_camera_mode_for_auto_capture(on_harbor_outdoors: bool, on_stage: bool, cue_cooldown_s: float = 0.0) -> Variant:
+	var cm = camera_mode
+	if cm == null:
+		return null
+	if cm.has_method("bind_scene_refs"):
+		cm.call("bind_scene_refs", _ctx.get("actor"), _ctx.get("world_props"), _ctx.get("stage"))
+	if _ctx.has("camera_capture_ctx_fn") and cm.has_method("bind_capture_context"):
+		var ccb_a: Variant = _ctx.get("camera_capture_ctx_fn")
+		if ccb_a is Callable and (ccb_a as Callable).is_valid():
+			cm.call("bind_capture_context", ccb_a)
+	if cm.has_method("set_harbor_photo_context"):
+		cm.call("set_harbor_photo_context", on_harbor_outdoors, on_stage, cue_cooldown_s)
+	return cm
+
+
 func open_camera_mode() -> void:
 	close_all_modals(true)
 	if camera_mode.has_method("bind_scene_refs"):
@@ -1927,6 +1947,12 @@ func open_camera_mode() -> void:
 		var ccb_o: Variant = _ctx.get("camera_capture_ctx_fn")
 		if ccb_o is Callable and (ccb_o as Callable).is_valid():
 			camera_mode.call("bind_capture_context", ccb_o)
+	var k_ref: Variant = _ctx.get("kernel", null)
+	if k_ref != null and camera_mode.has_method("set_harbor_photo_context"):
+		var on_hb_out: bool = (k_ref.has_method("is_on_harbor") and bool(k_ref.call("is_on_harbor"))) and not (k_ref.has_method("is_in_harbor_cafe") and bool(k_ref.call("is_in_harbor_cafe")))
+		var on_stg: bool = on_hb_out and k_ref.has_method("is_on_harbor_photo_stage") and bool(k_ref.call("is_on_harbor_photo_stage"))
+		var cd_s: float = float(k_ref.get("_harbor_photo_cue_cooldown_s")) if k_ref.get("_harbor_photo_cue_cooldown_s") != null else 0.0
+		camera_mode.call("set_harbor_photo_context", on_hb_out, on_stg, cd_s)
 	camera_mode.open_mode()
 	_sync_hud_modal_flags()
 

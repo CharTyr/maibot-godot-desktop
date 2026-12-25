@@ -17,12 +17,24 @@ const IsleHarborGenScript = preload("res://scripts/isle/world/isle_harbor_gen.gd
 const IsleMysteryTourScript = preload("res://scripts/isle/facilities/isle_mystery_tour.gd")
 const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
+const IsleSeasonalEventsScript = preload("res://scripts/isle/facilities/isle_seasonal_events.gd")
 
 const HARBOR_WEATHER_SEED: int = 20261225
 const HARBOR_UTC_PLUS_8_SEC: int = 28800
 const HARBOR_HEMISPHERE: String = "north"
 const HARBOR_PASS_ITEM_ID: String = "harbor_pass"
 const HARBOR_PASS_MILES_COST: int = 1500
+
+# Deterministic Harbor NYE Fireworks sky bounding volume directly above "潮音咖啡馆" & "港务钟楼":
+#   world_x in [ORIGIN_X + 106.5, ORIGIN_X + 124.5] = [-5.5 .. +12.5]
+#   world_z in [ORIGIN_Z + 100.0, ORIGIN_Z + 105.5] = [+4.0 .. +9.5]
+#   world_y = tier_y(1) + h_above_ground, h in [8.0 .. 10.8] m
+const HARBOR_FW_X_MIN: float = IsleTileMapScript.ORIGIN_X + 106.5
+const HARBOR_FW_X_MAX: float = IsleTileMapScript.ORIGIN_X + 124.5
+const HARBOR_FW_Z_MIN: float = IsleTileMapScript.ORIGIN_Z + 100.0
+const HARBOR_FW_Z_MAX: float = IsleTileMapScript.ORIGIN_Z + 105.5
+const HARBOR_FW_H_MIN: float = 8.0
+const HARBOR_FW_H_MAX: float = 10.8
 
 # Pure-runtime excursion state (NEVER persisted to isle.json!)
 var is_active: bool = false
@@ -32,10 +44,14 @@ var harbor_info: Dictionary = {}
 var deferred_rollover_pending: bool = false
 var last_return_write_fence_ok: bool = false
 var server_time_offset_sec: int = 0 # Calibration offset for Phase 2 room handshake
+var server_time_offset_precise_sec: float = 0.0
 var sim_utc_override: int = -1 # Deterministic test hook (>= 0 overrides OS wall clock)
+var debug_harbor_utc_override_sec: float = -1.0 # Precise float UTC override for NYE rehearsal & E2E tests
+var _debug_override_auto_advance: bool = false
 var departed_utc_sec: int = 0
 var session_catches: Array[Dictionary] = [] # [{fish_id, name, cm}]
 var session_acquaintances: Dictionary = {} # fp_id -> {fp_id, name, home, is_lake, chatted}
+var session_group_photos: Array[Dictionary] = [] # [{is_nye, event_tag, caption, peer_count, remote_peers, photo_file, ...}]
 
 var _main_tile_map: IsleTileMapScript = null
 var _departure_checksum: String = ""
@@ -55,6 +71,7 @@ func reset_runtime() -> void:
 	departed_utc_sec = 0
 	session_catches.clear()
 	session_acquaintances.clear()
+	session_group_photos.clear()
 	_main_tile_map = null
 	_departure_checksum = ""
 	_departure_snapshot = {}
@@ -73,7 +90,55 @@ static func is_harbor_pass_unlocked(nook_stop: Variant, pockets: Variant = null,
 	return false
 
 
+func set_debug_harbor_utc_override(unix_utc_sec: float, auto_advance: bool = false) -> void:
+	## Precise sub-second Harbor UTC clock override (isolated strictly to Harbor; NEVER mutates home IsleClock!).
+	debug_harbor_utc_override_sec = unix_utc_sec
+	sim_utc_override = int(floor(unix_utc_sec))
+	_debug_override_auto_advance = auto_advance
+
+
+func advance_debug_harbor_utc(delta_sec: float) -> void:
+	if debug_harbor_utc_override_sec >= 0.0:
+		debug_harbor_utc_override_sec += delta_sec
+		sim_utc_override = int(floor(debug_harbor_utc_override_sec))
+
+
+func tick_debug_clock(delta_sec: float) -> void:
+	if _debug_override_auto_advance and debug_harbor_utc_override_sec >= 0.0 and delta_sec > 0.0:
+		debug_harbor_utc_override_sec += delta_sec
+		sim_utc_override = int(floor(debug_harbor_utc_override_sec))
+
+
+func clear_debug_harbor_utc_override() -> void:
+	debug_harbor_utc_override_sec = -1.0
+	sim_utc_override = -1
+	_debug_override_auto_advance = false
+
+
+func calibrate_server_utc_ms(server_utc_ms: int) -> void:
+	if server_utc_ms <= 0 or debug_harbor_utc_override_sec >= 0.0 or sim_utc_override >= 0:
+		return
+	var offset_f := float(server_utc_ms) * 0.001 - Time.get_unix_time_from_system()
+	server_time_offset_precise_sec = offset_f
+	server_time_offset_sec = int(round(offset_f))
+
+
+func get_harbor_utc_unix_precise() -> float:
+	if debug_harbor_utc_override_sec >= 0.0:
+		return debug_harbor_utc_override_sec
+	if sim_utc_override >= 0:
+		return float(sim_utc_override + server_time_offset_sec)
+	var off := server_time_offset_precise_sec if absf(server_time_offset_precise_sec) > 0.0001 else float(server_time_offset_sec)
+	return Time.get_unix_time_from_system() + off
+
+
+func get_harbor_local_unix_precise() -> float:
+	return get_harbor_utc_unix_precise() + float(HARBOR_UTC_PLUS_8_SEC)
+
+
 func get_harbor_utc_sec() -> int:
+	if debug_harbor_utc_override_sec >= 0.0:
+		return int(floor(debug_harbor_utc_override_sec))
 	if sim_utc_override >= 0:
 		return sim_utc_override + server_time_offset_sec
 	return int(Time.get_unix_time_from_system()) + server_time_offset_sec
@@ -82,6 +147,100 @@ func get_harbor_utc_sec() -> int:
 func get_harbor_local_sec() -> int:
 	## Unified UTC+8 real-time Harbor wall/calibrated timestamp (independent of home IsleClock offset!).
 	return get_harbor_utc_sec() + HARBOR_UTC_PLUS_8_SEC
+
+
+func evaluate_harbor_nye_event() -> Dictionary:
+	## Pure Harbor UTC+8 NYE evaluator (12-31 05:00:00 .. 01-01 00:59:59 UTC+8), ZERO home-save mutation!
+	var local_f := get_harbor_local_unix_precise()
+	var local_s := int(floor(local_f))
+	var ev := IsleSeasonalEventsScript.evaluate_event_for_local_sec(local_s, HARBOR_HEMISPHERE, false, null)
+	var is_nye := (String(ev.get("id", "")) == "nye_countdown")
+	var phase := String(ev.get("phase", "none")) if is_nye else "none"
+	var celeb_year := int(ev.get("celebration_year", int(ev.get("year", 2026)) + 1))
+	var dk := int(ev.get("day_key", 0))
+	var midnight_local_s := (dk + 1) * 86400
+	var since_mid_s := local_f - float(midnight_local_s)
+	return {
+		"is_nye": is_nye,
+		"phase": phase, # "none" | "countdown" | "celebration"
+		"celebration_year": celeb_year,
+		"countdown_text": String(ev.get("countdown_text", "00:00:00")),
+		"sec_to_midnight": int(ev.get("sec_to_midnight", 0)),
+		"midnight_local_sec": midnight_local_s,
+		"since_midnight_s": since_mid_s,
+		"local_sec": local_s,
+		"local_sec_precise": local_f,
+	}
+
+
+static func _det_hash_unit(seed_val: int, salt: int) -> float:
+	var h: int = (seed_val ^ (salt * 0x45D9F3B)) & 0x7FFFFFFF
+	h = ((h >> 16) ^ h) * 0x45D9F3B & 0x7FFFFFFF
+	h = ((h >> 16) ^ h) & 0x7FFFFFFF
+	return float(h % 100000) / 100000.0
+
+
+static func build_harbor_nye_firework_bursts(since_midnight_s: float, celebration_year: int) -> Array[Dictionary]:
+	## Pure zero-traffic deterministic Harbor NYE fireworks strictly above "潮音咖啡馆" & "港务钟楼"
+	## (world_x in [-5.5..+12.5], world_z in [+4.0..+9.5], h_above_ground in [8.0..10.8] m).
+	## At 00:00:00.0 (since_midnight_s == 0.0), immediately yields 4 lush staggered bursts (progress in 0.35..0.46)
+	## guaranteeing a vivid sky in the midnight auto-shutter frame!
+	var out: Array[Dictionary] = []
+	if since_midnight_s < 0.0 or since_midnight_s >= 3600.0:
+		return out
+	var base_y := IsleTileMapScript.tier_y(1)
+
+	# 1. Instant Midnight Opening Salvo (active during 0.0 .. ~2.0s after 00:00:00.0)
+	if since_midnight_s <= 2.2:
+		const SALVO := [
+			{"id": "salvo_0", "ox": 107.8, "h": 8.9, "oz": 103.8, "p0": 0.44, "col": 0},
+			{"id": "salvo_1", "ox": 112.4, "h": 9.8, "oz": 102.6, "p0": 0.38, "col": 1},
+			{"id": "salvo_2", "ox": 116.8, "h": 9.1, "oz": 103.5, "p0": 0.46, "col": 2},
+			{"id": "salvo_3", "ox": 123.0, "h": 9.4, "oz": 102.8, "p0": 0.35, "col": 3},
+		]
+		for sv in SALVO:
+			var prog := float(sv["p0"]) + since_midnight_s * 0.34
+			if prog >= 0.04 and prog < 0.98:
+				out.append({
+					"uid": "hfw_%d_%s" % [celebration_year, String(sv["id"])],
+					"slot_idx": 0,
+					"mode": 0,
+					"progress": prog,
+					"pos": Vector3(
+						IsleTileMapScript.ORIGIN_X + float(sv["ox"]),
+						base_y + float(sv["h"]),
+						IsleTileMapScript.ORIGIN_Z + float(sv["oz"])
+					),
+					"color_idx": int(sv["col"]),
+				})
+
+	# 2. Continuous Deterministic Wave across 00:00:00 .. 00:59:59 UTC+8 (anchored to HARBOR_WEATHER_SEED = 20261225)
+	var cadence := 0.95
+	var life := 2.35
+	var k_max := int(floor(since_midnight_s / cadence))
+	var k_min := maxi(0, int(floor((since_midnight_s - life) / cadence)))
+	var seed_base := HARBOR_WEATHER_SEED ^ (celebration_year * 1315423911)
+	for k in range(k_min, k_max + 1):
+		var spawn_t := float(k) * cadence + 0.65
+		var age := since_midnight_s - spawn_t
+		if age < 0.0 or age >= life:
+			continue
+		var prog := clampf(0.14 + (age / life) * 0.84, 0.05, 0.99)
+		var ux := _det_hash_unit(seed_base, k * 17 + 3)
+		var uh := _det_hash_unit(seed_base, k * 31 + 7)
+		var uz := _det_hash_unit(seed_base, k * 47 + 13)
+		var wx := lerpf(HARBOR_FW_X_MIN + 0.5, HARBOR_FW_X_MAX - 0.5, ux)
+		var wy := base_y + lerpf(HARBOR_FW_H_MIN + 0.2, HARBOR_FW_H_MAX - 0.4, uh)
+		var wz := lerpf(HARBOR_FW_Z_MIN + 1.2, HARBOR_FW_Z_MAX - 0.5, uz)
+		out.append({
+			"uid": "hfw_%d_%d" % [celebration_year, k],
+			"slot_idx": 0,
+			"mode": 0,
+			"progress": prog,
+			"pos": Vector3(wx, wy, wz),
+			"color_idx": posmod(k + celebration_year, 4),
+		})
+	return out
 
 
 func get_harbor_datetime() -> Dictionary:
@@ -165,6 +324,7 @@ func depart(
 	last_return_write_fence_ok = false
 	session_catches.clear()
 	session_acquaintances.clear()
+	session_group_photos.clear()
 	departed_utc_sec = get_harbor_utc_sec()
 
 	harbor_info = IsleHarborGenScript.generate_harbor_map(db)
@@ -216,6 +376,84 @@ func record_harbor_acquaintance(fp_id: String, peer_name: String, peer_home: Str
 	}
 
 
+func record_harbor_group_photo(photo_info: Dictionary) -> Dictionary:
+	if not is_active:
+		return {}
+	var raw_peers: Array = photo_info.get("remote_peers", []) as Array if (photo_info.get("remote_peers") is Array) else []
+	var peers_clean: Array[Dictionary] = []
+	for pv in raw_peers:
+		if pv is Dictionary:
+			var pd := pv as Dictionary
+			var fp := String(pd.get("fp_id", "")).strip_edges().to_lower()
+			var short_fp := String(pd.get("fp_short", fp.substr(3, 8) if fp.begins_with("hb_") else fp.substr(0, 8))).strip_edges().to_lower()
+			var nm := String(pd.get("name", "旅人")).strip_edges()
+			if nm.is_empty():
+				nm = "旅人"
+			peers_clean.append({
+				"fp_id": fp,
+				"fp_short": short_fp,
+				"name": nm,
+				"home": String(pd.get("home", "")).strip_edges(),
+			})
+	var ev_tag := String(photo_info.get("event_tag", "")).strip_edges()
+	var is_nye := (ev_tag == "nye_harbor_group_photo")
+	if not is_nye:
+		is_nye = bool(evaluate_harbor_nye_event().get("is_nye", false))
+	var cap_s := String(photo_info.get("caption", "")).strip_edges()
+	if cap_s.is_empty():
+		if is_nye:
+			cap_s = ("跨年夜在海港与 %d 人合影" % peers_clean.size()) if not peers_clean.is_empty() else "跨年夜在海港留影"
+		elif not peers_clean.is_empty():
+			cap_s = "在海港与 %d 人合影" % peers_clean.size()
+		else:
+			cap_s = "在海港留影"
+	var rec := {
+		"is_nye": is_nye,
+		"event_tag": ev_tag if not ev_tag.is_empty() else ("nye_harbor_group_photo" if is_nye else "harbor_group_photo"),
+		"caption": cap_s,
+		"peer_count": peers_clean.size(),
+		"remote_peers": peers_clean,
+		"photo_file": String(photo_info.get("photo_file", "")),
+		"local_date": String(photo_info.get("local_date", "")),
+		"local_hm": String(photo_info.get("local_hm", "")),
+	}
+	session_group_photos.append(rec)
+	while session_group_photos.size() > 16:
+		session_group_photos.pop_front()
+	return rec
+
+
+static func format_group_photo_fact_text(rec: Dictionary) -> String:
+	var is_nye := bool(rec.get("is_nye", false))
+	var peers: Array = rec.get("remote_peers", []) as Array if (rec.get("remote_peers") is Array) else []
+	var n := peers.size()
+	var head := ""
+	if is_nye:
+		head = ("跨年夜在海港与 %d 人合影" % n) if n >= 1 else "跨年夜在海港留影"
+	else:
+		head = ("在海港与 %d 人合影" % n) if n >= 1 else "在海港留影"
+	if n <= 0:
+		return head
+	var tags: Array[String] = []
+	var lim := mini(6, n)
+	for i in range(lim):
+		var pd := peers[i] as Dictionary
+		var nm := String(pd.get("name", "旅人"))
+		var sfp := String(pd.get("fp_short", ""))
+		tags.append("%s#%s" % [nm, sfp] if not sfp.is_empty() else nm)
+	var tail := ("等 %d 人" % n) if n > lim else ""
+	return "%s（同伴：%s%s）" % [head, "、".join(tags), tail]
+
+
+func get_recent_group_photo_fact_lines(limit: int = 3) -> Array[String]:
+	var out: Array[String] = []
+	for i in range(session_group_photos.size() - 1, -1, -1):
+		out.append(format_group_photo_fact_text(session_group_photos[i]))
+		if out.size() >= limit:
+			break
+	return out
+
+
 func build_return_life_summary() -> Dictionary:
 	## Builds ONE concise objective fact summary for IsleDailyLife (never mutates villagers.documents!).
 	var catch_n := session_catches.size()
@@ -259,12 +497,25 @@ func build_return_life_summary() -> Dictionary:
 		var m_tail := "等 %d 位旅人" % met_names.size() if met_names.size() > 2 else ""
 		acq_clause = "遇见了%s%s" % ["、".join(m_prev), m_tail]
 
+	var best_photo: Dictionary = {}
+	for gp_rec in session_group_photos:
+		if best_photo.is_empty():
+			best_photo = gp_rec
+			continue
+		var cur_nye := bool(gp_rec.get("is_nye", false))
+		var best_nye := bool(best_photo.get("is_nye", false))
+		if (cur_nye and not best_nye) or (cur_nye == best_nye and int(gp_rec.get("peer_count", 0)) >= int(best_photo.get("peer_count", 0))):
+			best_photo = gp_rec
+	var photo_clause := format_group_photo_fact_text(best_photo) if not best_photo.is_empty() else ""
+
 	var summary := "去海港逛了一圈平安返航"
 	if catch_n == 1:
 		var one_nm := species_names[0] if not species_names.is_empty() else "一条鱼"
 		summary = "去了海港吹风垂钓，带回了%s" % one_nm
 		if not acq_clause.is_empty():
 			summary += "，还" + acq_clause
+		if not photo_clause.is_empty():
+			summary += "，" + photo_clause
 	elif catch_n > 1:
 		var preview: Array[String] = []
 		for i in range(mini(2, species_names.size())):
@@ -272,6 +523,12 @@ func build_return_life_summary() -> Dictionary:
 		var tail := "等" if species_names.size() > 2 else ""
 		var list_s := "、".join(preview) + tail
 		summary = "去了海港吹风垂钓，带回了 %d 条鱼（%s）" % [catch_n, list_s]
+		if not acq_clause.is_empty():
+			summary += "，还" + acq_clause
+		if not photo_clause.is_empty():
+			summary += "，" + photo_clause
+	elif not photo_clause.is_empty():
+		summary = photo_clause
 		if not acq_clause.is_empty():
 			summary += "，还" + acq_clause
 	elif not acq_clause.is_empty():
@@ -286,6 +543,8 @@ func build_return_life_summary() -> Dictionary:
 	}
 	if not acq_list.is_empty():
 		details["acquaintances"] = acq_list
+	if not session_group_photos.is_empty():
+		details["group_photos"] = session_group_photos.duplicate(true)
 	return {
 		"summary": summary,
 		"details": details,
@@ -332,12 +591,14 @@ func export_harbor_ephemeral() -> Dictionary:
 			"nav_rev": harbor_nav.built_revision if harbor_nav != null else -1,
 			"placements": harbor_map.placements.duplicate(true),
 			"session_catches": session_catches.duplicate(true),
+			"session_group_photos": session_group_photos.duplicate(true),
 		}
 	return {
 		"active": true,
 		"fast": false,
 		"harbor_map": harbor_map.export_state(),
 		"session_catches": session_catches.duplicate(true),
+		"session_group_photos": session_group_photos.duplicate(true),
 	}
 
 
@@ -349,6 +610,11 @@ func import_harbor_ephemeral(snap: Dictionary) -> void:
 		for cv in (snap["session_catches"] as Array):
 			if cv is Dictionary:
 				session_catches.append((cv as Dictionary).duplicate(true))
+	if snap.get("session_group_photos") is Array:
+		session_group_photos.clear()
+		for gpv in (snap["session_group_photos"] as Array):
+			if gpv is Dictionary:
+				session_group_photos.append((gpv as Dictionary).duplicate(true))
 	if bool(snap.get("fast", false)) and harbor_map.terrain_revision == int(snap.get("terrain_rev", -1)) and snap.get("placements") is Dictionary:
 		var snap_pl := snap["placements"] as Dictionary
 		var changed := (harbor_map.placements != snap_pl)

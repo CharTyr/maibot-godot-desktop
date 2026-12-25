@@ -18,6 +18,8 @@ signal lighting_preview_requested(preset_idx: int)
 signal pose_requested()
 signal open_album_requested()
 signal capture_bubbles_suppressed(suppressed: bool)
+signal group_photo_preset_toggled(enabled: bool)
+signal harbor_sync_shutter_requested()
 
 const DEFAULT_PHOTOS_DIR := "user://isles/photos"
 const PHOTO_SUBJECT_MAX_DIST_M: float = 18.0
@@ -53,18 +55,28 @@ var kernel_ref: Variant = null
 var harbor_excursion: Variant = null
 var hud_ref: Control = null
 var force_fail_for_test: bool = false
+var allow_headless_capture_for_test: bool = false
 var subject_context_provider: Callable = Callable()
 var player_actor_ref: Variant = null
 var world_props_ref: Variant = null
 var interior_stage_ref: Variant = null
 
 var is_open: bool = false
+var _polaroid_only_mode: bool = false
 var _is_compact: bool = false
 var _tier: int = M.TIER_DESKTOP
 var _is_capturing: bool = false
 var _capture_token: int = 0
 var _zoom_idx: int = 0
 var _pre_open_zoom: float = -1.0
+var _pre_open_cam_snap: Dictionary = {}
+var group_photo_preset_active: bool = false
+var harbor_group_photo_available: bool = false
+var harbor_on_stage: bool = false
+var photo_cue_cooldown_sec: float = 0.0
+var photo_cd_active: bool = false
+var photo_cd_number: int = 3
+var photo_cd_from_name: String = ""
 var _light_slot: int = 0
 var _filter_idx: int = 0
 var _flash_alpha: float = 0.0
@@ -91,6 +103,8 @@ var _btn_pose_rect: Rect2 = Rect2()
 var _btn_shutter_rect: Rect2 = Rect2()
 var _btn_album_rect: Rect2 = Rect2()
 var _btn_close_rect: Rect2 = Rect2()
+var _btn_group_cam_rect: Rect2 = Rect2()
+var _btn_sync_shutter_rect: Rect2 = Rect2()
 
 
 func _get_ui_pixel_scale() -> float:
@@ -206,6 +220,49 @@ func bind_scene_refs(p_player_actor: Variant, p_world_props: Variant = null, p_i
 	interior_stage_ref = p_interior_stage
 
 
+func set_harbor_photo_context(on_harbor_outdoors: bool, on_stage: bool, cue_cooldown_s: float = 0.0) -> void:
+	harbor_group_photo_available = on_harbor_outdoors
+	harbor_on_stage = on_harbor_outdoors and on_stage
+	photo_cue_cooldown_sec = maxf(0.0, cue_cooldown_s)
+	if not on_harbor_outdoors:
+		group_photo_preset_active = false
+	if is_open:
+		_compute_layout()
+		queue_redraw()
+
+
+func set_harbor_photo_countdown(active: bool, count_num: int = 3, from_name: String = "") -> void:
+	photo_cd_active = active
+	photo_cd_number = clampi(count_num, 1, 3)
+	photo_cd_from_name = from_name.strip_edges()
+	if is_open:
+		_compute_layout()
+		queue_redraw()
+
+
+func toggle_group_photo_preset(force_state: int = -1) -> void:
+	if not harbor_group_photo_available or camera_rig == null:
+		return
+	var next_on := (not group_photo_preset_active) if force_state < 0 else (force_state > 0)
+	if next_on == group_photo_preset_active and force_state >= 0:
+		return
+	group_photo_preset_active = next_on
+	if next_on:
+		if _pre_open_cam_snap.is_empty() and camera_rig.has_method("capture_camera_state_snapshot"):
+			_pre_open_cam_snap = camera_rig.call("capture_camera_state_snapshot") as Dictionary
+		if camera_rig.has_method("apply_harbor_group_photo_preset"):
+			camera_rig.call("apply_harbor_group_photo_preset", true)
+		_sync_zoom_idx_from_rig()
+	elif not _pre_open_cam_snap.is_empty() and camera_rig.has_method("restore_camera_state_snapshot"):
+		camera_rig.call("restore_camera_state_snapshot", _pre_open_cam_snap, false)
+		_sync_zoom_idx_from_rig()
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	group_photo_preset_toggled.emit(group_photo_preset_active)
+	if is_open:
+		_compute_layout()
+		queue_redraw()
+
+
 static func detect_framed_subjects(
 	cam: Camera3D,
 	residents: Array,
@@ -215,12 +272,22 @@ static func detect_framed_subjects(
 	min_norm: float = PHOTO_VIEWPORT_MIN_NORM,
 	max_norm: float = PHOTO_VIEWPORT_MAX_NORM
 ) -> Dictionary:
-	## Projects residents within <= 18m and normalized viewport [0.06..0.94] for mai_valley_photo_v2 sidecars.
+	## Projects residents within <= max_dist_m and normalized viewport [min_norm..max_norm] for mai_valley_photo_v2 sidecars.
+	## Also extracts structured `remote_peers` records for Public Harbor group photos!
 	var framed_set: Dictionary = {}
+	var local_non_remote_ids: Array[String] = []
+	var remote_peer_map: Dictionary = {}
 	var details: Array[Dictionary] = []
 	if cam == null or viewport_size.x <= 1.0 or viewport_size.y <= 1.0:
 		var empty_subj: Array[String] = []
-		return {"subjects": empty_subj, "is_duo_shot": false, "subject_details": details}
+		var empty_peers: Array[Dictionary] = []
+		return {
+			"subjects": empty_subj,
+			"is_duo_shot": false,
+			"is_harbor_group_shot": false,
+			"remote_peers": empty_peers,
+			"subject_details": details,
+		}
 
 	var is_ortho := cam.projection == Camera3D.PROJECTION_ORTHOGONAL
 	var cam_pos := cam.global_position
@@ -265,8 +332,21 @@ static func detect_framed_subjects(
 			continue
 		if not framed_set.has(rid):
 			framed_set[rid] = true
+			var is_remote := bool(rd.get("is_remote_peer", false))
+			if is_remote:
+				var fp_s := String(rd.get("fp_id", rid)).strip_edges().to_lower()
+				var sfp := String(rd.get("fp_short", fp_s.substr(3, 8) if fp_s.begins_with("hb_") else fp_s.substr(0, 8))).strip_edges().to_lower()
+				remote_peer_map[fp_s] = {
+					"fp_id": fp_s,
+					"fp_short": sfp,
+					"name": String(rd.get("name", "旅人")).strip_edges(),
+					"home": String(rd.get("home", "")).strip_edges(),
+				}
+			else:
+				local_non_remote_ids.append(rid)
 			details.append({
 				"id": rid,
+				"is_remote_peer": is_remote,
 				"dist_m": snappedf(dist_m, 0.01),
 				"nx": snappedf(nx, 0.001),
 				"ny": snappedf(ny, 0.001),
@@ -286,10 +366,20 @@ static func detect_framed_subjects(
 	for ok_id in others:
 		subjects.append(ok_id)
 
-	var is_duo := subjects.has("clover") and subjects.size() >= 2
+	var peer_keys: Array[String] = []
+	for pk in remote_peer_map.keys():
+		peer_keys.append(String(pk))
+	peer_keys.sort()
+	var remote_peers: Array[Dictionary] = []
+	for pk_s in peer_keys:
+		remote_peers.append((remote_peer_map[pk_s] as Dictionary).duplicate(true))
+
+	var is_duo := local_non_remote_ids.has("clover") and local_non_remote_ids.size() >= 2
 	return {
 		"subjects": subjects,
 		"is_duo_shot": is_duo,
+		"is_harbor_group_shot": not remote_peers.is_empty(),
+		"remote_peers": remote_peers,
 		"subject_details": details,
 	}
 
@@ -389,6 +479,11 @@ func _collect_capture_context(cap_vp: Viewport, native_svp: SubViewport) -> Dict
 		"site": site,
 		"room": room,
 		"weather": weather,
+		"is_harbor": bool(ctx.get("is_harbor", site == "harbor")),
+		"is_harbor_nye": bool(ctx.get("is_harbor_nye", false)),
+		"max_dist_m": float(ctx.get("max_dist_m", 34.0 if bool(ctx.get("is_harbor", site == "harbor")) else PHOTO_SUBJECT_MAX_DIST_M)),
+		"min_norm": float(ctx.get("min_norm", 0.03 if bool(ctx.get("is_harbor", site == "harbor")) else PHOTO_VIEWPORT_MIN_NORM)),
+		"max_norm": float(ctx.get("max_norm", 0.97 if bool(ctx.get("is_harbor", site == "harbor")) else PHOTO_VIEWPORT_MAX_NORM)),
 	}
 
 
@@ -409,6 +504,8 @@ func open_mode() -> void:
 		return
 	_capture_token += 1
 	is_open = true
+	_polaroid_only_mode = false
+	mouse_filter = Control.MOUSE_FILTER_PASS
 	visible = true
 	_is_capturing = false
 	_zoom_idx = 0
@@ -424,8 +521,13 @@ func open_mode() -> void:
 	set_process(false)
 	ValleyPocketUiTheme.play_sfx("drawer", self)
 	_pre_open_zoom = float(camera_rig.get("zoom_scale")) if (camera_rig != null and camera_rig.get("zoom_scale") != null) else -1.0
-	# Preserve the player's current zoom (defaulting to farthest view) instead of snapping zoomed-in!
-	if _pre_open_zoom <= 0.0 and camera_rig != null and camera_rig.has_method("set_zoom_target"):
+	_pre_open_cam_snap = camera_rig.call("capture_camera_state_snapshot") as Dictionary if (camera_rig != null and camera_rig.has_method("capture_camera_state_snapshot")) else {}
+	group_photo_preset_active = false
+	if harbor_group_photo_available and harbor_on_stage and camera_rig != null and camera_rig.has_method("apply_harbor_group_photo_preset"):
+		camera_rig.call("apply_harbor_group_photo_preset", true)
+		group_photo_preset_active = true
+	elif _pre_open_zoom <= 0.0 and camera_rig != null and camera_rig.has_method("set_zoom_target"):
+		# Preserve the player's current zoom (defaulting to farthest view) instead of snapping zoomed-in!
 		camera_rig.call("set_zoom_target", _zoom_factor_for_idx(0), false)
 	_sync_zoom_idx_from_rig()
 	_compute_layout()
@@ -441,7 +543,9 @@ func close_mode() -> void:
 		return
 	_capture_token += 1
 	var was_capturing := _is_capturing
+	var was_group_cam := group_photo_preset_active
 	is_open = false
+	_polaroid_only_mode = false
 	visible = false
 	_is_capturing = false
 	_polaroid_visible = false
@@ -449,6 +553,7 @@ func close_mode() -> void:
 	_flash_alpha = 0.0
 	_pose_flash_t = 0.0
 	_light_slot = 0
+	group_photo_preset_active = false
 	_hover_tag = ""
 	_pressed_tag = ""
 	set_process(false)
@@ -459,10 +564,13 @@ func close_mode() -> void:
 			camera_rig.call("end_mouse_peek", false)
 		if camera_rig.has_method("end_mouse_pan"):
 			camera_rig.call("end_mouse_pan")
-		if camera_rig.has_method("set_zoom_target"):
+		if was_group_cam and not _pre_open_cam_snap.is_empty() and camera_rig.has_method("restore_camera_state_snapshot"):
+			camera_rig.call("restore_camera_state_snapshot", _pre_open_cam_snap, false)
+		elif camera_rig.has_method("set_zoom_target"):
 			var restore_z: float = _pre_open_zoom if _pre_open_zoom > 0.0 else (float(camera_rig.call("default_outdoor_zoom")) if camera_rig.has_method("default_outdoor_zoom") else 4.0)
 			camera_rig.call("set_zoom_target", restore_z, false)
 	_pre_open_zoom = -1.0
+	_pre_open_cam_snap.clear()
 	# Always restore real island solar lighting on camera close!
 	lighting_preview_requested.emit(-1)
 	mode_closed.emit()
@@ -486,6 +594,10 @@ func get_layout_audit() -> Dictionary:
 		_btn_left_rect, _btn_right_rect, _btn_zoom_rect, _btn_light_rect,
 		_btn_filter_rect, _btn_pose_rect, _btn_shutter_rect, _btn_album_rect, _btn_close_rect,
 	]
+	if _btn_group_cam_rect.has_area():
+		btns.append(_btn_group_cam_rect)
+	if _btn_sync_shutter_rect.has_area():
+		btns.append(_btn_sync_shutter_rect)
 	var rects: Array[Rect2] = [_bar_rect]
 	for b in btns:
 		rects.append(b)
@@ -558,7 +670,15 @@ func trigger_pose() -> void:
 func trigger_shutter() -> void:
 	if not is_open or _is_capturing:
 		return
-	call_deferred("_capture_polaroid_async")
+	call_deferred("_capture_polaroid_async", {})
+
+
+func trigger_auto_group_photo(opts: Dictionary = {}) -> void:
+	## Captures a native-pixel Harbor group photo either directly from open CameraMode or silently
+	## borrowing the unified Group Photo camera preset ("合影机位") while CameraMode is closed!
+	if _is_capturing:
+		return
+	call_deferred("_capture_polaroid_async", opts.duplicate(true))
 
 
 static func _sanitize_near_black_rgba8(img: Image) -> Image:
@@ -681,8 +801,24 @@ static func auto_crop_non_void_room_image(raw_img: Image, out_w: int = 280, out_
 	return _sanitize_near_black_rgba8(cropped)
 
 
-func _capture_polaroid_async() -> void:
-	if not is_open or _is_capturing:
+static func _build_headless_harbor_fallback_image(w: int = 440, h: int = 276) -> Image:
+	## Deterministic warm-night pixel buffer (RGB >= (22, 18, 28), pure_black_px == 0) used strictly when
+	## automated headless tests set `allow_headless_capture_for_test = true` without a GPU framebuffer.
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(Color("#1C1A28"))
+	# Warm glowing horizon band & festive gold firework motes (strictly > pure black)
+	img.fill_rect(Rect2i(0, int(h * 0.56), w, h - int(h * 0.56)), Color("#2D2630"))
+	img.fill_rect(Rect2i(80, 42, 24, 24), Color("#FFD24C"))
+	img.fill_rect(Rect2i(210, 34, 26, 26), Color("#FF6848"))
+	img.fill_rect(Rect2i(320, 44, 24, 24), Color("#5CB8FF"))
+	return img
+
+
+func _capture_polaroid_async(opts: Dictionary = {}) -> void:
+	var silent_auto := not is_open
+	if _is_capturing:
+		return
+	if silent_auto and not bool(opts.get("silent_auto", false)):
 		return
 	var tree := get_tree()
 	if tree == null:
@@ -693,28 +829,83 @@ func _capture_polaroid_async() -> void:
 	ValleyPocketUiTheme.play_sfx("shutter", self)
 	# HUD visibility is owned exclusively by IsleUiRoot._sync_hud_modal_flags() (never clobbered from stale snapshots).
 	capture_bubbles_suppressed.emit(true)
+	var saved_cam_snap: Dictionary = {}
+	var borrowed_group_cam := false
+	var saved_hud_vis := true
+	var saved_overlay_vis := false
+	var hb_overlay: Control = null
+	if silent_auto:
+		if bool(opts.get("use_group_cam", true)) and camera_rig != null and camera_rig.has_method("apply_harbor_group_photo_preset"):
+			if camera_rig.has_method("capture_camera_state_snapshot"):
+				saved_cam_snap = camera_rig.call("capture_camera_state_snapshot") as Dictionary
+			camera_rig.call("apply_harbor_group_photo_preset", true)
+			borrowed_group_cam = true
+			if kernel_ref != null and kernel_ref.has_method("_wake_harbor_peers_for_active_camera"):
+				kernel_ref.call("_wake_harbor_peers_for_active_camera")
+		if hud_ref != null and is_instance_valid(hud_ref):
+			saved_hud_vis = hud_ref.visible
+			hud_ref.visible = false
+		if get_parent() != null:
+			hb_overlay = get_parent().get_node_or_null("IsleHarborOverlay") as Control
+			if hb_overlay != null:
+				saved_overlay_vis = hb_overlay.visible
+				hb_overlay.visible = false
+	elif bool(opts.get("use_group_cam", false)) and not group_photo_preset_active and harbor_group_photo_available and camera_rig != null and camera_rig.has_method("apply_harbor_group_photo_preset"):
+		camera_rig.call("apply_harbor_group_photo_preset", true)
+		group_photo_preset_active = true
+		_sync_zoom_idx_from_rig()
+		if kernel_ref != null and kernel_ref.has_method("_wake_harbor_peers_for_active_camera"):
+			kernel_ref.call("_wake_harbor_peers_for_active_camera")
 	visible = false
 
-	# Strict headless / forced-fail guard: NEVER fake photo capture or increment stats!
+	# Strict headless / forced-fail guard: NEVER fake photo capture or increment stats unless test explicitly opts in!
 	var cap_vp := _get_capture_viewport()
-	if force_fail_for_test or DisplayServer.get_name() == "headless" or cap_vp == null or cap_vp.get_texture() == null:
+	var is_headless := DisplayServer.get_name() == "headless"
+	if force_fail_for_test or (is_headless and not allow_headless_capture_for_test) or (not is_headless and (cap_vp == null or cap_vp.get_texture() == null)):
 		capture_bubbles_suppressed.emit(false)
-		visible = true
+		if silent_auto:
+			if hud_ref != null and is_instance_valid(hud_ref):
+				hud_ref.visible = saved_hud_vis
+			if hb_overlay != null and is_instance_valid(hb_overlay):
+				hb_overlay.visible = saved_overlay_vis
+			if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
+				camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, false)
+		else:
+			visible = true
 		_is_capturing = false
 		queue_redraw()
 		return
 
-	await tree.process_frame
-	if not is_instance_valid(self) or not is_inside_tree() or tok != _capture_token or not is_open:
-		return
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_inside_tree() or tok != _capture_token or not is_open:
-		return
+	if not is_headless:
+		await tree.process_frame
+		if not is_instance_valid(self) or not is_inside_tree() or tok != _capture_token or (not silent_auto and not is_open):
+			capture_bubbles_suppressed.emit(false)
+			if silent_auto:
+				if hud_ref != null and is_instance_valid(hud_ref):
+					hud_ref.visible = saved_hud_vis
+				if hb_overlay != null and is_instance_valid(hb_overlay):
+					hb_overlay.visible = saved_overlay_vis
+				if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
+					camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, false)
+			_is_capturing = false
+			return
+		await RenderingServer.frame_post_draw
+		if not is_instance_valid(self) or not is_inside_tree() or tok != _capture_token or (not silent_auto and not is_open):
+			capture_bubbles_suppressed.emit(false)
+			if silent_auto:
+				if hud_ref != null and is_instance_valid(hud_ref):
+					hud_ref.visible = saved_hud_vis
+				if hb_overlay != null and is_instance_valid(hb_overlay):
+					hb_overlay.visible = saved_overlay_vis
+				if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
+					camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, false)
+			_is_capturing = false
+			return
 
 	var native_svp := _get_native_pixel_subviewport()
 	var img: Image = null
 	var captured_native := false
-	if native_svp != null and native_svp.get_texture() != null:
+	if not is_headless and native_svp != null and native_svp.get_texture() != null:
 		var raw_sub := native_svp.get_texture().get_image()
 		if raw_sub != null and not raw_sub.is_empty():
 			# Trim the 1px subpixel-stabilization border so the saved PNG is 100% pure 1:1 native game pixel art!
@@ -723,8 +914,11 @@ func _capture_polaroid_async() -> void:
 			else:
 				img = raw_sub
 			captured_native = true
-	if img == null or img.is_empty():
+	if not is_headless and (img == null or img.is_empty()) and cap_vp != null and cap_vp.get_texture() != null:
 		img = cap_vp.get_texture().get_image()
+	if (img == null or img.is_empty()) and is_headless and allow_headless_capture_for_test:
+		img = _build_headless_harbor_fallback_image(440, 276)
+		captured_native = true
 	var saved_ok := false
 	var photo_path := ""
 	var photo_info: Dictionary = {}
@@ -733,18 +927,40 @@ func _capture_polaroid_async() -> void:
 		cap_ctx.get("camera", null) as Camera3D,
 		cap_ctx.get("residents", []) as Array,
 		cap_ctx.get("viewport_size", Vector2.ZERO) as Vector2,
-		cap_ctx.get("focus_pos", Vector3.INF) as Vector3
+		cap_ctx.get("focus_pos", Vector3.INF) as Vector3,
+		float(cap_ctx.get("max_dist_m", PHOTO_SUBJECT_MAX_DIST_M)),
+		float(cap_ctx.get("min_norm", PHOTO_VIEWPORT_MIN_NORM)),
+		float(cap_ctx.get("max_norm", PHOTO_VIEWPORT_MAX_NORM))
 	)
 	var framed_subjects: Array[String] = []
 	var raw_framed: Variant = proj.get("subjects", [])
 	if raw_framed is Array:
 		for fs_v in (raw_framed as Array):
 			framed_subjects.append(String(fs_v))
+	var framed_remote_peers: Array[Dictionary] = []
+	var raw_rp: Variant = proj.get("remote_peers", [])
+	if raw_rp is Array:
+		for rpv in (raw_rp as Array):
+			if rpv is Dictionary:
+				framed_remote_peers.append((rpv as Dictionary).duplicate(true))
 	var is_duo_shot: bool = bool(proj.get("is_duo_shot", false))
 	var cap_site: String = String(cap_ctx.get("site", "outdoor"))
 	var cap_room: String = String(cap_ctx.get("room", ""))
 	var cap_weather: String = String(cap_ctx.get("weather", "clear"))
 	var disp_snap := _get_camera_clock_snapshot()
+	var is_harbor_shot := bool(cap_ctx.get("is_harbor", false)) or bool(disp_snap.get("is_harbor", false))
+	var is_nye_shot := bool(cap_ctx.get("is_harbor_nye", false)) or String(opts.get("event_tag", "")) == "nye_harbor_group_photo"
+	var event_tag := String(opts.get("event_tag", "")).strip_edges()
+	var caption_s := ""
+	var rp_n := framed_remote_peers.size()
+	if is_nye_shot:
+		if event_tag.is_empty():
+			event_tag = "nye_harbor_group_photo"
+		caption_s = ("跨年夜在海港与 %d 人合影" % rp_n) if rp_n >= 1 else "跨年夜在海港留影"
+	elif is_harbor_shot and rp_n >= 1:
+		if event_tag.is_empty():
+			event_tag = "harbor_group_photo"
+		caption_s = "在海港与 %d 人合影" % rp_n
 	var dt_local: Dictionary = (disp_snap["datetime"] as Dictionary) if (disp_snap.get("datetime") is Dictionary and not (disp_snap["datetime"] as Dictionary).is_empty()) else (clock.call("get_datetime") as Dictionary if (clock != null and clock.has_method("get_datetime")) else Time.get_datetime_dict_from_system(false))
 	var yr := int(dt_local.get("year", 2026))
 	var mon := int(dt_local.get("month", 1))
@@ -754,7 +970,7 @@ func _capture_polaroid_async() -> void:
 	var hm_str := String(disp_snap.get("hm", ""))
 	if hm_str.is_empty():
 		hm_str = String(clock.call("get_time_hm_string")) if (clock != null and clock.has_method("get_time_hm_string")) else ("%02d:%02d" % [hr, mn])
-	var island_nm := "海港" if bool(disp_snap.get("is_harbor", false)) else (String(onboarding.island_name) if (onboarding != null and not String(onboarding.island_name).is_empty()) else "MaiValley")
+	var island_nm := "海港" if is_harbor_shot else (String(onboarding.island_name) if (onboarding != null and not String(onboarding.island_name).is_empty()) else "MaiValley")
 	if img != null and not img.is_empty():
 		# Bake active film tone filter using 256-entry RGB LUTs (zero per-pixel float math, pure_black_px == 0!)
 		var f_tint: Color = FILTER_PRESETS[_filter_idx]["tint"] as Color
@@ -788,6 +1004,11 @@ func _capture_polaroid_async() -> void:
 				raw[bi + 2] = lut_b[raw[bi + 2]]
 				bi += 4
 			img = Image.create_from_data(iw, ih, false, Image.FORMAT_RGBA8, raw)
+		else:
+			if img.get_format() != Image.FORMAT_RGBA8:
+				img = img.duplicate() as Image
+				img.convert(Image.FORMAT_RGBA8)
+			img = _sanitize_near_black_rgba8(img)
 		var pdir := ProjectSettings.globalize_path(DEFAULT_PHOTOS_DIR)
 		if DirAccess.make_dir_recursive_absolute(pdir) == OK:
 			var unix_ts := int(Time.get_unix_time_from_system())
@@ -817,6 +1038,12 @@ func _capture_polaroid_async() -> void:
 					"room": cap_room,
 					"weather": cap_weather,
 				}
+				if is_harbor_shot or not framed_remote_peers.is_empty():
+					sidecar_meta["remote_peers"] = framed_remote_peers.duplicate(true)
+				if not event_tag.is_empty():
+					sidecar_meta["event_tag"] = event_tag
+				if not caption_s.is_empty():
+					sidecar_meta["caption"] = caption_s
 				var sidecar_f := FileAccess.open("%s/%s.json" % [pdir, stem], FileAccess.WRITE)
 				if sidecar_f != null:
 					sidecar_f.store_string(JSON.stringify(sidecar_meta, "\t"))
@@ -824,9 +1051,24 @@ func _capture_polaroid_async() -> void:
 				photo_info = sidecar_meta.duplicate(true)
 				photo_info["path"] = photo_path
 				photo_info["photo_file"] = "%s/%s" % [DEFAULT_PHOTOS_DIR, fname]
+				photo_info["silent_auto"] = silent_auto
+				var trig_src := String(opts.get("trigger_source", "")).strip_edges()
+				if not trig_src.is_empty():
+					photo_info["trigger_source"] = trig_src
+				var toast_override := String(opts.get("toast_msg", "")).strip_edges()
+				if not toast_override.is_empty():
+					photo_info["toast_msg"] = toast_override
 
 	capture_bubbles_suppressed.emit(false)
-	visible = true
+	if silent_auto:
+		if hud_ref != null and is_instance_valid(hud_ref):
+			hud_ref.visible = saved_hud_vis
+		if hb_overlay != null and is_instance_valid(hb_overlay):
+			hb_overlay.visible = saved_overlay_vis
+		if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
+			camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, false)
+	else:
+		visible = true
 	_is_capturing = false
 
 	if not saved_ok:
@@ -839,10 +1081,15 @@ func _capture_polaroid_async() -> void:
 		thumb = img.duplicate() as Image
 		thumb.resize(280, 176, Image.INTERPOLATE_LANCZOS if (img.get_width() > 280 or img.get_height() > 176) else Image.INTERPOLATE_NEAREST)
 	_polaroid_tex = ImageTexture.create_from_image(thumb)
-	_polaroid_caption = "%s · %s" % [island_nm, hm_str]
+	_polaroid_caption = caption_s if not caption_s.is_empty() else ("%s · %s" % [island_nm, hm_str])
 	_polaroid_visible = true
 	_polaroid_elapsed = 0.0
 	_flash_alpha = 0.72
+	if silent_auto:
+		_polaroid_only_mode = true
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		visible = true
+		_compute_layout()
 	set_process(true)
 	photo_saved.emit(photo_path)
 	polaroid_captured.emit(photo_info)
@@ -850,7 +1097,7 @@ func _capture_polaroid_async() -> void:
 
 
 func _process(delta: float) -> void:
-	if not is_open:
+	if not is_open and not _polaroid_only_mode:
 		set_process(false)
 		return
 	var dirty := false
@@ -866,6 +1113,9 @@ func _process(delta: float) -> void:
 		if _polaroid_elapsed >= POLAROID_TOTAL_DUR:
 			_polaroid_visible = false
 			_polaroid_tex = null
+			if _polaroid_only_mode and not is_open:
+				_polaroid_only_mode = false
+				visible = false
 	if dirty:
 		queue_redraw()
 	else:
@@ -910,6 +1160,23 @@ func _compute_layout() -> void:
 	_btn_album_rect = Rect2(x, ky, w_alb, kh); x += w_alb + gap
 	_btn_close_rect = Rect2(x, ky, w_cl, kh)
 
+	# Harbor Group Photo top-right viewfinder pills ("合影机位" & optional "3-2-1 合影")
+	if harbor_group_photo_available and is_open:
+		var m_vf := 16.0 if _tier != M.TIER_DESKTOP else 24.0
+		var pill_h := 26.0 if not is_large else 28.0
+		var pill_y := roundf(m_vf + 10.0)
+		var rx_edge := roundf(vs.x - m_vf - 14.0)
+		var w_gc := 78.0 if not is_large else 88.0
+		_btn_group_cam_rect = Rect2(rx_edge - w_gc, pill_y, w_gc, pill_h)
+		if harbor_on_stage and not photo_cd_active:
+			var w_sc := 92.0 if not is_large else 104.0
+			_btn_sync_shutter_rect = Rect2(_btn_group_cam_rect.position.x - 6.0 - w_sc, pill_y, w_sc, pill_h)
+		else:
+			_btn_sync_shutter_rect = Rect2()
+	else:
+		_btn_group_cam_rect = Rect2()
+		_btn_sync_shutter_rect = Rect2()
+
 
 func _hit_test_tag(p: Vector2) -> String:
 	if _btn_left_rect.has_point(p): return "left"
@@ -921,6 +1188,8 @@ func _hit_test_tag(p: Vector2) -> String:
 	if _btn_shutter_rect.has_point(p): return "shutter"
 	if _btn_album_rect.has_point(p): return "album"
 	if _btn_close_rect.has_point(p): return "close"
+	if _btn_group_cam_rect.has_area() and _btn_group_cam_rect.has_point(p): return "group_cam"
+	if _btn_sync_shutter_rect.has_area() and _btn_sync_shutter_rect.has_point(p): return "sync_shutter"
 	return ""
 
 
@@ -1023,6 +1292,14 @@ func _gui_input(event: InputEvent) -> void:
 				queue_redraw(); accept_event(); return
 			if _btn_close_rect.has_point(p):
 				close_mode(); accept_event(); return
+			if _btn_group_cam_rect.has_area() and _btn_group_cam_rect.has_point(p):
+				toggle_group_photo_preset(); accept_event(); return
+			if _btn_sync_shutter_rect.has_area() and _btn_sync_shutter_rect.has_point(p):
+				if photo_cue_cooldown_sec <= 0.05 and not photo_cd_active:
+					harbor_sync_shutter_requested.emit()
+				else:
+					ValleyPocketUiTheme.play_sfx("deny", self)
+				queue_redraw(); accept_event(); return
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -1074,86 +1351,110 @@ static func _ease_out_cubic(t: float) -> float:
 
 
 func _draw() -> void:
-	if not is_open:
+	if not is_open and not _polaroid_only_mode:
 		return
 	_compute_layout()
 	var f := ValleyPocketUiTheme.get_pixel_font()
 
-	# 1. Optional subtle Film Tone Wash
-	var f_tint: Color = FILTER_PRESETS[_filter_idx]["tint"] as Color
-	if f_tint.a > 0.005:
-		draw_rect(Rect2(Vector2.ZERO, size), f_tint, true)
+	if is_open:
+		# 1. Optional subtle Film Tone Wash
+		var f_tint: Color = FILTER_PRESETS[_filter_idx]["tint"] as Color
+		if f_tint.a > 0.005:
+			draw_rect(Rect2(Vector2.ZERO, size), f_tint, true)
 
-	# 2. Rule-of-Thirds Pixel Viewfinder Grid, Center Crosshair & Crisp Corner Brackets
-	var m := 16.0 if _tier != M.TIER_DESKTOP else 24.0
-	var vf := Rect2(Vector2(m, m), size - Vector2(m * 2.0, m * 2.0 + (_bar_rect.size.y + 16.0)))
-	if vf.size.x >= 80.0 and vf.size.y >= 80.0:
-		var grid_c := Color(0.98, 0.96, 0.90, 0.20)
-		draw_rect(Rect2(roundf(vf.position.x + vf.size.x / 3.0), vf.position.y, 1.0, vf.size.y), grid_c, true)
-		draw_rect(Rect2(roundf(vf.position.x + vf.size.x * 2.0 / 3.0), vf.position.y, 1.0, vf.size.y), grid_c, true)
-		draw_rect(Rect2(vf.position.x, roundf(vf.position.y + vf.size.y / 3.0), vf.size.x, 1.0), grid_c, true)
-		draw_rect(Rect2(vf.position.x, roundf(vf.position.y + vf.size.y * 2.0 / 3.0), vf.size.x, 1.0), grid_c, true)
+		# 2. Rule-of-Thirds Pixel Viewfinder Grid, Center Crosshair & Crisp Corner Brackets
+		var m := 16.0 if _tier != M.TIER_DESKTOP else 24.0
+		var vf := Rect2(Vector2(m, m), size - Vector2(m * 2.0, m * 2.0 + (_bar_rect.size.y + 16.0)))
+		if vf.size.x >= 80.0 and vf.size.y >= 80.0:
+			var grid_c := Color(0.98, 0.96, 0.90, 0.20)
+			draw_rect(Rect2(roundf(vf.position.x + vf.size.x / 3.0), vf.position.y, 1.0, vf.size.y), grid_c, true)
+			draw_rect(Rect2(roundf(vf.position.x + vf.size.x * 2.0 / 3.0), vf.position.y, 1.0, vf.size.y), grid_c, true)
+			draw_rect(Rect2(vf.position.x, roundf(vf.position.y + vf.size.y / 3.0), vf.size.x, 1.0), grid_c, true)
+			draw_rect(Rect2(vf.position.x, roundf(vf.position.y + vf.size.y * 2.0 / 3.0), vf.size.x, 1.0), grid_c, true)
 
-		# Subtle center viewfinder focus crosshair
-		var cc := vf.get_center().round()
-		var cross_c := Color(0.98, 0.96, 0.90, 0.36)
-		draw_rect(Rect2(cc - Vector2(6.0, 0.0), Vector2(13.0, 1.0)), cross_c, true)
-		draw_rect(Rect2(cc - Vector2(0.0, 6.0), Vector2(1.0, 13.0)), cross_c, true)
+			# Subtle center viewfinder focus crosshair
+			var cc := vf.get_center().round()
+			var cross_c := Color(0.98, 0.96, 0.90, 0.36)
+			draw_rect(Rect2(cc - Vector2(6.0, 0.0), Vector2(13.0, 1.0)), cross_c, true)
+			draw_rect(Rect2(cc - Vector2(0.0, 6.0), Vector2(1.0, 13.0)), cross_c, true)
 
-		var br_c := Color("#FAF5E8")
-		var sh_c := Color(0.26, 0.19, 0.18, 0.55)
-		var arm := 14.0 if _tier != M.TIER_DESKTOP else 18.0
-		var t_br := 2.0
-		# Top-left
-		draw_rect(Rect2(vf.position.x + 1.0, vf.position.y + 1.0, arm, t_br), sh_c, true)
-		draw_rect(Rect2(vf.position.x + 1.0, vf.position.y + 1.0, t_br, arm), sh_c, true)
-		draw_rect(Rect2(vf.position.x, vf.position.y, arm, t_br), br_c, true)
-		draw_rect(Rect2(vf.position.x, vf.position.y, t_br, arm), br_c, true)
-		# Top-right
-		draw_rect(Rect2(vf.end.x - arm + 1.0, vf.position.y + 1.0, arm, t_br), sh_c, true)
-		draw_rect(Rect2(vf.end.x - t_br + 1.0, vf.position.y + 1.0, t_br, arm), sh_c, true)
-		draw_rect(Rect2(vf.end.x - arm, vf.position.y, arm, t_br), br_c, true)
-		draw_rect(Rect2(vf.end.x - t_br, vf.position.y, t_br, arm), br_c, true)
-		# Bottom-left (hidden while developing polaroid overlaps it)
-		if not _polaroid_visible:
-			draw_rect(Rect2(vf.position.x + 1.0, vf.end.y - t_br + 1.0, arm, t_br), sh_c, true)
-			draw_rect(Rect2(vf.position.x + 1.0, vf.end.y - arm + 1.0, t_br, arm), sh_c, true)
-			draw_rect(Rect2(vf.position.x, vf.end.y - t_br, arm, t_br), br_c, true)
-			draw_rect(Rect2(vf.position.x, vf.end.y - arm, t_br, arm), br_c, true)
-		# Bottom-right
-		draw_rect(Rect2(vf.end.x - arm + 1.0, vf.end.y - t_br + 1.0, arm, t_br), sh_c, true)
-		draw_rect(Rect2(vf.end.x - t_br + 1.0, vf.end.y - arm + 1.0, t_br, arm), sh_c, true)
-		draw_rect(Rect2(vf.end.x - arm, vf.end.y - t_br, arm, t_br), br_c, true)
-		draw_rect(Rect2(vf.end.x - t_br, vf.end.y - arm, t_br, arm), br_c, true)
+			var br_c := Color("#FAF5E8")
+			var sh_c := Color(0.26, 0.19, 0.18, 0.55)
+			var arm := 14.0 if _tier != M.TIER_DESKTOP else 18.0
+			var t_br := 2.0
+			# Top-left
+			draw_rect(Rect2(vf.position.x + 1.0, vf.position.y + 1.0, arm, t_br), sh_c, true)
+			draw_rect(Rect2(vf.position.x + 1.0, vf.position.y + 1.0, t_br, arm), sh_c, true)
+			draw_rect(Rect2(vf.position.x, vf.position.y, arm, t_br), br_c, true)
+			draw_rect(Rect2(vf.position.x, vf.position.y, t_br, arm), br_c, true)
+			# Top-right
+			draw_rect(Rect2(vf.end.x - arm + 1.0, vf.position.y + 1.0, arm, t_br), sh_c, true)
+			draw_rect(Rect2(vf.end.x - t_br + 1.0, vf.position.y + 1.0, t_br, arm), sh_c, true)
+			draw_rect(Rect2(vf.end.x - arm, vf.position.y, arm, t_br), br_c, true)
+			draw_rect(Rect2(vf.end.x - t_br, vf.position.y, t_br, arm), br_c, true)
+			# Bottom-left (hidden while developing polaroid overlaps it)
+			if not _polaroid_visible:
+				draw_rect(Rect2(vf.position.x + 1.0, vf.end.y - t_br + 1.0, arm, t_br), sh_c, true)
+				draw_rect(Rect2(vf.position.x + 1.0, vf.end.y - arm + 1.0, t_br, arm), sh_c, true)
+				draw_rect(Rect2(vf.position.x, vf.end.y - t_br, arm, t_br), br_c, true)
+				draw_rect(Rect2(vf.position.x, vf.end.y - arm, t_br, arm), br_c, true)
+			# Bottom-right
+			draw_rect(Rect2(vf.end.x - arm + 1.0, vf.end.y - t_br + 1.0, arm, t_br), sh_c, true)
+			draw_rect(Rect2(vf.end.x - t_br + 1.0, vf.end.y - arm + 1.0, t_br, arm), sh_c, true)
+			draw_rect(Rect2(vf.end.x - arm, vf.end.y - t_br, arm, t_br), br_c, true)
+			draw_rect(Rect2(vf.end.x - t_br, vf.end.y - arm, t_br, arm), br_c, true)
 
-		# Live top-left camera telemetry scope pill
-		var yaw_deg := float(camera_rig.call("get_current_yaw_deg")) if (camera_rig != null and camera_rig.has_method("get_current_yaw_deg")) else 0.0
-		var yaw_s := "正中" if absf(yaw_deg) < 1.0 else ("左斜" if yaw_deg < 0.0 else "右斜")
-		var lt_lbl := String(LIGHT_PRESETS[_light_slot]["label"])
-		var fl_lbl := String(FILTER_PRESETS[_filter_idx]["label"])
-		var tel := "%s · %s · %s · %s" % [ZOOM_LABELS[_zoom_idx], yaw_s, lt_lbl, fl_lbl]
-		if _pose_flash_t > 0.01:
-			tel = "看镜头！"
-		var pill_h := 24.0
-		var pill_w := clampf(roundf(M.measure_text_px(tel, 12) + 38.0), 120.0, maxf(140.0, vf.size.x - 36.0))
-		var pill_r := Rect2(roundf(vf.position.x + 14.0), roundf(vf.position.y + 12.0), pill_w, pill_h)
-		M._draw_round_box(self, pill_r, M.COL_SCOPE, Color("#5D574F"), 2, 12)
-		M.draw_led(self, Vector2(roundf(pill_r.position.x + 11.0), roundf(pill_r.position.y + (pill_h - 6.0) * 0.5)), true)
-		var tel_fit := M.fit_text_px(tel, pill_w - 34.0, 12)
-		M.draw_text(self, f, Vector2(roundf(pill_r.position.x + 24.0), M.text_baseline_y(pill_r.position.y, pill_h, 12)), tel_fit, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ON if _pose_flash_t > 0.01 else M.COL_SCOPE_INK)
+			# Live top-left camera telemetry scope pill
+			var yaw_deg := float(camera_rig.call("get_current_yaw_deg")) if (camera_rig != null and camera_rig.has_method("get_current_yaw_deg")) else 0.0
+			var yaw_s := "正中" if absf(yaw_deg) < 1.0 else ("左斜" if yaw_deg < 0.0 else "右斜")
+			var lt_lbl := String(LIGHT_PRESETS[_light_slot]["label"])
+			var fl_lbl := String(FILTER_PRESETS[_filter_idx]["label"])
+			var tel := "%s · %s · %s · %s" % [ZOOM_LABELS[_zoom_idx], yaw_s, lt_lbl, fl_lbl]
+			if group_photo_preset_active:
+				tel = "合影机位 · " + tel
+			if _pose_flash_t > 0.01:
+				tel = "看镜头！"
+			var pill_h := 24.0
+			var max_tel_w := maxf(140.0, (_btn_sync_shutter_rect.position.x if _btn_sync_shutter_rect.has_area() else (_btn_group_cam_rect.position.x if _btn_group_cam_rect.has_area() else vf.end.x)) - vf.position.x - 24.0)
+			var pill_w := clampf(roundf(M.measure_text_px(tel, 12) + 38.0), 120.0, max_tel_w)
+			var pill_r := Rect2(roundf(vf.position.x + 14.0), roundf(vf.position.y + 12.0), pill_w, pill_h)
+			M._draw_round_box(self, pill_r, M.COL_SCOPE, Color("#5D574F"), 2, 12)
+			M.draw_led(self, Vector2(roundf(pill_r.position.x + 11.0), roundf(pill_r.position.y + (pill_h - 6.0) * 0.5)), true)
+			var tel_fit := M.fit_text_px(tel, pill_w - 34.0, 12)
+			M.draw_text(self, f, Vector2(roundf(pill_r.position.x + 24.0), M.text_baseline_y(pill_r.position.y, pill_h, 12)), tel_fit, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ON if (_pose_flash_t > 0.01 or group_photo_preset_active) else M.COL_SCOPE_INK)
 
-	# 3. Labeled Millennium Camera Control Deck (Single Coral Shutter CTA + Symmetric Angle Chevrons!)
-	M.draw_chassis(self, _bar_rect, true, M.COL_PANEL)
-	var lt_def := LIGHT_PRESETS[_light_slot]
-	M.draw_icon_keycap(self, _btn_left_rect, "chevron_left", "", "normal", _pressed_tag == "left", _hover_tag == "left")
-	M.draw_icon_keycap(self, _btn_right_rect, "chevron_right", "", "normal", _pressed_tag == "right", _hover_tag == "right")
-	M.draw_icon_keycap(self, _btn_zoom_rect, "zoom_in", ZOOM_LABELS[_zoom_idx], "mint" if _zoom_idx > 0 else "normal", _pressed_tag == "zoom", _hover_tag == "zoom")
-	M.draw_icon_keycap(self, _btn_light_rect, String(lt_def["icon"]), String(lt_def["label"]), "mint" if _light_slot > 0 else "normal", _pressed_tag == "light", _hover_tag == "light")
-	M.draw_icon_keycap(self, _btn_filter_rect, "palette", String(FILTER_PRESETS[_filter_idx]["label"]), "mint" if _filter_idx > 0 else "normal", _pressed_tag == "filter", _hover_tag == "filter")
-	M.draw_icon_keycap(self, _btn_pose_rect, "heart", "镜头" if _is_compact else "看镜头", "mint" if _pose_flash_t > 0.01 else "normal", _pressed_tag == "pose", _hover_tag == "pose")
-	M.draw_icon_keycap(self, _btn_shutter_rect, "camera", "快门", "coral", _pressed_tag == "shutter", _hover_tag == "shutter")
-	M.draw_icon_keycap(self, _btn_album_rect, "book", "相册", "normal", _pressed_tag == "album", _hover_tag == "album")
-	M.draw_icon_keycap(self, _btn_close_rect, "close", "", "normal", _pressed_tag == "close", _hover_tag == "close")
+			# Harbor Group Photo top-right pills
+			if _btn_group_cam_rect.has_area():
+				M.draw_icon_keycap(self, _btn_group_cam_rect, "camera", "合影机位", "mint" if group_photo_preset_active else "normal", _pressed_tag == "group_cam", _hover_tag == "group_cam")
+			if _btn_sync_shutter_rect.has_area():
+				var cd_s := int(ceilf(photo_cue_cooldown_sec))
+				var sc_lbl := ("冷却 %ds" % cd_s) if cd_s > 0 else "3-2-1 合影"
+				M.draw_icon_keycap(self, _btn_sync_shutter_rect, "sparkle", sc_lbl, "normal" if cd_s > 0 else "coral", _pressed_tag == "sync_shutter", _hover_tag == "sync_shutter")
+
+			# Mirrored top-center 3-2-1 countdown capsule when synced shutter is active
+			if photo_cd_active:
+				var cd_w := 196.0 if not _is_compact else 168.0
+				var cd_h := 32.0
+				var cd_r := Rect2(roundf((size.x - cd_w) * 0.5), roundf(vf.position.y + 44.0), cd_w, cd_h)
+				M._draw_round_box(self, cd_r, Color("#F7F0DF"), Color("#6E5D4F"), 2, 12)
+				var num_r := Rect2(cd_r.position.x + 6.0, cd_r.position.y + 4.0, 24.0, cd_h - 8.0)
+				M._draw_round_box(self, num_r, Color("#E5785B"), Color("#422A2D"), 1, 8)
+				M.draw_text(self, f, Vector2(num_r.position.x, M.text_baseline_y(num_r.position.y, num_r.size.y, 14)), str(photo_cd_number), HORIZONTAL_ALIGNMENT_CENTER, num_r.size.x, 14, Color("#FFFDF6"), true)
+				var cd_msg := "%s 发起合影" % (photo_cd_from_name if not photo_cd_from_name.is_empty() else "旅人")
+				M.draw_text(self, f, Vector2(num_r.end.x + 8.0, M.text_baseline_y(cd_r.position.y, cd_r.size.y, 12)), M.fit_text_px(cd_msg, cd_r.size.x - 44.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, Color("#422A2D"), true)
+
+		# 3. Labeled Millennium Camera Control Deck (Single Coral Shutter CTA + Symmetric Angle Chevrons!)
+		M.draw_chassis(self, _bar_rect, true, M.COL_PANEL)
+		var lt_def := LIGHT_PRESETS[_light_slot]
+		M.draw_icon_keycap(self, _btn_left_rect, "chevron_left", "", "normal", _pressed_tag == "left", _hover_tag == "left")
+		M.draw_icon_keycap(self, _btn_right_rect, "chevron_right", "", "normal", _pressed_tag == "right", _hover_tag == "right")
+		M.draw_icon_keycap(self, _btn_zoom_rect, "zoom_in", ZOOM_LABELS[_zoom_idx], "mint" if _zoom_idx > 0 else "normal", _pressed_tag == "zoom", _hover_tag == "zoom")
+		M.draw_icon_keycap(self, _btn_light_rect, String(lt_def["icon"]), String(lt_def["label"]), "mint" if _light_slot > 0 else "normal", _pressed_tag == "light", _hover_tag == "light")
+		M.draw_icon_keycap(self, _btn_filter_rect, "palette", String(FILTER_PRESETS[_filter_idx]["label"]), "mint" if _filter_idx > 0 else "normal", _pressed_tag == "filter", _hover_tag == "filter")
+		M.draw_icon_keycap(self, _btn_pose_rect, "heart", "镜头" if _is_compact else "看镜头", "mint" if _pose_flash_t > 0.01 else "normal", _pressed_tag == "pose", _hover_tag == "pose")
+		M.draw_icon_keycap(self, _btn_shutter_rect, "camera", "快门", "coral", _pressed_tag == "shutter", _hover_tag == "shutter")
+		M.draw_icon_keycap(self, _btn_album_rect, "book", "相册", "normal", _pressed_tag == "album", _hover_tag == "album")
+		M.draw_icon_keycap(self, _btn_close_rect, "close", "", "normal", _pressed_tag == "close", _hover_tag == "close")
 
 	# 4. Stage 8 Authentic 2-Stage Developing Polaroid Print Card (-5.0° -> -2.4° & #4B3B32 -> #D8C5AA -> 0!)
 	if _polaroid_visible and _polaroid_tex != null:
@@ -1167,7 +1468,8 @@ func _draw() -> void:
 			card_alpha = clampf((POLAROID_TOTAL_DUR - _polaroid_elapsed) / POLAROID_FADE_OUT_DUR, 0.0, 1.0)
 
 		var cx := 12.0 if _is_compact else 24.0
-		var cy := _bar_rect.position.y - ch - (8.0 if _is_compact else 14.0) + slide_y
+		var base_bot_y := _bar_rect.position.y if is_open else (size.y - (52.0 if _is_compact else 88.0))
+		var cy := base_bot_y - ch - (8.0 if _is_compact else 14.0) + slide_y
 		draw_set_transform(Vector2(cx + cw * 0.5, cy + ch * 0.5), deg_to_rad(rot_deg), Vector2.ONE)
 		var local_r := Rect2(-cw * 0.5, -ch * 0.5, cw, ch)
 		var paper_col := Color(0.980, 0.969, 0.933, card_alpha)

@@ -38,10 +38,33 @@ const NO_PLACE_RECTS: Array[Dictionary] = [
 	{"x0": 51, "z0": 67, "x1": 61, "z1": 71, "tag": "harbor_port_arch"},
 	{"x0": 68, "z0": 28, "x1": 73, "z1": 33, "tag": "harbor_hill_pavilion"},
 	{"x0": 75, "z0": 55, "x1": 78, "z1": 58, "tag": "harbor_grand_lighthouse"},
+	{"x0": 50, "z0": 55, "x1": 62, "z1": 58, "tag": "harbor_photo_stage"},
 ]
 
 const HARBOR_CAFE_CELL: Vector2i = Vector2i(54, 50)
 const HARBOR_CAFE_DOOR_CELL: Vector2i = Vector2i(56, 54)
+const HARBOR_CLOCK_TOWER_CELL: Vector2i = Vector2i(59, 49)
+
+## Split-wing 3-tier open-air Harbor Group Photo Stage ("合影台", 2 wings x 3 tiers x 8 slots = 48 synced stand spots).
+## World coordinates derived directly from IsleTileMap.ORIGIN_X (-112.0) & ORIGIN_Z (-96.0):
+##   - Left wing ("w"): cx=51..54 (wx in [-10.0..-2.0]), Right wing ("e"): cx=58..61 (wx in [+4.0..+12.0])
+##   - Central aisle cx=55..57 (wx in [-2.0..+4.0]) & NW/NE bridge approaches cx=46..50 / cx=62..65 remain 100% open!
+const PHOTO_STAGE_WINGS: Array[String] = ["w", "e"]
+const PHOTO_STAGE_TIERS: int = 3
+const PHOTO_STAGE_SLOTS_PER_TIER: int = 8
+const PHOTO_STAGE_TIER_RISES: Array[float] = [0.14, 0.34, 0.54]
+const PHOTO_STAGE_TIER_Z_WORLD: Array[float] = [
+	IsleTileMapScript.ORIGIN_Z + 115.25, # tier 0 (front/south)
+	IsleTileMapScript.ORIGIN_Z + 114.30, # tier 1 (middle)
+	IsleTileMapScript.ORIGIN_Z + 113.35, # tier 2 (back/north)
+]
+const PHOTO_STAGE_WING_CENTER_X: Dictionary = {
+	"w": IsleTileMapScript.ORIGIN_X + 106.0, # -6.0 m (cx=51..54)
+	"e": IsleTileMapScript.ORIGIN_X + 120.0, # +8.0 m (cx=58..61)
+}
+const PHOTO_STAGE_SLOT_SPACING_M: float = 0.98
+const PHOTO_STAGE_MID_TIER_STAGGER_M: float = 0.22
+const PHOTO_STAGE_APPROACH_Z_WORLD: float = IsleTileMapScript.ORIGIN_Z + 116.65 # +20.65 m (clean walkable cz=58)
 
 const HARBOR_BUILDINGS: Array[Dictionary] = [
 	{
@@ -53,6 +76,15 @@ const HARBOR_BUILDINGS: Array[Dictionary] = [
 		"door_cell": [56, 54],
 		"stand_cell": [56, 54],
 		"enterable": true,
+	},
+	{
+		"id": "harbor_clock_tower",
+		"kind": "harbor_clock_tower",
+		"name_zh": "港务钟楼",
+		"cell": [59, 49],
+		"size": [2, 2],
+		"stand_cell": [59, 51],
+		"enterable": false,
 	},
 	{
 		"id": "harbor_port_arch",
@@ -90,6 +122,85 @@ const SCENIC_CORNERS: Array[Dictionary] = [
 	{"id": "ne_terraced_tea_garden", "name_zh": "东北山坡花庭茶座", "cell": [70, 34]},
 	{"id": "se_tidal_beach_cove", "name_zh": "东南潮汐沙滩湾", "cell": [73, 70]},
 ]
+
+
+static func is_photo_stage_seat_uid(seat_uid: String) -> bool:
+	return not resolve_photo_stage_slot(seat_uid).is_empty()
+
+
+static func get_all_photo_stage_slot_ids() -> Array[String]:
+	var out: Array[String] = []
+	for w_id in PHOTO_STAGE_WINGS:
+		for tier_i in range(PHOTO_STAGE_TIERS):
+			for slot_i in range(PHOTO_STAGE_SLOTS_PER_TIER):
+				out.append("stage:%s:%d:%d" % [w_id, tier_i, slot_i])
+	return out
+
+
+static func resolve_photo_stage_slot(seat_uid: String) -> Dictionary:
+	## Parses & resolves `"stage:<w|e>:<0..2>:<0..7>"` into exact upright riser stand world_pos & approach_pos.
+	var parts := seat_uid.strip_edges().split(":")
+	if parts.size() != 4 or parts[0] != "stage":
+		return {}
+	var wing := parts[1]
+	if not PHOTO_STAGE_WING_CENTER_X.has(wing):
+		return {}
+	if not parts[2].is_valid_int() or not parts[3].is_valid_int():
+		return {}
+	var tier := int(parts[2])
+	var slot := int(parts[3])
+	if tier < 0 or tier >= PHOTO_STAGE_TIERS or slot < 0 or slot >= PHOTO_STAGE_SLOTS_PER_TIER:
+		return {}
+	var center_x := float(PHOTO_STAGE_WING_CENTER_X[wing])
+	var stagger := (PHOTO_STAGE_MID_TIER_STAGGER_M if wing == "w" else -PHOTO_STAGE_MID_TIER_STAGGER_M) if tier == 1 else 0.0
+	var wx := center_x + (float(slot) - 3.5) * PHOTO_STAGE_SLOT_SPACING_M + stagger
+	var wz := PHOTO_STAGE_TIER_Z_WORLD[tier]
+	var rise_y := PHOTO_STAGE_TIER_RISES[tier]
+	var base_y := IsleTileMapScript.tier_y(1)
+	var stand_wp := Vector3(wx, base_y + rise_y, wz)
+	var approach_wp := Vector3(wx, base_y, PHOTO_STAGE_APPROACH_Z_WORLD)
+	return {
+		"seat_uid": "stage:%s:%d:%d" % [wing, tier, slot],
+		"wing": wing,
+		"tier": tier,
+		"slot": slot,
+		"rise_y": rise_y,
+		"world_pos": stand_wp,
+		"anchor_pos": stand_wp,
+		"approach_pos": approach_wp,
+		"facing_deg": 0.0,
+		"is_stage_stand": true,
+	}
+
+
+static func find_nearest_free_photo_stage_slot(world_hint: Vector3, is_occupied_fn: Callable = Callable(), preferred_wing: String = "") -> Dictionary:
+	var wings_order: Array[String] = []
+	if preferred_wing == "w":
+		wings_order = ["w", "e"]
+	elif preferred_wing == "e":
+		wings_order = ["e", "w"]
+	else:
+		wings_order = ["w", "e"]
+	for pass_idx in range(wings_order.size()):
+		var w_id := wings_order[pass_idx]
+		var best: Dictionary = {}
+		var best_d2 := INF
+		for tier_i in range(PHOTO_STAGE_TIERS):
+			for slot_i in range(PHOTO_STAGE_SLOTS_PER_TIER):
+				var suid := "stage:%s:%d:%d" % [w_id, tier_i, slot_i]
+				if is_occupied_fn.is_valid() and bool(is_occupied_fn.call(suid)):
+					continue
+				var info := resolve_photo_stage_slot(suid)
+				var wp: Vector3 = info["world_pos"] as Vector3
+				var dx := wp.x - world_hint.x
+				var dz := wp.z - world_hint.z
+				var d2 := dx * dx + dz * dz
+				if d2 < best_d2:
+					best_d2 = d2
+					best = info
+		if not best.is_empty():
+			return best
+	return {}
 
 
 static func is_harbor_ocean_cell(cx: int, cz: int) -> bool:
@@ -584,25 +695,59 @@ static func _populate_harbor_buildings(tm: IsleTileMapScript) -> void:
 		"meta": {"harbor_builtin": true, "title_zh": "海港大灯塔"},
 	})
 
+	# 5. Landmark D: East-of-Cafe Stone & Timber Harbor Clock Tower ("港务钟楼", cx=59..60, cz=49..50, ~9.8m tall!)
+	tm.add_placement({
+		"id": "harbor_clock_tower",
+		"kind": "harbor_clock_tower",
+		"cx": HARBOR_CLOCK_TOWER_CELL.x,
+		"cz": HARBOR_CLOCK_TOWER_CELL.y,
+		"w": 2,
+		"h": 2,
+		"blocking": true,
+		"meta": {"harbor_builtin": true, "title_zh": "港务钟楼"},
+	})
+
+	# 6. Phase 6 Split-Wing 3-Tier Open-Air Group Photo Stage ("合影台", 48 synced stand spots, cx=55..57 & cx=50/62 100% open!)
+	tm.add_placement({
+		"id": "harbor_photo_stage_w",
+		"kind": "harbor_photo_stage_wing",
+		"cx": 51,
+		"cz": 56,
+		"w": 4,
+		"h": 2,
+		"blocking": true,
+		"meta": {"harbor_builtin": true, "wing": "w", "title_zh": "合影台"},
+	})
+	tm.add_placement({
+		"id": "harbor_photo_stage_e",
+		"kind": "harbor_photo_stage_wing",
+		"cx": 58,
+		"cz": 56,
+		"w": 4,
+		"h": 2,
+		"blocking": true,
+		"meta": {"harbor_builtin": true, "wing": "e", "title_zh": "合影台"},
+	})
+
 
 static func _populate_harbor_furniture(tm: IsleTileMapScript, db: Variant = null) -> void:
-	# Central Gathering Plaza (warm lamps on 4 corners + cozy benches leaving central crossways open!)
-	_place_harbor_prop(tm, "hb_plaza_lamp_nw", "furn_wood_streetlamp", 51, 56, 0, 1, 1, db)
-	_place_harbor_prop(tm, "hb_plaza_lamp_ne", "furn_wood_streetlamp", 61, 56, 0, 1, 1, db)
+	# Central Gathering Plaza (north half cz=56..58 reserved cleanly for split-wing 48-slot photo stage & central cafe aisle!)
+	_place_harbor_prop(tm, "hb_plaza_lamp_nw", "furn_wood_streetlamp", 50, 59, 0, 1, 1, db)
+	_place_harbor_prop(tm, "hb_plaza_lamp_ne", "furn_wood_streetlamp", 62, 59, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_plaza_lamp_sw", "furn_wood_streetlamp", 51, 64, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_plaza_lamp_se", "furn_wood_streetlamp", 61, 64, 0, 1, 1, db)
-	_place_harbor_prop(tm, "hb_plaza_bench_w", "furn_garden_bench", 52, 57, 0, 2, 1, db)
-	_place_harbor_prop(tm, "hb_plaza_bench_e", "furn_garden_bench", 59, 57, 0, 2, 1, db)
-	_place_harbor_prop(tm, "hb_plaza_pots_sw", "furn_plaza_flowerpots", 52, 63, 0, 1, 1, db)
-	_place_harbor_prop(tm, "hb_plaza_pots_se", "furn_plaza_flowerpots", 60, 63, 0, 1, 1, db)
-	_place_harbor_prop(tm, "hb_plaza_bush_w", "furn_hydrangea_bush", 50, 58, 0, 1, 1, db)
-	_place_harbor_prop(tm, "hb_plaza_bush_e", "furn_hydrangea_bush", 62, 58, 0, 1, 1, db)
+	_place_harbor_prop(tm, "hb_plaza_bench_w", "furn_garden_bench", 52, 63, 0, 2, 1, db)
+	_place_harbor_prop(tm, "hb_plaza_bench_e", "furn_garden_bench", 58, 63, 0, 2, 1, db)
+	_place_harbor_prop(tm, "hb_plaza_pots_sw", "furn_plaza_flowerpots", 51, 63, 0, 1, 1, db)
+	_place_harbor_prop(tm, "hb_plaza_pots_se", "furn_plaza_flowerpots", 61, 63, 0, 1, 1, db)
+	_place_harbor_prop(tm, "hb_plaza_bush_w", "furn_hydrangea_bush", 50, 62, 0, 1, 1, db)
+	_place_harbor_prop(tm, "hb_plaza_bush_e", "furn_hydrangea_bush", 62, 62, 0, 1, 1, db)
 
 	# North Plaza "潮音咖啡馆" Sunny Open-Air Bistro Patio SOUTH of awning (no parasols, central doorway cx=55..57 100% open!)
 	_place_harbor_prop(tm, "hb_cafe_lamp_w", "furn_wood_streetlamp", 51, 53, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_cafe_lamp_e", "furn_wood_streetlamp", 61, 53, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_cafe_bush_w", "furn_hydrangea_bush", 52, 51, 0, 1, 1, db)
-	_place_harbor_prop(tm, "hb_cafe_bush_e", "furn_hydrangea_bush", 59, 51, 0, 1, 1, db)
+	_place_harbor_prop(tm, "hb_cafe_bush_e", "furn_hydrangea_bush", 61, 51, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_cafe_patio_chair_wl", "furn_wooden_chair", 52, 54, 90, 1, 1, db)
 	_place_harbor_prop(tm, "hb_cafe_patio_table_w", "furn_stone_table", 53, 54, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_cafe_patio_chair_wr", "furn_wooden_chair", 54, 54, 270, 1, 1, db)

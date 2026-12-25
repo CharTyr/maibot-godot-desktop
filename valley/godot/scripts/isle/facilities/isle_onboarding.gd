@@ -149,9 +149,10 @@ func get_effective_player_recipe() -> Dictionary:
 	return get_preset_base_recipe("clover")
 
 
-func complete_checkin(p_name: String, _p_preset: String, p_hemisphere: String, p_layout: int, p_date: String, p_native_fruit: String, p_birth_month: int = -1, p_birth_day: int = -1, p_recipe: Dictionary = {}, p_partner_preset: String = "") -> Dictionary:
+func complete_checkin(p_name: String, _p_preset: String, p_hemisphere: String, p_layout: int, p_date: String, p_native_fruit: String, p_birth_month: int = -1, p_birth_day: int = -1, p_recipe: Dictionary = {}, p_partner_preset: String = "", p_wardrobe_access: Dictionary = {}) -> Dictionary:
 	var clean_rec := Maker.read_recipe(p_recipe) if not p_recipe.is_empty() else {}
-	if not clean_rec.is_empty() and not Closet.permits_studio_outfit(clean_rec, Closet.starter_access()):
+	var eff_access := p_wardrobe_access if not p_wardrobe_access.is_empty() else Closet.starter_access()
+	if not clean_rec.is_empty() and not Closet.permits_studio_outfit(clean_rec, eff_access):
 		return {"ok": false, "reason": "not_owned"}
 	player_name = p_name.strip_edges()
 	if player_name.is_empty():

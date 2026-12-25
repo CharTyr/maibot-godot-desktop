@@ -13,6 +13,8 @@ const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 signal quality_mode_changed(mode_id: String)
 signal audio_settings_changed(ambience_level: String, sfx_level: String)
+signal free_wardrobe_toggled(enabled: bool)
+signal quick_wardrobe_requested()
 signal gateway_token_issued(resident_id: String)
 signal gateway_token_revoked(resident_id: String)
 signal companion_chat_requested()
@@ -33,6 +35,11 @@ const QUALITY_MODES: Array[Dictionary] = [
 	{"id": "turbo", "label": "轻快"},
 ]
 
+const FREE_WARDROBE_MODES: Array[Dictionary] = [
+	{"id": "off", "label": "关闭"},
+	{"id": "on", "label": "开启"},
+]
+
 var resident_gateway: Variant = null
 var villagers: Variant = null
 var db: Variant = null
@@ -44,6 +51,8 @@ var _active_tab: int = 0 # 0 = 常规设置 & 网关令牌, 1 = 麦麦接入 & �
 var ambience_level: String = "medium"
 var sfx_level: String = "medium"
 var quality_mode: String = "quality"
+var dev_free_wardrobe: bool = false
+var _free_wardrobe_synced_externally: bool = false
 
 var _selected_resident_idx: int = 0
 var _feedback_text: String = ""
@@ -59,6 +68,14 @@ var _body_rect: Rect2 = Rect2()
 var _amb_rects: Array[Dictionary] = []
 var _sfx_rects: Array[Dictionary] = []
 var _qual_rects: Array[Dictionary] = []
+var _free_ward_rects: Array[Dictionary] = []
+var _quick_wardrobe_rect: Rect2 = Rect2()
+var _sec1_y: float = 0.0
+var _sec1_h: float = 16.0
+var _hl1_y: float = 0.0
+var _hl2_y: float = 0.0
+var _sec3_y: float = 0.0
+var _sec3_h: float = 20.0
 var _res_prev_rect: Rect2 = Rect2()
 var _res_next_rect: Rect2 = Rect2()
 var _issue_rect: Rect2 = Rect2()
@@ -302,6 +319,12 @@ func get_layout_audit() -> Dictionary:
 		for q in _qual_rects:
 			check_rects.append(q["rect"] as Rect2)
 			overlap_rects.append(q["rect"] as Rect2)
+		for fw in _free_ward_rects:
+			check_rects.append(fw["rect"] as Rect2)
+			overlap_rects.append(fw["rect"] as Rect2)
+		if _quick_wardrobe_rect.has_area():
+			check_rects.append(_quick_wardrobe_rect)
+			overlap_rects.append(_quick_wardrobe_rect)
 	else:
 		var mb_rects: Array[Rect2] = [
 			_mb_host_rect, _mb_pass_rect, _mb_login_rect, _mb_status_rect,
@@ -346,30 +369,90 @@ func _sync_from_live_theme() -> void:
 		sfx_level = s_lv
 
 
-func _load_saved_settings(apply_buses: bool = true) -> void:
+static func has_free_wardrobe_launch_flag(extra_args: PackedStringArray = PackedStringArray()) -> bool:
+	var sources: Array[PackedStringArray] = [
+		extra_args,
+		OS.get_cmdline_user_args(),
+		OS.get_cmdline_args(),
+	]
+	for src in sources:
+		for raw_a in src:
+			var a := String(raw_a).strip_edges()
+			if a == "--free-wardrobe" or a == "--dev-mode":
+				return true
+	var env_v := OS.get_environment("MAIVALLEY_FREE_WARDROBE").strip_edges().to_lower()
+	return env_v in ["1", "true"]
+
+
+static func read_persisted_free_wardrobe() -> bool:
 	if not FileAccess.file_exists(SETTINGS_FILE_PATH):
-		return
+		return false
 	var txt := FileAccess.get_file_as_string(SETTINGS_FILE_PATH)
 	if txt.is_empty():
-		return
+		return false
 	var parsed: Variant = JSON.parse_string(txt)
-	if not (parsed is Dictionary):
-		return
-	var d := parsed as Dictionary
-	var a_lv := String(d.get("ambience_volume", "medium")).strip_edges().to_lower()
-	if bool(d.get("ambience_muted", false)):
-		a_lv = "off"
-	if a_lv in ["soft", "medium", "full", "off"]:
-		ambience_level = a_lv
-	var s_lv := String(d.get("sfx_volume", "medium")).strip_edges().to_lower()
-	if bool(d.get("sfx_muted", false)):
-		s_lv = "off"
-	if s_lv in ["soft", "medium", "full", "off"]:
-		sfx_level = s_lv
-	var q_md := String(d.get("quality_mode", "quality")).strip_edges().to_lower()
-	if q_md in ["quality", "turbo"]:
-		quality_mode = q_md
+	if parsed is Dictionary:
+		return bool((parsed as Dictionary).get("dev_free_wardrobe", false))
+	return false
+
+
+static func persist_free_wardrobe_setting(enabled: bool) -> void:
+	var payload: Dictionary = {}
+	if FileAccess.file_exists(SETTINGS_FILE_PATH):
+		var existing_raw := FileAccess.get_file_as_string(SETTINGS_FILE_PATH)
+		if not existing_raw.is_empty():
+			var existing_parsed: Variant = JSON.parse_string(existing_raw)
+			if existing_parsed is Dictionary:
+				payload = (existing_parsed as Dictionary).duplicate(true)
+	payload["dev_free_wardrobe"] = enabled
+	var fa := FileAccess.open(SETTINGS_FILE_PATH, FileAccess.WRITE)
+	if fa != null:
+		fa.store_string(JSON.stringify(payload, "\t"))
+		fa.close()
+
+
+func sync_free_wardrobe_state(enabled: bool) -> void:
+	dev_free_wardrobe = enabled
+	_free_wardrobe_synced_externally = true
+	if is_open:
+		_compute_layout()
+		queue_redraw()
+
+
+func _can_show_quick_wardrobe() -> bool:
+	return dev_free_wardrobe and onboarding != null and String(onboarding.phase) == "active"
+
+
+func _load_saved_settings(apply_buses: bool = true) -> void:
+	var has_saved_fw := false
+	if FileAccess.file_exists(SETTINGS_FILE_PATH):
+		var txt := FileAccess.get_file_as_string(SETTINGS_FILE_PATH)
+		if not txt.is_empty():
+			var parsed: Variant = JSON.parse_string(txt)
+			if parsed is Dictionary:
+				var d := parsed as Dictionary
+				var a_lv := String(d.get("ambience_volume", "medium")).strip_edges().to_lower()
+				if bool(d.get("ambience_muted", false)):
+					a_lv = "off"
+				if a_lv in ["soft", "medium", "full", "off"]:
+					ambience_level = a_lv
+				var s_lv := String(d.get("sfx_volume", "medium")).strip_edges().to_lower()
+				if bool(d.get("sfx_muted", false)):
+					s_lv = "off"
+				if s_lv in ["soft", "medium", "full", "off"]:
+					sfx_level = s_lv
+				var q_md := String(d.get("quality_mode", "quality")).strip_edges().to_lower()
+				if q_md in ["quality", "turbo"]:
+					quality_mode = q_md
+				if d.has("dev_free_wardrobe"):
+					has_saved_fw = true
+					if not _free_wardrobe_synced_externally:
+						dev_free_wardrobe = bool(d.get("dev_free_wardrobe", false))
 	if apply_buses:
+		if not _free_wardrobe_synced_externally and not has_saved_fw:
+			dev_free_wardrobe = false
+		if not _free_wardrobe_synced_externally and has_free_wardrobe_launch_flag():
+			dev_free_wardrobe = true
 		_apply_audio_buses()
 
 
@@ -387,10 +470,23 @@ func _save_settings() -> void:
 	payload["ambience_muted"] = ambience_level == "off"
 	payload["sfx_muted"] = sfx_level == "off"
 	payload["quality_mode"] = quality_mode
+	payload["dev_free_wardrobe"] = dev_free_wardrobe
 	var fa := FileAccess.open(SETTINGS_FILE_PATH, FileAccess.WRITE)
 	if fa != null:
 		fa.store_string(JSON.stringify(payload, "\t"))
 		fa.close()
+
+
+func set_free_wardrobe_enabled(enabled: bool, emit_change: bool = true) -> void:
+	dev_free_wardrobe = enabled
+	_free_wardrobe_synced_externally = false
+	_save_settings()
+	if is_open:
+		_compute_layout()
+		queue_redraw()
+	if emit_change:
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		free_wardrobe_toggled.emit(dev_free_wardrobe)
 
 
 func _apply_audio_buses() -> void:
@@ -750,6 +846,10 @@ func _collect_hit_rects() -> Dictionary:
 			hits["sfx_%s" % String(s["id"])] = s["rect"] as Rect2
 		for q in _qual_rects:
 			hits["qual_%s" % String(q["id"])] = q["rect"] as Rect2
+		for fw in _free_ward_rects:
+			hits["fw_%s" % String(fw["id"])] = fw["rect"] as Rect2
+		if _quick_wardrobe_rect.has_area():
+			hits["quick_wardrobe"] = _quick_wardrobe_rect
 		if resident_gateway != null:
 			hits["issue"] = _issue_rect
 			if _resident_has_cred(_selected_resident_id()):
@@ -788,38 +888,41 @@ func _compute_layout() -> void:
 	_tier = M.ui_tier(vs)
 	_is_compact = (_tier != M.TIER_DESKTOP)
 	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 760.0 and vs.y >= 480.0)
-	var pw: float = minf(vs.x - M.SP_16, 504.0 if _tier == M.TIER_TINY else (548.0 if not is_large else 624.0))
-	var ph: float = minf(vs.y - M.SP_16, 344.0 if _tier != M.TIER_DESKTOP else (448.0 if is_large else 384.0))
+	var is_ultra_compact := (vs.y < 320.0)
+	var pw: float = minf(vs.x - (M.SP_8 if is_ultra_compact else M.SP_16), 504.0 if _tier == M.TIER_TINY else (548.0 if not is_large else 624.0))
+	var ph: float = minf(vs.y - (M.SP_8 if is_ultra_compact else M.SP_16), 344.0 if _tier != M.TIER_DESKTOP else (448.0 if is_large else 384.0))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var pad := M.SP_12 if not is_large else M.SP_16
+	var pad := M.SP_8 if is_ultra_compact else (M.SP_12 if not is_large else M.SP_16)
 	var hdr_y := py + pad
-	var hdr_h := M.H_KEY_SM if not is_large else M.SP_32
-	var close_w := 24.0 if _tier == M.TIER_TINY else (32.0 if is_large else 28.0)
+	var hdr_h := 20.0 if is_ultra_compact else (M.H_KEY_SM if not is_large else M.SP_32)
+	var close_w := 22.0 if is_ultra_compact else (24.0 if _tier == M.TIER_TINY else (32.0 if is_large else 28.0))
 	_close_rect = Rect2(px + pw - pad - close_w, hdr_y, close_w, hdr_h)
-	var tab_mb_w := 94.0 if not is_large else 106.0
-	var tab_gen_w := 54.0 if not is_large else 62.0
-	_tab_maibot_rect = Rect2(_close_rect.position.x - M.SP_8 - tab_mb_w, hdr_y, tab_mb_w, hdr_h)
+	var tab_mb_w := 88.0 if is_ultra_compact else (94.0 if not is_large else 106.0)
+	var tab_gen_w := 48.0 if is_ultra_compact else (54.0 if not is_large else 62.0)
+	_tab_maibot_rect = Rect2(_close_rect.position.x - (M.SP_4 if is_ultra_compact else M.SP_8) - tab_mb_w, hdr_y, tab_mb_w, hdr_h)
 	_tab_general_rect = Rect2(_tab_maibot_rect.position.x - M.SP_4 - tab_gen_w, hdr_y, tab_gen_w, hdr_h)
 
-	var body_y := hdr_y + hdr_h + (M.SP_8 if not is_large else M.SP_12)
+	var body_y := hdr_y + hdr_h + (M.SP_4 if is_ultra_compact else (M.SP_8 if not is_large else M.SP_12))
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, py + ph - pad - body_y)
 
-	var lpad := M.SP_12 if not is_large else M.SP_16
+	var lpad := M.SP_8 if is_ultra_compact else (M.SP_12 if not is_large else M.SP_16)
 	var ix := _body_rect.position.x + lpad
 	var iw := _body_rect.size.x - lpad * 2.0
-	var lbl_w := 48.0 if not is_large else 56.0
+	var lbl_w := 56.0 if not is_large else 64.0
 	var pill_x0 := ix + lbl_w
 	var pill_area_w := iw - lbl_w
 
-	# Section 1: Audio (Ambience & SFX 4-tier pills) — strict t_gap (4/8) < row_gap (8/12) < sec_gap (20/24/32)!
-	var y_cur := _body_rect.position.y + (M.SP_12 if _tier != M.TIER_DESKTOP else (M.SP_20 if is_large else M.SP_16))
-	y_cur += 20.0 if _tier != M.TIER_DESKTOP else (28.0 if is_large else 24.0)
-	var tier_h := M.H_KEY_SM if _tier != M.TIER_DESKTOP else (M.SP_32 if is_large else M.H_KEY_MD)
-	var row_gap := M.SP_8 if not is_large else M.SP_12
-	var sec_gap := M.SP_20 if _tier != M.TIER_DESKTOP else (M.SP_32 if is_large else M.SP_24)
+	# Section 1: Audio (Ambience & SFX 4-tier pills) — strict t_gap < row_gap < sec_gap, zero overflow across 1320x828..440x276!
+	var top_pad := 4.0 if is_ultra_compact else (8.0 if _tier != M.TIER_DESKTOP else (16.0 if is_large else 12.0))
+	_sec1_y = _body_rect.position.y + top_pad
+	_sec1_h = 14.0 if is_ultra_compact else (16.0 if not is_large else 20.0)
+	var y_cur := _sec1_y + _sec1_h + (2.0 if is_ultra_compact else (4.0 if not is_large else 6.0))
+	var tier_h := 22.0 if is_ultra_compact else (M.H_KEY_SM if _tier != M.TIER_DESKTOP else (M.SP_32 if is_large else M.H_KEY_MD))
+	var row_gap := 4.0 if is_ultra_compact else (6.0 if _tier != M.TIER_DESKTOP else (10.0 if is_large else 8.0))
+	var sec_gap := 8.0 if is_ultra_compact else (16.0 if _tier != M.TIER_DESKTOP else (24.0 if is_large else 20.0))
 	var t_gap := M.SP_4 if not is_large else M.SP_8
 	var tw := floorf((pill_area_w - t_gap * 3.0) / 4.0)
 
@@ -839,9 +942,10 @@ func _compute_layout() -> void:
 			"label": String(VOLUME_TIERS[i]["label"]),
 			"rect": Rect2(pill_x0 + float(i) * (tw + t_gap), y_cur, tw, tier_h),
 		})
+	_hl1_y = roundf(y_cur + tier_h + sec_gap * 0.5)
 	y_cur += tier_h + sec_gap
 
-	# Section 2: Visual quality mode (2 pills)
+	# Section 2: Visual quality mode (2 pills) + Developer Free Wardrobe row
 	var qh := tier_h
 	var qw := floorf((pill_area_w - t_gap) * 0.5)
 	_qual_rects.clear()
@@ -851,21 +955,47 @@ func _compute_layout() -> void:
 			"label": String(QUALITY_MODES[i]["label"]),
 			"rect": Rect2(pill_x0 + float(i) * (qw + t_gap), y_cur, qw, qh),
 		})
+	y_cur += qh + row_gap
+
+	_free_ward_rects.clear()
+	var show_quick := _can_show_quick_wardrobe()
+	if show_quick:
+		var quick_w := 86.0 if is_ultra_compact else (92.0 if not is_large else 108.0)
+		var fw_w := floorf((pill_area_w - quick_w - t_gap * 2.0) * 0.5)
+		for i in range(FREE_WARDROBE_MODES.size()):
+			_free_ward_rects.append({
+				"id": String(FREE_WARDROBE_MODES[i]["id"]),
+				"label": String(FREE_WARDROBE_MODES[i]["label"]),
+				"rect": Rect2(pill_x0 + float(i) * (fw_w + t_gap), y_cur, fw_w, qh),
+			})
+		_quick_wardrobe_rect = Rect2(pill_x0 + (fw_w + t_gap) * 2.0, y_cur, pill_area_w - (fw_w + t_gap) * 2.0, qh)
+	else:
+		var fw_w2 := floorf((pill_area_w - t_gap) * 0.5)
+		for i in range(FREE_WARDROBE_MODES.size()):
+			_free_ward_rects.append({
+				"id": String(FREE_WARDROBE_MODES[i]["id"]),
+				"label": String(FREE_WARDROBE_MODES[i]["label"]),
+				"rect": Rect2(pill_x0 + float(i) * (fw_w2 + t_gap), y_cur, fw_w2, qh),
+			})
+		_quick_wardrobe_rect = Rect2()
+	_hl2_y = roundf(y_cur + qh + sec_gap * 0.5)
 	y_cur += qh + sec_gap
 
 	# Section 3: AI Resident Gateway (header + resident selector + token controls)
-	y_cur += 24.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0)
+	_sec3_y = y_cur
+	_sec3_h = 16.0 if is_ultra_compact else (20.0 if not is_large else 24.0)
+	y_cur = _sec3_y + _sec3_h + (2.0 if is_ultra_compact else (4.0 if not is_large else 6.0))
 	var sel_h := tier_h
-	var arr_w := 24.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0)
+	var arr_w := 22.0 if is_ultra_compact else (24.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0))
 	_res_prev_rect = Rect2(ix, y_cur, arr_w, sel_h)
 	_res_next_rect = Rect2(ix + iw - arr_w, y_cur, arr_w, sel_h)
 	y_cur += sel_h + row_gap
 
 	var act_h := tier_h
-	var rev_w := 64.0 if not is_large else 72.0
-	var iss_w := 96.0 if not is_large else 104.0
+	var rev_w := 56.0 if is_ultra_compact else (64.0 if not is_large else 72.0)
+	var iss_w := 88.0 if is_ultra_compact else (96.0 if not is_large else 104.0)
 	_revoke_rect = Rect2(ix + iw - rev_w, y_cur, rev_w, act_h)
-	_issue_rect = Rect2(_revoke_rect.position.x - iss_w - M.SP_8, y_cur, iss_w, act_h)
+	_issue_rect = Rect2(_revoke_rect.position.x - iss_w - (M.SP_4 if is_ultra_compact else M.SP_8), y_cur, iss_w, act_h)
 
 	# === Tab 1: MaiBot Host Login, Bot Binding, Capability Authorizations & Quick Actions ===
 	var mb_row_h := M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD
@@ -980,6 +1110,17 @@ func _gui_input(event: InputEvent) -> void:
 				_set_quality_mode(String(q["id"]))
 				accept_event()
 				return
+		for fw in _free_ward_rects:
+			if (fw["rect"] as Rect2).has_point(mp):
+				set_free_wardrobe_enabled(String(fw["id"]) == "on", true)
+				accept_event()
+				return
+		if _quick_wardrobe_rect.has_area() and _quick_wardrobe_rect.has_point(mp):
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			close_modal()
+			quick_wardrobe_requested.emit()
+			accept_event()
+			return
 		if _res_prev_rect.has_point(mp):
 			_selected_resident_idx -= 1
 			_feedback_text = ""
@@ -1149,13 +1290,14 @@ func _draw() -> void:
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
 	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 760.0 and size.y >= 480.0)
-	var pad := M.SP_12 if not is_large else M.SP_16
+	var is_ultra_compact := (size.y < 320.0)
+	var pad := M.SP_8 if is_ultra_compact else (M.SP_12 if not is_large else M.SP_16)
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 
 	# Clean Header: Rainbow emblem + 8px gap + title + [常规][麦麦接入] tabs + close button on ONE centerline
 	var hdr_y := py + pad
-	var hdr_h := M.H_KEY_SM if not is_large else M.SP_32
+	var hdr_h := 20.0 if is_ultra_compact else (M.H_KEY_SM if not is_large else M.SP_32)
 	var emb_h := 10.0 if not is_large else 14.0
 	var ew := M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(hdr_y + (hdr_h - (emb_h + 4.0)) * 0.5)), emb_h)
 	M.draw_text(self, f, Vector2(px + pad + ew + M.SP_8, M.text_baseline_y(hdr_y, hdr_h, 12)), "系统设置", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
@@ -1167,19 +1309,16 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	M.draw_lcd_screen(self, _body_rect, false, true)
-	var lpad := M.SP_12 if not is_large else M.SP_16
+	var lpad := M.SP_8 if is_ultra_compact else (M.SP_12 if not is_large else M.SP_16)
 	var ix := _body_rect.position.x + lpad
 	var iw := _body_rect.size.x - lpad * 2.0
 	if _active_tab == 1:
 		_draw_maibot_tab(f, ix, iw, is_large)
 		return
-	var sec_gap := M.SP_20 if _tier != M.TIER_DESKTOP else (M.SP_32 if is_large else M.SP_24)
 
 	# === Section 1: Audio ===
-	var sec1_y := _body_rect.position.y + (12.0 if _tier != M.TIER_DESKTOP else (20.0 if is_large else 16.0))
-	var sec1_h := 14.0 if not is_large else 18.0
-	M.draw_icon(self, Vector2(ix, roundf(sec1_y + (sec1_h - 12.0) * 0.5)), "music", 12)
-	M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(sec1_y, sec1_h, 12)), "声音", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_icon(self, Vector2(ix, roundf(_sec1_y + (_sec1_h - 12.0) * 0.5)), "music", 12)
+	M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(_sec1_y, _sec1_h, 12)), "声音", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	if not _amb_rects.is_empty():
 		var ar0 := _amb_rects[0]["rect"] as Rect2
@@ -1198,10 +1337,9 @@ func _draw() -> void:
 			var active := (sid == sfx_level)
 			var sk := "sfx_%s" % sid
 			M.draw_icon_keycap(self, s["rect"] as Rect2, "", String(s["label"]), "mint" if active else "normal", _kstate.is_pressed(sk), _kstate.is_hovered(sk))
-		var hl1_y := roundf(sr0.end.y + sec_gap * 0.5)
-		M.draw_hairline(self, ix, hl1_y, iw)
+		M.draw_hairline(self, ix, _hl1_y, iw)
 
-	# === Section 2: Visual Quality ===
+	# === Section 2: Visual Quality & Dev Free Wardrobe ===
 	if not _qual_rects.is_empty():
 		var qr0 := _qual_rects[0]["rect"] as Rect2
 		var q_face_h := qr0.size.y - 3.0
@@ -1212,12 +1350,25 @@ func _draw() -> void:
 			var active := (qid == quality_mode)
 			var qk := "qual_%s" % qid
 			M.draw_icon_keycap(self, q["rect"] as Rect2, "", String(q["label"]), "mint" if active else "normal", _kstate.is_pressed(qk), _kstate.is_hovered(qk))
-		var hl2_y := roundf(qr0.end.y + sec_gap * 0.5)
-		M.draw_hairline(self, ix, hl2_y, iw)
+
+	if not _free_ward_rects.is_empty():
+		var fr0 := _free_ward_rects[0]["rect"] as Rect2
+		var fw_face_h := fr0.size.y - 3.0
+		var fw_lbl := "开发服饰" if is_large else "全服饰"
+		M.draw_icon(self, Vector2(ix, roundf(fr0.position.y + (fw_face_h - 12.0) * 0.5)), "shirt", 12)
+		M.draw_text(self, f, Vector2(ix + 16.0, M.text_baseline_y(fr0.position.y, fw_face_h, 12)), fw_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		for fw in _free_ward_rects:
+			var fid := String(fw["id"])
+			var active := (dev_free_wardrobe if fid == "on" else not dev_free_wardrobe)
+			var fk := "fw_%s" % fid
+			M.draw_icon_keycap(self, fw["rect"] as Rect2, "", String(fw["label"]), "mint" if active else "normal", _kstate.is_pressed(fk), _kstate.is_hovered(fk))
+		if _quick_wardrobe_rect.has_area():
+			M.draw_icon_keycap(self, _quick_wardrobe_rect, "shirt", "立即换装", "coral", _kstate.is_pressed("quick_wardrobe"), _kstate.is_hovered("quick_wardrobe"))
+		M.draw_hairline(self, ix, _hl2_y, iw)
 
 	# === Section 3: AI Resident Gateway ===
-	var sec3_y := _res_prev_rect.position.y - (24.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0))
-	var sec3_h := 20.0 if not is_large else 24.0
+	var sec3_y := _sec3_y
+	var sec3_h := _sec3_h
 	M.draw_icon(self, Vector2(ix, roundf(sec3_y + (sec3_h - 12.0) * 0.5)), "key_token", 12)
 	M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(sec3_y, sec3_h, 12)), "伙伴接入", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 

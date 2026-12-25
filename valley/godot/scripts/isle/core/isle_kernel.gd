@@ -130,6 +130,7 @@ var harbor_net: IsleHarborNetClientScript = null
 var harbor_peers: IsleHarborPeersScript = null
 var harbor_shared_items: IsleHarborSharedItemsScript = null
 var _harbor_boot_args: PackedStringArray = PackedStringArray()
+var _dev_free_wardrobe: bool = false
 var _harbor_speech_gen: int = 0
 var _harbor_active_seat_uid: String = ""
 var _harbor_seat_pending_ack: bool = false
@@ -765,7 +766,10 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		elif ui_root != null and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
 			ui_root.open_companion_chat()
 	)
+	_dev_free_wardrobe = _resolve_initial_free_wardrobe(_harbor_boot_args)
 	_mount_ui()
+	if ui_root != null:
+		ui_root.set_free_wardrobe_enabled(_dev_free_wardrobe)
 	event_bus.transaction_committed.connect(_on_transaction_committed)
 	if _startup_select_mode:
 		_is_booted = true
@@ -1799,6 +1803,11 @@ func _mount_ui() -> void:
 	ui_root.decor_session_closed.connect(_flush_deferred_autosave_on_transition)
 	ui_root.room_ceiling_light_toggle_requested.connect(_on_toggle_room_ceiling_light)
 	ui_root.settings_quality_changed.connect(_on_settings_quality_changed)
+	ui_root.free_wardrobe_toggled.connect(func(en: bool) -> void: set_free_wardrobe_enabled(en, true))
+	ui_root.quick_wardrobe_requested.connect(func() -> void:
+		if onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
+			open_home_wardrobe()
+	)
 	ui_root.gateway_token_issued.connect(_on_gateway_credential_changed)
 	ui_root.gateway_token_revoked.connect(_on_gateway_credential_changed)
 	ui_root.companion_chat_requested.connect(func() -> void:
@@ -6345,7 +6354,11 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		villagers.ensure_m4_bootstrap(db, tile_map)
 		if not villagers.validate_state(clock, tile_map).is_empty():
 			return {"ok": false, "reason": "manager_house_unavailable"}
-		return onboarding.complete_checkin(p_name, preset_id, hemi, layout_idx, clock.get_date_key_string(), nat_fruit, bm, bd, c_rec, p_preset_id)
+		var chk_access := IsleClosetScript.full_catalog_access(db) if is_free_wardrobe_enabled() else {}
+		var chk_res := onboarding.complete_checkin(p_name, preset_id, hemi, layout_idx, clock.get_date_key_string(), nat_fruit, bm, bd, c_rec, p_preset_id, chk_access)
+		if bool(chk_res.get("ok", false)) and is_free_wardrobe_enabled() and not onboarding.player_recipe.is_empty():
+			closet.bootstrap_from_recipe(onboarding.player_recipe, true)
+		return chk_res
 	)
 	if not bool(res.get("ok", false)):
 		if res.get("reason") == "not_owned":
@@ -6475,13 +6488,18 @@ func _finish_manager_arrival(_choice: String) -> void:
 
 
 func _open_profiles() -> void:
-	ui_root.open_dialogue([{"speaker_id": "", "speaker_name": "角色", "text": "角色档案与外形", "choices": [
+	var choices: Array[Dictionary] = [
 		{"id": "clover", "label": "主角档案"},
 		{"id": "starter_uchi", "label": "搭档档案"},
 		{"id": "hero", "label": "主角 · 梳妆造型"},
-		{"id": "manager", "label": "搭档 · 角色自定义"},
-	]}], func(cid: String) -> void:
-		if cid in ["hero", "manager"]:
+	]
+	if is_free_wardrobe_enabled():
+		choices.append({"id": "free_tailor", "label": "主角 · 全服饰换装"})
+	choices.append({"id": "manager", "label": "搭档 · 角色自定义"})
+	ui_root.open_dialogue([{"speaker_id": "", "speaker_name": "角色", "text": "角色档案与外形", "choices": choices}], func(cid: String) -> void:
+		if cid == "free_tailor":
+			open_home_wardrobe()
+		elif cid in ["hero", "manager"]:
 			_on_studio_open_requested(cid)
 		elif cid in ["clover", IsleVillagersScript.MANAGER_ID]:
 			var doc := villagers.document(cid)
@@ -12582,6 +12600,15 @@ func _build_harbor_self_profile() -> Dictionary:
 	}
 
 
+func _sync_harbor_self_appearance() -> void:
+	if not is_on_harbor() or harbor_net == null or player_actor == null or not is_instance_valid(player_actor):
+		return
+	if player_actor.voxel_book != null and player_actor.voxel_book.has_method("to_voxel_dict"):
+		var pb_dict: Dictionary = player_actor.voxel_book.call("to_voxel_dict", false) as Dictionary
+		if not pb_dict.is_empty():
+			harbor_net.refresh_self_appearance(pb_dict)
+
+
 func _reset_gateway_harbor_session() -> void:
 	_harbor_speech_gen = 0
 	if resident_gateway != null and resident_gateway.has_method("reset_harbor_session"):
@@ -13573,10 +13600,15 @@ func _on_wardrobe_apply(eq: Dictionary, ev: Dictionary, wd: Dictionary = {}) -> 
 		var lm := _require_land_mode(true, true)
 		if not bool(lm.get("ok", false)):
 			return lm
+		var free_mode := is_free_wardrobe_enabled()
+		if free_mode and not closet.bootstrapped:
+			closet.bootstrap_from_recipe(_get_player_base_recipe(), false)
 		for sk in IsleClosetScript.VALID_SLOTS:
 			if eq.has(sk):
 				var gid := String(eq[sk])
-				var dv := int(ev.get(sk, 0))
+				var dv := clampi(int(ev.get(sk, 0)), 0, ValleyCharacterMakerScript.DYES.size() - 1)
+				if free_mode and not gid.is_empty() and IsleClosetScript.slot_for_garment(gid) == sk:
+					closet.grant_garment(gid, dv)
 				var r := closet.equip_garment(sk, gid, dv)
 				if not bool(r.get("ok", false)):
 					return r
@@ -13597,6 +13629,7 @@ func _on_wardrobe_apply(eq: Dictionary, ev: Dictionary, wd: Dictionary = {}) -> 
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		_refresh_player_closet_appearance()
+		_sync_harbor_self_appearance()
 		if player_actor != null:
 			if player_actor.equipped_prop_id == "star_wand":
 				player_actor.play_tool_action("star_wand")
@@ -15949,10 +15982,14 @@ func _on_studio_open_requested(from_source: String) -> void:
 			init_nm = ui_root.onboarding_ui.chosen_name.strip_edges()
 		if init_nm.is_empty():
 			init_nm = "麦麦"
-		ui_root.open_character_studio(maker, init_r, init_nm, true, IsleClosetScript.starter_access(), from_source)
+		var ob_free := is_free_wardrobe_enabled()
+		var ob_access := IsleClosetScript.full_catalog_access(db) if ob_free else IsleClosetScript.starter_access()
+		ui_root.open_character_studio(maker, init_r, init_nm, true, ob_access, from_source, ob_free)
 		return
 	var current := closet.apply_to_recipe(_get_player_base_recipe(), designs) if closet.bootstrapped else _get_player_base_recipe()
-	ui_root.open_character_studio(maker, current, onboarding.player_name, false, closet.owned if closet.bootstrapped else IsleClosetScript.starter_access(), from_source)
+	var hero_free := (from_source == "hero") and is_free_wardrobe_enabled()
+	var hero_access := IsleClosetScript.full_catalog_access(db) if hero_free else (closet.owned if closet.bootstrapped else IsleClosetScript.starter_access())
+	ui_root.open_character_studio(maker, current, onboarding.player_name, false, hero_access, from_source, hero_free)
 
 
 func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
@@ -15993,7 +16030,8 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 			ui_root.onboarding_ui.set_custom_partner_preview(prev_p_tex, clean_rec, p_nm_final)
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		return
-	var access := closet.owned if closet.bootstrapped else IsleClosetScript.starter_access()
+	var free_mode := is_free_wardrobe_enabled()
+	var access := IsleClosetScript.full_catalog_access(db) if free_mode else (closet.owned if closet.bootstrapped else IsleClosetScript.starter_access())
 	if clean_rec.is_empty() or not IsleClosetScript.permits_studio_outfit(clean_rec, access):
 		ui_root.show_toast("请换上衣橱里已有的衣物")
 		return
@@ -16011,6 +16049,8 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 		return
 	var res := session.commit_op("player", "apply_character_studio", func() -> Dictionary:
 		if closet.bootstrapped:
+			if free_mode:
+				closet.grant_equipped_from_recipe(clean_rec)
 			var worn := closet.apply_studio_outfit(clean_rec)
 			if not worn.ok:
 				return worn
@@ -16022,6 +16062,7 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		_refresh_player_closet_appearance()
+		_sync_harbor_self_appearance()
 		if ui_root != null:
 			ui_root.refresh_all_views()
 	else:
@@ -16479,6 +16520,57 @@ func _on_gateway_credential_changed(resident_id: String) -> void:
 	session.commit_op("player", "gateway_credential_change", func() -> Dictionary:
 		return {"ok": true, "resident_id": resident_id}
 	)
+
+
+func _resolve_initial_free_wardrobe(extra_args: PackedStringArray = PackedStringArray()) -> bool:
+	var enabled := false
+	if FileAccess.file_exists("user://audio_settings.json"):
+		var raw_s := FileAccess.get_file_as_string("user://audio_settings.json")
+		if not raw_s.is_empty():
+			var parsed: Variant = JSON.parse_string(raw_s)
+			if parsed is Dictionary:
+				enabled = bool((parsed as Dictionary).get("dev_free_wardrobe", false))
+	var sources: Array[PackedStringArray] = [
+		extra_args,
+		OS.get_cmdline_user_args(),
+		OS.get_cmdline_args(),
+	]
+	for src in sources:
+		for raw_a in src:
+			var a := String(raw_a).strip_edges()
+			if a == "--free-wardrobe" or a == "--dev-mode":
+				return true
+	var env_v := OS.get_environment("MAIVALLEY_FREE_WARDROBE").strip_edges().to_lower()
+	if env_v in ["1", "true"]:
+		return true
+	return enabled
+
+
+func _persist_free_wardrobe_setting(enabled: bool) -> void:
+	var payload: Dictionary = {}
+	if FileAccess.file_exists("user://audio_settings.json"):
+		var raw_s := FileAccess.get_file_as_string("user://audio_settings.json")
+		if not raw_s.is_empty():
+			var parsed: Variant = JSON.parse_string(raw_s)
+			if parsed is Dictionary:
+				payload = (parsed as Dictionary).duplicate(true)
+	payload["dev_free_wardrobe"] = enabled
+	var fa := FileAccess.open("user://audio_settings.json", FileAccess.WRITE)
+	if fa != null:
+		fa.store_string(JSON.stringify(payload, "\t"))
+		fa.close()
+
+
+func is_free_wardrobe_enabled() -> bool:
+	return _dev_free_wardrobe
+
+
+func set_free_wardrobe_enabled(enabled: bool, persist: bool = true) -> void:
+	_dev_free_wardrobe = enabled
+	if persist:
+		_persist_free_wardrobe_setting(enabled)
+	if ui_root != null:
+		ui_root.set_free_wardrobe_enabled(enabled)
 
 
 func _on_settings_quality_changed(mode_id: String) -> void:

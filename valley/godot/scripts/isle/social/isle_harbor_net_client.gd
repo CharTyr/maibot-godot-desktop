@@ -355,7 +355,7 @@ func _exit_tree() -> void:
 	_close_socket_immediately(false)
 
 
-func _put_blob_bytes_async(base: String, hash_hex: String, raw_bytes: PackedByteArray, dedup_key: String) -> void:
+func _put_blob_bytes_async(base: String, hash_hex: String, raw_bytes: PackedByteArray, dedup_key: String, on_uploaded: Callable = Callable()) -> void:
 	var epoch := _session_epoch
 	var req := _spawn_http_request(MAX_JSON_API_BYTES)
 	var url := "%s/blob/%s" % [base, hash_hex]
@@ -365,11 +365,42 @@ func _put_blob_bytes_async(base: String, hash_hex: String, raw_bytes: PackedByte
 			return
 		if result == HTTPRequest.RESULT_SUCCESS and (response_code == 200 or response_code == 201 or response_code == 304):
 			_uploaded_hashes[dedup_key] = true
+			if on_uploaded.is_valid():
+				on_uploaded.call()
 	)
 	var headers := PackedStringArray(["Content-Type: application/json; charset=utf-8"])
 	var err := req.request_raw(url, headers, HTTPClient.METHOD_PUT, raw_bytes)
 	if err != OK:
 		_release_http_request(req)
+
+
+func refresh_self_appearance(paint_book_dict: Dictionary) -> void:
+	## Re-hashes & uploads Hero's VoxelPaintBook blob and broadcasts live `appearance_hash` to peers on Harbor.
+	if paint_book_dict.is_empty():
+		return
+	var pack := compute_blob_hash_and_bytes(paint_book_dict, MAX_BLOB_BYTES)
+	if not bool(pack.get("ok", false)):
+		return
+	var ahash := String(pack["hash"])
+	var raw_bytes := pack["bytes"] as PackedByteArray
+	_store_blob_lru(ahash, paint_book_dict)
+	_self_profile_ctx["appearance_hash"] = ahash
+	_self_profile_ctx["paint_book"] = paint_book_dict.duplicate(true)
+	_self_profile_ctx["paint_book_dict"] = paint_book_dict.duplicate(true)
+	var base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
+	var dedup_key := "%s|%s" % [base, ahash]
+	if is_connected_online() and not base.is_empty() and is_inside_tree() and not _uploaded_hashes.has(dedup_key):
+		var epoch := _session_epoch
+		_put_blob_bytes_async(base, ahash, raw_bytes, dedup_key, func() -> void:
+			if epoch != _session_epoch:
+				return
+			if String(_self_profile_ctx.get("appearance_hash", "")) != ahash:
+				return
+			if is_connected_online() or record_sent_for_test:
+				send_state({"appearance_hash": ahash})
+		)
+	elif is_connected_online() or record_sent_for_test:
+		send_state({"appearance_hash": ahash})
 
 
 func _start_blob_get(base: String, hash_hex: String, epoch: int) -> void:

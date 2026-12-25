@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { verifyAuthHandshake } from "../../src/crypto";
 import {
+  CAFE_DOOR_OUTDOOR_POS,
+  DEFAULT_CAFE_SPAWN,
   DEFAULT_HARBOR_SPAWN,
   checkDropTileAllowed,
   checkFurniturePlacementBounds,
@@ -112,6 +114,7 @@ function createRoomHarness(opts?: {
       is_lake?: boolean;
       appearance_hash?: string;
       profile?: Record<string, unknown>;
+      zone?: string;
       cx?: number;
       cz?: number;
     },
@@ -128,6 +131,7 @@ function createRoomHarness(opts?: {
       is_lake: optsPeer?.is_lake ?? false,
       appearance_hash: optsPeer?.appearance_hash ?? "",
       profile: optsPeer?.profile,
+      zone: optsPeer?.zone,
       cx: optsPeer?.cx,
       cz: optsPeer?.cz,
     });
@@ -184,6 +188,7 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
         extra2: "val".repeat(10),
         extra3: "val".repeat(10),
       },
+      zn: "outdoors",
       cx: 111.99,
       cz: 95.99,
       tx: 111.99,
@@ -282,6 +287,7 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
     expect(carolMsg).toEqual({
       t: "murmur",
       from_fp: alice.id.fp_id,
+      zone: "outdoors",
       cx: 50,
       cz: 50,
       ts_ms: h.getNow(),
@@ -1106,7 +1112,7 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
       [31, 36], // NW pine creek quiet corner
       [70, 34], // NE highland quiet corner
       [73, 70], // SE beach cove quiet corner
-      [51, 54], // Plaza NW open grass (east of arterial_nw_bridge)
+      [50, 54], // Plaza NW open grass (between arterial_nw_bridge & harbor_cafe_plaza)
       [63, 66], // Plaza SE open grass
       [48, 66], // Plaza SW open grass
     ];
@@ -1116,7 +1122,7 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
       expect(isHarborOceanTile(gx, gz), `land (${gx},${gz})`).toBe(false);
     }
 
-    // 3. Pier berths, arrival promenade, plaza/bridge arteries, NE stone ramp, N/W ridges & ocean bay are blocked!
+    // 3. Pier berths, arrival promenade, plaza/bridge arteries, NE stone ramp, N/W ridges, 4 Phase 5 buildings & ocean bay are blocked!
     const blockedCases: Array<[number, number, string]> = [
       [56, 76, "pier_berths"],
       [56, 70, "arrival_promenade"],
@@ -1129,6 +1135,10 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
       [67, 37, "ne_stone_ramp"],
       [40, 4, "north_ridge_margin"],
       [4, 40, "west_ridge_margin"],
+      [56, 52, "harbor_cafe_plaza"],
+      [51, 69, "harbor_port_arch"],
+      [70, 30, "harbor_hill_pavilion"],
+      [76, 56, "harbor_grand_lighthouse"],
       [90, 50, "ocean_bay"],
       [56, 86, "ocean_bay"],
       [84, 68, "ocean_bay"],
@@ -1241,5 +1251,481 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
     expect(h.roomState.sql.exec("SELECT uid FROM placed_furniture WHERE owner_fp = ?", idA.fp_id).toArray()).toEqual([]);
     expect(h.roomState.sql.exec("SELECT drop_uid FROM ground_drops WHERE owner_fp = ?", idA.fp_id).toArray()).toEqual([]);
     expect(h.lobbyState.sql.exec("SELECT fp_id FROM grace_index WHERE fp_id = ?", idA.fp_id).toArray()).toEqual([]);
+  });
+
+  it("Phase 5: enforces zone transitions (move/state) with 0 SQLite writes, attachment < 1800B, cross-zone seat clear, strict zone earshot + 7.2m cafe circles, seat isolation & indoor redlines", async () => {
+    const h = createRoomHarness({ envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1" } });
+    const [idA, idB, idC, idD] = await Promise.all([
+      generateTestIdentity(),
+      generateTestIdentity(),
+      generateTestIdentity(),
+      generateTestIdentity(),
+    ]);
+
+    // Alice, Bob, Carol start outdoors; Dave joins directly into cafe!
+    const alice = await h.connectPeer(idA, { name: "麦麦", cx: 56, cz: 55.2 });
+    const bob = await h.connectPeer(idB, { name: "阿树", cx: 50, cz: 54 });
+    const carol = await h.connectPeer(idC, { name: "小风", cx: 50, cz: 54 });
+    const dave = await h.connectPeer(idD, { name: "焙友", zone: "cafe" });
+
+    expect((alice.welcome.self_state as Record<string, unknown>).zone).toBe("outdoors");
+    expect((dave.welcome.self_state as Record<string, unknown>).zone).toBe("cafe");
+    expect((dave.welcome.self_state as Record<string, unknown>).cx).toBe(DEFAULT_CAFE_SPAWN.cx);
+    expect((dave.welcome.self_state as Record<string, unknown>).cz).toBe(DEFAULT_CAFE_SPAWN.cz);
+
+    // Invalid zone on fresh hello is rejected without consuming a nonce
+    const badZoneSock = await h.openSocket("127.0.0.1");
+    const idBad = await generateTestIdentity();
+    await h.sendFrom(
+      badZoneSock.server!,
+      await buildHelloMessage(idBad, h.roomId, { ts_ms: h.getNow(), zone: "rooftop" }),
+    );
+    expect(badZoneSock.client!.drainJson()[0]).toEqual({ t: "error", code: "invalid_zone" });
+    expect(badZoneSock.client!.closed).toBe(true);
+
+    // Alice places outdoor furniture and sits on it; Bob drops an outdoor peach so we can test indoor item_claim rejection
+    await h.sendFrom(alice.server, { t: "furn_place", item_id: "wood_bench", gx: 50, gz: 54 });
+    const furnUid = ((alice.client.drainJson().find((m) => m.t === "furn_placed")!.furn) as Record<string, unknown>)
+      .uid as string;
+    const outdoorSeat = `furn:${furnUid}:0`;
+    await h.sendFrom(alice.server, { t: "state", seat_uid: outdoorSeat });
+    expect(alice.client.drainJson().find((m) => m.t === "state_ack")).toMatchObject({
+      zone: "outdoors",
+      seat_uid: outdoorSeat,
+    });
+
+    await h.sendFrom(bob.server, { t: "item_drop", item: { id: "peach", qty: 1 }, gx: 50, gz: 54 });
+    const outdoorDropUid = ((bob.client.drainJson().find((m) => m.t === "drop_spawned")!.drop) as Record<
+      string,
+      unknown
+    >).drop_uid as string;
+
+    alice.client.drainJson();
+    bob.client.drainJson();
+    carol.client.drainJson();
+    dave.client.drainJson();
+
+    const writesBeforeZoneHotPath = h.roomState.sql.writeStatements;
+
+    // 1. Outdoor seat rejection for cafe:* prefix
+    await h.sendFrom(bob.server, { t: "state", seat_uid: "cafe:cf_stool1:0" });
+    expect(bob.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "invalid_seat_zone",
+      zone: "outdoors",
+      seat_uid: "cafe:cf_stool1:0",
+    });
+
+    // 2. Alice enters "cafe" via move (omitting cx/cz uses DEFAULT_CAFE_SPAWN, auto-clears outdoor seat!)
+    await h.sendFrom(alice.server, { t: "move", zone: "cafe" });
+    expect(alice.server.maxAttachmentBytes).toBeLessThan(MAX_ATTACHMENT_BYTES);
+    const bobSeesEnter = bob.client.drainJson().find((m) => m.t === "peer_move" && m.fp_id === idA.fp_id);
+    expect(bobSeesEnter).toMatchObject({
+      t: "peer_move",
+      fp_id: idA.fp_id,
+      zone: "cafe",
+      cx: DEFAULT_CAFE_SPAWN.cx,
+      cz: DEFAULT_CAFE_SPAWN.cz,
+      seat_uid: "",
+    });
+    expect((alice.server.deserializeAttachment() as WsAttachment).st).toBe("");
+
+    // Stale outdoor coords sent while in cafe are rejected with invalid_coords
+    await h.sendFrom(alice.server, { t: "move", cx: 56, cz: 73, tx: 56, tz: 73 });
+    expect(alice.client.drainJson()[0]).toEqual({ t: "error", code: "invalid_coords" });
+
+    // Invalid zone on move/state rejected with invalid_zone
+    await h.sendFrom(alice.server, { t: "move", zone: "basement", cx: 0, cz: 0 });
+    expect(alice.client.drainJson()[0]).toEqual({ t: "error", code: "invalid_zone" });
+    await h.sendFrom(alice.server, { t: "state", zone: "basement" });
+    expect(alice.client.drainJson()[0]).toEqual({ t: "error", code: "invalid_zone" });
+
+    // 3. Carol enters "cafe" via state directly to East Hearth (+6.8, -1.0)
+    bob.client.drainJson();
+    carol.client.drainJson();
+    await h.sendFrom(carol.server, {
+      t: "state",
+      zone: "cafe",
+      cx: 6.8,
+      cz: -1.0,
+      seat_uid: "cafe:cf_sofa_e:1",
+      held_tool: "cafe_oat_latte",
+    });
+    expect(carol.client.drainJson()[0]).toMatchObject({
+      t: "state_ack",
+      zone: "cafe",
+      cx: 6.8,
+      cz: -1.0,
+      seat_uid: "cafe:cf_sofa_e:1",
+      held_tool: "cafe_oat_latte",
+    });
+    expect(bob.client.drainJson().find((m) => m.t === "peer_state" && m.fp_id === idC.fp_id)).toMatchObject({
+      zone: "cafe",
+      cx: 6.8,
+      cz: -1.0,
+      seat_uid: "cafe:cf_sofa_e:1",
+      held_tool: "cafe_oat_latte",
+    });
+
+    // Move Alice to West Booth (-7.0, 0.5) and Dave to Center Bar (-1.5, 0.5) -> dist 5.5m <= 7.2m
+    // Carol is at East Hearth (+6.8, -1.0) -> dist from Alice = hypot(13.8, -1.5) = 13.88m > 7.2m!
+    await h.sendFrom(alice.server, { t: "move", cx: -7.0, cz: 0.5, tx: -7.0, tz: 0.5 });
+    await h.sendFrom(dave.server, { t: "move", cx: -1.5, cz: 0.5, tx: -1.5, tz: 0.5 });
+
+    // 4. Indoor cafe seat rules & collision
+    alice.client.drainJson();
+    dave.client.drainJson();
+    await h.sendFrom(alice.server, { t: "state", seat_uid: outdoorSeat });
+    expect(alice.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "invalid_seat_zone",
+      zone: "cafe",
+      seat_uid: outdoorSeat,
+    });
+
+    await h.sendFrom(dave.server, { t: "state", seat_uid: "cafe:cf_stool1:0" });
+    expect(dave.client.drainJson().find((m) => m.t === "state_ack")).toMatchObject({
+      zone: "cafe",
+      seat_uid: "cafe:cf_stool1:0",
+    });
+
+    alice.client.drainJson();
+    await h.sendFrom(alice.server, { t: "state", seat_uid: "cafe:cf_stool1:0" });
+    expect(alice.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "seat_occupied",
+      seat_uid: "cafe:cf_stool1:0",
+    });
+
+    // Indoor auto-stand-up when moving > 0.35m releases cafe seat
+    alice.client.drainJson();
+    await h.sendFrom(dave.server, { t: "move", cx: -1.0, cz: 0.5, tx: -1.0, tz: 0.5 });
+    expect(alice.client.drainJson().find((m) => m.t === "peer_move" && m.fp_id === idD.fp_id)).toMatchObject({
+      zone: "cafe",
+      seat_uid: "",
+    });
+    // Restore Dave to (-1.5, 0.5) for earshot check
+    await h.sendFrom(dave.server, { t: "move", cx: -1.5, cz: 0.5, tx: -1.5, tz: 0.5 });
+
+    // 5. Strict zone earshot isolation + indoor 7.2m circles
+    alice.client.drainJson();
+    bob.client.drainJson();
+    carol.client.drainJson();
+    dave.client.drainJson();
+
+    // Alice speaks in cafe West Booth (-7.0, 0.5)
+    await h.sendFrom(alice.server, { t: "say", text: "窗边手冲真香呀", target_fp: idD.fp_id, gen: 2 });
+    const aliceChat = alice.client.drainJson();
+    const daveChat = dave.client.drainJson();
+    const carolRaw = carol.client.drainRaw();
+    const bobMsgs = bob.client.drainJson();
+
+    expect(aliceChat[0]).toMatchObject({ t: "chat", zone: "cafe", text: "窗边手冲真香呀" });
+    expect(daveChat[0]).toMatchObject({ t: "chat", zone: "cafe", text: "窗边手冲真香呀" });
+    expect(carolRaw).toHaveLength(1);
+    expect(carolRaw[0]).not.toContain("手冲");
+    expect(JSON.parse(carolRaw[0]!)).toEqual({
+      t: "murmur",
+      from_fp: idA.fp_id,
+      zone: "cafe",
+      cx: -7,
+      cz: 0.5,
+      ts_ms: h.getNow(),
+    });
+    // Outdoor Bob receives NEITHER chat NOR murmur!
+    expect(bobMsgs).toEqual([]);
+
+    // Outdoor Bob speaks -> cafe peers (Alice, Carol, Dave) receive NEITHER chat NOR murmur!
+    await h.sendFrom(bob.server, { t: "say", text: "外面海风很大！" });
+    expect(bob.client.drainJson()[0]).toMatchObject({ t: "chat", zone: "outdoors", text: "外面海风很大！" });
+    expect(alice.client.drainJson()).toEqual([]);
+    expect(carol.client.drainJson()).toEqual([]);
+    expect(dave.client.drainJson()).toEqual([]);
+
+    // 6. Strict indoor redlines (furn_place, item_drop, item_claim, fish) -> 0 SQLite writes!
+    h.advanceMs(1000);
+    await h.sendFrom(alice.server, { t: "furn_place", item_id: "camp_stool", gx: 50, gz: 54 });
+    expect(alice.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "indoor_no_place",
+      action: "furn_place",
+    });
+
+    await h.sendFrom(alice.server, { t: "item_drop", item: { id: "apple", qty: 1 }, gx: 50, gz: 54 });
+    expect(alice.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "indoor_no_place",
+      action: "item_drop",
+    });
+
+    await h.sendFrom(alice.server, { t: "item_claim", drop_uid: outdoorDropUid });
+    expect(alice.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "indoor_no_claim",
+      action: "item_claim",
+    });
+
+    await h.sendFrom(alice.server, { t: "fish", phase: "cast", wx: 0, wz: 0 });
+    expect(alice.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "indoor_no_fish",
+      action: "fish",
+    });
+
+    // Outdoor fish does NOT leak to indoor cafe peers
+    await h.sendFrom(bob.server, { t: "fish", phase: "cast", wx: 50, wz: 86 });
+    expect(alice.client.drainJson()).toEqual([]);
+
+    // 7. Exit cafe -> outdoors via state (omitting seat_uid & cx/cz clears cafe seat, snaps to CAFE_DOOR_OUTDOOR_POS, preserves takeout coffee!)
+    h.advanceMs(1000);
+    await h.sendFrom(carol.server, { t: "state", held_tool: "cafe_takeout_oat" });
+    carol.client.drainJson();
+    bob.client.drainJson();
+
+    await h.sendFrom(carol.server, { t: "state", zone: "outdoors" });
+    expect(carol.client.drainJson()[0]).toMatchObject({
+      t: "state_ack",
+      zone: "outdoors",
+      cx: CAFE_DOOR_OUTDOOR_POS.cx,
+      cz: CAFE_DOOR_OUTDOOR_POS.cz,
+      seat_uid: "",
+      held_tool: "cafe_takeout_oat",
+    });
+    const bobSeesStateExit = bob.client.drainJson().find((m) => m.t === "peer_state" && m.fp_id === idC.fp_id);
+    expect(bobSeesStateExit).toMatchObject({
+      t: "peer_state",
+      fp_id: idC.fp_id,
+      zone: "outdoors",
+      cx: CAFE_DOOR_OUTDOOR_POS.cx,
+      cz: CAFE_DOOR_OUTDOOR_POS.cz,
+      seat_uid: "",
+      held_tool: "cafe_takeout_oat",
+    });
+
+    // Re-enter and exit cafe -> outdoors via move as well (auto-clears cafe seat & uses CAFE_DOOR_OUTDOOR_POS)
+    await h.sendFrom(carol.server, { t: "state", zone: "cafe", seat_uid: "cafe:cf_sofa_e:1" });
+    carol.client.drainJson();
+    bob.client.drainJson();
+    await h.sendFrom(carol.server, { t: "move", zone: "outdoors" });
+    const bobSeesExit = bob.client.drainJson().find((m) => m.t === "peer_move" && m.fp_id === idC.fp_id);
+    expect(bobSeesExit).toMatchObject({
+      t: "peer_move",
+      fp_id: idC.fp_id,
+      zone: "outdoors",
+      cx: CAFE_DOOR_OUTDOOR_POS.cx,
+      cz: CAFE_DOOR_OUTDOOR_POS.cz,
+      seat_uid: "",
+    });
+    expect((carol.server.deserializeAttachment() as WsAttachment).tl_id).toBe("cafe_takeout_oat");
+
+    // Verify ZERO SQLite writes across ALL zone moves, states, indoor seating, indoor/outdoor say, and indoor redline rejections!
+    expect(h.roomState.sql.writeStatements).toBe(writesBeforeZoneHotPath);
+
+    // 8. Owner CAN still stow their own outdoor furniture while inside "cafe"
+    await h.sendFrom(alice.server, { t: "furn_stow", uid: furnUid });
+    expect(alice.client.drainJson().find((m) => m.t === "furn_stowed")).toMatchObject({
+      uid: furnUid,
+      owner_fp: idA.fp_id,
+    });
+  });
+
+  it("Phase 5: preserves cafe zone, seat & takeout cup across 50s grace reconnect, supports pre-Phase-5 SQLite migration, and blocks all 4 new architectural no-place zones", async () => {
+    // 1. Pre-Phase-5 DB migration: create legacy grace_sessions WITHOUT `zone` column before constructing RoomDO
+    const legacyState = new FakeDurableObjectState();
+    legacyState.sql.exec(`
+      CREATE TABLE grace_sessions (
+        fp_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        home TEXT NOT NULL,
+        title TEXT NOT NULL,
+        is_lake INTEGER NOT NULL DEFAULT 0,
+        appearance_hash TEXT NOT NULL DEFAULT '',
+        profile_json TEXT NOT NULL DEFAULT '{}',
+        cx REAL NOT NULL,
+        cz REAL NOT NULL,
+        seat_uid TEXT NOT NULL DEFAULT '',
+        umbrella_id TEXT NOT NULL DEFAULT '',
+        held_tool TEXT NOT NULL DEFAULT '',
+        grace_until_ms INTEGER NOT NULL
+      );
+    `);
+    const idLegacy = await generateTestIdentity();
+    const nowInit = 1_766_600_000_000;
+    legacyState.sql.exec(
+      `INSERT INTO grace_sessions
+        (fp_id, name, home, title, is_lake, appearance_hash, profile_json, cx, cz, seat_uid, umbrella_id, held_tool, grace_until_ms)
+       VALUES (?, '旧旅人', '青草岛', '', 0, '', '{}', 42, 42, '', '', '', ?)`,
+      idLegacy.fp_id,
+      nowInit + 50_000,
+    );
+    const migratedEnv: Env = {
+      LOBBY: createFakeNamespace(() => ({
+        fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+      })),
+      ROOM: createFakeNamespace(() => {
+        throw new Error("unused");
+      }),
+      ALLOW_LOCAL_MULTI_CLIENT: "1",
+    };
+    const migratedRoom = new RoomDO(legacyState.asDurableObjectState(), migratedEnv, {
+      nowFn: () => nowInit,
+      createWebSocketPair: () => {
+        const [c, s] = createFakeWebSocketPair();
+        return [c as unknown as WebSocket, s as unknown as WebSocket];
+      },
+      createUpgradeResponse: () => new Response("upgraded", { status: 200 }),
+    });
+    const migratedCols = legacyState.sql
+      .exec("SELECT name FROM pragma_table_info('grace_sessions')")
+      .toArray() as Array<{ name: string }>;
+    expect(migratedCols.some((c) => c.name === "zone")).toBe(true);
+    const migratedRow = legacyState.sql
+      .exec("SELECT zone FROM grace_sessions WHERE fp_id = ?", idLegacy.fp_id)
+      .toArray() as Array<{ zone: string }>;
+    expect(migratedRow[0]?.zone).toBe("outdoors");
+    expect(migratedRoom).toBeDefined();
+
+    // 2. Full cafe 50s grace reconnect + seat reservation + held coffee cup + mismatched grace seat safety
+    const h = createRoomHarness({ envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1" } });
+    const [idA, idB] = await Promise.all([generateTestIdentity(), generateTestIdentity()]);
+
+    const alice = await h.connectPeer(idA, { name: "麦麦", cx: 50, cz: 54 });
+    const bob = await h.connectPeer(idB, { name: "阿树", zone: "cafe", cx: 1.0, cz: 2.0 });
+    alice.client.drainJson();
+    bob.client.drainJson();
+
+    // Enter cafe, sit on cafe:cf_stool2:0 holding cafe_takeout_oat
+    await h.sendFrom(alice.server, {
+      t: "state",
+      zone: "cafe",
+      cx: -0.8,
+      cz: -2.4,
+      seat_uid: "cafe:cf_stool2:0",
+      held_tool: "cafe_takeout_oat",
+    });
+    expect(alice.client.drainJson()[0]).toMatchObject({
+      t: "state_ack",
+      zone: "cafe",
+      cx: -0.8,
+      cz: -2.4,
+      seat_uid: "cafe:cf_stool2:0",
+      held_tool: "cafe_takeout_oat",
+    });
+    bob.client.drainJson();
+
+    // Abrupt disconnect -> enters 50s grace preserving zone="cafe", seat & coffee cup
+    alice.server.close(1006, "net_drop");
+    await h.room.webSocketClose(alice.server as unknown as WebSocket, 1006, "net_drop", false);
+    await h.roomState.flushWaitUntil();
+
+    // While Alice is in grace, cafe:cf_stool2:0 remains reserved against Bob
+    await h.sendFrom(bob.server, { t: "state", seat_uid: "cafe:cf_stool2:0" });
+    expect(bob.client.drainJson().find((m) => m.t === "error")).toEqual({
+      t: "error",
+      code: "seat_occupied",
+      seat_uid: "cafe:cf_stool2:0",
+    });
+
+    // Reconnect within 50s -> restores zone === "cafe", (-0.8, -2.4), "cafe:cf_stool2:0", "cafe_takeout_oat"
+    h.advanceMs(25_000);
+    const aliceResumed = await h.connectPeer(idA, { name: "麦麦", cx: 56, cz: 73 });
+    expect(aliceResumed.welcome.resumed).toBe(true);
+    expect(aliceResumed.welcome.self_state).toMatchObject({
+      zone: "cafe",
+      cx: -0.8,
+      cz: -2.4,
+      seat_uid: "cafe:cf_stool2:0",
+      held_tool: "cafe_takeout_oat",
+    });
+    expect(
+      bob.client.drainJson().find((m) => m.t === "peer_resumed")?.peer,
+    ).toMatchObject({
+      fp_id: idA.fp_id,
+      zone: "cafe",
+      seat_uid: "cafe:cf_stool2:0",
+      held_tool: "cafe_takeout_oat",
+    });
+
+    // Resuming a grace row with a cross-zone mismatched seat clears seat_uid to ""
+    const idBadSeat = await generateTestIdentity();
+    h.roomState.sql.exec(
+      `INSERT INTO grace_sessions
+        (fp_id, name, home, title, is_lake, appearance_hash, profile_json, zone, cx, cz, seat_uid, umbrella_id, held_tool, grace_until_ms)
+       VALUES (?, '错座旅人', '青草岛', '', 0, '', '{}', 'cafe', 0, 2, 'furn:stale_outdoor:0', '', 'cafe_takeout_tide', ?)`,
+      idBadSeat.fp_id,
+      h.getNow() + 50_000,
+    );
+    const badSeatResumed = await h.connectPeer(idBadSeat, { name: "错座旅人" });
+    expect(badSeatResumed.welcome.resumed).toBe(true);
+    expect(badSeatResumed.welcome.self_state).toMatchObject({
+      zone: "cafe",
+      cx: 0,
+      cz: 2,
+      seat_uid: "",
+      held_tool: "cafe_takeout_tide",
+    });
+
+    // Legacy WsAttachment missing `zn` defaults safely to "outdoors" on hibernation wakeup
+    const legacyAttRaw = aliceResumed.server.deserializeAttachment() as Record<string, unknown>;
+    delete legacyAttRaw.zn;
+    aliceResumed.server.serializeAttachment(legacyAttRaw);
+    h.simulateHibernationWakeup();
+    await h.sendFrom(aliceResumed.server, { t: "move", cx: 50, cz: 54, tx: 50, tz: 54 });
+    expect((aliceResumed.server.deserializeAttachment() as WsAttachment).zn).toBe("outdoors");
+
+    // 3. All 4 new Phase 5 architectural no-place zones block furn_place & item_drop via RoomDO WS handlers
+    aliceResumed.client.drainJson();
+    const buildingCases: Array<{
+      name: string;
+      gx: number;
+      gz: number;
+      standX: number;
+      standZ: number;
+      okX: number;
+      okZ: number;
+    }> = [
+      { name: "harbor_cafe_plaza", gx: 56, gz: 52, standX: 55, standZ: 56, okX: 50, okZ: 54 },
+      { name: "harbor_port_arch", gx: 51, gz: 69, standX: 50, standZ: 69, okX: 50, okZ: 69 },
+      { name: "harbor_hill_pavilion", gx: 70, gz: 30, standX: 70, standZ: 34, okX: 70, okZ: 34 },
+      { name: "harbor_grand_lighthouse", gx: 76, gz: 56, standX: 74, standZ: 56, okX: 74, okZ: 56 },
+    ];
+
+    for (const c of buildingCases) {
+      h.advanceMs(3000);
+      await h.sendFrom(aliceResumed.server, {
+        t: "move",
+        cx: c.standX,
+        cz: c.standZ,
+        tx: c.standX,
+        tz: c.standZ,
+      });
+
+      await h.sendFrom(aliceResumed.server, { t: "furn_place", item_id: "stool", gx: c.gx, gz: c.gz });
+      expect(aliceResumed.client.drainJson()[0]).toEqual({
+        t: "error",
+        code: "no_place_zone",
+        zone: c.name,
+      });
+
+      await h.sendFrom(aliceResumed.server, {
+        t: "item_drop",
+        item: { id: "apple", qty: 1 },
+        gx: c.gx,
+        gz: c.gz,
+      });
+      expect(aliceResumed.client.drainJson()[0]).toEqual({
+        t: "error",
+        code: "no_place_zone",
+        zone: c.name,
+      });
+
+      // Adjacent valid tile succeeds for furn_place (then stow immediately to stay under 2-item cap)
+      await h.sendFrom(aliceResumed.server, { t: "furn_place", item_id: "stool", gx: c.okX, gz: c.okZ });
+      const okPlaced = aliceResumed.client.drainJson().find((m) => m.t === "furn_placed");
+      expect(okPlaced, `adjacent placement near ${c.name}`).toBeDefined();
+      const uid = ((okPlaced!.furn as Record<string, unknown>).uid) as string;
+      await h.sendFrom(aliceResumed.server, { t: "furn_stow", uid });
+      aliceResumed.client.drainJson();
+    }
   });
 });

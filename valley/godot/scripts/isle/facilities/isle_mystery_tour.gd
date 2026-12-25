@@ -49,6 +49,8 @@ var _departure_checksum: String = ""
 var _departure_snapshot: Dictionary = {}
 var _main_tile_map: IsleTileMapScript = null
 var _tour_base_terrain_rev: int = -1
+var tour_cleared_ambient_flora: Dictionary = {}
+var tour_ambient_flora_revision: int = 0
 
 
 func reset_fresh(_seed: int = 0) -> void:
@@ -76,6 +78,8 @@ func _clear_runtime(clear_crate: bool = true) -> void:
 	_departure_snapshot = {}
 	_main_tile_map = null
 	_tour_base_terrain_rev = -1
+	tour_cleared_ambient_flora.clear()
+	tour_ambient_flora_revision = 0
 
 
 static func _fast_tile_map_digest(tm: IsleTileMapScript) -> String:

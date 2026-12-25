@@ -99,6 +99,8 @@ var _visitors_today_cache: Array[String] = []
 var _prop_nodes: Dictionary = {} # placement_id -> Node3D
 var hidden_edit_pid: String = "" # Placement currently hidden while rotating/moving in Outdoor Decor mode
 var _acre_flora_nodes: Dictionary = {} # Vector2i acre -> Node3D
+var _cleared_ambient_flora_ref: Dictionary = {}
+var _ambient_flora_revision: int = 0
 var _npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
 var _fish_nodes: Dictionary = {} # shadow_uid -> Node3D
 var _bug_nodes: Dictionary = {} # bug_uid -> Node3D
@@ -3666,7 +3668,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		var cs_vis := String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")) if (pk_now == "campsite" and _villagers_ref != null) else ""
 		var m_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
 		var pl_d: Dictionary = m_d.get("planted", {}) as Dictionary if (m_d.get("planted") is Dictionary) else {}
-		var m7_sig := "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%s|%s|%s|%s|%s" % [
+		var m7_sig := "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%s|%s|%s|%s|%s" % [
 			String(p.get("item_id", "")),
 			int(m_d.get("stage", 3)),
 			1 if bool(m_d.get("watered_today", false)) else 0,
@@ -3683,7 +3685,6 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 			1 if bool(m_d.get("wilted", false)) else 0,
 			1 if bool(m_d.get("lush", false)) else 0,
 			1 if bool(m_d.get("mulched", false)) else 0,
-			1 if bool(m_d.get("ornamental", false)) else 0,
 			String(pl_d.get("item_id", "")),
 			String(m_d.get("crop_type", "")),
 			String(m_d.get("species", "")),
@@ -3794,13 +3795,158 @@ func _unregister_prop_hotlists(pid: String) -> void:
 	_animated_creel_props.erase(pid)
 
 
+func set_cleared_ambient_flora(cleared_map: Dictionary, rev: int) -> void:
+	_cleared_ambient_flora_ref = cleared_map if cleared_map != null else {}
+	_ambient_flora_revision = rev
+
+
+static func _ambient_flora_harvest_info(flora_id: String, variant: String) -> Dictionary:
+	match flora_id:
+		"env_tall_grass_tuft":
+			return {"harvest_item_id": "weed_clump", "label": "铲除草丛"}
+		"env_waterside_reeds":
+			return {"harvest_item_id": "weed_clump", "label": "铲除水草"}
+		"env_wildflower_patch":
+			var wf_iid := "flower_cosmos_white"
+			if variant == "lavender_field":
+				wf_iid = "flower_hyacinth_purple"
+			elif variant == "coral_poppies":
+				wf_iid = "flower_windflower_red"
+			return {"harvest_item_id": wf_iid, "label": "铲除野花"}
+		"env_bush_hydrangea":
+			var bh_iid := "flower_hyacinth_blue"
+			if variant == "pink_hydrangea":
+				bh_iid = "flower_mum_pink"
+			elif variant == "lavender_hydrangea":
+				bh_iid = "flower_hyacinth_purple"
+			elif variant == "cream_hydrangea":
+				bh_iid = "flower_cosmos_white"
+			return {"harvest_item_id": bh_iid, "label": "铲除花丛"}
+		_:
+			return {"harvest_item_id": "weed_clump", "label": "铲除草丛"}
+
+
+static func collect_acre_ambient_flora(
+	tile_map_ref: IsleTileMapScript,
+	ax: int,
+	az: int,
+	season_id: String,
+	cleared_cells: Dictionary = {}
+) -> Dictionary:
+	## Zero-shift deterministic acre query for ambient flora props.
+	## Increments `placed` BEFORE checking `cleared_cells` or ground placements so clearing one tuft
+	## or digging a hole on it NEVER shifts the placed < 14 quota to pop a brand-new tuft elsewhere!
+	var out: Dictionary = {}
+	if tile_map_ref == null:
+		return out
+	var x0 := ax * IsleTileMapScript.ACRE_SIZE
+	var z0 := az * IsleTileMapScript.ACRE_SIZE
+	var placed := 0
+	var is_lk_flora := tile_map_ref.is_lake()
+	for cz in range(z0, mini(IsleTileMapScript.HEIGHT, z0 + IsleTileMapScript.ACRE_SIZE)):
+		if placed >= 14:
+			break
+		for cx in range(x0, mini(IsleTileMapScript.WIDTH, x0 + IsleTileMapScript.ACRE_SIZE)):
+			if placed >= 14:
+				break
+			var h := absi((cx * 92821) ^ (cz * 68917) ^ 1337)
+			var cg := tile_map_ref.get_ground(cx, cz)
+			if cg != IsleTileMapScript.Ground.GRASS and not (is_lk_flora and cg == IsleTileMapScript.Ground.ROCK_SHORE):
+				continue
+			if tile_map_ref.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
+				continue
+			if tile_map_ref.is_cell_blocked_by_placement(cx, cz) or tile_map_ref.is_gatehouse_cell(cx, cz):
+				continue
+			var near_water := false
+			var near_cliff := false
+			var cur_h := tile_map_ref.get_height(cx, cz)
+			for d4: Vector2i in _DIRS_4:
+				var nx_w: int = cx + d4.x
+				var nz_w: int = cz + d4.y
+				if not tile_map_ref.in_bounds(nx_w, nz_w):
+					continue
+				var ng := tile_map_ref.get_ground(nx_w, nz_w)
+				if cur_h <= 1 and (ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND or (is_lk_flora and ng == IsleTileMapScript.Ground.SEA)):
+					near_water = true
+				if tile_map_ref.get_height(nx_w, nz_w) > cur_h:
+					near_cliff = true
+			var flora_id := ""
+			var variant := "default"
+			var pos := Vector3.ZERO
+			var sc := Vector3.ONE
+			if near_water and (h % (3 if is_lk_flora else 5) == 0):
+				flora_id = "env_waterside_reeds"
+				pos = tile_map_ref.cell_center_world(cx, cz) + Vector3(float((h % 7) - 3) * 0.14, 0.0, float(((h / 7) % 7) - 3) * 0.14)
+				sc = Vector3.ONE * (1.14 if is_lk_flora else 1.06)
+			elif cg == IsleTileMapScript.Ground.GRASS and near_cliff and (h % 9 == 0):
+				flora_id = "env_bush_hydrangea"
+				var h_vars := ["default", "pink_hydrangea", "lavender_hydrangea", "cream_hydrangea"]
+				variant = String(h_vars[h % h_vars.size()])
+				pos = tile_map_ref.cell_center_world(cx, cz) + Vector3(float((h % 5) - 2) * 0.10, 0.0, float(((h / 5) % 5) - 2) * 0.10)
+				sc = Vector3.ONE * 0.72
+			elif cg == IsleTileMapScript.Ground.GRASS and (h % (39 if is_lk_flora else 47) == 0):
+				flora_id = "env_wildflower_patch"
+				variant = "default" if (h % 3 == 0) else ("lavender_field" if (h % 3 == 1) else "coral_poppies")
+				pos = tile_map_ref.cell_center_world(cx, cz) + Vector3(float((h % 5) - 2) * 0.16, 0.0, float(((h / 5) % 5) - 2) * 0.16)
+				sc = Vector3.ONE * 1.04
+			elif cg == IsleTileMapScript.Ground.GRASS and (h % (53 if is_lk_flora else 67) == 0):
+				flora_id = "env_tall_grass_tuft"
+				variant = "golden_wheat" if (season_id == "autumn" and (h % 3 == 0)) else "default"
+				pos = tile_map_ref.cell_center_world(cx, cz) + Vector3(float((h % 5) - 2) * 0.14, 0.0, float(((h / 5) % 5) - 2) * 0.14)
+				sc = Vector3.ONE * 0.96
+			if flora_id.is_empty():
+				continue
+			placed += 1
+			var cell_idx := cx + cz * IsleTileMapScript.WIDTH
+			if cleared_cells.has(cell_idx):
+				continue
+			if not tile_map_ref.get_any_placement_at(cx, cz).is_empty():
+				continue
+			var hinfo := _ambient_flora_harvest_info(flora_id, variant)
+			out[cell_idx] = {
+				"flora_id": flora_id,
+				"variant": variant,
+				"pos": pos,
+				"rot_deg": float(h % 360),
+				"scale": sc,
+				"harvest_item_id": String(hinfo["harvest_item_id"]),
+				"label": String(hinfo["label"]),
+				"cell": Vector2i(cx, cz),
+			}
+	return out
+
+
+static func query_ambient_flora_at_cell(
+	tile_map_ref: IsleTileMapScript,
+	cx: int,
+	cz: int,
+	season_id: String,
+	cleared_cells: Dictionary = {}
+) -> Dictionary:
+	if tile_map_ref == null or not tile_map_ref.in_bounds(cx, cz):
+		return {}
+	if tile_map_ref.is_harbor_bay():
+		return {}
+	var acre := IsleTileMapScript.cell_to_acre(cx, cz)
+	var flora_map := collect_acre_ambient_flora(tile_map_ref, acre.x, acre.y, season_id, cleared_cells)
+	var cell_idx := cx + cz * IsleTileMapScript.WIDTH
+	return flora_map.get(cell_idx, {}) as Dictionary
+
+
 func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
 	## Deterministically scatters subtle MaiValley waterside reeds & wildflowers (NEVER on paths!).
-	## Invalidates cached acres on terrain/nav/season changes and cleanly exits both loops at placed >= 14.
+	## Invalidates cached acres on terrain/nav/season/cleared-flora changes and honors zero-shift placed < 14 quota.
 	if tile_map == null or _flora_root == null or catalog == null:
 		return
 	var want_acres: Dictionary = {}
-	var flora_rev_sig := "%d|%d|%d|%s" % [tile_map.get_instance_id(), tile_map.terrain_revision, tile_map.nav_revision, _current_season_id]
+	var flora_rev_sig := "%d|%d|%d|%d|%d|%s" % [
+		tile_map.get_instance_id(),
+		tile_map.terrain_revision,
+		tile_map.nav_revision,
+		tile_map.placements.size(),
+		_ambient_flora_revision,
+		_current_season_id,
+	]
 	for az in range(maxi(0, center_acre.y - radius), mini(IsleTileMapScript.ACRES_Z, center_acre.y + radius + 1)):
 		for ax in range(maxi(0, center_acre.x - radius), mini(IsleTileMapScript.ACRES_X, center_acre.x + radius + 1)):
 			var key := Vector2i(ax, az)
@@ -3815,56 +3961,17 @@ func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
 			holder.name = "FloraAcre_%d_%d" % [ax, az]
 			holder.set_meta("flora_sig", flora_rev_sig)
 			_flora_root.add_child(holder)
-			var x0 := ax * IsleTileMapScript.ACRE_SIZE
-			var z0 := az * IsleTileMapScript.ACRE_SIZE
-			var placed := 0
-			var is_lk_flora := tile_map.is_lake()
-			for cz in range(z0, mini(IsleTileMapScript.HEIGHT, z0 + IsleTileMapScript.ACRE_SIZE)):
-				if placed >= 14:
-					break
-				for cx in range(x0, mini(IsleTileMapScript.WIDTH, x0 + IsleTileMapScript.ACRE_SIZE)):
-					if placed >= 14:
-						break
-					var h := absi((cx * 92821) ^ (cz * 68917) ^ 1337)
-					var cg := tile_map.get_ground(cx, cz)
-					if cg != IsleTileMapScript.Ground.GRASS and not (is_lk_flora and cg == IsleTileMapScript.Ground.ROCK_SHORE):
-						continue
-					if tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
-						continue
-					if tile_map.is_cell_blocked_by_placement(cx, cz) or tile_map.is_gatehouse_cell(cx, cz):
-						continue
-					var near_water := false
-					var near_cliff := false
-					var cur_h := tile_map.get_height(cx, cz)
-					for d4: Vector2i in _DIRS_4:
-						var nx_w: int = cx + d4.x
-						var nz_w: int = cz + d4.y
-						if not tile_map.in_bounds(nx_w, nz_w):
-							continue
-						var ng := tile_map.get_ground(nx_w, nz_w)
-						if cur_h <= 1 and (ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND or (is_lk_flora and ng == IsleTileMapScript.Ground.SEA)):
-							near_water = true
-						if tile_map.get_height(nx_w, nz_w) > cur_h:
-							near_cliff = true
-					if near_water and (h % (3 if is_lk_flora else 5) == 0):
-						var wp := tile_map.cell_center_world(cx, cz)
-						_add_catalog_piece(holder, "env_waterside_reeds", wp + Vector3(float((h % 7) - 3) * 0.14, 0.0, float(((h / 7) % 7) - 3) * 0.14), float(h % 360), Vector3.ONE * (1.14 if is_lk_flora else 1.06))
-						placed += 1
-					elif cg == IsleTileMapScript.Ground.GRASS and near_cliff and (h % 9 == 0):
-						var wpc := tile_map.cell_center_world(cx, cz)
-						var h_vars := ["default", "pink_hydrangea", "lavender_hydrangea", "cream_hydrangea"]
-						var hv := String(h_vars[h % h_vars.size()])
-						_add_catalog_piece(holder, "env_bush_hydrangea", wpc + Vector3(float((h % 5) - 2) * 0.10, 0.0, float(((h / 5) % 5) - 2) * 0.10), float(h % 360), Vector3.ONE * 0.72, hv)
-						placed += 1
-					elif cg == IsleTileMapScript.Ground.GRASS and (h % (39 if is_lk_flora else 47) == 0):
-						var wp2 := tile_map.cell_center_world(cx, cz)
-						var fv := "default" if (h % 3 == 0) else ("lavender_field" if (h % 3 == 1) else "coral_poppies")
-						_add_catalog_piece(holder, "env_wildflower_patch", wp2 + Vector3(float((h % 5) - 2) * 0.16, 0.0, float(((h / 5) % 5) - 2) * 0.16), float(h % 360), Vector3.ONE * 1.04, fv)
-						placed += 1
-					elif cg == IsleTileMapScript.Ground.GRASS and (h % (53 if is_lk_flora else 67) == 0):
-						var wp3 := tile_map.cell_center_world(cx, cz)
-						_add_catalog_piece(holder, "env_tall_grass_tuft", wp3 + Vector3(float((h % 5) - 2) * 0.14, 0.0, float(((h / 5) % 5) - 2) * 0.14), float(h % 360), Vector3.ONE * 0.96, "golden_wheat" if (_current_season_id == "autumn" and (h % 3 == 0)) else "default")
-						placed += 1
+			var flora_entries := collect_acre_ambient_flora(tile_map, ax, az, _current_season_id, _cleared_ambient_flora_ref)
+			for f_v in flora_entries.values():
+				var fd := f_v as Dictionary
+				_add_catalog_piece(
+					holder,
+					String(fd["flora_id"]),
+					fd["pos"] as Vector3,
+					float(fd["rot_deg"]),
+					fd["scale"] as Vector3,
+					String(fd["variant"])
+				)
 			_acre_flora_nodes[key] = holder
 	var stale: Array = []
 	for ak in _acre_flora_nodes.keys():

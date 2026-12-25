@@ -1212,6 +1212,7 @@ func check_and_apply_day_rollover(is_offline_boot: bool = false) -> Dictionary:
 			_sync_main_island_npcs()
 		if sum_d.get("renovation_delivered") is Dictionary:
 			_on_house_renovation_delivered_visual(sum_d["renovation_delivered"] as Dictionary)
+		_sync_rain_crop_watering_if_raining()
 		event_bus.day_rolled_over.emit(clock.get_current_day_key(), int(ev.get("delta_days", 0)))
 		_apply_season_visuals()
 		_sync_almanac_context()
@@ -1290,6 +1291,7 @@ func _mount_scene_objects() -> void:
 	world_props.name = "IsleWorldProps"
 	_outdoor_root.add_child(world_props)
 	world_props.setup(tile_map, cat, db)
+	_sync_world_props_ambient_flora_state()
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	_sync_main_island_npcs()
 	world_props.sync_m5_world_effects(diving, designs, ugc_registry)
@@ -3261,25 +3263,21 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 		var fl_iid := IsleRocksAndDigScript.resolve_flower_dig_item_id(gp, db)
 		var fl_nm := db.get_item_name(fl_iid) if (not fl_iid.is_empty() and db.has_item(fl_iid)) else "花朵"
 		var fl_md: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
-		var fl_orn := bool(fl_md.get("ornamental", false))
 		if has_wc_fl:
 			var w_lbl := "浇水舒叶" if bool(fl_md.get("wilted", false)) else "浇水育花"
 			actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": w_lbl, "icon": "sparkle", "stand_pos": sp_fl, "face_pos": gpos})
-		actions.append({"kind": "toggle_ornamental", "cell": cell, "label": "取消观赏" if fl_orn else "设为观赏", "icon": "star", "stand_pos": sp_fl, "face_pos": gpos})
 		if has_sh_fl:
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖·%s" % fl_nm, "icon": "flower_bell" if fl_iid == "flower_lily_of_valley" else "leaf", "stand_pos": sp_fl, "face_pos": gpos})
 	elif gk == "crop":
 		var c_md: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
 		var c_stg := int(c_md.get("stage", 0))
-		var c_orn := bool(c_md.get("ornamental", false))
 		var adj_cr := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 		var sp_cr := amap.cell_center_world(adj_cr.x, adj_cr.y) if adj_cr.x >= 0 else gpos
-		if c_stg >= 3 and not c_orn:
+		if c_stg >= 3:
 			actions.append({"kind": "harvest_crop", "cell": cell, "label": "采收农作物", "icon": "crop_wheat", "stand_pos": gpos, "face_pos": gpos})
 		if _is_tool_equipped("watering_can"):
 			var cw_lbl := "浇水舒叶" if bool(c_md.get("wilted", false)) else "浇灌提产"
 			actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": cw_lbl, "icon": "sparkle", "stand_pos": sp_cr, "face_pos": gpos})
-		actions.append({"kind": "toggle_ornamental", "cell": cell, "label": "取消观赏" if c_orn else "设为观赏", "icon": "star", "stand_pos": sp_cr, "face_pos": gpos})
 		if _is_tool_equipped("shovel"):
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖起幼苗", "icon": "shovel_build", "stand_pos": sp_cr, "face_pos": gpos})
 	elif gk == "gyroid_spot":
@@ -4095,6 +4093,14 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 	var active_nav: IsleTileNavScript = _active_outdoor_nav()
 	if amap.get_walkable_land(cell.x, cell.y):
 		var cpos := amap.cell_center_world(cell.x, cell.y)
+		if not on_harbor and not amap.is_harbor_bay() and _is_tool_equipped("shovel"):
+			var cur_s_af := clock.get_season_id() if clock != null else "summer"
+			var af_hit := IsleWorldPropsScript.query_ambient_flora_at_cell(amap, cell.x, cell.y, cur_s_af, _get_active_ambient_flora_cleared())
+			if not af_hit.is_empty():
+				var adj_af := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+				var sp_af := amap.cell_center_world(adj_af.x, adj_af.y) if adj_af.x >= 0 else cpos
+				actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": String(af_hit.get("label", "铲除草丛")), "icon": "leaf", "stand_pos": sp_af, "face_pos": cpos})
+				return actions
 		var wpos := active_nav.clamp_subtile_safe(wp, cell) if active_nav != null else cpos
 		actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": wpos, "face_pos": wp})
 		if not on_harbor and g in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.BEACH] and _is_tool_equipped("shovel"):
@@ -4581,9 +4587,6 @@ func _execute_world_action(act: Dictionary) -> void:
 		play_actor_interaction(player_actor, "interact_touch", act.get("face_pos", Vector3.ZERO) as Vector3)
 		if ui_root != null:
 			ui_root.open_home("fridge")
-		return
-	if k == "toggle_ornamental":
-		toggle_plant_ornamental_op(act.get("cell", get_player_cell()) as Vector2i)
 		return
 	if k == "planter_plant":
 		planter_plant_op(String(act.get("pid", "")))
@@ -5516,17 +5519,12 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 					var cr_a := {"kind": "airport_counter", "label": lbl_c, "icon": "home" if on_tour else "plane", "stand_pos": dock_sp, "face_pos": craft_wp}
 					entries.append(_make_nearby_entry("travel_craft", lbl_c, [cr_a], maxf(0.0, d_cr), 20, String(cr_a["icon"]), lbl_c, {"kind": "airport_counter"}))
 
-		# 3. Vaulting Pole across river / Ladder on cliff
+		# 3. Vaulting Pole across river
 		if eq_kind == "vault_pole":
 			var vr := IsleRocksAndDigScript.try_vault_river(pc, fdir, amap, pockets, db, true)
 			if bool(vr.get("ok", false)):
 				var va := {"kind": "vault_river", "target_cell": vr["target_cell"], "label": "撑杆跳河", "icon": "sparkle", "direct_context": true}
 				entries.append(_make_nearby_entry("vault_river", "撑杆跳河", [va], 0.5, 24, "sparkle", "撑杆跳河", va))
-		if eq_kind == "ladder":
-			var lr := IsleRocksAndDigScript.try_climb_cliff(pc, fdir, amap, pockets, db)
-			if bool(lr.get("ok", false)):
-				var la := {"kind": "climb_cliff", "target_cell": lr["target_cell"], "label": "架梯攀爬", "icon": "sparkle", "direct_context": true}
-				entries.append(_make_nearby_entry("climb_cliff", "架梯攀爬", [la], 0.5, 24, "sparkle", "架梯攀爬", la))
 
 		# 4. ALL Nearby Outdoor Placements (furniture, fences, construction sites, trees, rocks, stumps, villager houses)
 		var seen_pids: Dictionary = {}
@@ -5628,7 +5626,7 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 					continue
 				if gk == "crop":
 					var cm_p: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
-					var mature := int(cm_p.get("stage", 0)) >= 3 and not bool(cm_p.get("ornamental", false))
+					var mature := int(cm_p.get("stage", 0)) >= 3
 					if not mature and not (eq_kind in ["watering_can", "shovel"]):
 						continue
 				var g_acts := _build_outdoor_ground_actions(amap, gp, cc)
@@ -5680,9 +5678,24 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 		if not on_harbor and eq_kind == "net":
 			var net_a := {"kind": "swing_net", "label": "挥动捕虫网", "icon": "butterfly", "direct_context": true}
 			entries.append(_make_nearby_entry("tool_net", "捕虫网", [net_a], 0.0, 58, "butterfly", "挥动捕虫网", net_a))
-		if not on_harbor and eq_kind == "shovel":
+		if not on_harbor and not amap.is_harbor_bay() and eq_kind == "shovel":
+			var cur_s_nb := clock.get_season_id() if clock != null else "summer"
+			var af_cleared_nb := _get_active_ambient_flora_cleared()
 			var ahead := pc + fdir
-			if amap.in_bounds(ahead.x, ahead.y) and amap.get_any_placement_at(ahead.x, ahead.y).is_empty():
+			var af_found_cell := Vector2i(-1, -1)
+			var af_found_info: Dictionary = {}
+			for af_cand in [ahead, pc]:
+				if amap.in_bounds(af_cand.x, af_cand.y) and amap.get_any_placement_at(af_cand.x, af_cand.y).is_empty():
+					var af_q := IsleWorldPropsScript.query_ambient_flora_at_cell(amap, af_cand.x, af_cand.y, cur_s_nb, af_cleared_nb)
+					if not af_q.is_empty():
+						af_found_cell = af_cand
+						af_found_info = af_q
+						break
+			if af_found_cell.x >= 0:
+				var af_lbl := String(af_found_info.get("label", "铲除草丛"))
+				var af_a := {"kind": "shovel_cell", "cell": af_found_cell, "require_tool": "shovel", "label": af_lbl, "icon": "leaf", "direct_context": true}
+				entries.append(_make_nearby_entry("ambient_flora:%d_%d" % [af_found_cell.x, af_found_cell.y], af_lbl, [af_a], 0.0 if af_found_cell == pc else 0.9, 41, "leaf", af_lbl, af_a))
+			if af_found_cell != ahead and amap.in_bounds(ahead.x, ahead.y) and amap.get_any_placement_at(ahead.x, ahead.y).is_empty():
 				var g_ah := amap.get_ground(ahead.x, ahead.y)
 				if g_ah in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.BEACH]:
 					var dig_a := {"kind": "shovel_cell", "cell": ahead, "label": "铲地挖坑", "icon": "hammer", "direct_context": true}
@@ -5765,9 +5778,6 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		play_actor_interaction(player_actor, "interact_touch", _last_context_target.get("face_pos", Vector3.ZERO) as Vector3)
 		if ui_root != null:
 			ui_root.open_home("storage")
-		return
-	if k == "toggle_ornamental":
-		toggle_plant_ornamental_op(_last_context_target.get("cell", get_player_cell()) as Vector2i)
 		return
 	if k == "planter_plant":
 		planter_plant_op(String(_last_context_target.get("pid", "")))
@@ -6126,15 +6136,26 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			if ui_root != null:
 				ui_root.show_toast("公共海港景观不可挖掘或破坏")
 			return
+		var on_tour_sh := (mystery_tour != null and mystery_tour.is_active)
+		var cur_s_sh := clock.get_season_id() if clock != null else "summer"
+		var tour_clr_override: Variant = mystery_tour.tour_cleared_ambient_flora if on_tour_sh else null
 		player_actor.play_tool_action(k, amap_sh.cell_center_world(cc.x, cc.y))
 		var sh_res := session.commit_op("player", "shovel_interact", func() -> Dictionary:
-			return rocks_dig.shovel_interact(cc, amap_sh, pockets, stamina, wallet, db, nook_miles, gyroids)
+			return rocks_dig.shovel_interact(cc, amap_sh, pockets, stamina, wallet, db, nook_miles, gyroids, cur_s_sh, tour_clr_override)
 		, "", {}, true)
 		if bool(sh_res.get("ok", false)):
-			_play_world_foley("wood_tap")
+			var sh_act := String(sh_res.get("action", ""))
+			if sh_act == "cleared_ambient_flora":
+				if on_tour_sh and mystery_tour != null:
+					mystery_tour.tour_ambient_flora_revision += 1
+				_sync_world_props_ambient_flora_state()
+				_play_world_foley("tree_rustle")
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+			else:
+				_play_world_foley("wood_tap")
 			if world_props != null:
 				world_props.spawn_action_puff(amap_sh.cell_center_world(cc.x, cc.y), "dirt")
-			if String(sh_res.get("action", "")) == "dug_gyroid":
+			if sh_act == "dug_gyroid":
 				ValleyPocketUiTheme.play_sfx("success", self)
 				var g_iid := String(sh_res.get("item_id", ""))
 				var g_var := String(sh_res.get("variant", ""))
@@ -6442,6 +6463,7 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	var rad_r := _get_stream_radius()
 	terrain_chunks.set_active_window(acre, rad_r, true)
 	world_props.clear_dynamic_props()
+	_sync_world_props_ambient_flora_state()
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	_sync_main_island_npcs()
 	world_props.set_camera_view_acre(acre, rad_r, true)
@@ -7767,6 +7789,11 @@ func wear_pocket_garment(slot_idx: int) -> Dictionary:
 
 
 func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void:
+	if action == "drop_blocked_toast":
+		var b_msg := String(extra.get("toast", "")).strip_edges()
+		if not b_msg.is_empty() and ui_root != null:
+			ui_root.show_toast(b_msg)
+		return
 	var is_indoor := interior_stage != null and interior_stage.is_active
 	var is_swim := swim_state != null and swim_state.is_in_water()
 	var is_rest := _is_player_resting()
@@ -8125,6 +8152,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		elif r == "not_stung": pass
 		elif r == "cannot_plant_on_player": ui_root.show_toast("这里种不下")
 		elif r == "need_grass": ui_root.show_toast("需在草地栽种")
+		elif r == "no_space_around": ui_root.show_toast("周围没有空地可以放下")
 
 
 func _on_phone_app(app_id: String) -> void:
@@ -10556,30 +10584,53 @@ func _find_first_planter_flower_slot() -> int:
 	return -1
 
 
-func toggle_plant_ornamental_op(cell: Vector2i) -> Dictionary:
-	var amap := _active_outdoor_map()
-	if amap == null or is_on_harbor() or amap.is_harbor_bay():
-		return {"ok": false, "reason": "harbor_protected"}
-	var res := session.commit_op("player", "toggle_ornamental", func() -> Dictionary:
-		var gp := amap.get_ground_placement_at(cell.x, cell.y)
-		if gp.is_empty() or not (String(gp.get("kind", "")) in ["flower", "crop"]):
-			return {"ok": false, "reason": "no_plant"}
-		var pid := String(gp.get("id", ""))
-		var upd := gp.duplicate(true)
-		var md: Dictionary = (upd.get("meta", {}) as Dictionary).duplicate(true) if (upd.get("meta") is Dictionary) else {}
-		var next_orn := not bool(md.get("ornamental", false))
-		md["ornamental"] = next_orn
-		upd["meta"] = md
-		if not amap.update_placement(pid, upd):
-			return {"ok": false, "reason": "update_failed"}
-		return {"ok": true, "ornamental": next_orn}
-	)
-	if bool(res.get("ok", false)):
-		play_actor_interaction(player_actor, "interact_touch", amap.cell_center_world(cell.x, cell.y) + Vector3(0.0, 0.25, 0.0))
-		ValleyPocketUiTheme.play_sfx("confirm", self)
-		if world_props != null:
-			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
-	return res
+func toggle_plant_ornamental_op(_cell: Vector2i) -> Dictionary:
+	return {"ok": false, "reason": "ornamental_retired"}
+
+
+func _get_active_ambient_flora_cleared() -> Dictionary:
+	if is_on_harbor():
+		return {}
+	if mystery_tour != null and mystery_tour.is_active:
+		return mystery_tour.tour_cleared_ambient_flora
+	return rocks_dig.cleared_ambient_flora if rocks_dig != null else {}
+
+
+func _get_active_ambient_flora_revision() -> int:
+	if is_on_harbor():
+		return 0
+	if mystery_tour != null and mystery_tour.is_active:
+		return mystery_tour.tour_ambient_flora_revision
+	return rocks_dig.ambient_flora_revision if rocks_dig != null else 0
+
+
+func _sync_world_props_ambient_flora_state() -> void:
+	if world_props != null:
+		world_props.set_cleared_ambient_flora(_get_active_ambient_flora_cleared(), _get_active_ambient_flora_revision())
+
+
+func _sync_rain_crop_watering_if_raining() -> void:
+	if farming == null or tile_map == null or tile_map.write_fence or is_away_from_main_island():
+		return
+	if session != null and (session.read_only or session.commit_unknown_locked):
+		return
+	if not is_currently_raining():
+		return
+	if not IsleFarmingScript.has_unwatered_or_wilted_crop(tile_map):
+		return
+	var touched: Array[Vector2i] = []
+	if session != null and not _in_clock_guard:
+		var r_w := session.commit_op("system", "rain_water_crops", func() -> Dictionary:
+			touched = farming.sync_rain_watering(tile_map)
+			return {"ok": not touched.is_empty(), "touched_count": touched.size()}
+		, "", {}, true)
+		if not bool(r_w.get("ok", false)):
+			return
+	else:
+		touched = farming.sync_rain_watering(tile_map)
+	if not touched.is_empty() and world_props != null:
+		var pc_rw := get_player_cell()
+		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc_rw.x, pc_rw.y), 1, true)
 
 
 func _is_planter_placement(p: Dictionary) -> bool:
@@ -12230,6 +12281,7 @@ func depart_mystery_tour(force_archetype: String = "", force_biome: String = "",
 	if world_props != null:
 		world_props.tile_map = tmap
 		world_props.clear_dynamic_props()
+		_sync_world_props_ambient_flora_state()
 		world_props.sync_m6_concert_stage(false, false, null)
 		world_props.rebuild_landmarks(onboarding, null, villagers, true, 1 if home_is_lake else 0)
 		world_props.sync_npcs(onboarding, null, villagers, null, String(res.get("recruit_vid", "")), true)
@@ -12328,6 +12380,7 @@ func return_from_mystery_tour() -> Dictionary:
 		world_props._m8_sakura_tinted = false
 		world_props.set_season_id(home_season)
 		world_props.clear_dynamic_props()
+		_sync_world_props_ambient_flora_state()
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false, 1 if tile_map.is_lake() else 0)
 		_last_concert_stage_sig = ""
 		_sync_main_island_npcs()
@@ -12455,6 +12508,7 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 		world_props._m8_sakura_tinted = false
 		world_props.set_season_id(hb_season)
 		world_props.clear_dynamic_props()
+		_sync_world_props_ambient_flora_state()
 		world_props.sync_m6_concert_stage(false, false, null)
 		# Harbor spawns ONLY pilot_haiyan on the twin-berth pier (starter_uchi stays home!)
 		world_props.rebuild_landmarks(onboarding, null, null, false, -1)
@@ -12553,6 +12607,7 @@ func return_from_harbor() -> Dictionary:
 		world_props._m8_sakura_tinted = false
 		world_props.set_season_id(home_season)
 		world_props.clear_dynamic_props()
+		_sync_world_props_ambient_flora_state()
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false, 1 if tile_map.is_lake() else 0)
 		_last_concert_stage_sig = ""
 		_sync_main_island_npcs()
@@ -15060,7 +15115,7 @@ func harvest_crop_op(target_cell: Vector2i) -> Dictionary:
 		return lm
 	var amap := _active_outdoor_map()
 	var res := session.commit_op("player", "harvest_crop", func() -> Dictionary:
-		var result := farming.harvest_crop_at(target_cell, amap, pockets, nook_miles)
+		var result := farming.harvest_crop_at(target_cell, amap, pockets, nook_miles, false, is_currently_raining())
 		if result.ok and villagers.manager_only:
 			hero_life.record_harvest(self, result.produce_id, result.qty)
 		return result
@@ -16382,6 +16437,8 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 		autonomy.sync_weather_and_time_props(rain_now, eff_h, cat_a)
 	if not is_in and not _temporary_tool_visible and hero_life != null and hero_life.local(self):
 		_sync_player_handheld_prop()
+	if not is_in and not checkin_open:
+		_sync_rain_crop_watering_if_raining()
 
 
 func _is_point_occluded_by_outdoor_tall_prop(p: Vector3) -> bool:

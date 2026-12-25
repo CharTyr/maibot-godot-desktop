@@ -388,10 +388,11 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 	var roof_h: float = clampf(float(spec.get("roof_height_m", 1.88)), 0.45, 3.4)
 	var jetty_2f: bool = bool(spec.get("jetty_2f", true))
 	var portal_to: String = String(spec.get("portal_to", ""))
-	var pass_through_arch: bool = bool(spec.get("pass_through_arch", false)) and width_x >= 3.4
+	var open_pavilion: bool = bool(spec.get("open_pavilion", false))
+	var pass_through_arch: bool = (not open_pavilion) and bool(spec.get("pass_through_arch", false)) and width_x >= 3.4
 	var arch_w: float = clampf(float(spec.get("arch_width_m", 2.15)), 1.45, width_x - 1.35) if pass_through_arch else 0.0
 	var arch_h: float = clampf(float(spec.get("arch_height_m", 2.65)), 2.15, plinth_h + floor_h - 0.35) if pass_through_arch else 0.0
-	var recessed_porch: bool = bool(spec.get("recessed_porch", false)) and (not pass_through_arch) and width_x >= 3.2 and depth_z >= 2.6
+	var recessed_porch: bool = (not open_pavilion) and bool(spec.get("recessed_porch", false)) and (not pass_through_arch) and width_x >= 3.2 and depth_z >= 2.6
 	var porch_w: float = clampf(float(spec.get("porch_width_m", width_x * 0.42)), 1.45, width_x - 1.25) if recessed_porch else 0.0
 	var porch_d: float = clampf(float(spec.get("porch_depth_m", depth_z * 0.30)), 0.80, minf(1.35, depth_z * 0.46)) if recessed_porch else 0.0
 	var wing_info: Dictionary = compute_wing_layout(spec)
@@ -416,11 +417,21 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 	var st: SurfaceTool = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	# 1. 石砌勒脚地基 (若开启 pass_through_arch 拱廊穿行洞，中央地面打通不垫高勒脚，压顶盖板内缩 1.5cm 避开拱门立柱共面!)
+	# 1. 石砌勒脚地基 (open_pavilion 仅立四角石柱础保持地面全开放; pass_through_arch 中央地面打通不垫高勒脚!)
 	var sink: float = 0.24
 	var pw: float = width_x + 0.22
 	var pd: float = depth_z + 0.22
-	if pass_through_arch:
+	if open_pavilion:
+		var post_hx: float = width_x * 0.5 - 0.24
+		var post_hz: float = depth_z * 0.5 - 0.24
+		var base_h: float = maxf(plinth_h, 0.24)
+		for sx_p in [-1.0, 1.0]:
+			for sz_p in [-1.0, 1.0]:
+				var px_c: float = sx_p * post_hx
+				var pz_c: float = sz_p * post_hz
+				_add_box(st, Vector3(0.62, base_h + sink, 0.62), Vector3(px_c, (base_h - sink) * 0.5, pz_c), uv_plinth_a)
+				_add_box(st, Vector3(0.70, 0.10, 0.70), Vector3(px_c, base_h - 0.03, pz_c), uv_plinth_b)
+	elif pass_through_arch:
 		var wing_pw: float = (pw - arch_w) * 0.5
 		var wing_cx: float = arch_w * 0.5 + wing_pw * 0.5
 		for side_s in [-1.0, 1.0]:
@@ -439,96 +450,151 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 			_add_box(st, Vector3(step_sx * 0.86, sh, 0.14), Vector3(sx, sh * 0.5, pd * 0.5 + 0.03), uv_s)
 			_add_box(st, Vector3(step_sx * 0.86, sh, 0.14), Vector3(sx, sh * 0.5, -pd * 0.5 - 0.03), uv_s)
 
-	var n_stones_z: int = maxi(2, int(round(depth_z / 0.85)))
-	var step_sz: float = depth_z / float(n_stones_z)
-	for j in range(n_stones_z):
-		var sz: float = -depth_z * 0.5 + (float(j) + 0.5) * step_sz
-		var sh2: float = plinth_h * (0.72 if (j % 2 == 0) else 0.64)
-		var uv_s2: Vector2 = uv_plinth_b if (j % 2 == 0) else uv_plinth_a
-		_add_box(st, Vector3(0.14, sh2, step_sz * 0.84), Vector3(-pw * 0.5 - 0.03, sh2 * 0.5, sz), uv_s2)
-		_add_box(st, Vector3(0.14, sh2, step_sz * 0.84), Vector3(pw * 0.5 + 0.03, sh2 * 0.5, sz), uv_s2)
+	if not open_pavilion:
+		var n_stones_z: int = maxi(2, int(round(depth_z / 0.85)))
+		var step_sz: float = depth_z / float(n_stones_z)
+		for j in range(n_stones_z):
+			var sz: float = -depth_z * 0.5 + (float(j) + 0.5) * step_sz
+			var sh2: float = plinth_h * (0.72 if (j % 2 == 0) else 0.64)
+			var uv_s2: Vector2 = uv_plinth_b if (j % 2 == 0) else uv_plinth_a
+			_add_box(st, Vector3(0.14, sh2, step_sz * 0.84), Vector3(-pw * 0.5 - 0.03, sh2 * 0.5, sz), uv_s2)
+			_add_box(st, Vector3(0.14, sh2, step_sz * 0.84), Vector3(pw * 0.5 + 0.03, sh2 * 0.5, sz), uv_s2)
 
-	# 2. 逐层外墙体块与立面肌理
+	# 2. 逐层外墙体块与立面肌理 (open_pavilion 跳过实体围墙，仅立四角木柱、斜撑雀替、檐下横梁与转角矮木栏!)
 	var cur_y: float = plinth_h
 	var top_w: float = width_x
 	var top_d: float = depth_z
 
-	for f_idx in range(floors):
-		var j_ext: float = 0.28 if (f_idx > 0 and jetty_2f) else 0.0
-		var fw: float = width_x + j_ext
-		var fd: float = depth_z + j_ext
-		top_w = fw
-		top_d = fd
-
-		if f_idx > 0 and jetty_2f:
-			_add_box(st, Vector3(fw + 0.14, 0.20, fd + 0.14), Vector3(0.0, cur_y + 0.06, 0.0), uv_trim)
-			var n_corb: int = maxi(3, int(round(width_x / 1.35)) + 1)
-			for ci in range(n_corb):
-				var cx: float = -width_x * 0.46 + float(ci) * (width_x * 0.92 / float(maxi(1, n_corb - 1)))
-				_add_box(st, Vector3(0.16, 0.34, 0.28), Vector3(cx, cur_y - 0.14, depth_z * 0.5 + 0.08), uv_trim)
-
-		var f_cy: float = cur_y + floor_h * 0.5
-		if f_idx == 0 and pass_through_arch:
-			var wing_w: float = (fw - arch_w) * 0.5
-			var wing_x: float = arch_w * 0.5 + wing_w * 0.5
-			var lintel_bot: float = arch_h
-			var lintel_h: float = maxf((plinth_h + floor_h) - lintel_bot, 0.42)
-			for side_w in [-1.0, 1.0]:
-				_add_box(st, Vector3(wing_w, floor_h, fd), Vector3(side_w * wing_x, f_cy, 0.0), uv_wall)
-			_add_box(st, Vector3(arch_w + 0.12, lintel_h, fd), Vector3(0.0, lintel_bot + lintel_h * 0.5, 0.0), uv_wall)
-			# 拱洞门框石套与阶梯拱肩装饰 (前后双向贯穿通道!)
-			for fz_s in [-1.0, 1.0]:
-				var az: float = fz_s * (fd * 0.5 + 0.05)
-				for sx_p in [-1.0, 1.0]:
-					_add_box(st, Vector3(0.24, arch_h, 0.18), Vector3(sx_p * (arch_w * 0.5 + 0.08), arch_h * 0.5, az), uv_trim)
-					_add_box(st, Vector3(0.38, 0.36, 0.16), Vector3(sx_p * (arch_w * 0.5 - 0.16), arch_h - 0.16, az), uv_trim)
-				_add_box(st, Vector3(arch_w + 0.44, 0.26, 0.20), Vector3(0.0, arch_h + 0.12, az), uv_accent)
-		elif f_idx == 0 and recessed_porch:
-			# 嵌入式凹门廊: 后部主核 + 左右双前翼 + 廊下木柱、压檐梁、内退暖木门扉与青石踏阶
-			var rear_d: float = maxf(fd - porch_d, 1.2)
-			var rear_cz: float = -fd * 0.5 + rear_d * 0.5
-			var side_bw: float = (fw - porch_w) * 0.5
-			var side_bx: float = porch_w * 0.5 + side_bw * 0.5
-			var front_cz: float = fd * 0.5 - porch_d * 0.5
-			var lintel_ph: float = 0.48
-			var open_ph: float = maxf(floor_h - lintel_ph, 1.75)
-			_add_box(st, Vector3(fw, floor_h, rear_d), Vector3(0.0, f_cy, rear_cz), uv_wall)
-			for s_p in [-1.0, 1.0]:
-				_add_box(st, Vector3(side_bw, floor_h, porch_d), Vector3(s_p * side_bx, f_cy, front_cz), uv_wall)
-				_add_box(st, Vector3(0.22, open_ph, 0.22), Vector3(s_p * (porch_w * 0.5 - 0.11), cur_y + open_ph * 0.5, fd * 0.5 - 0.12), uv_trim)
-			_add_box(st, Vector3(porch_w + 0.16, lintel_ph, porch_d + 0.06), Vector3(0.0, cur_y + floor_h - lintel_ph * 0.5, front_cz), uv_wall)
-			_add_box(st, Vector3(porch_w + 0.22, 0.18, 0.24), Vector3(0.0, cur_y + open_ph + 0.06, fd * 0.5 - 0.10), uv_trim)
-			# 凹门廊内壁深色木门与迎宾石阶
-			var door_z_in: float = fd * 0.5 - porch_d + 0.06
-			_add_box(st, Vector3(minf(porch_w * 0.54, 1.12), minf(open_ph * 0.84, 2.08), 0.12), Vector3(0.0, cur_y + minf(open_ph * 0.84, 2.08) * 0.5, door_z_in), uv_accent)
-			_add_box(st, Vector3(porch_w * 0.82, 0.18, 0.42), Vector3(0.0, plinth_h * 0.5, fd * 0.5 + 0.24), uv_plinth_b)
-		else:
-			_add_box(st, Vector3(fw, floor_h, fd), Vector3(0.0, f_cy, 0.0), uv_wall)
-
-		if style == "timber":
-			_build_timber_frame_relief(st, fw, fd, cur_y, floor_h, uv_trim, uv_accent)
-		elif style == "clapboard":
-			_build_clapboard_relief(st, fw, fd, cur_y, floor_h, uv_trim, uv_accent)
-		elif style == "kasbah":
-			_build_kasbah_relief(st, fw, fd, cur_y, floor_h, uv_trim, uv_accent, uv_void, f_idx == 0 and pass_through_arch, arch_w, bool(spec.get("skip_facade_windows", false)))
-		else:
-			_build_stone_quoins_relief(st, fw, fd, cur_y, floor_h, uv_trim)
-
+	if open_pavilion:
+		var post_hx: float = width_x * 0.5 - 0.24
+		var post_hz: float = depth_z * 0.5 - 0.24
+		var p_cy: float = cur_y + floor_h * 0.5
+		var eave_beam_y: float = cur_y + floor_h - 0.16
+		var wing_rail_x: float = minf(1.45, width_x * 0.17)
+		var wing_rail_z: float = minf(1.30, depth_z * 0.17)
+		for sx_p in [-1.0, 1.0]:
+			for sz_p in [-1.0, 1.0]:
+				var px_c: float = sx_p * post_hx
+				var pz_c: float = sz_p * post_hz
+				# Sturdy corner timber pillar + brass collar + upper knee braces
+				_add_box(st, Vector3(0.28, floor_h + 0.06, 0.28), Vector3(px_c, p_cy, pz_c), uv_trim)
+				_add_box(st, Vector3(0.36, 0.14, 0.36), Vector3(px_c, cur_y + 0.08, pz_c), uv_accent)
+				_add_box(st, Vector3(0.38, 0.18, 0.38), Vector3(px_c, eave_beam_y - 0.02, pz_c), uv_accent)
+				_add_tilted_box(st, Vector3(0.14, 0.86, 0.14), Vector3(px_c - sx_p * 0.36, eave_beam_y - 0.38, pz_c), Vector3(0.0, 0.0, sx_p * 0.72), uv_accent)
+				_add_tilted_box(st, Vector3(0.14, 0.86, 0.14), Vector3(px_c, eave_beam_y - 0.38, pz_c - sz_p * 0.36), Vector3(-sz_p * 0.72, 0.0, 0.0), uv_accent)
+				# Low corner-only timber railings (leaving >62% wide walk-in openings on all 4 sides!)
+				var rx_mid: float = px_c - sx_p * (wing_rail_x * 0.5 + 0.10)
+				_add_box(st, Vector3(wing_rail_x, 0.11, 0.12), Vector3(rx_mid, cur_y + 0.76, pz_c), uv_accent)
+				_add_box(st, Vector3(wing_rail_x, 0.08, 0.10), Vector3(rx_mid, cur_y + 0.24, pz_c), uv_trim)
+				_add_box(st, Vector3(0.12, 0.64, 0.12), Vector3(px_c - sx_p * (wing_rail_x + 0.06), cur_y + 0.44, pz_c), uv_trim)
+				var rz_mid: float = pz_c - sz_p * (wing_rail_z * 0.5 + 0.10)
+				_add_box(st, Vector3(0.12, 0.11, wing_rail_z), Vector3(px_c, cur_y + 0.76, rz_mid), uv_accent)
+				_add_box(st, Vector3(0.10, 0.08, wing_rail_z), Vector3(px_c, cur_y + 0.24, rz_mid), uv_trim)
+				_add_box(st, Vector3(0.12, 0.64, 0.12), Vector3(px_c, cur_y + 0.44, pz_c - sz_p * (wing_rail_z + 0.06)), uv_trim)
+		# Overhead perimeter timber tie-beams & interior cross tie-beams supporting hip roof
+		for sz_b in [-1.0, 1.0]:
+			_add_box(st, Vector3(width_x + 0.18, 0.24, 0.24), Vector3(0.0, eave_beam_y, sz_b * post_hz), uv_trim)
+			_add_box(st, Vector3(width_x + 0.26, 0.12, 0.14), Vector3(0.0, eave_beam_y + 0.16, sz_b * (post_hz + 0.06)), uv_accent)
+		for sx_b in [-1.0, 1.0]:
+			_add_box(st, Vector3(0.24, 0.24, depth_z + 0.18), Vector3(sx_b * post_hx, eave_beam_y, 0.0), uv_trim)
+			_add_box(st, Vector3(0.14, 0.12, depth_z + 0.26), Vector3(sx_b * (post_hx + 0.06), eave_beam_y + 0.16, 0.0), uv_accent)
+		_add_box(st, Vector3(width_x - 0.56, 0.18, 0.20), Vector3(0.0, eave_beam_y + 0.04, 0.0), uv_trim)
+		_add_box(st, Vector3(0.20, 0.18, depth_z - 0.56), Vector3(0.0, eave_beam_y + 0.04, 0.0), uv_trim)
+		# Suspended brass & paper lantern under center cross-beam
+		var lant_y: float = eave_beam_y - 0.52
+		_add_box(st, Vector3(0.06, 0.42, 0.06), Vector3(0.0, eave_beam_y - 0.22, 0.0), uv_brass)
+		_add_box(st, Vector3(0.36, 0.08, 0.36), Vector3(0.0, lant_y + 0.20, 0.0), uv_trim)
+		_add_box(st, Vector3(0.28, 0.34, 0.28), Vector3(0.0, lant_y, 0.0), catalog.get_ramp_uv("window_night", 0))
+		_add_box(st, Vector3(0.34, 0.08, 0.34), Vector3(0.0, lant_y - 0.20, 0.0), uv_trim)
 		if not ghost_mode:
-			var wall_thick: float = 0.16
-			if f_idx == 0 and recessed_porch:
-				var sbw_c: float = (fw - porch_w) * 0.5
-				var sbx_c: float = porch_w * 0.5 + sbw_c * 0.5
-				_add_bldg_collider(root, "WallFL_0", Vector3(sbw_c, floor_h, wall_thick), Vector3(-sbx_c, f_cy, fd * 0.5 - wall_thick * 0.5 + 0.03), 2, bldg_id, "front", portal_to)
-				_add_bldg_collider(root, "WallFR_0", Vector3(sbw_c, floor_h, wall_thick), Vector3( sbx_c, f_cy, fd * 0.5 - wall_thick * 0.5 + 0.03), 2, bldg_id, "front", portal_to)
-				_add_bldg_collider(root, "WallB_0", Vector3(fw, floor_h, wall_thick), Vector3(0.0, f_cy, -fd * 0.5 + wall_thick * 0.5 - 0.03), 2, bldg_id, "back", "")
-			elif not (f_idx == 0 and pass_through_arch):
-				_add_bldg_collider(root, "WallF_%d" % f_idx, Vector3(fw, floor_h, wall_thick), Vector3(0.0, f_cy, fd * 0.5 - wall_thick * 0.5 + 0.03), 2, bldg_id, "front", portal_to)
-				_add_bldg_collider(root, "WallB_%d" % f_idx, Vector3(fw, floor_h, wall_thick), Vector3(0.0, f_cy, -fd * 0.5 + wall_thick * 0.5 - 0.03), 2, bldg_id, "back", "")
-			_add_bldg_collider(root, "WallL_%d" % f_idx, Vector3(wall_thick, floor_h, fd), Vector3(-fw * 0.5 + wall_thick * 0.5 - 0.03, f_cy, 0.0), 2, bldg_id, "left", "")
-			_add_bldg_collider(root, "WallR_%d" % f_idx, Vector3(wall_thick, floor_h, fd), Vector3(fw * 0.5 - wall_thick * 0.5 + 0.03, f_cy, 0.0), 2, bldg_id, "right", "")
-
+			var pav_lt: OmniLight3D = OmniLight3D.new()
+			pav_lt.name = "PavilionLanternLight"
+			pav_lt.position = Vector3(0.0, lant_y - 0.16, 0.0)
+			pav_lt.light_color = Color("#FFBF68")
+			pav_lt.light_energy = 0.64
+			pav_lt.omni_range = 6.8
+			pav_lt.omni_attenuation = 1.55
+			pav_lt.shadow_enabled = false
+			root.add_child(pav_lt)
 		cur_y += floor_h
+	else:
+		for f_idx in range(floors):
+			var j_ext: float = 0.28 if (f_idx > 0 and jetty_2f) else 0.0
+			var fw: float = width_x + j_ext
+			var fd: float = depth_z + j_ext
+			top_w = fw
+			top_d = fd
+
+			if f_idx > 0 and jetty_2f:
+				_add_box(st, Vector3(fw + 0.14, 0.20, fd + 0.14), Vector3(0.0, cur_y + 0.06, 0.0), uv_trim)
+				var n_corb: int = maxi(3, int(round(width_x / 1.35)) + 1)
+				for ci in range(n_corb):
+					var cx: float = -width_x * 0.46 + float(ci) * (width_x * 0.92 / float(maxi(1, n_corb - 1)))
+					_add_box(st, Vector3(0.16, 0.34, 0.28), Vector3(cx, cur_y - 0.14, depth_z * 0.5 + 0.08), uv_trim)
+
+			var f_cy: float = cur_y + floor_h * 0.5
+			if f_idx == 0 and pass_through_arch:
+				var wing_w: float = (fw - arch_w) * 0.5
+				var wing_x: float = arch_w * 0.5 + wing_w * 0.5
+				var lintel_bot: float = arch_h
+				var lintel_h: float = maxf((plinth_h + floor_h) - lintel_bot, 0.42)
+				for side_w in [-1.0, 1.0]:
+					_add_box(st, Vector3(wing_w, floor_h, fd), Vector3(side_w * wing_x, f_cy, 0.0), uv_wall)
+				_add_box(st, Vector3(arch_w + 0.12, lintel_h, fd), Vector3(0.0, lintel_bot + lintel_h * 0.5, 0.0), uv_wall)
+				# 拱洞门框石套与阶梯拱肩装饰 (前后双向贯穿通道!)
+				for fz_s in [-1.0, 1.0]:
+					var az: float = fz_s * (fd * 0.5 + 0.05)
+					for sx_p in [-1.0, 1.0]:
+						_add_box(st, Vector3(0.24, arch_h, 0.18), Vector3(sx_p * (arch_w * 0.5 + 0.08), arch_h * 0.5, az), uv_trim)
+						_add_box(st, Vector3(0.38, 0.36, 0.16), Vector3(sx_p * (arch_w * 0.5 - 0.16), arch_h - 0.16, az), uv_trim)
+					_add_box(st, Vector3(arch_w + 0.44, 0.26, 0.20), Vector3(0.0, arch_h + 0.12, az), uv_accent)
+			elif f_idx == 0 and recessed_porch:
+				# 嵌入式凹门廊: 后部主核 + 左右双前翼 + 廊下木柱、压檐梁、内退暖木门扉与青石踏阶
+				var rear_d: float = maxf(fd - porch_d, 1.2)
+				var rear_cz: float = -fd * 0.5 + rear_d * 0.5
+				var side_bw: float = (fw - porch_w) * 0.5
+				var side_bx: float = porch_w * 0.5 + side_bw * 0.5
+				var front_cz: float = fd * 0.5 - porch_d * 0.5
+				var lintel_ph: float = 0.48
+				var open_ph: float = maxf(floor_h - lintel_ph, 1.75)
+				_add_box(st, Vector3(fw, floor_h, rear_d), Vector3(0.0, f_cy, rear_cz), uv_wall)
+				for s_p in [-1.0, 1.0]:
+					_add_box(st, Vector3(side_bw, floor_h, porch_d), Vector3(s_p * side_bx, f_cy, front_cz), uv_wall)
+					_add_box(st, Vector3(0.22, open_ph, 0.22), Vector3(s_p * (porch_w * 0.5 - 0.11), cur_y + open_ph * 0.5, fd * 0.5 - 0.12), uv_trim)
+				_add_box(st, Vector3(porch_w + 0.16, lintel_ph, porch_d + 0.06), Vector3(0.0, cur_y + floor_h - lintel_ph * 0.5, front_cz), uv_wall)
+				_add_box(st, Vector3(porch_w + 0.22, 0.18, 0.24), Vector3(0.0, cur_y + open_ph + 0.06, fd * 0.5 - 0.10), uv_trim)
+				# 凹门廊内壁深色木门与迎宾石阶
+				var door_z_in: float = fd * 0.5 - porch_d + 0.06
+				_add_box(st, Vector3(minf(porch_w * 0.54, 1.12), minf(open_ph * 0.84, 2.08), 0.12), Vector3(0.0, cur_y + minf(open_ph * 0.84, 2.08) * 0.5, door_z_in), uv_accent)
+				_add_box(st, Vector3(porch_w * 0.82, 0.18, 0.42), Vector3(0.0, plinth_h * 0.5, fd * 0.5 + 0.24), uv_plinth_b)
+			else:
+				_add_box(st, Vector3(fw, floor_h, fd), Vector3(0.0, f_cy, 0.0), uv_wall)
+
+			var skip_arch_now: bool = (f_idx == 0 and pass_through_arch)
+			if style == "timber":
+				_build_timber_frame_relief(st, fw, fd, cur_y, floor_h, uv_trim, uv_accent, skip_arch_now, arch_w)
+			elif style == "clapboard":
+				_build_clapboard_relief(st, fw, fd, cur_y, floor_h, uv_trim, uv_accent, skip_arch_now, arch_w)
+			elif style == "kasbah":
+				_build_kasbah_relief(st, fw, fd, cur_y, floor_h, uv_trim, uv_accent, uv_void, skip_arch_now, arch_w, bool(spec.get("skip_facade_windows", false)))
+			else:
+				_build_stone_quoins_relief(st, fw, fd, cur_y, floor_h, uv_trim)
+
+			if not ghost_mode:
+				var wall_thick: float = 0.16
+				if f_idx == 0 and recessed_porch:
+					var sbw_c: float = (fw - porch_w) * 0.5
+					var sbx_c: float = porch_w * 0.5 + sbw_c * 0.5
+					_add_bldg_collider(root, "WallFL_0", Vector3(sbw_c, floor_h, wall_thick), Vector3(-sbx_c, f_cy, fd * 0.5 - wall_thick * 0.5 + 0.03), 2, bldg_id, "front", portal_to)
+					_add_bldg_collider(root, "WallFR_0", Vector3(sbw_c, floor_h, wall_thick), Vector3( sbx_c, f_cy, fd * 0.5 - wall_thick * 0.5 + 0.03), 2, bldg_id, "front", portal_to)
+					_add_bldg_collider(root, "WallB_0", Vector3(fw, floor_h, wall_thick), Vector3(0.0, f_cy, -fd * 0.5 + wall_thick * 0.5 - 0.03), 2, bldg_id, "back", "")
+				elif not (f_idx == 0 and pass_through_arch):
+					_add_bldg_collider(root, "WallF_%d" % f_idx, Vector3(fw, floor_h, wall_thick), Vector3(0.0, f_cy, fd * 0.5 - wall_thick * 0.5 + 0.03), 2, bldg_id, "front", portal_to)
+					_add_bldg_collider(root, "WallB_%d" % f_idx, Vector3(fw, floor_h, wall_thick), Vector3(0.0, f_cy, -fd * 0.5 + wall_thick * 0.5 - 0.03), 2, bldg_id, "back", "")
+				_add_bldg_collider(root, "WallL_%d" % f_idx, Vector3(wall_thick, floor_h, fd), Vector3(-fw * 0.5 + wall_thick * 0.5 - 0.03, f_cy, 0.0), 2, bldg_id, "left", "")
+				_add_bldg_collider(root, "WallR_%d" % f_idx, Vector3(wall_thick, floor_h, fd), Vector3(fw * 0.5 - wall_thick * 0.5 + 0.03, f_cy, 0.0), 2, bldg_id, "right", "")
+
+			cur_y += floor_h
 
 	# 3. 雕塑级立体屋顶 (8 种风格)
 	var roof_top_y: float = cur_y + roof_h
@@ -633,7 +699,15 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 			var door_w: float = clampf(width_x * 0.42, 1.75, 2.45)
 			var door_h: float = minf(floor_h * 0.82, 2.65)
 			_add_bldg_collider(root, "DoorPortalTrigger", Vector3(door_w, door_h, 0.86), Vector3(0.0, plinth_h + door_h * 0.5, depth_z * 0.5 + 0.12), 16, bldg_id, "doorway", portal_to)
-		if pass_through_arch:
+		if open_pavilion:
+			var post_hx_c: float = width_x * 0.5 - 0.24
+			var post_hz_c: float = depth_z * 0.5 - 0.24
+			var post_idx: int = 0
+			for sx_c in [-1.0, 1.0]:
+				for sz_c in [-1.0, 1.0]:
+					_add_bldg_collider(root, "PavilionPost_%d" % post_idx, Vector3(0.38, cur_y, 0.38), Vector3(sx_c * post_hx_c, cur_y * 0.5, sz_c * post_hz_c), solid_mask, bldg_id, "post", "")
+					post_idx += 1
+		elif pass_through_arch:
 			var wing_cw: float = (top_w - arch_w) * 0.5
 			var wing_cx2: float = arch_w * 0.5 + wing_cw * 0.5
 			var over_h: float = maxf(cur_y - arch_h, 0.5)
@@ -796,7 +870,7 @@ static func _build_dome_kasbah_roof(
 	_add_box(st, Vector3(0.09, 0.42, 0.09), Vector3(0.0, y0 + dh + 0.42, 0.0), uv_brass)
 
 
-static func _build_timber_frame_relief(st: SurfaceTool, fw: float, fd: float, y0: float, fh: float, uv_trim: Vector2, uv_accent: Vector2) -> void:
+static func _build_timber_frame_relief(st: SurfaceTool, fw: float, fd: float, y0: float, fh: float, uv_trim: Vector2, uv_accent: Vector2, skip_center_arch: bool = false, arch_w: float = 0.0) -> void:
 	var hx: float = fw * 0.5
 	var hz: float = fd * 0.5
 	var cy: float = y0 + fh * 0.5
@@ -804,29 +878,45 @@ static func _build_timber_frame_relief(st: SurfaceTool, fw: float, fd: float, y0
 		for sz in [-1.0, 1.0]:
 			_add_box(st, Vector3(0.20, fh + 0.04, 0.20), Vector3(sx * (hx - 0.03), cy, sz * (hz - 0.03)), uv_trim)
 	_add_box(st, Vector3(fw + 0.12, 0.18, fd + 0.12), Vector3(0.0, y0 + fh - 0.06, 0.0), uv_trim)
-	_add_box(st, Vector3(fw + 0.08, 0.14, fd + 0.08), Vector3(0.0, y0 + 0.08, 0.0), uv_trim)
+	if skip_center_arch:
+		var wing_w: float = maxf(0.24, (fw - arch_w) * 0.5)
+		var wing_cx: float = arch_w * 0.5 + wing_w * 0.5
+		for side_s in [-1.0, 1.0]:
+			_add_box(st, Vector3(wing_w + 0.04, 0.14, fd + 0.08), Vector3(side_s * wing_cx, y0 + 0.08, 0.0), uv_trim)
+	else:
+		_add_box(st, Vector3(fw + 0.08, 0.14, fd + 0.08), Vector3(0.0, y0 + 0.08, 0.0), uv_trim)
 
 	var n_bays: int = maxi(2, int(round(fw / 2.0)))
 	var bay_w: float = fw / float(n_bays)
 	for bi in range(1, n_bays):
 		var bx: float = -hx + float(bi) * bay_w
+		if skip_center_arch and absf(bx) < arch_w * 0.5 + 0.24:
+			continue
 		_add_box(st, Vector3(0.15, fh, 0.10), Vector3(bx, cy, hz + 0.02), uv_trim)
 		_add_box(st, Vector3(0.15, fh, 0.10), Vector3(bx, cy, -hz - 0.02), uv_trim)
 
 	if fd >= 3.0:
 		_add_box(st, Vector3(0.10, fh, 0.15), Vector3(hx + 0.02, cy, 0.0), uv_trim)
 		_add_box(st, Vector3(0.10, fh, 0.15), Vector3(-hx - 0.02, cy, 0.0), uv_trim)
-		_add_box(st, Vector3(fw + 0.09, 0.12, fd + 0.09), Vector3(0.0, y0 + fh * 0.44, 0.0), uv_trim)
+		if skip_center_arch:
+			var wing_w2: float = maxf(0.24, (fw - arch_w) * 0.5)
+			var wing_cx2: float = arch_w * 0.5 + wing_w2 * 0.5
+			for side_s2 in [-1.0, 1.0]:
+				_add_box(st, Vector3(wing_w2 + 0.04, 0.12, fd + 0.09), Vector3(side_s2 * wing_cx2, y0 + fh * 0.44, 0.0), uv_trim)
+		else:
+			_add_box(st, Vector3(fw + 0.09, 0.12, fd + 0.09), Vector3(0.0, y0 + fh * 0.44, 0.0), uv_trim)
 
 	var brace_len: float = minf(bay_w * 0.72, fh * 0.42)
 	for side_s in [-1.0, 1.0]:
 		var b_cx: float = side_s * (hx - bay_w * 0.46)
+		if skip_center_arch and absf(b_cx) < arch_w * 0.5 + 0.36:
+			continue
 		var b_cy: float = y0 + fh * 0.34
 		for fz_b in [-1.0, 1.0]:
 			_add_tilted_box(st, Vector3(0.12, brace_len, 0.08), Vector3(b_cx, b_cy, fz_b * (hz + 0.025)), Vector3(0.0, 0.0, side_s * 0.62), uv_accent)
 
 
-static func _build_clapboard_relief(st: SurfaceTool, fw: float, fd: float, y0: float, fh: float, uv_trim: Vector2, uv_accent: Vector2) -> void:
+static func _build_clapboard_relief(st: SurfaceTool, fw: float, fd: float, y0: float, fh: float, uv_trim: Vector2, uv_accent: Vector2, skip_center_arch: bool = false, arch_w: float = 0.0) -> void:
 	var hx: float = fw * 0.5
 	var hz: float = fd * 0.5
 	var cy: float = y0 + fh * 0.5
@@ -834,9 +924,15 @@ static func _build_clapboard_relief(st: SurfaceTool, fw: float, fd: float, y0: f
 		for sz in [-1.0, 1.0]:
 			_add_box(st, Vector3(0.18, fh, 0.18), Vector3(sx * (hx - 0.02), cy, sz * (hz - 0.02)), uv_trim)
 	var n_ribs: int = maxi(4, int(round(fh / 0.52)))
+	var wing_w: float = maxf(0.24, (fw - arch_w) * 0.5)
+	var wing_cx: float = arch_w * 0.5 + wing_w * 0.5
 	for ri in range(1, n_ribs):
 		var ry: float = y0 + float(ri) * (fh / float(n_ribs))
-		_add_box(st, Vector3(fw + 0.06, 0.07, fd + 0.06), Vector3(0.0, ry, 0.0), uv_accent)
+		if skip_center_arch:
+			for side_s in [-1.0, 1.0]:
+				_add_box(st, Vector3(wing_w + 0.04, 0.07, fd + 0.06), Vector3(side_s * wing_cx, ry, 0.0), uv_accent)
+		else:
+			_add_box(st, Vector3(fw + 0.06, 0.07, fd + 0.06), Vector3(0.0, ry, 0.0), uv_accent)
 	_add_box(st, Vector3(fw + 0.12, 0.16, fd + 0.12), Vector3(0.0, y0 + fh - 0.06, 0.0), uv_trim)
 
 

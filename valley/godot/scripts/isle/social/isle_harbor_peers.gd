@@ -22,6 +22,7 @@ const ValleyResidentActorScript = preload("res://scripts/valley_resident_actor.g
 const MAX_REMOTE_PEERS: int = 23
 
 signal peer_hydrated(fp_id: String)
+signal zone_counts_changed(cafe_peer_count: int)
 const MAX_HYDRATIONS_PER_FRAME: int = 2
 const MAX_HEARD_LINES_PER_PEER: int = 16
 const WALK_SPEED_MPS: float = 3.9
@@ -36,12 +37,14 @@ var db: Variant = null
 var catalog: ValleyCatalog = null
 
 var peers_root: Node3D = null
+var indoor_peers_root: Node3D = null
 var _peers: Dictionary = {} # fp_id -> Dictionary state
 var _hydration_queue: Array[String] = [] # fp_id waiting to apply downloaded VoxelPaintBook
 var _plain_template_book: RefCounted = null
 var _plain_template_recipe: Dictionary = {}
 var _cam_pitch_deg: float = -28.5
 var _cam_yaw_deg: float = 0.0
+var _last_emitted_cafe_count: int = -1
 
 # Observability counters for automated performance regression checks
 var last_frame_hydrated_count: int = 0
@@ -74,6 +77,148 @@ func ensure_peers_root(parent_node: Node3D) -> Node3D:
 	return peers_root
 
 
+static func normalize_zone(raw_zone: String) -> String:
+	return "cafe" if raw_zone.strip_edges().to_lower() == "cafe" else "outdoors"
+
+
+func get_local_zone() -> String:
+	if kernel != null and is_instance_valid(kernel):
+		if kernel.has_method("is_in_harbor_cafe") and bool(kernel.call("is_in_harbor_cafe")):
+			return "cafe"
+		var ist: Variant = kernel.get("interior_stage")
+		if ist != null and is_instance_valid(ist) and bool(ist.get("is_active")) and String(ist.get("site_id")) == "cafe_shop":
+			return "cafe"
+	return "outdoors"
+
+
+func get_zone_peer_count(zone_id: String) -> int:
+	var target_z := normalize_zone(zone_id)
+	var n := 0
+	for pd_v in _peers.values():
+		if normalize_zone(String((pd_v as Dictionary).get("zone", "outdoors"))) == target_z:
+			n += 1
+	return n
+
+
+func _notify_zone_counts_changed(force: bool = false) -> void:
+	var cnt := get_zone_peer_count("cafe")
+	if force or cnt != _last_emitted_cafe_count:
+		_last_emitted_cafe_count = cnt
+		zone_counts_changed.emit(cnt)
+
+
+func ensure_indoor_peers_root(stage_node: Node3D) -> Node3D:
+	if indoor_peers_root != null and is_instance_valid(indoor_peers_root):
+		if stage_node != null and indoor_peers_root.get_parent() != stage_node:
+			if indoor_peers_root.get_parent() != null:
+				indoor_peers_root.get_parent().remove_child(indoor_peers_root)
+			stage_node.add_child(indoor_peers_root)
+		return indoor_peers_root
+	indoor_peers_root = Node3D.new()
+	indoor_peers_root.name = "HarborIndoorPeersRoot"
+	if stage_node != null:
+		stage_node.add_child(indoor_peers_root)
+	else:
+		add_child(indoor_peers_root)
+	return indoor_peers_root
+
+
+func detach_indoor_peers_before_interior_exit() -> void:
+	## P0 SAFETY: Evacuates ALL remote peer actors out of `interior_stage` BEFORE `interior_stage.exit()`
+	## runs `_teardown_interior_nodes()`, guaranteeing ZERO peer ValleyResidentActors are ever freed!
+	var fallback_parent: Node = peers_root if (peers_root != null and is_instance_valid(peers_root)) else self
+	for pd_v in _peers.values():
+		var pd := pd_v as Dictionary
+		var act := _safe_actor(pd.get("actor", null))
+		if act != null:
+			var p := act.get_parent()
+			if p != fallback_parent:
+				if p != null:
+					p.remove_child(act)
+				fallback_parent.add_child(act)
+			if normalize_zone(String(pd.get("zone", "outdoors"))) == "cafe":
+				pd["sleeping"] = true
+				act.visible = false
+				act.set_process(false)
+				act.set_meta("harbor_sleeping", true)
+				if act.voxel_rig != null:
+					act.voxel_rig.visible = false
+				act.clear_pixel_bubble()
+	if indoor_peers_root != null and is_instance_valid(indoor_peers_root):
+		if indoor_peers_root.get_parent() != null:
+			indoor_peers_root.get_parent().remove_child(indoor_peers_root)
+		indoor_peers_root.queue_free()
+	indoor_peers_root = null
+
+
+func _parent_root_for_zone(zone_id: String) -> Node:
+	if zone_id == "cafe" and get_local_zone() == "cafe" and indoor_peers_root != null and is_instance_valid(indoor_peers_root):
+		return indoor_peers_root
+	return peers_root if (peers_root != null and is_instance_valid(peers_root)) else self
+
+
+func _zone_coords_to_world(zone_id: String, cx: float, cz: float) -> Vector3:
+	if zone_id == "cafe":
+		var wp := Vector3(clampf(cx, -11.0, 11.0), 0.0, clampf(cz, -7.5, 7.5))
+		if get_local_zone() == "cafe" and kernel != null and is_instance_valid(kernel):
+			var ist: Variant = kernel.get("interior_stage")
+			if ist != null and is_instance_valid(ist) and bool(ist.get("is_active")):
+				var walk_v: Variant = ist.get("walk")
+				if walk_v != null and walk_v.has_method("clamp_to_nearest_walkable"):
+					wp = walk_v.call("clamp_to_nearest_walkable", wp) as Vector3
+		return wp
+	return grid_to_world(_get_harbor_map(), cx, cz)
+
+
+func _sync_peer_zone_parent_and_visibility(pd: Dictionary) -> void:
+	var pz := normalize_zone(String(pd.get("zone", "outdoors")))
+	var lz := get_local_zone()
+	var same_zone := (pz == lz)
+	if pz == "cafe":
+		_clear_peer_fishing_visuals(pd)
+		pd["fish_phase"] = "idle"
+	var act := _safe_actor(pd.get("actor", null))
+	if act == null:
+		return
+	var want_parent := _parent_root_for_zone(pz)
+	if act.get_parent() != want_parent:
+		if act.get_parent() != null:
+			act.get_parent().remove_child(act)
+		want_parent.add_child(act)
+	if not same_zone:
+		pd["sleeping"] = true
+		act.visible = false
+		act.set_process(false)
+		act.set_meta("harbor_sleeping", true)
+		if act.voxel_rig != null:
+			act.voxel_rig.visible = false
+		act.clear_pixel_bubble()
+	else:
+		act.visible = true
+		var wp: Vector3 = pd["world_pos"] as Vector3
+		act.position = wp
+		act.current_anchor_pos = wp
+
+
+func refresh_for_local_zone() -> void:
+	## Synchronizes all remote peers after local Hero switches between Harbor outdoors and `"潮音咖啡馆"`.
+	var lz := get_local_zone()
+	for pd_v in _peers.values():
+		var pd := pd_v as Dictionary
+		var pz := normalize_zone(String(pd.get("zone", "outdoors")))
+		pd["world_pos"] = _zone_coords_to_world(pz, float(pd.get("cx", 0.0)), float(pd.get("cz", 0.0)))
+		_sync_peer_zone_parent_and_visibility(pd)
+		if pz == lz:
+			_apply_peer_equipment_and_seat(pd)
+	update_visibility_sleep()
+	if kernel != null and is_instance_valid(kernel):
+		var uir: Variant = kernel.get("ui_root")
+		if uir != null and is_instance_valid(uir):
+			var wbo: Variant = uir.get("world_bubble_overlay")
+			if wbo != null and wbo.has_method("notify_actors_changed"):
+				wbo.call("notify_actors_changed")
+
+
 func clear_all_peers() -> void:
 	for fp_k in _peers.keys():
 		var pd := _peers[fp_k] as Dictionary
@@ -83,6 +228,7 @@ func clear_all_peers() -> void:
 	last_frame_hydrated_count = 0
 	max_single_frame_hydrated = 0
 	hydration_order_log.clear()
+	_notify_zone_counts_changed()
 
 
 func get_peer_count() -> int:
@@ -107,6 +253,7 @@ func get_peer_state(fp_id: String) -> Dictionary:
 		"appearance_hash": String(pd["appearance_hash"]),
 		"hydrated_hash": String(pd["hydrated_hash"]),
 		"is_custom_hydrated": bool(pd["is_custom_hydrated"]),
+		"zone": normalize_zone(String(pd.get("zone", "outdoors"))),
 		"cx": float(pd["cx"]),
 		"cz": float(pd["cz"]),
 		"seat_uid": String(pd["seat_uid"]),
@@ -297,16 +444,16 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 	if is_new and _peers.size() >= MAX_REMOTE_PEERS:
 		return {}
 
-	var amap := _get_harbor_map()
-	var cx := float(p_dict.get("cx", 56.0))
-	var cz := float(p_dict.get("cz", 73.0))
+	var zone_id := normalize_zone(String(p_dict.get("zone", "outdoors")))
+	var cx := float(p_dict.get("cx", 0.0 if zone_id == "cafe" else 56.0))
+	var cz := float(p_dict.get("cz", 3.5 if zone_id == "cafe" else 73.0))
 	var tx := float(p_dict.get("tx", cx))
 	var tz := float(p_dict.get("tz", cz))
-	var wp := grid_to_world(amap, cx, cz)
+	var wp := _zone_coords_to_world(zone_id, cx, cz)
 
 	var pd: Dictionary
 	if is_new:
-		var act := _spawn_peer_actor(fp, wp)
+		var act := _spawn_peer_actor(fp, wp, zone_id)
 		pd = {
 			"fp_id": fp,
 			"name": String(p_dict.get("name", "旅人")),
@@ -315,6 +462,7 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 			"is_lake": bool(p_dict.get("is_lake", false)),
 			"appearance_hash": String(p_dict.get("appearance_hash", "")),
 			"profile": (p_dict.get("profile", {}) as Dictionary).duplicate(true) if (p_dict.get("profile") is Dictionary) else {},
+			"zone": zone_id,
 			"cx": cx,
 			"cz": cz,
 			"tx": tx,
@@ -348,6 +496,15 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 		pd["is_lake"] = bool(p_dict.get("is_lake", pd["is_lake"]))
 		pd["in_grace"] = bool(p_dict.get("in_grace", false))
 		pd["grace_until_ms"] = int(p_dict.get("grace_until_ms", 0))
+		if p_dict.has("zone"):
+			pd["zone"] = zone_id
+			pd["cx"] = cx
+			pd["cz"] = cz
+			pd["tx"] = tx
+			pd["tz"] = tz
+			pd["world_pos"] = wp
+			(pd["waypoints"] as Array).clear()
+			pd["wp_idx"] = 0
 		if p_dict.has("appearance_hash"):
 			pd["appearance_hash"] = String(p_dict.get("appearance_hash", ""))
 		if p_dict.has("seat_uid"):
@@ -357,8 +514,12 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 		if p_dict.has("held_tool"):
 			pd["held_tool"] = String(p_dict.get("held_tool", ""))
 
+	# Sync dual-scene parent & visibility BEFORE seating/equipment
+	_sync_peer_zone_parent_and_visibility(pd)
 	# Apply initial seat, umbrella, and held tool
-	_apply_peer_equipment_and_seat(pd)
+	if normalize_zone(String(pd.get("zone", "outdoors"))) == get_local_zone():
+		_apply_peer_equipment_and_seat(pd)
+	_notify_zone_counts_changed()
 
 	# Handle appearance hydration or blocklist stripping
 	var ahash := String(pd.get("appearance_hash", "")).strip_edges().to_lower()
@@ -374,7 +535,7 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 	return pd
 
 
-func _spawn_peer_actor(fp_id: String, world_pos: Vector3) -> ValleyResidentActor:
+func _spawn_peer_actor(fp_id: String, world_pos: Vector3, zone_id: String = "outdoors") -> ValleyResidentActor:
 	var act: ValleyResidentActor = ValleyResidentActorScript.new()
 	act.name = "HarborPeer_%s" % fp_id
 	act.char_id = fp_id
@@ -384,7 +545,7 @@ func _spawn_peer_actor(fp_id: String, world_pos: Vector3) -> ValleyResidentActor
 		if uir != null and is_instance_valid(uir) and uir.get("world_bubble_overlay") != null:
 			use_hud_bubbles = true
 	act.hud_bubble_delegate = use_hud_bubbles
-	var parent_r: Node = peers_root if (peers_root != null and is_instance_valid(peers_root)) else self
+	var parent_r: Node = _parent_root_for_zone(zone_id)
 	parent_r.add_child(act)
 	act._ensure_scene_nodes_built()
 	var plain_book := _clone_plain_default_book()
@@ -428,6 +589,7 @@ func remove_peer(fp_id: String) -> void:
 	var pd := _peers[key] as Dictionary
 	_dispose_peer_visuals(pd)
 	_peers.erase(key)
+	_notify_zone_counts_changed()
 
 
 func apply_peer_move(msg: Dictionary) -> void:
@@ -435,25 +597,52 @@ func apply_peer_move(msg: Dictionary) -> void:
 	if not _peers.has(fp):
 		return
 	var pd := _peers[fp] as Dictionary
-	var amap := _get_harbor_map()
-	var hnav := _get_harbor_nav()
-	var cur_wp: Vector3 = pd["world_pos"] as Vector3
-	var tx := float(msg.get("tx", msg.get("cx", pd["cx"])))
-	var tz := float(msg.get("tz", msg.get("cz", pd["cz"])))
-	pd["cx"] = float(msg.get("cx", pd["cx"]))
-	pd["cz"] = float(msg.get("cz", pd["cz"]))
+	var prev_zone := normalize_zone(String(pd.get("zone", "outdoors")))
+	var next_zone := normalize_zone(String(msg.get("zone", prev_zone))) if msg.has("zone") else prev_zone
+	var zone_changed := (next_zone != prev_zone)
+	pd["zone"] = next_zone
+
+	var cx := float(msg.get("cx", pd["cx"]))
+	var cz := float(msg.get("cz", pd["cz"]))
+	var tx := float(msg.get("tx", cx))
+	var tz := float(msg.get("tz", cz))
+	pd["cx"] = cx
+	pd["cz"] = cz
 	pd["tx"] = tx
 	pd["tz"] = tz
 	pd["in_grace"] = false
 
-	# Leaving a seat or active fishing spot automatically clears seated posture / stale fishing line
-	var dst_wp_chk := grid_to_world(amap, tx, tz)
+	if zone_changed:
+		pd["seat_uid"] = ""
+		_clear_peer_fishing_visuals(pd)
+		pd["fish_phase"] = "idle"
+		var snap_wp := _zone_coords_to_world(next_zone, cx, cz)
+		pd["world_pos"] = snap_wp
+		pd["waypoints"] = [] as Array[Vector3]
+		pd["wp_idx"] = 0
+		var act_z := _safe_actor(pd.get("actor", null))
+		if act_z != null and act_z.is_seated_or_seating():
+			act_z.clear_activity_posture()
+			act_z.stand_up_to(snap_wp, true)
+			act_z.begin_driven_control()
+		_sync_peer_zone_parent_and_visibility(pd)
+		if next_zone == get_local_zone():
+			_apply_peer_equipment_and_seat(pd)
+			update_visibility_sleep()
+		_notify_zone_counts_changed()
+
+	var amap := _get_harbor_map()
+	var hnav := _get_harbor_nav()
+	var cur_wp: Vector3 = pd["world_pos"] as Vector3
+	var dst_wp_chk := _zone_coords_to_world(next_zone, tx, tz)
 	var move_dist_m := Vector2(dst_wp_chk.x - cur_wp.x, dst_wp_chk.z - cur_wp.z).length()
 	if move_dist_m > 0.65 and String(pd.get("fish_phase", "idle")) not in ["", "idle"]:
 		_clear_peer_fishing_visuals(pd)
 		pd["fish_phase"] = "idle"
-	if not String(pd.get("seat_uid", "")).is_empty():
-		if move_dist_m > 0.65:
+	var explicit_clear_seat := msg.has("seat_uid") and String(msg.get("seat_uid", "")).strip_edges().is_empty()
+	var stand_thresh_m := 0.35 if next_zone == "cafe" else 0.65
+	if not String(pd.get("seat_uid", "")).is_empty() or explicit_clear_seat:
+		if explicit_clear_seat or move_dist_m > stand_thresh_m:
 			pd["seat_uid"] = ""
 			var act_s := _safe_actor(pd.get("actor", null))
 			if act_s != null and act_s.is_seated_or_seating():
@@ -461,12 +650,13 @@ func apply_peer_move(msg: Dictionary) -> void:
 				act_s.stand_up_to(cur_wp, true)
 				act_s.begin_driven_control()
 
-	# Build smooth walkable waypoint path via Harbor navmesh (or snap cleanly on large direct teleports >12 tiles w/ no waypoints!)
+	# Build smooth walkable waypoint path (indoor meter walk for "cafe", Harbor navmesh for "outdoors")
 	var target_wp := dst_wp_chk
 	var wire_wps_v: Variant = msg.get("waypoints", [])
 	var has_wire_wps := (wire_wps_v is Array) and not (wire_wps_v as Array).is_empty()
 	var jump_dist_m := move_dist_m
-	if not has_wire_wps and jump_dist_m > 24.0:
+	var snap_thresh := 12.0 if next_zone == "cafe" else 24.0
+	if (not has_wire_wps and jump_dist_m > snap_thresh) or (zone_changed and move_dist_m <= 0.12):
 		pd["cx"] = tx
 		pd["cz"] = tz
 		pd["world_pos"] = target_wp
@@ -476,24 +666,42 @@ func apply_peer_move(msg: Dictionary) -> void:
 		if act_snap != null:
 			act_snap.current_anchor_pos = target_wp
 			act_snap.position = target_wp
-			if not act_snap.is_seated_or_seating():
+			if not act_snap.is_seated_or_seating() and next_zone == get_local_zone():
 				act_snap.apply_driven_motion(target_wp, pd["facing_xz"] as Vector2, 0.0, 0.0)
 		return
 	var path_wps: Array[Vector3] = []
-	if hnav != null and hnav.has_method("find_path_world"):
-		var nav_r: Dictionary = hnav.call("find_path_world", cur_wp, target_wp, false, true) as Dictionary
-		if bool(nav_r.get("ok", false)):
-			var raw_wps: Array = nav_r.get("waypoints", []) as Array
-			for wv in raw_wps:
-				if wv is Vector3:
-					path_wps.append(wv as Vector3)
-	if path_wps.is_empty():
+	if next_zone == "cafe":
 		if has_wire_wps:
 			for item in (wire_wps_v as Array):
 				if item is Array and (item as Array).size() >= 2:
-					path_wps.append(grid_to_world(amap, float((item as Array)[0]), float((item as Array)[1])))
+					path_wps.append(_zone_coords_to_world("cafe", float((item as Array)[0]), float((item as Array)[1])))
+		if path_wps.is_empty() and get_local_zone() == "cafe" and kernel != null:
+			var ist: Variant = kernel.get("interior_stage")
+			if ist != null and bool(ist.get("is_active")):
+				var walk_v: Variant = ist.get("walk")
+				if walk_v != null and walk_v.has_method("find_path_world"):
+					var ir: Dictionary = walk_v.call("find_path_world", cur_wp, target_wp) as Dictionary
+					if bool(ir.get("ok", false)):
+						for wv_i in (ir.get("waypoints", []) as Array):
+							if wv_i is Vector3:
+								path_wps.append(wv_i as Vector3)
 		if path_wps.is_empty():
 			path_wps.append(target_wp)
+	else:
+		if hnav != null and hnav.has_method("find_path_world"):
+			var nav_r: Dictionary = hnav.call("find_path_world", cur_wp, target_wp, false, true) as Dictionary
+			if bool(nav_r.get("ok", false)):
+				var raw_wps: Array = nav_r.get("waypoints", []) as Array
+				for wv in raw_wps:
+					if wv is Vector3:
+						path_wps.append(wv as Vector3)
+		if path_wps.is_empty():
+			if has_wire_wps:
+				for item in (wire_wps_v as Array):
+					if item is Array and (item as Array).size() >= 2:
+						path_wps.append(grid_to_world(amap, float((item as Array)[0]), float((item as Array)[1])))
+			if path_wps.is_empty():
+				path_wps.append(target_wp)
 	pd["waypoints"] = path_wps
 	pd["wp_idx"] = 1 if path_wps.size() > 1 else 0
 
@@ -503,6 +711,24 @@ func apply_peer_state(msg: Dictionary) -> void:
 	if not _peers.has(fp):
 		return
 	var pd := _peers[fp] as Dictionary
+	var prev_zone := normalize_zone(String(pd.get("zone", "outdoors")))
+	var zone_changed := false
+	if msg.has("zone"):
+		var next_zone := normalize_zone(String(msg.get("zone", prev_zone)))
+		if next_zone != prev_zone:
+			zone_changed = true
+			pd["zone"] = next_zone
+			(pd["waypoints"] as Array).clear()
+			pd["wp_idx"] = 0
+	var cur_zone := normalize_zone(String(pd.get("zone", "outdoors")))
+	if msg.has("cx") or msg.has("cz"):
+		var ncx := float(msg.get("cx", pd["cx"]))
+		var ncz := float(msg.get("cz", pd["cz"]))
+		pd["cx"] = ncx
+		pd["cz"] = ncz
+		pd["tx"] = ncx
+		pd["tz"] = ncz
+		pd["world_pos"] = _zone_coords_to_world(cur_zone, ncx, ncz)
 	if msg.has("seat_uid"):
 		pd["seat_uid"] = String(msg.get("seat_uid", ""))
 		if not String(pd["seat_uid"]).is_empty() and String(pd.get("fish_phase", "idle")) not in ["", "idle"]:
@@ -521,21 +747,28 @@ func apply_peer_state(msg: Dictionary) -> void:
 			pd["appearance_hash"] = next_ah
 			if not _is_blocked(fp) and not next_ah.is_empty():
 				_request_or_enqueue_hydration(fp, next_ah)
-	_apply_peer_equipment_and_seat(pd)
-	var reaction := String(msg.get("reaction", "")).strip_edges()
-	if not reaction.is_empty() and not _is_blocked(fp):
-		var act := _safe_actor(pd.get("actor", null))
-		if act != null:
-			act.show_pixel_bubble(reaction, "", 2.4)
+	if zone_changed:
+		_sync_peer_zone_parent_and_visibility(pd)
+		_notify_zone_counts_changed()
+	if cur_zone == get_local_zone():
+		_apply_peer_equipment_and_seat(pd)
+		if zone_changed:
+			update_visibility_sleep()
+		var reaction := String(msg.get("reaction", "")).strip_edges()
+		if not reaction.is_empty() and not _is_blocked(fp):
+			var act := _safe_actor(pd.get("actor", null))
+			if act != null:
+				act.show_pixel_bubble(reaction, "", 2.4)
 
 
 func _apply_peer_equipment_and_seat(pd: Dictionary) -> void:
 	var act := _safe_actor(pd.get("actor", null))
 	if act == null:
 		return
+	var pz := normalize_zone(String(pd.get("zone", "outdoors")))
 	var seat_uid := String(pd.get("seat_uid", "")).strip_edges()
 	if not seat_uid.is_empty():
-		var seat_info := _resolve_harbor_seat_uid(seat_uid)
+		var seat_info := _resolve_harbor_seat_uid(seat_uid, pz)
 		if not seat_info.is_empty():
 			(pd["waypoints"] as Array).clear()
 			var anc: Vector3 = seat_info.get("anchor_pos", pd["world_pos"]) as Vector3
@@ -547,9 +780,9 @@ func _apply_peer_equipment_and_seat(pd: Dictionary) -> void:
 		act.stand_up_to(pd["world_pos"] as Vector3, true)
 		act.begin_driven_control()
 
-	# Equip umbrella or held tool
+	# Equip umbrella (outdoors only) or held tool / coffee cup
 	if catalog != null:
-		var umb := String(pd.get("umbrella_id", "")).strip_edges()
+		var umb := String(pd.get("umbrella_id", "")).strip_edges() if pz == "outdoors" else ""
 		var held := String(pd.get("held_tool", "")).strip_edges()
 		var want_prop := ""
 		if not umb.is_empty():
@@ -562,7 +795,27 @@ func _apply_peer_equipment_and_seat(pd: Dictionary) -> void:
 			act.equip_handheld_prop(catalog, want_prop)
 
 
-func _resolve_harbor_seat_uid(seat_uid: String) -> Dictionary:
+func _resolve_harbor_seat_uid(seat_uid: String, zone_id: String = "outdoors") -> Dictionary:
+	var parts := seat_uid.split(":")
+	# Indoor Harbor cafe seats: "cafe:<furn_uid>:<slot_idx>"
+	if (parts.size() >= 2 and parts[0] == "cafe") or zone_id == "cafe":
+		if get_local_zone() != "cafe" or kernel == null or not is_instance_valid(kernel):
+			return {}
+		var ist: Variant = kernel.get("interior_stage")
+		if ist == null or not is_instance_valid(ist) or not bool(ist.get("is_active")):
+			return {}
+		var f_uid := parts[1] if (parts.size() >= 2 and parts[0] == "cafe") else parts[0]
+		var f_slot := int(parts[2]) if (parts.size() >= 3 and parts[2].is_valid_int()) else (int(parts[1]) if (parts.size() >= 2 and parts[0] != "cafe" and parts[1].is_valid_int()) else 0)
+		var entry: Dictionary = ist.call("get_furniture_entry", f_uid) as Dictionary
+		if entry.is_empty():
+			return {}
+		var origin: Vector3 = entry.get("world_pos", Vector3.ZERO) as Vector3
+		var rot_deg := float(entry.get("rot", 0))
+		var iid := String(entry.get("id", ""))
+		var seat := Seating.resolve(db, catalog, iid, f_uid, origin, rot_deg, origin, f_slot, 1.14)
+		seat["socket_uid"] = "cafe:%s:%d" % [f_uid, int(seat.get("slot", f_slot))]
+		return seat
+
 	var amap := _get_harbor_map()
 	if amap == null:
 		return {}
@@ -570,7 +823,6 @@ func _resolve_harbor_seat_uid(seat_uid: String) -> Dictionary:
 	if placements.is_empty():
 		return {}
 	# Expected formats: "furn:<uid>:<slot>" or "hb:<pid>:<slot>" or "<pid>:<slot>"
-	var parts := seat_uid.split(":")
 	var pid_cand := ""
 	var slot_idx := 0
 	if parts.size() >= 3 and parts[0] == "furn":
@@ -751,7 +1003,7 @@ func apply_peer_chat(msg: Dictionary) -> bool:
 	while lines.size() > MAX_HEARD_LINES_PER_PEER:
 		lines.pop_front()
 	var act := _safe_actor(pd.get("actor", null))
-	if act != null:
+	if act != null and normalize_zone(String(pd.get("zone", "outdoors"))) == get_local_zone():
 		act.show_dialogue_bubble(text, 5.2)
 	if harbor_excursion != null and harbor_excursion.has_method("record_harbor_acquaintance"):
 		harbor_excursion.call("record_harbor_acquaintance", fp, String(pd["name"]), String(pd["home"]), bool(pd["is_lake"]), true)
@@ -759,7 +1011,7 @@ func apply_peer_chat(msg: Dictionary) -> bool:
 
 
 func apply_peer_murmur(msg: Dictionary) -> bool:
-	## Out-of-earshot (> 14 tiles) restrained "..." bubble with ZERO text leakage!
+	## Out-of-earshot (> 14 tiles / > 7.2m indoor) restrained "..." bubble with ZERO text leakage!
 	var fp := String(msg.get("from_fp", "")).strip_edges().to_lower()
 	if fp.is_empty() or _is_blocked(fp):
 		return false
@@ -767,7 +1019,7 @@ func apply_peer_murmur(msg: Dictionary) -> bool:
 		return false
 	var pd := _peers[fp] as Dictionary
 	var act := _safe_actor(pd.get("actor", null))
-	if act != null:
+	if act != null and normalize_zone(String(pd.get("zone", "outdoors"))) == get_local_zone():
 		act.show_pixel_bubble("", "…", 2.4)
 	return true
 
@@ -921,15 +1173,19 @@ func _is_world_pos_on_screen(cam: Camera3D, wp: Vector3) -> bool:
 
 func update_visibility_sleep(cam_override: Camera3D = null) -> void:
 	var cam := cam_override if cam_override != null else _get_active_camera()
+	var local_z := get_local_zone()
 	for pd_v in _peers.values():
 		var pd := pd_v as Dictionary
+		var pz := normalize_zone(String(pd.get("zone", "outdoors")))
+		var same_zone := (pz == local_z)
 		var wp: Vector3 = pd["world_pos"] as Vector3
-		var on_scr := _is_world_pos_on_screen(cam, wp)
+		var on_scr := same_zone and _is_world_pos_on_screen(cam, wp)
 		var want_sleep := not on_scr
 		var was_sleep := bool(pd.get("sleeping", false))
 		pd["sleeping"] = want_sleep
 		var act := _safe_actor(pd.get("actor", null))
 		if act != null:
+			act.visible = same_zone
 			if want_sleep:
 				if not was_sleep or act.is_processing():
 					act.set_process(false)
@@ -952,10 +1208,10 @@ func update_visibility_sleep(cam_override: Camera3D = null) -> void:
 							wbo.call("notify_actors_changed")
 		var bob := _safe_node3d(pd.get("bobber_node", null))
 		if bob != null:
-			bob.visible = not want_sleep
+			bob.visible = same_zone and (not want_sleep)
 		var fl := _safe_mesh_inst(pd.get("fish_line_mi", null))
 		if fl != null:
-			fl.visible = not want_sleep
+			fl.visible = same_zone and (not want_sleep)
 
 
 func tick_peers(delta: float, cam_override: Camera3D = null) -> void:
@@ -968,6 +1224,7 @@ func tick_peers(delta: float, cam_override: Camera3D = null) -> void:
 	# 1. Lightweight logical waypoint interpolation for all peers (even sleeping ones)
 	for pd_v in _peers.values():
 		var pd := pd_v as Dictionary
+		var pz := normalize_zone(String(pd.get("zone", "outdoors")))
 		var act := _safe_actor(pd.get("actor", null))
 		var sleeping := bool(pd.get("sleeping", false))
 		var moved_m := 0.0
@@ -990,16 +1247,22 @@ func tick_peers(delta: float, cam_override: Camera3D = null) -> void:
 					var dir_xz := to_xz / rem_d
 					cur_p.x += dir_xz.x * step_m
 					cur_p.z += dir_xz.y * step_m
-					if amap != null and amap.has_method("world_surface_y"):
+					if pz == "cafe":
+						cur_p.y = 0.0
+					elif amap != null and amap.has_method("world_surface_y"):
 						cur_p.y = float(amap.call("world_surface_y", cur_p.x, cur_p.z))
 					pd["facing_xz"] = dir_xz
 					moved_m = step_m
 				run_ratio = 1.0 if spd > WALK_SPEED_MPS + 0.5 else 0.45
 				pd["world_pos"] = cur_p
 				pd["wp_idx"] = wp_idx
-				var gc := world_to_grid(cur_p)
-				pd["cx"] = gc.x
-				pd["cz"] = gc.y
+				if pz == "cafe":
+					pd["cx"] = cur_p.x
+					pd["cz"] = cur_p.z
+				else:
+					var gc := world_to_grid(cur_p)
+					pd["cx"] = gc.x
+					pd["cz"] = gc.y
 				if wp_idx >= wps.size():
 					wps.clear()
 					pd["wp_idx"] = 0
@@ -1050,14 +1313,17 @@ static func _ray_aabb_t(ro: Vector3, rd: Vector3, box: AABB) -> float:
 
 
 func pick_peer_by_ray(ro: Vector3, rd: Vector3, fallback_world: Vector3, has_ray: bool = true) -> Dictionary:
+	var local_z := get_local_zone()
 	var best_fp := ""
 	var best_t := INF
 	var best_pos := Vector3.ZERO
 	if has_ray:
 		for fp_k in _peers.keys():
 			var pd := _peers[fp_k] as Dictionary
+			if normalize_zone(String(pd.get("zone", "outdoors"))) != local_z:
+				continue
 			var act := _safe_actor(pd.get("actor", null))
-			if act == null:
+			if act == null or not act.visible:
 				continue
 			var box: AABB = act.get_pick_aabb().grow(0.18)
 			var t := _ray_aabb_t(ro, rd, box)
@@ -1069,6 +1335,8 @@ func pick_peer_by_ray(ro: Vector3, rd: Vector3, fallback_world: Vector3, has_ray
 		var best_d := 1.45
 		for fp_k in _peers.keys():
 			var pd := _peers[fp_k] as Dictionary
+			if normalize_zone(String(pd.get("zone", "outdoors"))) != local_z:
+				continue
 			var wp: Vector3 = pd["world_pos"] as Vector3
 			var d := Vector2(wp.x - fallback_world.x, wp.z - fallback_world.z).length()
 			if d < best_d:

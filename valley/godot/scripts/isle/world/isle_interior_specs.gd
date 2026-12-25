@@ -534,19 +534,76 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			"links": [],
 		}
 
-	# M7 潮音咖啡角 3D Interior (`cafe_shop`, spacious 13.2m x 9.2m x 5.1m)
+	# M7 / Harbor Phase 5 潮音咖啡馆 3D Interior (`cafe_shop`)
 	if site_id == "cafe_shop":
+		var cw_m := maxf(13.2, float(ctx.get("width_m", 13.2)))
+		var cd_m := maxf(9.2, float(ctx.get("depth_m", 9.2)))
+		var ch_m := maxf(5.1, float(ctx.get("wall_height_m", 5.1)))
+		var ctitle := String(ctx.get("title_zh", "潮音咖啡角")).strip_edges()
+		if ctitle.is_empty():
+			ctitle = "潮音咖啡角"
+		var raw_theme := String(ctx.get("theme", "oak_warm")).strip_edges()
+		var is_spacious_harbor := cw_m >= 18.0 or raw_theme == "walnut_cafe"
+		var base_theme := raw_theme
+		if base_theme.is_empty() or not _rsb().has_theme_id(base_theme):
+			base_theme = "oak_warm"
+		if is_spacious_harbor:
+			var ortho_h := clampf(maxf(cw_m * 0.92, cd_m * 1.38) + 2.0, 13.8, 21.2)
+			return {
+				"site_id": "cafe_shop",
+				"room_id": "main",
+				"style": "house_room",
+				"title_zh": ctitle,
+				"width_m": cw_m,
+				"depth_m": cd_m,
+				"wall_height_m": ch_m,
+				"door_x": 0.0,
+				"front_exit": true,
+				"theme": base_theme,
+				"cafe_theme": raw_theme if not raw_theme.is_empty() else "walnut_cafe",
+				"wall_zones": {
+					"back_left": "blush_walnut",
+					"back_center": "blush_walnut",
+					"back_right": "blush_walnut",
+					"left": "butter_moss",
+					"right": "butter_moss",
+				},
+				"floor_zones": [
+					{"theme": "terracotta_bakery", "rect": [-4.4, -cd_m * 0.5 + 0.3, 8.8, 3.6]},
+					{"theme": "terracotta_bakery", "rect": [4.2, -cd_m * 0.5 + 0.5, 4.9, 5.2]},
+				],
+				"finishes": {
+					"paper": "wall_cream",
+					"dado": "wood_dark",
+					"trim": "wood_dark",
+					"floor": "blush_walnut",
+					"laying": "chevron",
+				},
+				"camera_ortho_h": ortho_h,
+				"camera_zoom": 1.0,
+				"camera_peek_limit": 16.0,
+				"editable": false,
+				"windows": [
+					{"wall": "back", "offset": -5.8, "y": 2.65},
+					{"wall": "back", "offset": 5.8, "y": 2.65},
+					{"wall": "left", "offset": -2.0, "y": 2.65},
+					{"wall": "left", "offset": 2.2, "y": 2.65},
+					{"wall": "right", "offset": -2.0, "y": 2.65},
+					{"wall": "right", "offset": 2.2, "y": 2.65},
+				],
+				"links": [],
+			}
 		return {
 			"site_id": "cafe_shop",
 			"room_id": "main",
 			"style": "house_room",
-			"title_zh": "潮音咖啡角",
-			"width_m": 13.2,
-			"depth_m": 9.2,
-			"wall_height_m": 5.1,
+			"title_zh": ctitle,
+			"width_m": cw_m,
+			"depth_m": cd_m,
+			"wall_height_m": ch_m,
 			"door_x": 0.0,
 			"front_exit": true,
-			"theme": "oak_warm",
+			"theme": base_theme,
 			"wall_zones": {
 				"back_left": "butter_moss",
 				"back_center": "butter_moss",

@@ -206,6 +206,14 @@ func get_equipped_item() -> Dictionary:
 	return get_slot(equipped_slot)
 
 
+static func is_equippable_item(iid: String, p_db: IsleContentDBScript) -> bool:
+	if iid == "cafe_takeout_coffee":
+		return true
+	if p_db == null:
+		return true
+	return p_db.get_item_category(iid) == "tool"
+
+
 func equip_slot(idx: int) -> bool:
 	if idx == -1:
 		equipped_slot = -1
@@ -216,7 +224,7 @@ func equip_slot(idx: int) -> bool:
 	if s.is_empty():
 		return false
 	var iid := String(s.get("id", ""))
-	if db != null and db.get_item_category(iid) != "tool":
+	if not is_equippable_item(iid, db):
 		return false
 	equipped_slot = idx
 	return true
@@ -905,7 +913,7 @@ func from_dict(d: Dictionary) -> void:
 		equipped_slot = -1
 	elif raw_eq >= 0 and (slots[raw_eq] as Dictionary).is_empty():
 		equipped_slot = -1
-	elif raw_eq >= 0 and db != null and db.get_item_category(String((slots[raw_eq] as Dictionary).get("id", ""))) != "tool":
+	elif raw_eq >= 0 and not is_equippable_item(String((slots[raw_eq] as Dictionary).get("id", "")), db):
 		equipped_slot = -1
 	else:
 		equipped_slot = raw_eq
@@ -921,7 +929,7 @@ func validate_state() -> Array[String]:
 		var eq_sd := slots[equipped_slot] as Dictionary
 		if eq_sd.is_empty():
 			errs.append("equipped_slot_empty")
-		elif db != null and db.get_item_category(String(eq_sd.get("id", ""))) != "tool":
+		elif not is_equippable_item(String(eq_sd.get("id", "")), db):
 			errs.append("equipped_slot_not_tool")
 	for i in range(slots.size()):
 		var sd := slots[i] as Dictionary

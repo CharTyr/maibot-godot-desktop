@@ -11,9 +11,12 @@ Cloudflare Workers + SQLite Durable Objects (`LobbyDO`, `RoomDO`) multiplayer ba
   - WebSocket Hibernation API + zero-wakeup `{"t":"ping"}` → `{"t":"pong"}` auto-response + `< 1800`-byte attachments + unified `alarm()` scheduler (`deleteAlarm()` when idle).
   - Pure in-memory per-IP connection cap (`CF-Connecting-IP` only, `MAX_CONNS_PER_IP = 4`, loopback bypass only when `ALLOW_LOCAL_MULTI_CLIENT=1`), 10-second unauthenticated zombie socket sweep, and token-bucket rate limiters (`hello`, `say`, `move`/`state`/`fish`, world edits).
   - Deterministic `UTC+8` (`utc_offset_sec: 28800`) and `weather_seed: 20261225` handshake.
-  - `50s` in-place grace reconnect (`GRACE_TTL_MS`) with DO `alarm()` cleanup and immediate explicit `bye` return.
-  - Server-side `14.0`-tile spatial earshot chat culling (`chat` inside radius, zero-text `murmur` outside).
-  - 1:1 Godot `IsleHarborGen` spawn (`(56, 73)`), 11 no-place zones (pier berths, promenade, plaza/bridge arteries, NE stone ramp, N/W ridges), and deterministic east/south tidal ocean bay filter.
+  - `50s` in-place grace reconnect (`GRACE_TTL_MS`) with DO `alarm()` cleanup and immediate explicit `bye` return (persists `zone`, coordinates, seat, umbrella, and held prop; safely migrates pre-Phase-5 `grace_sessions` tables lacking `zone`).
+  - **Phase 5 Zone Isolation (`zone: "outdoors" | "cafe"`)**:
+    - Compact `WsAttachment.zn` + `PeerWireState.zone` carried on `welcome`, `peer_joined`, `peer_resumed`, `peer_move`, `state_ack`, `peer_state`, `chat`, and `murmur` with **0 SQLite writes** on live transitions, indoor movement, indoor seating, and `say`.
+    - Dual bounds: outdoors `[0..111, 0..95]` (`DEFAULT_HARBOR_SPAWN = (56, 73)`, `CAFE_DOOR_OUTDOOR_POS = (56.0, 55.2)`, `14.0`-tile earshot) vs. 潮音咖啡馆 `"cafe"` `[-11.0..11.0, -7.5..7.5]` (`DEFAULT_CAFE_SPAWN = (0.0, 4.6)`, `7.2m` earshot separating West Booths / Center Bar / East Hearth).
+    - Strict cross-zone chat isolation (peers in different zones receive neither `chat` nor `murmur`), seat prefix isolation (`"cafe:*"` indoor-only, non-`"cafe:*"` outdoor-only, auto-cleared on zone change), and indoor redlines (`furn_place` / `item_drop` → `indoor_no_place`, `item_claim` → `indoor_no_claim`, `fish` → `indoor_no_fish`, while owners may still `furn_stow` outdoor furniture).
+  - 1:1 Godot `IsleHarborGen` spawn (`(56, 73)`), 15 no-place zones (11 terrain/road/pier zones + 4 Phase 5 architectural footprints: `harbor_cafe_plaza`, `harbor_port_arch`, `harbor_hill_pavilion`, `harbor_grand_lighthouse`), and deterministic east/south tidal ocean bay filter.
   - Shared placed furniture (`<= 2`/player, up to `6×6` footprints incl. `5×2` `camp_cot`, co-sitting, owner-only stow) and atomic single-statement SQLite `item_claim` (`<= 5.0`-tile interaction radius, strict whitelisted payload, `0 G` signed keepsake gift metadata, banned currency/voucher/pass/ticket/kit enforcement incl. `tailor_kit`).
 
 ## Commands

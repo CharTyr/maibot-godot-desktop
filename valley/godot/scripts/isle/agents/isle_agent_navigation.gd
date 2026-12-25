@@ -4,10 +4,28 @@ const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const Nav = preload("res://scripts/isle/world/isle_tile_nav.gd")
 
 
+static func _active_map(k: Node):
+	if k == null:
+		return null
+	if k.has_method("_active_outdoor_map"):
+		return k.call("_active_outdoor_map")
+	return k.get("tile_map")
+
+
+static func _active_nav(k: Node):
+	if k == null:
+		return null
+	if k.has_method("_active_outdoor_nav"):
+		return k.call("_active_outdoor_nav")
+	return k.get("tile_nav")
+
+
 static func terrain(k: Node, c: Vector2i) -> String:
 	if not Map.in_bounds(c.x, c.y):
 		return "outside"
-	var tm = k.tile_map
+	var tm = _active_map(k)
+	if tm == null:
+		return "outside"
 	if tm.is_boundary_ridge(c.x, c.y):
 		return "mountain"
 	if tm.is_bridge_cell(c.x, c.y):
@@ -42,6 +60,46 @@ static func shop_door(k: Node) -> Vector3:
 
 static func landmarks(k: Node) -> Dictionary:
 	var out := {}
+	if k != null and k.has_method("is_on_harbor") and bool(k.call("is_on_harbor")):
+		var amap = _active_map(k)
+		var anav = _active_nav(k)
+		if amap == null or anav == null:
+			return out
+		var h_plaza := Vector2i(56, 60)
+		var h_dock: Vector2i = amap.get_airport_tile()
+		for key in ["plaza", "dock"]:
+			var goal: Vector2i = h_plaza if key == "plaza" else h_dock
+			for i in 7:
+				var cell := goal + (Vector2i.UP if key == "dock" else Vector2i.DOWN) * i
+				if anav.is_walkable(cell.x, cell.y):
+					out[key] = [cell.x, cell.y]
+					break
+		var hb_bld_v: Variant = amap.landmarks.get("harbor_buildings", [])
+		if hb_bld_v is Array:
+			for bv in (hb_bld_v as Array):
+				if not (bv is Dictionary):
+					continue
+				var binfo := bv as Dictionary
+				var bk := String(binfo.get("id", "")).strip_edges()
+				if bk.is_empty():
+					continue
+				var cand_arr: Variant = binfo.get("door_cell", binfo.get("stand_cell", []))
+				if cand_arr is Array and (cand_arr as Array).size() >= 2:
+					var bc := Vector2i(int((cand_arr as Array)[0]), int((cand_arr as Array)[1]))
+					if anav.is_walkable(bc.x, bc.y):
+						out[bk] = [bc.x, bc.y]
+		elif hb_bld_v is Dictionary:
+			var hb_bld := hb_bld_v as Dictionary
+			for bk in ["harbor_cafe", "harbor_port_arch", "harbor_hill_pavilion", "harbor_grand_lighthouse"]:
+				if not hb_bld.has(bk):
+					continue
+				var binfo := hb_bld[bk] as Dictionary
+				var cand_arr: Variant = binfo.get("door_cell", binfo.get("stand_cell", []))
+				if cand_arr is Array and (cand_arr as Array).size() >= 2:
+					var bc := Vector2i(int((cand_arr as Array)[0]), int((cand_arr as Array)[1]))
+					if anav.is_walkable(bc.x, bc.y):
+						out[bk] = [bc.x, bc.y]
+		return out
 	var plaza: Vector2i = k.tile_map.get_plaza_origin() + Vector2i(3, 3)
 	var dock: Vector2i = k.tile_map.get_airport_tile()
 	for key in ["plaza", "dock"]:
@@ -139,6 +197,8 @@ static func _is_harbor_gate_apron(k: Node, c: Vector2i) -> bool:
 
 static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictionary:
 	var here: Vector2i = k.get_player_cell()
+	var on_harbor := k != null and k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
+	var anav = _active_nav(k)
 	var name = args.get("destination", "")
 	if not name is String or not args.get("pid", "") is String or not coords.ok:
 		return {"ok": false, "reason": "invalid_params"}
@@ -146,9 +206,15 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictio
 		return {"ok": false, "reason": "choose_one_destination"}
 	if coords.mode == "explicit":
 		var cell := Vector2i(coords.cx, coords.cz)
-		if not k.tile_nav.is_walkable(cell.x, cell.y):
+		if anav == null or not anav.is_walkable(cell.x, cell.y):
 			return {"ok": false, "reason": "invalid_target_cell", "terrain": terrain(k, cell)}
 		return {"ok": true, "cell": cell}
+	if on_harbor:
+		var eff_name := "plaza" if String(name) == "outdoors" else String(name)
+		var h_doors := landmarks(k)
+		if h_doors.has(eff_name):
+			return {"ok": true, "cell": Vector2i(h_doors[eff_name][0], h_doors[eff_name][1])}
+		return {"ok": false, "reason": "unknown_destination"}
 	if args.has("pid"):
 		for target in k.hero_life.targets(k):
 			if target.pid == args.pid:

@@ -131,6 +131,7 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
   let baseUrl = "";
   let wsBaseUrl = "";
   let persistDir = "";
+  let xdgConfigDir = "";
   let proc: ChildProcess | null = null;
   const serverLogs: string[] = [];
 
@@ -139,6 +140,7 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
     baseUrl = `http://127.0.0.1:${port}`;
     wsBaseUrl = `ws://127.0.0.1:${port}`;
     persistDir = mkdtempSync(join(tmpdir(), "harbor-worker-e2e-"));
+    xdgConfigDir = mkdtempSync(join(tmpdir(), "harbor-worker-xdg-"));
 
     const wranglerBin = join(WORKER_ROOT, "node_modules", ".bin", "wrangler");
     proc = spawn(
@@ -163,6 +165,7 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
         env: {
           ...process.env,
           PATH: `/opt/zerobrew/bin:${process.env.PATH ?? ""}`,
+          XDG_CONFIG_HOME: xdgConfigDir,
           CI: "1",
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -191,6 +194,9 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
     }
     if (persistDir) {
       rmSync(persistDir, { recursive: true, force: true });
+    }
+    if (xdgConfigDir) {
+      rmSync(xdgConfigDir, { recursive: true, force: true });
     }
   });
 
@@ -547,6 +553,220 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
       alice.close();
       bob.close();
       carol.close();
+    }
+  });
+
+  it("Phase 5 live E2E: zone transitions, strict cross-zone earshot isolation, 7.2m cafe circles, fixed cafe seats, indoor redlines, cafe grace reconnect & 4 new no-place zones", async () => {
+    const [idA, idB, idC, idD] = await Promise.all([
+      generateTestIdentity(),
+      generateTestIdentity(),
+      generateTestIdentity(),
+      generateTestIdentity(),
+    ]);
+
+    const roomPath = "/ws/code-CAFE_P5_E2E";
+    const alice = await LiveWsClient.connect(`${wsBaseUrl}${roomPath}`);
+    const bob = await LiveWsClient.connect(`${wsBaseUrl}${roomPath}`);
+    const carol = await LiveWsClient.connect(`${wsBaseUrl}${roomPath}`);
+    const dave = await LiveWsClient.connect(`${wsBaseUrl}${roomPath}`);
+
+    try {
+      // Alice, Bob, Carol join outdoors; Dave joins directly in cafe
+      alice.send(await buildHelloMessage(idA, "code-CAFE_P5_E2E", { name: "麦麦", cx: 56, cz: 55.2 }));
+      const wA = (await alice.waitFor((m) => m.t === "welcome", "alice welcome")).json;
+      expect((wA.self_state as Record<string, unknown>).zone).toBe("outdoors");
+
+      bob.send(await buildHelloMessage(idB, "code-CAFE_P5_E2E", { name: "阿树", cx: 50, cz: 54 }));
+      await bob.waitFor((m) => m.t === "welcome", "bob welcome");
+
+      carol.send(await buildHelloMessage(idC, "code-CAFE_P5_E2E", { name: "小风", cx: 50, cz: 54 }));
+      await carol.waitFor((m) => m.t === "welcome", "carol welcome");
+
+      dave.send(await buildHelloMessage(idD, "code-CAFE_P5_E2E", { name: "焙友", zone: "cafe" }));
+      const wD = (await dave.waitFor((m) => m.t === "welcome", "dave welcome")).json;
+      expect(wD.self_state).toMatchObject({ zone: "cafe", cx: 0, cz: 4.6 });
+
+      // Outdoor Bob drops an item so we can verify indoor item_claim rejection
+      bob.send({ t: "item_drop", item: { id: "apple", qty: 1 }, gx: 50, gz: 54 });
+      const dropUid = ((await bob.waitFor((m) => m.t === "drop_spawned", "bob drop")).json
+        .drop as Record<string, unknown>).drop_uid as string;
+
+      // 1. Alice enters cafe at West Booth (-7.0, 0.5) via move -> outdoor Bob receives zone: "cafe"
+      alice.send({ t: "move", zone: "cafe", cx: -7.0, cz: 0.5, tx: -7.0, tz: 0.5 });
+      const bobSeesAliceCafe = (
+        await bob.waitFor((m) => m.t === "peer_move" && m.fp_id === idA.fp_id && m.zone === "cafe", "bob sees alice cafe")
+      ).json;
+      expect(bobSeesAliceCafe).toMatchObject({ zone: "cafe", cx: -7, cz: 0.5 });
+
+      // Dave moves to Center Bar (-1.5, 0.5) (5.5m <= 7.2m from Alice)
+      dave.send({ t: "move", cx: -1.5, cz: 0.5, tx: -1.5, tz: 0.5 });
+      await alice.waitFor((m) => m.t === "peer_move" && m.fp_id === idD.fp_id, "alice sees dave bar");
+
+      // Carol enters cafe at East Hearth (+6.8, -1.0) via state (13.9m > 7.2m from Alice)
+      carol.send({ t: "state", zone: "cafe", cx: 6.8, cz: -1.0, seat_uid: "cafe:cf_sofa_e:1" });
+      expect((await carol.waitFor((m) => m.t === "state_ack", "carol cafe state_ack")).json).toMatchObject({
+        zone: "cafe",
+        cx: 6.8,
+        cz: -1,
+        seat_uid: "cafe:cf_sofa_e:1",
+      });
+      await bob.waitFor(
+        (m) => m.t === "peer_state" && m.fp_id === idC.fp_id && m.zone === "cafe",
+        "bob sees carol cafe",
+      );
+
+      // 2. Fixed cafe seat occupancy & cross-zone seat rejection
+      dave.send({ t: "state", seat_uid: "cafe:cf_stool1:0" });
+      expect((await dave.waitFor((m) => m.t === "state_ack", "dave stool1")).json.seat_uid).toBe("cafe:cf_stool1:0");
+
+      alice.send({ t: "state", seat_uid: "cafe:cf_stool1:0" });
+      expect((await alice.waitFor((m) => m.t === "error", "alice stool1 occupied")).json.code).toBe("seat_occupied");
+
+      alice.send({ t: "state", seat_uid: "furn:f_fake:0" });
+      expect((await alice.waitFor((m) => m.t === "error", "alice invalid indoor seat")).json).toMatchObject({
+        code: "invalid_seat_zone",
+        zone: "cafe",
+      });
+
+      bob.send({ t: "state", seat_uid: "cafe:cf_stool1:0" });
+      expect((await bob.waitFor((m) => m.t === "error", "bob invalid outdoor seat")).json).toMatchObject({
+        code: "invalid_seat_zone",
+        zone: "outdoors",
+      });
+
+      // 3. Strict zone earshot isolation & indoor 7.2m circles
+      alice.send({ t: "say", text: "潮音咖啡馆热拿铁超好喝", target_fp: idD.fp_id, gen: 1 });
+      const aliceChat = (await alice.waitFor((m) => m.t === "chat", "alice cafe chat")).json;
+      const daveChat = (await dave.waitFor((m) => m.t === "chat", "dave cafe chat")).json;
+      const carolMurmur = await carol.waitFor((m) => m.t === "murmur", "carol cafe murmur");
+
+      expect(aliceChat).toMatchObject({ zone: "cafe", text: "潮音咖啡馆热拿铁超好喝" });
+      expect(daveChat).toMatchObject({ zone: "cafe", text: "潮音咖啡馆热拿铁超好喝" });
+      expect(carolMurmur.raw).not.toContain("拿铁");
+      expect(carolMurmur.json).toMatchObject({ t: "murmur", from_fp: idA.fp_id, zone: "cafe" });
+      expect("text" in carolMurmur.json).toBe(false);
+
+      // Verify outdoor Bob received ZERO chat/murmur from Alice's cafe say!
+      bob.send('{"t":"ping"}');
+      await bob.waitFor((m) => m.t === "pong", "bob pong after cafe say");
+      await expect(
+        bob.waitFor((m) => m.t === "chat" || m.t === "murmur", "no cafe leak to outdoors", 200),
+      ).rejects.toThrow(/Timeout/);
+
+      // Also verify Bob speaking outdoors does NOT reach cafe Alice
+      bob.send({ t: "say", text: "海港户外阳光正好" });
+      expect((await bob.waitFor((m) => m.t === "chat", "bob outdoor chat")).json).toMatchObject({
+        zone: "outdoors",
+        text: "海港户外阳光正好",
+      });
+      await expect(
+        alice.waitFor((m) => m.t === "chat" || m.t === "murmur", "no outdoor leak to cafe", 300),
+      ).rejects.toThrow(/Timeout/);
+
+      // 4. Indoor redlines: furn_place, item_drop, item_claim, fish
+      alice.send({ t: "furn_place", item_id: "camp_stool", gx: 50, gz: 54 });
+      expect((await alice.waitFor((m) => m.t === "error", "indoor furn_place")).json).toMatchObject({
+        code: "indoor_no_place",
+        action: "furn_place",
+      });
+      alice.send({ t: "item_drop", item: { id: "peach", qty: 1 }, gx: 50, gz: 54 });
+      expect((await alice.waitFor((m) => m.t === "error", "indoor item_drop")).json).toMatchObject({
+        code: "indoor_no_place",
+        action: "item_drop",
+      });
+      alice.send({ t: "item_claim", drop_uid: dropUid });
+      expect((await alice.waitFor((m) => m.t === "error", "indoor item_claim")).json).toMatchObject({
+        code: "indoor_no_claim",
+        action: "item_claim",
+      });
+      alice.send({ t: "fish", phase: "cast", wx: 0, wz: 0 });
+      expect((await alice.waitFor((m) => m.t === "error", "indoor fish")).json).toMatchObject({
+        code: "indoor_no_fish",
+        action: "fish",
+      });
+
+      // 5. Grace reconnect while seated inside cafe holding cafe_takeout_oat
+      alice.send({
+        t: "state",
+        cx: -2.0,
+        cz: -1.5,
+        seat_uid: "cafe:cf_stool2:0",
+        held_tool: "cafe_takeout_oat",
+      });
+      await alice.waitFor((m) => m.t === "state_ack" && m.seat_uid === "cafe:cf_stool2:0", "alice stool2");
+      alice.close();
+      await bob.waitFor((m) => m.t === "peer_grace" && m.fp_id === idA.fp_id, "bob sees alice grace");
+
+      const alice2 = await LiveWsClient.connect(`${wsBaseUrl}${roomPath}`);
+      try {
+        alice2.send(await buildHelloMessage(idA, "code-CAFE_P5_E2E", { name: "麦麦", cx: 56, cz: 73 }));
+        const resumedWelcome = (await alice2.waitFor((m) => m.t === "welcome", "alice2 cafe resume")).json;
+        expect(resumedWelcome.resumed).toBe(true);
+        expect(resumedWelcome.self_state).toMatchObject({
+          zone: "cafe",
+          cx: -2,
+          cz: -1.5,
+          seat_uid: "cafe:cf_stool2:0",
+          held_tool: "cafe_takeout_oat",
+        });
+
+        // Exit cafe -> outdoors via move (default CAFE_DOOR_OUTDOOR_POS)
+        alice2.send({ t: "move", zone: "outdoors" });
+        const bobSeesExit = (
+          await bob.waitFor(
+            (m) => m.t === "peer_move" && m.fp_id === idA.fp_id && m.zone === "outdoors",
+            "bob sees alice exit cafe",
+          )
+        ).json;
+        expect(bobSeesExit).toMatchObject({ zone: "outdoors", cx: 56, cz: 55.2, seat_uid: "" });
+
+        // 6. All 4 new Phase 5 architectural no-place zones reject furn_place & item_drop on live Worker
+        const phase5Blocks: Array<[number, number, string, number, number]> = [
+          [56, 52, "harbor_cafe_plaza", 55, 56],
+          [51, 69, "harbor_port_arch", 50, 69],
+          [70, 30, "harbor_hill_pavilion", 70, 34],
+          [76, 56, "harbor_grand_lighthouse", 74, 56],
+        ];
+        for (const [gx, gz, expectedZone, standX, standZ] of phase5Blocks) {
+          bob.send({ t: "move", cx: standX, cz: standZ, tx: standX, tz: standZ });
+          await alice2.waitFor((m) => m.t === "peer_move" && m.fp_id === idB.fp_id, `bob moved near ${expectedZone}`);
+
+          bob.send({ t: "furn_place", item_id: "stool", gx, gz });
+          expect((await bob.waitFor((m) => m.t === "error", `furn ${expectedZone}`)).json).toMatchObject({
+            code: "no_place_zone",
+            zone: expectedZone,
+          });
+          bob.send({ t: "item_drop", item: { id: "peach", qty: 1 }, gx, gz });
+          expect((await bob.waitFor((m) => m.t === "error", `drop ${expectedZone}`)).json).toMatchObject({
+            code: "no_place_zone",
+            zone: expectedZone,
+          });
+          await new Promise((r) => setTimeout(r, 550));
+        }
+
+        // Adjacent valid tile (74, 56) next to grand lighthouse succeeds!
+        bob.send({ t: "furn_place", item_id: "stool", gx: 74, gz: 56 });
+        await bob.waitFor((m) => m.t === "furn_placed", "adjacent tile near lighthouse succeeds");
+
+        // Clean bye for all peers
+        alice2.send({ t: "bye" });
+        bob.send({ t: "bye" });
+        carol.send({ t: "bye" });
+        dave.send({ t: "bye" });
+        await Promise.all([
+          alice2.waitFor((m) => m.t === "bye_ack", "alice2 bye"),
+          bob.waitFor((m) => m.t === "bye_ack", "bob bye"),
+          carol.waitFor((m) => m.t === "bye_ack", "carol bye"),
+          dave.waitFor((m) => m.t === "bye_ack", "dave bye"),
+        ]);
+      } finally {
+        alice2.close();
+      }
+    } finally {
+      alice.close();
+      bob.close();
+      carol.close();
+      dave.close();
     }
   });
 });

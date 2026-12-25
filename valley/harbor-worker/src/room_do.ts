@@ -1,5 +1,8 @@
 import { AUTH_CLOCK_SKEW_MS, verifyAuthHandshake } from "./crypto";
 import {
+  CAFE_DOOR_OUTDOOR_POS,
+  CAFE_EARSHOT_RADIUS_SQ,
+  DEFAULT_CAFE_SPAWN,
   DEFAULT_HARBOR_SPAWN,
   EARSHOT_RADIUS_SQ,
   MAX_DROP_INTERACT_DIST_TILES,
@@ -7,7 +10,8 @@ import {
   checkFurniturePlacementBounds,
   getFootprintTiles,
   isValidFishCastPos,
-  isValidGridPos,
+  isValidSeatForZone,
+  isValidZonePos,
   isWithinDropInteractDistance,
   sanitizeDropItemPayload,
   sanitizeDropMeta,
@@ -27,6 +31,7 @@ import {
   HARBOR_HARD_CAP,
   HARBOR_UTC_OFFSET_SEC,
   HARBOR_WEATHER_SEED,
+  type HarborZone,
   type LobbyReportBody,
   MAX_ATTACHMENT_BYTES,
   MAX_DROPS_PER_PLAYER,
@@ -43,6 +48,7 @@ import {
   attachmentToPeerWire,
   extractClientIp,
   jsonResponse,
+  normalizeHarborZone,
   parseRoomId,
   safeDecodeURIComponent,
 } from "./protocol";
@@ -88,6 +94,7 @@ interface GraceSessionRow {
   is_lake: number;
   appearance_hash: string;
   profile_json: string;
+  zone: string;
   cx: number;
   cz: number;
   seat_uid: string;
@@ -332,6 +339,15 @@ function graceRowToPeer(row: GraceSessionRow): PeerWireState {
   } catch {
     profile = {};
   }
+  const zone: HarborZone = normalizeHarborZone(row.zone) ?? "outdoors";
+  const fallback = zone === "cafe" ? DEFAULT_CAFE_SPAWN : DEFAULT_HARBOR_SPAWN;
+  const rawCx = Number(row.cx);
+  const rawCz = Number(row.cz);
+  const posOk = isValidZonePos(zone, rawCx, rawCz);
+  const cx = posOk ? roundCoord(rawCx) : fallback.cx;
+  const cz = posOk ? roundCoord(rawCz) : fallback.cz;
+  const rawSeat = sanitizeIdToken(row.seat_uid, 48);
+  const seatUid = isValidSeatForZone(zone, rawSeat) ? rawSeat : "";
   return {
     fp_id: row.fp_id,
     name: row.name,
@@ -340,11 +356,12 @@ function graceRowToPeer(row: GraceSessionRow): PeerWireState {
     is_lake: Boolean(row.is_lake),
     appearance_hash: row.appearance_hash,
     profile,
-    cx: Number(row.cx),
-    cz: Number(row.cz),
-    tx: Number(row.cx),
-    tz: Number(row.cz),
-    seat_uid: row.seat_uid,
+    zone,
+    cx,
+    cz,
+    tx: cx,
+    tz: cz,
+    seat_uid: seatUid,
     umbrella_id: row.umbrella_id,
     held_tool: row.held_tool,
     active_ms: 0,
@@ -445,6 +462,7 @@ export class RoomDO implements DurableObject {
         is_lake INTEGER NOT NULL DEFAULT 0,
         appearance_hash TEXT NOT NULL DEFAULT '',
         profile_json TEXT NOT NULL DEFAULT '{}',
+        zone TEXT NOT NULL DEFAULT 'outdoors',
         cx REAL NOT NULL,
         cz REAL NOT NULL,
         seat_uid TEXT NOT NULL DEFAULT '',
@@ -486,6 +504,16 @@ export class RoomDO implements DurableObject {
       );
       CREATE INDEX IF NOT EXISTS idx_drop_owner ON ground_drops(owner_fp);
     `);
+
+    // Safe idempotent schema migration for pre-Phase-5 local DO SQLite databases
+    const graceCols = this.ctx.storage.sql
+      .exec("SELECT name FROM pragma_table_info('grace_sessions')")
+      .toArray() as unknown as Array<{ name: string }>;
+    if (!graceCols.some((c) => c.name === "zone")) {
+      this.ctx.storage.sql.exec(
+        "ALTER TABLE grace_sessions ADD COLUMN zone TEXT NOT NULL DEFAULT 'outdoors'",
+      );
+    }
   }
 
   private getGraceTtlMs(): number {
@@ -540,9 +568,13 @@ export class RoomDO implements DurableObject {
 
   private readAttachment(ws: WebSocket): WsAttachment | null {
     try {
-      const att = ws.deserializeAttachment() as WsAttachment | null | undefined;
-      if (att && typeof att === "object" && typeof att.ip === "string") {
-        return att;
+      const raw = ws.deserializeAttachment() as Partial<WsAttachment> | null | undefined;
+      if (raw && typeof raw === "object" && typeof raw.ip === "string") {
+        const zn = normalizeHarborZone(raw.zn) ?? "outdoors";
+        if (raw.zn !== zn) {
+          raw.zn = zn;
+        }
+        return raw as WsAttachment;
       }
       return null;
     } catch {
@@ -844,6 +876,9 @@ export class RoomDO implements DurableObject {
         }
         this.sendJson(ws, {
           t: "state_ack",
+          zone: att.zn,
+          cx: att.cx,
+          cz: att.cz,
           seat_uid: "",
           umbrella_id: att.um,
           held_tool: att.tl_id,
@@ -854,6 +889,9 @@ export class RoomDO implements DurableObject {
           {
             t: "peer_state",
             fp_id: att.fp,
+            zone: att.zn,
+            cx: att.cx,
+            cz: att.cz,
             seat_uid: "",
             umbrella_id: att.um,
             held_tool: att.tl_id,
@@ -970,6 +1008,7 @@ export class RoomDO implements DurableObject {
       lk: false,
       ah: "",
       pf: {},
+      zn: "outdoors",
       cx: DEFAULT_HARBOR_SPAWN.cx,
       cz: DEFAULT_HARBOR_SPAWN.cz,
       tx: DEFAULT_HARBOR_SPAWN.cx,
@@ -1271,6 +1310,7 @@ export class RoomDO implements DurableObject {
         takeoverSockets.length > 0 ? { ...takeoverSockets[0]!.att } : null;
 
       let resumed = false;
+      let zn: HarborZone = "outdoors";
       let cx: number = DEFAULT_HARBOR_SPAWN.cx;
       let cz: number = DEFAULT_HARBOR_SPAWN.cz;
       let st = "";
@@ -1279,16 +1319,47 @@ export class RoomDO implements DurableObject {
 
       if (graceRow) {
         resumed = true;
-        cx = roundCoord(Number(graceRow.cx));
-        cz = roundCoord(Number(graceRow.cz));
-        st = graceRow.seat_uid;
+        zn = normalizeHarborZone(graceRow.zone) ?? "outdoors";
+        const fallback = zn === "cafe" ? DEFAULT_CAFE_SPAWN : DEFAULT_HARBOR_SPAWN;
+        const rawCx = Number(graceRow.cx);
+        const rawCz = Number(graceRow.cz);
+        if (isValidZonePos(zn, rawCx, rawCz)) {
+          cx = roundCoord(rawCx);
+          cz = roundCoord(rawCz);
+        } else {
+          cx = fallback.cx;
+          cz = fallback.cz;
+        }
+        const candidateSeat = sanitizeIdToken(graceRow.seat_uid, 48);
+        if (
+          candidateSeat.length > 0 &&
+          isValidSeatForZone(zn, candidateSeat) &&
+          !this.isSeatOccupiedByOther(candidateSeat, fpId, now)
+        ) {
+          st = candidateSeat;
+        } else {
+          st = "";
+        }
         um = graceRow.umbrella_id;
         tlId = graceRow.held_tool;
       } else if (replacedAtt) {
         resumed = true;
-        cx = replacedAtt.cx;
-        cz = replacedAtt.cz;
-        st = replacedAtt.st;
+        zn = normalizeHarborZone(replacedAtt.zn) ?? "outdoors";
+        const fallback = zn === "cafe" ? DEFAULT_CAFE_SPAWN : DEFAULT_HARBOR_SPAWN;
+        const rawCx = Number(replacedAtt.cx);
+        const rawCz = Number(replacedAtt.cz);
+        if (isValidZonePos(zn, rawCx, rawCz)) {
+          cx = roundCoord(rawCx);
+          cz = roundCoord(rawCz);
+        } else {
+          cx = fallback.cx;
+          cz = fallback.cz;
+        }
+        const candidateSeat = sanitizeIdToken(replacedAtt.st, 48);
+        st =
+          candidateSeat.length > 0 && isValidSeatForZone(zn, candidateSeat)
+            ? candidateSeat
+            : "";
         um = replacedAtt.um;
         tlId = replacedAtt.tl_id;
       } else {
@@ -1309,10 +1380,30 @@ export class RoomDO implements DurableObject {
           return;
         }
 
+        if (msg.zone !== undefined) {
+          const parsedZone = normalizeHarborZone(msg.zone);
+          if (!parsedZone) {
+            await this.rejectAndCloseUnauth(ws, 4003, "invalid_zone", {
+              t: "error",
+              code: "invalid_zone",
+            });
+            return;
+          }
+          zn = parsedZone;
+        }
+
+        if (zn === "cafe") {
+          cx = DEFAULT_CAFE_SPAWN.cx;
+          cz = DEFAULT_CAFE_SPAWN.cz;
+        } else {
+          cx = DEFAULT_HARBOR_SPAWN.cx;
+          cz = DEFAULT_HARBOR_SPAWN.cz;
+        }
+
         if (
           typeof msg.cx === "number" &&
           typeof msg.cz === "number" &&
-          isValidGridPos(msg.cx, msg.cz)
+          isValidZonePos(zn, msg.cx, msg.cz)
         ) {
           cx = roundCoord(msg.cx);
           cz = roundCoord(msg.cz);
@@ -1379,6 +1470,7 @@ export class RoomDO implements DurableObject {
         lk,
         ah,
         pf,
+        zn,
         cx,
         cz,
         tx: cx,
@@ -1469,12 +1561,42 @@ export class RoomDO implements DurableObject {
       return;
     }
 
-    const cx = typeof msg.cx === "number" ? msg.cx : att.cx;
-    const cz = typeof msg.cz === "number" ? msg.cz : att.cz;
+    const curZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+    let nextZone: HarborZone = curZone;
+    if (msg.zone !== undefined) {
+      const parsedZone = normalizeHarborZone(msg.zone);
+      if (!parsedZone) {
+        this.sendJson(ws, { t: "error", code: "invalid_zone" });
+        return;
+      }
+      nextZone = parsedZone;
+    }
+    const zoneChanged = nextZone !== curZone;
+
+    let cx: number;
+    let cz: number;
+    if (zoneChanged) {
+      if (msg.cx !== undefined || msg.cz !== undefined) {
+        if (typeof msg.cx !== "number" || typeof msg.cz !== "number") {
+          this.sendJson(ws, { t: "error", code: "invalid_coords" });
+          return;
+        }
+        cx = msg.cx;
+        cz = msg.cz;
+      } else {
+        const fallback = nextZone === "cafe" ? DEFAULT_CAFE_SPAWN : CAFE_DOOR_OUTDOOR_POS;
+        cx = fallback.cx;
+        cz = fallback.cz;
+      }
+    } else {
+      cx = typeof msg.cx === "number" ? msg.cx : att.cx;
+      cz = typeof msg.cz === "number" ? msg.cz : att.cz;
+    }
+
     const tx = typeof msg.tx === "number" ? msg.tx : cx;
     const tz = typeof msg.tz === "number" ? msg.tz : cz;
 
-    if (!isValidGridPos(cx, cz) || !isValidGridPos(tx, tz)) {
+    if (!isValidZonePos(nextZone, cx, cz) || !isValidZonePos(nextZone, tx, tz)) {
       this.sendJson(ws, { t: "error", code: "invalid_coords" });
       return;
     }
@@ -1501,7 +1623,7 @@ export class RoomDO implements DurableObject {
             wz = rec.z;
           }
         }
-        if (wx === null || wz === null || !isValidGridPos(wx, wz)) {
+        if (wx === null || wz === null || !isValidZonePos(nextZone, wx, wz)) {
           this.sendJson(ws, { t: "error", code: "invalid_waypoints" });
           return;
         }
@@ -1511,19 +1633,31 @@ export class RoomDO implements DurableObject {
 
     const prevCx = att.cx;
     const prevCz = att.cz;
+    const hadSeat = att.st.length > 0;
+    let seatCleared = false;
+
+    att.zn = nextZone;
     att.cx = roundCoord(cx);
     att.cz = roundCoord(cz);
     att.tx = roundCoord(tx);
     att.tz = roundCoord(tz);
     att.act_ms = now;
 
-    // Moving away from seat releases seat occupancy automatically
-    if (
-      att.st &&
-      (Math.hypot(att.cx - prevCx, att.cz - prevCz) > 0.5 ||
-        Math.hypot(att.tx - prevCx, att.tz - prevCz) > 0.5)
-    ) {
-      att.st = "";
+    // Zone transition or moving away from seat releases seat occupancy automatically
+    if (zoneChanged) {
+      if (hadSeat) {
+        att.st = "";
+        seatCleared = true;
+      }
+    } else if (hadSeat) {
+      const standUpDist = nextZone === "cafe" ? 0.35 : 0.5;
+      if (
+        Math.hypot(att.cx - prevCx, att.cz - prevCz) > standUpDist ||
+        Math.hypot(att.tx - prevCx, att.tz - prevCz) > standUpDist
+      ) {
+        att.st = "";
+        seatCleared = true;
+      }
     }
 
     serializeAttachmentChecked(ws, att);
@@ -1532,11 +1666,13 @@ export class RoomDO implements DurableObject {
       {
         t: "peer_move",
         fp_id: att.fp,
+        zone: att.zn,
         cx: att.cx,
         cz: att.cz,
         tx: att.tx,
         tz: att.tz,
         waypoints,
+        ...(seatCleared ? { seat_uid: "" } : {}),
       },
       ws,
     );
@@ -1577,18 +1713,67 @@ export class RoomDO implements DurableObject {
       return;
     }
 
-    let nextSeat = att.st;
+    const curZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+    let nextZone: HarborZone = curZone;
+    if (msg.zone !== undefined) {
+      const parsedZone = normalizeHarborZone(msg.zone);
+      if (!parsedZone) {
+        this.sendJson(ws, { t: "error", code: "invalid_zone" });
+        return;
+      }
+      nextZone = parsedZone;
+    }
+    const zoneChanged = nextZone !== curZone;
+
+    let nextCx = att.cx;
+    let nextCz = att.cz;
+    let nextTx = att.tx;
+    let nextTz = att.tz;
+
+    if (msg.cx !== undefined || msg.cz !== undefined) {
+      if (
+        typeof msg.cx !== "number" ||
+        typeof msg.cz !== "number" ||
+        !isValidZonePos(nextZone, msg.cx, msg.cz)
+      ) {
+        this.sendJson(ws, { t: "error", code: "invalid_coords" });
+        return;
+      }
+      nextCx = roundCoord(msg.cx);
+      nextCz = roundCoord(msg.cz);
+      nextTx = nextCx;
+      nextTz = nextCz;
+    } else if (zoneChanged) {
+      const fallback = nextZone === "cafe" ? DEFAULT_CAFE_SPAWN : CAFE_DOOR_OUTDOOR_POS;
+      nextCx = fallback.cx;
+      nextCz = fallback.cz;
+      nextTx = nextCx;
+      nextTz = nextCz;
+    }
+
+    let nextSeat = zoneChanged && msg.seat_uid === undefined ? "" : att.st;
     if (msg.seat_uid !== undefined) {
       nextSeat = msg.seat_uid === null ? "" : sanitizeIdToken(msg.seat_uid, 48);
-      if (nextSeat.length > 0 && nextSeat !== att.st) {
-        if (this.isSeatOccupiedByOther(nextSeat, att.fp, now)) {
-          this.sendJson(ws, {
-            t: "error",
-            code: "seat_occupied",
-            seat_uid: nextSeat,
-          });
-          return;
-        }
+    }
+
+    if (!isValidSeatForZone(nextZone, nextSeat)) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "invalid_seat_zone",
+        zone: nextZone,
+        seat_uid: nextSeat,
+      });
+      return;
+    }
+
+    if (nextSeat.length > 0 && nextSeat !== att.st) {
+      if (this.isSeatOccupiedByOther(nextSeat, att.fp, now)) {
+        this.sendJson(ws, {
+          t: "error",
+          code: "seat_occupied",
+          seat_uid: nextSeat,
+        });
+        return;
       }
     }
 
@@ -1616,6 +1801,11 @@ export class RoomDO implements DurableObject {
       }
     }
 
+    att.zn = nextZone;
+    att.cx = nextCx;
+    att.cz = nextCz;
+    att.tx = nextTx;
+    att.tz = nextTz;
     att.st = nextSeat;
     att.um = nextUmbrella;
     att.tl_id = nextHeldTool;
@@ -1626,6 +1816,9 @@ export class RoomDO implements DurableObject {
     const statePayload = {
       t: "peer_state",
       fp_id: att.fp,
+      zone: att.zn,
+      cx: att.cx,
+      cz: att.cz,
       seat_uid: att.st,
       umbrella_id: att.um,
       held_tool: att.tl_id,
@@ -1635,6 +1828,9 @@ export class RoomDO implements DurableObject {
 
     this.sendJson(ws, {
       t: "state_ack",
+      zone: att.zn,
+      cx: att.cx,
+      cz: att.cz,
       seat_uid: att.st,
       umbrella_id: att.um,
       held_tool: att.tl_id,
@@ -1664,6 +1860,16 @@ export class RoomDO implements DurableObject {
       return;
     }
 
+    const curZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+    if (curZone !== "outdoors") {
+      this.sendJson(ws, {
+        t: "error",
+        code: "indoor_no_fish",
+        action: "fish",
+      });
+      return;
+    }
+
     const phase = typeof msg.phase === "string" ? msg.phase : "";
     if (!FISH_PHASES.has(phase)) {
       this.sendJson(ws, { t: "error", code: "invalid_fish_phase" });
@@ -1685,18 +1891,29 @@ export class RoomDO implements DurableObject {
     att.act_ms = now;
     serializeAttachmentChecked(ws, att);
 
-    this.broadcastAuthenticated(
-      {
-        t: "peer_fish",
-        fp_id: att.fp,
-        phase,
-        wx: roundCoord(wx),
-        wz: roundCoord(wz),
-        fish_id: fishId,
-        size_cm: sizeCm,
-      },
-      ws,
-    );
+    const fishFrame = JSON.stringify({
+      t: "peer_fish",
+      fp_id: att.fp,
+      zone: "outdoors",
+      phase,
+      wx: roundCoord(wx),
+      wz: roundCoord(wz),
+      fish_id: fishId,
+      size_cm: sizeCm,
+    });
+    for (const { ws: peerWs, att: peerAtt } of this.getAuthenticatedSockets()) {
+      if (peerWs === ws) {
+        continue;
+      }
+      if ((normalizeHarborZone(peerAtt.zn) ?? "outdoors") !== "outdoors") {
+        continue;
+      }
+      try {
+        peerWs.send(fishFrame);
+      } catch {
+        // Ignore broken sockets
+      }
+    }
     this.maybeScheduleThrottledLobbyReport(now);
   }
 
@@ -1754,11 +1971,16 @@ export class RoomDO implements DurableObject {
     att.act_ms = now;
     serializeAttachmentChecked(ws, att);
 
+    const speakerZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+    const radiusSq =
+      speakerZone === "cafe" ? CAFE_EARSHOT_RADIUS_SQ : EARSHOT_RADIUS_SQ;
+
     const chatFrame = JSON.stringify({
       t: "chat",
       msg_id: msgId,
       from_fp: att.fp,
       from_name: att.nm,
+      zone: speakerZone,
       text: cleaned,
       target_fp: targetFp,
       gen,
@@ -1771,15 +1993,20 @@ export class RoomDO implements DurableObject {
     const murmurFrame = JSON.stringify({
       t: "murmur",
       from_fp: att.fp,
+      zone: speakerZone,
       cx: att.cx,
       cz: att.cz,
       ts_ms: now,
     });
 
     for (const { ws: peerWs, att: peerAtt } of this.getAuthenticatedSockets()) {
+      const peerZone: HarborZone = normalizeHarborZone(peerAtt.zn) ?? "outdoors";
+      if (peerZone !== speakerZone) {
+        continue;
+      }
       const dx = peerAtt.cx - att.cx;
       const dz = peerAtt.cz - att.cz;
-      const inEarshot = peerWs === ws || dx * dx + dz * dz <= EARSHOT_RADIUS_SQ;
+      const inEarshot = peerWs === ws || dx * dx + dz * dz <= radiusSq + 1e-9;
       try {
         peerWs.send(inEarshot ? chatFrame : murmurFrame);
       } catch {
@@ -1804,6 +2031,15 @@ export class RoomDO implements DurableObject {
         code: "rate_limited",
         action: "furn_place",
         retry_after_ms: limit.retryAfterMs,
+      });
+      return;
+    }
+
+    if ((normalizeHarborZone(att.zn) ?? "outdoors") !== "outdoors") {
+      this.sendJson(ws, {
+        t: "error",
+        code: "indoor_no_place",
+        action: "furn_place",
       });
       return;
     }
@@ -1993,6 +2229,15 @@ export class RoomDO implements DurableObject {
       return;
     }
 
+    if ((normalizeHarborZone(att.zn) ?? "outdoors") !== "outdoors") {
+      this.sendJson(ws, {
+        t: "error",
+        code: "indoor_no_place",
+        action: "item_drop",
+      });
+      return;
+    }
+
     const sanitized = sanitizeDropItemPayload(msg.item);
     if (!sanitized.ok) {
       this.sendJson(ws, {
@@ -2097,6 +2342,15 @@ export class RoomDO implements DurableObject {
         code: "rate_limited",
         action: "item_claim",
         retry_after_ms: limit.retryAfterMs,
+      });
+      return;
+    }
+
+    if ((normalizeHarborZone(att.zn) ?? "outdoors") !== "outdoors") {
+      this.sendJson(ws, {
+        t: "error",
+        code: "indoor_no_claim",
+        action: "item_claim",
       });
       return;
     }
@@ -2240,10 +2494,12 @@ export class RoomDO implements DurableObject {
     const now = this.nowFn();
     const graceUntil = now + this.getGraceTtlMs();
 
+    const graceZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+
     this.ctx.storage.sql.exec(
       `INSERT INTO grace_sessions
-        (fp_id, name, home, title, is_lake, appearance_hash, profile_json, cx, cz, seat_uid, umbrella_id, held_tool, grace_until_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (fp_id, name, home, title, is_lake, appearance_hash, profile_json, zone, cx, cz, seat_uid, umbrella_id, held_tool, grace_until_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(fp_id) DO UPDATE SET
          name = excluded.name,
          home = excluded.home,
@@ -2251,6 +2507,7 @@ export class RoomDO implements DurableObject {
          is_lake = excluded.is_lake,
          appearance_hash = excluded.appearance_hash,
          profile_json = excluded.profile_json,
+         zone = excluded.zone,
          cx = excluded.cx,
          cz = excluded.cz,
          seat_uid = excluded.seat_uid,
@@ -2264,6 +2521,7 @@ export class RoomDO implements DurableObject {
       att.lk ? 1 : 0,
       att.ah,
       JSON.stringify(att.pf),
+      graceZone,
       att.cx,
       att.cz,
       att.st,

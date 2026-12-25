@@ -877,15 +877,28 @@ class MaiValleyResidentClient:
         uid: str = "",
         action_id: str = "",
         room: Optional[str] = None,
+        order: Optional[str] = None,
+        brew_id: Optional[str] = None,
+        cool_choice: Optional[str] = None,
         epoch: Optional[int] = None,
         lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Start leisure or replace the observed action_id. A receipt acknowledges the route."""
+        """Start leisure or replace the observed action_id. A receipt acknowledges the route.
+
+        On Public Harbor, pass ``kind="cafe"`` to enter ``潮音咖啡馆`` with optional
+        ``order="dine_in"|"takeout"``, ``brew_id``, ``cool_choice``, and ``uid`` (or ``"any"``).
+        """
         args: Dict[str, Any] = {"kind": kind, "uid": uid, "action_id": action_id}
         if room is not None and room != "":
             args["room"] = room
         elif kind == "shop":
             args["room"] = "left"
+        if order is not None and order != "":
+            args["order"] = order
+        if brew_id is not None and brew_id != "":
+            args["brew_id"] = brew_id
+        if cool_choice is not None and cool_choice != "":
+            args["cool_choice"] = cool_choice
         return self.action_submit("start_activity", args, request_id=request_id, epoch=epoch, lease_id=lease_id)
 
     def finish_activity(

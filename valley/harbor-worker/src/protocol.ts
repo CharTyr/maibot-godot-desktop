@@ -80,6 +80,15 @@ export function parseRoomId(rawRoomId: string): ParsedRoomMeta | null {
 
 export type CompactProfileMap = Record<string, string | number | boolean>;
 
+export type HarborZone = "outdoors" | "cafe";
+
+export function normalizeHarborZone(raw: unknown): HarborZone | null {
+  if (raw === "outdoors" || raw === "cafe") {
+    return raw;
+  }
+  return null;
+}
+
 /**
  * Compact WebSocket hibernation attachment (strictly < 1800 UTF-8 bytes).
  */
@@ -91,6 +100,7 @@ export interface WsAttachment {
   lk: boolean;
   ah: string;
   pf: CompactProfileMap;
+  zn: HarborZone;
   cx: number;
   cz: number;
   tx: number;
@@ -110,6 +120,7 @@ export interface PeerWireState {
   is_lake: boolean;
   appearance_hash: string;
   profile: CompactProfileMap;
+  zone: HarborZone;
   cx: number;
   cz: number;
   tx: number;
@@ -305,6 +316,7 @@ export function attachmentToPeerWire(
     is_lake: att.lk,
     appearance_hash: att.ah,
     profile: att.pf,
+    zone: normalizeHarborZone(att.zn) ?? "outdoors",
     cx: att.cx,
     cz: att.cz,
     tx: att.tx,

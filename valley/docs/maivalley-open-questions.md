@@ -24,12 +24,12 @@
 
 ## 3. 海港（公共多人场景）
 
-2026-12-25 · **已全量落地验收（Phase 1–4 完结）** · 公共多人场景**「海港」**四阶段服务端与客户端闭环均已实现并通过真实多 Godot 进程 × 本地 Cloudflare Wrangler 端到端及 Metal `Forward+` 实机视频核验，正式玩法已同步写入 [maivalley-gameplay.md](maivalley-gameplay.md#公共海港多人联机场景) 与 [acnh_phase_progress.md](acnh_phase_progress.md#世界操作与表现)。好友家园参观、持久留言板和实时串门仍按原计划留待后续版本。
+2026-12-25 · **已全量落地验收（Phase 1–5 完结）** · 公共多人场景**「海港」**五阶段（含 Phase 5 唯一可进屋「潮音咖啡馆」与 3 处户外建筑地标）服务端与客户端闭环均已实现并通过真实多 Godot 进程 × 本地 Cloudflare Wrangler 端到端及 Metal `Forward+` 实机视频核验，正式玩法已同步写入 [maivalley-gameplay.md](maivalley-gameplay.md#公共海港多人联机场景) 与 [acnh_phase_progress.md](acnh_phase_progress.md#世界操作与表现)。好友家园参观、持久留言板和实时串门仍按原计划留待后续版本。
 
 - **已落地核心模块**：
-  - 服务端：`valley/harbor-worker/`（`LobbyDO`、`RoomDO`、`blobs.ts`、`crypto.ts`、`harbor_map_bounds.ts`、`protocol.ts`）。
-  - 客户端：`IsleHarborGen`（固定海湾+松瀑溪潭地图与禁摆规则）、`IsleHarborIdentity`（v8 `nook_miles` 惰性 RSA-2048 身份与黑名单）、`IsleHarborExcursion`（独行出航、`write_fence`、延迟跨日与 `UTC+8` 统一天时）、`IsleHarborNetClient`（HTTP/WS + `/blob/:hash` + 50s 重连 + 单人漫步降级）、`IsleHarborPeers`（23 人分帧水合、屏外休眠、`IsleWorldBubbleOverlay` 统一气泡、并排钓鱼与共坐）、`IsleHarborSharedItems`（崩溃安全 `harbor_escrow`、限摆 2 件共享家具与原子 `0 G` 署名赠礼）、`IsleHarborOverlay`（非模态顶栏胶囊与底部听觉聊天条，保持 `MODAL_DEFS = 34`）、`IslePassportModal`（海岛/湖区双皮面公开名片与一键屏蔽）及 `IsleHarborWakeThrottler`（MaiBot 式防抖抽签节流与 `speech_gen` 玩家抢占）。
-- **验收入口**：`isle_harbor_phase1_check.gd`、`isle_harbor_wave2a_social_econ_check.gd`、`isle_harbor_wave2b_multiplayer_check.gd`、`valley/harbor-worker`（`npm run typecheck && npm test`）、`python3 valley/tools/verify_harbor_multiplayer_e2e.py` 与 `python3 valley/tools/record_harbor_multiplayer_qa.py`。
+  - 服务端：`valley/harbor-worker/`（`LobbyDO`、`RoomDO`、`blobs.ts`、`crypto.ts`、`harbor_map_bounds.ts` 15 块禁摆区与 `zone: "cafe"` 隔离、`protocol.ts`）。
+  - 客户端：`IsleHarborGen`（固定海湾+松瀑溪潭地图、4 处地标/咖啡馆与 15 块禁摆规则）、`IsleHarborIdentity`（v8 `nook_miles` 惰性 RSA-2048 身份与黑名单）、`IsleHarborExcursion`（独行出航、`write_fence`、延迟跨日与 `UTC+8` 统一天时）、`IsleHarborNetClient`（HTTP/WS + `/blob/:hash` + 50s 保区重连 + 单人漫步降级）、`IsleHarborPeers`（23 人分帧水合、屏外/跨区休眠、P0 安全 `indoor_peers_root`、`IsleWorldBubbleOverlay` 室内外统一气泡、并排钓鱼、3D 咖啡杯与共坐）、`IsleHarborSharedItems`（崩溃安全 `harbor_escrow`、户外限摆 2 件共享家具、室内严格禁摆禁丢与原子 `0 G` 署名赠礼）、`IsleHarborOverlay`（非模态顶栏胶囊与底部听觉聊天条，保持 `MODAL_DEFS = 34`）、`IslePassportModal`（海岛/湖区双皮面公开名片与一键屏蔽）及 `IsleHarborWakeThrottler`（MaiBot 式防抖抽签节流与 `speech_gen` 玩家抢占）。
+- **验收入口**：`isle_harbor_phase1_check.gd`、`isle_harbor_wave2a_social_econ_check.gd`、`isle_harbor_wave2b_multiplayer_check.gd`、`isle_harbor_phase5_buildings_check.gd`、`valley/harbor-worker`（`npm run typecheck && npm test`）、`python3 valley/tools/verify_harbor_multiplayer_e2e.py` 与 `python3 valley/tools/record_harbor_multiplayer_qa.py`。
 
 ### 已确认玩法规则（均已实装）
 
@@ -58,20 +58,20 @@
 3. **阶段 3 · 空间听觉聊天与 Agent 心流节流**：服务端按主角听觉半径裁剪文字；客户端落地底部输入框、可收起「身边对话条」、名片最近听见记录以及玩家/Agent 发言代次互斥；本地网关实装 MaiBot 式防抖合批、查看抽签、聊多欠债歇嘴与点人定向唤醒。
 4. **阶段 4 · 自制家具摆放共坐与地面掉落原子认领**：同步场内限摆 1～2 件家具（本地 `IsleUgcValidator` 复核 + 256 蓝图容量保护 + 路人共坐），并在 `RoomDO` 单线程内实现「丢在地上」原子认领、`0 G` 署名赠礼转换与离场/断线无人认领自动退回。
 
-### 海港建筑扩展规划（Phase 5 · 1 栋可进屋咖啡馆 + 3 处户外地标）
+### 海港建筑扩展（Phase 5 · 已落地验收：1 栋可进屋咖啡馆 + 3 处户外地标）
 
-2026-12-25 · 在 Phase 1–4 海港联机底座之上增补港湾小镇建筑锚点，采用**「唯一 1 栋可推门进入的核心建筑 + 3 处不切场景的户外地标/半开放亭廊」**组合，既撑起海港天际线与雨夜室内围坐氛围，又避免多栋室内稀释单房人气。
+2026-12-25 · **已落地验收**（`isle_harbor_phase5_buildings_check.gd` + 实机多 Godot Wrangler E2E + Metal `Forward+` 4 镜 QA 视频通过）· 在 Phase 1–4 海港联机底座之上补齐港湾小镇建筑锚点，采用**「唯一 1 栋可推门进入的核心建筑 + 3 处不切场景的户外地标/半开放亭廊」**组合，既撑起海港天际线与雨夜室内围坐氛围，又避免多栋室内稀释单房人气。
 
-- **1. 唯一可进屋建筑：中心广场正北侧「潮音咖啡馆」**（落位于 `cx≈51..61, cz≈48..55`，背靠溪流、正门朝中心广场，避开西北与东北双桥主干道）：
-  - **资产复用与室内扩容**：复活并升级现成闲置的 `IsleCafe`（`isle_cafe.gd`）、`cafe_cabin` 木构外立面与门前露天遮阳外摆（`isle_world_props.gd`）、`cafe_shop` 室内壳体（`isle_interior_specs.gd`，含三面窗帘与窗外实时雨雪光束）以及堂食/外带各 **4 款独立 3D 咖啡杯**（`cafe_blend_tide`、`cafe_oat_latte`、`cafe_citrus_brew`、`cafe_cane_mocha`）与店员「焙豆」（`barista_beidou`）。室内尺寸由原单机 `13.2×9.2m` 扩宽至 **`18～20m × 12m`**（布置吧台高脚凳、窗边多桌卡座与壁炉沙发角，共 **`12～14` 个固定座位**），使十余人同时进屋避雨也坐得下，并按听觉半径自然分隔成 2～3 个不串台的小聊天圈。
-  - **屋外在场感知**：因户外自由镜头隔墙不可见室内，屋内有人时户外咖啡馆窗户透出暖光，并在门前直观显示当前在屋人数（如「屋内 N 人」）。
-  - **室内禁摆私物红线**：室内严禁摆放私家家具和丢地上物品（防堵死房门与过道；「摆放」和「丢在地上」仅限海港户外合法区域）。
-  - **小额消费与首日开放外带**：沿用扣自家本地钱包的轻量消费（堂食 `200 G`、外带 `300 G` 共 3 口回精力，不涉及跨玩家金钱流转，并照常累积 `IsleCafe` 常客天数里程碑），且在海港**首日直接开放 `300 G` 外带服务**（取消单机原本的 3 天门槛；外带手持 3D 咖啡杯直接复用 `PeerWireState.held_tool` 同步全海港可见；若在户外丢地上请他人捡走，沿用外来赠礼 `0 G` 回收价规则防刷钱）。
-  - **联机空间隔离（`valley/harbor-worker/` + 客户端）**：在 `WsAttachment`（严守 `< 1800` 字节与 `Workers Free` 零额外 SQLite 写入红线）与 `PeerWireState` 中增加轻量区域字段 `zone`（户外 vs 咖啡馆室内），`RoomDO` 严格按同 `zone` 过滤空间听觉 `say`、移动与室内固定座位 `seat_uid`，进出门时实时同步屋外在屋人数；玩家与接入 Agent 均可正常进出落座与点单，50 秒闪断重连保留原 `zone`。
-- **2. 三处纯户外地标与半开放建筑**（复用 `OutdoorBuildingBuilder`，所有人保持在同一户外空间、自由镜头直视可见，双端同步更新碰撞与 `NO_PLACE_RECTS` / `HARBOR_NO_PLACE_ZONES` 禁摆矩形）：
-  - **南栈桥进镇口（`cz≈69` 石板大道上）—— 可穿行「港务拱门门楼」**：启用 `pass_through_arch: true` 复合碰撞穿洞通行，不阻挡 `arrival_promenade` 主干道，两翼挑檐配暖灯、风向标与候船座。
-  - **东北二层花庭（`cx≈68..73, cz≈28..33`）—— 半开放「山坡木凉亭」**：四角立柱 + `hip_pavilion` 挑檐亭顶、无墙不切场景，亭下设茶桌座席供避雨闲聊。
-  - **东岸观海角（`cx≈75..78, cz≈55..58`）—— 石基「海港大灯塔」**：替换原 `1×1` 小灯塔摆件为带观海石台的实体高塔地标与夜间暖光灯火。
+- **1. 唯一可进屋建筑：中心广场正北侧「潮音咖啡馆」**（`harbor_cafe`，落位于 `cx=54..57, cz=50..52`，禁摆区 `cx=51..61, cz=48..55`，背靠溪流、正门朝中心广场，避开西北与东北双桥主干道）：
+  - **资产复用与室内扩容**：升级 `IsleCafe`（`isle_cafe.gd`）、`cafe_cabin` 木构外立面（`isle_world_props.gd`）、`cafe_shop` 室内壳体（`isle_interior_specs.gd`，含 6 扇三面交互窗帘与海港天时雨雪光束）、堂食/外带各 **4 款共 8 款独立 3D 咖啡杯**（`cafe_blend_tide`/`cafe_oat_latte`/`cafe_citrus_brew`/`cafe_cane_mocha` 与对应 `cafe_takeout_*`）及店员「焙豆」（`barista_beidou`，不刷自家客串居民）。室内扩容至 **`19.2m × 12.0m`**（吧台高脚凳 4 座 + 西侧窗边 3 桌 6 座 + 东侧壁炉沙发 4 座，共 **`14` 个可达固定座位**），按 `7.2m` 室内听觉半径自然分隔成 2～3 个小聊天圈。
+  - **屋外在场感知**：屋内有人时户外咖啡馆双窗亮起暖琥珀光，并在门楣显示清晰暖木牌**「屋内 N 人」**（`CafeOccupancyPlaque` 锚点 + `IsleWorldBubbleOverlay` 原生高清绘制）。
+  - **室内禁摆私物红线**：室内严禁摆放私家家具和丢地上物品（客户端 `IslePocketModal`/`IsleHarborSharedItems` 与服务端 `RoomDO` 双端拦截）。
+  - **小额消费与首日开放外带**：沿用本地钱包轻量消费（堂食 `200 G`、外带 `300 G` 共 3 口回精力，每日限 3 杯，照常累积 `IsleCafe` 常客天数且不破坏单机未开业存档校验），海港**首日直接开放 `300 G` 外带服务**，3D 咖啡杯经 `PeerWireState.held_tool` 跨室内外同步可见；户外赠礼沿用 `0 G` 回收价防刷钱。
+  - **联机空间隔离（`valley/harbor-worker/` + 客户端）**：`WsAttachment`（严守 `< 1800` 字节与零额外 SQLite 写入红线）与 `PeerWireState` 实装 `zone: "outdoors" | "cafe"`，`RoomDO` 严格按同 `zone` 过滤空间听觉 `say`、移动与室内固定座位 `cafe:<uid>:<slot>`，进出门实时更新屋外人数；玩家与外部 Agent（`start_activity(kind="cafe", ...)`）均可进出点单落座，50 秒闪断重连保留原 `zone` 与合规座位。
+- **2. 三处纯户外地标与半开放建筑**（复用 `OutdoorBuildingBuilder`，双端 1:1 同步 **`15` 块** `NO_PLACE_RECTS` / `HARBOR_NO_PLACE_ZONES` 禁摆矩形）：
+  - **南栈桥进镇口（`harbor_port_arch`，`cx=56, cz=68`）—— 可穿行「港务拱门门楼」**：启用 `pass_through_arch: true` 复合碰撞穿洞直行（A* 穿行 `cx=55..57` 零绕路），两翼挑檐配暖灯、风向标与候船座。
+  - **东北二层花庭（`harbor_hill_pavilion`，`cx=70, cz=31`）—— 半开放「山坡木凉亭」**：四角细柱 + `hip_pavilion` 挑檐亭顶、无墙不切场景，亭下茶桌座席支持 4 人围坐。
+  - **东岸观海角（`harbor_grand_lighthouse`，`cx=76, cz=55`）—— 石基「海港大灯塔」**：~10.8m 实体高塔地标配观海石台、玻璃灯室与夜间暖光灯火。
 
 ### 跨年合影活动（Phase 6 · 12-31 海港跨年）
 

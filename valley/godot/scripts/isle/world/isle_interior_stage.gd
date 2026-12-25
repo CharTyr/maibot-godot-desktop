@@ -1148,6 +1148,15 @@ func _rebuild_room_scene(rebuild_shell: bool, defer_lighting_sync: bool = false)
 
 	_rebuild_furniture_nodes()
 	walk.rebuild(current_mask_info, items, db, _collect_indoor_solid_rects())
+	if rebuild_shell and is_active and site_id == "cafe_shop":
+		var k_re: Variant = _resolve_kernel()
+		if k_re != null and is_instance_valid(k_re) and k_re.has_method("is_on_harbor") and bool(k_re.call("is_on_harbor")):
+			var hp_re: Variant = k_re.get("harbor_peers")
+			if hp_re != null and is_instance_valid(hp_re):
+				if hp_re.has_method("ensure_indoor_peers_root"):
+					hp_re.call("ensure_indoor_peers_root", self)
+				if hp_re.has_method("refresh_for_local_zone"):
+					hp_re.call("refresh_for_local_zone")
 
 
 static func _accum_indoor_mesh_xz(node: Node, rel_xf: Transform3D, out_st: Dictionary) -> void:
@@ -1680,9 +1689,17 @@ func _teardown_interior_nodes() -> void:
 	_ambient_light = null
 	_last_lighting_hour = -99.0
 	_motes_active = false
+	# P0-1 SAFETY: Evacuate Harbor indoor remote peer actors BEFORE tearing down children on ANY shell rebuild/exit!
+	var k_td: Variant = _resolve_kernel()
+	if k_td != null and is_instance_valid(k_td):
+		var hp_td: Variant = k_td.get("harbor_peers")
+		if hp_td != null and is_instance_valid(hp_td) and hp_td.has_method("detach_indoor_peers_before_interior_exit"):
+			hp_td.call("detach_indoor_peers_before_interior_exit")
 	# Opus's strict ordering rule: remove_child BEFORE queue_free so colliders detach same frame!
 	for c in get_children():
 		remove_child(c)
+		if c.name == "HarborIndoorPeersRoot":
+			continue
 		c.queue_free()
 
 
@@ -1802,6 +1819,23 @@ func _effective_render_hour() -> float:
 	return 11.5
 
 
+func _get_live_outdoor_weather_id() -> String:
+	var k: Variant = _resolve_kernel()
+	if k != null:
+		if k.has_method("is_currently_raining") and bool(k.call("is_currently_raining")):
+			var s_id := ""
+			if k.has_method("is_on_harbor") and bool(k.call("is_on_harbor")) and k.get("harbor_excursion") != null:
+				s_id = String(k.get("harbor_excursion").call("get_harbor_season_id"))
+			elif k.get("clock") != null:
+				s_id = String(k.get("clock").call("get_season_id"))
+			return "soft_snow" if s_id == "winter" else "summer_rain"
+	if game != null:
+		var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader
+		if loader != null and not loader.scene_weather.is_empty():
+			return loader.scene_weather
+	return _saved_outdoor_weather
+
+
 func _sync_indoor_fill_light(hour_val: float) -> void:
 	if _ambient_light == null or not is_instance_valid(_ambient_light):
 		return
@@ -1817,14 +1851,23 @@ func _sync_indoor_fill_light(hour_val: float) -> void:
 		_ambient_light.light_color = Color("#FFDCAA") if is_tent else Color("#FFE6C2")
 		_ambient_light.light_energy = 0.68 if is_tent else 0.58
 		return
+	var weather_id := _get_live_outdoor_weather_id()
+	var is_rain := (weather_id == "summer_rain")
+	var is_snow := (weather_id == "soft_snow")
 	var is_night := (hour_val < 6.0 or hour_val >= 19.2)
 	var is_dusk := (not is_night) and (hour_val < 8.0 or hour_val >= 16.5)
 	if is_night:
 		_ambient_light.light_color = Color("#FFD7A4")
 		_ambient_light.light_energy = 0.68
+	elif is_rain:
+		_ambient_light.light_color = Color("#FFE0B4")
+		_ambient_light.light_energy = 0.52
 	elif is_dusk:
 		_ambient_light.light_color = Color("#FFE0B0")
 		_ambient_light.light_energy = 0.54
+	elif is_snow:
+		_ambient_light.light_color = Color("#F5F0E6")
+		_ambient_light.light_energy = 0.36
 	else:
 		_ambient_light.light_color = Color("#FFF4E2")
 		_ambient_light.light_energy = 0.28
@@ -1898,10 +1941,13 @@ func _sync_window_lights(hour_val: float) -> void:
 	if _window_records.is_empty():
 		_apply_indoor_light_budget()
 		return
+	var weather_id := _get_live_outdoor_weather_id()
+	var is_rain := (weather_id == "summer_rain")
+	var is_snow := (weather_id == "soft_snow")
 	var is_night := (hour_val < 5.6 or hour_val >= 19.6)
 	var is_dusk := (not is_night) and (hour_val < 8.2 or hour_val >= 16.4)
-	var w_col := Color("#A8C2E6") if is_night else (Color("#FFD29B") if is_dusk else Color("#FFF5E0"))
-	var w_energy := 0.14 if is_night else (0.38 if is_dusk else 0.44)
+	var w_col := Color("#A8C2E6") if is_night else (Color("#98B8D4") if is_rain else (Color("#DCEAF8") if is_snow else (Color("#FFD29B") if is_dusk else Color("#FFF5E0"))))
+	var w_energy := 0.14 if is_night else (0.22 if is_rain else (0.34 if is_snow else (0.38 if is_dusk else 0.44)))
 	for rec in _window_records:
 		var wl := rec.get("light", null) as OmniLight3D
 		if wl == null or not is_instance_valid(wl):
@@ -1930,7 +1976,8 @@ func _sync_indoor_motes(hour_val: float) -> void:
 			has_open_window = true
 			break
 	var is_day := (hour_val >= 6.4 and hour_val <= 18.2)
-	var want_motes := is_active and (not is_tent) and has_open_window and is_day
+	var is_rain := _get_live_outdoor_weather_id() == "summer_rain"
+	var want_motes := is_active and (not is_tent) and has_open_window and is_day and (not is_rain)
 	if not want_motes:
 		if _motes_active:
 			air_mm_inst.visible = false

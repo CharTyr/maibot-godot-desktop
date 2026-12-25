@@ -2403,14 +2403,24 @@ func select_wardrobe_garment(closet_slot: String, gid: String, dye_idx: int = -1
 		_sync_all_ui()
 		return true
 	if closet_slot == "clip":
+		var prev_clip := book.clip_id
 		book.begin()
 		if gid.is_empty():
 			book.settings["pin"] = int(book.settings.get("pin", 0)) & 2
+			book.clip_dye = ""
+			original["clip_color"] = 0
 		else:
 			book.clip_id = gid
 			book.settings["pin"] = int(book.settings.get("pin", 0)) | 1
 			if dye_idx >= 0:
-				book.clip_dye = String(Bridge.MAKER_DYE_HEX[clampi(dye_idx, 0, Maker.DYES.size() - 1)])
+				var dv := clampi(dye_idx, 0, Maker.DYES.size() - 1)
+				book.clip_dye = String(Bridge.MAKER_DYE_HEX[dv])
+				if dv == 0:
+					original["clip_color"] = 0
+			elif gid != prev_clip:
+				book.clip_dye = ""
+				if gid == Closet.garment_from_recipe(original, "clip"):
+					original["clip_color"] = 0
 		book.edited = true
 		book.commit()
 		_sync_recipe_from_book()

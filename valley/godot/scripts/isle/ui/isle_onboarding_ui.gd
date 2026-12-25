@@ -748,29 +748,39 @@ func _sync_controls() -> void:
 			_step0_port_rect = Rect2(roundf(cx + pad), py0, port_w4, port_h4)
 			_studio_rect = Rect2(roundf(cx + pad), roundf(py0 + port_h4 + st_gap), port_w4, st_h)
 
-	var back_w := 92.0 if is_desk else 86.0
-	var next_w := 106.0 if is_desk else 96.0
-	var reg_w := 118.0 if is_desk else 112.0
+	var is_tight_footer := (cw < 480.0)
+	var f_gap := 6.0 if is_tight_footer else 8.0
+	var back_w := 92.0 if is_desk else (76.0 if is_tight_footer else 86.0)
+	var next_w := 106.0 if is_desk else (84.0 if is_tight_footer else 96.0)
+	var reg_w := 118.0 if is_desk else (92.0 if is_tight_footer else 112.0)
 	_region_btn.visible = mode == "checkin" and step == 3
 	_sync_region_button_label()
-	_region_btn.set_key_size(Vector2(reg_w, btn_h))
 	if mode == "checkin":
-		var dev_w := 142.0 if is_desk else 130.0
+		var dev_w := 142.0 if is_desk else (112.0 if is_tight_footer else 130.0)
 		if step == 3:
-			var mid_left := cx + pad + back_w + 8.0
-			var mid_right := cx + cw - pad - next_w - 8.0
-			var mid_span := maxf(reg_w + 8.0 + 96.0, mid_right - mid_left)
-			dev_w = minf(dev_w, maxf(96.0, floorf(mid_span - reg_w - 8.0)))
-			var pair_w := reg_w + 8.0 + dev_w
-			var pair_x := roundf(mid_left + maxf(0.0, (mid_right - mid_left - pair_w) * 0.5))
+			var mid_left := cx + pad + back_w + f_gap
+			var mid_right := cx + cw - pad - next_w - f_gap
+			var mid_avail := maxf(0.0, mid_right - mid_left)
+			if reg_w + f_gap + dev_w > mid_avail:
+				var budget := maxf(0.0, mid_avail - f_gap)
+				reg_w = minf(reg_w, floorf(budget * 0.45))
+				dev_w = maxf(0.0, floorf(budget - reg_w))
+			var pair_w := reg_w + f_gap + dev_w
+			var pair_x := roundf(mid_left + maxf(0.0, (mid_avail - pair_w) * 0.5))
 			_region_btn.position = Vector2(pair_x, btn_y)
-			_dev_wardrobe_rect = Rect2(roundf(pair_x + reg_w + 8.0), btn_y, dev_w, btn_h)
+			_dev_wardrobe_rect = Rect2(roundf(pair_x + reg_w + f_gap), btn_y, dev_w, btn_h)
 		else:
+			var has_back := (step > 0 or can_return_to_saves)
+			var mid_left_o := cx + pad + (back_w + f_gap if has_back else 0.0)
+			var mid_right_o := cx + cw - pad - next_w - f_gap
+			var mid_avail_o := maxf(0.0, mid_right_o - mid_left_o)
+			dev_w = minf(dev_w, floorf(mid_avail_o))
 			_region_btn.position = Vector2(roundf(cx + (cw - reg_w) * 0.5), btn_y)
-			_dev_wardrobe_rect = Rect2(roundf(cx + (cw - dev_w) * 0.5), btn_y, dev_w, btn_h)
+			_dev_wardrobe_rect = Rect2(roundf(mid_left_o + maxf(0.0, (mid_avail_o - dev_w) * 0.5)), btn_y, dev_w, btn_h)
 	else:
 		_region_btn.position = Vector2(roundf(cx + (cw - reg_w) * 0.5), btn_y)
 		_dev_wardrobe_rect = Rect2()
+	_region_btn.set_key_size(Vector2(reg_w, btn_h))
 	_back_btn.visible = (mode == "checkin" and (step > 0 or can_return_to_saves))
 	_back_btn.display_label = "选档页" if (mode == "checkin" and step == 0 and can_return_to_saves) else "上一步"
 	_back_btn.set_key_size(Vector2(back_w, btn_h))
@@ -995,7 +1005,7 @@ func _draw() -> void:
 	_draw_dashed_stub_rule(cx + 12.0, stub_y, cw - 24.0)
 
 	if mode == "checkin" and _dev_wardrobe_rect.has_area():
-		var dw_lbl := ("开发：全服饰 开启" if dev_free_wardrobe else "开发：全服饰 关闭") if _dev_wardrobe_rect.size.x >= 126.0 else ("全服饰 开启" if dev_free_wardrobe else "全服饰 关闭")
+		var dw_lbl := ("开发：全服饰 开启" if dev_free_wardrobe else "开发：全服饰 关闭") if _dev_wardrobe_rect.size.x >= 134.0 else (("全服饰 开启" if dev_free_wardrobe else "全服饰 关闭") if _dev_wardrobe_rect.size.x >= 96.0 else ("全服饰开" if dev_free_wardrobe else "全服饰关"))
 		M.draw_icon_keycap(
 			self,
 			_dev_wardrobe_rect,

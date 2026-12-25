@@ -520,11 +520,11 @@ func set_almanac_context(almanac_d: Dictionary) -> void:
 		mb.call("set_almanac_context", almanac_d)
 
 
-func set_free_wardrobe_enabled(enabled: bool) -> void:
+func set_free_wardrobe_enabled(enabled: bool, persisted_sync: bool = false) -> void:
 	_ctx["dev_free_wardrobe"] = enabled
 	var sm = _peek_modal("settings_modal")
 	if sm != null and sm.has_method("sync_free_wardrobe_state"):
-		sm.call("sync_free_wardrobe_state", enabled)
+		sm.call("sync_free_wardrobe_state", enabled, persisted_sync)
 	var tm = _peek_modal("tailor_modal")
 	if tm != null and tm.has_method("set_free_wardrobe_mode"):
 		tm.call("set_free_wardrobe_mode", enabled)

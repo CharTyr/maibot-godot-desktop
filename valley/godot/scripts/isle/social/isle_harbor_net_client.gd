@@ -92,11 +92,16 @@ var _reconnect_wait_s: float = 0.0
 var _pending_switch: Dictionary = {} # {mode, channel_id, passcode, profile_ctx}
 var _bye_flush_timer: float = 0.0
 var _self_profile_ctx: Dictionary = {}
+var _self_paint_book: Dictionary = {}
+var _last_hello_appearance_hash: String = ""
+var _last_announced_appearance_hash: String = ""
+var _last_uploaded_self_hash: String = ""
 
 # Content-addressed blob cache (128-entry LRU) & dedup tracking
 var _blob_cache: Dictionary = {} # hash -> Dictionary
 var _blob_lru: Array[String] = [] # oldest .. newest
 var _uploaded_hashes: Dictionary = {} # "base_url|hash" -> true
+var _inflight_blob_put_callbacks: Dictionary = {} # "base_url|hash" -> Array[Callable]
 var _inflight_blob_gets: Dictionary = {} # hash -> true
 var _pending_blob_get_queue: Array[String] = []
 var _active_http_nodes: Array[HTTPRequest] = []
@@ -348,6 +353,7 @@ func _cancel_all_http_requests() -> void:
 			req.queue_free()
 	_inflight_blob_gets.clear()
 	_pending_blob_get_queue.clear()
+	_inflight_blob_put_callbacks.clear()
 
 
 func _exit_tree() -> void:
@@ -356,22 +362,80 @@ func _exit_tree() -> void:
 
 
 func _put_blob_bytes_async(base: String, hash_hex: String, raw_bytes: PackedByteArray, dedup_key: String, on_uploaded: Callable = Callable()) -> void:
+	if _uploaded_hashes.has(dedup_key):
+		if on_uploaded.is_valid():
+			on_uploaded.call()
+		return
+	if _inflight_blob_put_callbacks.has(dedup_key):
+		if on_uploaded.is_valid():
+			(_inflight_blob_put_callbacks[dedup_key] as Array).append(on_uploaded)
+		return
+	var cb_list: Array = []
+	if on_uploaded.is_valid():
+		cb_list.append(on_uploaded)
+	_inflight_blob_put_callbacks[dedup_key] = cb_list
 	var epoch := _session_epoch
 	var req := _spawn_http_request(MAX_JSON_API_BYTES)
 	var url := "%s/blob/%s" % [base, hash_hex]
 	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+		var cbs: Array = _inflight_blob_put_callbacks.get(dedup_key, []) as Array
+		_inflight_blob_put_callbacks.erase(dedup_key)
 		_release_http_request(req)
 		if epoch != _session_epoch:
 			return
 		if result == HTTPRequest.RESULT_SUCCESS and (response_code == 200 or response_code == 201 or response_code == 304):
 			_uploaded_hashes[dedup_key] = true
-			if on_uploaded.is_valid():
-				on_uploaded.call()
+			if String(_self_profile_ctx.get("appearance_hash", "")) == hash_hex:
+				_last_uploaded_self_hash = hash_hex
+			for cb_v in cbs:
+				if cb_v is Callable and (cb_v as Callable).is_valid():
+					(cb_v as Callable).call()
 	)
 	var headers := PackedStringArray(["Content-Type: application/json; charset=utf-8"])
 	var err := req.request_raw(url, headers, HTTPClient.METHOD_PUT, raw_bytes)
 	if err != OK:
+		_inflight_blob_put_callbacks.erase(dedup_key)
 		_release_http_request(req)
+
+
+func _ensure_self_appearance_uploaded(broadcast_when_ready: bool = true) -> void:
+	var pb_dict := _self_paint_book
+	if pb_dict.is_empty():
+		var raw_pb: Variant = _self_profile_ctx.get("paint_book_dict", _self_profile_ctx.get("paint_book", null))
+		if raw_pb is Dictionary and not (raw_pb as Dictionary).is_empty():
+			pb_dict = (raw_pb as Dictionary).duplicate(true)
+			_self_paint_book = pb_dict
+	if pb_dict.is_empty():
+		return
+	var pack := compute_blob_hash_and_bytes(pb_dict, MAX_BLOB_BYTES)
+	if not bool(pack.get("ok", false)):
+		return
+	var ahash := String(pack["hash"])
+	var raw_bytes := pack["bytes"] as PackedByteArray
+	_store_blob_lru(ahash, pb_dict)
+	_self_profile_ctx["appearance_hash"] = ahash
+	var base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
+	if base.is_empty() or not is_inside_tree():
+		return
+	var dedup_key := "%s|%s" % [base, ahash]
+	if _uploaded_hashes.has(dedup_key):
+		_last_uploaded_self_hash = ahash
+		if broadcast_when_ready and (is_connected_online() or record_sent_for_test):
+			if not is_connected_online() or _last_announced_appearance_hash != ahash:
+				send_state({"appearance_hash": ahash})
+		return
+	var epoch := _session_epoch
+	var on_done := Callable()
+	if broadcast_when_ready:
+		on_done = func() -> void:
+			if epoch != _session_epoch:
+				return
+			if String(_self_profile_ctx.get("appearance_hash", "")) != ahash:
+				return
+			if is_connected_online() or record_sent_for_test:
+				if not is_connected_online() or _last_announced_appearance_hash != ahash:
+					send_state({"appearance_hash": ahash})
+	_put_blob_bytes_async(base, ahash, raw_bytes, dedup_key, on_done)
 
 
 func refresh_self_appearance(paint_book_dict: Dictionary) -> void:
@@ -384,22 +448,29 @@ func refresh_self_appearance(paint_book_dict: Dictionary) -> void:
 	var ahash := String(pack["hash"])
 	var raw_bytes := pack["bytes"] as PackedByteArray
 	_store_blob_lru(ahash, paint_book_dict)
+	_self_paint_book = paint_book_dict.duplicate(true)
 	_self_profile_ctx["appearance_hash"] = ahash
-	_self_profile_ctx["paint_book"] = paint_book_dict.duplicate(true)
-	_self_profile_ctx["paint_book_dict"] = paint_book_dict.duplicate(true)
+	_self_profile_ctx["paint_book"] = _self_paint_book.duplicate(true)
+	_self_profile_ctx["paint_book_dict"] = _self_paint_book.duplicate(true)
 	var base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
-	var dedup_key := "%s|%s" % [base, ahash]
-	if is_connected_online() and not base.is_empty() and is_inside_tree() and not _uploaded_hashes.has(dedup_key):
-		var epoch := _session_epoch
-		_put_blob_bytes_async(base, ahash, raw_bytes, dedup_key, func() -> void:
-			if epoch != _session_epoch:
-				return
-			if String(_self_profile_ctx.get("appearance_hash", "")) != ahash:
-				return
+	if not base.is_empty() and is_inside_tree():
+		var dedup_key := "%s|%s" % [base, ahash]
+		if _uploaded_hashes.has(dedup_key):
+			_last_uploaded_self_hash = ahash
 			if is_connected_online() or record_sent_for_test:
 				send_state({"appearance_hash": ahash})
-		)
-	elif is_connected_online() or record_sent_for_test:
+		else:
+			var epoch := _session_epoch
+			_put_blob_bytes_async(base, ahash, raw_bytes, dedup_key, func() -> void:
+				if epoch != _session_epoch:
+					return
+				if String(_self_profile_ctx.get("appearance_hash", "")) != ahash:
+					return
+				if is_connected_online() or record_sent_for_test:
+					if not is_connected_online() or _last_announced_appearance_hash != ahash:
+						send_state({"appearance_hash": ahash})
+			)
+	elif record_sent_for_test and not is_connected_online():
 		send_state({"appearance_hash": ahash})
 
 
@@ -471,12 +542,20 @@ func connect_harbor(profile_ctx: Dictionary, mode: String = "auto", channel_id: 
 		return {"ok": true, "offline": true, "reason": "no_server_configured"}
 
 	# Upload Hero VoxelPaintBook blob if provided and <= 24 KB (bound to new _session_epoch!)
-	if _self_profile_ctx.has("paint_book_dict") and _self_profile_ctx["paint_book_dict"] is Dictionary:
-		var pb_dict := _self_profile_ctx["paint_book_dict"] as Dictionary
-		if not pb_dict.is_empty():
-			var up_r := upload_blob_dict(pb_dict, MAX_BLOB_BYTES)
-			if bool(up_r.get("ok", false)):
-				_self_profile_ctx["appearance_hash"] = String(up_r.get("hash", ""))
+	_self_paint_book.clear()
+	_last_hello_appearance_hash = ""
+	_last_announced_appearance_hash = ""
+	var raw_init_pb: Variant = _self_profile_ctx.get("paint_book_dict", _self_profile_ctx.get("paint_book", null))
+	if raw_init_pb is Dictionary and not (raw_init_pb as Dictionary).is_empty():
+		_self_paint_book = (raw_init_pb as Dictionary).duplicate(true)
+		_self_profile_ctx["paint_book"] = _self_paint_book.duplicate(true)
+		_self_profile_ctx["paint_book_dict"] = _self_paint_book.duplicate(true)
+		var up_r := upload_blob_dict(_self_paint_book, MAX_BLOB_BYTES)
+		if bool(up_r.get("ok", false)):
+			var init_ah := String(up_r.get("hash", ""))
+			_self_profile_ctx["appearance_hash"] = init_ah
+			if bool(up_r.get("cached", false)):
+				_last_uploaded_self_hash = init_ah
 
 	_set_state(STATE_MATCHING, "匹配航线中")
 	_start_match_request(epoch, current_mode, current_channel_id, current_passcode)
@@ -525,6 +604,8 @@ func leave_room_gracefully() -> void:
 	is_private_room = false
 	last_resumed = false
 	last_sent_zone = "outdoors"
+	_last_hello_appearance_hash = ""
+	_last_announced_appearance_hash = ""
 	_set_state(STATE_OFFLINE, OFFLINE_DISPLAY_LABEL)
 
 
@@ -627,6 +708,8 @@ func _open_websocket(epoch: int) -> void:
 	_ws = peer
 	if net_state != STATE_RECONNECTING:
 		_set_state(STATE_CONNECTING, display_label if not display_label.is_empty() else "连接海港中")
+	else:
+		_ensure_self_appearance_uploaded(false)
 
 
 func _close_socket_immediately(send_code: bool = true) -> void:
@@ -653,6 +736,8 @@ func _enter_offline(reason: String) -> void:
 	is_private_room = false
 	last_resumed = false
 	last_sent_zone = "outdoors"
+	_last_hello_appearance_hash = ""
+	_last_announced_appearance_hash = ""
 	_set_state(STATE_OFFLINE, OFFLINE_DISPLAY_LABEL)
 
 
@@ -800,6 +885,20 @@ func _send_hello_handshake() -> void:
 	last_sent_zone = zone_v
 	last_sent_cx = cx_v
 	last_sent_cz = cz_v
+	var latest_ahash := String(_self_profile_ctx.get("appearance_hash", ""))
+	var hello_ahash := latest_ahash
+	var hello_base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
+	if not latest_ahash.is_empty() and not hello_base.is_empty() and not _self_paint_book.is_empty():
+		var hello_dedup := "%s|%s" % [hello_base, latest_ahash]
+		if _uploaded_hashes.has(hello_dedup):
+			_last_uploaded_self_hash = latest_ahash
+		else:
+			# Avoid advertising an un-uploaded blob hash in `hello` (would cause remote GET 404).
+			_ensure_self_appearance_uploaded(false)
+			if not _last_uploaded_self_hash.is_empty() and _uploaded_hashes.has("%s|%s" % [hello_base, _last_uploaded_self_hash]):
+				hello_ahash = _last_uploaded_self_hash
+			else:
+				hello_ahash = ""
 	var hello_msg: Dictionary = {
 		"t": "hello",
 		"fp_id": String(signed["fp_id"]),
@@ -812,12 +911,14 @@ func _send_hello_handshake() -> void:
 		"home": String(_self_profile_ctx.get("home", "麦谷")),
 		"title": String(_self_profile_ctx.get("title", "")),
 		"is_lake": bool(_self_profile_ctx.get("is_lake", false)),
-		"appearance_hash": String(_self_profile_ctx.get("appearance_hash", "")),
+		"appearance_hash": hello_ahash,
 		"profile": (_self_profile_ctx.get("profile", {}) as Dictionary).duplicate(true) if (_self_profile_ctx.get("profile") is Dictionary) else {},
 		"zone": zone_v,
 		"cx": snappedf(cx_v, 0.01),
 		"cz": snappedf(cz_v, 0.01),
 	}
+	_last_hello_appearance_hash = hello_ahash
+	_last_announced_appearance_hash = hello_ahash
 	_hello_sent = true
 	_set_state(STATE_HANDSHAKING, display_label)
 	_send_json_frame(hello_msg)
@@ -893,6 +994,8 @@ func _handle_welcome(msg: Dictionary) -> void:
 	current_passcode = String(parsed_meta.get("passcode", ""))
 	last_resumed = bool(msg.get("resumed", false))
 	var self_st: Variant = msg.get("self_state", null)
+	var server_has_ah := false
+	var server_ahash := ""
 	if self_st is Dictionary:
 		var ssd := self_st as Dictionary
 		last_sent_zone = normalize_zone(String(ssd.get("zone", last_sent_zone)))
@@ -901,6 +1004,9 @@ func _handle_welcome(msg: Dictionary) -> void:
 		_self_profile_ctx["zone"] = last_sent_zone
 		_self_profile_ctx["cx"] = last_sent_cx
 		_self_profile_ctx["cz"] = last_sent_cz
+		if ssd.has("appearance_hash"):
+			server_has_ah = true
+			server_ahash = String(ssd.get("appearance_hash", ""))
 
 	# Calibrate Harbor UTC+8 clock against authoritative server_utc_ms (unless deterministic sim_utc_override is active)
 	var srv_utc_ms := int(msg.get("server_utc_ms", 0))
@@ -912,7 +1018,27 @@ func _handle_welcome(msg: Dictionary) -> void:
 			harbor_excursion.set("server_time_offset_sec", srv_sec - local_sec)
 
 	_set_state(STATE_CONNECTED, display_label)
+	var confirmed_ahash := server_ahash if server_has_ah else _last_hello_appearance_hash
+	_last_announced_appearance_hash = confirmed_ahash
+	_reconcile_self_appearance_after_welcome(confirmed_ahash)
 	welcome_received.emit(msg.duplicate(true))
+
+
+func _reconcile_self_appearance_after_welcome(confirmed_ahash: String) -> void:
+	var latest_ahash := String(_self_profile_ctx.get("appearance_hash", ""))
+	if latest_ahash.is_empty():
+		return
+	var base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
+	if not _self_paint_book.is_empty():
+		if base.is_empty() or not is_inside_tree():
+			return
+		var dedup_key := "%s|%s" % [base, latest_ahash]
+		if not _uploaded_hashes.has(dedup_key):
+			_ensure_self_appearance_uploaded(true)
+			return
+		_last_uploaded_self_hash = latest_ahash
+	if confirmed_ahash != latest_ahash and (is_connected_online() or record_sent_for_test):
+		send_state({"appearance_hash": latest_ahash})
 
 
 func _send_raw_text(text: String) -> bool:
@@ -1001,6 +1127,8 @@ func send_state(patch: Dictionary) -> bool:
 	for k: String in ["seat_uid", "umbrella_id", "held_tool", "reaction", "appearance_hash"]:
 		if patch.has(k):
 			msg[k] = String(patch[k])
+	if msg.has("appearance_hash") and is_connected_online():
+		_last_announced_appearance_hash = String(msg["appearance_hash"])
 	return _send_json_frame(msg)
 
 

@@ -769,7 +769,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	_dev_free_wardrobe = _resolve_initial_free_wardrobe(_harbor_boot_args)
 	_mount_ui()
 	if ui_root != null:
-		ui_root.set_free_wardrobe_enabled(_dev_free_wardrobe)
+		ui_root.set_free_wardrobe_enabled(_dev_free_wardrobe, false)
 	event_bus.transaction_committed.connect(_on_transaction_committed)
 	if _startup_select_mode:
 		_is_booted = true
@@ -16082,6 +16082,8 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		return
 	var res := session.commit_op("player", "apply_character_studio", func() -> Dictionary:
+		if free_mode and not closet.bootstrapped:
+			closet.bootstrap_from_recipe(_get_player_base_recipe(), false)
 		if closet.bootstrapped:
 			if free_mode:
 				closet.grant_equipped_from_recipe(clean_rec)
@@ -16604,7 +16606,7 @@ func set_free_wardrobe_enabled(enabled: bool, persist: bool = true) -> void:
 	if persist:
 		_persist_free_wardrobe_setting(enabled)
 	if ui_root != null:
-		ui_root.set_free_wardrobe_enabled(enabled)
+		ui_root.set_free_wardrobe_enabled(enabled, persist)
 
 
 func _on_settings_quality_changed(mode_id: String) -> void:

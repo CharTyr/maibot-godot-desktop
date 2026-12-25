@@ -52,6 +52,7 @@ var ambience_level: String = "medium"
 var sfx_level: String = "medium"
 var quality_mode: String = "quality"
 var dev_free_wardrobe: bool = false
+var _persisted_dev_free_wardrobe: bool = false
 var _free_wardrobe_synced_externally: bool = false
 
 var _selected_resident_idx: int = 0
@@ -411,9 +412,11 @@ static func persist_free_wardrobe_setting(enabled: bool) -> void:
 		fa.close()
 
 
-func sync_free_wardrobe_state(enabled: bool) -> void:
+func sync_free_wardrobe_state(enabled: bool, persisted_sync: bool = false) -> void:
 	dev_free_wardrobe = enabled
 	_free_wardrobe_synced_externally = true
+	if persisted_sync:
+		_persisted_dev_free_wardrobe = enabled
 	if is_open:
 		_compute_layout()
 		queue_redraw()
@@ -446,18 +449,22 @@ func _load_saved_settings(apply_buses: bool = true) -> void:
 					quality_mode = q_md
 				if d.has("dev_free_wardrobe"):
 					has_saved_fw = true
+					_persisted_dev_free_wardrobe = bool(d.get("dev_free_wardrobe", false))
 					if not _free_wardrobe_synced_externally:
-						dev_free_wardrobe = bool(d.get("dev_free_wardrobe", false))
-	if apply_buses:
-		if not _free_wardrobe_synced_externally and not has_saved_fw:
+						dev_free_wardrobe = _persisted_dev_free_wardrobe
+	if not has_saved_fw:
+		_persisted_dev_free_wardrobe = false
+		if apply_buses and not _free_wardrobe_synced_externally:
 			dev_free_wardrobe = false
+	if apply_buses:
 		if not _free_wardrobe_synced_externally and has_free_wardrobe_launch_flag():
 			dev_free_wardrobe = true
 		_apply_audio_buses()
 
 
-func _save_settings() -> void:
+func _save_settings(write_free_wardrobe: bool = false) -> void:
 	# Read-merge-write so unrelated keys (e.g. resident_ws_url) in audio_settings.json are never wiped.
+	# Session-only CLI/env free-wardrobe overrides never pollute persisted dev_free_wardrobe unless explicitly toggled.
 	var payload: Dictionary = {}
 	if FileAccess.file_exists(SETTINGS_FILE_PATH):
 		var existing_raw := FileAccess.get_file_as_string(SETTINGS_FILE_PATH)
@@ -470,7 +477,10 @@ func _save_settings() -> void:
 	payload["ambience_muted"] = ambience_level == "off"
 	payload["sfx_muted"] = sfx_level == "off"
 	payload["quality_mode"] = quality_mode
-	payload["dev_free_wardrobe"] = dev_free_wardrobe
+	if write_free_wardrobe:
+		payload["dev_free_wardrobe"] = _persisted_dev_free_wardrobe
+	else:
+		payload["dev_free_wardrobe"] = bool(payload.get("dev_free_wardrobe", _persisted_dev_free_wardrobe))
 	var fa := FileAccess.open(SETTINGS_FILE_PATH, FileAccess.WRITE)
 	if fa != null:
 		fa.store_string(JSON.stringify(payload, "\t"))
@@ -479,8 +489,9 @@ func _save_settings() -> void:
 
 func set_free_wardrobe_enabled(enabled: bool, emit_change: bool = true) -> void:
 	dev_free_wardrobe = enabled
+	_persisted_dev_free_wardrobe = enabled
 	_free_wardrobe_synced_externally = false
-	_save_settings()
+	_save_settings(true)
 	if is_open:
 		_compute_layout()
 		queue_redraw()

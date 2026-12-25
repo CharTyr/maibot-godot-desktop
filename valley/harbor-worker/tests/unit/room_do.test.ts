@@ -2214,4 +2214,325 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
     await hCustom.sendFrom(pCustom.server, { t: "photo_cue" });
     expect(pCustom.client.drainJson()[0]?.t).toBe("photo_countdown");
   });
+
+  it("Phase 6 hardening: scales public NAT MAX_CONNS_PER_IP (up to 99), hello IP bucket & refill, and proportional raw socket flood guard", async () => {
+    // 1. Same public NAT IP with HARBOR_HARD_CAP=60, HARBOR_AUTO_SOFT_CAP="auto", MAX_CONNS_PER_IP=60:
+    //    24 distinct players connect back-to-back with ZERO rate_limited / ip_connection_limit!
+    const hNat = createRoomHarness({
+      envOverrides: {
+        ALLOW_LOCAL_MULTI_CLIENT: "0",
+        HARBOR_HARD_CAP: "60",
+        HARBOR_AUTO_SOFT_CAP: "auto",
+        MAX_CONNS_PER_IP: "60",
+      },
+      roomOptions: {
+        verifyAuthFn: async (input) => ({ ok: true, fp_id: String(input.fp_id) }),
+      },
+    });
+    const publicNatIp = "203.0.113.77";
+    for (let i = 0; i < 24; i++) {
+      const fp = `hb_${(i + 1).toString(16).padStart(16, "0")}`;
+      const sock = await hNat.openSocket(publicNatIp);
+      expect(sock.status, `public NAT socket #${i}`).toBe(200);
+      await hNat.sendFrom(sock.server!, {
+        t: "hello",
+        fp_id: fp,
+        pub_spki_b64: "mock",
+        room_code: hNat.roomId,
+        ts_ms: hNat.getNow(),
+        nonce: `nat_nonce_${i.toString().padStart(4, "0")}`,
+        sig_b64: "mock",
+        name: `办公网旅人${i}`,
+      });
+      await hNat.roomState.flushWaitUntil();
+      const frames = sock.client!.drainJson();
+      const welcome = frames.find((m) => m.t === "welcome");
+      expect(welcome, `peer #${i} should receive welcome without rate_limited`).toBeDefined();
+      expect(welcome?.cap).toBe(60);
+      expect(welcome?.soft_cap).toBe(45);
+    }
+
+    // Proportional flood guard for hardCap=60: 60 + max(8, ceil(60 * 0.25)) = 75 sockets allowed, 76th -> 503 room_busy
+    // Already have 24 sockets on publicNatIp; add 51 more across another public IP to hit 75 total
+    for (let i = 0; i < 51; i++) {
+      expect((await hNat.openSocket("198.51.100.90")).status, `extra socket #${i}`).toBe(200);
+    }
+    const flood76 = await hNat.openSocket("198.51.100.91");
+    expect(flood76.status).toBe(503);
+    expect(((await flood76.res.json()) as Record<string, unknown>).error).toBe("room_busy");
+
+    // 2. MAX_CONNS_PER_IP="99" clamp upper bound works up to 99 (no longer clamped at 64) and hardCap=99 flood guard = 124
+    const hMax = createRoomHarness({
+      envOverrides: {
+        ALLOW_LOCAL_MULTI_CLIENT: "0",
+        HARBOR_HARD_CAP: "99",
+        HARBOR_AUTO_SOFT_CAP: "auto",
+        MAX_CONNS_PER_IP: "99",
+      },
+    });
+    const natIp99 = "203.0.113.88";
+    for (let i = 0; i < 99; i++) {
+      expect((await hMax.openSocket(natIp99)).status, `99-cap socket #${i}`).toBe(200);
+    }
+    const ip100 = await hMax.openSocket(natIp99);
+    expect(ip100.status).toBe(429);
+    expect((await ip100.res.json()) as Record<string, unknown>).toEqual({
+      ok: false,
+      error: "ip_connection_limit",
+      max: 99,
+    });
+    // Remaining 25 raw-socket headroom (99 + ceil(99*0.25) = 124) available from another IP, 125th -> 503 room_busy
+    for (let i = 0; i < 25; i++) {
+      expect((await hMax.openSocket("203.0.113.89")).status).toBe(200);
+    }
+    const flood125 = await hMax.openSocket("203.0.113.90");
+    expect(flood125.status).toBe(503);
+    expect(((await flood125.res.json()) as Record<string, unknown>).error).toBe("room_busy");
+
+    // 3. Default hardCap=24 preserves exact 24 + 8 = 32 raw socket limit and MAX_CONNS_PER_IP=4 -> hello IP capacity=12
+    const hDef = createRoomHarness({
+      envOverrides: {
+        ALLOW_LOCAL_MULTI_CLIENT: "0",
+        HARBOR_HARD_CAP: "24",
+        HARBOR_AUTO_SOFT_CAP: "auto",
+        MAX_CONNS_PER_IP: "4",
+      },
+      roomOptions: {
+        verifyAuthFn: async () => ({ ok: false, code: "bad_signature", message: "bad" }),
+      },
+    });
+    for (let i = 0; i < 12; i++) {
+      const s = await hDef.openSocket("198.51.100.200");
+      expect(s.status).toBe(200);
+      await hDef.sendFrom(s.server!, { t: "hello", fp_id: "hb_0123456789abcdef", nonce: `n${i}` });
+      expect(s.client!.drainJson()[0]?.code).toBe("bad_signature");
+    }
+    const thirteenth = await hDef.openSocket("198.51.100.200");
+    await hDef.sendFrom(thirteenth.server!, { t: "hello", fp_id: "hb_0123456789abcdef", nonce: "n12" });
+    expect(thirteenth.client!.drainJson()[0]).toMatchObject({
+      t: "error",
+      code: "rate_limited",
+      action: "hello",
+    });
+
+    for (let i = 0; i < 32; i++) {
+      expect((await hDef.openSocket(`198.51.101.${Math.floor(i / 4)}`)).status).toBe(200);
+    }
+    expect((await hDef.openSocket("198.51.102.1")).status).toBe(503);
+  });
+
+  it("Phase 6 hardening: blocks northwest rounding bypass on harbor_photo_stage, guards welcome send failure against ghost slots, enforces MAX_ROOM_GROUND_DROPS=96, and hardens photo_cue", async () => {
+    const [idA, idB, idC] = await Promise.all([
+      generateTestIdentity(),
+      generateTestIdentity(),
+      generateTestIdentity(),
+    ]);
+
+    // 1. P2-1: handleItemDrop rounds BEFORE checking bounds & interact distance -> (49.996, 58.0) & (50.0, 54.996) blocked!
+    const hDrop = createRoomHarness({ envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1" } });
+    const alice = await hDrop.connectPeer(idA, { name: "麦麦", cx: 49.5, cz: 57.5 });
+    const bob = await hDrop.connectPeer(idB, { name: "阿树", cx: 50.0, cz: 54.0 });
+    alice.client.drainJson();
+    bob.client.drainJson();
+
+    await hDrop.sendFrom(alice.server, {
+      t: "item_drop",
+      item: { id: "apple", qty: 1 },
+      gx: 49.996,
+      gz: 58.0,
+    });
+    expect(alice.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "no_place_zone",
+      zone: "harbor_photo_stage",
+    });
+
+    await hDrop.sendFrom(bob.server, {
+      t: "item_drop",
+      item: { id: "apple", qty: 1 },
+      gx: 50.0,
+      gz: 54.996,
+    });
+    expect(bob.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "no_place_zone",
+      zone: "harbor_photo_stage",
+    });
+
+    // Coordinates rounding genuinely outside stage (49.994 -> 49.99, 58) succeed & persist exact rounded coords
+    await hDrop.sendFrom(alice.server, {
+      t: "item_drop",
+      client_drop_id: "edge_ok_1",
+      item: { id: "apple", qty: 1 },
+      gx: 49.994,
+      gz: 58.0,
+    });
+    const okDrop = alice.client.drainJson().find((m) => m.t === "drop_spawned");
+    expect(okDrop?.drop).toMatchObject({ gx: 49.99, gz: 58 });
+
+    // Distance check uses the same rounded coordinates: at (49.5, 57.5), (44.494, 57.5) rounds to (44.49, 57.5) -> dist 5.01 > 5.0 -> too_far
+    await hDrop.sendFrom(alice.server, {
+      t: "item_drop",
+      item: { id: "peach", qty: 1 },
+      gx: 44.494,
+      gz: 57.5,
+    });
+    expect(alice.client.drainJson()[0]).toMatchObject({ t: "error", code: "too_far" });
+
+    // 2. P2-2: Room-wide ground_drops cap (MAX_ROOM_GROUND_DROPS = 96) while preserving per-player cap (5)
+    // Already 1 drop in room; seed 94 more from other owners -> total 95
+    for (let i = 0; i < 94; i++) {
+      hDrop.roomState.sql.exec(
+        `INSERT INTO ground_drops
+          (drop_uid, client_drop_id, owner_fp, owner_name, owner_home, item_json, gx, gz, dropped_ms)
+         VALUES (?, ?, ?, '旅人', '青草岛', '{"id":"peach","qty":1}', 30, 45, ?)`,
+        `d_seed_${i}`,
+        `cd_${i}`,
+        `hb_${(i + 100).toString(16).padStart(16, "0")}`,
+        hDrop.getNow(),
+      );
+    }
+    // 96th drop by Bob (who currently owns 0) succeeds!
+    bob.client.drainJson();
+    await hDrop.sendFrom(bob.server, {
+      t: "item_drop",
+      client_drop_id: "drop_96",
+      item: { id: "peach", qty: 1 },
+      gx: 50,
+      gz: 54,
+    });
+    const drop96 = bob.client.drainJson().find((m) => m.t === "drop_spawned");
+    expect(drop96).toBeDefined();
+    const drop96Uid = (drop96!.drop as Record<string, unknown>).drop_uid as string;
+
+    // 97th drop by Bob (owns 1 < 5, but room total == 96) is rejected with room_drop_limit!
+    await hDrop.sendFrom(bob.server, {
+      t: "item_drop",
+      item: { id: "peach", qty: 1 },
+      gx: 50,
+      gz: 54,
+    });
+    expect(bob.client.drainJson()[0]).toEqual({
+      t: "error",
+      code: "room_drop_limit",
+      message: "Too many items on the harbor ground",
+    });
+
+    // Claiming 1 drop frees a slot so a subsequent drop succeeds again
+    await hDrop.sendFrom(bob.server, { t: "item_claim", drop_uid: drop96Uid });
+    expect(bob.client.drainJson().find((m) => m.t === "drop_claimed")).toBeDefined();
+    await hDrop.sendFrom(bob.server, {
+      t: "item_drop",
+      item: { id: "peach", qty: 1 },
+      gx: 50,
+      gz: 54,
+    });
+    expect(bob.client.drainJson().find((m) => m.t === "drop_spawned")).toBeDefined();
+
+    // 3. P2-2: welcome send failure cleans up & closes socket immediately with ZERO ghost occupant (fresh join + grace resume)
+    const hWelcome = createRoomHarness({
+      envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1", HARBOR_HARD_CAP: "2" },
+    });
+    const p1 = await hWelcome.connectPeer(idA, { name: "麦麦", cx: 52, cz: 57 });
+    p1.client.drainJson();
+
+    // Fresh join where ws.send throws on welcome: socket closes, no peer_joined, no grace row, slot remains free!
+    const brokenOpen = await hWelcome.openSocket("127.0.0.1");
+    brokenOpen.server!.throwOnSend = true;
+    await hWelcome.sendFrom(
+      brokenOpen.server!,
+      await buildHelloMessage(idB, hWelcome.roomId, { ts_ms: hWelcome.getNow(), name: "断线幽灵" }),
+    );
+    await hWelcome.roomState.flushWaitUntil();
+    expect(brokenOpen.server!.closed).toBe(true);
+    expect(brokenOpen.server!.closeCode).toBe(1011);
+    expect(brokenOpen.server!.closeReason).toBe("welcome_send_failed");
+    expect(p1.client.drainJson()).toEqual([]); // No ghost peer_joined!
+    expect(hWelcome.roomState.sql.exec("SELECT * FROM grace_sessions").toArray()).toHaveLength(0);
+
+    // Subsequent webSocketClose callback on the already-cleaned socket must NOT create a grace session
+    await hWelcome.room.webSocketClose(brokenOpen.server! as unknown as WebSocket, 1011, "welcome_send_failed", false);
+    expect(hWelcome.roomState.sql.exec("SELECT * FROM grace_sessions").toArray()).toHaveLength(0);
+
+    // 2nd slot (hardCap=2) is NOT blocked by a ghost occupant -> idC joins cleanly!
+    const p3 = await hWelcome.connectPeer(idC, { name: "小风", cx: 56, cz: 62 });
+    expect(p3.welcome.room_id).toBe(hWelcome.roomId);
+
+    // Grace resume where welcome send fails preserves grace_sessions so a healthy retry still resumes!
+    await hWelcome.sendFrom(p1.server, { t: "state", seat_uid: "stage:w:0:1" });
+    p1.server.close(1006, "blip");
+    await hWelcome.room.webSocketClose(p1.server as unknown as WebSocket, 1006, "blip", false);
+    await hWelcome.roomState.flushWaitUntil();
+    p3.client.drainJson();
+
+    const brokenResume = await hWelcome.openSocket("127.0.0.1");
+    brokenResume.server!.throwOnSend = true;
+    await hWelcome.sendFrom(
+      brokenResume.server!,
+      await buildHelloMessage(idA, hWelcome.roomId, { ts_ms: hWelcome.getNow(), name: "麦麦" }),
+    );
+    expect(brokenResume.server!.closed).toBe(true);
+    expect(p3.client.drainJson()).toEqual([]); // No bogus peer_resumed!
+    expect(
+      hWelcome.roomState.sql.exec("SELECT fp_id FROM grace_sessions WHERE fp_id = ?", idA.fp_id).toArray(),
+    ).toHaveLength(1);
+
+    const healthyResume = await hWelcome.connectPeer(idA, { name: "麦麦" });
+    expect(healthyResume.welcome.resumed).toBe(true);
+    expect(healthyResume.welcome.self_state).toMatchObject({ seat_uid: "stage:w:0:1" });
+
+    // 4. P3-2: photo_cue actionBuckets rate limit, tightened PHOTO_CUE_ID_RE ("." / ".." rejected), and clock rollback guard
+    const hCue = createRoomHarness({ envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "1" } });
+    const stagePeer = await hCue.connectPeer(idA, { name: "麦麦", cx: 52, cz: 57 });
+    const spamPeer = await hCue.connectPeer(idB, { name: "刷包旅人", cx: 56, cz: 62 });
+    await hCue.sendFrom(stagePeer.server, { t: "state", seat_uid: "stage:w:0:0" });
+    stagePeer.client.drainJson();
+    spamPeer.client.drainJson();
+
+    // Tightened PHOTO_CUE_ID_RE rejects ".", "..", ".leading", "-dash", "_under" -> falls back to generated cue_<base36>
+    for (const badCueId of [".", "..", ".hidden", "-lead", "_lead"]) {
+      hCue.advanceMs(9000);
+      const ts = hCue.getNow();
+      await hCue.sendFrom(stagePeer.server, { t: "photo_cue", cue_id: badCueId });
+      const ev = stagePeer.client.drainJson()[0];
+      expect(ev, `cue_id=${badCueId}`).toMatchObject({
+        t: "photo_countdown",
+        cue_id: `cue_${ts.toString(36)}`,
+      });
+    }
+    spamPeer.client.drainJson();
+
+    // Clock rollback protection: if system clock steps backward (< lastPhotoCueMs), cooldown does NOT lock out!
+    hCue.advanceMs(-5000);
+    const rolledBackTs = hCue.getNow();
+    await hCue.sendFrom(stagePeer.server, { t: "photo_cue", cue_id: "after_clock_rollback" });
+    expect(stagePeer.client.drainJson()[0]).toMatchObject({
+      t: "photo_countdown",
+      cue_id: "after_clock_rollback",
+      server_utc_ms: rolledBackTs,
+      capture_utc_ms: rolledBackTs + 3200,
+    });
+
+    // Normal forward clock within 8000ms still triggers photo_cue_cooldown
+    hCue.advanceMs(2000);
+    await hCue.sendFrom(stagePeer.server, { t: "photo_cue", cue_id: "too_early" });
+    expect(stagePeer.client.drainJson()[0]).toMatchObject({
+      t: "error",
+      code: "photo_cue_cooldown",
+      retry_after_ms: 6000,
+    });
+    spamPeer.client.drainJson();
+
+    // actionBuckets rate limit (capacity=8) throttles malicious off-stage photo_cue spam on 9th frame
+    for (let i = 0; i < 8; i++) {
+      await hCue.sendFrom(spamPeer.server, { t: "photo_cue" });
+      expect(spamPeer.client.drainJson()[0]?.code).toBe("not_on_photo_stage");
+    }
+    await hCue.sendFrom(spamPeer.server, { t: "photo_cue" });
+    expect(spamPeer.client.drainJson()[0]).toMatchObject({
+      t: "error",
+      code: "rate_limited",
+      action: "photo_cue",
+    });
+  });
 });

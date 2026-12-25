@@ -62,10 +62,14 @@ export class FakeWebSocket {
   maxAttachmentBytes = 0;
   peer: FakeWebSocket | null = null;
   throwOnSerialize = false;
+  throwOnSend = false;
 
   send(data: string | ArrayBuffer | ArrayBufferView): void {
     if (this.closed) {
       throw new Error("Socket is closed");
+    }
+    if (this.throwOnSend) {
+      throw new Error("Simulated WebSocket send failure");
     }
     const text = typeof data === "string" ? data : new TextDecoder().decode(data as ArrayBuffer);
     if (this.peer) {

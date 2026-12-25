@@ -211,6 +211,24 @@ describe("Phase 5 & 6 Harbor zones, caps, dual bounds, 48 stage seats & 16 no-pl
       hardCap: 48,
       softCap: 36,
     });
+
+    // Explicit "auto" (case-insensitive / whitespace) derives softCap from hardCap cleanly
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "24", HARBOR_AUTO_SOFT_CAP: "auto" })).toEqual({
+      hardCap: 24,
+      softCap: 18,
+    });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "60", HARBOR_AUTO_SOFT_CAP: "auto" })).toEqual({
+      hardCap: 60,
+      softCap: 45,
+    });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "99", HARBOR_AUTO_SOFT_CAP: " AUTO " })).toEqual({
+      hardCap: 99,
+      softCap: 74,
+    });
+    expect(resolveHarborCaps({ HARBOR_HARD_CAP: "60", HARBOR_AUTO_SOFT_CAP: "" })).toEqual({
+      hardCap: 60,
+      softCap: 45,
+    });
   });
 
   it("keeps all 11 existing no-place zones, 4 Phase 5 architectural footprints, and appends the 16th harbor_photo_stage zone", () => {
@@ -350,5 +368,20 @@ describe("Phase 5 & 6 Harbor zones, caps, dual bounds, 48 stage seats & 16 no-pl
       );
       expect(checkDropTileAllowed(gx, gz).ok, `allowed drop (${gx},${gz})`).toBe(true);
     }
+
+    // P2-1: Rounding-boundary consistency along harbor_photo_stage northwest edges
+    expect(checkDropTileAllowed(49.996, 58.0)).toEqual({
+      ok: false,
+      code: "no_place_zone",
+      zone: "harbor_photo_stage",
+    });
+    expect(checkDropTileAllowed(50.0, 54.996)).toEqual({
+      ok: false,
+      code: "no_place_zone",
+      zone: "harbor_photo_stage",
+    });
+    // Coordinates that genuinely round outside the stage remain allowed
+    expect(checkDropTileAllowed(49.994, 58.0)).toEqual({ ok: true });
+    expect(checkDropTileAllowed(50.0, 54.994)).toEqual({ ok: true });
   });
 });

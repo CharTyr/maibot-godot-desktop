@@ -48,7 +48,10 @@ export function resolveHarborCaps(env?: Partial<Env>): { hardCap: number; softCa
       ? DEFAULT_HARBOR_HARD_CAP
       : Math.max(MIN_HARBOR_HARD_CAP, Math.min(MAX_HARBOR_HARD_CAP, rawHard));
 
-  const rawSoft = parseOptionalEnvInt(env?.HARBOR_AUTO_SOFT_CAP);
+  const rawSoftEnv =
+    typeof env?.HARBOR_AUTO_SOFT_CAP === "string" ? env.HARBOR_AUTO_SOFT_CAP.trim() : "";
+  const isAutoSoft = rawSoftEnv === "" || rawSoftEnv.toLowerCase() === "auto";
+  const rawSoft = isAutoSoft ? null : parseOptionalEnvInt(rawSoftEnv);
   const softCap =
     rawSoft === null
       ? defaultSoftCapForHardCap(hardCap)
@@ -68,6 +71,7 @@ export const MAX_ATTACHMENT_BYTES = 1800; // Strictly below 2048-byte Hibernatio
 export const MAX_SAY_LENGTH = 100;
 export const MAX_FURN_PER_PLAYER = 2;
 export const MAX_DROPS_PER_PLAYER = 5;
+export const MAX_ROOM_GROUND_DROPS = 96;
 export const MAX_ITEM_JSON_BYTES = 4096;
 export const MAX_BLOB_BYTES = 24_576; // 24 KB
 export const MAX_MATCH_BODY_BYTES = 4096;

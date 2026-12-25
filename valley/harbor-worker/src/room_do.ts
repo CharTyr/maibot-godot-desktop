@@ -14,6 +14,7 @@ import {
   isValidSeatForZone,
   isValidZonePos,
   isWithinDropInteractDistance,
+  roundHarborCoord,
   sanitizeDropItemPayload,
   sanitizeDropMeta,
 } from "./harbor_map_bounds";
@@ -39,6 +40,7 @@ import {
   MAX_FURN_PER_PLAYER,
   MAX_HARBOR_HARD_CAP,
   MAX_ITEM_JSON_BYTES,
+  MAX_ROOM_GROUND_DROPS,
   MAX_SAY_LENGTH,
   MIN_HARBOR_HARD_CAP,
   PHOTO_COUNTDOWN_LEAD_MS,
@@ -74,7 +76,6 @@ const WORLD_BUCKET_REFILL_PER_SEC = 2;
 
 const DEFAULT_HELLO_IP_BUCKET_CAPACITY = 12;
 const LOCAL_MULTI_HELLO_IP_BUCKET_CAPACITY = 256;
-const DEFAULT_HELLO_IP_REFILL_PER_SEC = 12 / 60; // 12 handshakes / minute
 
 const DEFAULT_HELLO_FP_BUCKET_CAPACITY = 6;
 const DEFAULT_HELLO_FP_REFILL_PER_SEC = 6 / 60; // 6 handshakes / minute per fp_id
@@ -86,7 +87,7 @@ const MAX_HELLO_BUCKET_ENTRIES = 4096;
 const ROOM_FULL_REPORT_THROTTLE_MS = 10_000;
 
 const FISH_PHASES = new Set(["cast", "hook", "catch", "cancel"]);
-const PHOTO_CUE_ID_RE = /^[A-Za-z0-9_.:-]{1,32}$/;
+const PHOTO_CUE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,31}$/;
 
 interface TokenBucket {
   tokens: number;
@@ -153,7 +154,7 @@ export interface RoomDOOptions {
 }
 
 function roundCoord(v: number): number {
-  return Math.round(v * 100) / 100;
+  return roundHarborCoord(v);
 }
 
 function sanitizeLabel(value: unknown, maxLen: number, fallback: string): string {
@@ -410,7 +411,7 @@ export class RoomDO implements DurableObject {
 
   // Pure in-memory state (zero SQLite write cost, rebuilt cleanly after hibernation)
   private cachedRoomMeta: ParsedRoomMeta | null = null;
-  private lastPhotoCueMs: number | null = null;
+  private lastPhotoCueMs = 0;
   private readonly sayBuckets = new Map<string, TokenBucket>();
   private readonly actionBuckets = new Map<string, TokenBucket>();
   private readonly worldBuckets = new Map<string, TokenBucket>();
@@ -562,7 +563,16 @@ export class RoomDO implements DurableObject {
   }
 
   private getMaxConnsPerIp(): number {
-    return parseEnvInt(this.env.MAX_CONNS_PER_IP, DEFAULT_MAX_CONNS_PER_IP, 1, 64);
+    return parseEnvInt(
+      this.env.MAX_CONNS_PER_IP,
+      DEFAULT_MAX_CONNS_PER_IP,
+      1,
+      MAX_HARBOR_HARD_CAP,
+    );
+  }
+
+  private getRawSocketFloodLimit(): number {
+    return this.hardCap + Math.max(8, Math.ceil(this.hardCap * 0.25));
   }
 
   private isLocalMultiClientEnabled(): boolean {
@@ -619,11 +629,13 @@ export class RoomDO implements DurableObject {
     }
   }
 
-  private sendJson(ws: WebSocket, payload: unknown): void {
+  private sendJson(ws: WebSocket, payload: unknown): boolean {
     try {
       ws.send(JSON.stringify(payload));
+      return true;
     } catch {
       // Socket already closing/closed
+      return false;
     }
   }
 
@@ -698,10 +710,14 @@ export class RoomDO implements DurableObject {
     if (this.helloIpBucketCapacityOverride !== undefined) {
       return this.helloIpBucketCapacityOverride;
     }
+    const scaledPublicCap = Math.max(
+      DEFAULT_HELLO_IP_BUCKET_CAPACITY,
+      this.getMaxConnsPerIp() * 3,
+    );
     if (isLoopbackIp(clientIp) && this.isLocalMultiClientEnabled()) {
-      return LOCAL_MULTI_HELLO_IP_BUCKET_CAPACITY;
+      return Math.max(LOCAL_MULTI_HELLO_IP_BUCKET_CAPACITY, scaledPublicCap);
     }
-    return DEFAULT_HELLO_IP_BUCKET_CAPACITY;
+    return scaledPublicCap;
   }
 
   private async rejectAndCloseUnauth(
@@ -1030,7 +1046,7 @@ export class RoomDO implements DurableObject {
     }
 
     // Hard anti-flood guard on unauthenticated raw socket count
-    if (allSockets.length >= this.hardCap + 8) {
+    if (allSockets.length >= this.getRawSocketFloodLimit()) {
       return jsonResponse({ ok: false, error: "room_busy" }, 503);
     }
 
@@ -1197,11 +1213,13 @@ export class RoomDO implements DurableObject {
 
       // P2-1: Per-IP handshake token bucket BEFORE RSA signature verification (protects CPU & SQLite)
       const clientIp = att.ip || "127.0.0.1";
+      const ipHelloCapacity = this.getHelloIpBucketCapacity(clientIp);
+      const ipHelloRefillPerSec = Math.max(1 / 60, ipHelloCapacity / 60);
       const ipHelloLimit = consumeBucket(
         this.helloIpBuckets,
         clientIp,
-        this.getHelloIpBucketCapacity(clientIp),
-        DEFAULT_HELLO_IP_REFILL_PER_SEC,
+        ipHelloCapacity,
+        ipHelloRefillPerSec,
         startNow,
         MAX_HELLO_BUCKET_ENTRIES,
       );
@@ -1483,25 +1501,6 @@ export class RoomDO implements DurableObject {
         return;
       }
 
-      // Admission confirmed: consume grace session & take over any previous live sockets for same fp_id
-      if (graceRow) {
-        this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id = ?", fpId);
-      }
-      for (const { sock, att: otherAtt } of takeoverSockets) {
-        otherAtt.fp = "";
-        try {
-          serializeAttachmentChecked(sock, otherAtt);
-        } catch {
-          // Half-closed socket may throw on serializeAttachment; never abort takeover
-        }
-        this.closedSockets.add(sock);
-        try {
-          sock.close(4001, "replaced_by_new_session");
-        } catch {
-          // Ignore close error
-        }
-      }
-
       const nextAtt: WsAttachment = {
         fp: fpId,
         nm,
@@ -1521,7 +1520,6 @@ export class RoomDO implements DurableObject {
         ip: postAuthAtt.ip || att.ip,
         act_ms: now,
       };
-      serializeAttachmentChecked(ws, nextAtt);
 
       const selfState = attachmentToPeerWire(nextAtt);
       const peers: PeerWireState[] = [];
@@ -1554,7 +1552,7 @@ export class RoomDO implements DurableObject {
           .toArray() as unknown as DropRow[]
       ).map(rowToDrop);
 
-      this.sendJson(ws, {
+      const welcomeMsg = {
         t: "welcome",
         room_id: meta.room_id,
         display_label: meta.display_label,
@@ -1569,7 +1567,56 @@ export class RoomDO implements DurableObject {
         peers,
         placed_furniture: placedFurniture,
         ground_drops: groundDrops,
-      });
+      };
+
+      try {
+        serializeAttachmentChecked(ws, nextAtt);
+      } catch {
+        this.closedSockets.add(ws);
+        try {
+          ws.close(1011, "session_attach_failed");
+        } catch {
+          // Ignore close error
+        }
+        await this.syncNextAlarm();
+        return;
+      }
+
+      if (!this.sendJson(ws, welcomeMsg)) {
+        nextAtt.fp = "";
+        try {
+          serializeAttachmentChecked(ws, nextAtt);
+        } catch {
+          // Ignore if broken socket cannot re-serialize
+        }
+        this.closedSockets.add(ws);
+        try {
+          ws.close(1011, "welcome_send_failed");
+        } catch {
+          // Ignore close error
+        }
+        await this.syncNextAlarm();
+        return;
+      }
+
+      // Admission & welcome delivery confirmed: consume grace session & take over previous sockets
+      if (graceRow) {
+        this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id = ?", fpId);
+      }
+      for (const { sock, att: otherAtt } of takeoverSockets) {
+        otherAtt.fp = "";
+        try {
+          serializeAttachmentChecked(sock, otherAtt);
+        } catch {
+          // Half-closed socket may throw on serializeAttachment; never abort takeover
+        }
+        this.closedSockets.add(sock);
+        try {
+          sock.close(4001, "replaced_by_new_session");
+        } catch {
+          // Ignore close error
+        }
+      }
 
       if (resumed) {
         this.broadcastAuthenticated({ t: "peer_resumed", peer: selfState }, ws);
@@ -2290,9 +2337,15 @@ export class RoomDO implements DurableObject {
       return;
     }
 
-    const gx = typeof msg.gx === "number" ? msg.gx : att.cx;
-    const gz = typeof msg.gz === "number" ? msg.gz : att.cz;
-    const tileCheck = checkDropTileAllowed(gx, gz);
+    const rawGx = typeof msg.gx === "number" ? msg.gx : att.cx;
+    const rawGz = typeof msg.gz === "number" ? msg.gz : att.cz;
+    if (!Number.isFinite(rawGx) || !Number.isFinite(rawGz)) {
+      this.sendJson(ws, { t: "error", code: "invalid_coords" });
+      return;
+    }
+    const rGx = roundCoord(rawGx);
+    const rGz = roundCoord(rawGz);
+    const tileCheck = checkDropTileAllowed(rGx, rGz);
     if (!tileCheck.ok) {
       this.sendJson(ws, {
         t: "error",
@@ -2302,7 +2355,7 @@ export class RoomDO implements DurableObject {
       return;
     }
 
-    if (!isWithinDropInteractDistance(att.cx, att.cz, gx, gz)) {
+    if (!isWithinDropInteractDistance(att.cx, att.cz, rGx, rGz)) {
       this.sendJson(ws, {
         t: "error",
         code: "too_far",
@@ -2318,9 +2371,12 @@ export class RoomDO implements DurableObject {
     }
 
     const countRows = this.ctx.storage.sql
-      .exec("SELECT COUNT(*) AS cnt FROM ground_drops WHERE owner_fp = ?", att.fp)
-      .toArray() as unknown as Array<{ cnt: number }>;
-    const activeDrops = Number(countRows[0]?.cnt ?? 0);
+      .exec(
+        "SELECT COUNT(*) AS total_cnt, COALESCE(SUM(CASE WHEN owner_fp = ? THEN 1 ELSE 0 END), 0) AS owner_cnt FROM ground_drops",
+        att.fp,
+      )
+      .toArray() as unknown as Array<{ total_cnt: number; owner_cnt: number }>;
+    const activeDrops = Number(countRows[0]?.owner_cnt ?? 0);
     if (activeDrops >= MAX_DROPS_PER_PLAYER) {
       this.sendJson(ws, {
         t: "error",
@@ -2329,11 +2385,18 @@ export class RoomDO implements DurableObject {
       });
       return;
     }
+    const totalRoomDrops = Number(countRows[0]?.total_cnt ?? 0);
+    if (totalRoomDrops >= MAX_ROOM_GROUND_DROPS) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "room_drop_limit",
+        message: "Too many items on the harbor ground",
+      });
+      return;
+    }
 
     const clientDropId = sanitizeIdToken(msg.client_drop_id, 64);
     const dropUid = `d_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
-    const rGx = roundCoord(gx);
-    const rGz = roundCoord(gz);
 
     this.ctx.storage.sql.exec(
       `INSERT INTO ground_drops
@@ -2469,6 +2532,24 @@ export class RoomDO implements DurableObject {
    * Pure in-memory validation & cooldown (strictly zero SQLite reads or writes).
    */
   private handlePhotoCue(ws: WebSocket, att: WsAttachment, msg: Record<string, unknown>): void {
+    const now = this.nowFn();
+    const limit = consumeBucket(
+      this.actionBuckets,
+      att.fp,
+      ACTION_BUCKET_CAPACITY,
+      ACTION_BUCKET_REFILL_PER_SEC,
+      now,
+    );
+    if (!limit.allowed) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "rate_limited",
+        action: "photo_cue",
+        retry_after_ms: limit.retryAfterMs,
+      });
+      return;
+    }
+
     const curZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
     if (curZone !== "outdoors" || !STAGE_SEAT_UID_RE.test(att.st)) {
       this.sendJson(ws, {
@@ -2479,12 +2560,12 @@ export class RoomDO implements DurableObject {
       return;
     }
 
-    const now = this.nowFn();
     if (
-      this.lastPhotoCueMs !== null &&
+      this.lastPhotoCueMs > 0 &&
+      now >= this.lastPhotoCueMs &&
       now - this.lastPhotoCueMs < this.photoCueCooldownMs
     ) {
-      const elapsed = Math.max(0, now - this.lastPhotoCueMs);
+      const elapsed = now - this.lastPhotoCueMs;
       this.sendJson(ws, {
         t: "error",
         code: "photo_cue_cooldown",

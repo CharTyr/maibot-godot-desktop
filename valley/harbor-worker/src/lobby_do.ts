@@ -25,7 +25,6 @@ const DEFAULT_MAX_BLOBS = 2000;
 const DEFAULT_MAX_BLOB_TOTAL_BYTES = 32 * 1024 * 1024; // 32 MB
 const DEFAULT_BLOB_WRITE_CAPACITY = 48;
 const LOCAL_MULTI_BLOB_WRITE_CAPACITY = 256;
-const DEFAULT_BLOB_WRITE_REFILL_PER_SEC = 24 / 60; // 24 new blobs / minute
 const BLOB_ACCESS_TOUCH_INTERVAL_MS = 10 * 60 * 1000; // 10 min lazy LRU touch
 
 interface TokenBucket {
@@ -68,7 +67,7 @@ export class LobbyDO implements DurableObject {
   private readonly maxBlobs: number;
   private readonly maxBlobTotalBytes: number;
   private readonly blobWriteCapacityOverride?: number;
-  private readonly blobWriteRefillPerSec: number;
+  private readonly blobWriteRefillPerSecOverride?: number;
   private readonly hardCap: number;
   private readonly softCap: number;
 
@@ -83,8 +82,7 @@ export class LobbyDO implements DurableObject {
     this.maxBlobs = options?.maxBlobs ?? DEFAULT_MAX_BLOBS;
     this.maxBlobTotalBytes = options?.maxBlobTotalBytes ?? DEFAULT_MAX_BLOB_TOTAL_BYTES;
     this.blobWriteCapacityOverride = options?.blobWriteCapacity;
-    this.blobWriteRefillPerSec =
-      options?.blobWriteRefillPerSec ?? DEFAULT_BLOB_WRITE_REFILL_PER_SEC;
+    this.blobWriteRefillPerSecOverride = options?.blobWriteRefillPerSec;
 
     const resolvedCaps = resolveHarborCaps(env);
     const hardOverride =
@@ -147,10 +145,11 @@ export class LobbyDO implements DurableObject {
     if (this.blobWriteCapacityOverride !== undefined) {
       return this.blobWriteCapacityOverride;
     }
+    const scaledCap = Math.max(DEFAULT_BLOB_WRITE_CAPACITY, this.hardCap * 2);
     const localMulti =
       this.env?.ALLOW_LOCAL_MULTI_CLIENT === "1" ||
       this.env?.ALLOW_LOCAL_MULTI_CLIENT === "true";
-    return localMulti ? LOCAL_MULTI_BLOB_WRITE_CAPACITY : DEFAULT_BLOB_WRITE_CAPACITY;
+    return localMulti ? Math.max(LOCAL_MULTI_BLOB_WRITE_CAPACITY, scaledCap) : scaledCap;
   }
 
   private consumeBlobWriteQuota(
@@ -158,7 +157,8 @@ export class LobbyDO implements DurableObject {
     now: number,
   ): { allowed: true } | { allowed: false; retryAfterMs: number } {
     const capacity = this.getBlobWriteCapacity();
-    const refillPerSec = this.blobWriteRefillPerSec;
+    const refillPerSec =
+      this.blobWriteRefillPerSecOverride ?? Math.max(1 / 120, capacity / 120);
     let bucket = this.blobWriteBuckets.get(clientIp);
     if (!bucket) {
       // Bound map growth under distributed scans

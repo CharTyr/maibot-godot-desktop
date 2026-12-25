@@ -628,6 +628,10 @@ export function isWithinDropInteractDistance(
   return dx * dx + dz * dz <= MAX_DROP_INTERACT_DIST_SQ + 1e-6;
 }
 
+export function roundHarborCoord(v: number): number {
+  return Math.round(v * 100) / 100 || 0;
+}
+
 export function checkDropTileAllowed(
   gx: number,
   gz: number,
@@ -636,7 +640,12 @@ export function checkDropTileAllowed(
   if (!isValidGridPos(gx, gz)) {
     return { ok: false, code: "invalid_coords" };
   }
-  const blocked = findBlockingNoPlaceZone(Math.floor(gx), Math.floor(gz), zones);
+  const rGx = roundHarborCoord(gx);
+  const rGz = roundHarborCoord(gz);
+  if (!isValidGridPos(rGx, rGz)) {
+    return { ok: false, code: "invalid_coords" };
+  }
+  const blocked = findBlockingNoPlaceZone(Math.floor(rGx), Math.floor(rGz), zones);
   if (blocked) {
     return { ok: false, code: "no_place_zone", zone: blocked.name };
   }

@@ -498,4 +498,141 @@ describe("Content-addressed /blob/:hash cache & SQLite backing store", () => {
     expect((await handleBlobGet(h1, new Request(`https://harbor.test/blob/${h1}`), h.env)).status).toBe(200);
     expect((await handleBlobGet(h2, new Request(`https://harbor.test/blob/${h2}`), h.env)).status).toBe(404);
   });
+
+  it("scales non-local per-IP blob write capacity & refill with hardCap (max(48, hardCap * 2), refill cap/120) and supports HARBOR_AUTO_SOFT_CAP='auto'", async () => {
+    // 1. High-capacity room (HARBOR_HARD_CAP=60, HARBOR_AUTO_SOFT_CAP="auto") -> cap=60, soft_cap=45, blobWriteCapacity=120, refill=1/s
+    const hHigh = makeLobbyHarness({
+      envOverrides: {
+        ALLOW_LOCAL_MULTI_CLIENT: "0",
+        HARBOR_HARD_CAP: "60",
+        HARBOR_AUTO_SOFT_CAP: "auto",
+      },
+    });
+    expect((await hHigh.match({ mode: "auto" })).data).toMatchObject({
+      room_id: "pub-1",
+      cap: 60,
+      soft_cap: 45,
+    });
+
+    const natIp = "203.0.113.55";
+    for (let i = 0; i < 120; i++) {
+      const body = new TextEncoder().encode(JSON.stringify({ nat_blob: i }));
+      const hash = await sha256Hex(body);
+      const res = await handleBlobPut(
+        hash,
+        new Request(`https://harbor.test/blob/${hash}`, {
+          method: "PUT",
+          headers: { "CF-Connecting-IP": natIp },
+          body,
+        }),
+        hHigh.env,
+      );
+      expect(res.status, `blob #${i} should succeed under scaled capacity 120`).toBe(200);
+    }
+
+    // 121st unique blob from same NAT IP hits 429 blob_rate_limited
+    const overflowBody = new TextEncoder().encode(JSON.stringify({ nat_blob: 120 }));
+    const overflowHash = await sha256Hex(overflowBody);
+    const overflowRes = await handleBlobPut(
+      overflowHash,
+      new Request(`https://harbor.test/blob/${overflowHash}`, {
+        method: "PUT",
+        headers: { "CF-Connecting-IP": natIp },
+        body: overflowBody,
+      }),
+      hHigh.env,
+    );
+    expect(overflowRes.status).toBe(429);
+    expect(((await overflowRes.json()) as Record<string, unknown>).error).toBe("blob_rate_limited");
+
+    // Refill scales to cap / 120 = 120 / 120 = 1 token/sec -> advancing 1000ms unlocks 1 more write
+    hHigh.advanceMs(1000);
+    const refilledRes = await handleBlobPut(
+      overflowHash,
+      new Request(`https://harbor.test/blob/${overflowHash}`, {
+        method: "PUT",
+        headers: { "CF-Connecting-IP": natIp },
+        body: overflowBody,
+      }),
+      hHigh.env,
+    );
+    expect(refilledRes.status).toBe(200);
+
+    // 2. Default hardCap=24 keeps legacy capacity=48 and refill=48/120 (0.4/s -> 2500ms per token)
+    const hDefault = makeLobbyHarness({
+      envOverrides: {
+        ALLOW_LOCAL_MULTI_CLIENT: "0",
+        HARBOR_HARD_CAP: "24",
+        HARBOR_AUTO_SOFT_CAP: "auto",
+      },
+    });
+    expect((await hDefault.match({ mode: "auto" })).data).toMatchObject({ cap: 24, soft_cap: 18 });
+    for (let i = 0; i < 48; i++) {
+      const body = new TextEncoder().encode(JSON.stringify({ def_blob: i }));
+      const hash = await sha256Hex(body);
+      const res = await handleBlobPut(
+        hash,
+        new Request(`https://harbor.test/blob/${hash}`, {
+          method: "PUT",
+          headers: { "CF-Connecting-IP": natIp },
+          body,
+        }),
+        hDefault.env,
+      );
+      expect(res.status).toBe(200);
+    }
+    const defOver = new TextEncoder().encode(JSON.stringify({ def_blob: 48 }));
+    const defOverHash = await sha256Hex(defOver);
+    expect(
+      (
+        await handleBlobPut(
+          defOverHash,
+          new Request(`https://harbor.test/blob/${defOverHash}`, {
+            method: "PUT",
+            headers: { "CF-Connecting-IP": natIp },
+            body: defOver,
+          }),
+          hDefault.env,
+        )
+      ).status,
+    ).toBe(429);
+
+    // 3. Explicit LobbyOptions.blobWriteCapacity still overrides hardCap scaling
+    const hOverride = makeLobbyHarness({
+      envOverrides: { ALLOW_LOCAL_MULTI_CLIENT: "0", HARBOR_HARD_CAP: "60" },
+      blobWriteCapacity: 2,
+    });
+    for (let i = 0; i < 2; i++) {
+      const body = new TextEncoder().encode(JSON.stringify({ ov_blob: i }));
+      const hash = await sha256Hex(body);
+      expect(
+        (
+          await handleBlobPut(
+            hash,
+            new Request(`https://harbor.test/blob/${hash}`, {
+              method: "PUT",
+              headers: { "CF-Connecting-IP": natIp },
+              body,
+            }),
+            hOverride.env,
+          )
+        ).status,
+      ).toBe(200);
+    }
+    const ov3 = new TextEncoder().encode(JSON.stringify({ ov_blob: 2 }));
+    const ov3Hash = await sha256Hex(ov3);
+    expect(
+      (
+        await handleBlobPut(
+          ov3Hash,
+          new Request(`https://harbor.test/blob/${ov3Hash}`, {
+            method: "PUT",
+            headers: { "CF-Connecting-IP": natIp },
+            body: ov3,
+          }),
+          hOverride.env,
+        )
+      ).status,
+    ).toBe(429);
+  });
 });

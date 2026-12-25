@@ -22,6 +22,8 @@
     }
   ],
   "vars": {
-    "MAX_CONNS_PER_IP": "4"
+    "MAX_CONNS_PER_IP": "4",
+    "HARBOR_HARD_CAP": "24",
+    "HARBOR_AUTO_SOFT_CAP": "auto"
   }
 }

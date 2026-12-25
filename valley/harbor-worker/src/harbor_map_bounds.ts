@@ -30,6 +30,8 @@ export const MAX_FURN_FOOTPRINT_DIM = 6;
 export const DROP_ITEM_ID_RE = /^[a-z0-9_:-]{1,64}$/;
 export const DROP_CATEGORY_RE = /^[a-z0-9_-]{1,32}$/;
 export const MAX_DROP_ITEM_QTY = 99;
+// Phase 6 New Year group photo stage: left/right wings (w|e) x 3 tiers (0..2) x 8 slots (0..7) = 48 seats
+export const STAGE_SEAT_UID_RE = /^stage:[we]:[0-2]:[0-7]$/;
 
 export interface HarborNoPlaceZone {
   readonly name: string;
@@ -166,6 +168,15 @@ export const HARBOR_NO_PLACE_ZONES: readonly HarborNoPlaceZone[] = [
     max_z: 58,
     reason: "building",
   },
+  // Phase 6 New Year group photo stage (1:1 aligned with Godot IsleHarborGen.NO_PLACE_RECTS)
+  {
+    name: "harbor_photo_stage",
+    min_x: 50,
+    max_x: 62,
+    min_z: 55,
+    max_z: 58,
+    reason: "photo_stage",
+  },
 ];
 
 /**
@@ -252,7 +263,13 @@ export function isValidSeatForZone(zone: HarborZone, seatUid: string): boolean {
   if (zone === "cafe") {
     return seatUid.startsWith("cafe:") && seatUid.length > "cafe:".length;
   }
-  return !seatUid.startsWith("cafe:");
+  if (seatUid.startsWith("cafe:")) {
+    return false;
+  }
+  if (seatUid.startsWith("stage:")) {
+    return STAGE_SEAT_UID_RE.test(seatUid);
+  }
+  return true;
 }
 
 export function isValidFishCastPos(wx: number, wz: number): boolean {
@@ -611,6 +628,10 @@ export function isWithinDropInteractDistance(
   return dx * dx + dz * dz <= MAX_DROP_INTERACT_DIST_SQ + 1e-6;
 }
 
+export function roundHarborCoord(v: number): number {
+  return Math.round(v * 100) / 100 || 0;
+}
+
 export function checkDropTileAllowed(
   gx: number,
   gz: number,
@@ -619,7 +640,12 @@ export function checkDropTileAllowed(
   if (!isValidGridPos(gx, gz)) {
     return { ok: false, code: "invalid_coords" };
   }
-  const blocked = findBlockingNoPlaceZone(Math.floor(gx), Math.floor(gz), zones);
+  const rGx = roundHarborCoord(gx);
+  const rGz = roundHarborCoord(gz);
+  if (!isValidGridPos(rGx, rGz)) {
+    return { ok: false, code: "invalid_coords" };
+  }
+  const blocked = findBlockingNoPlaceZone(Math.floor(rGx), Math.floor(rGz), zones);
   if (blocked) {
     return { ok: false, code: "no_place_zone", zone: blocked.name };
   }

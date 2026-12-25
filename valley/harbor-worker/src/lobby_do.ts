@@ -2,20 +2,22 @@ import {
   type ChannelInfo,
   type Env,
   FP_ID_RE,
-  HARBOR_AUTO_SOFT_CAP,
-  HARBOR_HARD_CAP,
   HARBOR_MAX_CHANNEL_ID,
   HARBOR_MIN_CHANNEL_ID,
   type LobbyReportBody,
   MAX_BLOB_BYTES,
+  MAX_HARBOR_HARD_CAP,
   MAX_MATCH_BODY_BYTES,
+  MIN_HARBOR_HARD_CAP,
   type MatchRequestBody,
   type MatchResponseBody,
   PASSCODE_RE,
   SHA256_HEX_RE,
+  defaultSoftCapForHardCap,
   jsonResponse,
   parseRoomId,
   readBodyWithLimit,
+  resolveHarborCaps,
 } from "./protocol";
 
 const DEFAULT_STALE_SHARD_TTL_MS = 15 * 60 * 1000; // 15 minutes
@@ -23,7 +25,6 @@ const DEFAULT_MAX_BLOBS = 2000;
 const DEFAULT_MAX_BLOB_TOTAL_BYTES = 32 * 1024 * 1024; // 32 MB
 const DEFAULT_BLOB_WRITE_CAPACITY = 48;
 const LOCAL_MULTI_BLOB_WRITE_CAPACITY = 256;
-const DEFAULT_BLOB_WRITE_REFILL_PER_SEC = 24 / 60; // 24 new blobs / minute
 const BLOB_ACCESS_TOUCH_INTERVAL_MS = 10 * 60 * 1000; // 10 min lazy LRU touch
 
 interface TokenBucket {
@@ -38,6 +39,8 @@ export interface LobbyOptions {
   maxBlobTotalBytes?: number;
   blobWriteCapacity?: number;
   blobWriteRefillPerSec?: number;
+  hardCap?: number;
+  softCap?: number;
 }
 
 interface ShardRow {
@@ -64,7 +67,9 @@ export class LobbyDO implements DurableObject {
   private readonly maxBlobs: number;
   private readonly maxBlobTotalBytes: number;
   private readonly blobWriteCapacityOverride?: number;
-  private readonly blobWriteRefillPerSec: number;
+  private readonly blobWriteRefillPerSecOverride?: number;
+  private readonly hardCap: number;
+  private readonly softCap: number;
 
   // Per-IP in-memory token bucket for NEW blob writes (0 SQLite write cost)
   private readonly blobWriteBuckets = new Map<string, TokenBucket>();
@@ -77,8 +82,26 @@ export class LobbyDO implements DurableObject {
     this.maxBlobs = options?.maxBlobs ?? DEFAULT_MAX_BLOBS;
     this.maxBlobTotalBytes = options?.maxBlobTotalBytes ?? DEFAULT_MAX_BLOB_TOTAL_BYTES;
     this.blobWriteCapacityOverride = options?.blobWriteCapacity;
-    this.blobWriteRefillPerSec =
-      options?.blobWriteRefillPerSec ?? DEFAULT_BLOB_WRITE_REFILL_PER_SEC;
+    this.blobWriteRefillPerSecOverride = options?.blobWriteRefillPerSec;
+
+    const resolvedCaps = resolveHarborCaps(env);
+    const hardOverride =
+      typeof options?.hardCap === "number" && Number.isFinite(options.hardCap)
+        ? Math.max(MIN_HARBOR_HARD_CAP, Math.min(MAX_HARBOR_HARD_CAP, Math.trunc(options.hardCap)))
+        : undefined;
+    this.hardCap = hardOverride ?? resolvedCaps.hardCap;
+    const softOverride =
+      typeof options?.softCap === "number" && Number.isFinite(options.softCap)
+        ? Math.max(1, Math.min(this.hardCap, Math.trunc(options.softCap)))
+        : undefined;
+    if (softOverride !== undefined) {
+      this.softCap = softOverride;
+    } else if (hardOverride !== undefined) {
+      this.softCap = defaultSoftCapForHardCap(this.hardCap);
+    } else {
+      this.softCap = Math.max(1, Math.min(this.hardCap, resolvedCaps.softCap));
+    }
+
     this.initSchema();
   }
 
@@ -122,10 +145,11 @@ export class LobbyDO implements DurableObject {
     if (this.blobWriteCapacityOverride !== undefined) {
       return this.blobWriteCapacityOverride;
     }
+    const scaledCap = Math.max(DEFAULT_BLOB_WRITE_CAPACITY, this.hardCap * 2);
     const localMulti =
       this.env?.ALLOW_LOCAL_MULTI_CLIENT === "1" ||
       this.env?.ALLOW_LOCAL_MULTI_CLIENT === "true";
-    return localMulti ? LOCAL_MULTI_BLOB_WRITE_CAPACITY : DEFAULT_BLOB_WRITE_CAPACITY;
+    return localMulti ? Math.max(LOCAL_MULTI_BLOB_WRITE_CAPACITY, scaledCap) : scaledCap;
   }
 
   private consumeBlobWriteQuota(
@@ -133,7 +157,8 @@ export class LobbyDO implements DurableObject {
     now: number,
   ): { allowed: true } | { allowed: false; retryAfterMs: number } {
     const capacity = this.getBlobWriteCapacity();
-    const refillPerSec = this.blobWriteRefillPerSec;
+    const refillPerSec =
+      this.blobWriteRefillPerSecOverride ?? Math.max(1 / 120, capacity / 120);
     let bucket = this.blobWriteBuckets.get(clientIp);
     if (!bucket) {
       // Bound map growth under distributed scans
@@ -281,14 +306,14 @@ export class LobbyDO implements DurableObject {
       const grace = fpId ? this.getActiveGraceForFp(fpId, now) : null;
       const hasGraceSeat = grace?.room_id === roomId;
 
-      if (count >= HARBOR_HARD_CAP && !hasGraceSeat) {
+      if (count >= this.hardCap && !hasGraceSeat) {
         return jsonResponse(
           {
             ok: false,
             error: "room_full",
             room_id: roomId,
             count,
-            cap: HARBOR_HARD_CAP,
+            cap: this.hardCap,
           },
           409,
         );
@@ -302,8 +327,8 @@ export class LobbyDO implements DurableObject {
         channel_id: ch,
         count,
         active_count: activeCount,
-        cap: HARBOR_HARD_CAP,
-        soft_cap: HARBOR_AUTO_SOFT_CAP,
+        cap: this.hardCap,
+        soft_cap: this.softCap,
         ...(hasGraceSeat ? { resumed_hint: true } : {}),
         ws_path: `/ws/${roomId}`,
       };
@@ -330,14 +355,14 @@ export class LobbyDO implements DurableObject {
       const grace = fpId ? this.getActiveGraceForFp(fpId, now) : null;
       const hasGraceSeat = grace?.room_id === roomId;
 
-      if (count >= HARBOR_HARD_CAP && !hasGraceSeat) {
+      if (count >= this.hardCap && !hasGraceSeat) {
         return jsonResponse(
           {
             ok: false,
             error: "room_full",
             room_id: roomId,
             count,
-            cap: HARBOR_HARD_CAP,
+            cap: this.hardCap,
           },
           409,
         );
@@ -351,8 +376,8 @@ export class LobbyDO implements DurableObject {
         passcode: normCode,
         count,
         active_count: activeCount,
-        cap: HARBOR_HARD_CAP,
-        soft_cap: HARBOR_AUTO_SOFT_CAP,
+        cap: this.hardCap,
+        soft_cap: this.softCap,
         ...(hasGraceSeat ? { resumed_hint: true } : {}),
         ws_path: `/ws/${roomId}`,
       };
@@ -378,8 +403,8 @@ export class LobbyDO implements DurableObject {
             channel_id: parsed.channel_id,
             count: shard ? shard.count : 1,
             active_count: shard ? shard.active_count : 0,
-            cap: HARBOR_HARD_CAP,
-            soft_cap: HARBOR_AUTO_SOFT_CAP,
+            cap: this.hardCap,
+            soft_cap: this.softCap,
             resumed_hint: true,
             ws_path: `/ws/${parsed.room_id}`,
           };
@@ -395,7 +420,7 @@ export class LobbyDO implements DurableObject {
       )
       .toArray() as unknown as ShardRow[];
 
-    const underSoftCap = publicShards.filter((s) => s.count < HARBOR_AUTO_SOFT_CAP);
+    const underSoftCap = publicShards.filter((s) => s.count < this.softCap);
     if (underSoftCap.length > 0) {
       underSoftCap.sort((a, b) => {
         if (b.active_count !== a.active_count) {
@@ -416,14 +441,14 @@ export class LobbyDO implements DurableObject {
         channel_id: chId,
         count: chosen.count,
         active_count: chosen.active_count,
-        cap: HARBOR_HARD_CAP,
-        soft_cap: HARBOR_AUTO_SOFT_CAP,
+        cap: this.hardCap,
+        soft_cap: this.softCap,
         ws_path: `/ws/${chosen.room_id}`,
       };
       return jsonResponse(resp, 200);
     }
 
-    // 3. All existing public shards have count >= 18 (or none exist yet): open smallest unused pub-N.
+    // 3. All existing public shards have count >= softCap (or none exist yet): open smallest unused pub-N.
     const occupiedChannels = new Set<number>();
     for (const s of publicShards) {
       if (s.channel_id !== null) {
@@ -441,16 +466,16 @@ export class LobbyDO implements DurableObject {
           channel_id: ch,
           count: 0,
           active_count: 0,
-          cap: HARBOR_HARD_CAP,
-          soft_cap: HARBOR_AUTO_SOFT_CAP,
+          cap: this.hardCap,
+          soft_cap: this.softCap,
           ws_path: `/ws/${roomId}`,
         };
         return jsonResponse(resp, 200);
       }
     }
 
-    // 4. All 99 channels are >= 18; fallback to least-full channel under HARD_CAP.
-    const underHardCap = publicShards.filter((s) => s.count < HARBOR_HARD_CAP);
+    // 4. All 99 channels are >= softCap; fallback to least-full channel under hardCap.
+    const underHardCap = publicShards.filter((s) => s.count < this.hardCap);
     if (underHardCap.length > 0) {
       underHardCap.sort(
         (a, b) => a.count - b.count || (a.channel_id ?? 999) - (b.channel_id ?? 999),
@@ -465,14 +490,14 @@ export class LobbyDO implements DurableObject {
         channel_id: chId,
         count: chosen.count,
         active_count: chosen.active_count,
-        cap: HARBOR_HARD_CAP,
-        soft_cap: HARBOR_AUTO_SOFT_CAP,
+        cap: this.hardCap,
+        soft_cap: this.softCap,
         ws_path: `/ws/${chosen.room_id}`,
       };
       return jsonResponse(resp, 200);
     }
 
-    return jsonResponse({ ok: false, error: "all_rooms_full", cap: HARBOR_HARD_CAP }, 503);
+    return jsonResponse({ ok: false, error: "all_rooms_full", cap: this.hardCap }, 503);
   }
 
   /**
@@ -502,10 +527,14 @@ export class LobbyDO implements DurableObject {
       display_label: r.display_label,
       count: r.count,
       active_count: r.active_count,
-      cap: HARBOR_HARD_CAP,
+      cap: this.hardCap,
+      soft_cap: this.softCap,
     }));
 
-    return jsonResponse({ ok: true, channels }, 200);
+    return jsonResponse(
+      { ok: true, cap: this.hardCap, soft_cap: this.softCap, channels },
+      200,
+    );
   }
 
   private async handleReport(request: Request): Promise<Response> {
@@ -522,7 +551,7 @@ export class LobbyDO implements DurableObject {
       return jsonResponse({ ok: false, error: "invalid_room_id" }, 400);
     }
 
-    const count = Math.max(0, Math.min(HARBOR_HARD_CAP, Math.trunc(Number(body.count) || 0)));
+    const count = Math.max(0, Math.min(this.hardCap, Math.trunc(Number(body.count) || 0)));
     const activeCount = Math.max(0, Math.min(count, Math.trunc(Number(body.active_count) || 0)));
 
     const sql = this.ctx.storage.sql;

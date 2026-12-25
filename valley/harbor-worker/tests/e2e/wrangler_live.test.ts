@@ -321,6 +321,8 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
       );
       const aliceWelcome = (await alice.waitFor((m) => m.t === "welcome", "alice welcome")).json;
       expect(aliceWelcome.room_id).toBe("pub-1");
+      expect(aliceWelcome.cap).toBe(24);
+      expect(aliceWelcome.soft_cap).toBe(18);
       expect(aliceWelcome.utc_offset_sec).toBe(HARBOR_UTC_OFFSET_SEC);
       expect(aliceWelcome.weather_seed).toBe(HARBOR_WEATHER_SEED);
       expect(aliceWelcome.resumed).toBe(false);
@@ -348,10 +350,17 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
       await carol.waitFor((m) => m.t === "welcome", "carol welcome");
       await alice.waitFor((m) => m.t === "peer_joined" && (m.peer as Record<string, unknown>)?.fp_id === idCarol.fp_id, "alice sees carol");
 
-      // Verify /channels reflects live count=3
+      // Verify /channels reflects live count=3, cap=24, soft_cap=18
       await new Promise((r) => setTimeout(r, 120));
       const chRes = await fetch(`${baseUrl}/channels`);
-      const chData = (await chRes.json()) as { ok: boolean; channels: Array<Record<string, unknown>> };
+      const chData = (await chRes.json()) as {
+        ok: boolean;
+        cap: number;
+        soft_cap: number;
+        channels: Array<Record<string, unknown>>;
+      };
+      expect(chData.cap).toBe(24);
+      expect(chData.soft_cap).toBe(18);
       expect(chData.channels).toContainEqual({
         channel_id: 1,
         room_id: "pub-1",
@@ -359,6 +368,7 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
         count: 3,
         active_count: 3,
         cap: 24,
+        soft_cap: 18,
       });
 
       // 5. Zero-wakeup ping -> pong auto-response
@@ -767,6 +777,289 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
       bob.close();
       carol.close();
       dave.close();
+    }
+  });
+
+  it("Phase 6 live E2E: 16th harbor_photo_stage no-place zone, 48 stage seats & grace resume, and outdoor-only photo_cue -> photo_countdown with 8s cooldown", async () => {
+    const [idA, idB, idC] = await Promise.all([
+      generateTestIdentity(),
+      generateTestIdentity(),
+      generateTestIdentity(),
+    ]);
+
+    const roomPath = "/ws/code-NYE_P6_E2E";
+    const alice = await LiveWsClient.connect(`${wsBaseUrl}${roomPath}`);
+    const bob = await LiveWsClient.connect(`${wsBaseUrl}${roomPath}`);
+    const carol = await LiveWsClient.connect(`${wsBaseUrl}${roomPath}`);
+
+    try {
+      alice.send(await buildHelloMessage(idA, "code-NYE_P6_E2E", { name: "麦麦", cx: 52, cz: 57 }));
+      const wA = (await alice.waitFor((m) => m.t === "welcome", "alice p6 welcome")).json;
+      expect(wA.cap).toBe(24);
+      expect(wA.soft_cap).toBe(18);
+
+      bob.send(await buildHelloMessage(idB, "code-NYE_P6_E2E", { name: "阿树", cx: 60, cz: 57 }));
+      await bob.waitFor((m) => m.t === "welcome", "bob p6 welcome");
+
+      carol.send(await buildHelloMessage(idC, "code-NYE_P6_E2E", { name: "焙友", zone: "cafe" }));
+      await carol.waitFor((m) => m.t === "welcome", "carol p6 welcome");
+
+      // 1. 16th no-place zone harbor_photo_stage blocks furn_place & item_drop, while adjacent (49, 58) passes
+      alice.send({ t: "furn_place", item_id: "stool", gx: 52, gz: 57 });
+      expect((await alice.waitFor((m) => m.t === "error", "stage furn blocked")).json).toMatchObject({
+        code: "no_place_zone",
+        zone: "harbor_photo_stage",
+      });
+      alice.send({ t: "item_drop", item: { id: "apple", qty: 1 }, gx: 50, gz: 56 });
+      expect((await alice.waitFor((m) => m.t === "error", "stage drop blocked")).json).toMatchObject({
+        code: "no_place_zone",
+        zone: "harbor_photo_stage",
+      });
+      alice.send({ t: "furn_place", item_id: "stool", gx: 49, gz: 58 });
+      const placedOk = (await alice.waitFor((m) => m.t === "furn_placed", "adjacent (49,58) ok")).json;
+      alice.send({ t: "furn_stow", uid: (placedOk.furn as Record<string, unknown>).uid });
+      await alice.waitFor((m) => m.t === "furn_stowed", "adjacent stow");
+
+      // 2. Stage seat validation, mutual exclusion, cafe rejection & grace preservation
+      alice.send({ t: "state", seat_uid: "stage:w:3:0" });
+      expect((await alice.waitFor((m) => m.t === "error", "invalid stage seat")).json).toMatchObject({
+        code: "invalid_seat_zone",
+        zone: "outdoors",
+      });
+      carol.send({ t: "state", seat_uid: "stage:w:0:0" });
+      expect((await carol.waitFor((m) => m.t === "error", "cafe stage seat")).json).toMatchObject({
+        code: "invalid_seat_zone",
+        zone: "cafe",
+      });
+
+      alice.send({ t: "state", seat_uid: "stage:w:0:0" });
+      expect((await alice.waitFor((m) => m.t === "state_ack", "alice stage:w:0:0")).json.seat_uid).toBe("stage:w:0:0");
+
+      bob.send({ t: "state", seat_uid: "stage:w:0:0" });
+      expect((await bob.waitFor((m) => m.t === "error", "bob seat_occupied")).json.code).toBe("seat_occupied");
+
+      // Off-stage Bob & indoor Carol rejected by not_on_photo_stage
+      bob.send({ t: "photo_cue" });
+      expect((await bob.waitFor((m) => m.t === "error", "bob not_on_photo_stage")).json.code).toBe("not_on_photo_stage");
+      carol.send({ t: "photo_cue" });
+      expect((await carol.waitFor((m) => m.t === "error", "carol not_on_photo_stage")).json.code).toBe("not_on_photo_stage");
+
+      // Bob steps onto stage:e:2:7, Alice triggers photo_cue -> outdoor Alice & Bob receive photo_countdown, indoor Carol does NOT!
+      bob.send({ t: "state", seat_uid: "stage:e:2:7" });
+      await bob.waitFor((m) => m.t === "state_ack" && m.seat_uid === "stage:e:2:7", "bob stage:e:2:7");
+
+      alice.send({ t: "photo_cue", cue_id: "nye_live_01" });
+      const aliceCue = (await alice.waitFor((m) => m.t === "photo_countdown", "alice photo_countdown")).json;
+      const bobCue = (await bob.waitFor((m) => m.t === "photo_countdown", "bob photo_countdown")).json;
+      expect(aliceCue).toMatchObject({
+        t: "photo_countdown",
+        cue_id: "nye_live_01",
+        from_fp: idA.fp_id,
+        from_name: "麦麦",
+      });
+      expect(Number(aliceCue.capture_utc_ms) - Number(aliceCue.server_utc_ms)).toBe(3200);
+      expect(bobCue).toEqual(aliceCue);
+
+      // Verify indoor Carol received ZERO photo_countdown frames
+      carol.send('{"t":"ping"}');
+      await carol.waitFor((m) => m.t === "pong", "carol pong");
+      await expect(
+        carol.waitFor((m) => m.t === "photo_countdown", "no photo_countdown in cafe", 200),
+      ).rejects.toThrow(/Timeout/);
+
+      // Immediate second photo_cue from Bob hits 8s room-wide cooldown
+      bob.send({ t: "photo_cue" });
+      const cooldownErr = (await bob.waitFor((m) => m.t === "error", "bob photo_cue_cooldown")).json;
+      expect(cooldownErr.code).toBe("photo_cue_cooldown");
+      expect(Number(cooldownErr.retry_after_ms)).toBeGreaterThan(0);
+
+      // Grace reconnect preserves Alice's stage:w:0:0 seat
+      alice.close();
+      await bob.waitFor((m) => m.t === "peer_grace" && m.fp_id === idA.fp_id, "bob sees alice grace");
+      const alice2 = await LiveWsClient.connect(`${wsBaseUrl}${roomPath}`);
+      try {
+        alice2.send(await buildHelloMessage(idA, "code-NYE_P6_E2E", { name: "麦麦", cx: 56, cz: 73 }));
+        const resumed = (await alice2.waitFor((m) => m.t === "welcome", "alice2 stage resume")).json;
+        expect(resumed.resumed).toBe(true);
+        expect(resumed.self_state).toMatchObject({
+          zone: "outdoors",
+          seat_uid: "stage:w:0:0",
+        });
+
+        alice2.send({ t: "bye" });
+        bob.send({ t: "bye" });
+        carol.send({ t: "bye" });
+        await Promise.all([
+          alice2.waitFor((m) => m.t === "bye_ack", "alice2 p6 bye"),
+          bob.waitFor((m) => m.t === "bye_ack", "bob p6 bye"),
+          carol.waitFor((m) => m.t === "bye_ack", "carol p6 bye"),
+        ]);
+      } finally {
+        alice2.close();
+      }
+    } finally {
+      alice.close();
+      bob.close();
+      carol.close();
+    }
+  });
+});
+
+describe("Live wrangler dev --local runtime HARBOR_HARD_CAP / HARBOR_AUTO_SOFT_CAP E2E", () => {
+  let port = 0;
+  let baseUrl = "";
+  let wsBaseUrl = "";
+  let persistDir = "";
+  let xdgConfigDir = "";
+  let proc: ChildProcess | null = null;
+  const serverLogs: string[] = [];
+
+  beforeAll(async () => {
+    port = await getFreePort();
+    baseUrl = `http://127.0.0.1:${port}`;
+    wsBaseUrl = `ws://127.0.0.1:${port}`;
+    persistDir = mkdtempSync(join(tmpdir(), "harbor-worker-caps-e2e-"));
+    xdgConfigDir = mkdtempSync(join(tmpdir(), "harbor-worker-caps-xdg-"));
+
+    const wranglerBin = join(WORKER_ROOT, "node_modules", ".bin", "wrangler");
+    proc = spawn(
+      wranglerBin,
+      [
+        "dev",
+        "--local",
+        "--ip",
+        "127.0.0.1",
+        "--port",
+        String(port),
+        "--persist-to",
+        persistDir,
+        "--var",
+        "ALLOW_LOCAL_MULTI_CLIENT:1",
+        "--var",
+        "HARBOR_HARD_CAP:4",
+        "--var",
+        "HARBOR_AUTO_SOFT_CAP:3",
+        "--show-interactive-dev-session=false",
+      ],
+      {
+        cwd: WORKER_ROOT,
+        env: {
+          ...process.env,
+          PATH: `/opt/zerobrew/bin:${process.env.PATH ?? ""}`,
+          XDG_CONFIG_HOME: xdgConfigDir,
+          CI: "1",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+
+    proc.stdout?.on("data", (chunk) => serverLogs.push(String(chunk)));
+    proc.stderr?.on("data", (chunk) => serverLogs.push(String(chunk)));
+
+    await waitForHealth(baseUrl, proc, serverLogs);
+  }, 30_000);
+
+  afterAll(async () => {
+    if (proc && proc.exitCode === null) {
+      proc.kill("SIGTERM");
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          proc?.kill("SIGKILL");
+          resolve();
+        }, 4000);
+        proc?.once("exit", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    if (persistDir) {
+      rmSync(persistDir, { recursive: true, force: true });
+    }
+    if (xdgConfigDir) {
+      rmSync(xdgConfigDir, { recursive: true, force: true });
+    }
+  });
+
+  it("propagates HARBOR_HARD_CAP=4 / HARBOR_AUTO_SOFT_CAP=3 through /match, /channels, welcome & 5th-client room_full rejection", async () => {
+    const matchRes = await fetch(`${baseUrl}/match`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "auto" }),
+    });
+    expect(matchRes.status).toBe(200);
+    const matchData = (await matchRes.json()) as Record<string, unknown>;
+    expect(matchData).toMatchObject({ room_id: "pub-1", cap: 4, soft_cap: 3 });
+
+    const ids = await Promise.all(Array.from({ length: 5 }, () => generateTestIdentity()));
+    const clients: LiveWsClient[] = [];
+    try {
+      for (let i = 0; i < 4; i++) {
+        const c = await LiveWsClient.connect(`${wsBaseUrl}/ws/pub-1`);
+        clients.push(c);
+        c.send(await buildHelloMessage(ids[i]!, "pub-1", { name: `小房${i}` }));
+        const w = (await c.waitFor((m) => m.t === "welcome", `welcome ${i}`)).json;
+        expect(w.cap).toBe(4);
+        expect(w.soft_cap).toBe(3);
+      }
+
+      // 5th player rejected dynamically at cap=4
+      const extra = await LiveWsClient.connect(`${wsBaseUrl}/ws/pub-1`);
+      clients.push(extra);
+      extra.send(await buildHelloMessage(ids[4]!, "pub-1", { name: "超员" }));
+      const fullErr = (await extra.waitFor((m) => m.t === "error", "5th room_full")).json;
+      expect(fullErr).toEqual({
+        t: "error",
+        code: "room_full",
+        cap: 4,
+        message: "Room is at maximum capacity (4)",
+      });
+
+      // /channels and auto /match reflect cap=4, soft_cap=3 and route next auto player to pub-2
+      await new Promise((r) => setTimeout(r, 150));
+      const chData = (await (await fetch(`${baseUrl}/channels`)).json()) as {
+        ok: boolean;
+        cap: number;
+        soft_cap: number;
+        channels: Array<Record<string, unknown>>;
+      };
+      expect(chData).toEqual({
+        ok: true,
+        cap: 4,
+        soft_cap: 3,
+        channels: [
+          {
+            channel_id: 1,
+            room_id: "pub-1",
+            display_label: "公共 1 线",
+            count: 4,
+            active_count: 4,
+            cap: 4,
+            soft_cap: 3,
+          },
+        ],
+      });
+
+      const nextMatch = (await (
+        await fetch(`${baseUrl}/match`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "auto" }),
+        })
+      ).json()) as Record<string, unknown>;
+      expect(nextMatch).toMatchObject({ room_id: "pub-2", cap: 4, soft_cap: 3 });
+
+      // Clean bye
+      for (let i = 0; i < 4; i++) {
+        clients[i]!.send({ t: "bye" });
+      }
+      await Promise.all(
+        clients.slice(0, 4).map((c, i) => c.waitFor((m) => m.t === "bye_ack", `bye ${i}`)),
+      );
+    } finally {
+      for (const c of clients) {
+        c.close();
+      }
     }
   });
 });

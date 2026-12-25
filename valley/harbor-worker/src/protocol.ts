@@ -5,12 +5,60 @@ export interface Env {
   ALLOW_LOCAL_MULTI_CLIENT?: string;
   GRACE_TTL_MS?: string;
   ACTIVE_WINDOW_MS?: string;
+  HARBOR_HARD_CAP?: string;
+  HARBOR_AUTO_SOFT_CAP?: string;
 }
 
-export const HARBOR_HARD_CAP = 24;
-export const HARBOR_AUTO_SOFT_CAP = 18;
+export const DEFAULT_HARBOR_HARD_CAP = 24;
+export const DEFAULT_HARBOR_AUTO_SOFT_CAP = 18;
+export const MIN_HARBOR_HARD_CAP = 2;
+export const MAX_HARBOR_HARD_CAP = 99;
+// Kept as default-value exports for compatibility; LobbyDO & RoomDO resolve runtime caps via resolveHarborCaps(env).
+export const HARBOR_HARD_CAP = DEFAULT_HARBOR_HARD_CAP;
+export const HARBOR_AUTO_SOFT_CAP = DEFAULT_HARBOR_AUTO_SOFT_CAP;
 export const HARBOR_MIN_CHANNEL_ID = 1;
 export const HARBOR_MAX_CHANNEL_ID = 99;
+
+export const DEFAULT_PHOTO_CUE_COOLDOWN_MS = 8_000;
+export const PHOTO_COUNTDOWN_LEAD_MS = 3_200;
+
+function parseOptionalEnvInt(raw: string | undefined): number | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!/^[+-]?\d+$/.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function defaultSoftCapForHardCap(hardCap: number): number {
+  if (hardCap === DEFAULT_HARBOR_HARD_CAP) {
+    return DEFAULT_HARBOR_AUTO_SOFT_CAP;
+  }
+  return Math.max(1, Math.min(hardCap, Math.round(hardCap * 0.75)));
+}
+
+export function resolveHarborCaps(env?: Partial<Env>): { hardCap: number; softCap: number } {
+  const rawHard = parseOptionalEnvInt(env?.HARBOR_HARD_CAP);
+  const hardCap =
+    rawHard === null
+      ? DEFAULT_HARBOR_HARD_CAP
+      : Math.max(MIN_HARBOR_HARD_CAP, Math.min(MAX_HARBOR_HARD_CAP, rawHard));
+
+  const rawSoftEnv =
+    typeof env?.HARBOR_AUTO_SOFT_CAP === "string" ? env.HARBOR_AUTO_SOFT_CAP.trim() : "";
+  const isAutoSoft = rawSoftEnv === "" || rawSoftEnv.toLowerCase() === "auto";
+  const rawSoft = isAutoSoft ? null : parseOptionalEnvInt(rawSoftEnv);
+  const softCap =
+    rawSoft === null
+      ? defaultSoftCapForHardCap(hardCap)
+      : Math.max(1, Math.min(hardCap, rawSoft));
+
+  return { hardCap, softCap };
+}
 
 export const HARBOR_UTC_OFFSET_SEC = 28_800; // UTC+8
 export const HARBOR_WEATHER_SEED = 20261225;
@@ -23,6 +71,7 @@ export const MAX_ATTACHMENT_BYTES = 1800; // Strictly below 2048-byte Hibernatio
 export const MAX_SAY_LENGTH = 100;
 export const MAX_FURN_PER_PLAYER = 2;
 export const MAX_DROPS_PER_PLAYER = 5;
+export const MAX_ROOM_GROUND_DROPS = 96;
 export const MAX_ITEM_JSON_BYTES = 4096;
 export const MAX_BLOB_BYTES = 24_576; // 24 KB
 export const MAX_MATCH_BODY_BYTES = 4096;
@@ -246,6 +295,7 @@ export interface ChannelInfo {
   count: number;
   active_count: number;
   cap: number;
+  soft_cap: number;
 }
 
 export interface MatchRequestBody {
